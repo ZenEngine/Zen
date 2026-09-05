@@ -174,20 +174,13 @@ void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
 static const uint kPrefilterSampleCount = 512;
 
 
-float3 ImportanceSampleGGX(float2 xi, float roughness, float3 n)
+// GGX NDF 重点サンプル(接空間 = Core.Sampling)を n 基準のワールドへ(基底も正典の ONB)。
+float3 ImportanceSampleGgxWorld(float2 xi, float roughness, float3 n)
 {
-    const float a = roughness * roughness;
-    const float phi = 2.0 * PI * xi.x;
-    const float cosTheta = sqrt((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y));
-    const float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
-
-    const float3 h = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
-
-    // 接空間 → n 基準のワールド。
-    const float3 up = abs(n.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
-    const float3 tangentX = normalize(cross(up, n));
-    const float3 tangentY = cross(n, tangentX);
-    return tangentX * h.x + tangentY * h.y + n * h.z;
+    const float3 h = SampleGgxNdfHalfVector(xi, roughness);
+    float3 t, b;
+    BuildOrthonormalBasis(n, t, b);
+    return t * h.x + b * h.y + n * h.z;
 }
 
 [numthreads(8, 8, 1)]
@@ -222,7 +215,7 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
     for (uint i = 0; i < kPrefilterSampleCount; ++i)
     {
         const float2 xi = float2(float(i) / float(kPrefilterSampleCount), RadicalInverseVdC(i));
-        const float3 h = ImportanceSampleGGX(xi, roughness, n);
+        const float3 h = ImportanceSampleGgxWorld(xi, roughness, n);
         const float3 l = normalize(2.0 * dot(n, h) * h - n);
         const float nDotL = saturate(dot(n, l));
         if (nDotL > 0.0)
@@ -232,6 +225,37 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
         }
     }
     output[threadId] = float4(filtered / max(weightSum, 1e-4) * gSkyCapture.sourceScale, 1.0);
+}
+
+// ===== 外部キューブ → ソースキューブ(向き・強度を焼き込んだコピー)=====
+// 外部 HDRI(cooked TextureCube)を SkyLight のソースキューブ(kEnvCubemapSize²)へ、sourceYaw の回転と
+// sourceScale の輝度を掛けて展開する。SH/プリフィルタは回転・強度をサンプル時に掛けるが、**生の放射輝度
+// キューブを直接引く消費者**(ReflectionProbe の空補完・gi.bakevolume のミス時の空・パストレーサ)は
+// この焼き込み済みキューブを読む = 背景/IBL と向き・明るさが一致する。
+// ソースが出力より大きい場合はサイズ比の LOD で箱平均ミップを引く(ミップ無しなら mip0 = 点サンプル)。
+[numthreads(8, 8, 1)]
+[shader("compute")]
+void CsCubeTransformCopy(uint3 dispatchThreadId : SV_DispatchThreadID)
+{
+    const uint faceSize = gSkyCapture.faceSize;
+    if (dispatchThreadId.x >= faceSize || dispatchThreadId.y >= faceSize)
+    {
+        return;
+    }
+    DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)gSkyCapture.sourceCubeSrvIndex;
+    TextureCube<float4> source = cubeHandle;
+    uint sourceWidth, sourceHeight, sourceMipCount;
+    source.GetDimensions(0, sourceWidth, sourceHeight, sourceMipCount);
+    const float lod = max(log2(float(max(sourceWidth, 1u)) / float(faceSize)), 0.0);
+
+    const float2 uv = (float2(dispatchThreadId.xy) + 0.5) / float(faceSize);
+    const float3 dir = CubeDirection(dispatchThreadId.z, uv);
+    const float3 radiance = source.SampleLevel(gSkyLinearClampSampler, RotateSourceDirection(dir), lod).rgb
+        * gSkyCapture.sourceScale;
+
+    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gSkyCapture.outputUavIndex;
+    RWTexture2DArray<float4> output = outputHandle;
+    output[dispatchThreadId] = float4(radiance, 1.0);
 }
 
 // ===== スカイ(SkyView LUT)→ キューブマップ(Procedural SkyLight)=====

@@ -38,6 +38,8 @@ namespace ZenEditor.App
             // 四角い枠アドナー(UseFloatingDockAdorner=true)ではなく、こちらの方が分かりやすい。
             Dock.Settings.DockSettings.UseFloatingDockAdorner = false;
             Dock.Settings.DockSettings.EnableWindowMagnetism = true;
+            // 浮かせたウィンドウをメインの DockControl へ戻すドロップ(別 DockControl 間のドッキング)を許可。
+            Dock.Settings.DockSettings.EnableGlobalDocking = true;
 
             // 1. プロジェクト(.znproj)を引数 or 既定パスから読み、その場所を起点にコンテンツルートを固定。
             //    仮想ルート/コンテンツフォルダは znproj 起点の固定相対(ZenProject の定数)。
@@ -56,6 +58,12 @@ namespace ZenEditor.App
             // (メイン)窓の Clipboard を遅延解決する。DI 解決される VM(Details パネル等)へ注入される。
             serviceCollection.AddSingleton<IClipboardService>(_ => new AvaloniaClipboard(
                 () => (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Clipboard));
+            // Operations 基盤(zen.exe / MCP からの制御 API)へ Avalonia 固有の UI スレッド実行と終了要求を供給。
+            {
+                var operationsBridge = new Operations.AvaloniaOperationsBridge();
+                serviceCollection.AddSingleton<ZenEditor.Operations.Hosting.IUiThreadInvoker>(operationsBridge);
+                serviceCollection.AddSingleton<ZenEditor.Operations.Editor.IEditorLifetime>(operationsBridge);
+            }
 
             // 3. 外部プラグイン探索（Plugins/ フォルダの IModule）→ 隔離付き RegisterServices。
             //    本体機能(AppIntegrationModule + 各機能モジュール)は上の RegisterModules で登録済み。
@@ -120,7 +128,21 @@ namespace ZenEditor.App
 
                 void OpenLink() => shell.Open(linkPath);
             });
+            // ランタイム応答(ConsoleCommandResult / ViewportCaptureReady)の購読を接続前に張る。
+            _ = _services.GetRequiredService<ZenEditor.Operations.Editor.Handlers.RuntimeRequestBridge>();
             _channel.Start();
+
+            // 5b. 制御 API(JSON-RPC)を listen し、発見ファイル(<Project>/Saved/operations.<pid>.json)を出す。
+            //     終了時はコンテナの DisposeAsync が host を破棄してファイルを消す。
+            //     --allow-eval はここで capability に変換する(クライアントから有効化する手段は無い)。
+            {
+                var operationsHost = _services.GetRequiredService<ZenEditor.Operations.Editor.EditorOperationsHost>();
+                if (Array.Exists(Environment.GetCommandLineArgs(), a => a == "--allow-eval"))
+                {
+                    operationsHost.EnableCapability("eval");
+                }
+                operationsHost.Start();
+            }
 
             // 埋め込みランタイム exe を解決する。RuntimeSettings(PerUser)に明示パスがあればそれ、
             // 空ならエディタと同じ構成の dev レイアウト(binaries/win64/<config>/)。見つからなければ例外 →
@@ -171,6 +193,7 @@ namespace ZenEditor.App
             {
                 // 6. シェル ViewModel 構築（ドック/ビューポートを含む）
                 var mainViewModel = _services.GetRequiredService<MainWindowViewModel>();
+                mainViewModel.EnsureUntitledLevel(); // 初回起動 = 名称未設定の空レベル(Save で名前を付けて保存)
 
                 // アセットプレビュー(StaticMesh ダブルクリック)は **メッシュごとに 1 タブ**で
                 // EditorTabWindow に開く(同アセット再クリックは前面化)。サービスはシェル(Views)を

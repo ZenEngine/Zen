@@ -23,5 +23,14 @@ namespace ZenEditor.Material.Model
         /// Alpha ピンは加算強度(rgb に乗算)。現状 unlit。
         /// </summary>
         Additive = 3,
+
+        /// <summary>
+        /// 単層水(海洋専用。UE の Single Layer Water と同形)。ラスタ・屈折・ライティングの骨格は
+        /// エンジンテンプレート(OceanWaterPixelStage)が持ち、グラフは水の物性だけを返す:
+        /// Base Color = 散乱色(deep)/ Roughness / Normal(FFT 解析法線への摂動)/ Emissive +
+        /// 水専用ピン(Absorption / Refraction / SSS / Foam)。OceanComponent の Material 参照からのみ
+        /// 消費される(通常メッシュに貼ると診断マゼンタ)。cook は forward chunk だけを焼く。
+        /// </summary>
+        SingleLayerWater = 4,
     }
 }

@@ -1,0 +1,42 @@
+#include "DecalNode.h"
+#include "../PipelineCommon.h"
+#include "../InternalProducts.h"
+
+#include "../../GBuffer/DecalPass.h"
+
+#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+
+namespace zen
+{
+	void DecalNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
+	{
+		builder.Phase(RenderPhase::AfterGBuffer, 0).Requires<GBufferProduct>().Modifies<GBufferProduct>();
+	}
+
+	DecalNode::DecalNode(const RenderPipelineBuildContext& context)
+		: _device{ context.device }
+	{
+		_decalPass = std::make_unique<DecalPass>(context.device, context.shaders, context.psoCache);
+	}
+
+	DecalNode::~DecalNode()
+	{
+
+	}
+
+	void DecalNode::BuildGraph(RenderPipelineContext& ctx)
+	{
+		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
+
+		// G-Buffer 生成直後(まだ誰も読んでいない区間)にデカールを合成する。SSAO は G-Buffer 法線を
+		// 読むため、法線を書き換える本パスは必ず SSAO より前。可視デカール 0 個は内部で no-op。
+		if (ctx.scene == nullptr || _decalPass == nullptr || GCVarDecal.Get() == 0)
+		{
+			return;
+		}
+		_decalPass->AddPass(ctx.graph, gbufferProduct.textures, ctx.view, ctx.scene->GetDecalFeature());
+	}
+
+}

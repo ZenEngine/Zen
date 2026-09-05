@@ -3,9 +3,11 @@
 #include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResLevel.h>
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnEngine/Assets/ResUiLayout.h>
@@ -23,5 +25,7 @@ namespace zen
 		resources.RegisterResourceType<ResAnimClip>();
 		resources.RegisterResourceType<ResUiLayout>();
 		resources.RegisterResourceType<ResPrefab>();
+		resources.RegisterResourceType<ResLevel>();
+		resources.RegisterResourceType<ResTerrain>();
 	}
 }

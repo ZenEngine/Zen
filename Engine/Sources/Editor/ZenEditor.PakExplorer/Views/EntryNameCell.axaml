@@ -1,0 +1,19 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:vm="clr-namespace:ZenEditor.PakExplorer.ViewModels"
+             x:Class="ZenEditor.PakExplorer.Views.EntryNameCell"
+             x:DataType="vm:EntryRowViewModel">
+    <!-- Name 列のセル: 種別グリフ + 名前(検索語をハイライト。HighlightTextBlock は ZenEditor.Controls の共通部品)。 -->
+    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="4,0">
+        <TextBlock Text="{Binding Glyph}"
+                   FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                   FontSize="13"
+                   VerticalAlignment="Center"
+                   Foreground="{DynamicResource ZenTextDimBrush}" />
+        <c:HighlightTextBlock Text="{Binding RelativePath}"
+                              SearchText="{Binding $parent[TreeDataGrid].DataContext.SearchText}"
+                              VerticalAlignment="Center"
+                              TextTrimming="CharacterEllipsis" />
+    </StackPanel>
+</UserControl>

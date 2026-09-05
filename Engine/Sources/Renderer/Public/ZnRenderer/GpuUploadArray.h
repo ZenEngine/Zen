@@ -2,6 +2,7 @@
 #include <ZnRhi/Rhi.h>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace zen
 {
@@ -9,13 +10,17 @@ namespace zen
 	* POD レコード配列を bindless SRV で公開する Upload 常駐バッファ(旧 DeferredRenderer::SetLights の
 	* grow+upload を一般化)。
 	*
-	* MaxFramesInFlight 本のリングで多重化する: GPU は最大 (MaxFramesInFlight-1) フレーム前の
-	* コマンドを実行中なので、単一バッファへの毎フレーム memcpy は「実行中の読み取りへの上書き」
-	* になる(内容が同一なら無害だが、変化した瞬間に破れたデータを読む=ちらつき)。Upload のたびに
-	* スロットを進め、Srv() は最後に書いたスロットを返す。変更時のみ Upload でも毎フレーム Upload
-	* でも安全(record 側は Srv() を毎回引き直す規約 — キャッシュ禁止)。
+	* GPU は最大 (MaxFramesInFlight-1) フレーム前のコマンドを実行中なので、単一バッファへの memcpy は
+	* 「実行中の読み取りへの上書き」になる(内容が変化した瞬間に破れたデータを読む=ちらつき)。
+	* そこで Upload のたびに**別スロット**へ書き、Srv() は最後に書いたスロットを返す。
 	*
-	* 容量不足はスロット単位で再生成して SRV を取り直す。count==0 はバッファ温存で count だけ 0
+	* スロットの回収は**フレーム番号**で判定する(Device::FrameCount。BeginFrame(N) は N-MaxFramesInFlight の
+	* GPU 完了を待つので、フレーム F で書いたスロットは F+MaxFramesInFlight 以降に安全に再利用できる)。
+	* 固定 N 本のリングを「Upload 回数」で回すと、1 フレームに複数回 Upload したとき(複数ライトの同時更新・
+	* 複数ビューからの毎ビュー Upload)に GPU が読んでいる最中のスロットへ書いてしまうため、回収可能な
+	* スロットが無ければプールを増やす(定常状態では MaxFramesInFlight 〜 数本で安定する)。
+	*
+	* record 側は Srv() を毎回引き直す規約(キャッシュ禁止)。count==0 はバッファ温存で count だけ 0
 	* (シェーダはループしない)。
 	*/
 	template<typename TRecord>
@@ -45,8 +50,25 @@ namespace zen
 			{
 				return;
 			}
-			_cursor = (_cursor + 1) % rhi::MaxFramesInFlight;
-			Slot& slot{ _slots[_cursor] };
+			const uint64_t frame{ _device.FrameCount() };
+
+			// 回収可能なスロット(最後に GPU へ渡したフレームから MaxFramesInFlight 以上経過)を探す。
+			// 同フレームで既に書いたスロットは GPU が(既に記録したコマンドで)読み得るので再利用しない。
+			size_t slotIndex{ _slots.size() };
+			for (size_t i{ 0 }; i < _slots.size(); ++i)
+			{
+				const Slot& slot{ _slots[i] };
+				if (!slot.used || slot.lastFrame + rhi::MaxFramesInFlight <= frame)
+				{
+					slotIndex = i;
+					break;
+				}
+			}
+			if (slotIndex == _slots.size())
+			{
+				_slots.emplace_back();
+			}
+			Slot& slot{ _slots[slotIndex] };
 			if (count > slot.capacity)
 			{
 				if (slot.buffer.IsValid()) { _device.DestroyBuffer(slot.buffer); }
@@ -58,11 +80,16 @@ namespace zen
 				slot.srv = _device.GetSrvIndex(slot.buffer);
 				slot.capacity = count;
 			}
-			// スロットは MaxFramesInFlight 周期で再利用 = その GPU 読み取りは BeginFrame の fence で完了済み。
 			std::memcpy(_device.GetMappedAddress(slot.buffer), records, static_cast<size_t>(count) * sizeof(TRecord));
+			slot.used = true;
+			slot.lastFrame = frame;
+			_current = static_cast<uint32_t>(slotIndex);
 		}
 
-		[[nodiscard]] uint32_t Srv() const noexcept { return _slots[_cursor].srv; }
+		[[nodiscard]] uint32_t Srv() const noexcept
+		{
+			return _slots.empty() ? rhi::InvalidBindlessIndex : _slots[_current].srv;
+		}
 		[[nodiscard]] uint32_t Count() const noexcept { return _count; }
 
 	private:
@@ -71,11 +98,13 @@ namespace zen
 			rhi::BufferHandle buffer{};
 			uint32_t srv{ rhi::InvalidBindlessIndex };
 			uint32_t capacity{ 0 };
+			uint64_t lastFrame{ 0 }; // 最後に書いた(= GPU へ渡した)フレーム番号
+			bool used{ false };
 		};
 
 		rhi::Device& _device;
-		Slot _slots[rhi::MaxFramesInFlight]{};
-		uint32_t _cursor{ 0 };
+		std::vector<Slot> _slots{};
+		uint32_t _current{ 0 };
 		uint32_t _count{ 0 };
 	};
 }

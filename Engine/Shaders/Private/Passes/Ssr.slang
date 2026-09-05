@@ -124,13 +124,6 @@ float LinearViewZ(float depth)
     return gSsr.nearPlane / max(depth, 1.0e-7);
 }
 
-// スクリーン座標駆動の擬似乱数(interleaved gradient noise + フレーム位相)。TAA が時間方向に均す。
-float InterleavedNoise(float2 pixel, uint offset)
-{
-    const float2 shifted = pixel + float2(offset * 5.588238, offset * 5.588238);
-    return frac(52.9829189 * frac(dot(shifted, float2(0.06711056, 0.00583715))));
-}
-
 //----------------------------------------------------------------------
 // GGX VNDF サンプリング([Heitz 2018])— SampleGgxVndf / SmithG1 / BuildOrthonormalBasis は
 // ZnShaders.Core.Sampling(正典)。ここに残すのは SSR 固有の D(resolve 重みの数値と一体)のみ。
@@ -331,8 +324,8 @@ void CsSsrTrace(uint3 dispatchThreadId : SV_DispatchThreadID)
         float3 bitangent;
         BuildOrthonormalBasis(normal, tangent, bitangent);
         const float3 viewTangent = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
-        const float2 u = float2(InterleavedNoise(float2(pixel), gSsr.frameIndex % 64),
-            InterleavedNoise(float2(pixel.yx), (gSsr.frameIndex * 3 + 1) % 64));
+        const float2 u = float2(InterleavedGradientNoise(float2(pixel), gSsr.frameIndex % 64),
+            InterleavedGradientNoise(float2(pixel.yx), (gSsr.frameIndex * 3 + 1) % 64));
         const float3 halfTangent = SampleGgxVndf(viewTangent, alpha, u);
         const float3 halfWorld = tangent * halfTangent.x + bitangent * halfTangent.y + normal * halfTangent.z;
         rayDir = reflect(-view, halfWorld);
@@ -436,7 +429,7 @@ void CsSsrResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     // タップ半径: ラフネスに比例(ミラーは実質自タップのみ)。ノイズで回転しバンディングを散らす。
     const float tapRadius = roughness * 14.0;
-    const float rotation = InterleavedNoise(float2(pixel), (gSsr.frameIndex * 7 + 3) % 64) * 2.0 * PI;
+    const float rotation = InterleavedGradientNoise(float2(pixel), (gSsr.frameIndex * 7 + 3) % 64) * 2.0 * PI;
     const float cosR = cos(rotation);
     const float sinR = sin(rotation);
 

@@ -95,9 +95,23 @@ namespace zen
 		binding.usesVertexStage = material.UsesVertexStage();
 		const Span<const std::byte> vertexShader{ material.VertexShader() };
 
-		// ---- 半透明(Translucent/Additive): forward PSO だけを結線し、G-Buffer 系は作らない
-		//      (pipeline を無効のままにする = MeshFeature が GBuffer/シャドウ提出をスキップし、
-		//      MeshletPathSupported が false へ倒れる。TranslucencyPass.md §5)。
+		// ---- 半透明(Translucent/Additive)と SingleLayerWater: forward PSO だけを結線し、
+		//      G-Buffer 系は作らない(pipeline を無効のままにする = MeshFeature が GBuffer/シャドウ
+		//      提出をスキップし、MeshletPathSupported が false へ倒れる。TranslucencyPass.md §5)。
+		//      水は通常メッシュに貼られても安全: 生成 PS(OceanWaterPixelStage)がスロット magic
+		//      不一致で診断マゼンタを返す(bindless の誤参照へ踏み込まない)。海(OceanFeature)側は
+		//      この binding の forwardPipeline / paramOffset を SyncOcean 経由で流用する。
+		if (material.IsWater())
+		{
+			// 水面: WaterForward(深度 + velocity MRT)の PSO だけを結線。cook 失敗 = 無効のまま(海側が組み込み
+			// 既定水面へ倒す。通常メッシュに貼られた場合は Water リストで診断マゼンタ)。
+			binding.water = true;
+			binding.forwardPipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ForwardPixelShader(), MaterialVertexPath::WaterForward, vertexShader);
+			_bindings.emplace(guid, binding);
+			_resources.EvictCpuBulk(materialId);
+			return binding;
+		}
 		if (material.IsTranslucent())
 		{
 			binding.translucent = true;

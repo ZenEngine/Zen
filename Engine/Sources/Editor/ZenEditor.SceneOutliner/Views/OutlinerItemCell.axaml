@@ -8,6 +8,13 @@
         <Style Selector="ui|HighlightTextBlock.derived">
             <Setter Property="Foreground" Value="#6FB6FF" />
         </Style>
+        <!-- 階層合成で隠れている行は薄く、永続フラグ(Visible=false)は斜体で「一時非表示」と区別する。 -->
+        <Style Selector="ui|HighlightTextBlock.hidden">
+            <Setter Property="Opacity" Value="0.55" />
+        </Style>
+        <Style Selector="ui|HighlightTextBlock.persistentHidden">
+            <Setter Property="FontStyle" Value="Italic" />
+        </Style>
     </UserControl.Styles>
     <Panel>
         <!-- 通常表示: 検索語ハイライト付き。編集中(IsEditing)は隠す。
@@ -15,6 +22,8 @@
         <ui:HighlightTextBlock VerticalAlignment="Center"
                                Text="{Binding DisplayName}"
                                Classes.derived="{Binding IsDerived}"
+                               Classes.hidden="{Binding IsHiddenInHierarchy}"
+                               Classes.persistentHidden="{Binding IsPersistentlyHidden}"
                                IsVisible="{Binding !IsEditing}"
                                SearchText="{Binding DataContext.SearchText,
                                                     RelativeSource={RelativeSource AncestorType=TreeDataGrid}}" />

@@ -42,4 +42,14 @@ namespace zen
 		const ResPrefab& prefab,
 		EntityId parent,
 		const WorldTransform& transform);
+
+	/**
+	* レベル(cooked。ResLevel = PrefabProduct と同形)を World へ生成する。Prefab との違いは
+	* 「親なし・ルートは複数・トランスフォームは cooked の値のまま(上書きしない)」だけ。
+	* result.root は最初のルート、entities は全エンティティ(親→子の順)。
+	*/
+	[[nodiscard]] ZNENGINE_API PrefabSpawnResult SpawnLevel(
+		World& world,
+		ResourceManager& resources,
+		const ResPrefab& level);
 }

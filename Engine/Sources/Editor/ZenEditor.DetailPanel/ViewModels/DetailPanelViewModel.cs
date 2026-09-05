@@ -37,6 +37,9 @@ namespace ZenEditor.DetailPanel.ViewModels
         // 選択中の各対象のクラス(customization の解決キー。_targets と同順)。
         private List<ZnClass> _classes = new();
 
+        // 複数エンティティ選択(共通コンポーネント型ごとのグループ表示)。単一は _entity。
+        private List<Entity> _entities = new();
+
         // 現在表示中のレイアウト(1 リビルド分。コンポーネント別グループ表示ではコンポーネントごとに 1 つ)。
         // 次のリビルドで新レイアウトへ交換した後に破棄する = customization が OwnDisposable へ預けた
         // 購読はリビルドを跨いで残らない。検索の再平坦化(Rebuild)では破棄しない。
@@ -108,6 +111,20 @@ namespace ZenEditor.DetailPanel.ViewModels
             _clipboard = clipboard;
             _scene = scene;
             _factory = factory;
+            if (_scene != null)
+            {
+                // 永続の可視フラグの外部変更(Undo 等)をヘッダへ反映する(該当エンティティのときだけ)。
+                _scene.Edited += batch =>
+                {
+                    foreach (ISceneChange change in batch.Changes)
+                    {
+                        if (change.Kind == SceneChangeKind.VisibilityChanged && _entity != null && change.Entity == _entity.Id)
+                        {
+                            RefreshEntityVisible();
+                        }
+                    }
+                };
+            }
 
             // スキーマのライブ更新(C# ホットリロード → overlay)で表示を作り直す。配置済みの
             // ComponentInstance は生成時の ZnClass を持ち続けるため、これが無いと古い定義のまま。
@@ -142,6 +159,13 @@ namespace ZenEditor.DetailPanel.ViewModels
                 SetEntity(entity);
                 return;
             }
+            // 複数エンティティ選択: 全員が持つコンポーネント型ごとにグループ化し、各グループを N 対象の
+            // 複数値編集にする(UE 型)。代表コンポーネント 1 個に潰すと Transform 以外が消えてしまう。
+            if (payloads.Count > 1 && payloads.All(p => p is Entity))
+            {
+                SetEntities(payloads.Cast<Entity>().ToList());
+                return;
+            }
 
             var targets = new List<(ZnClass, IPropertyTarget)>();
             foreach (object payload in payloads)
@@ -166,10 +190,68 @@ namespace ZenEditor.DetailPanel.ViewModels
         public void SetEntity(Entity entity)
         {
             _entity = entity;
+            _entities = new List<Entity>();
             _fields = Array.Empty<Property>();
             _targets = new List<IPropertyTarget>();
             _classes = new List<ZnClass>();
             ObjectTitle = entity.Name;
+            OnPropertyChanged(nameof(CanAddComponents));
+            OnPropertyChanged(nameof(HasEntityHeader));
+            OnPropertyChanged(nameof(EntityVisible));
+            RebuildAll();
+        }
+
+        // ----- Entity ヘッダ(永続の可視フラグ。Docs/Design/EntityVisibility.md §5-1)-----
+
+        /// <summary>単一エンティティ選択時にヘッダ(Visible チェック)を出す。</summary>
+        public bool HasEntityHeader => _entity != null;
+
+        /// <summary>
+        /// 永続の可視フラグ(<see cref="Entity.Visible"/>)。document があれば <see cref="SetEntityVisible"/>(Undo 可・Dirty)、
+        /// 無ければ(モック)直接書く。一時非表示(Outliner の目アイコン)とは別物。
+        /// </summary>
+        public bool EntityVisible
+        {
+            get => _entity?.Visible ?? true;
+            set
+            {
+                if (_entity == null || _entity.Visible == value)
+                {
+                    return;
+                }
+                if (Document is { } doc && doc.Index.TryGetEntity(_entity.Id, out _))
+                {
+                    doc.ApplyLocalChange(new SetEntityVisible(_entity.Id, value));
+                }
+                else
+                {
+                    _entity.Visible = value;
+                }
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>外部(Undo/Outliner)で永続フラグが変わったときの表示更新(SceneService.Edited から呼ぶ)。</summary>
+        public void RefreshEntityVisible() => OnPropertyChanged(nameof(EntityVisible));
+
+        /// <summary>
+        /// 複数エンティティを、**全エンティティに共通するコンポーネント型**ごとにグループ化して表示する。
+        /// 各グループは N 個の対象(各エンティティの同型コンポーネント)を持ち、値が割れていれば「複数の値」。
+        /// Add/Remove Component は出さない(構造編集は単一選択のみ)。
+        /// </summary>
+        public void SetEntities(IReadOnlyList<Entity> entities)
+        {
+            if (entities.Count == 1)
+            {
+                SetEntity(entities[0]);
+                return;
+            }
+            _entity = null;
+            _entities = entities.ToList();
+            _fields = Array.Empty<Property>();
+            _targets = new List<IPropertyTarget>();
+            _classes = new List<ZnClass>();
+            ObjectTitle = $"{entities.Count} entities";
             OnPropertyChanged(nameof(CanAddComponents));
             RebuildAll();
         }
@@ -191,6 +273,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         public void SetFields(string title, IReadOnlyList<Property> fields, IPropertyTarget target)
         {
             _entity = null;
+            _entities = new List<Entity>();
             OnPropertyChanged(nameof(CanAddComponents));
             _classes = new List<ZnClass>();
             _targets = new List<IPropertyTarget> { target };
@@ -203,6 +286,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         public void SetObjects(IReadOnlyList<(ZnClass Class, IPropertyTarget Target)> targets)
         {
             _entity = null;
+            _entities = new List<Entity>();
             OnPropertyChanged(nameof(CanAddComponents));
             // クラスは customization の解決キーとして保持する(フィールドの積集合だけ取って捨てない)。
             var classes = new List<ZnClass>(targets.Count);
@@ -309,7 +393,9 @@ namespace ZenEditor.DetailPanel.ViewModels
 
             _root = _entity != null
                 ? BuildComponentGroups(_entity)
-                : BuildFlat();
+                : _entities.Count > 0
+                    ? BuildCommonComponentGroups(_entities)
+                    : BuildFlat();
             if (hadTree)
             {
                 ApplyExpanded(_root, expanded, known);
@@ -399,6 +485,57 @@ namespace ZenEditor.DetailPanel.ViewModels
                     ? DetailRowBuilder.Build(
                         Context(), BuildLayout(Context(), new[] { cls }, fields, target), prefix, depth: 1)
                     : DetailRowBuilder.Build(Context(), fields, target, prefix, depth: 1);
+                foreach (DetailRow cat in cats)
+                {
+                    header.Children.Add(cat);
+                }
+                rows.Add(header);
+            }
+            return rows;
+        }
+
+        /// <summary>
+        /// 複数エンティティの共通コンポーネント型ごとの見出し + 配下は N 対象の複数値編集。
+        /// 型の順序は先頭エンティティのコンポーネント順(Transform が先頭に来る通常配置を保つ)。
+        /// 同型が 1 エンティティに複数付く場合は先頭のものを代表にする(Add Component は 1 エンティティ 1 型)。
+        /// 見出しに Component を載せない = 削除ボタンは出ない(構造編集は単一選択のみ)。
+        /// </summary>
+        private List<DetailRow> BuildCommonComponentGroups(IReadOnlyList<Entity> entities)
+        {
+            var rows = new List<DetailRow>();
+            foreach (ComponentInstance lead in entities[0].Components)
+            {
+                ZnClass cls = LatestClass(lead.Type);
+                var targets = new List<IPropertyTarget>(entities.Count);
+                bool inAll = true;
+                foreach (Entity e in entities)
+                {
+                    ComponentInstance? match = e.Components.FirstOrDefault(c => LatestClass(c.Type).Id == cls.Id);
+                    if (match == null)
+                    {
+                        inAll = false;
+                        break;
+                    }
+                    targets.Add(new DocumentTarget(match.Values));
+                }
+                if (!inAll || rows.Any(r => r.Key == "@comp:multi:" + cls.Id))
+                {
+                    continue;
+                }
+                string prefix = "@comp:multi:" + cls.Id + "/";
+                var header = new DetailRow
+                {
+                    Kind = DetailRowKind.ComponentHeader,
+                    Header = lead.Name,
+                    IsExpandable = true,
+                    IsExpanded = true,
+                    Key = "@comp:multi:" + cls.Id,
+                };
+                IReadOnlyList<Property> fields = _registry.GetAllFields(cls);
+                List<DetailRow> cats = _customizations != null
+                    ? DetailRowBuilder.Build(
+                        Context(), BuildLayout(Context(), new[] { cls }, fields, targets), prefix, depth: 1)
+                    : DetailRowBuilder.Build(Context(), fields, targets, prefix, depth: 1);
                 foreach (DetailRow cat in cats)
                 {
                     header.Children.Add(cat);

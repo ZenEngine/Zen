@@ -1,0 +1,259 @@
+#include "PipelineCommon.h"
+#include "../Shadow/CascadedShadowRenderer.h"
+#include "../Shadow/LocalShadowRenderer.h"
+#include "../RayTracing/ProbeBakePass.h"
+#include "../Debug/DebugViewPass.h" // DebugViewMode
+#include <ZnRenderCore/RenderView.h>
+#include <ZnCore/Math/Vector4.h>
+#include <cstring>
+
+namespace zen
+{
+	CVarInt GCVarHzbMip(u8"r.Hzb.Mip", 0, u8"Hi-Z 可視化で表示するミップレベル(0=最詳細)");
+	CVarInt GCVarAutoExposure(u8"r.AutoExposure", 1, u8"自動露出: 0=Manual 1=Histogram");
+	CVarFloat GCVarExposureCompensation(u8"r.AutoExposure.Compensation", 0.0f,
+		u8"露出補正(EV。+で明るく)。シーンごとの見た目チューニング用");
+	CVarInt GCVarSkyLight(u8"r.SkyLight", 1, u8"スカイライト(空からのIBL): 0=Off 1=On");
+	CVarInt GCVarSsaoQuality(u8"r.SSAO.Quality", 3, u8"SSAO: 0=Off 1=Low 2=Medium 3=High 4=Ultra");
+	CVarInt GCVarSsr(u8"r.SSR", 1, u8"Screen-Space Reflections: 0=Off 1=On");
+	CVarInt GCVarDecal(u8"r.Decal", 1, u8"G-Buffer デカール: 0=Off 1=On");
+	CVarInt GCVarSss(u8"r.SSS", 1, u8"肌のサブサーフェス散乱: 0=Off 1=On");
+	CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
+	CVarInt GCVarShadowMeshlet(u8"r.Shadow.Meshlet", 1,
+		u8"シャドウのメッシュレット GPU 駆動描画(r.VisBuffer 有効時のみ): 0=レガシー packet 1=meshlet");
+	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 0.0f,
+		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。0 = LOD0 固定(最も安全)");
+	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
+		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
+	CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 0,
+		u8"CSM カスケードのメッシュレットオクルージョン: 0=Off 1=二相(前フレームシャドウ HZB。SPD 固定費あり) "
+		u8"2=シーン深度再投影(GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。注意: 深度に無い受光面="
+		u8"フォワード半透明への影は落とせない・GPU フィット SDSM 時は無効)");
+	CVarInt GCVarVisBuffer(u8"r.VisBuffer", 0, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off 1=On");
+	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 1.0f,
+		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0");
+	CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
+		u8"VisBuffer GPU オクルージョンカリング(前フレーム Hi-Z): 0=Off 1=On");
+	CVarInt GCVarVisBufferOcclusionDebug(u8"r.VisBuffer.OcclusionDebug", 0,
+		u8"debug: カリングせず occlusion 判定を記録し Meshlet 可視化(viewport.viewmode 15)で赤塗り(見えているのに消える物の可視化): 0=Off 1=On");
+	CVarInt GCVarVisBufferOcclusionTwoPhase(u8"r.VisBuffer.Occlusion.TwoPhase", 1,
+		u8"VisBuffer 二相オクルージョン(Phase B): 0=単相(Phase A) 1=二相(既定)");
+	CVarInt GCVarVisBufferOcclusionMinTexels(u8"r.VisBuffer.Occlusion.MinHzbTexels", 32,
+		u8"occlusion をスキップする粗さ閾値(この mip で HZB がこの値未満なら可視扱い)。大=保守的");
+	CVarInt GCVarVisBufferClusterLod(u8"r.VisBuffer.ClusterLod", 1,
+		u8"クラスタ LOD DAG cut: 0=LOD0固定(全細) 1=per-cluster cut(近細/遠粗)");
+	CVarInt GCVarVisBufferSwRaster(u8"r.VisBuffer.SwRaster", 0,
+		u8"VisBuffer ソフトウェアラスタ(Nanite 型・要 Int64Atomics): 0=Off(HW) 1=全 SW 2=ハイブリッド(小=SW/大=HW)");
+	CVarFloat GCVarVisBufferSwPixelThreshold(u8"r.VisBuffer.SwPixelThreshold", 8.0f,
+		u8"ハイブリッド SW/HW 分類閾値(px)。投影半径がこれ未満のクラスタは SW ラスタ、以上は HW");
+	CVarInt GCVarBloom(u8"r.Bloom", 1, u8"Bloom(しきい値なしピラミッド): 0=Off 1=On");
+	CVarInt GCVarDof(u8"r.DOF", 1, u8"被写界深度: 0=Off 1=view 設定に従う 2=強制 On(r.DOF.* の値)");
+	CVarFloat GCVarDofFocusDistance(u8"r.DOF.FocusDistance", 5.0f, u8"強制 On 時の合焦距離(m)");
+	CVarFloat GCVarDofFStop(u8"r.DOF.FStop", 2.8f, u8"強制 On 時の F 値");
+	CVarFloat GCVarDofFocalLength(u8"r.DOF.FocalLength", 50.0f, u8"強制 On 時の焦点距離(mm)");
+	CVarInt GCVarDofDebugView(u8"r.DOF.DebugView", 0, u8"DOF デバッグ: 0=通常 1=CoC(R=near G=far)");
+	CVarInt GCVarDofTemporal(u8"r.DOF.Temporal", 1, u8"DOF far/near 層の時間蓄積: 0=Off 1=On");
+	CVarInt GCVarDofScatter(u8"r.DOF.Scatter", 1, u8"DOF 輝点 scatter(残差スプライト): 0=Off 1=On");
+	CVarInt GCVarMotionBlur(u8"r.MotionBlur", 1, u8"モーションブラー: 0=Off 1=view 設定に従う 2=強制 On(r.MotionBlur.* の値)");
+	CVarFloat GCVarMotionBlurShutter(u8"r.MotionBlur.Shutter", 0.5f, u8"強制 On 時のシャッター開放割合(0.5=180°)");
+	CVarInt GCVarMotionBlurDebugView(u8"r.MotionBlur.DebugView", 0, u8"モーションブラーデバッグ: 0=通常 1=速度(RG=|v| B=タイル最大)");
+	CVarInt GCVarOcean(u8"r.Ocean", 1, u8"FFT 海洋: 0=Off(cut を空にする) 1=On");
+	CVarInt GCVarOceanResolution(u8"r.Ocean.Resolution", 0, u8"FFT 解像度の上書き(0=コンポーネント値 / 128 / 256 / 512)");
+	CVarInt GCVarOceanDebugView(u8"r.Ocean.DebugView", 0, u8"海洋デバッグ表示: 0=通常 1=変位 2=foam");
+	CVarInt GCVarOceanForward(u8"r.Ocean.Forward", 1,
+		u8"海洋の半透明 forward(屈折/吸収/水中色。M2): 0=不透明 VisBuffer(旧経路) 1=半透明");
+	CVarInt GCVarOceanQuality(u8"r.Ocean.Quality", 2,
+		u8"海洋の品質段階: 0=Low(N≤128・遠景ノード 4 フレームに 1 回) 1=Medium(N≤256・2 フレームに 1 回) 2=High(毎フレーム)");
+	CVarInt GCVarOceanHiZ(u8"r.Ocean.HiZ", 1, u8"水面 SSR の Hi-Z トレース: 0=線形 24 歩(旧) 1=不透明深度の Hi-Z で画面全域");
+	CVarInt GCVarOceanAerialPerspective(u8"r.Ocean.AerialPerspective", 1, u8"水面に大気パースペクティブ LUT を掛ける: 0=Off 1=On");
+	CVarFloat GCVarShadowDistance(u8"r.Shadow.Distance", 60.0f, u8"シャドウの最大距離(m)。以遠はフェード");
+	CVarInt GCVarShadowVisualize(u8"r.Shadow.Visualize", 0,
+		u8"カスケード可視化(色分けティント 0=赤 1=緑 2=青 3=黄): 0=Off 1=On");
+	CVarInt GCVarShadowSdsm(u8"r.Shadow.SDSM", 1,
+		u8"SDSM(深度リダクションでカスケードを可視深度へタイトフィット): 0=Off 1=On");
+	CVarInt GCVarShadowSdsmGpu(u8"r.Shadow.SDSM.Gpu", 1,
+		u8"真 SDSM(GPU カスケードフィット・遅延ゼロ): 0=CPU readback(3F 遅延+ガード) 1=GPU フィット");
+	CVarInt GCVarDebugLightingSpheres(u8"r.DebugLightingSpheres", 0,
+		u8"ライティング参照スフィア: 0=Off 1=鏡面 2=Diffuse+Specular 3=roughnessグラデ列");
+	CVarInt GCVarAA(u8"r.AA", 1, u8"アンチエイリアシング: 0=Off 1=TAA 2=FXAA");
+	CVarInt GCVarPathTracer(u8"r.PathTracer", 0,
+		u8"リファレンス・パストレーサ: 0=Off 1=On(DXR 必須。NEE+MIS・プログレッシブ蓄積)");
+	CVarInt GCVarPathTracerBounces(u8"r.PathTracer.Bounces", 4,
+		u8"パストレーサの最大バウンス数(1=直接光のみ)");
+	CVarFloat GCVarPathTracerClamp(u8"r.PathTracer.Clamp", 0.0f,
+		u8"パス放射輝度の上限(ファイアフライ抑制。0=クランプなし=完全無バイアス)");
+	CVarInt GCVarHistoryDebug(u8"r.HistoryDebug", 0,
+		u8"履歴バッファ検証: 0=Off 1=Accumulate(残像) 2=ReprojectedAccumulate(再投影蓄積)");
+	CVarInt GCVarCloudForceScene(u8"r.cloud.forceScene", 0,
+		u8"デバッグ: 1 でシーン側の雲無効設定(プレビュー等)と VolumetricCloudComponent 不在を無視して既定パラメータで雲と雲影を積む");
+	CVarInt GCVarVolumetricFog(u8"r.VolumetricFog", 1, u8"Volumetric Fog(froxel): 0=Off 1=On");
+	CVarInt GCVarFogDebugView(u8"r.Fog.DebugView", 0, u8"フォグのデバッグ表示: 0=通常 1=透過率 2=in-scatter 3=密度");
+	CVarInt GCVarVolumetricClouds(u8"r.VolumetricClouds", 1,
+		u8"ボリューメトリック雲: 0=Off 1=On 2=DimensionalProfile可視化 3=NoiseComposite可視化 4=Density可視化");
+	CVarInt GCVarClusteredLighting(u8"r.Lighting.Clustered", 1,
+		u8"Clustered Deferred のポイントライトカリング: 0=Off(全画素ブルート) 1=On(froxel リスト)");
+	CVarInt GCVarSelectionOutline(u8"r.SelectionOutline", 1, u8"選択アウトライン表示: 0=Off 1=On");
+	CVarInt GCVarGiShowProbes(u8"r.GI.ShowProbes", 0,
+		u8"プローブボリュームのデバッグ球: 0=Off 1=On(gi.bakevolume 後。ベイク中も進捗が見える)");
+
+	AaMode GetAaMode()
+	{
+		const int32_t v{ GCVarAA.Get() };
+		return (v >= 0 && v <= 2) ? static_cast<AaMode>(v) : AaMode::Off;
+	}
+
+	/** 正射影ビューか(m[11]==0。GridPass/スカイ/雲と同じ判定)。 */
+	bool IsOrthographicView(const RenderView& view)
+	{
+		float m[16];
+		std::memcpy(m, &view.ViewToClip(), sizeof(m));
+		return m[11] == 0.0f;
+	}
+
+
+	ShadowLightingParams MakeShadowLightingParams(CascadedShadowRenderer& csm,
+		LocalShadowRenderer& local, const uint32_t debugCascades)
+	{
+		ShadowLightingParams params{};
+		params.normalBiasScale = csm.Settings().normalBiasScale;
+		params.distance = csm.Settings().distance;
+		params.invResolution = 1.0f / static_cast<float>(csm.Settings().resolution);
+		params.debugCascades = debugCascades;
+		params.spotInvResolution = 1.0f / static_cast<float>(local.Settings().spotResolution);
+		params.spotNormalOffset = local.Settings().spotNormalOffset;
+		params.spotNearZ = local.Settings().spotNearZ;
+		params.pointBias = local.Settings().pointBias;
+		return params;
+	}
+
+
+	void FillShadowLightingConstants(shadergen::gLightingConstantsCB& constants, const ShadowOutput& sunShadow,
+		const LocalShadowOutput& localShadow, const ShadowLightingSrvs& srvs, const ShadowLightingParams& params)
+	{
+		// ---- CSM(count==0 は全フィールド 0 のまま=シェーダ側でシャドウ無効)。 ----
+		// 真 SDSM: 有効時 shadowMatrices/TexelSizes/Splits は未充填(シェーダは shadowFitSrv 経由で
+		// フィットバッファを読む)。0xFFFFFFFF = 無効(生成構造体はゼロ初期化 = 0 は有効 index)。
+		constants.shadowFitSrv = srvs.fit;
+		if (sunShadow.count > 0)
+		{
+			constants.shadowMatrices[0] = sunShadow.cascades[0].viewProj;
+			constants.shadowMatrices[1] = sunShadow.cascades[1].viewProj;
+			constants.shadowMatrices[2] = sunShadow.cascades[2].viewProj;
+			constants.shadowMatrices[3] = sunShadow.cascades[3].viewProj;
+			constants.shadowTexelSizes = Vector4f{
+				sunShadow.cascades[0].texelWorldSize, sunShadow.cascades[1].texelWorldSize,
+				sunShadow.cascades[2].texelWorldSize, sunShadow.cascades[3].texelWorldSize };
+			constants.shadowMapIndices[0] = srvs.cascades[0];
+			constants.shadowMapIndices[1] = srvs.cascades[1];
+			constants.shadowMapIndices[2] = srvs.cascades[2];
+			constants.shadowMapIndices[3] = srvs.cascades[3];
+			constants.shadowSplits = Vector4f{
+				sunShadow.splits[0], sunShadow.splits[1], sunShadow.splits[2], sunShadow.splits[3] };
+			constants.shadowRangeNear = sunShadow.rangeNear;
+			constants.shadowNearPlane = sunShadow.nearPlane;
+			// 正射影ビュー(線形 reverse-Z)の距離復元。透視は 0 のまま(= near/depth)。
+			constants.shadowOrthoFar = sunShadow.orthoFar;
+			constants.shadowOrthoRange = sunShadow.orthoRange;
+			constants.shadowCascadeCount = sunShadow.count;
+			constants.shadowNormalBiasScale = params.normalBiasScale;
+			constants.shadowDistance = params.distance;
+			constants.shadowInvResolution = params.invResolution;
+			constants.shadowDebugCascades = params.debugCascades; // r.Shadow.Visualize
+		}
+		// ---- ローカルライトシャドウ(スポット先頭 4 灯 / ポイント先頭 1 灯)。 ----
+		for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
+		{
+			switch (i)
+			{
+			case 0: constants.spotShadowMatrices[0] = localShadow.spotMatrices[0]; constants.spotShadowMapIndices[0] = srvs.spots[0]; break;
+			case 1: constants.spotShadowMatrices[1] = localShadow.spotMatrices[1]; constants.spotShadowMapIndices[1] = srvs.spots[1]; break;
+			case 2: constants.spotShadowMatrices[2] = localShadow.spotMatrices[2]; constants.spotShadowMapIndices[2] = srvs.spots[2]; break;
+			default: constants.spotShadowMatrices[3] = localShadow.spotMatrices[3]; constants.spotShadowMapIndices[3] = srvs.spots[3]; break;
+			}
+		}
+		constants.spotShadowCount = localShadow.spotCount;
+		constants.spotShadowInvResolution = params.spotInvResolution;
+		constants.spotShadowNormalOffset = params.spotNormalOffset;
+		constants.spotShadowNearZ = params.spotNearZ;
+		if (localShadow.pointEnabled)
+		{
+			constants.pointShadowEnabled = 1u;
+			constants.pointShadowBias = params.pointBias;
+			constants.pointShadowMapIndices[0][0] = srvs.points[0];
+			constants.pointShadowMapIndices[0][1] = srvs.points[1];
+			constants.pointShadowMapIndices[0][2] = srvs.points[2];
+			constants.pointShadowMapIndices[0][3] = srvs.points[3];
+			constants.pointShadowMapIndices[1][0] = srvs.points[4];
+			constants.pointShadowMapIndices[1][1] = srvs.points[5];
+		}
+	}
+
+
+	ProbeVolumeLightingParams MakeProbeVolumeLightingParams(const ProbeBakePass& bake)
+	{
+		ProbeVolumeLightingParams params{};
+		if (!bake.VolumeSampleReady())
+		{
+			return params; // 完了時のみライティングへ供給(ベイク中は空 SH のまま)
+		}
+		params.indexGridSrv = bake.IndexGridSrv();
+		params.indexGridOffset = bake.IndexGridOffsetBytes();
+		params.brickMetaSrv = bake.BrickMetaSrv();
+		params.brickMetaOffset = bake.BrickMetaOffsetBytes();
+		params.poolSrv = bake.PoolSrv();
+		params.gridOrigin = bake.GridOrigin();
+		params.cellSize = bake.CellSizeWs();
+		params.normalBias = bake.NormalBiasWs();
+		params.gridCount[0] = bake.CellCounts()[0];
+		params.gridCount[1] = bake.CellCounts()[1];
+		params.gridCount[2] = bake.CellCounts()[2];
+		return params;
+	}
+
+	void FillProbeVolumeLightingConstants(shadergen::gLightingConstantsCB& constants, const ProbeVolumeLightingParams& params)
+	{
+		constants.probeIndexGridIndex = params.indexGridSrv;
+		constants.probeIndexGridOffset = params.indexGridOffset;
+		constants.probeBrickMetaIndex = params.brickMetaSrv;
+		constants.probeBrickMetaOffset = params.brickMetaOffset;
+		constants.probePoolIndex = params.poolSrv;
+		constants.probeGridOriginWs = params.gridOrigin;
+		constants.probeCellSizeWs = params.cellSize;
+		constants.probeNormalBiasWs = params.normalBias;
+		constants.probeGridCountX = params.gridCount[0];
+		constants.probeGridCountY = params.gridCount[1];
+		constants.probeGridCountZ = params.gridCount[2];
+	}
+
+	// ViewMode(per-view の表示モード=RenderViewSettings)→ バッファ可視化(DebugViewMode=
+	// DebugViewPass のシェーダ選択子)の写像。表示の真実は per-view の ViewMode ただ一つ
+	// (旧グローバル CVar r.DebugView は廃止し、可視化値も ViewMode へ統合済み)。
+	// Lit と Wireframe(専用パス)は 0 = 通常経路。Unlit は DebugView の一モード(アルベド + 空背景)として実装。
+
+	int32_t DebugViewValueFromViewMode(const ViewMode mode) noexcept
+	{
+		switch (mode)
+		{
+		case ViewMode::BaseColor:           return static_cast<int32_t>(DebugViewMode::Albedo);
+		case ViewMode::WorldNormal:         return static_cast<int32_t>(DebugViewMode::Normal);
+		case ViewMode::Roughness:           return static_cast<int32_t>(DebugViewMode::Roughness);
+		case ViewMode::Metallic:            return static_cast<int32_t>(DebugViewMode::Metallic);
+		case ViewMode::Depth:               return static_cast<int32_t>(DebugViewMode::Depth);
+		case ViewMode::Ssao:                return static_cast<int32_t>(DebugViewMode::Ssao);
+		case ViewMode::SceneColorHdr:       return static_cast<int32_t>(DebugViewMode::SceneColorHdr);
+		case ViewMode::RtAlbedo:            return static_cast<int32_t>(DebugViewMode::RtAlbedo);
+		case ViewMode::RtNormal:            return static_cast<int32_t>(DebugViewMode::RtNormal);
+		case ViewMode::RtInstance:          return static_cast<int32_t>(DebugViewMode::RtInstance);
+		case ViewMode::AmbientSh:           return static_cast<int32_t>(DebugViewMode::AmbientSh);
+		case ViewMode::Hzb:                 return static_cast<int32_t>(DebugViewMode::Hzb);
+		case ViewMode::Meshlet:             return static_cast<int32_t>(DebugViewMode::Meshlet);
+		case ViewMode::PipelineAttribution: return static_cast<int32_t>(DebugViewMode::PipelineAttribution);
+		case ViewMode::TriangleDensity:     return static_cast<int32_t>(DebugViewMode::TriangleDensity);
+		case ViewMode::ClusterLod:          return static_cast<int32_t>(DebugViewMode::ClusterLod);
+		case ViewMode::RasterClass:         return static_cast<int32_t>(DebugViewMode::RasterClass);
+		case ViewMode::Overdraw:            return static_cast<int32_t>(DebugViewMode::Overdraw);
+		case ViewMode::Unlit:               return static_cast<int32_t>(DebugViewMode::Unlit);
+		default:                            return 0;
+		}
+	}
+}

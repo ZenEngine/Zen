@@ -2,6 +2,7 @@
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnPhysics/PhysicsWorld.h>
 #include <cstdint>
+#include <cmath>
 #include <gtest/gtest.h>
 #include <vector>
 
@@ -209,6 +210,78 @@ namespace zen
 		Quaternion rotation{};
 		ASSERT_TRUE(world.GetBodyTransform(box, position, rotation));
 		EXPECT_NEAR(position.GetY(), 0.5f, 0.05f);
+	}
+
+	TEST(PhysicsWorldTest, DynamicSphereRestsOnHeightField)
+	{
+		// 傾斜ハイトフィールド(h = 0.1*x)+ 落下する球 → 球が地形面 + 半径で静止(x は摩擦で概ね保持)。
+		PhysicsWorld world{};
+		constexpr uint32_t n{ 17 }; // (n-1)=16 は blockSize の倍数
+		float heights[n * n]{};
+		for (uint32_t z = 0; z < n; ++z)
+			for (uint32_t x = 0; x < n; ++x)
+				heights[z * n + x] = 0.1f * static_cast<float>(x);
+
+		PhysicsBodyDesc fieldDesc{};
+		fieldDesc.shape.type = PhysicsShapeType::HeightField;
+		fieldDesc.shape.heightSamples = heights;
+		fieldDesc.shape.heightSampleCount = n;
+		fieldDesc.shape.heightOffset = Vector3f{ -8.0f, 0.0f, -8.0f };
+		fieldDesc.shape.heightScale = Vector3f{ 1.0f, 1.0f, 1.0f };
+		fieldDesc.motionType = PhysicsMotionType::Static;
+		ASSERT_TRUE(world.CreateBody(fieldDesc).IsValid());
+
+		PhysicsBodyDesc sphereDesc{};
+		sphereDesc.shape.type = PhysicsShapeType::Sphere;
+		sphereDesc.shape.radius = 0.5f;
+		sphereDesc.motionType = PhysicsMotionType::Dynamic;
+		sphereDesc.position = Vector3f{ 0.0f, 3.0f, 0.0f };
+		sphereDesc.friction = 1.0f;
+		const PhysicsBodyId sphere{ world.CreateBody(sphereDesc) };
+		for (int i = 0; i < 240; ++i)
+		{
+			world.Step(kFixedDt);
+		}
+		Vector3f position{};
+		Quaternion rotation{};
+		ASSERT_TRUE(world.GetBodyTransform(sphere, position, rotation));
+		// 地形高さ h(x) = 0.1*(x+8)。球中心は面から法線方向に r 離れる(傾き 0.1 → cos≈0.995)。
+		const float expected{ 0.1f * (position.GetX() + 8.0f) + 0.5f / std::cos(std::atan(0.1f)) };
+		EXPECT_NEAR(position.GetY(), expected, 0.05f);
+
+		// 動的ボディでの HeightField は拒否される。
+		fieldDesc.motionType = PhysicsMotionType::Dynamic;
+		EXPECT_FALSE(world.CreateBody(fieldDesc).IsValid());
+	}
+
+	TEST(PhysicsWorldTest, HeightFieldQuadDiagonalMatchesRenderGrid)
+	{
+		// 鞍型 quad で Jolt の三角形分割の対角を確定する。
+		// quad (x,z)=(1..2, 1..2) の角: (1,1)=0, (2,1)=1, (1,2)=1, (2,2)=0。
+		// 対角 (x,z)→(x+1,z+1) で割れば quad 中心の高さは 0、逆対角なら 1。
+		// 描画側 (GridTopology) は同じ対角 i0→i3 で割っているので、ここが 0 でなければ両者は一致しない。
+		PhysicsWorld world{};
+		constexpr uint32_t n{ 5 }; // (n-1)=4 は blockSize の倍数
+		float heights[n * n]{};
+		heights[1 * n + 2] = 1.0f; // (x=2, z=1)
+		heights[2 * n + 1] = 1.0f; // (x=1, z=2)
+
+		PhysicsBodyDesc fieldDesc{};
+		fieldDesc.shape.type = PhysicsShapeType::HeightField;
+		fieldDesc.shape.heightSamples = heights;
+		fieldDesc.shape.heightSampleCount = n;
+		fieldDesc.shape.heightOffset = Vector3f{ 0.0f, 0.0f, 0.0f };
+		fieldDesc.shape.heightScale = Vector3f{ 1.0f, 1.0f, 1.0f };
+		fieldDesc.motionType = PhysicsMotionType::Static;
+		ASSERT_TRUE(world.CreateBody(fieldDesc).IsValid());
+
+		PhysicsRayHit hit{};
+		ASSERT_TRUE(world.CastRay(Vector3f{ 1.5f, 10.0f, 1.5f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 20.0f, hit));
+		EXPECT_NEAR(hit.position.GetY(), 0.0f, 1e-3f);
+
+		// 対角の片側 (1.25, 1.75) は三角形 (1,1),(1,2),(2,2) 上で高さ 0.5(線形補間)。
+		ASSERT_TRUE(world.CastRay(Vector3f{ 1.25f, 10.0f, 1.75f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 20.0f, hit));
+		EXPECT_NEAR(hit.position.GetY(), 0.5f, 1e-3f);
 	}
 
 	TEST(PhysicsWorldTest, ScaledMeshRaisesHitPoint)

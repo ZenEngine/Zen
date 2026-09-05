@@ -4,6 +4,8 @@
 //  - アップサンプル: 3×3 テントで 1 段下の結果を持ち上げ、lerp(current, tent, radius) で蓄積
 //  - 合成: しきい値なしの低強度 lerp(scene, bloom, strength)(エネルギー自然なモダン形)
 // ピラミッドはミップ毎に独立テクスチャ(RenderGraph の whole-resource 追跡と整合させるため)。
+import ZnShaders.Core.Color; // Luminance(リニア Rec.709。Karis 重みに使う。ガンマ空間 Rec.601 luma は不可)
+
 struct BloomPassConstants
 {
     uint sourceIndex;    // down: 前段(初段は scene)/ up: 現段の down / composite: scene
@@ -23,21 +25,14 @@ ConstantBuffer<BloomPassConstants> gBloom : register(b2);
 SamplerState gBloomPointClamp : register(s0);
 SamplerState gBloomLinearClamp : register(s2);
 
-float GetLuminance(float3 color)
-{
-    // リニア Rec.709 の測光輝度(Core.Color の Luminance と同係数)。移植元の 0.299/0.587/0.114 は
-    // ガンマ空間 Rec.601 luma で、リニア HDR の Karis 重みに使うと青ハイライトを過大に抑制する。
-    return dot(color, float3(0.2126, 0.7152, 0.0722));
-}
-
 float3 ComputePartialAverage(float3 v0, float3 v1, float3 v2, float3 v3)
 {
     if (gBloom.karisAverage != 0)
     {
-        const float w0 = 1.0 / (1.0 + GetLuminance(v0));
-        const float w1 = 1.0 / (1.0 + GetLuminance(v1));
-        const float w2 = 1.0 / (1.0 + GetLuminance(v2));
-        const float w3 = 1.0 / (1.0 + GetLuminance(v3));
+        const float w0 = 1.0 / (1.0 + Luminance(v0));
+        const float w1 = 1.0 / (1.0 + Luminance(v1));
+        const float w2 = 1.0 / (1.0 + Luminance(v2));
+        const float w3 = 1.0 / (1.0 + Luminance(v3));
         return (v0 * w0 + v1 * w1 + v2 * w2 + v3 * w3) / (w0 + w1 + w2 + w3);
     }
     return 0.25 * (v0 + v1 + v2 + v3);

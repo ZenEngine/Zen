@@ -51,6 +51,15 @@ namespace ZenEditor.Ipc
             Commit = 2,
         }
 
+        /// <summary>
+        /// 1 フレームの payload 上限(C++ 側 <c>MaxFrameBytes</c> と同値)。**両側・両方向**で強制する:
+        /// 受信は違反で切断、送信は違反で拒否(Docs/Design/Operations.md §5)。
+        /// </summary>
+        public const int MaxFrameBytes = 16 * 1024 * 1024;
+
+        /// <summary>フレーム上限違反(受信=切断、送信=拒否)の通知。ログ用。</summary>
+        public event Action<string>? FrameRejected;
+
         /// <summary>listen ポート。0 で OS 任せ(テスト用。実際の値は <see cref="BoundPort"/>)。</summary>
         public int Port { get; init; } = 51234;
 
@@ -113,6 +122,12 @@ namespace ZenEditor.Ipc
                     await stream.ReadExactlyAsync(header, ct);
                     int length = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0, 4));
                     int type = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4, 4));
+                    if (length < 0 || length > MaxFrameBytes)
+                    {
+                        // 不正長は切断(無検証で配列確保すると巨大長で OOM、負数で例外)。
+                        FrameRejected?.Invoke($"inbound frame length {length} out of range");
+                        break;
+                    }
 
                     byte[] payload = length > 0 ? new byte[length] : Array.Empty<byte>();
                     if (length > 0)
@@ -181,13 +196,14 @@ namespace ZenEditor.Ipc
             SendAsync(SceneEndLoadMsgWriter.TypeKey, new SceneEndLoadMsgWriter().Build());
 
         /// <summary>エンティティ生成(parentId=0 はルート)。</summary>
-        public Task SendSceneSpawnAsync(ulong entityId, ulong parentId, int index, string name) =>
+        public Task SendSceneSpawnAsync(ulong entityId, ulong parentId, int index, string name, bool visible = true) =>
             SendAsync(SceneSpawnMsgWriter.TypeKey, new SceneSpawnMsgWriter
             {
                 EntityId = entityId,
                 ParentId = parentId,
                 Index = index,
                 Name = name,
+                Visible = (byte)(visible ? 1 : 0),
             }.Build());
 
         /// <summary>エンティティ破棄(サブツリーごと)。</summary>
@@ -199,6 +215,15 @@ namespace ZenEditor.Ipc
         public Task SendSceneRenameAsync(ulong entityId, string name) =>
             SendAsync(SceneRenameMsgWriter.TypeKey,
                 new SceneRenameMsgWriter { EntityId = entityId, Name = name }.Build());
+
+        /// <summary>可視性(visible=永続 / editorHidden=一時)。階層合成はランタイム側。</summary>
+        public Task SendSceneSetVisibilityAsync(ulong entityId, bool visible, bool editorHidden) =>
+            SendAsync(SceneSetVisibilityMsgWriter.TypeKey, new SceneSetVisibilityMsgWriter
+            {
+                EntityId = entityId,
+                Visible = (byte)(visible ? 1 : 0),
+                EditorHidden = (byte)(editorHidden ? 1 : 0),
+            }.Build());
 
         /// <summary>親付け替え(parentId=0 はルート)。</summary>
         public Task SendSceneReparentAsync(ulong entityId, ulong parentId, int index) =>
@@ -241,9 +266,19 @@ namespace ZenEditor.Ipc
         /// ランタイムのコンソールコマンドを実行する(例: "viewport.viewmode 2")。実行結果はランタイムの
         /// ログ転送(<see cref="LogReceived"/>)経由で Output Log に届く。未接続なら何もしない。
         /// </summary>
-        public Task SendConsoleCommandAsync(string commandLine) =>
+        public Task SendConsoleCommandAsync(string commandLine, ulong requestId = 0) =>
             SendAsync(ConsoleCommandMsgWriter.TypeKey,
-                new ConsoleCommandMsgWriter { CommandLine = commandLine }.Build());
+                new ConsoleCommandMsgWriter { CommandLine = commandLine, RequestId = requestId }.Build());
+
+        /// <summary>viewport のスクリーンショット要求(応答は ViewportCaptureReadyMsg、requestId で相関)。</summary>
+        public Task SendCaptureViewportAsync(ulong requestId, ulong sessionId, uint maxWidth, uint maxHeight) =>
+            SendAsync(CaptureViewportMsgWriter.TypeKey, new CaptureViewportMsgWriter
+            {
+                RequestId = requestId,
+                SessionId = sessionId,
+                MaxWidth = maxWidth,
+                MaxHeight = maxHeight,
+            }.Build());
 
         /// <summary>
         /// ギズモ共有状態をランタイムへ送る(双方向 LWW のエディタ → ランタイム便。常に全量)。
@@ -405,6 +440,11 @@ namespace ZenEditor.Ipc
             NetworkStream? stream = _stream;
             if (stream == null)
             {
+                return;
+            }
+            if (payload.Length > MaxFrameBytes)
+            {
+                FrameRejected?.Invoke($"outbound frame 0x{typeKey:X8} rejected: {payload.Length} bytes exceeds {MaxFrameBytes}");
                 return;
             }
 

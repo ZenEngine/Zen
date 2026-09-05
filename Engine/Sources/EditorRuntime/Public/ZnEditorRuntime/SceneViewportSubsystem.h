@@ -39,6 +39,9 @@ namespace zen
 		void Initialize(EditorSubsystemCollection& collection) override;
 		void Deinitialize() override;
 
+		/** 表示中ペイン(sessionId)の viewport。開いていなければ invalid(viewport.screenshot の解決用)。 */
+		[[nodiscard]] ViewportId FindViewport(uint64_t sessionId) const noexcept;
+
 	private:
 		struct Op final
 		{

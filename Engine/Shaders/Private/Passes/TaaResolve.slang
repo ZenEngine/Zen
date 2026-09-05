@@ -134,7 +134,7 @@ void CsTaaResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
     }
 
-    // ---- 2) prevUv: velocity 優先、ゼロ(静的)はカメラ再投影。空(depth==0)は同位置。 ----
+    // ---- 2) prevUv: velocity 優先、ゼロ(静的)はカメラ再投影。空(depth==0)は無限遠として方向だけ再投影。 ----
     float2 prevUv = uv;
     const float2 velocity = velocityTex.Load(int3(closestPixel, 0));
     if (any(velocity != 0.0))
@@ -154,6 +154,18 @@ void CsTaaResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
             if (valid)
             {
                 prevUv = reproj;
+            }
+        }
+        else
+        {
+            // 空/雲(depth==0)は無限遠: 視線方向だけを前フレーム行列で再投影する(w=0 で平行移動が消える)。
+            // 「同位置」のままだとカメラの回転で空の中身(雲・太陽・地平線・ジオメトリの縁の履歴)が
+            // 画面に貼り付いて残像になる。雲は数 km 以上先なので無限遠扱いで十分。
+            const float3 dirW = CameraRayDirection(gViewParams.invViewProjUnjittered, uv);
+            const float4 prevClip = mul(gViewParams.prevViewProj, float4(dirW, 0.0));
+            if (prevClip.w > 0.0)
+            {
+                prevUv = NdcToUv(prevClip.xy / prevClip.w);
             }
         }
     }

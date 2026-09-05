@@ -85,6 +85,9 @@ namespace zen
 	class ZNRENDERER_API ReflectionProbeFeature final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"ReflectionProbeFeature" };
+
 		// 既定解像度(r.ReflectionProbe.Resolution で可変。mip 数 = log2(解像度)-1 = 末端 mip 4px 固定
 		// = BC6H の 4×4 ブロック粒度にちょうど収まる)。mip 数はプローブレコードに載る(スカイと独立)。
 		static constexpr uint32_t kDefaultCubemapSize{ 128 };

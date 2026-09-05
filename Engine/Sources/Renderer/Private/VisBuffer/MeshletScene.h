@@ -73,6 +73,9 @@ namespace zen
 	class ZNRENDERER_API MeshletScene final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"MeshletScene" };
+
 		explicit MeshletScene(rhi::Device& device)
 			: _device{ device }
 			, _instances{ device, u8"MeshletSceneInstances" }

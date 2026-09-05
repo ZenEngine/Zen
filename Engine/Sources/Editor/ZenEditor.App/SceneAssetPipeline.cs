@@ -91,8 +91,12 @@ namespace ZenEditor.App
             }
 
             // 順序が本質: slot 名 → MaterialAsset の対応を知ってからメッシュ(オーサリング型)を組む。
-            Dictionary<string, AssetId> materialIds =
-                await CreateMaterialsAsync(manifest, sourceAbsolutePath, folderVirtual, progress);
+            // インポート設定(ダイアログ/台帳): マテリアル生成 OFF はスロット名だけ(未割当)、テクスチャ OFF は定数色。
+            var options = outcome.Options as SceneImportOptions;
+            Dictionary<string, AssetId> materialIds = options is { ImportMaterials: false }
+                ? new Dictionary<string, AssetId>(StringComparer.Ordinal)
+                : await CreateMaterialsAsync(manifest, sourceAbsolutePath, folderVirtual, progress,
+                    importTextures: options?.ImportTextures ?? true);
             foreach ((string name, AssetId id) in materialIds)
             {
                 result.MaterialIdsByName[name] = id;
@@ -207,7 +211,8 @@ namespace ZenEditor.App
 
         /// <summary>マニフェストのマテリアル定義から MaterialAsset(.znasset)を生成する。名前 → AssetId を返す。</summary>
         private async Task<Dictionary<string, AssetId>> CreateMaterialsAsync(
-            FbxSceneManifest manifest, string sourcePath, string folderVirtual, IProgressHandle? progress)
+            FbxSceneManifest manifest, string sourcePath, string folderVirtual, IProgressHandle? progress,
+            bool importTextures = true)
         {
             string sourceDir = Path.GetDirectoryName(sourcePath) ?? ".";
             uint textureTypeId = AssetTypeKey.Of(typeof(Texture2DAsset));
@@ -246,18 +251,23 @@ namespace ZenEditor.App
 
                 // 役割ごとに圧縮を指定する(sRGB は Compression から導出=BaseColor のみ sRGB)。
                 // 色=BC1/BC3、法線=BC5、ラフネス/メタリック=パックマスク(PackedMask)。
-                AssetId albedoId = await ResolveTextureAsync(
-                    sourceDir, folderVirtual, textureByStem, material.AlbedoTexture, material.AlbedoTextureRelative,
-                    compression: TextureCompression.BaseColor);
-                AssetId normalId = await ResolveTextureAsync(
-                    sourceDir, folderVirtual, textureByStem, material.NormalTexture, material.NormalTextureRelative,
-                    compression: TextureCompression.NormalMap);
-                AssetId roughnessId = await ResolveTextureAsync(
-                    sourceDir, folderVirtual, textureByStem, material.RoughnessTexture, material.RoughnessTextureRelative,
-                    compression: TextureCompression.PackedMask);
-                AssetId metallicId = await ResolveTextureAsync(
-                    sourceDir, folderVirtual, textureByStem, material.MetallicTexture, material.MetallicTextureRelative,
-                    compression: TextureCompression.PackedMask);
+                // Import Textures OFF: 参照を解決しない(既存の再利用もしない)= 係数だけのマテリアル。
+                AssetId albedoId = default, normalId = default, roughnessId = default, metallicId = default;
+                if (importTextures)
+                {
+                    albedoId = await ResolveTextureAsync(
+                        sourceDir, folderVirtual, textureByStem, material.AlbedoTexture, material.AlbedoTextureRelative,
+                        compression: TextureCompression.BaseColor);
+                    normalId = await ResolveTextureAsync(
+                        sourceDir, folderVirtual, textureByStem, material.NormalTexture, material.NormalTextureRelative,
+                        compression: TextureCompression.NormalMap);
+                    roughnessId = await ResolveTextureAsync(
+                        sourceDir, folderVirtual, textureByStem, material.RoughnessTexture, material.RoughnessTextureRelative,
+                        compression: TextureCompression.PackedMask);
+                    metallicId = await ResolveTextureAsync(
+                        sourceDir, folderVirtual, textureByStem, material.MetallicTexture, material.MetallicTextureRelative,
+                        compression: TextureCompression.PackedMask);
+                }
 
                 // グラフ構築: Albedo テクスチャがあれば TextureSample.RGB → BaseColor、
                 // 無ければ Vector3(baseColor 係数)→ BaseColor。Roughness/Metallic もテクスチャがあれば

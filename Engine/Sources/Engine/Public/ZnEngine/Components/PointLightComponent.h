@@ -19,7 +19,7 @@ namespace zen
 
 	private:
 		// 影響半径(m)。物理的な逆二乗 1/d² をこの距離でスムーズに 0 へ落とすソフトカットオフ(= カリング距離)。
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		float _attenuationRadius{ 10.0f };
 	};
 }

@@ -19,18 +19,6 @@ import ZnShaders.Core.Sampling;
 import ZnShaders.Core.Math; // PI(正典)
 
 
-// GGX(Trowbridge-Reitz)の重点サンプリング。接空間(N = +Z)のハーフベクトルを返す。
-float3 ImportanceSampleGGX(float2 xi, float roughness)
-{
-    const float a = roughness * roughness;
-
-    const float phi = 2.0 * PI * xi.x;
-    const float cosTheta = sqrt((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y));
-    const float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
-
-    return float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
-}
-
 // Smith 幾何減衰(IBL 用: k = a / 2。Karis の解析照明用 k=(r+1)^2/8 とは異なることに注意)。
 float GSmithIbl(float roughness, float nDotV, float nDotL)
 {
@@ -52,7 +40,7 @@ float2 IntegrateEnvBrdf(float nDotV, float roughness)
     for (uint i = 0; i < kSampleCount; ++i)
     {
         const float2 xi = Hammersley(i, kSampleCount);
-        const float3 h = ImportanceSampleGGX(xi, roughness);
+        const float3 h = SampleGgxNdfHalfVector(xi, roughness);
         const float3 l = 2.0 * dot(v, h) * h - v;
 
         const float nDotL = saturate(l.z);

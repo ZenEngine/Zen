@@ -9,6 +9,8 @@
 #include <ZnEngine/Components/RigidBodyComponent.h>
 #include <ZnEngine/Components/CharacterControllerComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Components/TerrainComponent.h>
+#include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnCore/Reflection/Cast.h>
@@ -91,6 +93,14 @@ namespace zen
 			_physics.DestroyBody(binding.body);
 		}
 		_bindings.clear();
+		for (const auto& [entityRaw, bodies] : _terrainBodies)
+		{
+			for (const PhysicsBodyId body : bodies)
+			{
+				_physics.DestroyBody(body);
+			}
+		}
+		_terrainBodies.clear();
 	}
 
 	void WorldPhysicsAttachment::BindEntity(Entity& entity, EntityId id)
@@ -117,8 +127,11 @@ namespace zen
 		const ColliderComponent* collider{ entity.FindComponentByType<ColliderComponent>() };
 		if (collider == nullptr)
 		{
-			// 明示 collider が無ければメッシュ内包コリジョン(StaticMesh + collisionEnabled)を試す。
-			(void)TryBindStaticMesh(entity, id);
+			// 明示 collider が無ければ地形(HeightField)→ メッシュ内包コリジョン(StaticMesh + collisionEnabled)を試す。
+			if (!TryBindTerrain(entity, id))
+			{
+				(void)TryBindStaticMesh(entity, id);
+			}
 			return;
 		}
 
@@ -269,6 +282,73 @@ namespace zen
 		return true;
 	}
 
+	bool WorldPhysicsAttachment::TryBindTerrain(Entity& entity, EntityId id)
+	{
+		const TerrainComponent* terrainComponent{ entity.FindComponentByType<TerrainComponent>() };
+		if (terrainComponent == nullptr || !terrainComponent->IsCollisionEnabled()
+			|| !terrainComponent->Terrain().AssetId().IsValid())
+		{
+			return false;
+		}
+		const ResTerrain* terrain{ terrainComponent->Terrain().Get() };
+		if (terrain == nullptr || !terrain->IsLoaded())
+		{
+			_pendingMeshBindings.insert(static_cast<uint64_t>(id)); // Step() 冒頭で再試行
+			return false;
+		}
+		const Span<const float> heights{ terrain->PhysicsHeights() };
+		const TerrainProduct& product{ *terrain->Product() };
+		constexpr uint32_t n{ kTerrainSamplesPerNode };
+		constexpr size_t kSamples{ static_cast<size_t>(n) * n };
+		if (heights.empty())
+		{
+			return false;
+		}
+		const WorldTransform world{ ComputeWorldTransform(_world, id) };
+		const float sectorSize{ product.sampleSpacing * kTerrainQuadsPerNode };
+
+		// physics bulk = lod==0 の record 採番順(z 外側 x 内側)に 257² 連結。
+		std::vector<PhysicsBodyId> bodies{};
+		size_t sector{ 0 };
+		for (const TerrainNodeRecord& record : terrain->Nodes())
+		{
+			if (record.lod != 0)
+			{
+				continue;
+			}
+			if ((sector + 1) * kSamples > heights.size())
+			{
+				break;
+			}
+			PhysicsBodyDesc desc{};
+			desc.shape.type = PhysicsShapeType::HeightField;
+			desc.shape.heightSamples = heights.data() + sector * kSamples;
+			desc.shape.heightSampleCount = n;
+			desc.shape.heightOffset = Vector3f{
+				product.originX + static_cast<float>(record.gridX) * sectorSize,
+				product.originY,
+				product.originZ + static_cast<float>(record.gridZ) * sectorSize };
+			desc.shape.heightScale = Vector3f{ product.sampleSpacing, 1.0f, product.sampleSpacing };
+			desc.motionType = PhysicsMotionType::Static;
+			desc.position = world.translation; // MVP: 平行移動のみ(回転/スケールは無視)
+			desc.rotation = Quaternion::Identity;
+			const PhysicsBodyId body{ _physics.CreateBody(desc) };
+			if (body.IsValid())
+			{
+				bodies.push_back(body);
+			}
+			++sector;
+		}
+		if (bodies.empty())
+		{
+			return false;
+		}
+		ZEN_LOG(LogPhysicsIntegration, Info, u8"Terrain コリジョンを結線: entity={Id} sectors={Count}",
+			static_cast<uint64_t>(id), static_cast<uint32_t>(bodies.size()));
+		_terrainBodies.emplace(static_cast<uint64_t>(id), std::move(bodies));
+		return true;
+	}
+
 	void WorldPhysicsAttachment::RetryPendingMeshBindings()
 	{
 		if (_pendingMeshBindings.empty())
@@ -292,6 +372,14 @@ namespace zen
 	{
 		_characters.erase(static_cast<uint64_t>(id));
 		_pendingMeshBindings.erase(static_cast<uint64_t>(id));
+		if (const auto terrainIt{ _terrainBodies.find(static_cast<uint64_t>(id)) }; terrainIt != _terrainBodies.end())
+		{
+			for (const PhysicsBodyId body : terrainIt->second)
+			{
+				_physics.DestroyBody(body);
+			}
+			_terrainBodies.erase(terrainIt);
+		}
 		const auto it{ _bindings.find(static_cast<uint64_t>(id)) };
 		if (it == _bindings.end())
 		{

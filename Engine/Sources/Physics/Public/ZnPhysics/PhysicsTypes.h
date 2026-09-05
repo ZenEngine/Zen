@@ -33,6 +33,7 @@ namespace zen
 		Capsule,
 		ConvexHull, // 凸包(複数可=複合形状)。動的ボディ可
 		Mesh,       // トライメッシュ。静的ボディ専用(Jolt 制約)
+		HeightField, // ハイトフィールド(地形)。静的ボディ専用。末尾追記=既存値保存
 	};
 
 	/**
@@ -63,7 +64,20 @@ namespace zen
 
 		// ConvexHull/Mesh のみ: ワールドスケール(非均一可)。プリミティブは従来どおり寸法へ焼き込み。
 		Vector3f scale{ 1.0f, 1.0f, 1.0f };
+
+		// HeightField のみ(静的専用): 行優先 heightSampleCount² の高さ(m。**非所有ビュー**)。
+		// サンプル (ix, iz) の位置 = heightOffset + (ix*heightScale.x, h*heightScale.y, iz*heightScale.z)。
+		// 穴 = kHeightFieldNoCollision。Jolt 制約: (heightSampleCount-1) が blockSize(既定 2)の倍数
+		// (257 → 256 = 2^8 で可)。heightMaterialIndices は (n-1)² の quad 別マテリアル index(任意)。
+		const float* heightSamples{ nullptr };
+		uint32_t heightSampleCount{ 0 };
+		Vector3f heightOffset{ 0.0f, 0.0f, 0.0f };
+		Vector3f heightScale{ 1.0f, 1.0f, 1.0f };
+		const uint8_t* heightMaterialIndices{ nullptr };
 	};
+
+	/** HeightField の「衝突なし」サンプル値(Jolt HeightFieldShapeConstants::cNoCollisionValue と同値 = FLT_MAX)。 */
+	inline constexpr float kHeightFieldNoCollision{ 3.402823466e+38F };
 
 	/** 剛体の生成記述。 */
 	struct PhysicsBodyDesc final

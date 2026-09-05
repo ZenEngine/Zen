@@ -20,9 +20,10 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/SkyAtmosphereFeature.h> // --devsky(スタンドアロンの空/太陽)
-#include <ZnRenderer/LightUnits.h>           // kLightPreExposure(--devsky 太陽の物理値 → 内部レンジ)
+#include <ZnRenderer/SkyAtmosphereFeature.h> // プレビュー窓の空
+#include "StandaloneLevel.h"                  // --level=<identity>(スタンドアロンのレベル起動)
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <ZnEngine/Assets/EngineResourceTypes.h>
@@ -36,6 +37,7 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
+#include <ZnRenderIntegration/ComponentRenderBinderRegistry.h> // RegisterEngineComponentRenderBinders
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
@@ -68,6 +70,9 @@ namespace zen
 		// ゲームカメラ(アクティブ CameraComponent)⇄ 自由カメラ の切替。console: camera.game。
 		// Tick がこれを見て、メインビューポートの CameraState 供給元を切り替える。
 		bool g_useGameCamera{ false };
+		float g_cameraSpinYawRadPerSec{ 0.0f };   // camera.spin(検証用の連続回転)
+		float g_cameraSpinPitchRadPerSec{ 0.0f };
+		Vector3f g_cameraMoveWorldPerSec{ 0.0f, 0.0f, 0.0f }; // camera.spin の平行移動(ワールド軸, 単位/s)
 
 		// camera.set x y z [yawDeg pitchDeg] [fovDeg] — 省略した成分は現在値を維持する。
 		zen::ConsoleCommand g_cmdCameraSet{
@@ -104,6 +109,25 @@ namespace zen
 				g_consoleViewportClient->SetCameraPose(position, yaw, pitch, fov);
 				ZEN_LOG(LogEngineLoop, Info, u8"[camera.set] pos=({X},{Y},{Z}) yaw={Yaw} pitch={Pitch} fov={Fov}",
 					position.GetX(), position.GetY(), position.GetZ(), Math::RadiansToDegrees(yaw), Math::RadiansToDegrees(pitch), Math::RadiansToDegrees(fov));
+			}
+		};
+
+		// camera.spin [yawDegPerSec pitchDegPerSec] — 自由カメラを毎フレーム回し続ける(テンポラル系の残像/再投影の
+		// 検証用。連続移動は camera.set の瞬間移動=カメラカットでは再現できない)。引数なし/0 0 で停止。
+		zen::ConsoleCommand g_cmdCameraSpin{
+			u8"camera.spin",
+			u8"自由カメラを回し/動かし続ける(検証用)。 camera.spin [yawDegPerSec pitchDegPerSec [vx vy vz]]",
+			[](Span<const StringView> args)
+			{
+				g_cameraSpinYawRadPerSec = args.size() >= 1 ? Math::DegreesToRadians(ParseFloatOr(args[0], 0.0f)) : 0.0f;
+				g_cameraSpinPitchRadPerSec = args.size() >= 2 ? Math::DegreesToRadians(ParseFloatOr(args[1], 0.0f)) : 0.0f;
+				g_cameraMoveWorldPerSec = Vector3f{
+					args.size() >= 3 ? ParseFloatOr(args[2], 0.0f) : 0.0f,
+					args.size() >= 4 ? ParseFloatOr(args[3], 0.0f) : 0.0f,
+					args.size() >= 5 ? ParseFloatOr(args[4], 0.0f) : 0.0f };
+				ZEN_LOG(LogEngineLoop, Info, u8"[camera.spin] yaw={Yaw} deg/s pitch={Pitch} deg/s move=({X},{Y},{Z})/s",
+					Math::RadiansToDegrees(g_cameraSpinYawRadPerSec), Math::RadiansToDegrees(g_cameraSpinPitchRadPerSec),
+					g_cameraMoveWorldPerSec.GetX(), g_cameraMoveWorldPerSec.GetY(), g_cameraMoveWorldPerSec.GetZ());
 			}
 		};
 
@@ -454,6 +478,10 @@ namespace zen
 		// エディタ開発アイコン(型 → グリフ/色)の標準セットを登録(可視化層と同じ流儀の宣言的登録)。
 		RegisterEngineEditorIcons();
 
+		// 描画結線 binder(component 型 → render feature)の標準セットを登録(同じ流儀の明示登録)。
+		// World ごとの RenderSceneBinder はこの登録簿から自分用の binder 群を生成する。
+		RegisterEngineComponentRenderBinders();
+
 		// World の per-world サブシステム(描画/物理/アニメ)の標準セットを登録する(GameWorld と共通の
 		// ヘルパ=二重管理を避ける)。生成/初期化は下の InitializeWorldSubsystems(sink 登録の後)。
 		RegisterWorldSubsystems(_worldContext.Editor());
@@ -516,23 +544,17 @@ namespace zen
 		// EditorWorld のみ=global ResourceManager への固定 Guid 登録なので 1 回だけ)。
 		CreateDevMaterialContent(*_resourceManager, *_renderSystem, render.Bridge());
 
-		// World の中身(メッシュ/ライト)は SceneSync(エディタのレベル)から入る。スタンドアロン起動時は
-		// レベル未接続のため何も描かれない(意図どおり。dev 用の仮ライトは廃止=ライトはレベルに置く)。
-
-		// 開発用(--devsky): スタンドアロン(レベル未接続)でも空+太陽+雲を検証できるように、
-		// 既定パラメータの大気を有効化する(自動チューニング/CI 用。太陽は仰角 ~48°)。
-		if (CommandLine::Get().HasOption(u8"devsky"))
+		// World の中身(メッシュ/ライト/空/雲)はレベルから入る。エディタ接続時は SceneSync がエンティティ単位に
+		// 流し、スタンドアロンは --level=<identity>(仮想パス "/Game/..." か Guid)で cooked レベルを実体化する。
+		// どちらも同じ identity を指す(UE のパッケージパスと同じ発想: 環境で実体が差し替わる)。
+		// 旧 --devsky(既定パラメータの空/雲を Feature へ直セット)は廃止: 真実がコンポーネントと二重になるため。
+		(void)render;
+		if (const std::optional<StringView> level{ CommandLine::Get().GetOptionValue(u8"level") })
 		{
-			// 太陽は物理値(晴天 ≈ 10万 lux)×プリ露出で内部レンジへ(LightUnits.h が単一の真実)。
-			constexpr float kSunIlluminanceLux{ 100000.0f };
-			SkyAtmosphereParams skyParams{};
-			skyParams.sunDirection[0] = 0.473f;
-			skyParams.sunDirection[1] = 0.743f;
-			skyParams.sunDirection[2] = 0.473f;
-			skyParams.sunIlluminance[0] = kSunIlluminanceLux * kLightPreExposure;
-			skyParams.sunIlluminance[1] = kSunIlluminanceLux * kLightPreExposure;
-			skyParams.sunIlluminance[2] = kSunIlluminanceLux * 0.92f * kLightPreExposure;
-			render.Scene().GetSkyAtmosphereFeature().SetParameters(skyParams);
+			// Guid → パスの供給はスタンドアロンでは自前(エディタの RegisterAssetPath push 相当):
+			// <Project>/Assets の source と <Project>/Intermediate/Cooked の product を登録する(cooked 優先)。
+			RegisterProjectAssets(*_resourceManager);
+			SpawnStartupLevel(_worldContext.Editor(), *_resourceManager, *level);
 		}
 
 		// 自動化オプション(CI/自動チューニング):
@@ -709,7 +731,7 @@ namespace zen
 		}
 
 		// 起動時 CVar 設定(自動チューニング用): --cvars="name=value,name2=value2,..."
-		// 例: --cvars="r.cloud.coverage=0.5,r.cloud.extinction=80"
+		// 例: --cvars="r.cloud.resolutionDivisor=2,r.AutoExposure=0"
 		if (const std::optional<StringView> cvars{ CommandLine::Get().GetOptionValue(u8"cvars") })
 		{
 			const String text{ *cvars };
@@ -834,27 +856,65 @@ namespace zen
 		}
 
 
+		// camera.spin: 自由カメラを連続回転(テンポラル検証用)。dt は壁時計の差分(初回はスキップ)。
+		if ((g_cameraSpinYawRadPerSec != 0.0f || g_cameraSpinPitchRadPerSec != 0.0f || g_cameraMoveWorldPerSec.LengthSquared() > 0.0f)
+			&& g_consoleViewportClient != nullptr)
+		{
+			static double lastSpinTime{ -1.0 };
+			if (lastSpinTime >= 0.0)
+			{
+				const float dt{ static_cast<float>(std::clamp(_timeSeconds - lastSpinTime, 0.0, 0.1)) };
+				Vector3f position{};
+				float yaw{ 0.0f };
+				float pitch{ 0.0f };
+				float fov{ 0.0f };
+				(void)g_consoleViewportClient->GetCameraPose(position, yaw, pitch, fov);
+				position = position + g_cameraMoveWorldPerSec * dt;
+				g_consoleViewportClient->SetCameraPose(position, yaw + g_cameraSpinYawRadPerSec * dt, pitch + g_cameraSpinPitchRadPerSec * dt, fov);
+			}
+			lastSpinTime = _timeSeconds;
+		}
+
 		// 自動化: --exec="cmd1;cmd2" を最初のフレームで実行する(CI/スモーク用の起動時コンソール)。
+		// --exec2="..." は --exec2-frame=N(既定 100)のフレームで実行する(カメラ移動後のテンポラル検証など、
+		// 「状態が出来上がった後に何かする」用)。
+		const auto executeConsoleLines = [](const StringView exec)
+		{
+			const char8_t* execData{ exec.data() };
+			const size_t execSize{ exec.size() };
+			size_t begin{ 0 };
+			while (begin < execSize)
+			{
+				size_t end{ begin };
+				while (end < execSize && execData[end] != u8';')
+				{
+					++end;
+				}
+				if (end > begin)
+				{
+					ConsoleRegistry::Get().Execute(StringView{ execData + begin, end - begin });
+				}
+				begin = end + 1;
+			}
+		};
 		if (_frameCount == 1)
 		{
 			if (const std::optional<StringView> exec{ CommandLine::Get().GetOptionValue(u8"exec") })
 			{
-				const char8_t* execData{ exec->data() };
-				const size_t execSize{ exec->size() };
-				size_t begin{ 0 };
-				while (begin < execSize)
-				{
-					size_t end{ begin };
-					while (end < execSize && execData[end] != u8';')
-					{
-						++end;
-					}
-					if (end > begin)
-					{
-						ConsoleRegistry::Get().Execute(StringView{ execData + begin, end - begin });
-					}
-					begin = end + 1;
-				}
+				executeConsoleLines(*exec);
+			}
+		}
+		if (const std::optional<StringView> exec2{ CommandLine::Get().GetOptionValue(u8"exec2") })
+		{
+			uint64_t exec2Frame{ 100 };
+			if (const std::optional<StringView> frameText{ CommandLine::Get().GetOptionValue(u8"exec2-frame") })
+			{
+				const String text{ *frameText };
+				exec2Frame = std::strtoull(reinterpret_cast<const char*>(text.GetData()), nullptr, 10);
+			}
+			if (_frameCount == exec2Frame)
+			{
+				executeConsoleLines(*exec2);
 			}
 		}
 

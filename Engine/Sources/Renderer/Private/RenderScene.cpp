@@ -9,10 +9,18 @@ namespace zen
 		: _meshFeature{ std::make_unique<MeshFeature>(system.GetDevice()) }
 		, _skinning{ std::make_unique<SkinningFeature>(
 			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache()) }
+		, _terrain{ std::make_unique<TerrainFeature>(
+			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
+			system.GetMaterialShaderCache(), *_meshFeature) }
+		, _ocean{ std::make_unique<OceanFeature>(
+			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
+			system.GetMaterialShaderCache(), system.GetMaterialSystem(), *_meshFeature) }
 		, _pointLights{ std::make_unique<PointLightFeature>(system.GetDevice()) }
 		, _spotLights{ std::make_unique<SpotLightFeature>(system.GetDevice()) }
 		, _directionalLights{ std::make_unique<DirectionalLightFeature>(system.GetDevice()) }
 		, _skyAtmosphere{ std::make_unique<SkyAtmosphereFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
+		, _volumetricClouds{ std::make_unique<VolumetricCloudsFeature>() }
+		, _volumetricFog{ std::make_unique<VolumetricFogFeature>() }
 		, _skyLight{ std::make_unique<SkyLightFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 	, _reflectionProbe{ std::make_unique<ReflectionProbeFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _decals{ std::make_unique<DecalFeature>() }
@@ -31,9 +39,58 @@ namespace zen
 		// 共有マテリアルバッファは参照で結線(SRV index は feature が record 時に毎フレーム pull する。
 		// index をキャッシュするとバッファ再生成=SRV 変化で stale になるため、キャッシュ API は持たない)。
 		_meshFeature->SetMaterialSystem(&system.GetMaterialSystem());
+
+		// 型キー登録(Get<T>/Find<T>)。typed getter と同じ実体を指す非所有ビュー。
+		RegisterFeature(FeatureKey<MeshFeature>(), _meshFeature.get());
+		RegisterFeature(FeatureKey<SkinningFeature>(), _skinning.get());
+		RegisterFeature(FeatureKey<TerrainFeature>(), _terrain.get());
+		RegisterFeature(FeatureKey<OceanFeature>(), _ocean.get());
+		RegisterFeature(FeatureKey<PointLightFeature>(), _pointLights.get());
+		RegisterFeature(FeatureKey<SpotLightFeature>(), _spotLights.get());
+		RegisterFeature(FeatureKey<DirectionalLightFeature>(), _directionalLights.get());
+		RegisterFeature(FeatureKey<SkyAtmosphereFeature>(), _skyAtmosphere.get());
+		RegisterFeature(FeatureKey<VolumetricCloudsFeature>(), _volumetricClouds.get());
+		RegisterFeature(FeatureKey<VolumetricFogFeature>(), _volumetricFog.get());
+		RegisterFeature(FeatureKey<SkyLightFeature>(), _skyLight.get());
+		RegisterFeature(FeatureKey<ReflectionProbeFeature>(), _reflectionProbe.get());
+		RegisterFeature(FeatureKey<DecalFeature>(), _decals.get());
+		RegisterFeature(FeatureKey<EditorIconFeature>(), _editorIcons.get());
+		RegisterFeature(FeatureKey<RayTracingScene>(), _rayTracing.get());
+		RegisterFeature(FeatureKey<MeshletScene>(), _meshletScene.get());
 	}
 
-	RenderScene::~RenderScene() = default;
+	RenderScene::~RenderScene()
+	{
+		// 拡張 feature は組み込みより先に(登録の逆順で)畳む(組み込み feature に依存し得るため)。
+		while (!_ownedFeatures.empty())
+		{
+			_ownedFeatures.pop_back();
+		}
+	}
+
+	void RenderScene::RegisterFeature(const uint32_t key, void* feature)
+	{
+		ZEN_CHECK(feature != nullptr);
+		const auto [it, inserted]{ _featureByKey.emplace(key, feature) };
+		ZEN_CHECK(inserted); // 同一型の二重登録(名前ハッシュの衝突を含む)
+		(void)it;
+	}
+
+	void RenderScene::RegisterOwnedFeature(const uint32_t key, std::unique_ptr<void, void (*)(void*)> feature, IRenderFeature* drawFeature)
+	{
+		RegisterFeature(key, feature.get());
+		_ownedFeatures.push_back(OwnedFeature{ std::move(feature) });
+		if (drawFeature != nullptr)
+		{
+			AddFeature(drawFeature);
+		}
+	}
+
+	void* RenderScene::FindFeatureByKey(const uint32_t key) const noexcept
+	{
+		const auto it{ _featureByKey.find(key) };
+		return it != _featureByKey.end() ? it->second : nullptr;
+	}
 
 	void RenderScene::AddFeature(IRenderFeature* feature)
 	{

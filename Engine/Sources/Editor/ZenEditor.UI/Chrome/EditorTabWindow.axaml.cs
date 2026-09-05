@@ -132,6 +132,7 @@ namespace ZenEditor.UI
                 Title = document.TabTitle,
                 Content = content,
                 MenuItems = document.TabMenuItems,
+                IsDirty = document.IsDirty,
                 DedupeKey = dedupeKey,
                 Document = document,
             };
@@ -140,6 +141,7 @@ namespace ZenEditor.UI
             {
                 tab.Title = document.TabTitle;
                 tab.MenuItems = document.TabMenuItems;
+                tab.IsDirty = document.IsDirty;
             };
             document.PropertyChanged += follow;
             document.CloseTab = tab.Close; // 設定時にメニューを作り直す実装がある=follow 購読後に行う

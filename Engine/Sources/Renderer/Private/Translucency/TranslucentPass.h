@@ -32,8 +32,11 @@ namespace zen
 		/**
 		* 半透明合成を graph へ積み、合成後の SceneColor ハンドルを返す。`packets` は Translucent
 		* リスト(graph フレームメモリ上・ソート済み)。空なら何もしない(sceneColor をそのまま返す)。
+		* oceanCopyColor/Depth = 海洋 forward の不透明シーンコピー(有効なら PS 読みを宣言 =
+		* コピー CS → このパスの遷移がグラフ内で張られる。packet 側は bindless の安定 SRV で読む)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-			RGTextureHandle sceneDepth, RenderView& view, Span<const DrawPacket> packets);
+			RGTextureHandle sceneDepth, RenderView& view, Span<const DrawPacket> packets,
+			RGTextureHandle oceanCopyColor = {}, RGTextureHandle oceanCopyDepth = {});
 	};
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMesh/MeshElements.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Strings/String.h>
 
@@ -327,18 +328,30 @@ namespace zen
 	};
 
 	/**
+	* point 1 個ぶんのオーサリング値ウェイト → 描画用 SkinWeight。
+	* 上位 4 影響を選別し Σ=65535 に量子化する(丸め端数は最大ウェイトへ)。influenceCount==0 は
+	* joint 0 全振り(「暗黙の bind 位置固定」を避ける)。同一 joint の重複は合算してから選ぶ。
+	*/
+	[[nodiscard]] SkinWeight QuantizeSkinWeight(const MeshPointSkinWeights& weights);
+
+	/**
 	* MeshDescriptor → スキンメッシュへ変換する(BuildRenderMesh のスキン版)。
-	* pointWeights は MeshDescriptor の **point(control point)単位**の並列配列(skin-local index 済み)。
-	* face-vertex の溶接キーに **正規化済み SkinWeight を含める** — (pos,normal,uv) が同値でも
-	* ウェイトが異なる control point 由来の頂点は結合しない(結合すると誤ったスキニングになる)。
-	* SkinBinding(pathHashes/inverseBind/jointBounds/quantBounds)は呼び出し側が別途詰める。
+	* 入力は **skin 込みの descriptor**(HasSkin() 必須。skin joint 列 + point ごとのウェイト)。
+	*  - ウェイト: point ごとに QuantizeSkinWeight(上位 4・Σ=65535)。未設定 point は joint 0 全振り
+	*    (Validate が MissingSkinWeight 警告を出す)
+	*  - 溶接キーに **量子化済み SkinWeight を含める** — (pos,normal,uv) が同値でもウェイトが異なる
+	*    point 由来の頂点は結合しない(結合すると誤ったスキニングになる)
+	*  - SkinBinding: skinJointPathHashes / inverseBind は descriptor の skin joint 列をそのまま、
+	*    jointBounds は「その joint に(選別前の)影響を持つ全 point の、joint バインドローカルでの
+	*    非加重最大距離」を cook がここで計算する(bind スケールが 1 なら world 距離と一致。
+	*    ポーズ側スケールはランタイム/sweep が乗せる)
+	*  - skeletonGuid / quantBounds は呼び出し側が別途詰める(骨格アセット・クリップ sweep が必要)
 	* 三角形化は MeshDescriptor::BuildTriangles()(earcut)= BuildRenderMesh と同じ正典三角形化。
 	* 事前に PrepareMeshDescriptorForCook() を呼ぶこと。outIssues(非 null)には
 	* 非単純 polygon(fan フォールバック)の警告を追記する。
 	*/
 	[[nodiscard]] SkinnedRenderMeshData BuildSkinnedRenderMesh(
-		const MeshDescriptor& mesh, Span<const SkinWeight> pointWeights,
-		std::vector<MeshValidationIssue>* outIssues = nullptr);
+		const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues = nullptr);
 
 	//--- .znasset 入出力(RenderMesh.h の Write/ReadMeshAssetFile と同じ流儀)---
 

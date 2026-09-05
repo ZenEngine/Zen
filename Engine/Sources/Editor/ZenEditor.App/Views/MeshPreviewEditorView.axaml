@@ -85,14 +85,11 @@
         <GridSplitter Grid.Column="1" Width="5" Background="#0F1113"
                       ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
 
-        <!-- 詳細パネル(MaterialSlots 等)。編集 → ● 表示 → シェルフの Save で反映(明示保存)。 -->
+        <!-- 詳細パネル(MaterialSlots 等)。編集 → タブ見出しに * → シェルフの Save で反映(明示保存)。 -->
         <Border Grid.Column="2" Background="#1A1D20">
             <DockPanel>
                 <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,6">
-                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" />
-                        <TextBlock Text="●" Foreground="#E8A33D" IsVisible="{Binding IsDirty}" />
-                    </StackPanel>
+                    <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
                 </Border>
                 <!-- Collision 状態表示(生成/削除の操作はメニューバーの「コリジョン」から)。 -->
                 <Border DockPanel.Dock="Bottom" Background="#1C2023" Padding="8,6"

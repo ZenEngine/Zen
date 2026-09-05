@@ -19,6 +19,8 @@ namespace ZenEditor.Core.Assets
         Reparented,
         /// <summary>コンポーネントの追加/付け替え(エンティティ内。Outliner には影響しない)。</summary>
         ComponentChanged,
+        /// <summary>永続の可視フラグ(<see cref="Entity.Visible"/>)の変更(表示だけ更新でよい。構造は不変)。</summary>
+        VisibilityChanged,
     }
 
     public interface ISceneChange

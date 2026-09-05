@@ -57,7 +57,7 @@ namespace ZenEditor.MaterialEditor.Integration
         {
             string title = string.IsNullOrWhiteSpace(virtualPath)
                 ? "Material Editor"
-                : $"Material — {System.IO.Path.GetFileNameWithoutExtension(virtualPath)}";
+                : System.IO.Path.GetFileNameWithoutExtension(virtualPath); // タブ名はアセット名のみ
             return Open(title, asset.ToGraph(), asset, undo, editors, customizations, thumbnails,
                 assetId, preview, log, assets);
         }

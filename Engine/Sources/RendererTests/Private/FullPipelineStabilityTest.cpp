@@ -99,6 +99,7 @@ namespace zen::test
 			// テンポラル蓄積を持つパス(雲/自動露出)だけ止める。それ以外(Shadow/SSAO/Grid/Bloom/
 			// Clustered)は既定のまま=エディタ実機相当。フレーム毎に同一の最終画像が出るはずの構成。
 			(void)console.Execute(u8"r.VolumetricClouds 0");
+			(void)console.Execute(u8"r.VolumetricFog 0"); // froxel フォグも時間再投影を持つ
 			(void)console.Execute(u8"r.AutoExposure 0");
 			// SSR もテンポラル(前フレーム最終 HDR+履歴。HistoryTexture は「フレームに 1 回」契約)。
 			// FrameIndex 0 固定の本テストとは噛み合わないので止める(TAA/占有カリングと同理由)。
@@ -282,6 +283,8 @@ namespace zen::test
 					std::printf("[fullpipeline] 非ゼロ画素=%u / %u\n", nonZeroPixels, kWidth * kHeight);
 					EXPECT_GT(nonZeroPixels, kWidth * kHeight / 20) << "画面がほぼ真っ黒(描けていない)";
 				}
+				// 成果の宣言違反(Requires せず Read / Optional を Read / Produces せず Write)は全ノード同居で 0 であること。
+				EXPECT_EQ(system.GetOrCreateViewportPipeline(1).DeclarationViolations(), 0u) << "ノードの Declare と実アクセスが食い違っている(ログ参照)";
 				int unstableFrames{ 0 };
 				for (uint32_t frame = kBaseline + 1; frame < kFrames && unstableFrames < 3; ++frame)
 				{

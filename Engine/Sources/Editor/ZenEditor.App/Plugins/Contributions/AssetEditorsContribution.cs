@@ -43,6 +43,8 @@ namespace ZenEditor.App.Plugins.Contributions
             // "Material" 型のエディタ(provider)は ZenEditor.MaterialEditor が自己登録する。
             // "Texture2D" 型は Texture2DAsset の編集ウィンドウで開く(依存は明示注入)。
             _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo, _clipboard, _propertyEditors));
+            // "Terrain" 型は取り込みバー(Import Heightmap…)+ Details の編集タブ。
+            _editors.RegisterProvider(new TerrainAssetEditorProvider(_assets, _undo, _clipboard, _propertyEditors));
             // "Level" 型はダブルクリックで編集ウィンドウでなくシーンを開く。
             _editors.RegisterProvider(new LevelEditorProvider(_scene));
             // "StaticMesh" 型は 3D ビューアタブ(ランタイムの第 2 窓を埋め込み)。

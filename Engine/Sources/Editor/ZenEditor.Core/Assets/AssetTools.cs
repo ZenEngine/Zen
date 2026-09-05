@@ -16,6 +16,13 @@ namespace ZenEditor.Core.Assets
         string? CreateAsset(SubclassOf<Asset> assetType, string targetFolderVirtual);
 
         /// <summary>
+        /// まだファイルを持たない(id 無効の)メモリ上のアセットを、新しい id でフォルダ(仮想)へ書き出す
+        /// (「名前を付けて保存」)。呼び出し側は返った id を実体へ結び付ける(<see cref="IAssetManager.Register{T}"/>)。
+        /// 新パス or null(フォルダ不在/書込失敗)。
+        /// </summary>
+        string? SaveAsNewAsset(Asset asset, string targetFolderVirtual, string baseName, string? editorMetadata, out AssetId newId);
+
+        /// <summary>
         /// 初期状態を与えて新規作成する(例: Material Instance の親参照)。<paramref name="configure"/> は
         /// **最初の書き出しの前**に走る — 作成→ロード→編集→再保存の 2 手に分けると、その間に
         /// 不完全なアセット(親なしインスタンス等)が索引と cook に見えてしまうため。
@@ -23,6 +30,13 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         string? CreateAsset(
             SubclassOf<Asset> assetType, string targetFolderVirtual, string? baseName, Action<Asset>? configure);
+
+        /// <summary>
+        /// 作成オプション(factory の <see cref="IAssetFactory.CreateDefaultOptions"/> をユーザーが編集したもの)を
+        /// 与えて新規作成する。<paramref name="options"/> = null は factory の既定。
+        /// </summary>
+        string? CreateAsset(
+            SubclassOf<Asset> assetType, string targetFolderVirtual, string? baseName, object? options, Action<Asset>? configure);
 
         /// <summary>コンパイル時型指定の糖衣。<c>CreateAsset(SubclassOf&lt;Asset&gt;.Of&lt;T&gt;(), folder)</c> と同じ。</summary>
         string? CreateAsset<T>(string targetFolderVirtual) where T : Asset;
@@ -63,7 +77,11 @@ namespace ZenEditor.Core.Assets
             CreateAsset(assetType, targetFolderVirtual, baseName: null, configure: null);
 
         public string? CreateAsset(
-            SubclassOf<Asset> assetType, string targetFolderVirtual, string? baseName, Action<Asset>? configure)
+            SubclassOf<Asset> assetType, string targetFolderVirtual, string? baseName, Action<Asset>? configure) =>
+            CreateAsset(assetType, targetFolderVirtual, baseName, options: null, configure);
+
+        public string? CreateAsset(
+            SubclassOf<Asset> assetType, string targetFolderVirtual, string? baseName, object? options, Action<Asset>? configure)
         {
             if (assetType.Type is null
                 || !_types.TryGetType(assetType.Type, out AssetTypeDescriptor descriptor)
@@ -71,12 +89,25 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            Asset asset = descriptor.Factory.Create(descriptor.Factory.CreateDefaultOptions());
+            Asset asset = descriptor.Factory.Create(options ?? descriptor.Factory.CreateDefaultOptions());
             configure?.Invoke(asset); // 最初の書き出し前に初期状態を確定(不完全な中間状態を作らない)
             byte[] bytes = _serializer.Write(asset, AssetId.New(), editorMetadata: null);
             // 既定名は空白なし("New Level" ではなく "NewLevel")。ContentDatabase 側でも禁止文字は最終的に除去される。
             string fileName = (baseName ?? "New" + descriptor.DisplayName) + AssetFile.Extension;
             return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
+        }
+
+        public string? SaveAsNewAsset(Asset asset, string targetFolderVirtual, string baseName, string? editorMetadata, out AssetId newId)
+        {
+            newId = AssetId.New();
+            byte[] bytes = _serializer.Write(asset, newId, editorMetadata);
+            string fileName = baseName + AssetFile.Extension;
+            if (_content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual))
+            {
+                return newVirtual;
+            }
+            newId = default;
+            return null;
         }
 
         public string? CreateAsset<T>(string targetFolderVirtual) where T : Asset =>

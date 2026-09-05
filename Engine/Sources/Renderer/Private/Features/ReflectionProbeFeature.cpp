@@ -382,6 +382,7 @@ namespace zen
 			{
 				shadergen::gSkyCaptureCB constants{};
 				constants.sourceCubeSrvIndex = sourceCubeSrv;
+				constants.sourceScale = 1.0f; // 回転なし・等倍(0 のままだと SH が全部 0 = プローブが真っ黒)
 				constants.outputUavIndex = registry.GetUavIndex(passData.outputSh);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
@@ -411,6 +412,7 @@ namespace zen
 					const uint32_t mipSize{ cubemapSize >> mip };
 					shadergen::gSkyCaptureCB constants{};
 					constants.sourceCubeSrvIndex = sourceCubeSrv;
+					constants.sourceScale = 1.0f; // 同上(プリフィルタも sourceScale を掛ける)
 					constants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
 					constants.mipSize = mipSize;
 					constants.roughness = static_cast<float>(mip) / static_cast<float>(mipCount - 1);

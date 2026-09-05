@@ -24,6 +24,8 @@ namespace ZenEditor.ContentBrowser.Views
         {
             InitializeComponent(); // 生成版(x:Name フィールドを持つ)。手書きの Load 版は使わない。
             DataContextChanged += (_, _) => AttachViewModel(DataContext as ContentBrowserViewModel);
+            // 子要素のどこかがフォーカスを得たら、このペインを「アクティブ」として台帳へ通知する(バブルで拾う)。
+            AddHandler(GotFocusEvent, (_, _) => _vm?.NotifyFocused(), RoutingStrategies.Bubble, handledEventsToo: true);
             Crumbs.PropertyChanged += (_, e) =>
             {
                 if (e.Property == BreadcrumbPanel.HiddenCountProperty)

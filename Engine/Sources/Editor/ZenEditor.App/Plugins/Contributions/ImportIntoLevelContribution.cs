@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using Avalonia;
-using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Platform.Storage;
+using ZenEditor.Mvvm;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
@@ -40,6 +38,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ISceneAssetPipeline _pipeline; // マテリアル復元+メッシュ組み立て(共有)
         private readonly ILogService _log;
         private readonly IProgressService _progress; // FBX インポートの進捗(ステータスバー)
+        private readonly IFileDialogService _dialogs;
 
         public ImportIntoLevelContribution(
             ICommandRegistry commands,
@@ -51,7 +50,9 @@ namespace ZenEditor.App.Plugins.Contributions
             IContentStore content,
             ISceneAssetPipeline pipeline,
             ILogService log,
-            IProgressService progress)
+            IProgressService progress,
+            IFileDialogService dialogs,
+            IImportOptionsPrompt? importPrompt = null)
         {
             _commands = commands;
             _menus = menus;
@@ -63,7 +64,11 @@ namespace ZenEditor.App.Plugins.Contributions
             _pipeline = pipeline;
             _log = log;
             _progress = progress;
+            _dialogs = dialogs;
+            _importPrompt = importPrompt ?? HeadlessImportOptionsPrompt.Instance;
         }
+
+        private readonly IImportOptionsPrompt _importPrompt; // インポート設定ダイアログ(未登録なら無対話)
 
         public void Contribute()
         {
@@ -95,18 +100,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private async Task ImportIntoLevelCoreAsync()
         {
             // ---- 1) ソース FBX を選ぶ。 ----
-            var lifetime = Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
-            if (lifetime?.MainWindow is not { } window)
-            {
-                return;
-            }
-            IReadOnlyList<IStorageFile> files = await window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-            {
-                Title = "Import Into Level",
-                AllowMultiple = false,
-                FileTypeFilter = new[] { new FilePickerFileType("Scene") { Patterns = new[] { "*.fbx", "*.gltf", "*.glb" } } },
-            });
-            string? sourcePath = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            string? sourcePath = await _dialogs.PickOpenFileAsync("Import Into Level", new FileTypeFilter("Scene", "fbx", "gltf", "glb"));
             if (string.IsNullOrEmpty(sourcePath))
             {
                 return;
@@ -116,11 +110,29 @@ namespace ZenEditor.App.Plugins.Contributions
             // 仮想ルートは "/" ではなく EditorPaths.ContentVirtualRoot("/Game")。"/" は索引に存在しない。
             string baseName = Path.GetFileNameWithoutExtension(sourcePath);
             string contentRoot = EditorPaths.ContentVirtualRoot;
-            string folderVirtual = contentRoot + "/" + baseName;
-            if (!_content.FolderExists(folderVirtual)
-                && !_content.TryCreateFolder(contentRoot, baseName, out folderVirtual))
+
+            // インポート設定(前回の記録 → 既定)をダイアログで編集させる。
+            object? options = _importService.CreateOptions(sourcePath);
+            if (options != null
+                && await _importPrompt.PromptAsync(new ImportPromptRequest
+                {
+                    SourcePath = sourcePath,
+                    TargetFolderVirtual = contentRoot,
+                    Options = options,
+                }) == ImportPromptChoice.Cancel)
             {
-                folderVirtual = contentRoot; // フォルダが作れない場合はコンテンツルート直下へ(致命ではない)
+                return;
+            }
+
+            string folderVirtual = contentRoot;
+            if (options is not SceneImportOptions { CreateSubfolder: false })
+            {
+                folderVirtual = contentRoot + "/" + baseName;
+                if (!_content.FolderExists(folderVirtual)
+                    && !_content.TryCreateFolder(contentRoot, baseName, out folderVirtual))
+                {
+                    folderVirtual = contentRoot; // フォルダが作れない場合はコンテンツルート直下へ(致命ではない)
+                }
             }
 
             _log.Log(LogLevel.Info, $"Import Into Level: {sourcePath} -> {folderVirtual}", category: "LogImport");
@@ -129,7 +141,7 @@ namespace ZenEditor.App.Plugins.Contributions
             // 以降のマテリアル/メッシュ組み立ては件数付き確定バーで出す。
             using IProgressHandle op = _progress.Begin($"Import {baseName}");
             op.Report($"FBX を展開中… ({baseName}.fbx)");
-            using SceneImportOutcome? outcome = await _importService.ImportSceneAsync(folderVirtual, sourcePath);
+            using SceneImportOutcome? outcome = await _importService.ImportSceneAsync(folderVirtual, sourcePath, options);
             if (outcome is null)
             {
                 _log.Log(LogLevel.Error, $"Import Into Level: import failed for {sourcePath}(インポータ実行または採用に失敗)", category: "LogImport");

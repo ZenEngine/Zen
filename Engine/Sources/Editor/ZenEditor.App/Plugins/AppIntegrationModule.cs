@@ -37,6 +37,11 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>(); // detail → document
             services.AddSingleton<IModuleContribution, EntityContribution>();
             services.AddSingleton<IModuleContribution, ImportIntoLevelContribution>();
+            // インポート設定ダイアログ。Core の契約(IImportOptionsPrompt)の UI 実装。
+            // CLI 構成には登録されない → 呼び出し側は無対話にフォールバックする。
+            services.AddSingleton<Core.Assets.IImportOptionsPrompt, Import.ImportOptionsPrompt>();
+            // インポート元の外部更新(SVN 等)検知 → 再インポート提案。
+            services.AddSingleton<IModuleContribution, Import.SourceChangeWatchContribution>();
         }
     }
 }

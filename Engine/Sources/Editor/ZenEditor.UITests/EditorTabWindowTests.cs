@@ -305,7 +305,62 @@ namespace ZenEditor.UITests
 
             public int ClosedCount;
             public void OnTabClosed() => ClosedCount++;
+
+            private bool _isDirty;
+            public bool IsDirty
+            {
+                get => _isDirty;
+                set
+                {
+                    _isDirty = value;
+                    PropertyChanged?.Invoke(this,
+                        new System.ComponentModel.PropertyChangedEventArgs(nameof(IsDirty)));
+                }
+            }
         }
+
+        [AvaloniaFact]
+        public void DocumentOpen_DirtyFollowsIntoTabMark()
+        {
+            var document = new FakeDocument { TabTitle = "Doc", IsDirty = true };
+            EditorTab tab = EditorTabWindow.Open(new Border(), document);
+            Dispatcher.UIThread.RunJobs();
+
+            // 初期値が写り、見出し横の * が見える(未保存印はタブ側の一箇所だけ)。
+            Assert.True(tab.IsDirty);
+            TextBlock mark = DirtyMark(tab);
+            Assert.True(mark.IsVisible);
+
+            document.IsDirty = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(tab.IsDirty);
+            Assert.False(DirtyMark(tab).IsVisible);
+
+            Window? host = tab.Host?.HostWindow;
+            tab.Close();
+            host?.Close();
+        }
+
+        [AvaloniaFact]
+        public void PermanentTab_DirtyFollowsHostProperty()
+        {
+            var panel = new EditorTabHostPanel { PermanentContent = new Border() };
+            var window = new Window { Content = panel };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            EditorTab permanent = panel.Tabs.Single(t => t.IsPermanent);
+            Assert.False(permanent.IsDirty);
+            panel.PermanentTabIsDirty = true;
+            Assert.True(permanent.IsDirty);
+            panel.PermanentTabIsDirty = false;
+            Assert.False(permanent.IsDirty);
+            window.Close();
+        }
+
+        private static TextBlock DirtyMark(EditorTab tab) =>
+            tab.Host!.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Name == "PART_DirtyMark" && ReferenceEquals(t.DataContext, tab));
 
         [AvaloniaFact]
         public void DedupeKey_FindsAndActivatesExisting()

@@ -26,6 +26,12 @@
 // v2(20B・位置 fp32)から更に 20% 減(32B 比 50% 減)。
 module "ZnShaders.Scene.MeshVertex";
 
+// 八面体法線(snorm16)の encode/decode と SignNotZero は Core.Normal が正典。既存の消費者
+// (DecodeOctNormalSnorm16 を本モジュール経由で見ていたパス)のため __exported で再公開する。
+__exported import ZnShaders.Core.Normal;
+import ZnShaders.Core.Math;     // TWO_PI
+import ZnShaders.Core.Sampling; // BuildOrthonormalBasis
+
 public static const uint kMeshVertexStrideBytes = 16;
 public static const uint kMeshVertexHeaderBytes = 32; // float3 bias + float step + 16B 予約
 
@@ -39,27 +45,6 @@ public struct MeshVertex
     public float4 tangent;
 };
 
-// 成分ごとの符号(0 も +1 扱い)。八面体エンコードの折り返しに使う。
-float2 SignNotZero(float2 v)
-{
-    return float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
-}
-
-// 八面体スナップ 2×snorm16(uint 1 個)→ 単位法線。C++ の EncodeOctNormalSnorm16 と対称。
-// [Cigolle 2014] "A Survey of Efficient Representations for Independent Unit Vectors" の oct decode。
-public float3 DecodeOctNormalSnorm16(uint packed)
-{
-    // 下位/上位 16bit を符号拡張して [-1,1] へ(int16 → float / 32767)。
-    const int2 s = int2(packed << 16, packed & 0xFFFF0000u) >> 16;
-    const float2 e = clamp(float2(s) / 32767.0, -1.0, 1.0);
-
-    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-    if (n.z < 0.0)
-    {
-        n.xy = (1.0 - abs(float2(n.y, n.x))) * SignNotZero(n.xy);
-    }
-    return normalize(n);
-}
 
 // **純関数(CPU 単体テスト対象)**: 格納値(int16 符号拡張済み)+ ヘッダから位置を復元。
 // p = bias + s·step = (minQ + q)·step(C++ の PackMeshVertex/ComputeMeshVertexQuantization と対称)。
@@ -93,11 +78,7 @@ public float3 LoadMeshVertexPosition(ByteAddressBuffer vertices, uint offsetByte
 // [Duff et al. 2017] "Building an Orthonormal Basis, Revisited" の branchless ONB。
 public void BuildNormalBasis(float3 n, out float3 b1, out float3 b2)
 {
-    const float sign = n.z >= 0.0 ? 1.0 : -1.0;
-    const float a = -1.0 / (sign + n.z);
-    const float b = n.x * n.y * a;
-    b1 = float3(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x);
-    b2 = float3(b, sign + n.y * n.y * a, -n.y);
+    BuildOrthonormalBasis(n, b1, b2); // Core.Sampling の Duff ONB(同一式)
 }
 
 // **純関数(CPU 単体テスト対象)**: 接線フレーム 16bit(offset 6 の pad)→ 接線 xyz + handedness w。
@@ -110,12 +91,89 @@ public float4 DecodeTangentFrame(uint packedTangent, float3 normal)
     {
         return float4(0.0, 0.0, 0.0, 0.0);
     }
-    const float angle = (float(q) - 1.0) * (6.28318530717958647692 / 32766.0);
+    const float angle = (float(q) - 1.0) * (TWO_PI / 32766.0);
     float3 b1, b2;
     BuildNormalBasis(normal, b1, b2);
     const float3 tangent = b1 * cos(angle) + b2 * sin(angle);
     const float sign = (packedTangent & 0x8000u) != 0 ? -1.0 : 1.0;
     return float4(tangent, sign);
+}
+
+// ---- 位置の量子化(C++ PackMeshVertex と対称。s = round((p - bias)/step)、範囲は int16)。 ----
+// Raw 版は clamp 前の値を返す = 呼び出し側が範囲超過を検出したいとき(コンピュートスキニングの overflow counter)。
+public float3 QuantizeMeshVertexPositionRaw(float3 position, float3 bias, float step)
+{
+    return round((position - bias) / step);
+}
+
+public bool MeshVertexQuantizedOverflows(float3 sRaw)
+{
+    return any(sRaw < -32768.0) || any(sRaw > 32767.0);
+}
+
+public int3 ClampMeshVertexQuantized(float3 sRaw)
+{
+    return int3(clamp(sRaw, -32768.0, 32767.0));
+}
+
+public int3 QuantizeMeshVertexPosition(float3 position, float3 bias, float step)
+{
+    return ClampMeshVertexQuantized(QuantizeMeshVertexPositionRaw(position, bias, step));
+}
+
+// ---- 16B パック(レイアウト契約: int16 pos.xy @0 / int16 pos.z + u16 tangentFrame @4 / oct normal @8 / half2 uv @12)。 ----
+public uint PackMeshVertexUv(float2 uv)
+{
+    return f32tof16(uv.x) | (f32tof16(uv.y) << 16);
+}
+
+public uint4 PackMeshVertexWords(int3 s, uint packedNormal, uint tangentFrame, uint packedUv)
+{
+    const uint packedXY = (uint(s.x) & 0xFFFFu) | (uint(s.y) << 16);
+    const uint packedZT = (uint(s.z) & 0xFFFFu) | (tangentFrame << 16);
+    return uint4(packedXY, packedZT, packedNormal, packedUv);
+}
+
+// 頂点 1 個を dst の頂点配列へ書く(ヘッダ 32B は呼び出し側/CPU が別途書く)。
+public void StoreMeshVertexWords(RWByteAddressBuffer dst, uint vertexIndex, uint4 words)
+{
+    dst.Store4(kMeshVertexHeaderBytes + vertexIndex * kMeshVertexStrideBytes, words);
+}
+
+// **エンコード**(GPU 生成頂点 = 地形ノード/将来の手続きジオメトリ用)。EncodeOctNormalSnorm16 は
+// Core.Normal(デコードと同居 = 単一真実)。EncodeTangentFrame は C++ MeshVertexPack.h と対称(同じ丸め・同じ基底)。
+// 接線(xyz + handedness w=±1)→ 15bit 回転角 + bit15 handedness(0 = 接線なし)。
+// 基準基底は **デコード済み(oct 量子化後)法線** から作る(C++ と同じ理由)。
+public uint EncodeTangentFrame(uint packedNormal, float4 tangent)
+{
+    if (tangent.w == 0.0)
+    {
+        return 0;
+    }
+    const float3 n = DecodeOctNormalSnorm16(packedNormal);
+    const float3 t = tangent.xyz - n * dot(n, tangent.xyz);
+    if (dot(t, t) < 1e-12)
+    {
+        return 0;
+    }
+    float3 b1, b2;
+    BuildNormalBasis(n, b1, b2);
+    float angle = atan2(dot(t, b2), dot(t, b1));
+    if (angle < 0.0)
+    {
+        angle += TWO_PI;
+    }
+    int q = int(round(angle * (32766.0 / TWO_PI))) + 1;
+    if (q > 32767)
+    {
+        q = 1;
+    }
+    uint result = uint(q);
+    if (tangent.w < 0.0)
+    {
+        result |= 0x8000u;
+    }
+    return result;
 }
 
 // 全属性(リゾルブ/レガシー材/RT シェーディング)。位置=格子量子化、法線=oct-snorm16、UV=half、

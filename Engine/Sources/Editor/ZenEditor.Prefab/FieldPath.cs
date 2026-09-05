@@ -88,13 +88,17 @@ namespace ZenEditor.Prefab
             }
         }
 
-        /// <summary>上書き(パス + JSON)をコンポーネントの値へ適用する。宛先が解決できなければ false(壊れた上書きは無視)。</summary>
+        /// <summary>
+        /// 上書き(パス + JSON)をコンポーネントの値へ適用する。宛先が解決できなければ false(壊れた上書きは無視)。
+        /// パスのフィールドセグメントは alias(リネームの読み互換)でも解決される — 適用は常に現行名側へ入り、
+        /// 再保存時の <see cref="Diff"/> が現行名でパスを焼き直す。
+        /// </summary>
         public static bool TryApply(
             TypeRegistry registry, ZnClass cls, StructValue target, string path, string valueJson)
         {
             IReadOnlyList<string> tokens = Tokenize(path);
             if (tokens.Count == 0
-                || registry.GetAllFields(cls).FirstOrDefault(f => f.Name == tokens[0]) is not { } field)
+                || ResolveField(registry.GetAllFields(cls), tokens[0]) is not { } field)
             {
                 return false;
             }
@@ -124,14 +128,15 @@ namespace ZenEditor.Prefab
 
                 if (current is not StructValue structValue
                     || registry.Resolve(type) is not ZnStruct st
-                    || st.Fields.FirstOrDefault(f => f.Name == token) is not { } member)
+                    || ResolveField(st.Fields, token) is not { } member)
                 {
                     return false;
                 }
                 type = member.Type;
-                PropertyValue child = structValue.Field(token) ?? DefaultOf(registry, member);
-                structValue.Fields[token] = child;
-                assign = value => structValue.Fields[token] = value;
+                // alias 経由でも値の置き場は常に現行名(member.Name)。
+                PropertyValue child = structValue.Field(member.Name) ?? DefaultOf(registry, member);
+                structValue.Fields[member.Name] = child;
+                assign = value => structValue.Fields[member.Name] = value;
                 current = child;
             }
 
@@ -183,5 +188,25 @@ namespace ZenEditor.Prefab
 
         private static PropertyValue DefaultOf(TypeRegistry registry, Property field) =>
             field.Default?.Clone() ?? DefaultValues.ForType(registry, field.Type);
+
+        /// <summary>フィールド名を現行名 → alias の順で解決する(codec の保存データ読みと同じ規則)。</summary>
+        private static Property? ResolveField(IReadOnlyList<Property> fields, string name)
+        {
+            foreach (Property field in fields)
+            {
+                if (field.Name == name)
+                {
+                    return field;
+                }
+            }
+            foreach (Property field in fields)
+            {
+                if (field.MatchesName(name))
+                {
+                    return field;
+                }
+            }
+            return null;
+        }
     }
 }

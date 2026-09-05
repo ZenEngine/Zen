@@ -1,6 +1,9 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:tl="clr-namespace:ZenEditor.Controls.Timeline;assembly=ZenEditor.Controls"
+             xmlns:cv="clr-namespace:ZenEditor.Controls.Curves;assembly=ZenEditor.Controls"
+             xmlns:tk="clr-namespace:ZenEditor.Controls.Tracks;assembly=ZenEditor.Controls"
              x:Class="ZenEditor.App.Views.ThemeGalleryView"
              Background="{DynamicResource ZenBgWindowBrush}">
 
@@ -200,6 +203,45 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Timeline / Curve Editor(ルーラとカーブビューは 1 つの TimeViewport を共有。中身は code-behind で生成) -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Timeline / Curve Editor" />
+                        <TextBlock Classes="label" Text="TimeRuler (drag = scrub, wheel = zoom, Shift+wheel / middle- or right-drag = pan)" />
+                        <tl:TimeRuler x:Name="GalleryRuler" Height="24" />
+                        <TextBlock Classes="label" Text="CurveEditorView (drag keys / handles, box select, double-click = add key, Ctrl/Alt+wheel = axis zoom, Esc / Delete / Home / F)" />
+                        <cv:CurveKeyInspector x:Name="GalleryKeyInspector" Margin="0,0,0,4" />
+                        <cv:CurveEditorView x:Name="GalleryCurves" Height="240" />
+                        <TextBlock Classes="label" Text="Right-drag = pan, right-click = add / delete / interpolation / tangents" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Sequencer / Track Area(見出し列 + ルーラ + トラック領域 + 再生バー。中身は code-behind で生成) -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Sequencer / Track Area" />
+                        <TextBlock Classes="label" Text="TransportBar (buttons only set Playhead / IsPlaying; the host drives the clock)" />
+                        <tl:TransportBar x:Name="GalleryTransport" Margin="0,0,0,4" HorizontalAlignment="Left" />
+                        <TextBlock Classes="label" Text="TrackHeaderView + TrackAreaView (drag keys / sections / edges, box select, double-click = add, wheel = scroll, Ctrl+wheel = zoom, [ ] = trim to playhead)" />
+                        <Grid ColumnDefinitions="200,1,*" RowDefinitions="24,180">
+                            <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource ZenControlsFieldBackgroundBrush}" />
+                            <tl:TimeRuler x:Name="GalleryTrackRuler" Grid.Row="0" Grid.Column="2" />
+                            <tk:TrackHeaderView x:Name="GalleryTrackHeader" Grid.Row="1" Grid.Column="0" />
+                            <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Background="{DynamicResource ZenControlsBorderBrush}" />
+                            <tk:TrackAreaView x:Name="GalleryTracks" Grid.Row="1" Grid.Column="2" />
+                        </Grid>
+                        <TextBlock Classes="label" Text="Header: click = select row, Ctrl = toggle, triangle = expand, M / L = mute / lock. Right-click area = context menu" />
+                        <TextBlock Classes="label" Text="ChannelValueBox (value at playhead + key mark): none / animated / keyed / partial / dirty" />
+                        <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Left">
+                            <tk:ChannelValueBox Width="90" Value="0" KeyState="None" />
+                            <tk:ChannelValueBox Width="90" Value="1.25" KeyState="Animated" />
+                            <tk:ChannelValueBox Width="90" Value="2.5" KeyState="Keyed" />
+                            <tk:ChannelValueBox Width="90" Value="-3" KeyState="Partial" />
+                            <tk:ChannelValueBox Width="90" Value="0.5" KeyState="Dirty" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- Tabs -->
                 <Border Classes="card">
                     <StackPanel>
@@ -317,12 +359,12 @@
                                 <TextBlock Classes="dim" FontSize="10" Text="Header #2C3033" />
                             </StackPanel>
                             <StackPanel Width="96" Margin="0,0,8,8">
-                                <Border Height="40" CornerRadius="3" Background="#3E8E7E" />
-                                <TextBlock Classes="dim" FontSize="10" Text="Accent #3E8E7E" />
+                                <Border Height="40" CornerRadius="3" Background="#3D7EAF" />
+                                <TextBlock Classes="dim" FontSize="10" Text="Accent #3D7EAF" />
                             </StackPanel>
                             <StackPanel Width="96" Margin="0,0,8,8">
-                                <Border Height="40" CornerRadius="3" Background="#34534C" />
-                                <TextBlock Classes="dim" FontSize="10" Text="Select #34534C" />
+                                <Border Height="40" CornerRadius="3" Background="#2A3E50" />
+                                <TextBlock Classes="dim" FontSize="10" Text="Select #2A3E50" />
                             </StackPanel>
                             <StackPanel Width="96" Margin="0,0,8,8">
                                 <Border Height="40" CornerRadius="3" Background="#D8DCE0" />

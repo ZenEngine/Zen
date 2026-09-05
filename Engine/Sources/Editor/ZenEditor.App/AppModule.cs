@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.ViewModels;
@@ -24,9 +24,20 @@ namespace ZenEditor.App
         {
             // 拡張基盤（ホストが所有）。コマンド/キーマップ/文脈キーは中央の単一データ源。
             services.AddSingleton<ICommandRegistry, CommandRegistry>();
+            // command.list / command.invoke(ICommandRegistry は UI 層なのでハンドラは App に置く)。
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.CommandListRequest, ZenEditor.Operations.Contracts.CommandListResponse, Operations.CommandListHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.CommandInvokeRequest, ZenEditor.Operations.Contracts.CommandInvokeResponse, Operations.CommandInvokeHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.ViewportListRequest, ZenEditor.Operations.Contracts.ViewportListResponse, Operations.ViewportListHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.ViewportSplitRequest, ZenEditor.Operations.Contracts.ViewportSplitResponse, Operations.ViewportSplitHandler>(services);
             services.AddSingleton<IKeymap, Keymap>();
             services.AddSingleton<IContextKeyService, ContextKeyService>();
             services.AddSingleton<IMenuService, MenuService>();
+            // ファイル/フォルダ選択ダイアログ(契約は ZenEditor.Mvvm。独立ツールと同じ実装を共有)。親窓は MainWindow。
+            services.AddSingleton<ZenEditor.Mvvm.IFileDialogService>(_ => new StorageProviderFileDialogService());
             services.AddSingleton<IAssetEditorService, AssetEditorService>();
             // アセットのサムネイル(AssetId → JPEG デコード + LRU)。ContentBrowser/マテリアルエディタで共有。
             services.AddSingleton<AssetTools.IThumbnailService, AssetTools.ThumbnailService>();
@@ -40,8 +51,12 @@ namespace ZenEditor.App
             // 読めなかった場合、以前はモックへ黙ってフォールバックしていたが、それだと
             // 実スキーマの読み込み失敗に気付けない。将来は IDialogService でユーザーに通知する想定だが、
             // 今は例外を投げて即座に失敗させる。
-            services.AddSingleton<TypeRegistry>(_ =>
+            services.AddSingleton<TypeRegistry>(sp =>
             {
+                // ランタイム exe がスキーマより新しければ(コンポーネント追加/プロパティ変更後のビルド)
+                // 起動時に SchemaDump を回して更新する。手動生成の忘れで Add Component 一覧や詳細パネルが
+                // 古いままになる事故を防ぐ(失敗しても既存スキーマで続行し、ログに残す)。
+                RefreshReflectionSchemaIfStale(sp);
                 if (!File.Exists(EditorPaths.ReflectionSchemaFile))
                 {
                     throw new InvalidOperationException(
@@ -108,5 +123,63 @@ namespace ZenEditor.App
             services.AddSingleton<StatusBarViewModel>(); // 下端ステータスバー(IProgressService を購読)
             services.AddSingleton<MainWindowViewModel>();
         }
+
+        /// <summary>
+        /// ランタイム exe(Settings の Runtime 指定 or dev レイアウトの同構成)が reflection スキーマより新しければ
+        /// <c>Zen-Entry.exe --run=SchemaDump --out=&lt;schema&gt;</c> を同期実行して更新する。exe が見つからない/失敗は
+        /// 既存スキーマで続行(初回で無ければ呼び出し側の例外に任せる)。
+        /// </summary>
+        private static void RefreshReflectionSchemaIfStale(IServiceProvider sp)
+        {
+            string schema = EditorPaths.ReflectionSchemaFile;
+            string runtimeExe;
+            try
+            {
+                Config.RuntimeSettings settings = sp.GetRequiredService<IConfigService>().Load<Config.RuntimeSettings>();
+                runtimeExe = RuntimeLocator.ResolveRuntimeExe(settings);
+            }
+            catch (Exception)
+            {
+                return; // ランタイム未ビルド等。スキーマの有無は呼び出し側が判定する
+            }
+            if (File.Exists(schema) && File.GetLastWriteTimeUtc(schema) >= File.GetLastWriteTimeUtc(runtimeExe))
+            {
+                return;
+            }
+            try
+            {
+                string? dir = Path.GetDirectoryName(schema);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                var start = new System.Diagnostics.ProcessStartInfo(runtimeExe)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    WorkingDirectory = Path.GetDirectoryName(runtimeExe) ?? string.Empty,
+                };
+                start.ArgumentList.Add("--run=SchemaDump");
+                start.ArgumentList.Add($"--out={schema}");
+                using System.Diagnostics.Process? process = System.Diagnostics.Process.Start(start);
+                if (process == null)
+                {
+                    return;
+                }
+                _ = process.StandardOutput.ReadToEndAsync();
+                _ = process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(30_000))
+                {
+                    try { process.Kill(); } catch (Exception) { }
+                }
+            }
+            catch (Exception)
+            {
+                // 更新失敗は既存スキーマで続行(詳細パネルに新型が出ないだけ。ログ基盤はこの時点で未構築)。
+            }
+        }
+
     }
 }

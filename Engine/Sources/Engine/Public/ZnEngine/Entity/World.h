@@ -147,7 +147,30 @@ namespace zen
 			// 親替えは world transform(階層合成)を変える=変更リストへ積む(コンポーネント書き込みを
 			// 伴わない構造変更なので World が直接積む)。子孫の追従は flush 側の SyncEntity 再帰が担保。
 			AddChangedEntity(child);
+			// 可視性の階層合成も親に依存する(隠れた親の木への付け替え/そこからの脱出)。
+			RecomputeVisibleInHierarchy(child, ParentVisibleInHierarchy(parent));
 			return true;
+		}
+
+		// ----- 可視性(Docs/Design/EntityVisibility.md)。導出は World の 1 か所 -----
+
+		/**
+		* 永続の可視フラグを設定する(既定 true。保存/cook/Clone/C#/Cutscene が触る値)。
+		* 変更が無ければ no-op。変更時はサブツリーの VisibleInHierarchy を再計算し、合成値が変わった entity
+		* だけを変更リストへ積む(描画側は flush → SyncEntity で追従。WorldObserver の通知は増やさない)。
+		*/
+		void SetVisible(EntityId id, bool visible)
+		{
+			SetVisibilityFlag(id, Entity::kFlagVisible, visible);
+		}
+
+		/**
+		* エディタの一時非表示(Outliner の目アイコン)を設定する(既定 false)。保存/cook/Clone 対象外。
+		* ゲーム側 World には存在しない概念(CloneWorld が落とす)。
+		*/
+		void SetEditorHidden(EntityId id, bool hidden)
+		{
+			SetVisibilityFlag(id, Entity::kFlagEditorHidden, hidden);
 		}
 
 		[[nodiscard]] Entity* GetEntity(EntityId id) { return _entities.get(id); }
@@ -231,6 +254,60 @@ namespace zen
 			for (WorldObserver* observer : _observers)
 			{
 				observer->OnComponentRemoving(id, entity, component);
+			}
+		}
+
+		/** 親の階層合成可視性(ルート=親なしは true)。 */
+		[[nodiscard]] bool ParentVisibleInHierarchy(EntityId parent) const
+		{
+			if (parent == EntityId{})
+			{
+				return true;
+			}
+			const Entity* parentEntity{ GetEntity(parent) };
+			return parentEntity == nullptr || parentEntity->IsVisibleInHierarchy();
+		}
+
+		void SetVisibilityFlag(EntityId id, uint8_t flag, bool set)
+		{
+			Entity* entity{ GetEntity(id) };
+			if (entity == nullptr)
+			{
+				return;
+			}
+			const uint8_t next{ static_cast<uint8_t>(set ? (entity->_flags | flag) : (entity->_flags & ~flag)) };
+			if (next == entity->_flags)
+			{
+				return; // 変化なし(変更リストにも積まない)
+			}
+			entity->_flags = next;
+			RecomputeVisibleInHierarchy(id, ParentVisibleInHierarchy(entity->_parent));
+		}
+
+		/**
+		* id 以下のサブツリーの VisibleInHierarchy を再計算する。合成値が**変わった** entity だけ変更リストへ
+		* 積む(描画側の追従点)。変わらなかった枝はそれ以上辿らない(子の合成値も不変)。
+		*/
+		void RecomputeVisibleInHierarchy(EntityId id, bool parentVisible)
+		{
+			Entity* entity{ GetEntity(id) };
+			if (entity == nullptr)
+			{
+				return;
+			}
+			const bool visible{ parentVisible && entity->IsVisible() && !entity->IsEditorHidden() };
+			if (visible == entity->IsVisibleInHierarchy())
+			{
+				return;
+			}
+			entity->_flags = static_cast<uint8_t>(visible
+				? (entity->_flags | Entity::kFlagVisibleInHierarchy)
+				: (entity->_flags & ~Entity::kFlagVisibleInHierarchy));
+			AddChangedEntity(id);
+			const std::vector<EntityId> children{ entity->_children }; // 再帰中の再配置に備えてコピー
+			for (const EntityId child : children)
+			{
+				RecomputeVisibleInHierarchy(child, visible);
 			}
 		}
 

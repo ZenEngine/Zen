@@ -98,6 +98,9 @@ namespace ZenEditor.Material.Cook
         // 半透明 forward のエントリ(Translucent/Additive のみ。MeshMaterialForwardPixelStage)。
         public const string ForwardEntryPoint = "PsMaterialForward";
 
+        // SingleLayerWater のエントリ(OceanWaterPixelStage。product 上は forward chunk に載る)。
+        public const string WaterEntryPoint = "PsMaterialWater";
+
         // 生成ソース+エントリ → DXIL のメモ。同じ親から作られたインスタンスを複数焼くとき、
         // 生成ソースは全て同一(パラメータ値はソースに焼かれない)なので slangc 起動が 1 回で済む。
         private static readonly ConcurrentDictionary<(string Source, string Entry), byte[]> ShaderCache = new();
@@ -122,6 +125,36 @@ namespace ZenEditor.Material.Cook
                 compiled,
                 out List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
                 out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures);
+
+            // ---- SingleLayerWater: 水テンプレート PS だけを焼く(product 上は forward chunk =
+            //      ランタイムのロード契約は半透明と同じ forward-only。WPO 非対応 = 頂点変位はエンジン FFT)。
+            if (compiled.BlendMode == MaterialBlendMode.SingleLayerWater)
+            {
+                byte[]? waterDxil = CompileCached(
+                    ComposeWaterShaderSource(compiled), WaterEntryPoint, out string waterLog);
+                if (waterDxil == null)
+                {
+                    errors = new[] { $"Material water PS のコンパイルに失敗: {waterLog}" };
+                    return false;
+                }
+                result = new MaterialBakeResult
+                {
+                    Compiled = compiled,
+                    ParamBlock = paramBlock,
+                    Parameters = parameters,
+                    Textures = textures,
+                    PixelShader = null,
+                    ResolveShader = null,
+                    ForwardShader = waterDxil,
+                    ShadowShader = null,
+                    ShadowDistanceShader = null,
+                    VisBufferMaskShader = null,
+                    VertexShader = null,
+                    SourceHash = AssetHash.OfStringHex(compiled.Source),
+                };
+                errors = Array.Empty<string>();
+                return true;
+            }
 
             // ---- 半透明(Translucent/Additive): forward PS(+WPO なら生成 VS)だけを焼く。
             //      G-Buffer/リゾルブ/シャドウ系は不在が正(モード別ロード契約 = TranslucencyPass.md §3。
@@ -632,6 +665,25 @@ namespace ZenEditor.Material.Cook
             sb.AppendLine($"float4 {ForwardEntryPoint}(MeshVsOut input) : SV_Target0");
             sb.AppendLine("{");
             sb.AppendLine($"    return MeshMaterialForwardPixelStage<{compiled.MaterialTypeName}>(input, {(additive ? "true" : "false")});");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// SingleLayerWater 用 PS ソースを組み立てる。エンジンテンプレート(OceanWaterPixelStage)が
+        /// 幾何・屈折・ライティングを持ち、生成マテリアル(IWaterMaterial)は水の物性だけを返す。
+        /// </summary>
+        private static string ComposeWaterShaderSource(SlangCompileResult compiled)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("import ZnShaders.Shading.WaterMaterial;");
+            sb.Append(compiled.Source);
+            sb.AppendLine();
+            // 水パスは深度 + velocity を書く(OceanWaterPsOut = SV_Target0 色 / SV_Target1 velocity)。
+            sb.AppendLine("[shader(\"pixel\")]");
+            sb.AppendLine($"OceanWaterPsOut {WaterEntryPoint}(OceanWaterVsOut input)");
+            sb.AppendLine("{");
+            sb.AppendLine($"    return OceanWaterPixelStage<{compiled.MaterialTypeName}>(input);");
             sb.AppendLine("}");
             return sb.ToString();
         }

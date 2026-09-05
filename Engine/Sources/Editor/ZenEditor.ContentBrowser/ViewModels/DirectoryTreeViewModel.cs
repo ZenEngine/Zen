@@ -21,6 +21,9 @@ namespace ZenEditor.ContentBrowser.ViewModels
 
         public event Action<string> SelectedPathChanged = delegate { };
 
+        /// <summary>このツリーを所有する Content Browser ペイン(コマンドが親へ辿るため)。</summary>
+        public ContentBrowserViewModel? Owner { get; internal set; }
+
         [ObservableProperty]
         public partial TreeItem? SelectedItem { get; set; }
 

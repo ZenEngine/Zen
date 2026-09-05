@@ -20,6 +20,7 @@ module "ZnShaders.Shading.VisBufferResolve";
 // 変更する場合は MaterialCooker の CacheStamp を必ず上げて全マテリアルを再 cook させること。
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Core.Normal;
+import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
 import ZnShaders.Scene.MeshVertex; // 頂点フォーマットの単一デコード(全経路共有)
 import ZnShaders.Scene.MeshletGpuScene; // kMeshletInstanceFlag*(鏡映フラグ)
 // 透視補正バリセントリック(near またぎ耐性・CPU 単体テスト済み)は別モジュールへ分離。
@@ -295,7 +296,8 @@ public GBufferOut VisBufferResolvePixelStage<M : IMaterial>(VisBufferResolveVsOu
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut output;
-    output.baseColor = float4(surface.baseColor, 1.0);
+    // alpha = シェーディングモデル(1.0 = 既定 / ≤0.75 = サブサーフェス+厚み。Subsurface.slang)。
+    output.baseColor = float4(surface.baseColor, EncodeSubsurfaceGBufferAlpha(material.evalSubsurfaceThickness(ctx, params)));
     output.normal = OctEncode(normalize(surface.normalWS));
     output.rm = float2(surface.roughness, surface.metallic);
     return output;

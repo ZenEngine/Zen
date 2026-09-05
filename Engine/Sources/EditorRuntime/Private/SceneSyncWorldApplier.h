@@ -32,10 +32,12 @@ namespace zen
 		//--- 型付き op(SceneSyncSubsystem が typeKey で振り分けて呼ぶ)---
 		void BeginLoad();
 		void EndLoad();
-		void Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name);
+		void Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name, bool visible = true);
 		void Destroy(uint64_t id);
 		void Rename(uint64_t id, std::string name);
 		void Reparent(uint64_t id, uint64_t parent, int32_t index);
+		/** 可視性(永続 Visible + 一時 EditorHidden)。階層合成と描画追従は World/binder が行う。 */
+		void SetVisibility(uint64_t id, bool visible, bool editorHidden);
 		void AttachComponent(uint64_t id, const std::string& typeName, Span<const std::byte> blob);
 		void DetachComponent(uint64_t id, const std::string& typeName);
 		/** Guid → cooked 絶対パス登録+ホットリロード再解決(binder 単一入口+プレビュー通知)。 */

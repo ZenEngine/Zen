@@ -174,11 +174,25 @@ namespace zen
 				WriteTypeDescAttributes(w, field.type);
 			}
 
-			if (field.IsTransient())
+			if (field.IsTransient() || field.IsKeyable())
 			{
 				w.BeginField(u8"flags");
 				w.BeginArray();
-				w.WriteString(u8"Transient");
+				if (field.IsTransient()) { w.WriteString(u8"Transient"); }
+				if (field.IsKeyable()) { w.WriteString(u8"Keyable"); }
+				w.EndArray();
+				w.EndField();
+			}
+
+			// リネームの読み互換 alias(ZNPROPERTY(Alias = 旧名))。エディタが旧名の保存データを現行名へ解決する。
+			if (field.aliasCount > 0 && field.aliases != nullptr)
+			{
+				w.BeginField(u8"aliases");
+				w.BeginArray();
+				for (uint32_t i = 0; i < field.aliasCount; ++i)
+				{
+					w.WriteString(field.aliases[i]);
+				}
 				w.EndArray();
 				w.EndField();
 			}

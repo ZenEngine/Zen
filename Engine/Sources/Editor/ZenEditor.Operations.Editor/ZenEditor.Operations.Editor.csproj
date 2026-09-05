@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>ZenEditor.Operations.Editor</RootNamespace>
+    <!--
+      エディタ側の operation ハンドラ群 + OperationServer の起動(発見ファイル)。
+      Avalonia 非依存: UI スレッド実行(IUiThreadInvoker)とシャットダウン(IEditorLifetime)は App が実装を注入する。
+    -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations.Hosting\ZenEditor.Operations.Hosting.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations.JsonRpc\ZenEditor.Operations.JsonRpc.csproj" />
+  </ItemGroup>
+
+</Project>

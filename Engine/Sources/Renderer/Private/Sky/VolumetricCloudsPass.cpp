@@ -3,6 +3,7 @@
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderer/PsoCache.h>
 #include <algorithm>
+#include <cmath>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/GpuSkyAtmosphere.h>
@@ -18,7 +19,7 @@
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Vector4.h>
 // パス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
-#include <ZnShaders/VolumetricClouds/NoiseGen.CsCloudNoiseComposite.g.h>
+#include <ZnShaders/VolumetricClouds/NoiseGen.CsCloudBaseNoise.g.h>
 #include <ZnShaders/VolumetricClouds/CloudRayMarching.PsCloudRayMarching.g.h>
 #include <ZnShaders/VolumetricClouds/CloudTemporalResolve.CsCloudTemporalResolve.g.h>
 #include <cstring>
@@ -27,40 +28,39 @@ namespace zen
 {
 	namespace shadergen = generated::targets::windows_dx12;
 
-	// 雲の見た目チューニング用 CVar(ライブ調整/自動チューニング用。既定 <0 は「未設定=Settings を使う」)。
-	// 負の既定値にして、設定されたときだけ _settings を上書きする(ノイズ再ベイクは不要な項目のみ)。
+	// 品質/デバッグ用 CVar(UE の r.VolumetricCloud.* と同じ性格)。見た目のパラメータは VolumetricCloudComponent
+	// (→ VolumetricCloudsFeature → ApplySceneParams)だけが真実で、CVar では上書きしない。
 	namespace
 	{
-		CVarFloat GCloudCoverage{ u8"r.cloud.coverage", -1.0f, u8"雲量 [0,1](<0=既定)" };
-		CVarFloat GCloudType{ u8"r.cloud.type", -1.0f, u8"0=層雲 1=積雲(<0=既定)" };
-		CVarFloat GCloudExtinction{ u8"r.cloud.extinction", -1.0f, u8"消散係数 1/km(<0=既定)" };
-		CVarFloat GCloudAmbient{ u8"r.cloud.ambient", -1.0f, u8"環境光強度(<0=既定)" };
-		CVarFloat GCloudPhase1{ u8"r.cloud.phase1", -2.0f, u8"一次散乱HG g(<-1=既定)" };
-		CVarFloat GCloudPhase2{ u8"r.cloud.phase2", -2.0f, u8"二次散乱HG g(<-1=既定)" };
-		CVarFloat GCloudMsDepth{ u8"r.cloud.msDepth", -1.0f, u8"多重散乱の深さ乗数(<0=既定)" };
-		CVarFloat GCloudMsHeight{ u8"r.cloud.msHeight", -1.0f, u8"多重散乱の高さ乗数(<0=既定)" };
-		CVarFloat GCloudBottomKm{ u8"r.cloud.bottomKm", -1.0f, u8"雲層下端 km(<0=既定)" };
-		CVarFloat GCloudTopKm{ u8"r.cloud.topKm", -1.0f, u8"雲頂上限 km(<0=既定)" };
-		CVarFloat GCloudNoiseScale{ u8"r.cloud.noiseScale", -1.0f, u8"ノイズ周波数 1/km(<0=既定)" };
-		CVarFloat GCloudTemporalBlend{ u8"r.cloud.temporalBlend", -1.0f, u8"時間蓄積の履歴混合率(<0=既定)" };
+		CVarInt GCloudResolutionDivisor{ u8"r.cloud.resolutionDivisor", 4, u8"マーチ解像度の除数 1/2/4(4 = 4x4 の 1/16 更新 = 2022)" };
+		CVarInt GCloudShadow{ u8"r.cloud.shadow", 1, u8"雲影マップ 0=強制無効 1=コンポーネント設定に従う" };
+		CVarInt GCloudSunGrid{ u8"r.cloud.sunGrid", 1, u8"太陽/天頂密度グリッド(2023 p123) 0=無効(明示 10 サンプル) 1=有効" };
+		CVarFloat GCloudSunGridExtentKm{ u8"r.cloud.sunGridKm", 24.0f, u8"密度グリッドの XY 1 辺 km" };
+		CVarInt GCloudSunGridSlices{ u8"r.cloud.sunGridSlices", 2, u8"1 フレームに更新するスライス数(32 スライス。2 = 16 フレーム償却)" };
+		CVarFloat GCloudCoarseStep{ u8"r.cloud.coarseStep", 1.0f, u8"粗/細ステップの粗倍率(1=無効)。2022 型は dp 判定が安価で実測では逆効果" };
+		CVarInt GCloudNoiseSet{ u8"r.cloud.noiseSet", 0, u8"3D ノイズ 0=2022(Perlin-Worley+Worley) 1=2023(Alligator)。変更で再ベイク" };
+		CVarFloat GCloudNdfEvolutionStep{ u8"r.cloud.ndfEvolutionStep", 0.1f, u8"NDF 生成器を再生成する進化時間の刻み(秒)。入力(天候/Influence/進化時間)が変わらない限り再生成しない" };
 	}
 
 	VolumetricCloudsPass::VolumetricCloudsPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
-		// ノイズベイク CS ×2(1 ファイル 2 エントリ)。
-		const auto makeComputePipeline = [&](const char* entryPoint, const char8_t* debugName)
+		const auto makeComputePipeline = [&](const char* module, const char* entryPoint, const char8_t* debugName)
 		{
 			rhi::ComputePipelineDesc desc{};
-			desc.computeShader = shaders.GetBytecode("ZnShaders.VolumetricClouds.NoiseGen", entryPoint);
+			desc.computeShader = shaders.GetBytecode(module, entryPoint);
 			desc.debugName = debugName;
 			return psoCache.GetOrCreate(desc);
 		};
-		_noisePipeline = makeComputePipeline("CsCloudNoiseComposite", u8"CloudNoiseCompositePipeline");
-		_weatherMapPipeline = makeComputePipeline("CsCloudWeatherMap", u8"CloudWeatherMapPipeline");
+		_bakeBasePipeline = makeComputePipeline("ZnShaders.VolumetricClouds.NoiseGen", "CsCloudBaseNoise", u8"CloudBaseNoisePipeline");
+		_bakeVpLutPipeline = makeComputePipeline("ZnShaders.VolumetricClouds.NoiseGen", "CsCloudVpLut", u8"CloudVpLutPipeline");
+		_bakeCirrusPipeline = makeComputePipeline("ZnShaders.VolumetricClouds.NoiseGen", "CsCloudCirrusTex", u8"CloudCirrusTexPipeline");
+		_ndfGeneratePipeline = makeComputePipeline("ZnShaders.VolumetricClouds.NoiseGen", "CsCloudNdfGenerate", u8"CloudNdfGeneratePipeline");
+		_ndfDownsamplePipeline = makeComputePipeline("ZnShaders.VolumetricClouds.NoiseGen", "CsCloudNdfDownsample", u8"CloudNdfDownsamplePipeline");
+		_shadowMapPipeline = makeComputePipeline("ZnShaders.VolumetricClouds.CloudRayMarching", "CsCloudShadowMap", u8"CloudShadowMapPipeline");
+		_sunGridPipeline = makeComputePipeline("ZnShaders.VolumetricClouds.CloudRayMarching", "CsCloudSunDensityGrid", u8"CloudSunDensityGridPipeline");
+		_temporalResolvePipeline = makeComputePipeline("ZnShaders.VolumetricClouds.CloudTemporalResolve", "CsCloudTemporalResolve", u8"CloudTemporalResolvePipeline");
 
-		// 雲レイマーチ: フルスクリーン、深度なし、MRT2(散乱 RGBA16F + 代表距離 R16F)へ書く。
-		// 合成はしない(時間蓄積 → CloudComposite が担う)。
 		rhi::GraphicsPipelineDesc rayDesc{};
 		rayDesc.vertexShader = shaders.GetBytecode("ZnShaders.VolumetricClouds.CloudRayMarching", "VsCloudRayMarching");
 		rayDesc.pixelShader = shaders.GetBytecode("ZnShaders.VolumetricClouds.CloudRayMarching", "PsCloudRayMarching");
@@ -75,13 +75,6 @@ namespace zen
 		rayDesc.debugName = u8"CloudRayMarchingPipeline";
 		_rayMarchingPipeline = psoCache.GetOrCreate(rayDesc);
 
-		// 時間蓄積 CS(再投影 + 履歴ブレンド)。
-		rhi::ComputePipelineDesc resolveDesc{};
-		resolveDesc.computeShader = shaders.GetBytecode("ZnShaders.VolumetricClouds.CloudTemporalResolve", "CsCloudTemporalResolve");
-		resolveDesc.debugName = u8"CloudTemporalResolvePipeline";
-		_temporalResolvePipeline = psoCache.GetOrCreate(resolveDesc);
-
-		// 蓄積結果をシーンカラーへ premultiplied alpha で合成(SkyAtmosphere と同じブレンド)。
 		rhi::GraphicsPipelineDesc compositeDesc{};
 		compositeDesc.vertexShader = shaders.GetBytecode("ZnShaders.VolumetricClouds.CloudTemporalResolve", "VsCloudComposite");
 		compositeDesc.pixelShader = shaders.GetBytecode("ZnShaders.VolumetricClouds.CloudTemporalResolve", "PsCloudComposite");
@@ -102,147 +95,243 @@ namespace zen
 		compositeDesc.debugName = u8"CloudCompositePipeline";
 		_compositePipeline = psoCache.GetOrCreate(compositeDesc);
 
-		// 永続テクスチャ(初回フレームに一度だけ焼く。SkyLightFeature と同じパターン)。
-		// ノイズ合成は MIP チェーン付き(レイマーチが距離に応じて MIP を上げてサンプルする)。
-		rhi::TextureCreateDesc noiseDesc{};
-		noiseDesc.width = kNoiseResolution;
-		noiseDesc.height = kNoiseResolution;
-		noiseDesc.depthOrArraySize = static_cast<uint16_t>(kNoiseResolution);
-		noiseDesc.dimension = rhi::TextureDimension::Texture3D;
-		noiseDesc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
-		noiseDesc.numMipLevels = static_cast<uint8_t>(kNoiseMipCount);
-		noiseDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		noiseDesc.debugName = u8"CloudNoiseComposite";
-		_noiseComposite = device.CreateTexture(noiseDesc);
-		_noiseCompositeSrv = device.GetSrvIndex(_noiseComposite);
+		const auto make2D = [&](uint32_t res, const char8_t* name, uint32_t mips = 1)
+		{
+			rhi::TextureCreateDesc desc{};
+			desc.width = res;
+			desc.height = res;
+			desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			desc.numMipLevels = static_cast<uint8_t>(mips);
+			desc.debugName = name;
+			return device.CreateTexture(desc);
+		};
+		{
+			rhi::TextureCreateDesc desc{};
+			desc.width = kBaseNoiseResolution;
+			desc.height = kBaseNoiseResolution;
+			desc.depthOrArraySize = static_cast<uint16_t>(kBaseNoiseResolution);
+			desc.dimension = rhi::TextureDimension::Texture3D;
+			desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+			desc.numMipLevels = static_cast<uint8_t>(kBaseNoiseMipCount);
+			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			desc.debugName = u8"CloudBaseNoise";
+			_baseNoise = device.CreateTexture(desc);
+		}
+		_vpLut = make2D(kVpLutResolution, u8"CloudVpLut");
+		_cirrusTex = make2D(kCirrusResolution, u8"CloudCirrusTex");
+		_ndfA = make2D(kNdfResolution, u8"CloudNdfA", kNdfMipCount);
+		_ndfB = make2D(kNdfResolution, u8"CloudNdfB", kNdfMipCount);
+		for (uint32_t i{ 0 }; i < 2; ++i)
+		{
+			rhi::TextureCreateDesc desc{};
+			desc.width = kSunGridResolutionXY;
+			desc.height = kSunGridResolutionXY;
+			desc.depthOrArraySize = static_cast<uint16_t>(kSunGridResolutionZ);
+			desc.dimension = rhi::TextureDimension::Texture3D;
+			desc.format = rhi::TextureFormat::R16G16_Float;
+			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			desc.debugName = i == 0 ? u8"CloudSunGrid0" : u8"CloudSunGrid1";
+			_sunGrid[i] = device.CreateTexture(desc);
+			_sunGridSrv[i] = device.GetSrvIndex(_sunGrid[i]);
+		}
+		_baseNoiseSrv = device.GetSrvIndex(_baseNoise);
+		_vpLutSrv = device.GetSrvIndex(_vpLut);
+		_cirrusSrv = device.GetSrvIndex(_cirrusTex);
+		_ndfASrv = device.GetSrvIndex(_ndfA);
+		_ndfBSrv = device.GetSrvIndex(_ndfB);
 
-		rhi::TextureCreateDesc weatherDesc{};
-		weatherDesc.width = kWeatherMapResolution;
-		weatherDesc.height = kWeatherMapResolution;
-		weatherDesc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
-		weatherDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		weatherDesc.debugName = u8"CloudWeatherMap";
-		_weatherMap = device.CreateTexture(weatherDesc);
-		_weatherMapSrv = device.GetSrvIndex(_weatherMap);
+		_weatherTarget = _weather;
 	}
 
 	VolumetricCloudsPass::~VolumetricCloudsPass()
 	{
-		if (_weatherMap.IsValid()) { _device.DestroyTexture(_weatherMap); }
-		if (_noiseComposite.IsValid()) { _device.DestroyTexture(_noiseComposite); }
+		for (rhi::TextureHandle* handle : { &_sunGrid[1], &_sunGrid[0], &_ndfB, &_ndfA, &_cirrusTex, &_vpLut, &_baseNoise })
+		{
+			if (handle->IsValid()) { _device.DestroyTexture(*handle); }
+		}
 	}
 
-	RGTextureHandle VolumetricCloudsPass::AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
-		const DirectionalLightFeature* directionalLights, RenderView& view,
-		RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode, uint32_t skyIrradianceShSrv,
-		RGTextureHandle skyTransmittanceLut, HistoryTexture& viewHistory)
+	void VolumetricCloudsPass::SetWeatherState(const CloudWeatherState& target, float blendSeconds) noexcept
 	{
-		// ベイク翌フレームからサンプル可能(終端 SRV 遷移がグラフ末尾のため。SkyLightFeature と同様)。
-		_readyForSampling = _noiseBaked;
-
-		// ---- ノイズベイク(初回のみ)。永続テクスチャを import し、CS ×2 を 1 パスで焼く。 ----
-		if (!_noiseBaked)
+		_weatherTarget = target;
+		_weatherBlendRemaining = (std::max)(blendSeconds, 0.0f);
+		if (_weatherBlendRemaining <= 0.0f)
 		{
-			_noiseBaked = true;
+			_weather = target;
+		}
+	}
 
-			const RGTextureHandle noise{ graph.ImportTexture(u8"CloudNoiseComposite", _noiseComposite,
-				_device.GetTextureDesc(_noiseComposite), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
-			const RGTextureHandle weather{ graph.ImportTexture(u8"CloudWeatherMap", _weatherMap,
-				_device.GetTextureDesc(_weatherMap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
+	void VolumetricCloudsPass::ApplySceneParams(const VolumetricCloudsParams& params, uint32_t revision) noexcept
+	{
+		if (revision == _appliedSceneRevision)
+		{
+			return;
+		}
+		const bool first{ _appliedSceneRevision == 0 };
+		_appliedSceneRevision = revision;
+		_settings = params.settings;
+		SetWeatherState(params.weather, first ? 0.0f : params.weatherBlendSeconds);
+		if (!first)
+		{
+			// 層高度/消散/位相/ノイズ等の即時変更: 古い条件で積んだ密度グリッドと雲履歴は無関係な値になるので捨てる。
+			_sunGridRestartPending = true;
+			_historyInvalidatePending = true;
+		}
+	}
 
-			struct CloudNoiseBakePassData
+	void VolumetricCloudsPass::AdvanceWeather(float dtSeconds) noexcept
+	{
+		if (_weatherBlendRemaining <= 0.0f || dtSeconds <= 0.0f)
+		{
+			return;
+		}
+		const float t{ std::clamp(dtSeconds / _weatherBlendRemaining, 0.0f, 1.0f) };
+		const auto mix = [t](float& a, float b) { a += (b - a) * t; };
+		mix(_weather.coverageBias, _weatherTarget.coverageBias);
+		mix(_weather.coverageScale, _weatherTarget.coverageScale);
+		mix(_weather.typeBias, _weatherTarget.typeBias);
+		mix(_weather.bottomTypeBias, _weatherTarget.bottomTypeBias);
+		mix(_weather.minHeight01, _weatherTarget.minHeight01);
+		mix(_weather.maxHeight01, _weatherTarget.maxHeight01);
+		mix(_weather.heightVariation, _weatherTarget.heightVariation);
+		mix(_weather.cirrusCoverage, _weatherTarget.cirrusCoverage);
+		mix(_weather.cirrusType, _weatherTarget.cirrusType);
+		mix(_weather.evolutionSpeed, _weatherTarget.evolutionSpeed);
+		mix(_weather.windSpeedMps, _weatherTarget.windSpeedMps);
+		{
+			// 角度は最短弧で補間(350°→10° を 340° 回さない)。
+			const float delta{ std::fmod(_weatherTarget.windDirectionDeg - _weather.windDirectionDeg + 540.0f, 360.0f) - 180.0f };
+			_weather.windDirectionDeg = std::fmod(_weather.windDirectionDeg + delta * t + 360.0f, 360.0f);
+		}
+		mix(_weather.precipitation, _weatherTarget.precipitation);
+		_weatherBlendRemaining = (std::max)(_weatherBlendRemaining - dtSeconds, 0.0f);
+		if (_weatherBlendRemaining <= 0.0f)
+		{
+			_weather = _weatherTarget;
+		}
+	}
+
+	struct VolumetricCloudsPass::FrameConstants
+	{
+		VolumetricCloudsSettings settings{};
+		CloudWeatherState weather{};
+		shadergen::VolumetricCloudsConstants clouds{};
+		float km{ 0.001f };
+		Vector3f windDeltaWorld{};
+		Vector3f sunDirectionWs{};
+		Vector3f cameraPosWs{};
+		Vector3f cameraForwardWs{}; // カメラカット検出用(向き)
+		RGTextureHandle ndfA{};
+		RGTextureHandle ndfB{};
+	};
+
+	void VolumetricCloudsPass::BuildFrameConstants(const SkyAtmosphereParams& skyParams,
+		const DirectionalLightFeature* directionalLights, RenderView& view, FrameConstants& out)
+	{
+		const float wrapSeconds{ 3600.0f * 24.0f };
+		const float timeSeconds{ std::fmod((std::max)(view.TimeSeconds(), 0.0f), wrapSeconds) };
+		if (view.FrameIndex() != _prevFrameIndex)
+		{
+			_frameDtSeconds = (_prevTimeSeconds >= 0.0f) ? std::clamp(timeSeconds - _prevTimeSeconds, 0.0f, 0.1f) : 0.0f;
+			_prevTimeSeconds = timeSeconds;
+			_prevFrameIndex = view.FrameIndex();
+			_historyInvalidatePending = false; // 前フレームで全ビューが捨てた(ApplySceneParams が同フレームで再度立てる)
+			AdvanceWeather(_frameDtSeconds);
+			_evolutionTime += _frameDtSeconds * (std::max)(_weather.evolutionSpeed, 0.0f);
+			// 風の累積(壁時計 × 速度だと 24h wrap や dt クランプで履歴とずれる)。同じ delta を再投影補償にも使う。
+			const float windRadNow{ Math::DegreesToRadians(_weather.windDirectionDeg) };
+			const float windKmNow{ (std::max)(_weather.windSpeedMps, 0.0f) * 0.001f };
+			_windDeltaKm[0] = std::cos(windRadNow) * windKmNow * _frameDtSeconds;
+			_windDeltaKm[1] = std::sin(windRadNow) * windKmNow * _frameDtSeconds;
+			_windOffsetKm[0] += _windDeltaKm[0];
+			_windOffsetKm[1] += _windDeltaKm[1];
+			// fp32 の桁を保つため大きな周期で wrap(不連続は再投影補償が吸収しない 1 フレームのみ。10000km ≈ 18 日)。
+			// wrap 周期は NDF/ノイズ/cirrus の全タイル周期の公倍数にする(そこで巻き戻せば見た目は連続)。
+			float wrapKm{ 10000.0f };
+			for (int32_t n{ 1 }; n <= 64; ++n)
 			{
-				RGTextureUAV noiseMips[kNoiseMipCount]{};
-				RGTextureUAV weather{};
-			};
-			(void)graph.AddComputePass<CloudNoiseBakePassData>(
-				u8"CloudNoiseBake",
-				[&](ComputePassBuilder& builder, CloudNoiseBakePassData& passData)
+				const float period{ static_cast<float>(n) * _settings.ndfExtentKm };
+				const float noiseCycles{ period * _settings.noiseScale };
+				const float cirrusCycles{ period / (std::max)(_settings.cirrusScaleKm, 0.001f) };
+				if (std::abs(noiseCycles - std::round(noiseCycles)) < 1.0e-3f && std::abs(cirrusCycles - std::round(cirrusCycles)) < 1.0e-3f)
 				{
-					for (uint16_t mip{ 0 }; mip < kNoiseMipCount; ++mip)
-					{
-						passData.noiseMips[mip] = builder.Write(
-							graph.CreateUAV(noise, RGTextureSubresourceRange::Mip(mip)));
-					}
-					passData.weather = builder.Write(graph.CreateUAV(weather));
-					// import への書き込みは自動で SideEffect(グラフ内で消費されなくてもカリングされない)
-				},
-				[device = &_device, noisePipeline = _noisePipeline, weatherPipeline = _weatherMapPipeline](
-					const RenderGraphRegistry& registry, const CloudNoiseBakePassData& passData, rhi::CommandContext& commandContext)
-				{
-					shadergen::gCloudNoiseGenConstantsCB constants{};
-					constants.noiseResolution = kNoiseResolution;
-					constants.weatherResolution = kWeatherMapResolution;
-
-					// ノイズ合成は MIP ごとに焼く(各 MIP = 連続ノイズ場のスーパーサンプル平均)。
-					// 異なるサブリソースへの書き込みなのでディスパッチ間バリアは不要。
-					commandContext.SetPipeline(noisePipeline);
-					for (uint32_t mip{ 0 }; mip < kNoiseMipCount; ++mip)
-					{
-						const uint32_t mipRes{ kNoiseResolution >> mip };
-						constants.outputMip = mip;
-						constants.noiseUavIndex = registry.GetUavIndex(passData.noiseMips[mip]);
-						UploadPassConstants(*device, commandContext, constants);
-						commandContext.Dispatch((mipRes + 7) / 8, (mipRes + 7) / 8, (mipRes + 7) / 8);
-					}
-
-					commandContext.SetPipeline(weatherPipeline);
-					constants.outputMip = 0;
-					constants.weatherUavIndex = registry.GetUavIndex(passData.weather);
-					UploadPassConstants(*device, commandContext, constants);
-					commandContext.Dispatch(kWeatherMapResolution / 8, kWeatherMapResolution / 8, 1);
-				});
+					wrapKm = period;
+					break;
+				}
+			}
+			for (float& v : _windOffsetKm)
+			{
+				if (std::abs(v) > wrapKm * 4.0f) { v = std::fmod(v, wrapKm); }
+			}
 		}
 
-		if (!_readyForSampling)
-		{
-			return sceneColor; // 初回フレームはベイクのみ(ノイズの終端 SRV 遷移待ち)
-		}
+		VolumetricCloudsSettings& s{ out.settings };
+		s = _settings;
+		CloudWeatherState& w{ out.weather };
+		w = _weather;
+		if (GCloudShadow.Get() == 0) { s.shadowEnabled = false; }
 
-		// CVar が設定されていれば _settings を上書き(ライブ調整/自動チューニング)。
-		VolumetricCloudsSettings s{ _settings };
-		const auto over = [](float cvar, float& target, float sentinel = 0.0f)
-		{
-			if (cvar >= sentinel) { target = cvar; }
-		};
-		over(GCloudCoverage.Get(), s.coverage);
-		over(GCloudType.Get(), s.cloudType);
-		over(GCloudExtinction.Get(), s.extinction);
-		over(GCloudAmbient.Get(), s.ambientStrength);
-		over(GCloudPhase1.Get(), s.phasePrimaryG, -1.0f);
-		over(GCloudPhase2.Get(), s.phaseSecondaryG, -1.0f);
-		over(GCloudMsDepth.Get(), s.msDepthPower);
-		over(GCloudMsHeight.Get(), s.msHeightPower);
-		over(GCloudBottomKm.Get(), s.cloudBottomKm);
-		over(GCloudTopKm.Get(), s.cloudTopKm);
-		over(GCloudNoiseScale.Get(), s.noiseScale);
-		over(GCloudTemporalBlend.Get(), s.temporalBlend);
-
-		// ---- 値域クランプ(CVar/設定の異常値でシェーダの位相・密度・積分が破綻しないように) ----
-		s.coverage = std::clamp(s.coverage, 0.0f, 1.0f);
-		s.cloudType = std::clamp(s.cloudType, 0.0f, 1.0f);
-		s.temporalBlend = std::clamp(s.temporalBlend, 0.0f, 0.98f); // >1 は履歴の外挿(発散)
-		s.phasePrimaryG = std::clamp(s.phasePrimaryG, -0.95f, 0.95f); // |g|→1 で HG が発散
-		s.phaseSecondaryG = std::clamp(s.phaseSecondaryG, -0.95f, 0.95f);
-		s.extinction = (std::max)(s.extinction, 0.0001f);   // <=0 は密度/積分が壊れる
+		// ---- 値域クランプ ----
+		w.coverageBias = std::clamp(w.coverageBias, -1.0f, 1.0f);
+		w.coverageScale = (std::max)(w.coverageScale, 0.0f);
+		w.typeBias = std::clamp(w.typeBias, -1.0f, 1.0f);
+		w.bottomTypeBias = std::clamp(w.bottomTypeBias, -1.0f, 1.0f);
+		w.minHeight01 = std::clamp(w.minHeight01, 0.0f, 0.95f);
+		w.maxHeight01 = std::clamp(w.maxHeight01, w.minHeight01 + 0.05f, 1.0f);
+		w.heightVariation = std::clamp(w.heightVariation, 0.0f, 2.0f);
+		w.cirrusCoverage = std::clamp(w.cirrusCoverage, 0.0f, 2.0f);
+		w.cirrusType = std::clamp(w.cirrusType, 0.0f, 1.0f);
+		w.windSpeedMps = (std::max)(w.windSpeedMps, 0.0f);
+		w.precipitation = std::clamp(w.precipitation, 0.0f, 1.0f);
+		s.layerMinKm = (std::max)(s.layerMinKm, 0.05f);
+		s.layerMaxKm = (std::max)(s.layerMaxKm, s.layerMinKm + 0.1f);
+		s.cirrusAltitudeKm = (std::max)(s.cirrusAltitudeKm, s.layerMaxKm);
+		s.ndfExtentKm = (std::max)(s.ndfExtentKm, 0.1f);
+		s.cirrusScaleKm = (std::max)(s.cirrusScaleKm, 0.1f);
 		s.noiseScale = (std::max)(s.noiseScale, 0.0001f);
-		s.maxMarchKm = (std::max)(s.maxMarchKm, 0.001f);
-		s.ambientStrength = (std::max)(s.ambientStrength, 0.0f);
+		s.hhfDistanceKm = (std::max)(s.hhfDistanceKm, 0.0f);
+		s.mipDistanceScale = (std::max)(s.mipDistanceScale, 0.0f);
+		s.billowyScale = (std::max)(s.billowyScale, 0.0f);
+		s.extinction = (std::max)(s.extinction, 0.0001f);
+		s.phaseForwardG = std::clamp(s.phaseForwardG, -0.95f, 0.95f);
+		s.phaseBackwardG = std::clamp(s.phaseBackwardG, -0.95f, 0.95f);
+		s.phaseLobeMix = std::clamp(s.phaseLobeMix, 0.0f, 1.0f);
 		s.msDepthPower = (std::max)(s.msDepthPower, 0.0f);
 		s.msHeightPower = (std::max)(s.msHeightPower, 0.0f);
-		s.cloudBottomKm = (std::max)(s.cloudBottomKm, 0.0f);
-		s.cloudTopKm = (std::max)(s.cloudTopKm, s.cloudBottomKm + 0.01f); // 雲頂 > 雲底(等号/逆転で層が消える)
+		s.lightEnergyScale = (std::max)(s.lightEnergyScale, 0.0f);
+		s.ambientStrength = (std::max)(s.ambientStrength, 0.0f);
+		s.groundAlbedo = std::clamp(s.groundAlbedo, 0.0f, 1.0f);
+		s.rainAbsorption = (std::max)(s.rainAbsorption, 0.0f);
+		s.lightSampleCount = std::clamp<uint32_t>(s.lightSampleCount, 1u, 16u);
+		s.lightMarchKm = (std::max)(s.lightMarchKm, 0.01f);
+		s.stepCountZenith = std::clamp<uint32_t>(s.stepCountZenith, 8u, 512u);
+		s.stepCountHorizon = std::clamp<uint32_t>(s.stepCountHorizon, 8u, 512u);
+		s.maxMarchKm = (std::max)(s.maxMarchKm, 0.001f);
+		s.temporalBlend = std::clamp(s.temporalBlend, 0.0f, 0.98f);
+		s.msOctaves = std::clamp(s.msOctaves, 1u, 8u);
+		s.msAttenuation = std::clamp(s.msAttenuation, 0.0f, 1.0f);
+		s.msContribution = std::clamp(s.msContribution, 0.0f, 1.0f);
+		s.msEccentricity = std::clamp(s.msEccentricity, 0.0f, 1.0f);
+		s.stepLodScale = (std::max)(s.stepLodScale, 0.0f);
+		s.farFilterStartKm = (std::max)(s.farFilterStartKm, 0.0f);
+		s.farFilterRangeKm = (std::max)(s.farFilterRangeKm, 0.001f);
+		s.farFilterStrength = std::clamp(s.farFilterStrength, 0.0f, 1.0f);
 
-		// ---- GPU 定数(Common.slang の VolumetricCloudsConstants の生成ミラー)。 ----
-		// スカイ空間(惑星中心・Z-up・km)の構成は AddSkyAtmospherePasses と同一。
-		shadergen::VolumetricCloudsConstants clouds{};
+		// ---- GPU 定数 ----
+		shadergen::VolumetricCloudsConstants& clouds{ out.clouds };
+		clouds = shadergen::VolumetricCloudsConstants{};
 
 		const float km{ skyParams.kilometersPerWorldUnit };
+		out.km = km;
 		const Matrix44f skyFromWorld{ Matrix44f::FromScaleRotationTranslation(
 			Vector3f{ km, km, km },
 			Quaternion::FromRotationX(0.5f * Math::Pi),
 			Vector3f{ 0.0f, 0.0f, skyParams.bottomRadiusKm }) };
-		const Matrix44f skyInvViewProj{ skyFromWorld * view.ViewProj().InverseFast() };
+		// unjittered を使う。4x4 の時間再構成は各サブ画素を「別フレーム」で確定するので、TAA ジッタ入りだと
+		// 位相ごとに別のサブ画素ずれが固定され、地平線帯(縦方向の勾配が急)で 2x2 市松として残る
+		// (計測: 位相平均 136〜147、r.AA 0 で消失)。再構成側の再投影も unjittered 規約(prevViewProj)。
+		const Matrix44f skyInvViewProj{ skyFromWorld * view.UnjitteredViewProj().InverseFast() };
 		static_assert(sizeof(Matrix44f) == 4 * sizeof(Vector4f));
 		std::memcpy(&clouds.skyInvViewProjCol0, &skyInvViewProj, sizeof(Matrix44f));
 
@@ -255,7 +344,6 @@ namespace zen
 			worldFromViewM[13] * km + skyParams.bottomRadiusKm };
 		clouds.bottomRadiusKm = skyParams.bottomRadiusKm;
 
-		// 太陽方向とイルミナンス(SkyAtmosphere と同じ連動規則: 既定はシーン先頭の DirectionalLight)。
 		float sunWorld[3]{ skyParams.sunDirection[0], skyParams.sunDirection[1], skyParams.sunDirection[2] };
 		float sunIlluminance[3]{ skyParams.sunIlluminance[0], skyParams.sunIlluminance[1], skyParams.sunIlluminance[2] };
 		if (skyParams.useDirectionalLightAsSun && directionalLights != nullptr)
@@ -271,37 +359,490 @@ namespace zen
 				sunIlluminance[2] = light.color[2] * light.intensity;
 			}
 		}
-		clouds.sunDirection = Vector3f{ sunWorld[0], -sunWorld[2], sunWorld[1] }; // world(Y-up)→スカイ空間(Z-up)
+		clouds.sunDirection = Vector3f{ sunWorld[0], -sunWorld[2], sunWorld[1] };
+		out.sunDirectionWs = Vector3f{ sunWorld[0], sunWorld[1], sunWorld[2] };
+		out.cameraPosWs = Vector3f{ worldFromViewM[12], worldFromViewM[13], worldFromViewM[14] };
+		out.cameraForwardWs = Vector3f{ worldFromViewM[8], worldFromViewM[9], worldFromViewM[10] }.NormalizedUnsafe(); // view の Z 軸(符号は問わない: 前後比較のみ)
 		clouds.sunIlluminance = Vector3f{ sunIlluminance[0], sunIlluminance[1], sunIlluminance[2] };
 
-		clouds.cloudBottomKm = s.cloudBottomKm;
-		clouds.cloudTopKm = s.cloudTopKm;
+		clouds.layerMinKm = s.layerMinKm;
+		clouds.layerMaxKm = s.layerMaxKm;
 		clouds.screenResolution = Vector2f{ static_cast<float>(view.Width()), static_cast<float>(view.Height()) };
-		clouds.coverage = s.coverage;
-		clouds.cloudType = s.cloudType;
+		clouds.cirrusAltitudeKm = s.cirrusAltitudeKm;
+		clouds.ndfExtentKm = s.ndfExtentKm;
+		clouds.ndfTexelKm = s.ndfExtentKm / static_cast<float>(kNdfResolution);
+
+		clouds.windOffsetKm = Vector3f{ _windOffsetKm[0], _windOffsetKm[1], 0.0f };
+		// 再投影の風補償(スカイ空間 (x,y,z) → world (x, z, -y))。累積に使ったのと同じ delta。
+		out.windDeltaWorld = Vector3f{ _windDeltaKm[0] / km, 0.0f, -_windDeltaKm[1] / km };
 		clouds.noiseScale = s.noiseScale;
+		clouds.hhfDistanceKm = s.hhfDistanceKm;
+		clouds.mipDistanceScale = s.mipDistanceScale;
+		clouds.extinction = s.extinction;
+		clouds.billowyScale = s.billowyScale;
+		clouds.phaseForwardG = s.phaseForwardG;
+		clouds.phaseBackwardG = s.phaseBackwardG;
+		clouds.phaseLobeMix = s.phaseLobeMix;
 		clouds.msDepthPower = s.msDepthPower;
 		clouds.msHeightPower = s.msHeightPower;
-		clouds.extinction = s.extinction;
 		clouds.ambientStrength = s.ambientStrength;
-		clouds.phasePrimaryG = s.phasePrimaryG;
-		clouds.phaseSecondaryG = s.phaseSecondaryG;
-		clouds.maxMarchKm = s.maxMarchKm;
-		clouds.stepCount = s.stepCount;
-		clouds.noiseIndex = _noiseCompositeSrv;
-		clouds.weatherMapIndex = _weatherMapSrv;
-		clouds.debugMode = debugMode;
-		clouds.skyIrradianceShIndex = skyIrradianceShSrv; // 環境光色 = 天頂の空 SH(無効=太陽色フォールバック)
+		clouds.groundAlbedo = s.groundAlbedo;
+		clouds.lightEnergyScale = s.lightEnergyScale;
+		clouds.baseNoiseIndex = _baseNoiseSrv;
+		clouds.ndfAIndex = _ndfASrv;
+		clouds.ndfBIndex = _ndfBSrv;
+		clouds.vpLutIndex = _vpLutSrv;
+		clouds.cirrusTexIndex = _cirrusSrv;
+		clouds.depthTextureIndex = rhi::InvalidBindlessIndex;
+		clouds.skyIrradianceShIndex = rhi::InvalidBindlessIndex;
+		clouds.transmittanceLutIndex = rhi::InvalidBindlessIndex;
+		clouds.aerialPerspectiveLutIndex = rhi::InvalidBindlessIndex;
+		clouds.debugMode = 0;
+		clouds.resolutionDivisor = 1;
+		clouds.subPixelIndex = 0;
 		clouds.topRadiusKm = skyParams.topRadiusKm;
-		clouds.transmittanceLutIndex = rhi::InvalidBindlessIndex; // 有効なら raymarch パス内で SRV index を充填
+		clouds.noiseTexelKm = 1.0f / (s.noiseScale * static_cast<float>(kBaseNoiseResolution));
+		clouds.timeSeconds = timeSeconds;
+		clouds.maxMarchKm = s.maxMarchKm;
+		clouds.stepCountZenith = s.stepCountZenith;
+		clouds.stepCountHorizon = s.stepCountHorizon;
+		clouds.lightSampleCount = s.lightSampleCount;
+		clouds.lightMarchKm = s.lightMarchKm;
+		clouds.cirrusScaleKm = s.cirrusScaleKm;
+		clouds.precipitation = w.precipitation;
+		clouds.rainAbsorption = s.rainAbsorption;
+		clouds.ambientOcclusionScale = (std::max)(s.ambientOcclusionScale, 0.0f);
+		clouds.coarseStepScale = (std::max)(GCloudCoarseStep.Get(), 1.0f);
+		clouds.msOctaves = s.msOctaves;
+		clouds.msAttenuation = s.msAttenuation;
+		clouds.msContribution = s.msContribution;
+		clouds.msEccentricity = s.msEccentricity;
+		clouds.stepLodScale = s.stepLodScale;
+		clouds.sunGridIndex = rhi::InvalidBindlessIndex; // AddSunGridPass(メインパスのみ)が充填
+		clouds.sunGridValid = 0;
+	}
 
-		// ---- 1) 雲レイマーチ: 深度を読み、散乱(premult)+ 代表距離を MRT へ書く。 ----
+	bool VolumetricCloudsPass::NdfInputs::operator==(const NdfInputs& o) const noexcept
+	{
+		const CloudWeatherState& a{ weather };
+		const CloudWeatherState& b{ o.weather };
+		return a.coverageBias == b.coverageBias && a.coverageScale == b.coverageScale && a.typeBias == b.typeBias
+			&& a.bottomTypeBias == b.bottomTypeBias && a.minHeight01 == b.minHeight01 && a.maxHeight01 == b.maxHeight01
+			&& a.heightVariation == b.heightVariation && a.cirrusCoverage == b.cirrusCoverage && a.cirrusType == b.cirrusType
+			&& evolutionTimeQuantized == o.evolutionTimeQuantized
+			&& influenceA == o.influenceA && influenceB == o.influenceB && influenceStrength == o.influenceStrength;
+	}
+
+	// NDF: 毎フレーム import(読み側の Read 宣言に必要)するが、生成は「生成器の入力が変わったとき」だけ。
+	// 風はサンプル時のスクロールで NDF 自体は静止しているため、天候状態が一定で進化が止まっていれば
+	// 一度も再生成しない(進化中は ndfEvolutionStep 秒ごと)。シャドウ/メインのどちらが先に呼んでも 1 フレーム 1 回。
+	void VolumetricCloudsPass::EnsureNdf(RenderGraph& graph, const FrameConstants& fc, RenderView& view)
+	{
+		if (_ndfImportFrameIndex == view.FrameIndex())
+		{
+			return;
+		}
+		_ndfImportFrameIndex = view.FrameIndex();
+		const bool firstEver{ !_ndfEverGenerated };
+		_ndfAHandle = graph.ImportTexture(u8"CloudNdfA", _ndfA, _device.GetTextureDesc(_ndfA),
+			firstEver ? rhi::PipelineAccess::Undefined : rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
+		_ndfBHandle = graph.ImportTexture(u8"CloudNdfB", _ndfB, _device.GetTextureDesc(_ndfB),
+			firstEver ? rhi::PipelineAccess::Undefined : rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
+
+		NdfInputs inputs{};
+		inputs.weather = fc.weather;
+		const float step{ (std::max)(GCloudNdfEvolutionStep.Get(), 1.0e-3f) };
+		inputs.evolutionTimeQuantized = std::floor(_evolutionTime / step) * step;
+		inputs.influenceA = _influenceASrv;
+		inputs.influenceB = _influenceBSrv;
+		inputs.influenceStrength = _influenceStrength;
+		if (_ndfEverGenerated && inputs == _lastNdfInputs)
+		{
+			return;
+		}
+		// 太陽/天頂密度グリッドは 32 スライスを複数フレームで焼く。途中で NDF を更新すると 1 枚のグリッドに
+		// 複数時点の天候/進化が混在し(Z 方向の帯・光量の泳ぎ)、再生成はサイクル境界(スライス 0)まで先送りする。
+		// 進化の刻み(ndfEvolutionStep)がサイクル長より短くても、サイクル頭で最新の入力に追いつく。
+		if (_ndfEverGenerated && GCloudSunGrid.Get() != 0 && _sunGridSliceCursor != 0)
+		{
+			return; // 次のサイクル頭で再生成(入力は毎フレーム再評価される)
+		}
+		_lastNdfInputs = inputs;
+		_ndfEverGenerated = true;
+		_ndfFrameIndex = view.FrameIndex();
+		AddNdfGeneratePass(graph, fc);
+		AddNdfMipPasses(graph);
+	}
+
+	void VolumetricCloudsPass::AddNdfGeneratePass(RenderGraph& graph, const FrameConstants& fc)
+	{
+		const RGTextureHandle ndfA{ _ndfAHandle };
+		const RGTextureHandle ndfB{ _ndfBHandle };
+		struct CloudNdfPassData
+		{
+			RGTextureUAV a{};
+			RGTextureUAV b{};
+		};
+		(void)graph.AddComputePass<CloudNdfPassData>(
+			u8"CloudNdfGenerate",
+			[&](ComputePassBuilder& builder, CloudNdfPassData& passData)
+			{
+				passData.a = builder.Write(graph.CreateUAV(ndfA, RGTextureSubresourceRange::Mip(0)));
+				passData.b = builder.Write(graph.CreateUAV(ndfB, RGTextureSubresourceRange::Mip(0)));
+			},
+			[device = &_device, pipeline = _ndfGeneratePipeline, w = fc.weather, evolutionTime = _lastNdfInputs.evolutionTimeQuantized,
+				infA = _influenceASrv, infB = _influenceBSrv, infStrength = _influenceStrength](
+				const RenderGraphRegistry& registry, const CloudNdfPassData& passData, rhi::CommandContext& commandContext)
+			{
+				shadergen::gCloudNoiseGenConstantsCB constants{};
+				constants.ndfAUavIndex = registry.GetUavIndex(passData.a);
+				constants.ndfBUavIndex = registry.GetUavIndex(passData.b);
+				constants.ndfResolution = kNdfResolution;
+				constants.evolutionTime = evolutionTime;
+				constants.coverageBias = w.coverageBias;
+				constants.coverageScale = w.coverageScale;
+				constants.typeBias = w.typeBias;
+				constants.bottomTypeBias = w.bottomTypeBias;
+				constants.minHeight01 = w.minHeight01;
+				constants.maxHeight01 = w.maxHeight01;
+				constants.heightVariation = w.heightVariation;
+				constants.cirrusCoverage = w.cirrusCoverage;
+				constants.cirrusType = w.cirrusType;
+				constants.influenceAIndex = infA;
+				constants.influenceBIndex = infB;
+				constants.influenceStrength = infStrength;
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch(kNdfResolution / 8, kNdfResolution / 8, 1);
+			});
+	}
+
+	// NDF の mip チェーン(生成直後)。mip m-1 の SRV(その mip だけの範囲)→ mip m の UAV。
+	void VolumetricCloudsPass::AddNdfMipPasses(RenderGraph& graph)
+	{
+		struct CloudNdfMipPassData
+		{
+			RGTextureSRV srcA{};
+			RGTextureSRV srcB{};
+			RGTextureUAV dstA{};
+			RGTextureUAV dstB{};
+		};
+		for (uint32_t mip{ 1 }; mip < kNdfMipCount; ++mip)
+		{
+			const uint32_t dstResolution{ kNdfResolution >> mip };
+			(void)graph.AddComputePass<CloudNdfMipPassData>(
+				u8"CloudNdfMip",
+				[&](ComputePassBuilder& builder, CloudNdfMipPassData& passData)
+				{
+					passData.srcA = builder.Read(graph.CreateSRV(_ndfAHandle, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip - 1))));
+					passData.srcB = builder.Read(graph.CreateSRV(_ndfBHandle, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip - 1))));
+					passData.dstA = builder.Write(graph.CreateUAV(_ndfAHandle, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
+					passData.dstB = builder.Write(graph.CreateUAV(_ndfBHandle, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
+				},
+				[device = &_device, pipeline = _ndfDownsamplePipeline, dstResolution](
+					const RenderGraphRegistry& registry, const CloudNdfMipPassData& passData, rhi::CommandContext& commandContext)
+				{
+					shadergen::gCloudNoiseGenConstantsCB constants{};
+					constants.ndfSrcAIndex = registry.GetSrvIndex(passData.srcA);
+					constants.ndfSrcBIndex = registry.GetSrvIndex(passData.srcB);
+					constants.ndfAUavIndex = registry.GetUavIndex(passData.dstA);
+					constants.ndfBUavIndex = registry.GetUavIndex(passData.dstB);
+					constants.ndfDstResolution = dstResolution;
+					commandContext.SetPipeline(pipeline);
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.Dispatch((dstResolution + 7) / 8, (dstResolution + 7) / 8, 1);
+				});
+		}
+	}
+
+	bool VolumetricCloudsPass::RefreshNoiseSet()
+	{
+		const int32_t noiseSet{ GCloudNoiseSet.Get() != 0 ? 1 : 0 };
+		if (_bakedNoiseSet != noiseSet)
+		{
+			// ノイズセット変更: 今フレームは再ベイク(AddPasses が積む)。同一グラフ内で bake の UAV 書き込みより前に
+			// 影パスが未宣言の bindless 読みをするとレースになるので、変更フレームは両パスともサンプルしない。
+			_noiseBaked = false;
+			_readyForSampling = false;
+		}
+		return _readyForSampling;
+	}
+
+	// 太陽/天頂密度グリッド(2023 p123-124): 書き込み側へ毎フレーム数スライスずつ積み、全スライス完了で読み出し側と交換。
+	// 読み出し側の SRV/原点を fc.clouds へ充填し、raymarch パスが Read 宣言するためのハンドルを返す。
+	void VolumetricCloudsPass::AddSunGridPass(RenderGraph& graph, FrameConstants& fc, RenderView& view, RGTextureHandle& outReadGrid)
+	{
+		(void)view;
+		outReadGrid = RGTextureHandle{};
+		if (GCloudSunGrid.Get() == 0)
+		{
+			_sunGridReadValid = false;
+			_sunGridSliceCursor = 0;
+			return;
+		}
+		const uint32_t write{ _sunGridWriteIndex };
+		if (_sunGridSliceCursor != 0)
+		{
+			// 周回途中で太陽方向/層/設定が変わったり、カメラがグリッド原点から大きく離れたら周回をやり直す
+			// (古いスライスと新しいスライスの混在を防ぐ。完成グリッドは最大 2 周回ぶん古いので、条件が変わった
+			// ときの鮮度はここで担保する)。
+			const Vector3f snapSun{ _sunGridSnapshot[write].sunDirection };
+			const float sunDot{ Vector3f::Dot(snapSun, fc.clouds.sunDirection) };
+			const bool layerChanged{ _sunGridLayerMinKm[write] != fc.settings.layerMinKm || _sunGridLayerMaxKm[write] != fc.settings.layerMaxKm };
+			const Vector3f originDelta{ fc.clouds.cameraPosKm - _sunGridOriginKm[write] };
+			const float movedKm{ std::sqrt(originDelta.GetX() * originDelta.GetX() + originDelta.GetY() * originDelta.GetY()) };
+			const bool cameraLeft{ movedKm > _sunGridExtentKm[write] * 0.25f };
+			if (sunDot < 0.9994f || layerChanged || cameraLeft || _sunGridRestartPending) // ≈2°
+			{
+				_sunGridSliceCursor = 0;
+			}
+		}
+		_sunGridRestartPending = false;
+		if (_sunGridSliceCursor == 0)
+		{
+			// 新しい周回: 定数のスナップショット(太陽方向/風/NDF/層/消散)を固定し、全スライスを同じ条件で生成する
+			// (フレームごとの定数を使うと 16 フレーム分の状態が 1 枚に混在し、Z 方向の帯や光の泳ぎになる)。
+			_sunGridSnapshot[write] = fc.clouds;
+			_sunGridOriginKm[write] = fc.clouds.cameraPosKm;
+			_sunGridExtentKm[write] = (std::max)(GCloudSunGridExtentKm.Get(), 1.0f);
+			_sunGridLayerMinKm[write] = fc.settings.layerMinKm;
+			_sunGridLayerMaxKm[write] = fc.settings.layerMaxKm;
+		}
+		const RGTextureHandle writeGrid{ graph.ImportTexture(write == 0 ? u8"CloudSunGrid0" : u8"CloudSunGrid1", _sunGrid[write],
+			_device.GetTextureDesc(_sunGrid[write]),
+			_sunGridImported[write] ? rhi::PipelineAccess::SrvPixel : rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
+		_sunGridImported[write] = true;
+
+		const uint32_t slices{ std::clamp<uint32_t>(static_cast<uint32_t>((std::max)(GCloudSunGridSlices.Get(), 1)), 1u, kSunGridResolutionZ) };
+		const uint32_t sliceBegin{ _sunGridSliceCursor };
+		const uint32_t sliceCount{ (std::min)(slices, kSunGridResolutionZ - sliceBegin) };
+		struct CloudSunGridPassData
+		{
+			RGTextureUAV output{};
+			RGTextureSRV ndfA{};
+			RGTextureSRV ndfB{};
+		};
+		(void)graph.AddComputePass<CloudSunGridPassData>(
+			u8"CloudSunDensityGrid",
+			[&](ComputePassBuilder& builder, CloudSunGridPassData& passData)
+			{
+				passData.output = builder.Write(graph.CreateUAV(writeGrid));
+				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle), rhi::PipelineAccess::SrvCompute);
+				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle), rhi::PipelineAccess::SrvCompute);
+			},
+			[device = &_device, pipeline = _sunGridPipeline, clouds = _sunGridSnapshot[write], sliceBegin, sliceCount,
+				originKm = _sunGridOriginKm[write], extentKm = _sunGridExtentKm[write]](
+				const RenderGraphRegistry& registry, const CloudSunGridPassData& passData, rhi::CommandContext& commandContext)
+			{
+				shadergen::gCloudRayMarchingConstantsCB constants{};
+				constants.clouds = clouds;
+				constants.sunGridUavIndex = registry.GetUavIndex(passData.output);
+				constants.sunGridWriteOriginKm = originKm;
+				constants.sunGridWriteExtentKm = extentKm;
+				constants.sunGridSliceBegin = sliceBegin;
+				constants.sunGridResolutionXY = kSunGridResolutionXY;
+				constants.sunGridResolutionZ = kSunGridResolutionZ;
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch(kSunGridResolutionXY / 8, kSunGridResolutionXY / 8, sliceCount);
+			});
+		_sunGridSliceCursor += sliceCount;
+		if (_sunGridSliceCursor >= kSunGridResolutionZ)
+		{
+			_sunGridSliceCursor = 0;
+			_sunGridWriteIndex = 1 - write;
+			_sunGridReadValid = true;
+		}
+
+		// 読み出し側(直前に完成したバッファ)。書き込み側とは別テクスチャなので同一グラフ内で安全。
+		if (_sunGridReadValid)
+		{
+			const uint32_t read{ 1 - _sunGridWriteIndex };
+			outReadGrid = graph.ImportTexture(read == 0 ? u8"CloudSunGrid0" : u8"CloudSunGrid1", _sunGrid[read],
+				_device.GetTextureDesc(_sunGrid[read]), rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
+			fc.clouds.sunGridIndex = _sunGridSrv[read];
+			fc.clouds.sunGridValid = 1;
+			fc.clouds.sunGridOriginKm = _sunGridOriginKm[read];
+			fc.clouds.sunGridExtentKm = _sunGridExtentKm[read];
+			fc.clouds.sunGridMinZKm = _sunGridLayerMinKm[read];
+			fc.clouds.sunGridMaxZKm = _sunGridLayerMaxKm[read];
+		}
+	}
+
+	CloudShadowMapOutput VolumetricCloudsPass::AddShadowMapPass(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
+		const DirectionalLightFeature* directionalLights, RenderView& view)
+	{
+		CloudShadowMapOutput result{};
+		if (!RefreshNoiseSet())
+		{
+			return result;
+		}
+		FrameConstants fc{};
+		BuildFrameConstants(skyParams, directionalLights, view, fc);
+		if (!fc.settings.shadowEnabled || fc.sunDirectionWs.LengthSquared() < 1.0e-6f)
+		{
+			return result;
+		}
+		EnsureNdf(graph, fc, view);
+
+		const Vector3f sun{ fc.sunDirectionWs.NormalizedUnsafe() };
+		const Vector3f seed{ (std::abs(sun.GetY()) > 0.99f) ? Vector3f{ 1.0f, 0.0f, 0.0f } : Vector3f{ 0.0f, 1.0f, 0.0f } };
+		const Vector3f axisU{ Vector3f::Cross(seed, sun).NormalizedUnsafe() };
+		const Vector3f axisV{ Vector3f::Cross(sun, axisU) };
+		const auto toSky = [](const Vector3f& v) { return Vector3f{ v.GetX(), -v.GetZ(), v.GetY() }; };
+
+		const uint32_t resolution{ (std::max)(fc.settings.shadowResolution, 64u) };
+		rhi::TextureDesc desc{};
+		desc.width = resolution;
+		desc.height = resolution;
+		desc.format = rhi::TextureFormat::R16_Float;
+		desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+		const RGTextureHandle map{ graph.CreateTexture(u8"CloudShadowMap", desc) };
+
+		struct CloudShadowPassData
+		{
+			RGTextureUAV output{};
+			RGTextureSRV ndfA{};
+			RGTextureSRV ndfB{};
+		};
+		(void)graph.AddComputePass<CloudShadowPassData>(
+			u8"CloudShadowMap",
+			[&](ComputePassBuilder& builder, CloudShadowPassData& passData)
+			{
+				passData.output = builder.Write(graph.CreateUAV(map));
+				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle), rhi::PipelineAccess::SrvCompute);
+				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle), rhi::PipelineAccess::SrvCompute);
+			},
+			[device = &_device, pipeline = _shadowMapPipeline, clouds = fc.clouds, resolution,
+				centerKm = fc.clouds.cameraPosKm, axisUKm = toSky(axisU), axisVKm = toSky(axisV),
+				extentKm = fc.settings.shadowExtentKm](
+				const RenderGraphRegistry& registry, const CloudShadowPassData& passData, rhi::CommandContext& commandContext)
+			{
+				shadergen::gCloudRayMarchingConstantsCB constants{};
+				constants.clouds = clouds;
+				constants.shadowCenterKm = centerKm;
+				constants.shadowUavIndex = registry.GetUavIndex(passData.output);
+				constants.shadowAxisU = axisUKm;
+				constants.shadowExtentKm = extentKm;
+				constants.shadowAxisV = axisVKm;
+				constants.shadowResolution = resolution;
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch((resolution + 7) / 8, (resolution + 7) / 8, 1);
+			});
+
+		result.map = map;
+		result.centerWs = fc.cameraPosWs;
+		result.axisU = axisU;
+		result.axisV = axisV;
+		result.extentWs = fc.settings.shadowExtentKm / fc.km;
+		result.valid = true;
+		return result;
+	}
+
+	RGTextureHandle VolumetricCloudsPass::AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
+		const DirectionalLightFeature* directionalLights, RenderView& view,
+		RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode, uint32_t skyIrradianceShSrv,
+		RGTextureHandle skyTransmittanceLut, RGTextureHandle skyAerialPerspectiveLut, HistoryTexture& viewHistory,
+		HistoryTexture& viewDistanceHistory)
+	{
+		const int32_t noiseSet{ GCloudNoiseSet.Get() != 0 ? 1 : 0 };
+		(void)RefreshNoiseSet();
+		_readyForSampling = _noiseBaked;
+
+		// ---- 起動時ベイク(ノイズ / VP LUT / cirrus) ----
+		if (!_noiseBaked)
+		{
+			_noiseBaked = true;
+			_bakedNoiseSet = noiseSet;
+			const auto import = [&](const char8_t* name, rhi::TextureHandle handle)
+			{
+				return graph.ImportTexture(name, handle, _device.GetTextureDesc(handle),
+					rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel);
+			};
+			const RGTextureHandle base{ import(u8"CloudBaseNoise", _baseNoise) };
+			const RGTextureHandle lut{ import(u8"CloudVpLut", _vpLut) };
+			const RGTextureHandle cirrus{ import(u8"CloudCirrusTex", _cirrusTex) };
+
+			struct CloudBakePassData
+			{
+				RGTextureUAV baseMips[kBaseNoiseMipCount]{};
+				RGTextureUAV lut{};
+				RGTextureUAV cirrus{};
+			};
+			(void)graph.AddComputePass<CloudBakePassData>(
+				u8"CloudTextureBake",
+				[&](ComputePassBuilder& builder, CloudBakePassData& passData)
+				{
+					for (uint16_t mip{ 0 }; mip < kBaseNoiseMipCount; ++mip)
+					{
+						passData.baseMips[mip] = builder.Write(graph.CreateUAV(base, RGTextureSubresourceRange::Mip(mip)));
+					}
+					passData.lut = builder.Write(graph.CreateUAV(lut));
+					passData.cirrus = builder.Write(graph.CreateUAV(cirrus));
+				},
+				[device = &_device, basePipeline = _bakeBasePipeline, lutPipeline = _bakeVpLutPipeline, cirrusPipeline = _bakeCirrusPipeline, noiseSet](
+					const RenderGraphRegistry& registry, const CloudBakePassData& passData, rhi::CommandContext& commandContext)
+				{
+					shadergen::gCloudNoiseGenConstantsCB constants{};
+					constants.baseResolution = kBaseNoiseResolution;
+					constants.lutResolution = kVpLutResolution;
+					constants.cirrusResolution = kCirrusResolution;
+					constants.vpLutUavIndex = registry.GetUavIndex(passData.lut);
+					constants.cirrusUavIndex = registry.GetUavIndex(passData.cirrus);
+					constants.influenceAIndex = rhi::InvalidBindlessIndex;
+					constants.influenceBIndex = rhi::InvalidBindlessIndex;
+					constants.noiseSet = static_cast<uint32_t>(noiseSet);
+
+					commandContext.SetPipeline(basePipeline);
+					for (uint32_t mip{ 0 }; mip < kBaseNoiseMipCount; ++mip)
+					{
+						const uint32_t mipRes{ kBaseNoiseResolution >> mip };
+						constants.outputMip = mip;
+						constants.baseUavIndex = registry.GetUavIndex(passData.baseMips[mip]);
+						UploadPassConstants(*device, commandContext, constants);
+						commandContext.Dispatch((mipRes + 7) / 8, (mipRes + 7) / 8, (mipRes + 7) / 8);
+					}
+					constants.outputMip = 0;
+					constants.baseUavIndex = registry.GetUavIndex(passData.baseMips[0]);
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.SetPipeline(lutPipeline);
+					commandContext.Dispatch(kVpLutResolution / 8, kVpLutResolution / 8, 1);
+					commandContext.SetPipeline(cirrusPipeline);
+					commandContext.Dispatch(kCirrusResolution / 8, kCirrusResolution / 8, 1);
+				});
+		}
+
+		if (!_readyForSampling)
+		{
+			return sceneColor;
+		}
+
+		FrameConstants fc{};
+		BuildFrameConstants(skyParams, directionalLights, view, fc);
+		EnsureNdf(graph, fc, view);
+		RGTextureHandle sunGridRead{};
+		AddSunGridPass(graph, fc, view, sunGridRead);
+		const VolumetricCloudsSettings& s{ fc.settings };
+		shadergen::VolumetricCloudsConstants& clouds{ fc.clouds };
+		const float km{ fc.km };
+		const Vector3f windDeltaWorld{ fc.windDeltaWorld };
+		clouds.debugMode = debugMode;
+		clouds.skyIrradianceShIndex = skyIrradianceShSrv;
+
+		// ---- 1) レイマーチ(1/divisor 解像度) ----
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
+		const int32_t divisorCvar{ GCloudResolutionDivisor.Get() };
+		const uint32_t divisor{ divisorCvar >= 4 ? 4u : (divisorCvar >= 2 ? 2u : 1u) };
+		const uint32_t marchWidth{ (width + divisor - 1) / divisor };
+		const uint32_t marchHeight{ (height + divisor - 1) / divisor };
+		clouds.resolutionDivisor = divisor;
+		clouds.subPixelIndex = static_cast<uint32_t>(view.FrameIndex() & 15u);
 
 		rhi::TextureDesc scatteringDesc{};
-		scatteringDesc.width = width;
-		scatteringDesc.height = height;
+		scatteringDesc.width = marchWidth;
+		scatteringDesc.height = marchHeight;
 		scatteringDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		scatteringDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle scattering{ graph.CreateTexture(u8"CloudScattering", scatteringDesc) };
@@ -314,6 +855,10 @@ namespace zen
 		{
 			RGTextureSRV depth{};
 			RGTextureSRV transmittanceLut{};
+			RGTextureSRV aerialPerspectiveLut{};
+			RGTextureSRV ndfA{};
+			RGTextureSRV ndfB{};
+			RGTextureSRV sunGrid{};
 			RGTextureHandle scattering{};
 			RGTextureHandle distance{};
 		};
@@ -322,9 +867,19 @@ namespace zen
 			[&](RasterPassBuilder& builder, CloudRayMarchPassData& passData)
 			{
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle));
+				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle));
+				if (sunGridRead.IsValid())
+				{
+					passData.sunGrid = builder.Read(graph.CreateSRV(sunGridRead));
+				}
 				if (skyTransmittanceLut.IsValid())
 				{
 					passData.transmittanceLut = builder.Read(graph.CreateSRV(skyTransmittanceLut));
+				}
+				if (skyAerialPerspectiveLut.IsValid())
+				{
+					passData.aerialPerspectiveLut = builder.Read(graph.CreateSRV(skyAerialPerspectiveLut));
 				}
 				passData.scattering = builder.UseColorTarget(graph.CreateRTV(scattering), rhi::RenderTargetAction::Clear_Store);
 				passData.distance = builder.UseColorTarget(graph.CreateRTV(cloudDistance), rhi::RenderTargetAction::Clear_Store);
@@ -339,34 +894,83 @@ namespace zen
 				{
 					constants.clouds.transmittanceLutIndex = registry.GetSrvIndex(passData.transmittanceLut);
 				}
+				if (passData.aerialPerspectiveLut.IsValid())
+				{
+					constants.clouds.aerialPerspectiveLutIndex = registry.GetSrvIndex(passData.aerialPerspectiveLut);
+				}
 				commandContext.SetPipeline(pipeline);
-				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(frameIndex ジッタ用)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa);
 				UploadPassConstants(*device, commandContext, constants);
-				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
+				commandContext.Draw(3, 1, 0, 0);
 			});
 
-		// ---- 2) 時間蓄積: 再投影した履歴とブレンドし、履歴(cur)へ書く。 ----
-		// ジッタが常時アニメーションなので、蓄積がステップの縞とノイズを数フレームで消す
-		// (資料の temporal upscaling の第一段階。1/16 部分更新は次段)。
-		HistoryTexture& history{ viewHistory }; // view 状態(ViewportId 対応。RenderViewState)が所有
-		if (debugMode != 0)
+		// ---- 2) 時間再構成 ----
+		HistoryTexture& history{ viewHistory };
+		if (debugMode != 0 || _historyInvalidatePending)
 		{
-			history.Invalidate(); // デバッグ表示を履歴に混ぜない(毎フレーム無効化)
+			// デバッグ表示、または設定(feature revision)の即時変更: 旧条件の色/距離履歴は捨てる。
+			// pending は「全ビューが 1 回ずつ捨てる」のが理想だが、view 数は不定なので次フレームまで立てたままにし、
+			// フレームが進んだら下ろす(_prevFrameIndex で判定)。
+			history.Invalidate();
+			viewDistanceHistory.Invalidate();
 		}
-
+		// カメラカット検出(テレポート/シネマティック/エディタ視点切替): 1 フレームで位置が大きく飛ぶか
+		// 向きが大きく変わったら履歴を捨てる(再投影は成立しても内容が無関係な旧雲になる)。
+		{
+			PrevCamera* slot{ nullptr };
+			for (PrevCamera& cam : _prevCameras)
+			{
+				if (cam.key == static_cast<const void*>(&viewHistory)) { slot = &cam; break; }
+			}
+			if (slot == nullptr)
+			{
+				for (PrevCamera& cam : _prevCameras)
+				{
+					if (cam.key == nullptr) { slot = &cam; break; }
+				}
+			}
+			if (slot == nullptr) { slot = &_prevCameras[0]; }
+			const Vector3f forwardWs{ fc.cameraForwardWs };
+			float projM[16];
+			std::memcpy(projM, &view.ViewToClip(), sizeof(projM));
+			const float projScaleY{ projM[5] }; // 1/tan(fovY/2)。FOV 変更(ズーム/シネマティック)もカット扱い
+			if (slot->valid && slot->key == static_cast<const void*>(&viewHistory))
+			{
+				const float jumpWorld{ (fc.cameraPosWs - slot->positionWs).Length() };
+				const float jumpKm{ jumpWorld * km };
+				const float turnDot{ Vector3f::Dot(forwardWs, slot->forwardWs) };
+				const bool fovChanged{ std::abs(projScaleY - slot->projScaleY) > 0.01f * (std::max)(slot->projScaleY, 1.0e-3f) };
+				if (jumpKm > 0.05f || turnDot < 0.866f || fovChanged) // 50m/フレーム超 or 30° 超 or FOV 1% 超
+				{
+					history.Invalidate();
+					viewDistanceHistory.Invalidate();
+				}
+			}
+			slot->key = static_cast<const void*>(&viewHistory);
+			slot->positionWs = fc.cameraPosWs;
+			slot->forwardWs = forwardWs;
+			slot->projScaleY = projScaleY;
+			slot->valid = true;
+		}
 		rhi::TextureDesc historyDesc{};
 		historyDesc.width = width;
 		historyDesc.height = height;
 		historyDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		historyDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 		const HistoryTextureHandles hist{ history.Import(graph, historyDesc, view.FrameIndex()) };
+		rhi::TextureDesc distanceHistoryDesc{ historyDesc };
+		distanceHistoryDesc.format = rhi::TextureFormat::R16_Float;
+		const HistoryTextureHandles distHist{ viewDistanceHistory.Import(graph, distanceHistoryDesc, view.FrameIndex()) };
 
 		struct CloudResolvePassData
 		{
 			RGTextureSRV scattering{};
 			RGTextureSRV distance{};
 			RGTextureSRV prev{};
+			RGTextureSRV prevDistance{};
+			RGTextureSRV depth{};
 			RGTextureUAV output{};
+			RGTextureUAV outputDistance{};
 		};
 		(void)graph.AddComputePass<CloudResolvePassData>(
 			u8"CloudTemporalResolve",
@@ -374,36 +978,48 @@ namespace zen
 			{
 				passData.scattering = builder.Read(graph.CreateSRV(scattering));
 				passData.distance = builder.Read(graph.CreateSRV(cloudDistance));
-				if (hist.valid)
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				if (hist.valid && distHist.valid)
 				{
 					passData.prev = builder.Read(graph.CreateSRV(hist.prev));
+					passData.prevDistance = builder.Read(graph.CreateSRV(distHist.prev));
 				}
 				passData.output = builder.Write(graph.CreateUAV(hist.cur));
+				passData.outputDistance = builder.Write(graph.CreateUAV(distHist.cur));
 			},
-			[device = &_device, pipeline = _temporalResolvePipeline, width, height,
-				historyValid = hist.valid, blend = s.temporalBlend, km,
+			[device = &_device, pipeline = _temporalResolvePipeline, width, height, divisor,
+				subPixelIndex = clouds.subPixelIndex, windDeltaWorld,
+				historyValid = hist.valid && distHist.valid, blend = s.temporalBlend, km,
+				farFilterStartKm = s.farFilterStartKm, farFilterRangeKm = s.farFilterRangeKm, farFilterStrength = s.farFilterStrength,
 				viewConstantsVa = view.ViewConstants()](
 				const RenderGraphRegistry& registry, const CloudResolvePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gCloudTemporalConstantsCB constants{};
 				constants.currentIndex = registry.GetSrvIndex(passData.scattering);
 				constants.distanceIndex = registry.GetSrvIndex(passData.distance);
-				constants.historyIndex = historyValid
-					? registry.GetSrvIndex(passData.prev)
-					: rhi::InvalidBindlessIndex;
+				constants.historyIndex = historyValid ? registry.GetSrvIndex(passData.prev) : rhi::InvalidBindlessIndex;
+				constants.distanceHistoryIndex = historyValid ? registry.GetSrvIndex(passData.prevDistance) : rhi::InvalidBindlessIndex;
 				constants.outputUavIndex = registry.GetUavIndex(passData.output);
+				constants.distanceOutputUavIndex = registry.GetUavIndex(passData.outputDistance);
 				constants.historyValid = historyValid ? 1u : 0u;
 				constants.blendFactor = blend;
 				constants.width = width;
 				constants.height = height;
 				constants.kmPerWorldUnit = km;
+				constants.resolutionDivisor = divisor;
+				constants.subPixelIndex = subPixelIndex;
+				constants.windDeltaWorld = windDeltaWorld;
+				constants.depthIndex = registry.GetSrvIndex(passData.depth);
+				constants.farFilterStartKm = farFilterStartKm;
+				constants.farFilterRangeKm = farFilterRangeKm;
+				constants.farFilterStrength = farFilterStrength;
 				commandContext.SetPipeline(pipeline);
-				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(invViewProj/prevViewProj)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 			});
 
-		// ---- 3) 合成: 蓄積結果を lit color へ premultiplied alpha でブレンドする。 ----
+		// ---- 3) 合成 ----
 		struct CloudCompositePassData
 		{
 			RGTextureSRV resolved{};
@@ -423,7 +1039,7 @@ namespace zen
 				constants.resolvedIndex = registry.GetSrvIndex(passData.resolved);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
-				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
+				commandContext.Draw(3, 1, 0, 0);
 			}) };
 
 		return compositePass.output;

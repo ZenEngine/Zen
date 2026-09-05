@@ -2,17 +2,27 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/SkinningFeature.h>
+#include <ZnRenderer/TerrainFeature.h>
+#include <ZnRenderer/OceanFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
+#include <ZnRenderer/VolumetricCloudsFeature.h>
+#include <ZnRenderer/VolumetricFogFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/DecalFeature.h>
 #include <ZnRenderer/EditorIconFeature.h>
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRhi/RhiFwd.h>
+#include <ZnCore/AssertionMacros.h>      // Get<T> の未登録 check
+#include <ZnCore/Reflection/TypeInfo.h>  // HashReflectedName(feature 型キー)
+#include <cstdint>
 #include <memory>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace zen
@@ -45,6 +55,10 @@ namespace zen
 		// const 側も非 const 参照を返す(描画パス=const RenderScene 経由で dispatch を積むため。
 		// GetMeshletScene と同じ理由)。
 		[[nodiscard]] SkinningFeature& GetSkinningFeature() const noexcept { return *_skinning; }
+		/** 地形 feature(ノード=通常の meshlet インスタンス+GPU 生成頂点)。Skinning と同じく const 経由で操作可。 */
+		[[nodiscard]] TerrainFeature& GetTerrainFeature() const noexcept { return *_terrain; }
+		/** FFT 海洋 feature(Terrain と同型。const 経由で操作可)。 */
+		[[nodiscard]] OceanFeature& GetOceanFeature() const noexcept { return *_ocean; }
 		[[nodiscard]] PointLightFeature& GetPointLightFeature() noexcept { return *_pointLights; }
 		[[nodiscard]] const PointLightFeature& GetPointLightFeature() const noexcept { return *_pointLights; }
 		[[nodiscard]] SpotLightFeature& GetSpotLightFeature() noexcept { return *_spotLights; }
@@ -53,6 +67,12 @@ namespace zen
 		[[nodiscard]] const DirectionalLightFeature& GetDirectionalLightFeature() const noexcept { return *_directionalLights; }
 		[[nodiscard]] SkyAtmosphereFeature& GetSkyAtmosphereFeature() noexcept { return *_skyAtmosphere; }
 		[[nodiscard]] const SkyAtmosphereFeature& GetSkyAtmosphereFeature() const noexcept { return *_skyAtmosphere; }
+		/** ボリューメトリック雲(単一レコード。VolumetricCloudComponent → 結線層が Set/Clear)。 */
+		[[nodiscard]] VolumetricCloudsFeature& GetVolumetricCloudsFeature() noexcept { return *_volumetricClouds; }
+		[[nodiscard]] const VolumetricCloudsFeature& GetVolumetricCloudsFeature() const noexcept { return *_volumetricClouds; }
+		/** Volumetric Fog(大域 1 レコード + 局所ボリューム。VolumetricFogComponent/FogVolumeComponent → 結線層)。 */
+		[[nodiscard]] VolumetricFogFeature& GetVolumetricFogFeature() noexcept { return *_volumetricFog; }
+		[[nodiscard]] const VolumetricFogFeature& GetVolumetricFogFeature() const noexcept { return *_volumetricFog; }
 		/** スカイライト(IBL)feature。MaterialSystem と同じく非所有参照の口(const scene 経由でも操作可)。 */
 		[[nodiscard]] SkyLightFeature& GetSkyLightFeature() const noexcept { return *_skyLight; }
 
@@ -78,8 +98,8 @@ namespace zen
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
 
 		/**
-		* ボリューメトリック雲をこのシーンで描くか(既定 true。global CVar r.VolumetricClouds との AND)。
-		* アセットプレビュー等の軽量シーンが雲をオプトアウトする口。
+		* ボリューメトリック雲をこのシーンで描くか(既定 true。global CVar r.VolumetricClouds、
+		* VolumetricCloudsFeature::IsActive() との AND)。アセットプレビュー等の軽量シーンが雲をオプトアウトする口。
 		*/
 		void SetVolumetricCloudsEnabled(const bool enabled) noexcept { _volumetricCloudsEnabled = enabled; }
 		[[nodiscard]] bool VolumetricCloudsEnabled() const noexcept { return _volumetricCloudsEnabled; }
@@ -90,17 +110,109 @@ namespace zen
 		/** 組み込み以外の feature を追加登録する(非所有・拡張用)。 */
 		void AddFeature(IRenderFeature* feature);
 
+		/**
+		* このフレームで最初にこのシーンを描くパイプラインだけ true(RenderPipeline が PrepareScene を 1 回に絞る口)。
+		* 複数 view(4 分割/プレビュー/プローブ)が同じ scene を描いても、view 非依存の feature 更新は 1 回で済む。
+		*/
+		[[nodiscard]] bool TryBeginFramePrepare(const uint64_t frameIndex) const noexcept
+		{
+			if (_preparedFrame == frameIndex + 1)
+			{
+				return false;
+			}
+			_preparedFrame = frameIndex + 1; // 0 = 未準備(frameIndex 0 と区別するため +1)
+			return true;
+		}
+
 		/** DrawPacket を提出する feature 群(RenderViewport が毎フレーム回す)。 */
 		[[nodiscard]] const std::vector<IRenderFeature*>& Features() const noexcept { return _features; }
 
+		//--- 型キー引き(拡張 feature の窓口。組み込みは上の typed getter と同じ実体を返す)---
+		//
+		// 型キーは feature クラスが宣言する `static constexpr const char8_t* kFeatureName`(名前ハッシュ)。
+		// 実行時型情報も DLL 境界をまたぐ static アドレスも使わない(Debug=DLL 構成でキーが割れない)。
+		// 結線層(RenderIntegration)の binder や外部モジュールは、RenderScene のヘッダを編集せずに
+		// 自分の feature をここへ登録して引ける(所有は scene = 組み込みと同じ寿命)。
+
+		/** 登録済み feature を型で引く(未登録は null)。 */
+		template<class T>
+		[[nodiscard]] T* Find() const noexcept
+		{
+			return static_cast<T*>(FindFeatureByKey(FeatureKey<T>()));
+		}
+
+		/** 登録済み feature を型で引く(未登録は check 失敗)。 */
+		template<class T>
+		[[nodiscard]] T& Get() const
+		{
+			T* feature{ Find<T>() };
+			ZEN_CHECK(feature != nullptr);
+			return *feature;
+		}
+
+		/**
+		* 拡張 feature を所有付きで登録する(同一型の二重登録は check 失敗)。IRenderFeature 派生なら
+		* DrawPacket 提出の列挙にも載せる(組み込みの後=描画順は登録順)。返値は登録した実体。
+		*/
+		template<class T>
+		T& AddOwnedFeature(std::unique_ptr<T> feature)
+		{
+			T& ref{ *feature };
+			RegisterOwnedFeature(FeatureKey<T>(), std::move(feature), AsRenderFeature(&ref));
+			return ref;
+		}
+
+		/** feature 型の登録キー(名前ハッシュ。宣言は各 feature の kFeatureName)。 */
+		template<class T>
+		[[nodiscard]] static constexpr uint32_t FeatureKey() noexcept
+		{
+			return HashReflectedName(T::kFeatureName);
+		}
+
 	private:
+		/** 型消去した所有 feature(拡張用)。 */
+		struct OwnedFeature final
+		{
+			std::unique_ptr<void, void (*)(void*)> instance;
+		};
+
+		template<class T>
+		[[nodiscard]] static IRenderFeature* AsRenderFeature(T* feature) noexcept
+		{
+			if constexpr (std::is_base_of_v<IRenderFeature, T>)
+			{
+				return feature;
+			}
+			else
+			{
+				return nullptr;
+			}
+		}
+
+		void RegisterFeature(uint32_t key, void* feature);
+		void RegisterOwnedFeature(uint32_t key, std::unique_ptr<void, void (*)(void*)> feature, IRenderFeature* drawFeature);
+		[[nodiscard]] void* FindFeatureByKey(uint32_t key) const noexcept;
+
+		template<class T>
+		void RegisterOwnedFeature(const uint32_t key, std::unique_ptr<T> feature, IRenderFeature* drawFeature)
+		{
+			RegisterOwnedFeature(key,
+				std::unique_ptr<void, void (*)(void*)>{ feature.release(), [](void* p) { delete static_cast<T*>(p); } },
+				drawFeature);
+		}
+
 		bool _volumetricCloudsEnabled{ true };
+		mutable uint64_t _preparedFrame{ 0 }; // TryBeginFramePrepare(最後に PrepareScene したフレーム+1)
 		std::unique_ptr<MeshFeature> _meshFeature;
 		std::unique_ptr<SkinningFeature> _skinning; // コンピュートスキニング(pre-skinning cache)
+		std::unique_ptr<TerrainFeature> _terrain;   // 地形(quadtree LOD + 頂点生成 CS。MeshFeature へインスタンスを積む)
+		std::unique_ptr<OceanFeature> _ocean;       // FFT 海洋(同型)
 		std::unique_ptr<PointLightFeature> _pointLights;
 		std::unique_ptr<SpotLightFeature> _spotLights;
 		std::unique_ptr<DirectionalLightFeature> _directionalLights;
 		std::unique_ptr<SkyAtmosphereFeature> _skyAtmosphere;
+		std::unique_ptr<VolumetricCloudsFeature> _volumetricClouds; // 雲パラメータ(単一レコード)
+		std::unique_ptr<VolumetricFogFeature> _volumetricFog;       // フォグ(大域 + 局所ボリューム)
 		std::unique_ptr<SkyLightFeature> _skyLight;
 		std::unique_ptr<ReflectionProbeFeature> _reflectionProbe;
 		std::unique_ptr<DecalFeature> _decals;
@@ -108,6 +220,8 @@ namespace zen
 		std::unique_ptr<RayTracingScene> _rayTracing;
 		std::unique_ptr<MeshletScene> _meshletScene;
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
+		std::unordered_map<uint32_t, void*> _featureByKey{}; // 型キー → feature(組み込み+拡張。非所有ビュー)
+		std::vector<OwnedFeature> _ownedFeatures{};          // 拡張 feature の所有(登録順に破棄=逆順)
 		MaterialSystem& _materials;               // 非所有(RenderSystem が所有)
 		MaterialShaderCache& _materialShaders;    // 非所有(RenderSystem が所有)
 	};

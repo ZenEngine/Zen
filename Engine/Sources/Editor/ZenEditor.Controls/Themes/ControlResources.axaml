@@ -20,6 +20,23 @@
     <SolidColorBrush x:Key="ZenControlsAxisWBrush" Color="#9A9A9A" />
     <!-- 検索一致のハイライト(HighlightTextBlock)。半透明でテキスト色を殺さない。 -->
     <SolidColorBrush x:Key="ZenControlsHighlightBrush" Color="#66FFC107" />
-    <!-- NumericBox のスライダ塗り(範囲があるときの値の割合)。半透明のアクセントで文字を殺さない。 -->
-    <SolidColorBrush x:Key="ZenControlsSliderFillBrush" Color="#805A8CD8" />
+    <!-- NumericBox のスライダ(範囲があるときの値の割合)。UE/Blender 型の無彩色コントラスト:
+         下地は欄より一段暗く、塗りは欄より一段明るい灰(アクセント色は使わない=文字も欄の並びも殺さない)。 -->
+    <SolidColorBrush x:Key="ZenControlsSliderTrackBrush" Color="#202020" />
+    <SolidColorBrush x:Key="ZenControlsSliderFillBrush" Color="#3C3C3C" />
+    <!-- スクラブ(ドラッグ)中の塗り。通常より一段明るい灰(文字色は変えない)。 -->
+    <SolidColorBrush x:Key="ZenControlsSliderFillActiveBrush" Color="#505050" />
+    <!-- 時間軸ルーラ: 内容区間(シーケンス長)の外側に重ねる網掛け。半透明で目盛りを殺さない。 -->
+    <SolidColorBrush x:Key="ZenControlsTimelineOutsideBrush" Color="#50000000" />
+    <!-- カーブエディタのグリッド: 暗い下地の上に置く半透明の白(境界線色だと下地に沈む)。軸線は一段濃く。 -->
+    <SolidColorBrush x:Key="ZenControlsGridLineBrush" Color="#1EFFFFFF" />
+    <SolidColorBrush x:Key="ZenControlsGridAxisBrush" Color="#60FFFFFF" />
+    <!-- トラック領域の行: 偶奇の縞・親(グループ)行・選択行。半透明でキー/区間の色を殺さない。 -->
+    <SolidColorBrush x:Key="ZenControlsRowAltBrush" Color="#0AFFFFFF" />
+    <SolidColorBrush x:Key="ZenControlsGroupRowBrush" Color="#18000000" />
+    <SolidColorBrush x:Key="ZenControlsRowSelectedBrush" Color="#308FB7E0" />
+    <SolidColorBrush x:Key="ZenControlsRowHoverBrush" Color="#10FFFFFF" />
+    <!-- 再生範囲の括弧(ルーラ): 開始 = 緑、終了 = 赤。 -->
+    <SolidColorBrush x:Key="ZenControlsRangeStartBrush" Color="#6FC46A" />
+    <SolidColorBrush x:Key="ZenControlsRangeEndBrush" Color="#E06A6A" />
 </ResourceDictionary>

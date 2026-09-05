@@ -1,0 +1,92 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace ZenEditor.Operations.Hosting
+{
+    /// <summary>Affinity=Ui のハンドラを UI スレッドで走らせる口(エディタが Avalonia Dispatcher で実装。zen.exe には無い)。</summary>
+    public interface IUiThreadInvoker
+    {
+        Task<T> InvokeAsync<T>(Func<Task<T>> func, CancellationToken cancellation);
+    }
+
+    /// <summary>
+    /// operation を実行する唯一の経路。ハンドラは <see cref="OperationDescriptor.HandlerType"/> で DI から解決する。
+    /// capability 検査 → affinity → timeout/cancel → 例外を <see cref="OperationOutcome"/> へ。
+    /// ハンドラが投げる例外はここで必ず outcome に変換され、呼び出し側へは伝播しない。
+    /// </summary>
+    public sealed class OperationInvoker
+    {
+        private readonly IServiceProvider _services;
+        private readonly IReadOnlySet<string> _capabilities;
+        private readonly IUiThreadInvoker? _ui;
+
+        public OperationInvoker(IServiceProvider services, IReadOnlySet<string>? capabilities = null, IUiThreadInvoker? ui = null)
+        {
+            _services = services;
+            _capabilities = capabilities ?? new HashSet<string>();
+            _ui = ui ?? services.GetService<IUiThreadInvoker>();
+        }
+
+        public IReadOnlySet<string> Capabilities => _capabilities;
+
+        public async Task<OperationOutcome> InvokeAsync(OperationDescriptor descriptor, object request, CancellationToken external = default)
+        {
+            foreach (string capability in descriptor.Capabilities)
+            {
+                if (!_capabilities.Contains(capability))
+                {
+                    return OperationOutcome.Failure(descriptor, new OperationError(OperationErrorKind.CapabilityMissing,
+                        $"Operation '{descriptor.Name}' requires capability '{capability}', which is not enabled on this host."));
+                }
+            }
+
+            if (_services.GetService(descriptor.HandlerType) is not IOperationHandler handler)
+            {
+                return OperationOutcome.Failure(descriptor, new OperationError(OperationErrorKind.NoHandler,
+                    $"No handler is registered for operation '{descriptor.Name}' on this host."));
+            }
+
+            using var timeout = new CancellationTokenSource();
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(external, timeout.Token);
+            if (descriptor.Timeout != Timeout.InfiniteTimeSpan)
+            {
+                timeout.CancelAfter(descriptor.Timeout);
+            }
+            var context = new OperationContext(linked.Token, _capabilities);
+
+            try
+            {
+                Func<Task<object?>> run = () => handler.HandleObjectAsync(request, context);
+                object? result = descriptor.Affinity switch
+                {
+                    ThreadAffinity.Ui when _ui != null => await _ui.InvokeAsync(run, linked.Token).ConfigureAwait(false),
+                    ThreadAffinity.Worker => await Task.Run(run, linked.Token).ConfigureAwait(false),
+                    _ => await run().ConfigureAwait(false),
+                };
+                return OperationOutcome.Success(descriptor, result, context.Diagnostics);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested && !external.IsCancellationRequested)
+            {
+                return OperationOutcome.Failure(descriptor, new OperationError(OperationErrorKind.Timeout,
+                    $"Operation '{descriptor.Name}' timed out after {descriptor.Timeout.TotalSeconds:0.#}s.",
+                    nameof(TimeoutException), OperationExitCode.Timeout), context.Diagnostics);
+            }
+            catch (Exception exception)
+            {
+                return OperationOutcome.FromException(descriptor, exception, context.Diagnostics);
+            }
+        }
+    }
+
+    public static class OperationServiceCollectionExtensions
+    {
+        /// <summary>ハンドラを契約型で登録する(実行できる側の composition root が呼ぶ)。</summary>
+        public static IServiceCollection AddOperationHandler<TRequest, TResponse, THandler>(this IServiceCollection services)
+            where TRequest : IOperationRequest<TResponse>
+            where THandler : class, IOperationHandler<TRequest, TResponse>
+            => services.AddTransient<IOperationHandler<TRequest, TResponse>, THandler>();
+    }
+}

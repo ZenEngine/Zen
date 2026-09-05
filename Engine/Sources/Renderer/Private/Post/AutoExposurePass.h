@@ -74,6 +74,9 @@ namespace zen
 		*/
 		[[nodiscard]] RGBufferHandle AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RenderViewState::AutoExposureState& viewState);
+		/** 設定を呼び出しごとに渡す版(パスの可変状態を触らない)。 */
+		[[nodiscard]] RGBufferHandle AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+			uint32_t width, uint32_t height, RenderViewState::AutoExposureState& viewState, const AutoExposureSettings& settings);
 
 	private:
 		rhi::Device& _device;

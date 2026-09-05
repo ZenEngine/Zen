@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.LogicalTree;
+using Avalonia.VisualTree;
 
 namespace ZenEditor.UI
 {
@@ -115,7 +116,16 @@ namespace ZenEditor.UI
             // 開いたら検索欄へフォーカス / 閉じたら次回に備えてクリア(プロパティ購読経由で通常リストへ復元)。
             row.AttachedToVisualTree += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(
                 () => box.Focus(), Avalonia.Threading.DispatcherPriority.Input);
-            row.DetachedFromVisualTree += (_, _) => box.Text = string.Empty;
+            // detach の**最中**に Text を空にすると Rebuild が ItemsSource を入れ替え、サブメニュー付き項目の
+            // Popup が「Target control is not in the same tree as the popup parent」で落ちる
+            // (検索文字あり → メニューを閉じる、で再現)。クリアはツリー操作が終わった後へ遅延させる。
+            row.DetachedFromVisualTree += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (row.GetVisualRoot() == null) // 再アタッチ済み(別窓へ移動等)なら触らない
+                {
+                    box.Text = string.Empty;
+                }
+            }, Avalonia.Threading.DispatcherPriority.Background);
 
             // メニューバーの罠: ドロップダウンを開くとメニューの選択機構が検索行 MenuItem 自体へ
             // フォーカスを与え、上の Post による TextBox フォーカスを上書きする(=キーが入らない)。

@@ -12,6 +12,7 @@
 #include <ZnCore/Windows/WindowsInstant.h>
 #include <ZnEngine/Viewport.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
@@ -566,6 +567,52 @@ namespace zen
 			composedColor = cleared.output;
 		}
 
+		// viewport capture(サムネイル / viewport.screenshot): 描画済みの色を readback バッファへコピーする pass を積む。
+		// copy パスが読み手になるため、パイプラインのパス群は culling されない。
+		// **同一フレームで同じ viewport を 2 回描かない**: 窓の draw item として描く viewport は、その sceneColor から
+		// コピーする(再描画するとパイプライン資源が競合してハングする)。窓を持たない viewport だけ後段で再描画する。
+		size_t firstCaptureThisGraph{ SIZE_MAX };
+		auto addCapture = [&](const ViewportId captureId, const uint32_t captureWidth, const uint32_t captureHeight,
+							  const RGTextureHandle captureColor)
+		{
+			// 出力はパイプラインの最終カラー(TonemapPass の B8G8R8A8_Unorm = 4B/px)。
+			// 行ピッチは CopyTextureToBuffer(GetCopyableFootprints)の 256B 整列。
+			const uint32_t captureRowPitch{ (captureWidth * 4u + 255u) & ~255u };
+			const rhi::BufferHandle captureReadback{ _device->CreateBuffer({
+				.sizeInBytes = static_cast<uint64_t>(captureRowPitch) * captureHeight,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"ViewportCaptureReadback" }) };
+			const RGBufferHandle captureBuffer{ renderGraph.ImportBuffer(u8"ViewportCaptureReadback",
+				captureReadback,
+				rhi::BufferDesc{ .sizeInBytes = static_cast<uint64_t>(captureRowPitch) * captureHeight,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CapturePassData
+			{
+				RGTextureSRV color{};
+			};
+			renderGraph.AddComputePass<CapturePassData>(u8"ViewportCapture",
+				[&](ComputePassBuilder& builder, CapturePassData& data)
+				{
+					// ReadWrite: 同じ版を SRV で読む Composite と遷移をまとめられない(CopySrc と ShaderRead の
+					// レイアウト衝突=デバイスロスト)ため、非シェーダ RMW として新しい版を切る。
+					data.color = builder.ReadWrite(renderGraph.CreateSRV(captureColor), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(captureBuffer, rhi::PipelineAccess::CopyDst);
+				},
+				[captureReadback, captureColor](
+					const RenderGraphRegistry& registry, const CapturePassData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(captureReadback, 0, registry.GetTexture(captureColor), 0, 0);
+				});
+			if (firstCaptureThisGraph == SIZE_MAX)
+			{
+				firstCaptureThisGraph = _pendingCaptures.size();
+			}
+			_pendingCaptures.push_back(PendingViewportCapture{
+				.id = captureId, .readback = captureReadback,
+				.width = captureWidth, .height = captureHeight, .rowPitch = captureRowPitch });
+		};
+
 		// draw item(リスト順=下から手前)ごとに: context 解決 → サイズ追従 → オフスクリーン描画 → item 矩形へ合成。
 		// 矩形の真実は発行側(合成ルート/UI layout)にあり、ここは受け取った矩形へ貼るだけ(UI は scene を所有しない)。
 		if (_viewportRegistry != nullptr && _renderSystem != nullptr)
@@ -592,6 +639,14 @@ namespace zen
 					viewportContext->History().valid = false;
 				}
 				const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *_renderSystem, *viewportContext) };
+				// この viewport への capture 要求は描画済みの sceneColor から取る(再描画しない)。capture pass は
+				// ReadWrite で新しい版を切るので、後続の Composite(SRV 読み)とは別遷移になる。
+				if (const auto captureIt{ std::find(_captureRequests.begin(), _captureRequests.end(), item.id) };
+					captureIt != _captureRequests.end())
+				{
+					addCapture(item.id, viewport.Width(), viewport.Height(), sceneColor);
+					_captureRequests.erase(captureIt);
+				}
 
 				struct CompositePassData
 				{
@@ -627,10 +682,8 @@ namespace zen
 			}
 		}
 
-		// ヘッドレス viewport capture(サムネイル生成): 窓合成に依らず armed viewport を描画し、
-		// 出力を readback バッファへコピーする(オーバーレイ窓=毎フレーム確実に描かれる窓へ相乗り)。
-		// copy パスが読み手になるため、パイプラインのパス群は culling されない。
-		size_t firstCaptureThisGraph{ SIZE_MAX };
+		// 窓を持たない viewport の capture(サムネイル生成): armed viewport をここで 1 回描画して readback する
+		// (オーバーレイ窓=毎フレーム確実に描かれる窓へ相乗り)。窓に描かれた viewport は上のループで消化済み。
 		if (overlay && !_captureRequests.empty() && _viewportRegistry != nullptr && _renderSystem != nullptr)
 		{
 			for (const ViewportId captureId : _captureRequests)
@@ -641,46 +694,8 @@ namespace zen
 				{
 					continue; // 破棄済み/未初期化 = 要求ごと破棄
 				}
-				const uint32_t captureWidth{ captureContext->GetViewport().Width() };
-				const uint32_t captureHeight{ captureContext->GetViewport().Height() };
-				// 出力はパイプラインの最終カラー(TonemapPass の B8G8R8A8_Unorm = 4B/px)。
-				// 行ピッチは CopyTextureToBuffer(GetCopyableFootprints)の 256B 整列。
-				const uint32_t captureRowPitch{ (captureWidth * 4u + 255u) & ~255u };
-				const rhi::BufferHandle captureReadback{ _device->CreateBuffer({
-					.sizeInBytes = static_cast<uint64_t>(captureRowPitch) * captureHeight,
-					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
-					.debugName = u8"ViewportCaptureReadback" }) };
-
-				const RGTextureHandle captureColor{
-					RenderViewport(renderGraph, *_renderSystem, *captureContext) };
-				const RGBufferHandle captureBuffer{ renderGraph.ImportBuffer(u8"ViewportCaptureReadback",
-					captureReadback,
-					rhi::BufferDesc{ .sizeInBytes = static_cast<uint64_t>(captureRowPitch) * captureHeight,
-						.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
-					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-				struct CapturePassData
-				{
-					RGTextureSRV color{};
-				};
-				renderGraph.AddComputePass<CapturePassData>(u8"ViewportCapture",
-					[&](ComputePassBuilder& builder, CapturePassData& data)
-					{
-						data.color = builder.Read(renderGraph.CreateSRV(captureColor), rhi::PipelineAccess::CopySrc);
-						(void)builder.Write(captureBuffer, rhi::PipelineAccess::CopyDst);
-					},
-					[captureReadback, captureColor](
-						const RenderGraphRegistry& registry, const CapturePassData&, rhi::CommandContext& ctx)
-					{
-						ctx.CopyTextureToBuffer(captureReadback, 0, registry.GetTexture(captureColor), 0, 0);
-					});
-
-				if (firstCaptureThisGraph == SIZE_MAX)
-				{
-					firstCaptureThisGraph = _pendingCaptures.size();
-				}
-				_pendingCaptures.push_back(PendingViewportCapture{
-					.id = captureId, .readback = captureReadback,
-					.width = captureWidth, .height = captureHeight, .rowPitch = captureRowPitch });
+				const RGTextureHandle captureColor{ RenderViewport(renderGraph, *_renderSystem, *captureContext) };
+				addCapture(captureId, captureContext->GetViewport().Width(), captureContext->GetViewport().Height(), captureColor);
 			}
 			_captureRequests.clear();
 		}
@@ -763,6 +778,15 @@ namespace zen
 				{
 					imguiRenderer->Render(commandContext);
 				});
+		}
+
+		// グラフ**構築中**に積まれたバッチ転送(Ocean/Terrain のノード量子化ヘッダ・Ocean の毎フレーム
+		// params・トポロジ再生成の VB/IB 等)を Execute より先に submit する(同一 Graphics キューの
+		// FIFO 順序で今フレームの描画が読める)。EngineLoop の Flush は構築より前なので、ここで拾わないと
+		// 1 フレーム遅着し、初回は未初期化ヘッダ(頂点が潰れる)・スロット再利用は旧量子化範囲で復号する。
+		if (_renderSystem != nullptr)
+		{
+			_renderSystem->GetUploads().Flush();
 		}
 
 		renderGraph.Compile();

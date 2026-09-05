@@ -88,6 +88,9 @@ namespace zen
 		Masked = 1,
 		Translucent = 2,
 		Additive = 3,
+		/** SingleLayerWater(海洋の水マテリアル)。forward chunk に水テンプレート PS が焼かれ、
+		* OceanComponent のマテリアル参照からのみ消費される(通常メッシュに貼ると診断マゼンタ)。 */
+		SingleLayerWater = 4,
 	};
 
 	// CsWriter: 書き手は C#(MaterialCooker → 生成 MaterialProductWriter)。span 要素

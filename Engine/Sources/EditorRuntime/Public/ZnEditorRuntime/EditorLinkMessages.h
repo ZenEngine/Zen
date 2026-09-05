@@ -29,11 +29,28 @@ namespace zen
 
 	//--- エディタ → ランタイム(C# が書く=CsWriter) ---
 
-	/** コンソールコマンド実行(Output Log の入力欄)。結果はログ転送で戻る。 */
+	/**
+	* コンソールコマンド実行(Output Log の入力欄 / console.exec)。結果はログ転送で戻るほか、
+	* requestId != 0 なら ConsoleCommandResultMsg で同じ id を返す(Operations の要求/応答相関)。
+	*/
 	ZNSTRUCT(Product, CsWriter)
 	struct ConsoleCommandMsg final
 	{
 		ZNPROPERTY(Field = 1) ProductStringRef commandLine{};
+		ZNPROPERTY(Field = 2) uint64_t requestId{ 0 };
+	};
+
+	/**
+	* viewport のスクリーンショット要求(viewport.screenshot)。sessionId=0 はメインビューポート。
+	* ランタイム側で max 以内へダウンスケールし PNG にして ViewportCaptureReadyMsg で返す。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct CaptureViewportMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
+		ZNPROPERTY(Field = 2) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t maxWidth{ 1920 };
+		ZNPROPERTY(Field = 4) uint32_t maxHeight{ 1080 };
 	};
 
 	/** 選択セット(アウトライン表示対象)。空 = 選択解除。 */
@@ -232,6 +249,7 @@ namespace zen
 		ZNPROPERTY(Field = 2) uint64_t parentId{ 0 }; // 0 = ルート
 		ZNPROPERTY(Field = 3) int32_t index{ 0 };     // 兄弟内の挿入位置
 		ZNPROPERTY(Field = 4) ProductStringRef name{};
+		ZNPROPERTY(Field = 5) uint8_t visible{ 1 };   // 永続の可視フラグ(初期状態。非表示 entity が 1 フレーム描かれるのを防ぐ)
 	};
 
 	/** エンティティ破棄(サブツリーごと)。 */
@@ -256,6 +274,19 @@ namespace zen
 		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
 		ZNPROPERTY(Field = 2) uint64_t parentId{ 0 }; // 0 = ルート
 		ZNPROPERTY(Field = 3) int32_t index{ 0 };
+	};
+
+	/**
+	* 可視性(Docs/Design/EntityVisibility.md)。2 ビットを 1 op で送り順序問題を無くす。
+	* visible = 永続(Details の Visible)/ editorHidden = 一時(Outliner の目アイコン。エディタ World のみ)。
+	* 階層合成はランタイム(World)が行う=子の状態は送らない。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct SceneSetVisibilityMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t visible{ 1 };
+		ZNPROPERTY(Field = 3) uint8_t editorHidden{ 0 };
 	};
 
 	/** コンポーネント付与/更新(upsert)。fields = ZTFS v2 full doc のバイト列。 */
@@ -307,6 +338,27 @@ namespace zen
 	};
 
 	//--- ランタイム → エディタ(C# が読む=CsReader) ---
+
+	/** ConsoleCommandMsg(requestId != 0)への応答。text は ConsoleRegistry::Execute の表示文字列。 */
+	ZNSTRUCT(Product, CsReader)
+	struct ConsoleCommandResultMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t ok{ 1 };
+		ZNPROPERTY(Field = 3) ProductStringRef text{};
+	};
+
+	/** CaptureViewportMsg への応答(PNG バイト列。ok=0 なら error に理由)。 */
+	ZNSTRUCT(Product, CsReader)
+	struct ViewportCaptureReadyMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t ok{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t width{ 0 };
+		ZNPROPERTY(Field = 4) uint32_t height{ 0 };
+		ZNPROPERTY(Field = 5) ProductSpan<uint8_t> png{};
+		ZNPROPERTY(Field = 6) ProductStringRef error{};
+	};
 
 	/** ログ転送(Output Log)。level = zen::LogLevel(Trace=0..Fatal=5)。 */
 	ZNSTRUCT(Product, CsReader)

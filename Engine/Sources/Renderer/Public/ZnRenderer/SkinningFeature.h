@@ -58,6 +58,9 @@ namespace zen
 	class ZNRENDERER_API SkinningFeature final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"SkinningFeature" };
+
 		SkinningFeature(rhi::Device& device, GpuUploadManager& uploads, ShaderLibrary& shaders, PsoCache& psoCache);
 		~SkinningFeature();
 		SkinningFeature(const SkinningFeature&) = delete;

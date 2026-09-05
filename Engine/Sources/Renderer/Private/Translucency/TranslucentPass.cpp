@@ -12,10 +12,12 @@ namespace zen
 	{
 		// Renderer モジュールのタグ payout(static init。提出側/消費側はこの const で合流する)。
 		const DrawListTag Translucent{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"translucent" }) };
+		const DrawListTag Water{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"water" }) };
 	}
 
 	RGTextureHandle TranslucentPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-		RGTextureHandle sceneDepth, [[maybe_unused]] RenderView& view, Span<const DrawPacket> packets)
+		RGTextureHandle sceneDepth, [[maybe_unused]] RenderView& view, Span<const DrawPacket> packets,
+		const RGTextureHandle oceanCopyColor, const RGTextureHandle oceanCopyDepth)
 	{
 		// view は現状未使用(b0/b1 は packet が運ぶ)。T1 のパス定数(ソフトフェード用深度 SRV 等)で使う。
 		if (packets.empty())
@@ -37,6 +39,16 @@ namespace zen
 				// 深度は read-only(テストのみ)。半透明は深度を書かない(TranslucencyPass.md §2)。
 				(void)builder.UseDepthTarget(graph.CreateDSV(sceneDepth),
 					rhi::DepthStencilTargetAction::Load_Store, 0.0f, /*readOnly=*/true);
+				// 海洋 forward の不透明シーンコピー(packet は bindless の安定 SRV で読む。宣言は
+				// コピー CS → このパスの状態遷移をグラフ内に張るため)。
+				if (oceanCopyColor.IsValid())
+				{
+					(void)builder.Read(graph.CreateSRV(oceanCopyColor), rhi::PipelineAccess::SrvPixel);
+				}
+				if (oceanCopyDepth.IsValid())
+				{
+					(void)builder.Read(graph.CreateSRV(oceanCopyDepth), rhi::PipelineAccess::SrvPixel);
+				}
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
 			[](const RenderGraphRegistry&, const TranslucentPassData& passData, rhi::CommandContext& commandContext)

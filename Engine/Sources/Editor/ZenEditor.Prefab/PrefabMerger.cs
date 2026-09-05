@@ -79,6 +79,32 @@ namespace ZenEditor.Prefab
             return result;
         }
 
+        /// <summary>
+        /// レベル(<see cref="EntityAsset"/> = 永続 DTO + 配置済み Prefab インスタンス)を **cook 用に**実体化する。
+        /// レベル自身のエンティティを prefix 無しで hydrate し、配置された Prefab インスタンスは
+        /// <see cref="Materialize"/> と同じ経路(ネスト展開 + 上書き適用)で展開して親へ差し込む。
+        /// 結果は「ネストも上書きも解決済みのフラットなツリー群」で、Prefab の cook とまったく同じ形。
+        /// </summary>
+        public PrefabMergeResult MaterializeLevel(
+            EntityAsset level,
+            Func<EntityId> allocateEntityId,
+            Func<ComponentId> allocateComponentId)
+        {
+            var result = new PrefabMergeResult();
+            var context = new Context(result, allocateEntityId, allocateComponentId, null, null)
+            {
+                OwnerInstanceId = 0, // レベル直下 = どのインスタンスにも属さない(cook では DerivedFrom は使わない)
+            };
+            var roots = new List<Entity>();
+            foreach (EntityRecord record in level.Persisted)
+            {
+                roots.Add(Hydrate(record, prefix: default, context));
+            }
+            ExpandNestedInto(PrefabLevelExtension.Read(level).Instances, prefix: default, context, new List<AssetId>(), roots);
+            result.Roots.AddRange(roots);
+            return result;
+        }
+
         private sealed class Context
         {
             public Context(
@@ -145,11 +171,29 @@ namespace ZenEditor.Prefab
             }
 
             // ② ネスト(prefab の中の prefab)。中身のパスは <この instance の local id>/... と伸びる。
-            foreach (PrefabInstanceRecord nested in ReadNested(prefab))
+            ExpandNestedInto(ReadNested(prefab), prefix, context, stack, localRoots);
+
+            // ③ この instance の上書き(値 → 構造)。ネストの内側にも TargetRef で届く。
+            ApplyOverrides(instance, context, localRoots);
+
+            stack.RemoveAt(stack.Count - 1);
+            return localRoots;
+        }
+
+        /// <summary>
+        /// 配置された Prefab インスタンス群を展開し、親アンカーが解決できれば <paramref name="context"/> 内の
+        /// 親の子へ差し込み、できなければ <paramref name="localRoots"/> のルートに積む。
+        /// Prefab のネスト(<see cref="Expand"/>)とレベル直下の配置(<see cref="MaterializeLevel"/>)で共通。
+        /// </summary>
+        private void ExpandNestedInto(
+            IEnumerable<PrefabInstanceRecord> instances, TargetRef prefix, Context context,
+            List<AssetId> stack, List<Entity> localRoots)
+        {
+            foreach (PrefabInstanceRecord nested in instances)
             {
                 List<Entity> nestedRoots = Expand(nested, prefix.Descend(nested.InstanceId), context, stack);
 
-                // ネストの親は **この prefab の中の話**(prefab-local id)なので、prefix を付けて解決する。
+                // ネストの親は **この asset の中の話**(asset-local id)なので、prefix を付けて解決する。
                 TargetRef? parentTarget = nested.Parent.Kind switch
                 {
                     AnchorKind.Persisted => prefix.Descend(nested.Parent.PersistedEntityId),
@@ -169,12 +213,6 @@ namespace ZenEditor.Prefab
                     }
                 }
             }
-
-            // ③ この instance の上書き(値 → 構造)。ネストの内側にも TargetRef で届く。
-            ApplyOverrides(instance, context, localRoots);
-
-            stack.RemoveAt(stack.Count - 1);
-            return localRoots;
         }
 
         private static TargetRef Compose(TargetRef prefix, TargetRef relative) =>
@@ -233,14 +271,26 @@ namespace ZenEditor.Prefab
 
         private void ApplyOverrides(PrefabInstanceRecord instance, Context context, List<Entity> localRoots)
         {
-            // 値の上書き(葉の粒度)。
+            // 値の上書き(葉の粒度)。落ちる上書き(宛先消滅・型変更等)は耐性挙動として無視するが、
+            // 無警告は静かなデータ損失なので観測点(SerializationDiagnostics)へ流す。
             foreach (PropertyOverrideRecord over in instance.Properties)
             {
                 if (!context.Components.TryGetValue(over.Target, out ComponentInstance? component))
                 {
-                    continue; // テンプレートから消えた宛先 —— 上書きは黙って落ちる(Unity と同じ)
+                    // テンプレートから消えた宛先 —— 上書きは落とす(Unity と同じ)
+                    SerializationDiagnostics.WarnOnce(
+                        $"prefab-override-target:{instance.Prefab}:{over.Path}#{over.ComponentLocalId}",
+                        $"Prefab {instance.Prefab} の上書き {over.Path}#{over.ComponentLocalId}.{over.Field}: " +
+                        "宛先コンポーネントがテンプレートに無いため適用できませんでした(保存で上書きは失われます)");
+                    continue;
                 }
-                FieldPath.TryApply(Registry, component.Type, component.Values, over.Field, over.ValueJson);
+                if (!FieldPath.TryApply(Registry, component.Type, component.Values, over.Field, over.ValueJson))
+                {
+                    SerializationDiagnostics.WarnOnce(
+                        $"prefab-override-apply:{instance.Prefab}:{component.Type.Name}.{over.Field}",
+                        $"Prefab {instance.Prefab} の上書き {component.Type.Name}.{over.Field}: 現行スキーマへ適用できず" +
+                        "破棄しました(フィールドのリネームは ZNPROPERTY(Alias = 旧名)、型変更は上書きの再設定が必要です)");
+                }
             }
 
             // 構造: 削除(コンポーネント → エンティティ)。

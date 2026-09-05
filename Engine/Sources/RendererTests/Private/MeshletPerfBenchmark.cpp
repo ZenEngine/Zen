@@ -102,6 +102,7 @@ namespace zen::test
 			// 目的は絵の検証ではなく実機で報告される「重さ」の再現なので、固定費も全部載せる。
 			(void)console.Execute(u8"r.AA 1");
 			(void)console.Execute(u8"r.VolumetricClouds 1");
+			scene.GetVolumetricCloudsFeature().SetParameters(VolumetricCloudsParams{}); // component 相当(無いと雲は出ない)
 			(void)console.Execute(u8"r.AutoExposure 1");
 
 			GpuMaterial defaultMaterial{};

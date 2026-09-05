@@ -76,6 +76,7 @@ namespace zen::rhi::d3d12
 		{ DXGI_FORMAT_BC7_UNORM,             DXGI_FORMAT_BC7_UNORM,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC7_UNORM_SRGB },        // Bc7Rgba_Unorm
 		{ DXGI_FORMAT_BC6H_UF16,             DXGI_FORMAT_BC6H_UF16,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC6H_UF16 },             // Bc6HRgb_Ufloat
 		{ DXGI_FORMAT_R32G32B32A32_UINT,     DXGI_FORMAT_R32G32B32A32_UINT,     DXGI_FORMAT_R32G32B32A32_UINT,  DXGI_FORMAT_R32G32B32A32_UINT },     // R32G32B32A32_Uint
+		{ DXGI_FORMAT_R16_UNORM,             DXGI_FORMAT_R16_UNORM,             DXGI_FORMAT_R16_UNORM,          DXGI_FORMAT_R16_UNORM },             // R16_Unorm
 	};
 	static_assert(std::size(FormatTable) == static_cast<size_t>(TextureFormat::Count), "TextureFormat table size mismatch");
 

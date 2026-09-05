@@ -71,7 +71,8 @@
         <!-- 中央: タブホスト。常設の Level タブ(シェルフ+ドック)+ ドッキングされたアセットエディタタブ。
              アセットエディタのタブ窓とタブを相互にドラッグで行き来できる(EditorTabHostPanel が共通実装)。 -->
         <!-- ShowMenuRow=False: アクティブタブのメニューは行を増やさず、タイトルバーのメニューを差し替えて出す。 -->
-        <zui:EditorTabHostPanel x:Name="EditorTabs" PermanentTabTitle="Level" ShowMenuRow="False">
+        <zui:EditorTabHostPanel x:Name="EditorTabs" PermanentTabTitle="{Binding LevelTabTitle}"
+                                PermanentTabIsDirty="{Binding IsLevelDirty}" ShowMenuRow="False">
             <zui:EditorTabHostPanel.PermanentContent>
                 <DockPanel>
                 <!-- シェルフ: スクリプトの Play / Stop(PlayModeService)。タイトルバー下に中央配置。 -->
@@ -109,7 +110,7 @@
                         </StackPanel>
                     </Grid>
                 </Border>
-                    <idc:DockControl Layout="{Binding Layout}" Factory="{Binding Factory}" />
+                    <idc:DockControl x:Name="DockHost" Layout="{Binding Layout}" Factory="{Binding Factory}" />
                 </DockPanel>
             </zui:EditorTabHostPanel.PermanentContent>
         </zui:EditorTabHostPanel>

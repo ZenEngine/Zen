@@ -7,6 +7,9 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using ZenEditor.AssetTools;
+using ZenEditor.AssetTools.Dialogs;
+using ZenEditor.ContentBrowser.Services;
 using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
@@ -18,44 +21,53 @@ namespace ZenEditor.ContentBrowser.Integration
 {
     /// <summary>
     /// コンテンツブラウザのコマンド(新規フォルダ/リネーム/再インポート/削除/お気に入り/デバッグ)、
-    /// ショートカット、右クリックメニューを登録する。VM・レジストリは ctor 注入(locator なし)。
+    /// ショートカット、右クリックメニューを登録する。レジストリは ctor 注入(locator なし)。
+    /// ペインは複数開けるので VM は持たず、対象は <see cref="CommandContext.Source"/>(フォーカス/右クリック元の
+    /// <see cref="AssetViewModel"/> / <see cref="DirectoryTreeViewModel"/>)から辿る。Source が無い経路
+    /// (メニューバー等)だけ台帳のアクティブペインへ落とす。
     /// </summary>
     internal sealed class ContentBrowserContribution : IModuleContribution
     {
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;
         private readonly IMenuService _menus;
-        private readonly AssetViewModel _assets;
+        private readonly ContentBrowserPaneRegistry _panes;
         private readonly FavoritesStore _favorites;
         private readonly IAssetTypeRegistry _typeRegistry;
         private readonly IAssetManager _assetManager;
         private readonly IContentMount _mount;
         private readonly AssetDeleteGuard _deleteGuard;
+        private readonly AssetReferenceReplacer _referenceReplacer;
+        private readonly IAssetRegistry _registry;
         private readonly IContentBrowserNavigator _navigator;
-        private readonly ContentBrowserViewModel _browser;
         private readonly IShellService? _shell; // OS シェル連携(未登録なら Show in Explorer は無効)
+        private readonly IThumbnailService? _thumbnails; // 削除ダイアログの参照元一覧のサムネ(無くても動く)
 
         public ContentBrowserContribution(
             ICommandRegistry commands,
             IKeymap keymap,
             IMenuService menus,
-            AssetViewModel assets,
+            ContentBrowserPaneRegistry panes,
             FavoritesStore favorites,
             IAssetTypeRegistry typeRegistry,
             IAssetManager assetManager,
             IContentMount mount,
             AssetDeleteGuard deleteGuard,
+            AssetReferenceReplacer referenceReplacer,
+            IAssetRegistry registry,
             IContentBrowserNavigator navigator,
-            ContentBrowserViewModel browser,
-            IShellService? shell = null)
+            IShellService? shell = null,
+            IThumbnailService? thumbnails = null)
         {
             _shell = shell;
+            _thumbnails = thumbnails;
+            _referenceReplacer = referenceReplacer;
+            _registry = registry;
             _navigator = navigator;
-            _browser = browser;
             _commands = commands;
             _keymap = keymap;
             _menus = menus;
-            _assets = assets;
+            _panes = panes;
             _favorites = favorites;
             _typeRegistry = typeRegistry;
             _assetManager = assetManager;
@@ -66,6 +78,26 @@ namespace ZenEditor.ContentBrowser.Integration
         private static Window? Owner =>
             (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
 
+        // ===== 対象ペインの解決(Source 優先 → アクティブペイン) =====
+
+        /// <summary>コマンドの発生元(フォーカス/右クリック)が属する Content Browser ペイン。無ければアクティブペイン。</summary>
+        private ContentBrowserViewModel? BrowserOf(CommandContext ctx) => ctx.Source switch
+        {
+            ContentBrowserViewModel b => b,
+            AssetViewModel a => a.Owner ?? ActivePane,
+            DirectoryTreeViewModel t => t.Owner ?? ActivePane,
+            _ => ActivePane,
+        };
+
+        private ContentBrowserViewModel? ActivePane => _panes.Active as ContentBrowserViewModel;
+
+        /// <summary>発生元ペインのアセットグリッド(作成/リネーム/開く等の実体)。</summary>
+        private AssetViewModel? AssetsOf(CommandContext ctx) => ctx.Source switch
+        {
+            AssetViewModel a => a,
+            _ => BrowserOf(ctx)?.AssetViewModel,
+        };
+
         public void Contribute()
         {
             _commands.Register(new CommandDescriptor
@@ -73,7 +105,7 @@ namespace ZenEditor.ContentBrowser.Integration
                 Id = "ContentBrowser.NewFolder",
                 Title = "New Folder",
                 Category = "Content Browser",
-                Execute = _ => _assets.CreateFolderCommand.Execute(null),
+                Execute = ctx => AssetsOf(ctx)?.CreateFolderCommand.Execute(null),
             });
             _commands.Register(new CommandDescriptor
             {
@@ -81,7 +113,7 @@ namespace ZenEditor.ContentBrowser.Integration
                 Title = "Show in Explorer",
                 Category = "Content Browser",
                 // 選択があればそれを、無ければ現在フォルダを開く(空き領域メニュー対応)。
-                CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null) || CurrentFolderReal() != null,
+                CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null) || CurrentFolderReal(ctx) != null,
                 Execute = ShowInExplorer,
             });
             _commands.Register(new CommandDescriptor
@@ -89,8 +121,8 @@ namespace ZenEditor.ContentBrowser.Integration
                 Id = "ContentBrowser.Rename",
                 Title = "Rename",
                 Category = "Content Browser",
-                CanExecute = _ => _assets.CanRenameSelected,
-                Execute = _ => _assets.BeginRenameSelected(),
+                CanExecute = ctx => AssetsOf(ctx)?.CanRenameSelected ?? false,
+                Execute = ctx => AssetsOf(ctx)?.BeginRenameSelected(),
             });
             _commands.Register(new CommandDescriptor
             {
@@ -125,7 +157,7 @@ namespace ZenEditor.ContentBrowser.Integration
                 Title = "Reimport",
                 Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
-                Execute = _ => _assets.ReimportSelected(),
+                Execute = ctx => AssetsOf(ctx)?.ReimportSelected(),
             });
             // 削除は「フォーカス/右クリックされたパネル」(ctx.Source)に対して動く。
             // アセットグリッド = アセット + フォルダ、フォルダツリー = フォルダ(中身ごと)。
@@ -189,7 +221,16 @@ namespace ZenEditor.ContentBrowser.Integration
                 {
                     if (ctx.Selection.OfType<AssetViewItem>().FirstOrDefault(i => !i.IsFolder) is { } item)
                     {
-                        _navigator.RevealAsset(item.VirtualPath);
+                        // 右クリックはフォーカスを移さないので、発生元ペインを優先(台帳のアクティブは最後の手段)。
+                        ContentBrowserViewModel? target = BrowserOf(ctx);
+                        if (target != null)
+                        {
+                            target.RevealAsset(item.VirtualPath);
+                        }
+                        else
+                        {
+                            _navigator.RevealAsset(item.VirtualPath);
+                        }
                     }
                 },
             });
@@ -203,15 +244,20 @@ namespace ZenEditor.ContentBrowser.Integration
                 CanExecute = ctx => ctx.InGrid() && ctx.HasSelection(),
                 Execute = ctx =>
                 {
+                    AssetViewModel? assets = AssetsOf(ctx);
+                    if (assets == null)
+                    {
+                        return;
+                    }
                     var items = ctx.Selection.OfType<AssetViewItem>().ToList();
                     if (items.Count == 1 && items[0].IsFolder)
                     {
-                        _ = _assets.ActivateItemAsync(items[0]);
+                        _ = assets.ActivateItemAsync(items[0]);
                         return;
                     }
                     foreach (AssetViewItem item in items.Where(i => !i.IsFolder))
                     {
-                        _ = _assets.ActivateItemAsync(item);
+                        _ = assets.ActivateItemAsync(item);
                     }
                 },
             });
@@ -221,7 +267,7 @@ namespace ZenEditor.ContentBrowser.Integration
                 Id = "ContentBrowser.GoUp",
                 Title = "Go Up",
                 Category = "Content Browser",
-                Execute = _ => _browser.NavigateUp(),
+                Execute = ctx => BrowserOf(ctx)?.NavigateUp(),
             });
 
             _commands.Register(new CommandDescriptor
@@ -302,7 +348,7 @@ namespace ZenEditor.ContentBrowser.Integration
                     {
                         Id = "ContentBrowser.Create." + (descriptor.Type.FullName ?? descriptor.Type.Name),
                         Label = descriptor.DisplayName,
-                        Execute = _ => _assets.CreateAsset(descriptor), // グリッド(現在フォルダ)に作る
+                        Execute = ctx => { System.Threading.Tasks.Task<string?>? fireAndForget = AssetsOf(ctx)?.CreateAssetAsync(descriptor); }, // 対話を挟むので非同期(結果はステータス行へ) // 発生元グリッド(現在フォルダ)に作る
                     }));
 
             // 右クリックメニューは選択状態で項目を出し分ける(配置レベルの表示可否 = IsVisible)。
@@ -334,9 +380,10 @@ namespace ZenEditor.ContentBrowser.Integration
 
         /// <summary>
         /// 削除の前に、対象(アセット / フォルダ配下)を<b>参照しているアセットが残っていないか</b>を索引に
-        /// 問い合わせる。参照が残っていれば確認ダイアログ(既定 = キャンセル)を出し、OK のときだけ強行する
-        /// (壊れた参照はリファレンスビューアで Missing として追える)。参照ゼロなら従来どおり即削除。
-        /// 判定はサービス(<see cref="AssetDeleteGuard"/>)、ここはダイアログとの橋のみ。
+        /// 問い合わせる。参照が残っていれば 3 択ダイアログ(既定 = キャンセル):
+        ///   参照を置換して削除(<see cref="AssetReferenceReplacer"/> で参照元を書き換えてから削除)/
+        ///   強制削除(壊れた参照はリファレンスビューアで Missing として追える)/ キャンセル。
+        /// 参照ゼロなら従来どおり即削除。判定はサービス(<see cref="AssetDeleteGuard"/>)、ここはダイアログとの橋のみ。
         /// </summary>
         private async Task DeleteWithGuardAsync(object? source)
         {
@@ -384,11 +431,23 @@ namespace ZenEditor.ContentBrowser.Integration
                 check = AssetDeleteGuard.Result.None;
             }
 
-            if (check.HasReferences
-                && !await ConfirmDialog.ShowAsync(
-                    Owner, "Delete Assets", BuildReferencedDeleteMessage(check), okLabel: "Delete"))
+            if (check.HasReferences)
             {
-                return;
+                DeleteAssetsDecision decision =
+                    await DeleteAssetsDialog.ShowAsync(Owner, check, _registry, _typeRegistry, _thumbnails);
+                switch (decision.Choice)
+                {
+                    case DeleteAssetsChoice.Cancel:
+                        return;
+                    case DeleteAssetsChoice.ReplaceReferences:
+                        if (!await ReplaceReferencesAsync(check, decision.Replacement))
+                        {
+                            return;
+                        }
+                        break;
+                    case DeleteAssetsChoice.ForceDelete:
+                        break;
+                }
             }
 
             switch (source)
@@ -398,19 +457,53 @@ namespace ZenEditor.ContentBrowser.Integration
             }
         }
 
-        // 「N 件から参照されています + 参照元パスを数件列挙」のダイアログ本文。
-        private static string BuildReferencedDeleteMessage(AssetDeleteGuard.Result check)
+        /// <summary>
+        /// 削除対象への参照を <paramref name="replacement"/> へ付け替える。全件付け替えられれば true。
+        /// 一部が付け替えられなかった(未保存編集・ネイティブ payload 等)ときは、その一覧を出して
+        /// 「参照を残したまま削除するか」を再確認する(既定 = キャンセル)。
+        /// </summary>
+        private async Task<bool> ReplaceReferencesAsync(AssetDeleteGuard.Result check, AssetId replacement)
         {
+            if (!replacement.IsValid)
+            {
+                return false;
+            }
+            var map = new Dictionary<AssetId, AssetId>();
+            foreach (AssetRecord target in check.Targets)
+            {
+                map[target.AssetId] = replacement;
+            }
+            AssetReferenceReplacer.Result result;
+            try
+            {
+                result = await _referenceReplacer.ReplaceAsync(
+                    map, check.Referencers.Select(r => r.AssetId).ToArray());
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Replace references failed: {ex}");
+                return await ConfirmDialog.ShowAsync(
+                    Owner, "Delete Assets",
+                    "参照の置換に失敗しました:\n" + ex.Message + "\n\n参照を残したまま削除しますか?",
+                    okLabel: "強制削除");
+            }
+            if (result.AllReplaced)
+            {
+                return true;
+            }
             const int MaxListed = 5;
-            IEnumerable<string> listed = check.ReferencerPaths.Take(MaxListed).Select(p => "  ・" + p);
-            string list = string.Join("\n", listed);
-            int rest = check.ReferencerPaths.Count - MaxListed;
+            string list = string.Join("\n", result.SkippedReferencers.Take(MaxListed)
+                .Select(s => "  ・" + s.Path + " — " + s.Reason));
+            int rest = result.SkippedReferencers.Count - MaxListed;
             if (rest > 0)
             {
-                list += $"\n  ・…他 {rest} 件";
+                list += "\n  ・…他 " + rest + " 件";
             }
-            return $"このアセットは {check.ReferencerPaths.Count} 件から参照されています:\n{list}\n\n"
-                + "削除すると参照が壊れます。削除しますか?";
+            return await ConfirmDialog.ShowAsync(
+                Owner, "Delete Assets",
+                result.Rewritten.Count + " 件の参照を置換しましたが、次の " + result.SkippedReferencers.Count
+                + " 件は置換できませんでした:\n" + list + "\n\nこれらの参照は壊れたまま残ります。削除しますか?",
+                okLabel: "強制削除");
         }
 
         // 保存は非同期。コマンド実行は同期なので fire-and-forget し、失敗はログのみ(UI はブロックしない)。
@@ -456,16 +549,16 @@ namespace ZenEditor.ContentBrowser.Integration
             }
 
             // 選択無し(空き領域メニュー)→ 現在表示中フォルダを開く。
-            if (!revealedAny && CurrentFolderReal() is { } folderReal)
+            if (!revealedAny && CurrentFolderReal(ctx) is { } folderReal)
             {
                 _shell.Reveal(folderReal);
             }
         }
 
-        // 現在表示中フォルダの実パス(解決できなければ null)。
-        private string? CurrentFolderReal()
+        // 発生元ペインの現在表示中フォルダの実パス(解決できなければ null)。
+        private string? CurrentFolderReal(CommandContext ctx)
         {
-            if (_assets.CurrentFolder is { } virtualFolder
+            if (AssetsOf(ctx)?.CurrentFolder is { } virtualFolder
                 && _mount.TryResolve(virtualFolder, out string real)
                 && !string.IsNullOrEmpty(real))
             {

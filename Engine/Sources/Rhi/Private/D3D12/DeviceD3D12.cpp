@@ -8,6 +8,9 @@
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Paths.h>
+#include <cstdio>
+#include <filesystem>
 #include <climits>
 #include <dxgi1_6.h>
 #include <algorithm>
@@ -84,6 +87,18 @@ namespace zen::rhi
 			default: return; // INFO以下はノイズになるので出さない。
 			}
 			std::fprintf(stderr, "[D3D12 %s] %s\n", severityName, description ? description : "");
+			// エディタ埋め込み起動では stderr が捨てられるため、DRED レポートと同じ Saved 配下へ同期追記する
+			// (break-on-error で直後に落ちてもメッセージが残る)。
+			{
+				const Path savedDirectory{ Paths::SavedDirectory() };
+				std::filesystem::path filePath{ std::u8string_view{ savedDirectory.GetData(), savedDirectory.Len() } };
+				filePath /= "D3D12DebugMessages.txt";
+				if (std::FILE* file{ nullptr }; ::_wfopen_s(&file, filePath.c_str(), L"ab") == 0 && file != nullptr)
+				{
+					std::fprintf(file, "[D3D12 %s] %s\n", severityName, description ? description : "");
+					std::fclose(file);
+				}
+			}
 		}
 #endif
 

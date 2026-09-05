@@ -1,0 +1,159 @@
+#include "DebugViewNode.h"
+#include "../PipelineCommon.h"
+#include "../InternalProducts.h"
+#include "GBufferNode.h"
+#include "SkyNode.h"
+#include <ZnCore/AssertionMacros.h>
+
+#include "../../Debug/DebugViewPass.h"
+#include "../../Common/HzbPass.h"
+#include "../../VisBuffer/MeshletScene.h"
+
+#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/RenderPipeline.h>
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/SkyLightFeature.h>
+#include <ZnRenderer/ReflectionProbeFeature.h>
+#include <ZnRenderer/RayTracingScene.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRenderCore/IRenderFeature.h>
+#include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+
+namespace zen
+{
+	void DebugViewNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
+	{
+		builder.Phase(RenderPhase::AfterPostProcess, 0).Branches(RenderBranchMask::DebugView)
+			.Requires<GBufferProduct>().Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<MeshletCullProduct>()
+			.Requires<LightInputsProduct>().Requires<DrawListsProduct>().Optional<SsaoProduct>()
+			.Produces<FinalColorProduct>().RequiresCapability<IOutputServices>();
+	}
+
+	DebugViewNode::DebugViewNode(const RenderPipelineBuildContext& context)
+		: _device{ context.device }
+	{
+		_debugViewPass = std::make_unique<DebugViewPass>(context.device, context.shaders, context.psoCache);
+	}
+
+	DebugViewNode::~DebugViewNode()
+	{
+
+	}
+
+	void DebugViewNode::BuildGraph(RenderPipelineContext& ctx)
+	{
+		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
+		const MeshletCullProduct::Type& meshletCullProduct{ ctx.Read<MeshletCullProduct>() };
+		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };
+		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };
+		const RGTextureHandle sceneDepthIn{ ctx.Read<SceneDepthProduct>() };
+		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
+
+		// 出力段の能力(露出解決/オーバーレイ合成)。compile が provider の存在を保証する。
+		IOutputServices* const output{ ctx.pipeline.Capability<IOutputServices>() };
+		ZEN_CHECK(output != nullptr);
+		HzbPass* const hzbPass{ ctx.pipeline.FindNode<GBufferNode>() != nullptr ? &ctx.pipeline.FindNode<GBufferNode>()->Hzb() : nullptr };
+
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		const uint32_t width{ ctx.width };
+		const uint32_t height{ ctx.height };
+		MeshletScene* const meshletScene{ ctx.meshletScene };
+		const GBufferOutput& gbuffer{ gbufferProduct.textures };
+		const RGTextureHandle sceneColor{ sceneColorIn };
+		const RGTextureHandle sceneDepth{ sceneDepthIn };
+		const RGTextureHandle ssaoTerm{ OptionalProduct<SsaoProduct>(ctx) };
+		const uint32_t skyIrradianceShSrv{ lightInputs.skyIrradianceShSrv };
+		const RGTextureHandle phase1HzbTexture{ gbufferProduct.phase1HzbTexture };
+		const uint32_t phase1HzbMips{ gbufferProduct.phase1HzbMips };
+		const RGTextureHandle visBufferTexture{ gbufferProduct.visBufferTexture };
+		const MeshletCullOutputs& meshletCull{ meshletCullProduct.cull };
+
+		// ---- バッファ可視化: 有効時は選択バッファの表示で置き換える。 ----
+		// 寄与しないパス(ライティング/スカイ/トーンマップ等)は RenderGraph の参照カウントで自動カリングされる。
+		// 表示の真実は **per-view** の ViewMode(ViewportContext 所有→view へ毎フレームコピー)ただ一つ。
+		// 旧グローバル CVar r.DebugView は廃止済み(可視化値も ViewMode へ統合)なので、
+		// どの viewport(メイン/プレビュー/サムネイル)も自分の設定にだけ従う。
+		const int32_t debugViewValue{ DebugViewValueFromViewMode(view.Settings().viewMode) };
+		if (debugViewValue > static_cast<int32_t>(DebugViewMode::None) && debugViewValue < static_cast<int32_t>(DebugViewMode::Count))
+		{
+			// 深度線形化用の near は射影行列(PerspectiveInfiniteReverseRh)の列3 z 成分(列優先: 要素14)。
+			float viewToClipM[16];
+			std::memcpy(viewToClipM, &view.ViewToClip(), sizeof(viewToClipM));
+			const float nearPlane{ viewToClipM[14] };
+
+			DebugViewInputs inputs{};
+			inputs.albedo = gbuffer.baseColor;
+			inputs.normal = gbuffer.normal;
+			inputs.rm = gbuffer.rm;
+			inputs.depth = sceneDepth;
+			inputs.ssao = ssaoTerm;
+			inputs.sceneColorHdr = sceneColor;
+			// RT 検証(8-10)/アンビエント SH(11)用のグラフ外リソース。RT シーン未構築は invalid のまま
+			// (シェーダが暗い赤で明示)。ambientSh は baked 差し替え後の最終値(=ライティングと同じもの)。
+			if (scene != nullptr && scene->GetRayTracingScene().IsReady())
+			{
+				inputs.tlasSrv = scene->GetRayTracingScene().TlasSrv();
+				inputs.shadeTableSrv = scene->GetRayTracingScene().ShadeTableSrv();
+				inputs.shadeTableOffset = scene->GetRayTracingScene().ShadeTableOffsetBytes();
+			}
+			inputs.ambientShSrv = skyIrradianceShSrv;
+			// Hi-Z モード(12)は深度ピラミッドを SPD で生成して可視化する。他モードでは生成しない
+			//(= コストゼロ)。r.Hzb.Mip で表示レベルを選ぶ。
+			if (debugViewValue == static_cast<int32_t>(DebugViewMode::Hzb))
+			{
+				// 二相化が走ったフレームは **相1 Hi-Z(hzb1)そのもの**を表示して中身を検証する
+				// (相2 のオクルージョン入力。ここが garbage なら過剰カリングの直接の証拠)。それ以外は
+				// シーン深度から新規生成(従来どおり)。
+				if (phase1HzbTexture.IsValid())
+				{
+					inputs.hzb = phase1HzbTexture;
+					inputs.hzbMip = static_cast<uint32_t>(
+						std::clamp(GCVarHzbMip.Get(), 0, static_cast<int32_t>(phase1HzbMips) - 1));
+				}
+				else
+				{
+					const HzbResult hzb{ hzbPass->AddPass(graph, sceneDepth, width, height) };
+					inputs.hzb = hzb.texture;
+					inputs.hzbMip = static_cast<uint32_t>(
+						std::clamp(GCVarHzbMip.Get(), 0, static_cast<int32_t>(hzb.mipLevels) - 1));
+				}
+			}
+			// メッシュレット可視化(13)。r.VisBuffer 0 や「メッシュレット対応インスタンス 0」のときは
+			// 無効ハンドルのまま渡す(シェーダが暗いマゼンタで「経路に入っていない」ことを明示する)。
+			inputs.visBuffer = visBufferTexture;
+			inputs.meshletCounters = meshletCull.counters;
+			inputs.meshletDispatchArgs = meshletCull.meshDispatchArgs;
+			inputs.meshletVisibleList = meshletCull.visibleList;
+			if (GCVarVisBufferOcclusionDebug.Get() != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
+			inputs.meshletSlotClass = meshletCull.slotClass; // hybrid のときだけ有効(非 hybrid = 全 HW 色)
+			inputs.overdraw = gbufferProduct.overdrawBuffer;           // Overdraw モードのときだけラスタが計上している
+			if (meshletScene != nullptr && meshletScene->InstanceCount() > 0)
+			{
+				inputs.meshletInstancesSrv = meshletScene->InstancesSrv();
+			}
+			// 露出を掛けて表示するモード(HDR シーンカラー / アンビエント SH)は通常描画と同じ露出解決を使う
+			// (自動露出ならヒストグラム+適応パスを積んで状態バッファを読む。他モードでは積まない = コストゼロ)。
+			float manualExposure{ 1.0f };
+			if (debugViewValue == static_cast<int32_t>(DebugViewMode::SceneColorHdr)
+				|| debugViewValue == static_cast<int32_t>(DebugViewMode::AmbientSh))
+			{
+				const IOutputServices::ExposureResolution exposure{ output->ResolveExposure(ctx, sceneColor) };
+				inputs.autoExposureState = exposure.autoState;
+				manualExposure = exposure.manualExposure;
+			}
+			ctx.Write<FinalColorProduct>(output->AddReplacementOverlayPasses(ctx, _debugViewPass->AddPass(graph, inputs, width, height,
+				static_cast<DebugViewMode>(debugViewValue), manualExposure, nearPlane, view), drawLists.selection));
+			return;
+		}
+
+		return; // 可視化なし = 通常経路を続行
+	}
+
+}

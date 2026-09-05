@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Content 基盤の契約(Asset/IAssetCooker/IAssetImporter/registry/cook 基盤)。 -->
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- 地表マテリアル層の参照先(Texture2DAsset)。 -->
+    <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <!-- [Min]/[Max] 等の Config 属性。 -->
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,73 @@
+// **海洋の VisBuffer マテリアルリゾルブ**(不透明フォールバック = r.Ocean.Forward 0 のとき。
+// 既定は半透明 forward(OceanForward.slang)で、こちらは VisBuffer 経路の G-Buffer 書き)。
+// 幾何は共通テンプレート(VisBufferResolvePixelStage)が復元し、表面評価(3 カスケード合成法線 +
+// foam + 未解像傾き分散)は ZnShaders.Shading.OceanShading を forward と共有する。
+import ZnShaders.Scene.ZenMaterial;
+import ZnShaders.Shading.VisBufferResolve;
+import ZnShaders.Shading.OceanShading;
+
+/** スロット別パラメータブロック(32B。C++ OceanSlotParamsGpu と 1:1)。 */
+public struct OceanSlotParams
+{
+    public uint slot;
+    public uint paramsSrv;   // ByteAddressBuffer(OceanParamsHeaderGpu + OceanSlotGpu[])
+    public uint _pad0;
+    public uint _pad1;
+    public uint _pad2;
+    public uint _pad3;
+    public uint _pad4;
+    public uint _pad5;
+};
+
+struct OceanMaterial : IMaterial
+{
+    typedef OceanSlotParams ParameterType;
+
+    static const bool usesVertexStage = false;
+    static const bool usesAlphaTest = false;
+
+    MaterialSurface evalSurface(SurfaceContext ctx, OceanSlotParams params)
+    {
+        const OceanShadingHeader header = LoadOceanHeader(params.paramsSrv);
+        const uint slot = min(params.slot, max(header.slotCount, 1u) - 1u);
+        const OceanSlotInfo node = LoadOceanSlot(params.paramsSrv, slot);
+
+        // 未変位ワールド XZ(頂点 uv = ノードローカル [0,1]²)とスクリーン微分(m 単位)。
+        const float2 undisplaced = float2(node.originX, node.originZ) + ctx.uv0 * node.size;
+        const float2 ddxM = ctx.uv0Ddx * node.size;
+        const float2 ddyM = ctx.uv0Ddy * node.size;
+        const OceanSurfaceSample s = SampleOceanSurface(header, undisplaced, ddxM, ddyM, header.simResolution);
+
+        MaterialSurface surface;
+        const float3 deep = float3(header.deepColorR, header.deepColorG, header.deepColorB);
+        const float3 foamAlbedo = float3(0.86, 0.9, 0.92);
+        surface.baseColor = lerp(deep, foamAlbedo, s.coverage);
+        surface.normalWS = normalize(lerp(s.normalWS, float3(0.0, 1.0, 0.0), 0.6 * s.coverage));
+        surface.roughness = OceanEffectiveRoughness(lerp(header.roughness, header.foamRoughness, s.coverage), s.slopeVariance);
+        surface.metallic = 0.0;
+        surface.emissive = 0.0;
+        surface.alpha = 1.0;
+        if (header.debugView == 1)
+        {
+            surface.baseColor = saturate(s.displacementSum * 0.25 + 0.5);
+            surface.roughness = 1.0;
+        }
+        else if (header.debugView == 2)
+        {
+            surface.baseColor = float3(saturate(s.rawFoam), s.coverage, s.bubble);
+            surface.roughness = 1.0;
+        }
+        else if (header.debugView == 3)
+        {
+            surface.baseColor = float3(surface.roughness, 0.0, saturate(s.slopeVariance * 20.0));
+            surface.roughness = 1.0;
+        }
+        return surface;
+    }
+};
+
+[shader("pixel")]
+GBufferOut PsOceanResolve(VisBufferResolveVsOut input)
+{
+    return VisBufferResolvePixelStage<OceanMaterial>(input);
+}

@@ -21,6 +21,13 @@ namespace ZenEditor.UI
 
         public required Action<CommandContext> Execute { get; init; }
         public Func<CommandContext, bool>? CanExecute { get; init; }
+
+        /// <summary>
+        /// true なら外部(zen CLI / MCP の <c>command.invoke</c>、editor.eval の <c>Api.Invoke</c>)から実行できる。
+        /// 既定 false: 右クリック対象や UI の文脈(Source/Keys)を要するコマンドを誤って露出しない。
+        /// context-free で、実行結果が GUI と同じ経路(undo 統合)で反映されるものだけに付ける。
+        /// </summary>
+        public bool ExternallyInvocable { get; init; }
     }
 
     /// <summary>

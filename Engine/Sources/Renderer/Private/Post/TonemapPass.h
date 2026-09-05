@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -44,6 +45,9 @@ namespace zen
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState = {});
+		/** 設定を呼び出しごとに渡す版(パスの可変状態を触らない = view ごとに違う露出を並列に積める)。 */
+		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const TonemapSettings& settings);
 
 	private:
 		rhi::Device& _device;

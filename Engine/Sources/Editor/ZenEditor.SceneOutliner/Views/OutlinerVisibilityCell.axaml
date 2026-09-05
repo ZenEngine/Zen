@@ -43,6 +43,9 @@
         <Style Selector="ToggleButton.eye:checked">
             <Setter Property="Foreground" Value="#6A7177" />
         </Style>
+        <Style Selector="ToggleButton.eye.inherited">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
         <Style Selector="ToggleButton.eye:checked /template/ Path#EyeOpen">
             <Setter Property="IsVisible" Value="False" />
         </Style>
@@ -56,6 +59,12 @@
             <Setter Property="Background" Value="#2F353A" />
         </Style>
     </UserControl.Styles>
-    <!-- 可視トグル。状態(表示/非表示)は ToggleButton 自身が保持する。 -->
-    <ToggleButton Classes="eye" />
+    <!-- 可視トグル。状態は行 VM(IsHiddenInHierarchy=階層合成済み)が持ち、セルは状態を持たない
+         (セル再利用で別行へ状態が移る問題の根治)。クリックは自分の一時非表示だけを反転する(Command)。
+         祖先起因で隠れている行(IsHiddenByAncestor)は薄色。レベル行(CanToggleVisibility=false)は非表示。 -->
+    <ToggleButton Classes="eye"
+                  Classes.inherited="{Binding IsHiddenByAncestor}"
+                  IsVisible="{Binding CanToggleVisibility}"
+                  IsChecked="{Binding IsHiddenInHierarchy, Mode=OneWay}"
+                  Command="{Binding ToggleVisibilityCommand}" />
 </UserControl>

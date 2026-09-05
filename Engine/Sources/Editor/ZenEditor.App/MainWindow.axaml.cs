@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using Avalonia;
+using Avalonia.Reactive;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Markup.Xaml;
@@ -15,6 +17,7 @@ namespace ZenEditor.App
 {
     public partial class MainWindow : Window
     {
+        private static bool s_dockDragHooked;
         private Menu _mainMenu = null!;
         private UI.EditorTabHostPanel _editorTabs = null!;
         private InputManager? _input;
@@ -22,6 +25,17 @@ namespace ZenEditor.App
         public MainWindow()
         {
             InitializeComponent();
+            // タブ/ペインのドラッグ中はネイティブビューポートを隠す(airspace 回避: ビューポートの上へも
+            // ドロップできる)。浮き窓の移動ドラッグは DockFactory.OnWindowMoveDrag* が同じスイッチを叩く。
+            // ドラッグはメインではなく「浮き窓側の DockControl」から始まることが多い(IsDraggingDock はドラッグ元に立つ)
+            // ので、特定インスタンスではなくプロパティのグローバル変更ストリームで全 DockControl を拾う。
+            if (!s_dockDragHooked)
+            {
+                s_dockDragHooked = true;
+                Dock.Avalonia.Controls.DockControl.IsDraggingDockProperty.Changed.Subscribe(
+                    new AnonymousObserver<AvaloniaPropertyChangedEventArgs<bool>>(e =>
+                        NativeHostSuppression.Set("DockControl#" + e.Sender.GetHashCode(), e.NewValue.GetValueOrDefault())));
+            }
             // タイトルバー(ドラッグ/最大化/キャプションボタン)は共有 EditorTitleBar が担う。
             _mainMenu = this.FindControl<EditorTitleBar>("TitleBar")!.Menu;
 

@@ -24,6 +24,8 @@ namespace zen
 			{
 			case MaterialVertexPath::VisBufferResolve:
 				return VertexEntry{ "Passes.VisBufferResolve", "VsVisBufferResolve" };
+			case MaterialVertexPath::WaterForward: // 水専用 VS(前フレーム頂点から velocity)
+				return VertexEntry{ "Passes.OceanForward", "VsOceanWater" };
 			case MaterialVertexPath::ShadowDepth:    // VS は Standard と共用(b1=ライト viewProj 差し替え規約)
 			case MaterialVertexPath::ShadowDistance: // 同上(面ごとの 90° 透視 viewProj)
 			case MaterialVertexPath::TranslucentForward: // VS は Standard と共用(頂点変換は不透明と同一)
@@ -184,6 +186,21 @@ namespace zen
 			desc.numColorTargets = 1;
 			desc.colorFormats[0] = rhi::TextureFormat::R16_Float;
 			desc.depthFormat = rhi::TextureFormat::D32_Float;
+			desc.debugName = debugName;
+			return _device.CreateGraphicsPipeline(desc);
+		}
+		if (path == MaterialVertexPath::WaterForward)
+		{
+			// 水面 forward(準不透明): 深度書き Greater + RT0 = SceneColorHdr、RT1 = velocity(R16G16F)。ブレンドなし。
+			desc.raster.cullMode = rhi::CullMode::Back;
+			desc.raster.frontCounterClockwise = !mirrored;
+			desc.depthStencil.depthTestEnable = true;
+			desc.depthStencil.depthWriteEnable = true;
+			desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
+			desc.numColorTargets = 2;
+			desc.colorFormats[0] = kSceneColorHdrFormat;
+			desc.colorFormats[1] = rhi::TextureFormat::R16G16_Float; // VelocityPass と同じ
+			desc.depthFormat = kGBufferDepthFormat;
 			desc.debugName = debugName;
 			return _device.CreateGraphicsPipeline(desc);
 		}

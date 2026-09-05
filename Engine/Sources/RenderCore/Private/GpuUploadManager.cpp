@@ -112,8 +112,10 @@ namespace zen
 		copy.dst = dst;
 		copy.dstOffset = dstOffsetBytes;
 		copy.size = data.size();
-		// 現状の用途は VB(vertex-pulling raw SRV)と IB。個別指定は UploadBufferWithFinalAccess 導入時に。
-		copy.finalAccess = rhi::PipelineAccess::SrvNonPixel | rhi::PipelineAccess::IndexRead;
+		// 用途は VB(vertex-pulling raw SRV)/ IB / パラメータバッファ。SrvPixel も含める:
+		// VisBuffer リゾルブは PS で頂点バッファを vertex-pull し、Ocean params も PS が
+		// ByteAddressBuffer で読むため(NonPixel だけでは PS 読みが形式上未同期)。
+		copy.finalAccess = rhi::PipelineAccess::SrvNonPixel | rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::IndexRead;
 		_pending.push_back(copy);
 	}
 

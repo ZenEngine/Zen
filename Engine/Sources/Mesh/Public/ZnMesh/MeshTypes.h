@@ -20,6 +20,14 @@ namespace zen
     inline constexpr uint32_t kMaxMeshColorChannels = 4;
 
     /**
+     * point 1 個が保持できるスキン影響(joint, weight)の上限です。
+     *
+     * オーサリング側の値をそのまま持つための上限であり、描画用の影響数(4)ではありません。
+     * 上位 N 本への選別と量子化は cook が行います。
+     */
+    inline constexpr uint32_t kMaxMeshSkinInfluences = 8;
+
+    /**
      * MeshDescriptor 内のメッシュ要素を指す、型付き ID です。
      *
      * 値は対応する内部配列へのインデックスです。タグが異なる ID は相互に変換できないため、
@@ -70,6 +78,8 @@ namespace zen
     struct MeshEdgeTag final {};
     struct MeshPolygonTag final {};
     struct MeshPolygonGroupTag final {};
+    struct MeshSkinJointTag final {};
+    struct MeshMorphTargetTag final {};
 
     /**
      * 共有される位置要素です。
@@ -95,6 +105,58 @@ namespace zen
 
     /** polygon に割り当てる material または section のグループです。 */
     using MeshPolygonGroupId = MeshElementId<MeshPolygonGroupTag>;
+
+    /**
+     * このメッシュのスキンが参照する joint(skin-local)です。
+     *
+     * point のスキンウェイトはこの ID で joint を指します。骨格そのものは MeshDescriptor の外
+     * (Skeleton アセット)にあり、ここには canonical path hash と inverse bind だけを持ちます。
+     */
+    using MeshSkinJointId = MeshElementId<MeshSkinJointTag>;
+
+    /** モーフターゲット(ブレンドシェイプ)1 個。point 位置デルタ(+任意で faceVertex 法線デルタ)を持ちます。 */
+    using MeshMorphTargetId = MeshElementId<MeshMorphTargetTag>;
+
+    /**
+     * 任意属性(カスタム属性)を付けられる要素の種類です。
+     *
+     * edge は派生データなので属性を持ちません。
+     */
+    enum class MeshElementKind : uint8_t
+    {
+        Point,
+        FaceVertex,
+        Polygon,
+        PolygonGroup,
+        Count
+    };
+
+    /** 任意属性チャンネルの値型です。ストレージは全て little-endian の POD で、保存 codec もこの型タグを書きます。 */
+    enum class MeshAttributeType : uint8_t
+    {
+        Float,   // float
+        Float2,  // MeshTexCoord2f
+        Float3,  // Vector3f
+        Float4,  // LinearColor
+        Int32,   // int32_t
+        UInt32,  // uint32_t
+        Count
+    };
+
+    /** 属性値型の 1 要素あたりバイト数を返します(未知の型は 0)。 */
+    [[nodiscard]] constexpr uint32_t MeshAttributeTypeSize(MeshAttributeType type) noexcept
+    {
+        switch (type)
+        {
+        case MeshAttributeType::Float: return 4;
+        case MeshAttributeType::Float2: return 8;
+        case MeshAttributeType::Float3: return 12;
+        case MeshAttributeType::Float4: return 16;
+        case MeshAttributeType::Int32: return 4;
+        case MeshAttributeType::UInt32: return 4;
+        default: return 0;
+        }
+    }
 
     /** faceVertex に保持する 2D テクスチャ座標です。 */
     struct MeshTexCoord2f final
@@ -172,7 +234,15 @@ namespace zen
         /** 属性チャンネルの論理サイズが要素数と一致しない。 */
         AttributeSizeMismatch,
         /** 自己交差などで earcut が完走しない polygon(三角形化は fan にフォールバックする)。 */
-        NonSimplePolygon
+        NonSimplePolygon,
+        /** スキンウェイトが不正(joint 範囲外・非有限/負のウェイト・合計 0・影響数超過・skin joint 無しで設定)。 */
+        InvalidSkinWeight,
+        /** skin joint を持つメッシュでスキンウェイトが未設定の point(cook は joint 0 全振りで補う)。 */
+        MissingSkinWeight,
+        /** モーフターゲットのデルタチャンネルが要素数と不整合、または非有限値を含む。 */
+        InvalidMorphTarget,
+        /** 任意属性チャンネルの要素数が要素数と不整合、または型サイズが不正。 */
+        InvalidCustomAttribute
     };
 
     /** MeshDescriptor::Validate() が返す検証結果の 1 件です。 */

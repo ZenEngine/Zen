@@ -177,7 +177,7 @@ namespace zen
 			});
 		messages.Register<SceneSpawnMsg>([this](const SceneSpawnMsg& msg, const ProductView<SceneSpawnMsg>& view)
 			{
-				_applier->Spawn(msg.entityId, msg.parentId, msg.index, ToStdString(view.ResolveOr(msg.name)));
+				_applier->Spawn(msg.entityId, msg.parentId, msg.index, ToStdString(view.ResolveOr(msg.name)), msg.visible != 0);
 			});
 		messages.Register<SceneDestroyMsg>([this](const SceneDestroyMsg& msg, const ProductView<SceneDestroyMsg>&)
 			{
@@ -190,6 +190,10 @@ namespace zen
 		messages.Register<SceneReparentMsg>([this](const SceneReparentMsg& msg, const ProductView<SceneReparentMsg>&)
 			{
 				_applier->Reparent(msg.entityId, msg.parentId, msg.index);
+			});
+		messages.Register<SceneSetVisibilityMsg>([this](const SceneSetVisibilityMsg& msg, const ProductView<SceneSetVisibilityMsg>&)
+			{
+				_applier->SetVisibility(msg.entityId, msg.visible != 0, msg.editorHidden != 0);
 			});
 		messages.Register<SceneAttachComponentMsg>(
 			[this](const SceneAttachComponentMsg& msg, const ProductView<SceneAttachComponentMsg>& view)
@@ -211,12 +215,24 @@ namespace zen
 
 		//--- コンソール実行(結果はログ転送でエディタへ戻る)---
 		messages.Register<ConsoleCommandMsg>(
-			[](const ConsoleCommandMsg& msg, const ProductView<ConsoleCommandMsg>& view)
+			[this](const ConsoleCommandMsg& msg, const ProductView<ConsoleCommandMsg>& view)
 			{
 				const std::u8string_view commandLine{ view.ResolveOr(msg.commandLine) };
 				const String result{ ConsoleRegistry::Get().Execute(
 					StringView{ commandLine.data(), commandLine.size() }) };
 				ZEN_LOG(LogSceneSync, Info, u8"[Console] {Result}", result.GetData());
+				// requestId 付き(console.exec)には結果を同じ id で返す(ログ差分に頼らない相関)。
+				if (msg.requestId != 0 && _link != nullptr)
+				{
+					const uint64_t requestId{ msg.requestId };
+					_link->Send<ConsoleCommandResultMsg>([&](ProductBlobBuilder<ConsoleCommandResultMsg>& builder)
+						{
+							builder.Root().requestId = requestId;
+							builder.Root().ok = 1;
+							const StringView view{ result };
+							builder.Root().text = builder.AppendString(std::u8string_view{ view.GetData(), view.Len() });
+						});
+				}
 			});
 
 		//--- 選択セット(アウトライン+ギズモのアンカー)---

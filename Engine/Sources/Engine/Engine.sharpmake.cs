@@ -35,6 +35,8 @@ namespace Zen
             conf.AddPrivateDependency<MeshCookProject>(target);
             // TextureAsset::Load が cooked テクスチャ(TextureCook)を .cpp で読む。
             conf.AddPrivateDependency<TextureCookProject>(target);
+            // ResTerrain.h(公開ヘッダ)が cooked 地形(TerrainCook)の product 宣言を view として公開する。
+            conf.AddPublicDependency<TerrainCookProject>(target);
             // Asset は Public(Res*.h 公開ヘッダが ZnAsset/AssetTypeIds.h=wire 型 ID の単一真実を include する)。
             conf.AddPublicDependency<AssetProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);

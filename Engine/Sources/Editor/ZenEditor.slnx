@@ -8,9 +8,9 @@
   </Folder>
   <Folder Name="/Tools/">
     <Project Path="ZenEditor.StressGen/ZenEditor.StressGen.csproj" />
+    <!-- アーカイブビューア(UE .pak / 将来の .pac)。独立 exe。 -->
+    <Project Path="ZenEditor.PakExplorer/ZenEditor.PakExplorer.csproj" />
   </Folder>
-  <Project Path="ZenEditor.Cli.Sdk/ZenEditor.Cli.Sdk.csproj" />
-  <Project Path="ZenEditor.Cli.SourceGen/ZenEditor.Cli.SourceGen.csproj" />
   <Project Path="ZenEditor.Controls/ZenEditor.Controls.csproj" />
   <Project Path="ZenEditor.Controls.TileView/ZenEditor.Controls.TileView.csproj" />
   <Project Path="ZenEditor.App/ZenEditor.App.csproj" />
@@ -30,17 +30,29 @@
   <Project Path="ZenEditor.MaterialInstanceEditor/ZenEditor.MaterialInstanceEditor.csproj" />
   <Project Path="ZenEditor.Mathematics/ZenEditor.Mathematics.csproj" />
   <Project Path="ZenEditor.Mvvm/ZenEditor.Mvvm.csproj" />
+  <Project Path="ZenEditor.Operations/ZenEditor.Operations.csproj" />
+  <Project Path="ZenEditor.Operations.Hosting/ZenEditor.Operations.Hosting.csproj" />
+  <Project Path="ZenEditor.Operations.JsonRpc/ZenEditor.Operations.JsonRpc.csproj" />
+  <Project Path="ZenEditor.Operations.Editor/ZenEditor.Operations.Editor.csproj" />
+  <Project Path="ZenEditor.Operations.Eval/ZenEditor.Operations.Eval.csproj" />
+  <Project Path="ZenEditor.Operations.SourceGen/ZenEditor.Operations.SourceGen.csproj" />
   <Project Path="ZenEditor.Platform.Windows/ZenEditor.Platform.Windows.csproj" />
   <Project Path="ZenEditor.Platform.Windows.Ui/ZenEditor.Platform.Windows.Ui.csproj" />
+  <Project Path="ZenEditor.PropertyMatrix/ZenEditor.PropertyMatrix.csproj" />
   <Project Path="ZenEditor.ReferenceViewer/ZenEditor.ReferenceViewer.csproj" />
   <Project Path="ZenEditor.Reflection/ZenEditor.Reflection.csproj" />
   <Project Path="ZenEditor.RuntimePreview/ZenEditor.RuntimePreview.csproj" />
   <Project Path="ZenEditor.Scripting/ZenEditor.Scripting.csproj" />
   <Project Path="ZenEditor.ScriptingEditor/ZenEditor.ScriptingEditor.csproj" />
   <Project Path="ZenEditor.SceneOutliner/ZenEditor.SceneOutliner.csproj" />
+  <Project Path="ZenEditor.DataTable/ZenEditor.DataTable.csproj" />
+  <Project Path="ZenEditor.DataTableEditor/ZenEditor.DataTableEditor.csproj" />
+  <Project Path="ZenEditor.Sequence/ZenEditor.Sequence.csproj" />
+  <Project Path="ZenEditor.SequenceEditor/ZenEditor.SequenceEditor.csproj" />
   <Project Path="ZenEditor.SchemaGen/ZenEditor.SchemaGen.csproj" />
   <Project Path="ZenEditor.Settings/ZenEditor.Settings.csproj" />
   <Project Path="ZenEditor.Texture/ZenEditor.Texture.csproj" />
+  <Project Path="ZenEditor.Terrain/ZenEditor.Terrain.csproj" />
   <Project Path="ZenEditor.Mesh/ZenEditor.Mesh.csproj" />
   <Project Path="ZenEditor.UiLayout/ZenEditor.UiLayout.csproj" />
   <Project Path="ZenEditor.Tests/ZenEditor.Tests.csproj" />

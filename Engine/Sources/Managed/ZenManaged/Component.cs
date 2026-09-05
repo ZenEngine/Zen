@@ -47,6 +47,35 @@ public readonly struct Entity : IEquatable<Entity>
     /// <summary>親を付け替える(default(Entity) でルートへ)。</summary>
     public unsafe bool SetParent(Entity parent) => Native.Api.SetParent(Id, parent.Id) != 0;
 
+    /// <summary>
+    /// 永続の可視フラグ(保存・cook に乗る値。Cutscene の VisibilityTrack もこれを書く)。非表示でも
+    /// 物理・Tick は動く(描画だけ止まる)。階層合成(親が隠れていれば子も)は <see cref="IsVisibleInHierarchy"/>。
+    /// 無効ハンドルは get=true / set=無視。
+    /// </summary>
+    public unsafe bool Visible
+    {
+        get
+        {
+            int visible = 1;
+            int inHierarchy = 1;
+            Native.Api.GetEntityVisibility(Id, &visible, &inHierarchy);
+            return visible != 0;
+        }
+        set => Native.Api.SetEntityVisible(Id, value ? 1 : 0);
+    }
+
+    /// <summary>階層合成済みの可視性(自分と全祖先の Visible の AND。エディタの一時非表示も含む)。</summary>
+    public unsafe bool IsVisibleInHierarchy
+    {
+        get
+        {
+            int visible = 1;
+            int inHierarchy = 1;
+            Native.Api.GetEntityVisibility(Id, &visible, &inHierarchy);
+            return inHierarchy != 0;
+        }
+    }
+
     // 注: struct 内の lambda は this を掴めないため、Id はローカルへコピーしてから使う。
 
     /// <summary>managed コンポーネントを取り付ける(アンカー追加→observer 経由で同期的にインスタンス生成)。失敗は null。</summary>

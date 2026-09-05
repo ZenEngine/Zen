@@ -1,0 +1,72 @@
+using System.Collections.Generic;
+
+namespace ZenEditor.Operations.Contracts
+{
+    //--- headless(zen.exe 内で完結)のアセット操作。ハンドラは ZenEditor.CLI/Handlers。---
+
+    /// <summary><c>zen cook &lt;assetPath&gt; [--out &lt;dir&gt;]</c> — アセットをランタイム形式へ cook。</summary>
+    [Operation("cook", Description = "Cook an asset to its runtime form",
+        Target = OperationTarget.Headless, TimeoutSeconds = 600)]
+    public sealed record CookRequest : IOperationRequest<CookResponse>
+    {
+        [Argument(Description = "Virtual path of the asset to cook")]
+        public string AssetPath { get; init; } = string.Empty;
+
+        [Option("out", Description = "Cook output directory (default: <Saved>/Cooked)")]
+        public string? Out { get; init; }
+
+        [Option("runtime", Description = "Write to the runtime layout <Project>/Intermediate/Cooked/<guid>.znasset (what Zen-Entry --level reads); implies the editor's cooked naming")]
+        public bool Runtime { get; init; }
+
+        [Option("closure", Description = "Also cook the Hard-import closure (referenced assets whose type reads cooked output). Skips outputs newer than their source")]
+        public bool Closure { get; init; }
+    }
+
+    public sealed record CookResponse(string AssetPath, string OutputFile, long Bytes, int ClosureCooked = 0, int ClosureSkipped = 0) : IHasSummary
+    {
+        public string Summary => ClosureCooked + ClosureSkipped > 0
+            ? $"Cooked: {AssetPath} -> {OutputFile} ({Bytes} bytes); closure: {ClosureCooked} cooked, {ClosureSkipped} up to date"
+            : $"Cooked: {AssetPath} -> {OutputFile} ({Bytes} bytes)";
+    }
+
+    /// <summary>
+    /// <c>zen reimport-scene &lt;source.fbx&gt; --into &lt;virtualFolder&gt;</c> —
+    /// 対象フォルダの native-opaque アセットをソースの再インポートで<b>同一 AssetId のまま</b>焼き直す(フォーマット移行用)。
+    /// </summary>
+    [Operation("reimport-scene", Description = "Reimport a scene source in place, preserving asset ids",
+        Target = OperationTarget.Headless, TimeoutSeconds = 600)]
+    public sealed record ReimportSceneRequest : IOperationRequest<ReimportSceneResponse>
+    {
+        [Argument(Description = "Absolute path of the scene source (e.g. .fbx)")]
+        public string SourcePath { get; init; } = string.Empty;
+
+        [Option("into", Description = "Virtual folder holding the previously imported assets (e.g. /Game/Sponza)", Required = true)]
+        public string? Into { get; init; }
+    }
+
+    public sealed record ReimportSceneResponse(
+        string Into, int Overwritten, int SkippedMigrated, int AdoptedNew, IReadOnlyList<string> Unmatched) : IHasSummary
+    {
+        public string Summary =>
+            $"Reimported in place: {Overwritten} overwritten (ids preserved), {SkippedMigrated} already-migrated skipped, "
+            + $"{AdoptedNew} new adopted, {Unmatched.Count} unmatched under {Into}";
+    }
+
+    /// <summary><c>zen resave-assets [--folder &lt;virtualFolder&gt;]</c> — 現行フォーマットで再保存(UE の ResavePackages 相当)。</summary>
+    [Operation("resave-assets", Description = "Re-serialize assets to the current on-disk format",
+        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+    public sealed record ResaveAssetsRequest : IOperationRequest<ResaveAssetsResponse>
+    {
+        [Option("folder", Description = "Virtual folder to resave (default: /)")]
+        public string? Folder { get; init; }
+    }
+
+    public sealed record ResaveAssetsResponse(
+        string Folder, int Saved, int SkippedNative, int Failed, IReadOnlyList<string> Failures) : IHasSummary
+    {
+        public string Summary => $"Resaved {Saved} asset(s)"
+            + (SkippedNative > 0 ? $", {SkippedNative} native-opaque skipped (reimport to migrate)" : string.Empty)
+            + (Failed > 0 ? $", {Failed} failed" : string.Empty)
+            + $" under {Folder}";
+    }
+}

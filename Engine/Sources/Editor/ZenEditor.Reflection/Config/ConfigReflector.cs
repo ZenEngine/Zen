@@ -70,10 +70,13 @@ namespace ZenEditor.Reflection.Config
         private static bool IsBrowsable(MemberInfo m) =>
             m.GetCustomAttribute<BrowsableAttribute>()?.Browsable ?? true;
 
-        /// <summary>編集対象プロパティ(public 読み書き・[Browsable(false)] でない)。</summary>
+        /// <summary>
+        /// 編集対象プロパティ(public 読み書き・[Browsable(false)] でない)。インデクサ(<c>this[int]</c>。Vector3 等の
+        /// 数学型が持つ)は除く — 引数なしで GetValue すると TargetParameterCountException で落ちる。
+        /// </summary>
         public static IReadOnlyList<PropertyInfo> ConfigProperties(Type type) =>
             type.GetProperties(Members)
-                .Where(p => p.CanRead && p.CanWrite && IsBrowsable(p))
+                .Where(p => p.CanRead && p.CanWrite && IsBrowsable(p) && p.GetIndexParameters().Length == 0)
                 .ToArray();
 
         /// <summary>struct の編集メンバ。get/set を抽象化し、プロパティとフィールドを同一に扱う。</summary>

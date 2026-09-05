@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>ZenEditor.Operations.JsonRpc</RootNamespace>
+    <!--
+      実行中エディタの制御 API(行区切り JSON-RPC 2.0 / loopback TCP / token)。
+      OperationServer(エディタ側)・OperationClient(zen.exe / MCP 側)・OperationDiscovery(発見ファイル)。
+      正典は Docs/Design/Operations.md §4。
+    -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations.Hosting\ZenEditor.Operations.Hosting.csproj" />
+  </ItemGroup>
+
+</Project>

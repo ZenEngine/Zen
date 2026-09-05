@@ -96,6 +96,51 @@ namespace zen
 		}
 	}
 
+	void MeshFeature::SetTranslucentSortDepth(MeshHandle handle, const float viewDepth)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			instance->translucentSortDepthOverride = viewDepth; // 半透明リストは毎フレーム再収集 = dirty 不要
+		}
+	}
+
+	void MeshFeature::SetVertexBufferOverridePrev(MeshHandle handle, const uint32_t prevSrv)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			if (instance->overridePrevVertexSrv != prevSrv)
+			{
+				instance->overridePrevVertexSrv = prevSrv;
+				MarkMeshletDirty(handle); // ping-pong で毎フレーム変わる=毎フレーム差分
+			}
+		}
+	}
+
+	void MeshFeature::SetVertexBufferOverride(MeshHandle handle, const uint32_t srv, const float* boundsLocal)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			bool changed{ instance->vertexBufferOverrideSrv != srv };
+			instance->vertexBufferOverrideSrv = srv;
+			if (boundsLocal != nullptr)
+			{
+				changed |= !instance->hasOverrideBounds
+					|| std::memcmp(instance->overrideBounds, boundsLocal, sizeof(instance->overrideBounds)) != 0;
+				std::memcpy(instance->overrideBounds, boundsLocal, sizeof(instance->overrideBounds));
+				instance->hasOverrideBounds = true;
+			}
+			else if (instance->hasOverrideBounds)
+			{
+				instance->hasOverrideBounds = false;
+				changed = true;
+			}
+			if (changed)
+			{
+				MarkMeshletDirty(handle);
+			}
+		}
+	}
+
 	void MeshFeature::ReleaseMesh(MeshHandle handle)
 	{
 		const MeshInstance* instance{ _instances.get(handle) };
@@ -255,6 +300,7 @@ namespace zen
 		const bool wantSelection{ view.NeedsDrawList(DrawListTags::SelectionMask) };
 		const bool wantWireframe{ view.NeedsDrawList(DrawListTags::Wireframe) };
 		const bool wantTranslucent{ view.NeedsDrawList(DrawListTags::Translucent) };
+		const bool wantWater{ view.NeedsDrawList(DrawListTags::Water) };
 
 		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
 		const rhi::GpuVirtualAddress viewConstants{ view.ViewConstants() };
@@ -295,9 +341,13 @@ namespace zen
 				// スキンメッシュはスキン済み VB(SkinningFeature が毎フレーム SetSkinnedFrameState で
 				// 供給する cur SRV)から描く。レイアウトは base と同一(16B パック再量子化)なので
 				// 全パス無改造で差し替わる。0 = 非スキン(base の bind ジオメトリ)。
+				// 非スキンの頂点差し替え(地形/海洋の GPU 生成頂点)も補助パス(selection/wireframe/velocity、
+				// r.VisBuffer 0 時のレガシー G-Buffer)で読む(Terrain.md §3 / Ocean.md §0)。
 				const uint32_t vertexBufferSrv{ instance.skinnedVertexSrv != 0
-					? instance.skinnedVertexSrv : _device.GetSrvIndex(mesh.VertexBuffer()) };
+					? instance.skinnedVertexSrv
+					: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : _device.GetSrvIndex(mesh.VertexBuffer())) };
 				const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
+				bool anyOpaqueSubMesh{ false }; // 半透明だけのインスタンスは深度を書かない = ID 再ラスタ(深度 EQUAL)が通らない
 				// VisBuffer 経路の view では、メッシュレット経路が描けるインスタンスは GPU 駆動側が描く =
 				// GBuffer と Picking の提出をスキップ(shadow/velocity/selection は従来通り)。
 				// Picking もスキップする理由: ID 再ラスタは深度 EQUAL 前提だが、メッシュレット経路の深度は
@@ -314,7 +364,7 @@ namespace zen
 
 				// ---- GBuffer / ShadowDepth / Translucent: マテリアル結線がサブメッシュ単位なので同一ループで提出。
 				//      ShadowDepth は PSO 無効/b1=0 の「洗い済み」packet(パス先頭で set-once)。
-				if (wantGBuffer || wantShadow || wantTranslucent)
+				if (wantGBuffer || wantShadow || wantTranslucent || wantWater)
 				{
 					MeshPushConstants push{};
 					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
@@ -337,7 +387,11 @@ namespace zen
 					// 半透明ソート深度(v0: メッシュ全体 bounds 中心の view 前方距離。SubMesh は AABB を
 					// 持たないため。cook への per-submesh bounds 追加は後続 = TranslucencyPass.md §5)。
 					float translucentViewDepth{ 0.0f };
-					if (wantTranslucent)
+					if (wantTranslucent && instance.translucentSortDepthOverride >= 0.0f)
+					{
+						translucentViewDepth = instance.translucentSortDepthOverride;
+					}
+					else if (wantTranslucent)
 					{
 						const Vector3f centerLocal{ (mesh.BoundsMin() + mesh.BoundsMax()) * 0.5f };
 						const Vector4f centerWorld{ instance.transform
@@ -355,6 +409,32 @@ namespace zen
 							? instance.slotMaterials[subMesh.materialSlot] : MeshMaterialBinding{} };
 						// ---- 半透明サブメッシュ: Translucent リストへ forward PSO で提出し、
 						//      GBuffer/ShadowDepth へは載せない(影も落とさない。TranslucencyPass.md §3/§5)。
+						if (!binding.translucent && !binding.water)
+						{
+							anyOpaqueSubMesh = true;
+						}
+						// ---- 水面サブメッシュ: Water リストへ WaterForward PSO で提出(深度 + velocity を書く準不透明)。
+						//      前フレーム頂点(ping-pong VB)は push 定数で VS へ。ソートは不要(ノードは重ならない)。
+						if (binding.water)
+						{
+							if (wantWater && binding.forwardPipeline.IsValid())
+							{
+								push.gMaterialParamOffset = binding.paramOffset;
+								push.gPrevVertexBufferIndex = instance.overridePrevVertexSrv;
+								const uint32_t stableId{
+									static_cast<uint32_t>((index << 8) | (currentSubMesh & 0xFFu)) };
+								DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+									StringId{ u8"MeshWater" }, binding.forwardPipeline,
+									indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+									subMesh.indexCount, stableId) };
+								packet.state.viewConstants = viewConstants;
+								packet.arguments.firstIndex = subMesh.firstIndex;
+								packet.arguments.vertexOffset = subMesh.baseVertex;
+								packet.SetPushConstants(push);
+								sink.Add(DrawListTags::Water, std::move(packet));
+							}
+							continue;
+						}
 						if (binding.translucent)
 						{
 							if (wantTranslucent && binding.forwardPipeline.IsValid())
@@ -448,7 +528,9 @@ namespace zen
 				}
 
 				// ---- Picking: pickingId != 0 のみ(メッシュレット経路は VisBuffer payload 直引きへ)。
-				if (wantPicking && instance.pickingId != 0 && !gbufferByMeshletPath)
+				// 半透明のみのインスタンス(海洋ノード等)は提出しない: 深度を書かないので EQUAL 再ラスタでは
+				// 1 ピクセルも通らず、129 描画 × 8 万頂点が毎ピックで無駄になるだけ(TranslucencyPass.md の残課題)。
+				if (wantPicking && instance.pickingId != 0 && !gbufferByMeshletPath && anyOpaqueSubMesh)
 				{
 					PickingPushConstants push{};
 					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));

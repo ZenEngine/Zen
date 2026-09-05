@@ -292,8 +292,15 @@ namespace zen
 
 	private:
 		// 送信キューへ積む(満杯なら古い順に捨てる)。実送信は WriteLoop。
+		// フレーム上限は**両方向**で強制する(Docs/Design/Operations.md §5)。
 		void Enqueue(EditorRuntimeMessage&& outgoing)
 		{
+			if (outgoing.payload.size() > static_cast<size_t>(MaxFrameBytes))
+			{
+				ZEN_LOG(LogEditorLink, Error, u8"送信フレームが上限超過のため破棄: type=0x{Type:X} size={Size}",
+					outgoing.typeKey, static_cast<int64_t>(outgoing.payload.size()));
+				return;
+			}
 			{
 				std::lock_guard lock{ _outMutex };
 				if (_outbound.size() >= MaxOutboundMessages)

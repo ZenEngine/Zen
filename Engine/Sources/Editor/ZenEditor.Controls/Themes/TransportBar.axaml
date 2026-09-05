@@ -1,0 +1,63 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:c="clr-namespace:ZenEditor.Controls"
+                    xmlns:tl="clr-namespace:ZenEditor.Controls.Timeline">
+    <!--
+      TransportBar の既定テーマ。横一列: |◀ ◀| ▶(再生中は ❚❚) |▶ ▶| [loop] [frame]。
+      ボタンはホストの Button/ToggleButton テーマのまま。中身のアイコンは TransportIcon(ベクタ描画)=
+      フォントの絵文字に依存しない(記号グリフはカラー絵文字へフォールバックして青い箱になる)。
+    -->
+    <ControlTheme x:Key="{x:Type tl:TransportBar}" TargetType="tl:TransportBar">
+        <Setter Property="Template">
+            <ControlTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <StackPanel.Styles>
+                        <Style Selector="Button.transport">
+                            <Setter Property="Width" Value="28" />
+                            <Setter Property="Height" Value="22" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Center" />
+                            <Setter Property="VerticalContentAlignment" Value="Center" />
+                        </Style>
+                        <Style Selector="ToggleButton.transport">
+                            <Setter Property="Width" Value="28" />
+                            <Setter Property="Height" Value="22" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Center" />
+                            <Setter Property="VerticalContentAlignment" Value="Center" />
+                        </Style>
+                    </StackPanel.Styles>
+                    <Button Name="PART_ToStart" Classes="transport" ToolTip.Tip="Go to start">
+                        <tl:TransportIcon Kind="GoToStart" />
+                    </Button>
+                    <Button Name="PART_StepBack" Classes="transport" ToolTip.Tip="Step back one frame">
+                        <tl:TransportIcon Kind="StepBack" />
+                    </Button>
+                    <Button Name="PART_PlayPause" Classes="transport" ToolTip.Tip="Play / Pause">
+                        <Panel>
+                            <tl:TransportIcon Name="PART_PlayIcon" Kind="Play" />
+                            <tl:TransportIcon Name="PART_PauseIcon" Kind="Pause" IsVisible="False" />
+                        </Panel>
+                    </Button>
+                    <Button Name="PART_StepForward" Classes="transport" ToolTip.Tip="Step forward one frame">
+                        <tl:TransportIcon Kind="StepForward" />
+                    </Button>
+                    <Button Name="PART_ToEnd" Classes="transport" ToolTip.Tip="Go to end">
+                        <tl:TransportIcon Kind="GoToEnd" />
+                    </Button>
+                    <ToggleButton Name="PART_Loop" Classes="transport" Margin="4,0,0,0" ToolTip.Tip="Loop">
+                        <tl:TransportIcon Kind="Loop" />
+                    </ToggleButton>
+                    <c:NumericBox Name="PART_Frame" Width="64" IsInteger="True" Step="1" Increment="0.25" Margin="6,0,0,0"
+                                  ToolTip.Tip="Current frame" />
+                </StackPanel>
+            </ControlTemplate>
+        </Setter>
+        <Style Selector="^:playing /template/ tl|TransportIcon#PART_PlayIcon">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^:playing /template/ tl|TransportIcon#PART_PauseIcon">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+    </ControlTheme>
+</ResourceDictionary>

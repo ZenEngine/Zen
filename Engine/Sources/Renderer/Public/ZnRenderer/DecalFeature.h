@@ -68,6 +68,9 @@ namespace zen
 	class ZNRENDERER_API DecalFeature final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"DecalFeature" };
+
 		DecalFeature() = default;
 		~DecalFeature() = default;
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -51,6 +51,12 @@ namespace ZenEditor.Material.Compiler
 
         /// <summary>ブレンドモード(出力ノードのプロパティ)。Masked なら生成 PS に discard が入っている。</summary>
         public MaterialBlendMode BlendMode { get; init; } = MaterialBlendMode.Opaque;
+
+        /// <summary>
+        /// シェーディングモデル(出力ノードのプロパティ)。Subsurface(かつ Opaque/Masked)なら生成ソースに
+        /// evalSubsurfaceThickness のオーバーライドが入り、G-Buffer0 alpha へ厚みが符号化される。
+        /// </summary>
+        public MaterialShadingModel ShadingModel { get; init; } = MaterialShadingModel.Default;
 
         /// <summary>
         /// 頂点ステージ(WPO = Position Offset 接続)を持つか。true なら生成ソースに evalVertex が入り、
@@ -114,20 +120,55 @@ namespace ZenEditor.Material.Compiler
             }
 
             // WPO は「接続時のみ」頂点ステージを出す(未接続の生成ソースは従来とバイト同一 =
-            // 既存マテリアルの SourceHash/PSO を動かさない)。
-            MaterialExpr? positionOffset = LowerConnectedInput(graph.Output.PositionOffset);
+            // 既存マテリアルの SourceHash/PSO を動かさない)。水は WPO 非対応(頂点変位はエンジン FFT)。
+            MaterialExpr? positionOffset =
+                graph.Output.BlendMode == MaterialBlendMode.SingleLayerWater
+                    ? null
+                    : LowerConnectedInput(graph.Output.PositionOffset);
             if (positionOffset != null)
             {
                 positionOffset = Coerce(positionOffset, MaterialValueType.Float3, graph.Output);
             }
 
+            // SingleLayerWater: 水専用ピンを lower(evalWaterExtras に焼かれる)。他モードでは触らない
+            // (生成ソース従来どおり = SourceHash/PSO 不変)。
+            MaterialExpr? absorption = null;
+            MaterialExpr? refractionStrength = null;
+            MaterialExpr? sssStrength = null;
+            MaterialExpr? foamColor = null;
+            MaterialExpr? foamRoughness = null;
+            MaterialExpr? foamMask = null;
+            MaterialExpr? specularScale = null;
+            MaterialExpr? scatterIntensity = null;
+            if (graph.Output.BlendMode == MaterialBlendMode.SingleLayerWater)
+            {
+                absorption = Coerce(LowerInput(graph.Output.Absorption), MaterialValueType.Float3, graph.Output);
+                refractionStrength = Coerce(LowerInput(graph.Output.RefractionStrength), MaterialValueType.Float1, graph.Output);
+                sssStrength = Coerce(LowerInput(graph.Output.SssStrength), MaterialValueType.Float1, graph.Output);
+                foamColor = Coerce(LowerInput(graph.Output.FoamColor), MaterialValueType.Float3, graph.Output);
+                foamRoughness = Coerce(LowerInput(graph.Output.FoamRoughness), MaterialValueType.Float1, graph.Output);
+                foamMask = Coerce(LowerInput(graph.Output.FoamMask), MaterialValueType.Float1, graph.Output);
+                specularScale = Coerce(LowerInput(graph.Output.SpecularScale), MaterialValueType.Float1, graph.Output);
+                scatterIntensity = Coerce(LowerInput(graph.Output.ScatterIntensity), MaterialValueType.Float1, graph.Output);
+            }
+
+            // Subsurface(肌): 厚みピンを lower(evalSubsurfaceThickness に焼かれる)。Default / 半透明 / 水では
+            // 触らない(生成ソース従来どおり = SourceHash/PSO 不変)。
+            MaterialExpr? subsurfaceThickness = null;
+            if (graph.Output.IsSubsurfaceActive)
+            {
+                subsurfaceThickness = Coerce(LowerInput(graph.Output.SubsurfaceThickness), MaterialValueType.Float1, graph.Output);
+            }
+
             string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal, opacityMask, clipValue,
-                positionOffset);
+                positionOffset, absorption, refractionStrength, sssStrength, foamColor, foamRoughness,
+                foamMask, specularScale, scatterIntensity, subsurfaceThickness);
             // 半透明はモードをソースへ焼き込む: Translucent と Additive の差は forward エントリの
             // alpha 出力だけでグラフ本体には現れないため、これが無いと同一グラフの両モードが
             // SourceHash 衝突を起こし、ランタイム PSO キャッシュ(hash × path)が PS を取り違える。
             // Opaque/Masked のソースは従来とバイト同一 = 既存の SourceHash/PSO を動かさない。
-            if (graph.Output.BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive)
+            if (graph.Output.BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive
+                or MaterialBlendMode.SingleLayerWater)
             {
                 source += $"// BlendMode: {graph.Output.BlendMode}\n";
             }
@@ -136,6 +177,7 @@ namespace ZenEditor.Material.Compiler
             {
                 Source = source,
                 BlendMode = graph.Output.BlendMode,
+                ShadingModel = graph.Output.IsSubsurfaceActive ? MaterialShadingModel.Subsurface : MaterialShadingModel.Default,
                 UsesVertexStage = positionOffset != null,
                 MaterialTypeName = "GeneratedMaterial",
                 ParameterTypeName = "GeneratedMaterialParams",
@@ -262,7 +304,16 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr? normalRoot,
             MaterialExpr? opacityMaskRoot = null,
             MaterialExpr? clipValueRoot = null,
-            MaterialExpr? positionOffsetRoot = null)
+            MaterialExpr? positionOffsetRoot = null,
+            MaterialExpr? absorptionRoot = null,
+            MaterialExpr? refractionStrengthRoot = null,
+            MaterialExpr? sssStrengthRoot = null,
+            MaterialExpr? foamColorRoot = null,
+            MaterialExpr? foamRoughnessRoot = null,
+            MaterialExpr? foamMaskRoot = null,
+            MaterialExpr? specularScaleRoot = null,
+            MaterialExpr? scatterIntensityRoot = null,
+            MaterialExpr? subsurfaceThicknessRoot = null)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -304,6 +355,71 @@ namespace ZenEditor.Material.Compiler
                 _bodyLineToNode.Clear();
                 _bodyLines = 0;
                 _vertexScope = false;
+            }
+
+            // ---- SingleLayerWater: evalWaterExtras の本体を独立スコープで先に出す(WPO/alphaTest と
+            //      同じ流儀。パラメータ/テクスチャ登録は共有 = パラメータブロックは 1 つ)。 ----
+            string? waterBody = null;
+            Dictionary<int, MaterialNode> waterLineToNode = new();
+            if (absorptionRoot != null && refractionStrengthRoot != null && sssStrengthRoot != null
+                && foamColorRoot != null && foamRoughnessRoot != null
+                && foamMaskRoot != null && specularScaleRoot != null && scatterIntensityRoot != null)
+            {
+                string absorption = EmitExpr(absorptionRoot);
+                string refraction = EmitExpr(refractionStrengthRoot);
+                string sss = EmitExpr(sssStrengthRoot);
+                string foamColor = EmitExpr(foamColorRoot);
+                string foamRoughness = EmitExpr(foamRoughnessRoot);
+                string foamMask = EmitExpr(foamMaskRoot);
+                string specularScale = EmitExpr(specularScaleRoot);
+                string scatterIntensity = EmitExpr(scatterIntensityRoot);
+                _body.AppendLine("    WaterMaterialExtras extras;");
+                _bodyLines++;
+                _body.AppendLine($"    extras.absorption = {absorption};");
+                _bodyLines++;
+                _body.AppendLine($"    extras.refractionStrength = {refraction};");
+                _bodyLines++;
+                _body.AppendLine($"    extras.sssStrength = {sss};");
+                _bodyLines++;
+                _body.AppendLine($"    extras.foamColor = {foamColor};");
+                _bodyLines++;
+                _body.AppendLine($"    extras.foamRoughness = {foamRoughness};");
+                _bodyLines++;
+                _body.AppendLine($"    extras.foamMask = {foamMask};");
+                _bodyLines++;
+                _body.AppendLine($"    extras.specularScale = {specularScale};");
+                _bodyLines++;
+                _body.AppendLine($"    extras.scatterIntensity = {scatterIntensity};");
+                _bodyLines++;
+                _body.AppendLine("    return extras;");
+                _bodyLines++;
+                waterBody = _body.ToString();
+                waterLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
+                _body = new StringBuilder();
+                _symbols.Clear();
+                _bodyLineToNode.Clear();
+                _bodyLines = 0;
+            }
+
+            // ---- Subsurface: evalSubsurfaceThickness の本体を独立スコープで先に出す(alphaTest と同じ流儀。
+            //      パラメータ/テクスチャ登録は共有 = パラメータブロックは 1 つ)。 ----
+            string? subsurfaceBody = null;
+            Dictionary<int, MaterialNode> subsurfaceLineToNode = new();
+            if (subsurfaceThicknessRoot != null)
+            {
+                string thickness = EmitExpr(subsurfaceThicknessRoot);
+                _body.AppendLine($"    return saturate({thickness});  // Subsurface(厚み 0 = 薄い / 1 = 厚い)");
+                _bodyLines++;
+                if (subsurfaceThicknessRoot.Source != null)
+                {
+                    _bodyLineToNode[_bodyLines] = subsurfaceThicknessRoot.Source;
+                }
+                subsurfaceBody = _body.ToString();
+                subsurfaceLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
+                _body = new StringBuilder();
+                _symbols.Clear();
+                _bodyLineToNode.Clear();
+                _bodyLines = 0;
             }
 
             // ---- Masked: alphaTestPasses の本体を**独立スコープ**で先に出す(evalSurface とローカル記号を
@@ -399,7 +515,9 @@ namespace ZenEditor.Material.Compiler
             }
             header.AppendLine("};");
             header.AppendLine();
-            header.AppendLine("public struct GeneratedMaterial : IMaterial");
+            header.AppendLine(waterBody != null
+                ? "public struct GeneratedMaterial : IWaterMaterial"
+                : "public struct GeneratedMaterial : IMaterial");
             header.AppendLine("{");
             header.AppendLine("    typedef GeneratedMaterialParams ParameterType;");
             header.AppendLine();
@@ -448,6 +566,28 @@ namespace ZenEditor.Material.Compiler
                 sb.Append(vertexBody);
                 sb.AppendLine("    }");
             }
+            int waterStartLines = 0;
+            if (waterBody != null)
+            {
+                sb.AppendLine();
+                // SingleLayerWater の物性(IWaterMaterial。既定実装なし = override 不要)。
+                sb.AppendLine("    public WaterMaterialExtras evalWaterExtras(SurfaceContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                waterStartLines = CountNewlines(sb); // 本体直前までの行数
+                sb.Append(waterBody);
+                sb.AppendLine("    }");
+            }
+            int subsurfaceStartLines = 0;
+            if (subsurfaceBody != null)
+            {
+                sb.AppendLine();
+                // Subsurface の厚み(IMaterial の既定実装 = -1(非対応)のオーバーライド。`override` 必須)。
+                sb.AppendLine("    public override float evalSubsurfaceThickness(SurfaceContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                subsurfaceStartLines = CountNewlines(sb); // 本体直前までの行数
+                sb.Append(subsurfaceBody);
+                sb.AppendLine("    }");
+            }
             sb.AppendLine("}");
 
             // body 相対行 → 絶対行へ(診断のノード逆引き用)。
@@ -462,6 +602,14 @@ namespace ZenEditor.Material.Compiler
             foreach (KeyValuePair<int, MaterialNode> kv in vertexLineToNode)
             {
                 _lineToNode[vertexStartLines + kv.Key] = kv.Value;
+            }
+            foreach (KeyValuePair<int, MaterialNode> kv in waterLineToNode)
+            {
+                _lineToNode[waterStartLines + kv.Key] = kv.Value;
+            }
+            foreach (KeyValuePair<int, MaterialNode> kv in subsurfaceLineToNode)
+            {
+                _lineToNode[subsurfaceStartLines + kv.Key] = kv.Value;
             }
             return sb.ToString();
         }
@@ -484,6 +632,14 @@ namespace ZenEditor.Material.Compiler
                     return "ctx.uv0";
                 case TimeExpr:
                     return "ctx.time";
+                case WaterInfoExpr water:
+                    // 水情報はエンジンの水テンプレート(WaterMaterial.slang)が充填する = SingleLayerWater 限定。
+                    if (_graph == null || _graph.Output.BlendMode != MaterialBlendMode.SingleLayerWater)
+                    {
+                        Error(water.Source, "Water Info ノードは Blend Mode = Single Layer Water のマテリアルでのみ使えます。");
+                        return "0.0";
+                    }
+                    return $"GetOceanWaterInfo().{water.Field}";
             }
 
             string code = expr switch

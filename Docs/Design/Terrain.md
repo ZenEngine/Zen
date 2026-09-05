@@ -1,0 +1,52 @@
+# Terrain(Landscape)設計 — MVP(M1)
+
+真実(実装済みの契約)。調査と選定理由は `TerrainResearch.md`(§5 の「手続き頂点」案は本書の「GPU 生成 16B 頂点バッファ」に置換済み)。
+
+## 1. 固定仕様
+- セクタ = **128m / 257×257 サンプル / 0.5m**(頂点=テクセル、境界サンプルは隣と共有)。
+- quadtree 5 段: LOD0 128m … LOD4 2km。LOD1..4 は cook 時に子 4 個から **2:1 間引き**(親 (i,j) = 子 (2i,2j))で生成。
+- 高さ: source = float(EXR R / `.r16` u16)。cooked = **R16_UNORM** + 全ノード共通 `heightOffset/heightScale`(全体 min/max)。
+- マテリアル ID: R8 無圧縮 257²(任意。無ければ層 0)。層 ≤4(albedo/normal/ARM Guid + tiling + height-blend sharpness)。
+- 物理: LOD0 全セクタの float32 を連結した bulk → Jolt `HeightFieldShape`(セクタ = 1 Static Body、穴 = FLT_MAX)。
+
+## 2. データ(AssetSystemV2)
+| 層 | 場所 | 内容 |
+|---|---|---|
+| C# source | `Editor/ZenEditor.Terrain/TerrainAsset.cs`('TRRN') | 高さ元ファイル bulk[0](EXR/PNG16/.r16)、MaterialID PNG bulk[1]、SourceFormat/Width/Height、SectorsX/Z(0=自動)、HeightScale/Offset、OriginX/Y/Z、Layers[] |
+| 作成/取り込み | `TerrainFactory`(New Asset → Terrain)+ `TerrainSourceImport`(エディタ「Import Heightmap…」= `App/AssetEditors/TerrainAssetEditor` と CLI `zen terrain.import-heightmap` が共有) | **ファイルドロップ importer は持たない**(UE Landscape 同型: 地形を作ってからハイトマップを指定)。C# はマジック判定と PNG IHDR 寸法のみ、デコードは native |
+| cooker | `TerrainCooker.cs` → `Tools/TerrainCooker`(`Zen-TerrainCooker.exe`) | payload(ZTFS。**既定値省略** = C# 既定と一致させる)+bulk → `TerrainProduct`。EXR=`ImageExr`、PNG=`ZnImage/HeightmapDecode.h DecodePngGray16`(8bit は ×257) |
+| product | `TerrainCook/Public/ZnTerrainCook/TerrainProduct.h` | `TerrainProduct{origin, spacing, heightOffset/Scale, sectors, lodCount, nodes[], layers[], physicsChunk, rootCount}` / `TerrainNodeRecord{lod, gridX/Z, min/maxHeight, heightChunk, materialChunk, childBase}` |
+| 純関数 | `TerrainBuild.h/.cpp` | Decode / Slice / Downsample / Quantize / BuildTerrainNodes(テスト: `TerrainCookTests`) |
+| runtime | `Engine/Assets/ResTerrain.h` | product を view として保持。ノード bulk は遅延読み(`ReadNodeHeights`)、物理高さは初回常駐 |
+| component | `Engine/Components/TerrainComponent.h` | `_terrain`(TResourcePtr)/`_collisionEnabled`/`_lodDistanceScale`。エディタの Add Component に自動列挙 |
+
+`childBase` 規約: 子 (2x+dx, 2z+dz) = `childBase + dz*gridW(lod-1) + dx`(gridW(l) = ceil(sectorsX / 2^l))。`ResTerrain::ChildIndex` に閉じる。
+
+## 3. 描画(Renderer)
+**ノード = 通常の meshlet インスタンス**。既存の cull / VisBuffer ラスタ / resolve / CSM / picking を無改造で流用する。
+- `MeshInstance::vertexBufferOverrideSrv` + `overrideBounds`(`MeshFeature::SetVertexBufferOverride`): 非スキンの頂点差し替え(flags 不変)。`MeshletScene` が record の vertexBufferSrv と球を差し替える。
+  レガシー補助パス(selection/wireframe/velocity、`r.VisBuffer 0` の G-Buffer/shadow)も override 頂点を読む(`MeshFeature::CollectDrawPackets`。2026-08-30 Ocean M0 で追加。共有トポロジの index buffer は実データなので正しい格子が描かれ、外見は Default マテリアル)。
+- `TerrainRenderResource`(`RenderTerrainSystem` が Guid+世代キーで所有・全シーン共有): ノード別 R16/R8 テクスチャ(全ノード常駐)、層テーブル(raw SRV)、ノード別 32B パラメータブロック(`TerrainNodeParamsGpu` を `MaterialSystem::RegisterBlock`)、**LOD 段ごとの共有トポロジ mesh**(`Private/Resources/GridTopology.h` `BuildGridTopology`。Ocean と共有。32×32 パッチ × 9×9 頂点 = 1024 meshlet × 81v/128t、`lodCount=1`・cullInfo なし=v2 経路が全 meshlet を予約、cone=127 で無効、meshlet 球は xz 正確・y は地形の全高範囲)。quad の対角は (x,z)→(x+1,z+1) で、Jolt `HeightFieldShape` の分割と同じ(`PhysicsWorldTest.HeightFieldQuadDiagonalMatchesRenderGrid` が鞍型 quad のレイキャストで固定)。描画と物理の面が quad 内で一致する。
+- `TerrainFeature`(SkinningFeature 同型): CPU quadtree cut(距離 < ノード辺長 × lodDistanceScale で分割、4 子 resident、ノード予算 `kMaxActiveNodes=96`)→ 隣接 LOD 差 ≤1 を粗い側の追加分割で収束 → cut 差分を `MeshFeature::AcquireMesh/ReleaseMesh` で反映。cut は純関数 `ZnRenderer/TerrainCut.h`(`ComputeTerrainCut` / `ComputeTerrainEdgeLodDelta`。RendererTests `TerrainCut.*` が被覆・予算・LOD 差・非 2 冪セクタ数を固定)。**併合ヒステリシス** `kMergeHysteresis=1.1`: 直前 cut で分割済みのノードは 距離 < 辺長 × scale × 1.1 まで分割を維持(境界往復での毎フレーム再生成を防ぐ。判定は「自分も祖先も直前 cut に無い」= 孫まで割れていても分割済み)。
+  **ジオモーフ**(`ZnRenderer/TerrainMorph.h` = CPU 参照実装、`TerrainVertexGen.slang` が同じ規則を GPU で評価): 頂点は LOD 段 k(0 = 自分、1 = 親…)の格子の「奇数点」で、段 k+1 の隣接 2 点(x / z / 対角 (x-s,z-s)→(x+s,z+s) = トポロジと Jolt の対角)の**表示高さ**の平均へ m_k = saturate((d − 0.6·E_k)/(0.4·E_k))(E_k = 2 × 段 k の分割距離 = 併合距離)で寄る。段 k+1 の点も同じ規則で再帰的に決まる(親も祖父へ寄っている = 連鎖)ので「子が m=1 で見せる形 = 親が今見せている形」が厳密に成り立ち、分割/併合のどちらでも形が飛ばない。隣が 1 段粗い辺の段 0 の奇数点は m_0 = 1(従来の吸着)。規則は位置とカメラだけの関数なので、同 LOD / 1 段粗い隣ノードの共有点で値が一致する(亀裂なし。RendererTests `TerrainMorph.*` が固定)。法線も同じ木の重みで各段の中央差分法線を合成。CS の再生成はノード AABB で段ごとの m が 0/1 に確定しないノード(混在)だけ毎フレーム、確定ノードは状態変化時のみ(`TerrainActiveNode::morphSignature`)。ノード VB(32B ヘッダ + 82,944×16B ≈ 1.33MB)はプールから貸与。ヘッダ(bias/step)は `ComputeMeshVertexQuantization(ノード AABB)` で CPU が書く。
+- `Passes/TerrainVertexGen.slang`(CS、group=パッチ、81 スレッド): 表示高さ+法線 = ジオモーフ木の評価(`EvaluateDisplayed`。辺吸着は m_0=1 として同じ木に含まれる。同 LOD の隣ノードのテクスチャも読んで境界の法線を両側差分にする)→ 接線(+X 射影、handedness −1 = bitangent は +Z)→ `EncodeOctNormalSnorm16/EncodeTangentFrame`(`MeshVertex.slang` に追加。C++ `MeshVertexPack.h` と対称)→ 16B パック。
+- `Passes/TerrainResolve.slang`(PS、1 バケット): `VisBufferResolvePixelStage<TerrainMaterial>`。`paramOffset` → `TerrainNodeParams`(matId SRV / 層テーブル SRV / ノード原点・サイズ)→ 4 近傍 ID → 層サンプル(ワールド XZ タイリング。`ctx.positionDdxWS/DdyWS` からの**明示勾配**で `sampleBindless2DGrad`)→ 高さブレンド。層の**法線マップ**は接空間でブレンドし、タイリング UV の接空間(T = +X、B = +Z を幾何法線に射影)で摂動する。
+- パイプライン接続: `RenderPipeline::CollectDrawLists` で Skinning の直後・`meshletScene->Update` の前に `UpdateLod` → `AddPasses`(フレームグローバル契約: 最初の view だけ)。
+- RT: `RayTracingScene` は override インスタンスをスキップ(共有トポロジのダミー VB に BLAS が集約される誤描画防止)。per-node BLAS は M4。
+
+## 4. 結線
+- `RenderSceneBinder::SyncTerrain`(`Kind::Terrain`): `ResTerrain` 解決 → `RenderResourceBridge::ResolveTerrain`(全ノード bulk を読んで `TerrainRenderView` を詰め、層テクスチャを bindless 化)→ `TerrainFeature::Acquire`。pickingId は entity 単位(全ノード同 ID)。選択アウトラインはノード instance へ伝播。
+- `WorldPhysicsAttachment::TryBindTerrain`(collider 無しの entity で StaticMesh より先): `PhysicsHeights()` をセクタ単位に `PhysicsShapeType::HeightField` Body 化(`_terrainBodies`)。
+
+## 5. 制限(MVP)と次
+- 全ノードのテクスチャを常駐(2km 地形で ~45MB)。ストリーミングは M4。
+- entity transform は平行移動のみ(回転/スケール無視)。
+- シャドウはメインカメラの cut を描く。RT 非対応。VT 無し(近傍 4 サンプル直接合成)。
+- EXR は寸法を C# で読まない(cook が決める)。
+- 未対応(AAA 差分・2026-09-05 時点): LOD 選択のフラスタム考慮/スクリーン誤差基準、ストリーミング(全ノード常駐)、描画側の穴(物理は FLT_MAX で対応済み)、地形の RT(BLAS)、層のアンチタイリング(マクロバリエーション/遠景焼き込み)、層数可変。
+- 次: M2 = IPC ブラシ編集(`PlacementRayFromUv` → ハイトフィールド交点 → 層テクスチャ更新 → dirty ノード再生成)。
+
+## 6. 検証
+- `Zen-TerrainCookTests.exe`(スライス境界共有 / 間引きの親格子一致 / ノード構築の決定性 / 量子化 / R16 デコード / product round-trip)。
+- `Zen-PhysicsTests.exe --gtest_filter=PhysicsWorldTest.DynamicSphereRestsOnHeightField`。
+- エディタ: Content Browser「New Asset → Terrain」→ ダブルクリックでタブ → 「Import Heightmap…」(.exr/.png/.r16)→ 保存 → Add Component `TerrainComponent` → `_terrain` にアセットをセット → ビューポートで LOD 段切替(wireframe)。CLI: `zen terrain.import-heightmap <asset> <file> [--material-ids <png>]`。

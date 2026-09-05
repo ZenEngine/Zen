@@ -3,6 +3,7 @@
 #include <ZnRenderer/GpuSkyAtmosphere.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Math/Vector3.h>
 #include <cstdint>
 
 namespace zen
@@ -21,6 +22,9 @@ namespace zen
 	class ZNRENDERER_API SkyAtmosphereFeature final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"SkyAtmosphereFeature" };
+
 		// LUT 解像度(シェーダ側の想定と合わせる。AP は kApVolumeResolution=32 固定)。
 		static constexpr uint32_t kTransmittanceLutWidth{ 256 };
 		static constexpr uint32_t kTransmittanceLutHeight{ 64 };
@@ -43,6 +47,15 @@ namespace zen
 
 		[[nodiscard]] bool IsActive() const noexcept { return _active; }
 		[[nodiscard]] const SkyAtmosphereParams& Parameters() const noexcept { return _params; }
+
+		/**
+		* 太陽方向の大気透過率(CPU 積分。GPU の透過率 LUT = Common.slang IntegrateOpticalDepth と同式・40 サンプル)。
+		* 海洋 forward / 不透明ライティングの太陽項に掛けて、夕日で太陽が赤く暗くなる(スカイと同じ大気で整合)。
+		* sunDirectionWorld = 太陽へ向かう方向(Y-up)。altitudeKm = 受光点の海抜。太陽が地平線下なら 0
+		* (地平線 ±0.5° で滑らかに落とす)。大気非アクティブ時は呼ばず 1 を使うこと。
+		*/
+		[[nodiscard]] static Vector3f ComputeSunTransmittance(const SkyAtmosphereParams& params,
+			const Vector3f& sunDirectionWorld, float altitudeKm) noexcept;
 
 		//--- RenderPipeline が pull する PSO 群。
 		[[nodiscard]] rhi::PipelineHandle TransmittanceLutPipeline() const noexcept { return _transmittanceLutPipeline; }

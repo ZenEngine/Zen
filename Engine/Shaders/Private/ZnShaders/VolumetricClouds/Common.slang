@@ -1,77 +1,123 @@
 module "ZnShaders.VolumetricClouds.Common";
 
-// ボリューメトリック雲(Nubis2 "NUBIS EVOLVED" SIGGRAPH 2022 / Nubis3 "Nubis Cubed" SIGGRAPH 2023 の
-// Skies / Vertical Profile Model 準拠)。座標系は SkyAtmosphere と同じ「スカイ空間」(惑星中心原点・Z-up・km)。
-//
-// 資料から取得した式(verbatim):
-//   dimensional_profile = vertical_profile * cloud_coverage
-//   cloud_density       = saturate(cloud_noise_composite - (1.0 - dimensional_profile))
-//   wispy_noise         = lerp(noise.r, noise.g, dimensional_profile)
-//   billowy_noise       = lerp(noise.b * 0.3, noise.a * 0.3, pow(dimensional_profile, 0.25))
-//   noise_composite     = lerp(wispy_noise, billowy_noise, type)
-//   ms_volume           = Remap(dimensional_profile * step, 0.1, 1, 0, 1) * pow(coverage * type, 0.25)
-//                         * pow(attenuated_light, msDepthPower) * pow(height_fraction, msHeightPower)
-//   ambient_scattering  = pow(1.0 - dimensional_profile, 0.5)
-//   Direct = Transmittance * Phase1 + ms_volume * Phase2,  LightEnergy = Direct + Ambient
-// NDF(Nubis Data Fields): coverage / bottom type / top type / 高さ変化を 2D マップで持ち、
-// 雲頂の高さがサンプルごとに変わる(Horizon の空の多様性の源)。
+import ZnShaders.SkyAtmosphere.Common; // gSkyLinearClampSampler(s2) / RaySphere 等は本モジュール側で定義
 
-// 全パス共有の GPU 定数(C++ は各パスの b2 へネストして upload する)。
+// ボリューメトリック雲 "Skies": Nubis Evolved(SIGGRAPH 2022)の Vertical Profile Model + 2.5D cirrus を骨格に、
+// Nubis³(SIGGRAPH 2023)のノイズ/サンプラ改良を取り込む。座標系は SkyAtmosphere と同じスカイ空間
+// (惑星中心原点・Z-up・km)。資料の式は verbatim、逸脱は各所に明記。
+//
+// NDF(Nubis Data Fields, 2022 p17-20, p64): 16km × 16km の 2D フィールド。
+//   Vertical Profile Model: Min Height, Max Height(0..1 → [layerMinKm, layerMaxKm]), Coverage, Bottom Type, Top Type
+//   2.5D(cirrus):           Coverage, Type
+//   本実装の格納: ndfA = (coverage, bottomType, topType, minHeight01)、ndfB = (maxHeight01, cirrusCoverage, cirrusType, influenceMask)
+//   NDF 生成器(手続き・毎フレーム)と Influence NDF(外部テクスチャ + マスク)を mask でブレンド(2022 p74-76)。
+// 密度(2022 p28-34, 2023 p95-118):
+//   vertical_profile     = TopTypeLUT(topType, h) × BottomTypeLUT(bottomType, h)
+//   dimensional_profile  = vertical_profile × cloud_coverage
+//   wispy_noise          = lerp(noise.r, noise.g, dp)
+//   billowy_noise        = lerp(noise.b × 0.3, noise.a × 0.3, pow(dp, 0.25))
+//   noise_composite      = lerp(wispy_noise, billowy_noise, detail_type)
+//   cloud_density        = saturate(noise_composite - (1 - dp))
+//   近距離は二重折り返し高周波(hhf)へブレンド(2023 p113-114)、風はノイズと NDF の両方をスクロール(2022 p37)。
+
 public struct VolumetricCloudsConstants
 {
-    // スカイ空間の clip→world 逆行列(列)。SkyAtmosphereConstants と同じ構成。
     public float4 skyInvViewProjCol0;
     public float4 skyInvViewProjCol1;
     public float4 skyInvViewProjCol2;
     public float4 skyInvViewProjCol3;
 
-    public float3 cameraPosKm;      // カメラ位置(スカイ空間 km)
-    public float bottomRadiusKm;    // 惑星半径
+    public float3 cameraPosKm;
+    public float bottomRadiusKm;
 
-    public float3 sunDirection;     // 太陽へ向かう方向(スカイ空間・正規化)
-    public float cloudBottomKm;     // 雲層の下端高度(地表から km。NDF の min height 基準)
+    public float3 sunDirection;      // 太陽へ向かう方向(スカイ空間)
+    public float layerMinKm;         // NDF Min/Max Height 0..1 が写る高度範囲(2022: 256m〜2048m)
 
-    public float3 sunIlluminance;   // 太陽イルミナンス
-    public float cloudTopKm;        // 雲層の上端高度の上限(NDF の高さ変化がここまで持ち上げる)
+    public float3 sunIlluminance;
+    public float layerMaxKm;
 
     public float2 screenResolution;
-    public float coverage;          // 全体の雲量バイアス [0,1]
-    public float cloudType;         // 雲タイプのバイアス [0,1](0=層雲/wispy 寄り 1=積雲/billowy 寄り)
+    public float cirrusAltitudeKm;   // 2.5D cirrus の高度(2022: 範囲の上端 2048m)
+    public float ndfExtentKm;        // NDF の 1 辺(16km)
 
-    public float noiseScale;        // ノイズ合成テクスチャの周波数(1/km)
-    public float msDepthPower;      // 多重散乱の深さ項 pow(attenuated_light, p)
-    public float msHeightPower;     // 多重散乱の高さ項 pow(height_fraction, p)
-    public float extinction;        // 消散係数の最大値(1/km。密度→ステップ不透明度の変換)
+    public float3 windOffsetKm;      // 風のスクロール(km。ノイズと NDF の両方)
+    public float noiseScale;         // 128^3 ノイズの周波数(1/km)
 
-    public float ambientStrength;   // 環境光の強さ(太陽イルミナンス比)
-    public float phasePrimaryG;     // 一次散乱 HG の g(強い前方)
-    public float phaseSecondaryG;   // 二次(多重)散乱 HG の g(広い)
-    public float maxMarchKm;        // レイマーチ距離の上限(km)
+    public float hhfDistanceKm;      // この距離未満で二重折り返し高周波へブレンド(2023: 150m)
+    public float mipDistanceScale;   // mip = log2(1 + dist × これ)(2023 p96)
+    public float extinction;         // 密度 1 の消散係数(1/km)
+    public float billowyScale;       // billowy の 0.3 係数への倍率(1 = 資料どおり。逸脱用)
 
-    public uint stepCount;          // ビューレイの最大反復数
-    public uint noiseIndex;         // ノイズ合成 128^3 RGBA8(R/G=wispy 低/高, B/A=billowy 低/高)
-    public uint weatherMapIndex;    // NDF 512^2 RGBA8(R=coverage, G=bottomType, B=topType, A=高さ変化)
-    public uint depthTextureIndex;  // シーン深度(R32_Float, reverse-Z)
+    public float phaseForwardG;      // 2 ローブ HG の前方 g(0.7)。オクターブごとに msEccentricity 倍
+    public float phaseBackwardG;     // 同 後方 g(-0.2。順光で雲全体が明るくなる)
+    public float phaseLobeMix;       // 後方ローブの重み(0.5)
+    public float msDepthPower;       // cMultipleScatteringDepthPower
 
-    public uint debugMode;          // 0=通常 2=dimensional profile 3=noise composite 4=density(白黒可視化)
-    public uint skyIrradianceShIndex; // 空の放射照度 SH9(raw バッファ SRV)。無効=太陽色フォールバック
-    public uint transmittanceLutIndex; // 大気透過率 LUT の SRV(0xFFFFFFFF = 無効 → 透過率 1)
-    public float topRadiusKm;       // 大気上端半径(透過率 LUT のパラメータ化に使う)
+    public float msHeightPower;      // cMultipleScatteringHeightPower
+    public float ambientStrength;
+    public float groundAlbedo;       // 地面バウンス(資料外: 空 SH + 地面)
+    public float lightEnergyScale;   // 直射エネルギー倍率(art)
+
+    public uint baseNoiseIndex;      // 128^3 RGBA8: R=LF Curly-Alligator, G=HF Curly-Alligator, B=LF Alligator, A=HF Alligator
+    public uint ndfAIndex;           // 生成 NDF A
+    public uint ndfBIndex;           // 生成 NDF B
+    public uint vpLutIndex;          // 128^2 RG: R=TopType LUT(x=type, y=height), G=BottomType LUT
+
+    public uint cirrusTexIndex;      // 512^2 RGB: cr_streaky / cr_wispy / cr_round
+    public uint depthTextureIndex;
+    public uint skyIrradianceShIndex;
+    public uint transmittanceLutIndex;
+
+    public uint aerialPerspectiveLutIndex;
+    public uint debugMode;           // 0 通常 2 dimensional profile 3 noise composite 4 density
+    public uint resolutionDivisor;   // 1/2/4(2022: 4 = 4x4 の 1/16 更新)
+    public uint subPixelIndex;
+
+    public float topRadiusKm;
+    public float noiseTexelKm;
+    public float timeSeconds;
+    public float maxMarchKm;
+
+    public uint stepCountZenith;     // 2022 PS5: 96
+    public uint stepCountHorizon;    // 2022 PS5: 180
+    public uint lightSampleCount;    // 2022 PS5: 10
+    public float lightMarchKm;       // 2022: 256m
+
+    public float cirrusScaleKm;      // cirrus テクスチャ 1 タイル長
+    public float precipitation;      // 天候: 吸収増(2015 由来。資料外)
+    public float rainAbsorption;
+    public float ambientOcclusionScale; // 2023 p144 の exp(-summed_ambient_density) に掛ける係数(物理光学的深さだと雲底が真っ黒になる)
+
+    // 太陽/天頂方向の密度和グリッド(2023 p123-124: 先頭 2 サンプル以降を 256x256x32 の事前計算から引く)。
+    public float3 sunGridOriginKm;   // 読み側グリッドの XY 中心(スカイ空間 km。z 未使用)
+    public float sunGridExtentKm;    // XY の 1 辺
+
+    public uint sunGridIndex;        // RG16F 3D SRV(R=太陽方向 od、G=天頂方向 od。消散係数込み)
+    public uint sunGridValid;        // 0 = 未完成(明示サンプルへフォールバック)
+    public float sunGridMinZKm;      // グリッド生成時の層下端/上端(z 軸の写像)
+    public float sunGridMaxZKm;
+
+    public float coarseStepScale;    // 粗ステップの倍率(1 = 粗/細切替なし)。2022 型の dp 判定は安価なので既定 1(実測で逆効果)
+    // 多重散乱オクターブ(消散・寄与・位相偏心を段階的に弱めた項の和。厚い雲の内部を柔らかく明るくする)
+    public uint msOctaves;           // 1 = オクターブなし(2022 の Beer-Lambert × 位相のみ)
+    public float msAttenuation;      // オクターブごとの光学的深さ倍率(a)
+    public float msContribution;     // オクターブごとの寄与倍率(b)
+
+    public float msEccentricity;     // オクターブごとの HG g 倍率(c)
+    public float stepLodScale;       // ステップ長由来の noise LOD(mip = log2(step / 2texel) × これ。0 = 無効)。遠景の大ステップで粒立ちを抑える
+    public float ndfTexelKm;         // NDF 1 テクセルの一辺 km(= ndfExtentKm / 解像度)。ステップ長由来の NDF LOD に使う
+    public float pad1;
 };
 
-// デバッグ可視化モード(r.VolumetricClouds の値)。
 public static const uint kCloudDebugDimensionalProfile = 2;
 public static const uint kCloudDebugNoiseComposite = 3;
 public static const uint kCloudDebugDensity = 4;
 
-// GlobalRootSignature の静的サンプラ s3 = LinearWrap(ノイズ/NDF はタイル前提。トライリニア)。
 public SamplerState gCloudLinearWrapSampler : register(s3);
+// LinearClamp(s2)は SkyAtmosphere.Common の gSkyLinearClampSampler を共用(同一レジスタの二重宣言は不可)。
 
-// レイ方向復元用の逆射影深度(SkyAtmosphere の kSkyRayDirectionDepth と同じ理由)。
 public static const float kCloudRayDirectionDepth = 0.00001;
-
-// 空領域判定のしきい値(資料: "Test if this is empty space and exit" を dimensional profile で行う)。
-public static const float kDimensionalProfileThreshold = 0.01;
+public static const float kDimensionalProfileThreshold = 0.005; // density_threshold(2022 p91)
 
 public float3 CloudUnprojectClip(VolumetricCloudsConstants c, float3 clip)
 {
@@ -82,21 +128,8 @@ public float3 CloudUnprojectClip(VolumetricCloudsConstants c, float3 clip)
     return h.xyz / h.w;
 }
 
-public float Remap(float value, float oldMin, float oldMax, float newMin, float newMax)
-{
-    return newMin + (saturate((value - oldMin) / (oldMax - oldMin)) * (newMax - newMin));
-}
+// Remap / HenyeyGreenstein(2022 p48 verbatim・1/4π 正規化)は ZnShaders.Core.Math の Remap / HenyeyGreensteinPhase が正典。
 
-// Henyey-Greenstein 位相関数(NubisEvolved 掲載のコードと同形)。
-public float HenyeyGreenstein(float cosTheta, float g)
-{
-    const float g2 = g * g;
-    const float denom = 1.0 + g2 - 2.0 * g * cosTheta;
-    const float invSqrt = rsqrt(max(denom, 0.0001));
-    return (1.0 - g2) * invSqrt * invSqrt * invSqrt * (1.0 / (4.0 * 3.14159265));
-}
-
-// レイと球(中心=原点)の交点。x=近, y=遠。交差しなければ両方 -1。
 public float2 RaySphere(float3 origin, float3 dir, float radius)
 {
     const float b = dot(origin, dir);
@@ -110,119 +143,196 @@ public float2 RaySphere(float3 origin, float3 dir, float radius)
     return float2(-b - s, -b + s);
 }
 
-/** 密度サンプルの結果(ライティングが dimensional profile 等を再利用する)。 */
-public struct CloudSample
+public uint2 CloudSubPixelOffset(uint subPixelIndex, uint divisor)
 {
-    public float density;            // [0,1]
-    public float dimensionalProfile; // vertical_profile × coverage
-    public float coverage;           // NDF 由来の雲量
-    public float type;               // 0=wispy(層雲) 1=billowy(積雲)。高さで bottom/top をブレンド済み
-    public float heightFraction;     // NDF の min/max 高さ間の正規化高度 [0,1]
+    if (divisor <= 1u)
+    {
+        return uint2(0u, 0u);
+    }
+    if (divisor == 2u)
+    {
+        static const uint2 kOrder4[4] = { uint2(0u, 0u), uint2(1u, 1u), uint2(1u, 0u), uint2(0u, 1u) };
+        return kOrder4[subPixelIndex & 3u];
+    }
+    static const uint2 kOrder16[16] = {
+        uint2(0u, 0u), uint2(2u, 2u), uint2(2u, 0u), uint2(0u, 2u),
+        uint2(1u, 1u), uint2(3u, 3u), uint2(3u, 1u), uint2(1u, 3u),
+        uint2(1u, 0u), uint2(3u, 2u), uint2(3u, 0u), uint2(1u, 2u),
+        uint2(0u, 1u), uint2(2u, 3u), uint2(2u, 1u), uint2(0u, 3u),
+    };
+    return kOrder16[subPixelIndex & 15u];
+}
+
+/** NDF サンプル(2 テクスチャ)。 */
+public struct CloudNdf
+{
+    public float coverage;
+    public float bottomType;
+    public float topType;
+    public float minHeightKm;   // 絶対高度(地表から)
+    public float maxHeightKm;
+    public float cirrusCoverage;
+    public float cirrusType;
 };
 
-// Vertical Profile: NDF の bottom/top type で下端/上端の形を変える高度カーブ。
-// (資料はカーブ画像のみのため、描かれた層雲/層積雲/積雲プロファイルのパラメトリック近似。)
-public float GetVerticalProfile(float heightFraction, float bottomType, float topType)
+// NDF は風でスクロールする(2022 p37: ノイズと NDF 両方)。
+// lod: NDF の mip(0 = 31m テクセル)。地平線帯ではステップ長が数百 m になり、mip 0 のまま点でサンプルすると
+// coverage が行ごとにばらつき横縞/ブロック状のノイズになる。ステップ長に合わせた mip で平均を読む。
+public CloudNdf SampleCloudNdf(VolumetricCloudsConstants c, Texture2D<float4> ndfA, Texture2D<float4> ndfB, float2 posXyKm, float lod)
 {
-    // 下端: 実際の積雲の雲底は凝結高度で「平ら」= 急峻に立ち上がる。
-    const float bottomWidth = lerp(0.02, 0.08, bottomType);
-    const float bottom = saturate(heightFraction / bottomWidth);
-    // 上端: type が大きいほど高くまで密度が残る(積雲の塔)。層雲は低い位置で切れる。
-    const float topStart = lerp(0.2, 0.8, topType);
-    const float top = 1.0 - pow(saturate((heightFraction - topStart) / max(1.0 - topStart, 0.001)),
-        lerp(1.6, 2.4, topType));
-    return saturate(bottom * top);
+    const float2 uv = (posXyKm - c.windOffsetKm.xy) / max(c.ndfExtentKm, 0.001);
+    const float4 a = ndfA.SampleLevel(gCloudLinearWrapSampler, uv, lod);
+    const float4 b = ndfB.SampleLevel(gCloudLinearWrapSampler, uv, lod);
+    CloudNdf n;
+    n.coverage = a.r;
+    n.bottomType = a.g;
+    n.topType = a.b;
+    n.minHeightKm = lerp(c.layerMinKm, c.layerMaxKm, a.a);
+    n.maxHeightKm = lerp(c.layerMinKm, c.layerMaxKm, b.r);
+    n.cirrusCoverage = b.g;
+    n.cirrusType = b.b;
+    return n;
+}
+
+/** 密度サンプルの結果。 */
+public struct CloudSample
+{
+    public float density;
+    public float dimensionalProfile;
+    public float coverage;
+    public float type;           // topType(ms_volume の coverage×type に使う)
+    public float detailType;     // ノイズ合成の wispy→billowy ブレンド
+    public float heightFraction;
+};
+
+// Vertical Profile = TopType LUT × BottomType LUT(2022 p28)。
+public float CloudVerticalProfile(Texture2D<float4> vpLut, float topType, float bottomType, float h)
+{
+    const float top = vpLut.SampleLevel(gSkyLinearClampSampler, float2(topType, h), 0.0).r;
+    const float bottom = vpLut.SampleLevel(gSkyLinearClampSampler, float2(bottomType, h), 0.0).g;
+    return top * bottom;
 }
 
 /**
-* NDF(ウェザーマップ)+ Vertical Profile から dimensional profile を得る(ノイズ読みなしの安価版。
-* 資料どおり空領域判定はこれだけで行う: coverage 1 read + profile、ノイズは雲の中でだけ読む)。
-* posKm はスカイ空間。
+* Dimensional profile(ノイズ読みなし。2022 p90-91 の空領域判定と同じ 3 read)。
 */
 public CloudSample SampleCloudProfile(
     VolumetricCloudsConstants c,
-    Texture2D<float4> weatherMap,
-    float3 posKm)
+    Texture2D<float4> ndfA,
+    Texture2D<float4> ndfB,
+    Texture2D<float4> vpLut,
+    float3 posKm,
+    float ndfLod)
 {
     CloudSample s;
     s.density = 0.0;
     s.dimensionalProfile = 0.0;
     s.coverage = 0.0;
     s.type = 0.0;
+    s.detailType = 0.0;
     s.heightFraction = 0.0;
 
-    // NDF: R=coverage, G=bottomType, B=topType, A=高さ変化(雲頂を持ち上げる)。
-    const float2 ndfUv = posKm.xy * (1.0 / 16.0); // 資料: NDF は 16km × 16km マッピング
-    const float4 ndf = weatherMap.SampleLevel(gCloudLinearWrapSampler, ndfUv, 0.0);
-
-    // 雲量: パラメータでバイアス(coverage=0 で雲なし、1 で全面)。
-    const float coverage = saturate(Remap(ndf.r, saturate(1.0 - c.coverage), 1.0, 0.0, 1.0));
-    if (coverage <= 0.0)
+    const CloudNdf n = SampleCloudNdf(c, ndfA, ndfB, posKm.xy, ndfLod);
+    if (n.coverage <= 0.0 || n.maxHeightKm <= n.minHeightKm + 0.001)
     {
         return s;
     }
-
-    // サンプルごとの雲層: 下端は cloudBottomKm、上端は NDF の高さ変化で cloudTopKm まで持ち上がる
-    // (雲底は平ら・雲頂が変化する=実際の雲と Horizon の空の見た目)。
-    const float minKm = c.bottomRadiusKm + c.cloudBottomKm;
-    const float maxKm = c.bottomRadiusKm + lerp(c.cloudBottomKm + 0.5, c.cloudTopKm, ndf.a);
-    const float heightFraction = (length(posKm) - minKm) / max(maxKm - minKm, 0.001);
-    if (heightFraction <= 0.0 || heightFraction >= 1.0)
+    const float altitudeKm = length(posKm) - c.bottomRadiusKm;
+    const float h = (altitudeKm - n.minHeightKm) / (n.maxHeightKm - n.minHeightKm);
+    if (h <= 0.0 || h >= 1.0)
     {
         return s;
     }
-
-    // タイプ: bottom/top を高度でブレンドし、パラメータでバイアス。
-    const float type = saturate(lerp(ndf.g, ndf.b, heightFraction) + (c.cloudType * 2.0 - 1.0));
-
-    s.coverage = coverage;
-    s.type = type;
-    s.heightFraction = heightFraction;
-    s.dimensionalProfile = GetVerticalProfile(heightFraction, ndf.g, ndf.b) * coverage;
+    s.coverage = n.coverage;
+    s.type = n.topType;
+    s.heightFraction = h;
+    // ノイズ合成の wispy→billowy: 高さで billowy へ(2022 p33)。bottom type 0 = 底が濃い wispy(p20)。
+    s.detailType = saturate(Remap(h, 0.0, 0.55, 0.0, 1.0) * lerp(1.0, 0.6, n.bottomType) + n.topType * 0.25);
+    s.dimensionalProfile = CloudVerticalProfile(vpLut, n.topType, n.bottomType, h) * n.coverage;
     return s;
 }
 
+public CloudSample SampleCloudProfile(
+    VolumetricCloudsConstants c, Texture2D<float4> ndfA, Texture2D<float4> ndfB, Texture2D<float4> vpLut, float3 posKm)
+{
+    return SampleCloudProfile(c, ndfA, ndfB, vpLut, posKm, 0.0);
+}
+
+public CloudNdf SampleCloudNdf(VolumetricCloudsConstants c, Texture2D<float4> ndfA, Texture2D<float4> ndfB, float2 posXyKm)
+{
+    return SampleCloudNdf(c, ndfA, ndfB, posXyKm, 0.0);
+}
+
+/** ステップ長(km)に対する NDF の mip: 1 ステップが NDF の 2 テクセルを超えたら平均側へ。 */
+public float CloudNdfLodForStep(VolumetricCloudsConstants c, float stepKm)
+{
+    return max(log2(max(stepKm / max(2.0 * c.ndfTexelKm, 1.0e-4), 1.0)), 0.0);
+}
+
+// 2023 p113: 二重折り返し高周波(3D ノイズを再サンプルせず高周波を得る)。
+float CloudHhfNoise(float4 noise, float detailType)
+{
+    const float hhfWisps = 1.0 - pow(abs(abs(noise.g * 2.0 - 1.0) * 2.0 - 1.0), 4.0);
+    const float hhfBillows = pow(abs(abs(noise.a * 2.0 - 1.0) * 2.0 - 1.0), 2.0);
+    return lerp(hhfWisps, hhfBillows, detailType);
+}
+
 /**
-* ノイズ合成(Nubis2/3): wispy(R/G)と billowy(B/A)を dimensional profile と type でブレンド。
-* 注: 資料(ボクセル法)の billowy には ×0.3 が付くが、あれは voxel 経路の
-* pow(…, 0.27) 整形とセットの定数で、Skies の density = sat(composite - (1-dp)) に使うと
-* 合成値が 0.3 以下へ潰れて billowy 雲が dp>0.7 の芯でしか出ない。本実装のノイズ分布では
-* フルレンジでブレンドする(逸脱点)。
+* ノイズ合成(2023 p95-114 / 2022 p33)。distanceKm = カメラからの距離(mip と hhf ブレンド)。
 */
 public float SampleNoiseComposite(
     VolumetricCloudsConstants c,
     Texture3D<float4> noiseTex,
     CloudSample s,
     float3 posKm,
-    float mipLevel)
+    float distanceKm,
+    float mipBias)
 {
-    const float3 uvw = posKm * c.noiseScale;
-    const float4 noise = noiseTex.SampleLevel(gCloudLinearWrapSampler, uvw, mipLevel);
+    const float3 p = posKm - c.windOffsetKm; // 2023 p95 / 2022 p37
+    const float mip = log2(1.0 + abs(distanceKm * c.mipDistanceScale)) + mipBias;
+    const float4 noise = noiseTex.SampleLevel(gCloudLinearWrapSampler, p * c.noiseScale, mip);
 
     const float wispyNoise = lerp(noise.r, noise.g, s.dimensionalProfile);
-    const float billowyNoise = lerp(noise.b, noise.a, pow(s.dimensionalProfile, 0.25));
-    return lerp(wispyNoise, billowyNoise, s.type);
+    const float billowyTypeGradient = pow(s.dimensionalProfile, 0.25);
+    const float billowyNoise = lerp(noise.b * 0.3, noise.a * 0.3, billowyTypeGradient) * c.billowyScale;
+    float composite = lerp(wispyNoise, billowyNoise, s.detailType);
+
+    // 近距離: 二重折り返し高周波へブレンド(2023 p114: 150m。Skies は hhfDistanceKm)。
+    const float hhfBlend = 1.0 - saturate(distanceKm / max(c.hhfDistanceKm, 0.001));
+    if (hhfBlend > 0.0)
+    {
+        composite = lerp(composite, CloudHhfNoise(noise, s.detailType) * lerp(1.0, 0.3 * c.billowyScale, s.detailType), hhfBlend);
+    }
+    return composite;
 }
 
 /**
-* 密度(資料の式そのまま): noise_composite を dimensional profile で「持ち上げ」る。
-* mipLevel は距離に応じて上げる(資料準拠。SampleLevel は最大 MIP へ自動クランプ)。
+* 密度(2022 p34): saturate(noise_composite - (1 - dimensional_profile))。
 */
 public float SampleCloudDensity(
     VolumetricCloudsConstants c,
     Texture3D<float4> noiseTex,
     inout CloudSample s,
     float3 posKm,
-    float mipLevel)
+    float distanceKm,
+    float mipBias)
 {
     if (s.dimensionalProfile <= kDimensionalProfileThreshold)
     {
+        s.density = 0.0;
         return 0.0;
     }
-
-    const float noiseComposite = SampleNoiseComposite(c, noiseTex, s, posKm, mipLevel);
-
-    // cloud_density = saturate(noise_composite - (1 - dimensional_profile))
-    s.density = saturate(noiseComposite - (1.0 - s.dimensionalProfile));
+    const float composite = SampleNoiseComposite(c, noiseTex, s, posKm, distanceKm, mipBias);
+    s.density = saturate(composite - (1.0 - s.dimensionalProfile));
     return s.density;
+}
+
+public float SampleNoiseComposite(VolumetricCloudsConstants c, Texture3D<float4> noiseTex, CloudSample s, float3 posKm, float distanceKm)
+{
+    return SampleNoiseComposite(c, noiseTex, s, posKm, distanceKm, 0.0);
+}
+
+public float SampleCloudDensity(VolumetricCloudsConstants c, Texture3D<float4> noiseTex, inout CloudSample s, float3 posKm, float distanceKm)
+{
+    return SampleCloudDensity(c, noiseTex, s, posKm, distanceKm, 0.0);
 }

@@ -11,6 +11,7 @@
 #include <ZnCore/Functional/InplaceFunction.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace zen
 {
@@ -151,6 +152,9 @@ namespace zen
 		/** StaticMesh 内包コリジョンの結線を試みる(リソース未ロードなら pending 登録して false)。 */
 		bool TryBindStaticMesh(Entity& entity, EntityId id);
 
+		/** Terrain(HeightField。セクタ = 1 Static Body)の結線を試みる(未ロードなら pending)。 */
+		bool TryBindTerrain(Entity& entity, EntityId id);
+
 		/** pending(メッシュ未ロードで結線できなかったエンティティ)の再試行。Step() 冒頭で呼ぶ。 */
 		void RetryPendingMeshBindings();
 
@@ -159,6 +163,7 @@ namespace zen
 		Settings _settings{};
 		PhysicsWorld _physics;
 		std::unordered_map<uint64_t, BodyBinding> _bindings{};        // EntityId raw → 剛体
+		std::unordered_map<uint64_t, std::vector<PhysicsBodyId>> _terrainBodies{}; // EntityId raw → 地形セクタ Body 群
 		std::unordered_map<uint64_t, CharacterBinding> _characters{}; // EntityId raw → 仮想キャラクター
 		std::unordered_set<uint64_t> _pendingMeshBindings{};          // メッシュロード待ちの結線
 

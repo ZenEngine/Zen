@@ -15,6 +15,13 @@ namespace ZenEditor.UI
         string TabTitle { get; }
 
         /// <summary>
+        /// 未保存の編集があるか。true の間タブ見出しの横に「*」が出る(保存状態の表示はここ一箇所。
+        /// シェルフ等に別の印は置かない)。変化は <see cref="INotifyPropertyChanged"/> で追従される。
+        /// 保存概念を持たないツール窓は既定(false)のままでよい。
+        /// </summary>
+        bool IsDirty => false;
+
+        /// <summary>
         /// このタブがアクティブな間に出すメニューバー項目(AvaloniaMenuFactory.BuildItems の結果等)。
         /// null = メニュー無し。変化は <see cref="INotifyPropertyChanged"/> で追従される。
         /// </summary>

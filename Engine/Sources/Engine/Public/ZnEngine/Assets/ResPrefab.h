@@ -18,7 +18,7 @@ namespace zen
 	*
 	* cook はネイティブの cook host(C++ の TypeInfo が形式の真実)。**シッピングで JSON を読むことはない**。
 	*/
-	class ResPrefab final : public Resource
+	class ResPrefab : public Resource
 	{
 	public:
 		/** wire 型 ID(.znasset ヘッダ assetTypeId)。'PRFB'。C# の [AssetType(0x50524642)] と一致。 */

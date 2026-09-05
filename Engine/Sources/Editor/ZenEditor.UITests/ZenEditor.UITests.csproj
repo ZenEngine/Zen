@@ -27,6 +27,11 @@
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <ProjectReference Include="..\ZenEditor.DataTable\ZenEditor.DataTable.csproj" />
+    <ProjectReference Include="..\ZenEditor.DataTableEditor\ZenEditor.DataTableEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
+    <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />
   </ItemGroup>
 
   <ItemGroup>

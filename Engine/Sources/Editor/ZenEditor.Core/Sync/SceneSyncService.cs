@@ -47,16 +47,41 @@ namespace ZenEditor.Core.Sync
         private int _cookQueued;
         private int _cookDone;
 
+        // エディタの一時非表示(目アイコン)。document に無い(Undo/Dirty 外)状態なので、別途購読して送る。
+        private readonly IEntityVisibilityService? _visibility;
+
         public SceneSyncService(ISceneSyncBridge bridge, TypeRegistry? schema = null,
             ISyncAssetPathResolver? assetPaths = null, SynchronizationContext? resolveContext = null,
-            IProgressService? progress = null)
+            IProgressService? progress = null, IEntityVisibilityService? visibility = null)
         {
             _bridge = bridge;
             _schema = schema;
             _assetPaths = assetPaths;
             _resolveContext = resolveContext;
             _progress = progress;
+            _visibility = visibility;
             _bridge.Received += OnReceived;
+            if (_visibility != null)
+            {
+                _visibility.EditorHiddenChanged += OnEditorHiddenChanged;
+            }
+        }
+
+        /// <summary>目アイコン(一時非表示)の変更 → ランタイムへ現在の 2 ビットを送る(document は触らない)。</summary>
+        private void OnEditorHiddenChanged(IReadOnlyList<EntityId> ids)
+        {
+            if (_document is not { } document)
+            {
+                return;
+            }
+            foreach (EntityId id in ids)
+            {
+                if (document.Index.TryGetEntity(id, out Entity entity))
+                {
+                    _bridge.Send(new SetEntityVisibilityMsg(
+                        NextStamp(ChangeOrigin.Editor), id, entity.Visible, _visibility!.IsEditorHidden(id)));
+                }
+            }
         }
 
         /// <summary>同期方向のモード(既定 Edit = Runtime 発を受けない)。</summary>
@@ -110,7 +135,12 @@ namespace ZenEditor.Core.Sync
         private void SendSpawnRecursive(EntityDocument document, Entity entity, EntityId parent)
         {
             int index = document.SiblingList(parent).IndexOf(entity);
-            _bridge.Send(new SpawnEntity(NextStamp(ChangeOrigin.Editor), entity.Id, parent, index, entity.Name));
+            _bridge.Send(new SpawnEntity(NextStamp(ChangeOrigin.Editor), entity.Id, parent, index, entity.Name, entity.Visible));
+            // 一時非表示(目アイコン)は Spawn に乗らない(永続でない)ので、スナップショットでは別途送る。
+            if (_visibility != null && _visibility.IsEditorHidden(entity.Id))
+            {
+                _bridge.Send(new SetEntityVisibilityMsg(NextStamp(ChangeOrigin.Editor), entity.Id, entity.Visible, true));
+            }
             SendComponents(entity);
             foreach (Entity child in entity.Children)
             {
@@ -440,6 +470,13 @@ namespace ZenEditor.Core.Sync
                     EntityId id = change.Entity;
                     return new ReparentEntityMsg(stamp, id, document.Index.ParentOf(id), document.IndexInParent(id));
                 }
+                case SceneChangeKind.VisibilityChanged:
+                {
+                    // 状態ベース(現在の永続フラグ+一時非表示を送る)。Invert 済みなので反転不要。
+                    EntityId id = change.Entity;
+                    return new SetEntityVisibilityMsg(stamp, id, document.GetEntity(id).Visible,
+                        _visibility?.IsEditorHidden(id) ?? false);
+                }
                 default:
                     return null; // ComponentChanged 等は未対応(将来)
             }
@@ -487,6 +524,7 @@ namespace ZenEditor.Core.Sync
             DestroyEntity m => new DeleteEntity(m.Id),
             RenameEntityMsg m => new RenameEntity(m.Id, m.Name),
             ReparentEntityMsg m => new ReparentEntity(m.Id, m.Parent, m.Index),
+            SetEntityVisibilityMsg m => new SetEntityVisible(m.Id, m.Visible), // 一時非表示はランタイム発では扱わない
             _ => null, // Begin/End は制御フレーム
         };
 
@@ -494,6 +532,10 @@ namespace ZenEditor.Core.Sync
         {
             _disposed = true; // 進行中の非同期解決の完了コールバックを無効化する
             _bridge.Received -= OnReceived;
+            if (_visibility != null)
+            {
+                _visibility.EditorHiddenChanged -= OnEditorHiddenChanged;
+            }
             if (_document != null)
             {
                 _document.Changed -= OnLocalChanged;

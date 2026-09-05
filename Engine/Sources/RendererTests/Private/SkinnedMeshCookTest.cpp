@@ -245,6 +245,24 @@ namespace
 		std::vector<MeshPointId> pointsA{};
 		std::vector<MeshPointId> pointsB{};
 
+		/** joint を 1 本(単位 inverse bind)追加する補助。 */
+		MeshSkinJointId AddIdentityJoint(uint64_t pathHash)
+		{
+			const float identity[12]{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+			return mesh.AddSkinJoint(pathHash, Span<const float>{ identity, 12 });
+		}
+
+		/** 全 point を joint 1 本へ全振り(単一影響)。 */
+		void BindAll(MeshSkinJointId joint)
+		{
+			for (uint32_t p = 0; p < mesh.GetPointCount(); ++p)
+			{
+				MeshPointSkinWeights w{};
+				(void)w.Add(joint, 1.0f);
+				mesh.SetPointSkinWeights(MeshPointId{ p }, w);
+			}
+		}
+
 		WeldFixture()
 		{
 			const Vector3f positions[3]{
@@ -267,14 +285,16 @@ TEST(SkinnedMeshCookTest, WeldingKeepsVerticesWithDifferentWeightsSeparate)
 {
 	WeldFixture fixture{};
 	// point 0..2(三角形A)= joint0 全振り / point 3..5(三角形B)= joint1 全振り。
-	std::vector<SkinWeight> pointWeights(6, SkinWeight{ .joints = { 0, 0, 0, 0 }, .weights = { 65535, 0, 0, 0 } });
-	for (size_t i = 3; i < 6; ++i)
+	const MeshSkinJointId joint0{ fixture.AddIdentityJoint(0x10) };
+	const MeshSkinJointId joint1{ fixture.AddIdentityJoint(0x20) };
+	for (uint32_t p = 0; p < 6; ++p)
 	{
-		pointWeights[i].joints[0] = 1;
+		MeshPointSkinWeights w{};
+		(void)w.Add(p < 3 ? joint0 : joint1, 1.0f);
+		fixture.mesh.SetPointSkinWeights(MeshPointId{ p }, w);
 	}
 
-	const SkinnedRenderMeshData result{ BuildSkinnedRenderMesh(fixture.mesh,
-		Span<const SkinWeight>{ pointWeights.data(), pointWeights.size() }) };
+	const SkinnedRenderMeshData result{ BuildSkinnedRenderMesh(fixture.mesh) };
 
 	// 属性は完全同値だがウェイトが異なる → 溶接されず 6 頂点のまま。
 	EXPECT_EQ(result.base.vertices.size(), 6u);
@@ -284,11 +304,12 @@ TEST(SkinnedMeshCookTest, WeldingKeepsVerticesWithDifferentWeightsSeparate)
 TEST(SkinnedMeshCookTest, WeldingMergesVerticesWithIdenticalWeights)
 {
 	WeldFixture fixture{};
-	const std::vector<SkinWeight> pointWeights(
-		6, SkinWeight{ .joints = { 2, 0, 0, 0 }, .weights = { 65535, 0, 0, 0 } });
+	(void)fixture.AddIdentityJoint(0x10);
+	(void)fixture.AddIdentityJoint(0x20);
+	const MeshSkinJointId joint2{ fixture.AddIdentityJoint(0x30) };
+	fixture.BindAll(joint2);
 
-	const SkinnedRenderMeshData result{ BuildSkinnedRenderMesh(fixture.mesh,
-		Span<const SkinWeight>{ pointWeights.data(), pointWeights.size() }) };
+	const SkinnedRenderMeshData result{ BuildSkinnedRenderMesh(fixture.mesh) };
 
 	// 属性もウェイトも同値 → 位置ごとに溶接され 3 頂点。
 	EXPECT_EQ(result.base.vertices.size(), 3u);
@@ -297,6 +318,102 @@ TEST(SkinnedMeshCookTest, WeldingMergesVerticesWithIdenticalWeights)
 	{
 		EXPECT_EQ(w.joints[0], 2);
 		EXPECT_EQ(w.weights[0], 65535);
+	}
+}
+
+//------------------------------------------------------------------
+// ウェイト量子化・SkinBinding・jointBounds は cook が descriptor から導く
+//------------------------------------------------------------------
+TEST(SkinnedMeshCookTest, QuantizeSkinWeightSelectsTopFourAndNormalizes)
+{
+	// 6 影響(合計 1.0 でない・同一 joint 重複あり)→ 上位 4・Σ=65535・降順。
+	MeshPointSkinWeights w{};
+	(void)w.Add(MeshSkinJointId{ 0 }, 0.10f);
+	(void)w.Add(MeshSkinJointId{ 1 }, 0.50f);
+	(void)w.Add(MeshSkinJointId{ 2 }, 0.05f);
+	(void)w.Add(MeshSkinJointId{ 3 }, 0.30f);
+	(void)w.Add(MeshSkinJointId{ 4 }, 0.02f);
+	(void)w.Add(MeshSkinJointId{ 0 }, 0.10f); // joint 0 合算 → 0.20
+	const SkinWeight q{ QuantizeSkinWeight(w) };
+	EXPECT_EQ(q.joints[0], 1);
+	EXPECT_EQ(q.joints[1], 3);
+	EXPECT_EQ(q.joints[2], 0);
+	EXPECT_EQ(q.joints[3], 2);
+	uint32_t sum{ 0 };
+	for (int i = 0; i < 4; ++i) { sum += q.weights[i]; }
+	EXPECT_EQ(sum, 65535u);
+	EXPECT_GT(q.weights[0], q.weights[1]);
+	EXPECT_GT(q.weights[1], q.weights[2]);
+	EXPECT_GT(q.weights[2], q.weights[3]);
+
+	// 影響 0 本 = joint 0 全振り。
+	const SkinWeight none{ QuantizeSkinWeight(MeshPointSkinWeights{}) };
+	EXPECT_EQ(none.joints[0], 0);
+	EXPECT_EQ(none.weights[0], 65535);
+}
+
+TEST(SkinnedMeshCookTest, BuildCopiesSkinBindingAndComputesJointBounds)
+{
+	WeldFixture fixture{};
+	// joint0: 単位。joint1: X へ -2 平行移動する inverse bind(= joint 原点が x=+2 にある)。
+	const MeshSkinJointId joint0{ fixture.AddIdentityJoint(0xA1) };
+	const float shifted[12]{ 1, 0, 0, -2.0f, 0, 1, 0, 0, 0, 0, 1, 0 };
+	const MeshSkinJointId joint1{ fixture.mesh.AddSkinJoint(0xB2, Span<const float>{ shifted, 12 }) };
+	// 三角形A(point 0..2)= joint0、三角形B(point 3..5)= joint1。
+	for (uint32_t p = 0; p < 6; ++p)
+	{
+		MeshPointSkinWeights w{};
+		(void)w.Add(p < 3 ? joint0 : joint1, 1.0f);
+		fixture.mesh.SetPointSkinWeights(MeshPointId{ p }, w);
+	}
+
+	std::vector<MeshValidationIssue> issues{};
+	ASSERT_TRUE(fixture.mesh.Validate(&issues));
+	const SkinnedRenderMeshData result{ BuildSkinnedRenderMesh(fixture.mesh) };
+
+	ASSERT_EQ(result.skinJointPathHashes.size(), 2u);
+	EXPECT_EQ(result.skinJointPathHashes[0], 0xA1u);
+	EXPECT_EQ(result.skinJointPathHashes[1], 0xB2u);
+	ASSERT_EQ(result.inverseBind.size(), 24u);
+	EXPECT_FLOAT_EQ(result.inverseBind[12 + 3], -2.0f);
+	ASSERT_EQ(result.jointBounds.size(), 2u);
+	// joint0: 原点から点 (1,0,0)/(0,0,1) まで = 1。joint1: 原点 x=2 から (0,0,1) まで = sqrt(5)。
+	EXPECT_NEAR(result.jointBounds[0], 1.0f, 1e-5f);
+	EXPECT_NEAR(result.jointBounds[1], std::sqrt(5.0f), 1e-5f);
+}
+
+TEST(SkinnedMeshCookTest, ValidateRejectsSkinWeightsWithoutJointsAndOutOfRangeJoints)
+{
+	{
+		WeldFixture fixture{};
+		MeshPointSkinWeights w{};
+		(void)w.Add(MeshSkinJointId{ 0 }, 1.0f);
+		fixture.mesh.SetPointSkinWeights(MeshPointId{ 0 }, w); // skin joint 無しでウェイトだけ
+		std::vector<MeshValidationIssue> issues{};
+		EXPECT_FALSE(fixture.mesh.Validate(&issues));
+		EXPECT_TRUE(std::any_of(issues.begin(), issues.end(),
+			[](const MeshValidationIssue& i) { return i.code == MeshValidationCode::InvalidSkinWeight; }));
+	}
+	{
+		WeldFixture fixture{};
+		const MeshSkinJointId joint0{ fixture.AddIdentityJoint(0x1) };
+		fixture.BindAll(joint0);
+		MeshPointSkinWeights bad{};
+		(void)bad.Add(MeshSkinJointId{ 7 }, 1.0f); // 範囲外 joint
+		fixture.mesh.SetPointSkinWeights(MeshPointId{ 2 }, bad);
+		std::vector<MeshValidationIssue> issues{};
+		EXPECT_FALSE(fixture.mesh.Validate(&issues));
+	}
+	{
+		WeldFixture fixture{};
+		const MeshSkinJointId joint0{ fixture.AddIdentityJoint(0x1) };
+		MeshPointSkinWeights w{};
+		(void)w.Add(joint0, 1.0f);
+		fixture.mesh.SetPointSkinWeights(MeshPointId{ 0 }, w); // 残りは未設定 = 警告のみ
+		std::vector<MeshValidationIssue> issues{};
+		EXPECT_TRUE(fixture.mesh.Validate(&issues));
+		EXPECT_EQ(std::count_if(issues.begin(), issues.end(),
+			[](const MeshValidationIssue& i) { return i.code == MeshValidationCode::MissingSkinWeight; }), 5);
 	}
 }
 

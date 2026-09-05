@@ -223,3 +223,26 @@ P3  複数 mount 優先度 + Zstd
    時点でプラットフォーム profile 側の設定に落とす。
 5. コンソールの IO API(DirectStorage 相当)がチャンク整列/圧縮形式に課す要件
    (GPU デコンプレッション対応 codec 等)— 対象機が確定してから AssetCodec へ追加。
+
+## 10. アーカイブビューア(PakExplorer)— .pac の読み口を差す土台
+
+2026-09-04。`Engine/Sources/Editor/ZenEditor.PakExplorer`(独立 exe `zen-pakexplorer`)。
+Drag&Drop でフォルダツリー+ファイル一覧+詳細+hex プレビューを見せるエクスプローラ風ツール。
+現状の実装形式は UE .pak(v1〜v11、暗号化/Oodle は検出のみ)。目的は「.pac 実装前に UI と
+形式の継ぎ目を先に固める」こと。
+
+- **形式非依存の契約**: `Archive/IArchiveFormat`(判定 `CanOpen(ArchiveProbe)` + `Open`)と
+  `IArchiveDocument`(`Entries` / `Properties` / `ReadEntry`)。UI(VM)はこの 2 つと
+  `ArchiveEntry` しか見ない。判定は先頭/末尾 4KiB の magic で行い、拡張子は優先順にだけ使う
+  (同じ ".pak" でもエンジンごとに中身は別物)。
+- **追加手順**: 形式 1 個 = `IArchiveFormat` 実装 1 個。`App.axaml.cs` の
+  `ArchiveFormatRegistry.Register(...)` に 1 行足す。.pac の場合は `.pactoc` を magic 'ZPTC' で
+  判定し、`AssetTable`→`ChunkTable` を `ArchiveEntry`(Path=AssetId or Debug 名前表)へ写す
+  実装を `PacContainer/` に置く。
+- **共有部品**: ダイアログ契約 `ZenEditor.Mvvm.IFileDialogService`(実装
+  `ZenEditor.UI.StorageProviderFileDialogService`)はエディタ本体(AppModule で DI 登録)と
+  同じもの。テーマは `avares://ZenEditor.App/Themes/ZenDarkTheme.axaml` を参照(UITests と同じ前例。
+  テーマを独立プロジェクトへ切り出したら App 参照を外す)。
+- **fixture**: UnrealPak が無い環境向けに `UnrealPak/PakWriter`(v8/v11、None/Zlib)を同梱。
+  `zen-pakexplorer --make-sample <out.pak> [--mount <mp>] [--flat]` でサンプル生成。
+  round-trip は `ZenEditor.Tests/PakExplorerTests.cs`。実機 pak(UE 製)での目視は未。

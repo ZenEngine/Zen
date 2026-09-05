@@ -18,12 +18,16 @@ namespace ZenEditor.Core.Assets
         public bool CanImport(string fileExtension) =>
             string.Equals(fileExtension, ".fbx", StringComparison.OrdinalIgnoreCase);
 
-        public object? CreateDefaultOptions() => null;
+        public object? CreateDefaultOptions() => new FbxImportOptions();
 
         public ExternalImportCommand BuildCommand(AssetImportContext context)
         {
             // 見つからなければ名前のみ渡す(ドライバが存在チェックで失敗報告する)。
             string exe = EngineTools.ResolveTool(ToolExe) ?? ToolExe;
+
+            // 設定 → ツール引数。native が解釈する項目だけ渡す(マテリアル/テクスチャ/サブフォルダは C# 側の合成で扱う)。
+            var options = context.Options as FbxImportOptions;
+            var args = new System.Collections.Generic.List<string>(4) { context.SourcePath };
 
             // 出力は temp の一意ディレクトリ。ツールは **メッシュノードごとに <ノード名>.znasset を生成**し
             // (Unity/UE の Combine off と同じ)、ドライバがディレクトリ内の生成物をすべて対象フォルダへ採用する。
@@ -31,11 +35,16 @@ namespace ZenEditor.Core.Assets
                 Path.GetTempPath(), "ZenFbxImport",
                 Path.GetFileNameWithoutExtension(context.SourcePath) + "_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(outputDir);
+            args.Add(outputDir);
+            if (options is { MetersPerUnit: > 0.0 })
+            {
+                args.Add("--unit-scale=" + options.MetersPerUnit.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            }
 
             string workingDir = Path.GetDirectoryName(exe) ?? ".";
             return new ExternalImportCommand(
                 exe,
-                new[] { context.SourcePath, outputDir },
+                args,
                 workingDir,
                 outputDir,
                 TimeSpan.FromMinutes(5));

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using ZenEditor.ContentBrowser.Services;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
@@ -11,13 +12,15 @@ using ZenEditor.UI;
 
 namespace ZenEditor.ContentBrowser.ViewModels
 {
-    public partial class ContentBrowserViewModel : ObservableObject, IDisposable, IContentBrowserNavigator
+    public partial class ContentBrowserViewModel : ObservableObject, IDisposable, IContentBrowserPane
     {
         private const string RootPath = "/";
 
         private readonly NavigationHistory _history = new(RootPath);
         private readonly ContentSourceRegistry _sources;
         private readonly IClipboardService? _clipboard;
+        private readonly ContentBrowserPaneRegistry? _registry;
+        private bool _disposed;
 
         [ObservableProperty]
         public partial string SearchText { get; set; } = string.Empty;
@@ -51,6 +54,9 @@ namespace ZenEditor.ContentBrowser.ViewModels
         [ObservableProperty]
         public partial string? EditPathError { get; set; }
 
+        /// <summary>表示中フォルダ(<see cref="IContentBrowserPane"/>。台帳経由の利用者向け)。</summary>
+        public string CurrentFolder => AssetViewModel.CurrentFolder;
+
         public DirectoryTreeViewModel DirectoryTree { get; }
         public AssetViewModel AssetViewModel { get; }
 
@@ -58,12 +64,18 @@ namespace ZenEditor.ContentBrowser.ViewModels
             DirectoryTreeViewModel directoryTreeViewModel,
             AssetViewModel assetViewModel,
             ContentSourceRegistry sources,
-            IClipboardService? clipboard = null)
+            IClipboardService? clipboard = null,
+            ContentBrowserPaneRegistry? registry = null)
         {
             _sources = sources;
             _clipboard = clipboard;
+            _registry = registry;
             DirectoryTree = directoryTreeViewModel;
             AssetViewModel = assetViewModel;
+            // 子 VM から所有ペインへ辿れるようにする(コマンドは ctx.Source=子 VM から親を引く)。
+            DirectoryTree.Owner = this;
+            AssetViewModel.Owner = this;
+            _registry?.Register(this);
 
             DirectoryTree.SelectedPathChanged += OnTreeFolderSelected;
             AssetViewModel.CreateFolderHandler += AssetViewModel_CreateNewFolder;
@@ -289,8 +301,21 @@ namespace ZenEditor.ContentBrowser.ViewModels
             AssetViewModel.SetFilter(value);
         }
 
+        /// <summary>View がフォーカスを得たとき。外部からの reveal 先(アクティブペイン)を更新する。</summary>
+        internal void NotifyFocused() => _registry?.NotifyFocused(this);
+
         public void Dispose()
         {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            _registry?.Unregister(this);
+            DirectoryTree.SelectedPathChanged -= OnTreeFolderSelected;
+            AssetViewModel.CreateFolderHandler -= AssetViewModel_CreateNewFolder;
+            AssetViewModel.FolderNavigated -= OnAssetFolderActivated;
+            AssetViewModel.FolderStructureChanged -= OnFolderStructureChanged;
             AssetViewModel.Dispose();
             DirectoryTree.Dispose();
         }

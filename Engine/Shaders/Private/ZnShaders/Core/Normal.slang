@@ -2,7 +2,7 @@
 // ライティング/デバッグ/SSAO の読み出し(OctDecode)が共有する。RG16F へ格納する規約。
 module "ZnShaders.Core.Normal";
 
-float2 SignNotZero(float2 v)
+public float2 SignNotZero(float2 v)
 {
     return float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
 }
@@ -34,4 +34,36 @@ public float3 OctDecode(float2 f)
     n.x += n.x >= 0.0 ? -t : t;
     n.y += n.y >= 0.0 ? -t : t;
     return normalize(n);
+}
+
+// ---- 八面体スナップ 2×snorm16(uint 1 個)⇔ 単位法線。頂点フォーマット(MeshVertexPack.h)の法線規約。 ----
+// C++ の EncodeOctNormalSnorm16 と対称。[Cigolle 2014] "A Survey of Efficient Representations for
+// Independent Unit Vectors" の oct decode。頂点デコード(MeshVertex)/GPU 頂点生成(地形・海洋)/
+// コンピュートスキニングの再量子化が共有する = 単一真実。
+public float3 DecodeOctNormalSnorm16(uint packed)
+{
+    // 下位/上位 16bit を符号拡張して [-1,1] へ(int16 → float / 32767)。
+    const int2 s = int2(packed << 16, packed & 0xFFFF0000u) >> 16;
+    const float2 e = clamp(float2(s) / 32767.0, -1.0, 1.0);
+
+    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0)
+    {
+        n.xy = (1.0 - abs(float2(n.y, n.x))) * SignNotZero(n.xy);
+    }
+    return normalize(n);
+}
+
+// エンコード(同じ丸め・同じ基底。round(clamped·32767))。
+public uint EncodeOctNormalSnorm16(float3 n)
+{
+    const float absSum = abs(n.x) + abs(n.y) + abs(n.z);
+    const float inv = absSum > 0.0 ? 1.0 / absSum : 0.0;
+    float2 e = n.xy * inv;
+    if (n.z < 0.0)
+    {
+        e = (1.0 - abs(float2(e.y, e.x))) * SignNotZero(e);
+    }
+    const int2 s = int2(round(clamp(e, -1.0, 1.0) * 32767.0));
+    return (uint(s.x) & 0xFFFFu) | (uint(s.y) << 16);
 }

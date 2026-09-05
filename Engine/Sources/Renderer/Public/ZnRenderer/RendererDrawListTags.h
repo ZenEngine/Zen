@@ -18,5 +18,10 @@ namespace zen
 		* packet が運ぶ(MeshMaterialBinding::forwardPipeline)。
 		*/
 		extern ZNRENDERER_API const DrawListTag Translucent;
+		/**
+		* 水面 forward(Ocean.md)。提出 = MeshFeature(MeshMaterialBinding::water)、消費 = WaterPass
+		* (スカイ/雲の後・半透明の前)。深度 + velocity を書く準不透明で、CSM/雲影/クラスタライトを b2 で受ける。
+		*/
+		extern ZNRENDERER_API const DrawListTag Water;
 	}
 }

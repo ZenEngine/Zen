@@ -237,6 +237,45 @@ namespace ZenEditor.Core.Assets
         }
     }
 
+    /// <summary>永続の可視フラグ(<see cref="Entity.Visible"/>)を変更する(Undo 可)。</summary>
+    public sealed class SetEntityVisible : ISceneChange
+    {
+        private readonly EntityId _id;
+        private readonly bool _visible;
+        private bool _captured;
+        private bool _oldVisible = true;
+
+        public SetEntityVisible(EntityId id, bool visible)
+        {
+            _id = id;
+            _visible = visible;
+        }
+
+        public string Label => _visible ? "Show Entity" : "Hide Entity";
+        public SceneChangeKind Kind => SceneChangeKind.VisibilityChanged;
+        public EntityId Entity => _id;
+        public bool Visible => _visible;
+
+        public void Apply(EntityDocument doc)
+        {
+            Entity entity = doc.GetEntity(_id);
+            if (!_captured)
+            {
+                _oldVisible = entity.Visible;
+                _captured = true;
+            }
+            entity.Visible = _visible;
+            entity.Revision++;
+        }
+
+        public void Invert(EntityDocument doc)
+        {
+            Entity entity = doc.GetEntity(_id);
+            entity.Visible = _oldVisible;
+            entity.Revision++;
+        }
+    }
+
     /// <summary>エンティティを newParent(None=ルート)の index 位置へ付け替える。逆変換用に元の位置を捕捉する。</summary>
     public sealed class ReparentEntity : ISceneChange
     {

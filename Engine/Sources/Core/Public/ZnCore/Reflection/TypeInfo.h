@@ -103,6 +103,8 @@ namespace zen
 		None = 0,
 		/** シリアライズしない(キャッシュ・非所有ポインタ等。PostLoadで再構築する)。 */
 		Transient = 1 << 0,
+		/** シーケンサー(カットシーン)でキーを打てる = 時間で変化させる想定の値。エディタのトラック候補に出す。 */
+		Keyable = 1 << 1,
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(ReflectedFieldFlags)
 
@@ -132,6 +134,14 @@ namespace zen
 		uint32_t offset{ 0 };
 		ReflectedFieldFlags flags{ ReflectedFieldFlags::None };
 
+		/**
+		* 読み互換 alias(ZNPROPERTY(Alias = 旧名) → ZEN_REFLECT_FIELD_ALIASES)。リネームの移行窓:
+		* SchemaDump が schema.json へ流し、エディタ(C#)が旧名の保存データを現行名へ解決する。
+		* C++ ランタイムは alias を参照しない(cooked は Field 番号キーで無関係)。全アセット再保存後に外す。
+		*/
+		const char8_t* const* aliases{ nullptr };
+		uint32_t aliasCount{ 0 };
+
 		/** フィールド自身の型。kind == Vector のときは element が要素型を記述する。 */
 		ReflectedTypeDesc type{};
 
@@ -145,6 +155,11 @@ namespace zen
 		[[nodiscard]] bool IsTransient() const noexcept
 		{
 			return EnumContainsFlags(flags, ReflectedFieldFlags::Transient);
+		}
+
+		[[nodiscard]] bool IsKeyable() const noexcept
+		{
+			return EnumContainsFlags(flags, ReflectedFieldFlags::Keyable);
 		}
 	};
 
@@ -275,6 +290,17 @@ namespace zen
 		void DestructAt(void* memory) const { _destructFn(memory); }
 
 		void AddField(ReflectedField&& field) { _fields.push_back(std::move(field)); }
+
+		/** 直前に AddField したフィールドへ alias 表を付ける(生成コード専用。フィールドなしは no-op)。 */
+		void SetLastFieldAliases(const char8_t* const* aliases, uint32_t aliasCount) noexcept
+		{
+			if (!_fields.empty())
+			{
+				_fields.back().aliases = aliases;
+				_fields.back().aliasCount = aliasCount;
+			}
+		}
+
 		void AddFunction(ReflectedFunction&& function) { _functions.push_back(std::move(function)); }
 		void SetSuper(const TypeInfo* superType) noexcept { _superType = superType; }
 		void SetOps(void (*constructFn)(void*), void (*destructFn)(void*)) noexcept
@@ -660,6 +686,12 @@ namespace zen
 			_info.AddField(std::move(field));
 		}
 
+		/** 直前に AddField したフィールドの読み互換 alias(ZEN_REFLECT_FIELD_ALIASES 用)。 */
+		void SetLastFieldAliases(const char8_t* const* aliases, uint32_t aliasCount) noexcept
+		{
+			_info.SetLastFieldAliases(aliases, aliasCount);
+		}
+
 		[[nodiscard]] TypeInfo Build() { return std::move(_info); }
 
 	private:
@@ -672,8 +704,11 @@ namespace zen
 * ZNCLASS()/ZNSTRUCT()を付けた型はツールが走査し、ZNPROPERTY(...)の付いたフィールドと
 * ZNFUNCTION()の付いたメンバ関数の登録コード(<Module>.generated.cpp)を自動生成する。
 * ZNENUM()は enum 用。属性はツールが既知リストと照合する(タイポは生成時エラー)。
-* 現在の属性: Transient(フィールドのみ)/ RequireComponent = TypeName(ZNCLASS のみ・複数可。
-* コンポーネント追加時に不足していれば自動追加される——基底の宣言は派生へ継承)
+* 現在の属性: Transient(フィールドのみ)/ Keyable(フィールドのみ。シーケンサーのトラック候補)/
+* RequireComponent = TypeName(ZNCLASS のみ・複数可。
+* コンポーネント追加時に不足していれば自動追加される——基底の宣言は派生へ継承)/
+* Alias = 旧フィールド名(フィールドのみ・複数可。リネームの読み互換の移行窓 —— schema.json 経由で
+* エディタが旧名の保存データを現行名へ解決する。書きは常に現行名。全アセット再保存後に外す)
 */
 #define ZNCLASS(...)
 #define ZNSTRUCT(...)
@@ -747,6 +782,15 @@ namespace zen
 #define ZEN_REFLECT_FIELD_FLAGS(FieldName, Flags) \
 			builder.AddField(ZEN_REFLECT_U8(FieldName), static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
 				static_cast<decltype(ReflectedType::FieldName)*>(nullptr), (Flags));
+
+/**
+* 直前の ZEN_REFLECT_FIELD(_FLAGS) の読み互換 alias(ZNPROPERTY(Alias = 旧名) から生成される)。
+* 可変引数は u8 文字列リテラル(例: ZEN_REFLECT_FIELD_ALIASES(_speed, u8"_oldSpeed"))。
+*/
+#define ZEN_REFLECT_FIELD_ALIASES(FieldName, ...) \
+			{ static const char8_t* const s_zenFieldAliases_##FieldName[]{ __VA_ARGS__ }; \
+			builder.SetLastFieldAliases(s_zenFieldAliases_##FieldName, \
+				static_cast<uint32_t>(sizeof(s_zenFieldAliases_##FieldName) / sizeof(s_zenFieldAliases_##FieldName[0]))); }
 
 #define ZEN_REFLECT_FUNCTION(FunctionName) \
 			builder.AddFunction<&ReflectedType::FunctionName>(ZEN_REFLECT_U8(FunctionName));

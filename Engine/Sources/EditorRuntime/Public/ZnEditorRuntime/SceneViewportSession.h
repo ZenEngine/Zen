@@ -40,6 +40,8 @@ namespace zen
 
 		/** 埋め込み用のネイティブウィンドウハンドル(未生成は 0)。 */
 		[[nodiscard]] uint64_t WindowHandle() const;
+		/** このペインの viewport(未生成なら invalid)。viewport.screenshot の sessionId 解決に使う。 */
+		[[nodiscard]] ViewportId Viewport() const noexcept;
 
 		/** per-view 設定の宣言的全量適用(SetSceneViewportSettingsMsg)。axisView は軸固定ビュー(0=自由透視)。 */
 		void ApplySettings(ViewMode viewMode, bool showGrid, bool showEditorIcons, bool showViewAxes,

@@ -23,6 +23,10 @@ namespace ZenEditor.UI
         [ObservableProperty]
         public partial IEnumerable? MenuItems { get; set; }
 
+        /// <summary>未保存の編集があるか。タブ見出しの横に「*」が出る。</summary>
+        [ObservableProperty]
+        public partial bool IsDirty { get; set; }
+
         /// <summary>アクティブ(前面表示中)か。ホストが管理する。</summary>
         [ObservableProperty]
         public partial bool IsActive { get; internal set; }

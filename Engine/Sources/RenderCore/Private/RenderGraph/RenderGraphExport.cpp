@@ -145,6 +145,7 @@ namespace zen
 				u8"Bc1Rgba_Unorm", u8"Bc2Rgba_Unorm", u8"Bc3Rgba_Unorm",
 				u8"Bc4R_Unorm", u8"Bc5Rg_Unorm", u8"Bc6HRgb_Float", u8"Bc7Rgba_Unorm", u8"Bc6HRgb_Ufloat",
 				u8"R32G32B32A32_Uint",
+				u8"R16_Unorm",
 			};
 			static_assert(std::size(names) == static_cast<size_t>(rhi::TextureFormat::Count), "TextureFormat name table mismatch");
 			return names[static_cast<size_t>(format)];

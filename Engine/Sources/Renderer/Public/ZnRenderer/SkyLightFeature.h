@@ -30,6 +30,9 @@ namespace zen
 	class ZNRENDERER_API SkyLightFeature final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"SkyLightFeature" };
+
 		// バンディングが見えるようなら 256x256 へ。
 		static constexpr uint32_t kEnvBrdfLutWidth{ 128 };
 		static constexpr uint32_t kEnvBrdfLutHeight{ 32 };
@@ -101,10 +104,15 @@ namespace zen
 		/** 放射照度 SH9(float4×9、cosine 畳み込み+1/π 込み)raw バッファの bindless SRV。 */
 		[[nodiscard]] uint32_t IrradianceShSrv() const;
 
-		/** ソースキューブ(手続きスカイ/equirect 変換結果/外部キューブ)の bindless SRV。ReflectionProbe のスカイ補完用。 */
+		/**
+		* ソースキューブ(手続きスカイ / 外部キューブの向き・強度焼き込みコピー)の bindless SRV。
+		* 生の放射輝度を直接引く消費者(ReflectionProbe の空補完・gi.bakevolume・パストレーサ)用。
+		* 外部キューブは CaptureFromCube が yaw/intensity を掛けてここへ展開する(消費側は無改造で
+		* 背景/IBL と向き・明るさが一致する)。
+		*/
 		[[nodiscard]] uint32_t SourceCubemapSrv() const noexcept
 		{
-			return HasCubeSource() ? _externalCubeSrv : static_cast<uint32_t>(_sourceCubemapSrv);
+			return static_cast<uint32_t>(_sourceCubemapSrv);
 		}
 
 		/** GGX プリフィルタ済みキューブマップ(TextureCube)の bindless SRV。 */
@@ -115,6 +123,7 @@ namespace zen
 
 		rhi::PipelineHandle _envBrdfPipeline{};
 		rhi::PipelineHandle _skyViewToCubePipeline{}; // Procedural(SkyView LUT → キューブ)
+		rhi::PipelineHandle _cubeTransformCopyPipeline{}; // 外部キューブ → ソースキューブ(yaw/intensity 焼き込み)
 		rhi::PipelineHandle _irradianceShPipeline{};
 		rhi::PipelineHandle _prefilterPipeline{};
 

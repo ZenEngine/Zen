@@ -2,8 +2,9 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="clr-namespace:ZenEditor.UI"
              x:Class="ZenEditor.UI.AssetEditorShelf">
-    <!-- アセットエディタ共通のシェルフ。左端は固定の Save(未保存時のみ有効+●)と
-         Browse(コンテンツブラウザで表示)。その右の ShelfContent にエディタ固有ボタンが並ぶ。 -->
+    <!-- アセットエディタ共通のシェルフ。左端は固定の Save(未保存時のみ有効)と
+         Browse(コンテンツブラウザで表示)。その右の ShelfContent にエディタ固有ボタンが並ぶ。
+         未保存の印はここには置かない(タブ見出し横の * が唯一の表示。IEditorTabDocument.IsDirty)。 -->
     <Border Height="34" Background="#1E2225"
             BorderBrush="#0F1113" BorderThickness="0,0,0,1">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0" Spacing="2">
@@ -12,9 +13,6 @@
                     ToolTip.Tip="Save (Ctrl+S)"
                     IsEnabled="{Binding $parent[ui:AssetEditorShelf].IsDirty}"
                     Command="{Binding $parent[ui:AssetEditorShelf].SaveCommand}" />
-            <TextBlock Text="●" Foreground="#E8A33D" VerticalAlignment="Center" Margin="0,0,2,0"
-                       IsVisible="{Binding $parent[ui:AssetEditorShelf].IsDirty}"
-                       ToolTip.Tip="未保存の編集があります" />
             <Button x:Name="BrowseButton" Classes="shelf" Content="&#xE838;"
                     FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
                     ToolTip.Tip="Show in Content Browser" />

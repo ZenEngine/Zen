@@ -38,10 +38,16 @@ namespace ZenEditor.Core.Sync
     public sealed record EndLoadLevel(ChangeStamp Stamp) : SceneSyncMessage(Stamp);
 
     // ---- 差分コマンド(編集 1 つ = メッセージ 1 つ)。Spawn は親+index を持つので attach 不要 ----
-    public sealed record SpawnEntity(ChangeStamp Stamp, EntityId Id, EntityId Parent, int Index, string Name) : SceneSyncMessage(Stamp);
+    public sealed record SpawnEntity(ChangeStamp Stamp, EntityId Id, EntityId Parent, int Index, string Name, bool Visible = true) : SceneSyncMessage(Stamp);
     public sealed record DestroyEntity(ChangeStamp Stamp, EntityId Id) : SceneSyncMessage(Stamp);
     public sealed record RenameEntityMsg(ChangeStamp Stamp, EntityId Id, string Name) : SceneSyncMessage(Stamp);
     public sealed record ReparentEntityMsg(ChangeStamp Stamp, EntityId Id, EntityId Parent, int Index) : SceneSyncMessage(Stamp);
+    /// <summary>
+    /// 可視性(Docs/Design/EntityVisibility.md)。<paramref name="Visible"/> = 永続(Details の Visible)、
+    /// <paramref name="EditorHidden"/> = 一時(Outliner の目アイコン。保存しない・PIE に影響しない)。
+    /// 2 ビットを 1 op で送り順序問題を無くす。階層合成はランタイム(World)が行う=子は送らない。
+    /// </summary>
+    public sealed record SetEntityVisibilityMsg(ChangeStamp Stamp, EntityId Id, bool Visible, bool EditorHidden) : SceneSyncMessage(Stamp);
 
     /// <summary>
     /// エンティティへコンポーネントを付ける(Spawn 後/追加時)。<paramref name="Fields"/> は

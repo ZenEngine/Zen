@@ -127,7 +127,9 @@ namespace zen
 				const Vector3f back{ -forward.GetX(), -forward.GetY(), -forward.GetZ() };
 
 				// 円錐の外角ぴったりの透視(fov = 2·acos(cosOuter))。far = 減衰半径。
-				const float cosOuter{ std::fmin(std::fmax(light.cosOuter, -1.0f), 1.0f) };
+				// 外角は 89° を上限にする(90° で cot=0 → 全キャスターが中心 1 テクセルへ潰れて円錐全体が影、
+				// 90° 超は cot<0 の鏡映投影)。binder 側も同じ上限でクランプするが、ここは最後の防壁。
+				const float cosOuter{ std::fmin(std::fmax(light.cosOuter, 0.01745f), 1.0f) };
 				const float fov{ 2.0f * std::acos(cosOuter) };
 				const float farZ{ std::fmax(light.radius, 0.5f) };
 				const Matrix44f viewProj{

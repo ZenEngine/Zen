@@ -8,6 +8,7 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnEditorRuntime/AssetPlacementSubsystem.h>
 #include <ZnEditorRuntime/AssetThumbnailSubsystem.h>
+#include <ZnEditorRuntime/ViewportCaptureSubsystem.h>
 #include <ZnEditorRuntime/EditorEngine.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorPickingSubsystem.h>
@@ -83,6 +84,9 @@ namespace zen
 		editorEngine.RegisterSubsystem<AssetThumbnailSubsystem>(
 			engineLoop.GetRenderSystem(), engineLoop.GetResourceManager(),
 			engineLoop.GetViewports(), engineLoop.GetTickScheduler());
+		// viewport.screenshot(CaptureViewportMsg → メインビューポートのヘッドレス描画 → PNG → ReadyMsg)。
+		editorEngine.RegisterSubsystem<ViewportCaptureSubsystem>(
+			engineLoop.GetViewportClient(), engineLoop.GetTickScheduler());
 		// play/stop(実行/編集モード)の統括(policy)。機構(GameWorld 生成/複製/破棄)は EngineLoop 側。
 		// UE UEditorEngine PIE / O3DE GameEntityContext 相当の locus。
 		editorEngine.RegisterSubsystem<PlaySessionSubsystem>(engineLoop.GetTickScheduler());

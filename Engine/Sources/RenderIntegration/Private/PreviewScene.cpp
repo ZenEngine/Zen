@@ -20,7 +20,7 @@ namespace zen
 		(void)subsystemsInitialized;
 		_render = &_world->Subsystems().GetRequired<WorldRenderAttachment>();
 
-		// 標準ステージのライティング(--devsky と同じ昼光。プレビューは「アセットが見える」ことが正義)。
+		// 標準ステージのライティング(既定パラメータの昼光。プレビューは「アセットが見える」ことが正義)。
 		// 太陽は物理値(晴天 ≈ 10万 lux)×プリ露出で内部レンジへ(GpuLight/自動露出の EV100 換算と
 		// 同じ空間 = LightUnits.h が単一の真実。生の内部値を直書きしない)。
 		constexpr float kSunIlluminanceLux{ 100000.0f };

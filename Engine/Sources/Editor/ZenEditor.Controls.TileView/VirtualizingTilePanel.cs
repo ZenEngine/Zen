@@ -226,7 +226,21 @@ namespace ZenEditor.Controls
 
         protected override void OnItemsControlChanged(ItemsControl? oldValue)
         {
-            RecycleAll(ItemContainerGenerator);
+            if (ItemsControl == null)
+            {
+                // 切り離し(ItemsPanel の差し替え等)。RemoveInternalChild は ItemsControl 必須で投げるので、
+                // 旧 generator でコンテナを片付けてから子を直接空にする。
+                foreach (Realized r in _realized.Values)
+                {
+                    oldValue?.ItemContainerGenerator.ClearItemContainer(r.Container);
+                }
+                _realized.Clear();
+                Children.Clear();
+            }
+            else
+            {
+                RecycleAll(ItemContainerGenerator);
+            }
             _recyclePool.Clear();
         }
 

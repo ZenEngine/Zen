@@ -83,7 +83,6 @@ namespace ZenEditor.Reflection.Mock
                     {
                         new Property { Name = "RelativeLocation", Category = "Transform", Type = ZnTypeRef.Struct("Vector3") },
                         new Property { Name = "Mobility", Category = "Transform", Type = ZnTypeRef.Enum("ComponentMobility") },
-                        new Property { Name = "bVisible", DisplayName = "Visible", Category = "Rendering", Type = ZnTypeRef.Bool },
                     },
                 },
 

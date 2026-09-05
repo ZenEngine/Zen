@@ -205,6 +205,11 @@ namespace zen
 		}
 	}
 
+	ViewportId SceneViewportSession::Viewport() const noexcept
+	{
+		return _state != nullptr ? _state->viewportId : ViewportId::invalid();
+	}
+
 	uint64_t SceneViewportSession::WindowHandle() const
 	{
 		if (_state == nullptr || _state->window == nullptr)

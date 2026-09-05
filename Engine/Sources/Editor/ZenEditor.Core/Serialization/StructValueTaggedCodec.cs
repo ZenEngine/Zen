@@ -35,13 +35,17 @@ namespace ZenEditor.Core.Serialization
             return stream.ToArray();
         }
 
-        /// <summary>ZTFS v2 document を読み、スキーマに従って target の値バッグへ上書きする(未知フィールドは skip)。</summary>
+        /// <summary>
+        /// ZTFS v2 document を読み、スキーマに従って target の値バッグへ上書きする。
+        /// 旧フィールド名は alias(C++ ZNPROPERTY(Alias = 旧名) → schema)で現行名へ解決する。
+        /// 未知フィールド・型不一致は skip(耐性挙動)だが <see cref="SerializationDiagnostics"/> で観測可能にする。
+        /// </summary>
         public static void Decode(ReadOnlySpan<byte> data, ZnClass type, StructValue target, TypeRegistry registry)
         {
             using var stream = new MemoryStream(data.ToArray());
             using var reader = new BinaryReader(stream, Encoding.UTF8);
             ZtfsWireFormat.ReadDocumentHeader(reader);
-            ReadObject(reader, stream.Length, registry.GetAllFields(type), target, registry);
+            ReadObject(reader, stream.Length, registry.GetAllFields(type), target, registry, type.Name);
         }
 
         // ===== 書き込み =====
@@ -150,21 +154,55 @@ namespace ZenEditor.Core.Serialization
 
         private static void ReadObject(
             BinaryReader reader, long endPosition, IReadOnlyList<Property> fields, StructValue target,
-            TypeRegistry registry)
+            TypeRegistry registry, string owner)
         {
             while (reader.BaseStream.Position < endPosition)
             {
                 (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, endPosition);
-                Property? field = fields.FirstOrDefault(candidate => candidate.Name == name);
+                Property? field = ResolveField(fields, name);
                 if (field == null)
                 {
-                    continue; // 未知フィールドは skip(スキーマの真実は C++ reflection 側)
+                    // 未知フィールドは skip(スキーマの真実は C++ reflection 側)。無警告は危険なので観測点に流す。
+                    SerializationDiagnostics.WarnOnce(
+                        $"ztfs-unknown-field:{owner}.{name}",
+                        $"{owner}.{name}: スキーマに無いフィールドの保存データを破棄しました(リネームなら " +
+                        $"ZNPROPERTY(Alias = {name}) で読めます。保存すると旧データは失われます)");
+                    continue;
                 }
                 if (ReadTypedValue(wire, valueBytes, field.Type, target.Field(field.Name), registry) is { } value)
                 {
                     target.Fields[field.Name] = value;
                 }
+                else
+                {
+                    // 型不一致(bool→enum 等の型変更)は既定値のまま。移行するまで保存で旧データが消えることを可視化する。
+                    SerializationDiagnostics.WarnOnce(
+                        $"ztfs-type-mismatch:{owner}.{field.Name}",
+                        $"{owner}.{field.Name}: 保存データ(wire={wire})を現行スキーマ({field.Type.Kind})へ読めず" +
+                        "既定値のままにしました(型変更の可能性。保存すると旧データは失われます)");
+                }
             }
+        }
+
+        /// <summary>フィールド名を現行名 → alias の順で解決する(alias はリネームの読み互換の移行窓)。</summary>
+        private static Property? ResolveField(IReadOnlyList<Property> fields, string name)
+        {
+            // 現行名を優先(alias が別フィールドの現行名と衝突する宣言は HeaderTool が生成時に落とす)。
+            foreach (Property field in fields)
+            {
+                if (field.Name == name)
+                {
+                    return field;
+                }
+            }
+            foreach (Property field in fields)
+            {
+                if (field.MatchesName(name))
+                {
+                    return field;
+                }
+            }
+            return null;
         }
 
         /// <summary>
@@ -200,7 +238,7 @@ namespace ZenEditor.Core.Serialization
                     if (type.StructId is { } structId && registry.FindStruct(structId) is { } structType)
                     {
                         var nested = existing as StructValue ?? new StructValue();
-                        ReadObject(r, bytes.Length, structType.Fields, nested, registry);
+                        ReadObject(r, bytes.Length, structType.Fields, nested, registry, structType.Name);
                         return nested;
                     }
                     return null;

@@ -1,4 +1,5 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Collections.ObjectModel;
 
@@ -57,6 +58,34 @@ namespace ZenEditor.SceneOutliner.ViewModels
         /// (Unity の Prefab 水色相当)。既定 false(レベル行/フォルダ行)。
         /// </summary>
         public virtual bool IsDerived => false;
+
+        // ----- 可視性(目アイコン列。Docs/Design/EntityVisibility.md)。レベル行は対象外(既定値) -----
+
+        /// <summary>目アイコンを出す行か(エンティティ行のみ)。</summary>
+        public virtual bool CanToggleVisibility => false;
+
+        /// <summary>階層合成で隠れているか(自分の一時非表示 / 永続非表示 / 祖先の非表示のいずれか)。閉じた目で表示。</summary>
+        public virtual bool IsHiddenInHierarchy => false;
+
+        /// <summary>自分は隠していないが祖先が隠れている(薄色表示。クリックは自分の一時非表示を反転する)。</summary>
+        public virtual bool IsHiddenByAncestor => false;
+
+        /// <summary>永続フラグ(Entity.Visible=false)で隠れている(一時非表示と区別する表現=名前を斜体)。</summary>
+        public virtual bool IsPersistentlyHidden => false;
+
+        /// <summary>目アイコンのクリック(自分の一時非表示を反転)。レベル行は no-op。</summary>
+        protected virtual void OnToggleVisibility() { }
+
+        [RelayCommand]
+        private void ToggleVisibility() => OnToggleVisibility();
+
+        /// <summary>可視性の表示プロパティを再通知する(サービス側の状態変化/Undo で呼ばれる)。</summary>
+        public void RefreshVisibility()
+        {
+            OnPropertyChanged(nameof(IsHiddenInHierarchy));
+            OnPropertyChanged(nameof(IsHiddenByAncestor));
+            OnPropertyChanged(nameof(IsPersistentlyHidden));
+        }
 
         protected AbstractSceneOutlinerTreeItem? _parent = null;
 

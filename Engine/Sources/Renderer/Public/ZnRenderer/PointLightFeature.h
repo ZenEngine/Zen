@@ -31,6 +31,9 @@ namespace zen
 	class ZNRENDERER_API PointLightFeature final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"PointLightFeature" };
+
 		explicit PointLightFeature(rhi::Device& device);
 
 		PointLightFeature(const PointLightFeature&) = delete;

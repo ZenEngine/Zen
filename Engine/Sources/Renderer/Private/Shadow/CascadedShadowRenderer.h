@@ -50,7 +50,10 @@ namespace zen
 		ShadowCascade cascades[kCascadeCount]{};
 		float splits[kCascadeCount]{};  // 各カスケードの far 分割距離(ビュー深度)。シェーダの選択に使う
 		float rangeNear{ 0.0f };        // カスケード 0 の near 分割(SDSM の可視レンジ下端。ディザ帯域の基準)
-		float nearPlane{ 0.0f };        // カメラ near(reverse-Z 深度のビュー深度線形化用)
+		float nearPlane{ 0.0f };        // カメラ near(reverse-Z 深度のビュー深度線形化用。透視)
+		// 正射影ビュー: ビュー距離 = orthoFar - depth × orthoRange(orthoRange > 0 で有効。0 = 透視)。
+		float orthoFar{ 0.0f };
+		float orthoRange{ 0.0f };
 		uint32_t count{ 0 };
 		// 真 SDSM(GPU フィット)。有効時 cascades/splits の CPU 値は**未充填**(行列/texel/分割の真実は
 		// フィットバッファ。ライティングは shadowFitSrv 経由で読むこと)。
@@ -133,6 +136,9 @@ namespace zen
 			float smoothedMin{ 0.0f };
 			float smoothedMax{ 0.0f };
 			bool rangeValid{ false };
+			// readback リングの各スロットを書いたフレーム番号(+1。0 = 未書き込み)。GPU フィットへ切り替えた
+			// フレームはリダクションを積まないので、スロットが「今フレーム-N の結果」である保証を stamp で取る。
+			uint64_t slotFrameStamp[rhi::MaxFramesInFlight]{};
 		};
 
 		[[nodiscard]] SdsmViewState& GetOrCreateSdsmState();
@@ -145,7 +151,7 @@ namespace zen
 			const RenderView& mainView, const CascadeFitParams& fitParams);
 
 		/** readback リングから可視深度レンジ(view 距離)を読む。未確定/無効なら false。 */
-		[[nodiscard]] bool TryReadVisibleRange(uint64_t frameIndex, float nearPlane,
+		[[nodiscard]] bool TryReadVisibleRange(uint64_t frameIndex, const CascadeFitParams& fitParams,
 			float& outMinDistance, float& outMaxDistance) const;
 
 		rhi::Device& _device;

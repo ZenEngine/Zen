@@ -70,7 +70,10 @@ namespace zen
 			std::memcpy(prevRecord.model, &prevTransform, sizeof(prevRecord.model));
 			float prevMinScale{ 0.0f };
 			ColumnScaleRange(prevRecord.model, prevMinScale, prevRecord.maxScale);
-			prevRecord.prevVertexBufferSrv = instance.skinnedPrevVertexSrv; // 0 = 非スキン
+			// 0 = 剛体(cur 頂点 × prev 行列)。スキン > override の順(スキンと override は排他運用)。
+			prevRecord.prevVertexBufferSrv = instance.skinnedPrevVertexSrv != 0
+				? instance.skinnedPrevVertexSrv
+				: instance.overridePrevVertexSrv;
 			return prevRecord;
 		}
 
@@ -145,8 +148,25 @@ namespace zen
 				}
 			}
 
+			// 非スキンの頂点差し替え(地形ノード等の GPU 生成頂点)。flags は変えない(静的ジオメトリ扱い)。
+			// インスタンス球だけ差し替え側の値で上書きする(mesh の球はダミー頂点由来で嘘のため)。
+			if (instance.skinnedVertexSrv == 0 && instance.vertexBufferOverrideSrv != 0 && instance.hasOverrideBounds)
+			{
+				record.boundsCenterRadius[0] = instance.overrideBounds[0];
+				record.boundsCenterRadius[1] = instance.overrideBounds[1];
+				record.boundsCenterRadius[2] = instance.overrideBounds[2];
+				record.boundsCenterRadius[3] = instance.overrideBounds[3];
+			}
+			// 前フレームの override VB あり(海洋等の毎フレーム GPU 生成頂点)= 頂点が動く = velocity 対象。
+			// prev 位置は BuildPrevRecord の prevVertexBufferSrv から読まれる(スキンと同機構)。
+			if (instance.skinnedVertexSrv == 0 && instance.overridePrevVertexSrv != 0)
+			{
+				record.flags |= 0x4u;
+				outMoved = true;
+			}
 			record.vertexBufferSrv = instance.skinnedVertexSrv != 0
-				? instance.skinnedVertexSrv : device.GetSrvIndex(mesh->VertexBuffer());
+				? instance.skinnedVertexSrv
+				: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : device.GetSrvIndex(mesh->VertexBuffer()));
 			record.meshletBufferSrv = device.GetSrvIndex(mesh->MeshletBuffer());
 			record.lodCount = static_cast<uint32_t>(mesh->MeshletLods().size());
 			record.lodsOffsetBytes = mesh->MeshletLodsOffsetBytes();

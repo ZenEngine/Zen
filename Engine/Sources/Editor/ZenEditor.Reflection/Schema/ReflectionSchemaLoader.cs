@@ -170,6 +170,7 @@ namespace ZenEditor.Reflection.Schema
                         Flags = ReadFlags(f),
                         Meta = ReadMeta(f),
                         Default = ReadDefault(f, fieldType),
+                        Aliases = ReadAliases(f),
                     });
                 }
             }
@@ -184,6 +185,24 @@ namespace ZenEditor.Reflection.Schema
             return new Dictionary<string, string>(StringComparer.Ordinal);
         }
 
+        // リネームの読み互換 alias(SchemaDump が ZNPROPERTY(Alias = 旧名) から出力)。無ければ空。
+        private static IReadOnlyList<string> ReadAliases(JsonElement f)
+        {
+            if (!f.TryGetProperty("aliases", out JsonElement aliasesEl))
+            {
+                return Array.Empty<string>();
+            }
+            var aliases = new List<string>();
+            foreach (JsonElement a in aliasesEl.EnumerateArray())
+            {
+                if (a.GetString() is { Length: > 0 } alias)
+                {
+                    aliases.Add(alias);
+                }
+            }
+            return aliases;
+        }
+
         private static PropertyFlags ReadFlags(JsonElement f)
         {
             var flags = PropertyFlags.None;
@@ -191,9 +210,10 @@ namespace ZenEditor.Reflection.Schema
             {
                 foreach (JsonElement fl in flagsEl.EnumerateArray())
                 {
-                    if (fl.GetString() == "Transient")
+                    switch (fl.GetString())
                     {
-                        flags |= PropertyFlags.Transient;
+                        case "Transient": flags |= PropertyFlags.Transient; break;
+                        case "Keyable": flags |= PropertyFlags.Keyable; break;
                     }
                 }
             }

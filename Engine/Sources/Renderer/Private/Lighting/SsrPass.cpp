@@ -106,7 +106,12 @@ namespace zen
 			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 			return desc;
 		};
-		const RGTextureHandle intersect{ graph.CreateTexture(u8"SsrIntersect", makeTermDesc()) };
+		// ヒットレコード(uv, pdf, 信頼度)は **fp32** で持つ。fp16 だと [0.5,1) の ulp が 4.9e-4 uv
+		// (1080p で約 1px)になり、resolve が隣画素の深度を引いてシルエット(隣=空・深度 0)で
+		// ワールド座標が発散し火花状のノイズになる。
+		rhi::TextureDesc intersectDesc{ makeTermDesc() };
+		intersectDesc.format = rhi::TextureFormat::R32G32B32A32_Float;
+		const RGTextureHandle intersect{ graph.CreateTexture(u8"SsrIntersect", intersectDesc) };
 		const RGTextureHandle resolved{ graph.CreateTexture(u8"SsrResolved", makeTermDesc()) };
 		const HistoryTextureHandles ssrHistoryHandles{ ssrHistory.Import(graph, makeTermDesc(), view.FrameIndex()) };
 		base.historyValid = ssrHistoryHandles.valid ? 1u : 0u;

@@ -54,7 +54,7 @@ namespace ZenEditor.PrefabEditor.Integration
         {
             string title = string.IsNullOrWhiteSpace(virtualPath)
                 ? "Prefab"
-                : $"Prefab — {Path.GetFileNameWithoutExtension(virtualPath)}";
+                : Path.GetFileNameWithoutExtension(virtualPath); // タブ名はアセット名のみ(種別は付けない)
 
             // 窓ローカルの Undo(本体シーンの履歴と混ざらない)。詳細パネルの組み立て
             // (editors/clipboard 含む)は VM の責務(View は Content バインドのみ)。

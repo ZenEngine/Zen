@@ -90,6 +90,12 @@ namespace zen
 	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RenderViewState::AutoExposureState& viewState)
 	{
+		return AddPasses(graph, sceneColorHdr, width, height, viewState, _settings);
+	}
+
+	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+		uint32_t width, uint32_t height, RenderViewState::AutoExposureState& viewState, const AutoExposureSettings& settings)
+	{
 		// 露出状態({ exposure, ev100, magic })は view 状態が所有(遅延生成。desc の知識はこのパス)。
 		// magic が一致するまで消費側はマニュアル露出へフォールバック。
 		if (!viewState.exposure.IsValid())
@@ -133,7 +139,7 @@ namespace zen
 				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColorHdr));
 				passData.histogram = builder.ReadWrite(histogram, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _histogramPipeline, settings = _settings, width, height, deltaTime](
+			[device = &_device, pipeline = _histogramPipeline, settings, width, height, deltaTime](
 				const RenderGraphRegistry& registry, const HistogramPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gAutoExposureConstantsCB constants{};
@@ -158,7 +164,7 @@ namespace zen
 				passData.histogram = builder.ReadWrite(histogram, rhi::PipelineAccess::UavCompute);
 				passData.exposureState = builder.Write(exposureState, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _reducePipeline, settings = _settings, width, height, deltaTime](
+			[device = &_device, pipeline = _reducePipeline, settings, width, height, deltaTime](
 				const RenderGraphRegistry& registry, const ReducePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gAutoExposureConstantsCB constants{};

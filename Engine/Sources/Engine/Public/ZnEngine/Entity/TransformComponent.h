@@ -28,15 +28,15 @@ namespace zen
 		const Vector3f& GetLocalScale() const noexcept { return _scale; }
 
 	private:
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		Vector3f _translation{};
 
 		// 既定は単位クォータニオン(x=y=z=0, w=1)。ゼロ初期化 {} だと (0,0,0,0) となり回転が退化する。
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		Quaternion _rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
 
 		// 既定は等倍スケール。ゼロ初期化 {} だと (0,0,0) となりメッシュが1点に潰れて不可視になる。
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		Vector3f _scale{ 1.0f, 1.0f, 1.0f };
 	};
 }

@@ -6,6 +6,7 @@
 #include <ZnEngine/Components/DecalComponent.h>
 #include <ZnEngine/Components/CameraComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
+#include <ZnEngine/Components/VolumetricCloudComponent.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
 namespace zen
@@ -69,5 +70,6 @@ namespace zen
 		registry.Register(DecalComponent::StaticTypeInfo(), StringId{ u8"Decal" }, decalColor);
 		registry.Register(CameraComponent::StaticTypeInfo(), StringId{ u8"Camera" }, cameraColor);
 		registry.Register(SkyAtmosphereComponent::StaticTypeInfo(), StringId{ u8"SkyAtmosphere" }, skyColor);
+		registry.Register(VolumetricCloudComponent::StaticTypeInfo(), StringId{ u8"VolumetricCloud" }, skyColor);
 	}
 }

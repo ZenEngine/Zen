@@ -11,6 +11,8 @@
 // 範囲超過(cook validation をすり抜けたポーズ)は clamp した上で overflow counter へ加算し、
 // CPU が読み出して警告する(黙って壊れない)。
 
+import ZnShaders.Scene.MeshVertex; // oct-snorm16 法線・量子化・16B パック(正典。Core.Normal を再公開)
+
 // パス定数(b2)。C++ は生成ミラー(Skinning.CsSkinning.g.h)を充填する。
 struct SkinningConstants
 {
@@ -26,42 +28,6 @@ struct SkinningConstants
     float dstStep;
 };
 ConstantBuffer<SkinningConstants> gSkinning : register(b2);
-
-// oct デコード(格納は snorm16。ZnShaders.Scene.MeshVertex と対称)。
-float3 DecodeOctNormal(uint packed)
-{
-    const int nx16 = (int)(packed << 16) >> 16;
-    const int ny16 = (int)packed >> 16;
-    float2 e = float2(nx16, ny16) / 32767.0;
-    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-    if (n.z < 0.0)
-    {
-        const float ox = (1.0 - abs(n.y)) * (n.x >= 0.0 ? 1.0 : -1.0);
-        const float oy = (1.0 - abs(n.x)) * (n.y >= 0.0 ? 1.0 : -1.0);
-        n.x = ox;
-        n.y = oy;
-    }
-    return normalize(n);
-}
-
-// oct エンコード(MeshVertexPack.h EncodeOctNormalSnorm16 と対称。round(clamped·32767))。
-uint EncodeOctNormal(float3 n)
-{
-    const float absSum = abs(n.x) + abs(n.y) + abs(n.z);
-    const float inv = absSum > 0.0 ? 1.0 / absSum : 0.0;
-    float ex = n.x * inv;
-    float ey = n.y * inv;
-    if (n.z < 0.0)
-    {
-        const float ox = (1.0 - abs(ey)) * (ex >= 0.0 ? 1.0 : -1.0);
-        const float oy = (1.0 - abs(ex)) * (ey >= 0.0 ? 1.0 : -1.0);
-        ex = ox;
-        ey = oy;
-    }
-    const int sx = (int)round(clamp(ex, -1.0, 1.0) * 32767.0);
-    const int sy = (int)round(clamp(ey, -1.0, 1.0) * 32767.0);
-    return (uint(sx) & 0xFFFF) | (uint(sy) << 16);
-}
 
 // palette の 1 行(float4)を読む。base = joint の 48B 先頭。
 float4 LoadPaletteRow(ByteAddressBuffer palette, uint baseBytes, uint row)
@@ -83,15 +49,12 @@ void CsSkinning(uint3 dispatchThreadId: SV_DispatchThreadID)
     ByteAddressBuffer palette = (DescriptorHandle<ByteAddressBuffer>)gSkinning.paletteSrv;
     RWByteAddressBuffer dst = (DescriptorHandle<RWByteAddressBuffer>)gSkinning.dstUav;
 
-    // --- ソース逆量子化 ---
-    const float3 srcBias = asfloat(src.Load3(0));
-    const float srcStep = asfloat(src.Load(12));
-    const uint4 raw = src.Load4(32 + vertexIndex * 16);
-    const int sx = (int)(raw.x << 16) >> 16;
-    const int sy = (int)raw.x >> 16;
-    const int sz = (int)(raw.y << 16) >> 16;
-    const float3 position = srcBias + float3(sx, sy, sz) * srcStep;
-    const float3 normal = DecodeOctNormal(raw.z);
+    // --- ソース逆量子化(MeshVertex の正典デコード。raw.w = half2 uv はそのまま dst へ写す)---
+    const uint offsetBytes = vertexIndex * kMeshVertexStrideBytes;
+    const uint4 raw = src.Load4(kMeshVertexHeaderBytes + offsetBytes);
+    const MeshVertex srcVertex = LoadMeshVertex(src, offsetBytes);
+    const float3 position = srcVertex.position;
+    const float3 normal = srcVertex.normal;
 
     // --- 4 影響ブレンド(unorm16 重み。位置は行ごと、法線は 3x3 部)---
     const uint2 weightRaw = weights.Load2(vertexIndex * 16);      // joints[4]
@@ -122,18 +85,15 @@ void CsSkinning(uint3 dispatchThreadId: SV_DispatchThreadID)
     }
 
     // --- dst 再量子化(s = round((p - bias)/step)。範囲超過は clamp+カウント)---
-    const float3 sFloat = round((skinnedPosition - gSkinning.dstBias) / gSkinning.dstStep);
-    const bool overflow = any(sFloat < -32768.0) || any(sFloat > 32767.0);
-    if (overflow)
+    const float3 sRaw = QuantizeMeshVertexPositionRaw(skinnedPosition, gSkinning.dstBias, gSkinning.dstStep);
+    if (MeshVertexQuantizedOverflows(sRaw))
     {
         RWByteAddressBuffer counter = (DescriptorHandle<RWByteAddressBuffer>)gSkinning.overflowUav;
         uint previous;
         counter.InterlockedAdd(0, 1, previous);
     }
-    const int3 s = int3(clamp(sFloat, -32768.0, 32767.0));
-    const uint packedXY = (uint(s.x) & 0xFFFF) | (uint(s.y) << 16);
-    const uint packedZ = uint(s.z) & 0xFFFF; // 上位 16bit = 接線フレーム 0 =「接線なし」(スキンドは cotangent フォールバック)
-    const uint packedNormal = EncodeOctNormal(normalize(skinnedNormal));
-
-    dst.Store4(32 + vertexIndex * 16, uint4(packedXY, packedZ, packedNormal, raw.w));
+    const int3 s = ClampMeshVertexQuantized(sRaw);
+    const uint packedNormal = EncodeOctNormalSnorm16(normalize(skinnedNormal));
+    // 接線フレーム 0 =「接線なし」(スキンドは cotangent フォールバック)。uv(raw.w)はソースのまま。
+    StoreMeshVertexWords(dst, vertexIndex, PackMeshVertexWords(s, packedNormal, 0u, raw.w));
 }

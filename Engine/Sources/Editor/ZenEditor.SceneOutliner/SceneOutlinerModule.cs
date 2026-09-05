@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Modules;
 using ZenEditor.SceneOutliner.Integration;
 using ZenEditor.SceneOutliner.ViewModels;
+using ZenEditor.UI.Panes;
 
 namespace ZenEditor.SceneOutliner
 {
@@ -11,7 +12,9 @@ namespace ZenEditor.SceneOutliner
     {
         public void RegisterServices(IServiceCollection services)
         {
-            services.AddSingleton<SceneOutlinerViewModel>();
+            // ペイン VM は transient。生成はペイン単位スコープ(IPaneFactory)で行い、閉じたらスコープごと破棄。
+            services.AddTransient<SceneOutlinerViewModel>();
+            services.AddSingleton<IPaneFactory<SceneOutlinerViewModel>, ScopedPaneFactory<SceneOutlinerViewModel>>();
 
             // アウトライナー機能の配線は App ではなくこのモジュールが所有する(1 機能 = 自前の貢献)。
             services.AddSingleton<IModuleContribution, OutlinerContribution>();

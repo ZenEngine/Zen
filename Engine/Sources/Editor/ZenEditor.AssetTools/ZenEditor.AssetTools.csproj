@@ -19,6 +19,7 @@
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls.TileView\ZenEditor.Controls.TileView.csproj" />
   </ItemGroup>
 
   <ItemGroup>

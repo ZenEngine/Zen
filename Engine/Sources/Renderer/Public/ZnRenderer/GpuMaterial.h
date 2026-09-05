@@ -15,7 +15,7 @@ namespace zen
 	* これは UE(Substrate)/Unity(SRP Batcher・DOTS)双方が収束した「マテリアル=GPUレコード」の形で、
 	* 将来 Substrate 的に拡張する場合もレコード中身が変わるだけで materialId→buffer→bindless の継ぎ目は不変。
 	*
-	* レイアウトは MeshGBufferMaterial.slang の DefaultMaterialParams と **完全一致**させること(32B)。
+	* レイアウトは ZnShaders/Scene/DefaultMaterial.slang の DefaultMaterialParams と **完全一致**させること(32B)。
 	*/
 	struct GpuMaterial final
 	{

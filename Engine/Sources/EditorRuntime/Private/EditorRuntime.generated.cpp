@@ -12,6 +12,7 @@
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
 #include <ZnEditorRuntime/SceneViewportSubsystem.h>
+#include <ZnEditorRuntime/ViewportCaptureSubsystem.h>
 #include <ZnCore/Math/Vector3.h>
 #include <type_traits>
 
@@ -33,9 +34,17 @@ ZEN_BEGIN_REFLECT_CLASS(AssetThumbnailSubsystem)
 ZEN_END_REFLECT(AssetThumbnailSubsystem)
 }
 
-static_assert(sizeof(::zen::ConsoleCommandMsg) == 8, "product layout drift: ConsoleCommandMsg");
-static_assert(alignof(::zen::ConsoleCommandMsg) == 4, "product layout drift: ConsoleCommandMsg");
+static_assert(sizeof(::zen::ConsoleCommandMsg) == 16, "product layout drift: ConsoleCommandMsg");
+static_assert(alignof(::zen::ConsoleCommandMsg) == 8, "product layout drift: ConsoleCommandMsg");
 static_assert(offsetof(::zen::ConsoleCommandMsg, commandLine) == 0, "product layout drift: ConsoleCommandMsg.commandLine");
+static_assert(offsetof(::zen::ConsoleCommandMsg, requestId) == 8, "product layout drift: ConsoleCommandMsg.requestId");
+
+static_assert(sizeof(::zen::CaptureViewportMsg) == 24, "product layout drift: CaptureViewportMsg");
+static_assert(alignof(::zen::CaptureViewportMsg) == 8, "product layout drift: CaptureViewportMsg");
+static_assert(offsetof(::zen::CaptureViewportMsg, requestId) == 0, "product layout drift: CaptureViewportMsg.requestId");
+static_assert(offsetof(::zen::CaptureViewportMsg, sessionId) == 8, "product layout drift: CaptureViewportMsg.sessionId");
+static_assert(offsetof(::zen::CaptureViewportMsg, maxWidth) == 16, "product layout drift: CaptureViewportMsg.maxWidth");
+static_assert(offsetof(::zen::CaptureViewportMsg, maxHeight) == 20, "product layout drift: CaptureViewportMsg.maxHeight");
 
 static_assert(sizeof(::zen::SetSelectionMsg) == 8, "product layout drift: SetSelectionMsg");
 static_assert(alignof(::zen::SetSelectionMsg) == 4, "product layout drift: SetSelectionMsg");
@@ -151,6 +160,7 @@ static_assert(offsetof(::zen::SceneSpawnMsg, entityId) == 0, "product layout dri
 static_assert(offsetof(::zen::SceneSpawnMsg, parentId) == 8, "product layout drift: SceneSpawnMsg.parentId");
 static_assert(offsetof(::zen::SceneSpawnMsg, index) == 16, "product layout drift: SceneSpawnMsg.index");
 static_assert(offsetof(::zen::SceneSpawnMsg, name) == 20, "product layout drift: SceneSpawnMsg.name");
+static_assert(offsetof(::zen::SceneSpawnMsg, visible) == 28, "product layout drift: SceneSpawnMsg.visible");
 
 static_assert(sizeof(::zen::SceneDestroyMsg) == 8, "product layout drift: SceneDestroyMsg");
 static_assert(alignof(::zen::SceneDestroyMsg) == 8, "product layout drift: SceneDestroyMsg");
@@ -166,6 +176,12 @@ static_assert(alignof(::zen::SceneReparentMsg) == 8, "product layout drift: Scen
 static_assert(offsetof(::zen::SceneReparentMsg, entityId) == 0, "product layout drift: SceneReparentMsg.entityId");
 static_assert(offsetof(::zen::SceneReparentMsg, parentId) == 8, "product layout drift: SceneReparentMsg.parentId");
 static_assert(offsetof(::zen::SceneReparentMsg, index) == 16, "product layout drift: SceneReparentMsg.index");
+
+static_assert(sizeof(::zen::SceneSetVisibilityMsg) == 16, "product layout drift: SceneSetVisibilityMsg");
+static_assert(alignof(::zen::SceneSetVisibilityMsg) == 8, "product layout drift: SceneSetVisibilityMsg");
+static_assert(offsetof(::zen::SceneSetVisibilityMsg, entityId) == 0, "product layout drift: SceneSetVisibilityMsg.entityId");
+static_assert(offsetof(::zen::SceneSetVisibilityMsg, visible) == 8, "product layout drift: SceneSetVisibilityMsg.visible");
+static_assert(offsetof(::zen::SceneSetVisibilityMsg, editorHidden) == 9, "product layout drift: SceneSetVisibilityMsg.editorHidden");
 
 static_assert(sizeof(::zen::SceneAttachComponentMsg) == 24, "product layout drift: SceneAttachComponentMsg");
 static_assert(alignof(::zen::SceneAttachComponentMsg) == 8, "product layout drift: SceneAttachComponentMsg");
@@ -192,6 +208,21 @@ static_assert(sizeof(::zen::GizmoStateChangedMsg) == 2, "product layout drift: G
 static_assert(alignof(::zen::GizmoStateChangedMsg) == 1, "product layout drift: GizmoStateChangedMsg");
 static_assert(offsetof(::zen::GizmoStateChangedMsg, mode) == 0, "product layout drift: GizmoStateChangedMsg.mode");
 static_assert(offsetof(::zen::GizmoStateChangedMsg, space) == 1, "product layout drift: GizmoStateChangedMsg.space");
+
+static_assert(sizeof(::zen::ConsoleCommandResultMsg) == 24, "product layout drift: ConsoleCommandResultMsg");
+static_assert(alignof(::zen::ConsoleCommandResultMsg) == 8, "product layout drift: ConsoleCommandResultMsg");
+static_assert(offsetof(::zen::ConsoleCommandResultMsg, requestId) == 0, "product layout drift: ConsoleCommandResultMsg.requestId");
+static_assert(offsetof(::zen::ConsoleCommandResultMsg, ok) == 8, "product layout drift: ConsoleCommandResultMsg.ok");
+static_assert(offsetof(::zen::ConsoleCommandResultMsg, text) == 12, "product layout drift: ConsoleCommandResultMsg.text");
+
+static_assert(sizeof(::zen::ViewportCaptureReadyMsg) == 40, "product layout drift: ViewportCaptureReadyMsg");
+static_assert(alignof(::zen::ViewportCaptureReadyMsg) == 8, "product layout drift: ViewportCaptureReadyMsg");
+static_assert(offsetof(::zen::ViewportCaptureReadyMsg, requestId) == 0, "product layout drift: ViewportCaptureReadyMsg.requestId");
+static_assert(offsetof(::zen::ViewportCaptureReadyMsg, ok) == 8, "product layout drift: ViewportCaptureReadyMsg.ok");
+static_assert(offsetof(::zen::ViewportCaptureReadyMsg, width) == 12, "product layout drift: ViewportCaptureReadyMsg.width");
+static_assert(offsetof(::zen::ViewportCaptureReadyMsg, height) == 16, "product layout drift: ViewportCaptureReadyMsg.height");
+static_assert(offsetof(::zen::ViewportCaptureReadyMsg, png) == 20, "product layout drift: ViewportCaptureReadyMsg.png");
+static_assert(offsetof(::zen::ViewportCaptureReadyMsg, error) == 28, "product layout drift: ViewportCaptureReadyMsg.error");
 
 static_assert(sizeof(::zen::LogMsg) == 20, "product layout drift: LogMsg");
 static_assert(alignof(::zen::LogMsg) == 4, "product layout drift: LogMsg");
@@ -339,4 +370,11 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(SceneViewportSubsystem)
 	ZEN_REFLECT_SUPER(EditorSubsystem)
 ZEN_END_REFLECT(SceneViewportSubsystem)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(ViewportCaptureSubsystem)
+	ZEN_REFLECT_SUPER(EditorSubsystem)
+ZEN_END_REFLECT(ViewportCaptureSubsystem)
 }

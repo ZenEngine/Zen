@@ -21,7 +21,7 @@ namespace zen
 		void SetFieldOfView(float degrees) noexcept { _fieldOfView = degrees; MarkChanged(); }
 
 	private:
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		float _fieldOfView{ 60.0f };
 	};
 }

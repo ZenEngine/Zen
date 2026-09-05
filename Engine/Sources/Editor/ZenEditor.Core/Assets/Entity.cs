@@ -19,6 +19,14 @@ namespace ZenEditor.Core.Assets
 
         public string Name { get; set; } = string.Empty;
 
+        /// <summary>
+        /// 永続の可視フラグ(Docs/Design/EntityVisibility.md)。レベル/Prefab に保存され cook にも乗る
+        /// (ゲームでも消える)。既定 true。エディタの一時非表示(Outliner の目アイコン)はここではなく
+        /// <c>IEntityVisibilityService</c>(保存しない・PIE に影響しない)。階層合成(親が隠れていれば子も)は
+        /// 同サービスが導出する。編集は <c>SetEntityVisible</c>(Undo 可)経由が原則。
+        /// </summary>
+        public bool Visible { get; set; } = true;
+
         /// <summary>「Type」列に出す種別ラベル(例: コンポーネント/クラス名)。空なら既定推定。</summary>
         public string TypeLabel { get; set; } = string.Empty;
 

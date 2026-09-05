@@ -5,6 +5,7 @@
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/Reflection/Cast.h>       // FindComponentByType<T>(多相 Cast 検索)用
 #include <ZnCore/Reflection/SubclassOf.h> // FindComponentByType(TSubclassOf) 用
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +38,17 @@ namespace zen
 		// 自分の安定 ID(World が CreateEntity 時に焼き込む。単体構築時は無効)。
 		// カメラ解決や world transform 合成など、走査中に id が要るシステム用の読み取り口。
 		[[nodiscard]] EntityId GetId() const noexcept { return _id; }
+
+		// ----- 可視性(Docs/Design/EntityVisibility.md)-----
+		// 2 つの入力と 1 つの導出値。**setter は World にだけある**(階層導出と変更通知が World の責務。SetParent と同じ規約):
+		//  - Visible       : 永続(レベル/Prefab に保存・cook・C# から読み書き・Cutscene が書く)。既定 true
+		//  - EditorHidden  : 一時(エディタ World のみ。保存/cook/Clone 対象外=PIE 世界へ複製しない)。既定 false
+		//  - VisibleInHierarchy = Visible && !EditorHidden && parent.VisibleInHierarchy(World が再計算するキャッシュ)
+		// 可視性 ≠ 物理/Tick(非表示でも衝突・スクリプトは動く)。描画側の消費は結線層の入口 1 か所
+		// (RenderSceneBinder::SyncEntity)だけで、各 feature に判定コードは存在しない。
+		[[nodiscard]] bool IsVisible() const noexcept { return (_flags & kFlagVisible) != 0; }
+		[[nodiscard]] bool IsEditorHidden() const noexcept { return (_flags & kFlagEditorHidden) != 0; }
+		[[nodiscard]] bool IsVisibleInHierarchy() const noexcept { return (_flags & kFlagVisibleInHierarchy) != 0; }
 
 		// ----- エンティティ階層(transform 親子)。張り替えは World::SetParent / Reparent -----
 		[[nodiscard]] EntityId GetParent() const noexcept { return _parent; }
@@ -96,7 +108,12 @@ namespace zen
 	private:
 		friend class World; // _name/_parent/_children/_world/_id は World(階層と所属の真実)が更新する
 
+		static constexpr uint8_t kFlagVisible{ 1u << 0 };
+		static constexpr uint8_t kFlagEditorHidden{ 1u << 1 };
+		static constexpr uint8_t kFlagVisibleInHierarchy{ 1u << 2 };
+
 		std::string _name;
+		uint8_t _flags{ kFlagVisible | kFlagVisibleInHierarchy }; // 可視性(World が更新)。既定 = 表示
 		EntityId _parent{};                  // 既定(raw 0)= ルート(親なし)
 		std::vector<EntityId> _children{};
 		World* _world{ nullptr };            // 所属 World(CreateEntity で焼き込み。単体構築は null=通知なし)

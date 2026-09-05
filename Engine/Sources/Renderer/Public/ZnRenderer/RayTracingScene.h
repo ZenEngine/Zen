@@ -30,6 +30,9 @@ namespace zen
 	class ZNRENDERER_API RayTracingScene final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"RayTracingScene" };
+
 		/** ヒットシェーディングテーブルの 1 エントリ(GPU 32B)。Passes/ProbeBake.slang の Load と一致させること。 */
 		struct ShadeEntry final
 		{

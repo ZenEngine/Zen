@@ -1,0 +1,12 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tk="clr-namespace:ZenEditor.Controls.Tracks">
+    <!-- TrackValueColumn(値の列)の既定テーマ。行の縞・選択・区切りは TrackHeaderView と同じキー。 -->
+    <ControlTheme x:Key="{x:Type tk:TrackValueColumn}" TargetType="tk:TrackValueColumn">
+        <Setter Property="Background" Value="{DynamicResource ZenControlsFieldBackgroundBrush}" />
+        <Setter Property="RowAltBrush" Value="{DynamicResource ZenControlsRowAltBrush}" />
+        <Setter Property="GroupRowBrush" Value="{DynamicResource ZenControlsGroupRowBrush}" />
+        <Setter Property="SelectedRowBrush" Value="{DynamicResource ZenControlsRowSelectedBrush}" />
+        <Setter Property="GridBrush" Value="{DynamicResource ZenControlsGridLineBrush}" />
+    </ControlTheme>
+</ResourceDictionary>

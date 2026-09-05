@@ -50,9 +50,20 @@ namespace ZenEditor.Core.Modules
             // 削除ガード(被参照が残るアセットの削除前チェック)。UI 非依存の判定のみ(ダイアログは呼び出し側)。
             services.AddSingleton(sp => new AssetDeleteGuard(
                 sp.GetRequiredService<AssetReferenceService>()));
+            // 参照の付け替え(削除ダイアログの「参照を置換」)。payload/ImportMap のバイト書き換え + 上書き。
+            services.AddSingleton(sp => new AssetReferenceReplacer(
+                sp.GetRequiredService<IAssetRegistry>(),
+                sp.GetRequiredService<IContentMount>(),
+                sp.GetRequiredService<IContentStore>(),
+                sp.GetRequiredService<IAssetManager>(),
+                sp.GetRequiredService<AssetSerializer>()));
             // FBX 由来の Skeleton/AnimClip/SkinnedMesh 関係の editor-only 索引(AnimClip の既定 Skeleton 解決)。
             services.AddSingleton<IImportGroupIndex>(_ =>
                 new ImportGroupIndex(Path.Combine(EditorPaths.SavedDir, "ImportGroups.json")));
+            // インポート台帳(ソース → 取り込み先・設定・内容スタンプ)。エディタ/CLI 共有。再インポートの根拠と
+            // ソース外部更新(SVN 等)検知の両方に使う。
+            services.AddSingleton<IImportLedger>(_ =>
+                new ImportLedger(Path.Combine(EditorPaths.SavedDir, "ImportLedger.json")));
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
@@ -64,7 +75,8 @@ namespace ZenEditor.Core.Modules
                 sp.GetRequiredService<IImportGroupIndex>(),
                 // シーン合成(App が提供。Material グラフ依存)。pipeline がこのサービスを注入するため
                 // 遅延解決(呼び出し時に引く)で循環を断つ。ヘッドレス構成では null。
-                () => sp.GetService<ISceneAssetPipeline>()));
+                () => sp.GetService<ISceneAssetPipeline>(),
+                sp.GetRequiredService<IImportLedger>()));
             // ディレクトリ列挙の既定は BCL。プラットフォーム固有の高速版(Win32)は ZenEditor.Platform.Windows の
             // モジュールが後から上書き登録する(Core はプラットフォームアセンブリに依存しない)。
             services.AddSingleton<IDirectoryEnumerator>(_ => new ManagedDirectoryEnumerator());

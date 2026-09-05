@@ -10,6 +10,7 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.SceneOutliner.ViewModels;
+using ZenEditor.UI.Panes;
 
 namespace ZenEditor.App.ViewModels
 {
@@ -28,6 +29,7 @@ namespace ZenEditor.App.ViewModels
         private readonly IUndoService _undo;
         private readonly ISceneService _scene;
         private readonly IAssetManager _assets;
+        private readonly IAssetRegistry? _registry;
         private readonly ZenEditor.Core.ZenProject _project;
 
         /// <summary>開いているプロジェクト名(.znproj のファイル名)。タイトルバー右端に出す。</summary>
@@ -41,6 +43,64 @@ namespace ZenEditor.App.ViewModels
 
         [ObservableProperty]
         public partial IDock? Layout { get; set; }
+
+        /// <summary>まだファイルを持たないレベルの見出し(初回起動・New Level 直後)。</summary>
+        public const string UntitledLevelTitle = "Untitled";
+
+        /// <summary>常設(レベル)タブの見出し = アクティブなレベルのアセット名。未保存(ファイル無し)なら "Untitled"。</summary>
+        [ObservableProperty]
+        public partial string LevelTabTitle { get; set; } = UntitledLevelTitle;
+
+        /// <summary>常設(レベル)タブの未保存印(見出し横の *)。アクティブなレベルの編集セッションの dirty に追従。</summary>
+        [ObservableProperty]
+        public partial bool IsLevelDirty { get; set; }
+
+        private EntityDocument? _dirtyTrackedDocument;
+        private readonly System.Action<bool> _onLevelDirtyChanged;
+
+        /// <summary>アクティブなレベルが替わったら dirty 購読を付け替える(旧ドキュメントの購読は解く)。</summary>
+        private void TrackLevelDirty()
+        {
+            EntityDocument? doc = _scene.ActiveDocument;
+            if (!ReferenceEquals(doc, _dirtyTrackedDocument))
+            {
+                if (_dirtyTrackedDocument != null)
+                {
+                    _dirtyTrackedDocument.DirtyChanged -= _onLevelDirtyChanged;
+                }
+                _dirtyTrackedDocument = doc;
+                if (doc != null)
+                {
+                    doc.DirtyChanged += _onLevelDirtyChanged;
+                }
+            }
+            IsLevelDirty = doc?.IsDirty ?? false;
+        }
+
+        private void RefreshLevelTabTitle()
+        {
+            // ファイルを持たない(id 無効)レベルは名称未設定。持つならレジストリ上のファイル名(リネーム追従・確実)、
+            // 索引未反映ならアセット内 Name。
+            string? name = null;
+            if (_scene.ActiveSceneId.IsValid)
+            {
+                if (_registry != null && _registry.TryGetAsset(_scene.ActiveSceneId, out AssetRecord record))
+                {
+                    name = System.IO.Path.GetFileNameWithoutExtension(record.Path);
+                }
+                name ??= _scene.ActiveScene?.Name;
+            }
+            LevelTabTitle = string.IsNullOrWhiteSpace(name) ? UntitledLevelTitle : name;
+        }
+
+        /// <summary>起動直後にレベルが無ければ名称未設定の空レベルを用意する(Save で「名前を付けて保存」へ)。</summary>
+        public void EnsureUntitledLevel()
+        {
+            if (_scene.ActiveDocument is null)
+            {
+                _scene.NewEmptyScene(UntitledLevelTitle);
+            }
+        }
 
         /// <summary>ランタイム接続状態(シェルフ表示用)。</summary>
         [ObservableProperty]
@@ -67,9 +127,21 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(PlayStopTooltip));
         }
 
+        /// <summary>複数開けるペインの型別 lease 工場を、DockFactory が扱う object 版へ包む。</summary>
+        private sealed class ObjectPaneFactory<T> : IPaneFactory<object> where T : class
+        {
+            private readonly IPaneFactory<T> _inner;
+            public ObjectPaneFactory(IPaneFactory<T> inner) { _inner = inner; }
+            public PaneLease<object> Create()
+            {
+                PaneLease<T> lease = _inner.Create();
+                return new PaneLease<object>(lease.Value, lease);
+            }
+        }
+
         public MainWindowViewModel(
-            SceneOutlinerViewModel sceneOutlinerViewModel,
-            ContentBrowserViewModel contentBrowserViewModel,
+            IPaneFactory<SceneOutlinerViewModel> sceneOutlinerFactory,
+            IPaneFactory<ContentBrowserViewModel> contentBrowserFactory,
             DetailPanelViewModel detailPanelViewModel,
             LogPanelViewModel logPanelViewModel,
             HistoryPanelViewModel historyPanelViewModel,
@@ -81,8 +153,10 @@ namespace ZenEditor.App.ViewModels
             IUndoService undoService,
             ISceneService sceneService,
             IAssetManager assetManager,
-            ZenEditor.Core.ZenProject project)
+            ZenEditor.Core.ZenProject project,
+            IAssetRegistry? assetRegistry = null)
         {
+            _registry = assetRegistry;
             _project = project;
             _viewport = viewportService;
             _playMode = playModeService;
@@ -91,6 +165,14 @@ namespace ZenEditor.App.ViewModels
             _undo = undoService;
             _scene = sceneService;
             _assets = assetManager;
+            _onLevelDirtyChanged = dirty => Dispatcher.UIThread.Post(() => IsLevelDirty = dirty);
+            _scene.ActiveSceneChanged += () => Dispatcher.UIThread.Post(() =>
+            {
+                RefreshLevelTabTitle();
+                TrackLevelDirty();
+            });
+            RefreshLevelTabTitle();
+            TrackLevelDirty();
             _undo.Changed += () =>
             {
                 UndoCommand.NotifyCanExecuteChanged();
@@ -105,7 +187,10 @@ namespace ZenEditor.App.ViewModels
             IsPlaying = _playMode.IsPlaying;
             // 具象 DockFactory.CreateLayout() は非 null の IRootDock を返す(IFactory 経由だと nullable 扱い)。
             // 具象ローカルで受けて InitLayout へ渡し、CS8604(null 渡しの可能性)を防ぐ。
-            var factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel, viewportViewModel);
+            var factory = new DockFactory(
+                new ObjectPaneFactory<SceneOutlinerViewModel>(sceneOutlinerFactory),
+                new ObjectPaneFactory<ContentBrowserViewModel>(contentBrowserFactory),
+                detailPanelViewModel, logPanelViewModel, historyPanelViewModel, viewportViewModel);
             Factory = factory;
             IRootDock layout = factory.CreateLayout();
             Layout = layout;
@@ -143,11 +228,47 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand]
         private void Save()
         {
-            if (_scene.ActiveDocument is not { IsDirty: true } doc)
+            if (_scene.ActiveDocument is not { } doc)
             {
                 return;
             }
-            _ = SaveActiveAsync(doc.Asset);
+            // まだファイルを持たないレベル(初回起動の Untitled 等)は、dirty に関わらず「名前を付けて保存」。
+            if (!_scene.ActiveSceneId.IsValid)
+            {
+                _ = SaveLevelAsAsync();
+                return;
+            }
+            if (doc.IsDirty)
+            {
+                _ = SaveActiveAsync(doc.Asset);
+            }
+        }
+
+        private static Avalonia.Controls.Window? OwnerWindow =>
+            (Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+
+        /// <summary>名前と保存先を聞いて新規ファイルとして書き出し、開いているレベルをその id に付け替える。</summary>
+        private async System.Threading.Tasks.Task SaveLevelAsAsync()
+        {
+            string initialName = _scene.ActiveScene?.Name is { Length: > 0 } n ? n : UntitledLevelTitle;
+            ZenEditor.UI.SaveAsDialog.Result? result = await ZenEditor.UI.SaveAsDialog.ShowAsync(
+                OwnerWindow, "Save Level As", initialName, ZenEditor.Core.EditorPaths.ContentVirtualRoot);
+            if (result is not { } r)
+            {
+                return;
+            }
+            try
+            {
+                string? path = await _scene.SaveActiveSceneAsAsync(r.FolderVirtual, r.BaseName);
+                if (path == null)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[Shelf] Save As failed: folder '{r.FolderVirtual}' not found or write failed");
+                }
+            }
+            catch (System.Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Shelf] Save As failed: {ex}");
+            }
         }
 
         /// <summary>Save All: アクティブレベル(dirty なら)+ AssetManager が dirty と知る全アセットを保存する。
@@ -159,7 +280,14 @@ namespace ZenEditor.App.ViewModels
             var seen = new System.Collections.Generic.HashSet<AssetId>();
             if (_scene.ActiveDocument is { IsDirty: true } doc && seen.Add(doc.Asset.AssetId))
             {
-                targets.Add(doc.Asset);
+                if (!_scene.ActiveSceneId.IsValid)
+                {
+                    _ = SaveLevelAsAsync(); // 未保存レベルは名前を付けて保存(他アセットは続けて保存)
+                }
+                else
+                {
+                    targets.Add(doc.Asset);
+                }
             }
             foreach (AssetId id in _assets.DirtyAssets)
             {
@@ -195,9 +323,23 @@ namespace ZenEditor.App.ViewModels
             }
         }
 
-        /// <summary>ドックレイアウトを既定状態に作り直す。</summary>
+        /// <summary>パネルを表示(隠れていれば復帰・浮いていれば再ドック・見えていればアクティブ化)。</summary>
+        public void ShowPanel(string panelId) => (Factory as DockFactory)?.ShowTool(panelId);
+
+        /// <summary>Outliner / Content Browser の追加ペインを開く(Window メニュー)。</summary>
+        public void OpenExtraPane(string kind) => (Factory as DockFactory)?.OpenExtraPane(kind);
+
+        /// <summary>
+        /// ドックレイアウトを既定状態に作り直す。旧レイアウトが所有していたペイン寿命(Outliner / Content Browser の
+        /// VM スコープ)は浮き窓・隠し・ピン留めも含めて先に回収する。singleton VM は触らない(新レイアウトで再利用)。
+        /// </summary>
         public void ResetLayout()
         {
+            if (Layout is IRootDock old && Factory is DockFactory df)
+            {
+                df.CloseFloatingWindows(old);
+                DockFactory.DisposeOwnedPanes(old);
+            }
             Layout = Factory.CreateLayout();
             Factory.InitLayout(Layout!);
         }

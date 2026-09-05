@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>ZenEditor.Operations.Eval</RootNamespace>
+    <!--
+      editor.eval(opt-in・trusted local development 専用)。Roslyn Scripting をこのアセンブリに隔離する。
+      有効化はエディタ起動引数 allow-eval のみ。停止保証なし(Docs/Design/Operations.md §6)。
+    -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="4.14.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations.Hosting\ZenEditor.Operations.Hosting.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+</Project>

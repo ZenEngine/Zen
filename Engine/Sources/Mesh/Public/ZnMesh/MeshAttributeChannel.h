@@ -130,6 +130,21 @@ namespace zen
             return true;
         }
 
+        /**
+         * 値と written mask をまとめて差し替えます(保存 codec の読み込み用)。
+         *
+         * values と written は同じ長さで、論理サイズもその長さになります。
+         * 長さ 0 なら「ストレージ未実体化・論理サイズ size」の状態にします。
+         */
+        void Assign(size_t size, zen::Span<const T> values, zen::Span<const uint8_t> written)
+        {
+            ZEN_EXPECTS(values.size() == written.size());
+            ZEN_EXPECTS(values.empty() || values.size() == size);
+            _size = size;
+            _values.assign(values.begin(), values.end());
+            _written.assign(written.begin(), written.end());
+        }
+
         /** dense な値ストレージを返します。未設定要素にはデフォルト値が入っています。 */
         [[nodiscard]] zen::Span<const T> Values() const noexcept
         {

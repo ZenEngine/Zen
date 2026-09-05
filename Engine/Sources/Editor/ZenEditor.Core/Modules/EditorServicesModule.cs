@@ -26,6 +26,8 @@ namespace ZenEditor.Core.Modules
             // 開いている編集セッションの id 索引。型に依らない保存(コンテンツブラウザ等)の窓口。
             services.AddSingleton<IAssetSessionRegistry, AssetSessionRegistry>();
             services.AddSingleton<ISceneService, SceneService>();
+            // エディタの一時非表示(Outliner の目アイコン)+階層合成の導出。document 外(Undo/Dirty/保存なし)。
+            services.AddSingleton<IEntityVisibilityService, EntityVisibilityService>();
 
             // Core owns the sync model/service. ZenEditor.App replaces this with RuntimeSceneSyncBridge.
             // schema(TypeRegistry)/asset path resolver は上位(App)が登録すれば使われる(無ければコンポーネント
@@ -40,7 +42,9 @@ namespace ZenEditor.Core.Modules
                     // (レベルオープン時に material/texture の cook で UI が固まらない)。
                     SynchronizationContext.Current,
                     // 進捗ハブ(cook = Slang コンパイル/BC 圧縮 の進行をステータスバーへ)。
-                    sp.GetService<IProgressService>()));
+                    sp.GetService<IProgressService>(),
+                    // 目アイコン(一時非表示)の変更をランタイムへ流す(document 外の状態)。
+                    sp.GetService<IEntityVisibilityService>()));
         }
 
         private sealed class NoopSceneSyncBridge : ISceneSyncBridge

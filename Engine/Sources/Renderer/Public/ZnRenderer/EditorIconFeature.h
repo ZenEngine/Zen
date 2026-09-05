@@ -57,6 +57,9 @@ namespace zen
 	class ZNRENDERER_API EditorIconFeature final : public IRenderFeature
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"EditorIconFeature" };
+
 		EditorIconFeature(rhi::Device& device, GpuUploadManager& uploads,
 			ShaderLibrary& shaders, PsoCache& psoCache);
 		~EditorIconFeature() override;

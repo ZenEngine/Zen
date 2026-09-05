@@ -42,6 +42,11 @@ namespace zen
 		// (reverse-Z read-only)+ RTV は SceneColorHdr 1 枚。Additive と PSO 差は無い = path 1 本。
 		// 既定 PSO = マゼンタ 50%(バイトコード欠落でも描画は止めない)。
 		TranslucentForward,
+		// 水面 forward(Ocean.md)。**準不透明**: 深度を書く(reverse-Z Greater)+ RT0 SceneColorHdr + RT1 velocity
+		// (R16G16F。TAA motion vector)。ブレンドなし。VS は水専用(Passes.OceanForward / VsOceanWater =
+		// ping-pong VB の前フレーム頂点から velocity)。PS は OceanWaterPixelStage<M> の cook 産 or 組み込み
+		// PsOceanForward。消費 = WaterPass(スカイ/雲の後・半透明の前)。既定 PSO は無い(海側が組み込みへ倒す)。
+		WaterForward,
 		Count,
 	};
 

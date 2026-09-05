@@ -155,6 +155,13 @@ namespace zen
 			return _blendMode == MaterialBlendMode::Translucent || _blendMode == MaterialBlendMode::Additive;
 		}
 
+		/** SingleLayerWater(水マテリアル)か。chunk 構成は半透明と同じ forward-only。
+		* OceanComponent のマテリアル参照からのみ消費される(通常メッシュでは診断マゼンタ)。 */
+		[[nodiscard]] bool IsWater() const noexcept
+		{
+			return _blendMode == MaterialBlendMode::SingleLayerWater;
+		}
+
 		/** 生成ソースのハッシュ(PSO 共有キー。blob 内 view)。既定マテリアルは空。 */
 		[[nodiscard]] std::string_view SourceHash() const noexcept { return _sourceHash; }
 

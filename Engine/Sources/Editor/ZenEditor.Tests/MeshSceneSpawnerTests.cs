@@ -141,6 +141,7 @@ namespace ZenEditor.Tests
             public event Action? SceneContentChanged { add { } remove { } }
             public event Action<SceneChangeBatch>? Edited { add { } remove { } }
             public void NewEmptyScene(string name) { }
+            public Task<string?> SaveActiveSceneAsAsync(string targetFolderVirtual, string baseName) => Task.FromResult<string?>(null);
             public void NotifyContentChanged() { }
         }
 

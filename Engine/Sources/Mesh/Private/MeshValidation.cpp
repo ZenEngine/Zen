@@ -90,6 +90,121 @@ namespace zen
             }
         }
 
+        // モーフターゲット: デルタチャンネルの論理サイズ = 要素数、設定済みデルタは有限。
+        for (size_t targetIndex = 0; targetIndex < _morphTargets.size(); ++targetIndex)
+        {
+            const MeshMorphTarget& target = _morphTargets[targetIndex];
+            const uint32_t elementIndex = ValidationToElementIndex(targetIndex);
+            if (target.pointDeltas.Size() != _pointPositions.size() || target.faceVertexNormalDeltas.Size() != _faceVertexPoints.size())
+            {
+                isValid = false;
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidMorphTarget, elementIndex, u8"Morph target delta channel size does not match element count.");
+                continue;
+            }
+            const auto checkFinite = [&](const MeshAttributeChannel<Vector3f>& channel, StringView message)
+            {
+                const zen::Span<const Vector3f> values = channel.Values();
+                const zen::Span<const uint8_t> written = channel.WrittenMask();
+                for (size_t i = 0; i < values.size(); ++i)
+                {
+                    if (written[i] == 0)
+                        continue;
+                    const Vector3f& v = values[i];
+                    if (!std::isfinite(v.GetX()) || !std::isfinite(v.GetY()) || !std::isfinite(v.GetZ()))
+                    {
+                        isValid = false;
+                        AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidMorphTarget, elementIndex, message);
+                        return;
+                    }
+                }
+            };
+            checkFinite(target.pointDeltas, u8"Morph target point delta contains a non-finite value.");
+            checkFinite(target.faceVertexNormalDeltas, u8"Morph target normal delta contains a non-finite value.");
+        }
+
+        // 任意属性: セットの論理要素数 = 要素数、実体化済みチャンネルのバイト数 = stride × 要素数。
+        for (size_t kindIndex = 0; kindIndex < static_cast<size_t>(MeshElementKind::Count); ++kindIndex)
+        {
+            const MeshElementKind kind = static_cast<MeshElementKind>(kindIndex);
+            const MeshAttributeSet& set = _customAttributes[kindIndex];
+            const size_t elementCount = GetElementCount(kind);
+            if (set.ElementCount() != elementCount)
+            {
+                isValid = false;
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidCustomAttribute, kInvalidMeshElementIndex, u8"Custom attribute set element count does not match element count.");
+                continue;
+            }
+            for (size_t channelIndex = 0; channelIndex < set.ChannelCount(); ++channelIndex)
+            {
+                const MeshAttributeSet::Channel& channel = set.GetChannel(static_cast<uint32_t>(channelIndex));
+                if (channel.Stride() == 0
+                    || (channel.HasStorage() && (channel.written.size() != elementCount || channel.values.size() != elementCount * channel.Stride())))
+                {
+                    isValid = false;
+                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidCustomAttribute, ValidationToElementIndex(channelIndex), u8"Custom attribute channel storage does not match element count or has an invalid type.");
+                }
+            }
+        }
+
+        // スキン: skin joint を持つなら全 point のウェイトを検査する(joint 範囲・有限・非負・合計 > 0)。
+        // skin joint が無いのにウェイトだけ設定されているのは呼び出し側のバグとしてエラーにする。
+        if (_pointAttributes.skinWeights.Size() != _pointPositions.size())
+        {
+            isValid = false;
+            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::AttributeSizeMismatch, kInvalidMeshElementIndex, u8"Point skin-weight channel size does not match point count.");
+        }
+        else if (_skinJoints.empty())
+        {
+            if (_pointAttributes.skinWeights.HasAnyValues())
+            {
+                for (size_t pointIndex = 0; pointIndex < _pointPositions.size(); ++pointIndex)
+                {
+                    if (_pointAttributes.skinWeights.Has(pointIndex))
+                    {
+                        isValid = false;
+                        AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidSkinWeight, ValidationToElementIndex(pointIndex), u8"Point has skin weights but the mesh has no skin joints.");
+                        break;
+                    }
+                }
+            }
+        }
+        else
+        {
+            for (size_t pointIndex = 0; pointIndex < _pointPositions.size(); ++pointIndex)
+            {
+                const uint32_t elementIndex = ValidationToElementIndex(pointIndex);
+                if (!_pointAttributes.skinWeights.Has(pointIndex))
+                {
+                    AddIssue(outIssues, MeshValidationSeverity::Warning, MeshValidationCode::MissingSkinWeight, elementIndex, u8"Point has no skin weights; cook binds it fully to skin joint 0.");
+                    continue;
+                }
+                const MeshPointSkinWeights& weights = _pointAttributes.skinWeights.Get(pointIndex);
+                if (weights.influenceCount == 0 || weights.influenceCount > kMaxMeshSkinInfluences)
+                {
+                    isValid = false;
+                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidSkinWeight, elementIndex, u8"Point skin influence count is 0 or exceeds the maximum.");
+                    continue;
+                }
+                float total = 0.0f;
+                bool ok = true;
+                for (uint32_t i = 0; i < weights.influenceCount; ++i)
+                {
+                    const float w = weights.weights[i];
+                    if (!ValidationIsValidIndex(weights.joints[i], _skinJoints.size()) || !std::isfinite(w) || w < 0.0f)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    total += w;
+                }
+                if (!ok || total <= 0.0f)
+                {
+                    isValid = false;
+                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidSkinWeight, elementIndex, u8"Point skin weights reference an invalid joint, are non-finite/negative, or sum to zero.");
+                }
+            }
+        }
+
         for (size_t polygonIndex = 0; polygonIndex < _polygons.size(); ++polygonIndex)
         {
             const MeshPolygon& polygon = _polygons[polygonIndex];

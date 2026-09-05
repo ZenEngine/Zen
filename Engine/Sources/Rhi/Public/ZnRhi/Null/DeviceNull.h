@@ -41,6 +41,8 @@ namespace zen::rhi
 
 		void BeginFrame();
 		void EndFrame() {}
+		/** 現在のフレーム番号(DeviceD3D12 と同じ契約)。 */
+		[[nodiscard]] uint64_t FrameCount() const noexcept { return _frameCount; }
 
 		//------------------------------------------------------------------
 		// リソース
@@ -176,6 +178,7 @@ namespace zen::rhi
 		// AllocateTransient が返した実メモリ。フレームリングで遅延解放する(返したポインタは当該フレーム中有効)。
 		std::vector<void*> _transientAllocations[MaxFramesInFlight];
 		uint32_t _frameRingIndex{ 0 };
+		uint64_t _frameCount{ 0 };
 		uint64_t _nextDummyGpuAddress{ 0x1'0000 };
 
 		GpuProfilerBackend _gpuProfilerBackend{ GpuProfilerBackend::None };

@@ -69,12 +69,28 @@ namespace zen
 		{
 			return false; // 射影未設定
 		}
+		outParams.lightDirection = lightDirection;
+		if (p[11] == 0.0f)
+		{
+			// 正射影(OrthographicReverseRh): m[0]=1/halfW, m[5]=1/halfH, m[10]=1/(far-near), m[14]=far/(far-near)。
+			if (p[10] == 0.0f)
+			{
+				return false;
+			}
+			const float range{ 1.0f / p[10] };
+			outParams.orthographic = true;
+			outParams.orthoHalfWidth = 1.0f / p[0];
+			outParams.orthoHalfHeight = 1.0f / p[5];
+			outParams.orthoFar = p[14] * range;
+			outParams.orthoNear = outParams.orthoFar - range;
+			outParams.nearPlane = 1.0f; // 未使用(FitCascades の入力検証を通すためのダミー)
+			return range > 0.0f;
+		}
 		outParams.tanHalfFovX = 1.0f / p[0];
 		outParams.tanHalfFovY = 1.0f / p[5];
 		// PerspectiveInfiniteReverseRh では列3 の z 成分 = near。アクセサ値が未設定(<=0)ならこれへフォールバック。
 		const float accessorNear{ mainView.NearPlane() };
 		outParams.nearPlane = (accessorNear > 0.0f) ? accessorNear : p[14];
-		outParams.lightDirection = lightDirection;
 		return outParams.nearPlane > 0.0f;
 	}
 
@@ -108,12 +124,15 @@ namespace zen
 		const uint32_t fittedCount{ useGuard ? kCount - 1 : kCount };
 		float splits[kCount + 1]{};
 		splits[0] = rangeNear;
+		// 正射影は距離でスライス断面が変わらない(log 分割の根拠が無い)うえ rangeNear が負になり得る
+		// (カメラ平面の背後も描く)ので、一様分割に固定する。
+		const float lambda{ (params.orthographic || rangeNear <= 0.0f) ? 0.0f : settings.splitLambda };
 		for (uint32_t i{ 1 }; i <= fittedCount; ++i)
 		{
 			const float t{ static_cast<float>(i) / static_cast<float>(fittedCount) };
-			const float logSplit{ rangeNear * std::pow(rangeFar / rangeNear, t) };
 			const float uniformSplit{ rangeNear + (rangeFar - rangeNear) * t };
-			splits[i] = settings.splitLambda * logSplit + (1.0f - settings.splitLambda) * uniformSplit;
+			const float logSplit{ lambda > 0.0f ? rangeNear * std::pow(rangeFar / rangeNear, t) : uniformSplit };
+			splits[i] = lambda * logSplit + (1.0f - lambda) * uniformSplit;
 		}
 		if (useGuard)
 		{
@@ -135,8 +154,11 @@ namespace zen
 			const float sliceFar{ splits[cascade + 1] };
 
 			// ---- スライスのバウンディングスフィア(安定化フィットの核)。 ----
-			// 中心はビュー中心レイ上: 8 隅への距離が釣り合う深度は z* = (n+f)/2 × (1+k²)(k²=tan²x+tan²y)。
-			const float centerZ{ std::fmin(std::fmax(0.5f * (sliceNear + sliceFar) * (1.0f + k2), sliceNear), sliceFar) };
+			// 透視: 中心はビュー中心レイ上: 8 隅への距離が釣り合う深度は z* = (n+f)/2 × (1+k²)(k²=tan²x+tan²y)。
+			// 正射影: スライスは矩形柱なので中心は距離の中点、隅は距離に依らない半幅/半高。
+			const float centerZ{ params.orthographic
+				? 0.5f * (sliceNear + sliceFar)
+				: std::fmin(std::fmax(0.5f * (sliceNear + sliceFar) * (1.0f + k2), sliceNear), sliceFar) };
 			const Vector3f sphereCenterRaw{ params.cameraPosition + params.cameraForward * centerZ };
 			float radius{ 0.0f };
 			for (uint32_t corner{ 0 }; corner < 8; ++corner)
@@ -144,8 +166,10 @@ namespace zen
 				const float d{ (corner & 4u) ? sliceFar : sliceNear };
 				const float sx{ (corner & 1u) ? 1.0f : -1.0f };
 				const float sy{ (corner & 2u) ? 1.0f : -1.0f };
+				const float halfX{ params.orthographic ? params.orthoHalfWidth : d * tanHalfX };
+				const float halfY{ params.orthographic ? params.orthoHalfHeight : d * tanHalfY };
 				const Vector3f pointWorld{ params.cameraPosition + params.cameraForward * d
-					+ params.cameraRight * (sx * d * tanHalfX) + params.cameraUp * (sy * d * tanHalfY) };
+					+ params.cameraRight * (sx * halfX) + params.cameraUp * (sy * halfY) };
 				const float dist{ (pointWorld - sphereCenterRaw).Length() };
 				radius = (dist > radius) ? dist : radius;
 			}

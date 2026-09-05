@@ -34,6 +34,13 @@
         <Style Selector="Border.tab.active TextBlock.tabTitle">
             <Setter Property="Foreground" Value="#E8ECEF" />
         </Style>
+        <!-- 未保存印(見出し直後の *)。見出しと同じ濃さで、意味色は付けない。 -->
+        <Style Selector="Border.tab TextBlock.tabDirty">
+            <Setter Property="Foreground" Value="#A8AEB4" />
+        </Style>
+        <Style Selector="Border.tab.active TextBlock.tabDirty">
+            <Setter Property="Foreground" Value="#E8ECEF" />
+        </Style>
         <!-- アクティブタブの裾フレア(下角の外向き R)。コンテンツ面と同色。 -->
         <Style Selector="Path.tabFlare">
             <Setter Property="Fill" Value="#1E2225" />
@@ -101,11 +108,15 @@
                                 <Border Classes="tab" Classes.active="{Binding IsActive}"
                                         Classes.permanent="{Binding IsPermanent}"
                                         Classes.attention="{Binding IsAttention}">
-                                    <Grid ColumnDefinitions="*,Auto">
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
                                         <TextBlock Grid.Column="0" Classes="tabTitle" Text="{Binding Title}"
                                                    FontSize="12" VerticalAlignment="Center"
-                                                   TextTrimming="CharacterEllipsis" Margin="0,0,6,0" />
-                                        <Button Grid.Column="1" Classes="tabClose" Content="&#xE8BB;"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <!-- 未保存印: 見出しの直後に * (見出しが省略されても印は残る)。 -->
+                                        <TextBlock Grid.Column="1" Classes="tabDirty" Text="*" Name="PART_DirtyMark"
+                                                   FontSize="12" VerticalAlignment="Center" Margin="2,0,6,0"
+                                                   IsVisible="{Binding IsDirty}" ToolTip.Tip="未保存の編集があります" />
+                                        <Button Grid.Column="2" Classes="tabClose" Content="&#xE8BB;"
                                                 Click="OnTabCloseClick" ToolTip.Tip="閉じる" />
                                     </Grid>
                                 </Border>

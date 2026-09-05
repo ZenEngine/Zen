@@ -3,9 +3,11 @@ module "ZnShaders.Scene.ZenMaterial";
 import ZnShaders.Core.Normal; // UnpackNormalMap(BC5 対応の z 再構成を 1 箇所に集約)
 
 // bindless サンプル用の静的サンプラ(RhiTests/Shaders/Sampling.slang と同じヒープスロット規約)。
-SamplerState gLinearClamp : register(s2);
-SamplerState gLinearWrap : register(s3);
-SamplerState gLinearMirror : register(s7);
+// GlobalRootSignature の静的サンプラの**単一宣言**。本モジュールを import する側は再宣言せずこれを使う
+// (同じ register を別名で二重宣言すると E39001 binding overlap 警告になる)。
+public SamplerState gLinearClamp : register(s2);
+public SamplerState gLinearWrap : register(s3);
+public SamplerState gLinearMirror : register(s7);
 
 // パラメータブロックのテクスチャ欄は「bindless SRV index(下位 30bit)+ アドレスモード(上位 2bit。
 // 0=Wrap/1=Clamp/2=Mirror)」のパック(MaterialBindingCache が bind 時に解決して書く)。生成 Slang には
@@ -30,6 +32,22 @@ public float4 sampleBindless2D(uint index, float2 uv)
     case 1: return texture.Sample(gLinearClamp, uv);
     case 2: return texture.Sample(gLinearMirror, uv);
     default: return texture.Sample(gLinearWrap, uv); // 0=Wrap(既定)。3 は未定義 → Wrap へ縮退
+    }
+}
+
+// **任意 UV + 明示勾配で SampleGrad する版**。UV を positionWS 等から作るマテリアル(地形のワールド XZ
+// タイリング)向け。勾配は呼び出し側が ctx.positionDdxWS/DdyWS 等の解析的微分から作る(暗黙 ddx/ddy は
+// VisBuffer リゾルブの三角形境界で隣三角形の復元値が混ざりミップ選択が破綻する)。
+public float4 sampleBindless2DGrad(uint index, float2 uv, float2 uvDdx, float2 uvDdy)
+{
+    uint srv = index & 0x3FFFFFFFu;
+    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srv;
+    Texture2D<float4> texture = handle;
+    switch (index >> 30)
+    {
+    case 1: return texture.SampleGrad(gLinearClamp, uv, uvDdx, uvDdy);
+    case 2: return texture.SampleGrad(gLinearMirror, uv, uvDdx, uvDdy);
+    default: return texture.SampleGrad(gLinearWrap, uv, uvDdx, uvDdy);
     }
 }
 
@@ -183,5 +201,38 @@ public interface IMaterial
         return true;
     }
 
+    // サブサーフェス(肌)シェーディングモデル。負 = 非対応(既定 = 通常の deferred ライティング)。
+    // 0..1 = **追加**厚み(0 = シャドウマップ由来の幾何厚みのみ、1 = r.SSS.ThicknessCm ぶん厚い)。消費テンプレートは G-Buffer0 の alpha に符号化し
+    // (ZnShaders.Shading.Subsurface)、ライティングが拡散を分離して SSS パスがぼかす。
+    // Shading Model = Subsurface の生成マテリアルだけが実装を上書きする(既定は特殊化で定数 1.0 に畳まれる)。
+    float evalSubsurfaceThickness(SurfaceContext ctx, ParameterType params)
+    {
+        return -1.0;
+    }
+
     MaterialSurface evalSurface(SurfaceContext ctx, ParameterType params);
+}
+
+// ---- SingleLayerWater(海洋の水マテリアル。Docs/Design/Ocean.md §2) ----
+// evalSurface の解釈: baseColor = 散乱色(deep/インスキャッタ)/ roughness = 水面粗さ /
+// normalWS = 摂動込み法線(ctx.normalWS には FFT の解析法線が入って渡る)/ emissive = 加算発光 /
+// metallic・alpha は未使用。追加の水物性は evalWaterExtras が返す。
+public struct WaterMaterialExtras
+{
+    public float3 absorption;        // Beer-Lambert 吸収係数(1/m。赤から死ぬ)
+    public float refractionStrength; // 屈折の歪み量スケール(1 = 既定)
+    public float sssStrength;        // 逆光の波頭透過スケール(1 = 既定)
+    public float3 foamColor;         // 白波のアルベド
+    public float foamRoughness;      // 白波の粗さ
+    public float foamMask;           // 白波 coverage の乗数(1 = 既定。テクスチャで泡を削る/足す)
+    public float specularScale;      // Fresnel F0(0.02)の乗数(1 = 既定)
+    public float scatterIntensity;   // 散乱色(Base Color)の乗数(1 = 既定。深さで暗くする等)
+};
+
+// 水マテリアル(SingleLayerWater ドメインの生成マテリアルが実装)。ラスタ・屈折・ライティングの
+// 骨格はエンジン側テンプレート(ZnShaders.Shading.WaterMaterial の OceanWaterPixelStage)が持ち、
+// グラフ作者は水の物性だけを返す(UE の Single Layer Water と同じ割り切り)。
+public interface IWaterMaterial : IMaterial
+{
+    WaterMaterialExtras evalWaterExtras(SurfaceContext ctx, ParameterType params);
 }

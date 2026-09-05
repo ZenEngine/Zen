@@ -19,7 +19,7 @@ namespace ZenEditor.Core.Assets
             string.Equals(fileExtension, ".gltf", StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileExtension, ".glb", StringComparison.OrdinalIgnoreCase);
 
-        public object? CreateDefaultOptions() => null;
+        public object? CreateDefaultOptions() => new GltfImportOptions();
 
         public ExternalImportCommand BuildCommand(AssetImportContext context)
         {

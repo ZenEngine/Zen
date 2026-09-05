@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 namespace zen
 {
@@ -219,6 +220,10 @@ namespace zen
         _faceVertexRefsByEdge.clear();
         _polygonRefsByEdge.clear();
         _polygonGroups.clear();
+        _skinJoints.clear();
+        _morphTargets.clear();
+        for (MeshAttributeSet& set : _customAttributes)
+            set.Clear();
         _pointConnectivity.clear();
         _faceVertexRefsByPoint.clear();
         _pointAttributes.Clear();
@@ -236,6 +241,14 @@ namespace zen
         _faceVertexRefsByPoint.reserve(faceVertexCapacity);
         _pointAttributes.Reserve(pointCapacity);
         _faceVertexAttributes.Reserve(faceVertexCapacity);
+        for (MeshMorphTarget& target : _morphTargets)
+        {
+            target.pointDeltas.Reserve(pointCapacity);
+            target.faceVertexNormalDeltas.Reserve(faceVertexCapacity);
+        }
+        _customAttributes[static_cast<size_t>(MeshElementKind::Point)].Reserve(pointCapacity);
+        _customAttributes[static_cast<size_t>(MeshElementKind::FaceVertex)].Reserve(faceVertexCapacity);
+        _customAttributes[static_cast<size_t>(MeshElementKind::Polygon)].Reserve(polygonCapacity);
     }
 
     MeshPointId MeshDescriptor::AddPoint(const Vector3f& position)
@@ -244,6 +257,9 @@ namespace zen
         _pointPositions.push_back(position);
         _pointConnectivity.emplace_back();
         _pointAttributes.PushPoint();
+        for (MeshMorphTarget& target : _morphTargets)
+            target.pointDeltas.PushDefault();
+        _customAttributes[static_cast<size_t>(MeshElementKind::Point)].PushDefault();
         return point;
     }
 
@@ -259,13 +275,134 @@ namespace zen
         return _pointPositions[point.GetValue()];
     }
 
+    MeshSkinJointId MeshDescriptor::AddSkinJoint(uint64_t pathHash, zen::Span<const float> inverseBind3x4)
+    {
+        ZEN_EXPECTS(inverseBind3x4.size() == 12);
+        ZEN_EXPECTS(_skinJoints.size() < static_cast<size_t>(std::numeric_limits<uint16_t>::max()));
+        MeshSkinJointId joint{ DescriptorToElementIndex(_skinJoints.size()) };
+        MeshSkinJoint& entry = _skinJoints.emplace_back();
+        entry.pathHash = pathHash;
+        std::copy_n(inverseBind3x4.data(), 12, entry.inverseBind.begin());
+        return joint;
+    }
+
+    const MeshSkinJoint& MeshDescriptor::GetSkinJoint(MeshSkinJointId joint) const noexcept
+    {
+        ZEN_EXPECTS(DescriptorIsValidIndex(joint.GetValue(), _skinJoints.size()));
+        return _skinJoints[joint.GetValue()];
+    }
+
     MeshPolygonGroupId MeshDescriptor::AddPolygonGroup(StringView name, uint32_t importedMaterialIndex)
     {
         MeshPolygonGroupId polygonGroup{ DescriptorToElementIndex(_polygonGroups.size()) };
         MeshPolygonGroup& group = _polygonGroups.emplace_back();
         group.name = name;
         group.importedMaterialIndex = importedMaterialIndex;
+        _customAttributes[static_cast<size_t>(MeshElementKind::PolygonGroup)].PushDefault();
         return polygonGroup;
+    }
+
+    MeshMorphTargetId MeshDescriptor::AddMorphTarget(StringView name)
+    {
+        MeshMorphTargetId target{ DescriptorToElementIndex(_morphTargets.size()) };
+        MeshMorphTarget& entry = _morphTargets.emplace_back();
+        entry.name = name;
+        entry.pointDeltas.Resize(_pointPositions.size());
+        entry.faceVertexNormalDeltas.Resize(_faceVertexPoints.size());
+        return target;
+    }
+
+    MeshMorphTargetId MeshDescriptor::FindMorphTarget(StringView name) const noexcept
+    {
+        for (size_t i = 0; i < _morphTargets.size(); ++i)
+        {
+            if (_morphTargets[i].name == name)
+                return MeshMorphTargetId{ static_cast<uint32_t>(i) };
+        }
+        return MeshMorphTargetId::Invalid();
+    }
+
+    const MeshMorphTarget& MeshDescriptor::GetMorphTarget(MeshMorphTargetId target) const noexcept
+    {
+        ZEN_EXPECTS(DescriptorIsValidIndex(target.GetValue(), _morphTargets.size()));
+        return _morphTargets[target.GetValue()];
+    }
+
+    void MeshDescriptor::SetMorphPointDelta(MeshMorphTargetId target, MeshPointId point, const Vector3f& delta)
+    {
+        ZEN_EXPECTS(DescriptorIsValidIndex(target.GetValue(), _morphTargets.size()));
+        ZEN_EXPECTS(DescriptorIsValidIndex(point.GetValue(), _pointPositions.size()));
+        _morphTargets[target.GetValue()].pointDeltas.Set(point.GetValue(), delta);
+    }
+
+    bool MeshDescriptor::HasMorphPointDelta(MeshMorphTargetId target, MeshPointId point) const noexcept
+    {
+        return DescriptorIsValidIndex(target.GetValue(), _morphTargets.size())
+            && _morphTargets[target.GetValue()].pointDeltas.Has(point.GetValue());
+    }
+
+    Vector3f MeshDescriptor::GetMorphPointDelta(MeshMorphTargetId target, MeshPointId point) const noexcept
+    {
+        ZEN_EXPECTS(DescriptorIsValidIndex(target.GetValue(), _morphTargets.size()));
+        return _morphTargets[target.GetValue()].pointDeltas.GetOr(point.GetValue(), Vector3f{ 0.0f, 0.0f, 0.0f });
+    }
+
+    void MeshDescriptor::SetMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex, const Vector3f& delta)
+    {
+        ZEN_EXPECTS(DescriptorIsValidIndex(target.GetValue(), _morphTargets.size()));
+        ZEN_EXPECTS(DescriptorIsValidIndex(faceVertex.GetValue(), _faceVertexPoints.size()));
+        _morphTargets[target.GetValue()].faceVertexNormalDeltas.Set(faceVertex.GetValue(), delta);
+    }
+
+    bool MeshDescriptor::HasMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex) const noexcept
+    {
+        return DescriptorIsValidIndex(target.GetValue(), _morphTargets.size())
+            && _morphTargets[target.GetValue()].faceVertexNormalDeltas.Has(faceVertex.GetValue());
+    }
+
+    Vector3f MeshDescriptor::GetMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex) const noexcept
+    {
+        ZEN_EXPECTS(DescriptorIsValidIndex(target.GetValue(), _morphTargets.size()));
+        return _morphTargets[target.GetValue()].faceVertexNormalDeltas.GetOr(faceVertex.GetValue(), Vector3f{ 0.0f, 0.0f, 0.0f });
+    }
+
+    MeshAttributeHandle MeshDescriptor::AddCustomAttribute(MeshElementKind kind, StringView name, MeshAttributeType type)
+    {
+        ZEN_EXPECTS(kind < MeshElementKind::Count);
+        MeshAttributeSet& set = CustomAttributesMutable(kind);
+        // 論理サイズは常に要素数と一致させる(要素追加が先行していても追随)。
+        set.Resize(GetElementCount(kind));
+        return MeshAttributeHandle{ kind, set.Add(name, type) };
+    }
+
+    MeshAttributeHandle MeshDescriptor::FindCustomAttribute(MeshElementKind kind, StringView name) const noexcept
+    {
+        ZEN_EXPECTS(kind < MeshElementKind::Count);
+        return MeshAttributeHandle{ kind, CustomAttributes(kind).Find(name) };
+    }
+
+    const MeshAttributeSet& MeshDescriptor::CustomAttributes(MeshElementKind kind) const noexcept
+    {
+        ZEN_EXPECTS(kind < MeshElementKind::Count);
+        return _customAttributes[static_cast<size_t>(kind)];
+    }
+
+    MeshAttributeSet& MeshDescriptor::CustomAttributesMutable(MeshElementKind kind) noexcept
+    {
+        ZEN_EXPECTS(kind < MeshElementKind::Count);
+        return _customAttributes[static_cast<size_t>(kind)];
+    }
+
+    size_t MeshDescriptor::GetElementCount(MeshElementKind kind) const noexcept
+    {
+        switch (kind)
+        {
+        case MeshElementKind::Point: return _pointPositions.size();
+        case MeshElementKind::FaceVertex: return _faceVertexPoints.size();
+        case MeshElementKind::Polygon: return _polygons.size();
+        case MeshElementKind::PolygonGroup: return _polygonGroups.size();
+        default: return 0;
+        }
     }
 
     MeshPolygonId MeshDescriptor::AddPolygon(zen::Span<const MeshPointId> points, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup, MeshSmoothingMode smoothingMode)
@@ -295,11 +432,16 @@ namespace zen
         polygon.smoothingMode = smoothingMode;
 
         _faceVertexPoints.insert(_faceVertexPoints.end(), points.begin(), points.end());
+        MeshAttributeSet& faceVertexCustom = _customAttributes[static_cast<size_t>(MeshElementKind::FaceVertex)];
         for (size_t faceVertexIndex = 0; faceVertexIndex < points.size(); ++faceVertexIndex)
         {
             (void)faceVertexIndex;
             _faceVertexAttributes.PushFaceVertex();
+            faceVertexCustom.PushDefault();
+            for (MeshMorphTarget& target : _morphTargets)
+                target.faceVertexNormalDeltas.PushDefault();
         }
+        _customAttributes[static_cast<size_t>(MeshElementKind::Polygon)].PushDefault();
 
         return polygonId;
     }

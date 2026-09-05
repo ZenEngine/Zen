@@ -1,0 +1,225 @@
+#include "OutputNode.h"
+#include "../PipelineCommon.h"
+#include "../InternalProducts.h"
+#include "GBufferNode.h"
+#include "OutputNode.h"
+
+#include "../../Post/AutoExposurePass.h"
+#include "../../Post/TonemapPass.h"
+#include "../../Post/FxaaPass.h"
+#include "../../Editor/SelectionOutlinePass.h"
+#include "../../Editor/GridPass.h"
+#include "../../Editor/EditorIconPass.h"
+#include "../../Editor/MeshStatsPass.h"
+#include "../../Editor/GizmoPass.h"
+#include "../../Editor/ViewAxesPass.h"
+#include "../../Debug/DebugDrawPass.h"
+#include "../../Debug/HistoryDebugPass.h"
+
+#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/RenderPipeline.h>
+#include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/SkyLightFeature.h>
+#include <ZnRenderer/ReflectionProbeFeature.h>
+#include <ZnRenderer/RayTracingScene.h>
+#include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRenderCore/IRenderFeature.h>
+#include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnCore/Containers/Span.h>
+#include <cmath>
+#include <cstdint>
+#include <ZnRenderer/RenderViewState.h>
+
+namespace zen
+{
+	void OutputNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
+	{
+		builder.Phase(RenderPhase::BeforeOutput, 0).Branches(RenderBranchMask::Main)
+			.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<DrawListsProduct>().Optional<VelocityProduct>()
+			.Produces<FinalColorProduct>().ProvidesCapability<IOutputServices>();
+	}
+
+	void* OutputNode::QueryCapability(const StringId capability) noexcept
+	{
+		static const StringId key{ IOutputServices::kCapabilityName };
+		return capability == key ? static_cast<IOutputServices*>(this) : nullptr;
+	}
+
+
+	OutputNode::OutputNode(const RenderPipelineBuildContext& context)
+		: _device{ context.device }
+	{
+		_autoExposurePass = std::make_unique<AutoExposurePass>(context.device, context.shaders, context.psoCache);
+		_tonemapPass = std::make_unique<TonemapPass>(context.device, context.shaders, context.psoCache);
+		_fxaaPass = std::make_unique<FxaaPass>(context.device, context.shaders, context.psoCache);
+		_debugDrawPass = std::make_unique<DebugDrawPass>(context.device, context.shaders, context.psoCache);
+		_historyDebugPass = std::make_unique<HistoryDebugPass>(context.device, context.shaders, context.psoCache);
+		if (context.settings.editorOverlays)
+		{
+			_selectionOutlinePass = std::make_unique<SelectionOutlinePass>(context.device, context.shaders, context.psoCache);
+			_gridPass = std::make_unique<GridPass>(context.device, context.shaders, context.psoCache);
+			_editorIconPass = std::make_unique<EditorIconPass>(context.device);
+			_viewAxesPass = std::make_unique<ViewAxesPass>(context.device, context.shaders, context.psoCache);
+			_meshStatsPass = std::make_unique<MeshStatsPass>(context.device, context.shaders, context.psoCache);
+			if (context.settings.showGizmo)
+			{
+				_gizmoPass = std::make_unique<GizmoPass>(context.device, context.shaders, context.psoCache);
+			}
+		}
+	}
+
+	OutputNode::~OutputNode()
+	{
+
+	}
+
+	void OutputNode::BuildGraph(RenderPipelineContext& ctx)
+	{
+		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
+		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };
+		const RGTextureHandle sceneDepthIn{ ctx.Read<SceneDepthProduct>() };
+
+		RenderGraph& graph{ ctx.graph };
+		RenderView& view{ ctx.view };
+		const uint32_t width{ ctx.width };
+		const uint32_t height{ ctx.height };
+		const RGTextureHandle sceneColor{ sceneColorIn };
+		const RGTextureHandle sceneDepth{ sceneDepthIn };
+		const Span<const DrawPacket> selectionPackets{ drawLists.selection };
+
+		// ---- 露出(AddExposurePasses): Manual = 固定 EV100 / Auto = 自動露出パス + 状態バッファ。 ----
+		const ExposureResolution exposure{ ResolveExposure(ctx, sceneColorIn) };
+
+		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。α に知覚 luma(FXAA 入力)。 ----
+		TonemapSettings tonemap{ _tonemapPass->Settings() };
+		tonemap.exposure = exposure.manualExposure;
+		RGTextureHandle ldrColor{ _tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, tonemap) };
+
+		// ---- FXAA(r.Fxaa): LDR + α luma へ掛ける。グリッド等のエディタ描画は AA 後に乗せて鮮明に保つ。 ----
+		if (GetAaMode() == AaMode::Fxaa)
+		{
+			ldrColor = _fxaaPass->AddPass(graph, ldrColor, width, height);
+		}
+
+		// ---- エディタ床グリッド: tonemap 後の LDR へ Y=0 平面のグリッドを深度テスト付きで
+		//      合成する。HDR 段だと exposure×トーンマップで線が飽和するため、あえてここで乗せる。
+		//      ON/OFF の真実は view 設定(showGrid)のみ(CVar は持たない)。 ----
+		if (_gridPass != nullptr && view.Settings().showGrid)
+		{
+			ldrColor = _gridPass->AddPass(graph, ldrColor, sceneDepth, view);
+		}
+
+		// ---- エディタ開発アイコン(ライト/プローブ等のビルボード): LDR へ深度テスト付き(PS 手動)で
+		//      合成する。ON/OFF の真実は view 設定(showEditorIcons)= OFF なら未収集で空 span。 ----
+		if (_editorIconPass != nullptr)
+		{
+			ldrColor = _editorIconPass->AddPass(graph, ldrColor, sceneDepth, view, drawLists.editorIcon);
+		}
+
+		// ---- メッシュ統計オーバーレイ: 表示中メッシュの TRI/VTX/UV を S2H で左上へ印字する。 ----
+		// ON/OFF と値の真実は view 設定(showMeshStats + meshStats*)のみ(CVar は持たない)。
+		if (_meshStatsPass != nullptr && view.Settings().showMeshStats)
+		{
+			ldrColor = _meshStatsPass->AddPass(graph, ldrColor,
+				view.Settings().meshStatsTriangleCount, view.Settings().meshStatsVertexCount,
+				view.Settings().meshStatsUvChannelCount);
+		}
+
+		// ---- デバッグ描画(DebugDrawQueue): ライン群を LDR へ乗せる。キューが空なら no-op。 ----
+		// CVar は持たない(積まれた線分の有無がそのままトグル)。深度テストは線分ごとに PS で手動。
+		// チャネル=シーン識別値(scene 固有の線分は自シーンのビューにだけ出る)。
+		ldrColor = _debugDrawPass->AddPass(graph, ldrColor, sceneDepth, view,
+			reinterpret_cast<uint64_t>(ctx.scene));
+
+		// ---- 選択アウトライン(r.SelectionOutline): 選択メッシュの縁取りを LDR へ合成(ギズモの下)。 ----
+		// HasSelection ゲートは mask 構築側(選択なし = SelectionMask リスト未収集 = 空 span で no-op)。
+		if (_selectionOutlinePass != nullptr && GCVarSelectionOutline.Get() != 0)
+		{
+			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, selectionPackets, view);
+		}
+
+		// ---- トランスフォームギズモ: Update(ホバー/ドラッグ解決)+ ハンドル描画を LDR の最前面へ。 ----
+		// 表示は選択連動(EngineLoop が選択セット受信時に SetVisible/SetPosition)。
+		if (_gizmoPass != nullptr)
+		{
+			ldrColor = _gizmoPass->AddPass(graph, ldrColor, view);
+		}
+
+		// ---- ワールド座標軸ナビ: カメラ回転に追従する ±XYZ の軸表示を右上の最前面へ。 ----
+		// ON/OFF の真実は view 設定(showViewAxes)のみ(CVar は持たない)。
+		if (_viewAxesPass != nullptr && view.Settings().showViewAxes)
+		{
+			ldrColor = _viewAxesPass->AddPass(graph, ldrColor, view);
+		}
+
+		// ---- 履歴バッファ検証(r.HistoryDebug): LDR へテンポラル蓄積を適用する(基盤の動作確認用)。 ----
+		// mode 1 = 残像(prev が前フレームである証明)、mode 2 = 再投影蓄積(prevViewProj の証明)。
+		const int32_t historyDebugMode{ GCVarHistoryDebug.Get() };
+		if (historyDebugMode != 0)
+		{
+			ldrColor = _historyDebugPass->AddPass(graph, view, ldrColor, sceneDepth, historyDebugMode,
+				ctx.state.historyDebugHistory);
+		}
+
+		ctx.Write<FinalColorProduct>(ldrColor);
+	}
+
+	IOutputServices::ExposureResolution OutputNode::ResolveExposure(RenderPipelineContext& ctx, const RGTextureHandle sceneColorIn)
+	{
+		// ---- 露出: view の ExposureSettings が真実。Manual は自動露出パスを積まず固定 EV100、
+		//      Auto はグローバル r.AutoExposure が全体スイッチ(無効時はマニュアル露出フォールバック)。
+		//      結果は呼び出しごとの値(ノードのパス設定には書かない = view ごとに違う露出を持てる)。 ----
+		ExposureResolution result{};
+		result.manualExposure = _tonemapPass->Settings().exposure; // 既定(TonemapSettings)
+		const ExposureSettings viewExposure{ ctx.view.Settings().exposure };
+		if (viewExposure.mode == ExposureMode::Manual)
+		{
+			// EV100 → 線形露出。AutoExposurePass と同じ定式化(exposure = 1 / (1.2 · 2^EV100))。
+			result.manualExposure = 1.0f / (1.2f * std::exp2(viewExposure.manualEV100));
+			return result;
+		}
+		if (GCVarAutoExposure.Get() == 0)
+		{
+			return result;
+		}
+		AutoExposureSettings settings{ _autoExposurePass->Settings() };
+		settings.exposureCompensation = GCVarExposureCompensation.Get();
+		result.autoState = _autoExposurePass->AddPasses(ctx.graph, sceneColorIn, ctx.width, ctx.height, ctx.state.autoExposure, settings);
+		return result;
+	}
+
+	RGTextureHandle OutputNode::AddReplacementOverlayPasses(RenderPipelineContext& ctx, RGTextureHandle ldrColor,
+		const Span<const DrawPacket> selection)
+	{
+
+		// 置き換え表示(バッファ可視化/ワイヤフレーム)にも選択・操作系のオーバーレイを乗せる
+		// (どのモードでも「選択が見える・ギズモで操作できる・軸ナビで回せる」を保つ)。
+		// 深度を読むオーバーレイ(グリッド/アイコン/デバッグ線)は積まない — 深度 SRV の Read が
+		// 可視化モードの参照カウントカリング(表示に寄与しないパスの自動削除)を壊すため。
+		RenderGraph& graph{ ctx.graph };
+		RenderView& view{ ctx.view };
+		if (_selectionOutlinePass != nullptr && GCVarSelectionOutline.Get() != 0)
+		{
+			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, selection, view);
+		}
+		if (_gizmoPass != nullptr)
+		{
+			ldrColor = _gizmoPass->AddPass(graph, ldrColor, view);
+		}
+		if (_viewAxesPass != nullptr && view.Settings().showViewAxes)
+		{
+			ldrColor = _viewAxesPass->AddPass(graph, ldrColor, view);
+		}
+		if (_meshStatsPass != nullptr && view.Settings().showMeshStats)
+		{
+			ldrColor = _meshStatsPass->AddPass(graph, ldrColor,
+				view.Settings().meshStatsTriangleCount, view.Settings().meshStatsVertexCount,
+				view.Settings().meshStatsUvChannelCount);
+		}
+		return ldrColor;
+	}
+
+}

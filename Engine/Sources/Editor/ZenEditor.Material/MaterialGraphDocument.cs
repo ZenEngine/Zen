@@ -79,6 +79,7 @@ namespace ZenEditor.Material
                     graph.Output.EditorY = restored.EditorY;
                     graph.Output.InputDefaults = restored.InputDefaults;
                     graph.Output.BlendMode = restored.BlendMode;
+                    graph.Output.ShadingModel = restored.ShadingModel;
                     graph.Output.OpacityMaskClipValue = restored.OpacityMaskClipValue;
                     indexToNode[i] = graph.Output;
                     continue;

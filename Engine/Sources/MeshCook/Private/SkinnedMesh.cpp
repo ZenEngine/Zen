@@ -6,6 +6,7 @@
 #include <ZnMesh/MeshTypes.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/AssertionMacros.h>
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
@@ -118,11 +119,105 @@ namespace zen
 		return hash;
 	}
 
-	SkinnedRenderMeshData BuildSkinnedRenderMesh(const MeshDescriptor& mesh, const Span<const SkinWeight> pointWeights,
-		std::vector<MeshValidationIssue>* outIssues)
+	SkinWeight QuantizeSkinWeight(const MeshPointSkinWeights& weights)
 	{
+		SkinWeight out{};
+		if (weights.influenceCount == 0)
+		{
+			out.joints[0] = 0;
+			out.weights[0] = 65535;
+			return out;
+		}
+		// 同一 joint の重複を合算してから、ウェイト降順で上位 4 を選ぶ。
+		std::pair<uint16_t, double> merged[kMaxMeshSkinInfluences]{};
+		uint32_t mergedCount{ 0 };
+		const uint32_t count{ weights.influenceCount < kMaxMeshSkinInfluences ? weights.influenceCount : kMaxMeshSkinInfluences };
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const uint16_t joint{ weights.joints[i] };
+			const double w{ weights.weights[i] > 0.0f ? static_cast<double>(weights.weights[i]) : 0.0 };
+			bool found{ false };
+			for (uint32_t m = 0; m < mergedCount; ++m)
+			{
+				if (merged[m].first == joint) { merged[m].second += w; found = true; break; }
+			}
+			if (!found) { merged[mergedCount++] = { joint, w }; }
+		}
+		std::sort(merged, merged + mergedCount,
+			[](const auto& a, const auto& b) { return a.second > b.second; });
+		const uint32_t influenceCount{ mergedCount < 4 ? mergedCount : 4u };
+		double total{ 0.0 };
+		for (uint32_t i = 0; i < influenceCount; ++i) { total += merged[i].second; }
+		if (total <= 0.0)
+		{
+			out.joints[0] = merged[0].first;
+			out.weights[0] = 65535;
+			return out;
+		}
+		uint32_t assigned{ 0 };
+		for (uint32_t i = 0; i < influenceCount; ++i)
+		{
+			out.joints[i] = merged[i].first;
+			const uint16_t quantized{ static_cast<uint16_t>(merged[i].second / total * 65535.0 + 0.5) };
+			out.weights[i] = quantized;
+			assigned += quantized;
+		}
+		// 丸め誤差を最大ウェイト(先頭)に足し引きして Σ=65535 を厳守する。
+		out.weights[0] = static_cast<uint16_t>(out.weights[0] + (65535 - static_cast<int32_t>(assigned)));
+		return out;
+	}
+
+	SkinnedRenderMeshData BuildSkinnedRenderMesh(const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues)
+	{
+		ZEN_EXPECTS(mesh.HasSkin());
 		SkinnedRenderMeshData out{};
 		RenderMeshData& base{ out.base };
+
+		// SkinBinding(pathHash / inverseBind)は descriptor の skin joint 列をそのまま写す。
+		const Span<const MeshSkinJoint> skinJoints{ mesh.GetSkinJoints() };
+		out.skinJointPathHashes.reserve(skinJoints.size());
+		out.inverseBind.reserve(skinJoints.size() * 12);
+		for (const MeshSkinJoint& joint : skinJoints)
+		{
+			out.skinJointPathHashes.push_back(joint.pathHash);
+			out.inverseBind.insert(out.inverseBind.end(), joint.inverseBind.begin(), joint.inverseBind.end());
+		}
+
+		// point ごとの量子化ウェイト(溶接キー用)と jointBounds(選別前の全影響で保守的に測る)。
+		const uint32_t pointCount{ static_cast<uint32_t>(mesh.GetPointCount()) };
+		std::vector<SkinWeight> pointWeights(pointCount);
+		out.jointBounds.assign(skinJoints.size(), 0.0f);
+		const auto expandJointBound{ [&](const uint16_t joint, const Vector3f& position)
+		{
+			if (joint >= skinJoints.size()) { return; } // Validate がエラーにする範囲外 joint
+			const float* m{ skinJoints[joint].inverseBind.data() };
+			const float x{ m[0] * position.GetX() + m[1] * position.GetY() + m[2] * position.GetZ() + m[3] };
+			const float y{ m[4] * position.GetX() + m[5] * position.GetY() + m[6] * position.GetZ() + m[7] };
+			const float z{ m[8] * position.GetX() + m[9] * position.GetY() + m[10] * position.GetZ() + m[11] };
+			const float distance{ std::sqrt(x * x + y * y + z * z) };
+			float& bound{ out.jointBounds[joint] };
+			bound = distance > bound ? distance : bound;
+		} };
+		for (uint32_t p = 0; p < pointCount; ++p)
+		{
+			const MeshPointId point{ p };
+			const Vector3f& position{ mesh.GetPointPosition(point) };
+			if (mesh.HasPointSkinWeights(point))
+			{
+				const MeshPointSkinWeights& weights{ mesh.GetPointSkinWeights(point) };
+				pointWeights[p] = QuantizeSkinWeight(weights);
+				for (uint32_t i = 0; i < weights.influenceCount && i < kMaxMeshSkinInfluences; ++i)
+				{
+					if (weights.weights[i] > 0.0f) { expandJointBound(weights.joints[i], position); }
+				}
+			}
+			else
+			{
+				// 未指定 point は joint 0 全振り(Validate が MissingSkinWeight 警告を出す前提)。
+				pointWeights[p] = SkinWeight{ .joints = { 0, 0, 0, 0 }, .weights = { 65535, 0, 0, 0 } };
+				expandJointBound(0, position);
+			}
+		}
 
 		const uint32_t faceVertexCount{ static_cast<uint32_t>(mesh.GetFaceVertexCount()) };
 
@@ -161,16 +256,7 @@ namespace zen
 				key.vertex.uv[0] = 0.0f;
 				key.vertex.uv[1] = 0.0f;
 			}
-			// point 単位のウェイト(範囲外 = ウェイト未指定の点。全 0 ではなく joint0 全振りにして
-			// 「暗黙の bind 位置固定」を避ける — cook 側の validation が警告を出す前提)。
-			if (point.GetValue() < pointWeights.size())
-			{
-				key.weight = pointWeights[point.GetValue()];
-			}
-			else
-			{
-				key.weight = SkinWeight{ .joints = { 0, 0, 0, 0 }, .weights = { 65535, 0, 0, 0 } };
-			}
+			key.weight = pointWeights[point.GetValue()];
 
 			const auto [it, inserted]{ uniqueVertices.try_emplace(key, static_cast<uint32_t>(base.vertices.size())) };
 			if (inserted)

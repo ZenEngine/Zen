@@ -1,7 +1,9 @@
 #pragma once
 
 #include <ZnMesh/MeshElements.h>
+#include <ZnMesh/MeshAttributeSet.h>
 
+#include <array>
 #include <initializer_list>
 #include <ZnCore/Containers/Span.h>
 #include <string_view>
@@ -17,6 +19,13 @@ namespace zen
      * メッシュの頂点表現です。位置は MeshPointId で共有し、
      * 法線、タンジェント、UV、カラーは MeshFaceVertexId ごとに保持します。
      * これにより、同じ位置を共有したまま UV の切れ目やハードエッジを表現できます。
+     *
+     * スキンメッシュでは skin joint 列(path hash + inverse bind)と point ごとのスキンウェイトも
+     * ここに同居します。静的/スキンの違いは HasSkin() だけで、cook が同じ descriptor から
+     * 描画用の形へ落とします(ウェイトの選別・量子化も cook の責務)。
+     * モーフターゲット(point 位置デルタ+任意の法線デルタ)と、固定スキーマ外の名前付き任意属性
+     * (要素種別ごとの MeshAttributeSet)も同じ器に載ります。
+     * 全体は MeshDescriptorCodec(ZnMesh/MeshDescriptorCodec.h)で自己検証つきバイナリに保存/復元できます。
      *
      * エッジや point から faceVertex への参照は派生データです。読み取り時に必要なら
      * 自動で再構築されるため、通常の利用では RebuildConnectivity() を意識する必要はありません。
@@ -199,6 +208,89 @@ namespace zen
         /** point 属性チャンネルを読み取り専用で直接参照します(書き込みは Set*() 系のみ)。 */
         [[nodiscard]] const MeshPointAttributes& PointAttributes() const noexcept { return _pointAttributes; }
 
+        //--- スキン(skin joint 列 + point ごとのウェイト)---
+
+        /**
+         * skin joint を追加し、その ID を返します。
+         *
+         * inverseBind は row-major 3x4(12 要素。メッシュローカル → joint バインドローカル)。
+         * 追加順が skin-local index になり、point のスキンウェイトはこの ID で joint を指します。
+         */
+        [[nodiscard]] MeshSkinJointId AddSkinJoint(uint64_t pathHash, zen::Span<const float> inverseBind3x4);
+
+        /** skin joint を 1 つ以上持つ(= スキンメッシュとして cook する)場合に true を返します。 */
+        [[nodiscard]] bool HasSkin() const noexcept { return !_skinJoints.empty(); }
+        [[nodiscard]] size_t GetSkinJointCount() const noexcept { return _skinJoints.size(); }
+        [[nodiscard]] zen::Span<const MeshSkinJoint> GetSkinJoints() const noexcept { return zen::Span<const MeshSkinJoint>{ _skinJoints.data(), _skinJoints.size() }; }
+        [[nodiscard]] const MeshSkinJoint& GetSkinJoint(MeshSkinJointId joint) const noexcept;
+
+        /** point のスキンウェイト(オーサリング値)を設定します。上書きします。 */
+        void SetPointSkinWeights(MeshPointId point, const MeshPointSkinWeights& weights);
+        [[nodiscard]] bool HasPointSkinWeights(MeshPointId point) const noexcept;
+        [[nodiscard]] const MeshPointSkinWeights& GetPointSkinWeights(MeshPointId point) const noexcept;
+
+        //--- モーフターゲット(ブレンドシェイプ)---
+
+        /** モーフターゲットを追加し、その ID を返します。デルタチャンネルの論理サイズは要素数に揃えられます。 */
+        [[nodiscard]] MeshMorphTargetId AddMorphTarget(StringView name);
+        [[nodiscard]] MeshMorphTargetId FindMorphTarget(StringView name) const noexcept;
+        [[nodiscard]] size_t GetMorphTargetCount() const noexcept { return _morphTargets.size(); }
+        [[nodiscard]] zen::Span<const MeshMorphTarget> GetMorphTargets() const noexcept { return zen::Span<const MeshMorphTarget>{ _morphTargets.data(), _morphTargets.size() }; }
+        [[nodiscard]] const MeshMorphTarget& GetMorphTarget(MeshMorphTargetId target) const noexcept;
+
+        /** point 位置デルタを設定します(未設定 = 0 と解釈されます)。 */
+        void SetMorphPointDelta(MeshMorphTargetId target, MeshPointId point, const Vector3f& delta);
+        [[nodiscard]] bool HasMorphPointDelta(MeshMorphTargetId target, MeshPointId point) const noexcept;
+        /** point 位置デルタを返します。未設定なら 0 ベクトル。 */
+        [[nodiscard]] Vector3f GetMorphPointDelta(MeshMorphTargetId target, MeshPointId point) const noexcept;
+
+        /** faceVertex 法線デルタを設定します(任意。未設定 = 0)。 */
+        void SetMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex, const Vector3f& delta);
+        [[nodiscard]] bool HasMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex) const noexcept;
+        [[nodiscard]] Vector3f GetMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex) const noexcept;
+
+        //--- 任意属性(固定スキーマ外の名前付きチャンネル。要素種別ごとに 1 セット)---
+
+        /**
+         * 任意属性チャンネルを追加してハンドルを返します。
+         *
+         * 同名・同型なら既存のハンドル、同名・別型なら無効ハンドルを返します。
+         * 論理サイズは要素数に自動で揃います(以後の要素追加にも追随)。
+         */
+        [[nodiscard]] MeshAttributeHandle AddCustomAttribute(MeshElementKind kind, StringView name, MeshAttributeType type);
+        [[nodiscard]] MeshAttributeHandle FindCustomAttribute(MeshElementKind kind, StringView name) const noexcept;
+        [[nodiscard]] const MeshAttributeSet& CustomAttributes(MeshElementKind kind) const noexcept;
+
+        /** 任意属性を設定します(elementIndex は kind の要素 ID 値)。型はハンドルの型と一致する必要があります。 */
+        template<typename T>
+        void SetCustomAttribute(MeshAttributeHandle handle, uint32_t elementIndex, const T& value)
+        {
+            ZEN_EXPECTS(handle.IsValid());
+            ZEN_EXPECTS(elementIndex < GetElementCount(handle.kind));
+            CustomAttributesMutable(handle.kind).Set<T>(handle.index, elementIndex, value);
+        }
+
+        [[nodiscard]] bool HasCustomAttribute(MeshAttributeHandle handle, uint32_t elementIndex) const noexcept
+        {
+            return handle.IsValid() && CustomAttributes(handle.kind).Has(handle.index, elementIndex);
+        }
+
+        template<typename T>
+        [[nodiscard]] const T& GetCustomAttribute(MeshAttributeHandle handle, uint32_t elementIndex) const noexcept
+        {
+            ZEN_EXPECTS(handle.IsValid());
+            return CustomAttributes(handle.kind).Get<T>(handle.index, elementIndex);
+        }
+
+        template<typename T>
+        [[nodiscard]] T GetCustomAttributeOr(MeshAttributeHandle handle, uint32_t elementIndex, const T& fallback) const noexcept
+        {
+            return HasCustomAttribute(handle, elementIndex) ? GetCustomAttribute<T>(handle, elementIndex) : fallback;
+        }
+
+        /** 要素種別ごとの要素数を返します。 */
+        [[nodiscard]] size_t GetElementCount(MeshElementKind kind) const noexcept;
+
         /**
          * 各 polygon の面法線をジオメトリから計算して返します。
          *
@@ -216,6 +308,10 @@ namespace zen
         void ComputeFaceVertexNormals(const MeshNormalGenerationOptions& options = {});
 
     private:
+        friend class MeshDescriptorCodec;
+
+        [[nodiscard]] MeshAttributeSet& CustomAttributesMutable(MeshElementKind kind) noexcept;
+
         void InvalidateConnectivity();
         void EnsureConnectivity() const;
         void EnsureEdges() const;
@@ -231,6 +327,9 @@ namespace zen
         std::vector<MeshFaceVertexId> _faceVertexRefsByEdge{};
         std::vector<MeshPolygonId> _polygonRefsByEdge{};
         std::vector<MeshPolygonGroup> _polygonGroups{};
+        std::vector<MeshSkinJoint> _skinJoints{};
+        std::vector<MeshMorphTarget> _morphTargets{};
+        std::array<MeshAttributeSet, static_cast<size_t>(MeshElementKind::Count)> _customAttributes{};
         std::vector<MeshPointConnectivity> _pointConnectivity{};
         std::vector<MeshFaceVertexId> _faceVertexRefsByPoint{};
         MeshPointAttributes _pointAttributes{};

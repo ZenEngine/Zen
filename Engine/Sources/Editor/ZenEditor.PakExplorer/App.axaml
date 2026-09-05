@@ -1,0 +1,12 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ZenEditor.PakExplorer.App"
+             RequestedThemeVariant="Dark">
+    <Application.Styles>
+        <FluentTheme />
+        <!-- ZenDarkTheme は Dock/TreeDataGrid のセレクタを含むため、両テーマを先に読む(エディタ本体と同順)。 -->
+        <StyleInclude Source="avares://Dock.Avalonia/Themes/DockFluentTheme.axaml" />
+        <StyleInclude Source="avares://Avalonia.Controls.TreeDataGrid/Themes/Fluent.axaml" />
+        <StyleInclude Source="avares://ZenEditor.App/Themes/ZenDarkTheme.axaml" />
+    </Application.Styles>
+</Application>

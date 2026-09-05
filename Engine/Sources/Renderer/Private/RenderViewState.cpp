@@ -7,10 +7,14 @@ namespace zen
 	RenderViewState::RenderViewState(rhi::Device& device)
 		: taaHistory{ device, u8"TaaHistory" }
 		, cloudsHistory{ device, u8"CloudHistory", rhi::PipelineAccess::SrvPixel }
+		, cloudsDistanceHistory{ device, u8"CloudDistanceHistory", rhi::PipelineAccess::SrvCompute }
 		, historyDebugHistory{ device, u8"HistoryDebug", rhi::PipelineAccess::SrvPixel }
 		, ssrColorHistory{ device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute }
 		, ssrHistory{ device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute }
 		, visBufferHzbHistory{ device, u8"VisBufferHzb", rhi::PipelineAccess::SrvCompute }
+		, fogHistory{ device, u8"VolumetricFogHistory", rhi::PipelineAccess::SrvCompute }
+		, dofFarHistory{ device, u8"DofFarHistory", rhi::PipelineAccess::SrvCompute }
+		, dofNearHistory{ device, u8"DofNearHistory", rhi::PipelineAccess::SrvCompute }
 		, _device{ device }
 	{
 	}

@@ -455,11 +455,19 @@ namespace ZenEditor.Core.Assets
         /// 用途: import 後の ImportMap/RegistryMeta 追記(例: StaticMesh の slot マテリアル)。
         /// 呼び出し側は <see cref="TryReadHeader"/> で得た header の Imports/RegistryMeta 等を書き換えて渡す。
         /// bulk の格納バイト列(コーデック込み)をそのまま運び、オフセットだけ再計算する。
-        /// ContentHash 参照の bulk を持つファイルは非対応(loose ファイル前提)。
+        /// ContentHash(CAS)参照の bulk は行をそのまま運ぶ(ファイル内バイト無し・cas/ はファイルからの
+        /// 相対解決なので、組み直したファイルを**同じディレクトリ**へ置く限り安全)。
         /// </summary>
-        public static byte[] RebuildWithHeader(string path, AssetFileHeader header)
+        public static byte[] RebuildWithHeader(string path, AssetFileHeader header) =>
+            RebuildWithHeader(path, header, ReadPayload(path, header));
+
+        /// <summary>
+        /// <see cref="RebuildWithHeader(string, AssetFileHeader)"/> の payload 差し替え版。参照の付け替え
+        /// (<see cref="AssetReferenceRewriter"/>)のように payload のバイト列だけを書き換え、bulk/Thumbnail は
+        /// 元ファイルからバイト保存で運ぶ経路が使う。
+        /// </summary>
+        public static byte[] RebuildWithHeader(string path, AssetFileHeader header, byte[] payload)
         {
-            byte[] payload = ReadPayload(path, header);
 
             // Thumbnail は遅延読み(TryReadHeader は位置のみ記録)のため、明示的に運ばないと落ちる。
             if (header.Thumbnail == null && header.ThumbnailLength > 0)
@@ -467,13 +475,20 @@ namespace ZenEditor.Core.Assets
                 header.Thumbnail = ReadThumbnail(path, header);
             }
 
-            var storedChunks = new List<(BulkChunkRef Original, byte[] Bytes)>(header.BulkChunks.Count);
+            var storedChunks = new List<(BulkChunkRef Original, byte[]? Bytes)>(header.BulkChunks.Count);
             foreach (BulkChunkRef chunk in header.BulkChunks)
             {
+                if (chunk.Kind == BulkChunkKind.ContentHash)
+                {
+                    // CAS 参照はファイル内バイトを持たない自己完結行(Hash/RawSize)。行ごと保存して運ぶ
+                    // (旧: 非対応で throw → マテリアル再クックの envelope 転写が CAS DXIL で全滅していた)。
+                    storedChunks.Add((chunk, null));
+                    continue;
+                }
                 if (chunk.Kind != BulkChunkKind.InlineOffset)
                 {
                     throw new NotSupportedException(
-                        $"RebuildWithHeader は InlineOffset の bulk のみ対応です: {chunk.Kind}");
+                        $"RebuildWithHeader は InlineOffset / ContentHash の bulk のみ対応です: {chunk.Kind}");
                 }
                 storedChunks.Add((chunk, ReadBulkChunk(path, chunk))); // 格納バイト列(デコードしない)
             }
@@ -487,16 +502,24 @@ namespace ZenEditor.Core.Assets
             long offset = CalculatePayloadOffset(header) + payload.Length;
             for (int i = 0; i < storedChunks.Count; i++)
             {
-                (BulkChunkRef original, byte[] bytes) = storedChunks[i];
+                (BulkChunkRef original, byte[]? bytes) = storedChunks[i];
+                if (bytes == null)
+                {
+                    header.BulkChunks[i] = original; // ContentHash: 行不変(オフセット概念なし)
+                    continue;
+                }
                 header.BulkChunks[i] = original with { Offset = (ulong)offset, Size = (ulong)bytes.LongLength };
                 offset += bytes.LongLength;
             }
 
             using var stream = new MemoryStream();
             Write(stream, header, payload);
-            foreach ((_, byte[] bytes) in storedChunks)
+            foreach ((_, byte[]? bytes) in storedChunks)
             {
-                stream.Write(bytes, 0, bytes.Length);
+                if (bytes != null)
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                }
             }
             return stream.ToArray();
         }
@@ -505,7 +528,7 @@ namespace ZenEditor.Core.Assets
         /// Thumbnail セクションだけ差し替えたファイルを組み直して**アトミックに**書き戻す
         /// (payload/bulk はバイト保存 = native opaque でも安全。envelope の inputHash/payloadHash は
         /// 不変なので cook の鮮度判定にも影響しない)。ランタイム描画のサムネイル(メッシュ/Prefab/
-        /// マテリアル)を後書きする経路。ContentHash 参照の bulk を持つファイルは非対応(false)。
+        /// マテリアル)を後書きする経路。ContentHash(CAS)bulk も行保存で対応(同ディレクトリ書き戻し前提)。
         /// </summary>
         public static bool ReplaceThumbnail(string path, byte[] thumbnail)
         {

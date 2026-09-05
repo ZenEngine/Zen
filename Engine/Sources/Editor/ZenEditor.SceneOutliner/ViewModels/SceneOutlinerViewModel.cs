@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -15,8 +15,12 @@ using ZenEditor.SceneOutliner.Views;
 
 namespace ZenEditor.SceneOutliner.ViewModels
 {
-    public partial class SceneOutlinerViewModel : ObservableObject, ISelectionSource
+    public partial class SceneOutlinerViewModel : ObservableObject, ISelectionSource, System.IDisposable
     {
+        private bool _disposed;
+        private readonly Action _onDataSourceChanged;
+        private readonly Action<SceneChangeBatch> _onDataSourceEdited;
+
         private readonly ObservableCollection<AbstractSceneOutlinerTreeItem> _rootItems = new();
         public ObservableCollection<AbstractSceneOutlinerTreeItem> SelectedItems { get; } = new();
 
@@ -30,6 +34,8 @@ namespace ZenEditor.SceneOutliner.ViewModels
         private readonly IOutlinerDataSource _dataSource;
         private readonly ISelectionService? _selection;
         private readonly IEntityActivationService? _activation;
+        private readonly IEntityVisibilityService? _visibility;
+        private readonly Action<IReadOnlyList<EntityId>>? _onEditorHiddenChanged;
 
         // 据え置きツリー(UE 流): Entity 1つ = VM ノード1つを使い回す。検索や Reparent で作り直さないので、
         // 展開状態(IsExpanded)はノード自身に乗ったまま保たれる。Populate は「可視集合の増分同期」だけを行う。
@@ -84,11 +90,32 @@ namespace ZenEditor.SceneOutliner.ViewModels
             IOutlinerDataSource dataSource,
             ISelectionService? selection = null,
             System.Collections.Generic.IEnumerable<ISceneAssetSpawner>? spawners = null,
-            IEntityActivationService? activation = null)
+            IEntityActivationService? activation = null,
+            IEntityVisibilityService? visibility = null)
         {
             _dataSource = dataSource;
             _selection = selection;
             _activation = activation;
+            _visibility = visibility;
+            if (_visibility != null)
+            {
+                // 目アイコン(一時非表示)の変化 → 影響サブツリーの表示だけ更新(構造は不変)。
+                _onEditorHiddenChanged = ids => Dispatcher.UIThread.Post(() =>
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+                    foreach (EntityId id in ids)
+                    {
+                        if (_entityNodes.TryGetValue(id, out EntityTreeItemViewModel? node))
+                        {
+                            RefreshVisibilitySubtree(node.Entity);
+                        }
+                    }
+                });
+                _visibility.EditorHiddenChanged += _onEditorHiddenChanged;
+            }
             _spawners = spawners?.ToArray() ?? System.Array.Empty<ISceneAssetSpawner>();
             if (_selection != null)
             {
@@ -96,16 +123,29 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 _selection.Changed += OnModelSelectionChanged;
             }
             // 供給元が入れ替わる(シーン切替)= 別シーンなのでノードキャッシュを捨てて全再構築する。
-            _dataSource.Changed += () => Dispatcher.UIThread.Post(() =>
+            // Dispatcher 経由なので、購読解除後に届く積み残しは _disposed で捨てる。
+            _onDataSourceChanged = () => Dispatcher.UIThread.Post(() =>
             {
+                if (_disposed)
+                {
+                    return;
+                }
                 _entityNodes.Clear();
                 _revealedExpansion.Clear();
                 _levelNode = null;
                 Populate();
             });
+            _dataSource.Changed += _onDataSourceChanged;
             // 同一シーン内の編集 = 差分。改名は該当ノードの表示だけ、構造変更はキャッシュを保ったまま Populate
             // (ノード=据え置き → 展開状態を保持。3万件でも VM 全再生成しない)。
-            _dataSource.Edited += batch => Dispatcher.UIThread.Post(() => ApplyEdit(batch));
+            _onDataSourceEdited = batch => Dispatcher.UIThread.Post(() =>
+            {
+                if (!_disposed)
+                {
+                    ApplyEdit(batch);
+                }
+            });
+            _dataSource.Edited += _onDataSourceEdited;
 
             Populate();
 
@@ -146,6 +186,36 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 rowSelection.SingleSelect = false;
                 rowSelection.SelectionChanged += OnRowSelectionChanged;
             }
+
+            // 後から開いたペインも、現在のモデル選択を最初から映す(選択済みの状態で New Outliner した場合)。
+            if (_selection != null && _selection.Selection.Count > 0)
+            {
+                OnModelSelectionChanged(source: null);
+            }
+        }
+
+        /// <summary>ペインを閉じたとき。singleton(データ源/選択サービス/行選択)への購読を全て外す。</summary>
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            if (_selection != null)
+            {
+                _selection.Changed -= OnModelSelectionChanged;
+            }
+            _dataSource.Changed -= _onDataSourceChanged;
+            _dataSource.Edited -= _onDataSourceEdited;
+            if (_visibility != null && _onEditorHiddenChanged != null)
+            {
+                _visibility.EditorHiddenChanged -= _onEditorHiddenChanged;
+            }
+            if (Source.RowSelection is { } rowSelection)
+            {
+                rowSelection.SelectionChanged -= OnRowSelectionChanged;
+            }
         }
 
         /// <summary>ルートが空かどうか（プレースホルダ表示の制御用）。</summary>
@@ -179,6 +249,14 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
                     case SceneChangeKind.ComponentChanged:
                         break; // エンティティツリーには影響しない(コンポーネント階層パネルが更新する)。
+
+                    case SceneChangeKind.VisibilityChanged:
+                        // 永続フラグの変更(Details / Undo)。子孫の合成値も変わるのでサブツリーを再通知する。
+                        if (_entityNodes.TryGetValue(change.Entity, out EntityTreeItemViewModel? visibilityNode))
+                        {
+                            RefreshVisibilitySubtree(visibilityNode.Entity);
+                        }
+                        break;
 
                     default: // Created / Reparented
                         structural = true;
@@ -283,7 +361,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
             if (!_entityNodes.TryGetValue(entity.Id, out EntityTreeItemViewModel? node))
             {
                 // 新規ノードは既定で展開(初出のみ)。以降はノードが展開状態を保持する。
-                node = new EntityTreeItemViewModel(entity, _dataSource) { IsExpanded = entity.Children.Count > 0 };
+                node = new EntityTreeItemViewModel(entity, _dataSource, _visibility) { IsExpanded = entity.Children.Count > 0 };
                 _entityNodes[entity.Id] = node;
             }
             return node;
@@ -384,6 +462,86 @@ namespace ZenEditor.SceneOutliner.ViewModels
             if (entities.Count > 0)
             {
                 _dataSource.DeleteEntities(entities);
+            }
+        }
+
+        // ===== 可視性(目アイコン=一時非表示。Docs/Design/EntityVisibility.md §5-2)=====
+
+        /// <summary>目アイコン操作が可能か(サービス接続済み)。</summary>
+        public bool CanChangeVisibility => _visibility != null;
+
+        /// <summary>選択エンティティを一時的に隠す(H)。</summary>
+        public void HideSelected()
+        {
+            if (_visibility == null)
+            {
+                return;
+            }
+            List<EntityId> ids = SelectedItems.OfType<EntityTreeItemViewModel>().Select(item => item.Entity.Id).ToList();
+            if (ids.Count > 0)
+            {
+                _visibility.SetEditorHidden(ids, true);
+            }
+        }
+
+        /// <summary>全ての一時非表示を解除する(Ctrl+H)。永続フラグ(Visible=false)は触らない。</summary>
+        public void ShowAll() => _visibility?.ShowAll();
+
+        /// <summary>
+        /// 選択だけを残して他を隠す(Isolate)。選択の祖先は(子を見せるため)隠さず、選択の子孫は
+        /// 階層合成で見えたままになる。既存の一時非表示は置き換える。
+        /// </summary>
+        public void IsolateSelected()
+        {
+            if (_visibility == null || _dataSource.Level is not { } level)
+            {
+                return;
+            }
+            var keep = new HashSet<EntityId>(SelectedItems.OfType<EntityTreeItemViewModel>().Select(item => item.Entity.Id));
+            if (keep.Count == 0)
+            {
+                return;
+            }
+            var hide = new List<EntityId>();
+            var show = new List<EntityId>();
+            foreach (Entity root in level.Entities)
+            {
+                CollectIsolate(root, keep, insideKept: false, hide, show);
+            }
+            _visibility.SetEditorHidden(show, false);
+            _visibility.SetEditorHidden(hide, true);
+        }
+
+        // 戻り値: サブツリーに keep を含むか。keep の祖先と keep 自身とその子孫は show、それ以外は hide。
+        private static bool CollectIsolate(Entity entity, HashSet<EntityId> keep, bool insideKept, List<EntityId> hide, List<EntityId> show)
+        {
+            bool isKept = insideKept || keep.Contains(entity.Id);
+            bool childHasKept = false;
+            foreach (Entity child in entity.Children)
+            {
+                childHasKept |= CollectIsolate(child, keep, isKept, hide, show);
+            }
+            if (isKept || childHasKept)
+            {
+                show.Add(entity.Id);
+            }
+            else
+            {
+                hide.Add(entity.Id);
+            }
+            return isKept || childHasKept;
+        }
+
+        /// <summary>entity 以下のノードの可視性表示を再通知する(モデル階層で辿る=フィルタで隠れた行も含む)。</summary>
+        private void RefreshVisibilitySubtree(Entity entity)
+        {
+            if (_entityNodes.TryGetValue(entity.Id, out EntityTreeItemViewModel? node))
+            {
+                node.RefreshVisibility();
+            }
+            foreach (Entity child in entity.Children)
+            {
+                RefreshVisibilitySubtree(child);
             }
         }
 
@@ -512,10 +670,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
         private void PublishSelection()
         {
             List<Entity> items = SelectedItems.OfType<EntityTreeItemViewModel>().Select(x => x.Entity).ToList();
-            _dataSource.SetSelectedEntities(items);
             // モデル層へ選択を publish(source=this。自分が起こした変更は購読側で無視される)。
+            // モデル選択を写している最中(他ペイン/ピッキング起点)は、こちらから書き戻さない(複数ペインで多重発火しない)。
             if (!_applyingModelSelection)
             {
+                _dataSource.SetSelectedEntities(items);
                 // エンティティそのものを publish(コンポーネント階層パネル/Details がこれに反応する)。
                 _selection?.SetSelection(items, source: this);
             }

@@ -4,6 +4,7 @@
 #include <ZnAsset/ProductBlob.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Assets/Products/PrefabProduct.h>
+#include <ZnEngine/Assets/Products/SequenceProduct.h>
 #include <ZnEngine/Assets/Products/UiLayoutProduct.h>
 
 namespace zen
@@ -31,6 +32,72 @@ namespace zen
 		static constexpr uint32_t kVersion{ 0x07AE1C50u };
 		static constexpr uint32_t kSize{ 8u };
 		static constexpr uint32_t kTypeKey{ 0x8A324C5Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProduct> final
+	{
+		static constexpr uint32_t kVersion{ 0x14F659D2u };
+		static constexpr uint32_t kSize{ 96u };
+		static constexpr uint32_t kTypeKey{ 0xB1997A86u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductAnimClipSection> final
+	{
+		static constexpr uint32_t kVersion{ 0xF21743F1u };
+		static constexpr uint32_t kSize{ 48u };
+		static constexpr uint32_t kTypeKey{ 0xD4CB62D8u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductBinding> final
+	{
+		static constexpr uint32_t kVersion{ 0x09D02467u };
+		static constexpr uint32_t kSize{ 48u };
+		static constexpr uint32_t kTypeKey{ 0x55C6149Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductCameraCut> final
+	{
+		static constexpr uint32_t kVersion{ 0xF02530A4u };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0x414C7603u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductCurve> final
+	{
+		static constexpr uint32_t kVersion{ 0x3C03CBC0u };
+		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0x72332EA9u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductEvent> final
+	{
+		static constexpr uint32_t kVersion{ 0xE79F5284u };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0x70E5AFF2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductKey> final
+	{
+		static constexpr uint32_t kVersion{ 0x539E81BDu };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0xAE45C63Du }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductPropertyTrack> final
+	{
+		static constexpr uint32_t kVersion{ 0x89AA99D0u };
+		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kTypeKey{ 0x6FA317B2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductTransformTrack> final
+	{
+		static constexpr uint32_t kVersion{ 0x2F8868C4u };
+		static constexpr uint32_t kSize{ 8u };
+		static constexpr uint32_t kTypeKey{ 0x54ADF50Du }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductVisibilitySection> final
+	{
+		static constexpr uint32_t kVersion{ 0xC993F3DEu };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0x1B396959u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SequenceProductWriteTarget> final
+	{
+		static constexpr uint32_t kVersion{ 0x0612200Du };
+		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0xC2611EF4u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::UiLayoutProduct> final
 	{

@@ -20,7 +20,7 @@
                 <Panel>
                     <!-- スライダの下地(:slider のときだけ)。TextBox の背景は透明化されるので、欄らしさはここが担う。 -->
                     <Border Name="PART_Track"
-                            Background="{DynamicResource ZenControlsFieldBackgroundBrush}"
+                            Background="{DynamicResource ZenControlsSliderTrackBrush}"
                             BorderBrush="{DynamicResource ZenControlsBorderBrush}"
                             BorderThickness="1"
                             CornerRadius="{TemplateBinding CornerRadius}"
@@ -75,9 +75,13 @@
         <Style Selector="^:invalid /template/ TextBox#PART_TextBox">
             <Setter Property="BorderBrush" Value="{DynamicResource ZenControlsInvalidBrush}" />
         </Style>
-        <!-- スクラブ中は編集カーソルを出さない(値は流れ続ける)。 -->
+        <!-- スクラブ中: 文字色は変えない(灰の塗りの上でアクセント色は読めない)。操作中であることは
+             塗りを一段明るくして示す(UE/Blender と同じ)。文字は通常の前景のまま最大コントラストを保つ。 -->
+        <Style Selector="^:scrubbing /template/ Border#PART_Fill">
+            <Setter Property="Background" Value="{DynamicResource ZenControlsSliderFillActiveBrush}" />
+        </Style>
         <Style Selector="^:scrubbing /template/ TextBox#PART_TextBox">
-            <Setter Property="Foreground" Value="{DynamicResource ZenControlsAccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource ZenControlsForegroundBrush}" />
         </Style>
         <Style Selector="^:unset /template/ TextBox#PART_TextBox">
             <Setter Property="Foreground" Value="{DynamicResource ZenControlsDimForegroundBrush}" />

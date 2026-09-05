@@ -67,6 +67,12 @@ namespace zen
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState)
 	{
+		return AddPass(graph, sceneColorHdr, width, height, autoExposureState, _settings);
+	}
+
+	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const TonemapSettings& settings)
+	{
 		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。
 		rhi::TextureDesc ldrDesc{};
 		ldrDesc.width = width;
@@ -93,7 +99,7 @@ namespace zen
 				}
 				passData.output = builder.UseColorTarget(graph.CreateRTV(tonemappedColor), rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, pipeline = _pipeline, exposure = _settings.exposure,
+			[device = &_device, pipeline = _pipeline, exposure = settings.exposure,
 				tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get()),
 				acesParamsIndex = _device.GetSrvIndex(_acesParams)](
 				const RenderGraphRegistry& registry, const TonemapPassData& passData, rhi::CommandContext& commandContext)

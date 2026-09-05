@@ -1,0 +1,23 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tk="clr-namespace:ZenEditor.Controls.Tracks">
+    <!--
+      TrackAreaView の既定テーマ。自前描画なので Template は持たず、色をホストのパレット(ZenControls*)から引く。
+      区間の色は行の ColorIndex → Palette(X/Y/Z/W の軸色 + アクセント)。
+    -->
+    <ControlTheme x:Key="{x:Type tk:TrackAreaView}" TargetType="tk:TrackAreaView">
+        <Setter Property="Background" Value="{DynamicResource ZenControlsSliderTrackBrush}" />
+        <Setter Property="RowAltBrush" Value="{DynamicResource ZenControlsRowAltBrush}" />
+        <Setter Property="GroupRowBrush" Value="{DynamicResource ZenControlsGroupRowBrush}" />
+        <Setter Property="SelectedRowBrush" Value="{DynamicResource ZenControlsRowSelectedBrush}" />
+        <Setter Property="GridBrush" Value="{DynamicResource ZenControlsGridLineBrush}" />
+        <Setter Property="LabelBrush" Value="{DynamicResource ZenControlsForegroundBrush}" />
+        <Setter Property="KeyBrush" Value="{DynamicResource ZenControlsForegroundBrush}" />
+        <Setter Property="SelectedKeyBrush" Value="{DynamicResource ZenControlsAccentBrush}" />
+        <Setter Property="SelectionBoxBrush" Value="{DynamicResource ZenControlsHighlightBrush}" />
+        <Setter Property="PlayheadBrush" Value="{DynamicResource ZenControlsAccentBrush}" />
+        <Setter Property="OutsideContentBrush" Value="{DynamicResource ZenControlsTimelineOutsideBrush}" />
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="Cursor" Value="Arrow" />
+    </ControlTheme>
+</ResourceDictionary>

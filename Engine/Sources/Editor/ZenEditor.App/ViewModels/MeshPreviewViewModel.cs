@@ -77,7 +77,7 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty]
         public partial ZenEditor.RuntimePreview.PreviewViewMode SelectedViewMode { get; set; }
 
-        /// <summary>HDR 環境マップ表示(OFF = devsky)。ランタイム側にマップが無ければ実質 no-op。</summary>
+        /// <summary>HDR 環境マップ表示(OFF = 標準昼光)。ランタイム側にマップが無ければ実質 no-op。</summary>
         [ObservableProperty]
         public partial bool EnvironmentEnabled { get; set; } = true;
 
@@ -119,7 +119,7 @@ namespace ZenEditor.App.ViewModels
 
         /// <summary>タブ見出し(AssetTitle 連動。AssetTitle の PropertyChanged で追従される)。</summary>
         public string TabTitle =>
-            string.IsNullOrEmpty(AssetTitle) ? "Mesh Preview" : $"Mesh — {AssetTitle}";
+            string.IsNullOrEmpty(AssetTitle) ? "Mesh Preview" : AssetTitle; // タブ名はアセット名のみ
 
         System.Collections.IEnumerable? IEditorTabDocument.TabMenuItems => MenuBarItems;
 

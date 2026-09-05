@@ -64,14 +64,7 @@ static const float kRayOffset = 0.002;         // 自己交差回避の法線オ
 static const float kMinRoughness = 0.05;       // スペキュラローブの下限(デルタ化と D クランプ回避)
 static const float kSunAngularRadius = 0.00465; // 太陽の角半径(rad。視直径 ~0.53°)
 
-// ===== 乱数(PCG)=====
-
-uint PcgHash(uint v)
-{
-    uint state = v * 747796405u + 2891336453u;
-    uint word = ((state >> ((state >> 28) + 4u)) ^ state) * 277803737u;
-    return (word >> 22) ^ word;
-}
+// ===== 乱数(PCG。シードの PcgHash は Core.Sampling)=====
 
 float RandFloat(inout uint state)
 {

@@ -22,6 +22,8 @@
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
     <!-- タブ枠組み(EditorTabWindow/IEditorTabDocument)。JsonViewer 等のツールタブが使う。 -->
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+    <!-- IFileDialogService(契約)。実装 StorageProviderFileDialogService はこの層。 -->
+    <ProjectReference Include="..\ZenEditor.Mvvm\ZenEditor.Mvvm.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -35,15 +35,15 @@ namespace zen
 	protected:
 		ComponentID _transformComponentId{};
 
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		LinearColor _color{ 1.0f, 1.0f, 1.0f, 1.0f };
 
 		// 光の強さ。単位は派生種別で定義: DirectionalLight = lux(照度)/ Point・Spot = cd(カンデラ=光度)。
 		// 物理既定値は各派生コンストラクタで設定する(基底単体は 1.0)。
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		float _intensity{ 1.0f };
 
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		bool _castShadows{ true };
 	};
 }

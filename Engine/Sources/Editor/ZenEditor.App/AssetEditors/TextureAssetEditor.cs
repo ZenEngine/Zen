@@ -82,7 +82,7 @@ namespace ZenEditor.App.AssetEditors
             grid.Children.Add(splitter);
             grid.Children.Add(details);
 
-            // シェルフ: アセットエディタ共通(Save+●+Browse)。dirty は AssetManager の追跡に追従。
+            // シェルフ: アセットエディタ共通(Save+Browse)。dirty は AssetManager の追跡に追従(印はタブ見出し)。
             var shelf = new AssetEditorShelf
             {
                 TargetAsset = texture.AssetId,
@@ -95,11 +95,16 @@ namespace ZenEditor.App.AssetEditors
                     }
                 }),
             };
+            TabDocument document = null!; // 下で生成(dirty 追従クロージャから参照)
             System.Action<AssetDirtyChanged> onDirtyChanged = change =>
             {
                 if (change.Id == texture.AssetId)
                 {
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() => shelf.IsDirty = change.IsDirty);
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        shelf.IsDirty = change.IsDirty;
+                        document.IsDirty = change.IsDirty;
+                    });
                 }
             };
             assetManager.DirtyChanged += onDirtyChanged;
@@ -119,9 +124,9 @@ namespace ZenEditor.App.AssetEditors
             };
 
             // タブ化契約(IEditorTabDocument)経由で開く。メニュー追従・Close 結線・後始末は汎用側が配線する。
-            var document = new TabDocument(
+            document = new TabDocument(
                 $"Texture — {Path.GetFileNameWithoutExtension(virtualPath)}{dimensions}",
-                texture, assetManager);
+                texture, assetManager) { IsDirty = shelf.IsDirty };
             EditorTab tab = EditorTabWindow.Open(
                 root, document, texture.AssetId.IsValid ? (object)texture.AssetId : null);
             tab.Closed += () => assetManager.DirtyChanged -= onDirtyChanged;
@@ -155,6 +160,22 @@ namespace ZenEditor.App.AssetEditors
             }
 
             public string TabTitle { get; }
+
+            private bool _isDirty;
+            /// <summary>未保存印(タブ見出しの *)。AssetManager の dirty 追跡に追従させる。</summary>
+            public bool IsDirty
+            {
+                get => _isDirty;
+                set
+                {
+                    if (_isDirty == value)
+                    {
+                        return;
+                    }
+                    _isDirty = value;
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsDirty)));
+                }
+            }
 
             public System.Collections.IEnumerable? TabMenuItems => _menuItems;
 

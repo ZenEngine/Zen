@@ -1,0 +1,243 @@
+# Ocean(FFT 海洋)設計 — M2(水パス forward+ / 3 カスケード / foam クリップマップ)
+
+真実(実装済みの契約)。骨格 = **FFT スペクトル(Tessendorf 型)× 四分木タイル meshlet**。2020 年代の AAA(Horizon FW / CoD MWII /
+GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード = 通常 meshlet インスタンス + GPU 生成 16B 頂点
+(`vertexBufferOverrideSrv`)」を雛形にする。WPO(マテリアル頂点変位)は meshlet 経路でレガシー描画へ落ちるため不採用。
+**表示保証は `r.VisBuffer 1` のみ**(ユーザー決定 2026-08-30。`r.VisBuffer 0` では既定 PSO の外見で格子が出るだけ)。
+
+## 0. 共通基盤への変更
+- `MeshFeature::CollectDrawPackets`: レガシー補助パス(selection/wireframe/velocity、`r.VisBuffer 0` の G-Buffer/shadow)の
+  `vertexBufferSrv` が `vertexBufferOverrideSrv` を見る(1 行)。これが無いと選択アウトライン/wireframe がダミー頂点で出ない。Terrain にも効く。
+- `Private/Resources/GridTopology.h` `BuildGridTopology(spacing, minY, maxY, xzPad)`: Terrain の共有トポロジ生成を抽出。Ocean は xz 方向にも
+  横変位ぶん(`xzPad`)膨らんだ bounds/meshlet 球で作る。
+- `UiRenderer`: `renderGraph.Compile()` の直前に `GpuUploadManager::Flush()`。**グラフ構築中に積んだ転送**(Ocean/Terrain のノード量子化
+  ヘッダ・Ocean の毎フレーム params・トポロジ VB/IB)を同フレームの描画へ届ける(EngineLoop の Flush は構築前 = それだけだと 1 フレーム
+  遅着し、新規ノードが 1 フレーム潰れる・スロット再利用が旧量子化範囲で復号される)。
+- `GpuUploadManager`: コピー後の finalAccess に `SrvPixel` を含む(VisBuffer リゾルブは PS で頂点を vertex-pull、Ocean params も PS 読み)。
+
+## 1. 固定仕様
+- スペクトル: **JONSWAP × 周波数依存の方向分布**を k 格子の分散 `Ph(k) = S(ω) D(θ,ω) (dω/dk) / |k| · Δk²` に変換。式は `ZnRenderer/OceanSpectrum.h`(C++)と
+  `Passes/OceanSpectrum.slang`(GPU)で同一。方向分布(2026-09-05。旧 cos² は周波数非依存で「方向のない海」になっていた)=
+  `D = Q(s) cos^{2s}((θ−θw)/2)`、s は Hasselmann 1980 型(ω≤ωp: 6.97(ω/ωp)^4.06 / ω>ωp: 9.77(ω/ωp)^{−2.33−1.45(Uωp/g−1.17)})
+  + うねり項 `16 tanh(ωp/ω) swell²`(Horvath 2015)。Q(s) は lnΓ(Stirling)で正規化(∫D dθ = 1。テストで数値積分検証)。
+  **swell**(0..1、OceanComponent `_swell` / 風プリセット)= 長波ほど風下に揃う(うねりの筋)、短波は乱れて残る(風波)。
+  H0 入力 = N / seed / patchLength / windSpeed / windDir / fetch / swell / **kMin/kMax(帯域窓)**
+  (**いずれかの変更で H0 再生成**)。amplitude(A)と choppiness(λ)は Finalize で掛ける(H0 不変)。乱数 = 決定的 hash + Box-Muller。
+- **4 スペクトルカスケード**(`OceanSimulation::CascadeSpectrum`): L0 = patchLength、L1 = L0/4.13、L2 = L0/16.9、**L3 = L0×4.73(うねり。
+  2026-09-05 追加。λ ≥ L0/2 = 128m の帯域。旧 3 本では λ > 256m が 1 パッチ 1 周期未満で周期性が見え、Storm(λp ≈ 200m)や うねり成分が
+  載らなかった)**(**非整数比**でタイル周期の整列を防ぐ)。帯域は**ハード分割**(境界 λ = L0/2、L0/12 ≈ 21m、L0/60 ≈ 4.3m、カスケード 2 の
+  上限 = 自身の Nyquist × 0.9)= 同一 k で複数カスケードがエネルギーを持たない(クロスフェード不要・エネルギー保存はテストで厳密検証)。
+  seed もカスケードごとにずらす。
+- **うねり成分**(`OceanSwellVariance`。風波 JONSWAP と独立に加算): S_s(ω) = (Hs²/16)·N(ω; ωs, 0.08ωs)、Hs = 1.2m × swell、
+  λs = `_swellWavelengthMeters`(既定 200m ≈ 周期 11s)、方向 = 風向 + `_swellDirectionOffsetDegrees`(既定 25°。交差する波列)周りの cos^{60}(θ/2)。
+  振幅上限・傾き分散表は合計(`OceanTotalVariance`)で見積もる。
+- N = 128 / 256 / 512(`OceanSimulation::SanitizeResolution`。変更 = テクスチャ再生成 → H0 dirty → `TextureGeneration` 更新。N は全カスケード共通)。
+- FFT 実信号(カスケードごと): 2 実信号 1 複素パッキング(全て Hermitian = IFFT 後 real/imag 直読み。k=0 と Nyquist 行は k 乗数を 0 固定):
+  `z0 = h + i·Dx`、`z1 = Dz + i·∂Dx/∂z`(非回転場なので ∂Dx/∂z = ∂Dz/∂x)、`z2 = ∂h/∂x + i·∂h/∂z`、`z3 = ∂Dx/∂x + i·∂Dz/∂z`、
+  全カスケード `z4 = ∂Dx/∂t + i·∂Dz/∂t`(foam 移流用の表面水平速度。合成して使う)。**微分は全てスペクトル厳密**(有限差分の sinc 減衰なし)。
+- **符号規約(2026-09-04 監査で確定)**: 逆 FFT は e^{+ik·x} 合成。時間発展は `h = h0(k)e^{-iωt} + conj(h0(-k))e^{+iωt}`
+  (h0 項の位相 k·x−ωt = +k へ進む。cos² は風下 k にだけエネルギーを置くので、旧 `e^{+iωt}` では**波が風上へ進んでいた**)。
+  位相は per-texel の累積テクスチャ(`OceanPhase` R32F。φ += ω·dt、2π 折返し。reset = H0 再生成/ジャンプ >10s)で
+  fp32 の ω·t 桁落ちを防ぐ。横変位は `D̂ = -i k̂ ĥ` が e^{+ik·x} 合成では D = +A sin(kx)(波頭から離れる = 谷が尖る)
+  になるので Finalize/VelocityFinalize で **λ の符号を反転**(J < 1 が波頭 = 泡が波頭に出る。旧実装は谷に出ていた)。
+- 逆 FFT: radix-2 **Stockham**、1 グループ = 1 行(列)、groupshared 2 面 × 512 複素、`numthreads(256)`、実行時 N(バリアント無し)。
+  正規化なし・符号 +。`(-1)^(x+y)` の符号補正は Finalize。
+- 出力(永続、bindless。カスケードごと): `displacement` RGBA16F mip 0..log2(N)−1 = (Dx·λ, h·A, Dz·λ, ∂Dx/∂z·λ)、
+  `derivs` RGBA16F mip 同 = (∂h/∂x·A, ∂h/∂z·A, ∂Dx/∂x·λ, ∂Dz/∂z·λ)。mip は 2×2 平均 CS(SPD は RAW view 制約があるので使わない)。
+- **foam(白波)= 移流付き時間蓄積**(`Passes/OceanFoam.slang`。**ワールド固定クリップマップ** 2048² R16F ping-pong + mip、
+  辺長 2048m・テクセル 1m、origin はテクセル整列でカメラ追従。テクセル→ワールドはトロイダル = uv は `world / coverage`(wrap)
+  なので窓が動いても既存テクセルは同じワールド位置を保ち、窓に入ったテクセルだけ履歴なし):
+  毎フレーム (1) セミラグランジュ移流(z4 の表面速度で後退追跡。前フレーム窓の内側だけ履歴あり)(2) exp2 減衰(半減期 ≈ 3s)
+  (3) source = `pow(saturate((thr − J)/soft), 3)`(**J は 3 カスケードの合成勾配から** `J = (1+Σdxx)(1+Σdzz) − (Σdxz)²`)
+  × crest 重み。**周期ドメインにしない理由**: L1/L2 は L0 と非整数比なので合成 J は L0 周期ではなく、L0 周期テクスチャに
+  蓄積すると原点タイル以外で泡が砕波位置と無相関になる(2026-09-02 監査)。窓の外(≥ 512m)と履歴なしは PS が同じ J 式の
+  **瞬時値**(平衡値 ×16.5 にスケール)へフォールバックし、窓の縁 25%(≈ 512m)で `max(蓄積, 瞬時)` → 瞬時へブレンド
+  (5% だと 500m 前後に泡の質感が変わるリングが見えた)。リセット = 解像度/スペクトル変更のみ。
+  **時間停止(dt ≤ 0)は履歴を保持**(dt = 0 で移流 0・減衰 1・source 0)、ヒッチは dt を 0.1s にクランプ。
+- メッシュ: 共有トポロジ 1024 meshlet/ノード(9×9 頂点パッチ、256 quad/辺)。**LOD0 辺 = patchLength(既定 256m)**。
+  読む mip = **lod + log2(N/256)**(メッシュは常に 256 quad/辺なので頂点間隔 = texel 間隔になる mip は N 依存。N=256 で mip=lod)、
+  最終 mip(2×2)でクランプ。LOD7 = 128×patchLength(32km)。**有限被覆**: カメラ XZ を root 辺長でスナップした格子上に LOD7 root 3×3(96km 四方)。cut を駆動するカメラは **sticky hint**(パースペクティブ view だけが `SetCameraHint`。正射影=エディタ軸ペイン(m[11]==0 判定)は更新しない)で、UpdateLod→AddPasses の対がどの view が先頭でも同一グラフ内で保たれる。
+- ノードキー = **世界格子の絶対座標**(lod, gx, gz)(`OceanCut.h`)。再配置してもキーは変わらず VB スロットが再利用される。FFT 位相は
+  `worldXZ / patchLength` なので再配置で波は動かない。予算 `kMaxActiveNodes = 128`(地表の定常 cut は実測 120〜126。96 だと地表の
+  49% で LOD0 に届かない。VB プール最大 ≈ 170MB・実使用は cut ぶんだけ遅延確保)。cut = **restricted quadtree**: 分割の前提条件として
+  4 隣接のカバーを先に(再帰的・予算込みで)割る → **予算がどこで尽きても隣接 LOD 差 ≤1 とノード非破棄(穴なし)が不変条件**
+  (旧「距離分割 → 事後修復」は予算飽和時に修復が置き去りになり、実測 97% のカメラ位置で差 2〜3 の吸着不能な亀裂が残った)。
+  複数 view / probe は同じ cut(フレームグローバル契約)。
+- transform: entity の **Y だけ海面高度**。XZ/回転/スケールは無視(位相原点 = 世界原点)。1 世界 1 個(2 個目の `Acquire` は無効 handle + warning)。
+- 亀裂: 隣が 1 段粗い辺(`edgeLodDelta`)では **xyz 全体 + 法線/接線**を吸着。(1) その辺上の偶数頂点も粗い mip(+1 段固定)を読む、
+  (2) 奇数頂点は両隣(粗い mip)の平均、(3) 角は 2 辺とも +1 段で自動一致。ΔLOD≤1 は cut の不変条件なので +1 段で常に足りる
+  (斜め隣接は対象外 = 角 1 点のサブピクセル不一致のみ許容)。
+- **geomorph = 連続 LOD**: 頂点が読む mip は**カメラ距離だけの連続関数** `m(d) = log2(d/(lod0Size·lodScale))` を
+  ノード LOD で下限クランプしたもの `max(lod + snap, m(d)) + mipBias_c`(snap = 辺吸着の +1)。同じワールド点を共有する
+  2 ノードは常に同じ mip を読む(証明は `OceanVertexGen.slang` 冒頭): 距離分割で残った粗いノードは最近点距離 ≥ size·s
+  なので全頂点で m(d) ≥ lod、分割の瞬間も同じ = **共有辺の一致・分割ポップなしが lodScale に依らず成立**。
+  旧実装(ノード基準の距離比 [1.15,1.85] の線形 morph)は粗い側の共有辺頂点が距離比 > 1.15(AABB 最近点で割るため頂点距離は
+  対角線ぶん大きい)になり、既定 lodScale 1 で共有辺の 76% が不一致だった(2026-09-02 監査。純関数シミュレーションで 0 に確認)。
+- **velocity(TAA motion vector)**: LOD ≤ kVelocityLodMax(2)のノードは VB を **ping-pong**(2 枚目は遅延確保・上限
+  kMaxVelocitySlots=48 ≈ +64MB)し、前フレーム側を `MeshFeature::SetVertexBufferOverridePrev` へ渡す。meshlet velocity MS が
+  スキンの prev VB と同機構で prev 位置を読む(MeshletScene: overridePrevVertexSrv ≠ 0 = Moved フラグ)。遠景はカメラ再投影で足りる。
+- **水平線スカート**: 96km 被覆の外側を 1 枚の巨大平板(patchLength×8192 ≈ 2097km、mip 最終段 ≈ 平坦)で埋める。実ノードとの
+  z-fight 回避に海面 −(heightBound+1m)へ下げる(波の最下点より下 = 交差しない。被覆端の段差は ≥48km 先でサブピクセル)。
+  origin は root 辺長スナップでカメラ追従(スカート辺長は root の 64 倍 = スナップ整合。内容はワールド固定 uv なので再センタは不可視)。
+  VB スロットはノード予算 +1(kSlotCapacity)。**半透明ソート**: スカートはカメラを内包するので bounds 中心の自動深度では
+  「最も手前」に化け、ノードの上へ描かれて root 格子角の視線深度を境に平板へ切り替わる境界線が出た(2026-09-03)。
+  `MeshFeature::SetTranslucentSortDepth(+∞)` で常に最初に描く(ノードが上書き)。
+- bounds/量子化: ノード AABB = [−Dmax, size+Dmax] × [−Hmax, Hmax] × [−Dmax, size+Dmax]。Hmax/Dmax = `EstimateOceanAmplitudeBounds`(分散積分の
+  **6σ**。4σ だと N² 標本の場全体で毎フレーム数テクセルが超過し int16 クランプで波頭が平坦化する。量子化ステップは 0.1mm 級のまま)
+  × amplitude/choppiness。トポロジは bounds/patchLength が変わると作り直す(全ノード解放 → 次 cut で再取得)。
+- シェーディング(不透明 G-Buffer): 深海色・roughness 0.05・metallic 0、foam で白/roughness 0.6。反射 = 既存 SSR/IBL。**屈折・水中フォグは M2**。
+- **照明の整合(2026-09-02)**:
+  - **太陽の大気透過率**: `SkyAtmosphereFeature::ComputeSunTransmittance`(CPU。GPU 透過率 LUT と同式の 40 サンプル積分・
+    地平線 ±0.5° でフェード)をフレーム頭に 1 回計算し、海洋ヘッダ(`sunTransmittance`)と不透明ライティング
+    (`LightingPassConstants.sunTransmittance`。先頭 = 太陽のみ)の太陽項に掛ける。スカイ大気なし/HDR キューブ環境は 1。
+    雲は従来どおり自前で LUT を引く。これが無いと夕日でも太陽が白いままだった。
+  - **未解像傾き分散 → 有効 roughness**: `EstimateOceanSlopeResidual`(C++)がカスケードごとに「mip m の box 平均で失われる
+    ∂h の分散」表(10 段。A² 込み)を作り、ヘッダの `slopeResidual[3×10]` へ。PS は SampleGrad が選ぶ mip
+    (`log2(テクセル/ピクセル)`)で表を引き、`α² += 2σ²`(Beckmann 対応)で roughness に畳む = 遠景で mip 平均が法線を
+    平坦化したぶんがマイクロファセットへ移り、太陽の道が距離で自然に広がる・スパークルが消える(LEAN/Toksvig 相当。
+    旧 `farRoughnessBoost` 定数は廃止)。
+  - 水体へ入る放射照度は天頂固定ではなく面法線で SH を評価(`EvaluateWaterSkyIrradiance(N)`)。
+  - SingleLayerWater の Foam Roughness ピンが実際に効く(`lerp(roughness, foamRoughness, coverage)` を本体で行う)。
+  - `r.Ocean.DebugView 3` = (有効 roughness, SSR 重み, 傾き分散×20)。
+  - **監査修正(2026-09-04)**: 反射の Fresnel は split-sum の方向アルベド(F0·A+B)だけを掛ける(以前は Schlick を
+    二重に掛け、正面の反射が 50 倍暗かった)。深度コピーは点サンプル(bilinear は空/物体のシルエットで偽の中間深度)。
+    正射影ビューは `orthoFar/orthoRange` で線形深度を復元し SSR は無効。頂点接線の handedness は −1
+    (uv = ノードローカル XZ の右手系整合)。foam 下の法線は forward も 0.6 だけ平らへ寄せる(resolve と一致)。
+    傾き分散 → α² は 2 軸合計をそのまま足す(Beckmann α² = 2σ²_axis = σ²_total)。
+- 未変位座標の復元: 頂点 uv(half2)= **ノードローカル [0,1]²**(世界 XZ を half に入れると 12km で 8m 誤差)。リゾルブは `paramOffset` →
+  **VB スロット別 32B ブロック**(`OceanSlotParamsGpu{slot, paramsSrv}`。スロット生成時に 1 回 `RegisterBlock` = append-only と両立)→
+  **`OceanParams` raw バッファ**(**グラフごとに upload**。`OceanParamsHeaderGpu` 320B + `OceanSlotGpu[kMaxActiveNodes]` 16B)→ `未変位XZ = origin + uv·size`。
+  FFT/頂点生成はフレーム最初のグラフだけだが、ヘッダはビュー依存値(シーンコピー SRV・near)を含むので各ペインのグラフが
+  自分の入力で上書きする(upload は Compile 直前に flush = 先行グラフの描画の後に届く)= **複数ペインが各自のコピーを読む**。
+- Debug: `r.Ocean.DebugView`(0 通常 / 1 変位 / 2 normalFoam / 3 roughness·SSR·傾き分散)はリゾルブ PS 内で baseColor を差し替え(ヘッダ経由)。
+
+## 2. シェーダ(`Engine/Shaders/Private/Passes/`。ShaderBuild が規約発見)
+| ファイル | エントリ | 内容 |
+|---|---|---|
+| `OceanSpectrum.slang` | `CsOceanInitialSpectrum` | H0(k), H0(−k) → RGBA32F(帯域窓 kMin/kMax 込み) |
+| | `CsOceanTimeSpectrum` | ω=√(g|k|) の時間発展 → z0..z3(+カスケード 0 は z4 速度)(RG32F) |
+| `OceanFft.slang` | `CsOceanIfftRows` / `CsOceanIfftCols` | Stockham 逆 FFT(1 枚 in-place、scratch 経由) |
+| | `CsOceanFinalize` / `CsOceanVelocityFinalize` / `CsOceanMip` | 変位+微分 2 枚書き / 速度 RG16F / 2×2 mip |
+| `OceanFoam.slang` | `CsOceanFoamSim` / `CsOceanFoamMip` | foam の移流+減衰+source(合成 J)/ R16F mip |
+| `OceanVertexGen.slang` | `CsOceanVertexGen` | 共有格子 → 3 カスケード合成 `SampleLevel(wrap, mip=lod+mipBias_c)` → 位置+**解析法線**の辺吸着 → 16B |
+| `OceanForward.slang` | `VsOceanWater` / `PsOceanForward` | **水パス(既定)**: VS = 前フレーム VB から velocity。PS: 屈折(シーンコピー+法線オフセット)/ Beer-Lambert 吸収+インスキャッタ / Fresnel×(**SSR**(深度コピーに 24 歩 + 二分探索 4 回。粗い面と画面端はフェード)or スカイ IBL + 太陽 GGX)/ SSS 近似 / foam。premultiplied・alpha=1 |
+| `OceanSceneCopy.slang` | `CsOceanSceneCopy` | 不透明シーンカラー/深度 → 永続コピー(屈折の背景。Translucent 直前) |
+| `OceanResolve.slang` | `PsOceanResolve` | **不透明フォールバック(r.Ocean.Forward 0)**: VisBuffer リゾルブで G-Buffer 書き(マテリアル非対応) |
+| `ZnShaders/Shading/OceanShading.slang` | (module) | ヘッダ(320B)/スロット表のレイアウト + 表面評価(合成法線/foam クリップマップ or 瞬時 J/未解像傾き分散)を forward/resolve で共有 |
+| `ZnShaders/Shading/WaterMaterial.slang` | (module) | **SingleLayerWater テンプレート**: `ShadeOceanWater`(単層水の骨格)+ `OceanWaterPixelStage<M : IWaterMaterial>`(MaterialCooker が差し込む)。スロット magic('OCEA')不一致 = 診断マゼンタ |
+
+RenderGraph: 永続テクスチャは毎フレーム `ImportTexture`(初回 Undefined → 以降 定常状態)。h0/spectrum/scratch/velocity は `SrvCompute`、
+displacement/derivs/foam は **`SrvCompute|SrvNonPixel|SrvPixel`**(`OceanSimulation::kOutputSteadyAccess`)。同じグラフ内で後続のリゾルブ PS が
+bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam も宣言だけ読む)を複合状態で行う**(終端バリアはグラフ末尾なので、これが無いと mid-graph の UAV 状態で読まれる)。
+スペクトル一時テクスチャ z0..z3 と scratch は**カスケード直列で使い回す**(write-after-read はグラフがバリアを張る)。foam は ping-pong(今
+フレーム書いた側の SRV を `FoamSrv()` が返す)。
+
+## 3. Renderer
+- `ZnRenderer/OceanSpectrum.h`: 純関数(JONSWAP / 波数 / 振幅上限 / hash)。
+- `ZnRenderer/OceanCut.h` + `Private/Features/OceanCut.cpp`: `ComputeOceanCut` / `ComputeOceanEdgeLodDelta`(純関数・テスト対象)。
+- `ZnRenderer/OceanSimulation.h/.cpp`: カスケード別永続テクスチャ(h0/displacement/derivs ×3)+ 共有一時(z0..z3/z4/scratch/velocity)+
+  foam ping-pong + PSO 9 本 + `AddPasses(graph, time)`(H0 → 時間発展 → IFFT ×4(+速度)→ Finalize → mip をカスケード直列 → FoamSim → foam mip)。
+  振幅上限 = 全カスケード合算。テスト用 `AddIfft2DPasses` / `AddFinalizePasses`(z0..z3 → displacement+derivs)。
+- `ZnRenderer/OceanFeature.h/.cpp`(TerrainFeature 同型): `Acquire/SetSettings/SetTransform/SetSelected/Release`、`UpdateLod`(cut 差分。**ApplyCut は解放→取得の 2 フェーズ** = 過渡スロット使用 ≤ |cut| でカメラ大移動でも穴が出ない)、`AddPasses`(FFT → OceanParams upload → **全 active ノードの VertexGen 毎フレーム**)。
+  VB スロット = 32B ヘッダ + 82,944×16B ≈ 1.33MB × ≤128。
+- 接続: `RenderScene::GetOceanFeature`、`RenderPipeline::CollectDrawLists` で Terrain の直後(`meshletScene->Update` より前)。
+  cvar: `r.Ocean`(0/1。**0 = `SetEnabled(false)` で全ノード即解放** = 凍結した海面を残さない)/
+  `r.Ocean.Resolution`(0=コンポーネント値 / 128 / 256 / 512。**`SetResolutionOverride` が変化点で設定を再適用** = cvar 単独で効く)/
+  `r.Ocean.DebugView` / **`r.Ocean.Forward`(既定 1 = 水パス forward。0 = 不透明 VisBuffer へフォールバック)**。
+- **SingleLayerWater マテリアルドメイン(UE の SLW 同形)**: マテリアルエディタで Blend Mode = Single Layer Water を選ぶと
+  水用ピン(**Base Color = 散乱色 / Roughness / Normal(FFT 解析法線への摂動)/ Emissive + Absorption / Refraction Strength /
+  SSS Strength / Foam Color / Foam Roughness**)が有効になり、cook は `OceanWaterPixelStage<GeneratedMaterial>` の PS を
+  forward chunk に焼く(生成 struct は `IWaterMaterial : IMaterial` = evalSurface + evalWaterExtras)。
+  `OceanComponent.Material`(`TResourcePtr<ResMaterial>`)で割当て、binder が MaterialBindingCache の結線
+  (forward PSO + param block offset)を `OceanSettings.waterPipeline / waterMaterialParamOffset` へ流用
+  (offset は毎フレームの OceanParams ヘッダ経由で PS へ。PSO 変化 = ノード再取得)。未設定/未 Ready/非水モード =
+  組み込み既定(Passes/OceanForward.slang。ヘッダ既定値で同じ `ShadeOceanWater` を呼ぶ = 二重実装なし)。
+  通常メッシュに水マテリアルを貼った場合はスロット magic 不一致で**診断マゼンタ**(bindless 誤参照へ踏み込まない)。
+  マテリアルインスタンス(MATI)の override も通常機構のまま効く(水ピンは普通のパラメータ)。
+- **アート制御(2026-09-03)**:
+  - 出力ピン追加(末尾 = 保存済みグラフのピン index 互換): **Foam Mask**(coverage 乗数。テクスチャで泡を削る/足す)/
+    **Specular Scale**(Fresnel F0 0.02 の乗数)/ **Scatter Intensity**(散乱色の乗数)。`WaterMaterialExtras` に同名で追加。
+  - **Water Info ノード**(`WaterInfoNode` → `WaterInfoExpr` → `GetOceanWaterInfo().<field>`): Depth(水厚 m)/ Foam(蓄積
+    coverage)/ Wave Height(Σh)/ Camera Distance / Sun Elevation / Sun Transmittance / Wave Normal / Slope Variance。
+    値は `OceanWaterPixelStage` が evalSurface の前に `static OceanWaterInfo gOceanWaterInfo` へ充填(生成マテリアルは
+    同じ翻訳単位で `WaterMaterial` を import するので static global を共有できる。SurfaceContext は汚さない)。
+    SingleLayerWater 以外で使うと cook が診断エラー。深さの色グラデーション・時刻(太陽高度/透過率)ごとの色調整・
+    泡の削りはこのノードと通常の数学ノードで組む(UE の SingleLayerWater と同じ分業)。
+  - **風プリセット**: `OceanComponent.WindPreset`(0 Custom / 1 Calm / 2 Breeze / 3 Moderate / 4 Fresh / 5 Storm =
+    `kOceanWindPresets`)。0 以外なら風速/フェッチ/振幅/choppiness/泡しきい値をプリセットで埋める(binder が適用。
+    個別値は保持)。`FoamRoughness` もコンポーネント化(組み込み既定水面用)。
+- **水パス(2026-09-04。AAA 準拠 = 準不透明 forward+)**: ノードのバインディングは `water=true + forwardPipeline`
+  (`MaterialVertexPath::WaterForward` = **深度書き Greater + RT0 SceneColorHdr + RT1 velocity R16G16F**・ブレンドなし)。
+  MeshFeature は `DrawListTags::Water` へ提出し(GBuffer/meshlet/シャドウ/Translucent 非提出)、`RenderPipeline::AddWaterPass`
+  (スカイ/雲の後・半透明の前)が描く。パスの b2 = 遅延ライティングと同じ `LightingPassConstants`(CSM 4 段 + SDSM フィット /
+  スポット・ポイントシャドウ / 雲影 / クラスタライトリスト / 太陽透過率)で、PS は共有モジュール
+  `ZnShaders.Shading.SceneLighting`(DeferredLighting.slang から切り出した ComputeSunShadow / SampleCloudShadow /
+  ComputeClusterIndex / ShadePointLight / ShadeSpotLight)を不透明と同じコードで呼ぶ = 水面に太陽の影・雲影・
+  ポイント/スポットライトが不透明と同じ品質で乗る。
+  **velocity**: `AddVelocityPass` を水パスの前へ移し(TAA 無効でも水があれば作る)、水専用 VS(`VsOceanWater`)が
+  push 定数 `gPrevVertexBufferIndex`(ping-pong VB の前フレーム側。MeshFeature が `overridePrevVertexSrv` を載せる)から
+  前フレーム頂点を pull して `curClip(un-jitter) − prevClip(prevViewProj)` を RT1 へ書く(MeshVelocity と同じ規約)。
+  ping-pong は LOD ≤ kVelocityLodMax(2)のみ(遠景は頂点間隔 ≥ 8m でカメラ再投影との差がサブピクセル)。
+  屈折の背景 = **不透明シーンの永続コピー**(`EnsureOceanSceneCopy`)を水パス直前の CS が書く。太陽/スカイ IBL は永続 SRV を
+  OceanParams ヘッダ経由で読む。切替(`SetTranslucentEnabled`)は全ノード再取得。
+  反射階層は遅延と同じ `EvaluateAmbientIbl`(SceneLighting 共有)= スカイ → ローカル反射プローブ(ペインターズ)→ SSR 最上層。
+  泡はローカルライトの拡散放射照度(`localIrradiance`)も受ける。foam 移流は 3 カスケード合成の表面速度。
+  **制約**: ピッキングは水パスより前に走るので水面は拾えない(Picking 提出は抑止)。RT 反射は未対応。シーンコピーはパイプライン(=ビューポート)単位で、ヘッダはグラフごとに
+  upload するので各ペイン(窓別)が自分のコピーを読む(同一ウィンドウ内の複数 viewport は最後の view のコピーになる)。
+- RT: `RayTracingScene` は override インスタンスをスキップ(既存)。
+
+## 4. 結線
+- `Engine/Components/OceanComponent.h`(`RequireComponent = TransformComponent`。アセット無し): `_windSpeed`(8)/`_windDirectionDegrees`/`_fetchKm`(100)/
+  `_amplitude`(1)/`_choppiness`(1)/`_patchLengthMeters`(256)/`_resolution`(256)/`_seed`/`_foamThreshold`(0.8)/`_lodDistanceScale`/`_deepColorRGB`/`_roughness`/
+  `_foamRoughness`(0.6)/`_windPreset`(0 = Custom)。
+- `RenderSceneBinder::SyncOcean`(`Kind::Ocean`): コンポーネント値 → `OceanSettings` → `OceanFeature::Acquire/SetSettings/SetTransform`。pickingId は entity 単位。
+  選択アウトラインはノード instance へ伝播。
+
+## 5. 制限と次
+- **済(2026-09-01)**: 3 スペクトルカスケード / foam 移流蓄積 / スペクトル厳密勾配 / geomorph / velocity(不透明経路)/
+  水平線スカート / **M2: 半透明 forward = 屈折(シーンコピー)+ Beer-Lambert 吸収 + forward lit(太陽 GGX+スカイ IBL)+ SSS 近似**
+  (`r.Ocean.Forward`。0 で旧不透明経路へフォールバック可)。
+- RT 非対応。1 世界 1 個。全ビューが正射影のフレームでは cut が前フレームのまま。
+- **済(2026-09-02)**: 太陽の大気透過率(海+不透明)/ 未解像傾き分散 → 有効 roughness / 水面 SSR / foam ワールド固定
+  クリップマップ / 連続 LOD(共有辺一致・分割ポップなし)/ ヘッダのグラフごと upload(複数ペイン)/ 時間停止で foam 保持。
+- **済(2026-09-04 AAA 準拠)**: 水パス(深度 + velocity MRT)/ CSM 影・雲影・クラスタライトの共有モジュール化 / 太陽透過率を
+  海面高度で評価。
+- **済(2026-09-06 GPU 予算)**: 指摘「通常経路が最大負荷固定(126 ノード全再生成 = 1,070 万頂点/163MiB、4 カスケード×5 IFFT、
+  2048² 泡 sim + 全 mip、カリング/品質段階/回帰試験なし)」への対応。(a) **頂点生成の視錐台カリング**: WaterNode が全 view の錐台を
+  `OceanFeature::AddViewFrustum` で登録(正射影ペイン含む)し、今+前フレームの union に入らないノードは生成しない(初回は必ず生成。
+  cut は変えない = 描画側の meshlet カリングはそのまま)。(b) **遠景の間引き**: LOD ≥ 4 は品質 Medium で 2 フレーム、Low で 4 フレームに
+  1 回(位相はノードでずらす)。スカートも同間隔。(c) **泡クリップマップ 2048²→1024²**(テクセル 2m。細部は PS のレースノイズが担う。
+  sim+mip が 1/4)。(d) **`r.Ocean.Quality`** 0/1/2 = N 上限 128/256/コンポーネント値 + 間引き間隔。(e) **回帰試験**
+  `OceanFeatureTest.VertexGenerationIsCulledByViewFrustumAndFarLodInterval`(`GeneratedNodeCount()` = 生成ノード数のコストモデル:
+  錐台で 4 分の 1 以上落ちる・Low で 4 フレーム合計 < 4×active)。GPU 実時間の計測は RHI 抽象にタイムスタンプ API が無く
+  (D3D12 専用 `DeviceD3D12::AllocateTimestamp`)、ノード数のコストモデルで代替している = **GPU 時間の回帰試験は未**。
+  IFFT は 4 カスケード×5 本のまま(256² は 1 本 0.05ms 級で支配的でない)。
+- **済(2026-09-06 泡の見え方)**: 波頭判定は風波のみ(`WindWaveHeightBound`。うねりは砕けない)・gain 1.2/decay 0.6/sharpen 4・
+  PS 整形 = 密な芯 + 風向 3 倍引き伸ばしの尾根ノイズしきい値溶解レース(`OceanShading.slang`)。実機(PL_Sponza 沖カメラ)で
+  塊が波頭沿いの筋/斑に変わることを確認。残 = 泡の内部テクスチャ・砕波前面・長い風下筋。
+- **済(2026-09-05 沖 第 2 弾)**: うねりカスケード(L3)+ うねり成分 / **異方性傾き分散**(`OceanSlopeResidualTable` = along/across の 2 表 →
+  ヘッダ 544B・太陽鏡面は `SpecularDAniso`/`SpecularVAniso` で接線 = 風向 → 太陽の道が風向に細長い)/ **大気パースペクティブ**(スカイパスと同じ
+  3D LUT を水面 PS が自分で掛ける。**LUT の alpha は不透明度(1−透過率)= `color·(1−a)+rgb`**。`r.Ocean.AerialPerspective`)/ **水面 SSR の Hi-Z**(WaterNode が不透明深度の Max Hi-Z を transient で積み、
+  `WaterTraceHiZ` が画面全域を走査。`r.Ocean.HiZ` 0 で旧 24 歩線形へ)。transient 資源の index は b2 `LightingPassConstants.water*` 欄で渡す
+  (海ヘッダは PrepareView upload なので載せられない)。実機目視は未。
+- **済(2026-09-05 沖の見え方)**: 方向分布を周波数依存 + うねり(§1)/ 泡ディテール = ワールド固定 2 オクターブ value noise
+  (`OceanShading.slang` `OceanValueNoise`。0.7m/2.9m、足跡 0.5m 超でフェード)で縁を千切る + **水面直下の気泡層** `submerged`
+  (泡の周囲・泡跡で水を白く濁らせる。ShadeOceanWater で拡散層を 35% まで混ぜる)/ **波頭の高さで散乱を変調**(`crest` =
+  0.5 + Σh·foamInvHeightBound·1.5。空散乱 ×(0.7+0.6c)・太陽散乱 ×(0.5+c)・SSS ×(0.4+1.2c) = 波頭が透けて谷が暗い)。実機目視は未。
+- **M2 残**: 水中(カメラ没水時のフォグ/裏面。裏面は法線反転の暫定のみ)・RT 反射連携(平面反射 + 当たり先シェーディングの
+  共有経路が要る)・泡テクスチャ資産(手続きノイズはあるが、Foam Mask ピンにテクスチャを繋げばグラフ側で模様を足せる)・
+  ピッキング(水パスより前に走る)。
+- シャドウ/probe は共有 cut(**フレームに 1 回契約** = `FrameGate`: context ごとの FrameCount が混ざっても先頭 view が
+  駆動し、駆動 view が閉じても次フレームで復帰。旧「最大カウンタ」方式は駆動 view が消えると凍結した。Terrain も同じ)。
+- M1 残: 浅瀬減衰・打ち寄せ波(Terrain 高さ / 深度マスク連携。海岸のあるテストレベルが前提)。
+- M3: ゲームプレイ水面高さ API(CPU で 64² FFT を同スペクトルで評価 = Sea of Thieves 型)→ Jolt 浮力。
+- M4: 近景の局所シミュレーション(浅水 / Wave Particles)合成。
+
+## 6. 検証
+- `Zen-RendererTests.exe --gtest_filter=Ocean*`:
+  `OceanSpectrum.*`(DC=0 / 有限 / 方向分布 / 振幅上限 / hash / 傾き分散表の単調性)、`OceanCut.*`(root のみ / 予算内・LOD 差 ≤1 / 世界絶対キー / edgeLodDelta)、
+  `OceanFftGpuTest.*`(**実 GPU**: impulse / CPU 逆 DFT との一致 128・256・512 / Hermitian パッキング / 単一波の Finalize 解析値)、
+  `OceanFeatureTest.*`(1 世界 1 個 / cut 予算 / 毎フレーム実行が検証エラーなし / 解像度切替)。
+- エディタ(実機): `r.VisBuffer 1` → Entity + Add Component `OceanComponent` → 海面が表示され時間で動く。`r.Ocean.DebugView 1/2`、wireframe で
+  LOD 遷移に亀裂なし、選択アウトライン・picking・CSM 影。`r.Ocean.Resolution 128/512`、風パラメータ変更で波形が変わる。PIX でパス順序と
+  `OceanVertexGen` の GPU 時間(64 ノード時)。**実機目視は未**(2026-08-30)。

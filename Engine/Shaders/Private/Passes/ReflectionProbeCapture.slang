@@ -44,7 +44,10 @@ void CsProbeFaceCopy(uint3 dispatchThreadId : SV_DispatchThreadID)
     {
         return;
     }
-    const int3 pixel = int3(int2(dispatchThreadId.xy), 0);
+    // 面レンダリングは通常の右手系カメラ(right × up = back)で行う。D3D キューブ面は「内側から見て
+    // 左右反転」で格納する規約(+X 面の u は -Z 向き)なので、書き込み時に x を反転して合わせる。
+    // (ビュー行列側を鏡映にすると画面上の巻き順が反転し、Back カリングが表面を全部消す。)
+    const int3 pixel = int3(int(faceSize - 1 - dispatchThreadId.x), int(dispatchThreadId.y), 0);
 
     DescriptorHandle<Texture2D<float4>> litHandle = (DescriptorHandle<Texture2D<float4>>)gProbeFaceCopy.litColorIndex;
     Texture2D<float4> lit = litHandle;

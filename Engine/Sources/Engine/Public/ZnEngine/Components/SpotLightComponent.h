@@ -24,13 +24,13 @@ namespace zen
 		[[nodiscard]] float GetOuterConeAngle() const noexcept { return _outerConeAngle; }
 
 	private:
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		float _attenuationRadius{ 10.0f };
 
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		float _innerConeAngle{ 15.0f }; // 内角(度)。ここまでは全光量。
 
-		ZNPROPERTY()
+		ZNPROPERTY(Keyable)
 		float _outerConeAngle{ 25.0f }; // 外角(度)。内→外で減衰して 0。
 	};
 }

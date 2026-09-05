@@ -1,0 +1,761 @@
+// シーンライティングの共有モジュール(2026-09-04)。遅延ライティング(Passes/DeferredLighting.slang)から
+// 「定数 + CSM/ローカルライト/雲影/クラスタ索引/ポイント・スポット評価」を切り出したもの。
+// 遅延パスと**水面 forward(ZnShaders.Shading.WaterMaterial)**が同じコードで影とローカルライトを評価する
+// (AAA の forward+ と同じ形 = 水だけ影が無い/ライトが当たらない、を無くす)。
+// 定数は各パスが `ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2)` を宣言して
+// 関数の第 1 引数で渡す(モジュールは cbuffer を持たない = 消費側で b2 の名前を揃えると C++ ミラーも共有)。
+module "ZnShaders.Shading.SceneLighting";
+import ZnShaders.Scene.PerView;
+import ZnShaders.Shading.DeferredCommon;
+import ZnShaders.Shading.Subsurface;
+import ZnShaders.Core.Sampling; // InterleavedGradientNoise(正典)
+
+// パス定数(b2)。C++ は生成ミラー(DeferredLighting.*.g.h の gLightingConstantsCB)を充填して
+// SetPassConstants で供給する。ライトは種別ごとの専用バッファ(PointLightFeature / DirectionalLightFeature 所有)。
+public struct LightingPassConstants
+{
+    // SceneTextures(スクリーンスペース入力のインデックス束)
+    public uint baseColorIndex;              // G-Buffer0 SRV(RGBA8 albedo)
+    public uint normalIndex;                 // G-Buffer1 SRV(RG16F oct 法線)
+    public uint rmIndex;                     // G-Buffer2 SRV(RG8 roughness/metallic)
+    public uint depthIndex;                  // 深度 SRV(R32_Float, reverse-Z)
+    public uint ssaoIndex;                   // XeGTAO AO term SRV(R8_Uint、可視率 × 255)
+
+    // ライト
+    public uint directionalLightBufferIndex; // GpuDirectionalLight 配列の SRV(ByteAddressBuffer)
+    public uint directionalLightCount;
+    public uint pointLightBufferIndex;       // GpuPointLight 配列の SRV(ByteAddressBuffer)
+    public uint pointLightCount;
+
+    // スカイライト(IBL。SkyLightFeature 所有の永続リソース。未キャプチャ=invalid はアンビエント無し=影は黒)
+    public uint skyIrradianceShIndex;  // 放射照度 SH9(float4×9 raw バッファ。cosine 畳み込み+1/π 込み)
+    public uint prefilteredEnvIndex;   // GGX プリフィルタ済みキューブ(TextureCube、ミップ=roughness)
+    public uint envBrdfLutIndex;       // split-sum 第 2 項 LUT(RG16F、UV=(NoV, roughness))
+    public uint prefilteredMipCount;
+
+    // ローカル反射プローブ(GpuReflectionProbe 96B × count の raw バッファ。ready のみ・サイズ降順)。
+    // 影響形状(Sphere/Box)内をペインターズ合成(後勝ち=小プローブ優先)、範囲外はスカイ IBL へフェード。
+    public uint reflectionProbeBufferIndex;
+    public uint reflectionProbeCount;
+    // クラスタ割り当て(useClusters かつ有効時。無効 = 全プローブをブルート走査)。
+    public uint clusterProbeCountIndex;
+    public uint clusterProbeIndicesIndex;
+
+    public uint maxProbesPerCluster;
+    // SSR term(RGBA16F: rgb=放射輝度, a=信頼度)。反射の**最上層**(プローブ/スカイの上)。無効 = Off。
+    public uint ssrReflectionIndex;
+    public uint _iblPad1;
+    public uint _iblPad2;
+
+    // スポットライト(GpuSpotLight 配列 SRV=64B)。ポイントと同型でクラスタ/ブルート走査する。
+    public uint spotLightBufferIndex;
+    public uint spotLightCount;
+    public uint pad2; // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+
+    // ---- CSM(太陽=先頭 DirectionalLight のみ)。shadowCascadeCount==0 でシャドウ無効。 ----
+    // 行列は world→シャドウ clip(ortho・標準 Z: 近=0)。カスケード選択は **ビュー深度 vs 分割距離**
+    // (SelectShadowCascade が shadowSplits と比較)。カバレッジ方式は見下ろし視点で割当が崩れるため不採用。
+    public float4x4 shadowMatrices[4]; // 各カスケードの world→シャドウ clip
+    public float4 shadowTexelSizes;     // 各カスケードのワールドテクセルサイズ(法線オフセットバイアス用)
+    public float4 shadowSplits;         // 各カスケードの far 分割距離(ビュー深度)。選択はこれとの比較で行う
+    public uint4 shadowMapIndices;      // 各カスケードの深度マップ SRV(.x..w = cascade 0..3)
+    public uint shadowCascadeCount;
+    public float shadowNormalBiasScale; // 法線オフセット = texelWorldSize × これ
+    public float shadowDistance;        // 以遠はシャドウをフェードアウト
+    public float shadowInvResolution;   // 1/解像度(PCF のテクセル UV)
+
+    // 真 SDSM(GPU フィット): カスケード行列/texel/分割を CPU 定数でなく GPU フィットバッファから読む
+    // (同フレームの CsShadowCascadeFit が書く = CPU 側 shadowMatrices/TexelSizes/Splits は未充填)。
+    // 0xFFFFFFFF = 無効(従来の定数)。レイアウトは ShadowCascadeFit.slang(256B/cascade)。
+    public uint shadowFitSrv;
+    public float shadowRangeNear;       // カスケード 0 の near 分割(CPU フィット時。GPU フィット時は fit +76 が真実)
+    // 正射影ビュー(OrthographicReverseRh: depth = (z_view + far) / (far - near))の線形化。
+    // shadowOrthoRange > 0 で正射影: ビュー距離 = orthoFar - depth × orthoRange。0 = 透視(near/depth)。
+    public float shadowOrthoFar;
+    public float shadowOrthoRange;
+
+    // ---- Clustered Deferred(useClusters=1 でポイントライトを froxel リスト走査。0=全ライトブルート) ----
+    public uint useClusters;
+    public uint clusterLightCountIndex;    // per-cluster ライト件数 SRV(ByteAddressBuffer、uint/cluster)
+    public uint clusterLightIndicesIndex;  // per-cluster ライトインデックス SRV(uint、cluster*maxLightsPerCluster ストライド)
+    public uint maxLightsPerCluster;
+
+    public uint clusterGridX;
+    public uint clusterGridY;
+    public uint clusterGridZ;
+    public uint clusterTileSizePx;
+
+    public uint clusterScreenWidth;
+    public uint clusterScreenHeight;
+    public float clusterZNear;
+    public float clusterZFar;
+
+    // ---- デバッグ / その他 ----
+    public uint shadowDebugCascades;  // 1 でカスケードを色分けティント表示(r.Shadow.Visualize)
+    public float shadowNearPlane;     // カメラ near(reverse-Z 深度 → ビュー深度の復元 viewZ = near/depth 用)
+    public float spotShadowNormalOffset; // スポット PCF の受光点法線オフセット(ワールド)
+    public float spotShadowNearZ;     // スポット透視の near(格納深度の線形化 = 肌の透過厚み用)
+
+    // ---- ローカルライトシャドウ(スポット=バッファ先頭 4 灯 / ポイント=先頭 1 灯)。 ----
+    // ライト index との対応は「GPU バッファ順の先頭 N」(C++ ShadowRenderer::AddLocalLightShadowPasses と同順)。
+    public float4x4 spotShadowMatrices[4]; // world→スポット clip(透視・標準 Z)
+    public uint4 spotShadowMapIndices;      // 各スロットの深度マップ SRV(.x..w = slot 0..3)
+    public uint spotShadowCount;            // 0 = スポットシャドウ無効
+    public float spotShadowInvResolution;   // 1/1024(PCF テクセル UV)
+    public uint pointShadowEnabled;         // 0/1(先頭ポイントライト)
+    public float pointShadowBias;           // 正規化距離単位の比較バイアス
+    // 面順 +X,-X,+Y,-Y,+Z,-Z の距離マップ SRV。uint4×2(32B)= 6 面 + 末尾 2 要素は未使用パディング。
+    public uint4 pointShadowMapIndices[2];
+
+    // ---- 適応プローブボリューム GI(gi.bakevolume・ブリック方式)。無効 index = 未ベイク。 ----
+    // データ契約は DeferredCommon.SampleProbeVolumeAdaptive を参照(インデックス格子+ブリックメタ+プール)。
+    public float3 probeGridOriginWs;   // インデックス格子の原点
+    public uint probeIndexGridIndex;   // セル→ブリックのインデックス格子(raw SRV)。無効=未ベイク
+
+    public float probeCellSizeWs;      // インデックスセル寸(= 3 × 最小プローブ間隔)
+    public uint probeIndexGridOffset;  // 格子先頭バイトオフセット(トランジェント内)
+    public uint probeBrickMetaIndex;   // ブリックメタ(float4{origin,spacing} 配列 SRV)
+    public uint probeBrickMetaOffset;  // メタ先頭バイトオフセット
+
+    public uint probePoolIndex;        // プローブプール(160B/プローブ: SH9+validity)
+    public uint probeGridCountX;       // インデックス格子のセル数
+    public uint probeGridCountY;
+    public uint probeGridCountZ;
+
+    public float probeNormalBiasWs;    // 法線方向のサンプルオフセット(リーク抑制)
+    public uint probePad0;
+    public uint probePad1;
+    public uint probePad2;
+
+    // ---- 雲影(VolumetricCloudsPass::AddShadowMapPass。太陽方向の正射影透過率マップ)。無効 index = 雲影なし。 ----
+    // 受光点の (worldPos - center) を U/V へ射影した座標 × 1/範囲 + 0.5 が UV(平面は太陽に直交)。
+    public float3 cloudShadowCenterWs;
+    public uint cloudShadowMapIndex;
+    public float3 cloudShadowAxisU;
+    public float cloudShadowInvExtentWs;
+    public float3 cloudShadowAxisV;
+    public float cloudShadowPad0;
+
+    // ---- 太陽の大気透過率(CPU 積分。スカイ/海洋と同じ大気 = 夕日で太陽が赤く暗くなる。大気なし = 1)----
+    public float3 sunTransmittance;
+    public float _sunTransmittancePad;
+
+    // ---- サブサーフェス(肌。Subsurface.slang / SubsurfaceScatteringPass)。sssDiffuseUavIndex が無効 =
+    //      分離なし(肌画素も通常ライティング。プローブキャプチャ・r.SSS 0)。有効なら肌画素の**拡散放射照度
+    //      (アルベド乗算前・透過込み)**を UAV へ、鏡面+非肌の全項を SV_Target0 へ書く。非肌画素は UAV に 0。 ----
+    public uint sssDiffuseUavIndex;
+    public float sssTransmissionScale;   // 背面光の透過強度(0 = 透過なし)
+    public float sssThicknessScaleWs;    // G-Buffer の厚み 1.0 に対応するワールド距離
+    public float _sssPad0;
+    public float3 sssDiffusionDistanceWs; // 色別の拡散距離 d(Burley。透過率の減衰に使う)
+    public float _sssPad1;
+    public float3 sssSpecularLobe;        // 肌の二層鏡面: (粗さ倍率 0, 粗さ倍率 1, ローブ 1 の重み)。重み 0 = 単層
+    public float sssShadowThicknessScale; // シャドウマップ深度差 → 透過厚みの倍率(0 = 幾何厚みを使わない)
+
+    // ---- 水パス専用(WaterNode が充填。他パスは 0 = 無効。transient のグラフ資源は BuildGraph でしか index が
+    //      確定しないので、PrepareView で upload する海ヘッダではなくここに載せる)----
+    public uint waterFlags;            // bit0 = 大気パースペクティブ LUT 有効 / bit1 = Hi-Z 有効
+    public uint waterApLutIndex;       // 大気パースペクティブ 3D LUT(SkyLuts。スカイパスと同じ 32³・4km/slice)
+    public uint waterHzbIndex;         // 不透明深度の Hi-Z(Max 縮小 = タイル最近面。2 冪の半解像度)
+    public uint waterHzbWidth;
+    public uint waterHzbHeight;
+    public uint waterHzbMipCount;
+    public float waterScreenWidth;     // フル解像度(Hi-Z mip0 判定用の実深度アドレス)
+    public float waterScreenHeight;
+};
+
+public static const uint kWaterFlagAerialPerspective = 1u << 0;
+public static const uint kWaterFlagHiZ = 1u << 1;
+
+// GlobalRootSignature の静的サンプラ s6 = 比較サンプラ(LessEqual・境界=白)。シャドウ PCF 用。
+SamplerComparisonState gShadowCmpSampler : register(s6);
+
+public static const uint kInvalidResourceIndex = 0xFFFFFFFF;
+
+// LinearClamp サンプラは呼び側が渡す(パスごとに register(s2) の宣言を 1 つに保つ = 同一レジスタの二重定義を避ける)。
+
+// reverse-Z 深度 → ビュー距離(前方が正)。透視(無限遠 reverse-Z)は near/depth、正射影は線形。
+// カスケード選択・ディザ帯域は全部この距離軸で行う(フィット側 ShadowCascadeFit と同じ定義)。
+public float ShadowViewDistance(LightingPassConstants c, float depth)
+{
+    if (c.shadowOrthoRange > 0.0)
+    {
+        return c.shadowOrthoFar - depth * c.shadowOrthoRange;
+    }
+    return c.shadowNearPlane / depth;
+}
+
+// スクリーン座標駆動の擬似乱数(interleaved gradient noise)。カスケード境界のディザ選択用。
+// TAA(既定 ON)が時間方向に均して滑らかなブレンドに収束する。
+public float ShadowDitherNoise(float2 pixel)
+{
+    return InterleavedGradientNoise(pixel);
+}
+
+// 回転拡張 9 タップ PCF。中心(重み 2)+ 軸から 22.5° 回した半径 2 テクセルの 8 方向(重み 1)。
+// 各タップはハードウェアのバイリニア比較(SampleCmp)なので実効フットプリントは約 6×6 テクセル。
+// 軸非整列の回転配置で格子状のバンディングを散らす。返り値は PCF 平均そのもの(= 可視率の
+// 不偏推定)。二乗等の後処理で締めると AO/GI の暗化と重なって半影が沈むため行わない。
+static const float2 kShadowPcfTaps[8] = {
+    float2( 1.848,  0.765), float2( 0.765,  1.848), float2(-0.765,  1.848), float2(-1.848,  0.765),
+    float2(-1.848, -0.765), float2(-0.765, -1.848), float2( 0.765, -1.848), float2( 1.848, -0.765),
+};
+
+public float SampleShadowPcf(uint mapIndex, float2 uv, float receiverDepth, float texelUv)
+{
+    DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)mapIndex;
+    Texture2D<float> shadowMap = handle;
+
+    float sum = 2.0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, uv, receiverDepth);
+    [unroll]
+    for (uint i = 0; i < 8; ++i)
+    {
+        sum += shadowMap.SampleCmpLevelZero(gShadowCmpSampler, uv + kShadowPcfTaps[i] * texelUv, receiverDepth);
+    }
+    return sum / 10.0;
+}
+
+// 指定カスケードでの遮蔽率(1=lit)。outCoverage = max(|ndc.xy|)(選択・ブレンド判定用)。
+// 法線オフセットバイアス: 受光点をカスケードのテクセルサイズに比例して法線方向へ押し出し、
+// 斜面のシャドウアクネを防ぐ(バイアスがテクセル密度へ自動追従)。
+// 真 SDSM モードか(カスケード行列/texel/分割は GPU フィットバッファが真実)。
+public bool UseShadowFit(LightingPassConstants c)
+{
+    return c.shadowFitSrv != 0xFFFFFFFFu;
+}
+
+// フィットバッファのカスケード far 分割距離(+68。ShadowCascadeFit.slang のレイアウト)。
+public float ShadowCascadeSplit(LightingPassConstants c, uint cascade)
+{
+    if (UseShadowFit(c))
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)c.shadowFitSrv;
+        return asfloat(fit.Load(cascade * 256 + 68));
+    }
+    return c.shadowSplits[cascade];
+}
+
+// カスケードの near 分割距離(スライス下端。+76 / CPU は cascade 0 = shadowRangeNear、他は前段の far)。
+// SDSM ではカスケード 0 の下端がカメラ near ではなく可視レンジ下端(rangeNear)になる。0 を使うと
+// 帯域(スライス末尾 20%)がスライス実長ではなく [0, far] 基準に広がり、カスケード 0 の大部分が
+// ディザ帯になっていた。
+public float ShadowCascadeSplitNear(LightingPassConstants c, uint cascade)
+{
+    if (UseShadowFit(c))
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)c.shadowFitSrv;
+        return asfloat(fit.Load(cascade * 256 + 76));
+    }
+    return (cascade == 0) ? c.shadowRangeNear : c.shadowSplits[cascade - 1];
+}
+
+// thicknessWs = 受光点と光源側の最前面キャスタとの距離(ワールド。lit = 0、範囲外 = -1 = 情報なし)。
+// 肌の透過(SkinTransmission)が「光が肉を通った厚み」として使う。格納深度は点サンプルで読み、
+// ortho の clip.z 勾配 |g| で ndc → ワールド距離へ戻す(1/|g| = ndc.z 1 あたりの距離)。
+public float SampleCascade(LightingPassConstants c, SamplerState linearClamp, uint cascade, float3 worldPos, float3 N, out float coverage, out float thicknessWs)
+{
+    thicknessWs = -1.0;
+    float texelWorld = c.shadowTexelSizes[cascade];
+    float4 clip;
+    float4 clipSurface;   // バイアス無しの受光点(透過厚みの基準)
+    float3 depthGradient; // clip.z のワールド勾配(ortho = 光線方向)
+    if (UseShadowFit(c))
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)c.shadowFitSrv;
+        const uint base = cascade * 256;
+        texelWorld = asfloat(fit.Load(base + 64));
+        const float3 biasedFit = worldPos + N * (texelWorld * c.shadowNormalBiasScale);
+        const float4 col0 = asfloat(fit.Load4(base + 0));
+        const float4 col1 = asfloat(fit.Load4(base + 16));
+        const float4 col2 = asfloat(fit.Load4(base + 32));
+        const float4 col3 = asfloat(fit.Load4(base + 48));
+        clip = col0 * biasedFit.x + col1 * biasedFit.y + col2 * biasedFit.z + col3;
+        clipSurface = col0 * worldPos.x + col1 * worldPos.y + col2 * worldPos.z + col3;
+        depthGradient = float3(col0.z, col1.z, col2.z);
+    }
+    else
+    {
+        const float4x4 m = c.shadowMatrices[cascade];
+        const float3 biased = worldPos + N * (texelWorld * c.shadowNormalBiasScale);
+        clip = mul(m, float4(biased, 1.0)); // ortho なので w=1
+        clipSurface = mul(m, float4(worldPos, 1.0));
+        depthGradient = float3(m[2][0], m[2][1], m[2][2]);
+    }
+    coverage = max(abs(clip.x), abs(clip.y));
+    if (coverage >= 1.0 || clip.z <= 0.0 || clip.z >= 1.0)
+    {
+        return 1.0; // このカスケードの範囲外
+    }
+    const float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
+    {
+        Texture2D<float> shadowMap = (DescriptorHandle<Texture2D<float>>)c.shadowMapIndices[cascade];
+        const float stored = shadowMap.SampleLevel(linearClamp, uv, 0);
+        thicknessWs = max(clipSurface.z - stored, 0.0) / max(length(depthGradient), 1e-6);
+    }
+    return SampleShadowPcf(c.shadowMapIndices[cascade], uv, clip.z, c.shadowInvResolution);
+}
+
+// カスケード選択: **ビュー深度 vs 分割距離**(スライス定義と同じ軸)。カスケード球は自分のスライスを
+// 構造的に全被覆する(スフィア・フィットの定義)ので、深度選択なら被覆漏れは原理的に起きない。
+// ※カバレッジ方式(投影して入った最初のカスケード)は不採用: 球はビューレイ上に浮くため、見下ろし視点で
+//   近距離カスケードの柱が遠くの床をスタンプし、カスケード割当が U 字/リング状に崩れる(実測)。
+public uint SelectShadowCascade(LightingPassConstants c, float viewDepth)
+{
+    const uint count = c.shadowCascadeCount;
+    [unroll]
+    for (uint cascade = 0; cascade < 4; ++cascade)
+    {
+        if (cascade < count && viewDepth <= ShadowCascadeSplit(c, cascade))
+        {
+            return cascade;
+        }
+    }
+    return 0xFFFFFFFF; // 分割レンジ外(SDSM の可視レンジ外=描画対象が無いはずの深度)
+}
+
+// 太陽シャドウ(1=lit, 0=全遮蔽)。viewDepth = near/depth(reverse-Z の線形化)。
+// 分割境界の末尾 20% はディザで確率的に次カスケードへ昇格させる(帯の中でブレンド率に応じた
+// 割合のピクセルだけ次カスケードをサンプル)。1 ピクセル 1 カスケードで済み、TAA が均して
+// 滑らかな遷移に収束する。shadowDistance 付近では距離フェードして「シャドウが突然切れる」のを隠す。
+// 雲影: 太陽方向の正射影透過率マップ(バイリニア)。範囲の縁 10% でフェードアウト(マップ外 = 影なし)。
+public float SampleCloudShadow(LightingPassConstants c, SamplerState linearClamp, float3 worldPos)
+{
+    if (c.cloudShadowMapIndex == kInvalidResourceIndex)
+    {
+        return 1.0;
+    }
+    const float3 d = worldPos - c.cloudShadowCenterWs;
+    const float2 uv = float2(dot(d, c.cloudShadowAxisU), dot(d, c.cloudShadowAxisV))
+        * c.cloudShadowInvExtentWs + 0.5;
+    const float2 edge = abs(uv - 0.5) * 2.0;
+    const float fade = 1.0 - smoothstep(0.9, 1.0, max(edge.x, edge.y));
+    if (fade <= 0.0)
+    {
+        return 1.0;
+    }
+    Texture2D<float4> map = (DescriptorHandle<Texture2D<float4>>)c.cloudShadowMapIndex;
+    return lerp(1.0, map.SampleLevel(linearClamp, uv, 0).x, fade);
+}
+
+// thicknessWs: SampleCascade と同じ契約(lit=0 / 遮蔽=キャスタまでの距離 / 情報なし=-1)。
+public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp, float3 worldPos, float3 N, float viewDepth, float2 pixel, out float thicknessWs)
+{
+    thicknessWs = -1.0;
+    const uint count = c.shadowCascadeCount;
+    if (count == 0)
+    {
+        return 1.0;
+    }
+    const float dist = length(worldPos - gViewParams.cameraWorldPos);
+    const float fadeRange = max(c.shadowDistance * 0.1, 1e-3);
+    const float distanceFade = saturate((c.shadowDistance - dist) / fadeRange);
+    if (distanceFade <= 0.0)
+    {
+        return 1.0;
+    }
+
+    uint cascade = SelectShadowCascade(c, viewDepth);
+    if (cascade == 0xFFFFFFFF)
+    {
+        return 1.0;
+    }
+
+    // 分割境界ディザ: スライス末尾 20% の帯で、ブレンド率を閾値に確率昇格。
+    // 昇格先(次カスケード)の球は自スライスを構造的に被覆する保証が無い(隣接スライスの球は大きめだが
+    // フラスタム縁では外れ得る)ので、昇格先が被覆しなければ **選択カスケードへ戻す**(そちらは構造的に
+    // 被覆)。昇格先→さらに次、へ落とすと確実に範囲外 = 光漏れ画素になる。
+    const uint selectedCascade = cascade;
+    {
+        const float splitFar = ShadowCascadeSplit(c, cascade);
+        const float splitNear = ShadowCascadeSplitNear(c, cascade);
+        const float blendStart = lerp(splitNear, splitFar, 0.8);
+        if (viewDepth > blendStart && cascade + 1 < count)
+        {
+            const float blend = saturate((viewDepth - blendStart) / max(splitFar - blendStart, 1e-4));
+            if (ShadowDitherNoise(pixel) < blend)
+            {
+                ++cascade;
+            }
+        }
+    }
+
+    float coverage;
+    float shadow = SampleCascade(c, linearClamp, cascade, worldPos, N, coverage, thicknessWs);
+    if (coverage >= 1.0)
+    {
+        if (cascade != selectedCascade)
+        {
+            // 昇格先が被覆しない → 選択カスケード(構造的に被覆)で評価し直す。
+            cascade = selectedCascade;
+        }
+        else
+        {
+            // テクセルスナップ等でスライス境界ピクセルが球からわずかに外れた場合の安全フォールバック。
+            if (cascade + 1 >= count)
+            {
+                return 1.0;
+            }
+            ++cascade;
+        }
+        shadow = SampleCascade(c, linearClamp, cascade, worldPos, N, coverage, thicknessWs);
+        if (coverage >= 1.0)
+        {
+            thicknessWs = -1.0;
+            return 1.0;
+        }
+    }
+
+    return lerp(1.0, shadow, distanceFade);
+}
+
+// カスケードのティント色(0=赤 1=緑 2=青 3=黄)。
+public float3 CascadeTint(uint cascade)
+{
+    switch (cascade)
+    {
+    case 0: return float3(1.0, 0.2, 0.2);
+    case 1: return float3(0.2, 1.0, 0.2);
+    case 2: return float3(0.2, 0.4, 1.0);
+    default: return float3(1.0, 1.0, 0.2);
+    }
+}
+
+// ===== ローカルライトシャドウ(スポット/ポイント) =====
+
+// スポットシャドウ(先頭 spotShadowCount 灯)。透視・標準 Z の 9 タップ PCF。
+// thicknessWs = 受光点〜最前面キャスタの距離(格納深度を MakePerspectiveStandardZ の逆で線形化。
+// near = spotShadowNearZ、far = 減衰半径(キャスタ側と同じ下限 0.5))。情報なし = -1。
+public float ComputeSpotShadow(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 worldPos, float3 N, float radius, out float thicknessWs)
+{
+    thicknessWs = -1.0;
+    if (lightIndex >= c.spotShadowCount)
+    {
+        return 1.0;
+    }
+    const float4x4 m = c.spotShadowMatrices[lightIndex];
+    const float4 clip = mul(m, float4(worldPos + N * c.spotShadowNormalOffset, 1.0));
+    if (clip.w <= 0.0)
+    {
+        return 1.0;
+    }
+    const float3 ndc = clip.xyz / clip.w;
+    if (max(abs(ndc.x), abs(ndc.y)) >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0)
+    {
+        return 1.0; // 円錐減衰が別途効くので範囲外は lit で問題ない
+    }
+    const float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+    {
+        const float4 clipSurface = mul(m, float4(worldPos, 1.0)); // w = 光源からの視線距離
+        const float nearZ = max(c.spotShadowNearZ, 1e-3);
+        const float farZ = max(radius, 0.5);
+        Texture2D<float> shadowMap = (DescriptorHandle<Texture2D<float>>)c.spotShadowMapIndices[lightIndex];
+        const float stored = shadowMap.SampleLevel(linearClamp, uv, 0);
+        const float storedW = nearZ * farZ / max(farZ - stored * (farZ - nearZ), 1e-4);
+        thicknessWs = max(clipSurface.w - storedW, 0.0);
+    }
+    return SampleShadowPcf(c.spotShadowMapIndices[lightIndex], uv, ndc.z, c.spotShadowInvResolution);
+}
+
+// ポイントシャドウの面基底(C++ ShadowRenderer の kFaces と**完全一致**。+X,-X,+Y,-Y,+Z,-Z)。
+static const float3 kPointFaceRight[6] = {
+    float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0), float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0) };
+static const float3 kPointFaceUp[6] = {
+    float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1), float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0) };
+static const float3 kPointFaceForward[6] = {
+    float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
+
+// ポイント面(0..5)の距離マップ SRV。uint4×2 パッキング(face>>2 = 配列, face&3 = 成分)。
+public uint GetPointShadowMapIndex(LightingPassConstants c, uint face)
+{
+    return c.pointShadowMapIndices[face >> 2][face & 3];
+}
+
+// ポイントシャドウ(先頭 1 灯)。方向の主軸で面を選び、正規化距離を手動比較する。
+// thicknessWs = 受光点〜最前面キャスタの距離(距離マップなので正規化距離の差 × range)。情報なし = -1。
+public float ComputePointShadow(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 worldPos, float3 lightPos, float range, out float thicknessWs)
+{
+    thicknessWs = -1.0;
+    if (lightIndex != 0 || c.pointShadowEnabled == 0)
+    {
+        return 1.0;
+    }
+    const float3 d = worldPos - lightPos;
+    const float3 ad = abs(d);
+    uint face;
+    if (ad.x >= ad.y && ad.x >= ad.z) { face = (d.x >= 0.0) ? 0 : 1; }
+    else if (ad.y >= ad.z)            { face = (d.y >= 0.0) ? 2 : 3; }
+    else                              { face = (d.z >= 0.0) ? 4 : 5; }
+
+    // 90° 透視(cot=1): ndc = (right·d, up·d) / (forward·d)。レンダ側の面ビューと同じ式。
+    const float f = max(dot(kPointFaceForward[face], d), 1e-6);
+    const float2 ndc = float2(dot(kPointFaceRight[face], d), dot(kPointFaceUp[face], d)) / f;
+    const float2 uv = ndc * float2(0.5, -0.5) + 0.5;
+
+    DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)GetPointShadowMapIndex(c, face);
+    Texture2D<float> distanceMap = handle;
+    const float stored = distanceMap.SampleLevel(linearClamp, uv, 0); // 正規化距離(クリア=1=遮蔽なし)
+    // キャスタ側(LocalShadowRenderer)は range = max(radius, 0.25) で正規化して格納している。
+    // 同じ下限クランプを掛けないと radius < 0.25 のライトで分母がずれ、全面誤シャドウになる。
+    const float normRange = max(range, 0.25);
+    const float current = length(d) / normRange;
+    thicknessWs = max(current - stored, 0.0) * normRange;
+    return (current - c.pointShadowBias > stored) ? 0.0 : 1.0;
+}
+
+// 直接光 1 灯の合成: 拡散(白アルベド)と鏡面を分けて評価し、lit へは diffuseColor 乗算済み拡散+鏡面、
+// sssIrradiance へはアルベド乗算前の拡散放射照度(× 放射輝度)を足す。肌画素は呼び出し側が diffuseColor=0
+// を渡して拡散を lit から抜き、sssIrradiance だけを SSS パスへ回す(非肌でも sssIrradiance は捨てるだけ)。
+// 二層鏡面(肌): lobeMix > 0 なら alpha1 の GGX ローブを追加評価して lerp(単層 = alpha のみ)。
+// 肌は油分の鋭いハイライトと角質層の広いハイライトが重なるため、単層 GGX では樹脂質に見える。
+public float3 AccumulateDirectLight(float3 N, float3 viewDir, float3 lightDir, float nDotV, float3 diffuseColor, float3 f0,
+    float alpha, float alpha1, float lobeMix, float3 radiance, inout float3 sssIrradiance)
+{
+    float3 diffuseWhite;
+    float3 specular;
+    EvaluateDirectBrdfSplit(N, viewDir, lightDir, nDotV, float3(1.0, 1.0, 1.0), f0, alpha, diffuseWhite, specular);
+    if (lobeMix > 0.0)
+    {
+        float3 diffuseUnused;
+        float3 specular1;
+        EvaluateDirectBrdfSplit(N, viewDir, lightDir, nDotV, float3(1.0, 1.0, 1.0), f0, alpha1, diffuseUnused, specular1);
+        specular = lerp(specular, specular1, lobeMix);
+    }
+    sssIrradiance += diffuseWhite * radiance;
+    return (diffuseWhite * diffuseColor + specular) * radiance;
+}
+
+// 肌の透過(背面光。耳・鼻・指の逆光)。radiance は影を掛けない放射輝度(厚みが遮蔽の表現そのもの)。
+// geomThicknessWs = シャドウマップ由来の遮蔽厚み(-1 = 情報なし)× sssShadowThicknessScale、
+// pinThicknessWs = マテリアルの追加厚み。両方無い(情報なし & 追加 0)ときは**透過しない**
+// (厚みが分からないライトに固定厚みを当てると、厚い頭部・胴体にも一律の透過が乗る)。
+public float3 SkinTransmission(LightingPassConstants c, float3 N, float3 viewDir, float3 lightDir, float geomThicknessWs, float pinThicknessWs, float3 radiance)
+{
+    float thickness = pinThicknessWs;
+    if (geomThicknessWs >= 0.0 && c.sssShadowThicknessScale > 0.0)
+    {
+        thickness += geomThicknessWs * c.sssShadowThicknessScale;
+    }
+    else if (pinThicknessWs <= 0.0)
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+    return BurleyTransmittance(thickness, c.sssDiffusionDistanceWs) * TransmissionGeometry(N, viewDir, lightDir)
+        * (c.sssTransmissionScale * radiance);
+}
+
+// ポイントライト1個ぶんの寄与(ブルート/クラスタ両経路で共有)。
+public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
+    float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
+    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance)
+{
+    const GpuPointLight light = LoadPointLight(c.pointLightBufferIndex, lightIndex);
+    const float3 toLight = light.position - worldPos;
+    const float dist = length(toLight);
+    const float3 lightDir = toLight / max(dist, 1e-4);
+    const float attenuation = PointAttenuation(dist, light.radius);
+    float geomThicknessWs;
+    const float shadow = ComputePointShadow(c, linearClamp, lightIndex, worldPos, light.position, light.radius, geomThicknessWs);
+    const float3 unshadowed = light.color * (light.intensity * attenuation);
+    if (isSubsurface && c.sssTransmissionScale > 0.0)
+    {
+        sssIrradiance += SkinTransmission(c, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs, unshadowed);
+    }
+    return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
+        unshadowed * shadow, sssIrradiance);
+}
+
+// スポットライト1個ぶんの寄与(距離減衰 × 円錐減衰)。
+public float3 ShadeSpotLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
+    float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
+    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance)
+{
+    const GpuSpotLight light = LoadSpotLight(c.spotLightBufferIndex, lightIndex);
+    const float3 toLight = light.position - worldPos;
+    const float dist = length(toLight);
+    const float3 lightDir = toLight / max(dist, 1e-4);
+    const float attenuation = PointAttenuation(dist, light.radius)
+        * SpotConeAttenuation(light.direction, lightDir, light.cosInner, light.cosOuter);
+    if (attenuation <= 0.0)
+    {
+        return 0.0;
+    }
+    float geomThicknessWs;
+    const float shadow = ComputeSpotShadow(c, linearClamp, lightIndex, worldPos, N, light.radius, geomThicknessWs);
+    const float3 unshadowed = light.color * (light.intensity * attenuation);
+    if (isSubsurface && c.sssTransmissionScale > 0.0)
+    {
+        sssIrradiance += SkinTransmission(c, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs, unshadowed);
+    }
+    return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
+        unshadowed * shadow, sssIrradiance);
+}
+
+// ピクセルが属する froxel の線形インデックスを返す(reverse-Z 無限遠 → 線形 view 距離 = near/depth)。
+public uint ComputeClusterIndex(LightingPassConstants c, int2 pixel, float depth)
+{
+    const float viewZ = c.clusterZNear / depth;
+    const float logRatio = log2(c.clusterZFar / c.clusterZNear);
+    const float zScale = float(c.clusterGridZ) / logRatio;
+    const float zBias = -float(c.clusterGridZ) * log2(c.clusterZNear) / logRatio;
+    uint slice = uint(max(log2(viewZ) * zScale + zBias, 0.0));
+    slice = min(slice, c.clusterGridZ - 1);
+    const uint tileX = min(uint(pixel.x) / c.clusterTileSizePx, c.clusterGridX - 1);
+    const uint tileY = min(uint(pixel.y) / c.clusterTileSizePx, c.clusterGridY - 1);
+    return tileX + c.clusterGridX * (tileY + c.clusterGridY * slice);
+}
+
+// ===== ローカル反射プローブ + アンビエント IBL(遅延ライティング / 水面 forward 共有)=====
+public struct ReflectionProbeRecord // GpuReflectionProbe(96B)のミラー。レイアウトは C++ と一致必須
+{
+    public float3 position;
+    public float invTransition;
+    public float3 boxHalfExtents;
+    public uint shape;          // 0=Sphere 1=Box(shapeAndMips 下位 8bit)
+    public uint mipCount;       // per-probe prefiltered mip 数(解像度可変。shapeAndMips bit8-15)
+    public float3 basisRight;
+    public float influenceRadius;
+    public float3 basisUp;
+    public uint prefilteredCubeSrv;
+    public float3 basisForward;
+    public uint shSrv;
+    public float3 captureOffsetWorld; // キャプチャ点 - position(パララックスの視点)
+    public float brightness;
+};
+
+public ReflectionProbeRecord LoadReflectionProbe(uint bufferIndex, uint probeIndex)
+{
+    ByteAddressBuffer buffer = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
+    const uint base = probeIndex * 96;
+    ReflectionProbeRecord record;
+    record.position = asfloat(buffer.Load3(base + 0));
+    record.invTransition = asfloat(buffer.Load(base + 12));
+    record.boxHalfExtents = asfloat(buffer.Load3(base + 16));
+    const uint shapeAndMips = buffer.Load(base + 28);
+    record.shape = shapeAndMips & 0xFF;
+    record.mipCount = (shapeAndMips >> 8) & 0xFF;
+    record.basisRight = asfloat(buffer.Load3(base + 32));
+    record.influenceRadius = asfloat(buffer.Load(base + 44));
+    record.basisUp = asfloat(buffer.Load3(base + 48));
+    record.prefilteredCubeSrv = buffer.Load(base + 60);
+    record.basisForward = asfloat(buffer.Load3(base + 64));
+    record.shSrv = buffer.Load(base + 76);
+    record.captureOffsetWorld = asfloat(buffer.Load3(base + 80));
+    record.brightness = asfloat(buffer.Load(base + 92));
+    return record;
+}
+
+// 影響重み(0=範囲外 〜 1=完全内側)。境界から transitionDistance 内側でフェードする。
+public float ComputeReflectionProbeWeight(ReflectionProbeRecord probe, float3 worldPos)
+{
+    if (probe.shape == 0)
+    {
+        // Sphere: 半径境界からのフェード。
+        const float distance = length(worldPos - probe.position);
+        return saturate((probe.influenceRadius - distance) * probe.invTransition);
+    }
+    // Box: プローブローカル(basis = 回転の転置)での各軸残距離の最小 = 最も境界に近い軸でフェード。
+    const float3 offset = worldPos - probe.position;
+    const float3 local = abs(float3(
+        dot(probe.basisRight, offset), dot(probe.basisUp, offset), dot(probe.basisForward, offset)));
+    const float3 remain = probe.boxHalfExtents - local;
+    return saturate(min(remain.x, min(remain.y, remain.z)) * probe.invTransition);
+}
+
+/**
+* パララックス補正: キューブマップは**キャプチャ点から見た方向**の記録なので、そのまま反射方向で引くと
+* 映り込みが受光面の位置に追従しない(壁に寄っても映り込みが動かない)。影響形状(Sphere/Box)を
+* プロキシジオメトリとして反射レイ(worldPos + t·R)を内側から交差させ、キャプチャ点(= プローブ位置)
+* から交点への方向でキューブを引く。重み > 0(= 形状の内側)でのみ呼ばれる前提(交差 t は常に正)。
+*/
+public float3 ParallaxCorrectReflection(ReflectionProbeRecord probe, float3 worldPos, float3 reflectionDir)
+{
+    if (probe.shape == 0)
+    {
+        // Sphere: |o + t·d| = r の正根(o = キャプチャ点相対の始点、d = 単位方向)。
+        const float3 origin = worldPos - probe.position;
+        const float b = dot(origin, reflectionDir);
+        const float c = dot(origin, origin) - probe.influenceRadius * probe.influenceRadius;
+        const float t = -b + sqrt(max(b * b - c, 0.0));
+        // 方向 = 交点 - キャプチャ点(captureOffset で撮影位置がずれていても視点が一致する)。
+        return origin + reflectionDir * t - probe.captureOffsetWorld; // 正規化不要(キューブ引きは方向のみ)
+    }
+    // Box: プローブローカルへ回し、AABB [-h, +h] からの脱出 t(slab 法の遠側)を取る。
+    // 方向成分 0 は ±inf に発散するが max/min が自然に無視する(IEEE)。
+    const float3 offset = worldPos - probe.position;
+    const float3 localPos = float3(
+        dot(probe.basisRight, offset), dot(probe.basisUp, offset), dot(probe.basisForward, offset));
+    const float3 localDir = float3(
+        dot(probe.basisRight, reflectionDir), dot(probe.basisUp, reflectionDir), dot(probe.basisForward, reflectionDir));
+    const float3 planeA = (probe.boxHalfExtents - localPos) / localDir;
+    const float3 planeB = (-probe.boxHalfExtents - localPos) / localDir;
+    const float3 furthest = max(planeA, planeB);
+    const float t = min(furthest.x, min(furthest.y, furthest.z));
+    const float3 hitLocal = localPos + localDir * t;
+    // ローカル交点をワールドへ戻し、キャプチャ点からの方向にする。
+    return probe.basisRight * hitLocal.x + probe.basisUp * hitLocal.y + probe.basisForward * hitLocal.z
+        - probe.captureOffsetWorld;
+}
+
+/**
+* ローカルプローブ込みのアンビエント(拡散放射照度 + 鏡面プリフィルタ)。スカイを基底レイヤーに、
+* サイズ降順のプローブを重み lerp で上へ重ねる。skySpecularVisibility はスカイ項のみに掛ける
+* (プローブはシーンを焼いているので空可視率で減衰させない)。
+*/
+// giVolumeWeight: 拡散側にプローブボリューム(gi.bakevolume)が効いている割合(0..1)。ボリュームは
+// 空間変化する焼き込みなので、反射プローブの SH(1 点キャプチャ)で上書きしない(鏡面だけ上書き)。
+public void EvaluateAmbientIbl(LightingPassConstants c, SamplerState linearClamp, float3 worldPos, float3 N, float3 reflectionDir, float roughness, uint clusterIndex,
+    float4 ssr, float3 skyIrradiance, float3 skySpecular, float skySpecularVisibility, float giVolumeWeight,
+    out float3 outIrradiance, out float3 outSpecular)
+{
+    outIrradiance = skyIrradiance;
+    outSpecular = skySpecular * skySpecularVisibility;
+    if (c.reflectionProbeBufferIndex == kInvalidResourceIndex)
+    {
+        // プローブ無しでも SSR は最上層として効く(信頼度 lerp)。
+        outSpecular = lerp(outSpecular, ssr.rgb, ssr.a);
+        return;
+    }
+
+    // クラスタリスト(useClusters 時)か全プローブブルートか。どちらもリスト順 = サイズ降順が保存
+    // されている(カリング CS が配列順 append)ので、ペインターズ合成(後勝ち)がそのまま成立する。
+    const bool clustered = clusterIndex != 0xFFFFFFFFu
+        && c.clusterProbeCountIndex != kInvalidResourceIndex;
+    uint loopCount = c.reflectionProbeCount;
+    if (clustered)
+    {
+        DescriptorHandle<ByteAddressBuffer> cntHandle = (DescriptorHandle<ByteAddressBuffer>)c.clusterProbeCountIndex;
+        ByteAddressBuffer probeCounts = cntHandle;
+        loopCount = min(probeCounts.Load(clusterIndex * 4), c.maxProbesPerCluster);
+    }
+
+    // クラスタリストのハンドルはループ外で 1 回(clustered=false のときは未使用のまま)。
+    ByteAddressBuffer probeIndices = (DescriptorHandle<ByteAddressBuffer>)
+        (clustered ? c.clusterProbeIndicesIndex : c.reflectionProbeBufferIndex);
+    for (uint i = 0; i < loopCount; ++i)
+    {
+        uint probeIndex = i;
+        if (clustered)
+        {
+            probeIndex = probeIndices.Load((clusterIndex * c.maxProbesPerCluster + i) * 4);
+        }
+        const ReflectionProbeRecord probe = LoadReflectionProbe(c.reflectionProbeBufferIndex, probeIndex);
+        const float weight = ComputeReflectionProbeWeight(probe, worldPos);
+        if (weight <= 0.0)
+        {
+            continue;
+        }
+        DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)probe.prefilteredCubeSrv;
+        TextureCube<float4> prefiltered = cubeHandle;
+        // パララックス補正した方向 + per-probe の mip 数(解像度可変)で引く。
+        const float3 correctedDir = ParallaxCorrectReflection(probe, worldPos, reflectionDir);
+        const float probeMip = roughness * float(max(probe.mipCount, 1) - 1);
+        const float3 probeSpecular = prefiltered.SampleLevel(linearClamp, correctedDir, probeMip).rgb
+            * probe.brightness;
+        const float3 probeIrradiance = EvaluateIrradianceSh(probe.shSrv, N) * probe.brightness;
+        outSpecular = lerp(outSpecular, probeSpecular, weight);
+        outIrradiance = lerp(outIrradiance, probeIrradiance, weight * (1.0 - giVolumeWeight));
+    }
+
+    // SSR = 反射の最上層(信頼度 lerp)。外れた画素は上で合成したプローブ/スカイが残る = 層構造。
+    outSpecular = lerp(outSpecular, ssr.rgb, ssr.a);
+}

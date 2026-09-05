@@ -151,6 +151,7 @@ namespace zen::rhi
 		Bc7Rgba_Unorm,
 		Bc6HRgb_Ufloat, // BC6H UF16(符号なし half。ランタイム BC6H 圧縮の出力。末尾追記=既存値保存)
 		R32G32B32A32_Uint, // uint4(BC ブロック中間テクスチャ等。末尾追記=既存値保存)
+		R16_Unorm,         // 地形ハイトマップ等の 16bit 正規化単チャネル(末尾追記=既存値保存)
 
 		Count
 	};

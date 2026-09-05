@@ -1,0 +1,269 @@
+#include <ZnRenderer/Pipeline/RenderPipelineRecipe.h>
+#include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
+#include <ZnCore/Logging/Log.h>
+#include <algorithm>
+#include <utility>
+
+namespace zen
+{
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderPipelineRegistry, Info, All);
+
+	// ---- IRenderPipelineNode 既定実装 ----
+
+	IRenderPipelineNode::~IRenderPipelineNode() = default;
+
+	void* IRenderPipelineNode::QueryCapability(StringId) noexcept
+	{
+		return nullptr;
+	}
+
+	void IRenderPipelineNode::PrepareScene(RenderScenePrepareContext&)
+	{
+	}
+
+	void IRenderPipelineNode::PrepareView(RenderPipelineContext&)
+	{
+	}
+
+	// ---- 登録簿(語彙)----
+
+	RenderPipelineNodeRegistry& RenderPipelineNodeRegistry::Get() noexcept
+	{
+		static RenderPipelineNodeRegistry instance{};
+		return instance;
+	}
+
+	bool RenderPipelineNodeRegistry::Register(const char8_t* id, const RenderPipelineNodeFactory factory,
+		const RenderPipelineNodeDescribeFn describe)
+	{
+		const StringId key{ id };
+		for (RenderPipelineNodeType& entry : _entries)
+		{
+			if (entry.id == key)
+			{
+				if (entry.sealed)
+				{
+					ZEN_LOG(LogRenderPipelineRegistry, Error,
+						u8"[RenderPipeline] ノード '{Id}' は sealed(他の標準ノードが具象型で結合)なので差し替えできません。能力(Capability)経由の差し替えに変えるか、別 id で登録して Recipe で Replace する",
+						id);
+					return false;
+				}
+				++_generation;
+				entry.factory = factory; // 同一 id は上書き(プラグインの差し替え)
+				entry.describe = describe;
+				return true;
+			}
+		}
+		++_generation;
+		_entries.push_back(RenderPipelineNodeType{ key, factory, describe, /*sealed=*/false });
+		return true;
+	}
+
+	bool RenderPipelineNodeRegistry::RegisterIfAbsent(const char8_t* id, const RenderPipelineNodeFactory factory,
+		const RenderPipelineNodeDescribeFn describe, const bool sealed)
+	{
+		const StringId key{ id };
+		for (const RenderPipelineNodeType& entry : _entries)
+		{
+			if (entry.id == key)
+			{
+				return false;
+			}
+		}
+		++_generation;
+		_entries.push_back(RenderPipelineNodeType{ key, factory, describe, sealed });
+		return true;
+	}
+
+	void RenderPipelineNodeRegistry::Unregister(const char8_t* id)
+	{
+		const StringId key{ id };
+		if (std::erase_if(_entries, [key](const RenderPipelineNodeType& entry) { return entry.id == key && !entry.sealed; }) != 0)
+		{
+			++_generation;
+		}
+	}
+
+	const RenderPipelineNodeType* RenderPipelineNodeRegistry::Find(const StringId id) const noexcept
+	{
+		for (const RenderPipelineNodeType& entry : _entries)
+		{
+			if (entry.id == id)
+			{
+				return &entry;
+			}
+		}
+		return nullptr;
+	}
+
+	bool RenderPipelineNodeRegistry::IsSealed(const StringId id) const noexcept
+	{
+		const RenderPipelineNodeType* const type{ Find(id) };
+		return type != nullptr && type->sealed;
+	}
+
+	void RenderPipelineNodeRegistry::Clear()
+	{
+		_entries.clear();
+		++_generation;
+	}
+
+	// ---- ノード要求 ----
+
+	const RenderPipelineNodeParam* RenderPipelineNodeRequest::FindParam(const StringId name) const noexcept
+	{
+		for (const RenderPipelineNodeParam& param : params)
+		{
+			if (param.name == name)
+			{
+				return &param;
+			}
+		}
+		return nullptr;
+	}
+
+	float RenderPipelineNodeRequest::ParamOr(const StringId name, const float fallback) const noexcept
+	{
+		const RenderPipelineNodeParam* const param{ FindParam(name) };
+		return param != nullptr ? param->value : fallback;
+	}
+
+	// ---- Recipe(構成)----
+
+	RenderPipelineRecipe& RenderPipelineRecipe::Add(const char8_t* typeId)
+	{
+		return Add(typeId, typeId);
+	}
+
+	RenderPipelineRecipe& RenderPipelineRecipe::Add(const char8_t* typeId, const char8_t* instanceId)
+	{
+		return Add(RenderPipelineNodeRequest{ StringId{ instanceId }, StringId{ typeId } });
+	}
+
+	RenderPipelineRecipe& RenderPipelineRecipe::Add(RenderPipelineNodeRequest request)
+	{
+		if (!request.instanceId.IsValid())
+		{
+			request.instanceId = request.typeId;
+		}
+		if (!Contains(request.instanceId))
+		{
+			_nodes.push_back(std::move(request));
+		}
+		return *this;
+	}
+
+	RenderPipelineRecipe& RenderPipelineRecipe::Disable(const char8_t* instanceId)
+	{
+		const StringId key{ instanceId };
+		std::erase_if(_nodes, [key](const RenderPipelineNodeRequest& request) { return request.instanceId == key; });
+		return *this;
+	}
+
+	RenderPipelineRecipe& RenderPipelineRecipe::Replace(const char8_t* oldInstanceId, const char8_t* newTypeId)
+	{
+		const StringId oldKey{ oldInstanceId };
+		const auto it{ std::find_if(_nodes.begin(), _nodes.end(),
+			[oldKey](const RenderPipelineNodeRequest& request) { return request.instanceId == oldKey; }) };
+		if (it == _nodes.end())
+		{
+			return Add(newTypeId);
+		}
+		it->typeId = StringId{ newTypeId };
+		it->instanceId = it->typeId;
+		it->params.clear();
+		return *this;
+	}
+
+	RenderPipelineRecipe& RenderPipelineRecipe::InsertAfter(const char8_t* anchorInstanceId, const char8_t* typeId)
+	{
+		const StringId key{ typeId };
+		if (Contains(key))
+		{
+			return *this;
+		}
+		const StringId anchor{ anchorInstanceId };
+		const auto it{ std::find_if(_nodes.begin(), _nodes.end(),
+			[anchor](const RenderPipelineNodeRequest& request) { return request.instanceId == anchor; }) };
+		_nodes.insert(it == _nodes.end() ? _nodes.end() : it + 1, RenderPipelineNodeRequest{ key, key });
+		return *this;
+	}
+
+	RenderPipelineRecipe& RenderPipelineRecipe::InsertBefore(const char8_t* anchorInstanceId, const char8_t* typeId)
+	{
+		const StringId key{ typeId };
+		if (Contains(key))
+		{
+			return *this;
+		}
+		const StringId anchor{ anchorInstanceId };
+		const auto it{ std::find_if(_nodes.begin(), _nodes.end(),
+			[anchor](const RenderPipelineNodeRequest& request) { return request.instanceId == anchor; }) };
+		_nodes.insert(it == _nodes.end() ? _nodes.begin() : it, RenderPipelineNodeRequest{ key, key });
+		return *this;
+	}
+
+	RenderPipelineRecipe& RenderPipelineRecipe::SetParam(const char8_t* instanceId, const char8_t* name, const float value)
+	{
+		const StringId key{ instanceId };
+		const StringId paramName{ name };
+		for (RenderPipelineNodeRequest& request : _nodes)
+		{
+			if (request.instanceId != key)
+			{
+				continue;
+			}
+			for (RenderPipelineNodeParam& param : request.params)
+			{
+				if (param.name == paramName)
+				{
+					param.value = value;
+					return *this;
+				}
+			}
+			request.params.push_back(RenderPipelineNodeParam{ paramName, value });
+			return *this;
+		}
+		return *this;
+	}
+
+	bool RenderPipelineRecipe::Contains(const StringId instanceId) const noexcept
+	{
+		return Find(instanceId) != nullptr;
+	}
+
+	const RenderPipelineNodeRequest* RenderPipelineRecipe::Find(const StringId instanceId) const noexcept
+	{
+		for (const RenderPipelineNodeRequest& request : _nodes)
+		{
+			if (request.instanceId == instanceId)
+			{
+				return &request;
+			}
+		}
+		return nullptr;
+	}
+
+	RenderPipelineRecipe DefaultRenderPipelineRecipe(const RenderPipelineDesc& settings)
+	{
+		// 標準 Deferred 構成。並びは既定順(実行順の真実は compile が依存宣言から導く)。
+		RenderPipelineRecipe recipe{};
+		for (const char8_t* id : {
+			u8"Collect", u8"Wireframe", u8"GBuffer", u8"Decal", u8"Shadow", u8"CloudShadow", u8"Environment",
+			u8"Ssao", u8"Ssr", u8"Picking", u8"LightInputs", u8"RayTracing", u8"Lighting", u8"Subsurface",
+			u8"PathTracer", u8"Sky", u8"VolumetricFog", u8"Velocity", u8"Water", u8"Translucent",
+			u8"DebugSpheres", u8"PostProcess", u8"DebugView", u8"Output" })
+		{
+			recipe.Add(id);
+		}
+		if (!settings.editorOverlays)
+		{
+			recipe.Disable(u8"Picking"); // ゲーム view(オーバーレイ群は Output ノードが settings を読んで持たない)
+		}
+		if (!settings.enableSsr)
+		{
+			recipe.Disable(u8"Ssr"); // テンポラルが不向きな view。SSS は独立(旧構成の抱き合わせは廃止)
+		}
+		return recipe;
+	}
+}

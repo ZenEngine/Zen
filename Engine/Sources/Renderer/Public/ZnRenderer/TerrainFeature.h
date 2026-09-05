@@ -1,0 +1,128 @@
+#pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/FrameGate.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/TerrainCut.h>
+#include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/SlotMap.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector3.h>
+#include <cstdint>
+#include <vector>
+
+namespace zen
+{
+	class RenderGraph;
+	class ShaderLibrary;
+	class PsoCache;
+	class GpuUploadManager;
+	class MaterialShaderCache;
+
+	/** cut 中のノード 1 個(= MeshFeature の通常インスタンス 1 個 + GPU 生成頂点バッファ 1 本)。 */
+	struct TerrainActiveNode final
+	{
+		uint32_t nodeIndex{ kTerrainRenderInvalidNode };
+		MeshHandle mesh{};
+		rhi::BufferHandle vertexBuffer{}; // 32B ヘッダ + 82,944 × 16B(プールから貸与)
+		uint32_t vertexSrv{ 0 };
+		uint32_t edgeLodDelta{ 0 };       // 4bit × 4(-X, +X, -Z, +Z)。隣が 1 段粗い辺 = 1(吸着対象)
+		float quantBias[3]{};
+		float quantStep{ 0.0f };
+		uint32_t morphSignature{ 0xFFFFFFFFu }; // 段ごとのモーフ状態(2bit × 段: 0=全 0 / 1=全 1 / 2=混在)。変化 or 混在で再生成
+		bool dirty{ true };               // 頂点再生成が必要(新規 / 隣接 LOD 変化 / モーフ状態変化)
+	};
+
+	/** 地形インスタンス(TerrainComponent 1 個 = TerrainRenderResource 1 個 + 配置 transform)。 */
+	struct TerrainInstance final
+	{
+		const TerrainRenderResource* terrain{ nullptr }; // 非所有(RenderTerrainSystem が所有)
+		Matrix44f transform{ Matrix44f::Identity };      // 地形原点の配置(MVP: 平行移動のみ想定)
+		uint32_t pickingId{ 0 };
+		float lodDistanceScale{ 1.0f };
+		bool selected{ false };
+		Vector3f cameraLocal{ 0.0f, 0.0f, 0.0f };       // 直近 UpdateLod のカメラ(地形ローカル。頂点生成 CS のモーフ距離)
+		std::vector<TerrainCutNode> cutNodes{};          // TerrainCut 用のノード表(Acquire 時に terrain から写す)
+		TerrainCutGrid cutGrid{};
+		std::vector<uint32_t> cut{};                     // 現在の cut(nodeIndex 昇順。ヒステリシスの前状態)
+		std::vector<TerrainActiveNode> active{};         // 現在の cut(nodeIndex 昇順)
+	};
+	using TerrainHandle = dod::slot_map_key64<TerrainInstance>;
+
+	/**
+	* 地形 feature。**ノード = 通常の meshlet インスタンス**として MeshFeature へ積み、頂点だけを
+	* per-node の GPU 生成バッファへ差し替える(MeshInstance::vertexBufferOverrideSrv)。既存の
+	* カリング/VisBuffer ラスタ/リゾルブ/シャドウ/ピッキングは無改造で動く(Docs/Design/TerrainResearch.md §5)。
+	*
+	* - LOD: CPU の quadtree cut(TerrainCut.h の純関数。距離 < ノード辺長 × lodDistanceScale で分割、
+	*   併合はヒステリシス付き。隣接 LOD 差 ≤1 を粗い側の追加分割で収束)。cut の差分を MeshFeature の
+	*   Acquire/Release で反映する。
+	* - 亀裂: 隣が 1 段粗い辺は奇数頂点を隣接 2 頂点の平均へ吸着(cook の 2:1 間引きと対称)。
+	* - ジオモーフ(TerrainMorph.h): 頂点は距離に応じて親の表示形状へ連続的に寄る(親も祖父へ寄っている
+	*   =連鎖)ので、分割/併合で形が飛ばない。モーフが距離で変わり得るノード(混在)だけ毎フレーム再生成する。
+	* - 頂点生成 CS(TerrainVertexGen.slang)は dirty ノードだけ dispatch(位置=ノードローカル m を
+	*   16B パックへ量子化。ヘッダは CPU が書く)。
+	* - **フレームグローバル契約**: UpdateLod/AddPasses は同一 frameIndex の再呼び出しを no-op にする
+	*   (SkinningFeature と同じ。最初の view だけが cut を動かし CS を積む)。
+	*/
+	class ZNRENDERER_API TerrainFeature final
+	{
+	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"TerrainFeature" };
+
+		TerrainFeature(rhi::Device& device, GpuUploadManager& uploads, ShaderLibrary& shaders, PsoCache& psoCache,
+			MaterialShaderCache& materialShaders, MeshFeature& meshFeature);
+		~TerrainFeature();
+		TerrainFeature(const TerrainFeature&) = delete;
+		TerrainFeature& operator=(const TerrainFeature&) = delete;
+
+		[[nodiscard]] TerrainHandle Acquire(const TerrainRenderResource& terrain, const Matrix44f& transform,
+			uint32_t pickingId, float lodDistanceScale);
+		void SetTransform(TerrainHandle handle, const Matrix44f& transform);
+		void SetLodDistanceScale(TerrainHandle handle, float scale);
+		void SetSelected(TerrainHandle handle, bool selected);
+		void Release(TerrainHandle handle);
+
+		/** cut の更新(MeshFeature への差分)。meshletScene->Update より前・フレームに 1 回。 */
+		void UpdateLod(const Vector3f& cameraPos, uint64_t frameIndex);
+		/** dirty ノードの頂点生成 CS。フレームで最初のグラフだけが実 dispatch。 */
+		void AddPasses(RenderGraph& graph, uint64_t frameIndex);
+
+		[[nodiscard]] bool IsEmpty() const noexcept { return _instances.empty(); }
+		[[nodiscard]] const TerrainInstance* GetInstance(TerrainHandle handle) const { return _instances.get(handle); }
+		[[nodiscard]] uint32_t ActiveNodeCount() const noexcept { return _activeNodeCount; }
+
+		/**
+		* cut のノード数の目安(これを超える分割は行わない。近いノードから優先して分割する)。
+		* ルート数がこれを超える地形でもルートは全て描く(ノードは捨てない)ので、プールはその分だけ伸びる。
+		*/
+		static constexpr uint32_t kMaxActiveNodes{ 96 };
+		/** 併合ヒステリシス(分割済みノードは 距離 < 辺長 × scale × これ まで分割を維持)。TerrainCut.h 参照。 */
+		static constexpr float kMergeHysteresis{ 1.1f };
+
+	private:
+		[[nodiscard]] TerrainCutParams MakeCutParams(const TerrainInstance& instance) const;
+		void ApplyCut(TerrainInstance& instance, const std::vector<uint32_t>& cut);
+		void UpdateMorphState(TerrainInstance& instance);
+		void ReleaseNode(TerrainActiveNode& node);
+		[[nodiscard]] rhi::BufferHandle AcquireVertexBuffer();
+		[[nodiscard]] Matrix44f NodeTransform(const TerrainInstance& instance, uint32_t nodeIndex) const;
+
+		rhi::Device& _device;
+		GpuUploadManager& _uploads;
+		MaterialShaderCache& _materialShaders;
+		MeshFeature& _meshFeature;
+		rhi::PipelineHandle _vertexGenPipeline{};
+		rhi::PipelineHandle _resolvePipeline{};   // 地形 resolve PS(1 バケット)
+		rhi::PipelineHandle _legacyPipeline{};    // MeshletPathSupported 用の有効な既定 PSO(レガシー経路は退化三角形)
+		dod::slot_map<TerrainInstance> _instances{};
+		std::vector<rhi::BufferHandle> _vertexBufferPool{}; // 空きバッファ
+		uint32_t _vertexBuffersCreated{ 0 };
+		uint32_t _activeNodeCount{ 0 };
+		// 単調ガード(OceanFeature と同じ理由: context ごとの FrameCount 差で等値ガードは view ごとに走り得る)。
+		FrameGate _lodGate{};  // フレームに 1 回(FrameGate.h。駆動ビューが消えても次フレームで復帰)
+		FrameGate _passGate{};
+	};
+}

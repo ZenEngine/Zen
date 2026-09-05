@@ -55,3 +55,35 @@ public float SmithG1(float alpha, float nDotV)
     const float a2 = alpha * alpha;
     return 2.0 * nDotV / max(nDotV + sqrt(a2 + (1.0 - a2) * nDotV * nDotV), 1.0e-7);
 }
+
+// GGX(Trowbridge-Reitz)NDF の重点サンプリング(D·cosθ に比例。[Karis 2013] の split-sum 系で使う)。
+// 接空間(N = +Z)のハーフベクトルを返す。alpha = roughness²。可視法線分布(VNDF)版は SampleGgxVndf。
+public float3 SampleGgxNdfHalfVector(float2 xi, float roughness)
+{
+    const float a = roughness * roughness;
+    const float phi = TWO_PI * xi.x;
+    const float cosTheta = sqrt((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y));
+    const float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    return float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+}
+
+// Interleaved Gradient Noise([Jimenez 2014])。スクリーン座標だけで決まる [0,1) の擬似乱数。
+// ディザ/カーネル回転/確率的選択に使い、TAA が時間方向に均す前提。
+public float InterleavedGradientNoise(float2 pixel)
+{
+    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+}
+
+// フレームで位相を回す版(64 フレーム周期。5.588238 は黄金比由来のオフセット)。
+public float InterleavedGradientNoise(float2 pixel, uint frameIndex)
+{
+    return InterleavedGradientNoise(pixel + 5.588238 * float(frameIndex % 64u));
+}
+
+// PCG 系の整数ハッシュ([Jarzynski & Olano 2020])。決定的な per-cell / per-pixel シード生成用。
+public uint PcgHash(uint v)
+{
+    const uint state = v * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}

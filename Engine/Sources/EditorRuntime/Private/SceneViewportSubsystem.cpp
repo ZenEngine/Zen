@@ -108,6 +108,12 @@ namespace zen
 		return *session;
 	}
 
+	ViewportId SceneViewportSubsystem::FindViewport(const uint64_t sessionId) const noexcept
+	{
+		const auto found{ _active.find(sessionId) };
+		return found != _active.end() && found->second != nullptr ? found->second->Viewport() : ViewportId::invalid();
+	}
+
 	void SceneViewportSubsystem::ProcessRequests()
 	{
 		for (const Op& op : _ops)

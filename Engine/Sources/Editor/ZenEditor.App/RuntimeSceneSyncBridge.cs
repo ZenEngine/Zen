@@ -37,7 +37,7 @@ namespace ZenEditor.App
                     _ = _channel.SendSceneEndLoadAsync();
                     break;
                 case SpawnEntity m:
-                    _ = _channel.SendSceneSpawnAsync(m.Id.Value, m.Parent.Value, m.Index, m.Name);
+                    _ = _channel.SendSceneSpawnAsync(m.Id.Value, m.Parent.Value, m.Index, m.Name, m.Visible);
                     break;
                 case DestroyEntity m:
                     _ = _channel.SendSceneDestroyAsync(m.Id.Value);
@@ -47,6 +47,9 @@ namespace ZenEditor.App
                     break;
                 case ReparentEntityMsg m:
                     _ = _channel.SendSceneReparentAsync(m.Id.Value, m.Parent.Value, m.Index);
+                    break;
+                case SetEntityVisibilityMsg m:
+                    _ = _channel.SendSceneSetVisibilityAsync(m.Id.Value, m.Visible, m.EditorHidden);
                     break;
                 case AttachComponentMsg m:
                     _ = _channel.SendSceneAttachComponentAsync(m.Id.Value, m.ComponentTypeName, m.Fields);

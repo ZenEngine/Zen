@@ -14,7 +14,7 @@ namespace ZenEditor.RuntimePreview
         /// <summary>この窓(sessionId)の viewport 表示モードを切り替える。</summary>
         Task SetViewModeAsync(ulong sessionId, PreviewViewMode mode);
 
-        /// <summary>HDR 環境マップ表示を切り替える(OFF = devsky)。</summary>
+        /// <summary>HDR 環境マップ表示を切り替える(OFF = 標準昼光)。</summary>
         Task SetEnvironmentAsync(ulong sessionId, bool enabled);
 
         /// <summary>環境の向き(Y 軸回転・度)。IBL と背景の両方に効く(ランタイムが IBL を焼き直す)。</summary>

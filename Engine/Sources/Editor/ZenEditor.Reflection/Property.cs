@@ -14,6 +14,7 @@ namespace ZenEditor.Reflection
         Transient = 1 << 3,  // 保存しない(派生/計算値など)
         EditConst = 1 << 4,  // 実行時は編集不可
         MultiLine = 1 << 5,  // 複数行テキスト
+        Keyable = 1 << 6,    // シーケンサーでキーを打てる(ZNPROPERTY(Keyable))
     }
 
     /// <summary>
@@ -44,6 +45,30 @@ namespace ZenEditor.Reflection
 
         /// <summary>自由メタデータ(ClampMin/ClampMax/UIMin/UIMax/Units/ToolTip/EditCondition…)。</summary>
         public IReadOnlyDictionary<string, string> Meta { get; init; } = EmptyMeta;
+
+        /// <summary>
+        /// リネームの読み互換 alias(C++ の ZNPROPERTY(Alias = 旧名) → schema.json)。移行窓:
+        /// 保存データの旧フィールド名をこのプロパティへ解決する(書きは常に <see cref="Name"/>)。
+        /// 全アセット再保存(zen resave-assets)後に C++ 側で外す運用。
+        /// </summary>
+        public IReadOnlyList<string> Aliases { get; init; } = Array.Empty<string>();
+
+        /// <summary>名前が現行名 or alias に一致するか(保存データ読み・上書きパス解決の共通判定)。</summary>
+        public bool MatchesName(string name)
+        {
+            if (Name == name)
+            {
+                return true;
+            }
+            for (int i = 0; i < Aliases.Count; i++)
+            {
+                if (Aliases[i] == name)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         private static readonly IReadOnlyDictionary<string, string> EmptyMeta =
             new Dictionary<string, string>();

@@ -35,8 +35,16 @@ namespace ZenEditor.Prefab.Cook
     /// </summary>
     public static class PrefabJsonWriter
     {
+        /// <summary>
+        /// C# スクリプトのコンポーネント型か(scripts.schema.json のオーバーレイ由来)。名前空間付き("Game.Rotator")で
+        /// 見分ける ── ネイティブの TypeInfo 名にドットは無い。cook host(C++ reflection)は生成できないので cooked には
+        /// 入れない(SceneSync 経路では ScriptComponentSink が受ける = スタンドアロンの cooked レベルでは未対応)。
+        /// </summary>
+        public static bool IsScriptComponentType(ZnClass type) => type.Name.Contains('.');
+
         public static string Write(
-            IReadOnlyList<Entity> roots, IReadOnlyList<AssetId> dependencies, TypeRegistry registry)
+            IReadOnlyList<Entity> roots, IReadOnlyList<AssetId> dependencies, TypeRegistry registry,
+            ICollection<string>? skippedScriptComponents = null)
         {
             var dependencyArray = new JsonArray();
             foreach (AssetId dependency in dependencies)
@@ -54,7 +62,7 @@ namespace ZenEditor.Prefab.Cook
             void Walk(Entity entity, ulong parent, int index)
             {
                 ulong id = next++;
-                entities.Add(WriteEntity(entity, id, parent, index, registry));
+                entities.Add(WriteEntity(entity, id, parent, index, registry, skippedScriptComponents));
                 for (int i = 0; i < entity.Children.Count; i++)
                 {
                     Walk(entity.Children[i], id, i);
@@ -75,11 +83,17 @@ namespace ZenEditor.Prefab.Cook
         }
 
         private static JsonObject WriteEntity(
-            Entity entity, ulong id, ulong parent, int index, TypeRegistry registry)
+            Entity entity, ulong id, ulong parent, int index, TypeRegistry registry,
+            ICollection<string>? skippedScriptComponents)
         {
             var components = new JsonArray();
             foreach (ComponentInstance component in entity.Components)
             {
+                if (IsScriptComponentType(component.Type))
+                {
+                    skippedScriptComponents?.Add($"{entity.Name}: {component.Type.Name}");
+                    continue;
+                }
                 var properties = new JsonObject();
                 foreach (Property field in registry.GetAllFields(component.Type))
                 {
@@ -101,6 +115,7 @@ namespace ZenEditor.Prefab.Cook
                 ["parent"] = JsonValue.Create(parent),
                 ["index"] = JsonValue.Create(index),
                 ["name"] = entity.Name,
+                ["visible"] = entity.Visible, // 永続の可視フラグ(cooked v2。省略時 true は cook host 側の既定)
                 ["components"] = components,
             };
         }

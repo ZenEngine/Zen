@@ -170,7 +170,7 @@ namespace ZenEditor.App.ViewModels
 
         public string TabTitle => string.IsNullOrEmpty(AssetTitle)
             ? (IsClip ? "Anim Preview" : "Skeleton")
-            : (IsClip ? $"Anim — {AssetTitle}" : $"Skeleton — {AssetTitle}");
+            : AssetTitle; // タブ名はアセット名のみ
 
         System.Collections.IEnumerable? IEditorTabDocument.TabMenuItems => null;
 
@@ -290,17 +290,40 @@ namespace ZenEditor.App.ViewModels
         /// <summary>再生レート候補(ComboBox)。</summary>
         public IReadOnlyList<float> PlaybackRates { get; } = new[] { 0.1f, 0.25f, 0.5f, 1.0f, 1.5f, 2.0f };
 
-        public string PlayButtonText => IsPlaying ? "⏸" : "▶";
+        /// <summary>再生ヘッド(フレーム番号)。TransportBar と双方向 — 書き込みはフレームスナップのシーク。</summary>
+        public long PlayheadFrame
+        {
+            get => FrameRate > 0 ? (long)MathF.Round(CurrentTime * FrameRate) : 0;
+            set
+            {
+                if (FrameRate <= 0.0f || value == PlayheadFrame) { return; }
+                IsPlaying = false;
+                Seek(Math.Clamp(value / FrameRate, 0.0f, Duration));
+            }
+        }
+
+        /// <summary>最終フレーム番号(TransportBar の範囲上限)。</summary>
+        public long LastFrame => FrameCount > 0 ? FrameCount - 1 : 0;
 
         partial void OnIsPlayingChanged(bool value)
         {
-            OnPropertyChanged(nameof(PlayButtonText));
+            // 末尾で止まっている非ループ再生を再開するときは先頭へ(ボタン/バインドどちらからでも同じ)。
+            if (value && !IsLooping && Duration > 0.0f && CurrentTime >= Duration)
+            {
+                Seek(0.0f);
+            }
             SendPlaybackState();
         }
 
+        partial void OnFrameCountChanged(uint value) => OnPropertyChanged(nameof(LastFrame));
+
         partial void OnIsLoopingChanged(bool value) => SendPlaybackState();
         partial void OnPlaybackRateChanged(float value) => SendPlaybackState();
-        partial void OnCurrentTimeChanged(float value) => OnPropertyChanged(nameof(TimeText));
+        partial void OnCurrentTimeChanged(float value)
+        {
+            OnPropertyChanged(nameof(TimeText));
+            OnPropertyChanged(nameof(PlayheadFrame));
+        }
         partial void OnDurationChanged(float value) => OnPropertyChanged(nameof(TimeText));
 
         [RelayCommand]

@@ -280,6 +280,40 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void OutputNode_SubsurfaceThicknessPin_UsableOnlyWhenSubsurfaceAndGBufferMode()
+        {
+            // Subsurface Thickness ピンは Shading Model = Subsurface かつ G-Buffer に描くモード(Opaque/Masked)でだけ有効。
+            var output = new MaterialOutputNode();
+            Assert.False(output.IsInputUsable(output.SubsurfaceThickness)); // 既定 Default
+
+            output.ShadingModel = MaterialShadingModel.Subsurface;
+            Assert.True(output.IsInputUsable(output.SubsurfaceThickness));
+            output.BlendMode = MaterialBlendMode.Masked;
+            Assert.True(output.IsInputUsable(output.SubsurfaceThickness));
+            output.BlendMode = MaterialBlendMode.Translucent;
+            Assert.False(output.IsInputUsable(output.SubsurfaceThickness)); // 半透明は G-Buffer を経由しない
+        }
+
+        [Fact]
+        public void SubsurfaceGraph_GeneratedSource_OverridesThicknessAndKeepsDefaultUnchanged()
+        {
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            var defaultSource = compiler.Compile(new MaterialGraph()).Source;
+
+            var graph = new MaterialGraph();
+            graph.Output.ShadingModel = MaterialShadingModel.Subsurface;
+            var compiled = compiler.Compile(graph);
+
+            Assert.False(compiled.HasErrors);
+            Assert.Equal(MaterialShadingModel.Subsurface, compiled.ShadingModel);
+            Assert.Contains("public override float evalSubsurfaceThickness(SurfaceContext ctx, GeneratedMaterialParams params)", compiled.Source);
+            Assert.Contains("return saturate(0.0", compiled.Source); // ピン既定 0.0(追加厚みなし = 幾何厚みのみ)
+            // Default の生成ソースには Subsurface 関連が一切現れない = 既存マテリアルの SourceHash/PSO を動かさない。
+            Assert.DoesNotContain("evalSubsurfaceThickness", defaultSource);
+            Assert.Equal(defaultSource, compiler.Compile(new MaterialGraph()).Source);
+        }
+
+        [Fact]
         public void OpaqueGraph_GeneratedSource_IsUnchangedByMaskFeature()
         {
             // Opaque の生成ソースにマスク関連が一切現れない = 既存マテリアルの SourceHash/PSO を動かさない。
@@ -332,6 +366,106 @@ namespace ZenEditor.Tests
             Assert.Equal((byte)'X', dxil[1]);
             Assert.Equal((byte)'B', dxil[2]);
             Assert.Equal((byte)'C', dxil[3]);
+        }
+
+        [Fact]
+        public void Cook_SingleLayerWaterGraph_EmitsWaterForwardShader()
+        {
+            // SingleLayerWater: 水テンプレート(OceanWaterPixelStage<GeneratedMaterial>)の PS だけが
+            // forward chunk に焼かれる(実コンパイル = 生成 IWaterMaterial とテンプレートの整合を保証)。
+            var graph = new MaterialGraph();
+            var scatter = new Vector3Node { X = 0.005f, Y = 0.03f, Z = 0.06f };
+            var absorption = new Vector3Node { X = 0.32f, Y = 0.09f, Z = 0.06f };
+            var rough = new ConstantNode { Value = 0.05f };
+            graph.Add(scatter);
+            graph.Add(absorption);
+            graph.Add(rough);
+            graph.Connect(scatter.Outputs[0], graph.Output.BaseColor);
+            graph.Connect(absorption.Outputs[0], graph.Output.Absorption);
+            graph.Connect(rough.Outputs[0], graph.Output.Roughness);
+            graph.Output.BlendMode = MaterialBlendMode.SingleLayerWater;
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+
+            Assert.Equal(2, header.BulkChunks.Count); // param / water(forward chunk)のみ
+            Assert.Equal(4, cooked.BlendMode);
+            Assert.Equal(0xFFFFFFFFu, cooked.PixelShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.ResolveShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.ShadowShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.VertexShaderChunk);
+            Assert.Equal(1u, cooked.ForwardShaderChunk);
+
+            byte[] dxil = ReadBulk(header, (int)cooked.ForwardShaderChunk);
+            Assert.True(dxil.Length > 64);
+            Assert.Equal((byte)'D', dxil[0]);
+            Assert.Equal((byte)'X', dxil[1]);
+            Assert.Equal((byte)'B', dxil[2]);
+            Assert.Equal((byte)'C', dxil[3]);
+        }
+
+        [Fact]
+        public void Cook_SingleLayerWaterGraph_WithWaterInfoAndArtPins_Compiles()
+        {
+            // アート制御: Water Info(深さ/泡/太陽高度)をグラフで読み、深さで散乱色をグラデーション、
+            // Foam Mask / Specular Scale / Scatter Intensity を接続した水マテリアルが実コンパイルできること
+            // (生成 evalWaterExtras と WaterMaterialExtras / GetOceanWaterInfo の整合を保証)。
+            var graph = new MaterialGraph();
+            var info = new WaterInfoNode();
+            var shallow = new Vector3Node { X = 0.05f, Y = 0.25f, Z = 0.2f };
+            var deep = new Vector3Node { X = 0.005f, Y = 0.03f, Z = 0.06f };
+            var depthScale = new ConstantNode { Value = 0.1f };
+            var depthT = new MultiplyNode();
+            var depthSat = new SaturateNode();
+            var gradient = new LerpNode();
+            var foamMaskScale = new ConstantNode { Value = 0.8f };
+            var foamMask = new MultiplyNode();
+            var specular = new ConstantNode { Value = 1.2f };
+            var scatter = new AddNode();
+            var scatterBase = new ConstantNode { Value = 0.5f };
+            foreach (MaterialNode node in new MaterialNode[] { info, shallow, deep, depthScale, depthT, depthSat, gradient,
+                foamMaskScale, foamMask, specular, scatter, scatterBase })
+            {
+                graph.Add(node);
+            }
+            // depth → saturate(depth × 0.1) → lerp(shallow, deep) → Base Color
+            graph.Connect(info.Outputs[0], depthT.Inputs[0]);
+            graph.Connect(depthScale.Outputs[0], depthT.Inputs[1]);
+            graph.Connect(depthT.Outputs[0], depthSat.Inputs[0]);
+            graph.Connect(shallow.Outputs[0], gradient.Inputs[0]);
+            graph.Connect(deep.Outputs[0], gradient.Inputs[1]);
+            graph.Connect(depthSat.Outputs[0], gradient.Inputs[2]);
+            graph.Connect(gradient.Outputs[0], graph.Output.BaseColor);
+            // foam × 0.8 → Foam Mask
+            graph.Connect(info.Outputs[1], foamMask.Inputs[0]);
+            graph.Connect(foamMaskScale.Outputs[0], foamMask.Inputs[1]);
+            graph.Connect(foamMask.Outputs[0], graph.Output.FoamMask);
+            // Specular Scale 定数、Scatter Intensity = 0.5 + sun elevation(時刻で散乱を変える)
+            graph.Connect(specular.Outputs[0], graph.Output.SpecularScale);
+            graph.Connect(scatterBase.Outputs[0], scatter.Inputs[0]);
+            graph.Connect(info.Outputs[4], scatter.Inputs[1]);
+            graph.Connect(scatter.Outputs[0], graph.Output.ScatterIntensity);
+            graph.Output.BlendMode = MaterialBlendMode.SingleLayerWater;
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+
+            Assert.Equal(4, cooked.BlendMode);
+            Assert.Equal(1u, cooked.ForwardShaderChunk);
+            byte[] dxil = ReadBulk(header, (int)cooked.ForwardShaderChunk);
+            Assert.True(dxil.Length > 64);
+            Assert.Equal((byte)'D', dxil[0]);
+        }
+
+        [Fact]
+        public void Cook_WaterInfoNode_OutsideSingleLayerWater_Fails()
+        {
+            // Water Info はエンジンの水テンプレートが充填する = 他モードでは cook が失敗すること。
+            var graph = new MaterialGraph();
+            var info = new WaterInfoNode();
+            graph.Add(info);
+            graph.Connect(info.Outputs[0], graph.Output.Roughness);
+            graph.Output.BlendMode = MaterialBlendMode.Opaque;
+
+            Assert.ThrowsAny<Exception>(() => CookGraph(graph, out _));
         }
 
         [Fact]

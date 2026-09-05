@@ -20,7 +20,18 @@ namespace zen
 
 		// cooked Prefab のヘッダ(cook host と一致させる)。'ZPFB'。
 		constexpr uint32_t kCookedMagic{ 0x5A504642u };
-		constexpr uint32_t kCookedVersion{ 1 };
+		constexpr uint32_t kCookedVersion{ 2 }; // v2: entity record に visible(uint8)を追加
+	}
+
+	namespace
+	{
+		/** cooked エンティティ列の実体化本体。rootTransform が null なら cooked のトランスフォームのまま(レベル)。 */
+		PrefabSpawnResult SpawnCookedEntities(
+			World& world,
+			ResourceManager& resources,
+			const Span<const std::byte> cooked,
+			const EntityId parent,
+			const WorldTransform* rootTransform);
 	}
 
 	PrefabSpawnResult SpawnPrefab(
@@ -30,9 +41,25 @@ namespace zen
 		const EntityId parent,
 		const WorldTransform& transform)
 	{
+		return SpawnCookedEntities(world, resources, prefab.CookedEntities(), parent, &transform);
+	}
+
+	PrefabSpawnResult SpawnLevel(World& world, ResourceManager& resources, const ResPrefab& level)
+	{
+		return SpawnCookedEntities(world, resources, level.CookedEntities(), EntityId{}, nullptr);
+	}
+
+	namespace
+	{
+	PrefabSpawnResult SpawnCookedEntities(
+		World& world,
+		ResourceManager& resources,
+		const Span<const std::byte> cooked,
+		const EntityId parent,
+		const WorldTransform* rootTransform)
+	{
 		PrefabSpawnResult result{};
 
-		const Span<const std::byte> cooked{ prefab.CookedEntities() };
 		BinaryReader reader{ std::vector<std::byte>{ cooked.begin(), cooked.end() }, 0, kCookedVersion };
 
 		uint32_t magic{ 0 };
@@ -74,7 +101,8 @@ namespace zen
 			uint64_t parentLocalId{ 0 };
 			int32_t index{ 0 };
 			String name{};
-			reader(localId, parentLocalId, index, name);
+			uint8_t visible{ 1 };
+			reader(localId, parentLocalId, index, name, visible);
 			if (reader.HasError())
 			{
 				ZEN_LOG(LogPrefab, Error, u8"cooked Prefab が壊れています(エンティティ {Index})。", i);
@@ -94,6 +122,7 @@ namespace zen
 
 			const EntityId id{ world.CreateEntity(std::string{ reinterpret_cast<const char*>(name.GetData()), name.Len() }) };
 			(void)world.SetParent(id, nativeParent, index);
+			world.SetVisible(id, visible != 0); // 永続の可視フラグ(EditorHidden は cooked に存在しない)
 			localToNative.emplace(localId, id);
 			result.entities.push_back(id);
 
@@ -143,11 +172,15 @@ namespace zen
 
 		// ルートのワールド TRS を適用する(親がある場合はローカルとして扱う ── 呼び出し側の意図に合わせて
 		// 「ここに置く」を素直に実現する。親付き spawn で厳密な世界座標が要るなら呼び出し側で逆合成する)。
-		if (Entity* root{ world.GetEntity(result.root) })
+		// レベル(rootTransform == nullptr)は cooked の値のまま。
+		if (rootTransform != nullptr)
 		{
-			if (TransformComponent* rootTransform{ root->FindComponentByType<TransformComponent>() })
+			if (Entity* root{ world.GetEntity(result.root) })
 			{
-				rootTransform->SetLocalTransform(transform.translation, transform.rotation, transform.scale);
+				if (TransformComponent* transformComponent{ root->FindComponentByType<TransformComponent>() })
+				{
+					transformComponent->SetLocalTransform(rootTransform->translation, rootTransform->rotation, rootTransform->scale);
+				}
 			}
 		}
 
@@ -158,5 +191,6 @@ namespace zen
 			world.NotifyEntityReady(id);
 		}
 		return result;
+	}
 	}
 }

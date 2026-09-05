@@ -64,7 +64,7 @@ namespace ZenEditor.AssetTools.Controls
         private readonly TextBlock _label;
         private readonly AssetThumbnail _valueThumb; // 現在値の小サムネ(画像/グリフ + 型バー)
         private readonly TextBox _search;
-        private readonly ListBox _list;
+        private readonly AssetListView _list; // 候補 = 共有アセット一覧(行表示)
         private readonly Flyout _flyout;
         private readonly List<AssetRecord> _items = new();
 
@@ -117,11 +117,13 @@ namespace ZenEditor.AssetTools.Controls
                 MinWidth = 220,
                 Margin = new Thickness(0, 0, 0, 4),
             };
-            _list = new ListBox
+            _list = new AssetListView
             {
+                ViewMode = AssetListViewMode.Rows,
+                RowImageSize = ListThumbSize,
+                ShowPathInRows = false, // 狭いフライアウトではパスはツールチップで
                 MaxHeight = 260,
                 MinWidth = 220,
-                ItemTemplate = BuildCandidateTemplate(),
             };
             var flyoutContent = new StackPanel { Margin = new Thickness(6) };
             flyoutContent.Children.Add(_search);
@@ -132,11 +134,11 @@ namespace ZenEditor.AssetTools.Controls
             _search.TextChanged += (_, _) => Populate(_search.Text ?? string.Empty);
             _list.SelectionChanged += (_, _) =>
             {
-                if (_list.SelectedItem is not CandidateItem selected)
+                if (_list.SelectedItem is not AssetListItem selected)
                 {
                     return;
                 }
-                SelectedId = selected.Record?.AssetId ?? AssetId.Empty; // Record 無し = None = クリア
+                SelectedId = selected.Id; // プレースホルダ "(None)" = Empty = クリア
                 _flyout.Hide();
             };
             // 開くたびに候補を取り直す(インポート等で増減するため)。Registry 無し = 候補ゼロ。
@@ -183,6 +185,7 @@ namespace ZenEditor.AssetTools.Controls
                 if (SetAndRaise(RegistryProperty, ref _registry, value))
                 {
                     _valueThumb.Registry = value;
+                    _list.Registry = value;
                     RefreshLabel();
                 }
             }
@@ -197,6 +200,7 @@ namespace ZenEditor.AssetTools.Controls
                 if (SetAndRaise(ThumbnailsProperty, ref _thumbnails, value))
                 {
                     _valueThumb.Thumbnails = value;
+                    _list.Thumbnails = value;
                     RefreshLabel();
                 }
             }
@@ -211,6 +215,7 @@ namespace ZenEditor.AssetTools.Controls
                 if (SetAndRaise(TypesProperty, ref _types, value))
                 {
                     _valueThumb.Types = value;
+                    _list.Types = value;
                 }
             }
         }
@@ -241,8 +246,9 @@ namespace ZenEditor.AssetTools.Controls
             {
                 q = q.Where(r => r.Path.Contains(filterText, StringComparison.OrdinalIgnoreCase));
             }
-            var display = new List<CandidateItem> { new("(None)", null) }; // 先頭はクリア。
-            display.AddRange(q.Select(r => new CandidateItem(NameOf(r.Path), r)));
+            var display = new List<AssetListItem> { AssetListItem.Placeholder("(None)") }; // 先頭はクリア。
+            display.AddRange(q.Select(r => AssetListItem.FromRecord(r, _types)));
+            _list.SelectedItem = null;
             _list.ItemsSource = display;
         }
 
@@ -270,63 +276,5 @@ namespace ZenEditor.AssetTools.Controls
             int slash = path.LastIndexOf('/');
             return dot > slash ? path.Substring(0, dot) : path;
         }
-
-        /// <summary>ピッカー候補 1 件(名前 + 参照先)。画像/型バーは行の AssetThumbnail が id から解く。</summary>
-        private sealed class CandidateItem
-        {
-            public CandidateItem(string name, AssetRecord? record)
-            {
-                Name = name;
-                Record = record;
-                Path = record != null ? DisplayPathOf(record.Value.Path) : null;
-            }
-
-            public string Name { get; }
-
-            /// <summary>参照先(null = "(None)" 行)。</summary>
-            public AssetRecord? Record { get; }
-            public string? Path { get; }
-
-            public AssetId AssetId => Record?.AssetId ?? AssetId.Empty;
-
-            /// <summary>"(None)" 行はアイコン無し。</summary>
-            public bool HasIcon => Record != null;
-        }
-
-        /// <summary>
-        /// 候補行 = AssetThumbnail(画像/グリフ + 型識別バー)+ 名前。コンテンツブラウザのタイルと同じウィジェット。
-        /// </summary>
-        private IDataTemplate BuildCandidateTemplate() =>
-            new FuncDataTemplate<CandidateItem>((_, _) =>
-            {
-                var icon = new AssetThumbnail
-                {
-                    ImageSize = ListThumbSize,
-                    TypeBarHeight = 2,
-                    Stretch = Stretch.UniformToFill,
-                    ShowDirtyBadge = false,
-                    Margin = new Thickness(0, 0, 6, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                // サービス類はボタンの現在値を都度引く(バインド時点で設定済み。Populate は Click 後なので確定している)。
-                icon.Bind(AssetThumbnail.AssetIdProperty, new Avalonia.Data.Binding(nameof(CandidateItem.AssetId)));
-                icon.Bind(Visual.IsVisibleProperty, new Avalonia.Data.Binding(nameof(CandidateItem.HasIcon)));
-                icon.Thumbnails = _thumbnails;
-                icon.Registry = _registry;
-                icon.Types = _types;
-
-                var name = new TextBlock
-                {
-                    VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                };
-                name.Bind(TextBlock.TextProperty, new Avalonia.Data.Binding(nameof(CandidateItem.Name)));
-
-                var row = new StackPanel { Orientation = Orientation.Horizontal };
-                row.Children.Add(icon);
-                row.Children.Add(name);
-                row.Bind(ToolTip.TipProperty, new Avalonia.Data.Binding(nameof(CandidateItem.Path)));
-                return row;
-            });
     }
 }

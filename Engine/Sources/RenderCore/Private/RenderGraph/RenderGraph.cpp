@@ -322,6 +322,13 @@ namespace zen
 		return srv;
 	}
 
+	RGTextureSRV RenderGraphBuilder::ReadWrite(RGTextureSRV srv, rhi::PipelineAccess access)
+	{
+		// 非シェーダ RMW(CopySrc readback 等)。overwrite=false で生産者依存を保ち、新しい版を切る。
+		DeclareTextureAccess(srv.index, access, true, /*overwrite*/ false);
+		return srv;
+	}
+
 	RGTextureUAV RenderGraphBuilder::Write(RGTextureUAV uav)
 	{
 		return Write(uav, DefaultUavAccess());
@@ -739,18 +746,30 @@ namespace zen
 
 	void RenderGraph::ResolveSplitBarrierConflicts()
 	{
-		// D3D12 の split ペアは begin〜end 間に同一サブリソースへの他バリアを許さない。グローバルバリアは
-		// 全リソース対象なので、間のパスが 1 つでもグローバルバリアを発行するならペアは非合法
-		// (GBV: "End-only barrier is not paired with a matching begin-only barrier")。該当ペアは
-		// end パスの通常バリアへ降格する(split はレイテンシ隠蔽の最適化 = 正しさへ倒す)。
+		// D3D12 の split ペアは begin〜end 間に同一リソースへの他バリアを許さない。グローバルバリアは
+		// 全リソース対象なので即時に非合法、さらに実機 GBV は間に**他リソースのバリア**(通常/split)が
+		// 挟まるペアも "End-only barrier is not paired with a matching begin-only barrier" として拒否する
+		// (実害 2026-09-01: Ocean の mip チェーン末端 → 後段 CS の長距離ペア)。よって「間のパスが
+		// バリアを 1 つでも発行するなら降格」まで倒す(間にバリアがある時点で split の遅延隠蔽効果は
+		// ほぼ無く、end パスの通常バリアと実効コストは同等 = 正しさへ倒す)。
+		// 注意: 判定は降格による自リスト変異の影響を受けないよう、先にスナップショットを取る。
+		std::pmr::vector<uint8_t> hasAnyBarrier{ &_memoryResource };
+		hasAnyBarrier.resize(_passes.size(), 0);
+		for (size_t i{ 0 }; i < _passes.size(); ++i)
+		{
+			const RenderGraphPass& pass{ *_passes[i] };
+			hasAnyBarrier[i] = !pass._culled
+				&& (pass._hasGlobalBarrier || !pass._compiledTextureBarriers.empty()
+					|| !pass._splitBeginTextureBarriers.empty() || !pass._splitEndTextureBarriers.empty())
+				? 1u : 0u;
+		}
 		for (const PendingSplitBarrier& pending : _pendingSplitBarriers)
 		{
 			bool conflict{ false };
 			for (uint16_t passIndex{ static_cast<uint16_t>(pending.beginPassIndex + 1) };
 				passIndex < pending.endPassIndex && !conflict; ++passIndex)
 			{
-				const RenderGraphPass& between{ *_passes[passIndex] };
-				conflict = !between._culled && between._hasGlobalBarrier;
+				conflict = hasAnyBarrier[passIndex] != 0;
 			}
 			if (!conflict)
 			{
@@ -772,11 +791,14 @@ namespace zen
 			};
 			RenderGraphPass& beginPass{ *_passes[pending.beginPassIndex] };
 			RenderGraphPass& endPass{ *_passes[pending.endPassIndex] };
-			if (removeOne(beginPass._splitBeginTextureBarriers, pending.barrier)
-				&& removeOne(endPass._splitEndTextureBarriers, pending.barrier))
+			// 片側だけ残ると GBV の unpaired エラーになるため、両側を独立に除去する(短絡評価は不可)。
+			const bool removedBegin{ removeOne(beginPass._splitBeginTextureBarriers, pending.barrier) };
+			const bool removedEnd{ removeOne(endPass._splitEndTextureBarriers, pending.barrier) };
+			if (removedBegin && removedEnd)
 			{
 				endPass._compiledTextureBarriers.push_back(pending.barrier);
 			}
+			ZEN_ASSERT(removedBegin == removedEnd);
 		}
 		_pendingSplitBarriers.clear();
 	}

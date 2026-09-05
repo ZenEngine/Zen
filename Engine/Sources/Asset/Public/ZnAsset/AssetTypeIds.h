@@ -21,5 +21,14 @@ namespace zen
 	// ここに置くのは ID の重複予約を防ぐため(型 ID の単一真実)。
 	inline constexpr uint32_t kMaterialInstanceAssetTypeId{ 0x4D415449u }; // on-disk LE bytes "ITAM"('MATI' の u32)
 	inline constexpr uint32_t kPrefabAssetTypeId{ 0x50524642u };      // on-disk LE bytes "BFRP"('PRFB' の u32)
+	// レベル。C# の LevelAsset は [AssetType] 明示なし = AssetTypeKey.Of の既定(型名 "LevelAsset" の FNV-1a 32bit)。
+	// 既存レベルの .znasset ヘッダがこの値なので、C# 側に明示属性を付けるときも必ずこの値にすること(単一真実)。
+	inline constexpr uint32_t kLevelAssetTypeId{ 0x58A17943u };
 	inline constexpr uint32_t kUiLayoutAssetTypeId{ 0x55494C59u };    // on-disk LE bytes "YLIU"('UILY' の u32)
+	inline constexpr uint32_t kTerrainAssetTypeId{ 0x4E525254u };     // on-disk LE bytes "TRRN"
+	// シーケンス(カットシーン)。ソース=C# SequenceAsset(ZTFS)、cooked=SequenceProduct(ZPRB。CutsceneModel.md の 'SEQP')。
+	// ソースと product は同じ型 ID(Prefab/Level と同じ流儀: 封筒の IsProduct で区別)。
+	inline constexpr uint32_t kSequenceAssetTypeId{ 0x4E514553u };    // on-disk LE bytes "SEQN"
+	// データテーブル(UE DataTable 相当)。ソース=C# DataTableAsset(ZTFS)。cook / ランタイム消費は未実装(ID の予約のみ)。
+	inline constexpr uint32_t kDataTableAssetTypeId{ 0x4C425444u };   // on-disk LE bytes "DTBL"
 }

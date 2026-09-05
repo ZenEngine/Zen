@@ -32,6 +32,10 @@ namespace ZenEditor.UI
         public static readonly StyledProperty<string> PermanentTabTitleProperty =
             AvaloniaProperty.Register<EditorTabHostPanel, string>(nameof(PermanentTabTitle), "Level");
 
+        /// <summary>常設タブの未保存状態(見出し横の「*」)。</summary>
+        public static readonly StyledProperty<bool> PermanentTabIsDirtyProperty =
+            AvaloniaProperty.Register<EditorTabHostPanel, bool>(nameof(PermanentTabIsDirty));
+
         /// <summary>タブストリップ右端に置く追加コンテンツ(タブ窓のキャプションボタン等)。</summary>
         public static readonly StyledProperty<Control?> TrailingContentProperty =
             AvaloniaProperty.Register<EditorTabHostPanel, Control?>(nameof(TrailingContent));
@@ -59,6 +63,12 @@ namespace ZenEditor.UI
         {
             get => GetValue(PermanentTabTitleProperty);
             set => SetValue(PermanentTabTitleProperty, value);
+        }
+
+        public bool PermanentTabIsDirty
+        {
+            get => GetValue(PermanentTabIsDirtyProperty);
+            set => SetValue(PermanentTabIsDirtyProperty, value);
         }
 
         public Control? TrailingContent
@@ -122,6 +132,19 @@ namespace ZenEditor.UI
             {
                 RefreshChrome();
             }
+            else if ((change.Property == PermanentTabTitleProperty || change.Property == PermanentTabIsDirtyProperty)
+                && _permanentTabCreated)
+            {
+                // 常設タブの見出し/未保存印はホスト側の状態(アクティブなレベル名・dirty)に追従する。
+                foreach (EditorTab tab in Tabs)
+                {
+                    if (tab.IsPermanent)
+                    {
+                        tab.Title = PermanentTabTitle;
+                        tab.IsDirty = PermanentTabIsDirty;
+                    }
+                }
+            }
             else if (change.Property == PermanentContentProperty && !_permanentTabCreated
                 && PermanentContent is { } permanent)
             {
@@ -129,6 +152,7 @@ namespace ZenEditor.UI
                 AddTab(new EditorTab
                 {
                     Title = PermanentTabTitle,
+                    IsDirty = PermanentTabIsDirty,
                     Content = permanent,
                     IsPermanent = true,
                 }, index: 0);

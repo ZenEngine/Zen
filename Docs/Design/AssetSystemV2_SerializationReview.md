@@ -519,3 +519,33 @@ CacheStamp = ToolManifest.Compute(
   誤った安定キーにならない)。single-file/AOT で Assembly.Location が取れない場合は fail-loud
 - これで全 cooker が統一公式の同じ埋め方(成果物閉包のハッシュ)になった。zen-cook 分離は
   stamp 統一の前提ではなくなり、純粋に AOT/配布の動機で行う
+
+### 追記(2026-09-01): C++ コンポーネントのリネーム移行窓(ZNPROPERTY(Alias = 旧名))
+
+C# アセット型には [ZnPropertyAlias]/[ZnClassAlias]+IPostDeserialize があるが、C++ 宣言の
+コンポーネント(ZTFS bag = level/prefab の ComponentRecord.Fields、prefab の葉上書き=FieldPath)
+はリネーム・型変更が**無警告で既定値化**する穴だった。対策を実装:
+
+- **宣言 = C++ ヘッダ**: `ZNPROPERTY(Alias = 旧名)`(複数可・値は識別子=lexer が文字列を捨てるため
+  引用符なし)。HeaderTool が型内衝突(現行名/他 alias)を生成時 fail-loud。
+  生成コード `ZEN_REFLECT_FIELD_ALIASES` → `ReflectedField.aliases` → SchemaDump が
+  schema.json の `fields[].aliases` へ出力(モジュール schema.json にも同名キーで出す)。
+- **消費 = C# のデコード境界に集中**: `Property.Aliases`+`MatchesName`。
+  `StructValueTaggedCodec.ReadObject`(bag: root/ネスト struct)と `FieldPath.TryApply`
+  (prefab 葉上書き: root/ネスト両セグメント)が「現行名優先 → alias」で解決。
+  **置き場・書きは常に現行名**(resave/再保存で旧名が消える=移行が一方向に完了)。
+  C++ 読み側(FieldTaggedReader/SceneSync)は変更なし — IPC は両端同一ビルド、cooked は
+  Field 番号キーで alias 不要。
+- **静かな劣化の可視化**(SerializationDiagnostics 経由):
+  bag の未知フィールド破棄・型不一致(wire vs スキーマ kind)での既定値維持、
+  prefab 上書きの宛先消滅・適用失敗、をすべて WarnOnce で観測可能にした
+  (挙動は従来どおり耐性=落とさない。「保存すると旧データは失われます」を明示)。
+- **運用**: リネームは Alias を書いて resave-assets → 属性を外す(C# 側と同じ移行窓の規律)。
+
+**保留(実需まで遅延)**: ①型変更のカスタム移行 = ComponentMigration 登録
+(bag の legacy フィールドを捨てる前にコードへ渡す層。型変更頻度が低い間は警告+手動再設定で回す)。
+②legacy 破棄後の**保存ブロック**(警告どまり。ブロックはセッション統合が要る)。
+③enum の名前保存(現状 underlying int の zigzag = 値の並べ替えが無言で意味を変える。
+wire 追加が要るため別途)。④C# スクリプト型(SchemaExport)の aliases 出力。
+⑤prefab 葉上書きの「型変更のパス書き換え」(_speed → _speed._z)は救済しない方針
+(頻度×価値が低い。警告で可視化し再設定)。

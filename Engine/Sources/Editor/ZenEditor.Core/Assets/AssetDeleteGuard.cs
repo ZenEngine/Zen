@@ -20,14 +20,25 @@ namespace ZenEditor.Core.Assets
         /// <summary>被参照の問い合わせ結果(参照元は表示用にパスへ解決済み・名前順)。</summary>
         public sealed class Result
         {
-            public static readonly Result None = new(Array.Empty<string>());
+            public static readonly Result None = new(Array.Empty<AssetRecord>(), Array.Empty<AssetRecord>());
 
-            public Result(IReadOnlyList<string> referencerPaths) => ReferencerPaths = referencerPaths;
+            public Result(IReadOnlyList<AssetRecord> referencers, IReadOnlyList<AssetRecord> targets)
+            {
+                Referencers = referencers;
+                Targets = targets;
+                ReferencerPaths = referencers.Select(r => r.Path).ToArray();
+            }
 
-            /// <summary>削除対象の<b>外</b>から参照しているアセットのパス(対象同士の相互参照は数えない)。</summary>
+            /// <summary>削除対象の<b>外</b>から参照しているアセット(対象同士の相互参照は数えない)。名前順。</summary>
+            public IReadOnlyList<AssetRecord> Referencers { get; }
+
+            /// <summary>削除対象(フォルダは配下のアセットへ展開済み)のうち索引に載っているもの。</summary>
+            public IReadOnlyList<AssetRecord> Targets { get; }
+
+            /// <summary><see cref="Referencers"/> のパス(表示用)。</summary>
             public IReadOnlyList<string> ReferencerPaths { get; }
 
-            public bool HasReferences => ReferencerPaths.Count > 0;
+            public bool HasReferences => Referencers.Count > 0;
         }
 
         /// <summary>
@@ -74,11 +85,16 @@ namespace ZenEditor.Core.Assets
                 return Result.None;
             }
 
-            string[] paths = referencers
-                .Select(id => snapshot.Records.TryGetValue(id, out AssetRecord record) ? record.Path : id.ToString())
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            // 索引に無い id(壊れた/削除済み)は Guid 文字列のパスで表示だけする。
+            AssetRecord[] referencerRecords = referencers
+                .Select(id => snapshot.Records.TryGetValue(id, out AssetRecord record) ? record : new AssetRecord(id.ToString(), id, 0))
+                .OrderBy(r => r.Path, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            return new Result(paths);
+            AssetRecord[] targetRecords = targets
+                .Select(id => snapshot.Records.TryGetValue(id, out AssetRecord record) ? record : new AssetRecord(id.ToString(), id, 0))
+                .OrderBy(r => r.Path, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            return new Result(referencerRecords, targetRecords);
         }
 
         // 仮想パスの前置き一致(フォルダツリーの IsUnder と同じ規約: 区切りは '/')。

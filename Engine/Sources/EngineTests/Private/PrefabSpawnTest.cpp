@@ -24,7 +24,7 @@ using namespace zen;
 namespace
 {
 	constexpr uint32_t kCookedMagic{ 0x5A504642u }; // 'ZPFB'(PrefabInstantiator.cpp と一致)
-	constexpr uint32_t kCookedVersion{ 1 };
+	constexpr uint32_t kCookedVersion{ 2 }; // v2: entity record に visible(uint8)
 
 	/** root("spawned-root": Transform+PointLight(intensity=42))+子("spawned-child": Transform)の cooked。 */
 	[[nodiscard]] std::vector<std::byte> BuildCookedPrefab()
@@ -42,8 +42,9 @@ namespace
 			uint64_t parentLocalId{ 0 };
 			int32_t index{ 0 };
 			String name{ u8"spawned-root" };
+			uint8_t visible{ 1 };
 			uint32_t componentCount{ 2 };
-			writer(localId, parentLocalId, index, name, componentCount);
+			writer(localId, parentLocalId, index, name, visible, componentCount);
 			String transformType{ u8"TransformComponent" };
 			writer(transformType);
 			TransformComponent transform{};
@@ -60,8 +61,9 @@ namespace
 			uint64_t parentLocalId{ 1 };
 			int32_t index{ 0 };
 			String name{ u8"spawned-child" };
+			uint8_t visible{ 0 }; // 永続の非表示(cooked に乗り、spawn 後の Entity::IsVisible() が false)
 			uint32_t componentCount{ 1 };
-			writer(localId, parentLocalId, index, name, componentCount);
+			writer(localId, parentLocalId, index, name, visible, componentCount);
 			String transformType{ u8"TransformComponent" };
 			writer(transformType);
 			TransformComponent transform{};
@@ -110,6 +112,11 @@ TEST(PrefabSpawnTest, SpawnsHierarchyAppliesValuesAndNotifiesReady)
 	Entity* child{ world.GetEntity(root->GetChildren()[0]) };
 	ASSERT_NE(child, nullptr);
 	EXPECT_EQ(child->GetName(), "spawned-child");
+	// 永続の可視フラグ(cooked v2)が spawn に反映される: root=表示、child=非表示(階層合成も非表示)。
+	EXPECT_TRUE(root->IsVisible());
+	EXPECT_TRUE(root->IsVisibleInHierarchy());
+	EXPECT_FALSE(child->IsVisible());
+	EXPECT_FALSE(child->IsVisibleInHierarchy());
 
 	world.RemoveObserver(ready);
 }

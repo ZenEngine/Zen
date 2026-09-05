@@ -76,6 +76,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 Id = "File.SaveLevel",
                 Title = "Save Level",
                 Category = "File",
+                ExternallyInvocable = true,
                 Execute = _ => _mainWindow.SaveCommand.Execute(null),
             });
             // Save All: レベル + dirty な全アセット(Ctrl+Shift+S)。
@@ -84,6 +85,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 Id = "File.SaveAll",
                 Title = "Save All",
                 Category = "File",
+                ExternallyInvocable = true,
                 Execute = _ => _mainWindow.SaveAllCommand.Execute(null),
             });
             _commands.Register(new CommandDescriptor
@@ -93,11 +95,39 @@ namespace ZenEditor.App.Plugins.Contributions
                 Category = "Window",
                 Execute = _ => _mainWindow.ResetLayout(),
             });
+            // パネル表示(× で隠したパネルの復帰 / 浮き窓の再ドック / アクティブ化)。
+            foreach ((string id, string title) in Docking.DockFactory.PanelIds)
+            {
+                string panelId = id;
+                _commands.Register(new CommandDescriptor
+                {
+                    Id = "Window.Panel." + panelId,
+                    Title = title,
+                    Category = "Window",
+                    Execute = _ => _mainWindow.ShowPanel(panelId),
+                });
+            }
+            // 複数開けるパネルの追加(閉じると破棄。1 個目は従来どおり隠す運用)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Window.NewOutliner",
+                Title = "New Outliner",
+                Category = "Window",
+                Execute = _ => _mainWindow.OpenExtraPane("Outliner"),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Window.NewContentBrowser",
+                Title = "New Content Browser",
+                Category = "Window",
+                Execute = _ => _mainWindow.OpenExtraPane("ContentBrowser"),
+            });
             _commands.Register(new CommandDescriptor
             {
                 Id = "Window.ThemeGallery",
                 Title = "Theme Gallery",
                 Category = "Window",
+                ExternallyInvocable = true, // UI 点検を CLI から開けるように(zen command invoke Window.ThemeGallery)
                 Execute = _ => ThemeGalleryView.ShowSingleton(),
             });
             _commands.Register(new CommandDescriptor
@@ -160,7 +190,16 @@ namespace ZenEditor.App.Plugins.Contributions
                 .Add("Undo.Undo")
                 .Add("Undo.Redo");
 
-            _menus.Menu("MainMenu/Window").Label("Window")
+            var windowMenu = _menus.Menu("MainMenu/Window").Label("Window");
+            var panels = windowMenu.Section("Panels");
+            foreach ((string id, _) in Docking.DockFactory.PanelIds)
+            {
+                panels.Add("Window.Panel." + id);
+            }
+            windowMenu
+                .Section("NewPanes")
+                    .Add("Window.NewOutliner")
+                    .Add("Window.NewContentBrowser")
                 .Section("Default")
                     .Add("Window.ResetLayout")
                 .Section("Prefs")

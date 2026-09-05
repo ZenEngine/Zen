@@ -54,14 +54,29 @@ namespace ZenEditor.UI
                 return base.CreateNativeControlCore(parent);
             }
             _container = CreateContainer(parent.Handle);
+            NativeHostSuppression.Changed += OnSuppressionChanged;
+            if (NativeHostSuppression.IsActive)
+            {
+                ShowWindow(_container, SW_HIDE);
+            }
             Dispatcher.UIThread.Post(() => { HostCreated?.Invoke(); StateChanged?.Invoke(); });
             return new PlatformHandle(_container, "HWND");
+        }
+
+        // Dock ドラッグ中はコンテナごと隠す(NativeAppHost と同じ理由=airspace 回避)。
+        private void OnSuppressionChanged(bool active)
+        {
+            if (OperatingSystem.IsWindows() && _container != IntPtr.Zero)
+            {
+                ShowWindow(_container, active ? SW_HIDE : SW_SHOW);
+            }
         }
 
         protected override void DestroyNativeControlCore(IPlatformHandle control)
         {
             if (OperatingSystem.IsWindows())
             {
+                NativeHostSuppression.Changed -= OnSuppressionChanged;
                 DetachWindow();
                 if (_container != IntPtr.Zero)
                 {
@@ -282,6 +297,7 @@ namespace ZenEditor.UI
         private const int GWL_STYLE = -16;
         private const int GWL_EXSTYLE = -20;
         private const int SW_HIDE = 0;
+        private const int SW_SHOW = 5;
         private const long WS_CHILD = 0x40000000L;
         private const long WS_VISIBLE = 0x10000000L;
         private const long WS_POPUP = 0x80000000L;

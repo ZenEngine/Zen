@@ -2,9 +2,103 @@
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
+#include <algorithm>
+#include <cmath>
 
 namespace zen
 {
+	namespace
+	{
+		/** レイと球の最近交差距離(Common.slang RaySphereIntersectNearest と同式。交差なし = -1)。 */
+		float RaySphereNearest(const double ox, const double oy, const double oz, const double dx, const double dy, const double dz, const double radius) noexcept
+		{
+			const double b{ 2.0 * (dx * ox + dy * oy + dz * oz) };
+			const double c{ ox * ox + oy * oy + oz * oz - radius * radius };
+			const double delta{ b * b - 4.0 * c };
+			if (delta < 0.0)
+			{
+				return -1.0f;
+			}
+			const double root{ std::sqrt(delta) };
+			const double sol0{ (-b - root) * 0.5 };
+			const double sol1{ (-b + root) * 0.5 };
+			if (sol0 < 0.0 && sol1 < 0.0)
+			{
+				return -1.0f;
+			}
+			if (sol0 < 0.0)
+			{
+				return static_cast<float>((std::max)(0.0, sol1));
+			}
+			if (sol1 < 0.0)
+			{
+				return static_cast<float>((std::max)(0.0, sol0));
+			}
+			return static_cast<float>((std::max)(0.0, (std::min)(sol0, sol1)));
+		}
+	}
+
+	Vector3f SkyAtmosphereFeature::ComputeSunTransmittance(const SkyAtmosphereParams& params,
+		const Vector3f& sunDirectionWorld, const float altitudeKm) noexcept
+	{
+		const float len{ sunDirectionWorld.Length() };
+		if (len < 1e-6f)
+		{
+			return Vector3f{ 1.0f, 1.0f, 1.0f };
+		}
+		// スカイ空間 = Z-up(world Y → sky Z)。受光点は惑星中心から bottomRadius + 海抜。
+		const double dirZ{ sunDirectionWorld.GetY() / len };
+		const double dirX{ sunDirectionWorld.GetX() / len };
+		const double dirY{ -sunDirectionWorld.GetZ() / len };
+		const double bottom{ params.bottomRadiusKm };
+		const double top{ params.topRadiusKm };
+		const double height{ bottom + (std::max)(static_cast<double>(altitudeKm), 0.001) };
+		// 地平線: 太陽が地面に隠れると 0(±0.5° で滑らかに)。
+		const double horizonCos{ -std::sqrt((std::max)(height * height - bottom * bottom, 0.0)) / height };
+		const double horizonFade{ std::clamp((dirZ - horizonCos + 0.0087) / 0.0175, 0.0, 1.0) };
+		if (horizonFade <= 0.0)
+		{
+			return Vector3f{ 0.0f, 0.0f, 0.0f };
+		}
+		// 光学的深さの積分(IntegrateOpticalDepth と同じ 40 サンプル・sampleSegmentT 0.3)。
+		const float tTop{ RaySphereNearest(0.0, 0.0, height, dirX, dirY, dirZ, top) };
+		if (tTop <= 0.0f)
+		{
+			return Vector3f{ 1.0f, 1.0f, 1.0f };
+		}
+		const double rayleighExp{ -1.0 / params.rayleighScaleHeightKm };
+		const double mieExp{ -1.0 / params.mieScaleHeightKm };
+		double optical[3]{};
+		const double sampleCount{ 40.0 };
+		double t{ 0.0 };
+		for (double sample = 0.0; sample < sampleCount; sample += 1.0)
+		{
+			const double newT{ tTop * (sample + 0.3) / sampleCount };
+			const double dt{ newT - t };
+			t = newT;
+			const double px{ dirX * t };
+			const double py{ dirY * t };
+			const double pz{ height + dirZ * t };
+			const double viewHeight{ std::sqrt(px * px + py * py + pz * pz) - bottom };
+			const double densityMie{ std::exp(mieExp * viewHeight) };
+			const double densityRay{ std::exp(rayleighExp * viewHeight) };
+			// オゾン: 25km まで線形増加 → 以降線形減少(RenderPipeline の absorptionDensity と同じ係数)。
+			const double densityOzo{ std::clamp(viewHeight < 25.0
+				? viewHeight / 15.0 - 2.0 / 3.0
+				: -viewHeight / 15.0 + 8.0 / 3.0, 0.0, 1.0) };
+			for (int i{ 0 }; i < 3; ++i)
+			{
+				const double extinction{ densityMie * params.mieExtinction[i] + densityRay * params.rayleighScattering[i]
+					+ densityOzo * params.absorptionExtinction[i] };
+				optical[i] += extinction * dt;
+			}
+		}
+		return Vector3f{
+			static_cast<float>(std::exp(-optical[0]) * horizonFade),
+			static_cast<float>(std::exp(-optical[1]) * horizonFade),
+			static_cast<float>(std::exp(-optical[2]) * horizonFade) };
+	}
+
 	SkyAtmosphereFeature::SkyAtmosphereFeature(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{

@@ -50,6 +50,14 @@ namespace zen::ui
 	class ZNUICORE_API UiCommandRegistry final
 	{
 	public:
+		UiCommandRegistry() = default;
+		// GlobalHandler(TDelegate)は move-only。暗黙のコピー代入が TArray<GlobalHandler> のコピーを実体化して
+		// ビルドが落ちるため、レジストリ自体を non-copyable にする(所有は UiSystem の unique_ptr で 1 つ)。
+		UiCommandRegistry(const UiCommandRegistry&) = delete;
+		UiCommandRegistry& operator=(const UiCommandRegistry&) = delete;
+		UiCommandRegistry(UiCommandRegistry&&) = default;
+		UiCommandRegistry& operator=(UiCommandRegistry&&) = default;
+
 		/** 定義を登録(同 id の再登録は上書き)。defaultChord があれば割り当ても行う。 */
 		void Register(const UiCommandDesc& desc);
 		[[nodiscard]] const UiCommandDesc* Find(UiCommandId id) const noexcept;

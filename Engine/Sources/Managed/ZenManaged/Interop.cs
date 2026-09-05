@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 15; // v15: CharacterVirtual 操作(CharacterSetMoveVelocity/Jump/GroundState)
+    public const int Version = 16; // v16: entity 可視性(SetEntityVisible/GetEntityVisibility)
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -94,6 +94,9 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<ulong, float, float, float, int> CharacterSetMoveVelocity; // (entity, vx, vy, vz)。Y は無視
     public delegate* unmanaged<ulong, float, int> CharacterJump;                          // (entity, jumpSpeed)。接地時のみ
     public delegate* unmanaged<ulong, int*, int> CharacterGetGroundState;                 // (entity, outState)。戻り=結線有無
+    // 可視性(Docs/Design/EntityVisibility.md)。永続 Visible の読み書き+階層合成値の読み。戻り=entity 有効。
+    public delegate* unmanaged<ulong, int, int> SetEntityVisible;                          // (entity, visible)
+    public delegate* unmanaged<ulong, int*, int*, int> GetEntityVisibility;                // (entity, outVisible, outVisibleInHierarchy)
 }
 
 [StructLayout(LayoutKind.Sequential)]

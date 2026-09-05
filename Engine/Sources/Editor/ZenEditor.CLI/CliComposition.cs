@@ -1,8 +1,12 @@
 using System.Collections.Generic;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.CLI.Handlers;
+using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
+using ZenEditor.Operations.Contracts;
+using ZenEditor.Operations.Hosting;
 
 namespace ZenEditor.CLI
 {
@@ -32,6 +36,24 @@ namespace ZenEditor.CLI
             ModuleManager.RegisterAll(services, PluginLoader.CollectModules(pluginAssemblies));
 
             services.AddSingleton<IContentMount>(new ContentMount(roots));
+
+            // リフレクションスキーマ(ランタイムの SchemaDump 出力)。Prefab/Level の cook はコンポーネントの型情報で
+            // マージするので要る。無ければ登録しない = EntityFactory を要する cooker は「未登録」として扱われる
+            // (App と同じファイル・同じローダ。生成コマンドはエラー文に含める)。
+            if (System.IO.File.Exists(EditorPaths.ReflectionSchemaFile))
+            {
+                services.AddSingleton<ZenEditor.Reflection.TypeRegistry>(_ =>
+                    ZenEditor.Reflection.Schema.ReflectionSchemaLoader.LoadFromFileWithOverlay(
+                        EditorPaths.ReflectionSchemaFile, EditorPaths.ScriptSchemaFile));
+                services.AddSingleton<ZenEditor.Reflection.Entities.EntityFactory>();
+            }
+
+            // headless operation のハンドラ(契約は ZenEditor.Operations.Contracts、実装はここ)。
+            services.AddOperationHandler<CookRequest, CookResponse, CookHandler>();
+            services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
+            services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();
+            services.AddOperationHandler<TerrainImportHeightmapRequest, TerrainImportHeightmapResponse, TerrainImportHeightmapHandler>();
+            services.AddOperationHandler<EditorStartRequest, EditorStartResponse, EditorStartHandler>();
 
             var provider = services.BuildServiceProvider();
 

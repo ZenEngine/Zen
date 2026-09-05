@@ -67,9 +67,51 @@ namespace ZenEditor.SceneOutliner.Integration
                 When = ctx => ctx.Keys.GetString("focusedPanel") == "Outliner",
             });
 
+            // 可視性(一時非表示=目アイコンと同じ状態。Docs/Design/EntityVisibility.md §5-2)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Outliner.HideSelected",
+                Title = "Hide Selected",
+                Category = "Outliner",
+                CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel) is { CanChangeVisibility: true, SelectedItems.Count: > 0 },
+                Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.HideSelected(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Outliner.ShowAll",
+                Title = "Show All",
+                Category = "Outliner",
+                CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CanChangeVisibility ?? false,
+                Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.ShowAll(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Outliner.IsolateSelected",
+                Title = "Isolate Selected",
+                Category = "Outliner",
+                CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel) is { CanChangeVisibility: true, SelectedItems.Count: > 0 },
+                Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.IsolateSelected(),
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.None, "H"),
+                CommandId = "Outliner.HideSelected",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "Outliner",
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.Ctrl, "H"),
+                CommandId = "Outliner.ShowAll",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "Outliner",
+            });
+
             _menus.Menu(MenuIds.OutlinerContextMenu).Section("Edit")
                 .Add("Outliner.Rename")
                 .Add("Outliner.Delete");
+            _menus.Menu(MenuIds.OutlinerContextMenu).Section("Visibility")
+                .Add("Outliner.HideSelected")
+                .Add("Outliner.IsolateSelected")
+                .Add("Outliner.ShowAll");
         }
     }
 }

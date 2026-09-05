@@ -33,9 +33,9 @@ namespace zen::test
 
 		[[nodiscard]] std::vector<std::byte> BuildCookedPrefab()
 		{
-			BinaryWriter writer{ 1 };
+			BinaryWriter writer{ 2 };
 			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-			uint32_t version{ 1 };
+			uint32_t version{ 2 }; // v2: entity record に visible(uint8)
 			uint32_t dependencyCount{ 0 };
 			uint32_t entityCount{ 1 };
 			writer(magic, version, dependencyCount, entityCount);
@@ -43,8 +43,9 @@ namespace zen::test
 			uint64_t parentLocalId{ 0 };
 			int32_t index{ 0 };
 			String name{ u8"spawned-from-script" };
+			uint8_t visible{ 1 };
 			uint32_t componentCount{ 1 };
-			writer(localId, parentLocalId, index, name, componentCount);
+			writer(localId, parentLocalId, index, name, visible, componentCount);
 			String transformType{ u8"TransformComponent" };
 			writer(transformType);
 			TransformComponent transform{};

@@ -46,6 +46,11 @@ namespace ZenEditor.UI
             }
 
             _container = CreateContainer(parent.Handle);
+            NativeHostSuppression.Changed += OnSuppressionChanged;
+            if (NativeHostSuppression.IsActive)
+            {
+                ShowWindow(_container, SW_HIDE);
+            }
             // タブ再表示(コントロール再生成): 生存中のプロセスがあれば再埋め込みする(再起動しない)。
             if (_process is { HasExited: false } && _lastRuntimeWindow != IntPtr.Zero && IsWindow(_lastRuntimeWindow))
             {
@@ -67,6 +72,7 @@ namespace ZenEditor.UI
                 // ライフサイクルに委ねない — 明示 Stop()/エディタ終了の Job だけが止める)。
                 // 埋め込みだけ解除し、窓は隠して待機させる(再表示で再埋め込み)。
                 DetachInput();
+                NativeHostSuppression.Changed -= OnSuppressionChanged;
                 if (_embeddedWindow != IntPtr.Zero)
                 {
                     ShowWindow(_embeddedWindow, SW_HIDE);
@@ -80,6 +86,15 @@ namespace ZenEditor.UI
                 Dispatcher.UIThread.Post(() => StateChanged?.Invoke());
             }
             base.DestroyNativeControlCore(control);
+        }
+
+        // Dock ドラッグ中はコンテナごと隠す(下の Avalonia パネルがドロップ先の当たり判定を受ける)。
+        private void OnSuppressionChanged(bool active)
+        {
+            if (OperatingSystem.IsWindows() && _container != IntPtr.Zero)
+            {
+                ShowWindow(_container, active ? SW_HIDE : SW_SHOW);
+            }
         }
 
         // 埋め込みウィンドウのサイズを要求しない（兄弟ペインを潰さないため）。

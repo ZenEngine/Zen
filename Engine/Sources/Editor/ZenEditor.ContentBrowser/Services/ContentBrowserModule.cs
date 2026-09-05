@@ -3,6 +3,7 @@ using ZenEditor.ContentBrowser.Integration;
 using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
+using ZenEditor.UI.Panes;
 
 namespace ZenEditor.ContentBrowser.Services
 {
@@ -12,11 +13,15 @@ namespace ZenEditor.ContentBrowser.Services
     {
         public void RegisterServices(IServiceCollection services)
         {
-            services.AddSingleton<DirectoryTreeViewModel>();
-            services.AddSingleton<AssetViewModel>();
-            services.AddSingleton<ContentBrowserViewModel>();
-            // 詳細パネル等からの「アセットを表示」依頼の受け口(同一 singleton を seam として公開)。
-            services.AddSingleton<IContentBrowserNavigator>(sp => sp.GetRequiredService<ContentBrowserViewModel>());
+            // ペイン VM は transient。実際の生成は IPaneFactory がペイン単位のスコープで行い、
+            // 閉じたらスコープごと破棄する(root 解決だと provider 終了まで保持されるため)。
+            services.AddTransient<DirectoryTreeViewModel>();
+            services.AddTransient<AssetViewModel>();
+            services.AddTransient<ContentBrowserViewModel>();
+            services.AddSingleton<IPaneFactory<ContentBrowserViewModel>, ScopedPaneFactory<ContentBrowserViewModel>>();
+            // 開いているペインの台帳と、「アセットを表示」依頼をアクティブなペインへ中継する受け口。
+            services.AddSingleton<ContentBrowserPaneRegistry>();
+            services.AddSingleton<IContentBrowserNavigator, ContentBrowserNavigatorBroker>();
 
             // コンテンツブラウザ機能の配線(コマンド/ショートカット/右クリック)はこのモジュールが所有する。
             services.AddSingleton<IModuleContribution, ContentBrowserContribution>();

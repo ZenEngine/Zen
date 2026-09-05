@@ -15,6 +15,7 @@ import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Normal;
+import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
 // インターポラント署名(MeshVsOut)/G-Buffer 出力(GBufferOut)は純型モジュールへ分離し再公開する
 // (別頂点経路の VS が b0 衝突なしで同一署名を生成できるように)。
 __exported import ZnShaders.Shading.MaterialInterpolants;
@@ -30,7 +31,8 @@ cbuffer MeshPushConstants : register(b0)
     // 経過時間 秒(SurfaceContext.time)。per-view でなく push に載せる理由: 同じ packet を使う
     // シャドウパスの b1 が GPU フィット時にフィットバッファ直指し(viewProj 以外は読めない)のため。
     float gTimeSeconds;
-    float3 _pad0;              // 16B 整列(生成ミラーは Matrix44f 整列で sizeof が 16 の倍数に丸まる)
+    uint gPrevVertexBufferIndex; // 水面 forward の velocity 用: 前フレーム頂点(ping-pong VB)。0 = 無し(静止扱い)
+    float2 _pad0;              // 16B 整列(生成ミラーは Matrix44f 整列で sizeof が 16 の倍数に丸まる)
 };
 
 // 頂点ステージ共通処理(bindless 頂点 pull: 16B パック = pos + tangent frame + normal + uv)。
@@ -119,7 +121,8 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut o;
-    o.baseColor = float4(surface.baseColor, 1.0);
+    // alpha = シェーディングモデル(1.0 = 既定 / ≤0.75 = サブサーフェス+厚み。Subsurface.slang)。
+    o.baseColor = float4(surface.baseColor, EncodeSubsurfaceGBufferAlpha(material.evalSubsurfaceThickness(ctx, params)));
     o.normal = OctEncode(normalize(surface.normalWS));
     o.rm = float2(surface.roughness, surface.metallic);
     return o;

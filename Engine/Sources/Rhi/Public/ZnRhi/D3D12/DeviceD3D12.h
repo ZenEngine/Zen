@@ -192,6 +192,13 @@ namespace zen::rhi
 		void EndFrame();
 
 		/**
+		* 現在のフレーム番号(BeginFrame ごとに +1)。BeginFrame(N) は N-MaxFramesInFlight の GPU 完了を
+		* 待つので、フレーム F で GPU に読ませた CPU 可視バッファは F+MaxFramesInFlight 以降で再利用できる
+		* (TGpuUploadArray のスロット回収がこの契約を使う)。
+		*/
+		[[nodiscard]] uint64_t FrameCount() const noexcept { return _frameCount; }
+
+		/**
 		* ローカル(専用)ビデオメモリの OS 割当予算と現在使用量[bytes]を取得する。false = 取得不可。
 		* Budget は他プロセスの VRAM 使用に応じて OS が動的に縮める値(物理 VRAM 量ではない)。
 		* 使用量 > 予算 になると OS がリソースをシステムメモリへ退避し著しく低速化する。stats/警告用。

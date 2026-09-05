@@ -3,6 +3,9 @@
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnRenderer/VolumetricCloudsFeature.h> // CloudWeatherState / VolumetricCloudsSettings / VolumetricCloudsParams
+#include <ZnShaders/VolumetricClouds/CloudRayMarching.PsCloudRayMarching.g.h> // 太陽密度グリッドのスナップショット定数
 #include <cstdint>
 
 namespace zen
@@ -14,40 +17,34 @@ namespace zen
 	class ShaderLibrary;
 	struct SkyAtmosphereParams;
 
-	/** 雲の見た目パラメータ(CPU 側定数。将来 component 化する)。 */
-	struct VolumetricCloudsSettings final
+	/** 雲影マップ(AddShadowMapPass の成果。ライティングが太陽光へ乗算する)。valid=false は雲影なし。 */
+	struct CloudShadowMapOutput final
 	{
-		float cloudBottomKm{ 1.5f };     // 雲層の下端(地表からの高度 km。雲底は平ら)
-		float cloudTopKm{ 5.0f };        // 雲頂の上限(NDF の高さ変化がここまで持ち上げる)
-		float coverage{ 0.65f };         // 雲量バイアス [0,1](自動チューニングで決定)
-		float cloudType{ 0.5f };         // 0=層雲(wispy)寄り 1=積雲(billowy)寄り
-		float noiseScale{ 0.18f };       // ノイズ合成の周波数(1/km ≈ 5.6km タイル。freq4 チャンネルで ~1.4km 形状)
-		float msDepthPower{ 0.5f };      // 多重散乱の深さ項 pow(attenuated_light, p)。大きいほど陰影のコントラストが立つ
-		float msHeightPower{ 0.35f };    // 多重散乱の高さ項 pow(height_fraction, p)
-		float extinction{ 85.0f };       // 消散係数の最大値(1/km)
-		float ambientStrength{ 1.0f };   // 環境光の倍率(1=空 SH の実放射照度そのまま。SH 無し時は太陽比 0.16 へ内部フォールバック)
-		float phasePrimaryG{ 0.7f };     // 一次散乱 HG g(強い前方=銀縁)
-		float phaseSecondaryG{ 0.2f };   // 二次(多重)散乱 HG g(広い)
-		float maxMarchKm{ 40.0f };       // マーチ距離上限
-		uint32_t stepCount{ 128 };       // ビューレイの最大反復数
-		float temporalBlend{ 0.9f };     // 時間蓄積の履歴混合率(縞/ノイズを消す。カメラカットで自動リセット)
+		RGTextureHandle map{};
+		Vector3f centerWs{};
+		Vector3f axisU{};
+		Vector3f axisV{};
+		float extentWs{ 0.0f };
+		bool valid{ false };
 	};
 
+
 	/**
-	* ボリューメトリック雲(Nubis2 "NUBIS EVOLVED" / Nubis3 の Skies / Vertical Profile Model 準拠)。
-	* - 密度: dimensional_profile(NDF × Vertical Profile)で noise_composite(wispy/billowy)を持ち上げる
-	* - ライティング: Direct(T×HG1 + ms_volume×HG2) + Ambient(pow(1-dp, 0.5))
-	* ノイズ合成 128^3(MIP 付き)と NDF 512^2 は永続テクスチャへ初回のみ焼き、以後は安定 bindless SRV で
-	* 読む(SkyLightFeature と同じ bake-once。焼いた翌フレームからサンプル可能)。
-	* 描画はスカイ空間(惑星中心・Z-up・km)・premultiplied alpha 合成で、スカイの後に乗せる。
-	* 段階3 で HistoryTexture による 16 フレーム時間償却(資料の temporal upscaling)へ拡張する。
+	* ボリューメトリック雲 "Skies"(Nubis Evolved 2022 + Nubis³ 2023 準拠)。
+	* 起動時にノイズ(128^3 Alligator/Curly-Alligator)・Vertical Profile LUT・cirrus テクスチャを焼き、
+	* NDF(16km)は生成器 CS で毎フレーム作る(Influence NDF を外部から重ねられる)。
 	*/
 	class VolumetricCloudsPass final
 	{
 	public:
-		static constexpr uint32_t kNoiseResolution{ 128 };
-		static constexpr uint32_t kNoiseMipCount{ 5 }; // 128 → 8(距離 MIP サンプル用)
-		static constexpr uint32_t kWeatherMapResolution{ 512 };
+		static constexpr uint32_t kBaseNoiseResolution{ 128 };
+		static constexpr uint32_t kBaseNoiseMipCount{ 5 };
+		static constexpr uint32_t kVpLutResolution{ 128 };
+		static constexpr uint32_t kCirrusResolution{ 512 };
+		static constexpr uint32_t kNdfResolution{ 512 };
+		static constexpr uint32_t kNdfMipCount{ 6 };   // 512 → 16(31m → 1km テクセル。地平線帯の 0.3km ステップを平均側で読む)
+		static constexpr uint32_t kSunGridResolutionXY{ 128 }; // 2023 p124 は 256(4km マップ)。Skies は 24km なので 128(190m ボクセル)で十分
+		static constexpr uint32_t kSunGridResolutionZ{ 32 };
 
 		VolumetricCloudsPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~VolumetricCloudsPass();
@@ -58,39 +55,129 @@ namespace zen
 		[[nodiscard]] VolumetricCloudsSettings& Settings() noexcept { return _settings; }
 		[[nodiscard]] const VolumetricCloudsSettings& Settings() const noexcept { return _settings; }
 
+		[[nodiscard]] const CloudWeatherState& WeatherState() const noexcept { return _weather; }
+		/** 天候状態を blendSeconds かけて target へ lerp する(0 = 即時)。 */
+		void SetWeatherState(const CloudWeatherState& target, float blendSeconds) noexcept;
+
 		/**
-		* ノイズベイク(初回のみ)+ 雲レイマーチを graph へ積み、合成後の color を返す。
-		* skyParams はスカイ空間の単位系(kilometersPerWorldUnit/bottomRadiusKm)と太陽の共有元
-		* (SkyAtmosphere 非アクティブ時は既定値でよい)。
+		* シーンの VolumetricCloudsFeature(= VolumetricCloudComponent)のパラメータを取り込む。
+		* revision が前回と同じなら何もしない(毎フレーム呼んでよい)。見た目設定は即時、天候状態は
+		* params.weatherBlendSeconds かけて遷移する(初回は即時)。r.cloud.* の CVar はこの上に上書きされる。
 		*/
+		void ApplySceneParams(const VolumetricCloudsParams& params, uint32_t revision) noexcept;
+
 		/**
-		* debugMode: 0=通常 2=dimensional profile 3=noise composite 4=density(白黒可視化)。
-		* skyIrradianceShSrv: 空の放射照度 SH9(raw SRV)。雲の環境光色(天頂の空色)に使う。無効=太陽色フォールバック。
-		* skyTransmittanceLut: 大気透過率 LUT(SkyAtmosphere パスが同一グラフで生成)。太陽色の
-		* 大気減衰(夕焼けの赤)に使う。無効ハンドル = 透過率 1(スカイ非アクティブ時)。
+		* Influence NDF(2022 p74-76): 外部テクスチャ 2 枚(A=coverage,bottomType,topType,minHeight01 /
+		* B=maxHeight01,cirrusCoverage,cirrusType,mask)の SRV。InvalidBindlessIndex で無効。
 		*/
+		void SetInfluenceNdf(uint32_t srvA, uint32_t srvB, float strength) noexcept
+		{
+			_influenceASrv = srvA;
+			_influenceBSrv = srvB;
+			_influenceStrength = strength;
+		}
+
+		[[nodiscard]] CloudShadowMapOutput AddShadowMapPass(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
+			const DirectionalLightFeature* directionalLights, RenderView& view);
+
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
 			const DirectionalLightFeature* directionalLights, RenderView& view,
 			RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode,
-			uint32_t skyIrradianceShSrv, RGTextureHandle skyTransmittanceLut, HistoryTexture& viewHistory);
+			uint32_t skyIrradianceShSrv, RGTextureHandle skyTransmittanceLut,
+			RGTextureHandle skyAerialPerspectiveLut, HistoryTexture& viewHistory, HistoryTexture& viewDistanceHistory);
 
 	private:
+		struct FrameConstants;
+		void BuildFrameConstants(const SkyAtmosphereParams& skyParams, const DirectionalLightFeature* directionalLights,
+			RenderView& view, FrameConstants& out);
+		void AdvanceWeather(float dtSeconds) noexcept;
+		bool RefreshNoiseSet();               // CVar のノイズセット変更を検出(再ベイク要求)。true = サンプル可
+		void AddNdfGeneratePass(RenderGraph& graph, const FrameConstants& fc);
+		void AddNdfMipPasses(RenderGraph& graph); // 生成直後に mip 1.. を 2x2 箱で作る
+		void EnsureNdf(RenderGraph& graph, const FrameConstants& fc, RenderView& view);
+		void AddSunGridPass(RenderGraph& graph, FrameConstants& fc, RenderView& view, RGTextureHandle& outReadGrid);
+
 		rhi::Device& _device;
-		rhi::PipelineHandle _noisePipeline{};
-		rhi::PipelineHandle _weatherMapPipeline{};
-		rhi::PipelineHandle _rayMarchingPipeline{};      // MRT2(散乱+距離)・ブレンドなし
-		rhi::PipelineHandle _temporalResolvePipeline{};  // 時間蓄積 CS
-		rhi::PipelineHandle _compositePipeline{};        // 蓄積結果 → シーンカラー(premult blend)
+		uint32_t _appliedSceneRevision{ 0 }; // ApplySceneParams が最後に取り込んだ feature の revision(0 = 未取り込み)
+		rhi::PipelineHandle _bakeBasePipeline{};
+		rhi::PipelineHandle _bakeVpLutPipeline{};
+		rhi::PipelineHandle _bakeCirrusPipeline{};
+		rhi::PipelineHandle _ndfGeneratePipeline{};
+		rhi::PipelineHandle _ndfDownsamplePipeline{};
+		rhi::PipelineHandle _shadowMapPipeline{};
+		rhi::PipelineHandle _sunGridPipeline{};
+		rhi::PipelineHandle _rayMarchingPipeline{};
+		rhi::PipelineHandle _temporalResolvePipeline{};
+		rhi::PipelineHandle _compositePipeline{};
 
-		// 永続テクスチャ(初回に一度だけ焼く)。SRV は安定 bindless index をキャッシュする。
-		rhi::TextureHandle _noiseComposite{}; // 128^3 RGBA8(R/G=wispy 低/高, B/A=billowy 低/高)+ MIP
-		rhi::TextureHandle _weatherMap{};     // 512^2 RGBA8 NDF(coverage/bottomType/topType/高さ変化)
-		uint32_t _noiseCompositeSrv{ 0 };
-		uint32_t _weatherMapSrv{ 0 };
+		rhi::TextureHandle _baseNoise{};
+		rhi::TextureHandle _vpLut{};
+		rhi::TextureHandle _cirrusTex{};
+		rhi::TextureHandle _ndfA{};
+		rhi::TextureHandle _ndfB{};
+		rhi::TextureHandle _sunGrid[2]{};        // 太陽/天頂密度グリッド(ダブルバッファ。書き込み中と読み出し用)
+		uint32_t _sunGridSrv[2]{ 0, 0 };
+		bool _sunGridImported[2]{ false, false };
+		uint32_t _sunGridWriteIndex{ 0 };
+		uint32_t _sunGridSliceCursor{ 0 };
+		bool _sunGridReadValid{ false };
+		generated::targets::windows_dx12::VolumetricCloudsConstants _sunGridSnapshot[2]{}; // 周回開始時の定数(全スライスで同一)
+		/** カメラカット検出(履歴の無効化)。view state(HistoryTexture)ごとに前フレームのカメラを覚える。 */
+		struct PrevCamera final
+		{
+			const void* key{ nullptr };
+			Vector3f positionWs{};
+			Vector3f forwardWs{};
+			float projScaleY{ 0.0f }; // 射影行列の y スケール(= 1/tan(fov/2))。FOV 変更のカット検出
+			bool valid{ false };
+		};
+		PrevCamera _prevCameras[8]{};
+		bool _sunGridRestartPending{ false };    // 設定(feature revision)変更 → グリッド周回をやり直す
+		bool _historyInvalidatePending{ false }; // 同 → 雲の色/距離履歴を捨てる(全ビュー)
+		Vector3f _sunGridOriginKm[2]{};          // 各バッファの XY 中心(スカイ空間)
+		float _sunGridExtentKm[2]{ 0.0f, 0.0f };
+		float _sunGridLayerMinKm[2]{ 0.0f, 0.0f };
+		float _sunGridLayerMaxKm[2]{ 0.0f, 0.0f };
+		uint32_t _baseNoiseSrv{ 0 };
+		uint32_t _vpLutSrv{ 0 };
+		uint32_t _cirrusSrv{ 0 };
+		uint32_t _ndfASrv{ 0 };
+		uint32_t _ndfBSrv{ 0 };
 
-		bool _noiseBaked{ false };       // ベイクパスを積んだか
-		bool _readyForSampling{ false }; // ベイク翌フレームから true(終端 SRV 遷移がグラフ末尾のため)
+		uint32_t _influenceASrv{ 0xFFFFFFFFu };
+		uint32_t _influenceBSrv{ 0xFFFFFFFFu };
+		float _influenceStrength{ 1.0f };
+
+		bool _noiseBaked{ false };
+		int32_t _bakedNoiseSet{ -1 }; // ベイク済みノイズセット(CVar 変更で再ベイク)
+		bool _readyForSampling{ false };
+		bool _ndfGeneratedThisFrame{ false };
+		uint64_t _ndfFrameIndex{ ~0ull };      // last generated frame
+		/** NDF 生成器の入力(これが変わったときだけ再生成。風はサンプル時に適用するので入力に含まれない)。 */
+		struct NdfInputs final
+		{
+			CloudWeatherState weather{};
+			float evolutionTimeQuantized{ -1.0f };
+			uint32_t influenceA{ 0xFFFFFFFFu };
+			uint32_t influenceB{ 0xFFFFFFFFu };
+			float influenceStrength{ 1.0f };
+			bool operator==(const NdfInputs& o) const noexcept;
+		};
+		NdfInputs _lastNdfInputs{};
+		bool _ndfEverGenerated{ false };
+		uint64_t _ndfImportFrameIndex{ ~0ull }; // last imported frame
+		RGTextureHandle _ndfAHandle{}; // 今フレームの import ハンドル(読み側が Read 宣言して UAV→SRV 遷移を得る)
+		RGTextureHandle _ndfBHandle{};
+		float _prevTimeSeconds{ -1.0f };
+		uint64_t _prevFrameIndex{ ~0ull };
+		float _frameDtSeconds{ 0.0f };
+		float _evolutionTime{ 0.0f };
+		float _windOffsetKm[2]{ 0.0f, 0.0f }; // 風の累積オフセット(毎フレーム v×dt を加算。壁時計の wrap で飛ばない)
+		float _windDeltaKm[2]{ 0.0f, 0.0f };  // 今フレームの移流(再投影補償と同じ値)
 
 		VolumetricCloudsSettings _settings{};
+		CloudWeatherState _weather{};
+		CloudWeatherState _weatherTarget{};
+		float _weatherBlendRemaining{ 0.0f };
 	};
 }

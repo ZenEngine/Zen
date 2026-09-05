@@ -26,6 +26,9 @@ namespace ZenEditor.ContentBrowser.ViewModels
     /// </summary>
     public sealed partial class AssetViewModel : ObservableObject, IDisposable, ISelectionSource
     {
+        /// <summary>このグリッドを所有する Content Browser ペイン(コマンドが親へ辿るため)。</summary>
+        public ContentBrowserViewModel? Owner { get; internal set; }
+
         public BulkObservableCollection<AssetViewItem> FilteredAssetItems { get; } = new();
         private readonly List<AssetViewItem> _sourceItems = new();
         public ObservableCollection<AssetViewItem> SelectedItems { get; } = new();
@@ -93,9 +96,12 @@ namespace ZenEditor.ContentBrowser.ViewModels
             IThumbnailService thumbnails,
             ILogService log,
             IEnumerable<IContentDropHandler>? dropHandlers = null,
-            IThumbnailGenerationService? thumbnailGeneration = null)
+            IThumbnailGenerationService? thumbnailGeneration = null,
+            IImportOptionsPrompt? importPrompt = null)
         {
             _log = log;
+            // インポート設定ダイアログ。エディタ本体が登録する。未登録(テスト/ヘッドレス)は無対話で既定/記録済み設定。
+            _importPrompt = importPrompt ?? HeadlessImportOptionsPrompt.Instance;
             _dropHandlers = dropHandlers?.ToArray() ?? Array.Empty<IContentDropHandler>();
             _assetTypeRegistry = assetTypeRegistry;
             _assetImporterRegistry = assetImporterRegistry;
@@ -725,15 +731,22 @@ namespace ZenEditor.ContentBrowser.ViewModels
         // ===== 新規作成("New > 型") =====
 
         /// <summary>現在フォルダにこの型の空アセットを新規作成して選択する(右クリック「New Asset」)。</summary>
-        public string? CreateAsset(AssetTypeDescriptor descriptor)
+        /// <summary>
+        /// 新規アセットを現在フォルダに作る。factory が作成オプションを持つなら、先に factory 自身の対話
+        /// (<see cref="IAssetFactory.ConfigureAsync"/>。例: 行構造体ピッカー)を通す。キャンセル = 作らない。
+        /// </summary>
+        public async Task<string?> CreateAssetAsync(AssetTypeDescriptor descriptor)
         {
             if (descriptor.Factory is null || _sources.IsVirtual(_currentFolder))
             {
                 StatusText = "Cannot create an asset here.";
                 return null;
             }
+            string folder = _currentFolder;
+            object? options = descriptor.Factory.CreateDefaultOptions();
+            if (!await descriptor.Factory.ConfigureAsync(options, folder)) { return null; }
 
-            string? newVirtual = _assetTools.CreateAsset((SubclassOf<Asset>)descriptor.Type, _currentFolder);
+            string? newVirtual = _assetTools.CreateAsset((SubclassOf<Asset>)descriptor.Type, folder, baseName: null, options, configure: null);
             if (newVirtual is null)
             {
                 StatusText = $"Failed to create {descriptor.DisplayName}.";
@@ -864,6 +877,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         // 同時実行を1件に制限する。重い import 中の再ドロップが同名 .znasset へ同時書き込みして
         // 「being used by another process」になるのを防ぐ(完了まで以降のドロップは無視)。
         private bool _isImporting;
+        private readonly IImportOptionsPrompt _importPrompt;
 
         public async System.Threading.Tasks.Task ImportFilesAsync(IReadOnlyList<string> paths)
         {
@@ -884,16 +898,50 @@ namespace ZenEditor.ContentBrowser.ViewModels
                 // UI スレッド上で await(外部プロセス待ちだけ非同期)。Task.Run で別スレッドに逃がすと
                 // ImportInto→TryWriteAsset(ContentDatabase 更新=UI スレッド前提)が「Call from invalid thread」になる。
                 int imported = 0, skipped = 0;
-                foreach (string path in paths)
+                bool cancelled = false;
+                // 「Import All」: 以降の同型 options へ同じ設定を複製する(型が違う=別インポータには尋ね直す)。
+                object? applyToAll = null;
+                for (int i = 0; i < paths.Count; ++i)
                 {
-                    if (await _importService.ImportIntoAsync(folder, path) is not null) { imported++; } else { skipped++; }
+                    string path = paths[i];
+                    // 設定は「前回の記録 → 既定」。設定を持たないインポータ(null)はダイアログなしで進む。
+                    object? options = _importService.CreateOptions(path);
+                    if (options != null)
+                    {
+                        if (applyToAll != null && applyToAll.GetType() == options.GetType())
+                        {
+                            options = ImportOptionsJson.Clone(applyToAll);
+                        }
+                        else
+                        {
+                            ImportPromptChoice choice = await _importPrompt.PromptAsync(new ImportPromptRequest
+                            {
+                                SourcePath = path,
+                                TargetFolderVirtual = folder,
+                                Options = options,
+                                RemainingCount = paths.Count - i - 1,
+                            });
+                            if (choice == ImportPromptChoice.Cancel)
+                            {
+                                cancelled = true;
+                                break; // 残りも取りやめ
+                            }
+                            if (choice == ImportPromptChoice.ImportAll)
+                            {
+                                applyToAll = options;
+                            }
+                        }
+                    }
+                    if (await _importService.ImportIntoAsync(folder, path, options) is not null) { imported++; } else { skipped++; }
                 }
 
                 if (imported > 0)
                 {
                     RefreshSourceItems(folder);
                 }
-                StatusText = skipped > 0 ? $"Imported {imported}, skipped {skipped}" : $"Imported {imported}";
+                StatusText = cancelled
+                    ? $"Import cancelled ({imported} imported)"
+                    : skipped > 0 ? $"Imported {imported}, skipped {skipped}" : $"Imported {imported}";
             }
             finally
             {

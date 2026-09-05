@@ -30,6 +30,9 @@ namespace zen
 	class ZNRENDERER_API SpotLightFeature final
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"SpotLightFeature" };
+
 		explicit SpotLightFeature(rhi::Device& device);
 
 		SpotLightFeature(const SpotLightFeature&) = delete;

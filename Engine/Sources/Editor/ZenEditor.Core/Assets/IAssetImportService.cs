@@ -34,17 +34,25 @@ namespace ZenEditor.Core.Assets
         AssetImportOutcome Reimport(AssetImportRecord record);
 
         /// <summary>
+        /// このソースに使うインポート設定を用意する: 台帳に前回の記録があればそれを(インポータ既定の型へ)復元、
+        /// 無ければインポータ既定。設定を持たないインポータ/未対応拡張子は null。ダイアログの初期値と、
+        /// 無対話経路(CLI 等)が「前回と同条件」で進むための共通入口。返る object は呼び出し側が自由に編集してよい。
+        /// </summary>
+        object? CreateOptions(string sourceAbsolutePath);
+
+        /// <summary>
         /// ソースをインポートし、生成アセットを .znasset として対象フォルダ(仮想)へ書き出して登録する。
         /// 成功時は新アセットの仮想パス、失敗時 null。シリアライズ(ヘッダ組み立て)はここに集約。
+        /// options は null で <see cref="CreateOptions"/> 相当(記録済み → 既定)。
         /// </summary>
-        string? ImportInto(string targetFolderVirtual, string sourceAbsolutePath);
+        string? ImportInto(string targetFolderVirtual, string sourceAbsolutePath, object? options = null);
 
         /// <summary>
         /// <see cref="ImportInto"/> の非同期版。外部インポータ(別 exe)の待機を非同期化し、UI スレッドを
         /// 塞がない。呼び出し・継続(コンテンツ索引更新)は UI スレッド上で行う前提
         /// (<see cref="ContentDatabase"/> は UI スレッド前提)。
         /// </summary>
-        System.Threading.Tasks.Task<string?> ImportIntoAsync(string targetFolderVirtual, string sourceAbsolutePath);
+        System.Threading.Tasks.Task<string?> ImportIntoAsync(string targetFolderVirtual, string sourceAbsolutePath, object? options = null);
 
         /// <summary>
         /// 既存 .znasset(実パス)を、埋め込んだソースから再インポートして<b>同一 AssetId のまま</b>その場で焼き直す。
@@ -57,7 +65,7 @@ namespace ZenEditor.Core.Assets
         /// (scene.json: ノード配置・マテリアル定義)と「出力ファイル名 → 採用仮想パス」の対応を返す。
         /// 失敗時 null。マニフェスト無しのソース(非 FBX 等)は Manifest=null で採用結果のみ返す。
         /// </summary>
-        System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath);
+        System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath, object? options = null);
 
         /// <summary>
         /// 対象フォルダの native-opaque アセット(外部ツール出力=C# で round-trip できないもの)を、
@@ -67,7 +75,7 @@ namespace ZenEditor.Core.Assets
         /// 失敗時 null。
         /// </summary>
         System.Threading.Tasks.Task<SceneReimportResult?> ReimportSceneInPlaceAsync(
-            string targetFolderVirtual, string sourceAbsolutePath);
+            string targetFolderVirtual, string sourceAbsolutePath, object? options = null);
     }
 
     /// <summary><see cref="IAssetImportService.ReimportSceneInPlaceAsync"/> の集計。</summary>
@@ -99,6 +107,8 @@ namespace ZenEditor.Core.Assets
         // シーン(FBX)のマテリアル復元+メッシュ組み立て。実装は App(Material グラフ依存)なので
         // **遅延解決**の Func で受ける — pipeline 側がこのサービスを ctor 注入するため、直接注入すると循環する。
         private readonly Func<ISceneAssetPipeline?>? _scenePipeline;
+        // インポート台帳(ソース → 取り込み先・設定・スタンプ)。無ければ記録しない(テスト等)。
+        private readonly IImportLedger? _ledger;
 
         public AssetImportService(
             IAssetImporterRegistry importers,
@@ -109,7 +119,8 @@ namespace ZenEditor.Core.Assets
             IAssetManager manager,
             ISceneMeshComposer? meshComposer = null,
             IImportGroupIndex? importGroups = null,
-            Func<ISceneAssetPipeline?>? scenePipeline = null)
+            Func<ISceneAssetPipeline?>? scenePipeline = null,
+            IImportLedger? ledger = null)
         {
             _importers = importers;
             _roots = roots;
@@ -120,6 +131,71 @@ namespace ZenEditor.Core.Assets
             _meshComposer = meshComposer;
             _importGroups = importGroups;
             _scenePipeline = scenePipeline;
+            _ledger = ledger;
+        }
+
+        public object? CreateOptions(string sourceAbsolutePath)
+        {
+            if (_importers.FindImporter(sourceAbsolutePath) is not { } importer)
+            {
+                return null;
+            }
+            return ResolveOptions(importer, sourceAbsolutePath, explicitOptions: null);
+        }
+
+        /// <summary>明示 → 台帳の記録(既定の型へ復元)→ インポータ既定、の順で設定を決める。</summary>
+        private object? ResolveOptions(IAssetImporter importer, string sourceAbsolutePath, object? explicitOptions)
+        {
+            if (explicitOptions != null)
+            {
+                return explicitOptions;
+            }
+            object? defaults = importer.CreateDefaultOptions();
+            if (defaults != null && _ledger != null && _ledger.TryGet(sourceAbsolutePath, out ImportLedgerEntry entry))
+            {
+                return ImportOptionsJson.Deserialize(entry.OptionsJson, defaults);
+            }
+            return defaults;
+        }
+
+        /// <summary>成功したインポートを台帳へ記録する(スタンプは今のソース内容)。</summary>
+        private void RecordLedger(string sourceAbsolutePath, string targetFolderVirtual, bool isScene,
+            object? options, string primaryAssetVirtual = "")
+        {
+            if (_ledger == null)
+            {
+                return;
+            }
+            var entry = new ImportLedgerEntry
+            {
+                Source = sourceAbsolutePath,
+                TargetFolder = targetFolderVirtual,
+                PrimaryAsset = primaryAssetVirtual,
+                IsScene = isScene,
+                OptionsJson = ImportOptionsJson.Serialize(options),
+                ImportedAtUtc = DateTime.UtcNow,
+            };
+            if (entry.TryStamp())
+            {
+                _ledger.Record(entry);
+            }
+        }
+
+        /// <summary>シーン取り込みの配置先: 既定は &lt;対象&gt;/&lt;ソース名&gt;(Import Into Level と同じ規約)。設定で対象直下へ。</summary>
+        private string ResolveSceneFolder(string targetFolderVirtual, string sourceAbsolutePath, object? options)
+        {
+            if (options is SceneImportOptions { CreateSubfolder: false })
+            {
+                return targetFolderVirtual;
+            }
+            string baseName = Path.GetFileNameWithoutExtension(sourceAbsolutePath);
+            string folderVirtual = targetFolderVirtual + "/" + baseName;
+            if (!_content.FolderExists(folderVirtual)
+                && !_content.TryCreateFolder(targetFolderVirtual, baseName, out folderVirtual))
+            {
+                folderVirtual = targetFolderVirtual; // 作れなければ対象直下(致命ではない)
+            }
+            return folderVirtual;
         }
 
         public AssetImportOutcome Import(string sourceAbsolutePath, object? options = null)
@@ -151,12 +227,13 @@ namespace ZenEditor.Core.Assets
             return Run(importer, abs, record.Options);
         }
 
-        public string? ImportInto(string targetFolderVirtual, string sourceAbsolutePath)
+        public string? ImportInto(string targetFolderVirtual, string sourceAbsolutePath, object? options = null)
         {
             if (!File.Exists(sourceAbsolutePath) || _importers.FindImporter(sourceAbsolutePath) is not { } importer)
             {
                 return null;
             }
+            options = ResolveOptions(importer, sourceAbsolutePath, options);
             // 外部インポータ: ツールが出力ディレクトリへ .znasset(native フォーマット)を 1 個以上生成する。
             // 生成物を**すべて**対象フォルダへ採用する(FBX のノード分割で 1 ソース→多アセットになる。
             // C# で再シリアライズしない。payload/bulk は native が書く)。
@@ -165,33 +242,44 @@ namespace ZenEditor.Core.Assets
                 ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
                 {
                     SourcePath = sourceAbsolutePath,
-                    Options = importer.CreateDefaultOptions(),
+                    Options = options,
                 });
                 if (!RunExternal(cmd).Success)
                 {
                     return null;
                 }
-                return AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, sourcePath: sourceAbsolutePath);
+                string? first = AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, sourcePath: sourceAbsolutePath);
+                if (first != null)
+                {
+                    RecordLedger(sourceAbsolutePath, targetFolderVirtual, isScene: true, options);
+                }
+                return first;
             }
 
             // インプロセス: 生成 Asset を C# シリアライズして書き出す(単一アセット・ソース名を使う)。
             string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
-            AssetImportOutcome outcome = Import(sourceAbsolutePath);
+            AssetImportOutcome outcome = Import(sourceAbsolutePath, options);
             if (!outcome.Success || outcome.Result.Assets.Count == 0)
             {
                 return null;
             }
             string editorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourceAbsolutePath });
             byte[] bytes = _serializer.Write(outcome.Result.Assets[0], AssetId.New(), editorMetadata);
-            return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
+            if (!_content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual))
+            {
+                return null;
+            }
+            RecordLedger(sourceAbsolutePath, targetFolderVirtual, isScene: false, options, primaryAssetVirtual: newVirtual);
+            return newVirtual;
         }
 
-        public async System.Threading.Tasks.Task<string?> ImportIntoAsync(string targetFolderVirtual, string sourceAbsolutePath)
+        public async System.Threading.Tasks.Task<string?> ImportIntoAsync(string targetFolderVirtual, string sourceAbsolutePath, object? options = null)
         {
             if (!File.Exists(sourceAbsolutePath) || _importers.FindImporter(sourceAbsolutePath) is not { } importer)
             {
                 return null;
             }
+            options = ResolveOptions(importer, sourceAbsolutePath, options);
             // 外部インポータ(別 exe): プロセス待機を非同期化して UI を塞がない。生成物の採用(TryWriteAsset=
             // コンテンツ索引更新)は await 継続として UI スレッド上で行う(ContentDatabase は UI スレッド前提)。
             if (importer is IExternalAssetImporter external)
@@ -199,7 +287,7 @@ namespace ZenEditor.Core.Assets
                 ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
                 {
                     SourcePath = sourceAbsolutePath,
-                    Options = importer.CreateDefaultOptions(),
+                    Options = options,
                 });
                 if (!(await RunExternalAsync(cmd)).Success)
                 {
@@ -215,14 +303,8 @@ namespace ZenEditor.Core.Assets
                 ISceneAssetPipeline? pipeline = manifest != null ? _scenePipeline?.Invoke() : null;
                 if (manifest != null && pipeline != null)
                 {
-                    // Import Into Level と同じフォルダ規約(<対象フォルダ>/<FBX名>)。作れなければ対象直下。
-                    string baseName = Path.GetFileNameWithoutExtension(sourceAbsolutePath);
-                    string folderVirtual = targetFolderVirtual + "/" + baseName;
-                    if (!_content.FolderExists(folderVirtual)
-                        && !_content.TryCreateFolder(targetFolderVirtual, baseName, out folderVirtual))
-                    {
-                        folderVirtual = targetFolderVirtual;
-                    }
+                    // Import Into Level と同じフォルダ規約(<対象フォルダ>/<FBX名>。設定で対象直下)。
+                    string folderVirtual = ResolveSceneFolder(targetFolderVirtual, sourceAbsolutePath, options);
                     var adopted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     AdoptProducedAssets(cmd.OutputDirectory, folderVirtual, adopted,
                         deleteOutputDirectory: false, sourcePath: sourceAbsolutePath);
@@ -232,27 +314,35 @@ namespace ZenEditor.Core.Assets
                         Manifest = manifest,
                         AdoptedAssets = adopted,
                         TempDirectory = cmd.OutputDirectory,
+                        Options = options,
                     };
                     await pipeline.ComposeAsync(outcome, sourceAbsolutePath, folderVirtual, progress: null);
+                    RecordLedger(sourceAbsolutePath, folderVirtual, isScene: true, options);
                     return folderVirtual;
                 }
-                return AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, sourcePath: sourceAbsolutePath);
+                string? first = AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, sourcePath: sourceAbsolutePath);
+                if (first != null)
+                {
+                    RecordLedger(sourceAbsolutePath, targetFolderVirtual, isScene: true, options);
+                }
+                return first;
             }
 
             // インプロセスは高速なので同期版に委譲(UI スレッド上で実行)。
-            return ImportInto(targetFolderVirtual, sourceAbsolutePath);
+            return ImportInto(targetFolderVirtual, sourceAbsolutePath, options);
         }
 
-        public async System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath)
+        public async System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath, object? options = null)
         {
             if (!File.Exists(sourceAbsolutePath) || _importers.FindImporter(sourceAbsolutePath) is not IExternalAssetImporter external)
             {
                 return null;
             }
+            options = ResolveOptions(external, sourceAbsolutePath, options);
             ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
             {
                 SourcePath = sourceAbsolutePath,
-                Options = external.CreateDefaultOptions(),
+                Options = options,
             });
             if (!(await RunExternalAsync(cmd)).Success)
             {
@@ -272,26 +362,31 @@ namespace ZenEditor.Core.Assets
             var adopted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, adopted, deleteOutputDirectory: false,
                 sourcePath: sourceAbsolutePath);
+            // 呼び出し側(Import Into Level)は続けて Compose するが、台帳は「このフォルダへこの設定で」を
+            // ここで確定してよい(合成の失敗はログで別途見える)。
+            RecordLedger(sourceAbsolutePath, targetFolderVirtual, isScene: true, options);
             return new SceneImportOutcome
             {
                 Manifest = manifest,
                 AdoptedAssets = adopted,
                 TempDirectory = cmd.OutputDirectory,
+                Options = options,
             };
         }
 
         public async System.Threading.Tasks.Task<SceneReimportResult?> ReimportSceneInPlaceAsync(
-            string targetFolderVirtual, string sourceAbsolutePath)
+            string targetFolderVirtual, string sourceAbsolutePath, object? options = null)
         {
             if (!File.Exists(sourceAbsolutePath)
                 || _importers.FindImporter(sourceAbsolutePath) is not IExternalAssetImporter external)
             {
                 return null;
             }
+            options = ResolveOptions(external, sourceAbsolutePath, options);
             ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
             {
                 SourcePath = sourceAbsolutePath,
-                Options = external.CreateDefaultOptions(),
+                Options = options,
             });
             if (!(await RunExternalAsync(cmd)).Success)
             {
@@ -332,6 +427,7 @@ namespace ZenEditor.Core.Assets
                     Manifest = manifest,
                     AdoptedAssets = new Dictionary<string, string>(),
                     TempDirectory = cmd.OutputDirectory,
+                    Options = options,
                 };
 
                 // Skeleton/AnimClip 関係(clip→既定骨格)の索引記録用(AdoptProducedAssets と同じ契約:
@@ -442,6 +538,8 @@ namespace ZenEditor.Core.Assets
             {
                 try { Directory.Delete(cmd.OutputDirectory, recursive: true); } catch (IOException) { }
             }
+            // 台帳: 取り込み先はこのフォルダ・設定はこの options・スタンプは今の内容(外部更新検知の基準を更新)。
+            RecordLedger(sourceAbsolutePath, targetFolderVirtual, isScene: true, options);
             return result;
         }
 
@@ -488,7 +586,9 @@ namespace ZenEditor.Core.Assets
                 return false; // ソース欠落(relink 要)
             }
 
-            AssetImportOutcome outcome = Import(info.Source);
+            // 設定は台帳の記録(前回と同条件)→ 既定。Import(source) は null を「既定」と解釈するので明示的に解決する。
+            object? options = CreateOptions(info.Source);
+            AssetImportOutcome outcome = Import(info.Source, options);
             if (!outcome.Success || outcome.Result.Assets.Count == 0)
             {
                 return false;
@@ -509,6 +609,11 @@ namespace ZenEditor.Core.Assets
             // 差し替え、dirty を解除し、Saved 発火でランタイムのホットリロードへ繋ぐ
             // (これが無いと、開いているエディタ/ランタイムは古いままになる)。
             _manager.NotifyExternalOverwrite(header.AssetId, reimported);
+            // 台帳のスタンプを今の内容へ(外部更新検知の基準)。取り込み先/生成物は既存記録を引き継ぐ。
+            if (_ledger != null && _ledger.TryGet(info.Source, out ImportLedgerEntry entry))
+            {
+                RecordLedger(info.Source, entry.TargetFolder, isScene: false, options, primaryAssetVirtual: entry.PrimaryAsset);
+            }
             return true;
         }
 

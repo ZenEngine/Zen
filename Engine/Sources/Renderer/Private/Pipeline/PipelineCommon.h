@@ -1,0 +1,155 @@
+#pragma once
+// パイプライン共通(組み込みステージが共有する CVar・純関数ヘルパ・ライティング定数の充填)。
+// RenderPipeline.md §3。ここに置くのは「複数ステージが読む」ものだけ(1 ステージ専用の CVar は各 .cpp)。
+#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include "InternalProducts.h"
+#include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Math/Vector3.h>
+#include <Passes/DeferredLighting.PsDeferredLighting.g.h> // gLightingConstantsCB(ライティング/フォグ/水/プローブが共有)
+#include "../Shadow/CascadedShadowRenderer.h" // ShadowOutput::kCascadeCount
+#include "../Shadow/LocalShadowRenderer.h"    // LocalShadowOutput::kMaxShadowedSpots / kPointFaces
+#include <cstdint>
+
+namespace zen
+{
+	class ProbeBakePass;
+	class RenderView;
+
+	namespace shadergen = generated::targets::windows_dx12;
+
+	// ---- 共有 CVar(定義は PipelineCommon.cpp)----
+	extern CVarInt GCVarHzbMip;
+	extern CVarInt GCVarAutoExposure;
+	extern CVarFloat GCVarExposureCompensation;
+	extern CVarInt GCVarSkyLight;
+	extern CVarInt GCVarSsaoQuality;
+	extern CVarInt GCVarSsr;
+	extern CVarInt GCVarDecal;
+	extern CVarInt GCVarSss;
+	extern CVarInt GCVarShadow;
+	extern CVarInt GCVarShadowMeshlet;
+	extern CVarFloat GCVarShadowMeshletLodError;
+	extern CVarInt GCVarShadowMeshletAsync;
+	extern CVarInt GCVarShadowMeshletOcclusion;
+	extern CVarInt GCVarVisBuffer;
+	extern CVarFloat GCVarVisBufferLodError;
+	extern CVarInt GCVarVisBufferOcclusion;
+	extern CVarInt GCVarVisBufferOcclusionDebug;
+	extern CVarInt GCVarVisBufferOcclusionTwoPhase;
+	extern CVarInt GCVarVisBufferOcclusionMinTexels;
+	extern CVarInt GCVarVisBufferClusterLod;
+	extern CVarInt GCVarVisBufferSwRaster;
+	extern CVarFloat GCVarVisBufferSwPixelThreshold;
+	extern CVarInt GCVarBloom;
+	extern CVarInt GCVarDof;
+	extern CVarFloat GCVarDofFocusDistance;
+	extern CVarFloat GCVarDofFStop;
+	extern CVarFloat GCVarDofFocalLength;
+	extern CVarInt GCVarDofDebugView;
+	extern CVarInt GCVarDofTemporal;
+	extern CVarInt GCVarDofScatter;
+	extern CVarInt GCVarMotionBlur;
+	extern CVarFloat GCVarMotionBlurShutter;
+	extern CVarInt GCVarMotionBlurDebugView;
+	extern CVarInt GCVarOcean;
+	extern CVarInt GCVarOceanResolution;
+	extern CVarInt GCVarOceanDebugView;
+	extern CVarInt GCVarOceanForward;
+	extern CVarInt GCVarOceanQuality;
+	extern CVarInt GCVarOceanHiZ;
+	extern CVarInt GCVarOceanAerialPerspective;
+	extern CVarFloat GCVarShadowDistance;
+	extern CVarInt GCVarShadowVisualize;
+	extern CVarInt GCVarShadowSdsm;
+	extern CVarInt GCVarShadowSdsmGpu;
+	extern CVarInt GCVarDebugLightingSpheres;
+	extern CVarInt GCVarAA;
+	extern CVarInt GCVarPathTracer;
+	extern CVarInt GCVarPathTracerBounces;
+	extern CVarFloat GCVarPathTracerClamp;
+	extern CVarInt GCVarHistoryDebug;
+	extern CVarInt GCVarCloudForceScene;
+	extern CVarInt GCVarVolumetricFog;
+	extern CVarInt GCVarFogDebugView;
+	extern CVarInt GCVarVolumetricClouds;
+	extern CVarInt GCVarClusteredLighting;
+	extern CVarInt GCVarSelectionOutline;
+	extern CVarInt GCVarGiShowProbes;
+
+	/** 任意成果の読み(不在は既定値=「その機能 Off」)。 */
+	template<class Tag>
+	[[nodiscard]] typename Tag::Type OptionalProduct(const RenderPipelineContext& ctx)
+	{
+		const typename Tag::Type* value{ ctx.TryRead<Tag>() };
+		return value != nullptr ? *value : typename Tag::Type{};
+	}
+
+	/** アンチエイリアシングのモード(単一ノブ r.AA)。 */
+	enum class AaMode : int32_t
+	{
+		Off = 0,
+		Taa = 1,
+		Fxaa = 2,
+	};
+	[[nodiscard]] AaMode GetAaMode();
+
+	/** 正射影ビューか(m[11]==0。GridPass/スカイ/雲と同じ判定)。 */
+	[[nodiscard]] bool IsOrthographicView(const RenderView& view);
+
+	/** view の ViewMode → DebugViewMode 値(0 = 通常描画=可視化なし)。 */
+	[[nodiscard]] int32_t DebugViewValueFromViewMode(ViewMode mode) noexcept;
+
+	/**
+	* ライティング PS(DeferredLighting.slang)のシャドウ関連 CPU 設定値。メインのライティングパスと
+	* ReflectionProbe キャプチャ内のミニライティング/フォグ/水が同じ充填関数を使う。
+	*/
+	struct ShadowLightingParams final
+	{
+		float normalBiasScale{ 0.0f };
+		float distance{ 0.0f };
+		float invResolution{ 0.0f };
+		uint32_t debugCascades{ 0 };
+		float spotInvResolution{ 0.0f };
+		float spotNormalOffset{ 0.0f };
+		float spotNearZ{ 0.05f };
+		float pointBias{ 0.0f };
+	};
+
+	[[nodiscard]] ShadowLightingParams MakeShadowLightingParams(CascadedShadowRenderer& csm,
+		LocalShadowRenderer& local, uint32_t debugCascades);
+
+	/** シャドウマップの SRV(パスの Read 宣言を registry で解決したもの)。未使用は 0xFFFFFFFF。 */
+	struct ShadowLightingSrvs final
+	{
+		uint32_t cascades[ShadowOutput::kCascadeCount]{
+			rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex };
+		uint32_t fit{ rhi::InvalidBindlessIndex };
+		uint32_t spots[LocalShadowOutput::kMaxShadowedSpots]{
+			rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex };
+		uint32_t points[LocalShadowOutput::kPointFaces]{
+			rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex,
+			rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex };
+	};
+
+	void FillShadowLightingConstants(shadergen::gLightingConstantsCB& constants, const ShadowOutput& sunShadow,
+		const LocalShadowOutput& localShadow, const ShadowLightingSrvs& srvs, const ShadowLightingParams& params);
+
+	/** 適応プローブボリューム GI(gi.bakevolume)のライティング定数(ビュー非依存。キャプチャとも共有)。 */
+	struct ProbeVolumeLightingParams final
+	{
+		uint32_t indexGridSrv{ rhi::InvalidBindlessIndex }; // 無効 = 未ベイク(空 SH のまま)
+		uint32_t indexGridOffset{ 0 };
+		uint32_t brickMetaSrv{ rhi::InvalidBindlessIndex };
+		uint32_t brickMetaOffset{ 0 };
+		uint32_t poolSrv{ rhi::InvalidBindlessIndex };
+		Vector3f gridOrigin{ 0.0f, 0.0f, 0.0f };
+		float cellSize{ 1.0f };
+		float normalBias{ 0.0f };
+		uint32_t gridCount[3]{ 0, 0, 0 };
+	};
+
+	[[nodiscard]] ProbeVolumeLightingParams MakeProbeVolumeLightingParams(const ProbeBakePass& bake);
+	void FillProbeVolumeLightingConstants(shadergen::gLightingConstantsCB& constants, const ProbeVolumeLightingParams& params);
+}

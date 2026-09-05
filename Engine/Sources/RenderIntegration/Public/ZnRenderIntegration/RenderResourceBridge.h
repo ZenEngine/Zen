@@ -11,6 +11,9 @@ namespace zen
 	class RenderMeshSystem;
 	class RenderScene;
 	class RenderTextureSystem;
+	class RenderTerrainSystem;
+	class ResTerrain;
+	class TerrainRenderResource;
 	class ResMaterial;
 	class ResSkinnedMesh;
 	class ResStaticMesh;
@@ -39,7 +42,7 @@ namespace zen
 	{
 	public:
 		RenderResourceBridge(ResourceManager& resources, RenderScene& scene,
-			RenderTextureSystem& renderTextures, RenderMeshSystem& renderMeshes);
+			RenderTextureSystem& renderTextures, RenderMeshSystem& renderMeshes, RenderTerrainSystem& renderTerrains);
 		~RenderResourceBridge();
 
 		RenderResourceBridge(const RenderResourceBridge&) = delete;
@@ -62,6 +65,12 @@ namespace zen
 		[[nodiscard]] uint32_t ResolveTextureCube(const ResTextureCube& texture);
 
 		/**
+		* 地形 CPU データ(product view + bulk)→ GPU 実体(Guid+世代キャッシュ。全シーン共有)。層テクスチャは
+		* ここで bindless index へ解決する(未ロードの層は無効 index=シェーダが定数色)。データ無し/生成失敗は nullptr。
+		*/
+		[[nodiscard]] const TerrainRenderResource* ResolveTerrain(const ResTerrain& terrain);
+
+		/**
 		* マテリアル → 描画結線 {PSO, パラメータオフセット, RT 近似}(Guid キャッシュ・SRV 焼き込み込み)。
 		* キーは material.SourceGuid()(他の Resolve* と同じ=Res から引く。ResourceManager が Serialize 前に設定済み)。
 		*/
@@ -73,6 +82,7 @@ namespace zen
 		//--- hot-reload(retire へ移すのみ。true = エントリがあった=呼び側が使用箇所を再バインドする)。
 		bool InvalidateMesh(const Guid& guid);
 		bool InvalidateSkinnedMesh(const Guid& guid);
+		bool InvalidateTerrain(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
 		/** 全世代 retire(reload の即時回収。新世代は次の Resolve で常駐する)。 */
 		void InvalidateTexture(const Guid& guid);
@@ -84,6 +94,7 @@ namespace zen
 		ResourceManager& _resources;          // メッシュ解決のキー/データ引き(Res* の identity+view)
 		RenderTextureSystem& _renderTextures; // 非所有(RenderSystem が所有・全シーン共有)
 		RenderMeshSystem& _renderMeshes;      // 非所有(RenderSystem が所有・全シーン共有)
+		RenderTerrainSystem& _renderTerrains; // 非所有(同上。地形ノードのテクスチャ/トポロジ/param)
 		std::unique_ptr<TextureResidency> _textures;
 		std::unique_ptr<MaterialBindingCache> _materials;
 	};

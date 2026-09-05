@@ -6,7 +6,7 @@ using ZenEditor.Primitives;
 namespace ZenEditor.UI
 {
     /// <summary>
-    /// アセットエディタ共通のシェルフ(最上段 34px)。固定部 = Save(<see cref="IsDirty"/> で活性+●)と
+    /// アセットエディタ共通のシェルフ(最上段 34px)。固定部 = Save(<see cref="IsDirty"/> で活性。未保存印はタブ見出し側)と
     /// Browse(<see cref="EditorUI.RevealAsset"/> 経由でコンテンツブラウザ表示)。
     /// エディタ固有のボタンは <see cref="ShelfContent"/> に足す —— 全アセットエディタでこれを使い、
     /// 保存/表示の操作系を同型にする。

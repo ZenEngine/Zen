@@ -1,0 +1,20 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tk="clr-namespace:ZenEditor.Controls.Tracks">
+    <!-- TrackHeaderView(行見出し列)の既定テーマ。行の縞・選択・区切りは TrackAreaView と同じキーを引いて横に揃える。 -->
+    <ControlTheme x:Key="{x:Type tk:TrackHeaderView}" TargetType="tk:TrackHeaderView">
+        <Setter Property="Background" Value="{DynamicResource ZenControlsFieldBackgroundBrush}" />
+        <Setter Property="RowAltBrush" Value="{DynamicResource ZenControlsRowAltBrush}" />
+        <Setter Property="GroupRowBrush" Value="{DynamicResource ZenControlsGroupRowBrush}" />
+        <Setter Property="SelectedRowBrush" Value="{DynamicResource ZenControlsRowSelectedBrush}" />
+        <Setter Property="HoverRowBrush" Value="{DynamicResource ZenControlsRowHoverBrush}" />
+        <Setter Property="GridBrush" Value="{DynamicResource ZenControlsGridLineBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource ZenControlsForegroundBrush}" />
+        <Setter Property="DimForeground" Value="{DynamicResource ZenControlsDimForegroundBrush}" />
+        <Setter Property="ToggleActiveBrush" Value="{DynamicResource ZenControlsAccentBrush}" />
+        <Setter Property="ErrorBrush" Value="{DynamicResource ZenControlsInvalidBrush}" />
+        <Setter Property="WarningBrush" Value="{DynamicResource ZenControlsHighlightBrush}" />
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="Cursor" Value="Arrow" />
+    </ControlTheme>
+</ResourceDictionary>

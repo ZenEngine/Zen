@@ -25,10 +25,17 @@ namespace zen
 		Vector3f cameraForward{};                     // 前方(単位)
 		Vector3f cameraRight{};                       // 右(単位)
 		Vector3f cameraUp{};                          // 上(単位)
-		float tanHalfFovX{ 0.0f };                    // tan(水平 FoV/2)
-		float tanHalfFovY{ 0.0f };                    // tan(垂直 FoV/2)
-		float nearPlane{ 0.0f };                      // カメラ near
+		float tanHalfFovX{ 0.0f };                    // tan(水平 FoV/2)(透視のみ)
+		float tanHalfFovY{ 0.0f };                    // tan(垂直 FoV/2)(透視のみ)
+		float nearPlane{ 0.0f };                      // カメラ near(透視: 深度線形化 near/depth の near)
 		Vector3f lightDirection{ 0.0f, -1.0f, 0.0f }; // 光の進行方向(正規化不要)
+		// 正射影(OrthographicReverseRh)。スライスの断面は距離不変の矩形(halfWidth × halfHeight)で、
+		// ビュー距離 = orthoFar - depth × (orthoFar - orthoNear)(orthoNear は負にもなる = カメラ平面の背後)。
+		bool orthographic{ false };
+		float orthoHalfWidth{ 0.0f };
+		float orthoHalfHeight{ 0.0f };
+		float orthoNear{ 0.0f };
+		float orthoFar{ 0.0f };
 	};
 
 	struct ShadowCascadeFitSettings final
@@ -49,8 +56,9 @@ namespace zen
 	};
 
 	/**
-	* reverse-Z 透視の RenderView からカメラ基底・near・tanHalf を取り出して CascadeFitParams を作る。
-	* near は RenderView::NearPlane() を使う(行列からの近平面逆算に頼らない)。射影/ライトが不正なら false。
+	* RenderView からカメラ基底・near・tanHalf(透視)または半幅/半高/near/far(正射影 = m[11]==0)を
+	* 取り出して CascadeFitParams を作る。near は RenderView::NearPlane() を使う(行列からの近平面逆算に
+	* 頼らない)。射影/ライトが不正なら false。
 	*/
 	[[nodiscard]] bool BuildCascadeFitParams(const RenderView& mainView, const Vector3f& lightDirection,
 		CascadeFitParams& outParams);

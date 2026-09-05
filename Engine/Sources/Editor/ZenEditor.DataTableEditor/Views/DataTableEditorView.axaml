@@ -1,0 +1,94 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.DataTableEditor.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.DataTableEditor.Views.DataTableEditorView"
+             x:DataType="vm:DataTableEditorViewModel">
+
+  <UserControl.KeyBindings>
+    <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}" />
+  </UserControl.KeyBindings>
+
+  <Grid RowDefinitions="Auto,Auto,*,Auto">
+
+    <!-- シェルフ: アセットエディタ共通(Save + ● + Browse)。 -->
+    <ui:AssetEditorShelf Grid.Row="0"
+                         IsDirty="{Binding IsDirty}"
+                         SaveCommand="{Binding SaveCommand}"
+                         TargetAsset="{Binding AssetId}">
+      <ui:AssetEditorShelf.ShelfContent>
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding RowStructText}" Opacity="0.6" VerticalAlignment="Center" />
+        </StackPanel>
+      </ui:AssetEditorShelf.ShelfContent>
+    </ui:AssetEditorShelf>
+
+    <!-- ツールバー: 行操作。 -->
+    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" Margin="8,4" VerticalAlignment="Center">
+      <Button x:Name="AddRowButton" Content="Add Row" Command="{Binding AddRowCommand}" ToolTip.Tip="Insert a new row after the selection" />
+      <Button Content="Duplicate" Command="{Binding DuplicateRowCommand}" ToolTip.Tip="Duplicate the selected row" />
+      <Button Content="Remove" Command="{Binding RemoveSelectedRowsCommand}" ToolTip.Tip="Remove the selected rows" />
+      <Button Content="▲" Command="{Binding MoveRowUpCommand}" ToolTip.Tip="Move the selected row up" />
+      <Button Content="▼" Command="{Binding MoveRowDownCommand}" ToolTip.Tip="Move the selected row down" />
+      <TextBlock Text="Double-click a cell to edit. Values are validated by the column type." Opacity="0.5" VerticalAlignment="Center" Margin="12,0,0,0" />
+    </StackPanel>
+
+    <!-- 本体: グリッド | 列パネル。 -->
+    <Grid Grid.Row="2" ColumnDefinitions="*,4,260">
+      <TreeDataGrid x:Name="Grid" Grid.Column="0"
+                    Source="{Binding Source}"
+                    CanUserResizeColumns="True"
+                    CanUserSortColumns="False"
+                    ShowColumnHeaders="True" />
+
+      <GridSplitter Grid.Column="1" Width="4" Background="{DynamicResource ZenControlsBorderBrush}" />
+
+      <Grid Grid.Column="2" RowDefinitions="Auto,*,Auto,Auto">
+        <Border Grid.Row="0" Background="{DynamicResource ZenControlsFieldBackgroundBrush}" Height="24">
+          <TextBlock Text="Columns" Opacity="0.6" VerticalAlignment="Center" Margin="8,0" />
+        </Border>
+
+        <ListBox x:Name="ColumnList" Grid.Row="1"
+                 ItemsSource="{Binding Columns}"
+                 SelectedItem="{Binding SelectedColumn, Mode=TwoWay}">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:DataTableColumnItem">
+              <Grid ColumnDefinitions="*,90" RowDefinitions="Auto,Auto" Margin="0,2">
+                <TextBox Grid.Row="0" Grid.Column="0" Margin="0,0,4,0"
+                         Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                         IsReadOnly="{Binding !CanEditSchema}"
+                         Watermark="Column name" />
+                <ComboBox Grid.Row="0" Grid.Column="1" IsEnabled="{Binding CanEditSchema}"
+                          ItemsSource="{Binding TypeChoices}"
+                          SelectedItem="{Binding Type, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+                <TextBox Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,2,0,0"
+                         Text="{Binding Default, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                         Watermark="Default value for new rows" FontSize="11" />
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="4" Margin="4" IsEnabled="{Binding CanEditColumns}">
+          <Button Content="◀" Command="{Binding MoveColumnLeftCommand}" ToolTip.Tip="Move the selected column left" />
+          <Button Content="▶" Command="{Binding MoveColumnRightCommand}" ToolTip.Tip="Move the selected column right" />
+          <Button x:Name="RemoveColumnButton" Content="Remove Column" Command="{Binding RemoveSelectedColumnCommand}" />
+        </StackPanel>
+
+        <Grid Grid.Row="3" ColumnDefinitions="*,80,Auto" Margin="4" IsVisible="{Binding CanEditColumns}">
+          <TextBox Grid.Column="0" Text="{Binding NewColumnName, Mode=TwoWay}" Watermark="New column" Margin="0,0,4,0" />
+          <ComboBox Grid.Column="1" ItemsSource="{Binding TypeChoices}" SelectedItem="{Binding NewColumnType, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+          <Button x:Name="AddColumnButton" Grid.Column="2" Content="Add" Command="{Binding AddColumnCommand}" Margin="4,0,0,0" />
+        </Grid>
+      </Grid>
+    </Grid>
+
+    <!-- ステータス行。 -->
+    <Border Grid.Row="3" Background="{DynamicResource ZenControlsFieldBackgroundBrush}" Height="22">
+      <TextBlock Text="{Binding StatusText}" Opacity="0.6" VerticalAlignment="Center" Margin="8,0" />
+    </Border>
+  </Grid>
+</UserControl>

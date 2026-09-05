@@ -13,6 +13,8 @@ namespace ZenEditor.Core.Assets
         [ZnProperty] public string Name { get; set; } = string.Empty;
         [ZnProperty] public List<ComponentRecord> Components { get; set; } = new();
         [ZnProperty] public List<EntityRecord> Children { get; set; } = new();
+        /// <summary>永続の可視フラグ(<see cref="Entity.Visible"/>)。旧ファイルは省略 = true。</summary>
+        [ZnProperty] public bool Visible { get; set; } = true;
     }
 
     /// <summary>コンポーネント 1 個の永続形。Fields は <see cref="StructValueTaggedCodec"/> の ZTBS
@@ -54,7 +56,7 @@ namespace ZenEditor.Core.Assets
 
         private static EntityRecord CaptureEntity(Entity entity, TypeRegistry schema)
         {
-            var record = new EntityRecord { Id = entity.Id.Value, Name = entity.Name };
+            var record = new EntityRecord { Id = entity.Id.Value, Name = entity.Name, Visible = entity.Visible };
             foreach (ComponentInstance component in entity.Components)
             {
                 if (component.DerivedFrom != null)
@@ -99,7 +101,7 @@ namespace ZenEditor.Core.Assets
 
         private static Entity HydrateEntity(EntityRecord record, EntityFactory factory)
         {
-            var entity = new Entity(record.Name) { Id = new EntityId(record.Id) };
+            var entity = new Entity(record.Name) { Id = new EntityId(record.Id), Visible = record.Visible };
             foreach (ComponentRecord componentRecord in record.Components)
             {
                 ComponentInstance? component = factory.CreateComponent(componentRecord.TypeName);

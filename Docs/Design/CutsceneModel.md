@@ -148,6 +148,17 @@ Zen の既存原則 —— **編集=C#、評価=エンジン純関数、書き�
 
 ## 3. 実装順
 
+**進捗(2026-09-05)**: 2(product 型)・6(cook)・7(エディタ MVP のうち編集 UI)が実装済み。ランタイム側(3〜5・8)は未着手。
+- product 宣言 = `Engine/Public/ZnEngine/Assets/Products/SequenceProduct.h`(ZNSTRUCT(Product, CsWriter)。本文の 'SEQP' に相当。
+  アセット型 ID は `kSequenceAssetTypeId` 'SEQN' で、ソースと product は同じ ID = 封筒の IsProduct で区別)。
+  span 要素はネスト span を持てないので、track → curve → key は索引範囲(curveStart / keyStart+keyCount)で平坦化。
+- 編集表現 = `ZenEditor.Sequence/SequenceAsset.cs`(ZTFS。固定 6 種のトラックをリストで持つ・バインディング参照は Guid)。
+  cook = `SequenceCooker`(名前 → FNV-1a、Guid → u16 slot、キー正規化、カメラカット重なり詰め、write manifest、Import 宣言)。
+- エディタ = `ZenEditor.SequenceEditor`(SequenceDocument = 編集表現 ↔ Controls の Tracks/Curves 状態の写し・全体スナップショット Undo、
+  VM = 時計/保存/行メニュー、View = 見出し列 + ルーラ + ドープシート + カーブエディタ + 再生バー)。
+  Possessable の `BindingGuid` は編集表現側で採番済みだが、レベル側 `SequenceBindingComponent` はランタイム実装時に足す(§2-3)。
+  プレビュー IPC(§2-10)は評価器実装後。
+
 1. 本文書の合意
 2. **型設計**: SequenceProduct(ZPRB: rate/duration/BindingSlot[]/Track[]/write manifest)+
    SequencePlayRequest/Handle/EvalInput/EvalOutput/tick 位相(§2 の契約を型に落とす)

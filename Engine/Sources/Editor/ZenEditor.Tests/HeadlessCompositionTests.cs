@@ -32,7 +32,8 @@ namespace ZenEditor.Tests
         }
 
         /// <summary>
-        /// ヘッドレス合成(DataModules のビルトイン型 + ドメインモジュール = CLI の ContentDomainModules と同型)で、
+        /// ヘッドレス合成(DataModules のビルトイン型 + ドメインモジュール。CLI は同じものを
+        /// <c>ModuleDiscovery.Discover(ModuleKind.Runtime)</c> の自己登録で集める)で、
         /// 貢献を回すと型/importer が載ることを保証。型登録は eager factory → **Contribute 時**へ移行済。
         /// Texture は独立ドメイン(<c>ZenEditor.Texture.TextureModule</c>)= DataModules には**含まれない**ことも同時に示す。
         /// </summary>
@@ -41,10 +42,11 @@ namespace ZenEditor.Tests
         {
             var services = new ServiceCollection();
             ModuleManager.RegisterAll(services, DataModules.Create());
-            // ドメインモジュール(CLI の CliComposition.ContentDomainModules と同じく明示登録)。
+            // ドメインモジュール(CLI の ModuleDiscovery(Runtime) が拾うものをテストでは明示登録)。
             ModuleManager.RegisterAll(services, new IModule[]
             {
                 new ZenEditor.Texture.TextureModule(),
+                new ZenEditor.Terrain.TerrainModule(),
                 new ZenEditor.Mesh.MeshModule(),
                 new ZenEditor.UiLayout.UiLayoutModule(),
             });
@@ -63,10 +65,13 @@ namespace ZenEditor.Tests
             Assert.True(types.TryGetType(typeof(SkinnedMeshAsset), out _));  // BuiltinAssetTypesModule
             Assert.True(types.TryGetType(typeof(UiLayoutAsset), out _));     // BuiltinAssetTypesModule
             Assert.True(types.TryGetType(typeof(Texture2DAsset), out _));    // TextureModule(独立ドメイン)
+            Assert.True(types.TryGetType(typeof(TerrainAsset), out _));      // TerrainModule(独立ドメイン)
 
             var importers = provider.GetRequiredService<IAssetImporterRegistry>();
             Assert.NotNull(importers.FindImporter("foo.fbx")); // FbxMeshImporter(builtin)
             Assert.NotNull(importers.FindImporter("foo.tga")); // TextureImporter(TextureModule)
+            Assert.Null(importers.FindImporter("foo.r16"));    // Terrain はドロップ importer を持たない(Create → Import Heightmap)
+            Assert.True(types.TryGetType(typeof(TerrainAsset), out AssetTypeDescriptor terrainType) && terrainType.Factory != null);
         }
     }
 }

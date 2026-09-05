@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using ZenEditor.ContentBrowser;
+using ZenEditor.ContentBrowser.Services;
 using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
@@ -45,7 +46,7 @@ namespace ZenEditor.ScriptingEditor
         private readonly IMenuService _menus;
         private readonly IToastService _toasts;
         private readonly TypeRegistry _registry;
-        private readonly AssetViewModel _assets;
+        private readonly ContentBrowserPaneRegistry _browsers; // 現在フォルダの取得元(アクティブなペイン)
         private readonly IContentMount _mount;
         private readonly IAssetEditorService _editors; // .cs のダブルクリックを拡張子振り分けで受ける
         private readonly IRuntimeProcessProvider _runtimeProcess; // デバッガアタッチ先(埋め込みランタイム)の PID 取得用
@@ -57,7 +58,7 @@ namespace ZenEditor.ScriptingEditor
             IMenuService menus,
             IToastService toasts,
             TypeRegistry registry,
-            AssetViewModel assets,
+            ContentBrowserPaneRegistry browsers,
             IContentMount mount,
             IAssetEditorService editors,
             IRuntimeProcessProvider runtimeProcess)
@@ -66,7 +67,7 @@ namespace ZenEditor.ScriptingEditor
             _menus = menus;
             _toasts = toasts;
             _registry = registry;
-            _assets = assets;
+            _browsers = browsers;
             _mount = mount;
             _editors = editors;
             _runtimeProcess = runtimeProcess;
@@ -94,6 +95,7 @@ namespace ZenEditor.ScriptingEditor
             _commands.Register(new CommandDescriptor
             {
                 Id = BuildCommandId,
+                ExternallyInvocable = true, // context-free: zen command invoke Scripts.Build
                 Title = "Build C# Scripts",
                 Category = "Scripts",
                 Execute = ctx => { _ = BuildAsync(showSuccessToast: true); },
@@ -142,7 +144,7 @@ namespace ZenEditor.ScriptingEditor
         /// <summary>コンテンツブラウザの現在フォルダを .cs の作成先(実パス)へ解決する。/Scripts 外は Scripts ルート。</summary>
         private string ResolveBrowserTargetDirectory()
         {
-            string current = _assets.CurrentFolder;
+            string current = _browsers.Active?.CurrentFolder ?? "/";
             if (current.StartsWith(EditorPaths.ScriptsVirtualRoot, StringComparison.Ordinal)
                 && _mount.TryResolve(current, out string real) && Directory.Exists(real))
             {

@@ -184,7 +184,7 @@ namespace zen
 	{
 	}
 
-	void SceneSyncWorldApplier::Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name)
+	void SceneSyncWorldApplier::Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name, const bool visible)
 	{
 		const EntityId nativeId{ _world.CreateEntity(std::move(name)) };
 		_toNative[id] = nativeId;
@@ -198,7 +198,20 @@ namespace zen
 				_world.SetParent(nativeId, it->second, index);
 			}
 		}
+		_world.SetVisible(nativeId, visible); // 初期状態(既定 true なら no-op)
 		// component は後続の AttachComponent が付けてマークする(Spawn 時点では描画物なし)。
+	}
+
+	void SceneSyncWorldApplier::SetVisibility(uint64_t id, const bool visible, const bool editorHidden)
+	{
+		const auto it{ _toNative.find(id) };
+		if (it == _toNative.end())
+		{
+			return;
+		}
+		// 導出(階層 AND)と変更リスト積みは World が行い、描画は binder の flush が追従する。
+		_world.SetVisible(it->second, visible);
+		_world.SetEditorHidden(it->second, editorHidden);
 	}
 
 	void SceneSyncWorldApplier::Destroy(uint64_t id)

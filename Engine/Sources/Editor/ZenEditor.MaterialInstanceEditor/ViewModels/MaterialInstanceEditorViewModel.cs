@@ -122,7 +122,7 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
         [ObservableProperty]
         public partial ZenEditor.RuntimePreview.PreviewViewMode SelectedViewMode { get; set; }
 
-        /// <summary>HDR 環境マップ表示(OFF = devsky)。ランタイム側にマップが無ければ実質 no-op。</summary>
+        /// <summary>HDR 環境マップ表示(OFF = 標準昼光)。ランタイム側にマップが無ければ実質 no-op。</summary>
         [ObservableProperty]
         public partial bool EnvironmentEnabled { get; set; } = true;
 

@@ -96,18 +96,30 @@ public float SpotConeAttenuation(float3 spotDir, float3 lightDir, float cosInner
 // 返り値に光源の放射輝度(color × intensity × 減衰)を掛けて加算する。
 public float3 EvaluateDirectBrdf(float3 n, float3 v, float3 l, float nDotV, float3 diffuseColor, float3 f0, float alpha)
 {
+    float3 diffuse;
+    float3 specular;
+    EvaluateDirectBrdfSplit(n, v, l, nDotV, diffuseColor, f0, alpha, diffuse, specular);
+    return diffuse + specular;
+}
+
+// 同上を拡散/鏡面へ分けて返す(両方 nDotL 乗算済み)。サブサーフェス(肌)は拡散だけを別バッファへ
+// 分離してスクリーンスペースでぼかすため、合算前の値が要る。
+public void EvaluateDirectBrdfSplit(float3 n, float3 v, float3 l, float nDotV, float3 diffuseColor, float3 f0, float alpha,
+    out float3 outDiffuse, out float3 outSpecular)
+{
+    outDiffuse = 0.0;
+    outSpecular = 0.0;
     const float nDotL = saturate(dot(n, l));
     if (nDotL <= 0.0)
     {
-        return 0.0;
+        return;
     }
     const float3 h = normalize(v + l);
     const float nDotH = saturate(dot(n, h));
     const float lDotH = saturate(dot(l, h));
 
-    const float3 specular = SpecularD(alpha, nDotH) * SpecularV(alpha, nDotV, nDotL) * SpecularF(f0, lDotH);
-    const float3 diffuse = diffuseColor * Diffuse();
-    return (diffuse + specular) * nDotL;
+    outSpecular = SpecularD(alpha, nDotH) * SpecularV(alpha, nDotV, nDotL) * SpecularF(f0, lDotH) * nDotL;
+    outDiffuse = diffuseColor * Diffuse() * nDotL;
 }
 
 // 放射照度 SH9 の評価(SkyLightCapture.slang の ShBasis と同一基底)。バッファ内の任意オフセット

@@ -11,11 +11,14 @@ namespace ZenEditor.SceneOutliner.ViewModels
     {
         private readonly Entity _entity;
         private readonly IOutlinerDataSource? _dataSource;
+        private readonly IEntityVisibilityService? _visibility;
 
-        public EntityTreeItemViewModel(Entity entity, IOutlinerDataSource? dataSource = null)
+        public EntityTreeItemViewModel(Entity entity, IOutlinerDataSource? dataSource = null,
+            IEntityVisibilityService? visibility = null)
         {
             _entity = entity;
             _dataSource = dataSource;
+            _visibility = visibility;
         }
 
         /// <summary>ラップしている Model 層のエンティティ(この型固有。基底/契約には出さない)。</summary>
@@ -54,5 +57,33 @@ namespace ZenEditor.SceneOutliner.ViewModels
         /// 判定は Core の一般概念 DerivedFrom(非 null = 派生)— Outliner は Prefab を知らないまま。
         /// </summary>
         public override bool IsDerived => _entity.DerivedFrom != null;
+
+        // ----- 可視性(真実は IEntityVisibilityService の導出。サービス未接続=モックは永続フラグのみ) -----
+
+        public override bool CanToggleVisibility => true;
+
+        /// <summary>自分の一時非表示(目アイコンの入力ビット)。</summary>
+        public bool IsEditorHidden => _visibility?.IsEditorHidden(_entity.Id) ?? false;
+
+        public override bool IsHiddenInHierarchy =>
+            _visibility != null ? !_visibility.IsVisibleInHierarchy(_entity) : !_entity.Visible;
+
+        public override bool IsHiddenByAncestor => IsHiddenInHierarchy && !IsEditorHidden && _entity.Visible;
+
+        public override bool IsPersistentlyHidden => !_entity.Visible;
+
+        /// <summary>目アイコン: 自分の一時非表示だけを反転する(UE/Unity 同様。祖先の状態は触らない)。</summary>
+        protected override void OnToggleVisibility()
+        {
+            if (_visibility != null)
+            {
+                _visibility.SetEditorHidden(_entity.Id, !IsEditorHidden);
+            }
+            else
+            {
+                _entity.Visible = !_entity.Visible; // データ源未接続(モック)は永続フラグを直接反転
+                RefreshVisibility();
+            }
+        }
     }
 }

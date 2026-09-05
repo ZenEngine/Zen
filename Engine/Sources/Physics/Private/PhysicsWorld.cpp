@@ -12,6 +12,7 @@ ZEN_THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -144,6 +145,31 @@ namespace zen
 			return settings.Create();
 		}
 
+		/** ハイトフィールドを生成する(地形)。高さ配列は Jolt 側へコピーされる。 */
+		[[nodiscard]] JPH::ShapeSettings::ShapeResult CreateHeightField(const PhysicsShapeDesc& desc)
+		{
+			JPH::ShapeSettings::ShapeResult result;
+			const uint32_t n{ desc.heightSampleCount };
+			if (desc.heightSamples == nullptr || n < 2 || ((n - 1) % 2) != 0)
+			{
+				result.SetError("HeightField: サンプル数が不正((n-1) は blockSize=2 の倍数必要)");
+				return result;
+			}
+			static_assert(kHeightFieldNoCollision == JPH::HeightFieldShapeConstants::cNoCollisionValue,
+				"kHeightFieldNoCollision は Jolt の cNoCollisionValue と一致させる");
+			JPH::HeightFieldShapeSettings settings{ desc.heightSamples, ToJph(desc.heightOffset),
+				ToJph(desc.heightScale), n };
+			if (desc.heightMaterialIndices != nullptr)
+			{
+				const uint32_t quads{ (n - 1) * (n - 1) };
+				settings.mMaterialIndices.assign(desc.heightMaterialIndices, desc.heightMaterialIndices + quads);
+				uint8_t maxIndex{ 0 };
+				for (uint32_t i = 0; i < quads; ++i) maxIndex = (std::max)(maxIndex, desc.heightMaterialIndices[i]);
+				settings.mMaterials.resize(static_cast<size_t>(maxIndex) + 1, JPH::PhysicsMaterial::sDefault);
+			}
+			return settings.Create();
+		}
+
 		[[nodiscard]] bool IsIdentityScale(const Vector3f& scale)
 		{
 			const auto near1{ [](float v) { return std::abs(v - 1.0f) < 1.0e-4f; } };
@@ -183,6 +209,9 @@ namespace zen
 			case PhysicsShapeType::Mesh:
 				result = CreateTriangleMesh(desc);
 				break;
+			case PhysicsShapeType::HeightField:
+				result = CreateHeightField(desc);
+				break;
 			default:
 				return nullptr;
 			}
@@ -216,10 +245,11 @@ namespace zen
 	PhysicsBodyId PhysicsWorld::CreateBody(const PhysicsBodyDesc& desc)
 	{
 		// トライメッシュは静的専用(Jolt の MustBeStatic 制約)。動かすものは凸包を使う。
-		if (desc.shape.type == PhysicsShapeType::Mesh && desc.motionType != PhysicsMotionType::Static)
+		if ((desc.shape.type == PhysicsShapeType::Mesh || desc.shape.type == PhysicsShapeType::HeightField)
+			&& desc.motionType != PhysicsMotionType::Static)
 		{
 			ZEN_LOG(LogPhysics, Warning,
-				u8"Mesh 形状は Static 専用です(Kinematic/Dynamic は ConvexHull を使用)。ボディを生成しません");
+				u8"Mesh/HeightField 形状は Static 専用です(Kinematic/Dynamic は ConvexHull を使用)。ボディを生成しません");
 			return PhysicsBodyId{};
 		}
 		const JPH::RefConst<JPH::Shape> shape{ CreateShape(desc.shape) };

@@ -7,6 +7,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderer/RenderMeshSystem.h>
+#include <ZnRenderer/RenderTerrainSystem.h>
 #include <ZnRenderer/RenderViewState.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/RhiFwd.h>
@@ -47,6 +48,7 @@ namespace zen
 		[[nodiscard]] PsoCache& GetPsoCache() noexcept { return _psoCache; }
 		[[nodiscard]] RenderTextureSystem& GetRenderTextureSystem() noexcept { return _renderTextures; }
 		[[nodiscard]] RenderMeshSystem& GetRenderMeshSystem() noexcept { return _renderMeshes; }
+		[[nodiscard]] RenderTerrainSystem& GetRenderTerrainSystem() noexcept { return _renderTerrains; }
 
 		/**
 		* viewport 毎の RenderPipeline(O3DE の per-view パイプライン同型)。PSO 実体は PsoCache で
@@ -61,6 +63,22 @@ namespace zen
 
 		/** 生成済みならそのパイプライン、未生成なら nullptr(pick 転送など描画外の参照用)。 */
 		[[nodiscard]] RenderPipeline* FindViewportPipeline(uint64_t viewportId) noexcept;
+
+		/**
+		* 登録簿(RenderPipelineNodeRegistry)の世代が進んでから生成されていないパイプラインを Recipe から作り直す。
+		* プラグインのノード登録/解除の後(unload 前)に呼ぶ(古い DLL のノードを所有したまま残さない)。
+		* 呼び側は GPU がそれらの永続リソースを使い終えていることを保証すること(WaitIdle)。
+		* 失敗したパイプラインは標準 Recipe(DefaultRenderPipelineRecipe(settings))へ**フォールバック**して作り直す
+		* (= 古いプラグインコードへの参照を必ず断つ)。それも失敗したものは `failed` に数え、その間は unload してはいけない。
+		*/
+		struct RebuildReport final
+		{
+			uint32_t rebuilt{ 0 };    // Recipe どおりに作り直せた
+			uint32_t fellBack{ 0 };   // Recipe は通らず、標準 Recipe で作り直した(構成は失われた。ログ参照)
+			uint32_t failed{ 0 };     // 標準 Recipe でも通らず、古い実体のまま(unload 不可)
+			[[nodiscard]] bool SafeToUnload() const noexcept { return failed == 0; }
+		};
+		RebuildReport RebuildStalePipelines();
 
 		/**
 		* viewport 毎の RenderViewState(テンポラル履歴・露出適応の所有者。UE FSceneViewState 同形)。
@@ -99,6 +117,7 @@ namespace zen
 		RenderMeshSystem _renderMeshes;      // メッシュ GPU 実体+BLAS の所有者(全シーン共有・Guid+世代キー)
 		ShaderLibrary _shaders;
 		MaterialSystem _materials;
+		RenderTerrainSystem _renderTerrains; // 地形 GPU 実体の所有者(全シーン共有。ノード param を _materials へ登録)
 		MaterialShaderCache _materialShaders;
 		PsoCache _psoCache; // パス PSO の共有キャッシュ(pipeline 群より先に生成・後に破棄)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderViewState>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)

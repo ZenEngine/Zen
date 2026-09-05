@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Pak ビューア(独立ツール)。アーカイブを Drag&Drop するとフォルダツリー+ファイル一覧を
+    エクスプローラ風に見せる。将来の .pac(PacContainer.md)の読み口を差す土台として、
+    UI は IArchiveDocument(形式非依存)だけを見る。現時点の実装は UE の .pak(v1〜v11)。
+    共通コントロール/テーマは ZenEditor.Controls / ZenEditor.UI / ZenDarkTheme(App 内)を流用する。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>zen-pakexplorer</AssemblyName>
+    <RootNamespace>ZenEditor.PakExplorer</RootNamespace>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 形式リーダ/ライタ(Format 名前空間)をテストから叩く。 -->
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Diagnostics" Version="11.3.0" Condition="'$(Configuration)' == 'Debug'" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mvvm\ZenEditor.Mvvm.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <!-- ZenDarkTheme.axaml(avares://ZenEditor.App/Themes/)を共有するための参照。UITests と同じ前例。
+         テーマを独立プロジェクトへ切り出したらこの参照は外す。 -->
+    <ProjectReference Include="..\ZenEditor.App\ZenEditor.App.csproj" />
+  </ItemGroup>
+
+</Project>

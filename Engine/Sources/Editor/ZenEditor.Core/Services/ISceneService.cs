@@ -32,6 +32,13 @@ namespace ZenEditor.Core.Services
         /// <summary>空のシーンを新規作成してアクティブにする(in-memory。アセット未保存)。</summary>
         void NewEmptyScene(string name);
 
+        /// <summary>
+        /// アクティブなレベルを「名前を付けて保存」する(まだファイルを持たない = <see cref="ActiveSceneId"/> 無効のとき)。
+        /// 新 id で書き出し、開いている document/セッションをその id に付け替える(undo 履歴は保つ。再ロードしない)。
+        /// 成功で新パス、失敗(フォルダ不在等)で null。既に id を持つレベルには使わない(通常の保存経路へ)。
+        /// </summary>
+        Task<string?> SaveActiveSceneAsAsync(string targetFolderVirtual, string baseName);
+
         /// <summary>アクティブシーンの内容が変わったことを通知する(エンティティ追加など編集操作の後に呼ぶ)。</summary>
         void NotifyContentChanged();
     }
@@ -45,17 +52,49 @@ namespace ZenEditor.Core.Services
         // ドキュメントに載るモジュール拡張(派生エンティティの所有者)。DI に登録されたものが全部入る。
         // Core は中身を知らない(Prefab 等は自分のモジュールでここへ登録する)。
         private readonly IEntityDocumentExtension[] _extensions;
+        private readonly IAssetTools? _tools; // 名前を付けて保存(新規ファイル書き出し)。null = ヘッドレス等で不可
         private EntityDocument? _document;
 
         public SceneService(IAssetManager assets, IUndoService undo, IAssetSessionRegistry sessions,
             Reflection.Entities.EntityFactory? entityFactory = null,
-            IEnumerable<IEntityDocumentExtension>? extensions = null)
+            IEnumerable<IEntityDocumentExtension>? extensions = null,
+            IAssetTools? tools = null)
         {
             _assets = assets;
             _undo = undo;
             _sessions = sessions;
             _entityFactory = entityFactory;
             _extensions = extensions?.ToArray() ?? Array.Empty<IEntityDocumentExtension>();
+            _tools = tools;
+        }
+
+        public Task<string?> SaveActiveSceneAsAsync(string targetFolderVirtual, string baseName)
+        {
+            if (_document == null || _tools == null || ActiveSceneId.IsValid || string.IsNullOrWhiteSpace(baseName))
+            {
+                return Task.FromResult<string?>(null);
+            }
+            EntityAsset asset = _document.Asset;
+            if (asset is not LevelAsset level)
+            {
+                return Task.FromResult<string?>(null);
+            }
+            level.Name = baseName;
+            // シリアライズ直前に編集モデルの状態を永続フィールドへ退避(通常保存と同じ手順)。
+            _document.Session.PrepareForSave();
+            string? path = _tools.SaveAsNewAsset(level, targetFolderVirtual, baseName, _document.Session.EditorMetadata, out AssetId newId);
+            if (path == null)
+            {
+                return Task.FromResult<string?>(null);
+            }
+            // id の付け替え: セッション登録は id キーなので、旧(無効 id)を外してから Register で id を注入し直す。
+            _sessions.Unregister(_document.AssetId);
+            _assets.Register(newId, level); // asset.AssetId = newId(+ 変更観測)
+            _sessions.Register(_document.Session);
+            _document.ClearDirty();
+            ActiveSceneId = new AssetId<LevelAsset>(newId);
+            ActiveSceneChanged?.Invoke();
+            return Task.FromResult<string?>(path);
         }
 
         // SceneService が開くのは常にレベル(Prefab は別の document を開く)。

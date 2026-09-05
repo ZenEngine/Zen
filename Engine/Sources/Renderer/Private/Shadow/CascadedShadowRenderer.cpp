@@ -134,6 +134,7 @@ namespace zen
 		const uint32_t height{ view.Height() };
 		const uint64_t frameIndex{ view.FrameIndex() };
 		SdsmViewState& state{ GetOrCreateSdsmState() };
+		state.slotFrameStamp[frameIndex % rhi::MaxFramesInFlight] = frameIndex + 1;
 
 		const RGBufferHandle minMax{ graph.ImportBuffer(u8"SdsmDepthMinMax", state.minMax,
 			_device.GetBufferDesc(state.minMax), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::CopySrc) };
@@ -204,7 +205,7 @@ namespace zen
 			});
 	}
 
-	bool CascadedShadowRenderer::TryReadVisibleRange(uint64_t frameIndex, float nearPlane,
+	bool CascadedShadowRenderer::TryReadVisibleRange(uint64_t frameIndex, const CascadeFitParams& fitParams,
 		float& outMinDistance, float& outMaxDistance) const
 	{
 		if (frameIndex < rhi::MaxFramesInFlight)
@@ -214,6 +215,12 @@ namespace zen
 		if (!_sdsmState.readback.IsValid())
 		{
 			return false; // リダクションはまだ走っていない
+		}
+		// このスロットが「ちょうど MaxFramesInFlight 前のフレーム」のリダクション結果か(stamp で検証)。
+		// GPU フィットに切り替えていた等でその周回のリダクションが無ければ古い結果 = 使わない。
+		if (_sdsmState.slotFrameStamp[frameIndex % rhi::MaxFramesInFlight] != (frameIndex - rhi::MaxFramesInFlight) + 1)
+		{
+			return false;
 		}
 		const void* mapped{ _device.GetMappedAddress(_sdsmState.readback) };
 		if (mapped == nullptr)
@@ -236,9 +243,17 @@ namespace zen
 		{
 			return false;
 		}
+		if (fitParams.orthographic)
+		{
+			// 正射影(線形 reverse-Z): view 距離 = far - depth × (far - near)。max(depth) = 最近、min(depth) = 最遠。
+			const float range{ fitParams.orthoFar - fitParams.orthoNear };
+			outMinDistance = fitParams.orthoFar - maxDepth * range;
+			outMaxDistance = fitParams.orthoFar - minDepth * range;
+			return outMinDistance < outMaxDistance;
+		}
 		// reverse-Z(無限遠): view 距離 = near / depth。max(depth) = 最近、min(depth) = 最遠。
-		outMinDistance = nearPlane / maxDepth;
-		outMaxDistance = nearPlane / minDepth;
+		outMinDistance = fitParams.nearPlane / maxDepth;
+		outMaxDistance = fitParams.nearPlane / minDepth;
 		return outMinDistance < outMaxDistance;
 	}
 
@@ -374,8 +389,12 @@ namespace zen
 		{
 			return output; // 射影/near 未設定
 		}
-		const float nearPlane{ fitParams.nearPlane };
-		const float farPlane{ _settings.distance };
+		// 正射影: 平行投影に前後の別は無い(カメラ平面の背後も描く)ので、既定レンジはカメラ平面を中心に
+		// ±shadow distance(射影の [near, far] でクリップ)。透視は [near, shadow distance]。
+		const float nearPlane{ fitParams.orthographic
+			? std::fmax(-_settings.distance, fitParams.orthoNear) : fitParams.nearPlane };
+		const float farPlane{ fitParams.orthographic
+			? std::fmin(_settings.distance, fitParams.orthoFar) : _settings.distance };
 		if (farPlane <= nearPlane)
 		{
 			return output;
@@ -384,7 +403,8 @@ namespace zen
 		// ---- 真 SDSM(GPU フィット・遅延ゼロ): 今フレームのシーン深度をその場でリダクション →
 		//      フィット CS が行列一式を GPU バッファへ書く。CPU はカスケード行列を**一切知らない**
 		//      (cascades/splits は未充填のまま。消費側は全員フィットバッファを読む)。 ----
-		const bool gpuFit{ gpuFitSceneDepth.IsValid() && _settings.sdsm };
+		// フィット CS(ShadowCascadeFit.slang)は透視(near/depth・tanHalf の隅)前提 = 正射影は CPU 経路。
+		const bool gpuFit{ gpuFitSceneDepth.IsValid() && _settings.sdsm && !fitParams.orthographic };
 		if (gpuFit)
 		{
 			output.gpuFit = true;
@@ -475,7 +495,7 @@ namespace zen
 		{
 			float visibleMin{ 0.0f };
 			float visibleMax{ 0.0f };
-			if (TryReadVisibleRange(mainView.FrameIndex(), nearPlane, visibleMin, visibleMax))
+			if (TryReadVisibleRange(mainView.FrameIndex(), fitParams, visibleMin, visibleMax))
 			{
 				// ヒステリシス: 拡大(min 減少 / max 増加)は即時(影の欠けは許容しない)、縮小は
 				// 10%/frame に制限。カーテン通過などで視界が急変してもカスケードが 1 フレームで跳ばない。
@@ -489,11 +509,23 @@ namespace zen
 				state.smoothedMax = visibleMax;
 				state.rangeValid = true;
 
-				const float step{ std::log(1.2f) };
-				visibleMin = std::exp(std::floor(std::log(std::fmax(visibleMin, nearPlane)) / step) * step);
-				visibleMax = std::exp(std::ceil(std::log(std::fmax(visibleMax, visibleMin)) / step) * step);
-				rangeNear = std::fmax(visibleMin, nearPlane);
-				rangeFar = std::fmin(std::fmax(visibleMax, rangeNear * 1.5f), farPlane);
+				if (fitParams.orthographic)
+				{
+					// 正射影は距離が負にもなる(log 量子化不可)。線形ステップ(shadow distance の 1/32)で量子化。
+					const float step{ std::fmax(_settings.distance / 32.0f, 1.0e-3f) };
+					visibleMin = std::floor(visibleMin / step) * step;
+					visibleMax = std::ceil(visibleMax / step) * step;
+					rangeNear = std::fmax(visibleMin, nearPlane);
+					rangeFar = std::fmin(std::fmax(visibleMax, rangeNear + step), farPlane);
+				}
+				else
+				{
+					const float step{ std::log(1.2f) };
+					visibleMin = std::exp(std::floor(std::log(std::fmax(visibleMin, nearPlane)) / step) * step);
+					visibleMax = std::exp(std::ceil(std::log(std::fmax(visibleMax, visibleMin)) / step) * step);
+					rangeNear = std::fmax(visibleMin, nearPlane);
+					rangeFar = std::fmin(std::fmax(visibleMax, rangeNear * 1.5f), farPlane);
+				}
 				if (rangeFar <= rangeNear)
 				{
 					rangeNear = nearPlane;
@@ -510,7 +542,12 @@ namespace zen
 		{
 			return output; // フィット不能(不正な入力)
 		}
-		output.nearPlane = nearPlane;
+		output.nearPlane = fitParams.nearPlane;
+		if (fitParams.orthographic)
+		{
+			output.orthoFar = fitParams.orthoFar;
+			output.orthoRange = fitParams.orthoFar - fitParams.orthoNear;
+		}
 		output.rangeNear = fit.rangeNear;
 		for (uint32_t i{ 0 }; i < fit.count; ++i)
 		{

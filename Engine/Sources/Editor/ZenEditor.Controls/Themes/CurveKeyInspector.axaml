@@ -1,0 +1,33 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:c="clr-namespace:ZenEditor.Controls"
+                    xmlns:cv="clr-namespace:ZenEditor.Controls.Curves">
+    <!--
+      CurveKeyInspector の既定テーマ。横一列に Time / Value / In / Out の NumericBox。
+      :empty(選択なし)は全欄無効、:multi(複数選択)は Time 欄が無効(コードが IsEnabled を決める)。
+    -->
+    <ControlTheme x:Key="{x:Type cv:CurveKeyInspector}" TargetType="cv:CurveKeyInspector">
+        <Setter Property="Template">
+            <ControlTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Text="Time" VerticalAlignment="Center" Margin="0,0,2,0"
+                               Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
+                    <c:NumericBox Name="PART_Time" Width="56" IsInteger="True" Step="1" Increment="0.25"
+                                  PlaceholderText="—" ToolTip.Tip="Key time (frames)" />
+                    <TextBlock Text="Value" VerticalAlignment="Center" Margin="6,0,2,0"
+                               Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
+                    <c:NumericBox Name="PART_Value" Width="72" Step="0.1" Increment="0.01" FormatString="0.###"
+                                  PlaceholderText="—" ToolTip.Tip="Key value" />
+                    <TextBlock Text="In" VerticalAlignment="Center" Margin="6,0,2,0"
+                               Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
+                    <c:NumericBox Name="PART_InSlope" Width="60" Step="0.1" Increment="0.02" FormatString="0.###"
+                                  PlaceholderText="—" ToolTip.Tip="In tangent (value per second)" />
+                    <TextBlock Text="Out" VerticalAlignment="Center" Margin="6,0,2,0"
+                               Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
+                    <c:NumericBox Name="PART_OutSlope" Width="60" Step="0.1" Increment="0.02" FormatString="0.###"
+                                  PlaceholderText="—" ToolTip.Tip="Out tangent (value per second)" />
+                </StackPanel>
+            </ControlTemplate>
+        </Setter>
+    </ControlTheme>
+</ResourceDictionary>

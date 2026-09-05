@@ -30,6 +30,7 @@ namespace zen::rhi
 
 	void DeviceNull::BeginFrame()
 	{
+		++_frameCount;
 		_frameRingIndex = (_frameRingIndex + 1) % MaxFramesInFlight;
 		// MaxFramesInFlight 前のフレームの transient メモリはもう GPU(存在しないが)に使われていないので解放。
 		FreeTransientRing(_frameRingIndex);

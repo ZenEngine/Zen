@@ -34,6 +34,7 @@ namespace ZenEditor.Core
         // 起動時に一度構成する状態(未構成の既定: エンジン= exe 直下、プロジェクト= 無し)。
         private static string _engineDir = PathHelper.Normalize(AppContext.BaseDirectory);
         private static string _projectDir = string.Empty;
+        private static string _projectFile = string.Empty;
 
         /// <summary>エンジン基準とプロジェクトディレクトリを直接与えて構成する(起動時に一度)。</summary>
         public static void Configure(string engineDir, string projectDir)
@@ -49,6 +50,7 @@ namespace ZenEditor.Core
                 ? Path.GetDirectoryName(Path.GetFullPath(projectFilePath)) ?? string.Empty
                 : string.Empty;
             Configure(engineDir, projectDir);
+            _projectFile = projectDir.Length > 0 ? PathHelper.Normalize(Path.GetFullPath(projectFilePath)) : string.Empty;
         }
 
         /// <summary>エンジン/エディタ同梱物の基準(exe のあるディレクトリ)。</summary>
@@ -58,6 +60,9 @@ namespace ZenEditor.Core
         public static string ProjectDir => _projectDir;
 
         public static bool HasProject => !string.IsNullOrEmpty(_projectDir);
+
+        /// <summary>起動に使った .znproj の絶対パス(プロジェクト無しなら空)。子プロセス起動時にそのまま渡す。</summary>
+        public static string ProjectFile => _projectFile;
 
         // ===== エンジン相対(インストール同梱) =====
 

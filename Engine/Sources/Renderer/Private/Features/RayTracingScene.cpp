@@ -65,6 +65,12 @@ namespace zen
 			{
 				continue;
 			}
+			// 頂点差し替え(地形ノード)は共有トポロジのダミー VB に BLAS が集約されて誤描画になるため除外。
+			// TODO(RT): per-node BLAS(vertexBufferOverrideSrv キー・固定 LOD・フレーム分散ビルド)。
+			if (instance.vertexBufferOverrideSrv != 0)
+			{
+				continue;
+			}
 
 			// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代で検出して作り直す)。
 			RenderMeshSystem::BlasEntry& blasEntry{ _meshSystem.AccessBlas(*mesh) };

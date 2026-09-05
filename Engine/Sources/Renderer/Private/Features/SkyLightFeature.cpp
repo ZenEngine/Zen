@@ -27,6 +27,7 @@ namespace zen
 		_irradianceShPipeline = makeComputePipeline("Passes.SkyLightCapture", "CsSkyIrradianceSh", u8"SkyLightIrradianceShPipeline");
 	_skyViewToCubePipeline = makeComputePipeline("Passes.SkyLightCapture", "CsSkyViewToCube", u8"SkyLightSkyViewToCubePipeline");
 		_prefilterPipeline = makeComputePipeline("Passes.SkyLightCapture", "CsPrefilterEnvMap", u8"SkyLightPrefilterPipeline");
+		_cubeTransformCopyPipeline = makeComputePipeline("Passes.SkyLightCapture", "CsCubeTransformCopy", u8"SkyLightCubeTransformCopyPipeline");
 
 		// 環境 BRDF LUT(永続。初回フレームに一度だけ焼き、以後は bindless SRV で読むだけ)。
 		rhi::TextureCreateDesc lutDesc{};
@@ -161,6 +162,38 @@ namespace zen
 			_device.GetTextureDesc(_prefilteredCubemap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
 		const RGBufferHandle shBuffer{ graph.ImportBuffer(u8"SkyLightIrradianceSh", _irradianceSh,
 			_device.GetBufferDesc(_irradianceSh), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
+
+		// ---- 0) 外部キューブ → ソースキューブ(yaw/intensity 焼き込み)。生の放射輝度を直接引く消費者
+		//      (ReflectionProbe の空補完 / gi.bakevolume / パストレーサ)が背景・IBL と一致するように。 ----
+		{
+			const RGTextureHandle sourceCube{ graph.ImportTexture(u8"SkyLightSourceCubemap", _sourceCubemap,
+				_device.GetTextureDesc(_sourceCubemap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvCompute) };
+			struct TransformCopyPassData
+			{
+				RGTextureUAV outputCube{};
+			};
+			(void)graph.AddComputePass<TransformCopyPassData>(
+				u8"SkyLightCubeTransformCopy",
+				[&](ComputePassBuilder& builder, TransformCopyPassData& passData)
+				{
+					passData.outputCube = builder.Write(graph.CreateUAV(sourceCube));
+					builder.SideEffect(); // 永続テクスチャ(消費はグラフ外の bindless 読み)
+				},
+				[device = &_device, pipeline = _cubeTransformCopyPipeline, cubeSrv,
+					yaw = _cubeSourceYaw, scale = _cubeSourceIntensity](
+					const RenderGraphRegistry& registry, const TransformCopyPassData& passData, rhi::CommandContext& commandContext)
+				{
+					generated::targets::windows_dx12::gSkyCaptureCB constants{};
+					constants.sourceCubeSrvIndex = cubeSrv;
+					constants.sourceYaw = yaw;
+					constants.sourceScale = scale;
+					constants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
+					constants.faceSize = kEnvCubemapSize;
+					commandContext.SetPipeline(pipeline);
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.Dispatch((kEnvCubemapSize + 7) / 8, (kEnvCubemapSize + 7) / 8, 6);
+				});
+		}
 
 		struct IrradiancePassData
 		{

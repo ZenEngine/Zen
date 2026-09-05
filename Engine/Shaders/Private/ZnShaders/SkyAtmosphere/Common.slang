@@ -12,7 +12,8 @@ module "ZnShaders.SkyAtmosphere.Common";
 //   - C++ 側はカメラ位置・各行列をこの空間で供給する(view 行列を Z 方向に +bottomRadiusKm オフセット)。
 //   - 深度は Zen 規約の reverse-Z(0 = 遠平面 = ジオメトリ無し)。
 
-public static const float PI = 3.1415926535897932384626433832795;
+// PI は ZnShaders.Core.Math(正典)。本モジュール経由で参照していた LUT パスのため __exported で再公開。
+__exported import ZnShaders.Core.Math;
 
 // 惑星表面での自己交差やレンジ外れを避けるための微小オフセット(km)。
 public static const float PLANET_RADIUS_OFFSET = 0.01;

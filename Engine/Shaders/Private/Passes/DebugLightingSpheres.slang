@@ -4,6 +4,7 @@
 import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Core.View; // カメラワールドレイ復元
 import ZnShaders.Scene.PerView;
+import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(SH9 放射照度の正典)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugLightingSpheresCB)を充填し SetPassConstants で供給する。
 // 球 1 個ぶんの記述(位置・シェーディング種別)。C++ が球ごとに UploadPassConstants + Draw する。
@@ -25,31 +26,6 @@ ConstantBuffer<DebugLightingSpheresPassConstants> gDebugLightingSpheres : regist
 
 // GlobalRootSignature の静的サンプラ s2 = LinearClamp(プリフィルタ済みキューブ / EnvBRDF LUT 用)。
 SamplerState gIblLinearClampSampler : register(s2);
-
-// DeferredLighting.slang と同一基底の SH9 放射照度評価(係数に cosine 畳み込みと 1/π を焼き込み済み)。
-float3 EvaluateIrradianceSh(uint bufferIndex, float3 n)
-{
-    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
-    ByteAddressBuffer sh = handle;
-
-    float y[9];
-    y[0] = 0.282095;
-    y[1] = 0.488603 * n.y;
-    y[2] = 0.488603 * n.z;
-    y[3] = 0.488603 * n.x;
-    y[4] = 1.092548 * n.x * n.y;
-    y[5] = 1.092548 * n.y * n.z;
-    y[6] = 0.315392 * (3.0 * n.z * n.z - 1.0);
-    y[7] = 1.092548 * n.x * n.z;
-    y[8] = 0.546274 * (n.x * n.x - n.y * n.y);
-
-    float3 irradiance = 0.0;
-    for (uint i = 0; i < 9; ++i)
-    {
-        irradiance += asfloat(sh.Load4(i * 16).xyz) * y[i];
-    }
-    return max(irradiance, 0.0); // L2 近似のリンギングで負になり得る
-}
 
 [shader("vertex")]
 FullscreenVsOut VsDebugLightingSpheres(uint id : SV_VertexID)

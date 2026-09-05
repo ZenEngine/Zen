@@ -23,8 +23,8 @@
             <Setter Property="BorderBrush" Value="#E5484D" />
             <Setter Property="BorderThickness" Value="1.5" />
         </Style>
-        <!-- 選択ハイライトの色分け: フォーカスがコンテンツブラウザ内にある間はアクセント(オレンジ)、
-             外れたら白グレーへ落とす。「Delete 等のキーが効くのはフォーカス中のパネルだけ」という
+        <!-- 選択ハイライトの色分け: フォーカスがコンテンツブラウザ内にある間はテーマのアクセント(青)、
+             外れたら白グレーへ落とす。色はアプリテーマの ZenAccentColor(#3D7EAF)に揃える(独自色を持たない)。「Delete 等のキーが効くのはフォーカス中のパネルだけ」という
              ルーティング規則を色で可視化する(ビューポートへ D&D した直後の誤削除防止)。 -->
         <Style Selector="ListBox ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#38FFFFFF" />
@@ -33,10 +33,10 @@
             <Setter Property="Background" Value="#46FFFFFF" />
         </Style>
         <Style Selector="ListBox:focus-within ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#8CE8A33D" />
+            <Setter Property="Background" Value="#B33D7EAF" />
         </Style>
         <Style Selector="ListBox:focus-within ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#A3E8A33D" />
+            <Setter Property="Background" Value="#CC4C8EBF" />
         </Style>
         <!-- タイル(ListBoxItem)は枠いっぱいにカードを敷けるよう、内容をストレッチし既定パディングを消す。
              カード本体(背景色・角丸・間隔)はテンプレート内の Border で描く。 -->

@@ -1,10 +1,13 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Logging/Log.h>
 
 #include <utility>
 
 namespace zen
 {
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderSystem, Info, All);
+
 	RenderSystem::RenderSystem(std::unique_ptr<rhi::Device> device)
 		: _device{ std::move(device) }
 		, _uploads{ *_device }
@@ -12,9 +15,11 @@ namespace zen
 		, _renderMeshes{ *_device, _uploads }
 		, _shaders{}
 		, _materials{ *_device }
+		, _renderTerrains{ *_device, _uploads, _materials }
 		, _materialShaders{ *_device, _shaders }
 		, _psoCache{ *_device }
 	{
+		RegisterDefaultRenderPipelineNodes(); // 語彙(未登録の id だけ。プラグインの差し替えは上書きしない)
 	}
 
 	RenderSystem::~RenderSystem() = default; // メンバ逆順: pipeline 群 → サービス群 → device の順で破棄される
@@ -35,6 +40,40 @@ namespace zen
 	{
 		const auto it{ _viewportPipelines.find(viewportId) };
 		return it != _viewportPipelines.end() ? it->second.get() : nullptr;
+	}
+
+	RenderSystem::RebuildReport RenderSystem::RebuildStalePipelines()
+	{
+		const uint64_t generation{ RenderPipelineNodeRegistry::Get().Generation() };
+		RebuildReport report{};
+		for (auto& [id, pipeline] : _viewportPipelines)
+		{
+			if (pipeline->RegistryGeneration() == generation)
+			{
+				continue;
+			}
+			if (pipeline->Rebuild())
+			{
+				++report.rebuilt;
+				continue;
+			}
+			// Recipe が通らない(プラグインのノードが消えた/能力が欠けた)。標準 Recipe へ戻して古いコードへの参照を断つ。
+			ZEN_LOG(LogRenderSystem, Warning,
+				u8"[RenderSystem] viewport {Id} のパイプラインは現在の登録簿では Recipe を再構成できません。標準 Recipe へフォールバックします",
+				id);
+			if (pipeline->RebuildWithRecipe(DefaultRenderPipelineRecipe(pipeline->Settings())))
+			{
+				++report.fellBack;
+			}
+			else
+			{
+				ZEN_LOG(LogRenderSystem, Error,
+					u8"[RenderSystem] viewport {Id} のパイプラインは標準 Recipe でも再構成できません(古い実体のまま。プラグインを unload してはいけない)",
+					id);
+				++report.failed;
+			}
+		}
+		return report;
 	}
 
 	void RenderSystem::DestroyViewportPipeline(const uint64_t viewportId)

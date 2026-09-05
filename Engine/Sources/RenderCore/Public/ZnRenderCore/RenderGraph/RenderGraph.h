@@ -505,6 +505,13 @@ namespace zen
 		* サブリソース範囲の指定にだけ使う(シェーダから参照しなくてよい)。全上書き扱い。
 		*/
 		RGTextureSRV Write(RGTextureSRV srv, rhi::PipelineAccess access);
+		/**
+		* テクスチャの**非シェーダ read-modify-write** をアクセス明示で宣言する(CopySrc の readback 等)。
+		* 生産者への依存を保ったまま新しい版を切る = 同じ版を SRV で読む他パスと遷移が合成されない
+		* (同一版の読み手は readUnion で 1 遷移にまとまるため、CopySrc と ShaderRead を同居させると
+		* レイアウトが衝突してデバイスロストする)。Write(srv, access) と違い旧生産者を cull しない。
+		*/
+		RGTextureSRV ReadWrite(RGTextureSRV srv, rhi::PipelineAccess access);
 		/** buffer 読み取りを宣言し、read アクセストークンを返す(GetSrvIndex/GetBuffer で解決)。 */
 		RGBufferReadAccess Read(RGBufferHandle handle, rhi::PipelineAccess access);
 

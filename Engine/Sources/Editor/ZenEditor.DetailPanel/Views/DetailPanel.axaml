@@ -89,6 +89,13 @@
                     CornerRadius="4" Padding="0,6" Content="+ コンポーネントを追加" />
         </Border>
 
+        <!-- Entity ヘッダ: 永続の可視フラグ(保存/cook に乗る。Outliner の目アイコン=一時非表示とは別)。 -->
+        <Border DockPanel.Dock="Top" IsVisible="{Binding HasEntityHeader}"
+                BorderThickness="0,0,0,1" BorderBrush="#33000000" Padding="8,2">
+            <CheckBox Content="Visible" IsChecked="{Binding EntityVisible, Mode=TwoWay}"
+                      ToolTip.Tip="永続の可視フラグ(保存・cook に乗り、ゲームでも消えます)。一時的に隠すには Outliner の目アイコン。" />
+        </Border>
+
         <TextBox DockPanel.Dock="Top" Classes="search" Margin="4,3" Watermark="Search"
                  Text="{Binding SearchText}" />
 

@@ -52,8 +52,13 @@
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
+    <!-- 実行中エディタの制御 API(operations.<pid>.json + JSON-RPC)。[Module(Editor)] で自己登録。 -->
+    <ProjectReference Include="..\ZenEditor.Operations.Editor\ZenEditor.Operations.Editor.csproj" />
+    <!-- editor.eval(opt-in、allow-eval 起動引数)。Roslyn Scripting はこのアセンブリに隔離。 -->
+    <ProjectReference Include="..\ZenEditor.Operations.Eval\ZenEditor.Operations.Eval.csproj" />
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <ProjectReference Include="..\ZenEditor.Terrain\ZenEditor.Terrain.csproj" />
     <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
     <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
@@ -61,8 +66,13 @@
     <ProjectReference Include="..\ZenEditor.UiLayoutEditor\ZenEditor.UiLayoutEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
     <ProjectReference Include="..\ZenEditor.PrefabEditor\ZenEditor.PrefabEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.DataTable\ZenEditor.DataTable.csproj" />
+    <ProjectReference Include="..\ZenEditor.DataTableEditor\ZenEditor.DataTableEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
+    <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.RuntimePreview\ZenEditor.RuntimePreview.csproj" />
     <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />
+    <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />
     <ProjectReference Include="..\ZenEditor.Scripting\ZenEditor.Scripting.csproj" />
     <ProjectReference Include="..\ZenEditor.ScriptingEditor\ZenEditor.ScriptingEditor.csproj" />
   </ItemGroup>

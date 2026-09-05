@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tl="clr-namespace:ZenEditor.Controls.Timeline;assembly=ZenEditor.Controls"
              xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:views="clr-namespace:ZenEditor.App.Views"
              xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
@@ -120,20 +121,11 @@
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="4"
                                 VerticalAlignment="Center">
-                        <!-- 記号グリフはフォールバックフォントのメトリクスが大きく、既定 Padding +
-                             固定幅では見切れる — Padding 0 + 中央寄せ + FontSize 明示で収める。 -->
-                        <Button Content="{Binding PlayButtonText}" Command="{Binding TogglePlayCommand}"
-                                Width="34" Height="26" Padding="0" FontSize="13"
-                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
-                        <Button Content="⏮" Command="{Binding StepBackCommand}"
-                                Width="34" Height="26" Padding="0" FontSize="13"
-                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                ToolTip.Tip="1 フレーム戻る" />
-                        <Button Content="⏭" Command="{Binding StepForwardCommand}"
-                                Width="34" Height="26" Padding="0" FontSize="13"
-                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                ToolTip.Tip="1 フレーム進む" />
-                        <ToggleButton Content="Loop" IsChecked="{Binding IsLooping}" />
+                        <!-- 再生操作は共通の TransportBar(ベクタアイコン)。フレーム欄はスクラブ、Loop はトグル。 -->
+                        <tl:TransportBar Playhead="{Binding PlayheadFrame, Mode=TwoWay}"
+                                         IsPlaying="{Binding IsPlaying, Mode=TwoWay}"
+                                         IsLooping="{Binding IsLooping, Mode=TwoWay}"
+                                         RangeStart="0" RangeEnd="{Binding LastFrame}" />
                         <ComboBox ItemsSource="{Binding PlaybackRates}"
                                   SelectedItem="{Binding PlaybackRate}" MinWidth="70"
                                   VerticalAlignment="Center" ToolTip.Tip="再生レート" />

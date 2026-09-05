@@ -25,6 +25,24 @@ namespace ZenEditor.Material.Model.Nodes
             // WPO(オブジェクト空間の頂点位置オフセット)。**接続時のみ**頂点ステージ(evalVertex)が
             // 生成される(未接続の生成ソースは従来とバイト同一 = SourceHash/PSO 不変)。
             PositionOffset = AddInput("Position Offset", MaterialValueType.Float3);
+            // ---- SingleLayerWater 専用ピン(末尾追加 = 保存済みグラフのピン index 互換)。 ----
+            // 水以外のモードではグレーアウト(IsInputUsable)。lower も水モードのときだけ行う =
+            // 既存モードの生成ソースはバイト同一(SourceHash/PSO 不変)。
+            Absorption = AddInput("Absorption", MaterialValueType.Float3, 0.15f);      // Beer-Lambert 係数(1/m)
+            RefractionStrength = AddInput("Refraction Strength", MaterialValueType.Float1, 1.0f);
+            SssStrength = AddInput("SSS Strength", MaterialValueType.Float1, 1.0f);
+            FoamColor = AddInput("Foam Color", MaterialValueType.Float3, 0.9f);
+            FoamRoughness = AddInput("Foam Roughness", MaterialValueType.Float1, 0.6f);
+            // 2026-09-03 追加(末尾)。Foam Mask = coverage 乗数(テクスチャで泡を削る/足す)、
+            // Specular Scale = F0 乗数、Scatter Intensity = 散乱色乗数(深さ/時刻のグラデーションは
+            // Water Info ノードと組み合わせてグラフで組む)。
+            FoamMask = AddInput("Foam Mask", MaterialValueType.Float1, 1.0f);
+            SpecularScale = AddInput("Specular Scale", MaterialValueType.Float1, 1.0f);
+            ScatterIntensity = AddInput("Scatter Intensity", MaterialValueType.Float1, 1.0f);
+            // ---- Shading Model = Subsurface 専用ピン(2026-09-04 追加・末尾)。**追加**厚み: 0 = シャドウマップ
+            //      由来の幾何厚みだけで透過(既定)/ 1 = r.SSS.ThicknessCm ぶん厚く扱う(透過を抑える)。
+            //      lower は Subsurface のときだけ = Default の生成ソースはバイト同一(SourceHash/PSO 不変)。 ----
+            SubsurfaceThickness = AddInput("Subsurface Thickness", MaterialValueType.Float1, 0.0f);
         }
 
         public override string Title => "Material Output";
@@ -37,8 +55,18 @@ namespace ZenEditor.Material.Model.Nodes
         public NodePin Normal { get; }
         public NodePin OpacityMask { get; }
         public NodePin PositionOffset { get; }
+        public NodePin Absorption { get; }
+        public NodePin RefractionStrength { get; }
+        public NodePin SssStrength { get; }
+        public NodePin FoamColor { get; }
+        public NodePin FoamRoughness { get; }
+        public NodePin FoamMask { get; }
+        public NodePin SpecularScale { get; }
+        public NodePin ScatterIntensity { get; }
+        public NodePin SubsurfaceThickness { get; }
 
         private MaterialBlendMode _blendMode = MaterialBlendMode.Opaque;
+        private MaterialShadingModel _shadingModel = MaterialShadingModel.Default;
         private float _opacityMaskClipValue = 0.3333f;
 
         /// <summary>
@@ -52,6 +80,23 @@ namespace ZenEditor.Material.Model.Nodes
             get => _blendMode;
             set => SetProperty(ref _blendMode, value);
         }
+
+        /// <summary>
+        /// シェーディングモデル。既定 Default(wire 互換: 旧アセットはフィールド無し → 既定値)。
+        /// Subsurface は Opaque/Masked でだけ有効(半透明/水は G-Buffer を経由しないため無視される)。
+        /// </summary>
+        [ZnProperty]
+        [DisplayName("Shading Model")]
+        public MaterialShadingModel ShadingModel
+        {
+            get => _shadingModel;
+            set => SetProperty(ref _shadingModel, value);
+        }
+
+        /// <summary>Subsurface シェーディングが実際に効く組み合わせか(Subsurface かつ G-Buffer に描くモード)。</summary>
+        public bool IsSubsurfaceActive =>
+            ShadingModel == MaterialShadingModel.Subsurface
+            && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
 
         /// <summary>
         /// マスクのクリップしきい値(Masked のときのみ有効)。値はソースへ焼かれず
@@ -73,6 +118,23 @@ namespace ZenEditor.Material.Model.Nodes
         /// </summary>
         public override bool IsInputUsable(NodePin pin)
         {
+            bool waterPin = pin == Absorption || pin == RefractionStrength || pin == SssStrength
+                || pin == FoamColor || pin == FoamRoughness || pin == FoamMask || pin == SpecularScale
+                || pin == ScatterIntensity;
+            if (BlendMode == MaterialBlendMode.SingleLayerWater)
+            {
+                // 水: Base Color = 散乱色 / Roughness / Normal(FFT 法線への摂動)/ Emissive + 水専用ピン。
+                // Metallic/Alpha/OpacityMask/WPO(頂点変位はエンジン FFT)は未使用。
+                return waterPin || pin == BaseColor || pin == Roughness || pin == Normal || pin == Emissive;
+            }
+            if (waterPin)
+            {
+                return false; // 水専用ピンは他モードで未使用
+            }
+            if (pin == SubsurfaceThickness)
+            {
+                return IsSubsurfaceActive;
+            }
             if (pin == OpacityMask)
             {
                 return BlendMode == MaterialBlendMode.Masked;

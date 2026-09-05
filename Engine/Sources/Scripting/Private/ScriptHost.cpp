@@ -57,7 +57,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 15 }; // v15: CharacterVirtual 操作(characterSetMoveVelocity/Jump/GroundState)
+		constexpr int32_t kScriptInteropVersion{ 16 }; // v16: entity 可視性(setEntityVisible/getEntityVisibility)
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -143,6 +143,10 @@ namespace zen
 			int32_t (*characterSetMoveVelocity)(uint64_t entityId, float vx, float vy, float vz); // Y は無視・次の固定ステップから効く
 			int32_t (*characterJump)(uint64_t entityId, float jumpSpeed); // 接地時のみ次の固定ステップで消費
 			int32_t (*characterGetGroundState)(uint64_t entityId, int32_t* outState); // PhysicsGroundState の値
+			//--- 可視性(Docs/Design/EntityVisibility.md)。永続 Visible の読み書きと階層合成値の読み。
+			//    EditorHidden(エディタの一時非表示)は公開しない。戻り=entity 有効(0=無効 id)。 ---
+			int32_t (*setEntityVisible)(uint64_t entityId, int32_t visible);
+			int32_t (*getEntityVisibility)(uint64_t entityId, int32_t* outVisible, int32_t* outVisibleInHierarchy);
 		};
 
 		struct ScriptManagedApi final
@@ -393,6 +397,31 @@ namespace zen
 			{
 				(*impl->activeWorld).DestroyEntity(EntityId{ entityId }); // WorldObserver が binding/スクリプトを追従させる
 			}
+		}
+
+		int32_t NativeSetEntityVisible(uint64_t entityId, int32_t visible)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr || (*impl->activeWorld).GetEntity(EntityId{ entityId }) == nullptr)
+			{
+				return 0;
+			}
+			// 階層合成と描画追従(変更リスト → binder の flush)は World が行う。
+			(*impl->activeWorld).SetVisible(EntityId{ entityId }, visible != 0);
+			return 1;
+		}
+
+		int32_t NativeGetEntityVisibility(uint64_t entityId, int32_t* outVisible, int32_t* outVisibleInHierarchy)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const Entity* entity{ impl != nullptr ? (*impl->activeWorld).GetEntity(EntityId{ entityId }) : nullptr };
+			if (entity == nullptr)
+			{
+				return 0;
+			}
+			if (outVisible != nullptr) { *outVisible = entity->IsVisible() ? 1 : 0; }
+			if (outVisibleInHierarchy != nullptr) { *outVisibleInHierarchy = entity->IsVisibleInHierarchy() ? 1 : 0; }
+			return 1;
 		}
 
 		int32_t NativeSetParent(uint64_t childId, uint64_t parentId)
@@ -1095,6 +1124,8 @@ namespace zen
 		_impl->nativeApi.characterSetMoveVelocity = &NativeCharacterSetMoveVelocity;
 		_impl->nativeApi.characterJump = &NativeCharacterJump;
 		_impl->nativeApi.characterGetGroundState = &NativeCharacterGetGroundState;
+		_impl->nativeApi.setEntityVisible = &NativeSetEntityVisible;
+		_impl->nativeApi.getEntityVisibility = &NativeGetEntityVisibility;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1

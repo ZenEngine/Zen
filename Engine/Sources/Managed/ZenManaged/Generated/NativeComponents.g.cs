@@ -314,6 +314,59 @@ public sealed class DirectionalLightComponent : LightComponent
     private DirectionalLightComponent(Entity entity, uint typeId) : base(entity, typeId) { }
 }
 
+/// <summary>C++ FogVolumeComponent のラッパー(Entity.GetComponent&lt;FogVolumeComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class FogVolumeComponent : Component
+{
+    public static uint TypeId => 1503688276u;
+    public static string TypeName => "FogVolumeComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public FogVolumeComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private FogVolumeComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_density(fieldId=0x82BFE26A)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Density
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2193613418u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2193613418u, in value);
+    }
+
+    /// <summary>_albedoR(fieldId=0x90B2124F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AlbedoR
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2427589199u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2427589199u, in value);
+    }
+
+    /// <summary>_albedoG(fieldId=0x7BB1F140)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AlbedoG
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2075259200u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2075259200u, in value);
+    }
+
+    /// <summary>_albedoB(fieldId=0x80B1F91F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AlbedoB
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2159147295u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2159147295u, in value);
+    }
+
+    /// <summary>_falloff(fieldId=0x89150BB8)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Falloff
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2299857848u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2299857848u, in value);
+    }
+}
+
 /// <summary>C++ LightComponent のラッパー(Entity.GetComponent&lt;LightComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public class LightComponent : Component
@@ -371,6 +424,143 @@ public class MeshComponent : Component
     }
 
     // _overrideMaterials(Vector)は未対応のため非公開(String/配列/未知 struct)。
+}
+
+/// <summary>C++ OceanComponent のラッパー(Entity.GetComponent&lt;OceanComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class OceanComponent : Component
+{
+    public static uint TypeId => 2163138892u;
+    public static string TypeName => "OceanComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public OceanComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private OceanComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_windSpeed(fieldId=0x93DBCC4F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WindSpeed
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2480655439u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2480655439u, in value);
+    }
+
+    /// <summary>_windDirectionDegrees(fieldId=0x3D2F778E)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WindDirectionDegrees
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1026520974u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1026520974u, in value);
+    }
+
+    /// <summary>_fetchKm(fieldId=0xA9C18CB2)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FetchKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2848033970u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2848033970u, in value);
+    }
+
+    /// <summary>_amplitude(fieldId=0x1358A4BF)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Amplitude
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 324576447u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 324576447u, in value);
+    }
+
+    /// <summary>_choppiness(fieldId=0xB9FFDFC2)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Choppiness
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3120553922u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3120553922u, in value);
+    }
+
+    /// <summary>_patchLengthMeters(fieldId=0xF76F07FE)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float PatchLengthMeters
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 4151248894u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 4151248894u, in value);
+    }
+
+    /// <summary>_resolution(fieldId=0x1E4029CC)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int Resolution
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 507521484u, out int v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 507521484u, in value);
+    }
+
+    /// <summary>_seed(fieldId=0xE95798E7)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int Seed
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3914832103u, out int v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3914832103u, in value);
+    }
+
+    /// <summary>_foamThreshold(fieldId=0x76CB6DCE)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FoamThreshold
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1993043406u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1993043406u, in value);
+    }
+
+    /// <summary>_lodDistanceScale(fieldId=0x43013BB0)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float LodDistanceScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1124154288u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1124154288u, in value);
+    }
+
+    /// <summary>_deepColorR(fieldId=0xD255B16B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float DeepColorR
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3528831339u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3528831339u, in value);
+    }
+
+    /// <summary>_deepColorG(fieldId=0xE555CF54)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float DeepColorG
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3847606100u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3847606100u, in value);
+    }
+
+    /// <summary>_deepColorB(fieldId=0xE255CA9B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float DeepColorB
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3797273243u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3797273243u, in value);
+    }
+
+    /// <summary>_roughness(fieldId=0x2ADAE9BC)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Roughness
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 718989756u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 718989756u, in value);
+    }
+
+    /// <summary>_foamRoughness(fieldId=0x79E9EC57)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FoamRoughness
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2045373527u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2045373527u, in value);
+    }
+
+    /// <summary>_windPreset(fieldId=0x25D18D6B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int WindPreset
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 634490219u, out int v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 634490219u, in value);
+    }
+
+    /// <summary>_material(fieldId=0xA75926B3)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ResourceRef Material
+    {
+        get { Native.GetResourceRef(Entity.Id, NativeTypeId, 2807637683u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(Entity.Id, NativeTypeId, 2807637683u, in value);
+    }
 }
 
 /// <summary>C++ PointLightComponent のラッパー(Entity.GetComponent&lt;PointLightComponent&gt;())。C++ の継承をそのまま写す。</summary>
@@ -754,6 +944,52 @@ public sealed class StaticMeshComponent : MeshComponent
         get { Native.GetResourceRef(Entity.Id, NativeTypeId, 1150540407u, out ResourceRef v); return v; }
         set => Native.SetResourceRef(Entity.Id, NativeTypeId, 1150540407u, in value);
     }
+
+    /// <summary>_collisionEnabled(fieldId=0x37E5CDAB)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool CollisionEnabled
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 937807275u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, NativeTypeId, 937807275u, in b); }
+    }
+}
+
+/// <summary>C++ TerrainComponent のラッパー(Entity.GetComponent&lt;TerrainComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class TerrainComponent : Component
+{
+    public static uint TypeId => 1338567229u;
+    public static string TypeName => "TerrainComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public TerrainComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private TerrainComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_terrain(fieldId=0xC25E96AF)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ResourceRef Terrain
+    {
+        get { Native.GetResourceRef(Entity.Id, NativeTypeId, 3260978863u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(Entity.Id, NativeTypeId, 3260978863u, in value);
+    }
+
+    /// <summary>_collisionEnabled(fieldId=0x37E5CDAB)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool CollisionEnabled
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 937807275u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, NativeTypeId, 937807275u, in b); }
+    }
+
+    /// <summary>_lodDistanceScale(fieldId=0x43013BB0)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float LodDistanceScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1124154288u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1124154288u, in value);
+    }
 }
 
 /// <summary>C++ TransformComponent のラッパー(Entity.GetComponent&lt;TransformComponent&gt;())。C++ の継承をそのまま写す。</summary>
@@ -795,6 +1031,504 @@ public sealed class TransformComponent : Component
     }
 }
 
+/// <summary>C++ VolumetricCloudComponent のラッパー(Entity.GetComponent&lt;VolumetricCloudComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class VolumetricCloudComponent : Component
+{
+    public static uint TypeId => 2049234105u;
+    public static string TypeName => "VolumetricCloudComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public VolumetricCloudComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private VolumetricCloudComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_coverageBias(fieldId=0x4D099A39)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CoverageBias
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1292474937u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1292474937u, in value);
+    }
+
+    /// <summary>_coverageScale(fieldId=0x151FD70E)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CoverageScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 354408206u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 354408206u, in value);
+    }
+
+    /// <summary>_typeBias(fieldId=0x6E839B43)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float TypeBias
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1854118723u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1854118723u, in value);
+    }
+
+    /// <summary>_bottomTypeBias(fieldId=0xC15F350C)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float BottomTypeBias
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3244242188u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3244242188u, in value);
+    }
+
+    /// <summary>_minHeight01(fieldId=0x9F2D10AE)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MinHeight01
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2670530734u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2670530734u, in value);
+    }
+
+    /// <summary>_maxHeight01(fieldId=0xB1D66490)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MaxHeight01
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2983617680u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2983617680u, in value);
+    }
+
+    /// <summary>_heightVariation(fieldId=0xC53B021E)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float HeightVariation
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3308978718u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3308978718u, in value);
+    }
+
+    /// <summary>_cirrusCoverage(fieldId=0xAF6599DC)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CirrusCoverage
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2942671324u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2942671324u, in value);
+    }
+
+    /// <summary>_cirrusType(fieldId=0x78085676)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CirrusType
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2013812342u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2013812342u, in value);
+    }
+
+    /// <summary>_evolutionSpeed(fieldId=0xD5DB572E)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float EvolutionSpeed
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3587921710u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3587921710u, in value);
+    }
+
+    /// <summary>_windSpeedMps(fieldId=0x964C9EC3)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WindSpeedMps
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2521603779u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2521603779u, in value);
+    }
+
+    /// <summary>_windDirectionDeg(fieldId=0xF93EA4BF)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WindDirectionDeg
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 4181632191u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 4181632191u, in value);
+    }
+
+    /// <summary>_precipitation(fieldId=0xF1336CA5)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Precipitation
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 4046679205u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 4046679205u, in value);
+    }
+
+    /// <summary>_weatherBlendSeconds(fieldId=0x94AA10BA)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WeatherBlendSeconds
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2494173370u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2494173370u, in value);
+    }
+
+    /// <summary>_layerMinKm(fieldId=0xB8B53D95)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float LayerMinKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3098885525u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3098885525u, in value);
+    }
+
+    /// <summary>_layerMaxKm(fieldId=0x84479897)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float LayerMaxKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2219284631u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2219284631u, in value);
+    }
+
+    /// <summary>_cirrusAltitudeKm(fieldId=0x75F9B100)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CirrusAltitudeKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1979298048u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1979298048u, in value);
+    }
+
+    /// <summary>_ndfExtentKm(fieldId=0xFD26B3C2)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float NdfExtentKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 4247172034u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 4247172034u, in value);
+    }
+
+    /// <summary>_cirrusScaleKm(fieldId=0x1942CF90)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CirrusScaleKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 423808912u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 423808912u, in value);
+    }
+
+    /// <summary>_noiseScale(fieldId=0xB88725EA)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float NoiseScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3095864810u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3095864810u, in value);
+    }
+
+    /// <summary>_hhfDistanceKm(fieldId=0x567AD9BF)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float HhfDistanceKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1450891711u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1450891711u, in value);
+    }
+
+    /// <summary>_mipDistanceScale(fieldId=0xAE6C1053)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MipDistanceScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2926317651u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2926317651u, in value);
+    }
+
+    /// <summary>_billowyScale(fieldId=0xE777F856)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float BillowyScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3883399254u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3883399254u, in value);
+    }
+
+    /// <summary>_extinction(fieldId=0x274BE931)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Extinction
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 659286321u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 659286321u, in value);
+    }
+
+    /// <summary>_phaseForwardG(fieldId=0xFBC0DEF7)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float PhaseForwardG
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 4223721207u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 4223721207u, in value);
+    }
+
+    /// <summary>_phaseBackwardG(fieldId=0x142AC689)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float PhaseBackwardG
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 338347657u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 338347657u, in value);
+    }
+
+    /// <summary>_phaseLobeMix(fieldId=0x3264D5E9)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float PhaseLobeMix
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 845469161u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 845469161u, in value);
+    }
+
+    /// <summary>_msDepthPower(fieldId=0x4784F2E8)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MsDepthPower
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1199895272u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1199895272u, in value);
+    }
+
+    /// <summary>_msHeightPower(fieldId=0x33F387F6)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MsHeightPower
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 871598070u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 871598070u, in value);
+    }
+
+    /// <summary>_lightEnergyScale(fieldId=0xA6E4E490)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float LightEnergyScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2800018576u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2800018576u, in value);
+    }
+
+    /// <summary>_ambientStrength(fieldId=0xA8C4E6A3)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AmbientStrength
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2831476387u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2831476387u, in value);
+    }
+
+    /// <summary>_groundAlbedo(fieldId=0x4D4BB5A4)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float GroundAlbedo
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1296807332u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1296807332u, in value);
+    }
+
+    /// <summary>_rainAbsorption(fieldId=0xD5070B8D)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float RainAbsorption
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3574008717u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3574008717u, in value);
+    }
+
+    /// <summary>_ambientOcclusionScale(fieldId=0xFC4C3967)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AmbientOcclusionScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 4232853863u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 4232853863u, in value);
+    }
+
+    /// <summary>_msOctaves(fieldId=0x4A098193)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int MsOctaves
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1242136979u, out int v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1242136979u, in value);
+    }
+
+    /// <summary>_msAttenuation(fieldId=0xE67D67AE)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MsAttenuation
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3866978222u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3866978222u, in value);
+    }
+
+    /// <summary>_msContribution(fieldId=0x684B7E34)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MsContribution
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1749777972u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1749777972u, in value);
+    }
+
+    /// <summary>_msEccentricity(fieldId=0x8073748E)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MsEccentricity
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2155050126u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2155050126u, in value);
+    }
+
+    /// <summary>_stepCountZenith(fieldId=0x4357D02B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int StepCountZenith
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1129828395u, out int v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1129828395u, in value);
+    }
+
+    /// <summary>_stepCountHorizon(fieldId=0x9E6D29F6)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int StepCountHorizon
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2657954294u, out int v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2657954294u, in value);
+    }
+
+    /// <summary>_lightSampleCount(fieldId=0x3684CCC7)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int LightSampleCount
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 914672839u, out int v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 914672839u, in value);
+    }
+
+    /// <summary>_lightMarchKm(fieldId=0x9FB9A729)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float LightMarchKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2679744297u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2679744297u, in value);
+    }
+
+    /// <summary>_maxMarchKm(fieldId=0x3E41B80F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MaxMarchKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1044494351u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1044494351u, in value);
+    }
+
+    /// <summary>_stepLodScale(fieldId=0x9F6D37C3)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float StepLodScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2674735043u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2674735043u, in value);
+    }
+
+    /// <summary>_temporalBlend(fieldId=0x5E911077)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float TemporalBlend
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1586565239u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1586565239u, in value);
+    }
+
+    /// <summary>_farFilterStartKm(fieldId=0xBFA98D73)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FarFilterStartKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3215560051u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3215560051u, in value);
+    }
+
+    /// <summary>_farFilterRangeKm(fieldId=0x75A79752)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FarFilterRangeKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1973917522u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1973917522u, in value);
+    }
+
+    /// <summary>_farFilterStrength(fieldId=0x2D9A3640)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FarFilterStrength
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 765081152u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 765081152u, in value);
+    }
+
+    /// <summary>_shadowEnabled(fieldId=0xED8EE1CB)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool ShadowEnabled
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3985564107u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, NativeTypeId, 3985564107u, in b); }
+    }
+
+    /// <summary>_shadowExtentKm(fieldId=0x7E9846B2)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float ShadowExtentKm
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2123908786u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2123908786u, in value);
+    }
+
+    /// <summary>_shadowResolution(fieldId=0x6A63D78C)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int ShadowResolution
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1784928140u, out int v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1784928140u, in value);
+    }
+}
+
+/// <summary>C++ VolumetricFogComponent のラッパー(Entity.GetComponent&lt;VolumetricFogComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class VolumetricFogComponent : Component
+{
+    public static uint TypeId => 3317858606u;
+    public static string TypeName => "VolumetricFogComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public VolumetricFogComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private VolumetricFogComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_density(fieldId=0x82BFE26A)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Density
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2193613418u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2193613418u, in value);
+    }
+
+    /// <summary>_albedoR(fieldId=0x90B2124F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AlbedoR
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2427589199u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2427589199u, in value);
+    }
+
+    /// <summary>_albedoG(fieldId=0x7BB1F140)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AlbedoG
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2075259200u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2075259200u, in value);
+    }
+
+    /// <summary>_albedoB(fieldId=0x80B1F91F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AlbedoB
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2159147295u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2159147295u, in value);
+    }
+
+    /// <summary>_anisotropy(fieldId=0xA757410A)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Anisotropy
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2807513354u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2807513354u, in value);
+    }
+
+    /// <summary>_baseHeight(fieldId=0x396407BC)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float BaseHeight
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 962856892u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 962856892u, in value);
+    }
+
+    /// <summary>_heightFalloff(fieldId=0x795373A5)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float HeightFalloff
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2035512229u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2035512229u, in value);
+    }
+
+    /// <summary>_maxDistance(fieldId=0xCF62CCCB)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float MaxDistance
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3479358667u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3479358667u, in value);
+    }
+
+    /// <summary>_sunScale(fieldId=0x33C2DBAA)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float SunScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 868408234u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 868408234u, in value);
+    }
+
+    /// <summary>_ambientScale(fieldId=0xC80AABB8)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AmbientScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3356142520u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3356142520u, in value);
+    }
+
+    /// <summary>_noiseScale(fieldId=0xB88725EA)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float NoiseScale
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3095864810u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3095864810u, in value);
+    }
+
+    /// <summary>_noiseStrength(fieldId=0x8914B1A9)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float NoiseStrength
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 2299834793u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 2299834793u, in value);
+    }
+
+    /// <summary>_windX(fieldId=0x5C021ED4)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WindX
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1543642836u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1543642836u, in value);
+    }
+
+    /// <summary>_windZ(fieldId=0x5E0221FA)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WindZ
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1577198074u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1577198074u, in value);
+    }
+
+    /// <summary>_temporalBlend(fieldId=0x5E911077)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float TemporalBlend
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 1586565239u, out float v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 1586565239u, in value);
+    }
+}
+
 /// <summary>生成ラッパーの登録(NativeComponentRegistry へ。ScriptHost.Boot から 1 回)。</summary>
 internal static class NativeComponentBootstrap
 {
@@ -808,8 +1542,10 @@ internal static class NativeComponentBootstrap
         NativeComponentRegistry.Register(typeof(ColliderComponent), ColliderComponent.TypeId, ColliderComponent.TypeName, static e => new ColliderComponent(e));
         NativeComponentRegistry.Register(typeof(DecalComponent), DecalComponent.TypeId, DecalComponent.TypeName, static e => new DecalComponent(e));
         NativeComponentRegistry.Register(typeof(DirectionalLightComponent), DirectionalLightComponent.TypeId, DirectionalLightComponent.TypeName, static e => new DirectionalLightComponent(e));
+        NativeComponentRegistry.Register(typeof(FogVolumeComponent), FogVolumeComponent.TypeId, FogVolumeComponent.TypeName, static e => new FogVolumeComponent(e));
         NativeComponentRegistry.Register(typeof(LightComponent), LightComponent.TypeId, LightComponent.TypeName, static e => new LightComponent(e));
         NativeComponentRegistry.Register(typeof(MeshComponent), MeshComponent.TypeId, MeshComponent.TypeName, static e => new MeshComponent(e));
+        NativeComponentRegistry.Register(typeof(OceanComponent), OceanComponent.TypeId, OceanComponent.TypeName, static e => new OceanComponent(e));
         NativeComponentRegistry.Register(typeof(PointLightComponent), PointLightComponent.TypeId, PointLightComponent.TypeName, static e => new PointLightComponent(e));
         NativeComponentRegistry.Register(typeof(ReflectionProbeComponent), ReflectionProbeComponent.TypeId, ReflectionProbeComponent.TypeName, static e => new ReflectionProbeComponent(e));
         NativeComponentRegistry.Register(typeof(RigidBodyComponent), RigidBodyComponent.TypeId, RigidBodyComponent.TypeName, static e => new RigidBodyComponent(e));
@@ -818,6 +1554,9 @@ internal static class NativeComponentBootstrap
         NativeComponentRegistry.Register(typeof(SphereColliderComponent), SphereColliderComponent.TypeId, SphereColliderComponent.TypeName, static e => new SphereColliderComponent(e));
         NativeComponentRegistry.Register(typeof(SpotLightComponent), SpotLightComponent.TypeId, SpotLightComponent.TypeName, static e => new SpotLightComponent(e));
         NativeComponentRegistry.Register(typeof(StaticMeshComponent), StaticMeshComponent.TypeId, StaticMeshComponent.TypeName, static e => new StaticMeshComponent(e));
+        NativeComponentRegistry.Register(typeof(TerrainComponent), TerrainComponent.TypeId, TerrainComponent.TypeName, static e => new TerrainComponent(e));
         NativeComponentRegistry.Register(typeof(TransformComponent), TransformComponent.TypeId, TransformComponent.TypeName, static e => new TransformComponent(e));
+        NativeComponentRegistry.Register(typeof(VolumetricCloudComponent), VolumetricCloudComponent.TypeId, VolumetricCloudComponent.TypeName, static e => new VolumetricCloudComponent(e));
+        NativeComponentRegistry.Register(typeof(VolumetricFogComponent), VolumetricFogComponent.TypeId, VolumetricFogComponent.TypeName, static e => new VolumetricFogComponent(e));
     }
 }

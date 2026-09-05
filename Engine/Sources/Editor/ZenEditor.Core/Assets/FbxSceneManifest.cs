@@ -160,6 +160,9 @@ namespace ZenEditor.Core.Assets
         public FbxSceneManifest? Manifest { get; init; }
         public required IReadOnlyDictionary<string, string> AdoptedAssets { get; init; }
 
+        /// <summary>このインポートに使った設定(<see cref="SceneImportOptions"/> 等)。合成側がマテリアル/テクスチャの可否に使う。null = 既定。</summary>
+        public object? Options { get; init; }
+
         /// <summary>ツール出力の一時ディレクトリ(geometry artifact の親)。Dispose で削除。</summary>
         public required string TempDirectory { get; init; }
 

@@ -1,4 +1,10 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
+#include <ZnEngine/Assets/ResTerrain.h>
+#include <ZnEngine/Assets/ResTexture.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnRenderer/RenderTerrainSystem.h>
+#include <ZnRenderer/TerrainRenderResource.h>
+#include <vector>
 #include <ZnEngine/Assets/ResMaterial.h> // SourceGuid(Resolve のキー)
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
@@ -14,10 +20,11 @@
 namespace zen
 {
 	RenderResourceBridge::RenderResourceBridge(ResourceManager& resources, RenderScene& scene,
-		RenderTextureSystem& renderTextures, RenderMeshSystem& renderMeshes)
+		RenderTextureSystem& renderTextures, RenderMeshSystem& renderMeshes, RenderTerrainSystem& renderTerrains)
 		: _resources{ resources }
 		, _renderTextures{ renderTextures }
 		, _renderMeshes{ renderMeshes }
+		, _renderTerrains{ renderTerrains }
 		, _textures{ std::make_unique<TextureResidency>(renderTextures) }
 		, _materials{ std::make_unique<MaterialBindingCache>(
 			resources, *_textures, scene.GetMaterialSystem(), scene.GetMaterialShaderCache()) }
@@ -66,6 +73,83 @@ namespace zen
 		return _textures->EnsureCube(texture);
 	}
 
+	const TerrainRenderResource* RenderResourceBridge::ResolveTerrain(const ResTerrain& terrain)
+	{
+		if (!terrain.IsLoaded())
+		{
+			return nullptr;
+		}
+		const RenderAssetKey key{ terrain.SourceGuid(), terrain.Generation() };
+		if (const TerrainRenderResource* existing{ _renderTerrains.Find(key) })
+		{
+			return existing;
+		}
+		// ノード bulk(高さ u16 / マテリアル ID u8)を全ノードぶん読み、view に詰めて 1 回で GPU 化する。
+		// (MVP: 全ノード常駐。ストリーミングは M4)
+		const TerrainProduct& product{ *terrain.Product() };
+		const Span<const TerrainNodeRecord> records{ terrain.Nodes() };
+		std::vector<std::vector<uint16_t>> heights(records.size());
+		std::vector<std::vector<uint8_t>> materials(records.size());
+		std::vector<TerrainNodeDesc> nodes(records.size());
+		for (size_t i = 0; i < records.size(); ++i)
+		{
+			const TerrainNodeRecord& record{ records[i] };
+			TerrainNodeDesc& node{ nodes[i] };
+			node.lod = record.lod;
+			node.gridX = record.gridX;
+			node.gridZ = record.gridZ;
+			node.minHeight = record.minHeight;
+			node.maxHeight = record.maxHeight;
+			node.childBase = record.childBase;
+			if (terrain.ReadNodeHeights(static_cast<uint32_t>(i), heights[i]))
+			{
+				node.heights = Span<const uint16_t>{ heights[i].data(), heights[i].size() };
+			}
+			if (terrain.ReadNodeMaterialIds(static_cast<uint32_t>(i), materials[i]))
+			{
+				node.materialIds = Span<const uint8_t>{ materials[i].data(), materials[i].size() };
+			}
+		}
+		std::vector<TerrainLayerDesc> layers{};
+		for (const TerrainLayerRecord& record : terrain.Layers())
+		{
+			TerrainLayerDesc layer{};
+			layer.tilingMeters = record.tilingMeters;
+			layer.heightBlendSharpness = record.heightBlendSharpness;
+			const auto resolve{ [&](const Guid& guid) -> uint32_t {
+				if (!AssetId{ guid }.IsValid())
+				{
+					return rhi::InvalidBindlessIndex;
+				}
+				const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(AssetId{ guid }, LoadPolicy::SelfOnly) };
+				return texture ? ResolveTexture(*texture) : rhi::InvalidBindlessIndex;
+			} };
+			layer.albedoSrv = resolve(record.albedo);
+			layer.normalSrv = resolve(record.normal);
+			layer.armSrv = resolve(record.arm);
+			layers.push_back(layer);
+		}
+		TerrainRenderView view{};
+		view.originX = product.originX;
+		view.originY = product.originY;
+		view.originZ = product.originZ;
+		view.sampleSpacing = product.sampleSpacing;
+		view.heightOffset = product.heightOffset;
+		view.heightScale = product.heightScale;
+		view.sectorsX = product.sectorsX;
+		view.sectorsZ = product.sectorsZ;
+		view.lodCount = product.lodCount;
+		view.rootCount = product.rootCount;
+		view.nodes = Span<const TerrainNodeDesc>{ nodes.data(), nodes.size() };
+		view.layers = Span<const TerrainLayerDesc>{ layers.data(), layers.size() };
+		return _renderTerrains.Resolve(key, view);
+	}
+
+	bool RenderResourceBridge::InvalidateTerrain(const Guid& guid)
+	{
+		return _renderTerrains.Invalidate(guid);
+	}
+
 	MeshMaterialBinding RenderResourceBridge::ResolveMaterial(const ResMaterial& material)
 	{
 		return _materials->Resolve(material.SourceGuid(), material);
@@ -99,6 +183,7 @@ namespace zen
 
 	void RenderResourceBridge::EndFrame()
 	{
+		_renderTerrains.DrainRetired();
 		// retire 済み旧世代の実破棄。所有者はグローバル(RenderSystem 配下)なので
 		// 複数シーンの bridge が呼んでも安全(2 回目以降は空)。
 		_renderMeshes.DrainRetired();

@@ -14,7 +14,7 @@ namespace zen
 		: WorldSubsystem{ world }
 		, _scene{ renderSystem }
 		, _bridge{ resources, _scene,
-			renderSystem.GetRenderTextureSystem(), renderSystem.GetRenderMeshSystem() }
+			renderSystem.GetRenderTextureSystem(), renderSystem.GetRenderMeshSystem(), renderSystem.GetRenderTerrainSystem() }
 		, _binding{ world, _scene, resources, _bridge }
 	{
 	}

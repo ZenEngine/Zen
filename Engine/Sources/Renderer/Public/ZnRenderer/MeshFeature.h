@@ -76,8 +76,14 @@ namespace zen
 		*/
 		bool translucent{ false };
 		/**
+		* 水面(SingleLayerWater)か。true のサブメッシュは Water リストへ forwardPipeline
+		* (MaterialVertexPath::WaterForward = 深度書き + velocity MRT)で提出し、GBuffer/ShadowDepth/
+		* Translucent へは載せない。push 定数の gPrevVertexBufferIndex に overridePrevVertexSrv を載せる。
+		*/
+		bool water{ false };
+		/**
 		* 半透明 forward の PSO(MaterialVertexPath::TranslucentForward。premultiplied +
-		* depth read-only GreaterEqual)。translucent のときのみ有効。
+		* depth read-only GreaterEqual)。translucent のときのみ有効。water のときは WaterForward の PSO。
 		*/
 		rhi::PipelineHandle forwardPipeline{};
 		/** 鏡映インスタンス用の半透明 forward PSO(winding 反転。mirroredPipeline と同じ規約)。 */
@@ -107,6 +113,9 @@ namespace zen
 		// ピッキング/選択はインスタンス単位の永続データ(メッシュレット/GPUScene 化でもレコードごと移行できる)。
 		uint32_t pickingId{ 0 };                           // GPU ピッキング ID(0 = ピック対象外。binder が採番)
 		bool selected{ false };                            // 選択中(アウトラインのマスク描画対象)
+		/** 半透明ソート深度の上書き(< 0 = 自動 = bounds 中心の視線深度)。カメラを内包する巨大メッシュ
+		* (海の水平線スカート等)は中心深度が小さく「最も手前」に化けるので、+∞ を渡して最初に描かせる。 */
+		float translucentSortDepthOverride{ -1.0f };
 
 		// --- スキンメッシュ(SkinningFeature が毎フレーム SetSkinnedFrameState で供給)---
 		// 0 = 非スキン(mesh の VB を使う)。非 0 ならメッシュレット経路の vertexBufferSrv を
@@ -114,6 +123,17 @@ namespace zen
 		uint32_t skinnedVertexSrv{ 0 };
 		uint32_t skinnedPrevVertexSrv{ 0 };     // velocity 用(前フレームのスキン済み VB)
 		float skinnedBounds[4]{};               // ローカル球 {center.xyz, radius}。swept(prev∪cur)前提
+
+		// --- 頂点バッファ差し替え(非スキン。地形ノード等の GPU 生成頂点)---
+		// 0 = 差し替えなし(mesh の VB)。非 0 ならメッシュレット経路の vertexBufferSrv をこの SRV(同一 16B パック
+		// 形式+32B ヘッダ)へ差し替える。skinned と違い flags(Skinned/Moved)は立てない=静的ジオメトリ扱い
+		// (cone は mesh 側で無効化しておく契約)。overrideBounds はインスタンス球(ローカル)を上書きする。
+		uint32_t vertexBufferOverrideSrv{ 0 };
+		float overrideBounds[4]{};
+		bool hasOverrideBounds{ false };
+		// velocity 用(前フレームの override VB。海洋等の毎フレーム GPU 生成頂点が ping-pong で供給)。
+		// 非 0 で Moved フラグが立ち、velocity MS が prev 位置をこのバッファから読む(スキンと同機構)。
+		uint32_t overridePrevVertexSrv{ 0 };
 	};
 
 	/** MeshFeature 内の 1 インスタンスを指す安定ハンドル(index+version)。取得側(WorldRenderBinding)が保持する。 */
@@ -150,6 +170,9 @@ namespace zen
 	class ZNRENDERER_API MeshFeature final : public IRenderFeature
 	{
 	public:
+		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
+		static constexpr const char8_t* kFeatureName{ u8"MeshFeature" };
+
 		explicit MeshFeature(rhi::Device& device);
 		~MeshFeature() override;
 
@@ -183,6 +206,21 @@ namespace zen
 		*/
 		void SetSkinnedFrameState(MeshHandle handle, uint32_t curSrv, uint32_t prevSrv,
 			const Vector3f& boundsCenterLocal, float boundsRadiusLocal);
+
+		/**
+		* 頂点バッファ差し替え(非スキン。GPU 生成頂点=地形ノード)。srv=0 で解除。bounds はローカル球
+		* {center.xyz, radius}(null = mesh の球のまま)。SRV/球が変わったときだけ差分を積む。
+		*/
+		void SetVertexBufferOverride(MeshHandle handle, uint32_t srv, const float* boundsLocal);
+
+		/**
+		* velocity 用の前フレーム override VB(0 = なし)。非 0 でインスタンスは Moved(velocity 対象)になり、
+		* velocity MS が prev 位置をこのバッファから読む(スキンの prev VB と同機構)。毎フレーム ping-pong で
+		* 変わる想定なので、値が変わったら差分を積む。
+		*/
+		void SetVertexBufferOverridePrev(MeshHandle handle, uint32_t prevSrv);
+		/** 半透明ソート深度の上書き(負 = 自動)。値が大きいほど先に描かれる(遠→手前)。 */
+		void SetTranslucentSortDepth(MeshHandle handle, float viewDepth);
 
 		/** 全インスタンスの選択を解除する(選択セット差し替えの起点)。 */
 		void ClearSelection();

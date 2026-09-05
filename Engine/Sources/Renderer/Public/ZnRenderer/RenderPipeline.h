@@ -1,267 +1,193 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
+#include <ZnRenderer/Pipeline/RenderPipelineCapabilities.h>
+#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderPipelineDesc.h>
+#include <ZnRenderer/Pipeline/RenderPipelineExecution.h>
+#include <ZnRenderer/Pipeline/RenderPipelinePlan.h>
+#include <ZnRenderer/Pipeline/RenderPipelineRecipe.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
-#include <ZnRenderer/ReflectionProbeFeature.h> // ReflectionProbeHandle(キャプチャ対象の指定)
-#include <ZnRenderCore/RenderViewSettings.h>   // ViewMode(ジッタ注入の要否判定)
+#include <ZnRenderCore/RenderViewSettings.h>   // ViewMode(ジッタ注入の要否判定 / 分岐選択)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
-#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Misc/StringId.h>
+#include <ZnCore/Reflection/TypeInfo.h> // HashReflectedName(FindNode<T>)
+#include <atomic>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
-	class AutoExposurePass;
-	class ClusteredLightCulling;
-	class DirectionalLightFeature;
-	class HistoryDebugPass;
-	class MeshletCullPass;
-	class VisBufferPass;
-	class VisBufferSwRasterPass;
-	class VisBufferResolvePass;
-	class ReflectionProbeFeature;
+	class PsoCache;
 	class RenderGraph;
 	class RenderScene;
 	class RenderView;
 	class RenderViewState;
-	class PsoCache;
 	class ShaderLibrary;
-	class DebugDrawPass;
-	class DebugViewPass;
-	class EditorIconPass;
-	class EnvironmentBackgroundPass;
-	class DecalPass;
-	class FxaaPass;
-	class HzbPass;
-	class GizmoPass;
-	class GridPass;
-	class ViewAxesPass;
-	class MeshStatsPass;
-	class WireframePass;
-	class PathTracerPass;
-	class PickingPass;
-	class ProbeBakePass;
-	class SelectionOutlinePass;
-	class CascadedShadowRenderer;
-	class MeshletShadowPass;
-	class LocalShadowRenderer;
-	class SkyAtmosphereFeature;
-	class SkyLightFeature;
-	class SSAOPass;
-	class SsrPass;
-	struct SsrInputs;
-	class BloomPass;
-	class TaaPass;
-	class TranslucentPass;
-	class TonemapPass;
-	class VelocityPass;
-	class VolumetricCloudsPass;
 
 	/**
-	* パイプライン構成(viewport 種別ごとの差分)。既定 = フル(エディタ overlay 込み)。
-	* パス実装に実行時分岐を増やさず、**生成時にパス自体を持たない**ことで差を作る。
-	*/
-	struct RenderPipelineDesc final
-	{
-		/**
-		* エディタ overlay(床グリッド/ギズモ/GPU ピッキング/選択アウトライン)を積むか。
-		* false = ゲーム view(該当パスを生成しない。RequestPick/TryConsumePick は no-op になる)。
-		*/
-		bool editorOverlays{ true };
-
-		/**
-		* トランスフォームギズモを積むか(editorOverlays が true のときのみ意味を持つ)。
-		* false = ギズモパスを生成しない。ギズモは **グローバルな TransformGizmo**(メインビューポートの
-		* 選択)を描くため、アセットプレビュー等「編集操作をしない viewport」は false にして漏れを防ぐ。
-		*/
-		bool showGizmo{ true };
-
-		/**
-		* SSR(Stochastic Screen-Space Reflections)を積むか。false = パスを生成しない。
-		* SSR はテンポラル(前フレーム最終 HDR + 履歴)なので、静的なアセットプレビュー等では
-		* 収束アーティファクトだけが目立つ。ミス時はプローブ→スカイへフォールバックする層構造なので
-		* 切っても絵は破綻しない。
-		*/
-		bool enableSsr{ true };
-
-		/**
-		* グローバルなリファレンス・パストレーサ CVar(r.PathTracer)をこの viewport にも適用するか。
-		* r.PathTracer はグローバルスイッチのため、true のままだと有効化時に RT シーンが Ready な
-		* 全 viewport(アセットプレビュー窓/サムネイル)まで PT 化して混線する。
-		* プレビュー/サムネイルは false にする(viewport 単位の opt-out)。
-		* 表示モード(バッファ可視化含む)にこの種の opt-out は無い — per-view の
-		* RenderViewSettings.viewMode が唯一の真実で、そもそもグローバル系統が存在しない。
-		*/
-		bool applyGlobalPathTracer{ true };
-
-		/**
-		* 環境(HDR キューブ/大気散乱/雲)を背景として描くか。
-		* false = 背景を落ち着いたグレー2色のチェッカーボードに置き換える。
-		* IBL は SkyLight がキューブ/スカイから焼いたものがそのまま効く=映り込み・質感は落ちない。
-		* サムネイル/アセットプレビューは false にして被写体のシルエットを立てる。
-		*/
-		bool environmentBackground{ true };
-	};
-
-	/**
-	* 1 view を描く**パス構成の実行者**(O3DE の RPI RenderPipeline 相当。現状は Deferred 固定:
-	* G-Buffer 3 枚 + フルスクリーンライティング)。永続リソースはライティング PSO(DeferredLighting.slang)のみ。
+	* 1 view を描く**実行計画の実行者**(Unity SRP の ScriptableRenderer / O3DE の RPI RenderPipeline 相当)。
 	*
-	* <see cref="Render"/> が「準備済みの view(定数 upload 済み)+ scene」を受けて RenderGraph へパス群を積み、
+	* 構成(Recipe)→ 登録簿の**静的宣言**を collect → **compile・validate**(producer の存在/重複を分岐ごとに、能力、
+	* 循環、id 重複、位相逆走、成果の型指紋・相、Modifies の曖昧順序)→ 通った構成だけノードを生成(PSO 等)→ 確定した
+	* 実行計画(RenderPipelinePlan。不変)。フレームでは分岐を 1 つ選び、PrepareScene(scene につきエンジンフレーム 1 回・
+	* 全ノード)→ PrepareView → BuildGraph を分岐の計画順に回す。Requires/Modifies の成果が揃わないノードは飛ばす(fallback)。
+	* 実行ごとの可変状態(成果ストア・診断)は RenderPipelineExecution(RenderViewState 所有)にあり、計画(Plan)は不変。
+	*
+	* **スレッド契約**: 1 つの RenderPipeline 実体は Render 呼び出し単位で単一スレッド(ノードはパス実体と永続リソースを
+	* 所有し、その一部は view 依存の可変状態を持ち得る)。並列に描くときは **viewport ごとに別実体**を使う
+	* (RenderSystem::GetOrCreateViewportPipeline がそうしている。PSO は PsoCache で共有されるので実体の重複は軽い)。
+	* 同一実体で複数 view を並列構築する契約は持たない(将来 VR 左右眼で要るなら、ノードの view 依存状態を
+	* RenderViewState へ移す監査を済ませてから契約を広げる)。
+	* 本クラスは「型に依らない部分」だけを持ち、描画機能の実体は各ノード(Private/Pipeline/Nodes)。
+	*
+	* <see cref="Render"/> は「準備済みの view(定数 upload 済み)+ scene」を受けて RenderGraph へパス群を積み、
 	* 最終 lit color を返す。view の準備(camera → RenderView・per-view 定数)は結線層(RenderViewport)の責務。
-	*
-	* ライト自体は所有しない: 権威データは World の LightComponent、GPU レコードは
-	* PointLightFeature / DirectionalLightFeature が保持・upload し、ライティングパスが
-	* それらの BufferSrv/LightCount を pull する。G-Buffer の生成は MeshFeature(geometry)が担う。
+	* テンポラル履歴は RenderViewState(RenderSystem 所有・ViewportId 対応)が所有し、パイプライン再生成で失わない。
 	*/
 	class ZNRENDERER_API RenderPipeline final
 	{
 	public:
+		/** 標準 Recipe(DefaultRenderPipelineRecipe(settings))で生成する。 */
 		RenderPipeline(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache,
-			const RenderPipelineDesc& desc = {});
+			const RenderPipelineDesc& settings = {});
+		/** 明示 Recipe で生成する(settings はノードが読む view 種別設定)。 */
+		RenderPipeline(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache,
+			const RenderPipelineRecipe& recipe, const RenderPipelineDesc& settings);
 		~RenderPipeline();
 
 		RenderPipeline(const RenderPipeline&) = delete;
 		RenderPipeline& operator=(const RenderPipeline&) = delete;
 
 		/**
-		* view 1 枚ぶんのパス群(G-Buffer → ライティング)を graph へ積み、最終 lit color を返す。
+		* scene 単位の準備(スキニング/海洋シミュレーション等の view 非依存 feature 更新)を graph へ積む。
+		* scene につきエンジンフレーム(device のフレーム番号)1 回だけ実際に走る(RenderScene::TryBeginFramePrepare)。
+		* Render() が内部で呼ぶので通常は呼ばなくてよい。view の分岐に依らず全ノードの PrepareScene を回す。
+		*/
+		void PrepareScene(RenderGraph& graph, const RenderScene& scene);
+
+		/**
+		* view 1 枚ぶんのパス群を graph へ積み、最終 lit color を返す。
 		* `view` はサイズ・viewProj・per-view 定数(ViewConstants)が設定済みであること。
-		* `state` は view(ViewportId)対応のテンポラル状態(RenderSystem::GetOrCreateViewState)。
-		* `scene` が null なら空のシーンを描く(クリアのみ)。
+		* `state` は view(ViewportId)対応のテンポラル状態 + 実行状態(RenderSystem::GetOrCreateViewState)。
+		* `scene` が null なら空のシーンを描く(クリアのみ)。同一実体への呼び出しは直列(上のスレッド契約)。
 		*/
 		[[nodiscard]] RGTextureHandle Render(RenderGraph& graph, const RenderScene* scene,
 			RenderView& view, RenderViewState& state);
 
-		[[nodiscard]] rhi::PipelineHandle LightingPipeline() const { return _pipeline; }
+		//--- 構成 ---
 
-		/** TAA が有効か(r.TAA)。結線層(ViewportRenderer)がジッタ注入の要否判定に使う。 */
-		[[nodiscard]] bool IsTaaEnabled() const;
+		/** 生成時の設定(ノードが読む)。 */
+		[[nodiscard]] const RenderPipelineDesc& Settings() const noexcept { return _settings; }
+		/** 採用構成(Recipe。AddNode で足したノードも要求として追記される)。 */
+		[[nodiscard]] const RenderPipelineRecipe& Recipe() const noexcept { return _recipe; }
+		/** compile 済みの実行計画(順序・分岐列・検証結果・成果配置。診断/テスト用)。 */
+		[[nodiscard]] const RenderPipelinePlan& Plan() const noexcept { return *_plan; }
+		/** 直近の compile で検証エラーが出たか(policy に従い、外して続行 or 直前の良い計画を維持している)。 */
+		[[nodiscard]] bool HasValidationErrors() const noexcept;
+		/** 直近の compile のエラー列(LastKnownGood で古い計画を使っていても、失敗した compile の内容)。 */
+		[[nodiscard]] const std::vector<std::u8string>& LastCompileErrors() const noexcept { return _lastErrors; }
 
 		/**
-		* この表示モードの view にジッタを注入すべきか。TAA 有効でも、最終画像が TAA resolve を
-		* 通らないモード(Wireframe = 全パイプライン置換 / バッファ可視化 = G-Buffer 等の生値表示)は
-		* false。平均化されないジッタは細線/エッジの毎フレーム振動としてそのまま見えるため。
+		* 生成後にノードを足す(所有を引き取る。再 compile)。プロジェクト/エディタ機能が特定 viewport へ
+		* 挿す口。全パイプライン共通なら登録簿 + Recipe で表す。**transactional**: 検証を通らなければ(policy=LastKnownGood
+		* または アサート無効時)ノードは捨てられ null を返し、既存の計画/ノードは無傷。通れば追加した実体を返す。
+		* instanceId = node->Name()。Recipe にも要求として追記される(Recipe() が常に現在の構成を表す)。
 		*/
+		IRenderPipelineNode* AddNode(std::unique_ptr<IRenderPipelineNode> node);
+
+		/**
+		* Recipe から全ノードを作り直す(登録簿の変更 = プラグイン load/unload 後)。**transactional**: 新しい構成が
+		* 検証を通ったときだけ差し替え、失敗なら既存のノード/計画をそのまま残して false を返す。
+		* AddNode で足した所有ノードは登録簿に無いので作り直せない(警告して外す)。RenderSystem::RebuildStalePipelines が呼ぶ。
+		*/
+		bool Rebuild();
+		/**
+		* Recipe を差し替えて作り直す(transactional。失敗なら Recipe も元に戻す)。Rebuild が失敗したときの
+		* フォールバック(標準 Recipe へ戻して古いプラグインコードへの参照を断つ)に使う。
+		*/
+		bool RebuildWithRecipe(const RenderPipelineRecipe& recipe);
+		/** 生成時の登録簿世代(RenderPipelineNodeRegistry::Generation と違えば陳腐)。 */
+		[[nodiscard]] uint64_t RegistryGeneration() const noexcept { return _registryGeneration; }
+
+		/** 型キーでノードを引く(未搭載/検証で外れた場合は null。同型複数なら実行順で最初)。 */
+		template<class T>
+		[[nodiscard]] T* FindNode() const noexcept
+		{
+			return static_cast<T*>(FindNodeByKey(HashReflectedName(T::kNodeId), T::kNodeId));
+		}
+		/** instanceId でノードを引く(同上)。 */
+		[[nodiscard]] IRenderPipelineNode* FindNode(StringId instanceId) const noexcept;
+
+		/**
+		* 能力を引く(RenderPipelineCapabilities.h)。provider が無ければ null。
+		* Describe で RequiresCapability<C>() したノードからは non-null が保証される(compile が検証)。
+		*/
+		template<class C>
+		[[nodiscard]] C* Capability() const noexcept
+		{
+			static const StringId key{ C::kCapabilityName };
+			IRenderPipelineNode* const provider{ _plan->CapabilityProvider(key) };
+			return provider != nullptr ? static_cast<C*>(provider->QueryCapability(key)) : nullptr;
+		}
+
+		/** 実行順のノード列(全分岐の和。分岐ごとの実際の列は Plan())。診断/テスト用。 */
+		[[nodiscard]] const std::vector<IRenderPipelineNode*>& Nodes() const noexcept;
+
+		/** view の表示モードから実行分岐を選ぶ(Wireframe / バッファ可視化 / 通常)。 */
+		[[nodiscard]] static RenderBranch SelectBranch(ViewMode viewMode) noexcept;
+
+		/** 成果の宣言違反の累計(全 view の Render 合算。0 が正常。テスト/診断用)。 */
+		[[nodiscard]] uint32_t DeclarationViolations() const noexcept { return _declarationViolations.load(std::memory_order_relaxed); }
+
+		//--- 結線層/エディタ向けの便宜口(能力への転送。provider 不在なら no-op)---
+
+		/** TAA が有効か(r.AA=1 かつ PT が置き換えない)。結線層(ViewportRenderer)がジッタ注入の要否判定に使う。 */
+		[[nodiscard]] bool IsTaaEnabled() const;
+		/** この表示モードの view にジッタを注入すべきか(置き換え表示の分岐は false)。 */
 		[[nodiscard]] bool IsTaaEnabled(ViewMode viewMode) const;
 
-		/** SSAO(XeGTAO)パス。設定変更は Ssao().Settings() 経由(Renderer/Private/SSAOPass.h)。 */
-		[[nodiscard]] SSAOPass& Ssao() noexcept { return *_ssaoPass; }
-		[[nodiscard]] const SSAOPass& Ssao() const noexcept { return *_ssaoPass; }
-
-		/** トーンマップ(GT + sRGB OETF)パス。露出変更は Tonemap().Settings() 経由(Renderer/Private/TonemapPass.h)。 */
-		[[nodiscard]] TonemapPass& Tonemap() noexcept { return *_tonemapPass; }
-		[[nodiscard]] const TonemapPass& Tonemap() const noexcept { return *_tonemapPass; }
-
-		/** 自動露出(ヒストグラム + EV100)パス。r.AutoExposure で有効/無効(Renderer/Private/AutoExposurePass.h)。 */
-		[[nodiscard]] AutoExposurePass& AutoExposure() noexcept { return *_autoExposurePass; }
-		[[nodiscard]] const AutoExposurePass& AutoExposure() const noexcept { return *_autoExposurePass; }
-
-		/**
-		* GPU オブジェクトピッキング(Renderer/Private/PickingPass.h)。結線層がビューポートのクリック座標で
-		* RequestPick し、N フレーム後に TryConsumeResult で pickingId を受け取る(0 = 何もない。
-		* pickingId → エンティティの解決は RenderSceneBinder)。
-		*/
-		[[nodiscard]] PickingPass& Picking() noexcept { return *_pickingPass; }
-		[[nodiscard]] const PickingPass& Picking() const noexcept { return *_pickingPass; }
-
-		/** GPU ピックを要求する(PickingPass への転送。ループが private ヘッダへ依存しないための口)。 */
+		/** GPU ピックを要求する(IPickingServices への転送。無ければ no-op)。 */
 		void RequestPick(uint32_t x, uint32_t y);
-
-		/** 完了したピック結果を取り出す(同上の転送。true = outPickingId 有効。0 = 何もない)。 */
+		/** 完了したピック結果を取り出す(同上。true = outPickingId 有効。0 = 何もない)。 */
 		[[nodiscard]] bool TryConsumePick(uint64_t currentFrameIndex, uint32_t& outPickingId);
 
 	private:
-		/** Render() のステージ間で受け渡すフレームローカル状態(パス私有型を含むため定義は .cpp)。 */
-		struct FrameContext;
+		struct Owned final
+		{
+			std::unique_ptr<IRenderPipelineNode> node;
+			StringId instanceId{};
+			bool fromRecipe{ true }; // false = AddNode(登録簿に無い。Rebuild では作り直せない)
+		};
+		/** compile 結果 + 新たに生成したノード(採用前の一時状態。transactional な差し替えの単位)。 */
+		struct Build final
+		{
+			std::unique_ptr<RenderPipelinePlan> plan;
+			std::vector<Owned> created{}; // 検証を通って新規生成した実体(採用しなければ破棄)
+		};
 
-		// ---- Render() のステージ(呼び順に列挙)。各ステージは graph へパスを積み、成果を ctx へ書く。 ----
-		void CollectDrawLists(FrameContext& ctx);            // draw list mask + feature collect + graph 寿命へコピー
-		void AddShadowPasses(FrameContext& ctx);             // CSM + ローカルライトシャドウ
-		void AddGBufferPasses(FrameContext& ctx);            // VisBuffer 経路 or レガシー直描き
-		void AddDecalPasses(FrameContext& ctx);              // G-Buffer デカール(r.Decal。SSAO/ライティングより前)
-		void AddEnvironmentMaintenancePasses(FrameContext& ctx); // SDSM リダクション / BRDF LUT / probe キャプチャ
-		void AddSsaoPasses(FrameContext& ctx);
-		void AddSsrPasses(FrameContext& ctx);               // Stochastic SSR(r.SSR。反射の最上層)
-		void AddPickingPasses(FrameContext& ctx);
-		void ResolveLightingInputs(FrameContext& ctx);       // IBL/ライト参照の解決(パスは積まない)
-		void UpdateRayTracingAndProbeVolume(FrameContext& ctx); // BLAS/TLAS + gi.bakevolume
-		void AddLightingPass(FrameContext& ctx);             // Clustered カリング + Deferred ライティング
-		void AddPathTracerOverride(FrameContext& ctx);       // r.PathTracer: シーンカラーを差し替え
-		void AddSkyAndCloudPasses(FrameContext& ctx);
-		void AddTranslucentPass(FrameContext& ctx);          // 半透明 forward(スカイ/雲の後・TAA 前)
-		void AddDebugSpherePasses(FrameContext& ctx);        // GI プローブ球 / ライティング参照球(HDR 段)
-		void AddTemporalPasses(FrameContext& ctx);           // TAA + Bloom
-		// 露出の解決: Manual は tonemap の固定露出を設定して無効ハンドル、Auto(r.AutoExposure)は
-		// 自動露出パスを積んで状態バッファを返す。通常出力(Tonemap)とデバッグビュー(SceneColorHdr 等)で共有。
-		[[nodiscard]] RGBufferHandle AddExposurePasses(FrameContext& ctx);
-		[[nodiscard]] RGTextureHandle TryAddDebugViewPass(FrameContext& ctx); // 無効 = 可視化なし(view の ViewMode が通常描画)
-		[[nodiscard]] RGTextureHandle AddOutputPasses(FrameContext& ctx);     // 露出/トーンマップ/FXAA/オーバーレイ
-		// 置き換え表示(バッファ可視化/ワイヤフレーム)へ選択/操作オーバーレイ(アウトライン/ギズモ/軸ナビ)を合成
-		[[nodiscard]] RGTextureHandle AddReplacementOverlayPasses(FrameContext& ctx, RGTextureHandle ldrColor);
-
+		[[nodiscard]] IRenderPipelineNode* FindNodeByKey(uint32_t typeKey, const char8_t* id) const noexcept;
 		/**
-		* 大気散乱のパス群(LUT 生成 CS ×4 → フルスクリーン合成)を graph へ積む。
-		* LUT はトランジェント(毎フレーム再生成)。合成は premultiplied alpha ブレンド。
-		* directionalLights は太陽方向の連動用(null 可。useDirectionalLightAsSun 時に先頭ライトを使う)。
-		* 入出力は graph.Blackboard() の SceneColor/SceneDepth(合成後の SceneColor を Set し直す)。
+		* Recipe から compile し、通った構成のノードを生成する(reuseExisting = 同じ instanceId の既存実体を流用)。
+		* _owned は触らない。返値の plan->errors が空でなければ呼び側が policy に従って採用/破棄を決める。
 		*/
-		/**
-		* ReflectionProbe のキャプチャ: probePosition から 6 面(90°FoV)のミニパイプライン
-		* (G-Buffer + ライティング。SSAO/スカイ合成/ポストは省略、遠平面はスカイキューブで補完)を積み、
-		* feature の SH/プリフィルタへ焼く。one-shot(トリガ時のみ)。
-		*/
-		void AddReflectionProbeCapturePasses(RenderGraph& graph, const RenderScene* scene,
-			ReflectionProbeHandle probeHandle, const Vector3f& probePosition);
-
-		void AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
-			const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view);
-
-		/** occlusion 判定の集計(256B)を readback して 1 行ログする(occlusionDebug 時のみ)。 */
-		void AddOcclusionProbeReadback(RenderGraph& graph, const struct MeshletCullOutputs& cullOutputs,
-			RenderViewState& state);
-
-	private:
+		[[nodiscard]] Build Compile(bool reuseExisting);
+		/** Build を採用する(所有を計画順に組み替え、計画から外れた旧ノードは逆順破棄)。 */
+		void Adopt(Build&& build);
+		/** 検証エラーを policy で処理する。true = 採用してよい。 */
+		[[nodiscard]] bool Accept(const Build& build);
 
 		rhi::Device& _device;
-		rhi::PipelineHandle _pipeline{};
-		rhi::PipelineHandle _debugLightingSpheresPipeline{}; // ライティング参照スフィア(r.DebugLightingSpheres)
-		std::unique_ptr<CascadedShadowRenderer> _shadowRenderer; // CSM+SDSM(r.Shadow / r.Shadow.Distance。太陽=先頭 DirectionalLight)
-		std::unique_ptr<LocalShadowRenderer> _localShadowRenderer; // スポット/ポイントのシャドウ
-		std::unique_ptr<MeshletShadowPass> _meshletShadowPass;     // メッシュレットシャドウラスタ(r.Shadow.Meshlet)
-		std::unique_ptr<TranslucentPass> _translucentPass; // 半透明 forward(Translucent リスト消費。TAA 前)
-		std::unique_ptr<VelocityPass> _velocityPass;     // TAA velocity(動的メッシュのみ・depth EQUAL)
-		std::unique_ptr<TaaPass> _taaPass;               // TAA resolve(r.TAA。履歴は ViewId 毎)
-		std::unique_ptr<BloomPass> _bloomPass;           // Bloom(r.Bloom。TAA 後の HDR へ)
-		std::unique_ptr<DecalPass> _decalPass;           // G-Buffer デカール(r.Decal)
-		std::unique_ptr<SSAOPass> _ssaoPass;
-		std::unique_ptr<SsrPass> _ssrPass;               // Stochastic SSR(r.SSR。履歴 2 枚は内部所有)
-		std::unique_ptr<ClusteredLightCulling> _clusteredLightCulling; // Clustered Deferred のライトカリング(r.Lighting.Clustered)
-		std::unique_ptr<PickingPass> _pickingPass;                     // GPU ピッキング(要求フレームのみ実行)
-		std::unique_ptr<SelectionOutlinePass> _selectionOutlinePass;   // 選択アウトライン(r.SelectionOutline)
-		std::unique_ptr<AutoExposurePass> _autoExposurePass; // 自動露出(r.AutoExposure で切り替え)
-		std::unique_ptr<TonemapPass> _tonemapPass;
-		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)
-		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(view の ViewMode で切り替え)
-		std::unique_ptr<HzbPass> _hzbPass;             // 深度ピラミッド(Hi-Z 可視化 + 履歴 Hi-Z 生成。二相時は相1深度から履歴 cur へ 1 本)
-		std::unique_ptr<MeshletCullPass> _meshletCullPass;           // VisBuffer: GPU カリング(LOD 選択込み)
-		std::unique_ptr<VisBufferPass> _visBufferPass;               // VisBuffer: HW ラスタ(R32_UINT + 深度)
-		std::unique_ptr<VisBufferSwRasterPass> _visBufferSwRasterPass; // VisBuffer: SW ラスタ(64bit アトミック。r.VisBuffer.SwRaster + 要 Int64Atomics)
-		std::unique_ptr<VisBufferResolvePass> _visBufferResolvePass; // VisBuffer: マテリアルリゾルブ(G-Buffer 書き)
-		// テンポラル履歴(TAA/SSR/Hi-Z/露出適応)は持たない: RenderViewState(RenderSystem 所有・
-		// ViewportId 対応)が所有し、Render() が参照で受け取る。パイプライン再生成で履歴を失わない。
-		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(view 設定 showGrid で切り替え)
-		std::unique_ptr<EditorIconPass> _editorIconPass; // エディタ開発アイコン(view 設定 showEditorIcons で切り替え)
-		std::unique_ptr<MeshStatsPass> _meshStatsPass;  // メッシュ統計オーバーレイ(view 設定 showMeshStats で切り替え)
-		std::unique_ptr<WireframePass> _wireframePass;  // ワイヤフレーム表示(view 設定 ViewMode::Wireframe で置き換え)
-		std::unique_ptr<DebugDrawPass> _debugDrawPass; // デバッグ描画フラッシュ(DebugDrawQueue のライン群)
-		std::unique_ptr<GizmoPass> _gizmoPass;         // トランスフォームギズモ(表示は TransformGizmo::SetVisible)
-		std::unique_ptr<ViewAxesPass> _viewAxesPass;   // 右上のワールド座標軸ナビ(view 設定 showViewAxes で切り替え)
-		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug で切り替え)
-		std::unique_ptr<VolumetricCloudsPass> _volumetricCloudsPass; // ボリューメトリック雲(r.VolumetricClouds)
-		std::unique_ptr<EnvironmentBackgroundPass> _environmentBackgroundPass; // HDR 環境マップ背景(SkyLight の equirect ソース設定時)
-		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブベイク(gi.bakeprobe。SH をアンビエントへ差し替え)
-		std::unique_ptr<PathTracerPass> _pathTracerPass; // リファレンス・パストレーサ(r.PathTracer。DXR 必須)
-		bool _applyGlobalPathTracer{ true }; // r.PathTracer(グローバル)をこの viewport にも適用するか(desc 由来)
-		bool _environmentBackground{ true }; // 環境を背景に描くか。false=チェッカーボード背景(desc 由来)
+		ShaderLibrary& _shaders;
+		PsoCache& _psoCache;
+		RenderPipelineDesc _settings;
+		RenderPipelineRecipe _recipe;
+		std::vector<Owned> _owned{};                  // 生成順(所有。破棄は逆順)
+		std::unique_ptr<RenderPipelinePlan> _plan;    // 採用中の計画(不変。非所有ポインタの実行順)
+		std::vector<std::u8string> _lastErrors{};     // 直近 compile のエラー
+		uint64_t _registryGeneration{ 0 };
+		std::atomic<uint32_t> _declarationViolations{ 0 };
 	};
 }
