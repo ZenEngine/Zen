@@ -10,6 +10,7 @@
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnCore/Math/MathUtility.h> // Math::DegreesToRadians(正典)
 #include <ZnCore/Reflection/Cast.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -65,6 +66,7 @@ namespace zen
 					record.intensity = intensity;
 					std::memcpy(record.position, &state.translation, sizeof(record.position));
 					record.radius = Cast<PointLightComponent>(&component)->GetAttenuationRadius();
+					record.sourceRadius = (std::max)(0.0f, Cast<PointLightComponent>(&component)->GetSourceRadius());
 					if (found == _bindings.end())
 					{
 						State& binding{ _bindings[componentId] };
@@ -86,6 +88,7 @@ namespace zen
 					record.intensity = intensity;
 					std::memcpy(record.position, &state.translation, sizeof(record.position));
 					record.radius = spot->GetAttenuationRadius();
+					record.sourceRadius = (std::max)(0.0f, spot->GetSourceRadius());
 					// 円錐の進行方向 = 回転 × forward(-Z)(Directional と同じ規約)。
 					const Vector3f direction{ state.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
 					std::memcpy(record.direction, &direction, sizeof(record.direction));

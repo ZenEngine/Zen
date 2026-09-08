@@ -78,6 +78,7 @@ namespace zen
 			RGBufferReadAccess meshletDeferredArgs{};
 			uint32_t meshletInstancesSrv{ 0 };
 			uint32_t meshletPrevSrv{ 0 };
+			uint32_t meshletWindSrv{ 0xFFFFFFFFu }; // 植生の風(cur/prev を同じ式で評価)
 			uint32_t meshletCapacity{ 0 };
 		};
 		const VelocityPassData& pass{ graph.AddRasterPass<VelocityPassData>(
@@ -100,6 +101,7 @@ namespace zen
 					}
 					passData.meshletInstancesSrv = meshlet->scene->InstancesSrv();
 					passData.meshletPrevSrv = meshlet->scene->PrevTransformsSrv();
+					passData.meshletWindSrv = meshlet->scene->FoliageWindSrv();
 					passData.meshletCapacity = meshlet->capacity;
 				}
 			},
@@ -126,6 +128,7 @@ namespace zen
 					constants.visibleListSrv = registry.GetSrvIndex(passData.meshletVisibleList);
 					constants.instancesSrv = passData.meshletInstancesSrv;
 					constants.prevInstancesSrv = passData.meshletPrevSrv;
+					constants.windSrv = passData.meshletWindSrv;
 					constants.visibleMeshletCapacity = passData.meshletCapacity;
 					constants.countersSrv = registry.GetSrvIndex(passData.meshletCounters);
 					constants.slotBaseFromCounters = 0u;

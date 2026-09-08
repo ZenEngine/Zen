@@ -76,6 +76,8 @@ namespace zen
 
 		[[nodiscard]] uint32_t Width() const noexcept { return _width; }
 		[[nodiscard]] uint32_t Height() const noexcept { return _height; }
+		/** mip 数(cooked の全 mip 連結。旧 cooked / FromPixels = 1)。 */
+		[[nodiscard]] uint32_t MipCount() const noexcept { return _mipCount; }
 		[[nodiscard]] rhi::TextureFormat Format() const noexcept { return _format; }
 		[[nodiscard]] bool Srgb() const noexcept { return _srgb; }
 		[[nodiscard]] TextureAddress AddressMode() const noexcept { return _addressMode; }
@@ -87,6 +89,7 @@ namespace zen
 	private:
 		uint32_t _width{ 0 };
 		uint32_t _height{ 0 };
+		uint32_t _mipCount{ 1 };
 		rhi::TextureFormat _format{ rhi::TextureFormat::R8G8B8A8_Unorm };
 		bool _srgb{ false }; // cooked の srgb フラグ(アルベド=true)。SRV を sRGB として読む。
 		TextureAddress _addressMode{ TextureAddress::Wrap }; // アセット既定のアドレスモード(FromPixels も Wrap)

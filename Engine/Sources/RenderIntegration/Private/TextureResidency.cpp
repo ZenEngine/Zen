@@ -15,6 +15,7 @@ namespace zen
 		RenderTextureSystem::Desc desc{};
 		desc.width = texture.Width();
 		desc.height = texture.Height();
+		desc.mipCount = texture.MipCount();
 		desc.format = texture.Format();
 		desc.srgb = texture.Srgb();
 		desc.pixels = texture.Pixels();

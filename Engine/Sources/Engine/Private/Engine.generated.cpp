@@ -15,6 +15,8 @@
 #include <ZnEngine/Components/DecalComponent.h>
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnEngine/Components/FogVolumeComponent.h>
+#include <ZnEngine/Components/FoliagePaintedComponent.h>
+#include <ZnEngine/Components/FoliageScatterComponent.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/MeshComponent.h>
 #include <ZnEngine/Components/OceanComponent.h>
@@ -50,7 +52,7 @@ static_assert(offsetof(::zen::MaterialProductTexture, parameterId) == 24, "produ
 static_assert(offsetof(::zen::MaterialProductTexture, name) == 40, "product layout drift: MaterialProductTexture.name");
 static_assert(offsetof(::zen::MaterialProductTexture, addressOverride) == 48, "product layout drift: MaterialProductTexture.addressOverride");
 
-static_assert(sizeof(::zen::MaterialProduct) == 64, "product layout drift: MaterialProduct");
+static_assert(sizeof(::zen::MaterialProduct) == 68, "product layout drift: MaterialProduct");
 static_assert(alignof(::zen::MaterialProduct) == 4, "product layout drift: MaterialProduct");
 static_assert(offsetof(::zen::MaterialProduct, sourceHash) == 0, "product layout drift: MaterialProduct.sourceHash");
 static_assert(offsetof(::zen::MaterialProduct, paramBlockChunk) == 8, "product layout drift: MaterialProduct.paramBlockChunk");
@@ -65,6 +67,7 @@ static_assert(offsetof(::zen::MaterialProduct, shadowDistanceShaderChunk) == 48,
 static_assert(offsetof(::zen::MaterialProduct, visBufferMaskShaderChunk) == 52, "product layout drift: MaterialProduct.visBufferMaskShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, vertexShaderChunk) == 56, "product layout drift: MaterialProduct.vertexShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, forwardShaderChunk) == 60, "product layout drift: MaterialProduct.forwardShaderChunk");
+static_assert(offsetof(::zen::MaterialProduct, flags) == 64, "product layout drift: MaterialProduct.flags");
 
 static_assert(sizeof(::zen::PrefabProduct) == 8, "product layout drift: PrefabProduct");
 static_assert(alignof(::zen::PrefabProduct) == 4, "product layout drift: PrefabProduct");
@@ -261,6 +264,49 @@ ZEN_END_REFLECT(FogVolumeComponent)
 
 namespace zen
 {
+ZEN_BEGIN_REFLECT_CLASS(FoliagePaintedComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_FIELD(_mesh)
+	ZEN_REFLECT_FIELD(_instanceData)
+	ZEN_REFLECT_FIELD(_cullDistance)
+	ZEN_REFLECT_FIELD(_fadeWidth)
+	ZEN_REFLECT_FIELD(_windStrengthScale)
+	ZEN_REFLECT_FIELD(_windSpeedScale)
+	ZEN_REFLECT_FIELD(_impostorDistance)
+	ZEN_REFLECT_FIELD(_impostorFadeWidth)
+ZEN_END_REFLECT(FoliagePaintedComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(FoliageScatterComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_FIELD(_mesh)
+	ZEN_REFLECT_FIELD(_radius)
+	ZEN_REFLECT_FIELD(_density)
+	ZEN_REFLECT_FIELD(_seed)
+	ZEN_REFLECT_FIELD(_minScale)
+	ZEN_REFLECT_FIELD(_maxScale)
+	ZEN_REFLECT_FIELD(_randomYaw)
+	ZEN_REFLECT_FIELD(_alignToTerrain)
+	ZEN_REFLECT_FIELD(_slopeLimitDegrees)
+	ZEN_REFLECT_FIELD(_sinkDepth)
+	ZEN_REFLECT_FIELD(_maxInstances)
+	ZEN_REFLECT_FIELD(_densityMap)
+	ZEN_REFLECT_FIELD(_cullDistance)
+	ZEN_REFLECT_FIELD(_fadeWidth)
+	ZEN_REFLECT_FIELD(_generationRadius)
+	ZEN_REFLECT_FIELD(_windStrengthScale)
+	ZEN_REFLECT_FIELD(_windSpeedScale)
+	ZEN_REFLECT_FIELD(_impostorDistance)
+	ZEN_REFLECT_FIELD(_impostorFadeWidth)
+ZEN_END_REFLECT(FoliageScatterComponent)
+}
+
+namespace zen
+{
 ZEN_BEGIN_REFLECT_CLASS(LightComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
@@ -312,6 +358,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(PointLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
 	ZEN_REFLECT_FIELD_FLAGS(_attenuationRadius, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_FLAGS(_sourceRadius, ::zen::ReflectedFieldFlags::Keyable)
 ZEN_END_REFLECT(PointLightComponent)
 }
 
@@ -407,6 +454,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(SpotLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
 	ZEN_REFLECT_FIELD_FLAGS(_attenuationRadius, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_FLAGS(_sourceRadius, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_FLAGS(_innerConeAngle, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_FLAGS(_outerConeAngle, ::zen::ReflectedFieldFlags::Keyable)
 ZEN_END_REFLECT(SpotLightComponent)

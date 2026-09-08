@@ -1,0 +1,450 @@
+// 植生散布の GPU 生成(Foliage.md M7 第 2 版): MeshletScene のスロット範囲予約と、生成 compute が書いた 128B
+// レコードが CPU 参照実装(RenderCore GenerateFoliageScatter)と一致することを実 GPU で固定する。
+#include "VisBuffer/MeshletScene.h"
+#include <ZnRenderer/FoliageFeature.h>
+#include <ZnRenderer/MaterialShaderCache.h>
+#include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/GpuMaterial.h>
+#include <ZnCore/Math/Vector4.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/PsoCache.h>
+#include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnRenderCore/ShaderConstantSlot.h> // MakeGlobalRootSignatureDesc
+#include <ZnRenderCore/FoliageScatterGen.h>
+#include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnMeshCook/RenderMesh.h>
+#include <ZnRhi/Rhi.h>
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace zen
+{
+	namespace
+	{
+		RenderMeshData MakeQuadMesh()
+		{
+			RenderMeshData mesh{};
+			const float positions[4][3]{ { -0.5f, -0.5f, 0.0f }, { 0.5f, -0.5f, 0.0f }, { 0.5f, 0.5f, 0.0f }, { -0.5f, 0.5f, 0.0f } };
+			for (const float(&p)[3] : positions)
+			{
+				StaticMeshVertex v{};
+				v.position[0] = p[0]; v.position[1] = p[1]; v.position[2] = p[2];
+				v.normal[2] = -1.0f;
+				v.tangent[0] = 1.0f; v.tangent[3] = 1.0f;
+				mesh.vertices.push_back(v);
+			}
+			mesh.indices = { 0, 2, 1, 0, 3, 2 };
+			mesh.subMeshes.push_back(StaticMeshSubMesh{ 0, 6, 0 });
+			mesh.boundsMin = Vector3f{ -0.5f, -0.5f, 0.0f };
+			mesh.boundsMax = Vector3f{ 0.5f, 0.5f, 0.0f };
+			return mesh;
+		}
+
+		class FoliageGpuScatterTest : public ::testing::Test
+		{
+		protected:
+			void SetUp() override
+			{
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+				if (!_device)
+				{
+					GTEST_SKIP() << "RHI デバイスを生成できません。";
+				}
+				_device->ClearValidationMessages();
+				_pool = std::make_unique<RenderGraphResourcePool>(*_device);
+				_shaders = std::make_unique<ShaderLibrary>();
+				_uploads = std::make_unique<GpuUploadManager>(*_device);
+				_psoCache = std::make_unique<PsoCache>(*_device);
+				_materialShaders = std::make_unique<MaterialShaderCache>(*_device, *_shaders);
+			}
+
+			void TearDown() override
+			{
+				if (!_device)
+				{
+					return;
+				}
+				_device->WaitIdle();
+				_resource.Destroy(*_device);
+				_materialShaders.reset();
+				_psoCache.reset();
+				_uploads.reset();
+				for (const String& message : _device->DrainValidationMessages())
+				{
+					const char* text{ reinterpret_cast<const char*>(message.c_str()) };
+					if (std::strstr(text, "WARNING") != nullptr) { continue; }
+					ADD_FAILURE() << text;
+				}
+			}
+
+			[[nodiscard]] MeshMaterialBinding MakeDefaultBinding()
+			{
+				MeshMaterialBinding binding{};
+				binding.pipeline = _materialShaders->DefaultPipeline(MaterialVertexPath::Standard);
+				binding.resolvePipeline = _materialShaders->DefaultPipeline(MaterialVertexPath::VisBufferResolve);
+				binding.paramOffset = 0;
+				binding.rtDefaultMaterialLayout = true;
+				return binding;
+			}
+
+			std::unique_ptr<rhi::Device> _device{};
+			std::unique_ptr<RenderGraphResourcePool> _pool{};
+			std::unique_ptr<ShaderLibrary> _shaders{};
+			std::unique_ptr<GpuUploadManager> _uploads{};
+			std::unique_ptr<PsoCache> _psoCache{};
+			std::unique_ptr<MaterialShaderCache> _materialShaders{};
+			StaticMeshRenderResource _resource{};
+		};
+	}
+
+	TEST_F(FoliageGpuScatterTest, GpuRangeMatchesCpuReferenceAndReleasesCleanly)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"FoliageScatterQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		// CPU インスタンスを 1 つ先に置く(範囲は末尾へ追記される = baseSlot が 1 になることも固定)。
+		MeshFeature meshes{ *_device };
+		const MeshHandle cpuHandle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 1u);
+
+		FoliageFeature foliage{ *_device, *_uploads, *_shaders, *_psoCache };
+		FoliageScatterDesc desc{};
+		desc.mesh = &_resource;
+		desc.slotMaterials = { MakeDefaultBinding() };
+		desc.center = Vector3f{ 12.5f, 3.0f, -7.25f };
+		desc.radius = 9.0f;
+		desc.density = 5.0f;
+		desc.seed = 42;
+		desc.minScale = 0.7f;
+		desc.maxScale = 1.4f;
+		desc.randomYaw = true;
+		desc.sinkDepth = 0.1f;
+		desc.pickingId = 77;
+		const FoliageScatterHandle handle{ foliage.Acquire(scene, desc) };
+		ASSERT_TRUE(handle.IsValid());
+		const uint32_t cellCount{ foliage.CellCount(handle) };
+		ASSERT_GT(cellCount, 0u);
+		EXPECT_EQ(scene.InstanceCount(), 1u + cellCount);
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 1u + cellCount); // quad = 1 meshlet/instance
+
+		// CPU 参照(同じ格子・同じハッシュ)。
+		FoliageScatterParams params{};
+		params.center = desc.center; params.radius = desc.radius; params.density = desc.density; params.seed = desc.seed;
+		params.minScale = desc.minScale; params.maxScale = desc.maxScale; params.randomYaw = desc.randomYaw;
+		params.sinkDepth = desc.sinkDepth; params.maxInstances = desc.maxInstances;
+		std::vector<FoliageScatterInstance> expected{};
+		std::vector<uint32_t> expectedCells{};
+		GenerateFoliageScatter(params, nullptr, expected, &expectedCells);
+		ASSERT_FALSE(expected.empty());
+		ASSERT_LT(expected.size(), cellCount); // 円外のセルは棄却される(全部採用ではない)
+
+		// グラフ: Flush(ゼロ)→ 生成 CS → 範囲を readback。
+		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * 128u };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"FoliageScatterReadback" }) };
+		RenderGraph graph{ *_device, *_pool };
+		scene.FlushUploads(graph);
+		foliage.AddGeneratePasses(graph, scene, Vector3f{ 0.0f, 0.0f, 0.0f }); // cullDistance 0 = カメラ無関係
+		struct ReadbackData final
+		{
+			RGBufferReadAccess instances{};
+		};
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FoliageScatterReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		const uint32_t baseSlot{ 1 };
+		graph.AddComputePass<ReadbackData>(u8"FoliageScatterReadbackCopy",
+			[&](ComputePassBuilder& builder, ReadbackData& data)
+			{
+				data.instances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, readbackBytes, baseSlot](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), static_cast<uint64_t>(baseSlot) * 128u, readbackBytes);
+			});
+		graph.Compile();
+		const rhi::SyncPoint syncPoint{ graph.Execute() };
+		_device->WaitCpu(syncPoint);
+
+		std::vector<MeshletInstanceGpu> records(cellCount);
+		std::memcpy(records.data(), _device->GetMappedAddress(readback), readbackBytes);
+
+		// 採用セル = CPU 参照と同じ位置・スケール・ヨー。棄却セル = 全ゼロ(totalMeshletCount==0)。
+		std::vector<bool> accepted(cellCount, false);
+		for (size_t i = 0; i < expected.size(); ++i)
+		{
+			const uint32_t cell{ expectedCells[i] };
+			ASSERT_LT(cell, cellCount);
+			accepted[cell] = true;
+			const MeshletInstanceGpu& record{ records[cell] };
+			EXPECT_EQ(record.totalMeshletCount, 1u) << "cell " << cell;
+			EXPECT_EQ(record.pickingId, 77u);
+			EXPECT_EQ(record.slotTableOffset, records[expectedCells[0]].slotTableOffset);
+			EXPECT_NEAR(record.model[12], expected[i].position.GetX(), 1e-4f) << "cell " << cell;
+			EXPECT_NEAR(record.model[13], expected[i].position.GetY(), 1e-4f) << "cell " << cell;
+			EXPECT_NEAR(record.model[14], expected[i].position.GetZ(), 1e-4f) << "cell " << cell;
+			EXPECT_NEAR(record.maxScale, expected[i].scale, 1e-5f) << "cell " << cell;
+			// 列 0 = (c·s, 0, -s·s)。ヨーは列から復元して比較。
+			const float yaw{ std::atan2(-record.model[2], record.model[0]) };
+			float expectedYaw{ std::fmod(expected[i].yawRadians, 6.28318530718f) };
+			if (expectedYaw > 3.14159265f) { expectedYaw -= 6.28318530718f; }
+			EXPECT_NEAR(yaw, expectedYaw, 1e-3f) << "cell " << cell;
+			EXPECT_NEAR(record.model[5], expected[i].scale, 1e-5f);
+		}
+		for (uint32_t cell = 0; cell < cellCount; ++cell)
+		{
+			if (!accepted[cell])
+			{
+				EXPECT_EQ(records[cell].totalMeshletCount, 0u) << "棄却セル " << cell << " が空きでない";
+				EXPECT_EQ(records[cell].flags, 0u);
+			}
+		}
+
+		// 解放: 容量と生存数が戻る。CPU インスタンスは無傷。
+		foliage.Release(scene, handle);
+		EXPECT_EQ(foliage.ScatterCount(), 0u);
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 1u);
+		meshes.ReleaseMesh(cpuHandle);
+		_device->DestroyBuffer(readback);
+	}
+
+
+	TEST_F(FoliageGpuScatterTest, PaintedSourceAndCullDistanceWriteExpectedRecords)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"FoliagePaintedQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		MeshletScene scene{ *_device };
+		FoliageFeature foliage{ *_device, *_uploads, *_shaders, *_psoCache };
+		FoliageScatterDesc desc{};
+		desc.mesh = &_resource;
+		desc.slotMaterials = { MakeDefaultBinding() };
+		desc.pickingId = 5;
+		desc.cullDistance = 50.0f;   // カメラ(原点)から 50m 超は置かない
+		desc.fadeWidth = 20.0f;      // 30..50m でディザ
+		desc.windStrengthScale = 0.5f;
+		desc.windSpeedScale = 2.0f;
+		desc.maxInstances = 0;
+		// {x,y,z,yaw,scale}: 近(10m)・フェード帯(40m)・遠(80m = 棄却)・スケール 0(棄却)。
+		desc.instanceData = {
+			10.0f, 1.0f, 0.0f, 0.5f, 1.25f,
+			0.0f, 2.0f, 40.0f, 1.0f, 0.75f,
+			80.0f, 3.0f, 0.0f, 0.0f, 1.0f,
+			5.0f, 0.0f, 5.0f, 0.0f, 0.0f,
+		};
+		const FoliageScatterHandle handle{ foliage.Acquire(scene, desc) };
+		ASSERT_TRUE(handle.IsValid());
+		ASSERT_EQ(foliage.CellCount(handle), 4u);
+		ASSERT_EQ(scene.InstanceCount(), 4u);
+
+		const uint64_t readbackBytes{ 4u * 128u };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"FoliagePaintedReadback" }) };
+		RenderGraph graph{ *_device, *_pool };
+		scene.FlushUploads(graph);
+		foliage.AddGeneratePasses(graph, scene, Vector3f{ 0.0f, 0.0f, 0.0f });
+		struct ReadbackData final { RGBufferReadAccess instances{}; };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FoliagePaintedReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		graph.AddComputePass<ReadbackData>(u8"FoliagePaintedReadbackCopy",
+			[&](ComputePassBuilder& builder, ReadbackData& data)
+			{
+				data.instances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, readbackBytes](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), 0, readbackBytes);
+			});
+		graph.Compile();
+		const rhi::SyncPoint syncPoint{ graph.Execute() };
+		_device->WaitCpu(syncPoint);
+
+		MeshletInstanceGpu records[4]{};
+		std::memcpy(records, _device->GetMappedAddress(readback), readbackBytes);
+
+		// 0: 近 = 不透明(fade 0)、位置/スケール/ヨーがそのまま、風スケール bit(0.5→32, 2.0→128)。
+		EXPECT_EQ(records[0].totalMeshletCount, 1u);
+		EXPECT_NEAR(records[0].model[12], 10.0f, 1e-6f);
+		EXPECT_NEAR(records[0].model[13], 1.0f, 1e-6f);
+		EXPECT_NEAR(records[0].maxScale, 1.25f, 1e-6f);
+		EXPECT_NEAR(std::atan2(-records[0].model[2], records[0].model[0]), 0.5f, 1e-4f);
+		EXPECT_EQ((records[0].flags >> 8) & 0xFFu, 0u) << "近距離はフェードなし";
+		EXPECT_EQ((records[0].flags >> 16) & 0xFFu, 32u) << "風の強さ 0.5 → 32/64";
+		EXPECT_EQ((records[0].flags >> 24) & 0xFFu, 128u) << "風の速さ 2.0 → 128/64";
+		EXPECT_EQ(records[0].pickingId, 5u);
+		// 1: フェード帯(40m: t = (50-40)/20 = 0.5 → 1..255 の中間)。
+		EXPECT_EQ(records[1].totalMeshletCount, 1u);
+		const uint32_t fade{ (records[1].flags >> 8) & 0xFFu };
+		EXPECT_GT(fade, 100u);
+		EXPECT_LT(fade, 160u);
+		// 2: 遠 = 棄却(全ゼロ)。3: スケール 0 = 棄却。
+		EXPECT_EQ(records[2].totalMeshletCount, 0u);
+		EXPECT_EQ(records[2].flags, 0u);
+		EXPECT_EQ(records[3].totalMeshletCount, 0u);
+
+		// 選択: pickingId の集合として見える。
+		foliage.SetSelected(handle, true);
+		ASSERT_EQ(foliage.SelectedPickingIds().size(), 1u);
+		EXPECT_EQ(foliage.SelectedPickingIds()[0], 5u);
+		foliage.ClearSelection();
+		EXPECT_TRUE(foliage.SelectedPickingIds().empty());
+
+		foliage.Release(scene, handle);
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 0u);
+		_device->DestroyBuffer(readback);
+	}
+
+	// M6: インポスタ範囲。アトラス(8×8 = 64 方向)は 1 フレーム 16 方向で 4 フレームかけて焼かれ、焼き上がる
+	// までは第 2 範囲がゼロ、焼き上がった後は impostorDistance より遠いセルがメッシュ範囲→インポスタ範囲へ移る。
+	TEST_F(FoliageGpuScatterTest, ImpostorRangeBakesAtlasAndSwitchesFarCells)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"FoliageImpostorTree");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		MaterialSystem materials{ *_device };
+		// 既定マテリアル(paramOffset 0)を登録しておく(焼きの masked/resolve が共有バッファを読む)。
+		(void)materials.Register(GpuMaterial{});
+		FoliageFeature foliage{ *_device, *_uploads, *_shaders, *_psoCache, _materialShaders.get(), &materials };
+		ASSERT_TRUE(foliage.ImpostorQuad().HasMeshlets());
+		_uploads->Flush();
+
+		MeshletScene scene{ *_device };
+		FoliageScatterDesc desc{};
+		desc.mesh = &_resource;
+		desc.slotMaterials = { MakeDefaultBinding() };
+		desc.center = Vector3f{ 0.0f, 0.0f, 0.0f };
+		desc.radius = 6.0f;
+		desc.density = 20.0f;
+		desc.seed = 3;
+		desc.randomYaw = false;
+		desc.impostorDistance = 2.0f; // カメラ (0,0,-100) からは全セルが遠い = 焼き上がれば全部インポスタ
+		desc.impostorFadeWidth = 1.0f;
+		desc.pickingId = 9;
+		const FoliageScatterHandle handle{ foliage.Acquire(scene, desc) };
+		ASSERT_TRUE(handle.IsValid());
+		const uint32_t cellCount{ foliage.CellCount(handle) };
+		ASSERT_GT(cellCount, 0u);
+		const uint32_t impostorBase{ foliage.ImpostorBaseSlot(handle) };
+		ASSERT_NE(impostorBase, 0xFFFFFFFFu);
+		EXPECT_EQ(impostorBase, cellCount) << "第 2 範囲はメッシュ範囲の直後";
+		EXPECT_EQ(scene.InstanceCount(), 2u * cellCount);
+		EXPECT_FALSE(foliage.ImpostorReady(handle));
+
+		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * 2u * 128u };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"FoliageImpostorReadback" }) };
+		std::vector<MeshletInstanceGpu> records(cellCount * 2u);
+		const Vector3f camera{ 0.0f, 0.0f, -100.0f };
+		const auto runFrame{ [&]() {
+			RenderGraph graph{ *_device, *_pool };
+			materials.Flush(graph);
+			scene.FlushUploads(graph);
+			foliage.AddGeneratePasses(graph, scene, camera);
+			struct ReadbackData final { RGBufferReadAccess instances{}; };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FoliageImpostorReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			graph.AddComputePass<ReadbackData>(u8"FoliageImpostorReadbackCopy",
+				[&](ComputePassBuilder& builder, ReadbackData& data)
+				{
+					data.instances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, readbackBytes](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), 0, readbackBytes);
+				});
+			graph.Compile();
+			const rhi::SyncPoint syncPoint{ graph.Execute() };
+			_device->WaitCpu(syncPoint);
+			std::memcpy(records.data(), _device->GetMappedAddress(readback), readbackBytes);
+		} };
+
+		// フレーム 1: 焼き中 = メッシュ範囲に採用セル・インポスタ範囲は全ゼロ。
+		runFrame();
+		EXPECT_FALSE(foliage.ImpostorReady(handle));
+		uint32_t meshLive{ 0 };
+		for (uint32_t cell = 0; cell < cellCount; ++cell)
+		{
+			meshLive += records[cell].totalMeshletCount != 0 ? 1u : 0u;
+			EXPECT_EQ(records[cellCount + cell].totalMeshletCount, 0u) << "焼き中にインポスタが出ている cell " << cell;
+		}
+		ASSERT_GT(meshLive, 0u);
+
+		// 64 方向 / 16 = 4 フレームで焼き上がり、5 フレーム目の生成から切り替わる。
+		for (int frame = 0; frame < 4; ++frame) { runFrame(); }
+		ASSERT_TRUE(foliage.ImpostorReady(handle));
+		runFrame();
+		uint32_t impostorLive{ 0 };
+		for (uint32_t cell = 0; cell < cellCount; ++cell)
+		{
+			EXPECT_EQ(records[cell].totalMeshletCount, 0u) << "遠景セルがメッシュのまま cell " << cell;
+			const MeshletInstanceGpu& record{ records[cellCount + cell] };
+			if (record.totalMeshletCount == 0) { continue; }
+			++impostorLive;
+			EXPECT_EQ(record.flags & 0x40u, 0x40u) << "Impostor フラグ";
+			EXPECT_EQ(record.flags & 0x10u, 0x10u) << "Masked(quad はアルファテスト)";
+			EXPECT_EQ(record.flags & 0x80u, 0u) << "完全遠景は反転ディザなし";
+			EXPECT_EQ(record.vertexBufferSrv, _device->GetSrvIndex(foliage.ImpostorQuad().VertexBuffer()));
+			EXPECT_GT(record.boundsCenterRadius[3], 0.0f) << "境界球は木のもの";
+			EXPECT_EQ(record.pickingId, 9u);
+		}
+		EXPECT_EQ(impostorLive, meshLive) << "採用セル数はメッシュ→インポスタで不変";
+
+		foliage.Release(scene, handle);
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 0u);
+		_device->DestroyBuffer(readback);
+	}
+
+	// 焼き込みビュー: center が深度 (0,1) 内の画面中央、center + r·上 が画面上端(y=+1)に写る。
+	TEST(FoliageImpostorMath, ViewProjFramesBoundingSphere)
+	{
+		const Vector3f center{ 3.0f, 1.0f, -2.0f };
+		const float radius{ 2.0f };
+		const Vector3f dir{ FoliageImpostorCellDirection(4, 4, 8) }; // セル中央付近 = ほぼ真上寄り
+		EXPECT_GT(dir.GetY(), 0.0f);
+		for (const Vector3f& d : { Vector3f{ 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 0.0f, 0.0f }, dir, Vector3f{ 0.0f, 1.0f, 0.0f } })
+		{
+			const Matrix44f viewProj{ FoliageImpostorViewProj(center, radius, d) };
+			const Vector4f c{ viewProj * Vector4f{ center.GetX(), center.GetY(), center.GetZ(), 1.0f } };
+			EXPECT_NEAR(c.GetX(), 0.0f, 1e-4f);
+			EXPECT_NEAR(c.GetY(), 0.0f, 1e-4f);
+			EXPECT_GT(c.GetZ(), 0.0f);
+			EXPECT_LT(c.GetZ(), 1.0f);
+			// 視線に垂直な半径 r の点は画面の縁に写る。
+			const Vector3f up{ std::fabs(d.GetY()) < 0.99f ? Vector3f{ 0.0f, 1.0f, 0.0f } : Vector3f{ 0.0f, 0.0f, 1.0f } };
+			Vector3f side{ Vector3f::Cross(up, d) };
+			side = side.NormalizedUnsafe();
+			const Vector4f s{ viewProj * Vector4f{ center.GetX() + side.GetX() * radius, center.GetY() + side.GetY() * radius,
+				center.GetZ() + side.GetZ() * radius, 1.0f } };
+			EXPECT_NEAR(std::sqrt(s.GetX() * s.GetX() + s.GetY() * s.GetY()), 1.0f, 1e-3f);
+			// カメラ側(center + r·d)は手前 = reverse-Z で深度が大きい。
+			const Vector4f n{ viewProj * Vector4f{ center.GetX() + d.GetX() * radius, center.GetY() + d.GetY() * radius,
+				center.GetZ() + d.GetZ() * radius, 1.0f } };
+			EXPECT_GT(n.GetZ(), c.GetZ());
+		}
+	}
+}

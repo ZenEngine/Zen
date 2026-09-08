@@ -27,7 +27,7 @@ namespace zen
 		, _renderTerrains{ renderTerrains }
 		, _textures{ std::make_unique<TextureResidency>(renderTextures) }
 		, _materials{ std::make_unique<MaterialBindingCache>(
-			resources, *_textures, scene.GetMaterialSystem(), scene.GetMaterialShaderCache()) }
+			resources, *_textures, scene.GetMaterialSystem(), scene.GetMaterialShaderCache(), scene.GetSamplerCache()) }
 	{
 	}
 
@@ -116,6 +116,11 @@ namespace zen
 			TerrainLayerDesc layer{};
 			layer.tilingMeters = record.tilingMeters;
 			layer.heightBlendSharpness = record.heightBlendSharpness;
+			layer.coverageSlopeStartDeg = record.coverageSlopeStartDeg;
+			layer.coverageSlopeEndDeg = record.coverageSlopeEndDeg;
+			layer.coverageHeightStart = record.coverageHeightStart;
+			layer.coverageHeightEnd = record.coverageHeightEnd;
+			layer.coverageStrength = record.coverageStrength;
 			const auto resolve{ [&](const Guid& guid) -> uint32_t {
 				if (!AssetId{ guid }.IsValid())
 				{
@@ -174,6 +179,11 @@ namespace zen
 	bool RenderResourceBridge::InvalidateMaterialBinding(const Guid& guid)
 	{
 		return _materials->Invalidate(guid);
+	}
+
+	void RenderResourceBridge::CollectMaterialSamplerChanges(std::vector<Guid>& outInvalidated)
+	{
+		_materials->CollectSamplerSettingsChanges(outInvalidated);
 	}
 
 	void RenderResourceBridge::InvalidateTexture(const Guid& guid)

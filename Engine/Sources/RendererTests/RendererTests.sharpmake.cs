@@ -38,5 +38,13 @@ namespace Zen
             // 各 .cpp が独立(匿名名前空間のヘルパー)のため Unity ビルドを無効化する。
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }
+
+        public override void ConfigureWin64(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureWin64(conf, target);
+
+            // XeSS 超解像プラグイン(XessUpscalerPipelineTest: 登録 → r.XeSS 1 → 実パイプラインで xessD3D12Execute)。
+            conf.AddPrivateDependency<XessUpscalerProject>(target);
+        }
     }
 }

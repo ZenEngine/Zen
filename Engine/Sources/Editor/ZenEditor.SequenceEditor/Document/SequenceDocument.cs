@@ -532,15 +532,20 @@ namespace ZenEditor.SequenceEditor.Document
                 if (row.Tag is not CurveRowTag c || c.Binding == null || c.Binding.EntityHint != entityId || row.IsLocked) { continue; }
                 bool matches = c.Transform != null ? componentType == "TransformComponent" : c.Property?.ComponentType == componentType;
                 if (!matches) { continue; }
+                object trackKey = (object?)c.Transform ?? c.Property!;
+                // ReadCurrent はキャッシュを更新するので、比較用の「前回値」は先に退避する。
+                var previous = new double?[c.Curves.Length];
+                for (int i = 0; i < previous.Length; i++)
+                {
+                    previous[i] = _lastCurrent.TryGetValue((trackKey, c.ChannelOffset + i), out double p) ? p : null;
+                }
                 double[]? current = ReadCurrent(c);
                 if (current == null) { continue; }
-                object trackKey = (object?)c.Transform ?? c.Property!;
                 for (int i = 0; i < c.Curves.Length && i < current.Length; i++)
                 {
                     FloatCurve curve = c.Curves[i];
                     (object, int) key = (trackKey, c.ChannelOffset + i);
-                    double reference = curve.Keys.Count > 0 ? curve.Evaluate(_playhead)
-                        : _lastCurrent.TryGetValue(key, out double prev) ? prev : current[i];
+                    double reference = curve.Keys.Count > 0 ? curve.Evaluate(_playhead) : previous[i] ?? current[i];
                     if (Math.Abs(current[i] - reference) > 1e-4)
                     {
                         using (Tracks.BeginEditScope()) { WriteKey(curve, _playhead, (float)current[i]); }

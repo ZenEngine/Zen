@@ -8,6 +8,8 @@
 #include <ZnRhi/Rhi.h>
 // 合成パスのパス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/SelectionOutline.PsSelectionOutline.g.h>
+#include <Passes/SelectionOutline.CsSelectionMaskFromVisBuffer.g.h>
+#include <algorithm>
 #include <cstring>
 
 namespace zen
@@ -62,6 +64,12 @@ namespace zen
 			desc.debugName = u8"SelectionOutlinePipeline";
 			_compositePipeline = psoCache.GetOrCreate(desc);
 		}
+		{
+			rhi::ComputePipelineDesc desc{};
+			desc.computeShader = shaders.GetBytecode("Passes.SelectionOutline", "CsSelectionMaskFromVisBuffer");
+			desc.debugName = u8"SelectionMaskFromVisBufferPipeline";
+			_visMaskPipeline = psoCache.GetOrCreate(desc);
+		}
 	}
 
 	SelectionOutlinePass::~SelectionOutlinePass()
@@ -69,22 +77,24 @@ namespace zen
 	}
 
 	RGTextureHandle SelectionOutlinePass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
-		Span<const DrawPacket> packets, RenderView& view)
+		Span<const DrawPacket> packets, RenderView& view, const VisBufferSelectionMask* visMask)
 	{
-		if (packets.empty())
+		const bool useVisMask{ visMask != nullptr && visMask->IsUsable() && _visMaskPipeline.IsValid() };
+		if (packets.empty() && !useVisMask)
 		{
 			return ldrColor; // 選択なし = 何もしない(パスも積まない。HasSelection ゲートは mask 側)
 		}
 
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.OutputWidth() };  // LDR(出力解像度)へ合成するマスク
+		const uint32_t height{ view.OutputHeight() };
 
 		// 選択マスク(R8_Unorm、クリア 0)。
 		rhi::TextureDesc maskDesc{};
 		maskDesc.width = width;
 		maskDesc.height = height;
 		maskDesc.format = rhi::TextureFormat::R8_Unorm;
-		maskDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		maskDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource
+			| rhi::TextureUsage::UnorderedAccess; // VisBuffer 由来マスク CS が OR 書きする
 		const RGTextureHandle maskTexture{ graph.CreateTexture(u8"SelectionMask", maskDesc) };
 
 		// packet は MeshFeature が SelectionMask リストへ提出済み(graph フレームメモリ上の span を受け取る)。
@@ -113,6 +123,48 @@ namespace zen
 				}
 			}) };
 
+		// ---- パス 1b: VisBuffer 由来のマスク(GPU 生成の植生)。ラスタ済みマスクへ OR 書き。 ----
+		RGTextureHandle maskAfterVis{ maskPass.mask };
+		if (useVisMask)
+		{
+			struct VisMaskPassData
+			{
+				RGTextureUAV mask{};
+				RGTextureSRV visBuffer{};
+				RGBufferReadAccess visibleList{};
+			};
+			using SelectionVisMaskConstants = generated::targets::windows_dx12::gSelectionVisCB;
+			SelectionVisMaskConstants constants{};
+			constants.instancesSrv = visMask->instancesSrv;
+			constants.maskWidth = width;
+			constants.maskHeight = height;
+			constants.visWidth = visMask->visWidth;
+			constants.visHeight = visMask->visHeight;
+			const uint32_t count{ (std::min)(static_cast<uint32_t>(visMask->selectedPickingIds.size()), 16u) };
+			constants.selectedCount = count;
+			for (uint32_t i = 0; i < count; ++i)
+			{
+				reinterpret_cast<uint32_t*>(&constants.selectedIds[0])[i] = visMask->selectedPickingIds[i];
+			}
+			(void)graph.AddComputePass<VisMaskPassData>(u8"SelectionMaskFromVisBuffer",
+				[&](ComputePassBuilder& builder, VisMaskPassData& data)
+				{
+					data.mask = builder.ReadWrite(graph.CreateUAV(maskPass.mask));
+					data.visBuffer = builder.Read(graph.CreateSRV(visMask->visBuffer), rhi::PipelineAccess::SrvCompute);
+					data.visibleList = builder.Read(visMask->visibleList, rhi::PipelineAccess::SrvCompute);
+				},
+				[device = &_device, pipeline = _visMaskPipeline, constants, width, height](
+					const RenderGraphRegistry& registry, const VisMaskPassData& data, rhi::CommandContext& ctx) mutable
+				{
+					constants.maskUav = registry.GetUavIndex(data.mask);
+					constants.visBufferSrv = registry.GetSrvIndex(data.visBuffer);
+					constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1);
+				});
+		}
+
 		// ---- パス 2: エッジ検出 → LDR へ合成。 ----
 		struct CompositePassData
 		{
@@ -123,7 +175,7 @@ namespace zen
 			u8"SelectionOutline",
 			[&](RasterPassBuilder& builder, CompositePassData& passData)
 			{
-				passData.mask = builder.Read(graph.CreateSRV(maskPass.mask));
+				passData.mask = builder.Read(graph.CreateSRV(maskAfterVis));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _compositePipeline, width, height](

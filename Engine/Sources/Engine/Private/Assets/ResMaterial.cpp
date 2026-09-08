@@ -137,6 +137,7 @@ namespace zen
 		_sourceHash = std::string_view{ reinterpret_cast<const char*>(sourceHash->data()), sourceHash->size() };
 		// _blendMode はロード先頭のモード別契約で確定済み(chunk 検証がモードに依存するため)。
 		_opacityMaskClipValue = product.opacityMaskClipValue;
+		_twoSided = (product.flags & kMaterialProductFlagTwoSided) != 0;
 		// チャンク存在フラグを確定する(バイト列の empty() は EvictBulk 後に偽陽性になるため、
 		// PSO 経路の分岐はロード時に固定したこのフラグを使う。best-effort 読みの失敗 = 不在扱い)。
 		_fromProduct = true;

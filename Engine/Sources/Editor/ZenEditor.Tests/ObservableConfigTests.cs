@@ -22,8 +22,10 @@ namespace ZenEditor.Tests
             var names = schema.Root.Fields.Select(f => f.Name).ToArray();
 
             Assert.Contains("MipGen", names);
-            // sRGB は独立プロパティではなく Compression 種別(BaseColor=sRGB / NormalMap・PackedMask=linear)
-            // から導出する設計(2026-07 変更)。プロパティとして再導入されたら設計の逆行なので明示的に固定する。
+            // sRGB は独立プロパティにしない。Compression 種別(BaseColor=sRGB / NormalMap・PackedMask・
+            // HDR=linear)から導出する — 2 つ持つと「NormalMap かつ sRGB」のような常に誤りの組み合わせが
+            // 表現できてしまうため。2026-07 決定、2026-09 に独立プロパティ化を検討して再度この形を選択。
+            // リニアで扱いたい色データは PackedMask(= リニアのデータ役)を選ぶ。
             Assert.DoesNotContain("SRGB", names);
             Assert.DoesNotContain("Name", names); // [Browsable(false)]
 

@@ -24,8 +24,17 @@ namespace zen::rhi
 
 		ResultCode Init();
 
+		/**
+		* バックバッファを作り直す。width/height のどちらかが 0(最小化等)のときはバックバッファを解放して
+		* **描画不可**状態になる(ResizeBuffers は呼ばない)。以後 IsDrawable() が false を返し、Present は no-op、
+		* GetCurrentBackBuffer は無効ハンドルを返す。呼び側はフレーム先頭で IsDrawable を見て描画をスキップする。
+		*/
 		bool Resize(uint32_t width, uint32_t height);
+		/** 描画不可(0 寸法)なら何もしない。 */
 		void Present(uint32_t syncInterval);
+
+		/** バックバッファが存在し描けるか(0 寸法の窓は false)。 */
+		[[nodiscard]] bool IsDrawable() const noexcept { return !_backBuffers.empty(); }
 
 		/**
 		* フレーム生成の先頭で呼ぶ。frame-latency-waitable により「Present内の不定な待ち」ではなく
@@ -33,7 +42,10 @@ namespace zen::rhi
 		*/
 		void WaitForFrameLatency();
 
-		[[nodiscard]] TextureHandle GetCurrentBackBuffer() const { return _backBuffers[_currentBackBufferIndex]; }
+		[[nodiscard]] TextureHandle GetCurrentBackBuffer() const
+		{
+			return IsDrawable() ? _backBuffers[_currentBackBufferIndex] : TextureHandle{};
+		}
 		[[nodiscard]] const SwapChainDesc& GetDesc() const { return _desc; }
 		[[nodiscard]] IDXGISwapChain3* GetDxgiSwapChain() const { return _swapChain.Get(); }
 

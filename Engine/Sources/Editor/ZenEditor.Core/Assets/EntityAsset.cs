@@ -33,6 +33,7 @@ namespace ZenEditor.Core.Assets
         /// <see cref="LevelPersistence.Hydrate"/>(SceneService の open 経路)が実体化する。
         /// </summary>
         [ZnProperty]
+        [System.ComponentModel.Browsable(false)] // 詳細パネル(ConfigReflector)が値を読むたびにレベル全体を Capture するのを防ぐ(2026-09-06 実害: UI スレッドが数秒/プロパティで固まる)
         public List<EntityRecord> Persisted
         {
             get => _schema != null ? LevelPersistence.Capture(this, _schema) : _pendingRecords ?? new List<EntityRecord>();

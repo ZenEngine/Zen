@@ -23,9 +23,16 @@ namespace zen
 		void SetOuterConeAngle(float degrees) noexcept { _outerConeAngle = degrees; MarkChanged(); }
 		[[nodiscard]] float GetOuterConeAngle() const noexcept { return _outerConeAngle; }
 
+		void SetSourceRadius(float radius) noexcept { _sourceRadius = radius; MarkChanged(); }
+		[[nodiscard]] float GetSourceRadius() const noexcept { return _sourceRadius; }
+
 	private:
 		ZNPROPERTY(Keyable)
 		float _attenuationRadius{ 10.0f };
+
+		// 発光体の半径(m)。0 = 点光源。0 より大きいと鏡面ハイライトが球面積光源として広がる(PointLight と同じ規約)。
+		ZNPROPERTY(Keyable)
+		float _sourceRadius{ 0.0f };
 
 		ZNPROPERTY(Keyable)
 		float _innerConeAngle{ 15.0f }; // 内角(度)。ここまでは全光量。

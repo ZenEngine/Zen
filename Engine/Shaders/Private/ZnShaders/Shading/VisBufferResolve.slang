@@ -21,8 +21,12 @@ module "ZnShaders.Shading.VisBufferResolve";
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Core.Normal;
 import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
+import ZnShaders.Shading.Foliage;    // 植生モデルの符号化(同じ alpha の別帯)
+import ZnShaders.Shading.SpecularAa; // 幾何スペキュラ AA(未解像の法線分散 → 粗さ)
 import ZnShaders.Scene.MeshVertex; // 頂点フォーマットの単一デコード(全経路共有)
-import ZnShaders.Scene.MeshletGpuScene; // kMeshletInstanceFlag*(鏡映フラグ)
+import ZnShaders.Scene.MeshletGpuScene;
+import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
+import ZnShaders.Scene.FoliageImpostor; // 八面体インポスタの頂点フック(位置と UV をラスタと同じ規則で復元) // kMeshletInstanceFlag*(鏡映フラグ)
 // 透視補正バリセントリック(near またぎ耐性・CPU 単体テスト済み)は別モジュールへ分離。
 import ZnShaders.Shading.VisBufferBarycentric;
 __exported import ZnShaders.Shading.MaterialInterpolants;
@@ -45,7 +49,16 @@ cbuffer VisBufferResolveConstants : register(b2)
     // (画素単位の担当判定は FetchResolveSlotRecord の早期棄却が担う)= cook 済み PS 互換。
     uint gTileMaskIndex;
     float gResolveTime;          // 経過時間 秒(SurfaceContext.time)
-    float3 _pad0;                // 16B 整列
+    uint gResolveTwoSided;       // 1 = このバケットは TwoSided(裏面画素で法線を視線側へ反転。バケット毎 draw の定数)
+    uint gResolveWindSrv;        // 植生の風(FoliageWindGpu raw SRV。0xFFFFFFFF = 無し)。位置復元にラスタと同じ変位を掛ける
+    uint gResolveImpostorViewsPerAxis; // インポスタのアトラス分割(0 = 無し)
+    float gResolveSpecularAaStrength;  // 幾何スペキュラ AA の強度(0 = 無効)。ラスタ経路の
+                                       // MeshPushConstants.gSpecularAaStrength と同じ値を入れる
+    // cbuffer の総サイズは 16B の倍数に保つ(生成ミラーの sizeof と Slang レイアウトの
+    // static_assert が一致しなくなる)。float3 は 16B 境界へ寄るのでスカラ 3 本で埋める。
+    float _pad0;
+    float _pad1;
+    float _pad2;
 };
 
 public struct VisBufferResolveVsOut
@@ -189,6 +202,7 @@ ResolvedTriangle FetchTriangle(uint payload)
     const float4 column3 = asfloat(instances.Load4(instanceBase + 48));
     const uint4 misc0 = instances.Load4(instanceBase + 96);  // {vertexSrv, meshletSrv, lodCount, flags}
     const uint4 misc1 = instances.Load4(instanceBase + 112); // {lodsOff, verticesOff, trianglesOff, slotTableOffset}
+    const float4 boundsCenterRadius = asfloat(instances.Load4(instanceBase + 64)); // 植生の風(高さ比・位相)用
 
     ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)misc0.y;
     const uint4 header = meshletData.Load4(visible.y * 32 + 16); // {cone, vertexOffset, triangleOffset, counts}
@@ -212,9 +226,16 @@ ResolvedTriangle FetchTriangle(uint payload)
         const uint localVertex = (packedTriangle >> (corner * 8)) & 0xFF;
         const uint globalVertex = meshletData.Load(misc1.y + (header.y + localVertex) * 4);
         const MeshVertex vertex = LoadMeshVertex(vertices, globalVertex * kMeshVertexStrideBytes);
-        const float3 positionLocal = vertex.position;
+        // 植生の風: ラスタ(MS/SW)と**同じ関数・同じ時刻**で変位させる(位置復元がずれると UV/法線の補間が狂う)。
+        // インポスタ: ラスタと同じ規則で quad をカメラ正対させ、UV をアトラスセルへ写す。
+        float2 uv = vertex.uv;
+        const float3 positionLocal = ApplyImpostorVertex(column0.xyz, column1.xyz, column2.xyz, column3.xyz,
+            boundsCenterRadius, misc0.w, gResolveCameraPos, gResolveImpostorViewsPerAxis,
+            ApplyFoliageWindRaw(column0.xyz, column1.xyz, column2.xyz, boundsCenterRadius,
+                column3.xyz, misc0.w, vertices, globalVertex, vertex.position, gResolveWindSrv, true),
+            uv);
         const float3 normalLocal = vertex.normal;
-        result.uv[corner] = vertex.uv;
+        result.uv[corner] = uv;
         result.positionWS[corner] = column0.xyz * positionLocal.x + column1.xyz * positionLocal.y
             + column2.xyz * positionLocal.z + column3.xyz;
         // 法線は反変 = 余因子行列(det·M^-T)で変換する(正規化はバリセントリック補間後)。
@@ -271,16 +292,37 @@ public GBufferOut VisBufferResolvePixelStage<M : IMaterial>(VisBufferResolveVsOu
 
     SurfaceContext ctx;
     ctx.positionWS = triangle.positionWS[0] * bary.x + triangle.positionWS[1] * bary.y + triangle.positionWS[2] * bary.z;
-    ctx.normalWS = normalize(
+    const float3 normalInterpolated = normalize(
         triangle.normalWS[0] * bary.x + triangle.normalWS[1] * bary.y + triangle.normalWS[2] * bary.z);
+    ctx.normalWS = normalInterpolated;
     ctx.uv0 = triangle.uv[0] * bary.x + triangle.uv[1] * bary.y + triangle.uv[2] * bary.z;
     ctx.viewDirWS = normalize(gResolveCameraPos - ctx.positionWS);
+    // TwoSided: 可視性は両面で確定済み(ラスタが cull None)。裏面画素は幾何法線(三角形の面法線)が視線と逆を
+    // 向くので、頂点法線を反転して視線側へ向ける(SV_IsFrontFace 相当をワールド空間で再現)。
+    if (gResolveTwoSided != 0)
+    {
+        const float3 faceNormal = cross(triangle.positionWS[1] - triangle.positionWS[0],
+            triangle.positionWS[2] - triangle.positionWS[0]);
+        if (dot(faceNormal, ctx.viewDirWS) < 0.0)
+        {
+            ctx.normalWS = -ctx.normalWS;
+        }
+    }
     ctx.uv0Ddx = triangle.uv[0] * baryDx.x + triangle.uv[1] * baryDx.y + triangle.uv[2] * baryDx.z;
     ctx.uv0Ddy = triangle.uv[0] * baryDy.x + triangle.uv[1] * baryDy.y + triangle.uv[2] * baryDy.z;
     ctx.positionDdxWS = triangle.positionWS[0] * baryDx.x + triangle.positionWS[1] * baryDx.y
         + triangle.positionWS[2] * baryDx.z;
     ctx.positionDdyWS = triangle.positionWS[0] * baryDy.x + triangle.positionWS[1] * baryDy.y
         + triangle.positionWS[2] * baryDy.z;
+    // 幾何スペキュラ AA 用の法線微分。uv/位置と同じく **解析的**に出す(HW quad 微分は三角形境界で
+    // 隣の三角形の法線が混ざり、シルエット 1px が過剰に粗くなる)。TwoSided の反転は 3 本すべてに
+    // 同じ符号が掛かるだけなので、差分の内積 = 分散には影響しない(反転前の値で計算してよい)。
+    const float3 normalDdxWS = normalize(
+        triangle.normalWS[0] * (bary.x + baryDx.x) + triangle.normalWS[1] * (bary.y + baryDx.y)
+            + triangle.normalWS[2] * (bary.z + baryDx.z)) - normalInterpolated;
+    const float3 normalDdyWS = normalize(
+        triangle.normalWS[0] * (bary.x + baryDy.x) + triangle.normalWS[1] * (bary.y + baryDy.y)
+            + triangle.normalWS[2] * (bary.z + baryDy.z)) - normalInterpolated;
     ctx.time = gResolveTime;
     // 接線 xyz はバリセントリック補間(直交化は PerturbNormalFromMap 側)。w(handedness)は三角形内で
     // 一定なので corner 0 の値を使う(補間すると w==0 契約が量子化誤差で壊れるため補間しない)。
@@ -296,9 +338,12 @@ public GBufferOut VisBufferResolvePixelStage<M : IMaterial>(VisBufferResolveVsOu
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut output;
-    // alpha = シェーディングモデル(1.0 = 既定 / ≤0.75 = サブサーフェス+厚み。Subsurface.slang)。
-    output.baseColor = float4(surface.baseColor, EncodeSubsurfaceGBufferAlpha(material.evalSubsurfaceThickness(ctx, params)));
+    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量)。
+    output.baseColor = float4(surface.baseColor, EncodeShadingModelGBufferAlpha(
+        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params)));
     output.normal = OctEncode(normalize(surface.normalWS));
-    output.rm = float2(surface.roughness, surface.metallic);
+    // 幾何スペキュラ AA(ラスタ経路の MeshMaterialPixelStage と同一の量・同一の式)。
+    output.rm = float2(FilterRoughnessGeometric(surface.roughness, normalDdxWS, normalDdyWS,
+        gResolveSpecularAaStrength), surface.metallic);
     return output;
 }

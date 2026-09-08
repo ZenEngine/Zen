@@ -27,6 +27,16 @@ namespace Zen
             conf.PrecompHeader = "ZenPCH.h";
             conf.PrecompSource = "Private/ZenPCH.cpp";
 
+            // ThreadPool のワーカーキュー(moodycamel::ConcurrentQueue、ヘッダオンリー)。Private/ 内でしか include しない。
+            conf.AddPrivateDependency<ConcurrentQueueProject>(target);
+
+            // メモリバックエンド(CommonTarget.MemoryAllocator)。Mimalloc のとき Memory::Backend が mi_malloc/mi_free を呼ぶ
+            // (Private/Memory/MemoryBackend.cpp)。実体は Core にだけリンクし、他モジュールは Memory::Allocate 経由で使う。
+            if (target.MemoryAllocator == MemoryAllocator.Mimalloc)
+            {
+                conf.AddPrivateDependency<MimallocProject>(target);
+            }
+
             // Tracy クライアント実体を Core.dll に同居させ、tracy シンボルを Core から export する(状態は単一)。
             // Core.dll が TracyProject.lib(TRACY_EXPORTS でコンパイル)をリンク → tracy API を Core.dll が export。
             // ExportDefines(TRACY_IMPORTS) で全依存モジュールが Core.dll の tracy を dllimport する。

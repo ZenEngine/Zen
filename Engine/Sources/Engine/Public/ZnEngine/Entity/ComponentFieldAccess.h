@@ -6,7 +6,31 @@
 namespace zen
 {
 	class World;
+	class EntityComponent;
 	struct Guid;
+	enum class ReflectedKind : uint8_t;
+
+	/**
+	* 解決済みのフィールド(束縛のための材料)。<see cref="ResolveComponentField"/> の戻り。
+	* size == 0 は memcpy で転送できない型(文字列 / 配列 / アセット参照)。
+	*/
+	struct ResolvedComponentField final
+	{
+		EntityComponent* component{ nullptr };
+		uint32_t offset{ 0 };
+		uint32_t size{ 0 };
+		ReflectedKind kind{};
+
+		[[nodiscard]] bool IsValid() const noexcept { return component != nullptr && size != 0; }
+	};
+
+	/**
+	* 探索だけを行い、書き込み先(コンポーネント + バイトオフセット + 転送サイズ)を返す。
+	* 毎フレーム同じ場所へ書く用途は、これで 1 回解決して <see cref="ComponentFieldBindings"/> に持たせる
+	* (Read/WriteComponentField は呼ぶたびに探索する = 単発向け)。
+	*/
+	ZNENGINE_API ResolvedComponentField ResolveComponentField(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId);
 
 	/**
 	* リフレクション経由の型消去コンポーネントフィールドアクセス。スクリプト境界(C# の生成アクセサ)などの

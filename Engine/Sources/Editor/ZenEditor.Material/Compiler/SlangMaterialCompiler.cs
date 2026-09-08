@@ -64,6 +64,9 @@ namespace ZenEditor.Material.Compiler
         /// </summary>
         public bool UsesVertexStage { get; init; }
 
+        /// <summary>両面描画(出力ノードのプロパティ)。ソースには焼かれず product の flags へ載る(Foliage.md M1)。</summary>
+        public bool TwoSided { get; init; }
+
         public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
     }
 
@@ -159,10 +162,16 @@ namespace ZenEditor.Material.Compiler
             {
                 subsurfaceThickness = Coerce(LowerInput(graph.Output.SubsurfaceThickness), MaterialValueType.Float1, graph.Output);
             }
+            // Foliage(植生): 透過量ピンを lower(evalFoliageTranslucency に焼かれる)。他モードでは触らない。
+            MaterialExpr? foliageTranslucency = null;
+            if (graph.Output.IsFoliageActive)
+            {
+                foliageTranslucency = Coerce(LowerInput(graph.Output.FoliageTranslucency), MaterialValueType.Float1, graph.Output);
+            }
 
             string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal, opacityMask, clipValue,
                 positionOffset, absorption, refractionStrength, sssStrength, foamColor, foamRoughness,
-                foamMask, specularScale, scatterIntensity, subsurfaceThickness);
+                foamMask, specularScale, scatterIntensity, subsurfaceThickness, foliageTranslucency);
             // 半透明はモードをソースへ焼き込む: Translucent と Additive の差は forward エントリの
             // alpha 出力だけでグラフ本体には現れないため、これが無いと同一グラフの両モードが
             // SourceHash 衝突を起こし、ランタイム PSO キャッシュ(hash × path)が PS を取り違える。
@@ -177,8 +186,10 @@ namespace ZenEditor.Material.Compiler
             {
                 Source = source,
                 BlendMode = graph.Output.BlendMode,
-                ShadingModel = graph.Output.IsSubsurfaceActive ? MaterialShadingModel.Subsurface : MaterialShadingModel.Default,
+                ShadingModel = graph.Output.IsSubsurfaceActive ? MaterialShadingModel.Subsurface
+                    : graph.Output.IsFoliageActive ? MaterialShadingModel.Foliage : MaterialShadingModel.Default,
                 UsesVertexStage = positionOffset != null,
+                TwoSided = graph.Output.TwoSided && graph.Output.BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked,
                 MaterialTypeName = "GeneratedMaterial",
                 ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
@@ -313,7 +324,8 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr? foamMaskRoot = null,
             MaterialExpr? specularScaleRoot = null,
             MaterialExpr? scatterIntensityRoot = null,
-            MaterialExpr? subsurfaceThicknessRoot = null)
+            MaterialExpr? subsurfaceThicknessRoot = null,
+            MaterialExpr? foliageTranslucencyRoot = null)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -416,6 +428,26 @@ namespace ZenEditor.Material.Compiler
                 }
                 subsurfaceBody = _body.ToString();
                 subsurfaceLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
+                _body = new StringBuilder();
+                _symbols.Clear();
+                _bodyLineToNode.Clear();
+                _bodyLines = 0;
+            }
+
+            // ---- Foliage: evalFoliageTranslucency の本体を独立スコープで先に出す(Subsurface と同じ流儀)。 ----
+            string? foliageBody = null;
+            Dictionary<int, MaterialNode> foliageLineToNode = new();
+            if (foliageTranslucencyRoot != null)
+            {
+                string translucency = EmitExpr(foliageTranslucencyRoot);
+                _body.AppendLine($"    return saturate({translucency});  // Foliage(葉の透過量 0 = 不透過 / 1 = 最大)");
+                _bodyLines++;
+                if (foliageTranslucencyRoot.Source != null)
+                {
+                    _bodyLineToNode[_bodyLines] = foliageTranslucencyRoot.Source;
+                }
+                foliageBody = _body.ToString();
+                foliageLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
                 _body = new StringBuilder();
                 _symbols.Clear();
                 _bodyLineToNode.Clear();
@@ -588,6 +620,17 @@ namespace ZenEditor.Material.Compiler
                 sb.Append(subsurfaceBody);
                 sb.AppendLine("    }");
             }
+            int foliageStartLines = 0;
+            if (foliageBody != null)
+            {
+                sb.AppendLine();
+                // Foliage の透過量(IMaterial の既定実装 = -1(非対応)のオーバーライド。`override` 必須)。
+                sb.AppendLine("    public override float evalFoliageTranslucency(SurfaceContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                foliageStartLines = CountNewlines(sb); // 本体直前までの行数
+                sb.Append(foliageBody);
+                sb.AppendLine("    }");
+            }
             sb.AppendLine("}");
 
             // body 相対行 → 絶対行へ(診断のノード逆引き用)。
@@ -610,6 +653,10 @@ namespace ZenEditor.Material.Compiler
             foreach (KeyValuePair<int, MaterialNode> kv in subsurfaceLineToNode)
             {
                 _lineToNode[subsurfaceStartLines + kv.Key] = kv.Value;
+            }
+            foreach (KeyValuePair<int, MaterialNode> kv in foliageLineToNode)
+            {
+                _lineToNode[foliageStartLines + kv.Key] = kv.Value;
             }
             return sb.ToString();
         }

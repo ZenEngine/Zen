@@ -36,25 +36,13 @@ namespace Zen
 
             // モジュールは Debug で DLL なので、エディタが P/Invoke でこの DLL をロードするとき依存も
             // 同じディレクトリに要る(C# 側は SetDllDirectory(binaries/tools) しか張らない)。
-            // ビルドの度にリンク相手そのものを上書きコピーする ── 古い snapshot が残ると、リンク時と
-            // ロード時で別バージョンの Zen-Core を掴む(= 静かな ABI ずれ)ため。
-            string moduleBinaries = Path.Combine(
-                Globals.OutputDirectory,
-                target.Platform.ToString(),
-                target.Optimization.ToString().ToLowerInvariant());
             // Zen-Engine.dll の推移的な依存まで含める(Engine → AppCore / RenderCore → Rhi)。
             // Rhi はロードされるだけでデバイスは作らない(cook はヘッドレス)。WinPixEventRuntime.dll は
             // 既に tools にある。Mesh/MeshCook はモジュール DLL ではない(静的リンク)ので列挙しない。
-            string[] modules =
-            {
+            // コピーの規約(同一ならスキップ・ロック中で相違ならエラー)は AddHostToolsModuleCopies を参照。
+            AddHostToolsModuleCopies(conf, target,
                 "Zen-Core.dll", "Zen-FileSystem.dll", "Zen-Json.dll", "Zen-Io.dll",
-                "Zen-Asset.dll", "Zen-AppCore.dll", "Zen-Rhi.dll", "Zen-RenderCore.dll", "Zen-Engine.dll",
-            };
-            foreach (string module in modules)
-            {
-                conf.EventPostBuild.Add(
-                    $@"copy /Y ""{Path.Combine(moduleBinaries, module)}"" ""{HostToolsTargetPath}""");
-            }
+                "Zen-Asset.dll", "Zen-AppCore.dll", "Zen-Rhi.dll", "Zen-RenderCore.dll", "Zen-Engine.dll");
         }
     }
 }

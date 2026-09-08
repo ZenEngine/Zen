@@ -26,6 +26,7 @@ namespace ZenEditor.Core.Assets
             IReadOnlyList<(string ImportedName, AssetId Material)> slots,
             IReadOnlyList<byte[]>? geometryLods = null)
         {
+            slots = PadSlots(slots, RequiredSlotCount(geometryBytes));
             var materials = slots
                 .Select(slot => new StaticMaterialSlot
                 {
@@ -89,6 +90,7 @@ namespace ZenEditor.Core.Assets
         public bool MergeReimport(string existingRealPath, byte[] geometryBytes, IReadOnlyList<string> importedNames,
             IReadOnlyList<byte[]>? geometryLods = null)
         {
+            importedNames = PadNames(importedNames, RequiredSlotCount(geometryBytes));
             Asset? loaded = null;
             try
             {
@@ -165,6 +167,56 @@ namespace ZenEditor.Core.Assets
             byte[] bytes = _serializer.Write(existing, identity, editorMetadata: null);
             File.WriteAllBytes(existingRealPath, bytes);
             return true;
+        }
+
+        /// <summary>
+        /// ジオメトリが参照する slot 数(max MaterialSlot + 1)。FBX にマテリアルが無いノード(scene.json の
+        /// materials=[])でもサブメッシュは slot 0 を参照するので、スロット表は最低その数だけ要る。
+        /// 足りないと cook が「slot map 範囲外(code 6)」で失敗し、配置しても何も描かれない。
+        /// </summary>
+        public static int RequiredSlotCount(byte[] geometryBytes)
+        {
+            if (!MeshGeometryView.TryParse(geometryBytes, out MeshGeometryView view, out _))
+            {
+                return 0; // 壊れた ZMGI は後段の Refresh が fail-loud で報告する
+            }
+            int maxSlot = -1;
+            foreach (StaticMeshSubMesh subMesh in view.SubMeshes)
+            {
+                maxSlot = Math.Max(maxSlot, (int)subMesh.MaterialSlot);
+            }
+            return maxSlot + 1;
+        }
+
+        /// <summary>slot 表を required 個まで既定マテリアル("Material_N"、未割当)で埋める(足りていれば不変)。</summary>
+        public static IReadOnlyList<(string ImportedName, AssetId Material)> PadSlots(
+            IReadOnlyList<(string ImportedName, AssetId Material)> slots, int required)
+        {
+            if (slots.Count >= required)
+            {
+                return slots;
+            }
+            var padded = new List<(string ImportedName, AssetId Material)>(slots);
+            for (int i = padded.Count; i < required; i++)
+            {
+                padded.Add(($"Material_{i}", AssetId.Empty));
+            }
+            return padded;
+        }
+
+        /// <summary><see cref="PadSlots"/> の名前だけ版(再 import の imported 名リスト用)。</summary>
+        public static IReadOnlyList<string> PadNames(IReadOnlyList<string> names, int required)
+        {
+            if (names.Count >= required)
+            {
+                return names;
+            }
+            var padded = new List<string>(names);
+            for (int i = padded.Count; i < required; i++)
+            {
+                padded.Add($"Material_{i}");
+            }
+            return padded;
         }
 
         /// <summary>

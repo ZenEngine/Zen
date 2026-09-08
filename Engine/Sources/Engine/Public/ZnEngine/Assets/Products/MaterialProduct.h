@@ -66,8 +66,9 @@ namespace zen
 		* per-sample のアドレスモード override(0=Inherit/1=Wrap/2=Clamp/3=Mirror)。
 		* Inherit は「テクスチャアセット既定(ResTexture::AddressMode)に従う」。解決はランタイムの
 		* bind 時(MaterialBindingCache)— cook はテクスチャ asset の中身を読まない(Reference 依存の
-		* まま。AssetSystemV2 §6)。実効値はパラメータブロックの SRV index 上位 2bit(30..31)へ
-		* パックされ、生成 Slang/SourceHash は不変 = PSO を動かさない。
+		* まま。AssetSystemV2 §6)。実効値は動的サンプラ(SamplerCache)の bindless index として
+		* パラメータブロックの参照欄上位 8bit(24..31。ZnRenderer/MaterialTextureRef.h)へパックされ、
+		* 生成 Slang/SourceHash は不変 = PSO を動かさない。
 		*/
 		ZNPROPERTY(Field = 5)
 		uint8_t addressOverride{ 0 };
@@ -178,5 +179,14 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 13)
 		uint32_t forwardShaderChunk{ 0xFFFFFFFFu };
+
+		/**
+		* マテリアルフラグ(bit 集合。Foliage.md M1)。bit0 = TwoSided(裏面も描く: raster PSO は cull None、
+		* VisBuffer は両面バケットの別 dispatch、法線は裏面で視線側へ反転)。旧 cooked は再 cook で供給(0 = 片面)。
+		*/
+		ZNPROPERTY(Field = 14)
+		uint8_t flags{ 0 };
 	};
+
+	inline constexpr uint8_t kMaterialProductFlagTwoSided{ 0x1 };
 }

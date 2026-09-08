@@ -6,6 +6,7 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -21,17 +22,37 @@ namespace zen
 		// AutoExposure.slang の kHistogramBins と一致させること。
 		constexpr uint32_t kHistogramBins{ 64 };
 
+		/**
+		* GPU 常駐バッファをゼロで埋める。既定プールは CREATE_NOT_ZEROED(DeviceD3D12: 中身は
+		* 使う前に埋める契約)なので、「中身を読んで初期化済みか判定する」バッファは必ずここを通す。
+		*/
+		void ZeroFillBuffer(rhi::Device& device, const rhi::BufferHandle buffer, const uint64_t sizeInBytes)
+		{
+			const rhi::BufferHandle staging{ device.CreateBuffer({ .sizeInBytes = sizeInBytes,
+				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload,
+				.debugName = u8"AutoExposureZeroInit" }) };
+			std::memset(device.GetMappedAddress(staging), 0, static_cast<size_t>(sizeInBytes));
+			rhi::CommandContext* context{ device.AcquireContext(rhi::CommandQueueType::Graphics) };
+			context->CopyBuffer(buffer, 0, staging, 0, sizeInBytes);
+			rhi::CommandContext* contexts[]{ context };
+			device.WaitCpu(device.GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+			device.DestroyBuffer(staging);
+		}
+
 		// 共有パス定数を設定値から充填する(パスごとにリソースインデックスだけ上書きする)。
 		// 設定は物理単位(cd/m²・EV100)、シェーダが見るシーンカラーはプリ露出済みなので、
 		// 輝度基準の値は log2(kLightPreExposure) ≈ -16 EV のシフトで計測空間へ変換する。
 		// これを忘れると、クランプ/計測レンジが実際より 16 EV 明るい側に張り付き
 		// 屋内〜夜間が常時アンダー(黒潰れ)になる(2026-08-10 修正)。幅(range)はシフト不変。
 		void FillConstants(shadergen::gAutoExposureConstantsCB& constants,
-			const AutoExposureSettings& settings, uint32_t width, uint32_t height, float deltaTime)
+			const AutoExposureSettings& settings, uint32_t width, uint32_t height, float deltaTime,
+			uint32_t resetAdaptation)
 		{
+			constants.resetAdaptation = resetAdaptation;
 			const float preExposureEv{ std::log2(kLightPreExposure) };
 			constants.width = width;
 			constants.height = height;
+			constants.middleGray = settings.middleGray;
 			constants.minLogLuminance = settings.minLogLuminance + preExposureEv;
 			constants.inverseLogLuminanceRange = 1.0f / settings.logLuminanceRange;
 			constants.logLuminanceRange = settings.logLuminanceRange;
@@ -41,8 +62,8 @@ namespace zen
 			constants.exposureCompensation = settings.exposureCompensation;
 			constants.lowPercentile = settings.lowPercentile;
 			constants.highPercentile = settings.highPercentile;
-			constants.minEv100 = settings.minEv100 + preExposureEv;
-			constants.maxEv100 = settings.maxEv100 + preExposureEv;
+			constants.minEv100 = PhysicalEv100ToMeasurement(settings.minEv100);
+			constants.maxEv100 = PhysicalEv100ToMeasurement(settings.maxEv100);
 		}
 	}
 
@@ -69,17 +90,7 @@ namespace zen
 		histogramDesc.memory = rhi::MemoryAccess::GpuOnly;
 		histogramDesc.debugName = u8"AutoExposureHistogram";
 		_histogram = device.CreateBuffer(histogramDesc);
-		{
-			const rhi::BufferHandle staging{ device.CreateBuffer({ .sizeInBytes = histogramDesc.sizeInBytes,
-				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload,
-				.debugName = u8"AutoExposureHistogramInit" }) };
-			std::memset(device.GetMappedAddress(staging), 0, histogramDesc.sizeInBytes);
-			rhi::CommandContext* context{ device.AcquireContext(rhi::CommandQueueType::Graphics) };
-			context->CopyBuffer(_histogram, 0, staging, 0, histogramDesc.sizeInBytes);
-			rhi::CommandContext* contexts[]{ context };
-			device.WaitCpu(device.GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
-			device.DestroyBuffer(staging);
-		}
+		ZeroFillBuffer(device, _histogram, histogramDesc.sizeInBytes);
 	}
 
 	AutoExposurePass::~AutoExposurePass()
@@ -88,14 +99,19 @@ namespace zen
 	}
 
 	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		uint32_t width, uint32_t height, RenderViewState::AutoExposureState& viewState)
+		RenderViewState::AutoExposureState& viewState)
 	{
-		return AddPasses(graph, sceneColorHdr, width, height, viewState, _settings);
+		return AddPasses(graph, sceneColorHdr, viewState, _settings);
 	}
 
 	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		uint32_t width, uint32_t height, RenderViewState::AutoExposureState& viewState, const AutoExposureSettings& settings)
+		RenderViewState::AutoExposureState& viewState, const AutoExposureSettings& settings)
 	{
+		// 測光範囲 = 入力テクスチャそのもの。呼び手の持つ寸法は使わない(アップスケール時に
+		// 出力解像度のテクスチャへ内部解像度の寸法が渡り、左上の一部しか測らない事故を防ぐ)。
+		const rhi::TextureDesc& sceneColorDesc{ graph.GetTextureDesc(sceneColorHdr) };
+		const uint32_t width{ sceneColorDesc.width };
+		const uint32_t height{ sceneColorDesc.height };
 		// 露出状態({ exposure, ev100, magic })は view 状態が所有(遅延生成。desc の知識はこのパス)。
 		// magic が一致するまで消費側はマニュアル露出へフォールバック。
 		if (!viewState.exposure.IsValid())
@@ -106,18 +122,24 @@ namespace zen
 			exposureDesc.memory = rhi::MemoryAccess::GpuOnly;
 			exposureDesc.debugName = u8"AutoExposureState";
 			viewState.exposure = _device.CreateBuffer(exposureDesc);
+			// magic を「初期化済みか」の判定に使うので、中身は既知の 0 から始める(NOT_ZEROED 対策)。
+			ZeroFillBuffer(_device, viewState.exposure, exposureDesc.sizeInBytes);
+			viewState.resetAdaptation = true;
 			viewState.lastTime = std::chrono::steady_clock::now();
 		}
+		// リセット要求(初回 / カメラカット)の消費は 1 フレームだけ。
+		const uint32_t resetAdaptation{ viewState.resetAdaptation ? 1u : 0u };
+		viewState.resetAdaptation = false;
 
 		// フレーム間隔(適応速度用)。パイプラインは dt を受け取らないためここで計測する。
-		// ブレークポイント等の長い停止で適応が一気に飛ばないよう上限を入れる。
+		// **置換ではなくクランプ**にする: 旧実装は 0.25 秒超を 1/60 に化かしていたため、
+		// 250ms で 52.8% / 251ms で 4.9%(speedUp 3)と 1ms の差で追従率が飛んでいた。
+		// クランプなら長い停止でも 1 フレームの進み幅が有界(0.1 秒 = 最大 25.9%)で不連続がない。
+		constexpr float kMaxAdaptationStepSeconds{ 0.1f };
 		const auto now{ std::chrono::steady_clock::now() };
 		float deltaTime{ std::chrono::duration<float>(now - viewState.lastTime).count() };
 		viewState.lastTime = now;
-		if (deltaTime <= 0.0f || deltaTime > 0.25f)
-		{
-			deltaTime = 1.0f / 60.0f;
-		}
+		deltaTime = std::clamp(deltaTime, 0.0f, kMaxAdaptationStepSeconds);
 
 		// 永続バッファを import。ヒストグラムは UAV のまま(集計 → 縮約でゼロクリアの往復のみ)。
 		// 露出状態は最終 SrvPixel(Tonemap が読む)。
@@ -139,11 +161,11 @@ namespace zen
 				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColorHdr));
 				passData.histogram = builder.ReadWrite(histogram, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _histogramPipeline, settings, width, height, deltaTime](
+			[device = &_device, pipeline = _histogramPipeline, settings, width, height, deltaTime, resetAdaptation](
 				const RenderGraphRegistry& registry, const HistogramPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gAutoExposureConstantsCB constants{};
-				FillConstants(constants, settings, width, height, deltaTime);
+				FillConstants(constants, settings, width, height, deltaTime, resetAdaptation);
 				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
 				constants.histogramUavIndex = registry.GetUavIndex(passData.histogram);
 				commandContext.SetPipeline(pipeline);
@@ -164,11 +186,11 @@ namespace zen
 				passData.histogram = builder.ReadWrite(histogram, rhi::PipelineAccess::UavCompute);
 				passData.exposureState = builder.Write(exposureState, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _reducePipeline, settings, width, height, deltaTime](
+			[device = &_device, pipeline = _reducePipeline, settings, width, height, deltaTime, resetAdaptation](
 				const RenderGraphRegistry& registry, const ReducePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gAutoExposureConstantsCB constants{};
-				FillConstants(constants, settings, width, height, deltaTime);
+				FillConstants(constants, settings, width, height, deltaTime, resetAdaptation);
 				constants.histogramUavIndex = registry.GetUavIndex(passData.histogram);
 				constants.exposureUavIndex = registry.GetUavIndex(passData.exposureState);
 				commandContext.SetPipeline(pipeline);

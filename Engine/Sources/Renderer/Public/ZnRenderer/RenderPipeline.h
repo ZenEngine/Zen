@@ -99,8 +99,10 @@ namespace zen
 		IRenderPipelineNode* AddNode(std::unique_ptr<IRenderPipelineNode> node);
 
 		/**
-		* Recipe から全ノードを作り直す(登録簿の変更 = プラグイン load/unload 後)。**transactional**: 新しい構成が
-		* 検証を通ったときだけ差し替え、失敗なら既存のノード/計画をそのまま残して false を返す。
+		* Recipe から全ノードを作り直す(登録簿の変更 = プラグイン load/unload 後、または Recipe カスタマイザの入力変化)。
+		* **transactional**: 新しい構成が検証を通ったときだけ差し替え、失敗なら既存のノード/計画をそのまま残して false を返す。
+		* 標準 Recipe から生成したパイプラインは Recipe を DefaultRenderPipelineRecipe(settings) で**再生成**する
+		* (登録簿の Recipe カスタマイザ = プラグインの差し替えが反映される)。明示 Recipe のものはその Recipe のまま。
 		* AddNode で足した所有ノードは登録簿に無いので作り直せない(警告して外す)。RenderSystem::RebuildStalePipelines が呼ぶ。
 		*/
 		bool Rebuild();
@@ -144,10 +146,13 @@ namespace zen
 
 		//--- 結線層/エディタ向けの便宜口(能力への転送。provider 不在なら no-op)---
 
-		/** TAA が有効か(r.AA=1 かつ PT が置き換えない)。結線層(ViewportRenderer)がジッタ注入の要否判定に使う。 */
-		[[nodiscard]] bool IsTaaEnabled() const;
-		/** この表示モードの view にジッタを注入すべきか(置き換え表示の分岐は false)。 */
-		[[nodiscard]] bool IsTaaEnabled(ViewMode viewMode) const;
+		/**
+		* この view のテンポラル設定(内部解像度比 + サブピクセルジッタ)を解決する(ITemporalJitterProvider への転送)。
+		* 置き換え表示の分岐(Wireframe / バッファ可視化)とパストレーサ有効時は active=false・等倍(ジッタ無し)。
+		* provider 不在(Taa も外部アップスケーラも無い構成)も active=false。結線層(ViewportRenderer)が view を組む前に呼ぶ。
+		*/
+		[[nodiscard]] ITemporalJitterProvider::Result ResolveTemporalViewSetup(ViewMode viewMode,
+			const ITemporalJitterProvider::Request& request) const;
 
 		/** GPU ピックを要求する(IPickingServices への転送。無ければ no-op)。 */
 		void RequestPick(uint32_t x, uint32_t y);
@@ -184,6 +189,7 @@ namespace zen
 		PsoCache& _psoCache;
 		RenderPipelineDesc _settings;
 		RenderPipelineRecipe _recipe;
+		bool _recipeIsDefault{ false };               // true = DefaultRenderPipelineRecipe(settings) 由来(Rebuild で再生成する)
 		std::vector<Owned> _owned{};                  // 生成順(所有。破棄は逆順)
 		std::unique_ptr<RenderPipelinePlan> _plan;    // 採用中の計画(不変。非所有ポインタの実行順)
 		std::vector<std::u8string> _lastErrors{};     // 直近 compile のエラー

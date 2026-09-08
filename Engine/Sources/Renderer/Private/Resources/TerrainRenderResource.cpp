@@ -1,4 +1,5 @@
 #include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRenderer/TerrainSurfaceComposeRef.h> // kTerrainSurface* 定数
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/TextureRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
@@ -45,13 +46,23 @@ namespace zen
 			gpu.armSrv = layer.armSrv;
 			gpu.tilingMeters = layer.tilingMeters > 0.0f ? layer.tilingMeters : 4.0f;
 			gpu.heightBlendSharpness = layer.heightBlendSharpness;
+			gpu.coverageSlopeStartDeg = layer.coverageSlopeStartDeg;
+			gpu.coverageSlopeEndDeg = layer.coverageSlopeEndDeg;
+			gpu.coverageHeightStart = layer.coverageHeightStart;
+			gpu.coverageHeightEnd = layer.coverageHeightEnd;
+			gpu.coverageStrength = layer.coverageStrength;
+			gpu.flags = layer.coverageStrength > 0.0f ? 1u : 0u;
 			layerTable.push_back(gpu);
 		}
 		if (layerTable.empty())
 		{
 			TerrainLayerGpu fallback{};
+			fallback.albedoSrv = 0xFFFFFFFFu; // 値初期化の 0 は「有効な SRV 0」と解釈される(黒い地形の原因)
+			fallback.normalSrv = 0xFFFFFFFFu;
+			fallback.armSrv = 0xFFFFFFFFu;
 			fallback.tilingMeters = 4.0f;
 			fallback.heightBlendSharpness = 0.2f;
+			fallback.coverageSlopeEndDeg = 90.0f;
 			layerTable.push_back(fallback); // 層 0 = テクスチャ無し(シェーダが定数色)
 		}
 		resource->_layerCount = static_cast<uint32_t>(layerTable.size());
@@ -65,6 +76,20 @@ namespace zen
 			uploads.UploadBuffer(resource->_layerTable, 0, Span<const std::byte>{
 				reinterpret_cast<const std::byte*>(layerTable.data()), desc.sizeInBytes });
 			resource->_layerTableSrv = device.GetSrvIndex(resource->_layerTable);
+		}
+		// ---- 地表テーブル(ノード数 × 16B。全行 flags=0 で初期化 = 未合成)。 ----
+		if (!view.nodes.empty())
+		{
+			const std::vector<TerrainSurfaceRowGpu> rows(view.nodes.size());
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = rows.size() * sizeof(TerrainSurfaceRowGpu);
+			desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
+			desc.memory = rhi::MemoryAccess::GpuOnly;
+			desc.debugName = u8"TerrainSurfaceTable";
+			resource->_surfaceTable = device.CreateBuffer(desc);
+			uploads.UploadBuffer(resource->_surfaceTable, 0, Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(rows.data()), desc.sizeInBytes });
+			resource->_surfaceTableSrv = device.GetSrvIndex(resource->_surfaceTable);
 		}
 
 		// ---- 共有トポロジ(LOD 段ごと)----
@@ -123,6 +148,11 @@ namespace zen
 			params.originX = view.originX + static_cast<float>(desc.gridX) * nodeSize;
 			params.originZ = view.originZ + static_cast<float>(desc.gridZ) * nodeSize;
 			params.sizeMeters = nodeSize;
+			params.surfaceTableSrv = resource->_surfaceTableSrv;
+			params.surfaceIndex = static_cast<uint32_t>(i);
+			// ガター補正: uv0 ∈ [0,1](256 quad)→ テクセル座標 [gutter, gutter+texels] / size。
+			params.surfaceUvScale = static_cast<float>(kTerrainSurfaceTexels) / static_cast<float>(kTerrainSurfaceSize);
+			params.surfaceUvOffset = static_cast<float>(kTerrainSurfaceGutter) / static_cast<float>(kTerrainSurfaceSize);
 			node.paramOffset = materials.RegisterBlock(Span<const std::byte>{
 				reinterpret_cast<const std::byte*>(&params), sizeof(params) });
 			if (desc.lod < 16 && desc.gridX >= 0 && desc.gridZ >= 0
@@ -153,6 +183,12 @@ namespace zen
 			topology.Destroy(device);
 		}
 		_topology.clear();
+		if (_surfaceTable.IsValid())
+		{
+			device.DestroyBuffer(_surfaceTable);
+			_surfaceTable = {};
+			_surfaceTableSrv = 0xFFFFFFFFu;
+		}
 		if (_layerTable.IsValid())
 		{
 			device.DestroyBuffer(_layerTable);

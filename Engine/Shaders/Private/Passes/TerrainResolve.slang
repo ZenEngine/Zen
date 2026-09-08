@@ -1,15 +1,18 @@
 // **地形の VisBuffer マテリアルリゾルブ**(エンジン組み込み。1 バケット)。
 // 幾何は共通テンプレート(VisBufferResolvePixelStage)が復元し、ここは地表マテリアル =
-// ノードの MaterialID マップ(R8 257²)から 4 近傍のマテリアル index を引き、層テーブル(bindless)の
-// albedo/normal/ARM をワールド XZ タイリングでサンプルして高さブレンドする(FC5 型。VT は後段)。
-// サンプルは ctx.positionDdxWS/DdyWS から作った**明示勾配**(SampleGrad)。層のノーマルマップは接空間で
-// ブレンドしてから、ワールド XZ タイリングの接空間(T = +X、B = +Z を法線に射影)で幾何法線を摂動する。
-// パラメータブロックは MeshMaterialBinding.paramOffset が指す 32B(C++ TerrainNodeParamsGpu と 1:1)。
-import ZnShaders.Core.Normal; // UnpackNormalMap(BC5 の z 再構成を 1 箇所に集約)
+// ノード別の**地表合成テクスチャ**(TerrainSurfaceComposite.md。合成 CS が 514² × 3 面へ事前評価済み)を
+// 読むだけ。param block(不変・全インスタンス共有)には地表テーブルの SRV とこのノードの行 index があり、
+// 行(TerrainSurfaceRowGpu 16B)に 3 面の bindless SRV が入る(cut の出入りで TerrainFeature が書く)。
+// uv はノードローカル uv0 をガター補正(uvT = uv0 * texels/size + gutter/size)し、勾配は ctx.uv0Ddx/Ddy を
+// 同じ係数で変換して SampleGrad(VisBuffer リゾルブでは暗黙 ddx/ddy が三角形境界で破綻するため)。
+// 法線は合成の接空間法線(T = +X、B = +Z を幾何法線に射影)で幾何法線を摂動する。
+// 行が無効(flags=0)= 合成が無い(未対応の多重インスタンス等)はエラー色で目立たせる。
+// パラメータブロックは MeshMaterialBinding.paramOffset が指す 48B(C++ TerrainNodeParamsGpu と 1:1)。
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Shading.VisBufferResolve;
+import ZnShaders.Terrain.SurfaceCompose; // TerrainLayerErrorColor
 
-/** ノード別パラメータ(32B。C++ TerrainNodeParamsGpu と 1:1)。 */
+/** ノード別パラメータ(48B。C++ TerrainNodeParamsGpu と 1:1)。 */
 public struct TerrainNodeParams
 {
     public uint materialIdSrv;
@@ -20,78 +23,15 @@ public struct TerrainNodeParams
     public float originZ;
     public float sizeMeters;
     public float _pad;
+    // 地表合成テクスチャ(TerrainSurfaceComposite.md §4.1)。
+    public uint surfaceTableSrv;  // TerrainSurfaceRowGpu[nodeCount](raw SRV・stride 16)
+    public uint surfaceIndex;     // このノードの行
+    public float surfaceUvScale;  // uvT = uv0 * scale + offset
+    public float surfaceUvOffset;
 };
 
-/** 層テーブル要素(32B。C++ TerrainLayerGpu と 1:1)。 */
-struct TerrainLayerGpu
-{
-    uint albedoSrv;
-    uint normalSrv;
-    uint armSrv;
-    uint _pad0;
-    float tilingMeters;
-    float heightBlendSharpness;
-    float _pad1;
-    float _pad2;
-};
-
-static const uint kTerrainQuadsPerNode = 256;
+static const uint kSurfaceRowStride = 16;
 static const uint kInvalidSrv = 0xFFFFFFFFu;
-
-// 層のサンプル一式(ワールド XZ タイリング。テクスチャ無しは定数)。
-struct LayerSample
-{
-    float3 albedo;
-    float height;    // 高さブレンド用(ARM.a。無ければ 0.5)
-    float roughness;
-    float metallic;
-    float3 normalTS; // 接空間法線(ノーマルマップ無しは +Z)
-};
-
-// worldXz = ワールド XZ、ddx/ddy = そのスクリーン微分(1px あたり)。
-LayerSample SampleLayer(ByteAddressBuffer layers, uint layerIndex, uint layerCount, float2 worldXz, float2 worldXzDdx, float2 worldXzDdy)
-{
-    LayerSample s;
-    s.albedo = float3(0.35, 0.40, 0.25);
-    s.height = 0.5;
-    s.roughness = 0.9;
-    s.metallic = 0.0;
-    s.normalTS = float3(0.0, 0.0, 1.0);
-    if (layerIndex >= layerCount)
-    {
-        // 層 index 超過 = ID を色相へ落として可視化(cook/ペイントのミス検出)。
-        s.albedo = float3(0.3 + 0.1 * float(layerIndex % 5), 0.2, 0.3 + 0.1 * float(layerIndex % 3));
-        return s;
-    }
-    const TerrainLayerGpu layer = layers.Load<TerrainLayerGpu>(layerIndex * 32);
-    const float invTiling = 1.0 / max(layer.tilingMeters, 0.01);
-    const float2 uv = worldXz * invTiling;
-    const float2 uvDdx = worldXzDdx * invTiling;
-    const float2 uvDdy = worldXzDdy * invTiling;
-    if (layer.albedoSrv != kInvalidSrv)
-    {
-        s.albedo = sampleBindless2DGrad(layer.albedoSrv, uv, uvDdx, uvDdy).rgb;
-    }
-    else
-    {
-        // テクスチャ無し: 層ごとに区別できる自然色。
-        const float3 palette[4] = {
-            float3(0.32, 0.42, 0.20), float3(0.45, 0.38, 0.28), float3(0.55, 0.55, 0.52), float3(0.85, 0.85, 0.88) };
-        s.albedo = palette[layerIndex & 3];
-    }
-    if (layer.armSrv != kInvalidSrv)
-    {
-        const float4 arm = sampleBindless2DGrad(layer.armSrv, uv, uvDdx, uvDdy);
-        s.roughness = arm.g;
-        s.metallic = arm.b;
-        s.height = arm.a;
-    }
-    if (layer.normalSrv != kInvalidSrv)
-    {
-        s.normalTS = UnpackNormalMap(sampleBindless2DGrad(layer.normalSrv, uv, uvDdx, uvDdy).xy);
-    }
-    return s;
-}
 
 struct TerrainMaterial : IMaterial
 {
@@ -102,100 +42,46 @@ struct TerrainMaterial : IMaterial
 
     MaterialSurface evalSurface(SurfaceContext ctx, TerrainNodeParams params)
     {
-        // ノードローカル [0,1]² → MaterialID テクセル座標(頂点=テクセル。257 サンプル/256 quad)。
-        // 頂点 uv0 = (x,z)/256 をそのまま使う(TerrainVertexGen が書く)。ワールド位置から originX/Z を引く方式は
-        // entity の transform(配置・回転)を無視して層マップがずれる(パラメータブロックは全インスタンス共有)。
-        const float2 local = saturate(ctx.uv0);
-        const float2 texel = local * float(kTerrainQuadsPerNode);
-        const int2 i0 = int2(clamp(floor(texel), 0.0, float(kTerrainQuadsPerNode - 1)));
-        const float2 f = saturate(texel - float2(i0));
-
-        uint ids[4] = { 0, 0, 0, 0 };
-        if (params.materialIdSrv != kInvalidSrv)
-        {
-            Texture2D<float> idMap = (DescriptorHandle<Texture2D<float>>)params.materialIdSrv;
-            ids[0] = uint(round(idMap.Load(int3(i0.x, i0.y, 0)) * 255.0));
-            ids[1] = uint(round(idMap.Load(int3(i0.x + 1, i0.y, 0)) * 255.0));
-            ids[2] = uint(round(idMap.Load(int3(i0.x, i0.y + 1, 0)) * 255.0));
-            ids[3] = uint(round(idMap.Load(int3(i0.x + 1, i0.y + 1, 0)) * 255.0));
-        }
-        const float w[4] = { (1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y };
-
-        ByteAddressBuffer layers = (DescriptorHandle<ByteAddressBuffer>)params.layerTableSrv;
-        // 同一 ID の重複をまとめる(最大 4 サンプル → 実質 1〜2)。
-        uint uniqueIds[4];
-        float uniqueW[4];
-        uint uniqueCount = 0;
-        [unroll]
-        for (uint k = 0; k < 4; ++k)
-        {
-            bool merged = false;
-            for (uint u = 0; u < uniqueCount; ++u)
-            {
-                if (uniqueIds[u] == ids[k])
-                {
-                    uniqueW[u] += w[k];
-                    merged = true;
-                    break;
-                }
-            }
-            if (!merged)
-            {
-                uniqueIds[uniqueCount] = ids[k];
-                uniqueW[uniqueCount] = w[k];
-                ++uniqueCount;
-            }
-        }
-
-        // 高さブレンド: w' = w * exp((height - maxHeight) / sharpness)。最大高さを引いて指数を 0 以下に
-        // 正規化する(sharpness が小さいと exp が float を溢れて inf/NaN になる)。
-        LayerSample samples[4];
-        float sharps[4];
-        float maxScore = -1e30;
-        for (uint u = 0; u < uniqueCount; ++u)
-        {
-            samples[u] = SampleLayer(layers, uniqueIds[u], params.layerCount, ctx.positionWS.xz, ctx.positionDdxWS.xz, ctx.positionDdyWS.xz);
-            sharps[u] = 0.2;
-            if (uniqueIds[u] < params.layerCount)
-            {
-                sharps[u] = max(layers.Load<TerrainLayerGpu>(uniqueIds[u] * 32).heightBlendSharpness, 0.01);
-            }
-            maxScore = max(maxScore, samples[u].height / sharps[u]);
-        }
-        float3 albedo = 0.0;
-        float roughness = 0.0;
-        float metallic = 0.0;
-        float3 normalTS = 0.0;
-        float total = 0.0;
-        for (uint u = 0; u < uniqueCount; ++u)
-        {
-            const LayerSample s = samples[u];
-            const float bw = uniqueW[u] * exp(s.height / sharps[u] - maxScore);
-            albedo += s.albedo * bw;
-            roughness += s.roughness * bw;
-            metallic += s.metallic * bw;
-            normalTS += s.normalTS * bw;
-            total += bw;
-        }
-        const float inv = total > 0.0 ? 1.0 / total : 1.0;
-
-        // ワールド XZ タイリングの接空間: u は +X、v は +Z 方向(uv = worldXZ / tiling)。幾何法線に射影して
-        // Gram-Schmidt。頂点接線(uv0 基準)ではなくサンプル UV の基準で組む=タイリングと法線の向きが常に一致。
         const float3 n = normalize(ctx.normalWS);
+        MaterialSurface surface;
+        surface.normalWS = n;
+        surface.roughness = 1.0;
+        surface.metallic = 0.0;
+        surface.emissive = 0.0;
+        surface.alpha = 1.0;
+
+        uint4 row = uint4(kInvalidSrv, kInvalidSrv, kInvalidSrv, 0);
+        if (params.surfaceTableSrv != kInvalidSrv)
+        {
+            ByteAddressBuffer table = (DescriptorHandle<ByteAddressBuffer>)params.surfaceTableSrv;
+            row = table.Load4(params.surfaceIndex * kSurfaceRowStride);
+        }
+        if ((row.w & 1u) == 0 || row.x == kInvalidSrv)
+        {
+            surface.baseColor = TerrainLayerErrorColor(params.surfaceIndex);
+            return surface;
+        }
+
+        // ノードローカル uv0 = (x,z)/256(TerrainVertexGen が書く。entity の transform に依存しない)→ ガター補正。
+        const float2 uvT = saturate(ctx.uv0) * params.surfaceUvScale + params.surfaceUvOffset;
+        const float2 duvDx = ctx.uv0Ddx * params.surfaceUvScale;
+        const float2 duvDy = ctx.uv0Ddy * params.surfaceUvScale;
+        const float4 albedo = sampleBindless2DGrad(row.x, uvT, duvDx, duvDy);
+        const float2 nxy = sampleBindless2DGrad(row.y, uvT, duvDx, duvDy).xy * 2.0 - 1.0;
+        const float4 sp = sampleBindless2DGrad(row.z, uvT, duvDx, duvDy);
+        const float3 nts = float3(nxy, sqrt(saturate(1.0 - dot(nxy, nxy))));
+
+        // ワールド XZ 基準の接空間(合成 CS と同じ規約: u = +X、v = +Z)。幾何法線に射影して Gram-Schmidt。
         float3 t = float3(1.0, 0.0, 0.0) - n * n.x;
         float3 b = float3(0.0, 0.0, 1.0) - n * n.z;
         t = dot(t, t) > 1e-12 ? normalize(t) : float3(1.0, 0.0, 0.0);
         b = dot(b, b) > 1e-12 ? normalize(b) : float3(0.0, 0.0, 1.0);
-        const float3 nts = normalTS * inv;
         const float3 perturbed = t * nts.x + b * nts.y + n * max(nts.z, 1e-4);
 
-        MaterialSurface surface;
-        surface.baseColor = albedo * inv;
+        surface.baseColor = albedo.rgb;
         surface.normalWS = normalize(perturbed);
-        surface.roughness = roughness * inv;
-        surface.metallic = metallic * inv;
-        surface.emissive = 0.0;
-        surface.alpha = 1.0;
+        surface.roughness = sp.y;
+        surface.metallic = sp.z;
         return surface;
     }
 };

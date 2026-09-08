@@ -1,6 +1,7 @@
-// FBX → MeshDescriptor 変換ツール(Phase2: 取り込みの土台)。
-// 現状: FBX を読み MeshDescriptor を構築して統計を出力する。
-// 次段: MeshDescriptor を .znasset へシリアライズ(SaveAssetFile)し、StaticMeshCooker が cook する。
+// FBX → MeshDescriptor 変換ツール。
+// FBX を読んで MeshDescriptor(ジオメトリ+スキン+モーフ)を構築し、cook 入口(PrepareMeshDescriptorForCook →
+// Build*RenderMesh)を通して ImportedMeshGeometry(ZMGI)artifact を書く。C# importer が最終 .znasset を組む。
+// MeshDescriptor そのものは ZnMesh/MeshDescriptorCodec.h(ZMDS)で保存可能だが、現行の import 契約は ZMGI のまま。
 #include "FbxImport.h"
 #include "FbxSkinImport.h"
 #include <ZnMesh/MeshDescriptor.h>
@@ -935,6 +936,10 @@ int main(int argc, char** argv)
 				std::printf("[warn] skip node '%s' (empty/invalid mesh)\n", node->GetName());
 				continue;
 			}
+			// スキンノードは skin joint 列+point ウェイトも同じ descriptor へ載せる(静的/スキンの
+			// 違いは mesh.HasSkin() だけ。選別・量子化・jointBounds は cook 側)。
+			zen::FbxNodeSkinData nodeSkin{};
+			const bool nodeSkinned{ hasSkin && zen::ExtractFbxNodeSkin(node, sceneSkeleton, metersPerFbxUnit, mesh, nodeSkin) };
 
 			// cook 入口: 検証+不足法線の生成。失敗(壊れた topology/非有限値)は静かに通さずスキップ。
 			std::vector<zen::MeshValidationIssue> meshIssues{};
@@ -947,25 +952,17 @@ int main(int argc, char** argv)
 			}
 
 			// スキンノードはウェイト込み溶接+SkinBinding を焼く(メッシュレットは cook 段で生成=静的と同じ)。
-			zen::FbxNodeSkinData nodeSkin{};
-			const bool nodeSkinned{ hasSkin && zen::ExtractFbxNodeSkin(node, sceneSkeleton, metersPerFbxUnit, nodeSkin) };
 			zen::SkinnedRenderMeshData skinnedMesh{};
 			zen::RenderMeshData staticMesh{};
 			if (nodeSkinned)
 			{
-				skinnedMesh = zen::BuildSkinnedRenderMesh(mesh,
-					zen::Span<const zen::SkinWeight>{ nodeSkin.pointWeights.data(), nodeSkin.pointWeights.size() },
-					&meshIssues);
+				skinnedMesh = zen::BuildSkinnedRenderMesh(mesh, &meshIssues);
 				skinnedMesh.skeletonGuid = skeletonGuid;
-				skinnedMesh.skinJointPathHashes = std::move(nodeSkin.skinJointPathHashes);
-				skinnedMesh.inverseBind = std::move(nodeSkin.inverseBind);
-				skinnedMesh.jointBounds = std::move(nodeSkin.jointBounds);
 				// 量子化 AABB = バインド+全クリップ sweep+マージン(ランタイムのスキン済みバッファ格子)。
-				zen::FbxNodeSkinData sweepInput{};
-				sweepInput.skinJointToSkeleton = nodeSkin.skinJointToSkeleton;
-				sweepInput.jointBounds = skinnedMesh.jointBounds;
-				zen::SweepSkinnedQuantBounds(sceneSkeleton, animClips, sweepInput, /*margin*/ 0.25f,
-					skinnedMesh.quantBoundsMin, skinnedMesh.quantBoundsMax);
+				zen::SweepSkinnedQuantBounds(sceneSkeleton, animClips,
+					zen::Span<const int32_t>{ nodeSkin.skinJointToSkeleton.data(), nodeSkin.skinJointToSkeleton.size() },
+					zen::Span<const float>{ skinnedMesh.jointBounds.data(), skinnedMesh.jointBounds.size() },
+					/*margin*/ 0.25f, skinnedMesh.quantBoundsMin, skinnedMesh.quantBoundsMax);
 			}
 			else
 			{

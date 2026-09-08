@@ -21,6 +21,7 @@ namespace zen
 	class GizmoPass;
 	class ViewAxesPass;
 	class HistoryDebugPass;
+	class ResamplePass;
 
 	/**
 	* 出力(BeforeOutput): 露出 → トーンマップ → FXAA → エディタオーバーレイ(グリッド/アイコン/統計/デバッグ線/
@@ -62,5 +63,6 @@ namespace zen
 		std::unique_ptr<GizmoPass> _gizmoPass;               // トランスフォームギズモ(表示は TransformGizmo::SetVisible)
 		std::unique_ptr<ViewAxesPass> _viewAxesPass;         // 右上のワールド座標軸ナビ(view 設定 showViewAxes)
 		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug)
+		std::unique_ptr<ResamplePass> _resamplePass;         // 内部 → 出力解像度(アップスケーラ不在時のフォールバック + 深度)
 	};
 }

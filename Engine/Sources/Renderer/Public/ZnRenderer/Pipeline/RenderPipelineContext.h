@@ -48,8 +48,10 @@ namespace zen
 		RenderView& view;
 		RenderViewState& state;           // view(ViewportId)対応のテンポラル状態(RenderSystem 所有)
 		MeshletScene* const meshletScene; // シーン寿命(RenderScene 所有)。null = scene 無し
-		const uint32_t width;
+		const uint32_t width;             // 内部(レンダー)解像度 = view.Width()。シーンを描く全パスはこれで確保する
 		const uint32_t height;
+		const uint32_t outputWidth;       // 出力解像度 = view.OutputWidth()。Output 段(LDR/オーバーレイ)はこれで確保する
+		const uint32_t outputHeight;
 		const RenderBranch branch;        // core が view の表示モードから選んだ実行分岐
 		const uint64_t frameIndex;        // device のフレーム番号(scene 共有 feature の「1 フレーム 1 回」契約に渡す。view.FrameIndex() は viewport ローカル)
 		RGTextureHandle viewportColor{};  // HDR シーンカラー(ライティングの出力先。core が生成)

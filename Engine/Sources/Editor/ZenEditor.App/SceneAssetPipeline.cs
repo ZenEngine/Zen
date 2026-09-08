@@ -397,7 +397,7 @@ namespace ZenEditor.App
             }
 
             // オーサリング時の絶対パスは大抵無効なので、FBX 起点の相対を優先的に探す。
-            // 拡張子は参照どおり → .tga → .png の順で試す(FBX が .png を参照していても
+            // 拡張子は参照どおり → .tga → .png → .jpg の順で試す(FBX が .png を参照していても
             // 手元の実体が .tga(等)のことはよくある。インポータ対応形式に限る)。
             var candidates = new List<string>();
             void AddWithExtensionVariants(string path)
@@ -409,6 +409,8 @@ namespace ZenEditor.App
                 candidates.Add(path);
                 candidates.Add(Path.ChangeExtension(path, ".tga"));
                 candidates.Add(Path.ChangeExtension(path, ".png"));
+                candidates.Add(Path.ChangeExtension(path, ".jpg"));
+                candidates.Add(Path.ChangeExtension(path, ".jpeg"));
             }
             AddWithExtensionVariants(string.IsNullOrEmpty(relative) ? string.Empty : Path.Combine(sourceDir, relative));
             AddWithExtensionVariants(Path.Combine(sourceDir, fileName));
@@ -416,7 +418,7 @@ namespace ZenEditor.App
             string? found = candidates.FirstOrDefault(c => !string.IsNullOrEmpty(c) && File.Exists(c));
             if (found is null)
             {
-                // 実体無し。FBX と同じフォルダに画像(.tga/.png)を置けば拾える(参照と拡張子が違ってもよい)。
+                // 実体無し。FBX と同じフォルダに画像(.tga/.png/.jpg)を置けば拾える(参照と拡張子が違ってもよい)。
                 _log.Log(LogLevel.Warning,
                     $"FBX import: texture not found: {fileName}(FBXフォルダ {sourceDir} に実体がありません。マテリアルは baseColor へフォールバック)",
                     category: "LogImport");

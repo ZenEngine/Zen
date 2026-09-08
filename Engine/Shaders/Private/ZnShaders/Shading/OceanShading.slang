@@ -7,6 +7,7 @@ module "ZnShaders.Shading.OceanShading";
 // GlobalRootSignature の静的サンプラ(s3 = LinearWrap トリリニア)。モジュール内専用。
 import ZnShaders.Scene.ZenMaterial; // gLinearWrap(s3。静的サンプラの単一宣言)
 import ZnShaders.Core.Sampling;     // PcgHash(泡ディテールノイズの正典 hash)
+import ZnShaders.Shading.OceanFoamModel; // OceanFoamSource(蓄積 CS と同じ発生式)
 
 /** 設定ヘッダ(320B)。毎フレーム(グラフごとに)upload の OceanParams raw バッファ先頭。 */
 public struct OceanShadingHeader
@@ -69,9 +70,9 @@ public struct OceanShadingHeader
     public float invPatch3;
     public float windDirX;
     public float windDirZ;
-    public float _pad0;
-    public float _pad1;
-    public float _pad2;
+    public float simResolution3;    // カスケード 3(うねり)の N(= N/4)
+    public float foamSharpen;       // 泡の発生式の指数(蓄積 CS と同値。OceanSimulation::kFoamSharpen)
+    public float foamCrestBias;     // 泡の crest 重みの下駄(蓄積 CS と同値。OceanSimulation::kFoamCrestBias)
     // ---- 未解像傾き分散表(カスケード c の mip m で失われる ∂h の分散。A² 込み)。index = c*10 + m。
     //      along = 風向の枝 / across = 直交 ----
     public float4 slopeResidualAlong[10];
@@ -199,14 +200,15 @@ public OceanSurfaceSample SampleOceanSurface(OceanShadingHeader header, float2 u
     s.slopeVarianceAniso = OceanSlopeResidual(header, 0, OceanCascadeMip(ddxM, ddyM, header.invPatch0, texelsPerPatch))
         + OceanSlopeResidual(header, 1, OceanCascadeMip(ddxM, ddyM, header.invPatch1, texelsPerPatch))
         + OceanSlopeResidual(header, 2, OceanCascadeMip(ddxM, ddyM, header.invPatch2, texelsPerPatch))
-        + OceanSlopeResidual(header, 3, OceanCascadeMip(ddxM, ddyM, header.invPatch3, texelsPerPatch));
+        + OceanSlopeResidual(header, 3, OceanCascadeMip(ddxM, ddyM, header.invPatch3, header.simResolution3));
     s.slopeVariance = s.slopeVarianceAniso.x + s.slopeVarianceAniso.y;
 
     // ---- foam: ワールド固定クリップマップ(移流付き蓄積)。窓外/履歴なしは合成 Jacobian の瞬時値 ----
     const float jacobian = (1.0 + dv.z) * (1.0 + dv.w) - dxz * dxz;
     const float height = dp0.y + dp1.y + dp2.y; // 波頭判定は風波のみ(sim と同じ。うねりは砕けない)
-    float instant = pow(saturate((header.foamThreshold - jacobian) / max(header.foamSoftness, 1e-4)), 3.0);
-    instant *= saturate(0.4 + height * header.foamInvHeightBound);
+    // 発生式は蓄積 CS(OceanFoam.slang)と共有 = 生成側を絞れば瞬時値も同じだけ絞れる。
+    float instant = OceanFoamSource(jacobian, height, header.foamThreshold, header.foamSoftness,
+        header.foamSharpen, header.foamCrestBias, header.foamInvHeightBound);
     // 蓄積の平衡値(gain 1.2/s ÷ 減衰 0.6·ln2 ≈ ×2.9)に合わせて瞬時値をスケール(窓の内外で明るさが揃う)。
     instant = saturate(instant * 2.9);
 

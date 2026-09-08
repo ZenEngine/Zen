@@ -333,8 +333,8 @@ namespace zen
 		if (temporalEnabled)
 		{
 			const rhi::TextureDesc historyDesc{ MakeTextureDesc(halfWidth, halfHeight, rhi::TextureFormat::R16G16B16A16_Float, kUavSrv) };
-			const HistoryTextureHandles farHistory{ inputs.farHistory->Import(graph, historyDesc, view.FrameIndex()) };
-			const HistoryTextureHandles nearHistory{ inputs.nearHistory->Import(graph, historyDesc, view.FrameIndex()) };
+			const HistoryTextureHandles farHistory{ inputs.farHistory->Import(graph, historyDesc, view.HistoryKey()) };
+			const HistoryTextureHandles nearHistory{ inputs.nearHistory->Import(graph, historyDesc, view.HistoryKey()) };
 			const bool valid{ farHistory.valid && nearHistory.valid };
 			const bool hasVelocity{ inputs.velocity.IsValid() };
 			(void)graph.AddComputePass<PassData>(u8"DofTemporal",

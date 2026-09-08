@@ -107,6 +107,17 @@ namespace zen
 			PackMeshVertex(data.vertices[i], quant,
 				packedVertices.data() + kPackedMeshVertexHeaderBytes + i * kPackedMeshVertexStride);
 		}
+		// 植生頂点ストリーム(Foliage.md M3): 16B パック列の**末尾**に 8B/頂点で追加し、ヘッダ +16 に offset を書く
+		// (ヘッダ予約 16B の先頭 4B。0 = 無し)。頂点 index が同じなので全消費者は同じ SRV から引ける。
+		const bool hasFoliage{ !data.foliage.empty() && data.foliage.size() == data.vertices.size() };
+		if (hasFoliage)
+		{
+			const uint32_t foliageOffset{ static_cast<uint32_t>(packedVertices.size()) };
+			const size_t foliageBytes{ data.foliage.size() * sizeof(FoliageVertexData) };
+			packedVertices.resize(static_cast<size_t>(foliageOffset) + foliageBytes);
+			std::memcpy(packedVertices.data() + foliageOffset, data.foliage.data(), foliageBytes);
+			std::memcpy(packedVertices.data() + 16, &foliageOffset, sizeof(foliageOffset));
+		}
 		const Span<const std::byte> vertexBytes{ packedVertices.data(), packedVertices.size() };
 		const Span<const std::byte> indexBytes{
 			reinterpret_cast<const std::byte*>(data.indices.data()), data.indices.size() * sizeof(uint32_t) };
@@ -118,6 +129,7 @@ namespace zen
 		mesh._boundsMax = data.boundsMax;
 		mesh._positionBias = Vector3f{ quant.bias[0], quant.bias[1], quant.bias[2] };
 		mesh._positionStep = quant.step;
+		mesh._hasFoliageWind = hasFoliage;
 
 		// メッシュレット一式(schema v2)。無ければレガシー描画のまま(HasMeshlets()=false)。
 		// [meshlets][lods][meshletVertices][meshletTriangles] を 1 本の raw バッファへ連結する

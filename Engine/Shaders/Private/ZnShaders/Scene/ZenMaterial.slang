@@ -9,30 +9,36 @@ public SamplerState gLinearClamp : register(s2);
 public SamplerState gLinearWrap : register(s3);
 public SamplerState gLinearMirror : register(s7);
 
-// パラメータブロックのテクスチャ欄は「bindless SRV index(下位 30bit)+ アドレスモード(上位 2bit。
-// 0=Wrap/1=Clamp/2=Mirror)」のパック(MaterialBindingCache が bind 時に解決して書く)。生成 Slang には
-// モードが現れない = SourceHash/PSO 不変。素の SRV index(既定マテリアル経路等)は上位 bit が 0 なので
-// mode 0=Wrap に復号され従来挙動のまま。未解決(0xFFFFFFFF)は mode 3 + srv 0x3FFFFFFF に復号されるが、
-// 従来の 0xFFFFFFFF 直サンプルと同じ「範囲外 index の未定義サンプル」であり挙動クラスは変わらない
-// (既定マテリアルは呼ぶ前に 0xFFFFFFFF をガード済み。生成マテリアルは従来からガード無し)。
-// サンプラ選択は**サンプル呼び出しごとの分岐**で書く(SamplerState を関数戻り値で動的選択すると
-// DXC が "local resource not guaranteed to map to unique global resource" で拒否するため)。
+// パラメータブロックのテクスチャ欄は「bindless SRV index(下位 24bit)+ bindless サンプラ index(上位 8bit)」
+// のパック(ZnRenderer/MaterialTextureRef.h。MaterialBindingCache が bind 時にアドレスモード+フィルタ設定から
+// SamplerCache の動的サンプラを解決して書く)。生成 Slang にはサンプラが現れない = SourceHash/PSO 不変。
+// 素の SRV index(既定マテリアル経路等)は上位 8bit が 0 = サンプラ 0 に復号され、SamplerCache が index 0 を
+// **常に LinearWrap** にしているので従来挙動のまま。未解決(0xFFFFFFFF)は srv 0xFFFFFF + サンプラ 255 に
+// 復号されるが、従来の 0xFFFFFFFF 直サンプルと同じ「範囲外 index の未定義サンプル」であり挙動クラスは
+// 変わらない(既定マテリアルは呼ぶ前に 0xFFFFFFFF をガード済み。生成マテリアルは従来からガード無し)。
+static const uint kMaterialTextureSrvMask = 0x00FFFFFFu;
+static const uint kMaterialTextureSamplerShift = 24u;
 
-// bindless SRV index を Texture2D として解決し、パックされたアドレスモードでサンプルする。
+// パック済みテクスチャ参照からサンプラを引く(SamplerDescriptorHeap の動的 index)。
+SamplerState materialSampler(uint packedRef)
+{
+    DescriptorHandle<SamplerState> handle = (DescriptorHandle<SamplerState>)(packedRef >> kMaterialTextureSamplerShift);
+    return handle;
+}
+
+Texture2D<float4> materialTexture2D(uint packedRef)
+{
+    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)(packedRef & kMaterialTextureSrvMask);
+    return handle;
+}
+
+// bindless SRV index を Texture2D として解決し、パックされたサンプラでサンプルする。
 // 生成マテリアルの Texture Sample ノードのうち **UV をグラフで加工したもの**はここへ落ちる
 // (暗黙のスクリーン微分。ラスタ経路では正確・VisBuffer リゾルブでは三角形境界の近似=既知の残課題。
 // 加工 UV の厳密化はノードの解析的微分か SampleLevel 強制が要る — REAC 2025 Capcom スライド 35 と同じ tier 分け)。
 public float4 sampleBindless2D(uint index, float2 uv)
 {
-    uint srv = index & 0x3FFFFFFFu;
-    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srv;
-    Texture2D<float4> texture = handle;
-    switch (index >> 30)
-    {
-    case 1: return texture.Sample(gLinearClamp, uv);
-    case 2: return texture.Sample(gLinearMirror, uv);
-    default: return texture.Sample(gLinearWrap, uv); // 0=Wrap(既定)。3 は未定義 → Wrap へ縮退
-    }
+    return materialTexture2D(index).Sample(materialSampler(index), uv);
 }
 
 // **任意 UV + 明示勾配で SampleGrad する版**。UV を positionWS 等から作るマテリアル(地形のワールド XZ
@@ -40,15 +46,13 @@ public float4 sampleBindless2D(uint index, float2 uv)
 // VisBuffer リゾルブの三角形境界で隣三角形の復元値が混ざりミップ選択が破綻する)。
 public float4 sampleBindless2DGrad(uint index, float2 uv, float2 uvDdx, float2 uvDdy)
 {
-    uint srv = index & 0x3FFFFFFFu;
-    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srv;
-    Texture2D<float4> texture = handle;
-    switch (index >> 30)
-    {
-    case 1: return texture.SampleGrad(gLinearClamp, uv, uvDdx, uvDdy);
-    case 2: return texture.SampleGrad(gLinearMirror, uv, uvDdx, uvDdy);
-    default: return texture.SampleGrad(gLinearWrap, uv, uvDdx, uvDdy);
-    }
+    return materialTexture2D(index).SampleGrad(materialSampler(index), uv, uvDdx, uvDdy);
+}
+
+// **任意 mip を明示する SampleLevel 版**。スクリーン微分の無いコンピュート(地形の地表合成)向け。
+public float4 sampleBindless2DLevel(uint index, float2 uv, float level)
+{
+    return materialTexture2D(index).SampleLevel(materialSampler(index), uv, level);
 }
 
 public struct VertexContext
@@ -63,15 +67,7 @@ public struct VertexContext
 // 生成マテリアルの evalVertex 内の Texture Sample ノードは全てここへ落ちる(mip 0 固定)。
 public float4 sampleBindless2DLevel0(uint index, float2 uv)
 {
-    uint srv = index & 0x3FFFFFFFu;
-    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srv;
-    Texture2D<float4> texture = handle;
-    switch (index >> 30)
-    {
-    case 1: return texture.SampleLevel(gLinearClamp, uv, 0.0);
-    case 2: return texture.SampleLevel(gLinearMirror, uv, 0.0);
-    default: return texture.SampleLevel(gLinearWrap, uv, 0.0);
-    }
+    return materialTexture2D(index).SampleLevel(materialSampler(index), uv, 0.0);
 }
 
 public struct SurfaceContext
@@ -105,15 +101,7 @@ public struct SurfaceContext
 // VisBuffer リゾルブでも三角形境界でミップ選択が破綻しない。
 public float4 sampleBindless2D(SurfaceContext ctx, uint index)
 {
-    uint srv = index & 0x3FFFFFFFu;
-    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srv;
-    Texture2D<float4> texture = handle;
-    switch (index >> 30)
-    {
-    case 1: return texture.SampleGrad(gLinearClamp, ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
-    case 2: return texture.SampleGrad(gLinearMirror, ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
-    default: return texture.SampleGrad(gLinearWrap, ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
-    }
+    return materialTexture2D(index).SampleGrad(materialSampler(index), ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
 }
 
 public struct VertexResult
@@ -206,6 +194,14 @@ public interface IMaterial
     // (ZnShaders.Shading.Subsurface)、ライティングが拡散を分離して SSS パスがぼかす。
     // Shading Model = Subsurface の生成マテリアルだけが実装を上書きする(既定は特殊化で定数 1.0 に畳まれる)。
     float evalSubsurfaceThickness(SurfaceContext ctx, ParameterType params)
+    {
+        return -1.0;
+    }
+
+    // 植生シェーディングモデル(Foliage.md M1)。負 = 非対応。0..1 = 葉の透過量(Translucency Amount)。
+    // 消費テンプレートは G-Buffer0 alpha の [0.5, 0.75] 帯へ符号化し(ZnShaders.Shading.Foliage)、
+    // ライティングが背面光の透過項を足す。Shading Model = Foliage の生成マテリアルだけが上書きする。
+    float evalFoliageTranslucency(SurfaceContext ctx, ParameterType params)
     {
         return -1.0;
     }

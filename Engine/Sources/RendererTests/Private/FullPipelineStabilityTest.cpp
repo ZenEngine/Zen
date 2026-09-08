@@ -88,7 +88,9 @@ namespace zen::test
 			scene.GetMeshFeature().SetTaskSystem(&taskSystem);
 
 			// エディタ実機の再現構成: r.AA 0(ジッタ停止=フレーム毎に同一の画のはず)以外は既定のまま
-			// (Shadow/SSAO/Bloom/Clouds/AutoExposure/Grid 全部有効)。パス集合とプール配置を実機と揃える。
+			// (Shadow/SSAO/Bloom/Grid 有効)。パス集合とプール配置を実機と揃える。
+			// テンポラル蓄積を持つもの(雲/フォグ/自動露出/SSR)だけは下で個別に止める — 自動露出の
+			// 数値そのものは AutoExposureTest.cpp が見る(ここはフレーム間の同一性だけを見るテスト)。
 			ConsoleRegistry& console{ ConsoleRegistry::Get() };
 			(void)console.Execute(u8"r.VisBuffer 1");
 			// グリッドは view 設定(showGrid)で OFF にする(下の RenderView 構築箇所)。CVar は無い。

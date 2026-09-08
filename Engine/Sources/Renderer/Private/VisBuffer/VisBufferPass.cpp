@@ -69,6 +69,11 @@ namespace zen
 		desc.depthFormat = kGBufferDepthFormat;
 		desc.debugName = u8"VisBufferRaster";
 		_pipeline = psoCache.GetOrCreate(desc);
+		// TwoSided バケット専用(Foliage.md M1): 同じ MS/PS/深度で cull None。片面と混ぜない(上のちらつき理由)ので
+		// 両面スロットだけを描く別 dispatch(twoSidedPass=1)にする。
+		desc.raster.cullMode = rhi::CullMode::None;
+		desc.debugName = u8"VisBufferRasterTwoSided";
+		_pipelineTwoSided = psoCache.GetOrCreate(desc);
 
 		rhi::ComputePipelineDesc clearDesc{};
 		clearDesc.computeShader = shaders.GetBytecode("Passes.VisBufferRaster", "CsOverdrawClear");
@@ -87,10 +92,11 @@ namespace zen
 	VisBufferOutput VisBufferPass::AddPass(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-		const bool useHybridClass, const uint32_t materialBufferSrv, const float timeSeconds,
+		const bool useHybridClass, const MaterialBufferRef& materials, const float timeSeconds,
 		const bool countOverdraw)
 	{
 		VisBufferOutput output{};
+		const uint32_t materialBufferSrv{ materials.srvIndex };
 
 		// Overdraw デバッグビュー: 画素毎カウンタ(uint × w×h)を確保してクリア(そのモードのフレームだけ)。
 		if (countOverdraw)
@@ -152,6 +158,8 @@ namespace zen
 		graph.AddRasterPass<VisBufferPassData>(u8"VisBufferRaster",
 			[&](RasterPassBuilder& builder, VisBufferPassData& data)
 			{
+				// masked PS が共有マテリアルバッファを直読み: MaterialSystem::Flush の copy との順序を宣言する。
+				(void)DeclareMaterialBufferRead(builder, materials);
 				builder.UseColorTarget(graph.CreateRTV(output.visBuffer), rhi::RenderTargetAction::Clear_Store);
 				builder.UseDepthTarget(graph.CreateDSV(output.depth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvNonPixel);
@@ -160,8 +168,11 @@ namespace zen
 				// クリア済みカウンタへの加算 = ReadWrite(Write 宣言だとクリアパスが自動カリングされる)。
 				if (output.overdraw.IsValid()) { data.overdraw = builder.ReadWrite(output.overdraw, rhi::PipelineAccess::UavGraphics); }
 			},
-			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj,
+			[device = &_device, pipeline = _pipeline, pipelineTwoSided = _pipelineTwoSided,
+				instancesSrv = scene.InstancesSrv(), viewProj,
 				capacity = cull.capacity, slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets,
+				twoSidedBucketMask = scene.TwoSidedBucketMask(), windSrv = scene.FoliageWindSrv(),
+				impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
 				materialBufferSrv, timeSeconds, width](
 				const RenderGraphRegistry& registry, const VisBufferPassData& data, rhi::CommandContext& ctx)
 			{
@@ -179,11 +190,24 @@ namespace zen
 				// Masked スロットは opaque uber PSO では描かない(下のバケット毎 dispatch が描く)。
 				constants.slotsSrv = slotsSrv;
 				constants.maskedBucketMask = maskedBucketMask;
+				constants.twoSidedBucketMask = twoSidedBucketMask;
+				constants.windSrv = windSrv;
+				constants.cameraPos = impostorCameraPos;
+				constants.impostorViewsPerAxis = impostorViews;
 				constants.materialBufferSrv = materialBufferSrv;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				// **1 コマンド**。グループ数(2D タイル化)はカリングのスキャンが書く。1 グループ = 1 スロット。
 				ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+				// TwoSided バケット: cull None の PSO で同一 args を再 dispatch(片面スロットは MS が縮退)。
+				if (twoSidedBucketMask != 0)
+				{
+					constants.twoSidedPass = 1u;
+					ctx.SetPipeline(pipelineTwoSided);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+					constants.twoSidedPass = 0u;
+				}
 
 				// Masked バケット: バケット毎に cook 産マスク評価 PS のメッシュ PSO で同一 args を再 dispatch
 				// (対象バケット以外のスロットは MS が縮退 = リゾルブの bucket-discard と同型)。
@@ -203,8 +227,9 @@ namespace zen
 		RenderGraph& graph, const MeshletScene& scene,
 		const RGBufferHandle compactedList, const RGBufferHandle meshDispatchArgs, const RGBufferHandle counters,
 		const uint32_t capacity, const VisBufferOutput& target, const Matrix44f& viewProj,
-		const uint32_t materialBufferSrv, const float timeSeconds, const bool separatePayload)
+		const MaterialBufferRef& materials, const float timeSeconds, const bool separatePayload)
 	{
+		const uint32_t materialBufferSrv{ materials.srvIndex };
 		// 相2 専用 payload(本体と同寸・同フォーマット・クリア値 0)。追記リゾルブの入力になる。
 		RGTextureHandle phase2Payload{};
 		if (separatePayload)
@@ -229,6 +254,8 @@ namespace zen
 		graph.AddRasterPass<VisBufferAppendData>(u8"VisBufferRasterAppend",
 			[&](RasterPassBuilder& builder, VisBufferAppendData& data)
 			{
+				// masked PS が共有マテリアルバッファを直読み: MaterialSystem::Flush の copy との順序を宣言する。
+				(void)DeclareMaterialBufferRead(builder, materials);
 				// 相1 の VisBuffer/深度を保持して追記(Load_Store)。深度テスト(Greater)で手前が勝つ。
 				// clearPayload はインターリーブ順用: payload だけ 0 へ戻す(クリア値は生成時 desc の 0 =
 				// 空きマーカー)。相2 リゾルブは相2 が実際に勝った画素だけを評価する。
@@ -246,8 +273,10 @@ namespace zen
 				data.meshDispatchArgs = builder.Read(meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 				if (target.overdraw.IsValid()) { data.overdraw = builder.ReadWrite(target.overdraw, rhi::PipelineAccess::UavGraphics); }
 			},
-			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj, capacity,
+			[device = &_device, pipeline = _pipeline, pipelineTwoSided = _pipelineTwoSided,
+				instancesSrv = scene.InstancesSrv(), viewProj, capacity,
 				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds,
+				twoSidedBucketMask = scene.TwoSidedBucketMask(), windSrv = scene.FoliageWindSrv(), impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
 				width = target.overdrawWidth](
 				const RenderGraphRegistry& registry, const VisBufferAppendData& data, rhi::CommandContext& ctx)
 			{
@@ -263,10 +292,22 @@ namespace zen
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
 				constants.slotsSrv = slotsSrv;
 				constants.maskedBucketMask = maskedBucketMask;
+				constants.twoSidedBucketMask = twoSidedBucketMask;
+				constants.windSrv = windSrv;
+				constants.cameraPos = impostorCameraPos;
+				constants.impostorViewsPerAxis = impostorViews;
 				constants.materialBufferSrv = materialBufferSrv;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+				if (twoSidedBucketMask != 0)
+				{
+					constants.twoSidedPass = 1u;
+					ctx.SetPipeline(pipelineTwoSided);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+					constants.twoSidedPass = 0u;
+				}
 
 				for (const MaskedBucketDispatch& masked : maskedBuckets)
 				{
@@ -312,9 +353,10 @@ namespace zen
 
 	void VisBufferPass::AddMaskedPass(
 		RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
-		const VisBufferOutput& target, const Matrix44f& viewProj, const uint32_t materialBufferSrv,
+		const VisBufferOutput& target, const Matrix44f& viewProj, const MaterialBufferRef& materials,
 		const float timeSeconds)
 	{
+		const uint32_t materialBufferSrv{ materials.srvIndex };
 		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
 		if (maskedBucketMask == 0)
 		{
@@ -330,6 +372,8 @@ namespace zen
 		graph.AddRasterPass<VisBufferMaskedData>(u8"VisBufferRasterMasked",
 			[&](RasterPassBuilder& builder, VisBufferMaskedData& data)
 			{
+				// masked PS が共有マテリアルバッファを直読み: MaterialSystem::Flush の copy との順序を宣言する。
+				(void)DeclareMaterialBufferRead(builder, materials);
 				// SW materialize 済みのターゲットへ追記(Load_Store)。深度テスト(Greater)で正しく合成。
 				builder.UseColorTarget(graph.CreateRTV(target.visBuffer), rhi::RenderTargetAction::Load_Store);
 				builder.UseDepthTarget(graph.CreateDSV(target.depth), rhi::DepthStencilTargetAction::Load_Store, 0.0f);
@@ -337,12 +381,16 @@ namespace zen
 				data.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 			},
 			[device = &_device, instancesSrv = scene.InstancesSrv(), viewProj, capacity = cull.capacity,
-				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds](
+				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds,
+				windSrv = scene.FoliageWindSrv(), impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const VisBufferMaskedData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferRasterConstants constants{};
 				constants.viewProj = viewProj;
 				constants.timeSeconds = timeSeconds;
+				constants.windSrv = windSrv;
+				constants.cameraPos = impostorCameraPos;
+				constants.impostorViewsPerAxis = impostorViews;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
 				constants.visibleMeshletCapacity = capacity;

@@ -40,6 +40,7 @@ namespace zen
 		}
 		_width = product.width;
 		_height = product.height;
+		_mipCount = product.mipCount > 0 ? product.mipCount : 1u; // 旧 cooked(0/1)= mip0 のみ
 		_srgb = product.srgb;
 		// 範囲外の wire 値は Wrap へ縮退(前方互換ではなく防御。正道は再 cook — blendMode と同じ流儀)。
 		_addressMode = product.addressMode <= static_cast<uint8_t>(TextureAddress::Mirror)

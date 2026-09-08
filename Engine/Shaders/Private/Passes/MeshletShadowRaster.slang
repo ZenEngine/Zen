@@ -13,6 +13,7 @@
 
 // データ契約(インスタンスレコード/メッシュレットヘッダ/可視リスト)は共有モジュールに一元化。
 import ZnShaders.Scene.MeshletGpuScene;
+import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
 import ZnShaders.Scene.MeshVertex;
 
 // パス定数(b2)。C++ は生成ミラー(MeshletShadowRaster.MsMeshletShadowRaster.g.h)を充填する。
@@ -33,7 +34,7 @@ struct MeshletShadowRasterConstants
     // CsShadowCascadeFit が書く)。0xFFFFFFFF = 無効(従来の viewProj 定数)。
     uint cascadeFitSrv;
     uint cascadeFitOffsetBytes; // このカスケードのブロック先頭(cascade * 256。viewProj = 列 4 本 @ +0)
-    uint _pad2;
+    uint windSrv;         // 植生の風(FoliageWindGpu raw SRV。0xFFFFFFFF = 無し)。影も同じ変位で描く
 };
 ConstantBuffer<MeshletShadowRasterConstants> gMeshletShadowRaster : register(b2);
 
@@ -101,7 +102,8 @@ void MsMeshletShadowRaster(
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
         ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
-        const float3 positionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
+        const float3 positionLocal = ApplyFoliageWind(instance, vertices, globalVertex,
+            LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes), gMeshletShadowRaster.windSrv, true);
         const float3 positionWorld = TransformPoint(instance, positionLocal);
 
         MeshletShadowVertex vertex;

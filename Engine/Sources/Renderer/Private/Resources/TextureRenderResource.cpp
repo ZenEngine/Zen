@@ -4,15 +4,61 @@
 
 namespace zen
 {
+	namespace
+	{
+		// 2D テクスチャ 1 mip の密パックバイト数(cooked の連結規約と一致: BC は 4x4 ブロック行、4 未満も 1 ブロック)。
+		[[nodiscard]] size_t MipByteSize(rhi::TextureFormat format, uint32_t width, uint32_t height) noexcept
+		{
+			switch (format)
+			{
+			case rhi::TextureFormat::Bc1Rgba_Unorm:
+				return static_cast<size_t>((width + 3u) / 4u) * ((height + 3u) / 4u) * 8u;
+			case rhi::TextureFormat::Bc3Rgba_Unorm:
+			case rhi::TextureFormat::Bc5Rg_Unorm:
+			case rhi::TextureFormat::Bc7Rgba_Unorm:
+			case rhi::TextureFormat::Bc6HRgb_Ufloat:
+				return static_cast<size_t>((width + 3u) / 4u) * ((height + 3u) / 4u) * 16u;
+			case rhi::TextureFormat::R8G8B8A8_Unorm:
+				return static_cast<size_t>(width) * height * 4u;
+			default:
+				return 0; // 未対応 = 複数 mip の分割不可(呼び出し側は mip0 のみへ縮退)
+			}
+		}
+	}
+
 	TextureRenderResource TextureRenderResource::Create(
 		rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
-		Span<const std::byte> pixels, bool srgb, const char8_t* debugName)
+		Span<const std::byte> pixels, bool srgb, const char8_t* debugName, uint32_t mipCount)
 	{
 		TextureRenderResource resource{};
+
+		// mip 数はピクセル列が実際に足りる範囲へ丸める(旧 cooked = mip0 のみ、手続き生成 = 1)。
+		// mipCount <= 1 は従来どおり「pixels 全体 = mip0」(R8/R16 等の MipByteSize 非対応フォーマットもここで安全)。
+		uint32_t usableMips{ 1 };
+		if (mipCount > 1)
+		{
+			usableMips = 0;
+			size_t offset{ 0 };
+			uint32_t w{ width }, h{ height };
+			for (uint32_t mip = 0; mip < mipCount; ++mip)
+			{
+				const size_t bytes{ MipByteSize(format, w, h) };
+				if (bytes == 0 || offset + bytes > pixels.size())
+				{
+					break;
+				}
+				offset += bytes;
+				++usableMips;
+				w = w > 1u ? w / 2u : 1u;
+				h = h > 1u ? h / 2u : 1u;
+			}
+			usableMips = usableMips > 0 ? usableMips : 1u;
+		}
 
 		rhi::TextureCreateDesc desc{};
 		desc.width = width;
 		desc.height = height;
+		desc.numMipLevels = static_cast<uint8_t>(usableMips);
 		desc.format = format;
 		desc.srgb = srgb; // true=SRV を sRGB として読む(アルベド)。バックエンドが ToSrvFormat で sRGB 変種を選ぶ。
 		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
@@ -21,7 +67,24 @@ namespace zen
 		resource._srvIndex = device.GetSrvIndex(resource._texture);
 
 		// 行ピッチ整形・レイアウト遷移・転送は GpuUploadManager のバッチに委ねる(描画前 Flush で 1 submit)。
-		uploads.UploadTexture(resource._texture, 0, 0, pixels);
+		// mip 0..N-1 の密パック連結を 1 サブリソースずつ積む(単一 mip は pixels 全体 = 従来どおり)。
+		if (usableMips <= 1)
+		{
+			uploads.UploadTexture(resource._texture, 0, 0, pixels);
+		}
+		else
+		{
+			size_t offset{ 0 };
+			uint32_t w{ width }, h{ height };
+			for (uint32_t mip = 0; mip < usableMips; ++mip)
+			{
+				const size_t bytes{ MipByteSize(format, w, h) };
+				uploads.UploadTexture(resource._texture, mip, 0, Span<const std::byte>{ pixels.data() + offset, bytes });
+				offset += bytes;
+				w = w > 1u ? w / 2u : 1u;
+				h = h > 1u ? h / 2u : 1u;
+			}
+		}
 
 		return resource;
 	}

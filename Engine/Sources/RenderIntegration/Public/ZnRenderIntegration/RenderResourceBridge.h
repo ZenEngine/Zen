@@ -4,6 +4,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/Misc/Guid.h>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
@@ -84,6 +85,11 @@ namespace zen
 		bool InvalidateSkinnedMesh(const Guid& guid);
 		bool InvalidateTerrain(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
+		/**
+		* サンプラ設定(r.Material.MaxAnisotropy)の変更を拾い、全材質結線を破棄して破棄した Guid を返す
+		* (呼び側 = RenderSceneBinder::BeginFrame がそれらの使用箇所を再同期する)。変更が無ければ空。
+		*/
+		void CollectMaterialSamplerChanges(std::vector<Guid>& outInvalidated);
 		/** 全世代 retire(reload の即時回収。新世代は次の Resolve で常駐する)。 */
 		void InvalidateTexture(const Guid& guid);
 

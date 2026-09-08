@@ -18,6 +18,7 @@ namespace zen
 	struct RenderPipelineContext;
 	struct RenderScenePrepareContext;
 	struct RenderPipelineNodeRequest;
+	class RenderPipelineRecipe;
 
 	/** ノード生成時に渡す共有サービス(パイプライン生成時の 1 回。ノードは必要な参照を自分で保持する)。 */
 	struct RenderPipelineBuildContext final
@@ -162,6 +163,14 @@ namespace zen
 	};
 
 	/**
+	* 標準 Recipe の**カスタマイザ**(プラグインが既定構成へ介入する口)。DefaultRenderPipelineRecipe(settings) の末尾で
+	* 登録順に呼ばれ、Recipe を書き換える(例: XeSS プラグインが r.XeSS 有効時に Taa を外して自分のノードを Output の前へ挿す)。
+	* 判断材料(CVar 等)が変わったら NotifyRecipeInputsChanged() で世代を進める = 標準 Recipe 由来のパイプラインが
+	* 次の取得時に作り直される(RenderSystem::GetOrCreateViewportPipeline / RebuildStalePipelines)。
+	*/
+	using RenderPipelineRecipeCustomizer = void (*)(RenderPipelineRecipe& recipe, const RenderPipelineDesc& settings);
+
+	/**
 	* **利用可能なノード型**の登録簿(O3DE の Pass Template 登録に相当)。登録しただけでは実行されない —
 	* どのノードを採用するかは <see cref="RenderPipelineRecipe"/> が決める(登録 = 語彙、Recipe = 構成)。
 	* エンジン標準は RegisterDefaultRenderPipelineNodes()(**未登録の id だけ**登録する = プラグインが同じ id を
@@ -169,6 +178,7 @@ namespace zen
 	* ただし **sealed** な標準ノードは差し替えできない = 拒否してエラーログ)。
 	* 登録内容が変わると Generation が進む。既存パイプラインはプラグイン由来のノードを所有しているので、
 	* unload 前に RenderSystem::RebuildStalePipelines() で Recipe から作り直す(古い DLL のコードを指したまま残さない)。
+	* 標準 Recipe への介入は Recipe カスタマイザ(AddRecipeCustomizer)で行う(同じ世代機構に乗る)。
 	*/
 	class ZNRENDERER_API RenderPipelineNodeRegistry final
 	{
@@ -189,12 +199,30 @@ namespace zen
 		[[nodiscard]] size_t Count() const noexcept { return _entries.size(); }
 		/** 登録内容の世代(Register/Unregister/Clear で進む。パイプラインの陳腐化判定)。 */
 		[[nodiscard]] uint64_t Generation() const noexcept { return _generation; }
-		/** 登録を全て外す(テスト用。sealed も外す)。 */
+		/** 登録を全て外す(テスト用。sealed も外す。カスタマイザも外す)。 */
 		void Clear();
 
+		//--- 標準 Recipe のカスタマイザ(プラグイン用) ---
+
+		/** カスタマイザを登録する(同一 id は上書き)。世代が進む。 */
+		void AddRecipeCustomizer(const char8_t* id, RenderPipelineRecipeCustomizer customizer);
+		/** カスタマイザを外す(未登録は no-op)。世代が進む。 */
+		void RemoveRecipeCustomizer(const char8_t* id);
+		/** カスタマイザの判断材料(CVar 等)が変わった = 標準 Recipe 由来のパイプラインを作り直すべき。世代が進む。 */
+		void NotifyRecipeInputsChanged() noexcept { ++_generation; }
+		/** 登録順に全カスタマイザを適用する(DefaultRenderPipelineRecipe が呼ぶ)。 */
+		void ApplyRecipeCustomizers(RenderPipelineRecipe& recipe, const RenderPipelineDesc& settings) const;
+		[[nodiscard]] size_t RecipeCustomizerCount() const noexcept { return _customizers.size(); }
+
 	private:
+		struct Customizer final
+		{
+			StringId id{};
+			RenderPipelineRecipeCustomizer fn{ nullptr };
+		};
 		RenderPipelineNodeRegistry() = default;
 		std::vector<RenderPipelineNodeType> _entries{};
+		std::vector<Customizer> _customizers{};
 		uint64_t _generation{ 1 };
 	};
 

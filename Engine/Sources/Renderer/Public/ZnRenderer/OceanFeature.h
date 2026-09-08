@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/OceanCut.h>
@@ -122,7 +122,9 @@ namespace zen
 		float invPatch3;
 		float windDirX;
 		float windDirZ;
-		float _pad0[3];
+		float simResolution3;    // カスケード 3(うねり)の N(N/4。PS の mip 復元用)
+		float foamSharpen;       // 泡の発生式の指数(OceanSimulation::kFoamSharpen。蓄積 CS と同値)
+		float foamCrestBias;     // 泡の crest 重みの下駄(OceanSimulation::kFoamCrestBias。蓄積 CS と同値)
 		// ---- 未解像傾き分散表(カスケード c の mip m。index = c*10 + m。4 カスケード×10 = 40 → float4×10)。
 		//      along = 風向の枝 / across = 直交(鏡面の異方性 GGX へ)----
 		float slopeResidualAlong[40];
@@ -208,6 +210,23 @@ namespace zen
 		static constexpr uint32_t kMaxVelocitySlots{ 48 };
 		/** 水平線スカートの辺長係数(patchLength × 8192 ≈ 2097km。root 辺長スナップでカメラ追従)。 */
 		static constexpr float kSkirtSizeFactor{ 8192.0f };
+		/**
+		* ノードの格子分割(1 辺のパッチ数。1 パッチ = 8×8 quad)。32 = 256 quad/辺 = 1024 meshlet
+		* = 82,944 頂点 / 131,072 三角形で、地形と同じ共有トポロジ。
+		* **下げると三角形数は 2 乗で減るが見た目も変わる**: lod0 の頂点間隔は最細カスケードのテクセルと
+		* 一致しているので、半分にすると一番細かい風波が頂点から法線マップへ移る。負荷対策として下げる場合は
+		* 実機の Water パス実測と目視をセットにすること。
+		*/
+		static constexpr uint32_t kNodePatchesPerSide{ 32 };
+		static constexpr uint32_t kNodeQuadsPerSide{ kNodePatchesPerSide * 8 };
+		static constexpr uint32_t kNodeVertexCount{ kNodePatchesPerSide * kNodePatchesPerSide * 81 };
+		/**
+		* 水平線スカートの格子分割。スカートは最終 mip(2×2 平均 ≈ 0)で生成する **平坦な板** なので、
+		* ノードと同じ細かさは要らない(4 = 16 meshlet / 2,048 三角形。ノードの 1/64)。
+		* 頂点は 65,536m 間隔になるが、Y は量子化で 0 に落ちるため板としての形は変わらない。
+		*/
+		static constexpr uint32_t kSkirtPatchesPerSide{ 4 };
+		static constexpr uint32_t kSkirtQuadsPerSide{ kSkirtPatchesPerSide * 8 };
 
 		OceanFeature(rhi::Device& device, GpuUploadManager& uploads, ShaderLibrary& shaders, PsoCache& psoCache,
 			MaterialShaderCache& materialShaders, MaterialSystem& materials, MeshFeature& meshFeature);
@@ -245,7 +264,7 @@ namespace zen
 		void UpdateLod(uint64_t frameIndex);
 		/** FFT + 全 active ノードの頂点生成 CS はフレームで最初のグラフだけ。設定ヘッダ(forward 入力 =
 		* シーンコピー/near 等のビュー依存値を含む)は**グラフごと**に upload する = 複数ペインが各自のコピーを読む。 */
-		void AddPasses(RenderGraph& graph, uint64_t frameIndex, float timeSeconds);
+		void AddPasses(RenderGraph& graph, uint64_t frameIndex, double timeSeconds);
 
 		[[nodiscard]] bool IsEmpty() const noexcept { return _instances.empty(); }
 		/** 海面高度(ワールド Y。インスタンス無し = 0)。太陽透過率の受光点高度などに使う。 */
@@ -307,6 +326,13 @@ namespace zen
 		rhi::PipelineHandle _legacyPipeline{};
 		rhi::BufferHandle _paramsBuffer{};
 		uint32_t _paramsSrv{ 0 };
+		/**
+		* スロット別パラメータブロック(不変: slot index + paramsSrv + magic)の MaterialSystem 内オフセット。
+		* **生成時に全スロット分を先行登録**する。AcquireSlot(WaterNode::PrepareView = フレーム先頭の
+		* MaterialSystem::Flush より後)で登録すると、そのフレームの水面 PS がまだ GPU に無いブロックを読み
+		* magic 不一致の診断マゼンタが 1 フレーム出る(Play 開始/レベル読み込み直後の閃光の真因)。
+		*/
+		std::vector<uint32_t> _slotParamOffsets{};
 		std::vector<VertexSlot> _slots{};
 		uint32_t _velocitySlotCount{ 0 };                  // ping-pong 2 枚目を確保済みのスロット数(≤ kMaxVelocitySlots)
 		std::vector<StaticMeshRenderResource> _topology{}; // LOD 段ごと(bounds 変化で作り直し)
@@ -327,7 +353,8 @@ namespace zen
 		bool _hasCameraHint{ false };
 		std::vector<Frustum> _frustumsCurrent{};  // 今フレームに登録された view の錐台
 		std::vector<Frustum> _frustumsPrevious{}; // 前フレームの全 view(後続ペインの取りこぼし防止)
-		uint64_t _frustumFrame{ ~0ull };
+		FrameGate _frustumGate{}; // 「新フレーム」検出(context ごとに FrameCount が違っても union が崩れない)
+		bool _regenerateAllNodes{ false }; // 解像度/スペクトル変更の直後 1 フレームは錐台/遠景間引きを無視して全ノードを再生成
 		uint32_t _generatedNodeCount{ 0 };
 		uint32_t _quality{ 2 };
 		int64_t _skirtWrittenFrame{ -1 };

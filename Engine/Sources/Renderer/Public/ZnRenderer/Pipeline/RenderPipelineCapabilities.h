@@ -51,6 +51,42 @@ namespace zen
 		[[nodiscard]] virtual bool HasEditorIcons() const noexcept = 0;
 	};
 
+	/**
+	* テンポラル AA / アップスケーラが提供する能力: **サブピクセルジッタ系列と内部解像度の希望**。
+	* 結線層(ViewportRenderer)は view を組む前に `RenderPipeline::ResolveTemporalViewSetup` 経由でこれを引き、
+	* 返ったジッタ(内部解像度のピクセル単位)を viewToClip へ注入する。TAA ノード(Halton 8 位相)と
+	* アップスケーラノード(FSR/XeSS: 出力/内部比に応じた長い系列 + 品質段階からの内部解像度)が provider になる。
+	* provider はパイプラインに 1 つ(重複は compile エラー)= Recipe で Taa を差し替える単位がここ。
+	*
+	* ジッタ規約: `pixelX/pixelY` は**内部解像度のピクセル単位**([-0.5, 0.5])で、NDC への写像は
+	* `ndc += 2 * pixel / renderSize`(x/y とも同符号。PerView.jitter と同じ向き)。SDK 固有の符号(XeSS は y 反転)は
+	* provider 側で吸収する。
+	*/
+	class ITemporalJitterProvider
+	{
+	public:
+		static constexpr const char8_t* kCapabilityName{ u8"TemporalJitterProvider" };
+
+		virtual ~ITemporalJitterProvider() = default;
+
+		struct Request final
+		{
+			uint64_t frameIndex{ 0 };      // viewport ローカルのフレーム番号(系列の位相)
+			uint32_t outputWidth{ 0 };     // 出力(viewport)解像度
+			uint32_t outputHeight{ 0 };
+			float requestedRenderScale{ 1.0f }; // r.RenderScale(provider が希望を持たないときの内部解像度比)
+		};
+		struct Result final
+		{
+			bool active{ false };          // true = このフレームはジッタを注入し velocity を集める(テンポラル蓄積が動く)
+			float renderScale{ 1.0f };     // 内部解像度比(0.25..1)。provider が希望を持たなければ request の値をそのまま返す
+			float pixelX{ 0.0f };          // 内部解像度ピクセル単位のジッタ(active=false なら 0)
+			float pixelY{ 0.0f };
+		};
+		/** このフレームのジッタと内部解像度比を解決する(呼び出しごとの値。成果ストアは読まない)。 */
+		[[nodiscard]] virtual Result ResolveTemporalSetup(const Request& request) const noexcept = 0;
+	};
+
 	/** GPU オブジェクトピッキングを提供する能力(エディタ viewport のみ)。 */
 	class IPickingServices
 	{

@@ -38,12 +38,27 @@ namespace zen
 
 	void PickingNode::RequestPick(const uint32_t x, const uint32_t y)
 	{
-		_pickingPass->RequestPick(x, y);
+		_hasPending = true; // 最後の要求が勝つ
+		_pendingX = x;
+		_pendingY = y;
 	}
 
 	bool PickingNode::HasPendingPick() const noexcept
 	{
-		return _pickingPass->HasPendingPick();
+		return _hasPending || _pickingPass->HasPendingPick();
+	}
+
+	void PickingNode::ForwardPendingPick(const RenderPipelineContext& ctx)
+	{
+		if (!_hasPending)
+		{
+			return;
+		}
+		_hasPending = false;
+		// 出力解像度のピクセル → 内部解像度のピクセル(ID バッファは内部解像度で描く)。
+		const uint32_t x{ ctx.outputWidth > 0 ? static_cast<uint32_t>((static_cast<uint64_t>(_pendingX) * ctx.width) / ctx.outputWidth) : _pendingX };
+		const uint32_t y{ ctx.outputHeight > 0 ? static_cast<uint32_t>((static_cast<uint64_t>(_pendingY) * ctx.height) / ctx.outputHeight) : _pendingY };
+		_pickingPass->RequestPick(x, y);
 	}
 
 	bool PickingNode::TryConsumePick(const uint64_t currentFrameIndex, uint32_t& outPickingId)
@@ -53,6 +68,7 @@ namespace zen
 
 	void PickingNode::AddWireframePickPasses(RenderPipelineContext& ctx, const Span<const DrawPacket> picking)
 	{
+		ForwardPendingPick(ctx);
 		// ワイヤ表示は面ではなく**線そのもの**に当てる(wireframeLines = ID ラインラスタ+自前深度+近傍探索。DCC のワイヤ選択と同じ)。
 		// メッシュレット直引きは不要(ワイヤ収集は全インスタンス legacy 提出)。
 		_pickingPass->AddPasses(ctx.graph, picking, RGTextureHandle{}, ctx.view, RGTextureHandle{}, RGBufferHandle{}, 0, /*wireframeLines=*/true);
@@ -75,6 +91,7 @@ namespace zen
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
 		const MeshletCullProduct::Type& meshletCullProduct{ ctx.Read<MeshletCullProduct>() };
 
+		ForwardPendingPick(ctx);
 		PickingPass* const pickingPass{ _pickingPass.get() };
 		RenderGraph& graph{ ctx.graph };
 		RenderView& view{ ctx.view };

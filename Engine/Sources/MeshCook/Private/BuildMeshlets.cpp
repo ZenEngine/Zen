@@ -1,4 +1,6 @@
 #include <ZnMeshCook/RenderMesh.h>
+#include "AggregateSimplify.h"
+#include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 #include <cstddef>
 #include <iterator>
@@ -30,10 +32,23 @@ namespace zen
 {
 	namespace
 	{
+		// meshoptimizer の内部確保(meshopt_Allocator)を Zen の Memory::Allocate(Tag::Mesh)へ向ける。
+		// meshopt_setAllocator はプロセス全体の設定でスレッド非安全なので、この TU の静的初期化で 1 回だけ行う
+		// (meshopt_* を呼ぶのはこの TU だけ。他 TU で使うようになったら Ensure 関数に格上げする)。
+		const bool GMeshoptAllocatorInstalled{ []
+		{
+			meshopt_setAllocator(
+				[](size_t size) -> void* { return Memory::Allocate(size, __STDCPP_DEFAULT_NEW_ALIGNMENT__, Memory::Tag::Mesh); },
+				[](void* pointer) { Memory::Deallocate(pointer); });
+			return true;
+		}() };
+
 		constexpr float kConeWeight{ 0.25f };
 		constexpr uint32_t kMaxDagLevels{ 12 };        // 安全上限(幾何級数で通常はもっと早く収束)
 		constexpr size_t kGroupTargetClusters{ 8 };    // 1 グループの目標クラスタ数(partitionClusters)
 		constexpr float kSimplifyTargetRatio{ 0.5f };  // 1 段で三角形を目標半減
+		// 集合体モード: 三角形数がこれ以下の連結成分を「葉要素」として統合簡約に回す(それ以上は幹/枝 = 通常簡約)。
+		constexpr size_t kAggregateLeafMaxTriangles{ 12 };
 		// 属性(法線+UV)考慮簡約の重み。StaticMeshVertex は position(0) の後に normal+uv が連続 5 float(12)。
 		constexpr float kAttributeWeights[5]{ 0.5f, 0.5f, 0.5f, 0.25f, 0.25f };
 
@@ -237,10 +252,14 @@ namespace zen
 		// 連続サーフェスが DAG 上で分断される(Bevy 0.15/0.16 の教訓 = 位置のみでグルーピング)。
 		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel,
 			const uint32_t materialSlot, const std::vector<unsigned char>& crossSubmeshLock,
-			const std::vector<unsigned int>& positionRemap,
-			const float simplifyMaxError, bool& outAnyProgress)
+			std::vector<unsigned int>& positionRemap,
+			const float simplifyMaxError, const MeshletBuildOptions& options, bool& outAnyProgress)
 		{
 			outAnyProgress = false;
+			// 集合体(葉群)は Prune を外す: 微小な非連結成分 = 葉そのもの(Foliage.md §1/§4 の罠)。
+			const unsigned int simplifyFlags{ options.aggregateGeometry
+				? static_cast<unsigned int>(meshopt_SimplifyErrorAbsolute)
+				: static_cast<unsigned int>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPrune) };
 
 			// partitionClusters 入力: 全クラスタの index 列(位置 remap 済み)を連結 + per-cluster 数。
 			std::vector<unsigned int> clusterIndices;
@@ -265,10 +284,7 @@ namespace zen
 
 			// このレベルの inter-group ロック: 2 つ以上のグループに触れる頂点(= グループ間境界)を固定。
 			std::vector<unsigned char> lock{ crossSubmeshLock };
-			if (lock.empty())
-			{
-				lock.assign(mesh.vertices.size(), 0);
-			}
+			lock.resize(mesh.vertices.size(), 0); // 空(単一サブメッシュ)も、集合体で伸びた頂点分も 0 で埋める
 			LockGroupBorders(mesh, currentLevel, partition, positionRemap, lock);
 
 			std::vector<WorkCluster> nextLevel;
@@ -306,25 +322,77 @@ namespace zen
 					continue;
 				}
 
-				const size_t targetIndexCount{ std::max<size_t>(
-					3, static_cast<size_t>(static_cast<float>(groupIndices.size()) * kSimplifyTargetRatio) / 3 * 3) };
-				std::vector<uint32_t> simplified(groupIndices.size());
+				std::vector<uint32_t> simplified;
 				float absoluteError{ 0.0f };
-				const size_t resultCount{ meshopt_simplifyWithAttributes(
-					simplified.data(), groupIndices.data(), groupIndices.size(),
-					PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
-					&mesh.vertices[0].normal[0], sizeof(StaticMeshVertex),
-					kAttributeWeights, std::size(kAttributeWeights),
-					lock.data(), targetIndexCount, simplifyMaxError,
-					meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPrune, &absoluteError) };
-				if (resultCount >= groupIndices.size())
+				if (options.aggregateGeometry)
 				{
-					continue; // 簡約が進まない = このグループのクラスタは root のまま(親を付けない)
+					// 集合体: 連結成分に分け、葉要素(小成分)は統合置換、それ以外(幹/枝)は通常簡約。
+					const std::vector<AggregateElement> elements{ SplitConnectedComponents(groupIndices, positionRemap) };
+					std::vector<AggregateElement> leafElements;
+					std::vector<uint32_t> connected;
+					for (const AggregateElement& element : elements)
+					{
+						if (element.size() / 3 <= kAggregateLeafMaxTriangles)
+						{
+							leafElements.push_back(element);
+						}
+						else
+						{
+							connected.insert(connected.end(), element.begin(), element.end());
+						}
+					}
+					const AggregateMergeResult merged{ MergeLeafElements(mesh, positionRemap, leafElements) };
+					lock.resize(mesh.vertices.size(), 0); // 新頂点分を伸ばす(ロック無し)
+					bool connectedProgressed{ false };
+					std::vector<uint32_t> connectedSimplified{ connected };
+					float connectedError{ 0.0f };
+					if (connected.size() >= 12)
+					{
+						const size_t connectedTarget{ std::max<size_t>(
+							3, static_cast<size_t>(static_cast<float>(connected.size()) * kSimplifyTargetRatio) / 3 * 3) };
+						connectedSimplified.assign(connected.size(), 0);
+						const size_t connectedCount{ meshopt_simplifyWithAttributes(
+							connectedSimplified.data(), connected.data(), connected.size(),
+							PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+							&mesh.vertices[0].normal[0], sizeof(StaticMeshVertex),
+							kAttributeWeights, std::size(kAttributeWeights),
+							lock.data(), connectedTarget, simplifyMaxError,
+							simplifyFlags, &connectedError) };
+						connectedSimplified.resize(connectedCount);
+						connectedProgressed = connectedCount < connected.size();
+					}
+					if (!merged.progressed && !connectedProgressed)
+					{
+						continue; // どちらも進まない = root のまま
+					}
+					simplified = merged.indices;
+					simplified.insert(simplified.end(), connectedSimplified.begin(), connectedSimplified.end());
+					absoluteError = std::max(merged.maxError, connectedError);
 				}
-				simplified.resize(resultCount);
+				else
+				{
+					const size_t targetIndexCount{ std::max<size_t>(
+						3, static_cast<size_t>(static_cast<float>(groupIndices.size()) * kSimplifyTargetRatio) / 3 * 3) };
+					simplified.assign(groupIndices.size(), 0);
+					const size_t resultCount{ meshopt_simplifyWithAttributes(
+						simplified.data(), groupIndices.data(), groupIndices.size(),
+						PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+						&mesh.vertices[0].normal[0], sizeof(StaticMeshVertex),
+						kAttributeWeights, std::size(kAttributeWeights),
+						lock.data(), targetIndexCount, simplifyMaxError,
+						simplifyFlags, &absoluteError) };
+					if (resultCount >= groupIndices.size())
+					{
+						continue; // 簡約が進まない = このグループのクラスタは root のまま(親を付けない)
+					}
+					simplified.resize(resultCount);
+				}
 
 				// 誤差は単調増加を保証(子の最大 + 今回の簡約誤差)。runtime の cut(parent>child)の前提。
-				const float groupError{ maxChildError + absoluteError };
+				// 集合体は max(子, 今回): 統合の重心移動は段ごとに独立で、加算すると段数分だけ過大になり
+				// 葉 LOD が遠景でしか効かなくなる。max でも parent >= child(単調)は保たれる。
+				const float groupError{ options.aggregateGeometry
+					? std::max(maxChildError, absoluteError) : maxChildError + absoluteError };
 				// グループ球 = 子クラスタ球群を包む球(誤差投影用。グループ内の全新クラスタで共有 → 境界一致)。
 				const meshopt_Bounds groupBounds{ meshopt_computeSphereBounds(
 					childCenters.data(), childRadii.size(), 3 * sizeof(float), childRadii.data(), sizeof(float)) };
@@ -357,6 +425,11 @@ namespace zen
 	}
 
 	void BuildMeshlets(RenderMeshData& mesh)
+	{
+		BuildMeshlets(mesh, MeshletBuildOptions{});
+	}
+
+	void BuildMeshlets(RenderMeshData& mesh, const MeshletBuildOptions& options)
 	{
 		mesh.meshlets.clear();
 		mesh.meshletVertices.clear();
@@ -413,12 +486,32 @@ namespace zen
 				}
 				bool anyProgress{ false };
 				BuildDagLevel(mesh, currentLevel, mesh.subMeshes[s].materialSlot,
-					crossSubmeshLock, positionRemap, simplifyMaxError, anyProgress);
+					crossSubmeshLock, positionRemap, simplifyMaxError, options, anyProgress);
 				if (!anyProgress)
 				{
 					break;
 				}
 			}
+		}
+
+		// 集合体モードは統合四角形の頂点を末尾に追加する(面積等価の正方形は元要素の外へ僅かにはみ出す)。
+		// インスタンス球/AABB の外に出た頂点はカリングで消えるので、境界を全頂点で包み直す。
+		// 併せて植生頂点ストリーム(風の要素重心/位相/種別)を全メッシュレットの連結成分から作る(M3)。
+		if (options.aggregateGeometry)
+		{
+			BuildFoliageVertexStream(mesh, positionRemap, kAggregateLeafMaxTriangles);
+			float lo[3]{ mesh.boundsMin.GetX(), mesh.boundsMin.GetY(), mesh.boundsMin.GetZ() };
+			float hi[3]{ mesh.boundsMax.GetX(), mesh.boundsMax.GetY(), mesh.boundsMax.GetZ() };
+			for (const StaticMeshVertex& v : mesh.vertices)
+			{
+				for (int axis = 0; axis < 3; ++axis)
+				{
+					lo[axis] = std::min(lo[axis], v.position[axis]);
+					hi[axis] = std::max(hi[axis], v.position[axis]);
+				}
+			}
+			mesh.boundsMin = Vector3f{ lo[0], lo[1], lo[2] };
+			mesh.boundsMax = Vector3f{ hi[0], hi[1], hi[2] };
 		}
 	}
 	MeshletDagMetrics ComputeMeshletDagMetrics(const RenderMeshData& mesh)

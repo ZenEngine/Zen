@@ -50,6 +50,14 @@ namespace zen::rhi
 		/** ルートCBV(b1+slot)をGPU VAで設定する。slotの意味付けはZnRenderCore/ShaderConstantSlot.hが正典。Open中は設定が維持される。 */
 		void SetRootConstantBuffer(uint32_t slot, GpuVirtualAddress va);
 
+		/**
+		* 外部 SDK(XeSS/FSR 等)が ID3D12GraphicsCommandList へ直接記録した後に呼ぶ: bindless ディスクリプタヒープと
+		* グローバルルートシグネチャを張り直す(SDK は自分のヒープ/ルートシグネチャ/PSO を設定して戻る)。
+		* ルート CBV(SetRootConstantBuffer)の値は失われるので、続けて描くパスは自分で設定し直すこと(通常のパスは
+		* 先頭で SetPipeline → 定数設定を行うので満たされる)。
+		*/
+		void RestoreGlobalBindings();
+
 		void SetIndexBuffer(GpuVirtualAddress va, uint64_t sizeInBytes, IndexFormat format)
 		{
 			const D3D12_INDEX_BUFFER_VIEW view
@@ -74,6 +82,12 @@ namespace zen::rhi
 		{
 			const D3D12_RECT d3d12Rect{ rect.left, rect.top, rect.right, rect.bottom };
 			_commandList->RSSetScissorRects(1, &d3d12Rect);
+		}
+
+		/** ステンシル参照値(StencilOp::Replace の書き込み値・比較の基準)。PSO に焼かず動的に与える。 */
+		void SetStencilReference(uint8_t reference)
+		{
+			_commandList->OMSetStencilRef(reference);
 		}
 
 		//------------------------------------------------------------------
@@ -172,6 +186,24 @@ namespace zen::rhi
 		void CopyTextureToBuffer(BufferHandle dst, uint64_t dstOffset, TextureHandle src, uint32_t mipLevel, uint32_t arraySlice);
 
 		void CopyTexture(TextureHandle dst, TextureHandle src);
+
+		//------------------------------------------------------------------
+		// 部分領域コピー。region の「0 = 残り」は Device の TextureDesc で解決される。
+		// バッファ側のレイアウトは Device::GetTextureUploadLayout(texture, region) に従うこと
+		// (行ピッチ 256 整列・バッファオフセットとスライス間隔は 512 整列)。
+		//------------------------------------------------------------------
+
+		/** バッファ → テクスチャの部分領域(タイル更新・アトラス書き込み・配列スライス一括アップロード等)。 */
+		void CopyBufferToTexture(TextureHandle dst, const TextureCopyRegion& dstRegion, BufferHandle src, uint64_t srcOffset);
+
+		/** テクスチャの部分領域 → バッファ(部分リードバック)。 */
+		void CopyTextureToBuffer(BufferHandle dst, uint64_t dstOffset, TextureHandle src, const TextureCopyRegion& srcRegion);
+
+		/**
+		* テクスチャ間の部分領域コピー。寸法(width/height/depth)と slice 数は srcRegion 側で決まり、
+		* dstRegion は mip / firstSlice / x,y,z(配置先)だけを使う。両者は同一フォーマットであること。
+		*/
+		void CopyTextureRegion(TextureHandle dst, const TextureCopyRegion& dstRegion, TextureHandle src, const TextureCopyRegion& srcRegion);
 
 		//------------------------------------------------------------------
 		// デバッグ・プロファイル(PIX等のツールに表示される)

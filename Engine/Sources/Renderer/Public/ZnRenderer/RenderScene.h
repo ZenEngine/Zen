@@ -4,6 +4,7 @@
 #include <ZnRenderer/SkinningFeature.h>
 #include <ZnRenderer/TerrainFeature.h>
 #include <ZnRenderer/OceanFeature.h>
+#include <ZnRenderer/FoliageFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
@@ -18,6 +19,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/AssertionMacros.h>      // Get<T> の未登録 check
 #include <ZnCore/Reflection/TypeInfo.h>  // HashReflectedName(feature 型キー)
+#include <ZnRenderCore/SamplerCache.h>
 #include <cstdint>
 #include <memory>
 #include <type_traits>
@@ -59,6 +61,8 @@ namespace zen
 		[[nodiscard]] TerrainFeature& GetTerrainFeature() const noexcept { return *_terrain; }
 		/** FFT 海洋 feature(Terrain と同型。const 経由で操作可)。 */
 		[[nodiscard]] OceanFeature& GetOceanFeature() const noexcept { return *_ocean; }
+		/** 植生散布(GPU 生成。MeshletScene のスロット範囲へ毎フレーム直書き。Foliage.md M7)。 */
+		[[nodiscard]] FoliageFeature& GetFoliageFeature() const noexcept { return *_foliage; }
 		[[nodiscard]] PointLightFeature& GetPointLightFeature() noexcept { return *_pointLights; }
 		[[nodiscard]] const PointLightFeature& GetPointLightFeature() const noexcept { return *_pointLights; }
 		[[nodiscard]] SpotLightFeature& GetSpotLightFeature() noexcept { return *_spotLights; }
@@ -106,6 +110,9 @@ namespace zen
 
 		/** マテリアルシェーダの PSO キャッシュ(RenderSystem 所有・非所有参照)。結線層が PSO を解決する口。 */
 		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() const noexcept { return _materialShaders; }
+
+		/** 動的サンプラの共有キャッシュ(RenderSystem 所有・非所有参照)。結線層がテクスチャ参照へ詰めるサンプラ index を解決する口。 */
+		[[nodiscard]] SamplerCache& GetSamplerCache() const noexcept { return _samplers; }
 
 		/** 組み込み以外の feature を追加登録する(非所有・拡張用)。 */
 		void AddFeature(IRenderFeature* feature);
@@ -207,6 +214,7 @@ namespace zen
 		std::unique_ptr<SkinningFeature> _skinning; // コンピュートスキニング(pre-skinning cache)
 		std::unique_ptr<TerrainFeature> _terrain;   // 地形(quadtree LOD + 頂点生成 CS。MeshFeature へインスタンスを積む)
 		std::unique_ptr<OceanFeature> _ocean;       // FFT 海洋(同型)
+		std::unique_ptr<FoliageFeature> _foliage;   // 植生散布(GPU 生成 → MeshletScene 範囲直書き)
 		std::unique_ptr<PointLightFeature> _pointLights;
 		std::unique_ptr<SpotLightFeature> _spotLights;
 		std::unique_ptr<DirectionalLightFeature> _directionalLights;
@@ -224,5 +232,6 @@ namespace zen
 		std::vector<OwnedFeature> _ownedFeatures{};          // 拡張 feature の所有(登録順に破棄=逆順)
 		MaterialSystem& _materials;               // 非所有(RenderSystem が所有)
 		MaterialShaderCache& _materialShaders;    // 非所有(RenderSystem が所有)
+		SamplerCache& _samplers;                  // 非所有(RenderSystem が所有)
 	};
 }

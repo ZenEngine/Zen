@@ -5,7 +5,7 @@ import ZnShaders.Shading.Brdf;
 import ZnShaders.Core.Normal; // OctEncode(プローブ深度モーメントの方向→テクセル)
 import ZnShaders.Core.Sh;     // ShBasis(SH9 基底の正典=書き側 ProbeBake/SkyLightCapture と同一順)
 
-// C++ ZnRenderer/GpuLight.h と一致(各 32B)。
+// C++ ZnRenderer/GpuLight.h と一致(Directional 32B / Point 48B / Spot 64B)。
 public struct GpuDirectionalLight
 {
     public float3 color;
@@ -18,7 +18,8 @@ public struct GpuPointLight
     public float3 color;
     public float intensity;
     public float3 position;
-    public float radius; // 減衰半径
+    public float radius;       // 減衰半径
+    public float sourceRadius; // 発光体の半径(0 = 点光源)
 };
 
 public GpuDirectionalLight LoadDirectionalLight(uint bufferIndex, uint index)
@@ -37,12 +38,13 @@ public GpuPointLight LoadPointLight(uint bufferIndex, uint index)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
     ByteAddressBuffer buffer = handle;
-    const uint base = index * 32;
+    const uint base = index * 48;
     GpuPointLight l;
     l.color = asfloat(buffer.Load3(base));
     l.intensity = asfloat(buffer.Load(base + 12));
     l.position = asfloat(buffer.Load3(base + 16));
     l.radius = asfloat(buffer.Load(base + 28));
+    l.sourceRadius = asfloat(buffer.Load(base + 32));
     return l;
 }
 
@@ -66,6 +68,7 @@ public struct GpuSpotLight
     public float3 direction; // 円錐の進行方向
     public float cosInner;
     public float cosOuter;
+    public float sourceRadius; // 発光体の半径(0 = 点光源)
 };
 
 public GpuSpotLight LoadSpotLight(uint bufferIndex, uint index)
@@ -81,6 +84,7 @@ public GpuSpotLight LoadSpotLight(uint bufferIndex, uint index)
     l.direction = asfloat(buffer.Load3(base + 32));
     l.cosInner = asfloat(buffer.Load(base + 44));
     l.cosOuter = asfloat(buffer.Load(base + 48));
+    l.sourceRadius = asfloat(buffer.Load(base + 52));
     return l;
 }
 
@@ -107,19 +111,140 @@ public float3 EvaluateDirectBrdf(float3 n, float3 v, float3 l, float nDotV, floa
 public void EvaluateDirectBrdfSplit(float3 n, float3 v, float3 l, float nDotV, float3 diffuseColor, float3 f0, float alpha,
     out float3 outDiffuse, out float3 outSpecular)
 {
+    EvaluateDirectBrdfSplitArea(n, v, l, l, 0.0, nDotV, diffuseColor, f0, alpha, outDiffuse, outSpecular);
+}
+
+/**
+* 球面積光源の鏡面用の代表点。
+*
+* 参考:
+*  - B. Karis, "Real Shading in Unreal Engine 4", SIGGRAPH 2013 Course notes(representative point とエネルギー正規化)
+*    https://cdn2.unrealengine.com/Resources/files/2013SiggraphPresentationsNotes-26915738.pdf
+*  - G. de Carpentier, K. Ishiyama, "Decima Engine: Advances in Lighting and AA", SIGGRAPH 2017 Advances in Real-Time Rendering
+*    (球面上で N·H を最大化する点を、Karis 点を初期値に Newton 1 反復で解く)
+*    https://www.guerrilla-games.com/read/decima-engine-advances-in-lighting-and-aa
+*
+* GGX のピークは H = N(N·H が最大)なので、選ぶべき代表点は「反射ベクトルに最も近い点」(Karis)ではなく
+* 「N·H を最大にする球面上の点」。両者は鏡面に近い面では一致するが、粗い面・斜め視線でずれてハイライトの
+* 位置と形が狂う。ここでは光源円錐(半角 α: sin α = r/d)の縁を φ で 1 パラメータ化し、
+*   f(φ) = N·H(φ) = (n·v + n·l(φ)) / sqrt(2 + 2 v·l(φ))
+* の停留条件 g(φ) = (n·l)'(2 + 2 v·l) − (n·v + n·l)(v·l)' = 0 を、φ0 = Karis 点 から Newton 1 反復で解く
+* (基底 T を Karis 点の接線成分に取るので φ0 = 0)。反射ベクトルが円錐の内側なら H = N が取れるので反射ベクトルそのもの。
+*
+*  toLight = 面→光源中心(非正規化)、dist = その長さ、sourceRadius = 発光体半径(0 = 点光源: 中心方向をそのまま返す)。
+* 返り値 = 鏡面評価に使う正規化ライト方向。outWiden = エネルギー正規化に使う sin α / 2(0 = 点光源)。
+*/
+public float3 SphereLightSpecularDir(float3 n, float3 v, float3 toLight, float dist, float sourceRadius, out float outWiden)
+{
+    outWiden = 0.0;
+    const float3 lc = toLight / max(dist, 1e-4); // 光源中心方向
+    if (sourceRadius <= 0.0)
+    {
+        return lc;
+    }
+    const float sinAlpha = saturate(sourceRadius / max(dist, 1e-4));
+    const float cosAlpha = sqrt(saturate(1.0 - sinAlpha * sinAlpha));
+    outWiden = 0.5 * sinAlpha;
+
+    // 反射ベクトルが光源円錐の内側 = H = N を実現できる(N·H = 1)。
+    const float3 r = reflect(-v, n);
+    if (dot(r, lc) >= cosAlpha)
+    {
+        return r;
+    }
+
+    // Karis の初期値: 反射**レイ**に最も近い球面上の点。t を 0 で下限クランプする(レイであって直線ではない:
+    // 反射方向の反対側に球があるとき、直線の最近点は面の裏側の -r 方向になり、N·H 最大化の初期値として
+    // 最悪になる。クランプすると「面から見て最も近い球面点」= 中心方向の手前側になり、Newton が正しい山へ登る)。
+    // CPU 参照(20000 ケース × 円錐縁 720 分割の総当たり)で、クランプ無しは 30% のケースで N·H が 0.01 以上不足、
+    // クランプ + Newton 1 反復で不足 p99 = 0.003(r ≤ 0.25d)/ 0.012(r ≤ 0.9d)。
+    const float3 centerToRay = max(dot(toLight, r), 0.0) * r - toLight;
+    const float3 karis = normalize(toLight + centerToRay * saturate(sourceRadius / max(length(centerToRay), 1e-4)));
+
+    // 円錐の縁 l(φ) = cosα·lc + sinα·(cosφ·T + sinφ·B)。T = Karis 点の接線成分(φ0 = 0)。
+    float3 tangent = karis - dot(karis, lc) * lc;
+    const float tangentLen = length(tangent);
+    if (tangentLen < 1e-4)
+    {
+        return karis; // 反射レイが中心軸上(縁のどこでも同値)。
+    }
+    tangent /= tangentLen;
+    const float3 bitangent = cross(lc, tangent);
+
+    const float nv = dot(n, v);
+    const float nLc = dot(n, lc);
+    const float vLc = dot(v, lc);
+    const float nT = dot(n, tangent);
+    const float nB = dot(n, bitangent);
+    const float vT = dot(v, tangent);
+    const float vB = dot(v, bitangent);
+
+    // φ = 0 での各量(cos0 = 1, sin0 = 0)。
+    const float nl = cosAlpha * nLc + sinAlpha * nT;   // n·l
+    const float vl = cosAlpha * vLc + sinAlpha * vT;   // v·l
+    const float nl1 = sinAlpha * nB;                   // d(n·l)/dφ
+    const float vl1 = sinAlpha * vB;                   // d(v·l)/dφ
+    const float nl2 = -sinAlpha * nT;                  // d²(n·l)/dφ²
+    const float vl2 = -sinAlpha * vT;                  // d²(v·l)/dφ²
+    const float a = nv + nl;
+    const float b = 2.0 + 2.0 * vl;
+    const float g = nl1 * b - a * vl1;
+    const float g1 = nl2 * b + nl1 * vl1 - a * vl2;
+
+    // Newton 1 反復(g' ≈ 0 = 停留点付近 or 退化: 初期値のまま)。ステップは ±1 rad に抑える(発散防止)。
+    float phi = 0.0;
+    if (abs(g1) > 1e-6)
+    {
+        phi = clamp(-g / g1, -1.0, 1.0);
+    }
+    const float3 refined = cosAlpha * lc + sinAlpha * (cos(phi) * tangent + sin(phi) * bitangent);
+
+    // Newton が悪化させた場合(非凸・大ステップ)は初期値へ戻す。
+    const float3 hKaris = normalize(v + karis);
+    const float3 hRefined = normalize(v + refined);
+    return dot(n, hRefined) >= dot(n, hKaris) ? refined : karis;
+}
+
+/**
+* 球面積光源の GGX エネルギー正規化(Karis 2013)。代表点法はローブを動かすだけで積分エネルギーが増えるため、
+* 分布を widen(alpha' = saturate(alpha + widen)、widen = sin α / 2 ≈ r/(2d))して (alpha / alpha')² で落とす。widen = 0 で 1(点光源)。
+*/
+public float SphereLightEnergy(float alpha, float widen)
+{
+    if (widen <= 0.0)
+    {
+        return 1.0;
+    }
+    const float alphaPrime = saturate(alpha + widen);
+    const float ratio = alpha / max(alphaPrime, 1e-4);
+    return ratio * ratio;
+}
+
+/**
+* 面光源対応の分割評価: 拡散は光源中心方向 l(球の立体角は小さいので Lambert は中心で十分)、
+* 鏡面は代表点方向 lSpec とエネルギー正規化(widen)。widen = 0 / lSpec = l で点光源と同じ。
+*/
+public void EvaluateDirectBrdfSplitArea(float3 n, float3 v, float3 l, float3 lSpec, float widen, float nDotV,
+    float3 diffuseColor, float3 f0, float alpha, out float3 outDiffuse, out float3 outSpecular)
+{
     outDiffuse = 0.0;
     outSpecular = 0.0;
     const float nDotL = saturate(dot(n, l));
-    if (nDotL <= 0.0)
+    const float nDotLs = saturate(dot(n, lSpec));
+    if (nDotL <= 0.0 && nDotLs <= 0.0)
     {
         return;
     }
-    const float3 h = normalize(v + l);
-    const float nDotH = saturate(dot(n, h));
-    const float lDotH = saturate(dot(l, h));
-
-    outSpecular = SpecularD(alpha, nDotH) * SpecularV(alpha, nDotV, nDotL) * SpecularF(f0, lDotH) * nDotL;
     outDiffuse = diffuseColor * Diffuse() * nDotL;
+    if (nDotLs <= 0.0)
+    {
+        return;
+    }
+    const float3 h = normalize(v + lSpec);
+    const float nDotH = saturate(dot(n, h));
+    const float lDotH = saturate(dot(lSpec, h));
+    outSpecular = SpecularD(alpha, nDotH) * SpecularV(alpha, nDotV, nDotLs) * SpecularF(f0, lDotH) * nDotLs
+        * SphereLightEnergy(alpha, widen);
 }
 
 // 放射照度 SH9 の評価(SkyLightCapture.slang の ShBasis と同一基底)。バッファ内の任意オフセット
@@ -143,6 +268,29 @@ public float3 EvaluateIrradianceShAt(uint bufferIndex, uint byteOffset, float3 n
 public float3 EvaluateIrradianceSh(uint bufferIndex, float3 n)
 {
     return EvaluateIrradianceShAt(bufferIndex, 0, n);
+}
+
+/**
+* 立体角平均の放射輝度(= (1/4π)∫L dω)。参加媒質の等方 in-scatter に使う入力。
+*
+* 係数は cosine 畳み込み(バンド 0 の畳み込み係数 = π)と 1/π を焼き込み済みなので、バンド 0 の
+* 格納値は放射輝度 SH のバンド 0 係数そのもの。全球平均は c0 × Y0 で得られる。
+* EvaluateIrradianceSh(方向) は入射角の余弦で重み付けした面向けの量なので、体積散乱には使えない
+* (一様な半球の空で 2 倍の過小評価になり、空の角度分布によってずれ幅も変わる)。
+*/
+public float3 IsotropicRadianceShAt(uint bufferIndex, uint byteOffset)
+{
+    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
+    ByteAddressBuffer sh = handle;
+
+    float y[9];
+    ShBasis(float3(0.0, 1.0, 0.0), y); // y[0] = Y0(方向に依らない定数)
+    return max(asfloat(sh.Load4(byteOffset).xyz) * y[0], 0.0);
+}
+
+public float3 IsotropicRadianceSh(uint bufferIndex)
+{
+    return IsotropicRadianceShAt(bufferIndex, 0);
 }
 
 /**

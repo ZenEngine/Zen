@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/GpuMaterial.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
@@ -11,6 +12,20 @@
 namespace zen
 {
 	class RenderGraph;
+	class RenderGraphBuilder;
+
+	/**
+	* 1 つの RenderGraph における共有マテリアルバッファの参照(追跡ハンドル + bindless SRV index)。
+	* パス構築側は `MaterialSystem::GraphRef(graph)` で取り、builder の setup で
+	* `DeclareMaterialBufferRead(builder, ref)` を呼んでから index をシェーダへ渡す。
+	* 未登録(バッファ無し)なら handle は無効・srvIndex は InvalidBindlessIndex。
+	*/
+	struct MaterialBufferRef final
+	{
+		RGBufferHandle handle{};
+		uint32_t srvIndex{ rhi::InvalidBindlessIndex };
+		[[nodiscard]] bool IsValid() const noexcept { return handle.IsValid(); }
+	};
 
 	/**
 	* 共有マテリアルパラメータバッファ(bindless raw SRV)の所有者。
@@ -29,6 +44,18 @@ namespace zen
 	* **Flush は読みパス(G-Buffer/resolve/PT)より前に、フレームの各 graph 構築の先頭で呼ぶこと**
 	* (RenderPipeline が呼ぶ)。差分ゼロならパスは積まれない(2 ビュー目以降は自然に no-op)。
 	* staging リングは MaxFramesInFlight 本(BeginFrame のフェンスがスロット再利用の完了を保証)。
+	*
+	* **RenderGraph 依存(順序づけ)**: 読み手は bindless index で直読みするが、upload copy(CopyDst)
+	* との順序は graph に宣言しないと張られない(未宣言だと CopyDst→SRV 遷移がグラフ末尾のエピローグまで
+	* 遅れ、追記したフレームの描画がコピー中のバッファを読む)。契約は TGpuSceneArray と同じ:
+	*   - バッファの追跡ハンドルは `TrackedHandle(graph)`(**1 グラフ 1 import**。二重 import は
+	*     RenderGraph が検出せず追跡状態が割れるため、グラフ ID で 1 回に抑える)。
+	*   - 自前でパスを積む読み手(VisBuffer ラスタ/リゾルブ・パストレーサ・植生ベイク)は setup で
+	*     `DeclareMaterialBufferRead(builder, GraphRef(graph))` を呼ぶ(async compute でも wait edge が張られる)。
+	*   - draw list 経由の読み手(G-Buffer/影/速度/ピッキング/半透明/水/ワイヤ…= DrawPacket に index を
+	*     焼き込み多数のノードが実行する)は個別宣言が現実的でないため、Flush が copy 直後に
+	*     **順序づけ専用パス `MaterialUploadPublish`**(Read(kSteadyAccess) + SideEffect)を積み、
+	*     同一キュー上で後続の全パスより前に CopyDst→SRV 遷移を確定させる。
 	*
 	* 再生成で SRV index は変わりうるため、**消費者は index をキャッシュせず BufferSrvIndex() を
 	* record 時に毎回 pull すること**(MeshFeature がそうしている。stale index は無効 descriptor →
@@ -59,6 +86,18 @@ namespace zen
 		[[nodiscard]] uint32_t BufferSrvIndex() const;
 
 		/**
+		* このグラフでの永続バッファの追跡ハンドル(1 グラフ 1 import)。Flush の copy と読み手の
+		* `builder.Read` の両方がこれを使う。バッファ未生成(未 Flush)なら無効ハンドル。
+		*/
+		[[nodiscard]] RGBufferHandle TrackedHandle(RenderGraph& graph) const;
+
+		/** 追跡ハンドル + SRV index の組(パス構築時に取り、setup で DeclareMaterialBufferRead へ渡す)。 */
+		[[nodiscard]] MaterialBufferRef GraphRef(RenderGraph& graph) const
+		{
+			return MaterialBufferRef{ .handle = TrackedHandle(graph), .srvIndex = BufferSrvIndex() };
+		}
+
+		/**
 		* 既定(fallback)マテリアルのパラメータオフセット。上書きマテリアルを持たない slot はこれで描く。
 		* 合成ルート(EngineLoop)が dev/既定マテリアルを Register した際にセットする。
 		* 消費者(RenderSceneBinder)は使用時に読む(初期化順序に依存しない)。
@@ -76,11 +115,23 @@ namespace zen
 		rhi::Device& _device;
 		std::vector<std::byte> _blob{};    // CPU 正本(append-only)
 		rhi::BufferHandle _buffer{};       // DEFAULT ヒープ常駐(GpuOnly)
-		rhi::PipelineAccess _bufferAccess{ rhi::PipelineAccess::Undefined }; // graph import 用の現在アクセス
+		mutable rhi::PipelineAccess _bufferAccess{ rhi::PipelineAccess::Undefined }; // graph import 用の現在アクセス(TrackedHandle が更新)
 		size_t _capacityBytes{ 0 };        // 確保済み容量(bytes)。within なら追記分コピーのみ
 		size_t _uploadedBytes{ 0 };        // Flush 済みバイト数(= 次回コピーの開始オフセット)
 		Staging _staging[rhi::MaxFramesInFlight]{};
 		uint32_t _stagingCursor{ 0 };
 		uint32_t _fallbackParamOffset{ 0 }; // 既定マテリアル(未セット時は先頭ブロック)
+		mutable uint64_t _trackedGraphId{ 0 };   // 0 = 未追跡(RenderGraph::Id は 1 始まり)
+		mutable RGBufferHandle _trackedHandle{}; // _trackedGraphId のグラフでのみ有効
 	};
+
+	/**
+	* 共有マテリアルバッファの読みをパスへ宣言し、シェーダへ渡す SRV index を返す。
+	* 宣言するアクセスは常に定常読みマスク(SrvCompute|SrvNonPixel|SrvPixel = import の finalAccess と同じ)。
+	* 読み手ごとに部分集合を宣言すると RenderGraph が「宣言どおりの状態」へ毎フレーム遷移して
+	* Srv→Srv のグローバルバリアが往復で出るため、マスクは固定にする(グラフィックスキュー限定。
+	* async compute で読む場合は SrvPixel が非互換なので別途 compute 用マスクを切る)。
+	* ref が無効(バッファ未生成)なら宣言せず InvalidBindlessIndex を返す。
+	*/
+	ZNRENDERER_API uint32_t DeclareMaterialBufferRead(RenderGraphBuilder& builder, const MaterialBufferRef& ref);
 }

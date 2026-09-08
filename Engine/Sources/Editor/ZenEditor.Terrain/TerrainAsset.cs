@@ -12,7 +12,7 @@ namespace ZenEditor.Core.Assets
         Png16 = 2, // PNG(16bit グレー推奨。8bit も可)
     }
 
-    /// <summary>地表マテリアル層(≤4)。テクスチャ参照は ImportMap の Hard 参照として機械生成される。</summary>
+    /// <summary>地表マテリアル層(≤16)。テクスチャ参照は ImportMap の Hard 参照として機械生成される。</summary>
     public sealed class TerrainLayer
     {
         [ZnProperty] public AssetId<Texture2DAsset> Albedo { get; set; }
@@ -21,6 +21,14 @@ namespace ZenEditor.Core.Assets
         [ZnProperty] public AssetId<Texture2DAsset> Arm { get; set; }
         [ZnProperty] public float TilingMeters { get; set; } = 4.0f;
         [ZnProperty] public float HeightBlendSharpness { get; set; } = 0.2f;
+        /// <summary>被覆ルール(TerrainSurfaceComposite.md §2.3)。傾斜 [Start, End] 度の範囲でこの層を自動的に重ねる。</summary>
+        [ZnProperty] public float CoverageSlopeStartDeg { get; set; } = 0.0f;
+        [ZnProperty] public float CoverageSlopeEndDeg { get; set; } = 90.0f;
+        /// <summary>高度 [Start, End] m の範囲(Start == End は高度条件なし)。</summary>
+        [ZnProperty] public float CoverageHeightStart { get; set; } = 0.0f;
+        [ZnProperty] public float CoverageHeightEnd { get; set; } = 0.0f;
+        /// <summary>手塗り ID に対する強さ(0 = 無効。既定)。</summary>
+        [ZnProperty] public float CoverageStrength { get; set; } = 0.0f;
     }
 
     /// <summary>

@@ -306,13 +306,35 @@ namespace zen
 				{
 					WriteField(w, field, withLayout, instance);
 				}
+				w.EndArray();
+				w.EndField();
+
+				// 継承フィールドの既定値上書き: 派生クラスのコンストラクタが基底の初期化子を書き換える場合
+				// (例 DirectionalLightComponent が LightComponent::_intensity を 100000 にする)、基底 record の
+				// "default" だけではエディタ側の新規作成値が基底のまま(太陽が照度 1)になる。派生の既定構築
+				// インスタンスから継承フィールドを読み、"inheritedDefaults" として出力する(読み手は最派生を優先)。
+				if (instance != nullptr && type.GetSuper() != nullptr)
+				{
+					w.BeginField(u8"inheritedDefaults");
+					w.BeginArray();
+					for (const TypeInfo* super{ type.GetSuper() }; super != nullptr; super = super->GetSuper())
+					{
+						for (const ReflectedField& field : super->GetFields())
+						{
+							if (HasEmittableDefault(field.type.kind))
+							{
+								WriteField(w, field, false, instance);
+							}
+						}
+					}
+					w.EndArray();
+					w.EndField();
+				}
 				if (instance != nullptr)
 				{
 					type.DestructAt(instance);
 					::operator delete(instance, std::align_val_t{ type.GetAlignment() });
 				}
-				w.EndArray();
-				w.EndField();
 			}
 
 			w.EndObject();

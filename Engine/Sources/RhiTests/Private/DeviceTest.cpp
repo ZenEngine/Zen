@@ -1,4 +1,4 @@
-#include "RhiTestFixture.h"
+﻿#include "RhiTestFixture.h"
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
 
@@ -27,6 +27,138 @@ namespace zen::test
 		EXPECT_EQ(stored.width, 64u);
 		EXPECT_EQ(stored.height, 64u);
 
+		Device().DestroyTexture(texture);
+	}
+
+	// DeferUntilRetired: 投入済み GPU 作業の完了後(WaitIdle 内)に呼ばれ、登録直後には呼ばれない。
+	TEST_F(RhiTest, DeferUntilRetiredRunsAfterGpuCompletion)
+	{
+		// 何か GPU 作業を投入しておく(フェンス値を進める)。
+		SubmitAndWait(rhi::CommandQueueType::Graphics, [](rhi::CommandContext&) {});
+
+		int callCount{ 0 };
+		int* const counter{ &callCount };
+		Device().DeferUntilRetired([counter] { ++*counter; });
+		EXPECT_EQ(callCount, 0);
+
+		// 複数登録は登録順に呼ばれる。
+		int order[2]{ -1, -1 };
+		int* const orderPtr{ order };
+		Device().DeferUntilRetired([orderPtr, counter] { orderPtr[0] = (*counter)++; });
+		Device().DeferUntilRetired([orderPtr, counter] { orderPtr[1] = (*counter)++; });
+
+		Device().WaitIdle();
+		EXPECT_EQ(callCount, 3);
+		EXPECT_EQ(order[0], 1);
+		EXPECT_EQ(order[1], 2);
+
+		// 空のコールバックは無視される(クラッシュしない)。
+		Device().DeferUntilRetired(rhi::GpuRetireCallback{});
+		Device().WaitIdle();
+	}
+
+	// 開いている(未提出の)コンテキストがある間に登録した回収は、そのコンテキストの提出が完了するまで
+	// 回収されない(以前は「提出済みの最後のフェンス」で判定され、記録中の参照を守れなかった穴の回帰テスト)。
+	TEST_F(RhiTest, DeferUntilRetiredWaitsForOpenContextSubmission)
+	{
+		// 先に何か提出して、提出済みフェンスが「完了済み」の状態を作る。
+		SubmitAndWait(rhi::CommandQueueType::Graphics, [](rhi::CommandContext&) {});
+
+		rhi::CommandContext* open{ Device().AcquireContext(rhi::CommandQueueType::Graphics) };
+		int callCount{ 0 };
+		int* const counter{ &callCount };
+		Device().DeferUntilRetired([counter] { ++*counter; });
+
+		// 未提出のまま BeginFrame(遅延破棄処理を走らせる)→ まだ呼ばれない(リタイア値 = 次の Signal 値)。
+		Device().BeginFrame();
+		EXPECT_EQ(callCount, 0);
+
+		// 提出して完了を待つ → 回収される。
+		rhi::CommandContext* contexts[]{ open };
+		Device().WaitCpu(Device().GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+		Device().WaitIdle();
+		EXPECT_EQ(callCount, 1);
+	}
+
+	// 回収リングの成長と FIFO: 多数の破棄を積んでも順序どおりに全件回収され、リークもクラッシュもしない。
+	TEST_F(RhiTest, RetireRingGrowsAndDrainsInOrder)
+	{
+		std::vector<int> order;
+		order.reserve(300);
+		std::vector<int>* const orderPtr{ &order };
+		for (int i{ 0 }; i < 300; ++i)
+		{
+			const rhi::BufferHandle buffer{ Device().CreateBuffer({ .sizeInBytes = 256,
+				.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess }) };
+			Device().DestroyBuffer(buffer); // 資源項目リング(リソース + SRV + UAV = 3 件/回)
+			Device().DeferUntilRetired([orderPtr, i] { orderPtr->push_back(i); });
+		}
+		Device().WaitIdle();
+		ASSERT_EQ(order.size(), 300u);
+		for (int i{ 0 }; i < 300; ++i)
+		{
+			EXPECT_EQ(order[static_cast<size_t>(i)], i);
+		}
+	}
+
+	// 型付きトランジェント配列: CPU ポインタは要素型、GPU VA は整列、count と SizeInBytes が一致。
+	TEST_F(RhiTest, AllocateTransientArrayTyped)
+	{
+		struct Item { float position[3]; uint32_t id; };
+		static_assert(sizeof(Item) == 16);
+
+		const rhi::TTransientArray<Item> items{ rhi::AllocateTransientArray<Item>(Device(), 5) };
+		ASSERT_TRUE(items.IsValid());
+		EXPECT_EQ(items.count, 5u);
+		EXPECT_EQ(items.SizeInBytes(), 80u);
+		EXPECT_EQ(items.gpu % 16, 0u);
+		EXPECT_EQ(items.GpuAddressOf(2), items.gpu + 32);
+		EXPECT_NE(items.srvIndex, rhi::InvalidBindlessIndex);
+		for (uint32_t i{ 0 }; i < items.count; ++i)
+		{
+			items[i].id = i;
+		}
+		EXPECT_EQ(items.cpu[4].id, 4u);
+
+		// 型無し表現へ戻せる(既存 API との橋渡し)。
+		const rhi::TransientAllocation raw{ items.AsAllocation() };
+		EXPECT_EQ(raw.cpuAddress, static_cast<void*>(items.cpu));
+		EXPECT_EQ(raw.gpuAddress, items.gpu);
+		EXPECT_EQ(raw.offsetInBytes, items.offsetInBytes);
+
+		// root CBV 用に 256 整列を要求できる。
+		const rhi::TTransientArray<Item> constants{ rhi::AllocateTransientArray<Item>(Device(), 1, 256) };
+		EXPECT_EQ(constants.gpu % 256, 0u);
+	}
+
+	TEST_F(RhiTest, NativeResourceAccessors)
+	{
+		// アップスケーラ SDK 等の外部ライブラリ向け: ハンドル → ID3D12Resource(所有は RHI のまま)と、宣言アクセス → レイアウト。
+		rhi::TextureCreateDesc desc{};
+		desc.width = 64;
+		desc.height = 32;
+		desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::RenderTarget;
+		const rhi::TextureHandle texture{ Device().CreateTexture(desc) };
+		ID3D12Resource* const native{ Device().GetD3D12Resource(texture) };
+		ASSERT_NE(native, nullptr);
+		const D3D12_RESOURCE_DESC nativeDesc{ native->GetDesc() };
+		EXPECT_EQ(nativeDesc.Width, 64u);
+		EXPECT_EQ(nativeDesc.Height, 32u);
+
+		rhi::BufferDesc bufferDesc{};
+		bufferDesc.sizeInBytes = 256;
+		bufferDesc.usage = rhi::BufferUsage::ShaderResource;
+		const rhi::BufferHandle buffer{ Device().CreateBuffer(bufferDesc) };
+		ID3D12Resource* const nativeBuffer{ Device().GetD3D12Resource(buffer) };
+		ASSERT_NE(nativeBuffer, nullptr);
+		EXPECT_EQ(nativeBuffer->GetDesc().Width, 256u);
+
+		EXPECT_EQ(rhi::Device::GetD3D12BarrierLayout(rhi::PipelineAccess::Rtv), D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+		EXPECT_EQ(rhi::Device::GetD3D12BarrierLayout(rhi::PipelineAccess::UavCompute), D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS);
+		EXPECT_EQ(rhi::Device::GetD3D12BarrierLayout(rhi::PipelineAccess::Undefined), D3D12_BARRIER_LAYOUT_UNDEFINED);
+
+		Device().DestroyBuffer(buffer);
 		Device().DestroyTexture(texture);
 	}
 

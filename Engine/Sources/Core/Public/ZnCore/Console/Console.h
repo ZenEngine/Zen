@@ -61,7 +61,14 @@ namespace zen
 	class ZNCORE_API ICVar
 	{
 	public:
-		virtual ~ICVar() = default;
+		/**
+		* デストラクタで登録簿から自分を外す(登録はコンストラクタ)= オブジェクトの寿命と登録が一致する。
+		* プラグイン DLL が静的初期化の後にアンロードされても登録簿にぶら下がりポインタが残らない。
+		*/
+		virtual ~ICVar();
+
+		ICVar(const ICVar&) = delete;
+		ICVar& operator=(const ICVar&) = delete;
 
 		[[nodiscard]] const char8_t* GetName() const noexcept { return _name; }
 		[[nodiscard]] const char8_t* GetHelp() const noexcept { return _help; }
@@ -170,6 +177,11 @@ namespace zen
 		using Callback = InplaceFunction<void(zen::Span<const StringView> args)>;
 
 		ConsoleCommand(const char8_t* name, const char8_t* help, Callback callback);
+		/** 登録簿から自分を外す(ICVar と同じ寿命規約)。 */
+		~ConsoleCommand();
+
+		ConsoleCommand(const ConsoleCommand&) = delete;
+		ConsoleCommand& operator=(const ConsoleCommand&) = delete;
 
 		[[nodiscard]] const char8_t* GetName() const noexcept { return _name; }
 		[[nodiscard]] const char8_t* GetHelp() const noexcept { return _help; }
@@ -189,6 +201,12 @@ namespace zen
 
 		void RegisterCVar(ICVar* cvar);
 		void RegisterCommand(ConsoleCommand* command);
+		/** 登録解除(ICVar/ConsoleCommand のデストラクタから呼ばれる。未登録は無視)。 */
+		void UnregisterCVar(ICVar* cvar);
+		void UnregisterCommand(ConsoleCommand* command);
+
+		[[nodiscard]] size_t CVarCount() const noexcept { return _cvars.size(); }
+		[[nodiscard]] size_t CommandCount() const noexcept { return _commands.size(); }
 
 		[[nodiscard]] ICVar* FindCVar(StringView name) const;
 		[[nodiscard]] ConsoleCommand* FindCommand(StringView name) const;

@@ -1,4 +1,4 @@
-#include <ZnRhi/D3D12/DeviceD3D12.h>
+﻿#include <ZnRhi/D3D12/DeviceD3D12.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/SwapChainD3D12.h>
@@ -8,6 +8,7 @@
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/Paths.h>
 #include <cstdio>
 #include <filesystem>
@@ -35,6 +36,57 @@ namespace zen::rhi
 	{
 		constexpr uint8_t NumQueues{ static_cast<uint8_t>(CommandQueueType::Count) };
 		constexpr uint64_t TransientChunkSize{ 16 * 1024 * 1024 };
+
+		/**
+		* D3D12MA 経由でリソースを確保する(旧 CreateCommittedResource3 経路の共通化)。
+		* D3D12MA がヒープタイプ別の既定プール(64MB ブロック)へサブアロケートし、大きいものだけ専用ヒープになる
+		* (1 リソース = 1 ヒープだった committed に比べ、生成コストと 64KB 粒度の無駄が減る)。
+		* 成功時は allocation と resource の両方を受け取る。両方の参照を手放して初めてメモリが解放される
+		* (遅延解放エントリには両方を積むこと)。
+		*/
+		[[nodiscard]] HRESULT AllocateResource(
+			D3D12MA::Allocator& allocator,
+			D3D12_HEAP_TYPE heapType,
+			const D3D12_RESOURCE_DESC1& resourceDesc,
+			D3D12_BARRIER_LAYOUT initialLayout,
+			const D3D12_CLEAR_VALUE* clearValue,
+			const char8_t* debugName,
+			TRefCountPtr<D3D12MA::Allocation>& outAllocation,
+			TRefCountPtr<ID3D12Resource>& outResource)
+		{
+			D3D12MA::ALLOCATION_DESC allocationDesc{};
+			allocationDesc.Flags = D3D12MA::ALLOCATION_FLAG_NONE;
+			allocationDesc.HeapType = heapType;
+			allocationDesc.ExtraHeapFlags = D3D12_HEAP_FLAG_NONE;
+
+			outAllocation = nullptr;
+			outResource = nullptr;
+			const HRESULT hr{ allocator.CreateResource3(
+				&allocationDesc,
+				&resourceDesc,
+				initialLayout,
+				clearValue,
+				0,
+				nullptr,
+				outAllocation.GetInitAddress(),
+				IID_PPV_ARGS(outResource.GetInitAddress())) };
+			if (FAILED(hr))
+			{
+				return hr;
+			}
+
+			// リソース名は DRED/PIX 用、Allocation 名は D3D12MA の統計 JSON(BuildStatsString)用。
+			d3d12::SetDebugObjectName(outResource.Get(), debugName);
+			if (debugName)
+			{
+				const TStringCast<wchar_t> wideName{ StrCast<wchar_t>(debugName) };
+				if (wideName.IsValid())
+				{
+					outAllocation->SetName(wideName.Get());
+				}
+			}
+			return hr;
+		}
 
 		/**
 		* PSO サブオブジェクトストリームの 1 要素(型タグ + 値。各要素は void* 境界に整列する)。
@@ -250,7 +302,8 @@ namespace zen::rhi
 							.cpuAddress = chunk.cpuBase + alignedOffset,
 							.gpuAddress = chunk.gpuBase + alignedOffset,
 							.srvIndex = chunk.srvIndex,
-							.offsetInBytes = static_cast<uint32_t>(alignedOffset)
+							.offsetInBytes = static_cast<uint32_t>(alignedOffset),
+							.buffer = chunk.buffer
 						};
 					}
 					// CAS 失敗 = oldOffset が更新されている → 再計算
@@ -267,7 +320,6 @@ namespace zen::rhi
 
 			const uint64_t chunkSize{ (std::max)(TransientChunkSize, sizeInBytes) };
 
-			const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_UPLOAD };
 			const D3D12_RESOURCE_DESC1 bufferDesc
 			{
 				.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -284,16 +336,16 @@ namespace zen::rhi
 			};
 
 			auto chunk{ std::make_unique<Chunk>() };
-			[[maybe_unused]] const HRESULT hr{ device.GetD3D12Device()->CreateCommittedResource3(
-				&heapProps,
-				D3D12_HEAP_FLAG_NONE,
-				&bufferDesc,
+			// 記録スレッドから呼ばれるが、D3D12MA::Allocator は内部同期済み(SINGLETHREADED フラグは使っていない)。
+			[[maybe_unused]] const HRESULT hr{ AllocateResource(
+				*device.GetAllocator(),
+				D3D12_HEAP_TYPE_UPLOAD,
+				bufferDesc,
 				D3D12_BARRIER_LAYOUT_UNDEFINED, // バッファにレイアウトはない。
 				nullptr,
-				nullptr,
-				0,
-				nullptr,
-				IID_PPV_ARGS(chunk->resource.GetInitAddress())) };
+				u8"TransientAllocatorChunk",
+				chunk->allocation,
+				chunk->resource) };
 			ZEN_ASSERT(SUCCEEDED(hr));
 
 			void* mapped{ nullptr };
@@ -302,7 +354,6 @@ namespace zen::rhi
 			chunk->gpuBase = chunk->resource->GetGPUVirtualAddress();
 			chunk->size = chunkSize;
 			chunk->offset.store(0, std::memory_order::relaxed); // 確保はループ先頭の CAS 経路で行う
-			d3d12::SetDebugObjectName(chunk->resource.Get(), u8"TransientAllocatorChunk");
 
 			// チャンク全体を見るraw SRV。シェーダがトランジェントメモリを
 			// ByteAddressBufferとして読めるようにする(頂点プリング等)。
@@ -324,6 +375,11 @@ namespace zen::rhi
 				device.GetD3D12Device()->CreateShaderResourceView(chunk->resource.Get(), &srvDesc,
 					device.GetBindlessResourceHeap().GetCpuHandle(chunk->srvIndex));
 			}
+			// チャンクをバッファハンドルとしても公開する(トランジェント確保をコピー元に使うため。
+			// 由来: NoGraphicsAPI の copy_memory_to_texture が GpuRange = 任意のアドレス範囲を受ける設計。
+			// D3D12 のコピーは ID3D12Resource を要求するため、Zen はチャンク単位でハンドルを与える形で同じ使い勝手を得る)。
+			// ハンドルプールは資源所有スレッド専用なので、成長は mutex 下でもスレッドを検証する。
+			chunk->buffer = device.RegisterTransientChunk(chunk->resource.Get(), chunkSize, chunk->srvIndex, chunk->cpuBase);
 
 			_chunks[chunkCount] = std::move(chunk);
 			_chunkCount.store(chunkCount + 1, std::memory_order::release); // 公開(以後の acquire 読みで可視)
@@ -446,6 +502,34 @@ namespace zen::rhi
 			return ResultCode::Failure;
 		}
 
+		// GPU メモリアロケータ(D3D12MA)。旧 committed 経路(バッファ/テクスチャ/加速構造/readback/トランジェント)は
+		// すべてこれを通す。CreateHeap + Placed(RenderGraph のエイリアシング)は従来どおり生の ID3D12Heap。
+		//   - DEFAULT_POOLS_NOT_ZEROED: 既定プールのヒープを CREATE_NOT_ZEROED で作る(生成コスト削減。
+		//     中身は discard/clear/upload してから使う契約なので問題ない)。
+		//   - MSAA_TEXTURES_ALWAYS_COMMITTED: MSAA は 4MB 整列が必要なので専用ヒープにし、既定プール(64KB 整列)の
+		//     断片化を避ける。
+		{
+			D3D12MA::ALLOCATOR_DESC allocatorDesc{};
+			allocatorDesc.Flags = static_cast<D3D12MA::ALLOCATOR_FLAGS>(
+				D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED | D3D12MA::ALLOCATOR_FLAG_MSAA_TEXTURES_ALWAYS_COMMITTED);
+			allocatorDesc.pDevice = _device.Get();
+			allocatorDesc.PreferredBlockSize = 0; // 既定(64MB)
+			// D3D12MA の CPU 側メタデータ(ブロック/アロケーション管理構造)を Zen の Memory::Allocate(Tag::Rhi)へ向ける。
+			// アロケータより長生きする必要があるので静的記憶域に置く。
+			static const D3D12MA::ALLOCATION_CALLBACKS allocationCallbacks
+			{
+				.pAllocate = [](size_t size, size_t alignment, void*) -> void* { return Memory::Allocate(size, alignment, Memory::Tag::Rhi); },
+				.pFree = [](void* pointer, void*) { Memory::Deallocate(pointer); },
+				.pPrivateData = nullptr
+			};
+			allocatorDesc.pAllocationCallbacks = &allocationCallbacks;
+			allocatorDesc.pAdapter = _adapter.Get(); // Budget(QueryVideoMemoryInfo)用
+			if (FAILED(D3D12MA::CreateAllocator(&allocatorDesc, _allocator.GetInitAddress())))
+			{
+				return ResultCode::Failure;
+			}
+		}
+
 		// DXR Tier 1.1(インライン RayQuery)。機能フロアには含めない(非対応 GPU でもレイトレ以外は動く)。
 		{
 			D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
@@ -516,7 +600,6 @@ namespace zen::rhi
 				return ResultCode::Failure;
 			}
 
-			const D3D12_HEAP_PROPERTIES readbackHeapProps{ .Type = D3D12_HEAP_TYPE_READBACK };
 			const D3D12_RESOURCE_DESC1 readbackDesc
 			{
 				.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -531,22 +614,19 @@ namespace zen::rhi
 				.Flags = D3D12_RESOURCE_FLAG_NONE,
 				.SamplerFeedbackMipRegion = {}
 			};
-			// バッファにレイアウトはない。レガシーAPIにInitialStateを渡すと無視され警告が出るため、
-			// 他のバッファ生成と同じくEnhanced Barriers版で作る。
-			if (FAILED(_device->CreateCommittedResource3(
-				&readbackHeapProps,
-				D3D12_HEAP_FLAG_NONE,
-				&readbackDesc,
+			// バッファにレイアウトはない。他のバッファ生成と同じく D3D12MA(Enhanced Barriers 版)で作る。
+			if (FAILED(AllocateResource(
+				*_allocator.Get(),
+				D3D12_HEAP_TYPE_READBACK,
+				readbackDesc,
 				D3D12_BARRIER_LAYOUT_UNDEFINED,
 				nullptr,
-				nullptr,
-				0,
-				nullptr,
-				IID_PPV_ARGS(_timestampReadback.GetInitAddress()))))
+				u8"TimestampReadback",
+				_timestampReadbackAllocation,
+				_timestampReadback)))
 			{
 				return ResultCode::Failure;
 			}
-			d3d12::SetDebugObjectName(_timestampReadback.Get(), u8"TimestampReadback");
 
 			void* mapped{ nullptr };
 			_timestampReadback->Map(0, nullptr, &mapped);
@@ -706,11 +786,28 @@ namespace zen::rhi
 
 		ProcessDeferredReleases();
 
+		// D3D12MA にフレーム番号を通知する(Budget の QueryVideoMemoryInfo 再取得はこれを契機に間引かれる)。
+		_allocator->SetCurrentFrameIndex(static_cast<UINT>(_frameCount));
 		CheckVideoMemoryBudget();
 	}
 
 	bool DeviceD3D12::QueryLocalVideoMemory(uint64_t& outBudgetBytes, uint64_t& outUsageBytes) const
 	{
+		if (_allocator)
+		{
+			// D3D12MA の Budget は IDXGIAdapter3::QueryVideoMemoryInfo(LOCAL)をキャッシュしたもの
+			// (UMA では非ローカルも同じセグメントに畳まれる)。
+			D3D12MA::Budget localBudget{};
+			_allocator->GetBudget(&localBudget, nullptr);
+			if (localBudget.BudgetBytes != 0)
+			{
+				outBudgetBytes = localBudget.BudgetBytes;
+				outUsageBytes = localBudget.UsageBytes;
+				return true;
+			}
+		}
+
+		// アロケータ生成前/Budget 未取得時のフォールバック。
 		DXGI_QUERY_VIDEO_MEMORY_INFO info{};
 		if (_adapter == nullptr
 			|| FAILED(_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
@@ -743,6 +840,8 @@ namespace zen::rhi
 					u8"GPU リソースがシステムメモリへ退避され描画が著しく低速化します"
 					u8"(レンダー解像度/作業セットを下げるか、他アプリの VRAM を解放してください)。",
 					usage / kMB, budget / kMB, (usage - budget) / kMB);
+				// 何が食っているかの内訳(ヒープタイプ別)を併記する。
+				LogVideoMemoryStatistics();
 				_lastVideoMemoryWarnFrame = _frameCount;
 			}
 		}
@@ -753,8 +852,63 @@ namespace zen::rhi
 		_videoMemoryOverBudget = overBudget;
 	}
 
+	void DeviceD3D12::LogVideoMemoryStatistics() const
+	{
+		if (!_allocator)
+		{
+			return;
+		}
+		constexpr uint64_t kMB{ 1024ull * 1024ull };
+
+		// 予算(OS 視点の使用量。スワップチェーン/PSO/ディスクリプタヒープ等、D3D12MA 外の分も含む)。
+		D3D12MA::Budget localBudget{};
+		D3D12MA::Budget nonLocalBudget{};
+		_allocator->GetBudget(&localBudget, &nonLocalBudget);
+		ZEN_LOG(LogRhiMemory, Info,
+			u8"GPU メモリ予算: ローカル 使用 {LocalUsed} MB / 予算 {LocalBudget} MB(うち D3D12MA ブロック {LocalBlock} MB)、"
+			u8"非ローカル 使用 {NonLocalUsed} MB / 予算 {NonLocalBudget} MB(うち D3D12MA ブロック {NonLocalBlock} MB)",
+			localBudget.UsageBytes / kMB, localBudget.BudgetBytes / kMB, localBudget.Stats.BlockBytes / kMB,
+			nonLocalBudget.UsageBytes / kMB, nonLocalBudget.BudgetBytes / kMB, nonLocalBudget.Stats.BlockBytes / kMB);
+
+		// ヒープタイプ別の内訳(D3D12MA が確保した分のみ。全ブロック走査なので毎フレームは呼ばない)。
+		D3D12MA::TotalStatistics stats{};
+		_allocator->CalculateStatistics(&stats);
+		static constexpr const char8_t* kHeapTypeNames[]{ u8"DEFAULT", u8"UPLOAD", u8"READBACK", u8"CUSTOM", u8"GPU_UPLOAD" };
+		static_assert(std::size(kHeapTypeNames) == std::size(stats.HeapType));
+		for (size_t heapTypeIndex{ 0 }; heapTypeIndex < std::size(kHeapTypeNames); ++heapTypeIndex)
+		{
+			const D3D12MA::DetailedStatistics& heapStats{ stats.HeapType[heapTypeIndex] };
+			if (heapStats.Stats.BlockCount == 0 && heapStats.Stats.AllocationCount == 0)
+			{
+				continue;
+			}
+			ZEN_LOG(LogRhiMemory, Info,
+				u8"  {HeapType}: 確保 {AllocMB} MB / ブロック {BlockMB} MB、アロケーション {AllocCount} 個 / ブロック {BlockCount} 個、"
+				u8"最大アロケーション {MaxAllocMB} MB、空き範囲 {UnusedCount} 個(最大 {UnusedMaxMB} MB)",
+				kHeapTypeNames[heapTypeIndex],
+				heapStats.Stats.AllocationBytes / kMB, heapStats.Stats.BlockBytes / kMB,
+				heapStats.Stats.AllocationCount, heapStats.Stats.BlockCount,
+				heapStats.AllocationSizeMax / kMB,
+				heapStats.UnusedRangeCount, heapStats.UnusedRangeSizeMax / kMB);
+		}
+
+		// トランジェント upload リング(D3D12MA の UPLOAD 内数字の主要部。reset では減らない)。
+		const TransientAllocatorD3D12::Stats transientStats{ GetTransientStats() };
+		ZEN_LOG(LogRhiMemory, Info,
+			u8"  トランジェントリング: 確保済み {ReservedMB} MB(チャンク {Chunks} 本)、フレーム使用量の最大 {HighWaterMB} MB",
+			transientStats.reservedBytes / kMB, transientStats.chunkCount, transientStats.highWaterBytes / kMB);
+	}
+
 	void DeviceD3D12::EndFrame()
 	{
+		// 提出漏れの検出: 取得したコンテキストは全て Submit で返却されているはず(残っていればアロケータが
+		// 返らず、フェンスに紐付かない記録が漂う)。NoGraphicsAPI の「begin したバッファは次の submit で必ず消費」と同じ契約。
+		for (uint8_t i{ 0 }; i < NumQueues; ++i)
+		{
+			ZEN_ASSERT_MSG(_openContextCount[i] == 0,
+				u8"EndFrame 時点で未提出のコマンドコンテキストが {Count} 本残っています(queue={Queue})",
+				_openContextCount[i], static_cast<uint32_t>(i));
+		}
 		for (uint8_t i{ 0 }; i < NumQueues; ++i)
 		{
 			_frameEndFenceValues[_frameRingIndex][i] = _queues[i]->Signal();
@@ -903,28 +1057,27 @@ namespace zen::rhi
 		D3D12_CLEAR_VALUE clearValue{};
 		const D3D12_CLEAR_VALUE* clearValuePtr{ ToD3D12ClearValue(desc, clearValue) ? &clearValue : nullptr };
 
-		const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_DEFAULT };
-
+		// MSAA は ALLOCATOR_FLAG_MSAA_TEXTURES_ALWAYS_COMMITTED により D3D12MA が専用ヒープにする。
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		TRefCountPtr<D3D12MA::Allocation> allocation{};
 		TRefCountPtr<ID3D12Resource> resource{};
-		const HRESULT hr{ _device->CreateCommittedResource3(
-			&heapProps,
-			D3D12_HEAP_FLAG_NONE,
-			&resourceDesc,
+		const HRESULT hr{ AllocateResource(
+			*_allocator.Get(),
+			D3D12_HEAP_TYPE_DEFAULT,
+			resourceDesc,
 			D3D12_BARRIER_LAYOUT_UNDEFINED,
 			clearValuePtr,
-			nullptr,
-			0,
-			nullptr,
-			IID_PPV_ARGS(resource.GetInitAddress())) };
-
+			desc.debugName ? utf8DebugName.Get() : nullptr,
+			allocation,
+			resource) };
 		if (FAILED(hr))
 		{
 			return TextureHandle{};
 		}
-		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
-		d3d12::SetDebugObjectName(resource.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
 
-		return RegisterTexture(std::move(resource), desc);
+		const TextureHandle handle{ RegisterTexture(std::move(resource), desc) };
+		_textures.Get(handle).allocation = std::move(allocation);
+		return handle;
 	}
 
 	TextureHandle DeviceD3D12::CreateTexture(const TextureCreateDesc& desc, HeapHandle heap, uint64_t offsetInBytes)
@@ -986,11 +1139,7 @@ namespace zen::rhi
 	void DeviceD3D12::DestroyHeap(HeapHandle handle)
 	{
 		HeapSlotD3D12& slot{ _heaps.Get(handle) };
-
-		DeferredRelease entry{};
-		entry.heap = std::move(slot.heap);
-		EnqueueDeferredRelease(std::move(entry));
-
+		DeferObject(std::move(slot.heap));
 		_heaps.Free(handle);
 	}
 
@@ -1029,6 +1178,19 @@ namespace zen::rhi
 			if (canonical.colorSpace == TextureViewColorSpace::Default)
 			{
 				canonical.colorSpace = textureDesc.srgb ? TextureViewColorSpace::Srgb : TextureViewColorSpace::Linear;
+			}
+			// アスペクト: 深度フォーマットの Depth は Default と同じもの(既定 SRV = 深度プレーン)。
+			// Stencil はステンシルを持つフォーマットにのみ許す(2D/2DArray の PlaneSlice=1)。
+			if (canonical.aspect == TextureViewAspect::Depth)
+			{
+				canonical.aspect = TextureViewAspect::Default;
+			}
+			if (canonical.aspect == TextureViewAspect::Stencil)
+			{
+				ZEN_EXPECTS(IsStencilFormat(textureDesc.format));
+				ZEN_EXPECTS(textureDesc.dimension == TextureDimension::Texture2D);
+				// ステンシルビューに sRGB の概念は無い。正規形を 1 つにするため Linear へ寄せる。
+				canonical.colorSpace = TextureViewColorSpace::Linear;
 			}
 			// 下限検証は「0 = 残り全部」を解決する減算より**前**に行う
 			// (baseMip >= numMipLevels のまま減算すると underflow した値が正規形として流れてしまう)。
@@ -1099,22 +1261,30 @@ namespace zen::rhi
 			}
 		}
 
+		// ステンシルプレーンは別フォーマット(X32_TYPELESS_G8X24_UINT)+ PlaneSlice=1。キューブ/1D/3D では作れない。
+		const bool stencilPlane{ canonical.aspect == TextureViewAspect::Stencil };
+		const UINT planeSlice{ stencilPlane ? 1u : 0u };
 		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
 		{
-			.Format = d3d12::ToSrvFormat(slot.desc.format, canonical.colorSpace == TextureViewColorSpace::Srgb),
+			.Format = stencilPlane
+				? d3d12::ToStencilSrvFormat(slot.desc.format)
+				: d3d12::ToSrvFormat(slot.desc.format, canonical.colorSpace == TextureViewColorSpace::Srgb),
 			.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
 		};
 		switch (canonical.dimension)
 		{
 		case TextureViewDimension::Texture1D:
+			ZEN_EXPECTS(!stencilPlane);
 			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
 			srvDesc.Texture1D = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .ResourceMinLODClamp = 0.0f };
 			break;
 		case TextureViewDimension::Texture3D:
+			ZEN_EXPECTS(!stencilPlane);
 			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
 			srvDesc.Texture3D = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .ResourceMinLODClamp = 0.0f };
 			break;
 		case TextureViewDimension::TextureCube:
+			ZEN_EXPECTS(!stencilPlane);
 			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
 			srvDesc.TextureCube = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .ResourceMinLODClamp = 0.0f };
 			break;
@@ -1126,14 +1296,14 @@ namespace zen::rhi
 				.MipLevels = canonical.mipCount,
 				.FirstArraySlice = canonical.firstSlice,
 				.ArraySize = canonical.sliceCount,
-				.PlaneSlice = 0,
+				.PlaneSlice = planeSlice,
 				.ResourceMinLODClamp = 0.0f
 			};
 			break;
 		case TextureViewDimension::Texture2D:
 		default:
 			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			srvDesc.Texture2D = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .PlaneSlice = 0, .ResourceMinLODClamp = 0.0f };
+			srvDesc.Texture2D = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .PlaneSlice = planeSlice, .ResourceMinLODClamp = 0.0f };
 			break;
 		}
 
@@ -1271,7 +1441,7 @@ namespace zen::rhi
 		{
 			.Format = mapping.rtvOrDsv,
 			.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY,
-			.Flags = readOnly ? D3D12_DSV_FLAG_READ_ONLY_DEPTH : D3D12_DSV_FLAG_NONE
+			.Flags = readOnly ? d3d12::ToReadOnlyDsvFlags(slot.desc.format) : D3D12_DSV_FLAG_NONE
 		};
 		dsvDesc.Texture2DArray = { .MipSlice = mipLevel, .FirstArraySlice = firstSlice, .ArraySize = resolvedCount };
 
@@ -1415,7 +1585,7 @@ namespace zen::rhi
 				_device->CreateDepthStencilView(slot.resource.Get(), &dsvDesc, slot.dsvs[mip].handle);
 			}
 
-			// 読み取り専用 DSV(深度テストのみのパス用。DEPTH_READ 状態でバインドできる)。
+			// 読み取り専用 DSV(深度/ステンシルテストのみのパス用。DEPTH_STENCIL_READ レイアウトでバインドできる)。
 			slot.readOnlyDsvs.resize(desc.numMipLevels);
 			for (uint32_t mip{ 0 }; mip < desc.numMipLevels; ++mip)
 			{
@@ -1423,7 +1593,7 @@ namespace zen::rhi
 				{
 					.Format = mapping.rtvOrDsv,
 					.ViewDimension = isArray ? D3D12_DSV_DIMENSION_TEXTURE2DARRAY : D3D12_DSV_DIMENSION_TEXTURE2D,
-					.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH
+					.Flags = d3d12::ToReadOnlyDsvFlags(desc.format)
 				};
 				if (isArray)
 				{
@@ -1445,40 +1615,48 @@ namespace zen::rhi
 		AssertResourceOwnerThread();
 		TextureSlotD3D12& slot{ _textures.Get(handle) };
 
-		DeferredRelease entry{};
-		entry.resource = std::move(slot.resource);
+		// リソース本体と、そのビュー(bindless index / RTV / DSV)を 1 件ずつ回収リングへ。順序は同じフェンス値なので任意。
+		DeferObject(std::move(slot.resource), std::move(slot.allocation));
 		if (slot.srvIndex != InvalidBindlessIndex)
 		{
-			entry.bindlessIndices.push_back(slot.srvIndex);
+			DeferBindlessIndex(slot.srvIndex);
 		}
 		for (const uint32_t uavIndex : slot.uavIndices)
 		{
-			entry.bindlessIndices.push_back(uavIndex);
+			DeferBindlessIndex(uavIndex);
 		}
 		for (const auto& [viewDesc, viewIndex] : slot.srvViews)
 		{
-			entry.bindlessIndices.push_back(viewIndex);
+			DeferBindlessIndex(viewIndex);
 		}
 		for (const auto& [viewDesc, viewIndex] : slot.uavViews)
 		{
-			entry.bindlessIndices.push_back(viewIndex);
+			DeferBindlessIndex(viewIndex);
 		}
-		entry.rtvs = std::move(slot.rtvs);
-		entry.dsvs = std::move(slot.dsvs);
-		entry.readOnlyDsvs = std::move(slot.readOnlyDsvs);
+		for (const CpuDescriptor& rtv : slot.rtvs)
+		{
+			DeferRtv(rtv);
+		}
 		for (const auto& [viewKey, descriptor] : slot.rtvViews)
 		{
-			entry.rtvs.push_back(descriptor);
+			DeferRtv(descriptor);
+		}
+		for (const CpuDescriptor& dsv : slot.dsvs)
+		{
+			DeferDsv(dsv);
+		}
+		for (const CpuDescriptor& dsv : slot.readOnlyDsvs)
+		{
+			DeferDsv(dsv);
 		}
 		for (const auto& [viewKey, descriptor] : slot.dsvViews)
 		{
-			entry.dsvs.push_back(descriptor);
+			DeferDsv(descriptor);
 		}
 		for (const auto& [viewKey, descriptor] : slot.readOnlyDsvViews)
 		{
-			entry.readOnlyDsvs.push_back(descriptor);
+			DeferDsv(descriptor);
 		}
-		EnqueueDeferredRelease(std::move(entry));
 
 		_textures.Free(handle);
 	}
@@ -1513,24 +1691,52 @@ namespace zen::rhi
 		return handle;
 	}
 
+	ID3D12Resource* DeviceD3D12::GetD3D12Resource(const TextureHandle handle) const
+	{
+		return _textures.Get(handle).resource.Get();
+	}
+
+	ID3D12Resource* DeviceD3D12::GetD3D12Resource(const BufferHandle handle) const
+	{
+		return _buffers.Get(handle).resource.Get();
+	}
+
+	D3D12_BARRIER_LAYOUT DeviceD3D12::GetD3D12BarrierLayout(const PipelineAccess access)
+	{
+		return d3d12::ToTextureLayout(access);
+	}
+
 	TextureUploadLayout DeviceD3D12::GetTextureUploadLayout(TextureHandle handle, uint32_t mipLevel) const
 	{
+		TextureCopyRegion region{};
+		region.mipLevel = static_cast<uint8_t>(mipLevel);
+		region.sliceCount = 1;
+		const TextureUploadLayout layout{ GetTextureUploadLayout(handle, region) };
+
+#if ZEN_BUILD_DEBUG
+		// フォーマット表からの計算(唯一の真実)が D3D12 のフットプリントと一致することを、全域版だけ検算する
+		// (表の追加ミスや整列規則の食い違いをここで捕まえる)。
 		const TextureSlotD3D12& slot{ _textures.Get(handle) };
 		const D3D12_RESOURCE_DESC resourceDesc{ slot.resource->GetDesc() };
-
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
 		UINT numRows{ 0 };
 		UINT64 rowSizeInBytes{ 0 };
 		UINT64 totalBytes{ 0 };
 		_device->GetCopyableFootprints(&resourceDesc, mipLevel, 1, 0, &footprint, &numRows, &rowSizeInBytes, &totalBytes);
+		ZEN_ASSERT(layout.rowPitchInBytes == footprint.Footprint.RowPitch);
+		ZEN_ASSERT(layout.numRows == numRows);
+		ZEN_ASSERT(layout.rowSizeInBytes == rowSizeInBytes);
+		ZEN_ASSERT(layout.totalBytes == totalBytes);
+#endif
+		return layout;
+	}
 
-		return TextureUploadLayout
-		{
-			.totalBytes = totalBytes,
-			.rowPitchInBytes = footprint.Footprint.RowPitch,
-			.numRows = numRows,
-			.rowSizeInBytes = rowSizeInBytes
-		};
+	TextureUploadLayout DeviceD3D12::GetTextureUploadLayout(TextureHandle handle, const TextureCopyRegion& region) const
+	{
+		const TextureDesc& desc{ _textures.Get(handle).desc };
+		const ResolvedTextureCopyRegion resolved{ ResolveTextureCopyRegion(desc, region) };
+		// フォーマット表からの計算は GetCopyableFootprints と同じ規則(256/512 整列)。全域版が Debug で検算する。
+		return ComputeTextureUploadLayout(desc.format, resolved.width, resolved.height, resolved.depth, resolved.sliceCount);
 	}
 
 	//----------------------------------------------------------------------
@@ -1551,11 +1757,11 @@ namespace zen::rhi
 			? (desc.sizeInBytes + 255) & ~255ull
 			: desc.sizeInBytes };
 
-		D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_DEFAULT };
+		D3D12_HEAP_TYPE heapType{ D3D12_HEAP_TYPE_DEFAULT };
 		switch (desc.memory)
 		{
-		case MemoryAccess::Upload:   heapProps.Type = D3D12_HEAP_TYPE_UPLOAD; break;
-		case MemoryAccess::Readback: heapProps.Type = D3D12_HEAP_TYPE_READBACK; break;
+		case MemoryAccess::Upload:   heapType = D3D12_HEAP_TYPE_UPLOAD; break;
+		case MemoryAccess::Readback: heapType = D3D12_HEAP_TYPE_READBACK; break;
 		case MemoryAccess::GpuOnly:
 		default: break;
 		}
@@ -1575,27 +1781,26 @@ namespace zen::rhi
 			.SamplerFeedbackMipRegion = {}
 		};
 
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		TRefCountPtr<D3D12MA::Allocation> allocation{};
 		TRefCountPtr<ID3D12Resource> resource{};
-		const HRESULT hr{ _device->CreateCommittedResource3(
-			&heapProps,
-			D3D12_HEAP_FLAG_NONE,
-			&resourceDesc,
+		const HRESULT hr{ AllocateResource(
+			*_allocator.Get(),
+			heapType,
+			resourceDesc,
 			D3D12_BARRIER_LAYOUT_UNDEFINED, // バッファにレイアウトはない。
 			nullptr,
-			nullptr,
-			0,
-			nullptr,
-			IID_PPV_ARGS(resource.GetInitAddress())) };
-
+			desc.debugName ? utf8DebugName.Get() : nullptr,
+			allocation,
+			resource) };
 		if (FAILED(hr))
 		{
 			return BufferHandle{};
 		}
-		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
-		d3d12::SetDebugObjectName(resource.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
 
 		const BufferHandle handle{ _buffers.Allocate() };
 		BufferSlotD3D12& slot{ _buffers.Get(handle) };
+		slot.allocation = std::move(allocation);
 		slot.desc = desc;
 		slot.desc.sizeInBytes = sizeInBytes;
 		slot.gpuAddress = resource->GetGPUVirtualAddress();
@@ -1653,20 +1858,38 @@ namespace zen::rhi
 	{
 		AssertResourceOwnerThread();
 		BufferSlotD3D12& slot{ _buffers.Get(handle) };
+		// トランジェントチャンクの登録スロット(RegisterTransientChunk)はデバイス寿命で、ここには来ない前提。
+		ZEN_EXPECTS(!slot.transientChunk);
 
-		DeferredRelease entry{};
-		entry.resource = std::move(slot.resource);
+		DeferObject(std::move(slot.resource), std::move(slot.allocation));
 		if (slot.srvIndex != InvalidBindlessIndex)
 		{
-			entry.bindlessIndices.push_back(slot.srvIndex);
+			DeferBindlessIndex(slot.srvIndex);
 		}
 		if (slot.uavIndex != InvalidBindlessIndex)
 		{
-			entry.bindlessIndices.push_back(slot.uavIndex);
+			DeferBindlessIndex(slot.uavIndex);
 		}
-		EnqueueDeferredRelease(std::move(entry));
 
 		_buffers.Free(handle);
+	}
+
+	BufferHandle DeviceD3D12::RegisterTransientChunk(ID3D12Resource* resource, uint64_t sizeInBytes, DescriptorIndex srvIndex, void* mappedAddress)
+	{
+		// チャンクはトランジェントアロケータが所有し続ける(AddRef のみ。破棄はデバイス破棄時に一括)。
+		// バッファハンドルとして公開することで、トランジェント確保をコピー元(CopyBufferToTexture 等)に使える。
+		const BufferHandle handle{ _buffers.Allocate() };
+		BufferSlotD3D12& slot{ _buffers.Get(handle) };
+		slot.resource = TRefCountPtr<ID3D12Resource>{ resource };
+		slot.desc.sizeInBytes = sizeInBytes;
+		slot.desc.usage = BufferUsage::CopySrc | BufferUsage::ShaderResource;
+		slot.desc.memory = MemoryAccess::Upload;
+		slot.desc.debugName = u8"TransientAllocatorChunk";
+		slot.gpuAddress = resource->GetGPUVirtualAddress();
+		slot.srvIndex = srvIndex;
+		slot.mappedAddress = mappedAddress;
+		slot.transientChunk = true;
+		return handle;
 	}
 
 	//----------------------------------------------------------------------
@@ -1717,13 +1940,9 @@ namespace zen::rhi
 			.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
 		};
 
-		psoDesc.DepthStencilState = D3D12_DEPTH_STENCIL_DESC
-		{
-			.DepthEnable = desc.depthStencil.depthTestEnable,
-			.DepthWriteMask = desc.depthStencil.depthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO,
-			.DepthFunc = d3d12::ToComparisonFunc(desc.depthStencil.depthCompareOp),
-			.StencilEnable = FALSE
-		};
+		// ステンシルテストを使う PSO はステンシルを持つ DSV フォーマットが必須(宣言ミスは生成時に弾く)。
+		ZEN_EXPECTS(!desc.depthStencil.stencilTestEnable || IsStencilFormat(desc.depthFormat));
+		psoDesc.DepthStencilState = d3d12::ToDepthStencilDesc(desc.depthStencil);
 
 		// InputLayoutは存在しない(vertex pulling)。
 		psoDesc.InputLayout = { nullptr, 0 };
@@ -1804,13 +2023,8 @@ namespace zen::rhi
 			.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
 		};
 
-		stream.depthStencil.value = D3D12_DEPTH_STENCIL_DESC
-		{
-			.DepthEnable = desc.depthStencil.depthTestEnable,
-			.DepthWriteMask = desc.depthStencil.depthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO,
-			.DepthFunc = d3d12::ToComparisonFunc(desc.depthStencil.depthCompareOp),
-			.StencilEnable = FALSE
-		};
+		ZEN_EXPECTS(!desc.depthStencil.stencilTestEnable || IsStencilFormat(desc.depthFormat));
+		stream.depthStencil.value = d3d12::ToDepthStencilDesc(desc.depthStencil);
 
 		stream.rtvFormats.value.NumRenderTargets = desc.numColorTargets;
 		for (uint32_t i{ 0 }; i < desc.numColorTargets; ++i)
@@ -1871,12 +2085,52 @@ namespace zen::rhi
 	void DeviceD3D12::DestroyPipeline(PipelineHandle handle)
 	{
 		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
-
-		DeferredRelease entry{};
-		entry.pipelineState = std::move(slot.pipelineState);
-		EnqueueDeferredRelease(std::move(entry));
-
+		DeferObject(std::move(slot.pipelineState));
 		_pipelines.Free(handle);
+	}
+
+	//----------------------------------------------------------------------
+	// 動的サンプラ
+	//----------------------------------------------------------------------
+
+	SamplerHandle DeviceD3D12::CreateSampler(const SamplerDesc& desc)
+	{
+		AssertResourceOwnerThread();
+		ZEN_EXPECTS(desc.maxAnisotropy <= 16);
+		ZEN_EXPECTS(desc.minLod <= desc.maxLod);
+
+		if (!_bindlessSamplers.HasFreeSlot())
+		{
+			return SamplerHandle{}; // BindlessSamplerCapacity 超過。呼び出し側で共有/再利用すること
+		}
+		const uint32_t index{ _bindlessSamplers.AllocateIndex() };
+		const D3D12_SAMPLER_DESC d3d12Desc{ d3d12::ToSamplerDesc(desc) };
+		_device->CreateSampler(&d3d12Desc, _bindlessSamplers.GetCpuHandle(index));
+
+		const SamplerHandle handle{ _samplers.Allocate() };
+		SamplerSlotD3D12& slot{ _samplers.Get(handle) };
+		slot.desc = desc;
+		slot.desc.debugName = nullptr; // 呼び出し側の文字列寿命に依存しない
+		slot.index = index;
+		return handle;
+	}
+
+	void DeviceD3D12::DestroySampler(SamplerHandle handle)
+	{
+		AssertResourceOwnerThread();
+		SamplerSlotD3D12& slot{ _samplers.Get(handle) };
+		DeferSamplerIndex(slot.index);
+		_samplers.Free(handle);
+	}
+
+	void DeviceD3D12::DeferUntilRetired(GpuRetireCallback callback)
+	{
+		AssertResourceOwnerThread();
+		if (!callback)
+		{
+			return;
+		}
+		_deferredCallbacks.Push(CaptureRetireFences(), std::move(callback));
 	}
 
 	//----------------------------------------------------------------------
@@ -1886,13 +2140,13 @@ namespace zen::rhi
 	namespace
 	{
 		/**
-		* 加速構造用の GPU バッファ(committed)。結果バッファは加速構造専用フラグ(+UAV)、
+		* 加速構造用の GPU バッファ(D3D12MA 確保)。結果バッファは加速構造専用フラグ(+UAV)、
 		* スクラッチは UAV のみ。enhanced barriers 環境なのでレイアウトは持たない。
 		*/
-		[[nodiscard]] TRefCountPtr<ID3D12Resource> CreateAccelStructBuffer(
-			ID3D12Device10* device, uint64_t sizeInBytes, bool isResult, const char8_t* debugName)
+		[[nodiscard]] bool CreateAccelStructBuffer(
+			D3D12MA::Allocator& allocator, uint64_t sizeInBytes, bool isResult, const char8_t* debugName,
+			TRefCountPtr<D3D12MA::Allocation>& outAllocation, TRefCountPtr<ID3D12Resource>& outResource)
 		{
-			const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_DEFAULT };
 			const D3D12_RESOURCE_DESC1 resourceDesc
 			{
 				.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -1908,16 +2162,9 @@ namespace zen::rhi
 					| (isResult ? D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_FLAG_NONE),
 				.SamplerFeedbackMipRegion = {}
 			};
-			TRefCountPtr<ID3D12Resource> resource{};
-			if (FAILED(device->CreateCommittedResource3(
-				&heapProps, D3D12_HEAP_FLAG_NONE, &resourceDesc,
-				D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr, 0, nullptr,
-				IID_PPV_ARGS(resource.GetInitAddress()))))
-			{
-				return {};
-			}
-			d3d12::SetDebugObjectName(resource.Get(), debugName);
-			return resource;
+			return SUCCEEDED(AllocateResource(
+				allocator, D3D12_HEAP_TYPE_DEFAULT, resourceDesc, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, debugName,
+				outAllocation, outResource));
 		}
 	}
 
@@ -1964,11 +2211,12 @@ namespace zen::rhi
 			return {};
 		}
 
-		TRefCountPtr<ID3D12Resource> result{ CreateAccelStructBuffer(
-			_device.Get(), prebuild.ResultDataMaxSizeInBytes, true, desc.debugName) };
-		TRefCountPtr<ID3D12Resource> scratch{ CreateAccelStructBuffer(
-			_device.Get(), prebuild.ScratchDataSizeInBytes, false, u8"BlasScratch") };
-		if (!result || !scratch)
+		TRefCountPtr<D3D12MA::Allocation> resultAllocation{};
+		TRefCountPtr<ID3D12Resource> result{};
+		TRefCountPtr<D3D12MA::Allocation> scratchAllocation{};
+		TRefCountPtr<ID3D12Resource> scratch{};
+		if (!CreateAccelStructBuffer(*_allocator.Get(), prebuild.ResultDataMaxSizeInBytes, true, desc.debugName, resultAllocation, result)
+			|| !CreateAccelStructBuffer(*_allocator.Get(), prebuild.ScratchDataSizeInBytes, false, u8"BlasScratch", scratchAllocation, scratch))
 		{
 			return {};
 		}
@@ -1979,6 +2227,8 @@ namespace zen::rhi
 		slot.scratchVa = scratch->GetGPUVirtualAddress();
 		slot.result = std::move(result);
 		slot.scratch = std::move(scratch);
+		slot.resultAllocation = std::move(resultAllocation);
+		slot.scratchAllocation = std::move(scratchAllocation);
 		slot.geometries = std::move(geometries);
 		slot.maxInstances = 0;
 		slot.isTlas = false;
@@ -2007,11 +2257,12 @@ namespace zen::rhi
 			return {};
 		}
 
-		TRefCountPtr<ID3D12Resource> result{ CreateAccelStructBuffer(
-			_device.Get(), prebuild.ResultDataMaxSizeInBytes, true, desc.debugName) };
-		TRefCountPtr<ID3D12Resource> scratch{ CreateAccelStructBuffer(
-			_device.Get(), prebuild.ScratchDataSizeInBytes, false, u8"TlasScratch") };
-		if (!result || !scratch)
+		TRefCountPtr<D3D12MA::Allocation> resultAllocation{};
+		TRefCountPtr<ID3D12Resource> result{};
+		TRefCountPtr<D3D12MA::Allocation> scratchAllocation{};
+		TRefCountPtr<ID3D12Resource> scratch{};
+		if (!CreateAccelStructBuffer(*_allocator.Get(), prebuild.ResultDataMaxSizeInBytes, true, desc.debugName, resultAllocation, result)
+			|| !CreateAccelStructBuffer(*_allocator.Get(), prebuild.ScratchDataSizeInBytes, false, u8"TlasScratch", scratchAllocation, scratch))
 		{
 			return {};
 		}
@@ -2022,6 +2273,8 @@ namespace zen::rhi
 		slot.scratchVa = scratch->GetGPUVirtualAddress();
 		slot.result = std::move(result);
 		slot.scratch = std::move(scratch);
+		slot.resultAllocation = std::move(resultAllocation);
+		slot.scratchAllocation = std::move(scratchAllocation);
 		slot.maxInstances = desc.maxInstances;
 		slot.isTlas = true;
 
@@ -2042,17 +2295,12 @@ namespace zen::rhi
 	{
 		AccelStructSlotD3D12& slot{ _accelStructs.Get(handle) };
 
-		DeferredRelease resultEntry{};
-		resultEntry.resource = std::move(slot.result);
+		DeferObject(std::move(slot.result), std::move(slot.resultAllocation));
 		if (slot.srvIndex != InvalidBindlessIndex)
 		{
-			resultEntry.bindlessIndices.push_back(slot.srvIndex);
+			DeferBindlessIndex(slot.srvIndex);
 		}
-		EnqueueDeferredRelease(std::move(resultEntry));
-
-		DeferredRelease scratchEntry{};
-		scratchEntry.resource = std::move(slot.scratch);
-		EnqueueDeferredRelease(std::move(scratchEntry));
+		DeferObject(std::move(slot.scratch), std::move(slot.scratchAllocation));
 
 		_accelStructs.Free(handle);
 	}
@@ -2061,50 +2309,114 @@ namespace zen::rhi
 	// 遅延破棄
 	//----------------------------------------------------------------------
 
-	void DeviceD3D12::EnqueueDeferredRelease(DeferredRelease&& entry)
+	RetireFences DeviceD3D12::CaptureRetireFences() const
 	{
-		// 「現時点までに投入されたGPU作業」がすべて完了したら解放できる。
-		for (uint8_t i{ 0 }; i < NumQueues; ++i)
+		RetireFences fences{};
+		for (uint8_t i{ 0 }; i < kNumQueues; ++i)
 		{
-			entry.fenceValues[i] = _queues[i]->GetLastSubmittedFenceValue();
+			// 開いている(未提出の)コンテキストがあるキューは、その提出が受け取る次の Signal 値まで延ばす。
+			// 無ければ「現時点までに投入済みの GPU 作業」の完了で回収できる。
+			fences.values[i] = _openContextCount[i] != 0
+				? _queues[i]->GetNextFenceValue()
+				: _queues[i]->GetLastSubmittedFenceValue();
 		}
-		_deferredReleases.emplace_back(std::move(entry));
+		return fences;
+	}
+
+	bool DeviceD3D12::IsRetired(const RetireFences& fences)
+	{
+		for (uint8_t i{ 0 }; i < kNumQueues; ++i)
+		{
+			if (!_queues[i]->IsFenceComplete(fences.values[i]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	void DeviceD3D12::DeferObject(TRefCountPtr<IUnknown>&& object, TRefCountPtr<D3D12MA::Allocation>&& allocation)
+	{
+		if (!object && !allocation)
+		{
+			return;
+		}
+		DeferredItem item{};
+		item.fences = CaptureRetireFences();
+		item.kind = DeferredItem::Kind::Object;
+		item.object = std::move(object);
+		item.allocation = std::move(allocation);
+		_deferredItems.Push(std::move(item));
+	}
+
+	void DeviceD3D12::DeferBindlessIndex(uint32_t index)
+	{
+		DeferredItem item{};
+		item.fences = CaptureRetireFences();
+		item.kind = DeferredItem::Kind::BindlessIndex;
+		item.index = index;
+		_deferredItems.Push(std::move(item));
+	}
+
+	void DeviceD3D12::DeferSamplerIndex(uint32_t index)
+	{
+		DeferredItem item{};
+		item.fences = CaptureRetireFences();
+		item.kind = DeferredItem::Kind::SamplerIndex;
+		item.index = index;
+		_deferredItems.Push(std::move(item));
+	}
+
+	void DeviceD3D12::DeferRtv(const CpuDescriptor& descriptor)
+	{
+		DeferredItem item{};
+		item.fences = CaptureRetireFences();
+		item.kind = DeferredItem::Kind::Rtv;
+		item.descriptor = descriptor;
+		_deferredItems.Push(std::move(item));
+	}
+
+	void DeviceD3D12::DeferDsv(const CpuDescriptor& descriptor)
+	{
+		DeferredItem item{};
+		item.fences = CaptureRetireFences();
+		item.kind = DeferredItem::Kind::Dsv;
+		item.descriptor = descriptor;
+		_deferredItems.Push(std::move(item));
 	}
 
 	void DeviceD3D12::ProcessDeferredReleases()
 	{
-		while (!_deferredReleases.empty())
-		{
-			DeferredRelease& entry{ _deferredReleases.front() };
+		const auto isRetired = [this](const RetireFences& fences) { return IsRetired(fences); };
 
-			bool complete{ true };
-			for (uint8_t i{ 0 }; i < NumQueues && complete; ++i)
+		// 資源項目: D3D12 固有の解放(記述子返却 / COM Release)。
+		_deferredItems.Drain(isRetired, [this](DeferredItem&& item)
 			{
-				complete = _queues[i]->IsFenceComplete(entry.fenceValues[i]);
-			}
-			if (!complete)
-			{
-				break;
-			}
+				switch (item.kind)
+				{
+				case DeferredItem::Kind::BindlessIndex:
+					_bindlessResources.FreeIndex(item.index);
+					break;
+				case DeferredItem::Kind::SamplerIndex:
+					_bindlessSamplers.FreeIndex(item.index);
+					break;
+				case DeferredItem::Kind::Rtv:
+					_rtvAllocator.Free(item.descriptor);
+					break;
+				case DeferredItem::Kind::Dsv:
+					_dsvAllocator.Free(item.descriptor);
+					break;
+				case DeferredItem::Kind::Object:
+				default:
+					// D3D12MA の Allocation は Resource より後に解放する。
+					item.object = nullptr;
+					item.allocation = nullptr;
+					break;
+				}
+			});
 
-			for (const uint32_t index : entry.bindlessIndices)
-			{
-				_bindlessResources.FreeIndex(index);
-			}
-			for (const CpuDescriptor& rtv : entry.rtvs)
-			{
-				_rtvAllocator.Free(rtv);
-			}
-			for (const CpuDescriptor& dsv : entry.dsvs)
-			{
-				_dsvAllocator.Free(dsv);
-			}
-			for (const CpuDescriptor& dsv : entry.readOnlyDsvs)
-			{
-				_dsvAllocator.Free(dsv);
-			}
-			_deferredReleases.pop_front();
-		}
+		// RHI 外の後始末(バックエンド共通の器)。
+		_deferredCallbacks.Drain(isRetired);
 	}
 
 	//----------------------------------------------------------------------
@@ -2127,12 +2439,16 @@ namespace zen::rhi
 		}
 
 		context->Open(GetQueue(queueType).RentAllocator());
+		++_openContextCount[static_cast<uint8_t>(queueType)];
 		return context;
 	}
 
 	void DeviceD3D12::ReturnContext(CommandContextD3D12* context)
 	{
-		_availableContexts[static_cast<uint8_t>(context->GetQueueType())].push_back(context);
+		const uint8_t queue{ static_cast<uint8_t>(context->GetQueueType()) };
+		ZEN_ASSERT(_openContextCount[queue] > 0);
+		--_openContextCount[queue];
+		_availableContexts[queue].push_back(context);
 	}
 
 	bool DeviceD3D12::IsComplete(SyncPoint syncPoint)

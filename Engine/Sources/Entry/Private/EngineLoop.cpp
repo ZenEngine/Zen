@@ -1,4 +1,4 @@
-#include <ZnEntry/EngineLoop.h>
+﻿#include <ZnEntry/EngineLoop.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Tasks/TaskSystem.h>
@@ -852,7 +852,7 @@ namespace zen
 		for (ViewportContext& context : _viewports)
 		{
 			context.SetFrameCount(_frameCount);
-			context.SetTimeSeconds(static_cast<float>(_timeSeconds));
+			context.SetTimeSeconds(_timeSeconds);
 		}
 
 

@@ -2,12 +2,14 @@ using ZenEditor.Image;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>画像ファイル(TGA/PNG)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。</summary>
+    /// <summary>画像ファイル(TGA/PNG/JPEG)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。</summary>
     public sealed class TextureImporter : AbstractAssetImporter
     {
-        protected override IReadOnlyList<string> SupportedExtensions => [".tga", ".png"];
+        protected override IReadOnlyList<string> SupportedExtensions => [".tga", ".png", ".jpg", ".jpeg"];
 
-        public override object? CreateDefaultOptions() => new TextureImportOptions();
+        // インポート設定は持たない(= 呼び出し側はダイアログを出さない)。テクスチャの設定は
+        // インポート後にアセットの詳細パネル(Compression / sRGB / MipGen …)で編集する。
+        public override object? CreateDefaultOptions() => null;
 
         public override AssetImportResult Import(AssetImportContext context)
         {
@@ -23,13 +25,18 @@ namespace ZenEditor.Core.Assets
                 return AssetImportResult.Fail($"Failed to read '{context.SourcePath}': {ex.Message}");
             }
 
-            bool isPng = string.Equals(Path.GetExtension(context.SourcePath), ".png", StringComparison.OrdinalIgnoreCase);
-            bool decoded = isPng
-                ? PngDecoder.TryDecode(fileBytes, out DecodedImage? image)
-                : TgaDecoder.TryDecode(fileBytes, out image);
+            string extension = Path.GetExtension(context.SourcePath).ToLowerInvariant();
+            DecodedImage? image = null;
+            bool decoded = extension switch
+            {
+                ".png" => PngDecoder.TryDecode(fileBytes, out image),
+                ".jpg" or ".jpeg" => JpegDecoder.TryDecode(fileBytes, out image),
+                _ => TgaDecoder.TryDecode(fileBytes, out image),
+            };
             if (!decoded || image is null)
             {
-                return AssetImportResult.Fail($"Invalid or unsupported {(isPng ? "PNG" : "TGA")}: {context.SourcePath}");
+                string kind = extension switch { ".png" => "PNG", ".jpg" or ".jpeg" => "JPEG", _ => "TGA" };
+                return AssetImportResult.Fail($"Invalid or unsupported {kind}: {context.SourcePath}");
             }
 
             var texture = new Texture2DAsset
@@ -74,12 +81,5 @@ namespace ZenEditor.Core.Assets
             // 青が支配的 + R/G が中央付近(接空間法線の統計的中心)。色/空などの青は R/G が中央から外れる。
             return avgB > 190.0 && avgR is > 100.0 and < 160.0 && avgG is > 100.0 and < 160.0;
         }
-    }
-
-    /// <summary>テクスチャインポート設定(reflected。Detail Panel で編集する想定)。</summary>
-    public sealed class TextureImportOptions
-    {
-        public bool GenerateMips { get; set; } = true;
-        public bool SRGB { get; set; } = true;
     }
 }

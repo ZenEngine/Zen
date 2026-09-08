@@ -28,6 +28,8 @@ namespace zen::Memory
 		Renderer,
 		Ui,
 		Game,
+		Physics,  // Jolt(JPH::Allocate 等のフック経由)
+		Mesh,     // MeshCook(meshoptimizer のアロケータフック経由)
 		Count,
 	};
 

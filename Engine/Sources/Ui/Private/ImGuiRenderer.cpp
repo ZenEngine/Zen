@@ -2,6 +2,7 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnFileSystem/IFileProvider.h>
 
@@ -37,6 +38,12 @@ namespace zen
 		: _device{ device }
 	{
 		IMGUI_CHECKVERSION();
+		// ImGui の全確保(コンテキスト/描画リスト/アトラス)を Zen の Memory::Allocate(Tag::Ui)へ向ける。
+		// CreateContext より前に設定すること(コンテキスト自体もこのアロケータで確保される)。
+		ImGui::SetAllocatorFunctions(
+			[](size_t size, void*) -> void* { return Memory::Allocate(size, __STDCPP_DEFAULT_NEW_ALIGNMENT__, Memory::Tag::Ui); },
+			[](void* pointer, void*) { Memory::Deallocate(pointer); },
+			nullptr);
 		ImGui::CreateContext();
 		ImGuiIO& io{ ImGui::GetIO() };
 		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;

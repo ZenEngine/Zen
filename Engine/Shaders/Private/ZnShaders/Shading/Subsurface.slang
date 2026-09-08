@@ -14,10 +14,10 @@ module "ZnShaders.Shading.Subsurface";
 import ZnShaders.Core.Math;
 
 // ---- G-Buffer0 alpha 符号化 ----
-// 厚み t∈[0,1] → alpha = t × 127/255(8bit 値 0..127)。既定は 255(1.0)。判定しきい値は 0.75(191)で、
-// 8bit 量子化・sRGB 無し(UNORM)のため中間値は生じない。
+// 厚み t∈[0,1] → alpha = t × 127/255(8bit 値 0..127)。既定は 255(1.0)。判定は alpha < 0.5(8bit 128 未満)で、
+// 8bit 量子化・sRGB 無し(UNORM)のため中間値は生じない。[0.5, 0.75] は植生(Foliage.slang)が使う。
 public static const float kSubsurfaceAlphaScale = 127.0 / 255.0;
-public static const float kSubsurfaceAlphaMax = 0.75;
+public static const float kSubsurfaceAlphaMax = 127.5 / 255.0;
 
 // evalSubsurfaceThickness の戻り値(負 = 非サブサーフェス)→ G-Buffer0 alpha。
 public float EncodeSubsurfaceGBufferAlpha(float thickness)

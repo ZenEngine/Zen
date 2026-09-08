@@ -77,6 +77,16 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public bool UseImportedTangents { get; set; }
 
+        /// <summary>
+        /// 植生向け LOD(集合体簡約)。葉・小枝のように互いに頂点を共有しない小要素の集合を、辺縮約ではなく
+        /// 「近接要素の統合(面積保存)」で粗くする。既定 false = 通常簡約(建築/プロップ)。
+        /// 通常簡約は孤立した葉を段階的に細らせられず最粗段で丸ごと消す(Foliage.md M0 の計測)。
+        /// </summary>
+        [DisplayName("Aggregate LOD (Foliage)")]
+        [Description("植生向けLOD: 葉など非連結の小要素を面積保存で統合して粗くする(既定OFF=通常簡約。木・低木でON)")]
+        [ZnProperty]
+        public bool AggregateLod { get; set; }
+
         /// <summary>分解の許容凹み(CoACD threshold)。小さいほどハルが増え形状に忠実(生成が遅くなる)。</summary>
         [DisplayName("Collision Threshold")]
         [Description("凸包分解の許容凹み(0.01〜1)。小さいほど忠実・ハル数増")]

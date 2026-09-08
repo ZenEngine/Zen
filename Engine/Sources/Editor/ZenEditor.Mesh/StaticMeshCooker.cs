@@ -54,7 +54,8 @@ namespace ZenEditor.Core.Assets
                 materials, asset.Materials.Count, slotMap, slotMap.Length,
                 hullPoints, hullCounts, hullIndices, hullIndexCounts, hullCounts.Length,
                 collisionFlags,
-                asset.UseImportedTangents ? 1 : 0); // 既定 0 = cook が MikkTSpace 再計算(派生の真実は cook 側)
+                asset.UseImportedTangents ? 1 : 0, // 既定 0 = cook が MikkTSpace 再計算(派生の真実は cook 側)
+                asset.AggregateLod ? 1u : 0u);     // bit0 = 集合体(植生)LOD
             return code == 0
                 ? AssetCookResult.Ok()
                 : AssetCookResult.Fail(
@@ -121,7 +122,8 @@ namespace ZenEditor.Core.Assets
             float[]? hullPoints, uint[]? hullPointCounts,
             uint[]? hullIndices, uint[]? hullIndexCounts, int hullCount,
             uint collisionFlags,
-            int useImportedTangents);
+            int useImportedTangents,
+            uint meshletFlags);
 
         /// <summary>凸包生成結果(native 所有。ZenFreeConvexHulls で解放)。</summary>
         [StructLayout(LayoutKind.Sequential)]

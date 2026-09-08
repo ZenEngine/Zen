@@ -53,6 +53,8 @@ namespace ZenEditor.CLI
             services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
             services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();
             services.AddOperationHandler<TerrainImportHeightmapRequest, TerrainImportHeightmapResponse, TerrainImportHeightmapHandler>();
+            services.AddOperationHandler<AssetsCreateRequest, AssetsCreateResponse, AssetsCreateHandler>();
+            services.AddOperationHandler<AssetsImportRequest, AssetsImportResponse, AssetsImportHandler>();
             services.AddOperationHandler<EditorStartRequest, EditorStartResponse, EditorStartHandler>();
 
             var provider = services.BuildServiceProvider();

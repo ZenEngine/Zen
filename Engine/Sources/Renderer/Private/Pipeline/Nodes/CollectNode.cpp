@@ -1,4 +1,6 @@
 #include "CollectNode.h"
+#include <ZnCore/Console/Console.h>
+#include <cmath>
 #include "../PipelineCommon.h"
 #include "../InternalProducts.h"
 #include "CollectNode.h"
@@ -7,6 +9,7 @@
 #include "SkyNode.h"
 
 #include "../../VisBuffer/MeshletScene.h"
+#include <ZnRenderer/FoliageFeature.h> // kFoliageImpostorViewsPerAxis
 #include "../../VisBuffer/MeshletCullPass.h"
 #include "../../Shadow/MeshletShadowPass.h"
 
@@ -36,6 +39,19 @@
 
 namespace zen
 {
+
+	namespace
+	{
+		// 植生の風(Foliage.md M4)。v1 はグローバル定数(CVar)。Engine 側の風コンポーネント/局所力は後続。
+		static CVarFloat GCVarFoliageWindStrength(
+			u8"r.Foliage.Wind.Strength", 1.0f, u8"植生の風の強さ(振幅スケール。0 = 無風)");
+		static CVarFloat GCVarFoliageWindSpeed(
+			u8"r.Foliage.Wind.Speed", 1.0f, u8"植生の風の速さ(揺れの周波数スケール)");
+		static CVarFloat GCVarFoliageWindDirection(
+			u8"r.Foliage.Wind.Direction", 0.0f, u8"植生の風向(度。0 = +X、90 = +Z)");
+		static CVarFloat GCVarFoliageWindGust(
+			u8"r.Foliage.Wind.Gust", 0.5f, u8"植生の風のガスト(脈動の深さ 0..1)");
+	}
 	void CollectNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		builder.Phase(RenderPhase::BeforeRendering, 0).Branches(RenderBranchMask::All)
@@ -136,10 +152,28 @@ namespace zen
 		// InstancesSrv 等を record 時に読むため)。visBufferEnabled のフレームだけ(それ以外はレガシー全描き)。
 		if (visBufferEnabled)
 		{
+			// 植生の風(全メッシュレット消費者が同じレコードを読む。Update/Flush より前)。
+			{
+				FoliageWindParams wind{};
+				const float radians{ GCVarFoliageWindDirection.Get() * 0.017453292f };
+				wind.direction[0] = std::cos(radians);
+				wind.direction[1] = 0.0f;
+				wind.direction[2] = std::sin(radians);
+				wind.speed = GCVarFoliageWindSpeed.Get();
+				wind.time = view.TimeSeconds();
+				wind.gust = GCVarFoliageWindGust.Get();
+				wind.strength = GCVarFoliageWindStrength.Get();
+				meshletScene->SetFoliageWind(wind);
+			}
+			// 八面体インポスタのビルボード基準(メインカメラ。Foliage.md M6)。
+			meshletScene->SetImpostorView(CameraPositionFromWorldToView(view.WorldToView()), kFoliageImpostorViewsPerAxis);
 			meshletScene->Update(scene->GetMeshFeature());
 			// 永続 GPU シーンの差分コピーを最初に積む(以降のカリング/ラスタ/リゾルブが VRAM 常駐の
 			// 最新レコードを読む)。差分ゼロならパスは積まれない(2 ビュー目以降は自然に no-op)。
 			meshletScene->FlushUploads(graph);
+			// 植生散布(GPU 生成): 予約範囲へ 128B レコードを直接書く。Flush の後・カリングの前(graph が順序を張る)。
+			scene->GetFoliageFeature().AddGeneratePasses(graph, *meshletScene,
+				CameraPositionFromWorldToView(view.WorldToView()));
 		}
 		// メッシュレットシャドウ(r.Shadow.Meshlet): 対応インスタンスの影は GPU 駆動(ライト空間カリング +
 		// MS 深度ラスタ)が描く。有効時は MeshFeature の ShadowDepth 提出を同一判定でスキップさせる
@@ -217,9 +251,9 @@ namespace zen
 			// Masked マテリアル用のポイントライト距離マップ提出(Masked が無ければ空リスト=コストなし)。
 			drawListMask.Set(DrawListTags::ShadowDistance);
 		}
-		if (GetAaMode() == AaMode::Taa)
+		if (IsTemporalVelocityWanted(GetAaMode()))
 		{
-			drawListMask.Set(DrawListTags::Velocity); // パストレーサ有効時は未消費(収集コストのみ)
+			drawListMask.Set(DrawListTags::Velocity); // TAA / 外部アップスケーラ用。パストレーサ有効時は未消費(収集コストのみ)
 		}
 		if (picking != nullptr && picking->HasPendingPick())
 		{

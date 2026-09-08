@@ -1,4 +1,4 @@
-#include <ZnRenderer/OceanSimulation.h>
+﻿#include <ZnRenderer/OceanSimulation.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -96,6 +96,7 @@ namespace zen
 			s.kMin = 0.0f;
 			s.kMax = kb0;
 			s.seed = base.seed + 307u;
+			s.resolution = CascadeResolution(base.resolution, 3); // うねりは N/4(振幅上限・傾き分散表・H0 も同じ格子で)
 			break;
 		case 0:
 			s.kMin = kb0;
@@ -133,6 +134,7 @@ namespace zen
 		_finalizePipeline = makeCompute("Passes.OceanFft", "CsOceanFinalize", u8"OceanFinalize");
 		_velocityFinalizePipeline = makeCompute("Passes.OceanFft", "CsOceanVelocityFinalize", u8"OceanVelocityFinalize");
 		_mipPipeline = makeCompute("Passes.OceanFft", "CsOceanMip", u8"OceanMip");
+		_mipChainPipeline = makeCompute("Passes.OceanFft", "CsOceanMipChain", u8"OceanMipChain");
 		_foamSimPipeline = makeCompute("Passes.OceanFoam", "CsOceanFoamSim", u8"OceanFoamSim");
 		_foamMipPipeline = makeCompute("Passes.OceanFoam", "CsOceanFoamMip", u8"OceanFoamMip");
 		_settings.spectrum.resolution = SanitizeResolution(_settings.spectrum.resolution);
@@ -145,7 +147,7 @@ namespace zen
 		DestroyTextures();
 	}
 
-	void OceanSimulation::SetSettings(const OceanSimulationSettings& settings)
+	bool OceanSimulation::SetSettings(const OceanSimulationSettings& settings)
 	{
 		OceanSimulationSettings next{ settings };
 		next.spectrum.resolution = SanitizeResolution(next.spectrum.resolution);
@@ -163,7 +165,7 @@ namespace zen
 		}
 		if (next == _settings)
 		{
-			return;
+			return false;
 		}
 		const bool resolutionChanged{ next.spectrum.resolution != _settings.spectrum.resolution };
 		const bool spectrumChanged{ !(next.spectrum == _settings.spectrum) };
@@ -180,6 +182,7 @@ namespace zen
 			_foamHistoryValid = false; // 波が変わる = 泡の履歴も無効
 		}
 		UpdateBounds();
+		return true;
 	}
 
 	void OceanSimulation::UpdateBounds()
@@ -192,14 +195,15 @@ namespace zen
 		for (uint32_t c = 0; c < kCascadeCount; ++c)
 		{
 			const OceanSpectrumSettings cascade{ CascadeSpectrum(_settings.spectrum, c) };
-			const OceanAmplitudeBounds bounds{ EstimateOceanAmplitudeBounds(cascade) };
+			const OceanSpectrumStatistics stats{ EstimateOceanSpectrumStatistics(cascade) }; // 1 パス(設定変更時の CPU 停止を短く)
+			const OceanAmplitudeBounds& bounds{ stats.bounds };
 			height += bounds.height;
 			if (c != 3)
 			{
 				heightWind += bounds.height;
 			}
 			horizontal += bounds.horizontal;
-			_slopeResidual[c] = EstimateOceanSlopeResidual(cascade);
+			_slopeResidual[c] = stats.slope;
 			for (float& residual : _slopeResidual[c].residualAlong)
 			{
 				residual *= amplitude2;
@@ -228,13 +232,14 @@ namespace zen
 			desc.debugName = name;
 			return _device.CreateTexture(desc);
 		} };
-		const uint8_t mips{ static_cast<uint8_t>(MipCountForResolution(n)) };
 		for (uint32_t c = 0; c < kCascadeCount; ++c)
 		{
-			_h0[c] = make(n, rhi::TextureFormat::R32G32B32A32_Float, 1, u8"OceanH0");
-			_phase[c] = make(n, rhi::TextureFormat::R32_Float, 1, u8"OceanPhase");
-			_displacement[c] = make(n, rhi::TextureFormat::R16G16B16A16_Float, mips, u8"OceanDisplacement");
-			_derivs[c] = make(n, rhi::TextureFormat::R16G16B16A16_Float, mips, u8"OceanDerivs");
+			const uint32_t nc{ CascadeResolution(n, c) };
+			const uint8_t mips{ static_cast<uint8_t>(MipCountForResolution(nc)) };
+			_h0[c] = make(nc, rhi::TextureFormat::R32G32B32A32_Float, 1, u8"OceanH0");
+			_phase[c] = make(nc, rhi::TextureFormat::R32_Float, 1, u8"OceanPhase");
+			_displacement[c] = make(nc, rhi::TextureFormat::R16G16B16A16_Float, mips, u8"OceanDisplacement");
+			_derivs[c] = make(nc, rhi::TextureFormat::R16G16B16A16_Float, mips, u8"OceanDerivs");
 			_displacementSrv[c] = _device.GetSrvIndex(_displacement[c]);
 			_derivsSrv[c] = _device.GetSrvIndex(_derivs[c]);
 		}
@@ -246,7 +251,7 @@ namespace zen
 		_scratch = make(n, rhi::TextureFormat::R32G32_Float, 1, u8"OceanFftScratch");
 		for (uint32_t c = 0; c < kCascadeCount; ++c)
 		{
-			_velocity[c] = make(n, rhi::TextureFormat::R16G16_Float, 1, u8"OceanVelocity");
+			_velocity[c] = make(CascadeResolution(n, c), rhi::TextureFormat::R16G16_Float, 1, u8"OceanVelocity");
 			_velocitySrv[c] = _device.GetSrvIndex(_velocity[c]);
 		}
 		const uint8_t foamMips{ static_cast<uint8_t>(MipCountForResolution(kFoamResolution)) };
@@ -354,22 +359,53 @@ namespace zen
 
 	void OceanSimulation::AddMipPasses(RenderGraph& graph, const RGTextureHandle texture, const uint32_t resolution)
 	{
-		for (uint32_t mip = 1; mip < MipCountForResolution(resolution); ++mip)
+		// 1 dispatch = 5 段(CsOceanMipChain。groupshared 縮約)。N=512 の 8 段は 2 回、N=256 の 7 段も 2 回、N=128 の 6 段は 2 回。
+		// 旧 1 段 1 dispatch(8 段 × 4 カスケード × 2 枚 = 64 回)は dispatch+バリアだけで 0.27ms かかっていた。
+		const uint32_t mipCount{ MipCountForResolution(resolution) };
+		constexpr uint32_t kLevelsPerDispatch{ 5 };
+		for (uint32_t firstMip = 1; firstMip < mipCount; firstMip += kLevelsPerDispatch)
 		{
-			const uint32_t size{ (std::max)(resolution >> mip, 1u) };
-			oceangen::gOceanFftCB mipConstants{};
-			mipConstants.resolution = resolution;
-			mipConstants.mipSize = size;
-			AddTexturePass(graph, _device, u8"OceanMip", _mipPipeline,
-				graph.CreateSRV(texture, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip - 1))),
-				graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))),
-				kComputeSteadyAccess, mipConstants, (size + 7) / 8, (size + 7) / 8);
+			const uint32_t levels{ (std::min)(kLevelsPerDispatch, mipCount - firstMip) };
+			const uint32_t size0{ (std::max)(resolution >> firstMip, 1u) };
+			struct MipChainData final
+			{
+				RGTextureSRV src{};
+				RGTextureUAV dst[kLevelsPerDispatch]{};
+			};
+			oceangen::gOceanFftCB constants{};
+			constants.resolution = resolution;
+			constants.mipSize = size0;
+			constants.mipCount = levels;
+			const uint32_t groups{ (size0 + 15) / 16 };
+			(void)graph.AddComputePass<MipChainData>(u8"OceanMipChain",
+				[&](ComputePassBuilder& builder, MipChainData& data)
+				{
+					data.src = builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(firstMip - 1))),
+						kComputeSteadyAccess);
+					for (uint32_t i = 0; i < levels; ++i)
+					{
+						data.dst[i] = builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(firstMip + i))));
+					}
+				},
+				[device = &_device, pipeline = _mipChainPipeline, constants, levels, groups](
+					const RenderGraphRegistry& registry, const MipChainData& data, rhi::CommandContext& commandContext) mutable
+				{
+					constants.srcSrv = registry.GetSrvIndex(data.src);
+					const uint32_t uav0{ registry.GetUavIndex(data.dst[0]) };
+					constants.dstUav = uav0;
+					constants.dstUav1 = levels > 1 ? registry.GetUavIndex(data.dst[1]) : uav0;
+					constants.dstUav2 = levels > 2 ? registry.GetUavIndex(data.dst[2]) : uav0;
+					constants.dstUav3 = levels > 3 ? registry.GetUavIndex(data.dst[3]) : uav0;
+					constants.dstUav4 = levels > 4 ? registry.GetUavIndex(data.dst[4]) : uav0;
+					commandContext.SetPipeline(pipeline);
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.Dispatch(groups, groups, 1);
+				});
 		}
 	}
 
-	void OceanSimulation::AddPasses(RenderGraph& graph, const float timeSeconds, const float cameraX, const float cameraZ)
+	void OceanSimulation::AddPasses(RenderGraph& graph, const double timeSeconds, const float cameraX, const float cameraZ)
 	{
-		const uint32_t n{ _settings.spectrum.resolution };
 		const rhi::PipelineAccess computeCurrent{ _texturesWritten ? kComputeSteadyAccess : rhi::PipelineAccess::Undefined };
 		const rhi::PipelineAccess outputCurrent{ _texturesWritten ? kOutputSteadyAccess : rhi::PipelineAccess::Undefined };
 		const auto importCompute{ [&](const char8_t* name, const rhi::TextureHandle texture) {
@@ -410,14 +446,18 @@ namespace zen
 		// ヒッチ(> 0.1s)は dt をクランプして進める。履歴を捨てるのは解像度/スペクトル変更だけ
 		// (旧実装は dt ≤ 0 を毎フレームリセットしていたので、エディタの時間停止中に泡が消えた)。
 		// 波の位相と泡は**同じ時間軸**で進める(別々にクランプすると泡が波頭から滑る): 有限で 0 ≤ dt ≤ 0.5s なら
-		// 両方とも dt だけ進む(dt = 0 = 時間停止 = 両方保持)。巻き戻し / 0.5s 超のヒッチ / 非有限は「時間ジャンプ」=
-		// 位相は絶対時間から取り直し、泡履歴は捨てる(どちらか一方だけ進めない)。
-		const float rawDt{ timeSeconds - _lastTimeSeconds };
+		// 両方とも dt だけ進む(dt = 0 = 時間停止 = 両方保持)。巻き戻し / 非有限は「時間ジャンプ」= 位相は絶対時間から
+		// 取り直し、泡履歴は捨てる。0.5s 超の**前進**ヒッチ(窓ドラッグ/シェーダコンパイル/ロード)は位相だけ絶対時間へ
+		// 再同期し、泡は 0.5s ぶん進めて**保持**する(旧実装は泡を全消去していたので、ヒッチのたびに泡が消えて数秒かけて
+		// 再蓄積した。泡が波頭から最大 0.5s ずれるが減衰で数秒以内に収束する方が目立たない)。
+		const double rawDtD{ timeSeconds - _lastTimeSeconds };
 		_lastTimeSeconds = timeSeconds;
-		const bool timeJump{ !std::isfinite(rawDt) || rawDt < 0.0f || rawDt > 0.5f };
-		const float dt{ timeJump ? 0.0f : rawDt };
+		const float rawDt{ static_cast<float>(rawDtD) };
+		const bool timeJump{ !std::isfinite(rawDt) || rawDt < 0.0f };
+		const bool forwardHitch{ !timeJump && rawDt > 0.5f };
+		const float dt{ timeJump ? 0.0f : (forwardHitch ? 0.5f : rawDt) };
 		const bool foamReset{ !_foamHistoryValid || timeJump };
-		const bool phaseReset{ !_phaseValid || _h0Dirty || timeJump };
+		const bool phaseReset{ !_phaseValid || _h0Dirty || timeJump || forwardHitch };
 		const float phaseDt{ dt };
 		_phaseValid = true;
 		// クリップマップ窓: カメラ XZ を中心にテクセル整列(前フレーム窓は履歴の有効範囲)。
@@ -428,19 +468,22 @@ namespace zen
 		_foamOriginZ = std::floor((cameraZ - kFoamCoverageMeters * 0.5f) / texel) * texel;
 		_foamHistoryValid = true;
 
-		const uint32_t groups{ (n + 7) / 8 };
 		for (uint32_t c = 0; c < kCascadeCount; ++c)
 		{
 			const OceanSpectrumSettings cascade{ CascadeSpectrum(_settings.spectrum, c) };
+			const uint32_t nc{ cascade.resolution }; // カスケード別 N(うねりは N/4)
+			const uint32_t groups{ (nc + 7) / 8 };
 			oceangen::gOceanSpectrumCB spectrumConstants{};
-			spectrumConstants.resolution = n;
+			spectrumConstants.resolution = nc;
 			spectrumConstants.seed = cascade.seed;
 			spectrumConstants.patchLength = cascade.patchLength;
 			spectrumConstants.windSpeed = cascade.windSpeed;
 			spectrumConstants.windDirX = cascade.windDirX;
 			spectrumConstants.windDirZ = cascade.windDirZ;
 			spectrumConstants.fetch = cascade.fetch;
-			spectrumConstants.time = timeSeconds;
+			// 絶対時間は位相の再初期化(reset)にだけ使う。float 化の前に折り返す(16384s ≈ 4.5h: ulp 2ms・ω 12rad/s で 0.02rad)。
+			// 以降は per-texel の dt 積算なので折り返し境界を跨いでも連続(次の reset 時にだけ位相の基準が変わる)。
+			spectrumConstants.time = static_cast<float>(std::fmod(timeSeconds, 16384.0));
 			spectrumConstants.kMin = cascade.kMin;
 			spectrumConstants.kMax = cascade.kMax;
 			spectrumConstants.swell = cascade.swell;
@@ -517,21 +560,21 @@ namespace zen
 			// ---- 逆 FFT ×4(+ 速度)→ Finalize → mip ----
 			for (uint32_t i = 0; i < 4; ++i)
 			{
-				AddIfft2DPasses(graph, spectrum[i], scratch, n);
+				AddIfft2DPasses(graph, spectrum[i], scratch, nc);
 			}
 			if (wantsVelocity)
 			{
-				AddIfft2DPasses(graph, spectrumVel, scratch, n);
+				AddIfft2DPasses(graph, spectrumVel, scratch, nc);
 				oceangen::gOceanFftCB velConstants{};
-				velConstants.resolution = n;
+				velConstants.resolution = nc;
 				velConstants.choppiness = _settings.choppiness;
 				AddTexturePass(graph, _device, u8"OceanVelocityFinalize", _velocityFinalizePipeline,
 					graph.CreateSRV(spectrumVel), graph.CreateUAV(velocity[c]), kComputeSteadyAccess, velConstants, groups, groups);
 			}
 			AddFinalizePasses(graph, spectrum[0], spectrum[1], spectrum[2], spectrum[3],
-				_displacementHandle[c], _derivsHandle[c], n, _settings.amplitude, _settings.choppiness);
-			AddMipPasses(graph, _displacementHandle[c], n);
-			AddMipPasses(graph, _derivsHandle[c], n);
+				_displacementHandle[c], _derivsHandle[c], nc, _settings.amplitude, _settings.choppiness);
+			AddMipPasses(graph, _displacementHandle[c], nc);
+			AddMipPasses(graph, _derivsHandle[c], nc);
 		}
 		_h0Dirty = false;
 
@@ -557,18 +600,20 @@ namespace zen
 			// 2026-09-06 調整(白い塊が浮く問題): 発生を波頭に限定(crestBias 0.4→0.1・高さ勾配は shader 側 ×2.5)、
 			// source を細く(sharpen 4)、蓄積を速く減衰(半減期 ≈ 1.2 秒。密な芯は短命で、薄いレースは PS 側の
 			// しきい値溶解で cov が小さくなっても残る)。平衡値 gain/(decay·ln2) ≈ 4.8(PS の瞬時値スケールと一致させる)。
-			foamConstants.sharpen = 4.0f;
+			foamConstants.sharpen = kFoamSharpen;
 			foamConstants.decayRate = 0.6f;
 			foamConstants.gainRate = 1.2f; // 平衡 ≈ 2.9 × source: 波頭を一瞬通過した程度では cov 0.3〜0.6(レースのみ)
-			foamConstants.crestBias = 0.1f;
+			foamConstants.crestBias = kFoamCrestBias;
 			foamConstants.invHeightBound = 1.0f / (std::max)(_heightBoundWind, 0.05f); // 風波のみで波頭判定
 			// source のカスケード別 mip: foam テクセル(1m)より細かいテクセルは box 平均で読む(点サンプルのエイリアス回避)。
 			const float foamTexel{ texel };
-			const float texelsPerPatch{ static_cast<float>(n) };
-			foamConstants.sourceMip0 = (std::max)(std::log2(foamTexel * texelsPerPatch / CascadePatchLength(0)), 0.0f);
-			foamConstants.sourceMip1 = (std::max)(std::log2(foamTexel * texelsPerPatch / CascadePatchLength(1)), 0.0f);
-			foamConstants.sourceMip2 = (std::max)(std::log2(foamTexel * texelsPerPatch / CascadePatchLength(2)), 0.0f);
-			foamConstants.sourceMip3 = (std::max)(std::log2(foamTexel * texelsPerPatch / CascadePatchLength(3)), 0.0f);
+			const auto sourceMip{ [&](const uint32_t c) {
+				return (std::max)(std::log2(foamTexel * static_cast<float>(CascadeResolution(c)) / CascadePatchLength(c)), 0.0f);
+			} };
+			foamConstants.sourceMip0 = sourceMip(0);
+			foamConstants.sourceMip1 = sourceMip(1);
+			foamConstants.sourceMip2 = sourceMip(2);
+			foamConstants.sourceMip3 = sourceMip(3);
 			struct FoamPassData final
 			{
 				RGTextureSRV foamPrev{};

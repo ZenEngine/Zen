@@ -84,7 +84,7 @@ namespace zen
 
 	rhi::PipelineHandle MaterialShaderCache::GetOrCreate(std::string_view sourceHash,
 		Span<const std::byte> psBytecode, MaterialVertexPath path, Span<const std::byte> vsBytecode,
-		bool mirrored)
+		bool mirrored, bool twoSided)
 	{
 		if (sourceHash.empty())
 		{
@@ -94,7 +94,7 @@ namespace zen
 		// **キャッシュ照合はバイトコード検査より先**に行う: ResMaterial の DXIL は PSO 化後に
 		// EvictCpuBulk で解放され得る(residency)。既存 PSO のヒットにバイト列は不要なので、
 		// evict 済み(= Span が空)でも同一 sourceHash の再解決はここで正しくヒットする。
-		PipelineKey key{ std::string{ sourceHash }, path, mirrored };
+		PipelineKey key{ std::string{ sourceHash }, path, mirrored, twoSided };
 		const auto it{ _pipelines.find(key) };
 		if (it != _pipelines.end())
 		{
@@ -118,7 +118,7 @@ namespace zen
 			sourceHash.size() < 16 ? sourceHash.size() : 16 });
 
 		const rhi::PipelineHandle pipeline{
-			CreateGBufferPipeline(path, psBytecode, debugName.c_str(), vsBytecode, mirrored) };
+			CreateGBufferPipeline(path, psBytecode, debugName.c_str(), vsBytecode, mirrored, twoSided) };
 		if (!pipeline.IsValid())
 		{
 			return DefaultPipeline(path, mirrored); // 生成失敗はフォールバックで描画継続(エディタを止めない)
@@ -129,7 +129,7 @@ namespace zen
 
 	rhi::PipelineHandle MaterialShaderCache::CreateGBufferPipeline(MaterialVertexPath path,
 		Span<const std::byte> psBytecode, const char8_t* debugName, Span<const std::byte> vsBytecode,
-		bool mirrored) const
+		bool mirrored, bool twoSided) const
 	{
 		if (path == MaterialVertexPath::VisBufferMask)
 		{
@@ -139,7 +139,8 @@ namespace zen
 			rhi::MeshPipelineDesc meshDesc{};
 			meshDesc.meshShader = _shaders.GetBytecode("Passes.VisBufferRaster", "MsVisBufferRasterMasked");
 			meshDesc.pixelShader = psBytecode;
-			meshDesc.raster.cullMode = rhi::CullMode::Back;
+			// 両面(Foliage.md M1)は cull None。片面は opaque の VisBufferRaster PSO(VisBufferPass)と一致(Back)。
+			meshDesc.raster.cullMode = twoSided ? rhi::CullMode::None : rhi::CullMode::Back;
 			meshDesc.depthStencil.depthTestEnable = true;
 			meshDesc.depthStencil.depthWriteEnable = true;
 			meshDesc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
@@ -238,7 +239,8 @@ namespace zen
 		}
 		else
 		{
-			desc.raster.cullMode = rhi::CullMode::Back;
+			// 両面(Foliage.md M1)は cull None(PS が SV_IsFrontFace + gMaterialFlags で裏面の法線を反転)。
+			desc.raster.cullMode = twoSided ? rhi::CullMode::None : rhi::CullMode::Back;
 			desc.raster.frontCounterClockwise = !mirrored; // 鏡映は巻き順反転(TranslucentForward と同じ意図)
 			desc.depthStencil.depthTestEnable = true;
 			desc.depthStencil.depthWriteEnable = true;

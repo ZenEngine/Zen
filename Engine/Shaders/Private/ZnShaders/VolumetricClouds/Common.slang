@@ -269,6 +269,9 @@ public float CloudNdfLodForStep(VolumetricCloudsConstants c, float stepKm)
     return max(log2(max(stepKm / max(2.0 * c.ndfTexelKm, 1.0e-4), 1.0)), 0.0);
 }
 
+// 二重折り返し高周波の最大寄与(2024 p12: blender の下限 0.9 = hhf 側 0.1)。
+static const float kCloudHhfMaxWeight = 0.1;
+
 // 2023 p113: 二重折り返し高周波(3D ノイズを再サンプルせず高周波を得る)。
 float CloudHhfNoise(float4 noise, float detailType)
 {
@@ -297,8 +300,14 @@ public float SampleNoiseComposite(
     const float billowyNoise = lerp(noise.b * 0.3, noise.a * 0.3, billowyTypeGradient) * c.billowyScale;
     float composite = lerp(wispyNoise, billowyNoise, s.detailType);
 
-    // 近距離: 二重折り返し高周波へブレンド(2023 p114: 150m。Skies は hhfDistanceKm)。
-    const float hhfBlend = 1.0 - saturate(distanceKm / max(c.hhfDistanceKm, 0.001));
+    // 近距離: 二重折り返し高周波へブレンド(2023 p113-114 / 2024 p12)。
+    // 2024 版のコードで重みが判明した: blender = ValueRemap(dist, 50m, 150m, 0.9, 1.0) を
+    // lerp(hhf, composite, blender) に使う。つまり hhf は「置換」ではなく最大 1 割の足し味。
+    // (2023 は式のみで重みを載せていない。以前は 0..1 で全置換していた = 10 倍過剰)
+    // hhfDistanceKm を外側(資料の 150m)、その 1/3 を内側(同 50m)として比を保つ。
+    const float hhfOuterKm = max(c.hhfDistanceKm, 1.0e-4);
+    const float hhfInnerKm = hhfOuterKm * (1.0 / 3.0);
+    const float hhfBlend = kCloudHhfMaxWeight * (1.0 - saturate((distanceKm - hhfInnerKm) / max(hhfOuterKm - hhfInnerKm, 1.0e-4)));
     if (hhfBlend > 0.0)
     {
         composite = lerp(composite, CloudHhfNoise(noise, s.detailType) * lerp(1.0, 0.3 * c.billowyScale, s.detailType), hhfBlend);

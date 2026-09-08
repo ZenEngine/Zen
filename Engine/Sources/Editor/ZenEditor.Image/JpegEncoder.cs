@@ -6,7 +6,7 @@ namespace ZenEditor.Image
     /// <summary>
     /// 依存ゼロ・AOT 安全な baseline JPEG エンコーダ(逐次 DCT・4:4:4・標準ハフマン表)。
     /// RGBA8(左上原点)→ JPEG バイト列。サムネイル用途(小画像)なので直接 DCT で十分。
-    /// デコードは要らない(表示側は Avalonia/Skia が JPEG を読む)。
+    /// デコードは <see cref="JpegDecoder"/> 側(表示だけなら Avalonia/Skia でも読める)。
     /// </summary>
     public static class JpegEncoder
     {

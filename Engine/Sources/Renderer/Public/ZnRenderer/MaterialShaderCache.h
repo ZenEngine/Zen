@@ -102,7 +102,8 @@ namespace zen
 		[[nodiscard]] rhi::PipelineHandle GetOrCreate(std::string_view sourceHash, Span<const std::byte> psBytecode,
 			MaterialVertexPath path = MaterialVertexPath::Standard,
 			Span<const std::byte> vsBytecode = Span<const std::byte>{},
-			bool mirrored = false);
+			bool mirrored = false,
+			bool twoSided = false);
 
 	private:
 		/** PSO キー(ソースハッシュ × 頂点経路 × 鏡映 winding)。 */
@@ -111,6 +112,7 @@ namespace zen
 			std::string sourceHash{};
 			MaterialVertexPath vertexPath{ MaterialVertexPath::Standard };
 			bool mirrored{ false };
+			bool twoSided{ false }; // cull None バリアント(Standard / VisBufferMask。Foliage.md M1)
 
 			[[nodiscard]] bool operator==(const PipelineKey&) const = default;
 		};
@@ -120,13 +122,15 @@ namespace zen
 			{
 				return std::hash<std::string>{}(key.sourceHash)
 					^ (static_cast<size_t>(key.vertexPath) * 0x9E3779B97F4A7C15ull)
-					^ (key.mirrored ? 0x517CC1B727220A95ull : 0ull);
+					^ (key.mirrored ? 0x517CC1B727220A95ull : 0ull)
+					^ (key.twoSided ? 0x2545F4914F6CDD1Dull : 0ull);
 			}
 		};
 
 		[[nodiscard]] rhi::PipelineHandle CreateGBufferPipeline(
 			MaterialVertexPath path, Span<const std::byte> psBytecode, const char8_t* debugName,
-			Span<const std::byte> vsBytecode = Span<const std::byte>{}, bool mirrored = false) const;
+			Span<const std::byte> vsBytecode = Span<const std::byte>{}, bool mirrored = false,
+			bool twoSided = false) const;
 
 		rhi::Device& _device;
 		ShaderLibrary& _shaders;

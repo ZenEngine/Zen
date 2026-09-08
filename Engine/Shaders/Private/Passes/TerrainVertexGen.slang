@@ -144,16 +144,21 @@ float MorphFactor(uint level, int x, int z, float rawHeight)
     return saturate((d - start) / max(end - start, 1e-6));
 }
 
-// 表示高さと法線(TerrainMorph.h EvaluateTerrainDisplayedHeight と同じ木の走査)。
+// 表示高さと法線(TerrainMorph.h EvaluateTerrainDisplayed と同じ木の走査)。
+// 高さの重み wH: 偶数点は段 k+1 へそのまま委ねる。法線の重み wN: 偶数点も m_k で自段と段 k+1 を混ぜる
+// (m=0 の近景で偶数点だけ粗い法線になる縞を防ぐ。m=1 では親の法線 = 併合後と一致)。
 void EvaluateDisplayed(int x, int z, out float outHeight, out float3 outNormal)
 {
     int2 curPos[kMorphMaxEntries];
-    float curW[kMorphMaxEntries];
+    float curWH[kMorphMaxEntries];
+    float curWN[kMorphMaxEntries];
     int2 nextPos[kMorphMaxEntries];
-    float nextW[kMorphMaxEntries];
+    float nextWH[kMorphMaxEntries];
+    float nextWN[kMorphMaxEntries];
     uint count = 1;
     curPos[0] = int2(x, z);
-    curW[0] = 1.0;
+    curWH[0] = 1.0;
+    curWN[0] = 1.0;
     float height = 0.0;
     float3 normal = 0.0;
     const uint levels = min(gTerrainVertexGen.morphLevels, 4u);
@@ -164,44 +169,47 @@ void EvaluateDisplayed(int x, int z, out float outHeight, out float3 outNormal)
         for (uint i = 0; i < count; ++i)
         {
             const int2 p = curPos[i];
-            const float w = curW[i];
+            const float wH = curWH[i];
+            const float wN = curWN[i];
             const bool oddX = ((p.x >> k) & 1) != 0;
             const bool oddZ = ((p.y >> k) & 1) != 0;
+            const float h = LoadHeight(p.x, p.y);
+            const float m = MorphFactor(k, p.x, p.y, h);
+            normal += wN * (1.0 - m) * NormalAtLevel(p.x, p.y, s);
             if (!oddX && !oddZ)
             {
-                nextPos[nextCount] = p; // 段 k+1 の格子点 = 委ねる
-                nextW[nextCount] = w;
+                nextPos[nextCount] = p; // 段 k+1 の格子点 = 高さは委ねる
+                nextWH[nextCount] = wH;
+                nextWN[nextCount] = wN * m;
                 ++nextCount;
                 continue;
             }
-            const float h = LoadHeight(p.x, p.y);
-            const float m = MorphFactor(k, p.x, p.y, h);
-            const float own = w * (1.0 - m);
-            height += own * h;
-            normal += own * NormalAtLevel(p.x, p.y, s);
+            height += wH * (1.0 - m) * h;
             if (m > 0.0)
             {
-                const float hw = 0.5 * w * m;
+                const float hwH = 0.5 * wH * m;
+                const float hwN = 0.5 * wN * m;
                 int2 a, b;
                 if (oddX && oddZ) { a = int2(p.x - s, p.y - s); b = int2(p.x + s, p.y + s); }
                 else if (oddX) { a = int2(p.x - s, p.y); b = int2(p.x + s, p.y); }
                 else { a = int2(p.x, p.y - s); b = int2(p.x, p.y + s); }
-                nextPos[nextCount] = a; nextW[nextCount] = hw; ++nextCount;
-                nextPos[nextCount] = b; nextW[nextCount] = hw; ++nextCount;
+                nextPos[nextCount] = a; nextWH[nextCount] = hwH; nextWN[nextCount] = hwN; ++nextCount;
+                nextPos[nextCount] = b; nextWH[nextCount] = hwH; nextWN[nextCount] = hwN; ++nextCount;
             }
         }
         for (uint i = 0; i < nextCount; ++i)
         {
             curPos[i] = nextPos[i];
-            curW[i] = nextW[i];
+            curWH[i] = nextWH[i];
+            curWN[i] = nextWN[i];
         }
         count = nextCount;
     }
     const int sTop = 1 << levels;
     for (uint i = 0; i < count; ++i)
     {
-        height += curW[i] * LoadHeight(curPos[i].x, curPos[i].y);
-        normal += curW[i] * NormalAtLevel(curPos[i].x, curPos[i].y, sTop);
+        height += curWH[i] * LoadHeight(curPos[i].x, curPos[i].y);
+        normal += curWN[i] * NormalAtLevel(curPos[i].x, curPos[i].y, sTop);
     }
     outHeight = height;
     outNormal = normalize(normal);

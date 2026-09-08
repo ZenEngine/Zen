@@ -25,16 +25,19 @@
         </Grid.ColumnDefinitions>
         <DockPanel Grid.Column="0">
             <!-- viewport ツールバー: ViewMode のみ(preview.viewmode)。
-                 HDR 環境 / コリジョン表示のトグルはメニューバーの「表示」にある。 -->
+                 HDR 環境 / コリジョン表示のトグルはメニューバーの「表示」にある。
+                 各コントロールの高さはシェルフ/メインビューポートのツールバーと同じ 26px へ揃える
+                 (既定の Button/ComboBox は 32px で一段大きい。ViewModeDropDown.axaml と同じ規約)。 -->
             <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,4">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <TextBlock Text="View Mode" VerticalAlignment="Center" Opacity="0.6" FontSize="12" />
-                    <ComboBox MinWidth="150"
+                    <ComboBox MinWidth="150" Height="26" MinHeight="0" FontSize="11" Padding="8,0"
                               ItemsSource="{Binding ViewModes}"
                               SelectedItem="{Binding SelectedViewMode}"
                               VerticalAlignment="Center" VerticalContentAlignment="Center" />
                     <!-- SkinnedMesh 離散 LOD(チェーンを持つアセットのみ表示): Auto=画面被覆率/固定。 -->
                     <ComboBox MinWidth="110" IsVisible="{Binding HasLods}"
+                              Height="26" MinHeight="0" FontSize="11" Padding="8,0"
                               ItemsSource="{Binding LodOptions}"
                               SelectedItem="{Binding SelectedLod}"
                               VerticalAlignment="Center" VerticalContentAlignment="Center"
@@ -43,7 +46,8 @@
                                Opacity="0.6" FontSize="12" />
                     <!-- HDR 環境の表示設定(UE の Preview Scene Settings 相当)。値の真実はユーザー設定
                          (Preferences → Preview Environment)で、ここでの変更は即時反映+保存される。 -->
-                    <DropDownButton Content="環境" VerticalAlignment="Center" Padding="8,3"
+                    <DropDownButton Content="環境" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                                    Height="26" MinHeight="0" FontSize="11" Padding="8,0"
                                     ToolTip.Tip="HDR 環境の向き / 強度 / 背景表示 / ぼかし(ユーザー設定として保存)">
                         <DropDownButton.Flyout>
                             <Flyout Placement="BottomEdgeAlignedLeft">

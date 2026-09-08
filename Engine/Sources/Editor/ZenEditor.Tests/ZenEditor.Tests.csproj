@@ -57,4 +57,9 @@
   <ItemGroup>
     <Using Include="ZenEditor.Primitives" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- 実ファイルで読ませるテスト入力(合成バイト列では踏めない書き出し側の癖を固定する)。 -->
+    <Content Include="Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

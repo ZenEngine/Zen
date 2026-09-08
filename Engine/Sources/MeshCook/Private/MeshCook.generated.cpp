@@ -36,7 +36,7 @@ static_assert(offsetof(::zen::StaticMeshMeshletLod, meshletOffset) == 0, "produc
 static_assert(offsetof(::zen::StaticMeshMeshletLod, meshletCount) == 4, "product layout drift: StaticMeshMeshletLod.meshletCount");
 static_assert(offsetof(::zen::StaticMeshMeshletLod, error) == 8, "product layout drift: StaticMeshMeshletLod.error");
 
-static_assert(sizeof(::zen::MeshProduct) == 144, "product layout drift: MeshProduct");
+static_assert(sizeof(::zen::MeshProduct) == 152, "product layout drift: MeshProduct");
 static_assert(alignof(::zen::MeshProduct) == 4, "product layout drift: MeshProduct");
 static_assert(offsetof(::zen::MeshProduct, vertexCount) == 0, "product layout drift: MeshProduct.vertexCount");
 static_assert(offsetof(::zen::MeshProduct, indexCount) == 4, "product layout drift: MeshProduct.indexCount");
@@ -64,6 +64,8 @@ static_assert(offsetof(::zen::MeshProduct, complexPositionCount) == 128, "produc
 static_assert(offsetof(::zen::MeshProduct, complexIndexCount) == 132, "product layout drift: MeshProduct.complexIndexCount");
 static_assert(offsetof(::zen::MeshProduct, complexPositionChunk) == 136, "product layout drift: MeshProduct.complexPositionChunk");
 static_assert(offsetof(::zen::MeshProduct, complexIndexChunk) == 140, "product layout drift: MeshProduct.complexIndexChunk");
+static_assert(offsetof(::zen::MeshProduct, foliageVertexCount) == 144, "product layout drift: MeshProduct.foliageVertexCount");
+static_assert(offsetof(::zen::MeshProduct, foliageChunk) == 148, "product layout drift: MeshProduct.foliageChunk");
 
 static_assert(sizeof(::zen::SkeletonJointProduct) == 56, "product layout drift: SkeletonJointProduct");
 static_assert(alignof(::zen::SkeletonJointProduct) == 8, "product layout drift: SkeletonJointProduct");

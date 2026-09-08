@@ -3,6 +3,7 @@
 
 #if ZEN_WITH_FBXSDK
 #include <fbxsdk.h>
+#include <string>
 
 #include <algorithm>
 #include <unordered_map>
@@ -240,6 +241,51 @@ namespace zen
 			MeshPointId point = outMesh.AddPoint(TransformPoint(bakeTransform, controlPoints[controlPointIndex]));
 			outMesh.SetPointSourceIndex(point, static_cast<uint32_t>(controlPointIndex));
 			pointMap.push_back(point);
+		}
+
+		// ブレンドシェイプ → モーフターゲット。チャンネルごとに target shape を全て取り込む
+		// (in-between が複数ある場合は "<channel>/<shape>"、1 つだけなら "<channel>")。
+		// デルタ = bake 後の shape 位置 − bake 後の基準位置(位置デルタなので bake の線形部でそのまま変換される)。
+		// shape 側の法線は持たない(cook が必要なら位置から再計算する方針。SkinnedMesh 側の消費は未実装)。
+		if (options.importMorphTargets)
+		{
+			const int32_t blendShapeCount = fbxMesh.GetDeformerCount(FbxDeformer::eBlendShape);
+			for (int32_t deformerIndex = 0; deformerIndex < blendShapeCount; ++deformerIndex)
+			{
+				const auto* blendShape = static_cast<const FbxBlendShape*>(fbxMesh.GetDeformer(deformerIndex, FbxDeformer::eBlendShape));
+				if (blendShape == nullptr)
+					continue;
+				const int32_t channelCount = blendShape->GetBlendShapeChannelCount();
+				for (int32_t channelIndex = 0; channelIndex < channelCount; ++channelIndex)
+				{
+					const FbxBlendShapeChannel* channel = blendShape->GetBlendShapeChannel(channelIndex);
+					if (channel == nullptr)
+						continue;
+					const int32_t shapeCount = channel->GetTargetShapeCount();
+					for (int32_t shapeIndex = 0; shapeIndex < shapeCount; ++shapeIndex)
+					{
+						const FbxShape* shape = channel->GetTargetShape(shapeIndex);
+						if (shape == nullptr || shape->GetControlPointsCount() != controlPointCount || shape->GetControlPoints() == nullptr)
+							continue; // 基準メッシュと control point 数が違う shape は対応不能 = 読み飛ばす
+						std::string name{ channel->GetName() != nullptr ? channel->GetName() : "" };
+						if (shapeCount > 1)
+						{
+							name += '/';
+							name += shape->GetName() != nullptr ? shape->GetName() : std::to_string(shapeIndex);
+						}
+						const MeshMorphTargetId target = outMesh.AddMorphTarget(zen::AsUtf8(name.c_str()));
+						const FbxVector4* shapePoints = shape->GetControlPoints();
+						for (int32_t controlPointIndex = 0; controlPointIndex < controlPointCount; ++controlPointIndex)
+						{
+							const Vector3f base = TransformPoint(bakeTransform, controlPoints[controlPointIndex]);
+							const Vector3f moved = TransformPoint(bakeTransform, shapePoints[controlPointIndex]);
+							const Vector3f delta = moved - base;
+							if (delta.GetX() != 0.0f || delta.GetY() != 0.0f || delta.GetZ() != 0.0f)
+								outMesh.SetMorphPointDelta(target, pointMap[static_cast<size_t>(controlPointIndex)], delta);
+						}
+					}
+				}
+			}
 		}
 
 		// polygon group = materialSlot は **FbxSurfaceMaterial 単位に統合**する。ノードのマテリアルリストに

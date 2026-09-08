@@ -1,6 +1,8 @@
 #pragma once
 #include <ZnRenderer/GpuSceneArray.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/MeshletSceneTypes.h>
+#include <ZnCore/Math/Vector3.h>
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -57,6 +59,31 @@ namespace zen
 	static_assert(sizeof(MeshletInstancePrevGpu) == 80);
 
 	/**
+	* 植生の風(Foliage.md M4)。32B・シェーダ FoliageWindGpu(ZnShaders.Scene.FoliageWind)と 1:1。
+	* フレームに 1 レコード(index 0)。全メッシュレット消費者が同じ値を読む = 変位が経路間で一致する。
+	*/
+	struct FoliageWindGpu final
+	{
+		float direction[3]{ 1.0f, 0.0f, 0.0f }; // ワールド(正規化)
+		float speed{ 1.0f };
+		float time{ 0.0f };
+		float prevTime{ 0.0f };
+		float gust{ 0.5f };
+		float strength{ 0.0f }; // 0 = 無風(シェーダは早期 return)
+	};
+	static_assert(sizeof(FoliageWindGpu) == 32);
+
+	/** 風の CPU 側パラメータ(RenderPipeline が毎フレーム渡す。将来は Engine の風コンポーネントが真実)。 */
+	struct FoliageWindParams final
+	{
+		float direction[3]{ 1.0f, 0.0f, 0.0f };
+		float speed{ 1.0f };
+		float time{ 0.0f };
+		float gust{ 0.5f };
+		float strength{ 1.0f };
+	};
+
+	/**
 	* メッシュレット対応インスタンスの**永続 GPU シーン**(DEFAULT ヒープ常駐+差分更新。
 	* Nanite/RE ENGINE の GPU シーンと同型)。旧: 毎フレーム全再構築+Upload ヒープ直読み。
 	*
@@ -80,13 +107,51 @@ namespace zen
 			: _device{ device }
 			, _instances{ device, u8"MeshletSceneInstances" }
 			, _prevTransforms{ device, u8"MeshletScenePrevTransforms" }
-			, _slots{ device, u8"MeshletSceneSlotTable" } {}
+			, _slots{ device, u8"MeshletSceneSlotTable" }
+			, _wind{ device, u8"MeshletSceneFoliageWind" } {}
+
+		/**
+		* 植生の風を今フレームの値に更新する(Update/FlushUploads より前に、フレーム 1 回)。prevTime は
+		* 前回呼び出しの time(velocity が前フレームの変位を同じ式で再評価するため)。
+		*/
+		void SetFoliageWind(const FoliageWindParams& params);
+		/** 風レコード(32B)の raw SRV(0xFFFFFFFF = 未設定 = シェーダは無風)。Srv() は毎フレーム pull する規約。 */
+		[[nodiscard]] uint32_t FoliageWindSrv() const noexcept
+		{
+			return _wind.Count() > 0 ? _wind.Srv() : 0xFFFFFFFFu;
+		}
+
+		/**
+		* 八面体インポスタ(Foliage.md M6)のビルボード基準: メインビューのカメラ位置とアトラス分割。全メッシュレット
+		* 消費者(HW/SW ラスタ・リゾルブ)が同じ値で quad を正対させる(影/プローブビューもメインカメラ基準 = v1)。
+		* viewsPerAxis 0 = インポスタ無し(頂点フックは素通り)。フレーム 1 回、パス構築より前に。
+		*/
+		void SetImpostorView(const Vector3f& cameraPos, uint32_t viewsPerAxis) noexcept
+		{
+			_impostorCameraPos = cameraPos;
+			_impostorViewsPerAxis = viewsPerAxis;
+		}
+		[[nodiscard]] const Vector3f& ImpostorCameraPos() const noexcept { return _impostorCameraPos; }
+		[[nodiscard]] uint32_t ImpostorViewsPerAxis() const noexcept { return _impostorViewsPerAxis; }
 
 		/** MeshFeature の差分キューを消費して CPU ミラーへ適用する(冪等: 2 回目はキュー空)。 */
 		void Update(const MeshFeature& meshes);
 
 		/** ステージ済み差分の GPU コピーを graph へ積む(差分ゼロなら何も積まない)。読みパスより前に。 */
 		void FlushUploads(RenderGraph& graph);
+
+		/**
+		* **GPU 直書きのスロット範囲**(Foliage.md M7 第 2 版)。count 個の連続スロットを予約し、レコードの
+		* メッシュ由来の共通欄(outTemplate)を返す。以後この範囲のレコードは**GPU の生成 compute が毎フレーム書く**
+		* (CPU ミラーは全ゼロのまま。配列の再確保/全量アップロードで範囲がゼロに戻っても次フレームで復元される
+		* = 生成は毎フレーム全セルを書き直す契約)。スロットテーブル(materialSlot → paramOffset/bucket)は
+		* 範囲で 1 組を CPU が持ち、レコードは全員それを参照する。予約容量は count × 予約数(可視リスト/args)。
+		*/
+		[[nodiscard]] GpuInstanceRange AcquireGpuInstanceRange(const StaticMeshRenderResource& mesh,
+			Span<const MeshMaterialBinding> slotMaterials, uint32_t count, uint32_t pickingId,
+			GpuInstanceRangeTemplate& outTemplate);
+		/** 範囲を解放する(レコードはゼロ = 空き。スロットは CPU インスタンスの再利用へ回る)。 */
+		void ReleaseGpuInstanceRange(const GpuInstanceRange& range);
 
 		/** 穴込みの high water(シェーダの走査上限。空きスロットはシェーダ側ガードで空回り)。 */
 		[[nodiscard]] uint32_t InstanceCount() const noexcept { return _instances.Count(); }
@@ -145,6 +210,24 @@ namespace zen
 			}
 			return mask;
 		}
+		/**
+		* bit b = バケット b は TwoSided(Foliage.md M1)。opaque ラスタは片面 dispatch(cull Back)でこれらを
+		* スキップし、cull None の別 dispatch で描く。SW ラスタは背面三角形を巻き順反転で描く。
+		* リゾルブはバケット毎 draw の定数(gResolveTwoSided)で裏面の法線を反転する。32 バケット制約は masked と同じ。
+		*/
+		[[nodiscard]] uint32_t TwoSidedBucketMask() const noexcept
+		{
+			uint32_t mask{ 0 };
+			const size_t count{ (std::min)(_twoSidedBuckets.size(), size_t{ 32 }) };
+			for (size_t i = 0; i < count; ++i)
+			{
+				if (_bucketRefCounts[i] > 0 && _twoSidedBuckets[i] != 0)
+				{
+					mask |= 1u << i;
+				}
+			}
+			return mask;
+		}
 		/** 可視リスト/args の容量(生存インスタンスの予約数合計。差分で増減)。 */
 		[[nodiscard]] uint32_t VisibleMeshletCapacity() const noexcept { return _visibleMeshletCapacity; }
 
@@ -165,6 +248,7 @@ namespace zen
 			uint32_t slotTableOffset{ 0 };
 			uint32_t slotTableCount{ 0 };
 			bool live{ false };
+			bool gpuRange{ false };       // GPU 直書き範囲の一員(FreeSlot/self-refresh の対象外)
 		};
 
 		struct SlotTableRange final
@@ -182,13 +266,18 @@ namespace zen
 		void WriteSlotTable(const SlotMeta& meta, const MeshInstance& instance);
 		void FreeSlot(uint32_t slot);
 		[[nodiscard]] uint32_t AllocateSlotTable(uint32_t count);
-		[[nodiscard]] uint32_t AcquireBucket(rhi::PipelineHandle pipeline, rhi::PipelineHandle maskedRasterPipeline);
+		[[nodiscard]] uint32_t AcquireBucket(rhi::PipelineHandle pipeline, rhi::PipelineHandle maskedRasterPipeline,
+			bool twoSided);
 		void ReleaseBucket(uint32_t index);
 
 		rhi::Device& _device;
 		TGpuSceneArray<MeshletInstanceGpu> _instances;
 		TGpuSceneArray<MeshletInstancePrevGpu> _prevTransforms;
 		TGpuSceneArray<SlotGpu> _slots;
+		TGpuSceneArray<FoliageWindGpu> _wind; // 1 レコード(植生の風)
+		Vector3f _impostorCameraPos{ 0.0f, 0.0f, 0.0f }; // インポスタのビルボード基準(メインカメラ)
+		uint32_t _impostorViewsPerAxis{ 0 };
+		float _lastWindTime{ 0.0f };
 
 		std::unordered_map<uint64_t, uint32_t> _handleToSlot{}; // MeshHandle(raw) → 永続スロット
 		std::vector<SlotMeta> _slotMeta{};
@@ -198,6 +287,7 @@ namespace zen
 
 		std::vector<rhi::PipelineHandle> _resolveBuckets{};
 		std::vector<rhi::PipelineHandle> _maskedRasterBuckets{}; // 並列配列(無効 = opaque バケット)
+		std::vector<uint8_t> _twoSidedBuckets{};                 // 並列配列(1 = TwoSided バケット)
 		std::vector<uint32_t> _bucketRefCounts{};
 
 		std::vector<uint32_t> _movedSlots{}; // moved(bit2)を立てたスロット(次 Update で self-refresh)

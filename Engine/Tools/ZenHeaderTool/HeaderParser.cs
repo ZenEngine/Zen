@@ -8,7 +8,8 @@ internal sealed class ParseException : Exception
     }
 }
 
-internal sealed record ReflectedProperty(string Name, List<string> Attributes, int? FieldId, string TypeText);
+internal sealed record ReflectedProperty(
+    string Name, List<string> Attributes, int? FieldId, string TypeText, List<string> Aliases);
 internal sealed record ReflectedEnumEntry(string Name, long Value);
 
 internal enum ReflectedTypeKind
@@ -62,7 +63,7 @@ internal sealed class ReflectedType
  */
 internal sealed class HeaderParser
 {
-    private static readonly HashSet<string> KnownAttributes = new() { "Transient" };
+    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable" };
 
     private readonly string _filePath;
     private readonly List<Token> _tokens;
@@ -363,9 +364,11 @@ internal sealed class HeaderParser
             if (token.Is("ZNPROPERTY"))
             {
                 List<string> rawAttributes = ParseAttributeList(token);
-                // key=value 属性(Field = N = 永続 FieldId。AssetSystemV2 §3)と bare フラグ(Transient 等)を
-                // 分離する。Field は wire ID なので C++ 生成コード(ReflectedFieldFlags)には流さない。
+                // key=value 属性(Field = N = 永続 FieldId。AssetSystemV2 §3 / Alias = 旧名 = リネーム移行窓)と
+                // bare フラグ(Transient 等)を分離する。Field/Alias は wire/schema 契約なので
+                // C++ 生成コードのフラグ(ReflectedFieldFlags)には流さない。
                 var attributes = new List<string>();
+                var aliases = new List<string>();
                 int? fieldId = null;
                 foreach (string attribute in rawAttributes)
                 {
@@ -374,7 +377,7 @@ internal sealed class HeaderParser
                     {
                         if (!KnownAttributes.Contains(attribute))
                         {
-                            throw Error(token, $"未知の属性 '{attribute}' です(既知: {string.Join(", ", KnownAttributes)}, Field=N)");
+                            throw Error(token, $"未知の属性 '{attribute}' です(既知: {string.Join(", ", KnownAttributes)}, Field=N, Alias=旧名)");
                         }
                         attributes.Add(attribute);
                         continue;
@@ -382,9 +385,24 @@ internal sealed class HeaderParser
 
                     string key = attribute[..equalsIndex];
                     string value = attribute[(equalsIndex + 1)..];
+                    if (key == "Alias")
+                    {
+                        // 旧フィールド名は元メンバ名なので識別子で書ける(文字列リテラル不要 = lexer は文字列を捨てる)。
+                        if (value.Length == 0 || !(char.IsLetter(value[0]) || value[0] == '_')
+                            || !value.All(c => char.IsLetterOrDigit(c) || c == '_'))
+                        {
+                            throw Error(token, $"Alias= の値 '{value}' が識別子ではありません(旧フィールド名を引用符なしで書きます)");
+                        }
+                        if (aliases.Contains(value))
+                        {
+                            throw Error(token, $"Alias={value} が重複しています");
+                        }
+                        aliases.Add(value);
+                        continue;
+                    }
                     if (key != "Field")
                     {
-                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N)");
+                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N, Alias=旧名)");
                     }
                     if (fieldId != null)
                     {
@@ -398,7 +416,7 @@ internal sealed class HeaderParser
                 }
 
                 (string fieldName, string typeText) = ParseFieldDeclaration(token);
-                result.Properties.Add(new ReflectedProperty(fieldName, attributes, fieldId, typeText));
+                result.Properties.Add(new ReflectedProperty(fieldName, attributes, fieldId, typeText, aliases));
                 continue;
             }
             if (token.Is("ZNFUNCTION"))
@@ -432,6 +450,26 @@ internal sealed class HeaderParser
                 {
                     throw Error(marker, $"product struct '{nameToken.Text}.{property.Name}' に Field=N がありません(product は必須)");
                 }
+            }
+        }
+
+        // Alias の型内衝突検証(fail-loud): 現行フィールド名との衝突・別フィールドの alias との衝突は
+        // 読み手(エディタ)の解決が曖昧になるため生成時に落とす。
+        var aliasOwners = new Dictionary<string, string>();
+        var propertyNames = new HashSet<string>(result.Properties.Select(p => p.Name));
+        foreach (ReflectedProperty property in result.Properties)
+        {
+            foreach (string alias in property.Aliases)
+            {
+                if (propertyNames.Contains(alias))
+                {
+                    throw Error(marker, $"'{nameToken.Text}.{property.Name}' の Alias={alias} が現行フィールド名と衝突しています");
+                }
+                if (aliasOwners.TryGetValue(alias, out string? owner))
+                {
+                    throw Error(marker, $"'{nameToken.Text}' で Alias={alias} が重複しています({owner} と {property.Name})");
+                }
+                aliasOwners[alias] = property.Name;
             }
         }
 

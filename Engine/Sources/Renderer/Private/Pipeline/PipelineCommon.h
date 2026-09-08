@@ -28,6 +28,8 @@ namespace zen
 	extern CVarInt GCVarSsr;
 	extern CVarInt GCVarDecal;
 	extern CVarInt GCVarSss;
+	extern CVarInt GCVarSpecularAa;
+	extern CVarFloat GCVarSpecularAaStrength;
 	extern CVarInt GCVarShadow;
 	extern CVarInt GCVarShadowMeshlet;
 	extern CVarFloat GCVarShadowMeshletLodError;
@@ -59,6 +61,7 @@ namespace zen
 	extern CVarInt GCVarOceanForward;
 	extern CVarInt GCVarOceanQuality;
 	extern CVarInt GCVarOceanHiZ;
+	extern CVarInt GCVarOceanReflection;
 	extern CVarInt GCVarOceanAerialPerspective;
 	extern CVarFloat GCVarShadowDistance;
 	extern CVarInt GCVarShadowVisualize;
@@ -86,14 +89,36 @@ namespace zen
 		return value != nullptr ? *value : typename Tag::Type{};
 	}
 
-	/** アンチエイリアシングのモード(単一ノブ r.AA)。 */
+	/**
+	* アンチエイリアシングのモード(単一ノブ r.AA)。
+	* External = 外部のテンポラルアップスケーラ(XeSS/FSR 等のプラグインノード)が AA を担う: 標準 TAA は走らず、
+	* velocity は集め、ジッタは ITemporalJitterProvider(そのノード)が決める。
+	*/
 	enum class AaMode : int32_t
 	{
 		Off = 0,
 		Taa = 1,
 		Fxaa = 2,
+		External = 3,
 	};
 	[[nodiscard]] AaMode GetAaMode();
+	/** テンポラル蓄積(TAA または外部アップスケーラ)が velocity を要るモードか。 */
+	[[nodiscard]] inline bool IsTemporalVelocityWanted(const AaMode mode) noexcept
+	{
+		return mode == AaMode::Taa || mode == AaMode::External;
+	}
+
+	/**
+	* 幾何スペキュラ AA の強度(0 = 無効)。G-Buffer を書く 2 経路(ラスタの MeshFeature と
+	* VisBuffer リゾルブ)が**同じ値**を使うこと。片方だけ掛けると r.VisBuffer の切り替えで
+	* 粗さが変わる。実体はシェーダ側 ZnShaders.Shading.SpecularAa。
+	*/
+	[[nodiscard]] inline float SpecularAaStrength() noexcept
+	{
+		// std::max は windows.h の max マクロと衝突するため使わない(このヘッダは Rhi 経由で引き込む)。
+		const float strength = GCVarSpecularAaStrength.Get();
+		return (GCVarSpecularAa.Get() != 0 && strength > 0.0f) ? strength : 0.0f;
+	}
 
 	/** 正射影ビューか(m[11]==0。GridPass/スカイ/雲と同じ判定)。 */
 	[[nodiscard]] bool IsOrthographicView(const RenderView& view);

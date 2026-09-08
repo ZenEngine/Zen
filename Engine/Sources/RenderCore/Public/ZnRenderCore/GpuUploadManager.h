@@ -57,6 +57,17 @@ namespace zen
 		void UploadTexture(rhi::TextureHandle dst, uint32_t mipLevel, uint32_t arraySlice, Span<const std::byte> data);
 
 		/**
+		* テクスチャの**部分領域**(1 mip × スライス列 × 直方体)へのコピー要求を積む(タイル更新・アトラス
+		* 書き込み・配列スライス一括アップロード用)。data は領域の密なピクセル行を「スライス順 → 深度順 →
+		* 行順」で並べたもの(= rowSizeInBytes × numRows × depth × sliceCount。BC 系はブロック行)。
+		* 256B 行ピッチ/512B スライス間隔への整形はここで行う。
+		* @param currentAccess テクスチャの現在のアクセス(Flush が CopyDst への遷移元にする)。既存内容を残す
+		*        部分更新では **Undefined を渡さない**こと(Undefined は内容破棄)。Flush 後は SrvPixel へ戻す。
+		*/
+		void UploadTextureRegion(rhi::TextureHandle dst, const rhi::TextureCopyRegion& region, Span<const std::byte> data,
+			rhi::PipelineAccess currentAccess = rhi::PipelineAccess::SrvPixel);
+
+		/**
 		* 積まれた全コピーを 1 つの CommandContext に記録して 1 回だけ submit する(空なら no-op)。
 		* 末尾にグローバルバリア(CopyDst → バッチ内 finalAccess の和集合)を 1 発。
 		* 使用中(Active)ページに SyncPoint を記録して InFlight へ移す。毎フレーム描画前に呼ぶ。
@@ -98,13 +109,15 @@ namespace zen
 			rhi::PipelineAccess finalAccess{ rhi::PipelineAccess::Undefined }; // Flush で和集合にしてバリア 1 発
 		};
 
+		/** テクスチャコピー要求。全域アップロード(UploadTexture)も「mip × 1 スライス全域」の領域として同じ形で持つ。 */
 		struct PendingTextureCopy final
 		{
 			uint32_t pageIndex{ 0 };
 			uint64_t stagingOffset{ 0 }; // 512B(placement)アライン済み
 			rhi::TextureHandle dst{};
-			uint32_t mipLevel{ 0 };
-			uint32_t arraySlice{ 0 };
+			rhi::TextureCopyRegion region{};
+			/** Flush が CopyDst へ遷移する前のアクセス(全域アップロードは Undefined=内容破棄)。 */
+			rhi::PipelineAccess beforeAccess{ rhi::PipelineAccess::Undefined };
 		};
 
 		struct StagingAllocation final

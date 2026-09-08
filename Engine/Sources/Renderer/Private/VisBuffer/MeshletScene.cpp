@@ -148,6 +148,15 @@ namespace zen
 				}
 			}
 
+			// bit5 = 植生の風(Foliage.md M4)。頂点バッファに植生ストリームを持つ静的メッシュ。全消費者が同じ変位を
+			// 評価するので cooked 球は「風の最大変位ぶん」だけカリングで膨らませる(FoliageWindBoundsSlack)。
+			// 毎フレーム頂点が動く = 常に velocity 対象(bit2。スキンと同じ self-refresh)。
+			if (instance.skinnedVertexSrv == 0 && instance.vertexBufferOverrideSrv == 0 && mesh->HasFoliageWind())
+			{
+				record.flags |= 0x20u | 0x4u;
+				outMoved = true;
+			}
+
 			// 非スキンの頂点差し替え(地形ノード等の GPU 生成頂点)。flags は変えない(静的ジオメトリ扱い)。
 			// インスタンス球だけ差し替え側の値で上書きする(mesh の球はダミー頂点由来で嘘のため)。
 			if (instance.skinnedVertexSrv == 0 && instance.vertexBufferOverrideSrv != 0 && instance.hasOverrideBounds)
@@ -235,11 +244,142 @@ namespace zen
 		}
 	}
 
+	GpuInstanceRange MeshletScene::AcquireGpuInstanceRange(const StaticMeshRenderResource& mesh,
+		const Span<const MeshMaterialBinding> slotMaterials, const uint32_t count, const uint32_t pickingId,
+		GpuInstanceRangeTemplate& outTemplate)
+	{
+		GpuInstanceRange range{};
+		if (count == 0 || !mesh.HasMeshlets() || slotMaterials.empty())
+		{
+			return range;
+		}
+		const uint32_t reservation{ ComputeReservation(mesh) };
+		size_t slotCountSize{ slotMaterials.size() };
+		for (const SubMesh& subMesh : mesh.SubMeshes())
+		{
+			slotCountSize = (std::max)(slotCountSize, static_cast<size_t>(subMesh.materialSlot) + 1);
+		}
+		const uint32_t slotCount{ static_cast<uint32_t>(slotCountSize) };
+
+		// スロットテーブル(範囲で 1 組)。バケット参照は CPU インスタンスと同じ台帳で数える。
+		const uint32_t slotTableOffset{ AllocateSlotTable(slotCount) };
+		bool hasMasked{ false };
+		for (uint32_t i = 0; i < slotCount; ++i)
+		{
+			const MeshMaterialBinding& binding{ i < slotMaterials.size() ? slotMaterials[i] : slotMaterials[0] };
+			hasMasked = hasMasked || binding.masked;
+			_slots.Set(slotTableOffset + i, SlotGpu{
+				.paramOffset = binding.paramOffset,
+				.bucketIndex = AcquireBucket(binding.resolvePipeline,
+					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided),
+			});
+		}
+
+		// 連続スロットは末尾へ追記(CPU の個別スロットと同じ配列。gpuRange=true の SlotMeta で CPU 再利用から守る)。
+		const uint32_t baseSlot{ static_cast<uint32_t>(_slotMeta.size()) };
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			SlotMeta meta{};
+			meta.live = true;
+			meta.gpuRange = true;
+			meta.reservation = reservation;
+			meta.slotTableOffset = slotTableOffset;
+			meta.slotTableCount = (i == 0) ? slotCount : 0u; // 解放時のテーブル返却は先頭だけが担う
+			_slotMeta.push_back(meta);
+			_instances.Set(baseSlot + i, MeshletInstanceGpu{});
+			_prevTransforms.Set(baseSlot + i, MeshletInstancePrevGpu{});
+		}
+		_visibleMeshletCapacity += reservation * count;
+
+		range.baseSlot = baseSlot;
+		range.count = count;
+		range.slotTableOffset = slotTableOffset;
+		range.reservationPerInstance = reservation;
+
+		// レコードの共通欄(BuildInstanceRecord のメッシュ由来部分と同じ)。
+		const Vector3f center{ (mesh.BoundsMin() + mesh.BoundsMax()) * 0.5f };
+		const Vector3f extent{ (mesh.BoundsMax() - mesh.BoundsMin()) * 0.5f };
+		outTemplate.boundsCenterRadius[0] = center.GetX();
+		outTemplate.boundsCenterRadius[1] = center.GetY();
+		outTemplate.boundsCenterRadius[2] = center.GetZ();
+		outTemplate.boundsCenterRadius[3] = std::sqrt(
+			extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
+		outTemplate.cullInfoOffsetBytes = mesh.MeshletCullInfoOffsetBytes();
+		outTemplate.totalMeshletCount = mesh.MeshletCount();
+		outTemplate.vertexBufferSrv = _device.GetSrvIndex(mesh.VertexBuffer());
+		outTemplate.meshletBufferSrv = _device.GetSrvIndex(mesh.MeshletBuffer());
+		outTemplate.lodCount = static_cast<uint32_t>(mesh.MeshletLods().size());
+		outTemplate.lodsOffsetBytes = mesh.MeshletLodsOffsetBytes();
+		outTemplate.verticesOffsetBytes = mesh.MeshletVerticesOffsetBytes();
+		outTemplate.trianglesOffsetBytes = mesh.MeshletTrianglesOffsetBytes();
+		outTemplate.slotTableOffset = slotTableOffset;
+		outTemplate.pickingId = pickingId;
+		// bit4 = Masked スロットを含む / bit5 = 植生の風(+bit2 = 常に moved)。一様スケール・非鏡映は生成側の契約。
+		outTemplate.baseFlags = (hasMasked ? 0x10u : 0u) | (mesh.HasFoliageWind() ? (0x20u | 0x4u) : 0u);
+		return range;
+	}
+
+	void MeshletScene::ReleaseGpuInstanceRange(const GpuInstanceRange& range)
+	{
+		if (!range.IsValid() || range.baseSlot + range.count > _slotMeta.size())
+		{
+			return;
+		}
+		// スロットテーブル(先頭が持つ)を返却: バケット参照を戻し番兵化、範囲を空きへ。
+		const SlotMeta& first{ _slotMeta[range.baseSlot] };
+		if (first.gpuRange && first.live)
+		{
+			for (uint32_t i = 0; i < first.slotTableCount; ++i)
+			{
+				const uint32_t tableIndex{ first.slotTableOffset + i };
+				if (tableIndex < _slots.Count())
+				{
+					ReleaseBucket(_slots.At(tableIndex).bucketIndex);
+					_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketIndex = 0xFFFFFFFFu });
+				}
+			}
+			_freeSlotTableRanges.push_back(SlotTableRange{ first.slotTableOffset, first.slotTableCount });
+		}
+		for (uint32_t i = 0; i < range.count; ++i)
+		{
+			const uint32_t slot{ range.baseSlot + i };
+			SlotMeta& meta{ _slotMeta[slot] };
+			if (!meta.gpuRange || !meta.live)
+			{
+				continue; // 二重解放/範囲外の保険
+			}
+			_visibleMeshletCapacity -= meta.reservation;
+			meta = SlotMeta{};
+			_instances.Set(slot, MeshletInstanceGpu{});
+			_prevTransforms.Set(slot, MeshletInstancePrevGpu{});
+			_freeSlots.push_back(slot); // 以後は CPU インスタンスが個別に再利用する
+		}
+	}
+
 	void MeshletScene::FlushUploads(RenderGraph& graph)
 	{
 		_instances.Flush(graph);
 		_prevTransforms.Flush(graph);
 		_slots.Flush(graph);
+		_wind.Flush(graph);
+	}
+
+	void MeshletScene::SetFoliageWind(const FoliageWindParams& params)
+	{
+		FoliageWindGpu gpu{};
+		const float length{ std::sqrt(params.direction[0] * params.direction[0]
+			+ params.direction[1] * params.direction[1] + params.direction[2] * params.direction[2]) };
+		const float inv{ length > 1e-6f ? 1.0f / length : 0.0f };
+		gpu.direction[0] = length > 1e-6f ? params.direction[0] * inv : 1.0f;
+		gpu.direction[1] = params.direction[1] * inv;
+		gpu.direction[2] = params.direction[2] * inv;
+		gpu.speed = params.speed;
+		gpu.time = params.time;
+		gpu.prevTime = _wind.Count() > 0 ? _lastWindTime : params.time;
+		gpu.gust = params.gust;
+		gpu.strength = params.strength;
+		_lastWindTime = params.time;
+		_wind.Set(0, gpu);
 	}
 
 	void MeshletScene::ApplyInstance(const MeshHandle handle, const MeshInstance& instance)
@@ -334,7 +474,7 @@ namespace zen
 			_slots.Set(meta.slotTableOffset + i, SlotGpu{
 				.paramOffset = binding.paramOffset,
 				.bucketIndex = AcquireBucket(binding.resolvePipeline,
-					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}),
+					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided),
 			});
 		}
 	}
@@ -391,13 +531,15 @@ namespace zen
 	}
 
 	uint32_t MeshletScene::AcquireBucket(
-		const rhi::PipelineHandle pipeline, const rhi::PipelineHandle maskedRasterPipeline)
+		const rhi::PipelineHandle pipeline, const rhi::PipelineHandle maskedRasterPipeline, const bool twoSided)
 	{
-		// 生存バケットの一致 → 参照追加。バケット同一性は resolve PSO(= マテリアルソース)で決まり、
+		// 生存バケットの一致 → 参照追加。バケット同一性は resolve PSO(= マテリアルソース)× 両面フラグで決まる
+		// (同一ソースで片面/両面が混在し得る = TwoSided はソースに焼かれない product フラグ)。
 		// masked ラスタ PSO は同じマテリアル由来なので常に一致する(念のため上書きで揃える)。
+		const uint8_t twoSidedFlag{ twoSided ? uint8_t{ 1 } : uint8_t{ 0 } };
 		for (size_t i = 0; i < _resolveBuckets.size(); ++i)
 		{
-			if (_bucketRefCounts[i] > 0 && _resolveBuckets[i] == pipeline)
+			if (_bucketRefCounts[i] > 0 && _resolveBuckets[i] == pipeline && _twoSidedBuckets[i] == twoSidedFlag)
 			{
 				++_bucketRefCounts[i];
 				_maskedRasterBuckets[i] = maskedRasterPipeline;
@@ -411,12 +553,14 @@ namespace zen
 			{
 				_resolveBuckets[i] = pipeline;
 				_maskedRasterBuckets[i] = maskedRasterPipeline;
+				_twoSidedBuckets[i] = twoSidedFlag;
 				_bucketRefCounts[i] = 1;
 				return static_cast<uint32_t>(i);
 			}
 		}
 		_resolveBuckets.push_back(pipeline);
 		_maskedRasterBuckets.push_back(maskedRasterPipeline);
+		_twoSidedBuckets.push_back(twoSidedFlag);
 		_bucketRefCounts.push_back(1);
 		return static_cast<uint32_t>(_resolveBuckets.size() - 1);
 	}
@@ -433,6 +577,7 @@ namespace zen
 			// (リゾルブパスは無効ハンドルをスキップ。index は後続の新規マテリアルが再利用)。
 			_resolveBuckets[index] = rhi::PipelineHandle{};
 			_maskedRasterBuckets[index] = rhi::PipelineHandle{};
+			_twoSidedBuckets[index] = 0;
 		}
 	}
 }

@@ -4,12 +4,14 @@
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/TerrainCut.h>
 #include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRenderer/TerrainSurfaceComposeRef.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/SlotMap.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace zen
@@ -32,6 +34,15 @@ namespace zen
 		float quantStep{ 0.0f };
 		uint32_t morphSignature{ 0xFFFFFFFFu }; // 段ごとのモーフ状態(2bit × 段: 0=全 0 / 1=全 1 / 2=混在)。変化 or 混在で再生成
 		bool dirty{ true };               // 頂点再生成が必要(新規 / 隣接 LOD 変化 / モーフ状態変化)
+		// 地表合成テクスチャ(TerrainSurfaceComposite.md。pool から貸与。3 面の TextureHandle/SRV と初期化済みフラグ)。
+		rhi::TextureHandle surfaceAlbedo{};
+		rhi::TextureHandle surfaceNormal{};
+		rhi::TextureHandle surfaceParams{};
+		uint32_t surfaceAlbedoSrv{ 0xFFFFFFFFu };
+		uint32_t surfaceNormalSrv{ 0xFFFFFFFFu };
+		uint32_t surfaceParamsSrv{ 0xFFFFFFFFu };
+		bool surfaceInitialized{ false }; // 合成 CS が一度でも書いた(import の現在状態 = SrvPixel)
+		bool surfaceDirty{ true };        // 再合成が必要(新規 / 層テーブル変更 / ID 編集)。カメラには依存しない
 	};
 
 	/** 地形インスタンス(TerrainComponent 1 個 = TerrainRenderResource 1 個 + 配置 transform)。 */
@@ -63,6 +74,9 @@ namespace zen
 	*   =連鎖)ので、分割/併合で形が飛ばない。モーフが距離で変わり得るノード(混在)だけ毎フレーム再生成する。
 	* - 頂点生成 CS(TerrainVertexGen.slang)は dirty ノードだけ dispatch(位置=ノードローカル m を
 	*   16B パックへ量子化。ヘッダは CPU が書く)。
+	* - 地表合成(TerrainSurfaceComposite.md): ノードごとに 514² × 3 面の合成テクスチャを pool から貸与し、
+	*   surfaceDirty のノードだけ合成 CS(TerrainSurfaceCompose.slang)を dispatch する。段階 A1 = 合成のみ
+	*   (リゾルブは従来の毎ピクセル層ブレンド。A2 で合成読みへ切替)。
 	* - **フレームグローバル契約**: UpdateLod/AddPasses は同一 frameIndex の再呼び出しを no-op にする
 	*   (SkinningFeature と同じ。最初の view だけが cut を動かし CS を積む)。
 	*/
@@ -94,6 +108,9 @@ namespace zen
 		[[nodiscard]] const TerrainInstance* GetInstance(TerrainHandle handle) const { return _instances.get(handle); }
 		[[nodiscard]] uint32_t ActiveNodeCount() const noexcept { return _activeNodeCount; }
 
+		/** 全インスタンスの全ノードの地表を再合成する(層テーブル/ID マップの変更時)。 */
+		void MarkAllSurfacesDirty();
+
 		/**
 		* cut のノード数の目安(これを超える分割は行わない。近いノードから優先して分割する)。
 		* ルート数がこれを超える地形でもルートは全て描く(ノードは捨てない)ので、プールはその分だけ伸びる。
@@ -106,7 +123,10 @@ namespace zen
 		[[nodiscard]] TerrainCutParams MakeCutParams(const TerrainInstance& instance) const;
 		void ApplyCut(TerrainInstance& instance, const std::vector<uint32_t>& cut);
 		void UpdateMorphState(TerrainInstance& instance);
-		void ReleaseNode(TerrainActiveNode& node);
+		void AddSurfaceComposePasses(RenderGraph& graph);
+		void ReleaseNode(const TerrainRenderResource* terrain, TerrainActiveNode& node);
+		/** 地表テーブルの行を書く(cut 入り時のみ: 3 面 SRV + flags 1。GpuUploadManager 経由=同フレームの Flush で反映)。 */
+		void WriteSurfaceRow(const TerrainRenderResource& terrain, uint32_t nodeIndex, const TerrainActiveNode& node);
 		[[nodiscard]] rhi::BufferHandle AcquireVertexBuffer();
 		[[nodiscard]] Matrix44f NodeTransform(const TerrainInstance& instance, uint32_t nodeIndex) const;
 
@@ -119,6 +139,8 @@ namespace zen
 		rhi::PipelineHandle _legacyPipeline{};    // MeshletPathSupported 用の有効な既定 PSO(レガシー経路は退化三角形)
 		dod::slot_map<TerrainInstance> _instances{};
 		std::vector<rhi::BufferHandle> _vertexBufferPool{}; // 空きバッファ
+		std::unique_ptr<class TerrainSurfacePool> _surfacePool{};  // 地表合成テクスチャの貸与(Private/Features/TerrainSurfacePool.h)
+		rhi::PipelineHandle _surfaceComposePipeline{};
 		uint32_t _vertexBuffersCreated{ 0 };
 		uint32_t _activeNodeCount{ 0 };
 		// 単調ガード(OceanFeature と同じ理由: context ごとの FrameCount 差で等値ガードは view ごとに走り得る)。

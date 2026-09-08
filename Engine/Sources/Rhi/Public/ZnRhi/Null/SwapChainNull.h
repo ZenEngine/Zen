@@ -27,7 +27,9 @@ namespace zen::rhi
 		void Present(uint32_t /*syncInterval*/) { Advance(); }
 		void WaitForFrameLatency() {}
 
-		[[nodiscard]] TextureHandle GetCurrentBackBuffer() const { return _backBuffers[_currentBackBufferIndex]; }
+		[[nodiscard]] TextureHandle GetCurrentBackBuffer() const { return IsDrawable() ? _backBuffers[_currentBackBufferIndex] : TextureHandle{}; }
+		/** D3D12 版と同じ契約(0 寸法は描画不可)。Null はバックバッファの有無で判定する。 */
+		[[nodiscard]] bool IsDrawable() const noexcept { return !_backBuffers.empty(); }
 		[[nodiscard]] const SwapChainDesc& GetDesc() const { return _desc; }
 
 	private:

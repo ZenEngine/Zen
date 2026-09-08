@@ -16,9 +16,9 @@ MeshVsOut VsMeshGBufferMaterial(uint vertexId : SV_VertexID)
 }
 
 [shader("pixel")]
-GBufferOut PsMeshGBufferDefault(MeshVsOut input)
+GBufferOut PsMeshGBufferDefault(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)
 {
-    return MeshMaterialPixelStage<DefaultMaterial>(input);
+    return MeshMaterialPixelStage<DefaultMaterial>(input, isFrontFace);
 }
 
 // 半透明 forward の既定 PS(cook 産 forward PS の欠落/生成失敗のフォールバック)。

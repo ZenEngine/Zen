@@ -112,6 +112,20 @@ namespace zen::rhi::d3d12
 		return GetFormatMapping(format).resource;
 	}
 
+	/** ステンシルプレーンを uint として読む SRV フォーマット(PlaneSlice=1 と組で使う)。ステンシル無しは UNKNOWN。 */
+	[[nodiscard]] inline constexpr DXGI_FORMAT ToStencilSrvFormat(TextureFormat format)
+	{
+		return format == TextureFormat::D32_Float_S8_Uint ? DXGI_FORMAT_X32_TYPELESS_G8X24_UINT : DXGI_FORMAT_UNKNOWN;
+	}
+
+	/** 読み取り専用 DSV のフラグ。ステンシルを持つフォーマットは両プレーンとも読み取り専用にする(DEPTH_STENCIL_READ レイアウトと整合)。 */
+	[[nodiscard]] inline constexpr D3D12_DSV_FLAGS ToReadOnlyDsvFlags(TextureFormat format)
+	{
+		return IsStencilFormat(format)
+			? (D3D12_DSV_FLAG_READ_ONLY_DEPTH | D3D12_DSV_FLAG_READ_ONLY_STENCIL)
+			: D3D12_DSV_FLAG_READ_ONLY_DEPTH;
+	}
+
 	//----------------------------------------------------------------------
 	// バリア
 	//----------------------------------------------------------------------
@@ -314,6 +328,115 @@ namespace zen::rhi::d3d12
 		case CompareOp::Always:
 		default:                      return D3D12_COMPARISON_FUNC_ALWAYS;
 		}
+	}
+
+	[[nodiscard]] inline constexpr D3D12_STENCIL_OP ToStencilOp(StencilOp op)
+	{
+		switch (op)
+		{
+		case StencilOp::Zero:           return D3D12_STENCIL_OP_ZERO;
+		case StencilOp::Replace:        return D3D12_STENCIL_OP_REPLACE;
+		case StencilOp::IncrementClamp: return D3D12_STENCIL_OP_INCR_SAT;
+		case StencilOp::DecrementClamp: return D3D12_STENCIL_OP_DECR_SAT;
+		case StencilOp::Invert:         return D3D12_STENCIL_OP_INVERT;
+		case StencilOp::IncrementWrap:  return D3D12_STENCIL_OP_INCR;
+		case StencilOp::DecrementWrap:  return D3D12_STENCIL_OP_DECR;
+		case StencilOp::Keep:
+		default:                        return D3D12_STENCIL_OP_KEEP;
+		}
+	}
+
+	[[nodiscard]] inline constexpr D3D12_DEPTH_STENCILOP_DESC ToStencilFace(const StencilFaceDesc& face)
+	{
+		return D3D12_DEPTH_STENCILOP_DESC
+		{
+			.StencilFailOp = ToStencilOp(face.failOp),
+			.StencilDepthFailOp = ToStencilOp(face.depthFailOp),
+			.StencilPassOp = ToStencilOp(face.passOp),
+			.StencilFunc = ToComparisonFunc(face.compareOp)
+		};
+	}
+
+	/** RHI の DepthStencilDesc → D3D12(グラフィックス PSO / メッシュ PSO ストリーム共用)。 */
+	[[nodiscard]] inline constexpr D3D12_DEPTH_STENCIL_DESC ToDepthStencilDesc(const DepthStencilDesc& desc)
+	{
+		return D3D12_DEPTH_STENCIL_DESC
+		{
+			.DepthEnable = desc.depthTestEnable,
+			.DepthWriteMask = desc.depthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO,
+			.DepthFunc = ToComparisonFunc(desc.depthCompareOp),
+			.StencilEnable = desc.stencilTestEnable,
+			.StencilReadMask = desc.stencilReadMask,
+			.StencilWriteMask = desc.stencilWriteMask,
+			.FrontFace = ToStencilFace(desc.frontFace),
+			.BackFace = ToStencilFace(desc.backFace)
+		};
+	}
+
+	//----------------------------------------------------------------------
+	// 動的サンプラ
+	//----------------------------------------------------------------------
+
+	[[nodiscard]] inline constexpr D3D12_TEXTURE_ADDRESS_MODE ToAddressMode(SamplerAddressMode mode)
+	{
+		switch (mode)
+		{
+		case SamplerAddressMode::Mirror:     return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+		case SamplerAddressMode::Clamp:      return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+		case SamplerAddressMode::Border:     return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+		case SamplerAddressMode::MirrorOnce: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE;
+		case SamplerAddressMode::Wrap:
+		default:                             return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+		}
+	}
+
+	/**
+	* min/mag/mip の Point/Linear の組み合わせ(+ 比較・異方性)を D3D12_FILTER に畳む。
+	* D3D12_FILTER は「基本フィルタ + 縮小種別」のビット合成なので、D3D12_ENCODE_BASIC_FILTER と同じ規則で組む。
+	*/
+	[[nodiscard]] inline constexpr D3D12_FILTER ToFilter(const SamplerDesc& desc)
+	{
+		const D3D12_FILTER_REDUCTION_TYPE reduction{ desc.compareEnable
+			? D3D12_FILTER_REDUCTION_TYPE_COMPARISON : D3D12_FILTER_REDUCTION_TYPE_STANDARD };
+		if (desc.maxAnisotropy > 1)
+		{
+			return D3D12_ENCODE_ANISOTROPIC_FILTER(reduction);
+		}
+		const auto toType = [](SamplerFilter filter)
+		{
+			return filter == SamplerFilter::Point ? D3D12_FILTER_TYPE_POINT : D3D12_FILTER_TYPE_LINEAR;
+		};
+		return D3D12_ENCODE_BASIC_FILTER(toType(desc.minFilter), toType(desc.magFilter), toType(desc.mipFilter), reduction);
+	}
+
+	[[nodiscard]] inline D3D12_SAMPLER_DESC ToSamplerDesc(const SamplerDesc& desc)
+	{
+		D3D12_SAMPLER_DESC d3d12Desc
+		{
+			.Filter = ToFilter(desc),
+			.AddressU = ToAddressMode(desc.addressU),
+			.AddressV = ToAddressMode(desc.addressV),
+			.AddressW = ToAddressMode(desc.addressW),
+			.MipLODBias = desc.mipLodBias,
+			.MaxAnisotropy = desc.maxAnisotropy > 1 ? static_cast<UINT>(desc.maxAnisotropy) : 1u,
+			.ComparisonFunc = desc.compareEnable ? ToComparisonFunc(desc.compareOp) : D3D12_COMPARISON_FUNC_NEVER,
+			.BorderColor = { 0.0f, 0.0f, 0.0f, 0.0f },
+			.MinLOD = desc.minLod,
+			.MaxLOD = desc.maxLod
+		};
+		switch (desc.borderColor)
+		{
+		case SamplerBorderColor::OpaqueBlack:
+			d3d12Desc.BorderColor[3] = 1.0f;
+			break;
+		case SamplerBorderColor::OpaqueWhite:
+			d3d12Desc.BorderColor[0] = d3d12Desc.BorderColor[1] = d3d12Desc.BorderColor[2] = d3d12Desc.BorderColor[3] = 1.0f;
+			break;
+		case SamplerBorderColor::TransparentBlack:
+		default:
+			break;
+		}
+		return d3d12Desc;
 	}
 
 	[[nodiscard]] inline constexpr D3D12_CULL_MODE ToCullMode(CullMode mode)

@@ -37,7 +37,8 @@ namespace zen
 		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };
 		const RGTextureHandle sceneDepthIn{ ctx.Read<SceneDepthProduct>() };
 
-		SubsurfaceScatteringPass* const subsurfacePass{ ctx.pipeline.FindNode<SubsurfaceNode>() != nullptr ? &ctx.pipeline.FindNode<SubsurfaceNode>()->Pass() : nullptr };
+		// 自ノードが所有するパス(構築時に生成済み)。パイプラインを引き直す必要はない。
+		SubsurfaceScatteringPass* const subsurfacePass{ _subsurfacePass.get() };
 
 		// AddLightingPass が拡散を分離したフレームだけ積む(r.SSS Off / 正射影 / scene 無しは無効ハンドル)。
 		// 出力は新しいシーンカラー実体 = Blackboard を Set し直す(以降のスカイ/半透明/TAA はこちらへ描く)。

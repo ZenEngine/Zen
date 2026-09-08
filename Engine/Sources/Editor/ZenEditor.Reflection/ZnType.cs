@@ -68,5 +68,12 @@ namespace ZenEditor.Reflection
         /// 継承分は含まない——読み手が基底チェーンで集約する)。追加時に不足していれば自動追加する。
         /// </summary>
         public IReadOnlyList<string> Requires { get; init; } = Array.Empty<string>();
+
+        /// <summary>
+        /// 継承フィールドの既定値上書き(SchemaDump "inheritedDefaults")。派生クラスのコンストラクタが基底の
+        /// 初期化子を書き換える場合(DirectionalLightComponent の _intensity=100000 等)に、新規作成値を
+        /// 基底の "default" ではなく派生の既定構築値にするための情報。<see cref="DefaultValues.ForClass"/> が最派生優先で適用する。
+        /// </summary>
+        public IReadOnlyList<Property> InheritedDefaults { get; init; } = Array.Empty<Property>();
     }
 }

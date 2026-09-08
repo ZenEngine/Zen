@@ -44,6 +44,9 @@ namespace Zen
             base.ConfigureDirectX12(conf, target);
 
             conf.AddPublicDependency<AgilitySDKProject>(target);
+            // GPU メモリ確保(committed 経路)は D3D12MA に委譲する。DeviceD3D12.h が D3D12MemAlloc.h を
+            // 公開ヘッダで include する(スロットが D3D12MA::Allocation を持つ)ため public 依存。
+            conf.AddPublicDependency<D3D12MemoryAllocatorProject>(target);
             // PixProject(USE_PIX + WinPixEventRuntime.lib)は CommonProject.ConfigureWin64 が全 win64 モジュールへ供給。
             conf.LibraryFiles.Add("d3d12.lib");
             conf.LibraryFiles.Add("dxgi.lib");

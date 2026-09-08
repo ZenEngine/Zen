@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include "../GBuffer/GBufferPass.h" // GBufferOutput / kGBuffer*Format(出力契約を共有)
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderer/MaterialSystem.h> // MaterialBufferRef
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -41,7 +42,7 @@ namespace zen
 		[[nodiscard]] GBufferOutput AddPass(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-			const Matrix44f& viewProj, const Vector3f& cameraPos, uint32_t materialBufferSrv,
+			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 			float timeSeconds = 0.0f);
 
 		/**
@@ -52,14 +53,14 @@ namespace zen
 		void AddAppendPass(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-			const Matrix44f& viewProj, const Vector3f& cameraPos, uint32_t materialBufferSrv,
+			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 			float timeSeconds, const GBufferOutput& target);
 
 	private:
 		GBufferOutput AddPassInternal(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-			const Matrix44f& viewProj, const Vector3f& cameraPos, uint32_t materialBufferSrv,
+			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 			float timeSeconds, const GBufferOutput* appendTarget);
 
 		rhi::Device& _device;

@@ -17,5 +17,13 @@ namespace ZenEditor.Material.Model
         /// 生成ソースに evalSubsurfaceThickness のオーバーライドが入る(Default のソースは従来とバイト同一)。
         /// </summary>
         Subsurface = 1,
+
+        /// <summary>
+        /// 植生(葉・草)。G-Buffer0 alpha の [0.5, 0.75] 帯へ「Foliage Translucency」(葉の透過量)を符号化し、
+        /// ライティングが各光源で背面光の透過項を足す(Foliage.md M1)。Opaque/Masked でだけ有効。
+        /// 生成ソースに evalFoliageTranslucency のオーバーライドが入る(Default のソースは従来とバイト同一)。
+        /// 両面描画は別プロパティ(TwoSided。product フラグ = ソース不変)。
+        /// </summary>
+        Foliage = 2,
     }
 }

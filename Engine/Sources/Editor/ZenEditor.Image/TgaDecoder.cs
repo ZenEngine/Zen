@@ -38,7 +38,10 @@ namespace ZenEditor.Image
             {
                 return false;
             }
-            info = new ImageInfo(width, height, depth == 32 || (descriptor & 0x0F) != 0);
+            // アルファは「32bit ソース **かつ** ディスクリプタの attribute bits > 0」のときだけ存在する。
+            // 32bit だけを見ると、attribute bits 0 でアルファ全面 0 の TGA を「透明」と誤判定する。
+            int alphaDepth = source[1] == 1 ? source[7] : depth; // color-map ならエントリのビット数
+            info = new ImageInfo(width, height, alphaDepth == 32 && (descriptor & 0x0F) != 0);
             return true;
         }
 
@@ -129,6 +132,9 @@ namespace ZenEditor.Image
                 }
             }
 
+            // アルファの有効性を正規化してから向きを直す(順序はどちらでもよいが、走査は 1 回で済ませる)。
+            NormalizeAlpha(pixels, baseType == 1 ? cmapEntryBits : depth, descriptor & 0x0F);
+
             // 原点ビットで正規化(bit5=上原点なら反転不要、bit4=右→左)。
             ApplyOrientation(pixels, width, height, topOrigin: (descriptor & 0x20) != 0, rightToLeft: (descriptor & 0x10) != 0);
 
@@ -186,6 +192,45 @@ namespace ZenEditor.Image
                 produced += count;
             }
             return true;
+        }
+
+        /// <summary>
+        /// アルファチャンネルの有効性を正規化する(無効なら全画素を不透明にする)。
+        /// <para>
+        /// TGA のアルファは 32bit ソースであることに加えて、ヘッダ 17 バイト目の下位 4bit
+        /// (attribute bits)が &gt; 0 であることが条件。attribute bits = 0 の 4 バイト目は
+        /// 未定義で、仕様上は無視しなければならない。書き出し側がここを 0 のままアルファへ 0 を
+        /// 詰める例が多く(接空間ノーマルマップの .tga で頻出)、そのまま読むと画像全体が
+        /// 透明になる。
+        /// </para>
+        /// <para>
+        /// さらに、attribute bits が立っていてもアルファが全面 0 のものは書き出し側の事故として
+        /// 不透明扱いにする(全面 0 のアルファに意味のある画像は存在しない)。
+        /// </para>
+        /// </summary>
+        private static void NormalizeAlpha(byte[] pixels, int alphaDepth, int attributeBits)
+        {
+            if (alphaDepth != 32)
+            {
+                return; // 24/16/8bit はデコード時点で 255 済み
+            }
+            bool valid = attributeBits > 0;
+            if (valid)
+            {
+                valid = false;
+                for (int i = 3; i < pixels.Length; i += 4)
+                {
+                    if (pixels[i] != 0) { valid = true; break; }
+                }
+            }
+            if (valid)
+            {
+                return;
+            }
+            for (int i = 3; i < pixels.Length; i += 4)
+            {
+                pixels[i] = 255;
+            }
         }
 
         // 1 ソースピクセル → RGBA8。

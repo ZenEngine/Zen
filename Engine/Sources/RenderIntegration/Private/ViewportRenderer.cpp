@@ -1,13 +1,17 @@
-#include <ZnRenderIntegration/ViewportRenderer.h>
+﻿#include <ZnRenderIntegration/ViewportRenderer.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/CameraState.h>
 #include <ZnEngine/RenderViewBuilder.h>
 #include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/TemporalJitter.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderViewState.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Console/Console.h>
+#include <algorithm>
+#include <cmath>
 // PerView.slang の PerView(b1)の生成ミラー(gViewParamsCB)。PerView を import する任意のエントリの .g.h に含まれる。
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
 #include <cstring>
@@ -19,19 +23,16 @@ namespace zen
 		// 手書きミラーは廃止。レイアウトは .g.h の static_assert が保証する。
 		using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
 
-		// Halton 列(TAA のサブピクセルジッタ用。base 2/3 で 8 位相)。
-		float Halton(uint32_t index, uint32_t base)
+		// 内部解像度 / 出力解像度(通常描画の分岐のみ。置き換え表示(ワイヤ/バッファ可視化)は等倍)。
+		// アップスケーラ(FSR/XeSS ノード)が無い構成では Output がバイリニアでフォールバックする。
+		// アップスケーラノードが品質段階から内部解像度を決めるときは、その希望(ITemporalJitterProvider)が優先される。
+		CVarFloat GCVarRenderScale(u8"r.RenderScale", 1.0f, u8"内部解像度の比(0.25..1。1 = 等倍)。Main 分岐のみ。アップスケーラが希望を持てばそちらが優先");
+
+		[[nodiscard]] uint32_t ScaledExtent(const uint32_t extent, const float scale) noexcept
 		{
-			float f{ 1.0f };
-			float r{ 0.0f };
-			while (index > 0)
-			{
-				f /= static_cast<float>(base);
-				r += f * static_cast<float>(index % base);
-				index /= base;
-			}
-			return r;
+			return (std::max)(1u, static_cast<uint32_t>(std::lround(static_cast<float>(extent) * scale)));
 		}
+
 	}
 
 	// 結線層の責務は **view の準備だけ**: ViewportContext(camera/size・Engine)から RenderView を組み、
@@ -49,29 +50,44 @@ namespace zen
 		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(static_cast<uint64_t>(context.Id())) };
 		RenderViewState& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
 
+		// テンポラル設定(内部解像度比 + ジッタ)はパイプラインの provider(Taa / アップスケーラノード)が決める。
+		// 置き換え表示の分岐とパストレーサは等倍・ジッタ無し(ResolveTemporalViewSetup が返す)。
+		ITemporalJitterProvider::Request temporalRequest{};
+		temporalRequest.frameIndex = context.FrameCount();
+		temporalRequest.outputWidth = width;
+		temporalRequest.outputHeight = height;
+		temporalRequest.requestedRenderScale = std::clamp(GCVarRenderScale.Get(), 0.25f, 1.0f);
+		const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(context.Settings().viewMode, temporalRequest) };
+
+		// 内部(レンダー)解像度: viewport(出力)サイズ × 比。置き換え表示の分岐は等倍(アップスケーラを通らない)。
+		const float renderScale{ std::clamp(temporal.renderScale, 0.25f, 1.0f) };
+		const uint32_t renderWidth{ width > 0 ? ScaledExtent(width, renderScale) : 0 };
+		const uint32_t renderHeight{ height > 0 ? ScaledExtent(height, renderScale) : 0 };
+
 		// ローカル RenderView を組む(サイズ確定後=初回/リサイズで不正にならない)。
 		RenderView view{};
 		if (const CameraState* camera{ context.Camera() })
 		{
-			view = BuildRenderView(*camera, width, height);
+			view = BuildRenderView(*camera, renderWidth, renderHeight);
 		}
 		else
 		{
-			view.SetDimensions(width, height);
+			view.SetDimensions(renderWidth, renderHeight);
 		}
+		view.SetOutputDimensions(width, height);
 
-		// ---- TAA ジッタ注入(Halton(2,3)・8 位相)。 ----
+		// ---- テンポラルジッタ注入(系列は provider: TAA = Halton(2,3) 8 位相 / アップスケーラ = 比に応じた長い系列)。 ----
 		// prev 行列と velocity は **unjittered** で計算するため、注入前の viewProj を控えてから
 		// viewToClip の列 2 x/y を書き換える(ndc.x = ... - m[8] なので +jitter するには減算)。
 		const Matrix44f unjitteredViewProj{ view.ViewProj() };
 		const Matrix44f unjitteredInvViewProj{ unjitteredViewProj.InverseFast() };
 		float jitterX{ 0.0f };
 		float jitterY{ 0.0f };
-		if (pipeline.IsTaaEnabled(context.Settings().viewMode) && context.Camera() != nullptr && width > 0 && height > 0)
+		if (temporal.active && context.Camera() != nullptr && width > 0 && height > 0)
 		{
-			const uint32_t phase{ static_cast<uint32_t>(context.FrameCount() % 8) + 1 }; // Halton は index 1 始まり
-			jitterX = (Halton(phase, 2) - 0.5f) * 2.0f / static_cast<float>(width);  // NDC 単位(±0.5px)
-			jitterY = (Halton(phase, 3) - 0.5f) * 2.0f / static_cast<float>(height);
+			// ピクセル単位([-0.5, 0.5]・内部解像度)→ NDC 単位(ndc += 2 * pixel / renderSize)。
+			jitterX = temporal.pixelX * 2.0f / static_cast<float>(renderWidth);
+			jitterY = temporal.pixelY * 2.0f / static_cast<float>(renderHeight);
 			Matrix44f jitteredProj{ view.ViewToClip() };
 			float m[16];
 			std::memcpy(m, &jitteredProj, sizeof(m));
@@ -155,7 +171,8 @@ namespace zen
 		// 依存させないため素の uint64 で運ぶ。
 		view.SetViewId(static_cast<uint64_t>(context.Id()));
 		view.SetFrameIndex(context.FrameCount());
-		view.SetTimeSeconds(context.TimeSeconds());
+		view.SetTemporalEpoch(history.epoch); // 履歴テクスチャ/露出が世代差で一括無効化するためのキー
+		view.SetTimeSeconds(context.TimeSecondsPrecise());
 
 		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、ここは毎フレームの
 		// スナップショットコピー。パイプラインは view.Settings() を読むだけ。

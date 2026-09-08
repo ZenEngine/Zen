@@ -10,6 +10,7 @@
 #include <ZnRenderer/RenderTerrainSystem.h>
 #include <ZnRenderer/RenderViewState.h>
 #include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRenderCore/SamplerCache.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
 #include <unordered_map>
@@ -44,6 +45,8 @@ namespace zen
 		[[nodiscard]] const ShaderLibrary& GetShaderLibrary() const noexcept { return _shaders; }
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() noexcept { return _materials; }
 		[[nodiscard]] const MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
+		/** 動的サンプラの共有キャッシュ(マテリアルのテクスチャ参照へ詰めるサンプラ index の供給元)。 */
+		[[nodiscard]] SamplerCache& GetSamplerCache() noexcept { return _samplers; }
 		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() noexcept { return _materialShaders; }
 		[[nodiscard]] PsoCache& GetPsoCache() noexcept { return _psoCache; }
 		[[nodiscard]] RenderTextureSystem& GetRenderTextureSystem() noexcept { return _renderTextures; }
@@ -57,6 +60,8 @@ namespace zen
 		* ビューポート閉鎖 = DestroyViewportPipeline で確実に解放される(旧: ViewId map が残存)。
 		* key は ViewportId の raw 値(Renderer を Engine 層に依存させないため素の uint64)。
 		* desc は**初回生成時のみ**使う(生成済みならそのまま返す。構成を変えるには一度 Destroy する)。
+		* 生成済みでも登録簿の世代が進んでいれば(プラグインの登録/解除・Recipe カスタマイザの入力変化)、
+		* GPU を待ってからその場で作り直す(RebuildStalePipelines と同じ手順・同じフォールバック)。
 		*/
 		[[nodiscard]] RenderPipeline& GetOrCreateViewportPipeline(
 			uint64_t viewportId, const RenderPipelineDesc& desc = {});
@@ -109,10 +114,15 @@ namespace zen
 		GpuMaterial RegisterDevFallbackMaterial(uint32_t albedoSrvIndex);
 
 	private:
+		/** 1 パイプラインを Recipe から作り直す(失敗なら標準 Recipe へフォールバック)。report に計上する。 */
+		void RebuildPipeline(uint64_t viewportId, RenderPipeline& pipeline, RebuildReport& report);
+
+	private:
 		// 宣言順が初期化順・破棄は逆順: device を先頭に置き、サービス群より後に破棄されるようにする
 		// (pipeline は shaders に依存)。
 		std::unique_ptr<rhi::Device> _device;
 		GpuUploadManager _uploads; // staging 転送(利用者=scene/ブリッジより後・device より前に死ぬ)
+		SamplerCache _samplers;    // 動的サンプラ(**最初にサンプラを確保する = index 0 が既定 LinearWrap になる**)
 		RenderTextureSystem _renderTextures; // テクスチャ GPU 実体の所有者(全シーン共有・Guid+世代キー)
 		RenderMeshSystem _renderMeshes;      // メッシュ GPU 実体+BLAS の所有者(全シーン共有・Guid+世代キー)
 		ShaderLibrary _shaders;

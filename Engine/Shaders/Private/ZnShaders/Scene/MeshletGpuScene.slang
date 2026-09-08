@@ -74,6 +74,9 @@ public static const uint kMeshletInstanceFlagSkinned = 0x8;
 // Masked スロットを含むインスタンス。シャドウビューのカリングが excludeFlagsMask で除外する
 // (影はレガシー経路が対で描く。メインビューは除外しない = マスクラスタが描く)。
 public static const uint kMeshletInstanceFlagHasMasked = 0x10;
+// 植生の風(Foliage.md M4): 頂点バッファに植生ストリームを持つメッシュ。全消費者が ApplyFoliageWind で同じ変位を
+// 評価する(HW/SW ラスタ・リゾルブ・影・velocity)。毎フレーム頂点が動く = 常に moved(bit2)。
+public static const uint kMeshletInstanceFlagFoliageWind = 0x20;
 
 public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint index)
 {
@@ -181,12 +184,18 @@ public uint2 LoadMeshletSlotRecord(uint slotsSrv, uint slotTableOffset, uint mat
 */
 public bool MeshletSlotIsMasked(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint maskedBucketMask)
 {
-    if (maskedBucketMask == 0)
+    return MeshletSlotInBucketMask(slotsSrv, instance, header, maskedBucketMask);
+}
+
+/** このメッシュレットのマテリアルバケットが bucketMask(bit b = バケット b)に入るか(masked / twoSided 共用)。 */
+public bool MeshletSlotInBucketMask(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint bucketMask)
+{
+    if (bucketMask == 0)
     {
         return false;
     }
     const uint bucket = LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)).y;
-    return bucket < 32 && (maskedBucketMask & (1u << bucket)) != 0;
+    return bucket < 32 && (bucketMask & (1u << bucket)) != 0;
 }
 
 /** meshlet ローカル三角形(u8 × 3 パック)のデコード。mirrored は巻き順反転の補正(i1↔i2 入替)。 */

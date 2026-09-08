@@ -4,7 +4,8 @@
     Zen 非依存の汎用 Avalonia ウィジェット集(依存 = Avalonia のみ)。コマンド/メニュー/入力の
     フレームワーク統合(= ZenEditor.UI)や Zen の型(Core/Mathematics/AssetTools)には依存しない —
     そのまま他の Avalonia アプリでも使える単位。
-    ColorPicker/(ColorView / ColorPickerButton / HsvWheel / ColorGradientSlider / ColorSwatch / ColorMath / RgbaF)
+    ColorPicker/(ColorView / ColorPickerButton / HsvWheel / ColorGradientSlider / ColorSwatch / ColorMath / RgbaF
+      / ColorGradient = 多ストップ・ランプの編集モデル・ColorGradientRamp = 帯+つまみ・ColorGradientEditor = 複合編集子)
     / SpinBox / EditableLabel / HighlightTextBlock / InlineEditTextBox
     / Timeline/(TimeViewport = 時間軸の可視範囲状態・TimeRuler = 目盛り帯・TimeViewportInput = 共通ズーム/パン)
     / Curves/(ICurveModel = カーブ編集 UI が見る契約・FloatCurve = 編集モデル・CookedFloatCurve = フラット表現・CurveSet = チャンネル束

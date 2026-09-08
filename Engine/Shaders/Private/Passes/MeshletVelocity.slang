@@ -7,6 +7,7 @@
 // velocity の量・ジッタ規約は MeshVelocity.slang と同一(unjitter 済み NDC 差分 → UV 空間)。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.MeshletGpuScene;
+import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
 import ZnShaders.Scene.MeshVertex;
 
 // パス定数(b2)。行列は b1(gViewParams = SetViewConstants)から取る(レガシー velocity と同一)。
@@ -19,7 +20,7 @@ struct MeshletVelocityConstants
 
     uint countersSrv;          // byte8 = 相1の生存クラスタ数(相2 追記の slotBase 用)
     uint slotBaseFromCounters; // 1 = slot に counters[byte8] を足す(二相の復活分 [n1,n1+n2) を描く)
-    uint _pad0;
+    uint windSrv;              // 植生の風(FoliageWindGpu raw SRV。0xFFFFFFFF = 無し)。prev は prevTime で評価
     uint _pad1;
 };
 ConstantBuffer<MeshletVelocityConstants> gMeshletVelocity : register(b2);
@@ -69,12 +70,16 @@ void MsMeshletVelocity(
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
         ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
-        const float3 positionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
+        const float3 rawPositionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
+        const float3 positionLocal = ApplyFoliageWind(instance, vertices, globalVertex, rawPositionLocal,
+            gMeshletVelocity.windSrv, true);
         const float3 positionWorld = TransformPoint(instance, positionLocal);
         const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletVelocity.prevInstancesSrv, visible.x);
         // スキンは前フレームの**スキン済み頂点バッファ**から prev 位置を読む(ヘッダ=格子は cur と
         // 同一なので同じデコードでよい)。0 = 非スキン(従来: cur 頂点 × prev 行列)。
-        float3 prevPositionLocal = positionLocal;
+        // 植生の風は前フレーム時刻で同じ式を評価する(風の動きが velocity に出る = TAA が正しく追従)。
+        float3 prevPositionLocal = ApplyFoliageWind(instance, vertices, globalVertex, rawPositionLocal,
+            gMeshletVelocity.windSrv, false);
         if (prevXf.prevVertexBufferSrv != 0)
         {
             ByteAddressBuffer prevVertices = (DescriptorHandle<ByteAddressBuffer>)prevXf.prevVertexBufferSrv;

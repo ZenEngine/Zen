@@ -8,9 +8,8 @@
 
 namespace
 {
-	// CVarはConsoleRegistryに生ポインタで自己登録され、デストラクタでは登録解除されない
-	// (エンジンでは静的寿命が前提)。テストでも必ず静的寿命で持つこと(スタック上に作ると
-	// 破棄後にレジストリがダングリングを参照してしまう)。
+	// CVar は ConsoleRegistry にコンストラクタで自己登録し、デストラクタで登録解除する(寿命一致)。
+	// 以下は複数テストで共有するため静的寿命で持つ。
 	zen::CVarInt g_int{ u8"zentest.int", 5, u8"test int" };
 	zen::CVarBool g_bool{ u8"zentest.bool", false, u8"test bool" };
 	zen::CVarFloat g_float{ u8"zentest.float", 1.0f, u8"test float" };
@@ -51,6 +50,32 @@ namespace
 			if (item == value) { return true; }
 		}
 		return false;
+	}
+
+	// 登録はコンストラクタ・解除はデストラクタ(寿命一致)。スコープを抜けた CVar/コマンドは登録簿から消え、
+	// 名前引きも走査も解放済みオブジェクトへ触れない(プラグイン DLL アンロード後のクラッシュの回帰テスト)。
+	TEST(ConsoleTest, DestructorUnregistersCVarAndCommand)
+	{
+		zen::ConsoleRegistry& registry{ zen::ConsoleRegistry::Get() };
+		const size_t cvarsBefore{ registry.CVarCount() };
+		const size_t commandsBefore{ registry.CommandCount() };
+		{
+			zen::CVarInt scoped{ u8"test.ScopedCVar", 7, u8"scoped" };
+			zen::ConsoleCommand scopedCommand{ u8"test.ScopedCommand", u8"scoped", [](zen::Span<const zen::StringView>) {} };
+			EXPECT_EQ(registry.CVarCount(), cvarsBefore + 1);
+			EXPECT_EQ(registry.CommandCount(), commandsBefore + 1);
+			EXPECT_EQ(registry.FindCVar(u8"test.ScopedCVar"), &scoped);
+			EXPECT_EQ(registry.FindCommand(u8"test.ScopedCommand"), &scopedCommand);
+		}
+		EXPECT_EQ(registry.CVarCount(), cvarsBefore);
+		EXPECT_EQ(registry.CommandCount(), commandsBefore);
+		EXPECT_EQ(registry.FindCVar(u8"test.ScopedCVar"), nullptr);
+		EXPECT_EQ(registry.FindCommand(u8"test.ScopedCommand"), nullptr);
+
+		// 走査も解放済みへ触れない(全件の名前を読めること)。
+		size_t visited{ 0 };
+		registry.ForEachCVar([&](const zen::ICVar& cvar) { visited += cvar.GetName() != nullptr ? 1 : 0; });
+		EXPECT_EQ(visited, cvarsBefore);
 	}
 
 	TEST(ConsoleTest, GetSetNumeric)

@@ -301,8 +301,9 @@ bool WaterTraceHiZ(OceanShadingHeader header, float3 origin, float3 direction, f
     const float2 crossOffset = float2(direction.x >= 0.0 ? 1.0 : 0.0, direction.y >= 0.0 ? 1.0 : 0.0);
     uint mip = 0;
     float t = WaterCellExitT(origin, direction, crossOffset, tMax, origin.xy, hzbSize, 1.0e-4);
+    const uint maxIterations = gLightingConstants.waterSsrHiZSteps;
     [loop]
-    for (uint iteration = 0; iteration < 48u && t < tMax; ++iteration)
+    for (uint iteration = 0; iteration < maxIterations && t < tMax; ++iteration)
     {
         const float3 pos = origin + direction * t;
         const float2 cellCount = WaterHzbMipCellCount(mip);
@@ -338,9 +339,12 @@ bool WaterTraceHiZ(OceanShadingHeader header, float3 origin, float3 direction, f
     return false;
 }
 
+/** 屈折の再投影オフセットの基準長(m)。法線のズレ 1 に対してワールドで何 m ずらすか。 */
+static const float kOceanRefractionMeters = 5.0;
+
 /**
-* 不透明シーンの深度コピーに対するスクリーンスペース反射(SSR)。origin から R 方向を等比歩幅で 24 歩
-* 前進し、深度コピーの手前→奥へ潜った区間を 4 回二分探索して交点 uv を返す。戻り値 = 信頼度
+* 不透明シーンの深度コピーに対するスクリーンスペース反射(SSR)。origin から R 方向を等比歩幅で
+* waterSsrLinearSteps 歩前進し、深度コピーの手前→奥へ潜った区間を 4 回二分探索して交点 uv を返す。戻り値 = 信頼度
 * (0 = 交差なし/画面外/粗い面。呼び側が IBL とブレンド)。深度コピーは水面を含まない(不透明のみ)
 * ので自己交差は無く、海底を見る下向きの反射は物理的に無意味なので R.y ≤ 0 は打ち切る。
 */
@@ -350,6 +354,11 @@ float OceanTraceScreenSpaceReflection(OceanShadingHeader header, float3 origin, 
     color = 0.0;
     if (header.sceneColorCopySrv == 0xFFFFFFFFu || header.sceneDepthCopySrv == 0xFFFFFFFFu || R.y <= 0.02
         || header.orthoRange > 0.0) // 正射影は clip.w が深度にならない = 交差判定不能
+    {
+        return 0.0;
+    }
+    // 歩数予算 0(r.Ocean.Quality の最低段 / r.Ocean.Reflection 0)= トレースしない = IBL だけ。
+    if (gLightingConstants.waterSsrHiZSteps == 0u && gLightingConstants.waterSsrLinearSteps == 0u)
     {
         return 0.0;
     }
@@ -364,7 +373,8 @@ float OceanTraceScreenSpaceReflection(OceanShadingHeader header, float3 origin, 
 
     // ---- Hi-Z(WaterNode が不透明深度の Hi-Z を積んだフレーム): 画面全域を走査できる = 遠い岸・船・雲底の
     //      反射が途切れない。粗い面の減衰と画面端フェードは線形版と同じ ----
-    if ((gLightingConstants.waterFlags & kWaterFlagHiZ) != 0 && gLightingConstants.waterHzbMipCount > 0)
+    if ((gLightingConstants.waterFlags & kWaterFlagHiZ) != 0 && gLightingConstants.waterHzbMipCount > 0
+        && gLightingConstants.waterSsrHiZSteps > 0u)
     {
         const float4 clip0 = mul(gViewParams.viewProj, float4(origin, 1.0));
         // 終点 = 画面を横切る十分な長さ(視距離の 8 倍・最低 200m)。カメラ背後へ回る場合は w が正の範囲へ短縮。
@@ -396,8 +406,9 @@ float OceanTraceScreenSpaceReflection(OceanShadingHeader header, float3 origin, 
     float3 prevPos = origin;
     float step = max(viewZWater * 0.03, 0.3);
     bool hit = false;
+    const int linearSteps = int(gLightingConstants.waterSsrLinearSteps);
     [loop]
-    for (int i = 0; i < 24; ++i)
+    for (int i = 0; i < linearSteps; ++i)
     {
         pos += R * step;
         const float4 clip = mul(gViewParams.viewProj, float4(pos, 1.0));
@@ -488,9 +499,20 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
         Texture2D<float4> colorCopy = (DescriptorHandle<Texture2D<float4>>)header.sceneColorCopySrv;
         const float behindZ0 = OceanViewDepth(header, OceanLoadDepthCopy(depthCopy, screenUv));
         thickness = max(behindZ0 - viewZWater, 0.0);
-        // 屈折オフセット(法線の XZ。浅いほど小さく=岸で背景がズレない)。
-        const float2 refrOffset = N.xz * (header.refractionStrength * w.refractionStrength * 0.06)
-            * saturate(thickness * 0.5) / max(viewZWater * 0.05, 1.0);
+        // 屈折オフセット: 波の法線のズレを **ワールドで** 与えて再投影し、その画面差分を UV オフセットに
+        // 使う。ワールド XZ を直接 UV に足すと、画面の左右/上下との対応がカメラの向きで変わるため、
+        // カメラを回したときに水中の景色がずれる向きが追従しない。距離による減衰は投影の 1/w が担う。
+        // 浅いほど小さく(岸で背景がズレない)。
+        const float3 perturbWs = float3(N.x, 0.0, N.z)
+            * (header.refractionStrength * w.refractionStrength * kOceanRefractionMeters);
+        const float4 clipRefr = mul(gViewParams.viewProj, float4(input.positionWS + perturbWs, 1.0));
+        float2 refrOffset = 0.0;
+        if (clipRefr.w > 1.0e-4)
+        {
+            const float2 ndcRefr = clipRefr.xy / clipRefr.w;
+            refrOffset = (float2(ndcRefr.x * 0.5 + 0.5, 0.5 - ndcRefr.y * 0.5) - screenUv)
+                * saturate(thickness * 0.5);
+        }
         float2 refrUv = screenUv + refrOffset;
         // オフセット先が水面より手前の物体なら棄却(手前のオブジェクトが水中に映り込む偽像を防ぐ)。
         const float behindZr = OceanViewDepth(header, OceanLoadDepthCopy(depthCopy, refrUv));
@@ -504,6 +526,12 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
         }
         refracted = colorCopy.SampleLevel(gLinearClamp, refrUv, 0.0).rgb;
     }
+
+    // 吸収に使うのは **視線に沿った距離**。深度コピーとの差はビュー前方軸に沿った長さなので、画面の
+    // 中心から外れるほど短い(画角の隅で 1 割強)。同じ視線上の 2 点なので、割線は水面の視線距離 ÷
+    // ビュー深度でそのまま得られる。
+    const float viewRayLength = length(gViewParams.cameraWorldPos - input.positionWS);
+    thickness *= viewRayLength / max(viewZWater, 1.0e-3);
 
     // ---- 太陽(大気透過率込み)----
     const float3 sunTransmittance = float3(header.sunTransmittanceR, header.sunTransmittanceG, header.sunTransmittanceB);

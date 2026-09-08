@@ -19,6 +19,18 @@ namespace zen
 	{
 	}
 
+	void RenderViewState::ResetAutoExposureIfEpochChanged(const uint32_t epoch)
+	{
+		if (autoExposure.epoch == epoch)
+		{
+			return;
+		}
+		autoExposure.epoch = epoch;
+		// バッファは壊さずフラグだけ立てる(破棄→再確保だと NOT_ZEROED プールから同じ 12B が
+		// 返り、捨てたい前シーンの露出を magic ごと読み戻しうる)。消費は AutoExposurePass。
+		autoExposure.resetAdaptation = true;
+	}
+
 	RenderViewState::~RenderViewState()
 	{
 		// 遅延生成バッファの回収(rhi の遅延解放=フェンス完了待ちに乗るためインフライトでも安全)。

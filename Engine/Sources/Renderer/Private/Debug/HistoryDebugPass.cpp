@@ -27,8 +27,8 @@ namespace zen
 	RGTextureHandle HistoryDebugPass::AddPass(RenderGraph& graph, const RenderView& view,
 		RGTextureHandle sceneColor, RGTextureHandle sceneDepth, int32_t mode, HistoryTexture& viewHistory)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.OutputWidth() };  // LDR(出力解像度)の履歴
+		const uint32_t height{ view.OutputHeight() };
 		if (width == 0 || height == 0)
 		{
 			return sceneColor;
@@ -43,7 +43,7 @@ namespace zen
 		desc.height = height;
 		desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 		desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		const HistoryTextureHandles hist{ history.Import(graph, desc, view.FrameIndex()) };
+		const HistoryTextureHandles hist{ history.Import(graph, desc, view.HistoryKey()) };
 
 		struct HistoryDebugPassData
 		{

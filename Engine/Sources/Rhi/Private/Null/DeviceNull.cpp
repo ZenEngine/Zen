@@ -34,6 +34,7 @@ namespace zen::rhi
 		_frameRingIndex = (_frameRingIndex + 1) % MaxFramesInFlight;
 		// MaxFramesInFlight 前のフレームの transient メモリはもう GPU(存在しないが)に使われていないので解放。
 		FreeTransientRing(_frameRingIndex);
+		DrainRetireCallbacks();
 	}
 
 	void DeviceNull::FreeTransientRing(uint32_t ringIndex)
@@ -172,17 +173,36 @@ namespace zen::rhi
 
 	TextureUploadLayout DeviceNull::GetTextureUploadLayout(TextureHandle handle, uint32_t mipLevel) const
 	{
+		// 1 サブリソース全域 = 領域 {mip, 全域} と同じ計算(フォーマット表から D3D12 と同じ 256/512 整列で出す)。
+		TextureCopyRegion region{};
+		region.mipLevel = static_cast<uint8_t>(mipLevel);
+		region.sliceCount = 1;
+		return GetTextureUploadLayout(handle, region);
+	}
+
+	TextureUploadLayout DeviceNull::GetTextureUploadLayout(TextureHandle handle, const TextureCopyRegion& region) const
+	{
 		const TextureDesc& desc{ _textures.Get(handle).desc };
-		const uint32_t mipWidth{ (desc.width >> mipLevel) > 0 ? (desc.width >> mipLevel) : 1 };
-		const uint32_t mipHeight{ (desc.height >> mipLevel) > 0 ? (desc.height >> mipLevel) : 1 };
-		const uint64_t rowSize{ static_cast<uint64_t>(mipWidth) * 4 };
-		const uint32_t rowPitch{ static_cast<uint32_t>((rowSize + 255) & ~uint64_t{ 255 }) };
-		return TextureUploadLayout{
-			.totalBytes = static_cast<uint64_t>(rowPitch) * mipHeight,
-			.rowPitchInBytes = rowPitch,
-			.numRows = mipHeight,
-			.rowSizeInBytes = rowSize,
-		};
+		const ResolvedTextureCopyRegion resolved{ ResolveTextureCopyRegion(desc, region) };
+		return ComputeTextureUploadLayout(desc.format, resolved.width, resolved.height, resolved.depth, resolved.sliceCount);
+	}
+
+	SamplerHandle DeviceNull::CreateSampler(const SamplerDesc& desc)
+	{
+		const SamplerHandle handle{ _samplers.Allocate() };
+		SamplerSlotNull& slot{ _samplers.Get(handle) };
+		slot.desc = desc;
+		slot.desc.debugName = nullptr;
+		slot.index = 0;
+		return handle;
+	}
+
+	void DeviceNull::DestroySampler(SamplerHandle handle)
+	{
+		if (_samplers.IsValid(handle))
+		{
+			_samplers.Free(handle);
+		}
 	}
 
 	TransientAllocation DeviceNull::AllocateTransient(uint64_t sizeInBytes, uint64_t alignment)

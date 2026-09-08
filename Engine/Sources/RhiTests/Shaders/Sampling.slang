@@ -41,6 +41,18 @@ float4 PsSample2D(FullVsOut i) : SV_Target0
 	return texture.Sample(gLinearClamp, i.uv);
 }
 
+// 動的サンプラ: samplerSelect を bindless サンプラヒープの index として使う(Device::CreateSampler の検証)。
+// UV を 2 倍にして、アドレスモード(Clamp/Wrap)の違いが出力に現れるようにする。
+[shader("pixel")]
+float4 PsSample2DHeapSampler(FullVsOut i) : SV_Target0
+{
+	DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)texIndex;
+	Texture2D<float4> texture = handle;
+	DescriptorHandle<SamplerState> samplerHandle = (DescriptorHandle<SamplerState>)samplerSelect;
+	SamplerState dynamicSampler = samplerHandle;
+	return texture.Sample(dynamicSampler, i.uv * 2.0);
+}
+
 // 3Dテクスチャを中央スライスでサンプル。
 [shader("pixel")]
 float4 PsSample3D(FullVsOut i) : SV_Target0

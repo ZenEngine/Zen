@@ -20,6 +20,7 @@
 #include "WaterNode.h"
 #include "TranslucentNode.h"
 #include "DebugSpheresNode.h"
+#include "TaaNode.h"
 #include "PostProcessNode.h"
 #include "DebugViewNode.h"
 #include "OutputNode.h"
@@ -59,7 +60,7 @@ namespace zen
 		};
 		const Sealed kSealed{};
 
-		// 標準 24 ノード(語彙)。採用構成は DefaultRenderPipelineRecipe。未登録の id だけ登録する(プラグインの同 id 差し替えを上書きしない)。
+		// 標準 25 ノード(語彙)。採用構成は DefaultRenderPipelineRecipe。未登録の id だけ登録する(プラグインの同 id 差し替えを上書きしない)。
 		RenderPipelineNodeRegistry& registry{ RenderPipelineNodeRegistry::Get() };
 		registry.RegisterIfAbsent(CollectNode::kNodeId, &Make<CollectNode>, &CollectNode::Describe, kSealed.contains(CollectNode::kNodeId));
 		registry.RegisterIfAbsent(WireframeNode::kNodeId, &Make<WireframeNode>, &WireframeNode::Describe, kSealed.contains(WireframeNode::kNodeId));
@@ -82,6 +83,7 @@ namespace zen
 		registry.RegisterIfAbsent(WaterNode::kNodeId, &Make<WaterNode>, &WaterNode::Describe, kSealed.contains(WaterNode::kNodeId));
 		registry.RegisterIfAbsent(TranslucentNode::kNodeId, &Make<TranslucentNode>, &TranslucentNode::Describe, kSealed.contains(TranslucentNode::kNodeId));
 		registry.RegisterIfAbsent(DebugSpheresNode::kNodeId, &Make<DebugSpheresNode>, &DebugSpheresNode::Describe, kSealed.contains(DebugSpheresNode::kNodeId));
+		registry.RegisterIfAbsent(TaaNode::kNodeId, &Make<TaaNode>, &TaaNode::Describe, kSealed.contains(TaaNode::kNodeId));
 		registry.RegisterIfAbsent(PostProcessNode::kNodeId, &Make<PostProcessNode>, &PostProcessNode::Describe, kSealed.contains(PostProcessNode::kNodeId));
 		registry.RegisterIfAbsent(DebugViewNode::kNodeId, &Make<DebugViewNode>, &DebugViewNode::Describe, kSealed.contains(DebugViewNode::kNodeId));
 		registry.RegisterIfAbsent(OutputNode::kNodeId, &Make<OutputNode>, &OutputNode::Describe, kSealed.contains(OutputNode::kNodeId));

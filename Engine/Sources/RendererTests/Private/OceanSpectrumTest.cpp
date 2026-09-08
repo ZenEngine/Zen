@@ -112,6 +112,26 @@ namespace zen::test
 		EXPECT_GT(OceanSwellVariance(kLong, 0.0f, withSwell), OceanSwellVariance(0.0f, kLong, withSwell) * 100.0f);
 	}
 
+	TEST(OceanSpectrum, SinglePassStatisticsMatchSeparateEstimators)
+	{
+		// 1 パス版(UpdateBounds が使う)は個別関数 2 本と同じ値(相対 1e-4。加算順の丸めのみ)。
+		OceanSpectrumSettings s{};
+		s.resolution = 128;
+		s.windDirX = 0.6f;
+		s.windDirZ = 0.8f;
+		const OceanSpectrumStatistics stats{ EstimateOceanSpectrumStatistics(s) };
+		const OceanAmplitudeBounds bounds{ EstimateOceanAmplitudeBounds(s) };
+		const OceanSlopeResidualTable slope{ EstimateOceanSlopeResidual(s) };
+		EXPECT_NEAR(stats.bounds.height, bounds.height, bounds.height * 1e-4f);
+		EXPECT_NEAR(stats.bounds.horizontal, bounds.horizontal, bounds.horizontal * 1e-4f);
+		EXPECT_NEAR(stats.slope.total, slope.total, slope.total * 1e-4f);
+		for (uint32_t m = 0; m < kOceanSlopeTableMips; ++m)
+		{
+			EXPECT_NEAR(stats.slope.residualAlong[m], slope.residualAlong[m], slope.total * 1e-4f) << "mip " << m;
+			EXPECT_NEAR(stats.slope.residualAcross[m], slope.residualAcross[m], slope.total * 1e-4f) << "mip " << m;
+		}
+	}
+
 	TEST(OceanSpectrum, AmplitudeBoundsScaleWithWind)
 	{
 		OceanSpectrumSettings calm{};

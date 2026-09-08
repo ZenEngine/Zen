@@ -21,6 +21,7 @@
 #pragma warning(pop)
 #endif
 
+#include <ZnTextureCook/MipChain.h>
 #include <bc7e_ispc.h>
 #include <ispc_texcomp.h> // BC1/BC3/BC5(Intel ISPC Texture Compressor)
 
@@ -242,7 +243,13 @@ int main(int argc, char** argv)
 			cxxopts::value<std::string>()->default_value("basecolor"), "name")
 		("address", "Sampler address mode: wrap|clamp|mirror.",
 			cxxopts::value<std::string>()->default_value("wrap"), "name")
-		("mips", "Generate mips (ignored for now).")
+		("srgb", "sRGB sampling: 1|0. Omitted = derive from --compression (basecolor only).",
+			cxxopts::value<int32_t>(), "0|1")
+		("mips", "Generate mips (legacy flag; superseded by --mipgen).")
+		("mipgen", "Mip generation: none|average|coverage(average + alpha coverage preservation).",
+			cxxopts::value<std::string>()->default_value("average"), "mode")
+		("alpha-coverage", "Alpha coverage threshold for --mipgen coverage (0..1).",
+			cxxopts::value<float>()->default_value("0.5"), "t")
 		("cube", "Cube mode: input bulk = original .hdr/.exr file bytes (equirect) -> RGBA16F cube product.")
 		("facesize", "Cube face size (0 = auto: pow2 of height/2).", cxxopts::value<uint32_t>()->default_value("0"), "n")
 		("h,help", "Show this help.");
@@ -345,8 +352,9 @@ int main(int argc, char** argv)
 			}
 		}
 	}
-	// sRGB は Compression(意味づけ)から導出する(色=basecolor のみ sRGB。法線/マスク/HDR は linear)。
-	const bool srgb{ compression == "basecolor" };
+	// sRGB は C#(TextureAsset.SRGB)が決めて --srgb で渡す。詳細パネルで上書きできる値なので
+	// ここで Compression から導出し直さない。--srgb 省略時だけ従来の導出(色=basecolor のみ sRGB)へ落ちる。
+	const bool srgb{ result.count("srgb") > 0 ? result["srgb"].as<int32_t>() != 0 : compression == "basecolor" };
 	if (width == 0u || height == 0u)
 	{
 		std::fprintf(stderr, "texcook: width/height unknown (not in CLI nor payload SourceData): %s\n", inPath.c_str());
@@ -367,41 +375,80 @@ int main(int argc, char** argv)
 	}
 
 	zen::TextureProductFormat cookedFormat{ zen::TextureProductFormat::Bc7Unorm };
-	std::vector<std::byte> cookedPixels{};
 	const uint8_t* rgba{ reinterpret_cast<const uint8_t*>(pixels.data()) };
 
 	// フォーマット選択: CLI --format=rgba8 は明示 override(テスト用)。それ以外は --compression で決める:
 	//   normalmap→BC5 / uncompressed→RGBA8 / basecolor・packedmask→BC1(不透明) or BC3(アルファ) / hdr・他→BC7。
+	// フォーマットは mip0 で決める(mip 間で変えない = 1 テクスチャ 1 フォーマット)。
 	if (format == "rgba8" || compression == "uncompressed")
 	{
 		cookedFormat = zen::TextureProductFormat::Rgba8Unorm;
-		cookedPixels.assign(pixels.begin(), pixels.begin() + static_cast<std::ptrdiff_t>(expected));
 	}
 	else if (compression == "normalmap")
 	{
 		cookedFormat = zen::TextureProductFormat::Bc5Unorm;
-		cookedPixels = EncodeIspc(cookedFormat, rgba, width, height);
 	}
 	else if (compression == "hdr")
 	{
 		cookedFormat = zen::TextureProductFormat::Bc7Unorm; // HDR は当面 BC7(float ソース非対応)
-		cookedPixels = EncodeBc7(rgba, width, height);
 	}
 	else // basecolor / packedmask: RGB(A)。sRGB は srgb 側(basecolor のみ)で決まる。
 	{
 		cookedFormat = HasAlpha(rgba, width, height)
 			? zen::TextureProductFormat::Bc3Unorm : zen::TextureProductFormat::Bc1Unorm;
-		cookedPixels = EncodeIspc(cookedFormat, rgba, width, height);
 	}
 
-	if (!zen::WriteTextureProduct(AsU8(outPath), header->assetGuid, width, height, 1, cookedFormat, srgb,
+	// mip チェーン(Foliage.md M2)。C#(TextureAsset.MipGen)が CLI で渡す。none = mip0 のみ(従来)。
+	// カバレッジ保存はアルファ付きのときだけ意味がある(不透明 = 平均に縮退)。
+	const std::string mipgen{ result["mipgen"].as<std::string>() };
+	zen::MipChainOptions mipOptions{};
+	mipOptions.mode = mipgen == "none" ? zen::MipGenMode::None
+		: mipgen == "coverage" ? zen::MipGenMode::PreserveAlphaCoverage : zen::MipGenMode::Average;
+	if (mipOptions.mode == zen::MipGenMode::PreserveAlphaCoverage && !HasAlpha(rgba, width, height))
+	{
+		mipOptions.mode = zen::MipGenMode::Average;
+	}
+	mipOptions.srgb = srgb;
+	mipOptions.coverageThreshold = result["alpha-coverage"].as<float>();
+	mipOptions.renormalizeRgbAsNormal = compression == "normalmap";
+	const std::vector<zen::MipLevelRgba8> mipChain{ zen::BuildMipChainRgba8(
+		zen::Span<const uint8_t>{ rgba, expected }, width, height, mipOptions) };
+	if (mipChain.empty())
+	{
+		std::fprintf(stderr, "texcook: mip chain build failed\n");
+		return 4;
+	}
+
+	// 各 mip を同じコーデックで圧縮して連結(D3D12 サブリソース順 = mip 0..N-1。BC は 4 未満の mip も 1 ブロック)。
+	std::vector<std::byte> cookedPixels{};
+	for (const zen::MipLevelRgba8& level : mipChain)
+	{
+		std::vector<std::byte> encoded{};
+		switch (cookedFormat)
+		{
+		case zen::TextureProductFormat::Rgba8Unorm:
+			encoded.assign(reinterpret_cast<const std::byte*>(level.pixels.data()),
+				reinterpret_cast<const std::byte*>(level.pixels.data() + level.pixels.size()));
+			break;
+		case zen::TextureProductFormat::Bc7Unorm:
+			encoded = EncodeBc7(level.pixels.data(), level.width, level.height);
+			break;
+		default:
+			encoded = EncodeIspc(cookedFormat, level.pixels.data(), level.width, level.height);
+			break;
+		}
+		cookedPixels.insert(cookedPixels.end(), encoded.begin(), encoded.end());
+	}
+	const uint32_t mipCount{ static_cast<uint32_t>(mipChain.size()) };
+
+	if (!zen::WriteTextureProduct(AsU8(outPath), header->assetGuid, width, height, mipCount, cookedFormat, srgb,
 		addressMode, zen::Span<const std::byte>{ cookedPixels.data(), cookedPixels.size() }))
 	{
 		std::fprintf(stderr, "texcook: write failed: %s\n", outPath.c_str());
 		return 5;
 	}
-	std::printf("texcook: %s -> %s (%ux%u, cookedFormat=%u srgb=%d, %zu bytes)\n",
-		inPath.c_str(), outPath.c_str(), width, height,
-		static_cast<uint32_t>(cookedFormat), srgb ? 1 : 0, cookedPixels.size());
+	std::printf("texcook: %s -> %s (%ux%u mips=%u, cookedFormat=%u srgb=%d mipgen=%s, %zu bytes)\n",
+		inPath.c_str(), outPath.c_str(), width, height, mipCount,
+		static_cast<uint32_t>(cookedFormat), srgb ? 1 : 0, mipgen.c_str(), cookedPixels.size());
 	return 0;
 }

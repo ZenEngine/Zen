@@ -218,7 +218,7 @@ namespace zen
 				.applyGlobalPathTracer = false });
 		(void)_renderSystem.GetOrCreateViewState(_state->viewportId.raw);
 		// プレビューは固定露出(カメラ移動で明るさが揺れない)。
-		context->Settings().exposure = ExposureSettings{ ExposureMode::Manual, 0.0f };
+		context->Settings().exposure = ExposureSettings{ ExposureMode::Manual }; // EV は既定(物理 EV100)
 		// プレビューシーンの照明用ライト等に開発アイコンを出さない(アセットを見る窓なので既定 OFF)。
 		context->Settings().showEditorIcons = false;
 

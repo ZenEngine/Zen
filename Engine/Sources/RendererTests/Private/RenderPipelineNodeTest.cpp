@@ -273,7 +273,7 @@ namespace zen::test
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
 
 		EXPECT_FALSE(pipeline.HasValidationErrors()) << "標準構成に検証エラー: " << FirstError(pipeline);
-		EXPECT_EQ(pipeline.Nodes().size(), 24u);
+		EXPECT_EQ(pipeline.Nodes().size(), 25u);
 		// 依存順: Collect < GBuffer < Lighting < Sky < VolumetricFog < Output。
 		const int collect{ IndexOf(pipeline, pipeline.FindNode<CollectNode>()) };
 		const int gbuffer{ IndexOf(pipeline, pipeline.FindNode<GBufferNode>()) };
@@ -390,7 +390,7 @@ namespace zen::test
 			recipe.Add(FogOfWarNode::kNodeId); // 登録簿に無い id = 検証エラー(Fail policy なら落ちるので Lenient)
 			RenderPipeline missing{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
 			EXPECT_EQ(missing.FindNode<FogOfWarNode>(), nullptr);
-			EXPECT_EQ(missing.Nodes().size(), 24u);
+			EXPECT_EQ(missing.Nodes().size(), 25u);
 			EXPECT_TRUE(missing.HasValidationErrors());
 			EXPECT_TRUE(AnyErrorContains(missing.LastCompileErrors(), u8"登録簿"));
 		}
@@ -529,7 +529,7 @@ namespace zen::test
 			EXPECT_EQ(pipeline.FindNode<DebugViewNode>(), nullptr);
 			EXPECT_NE(pipeline.FindNode<BareOutputNode>(), nullptr);
 			EXPECT_EQ(pipeline.Capability<IOutputServices>(), nullptr);
-			EXPECT_EQ(pipeline.Nodes().size(), 22u) << "外れた 2 ノードは生成されていない";
+			EXPECT_EQ(pipeline.Nodes().size(), 23u) << "外れた 2 ノードは生成されていない";
 		}
 		{
 			// 登録簿で同じ id "Output" をプラグイン実装に差し替える(sealed ではない)。標準登録は上書きしない。
@@ -575,7 +575,7 @@ namespace zen::test
 			EXPECT_TRUE(report.SafeToUnload());
 			EXPECT_EQ(pipeline.RegistryGeneration(), RenderPipelineNodeRegistry::Get().Generation());
 			EXPECT_FALSE(pipeline.HasValidationErrors());
-			EXPECT_EQ(pipeline.Nodes().size(), 24u);
+			EXPECT_EQ(pipeline.Nodes().size(), 25u);
 		}
 		{
 			// "Output" を能力の無い実装に差し替えて Rebuild → 検証に落ちる → 既存のノード/計画がそのまま残る(復旧不要)。

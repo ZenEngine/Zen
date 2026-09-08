@@ -142,6 +142,10 @@ namespace zen
 				const auto& light{ static_cast<const PointLightComponent&>(component) };
 				DebugDraw::Sphere(transform.translation, light.GetAttenuationRadius(),
 					Emphasize(kLightColor, selected));
+				if (light.GetSourceRadius() > 0.0f)
+				{
+					DebugDraw::Sphere(transform.translation, light.GetSourceRadius(), Emphasize(kLightColor, selected)); // 発光体
+				}
 			}
 		};
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderer/MaterialSystem.h> // MaterialBufferRef
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -49,13 +50,14 @@ namespace zen
 		* HW で描かず SW に譲る(判定はカリングの1箇所 = HW/SW で食い違わない)。false = HW が全描画。
 		* Masked バケットがあれば同一パス内で opaque の後に**バケット毎の masked dispatch**
 		* (cook 産マスク評価 PS のメッシュ PSO・同一 args)を続けて記録する。
-		* materialBufferSrv = 共有マテリアルパラメータバッファ(masked PS の params 引き先。masked 無しなら未使用)。
+		* materials = 共有マテリアルパラメータバッファ(masked PS の params 引き先。masked 無しなら未使用)。
+		*   パス内で Read を宣言する(MaterialSystem::Flush の copy と順序づけ)。
 		* timeSeconds = 経過時間 秒(masked PS の SurfaceContext.time。primitive 経由で転写)。
 		*/
 		[[nodiscard]] VisBufferOutput AddPass(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-			bool useHybridClass = false, uint32_t materialBufferSrv = rhi::InvalidBindlessIndex,
+			bool useHybridClass = false, const MaterialBufferRef& materials = {},
 			float timeSeconds = 0.0f, bool countOverdraw = false);
 
 		/**
@@ -75,7 +77,7 @@ namespace zen
 			RenderGraph& graph, const MeshletScene& scene,
 			RGBufferHandle compactedList, RGBufferHandle meshDispatchArgs, RGBufferHandle counters,
 			uint32_t capacity, const VisBufferOutput& target, const Matrix44f& viewProj,
-			uint32_t materialBufferSrv = rhi::InvalidBindlessIndex, float timeSeconds = 0.0f,
+			const MaterialBufferRef& materials = {}, float timeSeconds = 0.0f,
 			bool separatePayload = false);
 
 		/**
@@ -85,12 +87,13 @@ namespace zen
 		*/
 		void AddMaskedPass(
 			RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
-			const VisBufferOutput& target, const Matrix44f& viewProj, uint32_t materialBufferSrv,
+			const VisBufferOutput& target, const Matrix44f& viewProj, const MaterialBufferRef& materials,
 			float timeSeconds = 0.0f);
 
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _pipelineTwoSided{};     // 同 MS/PS で cull None(TwoSided バケット専用 dispatch。Foliage.md M1)
 		rhi::PipelineHandle _overdrawClearPipeline{}; // CsOverdrawClear(Overdraw デバッグビュー時のみ使用)
 		rhi::PipelineHandle _mergePayloadPipeline{};  // CsMergePayload(相2 専用 payload → 本体合流)
 	};

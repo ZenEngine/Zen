@@ -42,6 +42,9 @@ namespace zen
 		{
 			return 1;
 		}
+		// 描画プラグイン(任意): XeSS 超解像。ノード/Recipe カスタマイザを登録簿へ載せるだけ(既定 r.XeSS=0 = 不使用)。
+		// 無くても起動は続く(標準 TAA のまま)。
+		(void)moduleManager.LoadModule(u8"XessUpscaler");
 
 		engineLoop.PreInit();
 

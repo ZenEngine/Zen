@@ -12,6 +12,9 @@
 
 // データ契約(インスタンスレコード/メッシュレットヘッダ/可視リスト)は共有モジュールに一元化。
 import ZnShaders.Scene.MeshletGpuScene;
+import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
+import ZnShaders.Scene.FoliageFade; // 距離フェードのディザ(GPU 生成範囲。Foliage.md M7)
+import ZnShaders.Scene.FoliageImpostor; // 八面体インポスタの頂点フック(Foliage.md M6)
 import ZnShaders.Scene.MeshVertex;
 // masked 用 varying 契約(cook 済みマスク評価 PS と共有する凍結契約)。
 import ZnShaders.Shading.VisBufferRasterMask;
@@ -43,7 +46,14 @@ struct VisBufferRasterConstants
     uint mergeDstUav;        // CsMergePayload: 本体 VisBuffer(RWTexture2D<uint>)
     uint mergeWidth;         // CsMergePayload: 画素インデックス→(x,y) の行幅
     uint mergePixelCount;    // CsMergePayload: 要素数(w×h)
-    uint _pad1;              // 16B 整列(timeSeconds..mergeSrcSrv / mergeDstUav.._pad1 の 2 行)
+    // ---- TwoSided(両面)統合(Foliage.md M1)----
+    uint twoSidedBucketMask; // bit b = バケット b は TwoSided(opaque 経路は cull None の別 dispatch が描く)
+    uint twoSidedPass;       // 1 = この dispatch は TwoSided バケット**だけ**を描く(PSO = cull None)/ 0 = それ以外
+    uint windSrv;            // 植生の風(FoliageWindGpu 32B raw SRV。0xFFFFFFFF = 無し)
+    uint impostorViewsPerAxis; // インポスタのアトラス分割(N×N。0 = インポスタ無し)
+    uint _pad4;
+    float3 cameraPos;        // カメラ(インポスタのビルボード正対)
+    float _pad5;
 };
 ConstantBuffer<VisBufferRasterConstants> gVisBufferRaster : register(b2);
 
@@ -59,6 +69,7 @@ struct VisBufferVertex
 struct VisBufferPrimitive
 {
     nointerpolation uint payload : VIS_PAYLOAD;
+    nointerpolation uint fade : VIS_FADE; // 距離フェード(instance.flags bit 8..15。0 = 不透明)
 };
 
 // 1 グループ = 1 メッシュレット。スレッド数はメッシュレットの上限(頂点 64 / 三角形 124)を 1 パスで
@@ -103,8 +114,13 @@ void MsVisBufferRaster(
     // maskedBucketMask == 0(masked 無し)なら分岐ごと消えるのでコンテンツが無い限り追加コストは無い。
     const bool skipMasked = !empty
         && MeshletSlotIsMasked(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.maskedBucketMask);
-    const uint vertexCount = (empty || skipSmall || skipMasked) ? 0 : MeshletVertexCount(header);
-    const uint triangleCount = (empty || skipSmall || skipMasked) ? 0 : MeshletTriangleCount(header);
+    // TwoSided スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
+    // twoSidedBucketMask == 0(両面無し)なら twoSided は常に false で、twoSidedPass=0 の通常 dispatch は従来どおり。
+    const bool twoSided = !empty
+        && MeshletSlotInBucketMask(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.twoSidedBucketMask);
+    const bool skipTwoSided = !empty && (twoSided != (gVisBufferRaster.twoSidedPass != 0));
+    const uint vertexCount = (empty || skipSmall || skipMasked || skipTwoSided) ? 0 : MeshletVertexCount(header);
+    const uint triangleCount = (empty || skipSmall || skipMasked || skipTwoSided) ? 0 : MeshletTriangleCount(header);
 
     // **SetMeshOutputCounts は 1 グループにつき 1 回しか呼べない**(DXC が弾く)ので、空きスロットも
     // 早期 return させず「0 個を出力する」と宣言して通す(以降のループは空回りする)。
@@ -114,7 +130,12 @@ void MsVisBufferRaster(
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
         ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
-        const float3 positionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
+        float2 impostorUv = float2(0.0, 0.0);
+        const float3 positionLocal = ApplyImpostorVertexInstance(instance, gVisBufferRaster.cameraPos,
+            gVisBufferRaster.impostorViewsPerAxis,
+            ApplyFoliageWind(instance, vertices, globalVertex,
+                LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes), gVisBufferRaster.windSrv, true),
+            impostorUv);
         const float3 positionWorld = TransformPoint(instance, positionLocal);
 
         VisBufferVertex vertex;
@@ -133,6 +154,7 @@ void MsVisBufferRaster(
 
         VisBufferPrimitive primitive;
         primitive.payload = ((slot << 7) | thread) + 1; // 0 = 無効(クリア値)
+        primitive.fade = FoliageFadeByte(instance.flags);
         outPrimitives[thread] = primitive;
     }
 }
@@ -140,6 +162,11 @@ void MsVisBufferRaster(
 [shader("pixel")]
 uint PsVisBufferRaster(VisBufferVertex vertex, VisBufferPrimitive primitive) : SV_Target0
 {
+    // 距離フェード(GPU 生成の植生): ラスタ段でディザ棄却 = 深度もペイロードも書かない。
+    if (FoliageFadeDiscard(primitive.fade, vertex.position.xy))
+    {
+        discard;
+    }
     // Overdraw デバッグビュー: 深度テスト前の全フラグメントを画素毎に数える(UAV 書きで early-Z が外れる =
     // 「ラスタが何回この画素を触ったか」がそのまま出る)。overdrawUav が無効なら分岐ごと消える。
     if (gVisBufferRaster.overdrawUav != 0xFFFFFFFF)
@@ -237,12 +264,17 @@ void MsVisBufferRasterMasked(
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
         ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
         const uint vertexBase = globalVertex * kMeshVertexStrideBytes;
-        const float3 positionLocal = LoadMeshVertexPosition(vertices, vertexBase);
+        float2 uv = LoadMeshVertex(vertices, vertexBase).uv;
+        const float3 positionLocal = ApplyImpostorVertexInstance(instance, gVisBufferRaster.cameraPos,
+            gVisBufferRaster.impostorViewsPerAxis,
+            ApplyFoliageWind(instance, vertices, globalVertex,
+                LoadMeshVertexPosition(vertices, vertexBase), gVisBufferRaster.windSrv, true),
+            uv);
         const float3 positionWorld = TransformPoint(instance, positionLocal);
 
         VisBufferMaskVertex vertex;
         vertex.position = mul(gVisBufferRaster.viewProj, float4(positionWorld, 1.0));
-        vertex.uv0 = LoadMeshVertex(vertices, vertexBase).uv;
+        vertex.uv0 = uv;
         outVertices[thread] = vertex;
     }
 
@@ -257,6 +289,7 @@ void MsVisBufferRasterMasked(
         primitive.paramOffsetBytes = slotRecord.x;
         primitive.materialBufferSrv = gVisBufferRaster.materialBufferSrv;
         primitive.timeSeconds = gVisBufferRaster.timeSeconds;
+        primitive.fade = FoliageFadeByte(instance.flags);
         outPrimitives[thread] = primitive;
     }
 }

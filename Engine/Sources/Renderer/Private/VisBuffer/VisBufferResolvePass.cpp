@@ -7,6 +7,7 @@
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
+#include "../Pipeline/PipelineCommon.h" // SpecularAaStrength()(ラスタ経路と同じ値を使う)
 #include <ZnRhi/Rhi.h>
 #include <Passes/VisBufferResolve.PsVisBufferResolveDefault.g.h>
 
@@ -36,30 +37,31 @@ namespace zen
 	GBufferOutput VisBufferResolvePass::AddPass(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-		const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t materialBufferSrv,
+		const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 		const float timeSeconds)
 	{
 		return AddPassInternal(graph, width, height, scene, cull, visBuffer, viewProj, cameraPos,
-			materialBufferSrv, timeSeconds, nullptr);
+			materials, timeSeconds, nullptr);
 	}
 
 	void VisBufferResolvePass::AddAppendPass(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-		const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t materialBufferSrv,
+		const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 		const float timeSeconds, const GBufferOutput& target)
 	{
 		(void)AddPassInternal(graph, width, height, scene, cull, visBuffer, viewProj, cameraPos,
-			materialBufferSrv, timeSeconds, &target);
+			materials, timeSeconds, &target);
 	}
 
 	GBufferOutput VisBufferResolvePass::AddPassInternal(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-		const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t materialBufferSrv,
+		const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 		const float timeSeconds, const GBufferOutput* appendTarget)
 	{
 		GBufferOutput output{};
+		const uint32_t materialBufferSrv{ materials.srvIndex };
 		if (appendTarget != nullptr)
 		{
 			// 追記(相2)モード: 既存 MRT へ Load_Store。payload はクリア済み前提(勝ち画素だけ残る)。
@@ -147,10 +149,13 @@ namespace zen
 				data.visBuffer = builder.Read(graph.CreateSRV(visBuffer.visBuffer), rhi::PipelineAccess::SrvPixel);
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvPixel);
 				data.tileMask = builder.Read(tileMask, rhi::PipelineAccess::SrvNonPixel); // VS が読む
+				// resolve PS が共有マテリアルバッファを直読み: MaterialSystem::Flush の copy との順序を宣言する。
+				(void)DeclareMaterialBufferRead(builder, materials);
 			},
 			[device = &_device, buckets = Span<const rhi::PipelineHandle>{ bucketCopy.data(), bucketCopy.size() },
 				width, height, viewProj, cameraPos, tilesX, tilesY,
-				instancesSrv = scene.InstancesSrv(), slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds](
+				instancesSrv = scene.InstancesSrv(), slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds,
+				twoSidedBucketMask = scene.TwoSidedBucketMask(), windSrv = scene.FoliageWindSrv(), impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const ResolvePassData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferResolveConstants constants{};
@@ -165,6 +170,9 @@ namespace zen
 				constants.gOutputWidth = width;
 				constants.gOutputHeight = height;
 				constants.gTileMaskIndex = registry.GetSrvIndex(data.tileMask);
+				constants.gResolveWindSrv = windSrv; // 植生の風(ラスタと同じ変位で位置を復元)
+				constants.gResolveImpostorViewsPerAxis = impostorViews;
+				constants.gResolveSpecularAaStrength = SpecularAaStrength(); // ラスタ経路と同値(§見た目一致)
 				// バケットごとに**タイルクアッドの DrawInstanced**(1 インスタンス = 8x8px タイル)。
 				// VS がマスクを読み、自バケットの画素が無いタイルを NaN で棄却 = PS はバケットが存在する
 				// タイルでしか走らない。タイル内の混在は PS のバケット早期棄却(最小ロード discard)が解決。
@@ -176,6 +184,8 @@ namespace zen
 						continue;
 					}
 					constants.gResolveBucketIndex = bucket;
+					// TwoSided バケット(Foliage.md M1): 裏面画素で法線を視線側へ反転する(PS 側の判定は面法線 vs 視線)。
+					constants.gResolveTwoSided = (bucket < 32 && ((twoSidedBucketMask >> bucket) & 1u) != 0) ? 1u : 0u;
 					ctx.SetPipeline(buckets[bucket]);
 					UploadPassConstants(*device, ctx, constants);
 					ctx.Draw(6, tileCount, 0, 0); // 6 頂点 = タイルクアッド(2 三角形)× タイル数

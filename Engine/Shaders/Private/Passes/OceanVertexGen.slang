@@ -34,10 +34,10 @@ struct OceanVertexGenConstants
     uint derivsSrv1;
     uint derivsSrv2;
     uint foamSrv;          // 未使用(状態遷移の宣言用に feature が Read するだけ)
-    uint dstUav;           // RWByteAddressBuffer(32B ヘッダ + 82,944 × 16B)
+    uint dstUav;           // RWByteAddressBuffer(32B ヘッダ + patchesPerSide² × 81 × 16B)
     uint edgeLodDelta;     // bit0 = -X / bit4 = +X / bit8 = -Z / bit12 = +Z
     uint lod;              // ノード LOD
-    float spacing;         // 頂点間隔(m)= patchLength0 / 256 × 2^lod
+    float spacing;         // 頂点間隔(m)= ノード辺長 / (patchesPerSide × 8)
     float originX;         // ノード (-x,-z) 角のワールド XZ
     float originZ;
     float invPatch0;       // 1 / L_c ×3
@@ -62,18 +62,16 @@ struct OceanVertexGenConstants
     float invPatch3;
     float mipBias3;
     float maxMip3;
+    uint patchesPerSide;   // 1 辺のパッチ数(格子分割 = patchesPerSide × 8 quad/辺)。スカートは粗い
+    uint lastVertex;       // 1 辺の最終頂点 index(= patchesPerSide × 8)
     uint _pad2;
-    uint _pad3;
-    uint _pad4;
 };
 ConstantBuffer<OceanVertexGenConstants> gOceanVertexGen : register(b2);
 
 SamplerState gOceanLinearWrap : register(s3); // GlobalRootSignature 静的サンプラ(LinearWrap)
 
-static const uint kPatchesPerSide = 32;
 static const uint kPatchVerticesSide = 9;
 static const uint kVerticesPerPatch = 81;
-static const int kLastVertex = 256;
 
 struct OceanVertexSample
 {
@@ -119,14 +117,25 @@ OceanVertexSample OceanSampleVertex(int x, int z, float mipAdd)
     const float2 uv2 = world * gOceanVertexGen.invPatch2;
     const float2 uv3 = world * gOceanVertexGen.invPatch3;
 
-    const float4 dp = disp0.SampleLevel(gOceanLinearWrap, uv0, mip0)
-        + disp1.SampleLevel(gOceanLinearWrap, uv1, mip1)
-        + disp2.SampleLevel(gOceanLinearWrap, uv2, mip2)
-        + disp3.SampleLevel(gOceanLinearWrap, uv3, mip3);
-    const float4 dv = derivs0.SampleLevel(gOceanLinearWrap, uv0, mip0)
-        + derivs1.SampleLevel(gOceanLinearWrap, uv1, mip1)
-        + derivs2.SampleLevel(gOceanLinearWrap, uv2, mip2)
-        + derivs3.SampleLevel(gOceanLinearWrap, uv3, mip3);
+    // 最終 mip(2×2 平均。FFT 場は DC=0 なので ≈ 0)に達したカスケードはサンプルしない = 遠景ノードで細波
+    // カスケードの 4 サンプルを省く(GPU 実測で OceanVertexGen が最大項。分岐はノード内でほぼ一様)。
+    float4 dp = disp0.SampleLevel(gOceanLinearWrap, uv0, mip0);
+    float4 dv = derivs0.SampleLevel(gOceanLinearWrap, uv0, mip0);
+    if (mip1 < gOceanVertexGen.maxMip1)
+    {
+        dp += disp1.SampleLevel(gOceanLinearWrap, uv1, mip1);
+        dv += derivs1.SampleLevel(gOceanLinearWrap, uv1, mip1);
+    }
+    if (mip2 < gOceanVertexGen.maxMip2)
+    {
+        dp += disp2.SampleLevel(gOceanLinearWrap, uv2, mip2);
+        dv += derivs2.SampleLevel(gOceanLinearWrap, uv2, mip2);
+    }
+    if (mip3 < gOceanVertexGen.maxMip3)
+    {
+        dp += disp3.SampleLevel(gOceanLinearWrap, uv3, mip3);
+        dv += derivs3.SampleLevel(gOceanLinearWrap, uv3, mip3);
+    }
 
     OceanVertexSample s;
     s.position = float3(local.x + dp.x, dp.y, local.y + dp.z);
@@ -144,10 +153,11 @@ OceanVertexSample OceanSampleVertex(int x, int z, float mipAdd)
 OceanVertexSample OceanSnappedVertex(int x, int z)
 {
     const uint delta = gOceanVertexGen.edgeLodDelta;
+    const int lastVertex = int(gOceanVertexGen.lastVertex);
     const bool onMinusX = (x == 0) && (delta & 0x1u) != 0;
-    const bool onPlusX = (x == kLastVertex) && (delta & 0x10u) != 0;
+    const bool onPlusX = (x == lastVertex) && (delta & 0x10u) != 0;
     const bool onMinusZ = (z == 0) && (delta & 0x100u) != 0;
-    const bool onPlusZ = (z == kLastVertex) && (delta & 0x1000u) != 0;
+    const bool onPlusZ = (z == lastVertex) && (delta & 0x1000u) != 0;
     if (onMinusX || onPlusX)
     {
         if ((z & 1) != 0)
@@ -185,12 +195,13 @@ void CsOceanVertexGen(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
     const uint patch = groupId.x;
     const uint local = gtid.x;
-    if (patch >= kPatchesPerSide * kPatchesPerSide || local >= kVerticesPerPatch)
+    const uint patchesPerSide = gOceanVertexGen.patchesPerSide;
+    if (patch >= patchesPerSide * patchesPerSide || local >= kVerticesPerPatch)
     {
         return;
     }
-    const uint px = patch % kPatchesPerSide;
-    const uint pz = patch / kPatchesPerSide;
+    const uint px = patch % patchesPerSide;
+    const uint pz = patch / patchesPerSide;
     const int x = int(px * 8 + local % kPatchVerticesSide);
     const int z = int(pz * 8 + local / kPatchVerticesSide);
 
@@ -205,7 +216,7 @@ void CsOceanVertexGen(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const int3 s = QuantizeMeshVertexPosition(v.position, gOceanVertexGen.quantBias, gOceanVertexGen.quantStep);
     const uint packedNormal = EncodeOctNormalSnorm16(v.normal);
     const uint tangentFrame = EncodeTangentFrame(packedNormal, tangent);
-    const float2 uv = float2(float(x), float(z)) / float(kLastVertex);
+    const float2 uv = float2(float(x), float(z)) / float(gOceanVertexGen.lastVertex);
 
     const uint vertexIndex = patch * kVerticesPerPatch + local;
     StoreMeshVertexWords(dst, vertexIndex, PackMeshVertexWords(s, packedNormal, tangentFrame, PackMeshVertexUv(uv)));

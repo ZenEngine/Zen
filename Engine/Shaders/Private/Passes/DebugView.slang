@@ -67,8 +67,8 @@ struct DebugViewPassConstants
     // raw SRV。無効(0xFFFFFFFF)= マニュアル露出(exposure)。通常描画と同じ明るさで可視化するため。
     uint exposureBufferIndex;
     uint pad0;            // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
-    uint pad1;
-    uint pad2;
+    uint hzbWidth;        // Hzb モード: Hi-Z mip0 の幅(= 描画解像度を 2 冪へ切り上げた半分)
+    uint hzbHeight;       // Hzb モード: Hi-Z mip0 の高さ
 
     // ---- MPH デバッグビュー(15-18) ----
     uint slotClassIndex;  // RasterClass: hybrid の密 slotClass(raw SRV。無効 = 非 hybrid = 全 HW)
@@ -107,11 +107,15 @@ float4 SampleFloatTexture(uint srvIndex, int2 pixel)
     return texture.Load(int3(pixel, 0));
 }
 
-// Hi-Z の指定 mip を読む。Hi-Z mip0 は画面の半解像度なので、フル解像度ピクセルは (mip+1) だけシフトする。
-float SampleHzbMip(uint srvIndex, int2 pixel, uint mip)
+// Hi-Z の指定 mip を読む。Hi-Z は 2 冪サイズ(HzbPass::HalfDimension)で、SPD が画面全体をその
+// 全域へ写している(= Hi-Z の uv は画面 uv と同じ。SSR / メッシュレットカリングもこの写像で読む)。
+// 画面が 2 冪でないとき mip0 は画面の厳密な半分ではないので、シフトではなく uv で引くこと。
+float SampleHzbMip(uint srvIndex, int2 pixel, uint mip, uint2 hzbSize, uint2 screenSize)
 {
     Texture2D<float4> texture = (DescriptorHandle<Texture2D<float4>>)srvIndex;
-    const int2 texel = pixel >> (mip + 1);
+    const int2 mipSize = int2(max(hzbSize >> mip, uint2(1, 1)));
+    const float2 uv = (float2(pixel) + 0.5) / float2(max(screenSize, uint2(1, 1)));
+    const int2 texel = clamp(int2(uv * float2(mipSize)), int2(0, 0), mipSize - 1);
     return texture.Load(int3(texel, int(mip))).x;
 }
 
@@ -273,7 +277,9 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         }
         else
         {
-            const float depth = SampleHzbMip(gDebugViewConstants.hzbIndex, pixel, gDebugViewConstants.hzbMip);
+            const float depth = SampleHzbMip(gDebugViewConstants.hzbIndex, pixel, gDebugViewConstants.hzbMip,
+                uint2(gDebugViewConstants.hzbWidth, gDebugViewConstants.hzbHeight),
+                uint2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight));
             if (depth <= 0.0)
             {
                 color = float3(0.0, 0.0, 0.0);

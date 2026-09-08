@@ -58,6 +58,7 @@ extern "C"
 	// hullIndices = 三角形リスト(ハル順連結・ハルローカル index。可視化用)、hullIndexCounts = ハルごとの個数。
 	// useImportedTangents: 0(既定)= MikkTSpace 接線を cook がここで再計算(派生データの真実は cook 側。
 	// ツール更新の再 cook だけで全メッシュへ反映)/ 1 = ZMGI に焼かれたオーサリング済み接線を採用。
+	// meshletFlags: bit0 = kMeshletFlagAggregateGeometry(植生 = 葉群の面積保存 LOD。Foliage.md M5)。
 	// 戻り値: 0=成功 / 1=引数不正 / 2=入力読込失敗 / 3=空メッシュ / 4=書込失敗 / 6=slotMap 範囲外。
 	// クック = 検証+slot remap+メッシュレット/LOD 生成。本 DLL の再ビルドは
 	// CacheStamp(ツールバイナリ内容ハッシュ)経由で全対象の自動再クックを引き起こす。
@@ -68,7 +69,8 @@ extern "C"
 		const float* hullPoints, const uint32_t* hullPointCounts,
 		const uint32_t* hullIndices, const uint32_t* hullIndexCounts, int hullCount,
 		uint32_t collisionFlags,
-		int32_t useImportedTangents)
+		int32_t useImportedTangents,
+		uint32_t meshletFlags)
 	{
 		if (inputPath == nullptr || outputPath == nullptr
 			|| (materialCount > 0 && materialGuids == nullptr)
@@ -139,7 +141,7 @@ extern "C"
 		}
 
 		// GPU 駆動描画(meshlet DrawIndirect)用のメッシュレット+LOD チェーンを焼き込む(remap 後)。
-		zen::BuildMeshlets(mesh);
+		zen::BuildMeshlets(mesh, zen::MeshletBuildOptions{ .aggregateGeometry = (meshletFlags & 0x1u) != 0 });
 
 		// アセット identity(GUID)は C# import が確定済み。source envelope から維持する。
 		zen::Guid guid{ zen::Guid::Generate() };

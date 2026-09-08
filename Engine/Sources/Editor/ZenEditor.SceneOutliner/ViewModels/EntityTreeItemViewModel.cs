@@ -1,3 +1,4 @@
+using System;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 
@@ -53,7 +54,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
             string.IsNullOrEmpty(_entity.TypeLabel) ? "Entity" : _entity.TypeLabel;
 
         /// <summary>
-        /// Prefab インスタンス由来の派生エンティティか(Unity 同様、名前を水色で出す)。
+        /// Prefab インスタンス由来の派生エンティティか(名前を水色で出す)。
         /// 判定は Core の一般概念 DerivedFrom(非 null = 派生)— Outliner は Prefab を知らないまま。
         /// </summary>
         public override bool IsDerived => _entity.DerivedFrom != null;
@@ -72,9 +73,20 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         public override bool IsPersistentlyHidden => !_entity.Visible;
 
-        /// <summary>目アイコン: 自分の一時非表示だけを反転する(UE/Unity 同様。祖先の状態は触らない)。</summary>
+        /// <summary>
+        /// 目アイコンの横取り(Outliner VM が設定)。true を返したら処理済み(自行だけの反転はしない)。
+        /// 「クリックした行が選択に含まれていれば選択全体へ適用」を VM 側で行うための seam。
+        /// 行 VM 自身は選択を知らないので、ここで判断しない。
+        /// </summary>
+        internal Func<EntityTreeItemViewModel, bool>? ToggleVisibilityInterceptor { get; set; }
+
+        /// <summary>目アイコン: 自分の一時非表示だけを反転する(祖先の状態は触らない)。</summary>
         protected override void OnToggleVisibility()
         {
+            if (ToggleVisibilityInterceptor?.Invoke(this) == true)
+            {
+                return;
+            }
             if (_visibility != null)
             {
                 _visibility.SetEditorHidden(_entity.Id, !IsEditorHidden);

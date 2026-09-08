@@ -29,6 +29,8 @@ namespace zen
 		, meshletScene{ scene_ != nullptr ? &scene_->GetMeshletScene() : nullptr } // シーン寿命(RenderScene 所有)
 		, width{ view_.Width() }
 		, height{ view_.Height() }
+		, outputWidth{ view_.OutputWidth() }
+		, outputHeight{ view_.OutputHeight() }
 		, branch{ branch_ }
 		, frameIndex{ frameIndex_ }
 		, products{ products_ }
@@ -39,6 +41,7 @@ namespace zen
 		const RenderPipelineDesc& settings)
 		: RenderPipeline{ device, shaders, psoCache, DefaultRenderPipelineRecipe(settings), settings }
 	{
+		_recipeIsDefault = true; // Rebuild で標準 Recipe を再生成する(登録簿の Recipe カスタマイザを反映)
 	}
 
 	RenderPipeline::RenderPipeline(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache,
@@ -238,6 +241,7 @@ namespace zen
 	{
 		const RenderPipelineRecipe previousRecipe{ _recipe };
 		_recipe = recipe;
+		_recipeIsDefault = false;
 		if (!Rebuild())
 		{
 			_recipe = previousRecipe;
@@ -249,6 +253,10 @@ namespace zen
 	bool RenderPipeline::Rebuild()
 	{
 		const RenderPipelineRecipe previousRecipe{ _recipe };
+		if (_recipeIsDefault)
+		{
+			_recipe = DefaultRenderPipelineRecipe(_settings); // 登録簿の Recipe カスタマイザ(プラグインの差し替え)を反映
+		}
 		for (const Owned& owned : _owned)
 		{
 			if (!owned.fromRecipe)
@@ -422,20 +430,31 @@ namespace zen
 		return sceneColor != nullptr && sceneColor->IsValid() ? *sceneColor : ctx.viewportColor;
 	}
 
-	bool RenderPipeline::IsTaaEnabled() const
+	ITemporalJitterProvider::Result RenderPipeline::ResolveTemporalViewSetup(const ViewMode viewMode,
+		const ITemporalJitterProvider::Request& request) const
 	{
+		ITemporalJitterProvider::Result result{};
+		result.renderScale = 1.0f;
+		// 置き換え表示の分岐(Wireframe / バッファ可視化)はテンポラル蓄積もアップスケールも通らないので等倍・ジッタ無し
+		// (平均化されない ±0.5px のジッタが細線/エッジの毎フレーム振動として見える)。
+		if (SelectBranch(viewMode) != RenderBranch::Main)
+		{
+			return result;
+		}
+		result.renderScale = request.requestedRenderScale;
 		if (const PathTracerNode* pathTracer{ FindNode<PathTracerNode>() }; pathTracer != nullptr && pathTracer->WouldOverride())
 		{
-			return false; // PT が全経路を描く = TAA resolve を通らない
+			return result; // PT が全経路を描く = 蓄積が AA を担う。ジッタ注入もアップスケールも止める
 		}
-		return GetAaMode() == AaMode::Taa;
-	}
-
-	bool RenderPipeline::IsTaaEnabled(const ViewMode viewMode) const
-	{
-		// 置き換え表示の分岐(Wireframe / バッファ可視化)は TAA resolve を通らないのでジッタを入れない
-		// (平均化されない ±0.5px のジッタが細線/エッジの毎フレーム振動として見える)。
-		return SelectBranch(viewMode) == RenderBranch::Main && IsTaaEnabled();
+		if (const ITemporalJitterProvider* const provider{ Capability<ITemporalJitterProvider>() })
+		{
+			result = provider->ResolveTemporalSetup(request);
+			if (!(result.renderScale > 0.0f) || result.renderScale > 1.0f)
+			{
+				result.renderScale = request.requestedRenderScale;
+			}
+		}
+		return result;
 	}
 
 	void RenderPipeline::RequestPick(uint32_t x, uint32_t y)

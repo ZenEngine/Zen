@@ -2,6 +2,7 @@
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding
 #include <ZnCore/Misc/Guid.h>
 #include <unordered_map>
+#include <vector>
 
 namespace zen
 {
@@ -9,6 +10,7 @@ namespace zen
 	class MaterialShaderCache;
 	class ResMaterial;
 	class ResourceManager;
+	class SamplerCache;
 	class TextureResidency;
 
 	/**
@@ -23,7 +25,7 @@ namespace zen
 	{
 	public:
 		MaterialBindingCache(ResourceManager& resources, TextureResidency& textures,
-			MaterialSystem& materials, MaterialShaderCache& shaders);
+			MaterialSystem& materials, MaterialShaderCache& shaders, SamplerCache& samplers);
 
 		MaterialBindingCache(const MaterialBindingCache&) = delete;
 		MaterialBindingCache& operator=(const MaterialBindingCache&) = delete;
@@ -41,11 +43,20 @@ namespace zen
 		/** キャッシュエントリを破棄する。true = エントリがあった(呼び側が使用箇所を再同期する)。 */
 		bool Invalidate(const Guid& guid);
 
+		/**
+		* サンプラ設定(r.Material.MaxAnisotropy 等)が前回の呼び出し以降に変わっていたら、全結線を破棄して
+		* 破棄した材質 Guid を outInvalidated へ追加する(呼び側 = RenderSceneBinder がそれらの使用箇所を再同期する)。
+		* 変更が無ければ何もしない。フレーム先頭に 1 回呼ぶ。
+		*/
+		void CollectSamplerSettingsChanges(std::vector<Guid>& outInvalidated);
+
 	private:
 		ResourceManager& _resources;     // テクスチャ参照 Guid の解決(非所有参照)
 		TextureResidency& _textures;     // テクスチャ GPU 常駐化(実体はリソース自身が所有・非所有参照)
 		MaterialSystem& _materials;      // 共有マテリアルパラメータバッファ(RenderSystem 所有・非所有参照)
 		MaterialShaderCache& _shaders;   // マテリアルシェーダ PSO キャッシュ(RenderSystem 所有・非所有参照)
+		SamplerCache& _samplers;         // 動的サンプラ(アドレスモード+フィルタ → bindless index。RenderSystem 所有・非所有参照)
 		std::unordered_map<Guid, MeshMaterialBinding> _bindings{}; // マテリアル Guid → 結線
+		uint32_t _samplerSettingsGeneration{ 0 }; // 最後に確認したサンプラ設定の世代(CVar 変更で進む)
 	};
 }

@@ -16,6 +16,8 @@ import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Normal;
 import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
+import ZnShaders.Shading.Foliage;    // 植生モデルの符号化(同じ alpha の別帯)
+import ZnShaders.Shading.SpecularAa; // 幾何スペキュラ AA(未解像の法線分散 → 粗さ)
 // インターポラント署名(MeshVsOut)/G-Buffer 出力(GBufferOut)は純型モジュールへ分離し再公開する
 // (別頂点経路の VS が b0 衝突なしで同一署名を生成できるように)。
 __exported import ZnShaders.Shading.MaterialInterpolants;
@@ -32,7 +34,10 @@ cbuffer MeshPushConstants : register(b0)
     // シャドウパスの b1 が GPU フィット時にフィットバッファ直指し(viewProj 以外は読めない)のため。
     float gTimeSeconds;
     uint gPrevVertexBufferIndex; // 水面 forward の velocity 用: 前フレーム頂点(ping-pong VB)。0 = 無し(静止扱い)
-    float2 _pad0;              // 16B 整列(生成ミラーは Matrix44f 整列で sizeof が 16 の倍数に丸まる)
+    uint gMaterialFlags;       // bit0 = TwoSided(裏面で法線を反転。PSO は cull None)。MeshMaterialBinding.twoSided
+    // 幾何スペキュラ AA の強度(0 = 無効。CVar r.SpecularAA / r.SpecularAA.Strength)。
+    // 旧 _pad0 の位置をそのまま使う = 96B / 24 dword のレイアウトは不変。
+    float gSpecularAaStrength;
 };
 
 // 頂点ステージ共通処理(bindless 頂点 pull: 16B パック = pos + tangent frame + normal + uv)。
@@ -93,13 +98,21 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
 // (emissive はシーンカラー直書きの forward 追記パス、alpha は透過パスが入った時点で消費する)。
 public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
 {
+    return MeshMaterialPixelStage<M>(input, true);
+}
+
+// isFrontFace = SV_IsFrontFace。TwoSided(gMaterialFlags bit0)のマテリアルは裏面で法線を視線側へ反転する
+// (PSO は cull None)。片面マテリアルは cull Back なので常に表 = 反転なし。
+public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool isFrontFace)
+{
     DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
     ByteAddressBuffer paramsBuffer = paramsHandle;
     M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
 
+    const bool flipNormal = ((gMaterialFlags & 0x1u) != 0) && !isFrontFace;
     SurfaceContext ctx;
     ctx.positionWS = input.positionWS;
-    ctx.normalWS = normalize(input.normalWS);
+    ctx.normalWS = normalize(input.normalWS) * (flipNormal ? -1.0 : 1.0);
     ctx.uv0 = input.uv0;
     ctx.viewDirWS = normalize(gViewParams.cameraWorldPos - input.positionWS);
     // スクリーン微分: ラスタ経路は真のインターポラントの ddx/ddy(HW quad 微分)= 正確。
@@ -121,10 +134,16 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut o;
-    // alpha = シェーディングモデル(1.0 = 既定 / ≤0.75 = サブサーフェス+厚み。Subsurface.slang)。
-    o.baseColor = float4(surface.baseColor, EncodeSubsurfaceGBufferAlpha(material.evalSubsurfaceThickness(ctx, params)));
+    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量)。
+    o.baseColor = float4(surface.baseColor, EncodeShadingModelGBufferAlpha(
+        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params)));
     o.normal = OctEncode(normalize(surface.normalWS));
-    o.rm = float2(surface.roughness, surface.metallic);
+    // 幾何スペキュラ AA: 三角形内で法線がこのピクセル幅ぶん振れる量を粗さへ畳む。ラスタ経路の
+    // quad はヘルパーレーンも同じプリミティブなので、暗黙 ddx/ddy がそのまま正しい微分になる。
+    // 入力は**補間頂点法線**(ctx.normalWS)= VisBuffer リゾルブが解析的に出せるのと同じ量にして
+    // 両経路の見た目を一致させる(法線マップ由来の分散は cook 側の mip フィルタで別途扱う)。
+    o.rm = float2(FilterRoughnessGeometric(surface.roughness, ddx(ctx.normalWS), ddy(ctx.normalWS),
+        gSpecularAaStrength), surface.metallic);
     return o;
 }
 

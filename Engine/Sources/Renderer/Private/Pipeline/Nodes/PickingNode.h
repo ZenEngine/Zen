@@ -34,7 +34,13 @@ namespace zen
 		void AddWireframePickPasses(RenderPipelineContext& ctx, Span<const DrawPacket> picking) override;
 
 	private:
+		/** 出力座標の要求を内部解像度へ写して PickingPass に渡す(BuildGraph / ワイヤ経路の直前)。 */
+		void ForwardPendingPick(const RenderPipelineContext& ctx);
+
 		rhi::Device& _device;
 		std::unique_ptr<PickingPass> _pickingPass;
+		bool _hasPending{ false }; // RequestPick は**出力解像度**のピクセル座標(マウス)。内部解像度へは描画時に写す
+		uint32_t _pendingX{ 0 };
+		uint32_t _pendingY{ 0 };
 	};
 }

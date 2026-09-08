@@ -12,11 +12,13 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Quaternion.h>
 #include "MeshVertexPack.h" // ComputeMeshVertexQuantization / WriteMeshVertexHeader
+#include "TerrainSurfacePool.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
 #include <Passes/TerrainVertexGen.CsTerrainVertexGen.g.h>
+#include <Passes/TerrainSurfaceCompose.CsTerrainSurfaceCompose.g.h>
 
 namespace zen
 {
@@ -43,6 +45,12 @@ namespace zen
 		desc.debugName = u8"TerrainVertexGenPipeline";
 		_vertexGenPipeline = psoCache.GetOrCreate(desc);
 
+		rhi::ComputePipelineDesc composeDesc{};
+		composeDesc.computeShader = shaders.GetBytecode("Passes.TerrainSurfaceCompose", "CsTerrainSurfaceCompose");
+		composeDesc.debugName = u8"TerrainSurfaceComposePipeline";
+		_surfaceComposePipeline = psoCache.GetOrCreate(composeDesc);
+		_surfacePool = std::make_unique<TerrainSurfacePool>(device);
+
 		// 地形 resolve PS(エンジン組み込み)。MaterialShaderCache のキー空間に固定ハッシュで登録する
 		// (同一 PSO はバケットへ dedupe される=1 バケット消費)。
 		_resolvePipeline = _materialShaders.GetOrCreate("zen-terrain-resolve",
@@ -58,7 +66,7 @@ namespace zen
 		{
 			for (TerrainActiveNode& node : instance.active)
 			{
-				ReleaseNode(node);
+				ReleaseNode(instance.terrain, node);
 			}
 		}
 		for (const rhi::BufferHandle& buffer : _vertexBufferPool)
@@ -69,6 +77,18 @@ namespace zen
 			}
 		}
 		_vertexBufferPool.clear();
+		_surfacePool.reset();
+	}
+
+	void TerrainFeature::MarkAllSurfacesDirty()
+	{
+		for (TerrainInstance& instance : _instances)
+		{
+			for (TerrainActiveNode& node : instance.active)
+			{
+				node.surfaceDirty = true;
+			}
+		}
 	}
 
 	TerrainHandle TerrainFeature::Acquire(const TerrainRenderResource& terrain, const Matrix44f& transform,
@@ -144,19 +164,52 @@ namespace zen
 		{
 			for (TerrainActiveNode& node : instance->active)
 			{
-				ReleaseNode(node);
+				ReleaseNode(instance->terrain, node);
 			}
 			instance->active.clear();
 			_instances.erase(handle);
 		}
 	}
 
-	void TerrainFeature::ReleaseNode(TerrainActiveNode& node)
+	void TerrainFeature::WriteSurfaceRow(const TerrainRenderResource& terrain, const uint32_t nodeIndex,
+		const TerrainActiveNode& node)
 	{
+		if (!terrain.SurfaceTable().IsValid() || nodeIndex >= terrain.Nodes().size() || !node.surfaceAlbedo.IsValid())
+		{
+			return;
+		}
+		TerrainSurfaceRowGpu row{};
+		row.albedoSrv = node.surfaceAlbedoSrv;
+		row.normalSrv = node.surfaceNormalSrv;
+		row.paramsSrv = node.surfaceParamsSrv;
+		row.flags = 1;
+		_uploads.UploadBuffer(terrain.SurfaceTable(), static_cast<uint64_t>(nodeIndex) * kTerrainSurfaceRowStride,
+			Span<const std::byte>{ reinterpret_cast<const std::byte*>(&row), sizeof(row) });
+	}
+
+	void TerrainFeature::ReleaseNode(const TerrainRenderResource* terrain, TerrainActiveNode& node)
+	{
+		// 地表テーブルの行は**戻さない**: cut 外のノードの行は誰も読まず、cut に戻れば再度書く。戻す書き込みは
+		// 遅延アップロードなので、resource が Flush 前に破棄される順序(instance Release → resource Destroy →
+		// 次フレーム Flush)で破棄済みバッファへのコピーになる。同一 resource を複数インスタンスが共有する場合、
+		// 行は最後に書いたインスタンスのもの(既知の制限: 合成は位置だけの関数なので段階 B で (resource, node) 共有にする)。
+		(void)terrain;
 		_meshFeature.ReleaseMesh(node.mesh);
 		if (node.vertexBuffer.IsValid())
 		{
 			_vertexBufferPool.push_back(node.vertexBuffer); // 遅延破棄はしない(プールへ戻す)
+		}
+		if (node.surfaceAlbedo.IsValid())
+		{
+			TerrainSurfaceSet set{};
+			set.albedo = node.surfaceAlbedo;
+			set.normal = node.surfaceNormal;
+			set.params = node.surfaceParams;
+			set.albedoSrv = node.surfaceAlbedoSrv;
+			set.normalSrv = node.surfaceNormalSrv;
+			set.paramsSrv = node.surfaceParamsSrv;
+			set.initialized = node.surfaceInitialized;
+			_surfacePool->Release(set);
 		}
 		if (_activeNodeCount > 0)
 		{
@@ -222,7 +275,7 @@ namespace zen
 		{
 			while (oldIt < instance.active.size() && instance.active[oldIt].nodeIndex < index)
 			{
-				ReleaseNode(instance.active[oldIt]);
+				ReleaseNode(instance.terrain, instance.active[oldIt]);
 				++oldIt;
 			}
 			if (oldIt < instance.active.size() && instance.active[oldIt].nodeIndex == index)
@@ -264,12 +317,24 @@ namespace zen
 			_meshFeature.SetPickingId(active.mesh, instance.pickingId);
 			_meshFeature.SetSelected(active.mesh, instance.selected);
 			active.dirty = true;
+			{
+				const TerrainSurfaceSet set{ _surfacePool->Acquire() };
+				active.surfaceAlbedo = set.albedo;
+				active.surfaceNormal = set.normal;
+				active.surfaceParams = set.params;
+				active.surfaceAlbedoSrv = set.albedoSrv;
+				active.surfaceNormalSrv = set.normalSrv;
+				active.surfaceParamsSrv = set.paramsSrv;
+				active.surfaceInitialized = set.initialized;
+				active.surfaceDirty = true;
+				WriteSurfaceRow(terrain, index, active); // 同フレームの Flush → AddPasses(合成 CS)→ リゾルブの順で読まれる
+			}
 			++_activeNodeCount;
 			next.push_back(active);
 		}
 		while (oldIt < instance.active.size())
 		{
-			ReleaseNode(instance.active[oldIt]);
+			ReleaseNode(instance.terrain, instance.active[oldIt]);
 			++oldIt;
 		}
 		// 隣接 LOD 差の更新(変わったノードは頂点再生成)。
@@ -349,6 +414,8 @@ namespace zen
 		{
 			return;
 		}
+
+		AddSurfaceComposePasses(graph);
 
 		for (TerrainInstance& instance : _instances)
 		{
@@ -430,6 +497,83 @@ namespace zen
 						commandContext.SetPipeline(pipeline);
 						UploadPassConstants(*device, commandContext, constants);
 						commandContext.Dispatch(kTerrainRenderMeshletsPerNode, 1, 1);
+					});
+			}
+		}
+	}
+
+	void TerrainFeature::AddSurfaceComposePasses(RenderGraph& graph)
+	{
+		// 地表合成(TerrainSurfaceComposite.md §3)。カメラ非依存なので surfaceDirty のノードだけ。
+		for (TerrainInstance& instance : _instances)
+		{
+			if (instance.terrain == nullptr)
+			{
+				continue;
+			}
+			const TerrainRenderResource& terrain{ *instance.terrain };
+			for (TerrainActiveNode& active : instance.active)
+			{
+				if (!active.surfaceDirty || !active.surfaceAlbedo.IsValid())
+				{
+					continue;
+				}
+				active.surfaceDirty = false;
+				const TerrainNodeRenderResource& node{ terrain.Nodes()[active.nodeIndex] };
+				const rhi::PipelineAccess current{ active.surfaceInitialized ? rhi::PipelineAccess::SrvPixel : rhi::PipelineAccess::Undefined };
+				active.surfaceInitialized = true;
+				const RGTextureHandle albedo{ graph.ImportTexture(u8"TerrainSurfaceAlbedo", active.surfaceAlbedo,
+					_device.GetTextureDesc(active.surfaceAlbedo), current, rhi::PipelineAccess::SrvPixel) };
+				const RGTextureHandle normal{ graph.ImportTexture(u8"TerrainSurfaceNormal", active.surfaceNormal,
+					_device.GetTextureDesc(active.surfaceNormal), current, rhi::PipelineAccess::SrvPixel) };
+				const RGTextureHandle params{ graph.ImportTexture(u8"TerrainSurfaceParams", active.surfaceParams,
+					_device.GetTextureDesc(active.surfaceParams), current, rhi::PipelineAccess::SrvPixel) };
+
+				const auto neighbourIdSrv{ [&](int32_t dx, int32_t dz) -> uint32_t {
+					const uint32_t idx{ terrain.NodeAt(node.lod, node.gridX + dx, node.gridZ + dz) };
+					return idx == kTerrainRenderInvalidNode ? 0xFFFFFFFFu : terrain.Nodes()[idx].materialIdSrv;
+				} };
+				const float nodeSize{ terrain.SectorSizeMeters() * static_cast<float>(1u << node.lod) };
+				namespace composegen = generated::targets::windows_dx12;
+				composegen::gTerrainSurfaceComposeCB constants{};
+				constants.materialIdSrv = node.materialIdSrv;
+				constants.neighbourNegX = neighbourIdSrv(-1, 0);
+				constants.neighbourPosX = neighbourIdSrv(1, 0);
+				constants.neighbourNegZ = neighbourIdSrv(0, -1);
+				constants.neighbourPosZ = neighbourIdSrv(0, 1);
+				constants.layerTableSrv = terrain.LayerTableSrv();
+				constants.layerCount = terrain.LayerCount();
+				constants.texels = kTerrainSurfaceTexels;
+				constants.gutter = kTerrainSurfaceGutter;
+				constants.nodeOriginX = terrain.Origin().GetX() + static_cast<float>(node.gridX) * nodeSize;
+				constants.nodeOriginZ = terrain.Origin().GetZ() + static_cast<float>(node.gridZ) * nodeSize;
+				constants.nodeSizeMeters = nodeSize;
+
+				struct SurfaceComposeData final
+				{
+					RGTextureUAV albedo{};
+					RGTextureUAV normal{};
+					RGTextureUAV params{};
+				};
+				rhi::Device* const device{ &_device };
+				const rhi::PipelineHandle pipeline{ _surfaceComposePipeline };
+				(void)graph.AddComputePass<SurfaceComposeData>(u8"TerrainSurfaceCompose",
+					[&](ComputePassBuilder& builder, SurfaceComposeData& data)
+					{
+						data.albedo = builder.Write(graph.CreateUAV(albedo));
+						data.normal = builder.Write(graph.CreateUAV(normal));
+						data.params = builder.Write(graph.CreateUAV(params));
+					},
+					[device, pipeline, constants](const RenderGraphRegistry& registry, const SurfaceComposeData& data,
+						rhi::CommandContext& commandContext) mutable
+					{
+						constants.albedoUav = registry.GetUavIndex(data.albedo);
+						constants.normalUav = registry.GetUavIndex(data.normal);
+						constants.paramsUav = registry.GetUavIndex(data.params);
+						commandContext.SetPipeline(pipeline);
+						UploadPassConstants(*device, commandContext, constants);
+						const uint32_t groups{ (kTerrainSurfaceSize + 7) / 8 };
+						commandContext.Dispatch(groups, groups, 1);
 					});
 			}
 		}

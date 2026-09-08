@@ -2,6 +2,7 @@
 #include <ZnRhi/RhiApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/HandlePool.h>
+#include <ZnRhi/RetireQueue.h>
 #include <ZnRhi/D3D12/DescriptorAllocatorD3D12.h>
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
 #include <ZnCore/AssertionMacros.h>
@@ -9,7 +10,7 @@
 #include <ZnCore/Strings/String.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
-#include <deque>
+#include <D3D12MemAlloc.h>
 #include <memory>
 #include <ZnCore/Containers/Span.h>
 #include <array>
@@ -44,6 +45,8 @@ namespace zen::rhi
 	struct TextureSlotD3D12 final
 	{
 		TRefCountPtr<ID3D12Resource> resource{};
+		/// D3D12MA の確保(CreateTexture(desc) 経路のみ。Placed/スワップチェーン登録のテクスチャは null)。
+		TRefCountPtr<D3D12MA::Allocation> allocation{};
 		TextureDesc desc{};
 		DescriptorIndex srvIndex{ InvalidBindlessIndex };
 		std::vector<DescriptorIndex> uavIndices{};   /// ミップごとのUAVインデックス(全 slice)。
@@ -63,11 +66,14 @@ namespace zen::rhi
 	struct BufferSlotD3D12 final
 	{
 		TRefCountPtr<ID3D12Resource> resource{};
+		TRefCountPtr<D3D12MA::Allocation> allocation{}; /// D3D12MA の確保(resource と一緒に解放する)。
 		BufferDesc desc{};
 		GpuVirtualAddress gpuAddress{ 0 };
 		DescriptorIndex srvIndex{ InvalidBindlessIndex };
 		DescriptorIndex uavIndex{ InvalidBindlessIndex };
 		void* mappedAddress{ nullptr };
+		/** トランジェントアロケータのチャンク登録スロット(所有はアロケータ側。DestroyBuffer 不可)。 */
+		bool transientChunk{ false };
 	};
 
 	/**
@@ -94,11 +100,20 @@ namespace zen::rhi
 		uint64_t sizeInBytes{ 0 };
 	};
 
+	/** 動的サンプラのスロット。bindless サンプラヒープの 1 index を所有する(D3D12 オブジェクトは無い)。 */
+	struct SamplerSlotD3D12 final
+	{
+		SamplerDesc desc{};
+		DescriptorIndex index{ InvalidBindlessIndex };
+	};
+
 	/** レイトレース加速構造(BLAS/TLAS)のスロット。生成時にサイズ確定+バッファ確保し、ビルドは CommandContext。 */
 	struct AccelStructSlotD3D12 final
 	{
 		TRefCountPtr<ID3D12Resource> result{};   // 加速構造本体(RAYTRACING_ACCELERATION_STRUCTURE フラグ)
 		TRefCountPtr<ID3D12Resource> scratch{};  // ビルド用スクラッチ(保持=再ビルド可能)
+		TRefCountPtr<D3D12MA::Allocation> resultAllocation{};  // D3D12MA の確保(result と一緒に解放する)
+		TRefCountPtr<D3D12MA::Allocation> scratchAllocation{}; // 同上(scratch)
 		GpuVirtualAddress resultVa{ 0 };
 		GpuVirtualAddress scratchVa{ 0 };
 		std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{}; // BLAS: 生成時に解決した VA 入り
@@ -138,12 +153,15 @@ namespace zen::rhi
 		struct Chunk final
 		{
 			TRefCountPtr<ID3D12Resource> resource{};
+			TRefCountPtr<D3D12MA::Allocation> allocation{}; // D3D12MA の確保(resource と一緒に解放する)
 			uint8_t* cpuBase{ nullptr };
 			GpuVirtualAddress gpuBase{ 0 };
 			uint64_t size{ 0 };
 			std::atomic<uint64_t> offset{ 0 }; // CAS 確保(並列 Allocate)
 			/** チャンク全体のraw SRV。デバイス生存中は解放しない。 */
 			DescriptorIndex srvIndex{ InvalidBindlessIndex };
+			/** チャンクのバッファハンドル(コピー元として使う。デバイス生存中は解放しない)。 */
+			BufferHandle buffer{};
 		};
 		// 並列 Allocate 中でも既存チャンク参照が無効化されないよう、固定スロット+公開カウントで持つ
 		// (成長は mutex 下で末尾に追加し、カウントを release 公開。読みは acquire)。
@@ -202,8 +220,16 @@ namespace zen::rhi
 		* ローカル(専用)ビデオメモリの OS 割当予算と現在使用量[bytes]を取得する。false = 取得不可。
 		* Budget は他プロセスの VRAM 使用に応じて OS が動的に縮める値(物理 VRAM 量ではない)。
 		* 使用量 > 予算 になると OS がリソースをシステムメモリへ退避し著しく低速化する。stats/警告用。
+		* 値は D3D12MA の Budget(内部で IDXGIAdapter3::QueryVideoMemoryInfo を BeginFrame 周期で更新)から取る。
 		*/
 		[[nodiscard]] bool QueryLocalVideoMemory(uint64_t& outBudgetBytes, uint64_t& outUsageBytes) const;
+
+		/**
+		* GPU メモリ統計(D3D12MA のヒープタイプ別 確保量/ブロック量/アロケーション数 + 予算 + トランジェントリング)を
+		* LogRhiMemory へ Info で出力する。予算超過の警告時に自動で呼ばれるほか、任意のタイミングで呼んでよい
+		* (CalculateStatistics は全ブロックを走査するので毎フレームは避ける)。
+		*/
+		void LogVideoMemoryStatistics() const;
 
 		//------------------------------------------------------------------
 		// リソース
@@ -237,6 +263,29 @@ namespace zen::rhi
 		[[nodiscard]] PipelineHandle CreateMeshPipeline(const MeshPipelineDesc& desc);
 		[[nodiscard]] PipelineHandle CreateComputePipeline(const ComputePipelineDesc& desc);
 		void DestroyPipeline(PipelineHandle handle);
+
+		//------------------------------------------------------------------
+		// 動的サンプラ(bindless サンプラヒープ)
+		//------------------------------------------------------------------
+
+		/** サンプラ記述子をヒープへ書き、そのスロットをハンドルで返す。容量超過(BindlessSamplerCapacity)は無効ハンドル。 */
+		[[nodiscard]] SamplerHandle CreateSampler(const SamplerDesc& desc);
+		/** スロットを遅延解放する(投入済みフレームが参照中でも呼んでよい)。 */
+		void DestroySampler(SamplerHandle handle);
+		/** シェーダが SamplerDescriptorHeap[] で引く index。 */
+		[[nodiscard]] DescriptorIndex GetSamplerIndex(SamplerHandle handle) const { return _samplers.Get(handle).index; }
+		[[nodiscard]] const SamplerDesc& GetSamplerDesc(SamplerHandle handle) const { return _samplers.Get(handle).desc; }
+
+		//------------------------------------------------------------------
+		// 遅延コールバック
+		//------------------------------------------------------------------
+
+		/**
+		* 「現時点までに投入済みの全キューの GPU 作業」が完了した後に callback を呼ぶ。
+		* 呼ばれるのは BeginFrame(フレーム境界の遅延破棄処理)または WaitIdle の中、資源所有スレッド上。
+		* RHI 外の資源(サブアロケータのブロック・外部 SDK オブジェクト等)の回収を GPU 完了へ揃える用。
+		*/
+		void DeferUntilRetired(GpuRetireCallback callback);
 
 		//------------------------------------------------------------------
 		// レイトレース加速構造(インライン RayQuery 用。DXR Tier 1.1)
@@ -309,6 +358,12 @@ namespace zen::rhi
 
 		/** テクスチャアップロード時にCPU側が用意すべきメモリレイアウトを返す。 */
 		[[nodiscard]] TextureUploadLayout GetTextureUploadLayout(TextureHandle handle, uint32_t mipLevel) const;
+
+		/**
+		* 部分領域コピー(CommandContext::CopyBufferToTexture / CopyTextureToBuffer の region 版)で
+		* バッファ側が取るべきレイアウト。複数スライスは slicePitchInBytes 間隔で並ぶ。
+		*/
+		[[nodiscard]] TextureUploadLayout GetTextureUploadLayout(TextureHandle handle, const TextureCopyRegion& region) const;
 
 		/**
 		* 現在のフレームのリングからトランジェントメモリを割り当てる。
@@ -385,6 +440,23 @@ namespace zen::rhi
 		//------------------------------------------------------------------
 
 		[[nodiscard]] ID3D12Device10* GetD3D12Device() const noexcept { return _device.Get(); }
+		/** GPU メモリアロケータ(D3D12MA)。committed 相当のリソース確保はすべてこれを通す(内部同期済み)。 */
+		[[nodiscard]] D3D12MA::Allocator* GetAllocator() const noexcept { return _allocator.Get(); }
+
+		//------------------------------------------------------------------
+		// ネイティブ資源(アップスケーラ SDK(FSR/XeSS)等、D3D12 を直接叩く外部ライブラリ向け)
+		//------------------------------------------------------------------
+		/**
+		* テクスチャ/バッファの ID3D12Resource。所有は RHI のまま(AddRef しない。ハンドルの寿命内でだけ有効)。
+		* **レイアウト契約**: RenderGraph のパス内では、builder で宣言したアクセス(Read/Write/UseColorTarget…)に
+		* 対応する enhanced barrier レイアウト(<see cref="GetD3D12BarrierLayout"/>)にある。外部コードが独自に
+		* 遷移した場合は、パスを抜ける前に同じレイアウトへ戻すこと(RHI は宣言どおりのレイアウトを前提に次のバリアを引く)。
+		* 旧来の D3D12_RESOURCE_STATES は使わない(デバイスは enhanced barriers 前提)。
+		*/
+		[[nodiscard]] ID3D12Resource* GetD3D12Resource(TextureHandle handle) const;
+		[[nodiscard]] ID3D12Resource* GetD3D12Resource(BufferHandle handle) const;
+		/** RHI のアクセス宣言 → enhanced barrier レイアウト(RenderGraph が引くバリアと同じ写像)。 */
+		[[nodiscard]] static D3D12_BARRIER_LAYOUT GetD3D12BarrierLayout(PipelineAccess access);
 		[[nodiscard]] IDXGIFactory6* GetDxgiFactory() const noexcept { return _factory.Get(); }
 
 		void ClearValidationMessages();
@@ -420,6 +492,9 @@ namespace zen::rhi
 		/** スワップチェーンのバックバッファをテクスチャプールに登録する(SwapChainD3D12用)。 */
 		[[nodiscard]] TextureHandle RegisterSwapChainTexture(ID3D12Resource* resource, TextureFormat format);
 
+		/** トランジェントチャンクをバッファハンドルとして登録する(TransientAllocatorD3D12 用。所有はチャンク側)。 */
+		[[nodiscard]] BufferHandle RegisterTransientChunk(ID3D12Resource* resource, uint64_t sizeInBytes, DescriptorIndex srvIndex, void* mappedAddress);
+
 		void ReturnContext(CommandContextD3D12* context);
 
 	private:
@@ -433,6 +508,11 @@ namespace zen::rhi
 		TRefCountPtr<IDXGIFactory6> _factory{};
 		TRefCountPtr<IDXGIAdapter3> _adapter{};
 		TRefCountPtr<ID3D12Device10> _device{};
+		/**
+		* D3D12MA アロケータ。全スロット/遅延解放/トランジェントより**前**に宣言する = それらより後に破棄される
+		* (Allocation は Allocator より先に解放されなければならない)。
+		*/
+		TRefCountPtr<D3D12MA::Allocator> _allocator{};
 
 		std::unique_ptr<CommandQueueD3D12> _queues[static_cast<uint8_t>(CommandQueueType::Count)];
 
@@ -441,6 +521,7 @@ namespace zen::rhi
 		THandlePool<PipelineSlotD3D12, PipelineHandle> _pipelines{};
 		THandlePool<HeapSlotD3D12, HeapHandle> _heaps{};
 		THandlePool<AccelStructSlotD3D12, AccelStructHandle> _accelStructs{};
+		THandlePool<SamplerSlotD3D12, SamplerHandle> _samplers{};
 		bool _supportsRayTracing{ false };   // DXR Tier 1.1(インライン RayQuery)。Init で判定
 		bool _supportsInt64Atomics{ false }; // SM6.6 の 64bit 整数アトミック一式(OPTIONS1/9/11)。Init で判定
 
@@ -480,27 +561,59 @@ namespace zen::rhi
 		// GPUタイムスタンプ。クエリヒープとReadbackバッファをフレームリングで分割して使う。
 		TRefCountPtr<ID3D12QueryHeap> _timestampQueryHeap{};
 		TRefCountPtr<ID3D12Resource> _timestampReadback{};
+		TRefCountPtr<D3D12MA::Allocation> _timestampReadbackAllocation{};
 		const uint64_t* _timestampReadbackData{ nullptr };
 		uint64_t _timestampFrequencies[static_cast<uint8_t>(CommandQueueType::Count)]{};
 		std::atomic<uint32_t> _timestampCounts[MaxFramesInFlight]{}; // 並列記録中の AllocateTimestamp 用(fetch_add)
 		/** 現在のリングスロットに残っていた、MaxFramesInFlight前のフレームのタイムスタンプ数。 */
 		uint32_t _completedTimestampCount{ 0 };
 
-		/** GPUのフェンス完了を待ってから解放する遅延破棄エントリ。 */
-		struct DeferredRelease final
-		{
-			uint64_t fenceValues[static_cast<uint8_t>(CommandQueueType::Count)]{};
-			TRefCountPtr<ID3D12Resource> resource{};
-			TRefCountPtr<ID3D12PipelineState> pipelineState{};
-			TRefCountPtr<ID3D12Heap> heap{};
-			std::vector<uint32_t> bindlessIndices{};
-			std::vector<CpuDescriptor> rtvs{};
-			std::vector<CpuDescriptor> dsvs{};
-			std::vector<CpuDescriptor> readOnlyDsvs{};
-		};
-		std::deque<DeferredRelease> _deferredReleases{};
+		//------------------------------------------------------------------
+		// 遅延破棄(GPU 完了待ち回収)。器は ZnRhi/RetireQueue.h(バックエンド非依存)。
+		// D3D12 が差し込むのは「項目型 DeferredItem(何を解放するか)」「完了判定 IsRetired」「リタイア値の
+		// 捕まえ方 CaptureRetireFences」の 3 つだけ。項目は 1 件 1 固定サイズ(COM ポインタ/記述子 index/
+		// CPU 記述子のいずれか)で、per-Destroy のヒープ確保は無い。
+		//------------------------------------------------------------------
 
-		void EnqueueDeferredRelease(DeferredRelease&& entry);
+		static constexpr uint8_t kNumQueues{ RetireQueueCount };
+
+		/** 回収項目 1 件。kind に応じて 1 つのフィールドだけが有効。 */
+		struct DeferredItem final
+		{
+			enum class Kind : uint8_t
+			{
+				Object,        // D3D12 オブジェクト(Resource/PSO/Heap)+ 対になる D3D12MA::Allocation
+				BindlessIndex, // CBV_SRV_UAV ヒープのスロット
+				SamplerIndex,  // サンプラヒープのスロット
+				Rtv,           // RTV アロケータの CPU 記述子
+				Dsv,           // DSV アロケータの CPU 記述子(読み取り専用 DSV も同じアロケータ)
+			};
+			RetireFences fences{};
+			Kind kind{ Kind::Object };
+			uint32_t index{ InvalidBindlessIndex };
+			CpuDescriptor descriptor{};
+			TRefCountPtr<IUnknown> object{};
+			TRefCountPtr<D3D12MA::Allocation> allocation{};
+		};
+
+		TRetireQueue<DeferredItem> _deferredItems{};
+		RetireCallbackQueue _deferredCallbacks{};
+
+		/**
+		* 今 Destroy するものを回収できるフェンス値。提出済みの最後の値が基本だが、そのキューに**開いている
+		* (未提出の)コンテキスト**があれば、それが参照している可能性があるので次の Signal 値まで延ばす
+		* (以前の「提出済みの使用中だけ守る」契約の穴を塞ぐ)。
+		*/
+		[[nodiscard]] RetireFences CaptureRetireFences() const;
+		[[nodiscard]] bool IsRetired(const RetireFences& fences);
+		void DeferObject(TRefCountPtr<IUnknown>&& object, TRefCountPtr<D3D12MA::Allocation>&& allocation = {});
+		void DeferBindlessIndex(uint32_t index);
+		void DeferSamplerIndex(uint32_t index);
+		void DeferRtv(const CpuDescriptor& descriptor);
+		void DeferDsv(const CpuDescriptor& descriptor);
+
+		/** 取得済み・未提出(ReturnContext 前)のコンテキスト数(キュー別)。EndFrame で 0 であることを検証する。 */
+		uint32_t _openContextCount[kNumQueues]{};
 
 		/**
 		* スレッディング契約の実行時検証: Create/Destroy と view の遅延生成は単一スレッド

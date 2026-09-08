@@ -145,7 +145,7 @@ namespace zen
 					hzbDesc.format = rhi::TextureFormat::R32_Float;
 					hzbDesc.numMipLevels = static_cast<uint8_t>(hzbLevels);
 					hzbDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-					const HistoryTextureHandles hzbHist{ hzbHistory.Import(graph, hzbDesc, view.FrameIndex()) };
+					const HistoryTextureHandles hzbHist{ hzbHistory.Import(graph, hzbDesc, view.HistoryKey()) };
 					hzbCur = hzbHist.cur;
 					cullView.prevViewProj = view.PrevViewProj();
 					if (hzbHist.valid) // 初回/リサイズ/カメラカットは prev 未確定 → テストしない
@@ -172,7 +172,7 @@ namespace zen
 				// ハイブリッド分類はカリング(CsMeshletCull)が slotClass へ1回だけ書き、両ラスタは読むだけ
 				// (HW/SW で式を再計算すると FMA 契約差で閾値ちょうどのクラスタが食い違う=穴/二重描画)。
 				cullView.swPixelThreshold = hybrid ? GCVarVisBufferSwPixelThreshold.Get() : 0.0f;
-				const uint32_t materialBufferSrv{ scene->GetMaterialSystem().BufferSrvIndex() };
+				const MaterialBufferRef materialBuffer{ scene->GetMaterialSystem().GraphRef(graph) };
 				// Overdraw 可視化のときだけ HW ラスタ PS が画素毎カウンタを計上する(他モードはコストゼロ)。
 				const bool countOverdraw{ view.Settings().viewMode == ViewMode::Overdraw };
 				const auto rasterize = [&](const MeshletCullOutputs& cull, const Matrix44f& rasterViewProj) -> VisBufferOutput
@@ -182,14 +182,14 @@ namespace zen
 						VisBufferOutput sw{ _visBufferSwRasterPass->AddPass(
 							graph, width, height, *meshletScene, cull, rasterViewProj) };
 						// SW は masked スロットを描かない契約 → HW のマスクラスタ(バケット毎 dispatch)を追記。
-						_visBufferPass->AddMaskedPass(graph, *meshletScene, cull, sw, rasterViewProj, materialBufferSrv,
+						_visBufferPass->AddMaskedPass(graph, *meshletScene, cull, sw, rasterViewProj, materialBuffer,
 							view.TimeSeconds());
 						return sw;
 					}
 					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る
 					// (masked バケットは AddPass 内で opaque の後にバケット毎 dispatch される)。
 					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *meshletScene, cull,
-						rasterViewProj, hybrid, materialBufferSrv, view.TimeSeconds(), countOverdraw) };
+						rasterViewProj, hybrid, materialBuffer, view.TimeSeconds(), countOverdraw) };
 					if (hybrid)
 					{
 						// SW スロットを SW でラスタし、HW ターゲットへ深度テスト Greater でマージ追記(各クラスタ 1 回描き)。
@@ -228,7 +228,7 @@ namespace zen
 						// 相1リゾルブ(G-Buffer MRT 生成)→ レガシー追記合成(深度テストで手前勝ち)。
 						gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
 							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-							materialBufferSrv, view.TimeSeconds());
+							materialBuffer, view.TimeSeconds());
 						AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
 						legacyComposited = true;
 					}
@@ -256,7 +256,7 @@ namespace zen
 						// (本体 VisBuffer = 相1+相2 の最終状態。ピッキング / デバッグビュー / velocity が読む契約)。
 						const RGTextureHandle phase2Payload{ _visBufferPass->AddAppendPass(graph, *meshletScene,
 							cullOutputs.visibleList, deferredOut.meshDispatchArgs, cullOutputs.counters,
-							cullOutputs.capacity, visBuffer, view.ViewProj(), materialBufferSrv, view.TimeSeconds(),
+							cullOutputs.capacity, visBuffer, view.ViewProj(), materialBuffer, view.TimeSeconds(),
 							/*separatePayload=*/legacyComposited) };
 						meshletVelocityDraw.deferredArgs = deferredOut.meshDispatchArgs; // velocity も復活分を描く
 						if (legacyComposited)
@@ -267,7 +267,7 @@ namespace zen
 							phase2Only.visBuffer = phase2Payload;
 							_visBufferResolvePass->AddAppendPass(graph, width, height,
 								*meshletScene, cullOutputs, phase2Only, view.ViewProj(), cullView.cameraPos,
-								materialBufferSrv, view.TimeSeconds(), gbuffer);
+								materialBuffer, view.TimeSeconds(), gbuffer);
 						}
 					}
 				}
@@ -295,7 +295,7 @@ namespace zen
 					{
 						gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
 							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-							scene->GetMaterialSystem().BufferSrvIndex(), view.TimeSeconds());
+							materialBuffer, view.TimeSeconds());
 						// レガシー(非メッシュレット)残を同じターゲットへ通常 depth test で追記合成。
 						AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
 					}

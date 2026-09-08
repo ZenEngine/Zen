@@ -17,6 +17,7 @@
 module "ZnShaders.Shading.VisBufferRasterMask";
 
 import ZnShaders.Scene.ZenMaterial;
+import ZnShaders.Scene.FoliageFade; // 距離フェードのディザ
 
 public struct VisBufferMaskVertex
 {
@@ -32,6 +33,7 @@ public struct VisBufferMaskPrimitive
     public nointerpolation uint paramOffsetBytes : MASK_PARAM_OFFSET;
     public nointerpolation uint materialBufferSrv : MASK_MATERIAL_SRV;
     public nointerpolation float timeSeconds : MASK_TIME;   // SurfaceContext.time(MS がパス定数から転写)
+    public nointerpolation uint fade : MASK_FADE;           // 距離フェード(instance.flags bit 8..15。0 = 不透明)
 };
 
 /**
@@ -58,6 +60,11 @@ public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, V
 
     M material;
     if (!material.alphaTestPasses(ctx, params))
+    {
+        discard;
+    }
+    // 距離フェード(GPU 生成の植生): マスク評価と同じ段でディザ棄却。
+    if (FoliageFadeDiscard(primitive.fade, vertex.position.xy))
     {
         discard;
     }

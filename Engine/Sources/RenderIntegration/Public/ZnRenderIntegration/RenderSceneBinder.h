@@ -176,6 +176,7 @@ namespace zen
 
 		std::vector<EntityId> _changedFlushScratch{}; // FlushChangedEntities の引き取り先(容量再利用)
 		std::vector<uint64_t> _affectedScratch{};     // ResyncAffectedEntities の収集先(容量再利用)
+		std::vector<Guid> _invalidatedMaterialsScratch{}; // BeginFrame のサンプラ設定変更で破棄された材質(容量再利用)
 		std::unordered_map<uint64_t, ComponentRecord> _components{};    // runtime ComponentID → 追跡記録
 		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityId raw → ComponentID 群(diff/解放用)
 	};

@@ -15,13 +15,18 @@ static_assert(offsetof(::zen::TerrainNodeRecord, heightChunk) == 20, "product la
 static_assert(offsetof(::zen::TerrainNodeRecord, materialChunk) == 24, "product layout drift: TerrainNodeRecord.materialChunk");
 static_assert(offsetof(::zen::TerrainNodeRecord, childBase) == 28, "product layout drift: TerrainNodeRecord.childBase");
 
-static_assert(sizeof(::zen::TerrainLayerRecord) == 56, "product layout drift: TerrainLayerRecord");
+static_assert(sizeof(::zen::TerrainLayerRecord) == 80, "product layout drift: TerrainLayerRecord");
 static_assert(alignof(::zen::TerrainLayerRecord) == 8, "product layout drift: TerrainLayerRecord");
 static_assert(offsetof(::zen::TerrainLayerRecord, albedo) == 0, "product layout drift: TerrainLayerRecord.albedo");
 static_assert(offsetof(::zen::TerrainLayerRecord, normal) == 16, "product layout drift: TerrainLayerRecord.normal");
 static_assert(offsetof(::zen::TerrainLayerRecord, arm) == 32, "product layout drift: TerrainLayerRecord.arm");
 static_assert(offsetof(::zen::TerrainLayerRecord, tilingMeters) == 48, "product layout drift: TerrainLayerRecord.tilingMeters");
 static_assert(offsetof(::zen::TerrainLayerRecord, heightBlendSharpness) == 52, "product layout drift: TerrainLayerRecord.heightBlendSharpness");
+static_assert(offsetof(::zen::TerrainLayerRecord, coverageSlopeStartDeg) == 56, "product layout drift: TerrainLayerRecord.coverageSlopeStartDeg");
+static_assert(offsetof(::zen::TerrainLayerRecord, coverageSlopeEndDeg) == 60, "product layout drift: TerrainLayerRecord.coverageSlopeEndDeg");
+static_assert(offsetof(::zen::TerrainLayerRecord, coverageHeightStart) == 64, "product layout drift: TerrainLayerRecord.coverageHeightStart");
+static_assert(offsetof(::zen::TerrainLayerRecord, coverageHeightEnd) == 68, "product layout drift: TerrainLayerRecord.coverageHeightEnd");
+static_assert(offsetof(::zen::TerrainLayerRecord, coverageStrength) == 72, "product layout drift: TerrainLayerRecord.coverageStrength");
 
 static_assert(sizeof(::zen::TerrainProduct) == 64, "product layout drift: TerrainProduct");
 static_assert(alignof(::zen::TerrainProduct) == 4, "product layout drift: TerrainProduct");

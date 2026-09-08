@@ -107,6 +107,17 @@ namespace zen::rhi
 		ReleaseBackBuffers();
 		_device.WaitIdle();
 
+		// 0 寸法(最小化等)は「描画不可」として扱い、ResizeBuffers は呼ばない(DXGI の 0 は「窓サイズに合わせる」
+		// 意味だが最小化中のクライアント領域も 0 で失敗する)。次に非 0 で Resize されるまで IsDrawable()=false。
+		// NoGraphicsAPI の acquire が描画可能な寸法が無いと空フレームを返す契約と同形。
+		if (width == 0 || height == 0)
+		{
+			_desc.width = width;
+			_desc.height = height;
+			_currentBackBufferIndex = 0;
+			return true;
+		}
+
 		DXGI_SWAP_CHAIN_DESC currentDesc{};
 		_swapChain->GetDesc(&currentDesc);
 		const HRESULT hr{ _swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, currentDesc.BufferDesc.Format, currentDesc.Flags) };
@@ -138,6 +149,10 @@ namespace zen::rhi
 
 	void SwapChainD3D12::Present(uint32_t syncInterval)
 	{
+		if (!IsDrawable())
+		{
+			return; // 0 寸法(最小化)中は提示するものが無い
+		}
 		const UINT presentFlags{ syncInterval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u };
 		const HRESULT hr{ _swapChain->Present(syncInterval, presentFlags) };
 		if (FAILED(hr))

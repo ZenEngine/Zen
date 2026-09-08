@@ -62,7 +62,7 @@ namespace zen
 		accumDesc.height = height;
 		accumDesc.format = rhi::TextureFormat::R32G32B32A32_Float; // 蓄積は 32F(数千サンプルの平均でも劣化しない)
 		accumDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		const HistoryTextureHandles handles{ state.accumulation.Import(graph, accumDesc, view.FrameIndex()) };
+		const HistoryTextureHandles handles{ state.accumulation.Import(graph, accumDesc, view.HistoryKey()) };
 		if (!handles.valid)
 		{
 			state.sampleCount = 0; // リサイズ等で履歴が落ちた(Invalidate 済みでも冪等)
@@ -82,6 +82,11 @@ namespace zen
 					passData.prev = builder.Read(graph.CreateSRV(handles.prev));
 				}
 				passData.cur = builder.Write(graph.CreateUAV(handles.cur));
+				// マテリアルバッファは bindless 直読み: MaterialSystem::Flush の copy との順序を宣言する。
+				if (inputs.materials != nullptr)
+				{
+					(void)DeclareMaterialBufferRead(builder, inputs.materials->GraphRef(graph));
+				}
 			},
 			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
 				inputs, historyValid = handles.valid, sampleIndex = state.sampleCount,

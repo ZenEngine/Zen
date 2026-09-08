@@ -65,5 +65,25 @@ namespace ZenEditor.Tests
             Assert.Equal(1.0, reloaded.Intensity);
             Assert.Equal(0.0, reloaded.BackgroundBlur);
         }
+
+        [Fact]
+        public void Save_RealGuidAsset_DoesNotOverflow()
+        {
+            // 回帰: 実際の AssetId は 64bit 上位ビットが立つ(= ulong)。以前は TOML 化で
+            // Convert.ToInt64 に通していたため「Int64 に対して値が大きすぎる」で保存が落ちた。
+            var svc = new ConfigService(_userFile);
+            var cfg = svc.Load<PreviewEnvironmentSettings>();
+            var id = new AssetId(0xF0B1C2D3E4F50607UL, 0x8899AABBCCDDEEFFUL);
+            cfg.CubeAsset = new AssetId<TextureCubeAsset>(id);
+            svc.Save(cfg);
+
+            // 保存形は**ハイフン付き Guid 文字列**(人が読める・TOML の符号付き 64bit 整数を経由しない)。
+            string toml = File.ReadAllText(_userFile);
+            Assert.Contains($"CubeAsset = \"{id}\"", toml);
+            Assert.Matches("CubeAsset = \"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\"", toml);
+
+            var reloaded = new ConfigService(_userFile).Load<PreviewEnvironmentSettings>();
+            Assert.Equal(id, reloaded.CubeAsset.Value);
+        }
     }
 }

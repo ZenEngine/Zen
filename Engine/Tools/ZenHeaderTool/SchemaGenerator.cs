@@ -63,6 +63,15 @@ internal static class SchemaGenerator
                         }
                         writer.WriteEndArray();
                     }
+                    if (property.Aliases.Count > 0)
+                    {
+                        writer.WriteStartArray("aliases");
+                        foreach (string alias in property.Aliases)
+                        {
+                            writer.WriteStringValue(alias);
+                        }
+                        writer.WriteEndArray();
+                    }
                     writer.WriteEndObject();
                 }
                 writer.WriteEndArray();

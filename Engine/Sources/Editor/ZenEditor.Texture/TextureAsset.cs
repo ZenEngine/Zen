@@ -13,6 +13,11 @@ namespace ZenEditor.Core.Assets
         SimpleAverage,
         Sharpen,
         NoMipmaps,
+        /// <summary>
+        /// 平均 + アルファカバレッジ保存: 各 mip で「alpha >= しきい値」の比率が mip0 と一致するよう alpha を
+        /// スケールする。葉・草・鎖・髪など細いマスクが遠景で痩せて消えるのを防ぐ(Foliage.md M2)。
+        /// </summary>
+        PreserveAlphaCoverage,
     }
 
     /// <summary>
@@ -87,10 +92,34 @@ namespace ZenEditor.Core.Assets
         [Category("Texture")]
         public partial MipGenSettings MipGen { get; set; }
 
+        /// <summary>
+        /// PreserveAlphaCoverage のしきい値(マテリアルの Opacity Mask Clip Value と揃える。既定 0.5)。
+        /// </summary>
+        [ObservableProperty]
+        [ZnProperty]
+        [DisplayName("Alpha Coverage Threshold")]
+        [Category("Texture")]
+        [Description("Mip Gen = Preserve Alpha Coverage のしきい値(0〜1)。マテリアルのクリップ値と揃える")]
+        [Min(0)]
+        [Max(1)]
+        public partial double AlphaCoverageThreshold { get; set; } = 0.5;
+
+        /// <summary>
+        /// テクスチャの<b>役割</b>。cooked フォーマットと<b>色空間の両方</b>がここから決まる
+        /// (BaseColor だけが sRGB。NormalMap・PackedMask・HDR・Uncompressed はリニア)。
+        /// <para>
+        /// sRGB は独立したプロパティにしない。2 つ持つと NormalMap かつ sRGB のような、常に間違いで
+        /// しかない組み合わせが表現できてしまう。役割を選べば色空間が付いてくる形にして、不正な状態を
+        /// <b>作れなくする</b>のが設計意図(2026-07 決定 / 2026-09 再確認)。
+        /// リニアで扱いたい色データ(ライトマップ・LUT・グラデーションランプ等)は
+        /// <see cref="TextureCompression.PackedMask"/> を選ぶ — これが「リニアのデータ」役。
+        /// </para>
+        /// </summary>
         [ObservableProperty]
         [ZnProperty]
         [DisplayName("Compression")]
         [Category("Compression")]
+        [Description("役割。cooked フォーマットと色空間が決まる(BaseColor のみ sRGB)")]
         public partial TextureCompression Compression { get; set; }
 
         [ObservableProperty]

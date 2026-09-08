@@ -1598,7 +1598,34 @@ namespace zen
 
 		ReleaseTransients();
 		_lifecycle = Lifecycle::Executed;
+
+		// 提出後 commit(履歴テクスチャのパリティ確定等)。Compile だけで破棄されたグラフでは走らない。
+		for (PostExecuteCallback& callback : _postExecute)
+		{
+			callback(*this);
+		}
+		_postExecute.clear();
 		return lastGraphicsSync;
+	}
+
+	bool RenderGraph::WasWritten(const RGTextureHandle handle) const
+	{
+		ZEN_EXPECTS(_lifecycle == Lifecycle::Compiled || _lifecycle == Lifecycle::Executed);
+		if (!handle.IsValid() || handle.index >= _textures.size())
+		{
+			return false;
+		}
+		const TextureRecord& record{ _textures[handle.index] };
+		// バージョン 0 は初期状態(import 内容)。1 以降は書き手が切った版で、その生産者が cull されていなければ書かれる。
+		for (size_t version{ 1 }; version < record.versions.size(); ++version)
+		{
+			const uint16_t producer{ record.versions[version].producerPassIndex };
+			if (producer < _passes.size() && !_passes[producer]->IsCulled())
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void RenderGraph::RecordSegment(Batch& batch, uint16_t firstPass, uint16_t passCount,
@@ -1656,6 +1683,12 @@ namespace zen
 			switch (record.type)
 			{
 			case RGViewType::Srv:
+				// ShaderResource usage の無いテクスチャ(CopyDst/CopySrc の追跡だけに SRV ビューを使う
+				// 部分領域コピー等)は記述子を作れない=作らない(ビューは範囲指定にしか使われない)。
+				if (!EnumContainsFlags(_textures[record.textureIndex].desc.usage, rhi::TextureUsage::ShaderResource))
+				{
+					break;
+				}
 				viewDesc.colorSpace = record.colorSpace;
 				(void)_device.GetSrvIndex(physical, viewDesc);
 				break;

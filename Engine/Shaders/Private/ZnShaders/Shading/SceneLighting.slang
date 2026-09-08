@@ -8,6 +8,7 @@ module "ZnShaders.Shading.SceneLighting";
 import ZnShaders.Scene.PerView;
 import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Shading.Subsurface;
+import ZnShaders.Shading.Foliage; // 葉の透過(ポイント/スポット)
 import ZnShaders.Core.Sampling; // InterleavedGradientNoise(正典)
 
 // パス定数(b2)。C++ は生成ミラー(DeferredLighting.*.g.h の gLightingConstantsCB)を充填して
@@ -162,6 +163,12 @@ public struct LightingPassConstants
     public uint waterHzbMipCount;
     public float waterScreenWidth;     // フル解像度(Hi-Z mip0 判定用の実深度アドレス)
     public float waterScreenHeight;
+    // 水面 SSR の歩数予算(r.Ocean.Quality から。**0 = 反射トレース無効** = IBL だけになる)。
+    // 品質を下げても反射が軽くならない問題への対処: FFT 解像度だけでなくピクセル側も段階を持つ。
+    public uint waterSsrHiZSteps;      // Hi-Z 走査の反復上限
+    public uint waterSsrLinearSteps;   // 線形フォールバック(r.Ocean.HiZ 0)の歩数
+    public uint waterPad0;
+    public uint waterPad1;
 };
 
 public static const uint kWaterFlagAerialPerspective = 1u << 0;
@@ -507,17 +514,20 @@ public float ComputePointShadow(LightingPassConstants c, SamplerState linearClam
 // を渡して拡散を lit から抜き、sssIrradiance だけを SSS パスへ回す(非肌でも sssIrradiance は捨てるだけ)。
 // 二層鏡面(肌): lobeMix > 0 なら alpha1 の GGX ローブを追加評価して lerp(単層 = alpha のみ)。
 // 肌は油分の鋭いハイライトと角質層の広いハイライトが重なるため、単層 GGX では樹脂質に見える。
+// 球面積光源(sourceRadius > 0)は specDir = 代表点方向 / specWiden = 半径/(2·距離) を渡す(既定 = 点光源)。
 public float3 AccumulateDirectLight(float3 N, float3 viewDir, float3 lightDir, float nDotV, float3 diffuseColor, float3 f0,
-    float alpha, float alpha1, float lobeMix, float3 radiance, inout float3 sssIrradiance)
+    float alpha, float alpha1, float lobeMix, float3 radiance, inout float3 sssIrradiance,
+    float3 specDir = float3(0.0, 0.0, 0.0), float specWiden = 0.0)
 {
+    const float3 lSpec = specWiden > 0.0 ? specDir : lightDir;
     float3 diffuseWhite;
     float3 specular;
-    EvaluateDirectBrdfSplit(N, viewDir, lightDir, nDotV, float3(1.0, 1.0, 1.0), f0, alpha, diffuseWhite, specular);
+    EvaluateDirectBrdfSplitArea(N, viewDir, lightDir, lSpec, specWiden, nDotV, float3(1.0, 1.0, 1.0), f0, alpha, diffuseWhite, specular);
     if (lobeMix > 0.0)
     {
         float3 diffuseUnused;
         float3 specular1;
-        EvaluateDirectBrdfSplit(N, viewDir, lightDir, nDotV, float3(1.0, 1.0, 1.0), f0, alpha1, diffuseUnused, specular1);
+        EvaluateDirectBrdfSplitArea(N, viewDir, lightDir, lSpec, specWiden, nDotV, float3(1.0, 1.0, 1.0), f0, alpha1, diffuseUnused, specular1);
         specular = lerp(specular, specular1, lobeMix);
     }
     sssIrradiance += diffuseWhite * radiance;
@@ -546,7 +556,8 @@ public float3 SkinTransmission(LightingPassConstants c, float3 N, float3 viewDir
 // ポイントライト1個ぶんの寄与(ブルート/クラスタ両経路で共有)。
 public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
     float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
-    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance)
+    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
+    float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0))
 {
     const GpuPointLight light = LoadPointLight(c.pointLightBufferIndex, lightIndex);
     const float3 toLight = light.position - worldPos;
@@ -560,14 +571,19 @@ public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp,
     {
         sssIrradiance += SkinTransmission(c, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs, unshadowed);
     }
+    // 球面積光源: 鏡面だけ代表点方向 + エネルギー正規化(拡散/減衰/影は中心のまま)。
+    float specWiden;
+    const float3 specDir = SphereLightSpecularDir(N, viewDir, toLight, dist, light.sourceRadius, specWiden);
     return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-        unshadowed * shadow, sssIrradiance);
+        unshadowed * shadow, sssIrradiance, specDir, specWiden)
+        + FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, foliageBaseColor, unshadowed * shadow);
 }
 
 // スポットライト1個ぶんの寄与(距離減衰 × 円錐減衰)。
 public float3 ShadeSpotLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
     float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
-    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance)
+    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
+    float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0))
 {
     const GpuSpotLight light = LoadSpotLight(c.spotLightBufferIndex, lightIndex);
     const float3 toLight = light.position - worldPos;
@@ -586,8 +602,11 @@ public float3 ShadeSpotLight(LightingPassConstants c, SamplerState linearClamp, 
     {
         sssIrradiance += SkinTransmission(c, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs, unshadowed);
     }
+    float specWiden;
+    const float3 specDir = SphereLightSpecularDir(N, viewDir, toLight, dist, light.sourceRadius, specWiden);
     return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-        unshadowed * shadow, sssIrradiance);
+        unshadowed * shadow, sssIrradiance, specDir, specWiden)
+        + FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, foliageBaseColor, unshadowed * shadow);
 }
 
 // ピクセルが属する froxel の線形インデックスを返す(reverse-Z 無限遠 → 線形 view 距離 = near/depth)。

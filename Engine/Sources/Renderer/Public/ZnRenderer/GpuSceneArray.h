@@ -88,7 +88,8 @@ namespace zen
 				_bufferCapacity = (std::max<uint32_t>)(64, static_cast<uint32_t>(_mirror.size() + _mirror.size() / 2));
 				rhi::BufferDesc desc{};
 				desc.sizeInBytes = static_cast<uint64_t>(_bufferCapacity) * sizeof(TRecord);
-				desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
+				// UnorderedAccess: GPU 生成(植生散布の compute)が範囲へ直接レコードを書く(Foliage.md M7)。
+				desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst | rhi::BufferUsage::UnorderedAccess;
 				desc.memory = rhi::MemoryAccess::GpuOnly;
 				desc.debugName = _debugName;
 				_buffer = _device.CreateBuffer(desc);

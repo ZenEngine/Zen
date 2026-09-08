@@ -160,6 +160,9 @@ namespace ZenEditor.Controls
             }
         }
 
+        /// <summary>ピッカー窓を開く(ボタンのクリックと同じ)。他のジェスチャ(ランプのつまみのダブルクリック等)から呼ぶ用。</summary>
+        public void OpenPicker() => OpenPickerWindow();
+
         private void OpenPickerWindow()
         {
             if (_window != null)

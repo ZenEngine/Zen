@@ -15,7 +15,7 @@ namespace zen
 	inline constexpr float kTerrainSampleSpacingMeters{ 0.5f }; // LOD0 のサンプル間隔
 	inline constexpr float kTerrainSectorSizeMeters{ 128.0f };  // LOD0 ノード = 1 セクタ
 	inline constexpr uint32_t kTerrainLodCount{ 5 };            // 128/256/512/1k/2k
-	inline constexpr uint32_t kTerrainMaxLayers{ 4 };
+	inline constexpr uint32_t kTerrainMaxLayers{ 16 }; // 地表合成(TerrainSurfaceComposite.md)で 4 → 16
 	inline constexpr uint32_t kTerrainInvalidChunk{ 0xFFFFFFFFu };
 	inline constexpr uint32_t kTerrainInvalidNode{ 0xFFFFFFFFu };
 
@@ -44,7 +44,7 @@ namespace zen
 		ZNPROPERTY(Field = 8) uint32_t childBase{ kTerrainInvalidNode };
 	};
 
-	/** 地表マテリアル層(≤4)。テクスチャは Texture2D アセット Guid(bridge が bindless index 化)。 */
+	/** 地表マテリアル層(≤16)。テクスチャは Texture2D アセット Guid(bridge が bindless index 化)。 */
 	ZNSTRUCT(Product)
 	struct TerrainLayerRecord final
 	{
@@ -53,6 +53,13 @@ namespace zen
 		ZNPROPERTY(Field = 3) Guid arm{}; // AO/Roughness/Metallic パック(A = height blend 用高さ)
 		ZNPROPERTY(Field = 4) float tilingMeters{ 4.0f };
 		ZNPROPERTY(Field = 5) float heightBlendSharpness{ 0.2f };
+		// 被覆ルール(TerrainSurfaceComposite.md §2.3。段階 A では口だけ = 既定 strength 0 で無効)。
+		// 傾斜 [start, end] 度・高度 [start, end] m の範囲で層を自動的に重ねる。strength = 手塗り ID に対する強さ(0..1)。
+		ZNPROPERTY(Field = 6) float coverageSlopeStartDeg{ 0.0f };
+		ZNPROPERTY(Field = 7) float coverageSlopeEndDeg{ 90.0f };
+		ZNPROPERTY(Field = 8) float coverageHeightStart{ 0.0f };
+		ZNPROPERTY(Field = 9) float coverageHeightEnd{ 0.0f };
+		ZNPROPERTY(Field = 10) float coverageStrength{ 0.0f };
 	};
 
 	/**

@@ -29,6 +29,7 @@ namespace zen::rhi
 		//------------------------------------------------------------------
 
 		void SetPipeline(PipelineHandle) {}
+		void RestoreGlobalBindings() {}
 
 		void SetPushConstants(const void*, uint32_t, uint32_t = 0) {}
 
@@ -44,6 +45,7 @@ namespace zen::rhi
 		void SetIndexBuffer(GpuVirtualAddress, uint64_t, IndexFormat) {}
 		void SetViewport(const Viewport&) {}
 		void SetScissorRect(const ScissorRect&) {}
+		void SetStencilReference(uint8_t) {}
 
 		//------------------------------------------------------------------
 		// レンダリング
@@ -87,6 +89,9 @@ namespace zen::rhi
 		void CopyBufferToTexture(TextureHandle, uint32_t, uint32_t, BufferHandle, uint64_t) {}
 		void CopyTextureToBuffer(BufferHandle, uint64_t, TextureHandle, uint32_t, uint32_t) {}
 		void CopyTexture(TextureHandle, TextureHandle) {}
+		void CopyBufferToTexture(TextureHandle, const TextureCopyRegion&, BufferHandle, uint64_t) {}
+		void CopyTextureToBuffer(BufferHandle, uint64_t, TextureHandle, const TextureCopyRegion&) {}
+		void CopyTextureRegion(TextureHandle, const TextureCopyRegion&, TextureHandle, const TextureCopyRegion&) {}
 
 		//------------------------------------------------------------------
 		// デバッグ・プロファイル

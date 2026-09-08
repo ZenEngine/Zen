@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnEngine/Viewport.h>
 #include <ZnEngine/ViewportId.h>
@@ -31,6 +31,12 @@ namespace zen
 			float prevJitterX{ 0.0f };                        // 前フレームの TAA ジッタ(NDC 単位)
 			float prevJitterY{ 0.0f };
 			bool valid{ false };
+			/**
+			* テンポラル履歴の世代。InvalidateTemporalHistory() で進み、RenderView::HistoryKey() 経由で
+			* 全履歴テクスチャ(TAA/SSR/雲/霧/DOF/Hi-Z)と露出適応が同じ世代で一括無効化される
+			* (行列だけ valid=false にして色履歴が残る、という分離事故を構造的に防ぐ)。
+			*/
+			uint32_t epoch{ 1 };
 		};
 
 		ViewportContext() = default;
@@ -45,8 +51,25 @@ namespace zen
 		void SetCamera(const CameraState* camera) { _camera = camera; }
 		[[nodiscard]] const CameraState* Camera() const { return _camera; }
 
-		/** 描画対象のシーンを関連付ける(所有しない)。 */
-		void SetScene(RenderScene* scene) { _scene = scene; }
+		/** 描画対象のシーンを関連付ける(所有しない)。別シーンへの差し替え(Play 切替・サムネイル型切替)は履歴を無効化する。 */
+		void SetScene(RenderScene* scene)
+		{
+			if (_scene != scene)
+			{
+				InvalidateTemporalHistory();
+			}
+			_scene = scene;
+		}
+
+		/**
+		* テンポラル履歴を一括無効化する(カメラカット・リサイズ・シーン差し替え・ジョブ切替)。
+		* 前フレーム行列を valid=false にし、世代を進める。色履歴/露出は次の描画で世代差を見て自動的に捨てる。
+		*/
+		void InvalidateTemporalHistory()
+		{
+			_history.valid = false;
+			++_history.epoch;
+		}
 		[[nodiscard]] RenderScene* Scene() const { return _scene; }
 
 		/** Engine のフレーム番号(EngineLoop::Tick が毎フレーム描画前に書き込む)。履歴のパリティ/ノイズ index 用。 */
@@ -54,8 +77,10 @@ namespace zen
 		[[nodiscard]] uint64_t FrameCount() const { return _frameCount; }
 
 		/** Engine の経過時間 秒(EngineLoop::Tick が FrameCount と同時に書き込む)。マテリアルの Time ノード用。 */
-		void SetTimeSeconds(float timeSeconds) { _timeSeconds = timeSeconds; }
-		[[nodiscard]] float TimeSeconds() const { return _timeSeconds; }
+		void SetTimeSeconds(double timeSeconds) { _timeSeconds = timeSeconds; }
+		[[nodiscard]] float TimeSeconds() const { return static_cast<float>(_timeSeconds); }
+		/** double の経過時間(海洋の dt 差分など、float の ulp(1h で 0.24ms・8h で 2ms)が見える用途)。 */
+		[[nodiscard]] double TimeSecondsPrecise() const { return _timeSeconds; }
 
 		/** 前フレーム視点行列(RenderViewport が fill 後に更新する)。カメラカット時は valid=false に戻すこと。 */
 		[[nodiscard]] ViewHistory& History() { return _history; }
@@ -75,7 +100,7 @@ namespace zen
 		const CameraState* _camera{ nullptr };
 		RenderScene* _scene{ nullptr };
 		uint64_t _frameCount{ 0 };
-		float _timeSeconds{ 0.0f };
+		double _timeSeconds{ 0.0 };
 		ViewHistory _history{};
 		RenderViewSettings _settings{};
 	};

@@ -9,6 +9,7 @@
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderView.h>
+#include "../Pipeline/PipelineCommon.h" // SpecularAaStrength()(VisBuffer リゾルブと同じ値を使う)
 // シェーダ MeshMaterial.slang の push 定数(b0)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/MeshGBuffer.VsMeshGBufferMaterial.g.h>
 // TAA velocity パスの push 定数(独自 136B。専用収集なので G-Buffer レイアウトと独立)。
@@ -305,6 +306,8 @@ namespace zen
 		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
 		const rhi::GpuVirtualAddress viewConstants{ view.ViewConstants() };
 		// 共有マテリアルバッファの SRV は record 時に毎フレーム pull(再生成で index が変わっても常に最新)。
+		// DrawPacket に焼き込む index は graph に Read を宣言しない(多数のノードが実行する)。upload copy との
+		// 順序は MaterialSystem::Flush が積む MaterialUploadPublish パス(同一キュー・後続全パスより前)が確定させる。
 		const uint32_t materialBufferSrv{
 			_materials != nullptr ? _materials->BufferSrvIndex() : rhi::InvalidBindlessIndex };
 
@@ -383,6 +386,7 @@ namespace zen
 					push.gVertexOffsetBytes = 0;
 					push.gMaterialBufferIndex = materialBufferSrv; // 共有パラメータバッファ(offset で Load)
 					push.gTimeSeconds = view.TimeSeconds();        // SurfaceContext.time(GBuffer/シャドウ共用 packet)
+					push.gSpecularAaStrength = SpecularAaStrength(); // 幾何スペキュラ AA(PS のみ消費)
 
 					// 半透明ソート深度(v0: メッシュ全体 bounds 中心の view 前方距離。SubMesh は AABB を
 					// 持たないため。cook への per-submesh bounds 追加は後続 = TranslucencyPass.md §5)。
@@ -465,6 +469,7 @@ namespace zen
 							continue; // 結線未解決(既定すら無い初期化順)は描かない
 						}
 						push.gMaterialParamOffset = binding.paramOffset;
+						push.gMaterialFlags = binding.twoSided ? 1u : 0u; // bit0 = TwoSided(PS が裏面で法線反転)
 
 						if (wantGBuffer && !gbufferByMeshletPath)
 						{

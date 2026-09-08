@@ -43,6 +43,9 @@ namespace ZenEditor.Material.Model.Nodes
             //      由来の幾何厚みだけで透過(既定)/ 1 = r.SSS.ThicknessCm ぶん厚く扱う(透過を抑える)。
             //      lower は Subsurface のときだけ = Default の生成ソースはバイト同一(SourceHash/PSO 不変)。 ----
             SubsurfaceThickness = AddInput("Subsurface Thickness", MaterialValueType.Float1, 0.0f);
+            // ---- Shading Model = Foliage 専用ピン(2026-09-06 追加・末尾)。葉の透過量 0..1(背面光がどれだけ抜けるか)。
+            //      lower は Foliage のときだけ = Default の生成ソースはバイト同一(SourceHash/PSO 不変)。 ----
+            FoliageTranslucency = AddInput("Foliage Translucency", MaterialValueType.Float1, 0.5f);
         }
 
         public override string Title => "Material Output";
@@ -64,10 +67,12 @@ namespace ZenEditor.Material.Model.Nodes
         public NodePin SpecularScale { get; }
         public NodePin ScatterIntensity { get; }
         public NodePin SubsurfaceThickness { get; }
+        public NodePin FoliageTranslucency { get; }
 
         private MaterialBlendMode _blendMode = MaterialBlendMode.Opaque;
         private MaterialShadingModel _shadingModel = MaterialShadingModel.Default;
         private float _opacityMaskClipValue = 0.3333f;
+        private bool _twoSided;
 
         /// <summary>
         /// ブレンドモード。既定 Opaque(wire 互換: 旧アセットはフィールド無し → 既定値)。
@@ -97,6 +102,24 @@ namespace ZenEditor.Material.Model.Nodes
         public bool IsSubsurfaceActive =>
             ShadingModel == MaterialShadingModel.Subsurface
             && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
+
+        /// <summary>Foliage シェーディングが実際に効く組み合わせか(Foliage かつ G-Buffer に描くモード)。</summary>
+        public bool IsFoliageActive =>
+            ShadingModel == MaterialShadingModel.Foliage
+            && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
+
+        /// <summary>
+        /// 両面描画(Foliage.md M1)。cook は生成ソースを変えず product の flags(bit0)に載せる =
+        /// SourceHash/PSO 共有は不変で、ランタイムが cull None の PSO バリアント/両面バケットを選ぶ。
+        /// 裏面は法線が視線側へ反転される(葉・布・紙向け)。
+        /// </summary>
+        [ZnProperty]
+        [DisplayName("Two Sided")]
+        public bool TwoSided
+        {
+            get => _twoSided;
+            set => SetProperty(ref _twoSided, value);
+        }
 
         /// <summary>
         /// マスクのクリップしきい値(Masked のときのみ有効)。値はソースへ焼かれず
@@ -134,6 +157,10 @@ namespace ZenEditor.Material.Model.Nodes
             if (pin == SubsurfaceThickness)
             {
                 return IsSubsurfaceActive;
+            }
+            if (pin == FoliageTranslucency)
+            {
+                return IsFoliageActive;
             }
             if (pin == OpacityMask)
             {

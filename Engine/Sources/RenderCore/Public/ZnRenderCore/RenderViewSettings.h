@@ -48,8 +48,13 @@ namespace zen
 	struct ExposureSettings final
 	{
 		ExposureMode mode{ ExposureMode::Auto };
-		/** Manual 時の EV100。線形露出への変換は AutoExposurePass と同じ定式化(1 / (1.2·2^EV100))。 */
-		float manualEV100{ 0.0f };
+		/**
+		* Manual 時の **物理 EV100**(実世界の露出値。16 ≈ 快晴日中)。線形露出への変換は
+		* 自動露出と同じ経路(PhysicalEv100ToMeasurement → ExposureFromEv100)を通る。
+		* 旧実装はプリ露出のシフトを掛けておらず、名前に反して計測空間の値だった
+		* (既定 0 が実質 物理 16 相当)。既定値はその見た目を保つよう物理 16 へ置き直してある。
+		*/
+		float manualEV100{ 16.0f };
 	};
 
 	/**

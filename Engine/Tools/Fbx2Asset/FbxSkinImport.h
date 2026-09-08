@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnMeshCook/SkinnedMesh.h>
+#include <ZnCore/Containers/Span.h>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -12,6 +13,8 @@ namespace fbxsdk
 
 namespace zen
 {
+	class MeshDescriptor;
+
 	/**
 	* FBX からのスキン/スケルトン/クリップ抽出(Fbx2Asset のスキンメッシュ経路)。
 	*
@@ -40,23 +43,27 @@ namespace zen
 	[[nodiscard]] bool BuildFbxSceneSkeleton(
 		fbxsdk::FbxScene* scene, double metersPerFbxUnit, FbxSceneSkeleton& out);
 
-	/** ノード 1 個ぶんのスキン抽出結果(SkinnedRenderMeshData の SkinBinding 素材)。 */
+	/**
+	* ノード 1 個ぶんのスキン抽出で、MeshDescriptor に載らない付随情報(sweep 用)。
+	* skin joint 列そのもの(pathHash/inverseBind)と point ウェイトは MeshDescriptor 側に書かれる。
+	*/
 	struct FbxNodeSkinData final
 	{
-		std::vector<SkinWeight> pointWeights;     // control point 並列(joints は skin-local index)
-		std::vector<uint64_t> skinJointPathHashes;
-		std::vector<int32_t> skinJointToSkeleton; // skin-local → スケルトン joint index
-		std::vector<float> inverseBind;           // 12 float × skinJoint(row-major 3x4・m 換算)
-		std::vector<float> jointBounds;           // skinJoint ごとの非加重最大頂点距離(m)
+		std::vector<int32_t> skinJointToSkeleton; // skin-local(MeshSkinJointId 値)→ スケルトン joint index
 	};
 
 	/**
-	* ノードのスキンクラスタからウェイト/SkinBinding を抽出する(上位 4 影響選別+Σ=65535 正規化)。
-	* 戻り値 false = このノードはスキン無し。
+	* ノードのスキンクラスタを MeshDescriptor へ書き込む:
+	*  - skin joint 列(canonical path hash + inverse bind・m 換算)= mesh.AddSkinJoint
+	*  - point ごとのオーサリング値ウェイト(同一 joint は合算・影響数上限超過は上位から切る)
+	*    = mesh.SetPointSkinWeights(point ↔ control point は point の sourceIndex で対応)
+	* 選別(上位 4)と Σ=65535 量子化はここでは行わず cook(BuildSkinnedRenderMesh)に委ねる。
+	* mesh は同じノードを AppendFbxMeshToMeshDescriptor 済みであること。
+	* 戻り値 false = このノードはスキン無し(mesh は無変更)。
 	*/
 	[[nodiscard]] bool ExtractFbxNodeSkin(
 		fbxsdk::FbxNode* node, const FbxSceneSkeleton& skeleton, double metersPerFbxUnit,
-		FbxNodeSkinData& out);
+		MeshDescriptor& mesh, FbxNodeSkinData& out);
 
 	/**
 	* 全 anim stack を 30Hz でベイクする(スタックごとに 1 クリップ)。
@@ -75,7 +82,7 @@ namespace zen
 	*/
 	void SweepSkinnedQuantBounds(
 		const FbxSceneSkeleton& skeleton, const std::vector<AnimClipData>& clips,
-		const FbxNodeSkinData& skin, float marginMeters,
+		Span<const int32_t> skinJointToSkeleton, Span<const float> jointBounds, float marginMeters,
 		Vector3f& outBoundsMin, Vector3f& outBoundsMax);
 
 	/**

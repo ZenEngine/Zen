@@ -40,6 +40,26 @@ namespace ZenEditor.Core.Assets
                 "--compression", compression.ToString().ToLowerInvariant(),
                 "--address", address.ToString().ToLowerInvariant(),
             };
+            // sRGB は Compression から導出する(BaseColor のみ sRGB)。導出は C# 側で完結させ、
+            // 値として --srgb で渡す = native は意味づけを知らない(payload を掘らない契約と同じ)。
+            arguments.Add("--srgb");
+            arguments.Add(compression == TextureCompression.BaseColor ? "1" : "0");
+            // mip 生成方式(TextureAsset.MipGen)。texcook 側の既定は average。NoMipmaps = mip0 のみ。
+            // Sharpen は未実装(average と同じ)。FromTextureGroup = グループ既定 = average。
+            string mipgen = (texture?.MipGen ?? MipGenSettings.FromTextureGroup) switch
+            {
+                MipGenSettings.NoMipmaps => "none",
+                MipGenSettings.PreserveAlphaCoverage => "coverage",
+                _ => "average",
+            };
+            arguments.Add("--mipgen");
+            arguments.Add(mipgen);
+            if (texture != null && texture.MipGen == MipGenSettings.PreserveAlphaCoverage)
+            {
+                arguments.Add("--alpha-coverage");
+                arguments.Add(Math.Clamp(texture.AlphaCoverageThreshold, 0.0, 1.0)
+                    .ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             if (texture?.SourceData is { Width: > 0, Height: > 0 } source)
             {
                 arguments.Add("--width");

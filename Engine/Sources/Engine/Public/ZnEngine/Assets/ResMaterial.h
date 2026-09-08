@@ -198,6 +198,9 @@ namespace zen
 		*/
 		[[nodiscard]] float OpacityMaskClipValue() const noexcept { return _opacityMaskClipValue; }
 
+		/** 両面マテリアル(product flags bit0)。raster PSO は cull None、VisBuffer は両面バケットで描く。 */
+		[[nodiscard]] bool TwoSided() const noexcept { return _twoSided; }
+
 		/**
 		* 要素内 name(`Textures()`/`Parameters()` の StringRef)を引く。参照は `LoadProduct` が
 		* 全件検証済みなので無検査の直読み(契約: 検証はロード時 1 回・以後は view)。
@@ -223,6 +226,7 @@ namespace zen
 		std::string_view _sourceHash{};                     // product blob 内 view
 		MaterialBlendMode _blendMode{ MaterialBlendMode::Opaque };
 		float _opacityMaskClipValue{ 0.3333f };
+		bool _twoSided{ false };
 		// チャンク存在フラグ(LoadProduct で確定。バイト列の empty() と違い evict で変わらない)。
 		bool _fromProduct{ false }; // FromParamBlock(bulk 無し)は eviction 対象外
 		bool _bulkEvicted{ false };

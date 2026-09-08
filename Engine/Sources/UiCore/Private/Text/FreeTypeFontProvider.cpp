@@ -1,5 +1,6 @@
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/String.h>
+#include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 #include <ZnUiCore/Text/FreeTypeFontProvider.h>
 #include <ZnUiCore/Text/UiUnicode.h>
@@ -7,6 +8,7 @@
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MODULE_H
 #include <hb.h>
 #include <hb-ft.h>
 ZEN_THIRD_PARTY_INCLUDES_END
@@ -16,10 +18,67 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <iterator>
 #include <unordered_map>
 
+//----------------------------------------------------------------------
+// HarfBuzz のアロケータフック。ZenThirdparty の harfbuzz.lib は hb_malloc_impl 等を
+// ZenHarfBuzzMalloc/Calloc/Realloc/Free に define してビルドされており(HB_CUSTOM_MALLOC)、
+// リンク時にこの extern "C" 定義へ解決される。Zen の Memory::Allocate(Tag::Ui)へ流す。
+//----------------------------------------------------------------------
+extern "C" void* ZenHarfBuzzMalloc(size_t size)
+{
+	return zen::Memory::Allocate(size, __STDCPP_DEFAULT_NEW_ALIGNMENT__, zen::Memory::Tag::Ui);
+}
+
+extern "C" void* ZenHarfBuzzCalloc(size_t count, size_t size)
+{
+	if (count != 0 && size > SIZE_MAX / count)
+	{
+		return nullptr;
+	}
+	const size_t total{ count * size };
+	void* const pointer{ zen::Memory::Allocate(total, __STDCPP_DEFAULT_NEW_ALIGNMENT__, zen::Memory::Tag::Ui) };
+	if (pointer != nullptr)
+	{
+		std::memset(pointer, 0, total);
+	}
+	return pointer;
+}
+
+extern "C" void* ZenHarfBuzzRealloc(void* pointer, size_t size)
+{
+	return zen::Memory::Reallocate(pointer, size, __STDCPP_DEFAULT_NEW_ALIGNMENT__, zen::Memory::Tag::Ui);
+}
+
+extern "C" void ZenHarfBuzzFree(void* pointer)
+{
+	zen::Memory::Deallocate(pointer);
+}
+
 namespace zen::ui
 {
 	namespace
 	{
+		//----------------------------------------------------------------------
+		// FreeType のアロケータ(FT_Memory)。FT_Init_FreeType(内部で malloc)の代わりに
+		// FT_New_Library + FT_Add_Default_Modules で生成し、Memory::Allocate(Tag::Ui)へ流す。
+		//----------------------------------------------------------------------
+		void* FreeTypeAlloc(FT_Memory /*memory*/, long size)
+		{
+			return Memory::Allocate(static_cast<size_t>(size), __STDCPP_DEFAULT_NEW_ALIGNMENT__, Memory::Tag::Ui);
+		}
+
+		void FreeTypeFree(FT_Memory /*memory*/, void* block)
+		{
+			Memory::Deallocate(block);
+		}
+
+		void* FreeTypeRealloc(FT_Memory /*memory*/, long /*currentSize*/, long newSize, void* block)
+		{
+			return Memory::Reallocate(block, static_cast<size_t>(newSize), __STDCPP_DEFAULT_NEW_ALIGNMENT__, Memory::Tag::Ui);
+		}
+
+		// FT_Library より長生きする必要がある(静的記憶域)。
+		FT_MemoryRec_ GFreeTypeMemory{ nullptr, &FreeTypeAlloc, &FreeTypeFree, &FreeTypeRealloc };
+
 		constexpr uint32_t kMaxShapeCacheEntries{ 4096 };
 		constexpr uint32_t kShapeCacheEvictBatch{ 1024 };
 		constexpr uint32_t kGlyphPadding{ 1 };
@@ -173,7 +232,12 @@ namespace zen::ui
 
 		Impl()
 		{
-			if (FT_Init_FreeType(&library) != 0)
+			// FT_Init_FreeType 相当を独自アロケータで行う(FT_New_Library + 既定モジュール登録)。
+			if (FT_New_Library(&GFreeTypeMemory, &library) == 0)
+			{
+				FT_Add_Default_Modules(library);
+			}
+			else
 			{
 				library = nullptr;
 			}
@@ -183,14 +247,14 @@ namespace zen::ui
 		~Impl()
 		{
 			shapeCache.clear();
-			faces.Reset();	// FT_Done_Face は FT_Done_FreeType より前
+			faces.Reset();	// FT_Done_Face は FT_Done_Library より前
 			if (hbBuffer != nullptr)
 			{
 				hb_buffer_destroy(hbBuffer);
 			}
 			if (library != nullptr)
 			{
-				FT_Done_FreeType(library);
+				FT_Done_Library(library); // FT_New_Library で作ったものは FT_Done_FreeType ではなくこちら
 			}
 		}
 

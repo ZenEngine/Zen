@@ -1,0 +1,236 @@
+#include <ZnRenderCore/ShaderConstantSlot.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphCopy.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Strings/String.h>
+#include <gtest/gtest.h>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+// RenderGraph の部分領域コピーパス(RenderGraphCopy.h)と GpuUploadManager の部分領域アップロードを
+// 実 GPU で往復させて検証する(宣言 → Compile → Execute → readback)。
+namespace zen::test
+{
+	namespace
+	{
+		constexpr uint32_t kSize{ 8 };
+
+		class RenderGraphCopyTest : public ::testing::Test
+		{
+		protected:
+			void SetUp() override
+			{
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+				if (!_device)
+				{
+					GTEST_SKIP() << "RHI device is not available.";
+				}
+				_device->ClearValidationMessages();
+				_pool = std::make_unique<RenderGraphResourcePool>(*_device);
+				_uploads = std::make_unique<GpuUploadManager>(*_device);
+			}
+
+			void TearDown() override
+			{
+				if (!_device)
+				{
+					return;
+				}
+				_device->WaitIdle();
+				_uploads.reset();
+				_pool.reset();
+				for (const String& message : _device->DrainValidationMessages())
+				{
+					ADD_FAILURE() << AsChar(message.c_str());
+				}
+			}
+
+			[[nodiscard]] rhi::Device& Device() { return *_device; }
+			[[nodiscard]] RenderGraphResourcePool& Pool() { return *_pool; }
+			[[nodiscard]] GpuUploadManager& Uploads() { return *_uploads; }
+
+			/** 単色 RGBA8(ShaderResource|CopyDst|CopySrc)。GpuUploadManager の全域アップロード経由で塗る。 */
+			[[nodiscard]] rhi::TextureHandle CreateSolid(const uint8_t rgba[4], const char8_t* name)
+			{
+				rhi::TextureCreateDesc desc{};
+				desc.width = kSize;
+				desc.height = kSize;
+				desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+				desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination | rhi::TextureUsage::CopySource;
+				desc.debugName = name;
+				const rhi::TextureHandle tex{ _device->CreateTexture(desc) };
+
+				std::vector<std::byte> pixels(static_cast<size_t>(kSize) * kSize * 4);
+				for (size_t i{ 0 }; i < pixels.size(); i += 4)
+				{
+					std::memcpy(pixels.data() + i, rgba, 4);
+				}
+				_uploads->UploadTexture(tex, 0, 0, pixels);
+				_uploads->Flush();
+				return tex;
+			}
+
+			/** 全域をリードバックして RGBA 配列で返す(CopySrc レイアウト前提)。 */
+			[[nodiscard]] std::vector<uint8_t> Readback(rhi::TextureHandle tex)
+			{
+				const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(tex, 0) };
+				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = layout.totalBytes,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"CopyTestReadback" }) };
+				rhi::CommandContext* ctx{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+				ctx->CopyTextureToBuffer(readback, 0, tex, 0, 0);
+				rhi::CommandContext* contexts[]{ ctx };
+				_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+
+				std::vector<uint8_t> result(static_cast<size_t>(kSize) * kSize * 4);
+				const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+				for (uint32_t y{ 0 }; y < kSize; ++y)
+				{
+					std::memcpy(result.data() + static_cast<size_t>(y) * kSize * 4, mapped + static_cast<size_t>(y) * layout.rowPitchInBytes, kSize * 4);
+				}
+				_device->DestroyBuffer(readback);
+				return result;
+			}
+
+			static void ExpectPixel(const std::vector<uint8_t>& image, uint32_t x, uint32_t y, const uint8_t rgba[4])
+			{
+				const uint8_t* p{ image.data() + (static_cast<size_t>(y) * kSize + x) * 4 };
+				EXPECT_EQ(p[0], rgba[0]) << "(" << x << "," << y << ")";
+				EXPECT_EQ(p[1], rgba[1]) << "(" << x << "," << y << ")";
+				EXPECT_EQ(p[2], rgba[2]) << "(" << x << "," << y << ")";
+			}
+
+		private:
+			std::unique_ptr<rhi::Device> _device{};
+			std::unique_ptr<RenderGraphResourcePool> _pool{};
+			std::unique_ptr<GpuUploadManager> _uploads{};
+		};
+
+		const uint8_t kRed[4]{ 255, 0, 0, 255 };
+		const uint8_t kBlue[4]{ 0, 0, 255, 255 };
+		const uint8_t kGreen[4]{ 0, 255, 0, 255 };
+	}
+
+	// テクスチャ間の部分領域コピーをグラフのパスとして積む: 赤の (4,4)-(8,8) を青の (1,1) へ。
+	// 転送先は部分書き込み(ReadWrite)なので、インポート時の内容(青)が領域外に残る。
+	TEST_F(RenderGraphCopyTest, CopyTextureRegionPassKeepsUntouchedPixels)
+	{
+		const rhi::TextureHandle src{ CreateSolid(kRed, u8"RgCopySrc") };
+		const rhi::TextureHandle dst{ CreateSolid(kBlue, u8"RgCopyDst") };
+
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGTextureHandle rgSrc{ graph.ImportTexture(u8"Src", src, Device().GetTextureDesc(src),
+				rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+			const RGTextureHandle rgDst{ graph.ImportTexture(u8"Dst", dst, Device().GetTextureDesc(dst),
+				rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::CopySrc) };
+			AddCopyTextureRegionPass(graph, u8"RegionCopy",
+				rgDst, rhi::TextureCopyRegion{ .x = 1, .y = 1 },
+				rgSrc, rhi::TextureCopyRegion{ .x = 4, .y = 4, .width = 4, .height = 4 });
+			graph.Compile();
+			EXPECT_EQ(graph.ValidationErrorCount(), 0u);
+			Device().WaitCpu(graph.Execute());
+		}
+
+		const std::vector<uint8_t> image{ Readback(dst) };
+		ExpectPixel(image, 0, 0, kBlue);
+		ExpectPixel(image, 1, 1, kRed);
+		ExpectPixel(image, 4, 4, kRed);
+		ExpectPixel(image, 5, 5, kBlue);
+		ExpectPixel(image, 7, 7, kBlue);
+		ExpectPixel(image, 1, 5, kBlue);
+
+		Device().DestroyTexture(src);
+		Device().DestroyTexture(dst);
+	}
+
+	// グラフ内バッファ(staging)→ テクスチャ部分領域、と テクスチャ部分領域 → バッファの往復。
+	TEST_F(RenderGraphCopyTest, BufferTextureRegionRoundTrip)
+	{
+		const rhi::TextureHandle tex{ CreateSolid(kBlue, u8"RgRegionTex") };
+
+		// 2x2 の緑を (6,6) に置くステージング(Upload バッファ)。
+		const rhi::TextureCopyRegion region{ .x = 6, .y = 6, .width = 2, .height = 2 };
+		const rhi::TextureUploadLayout layout{ Device().GetTextureUploadLayout(tex, region) };
+		const rhi::BufferHandle staging{ Device().CreateBuffer({ .sizeInBytes = layout.totalBytes,
+			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"RgRegionStaging" }) };
+		uint8_t* mapped{ static_cast<uint8_t*>(Device().GetMappedAddress(staging)) };
+		for (uint32_t y{ 0 }; y < 2; ++y)
+		{
+			for (uint32_t x{ 0 }; x < 2; ++x)
+			{
+				std::memcpy(mapped + y * layout.rowPitchInBytes + x * 4, kGreen, 4);
+			}
+		}
+		// 部分リードバック先(readback バッファ)。(5,5)-(8,8) の 3x3。
+		const rhi::TextureCopyRegion readRegion{ .x = 5, .y = 5, .width = 3, .height = 3 };
+		const rhi::TextureUploadLayout readLayout{ Device().GetTextureUploadLayout(tex, readRegion) };
+		const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = readLayout.totalBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"RgRegionReadback" }) };
+
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGTextureHandle rgTex{ graph.ImportTexture(u8"Tex", tex, Device().GetTextureDesc(tex),
+				rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+			const RGBufferHandle rgStaging{ graph.ImportBuffer(u8"Staging", staging, Device().GetBufferDesc(staging),
+				rhi::PipelineAccess::CopySrc, rhi::PipelineAccess::Undefined) };
+			const RGBufferHandle rgReadback{ graph.ImportBuffer(u8"Readback", readback, Device().GetBufferDesc(readback),
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::Undefined) };
+			AddCopyBufferToTextureRegionPass(graph, u8"UploadRegion", rgTex, region, rgStaging, 0);
+			AddCopyTextureToBufferRegionPass(graph, u8"ReadbackRegion", rgReadback, 0, rgTex, readRegion);
+			graph.Compile();
+			EXPECT_EQ(graph.ValidationErrorCount(), 0u);
+			Device().WaitCpu(graph.Execute());
+		}
+
+		const uint8_t* result{ static_cast<const uint8_t*>(Device().GetMappedAddress(readback)) };
+		const auto pixel = [&](uint32_t x, uint32_t y) { return result + y * readLayout.rowPitchInBytes + x * 4; };
+		EXPECT_EQ(pixel(0, 0)[2], 255u); // (5,5) 青
+		EXPECT_EQ(pixel(1, 1)[1], 255u); // (6,6) 緑
+		EXPECT_EQ(pixel(2, 2)[1], 255u); // (7,7) 緑
+		EXPECT_EQ(pixel(0, 2)[2], 255u); // (5,7) 青
+
+		Device().DestroyBuffer(staging);
+		Device().DestroyBuffer(readback);
+		Device().DestroyTexture(tex);
+	}
+
+	// GpuUploadManager::UploadTextureRegion: 既存テクスチャの一部だけを書き換え、他は残る。
+	TEST_F(RenderGraphCopyTest, UploadManagerRegionUpdatePreservesContent)
+	{
+		const rhi::TextureHandle tex{ CreateSolid(kBlue, u8"UploadRegionTex") };
+
+		// 3x2 の赤を (2,3) へ(密な行 = 3*4 バイト × 2 行)。
+		std::vector<std::byte> dense(3 * 2 * 4);
+		for (size_t i{ 0 }; i < dense.size(); i += 4)
+		{
+			std::memcpy(dense.data() + i, kRed, 4);
+		}
+		Uploads().UploadTextureRegion(tex, rhi::TextureCopyRegion{ .x = 2, .y = 3, .width = 3, .height = 2 }, dense,
+			rhi::PipelineAccess::SrvPixel);
+		Uploads().Flush();
+
+		// SrvPixel → CopySrc へ遷移してから読む。
+		{
+			rhi::CommandContext* ctx{ Device().AcquireContext(rhi::CommandQueueType::Graphics) };
+			ctx->TextureLayoutBarrier({ .texture = tex, .before = rhi::PipelineAccess::SrvPixel, .after = rhi::PipelineAccess::CopySrc });
+			rhi::CommandContext* contexts[]{ ctx };
+			Device().WaitCpu(Device().GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+		}
+		const std::vector<uint8_t> image{ Readback(tex) };
+		ExpectPixel(image, 2, 3, kRed);
+		ExpectPixel(image, 4, 4, kRed);
+		ExpectPixel(image, 1, 3, kBlue);
+		ExpectPixel(image, 5, 3, kBlue);
+		ExpectPixel(image, 2, 2, kBlue);
+		ExpectPixel(image, 2, 5, kBlue);
+
+		Uploads().RetireCompleted();
+		Device().DestroyTexture(tex);
+	}
+}

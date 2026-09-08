@@ -6,7 +6,7 @@ namespace zen
 	/**
 	* GPU ライトレコード(bindless ByteAddressBuffer に詰める POD)。ライト種別ごとに専用レコード+専用バッファ
 	* (PointLightFeature / DirectionalLightFeature が所有)で、旧 GpuLight(単一バッファ+type 分岐)は廃止。
-	* シェーダ DeferredLighting.slang の同名 struct と **完全一致**させること(各 32B)。
+	* シェーダ DeferredCommon.slang の同名 struct と **完全一致**させること(Directional 32B / Point 48B / Spot 64B)。
 	*/
 	struct GpuDirectionalLight final
 	{
@@ -23,8 +23,12 @@ namespace zen
 		float intensity{ 1.0f };                // +12
 		float position[3]{ 0.0f, 0.0f, 0.0f };  // +16
 		float radius{ 10.0f };                  // +28(減衰半径)
+		float sourceRadius{ 0.0f };             // +32(発光体の半径 m。0 = 点光源。球面積光源の GGX 代表点+正規化に使う)
+		float _pad0{ 0.0f };                    // +36
+		float _pad1{ 0.0f };                    // +40
+		float _pad2{ 0.0f };                    // +44
 	};
-	static_assert(sizeof(GpuPointLight) == 32, "GpuPointLight はシェーダと一致する 32B である必要がある");
+	static_assert(sizeof(GpuPointLight) == 48, "GpuPointLight はシェーダと一致する 48B である必要がある");
 
 	// スポットライト(点光源 + 円錐の cos 内外角)。シェーダ DeferredCommon.slang の GpuSpotLight と一致(64B)。
 	struct GpuSpotLight final
@@ -36,7 +40,7 @@ namespace zen
 		float direction[3]{ 0.0f, -1.0f, 0.0f }; // +32(円錐の進行方向)
 		float cosInner{ 0.9659258f };            // +44(内角の cos。既定=cos(15°))
 		float cosOuter{ 0.9063078f };            // +48(外角の cos。既定=cos(25°))
-		float _pad0{ 0.0f };                     // +52
+		float sourceRadius{ 0.0f };              // +52(発光体の半径 m。0 = 点光源)
 		float _pad1{ 0.0f };                     // +56
 		float _pad2{ 0.0f };                     // +60
 	};

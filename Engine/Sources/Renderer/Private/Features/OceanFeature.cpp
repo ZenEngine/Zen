@@ -1,9 +1,9 @@
-#include <ZnRenderer/OceanFeature.h>
+﻿#include <ZnRenderer/OceanFeature.h>
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
-#include <ZnRenderer/TerrainRenderResource.h> // kTerrainRender*(共有格子の寸法)
+#include <ZnRenderer/TerrainRenderResource.h> // 共有格子(BuildGridTopology)の寸法定数
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -28,7 +28,7 @@ namespace zen
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogOceanFeature, Info, All);
 
 		constexpr uint64_t kNodeVertexBufferBytes{
-			kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(kTerrainRenderVerticesPerNode) * kPackedMeshVertexStride };
+			kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(OceanFeature::kNodeVertexCount) * kPackedMeshVertexStride };
 		constexpr uint64_t kParamsBufferBytes{ sizeof(OceanParamsHeaderGpu) + sizeof(OceanSlotGpu) * OceanFeature::kSlotCapacity };
 		/** スロットブロックの magic('OCEA')。WaterMaterial.slang の kOceanSlotMagic と一致。 */
 		constexpr uint32_t kOceanSlotMagic{ 0x4145434Fu };
@@ -62,6 +62,21 @@ namespace zen
 		bufferDesc.debugName = u8"OceanParams";
 		_paramsBuffer = _device.CreateBuffer(bufferDesc);
 		_paramsSrv = _device.GetSrvIndex(_paramsBuffer);
+
+		// スロット別パラメータブロックを全スロット分ここで登録する(内容は slot index と paramsSrv と magic だけ =
+		// 生成時に確定する不変データ)。シーン生成はフレームの描画より前なので、次フレーム先頭の
+		// MaterialSystem::Flush が全ブロックを GPU へ載せ、AcquireSlot 時点では常に GPU に存在する。
+		// (AcquireSlot 内で登録すると Flush 後の追記になり、そのフレームの水面 PS が magic 不一致 → マゼンタ)
+		_slotParamOffsets.reserve(kSlotCapacity);
+		for (uint32_t slotIndex{ 0 }; slotIndex < kSlotCapacity; ++slotIndex)
+		{
+			OceanSlotParamsGpu params{};
+			params.slot = slotIndex;
+			params.paramsSrv = _paramsSrv;
+			params.magic = kOceanSlotMagic;
+			_slotParamOffsets.push_back(_materials.RegisterBlock(
+				Span<const std::byte>{ reinterpret_cast<const std::byte*>(&params), sizeof(params) }));
+		}
 	}
 
 	OceanFeature::~OceanFeature()
@@ -128,7 +143,11 @@ namespace zen
 		{
 			sim.spectrum.resolution = (std::min)(sim.spectrum.resolution, 256u);
 		}
-		_simulation->SetSettings(sim);
+		if (_simulation->SetSettings(sim))
+		{
+			// 波が変わった: 遠景の間引き(最大 4 フレーム)や錐台外のノードが旧波形の VB のまま残らないよう、次の生成で全ノードを更新する。
+			_regenerateAllNodes = true;
+		}
 	}
 
 	void OceanFeature::SetSettings(const OceanHandle handle, const OceanSettings& settings)
@@ -319,12 +338,9 @@ namespace zen
 			VertexSlot slot{};
 			slot.buffer[0] = makeBuffer();
 			slot.srv[0] = _device.GetSrvIndex(slot.buffer[0]);
-			// スロット別パラメータブロック(不変)。可変データは OceanParams バッファ側。
-			OceanSlotParamsGpu params{};
-			params.slot = static_cast<uint32_t>(_slots.size());
-			params.paramsSrv = _paramsSrv;
-			params.magic = kOceanSlotMagic;
-			slot.paramOffset = _materials.RegisterBlock(Span<const std::byte>{ reinterpret_cast<const std::byte*>(&params), sizeof(params) });
+			// スロット別パラメータブロック(不変)は生成時に先行登録済み(GPU 反映済みのオフセットを引くだけ)。
+			// 可変データは OceanParams バッファ側。
+			slot.paramOffset = _slotParamOffsets[_slots.size()];
 			_slots.push_back(slot);
 			fallback = static_cast<uint32_t>(_slots.size() - 1);
 		}
@@ -401,8 +417,9 @@ namespace zen
 		_topology.reserve(kLodCount);
 		for (uint32_t lod = 0; lod < kLodCount; ++lod)
 		{
-			const float spacing{ patchLength / static_cast<float>(kTerrainRenderQuadsPerNode) * static_cast<float>(1u << lod) };
-			const RenderMeshData data{ BuildGridTopology(spacing, -heightBound, heightBound, horizontalBound) };
+			const float spacing{ patchLength / static_cast<float>(kNodeQuadsPerSide) * static_cast<float>(1u << lod) };
+			const RenderMeshData data{ BuildGridTopology(spacing, -heightBound, heightBound, horizontalBound,
+				kNodePatchesPerSide) };
 			_topology.push_back(StaticMeshRenderResource::Create(_device, _uploads, data, u8"OceanTopology"));
 		}
 		if (_skirtTopologyValid)
@@ -410,8 +427,10 @@ namespace zen
 			_skirtTopology.Destroy(_device);
 		}
 		{
-			const float skirtSpacing{ patchLength * kSkirtSizeFactor / static_cast<float>(kTerrainRenderQuadsPerNode) };
-			const RenderMeshData data{ BuildGridTopology(skirtSpacing, -heightBound, heightBound, horizontalBound) };
+			// スカートは平板なので粗い格子で作る(ノードの 1/64 の三角形数。見た目は同じ)。
+			const float skirtSpacing{ patchLength * kSkirtSizeFactor / static_cast<float>(kSkirtQuadsPerSide) };
+			const RenderMeshData data{ BuildGridTopology(skirtSpacing, -heightBound, heightBound, horizontalBound,
+				kSkirtPatchesPerSide) };
 			_skirtTopology = StaticMeshRenderResource::Create(_device, _uploads, data, u8"OceanSkirtTopology");
 			_skirtTopologyValid = true;
 		}
@@ -452,9 +471,9 @@ namespace zen
 			const float d{ _simulation->HorizontalBound() };
 			const float boundsMin[3]{ -d, -h, -d };
 			const float boundsMax[3]{ skirtSize + d, h, skirtSize + d };
-			// 2097km の範囲を int16 に入れるので格子は 64m。XZ 頂点は 8192m の倍数(誤差 0)、Y は最終 mip(2×2 平均
-			// ≈ 0)を 64m 格子へ丸めるので 0 になる = 平板として正しい。最終 mip に非零の平均が乗る設計変更をしたら
-			// Y だけ非量子化にすること(±64m に化ける)。
+			// 2097km の範囲を int16 に入れるので格子は 64m。XZ 頂点は 65,536m の倍数(誤差 0)、Y は最終 mip
+			// (2×2 平均 ≈ 0)を 64m 格子へ丸めるので 0 になる = 平板として正しい。最終 mip に非零の平均が乗る
+			// 設計変更をしたら Y だけ非量子化にすること(±64m に化ける)。
 			const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(boundsMin, boundsMax) };
 			_skirtQuantBias[0] = quant.bias[0];
 			_skirtQuantBias[1] = quant.bias[1];
@@ -593,11 +612,12 @@ namespace zen
 
 	void OceanFeature::AddViewFrustum(const uint64_t frameIndex, const Frustum& frustum)
 	{
-		if (frameIndex != _frustumFrame)
+		// 「新フレーム」は FrameGate で検出する。frameIndex の一致比較だと、FrameCount が context ごとに違う場合に
+		// 3 view 目以降で毎回 swap+clear が走り、先頭 view の錐台が union から落ちた(そのペインの波が更新されない)。
+		if (_frustumGate.Begin(frameIndex))
 		{
 			_frustumsPrevious.swap(_frustumsCurrent);
 			_frustumsCurrent.clear();
-			_frustumFrame = frameIndex;
 		}
 		_frustumsCurrent.push_back(frustum);
 	}
@@ -656,6 +676,7 @@ namespace zen
 		header.windDirZ = sim.spectrum.windDirZ;
 		header.patch0 = sim.spectrum.patchLength;
 		header.simResolution = static_cast<float>(_simulation->Resolution());
+		header.simResolution3 = static_cast<float>(_simulation->CascadeResolution(3)); // うねりカスケードは N/4
 		header.debugView = _debugView;
 		header.slotCount = static_cast<uint32_t>(_slots.size());
 		// forward(半透明)入力。SRV は永続(packet の定数確定後も安定)。無効 = シェーダ側フォールバック。
@@ -683,6 +704,9 @@ namespace zen
 		header.foamThreshold = sim.foamThreshold;
 		header.foamSoftness = sim.foamSoftness;
 		header.foamInvHeightBound = 1.0f / (std::max)(_simulation->WindWaveHeightBound(), 0.05f); // 風波のみ(sim と同じ)
+		// 発生式の形は蓄積 CS と共有(片方だけ緩いと、瞬時値が表示の下限になって蓄積を絞れない)。
+		header.foamSharpen = OceanSimulation::kFoamSharpen;
+		header.foamCrestBias = OceanSimulation::kFoamCrestBias;
 		header.foamValid = _simulation->FoamHistoryValid() ? 1u : 0u;
 		header.orthoFar = _forwardInputs.orthoFar;
 		header.orthoRange = _forwardInputs.orthoRange;
@@ -730,7 +754,7 @@ namespace zen
 		_uploads.UploadBuffer(_paramsBuffer, 0, Span<const std::byte>{ bytes, sizeof(bytes) });
 	}
 
-	void OceanFeature::AddPasses(RenderGraph& graph, const uint64_t frameIndex, const float timeSeconds)
+	void OceanFeature::AddPasses(RenderGraph& graph, const uint64_t frameIndex, const double timeSeconds)
 	{
 		if (!_enabled || _instances.empty())
 		{
@@ -753,17 +777,18 @@ namespace zen
 		// ---- 3. 全 active ノードの頂点生成(毎フレーム)----
 		// mip 補正: メッシュは常に 256 quad/辺なので、カスケード c の読む mip は
 		// lod + log2(頂点間隔(lod0) / texel_c)。texel_c = L_c / N。最終 mip は 2×2。
-		const float n{ static_cast<float>(_simulation->Resolution()) };
-		const float spacingLod0{ _simulation->Settings().spectrum.patchLength / static_cast<float>(kTerrainRenderQuadsPerNode) };
+		const float spacingLod0{ _simulation->Settings().spectrum.patchLength / static_cast<float>(kNodeQuadsPerSide) };
 		float invPatch[OceanSimulation::kCascadeCount]{};
 		float mipBias[OceanSimulation::kCascadeCount]{};
+		float maxMipC[OceanSimulation::kCascadeCount]{};
 		for (uint32_t c = 0; c < OceanSimulation::kCascadeCount; ++c)
 		{
 			const float patch{ _simulation->CascadePatchLength(c) };
+			const uint32_t nc{ _simulation->CascadeResolution(c) }; // カスケード別 N(うねりは N/4)
 			invPatch[c] = 1.0f / patch;
-			mipBias[c] = std::log2(spacingLod0 * n / patch);
+			mipBias[c] = std::log2(spacingLod0 * static_cast<float>(nc) / patch);
+			maxMipC[c] = static_cast<float>(OceanSimulation::MipCountForResolution(nc) - 1);
 		}
-		const float maxMip{ static_cast<float>(_simulation->MipCount() - 1) };
 
 		// 連続 LOD の距離基準(全ノード共通): m(d) = log2(d / (lod0Size × lodDistanceScale))。
 		// 1 バッファぶんの頂点生成パスを積む(ノード/スカート共用)。
@@ -776,10 +801,10 @@ namespace zen
 			constants.mipBias1 = mipBias[1];
 			constants.mipBias2 = mipBias[2];
 			constants.mipBias3 = mipBias[3];
-			constants.maxMip0 = maxMip;
-			constants.maxMip1 = maxMip;
-			constants.maxMip2 = maxMip;
-			constants.maxMip3 = maxMip;
+			constants.maxMip0 = maxMipC[0];
+			constants.maxMip1 = maxMipC[1];
+			constants.maxMip2 = maxMipC[2];
+			constants.maxMip3 = maxMipC[3];
 			// 終端状態は SrvNonPixel|SrvPixel: VisBuffer リゾルブ/forward PS が bindless で頂点を pull する。
 			const RGBufferHandle dst{ graph.ImportBuffer(u8"OceanNodeVertices", dstBuffer,
 				_device.GetBufferDesc(dstBuffer), rhi::PipelineAccess::Undefined,
@@ -821,7 +846,7 @@ namespace zen
 					constants.dstUav = registry.GetUavIndex(data.dst);
 					commandContext.SetPipeline(pipeline);
 					UploadPassConstants(*device, commandContext, constants);
-					commandContext.Dispatch(kTerrainRenderMeshletsPerNode, 1, 1);
+					commandContext.Dispatch(constants.patchesPerSide * constants.patchesPerSide, 1, 1);
 				});
 		} };
 
@@ -831,7 +856,9 @@ namespace zen
 		//          (cut はカメラ周囲 360° なので通常 6〜7 割が画面外)。錐台未登録のフレームは全生成(互換)。
 		//      (b) 遠景の間引き: LOD ≥ kFarUpdateLod は品質に応じて 2/4 フレームに 1 回(位相をノードでずらす)。
 		//      いずれも初回(未書き込み)は必ず生成する。生成しないノードは前フレームの VB のまま(静止扱い)。 ----
-		const bool useFrustums{ !_frustumsCurrent.empty() || !_frustumsPrevious.empty() };
+		const bool regenerateAll{ _regenerateAllNodes };
+		_regenerateAllNodes = false;
+		const bool useFrustums{ !regenerateAll && (!_frustumsCurrent.empty() || !_frustumsPrevious.empty()) };
 		const uint32_t farInterval{ _quality >= 2 ? 1u : (_quality == 1 ? 2u : 4u) };
 		const float heightBound{ _simulation->HeightBound() };
 		const float horizontalBound{ _simulation->HorizontalBound() };
@@ -870,7 +897,7 @@ namespace zen
 							continue;
 						}
 					}
-					if (node.key.lod >= kFarUpdateLod && farInterval > 1)
+					if (!regenerateAll && node.key.lod >= kFarUpdateLod && farInterval > 1)
 					{
 						const uint64_t phase{ static_cast<uint64_t>(node.key.gridX * 3 + node.key.gridZ * 7) };
 						if (((frameIndex + phase) % farInterval) != 0)
@@ -896,7 +923,9 @@ namespace zen
 				oceangen::gOceanVertexGenCB constants{};
 				constants.edgeLodDelta = node.edgeLodDelta;
 				constants.lod = node.key.lod;
-				constants.spacing = size / static_cast<float>(kTerrainRenderQuadsPerNode);
+				constants.spacing = size / static_cast<float>(kNodeQuadsPerSide);
+				constants.patchesPerSide = kNodePatchesPerSide;
+				constants.lastVertex = kNodeQuadsPerSide;
 				constants.originX = originX;
 				constants.originZ = originZ;
 				constants.cameraLocalX = _cameraHint.GetX() - originX;
@@ -909,7 +938,7 @@ namespace zen
 			}
 
 			// 水平線スカート(mip 最終段 ≈ 平坦。morph 無効 = invMorphBase 0)。遠景と同じ間隔で間引く。
-			const bool skirtDue{ _skirtWrittenFrame < 0 || (frameIndex % farInterval) == 0 };
+			const bool skirtDue{ _skirtWrittenFrame < 0 || regenerateAll || (frameIndex % farInterval) == 0 };
 			if (_skirtSlot < _slots.size() && skirtDue)
 			{
 				_skirtWrittenFrame = static_cast<int64_t>(frameIndex);
@@ -917,7 +946,9 @@ namespace zen
 				oceangen::gOceanVertexGenCB constants{};
 				constants.edgeLodDelta = 0;
 				constants.lod = kSkirtVertexGenLod;
-				constants.spacing = skirtSize / static_cast<float>(kTerrainRenderQuadsPerNode);
+				constants.spacing = skirtSize / static_cast<float>(kSkirtQuadsPerSide);
+				constants.patchesPerSide = kSkirtPatchesPerSide;
+				constants.lastVertex = kSkirtQuadsPerSide;
 				constants.originX = _skirtOriginX;
 				constants.originZ = _skirtOriginZ;
 				constants.invMorphBase = 0.0f;

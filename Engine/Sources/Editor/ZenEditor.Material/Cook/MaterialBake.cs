@@ -310,6 +310,7 @@ namespace ZenEditor.Material.Cook
                 VisBufferMaskShaderChunk = visBufferMaskChunk,
                 VertexShaderChunk = vertexChunk,
                 BlendMode = (byte)bake.Compiled.BlendMode,
+                Flags = (byte)(bake.Compiled.TwoSided ? 1 : 0), // bit0 = TwoSided(MaterialProduct::flags)
                 // 真実はパラメータブロック(well-known Guid の "OpacityMaskClipValue" 行。インスタンスの
                 // override 反映済み)。product 欄は生成 PS を使わない経路(シャドウ等)と診断表示用の複製。
                 OpacityMaskClipValue = ReadClipValue(bake, paramBlock),

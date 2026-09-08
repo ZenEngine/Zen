@@ -7,7 +7,11 @@
 #include "../../Post/AutoExposurePass.h"
 #include "../../Post/TonemapPass.h"
 #include "../../Post/FxaaPass.h"
+#include "../../Post/ResamplePass.h"
 #include "../../Editor/SelectionOutlinePass.h"
+#include "../../VisBuffer/MeshletScene.h"
+#include <ZnRenderer/FoliageFeature.h>
+#include <ZnRenderer/RenderScene.h> // ctx.scene->GetFoliageFeature/GetMeshletScene(不完全型のまま -> は使えない)
 #include "../../Editor/GridPass.h"
 #include "../../Editor/EditorIconPass.h"
 #include "../../Editor/MeshStatsPass.h"
@@ -35,10 +39,36 @@
 
 namespace zen
 {
+
+	namespace
+	{
+		// GPU 生成の植生(CPU 側に描画 packet が無い)の選択マスク入力。VisBuffer 経路が有効で選択があるときだけ有効。
+		[[nodiscard]] VisBufferSelectionMask MakeVisBufferSelectionMask(RenderPipelineContext& ctx)
+		{
+			VisBufferSelectionMask mask{};
+			if (ctx.scene == nullptr || !ctx.Has<GBufferProduct>() || !ctx.Has<MeshletCullProduct>())
+			{
+				return mask;
+			}
+			mask.selectedPickingIds = ctx.scene->GetFoliageFeature().SelectedPickingIds();
+			if (mask.selectedPickingIds.empty())
+			{
+				return mask;
+			}
+			mask.visBuffer = ctx.Read<GBufferProduct>().visBufferTexture;
+			mask.visibleList = ctx.Read<MeshletCullProduct>().cull.visibleList;
+			mask.instancesSrv = ctx.scene->GetMeshletScene().InstancesSrv();
+			mask.visWidth = ctx.width;
+			mask.visHeight = ctx.height;
+			return mask;
+		}
+	}
 	void OutputNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		builder.Phase(RenderPhase::BeforeOutput, 0).Branches(RenderBranchMask::Main)
 			.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<DrawListsProduct>().Optional<VelocityProduct>()
+			.Optional<GBufferProduct>().Optional<MeshletCullProduct>()
+			.Optional<UpscaledColorProduct>()
 			.Produces<FinalColorProduct>().ProvidesCapability<IOutputServices>();
 	}
 
@@ -57,6 +87,7 @@ namespace zen
 		_fxaaPass = std::make_unique<FxaaPass>(context.device, context.shaders, context.psoCache);
 		_debugDrawPass = std::make_unique<DebugDrawPass>(context.device, context.shaders, context.psoCache);
 		_historyDebugPass = std::make_unique<HistoryDebugPass>(context.device, context.shaders, context.psoCache);
+		_resamplePass = std::make_unique<ResamplePass>(context.device, context.shaders, context.psoCache);
 		if (context.settings.editorOverlays)
 		{
 			_selectionOutlinePass = std::make_unique<SelectionOutlinePass>(context.device, context.shaders, context.psoCache);
@@ -84,14 +115,26 @@ namespace zen
 
 		RenderGraph& graph{ ctx.graph };
 		RenderView& view{ ctx.view };
-		const uint32_t width{ ctx.width };
-		const uint32_t height{ ctx.height };
-		const RGTextureHandle sceneColor{ sceneColorIn };
-		const RGTextureHandle sceneDepth{ sceneDepthIn };
+		// ---- ここから先は**出力解像度**。内部解像度(ctx.width/height)と違えば、色はアップスケーラの成果
+		//      (UpscaledColor)か、無ければバイリニアのフォールバックで出力サイズへ。深度は出力解像度で動く
+		//      オーバーレイ(グリッド/アイコン/デバッグ線/履歴検証)の深度テスト用にポイントで揃える。 ----
+		const uint32_t width{ ctx.outputWidth };
+		const uint32_t height{ ctx.outputHeight };
+		const bool upscaled{ ctx.width != width || ctx.height != height };
+		RGTextureHandle sceneColor{ sceneColorIn };
+		RGTextureHandle sceneDepth{ sceneDepthIn };
+		if (upscaled)
+		{
+			if (!ctx.Has<UpscaledColorProduct>())
+			{
+				sceneColor = _resamplePass->AddColorPass(graph, sceneColorIn, graph.GetTextureDesc(sceneColorIn).format, width, height);
+			}
+			sceneDepth = _resamplePass->AddDepthPass(graph, sceneDepthIn, width, height);
+		}
 		const Span<const DrawPacket> selectionPackets{ drawLists.selection };
 
 		// ---- 露出(AddExposurePasses): Manual = 固定 EV100 / Auto = 自動露出パス + 状態バッファ。 ----
-		const ExposureResolution exposure{ ResolveExposure(ctx, sceneColorIn) };
+		const ExposureResolution exposure{ ResolveExposure(ctx, sceneColor) };
 
 		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。α に知覚 luma(FXAA 入力)。 ----
 		TonemapSettings tonemap{ _tonemapPass->Settings() };
@@ -138,7 +181,8 @@ namespace zen
 		// HasSelection ゲートは mask 構築側(選択なし = SelectionMask リスト未収集 = 空 span で no-op)。
 		if (_selectionOutlinePass != nullptr && GCVarSelectionOutline.Get() != 0)
 		{
-			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, selectionPackets, view);
+			const VisBufferSelectionMask visMask{ MakeVisBufferSelectionMask(ctx) };
+			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, selectionPackets, view, &visMask);
 		}
 
 		// ---- トランスフォームギズモ: Update(ホバー/ドラッグ解決)+ ハンドル描画を LDR の最前面へ。 ----
@@ -177,8 +221,9 @@ namespace zen
 		const ExposureSettings viewExposure{ ctx.view.Settings().exposure };
 		if (viewExposure.mode == ExposureMode::Manual)
 		{
-			// EV100 → 線形露出。AutoExposurePass と同じ定式化(exposure = 1 / (1.2 · 2^EV100))。
-			result.manualExposure = 1.0f / (1.2f * std::exp2(viewExposure.manualEV100));
+			// **物理 EV100** で書かれた設定値なので、自動露出と同じく計測空間へ落としてから露出へ。
+			// 変換も自動露出と同じ ExposureFromEv100(middleGray 基準)を通す = Auto/Manual が一致する。
+			result.manualExposure = ExposureFromEv100(PhysicalEv100ToMeasurement(viewExposure.manualEV100));
 			return result;
 		}
 		if (GCVarAutoExposure.Get() == 0)
@@ -187,7 +232,9 @@ namespace zen
 		}
 		AutoExposureSettings settings{ _autoExposurePass->Settings() };
 		settings.exposureCompensation = GCVarExposureCompensation.Get();
-		result.autoState = _autoExposurePass->AddPasses(ctx.graph, sceneColorIn, ctx.width, ctx.height, ctx.state.autoExposure, settings);
+		// カメラカット/シーン差し替え(履歴世代の変化)では適応をやり直す(色履歴と同じ世代で一括無効化)。
+		ctx.state.ResetAutoExposureIfEpochChanged(ctx.view.TemporalEpoch());
+		result.autoState = _autoExposurePass->AddPasses(ctx.graph, sceneColorIn, ctx.state.autoExposure, settings);
 		return result;
 	}
 
@@ -203,7 +250,8 @@ namespace zen
 		RenderView& view{ ctx.view };
 		if (_selectionOutlinePass != nullptr && GCVarSelectionOutline.Get() != 0)
 		{
-			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, selection, view);
+			const VisBufferSelectionMask visMask{ MakeVisBufferSelectionMask(ctx) };
+			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, selection, view, &visMask);
 		}
 		if (_gizmoPass != nullptr)
 		{

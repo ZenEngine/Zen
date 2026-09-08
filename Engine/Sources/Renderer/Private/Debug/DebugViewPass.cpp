@@ -1,4 +1,5 @@
 #include "DebugViewPass.h"
+#include "../Common/HzbPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -190,6 +191,9 @@ namespace zen
 				constants.ambientShIndex = ambientShSrv;
 				constants.hzbIndex = passData.hzb.IsValid() ? registry.GetSrvIndex(passData.hzb) : 0xFFFFFFFFu;
 				constants.hzbMip = hzbMip;
+				// Hi-Z は 2 冪サイズ(画面全体がその全域へ写っている)。シェーダは uv で引くのでサイズが要る。
+				constants.hzbWidth = HzbPass::HalfDimension(width);
+				constants.hzbHeight = HzbPass::HalfDimension(height);
 				constants.visBufferIndex = passData.visBuffer.IsValid() ? registry.GetSrvIndex(passData.visBuffer) : 0xFFFFFFFFu;
 				constants.meshletInstancesIndex = meshletInstancesSrv;
 				constants.countersIndex = passData.counters.IsValid() ? registry.GetSrvIndex(passData.counters) : 0xFFFFFFFFu;

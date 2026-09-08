@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnCore/Math/Vector3.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -9,19 +10,23 @@ namespace zen
 	/**
 	* 地形ノードの**ジオモーフ規則**(CPU 参照実装。Passes/TerrainVertexGen.slang が同じ規則を GPU で評価する。
 	* 単体テストが「同 LOD の隣ノード・1 段粗い隣ノードの共有辺で表示高さが一致する」「距離 = 併合距離で
-	* 子が親の表示形状と一致する」ことをこの参照実装で固定する)。
+	* 子が親の表示形状と一致する」ことをこの参照実装で固定し、GPU テストが CS の出力をこの参照と突き合わせる)。
 	*
 	* 考え方(Docs/Design/Terrain.md §3):
 	* - ノード内の頂点 (x,z)(0..256)は LOD 段 k(k=0 が自分、k=1 が親…)の格子上にあるとき「段 k の点」。
-	*   段 k の点のうち段 k+1 の格子にも乗る点(偶数)は段 k+1 へそのまま委ねる(自分では動かない)。
+	*   段 k の点のうち段 k+1 の格子にも乗る点(偶数)は**高さ**を段 k+1 へそのまま委ねる(自分では動かない)。
 	*   乗らない点(奇数)は、段 k+1 の隣接 2 点(x 方向 / z 方向 / 対角 (x-s,z-s)→(x+s,z+s)。対角は共有
 	*   トポロジと Jolt に一致)の**表示高さ**の平均へ、モーフ係数 m_k で寄せる。
 	* - m_k は頂点(の生位置)とカメラの距離 d の関数: m_k = saturate((d - 0.6·E_k) / (0.4·E_k))、
 	*   E_k = 2 × (段 k のノード辺長 × lodDistanceScale) = 段 k のノードが親へ併合される距離。
 	*   段 k+1 の点の表示高さも同じ規則で再帰的に決まる(親自身もさらに祖父へモーフしている)ので、
 	*   「子が m=1 で見せる形」=「親が今この瞬間に見せる形」となり、分割/併合のどちらも形が飛ばない。
-	* - 辺の T 字接合: 隣が 1 段粗い辺(edgeLodDelta)の**段 0 の奇数点は m_0 = 1**(親の辺へ吸着)。
-	*   それ以外は規則が「位置とカメラだけの関数」なので、隣ノードがどの LOD でも共有点で同じ値になる。
+	* - **法線**は「表示中の面の法線」に寄せる: 段 k の点(偶奇を問わず)は 自段の中央差分法線(stride 2^k)を
+	*   (1-m_k) で、段 k+1 の法線評価を m_k で合成する。偶数点は高さは委ねるが法線は m_k で混ぜる
+	*   (m=0 の近景で偶数点だけ粗い法線になる縞を防ぐ)。
+	* - 辺の T 字接合: 隣が 1 段粗い辺(edgeLodDelta)の**段 0 の点は m_0 = 1**(奇数点は親の辺へ吸着、
+	*   偶数点の法線は親段の法線 = 隣ノードの表示法線と一致)。それ以外は規則が「位置とカメラだけの関数」
+	*   なので、隣ノードがどの LOD でも共有点で同じ値になる。
 	* - 段数 K = 祖先の数(ルートは 0 = モーフ無し)。GPU 実装の都合で K ≤ 4(lodCount ≤ 5 で全段)。
 	*/
 	inline constexpr float kTerrainMorphStartFraction{ 0.6f };
@@ -68,18 +73,25 @@ namespace zen
 	}
 
 	/**
-	* 表示高さ(参照実装)。fetch(x,z) は生の高さ(x,z は 0..256 の範囲に収まる。範囲外は呼ばれない)。
-	* GPU 側(TerrainVertexGen.slang EvaluateDisplayedHeight)と同じ木の走査。
+	* 表示高さと表示法線(参照実装)。
+	* - fetch(x,z) は生の高さ(x,z は 0..256。範囲外は呼ばれない)。
+	* - normalAt(x,z,stride) は段の中央差分法線(単位ベクトル。範囲外の扱い = GPU の LoadHeight と同じ clamp / 隣ノード)。
+	* GPU 側(TerrainVertexGen.slang EvaluateDisplayed)と同じ木の走査。
 	*/
-	template <class Fetch>
-	[[nodiscard]] float EvaluateTerrainDisplayedHeight(const TerrainMorphParams& p, const int32_t x, const int32_t z, Fetch&& fetch)
+	template <class Fetch, class NormalAt>
+	void EvaluateTerrainDisplayed(const TerrainMorphParams& p, const int32_t x, const int32_t z, Fetch&& fetch, NormalAt&& normalAt,
+		float& outHeight, std::array<float, 3>& outNormal)
 	{
-		struct Entry final { int32_t x, z; float w; };
+		struct Entry final { int32_t x, z; float wH, wN; };
 		Entry current[16]{};
 		Entry next[16]{};
 		uint32_t count{ 1 };
-		current[0] = Entry{ x, z, 1.0f };
-		float result{ 0.0f };
+		current[0] = Entry{ x, z, 1.0f, 1.0f };
+		float height{ 0.0f };
+		std::array<float, 3> normal{ 0.0f, 0.0f, 0.0f };
+		const auto addNormal{ [&](const std::array<float, 3>& n, float w) {
+			normal[0] += n[0] * w; normal[1] += n[1] * w; normal[2] += n[2] * w;
+		} };
 		const uint32_t levels{ (std::min)(p.levels, kTerrainMorphMaxLevels) };
 		for (uint32_t k = 0; k < levels; ++k)
 		{
@@ -90,41 +102,61 @@ namespace zen
 				const Entry e{ current[i] };
 				const bool oddX{ ((e.x >> k) & 1) != 0 };
 				const bool oddZ{ ((e.z >> k) & 1) != 0 };
-				if (!oddX && !oddZ)
-				{
-					next[nextCount++] = e; // 段 k+1 の格子点 = 委ねる
-					continue;
-				}
 				const float h{ fetch(e.x, e.z) };
 				const float m{ TerrainMorphFactor(p, k, e.x, e.z, h) };
-				result += e.w * (1.0f - m) * h;
+				addNormal(normalAt(e.x, e.z, s), e.wN * (1.0f - m));
+				if (!oddX && !oddZ)
+				{
+					next[nextCount++] = Entry{ e.x, e.z, e.wH, e.wN * m }; // 高さは段 k+1 の格子点として委ねる
+					continue;
+				}
+				height += e.wH * (1.0f - m) * h;
 				if (m > 0.0f)
 				{
-					const float w{ 0.5f * e.w * m };
+					const float wH{ 0.5f * e.wH * m };
+					const float wN{ 0.5f * e.wN * m };
 					if (oddX && oddZ)
 					{
-						next[nextCount++] = Entry{ e.x - s, e.z - s, w };
-						next[nextCount++] = Entry{ e.x + s, e.z + s, w };
+						next[nextCount++] = Entry{ e.x - s, e.z - s, wH, wN };
+						next[nextCount++] = Entry{ e.x + s, e.z + s, wH, wN };
 					}
 					else if (oddX)
 					{
-						next[nextCount++] = Entry{ e.x - s, e.z, w };
-						next[nextCount++] = Entry{ e.x + s, e.z, w };
+						next[nextCount++] = Entry{ e.x - s, e.z, wH, wN };
+						next[nextCount++] = Entry{ e.x + s, e.z, wH, wN };
 					}
 					else
 					{
-						next[nextCount++] = Entry{ e.x, e.z - s, w };
-						next[nextCount++] = Entry{ e.x, e.z + s, w };
+						next[nextCount++] = Entry{ e.x, e.z - s, wH, wN };
+						next[nextCount++] = Entry{ e.x, e.z + s, wH, wN };
 					}
 				}
 			}
 			std::copy(next, next + nextCount, current);
 			count = nextCount;
 		}
+		const int32_t sTop{ 1 << levels };
 		for (uint32_t i = 0; i < count; ++i)
 		{
-			result += current[i].w * fetch(current[i].x, current[i].z);
+			height += current[i].wH * fetch(current[i].x, current[i].z);
+			addNormal(normalAt(current[i].x, current[i].z, sTop), current[i].wN);
 		}
-		return result;
+		const float len{ std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]) };
+		if (len > 0.0f)
+		{
+			normal[0] /= len; normal[1] /= len; normal[2] /= len;
+		}
+		outHeight = height;
+		outNormal = normal;
+	}
+
+	/** 高さだけの参照実装(法線を使わないテスト用)。 */
+	template <class Fetch>
+	[[nodiscard]] float EvaluateTerrainDisplayedHeight(const TerrainMorphParams& p, const int32_t x, const int32_t z, Fetch&& fetch)
+	{
+		float height{ 0.0f };
+		std::array<float, 3> normal{};
+		EvaluateTerrainDisplayed(p, x, z, fetch, [](int32_t, int32_t, int32_t) { return std::array<float, 3>{ 0.0f, 1.0f, 0.0f }; }, height, normal);
+		return height;
 	}
 }

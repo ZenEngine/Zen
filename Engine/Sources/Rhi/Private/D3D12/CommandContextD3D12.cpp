@@ -77,6 +77,27 @@ namespace zen::rhi
 		return allocator;
 	}
 
+	void CommandContextD3D12::RestoreGlobalBindings()
+	{
+		ZEN_EXPECTS(_isOpen);
+		if (_queueType == CommandQueueType::Copy)
+		{
+			return;
+		}
+		ID3D12DescriptorHeap* heaps[]
+		{
+			_device.GetBindlessResourceHeap().GetHeap(),
+			_device.GetBindlessSamplerHeap().GetHeap()
+		};
+		_commandList->SetDescriptorHeaps(2, heaps);
+		_commandList->SetComputeRootSignature(_device.GetGlobalRootSignature());
+		if (_queueType == CommandQueueType::Graphics)
+		{
+			_commandList->SetGraphicsRootSignature(_device.GetGlobalRootSignature());
+		}
+		_currentPipelineIsCompute = false; // PSO は外部が差し替えた。次の SetPipeline が張り直す
+	}
+
 	void CommandContextD3D12::SetPipeline(PipelineHandle pipeline)
 	{
 		const PipelineSlotD3D12& slot{ _device.GetPipelineSlot(pipeline) };
@@ -160,12 +181,20 @@ namespace zen::rhi
 		if (info.depthStencil.texture.IsValid())
 		{
 			const TextureSlotD3D12& slot{ _device.GetTextureSlot(info.depthStencil.texture) };
+			const auto isClear = [](DepthStencilTargetAction action)
+			{
+				return action == DepthStencilTargetAction::Clear_Store || action == DepthStencilTargetAction::Clear_DontStore;
+			};
+			// ステンシルの load/store はステンシルを持つフォーマットでだけ意味を持つ(それ以外は無視)。
+			const bool hasStencil{ IsStencilFormat(slot.desc.format) };
+			const bool clearDepth{ isClear(info.depthStencil.depthAction) };
+			const bool clearStencil{ hasStencil && isClear(info.depthStencil.stencilAction) };
+
 			if (info.depthStencil.readOnly)
 			{
-				// 読み取り専用 DSV(D3D12_DSV_FLAG_READ_ONLY_DEPTH)。リソース状態 DEPTH_READ と整合する。
+				// 読み取り専用 DSV(READ_ONLY_DEPTH [+ READ_ONLY_STENCIL])。DEPTH_STENCIL_READ レイアウトと整合する。
 				// クリアは書き込みなので readOnly と両立しない(呼び出し側の宣言ミス)。
-				ZEN_EXPECTS(info.depthStencil.depthAction != DepthStencilTargetAction::Clear_Store
-					&& info.depthStencil.depthAction != DepthStencilTargetAction::Clear_DontStore);
+				ZEN_EXPECTS(!clearDepth && !clearStencil);
 				ZEN_EXPECTS(!slot.readOnlyDsvs.empty());
 			}
 			else
@@ -179,19 +208,23 @@ namespace zen::rhi
 			width = (std::max)(1u, slot.desc.width >> info.depthStencil.mipLevel);
 			height = (std::max)(1u, slot.desc.height >> info.depthStencil.mipLevel);
 
-			switch (info.depthStencil.depthAction)
+			if (clearDepth || clearStencil)
 			{
-			case DepthStencilTargetAction::Clear_Store:
-			case DepthStencilTargetAction::Clear_DontStore:
+				D3D12_CLEAR_FLAGS clearFlags{};
+				if (clearDepth)
+				{
+					clearFlags |= D3D12_CLEAR_FLAG_DEPTH;
+				}
+				if (clearStencil)
+				{
+					clearFlags |= D3D12_CLEAR_FLAG_STENCIL;
+				}
 				_commandList->ClearDepthStencilView(
 					dsv,
-					D3D12_CLEAR_FLAG_DEPTH,
+					clearFlags,
 					info.depthStencil.clearDepth,
 					info.depthStencil.clearStencil,
 					0, nullptr);
-				break;
-			default:
-				break;
 			}
 		}
 
@@ -456,58 +489,27 @@ namespace zen::rhi
 			sizeInBytes);
 	}
 
+	namespace
+	{
+		/** サブリソース(mip × 1 スライス)全域を表す領域。全域版コピーは region 版へ委譲する(コピー経路は 1 本)。 */
+		[[nodiscard]] TextureCopyRegion WholeSubresource(uint32_t mipLevel, uint32_t arraySlice)
+		{
+			TextureCopyRegion region{};
+			region.mipLevel = static_cast<uint8_t>(mipLevel);
+			region.firstSlice = static_cast<uint16_t>(arraySlice);
+			region.sliceCount = 1;
+			return region;
+		}
+	}
+
 	void CommandContextD3D12::CopyBufferToTexture(TextureHandle dst, uint32_t mipLevel, uint32_t arraySlice, BufferHandle src, uint64_t srcOffset)
 	{
-		const TextureSlotD3D12& dstSlot{ _device.GetTextureSlot(dst) };
-		ID3D12Resource* dstResource{ dstSlot.resource.Get() };
-
-		const uint32_t subresourceIndex{ mipLevel + arraySlice * dstSlot.desc.numMipLevels };
-
-		const D3D12_RESOURCE_DESC resourceDesc{ dstResource->GetDesc() };
-		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-		_device.GetD3D12Device()->GetCopyableFootprints(&resourceDesc, subresourceIndex, 1, srcOffset, &footprint, nullptr, nullptr, nullptr);
-
-		const D3D12_TEXTURE_COPY_LOCATION dstLocation
-		{
-			.pResource = dstResource,
-			.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-			.SubresourceIndex = subresourceIndex
-		};
-		const D3D12_TEXTURE_COPY_LOCATION srcLocation
-		{
-			.pResource = _device.GetBufferSlot(src).resource.Get(),
-			.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-			.PlacedFootprint = footprint
-		};
-
-		_commandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+		CopyBufferToTexture(dst, WholeSubresource(mipLevel, arraySlice), src, srcOffset);
 	}
 
 	void CommandContextD3D12::CopyTextureToBuffer(BufferHandle dst, uint64_t dstOffset, TextureHandle src, uint32_t mipLevel, uint32_t arraySlice)
 	{
-		const TextureSlotD3D12& srcSlot{ _device.GetTextureSlot(src) };
-		ID3D12Resource* srcResource{ srcSlot.resource.Get() };
-
-		const uint32_t subresourceIndex{ mipLevel + arraySlice * srcSlot.desc.numMipLevels };
-
-		const D3D12_RESOURCE_DESC resourceDesc{ srcResource->GetDesc() };
-		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-		_device.GetD3D12Device()->GetCopyableFootprints(&resourceDesc, subresourceIndex, 1, dstOffset, &footprint, nullptr, nullptr, nullptr);
-
-		const D3D12_TEXTURE_COPY_LOCATION dstLocation
-		{
-			.pResource = _device.GetBufferSlot(dst).resource.Get(),
-			.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-			.PlacedFootprint = footprint
-		};
-		const D3D12_TEXTURE_COPY_LOCATION srcLocation
-		{
-			.pResource = srcResource,
-			.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-			.SubresourceIndex = subresourceIndex
-		};
-
-		_commandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+		CopyTextureToBuffer(dst, dstOffset, src, WholeSubresource(mipLevel, arraySlice));
 	}
 
 	void CommandContextD3D12::CopyTexture(TextureHandle dst, TextureHandle src)
@@ -515,6 +517,151 @@ namespace zen::rhi
 		_commandList->CopyResource(
 			_device.GetTextureSlot(dst).resource.Get(),
 			_device.GetTextureSlot(src).resource.Get());
+	}
+
+	//----------------------------------------------------------------------
+	// 部分領域コピー
+	//----------------------------------------------------------------------
+
+	namespace
+	{
+		/** 領域がブロック境界・mip 範囲に収まっているかの検証(デバッグ)。 */
+		void ValidateCopyRegion(const TextureDesc& desc, const ResolvedTextureCopyRegion& region)
+		{
+			const TextureFormatInfo info{ GetTextureFormatInfo(desc.format) };
+			const TextureMipExtent mip{ GetTextureMipExtent(desc, region.mipLevel) };
+			ZEN_EXPECTS(region.mipLevel < desc.numMipLevels);
+			ZEN_EXPECTS(region.x % info.blockWidth == 0 && region.y % info.blockHeight == 0);
+			ZEN_EXPECTS(region.width > 0 && region.height > 0 && region.depth > 0);
+			ZEN_EXPECTS(region.x + region.width <= mip.width);
+			ZEN_EXPECTS(region.y + region.height <= mip.height);
+			ZEN_EXPECTS(region.z + region.depth <= mip.depth);
+			ZEN_EXPECTS(region.firstSlice + region.sliceCount <= mip.arraySize);
+			(void)info; (void)mip;
+		}
+
+		/** 1 スライス分のバッファ側 footprint(領域寸法・256 整列ピッチ)。 */
+		[[nodiscard]] D3D12_PLACED_SUBRESOURCE_FOOTPRINT MakeRegionFootprint(
+			ID3D12Resource* texture, const ResolvedTextureCopyRegion& region, const TextureUploadLayout& layout, uint64_t bufferOffset)
+		{
+			return D3D12_PLACED_SUBRESOURCE_FOOTPRINT
+			{
+				.Offset = bufferOffset,
+				.Footprint =
+				{
+					// フットプリントのフォーマットはリソースの(深度なら Typeless の)ものを使う。
+					.Format = texture->GetDesc().Format,
+					.Width = region.width,
+					.Height = region.height,
+					.Depth = region.depth,
+					.RowPitch = layout.rowPitchInBytes
+				}
+			};
+		}
+	}
+
+	void CommandContextD3D12::CopyBufferToTexture(TextureHandle dst, const TextureCopyRegion& dstRegion, BufferHandle src, uint64_t srcOffset)
+	{
+		const TextureSlotD3D12& dstSlot{ _device.GetTextureSlot(dst) };
+		const ResolvedTextureCopyRegion region{ ResolveTextureCopyRegion(dstSlot.desc, dstRegion) };
+		ValidateCopyRegion(dstSlot.desc, region);
+		ZEN_EXPECTS(srcOffset % TexturePlacementAlignment == 0);
+
+		const TextureUploadLayout layout{ ComputeTextureUploadLayout(dstSlot.desc.format, region.width, region.height, region.depth, region.sliceCount) };
+		ID3D12Resource* dstResource{ dstSlot.resource.Get() };
+		ID3D12Resource* srcResource{ _device.GetBufferSlot(src).resource.Get() };
+
+		for (uint32_t i{ 0 }; i < region.sliceCount; ++i)
+		{
+			const D3D12_TEXTURE_COPY_LOCATION dstLocation
+			{
+				.pResource = dstResource,
+				.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+				.SubresourceIndex = region.mipLevel + (region.firstSlice + i) * dstSlot.desc.numMipLevels
+			};
+			const D3D12_TEXTURE_COPY_LOCATION srcLocation
+			{
+				.pResource = srcResource,
+				.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+				.PlacedFootprint = MakeRegionFootprint(dstResource, region, layout, srcOffset + i * layout.slicePitchInBytes)
+			};
+			_commandList->CopyTextureRegion(&dstLocation, region.x, region.y, region.z, &srcLocation, nullptr);
+		}
+	}
+
+	void CommandContextD3D12::CopyTextureToBuffer(BufferHandle dst, uint64_t dstOffset, TextureHandle src, const TextureCopyRegion& srcRegion)
+	{
+		const TextureSlotD3D12& srcSlot{ _device.GetTextureSlot(src) };
+		const ResolvedTextureCopyRegion region{ ResolveTextureCopyRegion(srcSlot.desc, srcRegion) };
+		ValidateCopyRegion(srcSlot.desc, region);
+		ZEN_EXPECTS(dstOffset % TexturePlacementAlignment == 0);
+
+		const TextureUploadLayout layout{ ComputeTextureUploadLayout(srcSlot.desc.format, region.width, region.height, region.depth, region.sliceCount) };
+		ID3D12Resource* srcResource{ srcSlot.resource.Get() };
+		ID3D12Resource* dstResource{ _device.GetBufferSlot(dst).resource.Get() };
+
+		const D3D12_BOX box
+		{
+			.left = region.x, .top = region.y, .front = region.z,
+			.right = region.x + region.width, .bottom = region.y + region.height, .back = region.z + region.depth
+		};
+		for (uint32_t i{ 0 }; i < region.sliceCount; ++i)
+		{
+			const D3D12_TEXTURE_COPY_LOCATION dstLocation
+			{
+				.pResource = dstResource,
+				.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+				.PlacedFootprint = MakeRegionFootprint(srcResource, region, layout, dstOffset + i * layout.slicePitchInBytes)
+			};
+			const D3D12_TEXTURE_COPY_LOCATION srcLocation
+			{
+				.pResource = srcResource,
+				.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+				.SubresourceIndex = region.mipLevel + (region.firstSlice + i) * srcSlot.desc.numMipLevels
+			};
+			_commandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, &box);
+		}
+	}
+
+	void CommandContextD3D12::CopyTextureRegion(TextureHandle dst, const TextureCopyRegion& dstRegion, TextureHandle src, const TextureCopyRegion& srcRegion)
+	{
+		const TextureSlotD3D12& dstSlot{ _device.GetTextureSlot(dst) };
+		const TextureSlotD3D12& srcSlot{ _device.GetTextureSlot(src) };
+		ZEN_EXPECTS(dstSlot.desc.format == srcSlot.desc.format);
+
+		const ResolvedTextureCopyRegion source{ ResolveTextureCopyRegion(srcSlot.desc, srcRegion) };
+		ValidateCopyRegion(srcSlot.desc, source);
+
+		// 転送先は配置(mip / firstSlice / xyz)だけを使い、寸法と slice 数は転送元に揃える。
+		TextureCopyRegion dstPlacement{ dstRegion };
+		dstPlacement.width = source.width;
+		dstPlacement.height = source.height;
+		dstPlacement.depth = source.depth;
+		dstPlacement.sliceCount = static_cast<uint16_t>(source.sliceCount);
+		const ResolvedTextureCopyRegion destination{ ResolveTextureCopyRegion(dstSlot.desc, dstPlacement) };
+		ValidateCopyRegion(dstSlot.desc, destination);
+
+		const D3D12_BOX box
+		{
+			.left = source.x, .top = source.y, .front = source.z,
+			.right = source.x + source.width, .bottom = source.y + source.height, .back = source.z + source.depth
+		};
+		for (uint32_t i{ 0 }; i < source.sliceCount; ++i)
+		{
+			const D3D12_TEXTURE_COPY_LOCATION dstLocation
+			{
+				.pResource = dstSlot.resource.Get(),
+				.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+				.SubresourceIndex = destination.mipLevel + (destination.firstSlice + i) * dstSlot.desc.numMipLevels
+			};
+			const D3D12_TEXTURE_COPY_LOCATION srcLocation
+			{
+				.pResource = srcSlot.resource.Get(),
+				.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+				.SubresourceIndex = source.mipLevel + (source.firstSlice + i) * srcSlot.desc.numMipLevels
+			};
+			_commandList->CopyTextureRegion(&dstLocation, destination.x, destination.y, destination.z, &srcLocation, &box);
+		}
 	}
 
 	void CommandContextD3D12::BeginEvent(const char8_t* name)

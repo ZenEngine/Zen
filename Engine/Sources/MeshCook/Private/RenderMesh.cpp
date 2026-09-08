@@ -422,10 +422,12 @@ namespace zen
 			product.complexIndexCount = static_cast<uint32_t>(mesh.complexIndices.size());
 			product.complexPositionChunk = 6;
 			product.complexIndexChunk = 7;
+			product.foliageVertexCount = static_cast<uint32_t>(mesh.foliageVertices.size());
+			product.foliageChunk = 8;
 		}
 		const std::vector<std::byte> payloadBytes{ builder.Finish() };
 		const Span<const std::byte> payload{ payloadBytes.data(), payloadBytes.size() };
-		const Span<const std::byte> bulks[8]{
+		const Span<const std::byte> bulks[9]{
 			{ reinterpret_cast<const std::byte*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(StaticMeshVertex) },
 			{ reinterpret_cast<const std::byte*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t) },
 			{ reinterpret_cast<const std::byte*>(mesh.meshlets.data()), mesh.meshlets.size() * sizeof(StaticMeshMeshlet) },
@@ -434,13 +436,14 @@ namespace zen
 			{ reinterpret_cast<const std::byte*>(mesh.meshletCullInfo.data()), mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo) },
 			{ reinterpret_cast<const std::byte*>(mesh.complexPositions.data()), mesh.complexPositions.size() * sizeof(CollisionHullPoint) },
 			{ reinterpret_cast<const std::byte*>(mesh.complexIndices.data()), mesh.complexIndices.size() * sizeof(uint32_t) },
+			{ reinterpret_cast<const std::byte*>(mesh.foliageVertices.data()), mesh.foliageVertices.size() * sizeof(FoliageVertexData) },
 		};
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
 		header.assetTypeId = kStaticMeshAssetTypeId;
 		header.schemaVersion = ProductTraits<MeshProduct>::kVersion; // version スロット=ProductVersion(診断用)
-		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, 8 });
+		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, 9 });
 	}
 
 	RenderMeshView RenderMeshData::View() const noexcept
@@ -456,6 +459,7 @@ namespace zen
 		view.meshletTriangles = Span<const uint32_t>{ meshletTriangles.data(), meshletTriangles.size() };
 		view.meshletLods = Span<const StaticMeshMeshletLod>{ meshletLods.data(), meshletLods.size() };
 		view.meshletCullInfo = Span<const MeshletCullInfo>{ meshletCullInfo.data(), meshletCullInfo.size() };
+		view.foliage = Span<const FoliageVertexData>{ foliageVertices.data(), foliageVertices.size() };
 		view.defaultMaterials = Span<const Guid>{ defaultMaterials.data(), defaultMaterials.size() };
 		view.collisionHulls = Span<const CollisionHullRange>{ collisionHulls.data(), collisionHulls.size() };
 		view.collisionHullPoints =
@@ -477,6 +481,9 @@ namespace zen
 		view.meshletVertices = {};
 		view.meshletTriangles = {};
 		view.meshletCullInfo = {};
+		view.foliage = {};
+		bulk[8].clear();
+		bulk[8].shrink_to_fit();
 		for (size_t i{ 0 }; i < 6; ++i)
 		{
 			bulk[i].clear();
@@ -615,6 +622,15 @@ namespace zen
 				|| !ReadBulkSpan(path, header, product.complexIndexChunk, product.complexIndexCount, outMesh.bulk[7], view.complexIndices))
 			{
 				return false;
+			}
+			// 植生頂点ストリーム(集合体 cook のみ非空。頂点数と一致しないものは無視 = 風なし)。
+			if (!ReadBulkSpan(path, header, product.foliageChunk, product.foliageVertexCount, outMesh.bulk[8], view.foliage))
+			{
+				return false;
+			}
+			if (view.foliage.size() != view.vertices.size())
+			{
+				view.foliage = {};
 			}
 			return true;
 		}

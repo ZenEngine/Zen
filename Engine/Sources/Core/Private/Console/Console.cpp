@@ -33,6 +33,11 @@ namespace zen
 		ConsoleRegistry::Get().RegisterCVar(this);
 	}
 
+	ICVar::~ICVar()
+	{
+		ConsoleRegistry::Get().UnregisterCVar(this);
+	}
+
 	//----------------------------------------------------------------------
 	// TCVar<T>
 	//----------------------------------------------------------------------
@@ -122,12 +127,20 @@ namespace zen
 		ConsoleRegistry::Get().RegisterCommand(this);
 	}
 
+	ConsoleCommand::~ConsoleCommand()
+	{
+		ConsoleRegistry::Get().UnregisterCommand(this);
+	}
+
 	//----------------------------------------------------------------------
 	// ConsoleRegistry
 	//----------------------------------------------------------------------
 
 	ConsoleRegistry& ConsoleRegistry::Get()
 	{
+		// 最初の CVar/コマンドのコンストラクタ内で生成される = その後に構築される全オブジェクトより後に
+		// 破棄される(同一モジュール内の静的破棄は構築の逆順)。他 DLL の静的 CVar は、その DLL の
+		// アンロード時(Core より先)にデストラクタで登録解除される。
 		static ConsoleRegistry s_instance{};
 		return s_instance;
 	}
@@ -140,6 +153,30 @@ namespace zen
 	void ConsoleRegistry::RegisterCommand(ConsoleCommand* command)
 	{
 		_commands.push_back(command);
+	}
+
+	namespace
+	{
+		template<typename T>
+		void EraseRegistration(std::vector<T*>& registry, T* object)
+		{
+			// 登録順(静的初期化順)を保つため swap-remove ではなく erase。登録数は小さく、解除は稀。
+			const auto it{ std::find(registry.begin(), registry.end(), object) };
+			if (it != registry.end())
+			{
+				registry.erase(it);
+			}
+		}
+	}
+
+	void ConsoleRegistry::UnregisterCVar(ICVar* cvar)
+	{
+		EraseRegistration(_cvars, cvar);
+	}
+
+	void ConsoleRegistry::UnregisterCommand(ConsoleCommand* command)
+	{
+		EraseRegistration(_commands, command);
 	}
 
 	ICVar* ConsoleRegistry::FindCVar(StringView name) const

@@ -5,7 +5,6 @@
 #include "VelocityNode.h"
 #include "SsrNode.h"
 
-#include "../../Post/TaaPass.h"
 #include "../../Post/BloomPass.h"
 #include "../../Post/DepthOfFieldPass.h"
 #include "../../Post/MotionBlurPass.h"
@@ -32,7 +31,7 @@ namespace zen
 {
 	void PostProcessNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		builder.Phase(RenderPhase::BeforePostProcess, 0)
+		builder.Phase(RenderPhase::BeforePostProcess, 10) // Taa(priority 0)の後
 			.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<DrawListsProduct>().Requires<MeshletCullProduct>()
 			.Optional<SsrProduct>().Optional<ThinLayerProduct>().Optional<PathTracerStateProduct>()
 			.Modifies<SceneColorProduct>().ModifiesIfPresent<VelocityProduct>();
@@ -41,7 +40,6 @@ namespace zen
 	PostProcessNode::PostProcessNode(const RenderPipelineBuildContext& context)
 		: _device{ context.device }
 	{
-		_taaPass = std::make_unique<TaaPass>(context.device, context.shaders, context.psoCache);
 		_bloomPass = std::make_unique<BloomPass>(context.device, context.shaders, context.psoCache);
 		_depthOfFieldPass = std::make_unique<DepthOfFieldPass>(context.device, context.shaders, context.psoCache);
 		_motionBlurPass = std::make_unique<MotionBlurPass>(context.device, context.shaders, context.psoCache);
@@ -72,20 +70,7 @@ namespace zen
 		const Span<const DrawPacket> velocityPackets{ drawLists.velocity };
 		MeshletVelocityDraw meshletVelocityDraw{ meshletCullProduct.velocityDraw };
 
-		// ---- TAA(r.TAA): 雲合成後の HDR へ履歴を蓄積(トーンマップ前=線形色で蓄積が正道)。 ----
-		// velocity は動的メッシュのみ描き、静的ピクセルは resolve 内のカメラ再投影がカバーする。
-		// ジッタの注入と PerView(prevViewProj/jitter)は ViewportRenderer の責務(ここは消費のみ)。
-		// パストレーサ有効時はスキップ(蓄積が AA を担う。IsTaaEnabled も false になりジッタ注入も止まる)。
-		if (!pathTracerActive && GetAaMode() == AaMode::Taa)
-		{
-			// velocity は AddVelocityPass(水パスの前)で作成済み。未作成(経路差)ならここで作る。
-			if (!velocityProduct.IsValid())
-			{
-				ctx.Write<VelocityProduct>(velocityPass->AddPass(graph, sceneDepth, velocityPackets, view,
-					meshletVelocityDraw.capacity > 0 ? &meshletVelocityDraw : nullptr));
-			}
-			sceneColor = _taaPass->AddPass(graph, sceneColor, sceneDepth, velocityProduct, view, ctx.state.taaHistory);
-			}
+		// ---- TAA は TaaNode(直前のノード)。ここは TAA 後の HDR を受け取る。 ----
 
 		// ---- SSR の色履歴(翌フレームの反射ソース): TAA 後・**Bloom 前**の HDR を取る。Bloom 後だと反射に
 		//      乗ったブルームが翌フレームの Bloom で再びにじみ、反射面でエネルギーが二重加算される。 ----

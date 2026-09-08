@@ -118,7 +118,7 @@ namespace zen
 		volumeDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		volumeDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle material{ graph.CreateTexture(u8"VolumetricFogMaterial", volumeDesc) };
-		const HistoryTextureHandles scatterHistory{ ctx.state.fogHistory.Import(graph, volumeDesc, view.FrameIndex()) };
+		const HistoryTextureHandles scatterHistory{ ctx.state.fogHistory.Import(graph, volumeDesc, view.HistoryKey()) };
 		constexpr rhi::PipelineAccess kIntegratedSteady{ rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::SrvPixel };
 		const rhi::TextureHandle integratedTexture{ _volumetricFogPass->IntegratedTexture(ctx.state) };
 		const RGTextureHandle integrated{ graph.ImportTexture(u8"VolumetricFogIntegrated", integratedTexture,

@@ -8,6 +8,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderViewState.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
+#include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
@@ -21,6 +22,9 @@
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h> // gViewParamsCB(PerView 定数のミラー)
 #include <gtest/gtest.h>
 #include <cstdint>
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -38,6 +42,7 @@ namespace zen::test
 		{
 			uint64_t id{ 1 };
 			ViewMode mode{ ViewMode::Lit };
+			float renderScale{ 1.0f }; // 内部解像度 / 出力解像度(1 未満 = Output のフォールバックアップスケール + 深度リサンプルを通る)
 		};
 	}
 
@@ -70,6 +75,15 @@ namespace zen::test
 			sun.direction[1] = -0.8f;
 			sun.direction[2] = 0.5f;
 			(void)scene.GetDirectionalLightFeature().AcquireLight(sun, false);
+			// 球面積光源(sourceRadius > 0)の鏡面経路(代表点 + エネルギー正規化)も同居させる。
+			GpuPointLight bulb{};
+			bulb.intensity = 50.0f;
+			bulb.position[0] = 0.5f;
+			bulb.position[1] = 1.5f;
+			bulb.position[2] = 0.0f;
+			bulb.radius = 8.0f;
+			bulb.sourceRadius = 0.2f;
+			(void)scene.GetPointLightFeature().AcquireLight(bulb, false);
 
 			constexpr uint32_t kWidth{ 256 };
 			constexpr uint32_t kHeight{ 144 };
@@ -88,7 +102,11 @@ namespace zen::test
 				{ { 1, ViewMode::Wireframe }, { 2, ViewMode::Lit } },          // Wireframe が先 = PrepareScene の実行者が Wireframe viewport
 				{ { 2, ViewMode::Lit }, { 1, ViewMode::Wireframe } },          // 逆順
 				{ { 1, ViewMode::WorldNormal }, { 2, ViewMode::Lit }, { 3, ViewMode::Wireframe } },
+				{ { 1, ViewMode::Lit, 0.5f } },                                // 内部解像度 1/2(アップスケーラ不在 = フォールバック)
+				{ { 1, ViewMode::Lit, 0.5f }, { 2, ViewMode::Lit, 1.0f } },   // 同一フレームで比率の違う 2 viewport
+				{ { 1, ViewMode::Lit, 0.75f } },                               // 非整数比 + 履歴のリサイズ
 			};
+			std::atomic<uint32_t> outputSizeMismatches{ 0 };
 			std::vector<uint32_t> violationsPerFrame{};
 			rhi::SyncPoint lastSync{};
 			uint32_t frameIndex{ 0 };
@@ -104,7 +122,10 @@ namespace zen::test
 				for (const ViewportSpec& spec : frame)
 				{
 					RenderView& view{ views.emplace_back() };
-					view.SetDimensions(kWidth, kHeight);
+					const uint32_t renderWidth{ (std::max)(1u, static_cast<uint32_t>(kWidth * spec.renderScale)) };
+					const uint32_t renderHeight{ (std::max)(1u, static_cast<uint32_t>(kHeight * spec.renderScale)) };
+					view.SetDimensions(renderWidth, renderHeight);
+					view.SetOutputDimensions(kWidth, kHeight);
 					view.SetViewTransforms(worldToView, viewToClip);
 					view.SetViewId(spec.id);
 					view.SetNearPlane(0.1f);
@@ -136,17 +157,29 @@ namespace zen::test
 					EXPECT_FALSE(pipeline.HasValidationErrors());
 				}
 				// 出力を読む側が無いと最終パスがカリングされるので、各 view の出力を dummy の読みで固定する。
-				struct KeepAlive final { RGTextureSRV colors[4]{}; uint32_t count{ 0 }; };
+				// ついでに最終画像が**出力解像度**であること(内部解像度 < 出力でもフォールバックで揃う)を確認する。
+				struct KeepAlive final { RGTextureSRV colors[4]{}; RGTextureHandle handles[4]{}; uint32_t count{ 0 }; };
 				graph.AddComputePass<KeepAlive>(u8"BranchKeepAlive",
 					[&](ComputePassBuilder& builder, KeepAlive& data)
 					{
 						for (const RGTextureHandle color : colors)
 						{
+							data.handles[data.count] = color;
 							data.colors[data.count++] = builder.Read(graph.CreateSRV(color), rhi::PipelineAccess::SrvCompute);
 						}
 						builder.SideEffect(); // 出力を持たない読み手(カリングされないよう副作用扱い)
 					},
-					[](const RenderGraphRegistry&, const KeepAlive&, rhi::CommandContext&) {});
+					[&outputSizeMismatches](const RenderGraphRegistry& registry, const KeepAlive& data, rhi::CommandContext&)
+					{
+						for (uint32_t i = 0; i < data.count; ++i)
+						{
+							const rhi::TextureDesc& desc{ registry.GetTextureDesc(data.handles[i]) };
+							if (desc.width != kWidth || desc.height != kHeight)
+							{
+								++outputSizeMismatches;
+							}
+						}
+					});
 				graph.Compile();
 				lastSync = graph.Execute();
 				system.GetDevice().EndFrame();
@@ -154,6 +187,7 @@ namespace zen::test
 			}
 			system.GetDevice().WaitCpu(lastSync);
 			system.GetDevice().WaitIdle();
+			EXPECT_EQ(outputSizeMismatches.load(), 0u) << "最終画像は常に出力解像度";
 
 			for (const uint64_t id : { 1u, 2u, 3u })
 			{
@@ -165,7 +199,11 @@ namespace zen::test
 			for (const String& message : system.GetDevice().DrainValidationMessages())
 			{
 				const char* text{ AsChar(message.c_str()) };
-				if (std::strstr(text, "WARNING") != nullptr) { continue; }
+				if (std::strstr(text, "WARNING") != nullptr)
+				{
+					std::printf("[branch] D3D12 warning: %s\n", text); // 情報(失敗にはしない。内容は目視で切り分ける)
+					continue;
+				}
 				ADD_FAILURE() << text;
 			}
 		}

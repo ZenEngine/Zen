@@ -57,6 +57,10 @@ namespace Zen
             base.ConfigureWin64(conf, target);
             conf.Options.Add(Options.Vc.Linker.SubSystem.Windows);
 
+            // XeSS 超解像プラグイン(Windows/D3D12 専用)。Launcher が ModuleManager::LoadModule(u8"XessUpscaler") で起動する。
+            // 既定はオフ(r.XeSS=0)なのでリンクするだけでは何も変わらない。
+            conf.AddPrivateDependency<XessUpscalerProject>(target);
+
             // 静的自己登録(CVar/ConsoleCommand/TypeRegistry)の whole-archive はここでは書かない:
             // CommonProject.PostLink() が「EXE がリンクするファーストパーティ static lib は常に whole-archive」
             // を全 EXE(テスト含む)へ一律適用する(手書きリストの二重管理は廃止)。

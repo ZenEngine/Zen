@@ -230,9 +230,9 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
         s.metallic = rm.y;
         if (albedoTexRef != kInvalidIndex)
         {
-            // 上位 2bit はアドレスモード(ZenMaterial.slang と同じ詰め方)。SRV index に混ぜたまま
-            // キャストすると Clamp/Mirror 材質で 0x40000000 ずれた不正 descriptor を読む。
-            const uint albedoTexIndex = albedoTexRef & 0x3FFFFFFFu;
+            // 上位 8bit はサンプラ index(ZenMaterial.slang / MaterialTextureRef.h と同じ詰め方)。SRV index に
+            // 混ぜたままキャストすると不正 descriptor を読むので下位 24bit だけ使う(RT 側は固定サンプラ)。
+            const uint albedoTexIndex = albedoTexRef & 0x00FFFFFFu;
             DescriptorHandle<Texture2D<float4>> texHandle = (DescriptorHandle<Texture2D<float4>>)albedoTexIndex;
             Texture2D<float4> albedoTex = texHandle;
             s.albedo *= albedoTex.SampleLevel(gPtLinearWrap, uv, 0.0).rgb;

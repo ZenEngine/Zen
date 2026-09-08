@@ -66,6 +66,7 @@ namespace zen
 			_buffer = _device.CreateBuffer(desc);
 			_capacityBytes = newCapacity;
 			_bufferAccess = rhi::PipelineAccess::Undefined; // 新規バッファ = 未使用
+			_trackedGraphId = 0;                             // 旧バッファの追跡は無効(同一グラフ内で再生成しても再 import)
 			fullUpload = true;
 		}
 
@@ -94,11 +95,8 @@ namespace zen
 		std::memcpy(_device.GetMappedAddress(staging.buffer), _blob.data() + dstOffset, bytes);
 		_uploadedBytes = _blob.size();
 
-		// ---- copy パス。永続バッファを import し、CopyDst 宣言で前後の読みと順序づける
-		//      (エピローグが finalAccess = 読み側アクセスへ戻す。TGpuSceneArray と同じ契約)。 ----
-		const RGBufferHandle dst{ graph.ImportBuffer(u8"MaterialSystemBuffer", _buffer,
-			_device.GetBufferDesc(_buffer), _bufferAccess, kSteadyAccess) };
-		_bufferAccess = kSteadyAccess;
+		// ---- copy パス。永続バッファの追跡ハンドル(1 グラフ 1 import)へ CopyDst で書く。 ----
+		const RGBufferHandle dst{ TrackedHandle(graph) };
 		struct UploadPassData final
 		{
 			RGBufferWriteAccess dst{};
@@ -113,10 +111,52 @@ namespace zen
 			{
 				ctx.CopyBuffer(registry.GetBuffer(data.dst), dstOffset, stagingBuffer, 0, bytes);
 			});
+
+		// ---- 順序づけ専用パス。draw list 経由の読み手(多数のノードが DrawPacket の index で直読み)は
+		//      個別に Read を宣言しないため、ここで読み側アクセスを宣言して CopyDst→SRV 遷移を
+		//      copy 直後に確定させる(宣言が無いとエピローグまで遅れ、同一フレームの描画と競合する)。
+		//      SideEffect で cull されない。record は何もしない。 ----
+		struct PublishPassData final
+		{
+			RGBufferReadAccess src{};
+		};
+		graph.AddComputePass<PublishPassData>(u8"MaterialUploadPublish",
+			[&](ComputePassBuilder& builder, PublishPassData& data)
+			{
+				data.src = builder.Read(dst, kSteadyAccess);
+				builder.SideEffect();
+			},
+			[](const RenderGraphRegistry&, const PublishPassData&, rhi::CommandContext&) {});
+	}
+
+	RGBufferHandle MaterialSystem::TrackedHandle(RenderGraph& graph) const
+	{
+		if (!_buffer.IsValid())
+		{
+			return RGBufferHandle{};
+		}
+		if (_trackedGraphId != graph.Id())
+		{
+			_trackedGraphId = graph.Id();
+			_trackedHandle = graph.ImportBuffer(u8"MaterialSystemBuffer", _buffer, _device.GetBufferDesc(_buffer),
+				_bufferAccess, kSteadyAccess);
+			_bufferAccess = kSteadyAccess;
+		}
+		return _trackedHandle;
 	}
 
 	uint32_t MaterialSystem::BufferSrvIndex() const
 	{
 		return _buffer.IsValid() ? _device.GetSrvIndex(_buffer) : rhi::InvalidBindlessIndex;
+	}
+
+	uint32_t DeclareMaterialBufferRead(RenderGraphBuilder& builder, const MaterialBufferRef& ref)
+	{
+		if (!ref.IsValid())
+		{
+			return rhi::InvalidBindlessIndex;
+		}
+		(void)builder.Read(ref.handle, kSteadyAccess);
+		return ref.srvIndex;
 	}
 }

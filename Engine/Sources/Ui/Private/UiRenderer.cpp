@@ -483,6 +483,12 @@ namespace zen
 		// 追加ウィンドウ(プレビュー等)は viewport 合成だけの同一経路(窓ごとの特例パスを作らない)。
 		const bool overlay{ &window == _overlayWindow && _imgui != nullptr };
 
+		// 最小化等で 0 寸法の窓はバックバッファが無い(SwapChain::Resize(0,0) = 描画不可)。描画も提示もスキップする。
+		if (!swapChain->IsDrawable())
+		{
+			return;
+		}
+
 		// フレーム生成の先頭で待機可能スワップチェーンのゲートを待つ。
 		// これによりCPUの待ちが「Present内の不定なタイミング」からここへ集約され、ペーシングが均される。
 		// (非 waitable の追加ウィンドウでは no-op=ペーシングゲートはプロセスで 1 本)
@@ -636,7 +642,7 @@ namespace zen
 				if (viewport.Width() != item.width || viewport.Height() != item.height)
 				{
 					viewport.Resize(item.width, item.height);
-					viewportContext->History().valid = false;
+					viewportContext->InvalidateTemporalHistory();
 				}
 				const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *_renderSystem, *viewportContext) };
 				// この viewport への capture 要求は描画済みの sceneColor から取る(再描画しない)。capture pass は

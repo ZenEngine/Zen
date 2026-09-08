@@ -405,6 +405,22 @@ namespace zen
 	void RenderSceneBinder::BeginFrame(const uint64_t frameIndex, const ISkinnedPoseSource* animation,
 		const SkinnedLodView& lodView)
 	{
+		// サンプラ設定(r.Material.MaxAnisotropy)の変更: 破棄された結線を使う entity を Reloaded と同じ経路で
+		// 引き直す(ホットリロードと同形。結線を捨てるだけで済み、アセットの再ロードは無い)。
+		std::vector<Guid>& invalidated{ _invalidatedMaterialsScratch };
+		invalidated.clear();
+		_bridge.CollectMaterialSamplerChanges(invalidated);
+		if (!invalidated.empty())
+		{
+			std::vector<RenderAssetChange> changes;
+			changes.reserve(invalidated.size());
+			for (const Guid& guid : invalidated)
+			{
+				changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, guid, ResMaterial::kTypeId });
+			}
+			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+		}
+
 		RenderFrameContext frame{};
 		frame.frameIndex = frameIndex;
 		frame.animation = animation;

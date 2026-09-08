@@ -127,23 +127,51 @@ namespace zen
 		}
 		ZEN_EXPECTS(dst.IsValid());
 
-		// 密に詰まった入力行を 256B 行ピッチのステージングレイアウトへ整形する(BC 系はブロック行)。
-		const rhi::TextureUploadLayout layout{ _device.GetTextureUploadLayout(dst, mipLevel) };
-		ZEN_EXPECTS(data.size() == layout.rowSizeInBytes * layout.numRows);
+		// サブリソース全域 = 「mip × 1 スライス」の領域。初回アップロードなので遷移元は Undefined(内容破棄)。
+		rhi::TextureCopyRegion region{};
+		region.mipLevel = static_cast<uint8_t>(mipLevel);
+		region.firstSlice = static_cast<uint16_t>(arraySlice);
+		region.sliceCount = 1;
+		UploadTextureRegion(dst, region, data, rhi::PipelineAccess::Undefined);
+	}
+
+	void GpuUploadManager::UploadTextureRegion(rhi::TextureHandle dst, const rhi::TextureCopyRegion& region,
+		Span<const std::byte> data, rhi::PipelineAccess currentAccess)
+	{
+		if (data.size() == 0)
+		{
+			return;
+		}
+		ZEN_EXPECTS(dst.IsValid());
+
+		// 領域のステージングレイアウト(行ピッチ 256 / スライス間隔 512)。入力は密な行の連続。
+		const rhi::TextureDesc& desc{ _device.GetTextureDesc(dst) };
+		const rhi::ResolvedTextureCopyRegion resolved{ rhi::ResolveTextureCopyRegion(desc, region) };
+		const rhi::TextureUploadLayout layout{ _device.GetTextureUploadLayout(dst, region) };
+		const uint64_t denseSlice{ layout.rowSizeInBytes * layout.numRows * resolved.depth };
+		ZEN_EXPECTS(data.size() == denseSlice * resolved.sliceCount);
 
 		const StagingAllocation staging{ Allocate(layout.totalBytes, kTexturePlacementAlignment) };
-		for (uint32_t row{ 0 }; row < layout.numRows; ++row)
+		const std::byte* source{ data.data() };
+		for (uint32_t slice{ 0 }; slice < resolved.sliceCount; ++slice)
 		{
-			std::memcpy(staging.cpuAddress + static_cast<size_t>(row) * layout.rowPitchInBytes,
-				data.data() + static_cast<size_t>(row) * layout.rowSizeInBytes, layout.rowSizeInBytes);
+			for (uint32_t z{ 0 }; z < resolved.depth; ++z)
+			{
+				std::byte* const sliceBase{ staging.cpuAddress + slice * layout.slicePitchInBytes + z * layout.depthPitchInBytes };
+				for (uint32_t row{ 0 }; row < layout.numRows; ++row)
+				{
+					std::memcpy(sliceBase + static_cast<size_t>(row) * layout.rowPitchInBytes, source, layout.rowSizeInBytes);
+					source += layout.rowSizeInBytes;
+				}
+			}
 		}
 
 		PendingTextureCopy copy{};
 		copy.pageIndex = staging.pageIndex;
 		copy.stagingOffset = staging.offset;
 		copy.dst = dst;
-		copy.mipLevel = mipLevel;
-		copy.arraySlice = arraySlice;
+		copy.region = region;
+		copy.beforeAccess = currentAccess;
 		_pendingTextures.push_back(copy);
 	}
 
@@ -158,34 +186,48 @@ namespace zen
 
 		// テクスチャのレイアウト遷移は**テクスチャ単位で 1 回ずつ**(同一テクスチャの複数サブリソースで
 		// Undefined→CopyDst を二重に積まないよう重複排除する)。
-		std::vector<rhi::TextureHandle> uniqueTextures;
+		// 遷移元は全域アップロード(初回=Undefined で内容破棄)と部分更新(既存内容を残す=現在のアクセス)で
+		// 異なる。同一テクスチャに両方が混ざったら Undefined を優先しない(部分更新の内容を壊さない)。
+		struct TextureTransition final
+		{
+			rhi::TextureHandle texture{};
+			rhi::PipelineAccess before{ rhi::PipelineAccess::Undefined };
+		};
+		std::vector<TextureTransition> uniqueTextures;
 		for (const PendingTextureCopy& copy : _pendingTextures)
 		{
-			bool seen{ false };
-			for (const rhi::TextureHandle& handle : uniqueTextures)
+			TextureTransition* found{ nullptr };
+			for (TextureTransition& entry : uniqueTextures)
 			{
-				seen = seen || handle == copy.dst;
+				if (entry.texture == copy.dst)
+				{
+					found = &entry;
+				}
 			}
-			if (!seen)
+			if (found == nullptr)
 			{
-				uniqueTextures.push_back(copy.dst);
+				uniqueTextures.push_back(TextureTransition{ .texture = copy.dst, .before = copy.beforeAccess });
+			}
+			else if (found->before == rhi::PipelineAccess::Undefined)
+			{
+				found->before = copy.beforeAccess;
 			}
 		}
-		for (const rhi::TextureHandle& texture : uniqueTextures)
+		for (const TextureTransition& entry : uniqueTextures)
 		{
 			commandContext->TextureLayoutBarrier(rhi::TextureBarrier
-				{ .texture = texture, .before = rhi::PipelineAccess::Undefined, .after = rhi::PipelineAccess::CopyDst });
+				{ .texture = entry.texture, .before = entry.before, .after = rhi::PipelineAccess::CopyDst });
 		}
 		for (const PendingTextureCopy& copy : _pendingTextures)
 		{
 			const Page* page{ _pages[copy.pageIndex].get() };
 			ZEN_EXPECTS(page != nullptr && page->state == PageState::Active);
-			commandContext->CopyBufferToTexture(copy.dst, copy.mipLevel, copy.arraySlice, page->buffer, copy.stagingOffset);
+			commandContext->CopyBufferToTexture(copy.dst, copy.region, page->buffer, copy.stagingOffset);
 		}
-		for (const rhi::TextureHandle& texture : uniqueTextures)
+		for (const TextureTransition& entry : uniqueTextures)
 		{
 			commandContext->TextureLayoutBarrier(rhi::TextureBarrier
-				{ .texture = texture, .before = rhi::PipelineAccess::CopyDst, .after = rhi::PipelineAccess::SrvPixel });
+				{ .texture = entry.texture, .before = rhi::PipelineAccess::CopyDst, .after = rhi::PipelineAccess::SrvPixel });
 		}
 
 		rhi::PipelineAccess finalAccessUnion{ rhi::PipelineAccess::Undefined };

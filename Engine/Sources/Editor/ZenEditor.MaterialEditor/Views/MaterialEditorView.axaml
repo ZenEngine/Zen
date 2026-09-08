@@ -6,6 +6,7 @@
              xmlns:uictl="clr-namespace:ZenEditor.UI.Controls;assembly=ZenEditor.UI"
              xmlns:uish="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              xmlns:ae="using:AvaloniaEdit"
              xmlns:beh="using:ZenEditor.MaterialEditor.Behaviors"
              xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
@@ -105,9 +106,14 @@
             <Color x:Key="PendingConnection.StrokeColor">#FFF0A020</Color>
             <local:LinearColorToBrushConverter x:Key="LinearToBrush" />
             <DataTemplate x:Key="ConnectionTemplate" DataType="vm:ConnectionViewModel">
-                <!-- DisconnectCommand=Alt+左クリック / SplitCommand=ダブルクリックで Reroute 挿入。DataContext直結。 -->
+                <!-- Ctrl+左ドラッグの切断線 / DisconnectCommand=Alt+左クリック /
+                     SplitCommand=ダブルクリックで Reroute 挿入。DataContext 直結。
+                     OutlineBrush=Transparent + 太い OutlineThickness は**当たり判定を広げるため**。
+                     見た目は Stroke のままで、細い線を正確に狙わなくても掴める。 -->
                 <nodify:CircuitConnection Source="{Binding Output.Anchor}" Target="{Binding Input.Anchor}"
                                           Stroke="{Binding StrokeBrush}"
+                                          OutlineBrush="Transparent"
+                                          OutlineThickness="10"
                                           DisconnectCommand="{Binding Disconnect}"
                                           SplitCommand="{Binding Split}" />
             </DataTemplate>
@@ -227,6 +233,22 @@
                                  ItemsDragCompletedCommand="{Binding ItemsDragCompletedCommand}"
                                  Background="Transparent"
                                  GridCellSize="16">
+
+                <!-- ドラッグ中のプレビュー線。6.x の editor は PendingConnection(中身)を
+                     ContentControl でホストし PendingConnectionTemplate で描く。**両方**必要:
+                     中身が null だと presenter が空でテンプレートが実体化せず、線が出ない。
+                     ここで作られたコントロールが editor のコネクタイベントを購読して線を引く
+                     (中身自体に PendingConnection を置くと購読側と表示側が別物になり出ない)。
+                     接続の成立は editor の ConnectionCompletedCommand が担うのでコマンドは不要。
+                     EnablePreview=近くのコネクタを候補表示。 -->
+                <nodify:NodifyEditor.PendingConnection>
+                    <sys:Object />
+                </nodify:NodifyEditor.PendingConnection>
+                <nodify:NodifyEditor.PendingConnectionTemplate>
+                    <DataTemplate>
+                        <nodify:PendingConnection AllowOnlyConnectors="True" EnablePreview="True" />
+                    </DataTemplate>
+                </nodify:NodifyEditor.PendingConnectionTemplate>
 
                 <!-- ノードの見た目を VM 型で振り分け(派生が先。CommentNodeViewModel は MaterialNodeViewModel の派生)。 -->
                 <nodify:NodifyEditor.DataTemplates>

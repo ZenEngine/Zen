@@ -29,6 +29,8 @@ namespace zen
 	std::unique_ptr<IComponentRenderBinder> CreateDecalRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateTerrainRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateOceanRenderBinder(const RenderBindContext& context);
+	std::unique_ptr<IComponentRenderBinder> CreateFoliageScatterRenderBinder(const RenderBindContext& context);
+	std::unique_ptr<IComponentRenderBinder> CreateFoliagePaintedRenderBinder(const RenderBindContext& context);
 
 	/**
 	* メッシュの materialSlot 群の結線結果。slots[slot] = PSO+パラメータ(未達は fallback)。

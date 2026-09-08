@@ -41,6 +41,8 @@ namespace zen
 		, _parity{ other._parity }
 		, _hasHistory{ other._hasHistory }
 		, _lastImportFrame{ other._lastImportFrame }
+		, _lastProducedFrame{ other._lastProducedFrame }
+		, _epoch{ other._epoch }
 	{
 		_textures[0] = other._textures[0];
 		_textures[1] = other._textures[1];
@@ -64,6 +66,8 @@ namespace zen
 			_parity = other._parity;
 			_hasHistory = other._hasHistory;
 			_lastImportFrame = other._lastImportFrame;
+			_lastProducedFrame = other._lastProducedFrame;
+			_epoch = other._epoch;
 			other._textures[0] = {};
 			other._textures[1] = {};
 			other._hasHistory = false;
@@ -96,11 +100,11 @@ namespace zen
 		_textures[1] = {};
 	}
 
-	HistoryTextureHandles HistoryTexture::Import(RenderGraph& graph, const rhi::TextureDesc& desc, uint64_t frameIndex)
+	HistoryTextureHandles HistoryTexture::Import(RenderGraph& graph, const rhi::TextureDesc& desc, const TemporalHistoryKey key)
 	{
-		// フレームにつき 1 回だけ(2 回呼ぶとパリティが壊れ、prev と cur が同一物理テクスチャを指しうる)。
-		ZEN_EXPECTS(_lastImportFrame != frameIndex);
-		_lastImportFrame = frameIndex;
+		// フレームにつき 1 回だけ(2 回呼ぶと prev と cur が同一物理テクスチャを指しうる)。
+		ZEN_EXPECTS(_lastImportFrame != key.frameIndex);
+		_lastImportFrame = key.frameIndex;
 
 		// 初回、またはリサイズ/フォーマット変更で作り直し(履歴は無効化)。
 		if (!_textures[0].IsValid() || DescChanged(desc))
@@ -117,6 +121,19 @@ namespace zen
 			_hasHistory = false;
 		}
 
+		// 世代差(カメラカット・シーン差し替え等の一括無効化)。行列側の valid=false と同じ世代で切れる。
+		if (key.epoch != _epoch)
+		{
+			_epoch = key.epoch;
+			_hasHistory = false;
+		}
+		// 連続性: 直前に確定したフレームの次でなければ、prev は「今の 1 つ前」ではない(TAA OFF→ON、
+		// 描画スキップ、長い非表示)。古い履歴を現在の行列で再投影すると残像になるので捨てる。
+		if (_hasHistory && key.frameIndex != _lastProducedFrame + 1)
+		{
+			_hasHistory = false;
+		}
+
 		HistoryTextureHandles handles{};
 		handles.valid = _hasHistory;
 
@@ -129,9 +146,18 @@ namespace zen
 		handles.cur = graph.ImportTexture(_nameCur.c_str(), _textures[_parity], _desc,
 			rhi::PipelineAccess::Undefined, _steadyAccess);
 
-		// 今フレームの cur が次フレームの prev になる。
-		_hasHistory = true;
-		_parity ^= 1u;
+		// 確定は実行後: cur に cull されなかった書き手があった提出でだけ「今フレームの cur = 次フレームの prev」にする。
+		// (Import 時点で進めると、Compile だけで捨てたグラフや書き手が cull されたフレームで未書き込みの
+		//  テクスチャを有効な prev として読んでしまう)
+		graph.AddPostExecute([this, cur = handles.cur, frame = key.frameIndex](const RenderGraph& executed)
+			{
+				if (executed.WasWritten(cur))
+				{
+					_hasHistory = true;
+					_parity ^= 1u;
+					_lastProducedFrame = frame;
+				}
+			});
 		return handles;
 	}
 }

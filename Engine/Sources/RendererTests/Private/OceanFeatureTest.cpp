@@ -7,12 +7,17 @@
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <map>
+#include <string>
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Math/Frustum.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <gtest/gtest.h>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 
@@ -65,8 +70,14 @@ namespace zen::test
 				}
 			}
 
-			void RunFrame(const uint64_t frame, const Vector3f& camera, const Frustum* frustum = nullptr)
+			void RunFrame(const uint64_t frame, const Vector3f& camera, const Frustum* frustum = nullptr,
+				RenderGraphProfiler* profiler = nullptr)
 			{
+				if (profiler != nullptr)
+				{
+					_device->BeginFrame();
+					profiler->BeginFrame(); // 前フレームの GPU タイムスタンプを回収
+				}
 				_ocean->SetCameraHint(camera);
 				if (frustum != nullptr)
 				{
@@ -74,13 +85,17 @@ namespace zen::test
 				}
 				_ocean->UpdateLod(frame);
 				_uploads->Flush(); // ヘッダ / パラメータ
-				RenderGraph graph{ *_device, *_pool };
+				RenderGraph graph{ *_device, *_pool, profiler };
 				_materials->Flush(graph);
 				_ocean->AddPasses(graph, frame, static_cast<float>(frame) * 0.016f);
 				_uploads->Flush();
 				graph.Compile();
 				graph.Execute();
 				_device->WaitIdle();
+				if (profiler != nullptr)
+				{
+					_device->EndFrame();
+				}
 			}
 
 			std::unique_ptr<rhi::Device> _device{};
@@ -183,6 +198,79 @@ namespace zen::test
 		EXPECT_GE(generatedSum, activeLow) << "4 フレームで各ノードは少なくとも 1 回生成される";
 		_ocean->SetQuality(2);
 		_ocean->Release(handle);
+	}
+
+	TEST_F(OceanFeatureTest, MeasureFrameCostByResolutionAndQuality)
+	{
+		// 計測(回帰しきい値なし): FFT 4 カスケード + 泡 + 全ノード頂点生成の 1 フレーム壁時計(Execute + WaitIdle ≈ GPU 時間)。
+		// N=512 は PL_Sponza の設定(1152 → 512 丸め)。数値は stdout(GPU 依存なので assert しない)。
+		for (const uint32_t resolution : { 128u, 256u, 512u })
+		{
+			OceanSettings settings{};
+			settings.simulation.spectrum.resolution = resolution;
+			const OceanHandle handle{ _ocean->Acquire(settings, Matrix44f::Identity, 1) };
+			ASSERT_NE(_ocean->GetInstance(handle), nullptr);
+			const Vector3f camera{ 10.0f, 5.0f, 10.0f };
+			const Matrix44f worldToView{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity,
+				Vector3f{ -camera.GetX(), -camera.GetY(), -camera.GetZ() }) };
+			const Frustum frustum{ Frustum::FromViewProjection<DepthConvention::Reversed>(
+				Matrix44f::PerspectiveInfiniteReverseRh(1.0472f, 16.0f / 9.0f, 0.1f) * worldToView) };
+			RunFrame(1, camera);
+			RunFrame(2, camera);
+			RenderGraphProfiler profiler{ *_device };
+			const auto measure{ [&](const char* label, const uint64_t firstFrame, const Frustum* f) {
+				// GPU 時間 = RenderGraphProfiler(パスごとの GPU タイムスタンプ)。最初の MaxFramesInFlight フレームは
+				// 回収前なので捨て、以降の平均を取る。壁時計(Execute+WaitIdle。CPU の compile/upload/同期込み)も併記。
+				constexpr uint64_t kWarm{ 4 };
+				constexpr uint64_t kFrames{ 12 };
+				std::map<std::string, double> perPass{};
+				double gpuTotal{ 0.0 };
+				uint32_t samples{ 0 };
+				const auto t0{ std::chrono::steady_clock::now() };
+				for (uint64_t frame = firstFrame; frame < firstFrame + kFrames; ++frame)
+				{
+					RunFrame(frame, camera, f, &profiler);
+					if (frame - firstFrame >= kWarm)
+					{
+						for (const RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
+						{
+							perPass[std::string{ AsChar(timing.passName.c_str()) }] += timing.milliseconds;
+							gpuTotal += timing.milliseconds;
+						}
+						++samples;
+					}
+				}
+				const double wallMs{ std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / kFrames };
+				const double inv{ samples > 0 ? 1.0 / samples : 0.0 };
+				std::printf("[ocean cost] N=%u %-26s GPU %6.3f ms  wall %6.3f ms  (active=%u generated=%u)\n", resolution, label,
+					gpuTotal * inv, wallMs, _ocean->ActiveNodeCount(), _ocean->GeneratedNodeCount());
+				for (const auto& [name, ms] : perPass)
+				{
+					if (ms * inv >= 0.05)
+					{
+						std::printf("[ocean cost]     %-28s %6.3f ms\n", name.c_str(), ms * inv);
+					}
+				}
+			} };
+			_ocean->SetQuality(2);
+			measure("High, no frustum (all)", 10, nullptr);
+			measure("High, 60deg frustum", 20, &frustum);
+			_ocean->SetQuality(1);
+			measure("Medium, 60deg frustum", 30, &frustum);
+			_ocean->SetQuality(0);
+			measure("Low, 60deg frustum", 40, &frustum);
+			_ocean->SetQuality(2);
+			// 設定変更(風速)の CPU 停止時間: 振幅上限 + 傾き分散表の再計算 + H0 dirty。エディタでスライダを動かすたびに走る。
+			{
+				OceanSettings changed{ settings };
+				changed.simulation.spectrum.windSpeed = 9.0f;
+				const auto t0{ std::chrono::steady_clock::now() };
+				_ocean->SetSettings(handle, changed);
+				const double ms{ std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() };
+				std::printf("[ocean cost] N=%u SetSettings (CPU stall)     %7.3f ms\n", resolution, ms);
+			}
+			_ocean->Release(handle);
+		}
 	}
 
 	TEST_F(OceanFeatureTest, CameraJumpKeepsCutFullyResident)

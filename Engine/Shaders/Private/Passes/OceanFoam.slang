@@ -10,6 +10,8 @@
 // resetFlag = 1(解像度/スペクトル変更)は履歴を捨てて source のみから再スタート。dt = 0(時間停止)は
 // 前フレームをそのまま保持する(移流 0・減衰 1・source 0)。
 // CsOceanFoamMip: R16F の 2×2 平均(遠景のプリフィルタ。coverage の平均は物理的に正しい縮小)。
+import ZnShaders.Shading.OceanFoamModel; // OceanFoamSource(蓄積 CS と表示側の瞬時値で共有)
+
 struct OceanFoamConstants
 {
     uint foamPrevSrv;     // Texture2D<float>(前フレーム)
@@ -123,11 +125,9 @@ void CsOceanFoamSim(uint3 dtid : SV_DispatchThreadID)
     const float dxz = dp0.w + dp1.w + dp2.w + dp3.w;
     const float height = dp0.y + dp1.y + dp2.y; // 波頭判定は風波のみ(うねり = カスケード 3 は砕けない)
     const float jacobian = (1.0 + dxx) * (1.0 + dzz) - dxz * dxz;
-    float source = pow(saturate((gOceanFoam.foamThreshold - jacobian) / max(gOceanFoam.foamSoftness, 1e-4)),
-        gOceanFoam.sharpen);
-    // 波頭優先: 高い水面ほど砕けやすい(谷での誤発生を抑える)。高さは振幅上限で正規化(上限は 6σ 合算なので
-    // 実際の波頭は 0.2〜0.4 程度)→ ×2.5 で波頭がほぼ 1、平均面以下は crestBias のみ。
-    source *= saturate(gOceanFoam.crestBias + height * gOceanFoam.invHeightBound * 2.5);
+    // 波頭優先(高い水面ほど砕けやすい)込みの発生式。表示側の瞬時値と同じ関数を通す。
+    const float source = OceanFoamSource(jacobian, height, gOceanFoam.foamThreshold, gOceanFoam.foamSoftness,
+        gOceanFoam.sharpen, gOceanFoam.crestBias, gOceanFoam.invHeightBound);
 
     foam = min(foam + source * gOceanFoam.gainRate * gOceanFoam.dt, 1.0);
     foamNext[dtid.xy] = foam;

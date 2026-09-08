@@ -55,7 +55,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         /// <summary>
         /// テンプレート由来の派生行か(Prefab インスタンスの中身等)。名前セルの色分けに使う
-        /// (Unity の Prefab 水色相当)。既定 false(レベル行/フォルダ行)。
+        /// 既定 false(レベル行/フォルダ行)。
         /// </summary>
         public virtual bool IsDerived => false;
 

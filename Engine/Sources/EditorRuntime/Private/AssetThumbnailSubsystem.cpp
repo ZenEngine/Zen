@@ -206,7 +206,7 @@ namespace zen
 			RenderPipelineDesc{ .editorOverlays = false, .showGizmo = false, .enableSsr = false,
 				.applyGlobalPathTracer = false, .environmentBackground = false });
 		(void)_renderSystem.GetOrCreateViewState(_stage->viewportId.raw);
-		context->Settings().exposure = ExposureSettings{ ExposureMode::Manual, 0.0f };
+		context->Settings().exposure = ExposureSettings{ ExposureMode::Manual }; // EV は既定(物理 EV100)
 		context->Settings().showGrid = false;
 		context->Settings().showEditorIcons = false; // サムネにライト等の開発アイコンを焼き込まない
 
@@ -258,7 +258,7 @@ namespace zen
 		{
 			viewport.Resize(_current.size, _current.size);
 		}
-		context->History().valid = false; // ジョブごとに TAA/露出履歴を切る(前ジョブの残像防止)
+		context->InvalidateTemporalHistory(); // ジョブごとに行列・TAA・露出の履歴を世代ごと切る(前ジョブの残像防止)
 
 		// 型別シーンの遅延生成(共通のスタジオ設定: キーライト常設+解決済みなら既定環境も適用)。
 		const auto createScene{ [this]() -> std::unique_ptr<PreviewScene>

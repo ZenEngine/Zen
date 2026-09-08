@@ -1,4 +1,4 @@
-#include "VolumetricCloudsPass.h"
+﻿#include "VolumetricCloudsPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderer/PsoCache.h>
@@ -120,8 +120,10 @@ namespace zen
 		}
 		_vpLut = make2D(kVpLutResolution, u8"CloudVpLut");
 		_cirrusTex = make2D(kCirrusResolution, u8"CloudCirrusTex");
-		_ndfA = make2D(kNdfResolution, u8"CloudNdfA", kNdfMipCount);
-		_ndfB = make2D(kNdfResolution, u8"CloudNdfB", kNdfMipCount);
+		_ndfA[0] = make2D(kNdfResolution, u8"CloudNdfA0", kNdfMipCount);
+		_ndfB[0] = make2D(kNdfResolution, u8"CloudNdfB0", kNdfMipCount);
+		_ndfA[1] = make2D(kNdfResolution, u8"CloudNdfA1", kNdfMipCount);
+		_ndfB[1] = make2D(kNdfResolution, u8"CloudNdfB1", kNdfMipCount);
 		for (uint32_t i{ 0 }; i < 2; ++i)
 		{
 			rhi::TextureCreateDesc desc{};
@@ -138,15 +140,18 @@ namespace zen
 		_baseNoiseSrv = device.GetSrvIndex(_baseNoise);
 		_vpLutSrv = device.GetSrvIndex(_vpLut);
 		_cirrusSrv = device.GetSrvIndex(_cirrusTex);
-		_ndfASrv = device.GetSrvIndex(_ndfA);
-		_ndfBSrv = device.GetSrvIndex(_ndfB);
+		for (uint32_t i{ 0 }; i < 2; ++i)
+		{
+			_ndfASrv[i] = device.GetSrvIndex(_ndfA[i]);
+			_ndfBSrv[i] = device.GetSrvIndex(_ndfB[i]);
+		}
 
 		_weatherTarget = _weather;
 	}
 
 	VolumetricCloudsPass::~VolumetricCloudsPass()
 	{
-		for (rhi::TextureHandle* handle : { &_sunGrid[1], &_sunGrid[0], &_ndfB, &_ndfA, &_cirrusTex, &_vpLut, &_baseNoise })
+		for (rhi::TextureHandle* handle : { &_sunGrid[1], &_sunGrid[0], &_ndfB[1], &_ndfA[1], &_ndfB[0], &_ndfA[0], &_cirrusTex, &_vpLut, &_baseNoise })
 		{
 			if (handle->IsValid()) { _device.DestroyTexture(*handle); }
 		}
@@ -236,7 +241,13 @@ namespace zen
 			_frameDtSeconds = (_prevTimeSeconds >= 0.0f) ? std::clamp(timeSeconds - _prevTimeSeconds, 0.0f, 0.1f) : 0.0f;
 			_prevTimeSeconds = timeSeconds;
 			_prevFrameIndex = view.FrameIndex();
-			_historyInvalidatePending = false; // 前フレームで全ビューが捨てた(ApplySceneParams が同フレームで再度立てる)
+			// 履歴無効化 pending は「最初に捨てたフレーム」を記録し、そのフレームが過ぎてから下ろす(全ビューが 1 回ずつ捨てる)。
+			// 旧実装はここで無条件に下ろしていたため、ApplySceneParams → 最初の BuildFrameConstants で消え、resolve に届かなかった。
+			if (_historyInvalidatePending && _historyInvalidateArmedFrame != ~0ull && view.FrameIndex() > _historyInvalidateArmedFrame)
+			{
+				_historyInvalidatePending = false;
+				_historyInvalidateArmedFrame = ~0ull;
+			}
 			AdvanceWeather(_frameDtSeconds);
 			_evolutionTime += _frameDtSeconds * (std::max)(_weather.evolutionSpeed, 0.0f);
 			// 風の累積(壁時計 × 速度だと 24h wrap や dt クランプで履歴とずれる)。同じ delta を再投影補償にも使う。
@@ -389,8 +400,8 @@ namespace zen
 		clouds.groundAlbedo = s.groundAlbedo;
 		clouds.lightEnergyScale = s.lightEnergyScale;
 		clouds.baseNoiseIndex = _baseNoiseSrv;
-		clouds.ndfAIndex = _ndfASrv;
-		clouds.ndfBIndex = _ndfBSrv;
+		clouds.ndfAIndex = _ndfASrv[_ndfRead];
+		clouds.ndfBIndex = _ndfBSrv[_ndfRead];
 		clouds.vpLutIndex = _vpLutSrv;
 		clouds.cirrusTexIndex = _cirrusSrv;
 		clouds.depthTextureIndex = rhi::InvalidBindlessIndex;
@@ -438,16 +449,46 @@ namespace zen
 	// 一度も再生成しない(進化中は ndfEvolutionStep 秒ごと)。シャドウ/メインのどちらが先に呼んでも 1 フレーム 1 回。
 	void VolumetricCloudsPass::EnsureNdf(RenderGraph& graph, const FrameConstants& fc, RenderView& view)
 	{
-		if (_ndfImportFrameIndex == view.FrameIndex())
+		// import はグラフごと(RenderGraph のハンドルはグラフ内の index。複数窓 = 同フレームに複数グラフ)。
+		// 再生成/周回の判断はフレーム 1 回(最初のグラフが担い、後続グラフは import だけ)。
+		const bool newFrame{ _ndfDecisionFrameIndex != view.FrameIndex() };
+		if (!newFrame && _ndfImportGraph == &graph && _ndfImportFrameIndex == view.FrameIndex())
 		{
 			return;
 		}
 		_ndfImportFrameIndex = view.FrameIndex();
-		const bool firstEver{ !_ndfEverGenerated };
-		_ndfAHandle = graph.ImportTexture(u8"CloudNdfA", _ndfA, _device.GetTextureDesc(_ndfA),
-			firstEver ? rhi::PipelineAccess::Undefined : rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
-		_ndfBHandle = graph.ImportTexture(u8"CloudNdfB", _ndfB, _device.GetTextureDesc(_ndfB),
-			firstEver ? rhi::PipelineAccess::Undefined : rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
+		_ndfImportGraph = &graph;
+		for (uint32_t i{ 0 }; i < 2; ++i)
+		{
+			const rhi::PipelineAccess current{ _ndfImported[i] ? rhi::PipelineAccess::SrvPixel : rhi::PipelineAccess::Undefined };
+			_ndfAHandle[i] = graph.ImportTexture(i == 0 ? u8"CloudNdfA0" : u8"CloudNdfA1", _ndfA[i], _device.GetTextureDesc(_ndfA[i]),
+				current, rhi::PipelineAccess::SrvPixel);
+			_ndfBHandle[i] = graph.ImportTexture(i == 0 ? u8"CloudNdfB0" : u8"CloudNdfB1", _ndfB[i], _device.GetTextureDesc(_ndfB[i]),
+				current, rhi::PipelineAccess::SrvPixel);
+			_ndfImported[i] = true;
+		}
+		if (!newFrame)
+		{
+			return; // 同フレームの別グラフ: 生成済み(先行グラフが実行済み)の NDF を読むだけ
+		}
+		_ndfDecisionFrameIndex = view.FrameIndex();
+
+		// 太陽グリッドの周回制御はここ(AddSunGridPass より前)で 1 フレーム 1 回決める。再開始が今フレーム起こるなら
+		// 周回頭 = NDF を再生成してよいフレームなので、判定を AddSunGridPass に置くと「古い NDF で新周回を開始」になる。
+		const bool gridOn{ GCloudSunGrid.Get() != 0 };
+		const uint32_t gridSlices{ std::clamp<uint32_t>(static_cast<uint32_t>((std::max)(GCloudSunGridSlices.Get(), 1)), 1u, kSunGridResolutionZ) };
+		if (gridOn)
+		{
+			if (_sunGridSliceCursor != 0 && ShouldRestartSunGrid(fc))
+			{
+				_sunGridSliceCursor = 0;
+			}
+			_sunGridRestartPending = false;
+		}
+		else
+		{
+			_ndfRead = _ndfLatest; // グリッド無し: 最新世代を直接読む
+		}
 
 		NdfInputs inputs{};
 		inputs.weather = fc.weather;
@@ -463,21 +504,49 @@ namespace zen
 		// 太陽/天頂密度グリッドは 32 スライスを複数フレームで焼く。途中で NDF を更新すると 1 枚のグリッドに
 		// 複数時点の天候/進化が混在し(Z 方向の帯・光量の泳ぎ)、再生成はサイクル境界(スライス 0)まで先送りする。
 		// 進化の刻み(ndfEvolutionStep)がサイクル長より短くても、サイクル頭で最新の入力に追いつく。
-		if (_ndfEverGenerated && GCloudSunGrid.Get() != 0 && _sunGridSliceCursor != 0)
+		const bool inputsChanged{ !_ndfEverGenerated || !(inputs == _lastNdfInputs) };
+		if (inputsChanged && !(_ndfEverGenerated && gridOn && _sunGridSliceCursor != 0)) // 周回途中なら次の周回頭まで先送り
 		{
-			return; // 次のサイクル頭で再生成(入力は毎フレーム再評価される)
+			// 生成先: グリッド有りなら読み側と別の世代(進行中の周回が読む世代は周回頭なので存在しない)。
+			// グリッド無し/初回は読み側へ直接(_ndfRead == _ndfLatest)。
+			const uint32_t target{ (gridOn && _ndfEverGenerated) ? 1u - _ndfRead : _ndfRead };
+			_lastNdfInputs = inputs;
+			_ndfEverGenerated = true;
+			_ndfFrameIndex = view.FrameIndex();
+			_ndfLatest = target;
+			AddNdfGeneratePass(graph, fc, target);
+			AddNdfMipPasses(graph, target);
 		}
-		_lastNdfInputs = inputs;
-		_ndfEverGenerated = true;
-		_ndfFrameIndex = view.FrameIndex();
-		AddNdfGeneratePass(graph, fc);
-		AddNdfMipPasses(graph);
+		// 周回が今フレーム完成するなら、メイン/影が「完成グリッドと同じ世代」を今フレームから読む(AddSunGridPass より前に決める)。
+		if (gridOn && _sunGridSliceCursor + gridSlices >= kSunGridResolutionZ)
+		{
+			_ndfRead = (_sunGridSliceCursor == 0) ? _ndfLatest : _sunGridNdfIndex[_sunGridWriteIndex];
+		}
+		if (!gridOn)
+		{
+			_ndfRead = _ndfLatest;
+		}
 	}
 
-	void VolumetricCloudsPass::AddNdfGeneratePass(RenderGraph& graph, const FrameConstants& fc)
+	bool VolumetricCloudsPass::ShouldRestartSunGrid(const FrameConstants& fc) const noexcept
 	{
-		const RGTextureHandle ndfA{ _ndfAHandle };
-		const RGTextureHandle ndfB{ _ndfBHandle };
+		// 周回途中で太陽方向/層/設定が変わったり、カメラがグリッド原点から大きく離れたら周回をやり直す
+		// (古いスライスと新しいスライスの混在を防ぐ。完成グリッドは最大 2 周回ぶん古いので、条件が変わった
+		// ときの鮮度はここで担保する)。
+		const uint32_t write{ _sunGridWriteIndex };
+		const Vector3f snapSun{ _sunGridSnapshot[write].sunDirection };
+		const float sunDot{ Vector3f::Dot(snapSun, fc.clouds.sunDirection) };
+		const bool layerChanged{ _sunGridLayerMinKm[write] != fc.settings.layerMinKm || _sunGridLayerMaxKm[write] != fc.settings.layerMaxKm };
+		const Vector3f originDelta{ fc.clouds.cameraPosKm - _sunGridOriginKm[write] };
+		const float movedKm{ std::sqrt(originDelta.GetX() * originDelta.GetX() + originDelta.GetY() * originDelta.GetY()) };
+		const bool cameraLeft{ movedKm > _sunGridExtentKm[write] * 0.25f };
+		return sunDot < 0.9994f || layerChanged || cameraLeft || _sunGridRestartPending; // ≈2°
+	}
+
+	void VolumetricCloudsPass::AddNdfGeneratePass(RenderGraph& graph, const FrameConstants& fc, const uint32_t target)
+	{
+		const RGTextureHandle ndfA{ _ndfAHandle[target] };
+		const RGTextureHandle ndfB{ _ndfBHandle[target] };
 		struct CloudNdfPassData
 		{
 			RGTextureUAV a{};
@@ -518,8 +587,10 @@ namespace zen
 	}
 
 	// NDF の mip チェーン(生成直後)。mip m-1 の SRV(その mip だけの範囲)→ mip m の UAV。
-	void VolumetricCloudsPass::AddNdfMipPasses(RenderGraph& graph)
+	void VolumetricCloudsPass::AddNdfMipPasses(RenderGraph& graph, const uint32_t target)
 	{
+		const RGTextureHandle ndfA{ _ndfAHandle[target] };
+		const RGTextureHandle ndfB{ _ndfBHandle[target] };
 		struct CloudNdfMipPassData
 		{
 			RGTextureSRV srcA{};
@@ -534,10 +605,10 @@ namespace zen
 				u8"CloudNdfMip",
 				[&](ComputePassBuilder& builder, CloudNdfMipPassData& passData)
 				{
-					passData.srcA = builder.Read(graph.CreateSRV(_ndfAHandle, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip - 1))));
-					passData.srcB = builder.Read(graph.CreateSRV(_ndfBHandle, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip - 1))));
-					passData.dstA = builder.Write(graph.CreateUAV(_ndfAHandle, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
-					passData.dstB = builder.Write(graph.CreateUAV(_ndfBHandle, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
+					passData.srcA = builder.Read(graph.CreateSRV(ndfA, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip - 1))));
+					passData.srcB = builder.Read(graph.CreateSRV(ndfB, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip - 1))));
+					passData.dstA = builder.Write(graph.CreateUAV(ndfA, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
+					passData.dstB = builder.Write(graph.CreateUAV(ndfB, RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
 				},
 				[device = &_device, pipeline = _ndfDownsamplePipeline, dstResolution](
 					const RenderGraphRegistry& registry, const CloudNdfMipPassData& passData, rhi::CommandContext& commandContext)
@@ -564,6 +635,12 @@ namespace zen
 			// 影パスが未宣言の bindless 読みをするとレースになるので、変更フレームは両パスともサンプルしない。
 			_noiseBaked = false;
 			_readyForSampling = false;
+			// 旧ノイズで積んだ密度グリッドと雲履歴は新ノイズと無関係な値なので捨てる(初回ベイクは対象外)。
+			if (_bakedNoiseSet >= 0)
+			{
+				_sunGridRestartPending = true;
+				_historyInvalidatePending = true;
+			}
 		}
 		return _readyForSampling;
 	}
@@ -581,28 +658,18 @@ namespace zen
 			return;
 		}
 		const uint32_t write{ _sunGridWriteIndex };
-		if (_sunGridSliceCursor != 0)
-		{
-			// 周回途中で太陽方向/層/設定が変わったり、カメラがグリッド原点から大きく離れたら周回をやり直す
-			// (古いスライスと新しいスライスの混在を防ぐ。完成グリッドは最大 2 周回ぶん古いので、条件が変わった
-			// ときの鮮度はここで担保する)。
-			const Vector3f snapSun{ _sunGridSnapshot[write].sunDirection };
-			const float sunDot{ Vector3f::Dot(snapSun, fc.clouds.sunDirection) };
-			const bool layerChanged{ _sunGridLayerMinKm[write] != fc.settings.layerMinKm || _sunGridLayerMaxKm[write] != fc.settings.layerMaxKm };
-			const Vector3f originDelta{ fc.clouds.cameraPosKm - _sunGridOriginKm[write] };
-			const float movedKm{ std::sqrt(originDelta.GetX() * originDelta.GetX() + originDelta.GetY() * originDelta.GetY()) };
-			const bool cameraLeft{ movedKm > _sunGridExtentKm[write] * 0.25f };
-			if (sunDot < 0.9994f || layerChanged || cameraLeft || _sunGridRestartPending) // ≈2°
-			{
-				_sunGridSliceCursor = 0;
-			}
-		}
-		_sunGridRestartPending = false;
-		if (_sunGridSliceCursor == 0)
+		// 周回のやり直し判定は EnsureNdf(同フレーム・先行)が済ませている(NDF 再生成と同じ判断を共有するため)。
+		const bool writeThisFrame{ _sunGridFrameIndex != view.FrameIndex() };
+		_sunGridFrameIndex = view.FrameIndex();
+		if (writeThisFrame && _sunGridSliceCursor == 0)
 		{
 			// 新しい周回: 定数のスナップショット(太陽方向/風/NDF/層/消散)を固定し、全スライスを同じ条件で生成する
 			// (フレームごとの定数を使うと 16 フレーム分の状態が 1 枚に混在し、Z 方向の帯や光の泳ぎになる)。
+			// NDF は「直近に生成した世代」(_ndfLatest)。完成時にメイン/影の読み側をこの世代へ切り替える。
 			_sunGridSnapshot[write] = fc.clouds;
+			_sunGridNdfIndex[write] = _ndfLatest;
+			_sunGridSnapshot[write].ndfAIndex = _ndfASrv[_ndfLatest];
+			_sunGridSnapshot[write].ndfBIndex = _ndfBSrv[_ndfLatest];
 			_sunGridOriginKm[write] = fc.clouds.cameraPosKm;
 			_sunGridExtentKm[write] = (std::max)(GCloudSunGridExtentKm.Get(), 1.0f);
 			_sunGridLayerMinKm[write] = fc.settings.layerMinKm;
@@ -613,9 +680,11 @@ namespace zen
 			_sunGridImported[write] ? rhi::PipelineAccess::SrvPixel : rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
 		_sunGridImported[write] = true;
 
-		const uint32_t slices{ std::clamp<uint32_t>(static_cast<uint32_t>((std::max)(GCloudSunGridSlices.Get(), 1)), 1u, kSunGridResolutionZ) };
+		const uint32_t slices{ writeThisFrame ? std::clamp<uint32_t>(static_cast<uint32_t>((std::max)(GCloudSunGridSlices.Get(), 1)), 1u, kSunGridResolutionZ) : 0u };
 		const uint32_t sliceBegin{ _sunGridSliceCursor };
 		const uint32_t sliceCount{ (std::min)(slices, kSunGridResolutionZ - sliceBegin) };
+		if (sliceCount != 0)
+		{
 		struct CloudSunGridPassData
 		{
 			RGTextureUAV output{};
@@ -627,8 +696,8 @@ namespace zen
 			[&](ComputePassBuilder& builder, CloudSunGridPassData& passData)
 			{
 				passData.output = builder.Write(graph.CreateUAV(writeGrid));
-				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle), rhi::PipelineAccess::SrvCompute);
-				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle), rhi::PipelineAccess::SrvCompute);
+				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle[_sunGridNdfIndex[write]]), rhi::PipelineAccess::SrvCompute);
+				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle[_sunGridNdfIndex[write]]), rhi::PipelineAccess::SrvCompute);
 			},
 			[device = &_device, pipeline = _sunGridPipeline, clouds = _sunGridSnapshot[write], sliceBegin, sliceCount,
 				originKm = _sunGridOriginKm[write], extentKm = _sunGridExtentKm[write]](
@@ -646,6 +715,7 @@ namespace zen
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(kSunGridResolutionXY / 8, kSunGridResolutionXY / 8, sliceCount);
 			});
+		}
 		_sunGridSliceCursor += sliceCount;
 		if (_sunGridSliceCursor >= kSunGridResolutionZ)
 		{
@@ -653,6 +723,9 @@ namespace zen
 			_sunGridWriteIndex = 1 - write;
 			_sunGridReadValid = true;
 		}
+		// メイン/影の NDF 読み側(EnsureNdf が完成予定を織り込んで決めた世代)。
+		fc.clouds.ndfAIndex = _ndfASrv[_ndfRead];
+		fc.clouds.ndfBIndex = _ndfBSrv[_ndfRead];
 
 		// 読み出し側(直前に完成したバッファ)。書き込み側とは別テクスチャなので同一グラフ内で安全。
 		if (_sunGridReadValid)
@@ -710,8 +783,8 @@ namespace zen
 			[&](ComputePassBuilder& builder, CloudShadowPassData& passData)
 			{
 				passData.output = builder.Write(graph.CreateUAV(map));
-				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle), rhi::PipelineAccess::SrvCompute);
-				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle), rhi::PipelineAccess::SrvCompute);
+				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle[_ndfRead]), rhi::PipelineAccess::SrvCompute);
+				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle[_ndfRead]), rhi::PipelineAccess::SrvCompute);
 			},
 			[device = &_device, pipeline = _shadowMapPipeline, clouds = fc.clouds, resolution,
 				centerKm = fc.clouds.cameraPosKm, axisUKm = toSky(axisU), axisVKm = toSky(axisV),
@@ -867,8 +940,8 @@ namespace zen
 			[&](RasterPassBuilder& builder, CloudRayMarchPassData& passData)
 			{
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
-				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle));
-				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle));
+				passData.ndfA = builder.Read(graph.CreateSRV(_ndfAHandle[_ndfRead]));
+				passData.ndfB = builder.Read(graph.CreateSRV(_ndfBHandle[_ndfRead]));
 				if (sunGridRead.IsValid())
 				{
 					passData.sunGrid = builder.Read(graph.CreateSRV(sunGridRead));
@@ -913,6 +986,10 @@ namespace zen
 			// フレームが進んだら下ろす(_prevFrameIndex で判定)。
 			history.Invalidate();
 			viewDistanceHistory.Invalidate();
+			if (_historyInvalidatePending && _historyInvalidateArmedFrame == ~0ull)
+			{
+				_historyInvalidateArmedFrame = view.FrameIndex();
+			}
 		}
 		// カメラカット検出(テレポート/シネマティック/エディタ視点切替): 1 フレームで位置が大きく飛ぶか
 		// 向きが大きく変わったら履歴を捨てる(再投影は成立しても内容が無関係な旧雲になる)。
@@ -957,10 +1034,10 @@ namespace zen
 		historyDesc.height = height;
 		historyDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		historyDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		const HistoryTextureHandles hist{ history.Import(graph, historyDesc, view.FrameIndex()) };
+		const HistoryTextureHandles hist{ history.Import(graph, historyDesc, view.HistoryKey()) };
 		rhi::TextureDesc distanceHistoryDesc{ historyDesc };
-		distanceHistoryDesc.format = rhi::TextureFormat::R16_Float;
-		const HistoryTextureHandles distHist{ viewDistanceHistory.Import(graph, distanceHistoryDesc, view.FrameIndex()) };
+		distanceHistoryDesc.format = rhi::TextureFormat::R16G16_Float; // x=代表距離 km(負=遮蔽) y=収束度(0=フォールバック直後 … 1=確定)
+		const HistoryTextureHandles distHist{ viewDistanceHistory.Import(graph, distanceHistoryDesc, view.HistoryKey()) };
 
 		struct CloudResolvePassData
 		{
@@ -1023,6 +1100,8 @@ namespace zen
 		struct CloudCompositePassData
 		{
 			RGTextureSRV resolved{};
+			RGTextureSRV distance{};
+			RGTextureSRV depth{};
 			RGTextureHandle output{};
 		};
 		const CloudCompositePassData& compositePass{ graph.AddRasterPass<CloudCompositePassData>(
@@ -1030,14 +1109,22 @@ namespace zen
 			[&](RasterPassBuilder& builder, CloudCompositePassData& passData)
 			{
 				passData.resolved = builder.Read(graph.CreateSRV(hist.cur));
+				passData.distance = builder.Read(graph.CreateSRV(distHist.cur)); // 遮蔽判定(合成で画素ごとに深度と比較)
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _compositePipeline](
+			[device = &_device, pipeline = _compositePipeline, width, height, km, viewConstantsVa = view.ViewConstants()](
 				const RenderGraphRegistry& registry, const CloudCompositePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gCloudTemporalConstantsCB constants{};
 				constants.resolvedIndex = registry.GetSrvIndex(passData.resolved);
+				constants.distanceIndex = registry.GetSrvIndex(passData.distance);
+				constants.depthIndex = registry.GetSrvIndex(passData.depth);
+				constants.width = width;
+				constants.height = height;
+				constants.kmPerWorldUnit = km;
 				commandContext.SetPipeline(pipeline);
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0);
 			}) };

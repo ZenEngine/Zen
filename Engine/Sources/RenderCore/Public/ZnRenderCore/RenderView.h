@@ -1,9 +1,10 @@
-#pragma once
+﻿#pragma once
 
 #include <ZnRenderCore/DrawList.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderCoreApi.h>
 #include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnRenderCore/TemporalHistoryKey.h>
 
 #include <ZnCore/Containers/Array.h>
 #include <ZnCore/Containers/Span.h>
@@ -47,10 +48,26 @@ namespace zen
 		void SetName(StringId name) noexcept;
 
 		//--- view 変換 + 寸法(旧 simple RenderView struct を統合)。feature が viewProj/aspect に使う。
-		/** レンダーターゲット寸法(aspect 算出/情報用)。 */
+		/**
+		* **内部(レンダー)解像度**: シーンを描く寸法(G-Buffer/ライティング/TAA 等の全パスがこれで確保する)。
+		* 出力解像度と違えば(r.RenderScale < 1)、Output 段でアップスケール(アップスケーラノード or フォールバック)される。
+		*/
 		void SetDimensions(uint32_t width, uint32_t height) noexcept { _width = width; _height = height; }
 		[[nodiscard]] uint32_t Width() const noexcept { return _width; }
 		[[nodiscard]] uint32_t Height() const noexcept { return _height; }
+		/**
+		* **出力解像度**: 最終画像(LDR・エディタオーバーレイ・ピッキング座標)の寸法。未設定(0)= 内部解像度と同じ。
+		* 結線層(ViewportRenderer)が viewport サイズを設定し、内部解像度はその r.RenderScale 倍で決める。
+		*/
+		void SetOutputDimensions(uint32_t width, uint32_t height) noexcept { _outputWidth = width; _outputHeight = height; }
+		[[nodiscard]] uint32_t OutputWidth() const noexcept { return _outputWidth != 0 ? _outputWidth : _width; }
+		[[nodiscard]] uint32_t OutputHeight() const noexcept { return _outputHeight != 0 ? _outputHeight : _height; }
+		/** 内部 / 出力 の比(1 = 等倍)。 */
+		[[nodiscard]] float RenderScale() const noexcept
+		{
+			return OutputWidth() > 0 ? static_cast<float>(_width) / static_cast<float>(OutputWidth()) : 1.0f;
+		}
+		[[nodiscard]] bool IsUpscaled() const noexcept { return OutputWidth() != _width || OutputHeight() != _height; }
 
 		/** カメラ near 平面(Clustered の froxel Z 分布に使う)。RenderViewBuilder が camera から設定。 */
 		void SetNearPlane(float nearPlane) noexcept { _nearPlane = nearPlane; }
@@ -126,9 +143,16 @@ namespace zen
 		void SetFrameIndex(uint64_t frameIndex) noexcept { _frameIndex = frameIndex; }
 		[[nodiscard]] uint64_t FrameIndex() const noexcept { return _frameIndex; }
 
+		/** テンポラル履歴の世代(ViewportContext::ViewHistory::epoch のコピー。カメラカット等で進む)。 */
+		void SetTemporalEpoch(uint32_t epoch) noexcept { _temporalEpoch = epoch; }
+		[[nodiscard]] uint32_t TemporalEpoch() const noexcept { return _temporalEpoch; }
+		/** 履歴テクスチャ/露出適応へ渡すキー(フレーム番号 + 世代)。 */
+		[[nodiscard]] TemporalHistoryKey HistoryKey() const noexcept { return TemporalHistoryKey{ .frameIndex = _frameIndex, .epoch = _temporalEpoch }; }
+
 		/** Engine 経過時間 秒(マテリアル Time ノード用。ViewportContext::TimeSeconds のコピー)。 */
-		void SetTimeSeconds(float timeSeconds) noexcept { _timeSeconds = timeSeconds; }
-		[[nodiscard]] float TimeSeconds() const noexcept { return _timeSeconds; }
+		void SetTimeSeconds(double timeSeconds) noexcept { _timeSeconds = timeSeconds; }
+		[[nodiscard]] float TimeSeconds() const noexcept { return static_cast<float>(_timeSeconds); }
+		[[nodiscard]] double TimeSecondsPrecise() const noexcept { return _timeSeconds; }
 
 		//--- view 単位の描画設定(ViewMode/露出)。所有者は ViewportContext(Engine)で、結線層が
 		//    毎フレームここへコピーする。パイプラインは読むだけ(描画中の真実はこれ。CVar ではない)。
@@ -162,6 +186,8 @@ namespace zen
 		RenderViewDesc _desc{};
 		uint32_t _width{ 0 };
 		uint32_t _height{ 0 };
+		uint32_t _outputWidth{ 0 };  // 0 = 内部解像度と同じ
+		uint32_t _outputHeight{ 0 };
 		float _nearPlane{ 0.1f };
 		Matrix44f _worldToView{ Matrix44f::Identity };
 		Matrix44f _viewToClip{ Matrix44f::Identity };
@@ -176,7 +202,8 @@ namespace zen
 		bool _meshletGBufferSkip{ false }; // VisBuffer 経路の view のみ true(既定 false = プローブ等はレガシー)
 		bool _meshletShadowSkip{ false };  // メッシュレットシャドウ有効の view のみ true(GPU 駆動側が影を描く)
 		uint64_t _frameIndex{ 0 };
-		float _timeSeconds{ 0.0f };
+		uint32_t _temporalEpoch{ 0 };
+		double _timeSeconds{ 0.0 };
 		RenderViewSettings _settings{}; // 既定 = Lit / Auto 露出(probe capture 等のミニ view はこの既定のまま)
 		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
 		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTags::GBuffer) };

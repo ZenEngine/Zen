@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRhi/RhiFwd.h>
@@ -92,8 +92,10 @@ namespace zen
 			RenderView& view, FrameConstants& out);
 		void AdvanceWeather(float dtSeconds) noexcept;
 		bool RefreshNoiseSet();               // CVar のノイズセット変更を検出(再ベイク要求)。true = サンプル可
-		void AddNdfGeneratePass(RenderGraph& graph, const FrameConstants& fc);
-		void AddNdfMipPasses(RenderGraph& graph); // 生成直後に mip 1.. を 2x2 箱で作る
+		void AddNdfGeneratePass(RenderGraph& graph, const FrameConstants& fc, uint32_t target);
+		void AddNdfMipPasses(RenderGraph& graph, uint32_t target); // 生成直後に mip 1.. を 2x2 箱で作る
+		/** 太陽グリッドの周回をやり直すべきか(太陽 2°/層/カメラ離脱/設定 revision)。EnsureNdf が 1 フレーム 1 回評価する。 */
+		[[nodiscard]] bool ShouldRestartSunGrid(const FrameConstants& fc) const noexcept;
 		void EnsureNdf(RenderGraph& graph, const FrameConstants& fc, RenderView& view);
 		void AddSunGridPass(RenderGraph& graph, FrameConstants& fc, RenderView& view, RGTextureHandle& outReadGrid);
 
@@ -113,8 +115,10 @@ namespace zen
 		rhi::TextureHandle _baseNoise{};
 		rhi::TextureHandle _vpLut{};
 		rhi::TextureHandle _cirrusTex{};
-		rhi::TextureHandle _ndfA{};
-		rhi::TextureHandle _ndfB{};
+		// NDF はダブルバッファ: 太陽グリッドは 32 スライスを複数フレームで焼くので、周回開始時の NDF(_ndfLatest)で
+		// 焼き、完成した周回と同じ世代をメイン/影が読む(_ndfRead)。片方だけだと完成グリッドが常に 1 世代古い NDF 由来になる。
+		rhi::TextureHandle _ndfA[2]{};
+		rhi::TextureHandle _ndfB[2]{};
 		rhi::TextureHandle _sunGrid[2]{};        // 太陽/天頂密度グリッド(ダブルバッファ。書き込み中と読み出し用)
 		uint32_t _sunGridSrv[2]{ 0, 0 };
 		bool _sunGridImported[2]{ false, false };
@@ -134,6 +138,7 @@ namespace zen
 		PrevCamera _prevCameras[8]{};
 		bool _sunGridRestartPending{ false };    // 設定(feature revision)変更 → グリッド周回をやり直す
 		bool _historyInvalidatePending{ false }; // 同 → 雲の色/距離履歴を捨てる(全ビュー)
+		uint64_t _historyInvalidateArmedFrame{ ~0ull }; // 最初に捨てたフレーム(そのフレームが過ぎたら pending を下ろす)
 		Vector3f _sunGridOriginKm[2]{};          // 各バッファの XY 中心(スカイ空間)
 		float _sunGridExtentKm[2]{ 0.0f, 0.0f };
 		float _sunGridLayerMinKm[2]{ 0.0f, 0.0f };
@@ -141,8 +146,12 @@ namespace zen
 		uint32_t _baseNoiseSrv{ 0 };
 		uint32_t _vpLutSrv{ 0 };
 		uint32_t _cirrusSrv{ 0 };
-		uint32_t _ndfASrv{ 0 };
-		uint32_t _ndfBSrv{ 0 };
+		uint32_t _ndfASrv[2]{ 0, 0 };
+		uint32_t _ndfBSrv[2]{ 0, 0 };
+		uint32_t _ndfRead{ 0 };   // メイン/影が読む世代
+		uint32_t _ndfLatest{ 0 }; // 直近に生成した世代(グリッド周回の開始時に採用 → 完成時に _ndfRead へ)
+		uint32_t _sunGridNdfIndex[2]{ 0, 0 }; // 各グリッドバッファの周回が使う NDF 世代
+		uint64_t _sunGridFrameIndex{ ~0ull };  // スライス書き込みはフレームに 1 回(複数ビューで周回が進み過ぎない)
 
 		uint32_t _influenceASrv{ 0xFFFFFFFFu };
 		uint32_t _influenceBSrv{ 0xFFFFFFFFu };
@@ -166,8 +175,11 @@ namespace zen
 		NdfInputs _lastNdfInputs{};
 		bool _ndfEverGenerated{ false };
 		uint64_t _ndfImportFrameIndex{ ~0ull }; // last imported frame
-		RGTextureHandle _ndfAHandle{}; // 今フレームの import ハンドル(読み側が Read 宣言して UAV→SRV 遷移を得る)
-		RGTextureHandle _ndfBHandle{};
+		const RenderGraph* _ndfImportGraph{ nullptr }; // import したグラフ(窓ごとに別グラフ = 同フレームでも再 import が要る)
+		uint64_t _ndfDecisionFrameIndex{ ~0ull }; // 再生成/周回の判断はフレーム 1 回
+		RGTextureHandle _ndfAHandle[2]{}; // 今フレームの import ハンドル(読み側が Read 宣言して UAV→SRV 遷移を得る)
+		RGTextureHandle _ndfBHandle[2]{};
+		bool _ndfImported[2]{ false, false };
 		float _prevTimeSeconds{ -1.0f };
 		uint64_t _prevFrameIndex{ ~0ull };
 		float _frameDtSeconds{ 0.0f };

@@ -17,6 +17,12 @@ namespace ZenEditor.Operations.Contracts
 
         [Option("material-ids", Description = "Optional material ID map (PNG, same size as the heightmap)")]
         public string? MaterialIds { get; init; }
+
+        [Option("height-scale", Description = "Height scale in meters (R16/PNG: 0..1 -> 0..scale). Omit to keep the asset's value")]
+        public double? HeightScale { get; init; }
+
+        [Option("height-offset", Description = "Height offset in meters. Omit to keep the asset's value")]
+        public double? HeightOffset { get; init; }
     }
 
     public sealed record TerrainImportHeightmapResponse(string AssetPath, string Format, int Width, int Height) : IHasSummary

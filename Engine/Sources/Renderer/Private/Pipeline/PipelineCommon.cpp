@@ -18,6 +18,10 @@ namespace zen
 	CVarInt GCVarSsr(u8"r.SSR", 1, u8"Screen-Space Reflections: 0=Off 1=On");
 	CVarInt GCVarDecal(u8"r.Decal", 1, u8"G-Buffer デカール: 0=Off 1=On");
 	CVarInt GCVarSss(u8"r.SSS", 1, u8"肌のサブサーフェス散乱: 0=Off 1=On");
+	CVarInt GCVarSpecularAa(u8"r.SpecularAA", 1,
+		u8"幾何スペキュラ AA(未解像の法線分散を粗さへ畳む): 0=Off 1=On");
+	CVarFloat GCVarSpecularAaStrength(u8"r.SpecularAA.Strength", 1.0f,
+		u8"幾何スペキュラ AA の強度(1 = 論文どおり。上げるとちらつきは減るが遠景が鈍る)");
 	CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
 	CVarInt GCVarShadowMeshlet(u8"r.Shadow.Meshlet", 1,
 		u8"シャドウのメッシュレット GPU 駆動描画(r.VisBuffer 有効時のみ): 0=レガシー packet 1=meshlet");
@@ -29,7 +33,7 @@ namespace zen
 		u8"CSM カスケードのメッシュレットオクルージョン: 0=Off 1=二相(前フレームシャドウ HZB。SPD 固定費あり) "
 		u8"2=シーン深度再投影(GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。注意: 深度に無い受光面="
 		u8"フォワード半透明への影は落とせない・GPU フィット SDSM 時は無効)");
-	CVarInt GCVarVisBuffer(u8"r.VisBuffer", 0, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off 1=On");
+	CVarInt GCVarVisBuffer(u8"r.VisBuffer", 1, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off(レガシー G-Buffer。地形/海洋は Default マテリアル外見になる) 1=On(既定)");
 	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 1.0f,
 		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0");
 	CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
@@ -62,9 +66,11 @@ namespace zen
 	CVarInt GCVarOceanDebugView(u8"r.Ocean.DebugView", 0, u8"海洋デバッグ表示: 0=通常 1=変位 2=foam");
 	CVarInt GCVarOceanForward(u8"r.Ocean.Forward", 1,
 		u8"海洋の半透明 forward(屈折/吸収/水中色。M2): 0=不透明 VisBuffer(旧経路) 1=半透明");
-	CVarInt GCVarOceanQuality(u8"r.Ocean.Quality", 2,
+	CVarInt GCVarOceanQuality(u8"r.Ocean.Quality", 1, // 既定 Medium: AAA の海は N=256 が標準(512 は過剰)・遠景は間引く
 		u8"海洋の品質段階: 0=Low(N≤128・遠景ノード 4 フレームに 1 回) 1=Medium(N≤256・2 フレームに 1 回) 2=High(毎フレーム)");
-	CVarInt GCVarOceanHiZ(u8"r.Ocean.HiZ", 1, u8"水面 SSR の Hi-Z トレース: 0=線形 24 歩(旧) 1=不透明深度の Hi-Z で画面全域");
+	CVarInt GCVarOceanHiZ(u8"r.Ocean.HiZ", 1, u8"水面 SSR の Hi-Z トレース: 0=線形フォールバック 1=不透明深度の Hi-Z で画面全域");
+	CVarInt GCVarOceanReflection(u8"r.Ocean.Reflection", 1,
+		u8"水面 SSR: 0=Off(IBL のみ。反射のコスト比較用) 1=r.Ocean.Quality に従う");
 	CVarInt GCVarOceanAerialPerspective(u8"r.Ocean.AerialPerspective", 1, u8"水面に大気パースペクティブ LUT を掛ける: 0=Off 1=On");
 	CVarFloat GCVarShadowDistance(u8"r.Shadow.Distance", 60.0f, u8"シャドウの最大距離(m)。以遠はフェード");
 	CVarInt GCVarShadowVisualize(u8"r.Shadow.Visualize", 0,
@@ -75,7 +81,7 @@ namespace zen
 		u8"真 SDSM(GPU カスケードフィット・遅延ゼロ): 0=CPU readback(3F 遅延+ガード) 1=GPU フィット");
 	CVarInt GCVarDebugLightingSpheres(u8"r.DebugLightingSpheres", 0,
 		u8"ライティング参照スフィア: 0=Off 1=鏡面 2=Diffuse+Specular 3=roughnessグラデ列");
-	CVarInt GCVarAA(u8"r.AA", 1, u8"アンチエイリアシング: 0=Off 1=TAA 2=FXAA");
+	CVarInt GCVarAA(u8"r.AA", 1, u8"アンチエイリアシング: 0=Off 1=TAA 2=FXAA 3=External(外部テンポラルアップスケーラのノードが担う。r.XeSS 等)");
 	CVarInt GCVarPathTracer(u8"r.PathTracer", 0,
 		u8"リファレンス・パストレーサ: 0=Off 1=On(DXR 必須。NEE+MIS・プログレッシブ蓄積)");
 	CVarInt GCVarPathTracerBounces(u8"r.PathTracer.Bounces", 4,
@@ -99,7 +105,7 @@ namespace zen
 	AaMode GetAaMode()
 	{
 		const int32_t v{ GCVarAA.Get() };
-		return (v >= 0 && v <= 2) ? static_cast<AaMode>(v) : AaMode::Off;
+		return (v >= 0 && v <= 3) ? static_cast<AaMode>(v) : AaMode::Off;
 	}
 
 	/** 正射影ビューか(m[11]==0。GridPass/スカイ/雲と同じ判定)。 */

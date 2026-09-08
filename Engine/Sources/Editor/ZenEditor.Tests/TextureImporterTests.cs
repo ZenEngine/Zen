@@ -5,7 +5,7 @@ using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Tests
 {
-    /// <summary>.tga ドロップ → <see cref="Texture2DAsset"/> 生成の経路を検証する。</summary>
+    /// <summary>画像ドロップ(.tga/.jpg)→ <see cref="Texture2DAsset"/> 生成の経路を検証する。</summary>
     public class TextureImporterTests : IDisposable
     {
         private readonly string _path;
@@ -33,6 +33,15 @@ namespace ZenEditor.Tests
         {
             Assert.True(new TextureImporter().CanImport(".tga"));
             Assert.True(new TextureImporter().CanImport(".TGA"));
+        }
+
+        [Fact]
+        public void CanImport_JpegExtensions()
+        {
+            Assert.True(new TextureImporter().CanImport(".jpg"));
+            Assert.True(new TextureImporter().CanImport(".jpeg"));
+            Assert.True(new TextureImporter().CanImport(".JPG"));
+            Assert.True(new TextureImporter().CanImport(".png"));
         }
 
         // in-process importer を直接走らせる(runner は service の private なので、テストは Import を直接呼ぶ)。
@@ -76,6 +85,55 @@ namespace ZenEditor.Tests
                 Assert.Equal(TextureAddress.Mirror, restored.AddressMode);
 
                 Assert.Equal(TextureAddress.Wrap, new Texture2DAsset().AddressMode); // 既定 = Wrap
+            }
+            finally
+            {
+                try { File.Delete(path); } catch { }
+            }
+        }
+
+        [Fact]
+        public void Import_Jpeg_DecodesToNormalizedPixels()
+        {
+            // 赤一色 8x8 を JPEG で書き出し、import が RGBA8 へ展開することを確認する。
+            const int size = 8;
+            var rgba = new byte[size * size * 4];
+            for (int i = 0; i < size * size; i++)
+            {
+                rgba[(i * 4) + 0] = 200;
+                rgba[(i * 4) + 3] = 255;
+            }
+            string path = Path.ChangeExtension(_path, ".jpg");
+            File.WriteAllBytes(path, ZenEditor.Image.JpegEncoder.EncodeRgba(rgba, size, size, quality: 90));
+            try
+            {
+                AssetImportResult result = RunImporter(new TextureImporter(), path);
+
+                Assert.True(result.Success);
+                var texture = Assert.IsType<Texture2DAsset>(Assert.Single(result.Assets));
+                Assert.NotNull(texture.SourceData);
+                Assert.Equal(size, texture.SourceData!.Width);
+                Assert.Equal(size, texture.SourceData.Height);
+                Assert.Equal(ZenEditor.Image.TextureSourceFormat.RGBA8, texture.SourceData.Format);
+                byte[] pixels = texture.SourceData.Pixels.Load();
+                Assert.Equal(size * size * 4, pixels.Length);
+                Assert.InRange(pixels[0], 185, 215); // 量子化誤差ぶんの許容。
+                Assert.Equal(255, pixels[3]);
+            }
+            finally
+            {
+                try { File.Delete(path); } catch { }
+            }
+        }
+
+        [Fact]
+        public void Import_InvalidJpeg_Fails()
+        {
+            string path = Path.ChangeExtension(_path, ".jpg");
+            File.WriteAllBytes(path, new byte[] { 0xFF, 0xD8, 0x00, 0x01 });
+            try
+            {
+                Assert.False(RunImporter(new TextureImporter(), path).Success);
             }
             finally
             {

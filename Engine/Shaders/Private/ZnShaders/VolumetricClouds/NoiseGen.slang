@@ -227,6 +227,8 @@ float4 EvalBaseNoise(float3 uvw)
         const float worleyLo = TilingWorleyFbm(uvw, 3, 0xDEADBEEFu);
         const float worleyHi = TilingWorleyFbm(uvw, 7, 0x0BAD5EEDu);
         // Perlin-Worley: Perlin を Worley で持ち上げる(Hillaire の生成器と同形)。
+        // Hillaire の TileableVolumeNoise/main.cpp の有効行に合わせた式であり、Nubis 2017 p34 掲載の
+        // remap(perlin, 1.0 - worley, 1.0, 0.0, 1.0) とは一致しない。
         const float pwLo = Remap(perlinLo, 0.0, 1.0, worleyLo, 1.0);
         const float pwHi = Remap(perlinHi, 0.0, 1.0, worleyHi, 1.0);
         return float4(pwLo, pwHi, worleyLo, worleyHi);

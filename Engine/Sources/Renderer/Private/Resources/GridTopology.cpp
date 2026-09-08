@@ -3,27 +3,30 @@
 
 namespace zen
 {
-	RenderMeshData BuildGridTopology(const float spacing, const float minH, const float maxH, const float xzPad)
+	RenderMeshData BuildGridTopology(const float spacing, const float minH, const float maxH, const float xzPad,
+		const uint32_t patchesPerSide)
 	{
 		RenderMeshData data{};
-		const float sizeMeters{ spacing * kTerrainRenderQuadsPerNode };
-		data.vertices.resize(kTerrainRenderVerticesPerNode);
+		const uint32_t meshletCount{ patchesPerSide * patchesPerSide };
+		const uint32_t vertexCount{ meshletCount * 81 };
+		const float sizeMeters{ spacing * static_cast<float>(patchesPerSide * 8) };
+		data.vertices.resize(vertexCount);
 		data.boundsMin = Vector3f{ -xzPad, minH, -xzPad };
 		data.boundsMax = Vector3f{ sizeMeters + xzPad, maxH, sizeMeters + xzPad };
 
 		constexpr uint32_t n{ kTerrainRenderPatchVerticesSide }; // 9
-		data.meshlets.reserve(kTerrainRenderMeshletsPerNode);
-		data.meshletVertices.reserve(kTerrainRenderVerticesPerNode);
-		data.meshletTriangles.reserve(kTerrainRenderMeshletsPerNode * 128);
-		data.indices.reserve(kTerrainRenderMeshletsPerNode * 128 * 3);
+		data.meshlets.reserve(meshletCount);
+		data.meshletVertices.reserve(vertexCount);
+		data.meshletTriangles.reserve(static_cast<size_t>(meshletCount) * 128);
+		data.indices.reserve(static_cast<size_t>(meshletCount) * 128 * 3);
 		const float patchMeters{ spacing * 8.0f };
 		const float yCenter{ 0.5f * (minH + maxH) };
 		const float yHalf{ 0.5f * (maxH - minH) };
-		for (uint32_t pz = 0; pz < kTerrainRenderPatchesPerSide; ++pz)
+		for (uint32_t pz = 0; pz < patchesPerSide; ++pz)
 		{
-			for (uint32_t px = 0; px < kTerrainRenderPatchesPerSide; ++px)
+			for (uint32_t px = 0; px < patchesPerSide; ++px)
 			{
-				const uint32_t patch{ pz * kTerrainRenderPatchesPerSide + px };
+				const uint32_t patch{ pz * patchesPerSide + px };
 				const uint32_t vertexBase{ patch * 81 };
 				StaticMeshMeshlet meshlet{};
 				meshlet.center[0] = (static_cast<float>(px) + 0.5f) * patchMeters;
@@ -70,7 +73,7 @@ namespace zen
 		data.subMeshes.push_back(subMesh);
 		StaticMeshMeshletLod lod0{};
 		lod0.meshletOffset = 0;
-		lod0.meshletCount = kTerrainRenderMeshletsPerNode;
+		lod0.meshletCount = meshletCount;
 		lod0.error = 0.0f;
 		data.meshletLods.push_back(lod0); // 1 段のみ = v2 経路が常に全 meshlet を予約する
 		return data;

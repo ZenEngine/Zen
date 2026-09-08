@@ -35,9 +35,13 @@ namespace ZenEditor.SceneOutliner.ViewModels
         private readonly ISelectionService? _selection;
         private readonly IEntityActivationService? _activation;
         private readonly IEntityVisibilityService? _visibility;
+        private readonly ICommandRegistry? _commands;
         private readonly Action<IReadOnlyList<EntityId>>? _onEditorHiddenChanged;
 
-        // 据え置きツリー(UE 流): Entity 1つ = VM ノード1つを使い回す。検索や Reparent で作り直さないので、
+        /// <summary>行ダブルクリックで起動するコマンド(F キーと同じ「選択をビューポートに収める」)。</summary>
+        public const string ActivateFrameCommandId = "Viewport.FrameSelected";
+
+        // 据え置きツリー: Entity 1つ = VM ノード1つを使い回す。検索や Reparent で作り直さないので、
         // 展開状態(IsExpanded)はノード自身に乗ったまま保たれる。Populate は「可視集合の増分同期」だけを行う。
         // キーは安定 EntityId(document 採番)。削除差分で id から prune できる(参照キーだとリークする)。
         private readonly Dictionary<EntityId, EntityTreeItemViewModel> _entityNodes = new();
@@ -91,12 +95,14 @@ namespace ZenEditor.SceneOutliner.ViewModels
             ISelectionService? selection = null,
             System.Collections.Generic.IEnumerable<ISceneAssetSpawner>? spawners = null,
             IEntityActivationService? activation = null,
-            IEntityVisibilityService? visibility = null)
+            IEntityVisibilityService? visibility = null,
+            ICommandRegistry? commands = null)
         {
             _dataSource = dataSource;
             _selection = selection;
             _activation = activation;
             _visibility = visibility;
+            _commands = commands;
             if (_visibility != null)
             {
                 // 目アイコン(一時非表示)の変化 → 影響サブツリーの表示だけ更新(構造は不変)。
@@ -361,7 +367,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
             if (!_entityNodes.TryGetValue(entity.Id, out EntityTreeItemViewModel? node))
             {
                 // 新規ノードは既定で展開(初出のみ)。以降はノードが展開状態を保持する。
-                node = new EntityTreeItemViewModel(entity, _dataSource, _visibility) { IsExpanded = entity.Children.Count > 0 };
+                node = new EntityTreeItemViewModel(entity, _dataSource, _visibility)
+                {
+                    IsExpanded = entity.Children.Count > 0,
+                    ToggleVisibilityInterceptor = ToggleVisibilityForSelection,
+                };
                 _entityNodes[entity.Id] = node;
             }
             return node;
@@ -400,15 +410,37 @@ namespace ZenEditor.SceneOutliner.ViewModels
         }
 
         /// <summary>
-        /// 行のアクティベート(ダブルクリック)。Outliner は entity を publish するだけで意味は知らない
-        /// (Prefab インスタンスならエディタを開く等は購読側 contribution が判定する)。
+        /// 行のアクティベート(ダブルクリック)。
+        ///  1. F キーと同じ <see cref="ActivateFrameCommandId"/>(選択をビューポートに収める)を起動する。
+        ///     ダブルクリックの 1 打目で行は選択済み=モデル選択もその行なので、ランタイム側は現在の選択を収める。
+        ///  2. entity を publish する(意味は購読側。Prefab インスタンスならエディタを開く等)。
         /// </summary>
         public void ActivateItem(AbstractSceneOutlinerTreeItem? item)
         {
-            if (item is EntityTreeItemViewModel entityItem)
+            if (item is not EntityTreeItemViewModel entityItem)
             {
-                _activation?.Publish(entityItem.Entity);
+                return;
             }
+            _commands?.TryInvoke(ActivateFrameCommandId, new CommandContext { Source = this, Selection = GetSelectedItems() });
+            _activation?.Publish(entityItem.Entity);
+        }
+
+        /// <summary>
+        /// 目アイコンの横取り(<see cref="EntityTreeItemViewModel.ToggleVisibilityInterceptor"/>)。
+        /// クリックした行が複数選択の一部なら、その行の「新しい状態」を選択中の全エンティティへ一括適用する
+        /// (選択 A/B/C で A の目を閉じると B/C も閉じる。開く場合も同じ)。
+        /// 選択外の行や単独選択は従来どおり自行だけ(false を返して行 VM に任せる)。
+        /// </summary>
+        private bool ToggleVisibilityForSelection(EntityTreeItemViewModel item)
+        {
+            if (_visibility == null || SelectedItems.Count <= 1 || !SelectedItems.Contains(item))
+            {
+                return false;
+            }
+            bool hidden = !item.IsEditorHidden;
+            List<EntityId> ids = SelectedItems.OfType<EntityTreeItemViewModel>().Select(selected => selected.Entity.Id).ToList();
+            _visibility.SetEditorHidden(ids, hidden);
+            return true;
         }
 
         /// <summary>右クリックメニュー構築時に選択中アイテムを供給する。</summary>

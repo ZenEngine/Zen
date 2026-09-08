@@ -171,8 +171,8 @@ namespace zen
 
 	RGTextureHandle ViewAxesPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor, RenderView& view)
 	{
-		const float width{ static_cast<float>(view.Width()) };
-		const float height{ static_cast<float>(view.Height()) };
+		const float width{ static_cast<float>(view.OutputWidth()) };  // 右上配置は出力解像度
+		const float height{ static_cast<float>(view.OutputHeight()) };
 
 		// 2D 配置はヒットテスト(viewport client)と共有の純関数が単一の真実。
 		// ワールド軸のビュー空間像 = WorldToView 回転部の列 i(列優先格納)。

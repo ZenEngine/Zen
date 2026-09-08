@@ -16,6 +16,9 @@
 #include "FbxSkinImport.h"
 #include <ZnMeshCook/ImportedMeshGeometry.h>
 #include "FbxImport.h"
+#include <ZnMesh/MeshDescriptor.h>
+#include <ZnMesh/MeshDescriptorCodec.h>
+#include <ZnCore/AssertionMacros.h>
 
 #if ZEN_WITH_FBXSDK
 #include <fbxsdk.h>
@@ -374,7 +377,7 @@ namespace zen
 	}
 
 	bool ExtractFbxNodeSkin(fbxsdk::FbxNode* node, const FbxSceneSkeleton& skeleton,
-		const double metersPerFbxUnit, FbxNodeSkinData& out)
+		const double metersPerFbxUnit, MeshDescriptor& outMesh, FbxNodeSkinData& out)
 	{
 		out = FbxNodeSkinData{};
 		fbxsdk::FbxMesh* mesh{ node->GetMesh() };
@@ -387,6 +390,7 @@ namespace zen
 		{
 			return false;
 		}
+		ZEN_EXPECTS(!outMesh.HasSkin()); // 1 descriptor = 1 ノード。skin joint 列は一度だけ書く
 
 		// control point ごとの (skeleton joint, weight) 蓄積。
 		std::vector<std::vector<std::pair<int32_t, double>>> influences(static_cast<size_t>(controlPointCount));
@@ -446,64 +450,10 @@ namespace zen
 		{
 			out.skinJointToSkeleton[skinIndex] = skeletonJoint;
 		}
-		out.skinJointPathHashes.reserve(out.skinJointToSkeleton.size());
-		for (const int32_t skeletonJoint : out.skinJointToSkeleton)
-		{
-			out.skinJointPathHashes.push_back(skeleton.data.joints[static_cast<size_t>(skeletonJoint)].pathHash);
-		}
 
-		// 上位 4 影響選別+Σ=65535 正規化(端数は最大ウェイトへ)。
-		out.pointWeights.resize(static_cast<size_t>(controlPointCount));
-		size_t unweightedCount{ 0 };
-		for (size_t point = 0; point < influences.size(); ++point)
-		{
-			auto& list{ influences[point] };
-			SkinWeight& weight{ out.pointWeights[point] };
-			weight = SkinWeight{};
-			if (list.empty())
-			{
-				++unweightedCount;
-				weight.joints[0] = 0;
-				weight.weights[0] = 65535;
-				continue;
-			}
-			// 同一 joint の重複(複数クラスタ)を合算してから上位 4 を選ぶ。
-			std::sort(list.begin(), list.end(),
-				[](const auto& a, const auto& b) { return a.first < b.first; });
-			std::vector<std::pair<int32_t, double>> merged{};
-			for (const auto& [joint, w] : list)
-			{
-				if (!merged.empty() && merged.back().first == joint) { merged.back().second += w; }
-				else { merged.emplace_back(joint, w); }
-			}
-			std::sort(merged.begin(), merged.end(),
-				[](const auto& a, const auto& b) { return a.second > b.second; });
-			const size_t influenceCount{ merged.size() < 4 ? merged.size() : size_t{ 4 } };
-			double total{ 0.0 };
-			for (size_t i = 0; i < influenceCount; ++i) { total += merged[i].second; }
-			uint32_t assigned{ 0 };
-			for (size_t i = 0; i < influenceCount; ++i)
-			{
-				weight.joints[i] = skeletonToSkin.at(merged[i].first);
-				const uint16_t quantized{ static_cast<uint16_t>(merged[i].second / total * 65535.0 + 0.5) };
-				weight.weights[i] = quantized;
-				assigned += quantized;
-			}
-			// 丸め誤差を最大ウェイト(先頭)に足し引きして Σ=65535 を厳守する。
-			weight.weights[0] = static_cast<uint16_t>(weight.weights[0] + (65535 - static_cast<int32_t>(assigned)));
-		}
-		if (unweightedCount > 0)
-		{
-			std::printf("[warn] '%s': ウェイト未指定の control point %zu 個(skin joint 0 へ全振り)\n",
-				node->GetName(), unweightedCount);
-		}
-
-		// inverse bind = Meters(L_j(bind)⁻¹ · M(bind))(冒頭の導出コメント参照。geo は頂点に焼き込み済み)。
-		const fbxsdk::FbxAMatrix geo{ GeometricOffsetOf(node) };
-		const fbxsdk::FbxAMatrix meshBindWithGeo{ meshBind * geo }; // jointBounds の頂点位置(v_file→バインドグローバル)用
-		out.inverseBind.resize(out.skinJointToSkeleton.size() * 12);
-		out.jointBounds.assign(out.skinJointToSkeleton.size(), 0.0f);
-		const fbxsdk::FbxVector4* controlPoints{ mesh->GetControlPoints() };
+		// skin joint 列 → MeshDescriptor。inverse bind = Meters(L_j(bind)⁻¹ · M(bind))
+		// (冒頭の導出コメント参照。geo は頂点に焼き込み済み)。jointBounds はここでは測らない
+		// (cook が descriptor の inverseBind と point 位置から joint ローカル距離として求める)。
 		for (size_t skinIndex = 0; skinIndex < out.skinJointToSkeleton.size(); ++skinIndex)
 		{
 			const int32_t skeletonJoint{ out.skinJointToSkeleton[skinIndex] };
@@ -523,31 +473,59 @@ namespace zen
 					}
 				}
 			}
-			StoreAffine3x4(linkBindGlobal.Inverse() * meshBind, metersPerFbxUnit,
-				out.inverseBind.data() + skinIndex * 12);
+			float inverseBind[12]{};
+			StoreAffine3x4(linkBindGlobal.Inverse() * meshBind, metersPerFbxUnit, inverseBind);
+			const MeshSkinJointId added{ outMesh.AddSkinJoint(
+				skeleton.data.joints[static_cast<size_t>(skeletonJoint)].pathHash, Span<const float>{ inverseBind, 12 }) };
+			ZEN_EXPECTS(added.GetValue() == skinIndex);
+		}
 
-			// jointBounds = 影響頂点の非加重最大距離(バインドのシーングローバル・m で測る。剛体不変)。
-			const fbxsdk::FbxVector4 jointPos{ linkBindGlobal.GetT() };
-			float maxDistance{ 0.0f };
-			for (size_t point = 0; point < influences.size(); ++point)
+		// point ウェイト → MeshDescriptor(オーサリング値のまま。同一 joint は合算、上限超過は上位から)。
+		// point ↔ control point は sourceIndex(AppendFbxMeshToMeshDescriptor が control point index を記録)。
+		size_t unweightedCount{ 0 };
+		size_t truncatedCount{ 0 };
+		std::vector<std::pair<int32_t, double>> merged{};
+		for (uint32_t p = 0; p < outMesh.GetPointCount(); ++p)
+		{
+			const MeshPointId point{ p };
+			const uint32_t controlPoint{ outMesh.HasPointSourceIndex(point) ? outMesh.GetPointSourceIndex(point) : p };
+			if (controlPoint >= influences.size() || influences[controlPoint].empty())
 			{
-				bool influenced{ influences[point].empty() && skinIndex == 0 }; // 未指定点は joint0 扱い
-				for (const auto& [joint, w] : influences[point])
-				{
-					influenced = influenced || joint == skeletonJoint;
-				}
-				if (!influenced)
-				{
-					continue;
-				}
-				const fbxsdk::FbxVector4 vertexPos{ meshBindWithGeo.MultT(controlPoints[point]) };
-				const double dx{ vertexPos[0] - jointPos[0] };
-				const double dy{ vertexPos[1] - jointPos[1] };
-				const double dz{ vertexPos[2] - jointPos[2] };
-				const float distance{ static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) * metersPerFbxUnit) };
-				maxDistance = distance > maxDistance ? distance : maxDistance;
+				++unweightedCount; // 未設定のまま残す(Validate が警告・cook が joint 0 全振り)
+				continue;
 			}
-			out.jointBounds[skinIndex] = maxDistance;
+			auto& list{ influences[controlPoint] };
+			std::sort(list.begin(), list.end(),
+				[](const auto& a, const auto& b) { return a.first < b.first; });
+			merged.clear();
+			for (const auto& [joint, w] : list)
+			{
+				if (!merged.empty() && merged.back().first == joint) { merged.back().second += w; }
+				else { merged.emplace_back(joint, w); }
+			}
+			std::sort(merged.begin(), merged.end(),
+				[](const auto& a, const auto& b) { return a.second > b.second; });
+			if (merged.size() > kMaxMeshSkinInfluences)
+			{
+				++truncatedCount;
+				merged.resize(kMaxMeshSkinInfluences);
+			}
+			MeshPointSkinWeights weights{};
+			for (const auto& [joint, w] : merged)
+			{
+				(void)weights.Add(MeshSkinJointId{ skeletonToSkin.at(joint) }, static_cast<float>(w));
+			}
+			outMesh.SetPointSkinWeights(point, weights);
+		}
+		if (unweightedCount > 0)
+		{
+			std::printf("[warn] '%s': ウェイト未指定の point %zu 個(cook が skin joint 0 へ全振り)\n",
+				node->GetName(), unweightedCount);
+		}
+		if (truncatedCount > 0)
+		{
+			std::printf("[warn] '%s': 影響数 %u 超の point %zu 個(上位 %u 本に切り詰め)\n",
+				node->GetName(), kMaxMeshSkinInfluences, truncatedCount, kMaxMeshSkinInfluences);
 		}
 		return true;
 	}
@@ -728,9 +706,10 @@ namespace zen
 
 	void SweepSkinnedQuantBounds(
 		const FbxSceneSkeleton& skeleton, const std::vector<AnimClipData>& clips,
-		const FbxNodeSkinData& skin, const float marginMeters,
+		const Span<const int32_t> skinJointToSkeleton, const Span<const float> jointBounds, const float marginMeters,
 		Vector3f& outBoundsMin, Vector3f& outBoundsMax)
 	{
+		ZEN_EXPECTS(skinJointToSkeleton.size() == jointBounds.size());
 		float minX{ FLT_MAX }, minY{ FLT_MAX }, minZ{ FLT_MAX };
 		float maxX{ -FLT_MAX }, maxY{ -FLT_MAX }, maxZ{ -FLT_MAX };
 		PoseGlobals globals{};
@@ -738,11 +717,11 @@ namespace zen
 
 		const auto expand{ [&](const PoseGlobals& pose)
 		{
-			for (size_t skinIndex = 0; skinIndex < skin.skinJointToSkeleton.size(); ++skinIndex)
+			for (size_t skinIndex = 0; skinIndex < skinJointToSkeleton.size(); ++skinIndex)
 			{
-				const size_t j{ static_cast<size_t>(skin.skinJointToSkeleton[skinIndex]) };
+				const size_t j{ static_cast<size_t>(skinJointToSkeleton[skinIndex]) };
 				const Vec3 p{ pose.translation[j] };
-				const float r{ skin.jointBounds[skinIndex] * (pose.scale[j] > 1.0f ? pose.scale[j] : 1.0f) };
+				const float r{ jointBounds[skinIndex] * (pose.scale[j] > 1.0f ? pose.scale[j] : 1.0f) };
 				minX = p.x - r < minX ? p.x - r : minX;
 				minY = p.y - r < minY ? p.y - r : minY;
 				minZ = p.z - r < minZ ? p.z - r : minZ;
@@ -882,6 +861,23 @@ namespace zen
 			mesh->AddDeformer(skin);
 		}
 
+		// --- ブレンドシェイプ: チャンネル "puff" 1 本(上面 4 頂点を X へ +0.1)---
+		{
+			auto* blendShape{ FbxBlendShape::Create(scene, "blend") };
+			auto* channel{ FbxBlendShapeChannel::Create(scene, "puff") };
+			auto* shape{ FbxShape::Create(scene, "puffShape") };
+			shape->InitControlPoints(8);
+			for (int i = 0; i < 8; ++i)
+			{
+				FbxVector4 p{ mesh->GetControlPointAt(i) };
+				if (i >= 4) { p[0] += 0.1; }
+				shape->SetControlPointAt(p, i);
+			}
+			channel->AddTargetShape(shape);
+			blendShape->AddBlendShapeChannel(channel);
+			mesh->AddDeformer(blendShape);
+		}
+
 		// --- クリップ: 1 秒。pelvis が X へ 1m 移動(ルートモーション)+ spine が X 軸 90° 曲げ ---
 		{
 			auto* stack{ FbxAnimStack::Create(scene, "testclip") };
@@ -933,14 +929,61 @@ namespace zen
 				"親→子順(pelvis→spine)");
 		}
 
-		FbxNodeSkinData nodeSkin{};
-		check(ExtractFbxNodeSkin(body, skeleton, metersPerUnit, nodeSkin), "ExtractFbxNodeSkin");
-		check(nodeSkin.skinJointToSkeleton.size() == 2, "skin joint 数 = 2");
-		for (const SkinWeight& weight : nodeSkin.pointWeights)
+		// descriptor = ジオメトリ + スキン(joint 列・point ウェイト)を 1 つに持つ。
+		MeshDescriptor descriptor{};
 		{
-			uint32_t sum{ 0 };
-			for (int i = 0; i < 4; ++i) { sum += weight.weights[i]; }
-			check(sum == 65535, "ウェイト Σ=65535");
+			FbxMeshImportOptions options{};
+			const FbxAMatrix geo{ GeometricOffsetOf(body) };
+			(void)AppendFbxMeshToMeshDescriptor(*mesh, descriptor, options, &geo);
+		}
+		FbxNodeSkinData nodeSkin{};
+		check(ExtractFbxNodeSkin(body, skeleton, metersPerUnit, descriptor, nodeSkin), "ExtractFbxNodeSkin");
+		check(nodeSkin.skinJointToSkeleton.size() == 2, "skin joint 数 = 2");
+		check(descriptor.HasSkin() && descriptor.GetSkinJointCount() == 2, "descriptor に skin joint 2 本");
+		std::vector<MeshValidationIssue> skinIssues{};
+		check(descriptor.Validate(&skinIssues), "descriptor Validate(skin 込み)");
+		for (const MeshValidationIssue& issue : skinIssues)
+		{
+			check(issue.code != MeshValidationCode::MissingSkinWeight, "全 point にウェイトあり");
+		}
+
+		// --- モーフターゲット(FbxBlendShape → descriptor)---
+		check(descriptor.GetMorphTargetCount() == 1, "モーフターゲット 1 本");
+		{
+			const MeshMorphTargetId puff{ descriptor.FindMorphTarget(u8"puff") };
+			check(puff.IsValid(), "モーフ 'puff' が見つかる");
+			if (puff.IsValid())
+			{
+				// point 0..3 = 底面(デルタ無し)、4..7 = 上面(X +0.1)。point ↔ control point は sourceIndex。
+				bool deltasOk{ true };
+				for (uint32_t p = 0; p < descriptor.GetPointCount(); ++p)
+				{
+					const MeshPointId point{ p };
+					const uint32_t cp{ descriptor.GetPointSourceIndex(point) };
+					const Vector3f delta{ descriptor.GetMorphPointDelta(puff, point) };
+					if (cp >= 4)
+					{
+						deltasOk = deltasOk && descriptor.HasMorphPointDelta(puff, point)
+							&& std::abs(delta.GetX() - 0.1f) < 1e-5f && std::abs(delta.GetY()) < 1e-6f && std::abs(delta.GetZ()) < 1e-6f;
+					}
+					else
+					{
+						deltasOk = deltasOk && !descriptor.HasMorphPointDelta(puff, point);
+					}
+				}
+				check(deltasOk, "モーフデルタ(上面のみ X+0.1)");
+			}
+		}
+
+		// --- 保存 codec 往復(スキン・モーフ込みの descriptor が情報を落とさず戻る)---
+		{
+			const std::vector<std::byte> blob{ BuildMeshDescriptorBlob(descriptor) };
+			MeshDescriptor back{};
+			check(ParseMeshDescriptorBlob(Span<const std::byte>{ blob.data(), blob.size() }, back), "ZMDS Parse");
+			check(back.GetPointCount() == descriptor.GetPointCount() && back.GetPolygonCount() == descriptor.GetPolygonCount()
+				&& back.GetSkinJointCount() == 2 && back.GetMorphTargetCount() == 1, "ZMDS 往復(要素数・skin・morph)");
+			const std::vector<std::byte> blob2{ BuildMeshDescriptorBlob(back) };
+			check(blob == blob2, "ZMDS 再保存がバイト一致");
 		}
 
 		std::vector<AnimClipData> clips{};
@@ -969,14 +1012,17 @@ namespace zen
 
 		// --- palette(bind) 検証: Meters(L(bind))·invBind が頂点をバインドのシーングローバルへ写す ---
 		{
-			MeshDescriptor descriptor{};
-			FbxMeshImportOptions options{};
-			const FbxAMatrix geo{ GeometricOffsetOf(body) };
-			(void)AppendFbxMeshToMeshDescriptor(*mesh, descriptor, options, &geo);
-			const SkinnedRenderMeshData skinned{ BuildSkinnedRenderMesh(descriptor,
-				Span<const SkinWeight>{ nodeSkin.pointWeights.data(), nodeSkin.pointWeights.size() }) };
+			const SkinnedRenderMeshData skinned{ BuildSkinnedRenderMesh(descriptor) };
 			check(skinned.base.vertices.size() == 8, "溶接後 8 頂点(ボックス角)");
 			check(skinned.weights.size() == skinned.base.vertices.size(), "ウェイト並列");
+			check(skinned.skinJointPathHashes.size() == 2 && skinned.inverseBind.size() == 24
+				&& skinned.jointBounds.size() == 2, "SkinBinding が cook 出力に載る");
+			for (const SkinWeight& weight : skinned.weights)
+			{
+				uint32_t sum{ 0 };
+				for (int i = 0; i < 4; ++i) { sum += weight.weights[i]; }
+				check(sum == 65535, "ウェイト Σ=65535");
+			}
 
 			for (size_t v = 0; v < skinned.base.vertices.size(); ++v)
 			{
@@ -993,7 +1039,7 @@ namespace zen
 					float jointModel[12]{};
 					StoreAffine3x4(link->EvaluateGlobalTransform(), metersPerUnit, jointModel);
 					float palette[12]{};
-					Mul3x4(jointModel, nodeSkin.inverseBind.data() + skinJoint * 12, palette);
+					Mul3x4(jointModel, skinned.inverseBind.data() + skinJoint * 12, palette);
 					float transformed[3]{};
 					Apply3x4(palette, vertex.position, transformed);
 					for (int c = 0; c < 3; ++c) { blended[c] += w * transformed[c]; }
@@ -1008,10 +1054,9 @@ namespace zen
 			// --- 書き出し/読み戻し(3 アセット)---
 			SkinnedRenderMeshData writeMesh{ skinned };
 			writeMesh.skeletonGuid = Guid::Generate();
-			writeMesh.skinJointPathHashes = nodeSkin.skinJointPathHashes;
-			writeMesh.inverseBind = nodeSkin.inverseBind;
-			writeMesh.jointBounds = nodeSkin.jointBounds;
-			SweepSkinnedQuantBounds(skeleton, clips, nodeSkin, 0.25f,
+			SweepSkinnedQuantBounds(skeleton, clips,
+				Span<const int32_t>{ nodeSkin.skinJointToSkeleton.data(), nodeSkin.skinJointToSkeleton.size() },
+				Span<const float>{ writeMesh.jointBounds.data(), writeMesh.jointBounds.size() }, 0.25f,
 				writeMesh.quantBoundsMin, writeMesh.quantBoundsMax);
 			check(writeMesh.quantBoundsMax.GetY() >= 2.0f, "量子化 AABB がメッシュ上端を含む");
 
@@ -1059,7 +1104,7 @@ namespace zen
 	}
 #else
 	bool BuildFbxSceneSkeleton(fbxsdk::FbxScene*, double, FbxSceneSkeleton&) { return false; }
-	bool ExtractFbxNodeSkin(fbxsdk::FbxNode*, const FbxSceneSkeleton&, double, FbxNodeSkinData&) { return false; }
+	bool ExtractFbxNodeSkin(fbxsdk::FbxNode*, const FbxSceneSkeleton&, double, MeshDescriptor&, FbxNodeSkinData&) { return false; }
 	void BakeFbxAnimClips(fbxsdk::FbxScene*, const FbxSceneSkeleton&, double,
 		std::vector<AnimClipData>& outClips, std::vector<std::string>& outClipNames)
 	{
@@ -1067,7 +1112,7 @@ namespace zen
 		outClipNames.clear();
 	}
 	void SweepSkinnedQuantBounds(const FbxSceneSkeleton&, const std::vector<AnimClipData>&,
-		const FbxNodeSkinData&, float, Vector3f& outBoundsMin, Vector3f& outBoundsMax)
+		Span<const int32_t>, Span<const float>, float, Vector3f& outBoundsMin, Vector3f& outBoundsMax)
 	{
 		outBoundsMin = Vector3f{ -1.0f, -1.0f, -1.0f };
 		outBoundsMax = Vector3f{ 1.0f, 1.0f, 1.0f };

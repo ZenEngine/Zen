@@ -176,6 +176,17 @@
                     </StackPanel>
                 </Border>
 
+                <!-- ColorGradientEditor(多ストップのカラーグラデーション。中身は code-behind で生成) -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Color Gradient" />
+                        <TextBlock Classes="label" Text="ColorGradientEditor (click below / above the band = add stop, drag = move, double-click = color picker, Del = delete, arrows = nudge)" />
+                        <c:ColorGradientEditor x:Name="GalleryGradient" />
+                        <TextBlock Classes="label" Text="ShowAlpha=False (color stops only)" />
+                        <c:ColorGradientEditor x:Name="GalleryGradientRgb" ShowAlpha="False" />
+                    </StackPanel>
+                </Border>
+
                 <!-- NumericBox / VectorBox(詳細パネルの数値編集子。範囲の有無で見た目と操作が変わる) -->
                 <Border Classes="card">
                     <StackPanel>

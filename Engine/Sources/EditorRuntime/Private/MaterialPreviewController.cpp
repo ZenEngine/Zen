@@ -5,6 +5,10 @@
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 
 #include <ZnMeshCook/RenderMesh.h> // RenderMeshData / BuildMeshlets / WriteMeshAssetFile
+#include <ZnMeshCook/MeshCook.products.generated.h> // ProductTraits<MeshProduct>(生成物の版判定)
+
+#include <ZnAsset/AssetFile.h> // ReadAssetFileHeader(版だけ見る高速パス)
+#include <ZnAsset/AssetTypeIds.h> // kStaticMeshAssetTypeId
 
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
@@ -22,6 +26,7 @@
 
 #include <cmath>
 #include <numbers>
+#include <optional>
 
 namespace zen
 {
@@ -95,6 +100,19 @@ namespace zen
 			mesh.boundsMax = Vector3f{ kRadius, kRadius, kRadius };
 			return mesh;
 		}
+
+		/** 既存の生成済み球が、今の MeshProduct 版で読める形かどうか(ヘッダだけ見る)。 */
+		bool IsSphereFileCurrent(const Path& path)
+		{
+			if (!IFileProvider::GetPhysicalProvider().FileExists(path.c_str()))
+			{
+				return false;
+			}
+			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+			return header.has_value()
+				&& header->assetTypeId == kStaticMeshAssetTypeId
+				&& header->schemaVersion == ProductTraits<MeshProduct>::kVersion;
+		}
 	}
 
 	MaterialPreviewController::MaterialPreviewController(PreviewScene& scene, ResourceManager& resources)
@@ -109,11 +127,14 @@ namespace zen
 		{
 			return _sphereGuid;
 		}
-		// 生成は一度だけ(ファイルが既に在れば書き直さない=起動ごとの再生成コストなし)。
+		// 生成は一度だけ(現行版で読める球が既に在れば書き直さない=起動ごとの再生成コストなし)。
 		const Path directory{ PathOps::Combine(Paths::ProjectSavedDirectory(), u8"Preview") };
 		const Path path{ PathOps::Combine(directory, u8"preview_sphere.znasset") };
 		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
-		if (!files.FileExists(path.c_str()))
+		// 「在るか」ではなく「今の product レイアウトで読めるか」で判定する。生成物はソースが無いので
+		// 再 import で直らない = 版が上がったら**ここで**焼き直すしかない(古いままだと decode 失敗で
+		// 球が永久に出ない)。ヘッダだけ読む高速パスで済ませる。
+		if (!IsSphereFileCurrent(path))
 		{
 			files.MakeDirectoryTree(directory);
 			RenderMeshData sphere{ BuildSphereMesh() };

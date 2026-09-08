@@ -24,6 +24,31 @@ namespace ZenEditor.App.Views
             InitializeComponent();
             SetupCurveCard();
             SetupTrackCard();
+            SetupGradientCard();
+        }
+
+        /// <summary>Color Gradient カード: 火の色ランプ(黒→赤→橙→白・不透明度はフェード)と、不透明度なしのステップ 4 色。</summary>
+        private void SetupGradientCard()
+        {
+            if (this.FindControl<ColorGradientEditor>("GalleryGradient") is { } fire)
+            {
+                var g = new ColorGradient(new RgbaF(0f, 0f, 0f, 0f), new RgbaF(1f, 1f, 1f, 1f));
+                g.AddColorStop(0.35f, new RgbaF(1f, 0.05f, 0f, 1f));
+                g.AddColorStop(0.7f, new RgbaF(1f, 0.5f, 0.05f, 1f));
+                g.AddAlphaStop(0.2f, 1f);
+                g.AddAlphaStop(0.85f, 1f);
+                fire.Gradient = g;
+            }
+            if (this.FindControl<ColorGradientEditor>("GalleryGradientRgb") is { } steps)
+            {
+                var g = new ColorGradient(new RgbaF(0.1f, 0.3f, 1f, 1f), new RgbaF(1f, 0.9f, 0.2f, 1f))
+                {
+                    Interpolation = GradientInterpolation.Constant,
+                };
+                g.AddColorStop(0.25f, new RgbaF(0.1f, 0.8f, 0.3f, 1f));
+                g.AddColorStop(0.5f, new RgbaF(0.9f, 0.2f, 0.6f, 1f));
+                steps.Gradient = g;
+            }
         }
 
         /// <summary>

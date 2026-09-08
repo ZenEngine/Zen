@@ -1,9 +1,10 @@
-#pragma once
+﻿#pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/OceanSpectrum.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <algorithm>
 #include <cstdint>
 
 namespace zen
@@ -47,6 +48,13 @@ namespace zen
 		* 泡の質感が変わるリングが見える。2km 窓なら遷移帯は 0.75〜1km = 泡がピクセル未満に潰れる距離。 */
 		static constexpr uint32_t kFoamResolution{ 1024 }; // 2026-09-06: 2048→1024(テクセル 2m。細部は PS のレースノイズが担う。sim+mip が 1/4)
 		static constexpr float kFoamCoverageMeters{ 2048.0f };
+		/**
+		* 泡の発生式の形(2026-09-06 調整)。**蓄積 CS(OceanFoam.slang)と表示側の瞬時値(OceanShading.slang)
+		* が同じ式・同じ定数を使う**ための単一の真実。片方だけ変えると、窓外/窓の縁の瞬時値が蓄積側より
+		* 広く出て、蓄積を絞っても白さが減らない(表示の下限になる)。
+		*/
+		static constexpr float kFoamSharpen{ 4.0f };   // source の非線形化指数(発生域を細くする)
+		static constexpr float kFoamCrestBias{ 0.1f }; // crest 重みの下駄(0 = 平均面以下では発生しない)
 		static constexpr uint32_t kMinResolution{ 128 };
 		static constexpr uint32_t kMaxResolution{ 512 };
 		/** 出力テクスチャの定常状態(CS / MS / PS が読む)。 */
@@ -59,7 +67,8 @@ namespace zen
 		OceanSimulation& operator=(const OceanSimulation&) = delete;
 
 		/** 設定を差し替える(スペクトル入力の変更 = H0 dirty、解像度の変更 = テクスチャ再生成)。 */
-		void SetSettings(const OceanSimulationSettings& settings);
+		/** 設定を適用。実際に変わった(テクスチャ/スペクトル/位相の再初期化が起きる)なら true。 */
+		bool SetSettings(const OceanSimulationSettings& settings);
 		[[nodiscard]] const OceanSimulationSettings& Settings() const noexcept { return _settings; }
 		[[nodiscard]] uint32_t Resolution() const noexcept { return _settings.spectrum.resolution; }
 		/** 解像度を 128/256/512 に丸める。 */
@@ -67,8 +76,18 @@ namespace zen
 		/** displacement の mip 段数 = log2(N)(最終 mip は 2×2)。 */
 		[[nodiscard]] static uint32_t MipCountForResolution(uint32_t resolution) noexcept;
 		[[nodiscard]] uint32_t MipCount() const noexcept { return MipCountForResolution(_settings.spectrum.resolution); }
-		/** カスケード c のスペクトル設定(patchLength / 帯域窓を導出。c=0 が最長)。 */
+		/** カスケード c のスペクトル設定(patchLength / 帯域窓 / **解像度**を導出。c=0 が最長)。 */
 		[[nodiscard]] static OceanSpectrumSettings CascadeSpectrum(const OceanSpectrumSettings& base, uint32_t cascade) noexcept;
+		/** カスケード c の FFT 解像度。うねり(c=3。テクセル 4.7m@N=256)は λ ≥ 128m しか持たないので N/4(下限 128)で足りる
+		* = IFFT 5 本 + Finalize + mip が 1/16。他は共通 N。 */
+		[[nodiscard]] static uint32_t CascadeResolution(uint32_t baseResolution, uint32_t cascade) noexcept
+		{
+			return cascade == 3 ? (std::max)(baseResolution / 4u, kMinResolution) : baseResolution;
+		}
+		[[nodiscard]] uint32_t CascadeResolution(uint32_t cascade) const noexcept
+		{
+			return CascadeResolution(_settings.spectrum.resolution, cascade);
+		}
 		[[nodiscard]] float CascadePatchLength(uint32_t cascade) const noexcept
 		{
 			return CascadeSpectrum(_settings.spectrum, cascade).patchLength;
@@ -76,7 +95,7 @@ namespace zen
 
 		/** フレームのシミュレーションパス一式を積む(timeSeconds は foam の dt にも使う。
 		* cameraX/Z = foam クリップマップ窓の中心にするカメラのワールド XZ)。 */
-		void AddPasses(RenderGraph& graph, float timeSeconds, float cameraX, float cameraZ);
+		void AddPasses(RenderGraph& graph, double timeSeconds, float cameraX, float cameraZ);
 
 		/** 汎用 2D 逆 FFT(RG32F。inOut を行→列で in-place、scratch は同サイズの一時)。 */
 		void AddIfft2DPasses(RenderGraph& graph, RGTextureHandle inOut, RGTextureHandle scratch, uint32_t resolution);
@@ -124,7 +143,8 @@ namespace zen
 		rhi::PipelineHandle _ifftColsPipeline{};
 		rhi::PipelineHandle _finalizePipeline{};
 		rhi::PipelineHandle _velocityFinalizePipeline{};
-		rhi::PipelineHandle _mipPipeline{};
+		rhi::PipelineHandle _mipPipeline{};      // 1 段版(テスト/フォールバック)
+		rhi::PipelineHandle _mipChainPipeline{}; // 5 段/dispatch(本番)
 		rhi::PipelineHandle _foamSimPipeline{};
 		rhi::PipelineHandle _foamMipPipeline{};
 		rhi::TextureHandle _h0[kCascadeCount]{};           // RGBA32F: xy = h0(k), zw = h0(-k)
@@ -149,7 +169,7 @@ namespace zen
 		float _heightBoundWind{ 1.0f }; // カスケード 0..2(風波)のみ
 		float _horizontalBound{ 1.0f };
 		OceanSlopeResidualTable _slopeResidual[kCascadeCount]{};
-		float _lastTimeSeconds{ 0.0f };
+		double _lastTimeSeconds{ 0.0 }; // dt は double 差分(float だと数時間で dt が 1/2ms 単位に量子化され泡の移流が刻む)
 		float _foamOriginX{ 0.0f };          // 今フレームの窓 origin(テクセル整列)
 		float _foamOriginZ{ 0.0f };
 		bool _foamHistoryValid{ false };     // false = 次の FoamSim は履歴を捨てる

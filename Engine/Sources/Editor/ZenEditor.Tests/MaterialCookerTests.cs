@@ -314,6 +314,55 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void OutputNode_FoliageTranslucencyPin_UsableOnlyWhenFoliageAndGBufferMode()
+        {
+            var output = new MaterialOutputNode();
+            Assert.False(output.IsInputUsable(output.FoliageTranslucency)); // 既定 Default
+
+            output.ShadingModel = MaterialShadingModel.Foliage;
+            Assert.True(output.IsInputUsable(output.FoliageTranslucency));
+            output.BlendMode = MaterialBlendMode.Masked;
+            Assert.True(output.IsInputUsable(output.FoliageTranslucency));
+            output.BlendMode = MaterialBlendMode.Translucent;
+            Assert.False(output.IsInputUsable(output.FoliageTranslucency)); // 半透明は G-Buffer を経由しない
+        }
+
+        [Fact]
+        public void FoliageGraph_GeneratedSource_OverridesTranslucencyAndKeepsDefaultUnchanged()
+        {
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            var defaultSource = compiler.Compile(new MaterialGraph()).Source;
+
+            var graph = new MaterialGraph();
+            graph.Output.ShadingModel = MaterialShadingModel.Foliage;
+            var compiled = compiler.Compile(graph);
+
+            Assert.False(compiled.HasErrors);
+            Assert.Equal(MaterialShadingModel.Foliage, compiled.ShadingModel);
+            Assert.Contains("public override float evalFoliageTranslucency(SurfaceContext ctx, GeneratedMaterialParams params)", compiled.Source);
+            Assert.Contains("return saturate(0.5", compiled.Source); // ピン既定 0.5
+            Assert.DoesNotContain("evalFoliageTranslucency", defaultSource);
+            Assert.Equal(defaultSource, compiler.Compile(new MaterialGraph()).Source);
+        }
+
+        [Fact]
+        public void TwoSided_DoesNotChangeGeneratedSource_ButSetsCompileFlag()
+        {
+            // TwoSided は product フラグ(cull None の PSO バリアント)であってソースには焼かれない = SourceHash/PSO 共有不変。
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            var defaultSource = compiler.Compile(new MaterialGraph()).Source;
+
+            var graph = new MaterialGraph();
+            graph.Output.TwoSided = true;
+            var compiled = compiler.Compile(graph);
+            Assert.True(compiled.TwoSided);
+            Assert.Equal(defaultSource, compiled.Source);
+
+            graph.Output.BlendMode = MaterialBlendMode.Translucent; // 半透明は両面フラグを product へ出さない(forward は現状 cull Back)
+            Assert.False(compiler.Compile(graph).TwoSided);
+        }
+
+        [Fact]
         public void OpaqueGraph_GeneratedSource_IsUnchangedByMaskFeature()
         {
             // Opaque の生成ソースにマスク関連が一切現れない = 既存マテリアルの SourceHash/PSO を動かさない。

@@ -14,6 +14,9 @@
 
 // データ契約(インスタンスレコード/メッシュレットヘッダ/可視リスト)は共有モジュールに一元化。
 import ZnShaders.Scene.MeshletGpuScene;
+import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
+import ZnShaders.Scene.FoliageFade; // 距離フェードのディザ
+import ZnShaders.Scene.FoliageImpostor; // 八面体インポスタの頂点フック
 // 純粋幾何関数(EdgeFixed/IsTopLeftEdge/ProjectClip/ClipTriangleNear/ProjectedVertex/kGuardBandPixels)は
 // CPU 単体テスト可能にするため別モジュールへ分離(RendererTests が Slang CPU ターゲットで検証)。
 import ZnShaders.Raster.VisBufferRasterMath;
@@ -32,13 +35,13 @@ struct VisBufferSwRasterConstants
     uint useSlotClass;      // 1 = ハイブリッド(HW 担当スロットをスキップ)。0=全 SW
     uint visibleMeshletCapacity; // タイル化 dispatch の端数グループ判定(slot >= capacity = 空回り)
 
-    float3 cameraPos;       // (予約。分類はカリング側へ移動済み)
+    float3 cameraPos;       // カメラ(インポスタのビルボード正対。Foliage.md M6)
     uint slotsSrv;          // スロットテーブル(8B {paramOffset, bucketIndex})。masked スキップ用
 
     uint maskedBucketMask;  // bit b = バケット b は masked(SW では描かない = HW のマスク評価 PS が描く)
-    uint _pad4a;
-    uint _pad4b;
-    uint _pad4c;
+    uint twoSidedBucketMask; // bit b = バケット b は TwoSided(背面三角形も巻き順を反転して描く)
+    uint windSrv;           // 植生の風(FoliageWindGpu raw SRV。0xFFFFFFFF = 無し)
+    uint impostorViewsPerAxis; // インポスタのアトラス分割(0 = 無し)
 };
 ConstantBuffer<VisBufferSwRasterConstants> gSwRaster : register(b2);
 
@@ -101,6 +104,10 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     {
         return;
     }
+    // TwoSided(Foliage.md M1): 背面三角形も描く(HW 側は cull None の別 dispatch)。
+    const bool twoSided = MeshletSlotInBucketMask(gSwRaster.slotsSrv, instance, header, gSwRaster.twoSidedBucketMask);
+    // 距離フェード(GPU 生成の植生): 画素ごとにディザで捨てる(HW の PS discard と同じ IGN 規則)。
+    const uint fadeByte = FoliageFadeByte(instance.flags);
     const uint vertexCount = MeshletVertexCount(header);
     const uint triangleCount = MeshletTriangleCount(header);
 
@@ -111,7 +118,11 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
         ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
-        const float3 positionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
+        float2 impostorUv = float2(0.0, 0.0);
+        const float3 positionLocal = ApplyImpostorVertexInstance(instance, gSwRaster.cameraPos, gSwRaster.impostorViewsPerAxis,
+            ApplyFoliageWind(instance, vertices, globalVertex,
+                LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes), gSwRaster.windSrv, true),
+            impostorUv);
         gClip[thread] = mul(gSwRaster.viewProj, float4(TransformPoint(instance, positionLocal), 1.0));
     }
 
@@ -142,13 +153,22 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
         for (int f = 0; f + 2 < nv; ++f)
         {
             const ProjectedVertex v0 = ProjectClip(poly[0], screenSize);
-            const ProjectedVertex v1 = ProjectClip(poly[f + 1], screenSize);
-            const ProjectedVertex v2 = ProjectClip(poly[f + 2], screenSize);
+            ProjectedVertex v1 = ProjectClip(poly[f + 1], screenSize);
+            ProjectedVertex v2 = ProjectClip(poly[f + 2], screenSize);
 
             // 面の向き(HW は CullMode::Back)。スクリーンは Y 下向き + D3D 既定(前面 = 時計回り)なので、
             // **前面の符号付き面積は負**(実測で確定。HW が描く同じ三角形が SW でも残る符号)。退化(0)も捨てる。
             // 固定小数点の整数演算なので e0+e1+e2 == area2 が厳密に成り立つ(float の非対称誤差なし)。
-            const int64_t area2 = EdgeFixed(v0.fp, v1.fp, v2.fp);
+            int64_t area2 = EdgeFixed(v0.fp, v1.fp, v2.fp);
+            if (area2 > 0 && twoSided)
+            {
+                // TwoSided の背面: 頂点 1↔2 を入れ替えて前面と同じ符号にする(以降のエッジ規則は不変。
+                // バリセントリックは頂点順に紐づくので v1/v2 の入替に追従する = 属性復元も正しい)。
+                const ProjectedVertex swap = v1;
+                v1 = v2;
+                v2 = swap;
+                area2 = -area2;
+            }
             if (area2 >= 0)
             {
                 continue; // 背面 or 退化(面積 0)
@@ -179,6 +199,10 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
                     const int64_t e1 = EdgeFixed(v2.fp, v0.fp, p);
                     const int64_t e2 = EdgeFixed(v0.fp, v1.fp, p);
                     if (e0 + bias0 > 0 || e1 + bias1 > 0 || e2 + bias2 > 0)
+                    {
+                        continue;
+                    }
+                    if (FoliageFadeDiscard(fadeByte, float2(x, y) + 0.5))
                     {
                         continue;
                     }

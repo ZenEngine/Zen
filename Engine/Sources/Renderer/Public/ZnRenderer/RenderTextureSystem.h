@@ -44,6 +44,7 @@ namespace zen
 		{
 			uint32_t width{ 0 };
 			uint32_t height{ 0 };
+			uint32_t mipCount{ 1 };         // pixels = mip 0..mipCount-1 の密パック連結(BC は 4 未満も 1 ブロック)
 			rhi::TextureFormat format{ rhi::TextureFormat::R8G8B8A8_Unorm };
 			bool srgb{ false };
 			Span<const std::byte> pixels{}; // 空 = 未常駐なら解決不可(Invalid を返す)

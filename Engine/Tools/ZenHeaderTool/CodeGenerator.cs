@@ -105,6 +105,12 @@ internal static class CodeGenerator
                     string flags = string.Join(" | ", property.Attributes.Select(a => $"::zen::ReflectedFieldFlags::{a}"));
                     builder.AppendLine($"\tZEN_REFLECT_FIELD_FLAGS({property.Name}, {flags})");
                 }
+                if (property.Aliases.Count > 0)
+                {
+                    // 直前の AddField に alias 表を付ける(ZNPROPERTY(Alias = 旧名)→ SchemaDump → エディタの読み互換)。
+                    string aliases = string.Join(", ", property.Aliases.Select(a => $"u8\"{a}\""));
+                    builder.AppendLine($"\tZEN_REFLECT_FIELD_ALIASES({property.Name}, {aliases})");
+                }
             }
             foreach (string function in type.Functions)
             {

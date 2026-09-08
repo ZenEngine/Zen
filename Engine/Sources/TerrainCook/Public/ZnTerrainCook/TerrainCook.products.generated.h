@@ -8,8 +8,8 @@ namespace zen
 {
 	template<> struct ProductTraits<::zen::TerrainLayerRecord> final
 	{
-		static constexpr uint32_t kVersion{ 0x77FC4CECu };
-		static constexpr uint32_t kSize{ 56u };
+		static constexpr uint32_t kVersion{ 0x81E42985u };
+		static constexpr uint32_t kSize{ 80u };
 		static constexpr uint32_t kTypeKey{ 0xB933F8FDu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::TerrainNodeRecord> final

@@ -33,6 +33,7 @@ $entries = @(
     # Sampling / buffer views
     @{ File = 'Sampling.slang'; Entry = 'VsFullscreen';    Stage = 'vertex'; Var = 'g_VsFullscreen' },
     @{ File = 'Sampling.slang'; Entry = 'PsSample2D';      Stage = 'pixel';  Var = 'g_PsSample2D' },
+    @{ File = 'Sampling.slang'; Entry = 'PsSample2DHeapSampler'; Stage = 'pixel'; Var = 'g_PsSample2DHeapSampler' },
     @{ File = 'Sampling.slang'; Entry = 'PsSample3D';      Stage = 'pixel';  Var = 'g_PsSample3D' },
     @{ File = 'Sampling.slang'; Entry = 'PsConstantColor'; Stage = 'pixel';  Var = 'g_PsConstantColor' },
     @{ File = 'Sampling.slang'; Entry = 'PsByteAddress';   Stage = 'pixel';  Var = 'g_PsByteAddress' },

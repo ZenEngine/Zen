@@ -48,8 +48,21 @@ namespace zen
 		{
 			rhi::BufferHandle exposure{};
 			std::chrono::steady_clock::time_point lastTime{};
+			uint32_t epoch{ 0 }; // 最後に適応を初期化した履歴世代(TemporalHistoryKey::epoch)
+			/**
+			* 次のフレームは適応をやり直す(初回 / カメラカット)。AutoExposurePass が 1 回だけ消費する。
+			* バッファを作り直すのではなくフラグで伝える — 破棄して再確保すると、解放直後の 12B が
+			* 次の確保で再利用されやすく、捨てたいはずの前シーンの状態を読み戻す確率が最大化するため。
+			*/
+			bool resetAdaptation{ true };
 		};
 		AutoExposureState autoExposure{};
+
+		/**
+		* 履歴世代が変わっていたら露出適応をやり直す(状態バッファを破棄 = 次の AutoExposurePass が初期化から
+		* 始める)。カメラカット・シーン差し替えで前シーンの露出へ引きずられないための、色履歴と同じ世代判定。
+		*/
+		void ResetAutoExposureIfEpochChanged(uint32_t epoch);
 
 		//--- VisBuffer occlusion 判定集計の readback リング(256B×4。r.VisBuffer.OcclusionDebug)。 ---
 		struct OcclusionProbeState final

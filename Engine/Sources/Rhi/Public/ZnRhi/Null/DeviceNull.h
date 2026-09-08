@@ -2,6 +2,7 @@
 #include <ZnRhi/RhiApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/HandlePool.h>
+#include <ZnRhi/RetireQueue.h>
 #include <ZnRhi/Null/CommandQueueNull.h>
 #include <cstdint>
 #include <memory>
@@ -66,6 +67,25 @@ namespace zen::rhi
 		void DestroyPipeline(PipelineHandle handle);
 
 		//------------------------------------------------------------------
+		// 動的サンプラ(スロットだけ確保。index はダミー)
+		//------------------------------------------------------------------
+
+		[[nodiscard]] SamplerHandle CreateSampler(const SamplerDesc& desc);
+		void DestroySampler(SamplerHandle handle);
+		[[nodiscard]] DescriptorIndex GetSamplerIndex(SamplerHandle handle) const { return _samplers.Get(handle).index; }
+		[[nodiscard]] const SamplerDesc& GetSamplerDesc(SamplerHandle handle) const { return _samplers.Get(handle).desc; }
+
+		//------------------------------------------------------------------
+		// 遅延コールバック(器は D3D12 と同じ RetireCallbackQueue。GPU が無いので完了判定は常に真 =
+		// 次の BeginFrame / WaitIdle で呼ばれる。D3D12 と同じ「登録直後には呼ばれない」タイミング契約を保つ)
+		//------------------------------------------------------------------
+
+		void DeferUntilRetired(GpuRetireCallback callback)
+		{
+			_retireCallbacks.Push(RetireFences{}, std::move(callback));
+		}
+
+		//------------------------------------------------------------------
 		// レイトレース加速構造(no-op: 非対応として振る舞う)
 		//------------------------------------------------------------------
 
@@ -92,6 +112,7 @@ namespace zen::rhi
 		[[nodiscard]] void* GetMappedAddress(BufferHandle handle) const { return _buffers.Get(handle).mappedAddress; }
 
 		[[nodiscard]] TextureUploadLayout GetTextureUploadLayout(TextureHandle handle, uint32_t mipLevel) const;
+		[[nodiscard]] TextureUploadLayout GetTextureUploadLayout(TextureHandle handle, const TextureCopyRegion& region) const;
 
 		[[nodiscard]] TransientAllocation AllocateTransient(uint64_t sizeInBytes, uint64_t alignment = 256);
 
@@ -111,7 +132,7 @@ namespace zen::rhi
 		[[nodiscard]] bool IsComplete(SyncPoint) { return true; }
 		void WaitCpu(SyncPoint) {}
 		[[nodiscard]] bool IsSyncPointReached(SyncPoint) const { return true; }
-		void WaitIdle() {}
+		void WaitIdle() { DrainRetireCallbacks(); }
 		void CheckDeviceRemoved() {}
 
 		//------------------------------------------------------------------
@@ -165,10 +186,17 @@ namespace zen::rhi
 			uint64_t sizeInBytes{ 0 };
 		};
 
+		struct SamplerSlotNull final
+		{
+			SamplerDesc desc{};
+			DescriptorIndex index{ 0 };
+		};
+
 		THandlePool<TextureSlotNull, TextureHandle> _textures{};
 		THandlePool<BufferSlotNull, BufferHandle> _buffers{};
 		THandlePool<PipelineSlotNull, PipelineHandle> _pipelines{};
 		THandlePool<HeapSlotNull, HeapHandle> _heaps{};
+		THandlePool<SamplerSlotNull, SamplerHandle> _samplers{};
 
 		std::unique_ptr<CommandQueueNull> _queues[static_cast<uint8_t>(CommandQueueType::Count)];
 
@@ -182,6 +210,9 @@ namespace zen::rhi
 		uint64_t _nextDummyGpuAddress{ 0x1'0000 };
 
 		GpuProfilerBackend _gpuProfilerBackend{ GpuProfilerBackend::None };
+
+		RetireCallbackQueue _retireCallbacks{};
+		void DrainRetireCallbacks() { _retireCallbacks.Drain([](const RetireFences&) { return true; }); }
 
 		void FreeTransientRing(uint32_t ringIndex);
 	};

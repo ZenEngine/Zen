@@ -107,6 +107,22 @@ namespace zen
 		}
 	}
 
+	ResolvedComponentField ResolveComponentField(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId)
+	{
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		if (resolved.component == nullptr)
+		{
+			return {};
+		}
+		ResolvedComponentField result{};
+		result.component = resolved.component;
+		result.offset = resolved.field->offset;
+		result.size = GetTransferSize(resolved.field->type);
+		result.kind = resolved.field->type.kind;
+		return result;
+	}
+
 	bool HasComponentByTypeId(World& world, EntityId entityId, uint32_t componentTypeId)
 	{
 		Entity* entity{ world.GetEntity(entityId) };

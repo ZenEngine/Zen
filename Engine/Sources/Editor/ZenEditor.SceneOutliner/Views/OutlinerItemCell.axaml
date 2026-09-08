@@ -4,7 +4,7 @@
              x:Class="ZenEditor.SceneOutliner.Views.OutlinerItemCell">
     <!-- アウトライナー「Name」セル。バインドはすべて XAML 側で定義する(VM/コードビハインドに置かない)。 -->
     <UserControl.Styles>
-        <!-- Prefab インスタンス由来の派生行は名前を水色に(Unity の Prefab 色相当)。 -->
+        <!-- Prefab インスタンス由来の派生行は名前を水色に。 -->
         <Style Selector="ui|HighlightTextBlock.derived">
             <Setter Property="Foreground" Value="#6FB6FF" />
         </Style>

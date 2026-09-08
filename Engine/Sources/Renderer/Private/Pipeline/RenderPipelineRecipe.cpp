@@ -105,7 +105,43 @@ namespace zen
 	void RenderPipelineNodeRegistry::Clear()
 	{
 		_entries.clear();
+		_customizers.clear();
 		++_generation;
+	}
+
+	void RenderPipelineNodeRegistry::AddRecipeCustomizer(const char8_t* id, const RenderPipelineRecipeCustomizer customizer)
+	{
+		const StringId key{ id };
+		++_generation;
+		for (Customizer& entry : _customizers)
+		{
+			if (entry.id == key)
+			{
+				entry.fn = customizer;
+				return;
+			}
+		}
+		_customizers.push_back(Customizer{ key, customizer });
+	}
+
+	void RenderPipelineNodeRegistry::RemoveRecipeCustomizer(const char8_t* id)
+	{
+		const StringId key{ id };
+		if (std::erase_if(_customizers, [key](const Customizer& entry) { return entry.id == key; }) != 0)
+		{
+			++_generation;
+		}
+	}
+
+	void RenderPipelineNodeRegistry::ApplyRecipeCustomizers(RenderPipelineRecipe& recipe, const RenderPipelineDesc& settings) const
+	{
+		for (const Customizer& entry : _customizers)
+		{
+			if (entry.fn != nullptr)
+			{
+				entry.fn(recipe, settings);
+			}
+		}
 	}
 
 	// ---- ノード要求 ----
@@ -252,7 +288,7 @@ namespace zen
 			u8"Collect", u8"Wireframe", u8"GBuffer", u8"Decal", u8"Shadow", u8"CloudShadow", u8"Environment",
 			u8"Ssao", u8"Ssr", u8"Picking", u8"LightInputs", u8"RayTracing", u8"Lighting", u8"Subsurface",
 			u8"PathTracer", u8"Sky", u8"VolumetricFog", u8"Velocity", u8"Water", u8"Translucent",
-			u8"DebugSpheres", u8"PostProcess", u8"DebugView", u8"Output" })
+			u8"DebugSpheres", u8"Taa", u8"PostProcess", u8"DebugView", u8"Output" })
 		{
 			recipe.Add(id);
 		}
@@ -264,6 +300,8 @@ namespace zen
 		{
 			recipe.Disable(u8"Ssr"); // テンポラルが不向きな view。SSS は独立(旧構成の抱き合わせは廃止)
 		}
+		// プラグインの介入(XeSS 等: Taa を外して自分のノードを挿す)。判断材料が変わったら NotifyRecipeInputsChanged で作り直される。
+		RenderPipelineNodeRegistry::Get().ApplyRecipeCustomizers(recipe, settings);
 		return recipe;
 	}
 }

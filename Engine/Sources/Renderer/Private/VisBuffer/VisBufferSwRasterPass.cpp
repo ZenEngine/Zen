@@ -196,7 +196,9 @@ namespace zen
 			},
 			[device = &_device, pipeline = _rasterPipeline, instancesSrv = scene.InstancesSrv(),
 				width, height, viewProj, capacity = cull.capacity,
-				slotsSrv = scene.SlotsSrv(), maskedBucketMask = scene.MaskedBucketMask()](
+				slotsSrv = scene.SlotsSrv(), maskedBucketMask = scene.MaskedBucketMask(),
+				twoSidedBucketMask = scene.TwoSidedBucketMask(), windSrv = scene.FoliageWindSrv(),
+				impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
 			{
 				SwRasterConstants constants{};
@@ -212,6 +214,10 @@ namespace zen
 				// Masked スロットは SW では描かない(HW のマスクラスタが AddMaskedPass で追記する)。
 				constants.slotsSrv = slotsSrv;
 				constants.maskedBucketMask = maskedBucketMask;
+				constants.twoSidedBucketMask = twoSidedBucketMask; // 背面三角形を巻き順反転で描く
+				constants.windSrv = windSrv;
+				constants.cameraPos = impostorCameraPos;
+				constants.impostorViewsPerAxis = impostorViews;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.DispatchIndirect(registry.GetBuffer(data.dispatchArgs), 0);

@@ -58,9 +58,12 @@ namespace zen::rhi
 
 		bool Init(ID3D12Device* device);
 
-		/** bindlessインデックスを割り当てる。対応するCPUハンドルにディスクリプタを書き込んで使う。 */
+		/** bindlessインデックスを割り当てる。対応するCPUハンドルにディスクリプタを書き込んで使う。満杯はアサート(HasFreeSlot で事前判定できる)。 */
 		[[nodiscard]] uint32_t AllocateIndex();
 		void FreeIndex(uint32_t index);
+
+		/** 次の AllocateIndex が成功するか(容量の小さいサンプラヒープで、満杯を無効ハンドルとして返すための事前判定)。 */
+		[[nodiscard]] bool HasFreeSlot() const noexcept { return !_freeIndices.empty() || _nextUnusedIndex < _capacity; }
 
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE GetCpuHandle(uint32_t index) const
 		{

@@ -10,6 +10,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Functional/InplaceFunction.h>
 #include <atomic>
 #include <cstddef>
 #include <memory_resource>
@@ -89,6 +90,8 @@ namespace zen
 		[[nodiscard]] RGTextureHandle ImportTexture(const char8_t* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc,
 			rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess);
 
+		/** 宣言済みテクスチャの desc(構築時に読める。パス側が入力と同じフォーマット/サイズで出力を作るため)。 */
+		[[nodiscard]] const rhi::TextureDesc& GetTextureDesc(const RGTextureHandle handle) const { return _textures[handle.index].desc; }
 		[[nodiscard]] RGBufferHandle CreateBuffer(const char8_t* name, const rhi::BufferDesc& desc);
 		[[nodiscard]] RGBufferHandle ImportBuffer(const char8_t* name, rhi::BufferHandle buffer, const rhi::BufferDesc& desc,
 			rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess);
@@ -124,6 +127,20 @@ namespace zen
 
 		/** 宣言検証エラーの累計(範囲外ビュー・同一パス内サブリソース衝突等)。0 以外は宣言バグ。 */
 		[[nodiscard]] uint32_t ValidationErrorCount() const noexcept { return _validationErrors; }
+
+		/**
+		* Compile 後: このテクスチャに **cull されなかった書き手**が 1 つ以上あるか(= 実行すれば内容が確定する)。
+		* 履歴テクスチャの「実行後 commit」(書かれなかった cur を次フレームの prev にしない)に使う。
+		*/
+		[[nodiscard]] bool WasWritten(RGTextureHandle handle) const;
+
+		/**
+		* Execute の末尾(全バッチ提出後)に呼ばれるコールバックを登録する。Compile だけで破棄されたグラフでは
+		* 呼ばれない = 「提出されたときだけ状態を進める」種類の commit(履歴のパリティ確定等)を書く場所。
+		* 呼び出しは Execute のスレッド(単一)上。コールバックは登録した対象がグラフより長寿であること。
+		*/
+		using PostExecuteCallback = InplaceFunction<void(const RenderGraph&), 64>;
+		void AddPostExecute(PostExecuteCallback callback) { _postExecute.push_back(std::move(callback)); }
 
 		//------------------------------------------------------------------
 		// パス追加
@@ -452,6 +469,7 @@ namespace zen
 		std::pmr::vector<BufferRecord> _buffers{ &_memoryResource };
 		std::pmr::vector<TextureViewRecord> _textureViews{ &_memoryResource };
 		std::pmr::vector<RenderGraphPass*> _passes{ &_memoryResource };
+		std::pmr::vector<PostExecuteCallback> _postExecute{ &_memoryResource };
 		std::pmr::vector<Batch> _batches{ &_memoryResource };
 
 		// インポートリソースをfinalAccessへ戻すための終端バリア。

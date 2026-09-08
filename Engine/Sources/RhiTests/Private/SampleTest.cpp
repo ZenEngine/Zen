@@ -128,6 +128,55 @@ namespace zen::test
 		Device().DestroyPipeline(pso);
 	}
 
+	// 動的サンプラ(Device::CreateSampler → bindless サンプラヒープ index)。Point+Clamp と Point+Wrap を
+	// 同じシェーダ(UV 2 倍)でサンプルし、アドレスモードの差が出力に出ることで「index が実際にその
+	// サンプラを指している」ことを確認する。
+	TEST_F(RhiTest, DynamicSamplerAddressModes)
+	{
+		const rhi::TextureHandle tex{ Create2x2(*this, Device()) };
+		const rhi::PipelineHandle pso{ CreateColorPipeline(AsBytes(shaders::g_VsFullscreen), AsBytes(shaders::g_PsSample2DHeapSampler), "HeapSamplerPSO") };
+
+		const rhi::SamplerHandle clamp{ Device().CreateSampler({
+			.minFilter = rhi::SamplerFilter::Point, .magFilter = rhi::SamplerFilter::Point, .mipFilter = rhi::SamplerFilter::Point,
+			.addressU = rhi::SamplerAddressMode::Clamp, .addressV = rhi::SamplerAddressMode::Clamp, .addressW = rhi::SamplerAddressMode::Clamp,
+			.debugName = u8"PointClamp" }) };
+		const rhi::SamplerHandle wrap{ Device().CreateSampler({
+			.minFilter = rhi::SamplerFilter::Point, .magFilter = rhi::SamplerFilter::Point, .mipFilter = rhi::SamplerFilter::Point,
+			.addressU = rhi::SamplerAddressMode::Wrap, .addressV = rhi::SamplerAddressMode::Wrap, .addressW = rhi::SamplerAddressMode::Wrap }) };
+		ASSERT_TRUE(clamp.IsValid());
+		ASSERT_TRUE(wrap.IsValid());
+		EXPECT_NE(Device().GetSamplerIndex(clamp), Device().GetSamplerIndex(wrap));
+		EXPECT_EQ(Device().GetSamplerDesc(wrap).addressU, rhi::SamplerAddressMode::Wrap);
+
+		// Clamp: UV 2 倍なので右半分/下半分は端テクセルへ張り付く → (3/4, 1/8) は右上テクセル=緑、(3/4, 7/8) は白。
+		// (v=1/4 は 2 倍で 0.5 = テクセル境界に乗り Point で下段を拾うため、境界から離れた 1/8, 7/8 で見る)
+		const TestImage clampImage{ SampleToImage(*this, Device(), pso, { Device().GetSrvIndex(tex), Device().GetSamplerIndex(clamp) }) };
+		{
+			const uint8_t* p{ clampImage.PixelAt(kOut * 3 / 4, kOut / 8) };
+			EXPECT_EQ(p[0], 0u); EXPECT_EQ(p[1], 255u); EXPECT_EQ(p[2], 0u);
+			const uint8_t* q{ clampImage.PixelAt(kOut * 3 / 4, kOut * 7 / 8) };
+			EXPECT_EQ(q[0], 255u); EXPECT_EQ(q[1], 255u); EXPECT_EQ(q[2], 255u);
+			const uint8_t* r{ clampImage.PixelAt(kOut / 8, kOut / 8) };
+			EXPECT_EQ(r[0], 255u); EXPECT_EQ(r[1], 0u); // 左上は赤
+		}
+		SaveArtifact(clampImage, "sampler_dynamic_clamp.png");
+
+		// Wrap: 4 象限パターンが 2x2 に繰り返す → (5/8, 1/8) も赤。
+		const TestImage wrapImage{ SampleToImage(*this, Device(), pso, { Device().GetSrvIndex(tex), Device().GetSamplerIndex(wrap) }) };
+		{
+			const uint8_t* p{ wrapImage.PixelAt(kOut * 5 / 8, kOut / 8) };
+			EXPECT_EQ(p[0], 255u); EXPECT_EQ(p[1], 0u); EXPECT_EQ(p[2], 0u);
+			const uint8_t* q{ wrapImage.PixelAt(kOut * 7 / 8, kOut * 7 / 8) };
+			EXPECT_EQ(q[0], 255u); EXPECT_EQ(q[1], 255u); EXPECT_EQ(q[2], 255u);
+		}
+		SaveArtifact(wrapImage, "sampler_dynamic_wrap.png");
+
+		Device().DestroySampler(clamp);
+		Device().DestroySampler(wrap);
+		Device().DestroyTexture(tex);
+		Device().DestroyPipeline(pso);
+	}
+
 	// TextureViewDesc 駆動の SRV(GetOrCreate + 正規化)。キューブビューでの実サンプルまで検証する。
 	TEST_F(RhiTest, SampleTextureCubeView)
 	{

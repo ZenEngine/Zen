@@ -94,5 +94,46 @@ namespace ZenEditor.Tests
             Assert.Equal(0f, ((ScalarValue)rotation.Field("_z")!).AsDouble());
             Assert.Equal(1f, ((ScalarValue)rotation.Field("_w")!).AsDouble());
         }
+
+        // 派生クラスのコンストラクタが基底の初期化子を書き換える(DirectionalLightComponent::_intensity=100000)場合、
+        // SchemaDump の "inheritedDefaults" が新規作成値に効くこと。最派生が勝ち、無関係のフィールドは基底既定のまま。
+        [Fact]
+        public void CreateComponent_UsesInheritedDefaultOverrides_MostDerivedWins()
+        {
+            var entityComponent = new ZnClass { Id = "EntityComponent", Name = "EntityComponent", Fields = System.Array.Empty<Property>() };
+            var light = new ZnClass
+            {
+                Id = "LightComponent", Name = "LightComponent", BaseId = "EntityComponent",
+                Fields = new[]
+                {
+                    new Property { Name = "_intensity", Type = ZnTypeRef.Float, Default = new ScalarValue(1.0) },
+                    new Property { Name = "_castShadows", Type = ZnTypeRef.Bool, Default = new ScalarValue(true) },
+                },
+            };
+            var directional = new ZnClass
+            {
+                Id = "DirectionalLightComponent", Name = "DirectionalLightComponent", BaseId = "LightComponent",
+                Fields = System.Array.Empty<Property>(),
+                InheritedDefaults = new[] { new Property { Name = "_intensity", Type = ZnTypeRef.Float, Default = new ScalarValue(100000.0) } },
+            };
+            var special = new ZnClass
+            {
+                Id = "SpecialSunComponent", Name = "SpecialSunComponent", BaseId = "DirectionalLightComponent",
+                Fields = System.Array.Empty<Property>(),
+                InheritedDefaults = new[] { new Property { Name = "_intensity", Type = ZnTypeRef.Float, Default = new ScalarValue(5.0) } },
+            };
+            var factory = new EntityFactory(new TypeRegistry("test", new ZnType[] { entityComponent, light, directional, special }));
+
+            ComponentInstance? sun = factory.CreateComponent("DirectionalLightComponent");
+            Assert.NotNull(sun);
+            Assert.Equal(100000.0, ((ScalarValue)sun!.Values.Field("_intensity")!).AsDouble());
+            Assert.True(((ScalarValue)sun.Values.Field("_castShadows")!).AsBool());
+
+            ComponentInstance? baseLight = factory.CreateComponent("LightComponent");
+            Assert.Equal(1.0, ((ScalarValue)baseLight!.Values.Field("_intensity")!).AsDouble());
+
+            ComponentInstance? specialSun = factory.CreateComponent("SpecialSunComponent");
+            Assert.Equal(5.0, ((ScalarValue)specialSun!.Values.Field("_intensity")!).AsDouble());
+        }
     }
 }

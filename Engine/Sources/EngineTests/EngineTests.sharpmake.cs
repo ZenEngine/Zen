@@ -25,6 +25,7 @@ namespace Zen
             conf.AddPrivateDependency<AssetProject>(target); // テストが .znasset を書く(SaveAssetFile)
             conf.AddPrivateDependency<MeshCookProject>(target); // AnimationPoseTest(SkeletonData/AnimClipData の構築)
             conf.AddPrivateDependency<TerrainCookProject>(target); // ResTerrainLoadTest(cook 純関数 + WriteTerrainProduct)
+            conf.AddPrivateDependency<TextureCookProject>(target); // MipChainTest(mip チェーン純関数)
             conf.AddPrivateDependency<ProjectProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);

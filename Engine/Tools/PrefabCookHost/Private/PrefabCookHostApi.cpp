@@ -33,7 +33,7 @@ namespace
 {
 	// cooked Prefab のヘッダ(ランタイムの PrefabInstantiator と一致させる)。'ZPFB'。
 	constexpr uint32_t kCookedMagic{ 0x5A504642u };
-	constexpr uint32_t kCookedVersion{ 1 };
+	constexpr uint32_t kCookedVersion{ 2 }; // v2: entity record に visible(uint8)を追加(PrefabInstantiator と一致)
 
 	[[nodiscard]] bool ReadTextFile(const char8_t* path, zen::String& outText)
 	{
@@ -195,13 +195,16 @@ extern "C"
 			uint64_t parent{ 0 };
 			int64_t index{ 0 };
 			zen::String name{};
+			bool visible{ true }; // 省略 = 表示(旧 JSON との後方互換)
 			if (reader.BeginField(u8"id")) { (void)reader.ReadUInt64(id); reader.EndField(); }
 			if (reader.BeginField(u8"parent")) { (void)reader.ReadUInt64(parent); reader.EndField(); }
 			if (reader.BeginField(u8"index")) { (void)reader.ReadInt64(index); reader.EndField(); }
 			if (reader.BeginField(u8"name")) { (void)reader.ReadString(name); reader.EndField(); }
+			if (reader.BeginField(u8"visible")) { (void)reader.ReadBool(visible); reader.EndField(); }
 
 			int32_t index32{ static_cast<int32_t>(index) };
-			writer(id, parent, index32, name);
+			uint8_t visible8{ static_cast<uint8_t>(visible ? 1 : 0) };
+			writer(id, parent, index32, name, visible8);
 
 			// コンポーネント: 型名 + タグ付きプロパティ。
 			size_t components{ 0 };

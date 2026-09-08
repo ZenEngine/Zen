@@ -33,11 +33,26 @@ namespace ZenEditor.MaterialEditor.Views
             // NodifyAvalonia 6.x のジェスチャは EditorGestures.Mappings(静的シングルトン)経由。
             // 右ボタンドラッグ=パン。右クリック単発はコンテキストメニュー(下で判定)。
             EditorGestures.Mappings.Editor.Pan.Value = new MouseGesture(MouseAction.RightClick);
-            // 接続線は Alt+左クリックで切断 / ダブルクリックで Reroute 挿入(Split)。
-            EditorGestures.Mappings.Connection.Disconnect.Value =
-                new MouseGesture(MouseAction.LeftClick, KeyModifiers.Alt);
-            EditorGestures.Mappings.Connection.Split.Value =
-                new MouseGesture(MouseAction.LeftDoubleClick);
+
+            // ---- 配線の切断 = Ctrl+左ドラッグの切断線。 ----
+            // Nodify の既定は InputKeyGesture(None) = **未割り当て**で、切断線が一度も始まらない。
+            // そのため切断手段が「細い配線の上を Alt+左クリック」しかなく、当たらなかった。
+            EditorGestures.Mappings.Editor.Cutting.Value =
+                new MouseGesture(MouseAction.LeftClick, KeyModifiers.Control);
+            // Ctrl+左クリックは既定で「選択の反転」。同じジェスチャのままだと切断と奪い合うので、
+            // 反転側を Ctrl+Shift へ退避する(エディタ背景・ノードの両方)。
+            EditorGestures.Mappings.Editor.Selection.Invert.Value =
+                new MouseGesture(MouseAction.LeftClick, KeyModifiers.Control | KeyModifiers.Shift);
+            EditorGestures.Mappings.ItemContainer.Selection.Invert.Value =
+                new MouseGesture(MouseAction.LeftClick, KeyModifiers.Control | KeyModifiers.Shift);
+            // 切断線が交差を見る接続型。**既定は空**なので、使っている型を登録しないと何も切れない。
+            if (!NodifyEditor.CuttingConnectionTypes.Contains(typeof(CircuitConnection)))
+            {
+                NodifyEditor.CuttingConnectionTypes.Add(typeof(CircuitConnection));
+            }
+
+            // Connection.Disconnect(Alt+左クリック)と Split(左ダブルクリック)は Nodify の既定の
+            // ままで足りるので設定しない(以前は既定と同じ値を書き写していただけだった)。
         }
 
         public MaterialEditorView()
@@ -50,6 +65,9 @@ namespace ZenEditor.MaterialEditor.Views
 
             // 右ドラッグのパン中はカーソルを「移動」アイコンにして分かりやすくする。
             WirePanCursor();
+
+            // Ctrl+左ドラッグの切断線で配線を切る(交差判定は自前。理由は ApplyCut のコメント)。
+            WireCutting();
 
             // C キーでコメント枠を追加(選択中ノードを内包)。グラフにフォーカスがある時のみ。
             Editor.AddHandler(KeyDownEvent, OnEditorKeyDown, handledEventsToo: true);
@@ -155,10 +173,91 @@ namespace ZenEditor.MaterialEditor.Views
             {
                 if (e.Property == NodifyEditor.IsPanningProperty)
                 {
-                    Editor.Cursor = Editor.IsPanning ? panCursor : Cursor.Default;
+                    // 解除は null(= 継承)へ。Cursor.Default を敷くとノード内の TextBox 上でも
+                    // 矢印のままになり、配下のカーソル指定が全部潰れる。
+                    Editor.Cursor = Editor.IsPanning ? panCursor : null;
                 }
             };
         }
+
+        // ===== 配線の切断(Ctrl+左ドラッグの切断線)=====
+
+        private Point _cutStart;
+        private Point _cutEnd;
+
+        // 切断線の始点/終点を追いかけ、線が引き終わった時点で横切った配線を切る。
+        private void WireCutting()
+        {
+            Editor.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == NodifyEditor.CuttingLineStartProperty)
+                {
+                    _cutStart = Editor.CuttingLineStart;
+                }
+                else if (e.Property == NodifyEditor.CuttingLineEndProperty)
+                {
+                    _cutEnd = Editor.CuttingLineEnd;
+                }
+                else if (e.Property == NodifyEditor.IsCuttingProperty && !Editor.IsCutting)
+                {
+                    ApplyCut(); // 描き終わり(離した/取り消した)時点で確定する
+                }
+            };
+        }
+
+        /// <summary>
+        /// 切断線が横切った配線を切る。
+        /// <para>
+        /// **交差判定を Nodify に任せない**: 6.6 の内蔵判定はこの接続テンプレートを拾わず、
+        /// 切断線を引いても 1 本も切れなかった(IsCutting は立つのに、交差の印である
+        /// BaseConnection.IsSelected が一度も立たない)。CuttingCompletedCommand も
+        /// 「終わった」通知だけで、どれと交差したかは渡ってこない。
+        /// </para>
+        /// <para>
+        /// 代わりに線分に沿って点を撒いて当たり判定する。接続線コントロールには透明で太い
+        /// OutlineThickness を与えてあるので、実際に見えている線の周りが当たり判定になる。
+        /// </para>
+        /// </summary>
+        private void ApplyCut()
+        {
+            if (_graph == null)
+            {
+                return;
+            }
+            Point a = GraphToEditor(_cutStart);
+            Point b = GraphToEditor(_cutEnd);
+            double length = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y));
+            if (length < 1.0)
+            {
+                return; // 点を打っただけ(切断線として引いていない)
+            }
+
+            // 2px 刻み。細かすぎても遅いだけなので上限を置く。
+            int steps = Math.Min(512, Math.Max(2, (int)(length / 2.0)));
+            var cut = new System.Collections.Generic.HashSet<ConnectionViewModel>();
+            for (int i = 0; i <= steps; i++)
+            {
+                double t = (double)i / steps;
+                var p = new Point(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
+                foreach (Visual visual in Editor.GetVisualsAt(p))
+                {
+                    if (visual.FindAncestorOfType<CircuitConnection>(includeSelf: true)?.DataContext
+                        is ConnectionViewModel connection)
+                    {
+                        cut.Add(connection);
+                    }
+                }
+            }
+            foreach (ConnectionViewModel connection in cut)
+            {
+                _graph.RemoveConnectionCommand.Execute(connection);
+            }
+        }
+
+        // グラフ座標 → エディタのローカル座標(当たり判定に使う)。
+        private Point GraphToEditor(Point graph) => new(
+            (graph.X - Editor.ViewportLocation.X) * Editor.ViewportZoom,
+            (graph.Y - Editor.ViewportLocation.Y) * Editor.ViewportZoom);
 
         // ===== 追加パレット(グラフ背景の右クリック: 検索付き SearchPalette)=====
 

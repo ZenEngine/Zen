@@ -43,7 +43,7 @@ namespace zen
 		{
 			return;
 		}
-		if (GetAaMode() != AaMode::Taa && drawLists.water.empty())
+		if (!IsTemporalVelocityWanted(GetAaMode()) && drawLists.water.empty())
 		{
 			return;
 		}

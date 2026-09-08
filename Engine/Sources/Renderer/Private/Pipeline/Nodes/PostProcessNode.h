@@ -7,14 +7,13 @@
 
 namespace zen
 {
-	class TaaPass;
 	class BloomPass;
 	class DepthOfFieldPass;
 	class MotionBlurPass;
 
 	/**
-	* HDR ポストプロセス(BeforePostProcess): TAA →(SSR 色履歴 capture)→ DOF → モーションブラー → Bloom。
-	* 成果 = SceneColor 差し替え(トーンマップ前の最終 HDR)。
+	* HDR ポストプロセス(BeforePostProcess、Taa ノードの後):(SSR 色履歴 capture)→ DOF → モーションブラー → Bloom。
+	* 成果 = SceneColor 差し替え(トーンマップ前の最終 HDR)。TAA は独立ノード(TaaNode)= 外部アップスケーラの差し替え単位。
 	*/
 	class PostProcessNode final : public IRenderPipelineNode
 	{
@@ -28,7 +27,6 @@ namespace zen
 
 	private:
 		rhi::Device& _device;
-		std::unique_ptr<TaaPass> _taaPass;                   // TAA resolve(r.AA=1。履歴は ViewId 毎)
 		std::unique_ptr<BloomPass> _bloomPass;               // Bloom(r.Bloom。TAA 後の HDR へ)
 		std::unique_ptr<DepthOfFieldPass> _depthOfFieldPass; // DOF(r.DOF。TAA 後・Bloom 前)
 		std::unique_ptr<MotionBlurPass> _motionBlurPass;     // モーションブラー(r.MotionBlur。DOF 後)

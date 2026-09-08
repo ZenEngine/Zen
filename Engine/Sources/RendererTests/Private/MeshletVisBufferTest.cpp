@@ -235,7 +235,7 @@ namespace zen::test
 		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
 		ASSERT_TRUE(vis.visBuffer.IsValid());
 		const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis,
-			viewProj, view.cameraPos, _device->GetSrvIndex(materialParams)) };
+			viewProj, view.cameraPos, MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
 
 		// G-Buffer baseColor の画素 golden(中心=マテリアル色 / 角=クリア値)。
 		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
@@ -385,7 +385,7 @@ namespace zen::test
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		ASSERT_EQ(outputs.capacity, 1u);
 		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj,
-			false, _device->GetSrvIndex(materialParams)) };
+			false, MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
 
 		// VisBuffer(R32_UINT・row pitch 256B)を readback(Write 宣言でコピーパスを root 化)。
 		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
@@ -2259,7 +2259,7 @@ namespace zen::test
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, cullView) };
 		const VisBufferOutput hwVis{ hwRaster.AddPass(graph, 64, 64, scene, outputs, viewProj,
-			/*useHybridClass=*/false, rhi::InvalidBindlessIndex, 0.0f, /*countOverdraw=*/true) };
+			/*useHybridClass=*/false, MaterialBufferRef{}, 0.0f, /*countOverdraw=*/true) };
 		ASSERT_TRUE(hwVis.overdraw.IsValid());
 
 		DebugViewInputs inputs{};
@@ -2885,7 +2885,7 @@ namespace zen::test
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
 		const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis,
-			viewProj, view.cameraPos, _device->GetSrvIndex(materialParams)) };
+			viewProj, view.cameraPos, MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
 
 		const rhi::BufferHandle countReadback{ _device->CreateBuffer({ .sizeInBytes = 16,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
@@ -2994,7 +2994,7 @@ namespace zen::test
 				Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.0f }) };
 			const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, stressViewProj) };
 			const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis,
-				stressViewProj, view.cameraPos, _device->GetSrvIndex(materialParams)) };
+				stressViewProj, view.cameraPos, MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
 
 			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"StressReadback", pixelReadback,
 				rhi::BufferDesc{ .sizeInBytes = kFrames * kFrameBytes, .usage = rhi::BufferUsage::CopyDst,
@@ -3295,7 +3295,7 @@ namespace zen::test
 			};
 			// baseColor を読んでラスタ/リゾルブを未消費カリングから守りつつ、counters を frame 別へ。
 			const GBufferOutput gbuffer{ resolve.AddPass(graph, 256, 144, scene, outputs, vis,
-				viewProj, view.cameraPos, _device->GetSrvIndex(materialParams)) };
+				viewProj, view.cameraPos, MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
 			graph.AddComputePass<CountCopyPassData>(u8"CookedCountCopy",
 				[&](ComputePassBuilder& builder, CountCopyPassData& data)
 				{

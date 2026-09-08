@@ -32,17 +32,8 @@ namespace Zen
 
             // モジュールは Debug で DLL なので、エディタが P/Invoke でこの DLL をロードするとき依存も
             // 同じディレクトリに要る(C# 側は SetDllDirectory(binaries/tools) しか張らない)。
-            // ビルドの度にリンク相手そのものを上書きコピーする ── 古い snapshot が残ると、リンク時と
-            // ロード時で別バージョンの Zen-Core を掴む(= 静かな ABI ずれ)ため。
-            string moduleBinaries = Path.Combine(
-                Globals.OutputDirectory,
-                target.Platform.ToString(),
-                target.Optimization.ToString().ToLowerInvariant());
-            foreach (string module in new[] { "Zen-Core.dll", "Zen-FileSystem.dll", "Zen-Json.dll", "Zen-UiCore.dll" })
-            {
-                conf.EventPostBuild.Add(
-                    $@"copy /Y ""{Path.Combine(moduleBinaries, module)}"" ""{HostToolsTargetPath}""");
-            }
+            // コピーの規約(同一ならスキップ・ロック中で相違ならエラー)は AddHostToolsModuleCopies を参照。
+            AddHostToolsModuleCopies(conf, target, "Zen-Core.dll", "Zen-FileSystem.dll", "Zen-Json.dll", "Zen-UiCore.dll");
         }
     }
 }

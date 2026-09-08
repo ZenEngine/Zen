@@ -187,7 +187,7 @@ namespace ZenDependencies
             }
         }
 
-        private static async Task InstallFilesFromManifest(string manifestFilePath, string platform, CancellationToken token)
+        private static async Task InstallFilesFromManifest(string manifestFilePath, string platform, string[]? packageNames, CancellationToken token)
         {
             string? manifestFileDir = Path.GetDirectoryName(manifestFilePath);
             if (manifestFileDir == null)
@@ -224,8 +224,25 @@ namespace ZenDependencies
                 }
             });
 
+            // --package 指定があればその名前(大文字小文字無視)だけを処理する。不明な名前は typo として失敗させる。
+            if (packageNames is { Length: > 0 })
+            {
+                var known = manifest.Packages.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var unknown = packageNames.Where(n => !known.Contains(n)).ToArray();
+                if (unknown.Length > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Unknown package(s): {string.Join(", ", unknown)}\n  known: {string.Join(", ", known)}");
+                }
+            }
+
             foreach (var package in manifest.Packages)
             {
+                if (packageNames is { Length: > 0 } && !packageNames.Contains(package.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (package.Entries.TryGetValue(platform, out var packageEntry))
                 {
                     var extractPath = Path.Combine(manifestFileDir, packageEntry.ExtractTo);
@@ -536,10 +553,16 @@ namespace ZenDependencies
                     Required = true
                 };
 
+                var packageOption = new Option<string[]>("--package")
+                {
+                    Description = "Install only these package names (default: all packages in the manifest)",
+                    AllowMultipleArgumentsPerToken = true,
+                };
+
                 var installCommand = new Command("install", "Install from manifest")
                 {
                     Arguments = { manifestArgument },
-                    Options = { platformOption },
+                    Options = { platformOption, packageOption },
                 };
 
                 installCommand.SetAction(async parseResult =>
@@ -548,7 +571,8 @@ namespace ZenDependencies
                     {
                         string manifest = parseResult.GetRequiredValue(manifestArgument);
                         string platform = parseResult.GetRequiredValue(platformOption);
-                        await InstallFilesFromManifest(manifest, platform, CancellationToken.None);
+                        string[]? packages = parseResult.GetValue(packageOption);
+                        await InstallFilesFromManifest(manifest, platform, packages, CancellationToken.None);
                         return 0;
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)

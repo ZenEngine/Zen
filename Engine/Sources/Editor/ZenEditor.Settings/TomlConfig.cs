@@ -45,6 +45,12 @@ namespace ZenEditor.Settings
 
         private static object? WriteMember(Type t, object? value, object? def)
         {
+            // アダプタ持ちの型(AssetId 等)は Reflection と同じ変換でスカラ化する。分解して
+            // メンバごとに書くと Guid 半分(ulong)が TOML の符号付き 64bit に収まらず落ちる。
+            if (ConfigReflector.AdapterFor(t) is { } adapter)
+            {
+                return Equals(value, def) ? null : ScalarToToml(adapter.ToValue(t, value));
+            }
             if (t.IsEnum)
             {
                 return Equals(value, def) ? null : (value?.ToString());
@@ -83,8 +89,26 @@ namespace ZenEditor.Settings
             if (t == typeof(string)) return (string)value;
             if (t == typeof(float) || t == typeof(double)) return Convert.ToDouble(value);
             if (t.IsEnum) return value.ToString();
+            // TOML の整数は符号付き 64bit。ulong は上位ビットが立つ値を持ちうるので
+            // ビットパターンのまま渡す(読み側で同じく unchecked で戻す)。
+            if (t == typeof(ulong)) return unchecked((long)(ulong)value);
             return Convert.ToInt64(value);
         }
+
+        /// <summary>アダプタが返したスカラを TOML 値へ(文字列/整数/実数/真偽のいずれか)。</summary>
+        private static object? ScalarToToml(PropertyValue value) =>
+            value is ScalarValue s ? s.Boxed switch
+            {
+                null => null,
+                bool b => b,
+                string str => str,
+                float f => (double)f,
+                double d => d,
+                ulong u => unchecked((long)u),
+                IConvertible c => Convert.ToInt64(c),
+                object o => o.ToString(),
+            }
+            : null;
 
         // ===== 読み込み =====
 
@@ -115,10 +139,15 @@ namespace ZenEditor.Settings
         private static object? ReadMember(Type t, object? tomlValue, object? current)
         {
             if (tomlValue == null) return current;
+            if (ConfigReflector.AdapterFor(t) is { } adapter)
+            {
+                return adapter.FromValue(t, new ScalarValue(tomlValue), current);
+            }
             if (t == typeof(bool)) return Convert.ToBoolean(tomlValue);
             if (t == typeof(string)) return tomlValue.ToString();
             if (t == typeof(float)) return Convert.ToSingle(tomlValue, CultureInfo.InvariantCulture);
             if (t == typeof(double)) return Convert.ToDouble(tomlValue, CultureInfo.InvariantCulture);
+            if (t == typeof(ulong)) return unchecked((ulong)Convert.ToInt64(tomlValue)); // 書き側の逆
             if (IsIntegral(t)) return Convert.ChangeType(Convert.ToInt64(tomlValue), t);
             if (t.IsEnum)
             {

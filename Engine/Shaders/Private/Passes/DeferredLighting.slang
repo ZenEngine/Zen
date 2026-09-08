@@ -9,6 +9,7 @@ import ZnShaders.Core.View;     // ワールド座標復元
 import ZnShaders.Core.Color;    // LumaRec601(カスケード可視化)
 import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Shading.Subsurface; // 肌: G-Buffer0 alpha 復号 / Burley 透過
+import ZnShaders.Shading.Foliage;    // 植生: G-Buffer0 alpha 復号 / 葉の透過
 import ZnShaders.Shading.SceneLighting; // LightingPassConstants + CSM/雲影/クラスタ/ローカルライト評価(水面 forward と共有)
 
 ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
@@ -66,6 +67,9 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     // (プローブキャプチャ/r.SSS 0 は肌も通常ライティング = ぼかし無しの Lambert)。
     const bool sssSplit = gLightingConstants.sssDiffuseUavIndex != kInvalidResourceIndex;
     const bool isSubsurface = sssSplit && IsSubsurfacePixel(baseColorSample.a);
+    // 植生(Foliage.slang): alpha ∈ [0.5, 0.75] = 葉。透過量を復号し、各光源で背面光の透過項を足す。
+    const bool isFoliage = IsFoliagePixel(baseColorSample.a);
+    const float foliageTranslucency = isFoliage ? DecodeFoliageTranslucency(baseColorSample.a) : 0.0;
 
     // reverse-Z: 深度 0 = 遠平面 = ジオメトリ無し。背景はそのまま(クリア色)。
     if (depth <= 0.0)
@@ -222,6 +226,12 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         const float3 lightColor = (i == 0) ? light.color * gLightingConstants.sunTransmittance : light.color;
         lit += AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
             lightColor * (light.intensity * shadow * cloudShadow), sssIrradiance);
+        // 葉の透過(背面光): 影は掛ける(太陽の CSM は葉単位の遮蔽を含む。透過は「日の当たる葉」だけが光る)。
+        if (isFoliage)
+        {
+            lit += FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, baseColor,
+                lightColor * (light.intensity * shadow * cloudShadow));
+        }
         // 肌の透過(背面光): シャドウマップ深度差 = 光が通った肉の厚み(+マテリアル追加厚み)で Burley 透過率。
         // 表面の影は掛けない(厚みが遮蔽の表現そのもの)。雲影は光源側の減光なので掛ける。
         if (isSubsurface && gLightingConstants.sssTransmissionScale > 0.0)
@@ -248,11 +258,11 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
             const uint entry = clusterIndices.Load((listBase + k) * 4);
             if ((entry & 0x80000000u) != 0)
             {
-                lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, entry & 0x7FFFFFFFu, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance);
+                lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, entry & 0x7FFFFFFFu, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor);
             }
             else
             {
-                lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, entry, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance);
+                lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, entry, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor);
             }
         }
     }
@@ -260,11 +270,11 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     {
         for (uint j = 0; j < gLightingConstants.pointLightCount; ++j)
         {
-            lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, j, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance);
+            lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, j, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor);
         }
         for (uint s = 0; s < gLightingConstants.spotLightCount; ++s)
         {
-            lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, s, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance);
+            lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, s, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor);
         }
     }
 

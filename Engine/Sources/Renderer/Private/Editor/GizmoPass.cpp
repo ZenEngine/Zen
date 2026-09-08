@@ -248,8 +248,8 @@ namespace zen
 		// 描画(ViewConstantsUnjittered)と同じ unjittered 行列でピック/ドラッグを解く(TAA 後のオーバーレイ)。
 		frameView.viewProj = view.UnjitteredViewProj();
 		frameView.invViewProj = view.UnjitteredViewProj().InverseFast();
-		frameView.viewportWidth = static_cast<float>(view.Width());
-		frameView.viewportHeight = static_cast<float>(view.Height());
+		frameView.viewportWidth = static_cast<float>(view.OutputWidth());  // ギズモのヒット判定/描画は出力解像度(マウス座標系)
+		frameView.viewportHeight = static_cast<float>(view.OutputHeight());
 		{
 			float m[16];
 			const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };

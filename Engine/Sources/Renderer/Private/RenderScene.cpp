@@ -15,6 +15,9 @@ namespace zen
 		, _ocean{ std::make_unique<OceanFeature>(
 			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
 			system.GetMaterialShaderCache(), system.GetMaterialSystem(), *_meshFeature) }
+		, _foliage{ std::make_unique<FoliageFeature>(
+			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
+			&system.GetMaterialShaderCache(), &system.GetMaterialSystem()) }
 		, _pointLights{ std::make_unique<PointLightFeature>(system.GetDevice()) }
 		, _spotLights{ std::make_unique<SpotLightFeature>(system.GetDevice()) }
 		, _directionalLights{ std::make_unique<DirectionalLightFeature>(system.GetDevice()) }
@@ -30,6 +33,7 @@ namespace zen
 		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice()) }
 		, _materials{ system.GetMaterialSystem() }
 		, _materialShaders{ system.GetMaterialShaderCache() }
+		, _samplers{ system.GetSamplerCache() }
 	{
 		// 組み込みの draw-packet feature を列挙対象へ(light features は draw packet を出さないので載せない)。
 		// EditorIconFeature は **必ず MeshFeature の後**: Picking/SelectionMask リストでアイコン packet

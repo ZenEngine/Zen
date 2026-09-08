@@ -1,4 +1,4 @@
-// ボリューメトリック雲 "Skies" の描画パス(Nubis Evolved 2022 準拠。Nubis³ 2023 のサンプラ改良込み)。
+﻿// ボリューメトリック雲 "Skies" の描画パス(Nubis Evolved 2022 準拠。Nubis³ 2023 のサンプラ改良込み)。
 // フルスクリーン三角形で深度を読み、雲層(球殻)をレイマーチして float4(輝度, 1-透過率) を出力する。
 //
 // レイマーチ(2022 p38-41):
@@ -381,15 +381,30 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     }
     result.distanceKm = tStart;
 
+    // 深度はサブピクセルではなく **ブロック(divisor×divisor)の最遠**(reverse-Z の最小、0 = 空)で見る。サブピクセルの
+    // 深度で切ると、ブロックに空画素が残っていてもそのフレームの低解像度サンプルが「雲なし」になり、輪郭の再構成
+    // (フォールバック bilinear / 分散クリップ / 収束混合)が空の値を混ぜて、物体が退いた直後の画素にノイズと暗い縁を出す。
+    // 画素ごとの遮蔽は合成(PsCloudComposite)がフル解像度で行う。ブロック全体がジオメトリなら雲情報なし = 距離を負に。
     Texture2D<float4> depthTex = (DescriptorHandle<Texture2D<float4>>)c.depthTextureIndex;
-    const float depth = depthTex.Load(int3(int2(pixPos), 0)).x;
+    float depth = 1.0e9;
+    {
+        const int2 blockOrigin = int2(uint2(input.position.xy) * divisor);
+        for (uint by = 0u; by < divisor; ++by)
+        {
+            for (uint bx = 0u; bx < divisor; ++bx)
+            {
+                depth = min(depth, depthTex.Load(int3(blockOrigin + int2(bx, by), 0)).x);
+            }
+        }
+    }
     float tGeometry = 1.0e9;
     if (depth > 0.0)
     {
         tGeometry = length(CloudUnprojectClip(c, float3(ndc, depth)) - origin);
-        result.distanceKm = tGeometry; // ジオメトリ画素の再投影はジオメトリの距離で
+        result.distanceKm = tGeometry; // 全画素ジオメトリのブロック: 雲より手前なら雲情報なし
         if (tGeometry <= tStart)
         {
+            result.distanceKm = -tGeometry; // 負 = このブロックに雲の情報は無い(再構成が隣ブロックで補う)
             return result;
         }
         tEnd = min(tEnd, tGeometry);
@@ -460,12 +475,13 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     const float earthShadow = smoothstep(horizonCosAtEntry - 0.02, horizonCosAtEntry + 0.02, sunHorizonCos);
     const float3 sunColor = c.sunIlluminance * sunTransmittance * earthShadow;       // 層下端の太陽照度
     const float3 sunColorTop = c.sunIlluminance * sunTransmittanceTop * earthShadow; // 層上端
-    // 空 SH は 1/π 焼き込み(= 放射輝度 E/π)。体積の等方 in-scatter は E/(4π) なので SH/4。高さ勾配
-    // (0.5 + 0.5h)は上半球が見える割合の粗い近似(three-geospatial の skyGradient と同型)。
-    const float3 skyLuminance = (c.skyIrradianceShIndex != 0xFFFFFFFF)
-        ? EvaluateIrradianceSh(c.skyIrradianceShIndex, float3(0.0, 1.0, 0.0))
-        : sunColor * 0.16;
-    const float3 skyInscatter = skyLuminance * 0.25;
+    // 等方 in-scatter の入力は「立体角平均の放射輝度」= SH バンド 0 × Y0(IsotropicRadianceSh)。
+    // 以前の EvaluateIrradianceSh(上) × 0.25 は面向けの余弦重み積分を使っており、一様な空で 1/2 に
+    // なっていた(ずれ幅は空の角度分布依存なので定数倍では直らない)。高さ勾配(0.5 + 0.5h)は
+    // 上半球が見える割合の粗い近似。
+    const float3 skyInscatter = (c.skyIrradianceShIndex != 0xFFFFFFFF)
+        ? IsotropicRadianceSh(c.skyIrradianceShIndex)
+        : sunColor * 0.04; // SH 無し時の従来値(0.16 × 0.25)を維持
     // 地面バウンス: 地面の放射輝度 = アルベド × E_sun × cosZ / π。下半球(立体角 2π)からの等方 in-scatter は
     // その 1/2。雲底側(1-h)へ加算する(以前の lerp(地面, 空, h) は地面項が空より暗く雲底を落としていた)。
     const float3 groundBounce = c.groundAlbedo * sunColor * max(sunZenithCos, 0.0) * INV_PI * 0.5;
@@ -713,8 +729,9 @@ void CsCloudSunDensityGrid(uint3 dispatchThreadId : SV_DispatchThreadID)
             // 明るすぎ・境界で光が跳ねていた。地平線下の太陽は主パスの earthShadow が別途落とす。
             const float tTop = RaySphere(posKm, c.sunDirection, c.bottomRadiusKm + c.layerMaxKm).y;
             const float tBottom = RaySphere(posKm, c.sunDirection, c.bottomRadiusKm + c.layerMinKm).x;
-            const float tExit = clamp((tBottom > 0.0) ? min(tTop, tBottom) : tTop, 0.0, 60.0);
-            const uint kSteps = 20u;
+            // 上限 130km: 層厚 4km・仰角 2° で出口 ≈ 115km(60km だと仰角 4° 未満で積分が途中で切れ、日没の雲が明るすぎる)。
+            const float tExit = clamp((tBottom > 0.0) ? min(tTop, tBottom) : tTop, 0.0, 130.0);
+            const uint kSteps = 24u;
             const float growth = 1.25;
             float total = 0.0;
             float wgt = 1.0;

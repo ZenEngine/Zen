@@ -106,6 +106,8 @@ namespace zen::rhi
 		[[nodiscard]] ID3D12CommandQueue* GetD3D12CommandQueue() const { return _commandQueue.Get(); }
 		[[nodiscard]] const FenceD3D12& GetFence() const { return _fence; }
 		[[nodiscard]] uint64_t GetLastSubmittedFenceValue() const { return _lastSubmittedFenceValue; }
+		/** 次の Signal が返す値(まだ GPU へは出ていない)。記録中のコンテキストが参照する資源の回収境界に使う。 */
+		[[nodiscard]] uint64_t GetNextFenceValue() const { return _nextFenceValue; }
 
 	private:
 		DeviceD3D12& _device;

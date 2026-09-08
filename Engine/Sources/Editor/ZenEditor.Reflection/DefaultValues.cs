@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 namespace ZenEditor.Reflection
 {
     /// <summary>
@@ -14,6 +15,24 @@ namespace ZenEditor.Reflection
             {
                 // スキーマ既定(C++ 初期化子)があればそれを使う。無ければ型の 0/空/null。
                 sv.Fields[p.Name] = p.Default?.Clone() ?? ForType(registry, p.Type);
+            }
+            // 継承フィールドの上書き(派生コンストラクタが基底の初期化子を書き換えた値)。基底側から順に
+            // 適用し、最派生の値が最後に勝つ。
+            var chain = new List<ZnClass>();
+            var visited = new HashSet<TypeId>();
+            for (ZnClass? c = cls; c != null && visited.Add(c.Id); c = c.BaseId is { } b ? registry.FindClass(b) : null)
+            {
+                chain.Add(c);
+            }
+            for (int i = chain.Count - 1; i >= 0; i--)
+            {
+                foreach (Property p in chain[i].InheritedDefaults)
+                {
+                    if (p.Default != null && sv.Fields.ContainsKey(p.Name))
+                    {
+                        sv.Fields[p.Name] = p.Default.Clone();
+                    }
+                }
             }
             return sv;
         }

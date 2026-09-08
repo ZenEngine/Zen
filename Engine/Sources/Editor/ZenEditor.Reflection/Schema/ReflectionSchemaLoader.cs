@@ -149,16 +149,20 @@ namespace ZenEditor.Reflection.Schema
                 }
                 requires = list;
             }
-            return new ZnClass { Id = name, Name = name, BaseId = baseId, Fields = BuildFields(t), Requires = requires };
+            return new ZnClass
+            {
+                Id = name, Name = name, BaseId = baseId, Fields = BuildFields(t), Requires = requires,
+                InheritedDefaults = BuildFields(t, "inheritedDefaults"),
+            };
         }
 
         private static ZnStruct BuildStruct(string name, JsonElement t) =>
             new() { Id = name, Name = name, Fields = BuildFields(t) };
 
-        private static IReadOnlyList<Property> BuildFields(JsonElement t)
+        private static IReadOnlyList<Property> BuildFields(JsonElement t, string propertyName = "fields")
         {
             var fields = new List<Property>();
-            if (t.TryGetProperty("fields", out JsonElement fieldsEl))
+            if (t.TryGetProperty(propertyName, out JsonElement fieldsEl))
             {
                 foreach (JsonElement f in fieldsEl.EnumerateArray())
                 {

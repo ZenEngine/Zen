@@ -113,6 +113,11 @@ namespace zen
 		// クラスタ LOD DAG(schema v3)。cullInfo が無い(v2 cook)= 0 で、runtime は従来の LOD 選択へ落ちる。
 		[[nodiscard]] uint32_t MeshletCullInfoOffsetBytes() const { return _meshletCullInfoOffsetBytes; }
 		[[nodiscard]] bool HasClusterDag() const { return _meshletCullInfoOffsetBytes != 0; }
+		/**
+		* 植生頂点ストリーム(Foliage.md M3)を頂点バッファ末尾に持つか。頂点バッファヘッダ +16 に byte offset を
+		* 書いてあり、MeshletScene がインスタンスフラグ(FoliageWind)を立て、シェーダは ApplyFoliageWind で読む。
+		*/
+		[[nodiscard]] bool HasFoliageWind() const { return _hasFoliageWind; }
 
 		/** LOD 範囲テーブル(CPU 複製。GPU シーンのインスタンスレコード構築と容量見積もりに使う)。 */
 		[[nodiscard]] const std::vector<MeshletLodRange>& MeshletLods() const { return _meshletLods; }
@@ -136,5 +141,6 @@ namespace zen
 		uint32_t _meshletTrianglesOffsetBytes{ 0 };
 		uint32_t _meshletCullInfoOffsetBytes{ 0 }; // 0 = DAG 無し(v2 cook)
 		std::vector<MeshletLodRange> _meshletLods{};
+		bool _hasFoliageWind{ false };
 	};
 }

@@ -319,6 +319,16 @@ namespace zen
 		using Type = RGTextureHandle;
 	};
 
+	/**
+	* SceneColor が**出力解像度**へアップスケール済みであることの印(FSR/XeSS 等のアップスケーラノードが
+	* SceneColor を Modifies した上で Produces する)。不在 + 内部 != 出力 なら Output がバイリニアでフォールバックする。
+	*/
+	struct UpscaledColorProduct final
+	{
+		static constexpr const char8_t* kName{ u8"UpscaledColor" };
+		struct Type final { bool active{ true }; };
+	};
+
 	/** 最終出力(LDR)。Output ノード(または置き換え表示)が確定し、AfterOutput のノードが差し替えられる。 */
 	struct FinalColorProduct final
 	{

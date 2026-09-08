@@ -155,6 +155,19 @@ namespace zen
 		float _pad0{ 0.0f };
 		float _pad1{ 0.0f };
 	};
+	/**
+	* 植生頂点ストリーム(Foliage.md M3。頂点 index 並列 8B。エンジン側の風 = ZnShaders.Scene.FoliageWind が読む)。
+	* pivotOffsetHalf = 要素重心 - 頂点位置(half3。葉は自分の重心、幹/枝は 0)。phase = 要素ごとの 0..255。
+	* kind = 0 幹/枝(連結面)/ 1 葉(小さな非連結要素・統合四角形)。集合体 cook(aggregateGeometry)だけが生成。
+	*/
+	struct FoliageVertexData final
+	{
+		uint16_t pivotOffsetHalf[3]{ 0, 0, 0 };
+		uint8_t phase{ 0 };
+		uint8_t kind{ 0 };
+	};
+	static_assert(sizeof(FoliageVertexData) == 8);
+
 	// GPU セクションへ memcpy 1:1(meshlet バッファの cull-info 区画)。
 	static_assert(sizeof(MeshletCullInfo) == 48);
 
@@ -176,6 +189,8 @@ namespace zen
 		std::vector<StaticMeshMeshletLod> meshletLods; // 先頭が LOD0。1 段のみ = 簡約が収束しないメッシュ
 		// クラスタ LOD DAG(schema v3)。meshlets[] と同 index の並列カル専用配列(空 = DAG 無し)。
 		std::vector<MeshletCullInfo> meshletCullInfo;
+		// 植生頂点ストリーム(vertices と同 index。空 = 植生でない)。BuildMeshlets(aggregateGeometry) が生成。
+		std::vector<FoliageVertexData> foliageVertices;
 
 		// slot 順の既定マテリアル(cook 引数由来=C# StaticMeshAsset.Materials の永続順。index=materialSlot)。
 		std::vector<Guid> defaultMaterials;
@@ -212,6 +227,7 @@ namespace zen
 		Span<const uint32_t> meshletTriangles{};
 		Span<const StaticMeshMeshletLod> meshletLods{};
 		Span<const MeshletCullInfo> meshletCullInfo{};
+		Span<const FoliageVertexData> foliage{}; // 頂点 index 並列(空 = 植生でない)
 		Span<const Guid> defaultMaterials{};
 		Span<const CollisionHullRange> collisionHulls{};
 		Span<const CollisionHullPoint> collisionHullPoints{};
@@ -231,7 +247,8 @@ namespace zen
 		ProductStorage payloadBlob;                      // ZPRB(メタ span の実体。所有=view の裏付け)
 		// 0..5 = 頂点/index/meshlet 群(レンダー CPU。GPU 化後に evict 可)。
 		// 6..7 = complex コリジョン位置/index(物理・可視化用=evict しない)。
-		std::array<std::vector<std::byte>, 8> bulk{};
+		// 8 = 植生頂点ストリーム(レンダー CPU。evict 可)。
+		std::array<std::vector<std::byte>, 9> bulk{};
 		RenderMeshView view{};
 
 		/**
@@ -305,6 +322,10 @@ namespace zen
 		ZNPROPERTY(Field = 28) uint32_t complexIndexCount{ 0 };
 		ZNPROPERTY(Field = 29) uint32_t complexPositionChunk{ 0 }; // BulkIndex 行番号(=6)
 		ZNPROPERTY(Field = 30) uint32_t complexIndexChunk{ 0 };    // BulkIndex 行番号(=7)
+
+		/** 植生頂点ストリーム(FoliageVertexData × vertexCount。0 = 植生でない)。Foliage.md M3。 */
+		ZNPROPERTY(Field = 31) uint32_t foliageVertexCount{ 0 };
+		ZNPROPERTY(Field = 32) uint32_t foliageChunk{ 0 };         // BulkIndex 行番号(=8)
 	};
 
 	/**
@@ -355,6 +376,19 @@ namespace zen
 	* 既存の meshlet データは破棄して作り直す。頂点/インデックス/サブメッシュは変更しない。
 	*/
 	void BuildMeshlets(RenderMeshData& mesh);
+
+	/**
+	* メッシュレット/LOD DAG 生成のオプション(Foliage.md M0/M5)。
+	* - aggregateGeometry: 葉・小枝のような**非連結の細片の集合**として簡約する。通常簡約の
+	*   meshopt_SimplifyPrune(微小な非連結成分の削除)は葉を丸ごと消すので外し、細片は
+	*   「近接する細片を統合して 1 枚へ置換(面積保存)」で粗くする。幹・枝のような連結面は通常簡約。
+	*   既定 false = 従来(建築/プロップ向け)。
+	*/
+	struct MeshletBuildOptions final
+	{
+		bool aggregateGeometry{ false };
+	};
+	void BuildMeshlets(RenderMeshData& mesh, const MeshletBuildOptions& options);
 
 	/**
 	* complex コリジョン(位置 weld 済みトライメッシュ)を頂点/インデックスから生成して焼き込む。

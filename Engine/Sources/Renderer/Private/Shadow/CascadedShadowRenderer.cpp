@@ -737,7 +737,7 @@ namespace zen
 			hzbDesc.format = rhi::TextureFormat::R32_Float;
 			hzbDesc.numMipLevels = static_cast<uint8_t>(state.hzbLevels);
 			hzbDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-			state.hzb = history.Import(graph, hzbDesc, mainView.FrameIndex());
+			state.hzb = history.Import(graph, hzbDesc, mainView.HistoryKey());
 			state.prevState = &_prevCascadeStates[cascade];
 			if (state.hzb.valid && state.prevState->valid)
 			{

@@ -413,6 +413,8 @@ namespace ZenEditor.SequenceEditor.ViewModels
                     .Select(g => new RowMenuItem(g.Key, children: BuildPropertyItems(doc, b, g.ToList())))
                     .ToList();
                 if (props.Count > 0) { items.Add(new RowMenuItem("Add Property Track", children: props)); }
+                else if (b.Kind == SequenceBindingKind.Spawnable) { items.Add(new RowMenuItem("Add Property Track (Spawnable: not supported yet)")); }
+                else { items.Add(new RowMenuItem("Add Property Track (bind an entity in the open level first)")); }
                 items.Add(new RowMenuItem("Add Animation Track", () => doc.AddAnimClipTrack(b)));
                 items.Add(new RowMenuItem("Add Events Track", () => doc.AddEventTrack(b)));
                 items.Add(new RowMenuItem("Add Visibility Track", () => doc.AddVisibilityTrack(b)));
@@ -459,8 +461,8 @@ namespace ZenEditor.SequenceEditor.ViewModels
         }
 
         /// <summary>
-        /// Property トラックの候補: ヒントのエンティティ(アクティブなレベル)のコンポーネント × 書ける型のフィールド。
-        /// エンティティが引けなければスキーマ上の全コンポーネント型から。
+        /// Property トラックの候補: バインド先エンティティ(アクティブなレベル)が**実際に持っている**コンポーネント × 書ける型のフィールド。
+        /// エンティティが引けなければ空(持っていないコンポーネントを候補に出さない = 付け直してから)。
         /// </summary>
         public IEnumerable<PropertyCandidate> PropertyCandidates(SequenceBinding binding)
         {
@@ -469,10 +471,6 @@ namespace ZenEditor.SequenceEditor.ViewModels
             if (level != null && binding.EntityHint != 0 && level.Index.TryGetEntity(new EntityId(binding.EntityHint), out Entity entity))
             {
                 classes.AddRange(entity.Components.Select(c => c.Type));
-            }
-            else if (_entities != null)
-            {
-                classes.AddRange(_entities.Registry.Types.Values.OfType<ZnClass>().Where(c => _entities.DerivesFrom(c, "EntityComponent") && c.Name != "EntityComponent"));
             }
             foreach (ZnClass cls in classes.DistinctBy(c => c.Name))
             {

@@ -8,10 +8,11 @@
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Strings/Format.h>
 
+#include <concurrentqueue.h>
+
 #include <array>
 #include <atomic>
 #include <condition_variable>
-#include <deque>
 #include <mutex>
 #include <stop_token>
 #include <thread>
@@ -24,6 +25,8 @@ namespace zen
 		thread_local bool GIsThreadPoolWorker{ false };
 		thread_local uint32_t GThreadPoolWorkerIndex{ static_cast<uint32_t>(-1) };
 		thread_local void* GThreadPoolWorkerPool{ nullptr };
+
+		constexpr size_t PriorityCount{ static_cast<size_t>(TaskPriority::Count) };
 
 		[[nodiscard]] constexpr size_t ToPriorityIndex(const TaskPriority priority) noexcept
 		{
@@ -68,6 +71,19 @@ namespace zen
 		};
 	}
 
+	/**
+	* ワーカープール本体。
+	*
+	* キューは優先度ごとに 1 本の moodycamel::ConcurrentQueue(ロックフリー MPMC)。
+	* 以前の「ワーカー別 mutex+deque + try_lock スチール」は廃止した:
+	* - ConcurrentQueue は生産者スレッドごとの内部サブキューを持ち、消費者は ConsumerToken で
+	*   サブキューをローテーションするため、局所性とスチールに相当する負荷分散を内蔵している。
+	* - 順序は「同一生産者内では FIFO、生産者間では不定」。プール用途ではスチールと同じ性質で問題ない。
+	* - 優先度は High → BackgroundLow の順に try_dequeue するだけ(優先度間の厳密な公平性は保証しない)。
+	*
+	* スリープ/起床は従来どおり _pendingWork + condition_variable。Enqueue は _waitMutex を一瞬取ってから
+	* notify する(述語評価と wait の隙間で通知が落ちる「lost wakeup」を防ぐ。非競合 mutex なのでコストは僅少)。
+	*/
 	class ThreadPool::Impl final
 	{
 	public:
@@ -76,12 +92,7 @@ namespace zen
 			, _pinWorkersToCores{ desc.pinWorkersToCores }
 		{
 			const uint32_t workerCount{ desc.workerCount != 0 ? desc.workerCount : GetRecommendedWorkerCount() };
-			_workerQueues.reserve(workerCount);
 			_workers.reserve(workerCount);
-			for (uint32_t workerIndex{ 0 }; workerIndex < workerCount; ++workerIndex)
-			{
-				_workerQueues.emplace_back(std::make_unique<WorkerQueue>());
-			}
 			for (uint32_t workerIndex{ 0 }; workerIndex < workerCount; ++workerIndex)
 			{
 				_workers.emplace_back([this, workerIndex](std::stop_token stopToken) { WorkerMain(workerIndex, stopToken); });
@@ -113,14 +124,16 @@ namespace zen
 				item.enqueuedAt = PlatformInstant::Now();
 			}
 
-			const uint32_t targetWorker{ SelectTargetWorker() };
 			ZEN_EXPECTS(!_shutdownRequested.load(std::memory_order::acquire));
 			_pendingWork.fetch_add(1, std::memory_order::release);
-			{
-				std::lock_guard lock{ _workerQueues[targetWorker]->mutex };
-				_workerQueues[targetWorker]->workItems[ToPriorityIndex(item.priority)].emplace_back(std::move(item));
-			}
+			// 暗黙の生産者トークン(呼び出しスレッドごとの内部サブキュー)を使う。失敗はメモリ枯渇時のみ。
+			[[maybe_unused]] const bool enqueued{ _queues[ToPriorityIndex(item.priority)].enqueue(std::move(item)) };
+			ZEN_ASSERT(enqueued);
 
+			// 述語評価(_pendingWork==0)と wait の間に割り込んでも通知が落ちないよう、mutex を経由してから起こす。
+			{
+				std::lock_guard lock{ _waitMutex };
+			}
 			_condition.notify_one();
 		}
 
@@ -136,6 +149,9 @@ namespace zen
 			for (std::jthread& worker : _workers)
 			{
 				worker.request_stop();
+			}
+			{
+				std::lock_guard lock{ _waitMutex };
 			}
 			_condition.notify_all();
 
@@ -164,87 +180,38 @@ namespace zen
 			{
 				return false;
 			}
-			return TryRunOne(GThreadPoolWorkerIndex);
+			// タスク内からの再入(待機中の手伝い)。ワーカーループの ConsumerToken はここからは使えないので
+			// トークン無しで取り出す(正しく動くが、ローテーション状態を持たない分わずかに遅い)。
+			return TryRunOne(nullptr);
 		}
 
 	private:
-		struct WorkerQueue final
-		{
-			std::mutex mutex{};
-			std::array<std::deque<WorkItem>, ToPriorityIndex(TaskPriority::Count)> workItems{};
-		};
+		using WorkQueue = moodycamel::ConcurrentQueue<WorkItem>;
+		/** ワーカースレッドが優先度ごとに持つ消費者トークン(ConcurrentQueue の消費者側ローテーション状態)。 */
+		using ConsumerTokens = std::vector<moodycamel::ConsumerToken>;
 
-		[[nodiscard]] uint32_t SelectTargetWorker() noexcept
+		[[nodiscard]] bool TryPopAny(ConsumerTokens* tokens, WorkItem& outWork)
 		{
-			const uint32_t workerCount{ GetWorkerCount() };
-			ZEN_ASSERT(workerCount > 0);
-			if (GIsThreadPoolWorker && GThreadPoolWorkerPool == this && GThreadPoolWorkerIndex < workerCount)
+			// High → BackgroundLow の順で探す。
+			for (size_t priorityIndex{ 0 }; priorityIndex < PriorityCount; ++priorityIndex)
 			{
-				return GThreadPoolWorkerIndex;
-			}
-			return _nextExternalWorker.fetch_add(1, std::memory_order::relaxed) % workerCount;
-		}
-
-		[[nodiscard]] static bool PopFromQueueLocked(WorkerQueue& queue, WorkItem& outWork)
-		{
-			for (std::deque<WorkItem>& priorityQueue : queue.workItems)
-			{
-				if (!priorityQueue.empty())
+				WorkQueue& queue{ _queues[priorityIndex] };
+				const bool dequeued{ tokens != nullptr
+					? queue.try_dequeue((*tokens)[priorityIndex], outWork)
+					: queue.try_dequeue(outWork) };
+				if (dequeued)
 				{
-					outWork = std::move(priorityQueue.front());
-					priorityQueue.pop_front();
+					_pendingWork.fetch_sub(1, std::memory_order::acq_rel);
 					return true;
 				}
 			}
 			return false;
 		}
 
-		[[nodiscard]] bool TryPopLocal(const uint32_t workerIndex, WorkItem& outWork)
-		{
-			WorkerQueue& queue{ *_workerQueues[workerIndex] };
-			std::lock_guard lock{ queue.mutex };
-			return PopFromQueueLocked(queue, outWork);
-		}
-
-		[[nodiscard]] bool TrySteal(const uint32_t workerIndex, WorkItem& outWork)
-		{
-			const uint32_t workerCount{ GetWorkerCount() };
-			for (uint32_t offset{ 1 }; offset < workerCount; ++offset)
-			{
-				const uint32_t victimIndex{ (workerIndex + offset) % workerCount };
-				WorkerQueue& victimQueue{ *_workerQueues[victimIndex] };
-				std::unique_lock lock{ victimQueue.mutex, std::try_to_lock };
-				if (!lock.owns_lock())
-				{
-					continue;
-				}
-				if (PopFromQueueLocked(victimQueue, outWork))
-				{
-					return true;
-				}
-			}
-			return false;
-		}
-
-		[[nodiscard]] bool TryPopAny(const uint32_t workerIndex, WorkItem& outWork)
-		{
-			if (TryPopLocal(workerIndex, outWork))
-			{
-				_pendingWork.fetch_sub(1, std::memory_order::acq_rel);
-				return true;
-			}
-			if (TrySteal(workerIndex, outWork))
-			{
-				_pendingWork.fetch_sub(1, std::memory_order::acq_rel);
-				return true;
-			}
-			return false;
-		}
-
-		[[nodiscard]] bool TryRunOne(const uint32_t workerIndex)
+		[[nodiscard]] bool TryRunOne(ConsumerTokens* tokens)
 		{
 			WorkItem work{};
-			if (!TryPopAny(workerIndex, work))
+			if (!TryPopAny(tokens, work))
 			{
 				return false;
 			}
@@ -276,9 +243,16 @@ namespace zen
 				[[maybe_unused]] const bool affinitySet{ PlatformMisc::SetCurrentThreadAffinity(workerIndex, GetWorkerCount()) };
 			}
 
+			ConsumerTokens tokens{};
+			tokens.reserve(PriorityCount);
+			for (WorkQueue& queue : _queues)
+			{
+				tokens.emplace_back(queue);
+			}
+
 			for (;;)
 			{
-				if (TryRunOne(workerIndex))
+				if (TryRunOne(&tokens))
 				{
 					continue;
 				}
@@ -300,11 +274,11 @@ namespace zen
 
 		String _debugName{};
 		bool _pinWorkersToCores{};
-		std::vector<std::unique_ptr<WorkerQueue>> _workerQueues{};
+		// ConcurrentQueue の既定コンストラクタは explicit(容量引数付き)なので {} でのリスト初期化はできない(既定初期化する)。
+		std::array<WorkQueue, PriorityCount> _queues;
 		std::vector<std::jthread> _workers{};
 		std::mutex _waitMutex{};
 		std::condition_variable_any _condition{};
-		std::atomic<uint32_t> _nextExternalWorker{ 0 };
 		std::atomic<uint32_t> _pendingWork{ 0 };
 		std::atomic<bool> _shutdownRequested{ false };
 		std::atomic<bool> _shutdownStarted{ false };

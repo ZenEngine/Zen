@@ -1,9 +1,13 @@
 #pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Math/Color.h>
+#include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Functional/InplaceFunction.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstddef>
+#include <type_traits>
 
 /**
 * RHIのバックエンド非依存な型定義。
@@ -61,6 +65,12 @@ namespace zen::rhi
 	using TextureHandle = THandle<struct TextureHandleTag>;
 	using BufferHandle = THandle<struct BufferHandleTag>;
 	using PipelineHandle = THandle<struct PipelineHandleTag>;
+	/**
+	* 動的サンプラ。bindless サンプラヒープの 1 スロット(Device::GetSamplerIndex でシェーダへ渡す index を得る)。
+	* 静的サンプラ(ルートシグネチャ焼き込み)が既定の高速路で、こちらはマテリアル等が実行時に決める
+	* フィルタ/アドレス/LOD 設定の組み合わせ用。
+	*/
+	using SamplerHandle = THandle<struct SamplerHandleTag>;
 	/** GPUヒープ。Placedリソースの配置先で、エイリアシング(同一メモリの時分割)が可能。 */
 	using HeapHandle = THandle<struct HeapHandleTag>;
 	/** レイトレース加速構造(BLAS/TLAS)。TLAS は bindless SRV でシェーダの RayQuery から参照する。 */
@@ -156,11 +166,118 @@ namespace zen::rhi
 		Count
 	};
 
+	/**
+	* フォーマットの物理レイアウト情報(ブロック寸法・ブロックあたりバイト数・深度/ステンシル有無)。
+	* 非圧縮フォーマットは 1x1 ブロック = 1 ピクセル。アップロードレイアウトの算出、部分コピーの
+	* 境界検証、メモリ見積もりなど、バックエンド非依存で寸法計算をしたい箇所の正典。
+	*
+	* 由来: NoGraphicsAPI(MIT License, Copyright (c) 2026 Sebastian Aaltonen)の
+	* get_texture_format_info(): 「フォーマット → ブロック寸法/バイト数/深度・ステンシル有無」を
+	* constexpr 表で返す設計を、Zen の TextureFormat 列挙に合わせて再構成したもの。
+	*/
+	struct TextureFormatInfo final
+	{
+		uint8_t blockWidth{ 1 };
+		uint8_t blockHeight{ 1 };
+		uint8_t bytesPerBlock{ 0 }; // 0 = Undefined
+		bool hasDepth{ false };
+		bool hasStencil{ false };
+
+		[[nodiscard]] constexpr bool IsCompressed() const noexcept { return blockWidth > 1 || blockHeight > 1; }
+
+		/** 幅 width ピクセルの 1 行(ブロック行)が占める実データバイト数(ピッチ整列前)。 */
+		[[nodiscard]] constexpr uint64_t RowSizeInBytes(uint32_t width) const noexcept
+		{
+			return static_cast<uint64_t>((width + blockWidth - 1) / blockWidth) * bytesPerBlock;
+		}
+
+		/** 高さ height ピクセルが占めるブロック行数。 */
+		[[nodiscard]] constexpr uint32_t NumRows(uint32_t height) const noexcept
+		{
+			return (height + blockHeight - 1) / blockHeight;
+		}
+	};
+
+	[[nodiscard]] constexpr TextureFormatInfo GetTextureFormatInfo(TextureFormat format) noexcept
+	{
+		switch (format)
+		{
+		case TextureFormat::R8_Unorm:
+		case TextureFormat::R8_Uint:
+		case TextureFormat::R8_Sint:
+			return { .bytesPerBlock = 1 };
+
+		case TextureFormat::R16_Uint:
+		case TextureFormat::R16_Sint:
+		case TextureFormat::R16_Float:
+		case TextureFormat::R16_Unorm:
+		case TextureFormat::R8G8_Unorm:
+		case TextureFormat::R8G8_Uint:
+			return { .bytesPerBlock = 2 };
+		case TextureFormat::D16_Unorm:
+			return { .bytesPerBlock = 2, .hasDepth = true };
+
+		case TextureFormat::R32_Uint:
+		case TextureFormat::R32_Sint:
+		case TextureFormat::R32_Float:
+		case TextureFormat::R16G16_Uint:
+		case TextureFormat::R16G16_Sint:
+		case TextureFormat::R16G16_Float:
+		case TextureFormat::R8G8B8A8_Unorm:
+		case TextureFormat::R8G8B8A8_Uint:
+		case TextureFormat::R8G8B8A8_Snorm:
+		case TextureFormat::B8G8R8A8_Unorm:
+		case TextureFormat::R9G9B9E5_Ufloat:
+		case TextureFormat::R10G10B10A2_Unorm:
+		case TextureFormat::R11G11B10_Float:
+			return { .bytesPerBlock = 4 };
+		case TextureFormat::D32_Float:
+			return { .bytesPerBlock = 4, .hasDepth = true };
+
+		case TextureFormat::R16G16B16A16_Float:
+		case TextureFormat::R32G32_Uint:
+		case TextureFormat::R32G32_Float:
+			return { .bytesPerBlock = 8 };
+		case TextureFormat::D32_Float_S8_Uint:
+			// D3D12 の R32G8X24 は 8 バイト/ピクセル(深度 4B + ステンシル 1B + パディング 3B)。
+			return { .bytesPerBlock = 8, .hasDepth = true, .hasStencil = true };
+
+		case TextureFormat::R32G32B32A32_Float:
+		case TextureFormat::R32G32B32A32_Uint:
+			return { .bytesPerBlock = 16 };
+
+		case TextureFormat::Bc1Rgba_Unorm:
+		case TextureFormat::Bc4R_Unorm:
+			return { .blockWidth = 4, .blockHeight = 4, .bytesPerBlock = 8 };
+		case TextureFormat::Bc2Rgba_Unorm:
+		case TextureFormat::Bc3Rgba_Unorm:
+		case TextureFormat::Bc5Rg_Unorm:
+		case TextureFormat::Bc6HRgb_Float:
+		case TextureFormat::Bc6HRgb_Ufloat:
+		case TextureFormat::Bc7Rgba_Unorm:
+			return { .blockWidth = 4, .blockHeight = 4, .bytesPerBlock = 16 };
+
+		case TextureFormat::Undefined:
+		case TextureFormat::Count:
+		default:
+			return {};
+		}
+	}
+
+	/** 深度プレーンを持つフォーマット(表 hasDepth と同義。表が唯一の真実)。 */
 	[[nodiscard]] constexpr bool IsDepthFormat(TextureFormat format) noexcept
 	{
-		return format == TextureFormat::D16_Unorm
-			|| format == TextureFormat::D32_Float
-			|| format == TextureFormat::D32_Float_S8_Uint;
+		return GetTextureFormatInfo(format).hasDepth;
+	}
+
+	[[nodiscard]] constexpr bool IsStencilFormat(TextureFormat format) noexcept
+	{
+		return GetTextureFormatInfo(format).hasStencil;
+	}
+
+	[[nodiscard]] constexpr bool IsBlockCompressedFormat(TextureFormat format) noexcept
+	{
+		return GetTextureFormatInfo(format).IsCompressed();
 	}
 
 	enum class IndexFormat : uint8_t
@@ -491,6 +608,18 @@ namespace zen::rhi
 	};
 
 	/**
+	* SRV ビューが参照するプレーン。Default はカラー(深度フォーマットなら深度)。Stencil は
+	* D32_Float_S8_Uint 等のステンシルプレーンを uint として読むビュー(シェーダは .g チャネルに値が入る)。
+	* ステンシルを持たないフォーマットに Stencil を要求するのは宣言ミス(アサート)。
+	*/
+	enum class TextureViewAspect : uint8_t
+	{
+		Default = 0,
+		Depth,
+		Stencil,
+	};
+
+	/**
 	* SRV ビューの記述。ビューは**オブジェクトではなく bindless ヒープのスロット(DescriptorIndex)**で、
 	* アイデンティティは (テクスチャ, 本 desc)。Device::GetSrvIndex(handle, desc) が正規化(Default の解決)後に
 	* GetOrCreate し、既定ビューと一致する要求は既定の index を返す。寿命はリソースと同一
@@ -504,6 +633,7 @@ namespace zen::rhi
 		uint8_t mipCount{ 0 };    // 0 = baseMip から残り全部
 		uint16_t firstSlice{ 0 };
 		uint16_t sliceCount{ 0 }; // 0 = firstSlice から残り全部
+		TextureViewAspect aspect{ TextureViewAspect::Default };
 		bool operator==(const TextureViewDesc&) const = default;
 	};
 
@@ -547,14 +677,132 @@ namespace zen::rhi
 		const char8_t* debugName{ nullptr };
 	};
 
-	/** テクスチャアップロード時にCPU側が用意すべきメモリレイアウト。 */
+	/** バッファ⇄テクスチャコピーにおける、バッファ側の行ピッチの整列単位。 */
+	inline constexpr uint32_t TextureRowPitchAlignment = 256;
+	/** バッファ⇄テクスチャコピーにおける、サブリソース(配列スライス)先頭オフセットの整列単位。 */
+	inline constexpr uint32_t TexturePlacementAlignment = 512;
+
+	/**
+	* テクスチャアップロード時にCPU側が用意すべきメモリレイアウト。
+	* 1 サブリソース(mip × スライス)内は「rowPitch × numRows」の行が depth 枚並び、
+	* 複数スライスを 1 バッファへ並べる場合は slicePitchInBytes 間隔(512 整列)で置く。
+	*/
 	struct TextureUploadLayout final
 	{
 		uint64_t totalBytes{ 0 };
 		uint32_t rowPitchInBytes{ 0 }; /// 256バイトアライン済みの1行のサイズ。
 		uint32_t numRows{ 0 };
 		uint64_t rowSizeInBytes{ 0 };  /// 実データの1行のサイズ(<= rowPitchInBytes)。
+		uint64_t depthPitchInBytes{ 0 }; /// 3D テクスチャの深度スライス 1 枚分(= rowPitch × numRows)。
+		uint64_t slicePitchInBytes{ 0 }; /// 配列スライス 1 枚分(depthPitch × depth を 512 整列)。
+		uint32_t numSlices{ 1 };
 	};
+
+	/**
+	* 領域 (width × height × depth) × numSlices 枚のアップロードレイアウトをフォーマット情報から計算する。
+	* D3D12 の GetCopyableFootprints と同じ規則(行ピッチ 256 整列・サブリソース先頭 512 整列)なので、
+	* 部分領域コピーや Null バックエンドでも同じ数値になる。
+	*/
+	[[nodiscard]] constexpr TextureUploadLayout ComputeTextureUploadLayout(
+		TextureFormat format, uint32_t width, uint32_t height, uint32_t depth = 1, uint32_t numSlices = 1) noexcept
+	{
+		const TextureFormatInfo info{ GetTextureFormatInfo(format) };
+		TextureUploadLayout layout{};
+		layout.rowSizeInBytes = info.RowSizeInBytes(width);
+		layout.rowPitchInBytes = static_cast<uint32_t>(Math::AlignUp(layout.rowSizeInBytes, uint64_t{ TextureRowPitchAlignment }));
+		layout.numRows = info.NumRows(height);
+		layout.depthPitchInBytes = static_cast<uint64_t>(layout.rowPitchInBytes) * layout.numRows;
+		const uint64_t subresourceBytes{ layout.depthPitchInBytes * (depth > 0 ? depth : 1) };
+		layout.slicePitchInBytes = Math::AlignUp(subresourceBytes, uint64_t{ TexturePlacementAlignment });
+		layout.numSlices = numSlices > 0 ? numSlices : 1;
+		layout.totalBytes = layout.slicePitchInBytes * (layout.numSlices - 1) + subresourceBytes;
+		return layout;
+	}
+
+	/**
+	* テクスチャの部分領域(コピー元/先)。1 つの mip の、連続する配列スライス列の、直方体領域を指す。
+	* 規約は他の RHI 記述と同じ「0 = 残り全部」: sliceCount 0 = firstSlice から末尾まで、
+	* width/height/depth 0 = オフセットから mip 端まで。既定値 {} は mip 0 / 全スライス / 全域。
+	* ブロック圧縮フォーマットではオフセットはブロック境界(4 の倍数)に置くこと。
+	*
+	* 由来: NoGraphicsAPI(MIT License, Copyright (c) 2026 Sebastian Aaltonen)の TextureCopyDesc
+	* (mip / スライス範囲 / offset / extent を 1 記述にまとめ、0 を「残り」と読む規約)。
+	*/
+	struct TextureCopyRegion final
+	{
+		uint8_t mipLevel{ 0 };
+		uint16_t firstSlice{ 0 };
+		uint16_t sliceCount{ 0 }; // 0 = firstSlice から残り全部(3D テクスチャは常に 1)
+		uint32_t x{ 0 };
+		uint32_t y{ 0 };
+		uint32_t z{ 0 };          // 3D テクスチャの深度オフセット
+		uint32_t width{ 0 };      // 0 = x から mip 端まで
+		uint32_t height{ 0 };     // 0 = y から mip 端まで
+		uint32_t depth{ 0 };      // 0 = z から mip 端まで(2D は 1)
+	};
+
+	/** TextureCopyRegion の「0 = 残り」を TextureDesc で解決した具体値。 */
+	struct ResolvedTextureCopyRegion final
+	{
+		uint32_t mipLevel{ 0 };
+		uint32_t firstSlice{ 0 };
+		uint32_t sliceCount{ 1 };
+		uint32_t x{ 0 };
+		uint32_t y{ 0 };
+		uint32_t z{ 0 };
+		uint32_t width{ 1 };
+		uint32_t height{ 1 };
+		uint32_t depth{ 1 };
+	};
+
+	/** 1 mip の寸法(width × height × depth)と配列スライス数。3D は depth が mip で縮み、スライスは 1。 */
+	struct TextureMipExtent final
+	{
+		uint32_t width{ 1 };
+		uint32_t height{ 1 };
+		uint32_t depth{ 1 };
+		uint32_t arraySize{ 1 };
+	};
+
+	/** 指定 mip の寸法(0 にならないよう 1 でクランプ)。コピー領域の解決/検証/全域判定の唯一の計算箇所。 */
+	[[nodiscard]] constexpr TextureMipExtent GetTextureMipExtent(const TextureDesc& desc, uint32_t mipLevel) noexcept
+	{
+		const bool is3D{ desc.dimension == TextureDimension::Texture3D };
+		return TextureMipExtent
+		{
+			.width = (std::max)(1u, desc.width >> mipLevel),
+			.height = (std::max)(1u, desc.height >> mipLevel),
+			.depth = is3D ? (std::max)(1u, static_cast<uint32_t>(desc.depthOrArraySize) >> mipLevel) : 1u,
+			.arraySize = is3D ? 1u : static_cast<uint32_t>(desc.depthOrArraySize)
+		};
+	}
+
+	[[nodiscard]] constexpr ResolvedTextureCopyRegion ResolveTextureCopyRegion(const TextureDesc& desc, const TextureCopyRegion& region) noexcept
+	{
+		const bool is3D{ desc.dimension == TextureDimension::Texture3D };
+		const TextureMipExtent mip{ GetTextureMipExtent(desc, region.mipLevel) };
+
+		ResolvedTextureCopyRegion resolved{};
+		resolved.mipLevel = region.mipLevel;
+		resolved.firstSlice = is3D ? 0u : region.firstSlice;
+		resolved.sliceCount = is3D ? 1u : (region.sliceCount != 0 ? region.sliceCount : mip.arraySize - resolved.firstSlice);
+		resolved.x = region.x;
+		resolved.y = region.y;
+		resolved.z = is3D ? region.z : 0u;
+		resolved.width = region.width != 0 ? region.width : mip.width - region.x;
+		resolved.height = region.height != 0 ? region.height : mip.height - region.y;
+		resolved.depth = is3D ? (region.depth != 0 ? region.depth : mip.depth - resolved.z) : 1u;
+		return resolved;
+	}
+
+	/** 解決済み領域が対象 mip の全域(全スライス・全ピクセル・全深度)を覆うか(= コピーが全上書きになる)。 */
+	[[nodiscard]] constexpr bool CoversWholeMip(const TextureDesc& desc, const ResolvedTextureCopyRegion& region) noexcept
+	{
+		const TextureMipExtent mip{ GetTextureMipExtent(desc, region.mipLevel) };
+		return region.x == 0 && region.y == 0 && region.z == 0
+			&& region.width == mip.width && region.height == mip.height && region.depth == mip.depth
+			&& region.firstSlice == 0 && region.sliceCount == mip.arraySize;
+	}
 
 	//----------------------------------------------------------------------
 	// パイプライン
@@ -614,12 +862,39 @@ namespace zen::rhi
 		float slopeScaledDepthBias{ 0.0f };
 	};
 
+	enum class StencilOp : uint8_t
+	{
+		Keep = 0,
+		Zero,
+		Replace,        // 参照値(CommandContext::SetStencilReference)で置き換える
+		IncrementClamp,
+		DecrementClamp,
+		Invert,
+		IncrementWrap,
+		DecrementWrap,
+	};
+
+	/** 片面分のステンシル動作。参照値は PSO に焼かず CommandContext::SetStencilReference で動的に与える。 */
+	struct StencilFaceDesc final
+	{
+		CompareOp compareOp{ CompareOp::Always };
+		StencilOp failOp{ StencilOp::Keep };      // ステンシルテスト失敗
+		StencilOp passOp{ StencilOp::Keep };      // ステンシル・深度とも合格
+		StencilOp depthFailOp{ StencilOp::Keep }; // ステンシル合格・深度失敗
+	};
+
 	struct DepthStencilDesc final
 	{
 		bool depthTestEnable{ false };
 		bool depthWriteEnable{ false };
 		CompareOp depthCompareOp{ CompareOp::Always };
-		// @TODO: ステンシルが必要になったら追加する。
+
+		/** ステンシルテスト。有効にする PSO の depthFormat はステンシルを持つこと(IsStencilFormat)。 */
+		bool stencilTestEnable{ false };
+		uint8_t stencilReadMask{ 0xFF };
+		uint8_t stencilWriteMask{ 0xFF };
+		StencilFaceDesc frontFace{};
+		StencilFaceDesc backFace{};
 	};
 
 	struct RenderTargetBlendDesc final
@@ -741,8 +1016,10 @@ namespace zen::rhi
 			DepthStencilTargetAction depthAction{ DepthStencilTargetAction::DontLoad_DontStore };
 			float clearDepth{ 0.0f };
 			uint8_t clearStencil{ 0 };
-			/** 読み取り専用 DSV でバインドする(深度テストのみ。クリア/書き込み不可。状態は DsvRead と整合)。 */
+			/** 読み取り専用 DSV でバインドする(深度/ステンシルテストのみ。クリア/書き込み不可。状態は DsvRead と整合)。 */
 			bool readOnly{ false };
+			/** ステンシルプレーンの load/store(深度とは独立)。ステンシルを持たないフォーマットでは無視される。 */
+			DepthStencilTargetAction stencilAction{ DepthStencilTargetAction::DontLoad_DontStore };
 		};
 
 		ColorAttachment colorAttachments[MaxColorAttachments]{};
@@ -798,7 +1075,80 @@ namespace zen::rhi
 		uint32_t srvIndex{ InvalidBindlessIndex };
 		/** チャンク先頭からこの割り当てまでのオフセット。シェーダはsrvIndex+これで読む。 */
 		uint32_t offsetInBytes{ 0 };
+		/**
+		* 割り当て元チャンクのバッファハンドル(コピー元として `CopyBufferToTexture(tex, region, buffer, offsetInBytes)`
+		* 等に渡せる。テクスチャコピーに使うなら確保時に alignment=TexturePlacementAlignment(512) を指定する)。
+		* Null バックエンドでは無効ハンドル(コピーは no-op)。
+		*/
+		BufferHandle buffer{};
 	};
+
+	/**
+	* 型付きトランジェント配列。CPU 側は T* で書き、GPU 側は VA(root CBV / 構造体アドレス)か
+	* srvIndex+offset(ByteAddressBuffer)で読む。TransientAllocation の void* を利用側で毎回キャストする
+	* 定型を無くすための薄い皮で、寿命・整列の契約は TransientAllocation と同一。
+	*
+	* 由来: NoGraphicsAPI(MIT License, Copyright (c) 2026 Sebastian Aaltonen)の GpuCpuRange<T>
+	* (CPU アドレスと GPU アドレスを同じ T* 型で対にする)。Zen は D3D12(DXIL)が 64bit ポインタを
+	* 持たないため GPU 側は VA + bindless index のまま、CPU 側だけ型付けする。
+	*/
+	template<typename T>
+	struct TTransientArray final
+	{
+		static_assert(std::is_trivially_copyable_v<T>, "Transient arrays hold GPU-visible POD data.");
+
+		T* cpu{ nullptr };
+		GpuVirtualAddress gpu{ 0 };
+		uint32_t srvIndex{ InvalidBindlessIndex };
+		uint32_t offsetInBytes{ 0 };
+		uint32_t count{ 0 };
+		BufferHandle buffer{}; // 割り当て元チャンク(コピー元用。TransientAllocation::buffer と同じ)
+
+		[[nodiscard]] constexpr bool IsValid() const noexcept { return cpu != nullptr; }
+		[[nodiscard]] constexpr uint64_t SizeInBytes() const noexcept { return static_cast<uint64_t>(count) * sizeof(T); }
+		[[nodiscard]] T& operator[](uint32_t index) const noexcept { return cpu[index]; }
+		[[nodiscard]] constexpr GpuVirtualAddress GpuAddressOf(uint32_t index) const noexcept { return gpu + static_cast<uint64_t>(index) * sizeof(T); }
+
+		/** 同じ範囲を型無しの TransientAllocation として見る(既存 API へ渡す用)。 */
+		[[nodiscard]] constexpr TransientAllocation AsAllocation() const noexcept
+		{
+			return TransientAllocation{ .cpuAddress = cpu, .gpuAddress = gpu, .srvIndex = srvIndex, .offsetInBytes = offsetInBytes, .buffer = buffer };
+		}
+	};
+
+	/**
+	* Device::AllocateTransient の型付き版。count 個の T を確保して TTransientArray<T> で返す。
+	* alignment 既定 16 は構造体配列(ByteAddressBuffer / StructuredBuffer 読み)用。root CBV に使うなら 256 を渡す。
+	*/
+	template<typename T, typename DeviceT>
+	[[nodiscard]] TTransientArray<T> AllocateTransientArray(DeviceT& device, uint32_t count, uint64_t alignment = 16)
+	{
+		static_assert(alignof(T) <= 256, "Element alignment exceeds the transient allocator granularity.");
+		const uint64_t effectiveAlignment{ alignment > alignof(T) ? alignment : static_cast<uint64_t>(alignof(T)) };
+		const TransientAllocation allocation{ device.AllocateTransient(static_cast<uint64_t>(count) * sizeof(T), effectiveAlignment) };
+		return TTransientArray<T>
+		{
+			.cpu = static_cast<T*>(allocation.cpuAddress),
+			.gpu = allocation.gpuAddress,
+			.srvIndex = allocation.srvIndex,
+			.offsetInBytes = allocation.offsetInBytes,
+			.count = count,
+			.buffer = allocation.buffer
+		};
+	}
+
+	/**
+	* 「現時点までに投入済みの全キューの GPU 作業」が完了した後に呼ばれるコールバック。
+	* Device::DeferUntilRetired に渡す。呼び出しはフレーム境界(BeginFrame)または WaitIdle の中で、
+	* 資源所有スレッド上で行われる。RHI ハンドルの破棄は各 Destroy* が内部で遅延するのでこれは不要で、
+	* RHI の外にある資源(サブアロケータのブロック、CPU 側リング、外部 SDK オブジェクト等)の回収を
+	* GPU 完了へ揃えるためのもの。
+	*
+	* 由来: NoGraphicsAPI(MIT License, Copyright (c) 2026 Sebastian Aaltonen)の DeleteQueue
+	* (タイムライン値 + 固定長インプレース格納のコールバックで任意の後始末を GPU 完了に揃える)。
+	* Zen はキュー別フェンス値で完了判定し、コールバックは InplaceFunction(ヒープ確保なし)で持つ。
+	*/
+	using GpuRetireCallback = InplaceFunction<void(), 64>;
 
 	struct SwapChainDesc final
 	{
@@ -841,6 +1191,61 @@ namespace zen::rhi
 		uint32_t shaderRegister{ 0 };  // sN
 		StaticSamplerFilter filter{ StaticSamplerFilter::Linear };
 		StaticSamplerAddress address{ StaticSamplerAddress::Clamp };
+	};
+
+	//----------------------------------------------------------------------
+	// 動的サンプラ(bindless サンプラヒープ)
+	//----------------------------------------------------------------------
+
+	enum class SamplerFilter : uint8_t
+	{
+		Point = 0,
+		Linear,
+	};
+
+	enum class SamplerAddressMode : uint8_t
+	{
+		Wrap = 0,
+		Mirror,
+		Clamp,
+		Border,     // 範囲外は borderColor
+		MirrorOnce, // 一度だけ鏡映してからクランプ
+	};
+
+	enum class SamplerBorderColor : uint8_t
+	{
+		TransparentBlack = 0,
+		OpaqueBlack,
+		OpaqueWhite,
+	};
+
+	/**
+	* 動的サンプラの記述。Device::CreateSampler で bindless サンプラヒープに 1 スロット書き込み、
+	* シェーダは SamplerDescriptorHeap[Device::GetSamplerIndex(handle)] で引く。
+	* 静的サンプラ(StaticSamplerDesc)で表せる定番の組み合わせはそちらを使うこと(ルート焼き込みで速い)。
+	*
+	* 由来: NoGraphicsAPI(MIT License, Copyright (c) 2026 Sebastian Aaltonen)の SamplerDesc /
+	* write_sampler_descriptor()(アプリ所有のサンプラ記述子ヒープへスロット単位で書き、シェーダへは
+	* 32bit index を渡す)。Zen ではヒープを RHI が所有するので、スロットはハンドルで貸し出す。
+	*/
+	struct SamplerDesc final
+	{
+		SamplerFilter minFilter{ SamplerFilter::Linear };
+		SamplerFilter magFilter{ SamplerFilter::Linear };
+		SamplerFilter mipFilter{ SamplerFilter::Linear };
+		SamplerAddressMode addressU{ SamplerAddressMode::Wrap };
+		SamplerAddressMode addressV{ SamplerAddressMode::Wrap };
+		SamplerAddressMode addressW{ SamplerAddressMode::Wrap };
+		/** 2 以上で異方性フィルタ(min/mag/mip の指定は無視される)。上限 16。 */
+		uint8_t maxAnisotropy{ 1 };
+		/** 比較サンプラ(SampleCmp 用)。 */
+		bool compareEnable{ false };
+		CompareOp compareOp{ CompareOp::LessEqual };
+		SamplerBorderColor borderColor{ SamplerBorderColor::TransparentBlack };
+		float mipLodBias{ 0.0f };
+		float minLod{ 0.0f };
+		float maxLod{ 3.402823466e+38f }; // FLT_MAX = LOD 制限なし
+		const char8_t* debugName{ nullptr }; // 統計/デバッグ表示用(バックエンドオブジェクトは無いので名前は付かない)
 	};
 
 	/**

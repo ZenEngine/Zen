@@ -39,6 +39,14 @@ namespace ZenEditor.CLI.Handlers
                     throw new OperationException(error);
                 }
             }
+            if (request.HeightScale is { } scale)
+            {
+                terrain.HeightScale = (float)scale;
+            }
+            if (request.HeightOffset is { } offset)
+            {
+                terrain.HeightOffset = (float)offset;
+            }
             File.WriteAllBytes(real, serializer.Write(terrain, header.AssetId, header.EditorMetadata));
             return Task.FromResult(new TerrainImportHeightmapResponse(
                 request.AssetPath, terrain.SourceFormat.ToString(), terrain.SourceWidth, terrain.SourceHeight));

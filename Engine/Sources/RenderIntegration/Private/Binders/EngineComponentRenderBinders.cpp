@@ -11,6 +11,8 @@
 #include <ZnEngine/Components/DecalComponent.h>
 #include <ZnEngine/Components/TerrainComponent.h>
 #include <ZnEngine/Components/OceanComponent.h>
+#include <ZnEngine/Components/FoliageScatterComponent.h>
+#include <ZnEngine/Components/FoliagePaintedComponent.h>
 
 namespace zen
 {
@@ -28,5 +30,7 @@ namespace zen
 		registry.Register(DecalComponent::StaticTypeInfo(), &CreateDecalRenderBinder);
 		registry.Register(TerrainComponent::StaticTypeInfo(), &CreateTerrainRenderBinder);
 		registry.Register(OceanComponent::StaticTypeInfo(), &CreateOceanRenderBinder);
+		registry.Register(FoliageScatterComponent::StaticTypeInfo(), &CreateFoliageScatterRenderBinder); // 植生散布(Foliage.md M7)
+		registry.Register(FoliagePaintedComponent::StaticTypeInfo(), &CreateFoliagePaintedRenderBinder); // ペイント植生(同経路)
 	}
 }

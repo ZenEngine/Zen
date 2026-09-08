@@ -69,4 +69,41 @@ namespace ZenEditor.Operations.Contracts
             + (Failed > 0 ? $", {Failed} failed" : string.Empty)
             + $" under {Folder}";
     }
+
+    /// <summary><c>zen assets create &lt;Type&gt; &lt;Folder&gt; [--name &lt;baseName&gt;]</c> — 登録ファクトリで空アセットを新規作成(Content Browser「New Asset」の headless 版)。</summary>
+    [Operation("assets.create", Description = "Create a new empty asset of a creatable type (headless New Asset)",
+        Target = OperationTarget.Headless, TimeoutSeconds = 60)]
+    public sealed record AssetsCreateRequest : IOperationRequest<AssetsCreateResponse>
+    {
+        [Argument(Description = "Asset type: display name (e.g. Terrain, Level) or CLR type name (e.g. TerrainAsset)")]
+        public string Type { get; init; } = string.Empty;
+
+        [Argument(Description = "Target virtual folder (e.g. /Game/Test)")]
+        public string Folder { get; init; } = string.Empty;
+
+        [Option("name", Description = "File base name without extension (default: New<Type>)")]
+        public string? Name { get; init; }
+    }
+
+    public sealed record AssetsCreateResponse(string AssetPath, string Type) : IHasSummary
+    {
+        public string Summary => $"Created {Type}: {AssetPath}";
+    }
+
+    /// <summary><c>zen assets import &lt;Folder&gt; &lt;File&gt;</c> — ソースファイルを対象フォルダへインポートする(前回設定 or インポータ既定・無対話)。</summary>
+    [Operation("assets.import", Description = "Import a source file (.fbx/.gltf/.png/...) into a virtual folder with default or last-used options",
+        Target = OperationTarget.Headless, TimeoutSeconds = 600)]
+    public sealed record AssetsImportRequest : IOperationRequest<AssetsImportResponse>
+    {
+        [Argument(Description = "Target virtual folder (e.g. /Game/Test)")]
+        public string Folder { get; init; } = string.Empty;
+
+        [Argument(Description = "Absolute path of the source file")]
+        public string File { get; init; } = string.Empty;
+    }
+
+    public sealed record AssetsImportResponse(string AssetPath, string Source) : IHasSummary
+    {
+        public string Summary => $"Imported {Source} -> {AssetPath}";
+    }
 }

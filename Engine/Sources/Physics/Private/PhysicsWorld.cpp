@@ -2,6 +2,7 @@
 #include "PhysicsWorldImpl.h"
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Memory/Memory.h>
 #include <utility>
 
 ZEN_THIRD_PARTY_INCLUDES_START
@@ -58,13 +59,30 @@ namespace zen
 		/**
 		* Jolt のプロセス全体初期化(allocator/Factory/型登録)。最初の PhysicsWorld 生成時に 1 回。
 		* 解放はしない(プロセス寿命。Factory の leak はシャットダウン時のみで無害)。
-		* 注: 既定 allocator(malloc)を使う。Jolt 型は本 DLL 内に閉じるため cross-module 解放は起きない。
+		* allocator は Zen の Memory::Allocate(Tag::Physics)へ向ける(mimalloc バックエンド + タグ付き追跡に乗せる)。
+		* Memory::* は Core の単一入口なので、Jolt 型が DLL 境界を跨いでも解放は安全。
 		*/
 		void EnsureJoltInitialized()
 		{
 			static const bool initialized{ []
 			{
-				JPH::RegisterDefaultAllocator();
+				// RegisterDefaultAllocator() の代わりにフックを直接差し替える(Jolt は JPH_DISABLE_CUSTOM_ALLOCATOR 未定義でビルド)。
+				// Jolt の非整列 Allocate は 16 バイト整列を仮定するので、既定整列(__STDCPP_DEFAULT_NEW_ALIGNMENT__=16)で確保する。
+				JPH::Allocate = [](size_t size) -> void*
+				{
+					return Memory::Allocate(size, __STDCPP_DEFAULT_NEW_ALIGNMENT__, Memory::Tag::Physics);
+				};
+				JPH::Reallocate = [](void* block, size_t /*oldSize*/, size_t newSize) -> void*
+				{
+					return Memory::Reallocate(block, newSize, __STDCPP_DEFAULT_NEW_ALIGNMENT__, Memory::Tag::Physics);
+				};
+				JPH::Free = [](void* block) { Memory::Deallocate(block); };
+				JPH::AlignedAllocate = [](size_t size, size_t alignment) -> void*
+				{
+					return Memory::Allocate(size, alignment, Memory::Tag::Physics);
+				};
+				JPH::AlignedFree = [](void* block) { Memory::Deallocate(block); };
+
 				JPH::Trace = &JoltTrace;
 				JPH_IF_ENABLE_ASSERTS(JPH::AssertFailed = &JoltAssertFailed;)
 				JPH::Factory::sInstance = new JPH::Factory();

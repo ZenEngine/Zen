@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Nodify;
+using Nodify.Compatibility;
 using Xunit;
 using ZenEditor.UI;
 using ZenEditor.MaterialEditor.Integration;
@@ -249,6 +250,50 @@ namespace ZenEditor.UITests
         }
 
         [AvaloniaFact]
+        public void PendingConnection_ShowsPreviewLineWhileDragging()
+        {
+            // 回帰: ドラッグ中のプレビュー線。NodifyEditor.PendingConnection を置き忘れると
+            // 線が出ない(接続自体は editor の ConnectionCompletedCommand で成立するので気付きにくい)。
+            var (window, editor, vm, _) = OpenWithTwoNodes();
+            PendingConnection pending = editor.GetVisualDescendants().OfType<PendingConnection>().Single();
+            Assert.False(pending.IsVisible); // ドラッグ前は出さない
+
+            ConnectorViewModel outVM = vm.Nodes.First(n => n.Model is ConstantNode).Output[0];
+            NodeOutput outC = editor.GetVisualDescendants().OfType<NodeOutput>()
+                .First(c => ReferenceEquals(c.DataContext, outVM));
+
+            outC.RaiseEvent(new PendingConnectionEventArgs(outVM, null)
+            {
+                RoutedEvent = Connector.PendingConnectionStartedEvent,
+                Source = outC,
+                Anchor = new Point(100, 200),
+            });
+            Assert.True(pending.IsVisible);
+            Assert.Equal(new Point(100, 200), pending.SourceAnchor);
+
+            // ドラッグでカーソル側の端点が追従する(=線が伸びる)。
+            outC.RaiseEvent(new PendingConnectionEventArgs(outVM, null)
+            {
+                RoutedEvent = Connector.PendingConnectionDragEvent,
+                Source = outC,
+                Anchor = new Point(100, 200),
+                OffsetX = 60,
+                OffsetY = 40,
+            });
+            Assert.Equal(new Point(160, 240), pending.TargetAnchor);
+
+            outC.RaiseEvent(new PendingConnectionEventArgs(outVM, null)
+            {
+                RoutedEvent = Connector.PendingConnectionCompletedEvent,
+                Source = outC,
+                Canceled = true,
+            });
+            Assert.False(pending.IsVisible); // 離したら消える
+
+            window.Close();
+        }
+
+        [AvaloniaFact]
         public void Connection_DisconnectCommand_IsBound_AndRemovesWire()
         {
             // 接続を VM で作り、描画された接続線の DisconnectCommand が解決していること(=null でない)、
@@ -312,6 +357,94 @@ namespace ZenEditor.UITests
                 EditorUI.Menus = prevMenus;
                 EditorUI.Commands = prevCommands;
             }
+        }
+
+        // ===== 配線の切断(Ctrl+左ドラッグの切断線)=====
+
+        [AvaloniaFact]
+        public void CuttingGestures_AreWiredAndDoNotCollideWithSelection()
+        {
+            // 回帰: Nodify の Cutting 既定は InputKeyGesture(None) = 未割り当てで切断線が始まらず、
+            // CuttingConnectionTypes も空で何も交差しなかった。Ctrl+左クリックは既定で選択の反転
+            // なので、切断へ割り当てるなら反転側を退避しないと奪い合う。
+            _ = OpenWithTwoNodes(); // 静的コンストラクタ(ジェスチャ設定)を走らせる
+
+            var cutting = Assert.IsType<MouseGesture>(EditorGestures.Mappings.Editor.Cutting.Value);
+            Assert.Equal(MouseAction.LeftClick, cutting.MouseAction);
+            Assert.Equal(KeyModifiers.Control, cutting.Modifiers);
+
+            var invert = Assert.IsType<MouseGesture>(EditorGestures.Mappings.Editor.Selection.Invert.Value);
+            Assert.NotEqual(KeyModifiers.Control, invert.Modifiers); // 切断と同じにしない
+            var itemInvert = Assert.IsType<MouseGesture>(EditorGestures.Mappings.ItemContainer.Selection.Invert.Value);
+            Assert.NotEqual(KeyModifiers.Control, itemInvert.Modifiers);
+
+            Assert.Contains(typeof(CircuitConnection), NodifyEditor.CuttingConnectionTypes);
+        }
+
+        [AvaloniaFact]
+        public void CuttingLine_CtrlDragAcrossWire_RemovesConnection()
+        {
+            var (window, editor, vm, _) = OpenWithTwoNodes();
+            MaterialNodeViewModel constant = vm.Nodes.First(n => n.Model is ConstantNode);
+            MaterialNodeViewModel output = vm.Nodes.First(n => n.Model is MaterialOutputNode);
+            vm.StartConnectionCommand.Execute(constant.Output[0]);
+            vm.CreateConnectionCommand.Execute(output.Input[0]);
+            Dispatcher.UIThread.RunJobs();
+            window.Measure(new Size(900, 620));
+            window.Arrange(new Rect(0, 0, 900, 620));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(vm.Connections);
+
+            // 2 つのコネクタの中点を縦に横切る = 配線と必ず交差する切断線。
+            // 配線はアンカー(グラフ座標)を結ぶ。コネクタ枠の中心はラベルぶんずれるので使わない。
+            Point origin = editor.TranslatePoint(new Point(0, 0), window)!.Value;
+            Point ToWindow(Point graph) => new(
+                origin.X + (graph.X - editor.ViewportLocation.X) * editor.ViewportZoom,
+                origin.Y + (graph.Y - editor.ViewportLocation.Y) * editor.ViewportZoom);
+            Point a = ToWindow(constant.Output[0].Anchor);
+            Point b = ToWindow(output.Input[0].Anchor);
+            double midX = (a.X + b.X) / 2;
+            double midY = (a.Y + b.Y) / 2;
+
+            window.MouseDown(new Point(midX, midY - 60), MouseButton.Left, RawInputModifiers.Control);
+            Dispatcher.UIThread.RunJobs();
+            window.MouseMove(new Point(midX, midY),
+                RawInputModifiers.Control | RawInputModifiers.LeftMouseButton);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(editor.IsCutting, "テスト条件: Ctrl+左ドラッグで切断線が始まっていること");
+            window.MouseMove(new Point(midX, midY + 60),
+                RawInputModifiers.Control | RawInputModifiers.LeftMouseButton);
+            Dispatcher.UIThread.RunJobs();
+            window.MouseUp(new Point(midX, midY + 60), MouseButton.Left, RawInputModifiers.Control);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Empty(vm.Connections);
+            Assert.False(constant.Output[0].IsConnected);
+
+            window.Close();
+        }
+
+        [AvaloniaFact]
+        public void StateRecovery_StrandedPanning_ResetsStateAndCursor()
+        {
+            // 回帰: ウィンドウ外でボタンを離すと MouseUp が届かず Panning が固着し、
+            // 移動カーソルのまま戻らなくなる。ボタン非押下のポインタ操作で回収する。
+            var (window, editor, _, _) = OpenWithTwoNodes();
+
+            // 右ドラッグでパンを開始(実機と同じ経路)。
+            window.MouseDown(new Point(400, 300), MouseButton.Right);
+            window.MouseMove(new Point(430, 320), RawInputModifiers.RightMouseButton);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(editor.IsPanning, "テスト条件: 右ドラッグでパンが始まっていること");
+
+            // ここで MouseUp が来ない(ウィンドウ外で離した)。次に来るのはボタン非押下の移動。
+            window.MouseMove(new Point(460, 340));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(editor.IsPanning);
+            Assert.Null(editor.Cursor);
+
+            window.Close();
         }
     }
 }

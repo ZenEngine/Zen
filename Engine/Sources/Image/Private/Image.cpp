@@ -192,6 +192,13 @@ namespace zen
 	}
 }
 
+// Debug(DLL)構成で cross-module の new/delete を Core のエンジンアロケータへ集約する(全 DLL 必須。
+// 未定義だと この DLL が CRT ヒープで確保した std::vector 等を呼び出し側が zen::Memory で解放して落ちる)。
+#include <ZnCore/Memory/Memory.h>
+#if defined(ZEN_IMAGE_EXPORTS)
+ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+#endif
+
 // 静的リンクアンカー(ビルドシステムが /INCLUDE で参照する。詳細は ModuleBoilerplate.h)。
 #include <ZnCore/Modules/ModuleBoilerplate.h>
 ZEN_MODULE_BOILERPLATE(Image)

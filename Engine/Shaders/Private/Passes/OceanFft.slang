@@ -21,9 +21,14 @@ struct OceanFftConstants
     uint dstUav1;         // Finalize: derivs
     float amplitude;      // 高さ倍率 A
     float choppiness;     // 横変位倍率 λ
-    uint mipSize;         // Mip: 出力 mip の辺長
+    uint mipSize;         // Mip: 出力 mip(最初の段)の辺長
+    uint mipCount;        // MipChain: この dispatch が書く段数(1..5)
+    uint dstUav2;         // MipChain: 出力 mip +2
+    uint dstUav3;         // MipChain: 出力 mip +3
+    uint dstUav4;         // MipChain: 出力 mip +4
     uint _pad0;
     uint _pad1;
+    uint _pad2;
 };
 ConstantBuffer<OceanFftConstants> gOceanFft : register(b2);
 
@@ -133,6 +138,72 @@ void CsOceanVelocityFinalize(uint3 dtid : SV_DispatchThreadID)
     RWTexture2D<float2> dst = (DescriptorHandle<RWTexture2D<float2>>)gOceanFft.dstUav;
     const float sign = ((dtid.x + dtid.y) & 1u) != 0 ? -1.0 : 1.0;
     dst[dtid.xy] = spec.Load(int3(dtid.xy, 0)) * (sign * -gOceanFft.choppiness); // λ の符号は Finalize と同じ理由で反転
+}
+
+// ---- 1 ディスパッチで 5 段の mip(2×2 平均)を書く。1 グループ = 出力 mip+0 の 16×16 タイル(= 入力 32×32)で、
+//      groupshared の縮約で +1..+4 段を続けて書く。旧 CsOceanMip(1 段 1 dispatch)は 4 カスケード×2 枚×8 段 = 64 回の
+//      dispatch+バリアで N=128 でも 0.27ms かかっていた(GPU 実測)。こちらは 1 枚 2 回(N=512)で済む。 ----
+groupshared float4 gsOceanMipTile[16][16];
+
+[numthreads(16, 16, 1)]
+[shader("compute")]
+void CsOceanMipChain(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    Texture2D<float4> src = (DescriptorHandle<Texture2D<float4>>)gOceanFft.srcSrv;
+    RWTexture2D<float4> dst0 = (DescriptorHandle<RWTexture2D<float4>>)gOceanFft.dstUav;
+    RWTexture2D<float4> dst1 = (DescriptorHandle<RWTexture2D<float4>>)gOceanFft.dstUav1;
+    RWTexture2D<float4> dst2 = (DescriptorHandle<RWTexture2D<float4>>)gOceanFft.dstUav2;
+    RWTexture2D<float4> dst3 = (DescriptorHandle<RWTexture2D<float4>>)gOceanFft.dstUav3;
+    RWTexture2D<float4> dst4 = (DescriptorHandle<RWTexture2D<float4>>)gOceanFft.dstUav4;
+    const uint size0 = gOceanFft.mipSize;
+    const uint count = gOceanFft.mipCount;
+
+    // 段 +0: 入力 2×2 → 16×16 タイル
+    const int2 p0 = int2(gid.xy) * 16 + int2(gtid.xy);
+    float4 v = float4(0.0, 0.0, 0.0, 0.0);
+    if (all(uint2(p0) < uint2(size0, size0)))
+    {
+        const int2 s = p0 * 2;
+        v = (src.Load(int3(s, 0)) + src.Load(int3(s + int2(1, 0), 0))
+            + src.Load(int3(s + int2(0, 1), 0)) + src.Load(int3(s + int2(1, 1), 0))) * 0.25;
+        dst0[p0] = v;
+    }
+    gsOceanMipTile[gtid.y][gtid.x] = v;
+    GroupMemoryBarrierWithGroupSync();
+
+    // 段 +1..+4: タイル内縮約(8×8 → 4×4 → 2×2 → 1×1 スレッドが担当)
+    [unroll]
+    for (uint level = 1; level < 5; ++level)
+    {
+        if (count <= level)
+        {
+            break;
+        }
+        const uint tile = 16u >> level;          // このレベルでタイルが持つ出力テクセル数(辺)
+        const uint size = size0 >> level;        // 出力 mip の辺長
+        float4 r = float4(0.0, 0.0, 0.0, 0.0);
+        const bool active = gtid.x < tile && gtid.y < tile;
+        if (active)
+        {
+            const uint2 q = gtid.xy * 2;
+            r = (gsOceanMipTile[q.y][q.x] + gsOceanMipTile[q.y][q.x + 1]
+                + gsOceanMipTile[q.y + 1][q.x] + gsOceanMipTile[q.y + 1][q.x + 1]) * 0.25;
+            const int2 p = int2(gid.xy) * int(tile) + int2(gtid.xy);
+            if (all(uint2(p) < uint2(size, size)))
+            {
+                if (level == 1) { dst1[p] = r; }
+                else if (level == 2) { dst2[p] = r; }
+                else if (level == 3) { dst3[p] = r; }
+                else { dst4[p] = r; }
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();      // 全スレッドが読み終えてから上書き
+        if (active)
+        {
+            gsOceanMipTile[gtid.y][gtid.x] = r;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
 }
 
 [numthreads(8, 8, 1)]

@@ -35,7 +35,8 @@ namespace zen
 			return rhi::InvalidBindlessIndex; // CPU ピクセル無し(復号失敗/Evict 済み)= 未解決
 		}
 		const TextureRenderResource resource{ TextureRenderResource::Create(
-			_device, _uploads, desc.width, desc.height, desc.format, desc.pixels, desc.srgb, u8"Texture") };
+			_device, _uploads, desc.width, desc.height, desc.format, desc.pixels, desc.srgb, u8"Texture",
+			desc.mipCount) };
 		if (!resource.IsValid())
 		{
 			return rhi::InvalidBindlessIndex; // GPU 生成失敗(登録しない=次回再試行)

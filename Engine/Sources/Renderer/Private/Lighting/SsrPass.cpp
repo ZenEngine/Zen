@@ -59,7 +59,7 @@ namespace zen
 		colorDesc.height = height;
 		colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		colorDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		_frameColorHistory = colorHistory.Import(graph, colorDesc, view.FrameIndex());
+		_frameColorHistory = colorHistory.Import(graph, colorDesc, view.HistoryKey());
 		_colorHistoryImported = true;
 
 		if (!_frameColorHistory.valid)
@@ -113,7 +113,7 @@ namespace zen
 		intersectDesc.format = rhi::TextureFormat::R32G32B32A32_Float;
 		const RGTextureHandle intersect{ graph.CreateTexture(u8"SsrIntersect", intersectDesc) };
 		const RGTextureHandle resolved{ graph.CreateTexture(u8"SsrResolved", makeTermDesc()) };
-		const HistoryTextureHandles ssrHistoryHandles{ ssrHistory.Import(graph, makeTermDesc(), view.FrameIndex()) };
+		const HistoryTextureHandles ssrHistoryHandles{ ssrHistory.Import(graph, makeTermDesc(), view.HistoryKey()) };
 		base.historyValid = ssrHistoryHandles.valid ? 1u : 0u;
 
 		const uint32_t groupsX{ (width + 7) / 8 };

@@ -28,6 +28,8 @@ namespace zen
 		bool importTexCoords{ true };
 		bool importVertexColors{ true };
 		bool importMaterials{ true };
+		/** ブレンドシェイプ(FbxBlendShape)を MeshDescriptor のモーフターゲットとして取り込む。 */
+		bool importMorphTargets{ true };
 		bool flipTexCoordV{ false };
 		uint32_t maxTexCoordChannels{ kMaxMeshTexCoordChannels };
 		uint32_t maxColorChannels{ kMaxMeshColorChannels };

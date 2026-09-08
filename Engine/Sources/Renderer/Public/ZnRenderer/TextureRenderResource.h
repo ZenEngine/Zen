@@ -30,7 +30,8 @@ namespace zen
 		*/
 		static TextureRenderResource Create(
 			rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
-			Span<const std::byte> pixels, bool srgb = false, const char8_t* debugName = u8"Texture");
+			Span<const std::byte> pixels, bool srgb = false, const char8_t* debugName = u8"Texture",
+			uint32_t mipCount = 1);
 
 		/**
 		* キューブテクスチャ(6-slice 2D array + TextureCube ビュー SRV)を生成する。

@@ -1,4 +1,4 @@
-#include "WaterNode.h"
+﻿#include "WaterNode.h"
 #include "../PipelineCommon.h"
 #include "../InternalProducts.h"
 #include "GBufferNode.h"
@@ -150,7 +150,7 @@ namespace zen
 			ocean.AddViewFrustum(view.FrameIndex(), Frustum::FromViewProjection<DepthConvention::Reversed>(view.ViewProj()));
 			ocean.SetQuality(static_cast<uint32_t>(std::clamp(GCVarOceanQuality.Get(), 0, 2)));
 			ocean.UpdateLod(view.FrameIndex());
-			ocean.AddPasses(graph, view.FrameIndex(), view.TimeSeconds());
+			ocean.AddPasses(graph, view.FrameIndex(), view.TimeSecondsPrecise());
 		}
 	}
 
@@ -232,6 +232,12 @@ namespace zen
 		const uint32_t hzbWidth{ HzbPass::HalfDimension(viewWidth) };
 		const uint32_t hzbHeight{ HzbPass::HalfDimension(viewHeight) };
 		const uint16_t hzbMips{ HzbPass::ComputeLevelCount(viewWidth, viewHeight) };
+		// ---- 水面 SSR の歩数予算(r.Ocean.Quality の段階をピクセル側にも通す)。品質を下げても反射だけは
+		//      常に最大歩数、という状態を無くす。0 = トレースしない(IBL のみ)= 反射のコスト比較ができる ----
+		const int quality{ std::clamp(GCVarOceanQuality.Get(), 0, 2) };
+		const bool reflectionEnabled{ GCVarOceanReflection.Get() != 0 };
+		const uint32_t ssrHiZSteps{ reflectionEnabled ? (quality >= 2 ? 48u : (quality == 1 ? 32u : 16u)) : 0u };
+		const uint32_t ssrLinearSteps{ reflectionEnabled ? (quality >= 2 ? 24u : (quality == 1 ? 16u : 10u)) : 0u };
 		RGTextureHandle waterHzb{};
 		if (GCVarOceanHiZ.Get() != 0 && oceanCopyDepth.IsValid())
 		{
@@ -333,7 +339,7 @@ namespace zen
 			[device = &_device, pointLights, spotLights, directionalLights, cloudShadow, sunShadow, localShadow,
 				shadowParams, clusterGrid, sunTransmittance = sunTransmittance.camera,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount,
-				hzbWidth, hzbHeight, hzbMips, viewWidth, viewHeight](
+				hzbWidth, hzbHeight, hzbMips, viewWidth, viewHeight, ssrHiZSteps, ssrLinearSteps](
 				const RenderGraphRegistry& registry, const WaterPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// b2 = 遅延ライティングと同じ LightingPassConstants(水が使う項目だけ充填。他は無効 index)。
@@ -428,6 +434,8 @@ namespace zen
 				}
 				constants.waterScreenWidth = static_cast<float>(viewWidth);
 				constants.waterScreenHeight = static_cast<float>(viewHeight);
+				constants.waterSsrHiZSteps = ssrHiZSteps;
+				constants.waterSsrLinearSteps = ssrLinearSteps;
 				UploadPassConstants(*device, commandContext, constants); // b2(packet は b0/b1 だけを設定する)
 				for (const DrawPacket& packet : passData.packets)
 				{

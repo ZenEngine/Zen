@@ -10,6 +10,7 @@
 // データ契約(インスタンスレコード/メッシュレットヘッダ/可視リスト/前フレーム transform)は
 // 共有モジュールに一元化(HW/SW ラスタと同一定義)。
 import ZnShaders.Scene.MeshletGpuScene;
+import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
 // 純粋数学(投影誤差・フラスタム球)は CPU 単体テスト可能にするため別モジュールへ分離
 // (RendererTests が Slang CPU ターゲットで検証)。cbuffer 読みの本体はこれへ委譲する。
 import ZnShaders.Cull.MeshletCullMath;
@@ -505,7 +506,9 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         const uint4 header = LoadMeshletHeader(meshletData, meshletIndex); // {coneAxisCutoff, vertexOffset, triangleOffset, counts}
 
         const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
-        const float radiusWorld = boundsLocal.w * instance.maxScale;
+        // 植生の風は頂点を動かす = 球を最大変位ぶん膨らませる(相2 と同じ契約)。
+        const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance.flags, instance.boundsCenterRadius.w))
+            * instance.maxScale;
         if (!SphereInFrustum(centerWorld, radiusWorld))
         {
             return; // frustum 外は常にカリング(空きマーカーのまま残る)
@@ -648,7 +651,8 @@ void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const float4 boundsLocal = skinned
         ? instance.boundsCenterRadius : LoadMeshletBoundsLocal(meshletData, entry.y);
     const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
-    const float radiusWorld = boundsLocal.w * instance.maxScale;
+    const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance.flags, instance.boundsCenterRadius.w))
+        * instance.maxScale;
 
     HzbProbe probe;
     const bool stillOccluded = IsOccludedByHzb(centerWorld, radiusWorld, probe); // hzb1(定数)で再判定

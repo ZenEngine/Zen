@@ -7,7 +7,11 @@
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MaterialShaderCache.h>
+#include <ZnRenderer/MaterialTextureRef.h>
+#include <ZnRenderCore/SamplerCache.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -15,13 +19,86 @@ namespace zen
 {
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMaterialBinding, Info, All);
 
+	namespace
+	{
+		/**
+		* マテリアルテクスチャの異方性フィルタ段数(1 = トライリニア、2..16 = 異方性)。bind 時に読まれて
+		* サンプラ記述へ入るので、変更は次の結線(マテリアル reload / Invalidate)から反映される。
+		*/
+		CVarInt GCVarMaterialMaxAnisotropy(u8"r.Material.MaxAnisotropy", 1,
+			u8"マテリアルテクスチャの異方性フィルタ段数(1=トライリニア/2..16=異方性)。変更は次フレームに全材質へ反映");
+
+		/**
+		* サンプラ設定の世代。CVar が変わるたびに進み、各 MaterialBindingCache がフレーム先頭で
+		* 自分の世代と比較して結線を破棄する(結線は複数シーンに 1 つずつあるので、通知ではなく世代比較で伝える)。
+		*/
+		std::atomic<uint32_t> GSamplerSettingsGeneration{ 1 };
+
+		struct SamplerSettingsHook final
+		{
+			SamplerSettingsHook()
+			{
+				GCVarMaterialMaxAnisotropy.SetOnChanged([](const CVarInt&)
+					{
+						GSamplerSettingsGeneration.fetch_add(1, std::memory_order::relaxed);
+					});
+			}
+		};
+		SamplerSettingsHook GSamplerSettingsHook{};
+
+		[[nodiscard]] rhi::SamplerAddressMode ToSamplerAddress(TextureAddress address)
+		{
+			switch (address)
+			{
+			case TextureAddress::Clamp:  return rhi::SamplerAddressMode::Clamp;
+			case TextureAddress::Mirror: return rhi::SamplerAddressMode::Mirror;
+			case TextureAddress::Wrap:
+			default:                     return rhi::SamplerAddressMode::Wrap;
+			}
+		}
+
+		/** テクスチャ参照 1 欄のサンプラ記述(アドレスモード + 全体フィルタ設定)。 */
+		[[nodiscard]] rhi::SamplerDesc MakeMaterialSamplerDesc(TextureAddress address)
+		{
+			rhi::SamplerDesc desc{ SamplerCache::DefaultDesc() };
+			const rhi::SamplerAddressMode mode{ ToSamplerAddress(address) };
+			desc.addressU = mode;
+			desc.addressV = mode;
+			desc.addressW = mode;
+			const int32_t anisotropy{ GCVarMaterialMaxAnisotropy.Get() };
+			desc.maxAnisotropy = static_cast<uint8_t>(anisotropy < 1 ? 1 : (anisotropy > 16 ? 16 : anisotropy));
+			desc.debugName = u8"MaterialSampler";
+			return desc;
+		}
+	}
+
 	MaterialBindingCache::MaterialBindingCache(ResourceManager& resources, TextureResidency& textures,
-		MaterialSystem& materials, MaterialShaderCache& shaders)
+		MaterialSystem& materials, MaterialShaderCache& shaders, SamplerCache& samplers)
 		: _resources{ resources }
 		, _textures{ textures }
 		, _materials{ materials }
 		, _shaders{ shaders }
+		, _samplers{ samplers }
+		, _samplerSettingsGeneration{ GSamplerSettingsGeneration.load(std::memory_order::relaxed) }
 	{
+	}
+
+	void MaterialBindingCache::CollectSamplerSettingsChanges(std::vector<Guid>& outInvalidated)
+	{
+		const uint32_t current{ GSamplerSettingsGeneration.load(std::memory_order::relaxed) };
+		if (current == _samplerSettingsGeneration)
+		{
+			return;
+		}
+		_samplerSettingsGeneration = current;
+		outInvalidated.reserve(outInvalidated.size() + _bindings.size());
+		for (const auto& [guid, binding] : _bindings)
+		{
+			outInvalidated.push_back(guid);
+		}
+		// 結線(パラメータブロックのサンプラ index)を捨てる。PSO は SourceHash キーのキャッシュで共有されるので
+		// 再結線は安価(ブロック登録 + サンプラ解決のみ)。
+		_bindings.clear();
 	}
 
 	MeshMaterialBinding MaterialBindingCache::Resolve(const Guid& guid, const ResMaterial& material)
@@ -62,15 +139,17 @@ namespace zen
 					guid.low, ref.texture.low);
 				continue; // invalid のまま=シェーダが定数色で描く
 			}
-			// 実効アドレスモードを SRV index の上位 2bit(30..31。0=Wrap/1=Clamp/2=Mirror)へパックする。
-			// 解決は bind 時のここ = cook はテクスチャ asset を開かない(Reference 依存のまま。AssetSystemV2 §6)。
-			// override(product 行。0=Inherit/1=Wrap/2=Clamp/3=Mirror)が Inherit ならアセット既定
-			// (ResTexture::AddressMode)。モードはデータ bit のみを流れる = 生成ソース/SourceHash/PSO 不変。
-			// invalid SRV は上でスキップ済み = 0xFFFFFFFF はパックされずそのまま(従来挙動)。
-			const uint8_t effectiveMode{ ref.addressOverride != 0
-				? static_cast<uint8_t>(ref.addressOverride - 1)
-				: static_cast<uint8_t>(texture->AddressMode()) };
-			const uint32_t packed{ (srv & 0x3FFFFFFFu) | (static_cast<uint32_t>(effectiveMode) << 30) };
+			// 実効アドレスモード(override が Inherit ならアセット既定 ResTexture::AddressMode)+ フィルタ設定から
+			// 動的サンプラ(SamplerCache。記述ごとに共有)を解決し、SRV index と一緒に 1 欄へパックする
+			// (MaterialTextureRef.h: 下位 24bit=SRV / 上位 8bit=サンプラ)。解決は bind 時のここ = cook は
+			// テクスチャ asset を開かない(Reference 依存のまま。AssetSystemV2 §6)。サンプラはデータ bit のみを
+			// 流れる = 生成ソース/SourceHash/PSO 不変。invalid SRV は上でスキップ済み = 0xFFFFFFFF はそのまま。
+			const TextureAddress effectiveAddress{ ref.addressOverride != 0
+				? static_cast<TextureAddress>(ref.addressOverride - 1)
+				: texture->AddressMode() };
+			const uint32_t samplerIndex{ _samplers.GetOrCreate(MakeMaterialSamplerDesc(effectiveAddress)) };
+			ZEN_ASSERT(samplerIndex < kMaterialTextureSamplerMax);
+			const uint32_t packed{ PackMaterialTextureRef(srv, samplerIndex) };
 			std::memcpy(block.data() + ref.offsetInBlock, &packed, sizeof(packed));
 			// GPU 化済み = CPU ピクセルは不要(upload は staging へ同期 memcpy 済み=fence 待ち不要)。
 			// GPU 実体はリソース自身が所有し全シーン共有なので、evict は無条件で安全
@@ -137,11 +216,14 @@ namespace zen
 		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
 		// 鏡映(det<0)インスタンス用の winding 反転バリアントも**同時作成**する(DXIL は下の
 		// EvictCpuBulk で解放されるため、収集時の遅延生成は不可)。
+		// 両面(product flags bit0)は raster PSO を cull None で作る(PSO キーの次元。Foliage.md M1)。
+		binding.twoSided = material.TwoSided();
 		binding.pipeline = _shaders.GetOrCreate(
-			material.SourceHash(), material.PixelShader(), MaterialVertexPath::Standard, vertexShader);
+			material.SourceHash(), material.PixelShader(), MaterialVertexPath::Standard, vertexShader,
+			/*mirrored*/ false, binding.twoSided);
 		binding.mirroredPipeline = _shaders.GetOrCreate(
 			material.SourceHash(), material.PixelShader(), MaterialVertexPath::Standard, vertexShader,
-			/*mirrored*/ true);
+			/*mirrored*/ true, binding.twoSided);
 		// VisBuffer リゾルブ PSO: 既定マテリアル=共有既定 / 生成マテリアル=cook 済み resolve PS。
 		// resolve PS を持たない旧 cook は**無効のまま**(既定へフォールバックすると誤評価になるため。
 		// MeshletPathSupported がレガシー経路へ落とす)。WPO はリゾルブが位置を復元できないため
@@ -180,7 +262,8 @@ namespace zen
 		if (binding.masked && material.HasVisBufferMaskPixelShader())
 		{
 			binding.visBufferMaskPipeline = _shaders.GetOrCreate(
-				material.SourceHash(), material.VisBufferMaskPixelShader(), MaterialVertexPath::VisBufferMask);
+				material.SourceHash(), material.VisBufferMaskPixelShader(), MaterialVertexPath::VisBufferMask,
+				Span<const std::byte>{}, /*mirrored*/ false, binding.twoSided);
 		}
 		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
 		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
@@ -193,11 +276,11 @@ namespace zen
 			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
 			{
 				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
-				// RT 経路(RayTracingScene)は**素の SRV index**を消費するので、アドレスモードの
+				// RT 経路(RayTracingScene)は**素の SRV index**を消費するので、サンプラの
 				// パック bit を剥がす(未解決 0xFFFFFFFF はパックされていない = そのまま invalid)。
 				if (binding.rtAlbedoTextureSrv != rhi::InvalidBindlessIndex)
 				{
-					binding.rtAlbedoTextureSrv &= 0x3FFFFFFFu;
+					binding.rtAlbedoTextureSrv = UnpackMaterialTextureSrv(binding.rtAlbedoTextureSrv);
 				}
 			}
 		}

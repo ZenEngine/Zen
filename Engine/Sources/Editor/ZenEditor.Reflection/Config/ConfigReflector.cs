@@ -55,7 +55,9 @@ namespace ZenEditor.Reflection.Config
             _adapters.Add(adapter);
         }
 
-        private static ITypeAdapter? AdapterFor(Type t)
+        /// <summary>登録済みアダプタのうち <paramref name="t"/> を扱うもの(無ければ null)。
+        /// 設定の TOML 化など、Reflection 以外の値変換経路も同じアダプタを通す。</summary>
+        public static ITypeAdapter? AdapterFor(Type t)
         {
             foreach (ITypeAdapter a in _adapters)
             {
@@ -335,6 +337,8 @@ namespace ZenEditor.Reflection.Config
             if (t == typeof(bool)) return new ScalarValue(value is true);
             if (t == typeof(string)) return new ScalarValue(value as string ?? string.Empty);
             if (t == typeof(float) || t == typeof(double)) return new ScalarValue(value == null ? 0.0 : Convert.ToDouble(value));
+            // ulong は Int64 に収まらない値(上位ビット)を持ちうる。ビットパターンのまま運ぶ。
+            if (t == typeof(ulong)) return new ScalarValue(value == null ? 0L : unchecked((long)(ulong)value));
             if (IsIntegral(t)) return new ScalarValue(value == null ? 0L : Convert.ToInt64(value));
             if (t.IsEnum) return new EnumValue(value == null ? 0 : Convert.ToInt64(value));
 
@@ -383,6 +387,7 @@ namespace ZenEditor.Reflection.Config
                 if (t == typeof(string)) return s.AsString();
                 if (t == typeof(float)) return (float)s.AsDouble();
                 if (t == typeof(double)) return s.AsDouble();
+                if (t == typeof(ulong)) return unchecked((ulong)s.AsInt()); // ToValue の逆(ビットパターン)
                 if (IsIntegral(t)) return Convert.ChangeType(s.AsInt(), t);
             }
             if (value is EnumValue e && t.IsEnum) return Enum.ToObject(t, e.Underlying);

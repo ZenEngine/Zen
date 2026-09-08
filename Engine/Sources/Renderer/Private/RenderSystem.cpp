@@ -11,6 +11,7 @@ namespace zen
 	RenderSystem::RenderSystem(std::unique_ptr<rhi::Device> device)
 		: _device{ std::move(device) }
 		, _uploads{ *_device }
+		, _samplers{ *_device }
 		, _renderTextures{ *_device, _uploads }
 		, _renderMeshes{ *_device, _uploads }
 		, _shaders{}
@@ -30,7 +31,16 @@ namespace zen
 		const auto it{ _viewportPipelines.find(viewportId) };
 		if (it != _viewportPipelines.end())
 		{
-			return *it->second;
+			RenderPipeline& pipeline{ *it->second };
+			if (pipeline.RegistryGeneration() != RenderPipelineNodeRegistry::Get().Generation())
+			{
+				// 登録簿/カスタマイザの世代が進んだ(プラグインの load/unload・r.XeSS 等の切替)。ノードは永続リソース
+				// (履歴以外の GPU 実体・SDK コンテキスト)を所有するので、破棄前に GPU を待つ(切替は稀な操作)。
+				_device->WaitIdle();
+				RebuildReport report{};
+				RebuildPipeline(viewportId, pipeline, report);
+			}
+			return pipeline;
 		}
 		return *_viewportPipelines.emplace(viewportId,
 			std::make_unique<RenderPipeline>(*_device, _shaders, _psoCache, desc)).first->second;
@@ -52,28 +62,33 @@ namespace zen
 			{
 				continue;
 			}
-			if (pipeline->Rebuild())
-			{
-				++report.rebuilt;
-				continue;
-			}
-			// Recipe が通らない(プラグインのノードが消えた/能力が欠けた)。標準 Recipe へ戻して古いコードへの参照を断つ。
-			ZEN_LOG(LogRenderSystem, Warning,
-				u8"[RenderSystem] viewport {Id} のパイプラインは現在の登録簿では Recipe を再構成できません。標準 Recipe へフォールバックします",
-				id);
-			if (pipeline->RebuildWithRecipe(DefaultRenderPipelineRecipe(pipeline->Settings())))
-			{
-				++report.fellBack;
-			}
-			else
-			{
-				ZEN_LOG(LogRenderSystem, Error,
-					u8"[RenderSystem] viewport {Id} のパイプラインは標準 Recipe でも再構成できません(古い実体のまま。プラグインを unload してはいけない)",
-					id);
-				++report.failed;
-			}
+			RebuildPipeline(id, *pipeline, report);
 		}
 		return report;
+	}
+
+	void RenderSystem::RebuildPipeline(const uint64_t viewportId, RenderPipeline& pipeline, RebuildReport& report)
+	{
+		if (pipeline.Rebuild())
+		{
+			++report.rebuilt;
+			return;
+		}
+		// Recipe が通らない(プラグインのノードが消えた/能力が欠けた)。標準 Recipe へ戻して古いコードへの参照を断つ。
+		ZEN_LOG(LogRenderSystem, Warning,
+			u8"[RenderSystem] viewport {Id} のパイプラインは現在の登録簿では Recipe を再構成できません。標準 Recipe へフォールバックします",
+			viewportId);
+		if (pipeline.RebuildWithRecipe(DefaultRenderPipelineRecipe(pipeline.Settings())))
+		{
+			++report.fellBack;
+		}
+		else
+		{
+			ZEN_LOG(LogRenderSystem, Error,
+				u8"[RenderSystem] viewport {Id} のパイプラインは標準 Recipe でも再構成できません(古い実体のまま。プラグインを unload してはいけない)",
+				viewportId);
+			++report.failed;
+		}
 	}
 
 	void RenderSystem::DestroyViewportPipeline(const uint64_t viewportId)

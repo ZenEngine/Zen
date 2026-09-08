@@ -154,5 +154,33 @@ namespace ZenEditor.Tests
             Assert.Equal(3, merged.Count);
             Assert.Equal(new List<uint> { 0, 1, 2 }, map);
         }
+
+        // FBX にマテリアルが無いノード(scene.json materials=[])でもサブメッシュは slot 0 を参照する。
+        // スロット表が空のまま保存すると cook が code 6(slot map 範囲外)で失敗し、配置しても何も描かれない。
+        [Fact]
+        public void SlotPadding_CoversGeometrySlotsWhenSourceHasNoMaterials()
+        {
+            var builder = new MeshGeometryBuilder();
+            builder.Vertices.Add(default);
+            builder.Vertices.Add(default);
+            builder.Vertices.Add(default);
+            builder.Indices.AddRange(new uint[] { 0, 1, 2 });
+            builder.SubMeshes.Add(new StaticMeshSubMesh { FirstIndex = 0, IndexCount = 3, MaterialSlot = 0 });
+            builder.RecomputeBounds();
+            byte[] geometry = builder.Encode();
+
+            Assert.Equal(1, MeshSourceComposer.RequiredSlotCount(geometry));
+
+            IReadOnlyList<(string ImportedName, AssetId Material)> padded =
+                MeshSourceComposer.PadSlots(new List<(string, AssetId)>(), 1);
+            Assert.Single(padded);
+            Assert.Equal("Material_0", padded[0].ImportedName);
+            Assert.False(padded[0].Material.IsValid);
+
+            // 既に足りていれば不変。
+            var given = new List<(string ImportedName, AssetId Material)> { ("Wall", AssetId.New()) };
+            Assert.Same(given, MeshSourceComposer.PadSlots(given, 1));
+            Assert.Equal(new[] { "A", "Material_1" }, MeshSourceComposer.PadNames(new[] { "A" }, 2));
+        }
     }
 }
