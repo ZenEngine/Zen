@@ -32,6 +32,42 @@
             }
         },
         {
+            "//": "Intel XeSS SDK (super resolution only). Archive ROOT holds inc/ lib/ bin/ doc/. Only the SR pieces are extracted (inc/xess, libxess.lib, libxess.dll, license, SR guide); XeSS-FG / XeLL / DX11 / Vulkan are filtered out. Consumed via Engine/Thirdparty/XeSS/XeSS.sharpmake.cs (XeSSProject).",
+            "Name": "XeSS",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+                    "SHA512": "cadfc4b5a3c87851befbb78c701502c7b5f0f35219c76abd1d497fda8ffc63e969f35a9f8e53bc1df28c26ace69f9f0f3260c7167435898516df1e5f9ddafd79",
+                    "ExtractTo": "Engine/Thirdparty/XeSS",
+                    "Filter": [ "inc/xess/**", "lib/libxess.lib", "bin/libxess.dll", "LICENSE.txt", "third-party-programs.txt", "README.md", "doc/xess_sr_developer_guide_english.md" ]
+                }
+            }
+        },
+        {
+            "//": "AMD FSR SDK 2.3.0 (FidelityFX; upscaler only = FSR 4 / 3.1 / 2 providers in one signed DLL). GitHub tag source archive; only Kits/FidelityFX/{api/include, upscalers/include, signedbin loader dll+lib + upscaler dll, license/docs} are extracted with the top folder + Kits/FidelityFX stripped (3 components), so ExtractTo holds api/, upscalers/, signedbin/, docs/. FSR 4 is DLL-only (no source build), so it is fetched here instead of via ZenThirdparty. Frame generation / denoiser / radiance cache DLLs are filtered out. Consumed via Engine/Thirdparty/FidelityFX/FidelityFX.sharpmake.cs (FidelityFXProject).",
+            "Name": "FidelityFX",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v2.3.0.zip",
+                    "SHA512": "79c75c9f8a536427631daa5333d060daac248dad1c4b260a2379a57c150119231d76082225595745354ec11c8f642439c571ac43fd89a579738ad3894c924ce3",
+                    "ExtractTo": "Engine/Thirdparty/FidelityFX",
+                    "StripComponents": 3,
+                    "Filter": [
+                        "*/Kits/FidelityFX/api/include/**",
+                        "*/Kits/FidelityFX/upscalers/include/**",
+                        "*/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll",
+                        "*/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.lib",
+                        "*/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
+                        "*/Kits/FidelityFX/readme.md",
+                        "*/Kits/FidelityFX/docs/license.md",
+                        "*/Kits/FidelityFX/docs/getting-started/ffx-api.md",
+                        "*/Kits/FidelityFX/docs/techniques/super-resolution-ml.md",
+                        "*/Kits/FidelityFX/docs/techniques/super-resolution-upscaler.md"
+                    ]
+                }
+            }
+        },
+        {
             "Name": "Llvm",
             "Entries" : {
                 "Windows" : {
@@ -44,12 +80,12 @@
             }
         },
         {
-            "//": "ZenThirdparty prebuilt bundle (all libs in one archive). Archive ROOT holds per-lib folders (zlib/, libpng/, GoogleTest/, bc7e/, ispc_texcomp/, TomlPlusPlus/, MikkTSpace/, xxHash/, Imath/, openexr/, JoltPhysics/, meshoptimizer/, xatlas/), each with include/ and lib/ (TomlPlusPlus is header-only). Extracts onto Engine/Thirdparty without touching the committed <lib>.sharpmake.cs. Build with ZenThirdparty/BuildThirdparty.bat -Zip; update Url+SHA512 after uploading the new zip.",
+            "//": "ZenThirdparty prebuilt bundle (all libs in one archive). Archive ROOT holds per-lib folders (zlib/, libpng/, GoogleTest/, bc7e/, ispc_texcomp/, TomlPlusPlus/, MikkTSpace/, xxHash/, Imath/, openexr/, JoltPhysics/, meshoptimizer/, xatlas/, freetype/, harfbuzz/), each with include/ and lib/ (TomlPlusPlus is header-only). Extracts onto Engine/Thirdparty without touching the committed <lib>.sharpmake.cs. Build with ZenThirdparty/BuildThirdparty.bat -Zip; update Url+SHA512 after uploading the new zip.",
             "Name": "ZenThirdparty",
             "Entries": {
                 "Windows": {
-                    "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.1.0/ZenThirdparty-win64.zip",
-                    "SHA512": "284FE2BE303808E89119D535E35ACCF297A24D88E828BD718A20E12EBA3F0B0A908FC65F2641FFAE6D055AA8FAB5F21131B925BFDE642E872EDD0702F1AA7AE4",
+                    "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.2.0/ZenThirdparty-win64.zip",
+                    "SHA512": "AFF90FB6C181496BC0D160119CCA3FCD62DFB28663418DAD1D3B18A81CA84828BFA75100DCFC9323AC0C6D9A244FDB4F237DB6E003CFF475E97AD223D0DE317D",
                     "ExtractTo": "Engine/Thirdparty"
                 }
             }
