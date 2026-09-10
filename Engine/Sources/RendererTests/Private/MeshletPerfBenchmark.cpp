@@ -11,6 +11,7 @@
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnMeshCook/RenderMesh.h>
@@ -339,11 +340,125 @@ namespace zen::test
 				system.GetDevice().DestroyBuffer(readback);
 			};
 
+			// ---- パス別 GPU 時間の内訳(既定構成のみ)。フレーム予算の配分を見るための表。
+			//      RenderGraphProfiler がパス境界のタイムスタンプを回収する(MaxFramesInFlight 遅れ)。
+			//      ウォームアップを捨て、パスごとに中央値を出す(平均だと 1 回の競合で歪む)。 ----
+			// 戻り値 = (パス名→中央値 ms, GPU フレーム中央値 ms)。note が nullptr なら表を出さない
+			// (交互測定の 1 反復として使う場合)。
+			const auto breakdown = [&](const uint32_t width, const uint32_t height, const char* note = "")
+				-> std::pair<std::map<std::string, double>, double>
+			{
+				const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(
+					1.0471976f, static_cast<float>(width) / static_cast<float>(height), 0.1f) };
+				RenderGraphProfiler profiler{ system.GetDevice() };
+				constexpr uint32_t kWarm{ 8 };
+				constexpr uint32_t kFrames{ 32 };
+				std::map<std::string, std::vector<double>> perPass{};
+				std::vector<double> frameMs{};
+				for (uint32_t frame = 0; frame < kWarm + kFrames; ++frame)
+				{
+					system.GetDevice().BeginFrame();
+					profiler.BeginFrame();
+					system.GetUploads().RetireCompleted();
+					RenderView view{};
+					view.SetDimensions(width, height);
+					view.SetViewTransforms(worldToView, viewToClip);
+					view.SetViewId(1);
+					view.SetFrameIndex(++frameIndex);
+					view.SetPrevViewProj(view.ViewProj());
+					PerViewConstants perView{};
+					perView.viewProj = view.ViewProj();
+					perView.invViewProj = view.ViewProj().InverseFast();
+					perView.cameraWorldPos = eye;
+					perView.prevViewProj = perView.viewProj;
+					perView.prevInvViewProj = perView.invViewProj;
+					perView.invViewProjUnjittered = perView.invViewProj;
+					perView.frameIndex = 0;
+					const rhi::TransientAllocation viewConstants{
+						system.GetDevice().AllocateTransient(sizeof(PerViewConstants), 256) };
+					std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
+					view.SetViewConstants(viewConstants.gpuAddress);
+					RenderGraph graph{ system.GetDevice(), pool, &profiler, &taskSystem };
+					(void)system.GetOrCreateViewportPipeline(1).Render(graph, &scene, view,
+						system.GetOrCreateViewState(1));
+					graph.Compile();
+					const rhi::SyncPoint sync{ graph.Execute() };
+					system.GetDevice().WaitCpu(sync);
+					system.GetDevice().EndFrame();
+					if (frame >= kWarm)
+					{
+						for (const RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
+						{
+							perPass[std::string{ AsChar(timing.passName.c_str()) }].push_back(timing.milliseconds);
+						}
+						frameMs.push_back(profiler.GetLatestGpuFrameMs());
+					}
+				}
+				std::vector<std::pair<double, std::string>> sorted{};
+				double sum{ 0.0 };
+				std::map<std::string, double> medians{};
+				for (auto& [name, values] : perPass)
+				{
+					const double ms{ Median(values) };
+					sum += ms;
+					sorted.emplace_back(ms, name);
+					medians.emplace(name, ms);
+				}
+				const double frameMedian{ Median(frameMs) };
+				if (note != nullptr)
+				{
+					std::sort(sorted.begin(), sorted.end(),
+						[](const auto& a, const auto& b) { return a.first > b.first; });
+					std::printf("[perfbench] ==== パス別内訳 %ux%u %s GPU フレーム %.2fms / パス合計 %.2fms ====\n",
+						width, height, note, frameMedian, sum);
+					for (const auto& [ms, name] : sorted)
+					{
+						if (ms < 0.02) { continue; }
+						std::printf("[perfbench]   %-34s %6.3f ms\n", name.c_str(), ms);
+					}
+				}
+				return { std::move(medians), frameMedian };
+			};
+
+			// SSAO の品質段階が 1080p でどれだけ効くかを同一実行内で比べる(実行間のドリフトを避ける)。
+			{
+				(void)console.Execute(u8"r.VisBuffer 1");
+				(void)console.Execute(u8"r.Shadow 1");
+				// **交互に測る**(続けて測るとクロック変動が段階差に化ける)。段階ごとの中央値で比べる。
+				const char8_t* const levels[]{ u8"r.SSAO.Quality 3", u8"r.SSAO.Quality 2", u8"r.SSAO.Quality 1" };
+				const char* const names[]{ "High  ", "Medium", "Low   " };
+				std::vector<double> ssao[3]{};
+				std::vector<double> frame[3]{};
+				for (uint32_t rep = 0; rep < 4; ++rep)
+				{
+					for (uint32_t level = 0; level < 3; ++level)
+					{
+						(void)console.Execute(levels[level]);
+						const auto result{ breakdown(1920, 1080, nullptr) };
+						const auto found{ result.first.find("SsaoMain") };
+						ssao[level].push_back(found != result.first.end() ? found->second : 0.0);
+						frame[level].push_back(result.second);
+					}
+				}
+				for (uint32_t level = 0; level < 3; ++level)
+				{
+					std::sort(ssao[level].begin(), ssao[level].end());
+					std::sort(frame[level].begin(), frame[level].end());
+					std::printf("[perfbench] SSAO=%s 1080p  SsaoMain med %6.3f min %6.3f  GPU フレーム med %6.3f ms\n",
+						names[level], Median(ssao[level]), ssao[level].front(), Median(frame[level]));
+				}
+				(void)console.Execute(u8"r.SSAO.Quality 2"); // 既定へ戻す
+				(void)breakdown(1920, 1080, "SSAO=Medium(既定)");
+			}
+
 			const uint32_t resolutions[][2]{ { 1141, 478 }, { 3062, 1345 } };
 			bool coveragePrinted{ false };
 			for (const auto& res : resolutions)
 			{
 				std::printf("[perfbench] ---- %ux%u ----\n", res[0], res[1]);
+				(void)console.Execute(u8"r.VisBuffer 1");
+				(void)console.Execute(u8"r.Shadow 1");
+				(void)breakdown(res[0], res[1]);
 				if (!coveragePrinted)
 				{
 					(void)console.Execute(u8"r.VisBuffer 1");

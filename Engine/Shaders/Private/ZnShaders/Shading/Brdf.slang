@@ -68,3 +68,77 @@ public float Diffuse()
 {
     return Fd_Lambert();
 }
+
+/**
+* GGX 多重散乱によるエネルギー損失の補償乗数。
+*
+* 単一散乱のマイクロファセットモデルはマイクロサーフェス上の 2 回目以降の反射を落とすため、
+* roughness が上がるほど暗くなる(一様輝度 1 の中に置いた白い金属が灰色に見える)。
+* 失われた分 (1 - E) を反射率 f0 で色付けして戻す、というのがこの補償の考え方で、
+* 反射を繰り返すたびに f0 が掛かる等比級数の和を閉じた形にすると
+*     1 + f0 · (1/E - 1)
+* になる。f0 = 1(完全鏡面)なら 1/E でエネルギーが完全に戻り、f0 = 0 なら 1(補償なし)。
+*
+* directionalAlbedo E = F = 1 としたときの方向アルベド ∫ D·V·NoL dωl。
+* Zen では split-sum LUT(EnvBrdfLut.slang)から E = lut.x + lut.y として得る。
+* Schlick 分解を f0 = 1 で評価すると F ≡ 1 になるので、scale + bias がそのまま E になる。
+*
+* 出典:
+*  - Christopher Kulla, Alejandro Conty, "Revisiting Physically Based Shading at Imageworks",
+*    SIGGRAPH 2017 Course: Physically Based Shading in Theory and Practice.
+*    方向アルベドから多重散乱のエネルギーを戻す考え方の初出。
+*  - Emmanuel Turquin, "Practical multiple scattering compensation for microfacet models",
+*    Unity Technologies, 2019. 単一散乱ローブに乗じる上記の閉形式の出典。
+*/
+public float3 SpecularEnergyCompensation(float3 f0, float directionalAlbedo)
+{
+    const float e = max(directionalAlbedo, 1.0e-3);
+    return 1.0 + f0 * (1.0 / e - 1.0);
+}
+
+/**
+* IBL の拡散/鏡面エネルギー分割(多重散乱込み)。split-sum LUT 1 枚から、鏡面の単一散乱・
+* 多重散乱・拡散へ渡す残りエネルギーを**一つの整合した式**で求める。
+*
+* 単一散乱の split-sum(f0·A + B)は、鏡面が持ち去ったエネルギーを拡散から引かないので、
+* 拡散 + 鏡面の合計が入射を超える。特に grazing では Fresnel が 1 に近づき、本来消えるべき
+* 拡散が満額残って輪郭が白く浮く。ここでは
+*   FssEss = 単一散乱の方向アルベド(Fresnel 込み)
+*   FmsEms = マイクロサーフェス上の 2 回目以降の反射で戻る分(等比級数の閉じた形)
+*   kD     = 1 - FssEss - FmsEms(= 内部へ透過して拡散として出る割合)
+* を同じ LUT から導き、合計が 1 を超えないようにする。
+*
+* 消費側の合成:
+*   鏡面 = プリフィルタ放射輝度 × FssEss + 放射照度 × FmsEms(多重散乱は概ね等方なので放射照度で近似)
+*   拡散 = 放射照度 × kD × アルベド
+*
+* kS の Fresnel は roughness で立ち上がりを鈍らせる(粗い面の grazing で単一散乱が過大にならない)。
+* F_avg は Schlick の球面平均の解析近似 f0 + (1 - f0)/21。
+*
+* 出典: Carmelo J. Fdez-Agüera, "A Multiple-Scattering Microfacet Model for Real-Time Image-based
+*       Lighting", Journal of Computer Graphics Techniques (JCGT), Vol. 8, No. 1, 2019.
+*
+* 解析光源(直接光)は放射輝度と放射照度を分けて持てないのでこの分割は成立しない。そちらは
+* SpecularEnergyCompensation の乗数を使う(目的は同じ、適用先が違う)。
+*/
+public struct IblEnergySplit
+{
+    public float3 singleScatterSpecular; // FssEss: プリフィルタ放射輝度に掛ける
+    public float3 multiScatterSpecular;  // FmsEms: 放射照度に掛ける
+    public float3 diffuseWeight;         // kD: 放射照度に掛ける(アルベドは呼び出し側)
+};
+
+public IblEnergySplit ComputeIblEnergySplit(float3 f0, float roughness, float nDotV, float2 envBrdf)
+{
+    const float3 fr = max(float3(1.0 - roughness, 1.0 - roughness, 1.0 - roughness), f0) - f0;
+    const float3 kS = f0 + fr * Pow5(1.0 - nDotV);
+
+    IblEnergySplit split;
+    split.singleScatterSpecular = kS * envBrdf.x + envBrdf.y;
+
+    const float ems = max(1.0 - (envBrdf.x + envBrdf.y), 0.0); // 単一散乱の取りこぼし
+    const float3 fAvg = f0 + (1.0 - f0) / 21.0;
+    split.multiScatterSpecular = split.singleScatterSpecular * fAvg * ems / max(1.0 - fAvg * ems, 1.0e-4);
+    split.diffuseWeight = max(1.0 - split.singleScatterSpecular - split.multiScatterSpecular, 0.0);
+    return split;
+}

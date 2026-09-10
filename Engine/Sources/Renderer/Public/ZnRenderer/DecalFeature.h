@@ -83,7 +83,11 @@ namespace zen
 		void ReleaseDecal(DecalHandle handle);
 
 		/** 毎フレーム(DecalPass が pull 時に)呼ぶ: sortOrder 昇順の GPU レコード配列を再構築する。 */
-		void UpdateReady();
+		/**
+		* GPU レコード配列(sortOrder 昇順)を作り直す。内容は view 非依存なので、frameIndex
+		* (device のフレーム番号)で 1 フレーム 1 回に絞る = view が増えても作り直しは 1 回。
+		*/
+		void UpdateReady(uint64_t frameIndex);
 
 		/** sortOrder 昇順の GPU レコード配列(UpdateReady 後に有効)。 */
 		[[nodiscard]] Span<const GpuDecal> Packed() const noexcept
@@ -95,6 +99,7 @@ namespace zen
 
 	private:
 		dod::slot_map<DecalEntry> _decals{};
+		uint64_t _readyUpdatedFrame{ 0 };  // このフレームで作り直し済み(0 = 未実施。frameIndex + 1 を格納)
 		std::vector<GpuDecal> _packed{}; // sortOrder 昇順(描画順=合成順)
 	};
 }

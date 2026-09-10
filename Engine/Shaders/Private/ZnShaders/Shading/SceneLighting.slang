@@ -515,9 +515,12 @@ public float ComputePointShadow(LightingPassConstants c, SamplerState linearClam
 // 二層鏡面(肌): lobeMix > 0 なら alpha1 の GGX ローブを追加評価して lerp(単層 = alpha のみ)。
 // 肌は油分の鋭いハイライトと角質層の広いハイライトが重なるため、単層 GGX では樹脂質に見える。
 // 球面積光源(sourceRadius > 0)は specDir = 代表点方向 / specWiden = 半径/(2·距離) を渡す(既定 = 点光源)。
+// energyCompensation = GGX 多重散乱の補償乗数(Brdf.slang SpecularEnergyCompensation)。
+// 呼び出し側が split-sum LUT から 1 画素 1 回だけ求めて渡す。既定 1 = 補償なし(従来挙動)。
 public float3 AccumulateDirectLight(float3 N, float3 viewDir, float3 lightDir, float nDotV, float3 diffuseColor, float3 f0,
     float alpha, float alpha1, float lobeMix, float3 radiance, inout float3 sssIrradiance,
-    float3 specDir = float3(0.0, 0.0, 0.0), float specWiden = 0.0)
+    float3 specDir = float3(0.0, 0.0, 0.0), float specWiden = 0.0,
+    float3 energyCompensation = float3(1.0, 1.0, 1.0))
 {
     const float3 lSpec = specWiden > 0.0 ? specDir : lightDir;
     float3 diffuseWhite;
@@ -531,7 +534,7 @@ public float3 AccumulateDirectLight(float3 N, float3 viewDir, float3 lightDir, f
         specular = lerp(specular, specular1, lobeMix);
     }
     sssIrradiance += diffuseWhite * radiance;
-    return (diffuseWhite * diffuseColor + specular) * radiance;
+    return (diffuseWhite * diffuseColor + specular * energyCompensation) * radiance;
 }
 
 // 肌の透過(背面光。耳・鼻・指の逆光)。radiance は影を掛けない放射輝度(厚みが遮蔽の表現そのもの)。
@@ -557,7 +560,8 @@ public float3 SkinTransmission(LightingPassConstants c, float3 N, float3 viewDir
 public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
     float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
     bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
-    float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0))
+    float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0),
+    float3 energyCompensation = float3(1.0, 1.0, 1.0))
 {
     const GpuPointLight light = LoadPointLight(c.pointLightBufferIndex, lightIndex);
     const float3 toLight = light.position - worldPos;
@@ -575,7 +579,7 @@ public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp,
     float specWiden;
     const float3 specDir = SphereLightSpecularDir(N, viewDir, toLight, dist, light.sourceRadius, specWiden);
     return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-        unshadowed * shadow, sssIrradiance, specDir, specWiden)
+        unshadowed * shadow, sssIrradiance, specDir, specWiden, energyCompensation)
         + FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, foliageBaseColor, unshadowed * shadow);
 }
 
@@ -583,7 +587,8 @@ public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp,
 public float3 ShadeSpotLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
     float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
     bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
-    float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0))
+    float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0),
+    float3 energyCompensation = float3(1.0, 1.0, 1.0))
 {
     const GpuSpotLight light = LoadSpotLight(c.spotLightBufferIndex, lightIndex);
     const float3 toLight = light.position - worldPos;
@@ -605,7 +610,7 @@ public float3 ShadeSpotLight(LightingPassConstants c, SamplerState linearClamp, 
     float specWiden;
     const float3 specDir = SphereLightSpecularDir(N, viewDir, toLight, dist, light.sourceRadius, specWiden);
     return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-        unshadowed * shadow, sssIrradiance, specDir, specWiden)
+        unshadowed * shadow, sssIrradiance, specDir, specWiden, energyCompensation)
         + FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, foliageBaseColor, unshadowed * shadow);
 }
 

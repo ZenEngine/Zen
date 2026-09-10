@@ -7,6 +7,8 @@
 #include <memory>
 #include <vector>
 
+struct ImGuiContext; // 前方宣言はグローバル名前空間で(zen:: 内だと別型になる)
+
 namespace zen
 {
 	class RenderSystem;
@@ -140,6 +142,15 @@ namespace zen
 
 		/** ビューポートの左クリック(ドラッグでない)→ カメラレイでボーンをピックする。 */
 		void HandleViewportClick(float x, float y);
+
+		/**
+		* この窓の ImGui フレーム内で呼ばれる描画フック(UiRenderer::SetWindowImGuiDraw に登録)。
+		* メッシュ統計を左上へ出す。値は UpdateAndDraw が掴んだスナップショットを読むだけ。
+		*/
+		static void DrawImGuiOverlay(ImGuiContext* context, void* user);
+
+		/** 上記フックを窓から外す(窓はセッションより長生きするので破棄/teardown で必ず呼ぶ)。 */
+		void ClearImGuiOverlay();
 
 		RenderSystem& _renderSystem;
 		ResourceManager& _resources;

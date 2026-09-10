@@ -1,4 +1,4 @@
-# Ocean(FFT 海洋)設計 — M2(水パス forward+ / 3 カスケード / foam クリップマップ)
+﻿# Ocean(FFT 海洋)設計 — M2(水パス forward+ / 3 カスケード / foam クリップマップ)
 
 真実(実装済みの契約)。骨格 = **FFT スペクトル(Tessendorf 型)× 四分木タイル meshlet**。2020 年代の AAA(Horizon FW / CoD MWII /
 GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード = 通常 meshlet インスタンス + GPU 生成 16B 頂点
@@ -202,6 +202,24 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
   クリップマップ / 連続 LOD(共有辺一致・分割ポップなし)/ ヘッダのグラフごと upload(複数ペイン)/ 時間停止で foam 保持。
 - **済(2026-09-04 AAA 準拠)**: 水パス(深度 + velocity MRT)/ CSM 影・雲影・クラスタライトの共有モジュール化 / 太陽透過率を
   海面高度で評価。
+- **GPU 実測(2026-09-06。`OceanFeatureTest.MeasureFrameCostByResolutionAndQuality` = RenderGraphProfiler のパス別 GPU 時間。Profile・実 GPU)**:
+  | 構成 | GPU 合計 | 主項 |
+  |---|---|---|
+  | N=128・全 126 ノード生成 | 2.28ms | VertexGen 1.63(≈13µs/ノード = 10.4M 頂点/163MiB 書き)・MipChain 0.11 |
+  | N=128・60° 錐台(47 ノード) | 1.09ms | VertexGen 0.52 |
+  | N=512・60° 錐台 | 1.70ms | IFFT 0.53・VertexGen 0.49・Finalize 0.13・TimeSpectrum 0.12・Foam 0.13・MipChain 0.12 |
+  | N=512・Low(31 ノード) | 1.17ms | |
+  設定変更の CPU 停止(振幅上限+傾き分散表): N=512 で 25ms(旧 2 関数走査 → `EstimateOceanSpectrumStatistics` 1 パス・軸別 sinc 表)。
+  **削減済**: mip 生成を 1 dispatch 5 段(`CsOceanMipChain`。64 dispatch → 8〜16。0.27→0.10ms)/ 頂点生成は最終 mip に達したカスケードを
+  スキップ。**残る主項と次の手**: (1) VertexGen = 頂点数そのもの(全 LOD が 256² 頂点。遠景 LOD ≥ 4 を 128²/64² に落とすと ~40% 減。
+  辺吸着・連続 LOD の密度差対応が要る)、(2) N=512 の IFFT 0.5ms(うねりカスケードは 128 で足りる = カスケード別 N。z4 速度は
+  カスケード 2/3 で省略可)。PL_Sponza の `_resolution` 1152→512 は過剰で、256 で細波テクセル 6cm。**水面 PS は未計測**(stats.GPU で見る)。
+- **済(2026-09-06 AAA 設定監査)**: 明らかな桁違い = (1) FFT N=512 全カスケード同一(AAA は 256 標準)、(2) 全 LOD 256² 頂点 × 128 ノードを毎フレーム CS 生成
+  (1,040 万頂点/163MiB。AAA は 50〜100 万頂点を頂点段で変位)、(3) 水面 SSR がフル解像度 Hi-Z 48 反復。対応: **カスケード別 N**
+  (`CascadeResolution`: うねり c=3 は N/4・下限 128。IFFT/Finalize/mip/H0/傾き表が同格子)・**`r.Ocean.Quality` 既定を Medium(N ≤ 256・
+  遠景 2 フレームに 1 回)**に変更 = PL_Sponza の 1152(→512)設定でも 256 で回る。実測(Medium・錐台 47 ノード): **≈1.0ms GPU**
+  (VertexGen 0.4〜0.5・IFFT 0.26・他 0.3)。**未着手(設計変更)**: 遠景 LOD の頂点密度(64²)= 辺吸着が 2:1 前提で 4:1 の
+  一般化が要る / 水面 SSR 半解像度 = 水の法線・深度プリパスが要る / 頂点シェーダ変位(頂点バッファ生成の廃止)= meshlet 経路の頂点プル設計変更。
 - **済(2026-09-06 GPU 予算)**: 指摘「通常経路が最大負荷固定(126 ノード全再生成 = 1,070 万頂点/163MiB、4 カスケード×5 IFFT、
   2048² 泡 sim + 全 mip、カリング/品質段階/回帰試験なし)」への対応。(a) **頂点生成の視錐台カリング**: WaterNode が全 view の錐台を
   `OceanFeature::AddViewFrustum` で登録(正射影ペイン含む)し、今+前フレームの union に入らないノードは生成しない(初回は必ず生成。
@@ -241,3 +259,25 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
 - エディタ(実機): `r.VisBuffer 1` → Entity + Add Component `OceanComponent` → 海面が表示され時間で動く。`r.Ocean.DebugView 1/2`、wireframe で
   LOD 遷移に亀裂なし、選択アウトライン・picking・CSM 影。`r.Ocean.Resolution 128/512`、風パラメータ変更で波形が変わる。PIX でパス順序と
   `OceanVertexGen` の GPU 時間(64 ノード時)。**実機目視は未**(2026-08-30)。
+
+### 6.y レビュー(2026-09-08)の判定と修正
+
+| 指摘 | 判定 | 対応 |
+|---|---|---|
+| 水面ノードを通常の `DrawIndexed` で描いており、ノード内の meshlet カリングが効かない(1 ノード = 131,072 三角形) | 妥当。水はマテリアルの `water` 分岐で Water リストへ forward PSO として積むため、G-Buffer/meshlet/シャドウ経路には出ない | 部分対応。格子分割を `BuildGridTopology(patchesPerSide)` で外から差せるようにし、**水平線スカートを 1/64 の三角形数へ**(平板なので見た目不変)。ノード本体の分割数低減は**見た目が変わる**(lod0 の頂点間隔 = 最細カスケードのテクセル)ため、Water パスの実測と目視を経て判断 |
+| 品質を下げても水面ピクセルの反射が軽くならない(Hi-Z 48 歩がハードコード) | 妥当。`r.Ocean.Quality` は FFT 解像度と遠景の頂点更新間引きしか動かしていなかった | `LightingPassConstants.waterSsrHiZSteps` / `waterSsrLinearSteps` を追加し、品質段階でトレース歩数を配る(High 48/24・Medium 32/16・Low 16/10)。`r.Ocean.Reflection 0` で歩数 0 = トレースせず IBL のみ(反射のコスト比較用) |
+| 屈折オフセットがワールド法線 XZ をそのまま画面 UV に加算しており、カメラの向きに追従しない | 妥当 | 法線のズレを**ワールドで与えて再投影**し、その画面差分をオフセットに使う(距離減衰は投影の 1/w が担う) |
+| 吸収の厚みがビュー前方軸の深度差で、視線に沿った距離ではない | 妥当だが影響は小さい(画面中心からの角度の割線だけ。画角 60° の隅で約 15%) | 同じ視線上の 2 点なので、水面の視線距離 ÷ ビュー深度を厚みに掛ける |
+| 泡の生成側の調整(指数 4・crestBias 0.1)が表示側の瞬時泡(指数 3・0.4・高さ勾配なし)に反映されておらず、`max(蓄積, 瞬時)` で瞬時値が表示の下限になる | 妥当。2026-09-06 調整の反映漏れ | 発生式を `ZnShaders/Shading/OceanFoamModel.slang` の `OceanFoamSource` に一本化し、蓄積 CS と表示 PS が同じ式・同じ定数(`OceanSimulation::kFoamSharpen` / `kFoamCrestBias`。ヘッダ経由で PS へ)を通る |
+| 遠景の更新間引きが隣接ノードを別フレームで更新するので共有辺の一致が崩れる | 妥当だが限定的。対象は LOD ≥ 4 のみで、数フレームぶんの波の動きがその距離で画素に乗るかは未確認 | 未対応(遠景を止めた目視で判定してから) |
+
+### 6.x レビュー(2026-09-06)の判定と修正
+
+| 指摘 | 判定 | 対応 |
+|---|---|---|
+| 正射影ビューが先に描かれると透視ビューの LOD が更新されない(OceanFeature.cpp `UpdateLod`) | 過大。hint は sticky なので cut は**前フレームのメインカメラ**で作られる = 1 フレーム遅れ(LOD 環は数百 m 単位、カメラ 10m/s で 0.17m)。恒久的に更新できないわけではない | 未対応(影響が測定不能なほど小さい。cut と頂点生成の対を同一グラフに保つ現設計を優先) |
+| 複数ビューの錐台 union が 3 ビュー以上で崩れる(`AddViewFrustum`) | 妥当。`frameIndex != _frustumFrame` は context ごとに FrameCount が違うと毎回 swap+clear になり、先頭ビューの錐台が落ちる(そのペインの波が更新されない)。現状は EngineLoop が全 context に同じ FrameCount を配るので顕在化しないが、プレビュー/サムネイル等の独自カウンタで再発する | `FrameGate` で新フレームを検出(`_frustumGate`) |
+| 解像度・スペクトル変更後、遠景頂点が最大 4 フレーム古いまま | 妥当(Low 品質で 4 フレーム、錐台外ノードは無期限)。エディタ操作時だけの一瞬のポップ | `OceanSimulation::SetSettings` が変更有無を返し、変更フレームは錐台/遠景間引き/スカート間引きを無視して全ノード再生成(`_regenerateAllNodes`) |
+| 0.5 秒超のヒッチで泡が全消去 | 妥当(1 フレームではなく数秒かけて再蓄積するまで泡が無い。窓ドラッグ/シェーダコンパイル/ロードで毎回起こる) | 前進ヒッチは位相だけ絶対時間へ再同期し、泡は dt=0.5s で進めて保持。巻き戻し/非有限は従来どおり両方リセット |
+| 長時間セッションで float 時刻精度が不足 | 妥当。1h で ulp 0.24ms、8h で 2ms: dt が量子化され泡の移流が刻む。位相自体は per-texel の dt 積算なので絶対時刻の精度には依存しない | `ViewportContext`/`RenderView` の時刻を double 化(`TimeSecondsPrecise`、float 版は互換維持)。海洋の dt は double 差分、絶対時刻は reset 時のみ 16384s で折り返して float 化 |
+

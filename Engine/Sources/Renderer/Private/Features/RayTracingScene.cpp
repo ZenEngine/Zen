@@ -35,6 +35,31 @@ namespace zen
 		return _meshSystem.BlasCount();
 	}
 
+	bool RayTracingScene::IsTraceableInstance(const MeshInstance& instance) noexcept
+	{
+		const StaticMeshRenderResource* const mesh{ instance.mesh };
+		if (mesh == nullptr || !mesh->IsValid() || mesh->SubMeshes().empty())
+		{
+			return false;
+		}
+		// スキンは v1 では TLAS から除外(BLAS は build-once 設計でバインドポーズのまま凍る=
+		// 嘘の影/GI を出すより出さない)。v2 = per-instance BLAS + ALLOW_UPDATE refit:
+		// スキン済み VB も同じ SNORM パックなので、ソース VB を skinnedVb[cur] に差し替えて
+		// UpdateAccelStruct するだけ(キーを mesh* → 合成キー(mesh*+SkinningHandle)へ拡張)。
+		if (instance.skinnedVertexSrv != 0)
+		{
+			return false;
+		}
+		// 頂点差し替え(地形ノード/海のクリップマップ)は共有トポロジのダミー VB に BLAS が集約されて
+		// 誤描画になるため除外。TODO(RT): per-node BLAS(vertexBufferOverrideSrv キー・固定 LOD・
+		// フレーム分散ビルド)。
+		if (instance.vertexBufferOverrideSrv != 0)
+		{
+			return false;
+		}
+		return true;
+	}
+
 	void RayTracingScene::Update(RenderGraph& graph, const MeshFeature& meshes)
 	{
 		_ready = false;
@@ -53,21 +78,7 @@ namespace zen
 		for (const MeshInstance& instance : meshes.Instances())
 		{
 			const StaticMeshRenderResource* mesh{ instance.mesh };
-			if (mesh == nullptr || !mesh->IsValid() || mesh->SubMeshes().empty())
-			{
-				continue;
-			}
-			// スキンは v1 では TLAS から除外(BLAS は build-once 設計でバインドポーズのまま凍る=
-			// 嘘の影/GI を出すより出さない)。v2 = per-instance BLAS + ALLOW_UPDATE refit:
-			// スキン済み VB も同じ SNORM パックなので、ソース VB を skinnedVb[cur] に差し替えて
-			// UpdateAccelStruct するだけ(キーを mesh* → 合成キー(mesh*+SkinningHandle)へ拡張)。
-			if (instance.skinnedVertexSrv != 0)
-			{
-				continue;
-			}
-			// 頂点差し替え(地形ノード)は共有トポロジのダミー VB に BLAS が集約されて誤描画になるため除外。
-			// TODO(RT): per-node BLAS(vertexBufferOverrideSrv キー・固定 LOD・フレーム分散ビルド)。
-			if (instance.vertexBufferOverrideSrv != 0)
+			if (!IsTraceableInstance(instance))
 			{
 				continue;
 			}

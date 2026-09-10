@@ -1,6 +1,7 @@
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderer/RenderSystem.h>
+#include "RayTracing/GiProbeVolume.h"
 #include "VisBuffer/MeshletScene.h"
 
 namespace zen
@@ -30,6 +31,8 @@ namespace zen
 		, _editorIcons{ std::make_unique<EditorIconFeature>(
 			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _rayTracing{ std::make_unique<RayTracingScene>(system.GetDevice(), system.GetRenderMeshSystem()) }
+		, _giProbeVolume{ std::make_unique<GiProbeVolume>(
+			system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice()) }
 		, _materials{ system.GetMaterialSystem() }
 		, _materialShaders{ system.GetMaterialShaderCache() }

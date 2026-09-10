@@ -1,10 +1,14 @@
 # ボリューメトリック雲: Nubis 資料と実装の対照(正典 = Nubis Evolved 2022 / Nubis³ 2023)
 
-更新: 2026-09-03。資料は `E:\Cloud` の
+更新: 2026-09-08。資料は `E:\Cloud` の
 - [2015] "The Real-time Volumetric Cloudscapes of Horizon: Zero Dawn"(SIGGRAPH 2015, 99p)
 - [2017] "Nubis: Authoring Real-Time Volumetric Cloudscapes with the Decima Engine"(SIGGRAPH 2017, 108p)
 - [2022] "Nubis, Evolved: Real-Time Volumetric Clouds for Skies, Environments and VFX"(SIGGRAPH 2022, 207p)
 - [2023] "Nubis³: Methods (and madness) to model and render immersive real-time voxel-based clouds"(SIGGRAPH 2023, 208p)
+- [2024] "Synthesizing Realistic Clouds for Video Games"(Light and Color in Nature and Art 2024, 83 枚 .pptx。ノート付き)
+
+[2024] はボクセル雲(NVDF)の凝縮版で本文の大半は対象外だが、**2023 が式だけ載せて数値を伏せた箇所の実コードが載っている**。
+2026-09-08 の照合で 1 件の実装誤り(近距離高周波の重み)と 3 件の表の陳腐化を検出した。
 
 方針(2026-09-03 決定): **正典は 2022/2023**。対象は "Skies"(大気雲: 2022 の Vertical Profile Model + 2.5D cirrus)。
 2022 の Envelope Model(飛行用 orographic)、Superstorm VFX、2023 のボクセル雲(NVDF/SDF)は対象外。
@@ -12,6 +16,17 @@
 2017 版の実装は `scratchpad/clouds_2017_snapshot.patch` に退避(参考)。
 
 凡例: ✅一致 / △部分・逸脱(理由付き) / ❌未。
+
+## 2026-09-08 再照合: 修正と比較の前提
+
+- 順序は世代公開の整合性 → 太陽/天頂の照明 → 天候配置A/B → ノイズA/B。水平線の明るさと密度を混同しない。
+- `dp = verticalProfile * coverage` と最終侵食は2022 Skies。wispy/billowyの具体的な4ch合成は2023 Voxel Clouds p99–108から導入したもの。`detailType`の高さ依存と`billowyScale=2.5`はZen独自調整で、2022 Skiesの完全再現ではない。
+- dpは侵食しきい値・wispy補間・billowy勾配の3役を兼ねる。今回dpは変更しない。`billowyScale`だけを資料値へ戻す比較は、素材と値域が揃うまで正解判定に使わない。
+- noiseSet 0 はR/G=Perlin-Worley低/高、B/A=Worley低/高。2023合成に合わせた意図的な変更。公開HDAのR=Perlin-Worley、G/B/A=Worleyとは異なるため「一致」扱いにしない。Gだけの実機交換では水平線の帯が残ったので復元済み。
+- NDF不変時も読み世代を公開するようearly returnを除去。再生成の省略と世代の公開を分離。
+- 太陽/天頂ともグリッド焼き込みと範囲外の光学的深さを共通関数で積分する。太陽8–24(光路kmに応じて増加)/天頂4サンプル、同じLOD、最大130km。境界は2–8%の帯で補間。太陽の先頭局所サンプルは維持する。遠景の追加負荷は検証対象。
+- 形状の合否: 同一の天候・風・カメラ・露出・太陽角度で参照画像を撮り、水平線帯と上空の塊を別々に見る。照明変更では不透明度/形状を変えない。天候マップ比較は球殻内の長い光路を踏まえて十分広い晴れ間を用意する。単に明るさが下がったことを雲量改善と判定しない。
+- Influence NDFの受け口はあるが通常経路の呼び出し元は未実装。天候配置とノイズの変更は照明検証後に判断する。
 
 ## 1. データ(NDF / テクスチャ)
 
@@ -21,7 +36,7 @@
 | NDF マッピング | 16km × 16km [2022 p18] | `ndfExtentKm`=16(タイル) | ✅ |
 | NDF の出所 | NDF Generator(手続き・実時間パラメータ)/ Houdini NDF Editor / Influence NDF(+mask)[2022 p69-76] | 生成器 CS を入力変更時のみ実行(天候状態=生成器パラメータ、進化時間は 0.1s 刻み)。Influence NDF は外部 SRV 2 枚 + mask で合成(`SetInfluenceNdf`)。Editor 相当のツールは無し | △ ツール未 |
 | 天候状態/地域 | 生成器の状態セットを地域ごとに選び Influence を保つ [2022 p77-78] | `CloudWeatherState` + `SetWeatherState(target, 秒)` lerp。地域/スケジューラはゲームプレイ層 | △ |
-| 3D ノイズ | 2022: 128³ 4ch(Perlin-Worley + Worley×3)[p33]。2023: 128³ 4ch(LF/HF Curly-Alligator, LF/HF Alligator)[p94] | 両方をベイク可(`r.cloud.noiseSet` 0=2022 / 1=2023、変更で再ベイク)。**既定は 2022**: 実機比較で Skies には Perlin-Worley+Worley の方が積雲/層積雲らしい(Alligator は粒状・角ばる)。Alligator は自前実装で定数は選定 | ✅ |
+| 3D ノイズ | 2022: 128³ 4ch(Perlin-Worley + Worley×3)[p33]。2023: 128³ 4ch(LF/HF Curly-Alligator, LF/HF Alligator)[p94] | 両方をベイク可(`r.cloud.noiseSet` 0=2022 / 1=2023、変更で再ベイク)。**既定はset0(2022素材の構成を変更した混成)**: 実機比較で Skies には Perlin-Worley+Worley の方が積雲/層積雲らしい(Alligator は粒状・角ばる)。Alligator は自前実装で定数は選定。set0のGもPerlin-Worley | △ チャンネル/生成器が異なる |
 | Vertical Profile LUT | TopType LUT(x=type, y=height)× BottomType LUT [2022 p22-28]。画像のみ | 128² RG を手続き生成(stratus/stratocumulus/cumulus の 3 勾配を type で加減速ブレンド、bottom は幅 0.03〜0.35 のフォールオフ) | △ 数値は図から決定 |
 | cirrus テクスチャ | cr_streaky / cr_wispy / cr_round の 3 タイル [2022 p65] | 512² RGB を手続き生成 | △ 手続き |
 
@@ -33,25 +48,26 @@
 | 空領域判定 | dp > 0 のみ(3 read + 乗算)[2022 p40, p91] | 同(`kDimensionalProfileThreshold`=0.005) | ✅ |
 | ノイズ合成 | `wispy = lerp(r, g, dp)`、`billowy = lerp(b×0.3, a×0.3, pow(dp,0.25))`、`composite = lerp(wispy, billowy, type)` [2023 p99-108]。2022 は「高さで wispy→billowy」[p33] | 同式。type = 高さ(0→0.55)と bottomType/topType から算出(2022 の「高さでブレンド」と 2023 の detail type の折衷)。**0.3 係数は `billowyScale`=2.5 で 0.75 相当へ拡大**: Skies の dp は VP×coverage で 1 に届かず、0.3 のままだと billowy 域(雲の上半分)の密度が消える(2023 は SDF 由来の dp が内部で 1 に達する前提) | △ 逸脱明記 |
 | 密度 | `saturate(composite - (1 - dp))` [2022 p34] | 同 | ✅ |
-| 近距離高周波 | 二重折り返し(hhf)へ 150m でブレンド [2023 p113-114] | 同式。`hhfDistanceKm`=0.5(Skies は雲が遠いので延長) | ✅ |
+| 近距離高周波 | 二重折り返し(hhf)へ 150m でブレンド [2023 p113-114]。**重みは [2024 p12] で判明**: `blender = ValueRemap(dist, 50, 150, 0.9, 1.0)` を `lerp(hhf, composite, blender)` に使う = hhf は最大 1 割の足し味で、置換ではない | 同式。重みは `kCloudHhfMaxWeight`=0.1、内側 = `hhfDistanceKm`/3 で資料の 50:150 比を保つ。`hhfDistanceKm`=0.5(Skies は雲が遠いので延長。重みが 1 割なので延長しても破綻しない)。**2026-09-08 修正前は 0→1 の全置換で 10 倍過剰だった**(2023 だけでは重みが読めず、✅ と誤判定していた)。**目視では修正後のほうが近景のディテールが落ちて見える(ユーザ確認)が、資料どおりなので採用。**近景のディテールを取り戻す場合、重みを 0.1 から上げるのは資料からの逸脱になるので、下 2 行(sharpen / 近距離の密度軟化)を先に検討する | ✅ |
 | 距離 mip | `log2(1 + dist × scale)` [2023 p96] | 同。scale は画素フットプリント÷テクセル(≈0.06/km)。0.35 では遠景がテクセル数個分ぼける | ✅ |
 | 風 | ノイズと NDF を風で減算スクロール [2022 p37] | 同(`windSpeedMps/windDirectionDeg`) | ✅ |
-| 2023 の sharpen/density scale | `pow(x, lerp(0.3,0.6,…))`、Density Scale NVDF [p118] | 無し(ボクセル NVDF 依存) | ❌ 対象外 |
+| 2023 の sharpen/density scale | `pow(x, lerp(0.3,0.6,…))`、Density Scale NVDF [p118] | 無し(ボクセル NVDF 依存)。**billowy 0.3 を 2.5 倍にしている理由はこれ**: 指数 1 未満の sharpen が低密度域を持ち上げる前提で 0.3 が成立している。資料に忠実な代替は「係数 0.3 + sharpen 導入」 | ❌ 対象外 |
+| 近距離の密度軟化 | `pow(density, lerp(0.5,1,b)) × lerp(0.666,1,b)`(b = 50→150m)。目的は**アンダーサンプリングのノイズ低減**と明記 [2024 p12] | 無し。sharpen と違いボクセル依存ではなくレイマーチのサンプル不足への対処なので、Skies にも適用可。近景の粒立ちが問題になったら導入 | ❌ 未(適用可) |
 
 ## 3. ライティング
 
 | 項目 | 資料 | 実装 | 判定 |
 |---|---|---|---|
-| 構成 | Direct + Ambient; Direct = T×Phase1 + ms_volume×Phase2 [2022 p42-43] | 同 | ✅ |
+| 構成 | Direct + Ambient(+ Secondary); Direct = T×Phase1 + ms_volume×Phase2 [2022 p42-43]。Phase1/Phase2 は別物で、銀縁は離心率違いの HG を複数重ねて art で作る [2024 p51-52] | Direct + Ambient。**`CloudPhaseSecondary` が `CloudPhasePrimary` と同一値を返すため Phase2 が実質無効**(ms_volume 項が独自の指向性を持たない)。2 ローブ化のときに銀縁ローブごと畳んだ名残。Secondary(雷)は無し | △ Phase2 未分離 |
 | 透過率 | Beer-Lambert `exp(-Σ density)` [p46] | 同(密度 × extinction × step) | ✅ |
-| 位相 | HG g=0.2 [p48]、複数 HG の art 合成で銀縁 [p49] | `max(HG(0.2), silverIntensity × HG(0.99-spread))` | ✅ |
+| 位相 | HG g=0.2 [p48]、複数 HG の art 合成で銀縁 [p49] | **2 ローブ HG**: `lerp(HG(0.7×att), HG(-0.2×att), 0.5)`(`phaseForwardG`/`phaseBackwardG`/`phaseLobeMix`)。att は多重散乱オクターブごとの g 減衰。資料の `max(HG(0.2), 銀縁)` はほぼ等方で順光と逆光の差が出ないため置き換えた。**副作用: 離心率 0.99 級の細い銀縁ローブを失っている**(前方 0.7 は太陽縁のピークが緩い)。要実機再評価 | △ 逸脱明記 |
 | ms_volume | `Remap(dp×step,0.1,1,0,1) × pow(cov×type,0.25) × pow(attenuated, DepthPower) × pow(h, HeightPower)` [p54] | 同(step は m 換算) | ✅ |
-| ambient | `pow(1-dp, 0.5)` [p59]、2023: `× exp(-summed_ambient_density)` [2023 p144] | 同(天頂方向 1 サンプル)。資料の summed density は消散係数を掛けない「密度」なので、物理光学的深さをそのまま入れると雲底が真っ黒になる→`ambientOcclusionScale`=0.05 で資料のスケールへ | △ 係数 |
+| ambient | `pow(1-dp, 0.5)` [p59]、2023: `× exp(-summed_ambient_density)` [2023 p144] | 天頂方向を層上端まで4サンプルで積分(グリッド内外共通)。資料の summed density は消散係数を掛けない「密度」なので、物理光学的深さをそのまま入れると雲底が真っ黒になる→`ambientOcclusionScale`=0.05 で資料のスケールへ | △ 係数 |
 | ambient 色 | amb_color(空)[p61] | 物理量: 空 E/(4π)(=SH/4)×(0.5+0.5h) + 地面バウンス(アルベド×E_sun×cosZ/π)/2×(1−h)。`ambientStrength`=1 | △ 物理寄り(逸脱) |
 | 積分 | `absorption += d(1-a); intensity += E d (1-a)` [p61] | front-to-back(可視量 = d×(1-a_before)、その後 a += 可視量)。スライドの並び(absorption 先)だと不透明サンプルの寄与が 0 になる。d は `1-exp(-density×ext×step)`(可変ステップ) | △ 順序を物理側に |
-| 太陽マーチ | 256m / 10 サンプル、間隔は距離で拡大、noise 込み [p41]。2023 p95: サンプルごとに LOD を下げる。2015 p86: alpha>0.3 で軽量版 | 同(等比 1.35)+ サンプル i に mip +0.4i、absorption>0.3 で サンプル数半分・mip +1.0+0.8i | ✅ |
+| 太陽マーチ | 256m / 10 サンプル、間隔は距離で拡大、noise 込み [p41]。2023 p95: サンプルごとに LOD を下げる。2015 p86: alpha>0.3 で軽量版 | 先頭2点は等比1.35の局所積分、残りは層出口までの光学的深さ(グリッド/明示8–24点)。256m打ち切りは撤廃。 | △ Zenの共通積分 |
 | PS4/PS5 差 | ライト 6/10、ビュー 60-90/96-180 [p183] | 既定 = PS5 値 | ✅ |
-| 直射倍率 | 資料に無し(art) | `lightEnergyScale`=12 | 独自 |
+| 直射倍率 | 資料に無し(art) | `lightEnergyScale`=**1.0**。多重散乱オクターブ(Σ b^k exp(-a^k od) phase(c^k)、`msOctaves`=6)の総和が旧 12 倍の art 倍率を物理側で置き換えた | 独自 |
 
 ## 4. レイマーチ / 再構成 / 統合
 
@@ -122,6 +138,37 @@ HFW 比較: 2022 資料は 480×270(1/16)→1080p を PS5 で 2ms、素の全画
 36. **要件確定(2026-09-05)**: 飛んで雲の中に入らない。よって Skies(Vertical Profile)単系統で良く、資料の Envelope Method / Nubis³ ボクセル雲は導入しない。層内視点(実測: 近景の網目・GPU 7.7ms)は対象外。
 37. **レビュー P1 2 件(2026-09-06、妥当と判定し修正)**。(a) 太陽/天頂密度グリッドは 32 スライスを 16 フレームで焼くが、NDF は同じ永続テクスチャを途中で再生成していたため 1 枚のグリッドに複数時点の天候/進化が混在し得た(進化刻み 0.1s ≈ 13 フレーム < 16 フレーム)。定数のスナップショットだけでは不足 → NDF の再生成をグリッドのサイクル境界(スライス 0)まで先送り(`EnsureNdf`)。(b) 非担当画素がジオメトリで遮蔽されると 0 色+ジオメトリ距離を雲履歴へ書き、物体が退いた後もその 0 履歴が『有効な雲履歴』として再投影され、担当になるまで最大 15 フレーム黒い穴/尾が残っていた → 遮蔽時は距離を負(遮蔽マーカー)で保存し、次フレームは履歴無効として低解像度 bilinear へフォールバック(`CloudTemporalResolve.slang`)。
 38. **レビュー P2 3 件(2026-09-06)**。(4) 完成グリッドの鮮度: 償却(最大 2 周回分古い)は 2023 の設計どおりだが、条件変化時の再開が太陽 2°/層のみだった → 設定(feature revision)変更・カメラが原点から extent の 25% 超移動でも周回をやり直す。(5) 太陽方向の光学的深さ: 仰角 1.15° 未満で 0、かつ 20km 打ち切りだった → しきい値撤廃、上端シェル出口と下端シェル侵入の近い方まで(上限 60km、20 ステップ等比 1.25)。低太陽レベル(仰角 ≈3°)で雲底が暗く縁だけ暖色に光る妥当な絵を確認。(6) 雲履歴の無効化: 設定の即時変更で色/距離履歴を捨てる(`_historyInvalidatePending`、フレーム進行で解除)。カメラカット判定に FOV 変化(射影 y スケール 1% 超)を追加。位置 50m/向き 30° の独自判定は維持(エディタの正式なカット信号はランタイムへ来ないため)。検証レベル `/Game/Calibration/PL_CalibrationLowSun`(生成器に太陽方向引数を追加)。
+39. **再投影/履歴の再点検(2026-09-06)**。(a) 非担当画素は担当になるまで最大 15 フレーム、再投影位置で履歴を bilinear で読み直していた → カメラ移動中にサブピクセル再サンプルが積み重なり雲がぼける(回転中の勾配エネルギー 2.41 vs 静止 2.71)→ Catmull-Rom 5 タップへ(2.63)。(b) 距離履歴を bilinear で読んでいた → 雲の縁と空 10000km、遮蔽マーカー(負)が混ざり無意味な距離になる → 最近傍 Load。(c) 画面外から現れた画素のフォールバック(低解像度 1 レイ/ブロック)が担当まで固定され、回転の先端に縦縞 → 距離履歴を RG16F にして y=収束度を持ち、収束度 <1 の非担当画素は毎フレーム低解像度 bilinear を混ぜ 8 フレームで確定(先端帯の勾配 2.55→2.19、縞消失)。残る既知の限界: 履歴距離は前フレームのカメラからの距離を今のレイに流用(平行移動で 2 次の誤差)、遮蔽マーカーの縁 1px は最近傍で決まる。
+
+40. **レビュー第 3 回(2026-09-06、雲 P1×4 + P2×1 を全て妥当と判定し修正)**。(a) 設定変更時の履歴無効化が発火していなかった: `ApplySceneParams` が `_historyInvalidatePending` を立てた直後、同フレーム最初の `BuildFrameConstants`(フレーム進行ブロック)が無条件に下ろしていた → 「最初に捨てたフレーム」を記録し、そのフレームが過ぎてから下ろす(全ビューが 1 回ずつ捨てる)。(b) 完成した太陽グリッドが常に NDF より 1 世代古かった(周回中に再生成された NDF をメイン/影が読み、周回は古い NDF で焼き続ける) → NDF を 2 世代(`_ndfA/_ndfB[2]`)にし、周回開始時の世代(`_ndfLatest`)で焼き、完成時にメイン/影の読み側(`_ndfRead`)をその世代へ切り替える。完成予定は `EnsureNdf` が同フレームで先読みし、完成フレームからメイン/影とグリッドが同じ世代になる(グリッド無効時は最新世代を直接読む)。(c) 周回のやり直し判定が `AddSunGridPass`(= `EnsureNdf` より後)にあり、やり直しフレームは「古い NDF で新周回開始」になっていた → 判定を `ShouldRestartSunGrid` に切り出し `EnsureNdf` が 1 フレーム 1 回評価(スライス書き込みもフレーム 1 回にゲート。複数ビューで周回が進み過ぎない)。(d) `r.cloud.noiseSet` 変更で履歴/グリッドを捨てていなかった → `RefreshNoiseSet` が両 pending を立てる(初回ベイクは除く)。(e) 太陽方向の光学的深さの上限 60km: 層厚 4km・仰角 2° の出口 ≈ 115km なので仰角 4° 未満で積分が途中で切れていた → 130km・24 ステップ(等比 1.25)。検証: `PL_Calibration` で frame 90 に noiseSet 切替 + spin、frame 160 で破綻なし(GPU 3.1ms)。`PL_CalibrationLowSun` spin で雲底暗・縁暖色を維持。RendererTests 148 PASS。同時に海のレビュー(Ocean.md §6 参照)。
+
+41. **ジオメトリ輪郭の再構成(2026-09-06、ユーザー報告: Sponza の建物が退いて雲になった画素がノイズ)**。原因 2 つ。(a) 低解像度マーチはサブピクセルの深度で切るため、ブロックに空画素があってもそのフレームのサンプルが「雲なし(0)」になり、輪郭のフォールバック bilinear/分散クリップ/収束混合が premultiplied 0 を混ぜていた(ブロック単位のノイズと暗い縁)。(b) 再構成がジオメトリ画素の履歴を 0 + 負マーカーにしていたため、物体が退いた画素は履歴無効 → 1 レイ/ブロックのフォールバックが担当まで最大 15 フレーム続き、Catmull-Rom(±2px)も隣の 0 を拾っていた。対応: マーチはブロック(divisor²)の最遠深度で切る(全画素ジオメトリのブロックだけ距離を負 = 情報なし)。再構成は履歴に「ジオメトリの裏の雲層」を保持し、遮蔽は合成(`PsCloudComposite`)が画素ごとに深度と蓄積距離を比較して行う。低解像度の bilinear/3x3 統計は情報なしブロックを重み 0 で除外(`SampleCurrentValid`)。担当画素でもブロックが情報なしなら非担当扱い。合成パスは depth/距離(cur)/View 定数を追加バインド。**検証済(RHI 復旧後)**: Sponza で空を見上げ(camera.set 0 2 0 0 60)12°/s の yaw spin 中に撮影、屋根の稜線と旗竿の輪郭に帯/暗い縁/ブロックノイズなし(GPU 8.7ms)。
+
+42. **状態遷移の棚卸し(2026-09-06、#41 の反省: 症状に機構を足す前に画素履歴の状態と遷移を表にする)**。
+
+    画素履歴 = (色 premultiplied, 距離 km, 収束度)。距離: 正 = 雲層の代表距離(10000 = 雲なしの空)、負 = 情報なし(このブロック・周囲とも全画素ジオメトリで履歴も無い)。遮蔽は履歴に入れない(合成で画素ごと)。
+
+    | 入力(担当? / 今ブロック有効? / 再投影? / 履歴距離) | 出力 |
+    |---|---|
+    | 担当・有効・再投影可 | 3x3(有効ブロックのみ)分散クリップ + 混合。収束 1 |
+    | 担当・有効・再投影不可(画面外/初回) | 今サンプルそのまま。収束 1 |
+    | 担当位置だが今ブロック情報なし | 非担当と同じ扱い(初期距離 10000 で仮再投影) |
+    | 非担当・再投影可・履歴距離 > 0 | その距離で再投影し直し Catmull-Rom 履歴。収束 < 1 なら有効タップ bilinear を混ぜ +0.125 |
+    | 非担当・再投影可・履歴距離 < 0 | 無効扱い → フォールバック |
+    | 非担当・再投影不可 / 履歴なし | 有効タップ bilinear(`SampleCurrentValid`)。距離 = 有効タップの距離、無ければ負。収束 0 |
+    | 合成 | depth > 0 かつ(距離 < 0 or ジオメトリ距離 ≤ 雲距離)なら 0 |
+
+    棚卸しで見つけて直したもの: (a) フォールバックの距離を `max(自ブロック距離, 1e-3)` にしていたため、自ブロックが情報なし(負)のときに距離 1m が履歴に残り、次フレームの再投影がカメラ直近の視差で壊れる(#41 の実装で持ち込んだ) → 有効タップの距離加重平均を返す。(b) NDF の import を「フレーム 1 回」でゲートしていたが、RenderGraph のハンドルはグラフ内 index で、複数窓(タブ分離/プレビュー)は同フレームに窓ごとのグラフを作る → 2 つ目の窓のグラフが先行グラフのハンドルを使う。import はグラフ単位(`_ndfImportGraph`)、再生成/周回判断だけフレーム 1 回(`_ndfDecisionFrameIndex`)に分離。太陽グリッドのスライス書き込みも同じ理由でフレーム 1 回ゲート済(#40)。
+
+    見つけたが未対応(影響が小さい、または設計上の割り切り): カメラカット検出のスロットは 8 個で解放されない(9 個目以降の view はカット検出が効かないだけで誤カットはしない)。`HistoryTexture` はフレーム欠落を検出しない(隠れたペインの再表示は prevViewProj も最終描画時点なので整合。風の補償だけ 1 フレーム分になる)。Catmull-Rom の ±2px 足が「情報なし」画素(一度も見えていないジオメトリ内部)に触れると数 % 暗くなる。
+
+43. **空→雲の環境光換算と再構成の補間座標（2026-09-08、レビュー 2 件を妥当と判定し修正）**。
+
+    (a) 等方 in-scatter の入力を `EvaluateIrradianceSh(上方向) × 0.25` から SH バンド 0 × Y0（`DeferredCommon.IsotropicRadianceSh`）へ。前者は面向けの余弦重み積分（放射照度）で、体積の等方散乱が必要とする立体角平均放射輝度とは積分が違う。一様な半球の空 L では正しい値 L/2 に対し L/4 で、さらに高さ勾配（0.5 + 0.5h）で雲底は L/8 まで落ちていた。ズレ幅は空の角度分布依存なので定数倍では直らない。係数は cosine 畳み込み（バンド 0 = π）と 1/π を焼き込み済みなので、バンド 0 は放射輝度 SH のバンド 0 そのもので、全球平均 = c0 × Y0。SH 無し時の代替値は従来と同じ（`sunColor × 0.04`）。
+
+    (b) `CloudTemporalResolve` の低解像度補間座標がテクセル中心をブロック中心としていた。実際のレイは `lowPixel × divisor + subPixel` の画素中心を通るので、divisor=4 で軸あたり −1.0～+2.0 画素、しかもフレームごとに変化するずれだった。`SampleCurrentValid` は UV ではなく低解像度テクセル空間の連続座標（整数 = そのテクセルのレイ位置）を受けるようにした。影響範囲は遠景フィルタの寄せ先と、再投影不能時のフォールバック。
+
+    同時に報告された他 2 件は未対応。(c) mip 平均後に `saturate(composite − (1 − dp))` で削るため、平均密度を必ず過小評価し、遠景で薄い縁が消える（距離に応じた密度/カバレッジ補正が要る）。(d) Perlin-Worley の合成式は Nubis 2017 スライドの `remap(perlin, 1−worley, 1, 0, 1)`（両方 0.5 で 0）ではなく、Hillaire の生成器の `remap(perlin, 0, 1, worley, 1)`（同 0.75）。コメントの「同形」は後者に対して正しいが、差し替えるならノイズ再ベイクとカバレッジ再調整が要る。
 
 ## 6. 残課題
 
@@ -130,3 +177,7 @@ HFW 比較: 2022 資料は 480×270(1/16)→1080p を PS5 で 2ms、素の全画
 - 再構成のアップスケールフィルタ、履歴無効化の条件、ジオメトリ輪郭のハロー。
 - 雲影の実機目視、基準画像/GPU 内訳の計測基盤。
 - 見た目チューニング(Alligator の定数、VP LUT の数値、lightEnergy)。
+
+## 2026-09-09 再監査
+
+[修正内容と回帰テスト](VolumetricClouds_Audit_2026-09-09.md)を追加。太陽方向の正規化、設定変更時の旧グリッド無効化、NDF依存とSRV参照の一致、グリッドの球面高度、末尾ステップの積分長を修正。単体25件＋GPU統合1件が成功。密度・ノイズ・天候配置は変更していない。水平線の過密さと遠景フィルタの有効性には未解決点が残る。

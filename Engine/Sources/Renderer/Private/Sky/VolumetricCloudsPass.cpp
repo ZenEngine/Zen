@@ -1,4 +1,6 @@
-﻿#include "VolumetricCloudsPass.h"
+﻿#include "CloudNdfGeneration.h"
+#include "CloudLightDirection.h"
+#include "VolumetricCloudsPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderer/PsoCache.h>
@@ -34,7 +36,7 @@ namespace zen
 	{
 		CVarInt GCloudResolutionDivisor{ u8"r.cloud.resolutionDivisor", 4, u8"マーチ解像度の除数 1/2/4(4 = 4x4 の 1/16 更新 = 2022)" };
 		CVarInt GCloudShadow{ u8"r.cloud.shadow", 1, u8"雲影マップ 0=強制無効 1=コンポーネント設定に従う" };
-		CVarInt GCloudSunGrid{ u8"r.cloud.sunGrid", 1, u8"太陽/天頂密度グリッド(2023 p123) 0=無効(明示 10 サンプル) 1=有効" };
+		CVarInt GCloudSunGrid{ u8"r.cloud.sunGrid", 1, u8"太陽/天頂密度グリッド(2023 p123) 0=無効(層出口まで明示積分) 1=有効" };
 		CVarFloat GCloudSunGridExtentKm{ u8"r.cloud.sunGridKm", 24.0f, u8"密度グリッドの XY 1 辺 km" };
 		CVarInt GCloudSunGridSlices{ u8"r.cloud.sunGridSlices", 2, u8"1 フレームに更新するスライス数(32 スライス。2 = 16 フレーム償却)" };
 		CVarFloat GCloudCoarseStep{ u8"r.cloud.coarseStep", 1.0f, u8"粗/細ステップの粗倍率(1=無効)。2022 型は dp 判定が安価で実測では逆効果" };
@@ -370,8 +372,8 @@ namespace zen
 				sunIlluminance[2] = light.color[2] * light.intensity;
 			}
 		}
-		clouds.sunDirection = Vector3f{ sunWorld[0], -sunWorld[2], sunWorld[1] };
-		out.sunDirectionWs = Vector3f{ sunWorld[0], sunWorld[1], sunWorld[2] };
+		out.sunDirectionWs = NormalizeCloudSunDirection(Vector3f{ sunWorld[0], sunWorld[1], sunWorld[2] });
+		clouds.sunDirection = Vector3f{ out.sunDirectionWs.GetX(), -out.sunDirectionWs.GetZ(), out.sunDirectionWs.GetY() };
 		out.cameraPosWs = Vector3f{ worldFromViewM[12], worldFromViewM[13], worldFromViewM[14] };
 		out.cameraForwardWs = Vector3f{ worldFromViewM[8], worldFromViewM[9], worldFromViewM[10] }.NormalizedUnsafe(); // view の Z 軸(符号は問わない: 前後比較のみ)
 		clouds.sunIlluminance = Vector3f{ sunIlluminance[0], sunIlluminance[1], sunIlluminance[2] };
@@ -479,6 +481,8 @@ namespace zen
 		const uint32_t gridSlices{ std::clamp<uint32_t>(static_cast<uint32_t>((std::max)(GCloudSunGridSlices.Get(), 1)), 1u, kSunGridResolutionZ) };
 		if (gridOn)
 		{
+			// A settings/noise change invalidates the completed cache as well as the bake.
+			if (_sunGridRestartPending) { _sunGridReadValid = false; }
 			if (_sunGridSliceCursor != 0 && ShouldRestartSunGrid(fc))
 			{
 				_sunGridSliceCursor = 0;
@@ -497,19 +501,19 @@ namespace zen
 		inputs.influenceA = _influenceASrv;
 		inputs.influenceB = _influenceBSrv;
 		inputs.influenceStrength = _influenceStrength;
-		if (_ndfEverGenerated && inputs == _lastNdfInputs)
-		{
-			return;
-		}
+		// 入力不変でも周回完成時の読み世代公開は必要。省略するのは再生成だけ。
 		// 太陽/天頂密度グリッドは 32 スライスを複数フレームで焼く。途中で NDF を更新すると 1 枚のグリッドに
 		// 複数時点の天候/進化が混在し(Z 方向の帯・光量の泳ぎ)、再生成はサイクル境界(スライス 0)まで先送りする。
 		// 進化の刻み(ndfEvolutionStep)がサイクル長より短くても、サイクル頭で最新の入力に追いつく。
 		const bool inputsChanged{ !_ndfEverGenerated || !(inputs == _lastNdfInputs) };
-		if (inputsChanged && !(_ndfEverGenerated && gridOn && _sunGridSliceCursor != 0)) // 周回途中なら次の周回頭まで先送り
+		const auto update = PlanCloudNdfUpdate(inputsChanged, _ndfEverGenerated, gridOn,
+			_sunGridSliceCursor, gridSlices, kSunGridResolutionZ, _ndfRead, _ndfLatest,
+			_sunGridNdfIndex[_sunGridWriteIndex]);
+		if (update.generate) // 周回途中なら次の周回頭まで先送り
 		{
 			// 生成先: グリッド有りなら読み側と別の世代(進行中の周回が読む世代は周回頭なので存在しない)。
 			// グリッド無し/初回は読み側へ直接(_ndfRead == _ndfLatest)。
-			const uint32_t target{ (gridOn && _ndfEverGenerated) ? 1u - _ndfRead : _ndfRead };
+			const uint32_t target{ update.target };
 			_lastNdfInputs = inputs;
 			_ndfEverGenerated = true;
 			_ndfFrameIndex = view.FrameIndex();
@@ -517,15 +521,8 @@ namespace zen
 			AddNdfGeneratePass(graph, fc, target);
 			AddNdfMipPasses(graph, target);
 		}
-		// 周回が今フレーム完成するなら、メイン/影が「完成グリッドと同じ世代」を今フレームから読む(AddSunGridPass より前に決める)。
-		if (gridOn && _sunGridSliceCursor + gridSlices >= kSunGridResolutionZ)
-		{
-			_ndfRead = (_sunGridSliceCursor == 0) ? _ndfLatest : _sunGridNdfIndex[_sunGridWriteIndex];
-		}
-		if (!gridOn)
-		{
-			_ndfRead = _ndfLatest;
-		}
+		_ndfRead = update.read;
+
 	}
 
 	bool VolumetricCloudsPass::ShouldRestartSunGrid(const FrameConstants& fc) const noexcept
@@ -705,6 +702,8 @@ namespace zen
 			{
 				shadergen::gCloudRayMarchingConstantsCB constants{};
 				constants.clouds = clouds;
+				constants.clouds.ndfAIndex = registry.GetSrvIndex(passData.ndfA);
+				constants.clouds.ndfBIndex = registry.GetSrvIndex(passData.ndfB);
 				constants.sunGridUavIndex = registry.GetUavIndex(passData.output);
 				constants.sunGridWriteOriginKm = originKm;
 				constants.sunGridWriteExtentKm = extentKm;
@@ -793,6 +792,8 @@ namespace zen
 			{
 				shadergen::gCloudRayMarchingConstantsCB constants{};
 				constants.clouds = clouds;
+				constants.clouds.ndfAIndex = registry.GetSrvIndex(passData.ndfA);
+				constants.clouds.ndfBIndex = registry.GetSrvIndex(passData.ndfB);
 				constants.shadowCenterKm = centerKm;
 				constants.shadowUavIndex = registry.GetUavIndex(passData.output);
 				constants.shadowAxisU = axisUKm;
@@ -962,6 +963,8 @@ namespace zen
 			{
 				shadergen::gCloudRayMarchingConstantsCB constants{};
 				constants.clouds = clouds;
+				constants.clouds.ndfAIndex = registry.GetSrvIndex(passData.ndfA);
+				constants.clouds.ndfBIndex = registry.GetSrvIndex(passData.ndfB);
 				constants.clouds.depthTextureIndex = registry.GetSrvIndex(passData.depth);
 				if (passData.transmittanceLut.IsValid())
 				{

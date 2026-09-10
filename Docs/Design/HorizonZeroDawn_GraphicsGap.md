@@ -31,7 +31,7 @@ Zen は **ライティング基盤(deferred/clustered/CSM+SDSM/プローブ/SSR/
 
 1. **植生システム一式**(風フィールド・植生シェーダ・両面法線規約・葉の透過・SDF アルファ + カバレッジ保存 mip・別体シャドウキャスタ・ビルボード LOD)。
 2. **GPU 実行時プロシージャル配置**(WorldData 2D マップ群 → 密度マップ → ディザ離散化 → 配置。エコトープ概念)。
-3. **球面積光源の GGX 近似**(ソース半径そのものが無い)。
+3. ~~球面積光源の GGX 近似~~(2026-09-06 代表点法 + Newton 精緻化で実装)。
 4. **遠景シャドウ(ハイトフィールド由来の距離カスケード)+ カスケード間クロスフェード + 主人公専用カスケード**。
 5. **変形雪 / 地表インタラクション**(Frozen Wilds)。
 6. AA/解像度: 2 フレーム TAA の「入力のみ再利用」思想・シャープニング・チェッカーボードは PC 向けには優先度低。代わりに **アップスケーラ不在** が実質の穴。
@@ -44,7 +44,7 @@ Zen は **ライティング基盤(deferred/clustered/CSM+SDSM/プローブ/SSR/
 
 | HZD の手法 | 要点 | Zen 現状 | 判定 |
 |---|---|---|---|
-| 球面積光源(GGX 対応) | 点光源のライトベクトルを光源円周へ曲げる。Karis 法を初期値に、N·H² を最大化する φ を Newton 1 反復で解く。roughness で半径を縮める補正、正規化は暫定 | `PointLight/SpotLight` は `attenuationRadius` のみで **ソース半径が存在しない**。`Brdf.slang` は純点光源 GGX。ハイライトは常に点 | ✕ |
+| 球面積光源(GGX 対応) | 点光源のライトベクトルを光源円周へ曲げる。Karis 法を初期値に、N·H² を最大化する φ を Newton 1 反復で解く。roughness で半径を縮める補正、正規化は暫定 | **2026-09-06 実装**: `PointLight/SpotLight` に `sourceRadius`(m)。`DeferredCommon.slang` `SphereLightSpecularDir`(Karis 代表点: 反射ベクトルに最も近い球面上の点)+ `SphereLightEnergy`((α/α')²・α'=α+r/(2d))。拡散/減衰/影は中心点のまま。GpuPointLight 48B。**Newton 精緻化済**: 円錐縁の φ で N·H の停留条件を Karis 点から 1 反復(悪化時は初期値へ戻す)。roughness で半径を縮める補正は未 | ◎ |
 | 解析的高さフォグ(単一スケールハイト・単散乱の閉形式)+ 事前計算大気 LUT(Sun/Sky LUT 化)との階層合成 | LUT から太陽光・天空光をフォグへ供給。「写実の aerial perspective と演出的な色付きフォグを 1 モデルで」 | 大気 = Hillaire 型 LUT(Transmittance/MultiScat/SkyView/AerialPerspective)。高さフォグ = froxel(`VolumetricFog.md`: 指数高さ密度・局所ボリューム・CSM/雲影/クラスタ受光・時間再投影)。**閉形式の解析フォグは無いが、froxel が上位互換**。maxDistance 以遠は AP LUT に接続済 | ◎ |
 | 2 フレーム TAA | 前フレームの**出力ではなく入力**だけを再利用(ゴースト尾を根絶)。奇数フレームは水平、偶数は垂直にピクセル境界へジッタ。FXAA → 4 タップ負ローブ再標本化(局所コントラスト依存シャープ)→ 履歴 50/50 or 棄却 | Halton ジッタ + 履歴蓄積(blend 0.9)+ 分散クリップ + Catmull-Rom(`TaaResolve.slang`)。FXAA は LDR 後段に別途あり。**シャープニング無し・薄いジオメトリ向けの短履歴モード無し** | △(設計思想が違う。Zen は一般的な蓄積型) |
 | チェッカーボード 2160p + tangram リゾルブ | ピクセル**角**を 50% 描画、FXAA を 45° 回転バッファで実行、YCoCg、2 フレームで 4 サンプル | 無し。PC 前提なので同手法は不要だが、**FSR/DLSS/XeSS 等の時間的アップスケーラも無い**(`r.RenderScale` はクランプ未) | —/✕(アップスケーラとして) |

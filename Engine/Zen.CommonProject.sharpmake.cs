@@ -43,6 +43,25 @@ namespace Zen
             conf.TargetPath = HostToolsTargetPath;
         }
 
+        // ホストツール(binaries/tools)へ、その構成のモジュール DLL をリンク相手そのものからコピーする後処理。
+        // 古い snapshot が残るとリンク時とロード時で別バージョンを掴む(静かな ABI ずれ)ので毎ビルド同期するが、
+        // `copy /Y` だと「中身が同じでもエディタが DLL をロード中なら上書き失敗 = ビルド失敗」になる。
+        // robocopy は サイズ+更新時刻が同じファイルを既定でスキップし(コピー先を開かない)、違うときだけ
+        // コピーする。ロック中で中身が違う場合は /R:0 で即エラー(終了コード 8 以上)= ABI ずれを黙認しない。
+        // robocopy の終了コード 0〜7 は成功(0 = 同一で何もしない、1 = コピーした)なので 0 へ正規化する。
+        protected static void AddHostToolsModuleCopies(Configuration conf, CommonTarget target, params string[] modules)
+        {
+            string moduleBinaries = Path.Combine(
+                Globals.OutputDirectory,
+                target.Platform.ToString(),
+                target.Optimization.ToString().ToLowerInvariant());
+            foreach (string module in modules)
+            {
+                conf.EventPostBuild.Add(
+                    $@"robocopy ""{moduleBinaries}"" ""{HostToolsTargetPath}"" ""{module}"" /R:0 /W:0 /NJH /NJS /NDL /NP & if errorlevel 8 (exit /b 1) else (exit /b 0)");
+            }
+        }
+
         // 共有 PCH(ZenPCH.h)を有効化する。ZenPCH.h は Core/Public にあり、Core 依存の全モジュールの
         // include パス上にあるため <ZenPCH.h> で解決できる。呼び出すモジュールは /Yc 生成用の
         // Private/ZenPCH.cpp(include 1 行)を持つこと(.pch はモジュール×構成ごとに個別生成)。

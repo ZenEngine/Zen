@@ -168,6 +168,7 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - [x] Step 1: 契約・source-gen・`OperationInvoker`・`CliAdapter`(`--json`/終了コード/stdout 規律)・既存 3 コマンド移植・EditorLink 上限両側
 - [ ] Step 2: `OperationServer` + `editor.status`
 - [x] Step 3: `log.tail` / `assets.find` / `scene.dump`(`--components` で値 JSON)/ `selection.get`(実機確認済)
+- [x] 2026-09-06: headless `assets.create <Type> <Folder> [--name]`(New Asset の CLI 版。IAssetTools)/ `assets.import <Folder> <File>`(IAssetImportService.ImportIntoAsync。**FBX/glTF はシーン合成パイプライン(App 提供)が必要なため headless では失敗する** = エディタ内インポートを使う)/ `terrain.import-heightmap --height-scale/--height-offset`。
 - [x] Step 4: `zen mcp`(公式 ModelContextProtocol 1.2.0、stdio、ツール表=契約カタログ固定、image content 対応)
 - [x] Step 5: `command.list` / `command.invoke`(`ExternallyInvocable` 限定: File.SaveLevel / File.SaveAll / Scripts.Build)+ `console.exec`(`ConsoleCommandMsg.requestId` → `ConsoleCommandResultMsg`)
 - [x] Step 6b: ペイン screenshot(`--view 1..3`)+ `viewport.list` / `viewport.split`、MCP `tools/list_changed` + プラグイン op の動的ツール化

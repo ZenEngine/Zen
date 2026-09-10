@@ -14,6 +14,8 @@
 #include <memory>
 #include <vector>
 
+struct ImGuiContext;
+
 namespace zen::ui
 {
 	class UiDrawList;
@@ -91,6 +93,31 @@ namespace zen
 		using ImGuiOverlayDraw = void (*)();
 		void SetImGuiOverlayDraw(const ImGuiOverlayDraw draw) { _imguiOverlayDraw = draw; }
 
+		/**
+		* **窓ごと**の ImGui 描画フック(プレビュー窓の統計オーバーレイ等)。
+		* NewFrame と Render の間に、その窓のコンテキストをカレントにして呼ばれる。
+		* 窓が CreateViewport 済みであること。null を渡すと解除。
+		*
+		* 汎用のフックにしてあるのは、**将来 ImGui をプラグインへ切り出すときの拡張点**をここに
+		* 置くため(プラグイン側が任意の UI を描けないと意味がない)。その際は
+		* UiBatchRenderer が ImGuiRenderer を参照している依存(ゲーム UI → デバッグ UI)を
+		* 先に切ること — そこが分離の本体で、DLL へ移すのは最後の一手。
+		*
+		* **DLL 境界の罠**: ImGui のカレントコンテキスト(GImGui)とアロケータ関数は
+		* 「ImGui を静的リンクした**モジュールごと**」のグローバルで、DLL を跨いで共有されない。
+		* UiRenderer がここで設定しても、別 DLL のフック実装から見た GImGui は null のまま
+		* (= ImGui::Begin で即アクセス違反)。そのためコンテキストを引数で渡す。
+		* **フック実装は先頭で ImGui::SetCurrentContext(context) を呼ぶこと**。
+		* 加えて、そのモジュールでも ImGui::SetAllocatorFunctions を 1 回設定すること
+		* (未設定だと ImGui 既定の malloc で確保され、Ui 側の Memory::Deallocate で解放されて
+		*  ヒープが壊れる)。ImGui 公式が案内している複数 DLL 構成の作法そのもの。
+		*
+		* 入力は配線していない(読み取り専用オーバーレイ前提)。メイン窓以外で操作可能な ImGui が
+		* 必要になったら、ImGuiInputBackend にイベントの窓 → コンテキスト解決を入れること。
+		*/
+		using ImGuiWindowDraw = void (*)(ImGuiContext* context, void* user);
+		void SetWindowImGuiDraw(UiWindow& window, ImGuiWindowDraw draw, void* user);
+
 		using GameUiCursorProvider = CursorShape (*)();
 		void SetGameUiCursorProvider(const GameUiCursorProvider provider) { _gameUiCursorProvider = provider; }
 
@@ -142,7 +169,27 @@ namespace zen
 		rhi::Device* _device{ nullptr };
 		std::unique_ptr<RenderGraphResourcePool> _resourcePool{};
 		std::unique_ptr<RenderGraphProfiler> _profiler{};
-		std::unique_ptr<ImGuiRenderer> _imgui{};
+		/**
+		* 窓ごとの ImGui。**コンテキストは UiRenderer が所有**し、バックエンド(ImGuiRenderer)は
+		* それを借りるだけ。
+		*
+		* 数える単位は「OS ウィンドウ = スワップチェーン」であって viewport ではない。
+		* ImGui の DisplaySize と draw data はコンテキストに 1 組しかないので、別の窓へ描くには
+		* 別コンテキストが要る。逆に、1 つの窓に複数の viewport を並べる経路(ViewportDrawItem)は
+		* 1 コンテキストのままでよく、項目の矩形へ ImGui ウィンドウを置けば足りる。
+		*
+		* フォントのバイト列だけはコンテキスト間で共有する(ImGuiRenderer の SharedFontFileData)。
+		* アトラスは共有しない — ImTextureData を共有すると複数バックエンドが同じテクスチャの
+		* 生成要求を奪い合う。動的ラスタライズなので各アトラスは実要求分しか持たず小さい。
+		*/
+		struct WindowImGui final
+		{
+			ImGuiContext* context{ nullptr };
+			std::unique_ptr<ImGuiRenderer> renderer{};
+			ImGuiWindowDraw draw{ nullptr };  // その窓で呼ぶ描画フック(null = 何も描かない)
+			void* drawUser{ nullptr };
+		};
+		std::unordered_map<UiWindow*, WindowImGui> _windowImGui{};
 		std::unique_ptr<ConsoleWindow> _console{};
 		std::unique_ptr<RenderGraphDebugWindow> _renderGraphDebug{}; // rendergraph.debug の introspection パネル
 		ViewportContextRegistry* _viewportRegistry{ nullptr };   // 描画対象の解決元(所有しない)

@@ -164,12 +164,26 @@ namespace Zen
             return new[] { defaultTarget };
         }
 
+        // メモリバックエンド(Zen.CommonProject の [Configure(MemoryAllocator.*)] が ZEN_MEMORY_BACKEND_* を定義):
+        //   - Debug/Profile/Retail = Mimalloc(Engine/Thirdparty/mimalloc の静的 lib。Core の Memory::Backend だけがリンクする)
+        //   - Asan                 = System(mi_malloc 経由の確保は ASan の計装(redzone)を受けないため、検出力を落とさない)
+        // 同じ Optimization に両方は生成しない(構成名は Optimization だけで決まるため衝突する)。
         public static CommonTarget[] GetWin64Targets()
         {
             var defaultTarget = new CommonTarget(
                 Platform.win64,
                 DevEnv.vs2026,
-                Optimization.Debug | Optimization.Profile | Optimization.Retail | Optimization.Asan,
+                Optimization.Debug | Optimization.Profile | Optimization.Retail,
+                Blob.NoBlob,
+                BuildSystem.MSBuild,
+                GraphicAPI.DirectX12,
+                MemoryAllocator.Mimalloc
+            );
+
+            var asanTarget = new CommonTarget(
+                Platform.win64,
+                DevEnv.vs2026,
+                Optimization.Asan,
                 Blob.NoBlob,
                 BuildSystem.MSBuild,
                 GraphicAPI.DirectX12,
@@ -183,7 +197,7 @@ namespace Zen
             //);
 
             //return new[] { defaultTarget, fastBuildTarget };
-            return new[] { defaultTarget };
+            return new[] { defaultTarget, asanTarget };
         }
 
         public static CommonTarget[] GetWin64HostToolTargets()
@@ -191,6 +205,7 @@ namespace Zen
             // ホストツール(ZenTools 等)は Debug 構成のみ。ツールは構成非依存なので Debug 一本で十分
             // (BC7 は bc7e prebuilt = Debug:/MTd, Release:/MT でエンジンの静的CRTと一致。旧 bc7enc /MD
             //  による RuntimeLibrary 不一致(LNK2038)は解消済み。将来 Release 構成を足すことも可能)。
+            // MemoryAllocator は GetWin64Targets の Debug と一致させる(ツールは Core の Debug 構成に依存するため)。
             var defaultTarget = new CommonTarget(
                 Platform.win64,
                 DevEnv.vs2026,
@@ -198,7 +213,7 @@ namespace Zen
                 Blob.NoBlob,
                 BuildSystem.MSBuild,
                 GraphicAPI.DirectX12,
-                MemoryAllocator.System
+                MemoryAllocator.Mimalloc
             );
 
             return new[] { defaultTarget };

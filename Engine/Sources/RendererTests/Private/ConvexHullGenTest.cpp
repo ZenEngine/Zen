@@ -42,6 +42,31 @@ namespace zen
 				/ L"Zen-MeshCookHost.dll";
 		}
 
+		/**
+		* tools の cooker DLL をロードする(**プロセス内で 1 回だけ。解放しない**)。
+		*
+		* - `LOAD_WITH_ALTERED_SEARCH_PATH` が必須。この DLL は同じ tools ディレクトリの
+		*   Zen-Core.dll / Zen-Asset.dll に依存するが、素の LoadLibrary は依存の探索に
+		*   「呼び出し側 exe のディレクトリ」を使う。テスト exe は binaries/win64/<config>/ にあり、
+		*   モノリシック構成でこれらの DLL を持たないため ERROR_MOD_NOT_FOUND(126)で失敗する。
+		*   このフラグなら **DLL 自身のディレクトリ** が探索に使われる。
+		* - **FreeLibrary してはいけない**。アンロードはローダーロックを保持したまま Zen-Core.dll の
+		*   DllMain(PROCESS_DETACH)→ CRT の atexit → Tracy プロファイラのデストラクタへ入り、
+		*   ワーカースレッドの join を待つ。そのスレッドは起動途中(LdrpInitializeThread)で
+		*   同じローダーロックを待っているため、確実にデッドロックする(cdb で確認済み)。
+		*   テストプロセスの寿命ぶん載せたままにするのが正しい(意図的なリーク)。
+		*/
+		HMODULE MeshCookHostModule()
+		{
+			static const HMODULE module{ [] {
+				const std::filesystem::path dllPath{ MeshCookHostDllPath() };
+				return std::filesystem::exists(dllPath)
+					? LoadLibraryExW(dllPath.wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)
+					: nullptr;
+			}() };
+			return module;
+		}
+
 		/** 面法線で頂点複製された立方体(24 頂点/12 三角形)。ウェルドで 8 点に戻る=非多様体化の再現。 */
 		RenderMeshData MakeCubeMesh(float half)
 		{
@@ -88,10 +113,9 @@ namespace zen
 
 	TEST(ConvexHullGenTest, GeneratesHullForCubeSourceAsset)
 	{
-		const std::filesystem::path dllPath{ MeshCookHostDllPath() };
-		if (!std::filesystem::exists(dllPath))
+		if (!std::filesystem::exists(MeshCookHostDllPath()))
 		{
-			GTEST_SKIP() << "Zen-MeshCookHost.dll 未ビルド: " << dllPath.string();
+			GTEST_SKIP() << "Zen-MeshCookHost.dll 未ビルド: " << MeshCookHostDllPath().string();
 		}
 
 		// source .znasset(payload 空・bulk[0]=ZMGI)を仮組みする(C# importer の出力と同じ形)。
@@ -106,7 +130,7 @@ namespace zen
 		const Span<const std::byte> bulk[]{ Span<const std::byte>{ blob } };
 		ASSERT_TRUE(SaveAssetFile(path.c_str(), header, {}, bulk));
 
-		HMODULE dll{ LoadLibraryW(dllPath.wstring().c_str()) };
+		const HMODULE dll{ MeshCookHostModule() };
 		ASSERT_NE(dll, nullptr);
 		const auto generate{ reinterpret_cast<GenerateConvexHullsFn>(
 			GetProcAddress(dll, "ZenGenerateConvexHulls")) };
@@ -150,17 +174,15 @@ namespace zen
 		}
 		free(&set);
 		EXPECT_EQ(set.points, nullptr);
-		FreeLibrary(dll);
 	}
 
 	// SingleHull(即席モード): CoACD 非経由で全頂点の単一凸包を Jolt ビルダーで作る。ミリ秒級・
 	// 大多数の小物の既定モード。キューブは 8 点 1 ハルになる。
 	TEST(ConvexHullGenTest, SingleHullModeIsInstantAndExact)
 	{
-		const std::filesystem::path dllPath{ MeshCookHostDllPath() };
-		if (!std::filesystem::exists(dllPath))
+		if (!std::filesystem::exists(MeshCookHostDllPath()))
 		{
-			GTEST_SKIP() << "Zen-MeshCookHost.dll 未ビルド: " << dllPath.string();
+			GTEST_SKIP() << "Zen-MeshCookHost.dll 未ビルド: " << MeshCookHostDllPath().string();
 		}
 		const RenderMeshData cube{ MakeCubeMesh(1.0f) };
 		const std::vector<std::byte> blob{ BuildImportedMeshGeometry(cube) };
@@ -173,7 +195,7 @@ namespace zen
 		const Span<const std::byte> bulk[]{ Span<const std::byte>{ blob } };
 		ASSERT_TRUE(SaveAssetFile(path.c_str(), header, {}, bulk));
 
-		HMODULE dll{ LoadLibraryW(dllPath.wstring().c_str()) };
+		const HMODULE dll{ MeshCookHostModule() };
 		ASSERT_NE(dll, nullptr);
 		const auto generate{ reinterpret_cast<GenerateConvexHullsFn>(
 			GetProcAddress(dll, "ZenGenerateConvexHulls")) };
@@ -190,17 +212,15 @@ namespace zen
 		EXPECT_EQ(set.pointCount, 8u); // キューブの凸包=角 8 点ぴったり
 		EXPECT_GT(set.indexCount, 0u);
 		free(&set);
-		FreeLibrary(dll);
 	}
 
 	// 非多様体(開いた一枚板)= ゲームメッシュの通常形。openvdb 前処理入りビルドの受け入れテスト:
 	// preprocess "auto" がボクセル化→水密再構築してから分解するため、拒否(rc=5)ではなく成功する。
 	TEST(ConvexHullGenTest, OpenPlateSucceedsViaManifoldPreprocess)
 	{
-		const std::filesystem::path dllPath{ MeshCookHostDllPath() };
-		if (!std::filesystem::exists(dllPath))
+		if (!std::filesystem::exists(MeshCookHostDllPath()))
 		{
-			GTEST_SKIP() << "Zen-MeshCookHost.dll 未ビルド: " << dllPath.string();
+			GTEST_SKIP() << "Zen-MeshCookHost.dll 未ビルド: " << MeshCookHostDllPath().string();
 		}
 
 		RenderMeshData plate{};
@@ -224,7 +244,7 @@ namespace zen
 		const Span<const std::byte> bulk[]{ Span<const std::byte>{ blob } };
 		ASSERT_TRUE(SaveAssetFile(path.c_str(), header, {}, bulk));
 
-		HMODULE dll{ LoadLibraryW(dllPath.wstring().c_str()) };
+		const HMODULE dll{ MeshCookHostModule() };
 		ASSERT_NE(dll, nullptr);
 		const auto generate{ reinterpret_cast<GenerateConvexHullsFn>(
 			GetProcAddress(dll, "ZenGenerateConvexHulls")) };
@@ -240,6 +260,5 @@ namespace zen
 		EXPECT_GE(set.hullCount, 1u);
 		EXPECT_GT(set.pointCount, 0u);
 		free(&set);
-		FreeLibrary(dll);
 	}
 }

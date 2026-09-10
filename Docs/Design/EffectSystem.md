@@ -123,6 +123,9 @@ void       Stop(VfxHandle h, VfxStopMode mode);              // Kill / CompleteA
 - **画面構成**: 左=エミッタ列+ステージ別**スタックパネル**(モジュールの追加/並べ替え/有効化)、
   中=プレビュー、右=選択モジュールの PropertyGrid(ConfigReflector 系再利用)。
   グラフモジュール編集(M2)はマテリアルエディタ同様 Nodify を別タブで。
+- **Color over Life 等のランプ**: `ZenEditor.Controls` の `ColorGradientEditor`(帯 = `ColorGradientRamp`、
+  モデル = `ColorGradient`: 色(RGB)/不透明度(A)の独立ストップ列・線形/ステップ・Snapshot/Restore で Undo)。
+  cook 時は CurveSet(Color)へ写像(R/G/B は色ストップの位置を共有キー、A は不透明度ストップ)。
 - **プレビュー**: PreviewSessionSubsystem + RenderViewSettings(mesh preview と同形)。
   再生/一時停止/再始動+シミュレーション時刻スクラブは「再始動+早送り」で近似
   (決定論スクラブは追わない)。

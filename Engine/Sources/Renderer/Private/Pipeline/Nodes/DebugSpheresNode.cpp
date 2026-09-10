@@ -5,7 +5,7 @@
 #include "RayTracingNode.h"
 #include "SkyNode.h"
 
-#include "../../RayTracing/ProbeBakePass.h"
+#include "../../RayTracing/GiProbeVolume.h"
 #include <Passes/DebugLightingSpheres.PsDebugLightingSpheres.g.h>
 
 #include <ZnRenderer/Pipeline/RenderPipelineContext.h>
@@ -26,9 +26,17 @@
 #include <cstring>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/PsoCache.h>
+#include <ZnRenderer/LightUnits.h>   // ExposureFromEv100 / PhysicalEv100ToMeasurement
+#include <ZnRenderer/RenderViewState.h>
+#include <ZnCore/Logging/Log.h>
 
 namespace zen
 {
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogDebugSpheres, Info, All);
+	}
+
 	void DebugSpheresNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		builder.Phase(RenderPhase::AfterTransparents, 0)
@@ -64,7 +72,7 @@ namespace zen
 		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };
 		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };
 		const RGTextureHandle sceneDepthIn{ ctx.Read<SceneDepthProduct>() };
-		ProbeBakePass* const probeBakePass{ OptionalProduct<ProbeBakeProduct>(ctx).pass };
+		GiProbeVolume* const probeVolume{ OptionalProduct<ProbeBakeProduct>(ctx).volume };
 
 		RenderGraph& graph{ ctx.graph };
 		const RenderScene* const scene{ ctx.scene };
@@ -78,10 +86,32 @@ namespace zen
 
 		// ---- プローブ格子のデバッグ球(r.GI.ShowProbes): 焼かれた SH がそのまま見える。 ----
 		// HDR ラスタなので TAA より前(TAA/Bloom 出力は RTV 無し)。遮蔽は深度 SRV の手動比較。
-		if (!pathTracerActive && GCVarGiShowProbes.Get() != 0 && scene != nullptr && _device.SupportsRayTracing())
+		if (GCVarGiShowProbes.Get() != 0)
 		{
-			sceneColor = probeBakePass->AddDebugSpheresPass(graph, sceneColor, sceneDepth, view);
+			if (!pathTracerActive && probeVolume != nullptr && _device.SupportsRayTracing())
+			{
+				// 無効マーカーを表示基準で描くための露出。**パスは積まない**(自動露出は後段の
+				// PostProcess が積む。ここで ResolveExposure を呼ぶと適応が 1 フレームに 2 回進む)ので、
+				// 常駐の状態バッファを直接読む = 1 フレーム前の値。Manual view はその設定値を渡す。
+				const ExposureSettings exposureSettings{ view.Settings().exposure };
+				const float manualExposure{ exposureSettings.mode == ExposureMode::Manual
+					? ExposureFromEv100(PhysicalEv100ToMeasurement(exposureSettings.manualEV100)) : 1.0f };
+				const uint32_t exposureStateSrv{ ctx.state.autoExposure.exposure.IsValid()
+					? _device.GetSrvIndex(ctx.state.autoExposure.exposure) : rhi::InvalidBindlessIndex };
+				sceneColor = probeVolume->AddDebugSpheresPass(graph, sceneColor, sceneDepth, view,
+					exposureStateSrv, manualExposure);
 			}
+			else if (!_showProbesSkipLogged)
+			{
+				// この view ではノードの前提が揃っていない。黙って描かないと原因が追えないので 1 回だけ出す。
+				_showProbesSkipLogged = true;
+				ZEN_LOG(LogDebugSpheres, Warning,
+					u8"[GI] r.GI.ShowProbes: この view では描けません(パストレーサ={Pt} ボリューム={Volume}"
+					u8" レイトレ対応={Rt})",
+					pathTracerActive ? 1 : 0, probeVolume != nullptr ? 1 : 0,
+					_device.SupportsRayTracing() ? 1 : 0);
+			}
+		}
 
 		// ---- ライティング参照スフィア(r.DebugLightingSpheres): カメラ前に IBL 応答の球を並べる。 ----
 		// ※ TAA より前に置くこと: TAA/Bloom の出力はコンピュート出力(RenderTarget 用途なし=RTV 無し)なので

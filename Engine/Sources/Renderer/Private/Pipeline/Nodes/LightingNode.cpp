@@ -12,7 +12,7 @@
 #include "../../Lighting/SubsurfaceScatteringPass.h"
 #include "../../Shadow/CascadedShadowRenderer.h"
 #include "../../Shadow/LocalShadowRenderer.h"
-#include "../../RayTracing/ProbeBakePass.h"
+#include "../../RayTracing/GiProbeVolume.h"
 #include "../../Sky/VolumetricCloudsPass.h"
 
 #include <ZnRenderer/Pipeline/RenderPipelineContext.h>
@@ -79,7 +79,7 @@ namespace zen
 		const ShadowMapsProduct::Type& shadowMaps{ ctx.Read<ShadowMapsProduct>() };
 		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };
 		const CloudShadowMapOutput cloudShadowProduct{ OptionalProduct<CloudShadowProduct>(ctx) };
-		ProbeBakePass* const probeBakePass{ OptionalProduct<ProbeBakeProduct>(ctx).pass };
+		GiProbeVolume* const probeVolume{ OptionalProduct<ProbeBakeProduct>(ctx).volume };
 		CascadedShadowRenderer* const shadowRenderer{ shadowMaps.csmRenderer };
 		LocalShadowRenderer* const localShadowRenderer{ shadowMaps.localRenderer };
 
@@ -125,7 +125,7 @@ namespace zen
 		ctx.Write<ClusterGridProduct>(clusterGrid); // 水パスも同じ froxel リストでローカルライトを引く
 
 		// ---- 適応プローブボリューム GI(gi.bakevolume): 完了時のみライティングへ供給(ベイク中は空 SH のまま)。 ----
-		const ProbeVolumeLightingParams probeParams{ MakeProbeVolumeLightingParams(*probeBakePass) };
+		const ProbeVolumeLightingParams probeParams{ MakeProbeVolumeLightingParams(probeVolume) };
 
 		struct LightingPassData
 		{

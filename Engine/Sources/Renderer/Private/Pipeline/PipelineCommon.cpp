@@ -1,7 +1,7 @@
 #include "PipelineCommon.h"
 #include "../Shadow/CascadedShadowRenderer.h"
 #include "../Shadow/LocalShadowRenderer.h"
-#include "../RayTracing/ProbeBakePass.h"
+#include "../RayTracing/GiProbeVolume.h"
 #include "../Debug/DebugViewPass.h" // DebugViewMode
 #include <ZnRenderCore/RenderView.h>
 #include <ZnCore/Math/Vector4.h>
@@ -14,7 +14,9 @@ namespace zen
 	CVarFloat GCVarExposureCompensation(u8"r.AutoExposure.Compensation", 0.0f,
 		u8"露出補正(EV。+で明るく)。シーンごとの見た目チューニング用");
 	CVarInt GCVarSkyLight(u8"r.SkyLight", 1, u8"スカイライト(空からのIBL): 0=Off 1=On");
-	CVarInt GCVarSsaoQuality(u8"r.SSAO.Quality", 3, u8"SSAO: 0=Off 1=Low 2=Medium 3=High 4=Ultra");
+	CVarInt GCVarSsaoQuality(u8"r.SSAO.Quality", 2, // 既定 Medium(2 スライス×2 ステップ)。High はフル解像度だと
+		// 3K で 2.4ms・遅延ライティングの 1.8 倍を食っていた(2026-09-09 実測)。
+		u8"SSAO: 0=Off 1=Low 2=Medium 3=High 4=Ultra");
 	CVarInt GCVarSsr(u8"r.SSR", 1, u8"Screen-Space Reflections: 0=Off 1=On");
 	CVarInt GCVarDecal(u8"r.Decal", 1, u8"G-Buffer デカール: 0=Off 1=On");
 	CVarInt GCVarSss(u8"r.SSS", 1, u8"肌のサブサーフェス散乱: 0=Off 1=On");
@@ -195,13 +197,14 @@ namespace zen
 	}
 
 
-	ProbeVolumeLightingParams MakeProbeVolumeLightingParams(const ProbeBakePass& bake)
+	ProbeVolumeLightingParams MakeProbeVolumeLightingParams(const GiProbeVolume* const volume)
 	{
 		ProbeVolumeLightingParams params{};
-		if (!bake.VolumeSampleReady())
+		if (volume == nullptr || !volume->VolumeSampleReady())
 		{
-			return params; // 完了時のみライティングへ供給(ベイク中は空 SH のまま)
+			return params; // シーン無し / 完了前は供給しない(ベイク中は空 SH のまま)
 		}
+		const GiProbeVolume& bake{ *volume };
 		params.indexGridSrv = bake.IndexGridSrv();
 		params.indexGridOffset = bake.IndexGridOffsetBytes();
 		params.brickMetaSrv = bake.BrickMetaSrv();

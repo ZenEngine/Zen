@@ -1,4 +1,5 @@
-﻿// ボリューメトリック雲 "Skies" の描画パス(Nubis Evolved 2022 準拠。Nubis³ 2023 のサンプラ改良込み)。
+﻿import ZnShaders.VolumetricClouds.CloudMath;
+// ボリューメトリック雲 "Skies" の描画パス(Nubis Evolved 2022 準拠。Nubis³ 2023 のサンプラ改良込み)。
 // フルスクリーン三角形で深度を読み、雲層(球殻)をレイマーチして float4(輝度, 1-透過率) を出力する。
 //
 // レイマーチ(2022 p38-41):
@@ -108,11 +109,77 @@ bool SampleSunGrid(VolumetricCloudsConstants c, float3 posKm, out float2 summed)
     {
         return false; // 縁は明示サンプルで(クランプ外挿を避ける)
     }
-    const float altitude = length(posKm) - c.bottomRadiusKm;
-    const float z = saturate((altitude - c.sunGridMinZKm) / max(c.sunGridMaxZKm - c.sunGridMinZKm, 0.001));
+    const float z = CloudGridAltitudeUv(posKm, c.bottomRadiusKm, c.sunGridMinZKm, c.sunGridMaxZKm);
+    if (z < 0.0 || z > 1.0) { return false; }
     Texture3D<float4> grid = (DescriptorHandle<Texture3D<float4>>)c.sunGridIndex;
     summed = grid.SampleLevel(gSkyLinearClampSampler, float3(xy, z), 0.0).rg;
     return true;
+}
+
+// LOD は **経路上の位置**(区間に対する割合)の関数。サンプル番号にすると、点数を変えたときに読む
+// ノイズの mip まで変わり、密度場そのものが別物になる = 点数を減らした軽量版も、点数を増やした
+// 収束参照も成立しなくなる。端の値は従来(太陽 24 点で 4.45 / 天頂 4 点で 1.75)と一致させてある。
+static const float kLightLodBase = 1.0;
+static const float kLightLodSunSlope = 3.45;     // 1.0 + 0.15 × 23
+static const float kLightLodAmbientSlope = 0.75; // 1.0 + 0.25 × 3
+
+// 末尾積分の点数予算。斜光路(tExit)が長いほど増やす。cheap = 2015 p86 の軽量ライトマーチ(alpha > 0.3)。
+// **点数は品質ノブでしかない**: 区間は等比重みの正規化で、LOD は経路割合で決まるので点数に依存しない。
+// 軽量側の幅(4〜12 / 天頂 2)は暫定値。alpha 0.3 でも透過率は 0.7 残るので、画質影響は実測で確認すること。
+uint CloudLightTailSteps(float tExitKm, bool ambient, bool cheap)
+{
+    if (ambient) { return cheap ? 2u : 4u; }
+    return cheap ? uint(clamp(ceil(tExitKm), 4.0, 12.0)) : uint(clamp(ceil(tExitKm), 8.0, 24.0));
+}
+
+// グリッド生成と範囲外フォールバックで同じ光学的深さを積分する。
+// 積分区間・LOD・距離上限を共有し、カメラ距離で照明の定義を変えない。点数だけが品質ノブ。
+// 等比(1.25)の重みは合計が tExit になるよう正規化するので、点数を変えても区間は保たれる。
+float IntegrateCloudLight(VolumetricCloudsConstants c, CloudTextures tex, float3 posKm, bool ambient, bool cheap,
+    uint stepsOverride)
+{
+    const float3 direction = ambient ? normalize(posKm) : c.sunDirection;
+    const float tTop = RaySphere(posKm, direction, c.bottomRadiusKm + c.layerMaxKm).y;
+    const float tBottom = RaySphere(posKm, direction, c.bottomRadiusKm + c.layerMinKm).x;
+    const float tExit = clamp(tBottom > 0.0 ? min(tTop, tBottom) : tTop, 0.0, 130.0);
+    const uint n = stepsOverride > 0u ? stepsOverride : CloudLightTailSteps(tExit, ambient, cheap);
+    const float growth = ambient ? 1.0 : 1.25;
+    const float lodSlope = ambient ? kLightLodAmbientSlope : kLightLodSunSlope;
+    float total = 0.0;
+    float weight = 1.0;
+    for (uint i = 0u; i < n; ++i) { total += weight; weight *= growth; }
+    float stepKm = tExit / total;
+    float tKm = 0.0;
+    float od = 0.0;
+    for (uint i = 0u; i < n; ++i)
+    {
+        CloudSample sample;
+        const float midKm = tKm + 0.5 * stepKm;
+        const float3 p = posKm + direction * midKm;
+        const float lod = kLightLodBase + lodSlope * saturate(midKm / max(tExit, 1.0e-4));
+        od += DensityAtLod(c, tex, p, 4.0, lod, sample) * c.extinction * stepKm;
+        tKm += stepKm;
+        stepKm *= growth;
+    }
+    return od;
+}
+
+
+
+float CloudGridBlendWeight(VolumetricCloudsConstants c, float3 posKm)
+{
+    const float2 xy = (posKm.xy - c.sunGridOriginKm.xy) / max(c.sunGridExtentKm, 0.001) + 0.5;
+    return CloudGridEdgeWeight(xy);
+}
+
+float CloudLightTail(VolumetricCloudsConstants c, CloudTextures tex, float3 posKm, bool ambient, bool cheap)
+{
+    float2 grid;
+    const bool valid = SampleSunGrid(c, posKm, grid);
+    const float weight = valid ? CloudGridBlendWeight(c, posKm) : 0.0;
+    const float cached = ambient ? grid.g : grid.r;
+    if (weight >= 1.0) { return cached; }
+    return lerp(IntegrateCloudLight(c, tex, posKm, ambient, cheap, 0u), cached, weight);
 }
 
 // 太陽方向の密度和(2022 p41: 256m / 10 サンプル、間隔は距離で拡大、noise 込み)。
@@ -142,11 +209,7 @@ float SumSunDensity(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, 
     {
         if (i == 2u)
         {
-            float2 gridSummed;
-            if (SampleSunGrid(c, posKm + c.sunDirection * tKm, gridSummed))
-            {
-                return summed + gridSummed.r; // 残りの区間はグリッド(層の上端まで積分済み)
-            }
+            return summed + CloudLightTail(c, t, posKm + c.sunDirection * tKm, false, cheap);
         }
         const float3 samplePos = posKm + c.sunDirection * (tKm + stepKm * 0.5);
         CloudSample s;
@@ -155,21 +218,13 @@ float SumSunDensity(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, 
         tKm += stepKm;
         stepKm *= growth;
     }
-    return summed;
+    return summed + CloudLightTail(c, t, posKm + c.sunDirection * tKm, false, cheap);
 }
 
-// 天頂方向の密度和(2023 p144 の summed_ambient_density。1 サンプル)。
-float SumAmbientDensity(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, float distanceKm)
+// 天頂方向の光学的深さ。グリッド内外で同じ層上端まで積分する。
+float SumAmbientDensity(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, bool cheap)
 {
-    float2 gridSummed;
-    if (SampleSunGrid(c, posKm, gridSummed))
-    {
-        return gridSummed.g; // 2023 p144: 天頂方向の summed density もグリッドから
-    }
-    const float3 up = posKm / max(length(posKm), 1.0e-3);
-    CloudSample s;
-    const float d = DensityAt(c, t, posKm + up * 0.2, distanceKm, s);
-    return d * c.extinction * 0.4;
+    return CloudLightTail(c, t, posKm, true, cheap);
 }
 
 // 位相: 2 ローブ HG(前方 0.7 / 後方 -0.2 を lerp。Frostbite 2016 / three-geospatial と同型)。
@@ -234,7 +289,7 @@ CloudLightEnergy EvaluateLightEnergy(VolumetricCloudsConstants c, CloudTextures 
     // (消散係数を掛けない)なので、本実装の光学的深さ(density × 85/km × 0.4km ≈ 17)をそのまま入れると
     // 雲底の環境光が 0 になり、太陽が真上でも底が真っ黒になる。ambientOcclusionScale で資料のスケールへ寄せる。
     e.ambient = pow(saturate(1.0 - s.dimensionalProfile), 0.5)
-        * exp(-SumAmbientDensity(c, t, posKm, distanceKm) * c.ambientOcclusionScale);
+        * exp(-SumAmbientDensity(c, t, posKm, cheapLight) * c.ambientOcclusionScale);
     return e;
 }
 
@@ -512,7 +567,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
             break;
         }
         const float fineStepKm = max(0.003 + (0.06 * min(t, 16.384)) / 16.384, minStepKm);
-        const float stepKm = fine ? fineStepKm : fineStepKm * kCoarseScale;
+        const float stepKm = CloudMarchStepKm(fine ? fineStepKm : fineStepKm * kCoarseScale, tEnd - t);
         const float sampleT = min(t + stepKm * jitter, tEnd);
         const float3 posKm = origin + dir * sampleT;
 
@@ -562,7 +617,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
                 // 積分(2022 p61)。sampled_density はステップ長で正規化した不透明度(逸脱: 可変ステップのため)。
                 // front-to-back: 可視量は「このサンプルまでの」透過率 (1 - absorption) で決まる。更新後の値を
                 // 使うと不透明度 1 のサンプルの寄与が 0 になり(遠景の大きいステップで顕著)エネルギーが消える。
-                const float sampleOpacity = 1.0 - exp(-density * c.extinction * stepKm);
+                const float sampleOpacity = CloudStepOpacity(density, c.extinction, stepKm);
                 const float visible = sampleOpacity * (1.0 - absorption);
                 absorption += visible;
                 directRadiance += e.direct * sunColorAt * visible;
@@ -716,51 +771,12 @@ void CsCloudSunDensityGrid(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
     const float altitude = c.layerMinKm + (float(z) + 0.5) / float(resZ) * (c.layerMaxKm - c.layerMinKm);
     const float2 xy = pc.sunGridWriteOriginKm.xy + ((float2(dispatchThreadId.xy) + 0.5) / float(res) - 0.5) * pc.sunGridWriteExtentKm;
-    // XY は平面近似(±12km で球面との高度差 ≈ 11m。ライティング用途では無視できる)。
-    const float3 posKm = float3(xy, c.bottomRadiusKm + altitude);
+    // 読み側は球面高度。原点から離れても同じ高度のボクセルを生成する。
+    const float3 posKm = CloudGridPositionKm(xy, c.bottomRadiusKm, altitude);
     const CloudTextures tex = LoadCloudTextures(c);
-    const float mipDistanceKm = 4.0; // 中距離相当の LOD(表面のディテールは明示 2 サンプルが担う)
-
-    float sunOd = 0.0;
-    {
-        {
-            // 層を出るまで: 上端シェルへの出口か、太陽が低くて下端シェルへ潜る場合はその手前まで(それより先は雲なし)。
-            // 以前は仰角 1.15° 未満で積分を 0 にし、かつ 20km で打ち切っていたため、日の出/日没付近で雲が
-            // 明るすぎ・境界で光が跳ねていた。地平線下の太陽は主パスの earthShadow が別途落とす。
-            const float tTop = RaySphere(posKm, c.sunDirection, c.bottomRadiusKm + c.layerMaxKm).y;
-            const float tBottom = RaySphere(posKm, c.sunDirection, c.bottomRadiusKm + c.layerMinKm).x;
-            // 上限 130km: 層厚 4km・仰角 2° で出口 ≈ 115km(60km だと仰角 4° 未満で積分が途中で切れ、日没の雲が明るすぎる)。
-            const float tExit = clamp((tBottom > 0.0) ? min(tTop, tBottom) : tTop, 0.0, 130.0);
-            const uint kSteps = 24u;
-            const float growth = 1.25;
-            float total = 0.0;
-            float wgt = 1.0;
-            for (uint k = 0u; k < kSteps; ++k) { total += wgt; wgt *= growth; }
-            float stepKm = tExit / total;
-            float tKm = 0.0;
-            for (uint i = 0u; i < kSteps; ++i)
-            {
-                CloudSample s;
-                const float3 p = posKm + c.sunDirection * (tKm + 0.5 * stepKm);
-                sunOd += DensityAtLod(c, tex, p, mipDistanceKm, 1.0 + 0.15 * float(i), s) * c.extinction * stepKm;
-                tKm += stepKm;
-                stepKm *= growth;
-            }
-        }
-    }
-    float skyOd = 0.0;
-    {
-        const float3 up = posKm / max(length(posKm), 1.0e-3);
-        const float tExit = max(c.layerMaxKm - altitude, 0.0);
-        const uint kSteps = 6u;
-        const float stepKm = tExit / float(kSteps);
-        for (uint i = 0u; i < kSteps; ++i)
-        {
-            CloudSample s;
-            const float3 p = posKm + up * ((float(i) + 0.5) * stepKm);
-            skyOd += DensityAtLod(c, tex, p, mipDistanceKm, 1.0 + 0.25 * float(i), s) * c.extinction * stepKm;
-        }
-    }
+    // 焼き込みは常に高品質側(cheap なし)。可視サンプルの軽量経路とは点数だけが違う。
+    const float sunOd = IntegrateCloudLight(c, tex, posKm, false, false, 0u);
+    const float skyOd = IntegrateCloudLight(c, tex, posKm, true, false, 0u);
     RWTexture3D<float4> output = (DescriptorHandle<RWTexture3D<float4>>)pc.sunGridUavIndex;
     output[uint3(dispatchThreadId.xy, z)] = float4(sunOd, skyOd, 0.0, 0.0);
 }

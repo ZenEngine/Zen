@@ -32,6 +32,7 @@ namespace zen
 	class IRenderFeature;
 	class MaterialSystem;
 	class MaterialShaderCache;
+	class GiProbeVolume;
 	class MeshletScene;
 	class RenderSystem;
 
@@ -93,6 +94,14 @@ namespace zen
 		[[nodiscard]] RayTracingScene& GetRayTracingScene() const noexcept { return *_rayTracing; }
 
 		/**
+		* 適応プローブボリューム GI(gi.bakevolume)。**焼いた結果はレベルのデータ**なので view ではなく
+		* scene が持つ = 同じシーンを描く全 view が 1 つのボリュームを共有し、パイプラインを作り直しても残る。
+		* 駆動(要求の取り込み/フレームデータ公開/ベイクの積み込み)は RayTracingNode::PrepareScene が
+		* エンジンフレーム 1 回で行う。
+		*/
+		[[nodiscard]] GiProbeVolume& GetGiProbeVolume() const noexcept { return *_giProbeVolume; }
+
+		/**
 		* メッシュレット GPU シーン(VisBuffer 経路のインスタンス/スロットバッファ)。MeshFeature の保持
 		* インスタンスから毎フレーム再構築する**シーン寿命**のデータ(パイプラインは view 共有のため持たない)。
 		*/
@@ -107,6 +116,14 @@ namespace zen
 		*/
 		void SetVolumetricCloudsEnabled(const bool enabled) noexcept { _volumetricCloudsEnabled = enabled; }
 		[[nodiscard]] bool VolumetricCloudsEnabled() const noexcept { return _volumetricCloudsEnabled; }
+
+		/**
+		* コンソールのベイク要求(gi.bakevolume)をこのシーンが受けるか(既定 true)。
+		* プレビュー/サムネイルのシーンは false = アセットを見るための軽量シーンなので、レベルに向けた
+		* ベイクを横取りしない(要求は世代カウンタなのでシーンごとに独立に取り込まれる)。
+		*/
+		void SetGiProbeBakeEnabled(const bool enabled) noexcept { _giProbeBakeEnabled = enabled; }
+		[[nodiscard]] bool GiProbeBakeEnabled() const noexcept { return _giProbeBakeEnabled; }
 
 		/** マテリアルシェーダの PSO キャッシュ(RenderSystem 所有・非所有参照)。結線層が PSO を解決する口。 */
 		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() const noexcept { return _materialShaders; }
@@ -209,6 +226,7 @@ namespace zen
 		}
 
 		bool _volumetricCloudsEnabled{ true };
+		bool _giProbeBakeEnabled{ true }; // gi.bakevolume の対象(プレビュー系シーンは false)
 		mutable uint64_t _preparedFrame{ 0 }; // TryBeginFramePrepare(最後に PrepareScene したフレーム+1)
 		std::unique_ptr<MeshFeature> _meshFeature;
 		std::unique_ptr<SkinningFeature> _skinning; // コンピュートスキニング(pre-skinning cache)
@@ -226,6 +244,7 @@ namespace zen
 		std::unique_ptr<DecalFeature> _decals;
 		std::unique_ptr<EditorIconFeature> _editorIcons; // エディタ開発アイコン(ビルボード)
 		std::unique_ptr<RayTracingScene> _rayTracing;
+		std::unique_ptr<GiProbeVolume> _giProbeVolume; // 適応プローブボリューム GI(ベイク結果 = シーンのデータ)
 		std::unique_ptr<MeshletScene> _meshletScene;
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
 		std::unordered_map<uint32_t, void*> _featureByKey{}; // 型キー → feature(組み込み+拡張。非所有ビュー)

@@ -35,7 +35,8 @@ namespace zen
 		DecalPass& operator=(const DecalPass&) = delete;
 
 		/** デカール群を G-Buffer へ合成するパス群を積む(可視デカール 0 個なら no-op)。 */
-		void AddPass(RenderGraph& graph, const GBufferOutput& gbuffer, RenderView& view, DecalFeature& decals);
+		void AddPass(RenderGraph& graph, const GBufferOutput& gbuffer, RenderView& view, DecalFeature& decals,
+			uint64_t frameIndex);
 
 	private:
 		rhi::Device& _device;

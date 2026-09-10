@@ -40,6 +40,10 @@ namespace Zen
             conf.AddPrivateDependency<InputProject>(target);
             // PreviewViewportSession が第 2 OS ウィンドウ(UiWindow/UiApplication の per-window 描画経路)を持つ。
             conf.AddPrivateDependency<UiProject>(target);
+            // プレビュー窓の統計オーバーレイを ImGui で描く(UiRenderer::SetWindowImGuiDraw)。
+            // ImGui を Ui の外で使う最初の箇所。将来 ImGui をプラグインへ切り出すときは、
+            // この依存が「デバッグ UI へ依存しているモジュール」の目印になる。
+            conf.AddPrivateDependency<ImGuiProject>(target);
             // viewport.screenshot の PNG エンコード(stb_image_write。実装は Ui モジュール、ここは宣言のみ)。
             conf.AddPrivateDependency<StbProject>(target);
             // MaterialPreviewController がプレビュー球を手続き生成して .znasset 化する(RenderMeshData/WriteMeshAssetFile)。

@@ -115,14 +115,20 @@ namespace zen
 		* 毎フレーム先頭に呼ぶ: 解像度 CVar の反映(変更時は全リソース再生成+全プローブ再キャプチャ)+
 		* captured → ready の 1 フレーム遅延ラッチ + ready プローブの GPU レコード配列(サイズ降順)を
 		* 再構築して upload する。影響範囲の可視化は WorldDebugVisualizer(Engine)の責務。
+		*
+		* frameIndex = device のフレーム番号(view ローカルの番号は viewport ごとに進むので使わないこと)。
+		* 同じフレームで 2 回目以降の呼び出しは no-op = 4 分割やプレビューで view が増えても
+		* レコード再構築と upload は 1 回で済む(内容は view 非依存)。
 		*/
-		void UpdateReady();
+		void UpdateReady(uint64_t frameIndex);
 
 		/**
-		* キャプチャ FIFO の先頭を取り出す(1 フレーム 1 個)。返り値 false = 要求なし。
+		* キャプチャ FIFO の先頭を取り出す(1 フレーム 1 個)。返り値 false = 要求なし、または
+		* このフレームで既に 1 個開始済み(**1 フレーム 1 個は view ではなくフレームの制約**。
+		* view ごとに呼ぶと viewport の枚数だけ FIFO が進んでしまう)。frameIndex は device のフレーム番号。
 		* RenderPipeline が true のとき 6 面キャプチャ → FinishCapture(handle) を実行する。
 		*/
-		[[nodiscard]] bool TryBeginPendingCapture(ReflectionProbeHandle& outHandle, Vector3f& outPosition);
+		[[nodiscard]] bool TryBeginPendingCapture(uint64_t frameIndex, ReflectionProbeHandle& outHandle, Vector3f& outPosition);
 
 		/** キャプチャ開始: 共有ソースキューブを import して書き込み先ハンドルを返す。 */
 		[[nodiscard]] RGTextureHandle BeginCapture(RenderGraph& graph);
@@ -173,6 +179,9 @@ namespace zen
 		dod::slot_map<ReflectionProbeEntry> _probes{};
 		std::vector<ReflectionProbeHandle> _captureQueue{}; // FIFO(1 フレーム 1 個ずつ消化)
 		std::vector<GpuReflectionProbe> _packed{};          // ready のみ(GPU バッファと同順)
+		// 「このフレームでは実施済み」の記録(0 = 未実施。frameIndex + 1 を入れて frame 0 と区別する)。
+		uint64_t _readyUpdatedFrame{ 0 };
+		uint64_t _captureStartedFrame{ 0 };
 		TGpuUploadArray<GpuReflectionProbe> _gpu;
 	};
 }

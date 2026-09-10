@@ -166,6 +166,7 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 _viewport.PushGridVisible();
                 _viewport.PushEditorIconsVisible();
+                _viewport.PushGiProbesVisible();
                 _viewport.PushGizmoState();
                 _viewport.ReopenScenePanes(); // 分割 ON なら追加ペイン窓を開き直す(設定は Ready 後に全量 push)
             });

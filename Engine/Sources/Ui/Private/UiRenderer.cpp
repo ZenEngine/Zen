@@ -1,4 +1,5 @@
 #include <ZnUi/UiRenderer.h>
+#include <optional>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnFileSystem/IFileProvider.h>
@@ -203,6 +204,19 @@ namespace zen
 
 	UiRenderer::~UiRenderer()
 	{
+		// バックエンド(PSO/テクスチャ表)を先に落としてからコンテキストを壊す。
+		// ImGuiRenderer の後始末はカレントコンテキスト下で行う必要がある(フォント atlas 参照)。
+		// GameUi は ImGuiRenderer& を保持しているので**先に**落とす(メンバの破棄順はこの本体より後)。
+		_gameUi.reset();
+		for (auto& [window, entry] : _windowImGui)
+		{
+			{
+				const ImGuiContextScope scope{ entry.context };
+				entry.renderer.reset();
+			}
+			ImGui::DestroyContext(entry.context);
+		}
+		_windowImGui.clear();
 		if (_device != nullptr && _compositePipeline.IsValid())
 		{
 			_device->DestroyPipeline(_compositePipeline);
@@ -281,13 +295,43 @@ namespace zen
 
 		_windowToViewport.emplace(&window, _device->CreateSwapChain(swapChainDesc));
 
-		// 最初のウィンドウがエディタオーバーレイ(ImGui/console/GameUi)を載せる窓になる
-		// (ImGui コンテキストはプロセスに 1 個という実制約。追加ウィンドウは viewport 合成のみ)。
-		if (!_imgui)
+		// ---- 窓ごとの ImGui コンテキスト+バックエンド。 ----
+		// 最初の窓がエディタオーバーレイ(console/stats/GameUi)を載せる窓になる。それ以外の窓は
+		// SetWindowImGuiDraw のフックだけを描く(プレビュー窓の統計オーバーレイ等)。
+		if (_windowImGui.find(&window) == _windowImGui.end())
 		{
-			_imgui = std::make_unique<ImGuiRenderer>(*_device, platformWindow->GetDpiScale());
-			_overlayWindow = &window;
+			const bool first{ _windowImGui.empty() };
+			if (first)
+			{
+				ImGuiRenderer::SetupAllocator(); // プロセス全体。最初の CreateContext より前に 1 回
+			}
+			WindowImGui entry{};
+			entry.context = ImGui::CreateContext();
+			{
+				const ImGuiContextScope scope{ entry.context };
+				entry.renderer = std::make_unique<ImGuiRenderer>(
+					*_device, entry.context, platformWindow->GetDpiScale());
+			}
+			if (first)
+			{
+				_overlayWindow = &window;
+				// メイン窓のコンテキストはカレントに**据え置く**。ImGuiInputBackend と
+				// UiBatchRenderer はフレームの外/記録スレッドでカレントを引くため、既定の宛先が要る。
+				// 2 つ目以降の窓で操作可能な ImGui が必要になったら、入力側にイベントの窓 →
+				// コンテキスト解決を入れること(それまでは読み取り専用オーバーレイのみ)。
+				ImGui::SetCurrentContext(entry.context);
+			}
+			_windowImGui.emplace(&window, std::move(entry));
 		}
+	}
+
+	void UiRenderer::SetWindowImGuiDraw(UiWindow& window, const ImGuiWindowDraw draw, void* const user)
+	{
+		const auto it{ _windowImGui.find(&window) };
+		ZEN_CHECK_MSG(it != _windowImGui.end(),
+			u8"SetWindowImGuiDraw: CreateViewport 前の窓には設定できない");
+		it->second.draw = draw;
+		it->second.drawUser = user;
 	}
 
 	void UiRenderer::SetWindowGameUiSource(UiWindow& window, const ui::UiDrawList* const drawList, const float contentScale)
@@ -314,8 +358,10 @@ namespace zen
 
 			// ImGuiが望むカーソル形状をHALウィンドウへ反映する(フレーム構築後に有効)。
 			// ImGui がマウスを捕らえていない(=通常の矢印)ときはゲームUI(UiSystem)の要求を使う。
-			if (window == _overlayWindow)
+			const auto imguiIt{ _windowImGui.find(window) };
+			if (window == _overlayWindow && imguiIt != _windowImGui.end())
 			{
+				const ImGuiContextScope scope{ imguiIt->second.context };
 				if (PlatformBaseWindow* platformWindow{ window->GetPlatformWindow() })
 				{
 					CursorShape shape{ ToCursorShape(ImGui::GetMouseCursor()) };
@@ -481,7 +527,11 @@ namespace zen
 
 		// エディタオーバーレイ(ImGui/console/GameUi/screenshot)はオーバーレイ窓のみに載せる。
 		// 追加ウィンドウ(プレビュー等)は viewport 合成だけの同一経路(窓ごとの特例パスを作らない)。
-		const bool overlay{ &window == _overlayWindow && _imgui != nullptr };
+		// この窓の ImGui(なければ ImGui 描画そのものを行わない)。overlay = エディタ用の
+		// 常設 UI(console/stats/GameUi)を載せる窓かどうかで、ImGui の有無とは別軸。
+		const auto imguiIt{ _windowImGui.find(&window) };
+		WindowImGui* const windowImGui{ imguiIt != _windowImGui.end() ? &imguiIt->second : nullptr };
+		const bool overlay{ &window == _overlayWindow && windowImGui != nullptr };
 
 		// 最小化等で 0 寸法の窓はバックバッファが無い(SwapChain::Resize(0,0) = 描画不可)。描画も提示もスキップする。
 		if (!swapChain->IsDrawable())
@@ -502,13 +552,21 @@ namespace zen
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
 		const rhi::TextureDesc& backBufferDesc{ _device->GetTextureDesc(backBufferTexture) };
 
+		// ImGui の API は全てグローバルのカレントコンテキストを見る。UI 構築コードも含めて
+		// 「NewFrame → 構築 → PrepareRender」を囲う(バックエンドの中には隠せない)。
+		// **グラフの Compile/Execute より前に閉じる**こと: 記録ラムダで走る UiBatchRenderer が
+		// カレントからフォントアトラスを引くので、スコープを跨がせるとプレビュー窓の
+		// アトラスを読んでしまう(ImGuiRenderer::Render 自身はカレントに依存しない)。
+		std::optional<ImGuiContextScope> imguiScope{};
+		if (windowImGui != nullptr)
+		{
+			imguiScope.emplace(windowImGui->context);
+			ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
+			windowImGui->renderer->NewFrame(backBufferDesc.width, backBufferDesc.height);
+		}
+
 		if (overlay)
 		{
-			// ImGuiのUIを構築する(表示サイズはバックバッファ=物理ピクセル)。
-			{
-				ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
-				_imgui->NewFrame(backBufferDesc.width, backBufferDesc.height);
-			}
 			if (g_cvarStatsFps.Get())
 			{
 				DrawStatsOverlay(*_profiler, backBufferDesc.width, backBufferDesc.height, g_cvarStatsGpu.Get());
@@ -540,6 +598,14 @@ namespace zen
 			{
 				_imguiOverlayDraw();
 			}
+		}
+
+		// この窓固有の描画フック(プレビュー窓の統計オーバーレイ等)。overlay 窓にも設定できる。
+		// ここが将来の ImGui プラグインの拡張点になる(UiRenderer は何を描くかを知らない)。
+		if (windowImGui != nullptr && windowImGui->draw != nullptr)
+		{
+			// コンテキストを渡す(受け側の DLL が自分の GImGui へ束ねるため。上記ヘッダの注記参照)。
+			windowImGui->draw(windowImGui->context, windowImGui->drawUser);
 		}
 
 		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get(), _taskSystem };
@@ -709,10 +775,13 @@ namespace zen
 		// ImGui のフレーム確定+動的フォントテクスチャの生成/更新(単一スレッド=構築時)。
 		// GameUi/ImGui 両パスの記録ラムダは描画のみになる(並列記録ワーカーからの
 		// CreateTexture/Submit はデバイスのスレッディング契約違反=間欠クラッシュの原因だった)。
-		if (overlay)
+		if (windowImGui != nullptr)
 		{
-			_imgui->PrepareRender();
+			windowImGui->renderer->PrepareRender();
 		}
+		// ここでカレントを戻す。以降(グラフ構築の残り・Compile・Execute)はカレントに依存しない
+		// 実装であること。ImGuiRenderer::Render は PrepareRender が掴んだ draw data だけを見る。
+		imguiScope.reset();
 
 		// この窓のゲームUI DrawList(オーバーレイ窓=UiSystem のメイン、それ以外=窓サーフェス)。
 		const ui::UiDrawList* windowGameUi{ overlay ? _gameUiDrawList : nullptr };
@@ -737,11 +806,14 @@ namespace zen
 		}
 
 		// ゲームUI(ZnUiCore の DrawList)を合成結果へ重ねる(ImGui より先=エディタUIが常に最前面)。
-		if (windowGameUi != nullptr && !windowGameUi->IsEmpty() && _imgui != nullptr)
+		if (windowGameUi != nullptr && !windowGameUi->IsEmpty() && _overlayWindow != nullptr
+			&& _windowImGui.find(_overlayWindow) != _windowImGui.end())
 		{
 			if (_gameUi == nullptr)
 			{
-				_gameUi = std::make_unique<UiBatchRenderer>(*_device, *_imgui);
+				// GameUi のフォントアトラスはメイン窓のバックエンドに相乗りする(記録スレッドから
+				// カレントコンテキストのアトラスを引く実装のため、宛先はメイン窓に固定)。
+				_gameUi = std::make_unique<UiBatchRenderer>(*_device, *_windowImGui.at(_overlayWindow).renderer);
 			}
 			_gameUi->SetFontAtlas(_gameUiFontAtlasUploader.get());
 			struct GameUiPassData
@@ -766,14 +838,14 @@ namespace zen
 				});
 		}
 
-		// ImGuiを最後にバックバッファへ重ねる(オーバーレイ窓のみ)。
-		if (overlay)
+		// ImGui を最後にバックバッファへ重ねる(ImGui を持つ全ての窓)。
+		if (windowImGui != nullptr)
 		{
 			struct ImGuiPassData
 			{
 				RGTextureHandle output{};
 			};
-			ImGuiRenderer* imguiRenderer{ _imgui.get() };
+			ImGuiRenderer* imguiRenderer{ windowImGui->renderer.get() };
 			renderGraph.AddRasterPass<ImGuiPassData>(
 				u8"ImGui",
 				[&](RasterPassBuilder& builder, ImGuiPassData& passData)

@@ -24,6 +24,7 @@ namespace ZenEditor.App.Plugins
             // --- シェル / 基盤 ---
             services.AddSingleton<IModuleContribution, CoreShellContribution>();
             services.AddSingleton<IModuleContribution, ViewportContribution>();
+            services.AddSingleton<IModuleContribution, BuildContribution>(); // Build メニュー(ライティングのベイク)
             services.AddSingleton<IModuleContribution, AssetEditorsContribution>();
             services.AddSingleton<IModuleContribution, MeshPreviewMenuContribution>(); // メッシュプレビューのメニューバー
             services.AddSingleton<IModuleContribution, TextureEditorMenuContribution>(); // テクスチャエディタのメニューバー

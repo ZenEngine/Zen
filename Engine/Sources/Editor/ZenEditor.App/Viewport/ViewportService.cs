@@ -211,6 +211,34 @@ namespace ZenEditor.App.Viewport
         }
 
         /// <summary>
+        /// GI プローブのデバッグ球(r.GI.ShowProbes。グローバル CVar)。ON = ベイク済みプローブ位置に
+        /// SH で陰影づけした小球を描く(Build ▸ Build Lighting の結果確認)。グリッドと同じ UI 用複製で、
+        /// 常に明示値を送る。既定 OFF(ランタイム側 CVar の既定と一致)。
+        /// </summary>
+        public bool IsGiProbesVisible { get; private set; }
+
+        /// <summary>プローブ球の表示が変わったとき(ツールバー「表示 ▾」の同期用)。</summary>
+        public event System.Action? GiProbesVisibilityChanged;
+
+        /// <summary>プローブ球の表示を設定してランタイムへ送る。未接続でも状態は保持し、接続時に再送する。</summary>
+        public void SetGiProbesVisible(bool visible)
+        {
+            if (IsGiProbesVisible == visible)
+            {
+                return;
+            }
+            IsGiProbesVisible = visible;
+            PushGiProbesVisible();
+            GiProbesVisibilityChanged?.Invoke();
+        }
+
+        /// <summary>保持している状態をそのままランタイムへ送る(再接続時の再適用)。</summary>
+        public void PushGiProbesVisible()
+        {
+            _ = Channel?.SendConsoleCommandAsync($"r.GI.ShowProbes {(IsGiProbesVisible ? 1 : 0)}");
+        }
+
+        /// <summary>
         /// エディタ開発アイコン(ライト/プローブ等のビルボード)の表示状態。ランタイム側の真実は
         /// per-view 設定(RenderViewSettings.showEditorIcons)で、ここはグリッドと同じ UI 用複製。
         /// ランタイムへは常に明示値(<c>viewport.icons 0|1</c>)を送るため、トグルの取りこぼしでずれない。

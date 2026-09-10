@@ -146,6 +146,13 @@ namespace ZenEditor.App.ViewModels
                 GetIsChecked = () => IsEditorIconsVisible,
                 SetIsChecked = v => IsEditorIconsVisible = v,
             },
+            // GI プローブのデバッグ球(r.GI.ShowProbes)。Build ▸ Build Lighting の結果確認用。
+            new SearchPaletteItem
+            {
+                DisplayName = "GI プローブ球",
+                GetIsChecked = () => _viewport.IsGiProbesVisible,
+                SetIsChecked = v => _viewport.SetGiProbesVisible(v),
+            },
             // MPH: オクルージョン判定の赤塗り(r.VisBuffer.OcclusionDebug)。MPH ▸ Meshlet ビューと併用。
             new SearchPaletteItem
             {

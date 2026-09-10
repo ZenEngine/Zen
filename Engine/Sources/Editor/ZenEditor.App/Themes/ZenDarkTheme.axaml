@@ -210,6 +210,8 @@
         <Setter Property="CornerRadius" Value="3" />
         <Setter Property="Padding" Value="10,2" />
         <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+        <!-- ラベルは常に中央(MinWidth を持つダイアログのボタンが左寄せにならないように)。 -->
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
 

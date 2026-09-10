@@ -1,4 +1,4 @@
-﻿// 雲の時間再構成(Nubis Evolved 2022 p81 の同型: 低解像度マーチ 4x4 ブロック中 1 画素/フレームをフル解像度履歴へ合流)。
+// 雲の時間再構成(Nubis Evolved 2022 p81 の同型: 低解像度マーチ 4x4 ブロック中 1 画素/フレームをフル解像度履歴へ合流)。
 //   CsCloudTemporalResolve : 担当画素は今フレームのサンプルを履歴へ混合、非担当画素は再投影した履歴を通す。
 //                            画素ごとの雲の代表距離も履歴として持ち(2022 p155: cloud attribute buffer の距離)、
 //                            再投影とジオメトリ遮蔽判定に使う(ブロック代表レイの距離に依存しない)。
@@ -6,7 +6,7 @@
 import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Core.View;
 import ZnShaders.Scene.PerView;
-import ZnShaders.VolumetricClouds.Common; // CloudSubPixelOffset
+import ZnShaders.VolumetricClouds.CloudMath; // CloudSubPixelOffset
 import ZnShaders.SkyAtmosphere.Common;    // gSkyLinearClampSampler
 
 struct CloudTemporalPassConstants

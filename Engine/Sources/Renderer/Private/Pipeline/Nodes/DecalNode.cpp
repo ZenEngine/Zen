@@ -36,7 +36,7 @@ namespace zen
 		{
 			return;
 		}
-		_decalPass->AddPass(ctx.graph, gbufferProduct.textures, ctx.view, ctx.scene->GetDecalFeature());
+		_decalPass->AddPass(ctx.graph, gbufferProduct.textures, ctx.view, ctx.scene->GetDecalFeature(), ctx.frameIndex);
 	}
 
 }

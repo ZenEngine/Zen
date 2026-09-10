@@ -5,11 +5,7 @@
 #include "RayTracingNode.h"
 #include "SkyNode.h"
 
-#include "../../RayTracing/ProbeBakePass.h"
-#include <ZnCore/Strings/String.h>
-#include <charconv>
-#include <system_error>
-
+#include "../../RayTracing/GiProbeVolume.h"
 #include <ZnRenderer/Pipeline/RenderPipelineContext.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
@@ -22,7 +18,6 @@
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
-#include <ZnCore/Console/Console.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Vector3.h>
 #include <algorithm>
@@ -32,45 +27,16 @@
 
 namespace zen
 {
-	static bool GProbeClearRequested{ false };
-	static bool GVolumeBakeRequested{ false };
-	static float GVolumeBakeSpacing{ 1.0f };
-	static ConsoleCommand GCmdProbeVolumeBake{
-		u8"gi.bakevolume",
-		u8"適応プローブボリューム(ブリック方式)をレイトレースベイクし、空間変化する拡散 GI を適用する。"
-		u8"ジオメトリ近傍ほど高密度。 gi.bakevolume [最小間隔m=1.0]",
-		[](Span<const StringView> args)
-		{
-			float spacing{ 1.0f };
-			if (!args.empty())
-			{
-				float parsed{ 0.0f };
-				const char* first{ AsChar(args[0].data()) };
-				const auto result{ std::from_chars(first, first + args[0].size(), parsed) };
-				if (result.ec == std::errc{} && parsed > 0.05f)
-				{
-					spacing = parsed;
-				}
-			}
-			GVolumeBakeSpacing = spacing;
-			GVolumeBakeRequested = true;
-		}
-	};
-	static ConsoleCommand GCmdProbeClear{
-		u8"gi.clearprobe",
-		u8"ベイク済みプローブボリュームを破棄して空 SH アンビエントへ戻す",
-		[](Span<const StringView>) { GProbeClearRequested = true; }
-	};
-
 	void RayTracingNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		builder.Phase(RenderPhase::BeforeLighting, 40).Requires<LightInputsProduct>().Produces<ProbeBakeProduct>();
+		// 入力成果は無い(scene 側の仕事は PrepareScene で済ませる)。BuildGraph は成果の公開だけ。
+		builder.Phase(RenderPhase::BeforeLighting, 40).Produces<ProbeBakeProduct>();
 	}
 
 	RayTracingNode::RayTracingNode(const RenderPipelineBuildContext& context)
 		: _device{ context.device }
 	{
-		_probeBakePass = std::make_unique<ProbeBakePass>(context.device, context.shaders, context.psoCache);
+		// 状態は持たない(TLAS も焼いたボリュームもシーンのデータ = RenderScene 所有)。
 	}
 
 	RayTracingNode::~RayTracingNode()
@@ -80,38 +46,49 @@ namespace zen
 
 	void RayTracingNode::BuildGraph(RenderPipelineContext& ctx)
 	{
-		ctx.Write<ProbeBakeProduct>(ProbeBakeProduct::Type{ _probeBakePass.get() });
-		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };
+		// view ごとの仕事は無い。焼いたボリュームを後段(ライティング/デバッグ球)へ公開するだけ。
+		ctx.Write<ProbeBakeProduct>(ProbeBakeProduct::Type{
+			ctx.scene != nullptr ? &ctx.scene->GetGiProbeVolume() : nullptr });
+	}
 
+	void RayTracingNode::PrepareScene(RenderScenePrepareContext& ctx)
+	{
 		RenderGraph& graph{ ctx.graph };
-		const RenderScene* const scene{ ctx.scene };
-		const DirectionalLightFeature* const directionalLights{ lightInputs.directionalLights };
-		const SkyLightFeature* const skyLight{ lightInputs.skyLight };
-		const bool skyLightReady{ lightInputs.skyLightReady };
-		const uint32_t skyOnlyShSrv{ lightInputs.skyOnlyShSrv };
+		const RenderScene* const scene{ &ctx.scene };
+		// ライト/スカイはシーンの feature から直接読む(LightInputs 成果は view の文脈にしか無いが、
+		// ここで要るのは太陽と空キューブ = どちらも view 非依存)。
+		const DirectionalLightFeature* const directionalLights{ &scene->GetDirectionalLightFeature() };
+		const SkyLightFeature* const skyLight{ &scene->GetSkyLightFeature() };
+		const bool skyLightReady{ GCVarSkyLight.Get() != 0 && skyLight->IsReadyForSampling() };
+		const uint32_t skyOnlyShSrv{ skyLightReady ? skyLight->IrradianceShSrv() : rhi::InvalidBindlessIndex };
 
 		// ---- レイトレースシーン(BLAS/TLAS)+ 適応プローブボリュームベイク(gi.bakevolume)。 ----
 		// TLAS は毎フレーム再ビルド(標準形)。焼けた SH プールを拡散アンビエントへ供給する
 		// (レイが可視性を運ぶので屋内で空の寄与が正しく消える。鏡面(prefilteredEnv)は従来のまま)。
-		if (scene != nullptr && _device.SupportsRayTracing())
+		// どちらも scene の仕事なので**エンジンフレーム 1 回**(core が PrepareScene を 1 回に絞る)。
+		if (_device.SupportsRayTracing())
 		{
+			GiProbeVolume& probeVolume{ scene->GetGiProbeVolume() };
 			scene->GetRayTracingScene().Update(graph, scene->GetMeshFeature());
 
-			if (GProbeClearRequested)
+			if (probeVolume.PollClearRequest())
 			{
-				GProbeClearRequested = false;
-				_probeBakePass->Clear();
+				probeVolume.Clear();
 			}
-			if (GVolumeBakeRequested)
+			// ベイク要求はレベルのシーンだけが受ける(プレビュー/サムネイルは SetGiProbeBakeEnabled(false))。
+			float bakeSpacing{ 1.0f };
+			if (scene->GiProbeBakeEnabled() && probeVolume.PollBakeRequest(bakeSpacing))
 			{
-				GVolumeBakeRequested = false;
 				// ジオメトリ分布 = 各インスタンスのワールド AABB(メッシュのローカル AABB を transform で
 				// 変換した 8 頂点の AABB)。AABB が重なるセルが高密度ブリック(L0)になる。
-				std::vector<ProbeBakePass::GeometryBounds> geometryBounds;
+				std::vector<GiProbeVolume::GeometryBounds> geometryBounds;
 				geometryBounds.reserve(scene->GetMeshFeature().Instances().size());
 				for (const MeshInstance& instance : scene->GetMeshFeature().Instances())
 				{
-					if (instance.mesh == nullptr || !instance.mesh->IsValid())
+					// **TLAS に載るインスタンスだけ**を範囲に入れる。レイが当たらないものを含めると、
+					// 見えないジオメトリのために格子が広がる(海のスカートは 2000km 級の板なので、
+					// 含めると格子が軸あたり上限で頭打ちになり、シーンの隅しか覆えなくなる)。
+					if (!RayTracingScene::IsTraceableInstance(instance))
 					{
 						continue;
 					}
@@ -119,7 +96,7 @@ namespace zen
 					const Vector3f localMax{ instance.mesh->BoundsMax() };
 					float im[16];
 					std::memcpy(im, &instance.transform, sizeof(im)); // 列優先 m[c*4+r]
-					ProbeBakePass::GeometryBounds world{};
+					GiProbeVolume::GeometryBounds world{};
 					bool first{ true };
 					for (uint32_t corner{ 0 }; corner < 8; ++corner)
 					{
@@ -145,13 +122,14 @@ namespace zen
 					}
 					geometryBounds.push_back(world);
 				}
-				_probeBakePass->RequestVolumeBake(
-					Span<const ProbeBakePass::GeometryBounds>{ geometryBounds.data(), geometryBounds.size() },
-					GVolumeBakeSpacing);
+				probeVolume.RequestVolumeBake(
+					Span<const GiProbeVolume::GeometryBounds>{ geometryBounds.data(), geometryBounds.size() },
+					bakeSpacing);
 			}
 			// 毎フレーム: インデックス格子/ブリックメタをトランジェントへ(ライティング/ベイク/デバッグ球が参照)。
-			_probeBakePass->PrepareFrame();
-			if (_probeBakePass->HasPendingVolumeWork())
+			// トランジェントはフレーム寿命なので、同じフレームなら全 view が同じ SRV を読める。
+			probeVolume.PrepareFrame();
+			if (probeVolume.HasPendingVolumeWork())
 			{
 				// 太陽 = 先頭 DirectionalLight(無ければゼロ=空のみ)。
 				Vector3f sunDirection{ 0.0f, 0.0f, 0.0f };
@@ -167,7 +145,7 @@ namespace zen
 				// 現在のアンビエント(空 or 前回ボリューム)を渡す=繰り返しベイクで多バウンスへ収束。
 				const uint32_t skyCubeSrv{ skyLightReady ? skyLight->SourceCubemapSrv() : rhi::InvalidBindlessIndex };
 				const uint32_t fallbackShSrv{ skyOnlyShSrv };
-				_probeBakePass->AddVolumePass(graph, scene->GetRayTracingScene(), skyCubeSrv, fallbackShSrv,
+				probeVolume.AddVolumePass(graph, scene->GetRayTracingScene(), skyCubeSrv, fallbackShSrv,
 					sunDirection, sunIlluminance);
 			}
 		}

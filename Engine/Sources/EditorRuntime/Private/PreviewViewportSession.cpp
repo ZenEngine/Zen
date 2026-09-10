@@ -28,7 +28,10 @@
 #include <ZnUi/UiApplication.h>    // UiApplication / WindowCreateInfo
 #include <ZnCore/Misc/CommandLine.h> // --embedded(offscreen 生成でフラッシュ防止)
 #include <ZnUi/UiRenderer.h>
-#include <ZnUi/Widgets/UiWindow.h> // make_shared に完全型が要る
+#include <ZnUi/Widgets/UiWindow.h>
+#include <ZnUi/UiRenderer.h>
+#include <imgui.h>
+#include <ZnCore/Memory/Memory.h> // make_shared に完全型が要る
 #include <ZnAppCore/Window.h>      // PlatformBaseWindow::GetClientSize / GetWindowHandle
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 
@@ -131,6 +134,8 @@ namespace zen
 		};
 
 		std::shared_ptr<UiWindow> window{};
+		PreviewMeshStats meshStats{};   // ImGui オーバーレイが読む(UpdateAndDraw が毎フレーム更新)
+		bool meshStatsVisible{ false };
 		std::unique_ptr<PreviewScene> scene{};
 		std::unique_ptr<IViewportClient> client{};
 		std::unique_ptr<StaticMeshPreviewController> meshController{};
@@ -165,8 +170,24 @@ namespace zen
 			_renderSystem.DestroyViewportPipeline(_state->viewportId.raw);
 			_renderSystem.DestroyViewState(_state->viewportId.raw); // 履歴 GPU 実体は遅延解放に乗る
 		}
+		// ImGui オーバーレイのフック(生ポインタ this を渡してある)を必ず外す。
+		// **窓はセッションより長生きする**(下記のとおり UiApplication が所有を続ける)ので、
+		// 外し忘れると破棄済みセッションを指したまま毎フレーム呼ばれる。listener と同じ性質の罠。
+		ClearImGuiOverlay();
 		// 窓(shared_ptr)は UiApplication のウィンドウリストが所有を続け、UiApplication::Shutdown で死ぬ。
 		// テクスチャ等の GPU 実体は rhi の遅延解放(フェンス完了待ち)に乗る。
+	}
+
+	void PreviewViewportSession::ClearImGuiOverlay()
+	{
+		if (_state == nullptr || _state->window == nullptr || UiApplication::GetInstance() == nullptr)
+		{
+			return;
+		}
+		if (UiRenderer* const uiRenderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			uiRenderer->SetWindowImGuiDraw(*_state->window, nullptr, nullptr);
+		}
 	}
 
 	void PreviewViewportSession::EnsureState()
@@ -201,6 +222,13 @@ namespace zen
 		// メイン窓と同じく、エディタ埋め込み時は画面外に生成して SetParent 前のフラッシュを防ぐ。
 		createInfo.offscreen = CommandLine::Get().HasOption(u8"embedded");
 		UiApplication::GetInstance()->AddWindow(_state->window, createInfo);
+		// メッシュ統計オーバーレイは ImGui で描く(この窓専用のコンテキストへ)。
+		// S2H の 8x8 1bit ミニフォントはシェーダ内デバッグ用で、アンチエイリアスも
+		// サブピクセル位置も持たない。常設表示には ImGui のフォントを使う。
+		if (UiRenderer* const uiRenderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			uiRenderer->SetWindowImGuiDraw(*_state->window, &PreviewViewportSession::DrawImGuiOverlay, this);
+		}
 
 		_state->viewportId = _viewports.emplace();
 		ViewportContext* context{ _viewports.get(_state->viewportId) };
@@ -525,6 +553,55 @@ namespace zen
 		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
 	}
 
+	void PreviewViewportSession::DrawImGuiOverlay(ImGuiContext* const context, void* const user)
+	{
+		// **DLL 境界**: ImGui のカレントコンテキスト(GImGui)とアロケータ関数は、ImGui を静的
+		// リンクしたモジュールごとのグローバルで、DLL を跨がない。Zen-Ui.dll が設定しても
+		// この Zen-EditorRuntime.dll から見た GImGui は null のままで、ImGui::Begin で即
+		// アクセス違反になる(実際にそれで落ちた)。呼ばれるたびにこの DLL の GImGui を束ね直す。
+		if (context == nullptr)
+		{
+			return;
+		}
+		ImGui::SetCurrentContext(context);
+		// アロケータもモジュールごと。未設定だと ImGui 既定の malloc で確保され、Ui 側の
+		// Memory::Deallocate で解放されてヒープが壊れる。Ui と同じ Memory(Tag::Ui)へ向ける。
+		static bool allocatorReady{ false };
+		if (!allocatorReady)
+		{
+			allocatorReady = true;
+			ImGui::SetAllocatorFunctions(
+				[](size_t size, void*) -> void* {
+					return Memory::Allocate(size, __STDCPP_DEFAULT_NEW_ALIGNMENT__, Memory::Tag::Ui);
+				},
+				[](void* pointer, void*) { Memory::Deallocate(pointer); },
+				nullptr);
+		}
+
+		PreviewViewportSession* const self{ static_cast<PreviewViewportSession*>(user) };
+		if (self == nullptr || self->_state == nullptr || !self->_state->meshStatsVisible)
+		{
+			return;
+		}
+		const PreviewMeshStats& stats{ self->_state->meshStats };
+		// 背景付きの小さな固定パネル(移動/リサイズ/折り畳み不可・入力を取らない)。
+		// 入力を取らないのは、この窓の ImGui へイベントを配線していないため
+		// (UiRenderer::SetWindowImGuiDraw の注記を参照)。
+		const ImGuiWindowFlags flags{ ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove
+			| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize
+			| ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav
+			| ImGuiWindowFlags_NoInputs };
+		ImGui::SetNextWindowPos(ImVec2{ 8.0f, 8.0f }, ImGuiCond_Always);
+		ImGui::SetNextWindowBgAlpha(0.55f);
+		if (ImGui::Begin("PreviewMeshStats", nullptr, flags))
+		{
+			ImGui::Text("TRI %u", stats.triangleCount);
+			ImGui::Text("VTX %u", stats.vertexCount);
+			ImGui::Text("UV  %u", stats.uvChannelCount);
+		}
+		ImGui::End();
+	}
+
 	void PreviewViewportSession::UpdateAndDraw(const float deltaSeconds)
 	{
 		// per-window 経路の「普通の窓」なので、ここで item を出す以外に特別な描画はない。
@@ -573,17 +650,16 @@ namespace zen
 			// 未解決の間は待つだけ(パス登録後着・失敗の再試行は ResourceManager がイベント駆動で行う。
 			// ルート要求は ShowEnvironmentCube が発行済み)。
 		}
-		// メッシュ統計オーバーレイ: 表示中 StaticMesh の TRI/VTX/UV を per-view 設定へ写す
-		// (表示の真実は RenderViewSettings。他型コントローラ表示中/未解決は false=非表示)。
-		if (ViewportContext* context{ _viewports.get(_state->viewportId) })
+		// メッシュ統計オーバーレイ: 表示中 StaticMesh の TRI/VTX/UV を掴んでおく(描画は
+		// DrawImGuiOverlay が ImGui フレーム内で行う)。GPU 印字(MeshStatsPass)は使わない。
 		{
 			PreviewMeshStats stats{};
-			const bool show{ _state->meshController->TryGetMeshStats(stats) };
-			RenderViewSettings& settings{ context->Settings() };
-			settings.showMeshStats = show;
-			settings.meshStatsTriangleCount = stats.triangleCount;
-			settings.meshStatsVertexCount = stats.vertexCount;
-			settings.meshStatsUvChannelCount = stats.uvChannelCount;
+			_state->meshStatsVisible = _state->meshController->TryGetMeshStats(stats);
+			_state->meshStats = stats;
+		}
+		if (ViewportContext* context{ _viewports.get(_state->viewportId) })
+		{
+			context->Settings().showMeshStats = false; // S2H 印字は無効(ImGui へ移行済み)
 		}
 
 		// 変更検出の flush: プレビュー World は EngineLoop(editor/game)の flush 経路の外にいるため、
@@ -644,5 +720,6 @@ namespace zen
 		{
 			_state->window->GetPlatformWindow()->SetEventListener(nullptr);
 		}
+		ClearImGuiOverlay(); // ImGui フックも同じ理由で外す(生ポインタ this を渡してある)
 	}
 }

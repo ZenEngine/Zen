@@ -66,8 +66,14 @@ namespace zen
 		(void)_decals.erase(handle);
 	}
 
-	void DecalFeature::UpdateReady()
+	void DecalFeature::UpdateReady(const uint64_t frameIndex)
 	{
+		if (_readyUpdatedFrame == frameIndex + 1)
+		{
+			return; // 内容は view 非依存。同じフレームの 2 つ目以降の view では作り直さない
+		}
+		_readyUpdatedFrame = frameIndex + 1;
+
 		// sortOrder 昇順の (order, desc*) 対を作ってから GPU レコード化する(安定した合成順)。
 		std::vector<std::pair<int32_t, const DecalDesc*>> ordered{};
 		ordered.reserve(_decals.size());

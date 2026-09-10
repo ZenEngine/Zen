@@ -7,6 +7,7 @@ import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Core.Normal;   // OctDecode(G-Buffer 法線)
 import ZnShaders.Core.View;     // ワールド座標復元
 import ZnShaders.Core.Color;    // LumaRec601(カスケード可視化)
+import ZnShaders.Shading.Brdf;  // SpecularEnergyCompensation(GGX 多重散乱の補償乗数)
 import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Shading.Subsurface; // 肌: G-Buffer0 alpha 復号 / Burley 透過
 import ZnShaders.Shading.Foliage;    // 植生: G-Buffer0 alpha 復号 / 葉の透過
@@ -187,22 +188,42 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     EvaluateAmbientIbl(gLightingConstants, gIblLinearClampSampler, worldPos, N, reflectionDir, roughnessIbl, ambientClusterIndex,
         ssrReflection, diffuseIrradiance, skySpecularRadiance, skyVisibility, giVolumeWeight,
         ambientIrradiance, ambientSpecularRadiance);
-    const float3 diffuseIbl = diffuseColor * ambientIrradiance;
 
-    // ---- スペキュラ IBL(合成済み放射輝度 × EnvBRDF LUT・split-sum)。LUT が無ければ 0。 ----
-    // 屋内のシーン映り込みの残り(プローブ範囲外)は SSR 導入で解く方針(スカイ項は空可視率で減衰済み)。
+    // ---- 環境光のエネルギー分割(Fdez-Agüera 2019。Brdf.slang ComputeIblEnergySplit)。 ----
+    // split-sum LUT 1 枚から、鏡面の単一散乱 FssEss・多重散乱 FmsEms・拡散へ渡す残り kD を
+    // 一つの式で得る。鏡面が持ち去った分だけ拡散が減るので、合計が入射を超えない
+    // (従来は grazing で Fresnel が 1 へ近づいても拡散が満額残り、輪郭が白く浮いていた)。
+    // 屋内のシーン映り込みの残り(プローブ範囲外)は SSR で解く方針(スカイ項は空可視率で減衰済み)。
+    // LUT が無ければ鏡面 0・拡散素通し(分割なし)で従来どおり。
+    //
+    // 直接光は放射輝度と放射照度を分けて持てないのでこの分割が成立しない。そちらは
+    // 解析光源向けの補償乗数(SpecularEnergyCompensation)を 1 画素 1 回求めて全灯へ渡す。
+    // E は F = 1 としたときの方向アルベドで、Schlick 分解の scale + bias がそのままそれに当たる。
+    // なお LUT の G は IBL 向けの k = a/2 近似で、直接光の SpecularV とは別物。厳密には E が一致しないが、
+    // LUT を 1 枚で兼用するのは実時間実装の通例で、補償乗数としての誤差は roughness 全域で小さい。
     float3 specularIbl = float3(0.0, 0.0, 0.0);
+    float3 energyCompensation = float3(1.0, 1.0, 1.0);
+    float3 ambientDiffuseWeight = float3(1.0, 1.0, 1.0);
     if (gLightingConstants.envBrdfLutIndex != kInvalidResourceIndex)
     {
         DescriptorHandle<Texture2D<float2>> lutHandle = (DescriptorHandle<Texture2D<float2>>)gLightingConstants.envBrdfLutIndex;
         Texture2D<float2> envBrdfLut = lutHandle;
         const float2 envBrdf = envBrdfLut.SampleLevel(gIblLinearClampSampler, float2(nDotV, roughnessIbl), 0);
-        specularIbl = ambientSpecularRadiance * (f0 * envBrdf.x + envBrdf.y);
+        const IblEnergySplit split = ComputeIblEnergySplit(f0, roughnessIbl, nDotV, envBrdf);
+        // 多重散乱分はローブが広がっているので、プリフィルタ放射輝度ではなく放射照度で拾う。
+        specularIbl = ambientSpecularRadiance * split.singleScatterSpecular
+            + ambientIrradiance * split.multiScatterSpecular;
+        ambientDiffuseWeight = split.diffuseWeight;
+        energyCompensation = SpecularEnergyCompensation(f0, envBrdf.x + envBrdf.y);
     }
+
+    // 拡散に回る放射照度(= 鏡面が持ち去った残り)。肌の sssIrradiance も同じ量を見る。
+    const float3 ambientDiffuseIrradiance = ambientIrradiance * ambientDiffuseWeight;
+    const float3 diffuseIbl = diffuseColor * ambientDiffuseIrradiance;
 
     // AO はディフューズ/スペキュラ両方へ乗算(スペキュラ遮蔽の高品質化=SO 項は将来)。
     const float3 ambient = (diffuseIbl + specularIbl) * aoVisibility;
-    sssIrradiance += ambientIrradiance * aoVisibility; // 肌: 環境拡散もぼかし対象(非肌では捨てる)
+    sssIrradiance += ambientDiffuseIrradiance * aoVisibility; // 肌: 環境拡散もぼかし対象(非肌では捨てる)
 
     float3 lit = ambient;
 
@@ -225,7 +246,8 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         // 先頭ライト = 太陽は大気透過率を掛ける(2 灯目以降は補助光扱いでそのまま)。
         const float3 lightColor = (i == 0) ? light.color * gLightingConstants.sunTransmittance : light.color;
         lit += AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-            lightColor * (light.intensity * shadow * cloudShadow), sssIrradiance);
+            lightColor * (light.intensity * shadow * cloudShadow), sssIrradiance,
+            float3(0.0, 0.0, 0.0), 0.0, energyCompensation);
         // 葉の透過(背面光): 影は掛ける(太陽の CSM は葉単位の遮蔽を含む。透過は「日の当たる葉」だけが光る)。
         if (isFoliage)
         {
@@ -258,11 +280,11 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
             const uint entry = clusterIndices.Load((listBase + k) * 4);
             if ((entry & 0x80000000u) != 0)
             {
-                lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, entry & 0x7FFFFFFFu, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor);
+                lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, entry & 0x7FFFFFFFu, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation);
             }
             else
             {
-                lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, entry, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor);
+                lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, entry, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation);
             }
         }
     }
@@ -270,11 +292,11 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     {
         for (uint j = 0; j < gLightingConstants.pointLightCount; ++j)
         {
-            lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, j, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor);
+            lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, j, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation);
         }
         for (uint s = 0; s < gLightingConstants.spotLightCount; ++s)
         {
-            lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, s, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor);
+            lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, s, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation);
         }
     }
 

@@ -25,5 +25,6 @@ namespace zen
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _debugLightingSpheresPipeline{}; // ライティング参照スフィア(r.DebugLightingSpheres)
+		bool _showProbesSkipLogged{ false }; // r.GI.ShowProbes を描けない理由の 1 回だけログ
 	};
 }

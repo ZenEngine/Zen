@@ -6,6 +6,7 @@
 // 遮蔽はシーン深度をターゲットに固定機能の深度テスト(GREATER)+書き込み(球同士の前後も正しくなる)。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Shading.DeferredCommon;
+import ZnShaders.PostProcess.ExposureState; // ResolveExposure(Tonemap と同じ露出解決)
 
 // パス定数(b2)。C++ は生成ミラー(gGiProbeDebugCB)を充填する。
 struct GiProbeDebugConstants
@@ -21,6 +22,13 @@ struct GiProbeDebugConstants
     float pad1;
     float3 cameraBackWs;  // = 視線の逆(可視半球の法線を作る)
     float pad2;
+
+    // 無効マーカー(赤)を**表示基準**で出すための露出。HDR へ定数色を書くと、露出が上がる場面
+    // (屋内など)で相対的に持ち上がり、しきい値なしのブルームが拾って発光して見える。
+    // 放射照度そのものはシーン基準のまま(周囲と明るさを比べられることに意味があるため)。
+    uint exposureBufferIndex; // 自動露出の状態バッファ SRV(0xFFFFFFFF = 無効)
+    float manualExposure;     // 自動露出が無効/Manual のときの線形露出
+    float2 pad3;
 };
 ConstantBuffer<GiProbeDebugConstants> gGiProbeDebug : register(b2);
 
@@ -95,6 +103,9 @@ float4 PsGiProbeDebug(ProbeDebugVsOut input) : SV_Target0
     DescriptorHandle<ByteAddressBuffer> poolHandle = (DescriptorHandle<ByteAddressBuffer>)gGiProbeDebug.poolIndex;
     ByteAddressBuffer pool = poolHandle;
     const float validity = asfloat(pool.Load(byteAddress + 144));
-    const float3 color = lerp(float3(0.35, 0.02, 0.02), irradiance, smoothstep(0.25, 0.6, validity));
+    // トーンマップ後に一定の明るさへ落ちるよう、現在の露出で割ってから書く。
+    const float exposure = ResolveExposure(gGiProbeDebug.exposureBufferIndex, gGiProbeDebug.manualExposure);
+    const float3 invalidMarker = float3(0.35, 0.02, 0.02) / max(exposure, 1.0e-8);
+    const float3 color = lerp(invalidMarker, irradiance, smoothstep(0.25, 0.6, validity));
     return float4(color, 1.0);
 }

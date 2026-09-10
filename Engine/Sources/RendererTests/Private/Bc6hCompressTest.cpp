@@ -10,6 +10,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Strings/String.h>
 #include <Passes/Bc6hCompress.CsBc6hCompress.g.h>
+#include <Passes/Bc6hDump.CsBc6hDump.g.h> // gBc6hDumpCB(ダンプは別ファイル = b2 の重複回避)
 #include <cstdint>
 #include <algorithm>
 #include <gtest/gtest.h>
@@ -165,7 +166,7 @@ namespace zen::test
 
 		// ---- 圧縮 → デコードダンプ(BC6H とソースの両方を同じ entry で raw バッファへ)。 ----
 		rhi::ComputePipelineDesc dumpDesc{};
-		dumpDesc.computeShader = _shaders->GetBytecode("Passes.Bc6hCompress", "CsBc6hDump");
+		dumpDesc.computeShader = _shaders->GetBytecode("Passes.Bc6hDump", "CsBc6hDump");
 		dumpDesc.debugName = u8"Bc6hDumpPipeline";
 		const rhi::PipelineHandle dumpPipeline{ _psoCache->GetOrCreate(dumpDesc) };
 

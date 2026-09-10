@@ -5,6 +5,7 @@
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnFileSystem/IFileProvider.h>
+#include <ZnFileSystem/FileHandle.h>
 
 #include <imgui.h>
 
@@ -14,6 +15,7 @@
 #include <ZnCore/Windows/WindowsInstant.h>
 
 #include <cstring>
+#include <vector>
 
 namespace zen
 {
@@ -34,17 +36,36 @@ namespace zen
 		static_assert(sizeof(ImDrawIdx) == 2, "IndexFormat::Uint16前提");
 	}
 
-	ImGuiRenderer::ImGuiRenderer(rhi::Device& device, float dpiScale)
-		: _device{ device }
+	void ImGuiRenderer::SetupAllocator()
 	{
 		IMGUI_CHECKVERSION();
 		// ImGui の全確保(コンテキスト/描画リスト/アトラス)を Zen の Memory::Allocate(Tag::Ui)へ向ける。
-		// CreateContext より前に設定すること(コンテキスト自体もこのアロケータで確保される)。
+		// **プロセス全体の設定**なので、最初の CreateContext より前に 1 回だけ呼ぶ。
 		ImGui::SetAllocatorFunctions(
 			[](size_t size, void*) -> void* { return Memory::Allocate(size, __STDCPP_DEFAULT_NEW_ALIGNMENT__, Memory::Tag::Ui); },
 			[](void* pointer, void*) { Memory::Deallocate(pointer); },
 			nullptr);
-		ImGui::CreateContext();
+	}
+
+	ImGuiContextScope::ImGuiContextScope(ImGuiContext* const context)
+		: _previous{ ImGui::GetCurrentContext() }
+	{
+		ImGui::SetCurrentContext(context);
+	}
+
+	ImGuiContextScope::~ImGuiContextScope()
+	{
+		ImGui::SetCurrentContext(_previous);
+	}
+
+	ImGuiRenderer::ImGuiRenderer(rhi::Device& device, ImGuiContext* const context, float dpiScale)
+		: _device{ device }
+		, _context{ context }
+	{
+		// コンテキストは**所有しない**。生成/破棄は呼び出し側(UiRenderer 等)の責任で、
+		// ここは渡されたコンテキストへバックエンドの状態を取り付けるだけ(本家バックエンドと同形)。
+		ZEN_CHECK(context != nullptr);
+		CheckCurrentContext();
 		ImGuiIO& io{ ImGui::GetIO() };
 		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 		io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
@@ -76,7 +97,56 @@ namespace zen
 		{
 			_device.DestroyPipeline(_pipeline);
 		}
-		ImGui::DestroyContext();
+		// DestroyContext は呼ばない(所有者の仕事)。
+	}
+
+	void ImGuiRenderer::CheckCurrentContext() const
+	{
+		ZEN_CHECK_MSG(ImGui::GetCurrentContext() == _context,
+			u8"ImGuiRenderer: 初期化時のコンテキストがカレントでない。ImGuiContextScope で囲むこと");
+	}
+
+	namespace
+	{
+		/**
+		* Noto Sans CJK JP のファイル実体(プロセスで 1 本)。
+		*
+		* コンテキストは窓ごとに分かれるが、**フォントのバイト列だけは共有する**。
+		* AddFontFromFileTTF は読み込んだ全バイトをアトラス所有のメモリへ置くので、窓ごとに呼ぶと
+		* 16MB 級の CJK フォントがその数だけ載る。ラスタライズ結果(アトラステクスチャ)は 1.92 の
+		* 動的生成で「実際に要求されたグリフ」しか持たないため小さく、共有する必要がない
+		* (むしろ ImTextureData を共有すると複数バックエンドが同じテクスチャの生成要求を奪い合う)。
+		* 分け方は「重い入力データは共有・軽い生成物は各自」。
+		*
+		* 寿命はプロセス終了まで。FontDataOwnedByAtlas = false で渡すので、アトラス破棄では解放されない。
+		*/
+		std::vector<std::byte>& SharedFontFileData()
+		{
+			static std::vector<std::byte> data{ []
+			{
+				IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+				Path fontPath{ PathOps::Combine(Paths::AssetDirectory(), u8"Fonts/NotoSansCJKjp-Regular.otf") };
+				if (!files.FileExists(fontPath))
+				{
+					fontPath = PathOps::Combine(Paths::ExecutableDirectory(), u8"../../Assets/Fonts/NotoSansCJKjp-Regular.otf");
+				}
+				std::vector<std::byte> bytes{};
+				if (const std::unique_ptr<IFileHandle> handle{ files.OpenRead(fontPath.c_str()) })
+				{
+					const int64_t size{ handle->Size() };
+					if (size > 0)
+					{
+						bytes.resize(static_cast<size_t>(size));
+						if (!handle->ReadExactly(Span<std::byte>{ bytes.data(), bytes.size() }))
+						{
+							bytes.clear();
+						}
+					}
+				}
+				return bytes;
+			}() };
+			return data;
+		}
 	}
 
 	void ImGuiRenderer::SetupFonts()
@@ -85,17 +155,12 @@ namespace zen
 
 		// 日本語対応フォント(Noto Sans CJK JP / OFL-1.1)。1.92の動的テクスチャにより
 		// グリフ範囲を事前指定せずとも、必要な文字が要求時に遅延ラスタライズされる。
-		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
-		Path fontPath{ PathOps::Combine(Paths::AssetDirectory(), u8"Fonts/NotoSansCJKjp-Regular.otf") };
-		if (!files.FileExists(fontPath))
+		std::vector<std::byte>& fontData{ SharedFontFileData() };
+		if (!fontData.empty())
 		{
-			fontPath = PathOps::Combine(Paths::ExecutableDirectory(), u8"../../Assets/Fonts/NotoSansCJKjp-Regular.otf");
-		}
-
-		if (files.FileExists(fontPath))
-		{
-			// ImGuiはconst char*のUTF-8パスを受け取る(内部でwide変換する)。UTF-8バイトをそのまま渡す。
-			io.Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(fontPath.c_str()), 18.0f);
+			ImFontConfig config{};
+			config.FontDataOwnedByAtlas = false; // 実体は SharedFontFileData が持つ(コンテキスト間で共有)
+			io.Fonts->AddFontFromMemoryTTF(fontData.data(), static_cast<int>(fontData.size()), 18.0f, &config);
 		}
 		else
 		{
@@ -225,6 +290,8 @@ namespace zen
 
 	void ImGuiRenderer::NewFrame(uint32_t framebufferWidth, uint32_t framebufferHeight)
 	{
+		CheckCurrentContext();
+		_drawData = nullptr; // このフレームの draw data は PrepareRender で確定する
 		ImGuiIO& io{ ImGui::GetIO() };
 
 		// 表示サイズ(物理ピクセル)。マウス座標もクライアント物理ピクセルなので1:1。
@@ -242,6 +309,7 @@ namespace zen
 
 	void ImGuiRenderer::ProcessTextureRequests()
 	{
+		CheckCurrentContext();
 		// platform_io.Textures = 登録済み全テクスチャ(drawData->Textures と同じ集合の上位集合)。
 		for (ImTextureData* textureData : ImGui::GetPlatformIO().Textures)
 		{
@@ -254,7 +322,12 @@ namespace zen
 
 	void ImGuiRenderer::PrepareRender()
 	{
+		CheckCurrentContext();
 		ImGui::Render();
+		// draw data はここ(単一スレッド)で掴む。Render はカレントコンテキストを見ない
+		// — 記録ラムダは並列ワーカーで走り得るが、ImGui のカレントは単なるグローバル変数なので、
+		//   そこで GetDrawData() を引くと他窓のコンテキストを読みかねない。
+		_drawData = ImGui::GetDrawData();
 
 		// 動的テクスチャの生成/更新/破棄要求(DynamicFont)をここ=**グラフ構築時(単一スレッド)**で
 		// 処理する。record ラムダ内で行うと並列記録ワーカーからの CreateTexture/Submit になり、
@@ -268,7 +341,7 @@ namespace zen
 	{
 		// PrepareRender(ImGui::Render + テクスチャ要求処理)済みが前提。ここは記録スレッドで
 		// 走り得るため、デバイス操作はトランジェント確保と描画コマンドのみ。
-		const ImDrawData* drawData{ ImGui::GetDrawData() };
+		const ImDrawData* drawData{ _drawData };
 		if (!drawData)
 		{
 			return;

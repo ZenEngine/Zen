@@ -3,15 +3,16 @@
 #include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
 #include <ZnRenderer/Pipeline/RenderPhase.h>
 #include <ZnRhi/RhiFwd.h>
-#include <memory>
 
 namespace zen
 {
-	class ProbeBakePass;
-
 	/**
-	* レイトレーシング維持(BeforeLighting+40): BLAS/TLAS 更新と適応プローブボリューム GI のベイク(gi.bakevolume /
-	* gi.clearprobe)。ベイク結果はライティング/プローブキャプチャ/デバッグ球が ProbeBake() 経由で読む。
+	* レイトレーシング維持(BeforeLighting+40): BLAS/TLAS 更新と適応プローブボリューム GI のベイク
+	* (gi.bakevolume / gi.clearprobe)。
+	*
+	* どちらも **view ではなく scene の仕事**なので PrepareScene(エンジンフレーム 1 回)で駆動する。
+	* 4 分割やプレビュー窓で同じシーンを複数 view が描いても TLAS 再構築とベイクは 1 回で、
+	* 結果は scene が持つ(RenderScene::GetGiProbeVolume)。BuildGraph は成果の公開だけを行う。
 	*/
 	class RayTracingNode final : public IRenderPipelineNode
 	{
@@ -21,11 +22,10 @@ namespace zen
 		explicit RayTracingNode(const RenderPipelineBuildContext& context);
 		~RayTracingNode() override;
 
+		void PrepareScene(RenderScenePrepareContext& ctx) override;
 		void BuildGraph(RenderPipelineContext& ctx) override;
-		[[nodiscard]] ProbeBakePass& ProbeBake() noexcept { return *_probeBakePass; }
 
 	private:
 		rhi::Device& _device;
-		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブボリュームベイク(gi.bakevolume)
 	};
 }

@@ -49,6 +49,28 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void ShowFlagItems_GiProbesToggle_RoundTripsThroughService()
+        {
+            var service = new ViewportService(); // 未接続(Channel なし)でも状態は保持される
+            var vm = new ViewportViewModel(service);
+
+            SearchPaletteItem probes = vm.BuildShowFlagItems().Single(i => i.DisplayName == "GI プローブ球");
+            Assert.True(probes.IsCheckable);
+            Assert.False(probes.GetIsChecked!()); // r.GI.ShowProbes の既定は OFF
+
+            int notified = 0;
+            service.GiProbesVisibilityChanged += () => notified++;
+
+            probes.SetIsChecked!(true);
+            Assert.True(service.IsGiProbesVisible);
+            Assert.Equal(1, notified);
+
+            probes.SetIsChecked!(false);
+            Assert.False(service.IsGiProbesVisible);
+            Assert.Equal(2, notified);
+        }
+
+        [Fact]
         public void ToggleEditorIcons_FlipsStateAndNotifies()
         {
             // ビューポート内 G キーの転送先("Viewport.ToggleEditorIcons" コマンド)が呼ぶ入口。

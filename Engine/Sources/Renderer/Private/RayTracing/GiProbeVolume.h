@@ -31,22 +31,41 @@ namespace zen
 	* + Chebyshev 可視性テスト(壁越しプローブの遮断。DDGI/Unity APV 相当)。
 	*
 	* 生産者(静的ベイク→将来はライブ更新/アセットロード)を差し替えても消費側は不変。
+	*
+	* **所有者は RenderScene**(焼いた結果はレベルのデータであって view の状態ではない)。同じシーンを描く
+	* 全 view(4 分割/プレビュー/プローブキャプチャ)が 1 つのボリュームを共有し、パイプラインを作り直しても
+	* 焼き上がりは残る。ベイクの駆動はエンジンフレーム 1 回(RayTracingNode::PrepareScene)。
+	*
+	* @TODO 代表ビュー: いまはボリューム全体を 1 回焼き切るだけで、カメラを見ていない。将来ライブ更新
+	*       (カメラ近傍のプローブを優先して焼く/遠方をストリームアウトする)へ広げるときは、シーンに
+	*       「代表ビュー」(通常はメインカメラ)を渡して更新順の優先度づけに使う必要がある。現時点では
+	*       未対応 = どの view から見ても更新順は同じ。
 	*/
-	class ProbeBakePass final
+	class GiProbeVolume final
 	{
 	public:
-		ProbeBakePass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
-		~ProbeBakePass();
+		GiProbeVolume(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
+		~GiProbeVolume();
 
-		ProbeBakePass(const ProbeBakePass&) = delete;
-		ProbeBakePass& operator=(const ProbeBakePass&) = delete;
+		GiProbeVolume(const GiProbeVolume&) = delete;
+		GiProbeVolume& operator=(const GiProbeVolume&) = delete;
 
 		/** ベイク済みボリュームを破棄して空 SH アンビエントへ戻す(gi.clearprobe)。 */
 		void Clear()
 		{
 			_volumeReady = false;
 			_volumeBaking = false;
+			_poolSweepDone[0] = false;
+			_poolSweepDone[1] = false;
 		}
+
+		/**
+		* コンソール要求(gi.bakevolume / gi.clearprobe)の取り込み。要求は世代カウンタなので、
+		* 取りこぼしも二重消費も起きない(誰が最初にフレームを準備したかに依存しない)。
+		* ベイク要求はジオメトリ範囲が要るので、true のとき呼び出し側が RequestVolumeBake を呼ぶ。
+		*/
+		[[nodiscard]] bool PollBakeRequest(float& outMinSpacing) noexcept;
+		[[nodiscard]] bool PollClearRequest() noexcept;
 
 		/** ジオメトリ範囲(インスタンスのワールド AABB)。占有セル判定と全体範囲の算出に使う。 */
 		struct GeometryBounds final
@@ -94,8 +113,13 @@ namespace zen
 		* (半径=所属ブリックの間隔比例・validity 低は赤)。ベイク中も描く(進捗が見える)。
 		* レイアウト未構築なら no-op。
 		*/
+		/**
+		* exposureStateSrv / manualExposure = 無効マーカー(赤)を表示基準で描くための露出。
+		* 状態バッファはこのフレームの後段(PostProcess)が書くので、ここで読むのは 1 フレーム前の値
+		* (デバッグ表示なので遅れは問題にならない。パスは積まない = 適応を二重に進めない)。
+		*/
 		[[nodiscard]] RGTextureHandle AddDebugSpheresPass(RenderGraph& graph, RGTextureHandle sceneColor,
-			RGTextureHandle sceneDepth, RenderView& view);
+			RGTextureHandle sceneDepth, RenderView& view, uint32_t exposureStateSrv, float manualExposure);
 
 	private:
 		static constexpr uint32_t kProbesPerFrame{ 64 };      // タイムスライス(64×16384 レイ/フレーム)
@@ -136,11 +160,20 @@ namespace zen
 		// back=ベイク書き込み。完了時にスワップ(再ベイク中も front の照明が生き続ける)。
 		rhi::BufferHandle _pools[2]{};
 		uint32_t _poolFront{ 0 };
+		// その面が「1 スイープぶん書き終わった」中身を持っているか。ベイク中のデバッグ球が、まだ焼いて
+		// いないプローブ(= 0 埋め = validity 0 = 赤)を「壁の中の無効プローブ」として見せないための印。
+		bool _poolSweepDone[2]{ false, false };
 		uint32_t _poolCapacityProbes{ 0 };
 		uint32_t _totalProbes{ 0 };
 		uint32_t _nextProbe{ 0 };
 		uint32_t _sweepsRemaining{ 0 }; // 残りバウンススイープ(完了ごとにデクリメントし 0 で終了)
 		bool _volumeBaking{ false };
 		bool _volumeReady{ false };
+
+		bool _debugSkipLogged{ false }; // デバッグ球を描けない理由の 1 回だけログ(状態が直れば戻る)
+
+		// コンソール要求の消化済み世代(グローバルカウンタと比較する。シーンごとに 1 回ずつ取り込む)。
+		uint64_t _consumedBakeRequest{ 0 };
+		uint64_t _consumedClearRequest{ 0 };
 	};
 }

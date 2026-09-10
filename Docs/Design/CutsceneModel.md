@@ -158,6 +158,9 @@ Zen の既存原則 —— **編集=C#、評価=エンジン純関数、書き�
   VM = 時計/保存/行メニュー、View = 見出し列 + ルーラ + ドープシート + カーブエディタ + 再生バー)。
   Possessable の `BindingGuid` は編集表現側で採番済みだが、レベル側 `SequenceBindingComponent` はランタイム実装時に足す(§2-3)。
   プレビュー IPC(§2-10)は評価器実装後。
+- 編集側で埋めた分(2026-09-06): `ZNPROPERTY(Keyable)`(トラック候補の絞り込み)、Property トラックの名前解決
+  (alias → 現行名 / 欠落は赤 / 型不一致は黄・cook は落とす)、再生範囲(PlaybackStart/End)と目印(MarkedFrames)、
+  バインディング行の解決状態と付け直し、行の並べ替え、オートキー(レベル編集 → 再生ヘッド位置のキー)。
 
 1. 本文書の合意
 2. **型設計**: SequenceProduct(ZPRB: rate/duration/BindingSlot[]/Track[]/write manifest)+

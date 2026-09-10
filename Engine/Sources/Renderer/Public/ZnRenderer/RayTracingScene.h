@@ -8,6 +8,7 @@
 namespace zen
 {
 	class MeshFeature;
+	struct MeshInstance;
 	class RenderGraph;
 	class RenderMeshSystem;
 	class StaticMeshRenderResource;
@@ -52,6 +53,13 @@ namespace zen
 			uint32_t materialFlags{ 0 };
 		};
 		static_assert(sizeof(ShadeEntry) == 32);
+
+		/**
+		* このインスタンスが TLAS に載るか(= レイが当たり得るか)。**レイトレースの対象範囲を決める側は
+		* 必ずこれを使うこと**(プローブボリュームのベイク範囲など)。載らないものを範囲に含めると、
+		* 見えないジオメトリのために空間が広がる(例: 海のスカートは 2000km 級の板)。
+		*/
+		[[nodiscard]] static bool IsTraceableInstance(const MeshInstance& instance) noexcept;
 
 		RayTracingScene(rhi::Device& device, RenderMeshSystem& meshSystem);
 		~RayTracingScene();

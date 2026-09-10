@@ -65,4 +65,24 @@ Engine/Thirdparty/meshoptimizer/*
 !Engine/Thirdparty/meshoptimizer/meshoptimizer.sharpmake.cs
 Engine/Thirdparty/xatlas/*
 !Engine/Thirdparty/xatlas/xatlas.sharpmake.cs
+Engine/Thirdparty/freetype/*
+!Engine/Thirdparty/freetype/freetype.sharpmake.cs
+Engine/Thirdparty/harfbuzz/*
+!Engine/Thirdparty/harfbuzz/harfbuzz.sharpmake.cs
 
+Engine/Thirdparty/D3D12MemoryAllocator/*
+!Engine/Thirdparty/D3D12MemoryAllocator/D3D12MemoryAllocator.sharpmake.cs
+Engine/Thirdparty/mimalloc/*
+!Engine/Thirdparty/mimalloc/mimalloc.sharpmake.cs
+
+
+# material cook temp slang (MaterialPixelShaderCompiler writes into Shaders/Private; leftovers from aborted runs)
+Engine/Shaders/Private/__zen_mat_cook_*.slang
+
+# Intel XeSS SDK(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
+Engine/Thirdparty/XeSS/*
+!Engine/Thirdparty/XeSS/XeSS.sharpmake.cs
+
+# AMD FSR SDK / FidelityFX(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
+Engine/Thirdparty/FidelityFX/*
+!Engine/Thirdparty/FidelityFX/FidelityFX.sharpmake.cs

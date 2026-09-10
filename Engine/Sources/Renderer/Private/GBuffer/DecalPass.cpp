@@ -84,9 +84,11 @@ namespace zen
 
 	DecalPass::~DecalPass() = default;
 
-	void DecalPass::AddPass(RenderGraph& graph, const GBufferOutput& gbuffer, RenderView& view, DecalFeature& decals)
+	void DecalPass::AddPass(RenderGraph& graph, const GBufferOutput& gbuffer, RenderView& view, DecalFeature& decals,
+		const uint64_t frameIndex)
 	{
-		decals.UpdateReady();
+		// レコード配列は scene の状態(view 非依存)なのでフレーム 1 回。以降のカリング/描画は view ごと。
+		decals.UpdateReady(frameIndex);
 		const Span<const GpuDecal> packed{ decals.Packed() };
 		if (packed.empty())
 		{

@@ -1,4 +1,5 @@
 module "ZnShaders.VolumetricClouds.Common";
+import ZnShaders.VolumetricClouds.CloudMath;
 
 import ZnShaders.SkyAtmosphere.Common; // gSkyLinearClampSampler(s2) / RaySphere 等は本モジュール側で定義
 
@@ -143,26 +144,6 @@ public float2 RaySphere(float3 origin, float3 dir, float radius)
     return float2(-b - s, -b + s);
 }
 
-public uint2 CloudSubPixelOffset(uint subPixelIndex, uint divisor)
-{
-    if (divisor <= 1u)
-    {
-        return uint2(0u, 0u);
-    }
-    if (divisor == 2u)
-    {
-        static const uint2 kOrder4[4] = { uint2(0u, 0u), uint2(1u, 1u), uint2(1u, 0u), uint2(0u, 1u) };
-        return kOrder4[subPixelIndex & 3u];
-    }
-    static const uint2 kOrder16[16] = {
-        uint2(0u, 0u), uint2(2u, 2u), uint2(2u, 0u), uint2(0u, 2u),
-        uint2(1u, 1u), uint2(3u, 3u), uint2(3u, 1u), uint2(1u, 3u),
-        uint2(1u, 0u), uint2(3u, 2u), uint2(3u, 0u), uint2(1u, 2u),
-        uint2(0u, 1u), uint2(2u, 3u), uint2(2u, 1u), uint2(0u, 3u),
-    };
-    return kOrder16[subPixelIndex & 15u];
-}
-
 /** NDF サンプル(2 テクスチャ)。 */
 public struct CloudNdf
 {
@@ -295,10 +276,7 @@ public float SampleNoiseComposite(
     const float mip = log2(1.0 + abs(distanceKm * c.mipDistanceScale)) + mipBias;
     const float4 noise = noiseTex.SampleLevel(gCloudLinearWrapSampler, p * c.noiseScale, mip);
 
-    const float wispyNoise = lerp(noise.r, noise.g, s.dimensionalProfile);
-    const float billowyTypeGradient = pow(s.dimensionalProfile, 0.25);
-    const float billowyNoise = lerp(noise.b * 0.3, noise.a * 0.3, billowyTypeGradient) * c.billowyScale;
-    float composite = lerp(wispyNoise, billowyNoise, s.detailType);
+    float composite = CloudNoiseComposite(noise, s.dimensionalProfile, s.detailType, c.billowyScale);
 
     // 近距離: 二重折り返し高周波へブレンド(2023 p113-114 / 2024 p12)。
     // 2024 版のコードで重みが判明した: blender = ValueRemap(dist, 50m, 150m, 0.9, 1.0) を
@@ -332,7 +310,7 @@ public float SampleCloudDensity(
         return 0.0;
     }
     const float composite = SampleNoiseComposite(c, noiseTex, s, posKm, distanceKm, mipBias);
-    s.density = saturate(composite - (1.0 - s.dimensionalProfile));
+    s.density = CloudDensityFromComposite(composite, s.dimensionalProfile);
     return s.density;
 }
 

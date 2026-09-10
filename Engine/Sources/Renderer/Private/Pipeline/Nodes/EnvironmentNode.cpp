@@ -3,13 +3,12 @@
 #include "../InternalProducts.h"
 #include "GBufferNode.h"
 #include "ShadowNode.h"
-#include "RayTracingNode.h"
 #include "SkyNode.h"
 #include "LightingNode.h"
 
 #include "../../Shadow/CascadedShadowRenderer.h"
 #include "../../Shadow/LocalShadowRenderer.h"
-#include "../../RayTracing/ProbeBakePass.h"
+#include "../../RayTracing/GiProbeVolume.h"
 #include "../../GBuffer/GBufferPass.h"
 #include "../../Sky/VolumetricCloudsPass.h"
 #include "SkyAtmosphereRenderer.h"
@@ -84,10 +83,17 @@ namespace zen
 			// ---- ReflectionProbe: ready ラッチ + GPU リスト更新 + キャプチャ FIFO(1 フレーム 1 個)。 ----
 			// キャプチャ要求は ReflectionProbeComponent の配置/移動で binder が積む。
 			ReflectionProbeFeature& reflectionProbeFeature{ scene->GetReflectionProbeFeature() };
-			reflectionProbeFeature.UpdateReady();
+			// ready ラッチ/GPU レコードもキャプチャ FIFO も **scene の状態**なので、device のフレーム番号で
+			// 1 フレーム 1 回に絞る(view ごとに走ると viewport の枚数だけ FIFO が進み、1 フレーム 1 個の
+			// 契約が崩れる)。
+			// @TODO 代表ビュー: キャプチャ内ライティングは「たまたま最初に描かれた view」のカスケード影を
+			//       借りている(下の AddReflectionProbeCapturePasses の shadowMaps)。事実上の代表ビューが
+			//       暗黙に決まっている状態で、現時点では明示していない。シーンに代表ビュー(通常はメイン
+			//       カメラ)を持たせ、そこから影入力を取るのが本来の形。
+			reflectionProbeFeature.UpdateReady(ctx.frameIndex);
 			ReflectionProbeHandle captureHandle{};
 			Vector3f capturePosition{};
-			if (reflectionProbeFeature.TryBeginPendingCapture(captureHandle, capturePosition))
+			if (reflectionProbeFeature.TryBeginPendingCapture(ctx.frameIndex, captureHandle, capturePosition))
 			{
 				AddReflectionProbeCapturePasses(ctx, captureHandle, capturePosition, shadowMaps.sun, shadowMaps.local);
 			}
@@ -98,8 +104,8 @@ namespace zen
 	{
 		const SunTransmittanceProduct::Type& sunTransmittance{ ctx.Read<SunTransmittanceProduct>() };
 		const ShadowMapsProduct::Type& shadowMaps{ ctx.Read<ShadowMapsProduct>() };
-		RayTracingNode* const rayTracingNode{ ctx.pipeline.FindNode<RayTracingNode>() };
-		ProbeBakePass* const probeBakePass{ rayTracingNode != nullptr ? &rayTracingNode->ProbeBake() : nullptr };
+		// GI ボリュームは scene のデータ(ノード間の内部結合は不要)。
+		GiProbeVolume* const probeVolume{ ctx.scene != nullptr ? &ctx.scene->GetGiProbeVolume() : nullptr };
 		CascadedShadowRenderer* const shadowRenderer{ shadowMaps.csmRenderer };
 		LocalShadowRenderer* const localShadowRenderer{ shadowMaps.localRenderer };
 
@@ -108,7 +114,7 @@ namespace zen
 		RenderGraph& graph{ ctx.graph };
 		const RenderScene* const scene{ ctx.scene };
 		SkyNode* const skyStage{ ctx.pipeline.FindNode<SkyNode>() };
-		if (skyStage == nullptr || shadowRenderer == nullptr || localShadowRenderer == nullptr || probeBakePass == nullptr)
+		if (skyStage == nullptr || shadowRenderer == nullptr || localShadowRenderer == nullptr || probeVolume == nullptr)
 		{
 			return;
 		}
@@ -122,7 +128,7 @@ namespace zen
 			sunShadow.count = 0;
 		}
 		const ShadowLightingParams shadowParams{ MakeShadowLightingParams(*shadowRenderer, *localShadowRenderer, 0u) };
-		const ProbeVolumeLightingParams probeParams{ MakeProbeVolumeLightingParams(*probeBakePass) };
+		const ProbeVolumeLightingParams probeParams{ MakeProbeVolumeLightingParams(probeVolume) };
 		
 		ReflectionProbeFeature& probe{ scene->GetReflectionProbeFeature() };
 		const uint32_t kFaceSize{ probe.CubemapSize() }; // r.ReflectionProbe.Resolution(可変)

@@ -8,7 +8,7 @@
 #include "../Post/VelocityPass.h"             // MeshletVelocityDraw
 #include "../Lighting/ClusteredLightCulling.h" // ClusteredLightGrid
 #include "../Sky/VolumetricCloudsPass.h"      // CloudShadowMapOutput
-#include "../RayTracing/ProbeBakePass.h"      // ProbeBakePass
+#include "../RayTracing/GiProbeVolume.h"      // GiProbeVolume
 
 namespace zen
 {
@@ -51,7 +51,7 @@ namespace zen
 	struct ProbeBakeProduct final
 	{
 		static constexpr const char8_t* kName{ u8"Internal.ProbeBake" };
-		struct Type final { ProbeBakePass* pass{ nullptr }; };
+		struct Type final { GiProbeVolume* volume{ nullptr }; }; // scene 所有(RenderScene::GetGiProbeVolume)
 	};
 
 	/** 雲影マップ(valid=false = 雲影なし)。 */

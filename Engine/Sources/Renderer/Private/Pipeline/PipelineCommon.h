@@ -14,7 +14,7 @@
 
 namespace zen
 {
-	class ProbeBakePass;
+	class GiProbeVolume;
 	class RenderView;
 
 	namespace shadergen = generated::targets::windows_dx12;
@@ -175,6 +175,7 @@ namespace zen
 		uint32_t gridCount[3]{ 0, 0, 0 };
 	};
 
-	[[nodiscard]] ProbeVolumeLightingParams MakeProbeVolumeLightingParams(const ProbeBakePass& bake);
+	/** null(シーン無し)/未ベイクのときは無効 index のまま = シェーダ側は空 SH アンビエントへ落ちる。 */
+	[[nodiscard]] ProbeVolumeLightingParams MakeProbeVolumeLightingParams(const GiProbeVolume* volume);
 	void FillProbeVolumeLightingConstants(shadergen::gLightingConstantsCB& constants, const ProbeVolumeLightingParams& params);
 }

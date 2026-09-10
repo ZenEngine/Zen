@@ -8,7 +8,7 @@
 #include <ZnRhi/Rhi.h>
 // 合成パスのパス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/SelectionOutline.PsSelectionOutline.g.h>
-#include <Passes/SelectionOutline.CsSelectionMaskFromVisBuffer.g.h>
+#include <Passes/SelectionMaskVisBuffer.CsSelectionMaskFromVisBuffer.g.h>
 #include <algorithm>
 #include <cstring>
 
@@ -66,7 +66,7 @@ namespace zen
 		}
 		{
 			rhi::ComputePipelineDesc desc{};
-			desc.computeShader = shaders.GetBytecode("Passes.SelectionOutline", "CsSelectionMaskFromVisBuffer");
+			desc.computeShader = shaders.GetBytecode("Passes.SelectionMaskVisBuffer", "CsSelectionMaskFromVisBuffer");
 			desc.debugName = u8"SelectionMaskFromVisBufferPipeline";
 			_visMaskPipeline = psoCache.GetOrCreate(desc);
 		}

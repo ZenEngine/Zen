@@ -34,6 +34,8 @@ namespace Zen
             // Slang CPU(host-callable)ターゲットで純シェーダ関数を CPU 実行して検証する
             // (VisBufferRasterMathCpuTest)。include + slang.lib + slang*.dll/slang-llvm.dll を持ち込む。
             conf.AddPrivateDependency<SlangProject>(target);
+            // 雲の画質 A/B(CloudImageAbTest)が参照画像を PNG で書き出す。
+            conf.AddPrivateDependency<StbProject>(target);
 
             // 各 .cpp が独立(匿名名前空間のヘルパー)のため Unity ビルドを無効化する。
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);

@@ -1,4 +1,4 @@
-#include "ProbeBakePass.h"
+#include "GiProbeVolume.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/RayTracingScene.h>
@@ -7,9 +7,13 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <algorithm>
+#include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 
@@ -25,9 +29,66 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogProbeBake, Info, All);
+
+		// コンソール要求は**世代カウンタ**(bool の一発フラグではない)。ボリュームはシーンごとに 1 つあるので、
+		// フラグだと最初に読んだシーン(= たまたま最初に描かれた viewport のシーン)だけが焼いてしまう。
+		// カウンタなら各ボリュームが自分の消化済み世代と比べて 1 回ずつ取り込む = 描画順に依存しない。
+		std::atomic<uint64_t> GBakeRequestGeneration{ 0 };
+		std::atomic<uint64_t> GClearRequestGeneration{ 0 };
+		std::atomic<float> GBakeRequestSpacing{ 1.0f };
+
+		ConsoleCommand GCmdProbeVolumeBake{
+			u8"gi.bakevolume",
+			u8"適応プローブボリューム(ブリック方式)をレイトレースベイクし、空間変化する拡散 GI を適用する。"
+			u8"ジオメトリ近傍ほど高密度。 gi.bakevolume [最小間隔m=1.0]",
+			[](Span<const StringView> args)
+			{
+				float spacing{ 1.0f };
+				if (!args.empty())
+				{
+					float parsed{ 0.0f };
+					const char* first{ AsChar(args[0].data()) };
+					const auto result{ std::from_chars(first, first + args[0].size(), parsed) };
+					if (result.ec == std::errc{} && parsed > 0.05f)
+					{
+						spacing = parsed;
+					}
+				}
+				GBakeRequestSpacing.store(spacing, std::memory_order_relaxed);
+				GBakeRequestGeneration.fetch_add(1, std::memory_order_relaxed);
+			}
+		};
+		ConsoleCommand GCmdProbeClear{
+			u8"gi.clearprobe",
+			u8"ベイク済みプローブボリュームを破棄して空 SH アンビエントへ戻す",
+			[](Span<const StringView>) { GClearRequestGeneration.fetch_add(1, std::memory_order_relaxed); }
+		};
 	}
 
-	ProbeBakePass::ProbeBakePass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
+	bool GiProbeVolume::PollBakeRequest(float& outMinSpacing) noexcept
+	{
+		const uint64_t generation{ GBakeRequestGeneration.load(std::memory_order_relaxed) };
+		if (generation == _consumedBakeRequest)
+		{
+			return false;
+		}
+		_consumedBakeRequest = generation;
+		outMinSpacing = GBakeRequestSpacing.load(std::memory_order_relaxed);
+		return true;
+	}
+
+	bool GiProbeVolume::PollClearRequest() noexcept
+	{
+		const uint64_t generation{ GClearRequestGeneration.load(std::memory_order_relaxed) };
+		if (generation == _consumedClearRequest)
+		{
+			return false;
+		}
+		_consumedClearRequest = generation;
+		return true;
+	}
+
+	GiProbeVolume::GiProbeVolume(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
 		rhi::ComputePipelineDesc desc{};
@@ -54,7 +115,7 @@ namespace zen
 		}
 	}
 
-	ProbeBakePass::~ProbeBakePass()
+	GiProbeVolume::~GiProbeVolume()
 	{
 		for (rhi::BufferHandle& pool : _pools)
 		{
@@ -62,12 +123,12 @@ namespace zen
 		}
 	}
 
-	uint32_t ProbeBakePass::PoolSrv() const
+	uint32_t GiProbeVolume::PoolSrv() const
 	{
 		return _device.GetSrvIndex(_pools[_poolFront]);
 	}
 
-	void ProbeBakePass::RequestVolumeBake(Span<const GeometryBounds> bounds, float minSpacing)
+	void GiProbeVolume::RequestVolumeBake(Span<const GeometryBounds> bounds, float minSpacing)
 	{
 		minSpacing = (minSpacing > 0.05f) ? minSpacing : 1.0f;
 		if (bounds.empty())
@@ -270,6 +331,34 @@ namespace zen
 
 		const uint32_t totalProbes{ static_cast<uint32_t>(bricks.size()) * kProbesPerBrick };
 
+		// ---- 上限超過 / 被覆不足の明示。どちらも黙って通すと「焼いたのに見えない/効かない」になる。 ----
+		// セル数は軸あたり kMaxIndexCellsPerAxis で頭打ちなので、シーンが十分大きいと最小間隔をいくら
+		// 広げてもセル数が減らない = 上のリトライは収束できない。その場合ここで気づけるようにする。
+		if (totalProbes > kMaxTotalProbes)
+		{
+			ZEN_LOG(LogProbeBake, Warning,
+				u8"[GI] プローブ数 {Total} が上限 {Limit} を超えています(最小間隔 {Spacing}m まで広げても"
+				u8" セル数が {Cx}x{Cy}x{Cz} で頭打ち)。プール = {MegaBytes}MB ×2、ベイクは {Frames} フレームかかります",
+				totalProbes, kMaxTotalProbes, minSpacing, counts[0], counts[1], counts[2],
+				static_cast<uint32_t>((static_cast<uint64_t>(totalProbes) * kProbeStrideBytes) >> 20),
+				(totalProbes + kProbesPerFrame - 1) / kProbesPerFrame);
+		}
+		const float coverage[3]{
+			static_cast<float>(counts[0]) * 3.0f * minSpacing,
+			static_cast<float>(counts[1]) * 3.0f * minSpacing,
+			static_cast<float>(counts[2]) * 3.0f * minSpacing };
+		if (coverage[0] < size[0] || coverage[1] < size[1] || coverage[2] < size[2])
+		{
+			// 格子は boundsMin(全インスタンス AABB の合併の最小角)から張るので、被覆が足りないと
+			// 「隅だけ焼けて、カメラのいる場所には 1 個もプローブが無い」状態になる。
+			ZEN_LOG(LogProbeBake, Warning,
+				u8"[GI] ボリュームがシーン全体を覆えていません: シーン {Sx}x{Sy}x{Sz}m に対し被覆は"
+				u8" {Cx}x{Cy}x{Cz}m(原点 ({Ox}, {Oy}, {Oz}) から)。範囲外にはプローブが無く、"
+				u8" デバッグ球も GI も出ません。地形/海のような巨大インスタンスが範囲を広げていないか確認してください",
+				size[0], size[1], size[2], coverage[0], coverage[1], coverage[2],
+				boundsMin.GetX(), boundsMin.GetY(), boundsMin.GetZ());
+		}
+
 		// 同一レイアウトの再ベイクなら front を生かしたまま(照明は旧結果で継続)、hit の間接光源にも
 		// 使う=多バウンス収束。レイアウトが変わる場合は front も無効(完了まで空 SH フォールバック)。
 		const bool sameLayout{ _volumeReady
@@ -309,6 +398,8 @@ namespace zen
 			poolDesc.debugName = u8"ProbeVolumePoolB";
 			_pools[1] = _device.CreateBuffer(poolDesc);
 			_volumeReady = false; // 作り直し=front の中身も消えた
+			_poolSweepDone[0] = false;
+			_poolSweepDone[1] = false;
 		}
 
 		ZEN_LOG(LogProbeBake, Info,
@@ -320,7 +411,7 @@ namespace zen
 			_totalProbes, kProbesPerFrame);
 	}
 
-	void ProbeBakePass::PrepareFrame()
+	void GiProbeVolume::PrepareFrame()
 	{
 		_frameDataValid = false;
 		if (_bricks.empty() || _indexGrid.empty())
@@ -343,7 +434,7 @@ namespace zen
 		_frameDataValid = true;
 	}
 
-	void ProbeBakePass::AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, uint32_t skyCubeSrv,
+	void GiProbeVolume::AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, uint32_t skyCubeSrv,
 		uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance)
 	{
 		if (!_volumeBaking || !rtScene.IsReady() || !_volumePipeline.IsValid()
@@ -406,6 +497,7 @@ namespace zen
 		if (_nextProbe >= _totalProbes)
 		{
 			_poolFront = backIndex; // 完成した back を消費側へスワップ
+			_poolSweepDone[backIndex] = true;
 			_volumeReady = true;
 			--_sweepsRemaining;
 			if (_sweepsRemaining > 0)
@@ -426,13 +518,24 @@ namespace zen
 		}
 	}
 
-	RGTextureHandle ProbeBakePass::AddDebugSpheresPass(RenderGraph& graph, RGTextureHandle sceneColor,
-		RGTextureHandle sceneDepth, RenderView& view)
+	RGTextureHandle GiProbeVolume::AddDebugSpheresPass(RenderGraph& graph, RGTextureHandle sceneColor,
+		RGTextureHandle sceneDepth, RenderView& view, const uint32_t exposureStateSrv, const float manualExposure)
 	{
 		if (!_pools[0].IsValid() || _totalProbes == 0 || !_debugSpheresPipeline.IsValid() || !_frameDataValid)
 		{
+			// 「r.GI.ShowProbes を 1 にしたのに何も出ない」を無言にしない(どの前提が欠けたかを 1 回だけ出す)。
+			if (!_debugSkipLogged)
+			{
+				_debugSkipLogged = true;
+				ZEN_LOG(LogProbeBake, Warning,
+					u8"[GI] r.GI.ShowProbes: デバッグ球を描けません(プール={Pool} プローブ数={Probes}"
+					u8" PSO={Pso} フレームデータ={Frame})。gi.bakevolume 実行前ならこれが正常です",
+					_pools[0].IsValid() ? 1 : 0, _totalProbes,
+					_debugSpheresPipeline.IsValid() ? 1 : 0, _frameDataValid ? 1 : 0);
+			}
 			return sceneColor; // 一度も gi.bakevolume していない
 		}
+		_debugSkipLogged = false;
 
 		// カメラ基底(viewToWorld の列)。ビルボードと可視半球法線に使う。
 		const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
@@ -446,7 +549,18 @@ namespace zen
 		constants.brickMetaIndex = _frameBrickMetaSrv;
 		constants.brickMetaOffset = _frameBrickMetaOffset;
 		// ベイク中は書き込み中の back(進捗が見える)、完了後は front を表示する。
-		constants.poolIndex = _device.GetSrvIndex(_pools[_volumeBaking ? (1u - _poolFront) : _poolFront]);
+		const uint32_t shownPool{ _volumeBaking ? (1u - _poolFront) : _poolFront };
+		constants.poolIndex = _device.GetSrvIndex(_pools[shownPool]);
+		// まだ焼いていないプローブは描かない。プールは 0 埋めなので描くと validity 0 =「壁の中」の赤球に
+		// 見えてしまい、進捗ではなく不具合に見える。ベイクは index 昇順なので先頭 _nextProbe 個が焼けている
+		// (前スイープの中身を持つ面はその限りではなく全部有効)。
+		const uint32_t drawProbeCount{ (_volumeBaking && !_poolSweepDone[shownPool]) ? _nextProbe : _totalProbes };
+		if (drawProbeCount == 0)
+		{
+			return sceneColor; // ベイク開始直後(まだ 1 個も焼けていない)
+		}
+		constants.exposureBufferIndex = exposureStateSrv;
+		constants.manualExposure = manualExposure;
 		constants.radiusScale = 0.12f; // 半径 = ブリックのプローブ間隔 × 12%(格子として読める大きさ)
 		constants.cameraRightWs = cameraRight;
 		constants.cameraUpWs = cameraUp;
@@ -467,7 +581,7 @@ namespace zen
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _debugSpheresPipeline, viewConstantsVa = view.ViewConstants(),
-				constants, probeCount = _totalProbes](
+				constants, probeCount = drawProbeCount](
 				const RenderGraphRegistry&, const ProbeDebugPassData&, rhi::CommandContext& commandContext)
 			{
 				commandContext.SetPipeline(pipeline);

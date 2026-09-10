@@ -35,6 +35,9 @@ namespace zen
 
 		// プレビューはアセットを見るための背景=雲は不要(描画コストも削る)。空の散乱だけ残す。
 		_render->Scene().SetVolumetricCloudsEnabled(false);
+		// gi.bakevolume はレベルへ向けた操作。プレビュー/サムネイルのシーンは対象外にする
+		// (要求はシーンごとに取り込まれるので、外さないとアセットビューアのシーンまで焼いてしまう)。
+		_render->Scene().SetGiProbeBakeEnabled(false);
 	}
 
 	PreviewScene::~PreviewScene()

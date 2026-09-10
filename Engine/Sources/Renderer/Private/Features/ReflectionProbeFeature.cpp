@@ -186,8 +186,13 @@ namespace zen
 		}
 	}
 
-	bool ReflectionProbeFeature::TryBeginPendingCapture(ReflectionProbeHandle& outHandle, Vector3f& outPosition)
+	bool ReflectionProbeFeature::TryBeginPendingCapture(const uint64_t frameIndex,
+		ReflectionProbeHandle& outHandle, Vector3f& outPosition)
 	{
+		if (_captureStartedFrame == frameIndex + 1)
+		{
+			return false; // このフレームは開始済み(2 つ目以降の view が FIFO を進めないようにする)
+		}
 		while (!_captureQueue.empty())
 		{
 			const ReflectionProbeHandle handle{ _captureQueue.front() };
@@ -195,6 +200,7 @@ namespace zen
 			if (ReflectionProbeEntry* entry{ _probes.get(handle) })
 			{
 				entry->capturePending = false;
+				_captureStartedFrame = frameIndex + 1;
 				outHandle = handle;
 				// キャプチャ点 = 影響中心 + ローカルオフセット(回転追従)。パララックス補正の視点と一致させる。
 				outPosition = entry->desc.position + entry->desc.rotation.RotateVector(entry->desc.captureOffset);
@@ -269,8 +275,13 @@ namespace zen
 		return record;
 	}
 
-	void ReflectionProbeFeature::UpdateReady()
+	void ReflectionProbeFeature::UpdateReady(const uint64_t frameIndex)
 	{
+		if (_readyUpdatedFrame == frameIndex + 1)
+		{
+			return; // 内容は view 非依存。同じフレームの 2 つ目以降の view では作り直さない
+		}
+		_readyUpdatedFrame = frameIndex + 1;
 		ApplyResolutionCVar();
 
 		// captured → ready の 1 フレーム遅延ラッチ(import 終端遷移がグラフ末尾のため。SkyLight と同じ)+
