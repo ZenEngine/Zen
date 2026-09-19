@@ -5,7 +5,7 @@
 // (C# 側でタグ付きフォーマットを再実装すると「2つ目の真実」ができる)。
 // .znasset のエンベロープ(AssetId/型ID)管理は従来どおり C# 側が持つため、本 DLL は
 // **payload バイト列だけ**を出力する。
-#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
@@ -17,8 +17,8 @@
 #include <memory>
 #include <vector>
 
-// 各 EXE/DLL で1回必須(new/delete を zen::Memory 単一共有ヒープへ流す)。
-ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+// ツール DLL のモジュール宣言(DLL 時のメモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
+ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, UiLayoutCookHost)
 
 namespace
 {

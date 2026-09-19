@@ -1,5 +1,7 @@
 #include <ZnRenderer/RenderTerrainSystem.h>
 #include <ZnRhi/Rhi.h>
+#include <utility>
+#include <vector>
 
 namespace zen
 {
@@ -49,6 +51,10 @@ namespace zen
 		{
 			if (it->first.id == id)
 			{
+				for (ListenerEntry& entry : _retireListeners)
+				{
+					entry.listener(*it->second);
+				}
 				_retired.push_back(std::move(it->second));
 				it = _terrains.erase(it);
 				any = true;
@@ -59,6 +65,18 @@ namespace zen
 			}
 		}
 		return any;
+	}
+
+	uint32_t RenderTerrainSystem::AddRetireListener(RetireListener listener)
+	{
+		const uint32_t token{ _nextListenerToken++ };
+		_retireListeners.push_back(ListenerEntry{ .token = token, .listener = std::move(listener) });
+		return token;
+	}
+
+	void RenderTerrainSystem::RemoveRetireListener(const uint32_t token)
+	{
+		std::erase_if(_retireListeners, [token](const ListenerEntry& entry) { return entry.token == token; });
 	}
 
 	void RenderTerrainSystem::DrainRetired()

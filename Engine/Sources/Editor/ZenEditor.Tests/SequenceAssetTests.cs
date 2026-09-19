@@ -186,7 +186,7 @@ namespace ZenEditor.Tests
                 Assert.True(AssetFile.TryReadHeader(dst, out AssetFileHeader header));
                 Assert.True(header.IsProduct);
                 Assert.Equal(id, header.AssetId);
-                Assert.Equal(0x4E514553u, header.AssetTypeId);
+                Assert.Equal(AssetTypeId.Hash("Zen.Sequence"), header.AssetTypeId);
                 Assert.Equal(ZenEditor.Generated.Cpp.SequenceProductWriter.ProductVersion, header.SchemaVersion);
                 Assert.Equal(2, header.Imports.Count);
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.ViewModels;
@@ -77,6 +77,10 @@ namespace ZenEditor.App
             // 入れる(貢献=Contribute だとパネル VM の初回ビルドに間に合わない)。
             services.AddSingleton<DetailPanel.Customization.IDetailCustomizationRegistration,
                 Details.LightComponentDetailsRegistration>();
+            // メッシュの slot 名を詳細パネルが同期で引けるようにするキャッシュ(背景ロード + 保存で無効化)。
+            services.AddSingleton<Details.MeshMaterialSlotCache>();
+            services.AddSingleton<DetailPanel.Customization.IDetailCustomizationRegistration,
+                Details.MeshComponentDetailsRegistration>();
             // アウトライナーは Core の SceneOutlinerDataSource(ISceneService 駆動)を使う。
 
             // 設定(TOML)。User 層が書き込み先、Engine/Project 層は読み取り専用の下位層(あれば上書き元)。
@@ -109,9 +113,6 @@ namespace ZenEditor.App
             // App はランタイムプロセスの起動口(IRuntimeHost)だけを提供する(実体 = ViewportService)。
             services.AddSingleton<ZenEditor.RuntimePreview.IRuntimeHost>(
                 sp => sp.GetRequiredService<ViewportService>());
-            // シーン(FBX)アセット合成(マテリアル復元+メッシュ組み立て)。Import Into Level と
-            // コンテンツブラウザ FBX インポート(AssetImportService が遅延解決)の共有パイプライン。
-            services.AddSingleton<Core.Assets.ISceneAssetPipeline, SceneAssetPipeline>();
             services.AddTransient<MeshPreviewViewModel>(); // 窓ごとに 1 インスタンス(合成ルートが SessionId を設定)
             // アニメプレビュー(SKEL/ANIM): 受信 fan-out は 1 登録(singleton)、VM は窓ごと。
             services.AddSingleton<AnimationPreviewMessages>();

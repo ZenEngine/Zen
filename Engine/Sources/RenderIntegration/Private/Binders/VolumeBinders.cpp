@@ -206,12 +206,12 @@ namespace zen
 				// 未解決チャンネルは InvalidBindlessIndex のまま=シェーダがそのチャンネルを書かない。
 				const auto resolveTexture = [&](TResourcePtr<ResTexture> texture, auto&& writeBack) -> uint32_t
 				{
-					if (!texture.AssetId().IsValid())
+					if (!texture.GetResourceId().IsValid())
 					{
 						return rhi::InvalidBindlessIndex; // 参照なし(チャンネル未使用)
 					}
-					binding.textureIds.push_back(texture.AssetId());
-					TResourcePtr<ResTexture> fresh{ _context.resources.TryGet<ResTexture>(AssetId{ texture.AssetId() }) };
+					binding.textureIds.push_back(texture.GetResourceId());
+					TResourcePtr<ResTexture> fresh{ _context.resources.TryGet<ResTexture>(ResourceId{ texture.GetResourceId() }) };
 					if (fresh && fresh.Get() != texture.Get())
 					{
 						texture = std::move(fresh);

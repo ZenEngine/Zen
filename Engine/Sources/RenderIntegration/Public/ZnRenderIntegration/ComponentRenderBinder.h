@@ -26,7 +26,7 @@ namespace zen
 	*/
 	struct EntityRenderState final
 	{
-		uint64_t entityRaw{ 0 };            // 所属 entity(EntityId raw)
+		uint64_t entityRaw{ 0 };            // 所属 entity(EntityHandle raw)
 		Matrix44f transform{};              // world 行列(階層合成済み)
 		Vector3f translation{};             // world 位置
 		Quaternion rotation{ Quaternion::Identity }; // world 回転
@@ -86,7 +86,7 @@ namespace zen
 
 		Kind kind{ Kind::Ready };
 		Guid id{};
-		uint32_t typeId{ 0 };
+		AssetTypeId typeId{};
 	};
 
 	/**

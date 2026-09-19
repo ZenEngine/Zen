@@ -29,6 +29,8 @@
 | SpeedTree | **ランタイム SDK は入れない**。Modeler は FBX+頂点属性規約で受ける 1 入力 | 離散 LOD 前提の SDK は meshlet と噛み合わない。Decima / UE5(Nanite 以降)と同じ位置 |
 | アルファ | Alpha-to-Coverage は不採用(MSAA 無し)。**カバレッジ保存 mip を先に**、SDF は任意の cook 選択肢 | mip で葉が痩せる問題はカバレッジ保存だけで大半解決。SDF はしきい値の使い分けが要るときに |
 | PCG | 汎用 PCG グラフは作らない。**出力契約(インスタンス列)と入力契約(WorldData 2D 層)だけ先に切る** | 後から PCG を「密度マップ生成ツール」として差し込める |
+| PCG(改訂 2026-09-14) | バイオーム recipe(viability 式)+ WorldData + 二層配置(木/岩 = セクタ焼き・草/フィラー = GPU 実行時)を `ProceduralLandscape.md` で設計。`FoliageScatterComponent` は Runtime tier のプリセット 1 レイヤーとして同経路へ | AAA の共通項(重い物は焼く・軽い物は実行時)に合わせた |
+| PCG 実装(2026-09-15) | `FoliageFeature` に **sourceMode 2(焼き込み 16B レコード)/ 3(Runtime tier = footprint 格子 × viability 命令列)** を追加。`PlacedInstancesComponent`/`BiomeComponent` の結線層が同じ範囲直書き経路へ流す(CPU に個体なし)。詳細は `ProceduralLandscape.md` §9 L2〜L4 | 配置の供給元が増えても描画側(カリング/LOD/風/インポスタ/選択)は 1 経路のまま |
 | 順序 | 見た目を先に固定し、配置の大量化・ストリーミングは後段(`visual-first-then-optimize`) | |
 | 供給形 | **HISM 相当(CPU の行列配列)は作らない**。GPU 生成 → `MeshletScene` の予約範囲へ 128B レコードを直書き | GPU シーン + GPU カリング + クラスタ LOD は既にある。欠けていたのは供給側だけで、CPU 個体を経由しない方が短い(2026-09-06 決定) |
 

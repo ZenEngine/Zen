@@ -3,7 +3,7 @@
 #include <ZnEditorRuntime/EditorSubsystem.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnEngine/ViewportId.h>
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Strings/String.h>
 
@@ -145,8 +145,8 @@ namespace zen
 		[[nodiscard]] PreviewViewportSession& AcquireSession(uint64_t sessionId);
 		/** sessionId の窓を Hide して free へ返す(active から外す)。 */
 		void ReleaseSession(uint64_t sessionId);
-		/** 既定環境(同梱 cooked TextureCube)を一度だけ登録し、AssetId を返す(無ければ無効)。 */
-		[[nodiscard]] AssetId EnsureDefaultEnvironment();
+		/** 既定環境(同梱 cooked TextureCube)を一度だけ登録し、ResourceId を返す(無ければ無効)。 */
+		[[nodiscard]] ResourceId EnsureDefaultEnvironment();
 
 		RenderSystem& _renderSystem;
 		ResourceManager& _resources;
@@ -162,7 +162,7 @@ namespace zen
 		std::vector<PendingOp> _ops{};
 		std::vector<String> _pendingRegisterFiles{};
 		uint64_t _requestCounter{ 0 };            // コンソール(session 0)用の requestId 採番
-		AssetId _defaultEnvironmentCube{};        // 同梱既定環境(一度だけ登録)
+		ResourceId _defaultEnvironmentCube{};        // 同梱既定環境(一度だけ登録)
 		bool _defaultEnvironmentResolved{ false };
 
 		TickFunction _processTick{};

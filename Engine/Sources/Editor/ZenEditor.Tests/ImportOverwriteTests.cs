@@ -13,14 +13,14 @@ namespace ZenEditor.Tests
     /// <summary>
     /// 再インポート採用の上書き規則(<see cref="AssetImportService"/> の AdoptProducedAssets):
     ///  - 対象フォルダに同名の native-opaque アセットが既にある → 「name 2」重複を作らず
-    ///    <b>既存 AssetId を引き継いでバイト上書き</b>(参照・ImportGroupIndex が生き続ける)
+    ///    <b>既存 AssetId を引き継いでバイト上書き</b>(参照が生き続ける)
     ///  - tagged payload(C# 系=編集され得る)は上書きせず従来の衝突リネームへ落ちる
     ///  - 既存に無い生成物は従来どおり新規採用
     /// 外部インポータは no-op プロセス(cmd /c exit 0)+事前生成した出力ディレクトリで代用する。
     /// </summary>
     public sealed class ImportOverwriteTests : IDisposable
     {
-        private const uint NativeTypeId = 0x4D494E41u; // 'ANIM'(native-opaque の代表)
+        private static readonly AssetTypeId NativeTypeId = AssetTypeId.Hash("Zen.AnimClip"); // 'ANIM'(native-opaque の代表)
 
         private readonly string _tmp;
         private readonly string _contentRoot; // 仮想 /TestRoot の実体
@@ -96,7 +96,7 @@ namespace ZenEditor.Tests
         {
             // 同名でも型が違えば別物 — 上書きせず衝突リネームに落とす(誤破壊防止)。
             var existingId = AssetId.New();
-            WriteEnvelope(Path.Combine(_contentRoot, "clip.znasset"), existingId, 0x4C454B53u, // 'SKEL'
+            WriteEnvelope(Path.Combine(_contentRoot, "clip.znasset"), existingId, AssetTypeId.Hash("Zen.Skeleton"), // 'SKEL'
                 payload: new byte[] { 1, 2, 3, 4 });
 
             WriteEnvelope(Path.Combine(_outDir, "clip.znasset"), AssetId.New(), NativeTypeId,
@@ -113,7 +113,7 @@ namespace ZenEditor.Tests
 
         // ===== 道具 =====
 
-        private static void WriteEnvelope(string path, AssetId id, uint typeId, byte[] payload)
+        private static void WriteEnvelope(string path, AssetId id, AssetTypeId typeId, byte[] payload)
         {
             var header = new AssetFileHeader { AssetId = id, AssetTypeId = typeId };
             AssetFile.Save(path, header, payload);
@@ -137,7 +137,7 @@ namespace ZenEditor.Tests
         }
 
         /// <summary>no-op プロセスを起動し、事前生成済みの出力ディレクトリを「生成物」として返す外部インポータ。</summary>
-        private sealed class FakeExternalImporter : IExternalAssetImporter
+        internal sealed class FakeExternalImporter : IExternalAssetImporter // SkeletonAnimSourceTests も使う
         {
             private readonly string _outputDirectory;
 

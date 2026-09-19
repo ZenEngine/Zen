@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Core.Assets
 {
@@ -31,7 +32,7 @@ namespace ZenEditor.Core.Assets
                 .Select(slot => new StaticMaterialSlot
                 {
                     ImportedName = slot.ImportedName,
-                    Material = new AssetId<Material.MaterialAsset>(slot.Material),
+                    Material = new HardAssetId<Material.MaterialAsset>(slot.Material),
                 })
                 .ToList();
             // 新規 import: 永続順 = imported 順なので map は identity。
@@ -47,7 +48,7 @@ namespace ZenEditor.Core.Assets
                 var skinnedAsset = new SkinnedMeshAsset
                 {
                     Name = nodeName,
-                    Skeleton = new AssetId<SkeletonAsset>(skeleton),
+                    Skeleton = new HardAssetId<SkeletonAsset>(skeleton),
                     Materials = materials,
                     ImportedMaterialSlotMap = slotMap,
                     Geometry = new AssetBulkData(geometryBytes),
@@ -129,13 +130,14 @@ namespace ZenEditor.Core.Assets
                     // **AssetId は維持**(レベル/エンティティの参照を壊さない)して新形式で作り直す。
                     // マテリアル割当は名前のみ(旧形式に割当情報は無い)— Import Into Level か手動で再割当。
                     if (!AssetFile.TryReadHeader(existingRealPath, out AssetFileHeader header)
-                        || header.AssetTypeId is not (0x4853544Du or 0x4E4B534Du)) // 'MTSH' / 'MSKN'
+                        || (header.AssetTypeId != AssetTypeId.Hash("Zen.StaticMesh")
+                            && header.AssetTypeId != AssetTypeId.Hash("Zen.SkinnedMesh")))
                     {
                         return false;
                     }
                     (List<StaticMaterialSlot> slots, List<uint> map) =
                         MergeSlots(new List<StaticMaterialSlot>(), importedNames);
-                    if (header.AssetTypeId == 0x4E4B534Du)
+                    if (header.AssetTypeId == AssetTypeId.Hash("Zen.SkinnedMesh"))
                     {
                         var migrated = new SkinnedMeshAsset
                         {

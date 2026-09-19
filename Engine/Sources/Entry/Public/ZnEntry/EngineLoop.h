@@ -7,10 +7,11 @@
 #include <ZnEngine/ViewportClientList.h>
 #include <ZnEngine/ViewportContext.h>   // ViewportContextRegistry = dod::slot_map<ViewportContext>(完全型が要る)
 #include <ZnEngine/ViewportId.h>
-#include <ZnEngine/CameraState.h>       // game camera モードで使う解決済み CameraState(メンバ=完全型が要る)
 #include <ZnEngine/Entity/WorldContext.h>
+#include <ZnCore/Functional/InplaceFunction.h>
 #include <functional>
 #include <memory>
+#include <vector>
 #include <cstdint>
 
 namespace zen
@@ -19,6 +20,7 @@ namespace zen
 	class RenderSystem;
 	class RenderScene;
 	class IViewportClient;
+	class GameViewportClient;
 	class ResourceManager;
 	class ScriptHost;
 	class UiSystem;
@@ -26,8 +28,11 @@ namespace zen
 
 	namespace input
 	{
-		class InputSystem;
 		class IGamepadDevice;
+		class KeyboardMouseBridge;
+		class PlayerInput;
+		class PlayerInputRegistry;
+		struct PlayerInputDesc;
 	}
 
 	class EngineLoop final
@@ -56,6 +61,17 @@ namespace zen
 		void EnterPlay();
 		/** GameWorld を破棄して編集モードへ戻す(EditorWorld は play 中も無変更)。 */
 		void ExitPlay();
+		/**
+		* 実行中のメインビューポートの所有者を切り替える。possess=true で実行側 client(GameViewportClient=
+		* アクティブ CameraComponent の視点+入力を全消費)、false で編集側 client(自由カメラ+編集操作)へ
+		* 戻す(eject: 実行は続く)。EnterPlay が自動で possess し、ExitPlay が自動で戻す。console: play.eject。
+		*/
+		void PossessGameView(bool possess);
+		/**
+		* 実行側 client からの Stop 要求(Escape)の届け先。policy(PlaySession)を持つ合成ルートがここへ結ぶ
+		* (未設定なら ExitPlay を直接呼ぶ=policy 無しのスタンドアロン運用)。
+		*/
+		void SetStopRequestHandler(InplaceFunction<void()> handler) { _onStopRequested = std::move(handler); }
 
 		//--- 合成ルート(Launcher)向けのサービス参照。エディタ連携等の追加機能はこれらを使って
 		//    TickScheduler / サブシステムへ外から結線する(EngineLoop は個別機能を知らない)。
@@ -77,6 +93,12 @@ namespace zen
 		[[nodiscard]] ViewportContextRegistry& GetViewports() noexcept { return _viewports; }
 		// 入力 fan-out と client 列挙(エディタブリッジが全ペインの pending 要求を消費する用)。
 		[[nodiscard]] ViewportClientList& GetClientList() noexcept { return _clientList; }
+		//--- ローカルプレイヤー入力(評価器+マッピング+デバイス割り当てをプレイヤー単位で所有。0=メインビューポート)。
+		//    分割画面/追加ペインは AddPlayerInput でプレイヤーを増やし、ビューポート側がその番号で読む。
+		//    コンテキストの供給はレベル/プレハブの PlayerInputComponent(WorldInputAttachment が play 開始で積む)。 ---
+		[[nodiscard]] input::PlayerInput* GetPlayerInput(int32_t index) noexcept;
+		[[nodiscard]] int32_t GetPlayerInputCount() const noexcept;
+		int32_t AddPlayerInput(const input::PlayerInputDesc& desc); // 戻り値=プレイヤー番号
 
 	private:
 		// per-world サブシステムの標準セットアップ(EditorWorld/GameWorld 共通=二重管理を避ける)。
@@ -98,12 +120,20 @@ namespace zen
 		std::unique_ptr<TaskSystem> _taskSystem{};
 		// アクション入力ハブ+パッドデバイス(ポーリングはここの 1 箇所)。消費側(UI nav/viewport client)は
 		// アクションを読むだけの非所有参照 — 参照を持つ _uiSystem/_viewportClient より先に宣言(=後に破棄)。
-		std::unique_ptr<input::InputSystem> _inputSystem{};
 		std::unique_ptr<input::IGamepadDevice> _gamepadDevice{};
+		// キーボード/マウスの供給元(ウィンドウイベント → フレームごとの変化/量。各プレイヤーへ配る)。
+		std::unique_ptr<input::KeyboardMouseBridge> _keyboardMouseBridge{};
+		// ローカルプレイヤー台帳(0=メインビューポート)。評価/コンテキスト/デバイス割り当てはここに閉じる。
+		// per-world の WorldInputAttachment が参照する(添付より長生き=World より先に宣言される必要はないが Shutdown 順に注意)。
+		std::unique_ptr<input::PlayerInputRegistry> _playerInputs{};
 		std::unique_ptr<RenderSystem> _renderSystem{}; // レンダラのグローバルサービス(device 所有+シェーダ/マテリアルバッファ/ライティング PSO)
 		std::unique_ptr<ResourceManager> _resourceManager{};      // アセットの所有/解決(EngineLoop が所有・参照を渡す)
 		std::unique_ptr<ScriptHost> _scriptHost{};                // C# スクリプティング(CoreCLR ホスト。起動失敗時は null=スクリプト無し運転)
-		std::unique_ptr<IViewportClient> _viewportClient{}; // 具象はアプリが注入(EngineLoop は基底のみ依存)
+		std::unique_ptr<IViewportClient> _viewportClient{}; // 編集側 client(具象はアプリが注入。EngineLoop は基底のみ依存)
+		// 実行側 client(EngineLoop 所有。EnterPlay で生成し、メインビューポートの所有者を編集側と交代する)。
+		std::unique_ptr<GameViewportClient> _gameViewportClient{};
+		bool _gameViewPossessed{ false };           // メインビューポートの所有者が実行側か
+		InplaceFunction<void()> _onStopRequested{}; // 実行側 client の Stop 要求(Escape)→ policy へ
 		std::unique_ptr<UiSystem> _uiSystem{};              // ゲームUI(UiRoot 所有。binding flush→layout→paint を PreRender 後に駆動)
 		std::shared_ptr<UiWindow> _mainWindow{};            // メインウィンドウ(UIビューポートサイズの取得元)
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動
@@ -117,9 +147,6 @@ namespace zen
 		ViewportId _previewViewportId{ ViewportId::invalid() };
 		TickScheduler _tickScheduler{};               // フレーム位相スケジューラ(Tick 内のアンカーで駆動)
 		ViewportId _mainViewportId{};
-		// game camera モード(console: camera.game)で、アクティブ CameraComponent を毎フレーム解決して
-		// ここへ書き、メインビューポートをこの CameraState へ向ける(OFF/カメラ無し時は自由カメラへ戻す)。
-		CameraState _gameCamera{};
 		PlatformInstant _lastTickTime{ PlatformInstant::Now() };
 		// フレームペーシングの単一の決定点(r.MaxFPS)。vsync は窓ごとの Present に紐づくため複数
 		// ウィンドウで直列化するが、これはループに 1 つなので窓が増えてもペースが変わらない。

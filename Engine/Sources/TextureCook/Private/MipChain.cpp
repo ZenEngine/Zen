@@ -193,4 +193,55 @@ namespace zen
 		}
 		return chain;
 	}
+
+	std::vector<MipLevelRgba32F> BuildMipChainRgba32f(
+		Span<const float> rgba, uint32_t width, uint32_t height, MipGenMode mode)
+	{
+		std::vector<MipLevelRgba32F> chain{};
+		const size_t elementCount{ static_cast<size_t>(width) * height * 4u };
+		if (width == 0 || height == 0 || rgba.size() < elementCount)
+		{
+			return chain;
+		}
+		MipLevelRgba32F level0{};
+		level0.width = width;
+		level0.height = height;
+		level0.pixels.assign(rgba.begin(), rgba.begin() + static_cast<std::ptrdiff_t>(elementCount));
+		chain.push_back(std::move(level0));
+		if (mode == MipGenMode::None)
+		{
+			return chain;
+		}
+
+		const uint32_t length{ MipChainLength(width, height) };
+		chain.reserve(length);
+		for (uint32_t mip = 1; mip < length; ++mip)
+		{
+			const MipLevelRgba32F& src{ chain.back() };
+			MipLevelRgba32F dst{};
+			dst.width = NextMipExtent(src.width);
+			dst.height = NextMipExtent(src.height);
+			dst.pixels.resize(static_cast<size_t>(dst.width) * dst.height * 4u);
+			const auto srcAt{ [&](uint32_t x, uint32_t y, int c) -> float {
+				x = std::min(x, src.width - 1u);
+				y = std::min(y, src.height - 1u);
+				return src.pixels[(static_cast<size_t>(y) * src.width + x) * 4u + static_cast<size_t>(c)];
+			} };
+			for (uint32_t y = 0; y < dst.height; ++y)
+			{
+				for (uint32_t x = 0; x < dst.width; ++x)
+				{
+					const uint32_t sx{ x * 2u }, sy{ y * 2u };
+					float* out{ &dst.pixels[(static_cast<size_t>(y) * dst.width + x) * 4u] };
+					for (int c = 0; c < 4; ++c)
+					{
+						out[c] = (srcAt(sx, sy, c) + srcAt(sx + 1u, sy, c)
+							+ srcAt(sx, sy + 1u, c) + srcAt(sx + 1u, sy + 1u, c)) * 0.25f;
+					}
+				}
+			}
+			chain.push_back(std::move(dst));
+		}
+		return chain;
+	}
 }

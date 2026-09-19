@@ -28,7 +28,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         public bool IsFolder => Item.IsFolder;
 
         /// <summary>アセット型 ID(.znasset ヘッダ由来)。型フィルタに使う。0=フォルダ/不明。</summary>
-        public uint TypeId => Item.TypeId;
+        public AssetTypeId TypeId => Item.TypeId;
 
         /// <summary>アセットの安定 id(.znasset ヘッダ由来)。Empty=フォルダ/不明。開く/参照に使う。</summary>
         public AssetId AssetId => Item.AssetId;

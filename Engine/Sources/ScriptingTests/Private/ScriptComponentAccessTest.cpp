@@ -62,7 +62,7 @@ namespace zen::test
 
 	TEST_F(ScriptComponentAccessTest, GeneratedAccessorsReadAndWriteNativeComponents)
 	{
-		const EntityId id{ _world.CreateEntity("component-access") };
+		const EntityHandle id{ _world.CreateEntity("component-access") };
 		Entity* entity{ _world.GetEntity(id) };
 		entity->AddComponent(new TransformComponent());
 		auto* light{ new PointLightComponent() };
@@ -85,13 +85,13 @@ namespace zen::test
 		EXPECT_FLOAT_EQ(probe->GetBoxExtents().GetY(), 8.0f);
 		// C#: BoxExtents.X = GetComponents().Length(native 4: Transform/PointLight/Probe/StaticMesh + script 1)。
 		EXPECT_FLOAT_EQ(probe->GetBoxExtents().GetX(), 5.0f);
-		// C#: AssetRef(ResourceRef 専用経路=SetAssetId 経由)。
-		EXPECT_EQ(mesh->Mesh().AssetId(), (Guid{ 0xAB, 0xCD }));
+		// C#: AssetRef(ResourceRef 専用経路=SetResourceId 経由)。
+		EXPECT_EQ(mesh->Mesh().GetResourceId(), (Guid{ 0xAB, 0xCD }));
 
 		// 2 フレーム目: Intensity はさらに +100、Mesh は IsValid ガードで再代入されない。
 		TickUpdate(1.0f / 60.0f);
 		EXPECT_FLOAT_EQ(light->GetIntensity(), baseIntensity + 200.0f);
-		EXPECT_EQ(mesh->Mesh().AssetId(), (Guid{ 0xAB, 0xCD }));
+		EXPECT_EQ(mesh->Mesh().GetResourceId(), (Guid{ 0xAB, 0xCD }));
 
 		_sink->OnScriptDetached(id, StringView{ kProbeType });
 	}
@@ -100,7 +100,7 @@ namespace zen::test
 	{
 		// C# [RequireComponent<PointLightComponent>] → native PointLight 自動追加 → C++
 		// ZNCLASS(RequireComponent = TransformComponent) がカスケードして Transform も生える 2 段連鎖。
-		const EntityId id{ _world.CreateEntity("require-probe") };
+		const EntityHandle id{ _world.CreateEntity("require-probe") };
 		Entity* entity{ _world.GetEntity(id) };
 		ASSERT_EQ(entity->FindComponentByType<TransformComponent>(), nullptr); // 素のエンティティから開始
 

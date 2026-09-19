@@ -49,7 +49,7 @@ namespace ZenEditor.RuntimePreview
     /// </summary>
     public sealed class AssetPreviewService
     {
-        private const uint TextureCubeTypeId = 0x43584554u; // 'TEXC'(TextureCubeAsset)
+        private static readonly AssetTypeId TextureCubeTypeId = AssetTypeId.Hash("Zen.TextureCube"); // 'TEXC'(TextureCubeAsset)
 
         private readonly RuntimeChannel _channel;
         private readonly IRuntimeHost _runtime;
@@ -62,7 +62,7 @@ namespace ZenEditor.RuntimePreview
             public required ulong SessionId { get; init; }
             public required IPreviewWindowShell Shell { get; init; }
             public AssetId Asset { get; set; }
-            public uint AssetType { get; set; }       // wire の fourCC(0 = StaticMesh 既定)
+            public AssetTypeId AssetType { get; set; } // 既定(None)= StaticMesh 扱い
             public IntPtr PendingHwnd { get; set; }   // ランタイムから届いた埋め込み対象(コンテナ準備待ち)
             public bool OpenSent { get; set; }        // Open 送信済み(重複送信の抑止)
         }
@@ -78,7 +78,7 @@ namespace ZenEditor.RuntimePreview
         /// (Mesh 系 = 編集ビューア / 'SKEL'・'ANIM' = read-only のアニメーションプレビュー等)。
         /// アセット固有の VM/詳細パネルはこの factory の内側で完結する(サービスは知らない)。
         /// </summary>
-        public Func<ulong, AssetId, uint, IPreviewWindowShell>? WindowFactory { get; set; }
+        public Func<ulong, AssetId, AssetTypeId, IPreviewWindowShell>? WindowFactory { get; set; }
 
         /// <summary>
         /// セッションの Open をランタイムへ送信した直後(UI スレッド)。追加のコンテキストを Open の
@@ -126,7 +126,7 @@ namespace ZenEditor.RuntimePreview
         }
 
         /// <summary>アセットを自前窓でプレビューする(ダブルクリックの入口。UI スレッド)。</summary>
-        public void Open(AssetId assetId, uint assetTypeId = 0)
+        public void Open(AssetId assetId, AssetTypeId assetTypeId = default)
         {
             // 無言で何も起きない状態を作らない: 開けない理由は必ず Output Log へ出す。
             if (!assetId.IsValid)
@@ -179,7 +179,7 @@ namespace ZenEditor.RuntimePreview
         /// Open(自前窓)との違いは「窓を作らない」だけで、以後の経路は共通。
         /// 同一アセットの重複判定は呼び出し側の責務(常に新セッションを割り当てる)。
         /// </summary>
-        public ulong OpenEmbedded(AssetId assetId, uint assetTypeId, IPreviewWindowShell shell)
+        public ulong OpenEmbedded(AssetId assetId, AssetTypeId assetTypeId, IPreviewWindowShell shell)
         {
             ulong sessionId = ++_sessionCounter;
             Register(new Session
@@ -254,7 +254,7 @@ namespace ZenEditor.RuntimePreview
             }
         }
 
-        private void SendOpen(ulong sessionId, AssetId assetId, uint assetType)
+        private void SendOpen(ulong sessionId, AssetId assetId, AssetTypeId assetType)
         {
             // cooked パス+依存(メッシュヘッダ ImportMap のマテリアル等)の登録。既存の deps-first/
             // dedupe/非同期 cook キューが再帰的に面倒を見る。登録が Open より遅れて届いても
@@ -262,7 +262,8 @@ namespace ZenEditor.RuntimePreview
             _sync.EnsureAssetPathRegistered(assetId);
 
             ulong requestId = ++_requestCounter;
-            _ = _channel.SendOpenMeshPreviewAsync(sessionId, requestId, assetId, assetType);
+            // IPC メッセージは wire の u32(C++ 側 EditorLinkMessages と対)。
+            _ = _channel.SendOpenMeshPreviewAsync(sessionId, requestId, assetId, assetType.Value);
 
             // 環境(HDRI): ユーザー設定のキューブ(パス指定)があればそれを、無ければプロジェクト最初の
             // TextureCubeAsset を結線する(パス登録 → cook-on-resolve → preview.envasset。どちらも無ければ

@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />

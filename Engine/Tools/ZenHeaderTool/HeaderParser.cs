@@ -9,7 +9,19 @@ internal sealed class ParseException : Exception
 }
 
 internal sealed record ReflectedProperty(
-    string Name, List<string> Attributes, int? FieldId, string TypeText, List<string> Aliases);
+    string Name, List<string> Attributes, int? FieldId, string TypeText, List<string> Aliases,
+    /**
+     * このフィールドへの「正しい書き込み口」= setter。規約(`Set` + フィールド名)で自動的に
+     * 紐づき、ZNPROPERTY(Setter = 別名) で明示指定、ZNPROPERTY(NoSetter) で除外できる。
+     * null = setter 無し(直書きのみ)。
+     */
+    string? SetterName = null,
+    bool NoSetter = false,
+    int Line = 0);
+
+/** クラス本体で見つけたメンバ関数のシグネチャ(setter 規約の照合に使う)。 */
+internal sealed record MemberFunctionSignature(
+    string Name, string ReturnText, List<string> ParameterTypes, int Line);
 internal sealed record ReflectedEnumEntry(string Name, long Value);
 
 internal enum ReflectedTypeKind
@@ -63,7 +75,7 @@ internal sealed class ReflectedType
  */
 internal sealed class HeaderParser
 {
-    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable" };
+    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable", "NoSetter" };
 
     private readonly string _filePath;
     private readonly List<Token> _tokens;
@@ -324,6 +336,10 @@ internal sealed class HeaderParser
         }
 
         // クラス本体。
+        // メンバ関数のシグネチャ表(setter 規約の自動紐づけ用)。宣言の先頭からのトークンを
+        // declPrefix に溜め、識別子の直後が '(' のときそこまでを戻り値型として確定させる。
+        var memberFunctions = new List<MemberFunctionSignature>();
+        var declPrefix = new List<string>();
         while (true)
         {
             Token token = Next();
@@ -334,11 +350,13 @@ internal sealed class HeaderParser
             if (token.IsSymbol('{'))
             {
                 ++braceDepth;
+                declPrefix.Clear();
                 continue;
             }
             if (token.IsSymbol('}'))
             {
                 --braceDepth;
+                declPrefix.Clear();
                 if (braceDepth < bodyDepth)
                 {
                     break; // クラス終了。
@@ -346,8 +364,21 @@ internal sealed class HeaderParser
                 continue;
             }
 
-            if (braceDepth != bodyDepth || token.Kind != TokenKind.Identifier)
+            if (braceDepth != bodyDepth)
             {
+                continue;
+            }
+            if (token.Kind != TokenKind.Identifier)
+            {
+                // 宣言の区切り(';' とアクセス指定子の ':')でバッファを畳む。
+                if (token.IsSymbol(';') || token.IsSymbol(':'))
+                {
+                    declPrefix.Clear();
+                }
+                else
+                {
+                    declPrefix.Add(token.Text);
+                }
                 continue;
             }
 
@@ -370,6 +401,8 @@ internal sealed class HeaderParser
                 var attributes = new List<string>();
                 var aliases = new List<string>();
                 int? fieldId = null;
+                string? explicitSetter = null;
+                bool noSetter = false;
                 foreach (string attribute in rawAttributes)
                 {
                     int equalsIndex = attribute.IndexOf('=');
@@ -377,7 +410,13 @@ internal sealed class HeaderParser
                     {
                         if (!KnownAttributes.Contains(attribute))
                         {
-                            throw Error(token, $"未知の属性 '{attribute}' です(既知: {string.Join(", ", KnownAttributes)}, Field=N, Alias=旧名)");
+                            throw Error(token, $"未知の属性 '{attribute}' です(既知: {string.Join(", ", KnownAttributes)}, Field=N, Alias=旧名, Setter=関数名)");
+                        }
+                        // NoSetter は setter 規約の除外宣言(C++ のフラグには流さない)。
+                        if (attribute == "NoSetter")
+                        {
+                            noSetter = true;
+                            continue;
                         }
                         attributes.Add(attribute);
                         continue;
@@ -400,9 +439,24 @@ internal sealed class HeaderParser
                         aliases.Add(value);
                         continue;
                     }
+                    if (key == "Setter")
+                    {
+                        // 規約(Set + フィールド名)から外れた setter の明示指定。
+                        if (value.Length == 0 || !(char.IsLetter(value[0]) || value[0] == '_')
+                            || !value.All(c => char.IsLetterOrDigit(c) || c == '_'))
+                        {
+                            throw Error(token, $"Setter= の値 '{value}' が識別子ではありません(メンバ関数名を引用符なしで書きます)");
+                        }
+                        if (explicitSetter != null)
+                        {
+                            throw Error(token, "Setter= が重複しています");
+                        }
+                        explicitSetter = value;
+                        continue;
+                    }
                     if (key != "Field")
                     {
-                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N, Alias=旧名)");
+                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N, Alias=旧名, Setter=関数名)");
                     }
                     if (fieldId != null)
                     {
@@ -415,8 +469,13 @@ internal sealed class HeaderParser
                     fieldId = (int)parsed;
                 }
 
+                if (noSetter && explicitSetter != null)
+                {
+                    throw Error(token, "NoSetter と Setter= は同時に付けられません");
+                }
                 (string fieldName, string typeText) = ParseFieldDeclaration(token);
-                result.Properties.Add(new ReflectedProperty(fieldName, attributes, fieldId, typeText, aliases));
+                result.Properties.Add(new ReflectedProperty(
+                    fieldName, attributes, fieldId, typeText, aliases, explicitSetter, noSetter, token.Line));
                 continue;
             }
             if (token.Is("ZNFUNCTION"))
@@ -427,11 +486,29 @@ internal sealed class HeaderParser
                     throw Error(token, $"ZNFUNCTION attribute '{attributes[0]}' is not supported.");
                 }
 
-                (string functionName, int depthDelta) = ParseFunctionDeclaration(token);
+                (string functionName, int depthDelta, MemberFunctionSignature signature) = ParseFunctionDeclaration(token);
                 braceDepth += depthDelta; // 関数本体をこの場で消費した場合の深さ補正(常に0になるはずだが防御)。
                 result.Functions.Add(functionName);
+                memberFunctions.Add(signature); // ZNFUNCTION 付きの関数も setter 候補になり得る。
+                declPrefix.Clear();
+                continue;
             }
+
+            // 通常のメンバ関数宣言(マーカー無し)。名前の直後が '(' のものだけを候補にする。
+            // 引数リストだけ消費して抜ける —— 本体 '{' は次の反復で braceDepth が吸収する。
+            if (PeekSymbol('('))
+            {
+                Next(); // '('
+                List<string> parameterTypes = ParseParameterTypes(token);
+                memberFunctions.Add(new MemberFunctionSignature(
+                    token.Text, NormalizeTypeText(string.Concat(declPrefix)), parameterTypes, token.Line));
+                declPrefix.Clear();
+                continue;
+            }
+            declPrefix.Add(token.Text);
         }
+
+        ResolveFieldSetters(result, memberFunctions);
 
         if (!result.HasReflectBody && !isProduct)
         {
@@ -752,10 +829,11 @@ internal sealed class HeaderParser
      * 関数名 = 最初の'('の直前の識別子。宣言(;)と定義({...})の両方に対応する。
      * 戻り値の深さ補正は、本体を消費した場合も結果的に0になる(開きと閉じを両方消費するため)。
      */
-    private (string Name, int DepthDelta) ParseFunctionDeclaration(Token marker)
+    private (string Name, int DepthDelta, MemberFunctionSignature Signature) ParseFunctionDeclaration(Token marker)
     {
         string lastIdentifier = "";
         int angleDepth = 0;
+        var returnTokens = new List<string>(); // 名前より前 = 戻り値型(setter 規約の照合に使う)
 
         // 名前の特定: 最初のトップレベル'('の直前の識別子。
         while (true)
@@ -777,6 +855,10 @@ internal sealed class HeaderParser
             }
             if (token.Kind == TokenKind.Identifier)
             {
+                if (lastIdentifier.Length > 0)
+                {
+                    returnTokens.Add(lastIdentifier);
+                }
                 lastIdentifier = token.Text;
             }
         }
@@ -789,18 +871,10 @@ internal sealed class HeaderParser
             throw Error(marker, "演算子オーバーロードはリフレクション非対応です");
         }
 
-        // 引数リストを閉じる。
-        int parenDepth = 1;
-        while (parenDepth > 0)
-        {
-            Token token = Next();
-            if (token.Kind == TokenKind.EndOfFile)
-            {
-                throw Error(marker, $"'{lastIdentifier}'の引数リストが閉じていません");
-            }
-            if (token.IsSymbol('(')) { ++parenDepth; }
-            if (token.IsSymbol(')')) { --parenDepth; }
-        }
+        // 引数リスト('(' は上のループが消費済み)。
+        List<string> parameterTypes = ParseParameterTypes(marker);
+        var signature = new MemberFunctionSignature(
+            lastIdentifier, NormalizeTypeText(string.Concat(returnTokens)), parameterTypes, marker.Line);
 
         // 宣言終端(';')またはインライン本体('{...}')を消費する。
         while (true)
@@ -812,7 +886,7 @@ internal sealed class HeaderParser
             }
             if (token.IsSymbol(';'))
             {
-                return (lastIdentifier, 0);
+                return (lastIdentifier, 0, signature);
             }
             if (token.IsSymbol('{'))
             {
@@ -827,9 +901,178 @@ internal sealed class HeaderParser
                     if (bodyToken.IsSymbol('{')) { ++bodyDepth; }
                     if (bodyToken.IsSymbol('}')) { --bodyDepth; }
                 }
-                return (lastIdentifier, 0);
+                return (lastIdentifier, 0, signature);
             }
             // const / noexcept / override / 末尾戻り値型などは読み飛ばす。
+        }
+    }
+
+    //------------------------------------------------------------------
+    // setter 規約(フィールド → 書き込み口の自動紐づけ)
+    //------------------------------------------------------------------
+
+    /**
+     * '(' の直後から対応する ')' までを消費し、トップレベルのカンマで区切った各引数の
+     * 「型テキスト」を返す(引数名と既定値は落とす)。
+     */
+    private List<string> ParseParameterTypes(Token marker)
+    {
+        var parameters = new List<string>();
+        var current = new List<Token>();
+        int parenDepth = 1;
+        int angleDepth = 0;
+        int braceDepth = 0;
+
+        while (true)
+        {
+            Token token = Next();
+            if (token.Kind == TokenKind.EndOfFile)
+            {
+                throw Error(marker, "引数リストが閉じていません");
+            }
+            if (token.IsSymbol(')'))
+            {
+                --parenDepth;
+                if (parenDepth == 0)
+                {
+                    Flush();
+                    break;
+                }
+            }
+            else if (token.IsSymbol('(')) { ++parenDepth; }
+            else if (token.IsSymbol('<')) { ++angleDepth; }
+            else if (token.IsSymbol('>') && angleDepth > 0) { --angleDepth; }
+            else if (token.IsSymbol('{')) { ++braceDepth; }
+            else if (token.IsSymbol('}') && braceDepth > 0) { --braceDepth; }
+            else if (token.IsSymbol(',') && parenDepth == 1 && angleDepth == 0 && braceDepth == 0)
+            {
+                Flush();
+                continue;
+            }
+            current.Add(token);
+        }
+        return parameters;
+
+        void Flush()
+        {
+            if (current.Count > 0)
+            {
+                parameters.Add(BuildParameterTypeText(current));
+                current.Clear();
+            }
+        }
+    }
+
+    /** 引数のトークン列 → 照合用の型テキスト(既定値と引数名を落として正規化)。 */
+    private static string BuildParameterTypeText(List<Token> tokens)
+    {
+        int equalsIndex = tokens.FindIndex(t => t.IsSymbol('='));
+        List<Token> declaration = equalsIndex >= 0 ? tokens.GetRange(0, equalsIndex) : tokens;
+        // 末尾の識別子は引数名(省略可能)。落とすと空になる場合は型そのものなので残す。
+        if (declaration.Count > 1 && declaration[^1].Kind == TokenKind.Identifier)
+        {
+            declaration = declaration.GetRange(0, declaration.Count - 1);
+        }
+        return NormalizeTypeText(string.Concat(declaration.Select(t => t.Text)));
+    }
+
+    /**
+     * 型テキストの照合用正規化。const と参照を落とす = 値渡し `void SetX(T)` と
+     * const 参照渡し `void SetX(const T&)` を同一視する(呼び出し側から見て等価なため)。
+     */
+    private static string NormalizeTypeText(string text)
+    {
+        string normalized = text.Replace(" ", "").Replace("	", "").Replace("&", "");
+        while (normalized.StartsWith("const", StringComparison.Ordinal))
+        {
+            normalized = normalized["const".Length..];
+        }
+        return normalized;
+    }
+
+    /** フィールド名 → 規約上の setter 名(`_intensity` → `SetIntensity`)。 */
+    private static string DeriveSetterName(string fieldName)
+    {
+        string bare = fieldName.TrimStart('_');
+        return bare.Length == 0 ? "" : "Set" + char.ToUpperInvariant(bare[0]) + bare[1..];
+    }
+
+    /**
+     * 各フィールドへ「正しい書き込み口」(setter)を紐づける。
+     *
+     * 型消去の書き手(シーケンサー・スクリプト・エディタの適用側)は fieldId と生バイトしか持たないため、
+     * setter の存在を人間の注意で伝えることができない —— ここで宣言と同じヘッダから機械的に拾い、
+     * ReflectedField のメタデータとして運ぶ。**通すかどうかを決めるのは呼び出し側**(ライブ編集は通す /
+     * ロードは直書き+PostLoad)であって、紐づけ自体は副作用を持たない。
+     *
+     * 名前が規約に一致したのにシグネチャが合わない場合は**黙って直書きへ落とさずエラー**にする。
+     * UE が実行時 FindFunction("Set"+名前) で探して見つからなければ直書き、という設計で
+     * 「エディタでは効くが実行時に効かない」を量産した失敗の再発防止。
+     * 逃げ道は ZNPROPERTY(Setter = 別名) と ZNPROPERTY(NoSetter)。
+     */
+    private void ResolveFieldSetters(ReflectedType type, List<MemberFunctionSignature> memberFunctions)
+    {
+        if (type.IsProduct)
+        {
+            return; // product は純 POD 宣言(メンバ関数を持たない)。
+        }
+
+        for (int i = 0; i < type.Properties.Count; ++i)
+        {
+            ReflectedProperty property = type.Properties[i];
+            if (property.NoSetter)
+            {
+                continue;
+            }
+
+            bool isExplicit = property.SetterName != null;
+            string setterName = property.SetterName ?? DeriveSetterName(property.Name);
+            if (setterName.Length == 0)
+            {
+                continue;
+            }
+
+            List<MemberFunctionSignature> candidates =
+                memberFunctions.Where(f => f.Name == setterName).ToList();
+            if (candidates.Count == 0)
+            {
+                if (isExplicit)
+                {
+                    throw new ParseException(_filePath, property.Line,
+                        $"Setter = {setterName} がクラス '{type.Name}' に見つかりません");
+                }
+                continue; // 規約由来: setter を持たないフィールドは直書きのまま(大多数)。
+            }
+
+            if (isExplicit)
+            {
+                // 明示指定は作者の言明として信頼する(規約から外れた形 —— String フィールドに対する
+                // SetText(StringView) のような広い引数型 —— を通すための逃げ道)。呼べるかどうかは
+                // 生成された ZEN_REFLECT_FIELD_SETTER のサンクがコンパイラで検証する。
+                type.Properties[i] = property with { SetterName = setterName };
+                continue;
+            }
+
+            // 一致の条件は「引数が 1 つ」だけ。引数の**型**は照合しない —— 生成される
+            // ZEN_REFLECT_FIELD_SETTER のサンクがフィールドの実型で呼ぶので、呼べるかどうかは
+            // コンパイラが必ず検証する。ここで型テキストまで一致を求めると、String フィールドに対する
+            // SetText(StringView) のような**正しいビュー型の setter**を弾いてしまい、
+            // 規約で済ませるはずの場所に注釈を生やすことになる(UE の UPROPERTY(Setter) と同じ轍)。
+            MemberFunctionSignature? matched = candidates.FirstOrDefault(f => f.ParameterTypes.Count == 1);
+            if (matched == null)
+            {
+                MemberFunctionSignature first = candidates[0];
+                string actual = first.ParameterTypes.Count == 0
+                    ? "(引数なし)"
+                    : string.Join(", ", first.ParameterTypes);
+                throw new ParseException(_filePath, property.Line,
+                    $"'{type.Name}.{property.Name}' に対して規約名 '{setterName}' が見つかりましたが、" +
+                    $"引数が 1 つではありません(引数 {actual})。型消去の書き込み(シーケンサー等)が" +
+                    "黙って直書きへ落ちるのを防ぐため、1 引数の setter にするか、" +
+                    "ZNPROPERTY(Setter = 別名) / ZNPROPERTY(NoSetter) を付けてください");
+            }
+
+            type.Properties[i] = property with { SetterName = matched.Name };
         }
     }
 

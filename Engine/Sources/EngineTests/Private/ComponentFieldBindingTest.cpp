@@ -1,4 +1,6 @@
 #include <ZnEngine/Entity/ComponentFieldBinding.h>
+#include <ZnEngine/Entity/ComponentFieldAccess.h>
+#include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Entity/Entity.h>
@@ -14,12 +16,42 @@ using namespace zen;
 namespace
 {
 	[[nodiscard]] uint32_t TypeIdOf(const TypeInfo& type) { return type.GetTypeId(); }
+
+	/**
+	* setter 経由の書き込みを検証する probe。ZNCLASS は付けない(HeaderTool の走査対象外 = 手書きの
+	* ZEN_BEGIN_REFLECT)が、並べるマクロは生成コードと同じ形。_value は setter 付き(規約 `Set`+名前 で
+	* HeaderTool が紐づけるのと同じ結線)、_raw は setter 無し(直書き経路)。
+	*/
+	class SetterProbeComponent final : public EntityComponent
+	{
+		ZEN_REFLECT_BODY()
+	public:
+		// 値の格納**以外**の副作用を持つ setter。型消去の書き込みがここを通ることを観測するための印。
+		void SetValue(float value) noexcept
+		{
+			_value = value;
+			++setterCalls;
+			MarkChanged();
+		}
+		[[nodiscard]] float GetValue() const noexcept { return _value; }
+
+		int32_t setterCalls{ 0 };
+		float _value{ 0.0f };
+		float _raw{ 0.0f };
+	};
+
+	ZEN_BEGIN_REFLECT_CLASS(SetterProbeComponent)
+		ZEN_REFLECT_SUPER(EntityComponent)
+		ZEN_REFLECT_FIELD(_value)
+		ZEN_REFLECT_FIELD_SETTER(_value, SetValue)
+		ZEN_REFLECT_FIELD(_raw)
+	ZEN_END_REFLECT(SetterProbeComponent)
 }
 
 TEST(ComponentFieldBindingTest, ResolveReturnsOffsetAndSize)
 {
 	World world{};
-	const EntityId id{ world.CreateEntity("probe") };
+	const EntityHandle id{ world.CreateEntity("probe") };
 	auto* probe{ new ReflectionProbeComponent() };
 	world.GetEntity(id)->AddComponent(probe);
 
@@ -39,7 +71,7 @@ TEST(ComponentFieldBindingTest, ResolveReturnsOffsetAndSize)
 TEST(ComponentFieldBindingTest, BindWriteRead_ThenInvalidateOnRemoveAndRebindOnAdd)
 {
 	World world{};
-	const EntityId id{ world.CreateEntity("probe") };
+	const EntityHandle id{ world.CreateEntity("probe") };
 	Entity* entity{ world.GetEntity(id) };
 	auto* probe{ new ReflectionProbeComponent() };
 	entity->AddComponent(probe);
@@ -74,7 +106,7 @@ TEST(ComponentFieldBindingTest, BindWriteRead_ThenInvalidateOnRemoveAndRebindOnA
 TEST(ComponentFieldBindingTest, MissingTargetDoesNotRetryUntilStructureChanges_DestroyIsFinal)
 {
 	World world{};
-	const EntityId id{ world.CreateEntity("empty") };
+	const EntityHandle id{ world.CreateEntity("empty") };
 	ComponentFieldBindings bindings{ world };
 	const uint32_t index{ bindings.Bind({ id, TypeIdOf(PointLightComponent::StaticTypeInfo()), HashReflectedName(u8"_attenuationRadius") }) };
 	EXPECT_FALSE(bindings.IsBound(index)); // 無い = missing
@@ -92,7 +124,7 @@ TEST(ComponentFieldBindingTest, MissingTargetDoesNotRetryUntilStructureChanges_D
 TEST(ComponentFieldBindingTest, TransformWritesTrsInOneCall)
 {
 	World world{};
-	const EntityId id{ world.CreateEntity("t") };
+	const EntityHandle id{ world.CreateEntity("t") };
 	auto* transform{ new TransformComponent() };
 	world.GetEntity(id)->AddComponent(transform);
 
@@ -113,4 +145,47 @@ TEST(ComponentFieldBindingTest, TransformWritesTrsInOneCall)
 	// Transform エントリへ生バイトは書けない(専用経路のみ)。
 	float value{ 0.0f };
 	EXPECT_FALSE(bindings.Write(trs, &value, sizeof(value)));
+}
+
+// setter を持つフィールドは、型消去の書き込み(束縛表 / ComponentFieldAccess)でも setter を通ること。
+// 直書きでは MarkChanged 以外の副作用(物理シェイプの再生成など)が丸ごと飛ぶため。
+TEST(ComponentFieldBindingTest, WriteRoutesThroughSetterWhenDeclared)
+{
+	World world{};
+	const EntityHandle id{ world.CreateEntity("probe") };
+	auto* probe{ new SetterProbeComponent() };
+	world.GetEntity(id)->AddComponent(probe);
+
+	const uint32_t typeId{ TypeIdOf(SetterProbeComponent::StaticTypeInfo()) };
+	const ResolvedComponentField withSetter{ ResolveComponentField(world, id, typeId, HashReflectedName(u8"_value")) };
+	ASSERT_TRUE(withSetter.IsValid());
+	EXPECT_NE(withSetter.setterFn, nullptr);
+	const ResolvedComponentField withoutSetter{ ResolveComponentField(world, id, typeId, HashReflectedName(u8"_raw")) };
+	ASSERT_TRUE(withoutSetter.IsValid());
+	EXPECT_EQ(withoutSetter.setterFn, nullptr);
+
+	// 単発の書き込み(探索あり)。
+	float value{ 4.0f };
+	EXPECT_TRUE(WriteComponentField(world, id, typeId, HashReflectedName(u8"_value"), &value, sizeof(value)));
+	EXPECT_FLOAT_EQ(probe->GetValue(), 4.0f);
+	EXPECT_EQ(probe->setterCalls, 1); // 直書きではなく setter を通った
+
+	// setter の無いフィールドは直書き(副作用の観測値は動かない)。
+	value = 9.0f;
+	EXPECT_TRUE(WriteComponentField(world, id, typeId, HashReflectedName(u8"_raw"), &value, sizeof(value)));
+	EXPECT_FLOAT_EQ(probe->_raw, 9.0f);
+	EXPECT_EQ(probe->setterCalls, 1);
+
+	// 束縛表(解決 1 回・毎フレーム書き)も同じ経路を通る。
+	ComponentFieldBindings bindings{ world };
+	const uint32_t bound{ bindings.Bind({ id, typeId, HashReflectedName(u8"_value") }) };
+	value = 5.0f;
+	EXPECT_TRUE(bindings.Write(bound, &value, sizeof(value)));
+	EXPECT_FLOAT_EQ(probe->GetValue(), 5.0f);
+	EXPECT_EQ(probe->setterCalls, 2);
+
+	// 読みは常に直読み(setter は「フィールドに値を格納する」ことが規約 = フィールドが真実の保持者)。
+	float read{ 0.0f };
+	EXPECT_TRUE(bindings.Read(bound, &read, sizeof(read)));
+	EXPECT_FLOAT_EQ(read, 5.0f);
 }

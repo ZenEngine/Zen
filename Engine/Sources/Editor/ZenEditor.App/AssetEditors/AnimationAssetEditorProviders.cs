@@ -13,7 +13,7 @@ namespace ZenEditor.App.AssetEditors
     /// </summary>
     public sealed class SkeletonAssetEditorProvider : IAssetEditorProvider
     {
-        private static readonly uint SkeletonAssetTypeId = AssetTypeKey.Of(typeof(SkeletonAsset));
+        private static readonly AssetTypeId SkeletonAssetTypeId = AssetTypeId.Of(typeof(SkeletonAsset));
 
         private readonly AssetPreviewService _preview;
 
@@ -33,12 +33,12 @@ namespace ZenEditor.App.AssetEditors
 
     /// <summary>
     /// AnimClip のダブルクリック → アニメプレビュータブ(ボーン再生+タイムライン)。
-    /// 表示骨格は VM が ImportGroupIndex(同一 FBX 由来の既定 Skeleton)で解決して
+    /// 表示骨格は VM が AnimClipAsset.Skeleton(取り込み時に確定)で解決して
     /// SetAnimPreviewContext で送る — product は skeleton 参照を持たない(pathHash 疎結合)。
     /// </summary>
     public sealed class AnimClipAssetEditorProvider : IAssetEditorProvider
     {
-        private static readonly uint AnimClipAssetTypeId = AssetTypeKey.Of(typeof(AnimClipAsset));
+        private static readonly AssetTypeId AnimClipAssetTypeId = AssetTypeId.Of(typeof(AnimClipAsset));
 
         private readonly AssetPreviewService _preview;
 

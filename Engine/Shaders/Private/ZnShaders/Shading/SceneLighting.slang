@@ -169,10 +169,40 @@ public struct LightingPassConstants
     public uint waterSsrLinearSteps;   // 線形フォールバック(r.Ocean.HiZ 0)の歩数
     public uint waterPad0;
     public uint waterPad1;
+
+    // ---- ライティング内訳のデバッグビュー(ViewMode 30-33。LightingNode が view から充填。0 = 通常描画)----
+    // バッファ可視化(DebugViewPass)と違い、**通常のライティングを走らせたまま**入出力を差し替える:
+    // アルベドを潰す(30/31)か、直接光/間接光の一方を落とす(32/33)。トーンマップ以降は通常どおり。
+    public uint debugLightingMode;
+    public uint debugLightingPad0;
+    public uint debugLightingPad1;
+    public uint debugLightingPad2;
 };
+
+// debugLightingMode の値(C++ PipelineCommon.h の DebugLightingMode と一致させること)。
+public static const uint kDebugLightingOff = 0;
+public static const uint kDebugLightingOnly = 1;       // アルベド = 中間グレー + 完全拡散(光と影の分布)
+public static const uint kDebugLightingDetail = 2;     // アルベドだけ潰す(粗さ/金属度は保つ = 法線マップ)
+public static const uint kDebugLightingDirectOnly = 3; // 環境光/IBL/GI/SSR を落とす
+public static const uint kDebugLightingIndirectOnly = 4; // 直接光の全灯を落とす
+
+/** デバッグビューが「ニュートラルアルベド」を要求するか(30/31)。中間グレー 0.18 = 18% リフレクタ。 */
+public bool DebugLightingNeutralAlbedo(uint mode)
+{
+    return mode == kDebugLightingOnly || mode == kDebugLightingDetail;
+}
 
 public static const uint kWaterFlagAerialPerspective = 1u << 0;
 public static const uint kWaterFlagHiZ = 1u << 1;
+// 計測用(r.Ocean.ProfileDisable のビット << 8)。水面シェーディングの要素ごとのコストを差分で読むために個別に止める。
+public static const uint kWaterFlagProfileNoRefraction = 1u << 8;   // 屈折(シーンコピーの深度 2 回 + 色 + 大気除去)
+public static const uint kWaterFlagProfileNoSunShadow = 1u << 9;    // 太陽の CSM + 雲影
+public static const uint kWaterFlagProfileNoIbl = 1u << 10;         // プリフィルタ環境 + ローカル反射プローブ合成
+public static const uint kWaterFlagProfileNoLocalLights = 1u << 11; // ポイント/スポット
+public static const uint kWaterFlagProfileNoAtmosphere = 1u << 12;  // 大気パースペクティブ + Volumetric Fog
+public static const uint kWaterFlagProfileNoSkySh = 1u << 13;       // 空 SH9 の評価(9 回の Load3)
+public static const uint kWaterFlagProfileNoSunSpecular = 1u << 14; // 太陽の異方性 GGX + 円盤の代表方向
+public static const uint kWaterFlagProfileNoSpecularAa = 1u << 15;  // 幾何スペキュラ AA(ddx/ddy(N))
 
 // GlobalRootSignature の静的サンプラ s6 = 比較サンプラ(LessEqual・境界=白)。シャドウ PCF 用。
 SamplerComparisonState gShadowCmpSampler : register(s6);

@@ -13,6 +13,8 @@
 #include <ZnEngine/Components/OceanComponent.h>
 #include <ZnEngine/Components/FoliageScatterComponent.h>
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
+#include <ZnEngine/Components/PlacedInstancesComponent.h>
+#include <ZnEngine/Components/BiomeComponent.h>
 
 namespace zen
 {
@@ -32,5 +34,7 @@ namespace zen
 		registry.Register(OceanComponent::StaticTypeInfo(), &CreateOceanRenderBinder);
 		registry.Register(FoliageScatterComponent::StaticTypeInfo(), &CreateFoliageScatterRenderBinder); // 植生散布(Foliage.md M7)
 		registry.Register(FoliagePaintedComponent::StaticTypeInfo(), &CreateFoliagePaintedRenderBinder); // ペイント植生(同経路)
+		registry.Register(PlacedInstancesComponent::StaticTypeInfo(), &CreatePlacedInstancesRenderBinder); // 焼き込み配置(ProceduralLandscape.md §6.6。同経路の 16B レコードモード)
+		registry.Register(BiomeComponent::StaticTypeInfo(), &CreateBiomeRuntimeRenderBinder); // 実行時生成(§7 Runtime tier。同経路の viability モード)
 	}
 }

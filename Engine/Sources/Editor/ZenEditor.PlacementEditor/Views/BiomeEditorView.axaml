@@ -1,0 +1,112 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.PlacementEditor.ViewModels"
+             xmlns:uish="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             x:Class="ZenEditor.PlacementEditor.Views.BiomeEditorView"
+             x:DataType="vm:BiomeEditorViewModel"
+             Background="#1E2123">
+    <UserControl.KeyBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    </UserControl.KeyBindings>
+    <UserControl.Styles>
+        <Style Selector="Button.small">
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="TextBlock.dim">
+            <Setter Property="Foreground" Value="#7C8791" />
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="TextBlock.head">
+            <Setter Property="Foreground" Value="#B0B7BE" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+    </UserControl.Styles>
+
+    <DockPanel>
+        <!-- シェルフ: アセットエディタ共通(Save + ● + Browse)。 -->
+        <uish:AssetEditorShelf DockPanel.Dock="Top"
+                               IsDirty="{Binding IsDirty}"
+                               SaveCommand="{Binding SaveCommand}"
+                               TargetAsset="{Binding AssetId}" />
+
+        <!-- 上: バイオーム自体のフィールド(Layers 以外)。 -->
+        <Border DockPanel.Dock="Top" Height="170" BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Classes="head" Text="Biome" Margin="8,6,8,2" />
+                <ContentControl Content="{Binding BiomeDetails}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="dpvm:DetailPanelViewModel">
+                            <dpv:DetailPanel />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </DockPanel>
+        </Border>
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="320" MinWidth="200" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" MinWidth="240" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左: レイヤー表 + 操作。 -->
+            <DockPanel Grid.Column="0">
+                <Border DockPanel.Dock="Top" Padding="8,6" BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4">
+                            <Button Classes="small" Content="Add" Command="{Binding AddLayerCommand}" ToolTip.Tip="レイヤーを追加" />
+                            <Button Classes="small" Content="Dup" Command="{Binding DuplicateLayerCommand}" ToolTip.Tip="選択レイヤーを複製" />
+                            <Button Classes="small" Content="▲" Command="{Binding MoveLayerUpCommand}" ToolTip.Tip="上へ(焼き順が早くなる)" />
+                            <Button Classes="small" Content="▼" Command="{Binding MoveLayerDownCommand}" ToolTip.Tip="下へ" />
+                            <Button Classes="small" Content="✕" Command="{Binding RemoveLayerCommand}" ToolTip.Tip="選択レイヤーを削除" />
+                        </StackPanel>
+                        <TextBlock Classes="head" Text="Layers" VerticalAlignment="Center" />
+                    </DockPanel>
+                </Border>
+                <ListBox ItemsSource="{Binding Layers}" SelectedItem="{Binding SelectedLayer, Mode=TwoWay}" Background="#1A1D20">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate DataType="vm:BiomeLayerItem">
+                            <StackPanel Spacing="1">
+                                <TextBlock Text="{Binding Name}" Foreground="#E6E6E6" FontSize="12" />
+                                <TextBlock Classes="dim" Text="{Binding Summary}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+
+            <GridSplitter Grid.Column="1" Width="5" Background="#0F1113" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+            <!-- 右: 選択レイヤーの詳細 + 子レイヤー。 -->
+            <DockPanel Grid.Column="2" IsVisible="{Binding HasSelection}">
+                <Border DockPanel.Dock="Bottom" MaxHeight="180" Padding="8,6" BorderBrush="#0F1113" BorderThickness="0,1,0,0">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Classes="head" Text="Children (same biome)" Margin="0,0,0,4" />
+                        <TextBlock DockPanel.Dock="Top" Classes="dim" Margin="0,0,0,4"
+                                   Text="親 1 個あたり Child Count 回試行し、Child Offset Max(m)以内に相対配置する。" TextWrapping="Wrap" />
+                        <ScrollViewer>
+                            <ItemsControl ItemsSource="{Binding ChildCandidates}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="vm:BiomeChildToggle">
+                                        <CheckBox Content="{Binding Name}" IsChecked="{Binding IsChild, Mode=TwoWay}" FontSize="12" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+                <ContentControl Content="{Binding LayerDetails}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="dpvm:DetailPanelViewModel">
+                            <dpv:DetailPanel />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</UserControl>

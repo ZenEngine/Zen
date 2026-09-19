@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
-#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Modules/ModuleManager.h>
 
-// cross-module の new/delete を Core のエンジンアロケータへ集約する(全 EXE 必須)。
-ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+// EXE のモジュール宣言(メモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
+ZEN_IMPLEMENT_APPLICATION(InputTests)
 
 int main(int argc, char** argv)
 {

@@ -30,10 +30,8 @@ namespace Zen
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
 
-            // モジュールは Debug で DLL なので、エディタが P/Invoke でこの DLL をロードするとき依存も
-            // 同じディレクトリに要る(C# 側は SetDllDirectory(binaries/tools) しか張らない)。
-            // コピーの規約(同一ならスキップ・ロック中で相違ならエラー)は AddHostToolsModuleCopies を参照。
-            AddHostToolsModuleCopies(conf, target, "Zen-Core.dll", "Zen-FileSystem.dll", "Zen-Json.dll", "Zen-UiCore.dll");
+            // 依存モジュール DLL(Debug)は各モジュールのビルドが binaries/tools へ自分で同期する
+            // (Zen.CommonProject.ConfigureBinaryArtifacts)。ここで依存リストを手書きしない。
         }
     }
 }

@@ -28,7 +28,7 @@ namespace zen
 
 	TextureRenderResource TextureRenderResource::Create(
 		rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
-		Span<const std::byte> pixels, bool srgb, const char8_t* debugName, uint32_t mipCount)
+		Span<const std::byte> pixels, bool srgb, const char8_t* debugName, uint32_t mipCount, const rhi::TextureUsage extraUsage)
 	{
 		TextureRenderResource resource{};
 
@@ -61,7 +61,7 @@ namespace zen
 		desc.numMipLevels = static_cast<uint8_t>(usableMips);
 		desc.format = format;
 		desc.srgb = srgb; // true=SRV を sRGB として読む(アルベド)。バックエンドが ToSrvFormat で sRGB 変種を選ぶ。
-		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination | extraUsage;
 		desc.debugName = debugName;
 		resource._texture = device.CreateTexture(desc);
 		resource._srvIndex = device.GetSrvIndex(resource._texture);

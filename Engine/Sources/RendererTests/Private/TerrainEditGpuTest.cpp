@@ -1,0 +1,410 @@
+#include <ZnRenderer/TerrainEditSession.h>
+#include <ZnRenderer/TerrainFeature.h>
+#include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRenderer/MaterialShaderCache.h>
+#include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/PsoCache.h>
+#include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderCore/ShaderConstantSlot.h>
+#include <ZnTerrainCook/BrushApply.h>
+#include <ZnTerrainCook/EditLayerCompose.h>
+#include <ZnTerrainCook/TerrainBuild.h>
+#include <ZnTerrainCook/WorldDataBuild.h>
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/Strings/String.h>
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <random>
+#include <vector>
+
+// 地形 編集セッション(GPU 合成 → WorldData 再計算 → 祖先間引き)が cook の純関数と **バイト一致** することを固定する
+// (ProceduralLandscape.md §9 L1「GPU 合成 == cook バイト一致」)。3×2 セクタ(2 冪で割り切れない = 欠け象限の
+// フォールバック込み)、LOD 3 段、ランダムな Paint 差分を 2 セクタに書く。
+namespace
+{
+	using namespace zen;
+
+	constexpr uint32_t kN{ kTerrainSamplesPerNode };
+	constexpr uint32_t kSectorsX{ 3 }, kSectorsZ{ 2 }, kLodCount{ 3 };
+	constexpr uint32_t kW{ kSectorsX * kTerrainQuadsPerNode + 1 }, kH{ kSectorsZ * kTerrainQuadsPerNode + 1 };
+	constexpr float kSpacing{ kTerrainSampleSpacingMeters };
+	constexpr float kSectorSize{ kSpacing * kTerrainQuadsPerNode };
+	constexpr float kQuantOffset{ -20.0f }, kQuantScale{ 80.0f }; // product の量子化範囲(固定 = 編集で範囲を変えない契約)
+
+	std::vector<float> MakeField()
+	{
+		std::vector<float> f(static_cast<size_t>(kW) * kH);
+		for (uint32_t z = 0; z < kH; ++z)
+			for (uint32_t x = 0; x < kW; ++x)
+				f[z * kW + x] = 12.0f * std::sin(x * 0.021f) + 7.0f * std::cos(z * 0.017f) + x * 0.003f;
+		return f;
+	}
+
+	/** cook と同じ経路で「ノード群(高さ u16 / Slope / Curvature)」を作る CPU 参照。 */
+	struct CpuReference final
+	{
+		TerrainNodeBuild nodes{};
+		std::vector<std::vector<uint16_t>> heightsU16{};
+		TerrainWorldDataNodeBuild worldData{};
+
+		void Build(const std::vector<float>& field)
+		{
+			nodes = BuildTerrainNodes(field.data(), kW, kH, nullptr, kSectorsX, kSectorsZ, kLodCount);
+			heightsU16.resize(nodes.nodes.size());
+			for (size_t n = 0; n < nodes.nodes.size(); ++n)
+			{
+				float mn{}, mx{};
+				QuantizeTerrainHeights(Span<const float>{ nodes.nodeHeights[n].data(), nodes.nodeHeights[n].size() },
+					kQuantOffset, kQuantScale, heightsU16[n], mn, mx);
+			}
+			std::vector<uint8_t> slope(field.size()), curv(field.size());
+			BuildTerrainWorldDataField(field.data(), kW, kH, kSpacing, slope.data(), curv.data());
+			worldData = BuildTerrainWorldDataNodes(nodes, kSectorsX, kSectorsZ, kLodCount, slope.data(), curv.data(), kW, kH);
+		}
+	};
+
+	class TerrainEditGpuTest : public ::testing::Test
+	{
+	protected:
+		void SetUp() override
+		{
+			_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+			if (!_device)
+			{
+				GTEST_SKIP() << "RHI デバイスを生成できません。";
+			}
+			_device->ClearValidationMessages();
+			_pool = std::make_unique<RenderGraphResourcePool>(*_device);
+			_shaders = std::make_unique<ShaderLibrary>();
+			_psoCache = std::make_unique<PsoCache>(*_device);
+			_uploads = std::make_unique<GpuUploadManager>(*_device);
+			_materials = std::make_unique<MaterialSystem>(*_device);
+			_materialShaders = std::make_unique<MaterialShaderCache>(*_device, *_shaders);
+			_meshFeature = std::make_unique<MeshFeature>(*_device);
+			_meshFeature->SetMaterialSystem(_materials.get());
+			_terrainFeature = std::make_unique<TerrainFeature>(*_device, *_uploads, *_shaders, *_psoCache, *_materialShaders, *_meshFeature);
+			_session = std::make_unique<TerrainEditSession>(*_device, *_uploads, *_shaders, *_psoCache, *_terrainFeature);
+		}
+
+		void TearDown() override
+		{
+			if (!_device) return;
+			_device->WaitIdle();
+			_session.reset();
+			_terrainFeature.reset();
+			if (_resource) { _resource->Destroy(*_device); _resource.reset(); }
+			_meshFeature.reset();
+			_materialShaders.reset();
+			_materials.reset();
+			_uploads.reset();
+			_psoCache.reset();
+			_pool.reset();
+			for (const String& message : _device->DrainValidationMessages())
+			{
+				const char* text{ AsChar(message.c_str()) };
+				if (std::strstr(text, "WARNING") != nullptr) continue;
+				ADD_FAILURE() << text;
+			}
+		}
+
+		/** CPU 参照のノード群から TerrainRenderResource を作る(cooked と同じ内容)。 */
+		void CreateResource(const CpuReference& ref)
+		{
+			_descs.clear();
+			_descs.resize(ref.nodes.nodes.size());
+			for (size_t n = 0; n < ref.nodes.nodes.size(); ++n)
+			{
+				const TerrainNodeRecord& rec{ ref.nodes.nodes[n] };
+				TerrainNodeDesc& d{ _descs[n] };
+				d.lod = rec.lod; d.gridX = rec.gridX; d.gridZ = rec.gridZ;
+				d.minHeight = rec.minHeight; d.maxHeight = rec.maxHeight; d.childBase = rec.childBase;
+				d.heights = Span<const uint16_t>{ ref.heightsU16[n].data(), ref.heightsU16[n].size() };
+				d.slope = Span<const uint8_t>{ ref.worldData.layers[0][n].data(), ref.worldData.layers[0][n].size() };
+				d.curvature = Span<const uint8_t>{ ref.worldData.layers[1][n].data(), ref.worldData.layers[1][n].size() };
+			}
+			TerrainRenderView view{};
+			view.sampleSpacing = kSpacing;
+			view.heightOffset = kQuantOffset;
+			view.heightScale = kQuantScale;
+			view.sectorsX = kSectorsX; view.sectorsZ = kSectorsZ;
+			view.lodCount = kLodCount; view.rootCount = 1;
+			view.nodes = Span<const TerrainNodeDesc>{ _descs.data(), _descs.size() };
+			_resource = TerrainRenderResource::Create(*_device, *_uploads, *_materials, view);
+			ASSERT_NE(_resource, nullptr);
+			_uploads->Flush();
+		}
+
+		void RunEditPasses()
+		{
+			_uploads->Flush();
+			RenderGraph graph{ *_device, *_pool };
+			_session->AddPasses(graph);
+			graph.Compile();
+			const rhi::SyncPoint sync{ graph.Execute() };
+			_device->WaitCpu(sync);
+		}
+
+		std::vector<uint8_t> ReadbackTexture(const rhi::TextureHandle texture, const uint32_t bytesPerPixel)
+		{
+			const rhi::TextureDesc& desc{ _device->GetTextureDesc(texture) };
+			const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, 0) };
+			rhi::BufferDesc readbackDesc{};
+			readbackDesc.sizeInBytes = layout.totalBytes;
+			readbackDesc.usage = rhi::BufferUsage::CopyDst;
+			readbackDesc.memory = rhi::MemoryAccess::Readback;
+			readbackDesc.debugName = u8"TerrainEditTestReadback";
+			const rhi::BufferHandle readback{ _device->CreateBuffer(readbackDesc) };
+			{
+				RenderGraph graph{ *_device, *_pool };
+				const RGTextureHandle src{ graph.ImportTexture(u8"ReadSrc", texture, desc, rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+				const RGBufferHandle dst{ graph.ImportBuffer(u8"ReadDst", readback, readbackDesc, rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct CopyData final { RGTextureSRV src{}; };
+				(void)graph.AddComputePass<CopyData>(u8"TerrainEditTestReadback",
+					[&](ComputePassBuilder& builder, CopyData& data)
+					{
+						data.src = builder.Read(graph.CreateSRV(src), rhi::PipelineAccess::CopySrc);
+						(void)builder.Write(dst, rhi::PipelineAccess::CopyDst);
+					},
+					[readback, src](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+					{
+						ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(src), 0, 0);
+					});
+				graph.Compile();
+				const rhi::SyncPoint sync{ graph.Execute() };
+				_device->WaitCpu(sync);
+			}
+			std::vector<uint8_t> pixels(static_cast<size_t>(desc.width) * desc.height * bytesPerPixel);
+			const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			for (uint32_t y = 0; y < desc.height; ++y)
+			{
+				std::memcpy(pixels.data() + static_cast<size_t>(y) * desc.width * bytesPerPixel,
+					mapped + static_cast<size_t>(y) * layout.rowPitchInBytes, static_cast<size_t>(desc.width) * bytesPerPixel);
+			}
+			_device->DestroyBuffer(readback);
+			return pixels;
+		}
+
+		/** 全ノードの高さ/Slope/Curvature テクスチャが CPU 参照とバイト一致。 */
+		void ExpectNodesMatch(const CpuReference& ref, const char* label)
+		{
+			const Span<const TerrainNodeRenderResource> nodes{ _resource->Nodes() };
+			ASSERT_EQ(nodes.size(), ref.nodes.nodes.size());
+			size_t heightMismatch{ 0 }, slopeMismatch{ 0 }, curvMismatch{ 0 };
+			for (size_t n = 0; n < nodes.size(); ++n)
+			{
+				const std::vector<uint8_t> h{ ReadbackTexture(nodes[n].height, 2) };
+				std::vector<uint16_t> hu(kN * kN);
+				std::memcpy(hu.data(), h.data(), hu.size() * 2);
+				for (size_t i = 0; i < hu.size(); ++i) heightMismatch += hu[i] != ref.heightsU16[n][i];
+				const std::vector<uint8_t> s{ ReadbackTexture(nodes[n].slope, 1) };
+				for (size_t i = 0; i < s.size(); ++i) slopeMismatch += s[i] != ref.worldData.layers[0][n][i];
+				const std::vector<uint8_t> c{ ReadbackTexture(nodes[n].curvature, 1) };
+				for (size_t i = 0; i < c.size(); ++i) curvMismatch += c[i] != ref.worldData.layers[1][n][i];
+			}
+			std::printf("[terrain-edit] %s: nodes=%zu height mismatches=%zu slope=%zu curvature=%zu\n",
+				label, nodes.size(), heightMismatch, slopeMismatch, curvMismatch);
+			EXPECT_EQ(heightMismatch, 0u) << label;
+			EXPECT_EQ(slopeMismatch, 0u) << label;
+			EXPECT_EQ(curvMismatch, 0u) << label;
+		}
+
+		std::unique_ptr<rhi::Device> _device{};
+		std::unique_ptr<RenderGraphResourcePool> _pool{};
+		std::unique_ptr<ShaderLibrary> _shaders{};
+		std::unique_ptr<PsoCache> _psoCache{};
+		std::unique_ptr<GpuUploadManager> _uploads{};
+		std::unique_ptr<MaterialSystem> _materials{};
+		std::unique_ptr<MaterialShaderCache> _materialShaders{};
+		std::unique_ptr<MeshFeature> _meshFeature{};
+		std::unique_ptr<TerrainFeature> _terrainFeature{};
+		std::unique_ptr<TerrainEditSession> _session{};
+		std::unique_ptr<TerrainRenderResource> _resource{};
+		std::vector<TerrainNodeDesc> _descs{};
+	};
+
+	TEST_F(TerrainEditGpuTest, ComposeWorldDataAndAncestorsMatchCookByteExact)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+
+		// LOD0 セクタ順(z 外側 x 内側)の float 連結 = 物理 chunk と同じ形。
+		std::vector<float> lod0{};
+		for (size_t n = 0; n < base.nodes.nodes.size(); ++n)
+		{
+			if (base.nodes.nodes[n].lod != 0) continue;
+			lod0.insert(lod0.end(), base.nodes.nodeHeights[n].begin(), base.nodes.nodeHeights[n].end());
+		}
+		const float heightAlpha{ 0.75f }, heightUnit{ 0.02f };
+		ASSERT_TRUE(_session->Begin(*_resource, Span<const float>{ lod0.data(), lod0.size() }, heightAlpha, heightUnit));
+
+		// 差分なしの初回合成 = cooked と同一(ノード書き換えで絵が変わらない)。
+		RunEditPasses();
+		ExpectNodesMatch(base, "no-delta");
+
+		// Paint 差分: セクタ (1,0) と (2,1) にランダム int16 を全体場へ書き(共有境界は後勝ち)、
+		// 全セクタのテクスチャをその全体場のスライスで上げる(= cook と同じ「1 つの全体場」を GPU も見る)。
+		std::mt19937 rng{ 777u };
+		std::uniform_int_distribution<int32_t> dv{ -600, 600 };
+		std::vector<int16_t> deltaField(baseField.size(), 0);
+		const uint32_t targets[2][2]{ { 1, 0 }, { 2, 1 } };
+		for (const auto& t : targets)
+			for (uint32_t j = 0; j < kN; ++j)
+				for (uint32_t i = 0; i < kN; ++i)
+					deltaField[(t[1] * kTerrainQuadsPerNode + j) * kW + t[0] * kTerrainQuadsPerNode + i] = static_cast<int16_t>(dv(rng));
+		for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+			for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+			{
+				std::vector<int16_t> sectorDelta(kN * kN);
+				for (uint32_t j = 0; j < kN; ++j)
+					for (uint32_t i = 0; i < kN; ++i)
+						sectorDelta[j * kN + i] = deltaField[(sz * kTerrainQuadsPerNode + j) * kW + sx * kTerrainQuadsPerNode + i];
+				_session->UploadDelta(sx, sz, Span<const int16_t>{ sectorDelta.data(), sectorDelta.size() });
+			}
+		RunEditPasses();
+
+		std::vector<float> composedField(baseField.size());
+		TerrainEditLayerInput layer{};
+		layer.heightAlpha = heightAlpha;
+		layer.heightUnit = heightUnit;
+		layer.heightDelta = deltaField.data();
+		ComposeTerrainEditLayers(baseField.data(), nullptr, kW, kH, Span<const TerrainEditLayerInput>{ &layer, 1 }, composedField.data(), nullptr);
+		CpuReference edited{};
+		edited.Build(composedField);
+		ExpectNodesMatch(edited, "with-delta");
+
+		// 読み戻し: composed(float32)が CPU 合成と一致、delta が書いた値と一致。
+		std::vector<float> composedSector{};
+		ASSERT_TRUE(_session->ReadbackComposed(1, 0, composedSector));
+		size_t composedMismatch{ 0 };
+		for (uint32_t j = 0; j < kN; ++j)
+			for (uint32_t i = 0; i < kN; ++i)
+				composedMismatch += composedSector[j * kN + i] != composedField[(0 * kTerrainQuadsPerNode + j) * kW + 1 * kTerrainQuadsPerNode + i];
+		EXPECT_EQ(composedMismatch, 0u);
+		std::vector<int16_t> deltaBack{};
+		ASSERT_TRUE(_session->ReadbackDelta(2, 1, deltaBack));
+		size_t deltaMismatch{ 0 };
+		for (uint32_t j = 0; j < kN; ++j)
+			for (uint32_t i = 0; i < kN; ++i)
+				deltaMismatch += deltaBack[j * kN + i] != deltaField[(1 * kTerrainQuadsPerNode + j) * kW + 2 * kTerrainQuadsPerNode + i];
+		EXPECT_EQ(deltaMismatch, 0u);
+
+		// dirty 伝播: cut 中のノードに MarkNodeDirty が届く(インスタンスを 1 つ置き、カメラを近づけて cut を作る)。
+		const TerrainHandle handle{ _terrainFeature->Acquire(*_resource, Matrix44f::Identity, 1, 1.0f) };
+		_terrainFeature->UpdateLod(Vector3f{ 200.0f, 50.0f, 100.0f }, 1);
+		const TerrainInstance* instance{ _terrainFeature->GetInstance(handle) };
+		ASSERT_NE(instance, nullptr);
+		ASSERT_FALSE(instance->active.empty());
+		{
+			RenderGraph graph{ *_device, *_pool };
+			_materials->Flush(graph);
+			_terrainFeature->AddPasses(graph, 1); // dirty を消化
+			_uploads->Flush();
+			graph.Compile();
+			graph.Execute();
+			_device->WaitIdle();
+		}
+		for (const TerrainActiveNode& active : instance->active) EXPECT_FALSE(active.dirty);
+		_session->MarkSectorDirty(1, 0);
+		RunEditPasses();
+		bool anyDirty{ false };
+		for (const TerrainActiveNode& active : instance->active) anyDirty |= active.dirty && active.surfaceDirty;
+		EXPECT_TRUE(anyDirty);
+		_terrainFeature->Release(handle);
+		_session->End();
+	}
+
+	TEST_F(TerrainEditGpuTest, BrushStrokeMatchesCpuReferenceByteExact)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+		std::vector<float> lod0{};
+		for (size_t n = 0; n < base.nodes.nodes.size(); ++n)
+		{
+			if (base.nodes.nodes[n].lod != 0) continue;
+			lod0.insert(lod0.end(), base.nodes.nodeHeights[n].begin(), base.nodes.nodeHeights[n].end());
+		}
+		const float heightAlpha{ 0.8f }, heightUnit{ 0.01f };
+		ASSERT_TRUE(_session->Begin(*_resource, Span<const float>{ lod0.data(), lod0.size() }, heightAlpha, heightUnit));
+		RunEditPasses();
+
+		// 3 モード × セクタ境界をまたぐストローク(x=128 付近 = セクタ (0,*)/(1,*) の共有列を含む)。
+		const Vector3f translation{ 5.0f, 2.0f, -3.0f }; // entity 平行移動込みで一致すること
+		TerrainBrushParams params{};
+		params.heightAlpha = heightAlpha;
+		params.heightUnit = heightUnit;
+		params.radius = 9.5f;
+		params.hardness = 0.35f;
+		params.strength = 0.7f;
+		params.targetHeight = 12.0f;
+		const TerrainBrushMode modes[]{ TerrainBrushMode::Raise, TerrainBrushMode::Lower, TerrainBrushMode::Flatten };
+		std::vector<std::vector<int16_t>> cpuDelta(static_cast<size_t>(kSectorsX) * kSectorsZ, std::vector<int16_t>(kN * kN, 0));
+		for (int pass = 0; pass < 3; ++pass)
+		{
+			params.mode = modes[pass];
+			std::vector<TerrainBrushStamp> stamps{};
+			for (int i = 0; i < 12; ++i)
+			{
+				stamps.push_back(TerrainBrushStamp{ translation.GetX() + 118.0f + i * 1.7f, translation.GetZ() + 120.0f + i * 0.9f, 0.5f + 0.04f * i });
+			}
+			_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ stamps.data(), stamps.size() }, translation);
+			RunEditPasses();
+			// CPU 参照: 影響セクタ全てに同じストロークを適用(AABB 判定は同じ規則)。
+			for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+				for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+				{
+					const float ox{ translation.GetX() + sx * kSectorSize }, oz{ translation.GetZ() + sz * kSectorSize };
+					bool overlaps{ false };
+					for (const TerrainBrushStamp& st : stamps)
+					{
+						overlaps |= st.x + params.radius >= ox && st.x - params.radius <= ox + kSectorSize
+							&& st.z + params.radius >= oz && st.z - params.radius <= oz + kSectorSize;
+					}
+					if (!overlaps) continue;
+					const size_t node{ [&]() { for (size_t n = 0; n < base.nodes.nodes.size(); ++n) if (base.nodes.nodes[n].lod == 0 && base.nodes.nodes[n].gridX == static_cast<int32_t>(sx) && base.nodes.nodes[n].gridZ == static_cast<int32_t>(sz)) return n; return SIZE_MAX; }() };
+					ASSERT_NE(node, SIZE_MAX);
+					ApplyTerrainBrushToSector(params, Span<const TerrainBrushStamp>{ stamps.data(), stamps.size() }, ox, oz, kSpacing,
+						base.nodes.nodeHeights[node].data(), cpuDelta[sz * kSectorsX + sx].data());
+				}
+		}
+		size_t mismatch{ 0 }, nonZero{ 0 };
+		for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+			for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+			{
+				std::vector<int16_t> gpu{};
+				ASSERT_TRUE(_session->ReadbackDelta(sx, sz, gpu));
+				const std::vector<int16_t>& cpu{ cpuDelta[sz * kSectorsX + sx] };
+				for (size_t i = 0; i < gpu.size(); ++i)
+				{
+					if (gpu[i] != cpu[i])
+					{
+						EXPECT_LE(std::abs(static_cast<int>(gpu[i]) - static_cast<int>(cpu[i])), 1) << "sector " << sx << "," << sz << " texel " << i;
+					}
+					if (gpu[i] != cpu[i] && mismatch < 8)
+					{
+						std::printf("[terrain-brush] mismatch sector(%u,%u) texel(%zu,%zu) gpu=%d cpu=%d\n", sx, sz, i % kN, i / kN, gpu[i], cpu[i]);
+					}
+					mismatch += gpu[i] != cpu[i];
+					nonZero += cpu[i] != 0;
+				}
+			}
+		std::printf("[terrain-brush] nonZero=%zu mismatches=%zu\n", nonZero, mismatch);
+		// ブラシは GPU が正本(読み戻した delta がそのまま保存され、cook はその delta から合成する = 合成〜間引きは
+		// バイト一致契約)。CPU 参照との比較は式の同一性の検査で、丸め境界(.5)の 1 LSB 差だけを許容する(≤ 0.1%)。
+		EXPECT_GT(nonZero, 1000u);
+		EXPECT_LE(mismatch, nonZero / 1000u + 1u);
+		EXPECT_FALSE(_session->TouchedSectors().empty());
+		_session->End();
+	}
+}

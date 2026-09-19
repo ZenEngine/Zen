@@ -3,7 +3,7 @@
 #include <ZnEditorRuntime/EditorLinkMessages.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 
-#include <ZnAsset/AssetTypeIds.h>
+#include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
@@ -114,7 +114,7 @@ namespace zen
 		messages.Register<PlacementPreviewBeginMsg>(
 			[this](const PlacementPreviewBeginMsg& msg, const ProductView<PlacementPreviewBeginMsg>&)
 			{
-				BeginPreview(msg.assetGuid, msg.assetType);
+				BeginPreview(msg.assetGuid, AssetTypeId{ msg.assetType }); // IPC は wire u32
 			});
 		messages.Register<PlacementPreviewMoveMsg>(
 			[this](const PlacementPreviewMoveMsg& msg, const ProductView<PlacementPreviewMoveMsg>&)
@@ -148,10 +148,10 @@ namespace zen
 		}
 	}
 
-	void AssetPlacementSubsystem::BeginPreview(const Guid& assetGuid, const uint32_t assetType)
+	void AssetPlacementSubsystem::BeginPreview(const Guid& assetGuid, const AssetTypeId assetType)
 	{
-		if (assetType != kStaticMeshAssetTypeId && assetType != kSkinnedMeshAssetTypeId
-			&& assetType != kPrefabAssetTypeId)
+		if (assetType != ResStaticMesh::kTypeId && assetType != ResSkinnedMesh::kTypeId
+			&& assetType != ResPrefab::kTypeId)
 		{
 			return; // 現状は StaticMesh / SkinnedMesh / Prefab のみ(未対応型はゴースト無し。ドロップは既定位置に落ちる)
 		}
@@ -168,35 +168,35 @@ namespace zen
 		_ghost = _world.CreateEntity("placement-preview");
 		Entity* entity{ _world.GetEntity(_ghost) };
 		entity->AddComponent(new TransformComponent());
-		if (assetType == kStaticMeshAssetTypeId)
+		if (assetType == ResStaticMesh::kTypeId)
 		{
 			entity->AddComponent(new StaticMeshComponent());
 			TResourcePtr<ResStaticMesh> meshRef{};
-			meshRef.SetAssetId(assetGuid);
+			meshRef.SetResourceId(ResourceId{ assetGuid });
 			entity->FindComponentByType<StaticMeshComponent>()->SetMesh(std::move(meshRef));
 		}
-		else if (assetType == kSkinnedMeshAssetTypeId)
+		else if (assetType == ResSkinnedMesh::kTypeId)
 		{
 			// ゴーストは AnimationComponent なし=バインドポーズ相当で描画される(それで十分)。
 			entity->AddComponent(new SkinnedMeshComponent());
 			TResourcePtr<ResSkinnedMesh> meshRef{};
-			meshRef.SetAssetId(assetGuid);
+			meshRef.SetResourceId(ResourceId{ assetGuid });
 			entity->FindComponentByType<SkinnedMeshComponent>()->SetMesh(std::move(meshRef));
 		}
 
 		// ルート要求(D&D 開始境界)。mesh/prefab とも本アセットが唯一のルートで、参照先
 		// (material/texture、Prefab 内の mesh)は product の Hard ImportMap を fan-out が自動ロードする。
-		const AssetId id{ assetGuid };
-		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
+		const ResourceId id{ assetGuid };
+		_resources.RequestRoots(Span<const ResourceId>{ &id, 1 });
 		_world.NotifyEntityReady(_ghost);
 	}
 
 	void AssetPlacementSubsystem::EndPreview()
 	{
-		if (!(_ghost == EntityId{}))
+		if (!(_ghost == EntityHandle{}))
 		{
 			_world.DestroyEntity(_ghost); // 描画結線は WorldObserver 経由で自動解放
-			_ghost = EntityId{};
+			_ghost = EntityHandle{};
 		}
 		_active = false;
 		_meshResolved = false;
@@ -212,7 +212,7 @@ namespace zen
 		{
 			// SelfOnly: ゴーストは即応が正義(見た目の完成は binder の fallback→Ready 再同期が吸収)。
 			const TResourcePtr<ResPrefab> prefab{
-				_resources.TryGet<ResPrefab>(AssetId{ _assetGuid }, LoadPolicy::SelfOnly) };
+				_resources.TryGet<ResPrefab>(ResourceId{ _assetGuid }, LoadPolicy::SelfOnly) };
 			if (!prefab)
 			{
 				// 再試行は ResourceManager がイベント駆動で行う(登録時の自動再キュー+Ready 連鎖回復)。
@@ -226,14 +226,14 @@ namespace zen
 			// 参照メッシュの把握のみ(ロードは Prefab product の Hard ImportMap を fan-out が
 			// 自動ロード済み=ルート要求は BeginPreview の 1 回。ここで要求を重ねない)。
 			_prefabMeshGuids.clear();
-			for (const EntityId spawnedId : result.entities)
+			for (const EntityHandle spawnedId : result.entities)
 			{
 				if (Entity* spawned{ _world.GetEntity(spawnedId) })
 				{
 					if (StaticMeshComponent* mesh{ spawned->FindComponentByType<StaticMeshComponent>() };
-						mesh != nullptr && mesh->Mesh().AssetId().IsValid())
+						mesh != nullptr && mesh->Mesh().GetResourceId().IsValid())
 					{
-						_prefabMeshGuids.push_back(mesh->Mesh().AssetId());
+						_prefabMeshGuids.push_back(mesh->Mesh().GetResourceId());
 					}
 				}
 			}
@@ -252,7 +252,7 @@ namespace zen
 		bool allResolved{ true };
 		for (const Guid& meshGuid : _prefabMeshGuids)
 		{
-			if (!_resources.TryGet<ResStaticMesh>(AssetId{ meshGuid }, LoadPolicy::SelfOnly))
+			if (!_resources.TryGet<ResStaticMesh>(ResourceId{ meshGuid }, LoadPolicy::SelfOnly))
 			{
 				allResolved = false;
 				break;
@@ -279,7 +279,7 @@ namespace zen
 			return;
 		}
 
-		if (_assetType == kPrefabAssetTypeId)
+		if (_assetType == ResPrefab::kTypeId)
 		{
 			UpdatePrefabResolve();
 		}
@@ -287,14 +287,14 @@ namespace zen
 		// ResourceManager がイベント駆動で行うため、ここは解決を待つだけでよい。
 		else if (!_meshResolved)
 		{
-			const bool resolved{ (_assetType == kSkinnedMeshAssetTypeId)
-				? static_cast<bool>(_resources.TryGet<ResSkinnedMesh>(AssetId{ _assetGuid }, LoadPolicy::SelfOnly))
-				: static_cast<bool>(_resources.TryGet<ResStaticMesh>(AssetId{ _assetGuid }, LoadPolicy::SelfOnly)) };
+			const bool resolved{ (_assetType == ResSkinnedMesh::kTypeId)
+				? static_cast<bool>(_resources.TryGet<ResSkinnedMesh>(ResourceId{ _assetGuid }, LoadPolicy::SelfOnly))
+				: static_cast<bool>(_resources.TryGet<ResStaticMesh>(ResourceId{ _assetGuid }, LoadPolicy::SelfOnly)) };
 			if (resolved)
 			{
 				_meshResolved = true;
 				// 参照が実体化した=「変更」としてマークし、binder の flush が実体を引き直す。
-				if (_assetType == kSkinnedMeshAssetTypeId)
+				if (_assetType == ResSkinnedMesh::kTypeId)
 				{
 					if (SkinnedMeshComponent* mesh{ entity->FindComponentByType<SkinnedMeshComponent>() })
 					{

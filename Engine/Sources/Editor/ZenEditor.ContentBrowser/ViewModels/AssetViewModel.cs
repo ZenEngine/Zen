@@ -140,7 +140,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
             TypeFilters.Clear();
             foreach (AssetTypeDescriptor descriptor in _assetTypeRegistry.Types.OrderBy(d => d.DisplayName))
             {
-                uint typeId = AssetTypeKey.Of(descriptor.Type);
+                AssetTypeId typeId = AssetTypeId.Of(descriptor.Type);
                 TypeFilters.Add(new AssetTypeFilterOption(descriptor.DisplayName, typeId, UpdateView)
                 {
                     IsSelected = selected.Contains(typeId),
@@ -154,7 +154,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         private static readonly Avalonia.Media.IBrush NeutralTypeBrush =
             new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Avalonia.Media.Color.Parse("#8A8F98"));
 
-        private Avalonia.Media.IBrush GetTypeBrush(uint typeId) =>
+        private Avalonia.Media.IBrush GetTypeBrush(AssetTypeId typeId) =>
             ZenEditor.AssetTools.AssetTypeColors.Resolve(_assetTypeRegistry, typeId) ?? NeutralTypeBrush;
 
         /// <summary>1つでも型が選択されているか(=フィルタ有効)。</summary>
@@ -170,7 +170,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         }
 
         // 現在チェックされている型 ID 集合(UpdateView の先頭で更新)。
-        private readonly HashSet<uint> _activeTypeFilter = new();
+        private readonly HashSet<AssetTypeId> _activeTypeFilter = new();
 
         private void RecomputeActiveTypeFilter()
         {
@@ -188,7 +188,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
         /// 型フィルタ通過判定(純関数)。<b>チェックした型だけを表示</b>する。
         /// <paramref name="selectedTypeIds"/> が空(=何もチェック無し)のときは<b>すべて表示</b>。フォルダは常に表示。
         /// </summary>
-        public static bool PassesTypeFilter(IReadOnlySet<uint> selectedTypeIds, bool isFolder, uint itemTypeId) =>
+        public static bool PassesTypeFilter(
+            IReadOnlySet<AssetTypeId> selectedTypeIds, bool isFolder, AssetTypeId itemTypeId) =>
             isFolder || selectedTypeIds.Count == 0 || selectedTypeIds.Contains(itemTypeId);
 
         private bool PassesTypeFilter(AssetViewItem item) =>
@@ -691,7 +692,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                     {
                         continue; // .znasset と .cs(スクリプト)以外のファイルは検索結果に出さない
                     }
-                    uint typeId = 0;
+                    AssetTypeId typeId = AssetTypeId.None;
                     AssetId assetId = AssetId.Empty;
                     if (!isFolder && _assetRegistry.TryGetAsset(path, out AssetRecord record))
                     {
@@ -895,10 +896,13 @@ namespace ZenEditor.ContentBrowser.ViewModels
             StatusText = paths.Count == 1 ? "Importing 1 file..." : $"Importing {paths.Count} files...";
             try
             {
-                // UI スレッド上で await(外部プロセス待ちだけ非同期)。Task.Run で別スレッドに逃がすと
+                // UI スレッド上で await(native 変換/外部プロセス待ちだけ非同期)。Task.Run で別スレッドに逃がすと
                 // ImportInto→TryWriteAsset(ContentDatabase 更新=UI スレッド前提)が「Call from invalid thread」になる。
+                // 段取り: 1) 設定ダイアログはファイル順に逐次(ユーザー操作)、2) 変換は複数ファイルを並列に走らせる
+                // (native 側は再入可能。採用=ContentDatabase 更新は await 継続として UI スレッドで直列化される)。
                 int imported = 0, skipped = 0;
                 bool cancelled = false;
+                var queued = new List<(string Path, object? Options)>(paths.Count);
                 // 「Import All」: 以降の同型 options へ同じ設定を複製する(型が違う=別インポータには尋ね直す)。
                 object? applyToAll = null;
                 for (int i = 0; i < paths.Count; ++i)
@@ -932,7 +936,19 @@ namespace ZenEditor.ContentBrowser.ViewModels
                             }
                         }
                     }
-                    if (await _importService.ImportIntoAsync(folder, path, options) is not null) { imported++; } else { skipped++; }
+                    queued.Add((path, options));
+                }
+
+                // 並列度 = 論理コア数(FBX 変換は CPU バウンド)。同じ対象フォルダへの採用は UI スレッド上で直列化される。
+                using var throttle = new System.Threading.SemaphoreSlim(Math.Max(1, Environment.ProcessorCount));
+                var tasks = new List<System.Threading.Tasks.Task<string?>>(queued.Count);
+                foreach ((string path, object? options) in queued)
+                {
+                    tasks.Add(ImportOneThrottledAsync(throttle, folder, path, options));
+                }
+                foreach (string? created in await System.Threading.Tasks.Task.WhenAll(tasks))
+                {
+                    if (created is not null) { imported++; } else { skipped++; }
                 }
 
                 if (imported > 0)
@@ -946,6 +962,21 @@ namespace ZenEditor.ContentBrowser.ViewModels
             finally
             {
                 _isImporting = false;
+            }
+        }
+
+        // 1 ファイルのインポート(同時実行数をセマフォで抑える)。UI スレッドで開始し、待機は非同期。
+        private async System.Threading.Tasks.Task<string?> ImportOneThrottledAsync(
+            System.Threading.SemaphoreSlim throttle, string folder, string path, object? options)
+        {
+            await throttle.WaitAsync();
+            try
+            {
+                return await _importService.ImportIntoAsync(folder, path, options);
+            }
+            finally
+            {
+                throttle.Release();
             }
         }
 
@@ -979,7 +1010,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
             return deleted;
         }
 
-        public int ReimportSelected()
+        public async Task<int> ReimportSelectedAsync()
         {
             int reimported = 0, failed = 0;
             foreach (AssetViewItem item in SelectedItems.ToList())
@@ -988,7 +1019,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                 {
                     continue;
                 }
-                if (TryReimport(item))
+                if (await TryReimportAsync(item))
                 {
                     reimported++;
                 }
@@ -1005,12 +1036,11 @@ namespace ZenEditor.ContentBrowser.ViewModels
             return reimported;
         }
 
-        // 実パスを解決して、再インポート(ソース再読込 + 同一 AssetId で焼き直し)はサービスに委譲。
-        private bool TryReimport(AssetViewItem item)
+        // 再インポート(ソース再読込 + 同一 AssetId で焼き直し)はサービスに委譲。シーン由来(FBX 等)は
+        // ソースの取り込み先フォルダごと焼き直される(兄弟アセットも更新)。
+        private async Task<bool> TryReimportAsync(AssetViewItem item)
         {
-            if (!_mount.TryResolve(item.VirtualPath, out string assetReal)
-                || string.IsNullOrEmpty(assetReal)
-                || !_importService.ReimportInPlace(assetReal))
+            if (!await _importService.ReimportAssetAsync(item.VirtualPath))
             {
                 return false;
             }

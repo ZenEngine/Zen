@@ -84,7 +84,8 @@ namespace ZenEditor.StressGen
             File.WriteAllText(projPath, "FileVersion = 1\nEngineVersion = \"0.1.0\"\n");
 
             // 合成の型 ID(必要なら IAssetTypeRegistry の wire id に合わせると型名が出る)。
-            uint[] typeIds = { 1, 2, 3, 4 };
+            // 負荷生成用のダミー型 ID(実在の型と一致させる必要はない)。
+            AssetTypeId[] typeIds = { new(1), new(2), new(3), new(4) };
 
             if (total > 0)
             {

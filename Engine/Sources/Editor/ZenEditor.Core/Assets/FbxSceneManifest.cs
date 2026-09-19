@@ -24,9 +24,8 @@ namespace ZenEditor.Core.Assets
         [JsonPropertyName("lights")] public List<FbxSceneLight> Lights { get; set; } = new();
 
         /// <summary>
-        /// シーンの骨格 .znasset ファイル名(スキン無しソースは空。AdoptedAssets のキー)。
-        /// クリップと骨格の関係はここが唯一の出どころ — 採用後は ImportGroupIndex が永続化する
-        /// (AnimClip product は pathHash しか持たないため)。
+        /// シーンの骨格 artifact ファイル名('ZSKA'。スキン無しソースは空。AdoptedAssets のキー)。
+        /// クリップと骨格の関係はここが唯一の出どころ — 採用時に AnimClipAsset.Skeleton へ焼かれる。
         /// </summary>
         [JsonPropertyName("skeleton")] public string Skeleton { get; set; } = string.Empty;
 
@@ -52,7 +51,7 @@ namespace ZenEditor.Core.Assets
         }
     }
 
-    /// <summary>アニメクリップ 1 本(クリップ名+ツール出力 .znasset ファイル名=AdoptedAssets のキー)。</summary>
+    /// <summary>アニメクリップ 1 本(クリップ名+ツール出力 artifact 'ZANA' のファイル名=AdoptedAssets のキー)。</summary>
     public sealed class FbxSceneClip
     {
         [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;

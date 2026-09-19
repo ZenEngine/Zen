@@ -4,7 +4,7 @@ namespace ZenEditor.Core.Assets
 {
     /// <summary>
     /// エディタが扱うアセットの基底。型は <c>GetType()</c> で扱い、wire 用 ID への変換は
-    /// <see cref="AssetTypeKey"/> がシリアライズ境界で行う。プロパティ編集の通知のため
+    /// <see cref="AssetTypeId"/> がシリアライズ境界で行う。プロパティ編集の通知のため
     /// <see cref="ObservableObject"/> を基底にする(派生は <c>[ObservableProperty]</c> を使える)。
     /// <para>
     /// identity(<see cref="AssetId"/>)を自身が持つ。ロード/登録時に Core が注入する。get のみ(setter 無し)

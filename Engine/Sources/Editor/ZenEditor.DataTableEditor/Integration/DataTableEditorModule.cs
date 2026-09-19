@@ -80,7 +80,7 @@ namespace ZenEditor.DataTableEditor.Integration
                 return;
             }
             var assets = _services.GetRequiredService<IAssetManager>();
-            AssetHandle<DataTableAsset> handle = await assets.LoadAssetAsync(new AssetId<DataTableAsset>(request.AssetId));
+            AssetHandle<DataTableAsset> handle = await assets.LoadAssetAsync<DataTableAsset>(request.AssetId);
             if (!assets.TryGet(handle, out DataTableAsset asset))
             {
                 return; // id 未解決 / 型不一致

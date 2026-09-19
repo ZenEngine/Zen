@@ -71,44 +71,73 @@ namespace zen
 }
 
 //----------------------------------------------------------------------
-// ZEN_IMPLEMENT_MODULE: モジュール実装クラスを ModuleManager に紐づける。
-//   モノリシック: 静的registrarで名前→ファクトリを登録(このregistrarがTUのアンカーにもなる)。
-//   DLL:        エクスポートされた InitializeModule() を生成する。
-// 使い方(モジュールの.cppに1回):
-//   ZEN_IMPLEMENT_MODULE(zen::MyModule, MyModule)
+// ZEN_IMPLEMENT_MODULE / ZEN_IMPLEMENT_APPLICATION: **全モジュール・全バイナリに 1 回ずつ置く**規約。
+// これ 1 つで「モジュール登録」「静的リンクアンカー」「メモリオーバーライド」が揃う(手書きで散らさない):
+//   - 登録:   モノリシックは静的 registrar で名前→ファクトリを登録、動的モジュール(ZEN_DYNAMIC_MODULE)は
+//             エクスポートされた InitializeModule() を生成する。
+//   - アンカー: ZenModuleAnchor_<Name>。ビルドシステムが static lib 依存ごと、およびバイナリ自身に
+//             /INCLUDE を発行するので、置き忘れは LNK2001 で即露見する(ModuleBoilerplate.h)。
+//   - メモリ:  global new/delete を zen::Memory(単一共有ヒープ)へ流す定義は「最終バイナリに 1 回」が真実。
+//             DLL としてビルドされるときだけ(ビルドシステムが ZEN_MODULE_DLL_EXPORTS を定義する)展開し、
+//             static lib のときは何も出さない(EXE 側の ZEN_IMPLEMENT_APPLICATION が持つ)。
+//             ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES() を直接書かないこと(二重定義=LNK2005)。
+// 使い方:
+//   ZEN_IMPLEMENT_MODULE(zen::MyModule, MyModule)              // <Module>Module.cpp に 1 回
+//   ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, Json)         // 起動フック不要なモジュール
+//   ZEN_IMPLEMENT_MODULE_BEGIN(zen::DefaultModuleImpl, Engine) // 自己登録 TU を連鎖参照するモジュール
+//       ZEN_PULL_TU(EngineCommandlet)
+//   ZEN_IMPLEMENT_MODULE_END()
+//   ZEN_IMPLEMENT_APPLICATION(CoreTests)                       // EXE(テスト/ツール/Entry)の Main.cpp に 1 回
 //----------------------------------------------------------------------
+#if defined(ZEN_MODULE_DLL_EXPORTS)
+#define ZEN_MODULE_BINARY_MEMORY_OVERRIDES() ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+#else
+#define ZEN_MODULE_BINARY_MEMORY_OVERRIDES()
+#endif
+
 #if ZEN_MONOLITHIC && !defined(ZEN_DYNAMIC_MODULE)
 
-// 静的registrarのTUはどこからも参照されないため、ZEN_MODULE_BOILERPLATE のアンカーを同じTUに
-// 埋め、ビルドシステムの /INCLUDE で確実にリンクさせる(詳細は ModuleBoilerplate.h)。
-#define ZEN_IMPLEMENT_MODULE(ImplClass, ModuleName)                                                  \
-	ZEN_MODULE_BOILERPLATE(ModuleName)                                                               \
-	namespace zen_modules                                                                            \
-	{                                                                                                \
-		static ::zen::IModule* ZenCreateModule_##ModuleName() { return new ImplClass(); }            \
-		struct ZenModuleRegistrar_##ModuleName final                                                 \
-		{                                                                                            \
-			ZenModuleRegistrar_##ModuleName()                                                        \
-			{                                                                                        \
-				::zen::ModuleManager::Get().RegisterStaticModule(                                     \
-					reinterpret_cast<const char8_t*>(#ModuleName), &ZenCreateModule_##ModuleName);     \
-			}                                                                                        \
-		};                                                                                           \
-		static const ZenModuleRegistrar_##ModuleName g_zenModuleRegistrar_##ModuleName{};            \
+// 静的登録: registrar の TU はどこからも参照されないため、アンカーを同じ TU に埋めて /INCLUDE で取り込ませる。
+#define ZEN_MODULE_REGISTRATION(ImplClass, ModuleName)                                              \
+	namespace zen_modules                                                                              \
+	{                                                                                                  \
+		static ::zen::IModule* ZenCreateModule_##ModuleName() { return new ImplClass(); }                 \
+		struct ZenModuleRegistrar_##ModuleName final                                                      \
+		{                                                                                                 \
+			ZenModuleRegistrar_##ModuleName()                                                                \
+			{                                                                                                \
+				::zen::ModuleManager::Get().RegisterStaticModule(                                               \
+					reinterpret_cast<const char8_t*>(#ModuleName), &ZenCreateModule_##ModuleName);                 \
+			}                                                                                                \
+		};                                                                                                \
+		static const ZenModuleRegistrar_##ModuleName g_zenModuleRegistrar_##ModuleName{};                 \
 	}
 
-#else // DLLモジュール
+#else // 動的モジュール(プラグイン DLL): ModuleManager::LoadModule が InitializeModule() を呼ぶ
 
-// DLL は自オブジェクトを直接リンクするのでアンカー不要だが、同名モジュールが static lib になる
-// 構成(モノリシック)と /INCLUDE の解決を揃えるため、アンカーはどちらの変種でも定義する。
-#define ZEN_IMPLEMENT_MODULE(ImplClass, ModuleName)                                                  \
-	ZEN_MODULE_BOILERPLATE(ModuleName)                                                               \
-	ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()                                                          \
+#define ZEN_MODULE_REGISTRATION(ImplClass, ModuleName)                                              \
 	extern "C" __declspec(dllexport) ::zen::IModule* InitializeModule(::zen::CommandLine* commandLine) \
-	{                                                                                                \
-		::zen::CommandLine::SetSharedInstanceForDynamicModule(commandLine);                          \
-		return new ImplClass();                                                                      \
-	}                                                                                                \
+	{                                                                                                  \
+		::zen::CommandLine::SetSharedInstanceForDynamicModule(commandLine);                               \
+		return new ImplClass();                                                                           \
+	}                                                                                                  \
 	extern "C" __declspec(dllexport) void DestroyModule(::zen::IModule* module) { delete module; }
 
 #endif
+
+#define ZEN_IMPLEMENT_MODULE(ImplClass, ModuleName)                                                 \
+	ZEN_MODULE_BINARY_MEMORY_OVERRIDES()                                                               \
+	ZEN_MODULE_REGISTRATION(ImplClass, ModuleName)                                                     \
+	ZEN_MODULE_BOILERPLATE(ModuleName)
+
+#define ZEN_IMPLEMENT_MODULE_BEGIN(ImplClass, ModuleName)                                           \
+	ZEN_MODULE_BINARY_MEMORY_OVERRIDES()                                                               \
+	ZEN_MODULE_REGISTRATION(ImplClass, ModuleName)                                                     \
+	ZEN_MODULE_BOILERPLATE_BEGIN(ModuleName)
+
+#define ZEN_IMPLEMENT_MODULE_END() ZEN_MODULE_BOILERPLATE_END()
+
+// EXE の Main.cpp に 1 回。EXE は必ず最終バイナリなのでメモリオーバーライドを無条件に持つ。
+#define ZEN_IMPLEMENT_APPLICATION(AppName)                                                          \
+	ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()                                                            \
+	ZEN_MODULE_BOILERPLATE(AppName)

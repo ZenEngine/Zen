@@ -6,7 +6,7 @@ namespace ZenEditor.Core.Assets
 
         bool TryGetType(Type type, out AssetTypeDescriptor descriptor);
 
-        bool TryGetTypeByWireId(uint wireId, out Type? type);
+        bool TryGetTypeByWireId(AssetTypeId wireId, out Type? type);
 
         IReadOnlyCollection<AssetTypeDescriptor> Types { get; }
 

@@ -17,6 +17,7 @@ namespace zen
 	class RenderSceneBinder;
 	class SceneSyncWorldApplier;
 	class TransformComponent;
+	class Entity;
 
 	/**
 	* エディタ⇔ランタイムのシーン同期サブシステム。エディタからの受信メッセージ
@@ -41,7 +42,7 @@ namespace zen
 		void Initialize(EditorSubsystemCollection& collection) override;
 		void Deinitialize() override;
 
-		/** native EntityId raw → エディタ採番 id(未知は 0)。ピック結果の越境変換(picking サブシステムが使う)。 */
+		/** native EntityHandle raw → エディタ採番 id(未知は 0)。ピック結果の越境変換(picking サブシステムが使う)。 */
 		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
 
 		/**
@@ -51,12 +52,24 @@ namespace zen
 		*/
 		[[nodiscard]] bool ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const;
 
+		/**
+		* 選択セットを「床」へスナップする(End キー)。対象は Transform を持ち選択済み祖先が居ない entity
+		* (ギズモのドラッグ対象と同じ集合)。床はボディ無しの空間クエリ(WorldQueryAttachment)へ、対象の上端から
+		* 真下へ複数本のレイを落として求める(選択とその子孫は除外・表示中のみ)。クエリ層が無い(ヘッドレス)
+		* 場合は地形高さ場+静的メッシュ AABB の近似へ退避する。直下に何も無ければその対象は動かさない。
+		* 書き戻しはギズモ操作と同じ Begin/Commit 送信(エディタ側で 1 Undo)。移動した件数を返す。
+		*/
+		uint32_t SnapSelectionToFloor();
+
 	private:
 		void RegisterMessageHandlers();             // Initialize: 自分が扱うメッセージ型を dispatcher へ登録
 		void ApplySelection(Span<const uint64_t> editorIds); // 選択セット適用(アウトライン+ギズモアンカー)
 		void PumpMessages();                        // FrameBegin: 受信キュー drain → 登録ハンドラへ配送
 		void FollowSelection();                     // PreRender: 非ドラッグ時にギズモをターゲット entity へ追従
 		void WriteBackGizmoDrag(float deltaSeconds); // PostRender: ギズモ transform を entity へ反映 + エディタへ書き戻し
+
+		/** entity の祖先に選択済みが居るか(親が動けば子は追従する=二重適用の防止に使う)。 */
+		[[nodiscard]] bool HasSelectedAncestor(const Entity& entity) const;
 
 		void BeginGizmoDrag();  // ドラッグ立ち上がり: 対象セットの捕捉 + Begin 送信
 		void CommitGizmoDrag(); // ドラッグ立ち下がり: 全対象の Commit 送信

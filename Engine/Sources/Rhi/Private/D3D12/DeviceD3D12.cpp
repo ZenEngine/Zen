@@ -1726,7 +1726,10 @@ namespace zen::rhi
 		ZEN_ASSERT(layout.rowPitchInBytes == footprint.Footprint.RowPitch);
 		ZEN_ASSERT(layout.numRows == numRows);
 		ZEN_ASSERT(layout.rowSizeInBytes == rowSizeInBytes);
-		ZEN_ASSERT(layout.totalBytes == totalBytes);
+		// 総バイト数は「D3D12 以上」であること。D3D12 は最終行の余白(rowPitch - rowSize)を数えず
+		// rowPitch×(numRows−1) + rowSize を返すが、表は行ピッチ×行数で切り上げる。多く見積もる分には
+		// ステージングが少し大きくなるだけで安全で、**少なく**見積もったらコピーがはみ出す = それを弾く。
+		ZEN_ASSERT(layout.totalBytes >= totalBytes);
 #endif
 		return layout;
 	}

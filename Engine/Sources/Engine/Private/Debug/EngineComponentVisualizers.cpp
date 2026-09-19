@@ -7,9 +7,11 @@
 #include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/SphereColliderComponent.h>
 #include <ZnEngine/Components/CapsuleColliderComponent.h>
+#include <ZnEngine/Components/MeshColliderComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Debug/CollisionDebugDraw.h>
+#include <ZnEngine/Entity/World.h> // MeshCollider の形状ソース解決(同エンティティの StaticMesh)
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -252,32 +254,47 @@ namespace zen
 		};
 
 		//------------------------------------------------------------------
-		// StaticMesh 内包コリジョン: cooked 凸包のワイヤ(無ければ complex トライメッシュ/bounds)
+		// MeshCollider: 形状ソース(自身の _shapeSource か同エンティティの StaticMesh)の cooked 凸包のワイヤ
+		// (無ければ complex トライメッシュ/bounds)。Collision.md D4: StaticMesh 単独は当たらないので描かない。
 		//------------------------------------------------------------------
 		static CVarInt GCVarVizMeshCollision(u8"viz.MeshCollision", 1,
-			u8"StaticMesh 内包コリジョン(凸包/トライメッシュ)を表示(viz.Mode でゲート): 0=Off 1=On");
+			u8"MeshCollider のメッシュ由来コリジョン(凸包/トライメッシュ)を表示(viz.Mode でゲート): 0=Off 1=On");
 
-		class StaticMeshCollisionVisualizer final : public IComponentVisualizer
+		class MeshColliderVisualizer final : public IComponentVisualizer
 		{
 		public:
-			explicit StaticMeshCollisionVisualizer(ResourceManager& resources) : _resources{ resources } {}
+			explicit MeshColliderVisualizer(ResourceManager& resources) : _resources{ resources } {}
 
-			const TypeInfo& TargetType() const override { return StaticMeshComponent::StaticTypeInfo(); }
+			const TypeInfo& TargetType() const override { return MeshColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizMeshCollision.Get() != 0; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
 			{
-				const auto& meshComponent{ static_cast<const StaticMeshComponent&>(component) };
-				if (!meshComponent.IsCollisionEnabled())
+				const auto& collider{ static_cast<const MeshColliderComponent&>(component) };
+				if (collider.Mode() == MeshCollisionMode::None)
 				{
 					return;
 				}
-				// コンポーネントの TResourcePtr は id のみ(SceneSync/エディタ経路は SetAssetId で張る)で
+				// 形状ソース: 自身の _shapeSource が無効なら同エンティティの StaticMeshComponent。
+				Guid sourceId{ collider.ShapeSource().GetResourceId() };
+				if (!sourceId.IsValid())
+				{
+					World* world{ component.GetWorld() };
+					Entity* owner{ world != nullptr ? world->GetEntity(component.GetOwner()) : nullptr };
+					const StaticMeshComponent* staticMesh{ owner != nullptr
+						? owner->FindComponentByType<StaticMeshComponent>() : nullptr };
+					if (staticMesh == nullptr)
+					{
+						return;
+					}
+					sourceId = staticMesh->Mesh().GetResourceId();
+				}
+				// コンポーネントの TResourcePtr は id のみ(SceneSync/エディタ経路は SetResourceId で張る)で
 				// Get() は常に null。描画 binder と同じく ResourceManager から実体を解決する。
 				// SelfOnly: コリジョン形状はジオメトリのみ使う(マテリアル閉包の合流を待たない)。
 				const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(
-					AssetId{ meshComponent.Mesh().AssetId() }, LoadPolicy::SelfOnly) };
+					ResourceId{ sourceId }, LoadPolicy::SelfOnly) };
 				if (!mesh)
 				{
 					return;
@@ -303,6 +320,6 @@ namespace zen
 		registry.Register(std::make_unique<BoxColliderVisualizer>());
 		registry.Register(std::make_unique<SphereColliderVisualizer>());
 		registry.Register(std::make_unique<CapsuleColliderVisualizer>());
-		registry.Register(std::make_unique<StaticMeshCollisionVisualizer>(resources));
+		registry.Register(std::make_unique<MeshColliderVisualizer>(resources));
 	}
 }

@@ -32,6 +32,7 @@ namespace zen
 
 		// IViewportClient
 		void BindInput(input::InputSystem& input) override;
+		void SetInputActive(bool active) override; // 実行モードの possess/eject で配送対象から外れる/戻る
 		void Update(float deltaSeconds) override;
 		[[nodiscard]] CameraState& Camera() override { return _camera; }
 		[[nodiscard]] const CameraState& Camera() const override { return _camera; }
@@ -45,6 +46,10 @@ namespace zen
 			float& outPitchRadians, float& outFovYRadians) const override;
 		void RequestFrameSelected() override { _hasPendingFrameSelected = true; }
 		[[nodiscard]] bool TryConsumePendingFrameSelected() override;
+		void RequestSnapSelectionToFloor() override { _hasPendingSnapToFloor = true; }
+		void SetToolCapture(bool capture) override;
+		[[nodiscard]] bool GetToolPointer(float& outX, float& outY, bool& outDragging) const override;
+		[[nodiscard]] bool TryConsumePendingSnapSelectionToFloor() override;
 		void FocusOn(const Vector3f& center, float distance) override;
 		/** 担当 viewport の矩形サイズ(ViewportClientList が配送時に通知。分割ペインの軸ナビヒット用)。 */
 		void SetViewportSize(uint32_t width, uint32_t height) override
@@ -106,6 +111,8 @@ namespace zen
 		bool _ctrlDown{ false };      // Ctrl+Z/Y(エディタコマンド転送)用。キー自体は消費しない
 		bool _dragAlt{ false };       // ドラッグ開始(ボタン押下)時点の Alt。ドラッグ継続中の判定はこれ
 		bool _gizmoDragging{ false }; // 素の LMB をギズモが捕捉中(カメラへ渡さない)
+		bool _toolCapture{ false };   // ツール(地形ブラシ)が素の LMB を捕捉する
+		bool _toolDragging{ false };  // ツール捕捉中の LMB ドラッグ中
 		bool _lmbDown{ false };
 		bool _mmbDown{ false };
 		bool _rmbDown{ false };
@@ -143,6 +150,7 @@ namespace zen
 		Vector3f _snapPivot{};
 		// 保留中の「選択をフレーム」要求(F キー。ブリッジが bounds を計算してカメラを寄せる)。
 		bool _hasPendingFrameSelected{ false };
+		bool _hasPendingSnapToFloor{ false }; // End キー(選択を床へスナップ)。ブリッジが消費する
 		// 保留中のエディタコマンド転送(Ctrl+Z/Y。フォーカスがビューポートにある間のエディタ操作を届ける)
 		std::vector<PendingEditorCommand> _pendingEditorCommands{};
 	};

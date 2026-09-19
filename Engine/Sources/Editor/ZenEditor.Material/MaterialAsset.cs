@@ -8,7 +8,7 @@ namespace ZenEditor.Material
 {
     /// <summary>Material graph asset plus its latest compiler artifact.</summary>
     // wire 型 ID を明示して C++ ランタイム(MaterialAsset::kTypeId)と一致させる。'MATL'。
-    [AssetType(0x4D41544Cu)]
+    [AssetType("Zen.Material")]
     public sealed partial class MaterialAsset : Asset
     {
         // 通知プロパティにすること(TextureAsset と同じ規約)。編集(CaptureCompileResult)は毎回

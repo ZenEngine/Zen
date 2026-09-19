@@ -1,4 +1,4 @@
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -54,7 +54,7 @@ namespace zen::test
 			const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 			EXPECT_TRUE(sink->IsScriptType(StringView{ u8"ZenManaged.SelfTest.SelfTestScript" }));
 
-			const EntityId id{ world.CreateEntity("self-contained") };
+			const EntityHandle id{ world.CreateEntity("self-contained") };
 			world.GetEntity(id)->AddComponent(new TransformComponent());
 			sink->OnScriptAttached(id, StringView{ u8"ZenManaged.SelfTest.SelfTestScript" }, {});
 			scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 1.0f, .frameNumber = 1 });

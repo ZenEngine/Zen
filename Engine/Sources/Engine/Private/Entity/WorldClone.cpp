@@ -15,7 +15,7 @@ namespace zen
 	namespace
 	{
 		void CloneEntityTree(
-			const World& src, World& dst, EntityId srcId, EntityId dstParent, std::vector<EntityIdRemap>& created)
+			const World& src, World& dst, EntityHandle srcId, EntityHandle dstParent, std::vector<EntityHandleRemap>& created)
 		{
 			const Entity* srcEntity{ src.GetEntity(srcId) };
 			if (srcEntity == nullptr)
@@ -23,15 +23,15 @@ namespace zen
 				return;
 			}
 
-			const EntityId dstId{ dst.CreateEntity(srcEntity->GetName()) };
-			if (dstParent != EntityId{})
+			const EntityHandle dstId{ dst.CreateEntity(srcEntity->GetName()) };
+			if (dstParent != EntityHandle{})
 			{
 				(void)dst.SetParent(dstId, dstParent);
 			}
 			// 可視性: 永続の Visible は複製、EditorHidden(エディタの一時非表示)は複製しない
 			// (PIE 世界は「編集専用非表示」を持たない=目アイコンはゲームに影響しない)。
 			dst.SetVisible(dstId, srcEntity->IsVisible());
-			created.push_back(EntityIdRemap{ srcId, dstId });
+			created.push_back(EntityHandleRemap{ srcId, dstId });
 
 			if (Entity* dstEntity{ dst.GetEntity(dstId) })
 			{
@@ -56,22 +56,22 @@ namespace zen
 			}
 
 			// 子を再帰(親は dstId)。
-			for (const EntityId childId : srcEntity->GetChildren())
+			for (const EntityHandle childId : srcEntity->GetChildren())
 			{
 				CloneEntityTree(src, dst, childId, dstId, created);
 			}
 		}
 	}
 
-	std::vector<EntityIdRemap> CloneWorld(const World& src, World& dst)
+	std::vector<EntityHandleRemap> CloneWorld(const World& src, World& dst)
 	{
-		std::vector<EntityIdRemap> created{};
-		for (const EntityId rootId : src.Roots())
+		std::vector<EntityHandleRemap> created{};
+		for (const EntityHandle rootId : src.Roots())
 		{
-			CloneEntityTree(src, dst, rootId, EntityId{}, created);
+			CloneEntityTree(src, dst, rootId, EntityHandle{}, created);
 		}
 		// 全エンティティ完成後に Ready を配る(PrefabInstantiator と同じ = binding が全構築後に追従)。
-		for (const EntityIdRemap& remap : created)
+		for (const EntityHandleRemap& remap : created)
 		{
 			dst.NotifyEntityReady(remap.dst);
 		}

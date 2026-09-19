@@ -83,7 +83,7 @@ namespace ZenEditor.Material.Model.Nodes
         [DisplayName("Texture")]
         [Category("Texture")]
         [ZnProperty]
-        public partial AssetId<Texture2DAsset> Texture { get; set; }
+        public partial HardAssetId<Texture2DAsset> Texture { get; set; }
 
         /// <summary>
         /// per-sample のサンプラ override。値はデータ(product のテクスチャ表)だけを流れ、

@@ -64,6 +64,13 @@ namespace ZenEditor.Core.Sync
     public sealed record DetachComponentMsg(ChangeStamp Stamp, EntityId Id, string ComponentTypeName) : SceneSyncMessage(Stamp);
 
     /// <summary>
+    /// エンティティ完成(Spawn + 全 AttachComponent の後)。ランタイムは World::NotifyEntityReady を発火し、
+    /// 物理/アニメーション/描画の結線が cooked 実体化と同じ契約で追従する。既存エンティティへの
+    /// AddComponent では送らない。
+    /// </summary>
+    public sealed record EntityReadyMsg(ChangeStamp Stamp, EntityId Id) : SceneSyncMessage(Stamp);
+
+    /// <summary>
     /// アセット参照 Guid → ファイル絶対パスの対応をランタイムへ供給する(dev: エディタ組込みランタイム前提。
     /// wire にはパス文字列のみ=軽量。ランタイムはマッピングをキャッシュし、実ロードは初回参照時に遅延)。
     /// </summary>

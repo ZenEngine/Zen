@@ -76,6 +76,15 @@ namespace zen
 	{
 		if (MeshInstance* instance{ _instances.get(handle) })
 		{
+			// 実際に変わったときだけ差分通知(SetTransform と同じ規律)。binder は per-entity 再導出のため、
+			// 同一 entity の別 component(ライトの強度など)が変わっただけでも同値の SetMesh が飛んでくる。
+			// そこで dirty を積むと GPUScene の 128B レコードが無変更のまま再アップロードされる。
+			// resource は Create 専用の不変型 = ポインタ同値なら内容も同値(reload は RenderMeshSystem が
+			// 新実体を作り、binder が引き直すのでポインタが変わる)。
+			if (instance->mesh == &mesh && instance->slotMaterials == slotMaterials)
+			{
+				return;
+			}
 			instance->mesh = &mesh;
 			instance->slotMaterials = std::move(slotMaterials);
 			MarkMeshletDirty(handle); // 予約数/スロットテーブル/SRV が変わり得る

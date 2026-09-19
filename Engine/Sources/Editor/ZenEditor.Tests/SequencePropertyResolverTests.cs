@@ -28,7 +28,7 @@ namespace ZenEditor.Tests
                     new Property { Name = "_intensity", Type = new ZnTypeRef { Kind = TypeKind.Float }, Aliases = new[] { "_brightness" } },
                     new Property { Name = "_castShadows", Type = new ZnTypeRef { Kind = TypeKind.Bool } },
                     new Property { Name = "_color", Type = ZnTypeRef.Struct("LinearColor") },
-                    new Property { Name = "_mesh", Type = ZnTypeRef.ResourceRef(1) },
+                    new Property { Name = "_mesh", Type = ZnTypeRef.ResourceRef(new AssetTypeId(1)) },
                 },
             };
             return new TypeRegistry("test", new ZnType[] { light });

@@ -12,5 +12,17 @@ namespace zen
 	class ZNENGINE_API ColliderComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()
+	public:
+		/**
+		* クエリ専用(Collision.md D12): 押し返さず、レイ/オーバーラップ/接触通知にだけ答える。
+		* 同エンティティの queryOnly な形状は solid とは**別ボディ**(Sensor + Query レイヤ)に集まる
+		* (Jolt の Sensor はボディ単位で応答を止めるため、同居させると使い分けられない)。
+		*/
+		[[nodiscard]] bool IsQueryOnly() const noexcept { return _queryOnly; }
+		void SetQueryOnly(bool queryOnly) noexcept { _queryOnly = queryOnly; MarkChanged(); }
+
+	private:
+		ZNPROPERTY()
+		bool _queryOnly{ false };
 	};
 }

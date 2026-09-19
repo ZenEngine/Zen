@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstdint>
 #include <vector>
@@ -58,7 +58,7 @@ namespace zen
 
 		PreviewScene& _scene;
 		ResourceManager& _resources;
-		std::vector<EntityId> _spawned{};      // 生成済みインスタンスの全 entity(親→子の順)
+		std::vector<EntityHandle> _spawned{};      // 生成済みインスタンスの全 entity(親→子の順)
 		Guid _pendingPrefabGuid{};
 		uint64_t _latestRequestId{ 0 };
 		bool _spawnPending{ false };           // ResPrefab のロード完了待ち

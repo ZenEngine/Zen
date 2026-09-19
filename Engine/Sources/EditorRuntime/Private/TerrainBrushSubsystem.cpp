@@ -1,0 +1,807 @@
+#include <ZnEditorRuntime/TerrainBrushSubsystem.h>
+
+#include <ZnEditorRuntime/EditorLinkMessages.h>
+#include <ZnEditorRuntime/EditorLinkSubsystem.h>
+
+#include <ZnEngine/Assets/ResTerrain.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/TerrainComponent.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnEngine/IViewportClient.h>
+#include <ZnEngine/RenderViewBuilder.h>
+#include <ZnEngine/Foliage/FoliageScatter.h> // TerrainHeightSampler(物理高さ = 編集で更新される方を読む)
+#include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
+#include <ZnRenderCore/RenderView.h>
+#include <ZnRenderIntegration/RenderResourceBridge.h>
+#include <ZnRenderIntegration/RenderSceneBinder.h>
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/TerrainEditSession.h>
+#include <ZnRenderer/TerrainErosionBake.h>
+#include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnTerrainCook/TerrainProduct.h>
+#include <ZnTerrainCook/EditLayerCompose.h> // kTerrainEditLayerDefaultHeightUnit
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Strings/StringParse.h>
+#include <ZnCore/Math/Matrix44.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace zen
+{
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogTerrainBrush, Info, All);
+		constexpr uint32_t kN{ kTerrainSamplesPerNode };
+		constexpr size_t kSamples{ static_cast<size_t>(kN) * kN };
+
+		// terrain.probe <x> <z>: 編集後の物理(Jolt HeightField)と CPU 高さ場を同じ点で読み、ログへ出す
+		// (実機検証用。要求は次の Update で主スレッドが処理する)。
+		bool g_probePending{ false };
+		bool g_probeUseLastStamp{ false };
+		float g_probeX{ 0.0f };
+		float g_probeZ{ 0.0f };
+		zen::ConsoleCommand g_cmdTerrainProbe{
+			u8"terrain.probe",
+			u8"terrain.probe [<x> <z>]: 地形の物理レイキャスト高さと CPU 高さ場を比較出力する(引数省略=直前のブラシ位置)",
+			[](Span<const StringView> args)
+			{
+				g_probeUseLastStamp = args.size() < 2; // 引数省略 = 直前スタンプ位置
+				g_probeX = args.size() > 0 ? ParseFloatOr(args[0], 0.0f) : 0.0f;
+				g_probeZ = args.size() > 1 ? ParseFloatOr(args[1], 0.0f) : 0.0f;
+				g_probePending = true;
+			}
+		};
+
+		// カーソル UV → 近平面点 / ワールドレイ(AssetPlacementSubsystem と同形。TAA ジッタ前の viewProj)。
+		Vector3f NearWorldFromUv(const Matrix44f& invViewProj, float u, float v)
+		{
+			const float ndcX{ u * 2.0f - 1.0f };
+			const float ndcY{ 1.0f - v * 2.0f };
+			float m[16];
+			std::memcpy(m, &invViewProj, sizeof(m));
+			const float hx{ m[0] * ndcX + m[4] * ndcY + m[8] + m[12] };
+			const float hy{ m[1] * ndcX + m[5] * ndcY + m[9] + m[13] };
+			const float hz{ m[2] * ndcX + m[6] * ndcY + m[10] + m[14] };
+			const float hw{ m[3] * ndcX + m[7] * ndcY + m[11] + m[15] };
+			const float invW{ (std::abs(hw) > 1.0e-12f) ? (1.0f / hw) : 0.0f };
+			return Vector3f{ hx * invW, hy * invW, hz * invW };
+		}
+
+		void RayFromUv(const Matrix44f& invViewProj, const CameraState& camera, float u, float v, Vector3f& outOrigin, Vector3f& outDir)
+		{
+			const Vector3f nearWorld{ NearWorldFromUv(invViewProj, u, v) };
+			if (camera.projection == CameraProjection::Orthographic)
+			{
+				const Vector3f forward{ camera.Forward() };
+				const Vector3f offset{ nearWorld - camera.position };
+				outOrigin = camera.position + offset - forward * Vector3f::Dot(offset, forward);
+				outDir = forward;
+				return;
+			}
+			outOrigin = camera.position;
+			const Vector3f dir{ nearWorld - camera.position };
+			const float length{ dir.Length() };
+			outDir = (length > 1.0e-8f) ? dir * (1.0f / length) : Vector3f{ 0.0f, 0.0f, -1.0f };
+		}
+	}
+
+	TerrainBrushSubsystem::TerrainBrushSubsystem(EditorEngine& editor, World& world, ResourceManager& resources,
+		RenderSceneBinder& renderBinding, IViewportClient& client, ViewportContextRegistry& viewports,
+		TickScheduler& tickScheduler) noexcept
+		: EditorSubsystem{ editor }
+		, _world{ world }
+		, _resources{ resources }
+		, _renderBinding{ renderBinding }
+		, _client{ client }
+		, _viewports{ viewports }
+		, _tickScheduler{ tickScheduler }
+	{
+	}
+
+	TerrainBrushSubsystem::~TerrainBrushSubsystem() = default;
+
+	void TerrainBrushSubsystem::DeclareDependencies(EditorSubsystemDependencyBuilder& builder) const
+	{
+		builder.Required<EditorLinkSubsystem>();
+	}
+
+	void TerrainBrushSubsystem::Initialize(EditorSubsystemCollection& collection)
+	{
+		_link = &collection.GetRequired<EditorLinkSubsystem>();
+		EditorMessageDispatcher& messages{ _link->Messages() };
+		messages.Register<TerrainBrushToolMsg>(
+			[this](const TerrainBrushToolMsg& msg, const ProductView<TerrainBrushToolMsg>&)
+			{
+				const bool wasEnabled{ _tool.enabled };
+				_tool.enabled = msg.enabled != 0;
+				_tool.layerIndex = msg.layerIndex;
+				_tool.params.mode = static_cast<TerrainBrushMode>((std::min)(static_cast<uint32_t>(msg.mode), static_cast<uint32_t>(TerrainBrushMode::Count) - 1u));
+				// IPC の値は信用しない: 非有限は捨てて直前の値を保つ、有限は安全な範囲へ丸める
+				// (巨大半径はスタンプ数/影響セクタの走査が爆発し、NaN は GPU/物理へ伝播する)。
+				constexpr float kMaxBrushRadius{ 512.0f };
+				constexpr float kMaxBrushMagnitude{ 100000.0f };
+				if (std::isfinite(msg.radius))
+				{
+					_tool.params.radius = std::clamp(msg.radius, 0.01f, kMaxBrushRadius);
+				}
+				if (std::isfinite(msg.hardness))
+				{
+					_tool.params.hardness = std::clamp(msg.hardness, 0.0f, 1.0f);
+				}
+				if (std::isfinite(msg.strength))
+				{
+					_tool.params.strength = std::clamp(msg.strength, -kMaxBrushMagnitude, kMaxBrushMagnitude);
+				}
+				if (std::isfinite(msg.targetHeight))
+				{
+					_tool.params.targetHeight = std::clamp(msg.targetHeight, -kMaxBrushMagnitude, kMaxBrushMagnitude);
+				}
+				if (std::isfinite(msg.heightAlpha))
+				{
+					_tool.params.heightAlpha = msg.heightAlpha;
+				}
+				_tool.params.heightUnit = (std::isfinite(msg.heightUnit) && msg.heightUnit > 0.0f) ? msg.heightUnit : kTerrainEditLayerDefaultHeightUnit;
+				_client.SetToolCapture(_tool.enabled);
+				if (!_tool.enabled && wasEnabled)
+				{
+					FinishStroke();
+				}
+			});
+		messages.Register<TerrainEditUploadDeltaMsg>(
+			[this](const TerrainEditUploadDeltaMsg& msg, const ProductView<TerrainEditUploadDeltaMsg>& view)
+			{
+				// 宛先セッションの照合(0 = 旧送信側で不明 → 受理)。別セッション宛ては捨てる。閉じたセッション宛ての
+				// initial も捨てる(EnsureSession で張り直した新しい base へ当てると二重適用になり、自己回復しない)。
+				// initial でない上書きはセクタ丸ごとの値なので、張り直し後に当てても次の initial で整合する。
+				const bool otherSession{ msg.sessionId != 0 && msg.sessionId != _sessionId };
+				const bool closedInitial{ msg.sessionId != 0 && msg.initial != 0 && !_sessionActive };
+				if (otherSession || closedInitial)
+				{
+					ZEN_LOG(LogTerrainBrush, Warning, u8"古いセッション宛ての地形差分を破棄: msg={Msg} current={Current} sector=({SX}, {SZ})",
+						msg.sessionId, _sessionId, msg.sectorX, msg.sectorZ);
+					return;
+				}
+				const std::optional<Span<const uint8_t>> bytes{ view.TryResolve(msg.delta) };
+				if (bytes)
+				{
+					UploadDelta(msg.sectorX, msg.sectorZ, *bytes, msg.initial != 0);
+				}
+			});
+		messages.Register<TerrainErosionBakeMsg>(
+			[this](const TerrainErosionBakeMsg& msg, const ProductView<TerrainErosionBakeMsg>&)
+			{
+				TerrainErosionParams params{};
+				params.seed = msg.seed;
+				params.dropletCount = msg.dropletCount;
+				params.maxLifetime = msg.maxLifetime;
+				params.erosionRadius = msg.erosionRadius;
+				params.thermalIterations = msg.thermalIterations;
+				params.inertia = msg.inertia;
+				params.sedimentCapacityFactor = msg.sedimentCapacityFactor;
+				params.minSedimentCapacity = msg.minSedimentCapacity;
+				params.depositSpeed = msg.depositSpeed;
+				params.erodeSpeed = msg.erodeSpeed;
+				params.evaporateSpeed = msg.evaporateSpeed;
+				params.gravity = msg.gravity;
+				params.initialWater = msg.initialWater;
+				params.initialSpeed = msg.initialSpeed;
+				params.thermalTalusTan = msg.thermalTalusTan;
+				params.thermalRate = msg.thermalRate;
+				_erosionParams = params;
+				_erosionHeightUnit = msg.heightUnit > 0.0f ? msg.heightUnit : kTerrainEditLayerDefaultHeightUnit;
+				_erosionRequested = true;
+			});
+		_updateTick.BindLambda([this](const TickInfo&) { Update(); });
+		_updateTick.SetGroup(TickGroup::PreRender);
+		_updateTick.SetDebugName(u8"TerrainBrush.Update");
+		_tickScheduler.Register(_updateTick);
+	}
+
+	void TerrainBrushSubsystem::Deinitialize()
+	{
+		_tickScheduler.Unregister(_updateTick);
+		if (_erosionActive)
+		{
+			_renderBinding.Scene().GetTerrainErosionBake().End();
+			_erosionActive = false;
+		}
+		EndSession();
+		_client.SetToolCapture(false);
+		if (_link != nullptr)
+		{
+			EditorMessageDispatcher& messages{ _link->Messages() };
+			messages.Unregister<TerrainBrushToolMsg>();
+			messages.Unregister<TerrainEditUploadDeltaMsg>();
+			messages.Unregister<TerrainErosionBakeMsg>();
+			_link = nullptr;
+		}
+	}
+
+	bool TerrainBrushSubsystem::EnsureSession()
+	{
+		TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };
+		if (_sessionActive && session.IsActive())
+		{
+			return true;
+		}
+		// World 内の最初のロード済み TerrainComponent(FoliageScatterBinder と同じ規約)。
+		for (Entity& entity : _world.Entities())
+		{
+			const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
+			if (component == nullptr || !component->Terrain().GetResourceId().IsValid())
+			{
+				continue;
+			}
+			const ResTerrain* terrain{ component->Terrain().Get() };
+			if (terrain == nullptr || !terrain->IsLoaded())
+			{
+				continue;
+			}
+			const TerrainRenderResource* resource{ _renderBinding.Bridge().ResolveTerrain(*terrain) };
+			if (resource == nullptr)
+			{
+				continue;
+			}
+			const Span<const float> heights{ terrain->PhysicsHeights() };
+			if (!session.Begin(*resource, heights, _tool.params.heightAlpha, _tool.params.heightUnit))
+			{
+				return false;
+			}
+			_terrainEntity = entity.GetId();
+			_terrainGuid = component->Terrain().GetResourceId();
+			_sessionTerrainSerial = resource->Serial();
+			_terrainTranslation = ComputeWorldTransform(_world, entity.GetId()).translation;
+			_sampler = std::make_unique<TerrainHeightSampler>(*terrain, _terrainTranslation);
+			_sessionActive = true;
+			++_sessionId;
+			if (_sessionId == 0)
+			{
+				_sessionId = 1; // 0 は「不明」の予約値(折り返しで使わない)
+			}
+			ZEN_LOG(LogTerrainBrush, Info, u8"地形編集セッション開始: id={Id} sectors={SX}x{SZ}", _sessionId, session.SectorsX(), session.SectorsZ());
+			if (_link != nullptr)
+			{
+				TerrainEditSessionBeganMsg began{};
+				began.terrainGuid = _terrainGuid;
+				began.layerIndex = _tool.layerIndex;
+				began.sectorsX = session.SectorsX();
+				began.sectorsZ = session.SectorsZ();
+				began.sessionId = _sessionId;
+				_link->Send(began);
+			}
+			return true;
+		}
+		return false;
+	}
+
+	void TerrainBrushSubsystem::EndSession()
+	{
+		if (_sessionActive)
+		{
+			_renderBinding.Scene().GetTerrainEditSession().End();
+		}
+		_sessionActive = false;
+		_wasDragging = false;
+		_haveLastStamp = false;
+		_sampler.reset();
+		_terrainEntity = EntityHandle{};
+		_sessionTerrainSerial = 0;
+	}
+
+	uint64_t TerrainBrushSubsystem::CurrentTerrainSerial(const EntityHandle entityId) const
+	{
+		Entity* entity{ _world.GetEntity(entityId) };
+		const TerrainComponent* component{ entity != nullptr ? entity->FindComponentByType<TerrainComponent>() : nullptr };
+		const ResTerrain* terrain{ component != nullptr ? component->Terrain().Get() : nullptr };
+		if (terrain == nullptr || !terrain->IsLoaded())
+		{
+			return 0;
+		}
+		const TerrainRenderResource* resource{ _renderBinding.Bridge().ResolveTerrain(*terrain) };
+		return resource != nullptr ? resource->Serial() : 0;
+	}
+
+	void TerrainBrushSubsystem::ValidateTerrainBindings()
+	{
+		if (_sessionActive)
+		{
+			TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };
+			const uint64_t current{ CurrentTerrainSerial(_terrainEntity) };
+			if (!session.IsActive() || current == 0 || current != _sessionTerrainSerial)
+			{
+				ZEN_LOG(LogTerrainBrush, Info, u8"地形の GPU 実体が差し替わったので編集セッションを閉じます(次の操作で張り直す)");
+				if (session.IsActive())
+				{
+					// 触ったセクタの差分をエディタへ返してから閉じる(黙って End すると保存/Undo の正本へ届かない)。
+					// 差分/合成テクスチャはセッション所有なので、旧 GPU 実体が消えていても読める。物理高さは
+					// 新しい実体の物なので書かない。
+					FinishStroke(false);
+				}
+				else if (!session.TouchedSectors().empty())
+				{
+					ZEN_LOG(LogTerrainBrush, Warning, u8"編集セッションが外部で閉じられ、未送信の {Count} セクタの差分を失いました",
+						static_cast<uint32_t>(session.TouchedSectors().size()));
+					session.ClearTouched();
+				}
+				_wasDragging = false;
+				_pendingReadbackFrames = 0;
+				EndSession();
+			}
+		}
+		if (_erosionActive)
+		{
+			const uint64_t current{ CurrentTerrainSerial(_erosionEntity) };
+			if (current == 0 || current != _erosionTerrainSerial)
+			{
+				ZEN_LOG(LogTerrainBrush, Warning, u8"侵食ベイク {Id} を中断: 地形の GPU 実体が差し替わりました", _erosionId);
+				_renderBinding.Scene().GetTerrainErosionBake().End();
+				_erosionActive = false;
+				_erosionTerrainSerial = 0;
+				SendErosionStatus(3u, 0.0f);
+			}
+		}
+	}
+
+	bool TerrainBrushSubsystem::IntersectTerrain(const float px, const float py, Vector3f& outHit) const
+	{
+		ViewportContext* context{ _viewports.get(_client.Viewport()) };
+		if (context == nullptr || _sampler == nullptr || !_sampler->IsValid())
+		{
+			return false;
+		}
+		const uint32_t width{ context->GetViewport().Width() };
+		const uint32_t height{ context->GetViewport().Height() };
+		const CameraState* camera{ context->Camera() };
+		if (camera == nullptr || width == 0 || height == 0)
+		{
+			return false;
+		}
+		const RenderView view{ BuildRenderView(*camera, width, height) };
+		const Matrix44f invViewProj{ view.ViewProj().InverseFast() };
+		Vector3f origin{}, dir{};
+		RayFromUv(invViewProj, *camera, px / static_cast<float>(width), py / static_cast<float>(height), origin, dir);
+		// ハイトフィールドのレイマーチ(固定歩幅 → 符号反転で二分)。編集中の高さは物理高さ(ストローク終了ごとに更新)。
+		constexpr float kStep{ 0.5f };
+		constexpr float kMaxDistance{ 4000.0f };
+		float prevT{ 0.0f };
+		float prevDiff{ 0.0f };
+		bool havePrev{ false };
+		for (float t = 0.0f; t < kMaxDistance; t += kStep)
+		{
+			const Vector3f p{ origin + dir * t };
+			float h{};
+			if (!_sampler->Height(p.GetX(), p.GetZ(), h))
+			{
+				havePrev = false;
+				continue;
+			}
+			const float diff{ p.GetY() - h };
+			if (havePrev && prevDiff > 0.0f && diff <= 0.0f)
+			{
+				float lo{ prevT }, hi{ t };
+				for (int i = 0; i < 12; ++i)
+				{
+					const float mid{ (lo + hi) * 0.5f };
+					const Vector3f q{ origin + dir * mid };
+					float hm{};
+					if (!_sampler->Height(q.GetX(), q.GetZ(), hm)) { break; }
+					if (q.GetY() - hm > 0.0f) lo = mid; else hi = mid;
+				}
+				const Vector3f q{ origin + dir * ((lo + hi) * 0.5f) };
+				float hq{};
+				(void)_sampler->Height(q.GetX(), q.GetZ(), hq);
+				outHit = Vector3f{ q.GetX(), hq, q.GetZ() };
+				return true;
+			}
+			prevT = t;
+			prevDiff = diff;
+			havePrev = true;
+		}
+		return false;
+	}
+
+	void TerrainBrushSubsystem::ServiceProbe()
+	{
+		if (!g_probePending)
+		{
+			return;
+		}
+		g_probePending = false;
+		const float x{ g_probeUseLastStamp ? _lastStamp.GetX() : g_probeX };
+		const float z{ g_probeUseLastStamp ? _lastStamp.GetZ() : g_probeZ };
+		float physicsY{ 0.0f };
+		bool physicsHit{ false };
+		if (const WorldPhysicsAttachment* physics{ _world.Subsystems().Get<WorldPhysicsAttachment>() })
+		{
+			PhysicsRayHit hit{};
+			constexpr float kTop{ 8192.0f };
+			physicsHit = physics->Physics().CastRay(Vector3f{ x, kTop, z }, Vector3f{ 0.0f, -1.0f, 0.0f }, kTop * 2.0f, hit);
+			physicsY = hit.position.GetY();
+		}
+		float cpuY{ 0.0f };
+		bool cpuHit{ false };
+		if (_sampler != nullptr && _sampler->IsValid())
+		{
+			Vector3f normal{};
+			cpuHit = _sampler->Sample(x, z, cpuY, normal);
+		}
+		else
+		{
+			for (Entity& entity : _world.Entities())
+			{
+				const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
+				const ResTerrain* terrain{ component != nullptr ? component->Terrain().Get() : nullptr };
+				if (terrain == nullptr || !terrain->IsLoaded())
+				{
+					continue;
+				}
+				const TerrainHeightSampler sampler{ *terrain, ComputeWorldTransform(_world, entity.GetId()).translation };
+				Vector3f normal{};
+				cpuHit = sampler.IsValid() && sampler.Sample(x, z, cpuY, normal);
+				break;
+			}
+		}
+		ZEN_LOG(LogTerrainBrush, Info, u8"terrain.probe ({X}, {Z}): physics hit={PH} y={PY} / cpu hit={CH} y={CY}",
+			x, z, static_cast<int>(physicsHit), physicsY, static_cast<int>(cpuHit), cpuY);
+	}
+
+	void TerrainBrushSubsystem::SendErosionStatus(const uint32_t state, const float progress)
+	{
+		if (_link == nullptr)
+		{
+			return;
+		}
+		TerrainErosionStatusMsg status{};
+		status.terrainGuid = _erosionTerrainGuid;
+		status.bakeId = _erosionId;
+		status.state = state;
+		status.progress = progress;
+		_link->Send(status);
+	}
+
+	void TerrainBrushSubsystem::ServiceErosion()
+	{
+		TerrainErosionBake& bake{ _renderBinding.Scene().GetTerrainErosionBake() };
+		// Undo/Redo 上書きの読み戻し待ちがある間は始めない(物理高さ = 侵食の入力に反映されてから)。
+		if (_erosionRequested && !_erosionActive && _pendingReadbackFrames == 0)
+		{
+			_erosionRequested = false;
+			++_erosionId;
+			_erosionBlockLogged = false;
+			if (_wasDragging)
+			{
+				FinishStroke(); // 途中のストロークを確定してから(物理高さ = 侵食の入力)
+			}
+			bool started{ false };
+			// World 内の最初のロード済み地形(ブラシと同じ規約)。入力 = 物理高さ(ブラシ結果を含む合成済み LOD0)。
+			for (Entity& entity : _world.Entities())
+			{
+				const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
+				const ResTerrain* terrain{ component != nullptr ? component->Terrain().Get() : nullptr };
+				if (terrain == nullptr || !terrain->IsLoaded())
+				{
+					continue;
+				}
+				const TerrainRenderResource* resource{ _renderBinding.Bridge().ResolveTerrain(*terrain) };
+				if (resource == nullptr)
+				{
+					continue;
+				}
+				_erosionEntity = entity.GetId();
+				_erosionTerrainGuid = component->Terrain().GetResourceId();
+				_erosionTerrainSerial = resource->Serial();
+				started = bake.Begin(*resource, terrain->PhysicsHeights(), _erosionParams, _erosionHeightUnit);
+				break;
+			}
+			if (!started)
+			{
+				ZEN_LOG(LogTerrainBrush, Warning, u8"侵食ベイクを開始できません(ロード済みの地形が無い、または高さが不足)");
+				SendErosionStatus(3u, 0.0f);
+				return;
+			}
+			_erosionActive = true;
+			_erosionWaitFrames = 0;
+			_erosionLastProgress = 0.0f;
+			ZEN_LOG(LogTerrainBrush, Info, u8"侵食ベイク {Id} 開始: droplets={D} thermal={T}", _erosionId, _erosionParams.dropletCount, _erosionParams.thermalIterations);
+			SendErosionStatus(0u, 0.0f);
+			return;
+		}
+		if (!_erosionActive)
+		{
+			return;
+		}
+		if (!bake.IsActive())
+		{
+			// 地形が消えた等で外から End された。
+			_erosionActive = false;
+			SendErosionStatus(3u, 0.0f);
+			return;
+		}
+		if (!bake.IsComplete())
+		{
+			const float progress{ bake.Progress() };
+			if (progress - _erosionLastProgress >= 0.05f)
+			{
+				_erosionLastProgress = progress;
+				SendErosionStatus(1u, progress);
+			}
+			return;
+		}
+		// Complete へ入ったフレームの最終パス(熱侵食・差分化)はそのフレームの描画で実行される。読み戻しは数フレーム置く。
+		if (_erosionWaitFrames == 0)
+		{
+			_erosionWaitFrames = 3;
+		}
+		if (--_erosionWaitFrames > 0)
+		{
+			return;
+		}
+		FinishErosion();
+	}
+
+	void TerrainBrushSubsystem::FinishErosion()
+	{
+		// ベイク中はブラシ/Undo 上書きを受けない(Update/UploadDelta)ので通常は空だが、張り直し(EndSession)の前に
+		// 残りの差分を確定してエディタへ返す。物理はこの後の侵食結果が上書きする(侵食の入力 = 開始時の物理高さ)。
+		if (_sessionActive)
+		{
+			FinishStroke();
+		}
+		TerrainErosionBake& bake{ _renderBinding.Scene().GetTerrainErosionBake() };
+		const uint32_t sectorsX{ bake.SectorsX() }, sectorsZ{ bake.SectorsZ() };
+		const uint32_t sectorCount{ sectorsX * sectorsZ };
+		Entity* entity{ _world.GetEntity(_erosionEntity) };
+		const TerrainComponent* component{ entity != nullptr ? entity->FindComponentByType<TerrainComponent>() : nullptr };
+		// 物理高さは Resource の可変キャッシュ(cooked bulk は不変 = 保存 → 再 cook が正本)。
+		ResTerrain* terrain{ component != nullptr ? const_cast<ResTerrain*>(component->Terrain().Get()) : nullptr };
+		WorldPhysicsAttachment* physics{ _world.Subsystems().Get<WorldPhysicsAttachment>() };
+		std::vector<int16_t> delta{};
+		std::vector<float> after{};
+		uint32_t sectorIndex{ 0 };
+		uint32_t rebuilt{ 0 };
+		for (uint32_t sz = 0; sz < sectorsZ; ++sz)
+		{
+			for (uint32_t sx = 0; sx < sectorsX; ++sx)
+			{
+				// (1) エディタへ: Procedural 層 "Erosion" に足すセクタ差分(層の決定はエディタ = kTerrainErosionLayerAuto)。
+				if (_link != nullptr && bake.ReadbackSectorDelta(sx, sz, delta))
+				{
+					_link->Send<TerrainEditSectorDeltaMsg>([&](ProductBlobBuilder<TerrainEditSectorDeltaMsg>& builder)
+					{
+						builder.Root().terrainGuid = _erosionTerrainGuid;
+						builder.Root().strokeId = kTerrainErosionStrokeIdBit | _erosionId;
+						builder.Root().layerIndex = kTerrainErosionLayerAuto;
+						builder.Root().sectorX = sx;
+						builder.Root().sectorZ = sz;
+						builder.Root().sectorsX = sectorsX;
+						builder.Root().sectorsZ = sectorsZ;
+						builder.Root().sectorCount = sectorCount;
+						builder.Root().sectorIndex = sectorIndex;
+						builder.Root().delta = builder.Append(Span<const uint8_t>{
+							reinterpret_cast<const uint8_t*>(delta.data()), delta.size() * sizeof(int16_t) });
+					});
+				}
+				++sectorIndex;
+				// (2) 物理: 侵食後の高さを書き戻し、セクタの Body を作り直す。
+				if (terrain != nullptr && bake.ReadbackSectorHeights(sx, sz, after) && after.size() >= kSamples)
+				{
+					const Span<float> heights{ terrain->MutablePhysicsHeights() };
+					const size_t ordinal{ static_cast<size_t>(sz) * sectorsX + sx };
+					if ((ordinal + 1) * kSamples <= heights.size())
+					{
+						std::memcpy(heights.data() + ordinal * kSamples, after.data(), kSamples * sizeof(float));
+						if (physics != nullptr && physics->RebuildTerrainSector(_erosionEntity, static_cast<uint32_t>(ordinal)))
+						{
+							++rebuilt;
+						}
+					}
+				}
+			}
+		}
+		bake.End();
+		_erosionActive = false;
+		_erosionTerrainSerial = 0;
+		ZEN_LOG(LogTerrainBrush, Info, u8"侵食ベイク {Id} 完了: {Count} セクタを送信・物理 {Rebuilt} セクタ再構築", _erosionId, sectorCount, rebuilt);
+		SendErosionStatus(2u, 1.0f);
+		// (3) 表示: 編集セッションを侵食後の物理高さで張り直し、全セクタを再合成する(ノード高さ → 頂点/地表/WorldData)。
+		// エディタは SessionBegan を受けて Paint 層の差分を initial で返す = base := 侵食後 − Paint 差分(二重適用なし)。
+		EndSession();
+		if (EnsureSession())
+		{
+			TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };
+			for (uint32_t sz = 0; sz < session.SectorsZ(); ++sz)
+			{
+				for (uint32_t sx = 0; sx < session.SectorsX(); ++sx)
+				{
+					session.MarkSectorDirty(sx, sz);
+				}
+			}
+		}
+	}
+
+	void TerrainBrushSubsystem::Update()
+	{
+		ValidateTerrainBindings();
+		ServiceProbe();
+		// Undo/Redo 上書きの読み戻し(ツールの有効/無効に依らず物理/エディタへ反映する。ドラッグ中は release 側が拾う)。
+		if (_pendingReadbackFrames > 0 && !_wasDragging && --_pendingReadbackFrames == 0)
+		{
+			FinishStroke();
+		}
+		ServiceErosion();
+		if (!_tool.enabled)
+		{
+			return;
+		}
+		if (_erosionActive)
+		{
+			// ベイク中の編集は受けない: 侵食結果の書き戻し(FinishErosion)が同じセクタの物理高さを上書きし、
+			// 張り直しでベイク中のストロークが失われるため。
+			if (!_erosionBlockLogged)
+			{
+				ZEN_LOG(LogTerrainBrush, Warning, u8"侵食ベイク {Id} の実行中はブラシ入力を無視します", _erosionId);
+				_erosionBlockLogged = true;
+			}
+			return;
+		}
+		if (!EnsureSession())
+		{
+			return;
+		}
+		float px{}, py{};
+		bool dragging{ false };
+		if (!_client.GetToolPointer(px, py, dragging))
+		{
+			return;
+		}
+		if (dragging)
+		{
+			Vector3f hit{};
+			if (IntersectTerrain(px, py, hit))
+			{
+				// スタンプ間隔 = 半径の 1/4(連続ストロークの密度。最初のスタンプは必ず置く)。
+				const float spacing{ (std::max)(_tool.params.radius * 0.25f, 0.05f) };
+				_frameStamps.clear();
+				if (!_haveLastStamp)
+				{
+					_frameStamps.push_back(TerrainBrushStamp{ hit.GetX(), hit.GetZ(), 1.0f });
+					_lastStamp = hit;
+					_haveLastStamp = true;
+					ZEN_LOG(LogTerrainBrush, Info, u8"ストローク開始: pointer=({PX}, {PY}) hit=({X}, {Y}, {Z})", px, py, hit.GetX(), hit.GetY(), hit.GetZ());
+				}
+				else
+				{
+					const float dx{ hit.GetX() - _lastStamp.GetX() }, dz{ hit.GetZ() - _lastStamp.GetZ() };
+					const float dist{ std::sqrt(dx * dx + dz * dz) };
+					const uint32_t count{ (std::min)(static_cast<uint32_t>(dist / spacing), kTerrainBrushMaxStampsPerDispatch) };
+					for (uint32_t i = 1; i <= count; ++i)
+					{
+						const float t{ static_cast<float>(i) / static_cast<float>(count) };
+						_frameStamps.push_back(TerrainBrushStamp{ _lastStamp.GetX() + dx * t, _lastStamp.GetZ() + dz * t, 1.0f });
+					}
+					if (count > 0)
+					{
+						_lastStamp = Vector3f{ _frameStamps.back().x, hit.GetY(), _frameStamps.back().z };
+					}
+				}
+				if (!_frameStamps.empty())
+				{
+					_renderBinding.Scene().GetTerrainEditSession().ApplyStroke(_tool.params,
+						Span<const TerrainBrushStamp>{ _frameStamps.data(), _frameStamps.size() }, _terrainTranslation);
+				}
+			}
+			_wasDragging = true;
+		}
+		else if (_wasDragging)
+		{
+			FinishStroke();
+		}
+	}
+
+	void TerrainBrushSubsystem::FinishStroke(const bool writePhysics)
+	{
+		_wasDragging = false;
+		_haveLastStamp = false;
+		if (!_sessionActive)
+		{
+			return;
+		}
+		TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };
+		const Span<const uint32_t> touched{ session.TouchedSectors() };
+		if (touched.empty())
+		{
+			return;
+		}
+		++_strokeId;
+		Entity* entity{ _world.GetEntity(_terrainEntity) };
+		const TerrainComponent* component{ entity != nullptr ? entity->FindComponentByType<TerrainComponent>() : nullptr };
+		// 物理高さは Resource の可変キャッシュ(cooked bulk は不変)。const 参照経由の Get なので書き口だけ外す。
+		ResTerrain* terrain{ component != nullptr ? const_cast<ResTerrain*>(component->Terrain().Get()) : nullptr };
+		WorldPhysicsAttachment* physics{ _world.Subsystems().Get<WorldPhysicsAttachment>() };
+		std::vector<int16_t> delta{};
+		std::vector<float> composed{};
+		uint32_t sectorIndex{ 0 };
+		for (const uint32_t s : touched)
+		{
+			const uint32_t sx{ s % session.SectorsX() }, sz{ s / session.SectorsX() };
+			// (1) エディタへ差分(保存/Undo の正本)。
+			if (_link != nullptr && session.ReadbackDelta(sx, sz, delta))
+			{
+				const uint32_t sectorsX{ session.SectorsX() }, sectorsZ{ session.SectorsZ() };
+				_link->Send<TerrainEditSectorDeltaMsg>([&](ProductBlobBuilder<TerrainEditSectorDeltaMsg>& builder)
+				{
+					builder.Root().terrainGuid = _terrainGuid;
+					builder.Root().strokeId = _strokeId;
+					builder.Root().layerIndex = _tool.layerIndex;
+					builder.Root().sectorX = sx;
+					builder.Root().sectorZ = sz;
+					builder.Root().sectorsX = sectorsX;
+					builder.Root().sectorsZ = sectorsZ;
+					builder.Root().sectorCount = static_cast<uint32_t>(touched.size());
+					builder.Root().sectorIndex = sectorIndex;
+					builder.Root().delta = builder.Append(Span<const uint8_t>{
+						reinterpret_cast<const uint8_t*>(delta.data()), delta.size() * sizeof(int16_t) });
+				});
+			}
+			++sectorIndex;
+			// (2) 物理: 合成済み高さを ResTerrain の物理高さへ書き戻し、セクタの Body を作り直す。
+			if (writePhysics && terrain != nullptr && session.ReadbackComposed(sx, sz, composed))
+			{
+				const Span<float> heights{ terrain->MutablePhysicsHeights() };
+				// physics bulk の順 = lod0 record の採番順 = z 外側 x 内側 = sz * sectorsX + sx。
+				const size_t ordinal{ static_cast<size_t>(sz) * session.SectorsX() + sx };
+				if ((ordinal + 1) * kSamples <= heights.size())
+				{
+					std::memcpy(heights.data() + ordinal * kSamples, composed.data(), kSamples * sizeof(float));
+					if (physics != nullptr)
+					{
+						(void)physics->RebuildTerrainSector(_terrainEntity, static_cast<uint32_t>(ordinal));
+					}
+				}
+			}
+		}
+		session.ClearTouched();
+		ZEN_LOG(LogTerrainBrush, Info, u8"ストローク {Id}: {Count} セクタを更新", _strokeId, static_cast<uint32_t>(touched.size()));
+	}
+
+	void TerrainBrushSubsystem::UploadDelta(const uint32_t sectorX, const uint32_t sectorZ, const Span<const uint8_t> bytes, const bool initial)
+	{
+		if (!initial && _erosionActive)
+		{
+			// ベイク中の上書きは受けない(FinishErosion が侵食結果で物理高さを上書きし、張り直しで失われる)。
+			if (!_erosionBlockLogged)
+			{
+				ZEN_LOG(LogTerrainBrush, Warning, u8"侵食ベイク {Id} の実行中は地形差分の上書き(Undo/Redo)を無視します", _erosionId);
+				_erosionBlockLogged = true;
+			}
+			return;
+		}
+		if (!EnsureSession() || bytes.size() < kSamples * sizeof(int16_t))
+		{
+			return;
+		}
+		TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };
+		if (sectorX >= session.SectorsX() || sectorZ >= session.SectorsZ())
+		{
+			ZEN_LOG(LogTerrainBrush, Warning, u8"範囲外のセクタへの地形差分を破棄: ({SX}, {SZ}) / sectors={NX}x{NZ}",
+				sectorX, sectorZ, session.SectorsX(), session.SectorsZ());
+			return;
+		}
+		std::vector<int16_t> delta(kSamples);
+		std::memcpy(delta.data(), bytes.data(), kSamples * sizeof(int16_t));
+		if (initial)
+		{
+			session.SetInitialDelta(sectorX, sectorZ, Span<const int16_t>{ delta.data(), delta.size() });
+			return; // cooked と同じ絵に戻すだけ = 物理/エディタへの書き戻しは不要
+		}
+		session.UploadDelta(sectorX, sectorZ, Span<const int16_t>{ delta.data(), delta.size() });
+		// 物理も追従させる。upload と合成はこのフレームの描画で走るので、読み戻しは 1 フレーム置いてから
+		// (同フレームの Update で読むと古い delta/composed を掴み、エディタへ古い差分を返して Undo 段を汚す)。
+		_pendingReadbackFrames = 2;
+	}
+}

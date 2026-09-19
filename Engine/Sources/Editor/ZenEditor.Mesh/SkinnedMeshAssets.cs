@@ -13,7 +13,7 @@ namespace ZenEditor.Core.Assets
     /// Dependency Visitor が Materials/Skeleton から ImportMap を機械生成し、cook が product へ焼く。
     /// </summary>
     // wire ID は native の kSkinnedMeshAssetTypeId('MSKN'。MeshCook/SkinnedMesh.h)と一致させる。
-    [AssetType(0x4E4B534Du)]
+    [AssetType("Zen.SkinnedMesh")]
     public sealed class SkinnedMeshAsset : Asset
     {
         [Browsable(false)]
@@ -22,7 +22,7 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>参照するアニメ骨格(SkinBinding の結合先)。cook が product の skeletonGuid へ焼く。</summary>
         [ZnProperty]
-        public AssetId<SkeletonAsset> Skeleton { get; set; }
+        public HardAssetId<SkeletonAsset> Skeleton { get; set; }
 
         /// <summary>永続マテリアル slot(<see cref="StaticMeshAsset.Materials"/> と同じ規則)。</summary>
         [ZnProperty]
@@ -68,12 +68,26 @@ namespace ZenEditor.Core.Assets
     /// (Fbx2Asset の出力 = product blob がそのままランタイム形式)。
     /// </summary>
     // wire ID = kSkeletonAssetTypeId('SKEL')。
-    [AssetType(0x4C454B53u)]
+    [AssetType("Zen.Skeleton")]
     public sealed class SkeletonAsset : Asset
     {
         [Browsable(false)]
         [ZnProperty]
         public string Name { get; set; } = string.Empty;
+
+        // 宣言的 bulk スロット(BulkNames "Joints")。authoring artifact 'ZSKA'(joint 木+バインドポーズ+名前)。
+        // cook(SkeletonCooker → MeshCookHost)がここから SkeletonProduct を生成する。
+        [Browsable(false)]
+        [ZnProperty]
+        public AssetBulkData? Joints { get; set; }
+
+        /// <summary>
+        /// この骨格の見た目として使う SkinnedMesh(アニメプレビュー/AnimClip サムネイル)。
+        /// <b>エディタ専用</b>(ランタイムは使わない)。取り込み時に同ソースの先頭 SkinnedMesh を
+        /// 既定値として書き込み、ユーザーが差し替えられる。無効 = ボーン表示のみ。
+        /// </summary>
+        [ZnProperty(EditorOnly = true)]
+        public HardAssetId<SkinnedMeshAsset> PreviewMesh { get; set; }
     }
 
     /// <summary>
@@ -81,12 +95,40 @@ namespace ZenEditor.Core.Assets
     /// (Fbx2Asset の出力がそのままランタイム形式)。
     /// </summary>
     // wire ID = kAnimClipAssetTypeId('ANIM')。
-    [AssetType(0x4D494E41u)]
+    [AssetType("Zen.AnimClip")]
     public sealed class AnimClipAsset : Asset
     {
         [Browsable(false)]
         [ZnProperty]
         public string Name { get; set; } = string.Empty;
+
+        // 宣言的 bulk スロット(BulkNames "Tracks")。authoring artifact 'ZANA' = シーンレートで一様に再サンプルした
+        // 非圧縮の local TRS(per-axis スケール・ルートモーション未抽出)。cook(AnimClipCooker → MeshCookHost)が
+        // ここから AnimClipProduct を生成する。将来の圧縮(ACL)はこの入力をそのまま使う。
+        [Browsable(false)]
+        [ZnProperty]
+        public AssetBulkData? Tracks { get; set; }
+
+        /// <summary>
+        /// cook 設定: root joint の水平移動+ヨーを rootMotion へ分離する(in-place 化)。false = ポーズに残す。
+        /// 水平移動もヨーも無いクリップは true でも rootMotion 空。
+        /// </summary>
+        [DisplayName("Extract Root Motion")]
+        [Description("ルートの水平移動とヨーを rootMotion へ分離する(in-place 化)。オフ = ポーズに残す")]
+        [ZnProperty]
+        public bool ExtractRootMotion { get; set; } = true;
+
+        /// <summary>
+        /// このクリップが作られた骨格(取り込み時に確定する)。<b>エディタ専用</b> —
+        /// ランタイムは骨格を mesh 側の skeletonGuid から解決し、クリップは joint の pathHash で
+        /// 結合するので、実行に要らない(cook の閉包へ引きずらないため EditorOnly)。
+        ///
+        /// 用途はプレビューの既定骨格、取り込み時の包含検査、互換メッシュの逆引き。
+        /// この参照があることで「同じ FBX 由来か」といった推測が不要になる。
+        /// </summary>
+        [Browsable(false)]
+        [ZnProperty(EditorOnly = true)]
+        public HardAssetId<SkeletonAsset> Skeleton { get; set; }
     }
 
     /// <summary>

@@ -1,7 +1,10 @@
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Assets/ResAnimClip.h>
+#include <ZnEngine/Assets/ResBiome.h>
+#include <ZnEngine/Assets/ResInputMappingContext.h>
 #include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResPlacedInstances.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResLevel.h>
 #include <ZnEngine/Assets/ResSkeleton.h>
@@ -27,5 +30,8 @@ namespace zen
 		resources.RegisterResourceType<ResPrefab>();
 		resources.RegisterResourceType<ResLevel>();
 		resources.RegisterResourceType<ResTerrain>();
+		resources.RegisterResourceType<ResPlacedInstances>();
+		resources.RegisterResourceType<ResBiome>();
+		resources.RegisterResourceType<ResInputMappingContext>();
 	}
 }

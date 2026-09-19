@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstdint>
 #include <vector>
@@ -51,11 +51,11 @@ namespace zen
 		/** 指定アセットを表示中か(再 cook 後のリロード対象判定)。 */
 		[[nodiscard]] bool IsShowing(const Guid& meshGuid) const
 		{
-			return _pendingMeshGuid == meshGuid && !(_meshEntity == EntityId{});
+			return _pendingMeshGuid == meshGuid && !(_meshEntity == EntityHandle{});
 		}
 
 		/** 表示中メッシュのエンティティ(非表示は無効 id)。アニメプレビューのポーズ供給の宛先照合用。 */
-		[[nodiscard]] EntityId ShownEntity() const { return _meshEntity; }
+		[[nodiscard]] EntityHandle ShownEntity() const { return _meshEntity; }
 
 		/**
 		* 表示中メッシュを再解決する(保存→再 cook 後。呼び出し側が ResourceManager::Reload 済み前提)。
@@ -96,7 +96,7 @@ namespace zen
 
 		PreviewScene& _scene;
 		ResourceManager& _resources;
-		EntityId _meshEntity{};
+		EntityHandle _meshEntity{};
 		bool _skinned{ false }; // 現在の表示エンティティが SkinnedMeshComponent か
 		Guid _pendingMeshGuid{};
 		uint64_t _latestRequestId{ 0 };

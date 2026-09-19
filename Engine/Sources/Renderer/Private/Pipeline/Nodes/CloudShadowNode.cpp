@@ -42,7 +42,8 @@ namespace zen
 		const bool environmentBackground{ ctx.pipeline.Settings().environmentBackground };
 
 		const RenderScene* const scene{ ctx.scene };
-		if (GCVarVolumetricClouds.Get() != 1 || !skyStage->SceneWantsVolumetricClouds(scene)
+		if (GCVarVolumetricClouds.Get() != 1 || !ctx.view.Settings().IsShown(ShowFlags::VolumetricClouds)
+			|| !skyStage->SceneWantsVolumetricClouds(scene)
 			|| !environmentBackground || !ctx.view.Settings().showEnvironmentBackground)
 		{
 			return;

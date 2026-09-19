@@ -85,7 +85,7 @@ namespace ZenEditor.Tests
 
             public static AssetCookResult WriteValidTo(AssetCookContext context, AssetId id)
             {
-                var header = new AssetFileHeader { AssetId = id, AssetTypeId = 0x_C00C_0001, SchemaVersion = 1 };
+                var header = new AssetFileHeader { AssetId = id, AssetTypeId = new AssetTypeId(0x_C00C_0001), SchemaVersion = 1 };
                 AssetFile.Save(context.OutputPath, header, new byte[] { 1, 2, 3 });
                 return AssetCookResult.Ok();
             }
@@ -119,7 +119,7 @@ namespace ZenEditor.Tests
 
             var id = new AssetId(0x1111, 0x2222);
             cooker.CurrentId = id;
-            uint wireId = AssetTypeKey.Of(typeof(CookedTestAsset)); // registry の wire id 導出と一致させる
+            AssetTypeId wireId = AssetTypeId.Of(typeof(CookedTestAsset)); // registry の wire id 導出と一致させる
             string sourcePath = Path.Combine(_root, "source.znasset");
             File.WriteAllText(sourcePath, "dummy-source");
 
@@ -277,7 +277,7 @@ namespace ZenEditor.Tests
             var cooker = new HookCooker(types) { CurrentId = id };
             var registry = new FakeRegistry();
             var mount = new FakeMount();
-            uint wireId = AssetTypeKey.Of(typeof(CookedTestAsset));
+            AssetTypeId wireId = AssetTypeId.Of(typeof(CookedTestAsset));
             registry.Records[id] = new AssetRecord("/Game/Test", id, wireId);
             mount.Map["/Game/Test"] = Path.Combine(_root, "source.znasset");
             types.RegisterType(new AssetTypeDescriptor

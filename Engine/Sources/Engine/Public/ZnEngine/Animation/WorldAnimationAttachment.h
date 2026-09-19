@@ -7,7 +7,7 @@
 #include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResSkeleton.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
 #include <ZnEngine/Tick/TickScheduler.h>
@@ -48,7 +48,7 @@ namespace zen
 		WorldAnimationAttachment& operator=(const WorldAnimationAttachment&) = delete;
 
 		/** SkinnedMeshComponent を持つ entity を評価対象にする(冪等)。OnEntityReady からも呼ばれる。 */
-		void BindEntity(EntityId id, Entity& entity);
+		void BindEntity(EntityHandle id, Entity& entity);
 
 		/** 全対象を Gather→Evaluate→Commit する(PreRender tick 本体。テストは直接呼べる)。 */
 		void EvaluatePoses(float deltaSeconds);
@@ -60,7 +60,7 @@ namespace zen
 		* 同一 entity の現行再生より低い priority の Play は無視(無効ハンドルを返す)。
 		* 同等以上は置換し、置換された旧ハンドルは stale になる。
 		*/
-		[[nodiscard]] AnimPlaybackHandle Play(EntityId id, const AnimPlayRequest& request);
+		[[nodiscard]] AnimPlaybackHandle Play(EntityHandle id, const AnimPlayRequest& request);
 
 		/** 停止(fadeOut>0 は現在の混合結果から既定クリップ/bind へのクロスフェード)。stale は no-op。 */
 		void Stop(AnimPlaybackHandle handle, float fadeOut = 0.0f);
@@ -102,13 +102,13 @@ namespace zen
 			Vector3f& outCenter, float& outRadius) const override;
 
 		//--- ソケット(名前指定。model 空間=シーングローバル m。entity transform は identity 契約)---
-		[[nodiscard]] bool TryGetSocketTransform(EntityId id, uint64_t jointPathHash, AnimTransform& outModel) const;
-		[[nodiscard]] int32_t FindJointIndex(EntityId id, uint64_t jointPathHash) const;
+		[[nodiscard]] bool TryGetSocketTransform(EntityHandle id, uint64_t jointPathHash, AnimTransform& outModel) const;
+		[[nodiscard]] int32_t FindJointIndex(EntityHandle id, uint64_t jointPathHash) const;
 
 		//--- WorldObserver ---
-		void OnEntityReady(EntityId id, Entity& entity) override;
-		void OnEntityDestroyed(EntityId id, Entity& entity) override;
-		void OnComponentRemoving(EntityId id, Entity& entity, EntityComponent& component) override;
+		void OnEntityReady(EntityHandle id, Entity& entity) override;
+		void OnEntityDestroyed(EntityHandle id, Entity& entity) override;
+		void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component) override;
 
 	private:
 		/** Play コマンド(適用待ち/適用済み)。key が invalid = アクション無し。 */

@@ -52,12 +52,12 @@ namespace
 		ASSERT_TRUE(header.has_value());
 
 		EXPECT_TRUE(header->isProduct);
-		EXPECT_EQ(header->assetTypeId, 0xABu);
+		EXPECT_EQ(header->assetTypeId, AssetTypeId{ 0xABu });
 		EXPECT_EQ(header->schemaVersion, 7u);
 
 		// ImportMap: Hard(expectedType 0x77)+ Soft の 2 行。
 		ASSERT_EQ(header->imports.size(), 2u);
-		EXPECT_EQ(header->imports[0].expectedTypeId, 0x77u);
+		EXPECT_EQ(header->imports[0].expectedTypeId, AssetTypeId{ 0x77u });
 		EXPECT_EQ(header->imports[0].kind, AssetRefKind::Hard);
 		EXPECT_EQ(header->imports[1].kind, AssetRefKind::Soft);
 
@@ -66,7 +66,7 @@ namespace
 
 		ASSERT_EQ(header->exports.size(), 1u);
 		EXPECT_EQ(header->exports[0].subId, 0u);
-		EXPECT_EQ(header->exports[0].typeId, 0xABu);
+		EXPECT_EQ(header->exports[0].typeId, AssetTypeId{ 0xABu });
 		EXPECT_EQ(header->exports[0].dataSize, 3u);
 
 		ASSERT_EQ(header->customVersions.size(), 1u);
@@ -89,12 +89,12 @@ namespace
 	{
 		AssetFileHeader header{};
 		header.assetGuid = Guid{ 0x1122334455667788ull, 0x99AABBCCDDEEFF00ull };
-		header.assetTypeId = 0xAB;
+		header.assetTypeId = AssetTypeId{ 0xAB };
 		header.schemaVersion = 7;
 		header.isProduct = true;
-		header.imports.push_back(AssetImportRow{ .guid = Guid{ 1, 2 }, .expectedTypeId = 0x77, .kind = AssetRefKind::Hard });
+		header.imports.push_back(AssetImportRow{ .guid = Guid{ 1, 2 }, .expectedTypeId = AssetTypeId{ 0x77 }, .kind = AssetRefKind::Hard });
 		header.imports.push_back(AssetImportRow{ .guid = Guid{ 3, 4 }, .kind = AssetRefKind::Soft });
-		header.exports.push_back(AssetExportRow{ .subId = 0, .typeId = 0xAB, .dataSize = 3 });
+		header.exports.push_back(AssetExportRow{ .subId = 0, .typeId = AssetTypeId{ 0xAB }, .dataSize = 3 });
 		header.customVersions.push_back(AssetCustomVersionRow{ 0xC5, 9 });
 		header.registryMeta = FromHex("5A5446530100");
 
@@ -108,7 +108,7 @@ namespace
 		ASSERT_TRUE(read.has_value());
 		EXPECT_TRUE(read->isProduct);
 		ASSERT_EQ(read->imports.size(), 2u);
-		EXPECT_EQ(read->imports[0].expectedTypeId, 0x77u);
+		EXPECT_EQ(read->imports[0].expectedTypeId, AssetTypeId{ 0x77u });
 		EXPECT_EQ(read->imports[1].kind, AssetRefKind::Soft);
 		ASSERT_EQ(read->exports.size(), 1u);
 		EXPECT_EQ(read->exports[0].dataSize, 3u);

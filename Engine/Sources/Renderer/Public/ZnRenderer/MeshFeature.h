@@ -106,6 +106,18 @@ namespace zen
 		* 生成シェーダのマテリアルはレイアウト不明のため false(albedo 近似のみ)。
 		*/
 		bool rtDefaultMaterialLayout{ false };
+		/**
+		* マテリアル PS のコスト目安(cook 済み G-Buffer PS の DXIL dword 数。0 = エンジン組み込み/既定
+		* マテリアル = 生成 PS なし)。ShaderComplexity デバッグビューの熱図の材料で、描画には使わない。
+		* 命令数ではなくバイト長なので**相対比較用の近似**(逆アセンブルを避けるための割り切り)。
+		*/
+		uint32_t shaderCostDwords{ 0 };
+
+		/**
+		* 同値比較。結線層(binder)の per-entity 再導出が前回と同じ結果を出したかの判定に使う
+		* (MeshFeature::SetMesh の空回り防止)。全メンバが trivially comparable なので既定実装でよい。
+		*/
+		[[nodiscard]] bool operator==(const MeshMaterialBinding&) const noexcept = default;
 	};
 
 	/** MeshFeature が保持する 1 インスタンス(POD レコード。GPUScene 化の際はこのままバッファレコードへ寄せる)。 */

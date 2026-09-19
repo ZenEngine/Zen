@@ -12,7 +12,8 @@ namespace zen
 	* カメラ移動で root が再配置されても既存ノードのキーは変わらない(VB プールが再利用される)。
 	* root = 最粗 LOD の辺長でスナップしたカメラセルを中心に 3×3。距離 < 辺長 × lodDistanceScale で分割する。
 	* **restricted quadtree**: 分割の前提条件として 4 隣接のカバーを先に(再帰的・予算込みで)割るので、
-	* 予算がどこで尽きても隣接 LOD 差 ≤1 が不変条件として成立する(斜め隣接は対象外 = 角 1 点のみ、辺は常に吸着可能)。
+	* 予算がどこで尽きても隣接 LOD 差 ≤1 が不変条件として成立する(辺は常に吸着可能)。斜め隣接は制約しないので
+	* 角は最大 2 段粗いノードと共有し得る = ComputeOceanCornerLodDelta で角ごとに持つ。
 	*/
 	struct OceanNodeKey final
 	{
@@ -45,6 +46,13 @@ namespace zen
 
 	/** 隣が 1 段粗い辺のビット(bit0 = -X / bit4 = +X / bit8 = -Z / bit12 = +Z)。cut は Packed 昇順前提。 */
 	ZNRENDERER_API uint32_t ComputeOceanEdgeLodDelta(const OceanCutParams& params, const std::vector<OceanNodeKey>& cut, const OceanNodeKey& node);
+
+	/**
+	* 角を共有するノード(自分以外の 3 セル)のうち最も粗いものとの LOD 差(0..2)を角ごとの nibble で返す:
+	* (-X,-Z) @0 / (+X,-Z) @4 / (-X,+Z) @8 / (+X,+Z) @12。自分より細かいノードは差 0。cut は Packed 昇順前提。
+	* 頂点生成は共有頂点を「最も粗い共有ノード」の規則で作る(OceanVertexGen.slang「共有境界の一致」)。
+	*/
+	ZNRENDERER_API uint32_t ComputeOceanCornerLodDelta(const OceanCutParams& params, const std::vector<OceanNodeKey>& cut, const OceanNodeKey& node);
 
 	[[nodiscard]] inline float OceanNodeSize(const OceanCutParams& params, const uint32_t lod) noexcept
 	{

@@ -26,11 +26,13 @@
     <!-- コンテンツドメイン(型/cooker/importer)。resave/cook がヘッドレスで各型を扱うのに必要。 -->
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
     <ProjectReference Include="..\ZenEditor.Terrain\ZenEditor.Terrain.csproj" />
+    <ProjectReference Include="..\ZenEditor.Placement\ZenEditor.Placement.csproj" />
     <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
     <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
     <!-- Prefab/Level の cook(データ層 = PrefabDataModule)。cook の runtime/closure オプションでレベルを焼く。 -->
     <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
     <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
+    <ProjectReference Include="..\ZenEditor.Input\ZenEditor.Input.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <!-- operation の単一定義(契約)と実行側。CLI 固有の投影は CliAdapter。 -->
     <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />

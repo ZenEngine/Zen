@@ -11,7 +11,7 @@ namespace ZenManaged.SelfTest;
 [Component]
 public sealed class AnimationProbeScript : Component
 {
-    public static readonly SoftResourceRef<AnimClip> ClipRef = new() { Low = 0xA711, High = 0x1 };
+    public static readonly ResourceId<ResAnimClip> ClipRef = new() { Low = 0xA711, High = 0x1 };
 
     private bool _done;
 

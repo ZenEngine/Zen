@@ -70,6 +70,51 @@ namespace ZenEditor.App.ViewModels
         /// <summary>ペイン View の埋め込みホスト登録(サービスへの仲介。View はサービスに触れない)。</summary>
         public void AttachHost(ExternalHwndHost host) => _viewport.AttachPaneHost(_pane, host);
 
+        /// <summary>
+        /// ペインの「表示 ▾」(描画機能のショーフラグ)。メインビューポートと同じカタログを使うが、
+        /// 状態は **このペインの per-view 設定**(<see cref="ViewportService.SceneViewportPane.ShowFlags"/>)
+        /// なので、4 分割で「左は SSR あり・右は無し」の並置比較ができる。
+        /// 開くたびに呼ばれる = チェック表示は常に最新。
+        /// グリッド/アイコンはツールバーに独立ボタンがあるのでここには出さない。
+        /// </summary>
+        public IReadOnlyList<SearchPaletteItem> BuildShowFlagItems()
+        {
+            List<SearchPaletteItem> items = new();
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
+            {
+                items.Add(MakeItem(info, "ポストプロセス"));
+            }
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
+            {
+                items.Add(MakeItem(info, "ライティング機能"));
+            }
+            return items;
+        }
+
+        private SearchPaletteItem MakeItem(ViewportShowFlagInfo info, string category) => new()
+        {
+            DisplayName = info.DisplayName,
+            Detail = category,
+            GetIsChecked = () => IsShown(info.Flag),
+            SetIsChecked = v =>
+            {
+                _pane.ShowFlags = v ? (_pane.ShowFlags | info.Flag) : (_pane.ShowFlags & ~info.Flag);
+                _viewport.PushPaneSettings(_pane);
+            },
+        };
+
+        /// <summary>親子関係込みの判定(C++ RenderViewSettings::IsShown と同じ規則)。</summary>
+        private bool IsShown(ViewportShowFlags flag)
+        {
+            const ViewportShowFlags postChildren =
+                ViewportShowFlags.Bloom | ViewportShowFlags.DepthOfField | ViewportShowFlags.MotionBlur;
+            if ((postChildren & flag) != 0 && (_pane.ShowFlags & ViewportShowFlags.PostProcessing) == 0)
+            {
+                return false;
+            }
+            return (_pane.ShowFlags & flag) != 0;
+        }
+
         private void ApplyPaneViewMode(int viewMode)
         {
             _pane.ViewModeValue = viewMode;

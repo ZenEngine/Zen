@@ -215,6 +215,12 @@ mip ではなくスクリーン空間微分になっただけ。
 - スイッチは `r.SpecularAA`(0/1)と `r.SpecularAA.Strength`(1 = 論文どおり)。両経路とも
   `PipelineCommon.h` の `SpecularAaStrength()` から取る。片方だけ掛けると `r.VisBuffer` の切り替えで粗さが変わる。
 - 確認は viewmode の Roughness(G-Buffer の rm.r をそのまま表示 = 畳み込み後の値が出る)。
+- **水面 forward(2026-09-16)**: `WaterMaterial.ShadeOceanWater` も同じ強度(push 定数 `gSpecularAaStrength`)で
+  `GeometricSpecularAaKernelAlpha2(ddx(N), ddy(N))` を取り、海面の未解像傾き分散(残差表)と **α² で足し合わせる**
+  (帯域が違う = 重複しない。Ocean.md §6 2026-09-16)。太陽の軸別 α にも入れる。
+- **太陽の角半径(2026-09-16)**: 平行光源は `GpuDirectionalLight.angularRadius`(rad。`DirectionalLightComponent` は度・既定 0.2665°)を
+  持ち、遅延ライティング/水面の鏡面は `DeferredCommon.DirectionalLightSpecularDir`(角半径の円錐 = 距離 1 の球面光源として
+  代表方向 + Karis のエネルギー正規化)で評価する。滑らかな面ほど効く(α ≈ sinθ/2 ≈ 0.0023 の水面・磨いた金属)。
 
 ### 2-2. 拡張ノードの書き方
 

@@ -3,14 +3,18 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/EntityAssembly.h> // 組み立ての単一入口(SceneSync と共通)
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
 
+#include <cstdint>
 #include <unordered_map>
+#include <vector>
 
 namespace zen
 {
@@ -20,7 +24,14 @@ namespace zen
 
 		// cooked Prefab のヘッダ(cook host と一致させる)。'ZPFB'。
 		constexpr uint32_t kCookedMagic{ 0x5A504642u };
-		constexpr uint32_t kCookedVersion{ 2 }; // v2: entity record に visible(uint8)を追加
+		constexpr uint32_t kCookedVersion{ 3 }; // v3: スクリプトコンポーネント record(型名 + ZTFS v2 blob)を追加
+
+		/** cooked から読んだスクリプト 1 個(アンカー追加と managed への通知はエンティティの native 部が揃ってから)。 */
+		struct PendingScript final
+		{
+			String type{};                // managed 型の完全名(例 "Game.ThirdPersonCharacterScript")
+			std::vector<uint8_t> fields{}; // ZTFS v2 blob(空可 = 既定値)。中身は managed が復号する
+		};
 	}
 
 	namespace
@@ -30,7 +41,7 @@ namespace zen
 			World& world,
 			ResourceManager& resources,
 			const Span<const std::byte> cooked,
-			const EntityId parent,
+			const EntityHandle parent,
 			const WorldTransform* rootTransform);
 	}
 
@@ -38,7 +49,7 @@ namespace zen
 		World& world,
 		ResourceManager& resources,
 		const ResPrefab& prefab,
-		const EntityId parent,
+		const EntityHandle parent,
 		const WorldTransform& transform)
 	{
 		return SpawnCookedEntities(world, resources, prefab.CookedEntities(), parent, &transform);
@@ -46,7 +57,7 @@ namespace zen
 
 	PrefabSpawnResult SpawnLevel(World& world, ResourceManager& resources, const ResPrefab& level)
 	{
-		return SpawnCookedEntities(world, resources, level.CookedEntities(), EntityId{}, nullptr);
+		return SpawnCookedEntities(world, resources, level.CookedEntities(), EntityHandle{}, nullptr);
 	}
 
 	namespace
@@ -55,7 +66,7 @@ namespace zen
 		World& world,
 		ResourceManager& resources,
 		const Span<const std::byte> cooked,
-		const EntityId parent,
+		const EntityHandle parent,
 		const WorldTransform* rootTransform)
 	{
 		PrefabSpawnResult result{};
@@ -91,8 +102,8 @@ namespace zen
 		uint32_t entityCount{ 0 };
 		reader(entityCount);
 
-		// payload の id は **prefab-local**。spawn ごとの使い捨てマップで native EntityId へ写す。
-		std::unordered_map<uint64_t, EntityId> localToNative{};
+		// payload の id は **prefab-local**。spawn ごとの使い捨てマップで native EntityHandle へ写す。
+		std::unordered_map<uint64_t, EntityHandle> localToNative{};
 		localToNative.reserve(entityCount);
 
 		for (uint32_t i{ 0 }; i < entityCount; ++i)
@@ -110,7 +121,7 @@ namespace zen
 			}
 
 			// 親: prefab 内の親(先に生成済み = cook が親→子の順で並べている)。ルートは呼び出し側の parent。
-			EntityId nativeParent{ parent };
+			EntityHandle nativeParent{ parent };
 			if (parentLocalId != 0)
 			{
 				const auto it{ localToNative.find(parentLocalId) };
@@ -120,7 +131,7 @@ namespace zen
 				}
 			}
 
-			const EntityId id{ world.CreateEntity(std::string{ reinterpret_cast<const char*>(name.GetData()), name.Len() }) };
+			const EntityHandle id{ world.CreateEntity(std::string{ reinterpret_cast<const char*>(name.GetData()), name.Len() }) };
 			(void)world.SetParent(id, nativeParent, index);
 			world.SetVisible(id, visible != 0); // 永続の可視フラグ(EditorHidden は cooked に存在しない)
 			localToNative.emplace(localId, id);
@@ -134,10 +145,19 @@ namespace zen
 
 			uint32_t componentCount{ 0 };
 			reader(componentCount);
+			std::vector<PendingScript> scripts{};
 			for (uint32_t c{ 0 }; c < componentCount && !reader.HasError(); ++c)
 			{
 				String typeName{};
 				reader(typeName);
+
+				if (typeName.ToView() == StringView{ ScriptComponent::StaticTypeInfo().GetName() })
+				{
+					// スクリプト record: 型名 + blob。native の実体は組まず、後段でアンカー追加+managed 通知。
+					PendingScript& script{ scripts.emplace_back() };
+					reader(script.type, script.fields);
+					continue;
+				}
 
 				const TypeInfo* type{ TypeRegistry::Get().FindByName(typeName.ToView()) };
 				if (type == nullptr)
@@ -149,7 +169,7 @@ namespace zen
 					return result;
 				}
 
-				EntityComponent* component{ entity->CreateComponent(type) };
+				EntityComponent* component{ UpsertNativeComponent(*entity, *type) }; // 新規 entity なので実質 create
 				if (component == nullptr || !LoadTagged(reader, component, *type))
 				{
 					ZEN_LOG(LogPrefab, Error, u8"コンポーネントの読み込みに失敗しました: {Type}", typeName.GetData());
@@ -161,6 +181,14 @@ namespace zen
 			{
 				ZEN_LOG(LogPrefab, Error, u8"cooked Prefab が壊れています(コンポーネント)。");
 				return result;
+			}
+
+			// スクリプト: native 部が揃ってから結線する(アンカー追加 + sink 通知は EntityAssembly = SceneSync と同じ入口。
+			// sink が無い運転ではアンカーだけ残る。型の存在確認は sink に委ねる=ゲームアセンブリ後着でも record が残る)。
+			for (PendingScript& script : scripts)
+			{
+				(void)AttachScriptComponent(world, id, *entity, script.type.ToView(),
+					Span<const std::byte>{ reinterpret_cast<const std::byte*>(script.fields.data()), script.fields.size() });
 			}
 		}
 
@@ -186,7 +214,7 @@ namespace zen
 
 		// **完成**を通知する(component が全て付き、値も入った後)。描画 binding はこれで追従する
 		// = Engine は Renderer を知らないままでよい。
-		for (const EntityId id : result.entities)
+		for (const EntityHandle id : result.entities)
 		{
 			world.NotifyEntityReady(id);
 		}

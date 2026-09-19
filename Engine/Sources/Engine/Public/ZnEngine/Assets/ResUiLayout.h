@@ -1,5 +1,4 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Containers/Span.h>
@@ -23,10 +22,7 @@ namespace zen
 	class ResUiLayout final : public Resource
 	{
 	public:
-		/** wire 型 ID(.znasset ヘッダ assetTypeId)。'UILY'。 */
-		static constexpr uint32_t kTypeId{ kUiLayoutAssetTypeId };
-
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
+		ZN_ASSET_TYPE(u8"Zen.UiLayout");
 
 		/** cooked product(`UiLayoutProduct` blob)を開いて保持する(マークアップは blob 内 view)。 */
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;

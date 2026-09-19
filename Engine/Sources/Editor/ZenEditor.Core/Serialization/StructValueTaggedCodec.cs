@@ -41,11 +41,54 @@ namespace ZenEditor.Core.Serialization
         /// 未知フィールド・型不一致は skip(耐性挙動)だが <see cref="SerializationDiagnostics"/> で観測可能にする。
         /// </summary>
         public static void Decode(ReadOnlySpan<byte> data, ZnClass type, StructValue target, TypeRegistry registry)
+            => Decode(data, type, target, registry, tolerateUnknownFields: null);
+
+        /// <summary>
+        /// <see cref="Decode(ReadOnlySpan{byte}, ZnClass, StructValue, TypeRegistry)"/> + 「黙って捨ててよい旧フィールド」。
+        /// 移行済みの旧フィールド(例: StaticMeshComponent._collisionEnabled)は読み替え側が別途処理するので、
+        /// ここでは未知フィールド警告を出さない(ノイズで本当のスキーマずれが埋もれるのを防ぐ)。
+        /// </summary>
+        public static void Decode(ReadOnlySpan<byte> data, ZnClass type, StructValue target, TypeRegistry registry,
+            IReadOnlySet<string>? tolerateUnknownFields)
         {
             using var stream = new MemoryStream(data.ToArray());
             using var reader = new BinaryReader(stream, Encoding.UTF8);
             ZtfsWireFormat.ReadDocumentHeader(reader);
-            ReadObject(reader, stream.Length, registry.GetAllFields(type), target, registry, type.Name);
+            ReadObject(reader, stream.Length, registry.GetAllFields(type), target, registry, type.Name, tolerateUnknownFields);
+        }
+
+        /// <summary>
+        /// document 直下の bool フィールドを 1 つだけ読む(スキーマ不要)。移行(削除された旧フィールドの値を
+        /// 読み替える)用。存在しない/型が違う/document が壊れている場合は false。
+        /// </summary>
+        public static bool TryReadTopLevelBool(ReadOnlySpan<byte> data, string fieldName, out bool value)
+        {
+            value = false;
+            try
+            {
+                using var stream = new MemoryStream(data.ToArray());
+                using var reader = new BinaryReader(stream, Encoding.UTF8);
+                ZtfsWireFormat.ReadDocumentHeader(reader);
+                while (reader.BaseStream.Position < stream.Length)
+                {
+                    (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, stream.Length);
+                    if (name != fieldName)
+                    {
+                        continue;
+                    }
+                    if (wire != Wire.Bool || valueBytes.Length < 1)
+                    {
+                        return false;
+                    }
+                    value = valueBytes[0] != 0;
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // 壊れた document は「フィールド無し」扱い(Decode 側が別途警告する)
+            }
+            return false;
         }
 
         // ===== 書き込み =====
@@ -154,7 +197,7 @@ namespace ZenEditor.Core.Serialization
 
         private static void ReadObject(
             BinaryReader reader, long endPosition, IReadOnlyList<Property> fields, StructValue target,
-            TypeRegistry registry, string owner)
+            TypeRegistry registry, string owner, IReadOnlySet<string>? tolerateUnknownFields = null)
         {
             while (reader.BaseStream.Position < endPosition)
             {
@@ -162,6 +205,10 @@ namespace ZenEditor.Core.Serialization
                 Property? field = ResolveField(fields, name);
                 if (field == null)
                 {
+                    if (tolerateUnknownFields != null && tolerateUnknownFields.Contains(name))
+                    {
+                        continue; // 移行済みの旧フィールド(読み替え側が処理する)= 黙って捨てる
+                    }
                     // 未知フィールドは skip(スキーマの真実は C++ reflection 側)。無警告は危険なので観測点に流す。
                     SerializationDiagnostics.WarnOnce(
                         $"ztfs-unknown-field:{owner}.{name}",

@@ -1,5 +1,5 @@
 #include <cstdint>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -17,7 +17,7 @@
 // C# Animation Controller 境界(AnimationModel.md §3-4)を実 CoreCLR 経由で検証する:
 // スクリプト(AnimationProbeScript)が Play/Stop/SetRate/GetStatus と priority/stale の意味論を
 // 一巡し、結果ビットフラグを自分の transform.X へ書く(期待値 127)。
-// クリップは未解決の AssetId 参照のまま(Play はハンドル即返し・解決は Gather=ここでは走らせない)。
+// クリップは未解決の ResourceId 参照のまま(Play はハンドル即返し・解決は Gather=ここでは走らせない)。
 namespace zen::test
 {
 	namespace
@@ -42,7 +42,7 @@ namespace zen::test
 		ASSERT_TRUE(world.Subsystems().Initialize());
 
 		// 再生対象: SkinnedMeshComponent 持ち(=OnEntityReady で PoseState が作られ Play を受けられる)。
-		const EntityId target{ world.CreateEntity("anim-target") };
+		const EntityHandle target{ world.CreateEntity("anim-target") };
 		{
 			Entity* const entity{ world.GetEntity(target) };
 			entity->AddComponent(new TransformComponent{});
@@ -52,7 +52,7 @@ namespace zen::test
 
 		{
 			const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
-			const EntityId probe{ world.CreateEntity("anim-probe") };
+			const EntityHandle probe{ world.CreateEntity("anim-probe") };
 			world.GetEntity(probe)->AddComponent(new TransformComponent{});
 			sink->OnScriptAttached(probe, StringView{ kProbeType }, {});
 			scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 1.0f / 60.0f, .frameNumber = 1 });

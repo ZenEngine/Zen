@@ -23,7 +23,7 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public sealed record ContentItem(
         string DisplayName, string Path, ContentItemKind Kind,
-        string? AssetPath = null, uint TypeId = 0, AssetId AssetId = default)
+        string? AssetPath = null, AssetTypeId TypeId = default, AssetId AssetId = default)
     {
         public bool IsFolder => Kind is ContentItemKind.Folder or ContentItemKind.VirtualFolder;
         public bool IsVirtual => Kind == ContentItemKind.VirtualFolder;

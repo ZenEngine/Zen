@@ -71,7 +71,8 @@ namespace zen
 		// Volumetric Fog: ビューの永続ボリュームを確保して安定 SRV を得る(水パスが自分の深度でフォグを掛ける)。
 		{
 			const VolumetricFogFeature& fog{ scene->GetVolumetricFogFeature() };
-			if (fog.IsActive() && GCVarVolumetricFog.Get() != 0 && !IsOrthographicView(view))
+			if (fog.IsActive() && GCVarVolumetricFog.Get() != 0
+				&& view.Settings().IsShown(ShowFlags::VolumetricFog) && !IsOrthographicView(view))
 			{
 				fogVolume.integratedSrv = _volumetricFogPass->PrepareView(ctx.state, ctx.width, ctx.height);
 				fogVolume.maxDistance = fog.Parameters().maxDistance;

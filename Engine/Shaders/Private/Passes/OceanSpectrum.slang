@@ -189,8 +189,10 @@ void CsOceanInitialSpectrum(uint3 dtid : SV_DispatchThreadID)
             gOceanSpectrum.kMin, gOceanSpectrum.kMax);
     const float2 xi = OceanGaussian2(dtid.xy, gOceanSpectrum.seed);
     const float2 xiNeg = OceanGaussian2(uint2(texelNeg), gOceanSpectrum.seed);
-    const float2 h0 = xi * (sqrt(ph) * 0.70710678);
-    const float2 h0Neg = xiNeg * (sqrt(phNeg) * 0.70710678);
+    // 振幅係数 1/2(C++ kOceanInitialAmplitudeScale と同値): 時間合成 h0(k)e^{-iφ} + conj(h0(-k))e^{+iφ} の実信号分散は
+    // 4c²·ΣPh なので c = 1/2 で分散 = ΣPh = スペクトルの m0(Hs = 4√m0)。旧 1/√2 は分散 2 倍 = Hs √2 倍だった。
+    const float2 h0 = xi * (sqrt(ph) * 0.5);
+    const float2 h0Neg = xiNeg * (sqrt(phNeg) * 0.5);
     RWTexture2D<float4> dst = (DescriptorHandle<RWTexture2D<float4>>)gOceanSpectrum.h0Uav;
     dst[dtid.xy] = float4(h0, h0Neg);
 }

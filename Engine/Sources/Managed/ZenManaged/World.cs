@@ -20,13 +20,13 @@ public static class World
     /// ロード済みなら実質即時。未ロードだと同期ロードでヒッチしうるので、頻繁に撃つ prefab は
     /// 事前に <see cref="ResourceRef.LoadAsync"/> で温めておくこと。
     /// </summary>
-    public static unsafe Entity SpawnPrefab(SoftResourceRef<Prefab> prefab, Entity parent = default)
+    public static unsafe Entity SpawnPrefab(ResourceId<ResPrefab> prefab, Entity parent = default)
         => SpawnPrefab(prefab, parent, System.Numerics.Vector3.Zero, System.Numerics.Quaternion.Identity,
             System.Numerics.Vector3.One);
 
     /// <summary>ワールド TRS を指定して cooked Prefab を実体化する。</summary>
     public static unsafe Entity SpawnPrefab(
-        SoftResourceRef<Prefab> prefab, Entity parent, in System.Numerics.Vector3 position,
+        ResourceId<ResPrefab> prefab, Entity parent, in System.Numerics.Vector3 position,
         in System.Numerics.Quaternion rotation, in System.Numerics.Vector3 scale)
     {
         float* pos = stackalloc float[3] { position.X, position.Y, position.Z };

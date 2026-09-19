@@ -100,14 +100,14 @@ namespace ZenEditor.Core.Assets
     }
 
     /// <summary>ImportMap の 1 行(24B)。参照先と、その参照の意味(RefKind)+期待型。</summary>
-    public readonly record struct AssetImport(AssetId Id, uint ExpectedTypeId, AssetRefKind Kind)
+    public readonly record struct AssetImport(AssetId Id, AssetTypeId ExpectedTypeId, AssetRefKind Kind)
     {
-        public AssetImport(AssetId id, AssetRefKind kind) : this(id, 0, kind) { }
+        public AssetImport(AssetId id, AssetRefKind kind) : this(id, AssetTypeId.None, kind) { }
     }
 
     /// <summary>ExportMap の 1 行(32B)。パッケージ内オブジェクト。dataOffset/Size は Payload セクション内相対。</summary>
     public readonly record struct AssetExport(
-        uint SubId, uint TypeId, uint OuterSubId, uint Flags, ulong DataOffset, ulong DataSize);
+        uint SubId, AssetTypeId TypeId, uint OuterSubId, uint Flags, ulong DataOffset, ulong DataSize);
 
     /// <summary>CustomVersions の 1 行(8B)。サブシステム別 migration 判定。</summary>
     public readonly record struct AssetCustomVersion(uint SystemId, uint Version);
@@ -116,7 +116,7 @@ namespace ZenEditor.Core.Assets
     public sealed class AssetFileHeader
     {
         public AssetId AssetId { get; set; }
-        public uint AssetTypeId { get; set; }
+        public AssetTypeId AssetTypeId { get; set; }
 
         /// <summary>source=型の SchemaVersion / product(IsProduct)=ProductVersion(レイアウトハッシュ)。</summary>
         public uint SchemaVersion { get; set; }
@@ -285,7 +285,7 @@ namespace ZenEditor.Core.Assets
             WriteU32(head, 12, (uint)headerSize);
             WriteU64(head, 16, header.AssetId.Low);
             WriteU64(head, 24, header.AssetId.High);
-            WriteU32(head, 32, header.AssetTypeId);
+            WriteU32(head, 32, header.AssetTypeId.Value); // wire は u32 4B
             WriteU32(head, 36, header.SchemaVersion);
             header.InputHash.WriteTo(head.Slice(40, ContentHash.Size));
             header.PayloadHash.WriteTo(head.Slice(72, ContentHash.Size));
@@ -553,6 +553,54 @@ namespace ZenEditor.Core.Assets
             {
                 // Move 失敗(並行リーダー・別ボリューム等)で .thumb.tmp を孤児にしない。
                 // 成功時は Move 済みで存在しない。掃除自体の失敗は無視(次回上書きされる)。
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        /// <summary>envelope の assetGuid(offset 16, 16B)だけを書き換える(identity 付け替え。payload/bulk 不変)。</summary>
+        public static void PatchAssetId(byte[] envelopeBytes, AssetId id)
+        {
+            if (envelopeBytes.Length < 32 || BitConverter.ToUInt32(envelopeBytes, 0) != 0x53414E5Au) // 'ZNAS'
+            {
+                throw new InvalidDataException("Not a ZNAS envelope; cannot patch AssetId.");
+            }
+            BitConverter.TryWriteBytes(envelopeBytes.AsSpan(16, 8), id.Low);
+            BitConverter.TryWriteBytes(envelopeBytes.AsSpan(24, 8), id.High);
+        }
+
+        /// <summary>
+        /// EditorMetadata(封筒の編集用 JSON。取り込み記録など)だけ差し替えたファイルを組み直して
+        /// **アトミックに**書き戻す。<see cref="ReplaceThumbnail"/> と同じく payload/bulk はバイト保存なので
+        /// native-opaque(ツール産の Skeleton/AnimClip 等)にも安全。inputHash/payloadHash は不変。
+        /// </summary>
+        public static bool ReplaceEditorMetadata(string path, string? editorMetadata)
+        {
+            if (!TryReadHeader(path, out AssetFileHeader header))
+            {
+                return false;
+            }
+            if (string.Equals(header.EditorMetadata, editorMetadata, StringComparison.Ordinal))
+            {
+                return true; // 同値 = 書き直さない(ファイルのタイムスタンプ/監視を無駄に揺らさない)
+            }
+            string temp = path + ".meta.tmp";
+            try
+            {
+                header.EditorMetadata = editorMetadata;
+                byte[] bytes = RebuildWithHeader(path, header);
+                File.WriteAllBytes(temp, bytes);
+                File.Move(temp, path, overwrite: true);
+                return true;
+            }
+            catch (NotSupportedException)
+            {
+                return false;
+            }
+            finally
+            {
                 if (File.Exists(temp))
                 {
                     try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -895,7 +943,7 @@ namespace ZenEditor.Core.Assets
             header.AssetId = new AssetId(
                 BinaryPrimitives.ReadUInt64LittleEndian(head.Slice(16, 8)),
                 BinaryPrimitives.ReadUInt64LittleEndian(head.Slice(24, 8)));
-            header.AssetTypeId = BinaryPrimitives.ReadUInt32LittleEndian(head.Slice(32, 4));
+            header.AssetTypeId = new AssetTypeId(BinaryPrimitives.ReadUInt32LittleEndian(head.Slice(32, 4)));
             header.SchemaVersion = BinaryPrimitives.ReadUInt32LittleEndian(head.Slice(36, 4));
             header.InputHash = new ContentHash(head.Slice(40, ContentHash.Size));
             header.PayloadHash = new ContentHash(head.Slice(72, ContentHash.Size));
@@ -981,7 +1029,7 @@ namespace ZenEditor.Core.Assets
                     new AssetId(
                         BinaryPrimitives.ReadUInt64LittleEndian(d),
                         BinaryPrimitives.ReadUInt64LittleEndian(d.Slice(8, 8))),
-                    BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(16, 4)),
+                    new AssetTypeId(BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(16, 4))),
                     (AssetRefKind)d[20]));
             }
             return true;
@@ -1000,7 +1048,7 @@ namespace ZenEditor.Core.Assets
                 ReadOnlySpan<byte> d = body.Slice(i * ExportRowSize, ExportRowSize);
                 output.Add(new AssetExport(
                     BinaryPrimitives.ReadUInt32LittleEndian(d),
-                    BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(4, 4)),
+                    new AssetTypeId(BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(4, 4))),
                     BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(8, 4)),
                     BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(12, 4)),
                     BinaryPrimitives.ReadUInt64LittleEndian(d.Slice(16, 8)),
@@ -1064,7 +1112,7 @@ namespace ZenEditor.Core.Assets
                 buffer.Clear();
                 WriteU64(buffer, 0, import.Id.Low);
                 WriteU64(buffer, 8, import.Id.High);
-                WriteU32(buffer, 16, import.ExpectedTypeId);
+                WriteU32(buffer, 16, import.ExpectedTypeId.Value);
                 buffer[20] = (byte)import.Kind;
                 stream.Write(buffer);
             }
@@ -1076,7 +1124,7 @@ namespace ZenEditor.Core.Assets
             foreach (AssetExport export in exports)
             {
                 WriteU32(buffer, 0, export.SubId);
-                WriteU32(buffer, 4, export.TypeId);
+                WriteU32(buffer, 4, export.TypeId.Value);
                 WriteU32(buffer, 8, export.OuterSubId);
                 WriteU32(buffer, 12, export.Flags);
                 WriteU64(buffer, 16, export.DataOffset);

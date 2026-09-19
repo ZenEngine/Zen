@@ -49,7 +49,7 @@ namespace ZenEditor.Tests
             var cfg = svc.Load<PreviewEnvironmentSettings>();
             cfg.RotationDegrees = 135.0;
             cfg.ShowBackground = false;
-            cfg.CubeAsset = new AssetId<TextureCubeAsset>(new AssetId(0x1111, 0x2222));
+            cfg.CubeAsset = new SoftAssetId<TextureCubeAsset>(new AssetId(0x1111, 0x2222));
             svc.Save(cfg);
 
             string toml = File.ReadAllText(_userFile);
@@ -74,7 +74,7 @@ namespace ZenEditor.Tests
             var svc = new ConfigService(_userFile);
             var cfg = svc.Load<PreviewEnvironmentSettings>();
             var id = new AssetId(0xF0B1C2D3E4F50607UL, 0x8899AABBCCDDEEFFUL);
-            cfg.CubeAsset = new AssetId<TextureCubeAsset>(id);
+            cfg.CubeAsset = new SoftAssetId<TextureCubeAsset>(id);
             svc.Save(cfg);
 
             // 保存形は**ハイフン付き Guid 文字列**(人が読める・TOML の符号付き 64bit 整数を経由しない)。

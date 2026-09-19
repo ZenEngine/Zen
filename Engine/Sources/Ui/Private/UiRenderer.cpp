@@ -666,9 +666,10 @@ namespace zen
 			renderGraph.AddComputePass<CapturePassData>(u8"ViewportCapture",
 				[&](ComputePassBuilder& builder, CapturePassData& data)
 				{
-					// ReadWrite: 同じ版を SRV で読む Composite と遷移をまとめられない(CopySrc と ShaderRead の
-					// レイアウト衝突=デバイスロスト)ため、非シェーダ RMW として新しい版を切る。
-					data.color = builder.ReadWrite(renderGraph.CreateSRV(captureColor), rhi::PipelineAccess::CopySrc);
+					// 同じ版を SRV で読む Composite と遷移がまとまる(CopySrc + ShaderRead)。合併した
+					// 読み取りは GENERIC_READ レイアウトへ落ちるので、版を切らずにそのまま読める
+					// (以前は SHADER_RESOURCE が選ばれてアクセスビットと矛盾し、デバイスが外れていた)。
+					data.color = builder.Read(renderGraph.CreateSRV(captureColor), rhi::PipelineAccess::CopySrc);
 					(void)builder.Write(captureBuffer, rhi::PipelineAccess::CopyDst);
 				},
 				[captureReadback, captureColor](

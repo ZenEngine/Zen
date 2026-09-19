@@ -12,7 +12,7 @@ namespace ZenManaged.SelfTest;
 [Component]
 public sealed class AnimationEventProbeScript : Component
 {
-    public static readonly SoftResourceRef<AnimClip> ClipRef = new() { Low = 0xA71E, High = 0x1 };
+    public static readonly ResourceId<ResAnimClip> ClipRef = new() { Low = 0xA71E, High = 0x1 };
     public const ulong MarkerHash = 0xBEEF;
 
     private AnimPlaybackHandle _handle;

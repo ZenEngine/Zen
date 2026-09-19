@@ -98,6 +98,12 @@ namespace zen
 			const ProcessPtr copyPtr;
 			const ProcessPtr relocatePtr;
 			const DestructorPtr destructorPtr;
+			/**
+			* 「空の関数オブジェクト」かどうかを**値**で持つ。アドレス比較(emptyVTable と同一か)で
+			* 判定すると、inline 変数の実体がモジュールごとに別アドレスになる DLL 構成で破綻する
+			* (EXE で作った空の関数を DLL 側が「空でない」と判定し、例外を投げる invokePtr を呼ぶ)。
+			*/
+			const bool isEmpty;
 
 			explicit constexpr VTable() noexcept :
 				invokePtr{ [](StoragePtr, Args&&...) -> R
@@ -105,7 +111,8 @@ namespace zen
 				},
 				copyPtr{ [](StoragePtr, StoragePtr) -> void {} },
 				relocatePtr{ [](StoragePtr, StoragePtr) -> void {} },
-				destructorPtr{ [](StoragePtr) -> void {} }
+				destructorPtr{ [](StoragePtr) -> void {} },
+				isEmpty{ true }
 			{}
 
 			template<class C> explicit constexpr VTable(Wrapper<C>) noexcept :
@@ -125,7 +132,8 @@ namespace zen
 				},
 				destructorPtr{ [](StoragePtr srcPtr) -> void
 					{ static_cast<C*>(srcPtr)->~C(); }
-				}
+				},
+				isEmpty{ false }
 			{}
 
 			VTable(const VTable&) = delete;
@@ -337,7 +345,8 @@ namespace zen
 
 		explicit constexpr operator bool() const noexcept
 		{
-			return _vtablePtr != std::addressof(InplaceFunctionDetail::emptyVTable<R, Args...>);
+			// アドレスではなく値で見る(DLL ごとに emptyVTable の実体が別になっても正しい)。
+			return !_vtablePtr->isEmpty;
 		}
 
 		void swap(InplaceFunction& other) noexcept

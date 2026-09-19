@@ -2,6 +2,7 @@ using ZenEditor.App.AssetEditors;
 using ZenEditor.App.Viewport;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Core.Modules;
 using ZenEditor.UI;
 using ZenEditor.AssetTools;
@@ -13,12 +14,12 @@ namespace ZenEditor.App.Plugins.Contributions
     {
         private readonly IAssetEditorService _editors;
         private readonly IAssetManager _assets;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly ISceneService _scene;
         private readonly IClipboardService _clipboard;
         private readonly ZenEditor.RuntimePreview.AssetPreviewService _meshPreview;
 
-        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard, ZenEditor.RuntimePreview.AssetPreviewService meshPreview,
+        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoRedo undo, ISceneService scene, IClipboardService clipboard, ZenEditor.RuntimePreview.AssetPreviewService meshPreview,
             ZenEditor.DetailPanel.IPropertyEditorRegistry propertyEditors)
         {
             _propertyEditors = propertyEditors;

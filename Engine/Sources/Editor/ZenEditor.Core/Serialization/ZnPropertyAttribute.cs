@@ -1,4 +1,5 @@
 using System;
+using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Core.Serialization
 {
@@ -17,6 +18,20 @@ namespace ZenEditor.Core.Serialization
         /// 変換する。移行完了(全アセット再保存)後はプロパティごと削除する運用。
         /// </summary>
         public bool LegacyReadOnly { get; init; }
+
+        /// <summary>
+        /// エディタ専用データ。**ソース .znasset には載るが、cook の産物には出さない**。
+        /// 直列化のされ方を変える指定なのでここに置く(別系統へ情報を渡すだけの印は別属性にする)。
+        ///
+        /// この項目の下にある参照は構造的にエディタ専用 = <see cref="AssetRefKind"/> の
+        /// EditorOnly として ImportMap に載り、<c>AssetCookDriver</c> が産物へ転写しない
+        /// (例: AnimClip がプレビュー用に持つ既定 Skeleton。実行時は mesh 側から解決するので
+        /// cook の閉包へ引きずる理由が無い)。
+        ///
+        /// 注意: cook をネイティブ/自前実装へ委譲している型は、この印を cooker 側が見て落とすこと
+        /// (基盤が自動で落とせるのは ImportMap の転写だけ)。
+        /// </summary>
+        public bool EditorOnly { get; init; }
     }
 
     /// <summary>

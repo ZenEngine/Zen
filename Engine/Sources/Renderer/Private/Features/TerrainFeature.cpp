@@ -9,6 +9,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Quaternion.h>
 #include "MeshVertexPack.h" // ComputeMeshVertexQuantization / WriteMeshVertexHeader
@@ -27,6 +28,9 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogTerrain, Info, All);
+
+		static CVarInt GCVarTerrainDisplacement(u8"r.Terrain.Displacement", 1,
+			u8"地形の表面変位バッファ(TerrainFeature::SetSurfaceDisplacement)を頂点生成に足す: 0=Off 1=On");
 
 		constexpr uint64_t kNodeVertexBufferBytes{
 			kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(kTerrainRenderVerticesPerNode) * kPackedMeshVertexStride };
@@ -168,6 +172,26 @@ namespace zen
 			}
 			instance->active.clear();
 			_instances.erase(handle);
+		}
+	}
+
+	void TerrainFeature::ReleaseAllFor(const TerrainRenderResource& terrain)
+	{
+		for (TerrainInstance& instance : _instances)
+		{
+			if (instance.terrain != &terrain)
+			{
+				continue;
+			}
+			for (TerrainActiveNode& node : instance.active)
+			{
+				ReleaseNode(instance.terrain, node);
+			}
+			instance.active.clear();
+			instance.cut.clear();
+			instance.cutNodes.clear();
+			instance.cutGrid = TerrainCutGrid{};
+			instance.terrain = nullptr;
 		}
 	}
 
@@ -417,6 +441,16 @@ namespace zen
 
 		AddSurfaceComposePasses(graph);
 
+		// 表面変位の有効/無効・窓の変化 = cut 中の全ノードの頂点を作り直す(頂点生成は dirty ノードだけ走る)。
+		const bool displacementOn{ _displacement.heightSrv != 0xFFFFFFFFu && _displacement.texels > 1u
+			&& _displacement.extentMeters > 0.0f && GCVarTerrainDisplacement.Get() != 0 };
+		if (displacementOn != _displacementWasEnabled || (displacementOn && _displacement.revision != _displacementAppliedRevision))
+		{
+			MarkAllNodesDirty();
+			_displacementWasEnabled = displacementOn;
+			_displacementAppliedRevision = _displacement.revision;
+		}
+
 		for (TerrainInstance& instance : _instances)
 		{
 			if (instance.terrain == nullptr)
@@ -478,6 +512,18 @@ namespace zen
 				constants.sampleBaseLod0Z = (static_cast<uint32_t>(node.gridZ) * kTerrainRenderQuadsPerNode) << node.lod;
 				constants.lod = node.lod;
 				constants.morphLevels = (std::min)(terrain.LodCount() - 1 - node.lod, kTerrainMorphMaxLevels);
+				// 穴(ID 255)と表面変位バッファ(ProceduralLandscape.md §3.4)。bindless の 0 は有効な index なので、
+				// 無しは必ず 0xFFFFFFFF を詰める(定数のゼロ初期化のままだと SRV 0 を穴テクスチャとして読んでしまう)。
+				constants.materialIdSrv = node.materialIdSrv;
+				constants.dispEnabled = displacementOn ? 1u : 0u;
+				constants.dispHeightSrv = displacementOn ? _displacement.heightSrv : 0xFFFFFFFFu;
+				constants.dispFlagsSrv = displacementOn ? _displacement.flagsSrv : 0xFFFFFFFFu;
+				constants.dispCenterX = _displacement.centerX;
+				constants.dispCenterZ = _displacement.centerZ;
+				constants.dispExtent = _displacement.extentMeters;
+				constants.dispTexels = _displacement.texels;
+				constants.dispMetersPerTexel = _displacement.texels > 1u
+					? 2.0f * _displacement.extentMeters / static_cast<float>(_displacement.texels - 1u) : 0.0f;
 
 				struct TerrainVertexGenData final
 				{
@@ -502,6 +548,53 @@ namespace zen
 		}
 	}
 
+	void TerrainFeature::MarkNodeDirty(const TerrainRenderResource& terrain, const uint32_t nodeIndex)
+	{
+		for (TerrainInstance& instance : _instances)
+		{
+			if (instance.terrain != &terrain)
+			{
+				continue;
+			}
+			for (TerrainActiveNode& active : instance.active)
+			{
+				if (active.nodeIndex == nodeIndex)
+				{
+					active.dirty = true;
+					active.surfaceDirty = true;
+				}
+			}
+		}
+	}
+
+	void TerrainFeature::SetSurfaceDisplacement(const uint32_t heightSrv, const uint32_t flagsSrv, const uint32_t texels,
+		const float centerX, const float centerZ, const float extentMeters)
+	{
+		_displacement.heightSrv = heightSrv;
+		_displacement.flagsSrv = flagsSrv;
+		_displacement.texels = texels;
+		_displacement.centerX = centerX;
+		_displacement.centerZ = centerZ;
+		_displacement.extentMeters = extentMeters;
+		++_displacement.revision;
+	}
+
+	void TerrainFeature::ClearSurfaceDisplacement()
+	{
+		_displacement = SurfaceDisplacementState{ .revision = _displacement.revision + 1 };
+	}
+
+	void TerrainFeature::MarkAllNodesDirty()
+	{
+		for (TerrainInstance& instance : _instances)
+		{
+			for (TerrainActiveNode& active : instance.active)
+			{
+				active.dirty = true;
+			}
+		}
+	}
+
 	void TerrainFeature::AddSurfaceComposePasses(RenderGraph& graph)
 	{
 		// 地表合成(TerrainSurfaceComposite.md §3)。カメラ非依存なので surfaceDirty のノードだけ。
@@ -520,8 +613,27 @@ namespace zen
 				}
 				active.surfaceDirty = false;
 				const TerrainNodeRenderResource& node{ terrain.Nodes()[active.nodeIndex] };
+				// 現在状態は「前に実行されたグラフが SrvPixel へ戻した」ときだけ SrvPixel。フラグは実行後に立てる
+				// (記録だけで捨てたグラフの後に SrvPixel で import すると、実体は Undefined のままでバリアが食い違う)。
 				const rhi::PipelineAccess current{ active.surfaceInitialized ? rhi::PipelineAccess::SrvPixel : rhi::PipelineAccess::Undefined };
-				active.surfaceInitialized = true;
+				if (!active.surfaceInitialized)
+				{
+					graph.AddPostExecute([this, albedo = active.surfaceAlbedo](const RenderGraph&)
+						{
+							// import の final = SrvPixel なので、書き手の cull に依らず実行後は 3 面とも SrvPixel。
+							// ノードはハンドルで引き直す(ベクタの再配置・解放に依存しない。見つからなければ立てない=安全側)。
+							for (TerrainInstance& owner : _instances)
+							{
+								for (TerrainActiveNode& node : owner.active)
+								{
+									if (node.surfaceAlbedo == albedo)
+									{
+										node.surfaceInitialized = true;
+									}
+								}
+							}
+						});
+				}
 				const RGTextureHandle albedo{ graph.ImportTexture(u8"TerrainSurfaceAlbedo", active.surfaceAlbedo,
 					_device.GetTextureDesc(active.surfaceAlbedo), current, rhi::PipelineAccess::SrvPixel) };
 				const RGTextureHandle normal{ graph.ImportTexture(u8"TerrainSurfaceNormal", active.surfaceNormal,

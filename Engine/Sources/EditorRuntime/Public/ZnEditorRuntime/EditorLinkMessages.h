@@ -91,6 +91,11 @@ namespace zen
 		ZNPROPERTY(Field = 1) Guid assetGuid{};
 		ZNPROPERTY(Field = 2) uint32_t assetType{ 0 };
 		ZNPROPERTY(Field = 3) uint32_t size{ 256 }; // 正方形出力の辺(px)
+		// AnimClip('ANIM')専用。cooked クリップは骨格参照を持たないため、エディタが
+		// AnimClipAsset.Skeleton / SkeletonAsset.PreviewMesh から解決して同梱する。
+		// skinnedMeshGuid 無効 = ボーン表示のみ。撮る時刻は 0(ビューア初期ポーズと同じ)。
+		ZNPROPERTY(Field = 4) Guid skeletonGuid{};
+		ZNPROPERTY(Field = 5) Guid skinnedMeshGuid{};
 	};
 
 	/**
@@ -201,13 +206,34 @@ namespace zen
 		ZNPROPERTY(Field = 16) ProductSpan<AnimPreviewMarker> markers{};   // time 昇順
 	};
 
-	/** ランタイム → エディタ: 再生時刻(権威=ランタイム。前進/末端停止/シーク適用時に送る)。 */
+	/**
+	* ランタイム → エディタ: 再生時刻(権威=ランタイム。前進/末端停止/シーク適用/選択 joint 変化時に送る)。
+	* 選択 joint の評価済みポーズ(local=親空間 / model=骨格ルート空間。scale は uniform)を同便で返す。
+	* selectedJointPathHash=0 はポーズ無し(未選択 or 未解決)。エディタの詳細パネルがリアルタイム表示する。
+	*/
 	ZNSTRUCT(Product, CsReader)
 	struct AnimPreviewTimeMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) float time{ 0.0f };
-		ZNPROPERTY(Field = 3) uint8_t playing{ 0 };
+		ZNPROPERTY(Field = 1)  uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2)  float time{ 0.0f };
+		ZNPROPERTY(Field = 3)  uint8_t playing{ 0 };
+		ZNPROPERTY(Field = 4)  uint64_t selectedJointPathHash{ 0 };
+		ZNPROPERTY(Field = 5)  float localTranslationX{ 0.0f };
+		ZNPROPERTY(Field = 6)  float localTranslationY{ 0.0f };
+		ZNPROPERTY(Field = 7)  float localTranslationZ{ 0.0f };
+		ZNPROPERTY(Field = 8)  float localRotationX{ 0.0f };
+		ZNPROPERTY(Field = 9)  float localRotationY{ 0.0f };
+		ZNPROPERTY(Field = 10) float localRotationZ{ 0.0f };
+		ZNPROPERTY(Field = 11) float localRotationW{ 1.0f };
+		ZNPROPERTY(Field = 12) float localScale{ 1.0f };
+		ZNPROPERTY(Field = 13) float modelTranslationX{ 0.0f };
+		ZNPROPERTY(Field = 14) float modelTranslationY{ 0.0f };
+		ZNPROPERTY(Field = 15) float modelTranslationZ{ 0.0f };
+		ZNPROPERTY(Field = 16) float modelRotationX{ 0.0f };
+		ZNPROPERTY(Field = 17) float modelRotationY{ 0.0f };
+		ZNPROPERTY(Field = 18) float modelRotationZ{ 0.0f };
+		ZNPROPERTY(Field = 19) float modelRotationW{ 1.0f };
+		ZNPROPERTY(Field = 20) float modelScale{ 1.0f };
 	};
 
 	/**
@@ -225,7 +251,7 @@ namespace zen
 	//--- シーン同期(エディタ → ランタイム。旧 SceneSync ストリームの op 群を型付きメッセージへ統合)---
 	// 1 op = 1 メッセージ(順序は TCP+受信 SPSC キューが保証)。エディタ側 ChangeStamp は wire に
 	// 載せない(ランタイムは従来から読み飛ばしており、エコーバックも存在しない=編集側の帳簿)。
-	// EntityId はエディタ採番(越境キー)。applier(SceneSyncWorldApplier)が native へ写像する。
+	// EntityHandle はエディタ採番(越境キー)。applier(SceneSyncWorldApplier)が native へ写像する。
 
 	/** レベルロード開始(スナップショット先頭)。ランタイムは World を空にして受け入れ準備する。 */
 	ZNSTRUCT(Product, CsWriter)
@@ -304,6 +330,17 @@ namespace zen
 	{
 		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
 		ZNPROPERTY(Field = 2) ProductStringRef componentTypeName{};
+	};
+
+	/**
+	* エンティティ完成(Spawn + 全 AttachComponent の後)。ランタイムは World::NotifyEntityReady を発火し、
+	* 物理/アニメーション/描画の結線が cooked 実体化(PrefabInstantiator)と同じ契約で追従する。
+	* 既存エンティティへの後付け(AddComponent)では送らない(OnComponentAdded 観測で足りる)。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct SceneEntityReadyMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
 	};
 
 	/** アセットパス登録(Guid → cooked 絶対パス。ホットリロード/後着依存の再解決も担う)。 */
@@ -508,6 +545,13 @@ namespace zen
 		ZNPROPERTY(Field = 6) uint8_t axisView{ 0 };
 		ZNPROPERTY(Field = 7) uint8_t _reserved0{ 0 }; // 8B 整列(パディング決定性)
 		ZNPROPERTY(Field = 8) uint16_t _reserved1{ 0 };
+		/**
+		* 描画機能のショーフラグ(C++ ShowFlags のビット集合)。0 は「全部 OFF」ではなく
+		* **未設定**として扱い、ランタイムは既定(全部 ON)へ倒す — 旧エディタから来た
+		* メッセージでポストプロセスが全部消えないようにするため。
+		*/
+		ZNPROPERTY(Field = 9) uint32_t showFlags{ 0 };
+		ZNPROPERTY(Field = 10) uint32_t _reserved2{ 0 }; // 8B 整列
 	};
 
 	/** ランタイム → エディタ: シーンペイン窓の埋め込み準備完了(HWND)。 */
@@ -516,6 +560,129 @@ namespace zen
 	{
 		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
 		ZNPROPERTY(Field = 2) uint64_t hwnd{ 0 };
+	};
+
+	//--- 地形ブラシ(ProceduralLandscape.md §3.3 L1-c)---
+	/**
+	* エディタ → ランタイム: 地形ブラシツールの状態(宣言的全量。変更のたび送る)。
+	* enabled=1 の間、ランタイムは担当ビューポートの素の LMB ドラッグをブラシとして捕捉し、World 内の
+	* 最初の TerrainComponent の Paint 層(layerIndex)に適用する。ストローク終了(release)ごとに触った
+	* セクタの差分を TerrainEditSectorDeltaMsg で返す。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct TerrainBrushToolMsg final
+	{
+		ZNPROPERTY(Field = 1) uint8_t enabled{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t mode{ 0 };        // 0 Raise / 1 Lower / 2 Flatten(TerrainBrushMode)
+		ZNPROPERTY(Field = 3) uint16_t _reserved0{ 0 };
+		ZNPROPERTY(Field = 4) uint32_t layerIndex{ 0 };  // TerrainAsset.EditLayers の index
+		ZNPROPERTY(Field = 5) float radius{ 8.0f };
+		ZNPROPERTY(Field = 6) float hardness{ 0.5f };
+		ZNPROPERTY(Field = 7) float strength{ 0.5f };    // m / スタンプ(筆圧 1)
+		ZNPROPERTY(Field = 8) float targetHeight{ 0.0f };
+		ZNPROPERTY(Field = 9) float heightAlpha{ 1.0f }; // 層の alpha / 単位(合成に使う。エディタの層設定の写し)
+		ZNPROPERTY(Field = 10) float heightUnit{ 0.01f };
+	};
+
+	/**
+	* エディタ → ランタイム: Paint 層のセクタ差分を上書きする(Undo/Redo・開いたアセットの復元)。
+	* delta = int16 LE 257²(132,098 B)。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct TerrainEditUploadDeltaMsg final
+	{
+		ZNPROPERTY(Field = 1) uint32_t sectorX{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t sectorZ{ 0 };
+		/** 1 = セッション開始時の既存差分(cooked は含み済み → ランタイムは base を戻す)。0 = Undo/Redo の上書き。 */
+		ZNPROPERTY(Field = 3) uint32_t initial{ 0 };
+		ZNPROPERTY(Field = 4) uint32_t _reserved0{ 0 };
+		ZNPROPERTY(Field = 5) ProductSpan<uint8_t> delta{};
+		/**
+		* 宛先の編集セッション id(TerrainEditSessionBeganMsg::sessionId の反響)。ランタイムは現在のセッションと
+		* 違う id を捨てる(張り直し前のセッション宛ての差分を新しいセッションへ当てない)。0 = 不明(旧送信側)で受理。
+		*/
+		ZNPROPERTY(Field = 6) uint32_t sessionId{ 0 };
+	};
+
+	/**
+	* ランタイム → エディタ: 地形編集セッションが始まった(対象アセットとセクタ数)。エディタは Paint 層(layerIndex)に
+	* 既存の差分があるセクタを TerrainEditUploadDeltaMsg(initial=1)で送り返す(cooked との二重適用を防ぐ)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct TerrainEditSessionBeganMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid terrainGuid{};
+		ZNPROPERTY(Field = 2) uint32_t layerIndex{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t sectorsX{ 0 };
+		ZNPROPERTY(Field = 4) uint32_t sectorsZ{ 0 };
+		/** セッション開始ごとに増える id(1 始まり)。エディタは以後の TerrainEditUploadDeltaMsg::sessionId に載せて返す。 */
+		ZNPROPERTY(Field = 5) uint32_t sessionId{ 0 };
+	};
+
+	/**
+	* ランタイム → エディタ: ストローク終了時に触ったセクタの Paint 層差分(int16 LE 257²)。エディタは
+	* TerrainAsset の EditLayerHeightDeltas[layer] のセクタ矩形へ書き戻し、Undo 用に前後を保持する。
+	* terrainGuid = 地形アセット、strokeId = 同じストロークのセクタ群をまとめる id(Undo 1 段)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct TerrainEditSectorDeltaMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid terrainGuid{};
+		ZNPROPERTY(Field = 2) uint32_t strokeId{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t layerIndex{ 0 };
+		ZNPROPERTY(Field = 4) uint32_t sectorX{ 0 };
+		ZNPROPERTY(Field = 5) uint32_t sectorZ{ 0 };
+		ZNPROPERTY(Field = 6) uint32_t sectorsX{ 0 };  // 地形のセクタ数(エディタが source 寸法と突き合わせる)
+		ZNPROPERTY(Field = 7) uint32_t sectorsZ{ 0 };
+		/** このストロークで送るセクタの総数と通し番号(エディタは全部揃ってから Undo 1 段にまとめる)。 */
+		ZNPROPERTY(Field = 8) uint32_t sectorCount{ 0 };
+		ZNPROPERTY(Field = 9) uint32_t sectorIndex{ 0 };
+		ZNPROPERTY(Field = 10) ProductSpan<uint8_t> delta{};
+	};
+
+	/** 侵食ベイクの結果は TerrainEditSectorDeltaMsg で返す。その strokeId にこのビットが立つ(ブラシのストロークと区別)。 */
+	inline constexpr uint32_t kTerrainErosionStrokeIdBit{ 0x80000000u };
+	/** 侵食ベイクの結果の layerIndex。エディタが地形の Procedural 層 "Erosion" を探す/作る(ランタイムは層構成を知らない)。 */
+	inline constexpr uint32_t kTerrainErosionLayerAuto{ 0xFFFFFFFFu };
+
+	/**
+	* エディタ → ランタイム: 侵食ベイクの開始(ProceduralLandscape.md §3.1 Procedural 層 / §9 L7)。World 内の最初の地形の
+	* LOD0 合成済み高さ(物理高さ)を入力に GPU ベイク(RenderScene::GetTerrainErosionBake)を回し、完了したら全セクタの
+	* 差分(後 − 前 / heightUnit)を TerrainEditSectorDeltaMsg(strokeId = kTerrainErosionStrokeIdBit | bakeId、
+	* layerIndex = kTerrainErosionLayerAuto)で返し、物理と表示を侵食後の高さへ更新する。パラメータは TerrainErosionParams と 1:1。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct TerrainErosionBakeMsg final
+	{
+		ZNPROPERTY(Field = 1) uint32_t seed{ 1 };
+		ZNPROPERTY(Field = 2) uint32_t dropletCount{ 200000 };
+		ZNPROPERTY(Field = 3) uint32_t maxLifetime{ 64 };
+		ZNPROPERTY(Field = 4) uint32_t erosionRadius{ 3 };
+		ZNPROPERTY(Field = 5) uint32_t thermalIterations{ 8 };
+		ZNPROPERTY(Field = 6) uint32_t _reserved0{ 0 };
+		ZNPROPERTY(Field = 7) float inertia{ 0.05f };
+		ZNPROPERTY(Field = 8) float sedimentCapacityFactor{ 4.0f };
+		ZNPROPERTY(Field = 9) float minSedimentCapacity{ 0.01f };
+		ZNPROPERTY(Field = 10) float depositSpeed{ 0.3f };
+		ZNPROPERTY(Field = 11) float erodeSpeed{ 0.3f };
+		ZNPROPERTY(Field = 12) float evaporateSpeed{ 0.01f };
+		ZNPROPERTY(Field = 13) float gravity{ 4.0f };
+		ZNPROPERTY(Field = 14) float initialWater{ 1.0f };
+		ZNPROPERTY(Field = 15) float initialSpeed{ 1.0f };
+		ZNPROPERTY(Field = 16) float thermalTalusTan{ 0.7f };
+		ZNPROPERTY(Field = 17) float thermalRate{ 0.5f };
+		ZNPROPERTY(Field = 18) float heightUnit{ 0.01f }; // 結果差分の int16 1 単位(m)
+	};
+
+	/** ランタイム → エディタ: 侵食ベイクの状態(state 0 開始 / 1 進行中 / 2 完了 / 3 失敗。progress 0..1)。 */
+	ZNSTRUCT(Product, CsReader)
+	struct TerrainErosionStatusMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid terrainGuid{};
+		ZNPROPERTY(Field = 2) uint32_t bakeId{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t state{ 0 };
+		ZNPROPERTY(Field = 4) float progress{ 0.0f };
+		ZNPROPERTY(Field = 5) uint32_t _reserved0{ 0 };
 	};
 
 	/**

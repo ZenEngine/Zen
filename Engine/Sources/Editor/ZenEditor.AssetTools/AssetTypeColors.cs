@@ -16,11 +16,11 @@ namespace ZenEditor.AssetTools
     /// </summary>
     public static class AssetTypeColors
     {
-        private static readonly ConditionalWeakTable<IAssetTypeRegistry, Dictionary<uint, IBrush?>> s_cache = new();
+        private static readonly ConditionalWeakTable<IAssetTypeRegistry, Dictionary<AssetTypeId, IBrush?>> s_cache = new();
 
-        public static IBrush? Resolve(IAssetTypeRegistry types, uint typeId)
+        public static IBrush? Resolve(IAssetTypeRegistry types, AssetTypeId typeId)
         {
-            Dictionary<uint, IBrush?> cache = s_cache.GetValue(types, _ => new Dictionary<uint, IBrush?>());
+            Dictionary<AssetTypeId, IBrush?> cache = s_cache.GetValue(types, _ => new Dictionary<AssetTypeId, IBrush?>());
             lock (cache)
             {
                 if (cache.TryGetValue(typeId, out IBrush? cached))

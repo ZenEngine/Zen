@@ -70,6 +70,26 @@ namespace ZenEditor.Operations.Contracts
             + $" under {Folder}";
     }
 
+    /// <summary>
+    /// <c>zen migrate-input &lt;Input.json&gt; &lt;Folder&gt;</c> — 旧 Config/Input.json(アセット化前の入力定義)を
+    /// InputAction / InputMappingContext アセットへ変換する(一度きり。Docs/Design/Input.md)。
+    /// </summary>
+    [Operation("migrate-input", Description = "Convert a legacy Config/Input.json into InputAction / InputMappingContext assets",
+        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+    public sealed record MigrateInputRequest : IOperationRequest<MigrateInputResponse>
+    {
+        [Argument(Description = "Path to the legacy Input.json")]
+        public string JsonPath { get; init; } = string.Empty;
+
+        [Argument(Description = "Target virtual folder for the new assets (e.g. /Game/Input)")]
+        public string Folder { get; init; } = string.Empty;
+    }
+
+    public sealed record MigrateInputResponse(IReadOnlyList<string> Created, IReadOnlyList<string> Warnings) : IHasSummary
+    {
+        public string Summary => $"Created {Created.Count} input asset(s), {Warnings.Count} warning(s)";
+    }
+
     /// <summary><c>zen assets create &lt;Type&gt; &lt;Folder&gt; [--name &lt;baseName&gt;]</c> — 登録ファクトリで空アセットを新規作成(Content Browser「New Asset」の headless 版)。</summary>
     [Operation("assets.create", Description = "Create a new empty asset of a creatable type (headless New Asset)",
         Target = OperationTarget.Headless, TimeoutSeconds = 60)]
@@ -105,5 +125,24 @@ namespace ZenEditor.Operations.Contracts
     public sealed record AssetsImportResponse(string AssetPath, string Source) : IHasSummary
     {
         public string Summary => $"Imported {Source} -> {AssetPath}";
+    }
+
+    /// <summary>
+    /// <c>zen migrate-animation-sources</c> — 旧形式(ツール product が source を兼ねていた)の Skeleton/AnimClip を
+    /// authoring 形式の C# source へその場で移行する(AssetId/封筒記録維持)。エディタ起動時にも同じ移行が走る。
+    /// </summary>
+    [Operation("migrate-animation-sources", Description = "Migrate legacy Skeleton/AnimClip assets to authoring sources in place, preserving asset ids",
+        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+    public sealed record MigrateAnimationSourcesRequest : IOperationRequest<MigrateAnimationSourcesResponse>
+    {
+    }
+
+    public sealed record MigrateAnimationSourcesResponse(
+        int Migrated, IReadOnlyList<string> Failed,
+        int ClipsLinked = 0, int PreviewMeshesLinked = 0, int LinksUnresolved = 0) : IHasSummary
+    {
+        public string Summary =>
+            $"Migrated {Migrated} Skeleton/AnimClip asset(s) to authoring sources, {Failed.Count} failed; "
+            + $"linked {ClipsLinked} clip(s) to skeletons, {PreviewMeshesLinked} skeleton(s) to preview meshes, {LinksUnresolved} unresolved";
     }
 }

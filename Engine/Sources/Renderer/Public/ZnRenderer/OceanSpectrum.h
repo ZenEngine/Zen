@@ -14,6 +14,14 @@ namespace zen
 	inline constexpr float kOceanGravity{ 9.81f };
 	inline constexpr float kOceanPi{ 3.14159265358979323846f };
 
+	/**
+	* H0 の振幅係数(GPU CsOceanInitialSpectrum と同値)。h0(k) = ξ·√Ph(k)·c、ξ = 実部/虚部が独立な標準正規。
+	* 時間合成 h̃ = h0(k)e^{-iωt} + conj(h0(-k))e^{+iωt} の実信号分散は Σ_k E|h̃(k)|² = 4c²·ΣPh なので、
+	* **c = 1/2 で分散 = ΣPh = スペクトルの 0 次モーメント m0(有義波高 Hs = 4√m0)**。
+	* 旧 1/√2 は分散 2 倍 = Hs √2 倍(設計 1.2m が 1.7m)だった(2026-09-15 修正)。
+	*/
+	inline constexpr float kOceanInitialAmplitudeScale{ 0.5f };
+
 	/** H0 生成の入力(これらのいずれかが変わると H0 再生成)。
 	* kMin/kMax = 波数帯域の窓(カスケード分割用)。ハード分割 = カスケード間でエネルギーが二重計上されない。 */
 	struct OceanSpectrumSettings final
@@ -162,17 +170,17 @@ namespace zen
 				}
 			}
 		}
-		// h(k,t) = h0(k)e^{iωt} + conj(h0(-k))e^{-iωt} → E|h̃(k)|² = Ph(k) + Ph(-k)。実信号 h(x) の分散は
-		// Σ_k E|h̃(k)|² ≈ 2 Σ Ph(格子全体)。上限 = 6σ(4σ だと N² 標本で毎フレーム数点がクランプされる)。
+		// 実信号 h(x) の分散 = ΣPh(kOceanInitialAmplitudeScale の正規化。横変位も同じ係数)。
+		// 上限 = 6σ(4σ だと N² 標本で毎フレーム数点がクランプされる)。
 		OceanAmplitudeBounds bounds{};
-		bounds.height = 6.0f * static_cast<float>(std::sqrt(2.0 * varH));
-		bounds.horizontal = 6.0f * static_cast<float>(std::sqrt(2.0 * (std::max)(varX, varZ)));
+		bounds.height = 6.0f * static_cast<float>(std::sqrt(varH));
+		bounds.horizontal = 6.0f * static_cast<float>(std::sqrt((std::max)(varX, varZ)));
 		return bounds;
 	}
 
 	/**
 	* 遠景の有効 roughness 用: mip m(2^m テクセルの box 平均)で**失われる**傾き分散の表。
-	* 傾き ∂h/∂x, ∂h/∂z の分散は Σ_k 2·Ph(k)·|k|²(振幅倍率 A は含まない = 呼び側が A² を掛ける)。
+	* 傾き ∂h/∂x, ∂h/∂z の分散は Σ_k Ph(k)·k_x², Σ_k Ph(k)·k_z²(振幅倍率 A は含まない = 呼び側が A² を掛ける)。
 	* box 平均の周波数応答 B_m(k) = sinc(kx·w/2)·sinc(kz·w/2)(w = 2^m·L/N)で解像された分散を引いた残りが
 	* residual[m]。PS は自分が読んだ mip(スクリーン微分から決まる)でこの表を引き、未解像の波の傾き分散を
 	* GGX の α² に足す(LEAN/Toksvig と同じ考え方 = 遠景で mip 平均が法線を平坦化するぶんを roughness へ)。
@@ -196,7 +204,7 @@ namespace zen
 		double resolvedAcross[kOceanSlopeTableMips]{};
 		const double texel{ static_cast<double>(s.patchLength) / static_cast<double>(s.resolution) };
 		const auto sinc{ [](const double x) { return std::fabs(x) < 1e-6 ? 1.0 : std::sin(x) / x; } };
-		// 風向の枝: along = k·ŵ、across = k×ŵ(∂h/∂along の分散 = Σ 2 Ph k_along²)。
+		// 風向の枝: along = k·ŵ、across = k×ŵ(∂h/∂along の分散 = Σ Ph k_along²)。
 		const double wx{ s.windDirX };
 		const double wz{ s.windDirZ };
 		for (uint32_t m = 0; m < s.resolution; ++m)
@@ -213,8 +221,8 @@ namespace zen
 				}
 				const double kAlong{ kx * wx + kz * wz };
 				const double kAcross{ kx * wz - kz * wx };
-				const double slopeAlong{ 2.0 * ph * kAlong * kAlong };
-				const double slopeAcross{ 2.0 * ph * kAcross * kAcross };
+				const double slopeAlong{ ph * kAlong * kAlong };
+				const double slopeAcross{ ph * kAcross * kAcross };
 				totalAlong += slopeAlong;
 				totalAcross += slopeAcross;
 				for (uint32_t mip = 0; mip < kOceanSlopeTableMips; ++mip)
@@ -300,8 +308,8 @@ namespace zen
 					varZ += ph * (kz / kLen) * (kz / kLen);
 					const double kAlong{ kx * wx + kz * wz };
 					const double kAcross{ kx * wz - kz * wx };
-					const double slopeAlong{ 2.0 * ph * kAlong * kAlong };
-					const double slopeAcross{ 2.0 * ph * kAcross * kAcross };
+					const double slopeAlong{ ph * kAlong * kAlong };
+					const double slopeAcross{ ph * kAcross * kAcross };
 					totalAlong += slopeAlong;
 					totalAcross += slopeAcross;
 					const double* sx{ &axisSinc[static_cast<size_t>(i) * kOceanSlopeTableMips] };
@@ -315,8 +323,8 @@ namespace zen
 				}
 			}
 		}
-		out.bounds.height = 6.0f * static_cast<float>(std::sqrt(2.0 * varH));
-		out.bounds.horizontal = 6.0f * static_cast<float>(std::sqrt(2.0 * (std::max)(varX, varZ)));
+		out.bounds.height = 6.0f * static_cast<float>(std::sqrt(varH));
+		out.bounds.horizontal = 6.0f * static_cast<float>(std::sqrt((std::max)(varX, varZ)));
 		out.slope.total = static_cast<float>(totalAlong + totalAcross);
 		for (uint32_t mip = 0; mip < kOceanSlopeTableMips; ++mip)
 		{

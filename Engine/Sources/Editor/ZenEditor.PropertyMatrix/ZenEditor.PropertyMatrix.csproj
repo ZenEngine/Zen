@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
     <ProjectReference Include="..\ZenEditor.ContentBrowser\ZenEditor.ContentBrowser.csproj" />

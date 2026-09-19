@@ -214,7 +214,7 @@ namespace ZenEditor.Sequence
     ///   <item>cook 産物は同じ型 ID の ZPRB(SequenceProduct)。ランタイムはソースを読まない。</item>
     /// </list>
     /// </summary>
-    [AssetType(0x4E514553u)] // 'SEQN'。C++ kSequenceAssetTypeId と一致
+    [AssetType("Zen.Sequence")]
     public sealed class SequenceAsset : Asset
     {
         [ZnProperty] public uint RateNumerator { get; set; } = 30;

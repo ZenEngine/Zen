@@ -16,7 +16,7 @@ namespace ZenEditor.Prefab
     ///
     /// <para>型 ID はランタイムの <c>ResPrefab::kTypeId</c>('PRFB')と一致させること。</para>
     /// </summary>
-    [AssetType(0x50524642u)] // 'PRFB'
+    [AssetType("Zen.Prefab")]
     public sealed class PrefabAsset : EntityAsset
     {
     }

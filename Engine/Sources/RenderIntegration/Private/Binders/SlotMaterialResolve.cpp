@@ -6,16 +6,16 @@
 namespace zen
 {
 	SlotMaterialResolution ResolveSlotMaterials(const RenderBindContext& context, const uint32_t slotCount,
-		TArray<TResourcePtr<ResMaterial>>& overrides, const std::vector<AssetId>& defaults)
+		TArray<TResourcePtr<ResMaterial>>& overrides, const std::vector<ResourceId>& defaults)
 	{
 		SlotMaterialResolution result{};
 		result.slots.assign(slotCount, context.bridge.FallbackMaterial());
 		const uint32_t overrideCount{ static_cast<uint32_t>(overrides.Num()) };
 		for (uint32_t slot{ 0 }; slot < slotCount; ++slot)
 		{
-			if (slot < overrideCount && overrides[slot].AssetId().IsValid())
+			if (slot < overrideCount && overrides[slot].GetResourceId().IsValid())
 			{
-				const AssetId overrideId{ overrides[slot].AssetId() };
+				const ResourceId overrideId{ overrides[slot].GetResourceId() };
 				result.materialIds.push_back(overrideId.value);
 				TResourcePtr<ResMaterial> fresh{ context.resources.TryGet<ResMaterial>(overrideId) };
 				if (!fresh)
@@ -31,7 +31,7 @@ namespace zen
 					ZEN_LOG(LogRenderSceneBinder, Info,
 						u8"Material を{Action}しました: slot={Slot}/{SlotCount} guid={Guid}",
 						firstResolve ? u8"解決" : u8"差し替え(reload)",
-						slot, slotCount, fresh.AssetId().ToString().GetData());
+						slot, slotCount, fresh.GetResourceId().ToString().GetData());
 				}
 				result.slots[slot] = context.bridge.ResolveMaterial(*fresh);
 				continue;

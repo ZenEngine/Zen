@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Avalonia.Controls;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Reflection;
 
 namespace ZenEditor.DetailPanel
@@ -16,7 +17,7 @@ namespace ZenEditor.DetailPanel
         public required Action<string?> RequestRebuild { get; init; }
 
         /// <summary>Undo/Redo サービス(注入されていれば編集を記録)。</summary>
-        public IUndoService? Undo { get; init; }
+        public IUndoRedo? Undo { get; init; }
 
         /// <summary>いずれかのプロパティ値が編集されたとき(構造の作り直しは伴わない)。ホストのライブ反映用。</summary>
         public Action? ValueChanged { get; init; }
@@ -177,7 +178,7 @@ namespace ZenEditor.DetailPanel
                 Handle = handle,
                 Key = key,
                 IsExpandable = expandable,
-                IsExpanded = structExpandable, // 展開 struct は既定展開、配列は畳む
+                IsExpanded = expandable, // 展開 struct も配列も既定展開(UE/Unity 同形: 後から開く手間を省く)
                 Editor = editor,
             };
 
@@ -213,8 +214,9 @@ namespace ZenEditor.DetailPanel
                 {
                     if (handle.AsArray() is { } av)
                     {
-                        change(av);
-                        handle.CommitArray(av);
+                        var edited = (ArrayValue)av.Clone();
+                        change(edited);
+                        handle.Set(edited);
                         ctx.RequestRebuild(expandKey);
                     }
                 }

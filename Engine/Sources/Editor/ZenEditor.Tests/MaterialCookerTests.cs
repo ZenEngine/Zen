@@ -74,7 +74,7 @@ namespace ZenEditor.Tests
             var graph = new MaterialGraph();
             var sample = new TextureSampleNode
             {
-                Texture = (AssetId<Texture2DAsset>)texId,
+                Texture = (HardAssetId<Texture2DAsset>)texId,
                 SamplerOverride = TextureSamplerOverride.Clamp,
             };
             graph.Add(sample);

@@ -14,6 +14,7 @@ using ZenEditor.Core;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.UI;
 using ZenEditor.Ipc;
 
@@ -92,6 +93,39 @@ namespace ZenEditor.App
                         navigator.RevealAsset(record.Path);
                         (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Activate();
                     }
+                };
+                // 同シェルフの Reimport: 型を問わず「封筒の取り込み記録から焼き直せるか/焼き直す」を 1 か所で答える
+                // (コンテンツブラウザの右クリック Reimport と同じ経路 = ReimportAssetAsync)。
+                var importService = _services.GetRequiredService<IAssetImportService>();
+                var thumbnails = _services.GetService<ZenEditor.AssetTools.IThumbnailService>();
+                var reimportToasts = _services.GetService<IToastService>();
+                var reimportLog = _services.GetRequiredService<ILogService>();
+                EditorUI.CanReimportAsset = id =>
+                    assetRegistry.TryGetAsset(id, out AssetRecord record) && importService.CanReimport(record.Path);
+                EditorUI.ReimportAsset = async id =>
+                {
+                    if (!assetRegistry.TryGetAsset(id, out AssetRecord record))
+                    {
+                        return false;
+                    }
+                    string name = Path.GetFileNameWithoutExtension(record.Path);
+                    bool ok;
+                    try
+                    {
+                        ok = await importService.ReimportAssetAsync(record.Path);
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                    {
+                        reimportLog.Log(LogLevel.Error, $"Reimport failed: {record.Path}: {ex.Message}", category: "LogImport");
+                        ok = false;
+                    }
+                    if (ok)
+                    {
+                        thumbnails?.Invalidate(id); // 内容が変わったので次回再デコード
+                    }
+                    reimportToasts?.Show(ok ? $"再インポート完了: {name}" : $"再インポート失敗: {name}(Output Log 参照)",
+                        ok ? ToastSeverity.Info : ToastSeverity.Warning);
+                    return ok;
                 };
             }
 
@@ -203,12 +237,13 @@ namespace ZenEditor.App
                     // 環境キューブはユーザー設定(Preview Environment)のパスを優先(空 = 既定環境)。
                     assetPreview.EnvironmentCubeProvider = () =>
                         _services.GetRequiredService<IConfigService>().Load<Config.PreviewEnvironmentSettings>().CubeAsset;
-                    // fourCC(wire の assetType)でシェルを切り替える。Mesh 系(0/'MSKN'等)は
-                    // 編集ビューア(MaterialSlots+Save)、'SKEL'/'ANIM' は read-only の
+                    // wire の assetType でシェルを切り替える。Mesh 系は編集ビューア
+                    // (MaterialSlots+Save)、Skeleton/AnimClip は read-only の
                     // アニメーションプレビュー(joint 階層+ボーン表示)。
                     assetPreview.WindowFactory = (sessionId, assetId, assetTypeId) =>
                     {
-                        if (assetTypeId is 0x4C454B53u or 0x4D494E41u) // 'SKEL' / 'ANIM'
+                        if (assetTypeId == AssetTypeId.Of(typeof(SkeletonAsset))
+                            || assetTypeId == AssetTypeId.Of(typeof(AnimClipAsset)))
                         {
                             var animVm = _services.GetRequiredService<ViewModels.AnimationPreviewViewModel>();
                             animVm.SessionId = sessionId;
@@ -216,7 +251,7 @@ namespace ZenEditor.App
                             ZenEditor.UI.EditorTab animTab = ZenEditor.UI.EditorTabWindow.Open(
                                 animView, animVm, assetId.IsValid ? (object)assetId : null);
                             var animShell = new Views.AnimationPreviewWindowShell(sessionId, animTab, animVm);
-                            animVm.ShowAsset(assetId, assetTypeId); // 骨格解決(ANIM は ImportGroupIndex)
+                            animVm.ShowAsset(assetId, assetTypeId); // 骨格解決(ANIM は AnimClipAsset.Skeleton)
                             return animShell;
                         }
                         var vm = _services.GetRequiredService<ViewModels.MeshPreviewViewModel>();
@@ -254,7 +289,7 @@ namespace ZenEditor.App
                     _services.GetRequiredService<IContextKeyService>(),
                     _services.GetRequiredService<ISelectionService>(),
                     _services.GetRequiredService<IClipboardService>()));
-                _services.GetRequiredService<IUndoService>().Changed += mainWindow.RebuildMenu;
+                _services.GetRequiredService<IUndoRedo>().Changed += mainWindow.RebuildMenu;
 
                 desktop.MainWindow = mainWindow;
                 // メインウィンドウ 1 枚のアプリ: メインを閉じたら常に終了する(既定の OnLastWindowClose だと

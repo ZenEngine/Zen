@@ -46,9 +46,14 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 Chord = new KeyChord(ModKeys.None, "Delete"),
                 CommandId = "Scene.DeleteSelection",
-                // パネル固有の Delete(Outliner/ContentBrowser 等)が居ない時だけ。テキスト入力中は
-                // InputManager が handled 済みキーを拾わないので、ここまで届かない。
-                When = ctx => string.IsNullOrEmpty(ctx.Keys.GetString("focusedPanel")),
+                // ビューポートに居るとき、またはどのパネルにも属さないとき。
+                // 「不在」だけを条件にしていると、フォーカスが直前のパネルに残ったまま
+                // ビューポートをクリックした場合(埋め込みネイティブ窓は Avalonia の
+                // フォーカスを動かさない)に、そのパネル向けの Delete が勝って握りつぶされる。
+                // ビューポートは自分のスコープ名を名乗るので、ここで明示的に受ける。
+                // テキスト入力中は InputManager が handled 済みキーを拾わないのでここまで届かない。
+                When = ctx => ctx.Keys.GetString("focusedPanel") is not { Length: > 0 } panel
+                    || panel == ZenEditor.App.Views.ViewportView.ViewportScopeName,
             });
         }
 

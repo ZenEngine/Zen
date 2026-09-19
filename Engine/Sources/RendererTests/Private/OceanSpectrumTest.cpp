@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <random>
 #include <set>
 #include <vector>
@@ -130,6 +131,60 @@ namespace zen::test
 			EXPECT_NEAR(stats.slope.residualAlong[m], slope.residualAlong[m], slope.total * 1e-4f) << "mip " << m;
 			EXPECT_NEAR(stats.slope.residualAcross[m], slope.residualAcross[m], slope.total * 1e-4f) << "mip " << m;
 		}
+	}
+
+	TEST(OceanSpectrum, SynthesizedHeightVarianceMatchesSpectrumMoment)
+	{
+		// 波高の正規化(Ocean.md §1): GPU の H0(h0 = ξ·√Ph·kOceanInitialAmplitudeScale、ξ は実部/虚部独立の標準正規)と
+		// 時間合成 h̃ = h0(k)e^{-iφ} + conj(h0(-k))e^{+iφ}(OceanSpectrum.slang)を CPU で再現し、Parseval(逆 FFT は無正規化
+		// = 空間平均 |h|² = Σ|h̃|²)で実信号の分散を求める。期待値はスペクトルの 0 次モーメント m0 = ΣPh(Hs = 4√m0)。
+		// 旧係数 1/√2 では 2·m0(Hs が √2 倍)になっていた。
+		OceanSpectrumSettings s{};
+		s.resolution = 64;
+		const uint32_t n{ s.resolution };
+		std::vector<double> ph(static_cast<size_t>(n) * n);
+		double m0{ 0.0 };
+		for (uint32_t m = 0; m < n; ++m)
+		{
+			for (uint32_t i = 0; i < n; ++i)
+			{
+				float kx{ 0.0f };
+				float kz{ 0.0f };
+				OceanWaveVector(i, m, s, kx, kz);
+				ph[static_cast<size_t>(m) * n + i] = OceanTotalVariance(kx, kz, s);
+				m0 += ph[static_cast<size_t>(m) * n + i];
+			}
+		}
+		ASSERT_GT(m0, 0.0);
+
+		std::mt19937 rng{ 1234u };
+		std::normal_distribution<double> gauss{};
+		const double c{ kOceanInitialAmplitudeScale };
+		const std::complex<double> e{ std::cos(0.7), std::sin(0.7) }; // 位相は分散に効かない
+		std::vector<std::complex<double>> xi(static_cast<size_t>(n) * n);
+		const int trials{ 400 };
+		double sum{ 0.0 };
+		for (int trial = 0; trial < trials; ++trial)
+		{
+			for (std::complex<double>& value : xi)
+			{
+				const double re{ gauss(rng) };
+				value = { re, gauss(rng) };
+			}
+			for (uint32_t m = 0; m < n; ++m)
+			{
+				for (uint32_t i = 0; i < n; ++i)
+				{
+					const size_t index{ static_cast<size_t>(m) * n + i };
+					const size_t neg{ static_cast<size_t>((n - m) % n) * n + (n - i) % n }; // GPU の texelNeg(Nyquist 行は自己対)
+					const std::complex<double> h0{ xi[index] * (std::sqrt(ph[index]) * c) };
+					const std::complex<double> h0Neg{ xi[neg] * (std::sqrt(ph[neg]) * c) };
+					sum += std::norm(h0 * std::conj(e) + std::conj(h0Neg) * e);
+				}
+			}
+		}
+		const double variance{ sum / trials };
+		EXPECT_NEAR(variance, m0, m0 * 0.1) << "Hs = " << 4.0 * std::sqrt(variance) << "m(期待 " << 4.0 * std::sqrt(m0) << "m)";
 	}
 
 	TEST(OceanSpectrum, AmplitudeBoundsScaleWithWind)
@@ -436,5 +491,29 @@ namespace zen::test
 		EXPECT_EQ(delta & 0x10u, 0x10u); // +X 側は lod1 に覆われる
 		EXPECT_EQ(delta & 0x1u, 0u);     // -X 側は同 LOD
 		EXPECT_EQ(delta & 0x100u, 0u);   // -Z は未被覆(root 外)= 吸着なし
+	}
+
+	TEST(OceanCut, CornerLodDeltaSeesDiagonalCoarserNodes)
+	{
+		// 角の LOD 差 = 角を共有するノードのうち最も粗いものとの差(0..2)。辺だけを見ると、斜めにだけ接する粗いノードとの
+		// 角 1 点を取りこぼす(restricted quadtree は 4 隣接しか制約しないので斜めは 2 段粗くなり得る)。
+		OceanCutParams params{};
+		params.lodCount = 4;
+		params.maxNodes = 64;
+		// lod2 (0,0) を lod1 に割り、その (1,1) を lod0 (2..3, 2..3) に割る。lod2 (1,0) と (0,1) は lod1 に割り、
+		// lod2 (1,1) は残す = lod0 (3,3) の +X+Z 角は斜めの lod2 (1,1) と共有(2 段粗い)。
+		std::vector<OceanNodeKey> cut{
+			{ 0, 2, 2 }, { 0, 3, 2 }, { 0, 2, 3 }, { 0, 3, 3 },
+			{ 1, 0, 0 }, { 1, 1, 0 }, { 1, 0, 1 },
+			{ 1, 2, 0 }, { 1, 3, 0 }, { 1, 2, 1 }, { 1, 3, 1 },
+			{ 1, 0, 2 }, { 1, 1, 2 }, { 1, 0, 3 }, { 1, 1, 3 },
+			{ 2, 1, 1 } };
+		std::sort(cut.begin(), cut.end(), [](const OceanNodeKey& x, const OceanNodeKey& y) { return x.Packed() < y.Packed(); });
+		EXPECT_EQ(MaxNeighbourLodDelta(params, cut), 1u) << "手組み cut も辺の不変条件(ΔLOD ≤ 1)を満たす";
+		EXPECT_EQ(ComputeOceanEdgeLodDelta(params, cut, OceanNodeKey{ 0, 3, 3 }), 0x1010u);   // +X, +Z が lod1
+		// 角 nibble: (-X,-Z) @0 / (+X,-Z) @4 / (-X,+Z) @8 / (+X,+Z) @12。
+		EXPECT_EQ(ComputeOceanCornerLodDelta(params, cut, OceanNodeKey{ 0, 3, 3 }), 0x2110u); // +X+Z は斜め lod2
+		EXPECT_EQ(ComputeOceanCornerLodDelta(params, cut, OceanNodeKey{ 0, 2, 2 }), 0x0111u); // 外側 3 角は lod1
+		EXPECT_EQ(ComputeOceanCornerLodDelta(params, cut, OceanNodeKey{ 2, 1, 1 }), 0u);      // 最粗 = 差なし
 	}
 }

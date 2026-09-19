@@ -17,6 +17,9 @@ namespace ZenEditor.App.Views
     /// </summary>
     public partial class ViewportView : UserControl
     {
+        /// <summary>ビューポートの入力スコープ名(keymap の When が参照する)。</summary>
+        public const string ViewportScopeName = "Viewport";
+
         public ViewportView()
         {
             InitializeComponent();
@@ -32,8 +35,12 @@ namespace ZenEditor.App.Views
                 new(this.FindControl<SceneViewportPaneView>("PaneBottomLeftView"), 2, 2, 0),
                 new(this.FindControl<SceneViewportPaneView>("PaneBottomRightView"), 3, 2, 2),
             };
-            // ドロップ成立時に Focus() で受け取れるように(既定の UserControl はフォーカス不可)。
+            // ドロップ成立時とピック時に Focus() で受け取れるように(既定の UserControl はフォーカス不可)。
             Focusable = true;
+            // 入力スコープ名。埋め込みネイティブ窓をクリックしても Avalonia のフォーカスは動かないので、
+            // ピック経路(SelectionSyncContribution)がここへフォーカスを寄せる。名前を付けておくことで
+            // 「focusedPanel が空」という不在条件に頼らず、ビューポート向けの割り当てを宣言で書ける。
+            ZenEditor.UI.InputScope.SetName(this, ViewportScopeName);
             DataContextChanged += (_, _) =>
             {
                 if (_viewModel != null)

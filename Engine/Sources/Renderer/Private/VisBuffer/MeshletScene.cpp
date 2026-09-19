@@ -1,6 +1,7 @@
 #include "MeshletScene.h"
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Logging/Log.h>
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -11,6 +12,8 @@ namespace zen
 {
 	namespace
 	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMeshletScene, Info, All);
+
 		// 列(基底ベクトル)の長さの最小/最大。最大値が球半径の保守的なワールド換算になる。
 		void ColumnScaleRange(const float model[16], float& outMin, float& outMax)
 		{
@@ -237,7 +240,7 @@ namespace zen
 		queues.dirty.clear();
 		for (const uint32_t slot : movedSlots)
 		{
-			if (slot < _slotMeta.size() && _slotMeta[slot].live)
+			if (slot < _slotMeta.size() && _slotMeta[slot].live && !_slotMeta[slot].gpuRange)
 			{
 				applyHandle(std::bit_cast<MeshHandle>(_slotMeta[slot].handleRaw));
 			}
@@ -254,6 +257,21 @@ namespace zen
 			return range;
 		}
 		const uint32_t reservation{ ComputeReservation(mesh) };
+		// 予約容量は 64bit で数える(焼き込み配置は 1 レコード = LOD0 全メッシュレットを予約するため、
+		// count × reservation が uint32 を容易に越える)。上限を越える範囲は丸ごと拒否する = 描かれないだけで、
+		// カリング系バッファ(capacity × 数バイト/ビュー)の確保失敗やカウンタの桁あふれには至らない。
+		const uint64_t requested{ static_cast<uint64_t>(reservation) * count };
+		if (_reservedMeshletTotal + requested > kMaxVisibleMeshletCapacity)
+		{
+			if (!_capacityWarned)
+			{
+				_capacityWarned = true;
+				ZEN_LOG(LogMeshletScene, Warning,
+					u8"[MeshletScene] GPU 直書き範囲を拒否: 予約 {Requested}(= {Count} × {Reservation})で上限 {Limit} を超える(現在 {Total})",
+					requested, count, reservation, kMaxVisibleMeshletCapacity, _reservedMeshletTotal);
+			}
+			return range;
+		}
 		size_t slotCountSize{ slotMaterials.size() };
 		for (const SubMesh& subMesh : mesh.SubMeshes())
 		{
@@ -271,12 +289,14 @@ namespace zen
 			_slots.Set(slotTableOffset + i, SlotGpu{
 				.paramOffset = binding.paramOffset,
 				.bucketIndex = AcquireBucket(binding.resolvePipeline,
-					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided),
+					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided,
+					PackBucketMaterialInfo(binding.shaderCostDwords, binding.rtDefaultMaterialLayout)),
 			});
 		}
 
-		// 連続スロットは末尾へ追記(CPU の個別スロットと同じ配列。gpuRange=true の SlotMeta で CPU 再利用から守る)。
-		const uint32_t baseSlot{ static_cast<uint32_t>(_slotMeta.size()) };
+		// 連続スロットは空きブロック表から first-fit で取る(無ければ末尾追記)。CPU の個別スロットと同じ配列・同じ台帳
+		// なので同じ slot を二重に配らない。再利用ブロックもメタ/レコードをここで全て初期化し直す。
+		const uint32_t baseSlot{ AllocateSlotBlock(count) };
 		for (uint32_t i = 0; i < count; ++i)
 		{
 			SlotMeta meta{};
@@ -285,11 +305,11 @@ namespace zen
 			meta.reservation = reservation;
 			meta.slotTableOffset = slotTableOffset;
 			meta.slotTableCount = (i == 0) ? slotCount : 0u; // 解放時のテーブル返却は先頭だけが担う
-			_slotMeta.push_back(meta);
+			_slotMeta[baseSlot + i] = meta;
 			_instances.Set(baseSlot + i, MeshletInstanceGpu{});
 			_prevTransforms.Set(baseSlot + i, MeshletInstancePrevGpu{});
 		}
-		_visibleMeshletCapacity += reservation * count;
+		AddReservation(requested);
 
 		range.baseSlot = baseSlot;
 		range.count = count;
@@ -325,9 +345,14 @@ namespace zen
 		{
 			return;
 		}
-		// スロットテーブル(先頭が持つ)を返却: バケット参照を戻し番兵化、範囲を空きへ。
+		// 二重解放の保険: 先頭が「この範囲の生存メンバ」でなければ何もしない(解放済みブロックが別の範囲/CPU
+		// インスタンスへ再利用されている場合に、他人のスロットを消さない)。
 		const SlotMeta& first{ _slotMeta[range.baseSlot] };
-		if (first.gpuRange && first.live)
+		if (!first.gpuRange || !first.live || first.slotTableOffset != range.slotTableOffset || first.slotTableCount == 0)
+		{
+			return;
+		}
+		// スロットテーブル(先頭が持つ)を返却: バケット参照を戻し番兵化、範囲を空きへ。
 		{
 			for (uint32_t i = 0; i < first.slotTableCount; ++i)
 			{
@@ -340,19 +365,110 @@ namespace zen
 			}
 			_freeSlotTableRanges.push_back(SlotTableRange{ first.slotTableOffset, first.slotTableCount });
 		}
+		// メンバを空きへ(全ゼロレコード = totalMeshletCount 0 で CsInstanceCull が素通り)。空きブロック表への返却は
+		// 全メンバを無効化した後にまとめて行う(返却は末尾縮小で _slotMeta を縮め得るため、走査中に返さない)。
+		uint32_t runStart{ 0 };
+		uint32_t runCount{ 0 };
+		std::vector<SlotBlock> freedRuns{};
 		for (uint32_t i = 0; i < range.count; ++i)
 		{
 			const uint32_t slot{ range.baseSlot + i };
 			SlotMeta& meta{ _slotMeta[slot] };
-			if (!meta.gpuRange || !meta.live)
+			if (!meta.gpuRange || !meta.live || meta.slotTableOffset != range.slotTableOffset)
 			{
+				if (runCount > 0)
+				{
+					freedRuns.push_back(SlotBlock{ runStart, runCount });
+					runCount = 0;
+				}
 				continue; // 二重解放/範囲外の保険
 			}
-			_visibleMeshletCapacity -= meta.reservation;
+			_reservedMeshletTotal -= (std::min)(_reservedMeshletTotal, static_cast<uint64_t>(meta.reservation));
 			meta = SlotMeta{};
 			_instances.Set(slot, MeshletInstanceGpu{});
 			_prevTransforms.Set(slot, MeshletInstancePrevGpu{});
-			_freeSlots.push_back(slot); // 以後は CPU インスタンスが個別に再利用する
+			if (runCount == 0)
+			{
+				runStart = slot;
+			}
+			++runCount;
+		}
+		if (runCount > 0)
+		{
+			freedRuns.push_back(SlotBlock{ runStart, runCount });
+		}
+		for (const SlotBlock& run : freedRuns)
+		{
+			ReturnSlotBlock(run.offset, run.count);
+		}
+	}
+
+	uint32_t MeshletScene::AllocateSlotBlock(const uint32_t count)
+	{
+		// first-fit(offset 昇順なので低い index から埋まる = 到着順の関数で決定的)。
+		for (size_t i = 0; i < _freeSlotBlocks.size(); ++i)
+		{
+			SlotBlock& block{ _freeSlotBlocks[i] };
+			if (block.count >= count)
+			{
+				const uint32_t offset{ block.offset };
+				block.offset += count;
+				block.count -= count;
+				if (block.count == 0)
+				{
+					_freeSlotBlocks.erase(_freeSlotBlocks.begin() + static_cast<std::ptrdiff_t>(i));
+				}
+				return offset;
+			}
+		}
+		// 末尾に接する空きブロックは ReturnSlotBlock が常に縮めて消すので、ここでは素直に末尾へ追記する。
+		const uint32_t offset{ static_cast<uint32_t>(_slotMeta.size()) };
+		_slotMeta.resize(static_cast<size_t>(offset) + count);
+		return offset;
+	}
+
+	void MeshletScene::ReturnSlotBlock(const uint32_t offset, const uint32_t count)
+	{
+		if (count == 0)
+		{
+			return;
+		}
+		const auto it{ std::lower_bound(_freeSlotBlocks.begin(), _freeSlotBlocks.end(), offset,
+			[](const SlotBlock& block, const uint32_t value) { return block.offset < value; }) };
+		const size_t index{ static_cast<size_t>(it - _freeSlotBlocks.begin()) };
+		_freeSlotBlocks.insert(it, SlotBlock{ offset, count });
+		// 後ろと合体
+		if (index + 1 < _freeSlotBlocks.size()
+			&& _freeSlotBlocks[index].offset + _freeSlotBlocks[index].count == _freeSlotBlocks[index + 1].offset)
+		{
+			_freeSlotBlocks[index].count += _freeSlotBlocks[index + 1].count;
+			_freeSlotBlocks.erase(_freeSlotBlocks.begin() + static_cast<std::ptrdiff_t>(index + 1));
+		}
+		// 前と合体
+		if (index > 0
+			&& _freeSlotBlocks[index - 1].offset + _freeSlotBlocks[index - 1].count == _freeSlotBlocks[index].offset)
+		{
+			_freeSlotBlocks[index - 1].count += _freeSlotBlocks[index].count;
+			_freeSlotBlocks.erase(_freeSlotBlocks.begin() + static_cast<std::ptrdiff_t>(index));
+		}
+		// 末尾に接したら台帳を縮める(レコード配列は high water のまま = 全ゼロの空きスロットとして残る)。
+		const SlotBlock last{ _freeSlotBlocks.back() };
+		if (static_cast<size_t>(last.offset) + last.count == _slotMeta.size())
+		{
+			_slotMeta.resize(last.offset);
+			_freeSlotBlocks.pop_back();
+		}
+	}
+
+	void MeshletScene::AddReservation(const uint64_t amount)
+	{
+		_reservedMeshletTotal += amount;
+		if (_reservedMeshletTotal > kMaxVisibleMeshletCapacity && !_capacityWarned)
+		{
+			_capacityWarned = true;
+			ZEN_LOG(LogMeshletScene, Warning,
+				u8"[MeshletScene] 予約メッシュレット数 {Total} が上限 {Limit} を超過(容量は上限で頭打ち・超過分は描かれない)",
+				_reservedMeshletTotal, kMaxVisibleMeshletCapacity);
 		}
 	}
 
@@ -423,22 +539,13 @@ namespace zen
 			{
 				// SetMesh でメッシュが変わった等 = 形状 realloc。スロット index 自体は再利用する
 				// (index 安定 = 深度タイ勝者もフレーム間安定)。
-				FreeSlot(slot);
-				_freeSlots.pop_back(); // FreeSlot が積んだ自分自身をすぐ取り直す
+				FreeSlot(slot, false); // 空きブロック表へ戻さず、この index のまま取り直す
 			}
 		}
 		if (slot == kInvalidSlot)
 		{
-			if (!_freeSlots.empty())
-			{
-				slot = _freeSlots.back();
-				_freeSlots.pop_back();
-			}
-			else
-			{
-				slot = static_cast<uint32_t>(_slotMeta.size());
-				_slotMeta.emplace_back();
-			}
+			slot = AllocateSlotBlock(1);
+			_slotMeta[slot] = SlotMeta{};
 			_handleToSlot[RawHandle(handle)] = slot;
 		}
 		SlotMeta& meta{ _slotMeta[slot] };
@@ -449,7 +556,8 @@ namespace zen
 			meta.slotTableOffset = AllocateSlotTable(slotCount);
 			meta.slotTableCount = slotCount;
 			meta.live = true;
-			_visibleMeshletCapacity += reservation;
+			meta.gpuRange = false;
+			AddReservation(reservation);
 		}
 		return slot;
 	}
@@ -474,12 +582,13 @@ namespace zen
 			_slots.Set(meta.slotTableOffset + i, SlotGpu{
 				.paramOffset = binding.paramOffset,
 				.bucketIndex = AcquireBucket(binding.resolvePipeline,
-					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided),
+					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided,
+					PackBucketMaterialInfo(binding.shaderCostDwords, binding.rtDefaultMaterialLayout)),
 			});
 		}
 	}
 
-	void MeshletScene::FreeSlot(const uint32_t slot)
+	void MeshletScene::FreeSlot(const uint32_t slot, const bool returnToFreeList)
 	{
 		SlotMeta& meta{ _slotMeta[slot] };
 		ZEN_CHECK(meta.live);
@@ -496,15 +605,18 @@ namespace zen
 			}
 		}
 		_freeSlotTableRanges.push_back(SlotTableRange{ meta.slotTableOffset, meta.slotTableCount });
-		_visibleMeshletCapacity -= meta.reservation;
+		_reservedMeshletTotal -= (std::min)(_reservedMeshletTotal, static_cast<uint64_t>(meta.reservation));
 		meta.live = false;
 		meta.reservation = 0;
 		meta.slotTableCount = 0;
-		_freeSlots.push_back(slot);
 		// **空きスロットは全ゼロレコード**(totalMeshletCount==0)。CsInstanceCull が最初にガードして
 		// 不可視マーカーを書く = 以降のパスから完全に見えない(garbage SRV を読まない)。
 		_instances.Set(slot, MeshletInstanceGpu{});
 		_prevTransforms.Set(slot, MeshletInstancePrevGpu{});
+		if (returnToFreeList)
+		{
+			ReturnSlotBlock(slot, 1); // 末尾縮小で _slotMeta が縮み得る = meta 参照はこれ以降使わない
+		}
 	}
 
 	uint32_t MeshletScene::AllocateSlotTable(const uint32_t count)
@@ -530,8 +642,8 @@ namespace zen
 		return offset;
 	}
 
-	uint32_t MeshletScene::AcquireBucket(
-		const rhi::PipelineHandle pipeline, const rhi::PipelineHandle maskedRasterPipeline, const bool twoSided)
+	uint32_t MeshletScene::AcquireBucket(const rhi::PipelineHandle pipeline,
+		const rhi::PipelineHandle maskedRasterPipeline, const bool twoSided, const uint32_t materialInfo)
 	{
 		// 生存バケットの一致 → 参照追加。バケット同一性は resolve PSO(= マテリアルソース)× 両面フラグで決まる
 		// (同一ソースで片面/両面が混在し得る = TwoSided はソースに焼かれない product フラグ)。
@@ -543,6 +655,7 @@ namespace zen
 			{
 				++_bucketRefCounts[i];
 				_maskedRasterBuckets[i] = maskedRasterPipeline;
+				_bucketMaterialInfo[i] = materialInfo; // 同一 PSO = 同一マテリアルソース = 同じ値で上書き
 				return static_cast<uint32_t>(i);
 			}
 		}
@@ -554,6 +667,7 @@ namespace zen
 				_resolveBuckets[i] = pipeline;
 				_maskedRasterBuckets[i] = maskedRasterPipeline;
 				_twoSidedBuckets[i] = twoSidedFlag;
+				_bucketMaterialInfo[i] = materialInfo;
 				_bucketRefCounts[i] = 1;
 				return static_cast<uint32_t>(i);
 			}
@@ -561,6 +675,7 @@ namespace zen
 		_resolveBuckets.push_back(pipeline);
 		_maskedRasterBuckets.push_back(maskedRasterPipeline);
 		_twoSidedBuckets.push_back(twoSidedFlag);
+		_bucketMaterialInfo.push_back(materialInfo);
 		_bucketRefCounts.push_back(1);
 		return static_cast<uint32_t>(_resolveBuckets.size() - 1);
 	}
@@ -578,6 +693,7 @@ namespace zen
 			_resolveBuckets[index] = rhi::PipelineHandle{};
 			_maskedRasterBuckets[index] = rhi::PipelineHandle{};
 			_twoSidedBuckets[index] = 0;
+			_bucketMaterialInfo[index] = 0;
 		}
 	}
 }

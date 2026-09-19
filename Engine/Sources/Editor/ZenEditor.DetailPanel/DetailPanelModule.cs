@@ -27,7 +27,8 @@ namespace ZenEditor.DetailPanel
                 sp.GetRequiredService<ILogService>()));
 
             // 詳細パネル共有のプロパティ編集子レジストリ。アセット参照ピッカーを差しておくことで、
-            // C++ reflection の ResourceRef(TResourcePtr<T>)/ C# の AssetId<T> フィールドがアセットピッカーになる。
+            // C++ reflection の ResourceRef(TResourcePtr<T> / TResourceId<T>)/ C# の HardAssetId<T> /
+            // SoftAssetId<T> フィールドがアセットピッカーになる。
             // DetailPanelViewModel は IPropertyEditorRegistry を DI 注入で受け取る(未登録なら自前生成にフォールバック)。
             services.AddSingleton<IPropertyEditorRegistry>(sp =>
             {

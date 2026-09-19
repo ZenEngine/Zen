@@ -7,7 +7,7 @@ namespace ZenManaged;
 ///
 /// ラッパー方針(fake null 禁止の継承): ラッパーは Entity ハンドル+TypeId だけを持つ thin class で、
 /// native オブジェクトの寿命は掴まない。コンポーネントが消えてもラッパーは安全なままで、
-/// 各プロパティアクセスが false/既定値に落ちるだけ。同一性は参照ではなく <see cref="Component.Id"/>
+/// 各プロパティアクセスが false/既定値に落ちるだけ。同一性は参照ではなく <see cref="Component.Handle"/>
 /// の値等価(GetComponent を 2 回呼ぶと別インスタンスが返る——キャッシュはしない)。
 /// </summary>
 internal static class NativeComponentRegistry

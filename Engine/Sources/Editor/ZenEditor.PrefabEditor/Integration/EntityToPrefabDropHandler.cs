@@ -5,6 +5,7 @@ using Avalonia.Input;
 using ZenEditor.ContentBrowser;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Prefab;
 using ZenEditor.Reflection.Entities;
 
@@ -31,7 +32,7 @@ namespace ZenEditor.PrefabEditor.Integration
 
         private readonly ISelectionService _selection;
         private readonly ISceneService _scene;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly AssetSerializer _serializer;
         private readonly IContentStore _content;
         private readonly EntityFactory _entities;
@@ -42,7 +43,7 @@ namespace ZenEditor.PrefabEditor.Integration
         public EntityToPrefabDropHandler(
             ISelectionService selection,
             ISceneService scene,
-            IUndoService undo,
+            IUndoRedo undo,
             AssetSerializer serializer,
             IContentStore content,
             EntityFactory entities,

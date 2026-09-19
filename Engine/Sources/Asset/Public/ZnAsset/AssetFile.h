@@ -4,9 +4,12 @@
 #include <ZnFileSystem/Archive.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Misc/AssetTypeId.h>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 /**
@@ -46,8 +49,9 @@ namespace zen
 		ExportMap = 8,
 		RegistryMeta = 9,
 		CustomVersions = 10,
-		// BulkIndex 行の宣言パス名表(C# 編集側のスロット束縛用。[count u32]+count×[len u16][UTF-8])。
-		// native は行番号直参照(product の vertexChunk 等)のままなので読まない=スキップで正しい。
+		// BulkIndex 行の宣言パス名表([count u32]+count×[len u16][UTF-8])。C# 編集側のスロット束縛用。
+		// C# は宣言パスの ordinal 順で bulk を並べる(位置は宣言順ではない)ので、source アセットを読む
+		// native cooker は AssetFileHeader::bulkNames で名前解決する(2026-09-15)。product の行番号直参照は不変。
 		BulkNames = 11,
 	};
 
@@ -64,7 +68,7 @@ namespace zen
 	struct AssetImportRow final
 	{
 		Guid guid{};
-		uint32_t expectedTypeId{ 0 };
+		AssetTypeId expectedTypeId{};
 		AssetRefKind kind{ AssetRefKind::Hard };
 		uint8_t pad[3]{};
 	};
@@ -74,7 +78,7 @@ namespace zen
 	struct AssetExportRow final
 	{
 		uint32_t subId{ 0 };
-		uint32_t typeId{ 0 };
+		AssetTypeId typeId{};
 		uint32_t outerSubId{ 0 };
 		uint32_t flags{ 0 };
 		uint64_t dataOffset{ 0 };
@@ -127,7 +131,7 @@ namespace zen
 		Guid assetGuid{};
 
 		/** payload のルート型(TypeInfo の TypeId)。 */
-		uint32_t assetTypeId{ 0 };
+		AssetTypeId assetTypeId{};
 
 		/** payload のスキーマバージョン(product パッケージでは ProductVersion)。 */
 		uint32_t schemaVersion{ 0 };
@@ -140,6 +144,18 @@ namespace zen
 		std::vector<AssetCustomVersionRow> customVersions{};
 		std::vector<std::byte> registryMeta{};
 		std::vector<BulkChunkRef> bulkChunks{};
+		/** bulkChunks と同数・同順の宣言パス(BulkNames セクション。無ければ空)。 */
+		std::vector<std::u8string> bulkNames{};
+
+		/** 宣言パス → bulk 行番号(無ければ SIZE_MAX)。 */
+		[[nodiscard]] size_t FindBulkChunk(std::u8string_view name) const noexcept
+		{
+			for (size_t i = 0; i < bulkNames.size(); ++i)
+			{
+				if (bulkNames[i] == name) return i;
+			}
+			return static_cast<size_t>(-1);
+		}
 
 		// 読み込み時のみ設定: Payload セクションのファイル内位置(本体は遅延読み)。
 		uint64_t payloadOffset{ 0 };

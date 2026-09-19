@@ -34,7 +34,7 @@ namespace ZenEditor.App.Config
         [DisplayName("Environment cubemap")]
         [Category("Environment")]
         [Description("環境(HDRI)に使う TextureCube アセット。未設定ならエンジン同梱の既定環境(またはプロジェクト最初の TextureCube)")]
-        public partial AssetId<TextureCubeAsset> CubeAsset { get; set; }
+        public partial SoftAssetId<TextureCubeAsset> CubeAsset { get; set; }
 
         [ObservableProperty]
         [DisplayName("Rotation (degrees)")]

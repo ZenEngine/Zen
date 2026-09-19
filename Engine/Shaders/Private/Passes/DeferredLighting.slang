@@ -62,14 +62,19 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
 
     const float depth = depthTex.Load(int3(pixel, 0)).x;
     const float4 baseColorSample = baseColorTex.Load(int3(pixel, 0));
-    const float3 baseColor = baseColorSample.rgb;
+    // ライティング内訳ビュー(30/31)はアルベドを中間グレーへ潰す。**背景(depth<=0)の早期 return より後**で
+    // 潰すと空まで灰色になるので、ここでは潰さず下のジオメトリ分岐に入ってから差し替える。
+    const uint debugLighting = gLightingConstants.debugLightingMode;
+    const bool neutralAlbedo = DebugLightingNeutralAlbedo(debugLighting);
+    float3 baseColor = baseColorSample.rgb;
 
     // サブサーフェス(肌): alpha ≤ 0.75 が肌画素(Subsurface.slang)。分離は UAV が供給されたときだけ
     // (プローブキャプチャ/r.SSS 0 は肌も通常ライティング = ぼかし無しの Lambert)。
+    // ニュートラルアルベドのビューでは肌/植生の特殊項も落とす(一様な面として光だけを見るため)。
     const bool sssSplit = gLightingConstants.sssDiffuseUavIndex != kInvalidResourceIndex;
-    const bool isSubsurface = sssSplit && IsSubsurfacePixel(baseColorSample.a);
+    const bool isSubsurface = sssSplit && !neutralAlbedo && IsSubsurfacePixel(baseColorSample.a);
     // 植生(Foliage.slang): alpha ∈ [0.5, 0.75] = 葉。透過量を復号し、各光源で背面光の透過項を足す。
-    const bool isFoliage = IsFoliagePixel(baseColorSample.a);
+    const bool isFoliage = !neutralAlbedo && IsFoliagePixel(baseColorSample.a);
     const float foliageTranslucency = isFoliage ? DecodeFoliageTranslucency(baseColorSample.a) : 0.0;
 
     // reverse-Z: 深度 0 = 遠平面 = ジオメトリ無し。背景はそのまま(クリア色)。
@@ -80,6 +85,12 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
             WriteSubsurfaceDiffuse(pixel, float3(0.0, 0.0, 0.0));
         }
         return float4(baseColor, 1.0);
+    }
+
+    // ここから先はジオメトリのある画素のみ。ニュートラルアルベド(30/31)を適用する。
+    if (neutralAlbedo)
+    {
+        baseColor = float3(0.18, 0.18, 0.18); // 18% 中間グレー(露出の基準面)
     }
 
     const float3 N = OctDecode(normalTex.Load(int3(pixel, 0)).xy);
@@ -104,8 +115,10 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     // ラフネスの下限(perceptual 0.045 ≈ alpha 0.002)。alpha=0 は D_GGX の上限クランプ値だけが残る
     // サブピクセルのスパイク(点光源で TAA が拾う火花)になるので、G-Buffer の値をここで丸める
     // (書き込み側は cook 産マテリアル DXIL なので読み側で統一する)。
-    const float roughness = max(rm.x, 0.045);
-    const float metallic = rm.y;
+    // Lighting Only(30)は鏡面ハイライトを消して完全拡散にする(光と影の分布だけが残る)。
+    // Detail Lighting(31)は粗さ/金属度を保つ = ニュートラル面に法線マップと鏡面が出る。
+    const float roughness = (debugLighting == kDebugLightingOnly) ? 1.0 : max(rm.x, 0.045);
+    const float metallic = (debugLighting == kDebugLightingOnly) ? 0.0 : rm.y;
 
     // 肌画素は拡散を lit から抜く(diffuseColor=0)。拡散放射照度は sssIrradiance に集めて UAV へ出し、
     // SSS パスがぼかしてからアルベド(baseColor×(1-metallic))を掛けて加算する。
@@ -222,8 +235,13 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     const float3 diffuseIbl = diffuseColor * ambientDiffuseIrradiance;
 
     // AO はディフューズ/スペキュラ両方へ乗算(スペキュラ遮蔽の高品質化=SO 項は将来)。
-    const float3 ambient = (diffuseIbl + specularIbl) * aoVisibility;
-    sssIrradiance += ambientDiffuseIrradiance * aoVisibility; // 肌: 環境拡散もぼかし対象(非肌では捨てる)
+    // Direct Only(32)は環境光の寄与をここで断つ(IBL / GI プローブ / SSR がまとめて落ちる)。
+    const bool dropIndirect = debugLighting == kDebugLightingDirectOnly;
+    const float3 ambient = dropIndirect ? float3(0.0, 0.0, 0.0) : (diffuseIbl + specularIbl) * aoVisibility;
+    if (!dropIndirect)
+    {
+        sssIrradiance += ambientDiffuseIrradiance * aoVisibility; // 肌: 環境拡散もぼかし対象(非肌では捨てる)
+    }
 
     float3 lit = ambient;
 
@@ -231,7 +249,10 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     // CSM は先頭ライト(=太陽)のみ。shadowCascadeCount==0 なら ComputeSunShadow が 1 を返し旧挙動。
     // viewDepth = ビュー距離(透視 = near/depth、正射影 = 線形)。カスケード選択に使う。
     const float shadowViewDepth = ShadowViewDistance(gLightingConstants, depth);
-    for (uint i = 0; i < gLightingConstants.directionalLightCount; ++i)
+    // Indirect Only(33)は直接光を 1 灯も足さない(環境光/GI/SSR だけが残る)。
+    const uint directionalCount = (debugLighting == kDebugLightingIndirectOnly)
+        ? 0u : gLightingConstants.directionalLightCount;
+    for (uint i = 0; i < directionalCount; ++i)
     {
         const GpuDirectionalLight light = LoadDirectionalLight(gLightingConstants.directionalLightBufferIndex, i);
         const float3 lightDir = normalize(-light.direction);
@@ -245,9 +266,12 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         }
         // 先頭ライト = 太陽は大気透過率を掛ける(2 灯目以降は補助光扱いでそのまま)。
         const float3 lightColor = (i == 0) ? light.color * gLightingConstants.sunTransmittance : light.color;
+        // 太陽円盤(角半径): 鏡面だけ代表方向 + エネルギー正規化(拡散/影は中心方向のまま。点/スポットの球面光源と同じ扱い)。
+        float sunSpecWiden;
+        const float3 sunSpecDir = DirectionalLightSpecularDir(N, viewDir, lightDir, light.angularRadius, sunSpecWiden);
         lit += AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
             lightColor * (light.intensity * shadow * cloudShadow), sssIrradiance,
-            float3(0.0, 0.0, 0.0), 0.0, energyCompensation);
+            sunSpecDir, sunSpecWiden, energyCompensation);
         // 葉の透過(背面光): 影は掛ける(太陽の CSM は葉単位の遮蔽を含む。透過は「日の当たる葉」だけが光る)。
         if (isFoliage)
         {
@@ -265,7 +289,11 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
 
     // ---- ローカルライト(ポイント+スポット)。useClusters=1 で froxel のライトリストのみ、0 で全ライトブルート。
     //      クラスタリストは bit31 で種別を区別する(立=スポット、無=ポイント)。 ----
-    if (gLightingConstants.useClusters != 0)
+    if (debugLighting == kDebugLightingIndirectOnly)
+    {
+        // 直接光なし(間接光のみ)。ローカルライトの走査も行わない。
+    }
+    else if (gLightingConstants.useClusters != 0)
     {
         const uint clusterIndex = ComputeClusterIndex(gLightingConstants, pixel, depth);
         DescriptorHandle<ByteAddressBuffer> cntHandle = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.clusterLightCountIndex;

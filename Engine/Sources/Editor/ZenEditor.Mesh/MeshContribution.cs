@@ -40,14 +40,18 @@ namespace ZenEditor.Mesh
                 Type = typeof(SkeletonAsset),
                 DisplayName = "Skeleton",
                 AccentColor = "#D06BC4",
-                // cook 不要: Fbx2Asset の出力(product blob)がそのままランタイム形式。
+                // source(C#: 編集プロパティ+bulk Joints 'ZSKA')→ cook(MeshCookHost)→ product。三態モデル。
+                Cooker = new SkeletonCooker(),
+                RuntimeUsesCookedOutput = true,
             });
             _types.RegisterType(new AssetTypeDescriptor
             {
                 Type = typeof(AnimClipAsset),
                 DisplayName = "Anim Clip",
                 AccentColor = "#E0559A",
-                // cook 不要: 同上(固定レートベイク済み。圧縮を入れる段で cooker を足す)。
+                // 同上(bulk Tracks 'ZANA')。ルートモーション抽出/将来の圧縮(ACL)はこのクッカー。
+                Cooker = new AnimClipCooker(_types),
+                RuntimeUsesCookedOutput = true,
             });
 
             // FBX import は Static/Skinned/Skeleton/Anim を per-node に出す(このドメインが所有)。

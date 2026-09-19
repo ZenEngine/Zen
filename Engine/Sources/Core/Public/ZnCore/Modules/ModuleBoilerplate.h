@@ -7,11 +7,12 @@
 // (ZEN_END_REFLECT の TypeRegistrar / ZEN_IMPLEMENT_MODULE の registrar 等)は黙って消える。
 // これを whole-archive でなく、UE と同じ「明示アンカーの参照」で防ぐ:
 //
-//  - 各モジュールは <Module>Module.cpp に ZEN_MODULE_BOILERPLATE(<プロジェクト名>) を 1 つ置く
-//    (ZEN_IMPLEMENT_MODULE を使うモジュールには自動で含まれる)。
+//  - 各モジュールは <Module>Module.cpp に ZEN_IMPLEMENT_MODULE(<IModule 実装>, <プロジェクト名>) を、
+//    EXE は Main.cpp に ZEN_IMPLEMENT_APPLICATION(<プロジェクト名>) を 1 つ置く(ModuleManager.h)。
+//    アンカーはその中に含まれる。ここのマクロを直接書くのは ZEN_IMPLEMENT_MODULE_BEGIN/END の連鎖用だけ。
 //  - Sharpmake(Zen.CommonProject.PostLink)が、そのモジュールを static lib としてリンクする
-//    バイナリ(EXE/DLL)ごとに /INCLUDE:ZenModuleAnchor_<プロジェクト名> を発行し、アンカーの
-//    TU をリンカに必ず取り込ませる(UE が UELinkerFixups.cpp 生成で行うことのリンカフラグ版)。
+//    バイナリ(EXE/DLL)ごと、およびバイナリ自身に /INCLUDE:ZenModuleAnchor_<プロジェクト名> を発行し、
+//    アンカーの TU をリンカに必ず取り込ませる(UE が UELinkerFixups.cpp 生成で行うことのリンカフラグ版)。
 //  - 自己登録がアンカー TU 以外にもあるモジュールは、その TU 末尾に ZEN_STATIC_REGISTRATION_TU
 //    を置き、ZEN_MODULE_BOILERPLATE_BEGIN/ZEN_PULL_TU/END で連鎖参照する
 //    (UE の gen.cpp ごとの EmptyLinkFunctionForGeneratedCode 相当。

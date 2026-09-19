@@ -43,10 +43,16 @@ namespace ZenEditor.Core.Assets
     /// (FBX のノード分割のように 1 ソース→複数アセットを自然に表せる)。ドライバはディレクトリ内の生成物を
     /// すべて対象フォルダへ採用する。成否は exit code + 生成物の有無で判定する。
     /// </summary>
+    /// <remarks>
+    /// <paramref name="InProcessRun"/> が非 null なら exe は起動せず、ドライバがそれをスレッドプール上で呼ぶ
+    /// (native DLL への P/Invoke 等。<paramref name="OutputDirectory"/> へ書く契約は同じ)。**スレッドセーフであること**:
+    /// 複数ファイルのインポートは並列に走る。ログはドライバが読まない(失敗理由は戻り値に載せる)。
+    /// </remarks>
     public sealed record ExternalImportCommand(
         string ExecutablePath,
         IReadOnlyList<string> Arguments,
         string WorkingDirectory,
         string OutputDirectory,
-        TimeSpan? Timeout = null);
+        TimeSpan? Timeout = null,
+        Func<AssetImportResult>? InProcessRun = null);
 }

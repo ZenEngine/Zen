@@ -1,5 +1,4 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Containers/Span.h>
@@ -21,10 +20,7 @@ namespace zen
 	class ResPrefab : public Resource
 	{
 	public:
-		/** wire 型 ID(.znasset ヘッダ assetTypeId)。'PRFB'。C# の [AssetType(0x50524642)] と一致。 */
-		static constexpr uint32_t kTypeId{ kPrefabAssetTypeId };
-
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
+		ZN_ASSET_TYPE(u8"Zen.Prefab");
 
 		/** cooked product(`PrefabProduct` blob)を開いて保持する(エンティティ列は blob 内 view)。 */
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;

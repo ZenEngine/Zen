@@ -21,7 +21,7 @@ namespace
 	struct FieldAccessWorld final
 	{
 		World world{};
-		EntityId id{};
+		EntityHandle id{};
 		Entity* entity{ nullptr };
 
 		FieldAccessWorld()
@@ -122,7 +122,7 @@ TEST(ComponentFieldAccessTest, AssetRefRoundTripViaDedicatedPath)
 	Guid readBack{};
 	EXPECT_TRUE(ReadComponentAssetRef(fixture.world, fixture.id, typeId, fieldId, readBack));
 	EXPECT_EQ(readBack, guid);
-	EXPECT_EQ(fixture.entity->FindComponentByType<StaticMeshComponent>()->Mesh().AssetId(), guid);
+	EXPECT_EQ(fixture.entity->FindComponentByType<StaticMeshComponent>()->Mesh().GetResourceId(), guid);
 }
 
 TEST(ComponentFieldAccessTest, RejectsInvalidInputsDeterministically)
@@ -143,7 +143,7 @@ TEST(ComponentFieldAccessTest, RejectsInvalidInputsDeterministically)
 	// 不在型は false(Transform は RequireComponent の自動追加で存在するため AnimationComponent で見る)。
 	EXPECT_FALSE(HasComponentByTypeId(fixture.world, fixture.id,
 		TypeIdOf(AnimationComponent::StaticTypeInfo())));
-	EXPECT_FALSE(HasComponentByTypeId(fixture.world, EntityId{}, typeId));
+	EXPECT_FALSE(HasComponentByTypeId(fixture.world, EntityHandle{}, typeId));
 
 	// 動的配列(Vector kind)フィールドは汎用転送不可。
 	fixture.entity->AddComponent(new StaticMeshComponent());

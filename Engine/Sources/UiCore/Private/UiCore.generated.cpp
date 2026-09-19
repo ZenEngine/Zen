@@ -162,14 +162,20 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiButton)
 	ZEN_REFLECT_SUPER(UiOverlay)
 	ZEN_REFLECT_FIELD(_normalColor)
+	ZEN_REFLECT_FIELD_SETTER(_normalColor, SetNormalColor)
 	ZEN_REFLECT_FIELD(_hoveredColor)
+	ZEN_REFLECT_FIELD_SETTER(_hoveredColor, SetHoveredColor)
 	ZEN_REFLECT_FIELD(_pressedColor)
+	ZEN_REFLECT_FIELD_SETTER(_pressedColor, SetPressedColor)
 	ZEN_REFLECT_FIELD(_disabledColor)
 	ZEN_REFLECT_FIELD(_focusBorderColor)
 	ZEN_REFLECT_FIELD(_shadow)
 	ZEN_REFLECT_FIELD(_cornerRadius)
+	ZEN_REFLECT_FIELD_SETTER(_cornerRadius, SetCornerRadius)
 	ZEN_REFLECT_FIELD(_hoverScale)
+	ZEN_REFLECT_FIELD_SETTER(_hoverScale, SetHoverScale)
 	ZEN_REFLECT_FIELD(_pressedScale)
+	ZEN_REFLECT_FIELD_SETTER(_pressedScale, SetPressedScale)
 ZEN_END_REFLECT(UiButton)
 }
 }
@@ -191,6 +197,7 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiCheckBox)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_checked)
+	ZEN_REFLECT_FIELD_SETTER(_checked, SetChecked)
 ZEN_END_REFLECT(UiCheckBox)
 }
 }
@@ -222,8 +229,11 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiImage)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_tint)
+	ZEN_REFLECT_FIELD_SETTER(_tint, SetTint)
 	ZEN_REFLECT_FIELD(_nineSlice)
+	ZEN_REFLECT_FIELD_SETTER(_nineSlice, SetNineSlice)
 	ZEN_REFLECT_FIELD(_cornerRadius)
+	ZEN_REFLECT_FIELD_SETTER(_cornerRadius, SetCornerRadius)
 	ZEN_REFLECT_FIELD(_gradientStart)
 	ZEN_REFLECT_FIELD(_gradientEnd)
 	ZEN_REFLECT_FIELD(_gradientVertical)
@@ -256,8 +266,11 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiGrid)
 	ZEN_REFLECT_SUPER(UiPanel)
 	ZEN_REFLECT_FIELD(_rows)
+	ZEN_REFLECT_FIELD_SETTER(_rows, SetRows)
 	ZEN_REFLECT_FIELD(_columns)
+	ZEN_REFLECT_FIELD_SETTER(_columns, SetColumns)
 	ZEN_REFLECT_FIELD(_spacing)
+	ZEN_REFLECT_FIELD_SETTER(_spacing, SetSpacing)
 ZEN_END_REFLECT(UiGrid)
 }
 }
@@ -269,6 +282,7 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiDockPanel)
 	ZEN_REFLECT_SUPER(UiPanel)
 	ZEN_REFLECT_FIELD(_lastChildFill)
+	ZEN_REFLECT_FIELD_SETTER(_lastChildFill, SetLastChildFill)
 ZEN_END_REFLECT(UiDockPanel)
 }
 }
@@ -280,7 +294,9 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiWrapPanel)
 	ZEN_REFLECT_SUPER(UiPanel)
 	ZEN_REFLECT_FIELD(_direction)
+	ZEN_REFLECT_FIELD_SETTER(_direction, SetDirection)
 	ZEN_REFLECT_FIELD(_spacing)
+	ZEN_REFLECT_FIELD_SETTER(_spacing, SetSpacing)
 ZEN_END_REFLECT(UiWrapPanel)
 }
 }
@@ -312,7 +328,9 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiMenuItem)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_checkable)
+	ZEN_REFLECT_FIELD_SETTER(_checkable, SetCheckable)
 	ZEN_REFLECT_FIELD(_checked)
+	ZEN_REFLECT_FIELD_SETTER(_checked, SetChecked)
 ZEN_END_REFLECT(UiMenuItem)
 }
 }
@@ -404,6 +422,7 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiToolTip)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_text)
+	ZEN_REFLECT_FIELD_SETTER(_text, SetText)
 ZEN_END_REFLECT(UiToolTip)
 }
 }
@@ -415,8 +434,11 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiProgressBar)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_fillColor)
+	ZEN_REFLECT_FIELD_SETTER(_fillColor, SetFillColor)
 	ZEN_REFLECT_FIELD(_backgroundColor)
+	ZEN_REFLECT_FIELD_SETTER(_backgroundColor, SetBackgroundColor)
 	ZEN_REFLECT_FIELD(_cornerRadius)
+	ZEN_REFLECT_FIELD_SETTER(_cornerRadius, SetCornerRadius)
 ZEN_END_REFLECT(UiProgressBar)
 }
 }
@@ -428,6 +450,7 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiScrollBar)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_orientation)
+	ZEN_REFLECT_FIELD_SETTER(_orientation, SetOrientation)
 ZEN_END_REFLECT(UiScrollBar)
 }
 }
@@ -439,6 +462,7 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiScrollBox)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_wheelStep)
+	ZEN_REFLECT_FIELD_SETTER(_wheelStep, SetWheelStep)
 ZEN_END_REFLECT(UiScrollBox)
 }
 }
@@ -460,7 +484,9 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiSlider)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_value)
+	ZEN_REFLECT_FIELD_SETTER(_value, SetValue)
 	ZEN_REFLECT_FIELD(_navStep)
+	ZEN_REFLECT_FIELD_SETTER(_navStep, SetNavStep)
 ZEN_END_REFLECT(UiSlider)
 }
 }
@@ -472,7 +498,9 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiSplitter)
 	ZEN_REFLECT_SUPER(UiPanel)
 	ZEN_REFLECT_FIELD(_orientation)
+	ZEN_REFLECT_FIELD_SETTER(_orientation, SetOrientation)
 	ZEN_REFLECT_FIELD(_firstLength)
+	ZEN_REFLECT_FIELD_SETTER(_firstLength, SetFirstLength)
 	ZEN_REFLECT_FIELD(_minFirst)
 	ZEN_REFLECT_FIELD(_minSecond)
 ZEN_END_REFLECT(UiSplitter)
@@ -486,7 +514,9 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiStackPanel)
 	ZEN_REFLECT_SUPER(UiPanel)
 	ZEN_REFLECT_FIELD(_direction)
+	ZEN_REFLECT_FIELD_SETTER(_direction, SetDirection)
 	ZEN_REFLECT_FIELD(_spacing)
+	ZEN_REFLECT_FIELD_SETTER(_spacing, SetSpacing)
 ZEN_END_REFLECT(UiStackPanel)
 }
 }
@@ -498,6 +528,7 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiTabHeader)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_closable)
+	ZEN_REFLECT_FIELD_SETTER(_closable, SetClosable)
 ZEN_END_REFLECT(UiTabHeader)
 }
 }
@@ -529,8 +560,10 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiTextBlock)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_text)
+	ZEN_REFLECT_FIELD_SETTER(_text, SetText)
 	ZEN_REFLECT_FIELD(_font)
 	ZEN_REFLECT_FIELD(_color)
+	ZEN_REFLECT_FIELD_SETTER(_color, SetColor)
 ZEN_END_REFLECT(UiTextBlock)
 }
 }
@@ -542,8 +575,11 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiTextBox)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_placeholder)
+	ZEN_REFLECT_FIELD_SETTER(_placeholder, SetPlaceholder)
 	ZEN_REFLECT_FIELD(_multiLine)
+	ZEN_REFLECT_FIELD_SETTER(_multiLine, SetMultiLine)
 	ZEN_REFLECT_FIELD(_readOnly)
+	ZEN_REFLECT_FIELD_SETTER(_readOnly, SetReadOnly)
 ZEN_END_REFLECT(UiTextBox)
 }
 }
@@ -565,6 +601,7 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiTreeView)
 	ZEN_REFLECT_SUPER(UiListView)
 	ZEN_REFLECT_FIELD(_indent)
+	ZEN_REFLECT_FIELD_SETTER(_indent, SetIndent)
 ZEN_END_REFLECT(UiTreeView)
 }
 }
@@ -595,14 +632,22 @@ namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiWidget)
 	ZEN_REFLECT_FIELD(_semanticRole)
+	ZEN_REFLECT_FIELD_SETTER(_semanticRole, SetSemanticRole)
 	ZEN_REFLECT_FIELD(_semanticName)
+	ZEN_REFLECT_FIELD_SETTER(_semanticName, SetSemanticName)
 	ZEN_REFLECT_FIELD(_toolTip)
+	ZEN_REFLECT_FIELD_SETTER(_toolTip, SetToolTip)
 	ZEN_REFLECT_FIELD(_layoutParams)
 	ZEN_REFLECT_FIELD(_preferredSize)
+	ZEN_REFLECT_FIELD_SETTER(_preferredSize, SetPreferredSize)
 	ZEN_REFLECT_FIELD(_visibility)
+	ZEN_REFLECT_FIELD_SETTER(_visibility, SetVisibility)
 	ZEN_REFLECT_FIELD(_enabled)
+	ZEN_REFLECT_FIELD_SETTER(_enabled, SetEnabled)
 	ZEN_REFLECT_FIELD(_focusable)
+	ZEN_REFLECT_FIELD_SETTER(_focusable, SetFocusable)
 	ZEN_REFLECT_FIELD(_renderPivot)
+	ZEN_REFLECT_FIELD_SETTER(_renderPivot, SetRenderPivot)
 ZEN_END_REFLECT(UiWidget)
 }
 }

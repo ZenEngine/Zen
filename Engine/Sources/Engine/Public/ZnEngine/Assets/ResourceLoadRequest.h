@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstdint>
@@ -105,7 +105,7 @@ namespace zen
 		LoadPolicy _policy{ LoadPolicy::WithHardDependencies };
 		uint32_t _totalCount{ 0 };                        // 直接要求件数
 		uint32_t _remaining{ 0 };                         // 未終端の件数(0 = complete)。遷移はゲームスレッドのみ
-		std::vector<std::pair<AssetId, ResourceState>> _failures{};
+		std::vector<std::pair<ResourceId, ResourceState>> _failures{};
 		std::vector<const Resource*> _pins{};             // 終端成功結果のピン(AddRef 済み。dtor で Release)
 		InplaceFunction<void()> _callback{};              // 完了時に 1 回(ゲームスレッド。固定容量=heap 無し)
 	};

@@ -107,7 +107,7 @@ namespace ZenEditor.Tests
             var tex = new TextureSampleNode
             {
                 ParameterName = "Albedo",
-                Texture = new AssetId<Texture2DAsset>(texId),
+                Texture = new HardAssetId<Texture2DAsset>(texId),
                 SamplerOverride = TextureSamplerOverride.Clamp,
             };
             graph.Add(tex);

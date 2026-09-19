@@ -7,9 +7,11 @@ namespace ZenEditor.Image
     /// PNG デコーダ。zlib 解凍は .NET 標準の <see cref="ZLibStream"/> を使うため、
     /// マネージドのみで外部コーデック依存なし(TgaDecoder と同じ方針)。
     ///
-    /// 対応: ビット深度 8(16bit は上位バイトへ切り詰め)、カラータイプ 0(gray)/2(RGB)/3(palette)/
-    ///       4(gray+alpha)/6(RGBA)、フィルタ 0-4、tRNS(パレット透過)。
-    /// 非対応: インターレース(Adam7)、1/2/4bit 深度。出力は常に RGBA8・左上原点。
+    /// 対応: ビット深度 8/16、カラータイプ 0(gray)/2(RGB)/3(palette)/4(gray+alpha)/6(RGBA)、
+    ///       フィルタ 0-4、tRNS(パレット透過)。
+    /// 非対応: インターレース(Adam7)、1/2/4bit 深度。
+    /// 出力は左上原点で、<b>元の深度とチャンネル数を保つ</b>(gray=G8/G16・16bit カラー=RGBA16・他=RGBA8)。
+    /// 8bit 4ch へ潰すのは cook の符号化時点。
     /// </summary>
     public static class PngDecoder
     {
@@ -148,8 +150,19 @@ namespace ZenEditor.Image
                 return false;
             }
 
+            // ---- 出力形式を決める(元の深度/チャンネル数を保つ)。 ----
+            // gray(0)は 1ch のまま G8/G16。gray+alpha(4)と RGB(2)/RGBA(6)は 4ch へ広げ、16bit なら RGBA16。
+            // palette(3)は 8bit RGBA 固定。8bit へ潰すのは cook の符号化時点。
+            TextureSourceFormat outFormat = colorType switch
+            {
+                0 => bitDepth == 16 ? TextureSourceFormat.G16 : TextureSourceFormat.G8,
+                3 => TextureSourceFormat.RGBA8,
+                _ => bitDepth == 16 ? TextureSourceFormat.RGBA16 : TextureSourceFormat.RGBA8,
+            };
+            int outBpp = TextureSourceFormatInfo.BytesPerPixel(outFormat);
+
             // ---- スキャンラインのフィルタを解く(0=None 1=Sub 2=Up 3=Average 4=Paeth)。 ----
-            byte[] pixels = new byte[width * height * 4];
+            byte[] pixels = new byte[width * height * outBpp];
             byte[] previous = new byte[stride];
             byte[] current = new byte[stride];
             for (int y = 0; y < height; ++y)
@@ -195,27 +208,33 @@ namespace ZenEditor.Image
                         return false;
                 }
 
-                // ---- RGBA8 へ変換(16bit は上位バイト採用)。 ----
-                int row = y * width * 4;
+                // ---- 出力形式へ書き出す。PNG のサンプルはビッグエンディアン、こちらはリトルエンディアン。 ----
+                int row = y * width * outBpp;
+                bool wide = bitDepth == 16;
                 for (int x = 0; x < width; ++x)
                 {
                     int src = x * bytesPerPixel;
-                    int dst = row + x * 4;
+                    int dst = row + x * outBpp;
                     switch (colorType)
                     {
-                        case 0: // grayscale
-                        {
-                            byte g = current[src];
-                            pixels[dst + 0] = g; pixels[dst + 1] = g; pixels[dst + 2] = g; pixels[dst + 3] = 255;
+                        case 0: // grayscale: 1ch のまま
+                            if (wide)
+                            {
+                                pixels[dst + 0] = current[src + 1];
+                                pixels[dst + 1] = current[src];
+                            }
+                            else
+                            {
+                                pixels[dst] = current[src];
+                            }
                             break;
-                        }
-                        case 2: // RGB
-                            pixels[dst + 0] = current[src];
-                            pixels[dst + 1] = current[src + bytesPerSample];
-                            pixels[dst + 2] = current[src + bytesPerSample * 2];
-                            pixels[dst + 3] = 255;
+                        case 2: // RGB → 4ch(A = 最大値)
+                            WriteSample(pixels, dst + 0 * (wide ? 2 : 1), current, src, wide);
+                            WriteSample(pixels, dst + 1 * (wide ? 2 : 1), current, src + bytesPerSample, wide);
+                            WriteSample(pixels, dst + 2 * (wide ? 2 : 1), current, src + bytesPerSample * 2, wide);
+                            WriteOpaque(pixels, dst + 3 * (wide ? 2 : 1), wide);
                             break;
-                        case 3: // palette
+                        case 3: // palette: 常に 8bit RGBA
                         {
                             int index = current[src];
                             int p = index * 3;
@@ -229,27 +248,56 @@ namespace ZenEditor.Image
                             pixels[dst + 3] = paletteAlpha != null && index < paletteAlpha.Length ? paletteAlpha[index] : (byte)255;
                             break;
                         }
-                        case 4: // gray + alpha
+                        case 4: // gray + alpha → 4ch(グレーを RGB へ複製)
                         {
-                            byte g = current[src];
-                            pixels[dst + 0] = g; pixels[dst + 1] = g; pixels[dst + 2] = g;
-                            pixels[dst + 3] = current[src + bytesPerSample];
+                            int step = wide ? 2 : 1;
+                            WriteSample(pixels, dst + 0 * step, current, src, wide);
+                            WriteSample(pixels, dst + 1 * step, current, src, wide);
+                            WriteSample(pixels, dst + 2 * step, current, src, wide);
+                            WriteSample(pixels, dst + 3 * step, current, src + bytesPerSample, wide);
                             break;
                         }
                         default: // 6: RGBA
-                            pixels[dst + 0] = current[src];
-                            pixels[dst + 1] = current[src + bytesPerSample];
-                            pixels[dst + 2] = current[src + bytesPerSample * 2];
-                            pixels[dst + 3] = current[src + bytesPerSample * 3];
+                        {
+                            int step = wide ? 2 : 1;
+                            for (int c = 0; c < 4; ++c)
+                            {
+                                WriteSample(pixels, dst + c * step, current, src + bytesPerSample * c, wide);
+                            }
                             break;
+                        }
                     }
                 }
 
                 (previous, current) = (current, previous);
             }
 
-            image = new DecodedImage { Width = width, Height = height, Pixels = pixels };
+            image = new DecodedImage { Width = width, Height = height, Pixels = pixels, Format = outFormat };
             return true;
+        }
+
+        /// <summary>1 サンプルを書く。16bit はビッグエンディアン → リトルエンディアンへ入れ替える。</summary>
+        private static void WriteSample(byte[] dst, int dstIndex, byte[] src, int srcIndex, bool wide)
+        {
+            if (wide)
+            {
+                dst[dstIndex] = src[srcIndex + 1];
+                dst[dstIndex + 1] = src[srcIndex];
+            }
+            else
+            {
+                dst[dstIndex] = src[srcIndex];
+            }
+        }
+
+        /// <summary>アルファ欠落時の不透明値(8bit = 255 / 16bit = 65535)。</summary>
+        private static void WriteOpaque(byte[] dst, int dstIndex, bool wide)
+        {
+            dst[dstIndex] = 0xFF;
+            if (wide)
+            {
+                dst[dstIndex + 1] = 0xFF;
+            }
         }
 
         private static int Paeth(int a, int b, int c)

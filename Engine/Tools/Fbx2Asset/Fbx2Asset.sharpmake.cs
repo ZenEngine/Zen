@@ -2,8 +2,9 @@ using Sharpmake;
 
 namespace Zen
 {
-    // FBX → MeshDescriptor → .znasset 変換ツール(ホスト exe)。
-    // FBX SDK 依存はここだけに隔離する(ZnMesh 本体は FBX 非依存)。
+    // FBX → geometry artifact / scene.json 変換の CLI(ホスト exe)。実体は Zen-Fbx2AssetHost.dll
+    // (Tools/Fbx2AssetHost)で、本 exe は引数解釈とログ出力だけの薄いラッパ。
+    // 手動変換・自己テスト(--selftest / --selftest-skin)・スクリプト用途に残す(エディタは DLL を直接呼ぶ)。
     [Sharpmake.Generate]
     public class Fbx2AssetProject : CommonProject
     {
@@ -23,16 +24,8 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]");
 
-            conf.AddPrivateDependency<MeshProject>(target);
-            conf.AddPrivateDependency<MeshCookProject>(target); // MeshDescriptor→RenderMesh + .znasset 書き出し
-            conf.AddPrivateDependency<FbxSdkProject>(target);
-            conf.AddPrivateDependency<CoreProject>(target);
-
-            // FBX 変換は重い。Debug でも本ツール自身のコード(FBX走査/溶接)は速度最適化する。
-            // CRT(/MTd)・イテレータデバッグ(IDL=2)は変えないので Debug のエンジン DLL/Lib とリンク互換。
-            conf.Options.Add(Sharpmake.Options.Vc.Compiler.Optimization.MaximizeSpeed);
-            conf.Options.Add(Sharpmake.Options.Vc.Compiler.Inline.AnySuitable);
-            conf.Options.Add(Sharpmake.Options.Vc.Compiler.Intrinsic.Enable);
+            conf.AddPrivateDependency<Fbx2AssetHostProject>(target); // Public/Fbx2AssetHost.h + import lib
+            conf.AddPrivateDependency<CoreProject>(target);          // メモリオーバーライド(全 EXE 必須)
         }
 
         public override void ConfigureWin64(Configuration conf, CommonTarget target)

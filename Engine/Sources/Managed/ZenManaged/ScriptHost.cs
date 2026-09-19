@@ -28,7 +28,7 @@ public static class ScriptHost
 {
     private sealed class ScriptRecord
     {
-        public required ulong EntityId { get; init; }
+        public required ulong EntityHandle { get; init; }
         public required string TypeName { get; init; }
         public Component? Instance { get; set; } // null = 型未解決(アセンブリ後着/リロード中)
         public byte[] Fields { get; set; } = [];
@@ -767,7 +767,7 @@ public static class ScriptHost
             }
         }
 
-        var record = new ScriptRecord { EntityId = entityId, TypeName = typeName, Fields = fields };
+        var record = new ScriptRecord { EntityHandle = entityId, TypeName = typeName, Fields = fields };
         records.Add(record);
         TryInstantiate(record); // 型未解決なら記録のみ(アセンブリ後着/リロードで解決)
     }
@@ -782,7 +782,7 @@ public static class ScriptHost
         try
         {
             Component instance = descriptor.Create();
-            instance.Entity = new Entity(record.EntityId);
+            instance.Entity = new Entity(record.EntityHandle);
             ApplyBlob(descriptor, instance, record.Fields);
             // [RequireComponent<T>] の解決(OnAddedToWorld の前=ライフサイクルから見て要求が先に存在する)。
             ResolveRequiredComponents(instance.Entity, descriptor);

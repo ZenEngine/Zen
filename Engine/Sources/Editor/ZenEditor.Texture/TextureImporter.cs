@@ -2,7 +2,14 @@ using ZenEditor.Image;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>画像ファイル(TGA/PNG/JPEG)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。</summary>
+    /// <summary>
+    /// 画像ファイル(TGA/PNG/JPEG)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。
+    /// <para>
+    /// ソースは<b>元ファイルの深度とチャンネル数を保つ</b>(16bit PNG は 16bit のまま、グレースケールは 1ch のまま)。
+    /// 8bit 4ch へ潰すのは cook の符号化時点。ここで潰すと 16bit ハイトマップや HDR が取り込みの時点で
+    /// 失われ、cook 側に BC4/BC6H を足しても届かなくなる。
+    /// </para>
+    /// </summary>
     public sealed class TextureImporter : AbstractAssetImporter
     {
         protected override IReadOnlyList<string> SupportedExtensions => [".tga", ".png", ".jpg", ".jpeg"];
@@ -13,7 +20,7 @@ namespace ZenEditor.Core.Assets
 
         public override AssetImportResult Import(AssetImportContext context)
         {
-            // import で元ファイルを 1 回デコードして正規化ピクセル(RGBA8)を保持。
+            // import で元ファイルを 1 回デコードしてソースピクセルを保持。
             // 元コンテナ(.tga)は保存しない。BC7/mip 等の重い派生は cook 側 native が source から生成する。
             byte[] fileBytes;
             try
@@ -48,7 +55,7 @@ namespace ZenEditor.Core.Assets
                 {
                     Width = image.Width,
                     Height = image.Height,
-                    Format = TextureSourceFormat.RGBA8,
+                    Format = image.Format,
                     Pixels = new AssetBulkData(image.Pixels),
                 },
             };
@@ -61,7 +68,9 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         private static bool LooksLikeNormalMap(DecodedImage image)
         {
-            byte[] px = image.Pixels;
+            // 判定は RGBA8 ビューで行う(16bit / グレースケールソースでも同じ式が使える)。
+            // グレースケールは R=G=B なので、下の「青が支配的」条件には決して当たらない。
+            byte[] px = image.ToRgba8();
             int pixelCount = px.Length / 4;
             if (pixelCount == 0)
             {

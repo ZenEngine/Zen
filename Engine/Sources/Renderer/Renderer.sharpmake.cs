@@ -30,6 +30,8 @@ namespace Zen
             conf.AddPrivateDependency<FileSystemProject>(target);
             // MeshFeature が znasset(RenderMeshData)を読み StaticMesh を生成する。
             conf.AddPrivateDependency<MeshCookProject>(target);
+            conf.AddPrivateDependency<TerrainCookProject>(target); // 編集セッションが cook と同じ純関数/定数(WorldDataBuild.h)を使う
+            conf.AddPublicDependency<PlacementCookProject>(target); // 配置 product / viability 命令列(PlacementFeature)
             // EditorIconFeature がアイコン PNG(Engine/Assets/Icons/Editor)を起動時デコードする。
             conf.AddPrivateDependency<ImageProject>(target);
 

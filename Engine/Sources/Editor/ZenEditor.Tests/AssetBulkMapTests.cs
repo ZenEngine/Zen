@@ -20,7 +20,7 @@ namespace ZenEditor.Tests
             [ZnProperty] public AssetBulkData? Pixels { get; set; }
         }
 
-        [AssetType(0x54534254u)] // 'TBST'(テスト専用)
+        [AssetType("Test.BulkSlots")]
         private sealed class MultiBulkAsset : Asset
         {
             [ZnProperty] public string Name { get; set; } = string.Empty;
@@ -32,10 +32,10 @@ namespace ZenEditor.Tests
 
         private sealed class FakeTypeRegistry : IAssetTypeRegistry
         {
-            private readonly Dictionary<uint, Type> _byWire = new();
-            public void Add(Type type) => _byWire[AssetTypeKey.Of(type)] = type;
+            private readonly Dictionary<AssetTypeId, Type> _byWire = new();
+            public void Add(Type type) => _byWire[AssetTypeId.Of(type)] = type;
 
-            public bool TryGetTypeByWireId(uint wireId, out Type? type)
+            public bool TryGetTypeByWireId(AssetTypeId wireId, out Type? type)
             {
                 bool ok = _byWire.TryGetValue(wireId, out Type? found);
                 type = found;
@@ -92,7 +92,7 @@ namespace ZenEditor.Tests
             }
         }
 
-        [AssetType(0x31534254u)] // 'TBS1'
+        [AssetType("Test.BulkSlots1")]
         private sealed class SingleBulkAsset : Asset
         {
             [ZnProperty] public AssetBulkData? Geometry { get; set; }
@@ -109,7 +109,7 @@ namespace ZenEditor.Tests
             var header = new AssetFileHeader
             {
                 AssetId = AssetId.New(),
-                AssetTypeId = AssetTypeKey.Of(typeof(SingleBulkAsset)),
+                AssetTypeId = AssetTypeId.Of(typeof(SingleBulkAsset)),
             };
             byte[] payload = new FieldTaggedSerializer().SerializeRuntime(new SingleBulkAsset());
             byte[] file = AssetFile.ToBytes(header, payload, new[] { new byte[] { 7, 7, 7 } });
@@ -127,7 +127,7 @@ namespace ZenEditor.Tests
             }
         }
 
-        [AssetType(0x33534254u)] // 'TBS3'
+        [AssetType("Test.BulkSlots3")]
         private sealed class ListBulkAsset : Asset
         {
             [ZnProperty] public AssetBulkData? Geometry { get; set; }
@@ -174,7 +174,7 @@ namespace ZenEditor.Tests
             }
         }
 
-        [AssetType(0x32534254u)] // 'TBS2'
+        [AssetType("Test.BulkSlots2")]
         private sealed class RenamedBulkAsset : Asset
         {
             [ZnProperty]
@@ -193,7 +193,7 @@ namespace ZenEditor.Tests
             var header = new AssetFileHeader
             {
                 AssetId = AssetId.New(),
-                AssetTypeId = AssetTypeKey.Of(typeof(RenamedBulkAsset)),
+                AssetTypeId = AssetTypeId.Of(typeof(RenamedBulkAsset)),
             };
             header.BulkNames.Add("Geometry");
             byte[] payload = new FieldTaggedSerializer().SerializeRuntime(new RenamedBulkAsset());

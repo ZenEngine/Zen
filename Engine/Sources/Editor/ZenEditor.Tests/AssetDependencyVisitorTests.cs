@@ -61,5 +61,52 @@ namespace ZenEditor.Tests
         {
             Assert.Empty(AssetDependencyVisitor.Visit(new MaterialLike()));
         }
+
+        private sealed class WithEditorOnly
+        {
+            [ZnProperty] public AssetId Runtime { get; set; }
+
+            [ZnProperty(EditorOnly = true)] public AssetId PreviewOnly { get; set; }
+
+            /// <summary>ネストの下も全部エディタ専用(印は伝播する)。</summary>
+            [ZnProperty(EditorOnly = true)] public NodeLike? PreviewNode { get; set; }
+
+            /// <summary>両方の面から到達できる Id は Hard が勝つ。</summary>
+            [ZnProperty] public List<AssetId> AlsoRuntime { get; set; } = new();
+        }
+
+        [Fact]
+        public void Visit_EditorOnlyProperty_YieldsEditorOnlyKind()
+        {
+            AssetId runtime = AssetId.New();
+            AssetId preview = AssetId.New();
+            AssetId nested = AssetId.New();
+
+            var asset = new WithEditorOnly
+            {
+                Runtime = runtime,
+                PreviewOnly = preview,
+                PreviewNode = new NodeLike { Texture = nested },
+            };
+
+            IReadOnlyList<AssetDependency> deps = AssetDependencyVisitor.Visit(asset);
+
+            Assert.Equal(AssetRefKind.Hard, deps.Single(d => d.Id == runtime).Kind);
+            Assert.Equal(AssetRefKind.EditorOnly, deps.Single(d => d.Id == preview).Kind);
+            Assert.Equal(AssetRefKind.EditorOnly, deps.Single(d => d.Id == nested).Kind);
+        }
+
+        [Fact]
+        public void Visit_ReachableBothWays_PrefersHard()
+        {
+            AssetId shared = AssetId.New();
+
+            // エディタ専用の面を先に歩いても、通常の面から到達できるなら Hard へ昇格する。
+            var asset = new WithEditorOnly { PreviewOnly = shared, AlsoRuntime = { shared } };
+
+            IReadOnlyList<AssetDependency> deps = AssetDependencyVisitor.Visit(asset);
+
+            Assert.Equal(AssetRefKind.Hard, Assert.Single(deps).Kind);
+        }
     }
 }

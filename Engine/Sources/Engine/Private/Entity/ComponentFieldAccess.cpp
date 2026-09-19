@@ -81,7 +81,7 @@ namespace zen
 
 		/** entity → 型 → コンポーネント → フィールドの解決(単一継承前提でオフセット直用)。 */
 		[[nodiscard]] ResolvedField ResolveField(
-			World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId)
+			World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId)
 		{
 			Entity* entity{ world.GetEntity(entityId) };
 			if (entity == nullptr)
@@ -108,7 +108,7 @@ namespace zen
 	}
 
 	ResolvedComponentField ResolveComponentField(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId)
 	{
 		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
 		if (resolved.component == nullptr)
@@ -120,10 +120,11 @@ namespace zen
 		result.offset = resolved.field->offset;
 		result.size = GetTransferSize(resolved.field->type);
 		result.kind = resolved.field->type.kind;
+		result.setterFn = resolved.field->setterFn;
 		return result;
 	}
 
-	bool HasComponentByTypeId(World& world, EntityId entityId, uint32_t componentTypeId)
+	bool HasComponentByTypeId(World& world, EntityHandle entityId, uint32_t componentTypeId)
 	{
 		Entity* entity{ world.GetEntity(entityId) };
 		if (entity == nullptr)
@@ -138,7 +139,7 @@ namespace zen
 		return FindComponentPolymorphic(*entity, *type) != nullptr;
 	}
 
-	uint32_t GetComponentTypeIds(World& world, EntityId entityId, uint32_t* outTypeIds, uint32_t capacity)
+	uint32_t GetComponentTypeIds(World& world, EntityHandle entityId, uint32_t* outTypeIds, uint32_t capacity)
 	{
 		Entity* entity{ world.GetEntity(entityId) };
 		if (entity == nullptr)
@@ -158,7 +159,7 @@ namespace zen
 	}
 
 	bool ReadComponentField(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize)
 	{
 		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
 		if (resolved.component == nullptr || outValue == nullptr)
@@ -175,7 +176,7 @@ namespace zen
 	}
 
 	bool WriteComponentField(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize)
 	{
 		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
 		if (resolved.component == nullptr || value == nullptr)
@@ -187,14 +188,22 @@ namespace zen
 		{
 			return false;
 		}
-		std::memcpy(resolved.ValuePtr(), value, size);
-		// セッターを通らない直書きなのでここでマークする(描画反映は binder の PreRender flush)。
+		if (resolved.field->setterFn != nullptr)
+		{
+			// 「正しい書き込み口」がある = 直書きでは飛ぶ副作用を持つ。ライブ書き込みなので通す。
+			resolved.field->setterFn(resolved.component, value);
+		}
+		else
+		{
+			std::memcpy(resolved.ValuePtr(), value, size);
+		}
+		// setter 内の MarkChanged と重複してもフレーム内 dedup(change tick)で 1 回に畳まれる。
 		resolved.component->MarkChanged();
 		return true;
 	}
 
 	bool ReadComponentAssetRef(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outAssetId)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outResourceId)
 	{
 		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
 		if (resolved.component == nullptr || resolved.field->type.kind != ReflectedKind::ResourceRef)
@@ -202,12 +211,12 @@ namespace zen
 			return false;
 		}
 		// TResourcePtr は identity の Guid を先頭メンバに置く契約(Resource.h)。読みはそこから 16B。
-		std::memcpy(&outAssetId, resolved.ValuePtr(), sizeof(Guid));
+		std::memcpy(&outResourceId, resolved.ValuePtr(), sizeof(Guid));
 		return true;
 	}
 
 	bool WriteComponentAssetRef(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId)
 	{
 		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
 		if (resolved.component == nullptr || resolved.field->type.kind != ReflectedKind::ResourceRef

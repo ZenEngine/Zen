@@ -107,6 +107,7 @@ namespace ZenEditor.App.ViewModels
             // ギズモ軸空間はメニュー / ツールバー / ビューポートの X キーの三経路(すべてサービスへ集約)。
             IsGizmoLocal = viewport.IsGizmoLocal;
             viewport.GizmoSpaceChanged += OnGizmoSpaceChanged;
+            viewport.TerrainBrushChanged += OnTerrainBrushChanged;
 
             // ギズモ操作モードはツールバー / ビューポートの Q/W/E/R キーの二経路(すべてサービスへ集約)。
             viewport.GizmoModeChanged += OnGizmoModeChanged;
@@ -132,17 +133,51 @@ namespace ZenEditor.App.ViewModels
         /// メニュー(Viewport → Show Grid)との共有経路(GridVisibilityChanged 購読)もそのまま効く。
         /// 開くたびに呼ばれる=チェック表示は常に最新。
         /// </summary>
-        public IReadOnlyList<SearchPaletteItem> BuildShowFlagItems() => new[]
+        public IReadOnlyList<SearchPaletteItem> BuildShowFlagItems()
+        {
+            List<SearchPaletteItem> items = new(BuildEditorShowFlagItems());
+            // 描画機能(per-view の RenderViewSettings.showFlags)。ポストプロセスとライティング機能を
+            // カテゴリ(Detail)で分けて 1 枚のパレットに並べる = 検索で直接引ける。
+            // r.* の CVar とは AND なので、CVar 側で切ってある機能はここを立てても出ない。
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
+            {
+                ViewportShowFlagInfo captured = info;
+                items.Add(new SearchPaletteItem
+                {
+                    DisplayName = captured.DisplayName,
+                    Detail = "ポストプロセス",
+                    GetIsChecked = () => _viewport.IsShown(captured.Flag),
+                    SetIsChecked = v => _viewport.SetShowFlag(captured.Flag, v),
+                });
+            }
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
+            {
+                ViewportShowFlagInfo captured = info;
+                items.Add(new SearchPaletteItem
+                {
+                    DisplayName = captured.DisplayName,
+                    Detail = "ライティング機能",
+                    GetIsChecked = () => _viewport.IsShown(captured.Flag),
+                    SetIsChecked = v => _viewport.SetShowFlag(captured.Flag, v),
+                });
+            }
+            return items;
+        }
+
+        /// <summary>エディタ描画物(グリッド/アイコン/デバッグ表示)のショーフラグ。</summary>
+        private IReadOnlyList<SearchPaletteItem> BuildEditorShowFlagItems() => new[]
         {
             new SearchPaletteItem
             {
                 DisplayName = "グリッド",
+                Detail = "エディタ",
                 GetIsChecked = () => IsGridVisible,
                 SetIsChecked = v => IsGridVisible = v,
             },
             new SearchPaletteItem
             {
                 DisplayName = "アイコン",
+                Detail = "エディタ",
                 GetIsChecked = () => IsEditorIconsVisible,
                 SetIsChecked = v => IsEditorIconsVisible = v,
             },
@@ -150,6 +185,7 @@ namespace ZenEditor.App.ViewModels
             new SearchPaletteItem
             {
                 DisplayName = "GI プローブ球",
+                Detail = "エディタ",
                 GetIsChecked = () => _viewport.IsGiProbesVisible,
                 SetIsChecked = v => _viewport.SetGiProbesVisible(v),
             },
@@ -157,6 +193,7 @@ namespace ZenEditor.App.ViewModels
             new SearchPaletteItem
             {
                 DisplayName = "オクルージョン赤塗り (MPH)",
+                Detail = "エディタ",
                 GetIsChecked = () => _viewport.IsOcclusionDebug,
                 SetIsChecked = v => _viewport.SetOcclusionDebug(v),
             },
@@ -165,6 +202,63 @@ namespace ZenEditor.App.ViewModels
         /// <summary>PIX の GPU フレームキャプチャ(gpu.capture)。--attachPIX 起動時のみ有効。</summary>
         [RelayCommand]
         private void CapturePix() => _viewport.CapturePixFrame();
+
+        /// <summary>地形の侵食ベイク(Procedural 層 "Erosion" へ書く。1 回 = Undo 1 段)。</summary>
+        [RelayCommand]
+        private void BakeTerrainErosion() => _viewport.BakeTerrainErosion();
+
+        // ---- 地形ブラシ(ツールバーのトグル + パラメータ。状態の真実は ViewportService.TerrainBrush)----
+
+        public bool IsTerrainBrushEnabled
+        {
+            get => _viewport.TerrainBrush.Enabled;
+            set => _viewport.SetTerrainBrushEnabled(value);
+        }
+        public bool IsBrushRaise => _viewport.TerrainBrush.Mode == 0;
+        public bool IsBrushLower => _viewport.TerrainBrush.Mode == 1;
+        public bool IsBrushFlatten => _viewport.TerrainBrush.Mode == 2;
+        public double BrushRadius
+        {
+            get => _viewport.TerrainBrush.Radius;
+            set => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Radius = (float)System.Math.Clamp(value, 0.25, 256.0) });
+        }
+        public double BrushStrength
+        {
+            get => _viewport.TerrainBrush.Strength;
+            set => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Strength = (float)System.Math.Clamp(value, 0.001, 50.0) });
+        }
+        public double BrushHardness
+        {
+            get => _viewport.TerrainBrush.Hardness;
+            set => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Hardness = (float)System.Math.Clamp(value, 0.0, 1.0) });
+        }
+        public double BrushTargetHeight
+        {
+            get => _viewport.TerrainBrush.TargetHeight;
+            set => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { TargetHeight = (float)value });
+        }
+
+        /// <summary>地形ブラシのモード(CommandParameter = 0 Raise / 1 Lower / 2 Flatten)。</summary>
+        [RelayCommand]
+        private void SetBrushMode(string? mode)
+        {
+            if (byte.TryParse(mode, out byte value))
+            {
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Mode = value });
+            }
+        }
+
+        private void OnTerrainBrushChanged() => Dispatcher.UIThread.Post(() =>
+        {
+            OnPropertyChanged(nameof(IsTerrainBrushEnabled));
+            OnPropertyChanged(nameof(IsBrushRaise));
+            OnPropertyChanged(nameof(IsBrushLower));
+            OnPropertyChanged(nameof(IsBrushFlatten));
+            OnPropertyChanged(nameof(BrushRadius));
+            OnPropertyChanged(nameof(BrushStrength));
+            OnPropertyChanged(nameof(BrushHardness));
+            OnPropertyChanged(nameof(BrushTargetHeight));
+        });
 
         /// <summary>ギズモ操作モードのツールバーボタン(CommandParameter = モード値の文字列)。</summary>
         [RelayCommand]
@@ -247,7 +341,7 @@ namespace ZenEditor.App.ViewModels
         /// </summary>
         public void UpdateAssetDrag(string? payload, double u, double v)
         {
-            IReadOnlyList<(AssetId Id, uint TypeId)> items =
+            IReadOnlyList<(AssetId Id, AssetTypeId TypeId)> items =
                 ZenEditor.Core.Services.AssetDragPayload.Decode(payload);
             if (items.Count == 0)
             {
@@ -267,7 +361,7 @@ namespace ZenEditor.App.ViewModels
         {
             ZenEditor.Core.Services.SpawnPlacement? placement = _viewport.LastPlacement;
             var spawned = new List<object>();
-            foreach ((AssetId id, uint typeId)
+            foreach ((AssetId id, AssetTypeId typeId)
                 in ZenEditor.Core.Services.AssetDragPayload.Decode(payload))
             {
                 foreach (ZenEditor.Core.Services.ISceneAssetSpawner spawner in _spawners)

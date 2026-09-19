@@ -3,6 +3,7 @@ using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Prefab;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -49,7 +50,7 @@ namespace ZenEditor.Tests
         {
             // ランタイムの ResPrefab::kTypeId('PRFB')と一致していないと、
             // ContentBrowser の振り分けもリソース型の解決も成立しない。
-            Assert.Equal(0x50524642u, AssetTypeKey.Of(typeof(PrefabAsset)));
+            Assert.Equal(AssetTypeId.Hash("Zen.Prefab"), AssetTypeId.Of(typeof(PrefabAsset)));
         }
 
         [Fact]
@@ -75,7 +76,7 @@ namespace ZenEditor.Tests
 
             // オーサリング: Prefab を作り、ルートに子エンティティを足す(編集は EntityDocument 経由)。
             var prefab = (PrefabAsset)new PrefabFactory(factory).Create(null);
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             var doc = new EntityDocument(prefab, undo);
             EntityId root = prefab.Entities.Single().Id;
 
@@ -93,7 +94,7 @@ namespace ZenEditor.Tests
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(prefab);
             var loaded = (PrefabAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(PrefabAsset));
             LevelPersistence.Hydrate(loaded, factory);
-            var reopened = new EntityDocument(loaded, new UndoService());
+            var reopened = new EntityDocument(loaded, new UndoRedoHistory());
 
             Entity loadedRoot = Assert.Single(loaded.Entities);
             Entity loadedChild = Assert.Single(loadedRoot.Children);

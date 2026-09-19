@@ -2,7 +2,7 @@
 #include <ZnEngine/CameraState.h>
 #include <ZnEngine/Components/CameraComponent.h>
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnCore/Math/MathUtility.h> // Math::DegreesToRadians(正典)
@@ -21,7 +21,7 @@ namespace zen
 	[[nodiscard]] inline bool ResolveActiveCamera(World& world, CameraState& outCamera)
 	{
 		CameraComponent* camera{ nullptr };
-		EntityId cameraId{};
+		EntityHandle cameraId{};
 		for (Entity& entity : world.Entities())
 		{
 			if (CameraComponent* found{ entity.FindComponentByType<CameraComponent>() })

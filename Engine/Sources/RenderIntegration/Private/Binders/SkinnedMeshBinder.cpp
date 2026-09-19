@@ -57,17 +57,17 @@ namespace zen
 				// StaticMesh と同じ staleness 規則(常に正本を引く/keep-old/未ロードは Ready 通知で再同期)。
 				TResourcePtr<ResSkinnedMesh> mesh{ component.Mesh() };
 				bool unresolved{ false };
-				if (mesh.AssetId().IsValid())
+				if (mesh.GetResourceId().IsValid())
 				{
 					TResourcePtr<ResSkinnedMesh> fresh{
-						_context.resources.TryGet<ResSkinnedMesh>(AssetId{ mesh.AssetId() }, LoadPolicy::SelfOnly) };
+						_context.resources.TryGet<ResSkinnedMesh>(ResourceId{ mesh.GetResourceId() }, LoadPolicy::SelfOnly) };
 					if (fresh && fresh.Get() != mesh.Get())
 					{
 						const bool firstResolve{ !mesh.IsValid() };
 						mesh = std::move(fresh);
 						component.SetMesh(mesh);
 						ZEN_LOG(LogRenderSceneBinder, Info, u8"SkinnedMesh を{Action}しました: guid={Guid}",
-							firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.AssetId().ToString().GetData());
+							firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.GetResourceId().ToString().GetData());
 					}
 					else if (!fresh)
 					{
@@ -75,7 +75,7 @@ namespace zen
 					}
 				}
 
-				if (!mesh && !mesh.AssetId().IsValid())
+				if (!mesh && !mesh.GetResourceId().IsValid())
 				{
 					Release(component.GetComponentID());
 					return ComponentSyncResult::NotTracked;
@@ -83,7 +83,7 @@ namespace zen
 
 				State& binding{ _bindings[componentId] };
 				binding.entityRaw = state.entityRaw;
-				binding.meshId = mesh.AssetId();
+				binding.meshId = mesh.GetResourceId();
 
 				const SkinnedMeshRenderResource* resource{ mesh ? _context.bridge.ResolveSkinnedMesh(*mesh) : nullptr };
 				if (resource == nullptr)

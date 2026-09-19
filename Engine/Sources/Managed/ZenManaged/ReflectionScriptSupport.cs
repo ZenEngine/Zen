@@ -162,9 +162,9 @@ internal static class ReflectionScriptSupport
         if (target == typeof(Quaternion)) { return TaggedConvert.TryGetQuaternion(value, out Quaternion q) ? q : null; }
         if (target == typeof(Color)) { return TaggedConvert.TryGetColor(value, out Color c) ? c : null; }
         if (target == typeof(ResourceRef)) { return TaggedConvert.TryGetResourceRef(value, out ResourceRef a) ? a : null; }
-        if (target.IsGenericType && target.GetGenericTypeDefinition() == typeof(SoftResourceRef<>))
+        if (target.IsGenericType && target.GetGenericTypeDefinition() == typeof(ResourceId<>))
         {
-            // 型付き SoftResourceRef<T>: wire は {low,high} で型なし版と同一。public ctor で構築する。
+            // 型付き ResourceId<T>: wire は {low,high} で型なし版と同一。public ctor で構築する。
             return TaggedConvert.TryGetResourceRef(value, out ResourceRef typed)
                 ? Activator.CreateInstance(target, typed.Low, typed.High)
                 : null;

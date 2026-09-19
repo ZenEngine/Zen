@@ -95,6 +95,76 @@ RefKind : uint8
 
 v1 の Imports(=事実上 Hard)/ SoftRefs(=Soft)を、この 4 値を持つ単一 **ImportMap** に統合する(§4)。
 
+### RefKind を「型」で表す —— 両言語の対応(設計・2026-09-18)
+
+RefKind はアノテーションで指定しない(**型 = 意味**)。所有するか否かを型で分け、Dependency Visitor が
+フィールド型から ImportMap を機械生成する。C++ とエディタで同じ分け方を使う:
+
+| | C++(ランタイム) | C#(エディタ) | ImportMap |
+|---|---|---|---|
+| **所有する**(ロード保証・閉包に入る) | `TResourcePtr<ResTexture>` | `Texture2DAsset`(**実体を保持**) | Hard |
+| **id のみ**(明示ロード・閉包に入らない) | `TResourceId<ResTexture>` | `AssetId<Texture2DAsset>` | Soft |
+
+エディタ側で「所有 = `Asset` 派生の実体を保持するフィールド」とするのが要点。`AssetId<T>` は
+**構造も意味も C++ の `TResourceId<T>` と同じ**(型付き・id のみ・直列化される・型なしへの暗黙変換あり)
+なので、こちらが Soft 側に対応する。
+
+**wire は変わらない**。所有フィールドも直列化されるのは `AssetId` 16B のみ(実体は焼かない)。
+違うのは「C# の型が何か」と「誰が解決するか」だけで、ファイル形式に差は出ない。
+
+#### ロードモデル: ヘッダ駆動のプリロード → 辞書引き解決
+
+フィールドの解決時にロードを起こしてはならない(同期ブロックか、後段解決による一時 null かの
+二択になり、どちらも筋が悪い)。**ヘッダの ImportMap がロード開始時点で必要な参照を全部持っている**
+ので、ランタイムと同じ順序で処理する:
+
+```
+① ヘッダの ImportMap を読む(payload より前)
+② Hard の import を非同期で全部ロード(AssetManager の _pendingLoads が重複を畳む)
+③ 揃ってから payload をデシリアライズ
+④ Asset 型フィールドの解決 = _assets の辞書引きだけ(ブロックしない・再帰しない)
+```
+
+④が単なるキャッシュ参照になるので、同期の `IPostDeserialize.OnAfterDeserialize` で解決してよい。
+
+**ただしエディタとランタイムで「揃う」の深さが違う。順序が同じなだけで、同じモデルではない**:
+
+| | hard 閉包を揃えた後の状態 |
+|---|---|
+| ランタイム | **完全に使える**(§1 の約束 1 = 半完成を見せない) |
+| エディタ | **プロパティ payload が復元済み**。bulk(ピクセル/頂点)は遅延のまま(§7 の CPU residency 分離) |
+
+エディタで「ロード済み = 使える」と仮定してはならない —— bulk は `AssetBulkData` がパスとチャンク位置だけ
+保持しており、実データは触った時に読まれる。cook にとってはこれで過不足がない(cooker が重いデータを
+必要とするのは**自分が cook している当のアセット**で、依存先ではない)。依存の実データが要る場合は
+遅延 bulk がその時に読むので、払うのは必要になった分だけ。
+
+**循環はこれで自然に解ける**。②は id で重複排除するので A→B→A は「B は既にロード中」で止まり、
+④は payload 読み込み後の辞書引きなので相互参照が成立する。条件は **インスタンスをキャッシュへ
+登録してから payload を読む** こと(存在ベースの解決。完成を待つと循環で止まる)。
+
+#### 詰めるべき点
+
+- **インスタンス同一性**: 解決は必ず `AssetManager._assets` 経由にする。新しく構築すると、同じアセットを
+  参照する 2 つの文書で編集が分岐する。
+- **失敗の面が変わる**: 壊れた `AssetId<T>` は「ただの id」で無害だが、`Asset` 型フィールドは **null に
+  なりうる**。消費側がそれを扱う必要がある。
+- **移行順序**: ①所有型のフィールドを導入 → ②自動ロードが要る既存参照をそちらへ移行 → ③**移行後に**
+  `AssetId<T>` の既定を Soft へ倒す。③を先にやると自動ロードが一斉に止まる。
+
+#### 現状(2026-09-18 時点の実装)
+
+- ファイル形式(`AssetImportRow.kind`)・ランタイムの消費(`HardImportGuids`)・cook の依存導出
+  (`AssetCookDriver`。Hard/Soft 問わず全て依存に含める)・エディタ索引(`AssetIndexService.Links`。
+  Hard/Soft 区別なし)は **Soft を扱える**。
+- **供給側が未実装**。`AssetDependencyVisitor` は C# のオブジェクトグラフを歩いて `AssetId` /
+  `AssetId<T>` を Hard として積むだけで、Soft を積む枝が無い。各 cooker も `AssetRefKind.Hard` 固定。
+  → **Soft の行は現在 1 つも書かれていない**。
+- C++ 側は所有の signal(`kOwnsResource`)が `TResourcePtr` / `TResourceId` にあり、`ReflectedTypeDesc`
+  とスキーマ JSON まで運ばれる。ただし ImportMap を書いているのはエディタなので、これだけでは
+  Soft は出ない(cook 側の収集器が種別を保つ必要がある)。
+
+
 ---
 
 ## 3. Schema Plane
@@ -538,7 +608,7 @@ N3  Runtime Plane(API 文書 §6 の内訳)【完了(AssetId 強型スイープ�
     → binder / EngineLoop / tests / C# interop を一括載せ替え → 旧 API 削除
       … N3a/b: 行状態機械+Load/Prefetch/TryGet/LoadSync/AddProcedural/GetState/Reload/
         AddReadyListener 実装・旧 API 削除・消費側 async 化。
-        N3c: TSoftResourceRef<T>(Resolve=観測のみ/LoadAsync。ImportMap kind=Soft の C++ 実体)。
+        N3c: TResourceId<T>(Resolve=観測のみ/LoadAsync。ImportMap kind=Soft の C++ 実体)。
         N3d: Resource residency 契約(SupportsBulkEviction/EvictBulk/HasBulkResident/AdoptBulk)+
         EvictCpuBulk/EnsureCpuBulk(ローダ再 decode → 正本へ AdoptBulk=正本/ピン/GPU 不変)。
         ResTexture 対応済(ResStaticMesh と bridge の fence 完了点からの Evict 呼び出しは追って)。

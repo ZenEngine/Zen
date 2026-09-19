@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Mesh;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -20,8 +21,8 @@ namespace ZenEditor.Tests
     /// </summary>
     public sealed class MeshSceneSpawnerTests
     {
-        private static readonly uint StaticMeshTypeId = AssetTypeKey.Of(typeof(StaticMeshAsset));
-        private static readonly uint SkinnedMeshTypeId = AssetTypeKey.Of(typeof(SkinnedMeshAsset));
+        private static readonly AssetTypeId StaticMeshTypeId = AssetTypeId.Of(typeof(StaticMeshAsset));
+        private static readonly AssetTypeId SkinnedMeshTypeId = AssetTypeId.Of(typeof(SkinnedMeshAsset));
 
         // C++ SchemaDump 相当のミニスキーマ(配置に関与するコンポーネント型のみ)。
         private const string Json = """
@@ -30,7 +31,8 @@ namespace ZenEditor.Tests
           { "name":"TransformComponent", "id":2, "category":"record", "super":"EntityComponent", "fields":[] },
           { "name":"StaticMeshComponent", "id":3, "category":"record", "super":"EntityComponent", "fields":[] },
           { "name":"SkinnedMeshComponent", "id":4, "category":"record", "super":"EntityComponent", "fields":[] },
-          { "name":"AnimationComponent", "id":5, "category":"record", "super":"EntityComponent", "fields":[] }
+          { "name":"AnimationComponent", "id":5, "category":"record", "super":"EntityComponent", "fields":[] },
+          { "name":"MeshColliderComponent", "id":6, "category":"record", "super":"EntityComponent", "fields":[] }
         ] }
         """;
 
@@ -46,11 +48,11 @@ namespace ZenEditor.Tests
 
         private static (MeshSceneSpawner Spawner, EntityDocument Doc, FakeLog Log) NewSpawner(string schemaJson = Json)
         {
-            var doc = new EntityDocument(new LevelAsset { Name = "L" }, new UndoService());
+            var doc = new EntityDocument(new LevelAsset { Name = "L" }, new UndoRedoHistory());
             var scene = new FakeScene { Document = doc };
             var factory = new EntityFactory(ReflectionSchemaLoader.LoadFromJson(schemaJson));
             var log = new FakeLog();
-            var spawner = new MeshSceneSpawner(scene, new UndoService(), factory, new FakeRegistry(), log);
+            var spawner = new MeshSceneSpawner(scene, new UndoRedoHistory(), factory, new FakeRegistry(), log);
             return (spawner, doc, log);
         }
 
@@ -61,7 +63,7 @@ namespace ZenEditor.Tests
 
             Assert.True(spawner.CanSpawn(StaticMeshTypeId));
             Assert.True(spawner.CanSpawn(SkinnedMeshTypeId));
-            Assert.False(spawner.CanSpawn(AssetTypeKey.Of(typeof(Texture2DAsset))));
+            Assert.False(spawner.CanSpawn(AssetTypeId.Of(typeof(Texture2DAsset))));
         }
 
         [Fact]
@@ -93,7 +95,8 @@ namespace ZenEditor.Tests
 
             Assert.NotNull(entity);
             Assert.Equal("StaticMeshComponent", entity!.TypeLabel);
-            Assert.Equal(new[] { "TransformComponent", "StaticMeshComponent" },
+            // 当たり判定は明示 MeshCollider(Collision.md D4)= 配置 1 アクションで 3 コンポーネント。
+            Assert.Equal(new[] { "TransformComponent", "StaticMeshComponent", "MeshColliderComponent" },
                 entity.Components.Select(c => c.Type.Name));
         }
 
@@ -134,8 +137,8 @@ namespace ZenEditor.Tests
 
             public LevelAsset? ActiveScene => Document?.Asset as LevelAsset;
             public EntityDocument? ActiveDocument => Document;
-            public AssetId<LevelAsset> ActiveSceneId => default;
-            public Task<bool> OpenSceneAsync(AssetId<LevelAsset> scene, CancellationToken cancellationToken = default)
+            public AssetId ActiveSceneId => default;
+            public Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
                 => Task.FromResult(false);
             public event Action? ActiveSceneChanged { add { } remove { } }
             public event Action? SceneContentChanged { add { } remove { } }

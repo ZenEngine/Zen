@@ -61,4 +61,18 @@ namespace zen
 	*/
 	[[nodiscard]] std::vector<MipLevelRgba8> BuildMipChainRgba8(
 		Span<const uint8_t> rgba, uint32_t width, uint32_t height, const MipChainOptions& options);
+
+	struct MipLevelRgba32F final
+	{
+		uint32_t width{ 0 };
+		uint32_t height{ 0 };
+		std::vector<float> pixels{}; // RGBA32F 密パック(width*height*4 要素)
+	};
+
+	/**
+	* HDR(float)ソースの mip チェーン。2x2 ボックス平均のみ(値はリニアなので sRGB 変換もカバレッジ保存も
+	* 概念が合わない)。奇数辺は端を複製する = RGBA8 版と同じ規約。
+	*/
+	[[nodiscard]] std::vector<MipLevelRgba32F> BuildMipChainRgba32f(
+		Span<const float> rgba, uint32_t width, uint32_t height, MipGenMode mode);
 }

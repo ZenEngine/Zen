@@ -1,4 +1,4 @@
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <cstdint>
 #include <ZnCore/Math/Quaternion.h>
 #include <gtest/gtest.h>
@@ -49,9 +49,9 @@ namespace zen::test
 				}
 			}
 
-			[[nodiscard]] EntityId CreateProbeEntity(const char8_t* scriptType)
+			[[nodiscard]] EntityHandle CreateProbeEntity(const char8_t* scriptType)
 			{
-				const EntityId id{ _world.CreateEntity("zntask-probe") };
+				const EntityHandle id{ _world.CreateEntity("zntask-probe") };
 				_world.GetEntity(id)->AddComponent(new TransformComponent());
 				_sink->OnScriptAttached(id, StringView{ scriptType }, {});
 				return id;
@@ -62,7 +62,7 @@ namespace zen::test
 				_scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = deltaSeconds, .frameNumber = ++_frame });
 			}
 
-			[[nodiscard]] TransformComponent& Transform(EntityId id)
+			[[nodiscard]] TransformComponent& Transform(EntityHandle id)
 			{
 				return *_world.GetEntity(id)->FindComponentByType<TransformComponent>();
 			}
@@ -77,7 +77,7 @@ namespace zen::test
 
 	TEST_F(ScriptZnTaskTest, PrimitivesResumeAtContractedTimes)
 	{
-		const EntityId id{ CreateProbeEntity(kSequenceProbe) };
+		const EntityHandle id{ CreateProbeEntity(kSequenceProbe) };
 
 		// tick1: NextFrame 再開 → X=1、Delay(0.09) 登録。
 		TickUpdate(0.05f);
@@ -108,7 +108,7 @@ namespace zen::test
 
 	TEST_F(ScriptZnTaskTest, DetachCancelsOwnedTasksAndRunsFinally)
 	{
-		const EntityId id{ CreateProbeEntity(kLoopProbe) };
+		const EntityHandle id{ CreateProbeEntity(kLoopProbe) };
 
 		TickUpdate(1.0f / 60.0f);
 		TickUpdate(1.0f / 60.0f);
@@ -126,7 +126,7 @@ namespace zen::test
 
 	TEST_F(ScriptZnTaskTest, PhaseResumeMatchesTickContract)
 	{
-		const EntityId id{ CreateProbeEntity(u8"ZenManaged.SelfTest.ZnTaskPhaseProbeScript") };
+		const EntityHandle id{ CreateProbeEntity(u8"ZenManaged.SelfTest.ZnTaskPhaseProbeScript") };
 
 		// dt=1/60 → 固定ステップ(1/60)が tick ごとに 1 回=X+1。PreRender は駆動していないので Z=0。
 		TickUpdate(1.0f / 60.0f);
@@ -146,7 +146,7 @@ namespace zen::test
 
 	TEST_F(ScriptZnTaskTest, SteadyStateLoopIsAllocationFree)
 	{
-		const EntityId id{ CreateProbeEntity(u8"ZenManaged.SelfTest.ZnTaskAllocProbeScript") };
+		const EntityHandle id{ CreateProbeEntity(u8"ZenManaged.SelfTest.ZnTaskAllocProbeScript") };
 
 		// ウォームアップ 10 + 計測 50 + 完了 1 フレーム回す。
 		for (int i = 0; i < 62; ++i)
@@ -160,7 +160,7 @@ namespace zen::test
 
 	TEST_F(ScriptZnTaskTest, ValueTaskAndWhenAllCompleteInOrder)
 	{
-		const EntityId id{ CreateProbeEntity(u8"ZenManaged.SelfTest.ZnTaskValueProbeScript") };
+		const EntityHandle id{ CreateProbeEntity(u8"ZenManaged.SelfTest.ZnTaskValueProbeScript") };
 
 		// tick1: ComputeAsync(NextFrame→42)が解決 → X=42。WhenAll(0.02/0.05)登録。
 		TickUpdate(0.03f);
@@ -178,7 +178,7 @@ namespace zen::test
 
 	TEST_F(ScriptZnTaskTest, StatsAndTasksConsoleCommandsAreSafe)
 	{
-		const EntityId id{ CreateProbeEntity(kLoopProbe) };
+		const EntityHandle id{ CreateProbeEntity(kLoopProbe) };
 		TickUpdate(1.0f / 60.0f);
 		TickUpdate(1.0f / 60.0f);
 
@@ -193,7 +193,7 @@ namespace zen::test
 
 	TEST_F(ScriptZnTaskTest, PlayStopCancelsAllTasks)
 	{
-		const EntityId id{ CreateProbeEntity(kLoopProbe) };
+		const EntityHandle id{ CreateProbeEntity(kLoopProbe) };
 		TickUpdate(1.0f / 60.0f);
 		TickUpdate(1.0f / 60.0f);
 		EXPECT_FLOAT_EQ(Transform(id).GetLocalTranslation().GetX(), 2.0f);

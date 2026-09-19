@@ -16,7 +16,7 @@ namespace zen
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
-		header.assetTypeId = kTerrainAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kTerrain;
 		header.schemaVersion = ProductTraits<TerrainProduct>::kVersion;
 		header.isProduct = true;
 		return SaveAssetFile(path, header,
@@ -25,6 +25,6 @@ namespace zen
 	}
 }
 
-// 静的リンクアンカー(ビルドシステムが /INCLUDE で参照する。詳細は ModuleBoilerplate.h)。
-#include <ZnCore/Modules/ModuleBoilerplate.h>
-ZEN_MODULE_BOILERPLATE(TerrainCook)
+// モジュール宣言(登録 + 静的リンクアンカー + DLL 時のメモリオーバーライド。詳細は ModuleManager.h)。
+#include <ZnCore/Modules/ModuleManager.h>
+ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, TerrainCook)

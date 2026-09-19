@@ -30,6 +30,13 @@ namespace ZenEditor.Core.Assets
 
         bool FolderExists(string virtualPath);
 
+        /// <summary>実パス → 仮想パス(マウントの逆引き。存在確認はしない)。ルート外は false。既定 = 解決不可。</summary>
+        bool TryGetVirtualPath(string realPath, out string virtualPath)
+        {
+            virtualPath = string.Empty;
+            return false;
+        }
+
         // ===== write(FS 変更 + 即時索引更新) =====
         bool TryCreateFolder(string parentVirtualPath, string folderName, out string newVirtualPath);
 

@@ -116,6 +116,9 @@ namespace zen
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
 					record.intensity = intensity;
+					// 光源円盤の角半径(度 → rad。[0°, 10°]。0 = 点方向)。
+					record.angularRadius = Math::DegreesToRadians(std::clamp(
+						Cast<DirectionalLightComponent>(&component)->GetAngularRadiusDegrees(), 0.0f, 10.0f));
 					// 進行方向 = 回転 × forward(-Z)。シェーダは normalize(-direction) を Ldir に使う。
 					const Vector3f direction{ state.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
 					std::memcpy(record.direction, &direction, sizeof(record.direction));

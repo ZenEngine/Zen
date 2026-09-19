@@ -160,12 +160,12 @@ public static class TaggedConvert
         return false;
     }
 
-    /// <summary>型付き <see cref="SoftResourceRef{T}"/> 版(wire は型なし版と同一の ResourceRef 16B)。</summary>
-    public static bool TryGetSoftResourceRef<T>(object? value, out SoftResourceRef<T> result) where T : IResourceType
+    /// <summary>型付き <see cref="ResourceId{T}"/> 版(wire は型なし版と同一の ResourceRef 16B)。</summary>
+    public static bool TryGetResourceId<T>(object? value, out ResourceId<T> result) where T : IResourceType
     {
         if (value is ResourceRef reference)
         {
-            result = new SoftResourceRef<T>(reference.Low, reference.High);
+            result = new ResourceId<T>(reference.Low, reference.High);
             return true;
         }
         result = default;

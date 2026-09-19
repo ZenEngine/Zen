@@ -28,7 +28,7 @@ namespace zen
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
-		header.assetTypeId = kTexture2DAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kTexture2D;
 		header.schemaVersion = ProductTraits<TextureProduct>::kVersion; // version スロット=ProductVersion
 		header.isProduct = true;
 		return SaveAssetFile(path, header,
@@ -57,7 +57,7 @@ namespace zen
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
-		header.assetTypeId = kTextureCubeAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kTextureCube;
 		header.schemaVersion = ProductTraits<TextureCubeProduct>::kVersion;
 		header.isProduct = true;
 		return SaveAssetFile(path, header,
@@ -66,6 +66,6 @@ namespace zen
 	}
 }
 
-// 静的リンクアンカー(ビルドシステムが /INCLUDE で参照する。詳細は ModuleBoilerplate.h)。
-#include <ZnCore/Modules/ModuleBoilerplate.h>
-ZEN_MODULE_BOILERPLATE(TextureCook)
+// モジュール宣言(登録 + 静的リンクアンカー + DLL 時のメモリオーバーライド。詳細は ModuleManager.h)。
+#include <ZnCore/Modules/ModuleManager.h>
+ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, TextureCook)

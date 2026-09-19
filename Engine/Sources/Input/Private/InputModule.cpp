@@ -1,3 +1,4 @@
+#include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Modules/IModule.h>
 #include <ZnCore/Modules/ModuleManager.h>
 

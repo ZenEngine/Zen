@@ -45,8 +45,8 @@ namespace ZenEditor.UITests
             public void MarkDirty(AssetId id) { if (id.IsValid && _dirty.Add(id)) DirtyChanged?.Invoke(new AssetDirtyChanged(id, true)); }
             public void ClearDirty(AssetId id) { if (_dirty.Remove(id)) DirtyChanged?.Invoke(new AssetDirtyChanged(id, false)); }
             public event Action<AssetDirtyChanged>? DirtyChanged;
-            public Task<AssetHandle<T>> LoadAssetAsync<T>(AssetId<T> id, CancellationToken cancellationToken = default) where T : Asset =>
-                Task.FromResult(_assets.ContainsKey(id.Value) ? new AssetHandle<T>(id.Value) : default);
+            public Task<AssetHandle<T>> LoadAssetAsync<T>(AssetId id, CancellationToken cancellationToken = default) where T : Asset =>
+                Task.FromResult(_assets.ContainsKey(id) ? new AssetHandle<T>(id) : default);
             public Task SaveAsync(Asset assetToSave) { ClearDirty(assetToSave.AssetId); return Task.CompletedTask; }
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
             public event Action<AssetId>? Saved;
@@ -65,7 +65,7 @@ namespace ZenEditor.UITests
         {
             public void RegisterType(AssetTypeDescriptor descriptor) { }
             public bool TryGetType(Type type, out AssetTypeDescriptor descriptor) { descriptor = null!; return false; }
-            public bool TryGetTypeByWireId(uint wireId, out Type? type) { type = null; return false; }
+            public bool TryGetTypeByWireId(AssetTypeId wireId, out Type? type) { type = null; return false; }
             public IReadOnlyCollection<AssetTypeDescriptor> Types => Array.Empty<AssetTypeDescriptor>();
             public IEnumerable<AssetTypeDescriptor> CreatableTypes => Array.Empty<AssetTypeDescriptor>();
         }

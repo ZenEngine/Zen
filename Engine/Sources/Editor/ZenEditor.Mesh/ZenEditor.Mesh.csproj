@@ -10,6 +10,7 @@
     <!-- Mesh ドメイン(StaticMesh/SkinnedMesh/Skeleton/Anim + FBX import + native cook 委譲)は
          Content 基盤の契約だけに依存する(cooker は Zen-MeshCookHost.dll を P/Invoke)。 -->
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
   </ItemGroup>
 

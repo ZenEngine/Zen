@@ -200,8 +200,8 @@ namespace ZenEditor.DetailPanel
                     h.SetDouble(e.NewValue);
                 }
             };
-            // 1ジェスチャ(スクラブ/編集/キー)= ライブ編集。ドラッグ中はランタイムへ反映するが履歴は積まず、
-            // 確定時(EditEnded)に「開始前→確定値」の Undo を1件だけ積む。
+            // 1ジェスチャ(スクラブ/編集/キー)= ライブ編集。ドラッグ中もランタイムへ反映する。
+            // 変更をスコープ内へ即時記録し、確定時(EditEnded)に「開始前→確定値」の1件へまとめる。
             box.EditStarted += (_, _) => h.BeginLiveEdit();
             box.EditEnded += (_, _) => h.EndLiveEdit();
             // 外部変更の再読込。Value 代入は ValueChanged を発火しない(エコーなし)。編集/スクラブ中は触らない。
@@ -457,7 +457,7 @@ namespace ZenEditor.DetailPanel
             {
                 Mathematics.Quaternion q = Shown();
                 // 4成分をまとめて親(struct)ハンドルへ1 Set。内部はクォータニオンのまま。ライブ編集中は
-                // ランタイム反映のみ(履歴は積まない)、確定時に1件だけ積まれる(下の BeginLiveEdit/EndLiveEdit)。
+                // ランタイムへ即時反映し、変更はスコープ内に記録する。確定時に1件へまとまる。
                 var sv = new StructValue();
                 sv.Fields[cx.Desc.Name] = new ScalarValue((double)q.X);
                 sv.Fields[cy.Desc.Name] = new ScalarValue((double)q.Y);
@@ -508,7 +508,7 @@ namespace ZenEditor.DetailPanel
 
         /// <summary>
         /// LinearColor: スウォッチのボタン(<see cref="ColorPickerButton"/>)。クリックでモードレスのピッカー窓が開く。
-        /// 開→閉を 1 ジェスチャに: 開いている間はランタイムへライブ反映(履歴は積まない)、閉じたときに
+        /// 開→閉を 1 ジェスチャに: 開いている間はライブ反映とスコープ内の変更記録を行い、閉じたときに
         /// 「開始前→確定色」の Undo を 1 件だけ積む。キャンセルはボタン側が開始前の色へ戻してから閉じる。
         /// ウィジェット側の色型は <see cref="RgbaF"/>(Zen 非依存)で、LinearColor との対応はここで取る。
         /// </summary>
@@ -518,7 +518,7 @@ namespace ZenEditor.DetailPanel
         /// <summary>
         /// R/G/B/A の float struct を <see cref="ColorPickerButton"/> で編集する共通結線。
         /// <paramref name="toLinear"/>/<paramref name="fromLinear"/> は struct の値空間とピッカー(線形)の間の変換。
-        /// 開→閉を 1 ジェスチャに: 開いている間はランタイムへライブ反映(履歴は積まない)、閉じたときに
+        /// 開→閉を 1 ジェスチャに: 開いている間はライブ反映とスコープ内の変更記録を行い、閉じたときに
         /// 「開始前→確定色」の Undo を 1 件だけ積む。キャンセルはボタン側が開始前の色へ戻してから閉じる。
         /// </summary>
         private Control ColorStructEditor(PropertyHandle h, Func<RgbaF, RgbaF> toLinear, Func<RgbaF, RgbaF> fromLinear)
@@ -545,7 +545,7 @@ namespace ZenEditor.DetailPanel
             void WriteColor(RgbaF linear)
             {
                 RgbaF c = fromLinear(linear);
-                // 4成分をまとめて親(struct)ハンドルへ1 Set(ライブ編集中は反映のみ・履歴は積まない)。
+                // 4成分をまとめて親(struct)ハンドルへ1 Set(ライブ編集中はスコープ内へ記録)。
                 var sv = new StructValue();
                 void Set(string n, float v)
                 {

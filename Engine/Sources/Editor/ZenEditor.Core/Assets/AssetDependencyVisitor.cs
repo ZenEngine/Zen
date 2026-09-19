@@ -27,7 +27,14 @@ namespace ZenEditor.Core.Assets
     ///
     /// 走査面は FieldTaggedSerializer と同じメンバ表([ZnProperty] オプトイン・bulk 除外)= wire に載る面と一致。
     /// v1(N1 時点)の型 → RefKind 規則:
-    /// - <see cref="AssetId"/>(直接・配列・ネスト内)→ Hard。Soft/Streaming の専用参照型は N2 で導入。
+    /// - <see cref="HardAssetId{T}"/> → Hard(閉包に入る) / <see cref="SoftAssetId{T}"/> → Soft(入らない)。
+    ///   **RefKind は型が決める**(アノテーションで別指定しない。AssetSystemV2.md §2)。どちらも中身は id だけで、
+    ///   実体は保持しない —— エディタは実体を生かす責任を持たない(生かすのは AssetManager のキャッシュ)。
+    /// - 型付きの <see cref="AssetId{T}"/> を**フィールドに使うのは禁止**(分類漏れ)。見つけたら fail-loud で弾く
+    ///   —— どちらの RefKind か決めるのは宣言者の責任で、既定へ倒すと「考えずに書いた結果」が固定化するため。
+    ///   API 引数や一般の型付き identity としての <see cref="AssetId{T}"/> は従来どおり使ってよい。
+    /// - 無印(型なし)の <see cref="AssetId"/> → 現状 Hard。参照先の型が静的に決まらない場所
+    ///   (MaterialInstanceAsset.Parent 等)で使われており、Hard/Soft の型なし版を用意するまでは暫定。
     /// - byte[] ブロブの中は見ない(型情報が無い)。旧 ZTBS 内包ブロブは AssetReferenceScanner が
     ///   バイト走査でカバーし続け、N5 のブロブ廃止で不要になる。
     /// - Guid 風文字列は数えない(バイト走査のヒューリスティクスは持ち込まない。
@@ -35,19 +42,49 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public static class AssetDependencyVisitor
     {
-        /// <summary>graph 中の参照を列挙する(AssetId.Empty は除外・同一 Id は最初の RefKind で 1 回)。</summary>
+        /// <summary>
+        /// graph 中の参照を列挙する(AssetId.Empty は除外・同一 Id は 1 回)。
+        /// <c>[ZnProperty(EditorOnly = true)]</c> の下にある参照は EditorOnly として載る
+        /// (cook の封筒転写で落ちる)。同じ Id が通常の面からも到達できる場合は
+        /// <b>強いほう(Hard)が勝つ</b> — 片方の経路がエディタ専用でも、実行時に要ることは変わらない。
+        /// </summary>
         public static IReadOnlyList<AssetDependency> Visit(object asset)
         {
             var result = new List<AssetDependency>();
-            var seen = new HashSet<AssetId>();
+            var kindById = new Dictionary<AssetId, int>(); // Id → result の添字
             var visiting = new HashSet<object>(ReferenceEqualityComparer.Instance); // 循環ガード
-            VisitValue(asset, asset.GetType(), result, seen, visiting);
+            VisitValue(asset, asset.GetType(), result, kindById, visiting, editorOnly: false);
             return result;
+        }
+
+        /// <summary>型付き参照のジェネリック定義 → RefKind(参照型でなければ null)。</summary>
+        private static AssetRefKind? TypedRefKind(Type definition) =>
+            definition == typeof(HardAssetId<>) ? AssetRefKind.Hard
+            : definition == typeof(SoftAssetId<>) ? AssetRefKind.Soft
+            : null;
+
+        /// <summary>Id を 1 回だけ積む。既出なら「弱い EditorOnly → 強い Hard」への昇格だけ許す。</summary>
+        private static void Record(
+            List<AssetDependency> result, Dictionary<AssetId, int> kindById, AssetId id, bool editorOnly,
+            AssetRefKind declared = AssetRefKind.Hard)
+        {
+            AssetRefKind kind = editorOnly ? AssetRefKind.EditorOnly : declared;
+            if (!kindById.TryGetValue(id, out int index))
+            {
+                kindById[id] = result.Count;
+                result.Add(new AssetDependency(id, kind));
+                return;
+            }
+            if (result[index].Kind == AssetRefKind.EditorOnly && kind != AssetRefKind.EditorOnly)
+            {
+                result[index] = new AssetDependency(id, kind);
+            }
         }
 
         private static void VisitValue(
             object? value, Type declaredType,
-            List<AssetDependency> result, HashSet<AssetId> seen, HashSet<object> visiting)
+            List<AssetDependency> result, Dictionary<AssetId, int> kindById, HashSet<object> visiting,
+            bool editorOnly)
         {
             if (value == null)
             {
@@ -58,19 +95,19 @@ namespace ZenEditor.Core.Assets
             if (type == typeof(AssetId))
             {
                 var id = (AssetId)value;
-                if (id != AssetId.Empty && seen.Add(id))
+                if (id != AssetId.Empty)
                 {
-                    result.Add(new AssetDependency(id, AssetRefKind.Hard));
+                    Record(result, kindById, id, editorOnly);
                 }
                 return;
             }
-            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(AssetId<>))
+            if (type.IsGenericType && TypedRefKind(type.GetGenericTypeDefinition()) is { } typedKind)
             {
-                // 型付き参照(AssetId<T>)。Value へメンバ走査で降りない(wire でも AssetRef の葉)。
-                var id = (AssetId)(type.GetProperty(nameof(AssetId<Asset>.Value))!.GetValue(value) ?? AssetId.Empty);
-                if (id != AssetId.Empty && seen.Add(id))
+                // 型付き参照。Value へメンバ走査で降りない(wire でも AssetRef の葉)。
+                var id = (AssetId)(type.GetProperty(nameof(HardAssetId<Asset>.Value))!.GetValue(value) ?? AssetId.Empty);
+                if (id != AssetId.Empty)
                 {
-                    result.Add(new AssetDependency(id, AssetRefKind.Hard));
+                    Record(result, kindById, id, editorOnly, typedKind);
                 }
                 return;
             }
@@ -86,7 +123,7 @@ namespace ZenEditor.Core.Assets
                 Type elementType = ElementTypeOf(type);
                 foreach (object? item in enumerable)
                 {
-                    VisitValue(item, elementType, result, seen, visiting);
+                    VisitValue(item, elementType, result, kindById, visiting, editorOnly);
                 }
                 return;
             }
@@ -103,7 +140,9 @@ namespace ZenEditor.Core.Assets
                 {
                     continue; // レガシー受けは書きに出ない=依存面(ImportMap)にも載せない
                 }
-                VisitValue(member.Get(value), member.Type, result, seen, visiting);
+                // エディタ専用の項目に入ったら、その下は全部エディタ専用(印は伝播する。解除はしない)。
+                VisitValue(member.Get(value), member.Type, result, kindById, visiting,
+                    editorOnly || member.EditorOnly);
             }
             visiting.Remove(value);
         }

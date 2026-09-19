@@ -1,5 +1,5 @@
 #include <cstdint>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -63,7 +63,7 @@ namespace zen::test
 		ASSERT_TRUE(world.Subsystems().Initialize());
 
 		// Player(キャラ): Transform + SkinnedMesh(アニメ対象)。
-		const EntityId player{ world.CreateEntity("Player") };
+		const EntityHandle player{ world.CreateEntity("Player") };
 		{
 			Entity* const entity{ world.GetEntity(player) };
 			entity->AddComponent(new TransformComponent{});
@@ -71,7 +71,7 @@ namespace zen::test
 			world.NotifyEntityReady(player);
 		}
 		// Camera: Transform + CameraComponent(ResolveActiveCamera が拾う形)。
-		const EntityId camera{ world.CreateEntity("Camera") };
+		const EntityHandle camera{ world.CreateEntity("Camera") };
 		{
 			Entity* const entity{ world.GetEntity(camera) };
 			entity->AddComponent(new TransformComponent{});

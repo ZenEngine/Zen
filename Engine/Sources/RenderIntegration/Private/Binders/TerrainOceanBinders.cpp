@@ -43,24 +43,24 @@ namespace zen
 
 				// 参照 Guid → Resource(mesh と同じ staleness 規則: 常に正本を引き、差し替わっていれば書き戻す)。
 				TResourcePtr<ResTerrain> terrain{ component.Terrain() };
-				if (!terrain.AssetId().IsValid())
+				if (!terrain.GetResourceId().IsValid())
 				{
 					Release(component.GetComponentID());
 					return ComponentSyncResult::NotTracked;
 				}
 				TResourcePtr<ResTerrain> fresh{
-					_context.resources.TryGet<ResTerrain>(AssetId{ terrain.AssetId() }, LoadPolicy::SelfOnly) };
+					_context.resources.TryGet<ResTerrain>(ResourceId{ terrain.GetResourceId() }, LoadPolicy::SelfOnly) };
 				if (fresh && fresh.Get() != terrain.Get())
 				{
 					terrain = std::move(fresh);
 					component.SetTerrain(terrain);
 					ZEN_LOG(LogRenderSceneBinder, Info, u8"Terrain を解決しました: guid={Guid} nodes={Nodes}",
-						terrain.AssetId().ToString().GetData(), static_cast<uint32_t>(terrain->Nodes().size()));
+						terrain.GetResourceId().ToString().GetData(), static_cast<uint32_t>(terrain->Nodes().size()));
 				}
 
 				State& binding{ _bindings[componentId] };
 				binding.entityRaw = state.entityRaw;
-				binding.terrainId = terrain.AssetId();
+				binding.terrainId = terrain.GetResourceId();
 
 				const TerrainRenderResource* resource{ terrain ? _context.bridge.ResolveTerrain(*terrain) : nullptr };
 				if (resource == nullptr)
@@ -228,7 +228,7 @@ namespace zen
 
 				State& binding{ _bindings[componentId] };
 				binding.entityRaw = state.entityRaw;
-				binding.materialId = component.Material().AssetId();
+				binding.materialId = component.Material().GetResourceId();
 				binding.unresolved = false;
 
 				// ---- SingleLayerWater マテリアル(未設定/未 Ready/非水モード = 組み込み既定の水面)。 ----
@@ -236,7 +236,7 @@ namespace zen
 				// (メッシュ slot と同じ staleness 規則 = 常に正本を引き、reload で差し替わったら書き戻す)。
 				if (binding.materialId.IsValid())
 				{
-					const AssetId materialId{ binding.materialId };
+					const ResourceId materialId{ binding.materialId };
 					TResourcePtr<ResMaterial> fresh{ _context.resources.TryGet<ResMaterial>(materialId) };
 					if (!fresh)
 					{
@@ -248,7 +248,7 @@ namespace zen
 						{
 							component.Material() = fresh;
 							ZEN_LOG(LogRenderSceneBinder, Info, u8"Ocean material を解決しました: guid={Guid}",
-								fresh.AssetId().ToString().GetData());
+								fresh.GetResourceId().ToString().GetData());
 						}
 						if (fresh->IsWater())
 						{
@@ -261,7 +261,7 @@ namespace zen
 							_nonWaterWarned = materialId; // 毎同期のスパムを避けて 1 回だけ
 							ZEN_LOG(LogRenderSceneBinder, Warning,
 								u8"Ocean material が SingleLayerWater ではありません(無視して組み込み既定で描画): guid={Guid}",
-								fresh.AssetId().ToString().GetData());
+								fresh.GetResourceId().ToString().GetData());
 						}
 					}
 				}
@@ -359,7 +359,7 @@ namespace zen
 
 			const RenderBindContext& _context;
 			OceanFeature& _feature;
-			AssetId _nonWaterWarned{}; // 非水マテリアル警告を出した material id(1 回だけ)
+			ResourceId _nonWaterWarned{}; // 非水マテリアル警告を出した material id(1 回だけ)
 			std::unordered_map<uint64_t, State> _bindings{};
 		};
 	}

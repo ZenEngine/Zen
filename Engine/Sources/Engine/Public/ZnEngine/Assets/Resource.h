@@ -1,6 +1,8 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnAsset/ProductBlob.h> // ProductStorage / ProductView
+#include <ZnAsset/AssetTypeNames.h> // HashAssetTypeName(型 ID の導出)
+#include <ZnEngine/Assets/ResourceId.h> // ResourceId(TResourcePtr::SetResourceId)
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Containers/Span.h>
 #include <atomic>
@@ -31,6 +33,23 @@ namespace zen
 	};
 
 	/**
+	* アセット型の wire identity を宣言する(`Resource` 派生の具象型に**必須**)。
+	*
+	* 引数は**正典型名**の文字列リテラル(`u8"Zen.StaticMesh"` 等)。wire 型 ID はここから
+	* FNV-1a 32bit で導出されるので、数値を人間が選ぶ場所は存在しない。C# 側の対応する
+	* ソース型には同じ名前で `[AssetType("Zen.StaticMesh")]` を書く(両言語の単一真実=この文字列)。
+	*
+	* **名前のリネームは wire 互換を壊す**(既存 .znasset が別型に見える)。クラス名を変えても
+	* ここは追従させないこと。どうしても変える場合は全アセット resave が要る。
+	*
+	* 重複(別の型に同じ名前)は HeaderTool が C++/C# 双方の宣言を集めてビルドエラーにする。
+	*/
+#define ZN_ASSET_TYPE(canonicalName)                                                      \
+	static constexpr const char8_t* kTypeName{ canonicalName };                             \
+	static constexpr ::zen::AssetTypeId kTypeId{ ::zen::HashAssetTypeName(canonicalName) }; \
+	[[nodiscard]] ::zen::AssetTypeId TypeId() const noexcept override { return kTypeId; }
+
+	/**
 	* ランタイム資産(runtime object)の多相基底(**純 CPU データ**)。ロードは `Serialize`
 	* (cooked payload/bulk → 自身の CPU データフィールドを復元)の 1 段のみ。
 	* GPU 実体はここでは持たない — Guid→GPU 実体の対応はブリッジ層(RenderIntegration のキャッシュ群)が
@@ -52,7 +71,7 @@ namespace zen
 		virtual ~Resource() = default;
 
 		/** wire 型 ID(.znasset ヘッダ assetTypeId と一致)。安全 cast/factory 照合に使う。 */
-		[[nodiscard]] virtual uint32_t TypeId() const noexcept = 0;
+		[[nodiscard]] virtual AssetTypeId TypeId() const noexcept = 0;
 
 		/**
 		* cooked product(payload blob + bulk)から自身を立ち上げる(既定 false=未対応)。
@@ -139,12 +158,16 @@ namespace zen
 		mutable bool _inDeadRow{ false };   // dead row 二重積み防止(drain が再確認して外す)
 	};
 
-	/** `Resource` 派生かつ wire 型 ID(`kTypeId`)を持つ具象 Resource 型。`Load<T>`/`Add<T>`/`TResourcePtr<T>` の制約。 */
+	/**
+	* `Resource` 派生かつ wire 型 ID を持つ具象 Resource 型。`Load<T>`/`Add<T>`/`TResourcePtr<T>` の制約。
+	* `ZN_ASSET_TYPE` を書き忘れた型はここで弾かれる(型 ID の宣言は**必須**)。
+	*/
 	template<class T>
 	concept ResourceType = std::derived_from<T, Resource> && requires
 	{
-		{ T::kTypeId } -> std::convertible_to<uint32_t>;
-	};
+		{ T::kTypeId } -> std::convertible_to<AssetTypeId>;
+		{ T::kTypeName } -> std::convertible_to<const char8_t*>;
+	} && T::kTypeId.IsValid();
 
 	/**
 	* Resource への型付き**所有**ハンドル(参照カウント)。**参照 identity(`_id`=対象アセットの Guid)を持ち
@@ -162,7 +185,14 @@ namespace zen
 	{
 	public:
 		/** リフレクション signal: 参照先アセットの wire 型 ID(schema の resourceTypeId → エディタが型制約に使う)。 */
-		static constexpr uint32_t kResourceTypeId{ T::kTypeId };
+		static constexpr AssetTypeId kResourceTypeId{ T::kTypeId };
+
+		/**
+		* 本型は参照先を**所有する**(参照カウントでピンし、cook の ImportMap では kind=Hard =
+		* 親の Ready 閉包に入る)。非所有の `TResourceId<T>` と区別するための signal で、
+		* リフレクションがダックタイプで読む(`kResourceTypeId` は「何を指すか」しか運ばない)。
+		*/
+		static constexpr bool kOwnsResource{ true };
 
 		TResourcePtr() = default;
 		explicit TResourcePtr(const T* ptr) noexcept
@@ -206,9 +236,17 @@ namespace zen
 		}
 
 		/** 参照アセットの identity(直列化される)。 */
-		[[nodiscard]] const Guid& AssetId() const noexcept { return _id; }
+		[[nodiscard]] const Guid& GetResourceId() const noexcept { return _id; }
+
 		/** 参照先変更=未解決に戻す(旧参照は解放)。同一 id は no-op(解決済みキャッシュを壊さない)。 */
-		void SetAssetId(const Guid& id) noexcept
+		void SetResourceId(const ResourceId& id) noexcept { SetResourceIdInternal(id.value); }
+
+		/**
+		* **リフレクション専用**(`TypeInfo` の `resourceAssignFn` が呼ぶ経路)。ZnCore は
+		* `ResourceId` を知らず `Guid` しか扱えないため、生 Guid を受ける口がここに要る。
+		* 通常のコードは `SetResourceId(const ResourceId&)` を使うこと。
+		*/
+		void SetResourceIdInternal(const Guid& id) noexcept
 		{
 			if (_id == id)
 			{

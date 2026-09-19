@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Reflection;
 
 namespace ZenEditor.DetailPanel
@@ -8,21 +8,19 @@ namespace ZenEditor.DetailPanel
     /// <summary>
     /// 1プロパティの編集ハンドル。複数選択に対応し、N 個の対象スロット(<see cref="IValueSlot"/>)を束ねる。
     /// 裏取り(C# リフレクション or スキーマ)はスロットが吸収するので、ここは値の読み書き・Undo・子展開だけを担う。
-    /// <see cref="Set"/> はスナップショット(Clone)で Undo を記録する(<see cref="IUndoService"/> 注入時)。
+    /// <see cref="Set"/> はスナップショット(Clone)で Undo を記録する(<see cref="IUndoRedo"/> 注入時)。
     /// </summary>
     public sealed class PropertyHandle
     {
         private readonly IValueSlot[] _slots;
         private readonly PropertyHandle? _parent;
-        private readonly IUndoService? _undo;
+        private readonly IUndoRedo? _undo;
         private readonly Action? _refresh;
-
-        private bool _live;                  // ライブ編集(スクラブ等)中: Set は反映+Notify するが Undo は積まない
-        private PropertyValue?[]? _liveOlds; // ライブ編集開始時の各対象スナップショット(確定時に1件だけ Push)
+        private readonly PropertyEditSession _edit;
 
         public PropertyHandle(
             TypeRegistry registry, Property desc, IValueSlot[] slots,
-            IUndoService? undo = null, Action? refresh = null, PropertyHandle? parent = null)
+            IUndoRedo? undo = null, Action? refresh = null, PropertyHandle? parent = null)
         {
             Registry = registry;
             Desc = desc;
@@ -30,6 +28,8 @@ namespace ZenEditor.DetailPanel
             _undo = undo;
             _refresh = refresh;
             _parent = parent;
+            _edit = new PropertyEditSession(slots, undo, "Edit " + desc.EffectiveDisplayName,
+                origin => Notify(origin == UndoOrigin.Edit ? null : refresh));
         }
 
         /// <summary>単一対象用の簡易コンストラクタ。</summary>
@@ -45,7 +45,7 @@ namespace ZenEditor.DetailPanel
         public int TargetCount => _slots.Length;
 
         /// <summary>編集ジェスチャを束ねるための Undo サービス(注入されていれば)。</summary>
-        public IUndoService? Undo => _undo;
+        public IUndoRedo? Undo => _undo;
 
         /// <summary>値が変わったとき(自分の Set もしくは子の変更)。</summary>
         public event Action? Changed;
@@ -99,138 +99,49 @@ namespace ZenEditor.DetailPanel
             return false;
         }
 
-        public void Set(PropertyValue value)
+        /// <summary>共通の値編集セッションで適用・記録・通知を行う。</summary>
+        public void Set(PropertyValue value) => _edit.Set(value);
+
+        /// <summary>スクラブ等を開始する。変更は即時記録され、確定時に1操作にまとまる。</summary>
+        public void BeginLiveEdit() => _edit.BeginLiveEdit();
+
+        /// <summary>ライブ編集を1操作として確定する。</summary>
+        public void EndLiveEdit() => _edit.EndLiveEdit();
+
+        /// <summary>ライブ編集を開始時の値へ戻す。既存のRedo履歴も維持する。</summary>
+        public void CancelLiveEdit() => _edit.CancelLiveEdit();
+
+        private void Notify(Action? refresh = null)
         {
-            // 全対象が既に同値なら no-op(無駄な Undo を作らない)。
-            bool changed = false;
-            for (int i = 0; i < _slots.Length; i++)
+            List<Exception>? failures = null;
+            for (PropertyHandle? handle = this; handle != null; handle = handle._parent)
             {
-                if (!PropertyValueComparer.Equal(_slots[i].Get(), value))
+                Dispatch(handle.Changed);
+            }
+            Dispatch(refresh);
+            if (failures != null)
+            {
+                throw new AggregateException("Property change observer failed.", failures);
+            }
+
+            void Dispatch(Action? observers)
+            {
+                if (observers == null)
                 {
-                    changed = true;
-                    break;
+                    return;
+                }
+                foreach (Action observer in observers.GetInvocationList())
+                {
+                    try
+                    {
+                        observer();
+                    }
+                    catch (Exception error)
+                    {
+                        (failures ??= new List<Exception>()).Add(error);
+                    }
                 }
             }
-            if (!changed)
-            {
-                return;
-            }
-
-            if (_live)
-            {
-                // ライブ編集中(スクラブ): ランタイムへ反映(Notify)するが Undo 履歴は積まない。
-                // 履歴には EndLiveEdit で「開始前→確定値」の1件だけを積む。
-                ApplyAll(value);
-                Notify();
-                return;
-            }
-
-            if (_undo == null || _undo.IsRestoring)
-            {
-                ApplyAll(value);
-                Notify();
-                return;
-            }
-
-            // 変更前を対象ごとにスナップショット(Memento)。
-            var olds = new PropertyValue?[_slots.Length];
-            for (int i = 0; i < _slots.Length; i++)
-            {
-                olds[i] = _slots[i].Get()?.Clone();
-            }
-            PropertyValue snapshot = value.Clone();
-
-            ApplyAll(value);
-            Notify();
-
-            Action? refresh = _refresh;
-            // Undo/Redo でも Notify() を呼ぶ。値スロットへ書き戻すだけだと handle.Changed(→ ValueChanged →
-            // ScenePropertyDirtyContribution → SceneSync.ResyncEntityComponents)が発火せず、ランタイム replica が
-            // 復元されない(編集は Notify するのに Undo は Notify しない非対称が原因)。
-            _undo.Push("Edit " + Desc.EffectiveDisplayName,
-                undo: () => { ApplyEach(olds); Notify(); refresh?.Invoke(); },
-                redo: () => { ApplyAll(snapshot); Notify(); refresh?.Invoke(); });
-        }
-
-        private void ApplyAll(PropertyValue value)
-        {
-            // 対象間でインスタンスを共有しないよう各対象へ Clone を流す。
-            foreach (IValueSlot slot in _slots)
-            {
-                slot.Set(value.Clone());
-            }
-        }
-
-        private void ApplyEach(PropertyValue?[] perTarget)
-        {
-            for (int i = 0; i < _slots.Length && i < perTarget.Length; i++)
-            {
-                if (perTarget[i] is { } v)
-                {
-                    _slots[i].Set(v.Clone());
-                }
-            }
-        }
-
-        /// <summary>
-        /// ライブ編集(NumericBox スクラブ等)を開始する。以後の <see cref="Set"/> はランタイムへ反映(Notify)するが
-        /// Undo 履歴には積まない。確定は <see cref="EndLiveEdit"/> で行い、そこで「開始前→確定値」を1件だけ積む。
-        /// </summary>
-        public void BeginLiveEdit()
-        {
-            if (_live)
-            {
-                return;
-            }
-            _live = true;
-            _liveOlds = new PropertyValue?[_slots.Length];
-            for (int i = 0; i < _slots.Length; i++)
-            {
-                _liveOlds[i] = _slots[i].Get()?.Clone();
-            }
-        }
-
-        /// <summary>ライブ編集を確定する。開始前と値が変わっていれば before→after の Undo を1件だけ積む(無変化なら積まない)。</summary>
-        public void EndLiveEdit()
-        {
-            if (!_live)
-            {
-                return;
-            }
-            _live = false;
-            PropertyValue?[]? olds = _liveOlds;
-            _liveOlds = null;
-
-            if (olds == null || _undo == null || _undo.IsRestoring)
-            {
-                return;
-            }
-
-            var news = new PropertyValue?[_slots.Length];
-            bool changed = false;
-            for (int i = 0; i < _slots.Length && i < olds.Length; i++)
-            {
-                news[i] = _slots[i].Get()?.Clone();
-                if (!PropertyValueComparer.Equal(olds[i], news[i]))
-                {
-                    changed = true;
-                }
-            }
-            if (!changed)
-            {
-                return; // 実質変化なし=履歴に載せない
-            }
-
-            Action? refresh = _refresh;
-            _undo.Push("Edit " + Desc.EffectiveDisplayName,
-                undo: () => { ApplyEach(olds); Notify(); refresh?.Invoke(); },
-                redo: () => { ApplyEach(news); Notify(); refresh?.Invoke(); });
-        }
-
-        private void Notify()
-        {
-            Changed?.Invoke();
-            _parent?.Changed?.Invoke();
         }
 
         // ---- スカラ型付きアクセサ(代表値 get / 全対象 set) ----
@@ -253,13 +164,6 @@ namespace ZenEditor.DetailPanel
 
         /// <summary>現在の配列値(無ければ null)。</summary>
         public ArrayValue? AsArray() => Get() as ArrayValue;
-
-        /// <summary>変更した配列値をスロットへ書き戻す(構造変更は Undo を作らず即時反映)。</summary>
-        public void CommitArray(ArrayValue array)
-        {
-            _slots[0].Set(array);
-            Notify();
-        }
 
         /// <summary>struct の子フィールド / array の要素ハンドルを列挙する(複数対象対応)。</summary>
         public IEnumerable<PropertyHandle> Children()

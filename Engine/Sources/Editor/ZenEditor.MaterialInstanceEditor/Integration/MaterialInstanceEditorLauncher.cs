@@ -17,7 +17,7 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
     {
         // wire の fourCC('MATI'・[AssetType] と同一値)。ランタイムのプレビューがこの型を見て
         // 「プレビュー球にマテリアルを乗せる」コントローラへ振り分ける(MATL と同経路)。
-        private static readonly uint MaterialInstanceTypeId = AssetTypeKey.Of(typeof(MaterialInstanceAsset));
+        private static readonly AssetTypeId MaterialInstanceTypeId = AssetTypeId.Of(typeof(MaterialInstanceAsset));
 
         /// <summary>エディタタブを AssetPreviewService へ渡す薄い殻(埋め込み先=ビューポート枠)。</summary>
         private sealed class TabShell : ZenEditor.RuntimePreview.IPreviewWindowShell

@@ -13,6 +13,7 @@
   <ItemGroup>
     <!-- Content 基盤の契約(Asset/IAssetCooker/IAssetImporter/registry/cook 基盤)。 -->
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
     <!-- 地表マテリアル層の参照先(Texture2DAsset)。 -->
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
     <!-- [Min]/[Max] 等の Config 属性。 -->
@@ -21,6 +22,10 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
   </ItemGroup>
 
 </Project>

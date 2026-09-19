@@ -41,7 +41,7 @@ namespace zen
 		_world.AddObserver(*this); // 直接操作(destroy/detach)の自動後始末(解除は dtor=RAII)
 		// 非同期ロードの完了(ReadyWithHardDeps 昇格)で消費側を再解決する(fallback → 完成の遷移)。
 		_resourceReadyToken = _resources.AddReadyListener(
-			[this](const AssetId& id, uint32_t typeId) { OnResourceReady(id.value, typeId); });
+			[this](const ResourceId& id, AssetTypeId typeId) { OnResourceReady(id.value, typeId); });
 	}
 
 	RenderSceneBinder::~RenderSceneBinder()
@@ -82,7 +82,7 @@ namespace zen
 		return binder;
 	}
 
-	void RenderSceneBinder::OnResourceReady(const Guid& id, const uint32_t typeId)
+	void RenderSceneBinder::OnResourceReady(const Guid& id, const AssetTypeId typeId)
 	{
 		// Hard 閉包込みの Ready なので、ここで再解決すれば参照(material→texture 等)は必ずヒットする。
 		// **通知は資産 1 個ごとに届く**ため、再同期は必ず「その guid を参照する entity」へ絞る
@@ -106,7 +106,7 @@ namespace zen
 		// 再登録(エディタの保存→再 cook →パス再送)はホットリロード: `Reload` 1 トランザクション
 		// (対象+それを import する全ロード済み Resource を detach し、新世代の再ロードをキューへ積む)。
 		// 旧世代は残った参照が生かし、Ready 通知(OnResourceReady)の再バインドで自然死する。
-		const std::vector<ResourceManager::ReloadedEntry> reloaded{ _resources.Reload(AssetId{ guid }) };
+		const std::vector<ResourceManager::ReloadedEntry> reloaded{ _resources.Reload(ResourceId{ guid }) };
 		if (!reloaded.empty())
 		{
 			ZEN_LOG(LogRenderSceneBinder, Info,
@@ -119,6 +119,9 @@ namespace zen
 		_bridge.InvalidateTexture(guid);
 		(void)_bridge.InvalidateMesh(guid);
 		(void)_bridge.InvalidateSkinnedMesh(guid);
+		// 地形も全世代 retire(保持者は bridge のリスナーが retire 前に外す = EndFrame の破棄後に生ポインタは残らない)。
+		// これが無いと reload のたびに旧 TerrainRenderResource が VRAM に残り続ける。
+		(void)_bridge.InvalidateTerrain(guid);
 
 		// detach された Resource ごとに Reloaded を配り(結線の引き直し)、最後に PathRegistered
 		// (attach 時に解決できなかった参照の再試行。wire 順は path→attach だが、別コンポーネントの
@@ -133,7 +136,7 @@ namespace zen
 			}
 			changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, entry.id.value, entry.typeId });
 		}
-		changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::PathRegistered, guid, 0 });
+		changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::PathRegistered, guid, AssetTypeId{} });
 		ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
 	}
 
@@ -160,28 +163,28 @@ namespace zen
 		affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
 		for (const uint64_t raw : affected)
 		{
-			const EntityId id{ raw };
+			const EntityHandle id{ raw };
 			if (Entity* entity{ _world.GetEntity(id) })
 			{
-				SyncEntity(*entity, id);
+				SyncEntity(*entity, id, true);
 			}
 		}
 	}
 
-	void RenderSceneBinder::OnEntityDestroyed(EntityId id, Entity& /*entity*/)
+	void RenderSceneBinder::OnEntityDestroyed(EntityHandle id, Entity& /*entity*/)
 	{
 		RemoveEntity(id); // 未登録は no-op(SceneSync 経由の破棄でも二重解放にならない=冪等)
 	}
 
-	void RenderSceneBinder::OnEntityReady(EntityId id, Entity& entity)
+	void RenderSceneBinder::OnEntityReady(EntityHandle id, Entity& entity)
 	{
 		// Engine 内で組み立てられた entity(Prefab の実体化など)を描画へ乗せる(同フレーム即時)。
 		// コンポーネント追加のマーク経由でも flush で同期されるが、Ready は「全構築済み」の確定点なので
 		// ここで直ちに同期する(二重になっても SyncEntity は冪等)。
-		SyncEntity(entity, id);
+		SyncEntity(entity, id, true);
 	}
 
-	void RenderSceneBinder::OnComponentRemoving(EntityId /*id*/, Entity& /*entity*/, EntityComponent& component)
+	void RenderSceneBinder::OnComponentRemoving(EntityHandle /*id*/, Entity& /*entity*/, EntityComponent& component)
 	{
 		// 対象 component の binding だけを解放する(非追跡 component は no-op)。_entities 索引に残る
 		// ComponentID は冪等な ReleaseComponent と次の SyncEntity の diff が吸収する。
@@ -194,7 +197,7 @@ namespace zen
 		// 引き取り(swap)→ tick 前進の順。前進を先にすると「引き取り後〜前進まで」のマークが
 		// 旧 tick で dedup され取り零すため、必ずこの順で行う。以後のマーク(flush 中の解決書き戻し=
 		// SetMesh 等や PostRender の書き込み)は新 tick で積まれ、次フレームの flush が拾う。
-		_world.TakeChangedEntities(_changedFlushScratch);
+		_world.TakeChangedEntities(_changedFlushScratch, _subtreeFlushScratch);
 		_world.AdvanceChangeTick();
 		if (_changedFlushScratch.empty())
 		{
@@ -202,24 +205,34 @@ namespace zen
 		}
 		// 重複除去(同一 entity の複数コンポーネントが別々にマークした場合など)。順序は SyncEntity が
 		// 冪等かつ per-entity 再導出なので意味を持たない=raw でソートしてよい。
-		std::sort(_changedFlushScratch.begin(), _changedFlushScratch.end(),
-			[](const EntityId a, const EntityId b)
-			{ return static_cast<uint64_t>(a) < static_cast<uint64_t>(b); });
+		const auto byRaw{ [](const EntityHandle a, const EntityHandle b)
+			{ return static_cast<uint64_t>(a) < static_cast<uint64_t>(b); } };
+		std::sort(_changedFlushScratch.begin(), _changedFlushScratch.end(), byRaw);
+		// 子孫伝播が要る側も同じ順に整えて二分探索できるようにする(部分集合なので必ず小さい)。
+		std::sort(_subtreeFlushScratch.begin(), _subtreeFlushScratch.end(), byRaw);
+		_subtreeFlushScratch.erase(
+			std::unique(_subtreeFlushScratch.begin(), _subtreeFlushScratch.end()),
+			_subtreeFlushScratch.end());
 		_changedFlushScratch.erase(
 			std::unique(_changedFlushScratch.begin(), _changedFlushScratch.end()),
 			_changedFlushScratch.end());
-		for (const EntityId id : _changedFlushScratch)
+		for (const EntityHandle id : _changedFlushScratch)
 		{
 			// 破棄済み entity はスキップ(破棄の後始末は WorldObserver 経由で完了している)。
 			if (Entity* entity{ _world.GetEntity(id) })
 			{
-				SyncEntity(*entity, id);
+				// 子孫まで再導出するのは Subtree でマークされた entity だけ。それ以外(component に閉じた
+				// 値の変更)は当該 entity で止める = 兄弟 mesh の結線再導出とサブツリー走査が丸ごと減る。
+				const bool propagate{ std::binary_search(
+					_subtreeFlushScratch.begin(), _subtreeFlushScratch.end(), id, byRaw) };
+				SyncEntity(*entity, id, propagate);
 			}
 		}
 		_changedFlushScratch.clear();
+		_subtreeFlushScratch.clear();
 	}
 
-	void RenderSceneBinder::SyncEntity(Entity& entity, EntityId id)
+	void RenderSceneBinder::SyncEntity(Entity& entity, EntityHandle id, const bool propagateToDescendants)
 	{
 		const uint64_t entityRaw{ static_cast<uint64_t>(id) };
 
@@ -229,12 +242,13 @@ namespace zen
 		if (!entity.IsVisibleInHierarchy())
 		{
 			RemoveEntity(id);
-			const std::vector<EntityId> hiddenChildren{ entity.GetChildren() };
-			for (const EntityId child : hiddenChildren)
+			const std::vector<EntityHandle> hiddenChildren{ entity.GetChildren() };
+			for (const EntityHandle child : hiddenChildren)
 			{
 				if (Entity* childEntity{ _world.GetEntity(child) })
 				{
-					SyncEntity(*childEntity, child);
+					// 解放は scope に関わらずサブツリー全体で行う(子孫の binding を残さない)。
+					SyncEntity(*childEntity, child, true);
 				}
 			}
 			return;
@@ -249,45 +263,56 @@ namespace zen
 		state.translation = world.translation;
 		state.rotation = world.rotation;
 
-		// 現況 component を upsert し、追跡中の ComponentID を集める。
-		std::vector<uint64_t> present{};
+		// 現況 component を upsert し、追跡中の ComponentID を集める。作業領域は使い回しのスタックで、
+		// 自分の区間は [presentBase, size())。入れ子の SyncEntity は自分より上へ積んで戻すので区間は不動
+		// (再確保に備えて、区間の指定は常に添字 presentBase から取り直す)。
+		const size_t presentBase{ _presentScratch.size() };
 		entity.ForEachComponent([&](EntityComponent& component)
 		{
 			if (SyncComponent(component, state))
 			{
-				present.push_back(component.GetComponentID().value);
+				_presentScratch.push_back(component.GetComponentID().value);
 			}
 		});
+		const auto presentBegin{ [this, presentBase]
+			{ return _presentScratch.begin() + static_cast<std::ptrdiff_t>(presentBase); } };
 
-		// 消えた component の binding を解放する(diff)。
+		// 消えた component の binding を解放する(diff)。ReleaseComponent は _entities / _presentScratch を
+		// 触らないので、走査中のイテレータは有効なまま。
 		if (const auto it{ _entities.find(entityRaw) }; it != _entities.end())
 		{
 			for (const uint64_t componentId : it->second)
 			{
-				if (std::find(present.begin(), present.end(), componentId) == present.end())
+				if (std::find(presentBegin(), _presentScratch.end(), componentId) == _presentScratch.end())
 				{
 					ReleaseComponent(componentId);
 				}
 			}
 		}
 
-		if (present.empty())
+		if (_presentScratch.size() == presentBase)
 		{
 			_entities.erase(entityRaw);
 		}
 		else
 		{
-			_entities[entityRaw] = std::move(present);
+			// 既存エントリへ assign する(vector ごと差し替えると毎フレーム解放+確保になる)。
+			_entities[entityRaw].assign(presentBegin(), _presentScratch.end());
 		}
+		_presentScratch.resize(presentBase); // 自分の区間を必ず戻してから先へ進む(以降に return がある)
 
 		// 子孫へ伝播する(親の transform 変更が子の world transform を変えるため)。子の binding が
 		// 無ければ各 SyncComponent が改めて upsert するだけ(冪等)。階層はツリー=循環しない。
-		const std::vector<EntityId> children{ entity.GetChildren() }; // 途中の変更に備えてコピー
-		for (const EntityId child : children)
+		if (!propagateToDescendants)
+		{
+			return;
+		}
+		const std::vector<EntityHandle> children{ entity.GetChildren() }; // 途中の変更に備えてコピー
+		for (const EntityHandle child : children)
 		{
 			if (Entity* childEntity{ _world.GetEntity(child) })
 			{
-				SyncEntity(*childEntity, child);
+				SyncEntity(*childEntity, child, true);
 			}
 		}
 	}
@@ -362,7 +387,7 @@ namespace zen
 		_components.erase(it);
 	}
 
-	void RenderSceneBinder::RemoveEntity(EntityId id)
+	void RenderSceneBinder::RemoveEntity(EntityHandle id)
 	{
 		const auto it{ _entities.find(static_cast<uint64_t>(id)) };
 		if (it == _entities.end())
@@ -397,7 +422,7 @@ namespace zen
 		_picking.Clear(); // 採番カウンタは進めたまま(ID 再利用による誤ピックを避ける)
 	}
 
-	bool RenderSceneBinder::IsEntityBound(EntityId id) const
+	bool RenderSceneBinder::IsEntityBound(EntityHandle id) const
 	{
 		return _entities.find(static_cast<uint64_t>(id)) != _entities.end();
 	}

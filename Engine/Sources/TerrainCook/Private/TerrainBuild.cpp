@@ -1,3 +1,7 @@
+// 決定性: このモジュールの純関数は GPU(precise)とバイト一致する契約なので、プロジェクト既定の /fp:fast を
+// TU 単位で外す(縮約 FMA・再結合を禁止)。ProceduralLandscape.md §3.2/§4.3。
+#pragma float_control(precise, on)
+#pragma fp_contract(off)
 #include <ZnTerrainCook/TerrainBuild.h>
 #include <ZnImageExr/ExrDecode.h>
 #include <ZnImage/HeightmapDecode.h>
@@ -141,7 +145,8 @@ namespace zen
 		{
 			const float h{ heights[i] >= FLT_MAX ? outMin : heights[i] };
 			const float t{ std::clamp((h - offset) * inv, 0.0f, 1.0f) };
-			out[i] = static_cast<uint16_t>(std::lround(t * 65535.0f));
+			// 丸めは「+0.5 して切り捨て」(GPU の TerrainEditCompose と同じ式。HLSL round は偶数丸めなので使わない)。
+			out[i] = static_cast<uint16_t>(t * 65535.0f + 0.5f);
 		}
 	}
 

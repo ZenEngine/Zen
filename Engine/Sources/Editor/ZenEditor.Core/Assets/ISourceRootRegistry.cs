@@ -25,19 +25,37 @@ namespace ZenEditor.Core.Assets
         bool TryResolve(SourceRef source, out string absolutePath);
 
         /// <summary>
-        /// 絶対パスから最適な参照を作る。登録ルート配下なら <see cref="SourceRootKind.NamedRoot"/>、
-        /// 次にプロジェクト配下なら <see cref="SourceRootKind.Project"/>、いずれでもなければ
-        /// <see cref="SourceRootKind.Absolute"/>(ローカルスクラッチ)。
+        /// 絶対パスから可搬な参照を作る。優先順: (1) プロジェクトルートから相対化できる(同一ドライブ。プロジェクト外は
+        /// <c>..</c> で遡る)なら <see cref="SourceRootKind.Project"/>、(2) 登録ルート配下なら <see cref="SourceRootKind.NamedRoot"/>、
+        /// (3) どちらも無理(別ドライブ/UNC・プロジェクト未ロード)なら <see cref="SourceRootKind.Absolute"/>。
         /// </summary>
         SourceRef Make(string absolutePath);
+
+        /// <summary><see cref="Make"/> + <see cref="SourceRef.Encode"/>(封筒/台帳に書く 1 文字列)。</summary>
+        string MakePortable(string absolutePath) => Make(absolutePath).Encode();
+
+        /// <summary>可搬な 1 文字列(<see cref="SourceRef.Parse"/>)を絶対パスへ。解決不能は false(存在確認はしない)。</summary>
+        bool TryResolvePortable(string? encoded, out string absolutePath)
+        {
+            absolutePath = string.Empty;
+            return SourceRef.Parse(encoded) is { } source && TryResolve(source, out absolutePath);
+        }
     }
 
     internal sealed class SourceRootRegistry : ISourceRootRegistry
     {
         private readonly Dictionary<string, string> _roots = new(StringComparer.OrdinalIgnoreCase);
 
+        private string? _projectRoot;
+
         public IReadOnlyDictionary<string, string> Roots => _roots;
-        public string? ProjectRoot { get; set; }
+
+        /// <summary>明示設定が無ければロード中のプロジェクト(<see cref="EditorPaths.ProjectDir"/>)。未ロードは null。</summary>
+        public string? ProjectRoot
+        {
+            get => _projectRoot ?? (EditorPaths.HasProject ? EditorPaths.ProjectDir : null);
+            set => _projectRoot = value;
+        }
 
         public void SetRoot(string rootId, string localAbsolutePath) =>
             _roots[rootId] = TrimEnd(System.IO.Path.GetFullPath(localAbsolutePath));
@@ -51,7 +69,7 @@ namespace ZenEditor.Core.Assets
             {
                 case SourceRootKind.Absolute:
                     absolutePath = source.Path;
-                    return File.Exists(absolutePath);
+                    return true; // 解決 ≠ 存在確認(欠落は呼び出し側が relink 等で扱う)
 
                 case SourceRootKind.Project:
                     if (ProjectRoot is { } proj)
@@ -77,7 +95,17 @@ namespace ZenEditor.Core.Assets
         {
             string full = System.IO.Path.GetFullPath(absolutePath);
 
-            // 登録ルート配下を優先(最長一致のルートを採る)。
+            // (1) プロジェクトルート相対(同一ドライブなら外側も '..' で指せる)。
+            if (ProjectRoot is { } proj)
+            {
+                string rel = System.IO.Path.GetRelativePath(proj, full);
+                if (!System.IO.Path.IsPathRooted(rel) && rel != ".")
+                {
+                    return SourceRef.ProjectRelative(rel);
+                }
+            }
+
+            // (2) 登録ルート配下(最長一致のルートを採る)。
             string? bestId = null;
             string bestRoot = string.Empty;
             foreach ((string id, string root) in _roots)
@@ -93,11 +121,7 @@ namespace ZenEditor.Core.Assets
                 return SourceRef.Named(bestId, Relative(bestRoot, full));
             }
 
-            if (ProjectRoot is { } proj && IsUnder(full, proj))
-            {
-                return SourceRef.ProjectRelative(Relative(proj, full));
-            }
-
+            // (3) 別ドライブ/UNC・プロジェクト未ロード = ローカル割り切り。
             return SourceRef.Absolute(full);
         }
 

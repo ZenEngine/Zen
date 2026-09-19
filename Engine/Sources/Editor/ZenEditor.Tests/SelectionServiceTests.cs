@@ -1,5 +1,6 @@
 using Xunit;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 
 namespace ZenEditor.Tests
 {
@@ -14,7 +15,7 @@ namespace ZenEditor.Tests
             var b = new Node { Name = "B" };
             var c = new Node { Name = "C" };
 
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             var sel = new SelectionService(undo);
 
             sel.SetSelection(new object[] { a });
@@ -41,7 +42,7 @@ namespace ZenEditor.Tests
         public void SetSelection_SameSelection_IsNoOp()
         {
             var a = new Node { Name = "A" };
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             var sel = new SelectionService(undo);
 
             sel.SetSelection(new object[] { a });
@@ -57,7 +58,7 @@ namespace ZenEditor.Tests
         public void Restore_NotifiesWatchers_WithNullSource()
         {
             var a = new Node { Name = "A" };
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             var sel = new SelectionService(undo);
 
             object? lastSource = "init";

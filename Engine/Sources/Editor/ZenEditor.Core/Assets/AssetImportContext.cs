@@ -6,7 +6,7 @@ namespace ZenEditor.Core.Assets
     /// <summary>
     /// インポート1回分の入力。UI を含まず、ヘッドレス/バッチでそのまま回る(無状態インポータの引数)。
     ///
-    /// path-first: 入力は解決済みの絶対パス <see cref="SourcePath"/> のみ。ネイティブ(FBX SDK / Assimp)や
+    /// path-first: 入力は解決済みの絶対パス <see cref="SourcePath"/> のみ。ネイティブ(ufbx / Assimp)や
     /// 別 exe のインポータは path をそのまま渡せる。マネージドインポータは自分でパスを開く
     /// (<c>new StreamReader(context.SourcePath)</c> 等)。import のソースは常に実ファイルなので Stream 抽象は不要。
     /// pak/仮想ソースのような実ファイルが無い経路が将来必要になったら、その時に seam を足す。

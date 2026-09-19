@@ -2,6 +2,7 @@
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderer/LightUnits.h> // kHdriToSceneRadiance(HDRI 相対値 → シーンカラー空間)
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
@@ -138,6 +139,11 @@ namespace zen
 		}
 	}
 
+	float SkyLightFeature::CubeSourceRadianceScale() const noexcept
+	{
+		return _cubeSourceIntensity * kHdriToSceneRadiance;
+	}
+
 	bool SkyLightFeature::HasCubeSource() const noexcept
 	{
 		return _externalCubeSrv != rhi::InvalidBindlessIndex;
@@ -180,7 +186,7 @@ namespace zen
 					builder.SideEffect(); // 永続テクスチャ(消費はグラフ外の bindless 読み)
 				},
 				[device = &_device, pipeline = _cubeTransformCopyPipeline, cubeSrv,
-					yaw = _cubeSourceYaw, scale = _cubeSourceIntensity](
+					yaw = _cubeSourceYaw, scale = CubeSourceRadianceScale()](
 					const RenderGraphRegistry& registry, const TransformCopyPassData& passData, rhi::CommandContext& commandContext)
 				{
 					generated::targets::windows_dx12::gSkyCaptureCB constants{};
@@ -208,7 +214,7 @@ namespace zen
 				builder.SideEffect();
 			},
 			[device = &_device, pipeline = _irradianceShPipeline, cubeSrv,
-				yaw = _cubeSourceYaw, scale = _cubeSourceIntensity](
+				yaw = _cubeSourceYaw, scale = CubeSourceRadianceScale()](
 				const RenderGraphRegistry& registry, const IrradiancePassData& passData, rhi::CommandContext& commandContext)
 			{
 				generated::targets::windows_dx12::gSkyCaptureCB constants{};
@@ -236,7 +242,7 @@ namespace zen
 					builder.SideEffect();
 				},
 				[device = &_device, pipeline = _prefilterPipeline, mip, cubeSrv,
-					yaw = _cubeSourceYaw, scale = _cubeSourceIntensity](
+					yaw = _cubeSourceYaw, scale = CubeSourceRadianceScale()](
 					const RenderGraphRegistry& registry, const PrefilterPassData& passData, rhi::CommandContext& commandContext)
 				{
 					const uint32_t mipSize{ kEnvCubemapSize >> mip };

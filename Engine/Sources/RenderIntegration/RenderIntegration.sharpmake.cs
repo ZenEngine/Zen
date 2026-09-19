@@ -24,7 +24,7 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
-            // RenderSceneBinder.h が World/EntityId/ResourceManager(Engine)と
+            // RenderSceneBinder.h が World/EntityHandle/ResourceManager(Engine)と
             // RenderScene/MeshHandle 等(Renderer)を公開ヘッダに出す → 両方 public。
             conf.AddPublicDependency<EngineProject>(target);
             conf.AddPublicDependency<RendererProject>(target);

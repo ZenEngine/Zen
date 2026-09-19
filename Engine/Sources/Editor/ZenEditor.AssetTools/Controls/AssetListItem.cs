@@ -12,7 +12,7 @@ namespace ZenEditor.AssetTools.Controls
     /// </summary>
     public sealed class AssetListItem
     {
-        public AssetListItem(AssetId id, string name, string virtualPath, uint typeId, string? typeName = null)
+        public AssetListItem(AssetId id, string name, string virtualPath, AssetTypeId typeId, string? typeName = null)
         {
             Id = id;
             Name = name;
@@ -35,7 +35,7 @@ namespace ZenEditor.AssetTools.Controls
         public string DisplayPath { get; }
 
         /// <summary>アセット型 ID(.znasset ヘッダ由来。0 = 不明)。</summary>
-        public uint TypeId { get; }
+        public AssetTypeId TypeId { get; }
 
         /// <summary>型の表示名(レジストリで解けたときだけ。行表示の補助列)。</summary>
         public string? TypeName { get; }
@@ -67,7 +67,7 @@ namespace ZenEditor.AssetTools.Controls
         }
 
         /// <summary>プレースホルダ行(id なし・アイコンなし)。ピッカーの "(None)" 等。</summary>
-        public static AssetListItem Placeholder(string name) => new(AssetId.Empty, name, string.Empty, 0);
+        public static AssetListItem Placeholder(string name) => new(AssetId.Empty, name, string.Empty, AssetTypeId.None);
 
         /// <summary>表示パス(拡張子なし。区切りは '/')。例: /Game/Hoge/Foo</summary>
         public static string DisplayPathOf(string virtualPath)

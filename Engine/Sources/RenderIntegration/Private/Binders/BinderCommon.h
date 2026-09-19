@@ -2,7 +2,7 @@
 // エンジン標準 binder 群の共有面(Private)。公開契約は ZnRenderIntegration/ComponentRenderBinder.h。
 #include <ZnRenderIntegration/ComponentRenderBinder.h>
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h> // TResourcePtr
 #include <ZnEngine/Assets/ResMaterial.h> // TResourcePtr<ResMaterial> の制約(完全型)
 #include <ZnCore/Containers/Array.h>
@@ -31,6 +31,8 @@ namespace zen
 	std::unique_ptr<IComponentRenderBinder> CreateOceanRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateFoliageScatterRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateFoliagePaintedRenderBinder(const RenderBindContext& context);
+	std::unique_ptr<IComponentRenderBinder> CreatePlacedInstancesRenderBinder(const RenderBindContext& context);
+	std::unique_ptr<IComponentRenderBinder> CreateBiomeRuntimeRenderBinder(const RenderBindContext& context);
 
 	/**
 	* メッシュの materialSlot 群の結線結果。slots[slot] = PSO+パラメータ(未達は fallback)。
@@ -52,7 +54,7 @@ namespace zen
 	* ロード要求はここでは出さない(ルート要求は参照代入の境界=applier/spawn 側。閉包は ImportMap の fan-out)。
 	*/
 	[[nodiscard]] SlotMaterialResolution ResolveSlotMaterials(const RenderBindContext& context, uint32_t slotCount,
-		TArray<TResourcePtr<ResMaterial>>& overrides, const std::vector<AssetId>& defaults);
+		TArray<TResourcePtr<ResMaterial>>& overrides, const std::vector<ResourceId>& defaults);
 
 	/** Guid 群に id が含まれるか。 */
 	[[nodiscard]] inline bool ContainsGuid(const std::vector<Guid>& ids, const Guid& id) noexcept

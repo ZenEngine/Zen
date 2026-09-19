@@ -38,7 +38,7 @@ struct SkyCapturePassConstants
     uint mipSize;            // CsPrefilterEnvMap
     float roughness;         // CsPrefilterEnvMap
     float sourceYaw;         // ソースキューブの Y 軸回転(rad。外部 HDRI の向き合わせ。CsSkyViewToCube は未使用)
-    float sourceScale;       // ソース輝度スケール(外部 HDRI の強度。**C++ は必ず 1.0 以上の実値を充填**する)
+    float sourceScale;       // ソース輝度スケール(環境強度 × HDRI 単位換算。C++ は SkyLightFeature::CubeSourceRadianceScale() の実値を必ず充填する)
     float3 pad1;             // 16B 境界合わせ
 };
 ConstantBuffer<SkyCapturePassConstants> gSkyCapture : register(b2);

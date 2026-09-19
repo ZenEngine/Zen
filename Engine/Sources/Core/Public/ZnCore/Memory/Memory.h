@@ -97,7 +97,9 @@ namespace zen::Memory
 
 #define ZEN_FREE(Pointer) ::zen::Memory::Deallocate(Pointer)
 
-// Define once in every final EXE or DLL that owns global C++ allocation operators.
+// 最終バイナリ(EXE/DLL)ごとに 1 回だけ展開される global new/delete → zen::Memory の定義。
+// **直接書かない**: ZEN_IMPLEMENT_MODULE(DLL ビルド時のみ展開)/ ZEN_IMPLEMENT_APPLICATION(EXE)が
+// 内包する(ZnCore/Modules/ModuleManager.h)。ここに手書きすると二重定義(LNK2005)になる。
 #define ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES() \
 	void* operator new(std::size_t size) \
 	{ \

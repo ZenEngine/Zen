@@ -34,15 +34,8 @@ namespace Zen
             conf.AddPrivateDependency<JsonProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
 
-            // モジュールは Debug で DLL なので、エディタが P/Invoke でこの DLL をロードするとき依存も
-            // 同じディレクトリに要る(C# 側は SetDllDirectory(binaries/tools) しか張らない)。
-            // Zen-Engine.dll の推移的な依存まで含める(Engine → AppCore / RenderCore → Rhi)。
-            // Rhi はロードされるだけでデバイスは作らない(cook はヘッドレス)。WinPixEventRuntime.dll は
-            // 既に tools にある。Mesh/MeshCook はモジュール DLL ではない(静的リンク)ので列挙しない。
-            // コピーの規約(同一ならスキップ・ロック中で相違ならエラー)は AddHostToolsModuleCopies を参照。
-            AddHostToolsModuleCopies(conf, target,
-                "Zen-Core.dll", "Zen-FileSystem.dll", "Zen-Json.dll", "Zen-Io.dll",
-                "Zen-Asset.dll", "Zen-AppCore.dll", "Zen-Rhi.dll", "Zen-RenderCore.dll", "Zen-Engine.dll");
+            // 依存モジュール DLL(Debug)は各モジュールのビルドが binaries/tools へ自分で同期する
+            // (Zen.CommonProject.ConfigureBinaryArtifacts)。ここで依存リストを手書きしない。
         }
     }
 }

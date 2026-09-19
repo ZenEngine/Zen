@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using ZenEditor.App.ViewModels;
 using ZenEditor.Controls;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.UI;
 using ZenEditor.Settings;
 
@@ -31,7 +32,7 @@ namespace ZenEditor.App.Views
         }
 
         public static void Open(IReadOnlyList<Type> pageTypes, IConfigService config,
-            IUndoService? undo, IClipboardService? clipboard, ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
+            IUndoRedo? undo, IClipboardService? clipboard, ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
         {
             // メニュー項目クリック直後はメニューが閉じて元の窓が再アクティブ化されるため、
             // 次サイクルで開かないと背面に回ってしまう。

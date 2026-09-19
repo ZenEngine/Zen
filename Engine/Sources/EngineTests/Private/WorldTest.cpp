@@ -1,4 +1,4 @@
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Components/LightComponent.h>
@@ -12,8 +12,8 @@ namespace
 	TEST(WorldTest, NameAndEntityHierarchy)
 	{
 		zen::World world{};
-		const zen::EntityId parent{ world.CreateEntity("Parent") };
-		const zen::EntityId child{ world.CreateEntity("Child") };
+		const zen::EntityHandle parent{ world.CreateEntity("Parent") };
+		const zen::EntityHandle child{ world.CreateEntity("Child") };
 		world.SetParent(child, parent);
 
 		ASSERT_NE(world.GetEntity(parent), nullptr);
@@ -38,9 +38,9 @@ namespace
 	TEST(WorldTest, Reparent)
 	{
 		zen::World world{};
-		const zen::EntityId a{ world.CreateEntity("A") };
-		const zen::EntityId b{ world.CreateEntity("B") };
-		const zen::EntityId c{ world.CreateEntity("C") };
+		const zen::EntityHandle a{ world.CreateEntity("A") };
+		const zen::EntityHandle b{ world.CreateEntity("B") };
+		const zen::EntityHandle c{ world.CreateEntity("C") };
 		world.SetParent(c, a);
 		ASSERT_EQ(world.GetEntity(a)->GetChildren().size(), 1u);
 
@@ -55,7 +55,7 @@ namespace
 	TEST(WorldTest, FlatLightComponents)
 	{
 		zen::World world{};
-		const zen::EntityId id{ world.CreateEntity("Light") };
+		const zen::EntityHandle id{ world.CreateEntity("Light") };
 		zen::Entity* entity{ world.GetEntity(id) };
 		ASSERT_NE(entity, nullptr);
 

@@ -1,0 +1,190 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:nodify="clr-namespace:Nodify;assembly=Nodify"
+             xmlns:vm="clr-namespace:ZenEditor.PlacementEditor.ViewModels"
+             xmlns:uictl="clr-namespace:ZenEditor.UI.Controls;assembly=ZenEditor.UI"
+             xmlns:uish="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+             x:Class="ZenEditor.PlacementEditor.Views.PlacementGraphEditorView"
+             x:DataType="vm:PlacementGraphViewModel">
+    <UserControl.KeyBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    </UserControl.KeyBindings>
+
+    <UserControl.Styles>
+        <!-- ノード座標はコンテナの Location に双方向バインド(暗黙テーマに上乗せ)。 -->
+        <Style Selector="nodify|ItemContainer">
+            <Setter Property="Location" Value="{Binding Location, Mode=TwoWay}" />
+            <Setter Property="Cursor" Value="SizeAll" />
+        </Style>
+        <Style Selector="Button.shelf">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Background" Value="#2A2F34" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.dim">
+            <Setter Property="Foreground" Value="#7C8791" />
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="TextBlock.head">
+            <Setter Property="Foreground" Value="#B0B7BE" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+    </UserControl.Styles>
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="avares://Nodify/Themes/Generic.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <!-- ダークパレット(MaterialEditor と同じ)。 -->
+            <Color x:Key="NodifyEditor.BackgroundColor">#FF15171A</Color>
+            <Color x:Key="NodifyEditor.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodifyEditor.SelectionRectangleColor">#66F0A020</Color>
+            <Color x:Key="ItemContainer.BorderColor">#FF4A525A</Color>
+            <Color x:Key="ItemContainer.SelectedColor">#FFF0A020</Color>
+            <Color x:Key="Node.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="Node.ContentColor">#FF2B2F33</Color>
+            <Color x:Key="Node.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="Node.HeaderForegroundColor">#FFF2F2F2</Color>
+            <Color x:Key="Node.HeaderColor">#FF3A4148</Color>
+            <Color x:Key="Node.FooterColor">#FF3A4148</Color>
+            <Color x:Key="Node.BorderColor">#FF4A525A</Color>
+            <Color x:Key="Connector.ForegroundColor">#FFD0D0D0</Color>
+            <Color x:Key="Connector.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="NodeInput.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="NodeInput.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodeInput.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="NodeOutput.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="NodeOutput.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodeOutput.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="Connection.StrokeColor">#FFB0B7BE</Color>
+            <Color x:Key="CircuitConnection.StrokeColor">#FFB0B7BE</Color>
+            <Color x:Key="PendingConnection.StrokeColor">#FFF0A020</Color>
+
+            <DataTemplate x:Key="ConnectionTemplate" DataType="vm:PlacementConnectionViewModel">
+                <nodify:CircuitConnection Source="{Binding Output.Anchor}" Target="{Binding Input.Anchor}"
+                                          OutlineBrush="Transparent" OutlineThickness="10"
+                                          DisconnectCommand="{Binding Disconnect}" />
+            </DataTemplate>
+            <DataTemplate x:Key="NodeInputConnectorTemplate" DataType="vm:PlacementConnectorViewModel">
+                <nodify:NodeInput Header="{Binding Title}" IsConnected="{Binding IsConnected}" Anchor="{Binding Anchor, Mode=TwoWay}" />
+            </DataTemplate>
+            <DataTemplate x:Key="NodeOutputConnectorTemplate" DataType="vm:PlacementConnectorViewModel">
+                <nodify:NodeOutput Header="{Binding Title}" IsConnected="{Binding IsConnected}" Anchor="{Binding Anchor, Mode=TwoWay}" />
+            </DataTemplate>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <DockPanel>
+        <uish:AssetEditorShelf DockPanel.Dock="Top"
+                               IsDirty="{Binding IsDirty}"
+                               SaveCommand="{Binding SaveCommand}"
+                               TargetAsset="{Binding AssetId}">
+            <uish:AssetEditorShelf.ShelfContent>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F" ToolTip.Tip="Compile" Command="{Binding CompileCommand}" />
+                    <Button x:Name="AddButton" Height="26" Padding="10,0" Content="Add Node ▾" ToolTip.Tip="ノードを追加(グラフ背景の右クリックでも)" />
+                </StackPanel>
+            </uish:AssetEditorShelf.ShelfContent>
+        </uish:AssetEditorShelf>
+
+        <!-- ステータス行: コンパイル結果。 -->
+        <Border DockPanel.Dock="Bottom" Height="24" Background="#1E2225" BorderBrush="#0F1113" BorderThickness="0,1,0,0">
+            <Panel Margin="8,0" VerticalAlignment="Center">
+                <TextBlock FontSize="11" Text="{Binding StatusText}" Foreground="#9FD356" IsVisible="{Binding !HasCompileError}" />
+                <TextBlock FontSize="11" Text="{Binding StatusText}" Foreground="#E07070" IsVisible="{Binding HasCompileError}" />
+            </Panel>
+        </Border>
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="320" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="300" MinWidth="200" />
+            </Grid.ColumnDefinitions>
+            <GridSplitter Grid.Column="1" Width="5" Background="#0F1113" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+            <!-- 右: 選択ノードのパラメータ。 -->
+            <Border Grid.Column="2" Background="#1E2123">
+                <DockPanel Margin="8,6">
+                    <TextBlock DockPanel.Dock="Top" Classes="head" Text="Node" Margin="0,0,0,4" />
+                    <ContentControl Content="{Binding SelectedNode}">
+                        <ContentControl.ContentTemplate>
+                            <DataTemplate DataType="vm:PlacementNodeViewModel">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="{Binding Title}" Foreground="#E6E6E6" FontSize="13" />
+                                    <TextBlock Classes="dim" Text="{Binding ErrorMessage}" TextWrapping="Wrap" Foreground="#E07070" IsVisible="{Binding IsError}" />
+                                    <ItemsControl ItemsSource="{Binding Parameters}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="vm:PlacementParameterRow">
+                                                <Grid ColumnDefinitions="110,*" Margin="0,2">
+                                                    <TextBlock Grid.Column="0" Text="{Binding Label}" Foreground="#B0B7BE" FontSize="12" VerticalAlignment="Center" />
+                                                    <c:NumericBox Grid.Column="1" Value="{Binding Value, Mode=TwoWay}" Increment="0.01" FormatString="0.###"
+                                                                  IsVisible="{Binding IsNumber}" />
+                                                    <ComboBox Grid.Column="1" ItemsSource="{Binding LayerChoices}" SelectedItem="{Binding Layer, Mode=TwoWay}"
+                                                              HorizontalAlignment="Stretch" IsVisible="{Binding IsLayer}" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <StackPanel IsVisible="{Binding HasCurve}" Spacing="2">
+                                        <TextBlock Text="Curve points (x,y; x,y; …)" Foreground="#B0B7BE" FontSize="12" />
+                                        <TextBox Text="{Binding CurveText, Mode=TwoWay}" FontSize="12" />
+                                    </StackPanel>
+                                    <TextBlock Classes="dim" TextWrapping="Wrap" IsVisible="{Binding !HasParameters}" Text="このノードにパラメータはありません。" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ContentControl.ContentTemplate>
+                    </ContentControl>
+                </DockPanel>
+            </Border>
+
+            <!-- 中央: グリッド背景 + ノードグラフ。 -->
+            <Panel Grid.Column="0" Background="#15171A">
+                <uictl:GridBackground CellSize="16" MajorEvery="4" LineBrush="#1F2429" MajorLineBrush="#2A3138"
+                                      ViewportLocation="{Binding #Editor.ViewportLocation}"
+                                      ViewportZoom="{Binding #Editor.ViewportZoom}" />
+                <nodify:NodifyEditor x:Name="Editor"
+                                     ItemsSource="{Binding Nodes}"
+                                     Connections="{Binding Connections}"
+                                     SelectedItems="{Binding SelectedNodes}"
+                                     ConnectionTemplate="{StaticResource ConnectionTemplate}"
+                                     ConnectionCompletedCommand="{Binding CompleteConnectionCommand}"
+                                     ItemsDragStartedCommand="{Binding ItemsDragStartedCommand}"
+                                     ItemsDragCompletedCommand="{Binding ItemsDragCompletedCommand}"
+                                     Background="Transparent"
+                                     GridCellSize="16">
+                    <nodify:NodifyEditor.PendingConnection>
+                        <sys:Object />
+                    </nodify:NodifyEditor.PendingConnection>
+                    <nodify:NodifyEditor.PendingConnectionTemplate>
+                        <DataTemplate>
+                            <nodify:PendingConnection AllowOnlyConnectors="True" EnablePreview="True" />
+                        </DataTemplate>
+                    </nodify:NodifyEditor.PendingConnectionTemplate>
+                    <nodify:NodifyEditor.DataTemplates>
+                        <DataTemplate DataType="vm:PlacementNodeViewModel">
+                            <nodify:Node Header="{Binding Title}"
+                                         HeaderBrush="{Binding HeaderBrush}"
+                                         Input="{Binding Input}"
+                                         Output="{Binding Output}"
+                                         InputConnectorTemplate="{StaticResource NodeInputConnectorTemplate}"
+                                         OutputConnectorTemplate="{StaticResource NodeOutputConnectorTemplate}"
+                                         ToolTip.Tip="{Binding ErrorMessage}" />
+                        </DataTemplate>
+                    </nodify:NodifyEditor.DataTemplates>
+                    <nodify:NodifyEditor.KeyBindings>
+                        <KeyBinding Gesture="Delete" Command="{Binding DeleteSelectionCommand}" />
+                    </nodify:NodifyEditor.KeyBindings>
+                </nodify:NodifyEditor>
+            </Panel>
+        </Grid>
+    </DockPanel>
+</UserControl>

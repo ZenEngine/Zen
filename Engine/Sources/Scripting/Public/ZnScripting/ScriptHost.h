@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnScripting/ScriptingApi.h>
-#include <ZnEngine/Entity/EntityId.h>
-#include <ZnEngine/Entity/WorldClone.h> // EntityIdRemap(二世界 PIE の写像)
+#include <ZnEngine/Entity/EntityHandle.h>
+#include <ZnEngine/Entity/WorldClone.h> // EntityHandleRemap(二世界 PIE の写像)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Functional/InplaceFunction.h>
 #include <memory>
@@ -92,7 +92,7 @@ namespace zen
 		* 各書き込み経路(セッター/ComponentFieldAccess/World::SetParent)の MarkChanged →
 		* RenderSceneBinder の PreRender flush が自動で行うため、描画用途の結線は不要になった。
 		*/
-		void SetEntityMutatedCallback(InplaceFunction<void(EntityId)> callback);
+		void SetEntityMutatedCallback(InplaceFunction<void(EntityHandle)> callback);
 
 		/** スクリプト型の schema JSON(エディタ統合用)を書き出す。ホスト未起動は false。 */
 		bool WriteSchemaJson(const char8_t* outPath);
@@ -106,6 +106,7 @@ namespace zen
 		/**
 		* C# へ毎フレーム渡すアクション入力 1 件(managed 側 ScriptActionState とレイアウト完全一致)。
 		* nameHash = FNV-1a32(アクション名 UTF-8)。event は input::InputTriggerEvent の値。
+		* player = ローカルプレイヤー番号(アクション評価はプレイヤー単位。C# は (player, nameHash) で引く)。
 		*/
 		struct ScriptActionState final
 		{
@@ -115,7 +116,8 @@ namespace zen
 			float z;
 			uint8_t event;
 			uint8_t active;
-			uint16_t padding;
+			uint8_t player;
+			uint8_t padding;
 		};
 
 		/** アクション状態の供給元(合成ルートが InputSystem を橋渡しする)。戻り値=書いた個数。 */
@@ -126,6 +128,17 @@ namespace zen
 		* 未設定のままでも動く(スクリプトのアクション API が「無し」を返すだけ=ヘッドレステスト)。
 		*/
 		void SetActionSnapshotProvider(ScriptActionSnapshotFn fn, void* user);
+
+		/**
+		* マッピングコンテキストの名前指定の積み降ろし(C# Input.SetContextActive)の届け先。
+		* 戻り値=名前が見つかったか(1/0)。合成ルートが InputMappingSet で結線する(Scripting は Input 非依存のまま)。
+		* 未設定なら C# 側は false を受け取るだけ(ヘッドレステスト)。
+		*/
+		using ScriptInputContextFn = int32_t (*)(void* user, int32_t playerIndex, const char* nameUtf8, int32_t active);
+		void SetInputContextHandler(ScriptInputContextFn fn, void* user);
+		/** アセット参照(InputMappingContext の Guid)指定版。 */
+		using ScriptInputContextByIdFn = int32_t (*)(void* user, int32_t playerIndex, uint64_t guidLow, uint64_t guidHigh, int32_t active);
+		void SetInputContextByIdHandler(ScriptInputContextByIdFn fn, void* user);
 
 		/**
 		* スクリプト用の入力状態トラッカー(InputRouter の下流に登録する。静的寿命=解除不要)。
@@ -142,7 +155,7 @@ namespace zen
 		* gameWorld へ解決し(active world 切替)、editor world は編集状態のまま凍結される。play mode も有効化。
 		* remap は CloneWorld の戻り値(src=editor / dst=game)。
 		*/
-		void EnterPlay(World& gameWorld, Span<const EntityIdRemap> remap);
+		void EnterPlay(World& gameWorld, Span<const EntityHandleRemap> remap);
 
 		/**
 		* 二世界 PIE(item 2): 編集モードへ戻る。gameWorld 側のインスタンスを破棄し、editor world の

@@ -149,6 +149,10 @@ namespace zen
 		};
 		const ShadowLightingParams shadowParams{ MakeShadowLightingParams(*shadowRenderer, *localShadowRenderer,
 			GCVarShadowVisualize.Get() != 0 ? 1u : 0u) };
+		// ライティング内訳ビュー(ViewMode 30-33)。**per-view** の設定が真実なので、4 分割の各ペインが
+		// 別々の内訳を出せる(グローバル CVar にしない)。Off なら定数 0 = 従来どおりのライティング。
+		const uint32_t debugLightingMode{ static_cast<uint32_t>(
+			DebugLightingModeFromViewMode(view.Settings().viewMode)) };
 		const LightingPassData& lighting{ graph.AddRasterPass<LightingPassData>(
 			u8"Passes.DeferredLighting",
 			[&](RasterPassBuilder& builder, LightingPassData& passData)
@@ -206,12 +210,13 @@ namespace zen
 			},
 			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa, cloudShadow, sunTransmittance = sunTransmittance.camera,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount,
-				probeParams, sunShadow, localShadow, shadowParams, clusterGrid, sssProfile](
+				probeParams, sunShadow, localShadow, shadowParams, clusterGrid, sssProfile, debugLightingMode](
 				const RenderGraphRegistry& registry, const LightingPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DeferredLighting.slang の LightingPassConstants の生成ミラー。
 				shadergen::gLightingConstantsCB constants{};
 				constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
+				constants.debugLightingMode = debugLightingMode; // ViewMode 30-33(0 = 通常)
 				// 肌 SSS: 無効 index = 分離なし(ゼロ初期化は有効 index 0 なので必ず明示する)。
 				constants.sssDiffuseUavIndex = passData.sssDiffuse.IsValid()
 					? registry.GetUavIndex(passData.sssDiffuse) : rhi::InvalidBindlessIndex;

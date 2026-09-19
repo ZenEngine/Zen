@@ -20,7 +20,7 @@ namespace ZenEditor.PrefabEditor.Integration
         public const string Id = "Prefab.PlaceInLevel";
 
         /// <summary>Prefab の wire 型 ID(<see cref="PrefabAsset"/> の <c>[AssetType]</c> と一致)。</summary>
-        private const uint PrefabTypeId = 0x50524642u;
+        private static readonly AssetTypeId PrefabTypeId = AssetTypeId.Hash("Zen.Prefab");
 
         public static void Register(
             ICommandRegistry commands, IMenuService menus, ISceneService scene, PrefabLevelExtension extension)

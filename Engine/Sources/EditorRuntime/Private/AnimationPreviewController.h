@@ -4,7 +4,7 @@
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Animation/AnimSampling.h>
 #include <ZnEngine/Animation/SkinnedPoseSource.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstdint>
 #include <unordered_map>
@@ -25,6 +25,20 @@ namespace zen
 		const SkeletonData* skeleton{ nullptr }; // 非 null(ready 時)
 		const AnimClipData* clip{ nullptr };     // null = Skeleton ビューア
 		Span<const uint64_t> missingTrackHashes{}; // skeleton へ結合できなかったトラック
+	};
+
+	/**
+	* 権威時刻の変化時にエディタへ返す情報。選択 joint の評価済みポーズ(local=親空間 / model=
+	* ルート空間)を同便に載せる — 詳細パネルのリアルタイム表示用。selectedJointPathHash=0 は
+	* ポーズ無し(未選択/未解決)で TRS は既定値。
+	*/
+	struct AnimPreviewTimeInfo final
+	{
+		float time{ 0.0f };
+		bool playing{ false };
+		uint64_t selectedJointPathHash{ 0 };
+		AnimTransform local{};
+		AnimTransform model{};
 	};
 
 	/**
@@ -68,7 +82,7 @@ namespace zen
 			Vector3f& outCenter, float& outRadius) const override;
 
 		/** ポーズ供給の宛先(プレビュー World のメッシュエンティティ)。無効 = 供給しない。 */
-		void SetDrivenEntity(const EntityId entity) { _drivenEntity = entity; }
+		void SetDrivenEntity(const EntityHandle entity) { _drivenEntity = entity; }
 
 		/** 再生状態の宣言的適用(全量)。time は seekSeq が前回適用値と違うときだけ適用(スクラブ)。 */
 		void SetPlaybackState(bool playing, bool loop, float rate, float time, uint32_t seekSeq,
@@ -89,8 +103,8 @@ namespace zen
 		/** ロード完了 document(ready になった直後の 1 回だけ true。送信は subsystem の責務)。 */
 		[[nodiscard]] bool ConsumeReadyDocument(AnimPreviewDocumentInfo& outInfo);
 
-		/** 権威時刻の変化(再生中の前進/末端停止/シーク適用)。1 回だけ true。 */
-		[[nodiscard]] bool ConsumeTimeChanged(float& outTime, bool& outPlaying);
+		/** 権威時刻の変化(再生中の前進/末端停止/シーク適用/選択 joint 変化)。1 回だけ true。 */
+		[[nodiscard]] bool ConsumeTimeChanged(AnimPreviewTimeInfo& outInfo);
 
 		/**
 		* ビューポートクリックのボーン選択(CPU レイヒットテスト)。ボーン八面体は線分近似
@@ -124,7 +138,7 @@ namespace zen
 		std::vector<int32_t> _remap{};          // clip joint → skeleton joint(-1 = 欠け)
 		std::vector<uint64_t> _missingTracks{}; // 診断(document 返送用)
 		std::unordered_map<uint64_t, int32_t> _pathToJoint{}; // palette 構築(skinJoint pathHash → joint)
-		EntityId _drivenEntity{}; // ポーズ供給の宛先(セッションが毎フレーム設定)
+		EntityHandle _drivenEntity{}; // ポーズ供給の宛先(セッションが毎フレーム設定)
 
 		// BuildPalette の 1 回だけ診断ログ(毎フレーム呼ばれるため)。Show/Hide でリセット。
 		static constexpr uint32_t kDriveDiagShape{ 1u << 0 };  // inverseBind 形不整合

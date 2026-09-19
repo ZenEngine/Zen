@@ -8,11 +8,12 @@ namespace ZenManaged;
 /// </summary>
 public enum ResourceKind : uint
 {
-    Texture = 0x32584554u,    // ResTexture::kTypeId
-    StaticMesh = 0x4853544Du, // ResStaticMesh::kTypeId
-    Material = 0x4D41544Cu,   // ResMaterial::kTypeId
-    Prefab = 0x50524642u,     // ResPrefab::kTypeId('PRFB'。ZWorld.SpawnPrefab に渡す)
-    AnimClip = 0x4D494E41u,   // ResAnimClip::kTypeId('ANIM'。Animation.Play に渡す)
+    ResTexture = 0x32584554u,
+    ResStaticMesh = 0x4853544Du,
+    ResMaterial = 0x4D41544Cu,
+    ResPrefab = 0x50524642u,   // 'PRFB'。World.SpawnPrefab に渡す
+    ResAnimClip = 0x4D494E41u, // 'ANIM'。Animation.Play に渡す
+    ResInputMappingContext = 0x434D4E49u, // 'INMC'。Input.SetContextActive に渡す
 }
 
 /// <summary>
@@ -30,7 +31,7 @@ public sealed class ZnPropertyAttribute : Attribute
 
 /// <summary>
 /// アセットへの参照(Guid ハンドル・**型なし低レベル版**)。オーサリングのフィールドは型付きの
-/// <see cref="SoftResourceRef{T}"/> を使う(ピッカー型制約が型で決まる)。この型なし版は Native / ネイティブ
+/// <see cref="ResourceId{T}"/> を使う(ピッカー型制約が型で決まる)。この型なし版は Native / ネイティブ
 /// コンポーネント(生成コード)/ <see cref="ZLoadRequest"/> 等の低レベル経路で使う。
 /// </summary>
 public readonly struct ResourceRef : IEquatable<ResourceRef>
@@ -64,7 +65,7 @@ public readonly struct ResourceRef : IEquatable<ResourceRef>
 }
 
 /// <summary>
-/// アセット種別マーカー(型パラメータ専用)。<see cref="SoftResourceRef{T}"/> の T に使い、エディタのピッカー
+/// アセット種別マーカー(型パラメータ専用)。<see cref="ResourceId{T}"/> の T に使い、エディタのピッカー
 /// 型制約(<see cref="ResourceKind"/>)を型レベルで運ぶ。<c>static abstract</c> は <c>INativeComponent&lt;T&gt;</c>
 /// と同じ手法。実装マーカーの名前は <see cref="ResourceKind"/> のメンバと一致させること(生成器がその名前で
 /// ResourceKind を引く。reflection 版は <see cref="Kind"/> を直接読む)。
@@ -74,25 +75,31 @@ public interface IResourceType
     static abstract ResourceKind Kind { get; }
 }
 
-public readonly struct Prefab : IResourceType { public static ResourceKind Kind => ResourceKind.Prefab; }
-public readonly struct Texture : IResourceType { public static ResourceKind Kind => ResourceKind.Texture; }
-public readonly struct StaticMesh : IResourceType { public static ResourceKind Kind => ResourceKind.StaticMesh; }
-public readonly struct Material : IResourceType { public static ResourceKind Kind => ResourceKind.Material; }
-public readonly struct AnimClip : IResourceType { public static ResourceKind Kind => ResourceKind.AnimClip; }
+public readonly struct ResPrefab : IResourceType { public static ResourceKind Kind => ResourceKind.ResPrefab; }
+public readonly struct ResTexture : IResourceType { public static ResourceKind Kind => ResourceKind.ResTexture; }
+public readonly struct ResStaticMesh : IResourceType { public static ResourceKind Kind => ResourceKind.ResStaticMesh; }
+public readonly struct ResInputMappingContext : IResourceType { public static ResourceKind Kind => ResourceKind.ResInputMappingContext; }
+public readonly struct ResMaterial : IResourceType { public static ResourceKind Kind => ResourceKind.ResMaterial; }
+public readonly struct ResAnimClip : IResourceType { public static ResourceKind Kind => ResourceKind.ResAnimClip; }
 
 /// <summary>
-/// 型付き **soft** アセット参照(遅延ハンドル)。owner の依存閉包に**入らず**、<see cref="LoadAsync"/> で
-/// 明示ロードする(ストリーミング可)。UE の <c>TSoftObjectPtr</c> / Unity Addressables 相当。オーサリングの
-/// フィールドは基本これ(<c>[ZnProperty] public SoftResourceRef&lt;Prefab&gt; Boss;</c>)= ピッカー型が型パラメータで
-/// 決まり、<see cref="World.SpawnPrefab"/> 等が型で守れる。wire(ZTBS の {low,high})は型なし版と同一。
-/// (常駐前提の hard 参照 <c>HardResourceRef&lt;T&gt;</c> は将来: cook 時に依存閉包へ取り込む経路とセットで追加。)
+/// 型付き **soft** アセット参照。owner の依存閉包に**入らず**、<see cref="LoadAsync"/> で明示ロードする
+/// (ストリーミング可)。C++ の <c>TResourceId&lt;T&gt;</c> に対応する。オーサリングのフィールドは
+/// 当面これ(<c>[ZnProperty] public ResourceId&lt;ResPrefab&gt; Boss;</c>)= ピッカー型が型パラメータで決まり、
+/// <see cref="World.SpawnPrefab"/> 等が型で守れる。wire(ZTBS の {low,high})は型なし版と同一。
+///
+/// hard / soft が決めるのは**自動ロードするかどうかだけ**で、どちらもピンする(設計。真実 =
+/// Docs/Design/AssetSystemV2_RuntimeAPI.md §1)。hard 側は無印の <c>ResPrefab</c> をフィールド型にする
+/// 形で将来追加する — optional なのは soft だけなので、印を付けるのも soft だけでよい。
+/// 本型は値をコピーしても何もピンしない。ピンを持つのは <c>[ZnProperty]</c> フィールドのスロット
+/// (実体は native 側)で、取得も解放もエンジンが行う。
 /// </summary>
-public readonly struct SoftResourceRef<T> : IEquatable<SoftResourceRef<T>> where T : IResourceType
+public readonly struct ResourceId<T> : IEquatable<ResourceId<T>> where T : IResourceType
 {
     public ulong Low { get; init; }
     public ulong High { get; init; }
 
-    public SoftResourceRef(ulong low, ulong high)
+    public ResourceId(ulong low, ulong high)
     {
         Low = low;
         High = high;
@@ -106,10 +113,10 @@ public readonly struct SoftResourceRef<T> : IEquatable<SoftResourceRef<T>> where
     public ResourceState GetState() => Untyped.GetState();
     public ZLoadRequest LoadAsync() => Untyped.LoadAsync();
 
-    public bool Equals(SoftResourceRef<T> other) => Low == other.Low && High == other.High;
-    public override bool Equals(object? obj) => obj is SoftResourceRef<T> other && Equals(other);
+    public bool Equals(ResourceId<T> other) => Low == other.Low && High == other.High;
+    public override bool Equals(object? obj) => obj is ResourceId<T> other && Equals(other);
     public override int GetHashCode() => HashCode.Combine(Low, High);
-    public override string ToString() => $"SoftResourceRef<{typeof(T).Name}>({High:x16}{Low:x16})";
+    public override string ToString() => $"ResourceId<{typeof(T).Name}>({High:x16}{Low:x16})";
 }
 
 /// <summary>アセット行の状態(C++ zen::ResourceState と値一致)。</summary>

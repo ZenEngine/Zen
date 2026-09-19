@@ -50,6 +50,9 @@ namespace ZenEditor.Prefab
     public sealed class PrefabMerger
     {
         private readonly IPrefabSource _source;
+        /// <summary>移行で生やした MeshCollider の派生 local id に立てるビット(record id と衝突しない)。</summary>
+        private const ulong kMigratedComponentBit = 1UL << 62;
+
         private readonly EntityFactory _entities;
 
         public PrefabMerger(IPrefabSource source, EntityFactory entities)
@@ -237,8 +240,18 @@ namespace ZenEditor.Prefab
             context.Entities[target] = entity;
             context.Result.EntityIds[target] = entity.Id;
 
+            bool legacyCollision = false;
+            ulong legacyStaticMeshId = 0;
             foreach (ComponentRecord componentRecord in record.Components)
             {
+                // 旧 StaticMeshComponent._collisionEnabled(Collision.md §3-6)。true なら後段で MeshCollider を生やす。
+                IReadOnlySet<string>? tolerate = null;
+                if (LegacyCollisionMigration.TryReadLegacyFlag(componentRecord, out bool enabled))
+                {
+                    legacyCollision = enabled;
+                    legacyStaticMeshId = componentRecord.Id;
+                    tolerate = LegacyCollisionMigration.TolerantFields;
+                }
                 if (_entities.CreateComponent(componentRecord.TypeName) is not { } component)
                 {
                     continue; // 未知型はテンプレート側と同じく skip(落とさない)
@@ -251,7 +264,7 @@ namespace ZenEditor.Prefab
                 component.DerivedFrom = new PrefabLink(context.OwnerInstanceId, componentTarget);
                 try
                 {
-                    StructValueTaggedCodec.Decode(componentRecord.Fields, component.Type, component.Values, Registry);
+                    StructValueTaggedCodec.Decode(componentRecord.Fields, component.Type, component.Values, Registry, tolerate);
                 }
                 catch
                 {
@@ -261,6 +274,20 @@ namespace ZenEditor.Prefab
                 context.Components[componentTarget] = component;
                 context.Result.ComponentIds[componentTarget] = component.Id;
             }
+            if (legacyCollision && LegacyCollisionMigration.SynthesizeMeshCollider(entity, _entities) is { } synthesized)
+            {
+                // テンプレートが未保存(旧フィールドのまま)の間の派生 id。テンプレート側の再保存後は本物の
+                // record id になり、この派生 id は使われなくなる(上書きの宛先はマージ時にエンティティ内の
+                // MeshCollider を型で探して付け直すので、id の違いは問題にならない。ApplyOverrides 参照)。
+                TargetRef syntheticTarget = target.Component(legacyStaticMeshId | kMigratedComponentBit);
+                synthesized.Id = context.PreviousComponents != null
+                    && context.PreviousComponents.TryGetValue(syntheticTarget, out ComponentId previousSynthetic)
+                        ? previousSynthetic
+                        : context.AllocateComponentId();
+                synthesized.DerivedFrom = new PrefabLink(context.OwnerInstanceId, syntheticTarget);
+                context.Components[syntheticTarget] = synthesized;
+                context.Result.ComponentIds[syntheticTarget] = synthesized.Id;
+            }
 
             foreach (EntityRecord child in record.Children)
             {
@@ -269,8 +296,67 @@ namespace ZenEditor.Prefab
             return entity;
         }
 
+        /// <summary>
+        /// 旧 <c>StaticMeshComponent._collisionEnabled</c> への上書きを現行形へ読み替える(Collision.md §3-6)。
+        /// false 上書き → 同エンティティの MeshCollider に <c>_mode = None</c> の上書き(record も書き換え=再保存で確定)。
+        /// true 上書き(テンプレートが false だった)→ MeshCollider をインスタンス側で追加(AddedComponents)。
+        /// 宛先が無い/不定の場合は record を落とす(旧挙動との差は出ないので警告のみ)。
+        /// </summary>
+        private void MigrateLegacyCollisionOverrides(PrefabInstanceRecord instance, Context context)
+        {
+            for (int i = instance.Properties.Count - 1; i >= 0; i--)
+            {
+                PropertyOverrideRecord over = instance.Properties[i];
+                if (over.Field != LegacyCollisionMigration.LegacyField
+                    || !context.Components.TryGetValue(over.Target, out ComponentInstance? staticMesh)
+                    || staticMesh.Type.Name != LegacyCollisionMigration.StaticMeshTypeName
+                    || !context.Entities.TryGetValue(over.Target.Owner(), out Entity? owner))
+                {
+                    continue;
+                }
+                bool enabled = PropertyValueJson.Import(over.ValueJson, ZnTypeRef.Bool, Registry) is ScalarValue scalar
+                    && scalar.AsBool();
+                ComponentInstance? collider = owner.Components.FirstOrDefault(
+                    c => c.Type.Name == LegacyCollisionMigration.MeshColliderTypeName);
+                if (!enabled)
+                {
+                    if (collider?.DerivedFrom is PrefabLink link)
+                    {
+                        string modeJson = PropertyValueJson.Export(new EnumValue(LegacyCollisionMigration.ModeNone));
+                        if (FieldPath.TryApply(Registry, collider.Type, collider.Values, LegacyCollisionMigration.ModeField, modeJson))
+                        {
+                            over.ComponentLocalId = link.Target.ComponentLocalId;
+                            over.Field = LegacyCollisionMigration.ModeField;
+                            over.ValueJson = modeJson;
+                            continue; // 読み替え済み(record は現行形になった)
+                        }
+                    }
+                    instance.Properties.RemoveAt(i); // テンプレートも当たらない = 上書きは意味を持たない
+                    continue;
+                }
+                if (collider == null && _entities.CreateComponent(LegacyCollisionMigration.MeshColliderTypeName) is { } added)
+                {
+                    added.Id = context.AllocateComponentId();
+                    owner.AddComponent(added);
+                    instance.AddedComponents.Add(new AddedComponentRecord
+                    {
+                        Path = over.Path,
+                        Component = new ComponentRecord
+                        {
+                            Id = added.Id.Value,
+                            TypeName = added.Type.Name,
+                            Fields = StructValueTaggedCodec.Encode(added.Type, added.Values, Registry),
+                        },
+                    });
+                }
+                instance.Properties.RemoveAt(i);
+            }
+        }
+
         private void ApplyOverrides(PrefabInstanceRecord instance, Context context, List<Entity> localRoots)
         {
+            MigrateLegacyCollisionOverrides(instance, context);
+
             // 値の上書き(葉の粒度)。落ちる上書き(宛先消滅・型変更等)は耐性挙動として無視するが、
             // 無警告は静かなデータ損失なので観測点(SerializationDiagnostics)へ流す。
             foreach (PropertyOverrideRecord over in instance.Properties)

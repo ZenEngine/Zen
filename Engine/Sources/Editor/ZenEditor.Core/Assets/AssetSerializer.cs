@@ -22,7 +22,7 @@ namespace ZenEditor.Core.Assets
         /// <summary>アセット → .znasset バイト列(プロパティ payload + 任意 bulk)。</summary>
         public byte[] Write(Asset asset, AssetId id, string? editorMetadata)
         {
-            uint typeId = AssetTypeKey.Of(asset.GetType());
+            AssetTypeId typeId = AssetTypeId.Of(asset.GetType());
             var header = new AssetFileHeader
             {
                 AssetId = id,

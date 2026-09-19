@@ -11,7 +11,11 @@
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(バージョンハッシュ)
 #include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Components/TerrainComponent.h>
+#include <ZnEngine/Foliage/FoliageScatter.h> // TerrainHeightSampler(クエリ層が無いヘッドレス時の AABB 退避用)
+#include <ZnPhysicsIntegration/WorldQueryAttachment.h> // ボディ無し空間クエリ(床スナップの問い合わせ先)
 #include <ZnEngine/Debug/ComponentVisualizer.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -91,15 +95,16 @@ namespace zen
 		return _applier != nullptr ? _applier->ToEditorId(nativeRaw) : 0;
 	}
 
-	bool SceneSyncSubsystem::ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const
+	namespace
 	{
-		bool any{ false };
-		Vector3f mn{ 0.0f, 0.0f, 0.0f };
-		Vector3f mx{ 0.0f, 0.0f, 0.0f };
-		// min/max は Windows マクロと衝突する(このユニットに windows.h が波及)ため std:: を使わず素の比較で行う。
-		const auto minf{ [](float a, float b) { return a < b ? a : b; } };
-		const auto maxf{ [](float a, float b) { return a > b ? a : b; } };
-		const auto include{ [&](const Vector3f& p)
+		// ワールド AABB の合成(min/max は Windows マクロと衝突するため std:: を使わず素の比較)。
+		struct WorldAabb final
+		{
+			bool any{ false };
+			Vector3f mn{ 0.0f, 0.0f, 0.0f };
+			Vector3f mx{ 0.0f, 0.0f, 0.0f };
+
+			void Include(const Vector3f& p)
 			{
 				if (!any)
 				{
@@ -108,56 +113,292 @@ namespace zen
 					any = true;
 					return;
 				}
+				const auto minf{ [](float a, float b) { return a < b ? a : b; } };
+				const auto maxf{ [](float a, float b) { return a > b ? a : b; } };
 				mn = Vector3f{ minf(mn.GetX(), p.GetX()), minf(mn.GetY(), p.GetY()), minf(mn.GetZ(), p.GetZ()) };
 				mx = Vector3f{ maxf(mx.GetX(), p.GetX()), maxf(mx.GetY(), p.GetY()), maxf(mx.GetZ(), p.GetZ()) };
-			} };
+			}
+		};
 
+		/**
+		* entity のワールド AABB を out へ合成する。静的メッシュはローカル AABB の 8 隅をワールドへ変換
+		* (WorldTransform の点変換規則: t + R*(S⊙p))、メッシュ未解決/非メッシュは位置だけ含める。
+		* メッシュの箱を含めたら true(点だけなら false)。
+		*/
+		bool IncludeEntityWorldAabb(Entity& entity, const WorldTransform& xf, WorldAabb& out)
+		{
+			StaticMeshComponent* meshComponent{ entity.FindComponentByType<StaticMeshComponent>() };
+			const ResStaticMesh* mesh{
+				(meshComponent != nullptr && meshComponent->Mesh()) ? meshComponent->Mesh().Get() : nullptr };
+			if (mesh == nullptr)
+			{
+				out.Include(xf.translation);
+				return false;
+			}
+			const Vector3f lo{ mesh->BoundsMin() };
+			const Vector3f hi{ mesh->BoundsMax() };
+			for (int corner{ 0 }; corner < 8; ++corner)
+			{
+				const Vector3f local{
+					(corner & 1) ? hi.GetX() : lo.GetX(),
+					(corner & 2) ? hi.GetY() : lo.GetY(),
+					(corner & 4) ? hi.GetZ() : lo.GetZ() };
+				const Vector3f scaled{
+					local.GetX() * xf.scale.GetX(), local.GetY() * xf.scale.GetY(), local.GetZ() * xf.scale.GetZ() };
+				out.Include(xf.translation + xf.rotation.RotateVector(scaled));
+			}
+			return true;
+		}
+	}
+
+	bool SceneSyncSubsystem::ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const
+	{
+		WorldAabb box{};
 		for (const uint64_t raw : _selectedNatives)
 		{
 			if (raw == 0)
 			{
 				continue;
 			}
-			Entity* entity{ _world.GetEntity(EntityId{ raw }) };
+			Entity* entity{ _world.GetEntity(EntityHandle{ raw }) };
 			if (entity == nullptr)
 			{
 				continue;
 			}
-			const WorldTransform xf{ ComputeWorldTransform(_world, EntityId{ raw }) };
-
-			StaticMeshComponent* meshComponent{ entity->FindComponentByType<StaticMeshComponent>() };
-			const ResStaticMesh* mesh{ (meshComponent != nullptr && meshComponent->Mesh()) ? meshComponent->Mesh().Get() : nullptr };
-			if (mesh != nullptr)
-			{
-				// ローカル AABB の 8 隅をワールドへ変換して合成(WorldTransform の点変換規則: t + R*(S⊙p))。
-				const Vector3f lo{ mesh->BoundsMin() };
-				const Vector3f hi{ mesh->BoundsMax() };
-				for (int corner{ 0 }; corner < 8; ++corner)
-				{
-					const Vector3f local{
-						(corner & 1) ? hi.GetX() : lo.GetX(),
-						(corner & 2) ? hi.GetY() : lo.GetY(),
-						(corner & 4) ? hi.GetZ() : lo.GetZ() };
-					const Vector3f scaled{
-						local.GetX() * xf.scale.GetX(), local.GetY() * xf.scale.GetY(), local.GetZ() * xf.scale.GetZ() };
-					include(xf.translation + xf.rotation.RotateVector(scaled));
-				}
-			}
-			else
-			{
-				include(xf.translation); // メッシュ未解決/非メッシュ entity は位置だけ含める
-			}
+			const WorldTransform xf{ ComputeWorldTransform(_world, EntityHandle{ raw }) };
+			IncludeEntityWorldAabb(*entity, xf, box);
 		}
 
-		if (!any)
+		if (!box.any)
 		{
 			return false;
 		}
-		outCenter = (mn + mx) * 0.5f;
-		const Vector3f extent{ (mx - mn) * 0.5f };
+		outCenter = (box.mn + box.mx) * 0.5f;
+		const Vector3f extent{ (box.mx - box.mn) * 0.5f };
 		outRadius = std::sqrt(
 			extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
 		return true;
+	}
+
+	bool SceneSyncSubsystem::HasSelectedAncestor(const Entity& entity) const
+	{
+		for (EntityHandle parent{ entity.GetParent() }; !(parent == EntityHandle{});)
+		{
+			const uint64_t parentRaw{ static_cast<uint64_t>(parent) };
+			for (const uint64_t selected : _selectedNatives)
+			{
+				if (selected == parentRaw)
+				{
+					return true;
+				}
+			}
+			const Entity* parentEntity{ _world.GetEntity(parent) };
+			if (parentEntity == nullptr)
+			{
+				break;
+			}
+			parent = parentEntity->GetParent();
+		}
+		return false;
+	}
+
+	uint32_t SceneSyncSubsystem::SnapSelectionToFloor()
+	{
+		const auto isSelected{ [this](const uint64_t raw)
+			{
+				for (const uint64_t selected : _selectedNatives)
+				{
+					if (selected == raw)
+					{
+						return true;
+					}
+				}
+				return false;
+			} };
+
+		// 床の問い合わせ先 = ボディ無しの空間クエリ(WorldQueryAttachment。Collision.md D7 を守ったまま
+		// 地形/メッシュ/プリミティブに三角形精度で当たる)。無い(ヘッドレス)場合は AABB 近似へ退避する。
+		WorldQueryAttachment* query{ _world.Subsystems().Get<WorldQueryAttachment>() };
+		if (query != nullptr)
+		{
+			query->Refresh();
+			if (query->Scene() == nullptr)
+			{
+				query = nullptr;
+			}
+		}
+
+		// 除外 = 選択とその子孫(一緒に動くので床にならない)。AABB 退避の床候補もここで集める。
+		struct TerrainCandidate final
+		{
+			const ResTerrain* terrain{ nullptr };
+			Vector3f translation{};
+		};
+		std::vector<uint64_t> excluded{};
+		std::vector<WorldAabb> meshes{};
+		std::vector<TerrainCandidate> terrains{};
+		for (Entity& entity : _world.Entities())
+		{
+			const uint64_t raw{ static_cast<uint64_t>(entity.GetId()) };
+			if (isSelected(raw) || HasSelectedAncestor(entity))
+			{
+				excluded.push_back(raw);
+				continue;
+			}
+			if (query != nullptr || !entity.IsVisibleInHierarchy())
+			{
+				continue; // クエリ層があるなら候補集めは不要(表示状態はレイヤで絞る)
+			}
+			if (const TerrainComponent* terrainComponent{ entity.FindComponentByType<TerrainComponent>() })
+			{
+				const ResTerrain* terrain{ terrainComponent->Terrain() ? terrainComponent->Terrain().Get() : nullptr };
+				if (terrain != nullptr && terrain->IsLoaded())
+				{
+					terrains.push_back(TerrainCandidate{
+						terrain, ComputeWorldTransform(_world, entity.GetId()).translation });
+				}
+				continue;
+			}
+			WorldAabb box{};
+			if (IncludeEntityWorldAabb(entity, ComputeWorldTransform(_world, entity.GetId()), box))
+			{
+				meshes.push_back(box);
+			}
+		}
+
+		constexpr float kEpsilon{ 1.0e-4f };
+
+		// クエリ層: 対象の上端から真下へレイを落とす(中心 + 底面 4 隅 + 4 辺中点)。レイは形状スイープと
+		// 違い「開始時点で壁にめり込んでいる」誤ヒットが無く(裏面は無視される)、複数本で段差の縁にも耐える。
+		// 対象の上端より上の面(天井/屋根)は開始点より上なので当たらない=「上端以下の面」の規則と同じ。
+		const auto findFloorByQuery{ [&](const WorldAabb& target, float& outFloorY)
+			{
+				const PhysicsQueryScene& scene{ *query->Scene() };
+				const PhysicsQueryFilter filter{ WorldQueryAttachment::kLayerVisible,
+					Span<const uint64_t>{ excluded.data(), excluded.size() } };
+				constexpr float kStartLift{ 0.01f };   // 上端ぴったりだと上端に接する面を取りこぼす
+				constexpr float kMaxDrop{ 10000.0f };  // これより下に床が無ければ「床なし」
+				const float startY{ target.mx.GetY() + kStartLift };
+				const float maxDistance{ (target.mx.GetY() - target.mn.GetY()) + kStartLift + kMaxDrop };
+				const float cx{ (target.mn.GetX() + target.mx.GetX()) * 0.5f };
+				const float cz{ (target.mn.GetZ() + target.mx.GetZ()) * 0.5f };
+				const float points[9][2]{
+					{ cx, cz },
+					{ target.mn.GetX(), target.mn.GetZ() }, { target.mx.GetX(), target.mn.GetZ() },
+					{ target.mn.GetX(), target.mx.GetZ() }, { target.mx.GetX(), target.mx.GetZ() },
+					{ cx, target.mn.GetZ() }, { cx, target.mx.GetZ() },
+					{ target.mn.GetX(), cz }, { target.mx.GetX(), cz } };
+				bool found{ false };
+				for (const auto& point : points)
+				{
+					PhysicsQueryHit hit{};
+					if (scene.CastRay(Vector3f{ point[0], startY, point[1] }, Vector3f{ 0.0f, -1.0f, 0.0f },
+						maxDistance, filter, hit))
+					{
+						const float y{ hit.position.GetY() };
+						if (!found || y > outFloorY)
+						{
+							outFloorY = y;
+							found = true;
+						}
+					}
+				}
+				return found;
+			} };
+
+		// AABB 退避: 「対象の上端以下」の面だけ候補にし、最も高い面を採る(精度は AABB 止まり)。
+		const auto findFloorByAabb{ [&](const WorldAabb& target, float& outFloorY)
+			{
+				bool found{ false };
+				const auto consider{ [&](const float y)
+					{
+						if (y <= target.mx.GetY() + kEpsilon && (!found || y > outFloorY))
+						{
+							outFloorY = y;
+							found = true;
+						}
+					} };
+				for (const WorldAabb& b : meshes)
+				{
+					const bool overlapXz{
+						b.mn.GetX() <= target.mx.GetX() && b.mx.GetX() >= target.mn.GetX()
+						&& b.mn.GetZ() <= target.mx.GetZ() && b.mx.GetZ() >= target.mn.GetZ() };
+					if (overlapXz)
+					{
+						consider(b.mx.GetY());
+					}
+				}
+				for (const TerrainCandidate& candidate : terrains)
+				{
+					const TerrainHeightSampler sampler{ *candidate.terrain, candidate.translation };
+					if (!sampler.IsValid())
+					{
+						continue;
+					}
+					const float cx{ (target.mn.GetX() + target.mx.GetX()) * 0.5f };
+					const float cz{ (target.mn.GetZ() + target.mx.GetZ()) * 0.5f };
+					const float points[5][2]{
+						{ cx, cz },
+						{ target.mn.GetX(), target.mn.GetZ() },
+						{ target.mx.GetX(), target.mn.GetZ() },
+						{ target.mn.GetX(), target.mx.GetZ() },
+						{ target.mx.GetX(), target.mx.GetZ() } };
+					for (const auto& point : points)
+					{
+						float y{ 0.0f };
+						if (sampler.Height(point[0], point[1], y))
+						{
+							consider(y);
+						}
+					}
+				}
+				return found;
+			} };
+
+		uint32_t moved{ 0 };
+		for (const uint64_t raw : _selectedNatives)
+		{
+			if (raw == 0)
+			{
+				continue;
+			}
+			Entity* entity{ _world.GetEntity(EntityHandle{ raw }) };
+			TransformComponent* transform{
+				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
+			if (transform == nullptr || HasSelectedAncestor(*entity))
+			{
+				continue; // ギズモのドラッグ対象と同じ集合(選択済み祖先が動けば子は追従する)
+			}
+			const WorldTransform world{ ComputeWorldTransform(_world, EntityHandle{ raw }) };
+			WorldAabb target{};
+			IncludeEntityWorldAabb(*entity, world, target);
+
+			float floorY{ 0.0f };
+			const bool found{ query != nullptr ? findFloorByQuery(target, floorY) : findFloorByAabb(target, floorY) };
+			if (!found)
+			{
+				ZEN_LOG(LogSceneSync, Info, u8"[SnapToFloor] entity {Id}: 直下に床が無い — 移動しない", raw);
+				continue;
+			}
+			const float delta{ floorY - target.mn.GetY() };
+			if (delta > -kEpsilon && delta < kEpsilon)
+			{
+				continue; // 既に接地
+			}
+
+			// ギズモ操作と同じ Begin(移動前)→書き戻し→Commit の順。エディタ側は同フレームの Commit 群を
+			// 1 Undo にまとめる(GizmoTransformSyncContribution)。
+			SendGizmoTransform(raw, *transform, GizmoTransformPhase::Begin);
+			WorldTransform next{ world };
+			next.translation = Vector3f{
+				world.translation.GetX(), world.translation.GetY() + delta, world.translation.GetZ() };
+			const WorldTransform parentWorld{ ComputeWorldTransform(_world, entity->GetParent()) };
+			const WorldTransform local{ ToLocalTransform(parentWorld, next) };
+			transform->SetLocalTransform(local.translation, local.rotation, local.scale);
+			SendGizmoTransform(raw, *transform, GizmoTransformPhase::Commit);
+			++moved;
+		}
+		return moved;
 	}
 
 	void SceneSyncSubsystem::RegisterMessageHandlers()
@@ -206,6 +447,10 @@ namespace zen
 			[this](const SceneDetachComponentMsg& msg, const ProductView<SceneDetachComponentMsg>& view)
 			{
 				_applier->DetachComponent(msg.entityId, ToStdString(view.ResolveOr(msg.componentTypeName)));
+			});
+		messages.Register<SceneEntityReadyMsg>([this](const SceneEntityReadyMsg& msg, const ProductView<SceneEntityReadyMsg>&)
+			{
+				_applier->EntityReady(msg.entityId);
 			});
 		messages.Register<SceneRegisterAssetPathMsg>(
 			[this](const SceneRegisterAssetPathMsg& msg, const ProductView<SceneRegisterAssetPathMsg>& view)
@@ -262,7 +507,7 @@ namespace zen
 
 	void SceneSyncSubsystem::ApplySelection(const Span<const uint64_t> editorIds)
 	{
-		// wire はエディタ採番 id。World/binder はネイティブ EntityId なので越境変換する
+		// wire はエディタ採番 id。World/binder はネイティブ EntityHandle なので越境変換する
 		// (未知 id = 0 は SetSelectedEntities 側で自然にスキップされる)。
 		std::vector<uint64_t> entityRaws{ editorIds.begin(), editorIds.end() };
 		for (uint64_t& raw : entityRaws)
@@ -285,14 +530,14 @@ namespace zen
 			{
 				continue;
 			}
-			Entity* entity{ _world.GetEntity(EntityId{ *it }) };
+			Entity* entity{ _world.GetEntity(EntityHandle{ *it }) };
 			TransformComponent* transform{
 				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
 			if (transform != nullptr)
 			{
 				_gizmoTargetNative = *it;
 				// ギズモは**ワールド空間**で表示する(子エンティティは親の transform が乗る)。
-				const WorldTransform world{ ComputeWorldTransform(_world, EntityId{ *it }) };
+				const WorldTransform world{ ComputeWorldTransform(_world, EntityHandle{ *it }) };
 				TransformGizmo::Get().SetPosition(world.translation);
 				TransformGizmo::Get().SetRotation(world.rotation);
 				TransformGizmo::Get().SetScale(world.scale);
@@ -359,7 +604,7 @@ namespace zen
 		{
 			return;
 		}
-		Entity* entity{ _world.GetEntity(EntityId{ _gizmoTargetNative }) };
+		Entity* entity{ _world.GetEntity(EntityHandle{ _gizmoTargetNative }) };
 		TransformComponent* transform{
 			entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
 		if (transform == nullptr)
@@ -370,7 +615,7 @@ namespace zen
 		else if (!TransformGizmo::Get().IsDragging())
 		{
 			// ワールド空間で追従(子エンティティは親の transform 合成込み)。
-			const WorldTransform world{ ComputeWorldTransform(_world, EntityId{ _gizmoTargetNative }) };
+			const WorldTransform world{ ComputeWorldTransform(_world, EntityHandle{ _gizmoTargetNative }) };
 			TransformGizmo::Get().SetPosition(world.translation);
 			TransformGizmo::Get().SetRotation(world.rotation);
 			TransformGizmo::Get().SetScale(world.scale);
@@ -420,7 +665,7 @@ namespace zen
 			TransformGizmo::Get().Position(), TransformGizmo::Get().Rotation(), TransformGizmo::Get().Scale() };
 		for (const GizmoDragEntry& entry : _dragEntries)
 		{
-			Entity* entity{ _world.GetEntity(EntityId{ entry.native }) };
+			Entity* entity{ _world.GetEntity(EntityHandle{ entry.native }) };
 			TransformComponent* transform{
 				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
 			if (transform == nullptr)
@@ -443,36 +688,13 @@ namespace zen
 	void SceneSyncSubsystem::BeginGizmoDrag()
 	{
 		_dragEntries.clear();
-		Entity* target{ _world.GetEntity(EntityId{ _gizmoTargetNative }) };
+		Entity* target{ _world.GetEntity(EntityHandle{ _gizmoTargetNative }) };
 		if (target == nullptr)
 		{
 			return;
 		}
 		// ギズモの開始姿勢 = アンカーのワールド TRS(まだ書き戻していないので FollowSelection と一致)。
-		const WorldTransform gizmoStart{ ComputeWorldTransform(_world, EntityId{ _gizmoTargetNative }) };
-
-		// 選択済み祖先を持つ entity は除外する(親が動けば子はワールドで追従する=二重適用の防止)。
-		const auto hasSelectedAncestor{ [this](const Entity* entity)
-			{
-				for (EntityId parent{ entity->GetParent() }; !(parent == EntityId{});)
-				{
-					const uint64_t parentRaw{ static_cast<uint64_t>(parent) };
-					for (const uint64_t selected : _selectedNatives)
-					{
-						if (selected == parentRaw)
-						{
-							return true;
-						}
-					}
-					const Entity* parentEntity{ _world.GetEntity(parent) };
-					if (parentEntity == nullptr)
-					{
-						break;
-					}
-					parent = parentEntity->GetParent();
-				}
-				return false;
-			} };
+		const WorldTransform gizmoStart{ ComputeWorldTransform(_world, EntityHandle{ _gizmoTargetNative }) };
 
 		for (const uint64_t raw : _selectedNatives)
 		{
@@ -480,14 +702,15 @@ namespace zen
 			{
 				continue;
 			}
-			Entity* entity{ _world.GetEntity(EntityId{ raw }) };
+			Entity* entity{ _world.GetEntity(EntityHandle{ raw }) };
 			TransformComponent* transform{
 				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
-			if (transform == nullptr || hasSelectedAncestor(entity))
+			// 選択済み祖先を持つ entity は除外する(親が動けば子はワールドで追従する=二重適用の防止)。
+			if (transform == nullptr || HasSelectedAncestor(*entity))
 			{
 				continue;
 			}
-			const WorldTransform world{ ComputeWorldTransform(_world, EntityId{ raw }) };
+			const WorldTransform world{ ComputeWorldTransform(_world, EntityHandle{ raw }) };
 			_dragEntries.push_back(GizmoDragEntry{ raw, ToLocalTransform(gizmoStart, world) });
 			// 立ち上がり: **書き戻す前**の現在値(=ドラッグ開始前のローカル TRS)を送る。
 			// 書き戻した後に読むと 1 フレームぶん動いた値になり、Undo が開始前へ戻らなくなる。
@@ -511,7 +734,7 @@ namespace zen
 		// エンティティには前フレームの書き戻し(=最終値)が入っているので、そこから読む。
 		for (const GizmoDragEntry& entry : _dragEntries)
 		{
-			Entity* entity{ _world.GetEntity(EntityId{ entry.native }) };
+			Entity* entity{ _world.GetEntity(EntityHandle{ entry.native }) };
 			TransformComponent* transform{
 				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
 			if (transform != nullptr)

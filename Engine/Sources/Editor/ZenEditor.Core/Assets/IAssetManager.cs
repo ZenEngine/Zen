@@ -37,7 +37,7 @@ namespace ZenEditor.Core.Assets
         /// (<c>default</c>, <c>Id.IsValid==false</c>)を返す(例外は投げない)。
         /// </summary>
         Task<AssetHandle<T>> LoadAssetAsync<T>(
-            AssetId<T> id, CancellationToken cancellationToken = default) where T : Asset;
+            AssetId id, CancellationToken cancellationToken = default) where T : Asset;
 
         /// <summary>
         /// 編集中のアセットを .znasset へ保存する。開いているセッションを内部で引き当て、実型でシリアライズ

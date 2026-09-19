@@ -1,4 +1,5 @@
 #include <ZnTextureCook/EquirectToCube.h>
+#include <ZnTextureCook/HalfFloat.h> // FloatToHalf(cook 共通)
 
 #include <ZnCore/Math/MathUtility.h>
 #include <algorithm>
@@ -9,49 +10,6 @@ namespace zen
 {
 	namespace
 	{
-		// float32 → float16(IEEE 754 half。round-to-nearest-even。非正規/inf/NaN 対応)。
-		[[nodiscard]] uint16_t FloatToHalf(const float value)
-		{
-			uint32_t bits{ 0 };
-			std::memcpy(&bits, &value, sizeof(bits));
-			const uint32_t sign{ (bits >> 16) & 0x8000u };
-			const int32_t exponent{ static_cast<int32_t>((bits >> 23) & 0xFFu) - 127 + 15 };
-			uint32_t mantissa{ bits & 0x7FFFFFu };
-
-			if (exponent >= 31)
-			{
-				// オーバーフロー/inf/NaN。NaN はペイロード 1bit を残す。
-				const bool isNan{ ((bits & 0x7F800000u) == 0x7F800000u) && mantissa != 0 };
-				return static_cast<uint16_t>(sign | 0x7C00u | (isNan ? 0x200u : 0u));
-			}
-			if (exponent <= 0)
-			{
-				if (exponent < -10)
-				{
-					return static_cast<uint16_t>(sign); // ±0 へフラッシュ
-				}
-				// 非正規化: 隠れ 1 を戻してから右シフト(丸め付き)。
-				mantissa |= 0x800000u;
-				const uint32_t shift{ static_cast<uint32_t>(14 - exponent) };
-				const uint32_t rounded{ (mantissa + (1u << (shift - 1)) - 1u
-					+ ((mantissa >> shift) & 1u)) >> shift };
-				return static_cast<uint16_t>(sign | rounded);
-			}
-			// 正規化数: 仮数 23→10bit(round-to-nearest-even)。
-			const uint32_t roundBit{ 0x1000u };
-			mantissa += roundBit - 1u + ((mantissa >> 13) & 1u);
-			if (mantissa & 0x800000u)
-			{
-				mantissa = 0;
-				if (exponent + 1 >= 31)
-				{
-					return static_cast<uint16_t>(sign | 0x7C00u); // 丸めで inf へ
-				}
-				return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exponent + 1) << 10));
-			}
-			return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exponent) << 10) | (mantissa >> 13));
-		}
-
 		// D3D キューブ面 index(+X,-X,+Y,-Y,+Z,-Z)+面内 uv[0,1] → 方向(SkyLightCapture.slang の
 		// CubeDirection と同一写像。ここが真実の複製なので変更時は両方を揃えること)。
 		void CubeDirection(const uint32_t face, const float u, const float v, float outDir[3])

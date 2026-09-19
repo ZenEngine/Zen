@@ -15,11 +15,11 @@ namespace ZenEditor.Tests
     /// </summary>
     public sealed class MaterialInstanceDetailsCustomizationTests
     {
-        private const uint Matl = 0x4D41544Cu;
-        private const uint Mati = 0x4D415449u;
-        private const uint Tex2 = 0x54455832u;
+        private static readonly AssetTypeId Matl = AssetTypeId.Hash("Zen.Material");
+        private static readonly AssetTypeId Mati = AssetTypeId.Hash("Zen.MaterialInstance");
+        private static readonly AssetTypeId Tex2 = new AssetTypeId(0x54455832);
 
-        private static AssetRecord Record(AssetId id, uint typeId) =>
+        private static AssetRecord Record(AssetId id, AssetTypeId typeId) =>
             new($"/Assets/{id}.znasset", id, typeId);
 
         [Fact]

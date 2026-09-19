@@ -1,0 +1,118 @@
+#pragma once
+#include <ZnEditorRuntime/EditorRuntimeApi.h>
+#include <ZnEditorRuntime/EditorSubsystem.h>
+#include <ZnEngine/Entity/EntityHandle.h>
+#include <ZnEngine/Tick/TickScheduler.h>
+#include <ZnEngine/ViewportContext.h> // ViewportContextRegistry / ViewportId
+#include <ZnTerrainCook/BrushApply.h>  // TerrainBrushParams / TerrainBrushStamp
+#include <ZnTerrainCook/Erosion.h>      // TerrainErosionParams(侵食ベイクの要求)
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Misc/Guid.h>
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace zen
+{
+	class EditorLinkSubsystem;
+	class IViewportClient;
+	class RenderSceneBinder;
+	class ResourceManager;
+	class TerrainHeightSampler;
+	class World;
+
+	/**
+	* 地形ブラシのランタイム側(ProceduralLandscape.md §3.3 L1-c)。
+	* - エディタの TerrainBrushToolMsg(宣言的全量)で有効化。有効な間は担当ビューポートの素の LMB ドラッグを
+	*   ツールとして捕捉(IViewportClient::SetToolCapture)し、毎フレームのポインタからカーソルレイ →
+	*   ハイトフィールド交点(TerrainWorldData のレイマーチ)→ スタンプ列を RenderScene の TerrainEditSession へ積む。
+	* - ストローク終了(release)で、触ったセクタの Paint 層差分を読み戻して TerrainEditSectorDeltaMsg で
+	*   エディタへ返し(保存/Undo の正本はエディタ)、合成済み高さで ResTerrain の物理高さと Jolt Body を更新する。
+	* - TerrainEditUploadDeltaMsg(Undo/Redo・復元)でセクタ差分を上書きする。
+	* - TerrainErosionBakeMsg で侵食ベイク(RenderScene の TerrainErosionBake)を回し、完了後に全セクタの差分を
+	*   strokeId 最上位ビット付きの TerrainEditSectorDeltaMsg で返す(エディタが Procedural 層 "Erosion" へ書く)。
+	*   物理高さと Jolt Body を侵食後で更新し、編集セッションを張り直して表示も更新する。
+	* 対象 = World 内の最初の TerrainComponent(FoliageScatterBinder と同じ規約)。cooked/ResTerrain は変えない。
+	*/
+	ZNCLASS()
+	class ZNEDITORRUNTIME_API TerrainBrushSubsystem final : public EditorSubsystem
+	{
+		ZEN_REFLECT_BODY()
+	public:
+		TerrainBrushSubsystem(EditorEngine& editor, World& world, ResourceManager& resources,
+			RenderSceneBinder& renderBinding, IViewportClient& client, ViewportContextRegistry& viewports,
+			TickScheduler& tickScheduler) noexcept;
+		~TerrainBrushSubsystem() override;
+
+		void DeclareDependencies(EditorSubsystemDependencyBuilder& builder) const override;
+		void Initialize(EditorSubsystemCollection& collection) override;
+		void Deinitialize() override;
+
+	private:
+		struct Tool final
+		{
+			bool enabled{ false };
+			uint32_t layerIndex{ 0 };
+			TerrainBrushParams params{};
+		};
+		[[nodiscard]] bool EnsureSession();  // 地形を見つけてセッションを開始(済みなら true)
+		void EndSession();
+		void Update();                      // PreRender: ポインタ → 交点 → スタンプ / release → 読み戻し
+		/**
+		* 触ったセクタの差分をエディタへ返し、writePhysics なら合成済み高さで物理高さ/Body を更新する。
+		* writePhysics=false = 地形の GPU 実体が差し替わった後(物理高さは新しい実体の物なので書かない)。
+		*/
+		void FinishStroke(bool writePhysics = true);
+		void ServiceProbe();                // terrain.probe コンソール要求を主スレッドで処理
+		void ServiceErosion();              // 侵食ベイク(TerrainErosionBakeMsg)の開始・進行通知・完了後の書き戻し
+		void FinishErosion();
+		void SendErosionStatus(uint32_t state, float progress);
+		/**
+		* 地形の GPU 実体が差し替わった(レベル再オープン・hot-reload・entity 削除)なら、それを掴んでいる編集セッション /
+		* 侵食ベイクを閉じる。旧実体はフレーム末に破棄されるので、毎フレーム PreRender の先頭で確かめる。
+		* 比較はポインタではなく TerrainRenderResource::Serial(解放済みアドレスの再利用で取り違えない)。
+		*/
+		void ValidateTerrainBindings();
+		[[nodiscard]] uint64_t CurrentTerrainSerial(EntityHandle entity) const;
+		void UploadDelta(uint32_t sectorX, uint32_t sectorZ, Span<const uint8_t> bytes, bool initial);
+		[[nodiscard]] bool IntersectTerrain(float px, float py, Vector3f& outHit) const;
+
+		World& _world;
+		ResourceManager& _resources;
+		RenderSceneBinder& _renderBinding;
+		IViewportClient& _client;
+		ViewportContextRegistry& _viewports;
+		TickScheduler& _tickScheduler;
+		EditorLinkSubsystem* _link{ nullptr };
+		TickFunction _updateTick{};
+
+		Tool _tool{};
+		bool _sessionActive{ false };
+		bool _wasDragging{ false };
+		bool _haveLastStamp{ false };
+		uint32_t _pendingReadbackFrames{ 0 }; // UploadDelta 後の読み戻し待ち(フレーム数)
+		EntityHandle _terrainEntity{};
+		Guid _terrainGuid{};
+		uint64_t _sessionTerrainSerial{ 0 }; // 編集セッションが掴んでいる GPU 実体の Serial
+		uint32_t _sessionId{ 0 };            // EnsureSession がセッションを張るたびに増やす(0 = 未開始。SessionBegan で送る)
+		Vector3f _terrainTranslation{ 0.0f, 0.0f, 0.0f };
+		Vector3f _lastStamp{ 0.0f, 0.0f, 0.0f };
+		uint32_t _strokeId{ 0 };
+		std::unique_ptr<TerrainHeightSampler> _sampler{}; // 交点計算用(物理高さ = ストローク終了ごとに合成結果で更新)
+		std::vector<TerrainBrushStamp> _frameStamps{};
+
+		// ---- 侵食ベイク(ProceduralLandscape.md §9 L7)----
+		TerrainErosionParams _erosionParams{};
+		float _erosionHeightUnit{ 0.01f };
+		bool _erosionRequested{ false };
+		bool _erosionActive{ false };
+		uint32_t _erosionId{ 0 };
+		uint32_t _erosionWaitFrames{ 0 };   // 完了後、最後の GPU パスが実行されるまで待つフレーム数
+		float _erosionLastProgress{ 0.0f };
+		EntityHandle _erosionEntity{};
+		Guid _erosionTerrainGuid{};
+		uint64_t _erosionTerrainSerial{ 0 };
+		bool _erosionBlockLogged{ false };  // ベイク中にブラシ/Undo 上書きを無視した旨のログを 1 ベイク 1 回に抑える
+	};
+}

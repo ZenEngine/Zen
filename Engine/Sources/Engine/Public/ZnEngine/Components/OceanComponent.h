@@ -9,6 +9,8 @@ namespace zen
 	* 風の強さプリセット(アーティスト向け。Beaufort 風力階級を粗く 5 段に)。OceanComponent の
 	* WindPreset が 0 以外なら、風速/フェッチ/振幅/choppiness/泡しきい値を個別値の代わりにこれで埋める
 	* (結線層 RenderSceneBinder::SyncOcean が適用。個別値は保持されるので 0 に戻せば元に戻る)。
+	* **波高はスペクトルの物理値(amplitude 1)が基準**。風の段は amplitude 1 のまま風速/フェッチで波高が決まり、
+	* 迫力が欲しい海は演出プリセット(Dramatic = amplitude/choppiness > 1)で強める。
 	*/
 	struct OceanWindPreset final
 	{
@@ -23,11 +25,14 @@ namespace zen
 
 	inline constexpr OceanWindPreset kOceanWindPresets[]{
 		{ u8"Custom", 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },       // 0 = 個別値
-		{ u8"Calm", 3.0f, 30.0f, 0.8f, 0.6f, 0.55f, 0.3f },        // 凪(さざ波)
+		{ u8"Calm", 3.0f, 30.0f, 1.0f, 0.6f, 0.55f, 0.3f },        // 凪(さざ波)
 		{ u8"Breeze", 6.0f, 60.0f, 1.0f, 0.8f, 0.7f, 0.4f },       // 軽風
 		{ u8"Moderate", 9.0f, 100.0f, 1.0f, 1.0f, 0.8f, 0.5f },    // 中風(既定相当)
 		{ u8"Fresh", 13.0f, 150.0f, 1.0f, 1.1f, 0.9f, 0.6f },      // 強風(白波多め)
 		{ u8"Storm", 20.0f, 300.0f, 1.0f, 1.25f, 1.0f, 0.7f },     // 暴風
+		// 演出: Moderate の波高/横変位を √2 倍(2026-09-15 の波高正規化より前の見た目。泡は choppiness 側で同じだけ出る)。
+		// 末尾に追加 = 保存済みレベルのプリセット index は変わらない。
+		{ u8"Dramatic", 9.0f, 100.0f, 1.41f, 1.41f, 0.8f, 0.5f },
 	};
 	inline constexpr int32_t kOceanWindPresetCount{ static_cast<int32_t>(sizeof(kOceanWindPresets) / sizeof(kOceanWindPresets[0])) };
 
@@ -99,7 +104,7 @@ namespace zen
 		ZNPROPERTY() float _swell{ 0.5f };                // うねり 0..1(長波の方向集中 + うねり成分 Hs = 1.2m × swell)
 		ZNPROPERTY() float _swellWavelengthMeters{ 200.0f };      // うねり成分のピーク波長(m。周期 ≈ 11s)
 		ZNPROPERTY() float _swellDirectionOffsetDegrees{ 25.0f }; // 風向からのうねり方向のずれ(度。交差する波列)
-		ZNPROPERTY() float _amplitude{ 1.0f };            // 波高倍率
+		ZNPROPERTY() float _amplitude{ 1.0f };            // 波高倍率(1 = スペクトルどおりの物理的な波高。> 1 は演出)
 		ZNPROPERTY() float _choppiness{ 1.0f };           // 横変位倍率(λ)
 		ZNPROPERTY() float _patchLengthMeters{ 256.0f };  // FFT パッチ長(= LOD0 ノード辺長)
 		ZNPROPERTY() int32_t _resolution{ 256 };          // 128 / 256 / 512
@@ -111,7 +116,7 @@ namespace zen
 		ZNPROPERTY() float _deepColorB{ 0.06f };
 		ZNPROPERTY() float _roughness{ 0.05f };
 		ZNPROPERTY() float _foamRoughness{ 0.6f };         // 白波部の粗さ(組み込み既定水面用。マテリアル使用時はピンが優先)
-		ZNPROPERTY() int32_t _windPreset{ 0 };              // 0=Custom / 1 Calm / 2 Breeze / 3 Moderate / 4 Fresh / 5 Storm
+		ZNPROPERTY() int32_t _windPreset{ 0 };              // 0=Custom / 1 Calm / 2 Breeze / 3 Moderate / 4 Fresh / 5 Storm / 6 Dramatic
 		ZNPROPERTY() TResourcePtr<ResMaterial> _material{}; // SingleLayerWater(未設定 = 組み込み既定)
 	};
 }

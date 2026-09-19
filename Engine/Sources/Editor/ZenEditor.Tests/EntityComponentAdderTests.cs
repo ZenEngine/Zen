@@ -2,6 +2,7 @@ using System.Linq;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Reflection.Entities;
 using ZenEditor.Reflection.Schema;
 
@@ -26,7 +27,7 @@ namespace ZenEditor.Tests
 
         private static (EntityDocument doc, Entity entity, EntityFactory factory) NewDoc()
         {
-            var doc = new EntityDocument(new LevelAsset { Name = "L" }, new UndoService());
+            var doc = new EntityDocument(new LevelAsset { Name = "L" }, new UndoRedoHistory());
             EntityId id = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "E"));
             var factory = new EntityFactory(ReflectionSchemaLoader.LoadFromJson(Json));

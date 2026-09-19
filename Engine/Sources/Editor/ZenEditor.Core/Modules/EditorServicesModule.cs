@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Core.Sync;
 
 namespace ZenEditor.Core.Modules
@@ -16,8 +17,15 @@ namespace ZenEditor.Core.Modules
         {
             // アウトライナーは現在シーン(ISceneService)駆動。シーンを開くと内容が反映される。
             services.AddSingleton<IOutlinerDataSource, SceneOutlinerDataSource>();
-            services.AddSingleton<IUndoService, UndoService>();
             services.AddSingleton<ILogService>(_ => new LogService());
+            services.AddSingleton<IUndoRedo>(sp =>
+            {
+                var history = new UndoRedoHistory();
+                ILogService log = sp.GetRequiredService<ILogService>();
+                history.ObserverFailed += error =>
+                    log.Log(LogLevel.Error, $"Undo/Redo observer failed: {error}", "UndoRedo");
+                return history;
+            });
             services.AddSingleton<IToastService, ToastService>();
             services.AddSingleton<IProgressService, ProgressService>();
             services.AddSingleton<ISelectionService, SelectionService>();

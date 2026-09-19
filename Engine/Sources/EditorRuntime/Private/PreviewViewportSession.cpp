@@ -9,7 +9,7 @@
 #include <ZnAppCore/PlatformBase/InputReply.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnRenderer/RenderPipeline.h>
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 
 #include <ZnRenderIntegration/PreviewScene.h>
@@ -371,10 +371,10 @@ namespace zen
 			&& _state->animController->ConsumeReadyDocument(outInfo);
 	}
 
-	bool PreviewViewportSession::ConsumeAnimTimeChanged(float& outTime, bool& outPlaying)
+	bool PreviewViewportSession::ConsumeAnimTimeChanged(AnimPreviewTimeInfo& outInfo)
 	{
 		return _state != nullptr && _state->animController != nullptr
-			&& _state->animController->ConsumeTimeChanged(outTime, outPlaying);
+			&& _state->animController->ConsumeTimeChanged(outInfo);
 	}
 
 	bool PreviewViewportSession::ConsumeAnimJointPicked(uint64_t& outPathHash)
@@ -549,8 +549,8 @@ namespace zen
 	{
 		EnsureState();
 		_state->pendingEnvironmentCube = cubeGuid;
-		const AssetId id{ cubeGuid };
-		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
+		const ResourceId id{ cubeGuid };
+		_resources.RequestRoots(Span<const ResourceId>{ &id, 1 });
 	}
 
 	void PreviewViewportSession::DrawImGuiOverlay(ImGuiContext* const context, void* const user)
@@ -629,7 +629,7 @@ namespace zen
 		if (_state->pendingEnvironmentCube.IsValid())
 		{
 			const TResourcePtr<ResTextureCube> cube{
-				_resources.TryGet<ResTextureCube>(AssetId{ _state->pendingEnvironmentCube }) };
+				_resources.TryGet<ResTextureCube>(ResourceId{ _state->pendingEnvironmentCube }) };
 			if (cube)
 			{
 				const uint32_t cubeSrv{

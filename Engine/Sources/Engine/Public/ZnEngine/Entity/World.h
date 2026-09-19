@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnEngine/Entity/WorldSubsystem.h> // per-world サブシステムのコレクション(ライフサイクル所有)
 #include <ZnCore/AssertionMacros.h>
@@ -17,7 +17,7 @@
 namespace zen
 {
 	/**
-	* シーン(配置 Entity の集合)。Entity は slot_map で所有し、EntityId(安定ハンドル)で参照/削除する。
+	* シーン(配置 Entity の集合)。Entity は slot_map で所有し、EntityHandle(安定ハンドル)で参照/削除する。
 	* エンティティは<b>親子階層</b>を成す(Unity の Transform 親子相当)。階層の真実は本クラスが持ち、
 	* Entity の _parent/_children を一貫して更新する。ルートは <see cref="Roots"/>。
 	*
@@ -67,9 +67,9 @@ namespace zen
 		}
 
 		/** ルート(親なし)で Entity を生成し、その安定 ID を返す。 */
-		EntityId CreateEntity()
+		EntityHandle CreateEntity()
 		{
-			const EntityId id{ _entities.emplace() };
+			const EntityHandle id{ _entities.emplace() };
 			// component 追加/削除の通知(Entity 側の API から発火)のために所属を焼き込む。
 			// slot_map の再配置(move)でも値ごと運ばれるので安定。
 			if (Entity* entity{ GetEntity(id) })
@@ -82,9 +82,9 @@ namespace zen
 		}
 
 		/** 名前付きでルート Entity を生成する。 */
-		EntityId CreateEntity(std::string name)
+		EntityHandle CreateEntity(std::string name)
 		{
-			const EntityId id{ CreateEntity() };
+			const EntityHandle id{ CreateEntity() };
 			if (Entity* entity{ GetEntity(id) })
 			{
 				entity->SetName(std::move(name));
@@ -93,7 +93,7 @@ namespace zen
 		}
 
 		/** Entity を破棄する(子孫ごと。親/ルートからも外す)。観測者へは子が先・親が後の順で通知する。 */
-		void DestroyEntity(EntityId id)
+		void DestroyEntity(EntityHandle id)
 		{
 			Entity* entity{ GetEntity(id) };
 			if (entity == nullptr)
@@ -102,8 +102,8 @@ namespace zen
 			}
 			DetachFromParent(id, *entity);
 
-			const std::vector<EntityId> children{ entity->_children }; // コピーしてから再帰
-			for (const EntityId child : children)
+			const std::vector<EntityHandle> children{ entity->_children }; // コピーしてから再帰
+			for (const EntityHandle child : children)
 			{
 				DestroyEntity(child);
 			}
@@ -124,7 +124,7 @@ namespace zen
 		* 自分自身/自分の子孫への付け替えは拒否して false(循環を許すと DestroyEntity と
 		* 描画同期のサブツリー再帰が無限再帰するため、階層は常にツリーを不変条件とする)。
 		*/
-		bool SetParent(EntityId child, EntityId parent, int index = -1)
+		bool SetParent(EntityHandle child, EntityHandle parent, int index = -1)
 		{
 			Entity* childEntity{ GetEntity(child) };
 			if (childEntity == nullptr || child == parent)
@@ -132,14 +132,14 @@ namespace zen
 				return false;
 			}
 			// 循環ガード: parent の祖先チェーンに child がいたら拒否(スクリプトの setParent からも呼ばれる)。
-			for (EntityId ancestor{ parent }; !(ancestor == EntityId{});)
+			for (EntityHandle ancestor{ parent }; !(ancestor == EntityHandle{});)
 			{
 				if (ancestor == child)
 				{
 					return false;
 				}
 				const Entity* ancestorEntity{ GetEntity(ancestor) };
-				ancestor = ancestorEntity != nullptr ? ancestorEntity->GetParent() : EntityId{};
+				ancestor = ancestorEntity != nullptr ? ancestorEntity->GetParent() : EntityHandle{};
 			}
 			DetachFromParent(child, *childEntity);
 			childEntity->_parent = parent;
@@ -159,7 +159,7 @@ namespace zen
 		* 変更が無ければ no-op。変更時はサブツリーの VisibleInHierarchy を再計算し、合成値が変わった entity
 		* だけを変更リストへ積む(描画側は flush → SyncEntity で追従。WorldObserver の通知は増やさない)。
 		*/
-		void SetVisible(EntityId id, bool visible)
+		void SetVisible(EntityHandle id, bool visible)
 		{
 			SetVisibilityFlag(id, Entity::kFlagVisible, visible);
 		}
@@ -168,16 +168,16 @@ namespace zen
 		* エディタの一時非表示(Outliner の目アイコン)を設定する(既定 false)。保存/cook/Clone 対象外。
 		* ゲーム側 World には存在しない概念(CloneWorld が落とす)。
 		*/
-		void SetEditorHidden(EntityId id, bool hidden)
+		void SetEditorHidden(EntityHandle id, bool hidden)
 		{
 			SetVisibilityFlag(id, Entity::kFlagEditorHidden, hidden);
 		}
 
-		[[nodiscard]] Entity* GetEntity(EntityId id) { return _entities.get(id); }
-		[[nodiscard]] const Entity* GetEntity(EntityId id) const { return _entities.get(id); }
+		[[nodiscard]] Entity* GetEntity(EntityHandle id) { return _entities.get(id); }
+		[[nodiscard]] const Entity* GetEntity(EntityHandle id) const { return _entities.get(id); }
 
 		/** トップレベル(親なし)エンティティ。 */
-		[[nodiscard]] const std::vector<EntityId>& Roots() const noexcept { return _roots; }
+		[[nodiscard]] const std::vector<EntityHandle>& Roots() const noexcept { return _roots; }
 
 		[[nodiscard]] EntityRegistry& Entities() { return _entities; }
 		[[nodiscard]] const EntityRegistry& Entities() const { return _entities; }
@@ -203,29 +203,57 @@ namespace zen
 		* コンポーネントを特定できない構造変更(SetParent / DestroyComponent)や外部の明示無効化はここへ直接積む
 		* (dedup は連続重複のみの簡易版。完全な重複除去は flush 側が行い、SyncEntity は冪等)。
 		*/
-		void AddChangedEntity(EntityId id)
+		void AddChangedEntity(EntityHandle id,
+			ChangePropagation scope = ChangePropagation::Subtree)
 		{
 			if (_changedEntities.empty() || !(_changedEntities.back() == id))
 			{
 				_changedEntities.push_back(id);
 			}
+			// Subtree のものだけ第 2 のリストへも積む(消費者はこちらに載る entity だけ子孫へ再帰する)。
+			// 既定が Subtree なのは、component を特定できない構造変更(SetParent / DestroyComponent /
+			// 可視性 / 外部の明示無効化)を安全側へ倒すため。Entity を渡すのは MarkChanged だけ。
+			if (scope == ChangePropagation::Subtree
+				&& (_subtreeChangedEntities.empty() || !(_subtreeChangedEntities.back() == id)))
+			{
+				_subtreeChangedEntities.push_back(id);
+			}
 		}
 
 		/** 今フレームの変更 Entity リスト(読み取り。テスト/診断用)。 */
-		[[nodiscard]] const std::vector<EntityId>& ChangedEntities() const noexcept { return _changedEntities; }
+		[[nodiscard]] const std::vector<EntityHandle>& ChangedEntities() const noexcept { return _changedEntities; }
 
 		/** 変更リストを out へ引き取り(swap=容量再利用)、手持ちを空にする(フレーム消費者=binder 用)。 */
-		void TakeChangedEntities(std::vector<EntityId>& out)
+		void TakeChangedEntities(std::vector<EntityHandle>& out)
 		{
 			out.clear();
 			std::swap(out, _changedEntities);
+			_subtreeChangedEntities.clear(); // 片方だけ残すと次フレームの scope 判定が古い情報で汚れる
+		}
+
+		/**
+		* 上の 2 リスト版(binder 用)。outSubtree に載る entity だけが「子孫まで再導出が要る」変更で、
+		* それ以外は当該 entity だけ再導出すれば足りる。どちらも重複除去は呼び出し側が行う。
+		*/
+		void TakeChangedEntities(std::vector<EntityHandle>& out, std::vector<EntityHandle>& outSubtree)
+		{
+			out.clear();
+			outSubtree.clear();
+			std::swap(out, _changedEntities);
+			std::swap(outSubtree, _subtreeChangedEntities);
+		}
+
+		/** 今フレームの変更 Entity のうち、子孫まで再導出が要るもの(読み取り。テスト/診断用)。 */
+		[[nodiscard]] const std::vector<EntityHandle>& SubtreeChangedEntities() const noexcept
+		{
+			return _subtreeChangedEntities;
 		}
 
 		/**
 		* entity の**完成**を通知する(component が全て付き、フィールドも適用済み)。組み立てた側が呼ぶ。
 		* World は「いつ完成か」を知らない(CreateEntity 直後は空の器)ので、生成器の責務。
 		*/
-		void NotifyEntityReady(EntityId id)
+		void NotifyEntityReady(EntityHandle id)
 		{
 			Entity* entity{ GetEntity(id) };
 			if (entity == nullptr)
@@ -241,7 +269,7 @@ namespace zen
 	private:
 		friend class Entity; // component 追加/削除の通知点(Entity の API から発火)
 
-		void NotifyComponentAdded(EntityId id, Entity& entity, EntityComponent& component)
+		void NotifyComponentAdded(EntityHandle id, Entity& entity, EntityComponent& component)
 		{
 			for (WorldObserver* observer : _observers)
 			{
@@ -249,7 +277,7 @@ namespace zen
 			}
 		}
 
-		void NotifyComponentRemoving(EntityId id, Entity& entity, EntityComponent& component)
+		void NotifyComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component)
 		{
 			for (WorldObserver* observer : _observers)
 			{
@@ -258,9 +286,9 @@ namespace zen
 		}
 
 		/** 親の階層合成可視性(ルート=親なしは true)。 */
-		[[nodiscard]] bool ParentVisibleInHierarchy(EntityId parent) const
+		[[nodiscard]] bool ParentVisibleInHierarchy(EntityHandle parent) const
 		{
-			if (parent == EntityId{})
+			if (parent == EntityHandle{})
 			{
 				return true;
 			}
@@ -268,7 +296,7 @@ namespace zen
 			return parentEntity == nullptr || parentEntity->IsVisibleInHierarchy();
 		}
 
-		void SetVisibilityFlag(EntityId id, uint8_t flag, bool set)
+		void SetVisibilityFlag(EntityHandle id, uint8_t flag, bool set)
 		{
 			Entity* entity{ GetEntity(id) };
 			if (entity == nullptr)
@@ -288,7 +316,7 @@ namespace zen
 		* id 以下のサブツリーの VisibleInHierarchy を再計算する。合成値が**変わった** entity だけ変更リストへ
 		* 積む(描画側の追従点)。変わらなかった枝はそれ以上辿らない(子の合成値も不変)。
 		*/
-		void RecomputeVisibleInHierarchy(EntityId id, bool parentVisible)
+		void RecomputeVisibleInHierarchy(EntityHandle id, bool parentVisible)
 		{
 			Entity* entity{ GetEntity(id) };
 			if (entity == nullptr)
@@ -304,17 +332,17 @@ namespace zen
 				? (entity->_flags | Entity::kFlagVisibleInHierarchy)
 				: (entity->_flags & ~Entity::kFlagVisibleInHierarchy));
 			AddChangedEntity(id);
-			const std::vector<EntityId> children{ entity->_children }; // 再帰中の再配置に備えてコピー
-			for (const EntityId child : children)
+			const std::vector<EntityHandle> children{ entity->_children }; // 再帰中の再配置に備えてコピー
+			for (const EntityHandle child : children)
 			{
 				RecomputeVisibleInHierarchy(child, visible);
 			}
 		}
 
 		// 親(無効なら _roots)の子リスト。
-		std::vector<EntityId>& SiblingList(EntityId parent)
+		std::vector<EntityHandle>& SiblingList(EntityHandle parent)
 		{
-			if (!(parent == EntityId{}))
+			if (!(parent == EntityHandle{}))
 			{
 				if (Entity* parentEntity{ GetEntity(parent) })
 				{
@@ -324,14 +352,14 @@ namespace zen
 			return _roots;
 		}
 
-		void DetachFromParent(EntityId id, Entity& entity)
+		void DetachFromParent(EntityHandle id, Entity& entity)
 		{
-			std::vector<EntityId>& siblings{ SiblingList(entity._parent) };
+			std::vector<EntityHandle>& siblings{ SiblingList(entity._parent) };
 			std::erase(siblings, id);
-			entity._parent = EntityId{};
+			entity._parent = EntityHandle{};
 		}
 
-		static void InsertChild(std::vector<EntityId>& siblings, EntityId id, int index)
+		static void InsertChild(std::vector<EntityHandle>& siblings, EntityHandle id, int index)
 		{
 			if (index < 0 || static_cast<size_t>(index) >= siblings.size())
 			{
@@ -344,9 +372,10 @@ namespace zen
 		}
 
 		EntityRegistry _entities{};
-		std::vector<EntityId> _roots{};
+		std::vector<EntityHandle> _roots{};
 		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=初回マークが必ず積まれる)
-		std::vector<EntityId> _changedEntities{}; // 今フレームの変更 Entity(消費者が TakeChangedEntities で引き取る)
+		std::vector<EntityHandle> _changedEntities{}; // 今フレームの変更 Entity(消費者が TakeChangedEntities で引き取る)
+		std::vector<EntityHandle> _subtreeChangedEntities{}; // うち子孫まで再導出が要るもの(_changedEntities の部分集合)
 		std::vector<WorldObserver*> _observers{}; // 非所有(購読者が RAII で登録/解除。dtor で残存 check)
 		// 型キー(TypeInfo=単一実体)→ 所有サブシステム(型消去)。順序を持たない=破棄順が要る添付は
 		// 合成ルートが明示 Detach。

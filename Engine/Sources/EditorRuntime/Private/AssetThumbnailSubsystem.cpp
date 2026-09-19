@@ -1,5 +1,6 @@
 #include <ZnEditorRuntime/AssetThumbnailSubsystem.h>
 
+#include "AnimationPreviewController.h"
 #include "MaterialPreviewController.h"
 #include "PrefabPreviewController.h"
 #include "StaticMeshPreviewController.h"
@@ -10,10 +11,13 @@
 #include <ZnEditorRuntime/EditorRuntime.products.generated.h>
 #include <ZnEditorRuntime/EditorViewportClient.h> // CreateEditorViewportClient(orbit)
 
-#include <ZnAsset/AssetTypeIds.h>
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
+#include <ZnEngine/Assets/ResourceId.h>
+#include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResSkeleton.h>
+#include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -67,7 +71,7 @@ namespace zen
 		void AddThumbnailKeyLight(PreviewScene& scene)
 		{
 			World& world{ scene.GetWorld() };
-			const EntityId lightId{ world.CreateEntity("thumbnail-key-light") };
+			const EntityHandle lightId{ world.CreateEntity("thumbnail-key-light") };
 			Entity* entity{ world.GetEntity(lightId) };
 			TransformComponent* transform{ new TransformComponent() };
 			// 進行方向 = 回転 × forward(-Z)(RenderSceneBinder と同じ規約)。
@@ -89,21 +93,25 @@ namespace zen
 		std::unique_ptr<PreviewScene> meshScene{};
 		std::unique_ptr<PreviewScene> prefabScene{};
 		std::unique_ptr<PreviewScene> materialScene{};
+		std::unique_ptr<PreviewScene> animScene{};
 		std::unique_ptr<StaticMeshPreviewController> meshController{};
 		std::unique_ptr<PrefabPreviewController> prefabController{};
 		std::unique_ptr<MaterialPreviewController> materialController{};
+		// AnimClip: 見た目メッシュ(SkinnedMesh エンティティ)+ポーズ供給(プレビュー窓と同じ組み合わせ)。
+		std::unique_ptr<StaticMeshPreviewController> animMeshController{};
+		std::unique_ptr<AnimationPreviewController> animController{};
 		std::unique_ptr<IViewportClient> client{};
 		ViewportId viewportId{ ViewportId::invalid() };
 
 		// 既定環境(プレビュー窓と同じ同梱 HDR キューブ。無効=手続きスカイのまま)。
-		AssetId defaultEnvironmentCube{};
+		ResourceId defaultEnvironmentCube{};
 		uint32_t environmentCubeSrv{ rhi::InvalidBindlessIndex };
 		uint32_t framesSinceEnvironmentApplied{ 0 };
 
 		/** 生きている全シーン(型別ステージ)を列挙する(環境の一括適用用)。 */
-		[[nodiscard]] std::array<PreviewScene*, 3> Scenes() noexcept
+		[[nodiscard]] std::array<PreviewScene*, 4> Scenes() noexcept
 		{
-			return { meshScene.get(), prefabScene.get(), materialScene.get() };
+			return { meshScene.get(), prefabScene.get(), materialScene.get(), animScene.get() };
 		}
 	};
 
@@ -138,7 +146,9 @@ namespace zen
 		_link->Messages().Register<RenderAssetThumbnailMsg>(
 			[this](const RenderAssetThumbnailMsg& msg, const ProductView<RenderAssetThumbnailMsg>&)
 			{
-				Request(msg.assetGuid, msg.assetType, msg.size);
+				// IPC メッセージは wire の u32(C# ミラー)。ここで強型へ読み替える。
+				Request(msg.assetGuid, AssetTypeId{ msg.assetType }, msg.size,
+					msg.skeletonGuid, msg.skinnedMeshGuid);
 			});
 
 		_processTick.BindLambda([this](const TickInfo&) { ProcessQueue(); });
@@ -171,7 +181,8 @@ namespace zen
 		_link = nullptr;
 	}
 
-	void AssetThumbnailSubsystem::Request(const Guid& assetGuid, const uint32_t assetType, const uint32_t size)
+	void AssetThumbnailSubsystem::Request(const Guid& assetGuid, const AssetTypeId assetType, const uint32_t size,
+		const Guid& skeletonGuid, const Guid& skinnedMeshGuid)
 	{
 		if (!assetGuid.IsValid())
 		{
@@ -183,8 +194,8 @@ namespace zen
 			it = (it->guid == assetGuid) ? _queue.erase(it) : it + 1;
 		}
 		_queue.push_back(PendingRequest{
-			.guid = assetGuid, .assetType = assetType,
-			.size = std::clamp(size, 64u, 1024u) });
+			.guid = assetGuid, .assetType = assetType, .size = std::clamp(size, 64u, 1024u),
+			.skeletonGuid = skeletonGuid, .skinnedMeshGuid = skinnedMeshGuid });
 	}
 
 	void AssetThumbnailSubsystem::EnsureStage()
@@ -216,7 +227,7 @@ namespace zen
 		_stage->defaultEnvironmentCube = _resources.RegisterAssetFile(cookedPath.c_str());
 		if (_stage->defaultEnvironmentCube.IsValid())
 		{
-			_resources.RequestRoots(Span<const AssetId>{ &_stage->defaultEnvironmentCube, 1 });
+			_resources.RequestRoots(Span<const ResourceId>{ &_stage->defaultEnvironmentCube, 1 });
 		}
 		else
 		{
@@ -273,9 +284,9 @@ namespace zen
 		} };
 
 		const uint64_t requestId{ ++_requestCounter };
-		switch (_current.assetType)
+		switch (_current.assetType.value)
 		{
-		case kStaticMeshAssetTypeId:
+		case ResStaticMesh::kTypeId.value:
 			if (_stage->meshScene == nullptr)
 			{
 				_stage->meshScene = createScene();
@@ -287,7 +298,20 @@ namespace zen
 			context->SetScene(&_stage->meshScene->Scene());
 			_stage->meshController->ShowMesh(_current.guid, requestId);
 			break;
-		case kPrefabAssetTypeId:
+		case ResSkinnedMesh::kTypeId.value:
+			// StaticMesh と同じステージ/コントローラ(エンティティは型に合わせて作り直される)。
+			// AnimationComponent は付かない = バインドポーズを撮る。
+			if (_stage->meshScene == nullptr)
+			{
+				_stage->meshScene = createScene();
+				_stage->meshController =
+					std::make_unique<StaticMeshPreviewController>(*_stage->meshScene, _resources);
+				_stage->meshController->SetFocusDistanceScale(1.05f);
+			}
+			context->SetScene(&_stage->meshScene->Scene());
+			_stage->meshController->ShowSkinnedMesh(_current.guid, requestId);
+			break;
+		case ResPrefab::kTypeId.value:
 			if (_stage->prefabScene == nullptr)
 			{
 				_stage->prefabScene = createScene();
@@ -299,8 +323,8 @@ namespace zen
 			context->SetScene(&_stage->prefabScene->Scene());
 			_stage->prefabController->ShowPrefab(_current.guid, requestId);
 			break;
-		case kMaterialInstanceAssetTypeId: // cook 産物は 'MATL'(自己完結)なので Material と同経路
-		case kMaterialAssetTypeId:
+		case AssetTypeIds::kMaterialInstance.value: // cook 産物は 'MATL'(自己完結)なので Material と同経路
+		case ResMaterial::kTypeId.value:
 			if (_stage->materialScene == nullptr)
 			{
 				_stage->materialScene = createScene();
@@ -311,9 +335,41 @@ namespace zen
 			context->SetScene(&_stage->materialScene->Scene());
 			_stage->materialController->ShowMaterial(_current.guid, requestId);
 			break;
+		case ResAnimClip::kTypeId.value:
+			if (!_current.skeletonGuid.IsValid())
+			{
+				ZEN_LOG(LogAssetThumbnail, Warning,
+					u8"サムネイル: AnimClip に骨格が同梱されていません。要求を破棄します: asset={GuidLow:x}",
+					_current.guid.low);
+				return;
+			}
+			if (_stage->animScene == nullptr)
+			{
+				_stage->animScene = createScene();
+				_stage->animMeshController =
+					std::make_unique<StaticMeshPreviewController>(*_stage->animScene, _resources);
+				_stage->animController =
+					std::make_unique<AnimationPreviewController>(*_stage->animScene, _resources);
+			}
+			context->SetScene(&_stage->animScene->Scene());
+			if (_current.skinnedMeshGuid.IsValid())
+			{
+				// 見た目メッシュ(refocus=false: フレーミングは anim コントローラの bind pose fit が担う。
+				// palette は Update の BeginFrame が animController から引く)。
+				_stage->animMeshController->ShowSkinnedMesh(_current.skinnedMeshGuid, requestId, /*refocus*/ false);
+			}
+			else
+			{
+				_stage->animMeshController->Hide(); // ボーン表示のみ
+			}
+			_stage->animController->ShowClip(_current.skeletonGuid, _current.guid, requestId);
+			// 時刻 0 で静止(ビューアの初期ポーズと同じ)。seekSeq≠0 で time を適用させる。
+			_stage->animController->SetPlaybackState(/*playing*/ false, /*loop*/ true, /*rate*/ 1.0f,
+				/*time*/ 0.0f, /*seekSeq*/ 1, /*selectedJoint*/ 0);
+			break;
 		default:
 			ZEN_LOG(LogAssetThumbnail, Warning,
-				u8"サムネイル: 未対応のアセット型({Type:x})。要求を破棄します", _current.assetType);
+				u8"サムネイル: 未対応のアセット型({Type:x})。要求を破棄します", _current.assetType.value);
 			return; // Idle のまま(次の要求へ)
 		}
 		_phase = Phase::Loading;
@@ -322,13 +378,20 @@ namespace zen
 
 	bool AssetThumbnailSubsystem::IsCurrentAssetReady() const
 	{
-		const AssetId id{ _current.guid };
-		switch (_current.assetType)
+		const ResourceId id{ _current.guid };
+		switch (_current.assetType.value)
 		{
-		case kStaticMeshAssetTypeId: return static_cast<bool>(_resources.TryGet<ResStaticMesh>(id));
-		case kPrefabAssetTypeId:     return static_cast<bool>(_resources.TryGet<ResPrefab>(id));
-		case kMaterialInstanceAssetTypeId: // cook 産物は 'MATL' = ResMaterial で立つ
-		case kMaterialAssetTypeId:   return static_cast<bool>(_resources.TryGet<ResMaterial>(id));
+		case ResStaticMesh::kTypeId.value: return static_cast<bool>(_resources.TryGet<ResStaticMesh>(id));
+		case ResSkinnedMesh::kTypeId.value: return static_cast<bool>(_resources.TryGet<ResSkinnedMesh>(id));
+		case ResPrefab::kTypeId.value:     return static_cast<bool>(_resources.TryGet<ResPrefab>(id));
+		case AssetTypeIds::kMaterialInstance.value: // cook 産物は 'MATL' = ResMaterial で立つ
+		case ResMaterial::kTypeId.value:   return static_cast<bool>(_resources.TryGet<ResMaterial>(id));
+		case ResAnimClip::kTypeId.value:
+			// clip + skeleton(+見た目メッシュ)。メッシュはマテリアル等の依存連鎖で遅れるので待つ。
+			return _resources.TryGet<ResAnimClip>(id)
+				&& _resources.TryGet<ResSkeleton>(ResourceId{ _current.skeletonGuid })
+				&& (!_current.skinnedMeshGuid.IsValid()
+					|| _resources.TryGet<ResSkinnedMesh>(ResourceId{ _current.skinnedMeshGuid }));
 		default:                     return false;
 		}
 	}
@@ -414,6 +477,13 @@ namespace zen
 		{
 			_stage->materialController->Update(_stage->client.get());
 		}
+		if (_stage->animController != nullptr)
+		{
+			_stage->animMeshController->Update(_stage->client.get());
+			// ポーズ供給の宛先はボーン描画判定より前に確定する(メッシュ駆動中はボーンを描かない)。
+			_stage->animController->SetDrivenEntity(_stage->animMeshController->ShownEntity());
+			_stage->animController->Update(_stage->client.get(), deltaSeconds);
+		}
 		UpdateEnvironment();
 
 		// 変更検出の flush: サムネイル用 World も EngineLoop の flush 経路の外=ここで消費する
@@ -429,6 +499,43 @@ namespace zen
 		if (_stage->materialScene != nullptr)
 		{
 			_stage->materialScene->RenderAttachment().Binding().FlushChangedEntities();
+		}
+		if (_stage->animScene != nullptr)
+		{
+			_stage->animScene->RenderAttachment().Binding().FlushChangedEntities();
+		}
+
+		// スキンメッシュの palette / 境界 / 離散 LOD 確定(EngineLoop はアクティブ World しか
+		// BeginFrame を配らない=サムネイル用 World はここで自分で配る)。フレーム番号は ViewportContext の
+		// FrameCount(SkinningFeature の dedupe が view.FrameIndex() と同一系列である必要がある)。
+		// SkinnedMesh: ポーズ供給なし = binder が identity へ戻す = バインドポーズ表示。
+		// AnimClip: animController(ISkinnedPoseSource)が時刻 0 のサンプル済みポーズを供給する。
+		{
+			PreviewScene* skinScene{ nullptr };
+			const ISkinnedPoseSource* poseSource{ nullptr };
+			if (_current.assetType == ResSkinnedMesh::kTypeId)
+			{
+				skinScene = _stage->meshScene.get();
+			}
+			else if (_current.assetType == ResAnimClip::kTypeId)
+			{
+				skinScene = _stage->animScene.get();
+				poseSource = _stage->animController.get();
+			}
+			if (skinScene != nullptr)
+			{
+				SkinnedLodView lodView{};
+				if (_stage->client != nullptr)
+				{
+					const CameraState& camera{ _stage->client->Camera() };
+					lodView.position = camera.position;
+					lodView.tanHalfFovY = std::tan(camera.fovYRadians * 0.5f);
+					lodView.valid = true; // LOD 選択の視点=サムネイルカメラ(寄り=最上位 LOD が出る)
+				}
+				const ViewportContext* context{ _viewports.get(_stage->viewportId) };
+				skinScene->RenderAttachment().Binding().BeginFrame(
+					context != nullptr ? context->FrameCount() : 0, poseSource, lodView);
+			}
 		}
 
 		UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() };
@@ -455,7 +562,7 @@ namespace zen
 		{
 			// prefab は参照メッシュ群の非同期解決を待つ(コントローラが解決都度マーク → flush 反映/FocusOn する)。
 			const uint32_t warmup{
-				_current.assetType == kPrefabAssetTypeId ? kWarmupFramesPrefab : kWarmupFramesMesh };
+				_current.assetType == ResPrefab::kTypeId ? kWarmupFramesPrefab : kWarmupFramesMesh };
 			// 既定環境がある場合は IBL の反映を待ってから撮る(未適用のまま撮ると暗い絵で確定する)。
 			// ロードが遅延/失敗しても上限で諦めて撮る(手続きスカイ+キーライトの絵)。
 			const bool environmentSettled{ !_stage->defaultEnvironmentCube.IsValid()
@@ -531,6 +638,10 @@ namespace zen
 		if (_stage->materialScene != nullptr)
 		{
 			_stage->materialScene->EndFrame();
+		}
+		if (_stage->animScene != nullptr)
+		{
+			_stage->animScene->EndFrame();
 		}
 	}
 }

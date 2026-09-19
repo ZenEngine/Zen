@@ -1,4 +1,4 @@
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnEngine/Entity/Entity.h>
@@ -11,9 +11,9 @@ namespace
 	TEST(WorldHierarchyGuardTest, RejectsReparentToSelfAndDescendants)
 	{
 		zen::World world{};
-		const zen::EntityId a{ world.CreateEntity("a") };
-		const zen::EntityId b{ world.CreateEntity("b") };
-		const zen::EntityId c{ world.CreateEntity("c") };
+		const zen::EntityHandle a{ world.CreateEntity("a") };
+		const zen::EntityHandle b{ world.CreateEntity("b") };
+		const zen::EntityHandle c{ world.CreateEntity("c") };
 		EXPECT_TRUE(world.SetParent(b, a));
 		EXPECT_TRUE(world.SetParent(c, b)); // a → b → c
 
@@ -22,7 +22,7 @@ namespace
 		EXPECT_FALSE(world.SetParent(a, c)); // 孫
 
 		// 拒否後も階層は無傷(a はルートのまま、チェーンは a→b→c)。
-		EXPECT_EQ(world.GetEntity(a)->GetParent(), zen::EntityId{});
+		EXPECT_EQ(world.GetEntity(a)->GetParent(), zen::EntityHandle{});
 		EXPECT_EQ(world.GetEntity(b)->GetParent(), a);
 		EXPECT_EQ(world.GetEntity(c)->GetParent(), b);
 
@@ -35,15 +35,15 @@ namespace
 	TEST(WorldHierarchyGuardTest, ValidReparentStillWorks)
 	{
 		zen::World world{};
-		const zen::EntityId a{ world.CreateEntity("a") };
-		const zen::EntityId b{ world.CreateEntity("b") };
-		const zen::EntityId c{ world.CreateEntity("c") };
+		const zen::EntityHandle a{ world.CreateEntity("a") };
+		const zen::EntityHandle b{ world.CreateEntity("b") };
+		const zen::EntityHandle c{ world.CreateEntity("c") };
 		EXPECT_TRUE(world.SetParent(b, a));
 		EXPECT_TRUE(world.SetParent(c, b));
 
 		EXPECT_TRUE(world.SetParent(c, a));           // 兄弟位置へ(有効な付け替え)
 		EXPECT_EQ(world.GetEntity(c)->GetParent(), a);
-		EXPECT_TRUE(world.SetParent(b, zen::EntityId{})); // ルートへ戻す
-		EXPECT_EQ(world.GetEntity(b)->GetParent(), zen::EntityId{});
+		EXPECT_TRUE(world.SetParent(b, zen::EntityHandle{})); // ルートへ戻す
+		EXPECT_EQ(world.GetEntity(b)->GetParent(), zen::EntityHandle{});
 	}
 }

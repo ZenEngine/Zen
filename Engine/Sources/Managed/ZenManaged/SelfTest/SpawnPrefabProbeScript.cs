@@ -8,7 +8,7 @@ namespace ZenManaged.SelfTest;
 [Component]
 public sealed class SpawnPrefabProbeScript : Component
 {
-    public static readonly SoftResourceRef<Prefab> PrefabRef = new() { Low = 0xFAB, High = 0x1 };
+    public static readonly ResourceId<ResPrefab> PrefabRef = new() { Low = 0xFAB, High = 0x1 };
 
     private bool _spawned;
 

@@ -42,7 +42,7 @@ namespace ZenEditor.ContentBrowser
         /// <summary>
         /// 選択がすべて指定の型 ID(.znasset ヘッダ由来)のアセットか。型固有アクションのスコープ用。
         /// </summary>
-        public static bool AllAssetsOfType(this CommandContext c, uint typeId) =>
+        public static bool AllAssetsOfType(this CommandContext c, AssetTypeId typeId) =>
             c.Selection.Count > 0 &&
             c.Selection.All(o => o is AssetViewItem { IsFolder: false } a && a.TypeId == typeId);
 

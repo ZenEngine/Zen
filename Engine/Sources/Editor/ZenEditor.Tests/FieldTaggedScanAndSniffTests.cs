@@ -16,7 +16,7 @@ namespace ZenEditor.Tests
         {
             [ZnProperty] public AssetId Direct { get; set; }                       // AssetRef
             [ZnProperty] public List<AssetId> Many { get; set; } = new();          // 配列内 AssetRef
-            [ZnProperty] public AssetId<TextureLikeAsset> Typed { get; set; }      // 型付き参照も AssetRef
+            [ZnProperty] public HardAssetId<TextureLikeAsset> Typed { get; set; }      // 型付き参照も AssetRef
             [ZnProperty] public NodeLike? Node { get; set; }                       // 入れ子 struct
             [ZnProperty] public byte[] Fields { get; set; } = Array.Empty<byte>(); // 入れ子 ZTFS ブロブ
             [ZnProperty] public string GuidText { get; set; } = string.Empty;      // Guid 形式でも文字列は参照でない
@@ -58,7 +58,7 @@ namespace ZenEditor.Tests
             {
                 Direct = direct,
                 Many = { inList },
-                Typed = new AssetId<TextureLikeAsset>(typed),
+                Typed = new HardAssetId<TextureLikeAsset>(typed),
                 Node = new NodeLike { Texture = nested, EditorX = 5 },
                 Fields = blob,
                 GuidText = asText.ToString(),

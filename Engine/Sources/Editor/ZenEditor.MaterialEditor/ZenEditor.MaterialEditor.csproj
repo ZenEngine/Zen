@@ -30,6 +30,7 @@
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
     <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <!-- ランタイム第 2 窓のプレビュー埋め込み(AssetPreviewService / IPreviewWindowShell)。 -->

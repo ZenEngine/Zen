@@ -1,3 +1,4 @@
+using ZenEditor.UndoRedo;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -77,7 +78,7 @@ namespace ZenEditor.SequenceEditor.Document
     ///   <item>カーブの編集の真実は <see cref="FloatCurve"/>(ドープシートとカーブエディタが同じモデルを触る)。
     ///   区間/イベントの真実はチャンネル。Asset のリストは <see cref="Capture"/> で写す(保存・cook・スナップショットの直前)。</item>
     ///   <item>Undo: 1 ジェスチャ(EditStarted/EditEnded)または構造操作(<see cref="Mutate"/>)ごとに全体スナップショットを
-    ///   前後で取り <see cref="EditCommitted"/> を出す。ホスト(VM)が IUndoService へ積む。シーケンスは小さいので全体で十分。</item>
+    ///   前後で取り <see cref="EditCommitted"/> を出す。ホスト(VM)が IUndoRedo へ積む。シーケンスは小さいので全体で十分。</item>
     /// </list>
     /// </summary>
     public sealed class SequenceDocument : IChannelValueSource

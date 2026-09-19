@@ -51,7 +51,7 @@ namespace ZenEditor.Tests
             var header = new AssetFileHeader
             {
                 AssetId = new AssetId(0x1111, 0x2222),
-                AssetTypeId = 0x_C00C_0002,
+                AssetTypeId = new AssetTypeId(0x_C00C_0002),
                 SchemaVersion = 1,
                 RegistryMeta = registryMeta,
             };
@@ -67,7 +67,7 @@ namespace ZenEditor.Tests
             var header = new AssetFileHeader
             {
                 AssetId = new AssetId(0x1111, 0x2222),
-                AssetTypeId = 0x_C00C_0003,
+                AssetTypeId = new AssetTypeId(0x_C00C_0003),
                 SchemaVersion = 1,
             };
             AssetFile.Save(context.OutputPath, header, new byte[] { 9, 9, 9 });
@@ -109,7 +109,7 @@ namespace ZenEditor.Tests
                     var header = new AssetFileHeader
                     {
                         AssetId = new AssetId(0x1111, 0x2222),
-                        AssetTypeId = 0x_C00C_0003,
+                        AssetTypeId = new AssetTypeId(0x_C00C_0003),
                         SchemaVersion = 1,
                     };
                     header.Imports.Add(new AssetImport(cookerWritten, AssetRefKind.Hard));

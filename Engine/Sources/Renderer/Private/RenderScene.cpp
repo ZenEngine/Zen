@@ -13,6 +13,10 @@ namespace zen
 		, _terrain{ std::make_unique<TerrainFeature>(
 			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
 			system.GetMaterialShaderCache(), *_meshFeature) }
+		, _terrainEdit{ std::make_unique<TerrainEditSession>(
+			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(), *_terrain) }
+		, _terrainErosion{ std::make_unique<TerrainErosionBake>(
+			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _ocean{ std::make_unique<OceanFeature>(
 			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
 			system.GetMaterialShaderCache(), system.GetMaterialSystem(), *_meshFeature) }

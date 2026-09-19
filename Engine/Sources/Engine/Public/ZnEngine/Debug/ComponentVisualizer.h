@@ -43,7 +43,7 @@ namespace zen
 	*   プラグイン/上位モジュールは Register で自型の visualizer を足せる。
 	* - 駆動: EngineLoop が毎フレーム <see cref="VisualizeWorld"/> を呼ぶ(描画フラッシュより前)。
 	*   World を走査し、`viz.Mode`(0=Off / 1=選択中のみ / 2=全部)と型別トグルで絞って発行する。
-	* - 選択: エディタの選択セット(EntityId raw)を <see cref="SetSelectedEntities"/> で受ける
+	* - 選択: エディタの選択セット(EntityHandle raw)を <see cref="SetSelectedEntities"/> で受ける
 	*   (SceneSync が binder への通知と同じ場所で push)。
 	*/
 	class ZNENGINE_API WorldDebugVisualizer final

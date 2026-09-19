@@ -73,6 +73,12 @@ namespace zen
 		[[nodiscard]] float CubeSourceYaw() const noexcept { return _cubeSourceYaw; }
 		[[nodiscard]] float CubeSourceIntensity() const noexcept { return _cubeSourceIntensity; }
 
+		/**
+		* 実際にキューブへ掛ける係数 = 環境強度 × kHdriToSceneRadiance(HDRI の相対値 → シーンカラー空間)。
+		* IBL キャプチャと背景パスは**必ずこちら**を使う(生の環境強度を掛けると手続きスカイと数 EV ずれる)。
+		*/
+		[[nodiscard]] float CubeSourceRadianceScale() const noexcept;
+
 		/** 外部ソースが未キャプチャなら IBL キャプチャパス群を積む(毎フレーム呼んでよい。通常は no-op)。 */
 		void UpdateEnvironmentCapture(RenderGraph& graph);
 
@@ -103,6 +109,12 @@ namespace zen
 
 		/** 放射照度 SH9(float4×9、cosine 畳み込み+1/π 込み)raw バッファの bindless SRV。 */
 		[[nodiscard]] uint32_t IrradianceShSrv() const;
+
+		/**
+		* 同バッファの rhi ハンドル(所有はこのクラス。破棄しないこと)。bindless SRV では届かない
+		* 消費者 — CPU へ読み戻して係数そのものを検証する経路 — 用。
+		*/
+		[[nodiscard]] rhi::BufferHandle IrradianceShBuffer() const noexcept { return _irradianceSh; }
 
 		/**
 		* ソースキューブ(手続きスカイ / 外部キューブの向き・強度焼き込みコピー)の bindless SRV。

@@ -99,7 +99,7 @@ namespace zen
 			environmentSkyLight.UpdateEnvironmentCapture(graph); // ソース変更後の初回だけキャプチャが積まれる
 			sceneColor = _environmentBackgroundPass->AddPass(graph, sceneColor, sceneDepth,
 				environmentSkyLight.CubeSourceSrv(), view, environmentSkyLight.CubeSourceYaw(),
-				environmentSkyLight.CubeSourceIntensity(), view.Settings().environmentBackgroundBlur);
+				environmentSkyLight.CubeSourceRadianceScale(), view.Settings().environmentBackgroundBlur);
 			}
 		// ---- スカイ大気散乱: LUT 生成(CS ×4)→ HDR シーンカラーへフルスクリーン合成。未設定ならスキップ。
 		//      入出力は Blackboard(SceneColor/SceneDepth)経由。 ----
@@ -115,7 +115,8 @@ namespace zen
 		// ---- ボリューメトリック雲(r.VolumetricClouds): スカイの上へ premultiplied alpha で合成。 ----
 		// 単位系(km/惑星半径)と太陽はスカイと共有する(スカイ非アクティブ時は既定パラメータ)。
 		const int32_t volumetricCloudsMode{ GCVarVolumetricClouds.Get() };
-		if (!pathTracerActive && volumetricCloudsMode != 0 && SceneWantsVolumetricClouds(scene))
+		if (!pathTracerActive && volumetricCloudsMode != 0
+			&& ctx.view.Settings().IsShown(ShowFlags::VolumetricClouds) && SceneWantsVolumetricClouds(scene))
 		{
 			const SkyAtmosphereParams defaultSkyParams{};
 			const SkyAtmosphereParams& skyParams{ scene != nullptr

@@ -1,6 +1,7 @@
 using System.Linq;
 using Xunit;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Mock;
@@ -78,14 +79,12 @@ namespace ZenEditor.Tests
             var cats = DetailRowBuilder.Build(Ctx(reg, _ => rebuilds++), cls, new DocumentTarget(doc));
 
             DetailRow tags = cats.First(c => c.Header == "Tags").Children.First(r => r.CanAdd);
-            var arr = (ArrayValue)doc.Fields["ComponentTags"];
-
             tags.AddAction!.Invoke();
-            Assert.Equal(2, arr.Items.Count);
+            Assert.Equal(2, ((ArrayValue)doc.Fields["ComponentTags"]).Items.Count);
 
             // 要素 Remove(キャプチャした index で先頭を消す)。
             tags.Children[0].RemoveAction!.Invoke();
-            Assert.Single(arr.Items);
+            Assert.Single(((ArrayValue)doc.Fields["ComponentTags"]).Items);
             Assert.True(rebuilds >= 2);
         }
 
@@ -118,7 +117,8 @@ namespace ZenEditor.Tests
             // 先頭(A)を index 2 の手前へ → [B, A, C]
             tags.Children[0].MoveElement!.Invoke(0, 2);
 
-            Assert.Equal(new[] { "B", "A", "C" }, arr.Items.Select(i => ((ScalarValue)i).AsString()));
+            Assert.Equal(new[] { "B", "A", "C" },
+                ((ArrayValue)doc.Fields["ComponentTags"]).Items.Select(i => ((ScalarValue)i).AsString()));
         }
 
         [Fact]
@@ -224,7 +224,7 @@ namespace ZenEditor.Tests
             StructValue doc = DefaultValues.ForClass(reg, cls);
             doc.Fields["BoundsScale"] = new ScalarValue(1.0);
 
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             var ctx = new DetailRowContext
             {
                 Registry = reg,
@@ -250,7 +250,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void UndoService_BatchCoalescesToSingleStep()
         {
-            var u = new UndoService();
+            var u = new UndoRedoHistory();
             int x = 0;
             u.BeginBatch("g");
             x = 1; u.Push("", () => x = 0, () => x = 1);

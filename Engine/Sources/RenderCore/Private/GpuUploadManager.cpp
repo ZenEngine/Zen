@@ -2,6 +2,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <cstring>
+#include <vector> // std::erase_if
 #include <utility>
 
 namespace zen
@@ -173,6 +174,25 @@ namespace zen
 		copy.region = region;
 		copy.beforeAccess = currentAccess;
 		_pendingTextures.push_back(copy);
+	}
+
+	void GpuUploadManager::CancelPendingTexture(const rhi::TextureHandle dst)
+	{
+		if (!dst.IsValid())
+		{
+			return;
+		}
+		// 分割は無い(Flush は積まれた全要求を 1 回で流す)ので、未 Flush の要求を落とせば破棄済みハンドルは残らない。
+		std::erase_if(_pendingTextures, [dst](const PendingTextureCopy& copy) { return copy.dst == dst; });
+	}
+
+	void GpuUploadManager::CancelPendingBuffer(const rhi::BufferHandle dst)
+	{
+		if (!dst.IsValid())
+		{
+			return;
+		}
+		std::erase_if(_pending, [dst](const PendingCopy& copy) { return copy.dst == dst; });
 	}
 
 	void GpuUploadManager::Flush()

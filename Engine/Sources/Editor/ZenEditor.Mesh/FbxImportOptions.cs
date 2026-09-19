@@ -11,6 +11,25 @@ namespace ZenEditor.Core.Assets
         [Min(0)]
         [Description("単位変換の係数(1 FBX 単位 = 何 m か)。0 = FBX の SystemUnit から自動決定。メタデータが嘘の FBX 向け(cm アセット=0.01、変換なし=1)")]
         public double MetersPerUnit { get; set; }
+
+        [DisplayName("Source Up Axis")]
+        [Category("Geometry")]
+        [Description("ソースの上方向。Auto = FBX の宣言に従う(通常はこれ)。宣言が嘘のファイルだけ Y/Z を明示する。"
+            + "いずれの場合も取り込み時にエンジン規約(右手系・Y 上)へ変換される")]
+        public FbxSourceUpAxis SourceUpAxis { get; set; } = FbxSourceUpAxis.Auto;
+    }
+
+    /// <summary>ソース FBX の上方向。<see cref="FbxSourceUpAxis.Auto"/> はファイルの宣言を信じる。</summary>
+    public enum FbxSourceUpAxis
+    {
+        /// <summary>FBX の軸系宣言から自動決定(既定)。</summary>
+        Auto,
+
+        /// <summary>宣言を無視して Y 上として扱う。</summary>
+        Y,
+
+        /// <summary>宣言を無視して Z 上として扱う(Blender 既定の書き出し等)。</summary>
+        Z,
     }
 
     /// <summary>glTF インポート設定(<see cref="GltfMeshImporter"/>)。glTF は単位が m 固定なので共通部のみ。</summary>

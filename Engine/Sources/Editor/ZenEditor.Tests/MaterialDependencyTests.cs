@@ -17,7 +17,7 @@ namespace ZenEditor.Tests
         private static MaterialAsset MakeAssetWithTexture(AssetId textureId)
         {
             var graph = new MaterialGraph();
-            var sample = new TextureSampleNode { Texture = new AssetId<Texture2DAsset>(textureId) };
+            var sample = new TextureSampleNode { Texture = new HardAssetId<Texture2DAsset>(textureId) };
             graph.Add(sample);
             var asset = new MaterialAsset();
             asset.Graph = MaterialGraphDocument.FromGraph(graph);

@@ -3,18 +3,18 @@ namespace ZenEditor.Core.Assets
     public sealed class AssetTypeRegistry : IAssetTypeRegistry
     {
         private readonly Dictionary<Type, AssetTypeDescriptor> _types = new();
-        private readonly Dictionary<uint, Type> _byWireId = new();
+        private readonly Dictionary<AssetTypeId, Type> _byWireId = new();
 
         public void RegisterType(AssetTypeDescriptor descriptor)
         {
             _types[descriptor.Type] = descriptor;
-            _byWireId[AssetTypeKey.Of(descriptor.Type)] = descriptor.Type;
+            _byWireId[AssetTypeId.Of(descriptor.Type)] = descriptor.Type;
         }
 
         public bool TryGetType(Type type, out AssetTypeDescriptor descriptor) =>
             _types.TryGetValue(type, out descriptor!);
 
-        public bool TryGetTypeByWireId(uint wireId, out Type? type) =>
+        public bool TryGetTypeByWireId(AssetTypeId wireId, out Type? type) =>
             _byWireId.TryGetValue(wireId, out type);
 
         public IReadOnlyCollection<AssetTypeDescriptor> Types => _types.Values;

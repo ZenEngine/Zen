@@ -2,14 +2,15 @@
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Containers/Array.h>
-#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Strings/StringCast.h>
 #include <Windows.h>
 #include <sal.h>
 #include <shellapi.h>
 
-ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+// EXE のモジュール宣言(メモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
+ZEN_IMPLEMENT_APPLICATION(Entry)
 
 int WINAPI wWinMain(
 	[[maybe_unused]] _In_ HINSTANCE hInstance,

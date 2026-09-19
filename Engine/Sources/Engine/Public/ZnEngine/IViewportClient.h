@@ -22,8 +22,21 @@ namespace zen
 	public:
 		virtual ~IViewportClient() = default;
 
-		/** 毎フレームの更新(押下中キーでの移動など)。 */
+		/** 毎フレームの更新(押下中キーでの移動など)。ゲーム/物理の Update 位相より前に呼ばれる。 */
 		virtual void Update(float deltaSeconds) { (void)deltaSeconds; }
+
+		/**
+		* ゲーム/物理の Update 位相の後に呼ばれる更新。ワールドの状態(アクティブカメラの transform 等)から
+		* 視点を解決する client 向け=同フレームの移動を反映した視点で描ける。既定 no-op。
+		*/
+		virtual void LateUpdate(float deltaSeconds) { (void)deltaSeconds; }
+
+		/**
+		* 入力の所有者として配送対象に載った(true)/外れた(false)通知。合成ループが担当ビューポートの
+		* client を差し替えるとき(実行モードの possess/eject)に呼ぶ。マッピングコンテキストの積み降ろしと
+		* 押下中状態のリセットに使う(外れた側に押しっぱなしのキーやドラッグを残さない)。既定 no-op。
+		*/
+		virtual void SetInputActive(bool active) { (void)active; }
 
 		/** この client が持つ視点状態(render 側が RenderView 合成に読む)。 */
 		[[nodiscard]] virtual CameraState& Camera() = 0;
@@ -77,6 +90,7 @@ namespace zen
 			Undo,
 			Redo,
 			ToggleEditorIcons, // G キー。表示状態の真実はエディタ側(チェック/永続/明示 push)なので転送する
+			DeleteSelection,   // Delete キー。選択とモデルの真実はエディタ側(Undo 可)なので転送する
 		};
 		[[nodiscard]] virtual PendingEditorCommand TryConsumePendingEditorCommand()
 		{
@@ -109,6 +123,31 @@ namespace zen
 
 		/** 保留中の「選択をフレーム」要求を取り出す(1 回で消費)。ブリッジが毎フレーム消費する。既定=無し。 */
 		[[nodiscard]] virtual bool TryConsumePendingFrameSelected() { return false; }
+
+		/**
+		* 「選択を床へスナップ」(End キー)要求を積む。F キーと同じ 2 経路(ビューポートにフォーカス=OnKey、
+		* Outliner/Details にフォーカス=コンソールコマンド scene.snaptofloor)。接地計算と書き戻しは
+		* ブリッジ(選択+World を持つ SceneSync)が行う。既定 no-op。
+		*/
+		virtual void RequestSnapSelectionToFloor() {}
+
+		/** 保留中の「選択を床へスナップ」要求を取り出す(1 回で消費)。既定=無し。 */
+		[[nodiscard]] virtual bool TryConsumePendingSnapSelectionToFloor() { return false; }
+
+		/**
+		* ツール捕捉(地形ブラシ等)。true の間、素の LMB(修飾なし・他ボタンなし)はギズモ/クリックピックへ渡さず
+		* ドラッグとして追跡する(カメラ操作 = Alt/RMB/MMB は従来どおり)。既定 no-op。
+		*/
+		virtual void SetToolCapture(bool capture) { (void)capture; }
+		/**
+		* ポインタ状態(ビューポートのピクセル座標と「ツール捕捉中の LMB ドラッグ中か」)。ブラシのブリッジが
+		* 毎フレーム読む。座標が無い(未ホバー)なら false。既定=無し。
+		*/
+		[[nodiscard]] virtual bool GetToolPointer(float& outX, float& outY, bool& outDragging) const
+		{
+			(void)outX; (void)outY; (void)outDragging;
+			return false;
+		}
 
 		/**
 		* 視線方向を保ったまま center を注視点にして distance だけ引いた位置へ移動する(選択のフレーム)。

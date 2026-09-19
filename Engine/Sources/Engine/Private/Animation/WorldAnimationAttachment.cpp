@@ -40,7 +40,7 @@ namespace zen
 		_world.RemoveObserver(*this); // tick は TickFunction の RAII が解除する
 	}
 
-	void WorldAnimationAttachment::BindEntity(const EntityId id, Entity& entity)
+	void WorldAnimationAttachment::BindEntity(const EntityHandle id, Entity& entity)
 	{
 		if (entity.FindComponentByType<SkinnedMeshComponent>() == nullptr)
 		{
@@ -49,12 +49,12 @@ namespace zen
 		_states.try_emplace(id.raw); // 冪等(既存はそのまま)
 	}
 
-	void WorldAnimationAttachment::OnEntityReady(const EntityId id, Entity& entity)
+	void WorldAnimationAttachment::OnEntityReady(const EntityHandle id, Entity& entity)
 	{
 		BindEntity(id, entity);
 	}
 
-	void WorldAnimationAttachment::OnEntityDestroyed(const EntityId id, Entity& /*entity*/)
+	void WorldAnimationAttachment::OnEntityDestroyed(const EntityHandle id, Entity& /*entity*/)
 	{
 		const auto it{ _states.find(id.raw) };
 		if (it != _states.end())
@@ -64,7 +64,7 @@ namespace zen
 		}
 	}
 
-	void WorldAnimationAttachment::OnComponentRemoving(const EntityId id, Entity& /*entity*/, EntityComponent& component)
+	void WorldAnimationAttachment::OnComponentRemoving(const EntityHandle id, Entity& /*entity*/, EntityComponent& component)
 	{
 		if (Cast<SkinnedMeshComponent>(&component) != nullptr)
 		{
@@ -79,10 +79,10 @@ namespace zen
 
 	//--- AnimationController(コマンドはハンドル即返し・適用は Gather)---
 
-	AnimPlaybackHandle WorldAnimationAttachment::Play(const EntityId id, const AnimPlayRequest& request)
+	AnimPlaybackHandle WorldAnimationAttachment::Play(const EntityHandle id, const AnimPlayRequest& request)
 	{
 		const auto it{ _states.find(id.raw) };
-		if (it == _states.end() || !request.clip.AssetId().IsValid())
+		if (it == _states.end() || !request.clip.GetResourceId().IsValid())
 		{
 			return AnimPlaybackHandle{};
 		}
@@ -214,7 +214,7 @@ namespace zen
 
 	bool WorldAnimationAttachment::GatherState(const uint64_t entityRaw, PoseState& state, AnimEvalInput& outInput)
 	{
-		Entity* const entity{ _world.GetEntity(EntityId{ entityRaw }) };
+		Entity* const entity{ _world.GetEntity(EntityHandle{ entityRaw }) };
 		if (entity == nullptr)
 		{
 			return false;
@@ -231,7 +231,7 @@ namespace zen
 		{
 			return false;
 		}
-		TResourcePtr<ResSkeleton> fresh{ _resources.TryGet<ResSkeleton>(AssetId{ skeletonGuid }) };
+		TResourcePtr<ResSkeleton> fresh{ _resources.TryGet<ResSkeleton>(ResourceId{ skeletonGuid }) };
 		if (fresh && fresh.Get() != state.skeleton.Get())
 		{
 			state.skeleton = std::move(fresh);
@@ -253,10 +253,10 @@ namespace zen
 		if (hasAction)
 		{
 			// アクション clip の解決(解決まで現行再生を維持=遅延適用)。
-			if (state.action.clip.AssetId().IsValid() && !state.action.clip)
+			if (state.action.clip.GetResourceId().IsValid() && !state.action.clip)
 			{
 				// ロード要求はしない(アクション clip は C# 側の要求=ScriptHost がルート発行済み)。
-				TResourcePtr<ResAnimClip> freshClip{ _resources.TryGet<ResAnimClip>(AssetId{ state.action.clip.AssetId() }) };
+				TResourcePtr<ResAnimClip> freshClip{ _resources.TryGet<ResAnimClip>(ResourceId{ state.action.clip.GetResourceId() }) };
 				if (freshClip)
 				{
 					state.action.clip = std::move(freshClip);
@@ -284,10 +284,10 @@ namespace zen
 			if (anim != nullptr)
 			{
 				clip = anim->Clip();
-				if (clip.AssetId().IsValid() && !clip)
+				if (clip.GetResourceId().IsValid() && !clip)
 				{
 					// ロード要求はしない(component の clip 参照は代入境界=applier/Prefab ImportMap がルート発行済み)。
-					TResourcePtr<ResAnimClip> freshClip{ _resources.TryGet<ResAnimClip>(AssetId{ clip.AssetId() }) };
+					TResourcePtr<ResAnimClip> freshClip{ _resources.TryGet<ResAnimClip>(ResourceId{ clip.GetResourceId() }) };
 					if (freshClip)
 					{
 						clip = freshClip;
@@ -447,7 +447,7 @@ namespace zen
 		return true;
 	}
 
-	bool WorldAnimationAttachment::TryGetSocketTransform(const EntityId id, const uint64_t jointPathHash, AnimTransform& outModel) const
+	bool WorldAnimationAttachment::TryGetSocketTransform(const EntityHandle id, const uint64_t jointPathHash, AnimTransform& outModel) const
 	{
 		const PoseState* state{ FindState(id.raw) };
 		if (state == nullptr)
@@ -463,7 +463,7 @@ namespace zen
 		return true;
 	}
 
-	int32_t WorldAnimationAttachment::FindJointIndex(const EntityId id, const uint64_t jointPathHash) const
+	int32_t WorldAnimationAttachment::FindJointIndex(const EntityHandle id, const uint64_t jointPathHash) const
 	{
 		const PoseState* state{ FindState(id.raw) };
 		if (state == nullptr)

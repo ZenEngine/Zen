@@ -55,7 +55,9 @@ namespace ZenEditor.Core.Assets
                 hullPoints, hullCounts, hullIndices, hullIndexCounts, hullCounts.Length,
                 collisionFlags,
                 asset.UseImportedTangents ? 1 : 0, // 既定 0 = cook が MikkTSpace 再計算(派生の真実は cook 側)
-                asset.AggregateLod ? 1u : 0u);     // bit0 = 集合体(植生)LOD
+                asset.AggregateLod ? 1u : 0u,      // bit0 = 集合体(植生)LOD
+                (uint)asset.CollisionDefault,      // CollisionDefaultPolicy(C++ と同番号。Collision.md §3-1)
+                0u);                               // cookFlags(bit0 = 描画 strip。profile 配線は未=常に 0)
             return code == 0
                 ? AssetCookResult.Ok()
                 : AssetCookResult.Fail(
@@ -123,7 +125,9 @@ namespace ZenEditor.Core.Assets
             uint[]? hullIndices, uint[]? hullIndexCounts, int hullCount,
             uint collisionFlags,
             int useImportedTangents,
-            uint meshletFlags);
+            uint meshletFlags,
+            uint collisionDefault,
+            uint cookFlags);
 
         /// <summary>凸包生成結果(native 所有。ZenFreeConvexHulls で解放)。</summary>
         [StructLayout(LayoutKind.Sequential)]
@@ -155,6 +159,25 @@ namespace ZenEditor.Core.Assets
             byte[]? materialGuids, int materialCount,
             uint[]? slotMap, int slotMapCount,
             byte[] skeletonGuid);
+
+        /// <summary>Skeleton source(bulk Joints 'ZSKA')→ SkeletonProduct。0=成功。</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int ZenCookSkeleton(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string input,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string output);
+
+        /// <summary>AnimClip source(bulk Tracks 'ZANA')→ AnimClipProduct。extractRootMotion=1 で in-place 化。0=成功。</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int ZenCookAnimClip(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string input,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string output,
+            int extractRootMotion);
+
+        /// <summary>旧形式(product 直置き Skeleton/AnimClip)→ authoring artifact(生 blob)ファイル。移行用。0=成功。</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int ZenConvertLegacyAnimationAsset(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string input,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string outputArtifact);
 
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetDllDirectory(string? path);

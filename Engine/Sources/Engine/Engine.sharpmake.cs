@@ -31,14 +31,19 @@ namespace Zen
             conf.AddPublicDependency<AppCoreProject>(target);
             // Renderer へは依存しない(Res* は純 CPU データ。Guid→GPU 実体は RenderIntegration の
             // ブリッジキャッシュが持つ)。Engine はヘッドレス(cook ツール/サーバ)で再利用できる。
-            // StaticMeshAsset::Load が RenderMeshData/ReadMeshAssetFile(MeshCook)・AssetFileHeader(Asset)を .cpp で使う。
-            conf.AddPrivateDependency<MeshCookProject>(target);
+            // ResStaticMesh.h(公開ヘッダ)が CollisionPolicy(MeshCook)を公開する(Collision.md §3-1: Auto の
+            // 解決関数を cook/結線層で共有)。MeshCollisionView.h も RenderMesh.h の product 型を view として公開。
+            conf.AddPublicDependency<MeshCookProject>(target);
             // TextureAsset::Load が cooked テクスチャ(TextureCook)を .cpp で読む。
             conf.AddPrivateDependency<TextureCookProject>(target);
             // ResTerrain.h(公開ヘッダ)が cooked 地形(TerrainCook)の product 宣言を view として公開する。
             conf.AddPublicDependency<TerrainCookProject>(target);
-            // Asset は Public(Res*.h 公開ヘッダが ZnAsset/AssetTypeIds.h=wire 型 ID の単一真実を include する)。
+            conf.AddPublicDependency<PlacementCookProject>(target); // 焼き込み配置 product(ResPlacedInstances)
+            // Asset は Public(Res*.h 公開ヘッダが ZnAsset/AssetTypeNames.h=正典型名を include する)。
             conf.AddPublicDependency<AssetProject>(target);
+            // ResInputMappingContext.h(公開ヘッダ)が入力定義(InputSettings)を、WorldInputAttachment が
+            // PlayerInputRegistry を公開する(Docs/Design/Input.md)。Input は Engine 非依存=循環なし。
+            conf.AddPublicDependency<InputProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
 
             // ZenHeaderTool: ZNCLASS/ZNPROPERTY 等のマーカーから <Module>.generated.cpp を再生成する。

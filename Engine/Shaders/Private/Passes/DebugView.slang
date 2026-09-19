@@ -29,6 +29,21 @@ static const uint kDebugViewRasterClass = 17;     // SW/HW ラスタ帰属(hybri
 static const uint kDebugViewOverdraw = 18;        // 画素あたりのラスタ回数(HW 経路の PS カウンタ)
 // Unlit: ライティング無しの見た目確認。ジオメトリ = アルベドそのまま、背景(depth=0)= 空の HDR に露出のみ。
 static const uint kDebugViewUnlit = 19;
+// ---- シェーディング/ライティングの内訳(G-Buffer と各段の中間結果をそのまま見る) ----
+static const uint kDebugViewShadingModel = 20;   // G-Buffer0 alpha のシェーディングモデル
+static const uint kDebugViewWorldPosition = 21;  // 深度から復元したワールド座標(1m グリッド)
+static const uint kDebugViewVelocity = 22;       // 速度バッファ(色相=向き・明度=大きさ)
+static const uint kDebugViewLightComplexity = 23;// クラスタあたりのローカルライト件数
+static const uint kDebugViewLuminance = 24;      // 露出後輝度の false color(EV 段)
+static const uint kDebugViewNumericCheck = 25;   // NaN / Inf / 負値の検出
+static const uint kDebugViewSsr = 26;            // SSR term
+static const uint kDebugViewVolumetricFog = 27;  // フォグの inscatter / 透過率
+static const uint kDebugViewSssDiffuse = 28;     // 肌の拡散放射照度
+// ---- アセット/マテリアルの同定(要 r.VisBuffer 1。payload → インスタンス → スロットテーブル) ----
+static const uint kDebugViewMaterialId = 29;       // マテリアル同一性(paramOffset)のハッシュ色
+static const uint kDebugViewObjectId = 30;         // インスタンス同一性(pickingId)のハッシュ色
+static const uint kDebugViewTexelDensity = 31;     // テクセル密度(1px あたりのテクセル数)
+static const uint kDebugViewShaderComplexity = 32; // マテリアル PS のコスト熱図(cook 済み DXIL 長)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -75,6 +90,38 @@ struct DebugViewPassConstants
     uint overdrawIndex;   // Overdraw: 画素毎ラスタ回数(raw SRV uint × w×h。無効 = 未計上)
     uint screenWidth;     // TriangleDensity: NDC → px 換算 / Overdraw: 行ストライド
     uint screenHeight;
+
+    // ---- シェーディング内訳ビュー(20-28)。無効(0xFFFFFFFF)= その段が走っていない ----
+    uint velocityIndex;    // Velocity: RG16F(UV 差 cur−prev。0 = 静的)
+    uint ssrIndex;         // Ssr: rgb=放射輝度 a=信頼度
+    uint sssIndex;         // SssDiffuse: 肌の拡散放射照度
+    uint fogVolumeIndex;   // VolumetricFog: 積分済み froxel(Texture3D。グラフ外の永続)
+
+    float fogMaxDistance;   // VolumetricFog: froxel の最遠距離(スライス写像。0 = フォグ無し)
+    uint clusterCountIndex; // LightComplexity: per-cluster ライト件数(ByteAddressBuffer uint/cluster)
+    uint clusterGridX;
+    uint clusterGridY;
+
+    uint clusterGridZ;
+    uint clusterTileSizePx;
+    uint clusterMaxLights;  // ヒートマップの飽和上限(= maxLightsPerCluster)
+    float clusterZNear;
+
+    float clusterZFar;
+    // ---- アセット同定ビュー(29-32)----
+    uint slotsIndex;            // スロットテーブル(8B {paramOffset, bucketIndex})の raw SRV。無効 = 情報なし
+    uint bucketCount;           // bucketMaterialInfo の有効長(0 = 情報なし = 全バケット 0 扱い)
+    uint texelDensityReference; // TexelDensity: 参照テクスチャの辺長(px。実寸が読めないマテリアルの代用)
+
+    uint materialParamsIndex;   // TexelDensity: マテリアルパラメータバッファの raw SRV(実寸読み用)
+    uint assetPad0;
+    uint assetPad1;
+    uint assetPad2;
+
+    // バケット別マテリアル情報(C++ MeshletScene::PackBucketMaterialInfo。bit0..23 = PS DXIL dword 数 /
+    // bit24 = パラメータブロックが既定レイアウト)。CB のスカラー配列は 16B ストライドへ膨らむので
+    // uint4×8 で宣言し [i>>2][i&3] で引く(32 バケット = masked 分類と同じ上限の契約)。
+    uint4 bucketMaterialInfo[8];
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
@@ -87,6 +134,11 @@ import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Debug.S2h;             // シェーダ内デバッグ印字(左上のモード表示)
 import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(AmbientSh モード)
 import ZnShaders.PostProcess.ExposureState; // ResolveExposure(Tonemap と同じ自動露出の解決)
+import ZnShaders.Shading.Subsurface;       // ShadingModel: 肌 SSS の alpha 枡
+import ZnShaders.Shading.Foliage;          // ShadingModel: 植生の alpha 枡
+
+// LinearClamp(静的サンプラ s2)。VolumetricFog の froxel(3D)を引くのに使う。
+SamplerState gDebugLinearClamp : register(s2);
 
 // 表示用露出(自動露出バッファが有効かつ初期化済みならその値、それ以外はマニュアル値。Tonemap と同じ規則)。
 float DebugViewExposure()
@@ -482,6 +534,340 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         const float3 mid = float3(0.95, 0.85, 0.15);
         const float3 high = float3(0.95, 0.15, 0.10);
         color = t < 0.5 ? lerp(low, mid, t * 2.0) : lerp(mid, high, (t - 0.5) * 2.0);
+        break;
+    }
+    case kDebugViewShadingModel:
+    {
+        // G-Buffer0 alpha の枡(Foliage.slang の符号化)をそのまま色分けする。ライティングの分岐が
+        // 「どの画素で」効いているかが一目で分かる(肌の SSS が意図せず全身に載っている等)。
+        //   灰 = 既定(alpha = 1.0) / 赤 = 肌 SSS(明度 = 厚み) / 緑 = 植生(明度 = 透過量) / 暗 = 背景
+        const float smDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        if (smDepth <= 0.0)
+        {
+            color = float3(0.02, 0.02, 0.03);
+            break;
+        }
+        const float alpha = SampleFloatTexture(gDebugViewConstants.albedoIndex, pixel).a;
+        if (IsFoliagePixel(alpha))
+        {
+            color = float3(0.10, 0.80, 0.18) * (0.35 + 0.65 * DecodeFoliageTranslucency(alpha));
+        }
+        else if (IsSubsurfacePixel(alpha))
+        {
+            color = float3(0.95, 0.25, 0.30) * (0.35 + 0.65 * saturate(DecodeSubsurfaceThickness(alpha)));
+        }
+        else
+        {
+            color = float3(0.55, 0.55, 0.58); // 既定(不透明 GGX)
+        }
+        break;
+    }
+    case kDebugViewWorldPosition:
+    {
+        // 深度 + invViewProj でワールド座標を復元し、1m 周期の frac で色帯にする。取り込み単位の
+        // スケール違いや原点ずれ、遠景での深度精度の破綻がそのまま縞の乱れとして見える。
+        const float wpDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        if (wpDepth <= 0.0)
+        {
+            color = float3(0.02, 0.02, 0.03);
+            break;
+        }
+        const float2 ndc = input.uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+        const float4 hp = mul(gDebugViewConstants.invViewProj, float4(ndc, wpDepth, 1.0));
+        const float3 worldPos = hp.xyz / hp.w;
+        color = frac(worldPos); // 1m グリッド(R=X G=Y B=Z)
+        break;
+    }
+    case kDebugViewVelocity:
+    {
+        // 速度バッファ(UV 差 cur−prev。TAA / モーションブラーの入力そのもの)。
+        //   色相 = 移動方向 / 明度 = 大きさ(px。log スケールで 16px が最大)
+        //   濃い灰 = velocity 0 の画素(= 静的扱い。TAA はカメラ再投影で埋める)
+        if (gDebugViewConstants.velocityIndex == 0xFFFFFFFF)
+        {
+            color = float3(0.25, 0.0, 0.25); // velocity 未生成(TAA off かつ水なし)
+            break;
+        }
+        const float2 velocityUv = SampleFloatTexture(gDebugViewConstants.velocityIndex, pixel).xy;
+        const float2 velocityPx = velocityUv * float2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight);
+        const float speed = length(velocityPx);
+        if (speed <= 1e-5)
+        {
+            color = float3(0.12, 0.12, 0.14);
+            break;
+        }
+        const float2 dir = velocityPx / speed;
+        // 方向を色車輪へ(右=赤寄り 左=シアン寄り 上下で緑が振れる)。飽和は log2(1+px)/4。
+        const float3 wheel = float3(0.5 + 0.5 * dir.x, 0.5 - 0.5 * dir.y, 0.5 + 0.5 * dir.x * dir.y);
+        color = wheel * saturate(log2(1.0 + speed) / 4.0);
+        break;
+    }
+    case kDebugViewLightComplexity:
+    {
+        // クラスタ(froxel)あたりのローカルライト件数。ライティングパスが実際に走査する件数なので、
+        // 「ライトを置きすぎて重い」場所と、クラスタ上限(maxLightsPerCluster)への飽和が直接見える。
+        // 0 件 = 暗灰 → 上限 = 赤。クラスタ無効(ポイントライト 0 等)はマゼンタ。
+        if (gDebugViewConstants.clusterCountIndex == 0xFFFFFFFF || gDebugViewConstants.clusterMaxLights == 0)
+        {
+            color = float3(0.25, 0.0, 0.25);
+            break;
+        }
+        const float lcDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        if (lcDepth <= 0.0)
+        {
+            color = float3(0.02, 0.02, 0.03);
+            break;
+        }
+        // クラスタ index の写像は SceneLighting.ComputeClusterIndex と同一式(ライティングと同じ枡を見る)。
+        const float clusterViewZ = gDebugViewConstants.clusterZNear / lcDepth;
+        const float logRatio = log2(gDebugViewConstants.clusterZFar / gDebugViewConstants.clusterZNear);
+        const float zScale = float(gDebugViewConstants.clusterGridZ) / logRatio;
+        const float zBias = -float(gDebugViewConstants.clusterGridZ) * log2(gDebugViewConstants.clusterZNear) / logRatio;
+        const uint slice = min(uint(max(log2(clusterViewZ) * zScale + zBias, 0.0)), gDebugViewConstants.clusterGridZ - 1);
+        const uint tileX = min(uint(pixel.x) / gDebugViewConstants.clusterTileSizePx, gDebugViewConstants.clusterGridX - 1);
+        const uint tileY = min(uint(pixel.y) / gDebugViewConstants.clusterTileSizePx, gDebugViewConstants.clusterGridY - 1);
+        const uint clusterIndex = tileX + gDebugViewConstants.clusterGridX * (tileY + gDebugViewConstants.clusterGridY * slice);
+        ByteAddressBuffer clusterCounts = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.clusterCountIndex;
+        const uint lightCount = min(clusterCounts.Load(clusterIndex * 4), gDebugViewConstants.clusterMaxLights);
+        if (lightCount == 0)
+        {
+            color = float3(0.06, 0.06, 0.08);
+            break;
+        }
+        const float tLight = saturate(float(lightCount) / float(gDebugViewConstants.clusterMaxLights));
+        const float3 lcLow = float3(0.05, 0.35, 0.85);
+        const float3 lcMid = float3(0.95, 0.85, 0.15);
+        const float3 lcHigh = float3(0.95, 0.15, 0.10);
+        color = tLight < 0.5 ? lerp(lcLow, lcMid, tLight * 2.0) : lerp(lcMid, lcHigh, (tLight - 0.5) * 2.0);
+        break;
+    }
+    case kDebugViewLuminance:
+    {
+        // 露出後輝度の false color。中間グレー(0.18)を基準に ±EV で着色するので、露出が合っているか・
+        // 白飛び / 黒潰れがどこかを、数値を読まずに判定できる。
+        //   紺 = −4EV 以下 / 青 / 緑 = ±0EV(中間グレー)/ 黄 / 赤 = +2EV 以上 / 白 = 表示域クリップ
+        const float3 lumHdr = SampleFloatTexture(gDebugViewConstants.sceneColorIndex, pixel).rgb;
+        const float luma = max(LumaRec601(max(lumHdr, float3(0.0, 0.0, 0.0))) * DebugViewExposure(), 1e-6);
+        if (luma >= 1.0)
+        {
+            color = float3(1.0, 1.0, 1.0);
+            break;
+        }
+        const float ev = log2(luma / 0.18); // 0 = 中間グレー
+        const float u = saturate((ev + 4.0) / 6.0) * 4.0; // −4EV..+2EV を 4 区間へ
+        const float3 e0 = float3(0.02, 0.02, 0.10);
+        const float3 e1 = float3(0.10, 0.30, 0.90);
+        const float3 e2 = float3(0.10, 0.85, 0.20);
+        const float3 e3 = float3(0.95, 0.85, 0.15);
+        const float3 e4 = float3(0.95, 0.15, 0.10);
+        color = u < 1.0 ? lerp(e0, e1, u)
+            : (u < 2.0 ? lerp(e1, e2, u - 1.0)
+            : (u < 3.0 ? lerp(e2, e3, u - 2.0) : lerp(e3, e4, u - 3.0)));
+        break;
+    }
+    case kDebugViewNumericCheck:
+    {
+        // HDR シーンカラーの数値健全性。1 画素でも NaN が出ると TAA / Bloom で画面全体へ伝播するので、
+        // どのパスが壊したかを切り分ける最初の一手になる。健全な画素は暗い輝度グレースケール。
+        //   マゼンタ = NaN / 黄 = Inf / シアン = 負値
+        const float3 numHdr = SampleFloatTexture(gDebugViewConstants.sceneColorIndex, pixel).rgb;
+        if (any(isnan(numHdr)))
+        {
+            color = float3(1.0, 0.0, 1.0);
+        }
+        else if (any(isinf(numHdr)))
+        {
+            color = float3(1.0, 1.0, 0.0);
+        }
+        else if (any(numHdr < 0.0))
+        {
+            color = float3(0.0, 1.0, 1.0);
+        }
+        else
+        {
+            color = (saturate(LumaRec601(numHdr) * DebugViewExposure()) * 0.35).xxx;
+        }
+        break;
+    }
+    case kDebugViewSsr:
+    {
+        // SSR term そのもの(合成前)。レイが画面外 / Hi-Z で失敗した領域が暗く落ちるので、
+        // 反射が出ない原因が SSR 側か合成側かを分けられる。
+        if (gDebugViewConstants.ssrIndex == 0xFFFFFFFF)
+        {
+            color = float3(0.25, 0.0, 0.25); // r.SSR 0 か履歴未確定
+            break;
+        }
+        color = LinearToSrgb(saturate(SampleFloatTexture(gDebugViewConstants.ssrIndex, pixel).rgb * DebugViewExposure()));
+        break;
+    }
+    case kDebugViewVolumetricFog:
+    {
+        // 積分済み froxel を画素深度で引く(合成パスと同一のスライス写像)。rgb = inscatter を
+        // 単独で出す(透過率と混ぜない = フォグがどれだけ載っているかがそのまま読める)。
+        if (gDebugViewConstants.fogVolumeIndex == 0xFFFFFFFF || gDebugViewConstants.fogMaxDistance <= 0.0)
+        {
+            color = float3(0.25, 0.0, 0.25); // フォグボリューム無し
+            break;
+        }
+        const float fogDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        const float fogNear = 0.5; // VolumetricFogPass::kFogNearMeters
+        const float fogViewZ = fogDepth > 0.0 ? (gDebugViewConstants.nearPlane / fogDepth) : gDebugViewConstants.fogMaxDistance;
+        const float slice01 = saturate(log(max(fogViewZ, fogNear) / fogNear) / log(gDebugViewConstants.fogMaxDistance / fogNear));
+        Texture3D<float4> fogVolume = (DescriptorHandle<Texture3D<float4>>)gDebugViewConstants.fogVolumeIndex;
+        const float4 fog = fogVolume.SampleLevel(gDebugLinearClamp, float3(input.uv, slice01), 0.0);
+        color = LinearToSrgb(saturate(fog.rgb * DebugViewExposure()));
+        break;
+    }
+    case kDebugViewSssDiffuse:
+    {
+        // 肌の拡散放射照度(ライティングが分離して書き、Subsurface パスが円盤ぼかしを掛ける入力)。
+        // ここが真っ黒なら SSS 経路に入っていない(ShadingModel ビューと合わせて見る)。
+        if (gDebugViewConstants.sssIndex == 0xFFFFFFFF)
+        {
+            color = float3(0.25, 0.0, 0.25); // r.SSS 0 / 肌画素なし
+            break;
+        }
+        color = LinearToSrgb(saturate(SampleFloatTexture(gDebugViewConstants.sssIndex, pixel).rgb * DebugViewExposure()));
+        break;
+    }
+    case kDebugViewMaterialId:
+    case kDebugViewObjectId:
+    case kDebugViewTexelDensity:
+    case kDebugViewShaderComplexity:
+    {
+        // アセット/マテリアルの同定系(要 r.VisBuffer 1)。payload → 可視リスト → インスタンス →
+        // メッシュレットヘッダ → スロットテーブルの経路を 4 モードで共有する。
+        //   MaterialId       = paramOffset(マテリアル同一性。CAS ストアのオフセット)のハッシュ色
+        //   ObjectId         = pickingId(インスタンス同一性。エディタの選択 ID と同じ採番)のハッシュ色
+        //   TexelDensity     = UV 面積 × テクスチャ辺長² / スクリーン面積 の平方根(1px あたりテクセル数)
+        //   ShaderComplexity = バケットのマテリアル PS コスト(cook 済み DXIL dword 数)の熱図
+        const bool available = gDebugViewConstants.visBufferIndex != 0xFFFFFFFF
+            && gDebugViewConstants.visibleListIndex != 0xFFFFFFFF
+            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF;
+        const DebugVisPayload vis = DebugDecodeVisBuffer(pixel);
+        if (!available || !vis.covered)
+        {
+            color = DebugMphBackground(available);
+            break;
+        }
+        const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
+        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
+
+        if (gDebugViewConstants.mode == kDebugViewObjectId)
+        {
+            // pickingId = 0 は「ピック対象外」(エディタ外のランタイムや装飾ジオメトリ)。灰色で区別する。
+            // +1 は DebugHashColor(0) が真っ黒になり未被覆と混ざるのを避けるため(Meshlet ビューと同じ理由)。
+            color = instance.pickingId == 0 ? float3(0.35, 0.35, 0.38)
+                : DebugHashColor(instance.pickingId + 1u);
+            break;
+        }
+
+        // 以降はスロットテーブル(マテリアル)が要る。未設定ならマゼンタ。
+        if (gDebugViewConstants.slotsIndex == 0xFFFFFFFF)
+        {
+            color = float3(0.25, 0.0, 0.25);
+            break;
+        }
+        ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+        const uint4 header = LoadMeshletHeader(meshletData, visible.y);
+        const uint2 slotRecord = LoadMeshletSlotRecord(
+            gDebugViewConstants.slotsIndex, instance.slotTableOffset, MeshletMaterialSlot(header));
+        const uint paramOffset = slotRecord.x;
+        const uint bucket = slotRecord.y;
+
+        if (gDebugViewConstants.mode == kDebugViewMaterialId)
+        {
+            // paramOffset は内容アドレス共有ストア(CAS)のバイトオフセット = マテリアル 1 つに 1 値。
+            // 同じマテリアルを共有するメッシュが同色になる = アトラス化/インスタンス化の確認に使える。
+            color = DebugHashColor(paramOffset + 1u);
+            break;
+        }
+
+        // バケット別マテリアル情報(uint4[8] に 32 バケット分。bit0..23 = PS DXIL dword / bit24 = 既定レイアウト)。
+        uint materialInfo = 0;
+        if (bucket < gDebugViewConstants.bucketCount && bucket < 32)
+        {
+            materialInfo = gDebugViewConstants.bucketMaterialInfo[bucket >> 2][bucket & 3];
+        }
+
+        if (gDebugViewConstants.mode == kDebugViewShaderComplexity)
+        {
+            const uint costDwords = materialInfo & 0x00FFFFFFu;
+            if (costDwords == 0)
+            {
+                // 生成 PS なし = 既定マテリアル or エンジン組み込み(地形/海洋/インポスタ)。
+                // コストが無いのではなく**測れない**ので、熱図の色域とは別の青灰で区別する。
+                color = float3(0.20, 0.28, 0.40);
+                break;
+            }
+            // 熱図の基準: 1024 dword(4KB)を「重い」の目安に置く。log2 で 8 段(32 dword → 8192 dword)を
+            // 緑 → 黄 → 赤へ写す。絶対値ではなく**シーン内の相対比較**に使う枡。
+            const float t = saturate((log2(float(costDwords)) - 5.0) / 8.0);
+            const float3 scLow = float3(0.10, 0.70, 0.20);
+            const float3 scMid = float3(0.95, 0.85, 0.15);
+            const float3 scHigh = float3(0.95, 0.12, 0.10);
+            color = t < 0.5 ? lerp(scLow, scMid, t * 2.0) : lerp(scMid, scHigh, (t - 0.5) * 2.0);
+            break;
+        }
+
+        // ---- kDebugViewTexelDensity ----
+        // 三角形の 3 頂点をラスタと同じ行列で投影し、スクリーン面積と UV 面積を出す。
+        // テクセル辺長 = sqrt(uvArea × W × H / screenArea) = 1px に載るテクセル数。
+        // 1.0(緑)= テクスチャ解像度がぴったり / < 1(青)= 過剰(解像度が無駄)/ > 1(赤)= 不足(ぼやける)。
+        const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, vis.triangleIndex, false);
+        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        const float2 screenSize = float2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight);
+        float2 screen[3];
+        float2 uvs[3];
+        [unroll] for (uint k = 0; k < 3; ++k)
+        {
+            const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, tri[k]);
+            const MeshVertex v = LoadMeshVertex(vertices, globalVertex * kMeshVertexStrideBytes);
+            const float3 positionWorld = TransformPoint(instance, v.position);
+            const float4 clip = mul(gDebugViewConstants.meshletViewProj, float4(positionWorld, 1.0));
+            const float w = max(clip.w, 1e-4); // near またぎの発散を防ぐ(可視画素は必ず前方)
+            screen[k] = (clip.xy / w) * float2(0.5, -0.5) * screenSize;
+            uvs[k] = v.uv;
+        }
+        const float2 se1 = screen[1] - screen[0];
+        const float2 se2 = screen[2] - screen[0];
+        const float screenArea = max(0.5 * abs(se1.x * se2.y - se1.y * se2.x), 1e-6);
+        const float2 ue1 = uvs[1] - uvs[0];
+        const float2 ue2 = uvs[2] - uvs[0];
+        const float uvArea = 0.5 * abs(ue1.x * ue2.y - ue1.y * ue2.x);
+        if (uvArea <= 0.0)
+        {
+            color = float3(0.45, 0.0, 0.45); // UV が退化(面積 0)= 密度が定義できない
+            break;
+        }
+        // テクスチャ寸法: 既定マテリアルレイアウト(GpuMaterial 32B)のバケットだけは**実寸**を読む。
+        // 生成マテリアルはブロックレイアウトが不定でアルベド欄の位置が分からないため、参照辺長
+        // (r.DebugView.TexelReference)で代用する。bit24 のガードが無いと不定バイトを
+        // ディスクリプタ index として使ってしまう。
+        float2 textureSize = float2(gDebugViewConstants.texelDensityReference, gDebugViewConstants.texelDensityReference);
+        if ((materialInfo & (1u << 24)) != 0 && gDebugViewConstants.materialParamsIndex != 0xFFFFFFFF)
+        {
+            ByteAddressBuffer materialParams = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.materialParamsIndex;
+            // GpuMaterial: baseColor(16) roughness(4) metallic(4) albedoTextureIndex(4 @ +24)。
+            // 欄は「SRV index 下位 24bit + サンプラ 上位 8bit」のパック(ZnRenderer/MaterialTextureRef.h)。
+            const uint packedRef = materialParams.Load(paramOffset + 24);
+            const uint albedoSrv = packedRef & 0x00FFFFFFu;
+            if (albedoSrv != 0x00FFFFFFu) // 未解決(0xFFFFFFFF)の復号値 = テクスチャ無し
+            {
+                Texture2D<float4> albedoTex = (DescriptorHandle<Texture2D<float4>>)albedoSrv;
+                uint texW, texH, texMips;
+                albedoTex.GetDimensions(0, texW, texH, texMips);
+                if (texW > 0 && texH > 0)
+                {
+                    textureSize = float2(texW, texH);
+                }
+            }
+        }
+        const float texelArea = uvArea * textureSize.x * textureSize.y;
+        const float texelsPerPixel = sqrt(texelArea / screenArea);
+        // log2(密度): 0 = 1:1(緑)。±3 段で飽和(赤 = 8 テクセル/px 以上 = 不足、青 = 1/8 以下 = 過剰)。
+        color = DebugLogRamp(-log2(max(texelsPerPixel, 1e-6)), 3.0);
         break;
     }
     default:

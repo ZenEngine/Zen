@@ -386,7 +386,7 @@ namespace ZenEditor.ReferenceViewer
             }
         }
 
-        private string TypeNameOf(uint typeId)
+        private string TypeNameOf(AssetTypeId typeId)
         {
             if (_types.TryGetTypeByWireId(typeId, out Type? type) && type != null)
             {
@@ -394,7 +394,7 @@ namespace ZenEditor.ReferenceViewer
                     ? descriptor.DisplayName
                     : type.Name;
             }
-            return typeId == 0 ? string.Empty : $"0x{typeId:X8}";
+            return typeId.IsValid ? typeId.ToString() : string.Empty;
         }
     }
 }

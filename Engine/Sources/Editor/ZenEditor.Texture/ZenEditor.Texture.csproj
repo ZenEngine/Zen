@@ -25,4 +25,8 @@
     <InternalsVisibleTo Include="ZenEditor.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
 </Project>

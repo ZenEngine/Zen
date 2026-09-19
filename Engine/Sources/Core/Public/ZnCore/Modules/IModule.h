@@ -19,4 +19,13 @@ namespace zen
 		virtual void StartupModule() {}
 		virtual void ShutdownModule() {}
 	};
+
+	/**
+	* 起動/終了フックを持たないモジュール用の既定実装。
+	* 全モジュール(および全バイナリ)は ZEN_IMPLEMENT_MODULE / ZEN_IMPLEMENT_APPLICATION を 1 回置く規約で、
+	* 独自の IModule が要らないモジュールはこれを渡す: ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, Core)
+	*/
+	class DefaultModuleImpl final : public IModule
+	{
+	};
 }

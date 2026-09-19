@@ -23,8 +23,9 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
-            // WorldPhysicsAttachment.h が World/EntityId(Engine)と PhysicsWorld(Physics)を公開ヘッダに出す。
+            // WorldPhysicsAttachment.h が World/EntityHandle(Engine)と PhysicsWorld(Physics)を公開ヘッダに出す。
             conf.AddPublicDependency<EngineProject>(target);
+            conf.AddPrivateDependency<PlacementCookProject>(target); // 焼き込み配置の衝突体(smallest-three 復元 / product 復号。Debug は Engine が DLL なので直接リンク)
             conf.AddPublicDependency<PhysicsProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
             // メッシュ内包コリジョン: cooked 頂点/インデックス(RenderMeshView)を .cpp で読む。

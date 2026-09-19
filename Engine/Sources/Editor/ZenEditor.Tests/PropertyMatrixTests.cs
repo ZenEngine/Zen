@@ -71,8 +71,8 @@ namespace ZenEditor.Tests
 
             public event Action<AssetDirtyChanged>? DirtyChanged;
 
-            public Task<AssetHandle<T>> LoadAssetAsync<T>(AssetId<T> id, CancellationToken cancellationToken = default) where T : Asset =>
-                Task.FromResult(_assets.TryGetValue(id.Value, out Asset? a) && a is T ? new AssetHandle<T>(id.Value) : default);
+            public Task<AssetHandle<T>> LoadAssetAsync<T>(AssetId id, CancellationToken cancellationToken = default) where T : Asset =>
+                Task.FromResult(_assets.TryGetValue(id, out Asset? a) && a is T ? new AssetHandle<T>(id) : default);
 
             public Task SaveAsync(Asset assetToSave)
             {
@@ -111,7 +111,7 @@ namespace ZenEditor.Tests
         {
             public void RegisterType(AssetTypeDescriptor descriptor) { }
             public bool TryGetType(Type type, out AssetTypeDescriptor descriptor) { descriptor = null!; return false; }
-            public bool TryGetTypeByWireId(uint wireId, out Type? type) { type = null; return false; }
+            public bool TryGetTypeByWireId(AssetTypeId wireId, out Type? type) { type = null; return false; }
             public IReadOnlyCollection<AssetTypeDescriptor> Types => Array.Empty<AssetTypeDescriptor>();
             public IEnumerable<AssetTypeDescriptor> CreatableTypes => Array.Empty<AssetTypeDescriptor>();
         }
@@ -147,7 +147,7 @@ namespace ZenEditor.Tests
                 AssetId id = NewId();
                 string path = $"/Game/Things/{asset.GetType().Name}_{i++}.znasset";
                 manager.Register(id, asset);
-                registry.Add(new AssetRecord(path, id, 1));
+                registry.Add(new AssetRecord(path, id, new AssetTypeId(1)));
                 loaded.Add(new LoadedAsset(id, path, asset));
             }
             var vm = new PropertyMatrixViewModel(manager, new FakeTypes(), registry, new NullEditors());
@@ -368,7 +368,7 @@ namespace ZenEditor.Tests
             {
                 AssetId id = NewId();
                 manager.Register(id, asset);
-                registry.Add(new AssetRecord("/Game/W" + loaded.Count + ".znasset", id, 1));
+                registry.Add(new AssetRecord("/Game/W" + loaded.Count + ".znasset", id, new AssetTypeId(1)));
                 loaded.Add(new LoadedAsset(id, "/Game/W" + loaded.Count + ".znasset", asset));
             }
             var customizations = new DetailCustomizationRegistry(null,
@@ -397,7 +397,7 @@ namespace ZenEditor.Tests
         }
 
         private static AssetViewItem Item(string path, AssetId id) =>
-            new(new ContentItem(System.IO.Path.GetFileNameWithoutExtension(path), path, ContentItemKind.Asset, path, 1, id));
+            new(new ContentItem(System.IO.Path.GetFileNameWithoutExtension(path), path, ContentItemKind.Asset, path, new AssetTypeId(1), id));
 
         [Fact]
         public void Command_IsRegistered_AndRequiresAnAssetWithId()

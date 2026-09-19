@@ -50,7 +50,7 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
             }
 
             AssetHandle<MaterialInstanceAsset> handle =
-                await _assets.LoadAssetAsync(new AssetId<MaterialInstanceAsset>(request.AssetId));
+                await _assets.LoadAssetAsync<MaterialInstanceAsset>(request.AssetId);
             if (!_assets.TryGet(handle, out MaterialInstanceAsset instance))
             {
                 return; // id 未解決 / 型不一致

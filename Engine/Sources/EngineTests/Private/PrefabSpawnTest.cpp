@@ -1,10 +1,12 @@
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Containers/Span.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEngine/Components/ScriptComponent.h>
+#include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/PrefabInstantiator.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <gtest/gtest.h>
+#include <memory>
 #include <vector>
 
 // SpawnPrefab(cooked 'ZPFB' → World 実体化)を検証する: 親子順・コンポーネント値(タグ付きブロブ)・
@@ -24,7 +27,7 @@ using namespace zen;
 namespace
 {
 	constexpr uint32_t kCookedMagic{ 0x5A504642u }; // 'ZPFB'(PrefabInstantiator.cpp と一致)
-	constexpr uint32_t kCookedVersion{ 2 }; // v2: entity record に visible(uint8)
+	constexpr uint32_t kCookedVersion{ 3 }; // v3: スクリプト record(型名 + ZTFS v2 blob)
 
 	/** root("spawned-root": Transform+PointLight(intensity=42))+子("spawned-child": Transform)の cooked。 */
 	[[nodiscard]] std::vector<std::byte> BuildCookedPrefab()
@@ -78,9 +81,121 @@ namespace
 	class ReadyCounter final : public WorldObserver
 	{
 	public:
-		void OnEntityReady(EntityId, Entity&) override { ++count; }
+		void OnEntityReady(EntityHandle, Entity&) override { ++count; }
 		int count{ 0 };
 	};
+
+	/** root("scripted": Transform + スクリプト "Game.Probe" blob={1,2,3})の cooked(v3 のスクリプト record)。 */
+	[[nodiscard]] std::vector<std::byte> BuildCookedPrefabWithScript()
+	{
+		BinaryWriter writer{ kCookedVersion };
+		uint32_t magic{ kCookedMagic };
+		uint32_t version{ kCookedVersion };
+		uint32_t dependencyCount{ 0 };
+		uint32_t entityCount{ 1 };
+		writer(magic, version, dependencyCount, entityCount);
+		uint64_t localId{ 1 };
+		uint64_t parentLocalId{ 0 };
+		int32_t index{ 0 };
+		String name{ u8"scripted" };
+		uint8_t visible{ 1 };
+		uint32_t componentCount{ 2 };
+		writer(localId, parentLocalId, index, name, visible, componentCount);
+		// スクリプト record を先に置く(実体化側は native 部が揃ってから結線する=順序に依存しない)。
+		String anchorType{ u8"ScriptComponent" };
+		String scriptType{ u8"Game.Probe" };
+		std::vector<uint8_t> fields{ 1, 2, 3 };
+		writer(anchorType, scriptType, fields);
+		String transformType{ u8"TransformComponent" };
+		writer(transformType);
+		TransformComponent transform{};
+		transform.SetLocalTransform(Vector3f{ 7.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+		SaveTagged(writer, transform);
+		const Span<const std::byte> data{ writer.GetData() };
+		return std::vector<std::byte>{ data.begin(), data.end() };
+	}
+
+	/** managed 側の代役: 結線口(ScriptComponentSink)への通知を記録する。 */
+	class RecordingSink final : public ScriptComponentSink
+	{
+	public:
+		struct Attached final
+		{
+			EntityHandle entity{};
+			String type{};
+			std::vector<std::byte> fields{};
+			bool transformWasPresent{ false }; // 通知時点で native 部(Transform)が揃っていたか
+		};
+
+		explicit RecordingSink(World& world) : ScriptComponentSink{ world }, _world{ world } {}
+
+		[[nodiscard]] bool IsScriptType(StringView) const override { return true; }
+
+		void OnScriptAttached(EntityHandle entity, StringView typeName, Span<const std::byte> fields) override
+		{
+			Entity* const owner{ _world.GetEntity(entity) };
+			attached.push_back(Attached{ entity, String{ typeName }, std::vector<std::byte>{ fields.begin(), fields.end() },
+				owner != nullptr && owner->FindComponentByType<TransformComponent>() != nullptr });
+		}
+
+		void OnScriptDetached(EntityHandle, StringView) override {}
+
+		std::vector<Attached> attached{};
+
+	private:
+		World& _world;
+	};
+}
+
+TEST(PrefabSpawnTest, ScriptRecordAddsAnchorAndNotifiesSinkAfterNativeComponents)
+{
+	World world{};
+	auto* const sink{ new RecordingSink{ world } };
+	world.Subsystems().RegisterInstance<ScriptComponentSink>(std::unique_ptr<ScriptComponentSink>{ sink });
+	ASSERT_TRUE(world.Subsystems().Initialize());
+
+	ResourceManager resources{};
+	ResPrefab prefab{};
+	const std::vector<std::byte> cooked{ BuildCookedPrefabWithScript() };
+	prefab.SetCookedEntities(Span<const std::byte>{ cooked.data(), cooked.size() });
+
+	const PrefabSpawnResult result{ SpawnLevel(world, resources, prefab) };
+	ASSERT_EQ(result.entities.size(), 1u);
+	Entity* const entity{ world.GetEntity(result.root) };
+	ASSERT_NE(entity, nullptr);
+
+	// アンカー(ScriptComponent)が付き、型名が入っている。native 部(Transform)も通常どおり読めている。
+	ScriptComponent* const anchor{ entity->FindComponentByType<ScriptComponent>() };
+	ASSERT_NE(anchor, nullptr);
+	EXPECT_EQ(anchor->GetScriptType(), u8"Game.Probe");
+	ASSERT_NE(entity->FindComponentByType<TransformComponent>(), nullptr);
+	EXPECT_FLOAT_EQ(entity->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetX(), 7.0f);
+
+	// sink へ (entity, 型名, blob) が 1 回だけ届き、その時点で native 部が揃っている(record の並び順に依存しない)。
+	ASSERT_EQ(sink->attached.size(), 1u);
+	EXPECT_EQ(sink->attached[0].entity, result.root);
+	EXPECT_EQ(sink->attached[0].type.ToView(), StringView{ u8"Game.Probe" });
+	EXPECT_EQ(sink->attached[0].fields, (std::vector<std::byte>{ std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 } }));
+	EXPECT_TRUE(sink->attached[0].transformWasPresent);
+
+	world.Subsystems().Deinitialize();
+}
+
+TEST(PrefabSpawnTest, ScriptRecordWithoutSinkKeepsAnchor)
+{
+	// スクリプト無し運転(sink 未登録)でも cooked は読め、アンカーだけ残る(レベルの事実は保たれる)。
+	World world{};
+	ResourceManager resources{};
+	ResPrefab prefab{};
+	const std::vector<std::byte> cooked{ BuildCookedPrefabWithScript() };
+	prefab.SetCookedEntities(Span<const std::byte>{ cooked.data(), cooked.size() });
+
+	const PrefabSpawnResult result{ SpawnLevel(world, resources, prefab) };
+	ASSERT_EQ(result.entities.size(), 1u);
+	Entity* const entity{ world.GetEntity(result.root) };
+	ASSERT_NE(entity, nullptr);
+	ASSERT_NE(entity->FindComponentByType<ScriptComponent>(), nullptr);
+	EXPECT_EQ(entity->FindComponentByType<ScriptComponent>()->GetScriptType(), u8"Game.Probe");
 }
 
 TEST(PrefabSpawnTest, SpawnsHierarchyAppliesValuesAndNotifiesReady)
@@ -96,7 +211,7 @@ TEST(PrefabSpawnTest, SpawnsHierarchyAppliesValuesAndNotifiesReady)
 
 	WorldTransform transform{};
 	transform.translation = Vector3f{ 1.0f, 2.0f, 3.0f };
-	const PrefabSpawnResult result{ SpawnPrefab(world, resources, prefab, EntityId{}, transform) };
+	const PrefabSpawnResult result{ SpawnPrefab(world, resources, prefab, EntityHandle{}, transform) };
 
 	ASSERT_EQ(result.entities.size(), 2u);
 	EXPECT_EQ(ready.count, 2); // 完成通知は全 entity へ(描画 binding の追従点)
@@ -129,7 +244,7 @@ TEST(PrefabSpawnTest, RejectsCorruptCookedPayload)
 	const std::byte garbage[8]{};
 	prefab.SetCookedEntities(Span<const std::byte>{ garbage, sizeof(garbage) });
 
-	const PrefabSpawnResult result{ SpawnPrefab(world, resources, prefab, EntityId{}, WorldTransform{}) };
+	const PrefabSpawnResult result{ SpawnPrefab(world, resources, prefab, EntityHandle{}, WorldTransform{}) };
 	EXPECT_TRUE(result.entities.empty());
 	EXPECT_TRUE(world.Roots().empty());
 }

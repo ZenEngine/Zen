@@ -38,6 +38,7 @@
     <!-- TreeDataGrid は NuGet(11.3+ は商用ライセンス必須)でなく、ローカルの MIT 版 11.1.0 ソースを参照。 -->
     <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
     <!-- Windows 固有実装(高速ディレクトリ列挙)。同梱すれば ModuleDiscovery が自己登録を拾う。 -->
     <ProjectReference Include="..\ZenEditor.Platform.Windows\ZenEditor.Platform.Windows.csproj" />
     <!-- Windows 固有のエディタ UI 実装(画面スポイト等)。Avalonia 依存なので CLI には同梱しない。 -->
@@ -59,6 +60,7 @@
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
     <ProjectReference Include="..\ZenEditor.Terrain\ZenEditor.Terrain.csproj" />
+    <ProjectReference Include="..\ZenEditor.Placement\ZenEditor.Placement.csproj" />
     <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
     <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
@@ -69,10 +71,14 @@
     <ProjectReference Include="..\ZenEditor.DataTable\ZenEditor.DataTable.csproj" />
     <ProjectReference Include="..\ZenEditor.DataTableEditor\ZenEditor.DataTableEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
+    <ProjectReference Include="..\ZenEditor.Input\ZenEditor.Input.csproj" />
     <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.RuntimePreview\ZenEditor.RuntimePreview.csproj" />
     <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />
     <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />
+    <ProjectReference Include="..\ZenEditor.WorldPartition\ZenEditor.WorldPartition.csproj" />
+    <!-- バイオーム/配置グラフのアセットエディタ(Procedural placement §8)。 -->
+    <ProjectReference Include="..\ZenEditor.PlacementEditor\ZenEditor.PlacementEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Scripting\ZenEditor.Scripting.csproj" />
     <ProjectReference Include="..\ZenEditor.ScriptingEditor\ZenEditor.ScriptingEditor.csproj" />
   </ItemGroup>

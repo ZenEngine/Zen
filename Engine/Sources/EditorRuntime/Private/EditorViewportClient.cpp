@@ -100,6 +100,39 @@ namespace zen
 		inputSystem.AddMappingContext(*_padContext, 0);
 	}
 
+	void EditorViewportClient::SetInputActive(const bool active)
+	{
+		// パッドのマッピングコンテキストは配送対象に載っている間だけ積む(外れている間=実行モード中は
+		// ゲーム側のアクションとスティックを取り合わない)。AddMappingContext は同一コンテキストの再登録を吸収する。
+		if (_input != nullptr && _padContext != nullptr)
+		{
+			if (active)
+			{
+				_input->AddMappingContext(*_padContext, 0);
+			}
+			else
+			{
+				_input->RemoveMappingContext(*_padContext);
+			}
+		}
+		if (!active)
+		{
+			// 押下中/ドラッグ中の状態を落とす(外れた後は key-up/button-up が届かないため、戻ったときに
+			// 「押しっぱなし」や「ドラッグ継続」で始まらないようにする)。視点(カメラ)はそのまま保つ。
+			_moveForward = _moveBack = _moveLeft = _moveRight = _moveUp = _moveDown = false;
+			_arrowForward = _arrowBack = _arrowLeft = _arrowRight = _pageUp = _pageDown = false;
+			_fast = _ctrlDown = _dragAlt = false;
+			_gizmoDragging = _lmbDown = _mmbDown = _rmbDown = false;
+			_haveLastMouse = false;
+			_clickPending = false;
+			_hasPendingPick = false;
+			_viewAxesPressed = _viewAxesOrbiting = false;
+			_snapActive = false;
+			_pendingEditorCommands.clear();
+			ClearViewAxesHover();
+		}
+	}
+
 	void EditorViewportClient::ApplyRotation()
 	{
 		_camera.rotation = Quaternion::FromRotationY(_yaw) * Quaternion::FromRotationX(_pitch);
@@ -133,11 +166,27 @@ namespace zen
 			return InputReply::Handled();
 		}
 
+		// End = 選択を床へスナップ(直下の地形/メッシュ上面へ落とす)。F と同じく要求を積むだけで、
+		// 接地計算と書き戻し(Undo 用の Begin/Commit 送信)はブリッジ側(SceneSync)が行う。
+		if (pressed && !_rmbDown && key == Key::End)
+		{
+			_hasPendingSnapToFloor = true;
+			return InputReply::Handled();
+		}
+
 		// G = 開発アイコン(ビルボード)の表示トグル。表示状態の真実はエディタ側(チェックボックス+
 		// 永続+明示値 push)なので、ローカルで切り替えずにコマンド転送する(Ctrl+Z と同じ経路)。
 		if (pressed && !_rmbDown && key == Key::G)
 		{
 			_pendingEditorCommands.push_back(PendingEditorCommand::ToggleEditorIcons);
+			return InputReply::Handled();
+		}
+
+		// Delete = 選択エンティティの削除。選択もモデルもエディタ側が真実(Undo 可の経路)なので、
+		// ローカルでは消さずコマンドを転送する(Ctrl+Z と同じ経路)。RMB フライ中は無視。
+		if (pressed && !_rmbDown && key == Key::Delete)
+		{
+			_pendingEditorCommands.push_back(PendingEditorCommand::DeleteSelection);
 			return InputReply::Handled();
 		}
 
@@ -232,6 +281,19 @@ namespace zen
 				_haveLastMouse = false;
 				return InputReply::Handled();
 			}
+			if (pressed && !altDown && !_rmbDown && !_mmbDown && _toolCapture)
+			{
+				// ツール捕捉(地形ブラシ): ギズモ/クリックピックへ渡さずドラッグとして追跡する。
+				_toolDragging = true;
+				_clickPending = false;
+				return InputReply::Handled();
+			}
+			if (!pressed && _toolDragging)
+			{
+				_toolDragging = false;
+				_haveLastMouse = false;
+				return InputReply::Handled();
+			}
 			if (pressed && !altDown && !_rmbDown && !_mmbDown)
 			{
 				// ギズモは担当 view(フォーカスペイン)でのみ掴める。非フォーカスペインへの初回クリックは
@@ -287,8 +349,32 @@ namespace zen
 		return InputReply::Handled(); // viewport がマウスボタンを消費(ドラッグ捕捉の起点)
 	}
 
+	void EditorViewportClient::SetToolCapture(const bool capture)
+	{
+		_toolCapture = capture;
+		if (!capture)
+		{
+			_toolDragging = false;
+		}
+	}
+
+	bool EditorViewportClient::GetToolPointer(float& outX, float& outY, bool& outDragging) const
+	{
+		outX = _lastMouseX;
+		outY = _lastMouseY;
+		outDragging = _toolDragging;
+		return true;
+	}
+
 	InputReply EditorViewportClient::OnMouseMove(PlatformBaseWindow& window, float x, float y)
 	{
+		// ツール捕捉中のドラッグ: ポインタだけ更新して消費(カメラを動かさない)。
+		if (_toolDragging)
+		{
+			_lastMouseX = x;
+			_lastMouseY = y;
+			return InputReply::Handled();
+		}
 		// ギズモドラッグ中はポインタだけ更新して消費(カメラを動かさない)。
 		if (_gizmoDragging)
 		{
@@ -669,6 +755,16 @@ namespace zen
 		outYawRadians = _yaw;
 		outPitchRadians = _pitch;
 		outFovYRadians = _camera.fovYRadians;
+		return true;
+	}
+
+	bool EditorViewportClient::TryConsumePendingSnapSelectionToFloor()
+	{
+		if (!_hasPendingSnapToFloor)
+		{
+			return false;
+		}
+		_hasPendingSnapToFloor = false;
 		return true;
 	}
 

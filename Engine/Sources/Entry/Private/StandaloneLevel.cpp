@@ -85,7 +85,7 @@ namespace zen
 		}
 
 		/**
-		* Guid 文字列をパースする。レイアウトは **エディタ(C# AssetId.ToString)と cooked ファイル名** のもの:
+		* Guid 文字列をパースする。レイアウトは **エディタ(C# ResourceId.ToString)と cooked ファイル名** のもの:
 		* 16 バイトのメモリ順(low の LE 8 バイト → high の LE 8 バイト)を .NET Guid 流に
 		* "D1(low[0..3] を LE の u32)-D2(low[4..5])-D3(low[6..7])-high[0..1]-high[2..7]" と印字したもの。
 		* C++ の Guid::ToString とは別レイアウトなので混同しないこと(ユーザーが目にするのはこちら)。
@@ -205,20 +205,20 @@ namespace zen
 					std::u8string{ levelIdentity.GetData(), levelIdentity.Len() }.c_str(), sourcePath.c_str());
 				return false;
 			}
-			if (header->assetTypeId != kLevelAssetTypeId)
+			if (header->assetTypeId != ResLevel::kTypeId)
 			{
 				ZEN_LOG(LogStandaloneLevel, Error, u8"--level: レベル型ではありません(assetTypeId={TypeId}): {Path}",
-					header->assetTypeId, sourcePath.c_str());
+					header->assetTypeId.value, sourcePath.c_str());
 				return false;
 			}
 			guid = header->assetGuid;
 		}
 
-		const AssetId id{ *guid };
+		const ResourceId id{ *guid };
 		// SelfOnly: レベル product の Hard import(メッシュ/マテリアル等)は結線層が実体化後に Guid で引く
 		// (PrefabInstantiator は依存を解決しない)。WithHardDependencies だと、レベル内の 1 個の未解決/壊れた
 		// 参照(古い cooked の decode 失敗など)でレベル全体が FailedDependency になり何も出ない。
-		resources.Load(Span<const AssetId>{ &id, 1 }, LoadPolicy::SelfOnly)->Wait();
+		resources.Load(Span<const ResourceId>{ &id, 1 }, LoadPolicy::SelfOnly)->Wait();
 		const TResourcePtr<ResLevel> level{ resources.TryGet<ResLevel>(id, LoadPolicy::SelfOnly) };
 		if (!level)
 		{

@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 
 namespace zen
 {
@@ -28,19 +28,19 @@ namespace zen
 		* 子が先・親が後の順で呼ばれる。このとき component 単位の OnComponentRemoving は呼ばれない
 		* (entity 全体の破棄に含意される=購読者は entity 単位で後始末する)。
 		*/
-		virtual void OnEntityDestroyed(EntityId id, Entity& entity)
+		virtual void OnEntityDestroyed(EntityHandle id, Entity& entity)
 		{
 			(void)id; (void)entity;
 		}
 
 		/** component 追加の**直後**(フィールドは呼び出し側の初期値のまま。プロパティ適用は後から来ることがある)。 */
-		virtual void OnComponentAdded(EntityId id, Entity& entity, EntityComponent& component)
+		virtual void OnComponentAdded(EntityHandle id, Entity& entity, EntityComponent& component)
 		{
 			(void)id; (void)entity; (void)component;
 		}
 
 		/** component 破棄の**直前**(まだ読める)。 */
-		virtual void OnComponentRemoving(EntityId id, Entity& entity, EntityComponent& component)
+		virtual void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component)
 		{
 			(void)id; (void)entity; (void)component;
 		}
@@ -54,7 +54,7 @@ namespace zen
 		* **完成の通知**を分けて持つ。
 		* World::CreateEntity 自体は発火しない(組み立て途中を観測させないため)。
 		*/
-		virtual void OnEntityReady(EntityId id, Entity& entity)
+		virtual void OnEntityReady(EntityHandle id, Entity& entity)
 		{
 			(void)id; (void)entity;
 		}

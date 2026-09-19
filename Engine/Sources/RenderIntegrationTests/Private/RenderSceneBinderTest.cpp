@@ -61,10 +61,10 @@ namespace zen::test
 			[[nodiscard]] uint32_t SpotLights() const noexcept { return scene.GetSpotLightFeature().LightCount(); }
 			[[nodiscard]] uint32_t DirectionalLights() const noexcept { return scene.GetDirectionalLightFeature().LightCount(); }
 
-			EntityId AddPointLightEntity(const char* name, EntityId parent = EntityId{})
+			EntityHandle AddPointLightEntity(const char* name, EntityHandle parent = EntityHandle{})
 			{
-				const EntityId id{ world.CreateEntity(name) };
-				if (parent != EntityId{})
+				const EntityHandle id{ world.CreateEntity(name) };
+				if (parent != EntityHandle{})
 				{
 					(void)world.SetParent(id, parent);
 				}
@@ -92,12 +92,12 @@ namespace zen::test
 		RegisterEngineComponentRenderBinders();
 		Harness h{ std::move(fixture.device) };
 
-		const EntityId a{ h.AddPointLightEntity("a") };
+		const EntityHandle a{ h.AddPointLightEntity("a") };
 		EXPECT_EQ(h.PointLights(), 1u);
 		EXPECT_TRUE(h.binder.IsEntityBound(a));
 
 		// 3 種のライトが基底 1 binder で解決される。
-		const EntityId b{ h.world.CreateEntity("b") };
+		const EntityHandle b{ h.world.CreateEntity("b") };
 		h.world.GetEntity(b)->AddComponent(new SpotLightComponent());
 		h.world.GetEntity(b)->AddComponent(new DirectionalLightComponent());
 		h.world.NotifyEntityReady(b);
@@ -134,8 +134,8 @@ namespace zen::test
 		RegisterEngineComponentRenderBinders();
 		Harness h{ std::move(fixture.device) };
 
-		const EntityId parent{ h.AddPointLightEntity("parent") };
-		const EntityId child{ h.AddPointLightEntity("child", parent) };
+		const EntityHandle parent{ h.AddPointLightEntity("parent") };
+		const EntityHandle child{ h.AddPointLightEntity("child", parent) };
 		EXPECT_EQ(h.PointLights(), 2u);
 
 		// 目アイコン(EditorHidden): 自分だけ隠す → 子も階層合成で消える。
@@ -177,16 +177,16 @@ namespace zen::test
 		RegisterEngineComponentRenderBinders();
 		Harness h{ std::move(fixture.device) };
 
-		const EntityId hiddenRoot{ h.world.CreateEntity("hidden") };
+		const EntityHandle hiddenRoot{ h.world.CreateEntity("hidden") };
 		h.world.SetEditorHidden(hiddenRoot, true);
-		const EntityId light{ h.AddPointLightEntity("light") };
+		const EntityHandle light{ h.AddPointLightEntity("light") };
 		EXPECT_EQ(h.PointLights(), 1u);
 
 		(void)h.world.SetParent(light, hiddenRoot);
 		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.PointLights(), 0u);
 
-		(void)h.world.SetParent(light, EntityId{});
+		(void)h.world.SetParent(light, EntityHandle{});
 		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.PointLights(), 1u);
 	}

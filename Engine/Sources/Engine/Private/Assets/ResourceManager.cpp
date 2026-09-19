@@ -236,7 +236,7 @@ namespace zen
 	void ResourceManager::IndexProcedural(std::unique_ptr<Resource> resource)
 	{
 		const Guid guid{ resource->SourceGuid() };
-		const uint32_t typeId{ resource->TypeId() };
+		const AssetTypeId typeId{ resource->TypeId() };
 		Resource* canonical{ IndexResource(std::move(resource)) };
 		// 行は依存なしの Ready(待っていたリクエスト/リスナーへもここで発火する)。
 		Row& row{ GetOrCreateRow(guid) };
@@ -288,17 +288,17 @@ namespace zen
 		_imports.erase(it);
 	}
 
-	std::pair<bool, uint32_t> ResourceManager::DetachCanonical(const Guid& id)
+	std::pair<bool, AssetTypeId> ResourceManager::DetachCanonical(const Guid& id)
 	{
 		const auto it{ _resources.find(id) };
 		if (it == _resources.end())
 		{
-			return { false, 0 };
+			return { false, AssetTypeId{} };
 		}
 		Resource* resource{ it->second.release() }; // 所有を手放す(旧世代は残った参照が生かす=detach)
 		_resources.erase(it);
 		RemoveImports(id); // detach した世代の imports を逆引きから外す(stale dependent 防止)
-		const uint32_t typeId{ resource->TypeId() };
+		const AssetTypeId typeId{ resource->TypeId() };
 		resource->_canonical = false;
 		if (resource->RefCount() == 0)
 		{
@@ -309,7 +309,7 @@ namespace zen
 
 	//--- 構成 --------------------------------------------------------------------------------
 
-	void ResourceManager::RegisterAssetPath(const AssetId& assetId, std::u8string absolutePath)
+	void ResourceManager::RegisterAssetPath(const ResourceId& assetId, std::u8string absolutePath)
 	{
 		const Guid& id{ assetId.value };
 		_catalog.Register(id, std::move(absolutePath)); // 後着優先(エディタが再送した場合は更新)
@@ -323,15 +323,15 @@ namespace zen
 		}
 	}
 
-	AssetId ResourceManager::RegisterAssetFile(const char8_t* absolutePath)
+	ResourceId ResourceManager::RegisterAssetFile(const char8_t* absolutePath)
 	{
 		const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(absolutePath) };
 		if (!header || !header->assetGuid.IsValid())
 		{
-			return AssetId{};
+			return ResourceId{};
 		}
-		RegisterAssetPath(AssetId{ header->assetGuid }, std::u8string{ absolutePath });
-		return AssetId{ header->assetGuid };
+		RegisterAssetPath(ResourceId{ header->assetGuid }, std::u8string{ absolutePath });
+		return ResourceId{ header->assetGuid };
 	}
 
 	//--- 行状態機械 --------------------------------------------------------------------------
@@ -341,7 +341,7 @@ namespace zen
 		return _rows.try_emplace(id).first->second;
 	}
 
-	ResourceState ResourceManager::GetState(const AssetId& assetId) const
+	ResourceState ResourceManager::GetState(const ResourceId& assetId) const
 	{
 		const Guid& id{ assetId.value };
 		const auto it{ _rows.find(id) };
@@ -404,14 +404,14 @@ namespace zen
 		_async->workCv.notify_all();
 	}
 
-	ResourceLoadRequestPtr ResourceManager::Load(Span<const AssetId> ids, LoadPolicy policy)
+	ResourceLoadRequestPtr ResourceManager::Load(Span<const ResourceId> ids, LoadPolicy policy)
 	{
 		ResourceLoadRequestPtr request{ new ResourceLoadRequest{ *this } }; // ctor は private(friend)
 		request->_policy = policy;
 		request->_totalCount = static_cast<uint32_t>(ids.size());
 
 		uint32_t remaining{ 0 };
-		for (const AssetId& assetId : ids)
+		for (const ResourceId& assetId : ids)
 		{
 			const Guid& id{ assetId.value };
 			if (!id.IsValid())
@@ -460,9 +460,9 @@ namespace zen
 		return request;
 	}
 
-	void ResourceManager::RequestRoots(Span<const AssetId> ids)
+	void ResourceManager::RequestRoots(Span<const ResourceId> ids)
 	{
-		for (const AssetId& assetId : ids)
+		for (const ResourceId& assetId : ids)
 		{
 			const Guid& id{ assetId.value };
 			if (id.IsValid())
@@ -489,7 +489,7 @@ namespace zen
 		}
 		else
 		{
-			request->_failures.emplace_back(AssetId{ id }, state);
+			request->_failures.emplace_back(ResourceId{ id }, state);
 		}
 	}
 
@@ -551,7 +551,7 @@ namespace zen
 		{
 			for (const auto& [token, listener] : _readyListeners)
 			{
-				listener(AssetId{ id }, row.typeId);
+				listener(ResourceId{ id }, row.typeId);
 			}
 
 			// ④ 依存失敗の連鎖回復: この行を Hard import して FailedDependency で止まっている
@@ -667,7 +667,7 @@ namespace zen
 		}
 	}
 
-	void ResourceManager::EvictCpuBulk(const AssetId& assetId)
+	void ResourceManager::EvictCpuBulk(const ResourceId& assetId)
 	{
 		if (const auto it{ _resources.find(assetId.value) }; it != _resources.end()
 			&& it->second->SupportsBulkEviction())
@@ -676,14 +676,14 @@ namespace zen
 		}
 	}
 
-	ResourceLoadRequestPtr ResourceManager::EnsureCpuBulk(Span<const AssetId> ids)
+	ResourceLoadRequestPtr ResourceManager::EnsureCpuBulk(Span<const ResourceId> ids)
 	{
 		ResourceLoadRequestPtr request{ new ResourceLoadRequest{ *this } };
 		request->_policy = LoadPolicy::SelfOnly;
 		request->_totalCount = static_cast<uint32_t>(ids.size());
 
 		uint32_t remaining{ 0 };
-		for (const AssetId& assetId : ids)
+		for (const ResourceId& assetId : ids)
 		{
 			const Guid& id{ assetId.value };
 			const auto it{ _resources.find(id) };
@@ -831,7 +831,7 @@ namespace zen
 		}
 	}
 
-	std::vector<ResourceManager::ReloadedEntry> ResourceManager::Reload(const AssetId& assetId)
+	std::vector<ResourceManager::ReloadedEntry> ResourceManager::Reload(const ResourceId& assetId)
 	{
 		const Guid& id{ assetId.value };
 		if (!id.IsValid())
@@ -853,7 +853,7 @@ namespace zen
 			{
 				if (const auto [detached, typeId]{ DetachCanonical(owner) }; detached)
 				{
-					entries.push_back(ReloadedEntry{ AssetId{ owner }, typeId });
+					entries.push_back(ReloadedEntry{ ResourceId{ owner }, typeId });
 				}
 			}
 		}

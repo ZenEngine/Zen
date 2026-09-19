@@ -5,6 +5,7 @@ using Avalonia.Media;
 using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.UI;
 using ZenEditor.Reflection.Config;
@@ -19,7 +20,7 @@ namespace ZenEditor.App.AssetEditors
     /// </summary>
     public static class TextureAssetEditor
     {
-        public static void Open(IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard,
+        public static void Open(IUndoRedo? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard,
             IAssetManager assetManager, ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
         {
             TextureSourceData? source = texture.SourceData;
@@ -46,9 +47,14 @@ namespace ZenEditor.App.AssetEditors
             {
                 source.Pixels.Unload();
             }
-            if (source != null && pixels != null && pixels.Length >= source.Width * source.Height * 4)
+            // ビューアは RGBA8 で描く。ソースは元の深度/チャンネル数のまま入っているので畳んでから渡す
+            // (16bit は上位バイト、float はクランプ + sRGB エンコード)。
+            if (source != null && pixels != null
+                && pixels.Length >= (long)source.Width * source.Height
+                    * ZenEditor.Image.TextureSourceFormatInfo.BytesPerPixel(source.Format))
             {
-                viewer.Source = new ViewModels.TexturePixelSource(source.Width, source.Height, pixels);
+                byte[] rgba = ZenEditor.Image.ImageConvert.ToRgba8(pixels, source.Width, source.Height, source.Format);
+                viewer.Source = new ViewModels.TexturePixelSource(source.Width, source.Height, rgba);
             }
 
             // 右: プロパティ詳細。

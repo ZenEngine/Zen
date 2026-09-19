@@ -5,6 +5,7 @@ using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Core.Sync;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -30,9 +31,9 @@ namespace ZenEditor.Tests
             public void Send(SceneSyncMessage message) => Sent.Add(message);
         }
 
-        private static (EntityDocument doc, UndoService undo) NewDoc()
+        private static (EntityDocument doc, UndoRedoHistory undo) NewDoc()
         {
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             return (new EntityDocument(new LevelAsset { Name = "L" }, undo), undo);
         }
 
@@ -69,7 +70,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void SetEntityVisible_UndoRedo_AndDirty()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
             doc.ClearDirty();
 
@@ -86,7 +87,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void EditorHidden_DoesNotTouchDocument_ButSyncsToRuntime()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
             doc.ClearDirty();
 
@@ -146,7 +147,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Sync_SpawnCarriesVisible_AndVisibilityChangeTranslates()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
             doc.ApplyLocalChange(new SetEntityVisible(a, false));
             var visibility = new EntityVisibilityService();

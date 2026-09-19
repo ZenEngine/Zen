@@ -82,6 +82,9 @@ namespace zen
 				case IViewportClient::PendingEditorCommand::ToggleEditorIcons:
 					commandId = u8"Viewport.ToggleEditorIcons"; // G キー(表示状態の真実はエディタ側)
 					break;
+				case IViewportClient::PendingEditorCommand::DeleteSelection:
+					commandId = u8"Scene.DeleteSelection"; // Delete キー(選択とモデルの真実はエディタ側)
+					break;
 				case IViewportClient::PendingEditorCommand::None: break;
 				}
 				if (commandId == nullptr)
@@ -119,6 +122,13 @@ namespace zen
 				}
 			}
 
+			// 「選択を床へスナップ」(End キー)。経路は F と同じ。接地計算・書き戻し・Undo 用送信は SceneSync。
+			if (client.TryConsumePendingSnapSelectionToFloor())
+			{
+				const uint32_t moved{ _sceneSync != nullptr ? _sceneSync->SnapSelectionToFloor() : 0u };
+				ZEN_LOG(LogEditorPicking, Info, u8"[SnapToFloor] {Count} 件を接地", moved);
+			}
+
 			// GPU ピッキングの橋渡し: ビューポートクリック → 要求、完了した結果 → エディタへ送信。
 			uint32_t pickX{ 0 };
 			uint32_t pickY{ 0 };
@@ -136,7 +146,7 @@ namespace zen
 			uint32_t pickingId{ 0 };
 			if (pipeline != nullptr && pipeline->TryConsumePick(info.frameNumber, pickingId))
 			{
-				// pickingId → native EntityId → エディタ採番 id へ越境変換して返す
+				// pickingId → native EntityHandle → エディタ採番 id へ越境変換して返す
 				// (エディタは自分の id 空間でしか Entity を引けない)。0 = 何もない場所(エディタ側で選択解除)。
 				const uint64_t nativeRaw{ _renderBinding.ResolvePickingId(pickingId) };
 				const uint64_t editorId{ nativeRaw != 0 ? _sceneSync->ToEditorId(nativeRaw) : 0 };

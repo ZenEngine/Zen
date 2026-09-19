@@ -5,6 +5,7 @@ using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Prefab;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -110,7 +111,7 @@ namespace ZenEditor.Tests
                 var level = new LevelAsset { Name = "L" };
                 level.BindSchema(Registry);
                 PrefabLevelExtension ext = NewExtension();
-                var doc = new EntityDocument(level, new UndoService(), new[] { ext });
+                var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { ext });
                 return (doc, level, ext);
             }
 
@@ -123,7 +124,7 @@ namespace ZenEditor.Tests
                 var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
                 LevelPersistence.Hydrate(loaded, Factory);
                 PrefabLevelExtension ext = NewExtension();
-                return (new EntityDocument(loaded, new UndoService(), new[] { ext }), loaded, ext);
+                return (new EntityDocument(loaded, new UndoRedoHistory(), new[] { ext }), loaded, ext);
             }
         }
 

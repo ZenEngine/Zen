@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    入力定義のドメイン層(Docs/Design/Input.md): 編集表現 InputActionAsset('INPA')/InputMappingContextAsset('INMC')
+    (ZTFS)+ cook(InputMappingContextCooker → 'INMC' の ZPRB product = InputMappingContextProduct。参照先の
+    InputAction を畳んだ自己完結形)。UI 非依存(Avalonia を含まない)。専用エディタは持たず反射 DetailPanel で編集する。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+</Project>

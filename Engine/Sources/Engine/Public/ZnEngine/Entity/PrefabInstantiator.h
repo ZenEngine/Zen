@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/ResPrefab.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 
 #include <vector>
@@ -18,7 +18,7 @@ namespace zen
 	* 「エンティティ列 + コンポーネント(型名 + タグ付きバイナリ)」だけ。オーサリングの概念はエディタに閉じる。
 	*
 	* payload 中の id は **prefab-local**(エディタのレベル id ではない)。この関数は spawn ごとに
-	* 使い捨ての local→EntityId マップを持つ(永続もセッション共有もしない)。
+	* 使い捨ての local→EntityHandle マップを持つ(永続もセッション共有もしない)。
 	*
 	* アセット参照(mesh/material)は Guid のまま入る。**Guid→パスの解決は ResourceManager の仕事**で、
 	* エディタ経路では cook-on-resolve が依存の RegisterAssetPath を先に送っている。未解決なら
@@ -26,8 +26,8 @@ namespace zen
 	*/
 	struct PrefabSpawnResult final
 	{
-		EntityId root{};                  // 最初のルート(単一ルート前提。空なら失敗)
-		std::vector<EntityId> entities{}; // 生成した全 entity(親→子の順)
+		EntityHandle root{};                  // 最初のルート(単一ルート前提。空なら失敗)
+		std::vector<EntityHandle> entities{}; // 生成した全 entity(親→子の順)
 	};
 
 	/**
@@ -40,7 +40,7 @@ namespace zen
 		World& world,
 		ResourceManager& resources,
 		const ResPrefab& prefab,
-		EntityId parent,
+		EntityHandle parent,
 		const WorldTransform& transform);
 
 	/**

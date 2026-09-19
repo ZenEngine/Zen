@@ -93,7 +93,10 @@ namespace zen
 				dof.fStop = GCVarDofFStop.Get();
 				dof.focalLengthMm = GCVarDofFocalLength.Get();
 			}
-			if (dofMode != 0 && dof.enabled && _depthOfFieldPass != nullptr)
+			// per-view のショーフラグ AND グローバル CVar。フラグを落とした viewport では
+			// r.DOF 2(強制 On)でも積まない = 「この窓だけ切る」が常に効く。
+			if (viewSettings.IsShown(ShowFlags::DepthOfField)
+				&& dofMode != 0 && dof.enabled && _depthOfFieldPass != nullptr)
 			{
 				DepthOfFieldInputs inputs{};
 				inputs.sceneColor = sceneColor;
@@ -118,7 +121,8 @@ namespace zen
 				motionBlur.enabled = true;
 				motionBlur.shutterFraction = GCVarMotionBlurShutter.Get();
 			}
-			if (mbMode != 0 && motionBlur.enabled && _motionBlurPass != nullptr)
+			if (viewSettings.IsShown(ShowFlags::MotionBlur)
+				&& mbMode != 0 && motionBlur.enabled && _motionBlurPass != nullptr)
 			{
 				if (!velocityProduct.IsValid())
 				{
@@ -135,7 +139,7 @@ namespace zen
 
 		// ---- Bloom(r.Bloom): TAA 後(テンポラルに安定した HDR)へ。トーンマップ前=線形色。 ----
 		// 自動露出は bloom 合成後を計測する(strength≈4% の一様加算なので実害なし)。
-		if (GCVarBloom.Get() != 0)
+		if (GCVarBloom.Get() != 0 && view.Settings().IsShown(ShowFlags::Bloom))
 		{
 			sceneColor = _bloomPass->AddPass(graph, sceneColor, view);
 			}

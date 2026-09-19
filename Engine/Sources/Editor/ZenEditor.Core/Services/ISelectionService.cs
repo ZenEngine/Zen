@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using ZenEditor.UndoRedo;
 
 namespace ZenEditor.Core.Services
 {
@@ -28,10 +29,10 @@ namespace ZenEditor.Core.Services
 
     public sealed class SelectionService : ISelectionService
     {
-        private readonly IUndoService? _undo;
+        private readonly IUndoRedo? _undo;
         private IReadOnlyList<object> _selection = Array.Empty<object>();
 
-        public SelectionService(IUndoService? undo = null) => _undo = undo;
+        public SelectionService(IUndoRedo? undo = null) => _undo = undo;
 
         public IReadOnlyList<object> Selection => _selection;
 
@@ -43,17 +44,14 @@ namespace ZenEditor.Core.Services
                 return; // 変化なし(エコー含む)は記録も通知もしない。
             }
 
-            IReadOnlyList<object> previous = _selection;
-            Apply(next, source);
-
-            // 選択変更を Undo に記録(Undo/Redo 適用中の再記録は防ぐ)。
-            // 復元時は source=null で通知し、全 watcher(Outliner 含む)に反映させる。
             if (_undo != null && !_undo.IsRestoring)
             {
-                _undo.Push(
-                    "Selection Change",
-                    undo: () => Apply(previous, null),
-                    redo: () => Apply(next, null));
+                _undo.Execute(new SelectionChange(this, _selection, next, source));
+            }
+            else
+            {
+                _selection = next;
+                NotifyChanged(source);
             }
         }
 
@@ -61,10 +59,32 @@ namespace ZenEditor.Core.Services
 
         public event Action<object?>? Changed;
 
-        private void Apply(IReadOnlyList<object> selection, object? source)
+        private void NotifyChanged(object? source)
         {
-            _selection = selection;
-            Changed?.Invoke(source);
+            List<Exception>? failures = null;
+            if (Changed != null)
+            {
+                foreach (Action<object?> observer in Changed.GetInvocationList())
+                {
+                    try { observer(source); }
+                    catch (Exception exception) { (failures ??= new()).Add(exception); }
+                }
+            }
+            if (failures != null)
+            {
+                throw new AggregateException("Selection observers failed.", failures);
+            }
+        }
+
+        private sealed class SelectionChange(SelectionService owner, IReadOnlyList<object> before,
+            IReadOnlyList<object> after, object? source) : IUndoChange, IUndoChangeNotification
+        {
+            public string Label => "Selection Change";
+            public bool AffectsContent => false;
+            public void Undo() => owner._selection = before;
+            public void Redo() => owner._selection = after;
+            public void NotifyApplied(UndoOrigin origin) =>
+                owner.NotifyChanged(origin == UndoOrigin.Edit ? source : null);
         }
 
         /// <summary>順序非依存で同一選択かを判定する(参照同一性ベース)。</summary>

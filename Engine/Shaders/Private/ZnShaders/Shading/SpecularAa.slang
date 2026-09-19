@@ -44,9 +44,22 @@ public float FilterRoughnessGeometric(float roughness, float3 normalDdx, float3 
     // α² = roughness⁴(α = roughness² 規約)。論文は α² 空間で加算する。
     const float alpha = roughness * roughness;
     const float alpha2 = alpha * alpha;
+    const float filteredAlpha2 = saturate(alpha2 + GeometricSpecularAaKernelAlpha2(normalDdx, normalDdy, strength));
+    return sqrt(sqrt(filteredAlpha2));
+}
+
+/**
+* GGX の α² へ足すカーネル分散(FilterRoughnessGeometric の中身)。粗さへ畳む前の α² 空間の量なので、別の分散
+* (海面の未解像傾き分散 OceanEffectiveRoughness / 軸別 α の OceanEffectiveAlphaAniso)と足し合わせられる。
+* strength ≤ 0 は 0(無効)。
+*/
+public float GeometricSpecularAaKernelAlpha2(float3 normalDdx, float3 normalDdy, float strength)
+{
+    if (!(strength > 0.0))
+    {
+        return 0.0;
+    }
     const float variance = kSpecularAaScreenVariance * strength
         * (dot(normalDdx, normalDdx) + dot(normalDdy, normalDdy));
-    const float kernelAlpha2 = min(2.0 * variance, kSpecularAaThreshold);
-    const float filteredAlpha2 = saturate(alpha2 + kernelAlpha2);
-    return sqrt(sqrt(filteredAlpha2));
+    return min(2.0 * variance, kSpecularAaThreshold);
 }

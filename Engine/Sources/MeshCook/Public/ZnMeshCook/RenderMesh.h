@@ -1,6 +1,7 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kStaticMeshAssetTypeId 等(単一真実)
+#include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
 #include <ZnAsset/ProductBlob.h>
+#include <ZnMeshCook/CollisionPolicy.h> // CollisionDefaultPolicy / kMeshProductFlag*(Collision.md)
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h> // ZNSTRUCT/ZNPROPERTY マーカー(product 宣言)
@@ -206,9 +207,19 @@ namespace zen
 		std::vector<CollisionHullPoint> complexPositions;
 		std::vector<uint32_t> complexIndices;
 
+		// 既定コリジョン方針(cook 引数由来=C# StaticMeshAsset.CollisionDefault。Collision.md §3-1)。
+		uint32_t collisionDefault{ static_cast<uint32_t>(CollisionDefaultPolicy::Auto) };
+
 		/** 全フィールドへの非所有 view(GPU 化・読み専用消費はこちらを渡す)。 */
 		[[nodiscard]] struct RenderMeshView View() const noexcept;
 	};
+
+	/**
+	* 物理 bulk(凸包点列・complex 位置/index)+ フラグ + 既定方針の内容ハッシュ(64bit FNV-1a)。
+	* 形状キャッシュの世代キー(Collision.md §3-3-a): 凸包を作り直せば必ず変わる。CAS 用の 32B
+	* ContentHash ではない(ChunkId=ContentHash が入ったらそちらへ寄せる)。
+	*/
+	[[nodiscard]] uint64_t ComputeCollisionHash(const RenderMeshData& mesh) noexcept;
 
 	/**
 	* RenderMeshData と同形の**非所有 view**。ランタイムのロード経路(LoadedRenderMesh)は
@@ -235,30 +246,71 @@ namespace zen
 		uint32_t collisionFlags{ 0 }; // kCollisionFlag*
 		Span<const CollisionHullPoint> complexPositions{};
 		Span<const uint32_t> complexIndices{};
+		uint32_t collisionDefault{ static_cast<uint32_t>(CollisionDefaultPolicy::Auto) }; // CollisionDefaultPolicy
+		uint64_t collisionHash{ 0 }; // ComputeCollisionHash(形状キャッシュの世代キー)
+		// cook が焼いた物理データの有無(**物理 bulk を evict した後も真**。span の空とは区別する)。
+		bool hasHullPoints{ false };
+		bool hasComplexCollision{ false };
+		/**
+		* 描画データを持つか(false = Server profile の strip 済み product。頂点/index/meshlet/植生が空で、
+		* bounds・subMeshes・既定マテリアル・物理だけ有効。ブリッジは GPU 化しない)。
+		*/
+		bool hasRenderData{ true };
 	};
+
+	/** bulk チャンクの行番号(WriteMeshAssetFile が焼く順。LoadedRenderMesh::bulk の添字と同じ)。 */
+	namespace mesh_bulk
+	{
+		inline constexpr uint32_t kVertices{ 0 };
+		inline constexpr uint32_t kIndices{ 1 };
+		inline constexpr uint32_t kMeshlets{ 2 };
+		inline constexpr uint32_t kMeshletVertices{ 3 };
+		inline constexpr uint32_t kMeshletTriangles{ 4 };
+		inline constexpr uint32_t kMeshletCullInfo{ 5 };
+		inline constexpr uint32_t kComplexPositions{ 6 };
+		inline constexpr uint32_t kComplexIndices{ 7 };
+		inline constexpr uint32_t kFoliage{ 8 };
+		inline constexpr uint32_t kCollisionHullPoints{ 9 };
+		inline constexpr uint32_t kCount{ 10 };
+		/** レンダー CPU グループ(GPU 化後に evict 可)。 */
+		[[nodiscard]] constexpr bool IsRenderChunk(uint32_t index) noexcept
+		{
+			return index <= kMeshletCullInfo || index == kFoliage;
+		}
+		/** 物理グループ(描画と独立に常駐/解放。Collision.md §3-2)。 */
+		[[nodiscard]] constexpr bool IsPhysicsChunk(uint32_t index) noexcept
+		{
+			return index == kComplexPositions || index == kComplexIndices || index == kCollisionHullPoints;
+		}
+	}
 
 	/**
 	* ロード済み cooked メッシュ(所有バイト+view)。payload(ZPRB blob)と bulk チャンクの
 	* バイト列を読み込んだまま保持し、view が型付きでそこを指す(unfreeze/要素コピー無し)。
 	* ムーブしても中身のヒープは動かないため view は有効なまま。
+	*
+	* bulk は **描画グループ(0..5, 8)と物理グループ(6, 7, 9)** の 2 つを別々に常駐/解放できる
+	* (Collision.md D2)。payload(subMeshes/ハル表/フラグ/既定方針)は常に常駐。
 	*/
 	struct LoadedRenderMesh final
 	{
 		ProductStorage payloadBlob;                      // ZPRB(メタ span の実体。所有=view の裏付け)
-		// 0..5 = 頂点/index/meshlet 群(レンダー CPU。GPU 化後に evict 可)。
-		// 6..7 = complex コリジョン位置/index(物理・可視化用=evict しない)。
-		// 8 = 植生頂点ストリーム(レンダー CPU。evict 可)。
-		std::array<std::vector<std::byte>, 9> bulk{};
+		std::array<std::vector<std::byte>, mesh_bulk::kCount> bulk{};
 		RenderMeshView view{};
+		bool renderResident{ false };  // 描画グループが常駐しているか(strip 済み product は常に false)
+		bool physicsResident{ false }; // 物理グループが常駐しているか
 
-		/**
-		* レンダー CPU bulk(0..5)を解放し view の該当 span を空にする(GPU 常駐後の residency)。
-		* payload(subMeshes/凸包/フラグ)と complex コリジョンは常駐のまま=物理/可視化は動き続ける。
-		*/
+		/** レンダー CPU bulk(描画グループ)を解放し view の該当 span を空にする(GPU 常駐後の residency)。 */
 		void EvictRenderBulk() noexcept;
+		/** 物理 bulk(凸包点列・complex)を解放し view の該当 span を空にする(ハル表は payload に残る)。 */
+		void EvictPhysicsBulk() noexcept;
+		/** 同一 cook 由来の fresh から描画グループだけ引き取る(EnsureCpuBulk の再取得。view の span も差し替える)。 */
+		void AdoptRenderBulkFrom(LoadedRenderMesh& fresh) noexcept;
+		/** 同上・物理グループ。 */
+		void AdoptPhysicsBulkFrom(LoadedRenderMesh& fresh) noexcept;
 	};
 
-	// アセット型 ID は ZnAsset/AssetTypeIds.h(単一真実)。kStaticMeshAssetTypeId。
+	// アセット型 ID は正典型名から導出する(ZnAsset/AssetTypeNames.h)。AssetTypeIds::kStaticMesh。
 
 	/**
 	* メッシュ product の wire 宣言(AssetSystemV2 §5。この POD 宣言 = レイアウトの単一真実)。
@@ -308,9 +360,9 @@ namespace zen
 
 		//--- simple コリジョン(エディタ生成の凸包群。空 = 未生成=トライメッシュ複雑コリジョンのみ)---
 		// ソース(C# StaticMeshAsset.CollisionHulls)が真実で、cook はここへ詰め替えるだけ。
-		// 点数は小さい(ハルあたり ≤256 点)ため bulk ではなく payload 内 span に置く。
+		// ハル表(範囲)は小さいので payload 内 span。点列は物理 bulk(Field 34/35。描画と独立に常駐/解放)。
+		// Field 24 = 旧 collisionHullPoints(payload 内 span)の tombstone。
 		ZNPROPERTY(Field = 23) ProductSpan<CollisionHullRange> collisionHulls{};
-		ZNPROPERTY(Field = 24) ProductSpan<CollisionHullPoint> collisionHullPoints{};
 		ZNPROPERTY(Field = 25) ProductSpan<uint32_t> collisionHullIndices{}; // ハルローカル三角形リスト(可視化用)
 
 		/** コリジョン設定フラグ(kCollisionFlag*)。 */
@@ -326,6 +378,17 @@ namespace zen
 		/** 植生頂点ストリーム(FoliageVertexData × vertexCount。0 = 植生でない)。Foliage.md M3。 */
 		ZNPROPERTY(Field = 31) uint32_t foliageVertexCount{ 0 };
 		ZNPROPERTY(Field = 32) uint32_t foliageChunk{ 0 };         // BulkIndex 行番号(=8)
+
+		//--- コリジョン方針・物理 bulk(Collision.md §3-2)---
+		/** 既定コリジョン方針(CollisionDefaultPolicy。配置側が AssetDefault のときの解決先)。 */
+		ZNPROPERTY(Field = 33) uint32_t collisionDefault{ 0 };
+		/** 凸包点列(CollisionHullPoint × count)。物理 bulk = 描画 bulk と独立に常駐/解放。 */
+		ZNPROPERTY(Field = 34) uint32_t collisionHullPointCount{ 0 };
+		ZNPROPERTY(Field = 35) uint32_t collisionHullPointChunk{ 0 }; // BulkIndex 行番号(=9)
+		/** 物理 bulk + フラグ + 既定方針の内容ハッシュ(ComputeCollisionHash。形状キャッシュの世代キー)。 */
+		ZNPROPERTY(Field = 36) uint64_t collisionHash{ 0 };
+		/** kMeshProductFlag*(bit0 = 描画データ無し = Server profile の strip)。 */
+		ZNPROPERTY(Field = 37) uint32_t productFlags{ 0 };
 	};
 
 	/**
@@ -396,8 +459,19 @@ namespace zen
 	*/
 	void BuildComplexCollision(RenderMeshData& mesh);
 
+	/** 書き出しオプション(Collision.md D3)。 */
+	struct MeshWriteOptions final
+	{
+		/**
+		* 描画データを出さない(Server profile)。頂点/index/meshlet/植生の bulk を空にし、
+		* productFlags に kMeshProductFlagNoRenderData を立てる。bounds/subMeshes/既定マテリアル/物理は残す。
+		*/
+		bool stripRenderData{ false };
+	};
+
 	/** RenderMeshData を .znasset へ書く(meta=Payload, 頂点/index=Bulk チャンク)。 */
-	[[nodiscard]] bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh);
+	[[nodiscard]] bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh,
+		const MeshWriteOptions& options = {});
 
 	/** .znasset から RenderMeshData を読む(頂点/index は Bulk から)。view 読みの上のコピー(cook/テスト用)。 */
 	[[nodiscard]] bool ReadMeshAssetFile(const char8_t* path, RenderMeshData& outMesh);

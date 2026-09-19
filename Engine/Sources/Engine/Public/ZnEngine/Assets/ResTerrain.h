@@ -1,9 +1,10 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
+#include <ZnAsset/AssetTypeNames.h> // 正典型名(cooker と共有)
 #include <ZnAsset/AssetFile.h>    // BulkChunkRef(遅延 bulk 読みの索引)
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnTerrainCook/TerrainProduct.h> // TerrainProduct / TerrainNodeRecord / TerrainLayerRecord(wire 宣言)
+#include <ZnTerrainCook/WorldDataBuild.h> // TerrainWorldDataLayer(派生層の識別・量子化の単一真実)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstddef>
@@ -22,12 +23,12 @@ namespace zen
 	* bulk(ノード高さ u16 257² / マテリアル ID u8 / 物理 float32)は**遅延読み**: `NodeHeights` 等が毎回
 	* `ReadAssetBulkChunk` で読む(CPU 常駐しない=GPU 化後は自然に非常駐。EvictBulk は no-op 同然)。
 	* 物理高さ(LOD0 全セクタ連結 float32)だけは `PhysicsHeights` が初回に常駐させ、EvictBulk で解放する。
-	* `kTypeId` は C# `TerrainAsset [AssetType]`='TRRN' と一致。
+	* 正典型名は C# `TerrainAsset` の `[AssetType]` と一致させること(`ZN_ASSET_TYPE` 参照)。
 	*/
 	class ResTerrain final : public Resource
 	{
 	public:
-		static constexpr uint32_t kTypeId{ kTerrainAssetTypeId };
+		ZN_ASSET_TYPE(AssetTypeNames::kTerrain);
 
 		ResTerrain() = default;
 		ResTerrain(ResTerrain&&) noexcept = default;
@@ -35,7 +36,6 @@ namespace zen
 		ResTerrain(const ResTerrain&) = delete;
 		ResTerrain& operator=(const ResTerrain&) = delete;
 
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		/** cooked `.znasset`(`TerrainProduct` blob)を view 化する(device 非依存)。 */
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
@@ -87,12 +87,28 @@ namespace zen
 		[[nodiscard]] ZNENGINE_API bool ReadNodeHeights(uint32_t nodeIndex, std::vector<uint16_t>& out) const;
 		/** ノードのマテリアル ID(u8 257²)。無ければ false(全 0 扱い)。 */
 		[[nodiscard]] ZNENGINE_API bool ReadNodeMaterialIds(uint32_t nodeIndex, std::vector<uint8_t>& out) const;
+		/**
+		* ノードの WorldData 派生層(u8 257²。ProceduralLandscape.md §4。値の意味は WorldDataBuild.h の量子化)。
+		* 旧 cooked(chunk 無し)は false。
+		*/
+		[[nodiscard]] ZNENGINE_API bool ReadNodeWorldData(uint32_t nodeIndex, TerrainWorldDataLayer layer, std::vector<uint8_t>& out) const;
+		[[nodiscard]] bool HasWorldData() const noexcept
+		{
+			return !_nodes.empty() && _nodes[0].slopeChunk != kTerrainInvalidChunk;
+		}
+		/** 層が cooked に存在するか(全ノード一様に持つので先頭ノードで判定。TerrainCook lib を持たないモジュールからも呼べるよう非 inline)。 */
+		[[nodiscard]] ZNENGINE_API bool HasWorldDataLayer(TerrainWorldDataLayer layer) const noexcept;
 
 		/**
 		* 物理高さ(LOD0 全セクタ連結 float32。セクタ順 = lod==0 の record 採番順 = z 外側 x 内側)。
 		* 初回呼び出しで bulk を常駐させる(以後 Evict まで参照可)。失敗は空 Span。
 		*/
 		[[nodiscard]] ZNENGINE_API Span<const float> PhysicsHeights() const;
+		/**
+		* 物理高さの書き換え口(エディタの地形編集セッションが合成済み高さを書き戻す)。常駐させてから可変 Span を返す。
+		* cooked bulk は変えない(保存 → 再 cook が正本)。Evict されると cooked の値へ戻る。
+		*/
+		[[nodiscard]] ZNENGINE_API Span<float> MutablePhysicsHeights();
 
 	private:
 		const TerrainProduct* _root{ nullptr };

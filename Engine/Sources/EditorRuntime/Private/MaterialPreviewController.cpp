@@ -8,7 +8,7 @@
 #include <ZnMeshCook/MeshCook.products.generated.h> // ProductTraits<MeshProduct>(生成物の版判定)
 
 #include <ZnAsset/AssetFile.h> // ReadAssetFileHeader(版だけ見る高速パス)
-#include <ZnAsset/AssetTypeIds.h> // kStaticMeshAssetTypeId
+#include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
 
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
@@ -110,7 +110,7 @@ namespace zen
 			}
 			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
 			return header.has_value()
-				&& header->assetTypeId == kStaticMeshAssetTypeId
+				&& header->assetTypeId == ResStaticMesh::kTypeId
 				&& header->schemaVersion == ProductTraits<MeshProduct>::kVersion;
 		}
 	}
@@ -148,7 +148,7 @@ namespace zen
 			ZEN_LOG(LogMaterialPreview, Info, u8"プレビュー球を生成しました: {Path}",
 				StringView{ path.c_str() });
 		}
-		_resources.RegisterAssetPath(AssetId{ kPreviewSphereGuid }, std::u8string{ path.c_str() });
+		_resources.RegisterAssetPath(ResourceId{ kPreviewSphereGuid }, std::u8string{ path.c_str() });
 		_sphereGuid = kPreviewSphereGuid;
 		_sphereReady = true;
 		return _sphereGuid;
@@ -168,7 +168,7 @@ namespace zen
 		_refocusOnReady = refocus;
 
 		World& world{ _scene.GetWorld() };
-		if (_sphereEntity == EntityId{})
+		if (_sphereEntity == EntityHandle{})
 		{
 			_sphereEntity = world.CreateEntity("preview-material-sphere");
 			Entity* entity{ world.GetEntity(_sphereEntity) };
@@ -178,18 +178,18 @@ namespace zen
 		Entity* entity{ world.GetEntity(_sphereEntity) };
 		StaticMeshComponent* meshComponent{ entity->FindComponentByType<StaticMeshComponent>() };
 		TResourcePtr<ResStaticMesh> meshRef{};
-		meshRef.SetAssetId(sphereGuid);
+		meshRef.SetResourceId(ResourceId{ sphereGuid });
 		meshComponent->SetMesh(std::move(meshRef));
 		// slot0 をプレビュー対象マテリアルで上書き(球の既定マテリアルは存在しない=上書きが唯一の割当)。
 		meshComponent->OverrideMaterials().Reset();
 		TResourcePtr<ResMaterial> materialRef{};
-		materialRef.SetAssetId(materialGuid);
+		materialRef.SetResourceId(ResourceId{ materialGuid });
 		meshComponent->OverrideMaterials().Add(std::move(materialRef));
 
 		// ルート要求(Material open 境界)。球アセットとプレビュー対象マテリアルは互いに独立した
 		// 2 ルート(球の ImportMap にマテリアルは無い)。テクスチャはマテリアルの Hard 閉包が連れてくる。
-		const AssetId ids[]{ AssetId{ sphereGuid }, AssetId{ materialGuid } };
-		_resources.RequestRoots(Span<const AssetId>{ ids, 2 });
+		const ResourceId ids[]{ ResourceId{ sphereGuid }, ResourceId{ materialGuid } };
+		_resources.RequestRoots(Span<const ResourceId>{ ids, 2 });
 		world.NotifyEntityReady(_sphereEntity);
 	}
 
@@ -209,7 +209,7 @@ namespace zen
 		// 球エンティティは破棄する(次回 ShowMaterial が作り直す。cooked 球アセットは登録済みのまま)。
 		_pendingMaterialGuid = Guid{};
 		_bindPending = false;
-		if (_sphereEntity == EntityId{})
+		if (_sphereEntity == EntityHandle{})
 		{
 			return;
 		}
@@ -218,21 +218,21 @@ namespace zen
 		{
 			world.DestroyEntity(_sphereEntity); // WorldObserver 経由で binder が描画側も畳む
 		}
-		_sphereEntity = EntityId{};
+		_sphereEntity = EntityHandle{};
 	}
 
 	void MaterialPreviewController::Update(IViewportClient* client)
 	{
-		if (!_bindPending || _sphereEntity == EntityId{})
+		if (!_bindPending || _sphereEntity == EntityHandle{})
 		{
 			return;
 		}
 		// 球は SelfOnly(ジオメトリのみ)。マテリアルは既定 TryGet=Hard 閉包込み Ready を待って初表示する
 		// (テクスチャ未解決のまま結線すると黒が焼き込まれるため)。
 		const TResourcePtr<ResStaticMesh> sphere{
-			_resources.TryGet<ResStaticMesh>(AssetId{ _sphereGuid }, LoadPolicy::SelfOnly) };
+			_resources.TryGet<ResStaticMesh>(ResourceId{ _sphereGuid }, LoadPolicy::SelfOnly) };
 		const TResourcePtr<ResMaterial> material{
-			_resources.TryGet<ResMaterial>(AssetId{ _pendingMaterialGuid }) };
+			_resources.TryGet<ResMaterial>(ResourceId{ _pendingMaterialGuid }) };
 		if (!sphere || !material)
 		{
 			// パス登録後着・依存失敗の再試行は ResourceManager がイベント駆動で行う(登録時の

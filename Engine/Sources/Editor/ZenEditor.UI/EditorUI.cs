@@ -17,5 +17,14 @@ namespace ZenEditor.UI
         /// 実装はコンテンツブラウザ側の配線(navigator + メイン窓前面化)。未設定なら機能は出ない。
         /// </summary>
         public static System.Action<ZenEditor.Primitives.AssetId>? RevealAsset { get; set; }
+
+        /// <summary>
+        /// アセットを封筒の取り込み記録から再インポートできるか(AssetEditorShelf の Reimport ボタンの活性)。
+        /// 「取り込み記録があり、ソースが解決できて存在する」をアセット横断で 1 か所が答える(エディタごとに実装しない)。
+        /// </summary>
+        public static System.Func<ZenEditor.Primitives.AssetId, bool>? CanReimportAsset { get; set; }
+
+        /// <summary>アセットを再インポートする(同一 AssetId のまま焼き直し)。結果 = 成功したか。未設定なら機能は出ない。</summary>
+        public static System.Func<ZenEditor.Primitives.AssetId, System.Threading.Tasks.Task<bool>>? ReimportAsset { get; set; }
     }
 }

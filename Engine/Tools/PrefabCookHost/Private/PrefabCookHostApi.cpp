@@ -9,7 +9,7 @@
 // SceneSync/ZTBS の語彙は**ランタイムへ持ち込まない**(エディタ専用の適用器を引き上げない)。
 //
 // .znasset のエンベロープ(AssetId/型 ID/Imports)は従来どおり C# 側が包むため、本 DLL は payload だけを出力する。
-#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnEngine/Entity/EntityComponent.h>
@@ -26,14 +26,78 @@
 #include <utility>
 #include <vector>
 
-// 各 EXE/DLL で1回必須(new/delete を zen::Memory 単一共有ヒープへ流す)。
-ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+// ツール DLL のモジュール宣言(DLL 時のメモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
+ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, PrefabCookHost)
 
 namespace
 {
 	// cooked Prefab のヘッダ(ランタイムの PrefabInstantiator と一致させる)。'ZPFB'。
 	constexpr uint32_t kCookedMagic{ 0x5A504642u };
-	constexpr uint32_t kCookedVersion{ 2 }; // v2: entity record に visible(uint8)を追加(PrefabInstantiator と一致)
+	constexpr uint32_t kCookedVersion{ 3 }; // v3: スクリプトコンポーネント record(型名 + ZTFS v2 blob)を追加(PrefabInstantiator と一致)
+
+	// スクリプトのデータアンカー型名(C++ ScriptComponent / C# PrefabJsonWriter.ScriptComponentTypeName と一致)。
+	constexpr std::u8string_view kScriptComponentTypeName{ u8"ScriptComponent" };
+
+	[[nodiscard]] bool DecodeHex(const zen::StringView text, std::vector<uint8_t>& out)
+	{
+		if ((text.Len() % 2) != 0)
+		{
+			return false;
+		}
+		const auto nibble = [](const char8_t ch, uint8_t& value) -> bool
+		{
+			if (ch >= u8'0' && ch <= u8'9') { value = static_cast<uint8_t>(ch - u8'0'); return true; }
+			if (ch >= u8'a' && ch <= u8'f') { value = static_cast<uint8_t>(ch - u8'a' + 10); return true; }
+			if (ch >= u8'A' && ch <= u8'F') { value = static_cast<uint8_t>(ch - u8'A' + 10); return true; }
+			return false;
+		};
+		out.clear();
+		out.reserve(text.Len() / 2);
+		for (size_t i{ 0 }; i < text.Len(); i += 2)
+		{
+			uint8_t high{ 0 };
+			uint8_t low{ 0 };
+			if (!nibble(text.GetData()[i], high) || !nibble(text.GetData()[i + 1], low))
+			{
+				return false;
+			}
+			out.push_back(static_cast<uint8_t>((high << 4) | low));
+		}
+		return true;
+	}
+
+	/**
+	* スクリプトコンポーネント 1 個: JSON { "type": "ScriptComponent", "script": "<managed 完全名>", "fields": "<hex>" }
+	* → record(型名 "ScriptComponent" + script 型名 + blob)。blob は ZTFS v2(managed 側が復号・適用)で、
+	* cook host は中身を解釈しない(reflection の実体を組まない = 型名が「ドット付き」でも cook できる)。
+	*/
+	[[nodiscard]] bool CookScriptComponent(zen::JsonReader& reader, zen::BinaryWriter& writer)
+	{
+		zen::String scriptType{};
+		if (!reader.BeginField(u8"script") || !reader.ReadString(scriptType))
+		{
+			return false;
+		}
+		reader.EndField();
+		if (scriptType.Len() == 0)
+		{
+			return false;
+		}
+		std::vector<uint8_t> fields{};
+		if (reader.BeginField(u8"fields"))
+		{
+			zen::String hex{};
+			const bool ok{ reader.ReadString(hex) && DecodeHex(hex.ToView(), fields) };
+			reader.EndField();
+			if (!ok)
+			{
+				return false;
+			}
+		}
+		zen::String anchorType{ zen::StringView{ kScriptComponentTypeName.data(), kScriptComponentTypeName.size() } };
+		writer(anchorType, scriptType, fields);
+		return true;
+	}
 
 	[[nodiscard]] bool ReadTextFile(const char8_t* path, zen::String& outText)
 	{
@@ -71,6 +135,11 @@ namespace
 			return false;
 		}
 		reader.EndField();
+
+		if (std::u8string_view{ typeName.GetData(), typeName.Len() } == kScriptComponentTypeName)
+		{
+			return CookScriptComponent(reader, writer); // スクリプト: 実体を組まず blob をそのまま運ぶ
+		}
 
 		const zen::TypeInfo* type{ zen::TypeRegistry::Get().FindByName(typeName.ToView()) };
 		if (type == nullptr || !type->CanConstruct())

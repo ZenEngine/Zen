@@ -174,7 +174,7 @@ namespace ZenEditor.Tests
             instance.TextureOverrides.Add(new MaterialTextureOverride
             {
                 ParameterId = _textureId,
-                Texture = (AssetId<Texture2DAsset>)overrideTexture,
+                Texture = (HardAssetId<Texture2DAsset>)overrideTexture,
             });
             CookInstance(instance, parentId);
 
@@ -433,7 +433,7 @@ namespace ZenEditor.Tests
                 {
                     ParameterId = _textureId,
                     ParameterName = "Albedo",
-                    Texture = (AssetId<Texture2DAsset>)textureId,
+                    Texture = (HardAssetId<Texture2DAsset>)textureId,
                     SamplerOverride = samplerOverride,
                 };
                 graph.Add(sample);

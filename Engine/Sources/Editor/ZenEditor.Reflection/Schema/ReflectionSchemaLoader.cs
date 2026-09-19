@@ -277,8 +277,11 @@ namespace ZenEditor.Reflection.Schema
         private static string? TypeName(JsonElement e) =>
             e.TryGetProperty("type", out JsonElement ty) ? ty.GetString() : null;
 
-        private static uint ResourceTypeId(JsonElement e) =>
-            e.TryGetProperty("resourceTypeId", out JsonElement rid) && rid.TryGetUInt32(out uint id) ? id : 0;
+        private static AssetTypeId ResourceTypeId(JsonElement e) =>
+            // schema.json は wire の u32(C++ SchemaDumpCommandlet が .value を出す)。ここで強型へ読み替える。
+            e.TryGetProperty("resourceTypeId", out JsonElement rid) && rid.TryGetUInt32(out uint id)
+                ? new AssetTypeId(id)
+                : AssetTypeId.None;
 
         /// <summary>型記述ノード(フィールド or 配列要素)を ZnTypeRef へ写す。</summary>
         private static ZnTypeRef MapType(JsonElement e) => e.GetProperty("kind").GetString()! switch

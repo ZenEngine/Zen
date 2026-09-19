@@ -151,7 +151,7 @@ namespace zen
 		* 置き換え表示の分岐(Wireframe / バッファ可視化)とパストレーサ有効時は active=false・等倍(ジッタ無し)。
 		* provider 不在(Taa も外部アップスケーラも無い構成)も active=false。結線層(ViewportRenderer)が view を組む前に呼ぶ。
 		*/
-		[[nodiscard]] ITemporalJitterProvider::Result ResolveTemporalViewSetup(ViewMode viewMode,
+		[[nodiscard]] ITemporalJitterProvider::Result ResolveTemporalViewSetup(const RenderViewSettings& settings,
 			const ITemporalJitterProvider::Request& request) const;
 
 		/** GPU ピックを要求する(IPickingServices への転送。無ければ no-op)。 */

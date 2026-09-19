@@ -82,7 +82,7 @@ namespace
 		desc.root.physicsChunk = physicsChunk;
 		desc.nodes = zen::Span<const zen::TerrainNodeRecord>{ nodes.data(), nodes.size() };
 		desc.bulkChunks = zen::Span<const zen::Span<const std::byte>>{ bulks.data(), bulks.size() };
-		const zen::AssetId guid{ zen::Guid::Generate() };
+		const zen::ResourceId guid{ zen::Guid::Generate() };
 		const std::u8string path{ (_dir / "terrain.znasset").u8string() };
 		ASSERT_TRUE(zen::WriteTerrainProduct(path.c_str(), guid.value, desc));
 

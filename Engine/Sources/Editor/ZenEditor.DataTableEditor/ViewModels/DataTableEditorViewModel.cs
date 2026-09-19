@@ -11,6 +11,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DataTable;
 using ZenEditor.DataTableEditor.Document;
 
@@ -40,7 +41,7 @@ namespace ZenEditor.DataTableEditor.ViewModels
             _assets.DirtyChanged += OnDirtyChanged;
         }
 
-        public IUndoService Undo { get; } = new UndoService();
+        public IUndoRedo Undo { get; } = new UndoRedoHistory();
 
         [ObservableProperty]
         public partial DataTableDocument? Document { get; set; }

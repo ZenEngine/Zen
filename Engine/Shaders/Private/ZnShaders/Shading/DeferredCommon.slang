@@ -11,6 +11,7 @@ public struct GpuDirectionalLight
     public float3 color;
     public float intensity;
     public float3 direction; // 進行方向
+    public float angularRadius; // 光源円盤の角半径(rad。0 = 点方向。実太陽 ≈ 0.00465)
 };
 
 public struct GpuPointLight
@@ -31,6 +32,7 @@ public GpuDirectionalLight LoadDirectionalLight(uint bufferIndex, uint index)
     l.color = asfloat(buffer.Load3(base));
     l.intensity = asfloat(buffer.Load(base + 12));
     l.direction = asfloat(buffer.Load3(base + 16));
+    l.angularRadius = asfloat(buffer.Load(base + 28));
     return l;
 }
 
@@ -203,6 +205,17 @@ public float3 SphereLightSpecularDir(float3 n, float3 v, float3 toLight, float d
     const float3 hKaris = normalize(v + karis);
     const float3 hRefined = normalize(v + refined);
     return dot(n, hRefined) >= dot(n, hKaris) ? refined : karis;
+}
+
+/**
+* 平行光源(太陽)の円盤の鏡面代表方向。角半径 θ の光源円錐は「距離 1・半径 sin θ の球面光源」と同じ円錐なので
+* SphereLightSpecularDir をそのまま使う(lightDir = 面→光源の正規化方向)。outWiden = sin θ / 2(エネルギー正規化用。
+* θ = 0 は点方向 = lightDir と widen 0 を返す)。滑らかな面(水面 α ≈ 0.0025)では太陽の広がり ≈ 0.0023 が α と
+* 同程度 = 点方向のままだとハイライトが実際の太陽より細く硬くなり、サブピクセルの光点がちらつく。
+*/
+public float3 DirectionalLightSpecularDir(float3 n, float3 v, float3 lightDir, float angularRadius, out float outWiden)
+{
+    return SphereLightSpecularDir(n, v, lightDir, 1.0, sin(clamp(angularRadius, 0.0, 1.5)), outWiden);
 }
 
 /**

@@ -15,7 +15,7 @@ namespace ZenEditor.Core.Assets
         public string ImportedName { get; set; } = string.Empty;
 
         [ZnProperty]
-        public AssetId<MaterialAsset> Material { get; set; }
+        public HardAssetId<MaterialAsset> Material { get; set; }
     }
 
     /// <summary>
@@ -30,7 +30,16 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     // wire ID は native の kStaticMeshAssetTypeId(MeshCook/RenderMesh.h)と一致させる。
     // source(ZTFS payload)と product(ZPRB payload)は同じ typeId で、payload magic で区別される。
-    [AssetType(0x4853544Du)]
+    /// <summary>既定コリジョン方針(C++ <c>CollisionDefaultPolicy</c> と同番号・wire 値凍結)。</summary>
+    public enum StaticMeshCollisionDefault
+    {
+        Auto = 0,
+        None = 1,
+        Simple = 2,
+        Complex = 3,
+    }
+
+    [AssetType("Zen.StaticMesh")]
     public sealed class StaticMeshAsset : Asset
     {
         [Browsable(false)]
@@ -65,6 +74,16 @@ namespace ZenEditor.Core.Assets
         [Description("描画トライメッシュを当たり判定に使う(Static専用・建築/地形向け)。既定OFF=凸包未生成ならコリジョン無し")]
         [ZnProperty]
         public bool CollisionUseComplexAsSimple { get; set; }
+
+        /// <summary>
+        /// 既定コリジョン方針(Collision.md §3-1)。配置側の MeshCollider が AssetDefault のときの解決先。
+        /// Auto = 凸包があれば Simple → 無く UseComplexAsSimple なら Complex → None(従来の挙動)。
+        /// 値は C++ <c>CollisionDefaultPolicy</c> と同番号で product へ焼かれる。
+        /// </summary>
+        [DisplayName("Collision Default")]
+        [Description("既定の当たり判定: Auto=凸包優先(従来) / None=当てない / Simple=凸包 / Complex=トライメッシュ(Static専用)")]
+        [ZnProperty]
+        public StaticMeshCollisionDefault CollisionDefault { get; set; } = StaticMeshCollisionDefault.Auto;
 
         /// <summary>
         /// タンジェントを import 値(ZMGI に焼かれたオーサリング済み接線)にする。

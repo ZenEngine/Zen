@@ -64,14 +64,14 @@ namespace zen
 
 		World& world{ _scene.GetWorld() };
 		// 型(Static⇄Skinned)が変わったらエンティティごと作り直す(コンポーネント差し替えより単純確実)。
-		if (_meshEntity != EntityId{} && _skinned != skinned)
+		if (_meshEntity != EntityHandle{} && _skinned != skinned)
 		{
 			world.DestroyEntity(_meshEntity);
-			_meshEntity = EntityId{};
+			_meshEntity = EntityHandle{};
 		}
 		_skinned = skinned;
 		// 単一アセットエンティティ(初回生成・以後張り替え)。
-		if (_meshEntity == EntityId{})
+		if (_meshEntity == EntityHandle{})
 		{
 			_meshEntity = world.CreateEntity("preview-asset");
 			Entity* entity{ world.GetEntity(_meshEntity) };
@@ -90,27 +90,27 @@ namespace zen
 		if (skinned)
 		{
 			TResourcePtr<ResSkinnedMesh> meshRef{};
-			meshRef.SetAssetId(meshGuid);
+			meshRef.SetResourceId(ResourceId{ meshGuid });
 			entity->FindComponentByType<SkinnedMeshComponent>()->SetMesh(std::move(meshRef));
 		}
 		else
 		{
 			TResourcePtr<ResStaticMesh> meshRef{};
-			meshRef.SetAssetId(meshGuid);
+			meshRef.SetResourceId(ResourceId{ meshGuid });
 			entity->FindComponentByType<StaticMeshComponent>()->SetMesh(std::move(meshRef));
 		}
 
 		// ルート要求(Mesh open 境界)。material/skeleton は mesh product の Hard ImportMap を
 		// fan-out が自動ロードする。完了は Update のポーリングが拾う。メッシュ未ロード中は
 		// binder が未解決として扱い、Ready 後の再同期で実体が付く。
-		const AssetId id{ meshGuid };
-		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
+		const ResourceId id{ meshGuid };
+		_resources.RequestRoots(Span<const ResourceId>{ &id, 1 });
 		world.NotifyEntityReady(_meshEntity);
 	}
 
 	void StaticMeshPreviewController::Update(IViewportClient* client)
 	{
-		if (!_focusPending || _meshEntity == EntityId{})
+		if (!_focusPending || _meshEntity == EntityHandle{})
 		{
 			return;
 		}
@@ -123,7 +123,7 @@ namespace zen
 		if (_skinned)
 		{
 			if (const TResourcePtr<ResSkinnedMesh> mesh{
-					_resources.TryGet<ResSkinnedMesh>(AssetId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) })
+					_resources.TryGet<ResSkinnedMesh>(ResourceId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) })
 			{
 				resolved = true;
 				boundsMin = mesh->BoundsMin();
@@ -131,7 +131,7 @@ namespace zen
 			}
 		}
 		else if (const TResourcePtr<ResStaticMesh> mesh{
-					_resources.TryGet<ResStaticMesh>(AssetId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) })
+					_resources.TryGet<ResStaticMesh>(ResourceId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) })
 		{
 			resolved = true;
 			boundsMin = mesh->BoundsMin();
@@ -222,7 +222,7 @@ namespace zen
 		_overrideHullPointCounts.clear();
 		_overrideIndices.clear();
 		_overrideHullIndexCounts.clear();
-		if (_meshEntity == EntityId{})
+		if (_meshEntity == EntityHandle{})
 		{
 			return;
 		}
@@ -231,7 +231,7 @@ namespace zen
 		{
 			world.DestroyEntity(_meshEntity); // WorldObserver 経由で binder が描画側も畳む
 		}
-		_meshEntity = EntityId{};
+		_meshEntity = EntityHandle{};
 	}
 
 	void StaticMeshPreviewController::SetCollisionOverride(std::vector<float> pointsXyz,
@@ -248,12 +248,12 @@ namespace zen
 	bool StaticMeshPreviewController::TryGetMeshStats(PreviewMeshStats& outStats) const
 	{
 		// StaticMesh 表示中のみ(SkinnedMesh の cooked は別頂点形式=対象外)。未ロード中は非表示。
-		if (_skinned || _meshEntity == EntityId{} || !_pendingMeshGuid.IsValid())
+		if (_skinned || _meshEntity == EntityHandle{} || !_pendingMeshGuid.IsValid())
 		{
 			return false;
 		}
 		const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(
-			AssetId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) };
+			ResourceId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) };
 		if (!mesh)
 		{
 			return false;
@@ -266,7 +266,7 @@ namespace zen
 
 	void StaticMeshPreviewController::DrawCollision()
 	{
-		if (_meshEntity == EntityId{} || _skinned)
+		if (_meshEntity == EntityHandle{} || _skinned)
 		{
 			return; // コリジョン表示は StaticMesh のみ(SkinnedMesh の cooked にコリジョンは無い)
 		}
@@ -298,10 +298,10 @@ namespace zen
 		{
 			return;
 		}
-		// コンポーネントの参照は id のみ(ShowMesh が SetAssetId で張る)で Get() は常に null。
+		// コンポーネントの参照は id のみ(ShowMesh が SetResourceId で張る)で Get() は常に null。
 		// 描画と同じく ResourceManager から解決する(未ロード中は何も描かない)。
 		const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(
-			AssetId{ meshComponent->Mesh().AssetId() }, LoadPolicy::SelfOnly) };
+			ResourceId{ meshComponent->Mesh().GetResourceId() }, LoadPolicy::SelfOnly) };
 		if (!mesh)
 		{
 			return;

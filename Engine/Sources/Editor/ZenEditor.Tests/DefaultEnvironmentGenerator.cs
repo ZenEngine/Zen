@@ -65,7 +65,7 @@ namespace ZenEditor.Tests
 
             Assert.True(AssetFile.TryReadHeader(cookedPath, out AssetFileHeader header));
             Assert.Equal(DefaultEnvironmentId, header.AssetId);
-            Assert.Equal(0x43584554u, header.AssetTypeId); // 'TEXC'
+            Assert.Equal(AssetTypeId.Hash("Zen.TextureCube"), header.AssetTypeId); // 'TEXC'
         }
     }
 }

@@ -21,8 +21,8 @@ namespace ZenEditor.UITests
     /// </summary>
     public class AssetReferenceRowDropTests
     {
-        private const uint MaterialWireId = 0x4D41544Cu; // 'MATL'
-        private const uint TextureWireId = 0x32584554u;  // 'TEX2'
+        private static readonly AssetTypeId MaterialWireId = AssetTypeId.Hash("Zen.Material"); // 'MATL'
+        private static readonly AssetTypeId TextureWireId = AssetTypeId.Hash("Zen.Texture2D");  // 'TEX2'
 
         private sealed class FakeAssetRegistry : IAssetRegistry
         {
@@ -42,10 +42,10 @@ namespace ZenEditor.UITests
 
         private sealed class MaterialSlotHolder
         {
-            public AssetId<MaterialAsset> Material { get; set; }
+            public HardAssetId<MaterialAsset> Material { get; set; }
         }
 
-        private static DataObject Payload(params (AssetId Id, uint TypeId)[] assets)
+        private static DataObject Payload(params (AssetId Id, AssetTypeId TypeId)[] assets)
         {
             var data = new DataObject();
             data.Set(AssetDragPayload.Format, AssetDragPayload.Encode(assets));

@@ -1,6 +1,7 @@
 using System.IO;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
@@ -15,17 +16,17 @@ namespace ZenEditor.Mesh
     /// </summary>
     internal sealed class MeshSceneSpawner : ISceneAssetSpawner
     {
-        private static readonly uint StaticMeshTypeId = AssetTypeKey.Of(typeof(StaticMeshAsset));
-        private static readonly uint SkinnedMeshTypeId = AssetTypeKey.Of(typeof(SkinnedMeshAsset));
+        private static readonly AssetTypeId StaticMeshTypeId = AssetTypeId.Of(typeof(StaticMeshAsset));
+        private static readonly AssetTypeId SkinnedMeshTypeId = AssetTypeId.Of(typeof(SkinnedMeshAsset));
 
         private readonly ISceneService _scene;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly EntityFactory _factory;
         private readonly IAssetRegistry _registry;
         private readonly ILogService _log;
 
         public MeshSceneSpawner(
-            ISceneService scene, IUndoService undo, EntityFactory factory, IAssetRegistry registry, ILogService log)
+            ISceneService scene, IUndoRedo undo, EntityFactory factory, IAssetRegistry registry, ILogService log)
         {
             _scene = scene;
             _undo = undo;
@@ -34,10 +35,10 @@ namespace ZenEditor.Mesh
             _log = log;
         }
 
-        public bool CanSpawn(uint assetTypeId) =>
+        public bool CanSpawn(AssetTypeId assetTypeId) =>
             assetTypeId == StaticMeshTypeId || assetTypeId == SkinnedMeshTypeId;
 
-        public Entity? Spawn(AssetId asset, uint assetTypeId, EntityId parent, int index, SpawnPlacement? placement = null)
+        public Entity? Spawn(AssetId asset, AssetTypeId assetTypeId, EntityId parent, int index, SpawnPlacement? placement = null)
         {
             if (!CanSpawn(assetTypeId) || _scene.ActiveDocument is not { } document)
             {
@@ -84,10 +85,18 @@ namespace ZenEditor.Mesh
                     : (skinned ? "SkinnedMesh" : "StaticMesh"),
                 TypeLabel = meshTypeName,
             };
+            // 当たり判定は明示の MeshCollider(Collision.md D4/§4-3)。StaticMesh 配置は
+            // Transform + StaticMesh + MeshCollider{AssetDefault} を 1 アクションで置く(操作回数は変わらない)。
+            ComponentInstance? collider = skinned ? null : _factory.CreateComponent("MeshColliderComponent");
             transform.Id = document.AllocateComponentId();
             meshComponent.Id = document.AllocateComponentId();
             entity.AddComponent(transform);
             entity.AddComponent(meshComponent);
+            if (collider is not null)
+            {
+                collider.Id = document.AllocateComponentId();
+                entity.AddComponent(collider);
+            }
             if (animation is not null)
             {
                 animation.Id = document.AllocateComponentId();

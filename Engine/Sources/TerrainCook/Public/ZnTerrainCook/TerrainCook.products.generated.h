@@ -14,13 +14,13 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::TerrainNodeRecord> final
 	{
-		static constexpr uint32_t kVersion{ 0x21E219B4u };
-		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kVersion{ 0xA3F0CF6Cu };
+		static constexpr uint32_t kSize{ 88u };
 		static constexpr uint32_t kTypeKey{ 0x5D66D34Eu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::TerrainProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0xFB041044u };
+		static constexpr uint32_t kVersion{ 0x477C24BCu };
 		static constexpr uint32_t kSize{ 64u };
 		static constexpr uint32_t kTypeKey{ 0x06B66CD6u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};

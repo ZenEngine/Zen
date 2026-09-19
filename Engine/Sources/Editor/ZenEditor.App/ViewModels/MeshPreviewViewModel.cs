@@ -13,6 +13,7 @@ using ZenEditor.App.Viewport;
 using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Ipc;
@@ -37,7 +38,7 @@ namespace ZenEditor.App.ViewModels
         private readonly IAssetManager _assets;
         private readonly IAssetRegistry _registry;
         private readonly IContentMount _mount;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly IClipboardService _clipboard;
         private readonly IPropertyEditorRegistry _propertyEditors; // アセットピッカー(検索付き)等の共有編集子
         private readonly IConfigService _config;                     // 環境表示設定(PreviewEnvironmentSettings)の永続化
@@ -88,7 +89,7 @@ namespace ZenEditor.App.ViewModels
         public MeshPreviewViewModel(RuntimeChannel channel,
             ZenEditor.RuntimePreview.IPreviewCommands previewCommands,
             IAssetManager assets, IAssetRegistry registry, IContentMount mount,
-            IUndoService undo, IClipboardService clipboard, IPropertyEditorRegistry propertyEditors,
+            IUndoRedo undo, IClipboardService clipboard, IPropertyEditorRegistry propertyEditors,
             IConfigService config, ZenEditor.RuntimePreview.AssetPreviewService preview)
         {
             _propertyEditors = propertyEditors;
@@ -517,7 +518,7 @@ namespace ZenEditor.App.ViewModels
         {
             AssetId = assetId; // ロード可否に依らず Browse(コンテンツブラウザ表示)は効かせる
             AssetHandle<StaticMeshAsset> handle =
-                await _assets.LoadAssetAsync(new AssetId<StaticMeshAsset>(assetId));
+                await _assets.LoadAssetAsync<StaticMeshAsset>(assetId);
             if (!_assets.TryGet(handle, out StaticMeshAsset asset))
             {
                 _asset = null;
@@ -546,7 +547,7 @@ namespace ZenEditor.App.ViewModels
             // MaterialSlots 詳細(TextureAssetEditorWindow と同じ構成)。NativeTarget = write-through。
             ConfigSchema schema = ConfigReflector.BuildSchema(typeof(StaticMeshAsset));
             // 共有編集子レジストリを渡す(渡さないと空レジストリにフォールバックし、
-            // AssetId<T> がアセットピッカー(検索付き)にならず素の文字列編集になる)。
+            // 型付き参照がアセットピッカー(検索付き)にならず素の文字列編集になる)。
             var details = new DetailPanelViewModel(_undo, schema.Registry, new SelectionService(), _clipboard,
                 editors: _propertyEditors);
             details.SetObject(schema.Root, new NativeTarget(asset));
@@ -570,7 +571,7 @@ namespace ZenEditor.App.ViewModels
         private async Task<bool> TryLoadSkinnedAsync(AssetId assetId)
         {
             AssetHandle<SkinnedMeshAsset> handle =
-                await _assets.LoadAssetAsync(new AssetId<SkinnedMeshAsset>(assetId));
+                await _assets.LoadAssetAsync<SkinnedMeshAsset>(assetId);
             if (!_assets.TryGet(handle, out SkinnedMeshAsset skinned))
             {
                 return false;

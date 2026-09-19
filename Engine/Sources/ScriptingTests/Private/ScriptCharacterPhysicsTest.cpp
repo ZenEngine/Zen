@@ -1,5 +1,5 @@
 #include <cstdint>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -41,7 +41,7 @@ namespace zen::test
 
 		// 床(静的箱。上面 y=0)。
 		{
-			const EntityId floor{ world.CreateEntity("floor") };
+			const EntityHandle floor{ world.CreateEntity("floor") };
 			Entity* const entity{ world.GetEntity(floor) };
 			auto* const transform{ new TransformComponent{} };
 			transform->SetLocalTransform(Vector3f{ 0.0f, -0.5f, 0.0f },
@@ -53,7 +53,7 @@ namespace zen::test
 			world.NotifyEntityReady(floor);
 		}
 		// キャラクター(既定カプセル: radius 0.3 / halfHeight 0.6 → 接地時の中心 y=0.9)。
-		const EntityId player{ world.CreateEntity("char-player") };
+		const EntityHandle player{ world.CreateEntity("char-player") };
 		{
 			Entity* const entity{ world.GetEntity(player) };
 			auto* const transform{ new TransformComponent{} };
@@ -70,7 +70,7 @@ namespace zen::test
 
 		{
 			const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
-			const EntityId reporter{ world.CreateEntity("char-reporter") };
+			const EntityHandle reporter{ world.CreateEntity("char-reporter") };
 			world.GetEntity(reporter)->AddComponent(new TransformComponent{});
 			sink->OnScriptAttached(reporter, StringView{ kProbeType }, {});
 

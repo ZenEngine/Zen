@@ -39,6 +39,13 @@ namespace zen
 
 		[[nodiscard]] bool IsPlaying() const noexcept { return _playing; }
 
+		/**
+		* 実行/編集モードへの遷移要求(console `play`/`stop` と同じ pending 経路=次の FrameBegin で適用)。
+		* 合成ルートが起動オプション(--play)や実行側 client の Stop 要求(Escape)をここへ結ぶ。
+		*/
+		void RequestPlay();
+		void RequestStop();
+
 	private:
 		void ApplyPending();        // FrameBegin: console 由来の pending 遷移を適用(描画中に触らない)
 		void SetPlaying(bool play); // 実際の遷移(EngineLoop へ結線したハンドラを叩く)

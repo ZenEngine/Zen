@@ -7,6 +7,7 @@
 #include "GridTopology.h"
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Logging/Log.h>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
@@ -15,6 +16,8 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogTerrainRender, Info, All);
+		// ノードテクスチャは編集セッション(TerrainEditSession)が CS で上書き・読み戻すので UAV/CopySource も持つ。
+		constexpr rhi::TextureUsage kTerrainNodeTextureUsage{ rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::CopySource };
 
 	}
 
@@ -26,6 +29,8 @@ namespace zen
 			return nullptr;
 		}
 		auto resource{ std::make_unique<TerrainRenderResource>() };
+		static std::atomic<uint64_t> s_nextSerial{ 1 };
+		resource->_serial = s_nextSerial.fetch_add(1, std::memory_order_relaxed);
 		resource->_rootCount = view.rootCount;
 		resource->_lodCount = view.lodCount;
 		resource->_sectorsX = view.sectorsX;
@@ -111,6 +116,7 @@ namespace zen
 		const float sectorSize{ view.sampleSpacing * kTerrainRenderQuadsPerNode };
 		constexpr size_t kSamples{ static_cast<size_t>(kTerrainRenderSamplesPerNode) * kTerrainRenderSamplesPerNode };
 		resource->_nodes.reserve(view.nodes.size());
+		std::vector<TerrainWorldDataRowGpu> worldDataRows(view.nodes.size());
 		for (size_t i = 0; i < view.nodes.size(); ++i)
 		{
 			const TerrainNodeDesc& desc{ view.nodes[i] };
@@ -126,7 +132,7 @@ namespace zen
 				const TextureRenderResource tex{ TextureRenderResource::Create(device, uploads,
 					kTerrainRenderSamplesPerNode, kTerrainRenderSamplesPerNode, rhi::TextureFormat::R16_Unorm,
 					Span<const std::byte>{ reinterpret_cast<const std::byte*>(desc.heights.data()), kSamples * 2 },
-					false, u8"TerrainHeight") };
+					false, u8"TerrainHeight", 1, kTerrainNodeTextureUsage) };
 				node.height = tex.Texture();
 				node.heightSrv = tex.SrvIndex();
 			}
@@ -135,9 +141,48 @@ namespace zen
 				const TextureRenderResource tex{ TextureRenderResource::Create(device, uploads,
 					kTerrainRenderSamplesPerNode, kTerrainRenderSamplesPerNode, rhi::TextureFormat::R8_Unorm,
 					Span<const std::byte>{ reinterpret_cast<const std::byte*>(desc.materialIds.data()), kSamples },
-					false, u8"TerrainMaterialId") };
+					false, u8"TerrainMaterialId", 1, kTerrainNodeTextureUsage) };
 				node.materialId = tex.Texture();
 				node.materialIdSrv = tex.SrvIndex();
+			}
+			// WorldData 派生層(ProceduralLandscape.md §4。整数 R8 をそのまま常駐 = 配置/地表合成が同じ値を読む)。
+			if (desc.slope.size() >= kSamples)
+			{
+				const TextureRenderResource tex{ TextureRenderResource::Create(device, uploads,
+					kTerrainRenderSamplesPerNode, kTerrainRenderSamplesPerNode, rhi::TextureFormat::R8_Unorm,
+					Span<const std::byte>{ reinterpret_cast<const std::byte*>(desc.slope.data()), kSamples },
+					false, u8"TerrainWorldDataSlope", 1, kTerrainNodeTextureUsage) };
+				node.slope = tex.Texture();
+				node.slopeSrv = tex.SrvIndex();
+			}
+			if (desc.curvature.size() >= kSamples)
+			{
+				const TextureRenderResource tex{ TextureRenderResource::Create(device, uploads,
+					kTerrainRenderSamplesPerNode, kTerrainRenderSamplesPerNode, rhi::TextureFormat::R8_Unorm,
+					Span<const std::byte>{ reinterpret_cast<const std::byte*>(desc.curvature.data()), kSamples },
+					false, u8"TerrainWorldDataCurvature", 1, kTerrainNodeTextureUsage) };
+				node.curvature = tex.Texture();
+				node.curvatureSrv = tex.SrvIndex();
+			}
+			// 追加層(Flow/Occlusion/距離場/占有/ペイント/バイオーム)= 同じ R8 常駐。無い層は SRV 無効のまま。
+			for (uint32_t k = 0; k < kTerrainRenderWorldDataExtraCount; ++k)
+			{
+				if (desc.worldDataExtra[k].size() < kSamples) continue;
+				const TextureRenderResource tex{ TextureRenderResource::Create(device, uploads,
+					kTerrainRenderSamplesPerNode, kTerrainRenderSamplesPerNode, rhi::TextureFormat::R8_Unorm,
+					Span<const std::byte>{ reinterpret_cast<const std::byte*>(desc.worldDataExtra[k].data()), kSamples },
+					false, u8"TerrainWorldDataLayer", 1, kTerrainNodeTextureUsage) };
+				node.worldDataExtra[k] = tex.Texture();
+				node.worldDataExtraSrv[k] = tex.SrvIndex();
+			}
+			TerrainWorldDataRowGpu& row{ worldDataRows[i] };
+			row.srv[0] = node.heightSrv;
+			row.srv[1] = node.slopeSrv;
+			row.srv[2] = node.curvatureSrv;
+			row.srv[3] = node.materialIdSrv;
+			for (uint32_t k = 0; k < kTerrainRenderWorldDataExtraCount; ++k)
+			{
+				row.srv[kTerrainRenderWorldDataExtraFirstSlot + k] = node.worldDataExtraSrv[k];
 			}
 			const float nodeSize{ sectorSize * static_cast<float>(1u << desc.lod) };
 			TerrainNodeParamsGpu params{};
@@ -164,6 +209,29 @@ namespace zen
 			}
 			resource->_nodes.push_back(node);
 		}
+		// ---- WorldData テーブル(ノード数 × 64B raw SRV)+ 参照定数 ----
+		{
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = worldDataRows.size() * sizeof(TerrainWorldDataRowGpu);
+			desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
+			desc.memory = rhi::MemoryAccess::GpuOnly;
+			desc.debugName = u8"TerrainWorldDataTable";
+			resource->_worldDataTable = device.CreateBuffer(desc);
+			uploads.UploadBuffer(resource->_worldDataTable, 0, Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(worldDataRows.data()), desc.sizeInBytes });
+			TerrainWorldDataGpu& wd{ resource->_worldData };
+			wd.tableSrv = device.GetSrvIndex(resource->_worldDataTable);
+			wd.sectorsX = view.sectorsX;
+			wd.sectorsZ = view.sectorsZ;
+			wd.lodCount = view.lodCount;
+			wd.originX = view.originX;
+			wd.originZ = view.originZ;
+			wd.sectorSizeMeters = sectorSize;
+			wd.sampleSpacing = view.sampleSpacing;
+			wd.heightOffset = view.originY + view.heightOffset;
+			wd.heightScale = view.heightScale;
+			wd.nodeCount = static_cast<uint32_t>(worldDataRows.size());
+		}
 		ZEN_LOG(LogTerrainRender, Info, u8"Terrain GPU 実体を生成: nodes={Nodes} sectors={SX}x{SZ} lods={Lods} layers={Layers}",
 			static_cast<uint32_t>(resource->_nodes.size()), view.sectorsX, view.sectorsZ, view.lodCount, resource->_layerCount);
 		return resource;
@@ -175,6 +243,12 @@ namespace zen
 		{
 			if (node.height.IsValid()) device.DestroyTexture(node.height);
 			if (node.materialId.IsValid()) device.DestroyTexture(node.materialId);
+			if (node.slope.IsValid()) device.DestroyTexture(node.slope);
+			if (node.curvature.IsValid()) device.DestroyTexture(node.curvature);
+			for (rhi::TextureHandle& extra : node.worldDataExtra)
+			{
+				if (extra.IsValid()) device.DestroyTexture(extra);
+			}
 			node = {};
 		}
 		_nodes.clear();
@@ -183,6 +257,12 @@ namespace zen
 			topology.Destroy(device);
 		}
 		_topology.clear();
+		if (_worldDataTable.IsValid())
+		{
+			device.DestroyBuffer(_worldDataTable);
+			_worldDataTable = {};
+			_worldData = {};
+		}
 		if (_surfaceTable.IsValid())
 		{
 			device.DestroyBuffer(_surfaceTable);

@@ -5,6 +5,7 @@ using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 
 namespace ZenEditor.Tests
 {
@@ -53,7 +54,7 @@ namespace ZenEditor.Tests
             var sessions = new AssetSessionRegistry();
             var assets = new AssetManager(new AssetSerializer(new AssetTypeRegistry()), db, mount, db, sessions);
             var tools = new FakeTools();
-            return (new SceneService(assets, new UndoService(), sessions, tools: tools), sessions, tools);
+            return (new SceneService(assets, new UndoRedoHistory(), sessions, tools: tools), sessions, tools);
         }
 
         [Fact]

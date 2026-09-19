@@ -4,6 +4,7 @@ using System.ComponentModel;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.UI;
@@ -55,7 +56,7 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty] public partial string Subtitle { get; set; } = string.Empty;
 
         public SettingsWindowViewModel(IReadOnlyList<Type> pageTypes, IConfigService config,
-            IUndoService? undo, IClipboardService? clipboard, IPropertyEditorRegistry editors)
+            IUndoRedo? undo, IClipboardService? clipboard, IPropertyEditorRegistry editors)
         {
             var pages = new List<SettingsPageViewModel>();
             foreach (Type type in pageTypes)
@@ -66,7 +67,7 @@ namespace ZenEditor.App.ViewModels
                 // 空の選択サービスを渡してデモ表示パスを避け、設定インスタンスを直接編集する。
                 // VM は session 固有の registry と隔離した選択を持つ別インスタンス(共有 singleton ではない)。
                 // 共有の編集子レジストリ(アセットピッカー等)を必ず渡す。省略すると DetailPanelViewModel が
-                // 空のレジストリを黙って使い、AssetId<T> 等が素の編集子へ落ちる(設定画面だけ見た目が違う事故)。
+                // 空のレジストリを黙って使い、型付き参照等が素の編集子へ落ちる(設定画面だけ見た目が違う事故)。
                 var vm = new DetailPanelViewModel(undo, session.Schema.Registry, new SelectionService(), clipboard,
                     editors: editors);
                 vm.SetObject(session.Schema.Root, session.Target);

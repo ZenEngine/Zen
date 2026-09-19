@@ -77,7 +77,7 @@ namespace ZenEditor.Tests
         public async Task TryGetAsset_RoundTripsByPathAndId_ForAssetFile()
         {
             AssetId id = AssetId.New();
-            var header = new AssetFileHeader { AssetId = id, AssetTypeId = 7, SchemaVersion = 1 };
+            var header = new AssetFileHeader { AssetId = id, AssetTypeId = new AssetTypeId(7), SchemaVersion = 1 };
             AssetFile.Save(Path.Combine(_root, "scene.znasset"), header, ReadOnlySpan<byte>.Empty);
 
             ContentDatabase reg = await CreateScannedAsync();
@@ -85,7 +85,7 @@ namespace ZenEditor.Tests
             // path → record と id → record が往復し、メタ(id+型ID)が揃う。
             Assert.True(reg.TryGetAsset("/TestRoot/scene.znasset", out AssetRecord byPath));
             Assert.Equal(id, byPath.AssetId);
-            Assert.Equal(7u, byPath.TypeId);
+            Assert.Equal(new AssetTypeId(7), byPath.TypeId);
 
             Assert.True(reg.TryGetAsset(id, out AssetRecord byId));
             Assert.Equal("/TestRoot/scene.znasset", byId.Path);
@@ -101,11 +101,11 @@ namespace ZenEditor.Tests
         {
             AssetId id = AssetId.New();
             AssetFile.Save(Path.Combine(_root, "tex.znasset"),
-                new AssetFileHeader { AssetId = id, AssetTypeId = 3, SchemaVersion = 1 }, ReadOnlySpan<byte>.Empty);
+                new AssetFileHeader { AssetId = id, AssetTypeId = new AssetTypeId(3), SchemaVersion = 1 }, ReadOnlySpan<byte>.Empty);
             ContentDatabase reg = await CreateScannedAsync();
 
             var all = reg.Enumerate().ToList();
-            Assert.Contains(all, r => r.AssetId == id && r.Path == "/TestRoot/tex.znasset" && r.TypeId == 3u);
+            Assert.Contains(all, r => r.AssetId == id && r.Path == "/TestRoot/tex.znasset" && r.TypeId == new AssetTypeId(3));
             // フォルダや AssetId を持たないファイル(.txt)は含まれない。
             Assert.DoesNotContain(all, r => r.Path is "/TestRoot" or "/TestRoot/Sub");
             Assert.DoesNotContain(all, r => r.Path.EndsWith("a.txt", StringComparison.Ordinal));

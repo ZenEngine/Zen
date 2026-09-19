@@ -31,6 +31,10 @@ namespace zen
 		builder.Phase(RenderPhase::AfterPostProcess, 0).Branches(RenderBranchMask::DebugView)
 			.Requires<GBufferProduct>().Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<MeshletCullProduct>()
 			.Requires<LightInputsProduct>().Requires<DrawListsProduct>().Optional<SsaoProduct>()
+			// シェーディング内訳ビュー(ViewMode 21-29)が見る中間結果。どれも「その段が走っていれば読む」
+			// だけで、読まないモードでは上流パスが参照カウントでカリングされる(コストゼロ)。
+			.Optional<VelocityProduct>().Optional<SsrProduct>().Optional<SssDiffuseProduct>()
+			.Optional<FogVolumeProduct>().Optional<ClusterGridProduct>()
 			.Produces<FinalColorProduct>().RequiresCapability<IOutputServices>();
 	}
 
@@ -104,6 +108,29 @@ namespace zen
 				inputs.shadeTableOffset = scene->GetRayTracingScene().ShadeTableOffsetBytes();
 			}
 			inputs.ambientShSrv = skyIrradianceShSrv;
+			// シェーディング内訳ビュー(20-28)の入力。不在 = その段が走っていない(シェーダがマゼンタで明示)。
+			inputs.velocity = OptionalProduct<VelocityProduct>(ctx);
+			inputs.ssr = OptionalProduct<SsrProduct>(ctx);
+			inputs.sssDiffuse = OptionalProduct<SssDiffuseProduct>(ctx);
+			{
+				const FogVolumeProduct::Type fogVolume{ OptionalProduct<FogVolumeProduct>(ctx) };
+				inputs.fogVolumeSrv = fogVolume.integratedSrv;
+				inputs.fogMaxDistance = fogVolume.maxDistance;
+			}
+			{
+				const ClusteredLightGrid clusterGrid{ OptionalProduct<ClusterGridProduct>(ctx) };
+				if (clusterGrid.valid)
+				{
+					inputs.clusterLightCount = clusterGrid.lightCountBuffer;
+					inputs.clusterGrid.gridX = clusterGrid.gridX;
+					inputs.clusterGrid.gridY = clusterGrid.gridY;
+					inputs.clusterGrid.gridZ = clusterGrid.gridZ;
+					inputs.clusterGrid.tileSizePx = clusterGrid.tileSizePx;
+					inputs.clusterGrid.maxLightsPerCluster = clusterGrid.maxLightsPerCluster;
+					inputs.clusterGrid.zNear = clusterGrid.zNear;
+					inputs.clusterGrid.zFar = clusterGrid.zFar;
+				}
+			}
 			// Hi-Z モード(12)は深度ピラミッドを SPD で生成して可視化する。他モードでは生成しない
 			//(= コストゼロ)。r.Hzb.Mip で表示レベルを選ぶ。
 			if (debugViewValue == static_cast<int32_t>(DebugViewMode::Hzb))
@@ -137,12 +164,28 @@ namespace zen
 			if (meshletScene != nullptr && meshletScene->InstanceCount() > 0)
 			{
 				inputs.meshletInstancesSrv = meshletScene->InstancesSrv();
+				// アセット同定ビュー(29-32): スロットテーブル(paramOffset / bucketIndex)とバケット別
+				// マテリアル情報。どちらも MeshletScene 所有の永続データで、描画は 1 バイトも読まない。
+				inputs.meshletSlotsSrv = meshletScene->SlotsSrv();
+				const Span<const uint32_t> bucketInfo{ meshletScene->BucketMaterialInfo() };
+				inputs.bucketMaterialInfo = bucketInfo.empty() ? nullptr : bucketInfo.data();
+				inputs.bucketCount = static_cast<uint32_t>(bucketInfo.size());
+			}
+			// TexelDensity のテクスチャ実寸読み(既定レイアウトのバケットのみ)。そのモードのときだけ
+			// 追跡ハンドルを取る(他モードで graph へ無用な import を足さない)。scene が無い
+			// プレビュー/サムネイル view では無効のまま = 参照辺長で代用する。
+			if (debugViewValue == static_cast<int32_t>(DebugViewMode::TexelDensity) && scene != nullptr)
+			{
+				inputs.materials = scene->GetMaterialSystem().GraphRef(graph);
 			}
 			// 露出を掛けて表示するモード(HDR シーンカラー / アンビエント SH)は通常描画と同じ露出解決を使う
 			// (自動露出ならヒストグラム+適応パスを積んで状態バッファを読む。他モードでは積まない = コストゼロ)。
 			float manualExposure{ 1.0f };
-			if (debugViewValue == static_cast<int32_t>(DebugViewMode::SceneColorHdr)
-				|| debugViewValue == static_cast<int32_t>(DebugViewMode::AmbientSh))
+			const DebugViewMode debugMode{ static_cast<DebugViewMode>(debugViewValue) };
+			if (debugMode == DebugViewMode::SceneColorHdr || debugMode == DebugViewMode::AmbientSh
+				|| debugMode == DebugViewMode::Luminance || debugMode == DebugViewMode::NumericCheck
+				|| debugMode == DebugViewMode::Ssr || debugMode == DebugViewMode::VolumetricFog
+				|| debugMode == DebugViewMode::SssDiffuse)
 			{
 				const IOutputServices::ExposureResolution exposure{ output->ResolveExposure(ctx, sceneColor) };
 				inputs.autoExposureState = exposure.autoState;

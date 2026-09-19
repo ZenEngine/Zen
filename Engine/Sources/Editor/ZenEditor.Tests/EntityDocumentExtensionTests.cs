@@ -6,6 +6,7 @@ using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
@@ -86,7 +87,7 @@ namespace ZenEditor.Tests
             });
 
             var extension = new FakeExtension();
-            var doc = new EntityDocument(asset, new UndoService(), new[] { extension });
+            var doc = new EntityDocument(asset, new UndoRedoHistory(), new[] { extension });
 
             // ① seed は永続ツリーだけを見て先に走る → 派生 id は永続 id(7)の上から採られる。
             Assert.Equal(new[] { new EntityId(8), new EntityId(9) }, extension.DerivedIds);
@@ -111,7 +112,7 @@ namespace ZenEditor.Tests
             });
 
             var extension = new FakeExtension();
-            var doc = new EntityDocument(asset, new UndoService(), new[] { extension });
+            var doc = new EntityDocument(asset, new UndoRedoHistory(), new[] { extension });
             Assert.Equal(2, asset.Entities.Count); // 永続 1 + 派生 1
 
             // 派生エンティティを編集する(= インスタンスの上書きに相当)。
@@ -149,7 +150,7 @@ namespace ZenEditor.Tests
             // 拡張ゼロなら Extensions は既定(空)のまま = payload に現れず、往復でバイトが変わらない。
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(first, typeof(LevelAsset));
             LevelPersistence.Hydrate(loaded, factory);
-            var doc = new EntityDocument(loaded, new UndoService());
+            var doc = new EntityDocument(loaded, new UndoRedoHistory());
             doc.Session.PrepareForSave();
             byte[] second = new FieldTaggedSerializer().SerializeRuntime(loaded);
 

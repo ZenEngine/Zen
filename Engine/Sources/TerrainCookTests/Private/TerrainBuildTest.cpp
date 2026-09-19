@@ -131,7 +131,7 @@ namespace
 
 		const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(reinterpret_cast<const char8_t*>(path.u8string().c_str())) };
 		ASSERT_TRUE(header.has_value());
-		EXPECT_EQ(header->assetTypeId, kTerrainAssetTypeId);
+		EXPECT_EQ(header->assetTypeId, AssetTypeIds::kTerrain);
 		EXPECT_TRUE(header->isProduct);
 		ASSERT_EQ(header->bulkChunks.size(), 2u);
 		ProductStorage storage{};

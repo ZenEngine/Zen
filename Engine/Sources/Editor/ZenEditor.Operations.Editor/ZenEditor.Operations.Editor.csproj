@@ -24,4 +24,8 @@
     <ProjectReference Include="..\ZenEditor.Operations.JsonRpc\ZenEditor.Operations.JsonRpc.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
 </Project>

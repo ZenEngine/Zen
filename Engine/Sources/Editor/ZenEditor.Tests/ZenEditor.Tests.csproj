@@ -21,6 +21,7 @@
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
     <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />
     <ProjectReference Include="..\ZenEditor.Operations.Hosting\ZenEditor.Operations.Hosting.csproj" />
     <ProjectReference Include="..\ZenEditor.CLI\ZenEditor.CLI.csproj" />
@@ -32,6 +33,8 @@
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
     <ProjectReference Include="..\ZenEditor.Terrain\ZenEditor.Terrain.csproj" />
+    <ProjectReference Include="..\ZenEditor.Placement\ZenEditor.Placement.csproj" />
+    <ProjectReference Include="..\ZenEditor.PlacementEditor\ZenEditor.PlacementEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
     <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
     <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
@@ -45,11 +48,13 @@
     <ProjectReference Include="..\ZenEditor.DataTable\ZenEditor.DataTable.csproj" />
     <ProjectReference Include="..\ZenEditor.DataTableEditor\ZenEditor.DataTableEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
+    <ProjectReference Include="..\ZenEditor.Input\ZenEditor.Input.csproj" />
     <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialInstanceEditor\ZenEditor.MaterialInstanceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />
     <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />
+    <ProjectReference Include="..\ZenEditor.WorldPartition\ZenEditor.WorldPartition.csproj" />
     <!-- PakExplorer の形式リーダ/ライタ round-trip。 -->
     <ProjectReference Include="..\ZenEditor.PakExplorer\ZenEditor.PakExplorer.csproj" />
   </ItemGroup>

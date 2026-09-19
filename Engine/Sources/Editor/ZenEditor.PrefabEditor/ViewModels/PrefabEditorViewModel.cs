@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.UI;
 using ZenEditor.DetailPanel.ViewModels;
@@ -23,7 +24,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
     ///
     /// 編集は Core の <see cref="EntityDocument"/>(唯一の編集入口)を通す —— id 採番・索引・Undo・
     /// 変更通知はレベルと**同一の機構**。Prefab のためだけの編集経路は作らない。
-    /// 窓は自分の <see cref="IUndoService"/> を持つ(本体シーンの履歴と混ざらない)。
+    /// 窓は自分の <see cref="IUndoRedo"/> を持つ(本体シーンの履歴と混ざらない)。
     /// </summary>
     public sealed partial class PrefabEditorViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
     {
@@ -38,7 +39,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
         public PrefabEditorViewModel(
             Prefab.PrefabAsset asset,
             EntityFactory entities,
-            IUndoService undo,
+            IUndoRedo undo,
             IPropertyEditorRegistry editors,
             IAssetManager? assets = null,
             IClipboardService? clipboard = null,
@@ -144,7 +145,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
 
         public EntityDocument Document { get; }
 
-        public IUndoService Undo { get; }
+        public IUndoRedo Undo { get; }
 
         public TypeRegistry Registry => _entities.Registry;
 

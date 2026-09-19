@@ -28,7 +28,7 @@ struct ObjectRef final { AssetId asset{}; uint32_t subId{ 0 }; };   // パッケ
 |---|---|---|---|
 | `AssetId` | identity | なし | wire / 索引キー / API 引数 |
 | `TResourcePtr<T>` | ロード済みインスタンスへの**ピン** | AddRef/Release | 消費側・Hard 参照フィールドの実体 |
-| `TSoftResourceRef<T>` | 未ロードでよい参照(中身 = AssetId) | なし | Soft 参照フィールド |
+| `TResourceId<T>` | 未ロードでよい参照(AssetId + 解決後のピン) | 解決後は AddRef/Release | Soft 参照フィールド |
 | `ResourceLoadRequestPtr` | **ロード操作**の監視/待機 | 生存中は結果をピン | プリロード/レベルロードの呼び出し側 |
 
 原則:
@@ -37,20 +37,67 @@ struct ObjectRef final { AssetId asset{}; uint32_t subId{ 0 }; };   // パッケ
   エディタ/索引の関心で、ランタイム API の表面から消す。
 - `TResourcePtr` はロード状態を持たない — 状態はレジストリ行(§2)が持つ。
 
+**消費側への 3 つの約束**(下の実装を何度作り替えても不変。常駐方針は必ず変わるので、
+変わらないものをここに固定する):
+
+1. **Ready = 完全に使える**。半完成のリソースを消費側へ見せない(§3 `TryGet` が
+   PayloadReady を返さないのはこの帰結)。
+2. **ハンドルを持っている間は使えたまま**。保持している消費側の足元から実体が消えない。
+3. **満たしようのないコンテンツはビルド時に落ちる**。実行時に黙って縮退させない
+   (hard 依存の循環など → cook で検出して落とす)。
+
 ### 参照フィールドは「型が RefKind を決める」(schema 連携)
 
 ```cpp
 ZNPROPERTY(Field = 3)
-TResourcePtr<ResTexture> _albedo;        // → ImportMap kind=Hard(依存合流の対象)
+TResourcePtr<ResTexture> _albedo;      // → ImportMap kind=Hard(依存合流の対象)
 
 ZNPROPERTY(Field = 4)
-TSoftResourceRef<ResSound> _footstep;    // → kind=Soft(親の Ready を妨げない)
-
-// TStreamingRef<T> は型のみ予約(residency manager 導入時に実装)
+TResourceId<ResSound> _footstep;  // → kind=Soft(親の Ready を妨げない)
 ```
 
 アノテーションで RefKind を別指定しない — 型 = 意味で、読み手に嘘をつかない。
 Dependency Visitor(生成)がフィールド型から ImportMap を機械生成する(手動申告は存在しない)。
+
+C++ のフィールドは storage そのものなので、所有を型の外へ隠せない(生ポインタではピンできず、
+ImportMap の kind も決まらず、`Reload` の世代 detach も効かない)。C# 側は実体を native スロットへ
+押し込めるため、同じ概念がより素直な形で露出する(§3 の C# 節)。
+
+#### hard / soft が決めるのは「自動ロード」だけ — ピンは両方する
+
+この 2 つは独立した性質で、**混ぜない**:
+
+| | 自動ロード(= ImportMap kind) | ピン |
+|---|---|---|
+| `TResourcePtr<T>` | される。親の Ready 閉包に入る | する |
+| `TResourceId<T>` | されない。`LoadAsync` を明示発行する | **解決後はする** |
+
+soft がピンしないと、明示ロードして使い始めた後も誰もそれを生かしていないことになり、上の約束 2 を破る。
+今は正本が参照ゼロでもアンロードされないため顔を出さないが、**退避/ストリーミングを入れた瞬間に
+ダングリングになる**。
+
+#### ピンしてよいのは、寿命がアセットグラフの外で決まるものだけ
+
+参照カウントの循環を作らせないための規則:
+
+- **コンポーネントのフィールド → ピンする**。寿命はエンティティ/World が決める。アセット側から
+  コンポーネントインスタンスを指す辺は存在しないので、輪が閉じない。
+- **リソース内部のフィールド → ピンしない**(identity のみ)。ここがアセット → アセットのグラフで、
+  **循環しうる唯一の場所**。
+
+判定基準は「破棄されるか」ではなく「**破棄を妨げられうるか**」。
+
+#### 循環は cook で落とす
+
+Ready の定義が「hard 閉包が全部 Ready」という**完成**の述語なので、循環グラフの上では定義不能
+(`pendingHardDeps` が 0 にならない)。これは約束 1 を取った代償であって、実行時に辺を切って縮退
+させるのは間違い。**cook が hard 依存グラフの循環を検出して落とす**(約束 3)。エラーは循環している
+経路を列挙し、**soft にして切れ**と処方まで示すこと。
+
+> prefab が prefab を hard 参照する構成(互いを召喚し合う 2 体の敵)は、デザイナーが普通に作れて
+> しまう。壊れた使い方ではないので、検出とメッセージが必須。
+
+(`TStreamingRef<T>` の予約は破棄。residency manager が付いたピン = `TResourceId<T>` そのもの。)
 
 ---
 
@@ -195,16 +242,49 @@ bulk へのアクセスは Span を毎回引く(生ポインタを保持しな�
 
 ### C#(ZenManaged)
 
+**型名は C++ と揃える**(同じ概念を境界の両側で別名にしない)。`ResPrefab` は C++ のリソース型名そのまま。
+
 ```csharp
-public readonly record struct ZAssetId(ulong Low, ulong High);
-public readonly struct ZAssetRef<T>          // wire = AssetId。TSoftResourceRef の managed 対応
+[ZnProperty] public ResPrefab Boss;               // hard: 自動ロード・閉包に入る・ロード済み保証
+[ZnProperty] public ResourceId<ResPrefab> Wave; // soft: 明示ロード・閉包に入らない
+
+public readonly struct ResourceId<T> where T : IResourceType
 {
-    public ZAssetId Id { get; }
-    public bool IsValid { get; }
+    public bool IsValid { get; }          // 参照が設定されているか(≠ ロード済み)
+    public ResourceState GetState();
     public ZLoadRequest LoadAsync();
+    public bool TryGet(out T resource);   // ロード済みなら取り出す
 }
 // ZLoadRequest: IsComplete / HasFailures / OnCompleted(Action) — request の薄いミラー
 ```
+
+**hard が無印なのは、意味論が非対称だから**。hard は常に値があり(閉包に入っている)、soft は無いかも
+しれない(= optional)。optional の側だけに印を付ける。ただし hard でも**未割り当てのフィールドは空** —
+これはオーサリングの誤りで、soft の「まだロードされていない」という正常な実行時状態とは区別する。
+
+#### ピンを持つのは値ではなく**フィールドスロット**
+
+C# には決定的破棄が無いので、値のコピー/破棄で参照カウントを維持できない。そこで:
+
+- C# 側の struct は `{low, high}` の自明な値のまま。**ローカルにコピーしても何もピンしない**
+- ピンを持つのは `[ZnProperty]` フィールドの**スロット**(実体は native 側の `TResourcePtr`)。
+  取得も解放もエンジンが行う — スクリプトは寿命コードを 1 行も書かない
+- 既存の専用経路(`ComponentGetResourceRef` / `ComponentSetResourceRef` = 「所有ハンドルのため
+  生バイト書き込み禁止」)がそのまま使える。新しい機構ではない
+- soft は未ロードでも成立するので、スロットは **Ready 昇格時に遅れてピンを取る**
+  (`ResourceManager` の ready リスナが通知点)
+
+明示的な `Dispose` / `Release` をスクリプトに要求しない — 書き忘れと二重解放が必ず起きるため。
+フィールドに入っていない動的な参照(実行時に id が決まる)だけは明示ピンが要るが、必要になってから足す。
+
+なお C# の `ResPrefab` は借用参照ではない。**所有はスロットが持っている**(C++ の `TResourcePtr<T>` に
+相当する重さがあり、見た目が軽いのは実体を native 側へ隠せているからにすぎない)。
+
+#### ミラーは生成する(手で写さない)
+
+`ResourceKind`(= C++ `Res*::kTypeId` の写し)を手書きで保つのは「二つ目の真実」で、`PrefabCooker` が
+立てている原則(「cooked の意味論の真実は C++ の TypeInfo ただ 1 つ」)に反する。登録済みリソース型から
+生成する。
 
 ---
 
@@ -290,7 +370,7 @@ tests / C# interop)を一括で載せ替え → 旧 API を削除**、を 1 マ�
 ```
 N3a  行状態機械 + Load/TryGet/LoadSync/AddProcedural(依存 fan-out は現行 Imports=全 Hard で駆動)
 N3b  Reload(binder の再結線経路を新 API へ)
-N3c  RefKind 対応(ImportMap 導入後: Soft 除外・TSoftResourceRef)
+N3c  RefKind 対応(ImportMap 導入後: Soft 除外・TResourceId)
 N3d  EvictCpuBulk / EnsureCpuBulk(ResTexture → ResStaticMesh)
 N3e  C# ZAssetId / ZAssetRef / ZLoadRequest
 ```

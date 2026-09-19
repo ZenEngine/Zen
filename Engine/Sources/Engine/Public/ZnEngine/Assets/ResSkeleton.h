@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
+#include <ZnAsset/AssetTypeNames.h> // 正典型名(cooker と共有)
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <memory>
@@ -16,8 +16,7 @@ namespace zen
 	class ResSkeleton final : public Resource
 	{
 	public:
-		/** wire 型 ID('SKEL')。C# `[AssetType(0x4C454B53u)]` と一致。 */
-		static constexpr uint32_t kTypeId{ kSkeletonAssetTypeId };
+		ZN_ASSET_TYPE(AssetTypeNames::kSkeleton);
 
 		ZNENGINE_API ResSkeleton();
 		ZNENGINE_API ~ResSkeleton() override;
@@ -26,7 +25,6 @@ namespace zen
 		ResSkeleton(const ResSkeleton&) = delete;
 		ResSkeleton& operator=(const ResSkeleton&) = delete;
 
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 

@@ -1,5 +1,5 @@
 #include <ZnCore/Math/Quaternion.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <cstdint>
 #include <gtest/gtest.h>
 
@@ -39,7 +39,7 @@ namespace zen::test
 			return root / L"Samples" / L"Sandbox" / L"Binaries" / L"Managed" / L"Game.dll";
 		}
 
-		[[nodiscard]] Quaternion RotationOf(World& world, EntityId id)
+		[[nodiscard]] Quaternion RotationOf(World& world, EntityHandle id)
 		{
 			return world.GetEntity(id)->FindComponentByType<TransformComponent>()->GetLocalRotation();
 		}
@@ -81,7 +81,7 @@ namespace zen::test
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 		ASSERT_TRUE(sink->IsScriptType(StringView{ u8"Game.Rotator" }));
 
-		const EntityId id{ world.CreateEntity("rotator") };
+		const EntityHandle id{ world.CreateEntity("rotator") };
 		world.GetEntity(id)->AddComponent(new TransformComponent());
 		sink->OnScriptAttached(id, StringView{ u8"Game.Rotator" }, {});
 

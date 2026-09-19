@@ -3,7 +3,10 @@
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding / MeshHandle
 #include <ZnRenderer/TextureRenderResource.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnRenderer/TerrainRenderResource.h> // TerrainWorldDataGpu(接地の高さ場 = 地形 WorldData)
 #include <ZnRenderer/MeshletSceneTypes.h>
+#include <ZnPlacementCook/PlacementProduct.h> // PlacedInstanceProduct(焼き込み配置の 16B レコード)
+#include <ZnRenderer/PlacementViabilityGpu.h>  // PlacementInstrGpu(Runtime tier の viability 命令列)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
@@ -31,6 +34,20 @@ namespace zen
 	/** 1 視線方向のタイル(画素)。アトラスは (N·tile)²。 */
 	inline constexpr uint32_t kFoliageImpostorTileSize{ 128 };
 
+	/** 焼き込み配置のセクタ表(32B。CS が Load4 で読む)。 */
+	struct FoliagePlacedSectorGpu final
+	{
+		float baseX{ 0.0f };  // sectorX × sectorSize
+		float baseZ{ 0.0f };
+		float minY{ 0.0f };
+		float rangeY{ 0.0f };
+		uint32_t firstInstance{ 0 };
+		uint32_t count{ 0 };
+		uint32_t pad0{ 0 };
+		uint32_t pad1{ 0 };
+	};
+	static_assert(sizeof(FoliagePlacedSectorGpu) == 32);
+
 	/** 散布 1 件の宣言(Foliage.md M7 第 2 版 = GPU 生成)。結線層(FoliageScatterRenderBinder)が作る。 */
 	struct FoliageScatterDesc final
 	{
@@ -48,14 +65,11 @@ namespace zen
 		uint32_t maxInstances{ 4096 };
 		uint32_t pickingId{ 0 };
 		/**
-		* 高さ場(R32F 正方格子・行優先 size×size)。空 = 平面(center.y)。穴は FLT_MAX。
-		* テクセル (i,j) の中心ワールド座標 = (heightOriginX + i·heightTexelSize, heightOriginZ + j·heightTexelSize)。
+		* 接地の高さ場 = 地形の WorldData(ProceduralLandscape.md §4 L0。全ノード常駐の R16 を CS が直接引く。
+		* 旧来の R32F 焼き込みは廃止)。origin/heightOffset は entity の平行移動込みで結線層が詰める。
+		* IsValid()=false なら平面(center.y)。
 		*/
-		std::vector<float> heights{};
-		uint32_t heightSize{ 0 };
-		float heightOriginX{ 0.0f };
-		float heightOriginZ{ 0.0f };
-		float heightTexelSize{ 1.0f };
+		TerrainWorldDataGpu worldData{};
 		/** 距離フェード: cullDistance(m。0 = 無し)を超えたら置かず、その内側 fadeWidth でディザフェード。 */
 		float cullDistance{ 0.0f };
 		float fadeWidth{ 10.0f };
@@ -80,6 +94,35 @@ namespace zen
 		* そのまま置く(セル index = 要素 index)。距離フェードと風スケールは同じ規則で掛かる。
 		*/
 		std::vector<float> instanceData{};
+		/**
+		* 焼き込み配置(ProceduralLandscape.md §6.4/§6.6): 16B レコード列(1 セル = 1 レコード)+ セクタ表 +
+		* レコード → セクタ index。非空なら instanceData より優先。位置 = placedOrigin + セクタ基準 + 量子化位置、
+		* 回転 = smallest-three 四元数、スケール = f16。CPU に行列は作らない(CS がレコードから復元して直書き)。
+		*/
+		std::vector<PlacedInstanceProduct> placedRecords{};
+		std::vector<FoliagePlacedSectorGpu> placedSectors{};
+		std::vector<uint32_t> placedSectorIndex{};
+		Vector3f placedOrigin{ 0.0f, 0.0f, 0.0f }; // 地形原点 + entity 平行移動
+		float placedSectorSize{ 128.0f };
+		/**
+		* 実行時生成(ProceduralLandscape.md §7 Runtime tier): viability 命令列(GPU バックエンド ZnShaders.Placement.Viability)で
+		* セルの採用を決める。非空なら hash 生成の格子(cellSize = footprint)に viability を掛ける:
+		* 採用 = hash < acceptProbability × viability。種は [speciesLo, speciesHi) の hash 区間で選ぶ(1 範囲 = 1 種)。
+		*/
+		std::vector<PlacementInstrGpu> viabilityProgram{};
+		std::vector<int32_t> viabilityCurvePoints{};
+		int32_t heightOffsetFixed{ 0 };     // Height u16 → m(Q16.16。cook の offset/scale。entity の平行移動は含めない = 地形原点基準)
+		int32_t heightScaleFixed{ 65536 };
+		float footprintCellSize{ 4.0f };    // 格子セル(m)= 128 / 2^footprintLog2
+		float acceptProbability{ 1.0f };    // density × セル面積 / 100
+		float speciesLo{ 0.0f };            // 種選択の hash 区間
+		float speciesHi{ 1.0f };
+		float alignToNormal{ 0.0f };        // 0..1(法線整列)
+		float slopeLimitTan{ 0.0f };        // 0 = 制限なし
+		float sizeByViabilityMin{ 1.0f };
+		float sizeByViabilityMax{ 1.0f };
+		uint32_t biomeId{ 0xFFu };          // 0xFF = どのバイオームでも
+		bool useOccupancy{ true };          // Occupancy 層(焼き個体)がある場所には置かない
 	};
 
 	struct FoliageScatterHandle final
@@ -115,8 +158,26 @@ namespace zen
 
 		/** 散布を登録し、MeshletScene にスロット範囲を予約する。desc.mesh は非所有(呼び側が寿命を保証)。 */
 		[[nodiscard]] FoliageScatterHandle Acquire(MeshletScene& scene, const FoliageScatterDesc& desc);
+		/**
+		* 既存の散布を desc で**その場更新**する(スロット範囲・元バッファを取り直さない)。結線層の Sync は entity の
+		* transform 変化やプロパティ微調整でも毎回呼ばれるため、Release → Acquire を繰り返さないための入口。
+		* 成立条件 = 範囲の形が変わらないこと: 同じメッシュ(GPU 実体)・同じスロット結線・同じ pickingId・同じ生成モードと
+		* セル数・インポスタ有無が一致、かつ元データ(instanceData / placed* / viability*)の内容が一致。
+		* 成立すれば中心・placedOrigin・WorldData・フェード/風/インポスタ距離などの毎フレーム定数を差し替えて true
+		* (生成 CS は毎フレーム全セルを書き直す契約なので、次フレームから新しい値で並ぶ)。不成立は何もせず false
+		* = 呼び側が Release → Acquire する。
+		* sourceUnchanged=true は「元データ列は前回と同一」と呼び側が保証する(desc の元データ列は読まない・比較しない)。
+		*/
+		[[nodiscard]] bool TryUpdateInPlace(FoliageScatterHandle handle, const FoliageScatterDesc& desc, bool sourceUnchanged);
 		void Release(MeshletScene& scene, FoliageScatterHandle handle);
 		void ReleaseAll(MeshletScene& scene);
+
+		/**
+		* 地形の GPU 実体が retire される直前に呼ぶ(RenderResourceBridge の retire 通知)。WorldData テーブル tableSrv を参照している
+		* 範囲の WorldData を無効(地形なし)に落とす。binder の再同期(新世代の Ready)までの数フレーム、解放済みの bindless 枠を
+		* 生成 CS に読ませないため。範囲そのものは残す(再同期で TryUpdateInPlace / 再取得される)。
+		*/
+		void InvalidateWorldData(uint32_t tableSrv);
 
 		/** 選択(アウトライン用)。pickingId 単位。 */
 		void SetSelected(FoliageScatterHandle handle, bool selected);
@@ -170,10 +231,21 @@ namespace zen
 			int32_t firstCellX{ 0 };
 			int32_t firstCellZ{ 0 };
 			float cellSize{ 1.0f };
-			FoliageScatterDesc desc{};      // heights/instanceData は GPU 化後に空にする
-			TextureRenderResource heightTexture{};
-			rhi::BufferHandle sourceBuffer{}; // ペイント植生の元バッファ(Upload 常駐)
+			FoliageScatterDesc desc{};      // instanceData は GPU 化後に空にする
+			rhi::BufferHandle sourceBuffer{}; // ペイント植生 / 焼き込み配置レコードの元バッファ(Upload 常駐)
 			uint32_t sourceSrv{ 0xFFFFFFFFu };
+			uint32_t sourceMode{ 0 };         // 0 = ハッシュ / 1 = ペイント / 2 = 焼き込み配置
+			rhi::BufferHandle placedSectorBuffer{};
+			rhi::BufferHandle placedIndexBuffer{};
+			uint32_t placedSectorSrv{ 0xFFFFFFFFu };
+			uint32_t placedIndexSrv{ 0xFFFFFFFFu };
+			rhi::BufferHandle programBuffer{};  // Runtime tier: 命令列(24B × n)
+			rhi::BufferHandle curveBuffer{};    // 曲線点(int32 × n)
+			uint32_t programSrv{ 0xFFFFFFFFu };
+			uint32_t curveSrv{ 0xFFFFFFFFu };
+			uint32_t programCount{ 0 };
+			uint32_t curveCount{ 0 };
+			uint32_t placedSectorCount{ 0 };  // 焼き込み配置のセクタ表の要素数(その場更新の元データ比較用)
 			uint32_t flagsExtra{ 0 };         // 風スケール(bit 16..31)
 			GpuInstanceRangeTemplate record{}; // メッシュ範囲のレコード欄(生成 CS の定数へ転写)
 			GpuInstanceRange range{};
@@ -184,6 +256,8 @@ namespace zen
 		};
 
 		void RebuildSelectedIds();
+		/** 散布が所有する元バッファ群(sourceBuffer / placed* / program / curve)を全て破棄する。 */
+		void DestroyScatterBuffers(Scatter& scatter);
 		[[nodiscard]] uint32_t AcquireAtlas(const StaticMeshRenderResource& mesh,
 			const std::vector<MeshMaterialBinding>& slots, const GpuInstanceRangeTemplate& meshRecord);
 		void ReleaseAtlas(uint32_t index);

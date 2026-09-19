@@ -1,5 +1,5 @@
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldClone.h>
 #include <gtest/gtest.h>
@@ -17,14 +17,14 @@ namespace zen::test
 {
 	namespace
 	{
-		bool Contains(const std::vector<EntityId>& list, const EntityId id)
+		bool Contains(const std::vector<EntityHandle>& list, const EntityHandle id)
 		{
 			return std::find(list.begin(), list.end(), id) != list.end();
 		}
 
 		void DrainChanges(World& world)
 		{
-			std::vector<EntityId> sink{};
+			std::vector<EntityHandle> sink{};
 			world.TakeChangedEntities(sink);
 			world.AdvanceChangeTick();
 		}
@@ -33,7 +33,7 @@ namespace zen::test
 	TEST(EntityVisibilityTest, DefaultsAreVisible)
 	{
 		World world{};
-		const EntityId id{ world.CreateEntity("e") };
+		const EntityHandle id{ world.CreateEntity("e") };
 		const Entity* entity{ world.GetEntity(id) };
 		EXPECT_TRUE(entity->IsVisible());
 		EXPECT_FALSE(entity->IsEditorHidden());
@@ -43,9 +43,9 @@ namespace zen::test
 	TEST(EntityVisibilityTest, HidingParentPropagatesToDescendantsAndMarksChanged)
 	{
 		World world{};
-		const EntityId parent{ world.CreateEntity("parent") };
-		const EntityId child{ world.CreateEntity("child") };
-		const EntityId grandchild{ world.CreateEntity("grandchild") };
+		const EntityHandle parent{ world.CreateEntity("parent") };
+		const EntityHandle child{ world.CreateEntity("child") };
+		const EntityHandle grandchild{ world.CreateEntity("grandchild") };
 		(void)world.SetParent(child, parent);
 		(void)world.SetParent(grandchild, child);
 		DrainChanges(world);
@@ -74,8 +74,8 @@ namespace zen::test
 	TEST(EntityVisibilityTest, ChildHiddenByItselfStaysHiddenWhenParentIsShown)
 	{
 		World world{};
-		const EntityId parent{ world.CreateEntity("parent") };
-		const EntityId child{ world.CreateEntity("child") };
+		const EntityHandle parent{ world.CreateEntity("parent") };
+		const EntityHandle child{ world.CreateEntity("child") };
 		(void)world.SetParent(child, parent);
 		world.SetVisible(child, false);
 		world.SetEditorHidden(parent, true);
@@ -89,10 +89,10 @@ namespace zen::test
 	TEST(EntityVisibilityTest, ReparentingIntoHiddenTreeRecomputes)
 	{
 		World world{};
-		const EntityId hidden{ world.CreateEntity("hidden") };
+		const EntityHandle hidden{ world.CreateEntity("hidden") };
 		world.SetEditorHidden(hidden, true);
-		const EntityId mover{ world.CreateEntity("mover") };
-		const EntityId moverChild{ world.CreateEntity("moverChild") };
+		const EntityHandle mover{ world.CreateEntity("mover") };
+		const EntityHandle moverChild{ world.CreateEntity("moverChild") };
 		(void)world.SetParent(moverChild, mover);
 		DrainChanges(world);
 
@@ -101,7 +101,7 @@ namespace zen::test
 		EXPECT_FALSE(world.GetEntity(moverChild)->IsVisibleInHierarchy());
 		EXPECT_TRUE(Contains(world.ChangedEntities(), moverChild));
 
-		(void)world.SetParent(mover, EntityId{}); // ルートへ脱出
+		(void)world.SetParent(mover, EntityHandle{}); // ルートへ脱出
 		EXPECT_TRUE(world.GetEntity(mover)->IsVisibleInHierarchy());
 		EXPECT_TRUE(world.GetEntity(moverChild)->IsVisibleInHierarchy());
 	}
@@ -109,31 +109,31 @@ namespace zen::test
 	TEST(EntityVisibilityTest, NoOpCallsDoNotMarkChanged)
 	{
 		World world{};
-		const EntityId id{ world.CreateEntity("e") };
+		const EntityHandle id{ world.CreateEntity("e") };
 		DrainChanges(world);
 		world.SetVisible(id, true);        // 既に true
 		world.SetEditorHidden(id, false);  // 既に false
 		EXPECT_TRUE(world.ChangedEntities().empty());
-		world.SetVisible(EntityId{}, false); // 無効 id は no-op
+		world.SetVisible(EntityHandle{}, false); // 無効 id は no-op
 		EXPECT_TRUE(world.ChangedEntities().empty());
 	}
 
 	TEST(EntityVisibilityTest, CloneKeepsVisibleAndDropsEditorHidden)
 	{
 		World src{};
-		const EntityId persistent{ src.CreateEntity("persistent") };
+		const EntityHandle persistent{ src.CreateEntity("persistent") };
 		src.SetVisible(persistent, false);
-		const EntityId temporary{ src.CreateEntity("temporary") };
+		const EntityHandle temporary{ src.CreateEntity("temporary") };
 		src.SetEditorHidden(temporary, true);
-		const EntityId child{ src.CreateEntity("child") };
+		const EntityHandle child{ src.CreateEntity("child") };
 		(void)src.SetParent(child, temporary);
 
 		World dst{};
-		const std::vector<EntityIdRemap> remap{ CloneWorld(src, dst) };
+		const std::vector<EntityHandleRemap> remap{ CloneWorld(src, dst) };
 		ASSERT_EQ(remap.size(), 3u);
-		const auto find = [&](const EntityId srcId)
+		const auto find = [&](const EntityHandle srcId)
 		{
-			for (const EntityIdRemap& entry : remap)
+			for (const EntityHandleRemap& entry : remap)
 			{
 				if (entry.src == srcId) { return dst.GetEntity(entry.dst); }
 			}

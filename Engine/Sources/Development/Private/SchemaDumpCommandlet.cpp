@@ -69,7 +69,9 @@ namespace zen
 			// アセット参照は参照先の wire 型 ID を出す(エディタが型制約=どのアセット型を選べるかに使う)。
 			if (type.kind == ReflectedKind::ResourceRef)
 			{
-				w.BeginField(u8"resourceTypeId"); w.WriteUInt64(type.resourceTypeId); w.EndField();
+				w.BeginField(u8"resourceTypeId"); w.WriteUInt64(type.resourceTypeId.value); w.EndField();
+				// 所有するか(= cook の RefKind。true=Hard / false=Soft)。型制約とは独立した性質。
+				w.BeginField(u8"ownsResource"); w.WriteBool(type.ownsResource); w.EndField();
 			}
 		}
 

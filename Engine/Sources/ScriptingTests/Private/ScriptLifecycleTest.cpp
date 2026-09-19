@@ -1,4 +1,4 @@
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnCore/Math/Vector3.h>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -43,9 +43,9 @@ namespace zen::test
 				}
 			}
 
-			[[nodiscard]] EntityId CreateTransformEntity(const char* name)
+			[[nodiscard]] EntityHandle CreateTransformEntity(const char* name)
 			{
-				const EntityId id{ _world.CreateEntity(name) };
+				const EntityHandle id{ _world.CreateEntity(name) };
 				_world.GetEntity(id)->AddComponent(new TransformComponent());
 				return id;
 			}
@@ -53,11 +53,11 @@ namespace zen::test
 			void TickUpdate(float dt) { _scheduler.Tick(TickGroup::Update, TickInfo{ dt, ++_frame }); }
 			void TickPreRender(float dt) { _scheduler.Tick(TickGroup::PreRender, TickInfo{ dt, _frame }); }
 
-			[[nodiscard]] Vector3f Position(EntityId id)
+			[[nodiscard]] Vector3f Position(EntityHandle id)
 			{
 				return _world.GetEntity(id)->FindComponentByType<TransformComponent>()->GetLocalTranslation();
 			}
-			[[nodiscard]] Vector3f Scale(EntityId id)
+			[[nodiscard]] Vector3f Scale(EntityHandle id)
 			{
 				return _world.GetEntity(id)->FindComponentByType<TransformComponent>()->GetLocalScale();
 			}
@@ -69,22 +69,22 @@ namespace zen::test
 			uint64_t _frame{ 0 };
 		};
 
-		[[nodiscard]] EntityId FindByName(World& world, std::string_view name)
+		[[nodiscard]] EntityHandle FindByName(World& world, std::string_view name)
 		{
-			for (const EntityId root : world.Roots())
+			for (const EntityHandle root : world.Roots())
 			{
 				if (const Entity* entity{ world.GetEntity(root) }; entity != nullptr && entity->GetName() == name)
 				{
 					return root;
 				}
 			}
-			return EntityId{};
+			return EntityHandle{};
 		}
 	}
 
 	TEST_F(ScriptLifecycleTest, FixedLateAndPlayModeTransitions)
 	{
-		const EntityId id{ CreateTransformEntity("probe") };
+		const EntityHandle id{ CreateTransformEntity("probe") };
 		_sink->OnScriptAttached(id, StringView{ u8"ZenManaged.SelfTest.LifecycleProbeScript" }, {});
 
 		// play(既定): dt=1/30 → fixed(1/60) が 2 回、update 1 回、PreRender で late 1 回。
@@ -111,7 +111,7 @@ namespace zen::test
 
 	TEST_F(ScriptLifecycleTest, OnSimulateRunsCancelsAndRestartsWithPlayMode)
 	{
-		const EntityId id{ CreateTransformEntity("simulate-probe") };
+		const EntityHandle id{ CreateTransformEntity("simulate-probe") };
 		_sink->OnScriptAttached(id, StringView{ u8"ZenManaged.SelfTest.SimulateProbeScript" }, {});
 		// attach(play 中)で OnSimulate が同期区間(最初の await まで)を走らせる。
 		EXPECT_FLOAT_EQ(Position(id).GetX(), 1.0f); // 起動 1 回
@@ -138,14 +138,14 @@ namespace zen::test
 
 	TEST_F(ScriptLifecycleTest, ScriptCanSpawnEntitiesAndAttachScripts)
 	{
-		const EntityId id{ CreateTransformEntity("world-api-probe") };
+		const EntityHandle id{ CreateTransformEntity("world-api-probe") };
 		_sink->OnScriptAttached(id, StringView{ u8"ZenManaged.SelfTest.WorldApiProbeScript" }, {});
 
 		TickUpdate(1.0f); // 初回 update で spawn+AddScript+Find の一巡
 		EXPECT_FLOAT_EQ(Position(id).GetX(), 1.0f); // managed 側の検証(spawn/AddScript/Find)が成立
 
-		const EntityId spawned{ FindByName(_world, "spawned-by-script") };
-		ASSERT_FALSE(spawned == EntityId{}); // C++ 側からも存在が見える(TransformComponent 既定装備)
+		const EntityHandle spawned{ FindByName(_world, "spawned-by-script") };
+		ASSERT_FALSE(spawned == EntityHandle{}); // C++ 側からも存在が見える(TransformComponent 既定装備)
 		ASSERT_NE(_world.GetEntity(spawned)->FindComponentByType<TransformComponent>(), nullptr);
 
 		// 取り付けられた SelfTestScript が動く(次の update で +X)。

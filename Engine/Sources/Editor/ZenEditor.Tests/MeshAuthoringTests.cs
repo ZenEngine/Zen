@@ -40,8 +40,8 @@ namespace ZenEditor.Tests
             Name = "house",
             Materials =
             {
-                new StaticMaterialSlot { ImportedName = "Wall", Material = new AssetId<Material.MaterialAsset>(wall) },
-                new StaticMaterialSlot { ImportedName = "Roof", Material = new AssetId<Material.MaterialAsset>(roof) },
+                new StaticMaterialSlot { ImportedName = "Wall", Material = new HardAssetId<Material.MaterialAsset>(wall) },
+                new StaticMaterialSlot { ImportedName = "Roof", Material = new HardAssetId<Material.MaterialAsset>(roof) },
             },
             ImportedMaterialSlotMap = { 0, 1 },
             Geometry = new AssetBulkData(FakeGeometry),
@@ -91,7 +91,7 @@ namespace ZenEditor.Tests
             var asset = new SkinnedMeshAsset
             {
                 Name = "chr",
-                Skeleton = new AssetId<SkeletonAsset>(skeleton),
+                Skeleton = new HardAssetId<SkeletonAsset>(skeleton),
                 Geometry = new AssetBulkData(FakeGeometry),
             };
             string path = Path.Combine(_root, "chr.znasset");
@@ -107,7 +107,7 @@ namespace ZenEditor.Tests
             slots.Select(s => new StaticMaterialSlot
             {
                 ImportedName = s.Name,
-                Material = new AssetId<Material.MaterialAsset>(s.Id),
+                Material = new HardAssetId<Material.MaterialAsset>(s.Id),
             }).ToList();
 
         [Fact]

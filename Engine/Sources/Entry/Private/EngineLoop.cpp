@@ -5,7 +5,9 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Misc/Path.h>  // PathOps::Combine(Game.dll 規約パス)
 #include <ZnCore/Misc/Paths.h>
+#include <ZnFileSystem/IFileProvider.h> // FileExists(Game.dll の既定解決)
 #include <ZnCore/Math/MathUtility.h> // Math::DegreesToRadians / RadiansToDegrees(正典)
 #include <ZnRhi/Rhi.h>
 #include <ZnUi/UiApplication.h>
@@ -14,6 +16,10 @@
 #include <ZnUi/UiSystem.h>
 #include <ZnInput/InputSystem.h>
 #include <ZnInput/Gamepad.h>
+#include <ZnInput/KeyboardMouseBridge.h>  // キーボード/マウス → フレームごとの変化(各プレイヤーへ配る)
+#include <ZnInput/PlayerInput.h>          // ローカルプレイヤー単位の評価器+マッピング+デバイス割り当て
+#include <ZnInput/PlayerInputRegistry.h>  // プレイヤー台帳(WorldInputAttachment が参照)
+#include <ZnEngine/Input/WorldInputAttachment.h> // per-world: PlayerInputComponent → コンテキスト積み降ろし
 #include <ZnUiCore/Widgets/UiOverlay.h>      // 既定 UI コンテンツ(viewport スロットの器)
 #include <ZnUiCore/Widgets/UiViewportSlot.h> // シーン viewport の合成先スロット(矩形の真実=UI layout)
 #include <ZnAppCore/Window.h> // PlatformBaseWindow::GetClientSize(UIビューポートサイズ)
@@ -39,11 +45,12 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h> // RegisterEngineComponentRenderBinders
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
+#include <ZnPhysicsIntegration/WorldQueryAttachment.h>
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
-#include <ZnEngine/GameCamera.h> // ResolveActiveCamera(アクティブ CameraComponent → CameraState)
-#include <ZnEngine/Entity/WorldClone.h> // CloneWorld(EditorWorld → GameWorld の深いコピー)
+#include <ZnEngine/GameViewportClient.h> // 実行側 client(アクティブ CameraComponent の視点+入力所有)
+#include <ZnEngine/Entity/PlayWorldSetup.h> // PopulatePlayWorld(サブシステム→複製の起動順の真実)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Strings/StringParse.h> // ParseFloatOr(camera.set 等のコンソール引数パースの正典)
 #include <cstddef>
@@ -67,9 +74,10 @@ namespace zen
 		// 現在の EngineLoop が注入した viewport client。camera.set/get はこれを介して姿勢を読み書きする。
 		IViewportClient* g_consoleViewportClient{ nullptr };
 
-		// ゲームカメラ(アクティブ CameraComponent)⇄ 自由カメラ の切替。console: camera.game。
-		// Tick がこれを見て、メインビューポートの CameraState 供給元を切り替える。
-		bool g_useGameCamera{ false };
+		// 実行中のメインビューポート所有者の切替要求(console: play.eject)。Tick が消費して PossessGameView を呼ぶ
+		// (描画中/コマンド実行中に client 差し替えをしない=pending パターン)。
+		enum class PossessRequest : uint8_t { None, Possess, Eject, Toggle };
+		PossessRequest g_possessRequest{ PossessRequest::None };
 		float g_cameraSpinYawRadPerSec{ 0.0f };   // camera.spin(検証用の連続回転)
 		float g_cameraSpinPitchRadPerSec{ 0.0f };
 		Vector3f g_cameraMoveWorldPerSec{ 0.0f, 0.0f, 0.0f }; // camera.spin の平行移動(ワールド軸, 単位/s)
@@ -131,15 +139,16 @@ namespace zen
 			}
 		};
 
-		// camera.game [0|1] — ゲームカメラ(アクティブ CameraComponent)⇄ 自由カメラ を切替(省略でトグル)。
-		zen::ConsoleCommand g_cmdCameraGame{
-			u8"camera.game",
-			u8"ゲームカメラ(アクティブ CameraComponent)⇄ 自由カメラ を切替。 camera.game [0|1](省略でトグル)",
+		// play.eject [0|1] — 実行中にメインビューポートの所有者を切り替える。1=eject(編集側の自由カメラ+
+		// 編集操作へ返す。実行は続く)、0=possess(実行側=ゲームカメラ+ゲーム入力へ戻す)。省略でトグル。
+		zen::ConsoleCommand g_cmdPlayEject{
+			u8"play.eject",
+			u8"実行中の視点/入力を編集側(1)⇄実行側(0)で切り替える。 play.eject [0|1](省略でトグル)",
 			[](Span<const StringView> args)
 			{
-				g_useGameCamera = args.size() >= 1 ? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !g_useGameCamera;
-				ZEN_LOG(LogEngineLoop, Info, u8"[camera.game] {State}",
-					g_useGameCamera ? u8"ON(ゲームカメラ)" : u8"OFF(自由カメラ)");
+				g_possessRequest = args.size() >= 1
+					? (ParseFloatOr(args[0], 1.0f) != 0.0f ? PossessRequest::Eject : PossessRequest::Possess)
+					: PossessRequest::Toggle;
 			}
 		};
 
@@ -179,6 +188,22 @@ namespace zen
 					return;
 				}
 				g_consoleViewportClient->RequestFrameSelected();
+			}
+		};
+
+		// scene.snaptofloor — 選択エンティティを床へスナップ(End キー)。経路は camera.frameselected と同じ
+		// (パネルにフォーカスがあるときエディタが送る。ビューポート内では client が OnKey で直接拾う)。
+		zen::ConsoleCommand g_cmdSceneSnapToFloor{
+			u8"scene.snaptofloor",
+			u8"選択エンティティを直下の床(地形/メッシュ上面)へスナップする(End)",
+			[](Span<const StringView>)
+			{
+				if (g_consoleViewportClient == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[scene.snaptofloor] ビューポート未初期化");
+					return;
+				}
+				g_consoleViewportClient->RequestSnapSelectionToFloor();
 			}
 		};
 
@@ -248,6 +273,73 @@ namespace zen
 			}
 		};
 
+		// viewport.show — メインビューポートの**描画機能**ショーフラグ(ポストプロセス等)。真実は
+		// per-view 設定(RenderViewSettings.showFlags)のみで、r.* の CVar とは AND で効く
+		// (CVar = エンジン全体のキルスイッチ / ここ = この viewport だけ切る)。
+		// エディタのツールバー「表示 ▾」がこのコマンドを送る(4 分割ペインは IPC の全量メッセージ)。
+		struct ShowFlagName final
+		{
+			StringView name;
+			ShowFlags flag;
+		};
+		constexpr ShowFlagName g_showFlagNames[]{
+			{ u8"postprocess", ShowFlags::PostProcessing },
+			{ u8"bloom", ShowFlags::Bloom },
+			{ u8"dof", ShowFlags::DepthOfField },
+			{ u8"motionblur", ShowFlags::MotionBlur },
+			{ u8"aa", ShowFlags::AntiAliasing },
+			{ u8"ssao", ShowFlags::Ssao },
+			{ u8"ssr", ShowFlags::Ssr },
+			{ u8"fog", ShowFlags::VolumetricFog },
+			{ u8"clouds", ShowFlags::VolumetricClouds },
+		};
+		zen::ConsoleCommand g_cmdViewportShow{
+			u8"viewport.show",
+			u8"メインビューポートの描画機能を切替(per-view。r.* CVar とは AND)。"
+			u8" viewport.show <name> [0|1](省略でトグル) / viewport.show all [0|1] / 引数なしで一覧。"
+			u8" name = postprocess(bloom/dof/motionblur の親) bloom dof motionblur aa ssao ssr fog clouds",
+			[](Span<const StringView> args)
+			{
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.show] ビューポート未初期化");
+					return;
+				}
+				ShowFlags& flags{ context->Settings().showFlags };
+				if (args.empty())
+				{
+					for (const ShowFlagName& entry : g_showFlagNames)
+					{
+						ZEN_LOG(LogEngineLoop, Info, u8"[viewport.show] {Name} = {State}",
+							entry.name, HasFlag(flags, entry.flag) ? u8"ON" : u8"OFF");
+					}
+					return;
+				}
+				if (args[0] == StringView{ u8"all" })
+				{
+					const bool on{ args.size() >= 2 ? (ParseFloatOr(args[1], 1.0f) != 0.0f) : true };
+					flags = on ? ShowFlags::All : ShowFlags::None;
+					ZEN_LOG(LogEngineLoop, Info, u8"[viewport.show] all = {State}", on ? u8"ON" : u8"OFF");
+					return;
+				}
+				for (const ShowFlagName& entry : g_showFlagNames)
+				{
+					if (args[0] == entry.name)
+					{
+						const bool on{ args.size() >= 2 ? (ParseFloatOr(args[1], 1.0f) != 0.0f)
+							: !HasFlag(flags, entry.flag) };
+						if (on) { flags |= entry.flag; } else { flags &= ~entry.flag; }
+						ZEN_LOG(LogEngineLoop, Info, u8"[viewport.show] {Name} = {State}",
+							entry.name, on ? u8"ON" : u8"OFF");
+						return;
+					}
+				}
+				ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.show] 未知のフラグ名 {Name}", args[0]);
+			}
+		};
+
 		// viewport.viewmode — メインビューポートの表示モード。真実は per-view 設定
 		// (RenderViewSettings.viewMode)ただ一つで、プレビュー窓(preview.viewmode)と同じ機構に乗る。
 		// バッファ可視化(旧グローバル CVar r.DebugView)も ViewMode へ統合済み — ここを変えても
@@ -258,7 +350,13 @@ namespace zen
 			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe 7=Depth 8=SSAO "
 			u8"9=SceneColorHDR 10=RTAlbedo 11=RTNormal 12=RTInstance(レイトレ検証) "
 			u8"13=AmbientSH(gi.bakevolume 前後比較) 14=Hi-Z 15=Meshlet(要 r.VisBuffer 1) "
-			u8"16=PipelineAttribution(経路色分け: 緑=VisBuffer/メッシュレット 赤=レガシー))。"
+			u8"16=PipelineAttribution(経路色分け: 緑=VisBuffer/メッシュレット 赤=レガシー) "
+			u8"17=TriangleDensity 18=ClusterLod 19=RasterClass 20=Overdraw(MPH) "
+			u8"21=ShadingModel 22=WorldPosition 23=Velocity 24=LightComplexity "
+			u8"25=Luminance(EV false color) 26=NumericCheck(NaN/Inf/負) 27=SSR "
+			u8"28=VolumetricFog 29=SssDiffuse "
+			u8"30=LightingOnly 31=DetailLighting 32=DirectOnly 33=IndirectOnly(ライティング内訳) "
+			u8"34=MaterialID 35=ObjectID 36=TexelDensity 37=ShaderComplexity(要 r.VisBuffer 1))。"
 			u8" viewport.viewmode <mode>",
 			[](Span<const StringView> args)
 			{
@@ -273,7 +371,7 @@ namespace zen
 					? static_cast<int32_t>(ParseFloatOr(args[0], 0.0f)) : 0 };
 				if (mode < 0 || mode >= static_cast<int32_t>(ViewMode::Count))
 				{
-					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewmode] 引数不正。 viewport.viewmode <0-16>");
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewmode] 引数不正。 viewport.viewmode <0-37>");
 					return;
 				}
 				context->Settings().viewMode = static_cast<ViewMode>(mode);
@@ -365,7 +463,12 @@ namespace zen
 		// physics/anim/script の書き戻しが参照する binding が生存する)。
 		world.Subsystems().Register<WorldRenderAttachment>(*_renderSystem, *_resourceManager);
 		world.Subsystems().Register<WorldPhysicsAttachment>(&_tickScheduler);
+		// ボディ無しの空間クエリ(床スナップ/配置/静的レイ)。物理の形状登録簿を共有するので physics の後に登録
+		// (破棄は逆順=query が先に死ぬ)。編集操作は結果を即座に使うのでメッシュ形状は同期構築(tasks=null)。
+		world.Subsystems().Register<WorldQueryAttachment>(nullptr);
 		world.Subsystems().Register<WorldAnimationAttachment>(&_tickScheduler, *_resourceManager);
+		// 入力: play 開始で PlayerInputComponent の InputMappingContext をローカルプレイヤーへ積む(Docs/Design/Input.md)。
+		world.Subsystems().Register<WorldInputAttachment>(_playerInputs.get(), _resourceManager.get());
 	}
 
 	void EngineLoop::InitializeWorldSubsystems(World& world)
@@ -384,6 +487,10 @@ namespace zen
 		// binder の PreRender flush(Tick 内)が変更リストを消費して同期する。
 		World* worldPtr{ &world };
 		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		// メッシュ形状(凸包/トライメッシュ)の構築をワーカーへ(Collision.md §3-3-a。null なら同期構築)。
+		physics.SetTaskSystem(_taskSystem.get());
+		// 焼き込み配置の衝突体(PlacedInstancesComponent)が product/型メッシュを Guid で観測するため。
+		physics.SetResourceManager(_resourceManager.get());
 		// 固定ステップの刻みを物理のアキュムレータ 1 本に統一する(スクリプト側の自前アキュムレータは止める)。
 		// 各固定ステップは「スクリプトの FixedStep → 物理ステップ」の順で必ず 1:1 に対になる。
 		// ScriptHost はプロセスに 1 つなので、アクティブでない世界(PIE 中の EditorWorld)からの
@@ -407,12 +514,17 @@ namespace zen
 		// EditorWorld を複製して GameWorld を作る(play が編集世界を汚さない)。以後 WorldContext.Active() は
 		// GameWorld を返し、Tick の描画/カメラ/skinned は自動でそちらを見る。
 		World& gameWorld{ _worldContext.CreateGameWorld() };
-		const std::vector<EntityIdRemap> remap{ CloneWorld(_worldContext.Editor(), gameWorld) };
+		// 起動順は PopulatePlayWorld が真実: サブシステム(登録+初期化)→ 複製。複製時の NotifyEntityReady が
+		// 物理/アニメ/入力の添付へ届く(逆順だと結線されず「絵は出るが動かない」になる=2026-09-14 の実害)。
 		// EditorWorld と同じ標準セット(sink は挟まない=scripts は下の interop 移送が担う)。
 		// dev の既定マテリアルは EditorWorld PreInit が global ResourceManager(固定 Guid)へ作成済み
 		// なので GameWorld で再作成しない(同一 Guid 二重 AddProcedural を避ける)。
-		RegisterWorldSubsystems(gameWorld);
-		InitializeWorldSubsystems(gameWorld);
+		const std::vector<EntityHandleRemap> remap{ PopulatePlayWorld(gameWorld, _worldContext.Editor(),
+			[this](World& world)
+			{
+				RegisterWorldSubsystems(world);
+				InitializeWorldSubsystems(world);
+			}) };
 		gameWorld.Subsystems().BeginPlay();
 		// スクリプト(item 2): editor world のインスタンスを複製の game world へ移送する(remap で写像)。
 		// subsystems 起動後に呼ぶ=移送インスタンスの OnAttach が transform 等を正しく読める。
@@ -420,7 +532,24 @@ namespace zen
 		{
 			_scriptHost->EnterPlay(gameWorld, remap);
 		}
-		g_useGameCamera = true; // play はゲームカメラ(アクティブ CameraComponent。無ければ自由カメラへフォールバック)
+		// メインビューポートの所有者を実行側 client へ交代する(視点=GameWorld のアクティブ CameraComponent、
+		// 入力=全消費。編集側 client は配送対象から外れ、ピック/削除/自由カメラ/パッドが実行中に動かない)。
+		if (!_gameViewportClient)
+		{
+			_gameViewportClient = std::make_unique<GameViewportClient>();
+			_gameViewportClient->SetViewport(_mainViewportId);
+			if (input::PlayerInput* mainPlayer{ GetPlayerInput(0) })
+			{
+				_gameViewportClient->BindInput(mainPlayer->System());
+			}
+		}
+		_gameViewportClient->SetWorld(&gameWorld);
+		if (_viewportClient)
+		{
+			// CameraComponent が無いレベルでも編集時の視点から続けて見える(カメラが現れ次第そちらへ)。
+			_gameViewportClient->SetFallbackCamera(_viewportClient->Camera());
+		}
+		PossessGameView(true);
 		ZEN_LOG(LogEngineLoop, Info, u8"[play] GameWorld を生成して実行モードへ遷移");
 	}
 
@@ -436,14 +565,76 @@ namespace zen
 		{
 			_scriptHost->ExitPlay();
 		}
+		// 所有者を編集側へ戻し、実行側 client から GameWorld の参照を外す(World 破棄より前)。
+		PossessGameView(false);
+		if (_gameViewportClient)
+		{
+			_gameViewportClient->SetWorld(nullptr);
+		}
 		if (World* gameWorld{ _worldContext.Game() })
 		{
 			gameWorld->Subsystems().EndPlay();
 			gameWorld->Subsystems().Deinitialize(); // render/physics/anim を逆順破棄(device より先=ここで安全)
 		}
 		_worldContext.DestroyGameWorld(); // Active は EditorWorld へ戻る
-		g_useGameCamera = false;
 		ZEN_LOG(LogEngineLoop, Info, u8"[stop] GameWorld を破棄して編集モードへ遷移");
+	}
+
+	void EngineLoop::PossessGameView(const bool possess)
+	{
+		if (possess == _gameViewPossessed)
+		{
+			return;
+		}
+		if (possess && (!_gameViewportClient || !_worldContext.IsPlaying()))
+		{
+			ZEN_LOG(LogEngineLoop, Warning, u8"[play.eject] 実行モードではないため possess できません");
+			return;
+		}
+		IViewportClient* const from{ possess ? _viewportClient.get() : static_cast<IViewportClient*>(_gameViewportClient.get()) };
+		IViewportClient* const to{ possess ? static_cast<IViewportClient*>(_gameViewportClient.get()) : _viewportClient.get() };
+		// 外れる側を先に非アクティブ化(押下状態/マッピングコンテキストを落とす)→ リストで同じ位置に交代 →
+		// 入る側をアクティブ化して、メインビューポートの視点供給元を入る側の CameraState へ向ける。
+		if (from)
+		{
+			from->SetInputActive(false);
+		}
+		_clientList.Replace(from, to);
+		_clientList.SetFocus(_mainViewportId);
+		if (to)
+		{
+			to->SetInputActive(true);
+			if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
+			{
+				mainContext->SetCamera(&to->Camera());
+			}
+		}
+		// ゲーム側のマッピングコンテキスト(Input.json の activeByDefault)は実行側が所有者の間だけ積む。
+		// 降ろすときは C# が名前で積んだ状態依存のものも含めて全部降ろす(編集側へ漏らさない)。
+		// メインビューポート=プレイヤー 0。追加ペインをプレイヤー化したときは、そのペインの所有者交代で
+		// 対応する番号を積み降ろしする。
+		if (input::PlayerInput* mainPlayer{ GetPlayerInput(0) })
+		{
+			if (possess) { mainPlayer->Mappings().ActivateDefaults(); } else { mainPlayer->Mappings().DeactivateAll(); }
+		}
+		_gameViewPossessed = possess;
+		ZEN_LOG(LogEngineLoop, Info, u8"[play] メインビューポートの所有者: {Owner}",
+			possess ? u8"実行側(ゲームカメラ+ゲーム入力)" : u8"編集側(自由カメラ+編集操作)");
+	}
+
+	input::PlayerInput* EngineLoop::GetPlayerInput(const int32_t index) noexcept
+	{
+		return _playerInputs ? _playerInputs->Get(index) : nullptr;
+	}
+
+	int32_t EngineLoop::GetPlayerInputCount() const noexcept
+	{
+		return _playerInputs ? _playerInputs->Count() : 0;
+	}
+
+	int32_t EngineLoop::AddPlayerInput(const input::PlayerInputDesc& desc)
+	{
+		return _playerInputs ? _playerInputs->Add(desc) : -1;
 	}
 
 
@@ -455,6 +646,11 @@ namespace zen
 		_taskSystem = std::make_unique<TaskSystem>(TaskSystemDesc{ .debugName = u8"Zen" });
 		_taskSystem->RegisterNamedThread(TaskExecutionTarget::GameThread);
 		_tickScheduler.SetTaskSystem(_taskSystem.get());
+
+		// ローカルプレイヤー台帳(per-world の WorldInputAttachment が参照するため、World のサブシステム登録より前に作る)。
+		// プレイヤー 0 = メインビューポート(キーボード/マウス+物理パッド 0)。分割画面は AddPlayerInput で増やす。
+		_playerInputs = std::make_unique<input::PlayerInputRegistry>();
+		(void)_playerInputs->Add(input::PlayerInputDesc{ .keyboardMouse = true, .gamepadMask = 0x01 });
 
 		// Rhiの初期化を行う。GPUプロファイラのバックエンドは起動引数から決めてDeviceDescで渡す。
 		// 生成は合成ルート(ここ)、所有は RenderSystem(「device 寿命で1個」を所有で構造化)。
@@ -503,6 +699,17 @@ namespace zen
 			if (const std::optional<StringView> scripts{ CommandLine::Get().GetOptionValue(u8"scripts") })
 			{
 				scriptDesc.gameAssemblyPath.assign(scripts->GetData(), scripts->Len());
+			}
+			else
+			{
+				// 未指定なら規約パス <Project>/Binaries/Managed/Game.dll(エディタが --scripts に渡すものと同じ)。
+				// スタンドアロン(--project --level)で cooked レベルのスクリプトを動かすための既定。無ければ従来どおり未ロード。
+				const Path candidate{ PathOps::Combine(
+					PathOps::Combine(PathOps::Combine(Paths::ProjectDirectory(), u8"Binaries"), u8"Managed"), u8"Game.dll") };
+				if (IFileProvider::GetPhysicalProvider().FileExists(candidate))
+				{
+					scriptDesc.gameAssemblyPath.assign(candidate.GetData(), candidate.Len());
+				}
 			}
 			// --waitManagedDebugger[=秒]: 起動直後に managed デバッガの attach を待つ
 			// (起動シーケンスへブレークを張る用。値省略は 60 秒)。
@@ -625,42 +832,76 @@ namespace zen
 		// アクション入力ハブ。パッドのポーリングはここの 1 箇所(Tick 冒頭)だけで、消費側は
 		// アクションを読むだけ。調停はマッピングコンテキストの priority+consume(UI フォーカス中は
 		// UiNav が奪い、それ以外はエディタカメラへ流れる)= Unity のアクションマップ切替と同型。
-		_inputSystem = std::make_unique<input::InputSystem>();
 		_gamepadDevice = input::CreateDefaultGamepadDevice();
-		_uiSystem->SetInputSystem(_inputSystem.get());
+		// キーボード/マウスもパッドと同じく供給元にする(状態記録のみ・イベント非消費。各プレイヤーへ配る)。
+		// 配送順は下(ImGui → ゲーム UI → スクリプト状態 → ここ → viewport client)=UI が消費した入力は届かない。
+		_keyboardMouseBridge = std::make_unique<input::KeyboardMouseBridge>();
+		input::InputSystem& mainInput{ GetPlayerInput(0)->System() };
+		_uiSystem->SetInputSystem(&mainInput);
 		if (_viewportClient)
 		{
-			_viewportClient->BindInput(*_inputSystem);
+			_viewportClient->BindInput(mainInput);
 		}
 
 		// C# スクリプトへのアクション入力(FrameContext 経由=毎フレーム 1 回のスナップショット)。
 		// InputSystem::Tick は Update 位相より前に走るため、スクリプトは同フレームの値を見る。
 		if (_scriptHost)
 		{
+			// 全プレイヤーのアクション状態を 1 つのバッファへ(player 欄で区別。C# は (player, nameHash) で引く)。
 			_scriptHost->SetActionSnapshotProvider(
 				[](void* user, ScriptHost::ScriptActionState* out, const int32_t capacity) -> int32_t
 				{
-					const auto* actionInput = static_cast<const input::InputSystem*>(user);
-					input::InputActionSnapshot buffer[128];
-					const int32_t count = actionInput->SnapshotActions(
-						buffer, std::min<int32_t>(capacity, static_cast<int32_t>(std::size(buffer))));
-					for (int32_t index = 0; index < count; ++index)
+					auto* const loop{ static_cast<EngineLoop*>(user) };
+					int32_t written{ 0 };
+					for (int32_t playerIndex{ 0 }; playerIndex < loop->GetPlayerInputCount() && written < capacity; ++playerIndex)
 					{
-						out[index] = ScriptHost::ScriptActionState{
-							.nameHash = buffer[index].nameHash,
-							.x = buffer[index].value.x,
-							.y = buffer[index].value.y,
-							.z = buffer[index].value.z,
-							.event = static_cast<uint8_t>(buffer[index].event),
-							.active = buffer[index].active ? uint8_t{ 1 } : uint8_t{ 0 },
-							.padding = 0,
-						};
+						const input::PlayerInput* player{ loop->GetPlayerInput(playerIndex) };
+						input::InputActionSnapshot buffer[128];
+						const int32_t count = player->System().SnapshotActions(
+							buffer, std::min<int32_t>(capacity - written, static_cast<int32_t>(std::size(buffer))));
+						for (int32_t index = 0; index < count; ++index)
+						{
+							out[written++] = ScriptHost::ScriptActionState{
+								.nameHash = buffer[index].nameHash,
+								.x = buffer[index].value.x,
+								.y = buffer[index].value.y,
+								.z = buffer[index].value.z,
+								.event = static_cast<uint8_t>(buffer[index].event),
+								.active = buffer[index].active ? uint8_t{ 1 } : uint8_t{ 0 },
+								.player = static_cast<uint8_t>(playerIndex),
+								.padding = 0,
+							};
+						}
 					}
-					return count;
+					return written;
 				},
-				_inputSystem.get());
+				this);
+			// C# Input.SetContextActive(name|asset, active, player) → そのプレイヤーの InputMappingSet。
+			// 不明なプレイヤー/名前/id は 0(false)。
+			_scriptHost->SetInputContextHandler(
+				[](void* user, const int32_t playerIndex, const char* nameUtf8, const int32_t active) -> int32_t
+				{
+					auto* const loop{ static_cast<EngineLoop*>(user) };
+					input::PlayerInput* const player{ loop->GetPlayerInput(playerIndex) };
+					return player != nullptr
+							&& player->Mappings().SetContextActive(StringView{ reinterpret_cast<const char8_t*>(nameUtf8) }, active != 0)
+						? 1 : 0;
+				},
+				this);
+			_scriptHost->SetInputContextByIdHandler(
+				[](void* user, const int32_t playerIndex, const uint64_t guidLow, const uint64_t guidHigh, const int32_t active) -> int32_t
+				{
+					auto* const loop{ static_cast<EngineLoop*>(user) };
+					input::PlayerInput* const player{ loop->GetPlayerInput(playerIndex) };
+					return player != nullptr && player->Mappings().SetContextActive(Guid{ guidLow, guidHigh }, active != 0) ? 1 : 0;
+				},
+				this);
 		}
 
+		if (_keyboardMouseBridge)
+		{
+			UiApplication::GetInstance()->AddInputListener(_keyboardMouseBridge.get());
+		}
 		UiApplication::GetInstance()->AddInputListener(&_clientList);
 
 		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
@@ -803,13 +1044,28 @@ namespace zen
 
 		// アクション入力の評価(パッドポーリング→アクション状態更新)。フレームで 1 回だけ。
 		// UI 配送(nav アクション消費)とカメラ更新(_clientList.Update)より前に置く。
-		if (_inputSystem)
 		{
+			// 物理デバイスの状態はここで 1 回だけ採り、各プレイヤーが自分の割り当て分を流し込んで評価する。
+			input::GamepadState pads[8]{};
 			if (_gamepadDevice)
 			{
-				_inputSystem->PollGamepadDevice(*_gamepadDevice);
+				for (uint8_t deviceIndex{ 0 }; deviceIndex < static_cast<uint8_t>(std::size(pads)); ++deviceIndex)
+				{
+					const bool connected{ _gamepadDevice->Poll(deviceIndex, pads[deviceIndex]) };
+					pads[deviceIndex].connected = connected && pads[deviceIndex].connected;
+				}
 			}
-			_inputSystem->Tick(deltaSeconds);
+			if (_playerInputs)
+			{
+				_playerInputs->ForEach([&](input::PlayerInput& player)
+				{
+					player.Tick(deltaSeconds, _keyboardMouseBridge.get(), Span<const input::GamepadState>{ pads, std::size(pads) });
+				});
+			}
+			if (_keyboardMouseBridge)
+			{
+				_keyboardMouseBridge->EndFrame(); // 全プレイヤーへ配り終えたので変化/量をクリア(押下状態は保持)
+			}
 		}
 
 		// ゲームUIの入力配送(キュー放流+ジェスチャ時間前進)。Update 位相より前=クリック等の
@@ -825,34 +1081,67 @@ namespace zen
 		// Update: ゲーム/カメラ更新の位相。
 		_tickScheduler.Tick(TickGroup::Update, tickInfo);
 
-		// カメラ選択: game camera モードなら、Update 位相の後(=今フレームのゲーム/物理移動を反映してから)
-		// アクティブ CameraComponent を CameraState へ解決し、メインビューポートをそこへ向ける。
-		// OFF / カメラが無ければ自由カメラ(client の CameraState)へ戻す。エンジンは C# を知らない:
-		// C#(Blueprint 相当)はカメラエンティティの transform を動かすだけ、ここはそれを読むだけ。
+		// 実行側 client の要求(Escape=Stop / F8=Eject)と console(play.eject)の所有者切替を消費する。
+		// Stop は policy(PlaySession)へ返す=状態の真実を 1 箇所に保つ。未結線なら機構を直接叩く。
+		if (_gameViewportClient)
+		{
+			switch (_gameViewportClient->TryConsumePendingPlayCommand())
+			{
+			case GameViewportClient::PendingPlayCommand::Stop:
+				if (_onStopRequested) { _onStopRequested(); } else { ExitPlay(); }
+				break;
+			case GameViewportClient::PendingPlayCommand::Eject:
+				g_possessRequest = PossessRequest::Eject;
+				break;
+			default: break;
+			}
+		}
+		if (g_possessRequest != PossessRequest::None)
+		{
+			const PossessRequest request{ g_possessRequest };
+			g_possessRequest = PossessRequest::None;
+			PossessGameView(request == PossessRequest::Possess
+				|| (request == PossessRequest::Toggle && !_gameViewPossessed));
+		}
+
+		// LateUpdate: ワールドから視点を解決する client(実行側=アクティブ CameraComponent)の更新。
+		// Update 位相の後=今フレームのゲーム/物理移動を反映した視点で描く。エンジンは C# を知らない:
+		// スクリプトはカメラエンティティの transform を動かすだけ、client はそれを読むだけ。
+		_clientList.LateUpdate(deltaSeconds);
+
 		if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
 		{
 			// メインビューポートを Active World の描画シーンへ追従させる(play=GameWorld / 編集=EditorWorld)。
 			// scene 差し替えは毎フレームのポインタ更新のみ(pipeline/viewstate は viewport ID キーで再利用)。
+			// 視点の供給元(client の CameraState)は所有者交代時(PossessGameView)に付け替え済み。
 			if (WorldRenderAttachment* activeRender{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
 			{
 				mainContext->SetScene(&activeRender->Scene());
-			}
-			if (g_useGameCamera && ResolveActiveCamera(_worldContext.Active(), _gameCamera))
-			{
-				mainContext->SetCamera(&_gameCamera);
-			}
-			else if (_viewportClient)
-			{
-				mainContext->SetCamera(&_viewportClient->Camera());
 			}
 		}
 
 		// Engine のフレーム番号/経過時間を各 ViewportContext へ配る(描画=UiApplication::Tick より前)。
 		// 履歴テクスチャのパリティや per-view 定数の frameIndex、マテリアルの Time ノードがこの値を参照する。
+		//
+		// 同時に **ショーフラグを効かせるか**を決める: エディタの「表示 ▾」は編集中の見え方を弄る道具なので、
+		// PIE(GameWorld を描いている viewport)では無視する。判定は play 状態のグローバルではなく
+		// **その viewport が GameWorld のシーンを描いているか**で行う — プレビュー/サムネイル窓は play 中も
+		// 自分のシーンを描くので、グローバル判定だと巻き込んでしまう。フラグ自体は消さない(Stop で戻る)。
+		const RenderScene* playScene{ nullptr };
+		if (_worldContext.IsPlaying())
+		{
+			if (const WorldRenderAttachment* gameRender{
+				_worldContext.Game()->Subsystems().Get<WorldRenderAttachment>() })
+			{
+				playScene = &gameRender->Scene();
+			}
+		}
 		for (ViewportContext& context : _viewports)
 		{
 			context.SetFrameCount(_frameCount);
 			context.SetTimeSeconds(_timeSeconds);
+			context.Settings().applyShowFlags =
+				!(playScene != nullptr && context.Scene() == playScene);
 		}
 
 
@@ -1200,6 +1489,7 @@ namespace zen
 		}
 		_resourceManager.reset();  // 所有アセット(CPU データ)を解放(参照が残る分は zombie で遅延)
 		g_consoleViewportClient = nullptr; // client 破棄前に無効化
+		_gameViewportClient.reset();       // ExitPlay 済(上)=配送対象からは外れている
 		_viewportClient.reset();
 		_renderSystem.reset();     // 最後: 共有資源(マテリアルバッファ/PSO/シェーダ)→ device の順で死ぬ
 	}

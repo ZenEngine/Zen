@@ -57,7 +57,7 @@ namespace zen
 		temporalRequest.outputWidth = width;
 		temporalRequest.outputHeight = height;
 		temporalRequest.requestedRenderScale = std::clamp(GCVarRenderScale.Get(), 0.25f, 1.0f);
-		const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(context.Settings().viewMode, temporalRequest) };
+		const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(context.Settings(), temporalRequest) };
 
 		// 内部(レンダー)解像度: viewport(出力)サイズ × 比。置き換え表示の分岐は等倍(アップスケーラを通らない)。
 		const float renderScale{ std::clamp(temporal.renderScale, 0.25f, 1.0f) };

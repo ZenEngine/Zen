@@ -83,6 +83,10 @@ namespace zen
 		//--- hot-reload(retire へ移すのみ。true = エントリがあった=呼び側が使用箇所を再バインドする)。
 		bool InvalidateMesh(const Guid& guid);
 		bool InvalidateSkinnedMesh(const Guid& guid);
+		/**
+		* 地形の全世代 retire。retire 直前に(全シーンの bridge が登録した)リスナーが保持者を手放す:
+		* TerrainFeature::ReleaseAllFor / 編集セッション・侵食ベイクの End。旧実体は EndFrame で破棄される。
+		*/
 		bool InvalidateTerrain(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
 		/**
@@ -97,11 +101,16 @@ namespace zen
 		void EndFrame();
 
 	private:
+		/** retire される地形実体をこのシーンの保持者から外す(RenderTerrainSystem のリスナー)。 */
+		void ReleaseTerrainHolders(const TerrainRenderResource& terrain);
+
 		ResourceManager& _resources;          // メッシュ解決のキー/データ引き(Res* の identity+view)
+		RenderScene& _scene;                  // 非所有(地形実体の保持者を retire 前に外すため)
 		RenderTextureSystem& _renderTextures; // 非所有(RenderSystem が所有・全シーン共有)
 		RenderMeshSystem& _renderMeshes;      // 非所有(RenderSystem が所有・全シーン共有)
 		RenderTerrainSystem& _renderTerrains; // 非所有(同上。地形ノードのテクスチャ/トポロジ/param)
 		std::unique_ptr<TextureResidency> _textures;
 		std::unique_ptr<MaterialBindingCache> _materials;
+		uint32_t _terrainRetireToken{ 0 };    // RenderTerrainSystem の retire リスナー(ctor 登録・dtor 解除)
 	};
 }

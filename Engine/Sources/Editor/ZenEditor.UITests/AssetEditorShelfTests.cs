@@ -62,5 +62,38 @@ namespace ZenEditor.UITests
                 EditorUI.RevealAsset = null; // 静的フックをテスト間で漏らさない
             }
         }
+
+        [AvaloniaFact]
+        public void ReimportButton_FollowsHooks_AndAssetValidity()
+        {
+            AssetId reimported = default;
+            var id = new AssetId(3, 4);
+            EditorUI.CanReimportAsset = target => target == id; // この id だけ取り込み由来
+            EditorUI.ReimportAsset = target => { reimported = target; return System.Threading.Tasks.Task.FromResult(true); };
+            try
+            {
+                var shelf = new AssetEditorShelf();
+                var window = new Window { Content = shelf };
+                window.Show();
+
+                Button reimport = shelf.GetVisualDescendants().OfType<Button>().First(b => b.Name == "ReimportButton");
+                Assert.False(reimport.IsEnabled); // 対象アセット無し
+
+                shelf.TargetAsset = new AssetId(9, 9); // 取り込み由来でない
+                Assert.False(reimport.IsEnabled);
+
+                shelf.TargetAsset = id;
+                Assert.True(reimport.IsEnabled);
+
+                reimport.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(id, reimported);
+                window.Close();
+            }
+            finally
+            {
+                EditorUI.CanReimportAsset = null;
+                EditorUI.ReimportAsset = null;
+            }
+        }
     }
 }

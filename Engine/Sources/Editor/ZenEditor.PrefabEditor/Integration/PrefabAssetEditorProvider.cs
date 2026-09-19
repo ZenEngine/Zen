@@ -46,7 +46,7 @@ namespace ZenEditor.PrefabEditor.Integration
         public async Task OpenAsync(AssetEditorRequest request)
         {
             AssetHandle<Prefab.PrefabAsset> handle =
-                await _assets.LoadAssetAsync(new AssetId<Prefab.PrefabAsset>(request.AssetId));
+                await _assets.LoadAssetAsync<Prefab.PrefabAsset>(request.AssetId);
             if (!_assets.TryGet(handle, out Prefab.PrefabAsset prefab))
             {
                 return; // id 未解決 / 型不一致

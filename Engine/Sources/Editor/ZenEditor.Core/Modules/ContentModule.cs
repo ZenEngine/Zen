@@ -18,7 +18,7 @@ namespace ZenEditor.Core.Modules
     {
         public void RegisterServices(IServiceCollection services)
         {
-            // PropertyGrid で AssetId / AssetId<T> を Guid 文字列 + アセットピッカーとして扱う型アダプタ。
+            // PropertyGrid で AssetId / Hard・SoftAssetId<T> を Guid 文字列 + アセットピッカーとして扱う型アダプタ。
             // 基盤(Reflection)は具体型を知らず、Core がここで登録する(依存は下向きのみ)。
             ConfigReflector.RegisterAdapter(new AssetIdTypeAdapter());
 
@@ -57,9 +57,6 @@ namespace ZenEditor.Core.Modules
                 sp.GetRequiredService<IContentStore>(),
                 sp.GetRequiredService<IAssetManager>(),
                 sp.GetRequiredService<AssetSerializer>()));
-            // FBX 由来の Skeleton/AnimClip/SkinnedMesh 関係の editor-only 索引(AnimClip の既定 Skeleton 解決)。
-            services.AddSingleton<IImportGroupIndex>(_ =>
-                new ImportGroupIndex(Path.Combine(EditorPaths.SavedDir, "ImportGroups.json")));
             // インポート台帳(ソース → 取り込み先・設定・内容スタンプ)。エディタ/CLI 共有。再インポートの根拠と
             // ソース外部更新(SVN 等)検知の両方に使う。
             services.AddSingleton<IImportLedger>(_ =>
@@ -72,11 +69,11 @@ namespace ZenEditor.Core.Modules
                 sp.GetRequiredService<AssetSerializer>(),
                 sp.GetRequiredService<IAssetManager>(),
                 sp.GetService<ISceneMeshComposer>(), // Mesh モジュールが提供(ヘッドレス構成では null 可)
-                sp.GetRequiredService<IImportGroupIndex>(),
                 // シーン合成(App が提供。Material グラフ依存)。pipeline がこのサービスを注入するため
                 // 遅延解決(呼び出し時に引く)で循環を断つ。ヘッドレス構成では null。
                 () => sp.GetService<ISceneAssetPipeline>(),
-                sp.GetRequiredService<IImportLedger>()));
+                sp.GetRequiredService<IImportLedger>(),
+                sp.GetService<ISceneAnimationComposer>())); // Mesh モジュールが提供(Skeleton/AnimClip の組み立て)
             // ディレクトリ列挙の既定は BCL。プラットフォーム固有の高速版(Win32)は ZenEditor.Platform.Windows の
             // モジュールが後から上書き登録する(Core はプラットフォームアセンブリに依存しない)。
             services.AddSingleton<IDirectoryEnumerator>(_ => new ManagedDirectoryEnumerator());

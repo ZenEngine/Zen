@@ -35,9 +35,96 @@ namespace zen
 		ClusterLod,          // 18: クラスタ LOD 段(cullInfo.lodError×maxScale の log2 バンドで着色)
 		RasterClass,         // 19: SW/HW ラスタ帰属(hybrid の slotClass。非 hybrid は全 HW 色)
 		Overdraw,            // 20: 画素あたりのラスタ回数(HW 経路の PS カウンタ。SW/masked は非計上)
+		// ---- シェーディング/ライティングの内訳(G-Buffer と各段の中間結果をそのまま見る) ----
+		ShadingModel,        // 21: G-Buffer0 alpha のシェーディングモデル(灰=既定 赤=肌SSS 緑=植生)
+		WorldPosition,       // 22: 深度から復元したワールド座標(1m グリッドの色帯。スケール/原点ずれの確認)
+		Velocity,            // 23: 速度バッファ(色相=向き・明度=大きさ。TAA/モーションブラーの入力)
+		LightComplexity,     // 24: クラスタあたりのローカルライト件数ヒートマップ(0=暗 → 上限=赤)
+		Luminance,           // 25: 露出後輝度の false color(EV 段。露出合わせ/白飛び黒潰れの判定)
+		NumericCheck,        // 26: SceneColor の NaN(マゼンタ)/Inf(黄)/負値(シアン)検出
+		Ssr,                 // 27: SSR term(rgb=放射輝度)。不在 = r.SSR 0 か履歴未確定
+		VolumetricFog,       // 28: フォグの inscatter(rgb)と透過率。froxel を画素深度で引く
+		SssDiffuse,          // 29: 肌の拡散放射照度(r.SSS のぼかし入力)
+		// ---- ライティング内訳(**通常描画のまま**ライティングパスの入出力を差し替える。
+		//      DebugViewPass ではなく LightingNode が view の ViewMode を見て切り替える) ----
+		LightingOnly,        // 30: アルベドを中間グレーに潰し完全拡散で描く(光と影の分布だけを見る)
+		DetailLighting,      // 31: アルベドだけ潰し粗さ/金属度は保つ(法線マップのディテールを見る)
+		DirectOnly,          // 32: 直接光のみ(環境光/IBL/GI/SSR を落とす)
+		IndirectOnly,        // 33: 間接光のみ(直接光の全灯を落とす)
+		// ---- アセット/マテリアルの同定(要 r.VisBuffer 1。payload → インスタンス → スロットで復元) ----
+		MaterialId,          // 34: マテリアル同一性(パラメータオフセット)のハッシュ色
+		ObjectId,            // 35: インスタンス同一性(ピッキング ID)のハッシュ色
+		TexelDensity,        // 36: テクセル密度(1px あたりのテクセル数。緑=1:1・赤=不足・青=過剰)
+		ShaderComplexity,    // 37: マテリアル PS のコスト熱図(cook 済み DXIL 長。緑=軽 → 赤=重)
 
 		Count
 	};
+
+	/**
+	* view 単位のショーフラグ(描画機能のオンオフ)。
+	*
+	* 判定は **「グローバル CVar AND このフラグ」**: CVar はエンジン全体のキルスイッチ/品質段
+	* (r.Bloom 0 で全 view から Bloom が消える)、フラグは**この viewport だけ**落とす口。
+	* DOF / モーションブラーが先にこの形(r.DOF 0 = 全 view Off / 1 = view 設定に従う)で入っていたので、
+	* 残りの機能をそれに揃えたもの。4 分割で「左は SSR あり・右は無し」の並置比較ができる。
+	*
+	* ここに無い機能は**既に per-view が真実**なので足していない:
+	*  - 露出(自動/固定)= ExposureSettings.mode / グリッド・アイコン・軸ナビ = show* の bool
+	*  - トーンマップの素通し = ViewMode::SceneColorHdr(露出のみの生 HDR)が同じ絵を出す
+	*/
+	enum class ShowFlags : uint32_t
+	{
+		None = 0,
+		/**
+		* ポストプロセス群の親。落とすと Bloom / 被写界深度 / モーションブラーがまとめて止まる
+		* (UE の Show ▸ Post Processing のグループトグルと同じ役割)。アンチエイリアスと
+		* ライティング機能は**この親に含めない**(UE も別グループ = 個別に切りたい対象)。
+		*/
+		PostProcessing = 1u << 0,
+		Bloom = 1u << 1,
+		DepthOfField = 1u << 2,
+		MotionBlur = 1u << 3,
+		/** TAA / FXAA / 外部テンポラルアップスケーラ(XeSS 等)。落とすとジッタ注入も止まる。 */
+		AntiAliasing = 1u << 4,
+		// ---- ライティング機能(UE の Lighting Features 相当。ポスト群の親には従わない) ----
+		Ssao = 1u << 5,
+		Ssr = 1u << 6,
+		VolumetricFog = 1u << 7,
+		VolumetricClouds = 1u << 8,
+
+		All = PostProcessing | Bloom | DepthOfField | MotionBlur | AntiAliasing
+			| Ssao | Ssr | VolumetricFog | VolumetricClouds,
+	};
+
+	[[nodiscard]] constexpr ShowFlags operator|(const ShowFlags a, const ShowFlags b) noexcept
+	{
+		return static_cast<ShowFlags>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
+	}
+
+	[[nodiscard]] constexpr ShowFlags operator&(const ShowFlags a, const ShowFlags b) noexcept
+	{
+		return static_cast<ShowFlags>(static_cast<uint32_t>(a) & static_cast<uint32_t>(b));
+	}
+
+	[[nodiscard]] constexpr ShowFlags operator~(const ShowFlags a) noexcept
+	{
+		return static_cast<ShowFlags>(~static_cast<uint32_t>(a) & static_cast<uint32_t>(ShowFlags::All));
+	}
+
+	constexpr ShowFlags& operator|=(ShowFlags& a, const ShowFlags b) noexcept { a = a | b; return a; }
+	constexpr ShowFlags& operator&=(ShowFlags& a, const ShowFlags b) noexcept { a = a & b; return a; }
+
+	/** flag が集合に含まれるか(単一ビット前提。親の判定は RenderViewSettings::IsShown が担う)。 */
+	[[nodiscard]] constexpr bool HasFlag(const ShowFlags set, const ShowFlags flag) noexcept
+	{
+		return (static_cast<uint32_t>(set) & static_cast<uint32_t>(flag)) != 0;
+	}
+
+	/** ポストプロセス群の親(PostProcessing)に従う子フラグか。 */
+	[[nodiscard]] constexpr bool IsPostProcessChild(const ShowFlags flag) noexcept
+	{
+		return HasFlag(ShowFlags::Bloom | ShowFlags::DepthOfField | ShowFlags::MotionBlur, flag);
+	}
 
 	enum class ExposureMode : uint8_t
 	{
@@ -93,6 +180,22 @@ namespace zen
 	struct RenderViewSettings final
 	{
 		ViewMode viewMode{ ViewMode::Lit };
+		/**
+		* 描画機能のショーフラグ(既定 = 全部 ON)。各ノードは「グローバル CVar AND ここ」で判定する
+		* (<see cref="IsShown"/>)。サムネイル/プレビュー viewport が個別に軽くしたいときもここを落とす。
+		*/
+		ShowFlags showFlags{ ShowFlags::All };
+		/**
+		* <see cref="showFlags"/> を実際に効かせるか。false = **中身を残したまま全機能 ON として扱う**。
+		*
+		* ショーフラグはエディタの「表示 ▾」= **編集中の見え方**を弄る道具なので、PIE(GameWorld を
+		* 描いているフレーム)では効かせない。書き手は EngineLoop で、毎フレーム「この viewport が
+		* GameWorld のシーンを描いているか」で決める(プレビュー/サムネイル窓は play 中でも自分の
+		* シーンを描くので影響を受けない)。
+		*
+		* **false のとき showFlags をクリアする実装にはしないこと** — Stop で編集中のトグルへ戻せなくなる。
+		*/
+		bool applyShowFlags{ true };
 		ExposureSettings exposure{};
 		DepthOfFieldSettings depthOfField{};
 		MotionBlurSettings motionBlur{};
@@ -124,5 +227,23 @@ namespace zen
 		bool showEnvironmentBackground{ true };
 		/** 環境背景のぼかし(サンプルする mip。0 = 鮮明)。IBL には影響しない(背景の見た目だけ)。 */
 		float environmentBackgroundBlur{ 0.0f };
+
+		/**
+		* この view でその機能を表示するか。ポストプロセス群の子(Bloom / DOF / モーションブラー)は
+		* **親 PostProcessing も同時に要求する**ので、呼び出し側が親を気にする必要はない。
+		* グローバル CVar との AND は各ノードの責務(CVar = エンジン全体のキルスイッチ)。
+		*/
+		[[nodiscard]] constexpr bool IsShown(const ShowFlags flag) const noexcept
+		{
+			if (!applyShowFlags)
+			{
+				return true; // PIE / ゲーム描画: エディタのショーフラグは見ない(機能は CVar だけで決まる)
+			}
+			if (IsPostProcessChild(flag) && !HasFlag(showFlags, ShowFlags::PostProcessing))
+			{
+				return false;
+			}
+			return HasFlag(showFlags, flag);
+		}
 	};
 }

@@ -3,6 +3,7 @@
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/FoliageFeature.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnRenderer/TerrainRenderResource.h>
 #include <ZnEngine/Components/FoliageScatterComponent.h>
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
 #include <ZnEngine/Components/TerrainComponent.h>
@@ -34,6 +35,7 @@ namespace zen
 			bool unresolved{ false };
 			bool usesTerrain{ false };
 			bool selected{ false };
+			bool assetsChanged{ false }; // 参照アセットの変化で再同期に入った(その場更新をせず取り直す)
 			uint64_t entityRaw{ 0 };
 			Guid meshId{};
 			Guid terrainId{};
@@ -85,10 +87,11 @@ namespace zen
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (auto& [componentId, binding] : _bindings)
 				{
 					if (IsAffected(binding, change))
 					{
+						binding.assetsChanged = true;
 						out.push_back(binding.entityRaw);
 					}
 				}
@@ -114,6 +117,32 @@ namespace zen
 
 		protected:
 			/**
+			* desc で散布を upsert する。形が同じ(FoliageFeature::TryUpdateInPlace が成立)なら範囲を取り直さず定数だけ
+			* 差し替える = transform 変化(gizmo ドラッグ/親の移動で子孫が毎フレーム再同期)で Release → Acquire を繰り返さない。
+			* 参照アセットの変化で入った同期は常に取り直す。
+			*/
+			void UpsertScatter(FoliageBindingState& binding, const FoliageScatterDesc& desc)
+			{
+				const bool assetsChanged{ binding.assetsChanged };
+				binding.assetsChanged = false;
+				if (!assetsChanged && binding.scatter.IsValid() && _foliage.TryUpdateInPlace(binding.scatter, desc, false))
+				{
+					return;
+				}
+				_foliage.Release(_meshletScene, binding.scatter);
+				binding.scatter = _foliage.Acquire(_meshletScene, desc);
+				_foliage.SetSelected(binding.scatter, binding.selected);
+			}
+
+			/** 範囲を返す(未解決で Ready 待ちに入るとき)。 */
+			void ReleaseScatter(FoliageBindingState& binding)
+			{
+				_foliage.Release(_meshletScene, binding.scatter);
+				binding.scatter = FoliageScatterHandle{};
+				binding.assetsChanged = false;
+			}
+
+			/**
 			* メッシュ参照の解決(staleness 規則 = 正本を引く/差し替え/未解決は Ready 待ち)と slot 結線。
 			* 戻り値 false = 参照なし(NotTracked)。resource==nullptr = 未解決(Tracked のまま待つ)。
 			*/
@@ -121,25 +150,27 @@ namespace zen
 				const StaticMeshRenderResource*& outResource, std::vector<MeshMaterialBinding>& outSlots)
 			{
 				outResource = nullptr;
-				bool unresolved{ false };
-				if (mesh.AssetId().IsValid())
-				{
-					TResourcePtr<ResStaticMesh> fresh{
-						_context.resources.TryGet<ResStaticMesh>(AssetId{ mesh.AssetId() }, LoadPolicy::SelfOnly) };
-					if (fresh && fresh.Get() != mesh.Get())
-					{
-						mesh = std::move(fresh);
-					}
-					else if (!fresh)
-					{
-						unresolved = true;
-					}
-				}
-				if (!mesh && !mesh.AssetId().IsValid())
+				if (!mesh && !mesh.GetResourceId().IsValid())
 				{
 					return false;
 				}
-				binding.meshId = mesh.AssetId();
+				binding.meshId = mesh.GetResourceId();
+				if (mesh.GetResourceId().IsValid())
+				{
+					TResourcePtr<ResStaticMesh> fresh{
+						_context.resources.TryGet<ResStaticMesh>(ResourceId{ mesh.GetResourceId() }, LoadPolicy::SelfOnly) };
+					if (!fresh)
+					{
+						// 正本が引けない(再インポートで旧世代が detach 済み等)。手元の旧参照から GPU 実体を引かない
+						// (切り離された ResStaticMesh のブリッジ実体は破棄済みの可能性がある)= Ready まで描かない。
+						binding.unresolved = true;
+						return true;
+					}
+					if (fresh.Get() != mesh.Get())
+					{
+						mesh = std::move(fresh);
+					}
+				}
 				const StaticMeshRenderResource* resource{ mesh ? _context.bridge.ResolveMesh(*mesh) : nullptr };
 				if (resource == nullptr)
 				{
@@ -153,7 +184,7 @@ namespace zen
 				}
 				SlotMaterialResolution materials{
 					ResolveSlotMaterials(_context, slotCount, binding.noOverrides, mesh->DefaultMaterials()) };
-				binding.unresolved = unresolved || materials.unresolved;
+				binding.unresolved = materials.unresolved;
 				binding.materialIds = std::move(materials.materialIds);
 				outSlots = std::move(materials.slots);
 				outResource = resource;
@@ -166,16 +197,16 @@ namespace zen
 				for (Entity& entity : _context.world.Entities())
 				{
 					const TerrainComponent* terrainComponent{ entity.FindComponentByType<TerrainComponent>() };
-					if (terrainComponent == nullptr || !terrainComponent->Terrain().AssetId().IsValid())
+					if (terrainComponent == nullptr || !terrainComponent->Terrain().GetResourceId().IsValid())
 					{
 						continue;
 					}
-					outTerrainId = terrainComponent->Terrain().AssetId();
+					outTerrainId = terrainComponent->Terrain().GetResourceId();
 					const ResTerrain* terrain{ terrainComponent->Terrain().Get() };
 					if (terrain == nullptr || !terrain->IsLoaded())
 					{
 						const TResourcePtr<ResTerrain> fresh{
-							_context.resources.TryGet<ResTerrain>(AssetId{ outTerrainId }, LoadPolicy::SelfOnly) };
+							_context.resources.TryGet<ResTerrain>(ResourceId{ outTerrainId }, LoadPolicy::SelfOnly) };
 						terrain = fresh ? fresh.Get() : nullptr;
 						if (terrain == nullptr || !terrain->IsLoaded())
 						{
@@ -188,34 +219,23 @@ namespace zen
 				return nullptr;
 			}
 
-			/** 散布範囲 [-r, r]² を覆う正方の高さ場を CPU サンプラで焼く(穴 = FLT_MAX)。 */
-			static void BakeHeightField(const ResTerrain& terrain, const Vector3f& terrainTranslation, FoliageScatterDesc& desc)
+			/**
+			* 接地の高さ場 = 地形の WorldData 参照(ProceduralLandscape.md §4 L0)。GPU 実体(全ノード常駐の R16)を
+			* bridge から引き、entity の平行移動を origin/heightOffset に足して CS へ渡す。R32F の焼き込みは廃止。
+			* 未解決(GPU 実体がまだ無い)なら false。
+			*/
+			[[nodiscard]] bool BindWorldData(const ResTerrain& terrain, const Vector3f& terrainTranslation, FoliageScatterDesc& desc)
 			{
-				const TerrainHeightSampler sampler{ terrain, terrainTranslation };
-				if (!sampler.IsValid() || desc.radius <= 0.0f)
+				const TerrainRenderResource* resource{ _context.bridge.ResolveTerrain(terrain) };
+				if (resource == nullptr || !resource->WorldData().IsValid())
 				{
-					return;
+					return false;
 				}
-				const float span{ desc.radius * 2.0f + 2.0f }; // 余白 1m(法線の中央差分が端で欠けない)
-				const uint32_t size{ static_cast<uint32_t>(std::clamp(std::ceil(span / 1.0f) + 1.0f, 16.0f, 512.0f)) };
-				const float texel{ span / static_cast<float>(size - 1) };
-				desc.heightSize = size;
-				desc.heightTexelSize = texel;
-				desc.heightOriginX = desc.center.GetX() - span * 0.5f;
-				desc.heightOriginZ = desc.center.GetZ() - span * 0.5f;
-				desc.heights.assign(static_cast<size_t>(size) * size, FLT_MAX);
-				for (uint32_t j = 0; j < size; ++j)
-				{
-					for (uint32_t i = 0; i < size; ++i)
-					{
-						float y{ 0.0f };
-						if (sampler.Height(desc.heightOriginX + static_cast<float>(i) * texel,
-							desc.heightOriginZ + static_cast<float>(j) * texel, y))
-						{
-							desc.heights[static_cast<size_t>(j) * size + i] = y;
-						}
-					}
-				}
+				desc.worldData = resource->WorldData();
+				desc.worldData.originX += terrainTranslation.GetX();
+				desc.worldData.originZ += terrainTranslation.GetZ();
+				desc.worldData.heightOffset += terrainTranslation.GetY();
+				return true;
 			}
 
 			[[nodiscard]] static bool IsAffected(const FoliageBindingState& binding, const RenderAssetChange& change) noexcept
@@ -269,8 +289,6 @@ namespace zen
 
 				FoliageBindingState& binding{ _bindings[componentId] };
 				binding.entityRaw = state.entityRaw;
-				_foliage.Release(_meshletScene, binding.scatter);
-				binding.scatter = FoliageScatterHandle{};
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 				const StaticMeshRenderResource* resource{ nullptr };
@@ -286,6 +304,7 @@ namespace zen
 				}
 				if (resource == nullptr)
 				{
+					ReleaseScatter(binding);
 					return ComponentSyncResult::Tracked;
 				}
 
@@ -318,11 +337,11 @@ namespace zen
 				// 密度マップ(任意)。未解決なら一様のまま置き、Ready で再同期する。
 				binding.densityId = Guid{};
 				TResourcePtr<ResTexture> densityMap{ component.DensityMap() };
-				if (densityMap.AssetId().IsValid())
+				if (densityMap.GetResourceId().IsValid())
 				{
-					binding.densityId = densityMap.AssetId();
+					binding.densityId = densityMap.GetResourceId();
 					TResourcePtr<ResTexture> fresh{
-						_context.resources.TryGet<ResTexture>(AssetId{ densityMap.AssetId() }, LoadPolicy::SelfOnly) };
+						_context.resources.TryGet<ResTexture>(ResourceId{ densityMap.GetResourceId() }, LoadPolicy::SelfOnly) };
 					if (fresh && fresh.Get() != densityMap.Get())
 					{
 						densityMap = std::move(fresh);
@@ -348,25 +367,20 @@ namespace zen
 					}
 				}
 
-				// 高さ場: 地形(World 内の最初の TerrainComponent)を散布範囲だけ R32F に焼く(1m 格子・上限 512²)。
+				// 高さ場: 地形(World 内の最初の TerrainComponent)の WorldData(GPU 常駐ノード)を参照で渡す。
 				binding.terrainId = Guid{};
 				binding.usesTerrain = component.AlignToTerrain();
 				if (component.AlignToTerrain())
 				{
 					Vector3f terrainTranslation{ 0.0f, 0.0f, 0.0f };
 					const ResTerrain* terrain{ FindTerrain(binding.terrainId, terrainTranslation) };
-					if (terrain != nullptr)
-					{
-						BakeHeightField(*terrain, terrainTranslation, desc);
-					}
-					else
+					if (terrain == nullptr || !BindWorldData(*terrain, terrainTranslation, desc))
 					{
 						binding.unresolved = true; // 地形が後から来たら Ready で再同期して接地し直す
 					}
 				}
 
-				binding.scatter = _foliage.Acquire(_meshletScene, desc);
-				_foliage.SetSelected(binding.scatter, binding.selected);
+				UpsertScatter(binding, desc);
 				return ComponentSyncResult::Tracked;
 			}
 		};
@@ -392,8 +406,6 @@ namespace zen
 
 				FoliageBindingState& binding{ _bindings[componentId] };
 				binding.entityRaw = state.entityRaw;
-				_foliage.Release(_meshletScene, binding.scatter);
-				binding.scatter = FoliageScatterHandle{};
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 				const StaticMeshRenderResource* resource{ nullptr };
@@ -409,6 +421,7 @@ namespace zen
 				}
 				if (resource == nullptr)
 				{
+					ReleaseScatter(binding);
 					return ComponentSyncResult::Tracked;
 				}
 
@@ -436,8 +449,7 @@ namespace zen
 				}
 				desc.pickingId = binding.pickingId;
 
-				binding.scatter = _foliage.Acquire(_meshletScene, desc);
-				_foliage.SetSelected(binding.scatter, binding.selected);
+				UpsertScatter(binding, desc);
 				return ComponentSyncResult::Tracked;
 			}
 		};

@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using Xunit;
 using ZenEditor.Core.Assets;
 
@@ -63,15 +65,305 @@ namespace ZenEditor.Tests
 
             Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
             Assert.Equal(id, header.AssetId);
-            Assert.Equal(0x4E525254u, header.AssetTypeId); // 'TRRN'(kTerrainAssetTypeId)
-            // 2×2 セクタ・5 段 = LOD0:4 + LOD1:1 + LOD2:1 + LOD3:1 + LOD4:1 = 8 ノード → 8 高さ bulk + 物理 1。
-            Assert.Equal(9, header.BulkChunks.Count);
+            Assert.Equal(AssetTypeId.Hash("Zen.Terrain"), header.AssetTypeId); // 'TRRN'(kTerrainAssetTypeId)
+            // 2×2 セクタ・5 段 = LOD0:4 + LOD1:1 + LOD2:1 + LOD3:1 + LOD4:1 = 8 ノード
+            // → ノードごとに 高さ + WorldData(Slope, Curvature, Flow, Occlusion = 高さだけから常に派生)の 5 bulk = 40
+            //   + 物理 1(ProceduralLandscape.md §4 L0/L6/L7。距離場/ペイント/バイオームは入力が無いので chunk なし)。
+            Assert.Equal(41, header.BulkChunks.Count);
             Assert.Equal(257 * 257 * 2, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[0]).Length);
-            Assert.Equal(4 * 257 * 257 * 4, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[8]).Length);
+            for (int k = 1; k <= 4; k++)
+            {
+                Assert.Equal(257 * 257, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[k]).Length);
+            }
+            Assert.Equal(4 * 257 * 257 * 4, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[40]).Length);
 
             byte[] payload = AssetFile.ReadPayload(_cooked, header);
             Assert.Equal(0x42525A50u, BitConverter.ToUInt32(payload, 0)); // 'ZPRB'
         }
+
+        /// <summary>
+        /// 穴(ProceduralLandscape.md §3.4): MaterialID 255 のサンプルは物理高さが float.MaxValue(非衝突)。
+        /// 描画用の高さ chunk は有限値のまま(頂点生成が穴の三角形を退化させる)。
+        /// </summary>
+        [Fact]
+        public void Cook_WithHoleMaterialId_WritesNoCollisionPhysicsSamples()
+        {
+            string? exe = FindTool("Zen-TerrainCooker.exe");
+            if (exe == null)
+            {
+                return;
+            }
+            const int side = 257; // 1×1 セクタ
+            byte[] raw = new byte[side * side * 2];
+            for (int i = 0; i < side * side; i++)
+            {
+                raw[i * 2] = 0x00; raw[i * 2 + 1] = 0x40; // 0.25 → 25 m
+            }
+            byte[] ids = new byte[side * side];
+            for (int z = 100; z < 140; z++)
+            {
+                for (int x = 60; x < 90; x++)
+                {
+                    ids[z * side + x] = 255;
+                }
+            }
+            byte[] png = MakeGray8Png(ids, side, side);
+            var types = new AssetTypeRegistry();
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(TerrainAsset), DisplayName = "Terrain" });
+            var asset = new TerrainAsset
+            {
+                SourceFormat = TerrainSourceFormat.R16,
+                SourceWidth = side,
+                SourceHeight = side,
+                HeightScale = 100.0f,
+                HeightOffset = 0.0f,
+                SourceFile = new AssetBulkData(raw),
+                MaterialIdFile = new AssetBulkData(png),
+            };
+            AssetId id = AssetId.New();
+            File.WriteAllBytes(_src, new AssetSerializer(types).Write(asset, id, editorMetadata: null));
+
+            int exit = RunTool(exe, "--in", _src, "--out", _cooked);
+            Assert.Equal(0, exit);
+            Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
+            // 物理 chunk は最後(ノード chunk の後ろ)。
+            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[header.BulkChunks.Count - 1]);
+            Assert.Equal(side * side * 4, physics.Length);
+            int holeIndex = 120 * side + 70;
+            int solidIndex = 10 * side + 10;
+            Assert.Equal(float.MaxValue, BitConverter.ToSingle(physics, holeIndex * 4));
+            Assert.Equal(25.0f, BitConverter.ToSingle(physics, solidIndex * 4), 1);
+            // 描画用の高さ(ノード 4 = LOD0 の [24])は穴でも周囲と同じ有限値。
+            byte[] nodeHeights = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[24]);
+            Assert.Equal(BitConverter.ToUInt16(nodeHeights, solidIndex * 2), BitConverter.ToUInt16(nodeHeights, holeIndex * 2));
+            // ノード 4 の ID([25])は穴 = 255。
+            byte[] nodeIds = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[25]);
+            Assert.Equal(255, nodeIds[holeIndex]);
+        }
+
+        /// <summary>
+        /// 編集レイヤー(ProceduralLandscape.md §3 L1)+ マテリアル ID マップ。bulk は C# が宣言パスの ordinal 順で
+        /// 並べる("EditLayer..." < "MaterialIdFile" < "SourceFile")ので、cooker が名前解決していないと高さと ID が
+        /// 入れ替わる(旧バグの回帰)。合成結果は物理 chunk(LOD0 float32)で検証する。
+        /// </summary>
+        [Fact]
+        public void Cook_WithEditLayerAndMaterialIds_ComposesLayersAndResolvesBulksByName()
+        {
+            string? exe = FindTool("Zen-TerrainCooker.exe");
+            if (exe == null)
+            {
+                return;
+            }
+            const int side = 257; // 1×1 セクタ
+            byte[] raw = new byte[side * side * 2];
+            for (int i = 0; i < side * side; i++)
+            {
+                raw[i * 2] = 0x00; raw[i * 2 + 1] = 0x80; // 0.5 → 高さ = 0 + 0.5 × 100 = 50 m
+            }
+            // ID マップ = 8bit PNG(全テクセル ID 3)。
+            byte[] ids = new byte[side * side];
+            Array.Fill(ids, (byte)3);
+            byte[] png = MakeGray8Png(ids, side, side);
+            var types = new AssetTypeRegistry();
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(TerrainAsset), DisplayName = "Terrain" });
+            var asset = new TerrainAsset
+            {
+                SourceFormat = TerrainSourceFormat.R16,
+                SourceWidth = side,
+                SourceHeight = side,
+                HeightScale = 100.0f,
+                HeightOffset = 0.0f,
+                SourceFile = new AssetBulkData(raw),
+                MaterialIdFile = new AssetBulkData(png),
+            };
+            // 層 0: 中央 (128,128) を +250 単位(1 cm)= +2.5 m、ID 7 を重み 255 で塗る。層 1: 非表示(効かない)。
+            TerrainEditLayer? layer0 = asset.AddPaintLayer("bump");
+            Assert.NotNull(layer0);
+            byte[] delta = new byte[side * side * 2];
+            int center = 128 * side + 128;
+            delta[center * 2] = 250; delta[center * 2 + 1] = 0;
+            byte[] layerIds = new byte[side * side];
+            byte[] weights = new byte[side * side];
+            layerIds[center] = 7; weights[center] = 255;
+            asset.EditLayerHeightDeltas[0] = new AssetBulkData(delta);
+            asset.EditLayerMaterialIds[0] = new AssetBulkData(layerIds);
+            asset.EditLayerMaterialWeights[0] = new AssetBulkData(weights);
+            TerrainEditLayer? layer1 = asset.AddPaintLayer("hidden");
+            Assert.NotNull(layer1);
+            layer1!.Visible = false;
+            byte[] delta1 = new byte[side * side * 2];
+            Array.Fill(delta1, (byte)0x10);
+            asset.EditLayerHeightDeltas[1] = new AssetBulkData(delta1);
+
+            AssetId id = AssetId.New();
+            File.WriteAllBytes(_src, new AssetSerializer(types).Write(asset, id, editorMetadata: null));
+            Assert.True(AssetFile.TryReadHeader(_src, out AssetFileHeader srcHeader));
+            Assert.Equal("EditLayerHeightDeltas[000]", srcHeader.BulkNames[0]); // ordinal 順 = 位置 [0] は高さソースではない
+
+            int exit = RunTool(exe, "--in", _src, "--out", _cooked);
+            Assert.Equal(0, exit);
+            Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
+            // 1 セクタ・5 段 = 5 ノード × (高さ + ID + Slope + Curvature + Flow + Occlusion) = 30 + 物理 1。
+            Assert.Equal(31, header.BulkChunks.Count);
+            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[30]);
+            Assert.Equal(side * side * 4, physics.Length);
+            float centerHeight = BitConverter.ToSingle(physics, center * 4);
+            float cornerHeight = BitConverter.ToSingle(physics, 0);
+            Assert.Equal(52.5f, centerHeight, 2); // 50 + 250 × 0.01(非表示層は寄与しない)。R16 ベースの量子化 0.8mm は許容
+            Assert.Equal(50.0f, cornerHeight, 2);
+            // ノード 4(LOD0 唯一)= 高さ [24], ID [25]: 中央は層 0 の ID 7、他は ID マップの 3(名前解決が効いている)。
+            byte[] nodeIds = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[25]);
+            Assert.Equal(side * side, nodeIds.Length);
+            Assert.Equal(7, nodeIds[center]);
+            Assert.Equal(3, nodeIds[0]);
+        }
+
+        /// <summary>
+        /// 生成層(ProceduralLandscape.md §3.1 / §9 L6): Kind = Splines / Patches の層は cook がパッチ/スプラインから焼く。
+        /// 道路スプライン(Road)は高さを平らにし DistanceRoad 層の種になる。円パッチは高さ 60 m・ID 5 を塗る。
+        /// cooked のノード chunk 並び = 高さ, ID, Slope, Curvature, Flow, Occlusion, DistanceRoad(record の enum 順)。
+        /// </summary>
+        [Fact]
+        public void Cook_WithRoadSplineAndPatch_WritesWorldDataChunksAndFlattensRoad()
+        {
+            string? exe = FindTool("Zen-TerrainCooker.exe");
+            if (exe == null)
+            {
+                return;
+            }
+            const int side = 257; // 1×1 セクタ(128 m)。0.5 m 格子
+            // 高さ = 25 + 50 × x / 256(x 方向の斜面)。
+            byte[] raw = new byte[side * side * 2];
+            for (int z = 0; z < side; z++)
+            {
+                for (int x = 0; x < side; x++)
+                {
+                    double v = 0.25 + 0.5 * x / 256.0;
+                    ushort u = (ushort)Math.Clamp((int)Math.Round(v * 65535.0), 0, 65535);
+                    int i = (z * side + x) * 2;
+                    raw[i] = (byte)(u & 0xFF);
+                    raw[i + 1] = (byte)(u >> 8);
+                }
+            }
+            var types = new AssetTypeRegistry();
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(TerrainAsset), DisplayName = "Terrain" });
+            var asset = new TerrainAsset
+            {
+                SourceFormat = TerrainSourceFormat.R16,
+                SourceWidth = side,
+                SourceHeight = side,
+                HeightScale = 100.0f,
+                HeightOffset = 0.0f,
+                SourceFile = new AssetBulkData(raw),
+                RoadDistanceRange = 64.0f,
+            };
+            // 道路: x = 96 m(テクセル 192)を z 方向へ貫く(高さ 40 m・半幅 4 m・法肩 2 m)。
+            var road = new TerrainSpline { Kind = TerrainSplineKind.Road };
+            road.Points.Add(new TerrainSplinePoint { X = 96.0f, Z = -4.0f, HalfWidth = 4.0f, Height = 40.0f, Shoulder = 2.0f });
+            road.Points.Add(new TerrainSplinePoint { X = 96.0f, Z = 132.0f, HalfWidth = 4.0f, Height = 40.0f, Shoulder = 2.0f });
+            asset.Splines.Add(road);
+            // 円パッチ: 中心 (32, 32) m・半径 8 m・目標高さ 60 m・ID 5。
+            asset.Patches.Add(new TerrainPatch
+            {
+                Shape = TerrainPatchShape.Circle, CenterX = 32.0f, CenterZ = 32.0f, HalfSizeX = 8.0f, HalfSizeZ = 8.0f,
+                Falloff = 0.25f, Blend = TerrainPatchBlend.Alpha, HeightValue = 60.0f, MaterialId = 5,
+            });
+            TerrainEditLayer roads = asset.AddGeneratedLayer(TerrainEditLayerKind.Splines, "roads");
+            TerrainEditLayer patches = asset.AddGeneratedLayer(TerrainEditLayerKind.Patches, "patches");
+            Assert.Equal(TerrainEditLayerKind.Splines, roads.Kind);
+            Assert.Equal(TerrainEditLayerKind.Patches, patches.Kind);
+            Assert.Equal(2, asset.EditLayerHeightDeltas.Count); // 並列 bulk は index を揃える(空)
+
+            AssetId id = AssetId.New();
+            File.WriteAllBytes(_src, new AssetSerializer(types).Write(asset, id, editorMetadata: null));
+            int exit = RunTool(exe, "--in", _src, "--out", _cooked);
+            Assert.Equal(0, exit);
+            Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
+            // 5 ノード × (高さ + ID + Slope + Curvature + Flow + Occlusion + DistanceRoad) = 35 + 物理 1。
+            Assert.Equal(36, header.BulkChunks.Count);
+            const int perNode = 7;
+            const int lod0 = 4; // record は粗→細(LOD4..LOD1 が 1 個ずつ、LOD0 が最後)
+            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[35]);
+            Assert.Equal(side * side * 4, physics.Length);
+            float HeightAt(int x, int z) => BitConverter.ToSingle(physics, (z * side + x) * 4);
+            // 道路の下は平ら(半幅 4 m = 8 テクセル以内はどこでも 40 m)。
+            Assert.Equal(40.0f, HeightAt(192, 128), 1);
+            Assert.Equal(40.0f, HeightAt(192 - 6, 40), 1);
+            Assert.Equal(40.0f, HeightAt(192 + 6, 200), 1);
+            // 道路から離れた斜面はそのまま(x = 32 テクセル → 25 + 50 × 32/256 = 31.25。R16 量子化 0.8 mm を許容)。
+            Assert.InRange(HeightAt(32, 200), 31.2f, 31.3f);
+            // パッチ中心 (64, 64) テクセルは 60 m。
+            Assert.Equal(60.0f, HeightAt(64, 64), 1);
+            // LOD0 ノードの ID chunk: パッチ中心は ID 5、遠方は 0。
+            byte[] ids = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 1]);
+            Assert.Equal(side * side, ids.Length);
+            Assert.Equal(5, ids[64 * side + 64]);
+            Assert.Equal(0, ids[200 * side + 200]);
+            // WorldData chunk はすべて 257² u8。DistanceRoad: 道路中心 = 0、離れるほど単調増加、64 m 以遠 = 255。
+            for (int k = 2; k < perNode; k++)
+            {
+                Assert.Equal(side * side, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + k]).Length);
+            }
+            byte[] distRoad = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 6]);
+            Assert.Equal(0, distRoad[128 * side + 192]);
+            byte near = distRoad[128 * side + 204];   // 6 m
+            byte far = distRoad[128 * side + 120];    // 32 m(道路縁 184 まで)
+            Assert.True(near > 0 && near < far && far < 255, $"near={near} far={far}");
+            Assert.Equal(255, distRoad[128 * side + 0]); // 92 m > R = 64 m で打ち切り
+            // Occlusion: 道路の切り通し(斜面を 40 m へ削った側)は遮蔽が正、平坦部より大きい。
+            byte[] occlusion = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 5]);
+            Assert.True(occlusion[128 * side + 192] > occlusion[128 * side + 32], "road cut should be more occluded than the open slope");
+        }
+
+        /// <summary>8bit グレー PNG(フィルタ 0・単一 IDAT・CRC あり)。</summary>
+        private static byte[] MakeGray8Png(byte[] gray, int width, int height)
+        {
+            var raw = new List<byte>(height * (width + 1));
+            for (int y = 0; y < height; y++)
+            {
+                raw.Add(0);
+                for (int x = 0; x < width; x++) raw.Add(gray[y * width + x]);
+            }
+            using var deflated = new MemoryStream();
+            using (var zlib = new ZLibStream(deflated, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                zlib.Write(raw.ToArray(), 0, raw.Count);
+            }
+            var png = new List<byte> { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+            var ihdr = new List<byte>();
+            ihdr.AddRange(BigEndian(width)); ihdr.AddRange(BigEndian(height));
+            ihdr.Add(8); ihdr.Add(0); ihdr.AddRange(new byte[] { 0, 0, 0 });
+            png.AddRange(Chunk("IHDR", ihdr.ToArray()));
+            png.AddRange(Chunk("IDAT", deflated.ToArray()));
+            png.AddRange(Chunk("IEND", Array.Empty<byte>()));
+            return png.ToArray();
+        }
+
+        private static byte[] Chunk(string type, byte[] data)
+        {
+            var chunk = new List<byte>();
+            chunk.AddRange(BigEndian(data.Length));
+            var crcInput = new List<byte>();
+            foreach (char c in type) { crcInput.Add((byte)c); }
+            crcInput.AddRange(data);
+            chunk.AddRange(crcInput);
+            chunk.AddRange(BigEndian((int)Crc32(crcInput.ToArray())));
+            return chunk.ToArray();
+        }
+
+        private static uint Crc32(byte[] bytes)
+        {
+            uint crc = 0xFFFFFFFFu;
+            foreach (byte b in bytes)
+            {
+                crc ^= b;
+                for (int k = 0; k < 8; k++) crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+            }
+            return ~crc;
+        }
+
+        private static byte[] BigEndian(int value) =>
+            new[] { (byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value };
 
         private static int RunTool(string exe, params string[] args)
         {

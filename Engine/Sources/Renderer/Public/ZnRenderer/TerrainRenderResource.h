@@ -15,7 +15,7 @@ namespace zen
 	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
 	class MaterialSystem;   // ZnRenderer/MaterialSystem.h
 
-	/** 地形の固定仕様(ZnTerrainCook/TerrainProduct.h と同値。Renderer は Engine/TerrainCook を知らない)。 */
+	/** 地形の固定仕様(ZnTerrainCook/TerrainProduct.h と同値。Renderer は Engine を知らない。TerrainCook は編集セッションの純関数のみ使う)。 */
 	inline constexpr uint32_t kTerrainRenderSamplesPerNode{ 257 };
 	inline constexpr uint32_t kTerrainRenderQuadsPerNode{ 256 };
 	inline constexpr uint32_t kTerrainRenderPatchesPerSide{ 32 };   // 8 quad × 32 = 256
@@ -24,6 +24,15 @@ namespace zen
 	inline constexpr uint32_t kTerrainRenderVerticesPerNode{ kTerrainRenderMeshletsPerNode * 81 }; // 82,944
 	inline constexpr uint32_t kTerrainRenderMaxLayers{ 16 };
 	inline constexpr uint32_t kTerrainRenderInvalidNode{ 0xFFFFFFFFu };
+	/**
+	* WorldData 行のスロット数(ZnShaders.Terrain.WorldData の kTerrainWorldDataSlot* / Engine の TerrainWorldDataSlot と同値)。
+	* 0 = Height / 1 = Slope / 2 = Curvature / 3 = MaterialId / 4 = Flow / 5 = Occlusion / 6 = DistanceWater / 7 = DistanceRoad /
+	* 8 = DistanceObject / 9 = Occupancy / 10..13 = Paint0..3 / 14 = BiomeId / 15 = BiomeWeight。
+	* スロット 4.. は「追加層」として TerrainNodeDesc::worldDataExtra[slot − 4] で受ける(全て R8_Unorm 257²)。
+	*/
+	inline constexpr uint32_t kTerrainRenderWorldDataSlotCount{ 16 };
+	inline constexpr uint32_t kTerrainRenderWorldDataExtraFirstSlot{ 4 };
+	inline constexpr uint32_t kTerrainRenderWorldDataExtraCount{ kTerrainRenderWorldDataSlotCount - kTerrainRenderWorldDataExtraFirstSlot };
 
 	/** ブリッジが cooked ノード 1 個ぶんを詰める入力(CPU 側)。 */
 	struct TerrainNodeDesc final
@@ -36,7 +45,49 @@ namespace zen
 		uint32_t childBase{ kTerrainRenderInvalidNode }; // 子 (dx,dz) = childBase + dz*gridW(lod-1) + dx
 		Span<const uint16_t> heights{};                  // 257² R16_UNORM(空 = 高さ無し=生成失敗)
 		Span<const uint8_t> materialIds{};               // 257² u8(空 = 全 0)
+		Span<const uint8_t> slope{};                     // WorldData Slope(u8 = 度/90×255。空 = 旧 cooked)
+		Span<const uint8_t> curvature{};                 // WorldData Curvature(u8 128 中心。空 = 旧 cooked)
+		/** WorldData の追加層(スロット 4..15 = index + kTerrainRenderWorldDataExtraFirstSlot。u8 257²。空 = 層なし)。 */
+		Span<const uint8_t> worldDataExtra[kTerrainRenderWorldDataExtraCount]{};
 	};
+
+	/**
+	* WorldData テーブルの 1 行(64B。ノード index = 行。ZnShaders.Terrain.WorldData の行レイアウトと 1:1)。
+	* 列 = 層スロット(kTerrainRenderWorldDataSlotCount の並び)。無効 = 0xFFFFFFFF(サンプラは層なしを返す)。
+	*/
+	struct TerrainWorldDataRowGpu final
+	{
+		uint32_t srv[kTerrainRenderWorldDataSlotCount]{
+			0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+			0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+	};
+	static_assert(sizeof(TerrainWorldDataRowGpu) == 64);
+	inline constexpr uint32_t kTerrainWorldDataRowStride{ 64 };
+	static_assert(kTerrainWorldDataRowStride == kTerrainRenderWorldDataSlotCount * sizeof(uint32_t));
+
+	/**
+	* WorldData の参照一式(48B。配置 CS 等が world XZ → ノード → テクセルを引くための定数。
+	* ZnShaders.Terrain.WorldData の TerrainWorldDataParams と 1:1。ノード index は粗→細・LOD 内 z 優先の採番規約
+	* (TerrainProduct.h)から算術で求める = 索引テーブル不要)。origin/heightOffset は resource 座標(entity の平行移動は
+	* 利用側が足す)。
+	*/
+	struct TerrainWorldDataGpu final
+	{
+		uint32_t tableSrv{ 0xFFFFFFFFu }; // TerrainWorldDataRowGpu[nodeCount](raw SRV)
+		uint32_t sectorsX{ 0 };
+		uint32_t sectorsZ{ 0 };
+		uint32_t lodCount{ 0 };
+		float originX{ 0.0f };
+		float originZ{ 0.0f };
+		float sectorSizeMeters{ 128.0f };
+		float sampleSpacing{ 0.5f };
+		float heightOffset{ 0.0f };
+		float heightScale{ 1.0f };
+		uint32_t nodeCount{ 0 };
+		uint32_t _pad{ 0 };
+		[[nodiscard]] bool IsValid() const noexcept { return tableSrv != 0xFFFFFFFFu && nodeCount != 0; }
+	};
+	static_assert(sizeof(TerrainWorldDataGpu) == 48);
 
 	/** 地表マテリアル層(bindless index 解決済み)。GPU 側 TerrainLayerGpu と 1:1(32B)。 */
 	struct TerrainLayerDesc final
@@ -133,8 +184,17 @@ namespace zen
 	{
 		rhi::TextureHandle height{};          // R16_Unorm 257²
 		rhi::TextureHandle materialId{};      // R8_Unorm 257²(無効 = 無し)
+		rhi::TextureHandle slope{};           // R8_Unorm 257²(WorldData。無効 = 旧 cooked)
+		rhi::TextureHandle curvature{};       // R8_Unorm 257²
+		/** WorldData 追加層(スロット 4..15。無効 = 層なし。編集セッションは触らない = 再 cook が正本)。 */
+		rhi::TextureHandle worldDataExtra[kTerrainRenderWorldDataExtraCount]{};
 		uint32_t heightSrv{ 0xFFFFFFFFu };
 		uint32_t materialIdSrv{ 0xFFFFFFFFu };
+		uint32_t slopeSrv{ 0xFFFFFFFFu };
+		uint32_t curvatureSrv{ 0xFFFFFFFFu };
+		uint32_t worldDataExtraSrv[kTerrainRenderWorldDataExtraCount]{
+			0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+			0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
 		uint32_t paramOffset{ 0 };            // MaterialSystem 内の TerrainNodeParamsGpu ブロック
 		uint32_t lod{ 0 };
 		int32_t gridX{ 0 };
@@ -164,6 +224,12 @@ namespace zen
 		[[nodiscard]] static std::unique_ptr<TerrainRenderResource> Create(
 			rhi::Device& device, GpuUploadManager& uploads, MaterialSystem& materials, const TerrainRenderView& view);
 
+		/**
+		* 生成ごとに一意な通し番号(1 始まり)。GPU 実体を掴む側(編集セッション・侵食ベイク)が「同じ実体か」を
+		* ポインタでなくこれで比べる(差し替え後に解放済みアドレスが再利用されても取り違えない)。
+		*/
+		[[nodiscard]] uint64_t Serial() const noexcept { return _serial; }
+
 		void Destroy(rhi::Device& device);
 
 		[[nodiscard]] bool IsValid() const noexcept { return !_nodes.empty(); }
@@ -192,8 +258,11 @@ namespace zen
 		/** 地表テーブル(ノード数 × 16B raw。行の書き込みは TerrainFeature が GpuUploadManager 経由で行う)。 */
 		[[nodiscard]] rhi::BufferHandle SurfaceTable() const noexcept { return _surfaceTable; }
 		[[nodiscard]] uint32_t SurfaceTableSrv() const noexcept { return _surfaceTableSrv; }
+		/** WorldData 参照(全ノード常駐。origin は resource 座標)。テーブル未生成なら IsValid()=false。 */
+		[[nodiscard]] const TerrainWorldDataGpu& WorldData() const noexcept { return _worldData; }
 
 	private:
+		uint64_t _serial{ 0 };
 		std::vector<TerrainNodeRenderResource> _nodes{};
 		std::vector<uint32_t> _nodeIndexByLod[16]{}; // (lod)[gz*gridW+gx] → node index
 		std::vector<StaticMeshRenderResource> _topology{};
@@ -201,6 +270,8 @@ namespace zen
 		uint32_t _layerTableSrv{ 0xFFFFFFFFu };
 		rhi::BufferHandle _surfaceTable{};
 		uint32_t _surfaceTableSrv{ 0xFFFFFFFFu };
+		rhi::BufferHandle _worldDataTable{};
+		TerrainWorldDataGpu _worldData{};
 		uint32_t _layerCount{ 0 };
 		uint32_t _rootCount{ 0 };
 		uint32_t _lodCount{ 0 };

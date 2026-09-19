@@ -7,7 +7,8 @@ namespace ZenEditor.UI
 {
     /// <summary>
     /// アセットエディタ共通のシェルフ(最上段 34px)。固定部 = Save(<see cref="IsDirty"/> で活性。未保存印はタブ見出し側)と
-    /// Browse(<see cref="EditorUI.RevealAsset"/> 経由でコンテンツブラウザ表示)。
+    /// Browse(<see cref="EditorUI.RevealAsset"/> 経由でコンテンツブラウザ表示)と
+    /// Reimport(<see cref="EditorUI.CanReimportAsset"/>/<see cref="EditorUI.ReimportAsset"/> 経由。取り込み由来のアセットだけ活性)。
     /// エディタ固有のボタンは <see cref="ShelfContent"/> に足す —— 全アセットエディタでこれを使い、
     /// 保存/表示の操作系を同型にする。
     /// </summary>
@@ -44,8 +45,29 @@ namespace ZenEditor.UI
                     EditorUI.RevealAsset?.Invoke(TargetAsset);
                 }
             };
+            ReimportButton.Click += async (_, _) =>
+            {
+                if (!TargetAsset.IsValid || EditorUI.ReimportAsset is not { } reimport || _reimporting)
+                {
+                    return;
+                }
+                _reimporting = true; // 二重起動防止(焼き直し中は押せない)
+                UpdateReimportEnabled();
+                try
+                {
+                    await reimport(TargetAsset);
+                }
+                finally
+                {
+                    _reimporting = false;
+                    UpdateReimportEnabled();
+                }
+            };
             UpdateBrowseEnabled();
+            UpdateReimportEnabled();
         }
+
+        private bool _reimporting;
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
@@ -53,6 +75,7 @@ namespace ZenEditor.UI
             if (change.Property == TargetAssetProperty)
             {
                 UpdateBrowseEnabled();
+                UpdateReimportEnabled();
             }
             else if (change.Property == ShelfContentProperty)
             {
@@ -62,5 +85,9 @@ namespace ZenEditor.UI
 
         private void UpdateBrowseEnabled() =>
             BrowseButton.IsEnabled = TargetAsset.IsValid && EditorUI.RevealAsset != null;
+
+        private void UpdateReimportEnabled() =>
+            ReimportButton.IsEnabled = !_reimporting && TargetAsset.IsValid && EditorUI.ReimportAsset != null
+                && (EditorUI.CanReimportAsset?.Invoke(TargetAsset) ?? false);
     }
 }

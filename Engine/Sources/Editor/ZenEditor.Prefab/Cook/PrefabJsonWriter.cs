@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Serialization;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
@@ -37,14 +38,17 @@ namespace ZenEditor.Prefab.Cook
     {
         /// <summary>
         /// C# スクリプトのコンポーネント型か(scripts.schema.json のオーバーレイ由来)。名前空間付き("Game.Rotator")で
-        /// 見分ける ── ネイティブの TypeInfo 名にドットは無い。cook host(C++ reflection)は生成できないので cooked には
-        /// 入れない(SceneSync 経路では ScriptComponentSink が受ける = スタンドアロンの cooked レベルでは未対応)。
+        /// 見分ける ── ネイティブの TypeInfo 名にドットは無い。cook host(C++ reflection)では実体を組めないので、
+        /// cooked には <see cref="ScriptComponentTypeName"/>(データアンカー)+ 型名 + ZTFS v2 blob として入れる
+        /// (SceneSync の AttachComponent と同じ運び方。復号・適用は managed 側)。
         /// </summary>
         public static bool IsScriptComponentType(ZnClass type) => type.Name.Contains('.');
 
+        /// <summary>スクリプトのアンカーとなるネイティブ型名(C++ <c>ScriptComponent</c>)。cook host / PrefabInstantiator と一致させる。</summary>
+        public const string ScriptComponentTypeName = "ScriptComponent";
+
         public static string Write(
-            IReadOnlyList<Entity> roots, IReadOnlyList<AssetId> dependencies, TypeRegistry registry,
-            ICollection<string>? skippedScriptComponents = null)
+            IReadOnlyList<Entity> roots, IReadOnlyList<AssetId> dependencies, TypeRegistry registry)
         {
             var dependencyArray = new JsonArray();
             foreach (AssetId dependency in dependencies)
@@ -62,7 +66,7 @@ namespace ZenEditor.Prefab.Cook
             void Walk(Entity entity, ulong parent, int index)
             {
                 ulong id = next++;
-                entities.Add(WriteEntity(entity, id, parent, index, registry, skippedScriptComponents));
+                entities.Add(WriteEntity(entity, id, parent, index, registry));
                 for (int i = 0; i < entity.Children.Count; i++)
                 {
                     Walk(entity.Children[i], id, i);
@@ -83,15 +87,22 @@ namespace ZenEditor.Prefab.Cook
         }
 
         private static JsonObject WriteEntity(
-            Entity entity, ulong id, ulong parent, int index, TypeRegistry registry,
-            ICollection<string>? skippedScriptComponents)
+            Entity entity, ulong id, ulong parent, int index, TypeRegistry registry)
         {
             var components = new JsonArray();
             foreach (ComponentInstance component in entity.Components)
             {
                 if (IsScriptComponentType(component.Type))
                 {
-                    skippedScriptComponents?.Add($"{entity.Name}: {component.Type.Name}");
+                    // スクリプト: 値は managed 側が読む ZTFS v2(SceneSync の AttachComponent と同一エンコーダ)を
+                    // 不透明な blob として運ぶ(cook host は中身を解釈しない)。hex は JSON に安全に載せるためだけの表記。
+                    byte[] fields = StructValueTaggedCodec.Encode(component.Type, component.Values, registry);
+                    components.Add(new JsonObject
+                    {
+                        ["type"] = ScriptComponentTypeName,
+                        ["script"] = component.Type.Name,
+                        ["fields"] = Convert.ToHexString(fields),
+                    });
                     continue;
                 }
                 var properties = new JsonObject();

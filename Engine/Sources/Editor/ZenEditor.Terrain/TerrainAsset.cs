@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Serialization;
@@ -15,10 +17,10 @@ namespace ZenEditor.Core.Assets
     /// <summary>地表マテリアル層(≤16)。テクスチャ参照は ImportMap の Hard 参照として機械生成される。</summary>
     public sealed class TerrainLayer
     {
-        [ZnProperty] public AssetId<Texture2DAsset> Albedo { get; set; }
-        [ZnProperty] public AssetId<Texture2DAsset> Normal { get; set; }
+        [ZnProperty] public HardAssetId<Texture2DAsset> Albedo { get; set; }
+        [ZnProperty] public HardAssetId<Texture2DAsset> Normal { get; set; }
         /// <summary>AO/Roughness/Metallic パック(A = 高さブレンド用の高さ)。</summary>
-        [ZnProperty] public AssetId<Texture2DAsset> Arm { get; set; }
+        [ZnProperty] public HardAssetId<Texture2DAsset> Arm { get; set; }
         [ZnProperty] public float TilingMeters { get; set; } = 4.0f;
         [ZnProperty] public float HeightBlendSharpness { get; set; } = 0.2f;
         /// <summary>被覆ルール(TerrainSurfaceComposite.md §2.3)。傾斜 [Start, End] 度の範囲でこの層を自動的に重ねる。</summary>
@@ -38,8 +40,7 @@ namespace ZenEditor.Core.Assets
     /// 任意のマテリアル ID PNG(bulk[1])。セクタ分割(128m / 257²)・quadtree 間引き・R16 量子化は cook 側 native。
     /// 高さの実値 = HeightOffset + v * HeightScale(EXR は v=R そのまま、R16/PNG は v=u16/65535)。
     /// </summary>
-    // wire ID は native の kTerrainAssetTypeId(ZnAsset/AssetTypeIds.h)と一致させる。"TRRN"。
-    [AssetType(0x4E525254u)]
+    [AssetType("Zen.Terrain")]
     public sealed partial class TerrainAsset : Asset
     {
         [Browsable(false)]
@@ -100,6 +101,14 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public List<TerrainLayer> Layers { get; set; } = new();
 
+        /// <summary>
+        /// パッチ層(Docs/Design/ProceduralLandscape.md §3.1)。手で置いたものと、手続き配置のベイクが
+        /// 生成したもの(<see cref="TerrainPatch.IsPlacementGenerated"/>)が混在する。
+        /// </summary>
+        [DisplayName("Patches")]
+        [ZnProperty]
+        public List<TerrainPatch> Patches { get; set; } = new();
+
         /// <summary>高さソースの元ファイル(bulk[0])。C# は不透明に運ぶだけ。null = 未取り込み(cook 不可)。</summary>
         [Browsable(false)]
         [ZnProperty]
@@ -124,5 +133,143 @@ namespace ZenEditor.Core.Assets
         /// <summary>ハイトマップ取り込み済みか(cook の前提)。</summary>
         [Browsable(false)]
         public bool HasHeightmap => SourceFile != null;
+
+        //--- 編集層(Docs/Design/ProceduralLandscape.md §4)------------------------------------
+        // 層の並びと 3 つの bulk 配列は**同じ添字**で対応する(EditLayers[i] ↔ EditLayerHeightDeltas[i] …)。
+        // 合成規則の正本は C++ の EditLayerCompose.h(既定値もそちらに合わせること)。
+
+        /// <summary>編集層(下から順に合成)。</summary>
+        [DisplayName("Edit Layers")]
+        [ZnProperty]
+        public List<TerrainEditLayer> EditLayers { get; set; } = new();
+
+        /// <summary>層ごとの高さ差分(int16 行優先。単位は <see cref="TerrainEditLayer.HeightUnit"/>)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<AssetBulkData> EditLayerHeightDeltas { get; set; } = new();
+
+        /// <summary>層ごとのマテリアル ID(u8 行優先)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<AssetBulkData> EditLayerMaterialIds { get; set; } = new();
+
+        /// <summary>層ごとのマテリアル重み(u8 行優先。重み × alpha が 128 以上で ID 置換)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<AssetBulkData> EditLayerMaterialWeights { get; set; } = new();
+
+        //--- スプライン(§3.1)----------------------------------------------------------------
+
+        /// <summary>スプライン層(道路/川/尾根)。Road/Water は距離場の入力にもなる。</summary>
+        [DisplayName("Splines")]
+        [ZnProperty]
+        public List<TerrainSpline> Splines { get; set; } = new();
+
+        //--- 有限範囲層のパラメータ(§3 L6)。既定値は Tools/TerrainCooker と一致 ---------------
+
+        [DisplayName("Sea Level Enabled")]
+        [ZnProperty]
+        public bool SeaLevelEnabled { get; set; }
+
+        [DisplayName("Sea Level")]
+        [ZnProperty]
+        public float SeaLevel { get; set; }
+
+        [DisplayName("Occlusion Directions")]
+        [ZnProperty]
+        public int OcclusionDirections { get; set; } = 8;
+
+        [DisplayName("Occlusion Scan Range")]
+        [ZnProperty]
+        public float OcclusionScanRange { get; set; } = 32.0f;
+
+        [DisplayName("Road Distance Range")]
+        [ZnProperty]
+        public float RoadDistanceRange { get; set; } = 64.0f;
+
+        [DisplayName("Water Distance Range")]
+        [ZnProperty]
+        public float WaterDistanceRange { get; set; } = 64.0f;
+
+        //--- WorldData のペイント層 / バイオーム / 配置の占有(§3 L6・L7)-----------------------
+
+        /// <summary>ペイント層の枚数(product の paint0..3 に対応)。</summary>
+        public const int WorldDataPaintCount = 4;
+
+        /// <summary>ペイント層 0..3(u8 行優先)。<see cref="EnsureWorldDataPaint"/> で確保する。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<AssetBulkData> WorldDataPaint { get; set; } = new();
+
+        /// <summary>バイオーム ID(u8 行優先)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public AssetBulkData? BiomeIds { get; set; }
+
+        /// <summary>バイオーム重み(u8 行優先)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public AssetBulkData? BiomeWeights { get; set; }
+
+        /// <summary>焼き込み配置が書く占有マップ(1 m 格子 u8)。DistanceObject の入力。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public AssetBulkData? PlacementOccupancy { get; set; }
+
+        //--- 編集層の増減(3 つの bulk 配列と添字を揃えて操作する)-----------------------------
+
+        /// <summary>ブラシで描ける層を足す。</summary>
+        public TerrainEditLayer? AddPaintLayer(string name) =>
+            AddLayer(TerrainEditLayerKind.Paint, name, locked: false);
+
+        /// <summary>スプライン/パッチから**生成**される層を足す(手描き不可)。</summary>
+        public TerrainEditLayer? AddGeneratedLayer(TerrainEditLayerKind kind, string name) =>
+            AddLayer(kind, name, locked: true);
+
+        /// <summary>侵食/外部ツールが書く層を足す(手描き不可)。</summary>
+        public TerrainEditLayer? AddProceduralLayer(string name) =>
+            AddLayer(TerrainEditLayerKind.Procedural, name, locked: true);
+
+        private TerrainEditLayer? AddLayer(TerrainEditLayerKind kind, string name, bool locked)
+        {
+            var layer = new TerrainEditLayer { Name = name, Kind = kind, Locked = locked };
+            EditLayers.Add(layer);
+            // bulk は遅延(書かれるまで null 相当)。添字だけ先に揃える。
+            EditLayerHeightDeltas.Add(null!);
+            EditLayerMaterialIds.Add(null!);
+            EditLayerMaterialWeights.Add(null!);
+            return layer;
+        }
+
+        /// <summary>層と、それに対応する 3 つの bulk を同時に外す。</summary>
+        public void RemoveEditLayer(int index)
+        {
+            if (index < 0 || index >= EditLayers.Count)
+            {
+                return;
+            }
+            EditLayers.RemoveAt(index);
+            RemoveAtIfPresent(EditLayerHeightDeltas, index);
+            RemoveAtIfPresent(EditLayerMaterialIds, index);
+            RemoveAtIfPresent(EditLayerMaterialWeights, index);
+        }
+
+        private static void RemoveAtIfPresent(List<AssetBulkData> list, int index)
+        {
+            if (index < list.Count)
+            {
+                list.RemoveAt(index);
+            }
+        }
+
+        /// <summary>ペイント層 <paramref name="index"/> の bulk を確保して返す(無ければ空で作る)。</summary>
+        public AssetBulkData EnsureWorldDataPaint(int index)
+        {
+            while (WorldDataPaint.Count <= index)
+            {
+                WorldDataPaint.Add(null!);
+            }
+            return WorldDataPaint[index] ??= new AssetBulkData(Array.Empty<byte>());
+        }
     }
 }

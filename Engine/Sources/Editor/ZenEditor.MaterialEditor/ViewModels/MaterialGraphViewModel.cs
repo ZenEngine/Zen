@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.UI;
@@ -29,7 +30,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
     {
         private readonly MaterialGraph _graph;
         private readonly SlangValidator? _validator;
-        private readonly IUndoService? _undo;
+        private readonly IUndoRedo? _undo;
         private readonly MaterialAsset? _asset;
         private readonly IThumbnailService? _thumbnails;
         private readonly ZenEditor.Core.Assets.IAssetManager? _assets;
@@ -39,7 +40,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
         public MaterialGraphViewModel(
             MaterialGraph graph,
             SlangValidator? validator = null,
-            IUndoService? undo = null,
+            IUndoRedo? undo = null,
             MaterialAsset? asset = null,
             IThumbnailService? thumbnails = null,
             ZenEditor.Core.Assets.IAssetManager? assets = null)
@@ -85,7 +86,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
         public ObservableCollection<MaterialNodeViewModel> SelectedNodes { get; } = new();
 
         /// <summary>このエディタの Undo サービス(無ければ null)。子ビュー(詳細パネル)が共有する。</summary>
-        public IUndoService? Undo => _undo;
+        public IUndoRedo? Undo => _undo;
 
         public MaterialAsset? Asset => _asset;
 

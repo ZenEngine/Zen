@@ -87,11 +87,11 @@ namespace ZenEditor.Core.Assets
 
             // 索引に無い id(壊れた/削除済み)は Guid 文字列のパスで表示だけする。
             AssetRecord[] referencerRecords = referencers
-                .Select(id => snapshot.Records.TryGetValue(id, out AssetRecord record) ? record : new AssetRecord(id.ToString(), id, 0))
+                .Select(id => snapshot.Records.TryGetValue(id, out AssetRecord record) ? record : new AssetRecord(id.ToString(), id, AssetTypeId.None))
                 .OrderBy(r => r.Path, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             AssetRecord[] targetRecords = targets
-                .Select(id => snapshot.Records.TryGetValue(id, out AssetRecord record) ? record : new AssetRecord(id.ToString(), id, 0))
+                .Select(id => snapshot.Records.TryGetValue(id, out AssetRecord record) ? record : new AssetRecord(id.ToString(), id, AssetTypeId.None))
                 .OrderBy(r => r.Path, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             return new Result(referencerRecords, targetRecords);

@@ -4,7 +4,7 @@
 #include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnAsset/AssetFile.h>
-#include <ZnAsset/AssetTypeIds.h>
+#include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
 #include <cstdint>
 #include <cstddef>
 #include <cstdlib>
@@ -125,7 +125,7 @@ namespace zen
 			(std::filesystem::temp_directory_path() / L"ZenConvexHullGenTest.znasset").u8string() };
 		AssetFileHeader header{};
 		header.assetGuid = Guid::Generate();
-		header.assetTypeId = kStaticMeshAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kStaticMesh;
 		header.schemaVersion = 1;
 		const Span<const std::byte> bulk[]{ Span<const std::byte>{ blob } };
 		ASSERT_TRUE(SaveAssetFile(path.c_str(), header, {}, bulk));
@@ -190,7 +190,7 @@ namespace zen
 			(std::filesystem::temp_directory_path() / L"ZenSingleHullTest.znasset").u8string() };
 		AssetFileHeader header{};
 		header.assetGuid = Guid::Generate();
-		header.assetTypeId = kStaticMeshAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kStaticMesh;
 		header.schemaVersion = 1;
 		const Span<const std::byte> bulk[]{ Span<const std::byte>{ blob } };
 		ASSERT_TRUE(SaveAssetFile(path.c_str(), header, {}, bulk));
@@ -239,7 +239,7 @@ namespace zen
 			(std::filesystem::temp_directory_path() / L"ZenConvexHullGenPlate.znasset").u8string() };
 		AssetFileHeader header{};
 		header.assetGuid = Guid::Generate();
-		header.assetTypeId = kStaticMeshAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kStaticMesh;
 		header.schemaVersion = 1;
 		const Span<const std::byte> bulk[]{ Span<const std::byte>{ blob } };
 		ASSERT_TRUE(SaveAssetFile(path.c_str(), header, {}, bulk));

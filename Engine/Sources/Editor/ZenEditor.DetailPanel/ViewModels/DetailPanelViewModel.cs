@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.UI;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -26,7 +27,7 @@ namespace ZenEditor.DetailPanel.ViewModels
     {
         private readonly IPropertyEditorRegistry _editors;
         private readonly Customization.IDetailCustomizationRegistry? _customizations;
-        private readonly IUndoService? _undo;
+        private readonly IUndoRedo? _undo;
         private TypeRegistry _registry;
         private List<DetailRow> _root = new();
 
@@ -100,7 +101,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         // 現在エンティティを表示中なら非 null(コンポーネント別グループ表示)。それ以外はフラット表示(_targets)。
         private Entity? _entity;
 
-        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null, IPropertyEditorRegistry? editors = null, Customization.IDetailCustomizationRegistry? customizations = null, EntityDocument? document = null)
+        public DetailPanelViewModel(IUndoRedo? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null, IPropertyEditorRegistry? editors = null, Customization.IDetailCustomizationRegistry? customizations = null, EntityDocument? document = null)
         {
             _document = document;
             _editors = editors ?? new PropertyEditorRegistry();
@@ -355,21 +356,63 @@ namespace ZenEditor.DetailPanel.ViewModels
         public event Action? ValueChanged;
 
         /// <summary>
+        /// Entity values changed in the document and targets captured when the property rows were built.
+        /// Undo/Redo can invoke this after selection has moved to another entity.
+        /// </summary>
+        public event Action<EntityDocument, IReadOnlyList<EntityId>>? EntityValuesChanged;
+
+        /// <summary>
         /// 行の「元の値」の供給元(<see cref="DetailRowContext.Baseline"/>)。ホストが差し替える。
         /// 未設定ならスキーマ既定が基準。Prefab インスタンスを編集しているときはテンプレートの値を返す実装が
         /// 挿さり、変更マーク(太字)と Reset が "Revert to Prefab" になる(基盤は Prefab を知らない)。
         /// </summary>
         public Func<IPropertyTarget, Property, PropertyValue?>? Baseline { get; set; }
 
-        private DetailRowContext Context() => new()
+        private DetailRowContext Context()
         {
-            Registry = _registry,
-            Editors = _editors,
-            RequestRebuild = RebuildAll,
-            Undo = _undo,
-            ValueChanged = () => ValueChanged?.Invoke(),
-            Baseline = Baseline,
-        };
+            EntityDocument? document = Document;
+            IEnumerable<Entity> entities = _entity != null ? new[] { _entity } : _entities;
+            // IDs alone are only document-local. A stale selection from another document must not be
+            // treated as this document's entity merely because its ID happens to match.
+            IReadOnlyList<EntityId> targets = Array.AsReadOnly(entities
+                .Where(entity => document != null && document.Index.TryGetEntity(entity.Id, out Entity current)
+                    && ReferenceEquals(current, entity))
+                .Select(entity => entity.Id).ToArray());
+            return new DetailRowContext
+            {
+                Registry = _registry,
+                Editors = _editors,
+                RequestRebuild = RebuildAll,
+                Undo = _undo,
+                ValueChanged = () => NotifyValuesChanged(document, targets),
+                Baseline = Baseline,
+            };
+        }
+
+        private void NotifyValuesChanged(EntityDocument? document, IReadOnlyList<EntityId> targets)
+        {
+            List<Exception>? failures = null;
+            if (document != null && targets.Count > 0 && EntityValuesChanged is { } entityObservers)
+            {
+                foreach (Action<EntityDocument, IReadOnlyList<EntityId>> observer in entityObservers.GetInvocationList())
+                {
+                    try { observer(document, targets); }
+                    catch (Exception error) { (failures ??= new()).Add(error); }
+                }
+            }
+            if (ValueChanged is { } observers)
+            {
+                foreach (Action observer in observers.GetInvocationList())
+                {
+                    try { observer(); }
+                    catch (Exception error) { (failures ??= new()).Add(error); }
+                }
+            }
+            if (failures != null)
+            {
+                throw new AggregateException("Property host observers failed.", failures);
+            }
+        }
 
         /// <summary>
         /// ドキュメントから行ツリーを作り直す(Add/Remove/Reset 後)。展開状態はキーで引き継ぎ、

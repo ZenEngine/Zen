@@ -268,7 +268,7 @@ namespace zen
 				break;
 			case ReflectedKind::ResourceRef:
 			{
-				// {low, high} の Guid。**代入は必ず resourceAssignFn(= TResourcePtr::SetAssetId)経由**
+				// {low, high} の Guid。**代入は必ず resourceAssignFn(= TResourcePtr::SetResourceId)経由**
 				// —— 参照ハンドルは所有(参照カウント)を持つので、生 memcpy は解放漏れになる。
 				if (!archive.BeginObject())
 				{

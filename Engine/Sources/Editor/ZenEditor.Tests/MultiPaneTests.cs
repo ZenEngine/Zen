@@ -9,6 +9,7 @@ using ZenEditor.App.Docking;
 using ZenEditor.ContentBrowser.Services;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.SceneOutliner.ViewModels;
 using ZenEditor.UI.Panes;
 
@@ -218,7 +219,7 @@ namespace ZenEditor.Tests
             level.Entities.Add(e1);
             level.Entities.Add(e2);
             var source = new FakeOutlinerSource { Level = level };
-            var selection = new SelectionService(new UndoService());
+            var selection = new SelectionService(new UndoRedoHistory());
             selection.SetSelection(new object[] { e2 });
 
             var vm = new SceneOutlinerViewModel(source, selection);

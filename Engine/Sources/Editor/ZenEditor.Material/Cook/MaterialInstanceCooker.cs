@@ -88,8 +88,8 @@ namespace ZenEditor.Material.Cook
             return AssetCookResult.Ok(warnings.ToArray());
         }
 
-        /// <summary>親と同じ 'MATL'(C++ kMaterialAssetTypeId)。</summary>
-        private const uint MaterialAssetTypeId = 0x4D41544Cu;
+        /// <summary>親と同じ "Zen.Material"(C++ ResMaterial::kTypeId)。</summary>
+        private static readonly AssetTypeId MaterialAssetTypeId = AssetTypeId.Hash("Zen.Material");
 
         /// <summary>
         /// 親のブロックを複製し、Guid 一致した override 値だけを offsetInBlock へ書き込む。

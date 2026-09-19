@@ -14,15 +14,20 @@ namespace ZenEditor.Core.Assets
     ///
     /// **product 封筒の一元処理**: cooker の責務は payload/bulk のみ。エンベロープの参照情報は
     /// cook 成功後にドライバが source から機械転写する(ImportMap[EditorOnly と Include 依存を除去]・RegistryMeta)。
-    /// 依存(<see cref="AssetCookResult.Dependencies"/>)も product の ImportMap(Hard)から導出する —
+    /// 依存(<see cref="AssetCookResult.Dependencies"/>)も product の ImportMap から導出する —
     /// 「ReferenceViewer が見る依存 = ランタイムが辿る依存」の不変条件をここ 1 箇所で強制する。
+    /// **Hard/Soft を問わず全て含める**: この列の役割は「指した先が cook され、パスが解決される」ことの
+    /// 保証であって、Hard 閉包の自動ロードとは別。Soft を落とすと、明示ロードした先が出荷ビルドに
+    /// 存在せず、エディタの参照索引(AssetIndexService の Links)にも載らない(削除ガードが効かない)。
+    /// 再 cook の無効化はこの列ではなく CookManifest(実際に開いたソースのハッシュ)が担うので、
+    /// Soft を含めても無駄な再 cook は起きない。
     /// </summary>
     public static class AssetCookDriver
     {
         /// <summary>
         /// 封筒処理の版。変えると全 cooked product が再 cook される(StaticKey に混ぜる)。
         /// </summary>
-        public const string EnvelopeVersion = "envelope:2"; // 2 = RegistryMeta/payload が ZTFS v2(名前キー)
+        public const string EnvelopeVersion = "envelope:3"; // 3 = EditorOnly 参照が ImportMap から落ちる
 
         /// <param name="log">
         /// 外部ツールの stdout/stderr を1行ずつ受け取る(任意)。エディタの Output Log や CLI コンソールへ流す用途。
@@ -91,9 +96,9 @@ namespace ZenEditor.Core.Assets
                     File.WriteAllBytes(context.OutputPath, AssetFile.RebuildWithHeader(context.OutputPath, product));
                 }
 
-                // 依存 = product ImportMap の Hard(導出)∪ cooker の手動宣言(移行期の互換。将来は廃止)。
+                // 依存 = product ImportMap 全体(Hard/Soft 問わず)∪ cooker の手動宣言(移行期の互換。将来は廃止)。
                 AssetId[] dependencies = product.Imports
-                    .Where(import => import.Kind == AssetRefKind.Hard && import.Id.IsValid)
+                    .Where(import => import.Id.IsValid)
                     .Select(import => import.Id)
                     .Union(result.Dependencies)
                     .Distinct()

@@ -584,6 +584,6 @@ namespace zen
     }
 }
 
-// 静的リンクアンカー(ビルドシステムが /INCLUDE で参照する。詳細は ModuleBoilerplate.h)。
-#include <ZnCore/Modules/ModuleBoilerplate.h>
-ZEN_MODULE_BOILERPLATE(Mesh)
+// モジュール宣言(登録 + 静的リンクアンカー + DLL 時のメモリオーバーライド。詳細は ModuleManager.h)。
+#include <ZnCore/Modules/ModuleManager.h>
+ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, Mesh)

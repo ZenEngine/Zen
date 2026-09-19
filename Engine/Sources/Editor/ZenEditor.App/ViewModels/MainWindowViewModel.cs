@@ -8,6 +8,7 @@ using ZenEditor.App.Viewport;
 using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.SceneOutliner.ViewModels;
 using ZenEditor.UI.Panes;
@@ -26,7 +27,7 @@ namespace ZenEditor.App.ViewModels
 
         private readonly ViewportService _viewport;
         private readonly PlayModeService _playMode;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly ISceneService _scene;
         private readonly IAssetManager _assets;
         private readonly IAssetRegistry? _registry;
@@ -150,7 +151,7 @@ namespace ZenEditor.App.ViewModels
             PlayModeService playModeService,
             ToastHostViewModel toastHostViewModel,
             StatusBarViewModel statusBarViewModel,
-            IUndoService undoService,
+            IUndoRedo undoService,
             ISceneService sceneService,
             IAssetManager assetManager,
             ZenEditor.Core.ZenProject project,

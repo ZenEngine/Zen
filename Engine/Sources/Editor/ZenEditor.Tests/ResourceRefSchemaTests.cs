@@ -33,7 +33,7 @@ namespace ZenEditor.Tests
             // 値は Guid 文字列(String)、型制約は型自身(ResourceTypeId)が運ぶ。
             Assert.Equal(TypeKind.String, mesh.Type.Kind);
             Assert.True(mesh.Type.IsResourceRef);
-            Assert.Equal(1213420621u, mesh.Type.ResourceTypeId);
+            Assert.Equal(new AssetTypeId(1213420621), mesh.Type.ResourceTypeId);
         }
 
         [Fact]
@@ -58,7 +58,7 @@ namespace ZenEditor.Tests
             Assert.NotNull(overrides.Type.Element);
             Assert.Equal(TypeKind.String, overrides.Type.Element!.Kind);
             Assert.True(overrides.Type.Element!.IsResourceRef);
-            Assert.Equal(1296127052u, overrides.Type.Element!.ResourceTypeId);
+            Assert.Equal(new AssetTypeId(1296127052u), overrides.Type.Element!.ResourceTypeId);
         }
     }
 }

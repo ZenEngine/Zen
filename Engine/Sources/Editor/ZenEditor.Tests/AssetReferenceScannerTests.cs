@@ -15,7 +15,7 @@ namespace ZenEditor.Tests
         private sealed class FakeMaterialLike
         {
             [ZnProperty] public AssetId Direct { get; set; }
-            [ZnProperty] public AssetId<Texture2DAsset> Typed { get; set; }
+            [ZnProperty] public HardAssetId<Texture2DAsset> Typed { get; set; }
             [ZnProperty] public List<AssetId> Many { get; set; } = new();
             [ZnProperty] public string Name { get; set; } = string.Empty;
             [ZnProperty] public NestedNode? Node { get; set; }
@@ -23,7 +23,7 @@ namespace ZenEditor.Tests
 
         private sealed class NestedNode
         {
-            [ZnProperty] public AssetId<Texture2DAsset> Texture { get; set; }
+            [ZnProperty] public HardAssetId<Texture2DAsset> Texture { get; set; }
             [ZnProperty] public int EditorX { get; set; }
         }
 
@@ -52,10 +52,10 @@ namespace ZenEditor.Tests
             var asset = new FakeMaterialLike
             {
                 Direct = direct,
-                Typed = new AssetId<Texture2DAsset>(typed),
+                Typed = new HardAssetId<Texture2DAsset>(typed),
                 Many = { inList },
                 Name = "M_Test",
-                Node = new NestedNode { Texture = new AssetId<Texture2DAsset>(nested), EditorX = 160 },
+                Node = new NestedNode { Texture = new HardAssetId<Texture2DAsset>(nested), EditorX = 160 },
             };
 
             HashSet<AssetId> found = AssetReferenceScanner.ScanPayload(Serializer.SerializeRuntime(asset));

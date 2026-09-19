@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.SceneOutliner.ViewModels;
 using ZenEditor.UI;
 
@@ -67,7 +68,7 @@ namespace ZenEditor.Tests
             var visibility = new EntityVisibilityService();
             var vm = new SceneOutlinerViewModel(
                 new FakeOutlinerSource { Level = level },
-                new SelectionService(new UndoService()),
+                new SelectionService(new UndoRedoHistory()),
                 activation: activation,
                 visibility: visibility,
                 commands: commands);

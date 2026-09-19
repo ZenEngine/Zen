@@ -11,8 +11,8 @@ namespace ZenEditor.Tests
     /// <summary>コンテンツブラウザの「親を検索」: 単一の Material Instance で、親が索引に居るときだけ親の仮想パスを返す。</summary>
     public class RevealMaterialInstanceParentCommandTests
     {
-        private const uint Matl = 0x4D41544Cu;
-        private const uint Mati = 0x4D415449u;
+        private static readonly AssetTypeId Matl = AssetTypeId.Hash("Zen.Material");
+        private static readonly AssetTypeId Mati = AssetTypeId.Hash("Zen.MaterialInstance");
 
         private sealed class FakeRegistry : IAssetRegistry
         {
@@ -30,7 +30,7 @@ namespace ZenEditor.Tests
             public bool TryGetAsset(AssetId id, out AssetRecord record) => Records.TryGetValue(id, out record);
         }
 
-        private static AssetViewItem Item(string path, uint typeId, AssetId id) =>
+        private static AssetViewItem Item(string path, AssetTypeId typeId, AssetId id) =>
             new(new ContentItem(System.IO.Path.GetFileNameWithoutExtension(path), path, ContentItemKind.Asset, path, typeId, id));
 
         private static CommandContext Selection(params object[] items) => new() { Selection = items };

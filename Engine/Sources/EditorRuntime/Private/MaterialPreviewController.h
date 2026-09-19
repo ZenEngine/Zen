@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstdint>
 
@@ -60,7 +60,7 @@ namespace zen
 
 		PreviewScene& _scene;
 		ResourceManager& _resources;
-		EntityId _sphereEntity{};
+		EntityHandle _sphereEntity{};
 		Guid _pendingMaterialGuid{};
 		float _focusDistance{ 1.6f }; // FocusOn 距離(SetFocusDistance。球接触フィット=1.0)
 		bool _refocusOnReady{ true }; // 完了時にカメラをフレーミングするか(Refresh は false)

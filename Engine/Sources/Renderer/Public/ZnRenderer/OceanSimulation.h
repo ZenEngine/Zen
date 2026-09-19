@@ -17,7 +17,7 @@ namespace zen
 	struct OceanSimulationSettings final
 	{
 		OceanSpectrumSettings spectrum{};
-		float amplitude{ 1.0f };      // 高さ倍率 A(H0 不変)
+		float amplitude{ 1.0f };      // 高さ倍率 A(H0 不変。1 = スペクトルの物理波高 Hs = 4√m0)
 		float choppiness{ 1.0f };     // 横変位倍率 λ(H0 不変)
 		float foamThreshold{ 0.8f };  // J < thr で泡が発生
 		float foamSoftness{ 0.2f };

@@ -15,9 +15,11 @@
 * DLLモジュール対応([[ModuleManager]])を有効化する段で各公開シンボルに付与する。
 */
 
-// 全体がモノリシック(Lib)かどうかの既定フラグ。モジュラー(DLL)ビルドにする構成が 0 を定義する。
-// 注: <MODULE>_API の export/import 判定は per-module の ZEN_<MODULE>_DLL で行う(このフラグとは独立)。
-//     このフラグは ZEN_IMPLEMENT_MODULE 等の「静的登録 vs DLLエントリ」分岐(#if ZEN_MONOLITHIC)に使う。
+// 「モジュールは暗黙リンク(静的登録)で束ねる」の既定フラグ。Debug のモジュール DLL も import lib で
+// 暗黙リンクされる(ロード時に静的 registrar が走る)ので 1 のまま。0 は「ModuleManager::LoadModule が
+// DLL を明示ロードして InitializeModule() を呼ぶ」運用でだけ使う(プラグインは ZEN_DYNAMIC_MODULE で個別に選ぶ)。
+// 注: <MODULE>_API の export/import 判定は per-module の ZEN_<MODULE>_DLL、メモリオーバーライドの展開は
+//     ZEN_MODULE_DLL_EXPORTS(ビルドシステムが DLL 出力のプロジェクトにだけ定義)で行い、このフラグとは独立。
 #ifndef ZEN_MONOLITHIC
 #define ZEN_MONOLITHIC 1
 #endif

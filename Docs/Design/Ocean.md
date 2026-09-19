@@ -23,6 +23,12 @@ GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード 
   **swell**(0..1、OceanComponent `_swell` / 風プリセット)= 長波ほど風下に揃う(うねりの筋)、短波は乱れて残る(風波)。
   H0 入力 = N / seed / patchLength / windSpeed / windDir / fetch / swell / **kMin/kMax(帯域窓)**
   (**いずれかの変更で H0 再生成**)。amplitude(A)と choppiness(λ)は Finalize で掛ける(H0 不変)。乱数 = 決定的 hash + Box-Muller。
+  **波高の正規化(2026-09-15)**: h0 = ξ·√Ph·**1/2**(`kOceanInitialAmplitudeScale`。ξ は実部/虚部独立の標準正規)。時間合成
+  h̃ = h0(k)e^{-iφ} + conj(h0(-k))e^{+iφ} の実信号分散は 4c²ΣPh なので、c = 1/2 で **分散 = ΣPh = m0(Hs = 4√m0)= 設計値どおり**。
+  旧 1/√2 は分散 2 倍 = Hs √2 倍(うねり設計 1.2m が 1.7m)で、振幅上限・傾き分散表も 2 倍に合わせていた(全て物理値へ修正。
+  `OceanSpectrum.SynthesizedHeightVarianceMatchesSpectrumMoment` が CPU 再現 + Parseval で検証)。**amplitude 1 = 物理値が基準**
+  で、風プリセットは全段 amplitude 1(波高は風速/フェッチが決める)。迫力は演出プリセット **Dramatic**(Moderate × 波高/横変位 √2
+  = 修正前の見た目。末尾追加なので保存済みの index は不変)で強める。
 - **4 スペクトルカスケード**(`OceanSimulation::CascadeSpectrum`): L0 = patchLength、L1 = L0/4.13、L2 = L0/16.9、**L3 = L0×4.73(うねり。
   2026-09-05 追加。λ ≥ L0/2 = 128m の帯域。旧 3 本では λ > 256m が 1 パッチ 1 周期未満で周期性が見え、Storm(λp ≈ 200m)や うねり成分が
   載らなかった)**(**非整数比**でタイル周期の整列を防ぐ)。帯域は**ハード分割**(境界 λ = L0/2、L0/12 ≈ 21m、L0/60 ≈ 4.3m、カスケード 2 の
@@ -54,27 +60,44 @@ GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード 
   **瞬時値**(平衡値 ×16.5 にスケール)へフォールバックし、窓の縁 25%(≈ 512m)で `max(蓄積, 瞬時)` → 瞬時へブレンド
   (5% だと 500m 前後に泡の質感が変わるリングが見えた)。リセット = 解像度/スペクトル変更のみ。
   **時間停止(dt ≤ 0)は履歴を保持**(dt = 0 で移流 0・減衰 1・source 0)、ヒッチは dt を 0.1s にクランプ。
-- メッシュ: 共有トポロジ 1024 meshlet/ノード(9×9 頂点パッチ、256 quad/辺)。**LOD0 辺 = patchLength(既定 256m)**。
-  読む mip = **lod + log2(N/256)**(メッシュは常に 256 quad/辺なので頂点間隔 = texel 間隔になる mip は N 依存。N=256 で mip=lod)、
-  最終 mip(2×2)でクランプ。LOD7 = 128×patchLength(32km)。**有限被覆**: カメラ XZ を root 辺長でスナップした格子上に LOD7 root 3×3(96km 四方)。cut を駆動するカメラは **sticky hint**(パースペクティブ view だけが `SetCameraHint`。正射影=エディタ軸ペイン(m[11]==0 判定)は更新しない)で、UpdateLod→AddPasses の対がどの view が先頭でも同一グラフ内で保たれる。
+- メッシュ(2026-09-16 改訂): 共有トポロジ 64 meshlet/ノード(9×9 頂点パッチ、**全 LOD 64 quad/辺** = 8,192 三角形)。
+  **LOD0 辺 = patchLength × 64/256(既定 64m)= 頂点間隔 patchLength/256**(近景の細かさは旧 256 quad/辺と同じ)。
+  画面上の密度は格子ではなく **cut の分割距離**で決める: 定常 cut のノードは最近点距離 ≈ 辺長 × s なので 1 quad の投影
+  ≈ K/(64·s) px(K = ビューポート高さ/2 × 射影 m11)。`r.Ocean.MeshPixelsPerQuad`(既定 16px)が目標になる s を
+  コンポーネントの lodDistanceScale に掛ける(`OceanFeature::SetScreenDensity` / `ScreenDensityLodScale`。パースペクティブ view
+  だけが sticky に更新)。cut と連続 LOD の距離基準が同じ s を使うので共有境界の規則(2:1)はそのまま成立する。
+  旧実装は全 LOD 256 quad/辺 × 8 段で 1 quad ≈ 2〜3px・定常 1,600 万三角形だった(LOD ごとに格子を変える案は境界の
+  吸着を 2^k:1 へ一般化し分割時の形のポップも要るため、段を 2 つ足して格子を揃える形にした)。
+  読む mip = **lod + log2(頂点間隔(lod0)·N/L)**(頂点間隔 = texel 間隔になる mip は N 依存。N=256 で mip=lod)、
+  最終 mip(2×2)でクランプ。LOD9(root)= 128×patchLength(32km)。**有限被覆**: カメラ XZ を root 辺長でスナップした格子上に root 3×3(96km 四方)。cut を駆動するカメラは **sticky hint**(パースペクティブ view だけが `SetCameraHint`。正射影=エディタ軸ペイン(m[11]==0 判定)は更新しない)で、UpdateLod→AddPasses の対がどの view が先頭でも同一グラフ内で保たれる。
 - ノードキー = **世界格子の絶対座標**(lod, gx, gz)(`OceanCut.h`)。再配置してもキーは変わらず VB スロットが再利用される。FFT 位相は
-  `worldXZ / patchLength` なので再配置で波は動かない。予算 `kMaxActiveNodes = 128`(地表の定常 cut は実測 120〜126。96 だと地表の
-  49% で LOD0 に届かない。VB プール最大 ≈ 170MB・実使用は cut ぶんだけ遅延確保)。cut = **restricted quadtree**: 分割の前提条件として
+  `worldXZ / patchLength` なので再配置で波は動かない。予算 `kMaxActiveNodes = 384`(10 段・予算なしの実測: s 1.0 = 225 / 1.25 = 321 / 1.5 = 417 /
+  2.0 = 516。既定 16px は 1080p/60° で s ≈ 0.91 = 117 ノード・96 万三角形、4K は s ≈ 1.83 で予算 384 に頭打ち(310 万三角形)
+  = LOD0 の到達距離が縮む。
+  VB プール最大 ≈ 32MB・実使用は cut ぶんだけ遅延確保)。cut = **restricted quadtree**: 分割の前提条件として
   4 隣接のカバーを先に(再帰的・予算込みで)割る → **予算がどこで尽きても隣接 LOD 差 ≤1 とノード非破棄(穴なし)が不変条件**
   (旧「距離分割 → 事後修復」は予算飽和時に修復が置き去りになり、実測 97% のカメラ位置で差 2〜3 の吸着不能な亀裂が残った)。
   複数 view / probe は同じ cut(フレームグローバル契約)。
 - transform: entity の **Y だけ海面高度**。XZ/回転/スケールは無視(位相原点 = 世界原点)。1 世界 1 個(2 個目の `Acquire` は無効 handle + warning)。
-- 亀裂: 隣が 1 段粗い辺(`edgeLodDelta`)では **xyz 全体 + 法線/接線**を吸着。(1) その辺上の偶数頂点も粗い mip(+1 段固定)を読む、
-  (2) 奇数頂点は両隣(粗い mip)の平均、(3) 角は 2 辺とも +1 段で自動一致。ΔLOD≤1 は cut の不変条件なので +1 段で常に足りる
-  (斜め隣接は対象外 = 角 1 点のサブピクセル不一致のみ許容)。
+- **共有境界の一致(2026-09-15 改訂)**: 隣接ノードの共有頂点は**ワールド位置でビット一致**する(`OceanVertexGen.slang` 冒頭)。
+  頂点を共有するノードのうち最も粗い LOD = lod + δ(δ = 辺 `edgeLodDelta` 0/1・角 `cornerLodDelta` 0..2。restricted quadtree は
+  4 隣接しか制約しないので、斜めにだけ接する角は 2 段粗くなり得る = 旧実装が「角 1 点の不一致を許容」していた箇所)。境界頂点は
+  どのノードでも δ 基準で (1) mip 下限 = lod + δ、(2) 位置を **lod + δ の量子化格子**へセル角基準で丸めてから自ノードへ戻す、
+  (3) 1 段粗い辺の奇数頂点(T 字)は両隣の中点。(2) の前提 = **LOD0 辺長を root の量子化ステップ(2 冪)の倍数へ揃える**
+  (`ComputeNodeUnitSize`。patchLength 256 等は不変)→ ノード原点が全 LOD のステップの倍数 = 量子化格子がワールドで共通。
+  連続 LOD の距離もワールド座標から測る(ノードローカルのカメラを CPU で引くと原点ごとに丸めが変わる)。
+  旧実装の不一致(2026-09-15 監査): LOD ごとに量子化ステップと原点オフセットが違うので、同じ高さが片側 7.8mm / 片側 15.6mm 格子に
+  丸まっていた。**T 字の奇数頂点**(粗い側に頂点が無い)と、ラスタライズの T 字ジャンクションは原理的に残る。
+  検証 = `OceanFeatureTest.SharedBoundaryVerticesMatchBitwiseAcrossNodesAndFarEpochs`(全ノードの VB を読み戻し、VS と同じ
+  float 演算の共有頂点を High / Low の世代外 / cut 変化フレームで比較)。
 - **geomorph = 連続 LOD**: 頂点が読む mip は**カメラ距離だけの連続関数** `m(d) = log2(d/(lod0Size·lodScale))` を
   ノード LOD で下限クランプしたもの `max(lod + snap, m(d)) + mipBias_c`(snap = 辺吸着の +1)。同じワールド点を共有する
   2 ノードは常に同じ mip を読む(証明は `OceanVertexGen.slang` 冒頭): 距離分割で残った粗いノードは最近点距離 ≥ size·s
   なので全頂点で m(d) ≥ lod、分割の瞬間も同じ = **共有辺の一致・分割ポップなしが lodScale に依らず成立**。
   旧実装(ノード基準の距離比 [1.15,1.85] の線形 morph)は粗い側の共有辺頂点が距離比 > 1.15(AABB 最近点で割るため頂点距離は
   対角線ぶん大きい)になり、既定 lodScale 1 で共有辺の 76% が不一致だった(2026-09-02 監査。純関数シミュレーションで 0 に確認)。
-- **velocity(TAA motion vector)**: LOD ≤ kVelocityLodMax(2)のノードは VB を **ping-pong**(2 枚目は遅延確保・上限
-  kMaxVelocitySlots=48 ≈ +64MB)し、前フレーム側を `MeshFeature::SetVertexBufferOverridePrev` へ渡す。meshlet velocity MS が
+- **velocity(TAA motion vector)**: LOD ≤ kVelocityLodMax(4 = patchLength×4 まで。旧 LOD2 と同距離)のノードは VB を **ping-pong**(2 枚目は遅延確保・上限
+  kMaxVelocitySlots=128 ≈ +11MB)し、前フレーム側を `MeshFeature::SetVertexBufferOverridePrev` へ渡す。meshlet velocity MS が
   スキンの prev VB と同機構で prev 位置を読む(MeshletScene: overridePrevVertexSrv ≠ 0 = Moved フラグ)。遠景はカメラ再投影で足りる。
 - **水平線スカート**: 96km 被覆の外側を 1 枚の巨大平板(patchLength×8192 ≈ 2097km、mip 最終段 ≈ 平坦)で埋める。実ノードとの
   z-fight 回避に海面 −(heightBound+1m)へ下げる(波の最下点より下 = 交差しない。被覆端の段差は ≥48km 先でサブピクセル)。
@@ -85,6 +108,7 @@ GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード 
 - bounds/量子化: ノード AABB = [−Dmax, size+Dmax] × [−Hmax, Hmax] × [−Dmax, size+Dmax]。Hmax/Dmax = `EstimateOceanAmplitudeBounds`(分散積分の
   **6σ**。4σ だと N² 標本の場全体で毎フレーム数テクセルが超過し int16 クランプで波頭が平坦化する。量子化ステップは 0.1mm 級のまま)
   × amplitude/choppiness。トポロジは bounds/patchLength が変わると作り直す(全ノード解放 → 次 cut で再取得)。
+  ノード辺長は patchLength そのままではなく **量子化格子へ整合した LOD0 辺長 × 2^lod**(`OceanFeature::NodeSizeMeters`。スカート辺長も同じ単位)。
 - シェーディング(不透明 G-Buffer): 深海色・roughness 0.05・metallic 0、foam で白/roughness 0.6。反射 = 既存 SSR/IBL。**屈折・水中フォグは M2**。
 - **照明の整合(2026-09-02)**:
   - **太陽の大気透過率**: `SkyAtmosphereFeature::ComputeSunTransmittance`(CPU。GPU 透過率 LUT と同式の 40 サンプル積分・
@@ -181,6 +205,11 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
   屈折の背景 = **不透明シーンの永続コピー**(`EnsureOceanSceneCopy`)を水パス直前の CS が書く。太陽/スカイ IBL は永続 SRV を
   OceanParams ヘッダ経由で読む。切替(`SetTranslucentEnabled`)は全ノード再取得。
   反射階層は遅延と同じ `EvaluateAmbientIbl`(SceneLighting 共有)= スカイ → ローカル反射プローブ(ペインターズ)→ SSR 最上層。
+  **大気/霧の経路整合(2026-09-15)**: シーンコピーは不透明合成後(スカイ AP + VolumetricFog 済み)で、水面は最後にカメラ → 水面の
+  AP/Fog を自分で掛ける。コピーをそのまま読むと屈折・SSR の背景だけ二重に濁るため、`WaterSceneColorWithTrailingAtmosphere` が
+  カメラ側 t1 = t_B − keepLength まで AP/Fog を逆算で外す(前方積分の分解により B で終わる keepLength 区間の散乱だけが残る)。
+  屈折 = keepLength 0(水中に空気区間なし)、SSR = |水面 P − 交点 H|(P→H を H で終わる視線末尾区間で近似。高さフォグは P 側をやや
+  薄く見積もる)。逆算の透過率下限 0.05・空(depth 0)は対象外。ワールド固定のフォグ格子等で任意区間を引けるようになったら差し替える。
   泡はローカルライトの拡散放射照度(`localIrradiance`)も受ける。foam 移流は 3 カスケード合成の表面速度。
   **制約**: ピッキングは水パスより前に走るので水面は拾えない(Picking 提出は抑止)。RT 反射は未対応。シーンコピーはパイプライン(=ビューポート)単位で、ヘッダはグラフごとに
   upload するので各ペイン(窓別)が自分のコピーを読む(同一ウィンドウ内の複数 viewport は最後の view のコピーになる)。
@@ -214,6 +243,42 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
   スキップ。**残る主項と次の手**: (1) VertexGen = 頂点数そのもの(全 LOD が 256² 頂点。遠景 LOD ≥ 4 を 128²/64² に落とすと ~40% 減。
   辺吸着・連続 LOD の密度差対応が要る)、(2) N=512 の IFFT 0.5ms(うねりカスケードは 128 で足りる = カスケード別 N。z4 速度は
   カスケード 2/3 で省略可)。PL_Sponza の `_resolution` 1152→512 は過剰で、256 で細波テクセル 6cm。**水面 PS は未計測**(stats.GPU で見る)。
+- **済(2026-09-16 水面パスの性能調査)**: ベンチ `OceanPerformance.DISABLED_SteadyStateWaterCost`(フルパイプライン・検証レイヤ無効・
+  構成交互 5 反復の中央値。`--gtest_also_run_disabled_tests`)。**Water パスは画素比例**(空だけ 0.07ms / 540p で約 1/3)。
+  **真因 = 未解像傾き分散の表引き**: `OceanSlopeResidual` がヘッダ struct(544B を画素ごとに `Load<T>`)の `float4[10]` 配列を
+  動的 index で引いていた = 呼び出しごとに配列が実体化。表を params バッファから 4 語直読み(オフセット 224/384 = C++ の
+  static_assert)に変えて **1080p 全面水面 6.76ms → 0.98ms / 水平線構図 5.27ms → 0.81ms**(フレーム 9.5 → 3.7ms)。
+  修正後の内訳(全面水面・基準 0.98ms、要素を 1 つ止めた差): SSR(Hi-Z)0.22 + Hi-Z 生成 0.06 / カスケード 1..3 の SampleGrad 0.21 /
+  屈折 0.13 / 泡 0.08 / IBL 0.04 / 大気+霧 0.04 / 太陽の影 0.02 / スカート ≈0(early-Z が効いている)/ 残り(VS・ヘッダ・基本項)0.30。
+  **このシーンは海 + 空 + 太陽だけ** = SSR は即座に空へ抜け、屈折の背景も空、影の caster も無い(実シーンでは SSR/屈折/影が増える)。
+  計測用 cvar: `r.Ocean.ProfileDisable`(1 屈折 / 2 太陽の影 / 4 IBL / 8 ローカルライト / 16 大気霧 / 32 空SH / 64 太陽鏡面 /
+  128 スペキュラAA / 256 泡レース / 512 泡 / 1024 カスケード0のみ / 2048 傾き分散表。表面評価側は header.debugView の上位 16bit)、
+  `r.Ocean.Skirt`。フルパイプラインのハーネスは最終色の読み手(SideEffect パス)が無いと Water/後処理が cull され計測から消える。
+  **次の候補(未着手)**: (a) 画素側でも最終 mip に達したカスケードの SampleGrad を省く(頂点生成と同じ分岐。遠景の画素で 0.2ms 級)、
+  (b) derivs と displacement を 1 枚へ詰めて SampleGrad を半減、(c) SSR の半解像度化(実シーンでの負荷を測ってから)、
+  (d) 屈折の深度 2 回読みの統合、(e) ヘッダの画素ごと全読み(544B)を必要フィールドだけに。
+- **済(2026-09-16 遠景 LOD の密度 / 幾何スペキュラ AA / 太陽の角半径)**: (1) **遠景 LOD**: §1 メッシュ(全 LOD 64 quad・
+  10 段・画面密度 `r.Ocean.MeshPixelsPerQuad`)。遠景の世代 `kFarUpdateLod` は 6、velocity は LOD ≤ 4(いずれも旧と同距離)。
+  (2) **幾何スペキュラ AA**(`SpecularAa.slang` の Tokuyoshi & Kaplanyan 2019。不透明経路と同じ強度 `gSpecularAaStrength`):
+  forward の水面で ddx/ddy(N) のカーネル α² を、未解像傾き分散(残差表)と**足し合わせる**。残差表 = 読んだ mip より細かい波で
+  失われた分散、カーネル = mip で解像した法線場が 1 画素内で振れる量(テクセル間補間・カスケードの重なり・浅い角度)で帯域が違う。
+  等方 roughness(IBL/SSR/ローカルライト)と太陽の軸別 α の両方へ入れる(軸別は 2σ² を足す関数なので半分を渡す)。
+  VisBuffer の不透明フォールバック(OceanResolve)は未対応(解析微分が要る)。
+  (3) **太陽の角半径**(エンジン全体): `GpuDirectionalLight.angularRadius`(+28。`DirectionalLightComponent` の度単位プロパティ、
+  既定 = 実太陽 0.2665°)。遅延ライティングと水面は `DirectionalLightSpecularDir`(角半径 θ の円錐 = 距離 1・半径 sin θ の
+  球面光源として既存 `SphereLightSpecularDir` を流用)で鏡面だけ代表方向 + エネルギー正規化、水面の異方性 GGX は軸ごとの α/α' の積。
+  凪の水面は α ≈ 0.0025 と太陽の広がり sinθ/2 ≈ 0.0023 が同程度 = 点方向のままでは光点が細く硬すぎた。パストレーサの太陽円錐も
+  ライトの値を使う(0 = 実太陽へフォールバック)。
+  **将来の検討(保留)**: 空の反射の異方性フィルタ(Bruneton 2010 型の傾き分布による楕円フィルタ)。環境反射/SSR は等方 roughness の
+  まま(太陽だけ異方性)。やるなら (a) 残差表を引く足跡の異方性化(浅い角度で視線方向に伸びる分。現状は `OceanCascadeMip` が長軸で
+  等方に選ぶ)と異方性サンプラをセットで、(b) 環境反射に曲げた反射ベクトル近似。AAA タイトルでの完全な楕円フィルタの採用は未確認。
+- **済(2026-09-15 波高と LOD 境界の監査)**: (1) **波高の正規化**(§1。Hs が設計の √2 倍だった → 物理値。破壊的変更・
+  演出は Dramatic プリセット)。(2) **共有境界のビット一致**(§1 メッシュ。LOD 別量子化の丸め差 + 斜め角)。(3) **遠景の世代**:
+  旧「遠景 LOD ≥ 4 をノードごとに位相をずらして 2/4 フレームに 1 回」は隣接ノードの共有辺を別時刻の波にしていた。→ 全遠景ノードを
+  同じフレーム(`_farEpochFrame`)に生成し、遠景と頂点を共有する細かいノード(lod + δ ≥ kFarUpdateLod)は世代外フレームで
+  その頂点を**書かない**(CS `freezeLod`。ping-pong で書く側が最後に書いた側と違えば `frozenSourceSrv` から写す)。現世代の値を
+  持たない遠景(接触)ノード(新規 / 世代フレームに錐台外)を描くフレームは世代を前倒しする。スカートも世代に揃える。
+  コスト = 遠景生成が「毎フレーム分散」から「世代フレームに集中」へ(総量は同じ。Medium で 2 フレームに 1 回の山)。
 - **済(2026-09-06 AAA 設定監査)**: 明らかな桁違い = (1) FFT N=512 全カスケード同一(AAA は 256 標準)、(2) 全 LOD 256² 頂点 × 128 ノードを毎フレーム CS 生成
   (1,040 万頂点/163MiB。AAA は 50〜100 万頂点を頂点段で変位)、(3) 水面 SSR がフル解像度 Hi-Z 48 反復。対応: **カスケード別 N**
   (`CascadeResolution`: うねり c=3 は N/4・下限 128。IFFT/Finalize/mip/H0/傾き表が同格子)・**`r.Ocean.Quality` 既定を Medium(N ≤ 256・
@@ -269,7 +334,7 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
 | 屈折オフセットがワールド法線 XZ をそのまま画面 UV に加算しており、カメラの向きに追従しない | 妥当 | 法線のズレを**ワールドで与えて再投影**し、その画面差分をオフセットに使う(距離減衰は投影の 1/w が担う) |
 | 吸収の厚みがビュー前方軸の深度差で、視線に沿った距離ではない | 妥当だが影響は小さい(画面中心からの角度の割線だけ。画角 60° の隅で約 15%) | 同じ視線上の 2 点なので、水面の視線距離 ÷ ビュー深度を厚みに掛ける |
 | 泡の生成側の調整(指数 4・crestBias 0.1)が表示側の瞬時泡(指数 3・0.4・高さ勾配なし)に反映されておらず、`max(蓄積, 瞬時)` で瞬時値が表示の下限になる | 妥当。2026-09-06 調整の反映漏れ | 発生式を `ZnShaders/Shading/OceanFoamModel.slang` の `OceanFoamSource` に一本化し、蓄積 CS と表示 PS が同じ式・同じ定数(`OceanSimulation::kFoamSharpen` / `kFoamCrestBias`。ヘッダ経由で PS へ)を通る |
-| 遠景の更新間引きが隣接ノードを別フレームで更新するので共有辺の一致が崩れる | 妥当だが限定的。対象は LOD ≥ 4 のみで、数フレームぶんの波の動きがその距離で画素に乗るかは未確認 | 未対応(遠景を止めた目視で判定してから) |
+| 遠景の更新間引きが隣接ノードを別フレームで更新するので共有辺の一致が崩れる | 妥当。加えて LOD 別の量子化ステップ差で同じ高さが別格子に丸まる・斜めの角は吸着対象外、も一致を崩していた(2026-09-15 監査) | 対応済(2026-09-15): 遠景の世代 + 遠景接触頂点の凍結 / 量子化格子のワールド整合 + 共有境界の δ 規則 / 角の LOD 差。VB 読み戻しのビット一致試験で検証 |
 
 ### 6.x レビュー(2026-09-06)の判定と修正
 

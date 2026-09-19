@@ -14,6 +14,17 @@
 //   隣が 1 段粗い辺(edgeLodDelta)の段 0 の奇数点は m_0 = 1(親の辺へ吸着 = T 字接合の除去)。
 //   規則は「位置とカメラだけの関数」なので、同 LOD / 1 段粗い隣ノードの共有点で同じ値になる(亀裂なし)。
 //   法線も同じ木の重みで各段の中央差分法線を合成する(照明の段差も連続に)。
+//
+// **穴**(ProceduralLandscape.md §3.4。MaterialID 255 = 穴。物理は FLT_MAX で対応済み):
+//   3 頂点とも ID 255 の三角形を退化させる。頂点は共有トポロジで共有されるので「三角形ごと」には潰せない。
+//   代わりに穴頂点を**同じ主対角線(x−z = const)上の穴の連なりの先頭頂点**へ写す: 格子三角形は
+//   (x,z),(x+1,z),(x+1,z+1) / (x,z),(x+1,z+1),(x,z+1) で、どちらも主対角線 d と d±1 の 2 本にしか乗らない。
+//   3 頂点が穴なら像は高々 2 点 = 面積 0(描かれない)。穴の縁の三角形(穴頂点が 1〜2 個)は縁の頂点から
+//   連なりの先頭へ伸びる細片になる(縁 1 リングぶんの見た目の乱れ。パッチ内で完結 = 共有点の整合は不要)。
+//   連なりの走査はパッチ内(9×9)に限る(頂点集合がパッチ単位のため)。
+// **表面変位バッファ**(§3.4。雪・草刈り・轍の共通口。書き手は本書の外):
+//   カメラ追従の窓(中心 dispCenter・半幅 dispExtent。地形ローカル XZ)に R16F 高さ差分を置き、窓内の頂点は
+//   バイリニアで読んだ差分を表示高さに足す。窓外は 0。フラグ R8 は種別用に束ねるだけ(頂点生成は読まない)。
 import ZnShaders.Scene.MeshVertex;
 
 struct TerrainVertexGenConstants
@@ -49,6 +60,19 @@ struct TerrainVertexGenConstants
     uint sampleBaseLod0Z;
     uint lod;
     uint morphLevels;       // K = 祖先の数(0 = ルート = モーフ無し。≤ 4)
+    // 穴(ID 255)と表面変位バッファ(無し = 0xFFFFFFFF / dispEnabled 0)。
+    uint materialIdSrv;     // Texture2D<float>(R8_UNORM 257²。無効 = 穴なし)
+    uint dispHeightSrv;     // Texture2D<float>(R16F/R16_SNORM dispTexels²。高さ差分 m)
+    uint dispFlagsSrv;      // Texture2D<float>(R8。予約)
+    uint dispEnabled;
+    float dispCenterX;      // 窓中心(地形ローカル XZ = origin 込みの座標系。cameraLocal と同じ)
+    float dispCenterZ;
+    float dispExtent;       // 窓の半幅 m
+    float dispMetersPerTexel;
+    uint dispTexels;        // 窓のテクセル数(一辺)
+    uint _pad3;
+    uint _pad4;
+    uint _pad5;
 };
 ConstantBuffer<TerrainVertexGenConstants> gTerrainVertexGen : register(b2);
 
@@ -215,6 +239,53 @@ void EvaluateDisplayed(int x, int z, out float outHeight, out float3 outNormal)
     outNormal = normalize(normal);
 }
 
+static const uint kHoleMaterialId = 255;
+
+// 頂点 (x,z) が穴(ID 255)か。範囲外は clamp(境界列は隣ノードと共有 = 同じ ID)。
+bool IsHoleVertex(int x, int z)
+{
+    if (gTerrainVertexGen.materialIdSrv == kInvalidSrv)
+    {
+        return false;
+    }
+    const int last = int(gTerrainVertexGen.samplesPerNode) - 1;
+    Texture2D<float> tex = (DescriptorHandle<Texture2D<float>>)gTerrainVertexGen.materialIdSrv;
+    const float v = tex.Load(int3(clamp(x, 0, last), clamp(z, 0, last), 0));
+    return uint(v * 255.0 + 0.5) == kHoleMaterialId;
+}
+
+// 表面変位バッファ(窓内なら高さ差分をバイリニアで返す。窓外/無効は 0)。
+float SampleSurfaceDisplacement(int x, int z)
+{
+    if (gTerrainVertexGen.dispEnabled == 0u || gTerrainVertexGen.dispHeightSrv == kInvalidSrv || gTerrainVertexGen.dispTexels < 2u)
+    {
+        return 0.0;
+    }
+    const float wx = gTerrainVertexGen.origin.x + float(gTerrainVertexGen.sampleBaseLod0X + (uint(x) << gTerrainVertexGen.lod)) * gTerrainVertexGen.spacing0;
+    const float wz = gTerrainVertexGen.origin.z + float(gTerrainVertexGen.sampleBaseLod0Z + (uint(z) << gTerrainVertexGen.lod)) * gTerrainVertexGen.spacing0;
+    const float extent = gTerrainVertexGen.dispExtent;
+    if (extent <= 0.0)
+    {
+        return 0.0;
+    }
+    const float2 uv = (float2(wx, wz) - float2(gTerrainVertexGen.dispCenterX, gTerrainVertexGen.dispCenterZ) + extent) / (2.0 * extent);
+    if (any(uv < 0.0) || any(uv > 1.0))
+    {
+        return 0.0;
+    }
+    Texture2D<float> tex = (DescriptorHandle<Texture2D<float>>)gTerrainVertexGen.dispHeightSrv;
+    const int last = int(gTerrainVertexGen.dispTexels) - 1;
+    const float2 t = uv * float(last);
+    const int2 t0 = clamp(int2(floor(t)), int2(0, 0), int2(last, last));
+    const int2 t1 = min(t0 + 1, int2(last, last));
+    const float2 f = saturate(t - float2(t0));
+    const float d00 = tex.Load(int3(t0.x, t0.y, 0));
+    const float d10 = tex.Load(int3(t1.x, t0.y, 0));
+    const float d01 = tex.Load(int3(t0.x, t1.y, 0));
+    const float d11 = tex.Load(int3(t1.x, t1.y, 0));
+    return lerp(lerp(d00, d10, f.x), lerp(d01, d11, f.x), f.y);
+}
+
 [numthreads(81, 1, 1)]
 [shader("compute")]
 void CsTerrainVertexGen(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
@@ -228,8 +299,21 @@ void CsTerrainVertexGen(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadI
     const uint px = patch % kPatchesPerSide;
     const uint pz = patch / kPatchesPerSide;
     // 有効範囲外の頂点は境界頂点へ畳む(位置・高さ・法線が境界頂点と完全一致 = 退化三角形 = 描かれない)。
-    const int x = min(int(px * 8 + local % kPatchVerticesSide), int(gTerrainVertexGen.validQuadsX));
-    const int z = min(int(pz * 8 + local / kPatchVerticesSide), int(gTerrainVertexGen.validQuadsZ));
+    int x = min(int(px * 8 + local % kPatchVerticesSide), int(gTerrainVertexGen.validQuadsX));
+    int z = min(int(pz * 8 + local / kPatchVerticesSide), int(gTerrainVertexGen.validQuadsZ));
+
+    // 穴: 同じ主対角線上の穴の連なりの先頭(パッチ内)へ写す(ヘッダの説明)。3 頂点とも穴の三角形は面積 0。
+    if (IsHoleVertex(x, z))
+    {
+        const int lx = int(local % kPatchVerticesSide), lz = int(local / kPatchVerticesSide);
+        const int steps = min(lx, lz);
+        [loop]
+        for (int i = 0; i < steps; ++i)
+        {
+            if (!IsHoleVertex(x - 1, z - 1)) break;
+            --x; --z;
+        }
+    }
 
     RWByteAddressBuffer dst = (DescriptorHandle<RWByteAddressBuffer>)gTerrainVertexGen.dstUav;
 
@@ -237,6 +321,7 @@ void CsTerrainVertexGen(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadI
     float h;
     float3 normal;
     EvaluateDisplayed(x, z, h, normal);
+    h += SampleSurfaceDisplacement(x, z);
     const float3 position = float3(float(x) * spacing, h, float(z) * spacing);
 
     // 接線 = +X 方向を法線に射影(uv0 = (x,z)/256 なので u は +X、v は +Z。bitangent = w · cross(N,T) が

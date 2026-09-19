@@ -104,6 +104,14 @@ namespace ZenEditor.Controls
         public static readonly StyledProperty<bool> IsIntegerProperty =
             AvaloniaProperty.Register<NumericBox, bool>(nameof(IsInteger));
 
+        /// <summary>
+        /// 読み取り専用(表示のみ)。クリック編集/スクラブ/Up・Down/ホイールの全ジェスチャを受け付けず、
+        /// カーソルも矢印のまま。見た目(軸色ストライプ・書式)は編集可と同じ — 「編集できない Transform」の
+        /// 表示に使う。IsEnabled=false と違い淡色化しない。
+        /// </summary>
+        public static readonly StyledProperty<bool> IsReadOnlyProperty =
+            AvaloniaProperty.Register<NumericBox, bool>(nameof(IsReadOnly));
+
         /// <summary>値未確定(複数選択で割れている等)のときに表示するプレースホルダ。</summary>
         public static readonly StyledProperty<string?> PlaceholderTextProperty =
             AvaloniaProperty.Register<NumericBox, string?>(nameof(PlaceholderText));
@@ -213,6 +221,7 @@ namespace ZenEditor.Controls
 
         public double Value { get => GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
         public double Increment { get => GetValue(IncrementProperty); set => SetValue(IncrementProperty, value); }
+        public bool IsReadOnly { get => GetValue(IsReadOnlyProperty); set => SetValue(IsReadOnlyProperty, value); }
         public double Step { get => GetValue(StepProperty); set => SetValue(StepProperty, value); }
         public double? Minimum { get => GetValue(MinimumProperty); set => SetValue(MinimumProperty, value); }
         public double? Maximum { get => GetValue(MaximumProperty); set => SetValue(MaximumProperty, value); }
@@ -257,7 +266,7 @@ namespace ZenEditor.Controls
         /// <summary>編集モードへ入る(クリック相当)。</summary>
         public void BeginEdit()
         {
-            if (_editing)
+            if (_editing || IsReadOnly)
             {
                 return;
             }
@@ -320,7 +329,7 @@ namespace ZenEditor.Controls
             {
                 return false;
             }
-            Cursor cursor = _editing ? EditCursor : ScrubCursor;
+            Cursor cursor = _editing ? EditCursor : IsReadOnly ? Cursor.Default : ScrubCursor;
             bool found = false;
             foreach (Visual v in _textBox.GetVisualDescendants())
             {
@@ -544,6 +553,11 @@ namespace ZenEditor.Controls
 
         private void OnPreviewPointerPressed(object? sender, PointerPressedEventArgs e)
         {
+            if (IsReadOnly)
+            {
+                e.Handled = true; // 表示のみ: キャレット配置も編集モードも起こさない
+                return;
+            }
             if (_editing || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             {
                 return; // 編集中は TextBox に任せる(キャレット配置・選択)
@@ -670,7 +684,7 @@ namespace ZenEditor.Controls
         /// </summary>
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
         {
-            if (!IsKeyboardFocusWithin && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            if (IsReadOnly || (!IsKeyboardFocusWithin && !e.KeyModifiers.HasFlag(KeyModifiers.Control)))
             {
                 base.OnPointerWheelChanged(e);
                 return;
@@ -708,6 +722,10 @@ namespace ZenEditor.Controls
         /// <summary>Up/Down・ホイール 1 押下ぶんの変化(Shift ×10・Ctrl ×0.1)。1 押下 = 1 ジェスチャ。hard range で止まる。</summary>
         public void StepBy(int direction, KeyModifiers modifiers = KeyModifiers.None)
         {
+            if (IsReadOnly)
+            {
+                return;
+            }
             double step = Step * ModifierMultiplier(modifiers);
             if (IsInteger)
             {

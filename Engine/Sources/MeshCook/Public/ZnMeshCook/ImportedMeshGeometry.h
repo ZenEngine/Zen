@@ -55,7 +55,7 @@ namespace zen
 
 	/**
 	* source .znasset(payload = C# ZTFS。**ここでは読まない**)の bulk[0] から geometry を読む。
-	* assetTypeId が kStaticMeshAssetTypeId であること・blob の kind が Static であることを検証する。
+	* assetTypeId が AssetTypeIds::kStaticMesh であること・blob の kind が Static であることを検証する。
 	*/
 	[[nodiscard]] bool ReadImportedMeshGeometryFromAsset(const char8_t* path, RenderMeshData& outMesh);
 
@@ -65,7 +65,7 @@ namespace zen
 	/** blob → SkinnedRenderMeshData(kind=Skinned 必須。skeletonGuid は触らない)。 */
 	[[nodiscard]] bool ParseImportedSkinnedMeshGeometry(Span<const std::byte> blob, SkinnedRenderMeshData& outMesh);
 
-	/** source .znasset の bulk[0] から skinned geometry を読む(typeId = kSkinnedMeshAssetTypeId 検証)。 */
+	/** source .znasset の bulk[0] から skinned geometry を読む(typeId = AssetTypeIds::kSkinnedMesh 検証)。 */
 	[[nodiscard]] bool ReadImportedSkinnedMeshGeometryFromAsset(const char8_t* path, SkinnedRenderMeshData& outMesh);
 
 	/**

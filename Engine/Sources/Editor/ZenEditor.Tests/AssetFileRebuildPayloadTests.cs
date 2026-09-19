@@ -33,7 +33,7 @@ namespace ZenEditor.Tests
                 byte[] payload = serializer.SerializeRuntime(new RefHolder { Mesh = AssetId.New(), Name = "cas" });
                 byte[] casBulk = { 1, 2, 3, 4, 5, 6, 7, 8 };
                 byte[] inlineBulk = { 9, 8, 7 };
-                var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 1 };
+                var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = new AssetTypeId(1) };
                 header.BulkNames.Add("Dxil");
                 header.BulkNames.Add("Params");
                 File.WriteAllBytes(path, AssetFile.ToBytes(header, payload,
@@ -70,7 +70,7 @@ namespace ZenEditor.Tests
                 byte[] payload = serializer.SerializeRuntime(new RefHolder { Mesh = old, Name = "holder" });
                 byte[] bulk = { 9, 8, 7, 6, 5, 4, 3, 2, 1 };
                 byte[] thumb = { 0xFF, 0xD8, 0xFF, 0xE0 };
-                var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 1, Thumbnail = thumb };
+                var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = new AssetTypeId(1), Thumbnail = thumb };
                 header.Imports.Add(new AssetImport(old, AssetRefKind.Hard));
                 header.BulkNames.Add("Geometry");
                 File.WriteAllBytes(path, AssetFile.ToBytes(header, payload, new[] { bulk }));

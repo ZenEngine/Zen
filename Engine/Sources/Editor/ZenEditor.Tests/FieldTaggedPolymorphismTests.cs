@@ -156,7 +156,7 @@ namespace ZenEditor.Tests
         private sealed class RefHolder
         {
             [ZnProperty] public AssetId Plain { get; set; }
-            [ZnProperty] public AssetId<Texture2DAsset> Typed { get; set; }
+            [ZnProperty] public HardAssetId<Texture2DAsset> Typed { get; set; }
         }
 
         [Fact]
@@ -164,7 +164,7 @@ namespace ZenEditor.Tests
         {
             var id = AssetId.New();
             byte[] a = Serializer.SerializeRuntime(new RefHolder { Plain = id });
-            byte[] b = Serializer.SerializeRuntime(new RefHolder { Typed = new AssetId<Texture2DAsset>(id) });
+            byte[] b = Serializer.SerializeRuntime(new RefHolder { Typed = new HardAssetId<Texture2DAsset>(id) });
 
             RefHolder restoredA = Serializer.Deserialize<RefHolder>(a);
             RefHolder restoredB = Serializer.Deserialize<RefHolder>(b);

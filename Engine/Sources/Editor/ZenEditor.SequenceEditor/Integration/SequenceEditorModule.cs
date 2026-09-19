@@ -61,7 +61,7 @@ namespace ZenEditor.SequenceEditor.Integration
                 return;
             }
             var assets = _services.GetRequiredService<IAssetManager>();
-            AssetHandle<SequenceAsset> handle = await assets.LoadAssetAsync(new AssetId<SequenceAsset>(request.AssetId));
+            AssetHandle<SequenceAsset> handle = await assets.LoadAssetAsync<SequenceAsset>(request.AssetId);
             if (!assets.TryGet(handle, out SequenceAsset asset))
             {
                 return; // id 未解決 / 型不一致

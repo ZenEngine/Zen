@@ -74,6 +74,12 @@ namespace zen
 	CVarInt GCVarOceanReflection(u8"r.Ocean.Reflection", 1,
 		u8"水面 SSR: 0=Off(IBL のみ。反射のコスト比較用) 1=r.Ocean.Quality に従う");
 	CVarInt GCVarOceanAerialPerspective(u8"r.Ocean.AerialPerspective", 1, u8"水面に大気パースペクティブ LUT を掛ける: 0=Off 1=On");
+	CVarInt GCVarOceanSkirt(u8"r.Ocean.Skirt", 1, u8"水平線スカート(96km 被覆の外側の平板): 0=Off 1=On");
+	CVarInt GCVarOceanProfileDisable(u8"r.Ocean.ProfileDisable", 0,
+		u8"計測用: 水面シェーディング要素のビット無効化(1=屈折 2=太陽の影 4=IBL/プローブ 8=ローカルライト 16=大気/霧 "
+		u8"32=空SH 64=太陽鏡面 128=スペキュラAA / 256=泡レース 512=泡全体 1024=カスケード0のみ 2048=傾き分散表)。見た目は壊れる");
+	CVarFloat GCVarOceanMeshPixelsPerQuad(u8"r.Ocean.MeshPixelsPerQuad", 16.0f, // 1080p/60° で 117 ノード・96 万三角形(12 だと s 1.22 ≈ 320 ノード・260 万)
+		u8"水面メッシュの目標密度(1 quad の投影 px)。LOD の分割距離を解像度/FOV から決める。小さいほど細かく重い。0 = コンポーネントの lodDistanceScale のみ");
 	CVarFloat GCVarShadowDistance(u8"r.Shadow.Distance", 60.0f, u8"シャドウの最大距離(m)。以遠はフェード");
 	CVarInt GCVarShadowVisualize(u8"r.Shadow.Visualize", 0,
 		u8"カスケード可視化(色分けティント 0=赤 1=緑 2=青 3=黄): 0=Off 1=On");
@@ -108,6 +114,16 @@ namespace zen
 	{
 		const int32_t v{ GCVarAA.Get() };
 		return (v >= 0 && v <= 3) ? static_cast<AaMode>(v) : AaMode::Off;
+	}
+
+	AaMode EffectiveAaMode(const RenderViewSettings& settings)
+	{
+		return settings.IsShown(ShowFlags::AntiAliasing) ? GetAaMode() : AaMode::Off;
+	}
+
+	AaMode EffectiveAaMode(const RenderView& view)
+	{
+		return EffectiveAaMode(view.Settings());
 	}
 
 	/** 正射影ビューか(m[11]==0。GridPass/スカイ/雲と同じ判定)。 */
@@ -262,7 +278,36 @@ namespace zen
 		case ViewMode::RasterClass:         return static_cast<int32_t>(DebugViewMode::RasterClass);
 		case ViewMode::Overdraw:            return static_cast<int32_t>(DebugViewMode::Overdraw);
 		case ViewMode::Unlit:               return static_cast<int32_t>(DebugViewMode::Unlit);
+		case ViewMode::ShadingModel:        return static_cast<int32_t>(DebugViewMode::ShadingModel);
+		case ViewMode::WorldPosition:       return static_cast<int32_t>(DebugViewMode::WorldPosition);
+		case ViewMode::Velocity:            return static_cast<int32_t>(DebugViewMode::Velocity);
+		case ViewMode::LightComplexity:     return static_cast<int32_t>(DebugViewMode::LightComplexity);
+		case ViewMode::Luminance:           return static_cast<int32_t>(DebugViewMode::Luminance);
+		case ViewMode::NumericCheck:        return static_cast<int32_t>(DebugViewMode::NumericCheck);
+		case ViewMode::Ssr:                 return static_cast<int32_t>(DebugViewMode::Ssr);
+		case ViewMode::VolumetricFog:       return static_cast<int32_t>(DebugViewMode::VolumetricFog);
+		case ViewMode::SssDiffuse:          return static_cast<int32_t>(DebugViewMode::SssDiffuse);
+		case ViewMode::MaterialId:          return static_cast<int32_t>(DebugViewMode::MaterialId);
+		case ViewMode::ObjectId:            return static_cast<int32_t>(DebugViewMode::ObjectId);
+		case ViewMode::TexelDensity:        return static_cast<int32_t>(DebugViewMode::TexelDensity);
+		case ViewMode::ShaderComplexity:    return static_cast<int32_t>(DebugViewMode::ShaderComplexity);
+		// ライティング内訳(30-33)は **通常描画のまま**ライティングパス側で差し替える経路なので、
+		// バッファ可視化は 0(= DebugView 分岐へ入れない)。LightingNode が view の ViewMode を直接読む。
 		default:                            return 0;
+		}
+	}
+
+	// ライティング内訳(ViewMode 30-33)→ ライティング PS のデバッグモード。可視化パスを積まず
+	// **通常描画のまま**アルベドを潰す / 直接光・間接光の一方を落とす(UE の Lighting Only 系と同じ枡)。
+	DebugLightingMode DebugLightingModeFromViewMode(const ViewMode mode) noexcept
+	{
+		switch (mode)
+		{
+		case ViewMode::LightingOnly:   return DebugLightingMode::LightingOnly;
+		case ViewMode::DetailLighting: return DebugLightingMode::DetailLighting;
+		case ViewMode::DirectOnly:     return DebugLightingMode::DirectOnly;
+		case ViewMode::IndirectOnly:   return DebugLightingMode::IndirectOnly;
+		default:                       return DebugLightingMode::Off;
 		}
 	}
 }

@@ -32,12 +32,13 @@ namespace ZenEditor.App
         // cook-on-resolve のメモリキャッシュ。鮮度の真実は cooked 隣接の .cookmanifest
         // (staticKey + 実際に開かれた依存のハッシュ)で、これはセッション内の再検証省略用。
         // タイムスタンプは使わない(コピー/チェックアウトで嘘をつく)。
-        // RequiresCook(UI スレッド)と TryResolve(バックグラウンド解決チェーン)の両方から触るためロック保護。
+        // RequiresCook(UI スレッド)と TryResolve(バックグラウンド解決。SceneSyncService が複数アセットを
+        // 同時に呼ぶ)の両方から触るためロック保護。同一 id の cook は _cookLocks で直列化、異なる id は並列。
         private sealed record CookedEntry(
             string OutputPath, IReadOnlyList<AssetId> Dependencies, string StaticKey,
             IReadOnlyList<CookManifest.CookDependencyEntry> SourceDeps);
         private readonly Dictionary<AssetId, CookedEntry> _cooked = new();
-        private readonly HashSet<uint> _warnedSourceRegisteredTypes = new(); // §5 違反警告の型ごと dedupe
+        private readonly HashSet<AssetTypeId> _warnedSourceRegisteredTypes = new(); // §5 違反警告の型ごと dedupe
         private readonly object _gate = new();
 
         // 同一 AssetId の cook 全体を直列化するロック(AssetSystemV2 §6: 並行 resolve が同じ出力へ
@@ -140,7 +141,9 @@ namespace ZenEditor.App
             // (deps-first 登録の契約は cooked 経路と同じに保つ)。
             if (!TryGetRuntimeCookedDescriptor(record.TypeId, out AssetTypeDescriptor? descriptor))
             {
-                if (_warnedSourceRegisteredTypes.Add(record.TypeId))
+                bool firstWarning;
+                lock (_gate) { firstWarning = _warnedSourceRegisteredTypes.Add(record.TypeId); }
+                if (firstWarning)
                 {
                     _log.Log(LogLevel.Warning,
                         $"型 id={record.TypeId:X8} は cooker 未整備のため source を直接ランタイムへ登録します" +
@@ -407,7 +410,7 @@ namespace ZenEditor.App
         }
 
         // 「ランタイムは cook 出力を読む」型なら descriptor を返す(cooker 必須)。
-        private bool TryGetRuntimeCookedDescriptor(uint typeId, out AssetTypeDescriptor? descriptor)
+        private bool TryGetRuntimeCookedDescriptor(AssetTypeId typeId, out AssetTypeDescriptor? descriptor)
         {
             descriptor = null;
             if (!_types.TryGetTypeByWireId(typeId, out Type? clrType) || clrType == null

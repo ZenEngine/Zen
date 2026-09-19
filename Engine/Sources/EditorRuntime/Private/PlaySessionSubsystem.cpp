@@ -65,6 +65,18 @@ namespace zen
 		}
 	}
 
+	void PlaySessionSubsystem::RequestPlay()
+	{
+		g_playTarget = true;
+		g_playPending = true;
+	}
+
+	void PlaySessionSubsystem::RequestStop()
+	{
+		g_playTarget = false;
+		g_playPending = true;
+	}
+
 	void PlaySessionSubsystem::ApplyPending()
 	{
 		if (g_playPending)

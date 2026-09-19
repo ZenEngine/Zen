@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
 #include <ZnCore/Containers/Span.h>
@@ -32,13 +32,13 @@ namespace zen
 		[[nodiscard]] virtual bool IsScriptType(StringView typeName) const = 0;
 
 		/** attach/プロパティ再送(upsert)。fields は ZTFS v2 full document(空も可)。 */
-		virtual void OnScriptAttached(EntityId entity, StringView typeName, Span<const std::byte> fields) = 0;
+		virtual void OnScriptAttached(EntityHandle entity, StringView typeName, Span<const std::byte> fields) = 0;
 
 		/**
 		* 明示 detach(アンカー未生成のフォールバック用)。アンカー(ScriptComponent)がある場合は
 		* DestroyComponent → WorldObserver 経由で自動通知されるため、通常はこれを直接呼ばない。
 		*/
-		virtual void OnScriptDetached(EntityId entity, StringView typeName) = 0;
+		virtual void OnScriptDetached(EntityHandle entity, StringView typeName) = 0;
 
 		// エンティティ破棄・アンカーの追加/削除は WorldObserver(基底)の通知で追従する。
 

@@ -1,4 +1,4 @@
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -131,7 +131,7 @@ namespace zen::test
 		}
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 
-		const EntityId id{ world.CreateEntity("probe") };
+		const EntityHandle id{ world.CreateEntity("probe") };
 		world.GetEntity(id)->AddComponent(new TransformComponent());
 
 		// PropertyProbeScript のチェックサム:

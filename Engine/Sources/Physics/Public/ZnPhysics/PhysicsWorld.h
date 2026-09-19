@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnPhysics/PhysicsApi.h>
 #include <ZnPhysics/PhysicsTypes.h>
+#include <ZnCore/Containers/Span.h>
 #include <memory>
 
 namespace zen
@@ -12,6 +13,31 @@ namespace zen
 		uint32_t maxBodies{ 4096 };
 		uint32_t maxBodyPairs{ 4096 };
 		uint32_t maxContactConstraints{ 2048 };
+	};
+
+	/**
+	* **スレッド自由に構築済み**の形状(Jolt Shape の不透明所有。Collision.md §3-3-a)。
+	* `PhysicsWorld::CookShape` がワーカーで作り、ゲームスレッドの `PhysicsWorld::AdoptShape` が
+	* ハンドルへ登録する。move-only。破棄すれば形状も解放(未登録のまま捨ててよい)。
+	*/
+	class ZNPHYSICS_API PhysicsCookedShape final
+	{
+	public:
+		PhysicsCookedShape();
+		~PhysicsCookedShape();
+		PhysicsCookedShape(PhysicsCookedShape&&) noexcept;
+		PhysicsCookedShape& operator=(PhysicsCookedShape&&) noexcept;
+		PhysicsCookedShape(const PhysicsCookedShape&) = delete;
+		PhysicsCookedShape& operator=(const PhysicsCookedShape&) = delete;
+
+		/** 構築に成功しているか(失敗 = AdoptShape が無効 id を返す)。 */
+		[[nodiscard]] bool IsValid() const noexcept;
+		[[nodiscard]] PhysicsShapeType Type() const noexcept;
+
+	private:
+		friend class PhysicsWorld;
+		struct Impl;
+		std::unique_ptr<Impl> _impl;
 	};
 
 	/**
@@ -31,8 +57,37 @@ namespace zen
 		PhysicsWorld(const PhysicsWorld&) = delete;
 		PhysicsWorld& operator=(const PhysicsWorld&) = delete;
 
-		/** 剛体を生成してワールドへ追加する(失敗 = 無効 id。maxBodies 超過等)。 */
+		/** 剛体を生成してワールドへ追加する(失敗 = 無効 id。maxBodies 超過等)。形状は desc.shape から毎回構築。 */
 		[[nodiscard]] PhysicsBodyId CreateBody(const PhysicsBodyDesc& desc);
+
+		//--- 共有形状(Collision.md D6: 同じメッシュを 1 万個置いても Jolt 形状は 1 個)------------
+		/**
+		* 形状を**スケール適用前**で構築する(desc.scale は無視)。**スレッド自由**(Jolt の形状構築は
+		* 純関数。ワールドの状態に触れない)= ワーカーで呼んでよい。失敗は IsValid()==false。
+		*/
+		[[nodiscard]] static PhysicsCookedShape CookShape(const PhysicsShapeDesc& desc);
+		/** 構築済み形状をこのワールドのハンドルへ登録する(ゲームスレッド)。無効な cooked は無効 id。 */
+		[[nodiscard]] PhysicsShapeId AdoptShape(PhysicsCookedShape&& cooked);
+		/** CookShape + AdoptShape(同期)。 */
+		[[nodiscard]] PhysicsShapeId CreateShape(const PhysicsShapeDesc& desc);
+		/**
+		* 形状ハンドルを解放する。既存ボディは Jolt の参照カウントで形状を保持し続ける(ボディ破棄で自然死)
+		* = 解放順序に依存しない。無効 id は no-op。
+		*/
+		void DestroyShape(PhysicsShapeId shape);
+		/**
+		* 共有形状から剛体を生成する(desc.shape は無視)。scale が単位でなければ ScaledShape で包む
+		* (共有 inner shape はそのまま = 共有が崩れない。非一様可)。Mesh/HeightField は Static 限定(従来どおり)。
+		*/
+		[[nodiscard]] PhysicsBodyId CreateBody(PhysicsShapeId shape, const Vector3f& scale, const PhysicsBodyDesc& desc);
+		/**
+		* 複合ボディ(Collision.md §3-5: 同エンティティの collider 群 = 1 ボディ)。部品 1 個で局所変換が恒等なら
+		* 単体形状、それ以外は StaticCompoundShape。部品に Mesh/HeightField があれば Static 限定(従来どおり)。
+		* desc.sensor が true なら Sensor + Query レイヤ(D12)。parts が空 / 全部品の構築失敗 = 無効 id。
+		*/
+		[[nodiscard]] PhysicsBodyId CreateBody(Span<const PhysicsCompoundPart> parts, const PhysicsBodyDesc& desc);
+		/** 登録済み形状数(テスト/統計用)。 */
+		[[nodiscard]] uint32_t ShapeCount() const noexcept;
 
 		/** 剛体をワールドから外して破棄する(無効 id は no-op)。 */
 		void DestroyBody(PhysicsBodyId body);
@@ -61,6 +116,7 @@ namespace zen
 
 	private:
 		friend class PhysicsCharacter; // 内部 PhysicsSystem を共有する(モジュール Private 内のみ)
+		friend class PhysicsQueryScene; // 共有形状登録簿(PhysicsShapeId → Shape)をボディ無しクエリが参照する
 
 		struct Impl;
 		std::unique_ptr<Impl> _impl;

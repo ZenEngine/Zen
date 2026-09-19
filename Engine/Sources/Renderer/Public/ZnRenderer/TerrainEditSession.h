@@ -1,0 +1,142 @@
+#pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnTerrainCook/BrushApply.h> // TerrainBrushParams / TerrainBrushStamp(純関数の型。cook と共有)
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace zen
+{
+	class GpuUploadManager;
+	class ShaderLibrary;
+	class PsoCache;
+	class RenderGraph;
+	class TerrainFeature;
+
+	/**
+	* 地形の**編集セッション**(ProceduralLandscape.md §3 L1-b)。エディタ実機で編集レイヤー(Paint 層 1 枚)を
+	* GPU 上で合成し、cooked ノードテクスチャ(高さ R16 / WorldData Slope・Curvature R8)を**その場で上書き**する。
+	* cook と同じ純関数(EditLayerCompose / WorldDataBuild / DownsampleTerrainNode)を GPU に写しているので、
+	* 保存 → 再 cook の結果とバイト一致する(RendererTests TerrainEditGpuTest が固定)。
+	*
+	* 持ち物(LOD0 セクタごと): base R32F(取り込み高さ m = product の物理 chunk)/ delta R16_SINT(Paint 層)/
+	* composed R32F(合成結果)。dirty セクタだけ (1) 合成 → (2) WorldData 再計算 → (3) 祖先ノードを 2:1 間引き
+	* → (4) TerrainFeature::MarkNodeDirty(頂点再生成・地表再合成)。cooked product / ResTerrain は触らない
+	* (保存は delta を読み戻して C# の EditLayer bulk へ)。物理の更新は Engine 側(ReadbackComposed)。
+	*/
+	class ZNRENDERER_API TerrainEditSession final
+	{
+	public:
+		TerrainEditSession(rhi::Device& device, GpuUploadManager& uploads, ShaderLibrary& shaders, PsoCache& psoCache,
+			TerrainFeature& terrainFeature);
+		~TerrainEditSession();
+		TerrainEditSession(const TerrainEditSession&) = delete;
+		TerrainEditSession& operator=(const TerrainEditSession&) = delete;
+
+		/**
+		* セッション開始。lod0Heights = LOD0 セクタを record 採番順(z 外側 x 内側)に連結した float32 257²
+		* (= product の物理 chunk)。heightAlpha/heightUnit = Paint 層のパラメータ。
+		*/
+		[[nodiscard]] bool Begin(const TerrainRenderResource& terrain, Span<const float> lod0Heights,
+			float heightAlpha, float heightUnit);
+		void End();
+		[[nodiscard]] bool IsActive() const noexcept { return _terrain != nullptr; }
+		[[nodiscard]] const TerrainRenderResource* Terrain() const noexcept { return _terrain; }
+
+		/** Paint 層の差分をセクタ丸ごと書く(int16 257²。読み戻した bulk の復元/テスト用)。dirty になる。 */
+		void UploadDelta(uint32_t sectorX, uint32_t sectorZ, Span<const int16_t> delta);
+		/**
+		* セッション開始時点で既に Paint 層に入っていた差分 D0 を登録する。cooked(= Begin に渡した高さ)は既に D0 を
+		* 含んで合成済みなので、base := cooked − alpha·unit·D0 に戻してから delta = D0 を置く(二重適用を防ぐ)。
+		* 合成の float 演算順の関係で cooked と 1 ulp 違い得るが、保存される delta は正確で、cook は source + delta から
+		* 作り直すので最終結果は変わらない。ストローク前に 1 回だけ呼ぶ(以後は UploadDelta)。
+		*/
+		void SetInitialDelta(uint32_t sectorX, uint32_t sectorZ, Span<const int16_t> delta);
+		/** セクタを dirty にする(次の AddPasses で合成〜間引きまで走る)。 */
+		void MarkSectorDirty(uint32_t sectorX, uint32_t sectorZ);
+
+		/**
+		* ブラシストロークを積む(ワールド XZ のスタンプ列。terrainTranslation = entity の平行移動)。
+		* 影響するセクタを求めて次の AddPasses でブラシ CS(Passes/TerrainBrushApply)→ 合成〜間引きを走らせる。
+		* 1 回の呼び出しは 32 スタンプまで(超過分は無視 = 呼び側が分割する)。
+		*/
+		void ApplyStroke(const TerrainBrushParams& params, Span<const TerrainBrushStamp> stamps, const Vector3f& terrainTranslation);
+		/** ストローク開始以降に触ったセクタ(保存/物理更新の対象)。ClearTouched で消す。 */
+		[[nodiscard]] Span<const uint32_t> TouchedSectors() const noexcept { return Span<const uint32_t>{ _touchedSectors.data(), _touchedSectors.size() }; }
+		void ClearTouched() { _touchedSectors.clear(); }
+		[[nodiscard]] bool HasDirty() const noexcept { return !_dirtySectors.empty(); }
+
+		/**
+		* dirty セクタの合成・WorldData・祖先間引きを積み、TerrainFeature に dirty を伝える。
+		* 状態(composed の初期化済み)はグラフが**実行されたとき**に確定する(AddPostExecute)。
+		* 注意: ノードテクスチャが SRV 状態へ戻るのはグラフ終端なので、同じグラフの後続パスが raw index で
+		* ノードテクスチャを読むグラフには積まないこと(描画フレームからは ExecutePending を使う)。
+		*/
+		void AddPasses(RenderGraph& graph);
+		/**
+		* 描画フレーム用: 積むものがあれば**専用のグラフ**に AddPasses して即提出する(同じ Graphics キューへ先に
+		* 積むので、後から記録される view グラフの頂点生成/リゾルブ/散布が raw index で読むノードテクスチャは
+		* 提出順で SrvPixel に戻っている)。無ければ no-op。
+		*/
+		void ExecutePending();
+
+		/** 合成済み高さ(float32 257²)の同期読み戻し(物理更新・保存用)。 */
+		[[nodiscard]] bool ReadbackComposed(uint32_t sectorX, uint32_t sectorZ, std::vector<float>& out);
+		/** Paint 層差分(int16 257²)の同期読み戻し(保存用)。 */
+		[[nodiscard]] bool ReadbackDelta(uint32_t sectorX, uint32_t sectorZ, std::vector<int16_t>& out);
+
+		[[nodiscard]] uint32_t SectorsX() const noexcept { return _sectorsX; }
+		[[nodiscard]] uint32_t SectorsZ() const noexcept { return _sectorsZ; }
+
+	private:
+		struct Sector final
+		{
+			rhi::TextureHandle base{};
+			rhi::TextureHandle delta{};
+			rhi::TextureHandle composed{};
+			uint32_t baseSrv{ 0xFFFFFFFFu };
+			uint32_t deltaSrv{ 0xFFFFFFFFu };
+			uint32_t composedSrv{ 0xFFFFFFFFu };
+			bool composedInitialized{ false }; // 合成を含むグラフが実行済み(import の現在状態 = SrvPixel。初回 Undefined)
+			bool deltaUploaded{ false };
+		};
+		struct PendingStroke final
+		{
+			TerrainBrushParams params{};
+			std::vector<TerrainBrushStamp> stamps{};
+			Vector3f translation{ 0.0f, 0.0f, 0.0f };
+			std::vector<uint32_t> sectors{};
+		};
+		void AddBrushPasses(RenderGraph& graph, std::unordered_map<uint32_t, RGTextureHandle>& deltaHandles);
+		[[nodiscard]] bool UploadDeltaTexture(uint32_t sectorX, uint32_t sectorZ, Span<const int16_t> delta); // delta テクスチャ書き + dirty(touched は呼び手)
+		[[nodiscard]] Sector* SectorAt(int32_t sx, int32_t sz) noexcept;
+		[[nodiscard]] std::vector<std::byte> ReadbackTexture(rhi::TextureHandle texture, uint32_t bytesPerPixel);
+		void DestroySectors();
+
+		rhi::Device& _device;
+		GpuUploadManager& _uploads;
+		TerrainFeature& _terrainFeature;
+		rhi::PipelineHandle _composePipeline{};
+		rhi::PipelineHandle _downsamplePipeline{};
+		rhi::PipelineHandle _worldDataPipeline{};
+		rhi::PipelineHandle _brushPipeline{};
+		std::vector<PendingStroke> _pendingStrokes{};
+		std::vector<uint32_t> _touchedSectors{};
+		rhi::BufferHandle _slopeThresholds{};
+		uint32_t _slopeThresholdsSrv{ 0xFFFFFFFFu };
+		const TerrainRenderResource* _terrain{ nullptr };
+		std::vector<Sector> _sectors{};
+		std::vector<uint32_t> _dirtySectors{}; // sz * sectorsX + sx
+		uint32_t _sectorsX{ 0 };
+		uint32_t _sectorsZ{ 0 };
+		float _heightAlpha{ 1.0f };
+		float _heightUnit{ 0.01f };
+		std::vector<float> _lod0Heights{}; // Begin に渡された cooked 高さ(SetInitialDelta の base 再計算用)
+	};
+}

@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTerrainAssetTypeId(単一真実)
+#include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
 #include <ZnAsset/ProductBlob.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Misc/Guid.h>
@@ -18,6 +18,8 @@ namespace zen
 	inline constexpr uint32_t kTerrainMaxLayers{ 16 }; // 地表合成(TerrainSurfaceComposite.md)で 4 → 16
 	inline constexpr uint32_t kTerrainInvalidChunk{ 0xFFFFFFFFu };
 	inline constexpr uint32_t kTerrainInvalidNode{ 0xFFFFFFFFu };
+	/** 穴(ProceduralLandscape.md §3.4)。この MaterialID のサンプルは描画で三角形を退化させ、物理高さは FLT_MAX(非衝突)。 */
+	inline constexpr uint8_t kTerrainHoleMaterialId{ 255 };
 
 	/**
 	* quadtree ノード 1 個(全 LOD 段を平坦格納。lod=0 が 128m セクタ、lod=4 が 2km ルート)。
@@ -42,6 +44,30 @@ namespace zen
 		* 子が格子外(2x+dx >= gridW(lod-1) 等)の象限は存在しない。kTerrainInvalidNode = 葉(lod 0)。
 		*/
 		ZNPROPERTY(Field = 8) uint32_t childBase{ kTerrainInvalidNode };
+		/**
+		* WorldData 派生層(ProceduralLandscape.md §4。WorldDataBuild.h の量子化が単一真実)。
+		* bulk: 257² × u8。LOD0 = 全体場から計算後スライス、LOD1.. = 2:1 間引き(高さと同じ規則 = mip 相当)。
+		* kTerrainInvalidChunk = 無し(旧 cooked)。
+		*/
+		ZNPROPERTY(Field = 9) uint32_t slopeChunk{ kTerrainInvalidChunk };     // 傾斜(度 / 90 × 255)
+		ZNPROPERTY(Field = 10) uint32_t curvatureChunk{ kTerrainInvalidChunk }; // 曲率(128 中心・±127 = ±kTerrainCurvatureRange)
+		/**
+		* WorldData の残りの層(§4.1 の表。L6/L7。すべて 257² × u8・LOD0 = 0.5 m 格子へ最近傍で持ち上げてからスライス、
+		* LOD1.. = 2:1 間引き = Slope と同じ規則)。kTerrainInvalidChunk = 層なし(未計算 / 入力なし)。
+		* スロット順は PlacementWorldDataLayer(PlacementCook)/ TerrainWorldDataSlot(Engine)と同じ。
+		*/
+		ZNPROPERTY(Field = 11) uint32_t flowChunk{ kTerrainInvalidChunk };           // D8 累積流量 log(4 m 計算)
+		ZNPROPERTY(Field = 12) uint32_t occlusionChunk{ kTerrainInvalidChunk };      // 方向スキャン遮蔽(2 m 計算)
+		ZNPROPERTY(Field = 13) uint32_t distanceWaterChunk{ kTerrainInvalidChunk };  // 水(海面/水スプライン)距離 Log
+		ZNPROPERTY(Field = 14) uint32_t distanceRoadChunk{ kTerrainInvalidChunk };   // 道路スプライン距離 Log
+		ZNPROPERTY(Field = 15) uint32_t distanceObjectChunk{ kTerrainInvalidChunk }; // 配置物距離 Log(焼き占有由来。1 m 計算)
+		ZNPROPERTY(Field = 16) uint32_t occupancyChunk{ kTerrainInvalidChunk };      // 配置物占有(0/255。1 m 計算)
+		ZNPROPERTY(Field = 17) uint32_t paint0Chunk{ kTerrainInvalidChunk };         // ペイント層 0..3(ブラシ)
+		ZNPROPERTY(Field = 18) uint32_t paint1Chunk{ kTerrainInvalidChunk };
+		ZNPROPERTY(Field = 19) uint32_t paint2Chunk{ kTerrainInvalidChunk };
+		ZNPROPERTY(Field = 20) uint32_t paint3Chunk{ kTerrainInvalidChunk };
+		ZNPROPERTY(Field = 21) uint32_t biomeIdChunk{ kTerrainInvalidChunk };        // バイオーム ID
+		ZNPROPERTY(Field = 22) uint32_t biomeWeightChunk{ kTerrainInvalidChunk };    // バイオーム重み
 	};
 
 	/** 地表マテリアル層(≤16)。テクスチャは Texture2D アセット Guid(bridge が bindless index 化)。 */

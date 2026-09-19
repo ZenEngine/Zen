@@ -36,7 +36,7 @@ namespace ZenEditor.Tests
                     new Property { Name = "_boss", Type = ZnTypeRef.Bool, Default = new ScalarValue(true) },
                     new Property { Name = "_label", Type = ZnTypeRef.String },
                     new Property { Name = "_mode", Type = ZnTypeRef.Enum("Mode"), Default = new EnumValue(1) },
-                    new Property { Name = "_mesh", Type = ZnTypeRef.ResourceRef(0x4D455348u) },
+                    new Property { Name = "_mesh", Type = ZnTypeRef.ResourceRef(new AssetTypeId(0x4D455348)) },
                     new Property { Name = "_offset", Type = ZnTypeRef.Struct("Vector3f") },  // 入れ子 → 除外
                     new Property { Name = "_cache", Type = ZnTypeRef.Int, Flags = PropertyFlags.Transient }, // 一時 → 除外
                 },

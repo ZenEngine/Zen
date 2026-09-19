@@ -2,11 +2,13 @@
 // 再生成: ZenHeaderTool <SourcesRoot>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstddef> // offsetof(product レイアウト検証)
+#include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Assets/Products/PrefabProduct.h>
 #include <ZnEngine/Assets/Products/SequenceProduct.h>
 #include <ZnEngine/Assets/Products/UiLayoutProduct.h>
 #include <ZnEngine/Components/AnimationComponent.h>
+#include <ZnEngine/Components/BiomeComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/CameraComponent.h>
 #include <ZnEngine/Components/CapsuleColliderComponent.h>
@@ -18,8 +20,11 @@
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
 #include <ZnEngine/Components/FoliageScatterComponent.h>
 #include <ZnEngine/Components/LightComponent.h>
+#include <ZnEngine/Components/MeshColliderComponent.h>
 #include <ZnEngine/Components/MeshComponent.h>
 #include <ZnEngine/Components/OceanComponent.h>
+#include <ZnEngine/Components/PlacedInstancesComponent.h>
+#include <ZnEngine/Components/PlayerInputComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Components/RigidBodyComponent.h>
@@ -36,6 +41,46 @@
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/WorldSubsystem.h>
 #include <ZnEngine/Subsystems/EngineSubsystem.h>
+
+static_assert(sizeof(::zen::InputProductAction) == 32, "product layout drift: InputProductAction");
+static_assert(alignof(::zen::InputProductAction) == 8, "product layout drift: InputProductAction");
+static_assert(offsetof(::zen::InputProductAction, id) == 0, "product layout drift: InputProductAction.id");
+static_assert(offsetof(::zen::InputProductAction, name) == 16, "product layout drift: InputProductAction.name");
+static_assert(offsetof(::zen::InputProductAction, valueType) == 24, "product layout drift: InputProductAction.valueType");
+
+static_assert(sizeof(::zen::InputProductModifier) == 12, "product layout drift: InputProductModifier");
+static_assert(alignof(::zen::InputProductModifier) == 4, "product layout drift: InputProductModifier");
+static_assert(offsetof(::zen::InputProductModifier, kind) == 0, "product layout drift: InputProductModifier.kind");
+static_assert(offsetof(::zen::InputProductModifier, parameter0) == 4, "product layout drift: InputProductModifier.parameter0");
+static_assert(offsetof(::zen::InputProductModifier, parameter1) == 8, "product layout drift: InputProductModifier.parameter1");
+
+static_assert(sizeof(::zen::InputProductTrigger) == 12, "product layout drift: InputProductTrigger");
+static_assert(alignof(::zen::InputProductTrigger) == 4, "product layout drift: InputProductTrigger");
+static_assert(offsetof(::zen::InputProductTrigger, kind) == 0, "product layout drift: InputProductTrigger.kind");
+static_assert(offsetof(::zen::InputProductTrigger, actuationThreshold) == 4, "product layout drift: InputProductTrigger.actuationThreshold");
+static_assert(offsetof(::zen::InputProductTrigger, durationSeconds) == 8, "product layout drift: InputProductTrigger.durationSeconds");
+
+static_assert(sizeof(::zen::InputProductBinding) == 44, "product layout drift: InputProductBinding");
+static_assert(alignof(::zen::InputProductBinding) == 4, "product layout drift: InputProductBinding");
+static_assert(offsetof(::zen::InputProductBinding, action) == 0, "product layout drift: InputProductBinding.action");
+static_assert(offsetof(::zen::InputProductBinding, control) == 4, "product layout drift: InputProductBinding.control");
+static_assert(offsetof(::zen::InputProductBinding, scaleX) == 12, "product layout drift: InputProductBinding.scaleX");
+static_assert(offsetof(::zen::InputProductBinding, scaleY) == 16, "product layout drift: InputProductBinding.scaleY");
+static_assert(offsetof(::zen::InputProductBinding, scaleZ) == 20, "product layout drift: InputProductBinding.scaleZ");
+static_assert(offsetof(::zen::InputProductBinding, modifierStart) == 24, "product layout drift: InputProductBinding.modifierStart");
+static_assert(offsetof(::zen::InputProductBinding, modifierCount) == 28, "product layout drift: InputProductBinding.modifierCount");
+static_assert(offsetof(::zen::InputProductBinding, triggerStart) == 32, "product layout drift: InputProductBinding.triggerStart");
+static_assert(offsetof(::zen::InputProductBinding, triggerCount) == 36, "product layout drift: InputProductBinding.triggerCount");
+static_assert(offsetof(::zen::InputProductBinding, consume) == 40, "product layout drift: InputProductBinding.consume");
+
+static_assert(sizeof(::zen::InputMappingContextProduct) == 44, "product layout drift: InputMappingContextProduct");
+static_assert(alignof(::zen::InputMappingContextProduct) == 4, "product layout drift: InputMappingContextProduct");
+static_assert(offsetof(::zen::InputMappingContextProduct, name) == 0, "product layout drift: InputMappingContextProduct.name");
+static_assert(offsetof(::zen::InputMappingContextProduct, priority) == 8, "product layout drift: InputMappingContextProduct.priority");
+static_assert(offsetof(::zen::InputMappingContextProduct, actions) == 12, "product layout drift: InputMappingContextProduct.actions");
+static_assert(offsetof(::zen::InputMappingContextProduct, bindings) == 20, "product layout drift: InputMappingContextProduct.bindings");
+static_assert(offsetof(::zen::InputMappingContextProduct, modifiers) == 28, "product layout drift: InputMappingContextProduct.modifiers");
+static_assert(offsetof(::zen::InputMappingContextProduct, triggers) == 36, "product layout drift: InputMappingContextProduct.triggers");
 
 static_assert(sizeof(::zen::MaterialProductParameter) == 32, "product layout drift: MaterialProductParameter");
 static_assert(alignof(::zen::MaterialProductParameter) == 8, "product layout drift: MaterialProductParameter");
@@ -171,6 +216,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(AnimationComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_FIELD(_clip)
+	ZEN_REFLECT_FIELD_SETTER(_clip, SetClip)
 	ZEN_REFLECT_FIELD(_rate)
 	ZEN_REFLECT_FIELD(_loop)
 	ZEN_REFLECT_FIELD(_playing)
@@ -180,9 +226,34 @@ ZEN_END_REFLECT(AnimationComponent)
 
 namespace zen
 {
+ZEN_BEGIN_REFLECT_CLASS(BiomeComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_FIELD(_biome)
+	ZEN_REFLECT_FIELD_SETTER(_biome, SetBiome)
+	ZEN_REFLECT_FIELD(_generationRadius)
+	ZEN_REFLECT_FIELD_SETTER(_generationRadius, SetGenerationRadius)
+	ZEN_REFLECT_FIELD(_cullDistance)
+	ZEN_REFLECT_FIELD_SETTER(_cullDistance, SetCullDistance)
+	ZEN_REFLECT_FIELD(_fadeWidth)
+	ZEN_REFLECT_FIELD_SETTER(_fadeWidth, SetFadeWidth)
+	ZEN_REFLECT_FIELD(_maxInstancesPerLayer)
+	ZEN_REFLECT_FIELD_SETTER(_maxInstancesPerLayer, SetMaxInstancesPerLayer)
+	ZEN_REFLECT_FIELD(_seed)
+	ZEN_REFLECT_FIELD_SETTER(_seed, SetSeed)
+	ZEN_REFLECT_FIELD(_windStrengthScale)
+	ZEN_REFLECT_FIELD(_windSpeedScale)
+	ZEN_REFLECT_FIELD(_impostorDistance)
+	ZEN_REFLECT_FIELD(_impostorFadeWidth)
+ZEN_END_REFLECT(BiomeComponent)
+}
+
+namespace zen
+{
 ZEN_BEGIN_REFLECT_CLASS(BoxColliderComponent)
 	ZEN_REFLECT_SUPER(ColliderComponent)
 	ZEN_REFLECT_FIELD(_halfExtents)
+	ZEN_REFLECT_FIELD_SETTER(_halfExtents, SetHalfExtents)
 ZEN_END_REFLECT(BoxColliderComponent)
 }
 
@@ -192,6 +263,7 @@ ZEN_BEGIN_REFLECT_CLASS(CameraComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD_FLAGS(_fieldOfView, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_fieldOfView, SetFieldOfView)
 ZEN_END_REFLECT(CameraComponent)
 }
 
@@ -200,7 +272,9 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(CapsuleColliderComponent)
 	ZEN_REFLECT_SUPER(ColliderComponent)
 	ZEN_REFLECT_FIELD(_radius)
+	ZEN_REFLECT_FIELD_SETTER(_radius, SetRadius)
 	ZEN_REFLECT_FIELD(_halfHeight)
+	ZEN_REFLECT_FIELD_SETTER(_halfHeight, SetHalfHeight)
 ZEN_END_REFLECT(CapsuleColliderComponent)
 }
 
@@ -221,6 +295,8 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(ColliderComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_FIELD(_queryOnly)
+	ZEN_REFLECT_FIELD_SETTER(_queryOnly, SetQueryOnly)
 ZEN_END_REFLECT(ColliderComponent)
 }
 
@@ -230,15 +306,25 @@ ZEN_BEGIN_REFLECT_CLASS(DecalComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_albedo)
+	ZEN_REFLECT_FIELD_SETTER(_albedo, SetAlbedo)
 	ZEN_REFLECT_FIELD(_normal)
+	ZEN_REFLECT_FIELD_SETTER(_normal, SetNormal)
 	ZEN_REFLECT_FIELD(_orm)
+	ZEN_REFLECT_FIELD_SETTER(_orm, SetOrm)
 	ZEN_REFLECT_FIELD(_extents)
+	ZEN_REFLECT_FIELD_SETTER(_extents, SetExtents)
 	ZEN_REFLECT_FIELD(_tint)
+	ZEN_REFLECT_FIELD_SETTER(_tint, SetTint)
 	ZEN_REFLECT_FIELD(_opacity)
+	ZEN_REFLECT_FIELD_SETTER(_opacity, SetOpacity)
 	ZEN_REFLECT_FIELD(_edgeFade)
+	ZEN_REFLECT_FIELD_SETTER(_edgeFade, SetEdgeFade)
 	ZEN_REFLECT_FIELD(_angleFadeStart)
+	ZEN_REFLECT_FIELD_SETTER(_angleFadeStart, SetAngleFadeStart)
 	ZEN_REFLECT_FIELD(_angleFadeEnd)
+	ZEN_REFLECT_FIELD_SETTER(_angleFadeEnd, SetAngleFadeEnd)
 	ZEN_REFLECT_FIELD(_sortOrder)
+	ZEN_REFLECT_FIELD_SETTER(_sortOrder, SetSortOrder)
 ZEN_END_REFLECT(DecalComponent)
 }
 
@@ -246,6 +332,8 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(DirectionalLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
+	ZEN_REFLECT_FIELD_FLAGS(_angularRadiusDegrees, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_angularRadiusDegrees, SetAngularRadiusDegrees)
 ZEN_END_REFLECT(DirectionalLightComponent)
 }
 
@@ -255,6 +343,7 @@ ZEN_BEGIN_REFLECT_CLASS(FogVolumeComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_density)
+	ZEN_REFLECT_FIELD_SETTER(_density, SetDensity)
 	ZEN_REFLECT_FIELD(_albedoR)
 	ZEN_REFLECT_FIELD(_albedoG)
 	ZEN_REFLECT_FIELD(_albedoB)
@@ -268,13 +357,20 @@ ZEN_BEGIN_REFLECT_CLASS(FoliagePaintedComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_mesh)
+	ZEN_REFLECT_FIELD_SETTER(_mesh, SetMesh)
 	ZEN_REFLECT_FIELD(_instanceData)
 	ZEN_REFLECT_FIELD(_cullDistance)
+	ZEN_REFLECT_FIELD_SETTER(_cullDistance, SetCullDistance)
 	ZEN_REFLECT_FIELD(_fadeWidth)
+	ZEN_REFLECT_FIELD_SETTER(_fadeWidth, SetFadeWidth)
 	ZEN_REFLECT_FIELD(_windStrengthScale)
+	ZEN_REFLECT_FIELD_SETTER(_windStrengthScale, SetWindStrengthScale)
 	ZEN_REFLECT_FIELD(_windSpeedScale)
+	ZEN_REFLECT_FIELD_SETTER(_windSpeedScale, SetWindSpeedScale)
 	ZEN_REFLECT_FIELD(_impostorDistance)
+	ZEN_REFLECT_FIELD_SETTER(_impostorDistance, SetImpostorDistance)
 	ZEN_REFLECT_FIELD(_impostorFadeWidth)
+	ZEN_REFLECT_FIELD_SETTER(_impostorFadeWidth, SetImpostorFadeWidth)
 ZEN_END_REFLECT(FoliagePaintedComponent)
 }
 
@@ -284,24 +380,43 @@ ZEN_BEGIN_REFLECT_CLASS(FoliageScatterComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_mesh)
+	ZEN_REFLECT_FIELD_SETTER(_mesh, SetMesh)
 	ZEN_REFLECT_FIELD(_radius)
+	ZEN_REFLECT_FIELD_SETTER(_radius, SetRadius)
 	ZEN_REFLECT_FIELD(_density)
+	ZEN_REFLECT_FIELD_SETTER(_density, SetDensity)
 	ZEN_REFLECT_FIELD(_seed)
+	ZEN_REFLECT_FIELD_SETTER(_seed, SetSeed)
 	ZEN_REFLECT_FIELD(_minScale)
+	ZEN_REFLECT_FIELD_SETTER(_minScale, SetMinScale)
 	ZEN_REFLECT_FIELD(_maxScale)
+	ZEN_REFLECT_FIELD_SETTER(_maxScale, SetMaxScale)
 	ZEN_REFLECT_FIELD(_randomYaw)
+	ZEN_REFLECT_FIELD_SETTER(_randomYaw, SetRandomYaw)
 	ZEN_REFLECT_FIELD(_alignToTerrain)
+	ZEN_REFLECT_FIELD_SETTER(_alignToTerrain, SetAlignToTerrain)
 	ZEN_REFLECT_FIELD(_slopeLimitDegrees)
+	ZEN_REFLECT_FIELD_SETTER(_slopeLimitDegrees, SetSlopeLimitDegrees)
 	ZEN_REFLECT_FIELD(_sinkDepth)
+	ZEN_REFLECT_FIELD_SETTER(_sinkDepth, SetSinkDepth)
 	ZEN_REFLECT_FIELD(_maxInstances)
+	ZEN_REFLECT_FIELD_SETTER(_maxInstances, SetMaxInstances)
 	ZEN_REFLECT_FIELD(_densityMap)
+	ZEN_REFLECT_FIELD_SETTER(_densityMap, SetDensityMap)
 	ZEN_REFLECT_FIELD(_cullDistance)
+	ZEN_REFLECT_FIELD_SETTER(_cullDistance, SetCullDistance)
 	ZEN_REFLECT_FIELD(_fadeWidth)
+	ZEN_REFLECT_FIELD_SETTER(_fadeWidth, SetFadeWidth)
 	ZEN_REFLECT_FIELD(_generationRadius)
+	ZEN_REFLECT_FIELD_SETTER(_generationRadius, SetGenerationRadius)
 	ZEN_REFLECT_FIELD(_windStrengthScale)
+	ZEN_REFLECT_FIELD_SETTER(_windStrengthScale, SetWindStrengthScale)
 	ZEN_REFLECT_FIELD(_windSpeedScale)
+	ZEN_REFLECT_FIELD_SETTER(_windSpeedScale, SetWindSpeedScale)
 	ZEN_REFLECT_FIELD(_impostorDistance)
+	ZEN_REFLECT_FIELD_SETTER(_impostorDistance, SetImpostorDistance)
 	ZEN_REFLECT_FIELD(_impostorFadeWidth)
+	ZEN_REFLECT_FIELD_SETTER(_impostorFadeWidth, SetImpostorFadeWidth)
 ZEN_END_REFLECT(FoliageScatterComponent)
 }
 
@@ -311,9 +426,31 @@ ZEN_BEGIN_REFLECT_CLASS(LightComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD_FLAGS(_color, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_color, SetColor)
 	ZEN_REFLECT_FIELD_FLAGS(_intensity, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_intensity, SetIntensity)
 	ZEN_REFLECT_FIELD_FLAGS(_castShadows, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_castShadows, SetCastShadows)
 ZEN_END_REFLECT(LightComponent)
+}
+
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::MeshCollisionMode, MeshCollisionMode)
+	ZEN_REFLECT_ENUM_VALUE(AssetDefault)
+	ZEN_REFLECT_ENUM_VALUE(None)
+	ZEN_REFLECT_ENUM_VALUE(Simple)
+	ZEN_REFLECT_ENUM_VALUE(Complex)
+ZEN_END_REFLECT_ENUM(::zen::MeshCollisionMode)
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(MeshColliderComponent)
+	ZEN_REFLECT_SUPER(ColliderComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_FIELD(_shapeSource)
+	ZEN_REFLECT_FIELD_SETTER(_shapeSource, SetShapeSource)
+	ZEN_REFLECT_FIELD(_mode)
+	ZEN_REFLECT_FIELD_SETTER(_mode, SetMode)
+ZEN_END_REFLECT(MeshColliderComponent)
 }
 
 namespace zen
@@ -331,26 +468,74 @@ ZEN_BEGIN_REFLECT_CLASS(OceanComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_windSpeed)
+	ZEN_REFLECT_FIELD_SETTER(_windSpeed, SetWindSpeed)
 	ZEN_REFLECT_FIELD(_windDirectionDegrees)
+	ZEN_REFLECT_FIELD_SETTER(_windDirectionDegrees, SetWindDirectionDegrees)
 	ZEN_REFLECT_FIELD(_fetchKm)
+	ZEN_REFLECT_FIELD_SETTER(_fetchKm, SetFetchKm)
 	ZEN_REFLECT_FIELD(_swell)
+	ZEN_REFLECT_FIELD_SETTER(_swell, SetSwell)
 	ZEN_REFLECT_FIELD(_swellWavelengthMeters)
+	ZEN_REFLECT_FIELD_SETTER(_swellWavelengthMeters, SetSwellWavelengthMeters)
 	ZEN_REFLECT_FIELD(_swellDirectionOffsetDegrees)
+	ZEN_REFLECT_FIELD_SETTER(_swellDirectionOffsetDegrees, SetSwellDirectionOffsetDegrees)
 	ZEN_REFLECT_FIELD(_amplitude)
+	ZEN_REFLECT_FIELD_SETTER(_amplitude, SetAmplitude)
 	ZEN_REFLECT_FIELD(_choppiness)
+	ZEN_REFLECT_FIELD_SETTER(_choppiness, SetChoppiness)
 	ZEN_REFLECT_FIELD(_patchLengthMeters)
+	ZEN_REFLECT_FIELD_SETTER(_patchLengthMeters, SetPatchLengthMeters)
 	ZEN_REFLECT_FIELD(_resolution)
+	ZEN_REFLECT_FIELD_SETTER(_resolution, SetResolution)
 	ZEN_REFLECT_FIELD(_seed)
+	ZEN_REFLECT_FIELD_SETTER(_seed, SetSeed)
 	ZEN_REFLECT_FIELD(_foamThreshold)
+	ZEN_REFLECT_FIELD_SETTER(_foamThreshold, SetFoamThreshold)
 	ZEN_REFLECT_FIELD(_lodDistanceScale)
+	ZEN_REFLECT_FIELD_SETTER(_lodDistanceScale, SetLodDistanceScale)
 	ZEN_REFLECT_FIELD(_deepColorR)
 	ZEN_REFLECT_FIELD(_deepColorG)
 	ZEN_REFLECT_FIELD(_deepColorB)
 	ZEN_REFLECT_FIELD(_roughness)
+	ZEN_REFLECT_FIELD_SETTER(_roughness, SetRoughness)
 	ZEN_REFLECT_FIELD(_foamRoughness)
+	ZEN_REFLECT_FIELD_SETTER(_foamRoughness, SetFoamRoughness)
 	ZEN_REFLECT_FIELD(_windPreset)
+	ZEN_REFLECT_FIELD_SETTER(_windPreset, SetWindPreset)
 	ZEN_REFLECT_FIELD(_material)
 ZEN_END_REFLECT(OceanComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(PlacedInstancesComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_FIELD(_placed)
+	ZEN_REFLECT_FIELD_SETTER(_placed, SetPlaced)
+	ZEN_REFLECT_FIELD(_qualityTier)
+	ZEN_REFLECT_FIELD_SETTER(_qualityTier, SetQualityTier)
+	ZEN_REFLECT_FIELD(_cullDistance)
+	ZEN_REFLECT_FIELD_SETTER(_cullDistance, SetCullDistance)
+	ZEN_REFLECT_FIELD(_fadeWidth)
+	ZEN_REFLECT_FIELD_SETTER(_fadeWidth, SetFadeWidth)
+	ZEN_REFLECT_FIELD(_impostorDistance)
+	ZEN_REFLECT_FIELD_SETTER(_impostorDistance, SetImpostorDistance)
+	ZEN_REFLECT_FIELD(_impostorFadeWidth)
+	ZEN_REFLECT_FIELD_SETTER(_impostorFadeWidth, SetImpostorFadeWidth)
+	ZEN_REFLECT_FIELD(_collisionEnabled)
+	ZEN_REFLECT_FIELD_SETTER(_collisionEnabled, SetCollisionEnabled)
+ZEN_END_REFLECT(PlacedInstancesComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(PlayerInputComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_FIELD(_playerIndex)
+	ZEN_REFLECT_FIELD_SETTER(_playerIndex, SetPlayerIndex)
+	ZEN_REFLECT_FIELD(_contexts)
+ZEN_END_REFLECT(PlayerInputComponent)
 }
 
 namespace zen
@@ -358,7 +543,9 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(PointLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
 	ZEN_REFLECT_FIELD_FLAGS(_attenuationRadius, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_attenuationRadius, SetAttenuationRadius)
 	ZEN_REFLECT_FIELD_FLAGS(_sourceRadius, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_sourceRadius, SetSourceRadius)
 ZEN_END_REFLECT(PointLightComponent)
 }
 
@@ -373,11 +560,17 @@ ZEN_BEGIN_REFLECT_CLASS(ReflectionProbeComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_shape)
+	ZEN_REFLECT_FIELD_SETTER(_shape, SetShape)
 	ZEN_REFLECT_FIELD(_influenceRadius)
+	ZEN_REFLECT_FIELD_SETTER(_influenceRadius, SetInfluenceRadius)
 	ZEN_REFLECT_FIELD(_boxExtents)
+	ZEN_REFLECT_FIELD_SETTER(_boxExtents, SetBoxExtents)
 	ZEN_REFLECT_FIELD(_transitionDistance)
+	ZEN_REFLECT_FIELD_SETTER(_transitionDistance, SetTransitionDistance)
 	ZEN_REFLECT_FIELD(_brightness)
+	ZEN_REFLECT_FIELD_SETTER(_brightness, SetBrightness)
 	ZEN_REFLECT_FIELD(_captureOffset)
+	ZEN_REFLECT_FIELD_SETTER(_captureOffset, SetCaptureOffset)
 ZEN_END_REFLECT(ReflectionProbeComponent)
 }
 
@@ -393,6 +586,7 @@ ZEN_BEGIN_REFLECT_CLASS(RigidBodyComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_motionType)
+	ZEN_REFLECT_FIELD_SETTER(_motionType, SetMotionType)
 	ZEN_REFLECT_FIELD(_massKg)
 	ZEN_REFLECT_FIELD(_friction)
 	ZEN_REFLECT_FIELD(_restitution)
@@ -411,6 +605,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(SkinnedMeshComponent)
 	ZEN_REFLECT_SUPER(MeshComponent)
 	ZEN_REFLECT_FIELD(_mesh)
+	ZEN_REFLECT_FIELD_SETTER(_mesh, SetMesh)
 ZEN_END_REFLECT(SkinnedMeshComponent)
 }
 
@@ -430,6 +625,7 @@ ZEN_BEGIN_REFLECT_CLASS(SkyAtmosphereComponent)
 	ZEN_REFLECT_FIELD(_groundAlbedo)
 	ZEN_REFLECT_FIELD(_sunColor)
 	ZEN_REFLECT_FIELD(_sunIntensity)
+	ZEN_REFLECT_FIELD_SETTER(_sunIntensity, SetSunIntensity)
 	ZEN_REFLECT_FIELD(_multipleScatteringFactor)
 	ZEN_REFLECT_FIELD(_kilometersPerWorldUnit)
 	ZEN_REFLECT_FIELD(_rayMarchMinSpp)
@@ -446,6 +642,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(SphereColliderComponent)
 	ZEN_REFLECT_SUPER(ColliderComponent)
 	ZEN_REFLECT_FIELD(_radius)
+	ZEN_REFLECT_FIELD_SETTER(_radius, SetRadius)
 ZEN_END_REFLECT(SphereColliderComponent)
 }
 
@@ -454,9 +651,13 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(SpotLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
 	ZEN_REFLECT_FIELD_FLAGS(_attenuationRadius, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_attenuationRadius, SetAttenuationRadius)
 	ZEN_REFLECT_FIELD_FLAGS(_sourceRadius, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_sourceRadius, SetSourceRadius)
 	ZEN_REFLECT_FIELD_FLAGS(_innerConeAngle, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_innerConeAngle, SetInnerConeAngle)
 	ZEN_REFLECT_FIELD_FLAGS(_outerConeAngle, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_outerConeAngle, SetOuterConeAngle)
 ZEN_END_REFLECT(SpotLightComponent)
 }
 
@@ -465,7 +666,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(StaticMeshComponent)
 	ZEN_REFLECT_SUPER(MeshComponent)
 	ZEN_REFLECT_FIELD(_mesh)
-	ZEN_REFLECT_FIELD(_collisionEnabled)
+	ZEN_REFLECT_FIELD_SETTER(_mesh, SetMesh)
 ZEN_END_REFLECT(StaticMeshComponent)
 }
 
@@ -475,8 +676,11 @@ ZEN_BEGIN_REFLECT_CLASS(TerrainComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_terrain)
+	ZEN_REFLECT_FIELD_SETTER(_terrain, SetTerrain)
 	ZEN_REFLECT_FIELD(_collisionEnabled)
+	ZEN_REFLECT_FIELD_SETTER(_collisionEnabled, SetCollisionEnabled)
 	ZEN_REFLECT_FIELD(_lodDistanceScale)
+	ZEN_REFLECT_FIELD_SETTER(_lodDistanceScale, SetLodDistanceScale)
 ZEN_END_REFLECT(TerrainComponent)
 }
 
@@ -485,9 +689,13 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(VolumetricCloudComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_FIELD(_coverageBias)
+	ZEN_REFLECT_FIELD_SETTER(_coverageBias, SetCoverageBias)
 	ZEN_REFLECT_FIELD(_coverageScale)
+	ZEN_REFLECT_FIELD_SETTER(_coverageScale, SetCoverageScale)
 	ZEN_REFLECT_FIELD(_typeBias)
+	ZEN_REFLECT_FIELD_SETTER(_typeBias, SetTypeBias)
 	ZEN_REFLECT_FIELD(_bottomTypeBias)
+	ZEN_REFLECT_FIELD_SETTER(_bottomTypeBias, SetBottomTypeBias)
 	ZEN_REFLECT_FIELD(_minHeight01)
 	ZEN_REFLECT_FIELD(_maxHeight01)
 	ZEN_REFLECT_FIELD(_heightVariation)
@@ -495,9 +703,13 @@ ZEN_BEGIN_REFLECT_CLASS(VolumetricCloudComponent)
 	ZEN_REFLECT_FIELD(_cirrusType)
 	ZEN_REFLECT_FIELD(_evolutionSpeed)
 	ZEN_REFLECT_FIELD(_windSpeedMps)
+	ZEN_REFLECT_FIELD_SETTER(_windSpeedMps, SetWindSpeedMps)
 	ZEN_REFLECT_FIELD(_windDirectionDeg)
+	ZEN_REFLECT_FIELD_SETTER(_windDirectionDeg, SetWindDirectionDeg)
 	ZEN_REFLECT_FIELD(_precipitation)
+	ZEN_REFLECT_FIELD_SETTER(_precipitation, SetPrecipitation)
 	ZEN_REFLECT_FIELD(_weatherBlendSeconds)
+	ZEN_REFLECT_FIELD_SETTER(_weatherBlendSeconds, SetWeatherBlendSeconds)
 	ZEN_REFLECT_FIELD(_layerMinKm)
 	ZEN_REFLECT_FIELD(_layerMaxKm)
 	ZEN_REFLECT_FIELD(_cirrusAltitudeKm)
@@ -543,10 +755,12 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(VolumetricFogComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_FIELD(_density)
+	ZEN_REFLECT_FIELD_SETTER(_density, SetDensity)
 	ZEN_REFLECT_FIELD(_albedoR)
 	ZEN_REFLECT_FIELD(_albedoG)
 	ZEN_REFLECT_FIELD(_albedoB)
 	ZEN_REFLECT_FIELD(_anisotropy)
+	ZEN_REFLECT_FIELD_SETTER(_anisotropy, SetAnisotropy)
 	ZEN_REFLECT_FIELD(_baseHeight)
 	ZEN_REFLECT_FIELD(_heightFalloff)
 	ZEN_REFLECT_FIELD(_maxDistance)

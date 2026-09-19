@@ -1,6 +1,7 @@
 using System;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.AssetTools;
 using ZenEditor.UI;
 
@@ -10,11 +11,11 @@ namespace ZenEditor.App.AssetEditors
     public sealed class TerrainAssetEditorProvider : IAssetEditorProvider
     {
         private readonly IAssetManager _assets;
-        private readonly IUndoService? _undo;
+        private readonly IUndoRedo? _undo;
         private readonly IClipboardService? _clipboard;
         private readonly ZenEditor.DetailPanel.IPropertyEditorRegistry _editors;
 
-        public TerrainAssetEditorProvider(IAssetManager assets, IUndoService? undo, IClipboardService? clipboard,
+        public TerrainAssetEditorProvider(IAssetManager assets, IUndoRedo? undo, IClipboardService? clipboard,
             ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
         {
             _assets = assets;
@@ -27,7 +28,7 @@ namespace ZenEditor.App.AssetEditors
 
         public async System.Threading.Tasks.Task OpenAsync(AssetEditorRequest request)
         {
-            AssetHandle<TerrainAsset> handle = await _assets.LoadAssetAsync(new AssetId<TerrainAsset>(request.AssetId));
+            AssetHandle<TerrainAsset> handle = await _assets.LoadAssetAsync<TerrainAsset>(request.AssetId);
             TerrainAsset terrain = _assets.TryGet(handle, out TerrainAsset loaded) ? loaded : new TerrainAsset();
             TerrainAssetEditor.Open(_undo, request.VirtualPath, terrain, _clipboard, _assets, _editors);
         }

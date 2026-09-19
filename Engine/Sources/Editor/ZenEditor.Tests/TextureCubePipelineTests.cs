@@ -98,7 +98,7 @@ namespace ZenEditor.Tests
 
             // ---- 4) product 検証: 'TEXC' product ヘッダ + guid 維持 + face-major RGBA16F の総量。 ----
             Assert.True(AssetFile.TryReadHeader(cookedPath, out AssetFileHeader cookedHeader));
-            Assert.Equal(0x43584554u, cookedHeader.AssetTypeId); // 'TEXC'
+            Assert.Equal(AssetTypeId.Hash("Zen.TextureCube"), cookedHeader.AssetTypeId); // 'TEXC'
             Assert.Equal(id, cookedHeader.AssetId);              // guid は source から引き継ぐ
             BulkChunkRef pixelChunk = Assert.Single(cookedHeader.BulkChunks);
 

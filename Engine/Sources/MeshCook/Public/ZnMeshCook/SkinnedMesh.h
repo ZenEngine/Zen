@@ -19,8 +19,8 @@ namespace zen
 	// 名前単体では左右の枝の同名 joint が衝突する実データがあるため、cook が重複をエラーにする。
 	//==================================================================
 
-	// アセット型 ID は ZnAsset/AssetTypeIds.h(単一真実。RenderMesh.h 経由で include 済み)。
-	// kSkeletonAssetTypeId / kSkinnedMeshAssetTypeId / kAnimClipAssetTypeId。
+	// アセット型 ID は正典型名から導出する(ZnAsset/AssetTypeNames.h。RenderMesh.h 経由で include 済み)。
+	// AssetTypeIds::kSkeleton / AssetTypeIds::kSkinnedMesh / AssetTypeIds::kAnimClip。
 
 	/**
 	* ジョイント 1 個(product span 要素・56B フラット)。cook が親→子順(parentIndex < 自 index)へ

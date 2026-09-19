@@ -1,5 +1,4 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kLevelAssetTypeId(単一真実)
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 
@@ -17,8 +16,6 @@ namespace zen
 	class ResLevel final : public ResPrefab
 	{
 	public:
-		/** wire 型 ID(.znasset ヘッダ assetTypeId)。C# LevelAsset の AssetTypeKey と一致(AssetTypeIds.h 参照)。 */
-		static constexpr uint32_t kTypeId{ kLevelAssetTypeId };
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
+		ZN_ASSET_TYPE(u8"Zen.Level");
 	};
 }

@@ -430,15 +430,22 @@ namespace zen
 		return sceneColor != nullptr && sceneColor->IsValid() ? *sceneColor : ctx.viewportColor;
 	}
 
-	ITemporalJitterProvider::Result RenderPipeline::ResolveTemporalViewSetup(const ViewMode viewMode,
+	ITemporalJitterProvider::Result RenderPipeline::ResolveTemporalViewSetup(const RenderViewSettings& settings,
 		const ITemporalJitterProvider::Request& request) const
 	{
 		ITemporalJitterProvider::Result result{};
 		result.renderScale = 1.0f;
 		// 置き換え表示の分岐(Wireframe / バッファ可視化)はテンポラル蓄積もアップスケールも通らないので等倍・ジッタ無し
 		// (平均化されない ±0.5px のジッタが細線/エッジの毎フレーム振動として見える)。
-		if (SelectBranch(viewMode) != RenderBranch::Main)
+		if (SelectBranch(settings.viewMode) != RenderBranch::Main)
 		{
+			return result;
+		}
+		// per-view で AA を落とした viewport も同様に等倍・ジッタ無し(TaaNode/アップスケーラが走らない
+		// のにジッタだけ入ると、平均化されない振動がそのまま見える)。
+		if (!settings.IsShown(ShowFlags::AntiAliasing))
+		{
+			result.renderScale = request.requestedRenderScale;
 			return result;
 		}
 		result.renderScale = request.requestedRenderScale;

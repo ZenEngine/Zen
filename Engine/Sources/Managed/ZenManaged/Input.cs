@@ -109,7 +109,7 @@ public static class Input
 
     // アクション入力(native スナップショットのコピー)。ハッシュ→index はフレームごとに貼り直す。
     private static ScriptActionState[] _actions = [];
-    private static readonly Dictionary<uint, int> _actionIndex = new();
+    private static readonly Dictionary<ulong, int> _actionIndex = new(); // key = (player << 32) | nameHash
     private static readonly Dictionary<string, uint> _actionNameHashCache = new();
 
     public static Vector2 MousePosition { get; private set; }
@@ -117,16 +117,17 @@ public static class Input
 
     /// <summary>
     /// アクションの現フレーム状態を返す(未登録・供給元未接続は既定値=None/0)。
-    /// 名前は native 側 RegisterAction のアクション名と一致させること。
+    /// 名前は入力定義(Input.json)のアクション名と一致させること。評価はローカルプレイヤー単位
+    /// (player = 合成ルートのプレイヤー番号。メインビューポート=0。分割画面の 2 人目は 1)。
     /// </summary>
-    public static InputActionState GetAction(string actionName)
+    public static InputActionState GetAction(string actionName, int player = 0)
     {
         if (!_actionNameHashCache.TryGetValue(actionName, out uint hash))
         {
             hash = Fnv1a32(actionName);
             _actionNameHashCache[actionName] = hash;
         }
-        if (!_actionIndex.TryGetValue(hash, out int index))
+        if (player < 0 || !_actionIndex.TryGetValue(((ulong)(uint)player << 32) | hash, out int index))
         {
             return default;
         }
@@ -138,7 +139,41 @@ public static class Input
     }
 
     /// <summary>GetAction(name).IsTriggered の略記(Pressed/Hold/Tap 系の発火判定)。</summary>
-    public static bool GetActionTriggered(string actionName) => GetAction(actionName).IsTriggered;
+    public static bool GetActionTriggered(string actionName, int player = 0) => GetAction(actionName, player).IsTriggered;
+
+    /// <summary>
+    /// マッピングコンテキスト(InputMappingContext アセット。名前=アセットのコンテキスト名)を積む/降ろす。
+    /// メニュー中・乗り物中など状態依存の入力切替に使う(既定のコンテキストは PlayerInputComponent が play 開始時に積む)。
+    /// 定義そのものは native(アセット)にあり、ここは名前で有効化するだけ。プレイヤーのマッピング集合に無い
+    /// コンテキスト(まだ積まれたことが無いアセット)は false。アセット参照で確実に指すなら
+    /// <see cref="SetContextActive(ResourceId{ResInputMappingContext}, bool, int)"/>。
+    /// プレイヤー単位(player=ローカルプレイヤー番号。メインビューポート=0)。反映は次フレームの入力評価から。
+    /// </summary>
+    public static unsafe bool SetContextActive(string contextName, bool active, int player = 0)
+    {
+        if (Native.Api.InputSetContextActive == null)
+        {
+            return false;
+        }
+        int byteCount = System.Text.Encoding.UTF8.GetByteCount(contextName);
+        Span<byte> buffer = byteCount <= 128 ? stackalloc byte[byteCount + 1] : new byte[byteCount + 1];
+        System.Text.Encoding.UTF8.GetBytes(contextName, buffer);
+        buffer[byteCount] = 0;
+        fixed (byte* p = buffer)
+        {
+            return Native.Api.InputSetContextActive(player, p, active ? 1 : 0) != 0;
+        }
+    }
+
+    /// <summary>アセット参照で指定する版(PlayerInputComponent で積まれたコンテキストを id で切り替える)。</summary>
+    public static unsafe bool SetContextActive(ResourceId<ResInputMappingContext> context, bool active, int player = 0)
+    {
+        if (Native.Api.InputSetContextActiveById == null || !context.IsValid)
+        {
+            return false;
+        }
+        return Native.Api.InputSetContextActiveById(player, context.Low, context.High, active ? 1 : 0) != 0;
+    }
 
     // FNV-1a32(UTF-8)。native InputSystem::HashActionName と定義を一致させること。
     private static uint Fnv1a32(string text)
@@ -188,7 +223,7 @@ public static class Input
         for (int i = 0; i < actionCount; i++)
         {
             _actions[i] = context->Actions[i];
-            _actionIndex[_actions[i].NameHash] = i;
+            _actionIndex[((ulong)_actions[i].Player << 32) | _actions[i].NameHash] = i;
         }
     }
 }

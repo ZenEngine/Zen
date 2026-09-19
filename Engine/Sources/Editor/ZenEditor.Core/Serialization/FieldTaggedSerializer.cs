@@ -79,13 +79,23 @@ namespace ZenEditor.Core.Serialization
         // ===== 参照型(Wire.AssetRef)ヘルパ =====
 
         private static bool IsAssetRef(Type type) =>
-            type == typeof(AssetId)
-            || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(AssetId<>));
+            type == typeof(AssetId) || IsTypedAssetRef(type);
 
+        /// <summary>
+        /// 型付きの参照(<see cref="HardAssetId{T}"/> / <see cref="SoftAssetId{T}"/>)。
+        /// **wire はどれも同じ AssetRef 16B** —— 違うのは RefKind(Dependency Visitor が型から決める)だけなので、
+        /// 直列化はここで区別しない(AssetSystemV2.md §2)。
+        /// </summary>
+        private static bool IsTypedAssetRef(Type type) =>
+            type.IsGenericType
+            && (type.GetGenericTypeDefinition() == typeof(HardAssetId<>)
+                || type.GetGenericTypeDefinition() == typeof(SoftAssetId<>));
+
+        // 型付きの 2 種はいずれも位置引数 Value(AssetId)を持つ record struct なので、取り出しと復元は共通。
         private static AssetId ExtractAssetId(object value, Type type) =>
             type == typeof(AssetId)
                 ? (AssetId)value
-                : (AssetId)(type.GetProperty(nameof(AssetId<Asset>.Value))!.GetValue(value) ?? AssetId.Empty);
+                : (AssetId)(type.GetProperty(nameof(HardAssetId<Asset>.Value))!.GetValue(value) ?? AssetId.Empty);
 
         private static object MakeAssetRef(Type type, AssetId id) =>
             type == typeof(AssetId) ? id : Activator.CreateInstance(type, id)!;
@@ -180,7 +190,8 @@ namespace ZenEditor.Core.Serialization
         // internal: AssetDependencyVisitor が同じメンバ規約(=wire に載る面)で参照を列挙するために共有する。
 
         internal sealed record Member(string Name, Type Type,
-            Func<object, object?> Get, Action<object, object?> Set, string[] Aliases, bool LegacyReadOnly);
+            Func<object, object?> Get, Action<object, object?> Set, string[] Aliases, bool LegacyReadOnly,
+            bool EditorOnly);
 
         private static readonly ConcurrentDictionary<Type, Member[]> MemberCache = new();
 
@@ -198,7 +209,7 @@ namespace ZenEditor.Core.Serialization
                     .Select(a => a.FormerName).Distinct(StringComparer.Ordinal).ToArray();
                 members.Add(new Member(property.Name, property.PropertyType,
                     property.GetValue, (obj, v) => property.SetValue(obj, v), aliases,
-                    znProperty.LegacyReadOnly));
+                    znProperty.LegacyReadOnly, znProperty.EditorOnly));
             }
 
             var duplicate = members.GroupBy(m => m.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);

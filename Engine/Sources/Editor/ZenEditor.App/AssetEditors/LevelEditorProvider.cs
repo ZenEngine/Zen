@@ -24,7 +24,7 @@ namespace ZenEditor.App.AssetEditors
         {
             if (request.AssetId.IsValid)
             {
-                await _scene.OpenSceneAsync(new AssetId<LevelAsset>(request.AssetId));
+                await _scene.OpenSceneAsync(request.AssetId);
             }
         }
     }

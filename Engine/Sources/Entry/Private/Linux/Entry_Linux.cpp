@@ -1,9 +1,10 @@
 #include "../Launcher.h"
-#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Misc/CommandLine.h>
 
 #if ZEN_PLATFORM_LINUX
-ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+// EXE のモジュール宣言(メモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
+ZEN_IMPLEMENT_APPLICATION(Entry)
 
 int main(int argc, char* argv[])
 {

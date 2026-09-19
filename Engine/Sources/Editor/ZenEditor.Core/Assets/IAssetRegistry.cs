@@ -12,6 +12,12 @@ namespace ZenEditor.Core.Assets
         IEnumerable<AssetRecord> Enumerate();
 
         /// <summary>
+        /// 封筒に取り込み記録(ソース)を持つアセットを列挙する(ディスク再読みなし)。ソースの外部更新検知が
+        /// 「どのソースを見張るか」を台帳に頼らず索引から引くための入口。既定 = なし(索引を持たない実装)。
+        /// </summary>
+        IEnumerable<ImportedAssetRecord> EnumerateImported() => System.Array.Empty<ImportedAssetRecord>();
+
+        /// <summary>
         /// 仮想パスからアセットのメタ(<see cref="AssetRecord"/>)を走査済み索引から引く
         /// (ディスク再読みなし)。フォルダ・未知パスは false。
         /// </summary>

@@ -43,7 +43,11 @@ namespace zen
 		{
 			return;
 		}
-		if (!IsTemporalVelocityWanted(GetAaMode()) && drawLists.water.empty())
+		// Velocity デバッグビューは TAA を切っていても velocity を見たい(モーションブラー/TAA の
+		// 入力そのものを確認する枡なので、ここだけは表示モードが生成を要求する)。
+		const bool wantedForDebugView{ ctx.view.Settings().viewMode == ViewMode::Velocity };
+		if (!wantedForDebugView && !IsTemporalVelocityWanted(EffectiveAaMode(ctx.view))
+			&& drawLists.water.empty())
 		{
 			return;
 		}

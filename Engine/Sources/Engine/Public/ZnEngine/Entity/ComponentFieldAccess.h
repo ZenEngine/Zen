@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <cstdint>
 
 namespace zen
@@ -20,6 +20,12 @@ namespace zen
 		uint32_t offset{ 0 };
 		uint32_t size{ 0 };
 		ReflectedKind kind{};
+		/**
+		* このフィールドへの「正しい書き込み口」(ReflectedField::setterFn)。nullptr = setter 無し。
+		* ライブ書き込みはこれがあれば通す —— 直書きでは MarkChanged 以外の副作用(物理シェイプの
+		* 再生成など)が丸ごと飛ぶ。ZenHeaderTool が `Set` + フィールド名 の規約で自動的に紐づける。
+		*/
+		void (*setterFn)(void* object, const void* value){ nullptr };
 
 		[[nodiscard]] bool IsValid() const noexcept { return component != nullptr && size != 0; }
 	};
@@ -30,7 +36,7 @@ namespace zen
 	* (Read/WriteComponentField は呼ぶたびに探索する = 単発向け)。
 	*/
 	ZNENGINE_API ResolvedComponentField ResolveComponentField(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId);
 
 	/**
 	* リフレクション経由の型消去コンポーネントフィールドアクセス。スクリプト境界(C# の生成アクセサ)などの
@@ -43,10 +49,15 @@ namespace zen
 	*   `valueSize` はフィールドの実サイズと一致必須(不一致・未対応 kind・不在は false で何もしない)。
 	* - ResourceRef(TResourcePtr)は所有ハンドルのため生 memcpy 書き込みが禁止 —— 専用の
 	*   Read/WriteComponentAssetRef を使う(書き込みは resourceAssignFn 経由。読みは identity の Guid)。
-	* - 書き込み(Write*)は内部で EntityComponent::MarkChanged を呼ぶ=描画反映は binder の
-	*   PreRender flush(FlushChangedEntities)が自動で行う(呼び出し側の明示 SyncEntity は不要)。
+	* - 書き込み(Write*)は **setter があれば setter を通す**(ZenHeaderTool が規約で紐づけたもの)。
+	*   描画は binder が Sync で丸ごと再導出するので MarkChanged だけで足りるが、物理シェイプの再生成の
+	*   ように binder が再導出できない副作用は setter の中にしかない。setter が無いフィールドは直書き。
+	*   いずれの経路でも EntityComponent::MarkChanged を呼ぶ = 描画反映は binder の PreRender flush
+	*   (FlushChangedEntities)が自動で行う(呼び出し側の明示 SyncEntity は不要)。
+	*   **ロード経路(タグ付きシリアライズ)はこの API を使わない** —— 構築途中のコンポーネントで副作用が
+	*   走るため、あちらは直書き + 完了後の一括処理が正しい。
 	*/
-	ZNENGINE_API bool HasComponentByTypeId(World& world, EntityId entityId, uint32_t componentTypeId);
+	ZNENGINE_API bool HasComponentByTypeId(World& world, EntityHandle entityId, uint32_t componentTypeId);
 
 	/**
 	* エンティティに付いている全コンポーネントの**実型** TypeId を取り付け順で列挙する。
@@ -54,17 +65,17 @@ namespace zen
 	* GetComponents()(統一 Component 列挙)用。
 	*/
 	ZNENGINE_API uint32_t GetComponentTypeIds(
-		World& world, EntityId entityId, uint32_t* outTypeIds, uint32_t capacity);
+		World& world, EntityHandle entityId, uint32_t* outTypeIds, uint32_t capacity);
 
 	ZNENGINE_API bool ReadComponentField(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize);
 
 	ZNENGINE_API bool WriteComponentField(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize);
 
 	ZNENGINE_API bool ReadComponentAssetRef(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outAssetId);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outResourceId);
 
 	ZNENGINE_API bool WriteComponentAssetRef(
-		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId);
 }

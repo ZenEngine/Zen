@@ -47,13 +47,13 @@ namespace ZenEditor.Tests
             // v2: W/H は C# 側(TextureCooker.BuildCommand)が CLI で渡す契約(source payload は
             // FieldTagged 化で native から読めない=読ませない)。format=rgba8 で決定的(bulk = 4*4*4 = 64B)。
             int exit = RunTool(exe, "--in", _src, "--out", _cooked, "--format", "rgba8",
-                "--width", "4", "--height", "4", "--address", "mirror");
+                "--width", "4", "--height", "4", "--address", "mirror", "--mipgen", "none"); // mip0 のみ = 64B
             Assert.Equal(0, exit);
             Assert.True(File.Exists(_cooked));
 
             Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
             Assert.Equal(id, header.AssetId);                 // guid 引き継ぎ
-            Assert.Equal(0x32584554u, header.AssetTypeId);    // 'TEX2'(kTexture2DAssetTypeId)
+            Assert.Equal(AssetTypeId.Hash("Zen.Texture2D"), header.AssetTypeId);    // 'TEX2'(kTexture2DAssetTypeId)
             BulkChunkRef chunk = Assert.Single(header.BulkChunks);
             Assert.Equal(64, AssetFile.ReadBulkChunk(_cooked, chunk).Length);
 

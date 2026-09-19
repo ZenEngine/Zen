@@ -32,6 +32,7 @@
     <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
     <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />
+    <ProjectReference Include="..\ZenEditor.WorldPartition\ZenEditor.WorldPartition.csproj" />
   </ItemGroup>
 
   <ItemGroup>

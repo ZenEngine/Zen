@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
+#include <ZnAsset/AssetTypeNames.h> // 正典型名(cooker と共有)
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnRhi/RhiTypes.h>
@@ -31,13 +31,12 @@ namespace zen
 	*
 	* `Serialize` が cooked `.znasset`(texcook 出力の product blob `TextureProduct`)を直読みして CPU ピクセルへ
 	* 復号し保持する(中間構造体なし=Res 直読み)。手続き生成は `FromPixels`(CPU のみ)。
-	* `kTypeId` は C# `Texture2DAsset [AssetType(0x32584554u)]`='TEX2' と一致。
+	* 正典型名は C# `Texture2DAsset` の `[AssetType]` と一致させること(`ZN_ASSET_TYPE` 参照)。
 	*/
 	class ResTexture final : public Resource
 	{
 	public:
-		/** wire 型 ID(.znasset ヘッダ assetTypeId)。C++ `kTexture2DAssetTypeId`/C# `[AssetType]` と一致('TEX2')。 */
-		static constexpr uint32_t kTypeId{ kTexture2DAssetTypeId };
+		ZN_ASSET_TYPE(AssetTypeNames::kTexture2D);
 
 		ResTexture() = default;
 		ResTexture(ResTexture&&) noexcept = default;
@@ -50,7 +49,6 @@ namespace zen
 			uint32_t width, uint32_t height, rhi::TextureFormat format,
 			Span<const std::byte> pixels, const Guid& sourceGuid);
 
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		/** cooked `.znasset`(`TextureProduct` blob)を CPU ピクセルへ直読み復号する(device 非依存)。 */
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;

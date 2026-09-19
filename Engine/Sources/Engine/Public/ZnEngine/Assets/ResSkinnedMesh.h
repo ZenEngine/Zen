@@ -1,7 +1,7 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
+#include <ZnAsset/AssetTypeNames.h> // 正典型名(cooker と共有)
 #include <ZnEngine/EngineApi.h>
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Math/Vector3.h>
@@ -23,8 +23,7 @@ namespace zen
 	class ResSkinnedMesh final : public Resource
 	{
 	public:
-		/** wire 型 ID('MSKN')。C# `[AssetType(0x4E4B534Du)]` と一致。 */
-		static constexpr uint32_t kTypeId{ kSkinnedMeshAssetTypeId };
+		ZN_ASSET_TYPE(AssetTypeNames::kSkinnedMesh);
 
 		ZNENGINE_API ResSkinnedMesh();
 		ZNENGINE_API ~ResSkinnedMesh() override;
@@ -33,7 +32,6 @@ namespace zen
 		ResSkinnedMesh(const ResSkinnedMesh&) = delete;
 		ResSkinnedMesh& operator=(const ResSkinnedMesh&) = delete;
 
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
@@ -56,11 +54,11 @@ namespace zen
 		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
 
 		/** slot 順の既定マテリアル(product 由来=永続 Materials 順。上書きが無い slot に使う)。 */
-		[[nodiscard]] const std::vector<AssetId>& DefaultMaterials() const noexcept { return _defaultMaterials; }
+		[[nodiscard]] const std::vector<ResourceId>& DefaultMaterials() const noexcept { return _defaultMaterials; }
 
 	private:
 		Guid _skeletonGuid{};
-		std::vector<AssetId> _defaultMaterials{};
+		std::vector<ResourceId> _defaultMaterials{};
 		Vector3f _boundsMin{ 0.0f, 0.0f, 0.0f };
 		Vector3f _boundsMax{ 0.0f, 0.0f, 0.0f };
 		std::unique_ptr<LoadedSkinnedRenderMesh> _mesh{};

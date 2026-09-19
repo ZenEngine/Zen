@@ -56,7 +56,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void TypeId_IsDtbl()
         {
-            Assert.Equal(0x4C425444u, AssetTypeKey.Of(typeof(DataTableAsset)));
+            Assert.Equal(AssetTypeId.Hash("Zen.DataTable"), AssetTypeId.Of(typeof(DataTableAsset)));
         }
 
         [Fact]

@@ -50,11 +50,12 @@ namespace zen
 		// TAA 有効時はノイズ位相を回してフレーム間で異なるサンプルを取らせる(TAA 蓄積で平滑化)。
 		RGTextureHandle ssaoTerm{}; // 無効 = SSAO Off
 		// 正射影ビュー(エディタの軸固定ペイン)は透視前提の再構成(tanHalfFov / near÷depth)が成り立たないので積まない。
-		if (const int ssaoQuality{ GCVarSsaoQuality.Get() }; ssaoQuality > 0 && !IsOrthographicView(view))
+		if (const int ssaoQuality{ GCVarSsaoQuality.Get() };
+			ssaoQuality > 0 && view.Settings().IsShown(ShowFlags::Ssao) && !IsOrthographicView(view))
 		{
 			_ssaoPass->Settings().qualityLevel = std::clamp(ssaoQuality - 1, 0, 3);
 			_ssaoPass->Settings().temporalNoiseIndex =
-				(GetAaMode() == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
+				(EffectiveAaMode(view) == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
 			ssaoTerm = _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal);
 		}
 		ctx.Write<SsaoProduct>(ssaoTerm);

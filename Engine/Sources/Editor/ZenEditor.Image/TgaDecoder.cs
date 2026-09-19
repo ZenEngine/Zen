@@ -3,12 +3,21 @@ namespace ZenEditor.Image
     /// <summary>画像の軽量メタ(フル decode 不要。寸法・アルファ有無)。</summary>
     public readonly record struct ImageInfo(int Width, int Height, bool HasAlpha);
 
-    /// <summary>デコード済み画像。常に RGBA8・左上原点・行優先(長さ = Width*Height*4)。</summary>
+    /// <summary>
+    /// デコード済み画像。左上原点・行優先で、<b>元ファイルのチャンネル数とビット深度を保つ</b>
+    /// (長さ = Width*Height*BytesPerPixel(<see cref="Format"/>))。8bit 4ch へ潰すのは cook 側。
+    /// </summary>
     public sealed class DecodedImage
     {
         public required int Width { get; init; }
         public required int Height { get; init; }
         public required byte[] Pixels { get; init; }
+
+        /// <summary>ピクセル形式。省略時は従来どおり RGBA8。</summary>
+        public TextureSourceFormat Format { get; init; } = TextureSourceFormat.RGBA8;
+
+        /// <summary>RGBA8 の 4ch ビューを得る(形式が違えば変換した新しい配列)。サムネイル・内容判定用。</summary>
+        public byte[] ToRgba8() => ImageConvert.ToRgba8(Pixels, Width, Height, Format);
     }
 
     /// <summary>
@@ -137,6 +146,25 @@ namespace ZenEditor.Image
 
             // 原点ビットで正規化(bit5=上原点なら反転不要、bit4=右→左)。
             ApplyOrientation(pixels, width, height, topOrigin: (descriptor & 0x20) != 0, rightToLeft: (descriptor & 0x10) != 0);
+
+            // グレースケール(8bit)は 1ch のまま返す。RLE/向き補正の経路は RGBA8 で共通化してあるので、
+            // 最後に畳む(R=G=B なので情報は落ちない)。cook 側が BC4 を選べる形。
+            if (baseType == 3 && depth == 8)
+            {
+                byte[] gray = new byte[pixelCount];
+                for (int i = 0; i < pixelCount; i++)
+                {
+                    gray[i] = pixels[i * 4];
+                }
+                image = new DecodedImage
+                {
+                    Width = width,
+                    Height = height,
+                    Pixels = gray,
+                    Format = TextureSourceFormat.G8,
+                };
+                return true;
+            }
 
             image = new DecodedImage { Width = width, Height = height, Pixels = pixels };
             return true;

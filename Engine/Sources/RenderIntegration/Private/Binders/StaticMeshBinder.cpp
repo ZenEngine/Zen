@@ -47,11 +47,11 @@ namespace zen
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 				bool unresolved{ false };
-				if (mesh.AssetId().IsValid())
+				if (mesh.GetResourceId().IsValid())
 				{
 					// SelfOnly: ジオメトリは先行表示する(マテリアル閉包の合流は slot 側が fallback で吸収)。
 					TResourcePtr<ResStaticMesh> fresh{
-						_context.resources.TryGet<ResStaticMesh>(AssetId{ mesh.AssetId() }, LoadPolicy::SelfOnly) };
+						_context.resources.TryGet<ResStaticMesh>(ResourceId{ mesh.GetResourceId() }, LoadPolicy::SelfOnly) };
 					if (fresh && fresh.Get() != mesh.Get())
 					{
 						const bool firstResolve{ !mesh.IsValid() };
@@ -59,7 +59,7 @@ namespace zen
 						component.SetMesh(mesh);
 						ZEN_LOG(LogRenderSceneBinder, Info,
 							u8"StaticMesh を{Action}しました: guid={Guid} defaults={DefaultCount}",
-							firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.AssetId().ToString().GetData(),
+							firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.GetResourceId().ToString().GetData(),
 							static_cast<uint32_t>(mesh->DefaultMaterials().size()));
 					}
 					else if (!fresh)
@@ -68,7 +68,7 @@ namespace zen
 					}
 				}
 
-				if (!mesh && !mesh.AssetId().IsValid())
+				if (!mesh && !mesh.GetResourceId().IsValid())
 				{
 					Release(component.GetComponentID()); // 参照なし(guid 未設定/クリア)
 					return ComponentSyncResult::NotTracked;
@@ -76,7 +76,7 @@ namespace zen
 
 				State& binding{ _bindings[componentId] }; // 既存 or 新規
 				binding.entityRaw = state.entityRaw;
-				binding.meshId = mesh.AssetId();
+				binding.meshId = mesh.GetResourceId();
 
 				const StaticMeshRenderResource* resource{ mesh ? _context.bridge.ResolveMesh(*mesh) : nullptr };
 				if (resource == nullptr)

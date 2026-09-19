@@ -15,6 +15,8 @@ import ZnShaders.Shading.SceneLighting;           // CSM/雲影/クラスタ/ロ
 import ZnShaders.Scene.MeshVertex;                // 頂点 pull(水専用 VS)
 import ZnShaders.Shading.Brdf;
 import ZnShaders.Core.Sh;
+import ZnShaders.Core.View;                       // WorldPositionFromUv(SSR 交点のワールド復元)
+import ZnShaders.Shading.SpecularAa;              // 幾何スペキュラ AA(画素内の法線の振れ → α²)
 
 // b2: 水パスのライティング定数(遅延ライティングと同じ LightingPassConstants を WaterPass が充填。
 // 名前を gLightingConstants に揃えることで C++ ミラー gLightingConstantsCB も共有される)。
@@ -33,7 +35,8 @@ cbuffer MeshPushConstants : register(b0)
     uint gMaterialParamOffset;
     float gTimeSeconds;
     uint gPrevVertexBufferIndex; // 前フレーム頂点(ping-pong VB)。0 = 無し
-    float2 _pad0;
+    uint _materialFlagsUnused;   // Material.slang の gMaterialFlags(水は片面固定で読まない)
+    float gSpecularAaStrength;   // 幾何スペキュラ AA の強度(MeshFeature が全 packet に充填。0 = 無効)
 };
 
 /** 水パスの VS 出力 = MeshVsOut + velocity 用の clip 位置(現在は un-jitter 済み、前フレームは prevViewProj)。 */
@@ -236,6 +239,68 @@ public float3 EvaluateWaterSkyIrradiance(uint shSrv, float3 n)
 static const float kWaterApSliceCount = 32.0;
 static const float kWaterApKmPerSlice = 4.0;
 
+// ---- 水面の大気パースペクティブ / Volumetric Fog の標本。水面自身への合成と、屈折背景からの除去で同じ式を使う ----
+/** 大気パースペクティブ LUT(rgb = 加算輝度、a = 不透明度)。式は SkyRayMarching の kSkyFlagFastAerialPerspective と同一。無効 = 0。 */
+float4 WaterSampleAerialPerspective(OceanShadingHeader header, float2 uv, float distanceMeters)
+{
+    if ((gLightingConstants.waterFlags & kWaterFlagAerialPerspective) == 0 || header.orthoRange > 0.0)
+    {
+        return 0.0;
+    }
+    float slice = distanceMeters * 0.001 * (1.0 / kWaterApKmPerSlice);
+    float weight = 1.0;
+    if (slice < 0.5)
+    {
+        weight = saturate(slice * 2.0);
+        slice = 0.5;
+    }
+    const float wSlice = sqrt(slice / kWaterApSliceCount);
+    Texture3D<float4> apLut = (DescriptorHandle<Texture3D<float4>>)gLightingConstants.waterApLutIndex;
+    // LUT の alpha は **1 − 平均透過率(不透明度)**(SkyAerialPerspectiveLut.slang。スカイパスは
+    // SrcBlend=One / DestBlend=InvSrcAlpha で合成)。透過率として掛けると近景が黒く潰れる(2026-09-05 実害)。
+    return weight * apLut.SampleLevel(gLinearClamp, float3(uv, wSlice), 0.0);
+}
+
+/** Volumetric Fog の積分ボリューム(rgb = in-scatter、a = 透過率)。式は PsFogComposite と同一。無効 = (0, 1)。 */
+float4 WaterSampleFog(OceanShadingHeader header, float2 uv, float viewZ)
+{
+    if (header.fogVolumeSrv == 0xFFFFFFFFu || header.orthoRange > 0.0 || header.fogMaxDistance <= 0.0)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    Texture3D<float4> fogVolume = (DescriptorHandle<Texture3D<float4>>)header.fogVolumeSrv;
+    const float fogNear = 0.5; // VolumetricFogPass::kFogNearMeters
+    const float slice01 = saturate(log(max(viewZ, fogNear) / fogNear) / log(header.fogMaxDistance / fogNear));
+    return fogVolume.SampleLevel(gLinearClamp, float3(uv, slice01), 0.0);
+}
+
+/** 逆変換で割る透過率の下限(濃霧で in-scatter の誤差を増幅しない。下回るぶんは除去が不完全になるだけ)。 */
+static const float kWaterAtmosphereMinTransmittance = 0.05;
+
+/**
+* 不透明シーンコピーの色(カメラ → 背景点 B の大気/霧が合成済み)を、「B から水面へ届くまでの経路長 keepLength
+* ぶんの大気/霧だけを含む色」に直す。水面は最後にカメラ → 水面の大気/霧を掛けるので、コピーの色をそのまま
+* 使うと屈折/反射の背景だけ二重に白く濁る。
+*
+* 前から積分した値は F(t2) = F(t1) + T(t1)·S(t1→t2)、T(t2) = T(t1)·T(t1→t2) なので
+*   (c − F(t1)) / T(t1) = c0·T(t1→t2) + S(t1→t2)
+* = カメラ側を t1 = t2 − keepLength で止めて外せば、**B で終わる keepLength 区間の大気/霧が残る**。
+*   - 屈折: 水面 → 水底に空気は無い = keepLength 0(全部外す)
+*   - 反射: 水面 P → 交点 H の経路 = keepLength |PH|。P→H の媒質を、同じ長さで H に終わるカメラ視線の末尾区間で
+*     近似する(両者は H 側で一致。AP は km 規模で滑らかなので誤差は小さく、高さフォグは P 側が水面高度のぶん
+*     やや薄く見積もる)。水面から離れた空間のボリュームを引ける経路(ワールド固定フォグ格子等)ができたら差し替える。
+* 合成順(スカイ AP → Fog)の逆順で戻す。viewZ / rayLength = B のビュー深度 / カメラからの距離。
+*/
+float3 WaterSceneColorWithTrailingAtmosphere(OceanShadingHeader header, float3 color, float2 uv, float viewZ,
+    float rayLength, float keepLength)
+{
+    const float removeRatio = rayLength > 1.0e-3 ? saturate(1.0 - keepLength / rayLength) : 0.0;
+    const float4 fog = WaterSampleFog(header, uv, viewZ * removeRatio);
+    color = max(color - fog.rgb, 0.0) / max(fog.a, kWaterAtmosphereMinTransmittance);
+    const float4 ap = WaterSampleAerialPerspective(header, uv, rayLength * removeRatio);
+    return max(color - ap.rgb, 0.0) / max(1.0 - ap.a, kWaterAtmosphereMinTransmittance);
+}
+
 float WaterLoadHzb(int2 cell, uint mip)
 {
     Texture2D<float> hzb = (DescriptorHandle<Texture2D<float>>)gLightingConstants.waterHzbIndex;
@@ -339,6 +404,24 @@ bool WaterTraceHiZ(OceanShadingHeader header, float3 origin, float3 direction, f
     return false;
 }
 
+/**
+* SSR 交点の色。コピーに合成済みのカメラ → 交点 H の大気/霧を、水面 P → H の区間ぶんへ置き換える
+* (カメラ → P は水面の最後で掛かる)。空(depth 0)は交差判定で弾かれるので通常来ないが、来たらそのまま。
+*/
+float3 WaterLoadReflectionHit(OceanShadingHeader header, Texture2D<float4> colorCopy, Texture2D<float> depthCopy,
+    float2 hitUv, float3 origin)
+{
+    const float3 color = colorCopy.SampleLevel(gLinearClamp, hitUv, 0.0).rgb;
+    const float depth = OceanLoadDepthCopy(depthCopy, hitUv);
+    if (depth <= 0.0)
+    {
+        return color;
+    }
+    const float3 hitWs = WorldPositionFromUv(gViewParams.invViewProj, hitUv, depth);
+    return WaterSceneColorWithTrailingAtmosphere(header, color, hitUv, OceanViewDepth(header, depth),
+        length(hitWs - gViewParams.cameraWorldPos), length(hitWs - origin));
+}
+
 /** 屈折の再投影オフセットの基準長(m)。法線のズレ 1 に対してワールドで何 m ずらすか。 */
 static const float kOceanRefractionMeters = 5.0;
 
@@ -394,7 +477,7 @@ float OceanTraceScreenSpaceReflection(OceanShadingHeader header, float3 origin, 
             const float thickness = 0.5 + viewZWater * 0.03; // m(遠いほど厚く = 遠景の薄い物体を貫通しない)
             if (WaterTraceHiZ(header, p0, p1 - p0, thickness, hitUv))
             {
-                color = colorCopy.SampleLevel(gLinearClamp, hitUv, 0.0).rgb;
+                color = WaterLoadReflectionHit(header, colorCopy, depthCopy, hitUv, origin);
                 const float2 edge = saturate(min(hitUv, 1.0 - hitUv) * 10.0);
                 return edge.x * edge.y * roughnessWeight;
             }
@@ -458,7 +541,7 @@ float OceanTraceScreenSpaceReflection(OceanShadingHeader header, float3 origin, 
         }
         hitUv = uv;
     }
-    color = colorCopy.SampleLevel(gLinearClamp, hitUv, 0.0).rgb;
+    color = WaterLoadReflectionHit(header, colorCopy, depthCopy, hitUv, origin);
     // 画面端のフェード(画面外へ抜ける反射の急な切れ目を隠す)。
     const float2 edge = saturate(min(hitUv, 1.0 - hitUv) * 10.0);
     return edge.x * edge.y * roughnessWeight;
@@ -477,6 +560,12 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
     const float3 scatterColor = w.scatterColor * w.scatterIntensity;
     // foam は水面に乗る拡散層なので法線を平らへ寄せる(不透明フォールバック OceanResolve と同じ)。
     float3 N = normalize(lerp(w.normalWS, float3(0.0, 1.0, 0.0), 0.6 * coverage));
+    // 幾何スペキュラ AA(SpecularAa.slang。Tokuyoshi & Kaplanyan 2019): 1 画素の中でシェーディング法線が振れる量を α² へ。
+    // 残差表(surface.slopeVariance)は「読んだ mip より細かい波で失われた分散」、こちらは「mip で解像した法線場が
+    // 画素内で振れる量」(テクセル間補間・カスケードの重なり・浅い角度で詰まる波)= 帯域が違うので両方を足す。
+    // α = roughness² の規約は両者で同じ。裏面反転より前に取る(符号反転の不連続を微分に入れない)。
+    const float specularAaAlpha2 = GeometricSpecularAaKernelAlpha2(ddx(N), ddy(N),
+        (gLightingConstants.waterFlags & kWaterFlagProfileNoSpecularAa) != 0 ? 0.0 : gSpecularAaStrength);
     const float3 V = normalize(gViewParams.cameraWorldPos - input.positionWS);
     if (dot(N, V) < 0.0)
     {
@@ -493,11 +582,12 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
     const bool hasCopy = header.sceneColorCopySrv != 0xFFFFFFFFu && header.sceneDepthCopySrv != 0xFFFFFFFFu;
     float thickness = 1e4; // コピーなし = 無限厚(吸収色へ収束)
     float3 refracted = 0.0;
-    if (hasCopy)
+    if (hasCopy && (gLightingConstants.waterFlags & kWaterFlagProfileNoRefraction) == 0)
     {
         Texture2D<float> depthCopy = (DescriptorHandle<Texture2D<float>>)header.sceneDepthCopySrv;
         Texture2D<float4> colorCopy = (DescriptorHandle<Texture2D<float4>>)header.sceneColorCopySrv;
-        const float behindZ0 = OceanViewDepth(header, OceanLoadDepthCopy(depthCopy, screenUv));
+        const float behindDepth0 = OceanLoadDepthCopy(depthCopy, screenUv);
+        const float behindZ0 = OceanViewDepth(header, behindDepth0);
         thickness = max(behindZ0 - viewZWater, 0.0);
         // 屈折オフセット: 波の法線のズレを **ワールドで** 与えて再投影し、その画面差分を UV オフセットに
         // 使う。ワールド XZ を直接 UV に足すと、画面の左右/上下との対応がカメラの向きで変わるため、
@@ -515,16 +605,29 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
         }
         float2 refrUv = screenUv + refrOffset;
         // オフセット先が水面より手前の物体なら棄却(手前のオブジェクトが水中に映り込む偽像を防ぐ)。
-        const float behindZr = OceanViewDepth(header, OceanLoadDepthCopy(depthCopy, refrUv));
+        const float behindDepthR = OceanLoadDepthCopy(depthCopy, refrUv);
+        const float behindZr = OceanViewDepth(header, behindDepthR);
+        float backgroundDepth = behindDepthR;
+        float backgroundZ = behindZr;
         if (behindZr < viewZWater)
         {
             refrUv = screenUv;
+            backgroundDepth = behindDepth0;
+            backgroundZ = behindZ0;
         }
         else
         {
             thickness = max(behindZr - viewZWater, 0.0);
         }
         refracted = colorCopy.SampleLevel(gLinearClamp, refrUv, 0.0).rgb;
+        // コピーは不透明合成後(スカイ AP + Fog 済み)。水面の最後で掛け直すぶんを先に外す。空(depth 0。
+        // 正射影は深度 0 も有効面なので対象外 = 大気/霧も掛けない)は外さない = 無限遠の逆変換で発散させない。
+        if (backgroundDepth > 0.0)
+        {
+            const float rayScale = length(gViewParams.cameraWorldPos - input.positionWS) / max(viewZWater, 1.0e-3);
+            refracted = WaterSceneColorWithTrailingAtmosphere(header, refracted, refrUv, backgroundZ,
+                backgroundZ * rayScale, 0.0);
+        }
     }
 
     // 吸収に使うのは **視線に沿った距離**。深度コピーとの差はビュー前方軸に沿った長さなので、画面の
@@ -537,20 +640,25 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
     const float3 sunTransmittance = float3(header.sunTransmittanceR, header.sunTransmittanceG, header.sunTransmittanceB);
     float3 sunRadiance = 0.0;
     float3 L = float3(0.0, 1.0, 0.0);
+    float sunAngularRadius = 0.0;
     if (header.dirLightBufferSrv != 0xFFFFFFFFu && header.dirLightCount > 0)
     {
         const GpuDirectionalLight sun = LoadDirectionalLight(header.dirLightBufferSrv, 0);
         sunRadiance = sun.color * sun.intensity * sunTransmittance;
         L = -normalize(sun.direction);
+        sunAngularRadius = sun.angularRadius;
         // ---- 太陽の影: CSM(遅延ライティングと同じ ComputeSunShadow)× 雲影。正射影は ShadowViewDistance が線形復元 ----
         float sunShadow = 1.0;
-        if (gLightingConstants.shadowCascadeCount != 0)
+        if ((gLightingConstants.waterFlags & kWaterFlagProfileNoSunShadow) == 0)
         {
-            float geomThicknessWs;
-            sunShadow = ComputeSunShadow(gLightingConstants, gLinearClamp, input.positionWS, N,
-                ShadowViewDistance(gLightingConstants, input.position.z), input.position.xy, geomThicknessWs);
+            if (gLightingConstants.shadowCascadeCount != 0)
+            {
+                float geomThicknessWs;
+                sunShadow = ComputeSunShadow(gLightingConstants, gLinearClamp, input.positionWS, N,
+                    ShadowViewDistance(gLightingConstants, input.position.z), input.position.xy, geomThicknessWs);
+            }
+            sunShadow *= SampleCloudShadow(gLightingConstants, gLinearClamp, input.positionWS);
         }
-        sunShadow *= SampleCloudShadow(gLightingConstants, gLinearClamp, input.positionWS);
         sunRadiance *= sunShadow;
     }
 
@@ -559,21 +667,28 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
     // 0.5 = 平均海面。振幅上限で正規化した高さで ±1.5 倍程度に振る)。
     const float crest = saturate(0.5 + surface.displacementSum.y * header.foamInvHeightBound * 1.5);
     const float3 transmit = exp(-w.absorption * header.absorptionScale * thickness);
-    float3 skyIrradiance = EvaluateWaterSkyIrradiance(header.skyShSrv, N);
+    float3 skyIrradiance = float3(0.03, 0.035, 0.04);
+    if ((gLightingConstants.waterFlags & kWaterFlagProfileNoSkySh) == 0)
+    {
+        skyIrradiance = EvaluateWaterSkyIrradiance(header.skyShSrv, N);
+    }
     const float3 scatterRadiance = scatterColor * (skyIrradiance * (0.7 + 0.6 * crest)
         + sunRadiance * saturate(dot(N, L)) * 0.318 * (0.5 + 1.0 * crest));
     const float3 bodyColor = refracted * transmit + scatterRadiance * (1.0 - transmit);
 
     // ---- roughness: foam で粗く + 未解像波の傾き分散(遠景の平坦化補償 = スペキュラ AA)----
-    const float roughness = OceanEffectiveRoughness(lerp(w.roughness, w.foamRoughness, coverage), surface.slopeVariance);
+    // (OceanEffectiveRoughness は第 2 引数を α² へそのまま足す = 幾何スペキュラ AA の α² も同じ口で合流する)
+    const float roughness = OceanEffectiveRoughness(lerp(w.roughness, w.foamRoughness, coverage),
+        surface.slopeVariance + specularAaAlpha2);
 
     // ---- 反射(split-sum: 方向アルベド Fenv = F0·A + B は Fresnel を**含む**ので、別途 Schlick は掛けない。
     //      LUT が無いときだけ Schlick で代用)----
     const float f0 = 0.02 * w.specularScale;
     const float fresnelSchlick = f0 + (1.0 - f0) * pow(1.0 - NoV, 5.0);
     const float3 R = reflect(-V, N);
+    const bool profileNoIbl = (gLightingConstants.waterFlags & kWaterFlagProfileNoIbl) != 0;
     float3 envRadiance = skyIrradiance;
-    if (header.prefilteredEnvSrv != 0xFFFFFFFFu)
+    if (header.prefilteredEnvSrv != 0xFFFFFFFFu && !profileNoIbl)
     {
         TextureCube<float4> prefiltered = (DescriptorHandle<TextureCube<float4>>)header.prefilteredEnvSrv;
         const float mip = roughness * float(max(header.prefilteredMipCount, 1u) - 1u);
@@ -584,10 +699,17 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
     // ローカル反射プローブ(遅延と同じペインターズ合成。港/洞窟/岸壁で SSR ミスがスカイへ落ちない)+ SSR 最上層。
     const uint clusterIndex = gLightingConstants.useClusters != 0
         ? ComputeClusterIndex(gLightingConstants, int2(input.position.xy), input.position.z) : 0xFFFFFFFFu;
-    float3 skyIrradianceProbes;
-    EvaluateAmbientIbl(gLightingConstants, gLinearClamp, input.positionWS, N, R, roughness, clusterIndex,
-        float4(ssrColor, ssrWeight), skyIrradiance, envRadiance, 1.0, 0.0, skyIrradianceProbes, envRadiance);
-    skyIrradiance = skyIrradianceProbes;
+    if (profileNoIbl)
+    {
+        envRadiance = lerp(envRadiance, ssrColor, ssrWeight); // 計測用: プローブ合成なし(SSR だけ最上層に残す)
+    }
+    else
+    {
+        float3 skyIrradianceProbes;
+        EvaluateAmbientIbl(gLightingConstants, gLinearClamp, input.positionWS, N, R, roughness, clusterIndex,
+            float4(ssrColor, ssrWeight), skyIrradiance, envRadiance, 1.0, 0.0, skyIrradianceProbes, envRadiance);
+        skyIrradiance = skyIrradianceProbes;
+    }
     float fresnel = fresnelSchlick;
     if (header.envBrdfLutSrv != 0xFFFFFFFFu)
     {
@@ -599,14 +721,20 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
 
     // 太陽スペキュラ(**異方性 GGX**。未解像傾き分散を風向の枝 / 直交で別に畳む = 遠景の太陽の道が風向に
     // 細長く伸びる。接線 T = 風向を接平面へ射影、B = N × T。foam 部は等方に寄せる)。
+    // 太陽は角半径を持つ円盤(DirectionalLightSpecularDir = 鏡面だけ代表方向 + 軸ごとのエネルギー正規化)。凪の水面は
+    // α ≈ 0.0025 と太陽の広がり sinθ/2 ≈ 0.0023 が同程度 = 円盤の大きさが光点の大きさと明るさを決める。
     float3 sunSpec = 0.0;
+    if ((gLightingConstants.waterFlags & kWaterFlagProfileNoSunSpecular) == 0)
     {
-        const float3 H = normalize(V + L);
-        const float NoL = saturate(dot(N, L));
+        float sunWiden;
+        const float3 Ls = DirectionalLightSpecularDir(N, V, L, sunAngularRadius, sunWiden);
+        const float3 H = normalize(V + Ls);
+        const float NoL = saturate(dot(N, Ls));
         const float NoH = saturate(dot(N, H));
-        const float LoH = saturate(dot(L, H));
+        const float LoH = saturate(dot(Ls, H));
         const float foamRoughnessLerp = lerp(w.roughness, w.foamRoughness, coverage);
-        float2 alphaAniso = OceanEffectiveAlphaAniso(foamRoughnessLerp, surface.slopeVarianceAniso);
+        // 幾何スペキュラ AA の α² は両軸へ(OceanEffectiveAlphaAniso は軸ごとに 2σ² を足すので半分を渡す)。
+        float2 alphaAniso = OceanEffectiveAlphaAniso(foamRoughnessLerp, surface.slopeVarianceAniso + 0.5 * specularAaAlpha2);
         alphaAniso = max(alphaAniso, 1e-3);
         float3 windT = float3(header.windDirX, 0.0, header.windDirZ);
         windT -= N * dot(N, windT);
@@ -615,8 +743,11 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
         const float3 B = cross(N, T);
         const float3 F = SpecularF(float3(f0, f0, f0), LoH);
         const float D = SpecularDAniso(alphaAniso, dot(T, H), dot(B, H), NoH);
-        const float Vis = SpecularVAniso(alphaAniso, dot(T, V), dot(B, V), NoV, dot(T, L), dot(B, L), NoL);
-        sunSpec = sunRadiance * NoL * D * Vis * F;
+        const float Vis = SpecularVAniso(alphaAniso, dot(T, V), dot(B, V), NoV, dot(T, Ls), dot(B, Ls), NoL);
+        // 面光源のエネルギー正規化(SphereLightEnergy (α/α')² の異方性版 = 軸ごとの α/α' の積。widen 0 で 1)。
+        const float2 alphaWide = saturate(alphaAniso + sunWiden);
+        const float sunEnergy = (alphaAniso.x / max(alphaWide.x, 1e-4)) * (alphaAniso.y / max(alphaWide.y, 1e-4));
+        sunSpec = sunRadiance * NoL * D * Vis * F * sunEnergy;
     }
 
     // ---- SSS 近似(逆光の波頭透過)----
@@ -629,6 +760,7 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
     // 水体は散乱色を拡散反射率として扱い、鏡面は水の F0(0.02×scale)+ 有効 roughness で評価する。
     float3 localLit = 0.0;
     float3 localIrradiance = 0.0; // ローカルライトの拡散放射照度(泡の照明に使う。AccumulateDirectLight が累積)
+    if ((gLightingConstants.waterFlags & kWaterFlagProfileNoLocalLights) == 0)
     {
         const float3 f0v = float3(f0, f0, f0);
         const float alphaL = max(roughness * roughness, 1e-3);
@@ -680,44 +812,27 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
     color = lerp(color, foamLit, coverage);
 
     // ---- 大気パースペクティブ(スカイパスが不透明に掛けたのと同じ 3D LUT。水面はスカイパスの後に描かれるので
-    //      自分で掛ける = 水平線で水と空が同じ大気に溶ける)。式は SkyRayMarching の kSkyFlagFastAerialPerspective と同一 ----
-    if ((gLightingConstants.waterFlags & kWaterFlagAerialPerspective) != 0 && header.orthoRange <= 0.0)
+    //      自分で掛ける = 水平線で水と空が同じ大気に溶ける)。屈折背景からは同じ標本で除去済み ----
+    if ((gLightingConstants.waterFlags & kWaterFlagProfileNoAtmosphere) == 0)
     {
-        const float tKm = length(input.positionWS - gViewParams.cameraWorldPos) * 0.001;
-        float slice = tKm * (1.0 / kWaterApKmPerSlice);
-        float weight = 1.0;
-        if (slice < 0.5)
-        {
-            weight = saturate(slice * 2.0);
-            slice = 0.5;
-        }
-        const float wSlice = sqrt(slice / kWaterApSliceCount);
-        Texture3D<float4> apLut = (DescriptorHandle<Texture3D<float4>>)gLightingConstants.waterApLutIndex;
-        // LUT の alpha は **1 − 平均透過率(不透明度)**(SkyAerialPerspectiveLut.slang。スカイパスは
-        // SrcBlend=One / DestBlend=InvSrcAlpha で合成)。透過率として掛けると近景が黒く潰れる(2026-09-05 実害)。
-        const float4 ap = weight * apLut.SampleLevel(gLinearClamp, float3(screenUv, wSlice), 0.0);
+        const float4 ap = WaterSampleAerialPerspective(header, screenUv, length(input.positionWS - gViewParams.cameraWorldPos));
         color = color * (1.0 - ap.a) + ap.rgb;
-    }
 
-    // ---- Volumetric Fog(水面は不透明の合成より後に描かれるので自分の深度で掛ける。式は PsFogComposite と同一)----
-    if (header.fogVolumeSrv != 0xFFFFFFFFu && header.orthoRange <= 0.0 && header.fogMaxDistance > 0.0)
-    {
-        Texture3D<float4> fogVolume = (DescriptorHandle<Texture3D<float4>>)header.fogVolumeSrv;
-        const float fogNear = 0.5; // VolumetricFogPass::kFogNearMeters
-        const float slice01 = saturate(log(max(viewZWater, fogNear) / fogNear) / log(header.fogMaxDistance / fogNear));
-        const float4 fog = fogVolume.SampleLevel(gLinearClamp, float3(screenUv, slice01), 0.0);
+        // ---- Volumetric Fog(水面は不透明の合成より後に描かれるので自分の深度で掛ける)----
+        const float4 fog = WaterSampleFog(header, screenUv, viewZWater);
         color = color * fog.a + fog.rgb;
     }
 
-    if (header.debugView == 1)
+    const uint debugMode = OceanDebugMode(header);
+    if (debugMode == 1)
     {
         color = saturate(surface.displacementSum * 0.25 + 0.5);
     }
-    else if (header.debugView == 2)
+    else if (debugMode == 2)
     {
         color = float3(saturate(surface.rawFoam), coverage, surface.bubble);
     }
-    else if (header.debugView == 3)
+    else if (debugMode == 3)
     {
         color = float3(roughness, ssrWeight, saturate(surface.slopeVariance * 20.0));
     }
@@ -748,7 +863,7 @@ public OceanWaterPsOut OceanWaterPixelStage<M : IWaterMaterial>(OceanWaterVsOut 
     const float2 undisplaced = float2(node.originX, node.originZ) + input.uv0 * node.size;
     const float2 ddxM = ddx(input.uv0) * node.size;
     const float2 ddyM = ddy(input.uv0) * node.size;
-    const OceanSurfaceSample surface = SampleOceanSurface(header, undisplaced, ddxM, ddyM, header.simResolution);
+    const OceanSurfaceSample surface = SampleOceanSurface(header, slotParams.paramsSrv, undisplaced, ddxM, ddyM, header.simResolution);
 
     // ---- Water Info(グラフが読む per-pixel 情報)を先に充填 ----
     {

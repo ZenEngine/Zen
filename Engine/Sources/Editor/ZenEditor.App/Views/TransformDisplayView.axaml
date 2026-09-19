@@ -1,0 +1,31 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             x:Class="ZenEditor.App.Views.TransformDisplayView"
+             x:DataType="vm:TransformDisplayViewModel">
+    <!-- 読み取り専用の Transform 表示。TransformComponent の詳細パネル(位置/回転/拡縮 = VectorBox 3 行、
+         回転は ZXY オイラー度)と同じ見た目にし、編集ジェスチャだけ VectorBox.IsReadOnly で殺す。
+         成分幅は詳細パネルの行(EditorWidth 112 の 5/8 = 70)に合わせる。 -->
+    <UserControl.Styles>
+        <Style Selector="TextBlock.label">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Opacity" Value="0.8" />
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+    </UserControl.Styles>
+    <Grid ColumnDefinitions="56,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="6" RowSpacing="2">
+        <TextBlock Grid.Row="0" Grid.Column="0" Classes="label" Text="位置" />
+        <ctrl:VectorBox Grid.Row="0" Grid.Column="1" Dimension="3" IsReadOnly="True" ComponentWidth="70"
+                        HorizontalAlignment="Left"
+                        X="{Binding TranslationX}" Y="{Binding TranslationY}" Z="{Binding TranslationZ}" />
+        <TextBlock Grid.Row="1" Grid.Column="0" Classes="label" Text="回転" />
+        <ctrl:VectorBox Grid.Row="1" Grid.Column="1" Dimension="3" IsReadOnly="True" ComponentWidth="70"
+                        HorizontalAlignment="Left"
+                        X="{Binding RotationX}" Y="{Binding RotationY}" Z="{Binding RotationZ}" />
+        <TextBlock Grid.Row="2" Grid.Column="0" Classes="label" Text="拡縮" />
+        <ctrl:VectorBox Grid.Row="2" Grid.Column="1" Dimension="3" IsReadOnly="True" ComponentWidth="70"
+                        HorizontalAlignment="Left"
+                        X="{Binding ScaleX}" Y="{Binding ScaleY}" Z="{Binding ScaleZ}" />
+    </Grid>
+</UserControl>

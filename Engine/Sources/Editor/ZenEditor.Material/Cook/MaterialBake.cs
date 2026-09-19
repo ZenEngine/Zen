@@ -281,7 +281,7 @@ namespace ZenEditor.Material.Cook
         public static void Write(
             string outputPath,
             AssetId assetId,
-            uint assetTypeId,
+            AssetTypeId assetTypeId,
             MaterialBakeResult bake,
             byte[] paramBlock,
             IEnumerable<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures,

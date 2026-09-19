@@ -13,7 +13,7 @@ namespace ZenEditor.App.AssetEditors
     /// </summary>
     public sealed class SkinnedMeshAssetEditorProvider : IAssetEditorProvider
     {
-        private static readonly uint SkinnedMeshAssetTypeId = AssetTypeKey.Of(typeof(SkinnedMeshAsset));
+        private static readonly AssetTypeId SkinnedMeshAssetTypeId = AssetTypeId.Of(typeof(SkinnedMeshAsset));
 
         private readonly AssetPreviewService _preview;
 

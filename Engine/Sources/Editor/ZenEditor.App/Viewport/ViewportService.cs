@@ -17,6 +17,24 @@ namespace ZenEditor.App.Viewport
     {
         private NativeAppHost? _host;
 
+        /// <summary>
+        /// 埋め込みネイティブ窓の上でクリックしても Avalonia のフォーカスは動かないため、
+        /// ビューポート由来の操作(ピック等)の後に呼んでフォーカスを寄せる。これをしないと
+        /// 文脈キー <c>focusedPanel</c> が直前のパネルのまま残り、そのパネル向けの割り当てが
+        /// 勝って(実行できないまま)キーが握りつぶされる。
+        /// </summary>
+        public void FocusSurface()
+        {
+            for (Avalonia.Visual? v = _host; v != null; v = Avalonia.VisualTree.VisualExtensions.GetVisualParent(v))
+            {
+                if (v is Avalonia.Controls.Control { Focusable: true } control)
+                {
+                    control.Focus();
+                    return;
+                }
+            }
+        }
+
         public NativeAppHost? Host
         {
             get => _host;
@@ -93,7 +111,7 @@ namespace ZenEditor.App.Viewport
         /// ドラッグ中のカーソル位置(ビューポート正規化 [0,1])を配置プレビューへ送る。
         /// 初回はプレビュー開始(ゴースト生成)も送る。未接続なら何もしない。
         /// </summary>
-        public void UpdatePlacementPreview(AssetId asset, uint assetTypeId, double u, double v)
+        public void UpdatePlacementPreview(AssetId asset, AssetTypeId assetTypeId, double u, double v)
         {
             if (Channel is not { } channel)
             {
@@ -105,7 +123,7 @@ namespace ZenEditor.App.Viewport
                 LastPlacement = null;
                 // ランタイムが Guid からメッシュを解決できるよう、cooked パス(+依存)を先に登録する。
                 RegisterAssetPath?.Invoke(asset);
-                _ = channel.SendPlacementPreviewBeginAsync(asset, assetTypeId);
+                _ = channel.SendPlacementPreviewBeginAsync(asset, assetTypeId.Value); // IPC は wire u32
             }
             _ = channel.SendPlacementPreviewMoveAsync((float)u, (float)v);
         }
@@ -183,6 +201,82 @@ namespace ZenEditor.App.Viewport
 
         /// <summary>設定(PerUser)から復元した初期値を、イベントを起こさずに入れる。</summary>
         public void InitializeGridVisible(bool visible) => IsGridVisible = visible;
+
+        /// <summary>
+        /// メインビューポートの描画機能ショーフラグ(per-view。C++ RenderViewSettings.showFlags)。
+        /// グリッドと同じ「UI 用の複製を 1 つ持ち、ランタイムへは常に明示値を送る」流儀。
+        /// r.* の CVar とは AND なので、CVar でエンジン全体を切ってある機能はここを立てても出ない。
+        /// </summary>
+        public ViewportShowFlags ShowFlags { get; private set; } = ViewportShowFlags.All;
+
+        /// <summary>ショーフラグが変わったとき(メニューのチェック同期用)。</summary>
+        public event System.Action? ShowFlagsChanged;
+
+        /// <summary>フラグが立っているか。ポスト群の子は親 PostProcessing も要求する(C++ IsShown と同じ規則)。</summary>
+        public bool IsShown(ViewportShowFlags flag)
+        {
+            const ViewportShowFlags postChildren =
+                ViewportShowFlags.Bloom | ViewportShowFlags.DepthOfField | ViewportShowFlags.MotionBlur;
+            if ((postChildren & flag) != 0 && (ShowFlags & ViewportShowFlags.PostProcessing) == 0)
+            {
+                return false;
+            }
+            return (ShowFlags & flag) != 0;
+        }
+
+        /// <summary>1 つのショーフラグを設定してランタイムへ送る(未接続でも保持し、接続時に再送)。</summary>
+        public void SetShowFlag(ViewportShowFlags flag, bool shown)
+        {
+            ViewportShowFlags next = shown ? (ShowFlags | flag) : (ShowFlags & ~flag);
+            if (next == ShowFlags)
+            {
+                return;
+            }
+            ShowFlags = next;
+            PushShowFlag(flag);
+            ShowFlagsChanged?.Invoke();
+        }
+
+        /// <summary>1 フラグ分だけ明示値で送る(名前は C++ 側 viewport.show の表と同じ)。</summary>
+        private void PushShowFlag(ViewportShowFlags flag)
+        {
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
+            {
+                if (info.Flag == flag)
+                {
+                    _ = Channel?.SendConsoleCommandAsync(
+                        $"viewport.show {info.ConsoleName} {((ShowFlags & flag) != 0 ? 1 : 0)}");
+                    return;
+                }
+            }
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
+            {
+                if (info.Flag == flag)
+                {
+                    _ = Channel?.SendConsoleCommandAsync(
+                        $"viewport.show {info.ConsoleName} {((ShowFlags & flag) != 0 ? 1 : 0)}");
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 保持しているフラグを全量でランタイムへ再適用する(起動時の復元・再接続時)。
+        /// ランタイムは既定 ON で起動するので、OFF のまま再接続すると送り直さない限りずれる。
+        /// </summary>
+        public void PushShowFlags()
+        {
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
+            {
+                _ = Channel?.SendConsoleCommandAsync(
+                    $"viewport.show {info.ConsoleName} {((ShowFlags & info.Flag) != 0 ? 1 : 0)}");
+            }
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
+            {
+                _ = Channel?.SendConsoleCommandAsync(
+                    $"viewport.show {info.ConsoleName} {((ShowFlags & info.Flag) != 0 ? 1 : 0)}");
+            }
+        }
 
         /// <summary>
         /// メッシュレットのオクルージョン判定の可視化(r.VisBuffer.OcclusionDebug。グローバル CVar)。
@@ -299,6 +393,8 @@ namespace ZenEditor.App.Viewport
             public bool ShowViewAxes { get; set; } = true;
             /// <summary>軸固定ビュー(0=自由透視、1..6=Top/Bottom/Front/Back/Left/Right=正射影)。</summary>
             public int AxisView { get; set; }
+            /// <summary>描画機能のショーフラグ(per-view。既定 = 全部 ON)。</summary>
+            public ViewportShowFlags ShowFlags { get; set; } = ViewportShowFlags.All;
         }
 
         /// <summary>追加ペイン(右上/左下/右下の 3 枚。sessionId=1..3 固定)。
@@ -438,7 +534,7 @@ namespace ZenEditor.App.Viewport
         {
             _ = Channel?.SendSceneViewportSettingsAsync(pane.SessionId,
                 (byte)pane.ViewModeValue, pane.ShowGrid, pane.ShowEditorIcons, pane.ShowViewAxes,
-                (byte)pane.AxisView);
+                (byte)pane.AxisView, (uint)pane.ShowFlags);
         }
 
         private void TrySendOpenPane(SceneViewportPane pane)
@@ -538,6 +634,55 @@ namespace ZenEditor.App.Viewport
                 GizmoSpaceChanged?.Invoke(); // 設定保存と UI 追従(送信はしない)
             }
         }
+
+        // ---- 地形ブラシ(ProceduralLandscape.md §3.3 L1-c)。状態の真実はここ。変更のたび全量を送る ----
+
+        /// <summary>地形ブラシの宣言的状態(ランタイムへ全量送る)。</summary>
+        public sealed record TerrainBrushState(
+            bool Enabled, byte Mode, uint LayerIndex, float Radius, float Hardness, float Strength,
+            float TargetHeight, float HeightAlpha, float HeightUnit);
+
+        public TerrainBrushState TerrainBrush { get; private set; } =
+            new(false, 0, 0, 8.0f, 0.5f, 0.5f, 0.0f, 1.0f, 0.01f);
+
+        /// <summary>地形ブラシの状態が変わったとき(ツールバー追従)。</summary>
+        public event System.Action? TerrainBrushChanged;
+
+        /// <summary>地形ブラシの状態を差し替えてランタイムへ送る。</summary>
+        public void SetTerrainBrush(TerrainBrushState state)
+        {
+            if (TerrainBrush == state)
+            {
+                return;
+            }
+            TerrainBrush = state;
+            PushTerrainBrush();
+            TerrainBrushChanged?.Invoke();
+        }
+
+        public void SetTerrainBrushEnabled(bool enabled) => SetTerrainBrush(TerrainBrush with { Enabled = enabled });
+
+        /// <summary>保持している地形ブラシ状態を全量で送る(再接続時)。</summary>
+        public void PushTerrainBrush()
+        {
+            TerrainBrushState b = TerrainBrush;
+            _ = Channel?.SendTerrainBrushToolAsync(b.Enabled, b.Mode, b.LayerIndex, b.Radius, b.Hardness, b.Strength,
+                b.TargetHeight, b.HeightAlpha, b.HeightUnit);
+        }
+
+        /// <summary>
+        /// 地形 Paint 層のセクタ差分をランタイムへ上書き送信する(Undo/Redo・復元)。sessionId = 直近の編集セッション開始通知の値
+        /// (前のセッション宛ての上書きはランタイムが捨てる)。
+        /// </summary>
+        public void UploadTerrainDelta(uint sessionId, uint sectorX, uint sectorZ, byte[] delta, bool initial = false) =>
+            _ = Channel?.SendTerrainEditUploadDeltaAsync(sessionId, sectorX, sectorZ, delta, initial);
+
+        /// <summary>
+        /// 侵食ベイクを開始する(ランタイムが World 内の地形を GPU で侵食し、結果をエディタの Procedural 層 "Erosion" へ返す)。
+        /// 既定 = 液滴 200k・熱侵食 8 反復・差分 1 cm 単位。
+        /// </summary>
+        public void BakeTerrainErosion(uint seed = 1, uint dropletCount = 200000, uint thermalIterations = 8) =>
+            _ = Channel?.SendTerrainErosionBakeAsync(seed, dropletCount, thermalIterations, 0.01f);
 
         /// <summary>保持している状態を全量でランタイムへ送る(起動時の復元と再接続時の再適用)。</summary>
         public void PushGizmoState()

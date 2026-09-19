@@ -10,6 +10,7 @@ using ZenEditor.AssetTools;
 using ZenEditor.Controls.Tracks;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 using ZenEditor.Sequence;
@@ -99,7 +100,7 @@ namespace ZenEditor.SequenceEditor.ViewModels
         public IAssetRegistry Registry { get; }
         public IAssetTypeRegistry Types { get; }
         public IThumbnailService? Thumbnails { get; }
-        public IUndoService Undo { get; } = new UndoService();
+        public IUndoRedo Undo { get; } = new UndoRedoHistory();
 
         [ObservableProperty]
         public partial SequenceDocument? Document { get; set; }
@@ -634,9 +635,9 @@ namespace ZenEditor.SequenceEditor.ViewModels
         }
 
         /// <summary>Prefab の type ID('PRFB')。Spawnable ピッカーのフィルタ。</summary>
-        public static bool IsPrefab(AssetRecord record) => record.TypeId == 0x50524642u;
+        public static bool IsPrefab(AssetRecord record) => record.TypeId == AssetTypeId.Hash("Zen.Prefab");
 
         /// <summary>AnimClip の type ID('ANIM')。クリップピッカーのフィルタ。</summary>
-        public static bool IsAnimClip(AssetRecord record) => record.TypeId == 0x4D494E41u;
+        public static bool IsAnimClip(AssetRecord record) => record.TypeId == AssetTypeId.Hash("Zen.AnimClip");
     }
 }

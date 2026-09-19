@@ -134,5 +134,126 @@ namespace ZenEditor.Tests
             // skip は黙らない(束 B: 静かな劣化の可視化)。sink はグローバルなので内容で絞る。
             Assert.Single(warnings.FindAll(w => w.Contains("NoSuchComponent", System.StringComparison.Ordinal)));
         }
+
+        // ===== 旧 StaticMeshComponent._collisionEnabled の読み替え(Collision.md §3-6)=====
+
+        /// <summary>旧スキーマ(StaticMesh に _collisionEnabled あり)で record を焼き、新スキーマ(無し + MeshCollider)で読む。</summary>
+        private static (TypeRegistry Old, TypeRegistry New) BuildMigrationSchemas()
+        {
+            var transform = new ZnClass { Id = "TransformComponent", Name = "TransformComponent", Fields = new Property[0] };
+            var oldMesh = new ZnClass
+            {
+                Id = "StaticMeshComponent",
+                Name = "StaticMeshComponent",
+                Fields = new[]
+                {
+                    new Property { Name = "_mesh", Type = ZnTypeRef.String },
+                    new Property { Name = "_collisionEnabled", Type = ZnTypeRef.Bool },
+                },
+            };
+            var newMesh = new ZnClass
+            {
+                Id = "StaticMeshComponent",
+                Name = "StaticMeshComponent",
+                Fields = new[] { new Property { Name = "_mesh", Type = ZnTypeRef.String } },
+            };
+            var collider = new ZnClass { Id = "MeshColliderComponent", Name = "MeshColliderComponent", Fields = new Property[0] };
+            return (new TypeRegistry("old", new ZnType[] { transform, oldMesh }),
+                new TypeRegistry("new", new ZnType[] { transform, newMesh, collider }));
+        }
+
+        private static EntityRecord LegacyMeshRecord(TypeRegistry oldSchema, ulong entityId, ulong componentId, bool collisionEnabled)
+        {
+            var oldFactory = new EntityFactory(oldSchema);
+            ComponentInstance mesh = oldFactory.CreateComponent("StaticMeshComponent")!;
+            mesh.Values.Fields["_mesh"] = new ScalarValue("mesh");
+            mesh.Values.Fields["_collisionEnabled"] = new ScalarValue(collisionEnabled);
+            return new EntityRecord
+            {
+                Id = entityId,
+                Name = collisionEnabled ? "Solid" : "Decor",
+                Components = new List<ComponentRecord>
+                {
+                    new() { Id = componentId, TypeName = "TransformComponent", Fields = System.Array.Empty<byte>() },
+                    new()
+                    {
+                        Id = componentId + 1,
+                        TypeName = "StaticMeshComponent",
+                        Fields = StructValueTaggedCodec.Encode(mesh.Type, mesh.Values, oldSchema),
+                    },
+                },
+            };
+        }
+
+        [Fact]
+        public void Hydrate_MigratesLegacyCollisionFlagToMeshCollider()
+        {
+            (TypeRegistry oldSchema, TypeRegistry newSchema) = BuildMigrationSchemas();
+            SerializationDiagnostics.Reset();
+            var warnings = new List<string>();
+            SerializationDiagnostics.Warn = warnings.Add;
+            try
+            {
+                var asset = new LevelAsset();
+                asset.Persisted = new List<EntityRecord>
+                {
+                    LegacyMeshRecord(oldSchema, 1, 10, collisionEnabled: true),
+                    LegacyMeshRecord(oldSchema, 2, 20, collisionEnabled: false),
+                };
+                LevelPersistence.Hydrate(asset, new EntityFactory(newSchema));
+
+                Entity solid = asset.Entities.Single(e => e.Name == "Solid");
+                Entity decor = asset.Entities.Single(e => e.Name == "Decor");
+                // true → MeshCollider が生え、既存 id と衝突しない id が付く。
+                Assert.Equal(new[] { "TransformComponent", "StaticMeshComponent", "MeshColliderComponent" },
+                    solid.Components.Select(c => c.Type.Name));
+                ComponentInstance collider = solid.Components.Last();
+                Assert.True(collider.Id.IsValid);
+                Assert.Equal(22UL, collider.Id.Value); // 最大 id(21)+1
+                // false → 何も生えない(明示コライダー無し = 当たらない。旧挙動と同じ)。
+                Assert.Equal(new[] { "TransformComponent", "StaticMeshComponent" },
+                    decor.Components.Select(c => c.Type.Name));
+                // 旧フィールドは「未知フィールド」として警告されない(読み替え済み)。移行した旨の警告だけ出る。
+                Assert.DoesNotContain(warnings, w => w.Contains("_collisionEnabled") && w.Contains("スキーマに無い"));
+                Assert.Contains(warnings, w => w.Contains("MeshColliderComponent"));
+            }
+            finally
+            {
+                SerializationDiagnostics.Warn = null;
+                SerializationDiagnostics.Reset();
+            }
+        }
+
+        [Fact]
+        public void Hydrate_LegacyCollisionWithoutColliderSchemaLeavesEntityIntact()
+        {
+            // 古い SchemaDump(MeshColliderComponent が無い)では移行できないが、落とさず警告する。
+            (TypeRegistry oldSchema, _) = BuildMigrationSchemas();
+            var transform = new ZnClass { Id = "TransformComponent", Name = "TransformComponent", Fields = new Property[0] };
+            var newMesh = new ZnClass
+            {
+                Id = "StaticMeshComponent",
+                Name = "StaticMeshComponent",
+                Fields = new[] { new Property { Name = "_mesh", Type = ZnTypeRef.String } },
+            };
+            var noCollider = new TypeRegistry("noCollider", new ZnType[] { transform, newMesh });
+            SerializationDiagnostics.Reset();
+            var warnings = new List<string>();
+            SerializationDiagnostics.Warn = warnings.Add;
+            try
+            {
+                var asset = new LevelAsset();
+                asset.Persisted = new List<EntityRecord> { LegacyMeshRecord(oldSchema, 1, 10, collisionEnabled: true) };
+                LevelPersistence.Hydrate(asset, new EntityFactory(noCollider));
+                Entity solid = Assert.Single(asset.Entities);
+                Assert.Equal(new[] { "TransformComponent", "StaticMeshComponent" }, solid.Components.Select(c => c.Type.Name));
+                Assert.Contains(warnings, w => w.Contains("移行できません"));
+            }
+            finally
+            {
+                SerializationDiagnostics.Warn = null;
+                SerializationDiagnostics.Reset();
+            }
+        }
     }
 }

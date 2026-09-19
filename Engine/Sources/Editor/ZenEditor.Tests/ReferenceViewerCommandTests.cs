@@ -81,7 +81,7 @@ namespace ZenEditor.Tests
         {
             var (commands, registry, _) = Build();
             var id = new AssetId(1, 0);
-            registry.Add(new AssetRecord("/A.znasset", id, 1));
+            registry.Add(new AssetRecord("/A.znasset", id, new AssetTypeId(1)));
             // Missing ノードは索引に居ても無効(壊れた参照表示のための表示用ノード)。
             Assert.False(commands.CanExecute(CommandId, Ctx(Node(id, "/A.znasset", missing: true))));
         }
@@ -108,7 +108,7 @@ namespace ZenEditor.Tests
             var (commands, registry, navigator) = Build();
             var id = new AssetId(3, 0);
             // ノードの VirtualPath はスナップショット時点の古いパス。索引側が現在の真実。
-            registry.Add(new AssetRecord("/Moved/B.znasset", id, 1));
+            registry.Add(new AssetRecord("/Moved/B.znasset", id, new AssetTypeId(1)));
 
             Assert.True(commands.TryInvoke(CommandId, Ctx(Node(id, "/Old/B.znasset"))));
             Assert.Equal(new[] { "/Moved/B.znasset" }, navigator.Revealed);

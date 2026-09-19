@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Core.Sync;
 using Xunit;
 
@@ -19,9 +20,9 @@ namespace ZenEditor.Tests
             public void InjectFromRuntime(SceneSyncMessage message) => Received?.Invoke(message);
         }
 
-        private static (EntityDocument doc, UndoService undo) NewDoc()
+        private static (EntityDocument doc, UndoRedoHistory undo) NewDoc()
         {
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             return (new EntityDocument(new LevelAsset { Name = "L" }, undo), undo);
         }
 
@@ -64,9 +65,13 @@ namespace ZenEditor.Tests
 
             Create(doc, EntityId.None, 0, "New");
 
-            SpawnEntity spawn = Assert.IsType<SpawnEntity>(bridge.Sent.Single());
+            // Spawn → (コンポーネント) → EntityReady(完成通知)。新規エンティティは必ず Ready で締める。
+            Assert.Equal(2, bridge.Sent.Count);
+            SpawnEntity spawn = Assert.IsType<SpawnEntity>(bridge.Sent[0]);
             Assert.Equal("New", spawn.Name);
             Assert.Equal(ChangeOrigin.Editor, spawn.Stamp.Origin);
+            EntityReadyMsg ready = Assert.IsType<EntityReadyMsg>(bridge.Sent[1]);
+            Assert.Equal(spawn.Id, ready.Id);
         }
 
         [Fact]
@@ -122,7 +127,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void UndoDelete_ReSpawnsEntity_NotDestroyAgain()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
             var bridge = new FakeSceneSyncBridge();
             using var sync = new SceneSyncService(bridge);

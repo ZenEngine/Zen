@@ -33,13 +33,25 @@ Zen-Entry.exe --project=E:\Zen\Samples\Sandbox --level=/Game/Sponza/PL_Sponza [-
 
 ## 制約(現状)
 
-- **C# スクリプトコンポーネントは cooked に入らない**(名前空間付き型名で判別して skip、cook の警告に出る)。
-  スタンドアロン起動ではそのコンポーネントが無い状態になる。SceneSync 経路(ScriptComponentSink)とは別に、
-  cooked からスクリプト型を復元する経路が要る(未実装)。
+- **C# スクリプトコンポーネントも cooked に入る**(2026-09-14。cooked v3)。中間 JSON では
+  `{ "type": "ScriptComponent", "script": "Game.Xxx", "fields": "<hex>" }`、cooked では「アンカー型名 + スクリプト型名 +
+  ZTFS v2 blob」の record。blob は SceneSync の AttachComponent と同じエンコーダ(`StructValueTaggedCodec`)で、
+  cook host も PrefabInstantiator も中身を解釈しない(復号・適用は managed)。実体化側はエンティティの native
+  コンポーネントを全部読んでから `ScriptComponent`(アンカー)を追加し、World の `ScriptComponentSink` へ
+  `OnScriptAttached(entity, 型名, blob)` を送る(SceneSync と同じ結線)。sink が無ければアンカーだけ残る。
+  型の同一性は **完全修飾型名**(C++ コンポーネントと同じ規則。リネーム = 再 cook)。
+  スクリプトのアセット参照は `CollectAssetReferences` が拾って Imports に入る(現状は Soft/Hard の区別なく Hard)。
+- `--scripts` 未指定時は `<Project>/Binaries/Managed/Game.dll` を既定で探す(エディタが渡すものと同じ規約パス)。
+  無ければ従来どおりスクリプト無し運転。
 - レベル内の未解決参照(削除済みアセット)は cook 時に `[closure] unresolved import` として出る。古い cooked が残って
   いれば decode 失敗の警告が出るが、レベル自体は SelfOnly で実体化される。
 - `zen cook` の `--project` は `.znproj` ファイルを渡す(ディレクトリは不可)。仮想パスは `.znasset` 付きで渡す。
-- カメラはレベルの CameraComponent か自由カメラ(`--exec="camera.set x y z yaw pitch"`)。`--exec2="..." --exec2-frame=N` で N フレーム目にもコンソールを実行できる(カメラ移動後のテンポラル検証用)。
+- 既定は編集モード(自由カメラ=`--exec="camera.set x y z yaw pitch"`)。`--exec2="..." --exec2-frame=N` で N フレーム目にもコンソールを実行できる(カメラ移動後のテンポラル検証用)。
+- **`--play` で起動直後に実行モードへ入る**(GameWorld 複製+BeginPlay+スクリプト play)。実行モード中はメイン
+  ビューポートの所有者が編集側 client(EditorViewportClient)から実行側 client(GameViewportClient)へ交代する
+  =視点はアクティブ CameraComponent(無ければ交代時点の視点を維持)、入力は全消費(ピック/削除/自由カメラ/
+  パッドの編集操作は動かない)。Escape=stop、F8=eject(実行は続けたまま編集側へ戻る)、console `play.eject [0|1]`
+  で往復。所有者交代は EngineLoop::PossessGameView が ViewportClientList::Replace で行い、両 client は互いを知らない。
 
 ## 検証(2026-09-05)
 

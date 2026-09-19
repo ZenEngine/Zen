@@ -12,6 +12,7 @@
 namespace zen
 {
 	class EditorLinkSubsystem;
+	class AnimationPreviewController;
 	class IViewportClient;
 	class MaterialPreviewControllerHolder;
 	class PreviewScene;
@@ -40,15 +41,21 @@ namespace zen
 		void Initialize(EditorSubsystemCollection& collection) override;
 		void Deinitialize() override;
 
-		/** 描画要求(IPC/コンソールから。適用は次の FrameBegin)。 */
-		void Request(const Guid& assetGuid, uint32_t assetType, uint32_t size);
+		/**
+		* 描画要求(IPC/コンソールから。適用は次の FrameBegin)。
+		* skeleton/skinnedMesh は AnimClip 専用(エディタ解決済み。cooked クリップは骨格参照を持たない)。
+		*/
+		void Request(const Guid& assetGuid, AssetTypeId assetType, uint32_t size,
+			const Guid& skeletonGuid = Guid{}, const Guid& skinnedMeshGuid = Guid{});
 
 	private:
 		struct PendingRequest final
 		{
 			Guid guid{};
-			uint32_t assetType{ 0 };
+			AssetTypeId assetType{};
 			uint32_t size{ 256 };
+			Guid skeletonGuid{};    // AnimClip 専用
+			Guid skinnedMeshGuid{}; // AnimClip 専用(無効 = ボーンのみ)
 		};
 
 		enum class Phase : uint8_t
@@ -79,7 +86,7 @@ namespace zen
 		uint32_t _framesInPhase{ 0 };
 		uint64_t _requestCounter{ 0 };
 
-		struct Stage; // PreviewScene×3(mesh/prefab/material)+コントローラ+viewport+client の実体
+		struct Stage; // PreviewScene×4(mesh/prefab/material/anim)+コントローラ+viewport+client の実体
 		std::unique_ptr<Stage> _stage;
 
 		TickFunction _processTick{};

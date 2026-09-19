@@ -14,7 +14,7 @@ namespace ZenEditor.AssetTools
         bool IsAvailable { get; }
 
         /// <summary>この型(wire fourCC)のサムネイルをランタイム描画で生成できるか。</summary>
-        bool CanGenerate(uint typeId);
+        bool CanGenerate(AssetTypeId typeId);
 
         /// <summary>
         /// サムネイル描画を要求する(UI スレッド限定)。自動要求(<paramref name="userInitiated"/>=false)
@@ -22,6 +22,6 @@ namespace ZenEditor.AssetTools
         /// 再要求しない)。userInitiated=true は dedupe をバイパスして再生成する。
         /// ランタイム未接続中の要求はキューされ、接続時にまとめて送られる。
         /// </summary>
-        void Request(AssetId id, uint typeId, bool userInitiated = false);
+        void Request(AssetId id, AssetTypeId typeId, bool userInitiated = false);
     }
 }

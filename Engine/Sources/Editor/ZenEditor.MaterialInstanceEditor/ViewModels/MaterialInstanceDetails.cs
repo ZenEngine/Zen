@@ -432,7 +432,7 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
                         {
                             ParameterId = id,
                             ParameterName = name,
-                            Texture = (AssetId<Texture2DAsset>)v,
+                            Texture = (HardAssetId<Texture2DAsset>)v,
                         });
                     }
                     else
@@ -441,7 +441,7 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
                         {
                             return;
                         }
-                        entry.Texture = (AssetId<Texture2DAsset>)v;
+                        entry.Texture = (HardAssetId<Texture2DAsset>)v;
                         entry.ParameterName = name;
                     }
                     changed();

@@ -44,7 +44,7 @@ namespace zen
 		[[nodiscard]] ViewportId Viewport() const noexcept;
 
 		/** per-view 設定の宣言的全量適用(SetSceneViewportSettingsMsg)。axisView は軸固定ビュー(0=自由透視)。 */
-		void ApplySettings(ViewMode viewMode, bool showGrid, bool showEditorIcons, bool showViewAxes,
+		void ApplySettings(ViewMode viewMode, ShowFlags showFlags, bool showGrid, bool showEditorIcons, bool showViewAxes,
 			uint8_t axisView);
 
 		/** 毎フレーム(PreRender): シーン追従+全面 1 item の発行(非表示なら no-op)。 */

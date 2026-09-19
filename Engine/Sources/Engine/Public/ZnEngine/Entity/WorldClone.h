@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 
 #include <vector>
 
@@ -9,14 +9,14 @@ namespace zen
 	class World;
 
 	/**
-	* src(編集世界)→ dst(複製世界)の EntityId 対応。CloneWorld が生成順で作る対応表で、二世界 PIE の
+	* src(編集世界)→ dst(複製世界)の EntityHandle 対応。CloneWorld が生成順で作る対応表で、二世界 PIE の
 	* per-world 状態(スクリプトの managed インスタンス等)を editor id ⇄ game id で写像するのに使う。
-	* clone は挿入順が src と異なる(DFS 生成)ため、両世界で EntityId は一致せず、この明示表が必須。
+	* clone は挿入順が src と異なる(DFS 生成)ため、両世界で EntityHandle は一致せず、この明示表が必須。
 	*/
-	struct EntityIdRemap final
+	struct EntityHandleRemap final
 	{
-		EntityId src{}; // 編集世界(コピー元)
-		EntityId dst{}; // 複製世界(コピー先)
+		EntityHandle src{}; // 編集世界(コピー元)
+		EntityHandle dst{}; // 複製世界(コピー先)
 	};
 
 	/**
@@ -28,7 +28,7 @@ namespace zen
 	* 生成後に全エンティティへ NotifyEntityReady を配る(描画/物理 binding が全構築後に追従)。
 	*
 	* 二世界 PIE の GameWorld 生成に使う(EditorWorld を play 用に複製し、play が編集世界を汚さない)。
-	* 戻り値は src→dst の EntityId 対応表(生成順)= スクリプト等の per-world 状態の写像に使う。
+	* 戻り値は src→dst の EntityHandle 対応表(生成順)= スクリプト等の per-world 状態の写像に使う。
 	*/
-	ZNENGINE_API std::vector<EntityIdRemap> CloneWorld(const World& src, World& dst);
+	ZNENGINE_API std::vector<EntityHandleRemap> CloneWorld(const World& src, World& dst);
 }

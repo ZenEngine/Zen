@@ -374,7 +374,7 @@ namespace zen
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
-		header.assetTypeId = kSkeletonAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kSkeleton;
 		header.schemaVersion = ProductTraits<SkeletonProduct>::kVersion;
 		return SaveAssetFile(path, header,
 			Span<const std::byte>{ payloadBytes.data(), payloadBytes.size() },
@@ -397,7 +397,7 @@ namespace zen
 		const AssetFileHeader& header, const Span<const std::byte> payload, SkeletonData& outSkeleton)
 	{
 		outSkeleton = SkeletonData{};
-		if (header.assetTypeId != kSkeletonAssetTypeId)
+		if (header.assetTypeId != AssetTypeIds::kSkeleton)
 		{
 			return false;
 		}
@@ -580,7 +580,7 @@ namespace zen
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
-		header.assetTypeId = kSkinnedMeshAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kSkinnedMesh;
 		header.schemaVersion = ProductTraits<SkinnedMeshProduct>::kVersion;
 		return SaveAssetFile(path, header,
 			Span<const std::byte>{ payloadBytes.data(), payloadBytes.size() },
@@ -718,7 +718,7 @@ namespace zen
 		LoadedSkinnedRenderMesh& outMesh)
 	{
 		outMesh = LoadedSkinnedRenderMesh{};
-		if (header.assetTypeId != kSkinnedMeshAssetTypeId)
+		if (header.assetTypeId != AssetTypeIds::kSkinnedMesh)
 		{
 			return false;
 		}
@@ -731,7 +731,7 @@ namespace zen
 	{
 		outMesh = LoadedSkinnedRenderMesh{};
 		std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
-		if (!header || header->assetTypeId != kSkinnedMeshAssetTypeId)
+		if (!header || header->assetTypeId != AssetTypeIds::kSkinnedMesh)
 		{
 			return false;
 		}
@@ -813,7 +813,7 @@ namespace zen
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
-		header.assetTypeId = kAnimClipAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kAnimClip;
 		header.schemaVersion = ProductTraits<AnimClipProduct>::kVersion;
 		return SaveAssetFile(path, header,
 			Span<const std::byte>{ payloadBytes.data(), payloadBytes.size() },
@@ -837,7 +837,7 @@ namespace zen
 		AnimClipData& outClip)
 	{
 		outClip = AnimClipData{};
-		if (header.assetTypeId != kAnimClipAssetTypeId)
+		if (header.assetTypeId != AssetTypeIds::kAnimClip)
 		{
 			return false;
 		}

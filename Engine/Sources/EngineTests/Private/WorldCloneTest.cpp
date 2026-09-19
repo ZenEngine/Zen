@@ -1,4 +1,4 @@
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <cstdint>
 #include <gtest/gtest.h>
 
@@ -15,7 +15,7 @@ namespace zen::test
 	{
 		World src{};
 
-		const EntityId parent{ src.CreateEntity("parent") };
+		const EntityHandle parent{ src.CreateEntity("parent") };
 		{
 			auto* transform{ new TransformComponent() };
 			src.GetEntity(parent)->AddComponent(transform);
@@ -23,7 +23,7 @@ namespace zen::test
 				Vector3f{ 1.0f, 2.0f, 3.0f }, Quaternion{}, Vector3f{ 2.0f, 2.0f, 2.0f });
 		}
 
-		const EntityId child{ src.CreateEntity("child") };
+		const EntityHandle child{ src.CreateEntity("child") };
 		(void)src.SetParent(child, parent);
 		{
 			auto* transform{ new TransformComponent() };
@@ -33,11 +33,11 @@ namespace zen::test
 		}
 
 		World dst{};
-		const std::vector<EntityIdRemap> remap{ CloneWorld(src, dst) };
+		const std::vector<EntityHandleRemap> remap{ CloneWorld(src, dst) };
 
 		// 対応表: 生成した 2 エンティティ分。src は必ず dst と別 id(別 slot_map)= 二世界の写像に使う。
 		ASSERT_EQ(remap.size(), 2u);
-		for (const EntityIdRemap& pair : remap)
+		for (const EntityHandleRemap& pair : remap)
 		{
 			EXPECT_NE(static_cast<uint64_t>(pair.src), 0u);
 			EXPECT_NE(static_cast<uint64_t>(pair.dst), 0u);

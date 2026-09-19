@@ -224,7 +224,7 @@ namespace zen
 				}
 				else if (field.element.kind == ReflectedKind::ResourceRef)
 				{
-					// 要素ごとに Guid(16B)を読み、代入は型付きフック(SetAssetId)経由。所有(参照カウント)
+					// 要素ごとに Guid(16B)を読み、代入は型付きフック(SetResourceId)経由。所有(参照カウント)
 					// ハンドルへの生バイト書き込みは参照の解放漏れになるため禁止(identity のみ復元し、
 					// 実体は PostLoad/遅延解決に委ねる。書き込み側と対)。
 					for (uint32_t i{ 0 }; i < count; ++i)
@@ -247,7 +247,7 @@ namespace zen
 
 			case ReflectedKind::ResourceRef:
 			{
-				// Guid(16B)を読み、代入は型付きフック(SetAssetId)経由(所有ハンドルの参照解放のため)。
+				// Guid(16B)を読み、代入は型付きフック(SetResourceId)経由(所有ハンドルの参照解放のため)。
 				Guid guid{};
 				reader.SerializeBytes(&guid, GetReflectedKindSize(ReflectedKind::ResourceRef));
 				if (field.type.resourceAssignFn != nullptr)

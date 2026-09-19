@@ -3,6 +3,8 @@
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/SkinningFeature.h>
 #include <ZnRenderer/TerrainFeature.h>
+#include <ZnRenderer/TerrainEditSession.h>
+#include <ZnRenderer/TerrainErosionBake.h>
 #include <ZnRenderer/OceanFeature.h>
 #include <ZnRenderer/FoliageFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
@@ -60,6 +62,10 @@ namespace zen
 		[[nodiscard]] SkinningFeature& GetSkinningFeature() const noexcept { return *_skinning; }
 		/** 地形 feature(ノード=通常の meshlet インスタンス+GPU 生成頂点)。Skinning と同じく const 経由で操作可。 */
 		[[nodiscard]] TerrainFeature& GetTerrainFeature() const noexcept { return *_terrain; }
+		/** 地形の編集セッション(エディタのブラシ。ProceduralLandscape.md L1-b)。scene 寿命・const 経由で操作可。 */
+		[[nodiscard]] TerrainEditSession& GetTerrainEditSession() const noexcept { return *_terrainEdit; }
+		/** 地形の侵食ベイク(エディタ「Bake」。ProceduralLandscape.md L7)。scene 寿命・const 経由で操作可。 */
+		[[nodiscard]] TerrainErosionBake& GetTerrainErosionBake() const noexcept { return *_terrainErosion; }
 		/** FFT 海洋 feature(Terrain と同型。const 経由で操作可)。 */
 		[[nodiscard]] OceanFeature& GetOceanFeature() const noexcept { return *_ocean; }
 		/** 植生散布(GPU 生成。MeshletScene のスロット範囲へ毎フレーム直書き。Foliage.md M7)。 */
@@ -231,6 +237,8 @@ namespace zen
 		std::unique_ptr<MeshFeature> _meshFeature;
 		std::unique_ptr<SkinningFeature> _skinning; // コンピュートスキニング(pre-skinning cache)
 		std::unique_ptr<TerrainFeature> _terrain;   // 地形(quadtree LOD + 頂点生成 CS。MeshFeature へインスタンスを積む)
+		std::unique_ptr<TerrainEditSession> _terrainEdit; // 地形編集セッション(ブラシ。_terrain より後に生成・先に破棄)
+		std::unique_ptr<TerrainErosionBake> _terrainErosion; // 侵食ベイク(オフライン compute。L7)
 		std::unique_ptr<OceanFeature> _ocean;       // FFT 海洋(同型)
 		std::unique_ptr<FoliageFeature> _foliage;   // 植生散布(GPU 生成 → MeshletScene 範囲直書き)
 		std::unique_ptr<PointLightFeature> _pointLights;

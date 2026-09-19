@@ -16,6 +16,23 @@ namespace zen
 	inline constexpr float kLightPreExposure{ 1.5e-5f };
 
 	/**
+	* HDRI 環境(cooked TextureCube)のピクセル値 1.0 が表す**輝度 cd/m²**。
+	*
+	* .hdr / .exr の環境マップは相対輝度で書かれていて絶対単位を持たない。一方でシーンカラーは
+	* 「物理値 × kLightPreExposure」の空間(ライトは lux/cd をそのまま通す)なので、キューブの生値を
+	* そのまま IBL/背景に流すと**桁が合わない**。手続きスカイ(大気散乱)は太陽 lux から作られていて
+	* 物理空間にいるため、HDRI 環境へ切り替えた瞬間だけ数 EV 明るく跳ねる — これがマニュアル露出の
+	* アセットプレビューで「やたら明るい」として出ていた。
+	*
+	* 1.0 = 晴天の空の代表輝度(1 万 cd/m²)とみなす。個々の HDRI の差は環境強度
+	* (SkyLightFeature::SetCubeSourceTransform / preview.envintensity)で合わせる。
+	*/
+	inline constexpr float kHdriUnitLuminance{ 10000.0f };
+
+	/** HDRI の生値 → シーンカラー空間(= 物理輝度 × プリ露出)の係数。 */
+	inline constexpr float kHdriToSceneRadiance{ kHdriUnitLuminance * kLightPreExposure };
+
+	/**
 	* 露出の基準: 測光した輝度を**トーンマップ前のどの値へ写すか**。0.18 = ミドルグレー。
 	* 写真式の exposure = 1/(1.2·2^EV100) はこれを 0.104 に置くため約 0.79 EV 暗くなる。
 	* 自動露出(シェーダ定数 middleGray)とマニュアル露出が共有する唯一の定義。

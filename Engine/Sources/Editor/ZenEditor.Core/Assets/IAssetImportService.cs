@@ -41,6 +41,18 @@ namespace ZenEditor.Core.Assets
         object? CreateOptions(string sourceAbsolutePath);
 
         /// <summary>
+        /// このソースが「シーン」(外部ツール=1 ソース→多アセット)として取り込まれる種類か。再インポート経路の分岐
+        /// (フォルダごと焼き直し vs 生成物 1 件のその場焼き直し)に使う。未対応拡張子は false。
+        /// </summary>
+        bool IsSceneSource(string sourceAbsolutePath);
+
+        /// <summary>
+        /// このアセット(仮想パス)を再インポートできるか = 封筒に取り込み記録があり、ソースが解決できて存在する。
+        /// アセットエディタの Reimport ボタンの活性など、型を問わない共通の判定(ディスク読みは封筒ヘッダのみ)。
+        /// </summary>
+        bool CanReimport(string assetVirtualPath);
+
+        /// <summary>
         /// ソースをインポートし、生成アセットを .znasset として対象フォルダ(仮想)へ書き出して登録する。
         /// 成功時は新アセットの仮想パス、失敗時 null。シリアライズ(ヘッダ組み立て)はここに集約。
         /// options は null で <see cref="CreateOptions"/> 相当(記録済み → 既定)。
@@ -56,8 +68,18 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>
         /// 既存 .znasset(実パス)を、埋め込んだソースから再インポートして<b>同一 AssetId のまま</b>その場で焼き直す。
+        /// 単一アセット(in-process インポータ)専用。シーン由来は <see cref="ReimportAssetAsync"/> を使う。
         /// </summary>
         bool ReimportInPlace(string assetRealPath);
+
+        /// <summary>
+        /// 既存アセット(仮想パス)を、封筒の取り込み記録(ソース)から<b>同一 AssetId のまま</b>再インポートする。
+        /// ソースがシーン(FBX 等の外部インポータ=1 ソース→多アセット)なら、そのソースの取り込み先フォルダ
+        /// (台帳。無ければアセットの親フォルダ)を <see cref="ReimportSceneInPlaceAsync"/> で焼き直す
+        /// (同じソース由来の兄弟アセットもまとめて更新される=UE の Reimport と同じ粒度)。
+        /// 単一アセットは <see cref="ReimportInPlace"/>。取り込み記録が無い/ソース欠落は false。
+        /// </summary>
+        System.Threading.Tasks.Task<bool> ReimportAssetAsync(string assetVirtualPath);
 
         /// <summary>
         /// シーンとしてインポートする(Import Into Level 用)。<see cref="ImportIntoAsync"/> と同じく
@@ -103,12 +125,13 @@ namespace ZenEditor.Core.Assets
         private readonly AssetSerializer _serializer;
         private readonly IAssetManager _manager;
         private readonly ISceneMeshComposer? _meshComposer; // メッシュ最終アセットの組み立て役(Mesh モジュールが提供) // その場リインポートの事後処理(NotifyExternalOverwrite)に使う
-        private readonly IImportGroupIndex? _importGroups; // Skeleton/AnimClip 関係の editor-only 索引(ヘッドレス構成では null 可)
         // シーン(FBX)のマテリアル復元+メッシュ組み立て。実装は App(Material グラフ依存)なので
         // **遅延解決**の Func で受ける — pipeline 側がこのサービスを ctor 注入するため、直接注入すると循環する。
         private readonly Func<ISceneAssetPipeline?>? _scenePipeline;
         // インポート台帳(ソース → 取り込み先・設定・スタンプ)。無ければ記録しない(テスト等)。
         private readonly IImportLedger? _ledger;
+        // Skeleton/AnimClip の最終アセット組み立て役(authoring artifact → C# source。Mesh モジュール提供。無ければ採用しない)。
+        private readonly ISceneAnimationComposer? _animationComposer;
 
         public AssetImportService(
             IAssetImporterRegistry importers,
@@ -118,9 +141,9 @@ namespace ZenEditor.Core.Assets
             AssetSerializer serializer,
             IAssetManager manager,
             ISceneMeshComposer? meshComposer = null,
-            IImportGroupIndex? importGroups = null,
             Func<ISceneAssetPipeline?>? scenePipeline = null,
-            IImportLedger? ledger = null)
+            IImportLedger? ledger = null,
+            ISceneAnimationComposer? animationComposer = null)
         {
             _importers = importers;
             _roots = roots;
@@ -129,9 +152,9 @@ namespace ZenEditor.Core.Assets
             _serializer = serializer;
             _manager = manager;
             _meshComposer = meshComposer;
-            _importGroups = importGroups;
             _scenePipeline = scenePipeline;
             _ledger = ledger;
+            _animationComposer = animationComposer;
         }
 
         public object? CreateOptions(string sourceAbsolutePath)
@@ -142,6 +165,15 @@ namespace ZenEditor.Core.Assets
             }
             return ResolveOptions(importer, sourceAbsolutePath, explicitOptions: null);
         }
+
+        public bool IsSceneSource(string sourceAbsolutePath) =>
+            _importers.FindImporter(sourceAbsolutePath) is IExternalAssetImporter;
+
+        public bool CanReimport(string assetVirtualPath) =>
+            _mount.TryResolve(assetVirtualPath, out string real) && !string.IsNullOrEmpty(real)
+            && AssetFile.TryReadHeader(real, out AssetFileHeader header)
+            && TryResolveImportSource(header, out string source)
+            && _importers.FindImporter(source) != null;
 
         /// <summary>明示 → 台帳の記録(既定の型へ復元)→ インポータ既定、の順で設定を決める。</summary>
         private object? ResolveOptions(IAssetImporter importer, string sourceAbsolutePath, object? explicitOptions)
@@ -248,7 +280,7 @@ namespace ZenEditor.Core.Assets
                 {
                     return null;
                 }
-                string? first = AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, sourcePath: sourceAbsolutePath);
+                string? first = AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, sourcePath: sourceAbsolutePath, options: options);
                 if (first != null)
                 {
                     RecordLedger(sourceAbsolutePath, targetFolderVirtual, isScene: true, options);
@@ -263,7 +295,7 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            string editorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourceAbsolutePath });
+            string editorMetadata = AssetImportInfo.SerializeStamped(sourceAbsolutePath, options, _roots);
             byte[] bytes = _serializer.Write(outcome.Result.Assets[0], AssetId.New(), editorMetadata);
             if (!_content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual))
             {
@@ -307,7 +339,7 @@ namespace ZenEditor.Core.Assets
                     string folderVirtual = ResolveSceneFolder(targetFolderVirtual, sourceAbsolutePath, options);
                     var adopted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     AdoptProducedAssets(cmd.OutputDirectory, folderVirtual, adopted,
-                        deleteOutputDirectory: false, sourcePath: sourceAbsolutePath);
+                        deleteOutputDirectory: false, sourcePath: sourceAbsolutePath, options: options);
                     // geometry の読み出しが終わるまで一時ディレクトリを保持(Dispose が削除)。
                     using var outcome = new SceneImportOutcome
                     {
@@ -320,7 +352,7 @@ namespace ZenEditor.Core.Assets
                     RecordLedger(sourceAbsolutePath, folderVirtual, isScene: true, options);
                     return folderVirtual;
                 }
-                string? first = AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, sourcePath: sourceAbsolutePath);
+                string? first = AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, sourcePath: sourceAbsolutePath, options: options);
                 if (first != null)
                 {
                     RecordLedger(sourceAbsolutePath, targetFolderVirtual, isScene: true, options);
@@ -361,7 +393,7 @@ namespace ZenEditor.Core.Assets
             // 一時ディレクトリは geometry の読み出しが終わるまで保持する(outcome.Dispose が削除)。
             var adopted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, adopted, deleteOutputDirectory: false,
-                sourcePath: sourceAbsolutePath);
+                sourcePath: sourceAbsolutePath, options: options);
             // 呼び出し側(Import Into Level)は続けて Compose するが、台帳は「このフォルダへこの設定で」を
             // ここで確定してよい(合成の失敗はログで別途見える)。
             RecordLedger(sourceAbsolutePath, targetFolderVirtual, isScene: true, options);
@@ -452,7 +484,9 @@ namespace ZenEditor.Core.Assets
 
                     // 1) メッシュ(StaticMesh/SkinnedMesh)は composer で in-place マージ
                     //    (ImportedName で割当保持・geometry 差し替え・同一 AssetId で焼き直し)。
-                    if (existing.AssetTypeId is 0x4853544Du or 0x4E4B534Du) // 'MTSH' / 'MSKN'
+                    // Core は ZenEditor.Mesh を参照できないため正典型名から引く(値は複写しない)。
+                    if (existing.AssetTypeId == AssetTypeId.Hash("Zen.StaticMesh")
+                        || existing.AssetTypeId == AssetTypeId.Hash("Zen.SkinnedMesh"))
                     {
                         if (_meshComposer == null || !meshNodes.TryGetValue(nodeName, out FbxSceneNode? node)
                             || node.Geometry == null || !artifacts.TryReadGeometry(node.Geometry, out byte[] geo))
@@ -466,12 +500,20 @@ namespace ZenEditor.Core.Assets
                             : null;
                         if (_meshComposer.MergeReimport(real, geo, node.Materials, lodGeometries))
                         {
+                            StampImportSource(real, sourceAbsolutePath, options); // composer は記録を持たないので後刻印
                             result.Overwritten++;
                         }
                         else
                         {
                             result.Unmatched.Add(virtualPath); // 旧形式(native source)= 再 import で作り直し対象
                         }
+                        continue;
+                    }
+
+                    // 1.5) Skeleton/AnimClip はツール出力が artifact(scene.json 参照)なので、この .znasset 走査では
+                    //      扱わない(下の AdoptAnimationArtifacts が merge/移行/新規採用する)。
+                    if (_animationComposer != null && _animationComposer.Owns(existing.AssetTypeId))
+                    {
                         continue;
                     }
 
@@ -491,6 +533,7 @@ namespace ZenEditor.Core.Assets
                     byte[] bytes = File.ReadAllBytes(producedPath);
                     PatchAssetGuid(bytes, existing.AssetId);
                     File.WriteAllBytes(real, bytes);
+                    StampImportSource(real, sourceAbsolutePath, options); // ツール出力は封筒に記録を持たない
                     result.Overwritten++;
                     adopted.TryAdd(Path.GetFileName(producedPath), virtualPath);
                 }
@@ -506,6 +549,10 @@ namespace ZenEditor.Core.Assets
                     if (_content.TryWriteAsset(targetFolderVirtual, Path.GetFileName(pair.Value),
                         File.ReadAllBytes(pair.Value), out string adoptedVirtual))
                     {
+                        if (_mount.TryResolve(adoptedVirtual, out string adoptedReal))
+                        {
+                            StampImportSource(adoptedReal, sourceAbsolutePath, options); // ツール出力は封筒に記録を持たない
+                        }
                         result.AdoptedNew++;
                         adopted.TryAdd(Path.GetFileName(pair.Value), adoptedVirtual);
                     }
@@ -527,12 +574,21 @@ namespace ZenEditor.Core.Assets
                     if (_meshComposer.ComposeInto(targetFolderVirtual, pair.Key + AssetFile.Extension,
                         pair.Value.Name, geo, pair.Value.Skinned, AssetId.Empty, slots, newLods) != null)
                     {
+                        if (_mount.TryResolve(targetFolderVirtual + "/" + pair.Key + AssetFile.Extension, out string composedReal))
+                        {
+                            StampImportSource(composedReal, sourceAbsolutePath, options);
+                        }
                         result.AdoptedNew++;
                     }
                 }
 
-                // 索引記録は temp ディレクトリ(scene.json)が消える前に(AdoptProducedAssets と同じ)。
-                TryRecordImportGroup(cmd.OutputDirectory, sourceAbsolutePath, adopted);
+                // Skeleton/AnimClip(authoring artifact): 既存は merge(編集プロパティ/identity 維持・旧形式は移行)、無ければ新規採用。
+                string? animFirst = null;
+                (int animOverwritten, int animNew) = AdoptAnimationArtifacts(
+                    cmd.OutputDirectory, targetFolderVirtual, adopted, sourceAbsolutePath, options, ref animFirst);
+                result.Overwritten += animOverwritten;
+                result.AdoptedNew += animNew;
+
             }
             finally
             {
@@ -562,16 +618,7 @@ namespace ZenEditor.Core.Assets
             return name;
         }
 
-        /// <summary>envelope の assetGuid(offset 16, 16B)だけを書き換える(identity 保存の要)。</summary>
-        private static void PatchAssetGuid(byte[] envelopeBytes, AssetId id)
-        {
-            if (envelopeBytes.Length < 32 || BitConverter.ToUInt32(envelopeBytes, 0) != 0x53414E5Au) // 'ZNAS'
-            {
-                throw new InvalidDataException("Not a ZNAS envelope; cannot patch AssetId.");
-            }
-            BitConverter.TryWriteBytes(envelopeBytes.AsSpan(16, 8), id.Low);
-            BitConverter.TryWriteBytes(envelopeBytes.AsSpan(24, 8), id.High);
-        }
+        private static void PatchAssetGuid(byte[] envelopeBytes, AssetId id) => AssetFile.PatchAssetId(envelopeBytes, id);
 
         public bool ReimportInPlace(string assetRealPath)
         {
@@ -580,15 +627,14 @@ namespace ZenEditor.Core.Assets
             {
                 return false;
             }
-            if (DeserializeImportInfo(header.EditorMetadata) is not { } info
-                || string.IsNullOrEmpty(info.Source) || !File.Exists(info.Source))
+            if (!TryResolveImportSource(header, out string source))
             {
-                return false; // ソース欠落(relink 要)
+                return false; // 記録なし/ソース欠落(relink 要)
             }
 
             // 設定は台帳の記録(前回と同条件)→ 既定。Import(source) は null を「既定」と解釈するので明示的に解決する。
-            object? options = CreateOptions(info.Source);
-            AssetImportOutcome outcome = Import(info.Source, options);
+            object? options = CreateOptions(source);
+            AssetImportOutcome outcome = Import(source, options);
             if (!outcome.Success || outcome.Result.Assets.Count == 0)
             {
                 return false;
@@ -598,7 +644,8 @@ namespace ZenEditor.Core.Assets
             Asset reimported = outcome.Result.Assets[0];
             try
             {
-                byte[] bytes = _serializer.Write(reimported, header.AssetId, header.EditorMetadata);
+                // 封筒の取り込み記録は今のソース内容でスタンプし直す(外部更新検知の共有基準を更新)。
+                byte[] bytes = _serializer.Write(reimported, header.AssetId, AssetImportInfo.SerializeStamped(source, options, _roots));
                 File.WriteAllBytes(assetRealPath, bytes);
             }
             catch (IOException)
@@ -609,24 +656,76 @@ namespace ZenEditor.Core.Assets
             // 差し替え、dirty を解除し、Saved 発火でランタイムのホットリロードへ繋ぐ
             // (これが無いと、開いているエディタ/ランタイムは古いままになる)。
             _manager.NotifyExternalOverwrite(header.AssetId, reimported);
-            // 台帳のスタンプを今の内容へ(外部更新検知の基準)。取り込み先/生成物は既存記録を引き継ぐ。
-            if (_ledger != null && _ledger.TryGet(info.Source, out ImportLedgerEntry entry))
+            // 台帳のスタンプを今の内容へ(外部更新検知のローカル基準)。取り込み先/生成物は既存記録を引き継ぎ、
+            // 記録が無い(別マシン取り込み・台帳導入前)ときはこのアセット自身を生成物として記録する。
+            if (_ledger != null)
             {
-                RecordLedger(info.Source, entry.TargetFolder, isScene: false, options, primaryAssetVirtual: entry.PrimaryAsset);
+                if (_ledger.TryGet(source, out ImportLedgerEntry entry))
+                {
+                    RecordLedger(source, entry.TargetFolder, isScene: false, options, primaryAssetVirtual: entry.PrimaryAsset);
+                }
+                else if (_content.TryGetVirtualPath(assetRealPath, out string assetVirtual))
+                {
+                    RecordLedger(source, ParentVirtualFolder(assetVirtual), isScene: false, options, primaryAssetVirtual: assetVirtual);
+                }
             }
             return true;
         }
 
-        private static AssetImportInfo? DeserializeImportInfo(string json)
+        public async System.Threading.Tasks.Task<bool> ReimportAssetAsync(string assetVirtualPath)
         {
+            if (!_mount.TryResolve(assetVirtualPath, out string real) || string.IsNullOrEmpty(real)
+                || !AssetFile.TryReadHeader(real, out AssetFileHeader header)
+                || !TryResolveImportSource(header, out string source))
+            {
+                return false; // 取り込み記録なし/ソース欠落(relink 要)
+            }
+            if (_importers.FindImporter(source) is not IExternalAssetImporter)
+            {
+                return ReimportInPlace(real);
+            }
+            // シーン: 取り込み先フォルダは台帳の記録が真実(設定で FBX 名サブフォルダ有無が変わる)。
+            // 台帳に無い(別マシンで取り込んだ等)ときはこのアセットの親フォルダ = 兄弟が並ぶ場所。
+            string targetFolder = _ledger != null && _ledger.TryGet(source, out ImportLedgerEntry entry)
+                && entry.IsScene && !string.IsNullOrEmpty(entry.TargetFolder)
+                ? entry.TargetFolder
+                : ParentVirtualFolder(assetVirtualPath);
+            return await ReimportSceneInPlaceAsync(targetFolder, source) != null;
+        }
+
+        /// <summary>封筒の取り込み記録 → ソース絶対パス(可搬参照の解決 + 存在確認)。記録なし/未解決/欠落は false。</summary>
+        private bool TryResolveImportSource(AssetFileHeader header, out string sourceAbsolutePath)
+        {
+            sourceAbsolutePath = string.Empty;
+            return AssetImportInfo.TryParse(header.EditorMetadata) is { } info
+                && info.TryResolveSource(_roots, out sourceAbsolutePath)
+                && File.Exists(sourceAbsolutePath);
+        }
+
+        private static string ParentVirtualFolder(string virtualPath)
+        {
+            int slash = virtualPath.LastIndexOf('/');
+            return slash > 0 ? virtualPath[..slash] : virtualPath;
+        }
+
+        /// <summary>
+        /// シーン由来アセット(ツール産 native / composer 産メッシュ)の封筒へ取り込み記録(ソース)を刻む。
+        /// 単一アセット経路が <see cref="AssetSerializer.Write"/> の editorMetadata で刻むのと同じ内容を、
+        /// バイト採用の経路でも持たせる = 右クリック Reimport / relink がシーン由来でも成立する。
+        /// payload/bulk はバイト保存(native-opaque に安全)。失敗は致命ではない(記録が無いだけ)。
+        /// </summary>
+        private void StampImportSource(string assetRealPath, string? sourceAbsolutePath, object? options)
+        {
+            if (string.IsNullOrEmpty(sourceAbsolutePath) || string.IsNullOrEmpty(assetRealPath))
+            {
+                return;
+            }
             try
             {
-                return JsonSerializer.Deserialize<AssetImportInfo>(json);
+                AssetFile.ReplaceEditorMetadata(assetRealPath, AssetImportInfo.SerializeStamped(sourceAbsolutePath, options, _roots));
             }
-            catch (JsonException)
-            {
-                return null;
-            }
+            catch (IOException) { }
+            catch (InvalidDataException) { }
         }
 
         private AssetImportOutcome Run(IAssetImporter importer, string abs, object? options)
@@ -682,6 +781,11 @@ namespace ZenEditor.Core.Assets
         // 外部 importer を非同期に実行する(プロセス待機で UI を塞がない)。RunExternal の async 版。
         private static async System.Threading.Tasks.Task<AssetImportResult> RunExternalAsync(ExternalImportCommand cmd)
         {
+            // インプロセス(native DLL)版: スレッドプールで回して UI を塞がない。並列インポート時は同時に複数走る。
+            if (cmd.InProcessRun != null)
+            {
+                return await System.Threading.Tasks.Task.Run(() => RunInProcessCommand(cmd));
+            }
             if (!File.Exists(cmd.ExecutablePath))
             {
                 return AssetImportResult.Fail($"Importer executable not found: {cmd.ExecutablePath}");
@@ -745,8 +849,35 @@ namespace ZenEditor.Core.Assets
             }
         }
 
+        // インプロセス(native DLL)コマンドの実行。生成物の有無判定は exe 版と同じ。
+        private static AssetImportResult RunInProcessCommand(ExternalImportCommand cmd)
+        {
+            AssetImportResult result;
+            try
+            {
+                result = cmd.InProcessRun!();
+            }
+            catch (Exception ex)
+            {
+                return AssetImportResult.Fail($"Importer threw: {ex.Message}");
+            }
+            if (!result.Success)
+            {
+                return result;
+            }
+            if (!HasProducedAssets(cmd.OutputDirectory))
+            {
+                return AssetImportResult.Fail($"Importer produced no assets in: {cmd.OutputDirectory}");
+            }
+            return AssetImportResult.Ok(Array.Empty<Asset>());
+        }
+
         private static AssetImportResult RunExternal(ExternalImportCommand cmd)
         {
+            if (cmd.InProcessRun != null)
+            {
+                return RunInProcessCommand(cmd);
+            }
             if (!File.Exists(cmd.ExecutablePath))
             {
                 return AssetImportResult.Fail($"Importer executable not found: {cmd.ExecutablePath}");
@@ -821,13 +952,13 @@ namespace ZenEditor.Core.Assets
         /// 最初に採用した仮想パスを返す(0 件なら null)。ファイル名はツールが決めた名前(FBX ノード名等)を使う。
         /// 対象フォルダに<b>同名の native-opaque アセット</b>(ツール産=C# で編集されない)が既にあれば、
         /// 「name 2」の重複を作らず<b>既存 AssetId を引き継いでバイト上書き</b>する(再インポートの正道。
-        /// 参照・ImportGroupIndex は同じ GUID のまま生き続ける)。tagged payload(C# 系=編集され得る)は
+        /// 参照は同じ GUID のまま生き続ける)。tagged payload(C# 系=編集され得る)は
         /// 上書きせず従来どおり衝突リネームへ落とす。
         /// 一時ディレクトリは後始末する(best-effort)。
         /// </summary>
         private string? AdoptProducedAssets(string outputDirectory, string targetFolderVirtual,
             Dictionary<string, string>? adoptedByFileName = null, bool deleteOutputDirectory = true,
-            string? sourcePath = null)
+            string? sourcePath = null, object? options = null)
         {
             string? firstVirtual = null;
             // Skeleton/AnimClip 関係の索引記録に使うため、呼び出し側が要らなくても採用表は常に作る。
@@ -865,18 +996,24 @@ namespace ZenEditor.Core.Assets
                         {
                             continue;
                         }
+                        StampImportSource(existing.RealPath, sourcePath, options); // ツール出力は封筒に記録を持たない
                         firstVirtual ??= existing.VirtualPath;
                         adopted.TryAdd(producedName, existing.VirtualPath);
                         continue;
                     }
                     if (_content.TryWriteAsset(targetFolderVirtual, producedName, bytes, out string virtualPath))
                     {
+                        if (_mount.TryResolve(virtualPath, out string writtenReal))
+                        {
+                            StampImportSource(writtenReal, sourcePath, options); // ツール出力は封筒に記録を持たない
+                        }
                         firstVirtual ??= virtualPath;
                         adopted.TryAdd(producedName, virtualPath);
                     }
                 }
-                // マニフェスト(scene.json)は一時ディレクトリと共に消えるため、消える前にここで記録する。
-                TryRecordImportGroup(outputDirectory, sourcePath, adopted);
+                // Skeleton/AnimClip はツールが authoring artifact(scene.json の skeleton/clips)で出す。
+                // C# source(bulk 付き .znasset)に包んで採用する(同名既存は merge。メッシュの composer と同じ契約)。
+                AdoptAnimationArtifacts(outputDirectory, targetFolderVirtual, adopted, sourcePath, options, ref firstVirtual);
             }
             finally
             {
@@ -886,6 +1023,108 @@ namespace ZenEditor.Core.Assets
                 }
             }
             return firstVirtual;
+        }
+
+        /// <summary>
+        /// scene.json が指す Skeleton/AnimClip の authoring artifact('ZSKA' / 'ZANA')を source アセットへ包んで採用する。
+        /// 同名(stem)の既存 .znasset(source 形式 / 旧 product 直置き)は <see cref="ISceneAnimationComposer.MergeReimport"/>
+        /// (identity・編集プロパティ維持・旧形式は移行)、無ければ新規採番で書く。クリップには同ソースの骨格を結ぶ。
+        /// adopted には artifact ファイル名 → 仮想パスを積む(pipeline の node.Skeleton 解決のキー)。
+        /// composer 無し(ヘッドレス/テスト)・マニフェスト無し・骨格無しは何もしない。戻り値 = (merge 数, 新規数)。
+        /// </summary>
+        private (int Overwritten, int AdoptedNew) AdoptAnimationArtifacts(string outputDirectory, string targetFolderVirtual,
+            Dictionary<string, string> adopted, string? sourcePath, object? options, ref string? firstVirtual)
+        {
+            if (_animationComposer == null)
+            {
+                return (0, 0);
+            }
+            FbxSceneManifest? manifest = FbxSceneManifest.TryLoad(Path.Combine(outputDirectory, FbxSceneManifest.FileName));
+            if (manifest == null || string.IsNullOrEmpty(manifest.Skeleton))
+            {
+                return (0, 0);
+            }
+            string? editorMetadata = string.IsNullOrEmpty(sourcePath) ? null : AssetImportInfo.SerializeStamped(sourcePath, options, _roots);
+            int overwritten = 0, adoptedNew = 0;
+            AssetId skeletonId = default;
+            if (TryAdoptAnimationArtifact(outputDirectory, manifest.Skeleton, SceneAnimationKind.Skeleton, targetFolderVirtual,
+                    editorMetadata, default, adopted, out string skeletonVirtual, out bool skeletonNew))
+            {
+                firstVirtual ??= skeletonVirtual;
+                if (skeletonNew) { adoptedNew++; } else { overwritten++; }
+                if (_mount.TryResolve(skeletonVirtual, out string skeletonReal)
+                    && AssetFile.TryReadHeader(skeletonReal, out AssetFileHeader skeletonHeader))
+                {
+                    skeletonId = skeletonHeader.AssetId;
+                }
+            }
+            foreach (FbxSceneClip clip in manifest.Clips)
+            {
+                if (TryAdoptAnimationArtifact(outputDirectory, clip.File, SceneAnimationKind.Clip, targetFolderVirtual,
+                        editorMetadata, skeletonId, adopted, out string clipVirtual, out bool clipNew))
+                {
+                    firstVirtual ??= clipVirtual;
+                    if (clipNew) { adoptedNew++; } else { overwritten++; }
+                }
+            }
+            return (overwritten, adoptedNew);
+        }
+
+        private bool TryAdoptAnimationArtifact(string outputDirectory, string artifactFile, SceneAnimationKind kind,
+            string targetFolderVirtual, string? editorMetadata, AssetId skeleton, Dictionary<string, string> adopted,
+            out string virtualPath, out bool isNew)
+        {
+            virtualPath = string.Empty;
+            isNew = false;
+            string artifactPath = Path.Combine(outputDirectory, artifactFile);
+            if (string.IsNullOrEmpty(artifactFile) || !File.Exists(artifactPath) || _animationComposer == null)
+            {
+                return false;
+            }
+            byte[] artifact;
+            try
+            {
+                artifact = File.ReadAllBytes(artifactPath);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            // アセット名 = artifact の stem(TryWriteAsset と同じサニタイズ)。同名既存があれば merge。
+            string stem = Path.GetFileNameWithoutExtension(AssetNaming.SanitizeFileName(Path.GetFileName(artifactFile)));
+            string assetFileName = stem + AssetFile.Extension;
+            if (_content.FolderExists(targetFolderVirtual))
+            {
+                foreach (string existingVirtual in _content.EnumerateFiles(targetFolderVirtual))
+                {
+                    string tail = existingVirtual[(existingVirtual.LastIndexOf('/') + 1)..];
+                    if (!string.Equals(tail, assetFileName, StringComparison.OrdinalIgnoreCase)
+                        || !_mount.TryResolve(existingVirtual, out string existingReal) || string.IsNullOrEmpty(existingReal)
+                        || !File.Exists(existingReal) || !AssetFile.TryReadHeader(existingReal, out AssetFileHeader existingHeader))
+                    {
+                        continue;
+                    }
+                    if (existingHeader.AssetTypeId != _animationComposer.TypeIdOf(kind))
+                    {
+                        break; // 同名でも型が違えば別物 = 衝突リネームで新規採用(誤破壊防止)
+                    }
+                    if (!_animationComposer.MergeReimport(kind, existingReal, artifact, editorMetadata, skeleton))
+                    {
+                        return false;
+                    }
+                    virtualPath = existingVirtual;
+                    adopted.TryAdd(artifactFile, existingVirtual);
+                    return true;
+                }
+            }
+            byte[]? wrapped = _animationComposer.Compose(kind, artifact, stem, AssetId.New(), editorMetadata, skeleton);
+            if (wrapped == null || !_content.TryWriteAsset(targetFolderVirtual, assetFileName, wrapped, out virtualPath))
+            {
+                return false;
+            }
+            isNew = true;
+            adopted.TryAdd(artifactFile, virtualPath);
+            return true;
         }
 
         /// <summary>
@@ -908,8 +1147,11 @@ namespace ZenEditor.Core.Assets
                 }
                 string stem = Path.GetFileNameWithoutExtension(virtualPath[(virtualPath.LastIndexOf('/') + 1)..]);
                 if (!_mount.TryResolve(virtualPath, out string real) || string.IsNullOrEmpty(real)
-                    || !File.Exists(real) || !AssetFile.TryReadHeader(real, out AssetFileHeader header)
-                    || AssetFile.PayloadLooksTagged(real, header))
+                    || !File.Exists(real) || !AssetFile.TryReadHeader(real, out AssetFileHeader header))
+                {
+                    continue;
+                }
+                if (AssetFile.PayloadLooksTagged(real, header))
                 {
                     continue;
                 }
@@ -918,45 +1160,5 @@ namespace ZenEditor.Core.Assets
             return map;
         }
 
-        /// <summary>
-        /// 採用済み Skeleton/AnimClip の関係を <see cref="IImportGroupIndex"/> へ永続化する
-        /// (scene.json の top-level skeleton/clips が出どころ。スキン無しソースは何もしない)。
-        /// AssetId は採用後の実ファイルヘッダから引く(TryWriteAsset の名前衝突リネームでも正本を拾う)。
-        /// </summary>
-        private void TryRecordImportGroup(string outputDirectory, string? sourcePath,
-            Dictionary<string, string> adopted)
-        {
-            if (_importGroups == null || string.IsNullOrEmpty(sourcePath) || adopted.Count == 0)
-            {
-                return;
-            }
-            FbxSceneManifest? manifest = FbxSceneManifest.TryLoad(
-                Path.Combine(outputDirectory, FbxSceneManifest.FileName));
-            if (manifest == null || string.IsNullOrEmpty(manifest.Skeleton)
-                || !TryResolveAdoptedId(adopted, manifest.Skeleton, out AssetId skeleton))
-            {
-                return;
-            }
-            var clips = new List<AssetId>(manifest.Clips.Count);
-            foreach (FbxSceneClip clip in manifest.Clips)
-            {
-                if (TryResolveAdoptedId(adopted, clip.File, out AssetId clipId))
-                {
-                    clips.Add(clipId);
-                }
-            }
-            _importGroups.RecordGroup(sourcePath, skeleton, clips);
-        }
-
-        private bool TryResolveAdoptedId(Dictionary<string, string> adopted, string fileName, out AssetId id)
-        {
-            id = default;
-            return !string.IsNullOrEmpty(fileName)
-                && adopted.TryGetValue(fileName, out string? virtualPath)
-                && _mount.TryResolve(virtualPath, out string real) && !string.IsNullOrEmpty(real)
-                && File.Exists(real)
-                && AssetFile.TryReadHeader(real, out AssetFileHeader header)
-                && (id = header.AssetId).IsValid;
-        }
     }
 }

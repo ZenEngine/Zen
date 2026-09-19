@@ -13,7 +13,7 @@ namespace zen
 		float color[3]{ 1.0f, 1.0f, 1.0f };      // +0
 		float intensity{ 1.0f };                 // +12
 		float direction[3]{ 0.0f, -1.0f, 0.0f }; // +16(進行方向)
-		float _pad0{ 0.0f };                     // +28
+		float angularRadius{ 0.0f };             // +28(光源円盤の角半径 rad。0 = 点方向。実太陽 ≈ 0.00465 = 視直径 0.533°)
 	};
 	static_assert(sizeof(GpuDirectionalLight) == 32, "GpuDirectionalLight はシェーダと一致する 32B である必要がある");
 

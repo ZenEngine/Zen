@@ -118,7 +118,7 @@ internal static class ProductLayout
                 Fields = fields,
                 Size = totalSize,
                 Align = maxAlign,
-                Version = ComputeVersion(type, fields, totalSize),
+                Version = ComputeVersion(type, fields, totalSize, element => layouts[element].Version),
                 TypeKey = ComputeTypeKey(type),
             };
             layouts[type.Name] = layout;
@@ -192,7 +192,7 @@ internal static class ProductLayout
         return hash;
     }
 
-    private static uint ComputeVersion(ReflectedType type, List<ProductFieldLayout> fields, int size)
+    private static uint ComputeVersion(ReflectedType type, List<ProductFieldLayout> fields, int size, Func<string, uint> elementVersion)
     {
         string fullName = string.Join("::", type.NamespaceStack.Append(type.Name));
         var text = new System.Text.StringBuilder(fullName);
@@ -200,6 +200,13 @@ internal static class ProductLayout
         {
             text.Append('|').Append(field.FieldId).Append(':').Append(field.Name)
                 .Append(':').Append(field.TypeText).Append(':').Append(field.Offset);
+            // ProductSpan<T> は要素レイアウトのハッシュも畳む: root の version だけを照合する View::Open が、
+            // ネスト record(例: TerrainNodeRecord)のフィールド追加を検出できるようにする(旧 blob を
+            // 新しい要素 stride で読んで黙って壊れない)。要素が product struct でない(固定幅 POD)場合は型名で足りる。
+            if (field.SpanElementType != null && Primitives.ContainsKey(field.SpanElementType) == false)
+            {
+                text.Append(":elem=").Append(elementVersion(field.SpanElementType).ToString("X8"));
+            }
         }
         text.Append("|size:").Append(size);
 

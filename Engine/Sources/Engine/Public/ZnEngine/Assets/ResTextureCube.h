@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
+#include <ZnAsset/AssetTypeNames.h> // 正典型名(cooker と共有)
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnRhi/RhiTypes.h>
@@ -16,12 +16,12 @@ namespace zen
 	*
 	* `Serialize` が cooked `.znasset`(texcook --cube 出力の `TextureCubeProduct`)を直読みする。
 	* ピクセルは face-major(+X,-X,+Y,-Y,+Z,-Z 外側 × mip 内側 = D3D12 サブリソース順)。
-	* `kTypeId` は C# `TextureCubeAsset [AssetType(0x43584554u)]`='TEXC' と一致。
+	* 正典型名は C# `TextureCubeAsset` の `[AssetType]` と一致させること(`ZN_ASSET_TYPE` 参照)。
 	*/
 	class ResTextureCube final : public Resource
 	{
 	public:
-		static constexpr uint32_t kTypeId{ kTextureCubeAssetTypeId };
+		ZN_ASSET_TYPE(AssetTypeNames::kTextureCube);
 
 		ResTextureCube() = default;
 		ResTextureCube(ResTextureCube&&) noexcept = default;
@@ -29,7 +29,6 @@ namespace zen
 		ResTextureCube(const ResTextureCube&) = delete;
 		ResTextureCube& operator=(const ResTextureCube&) = delete;
 
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		/** cooked `.znasset`(`TextureCubeProduct` blob)を CPU ピクセルへ直読みする(device 非依存)。 */
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;

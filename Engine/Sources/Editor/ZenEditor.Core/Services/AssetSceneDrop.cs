@@ -32,23 +32,23 @@ namespace ZenEditor.Core.Services
 
         public static void NotifyDragEnded() => DragEnded?.Invoke();
 
-        public static string Encode(IEnumerable<(AssetId Id, uint TypeId)> assets)
+        public static string Encode(IEnumerable<(AssetId Id, AssetTypeId TypeId)> assets)
         {
             var sb = new System.Text.StringBuilder();
-            foreach ((AssetId id, uint typeId) in assets)
+            foreach ((AssetId id, AssetTypeId typeId) in assets)
             {
                 if (sb.Length > 0)
                 {
                     sb.Append('\n');
                 }
-                sb.Append(id.ToString()).Append('|').Append(typeId);
+                sb.Append(id.ToString()).Append('|').Append(typeId.Value);
             }
             return sb.ToString();
         }
 
-        public static IReadOnlyList<(AssetId Id, uint TypeId)> Decode(string? payload)
+        public static IReadOnlyList<(AssetId Id, AssetTypeId TypeId)> Decode(string? payload)
         {
-            var result = new List<(AssetId, uint)>();
+            var result = new List<(AssetId, AssetTypeId)>();
             if (string.IsNullOrEmpty(payload))
             {
                 return result;
@@ -58,9 +58,9 @@ namespace ZenEditor.Core.Services
                 int sep = line.IndexOf('|');
                 if (sep > 0
                     && AssetId.TryParse(line[..sep], out AssetId id)
-                    && uint.TryParse(line[(sep + 1)..], out uint typeId))
+                    && uint.TryParse(line[(sep + 1)..], out uint rawTypeId))
                 {
-                    result.Add((id, typeId));
+                    result.Add((id, new AssetTypeId(rawTypeId)));
                 }
             }
             return result;
@@ -75,7 +75,7 @@ namespace ZenEditor.Core.Services
     public interface ISceneAssetSpawner
     {
         /// <summary>このアセット型を実体化できるか(ドラッグ中の可否表示にも使う。副作用を持たないこと)。</summary>
-        bool CanSpawn(uint assetTypeId);
+        bool CanSpawn(AssetTypeId assetTypeId);
 
         /// <summary>
         /// アクティブなシーンドキュメントへ実体化する。<paramref name="parent"/> は親エンティティ
@@ -85,7 +85,7 @@ namespace ZenEditor.Core.Services
         /// 戻り値 = 生成したルートエンティティ(呼び出し側が「生成 → 選択」を共通処理する)。
         /// 失敗(ドキュメント無し/アセット未解決)は null。
         /// </summary>
-        Assets.Entity? Spawn(AssetId asset, uint assetTypeId, EntityId parent, int index, SpawnPlacement? placement = null);
+        Assets.Entity? Spawn(AssetId asset, AssetTypeId assetTypeId, EntityId parent, int index, SpawnPlacement? placement = null);
     }
 
     /// <summary>

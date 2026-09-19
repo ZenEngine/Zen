@@ -75,6 +75,17 @@ namespace zen
 		void Flush();
 
 		/**
+		* dst 宛ての**未 Flush の**テクスチャコピー要求を捨てる(DestroyTexture の直前に呼ぶ)。
+		* 同フレームで「積む → 破棄 → Flush」の順になると、Flush が破棄済みハンドルへバリア/コピーを積むため。
+		* ステージング領域はページに残る(次の Flush/Retire で通常どおり回収される)。Flush 済みのコピーは
+		* RHI の遅延破棄(フェンス)が守るので対象外。
+		*/
+		void CancelPendingTexture(rhi::TextureHandle dst);
+
+		/** バッファ版(dst 宛ての未 Flush のコピー要求を捨てる。DestroyBuffer の直前に呼ぶ)。 */
+		void CancelPendingBuffer(rhi::BufferHandle dst);
+
+		/**
 		* InFlight のうちフェンス完了済みページを Free へ返却する(BeginFrame 相当のタイミングで呼ぶ)。
 		* ページ規格(kPageSizeBytes)超の一時大型ページはプールへ戻さずここで破棄する。
 		*/

@@ -1,5 +1,5 @@
 #include <cstdint>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -92,7 +92,7 @@ namespace zen::test
 		world.Subsystems().Register<WorldAnimationAttachment>(&scheduler, resources);
 		ASSERT_TRUE(world.Subsystems().Initialize());
 
-		const EntityId target{ world.CreateEntity("anim-events") };
+		const EntityHandle target{ world.CreateEntity("anim-events") };
 		{
 			Entity* const entity{ world.GetEntity(target) };
 			entity->AddComponent(new TransformComponent{});

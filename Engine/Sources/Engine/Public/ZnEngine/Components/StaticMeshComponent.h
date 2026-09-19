@@ -15,18 +15,12 @@ namespace zen
 		[[nodiscard]] const TResourcePtr<ResStaticMesh>& Mesh() const noexcept { return _mesh; }
 		void SetMesh(TResourcePtr<ResStaticMesh> mesh) noexcept { _mesh = mesh; MarkChanged(); }
 
-		/**
-		* メッシュ内包コリジョンの有効/無効。有効ならこのメッシュのコリジョン(cooked 凸包、無ければ
-		* トライメッシュ=Static 限定)で剛体が作られる(明示の Collider コンポーネントがあればそちらが勝つ)。
-		*/
-		[[nodiscard]] bool IsCollisionEnabled() const noexcept { return _collisionEnabled; }
-		void SetCollisionEnabled(bool enabled) noexcept { _collisionEnabled = enabled; MarkChanged(); }
+		// 旧 _collisionEnabled(bool・既定 true)は削除(Collision.md D4/§3-6)。当たり判定は明示の
+		// MeshColliderComponent が担う。旧データはエディタのロード時移行(true → MeshCollider を生やす /
+		// false → 何も生やさない)で読み替える。描画コンポーネントは物理を知らない。
 
 	private:
 		ZNPROPERTY()
 		TResourcePtr<ResStaticMesh> _mesh{ nullptr };
-
-		ZNPROPERTY()
-		bool _collisionEnabled{ true };
 	};
 }

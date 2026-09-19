@@ -2,6 +2,7 @@
 // 再生成: ZenHeaderTool <SourcesRoot>
 #pragma once
 #include <ZnAsset/ProductBlob.h>
+#include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Assets/Products/PrefabProduct.h>
 #include <ZnEngine/Assets/Products/SequenceProduct.h>
@@ -9,9 +10,39 @@
 
 namespace zen
 {
+	template<> struct ProductTraits<::zen::InputMappingContextProduct> final
+	{
+		static constexpr uint32_t kVersion{ 0x8EAEAA2Au };
+		static constexpr uint32_t kSize{ 44u };
+		static constexpr uint32_t kTypeKey{ 0xE80DE35Eu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::InputProductAction> final
+	{
+		static constexpr uint32_t kVersion{ 0xCF68185Eu };
+		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kTypeKey{ 0x298D4B6Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::InputProductBinding> final
+	{
+		static constexpr uint32_t kVersion{ 0x7467A133u };
+		static constexpr uint32_t kSize{ 44u };
+		static constexpr uint32_t kTypeKey{ 0x95D1E41Eu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::InputProductModifier> final
+	{
+		static constexpr uint32_t kVersion{ 0xD7EE0C38u };
+		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0x529730CCu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::InputProductTrigger> final
+	{
+		static constexpr uint32_t kVersion{ 0x57A94206u };
+		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0xD9C4B18Fu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::MaterialProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0xEDA5E800u };
+		static constexpr uint32_t kVersion{ 0xDC13482Cu };
 		static constexpr uint32_t kSize{ 68u };
 		static constexpr uint32_t kTypeKey{ 0xA63551E2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
@@ -35,7 +66,7 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::SequenceProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x14F659D2u };
+		static constexpr uint32_t kVersion{ 0xDF06B784u };
 		static constexpr uint32_t kSize{ 96u };
 		static constexpr uint32_t kTypeKey{ 0xB1997A86u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};

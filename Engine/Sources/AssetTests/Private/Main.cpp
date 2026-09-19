@@ -1,8 +1,9 @@
-#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Modules/ModuleManager.h>
 
 #include <gtest/gtest.h>
 
-ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+// EXE のモジュール宣言(メモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
+ZEN_IMPLEMENT_APPLICATION(AssetTests)
 
 int main(int argc, char** argv)
 {

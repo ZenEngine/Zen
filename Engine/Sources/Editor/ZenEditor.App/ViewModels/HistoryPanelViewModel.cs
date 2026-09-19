@@ -5,6 +5,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 
 namespace ZenEditor.App.ViewModels
 {
@@ -32,16 +33,16 @@ namespace ZenEditor.App.ViewModels
     }
 
     /// <summary>
-    /// Undo 履歴パネル。<see cref="IUndoService.History"/> を一覧し、行クリックで
-    /// <see cref="IUndoService.JumpTo"/> により任意地点へ移動する。
+    /// Undo 履歴パネル。<see cref="IUndoRedo.History"/> を一覧し、行クリックで
+    /// <see cref="IUndoRedo.JumpTo"/> により任意地点へ移動する。
     /// </summary>
     public sealed partial class HistoryPanelViewModel : ObservableObject, IDisposable
     {
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
 
         public ObservableCollection<HistoryRow> Rows { get; } = new();
 
-        public HistoryPanelViewModel(IUndoService undo)
+        public HistoryPanelViewModel(IUndoRedo undo)
         {
             _undo = undo;
             _undo.Changed += OnChanged;

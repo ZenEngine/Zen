@@ -46,7 +46,7 @@ namespace ZenEditor.DataTable
     ///   <item>行名は一意。<see cref="EnsureShape"/> がセル数を列数に揃える(読み込み直後・列変更後)。</item>
     /// </list>
     /// </summary>
-    [AssetType(0x4C425444u)] // 'DTBL'。C++ kDataTableAssetTypeId と一致
+    [AssetType("Zen.DataTable")]
     public sealed class DataTableAsset : Asset
     {
         /// <summary>

@@ -1,5 +1,4 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h> // wire 宣言をそのまま公開する(ミラー型を作らない)
@@ -30,13 +29,11 @@ namespace zen
 	class ResMaterial final : public Resource
 	{
 	public:
-		/** wire 型 ID(.znasset ヘッダ assetTypeId)。C# `[AssetType(0x4D41544Cu)]` と一致('MATL')。 */
-		static constexpr uint32_t kTypeId{ kMaterialAssetTypeId };
+		ZN_ASSET_TYPE(u8"Zen.Material");
 
 		/** 生のパラメータブロックから資産を作る(palette/procedural 等・ファイル無し)。既定シェーダで描かれる。 */
 		[[nodiscard]] ZNENGINE_API static ResMaterial FromParamBlock(const Guid& guid, Span<const std::byte> block);
 
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		/** cooked product(`MaterialProduct` blob + bulk)から立ち上げる(Open → 全参照検証 → bulk 束縛)。 */
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;

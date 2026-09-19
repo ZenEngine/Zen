@@ -86,12 +86,10 @@ namespace ZenEditor.Prefab.Cook
             }
 
             IReadOnlyList<AssetId> dependencies = PrefabJsonWriter.CollectAssetReferences(merged.Roots, registry);
-            var skippedScripts = new List<string>();
-            string json = PrefabJsonWriter.Write(merged.Roots, dependencies, registry, skippedScripts);
-            string[] warnings = skippedScripts.Count == 0
-                ? Array.Empty<string>()
-                : new[] { $"{kindLabel}: C# script components are not cooked yet (skipped {skippedScripts.Count}): "
-                    + string.Join(", ", skippedScripts.Take(8)) + (skippedScripts.Count > 8 ? ", ..." : string.Empty) };
+            // スクリプトコンポーネントも cooked に入る(アンカー + ZTFS v2 blob)。参照アセットは CollectAssetReferences が
+            // スクリプトのフィールドも歩くので dependencies/Imports に含まれる(現状は種別に関わらず Hard)。
+            string json = PrefabJsonWriter.Write(merged.Roots, dependencies, registry);
+            string[] warnings = Array.Empty<string>();
 
             string tempDirectory = Path.Combine(Path.GetTempPath(), "ZenPrefabCook", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDirectory);

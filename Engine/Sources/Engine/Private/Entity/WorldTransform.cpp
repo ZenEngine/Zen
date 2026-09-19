@@ -23,7 +23,7 @@ namespace zen
 		return result;
 	}
 
-	WorldTransform ComputeWorldTransform(World& world, EntityId id)
+	WorldTransform ComputeWorldTransform(World& world, EntityHandle id)
 	{
 		Entity* entity{ world.GetEntity(id) };
 		if (entity == nullptr)
@@ -31,7 +31,7 @@ namespace zen
 			return WorldTransform{};
 		}
 		// 親を先に合成する(再帰。階層は浅い前提=スタック安全)。
-		const WorldTransform parent{ !(entity->GetParent() == EntityId{})
+		const WorldTransform parent{ !(entity->GetParent() == EntityHandle{})
 			? ComputeWorldTransform(world, entity->GetParent())
 			: WorldTransform{} };
 

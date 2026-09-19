@@ -173,7 +173,10 @@ namespace zen::test
 				request.outputWidth = kWidth;
 				request.outputHeight = kHeight;
 				request.requestedRenderScale = kRenderScale;
-				const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(ViewMode::Lit, request) };
+				// view 設定全体を渡す(ViewMode に加えて ShowFlags::AntiAliasing も見られる)。
+				const RenderViewSettings temporalSettings{};
+				const ITemporalJitterProvider::Result temporal{
+					pipeline.ResolveTemporalViewSetup(temporalSettings, request) };
 				EXPECT_TRUE(temporal.active);
 				EXPECT_FLOAT_EQ(temporal.renderScale, kRenderScale);
 				EXPECT_LE(std::abs(temporal.pixelX), 0.5f);

@@ -7,6 +7,9 @@ using ZenEditor.Core.Sync;
 using ZenEditor.Ipc;
 using ZenEditor.RuntimePreview;
 using ZenEditor.AssetTools;
+using ZenEditor.Mesh;
+using ZenEditor.Material;
+using ZenEditor.Prefab;
 
 namespace ZenEditor.App.Services
 {
@@ -23,14 +26,18 @@ namespace ZenEditor.App.Services
     /// </summary>
     internal sealed class ThumbnailGenerationService : IThumbnailGenerationService
     {
-        // ランタイム側 AssetThumbnailSubsystem が対応する型(wire fourCC)。
-        private static readonly uint[] SupportedTypes =
+        // ランタイム側 AssetThumbnailSubsystem が対応する型。ID は宣言型から引く(値を複写しない)。
+        private static readonly AssetTypeId[] SupportedTypes =
         {
-            0x4853544Du, // StaticMesh
-            0x50524642u, // Prefab
-            0x4D41544Cu, // Material
-            0x4D415449u, // MaterialInstance(cook 産物は 'MATL' なのでランタイム側は Material と同経路)
+            AssetTypeId.Of(typeof(StaticMeshAsset)),
+            AssetTypeId.Of(typeof(SkinnedMeshAsset)), // バインドポーズ表示。StaticMesh と同じステージ
+            AssetTypeId.Of(typeof(PrefabAsset)),
+            AssetTypeId.Of(typeof(MaterialAsset)),
+            AssetTypeId.Of(typeof(MaterialInstanceAsset)), // cook 産物は Material なのでランタイムは同経路
+            AssetTypeId.Of(typeof(AnimClipAsset)), // 骨格/見た目メッシュはエディタが解決して要求に同梱。時刻 0 のポーズ
         };
+
+        private static readonly AssetTypeId AnimClipTypeId = AssetTypeId.Of(typeof(AnimClipAsset));
 
         private readonly RuntimeChannel _channel;
         private readonly SceneSyncService _sync;
@@ -38,11 +45,12 @@ namespace ZenEditor.App.Services
         private readonly IAssetRegistry _registry;
         private readonly IContentMount _mount;
         private readonly IThumbnailService _thumbnails;
+        private readonly AnimationPreviewResolver _animResolver;
         private readonly ILogService _log;
 
         // UI スレッド限定(SceneSyncService と同じ制約)。
         private readonly HashSet<AssetId> _sessionRequested = new();
-        private readonly List<(AssetId Id, uint TypeId)> _pendingWhileDisconnected = new();
+        private readonly List<(AssetId Id, AssetTypeId TypeId)> _pendingWhileDisconnected = new();
 
         public ThumbnailGenerationService(
             RuntimeChannel channel,
@@ -51,6 +59,7 @@ namespace ZenEditor.App.Services
             IAssetRegistry registry,
             IContentMount mount,
             IThumbnailService thumbnails,
+            AnimationPreviewResolver animResolver,
             ILogService log)
         {
             _channel = channel;
@@ -59,6 +68,7 @@ namespace ZenEditor.App.Services
             _registry = registry;
             _mount = mount;
             _thumbnails = thumbnails;
+            _animResolver = animResolver;
             _log = log;
 
             // 受信は IPC スレッド。ファイル IO と JPEG エンコードはそのまま背景で行い、UI へは
@@ -70,9 +80,9 @@ namespace ZenEditor.App.Services
 
         public bool IsAvailable => _runtime.IsRunning;
 
-        public bool CanGenerate(uint typeId) => Array.IndexOf(SupportedTypes, typeId) >= 0;
+        public bool CanGenerate(AssetTypeId typeId) => Array.IndexOf(SupportedTypes, typeId) >= 0;
 
-        public void Request(AssetId id, uint typeId, bool userInitiated = false)
+        public void Request(AssetId id, AssetTypeId typeId, bool userInitiated = false)
         {
             if (!id.IsValid || !CanGenerate(typeId))
             {
@@ -95,13 +105,36 @@ namespace ZenEditor.App.Services
             Send(id, typeId);
         }
 
-        private void Send(AssetId id, uint typeId)
+        private void Send(AssetId id, AssetTypeId typeId)
         {
             // シーン外アセットでもランタイムが Guid を解決できるよう、cooked パス(+依存)を先に登録する。
             // cook-on-resolve が非同期に走った場合、登録は要求より遅れて届くが、ランタイム側の
             // Loading フェーズが毎フレーム再試行して拾う契約。
             _sync.EnsureAssetPathRegistered(id);
-            _ = _channel.SendRenderAssetThumbnailAsync(id, typeId);
+            if (typeId == AnimClipTypeId)
+            {
+                // cooked クリップは骨格参照を持たない(ImportMap 空)ため、骨格と見た目メッシュは
+                // ここで解決してパス登録し、要求に同梱する(プレビュー窓と同じ規則)。
+                AssetId skeleton = _animResolver.ResolveSkeleton(id);
+                if (!skeleton.IsValid)
+                {
+                    // 骨格未設定のクリップは描けない(想定内の状態。起動時のバックフィルで結べなかったもの=
+                    // 同一ソースの骨格が 0 または複数)。警告で埋めず Info で 1 行だけ。
+                    _log.Log(LogLevel.Info,
+                        $"サムネイル: AnimClip {id} は Skeleton 未設定のため生成しません(ビューアの詳細で骨格を指定するか、由来 FBX を再インポート)",
+                        category: "Thumbnail");
+                    return;
+                }
+                AssetId mesh = _animResolver.ResolvePreviewMesh(skeleton);
+                _sync.EnsureAssetPathRegistered(skeleton);
+                if (mesh.IsValid)
+                {
+                    _sync.EnsureAssetPathRegistered(mesh);
+                }
+                _ = _channel.SendRenderAssetThumbnailAsync(id, typeId.Value, skeleton: skeleton, skinnedMesh: mesh);
+                return;
+            }
+            _ = _channel.SendRenderAssetThumbnailAsync(id, typeId.Value);
         }
 
         // ランタイム(再)接続: 新しいランタイムセッションなので dedupe を張り直し、未接続中に
@@ -115,7 +148,7 @@ namespace ZenEditor.App.Services
             }
             var pending = _pendingWhileDisconnected.ToArray();
             _pendingWhileDisconnected.Clear();
-            foreach ((AssetId id, uint typeId) in pending)
+            foreach ((AssetId id, AssetTypeId typeId) in pending)
             {
                 _sessionRequested.Add(id);
                 Send(id, typeId);

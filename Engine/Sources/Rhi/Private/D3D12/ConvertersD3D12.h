@@ -281,6 +281,16 @@ namespace zen::rhi::d3d12
 		}
 		if (has(PipelineAccess::SrvCompute) || has(PipelineAccess::SrvPixel) || has(PipelineAccess::SrvNonPixel))
 		{
+			// シェーダ読みとコピー元読みの併用(同じ版を SRV で読むパスと、リードバック等で
+			// コピー元にするパスが同じ遷移へまとまる場合)。SHADER_RESOURCE を選ぶと
+			// AccessAfter の COPY_SOURCE ビットと矛盾してデバイスが外れるため、両方を許す
+			// 読み取りレイアウトへ逃がす。depth 読み + SRV と同じ扱い。
+			// DIRECT_QUEUE_ 版ではなくキュー非依存の GENERIC_READ を使うのは、SRV 読みが
+			// async compute のバッチから来ることがあるため。
+			if (has(PipelineAccess::CopySrc))
+			{
+				return D3D12_BARRIER_LAYOUT_GENERIC_READ;
+			}
 			return D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
 		}
 		if (has(PipelineAccess::CopySrc))

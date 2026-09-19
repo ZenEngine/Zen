@@ -1,6 +1,7 @@
 using System.Linq;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Reflection.Entities;
 using ZenEditor.Reflection.Mock;
 using Xunit;
@@ -9,9 +10,9 @@ namespace ZenEditor.Tests
 {
     public class EntityDocumentTests
     {
-        private static (EntityDocument doc, UndoService undo) NewDoc()
+        private static (EntityDocument doc, UndoRedoHistory undo) NewDoc()
         {
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             var doc = new EntityDocument(new LevelAsset { Name = "L" }, undo);
             return (doc, undo);
         }
@@ -38,7 +39,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Create_Undo_Redo_KeepsSameId()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
 
             undo.Undo();
@@ -53,7 +54,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Rename_Undo_RestoresName()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
 
             doc.ApplyLocalChange(new RenameEntity(a, "Renamed"));
@@ -66,7 +67,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Reparent_Undo_RestoresPosition()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
             EntityId b = Create(doc, EntityId.None, 1, "B");
 
@@ -83,7 +84,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Delete_RemovesSubtree_Undo_RestoresWithChildren()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId parent = Create(doc, EntityId.None, 0, "P");
             EntityId child = Create(doc, parent, 0, "C");
             Assert.Equal(2, doc.Index.EntityCount);
@@ -96,6 +97,31 @@ namespace ZenEditor.Tests
             undo.Undo();
             Assert.True(doc.Index.TryGetEntity(parent, out _));
             Assert.True(doc.Index.TryGetEntity(child, out _)); // 子ごと復活
+            Assert.Equal(2, doc.Index.EntityCount);
+        }
+
+        [Fact]
+        public void DeleteMany_IsOneUndoEntry_RestoresAll()
+        {
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
+            EntityId a = Create(doc, EntityId.None, 0, "A");
+            EntityId b = Create(doc, EntityId.None, 1, "B");
+            EntityId c = Create(doc, EntityId.None, 2, "C");
+
+            // 複数選択の削除は「1 操作 = 1 Undo」。1 件ずつ積むと Ctrl+Z 1 回で 1 件しか戻らない。
+            doc.ApplyLocalChanges(
+                new ISceneChange[] { new DeleteEntity(a), new DeleteEntity(b), new DeleteEntity(c) },
+                "Delete 3 Entities");
+            Assert.Equal(0, doc.Index.EntityCount);
+
+            undo.Undo();
+            Assert.Equal(3, doc.Index.EntityCount);
+            Assert.True(doc.Index.TryGetEntity(a, out _));
+            Assert.True(doc.Index.TryGetEntity(b, out _));
+            Assert.True(doc.Index.TryGetEntity(c, out _));
+
+            // もう一度 Undo すると生成側が戻る = 削除ぶんの履歴は 3 件ではなく 1 件だった。
+            undo.Undo();
             Assert.Equal(2, doc.Index.EntityCount);
         }
 
@@ -120,7 +146,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void AddComponent_Indexes_Undo_Removes()
         {
-            (EntityDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoRedoHistory undo) = NewDoc();
             EntityId e = Create(doc, EntityId.None, 0, "E");
 
             var factory = new EntityFactory(MockSchemaProvider.Build());
@@ -152,7 +178,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Allocator_SeedsAboveExistingMaxId()
         {
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             var world = new LevelAsset { Name = "L" };
             world.Entities.Add(new Entity("pre") { Id = new EntityId(5) });
 
@@ -165,7 +191,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Seed_AssignsIdsToEntitiesLackingThem()
         {
-            var undo = new UndoService();
+            var undo = new UndoRedoHistory();
             var world = new LevelAsset { Name = "L" };
             world.Entities.Add(new Entity("noid")); // Id 未割当
 

@@ -17,6 +17,7 @@ using CommunityToolkit.Mvvm.Input;
 using ZenEditor.AssetTools;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.Customization;
 using ZenEditor.DetailPanel.ViewModels;
@@ -74,7 +75,7 @@ namespace ZenEditor.PropertyMatrix
         private bool _disposed;
 
         /// <summary>この窓ローカルの Undo 履歴(セル編集/詳細パネル編集の両方が積む)。</summary>
-        public IUndoService Undo { get; } = new UndoService();
+        public IUndoRedo Undo { get; } = new UndoRedoHistory();
 
         /// <summary>表示中(フィルタ後)の行。表の Source が参照する。</summary>
         public ObservableCollection<PropertyMatrixRow> Rows { get; } = new();
@@ -161,7 +162,7 @@ namespace ZenEditor.PropertyMatrix
                     failed++;
                     continue;
                 }
-                AssetHandle<Asset> handle = await _assets.LoadAssetAsync(new AssetId<Asset>(id));
+                AssetHandle<Asset> handle = await _assets.LoadAssetAsync<Asset>(id);
                 if (_assets.TryGet(handle, out Asset asset))
                 {
                     loaded.Add(new LoadedAsset(id, record.Path, asset));

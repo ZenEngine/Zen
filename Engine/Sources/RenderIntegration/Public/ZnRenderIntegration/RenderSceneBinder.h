@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnRenderIntegration/ComponentRenderBinder.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>     // World の直接操作(destroy/detach)でも binding をリークさせない
 #include <ZnRenderer/EditorIconFeature.h>      // EditorIconHandle(kind 非依存の側面データ)
 #include <ZnCore/Misc/Guid.h>
@@ -65,8 +65,12 @@ namespace zen
 		*/
 		void FlushChangedEntities();
 
+		/** 結線先の RenderScene / GPU 実体ブリッジ(非所有)。地形ブラシ等、World と描画実体の両方を扱うブリッジ向けの口。 */
+		[[nodiscard]] RenderScene& Scene() noexcept { return _scene; }
+		[[nodiscard]] RenderResourceBridge& Bridge() noexcept { return _bridge; }
+
 		/** entity 破棄: その全 binding を解放する。未登録 id は no-op(冪等)。 */
-		void RemoveEntity(EntityId id);
+		void RemoveEntity(EntityHandle id);
 
 		/** レベル全消し(BeginLoad): 全 binding を解放する。World 側の破棄より**先に**呼ぶこと。 */
 		void Reset();
@@ -81,7 +85,7 @@ namespace zen
 		void OnAssetPathRegistered(const Guid& guid);
 
 		/**
-		* GPU ピッキング結果(PickingPass の pickingId)→ エンティティ(EntityId raw)の解決。
+		* GPU ピッキング結果(PickingPass の pickingId)→ エンティティ(EntityHandle raw)の解決。
 		* 0 / 未登録は 0 を返す(何もない)。採番はメッシュ/アイコン binding 生成時に行う。
 		*/
 		[[nodiscard]] uint64_t ResolvePickingId(uint32_t pickingId) const;
@@ -113,17 +117,17 @@ namespace zen
 		[[nodiscard]] size_t TrackedComponentCount() const noexcept { return _components.size(); }
 
 		/** entity が描画結線を 1 つでも持つか(テスト/診断用)。 */
-		[[nodiscard]] bool IsEntityBound(EntityId id) const;
+		[[nodiscard]] bool IsEntityBound(EntityHandle id) const;
 
 		//--- WorldObserver(World の直接操作でも binding をリークさせない自動後始末)---
-		void OnEntityDestroyed(EntityId id, Entity& entity) override;
-		void OnComponentRemoving(EntityId id, Entity& entity, EntityComponent& component) override;
+		void OnEntityDestroyed(EntityHandle id, Entity& entity) override;
+		void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component) override;
 
 		/**
 		* entity の**完成**(component が全て付き、値も適用済み)。Engine 内で組み立てた entity
 		* (Prefab の実体化など)を描画へ乗せる。OnComponentAdded ではフィールドがまだ初期値なので使えない。
 		*/
-		void OnEntityReady(EntityId id, Entity& entity) override;
+		void OnEntityReady(EntityHandle id, Entity& entity) override;
 
 	private:
 		/** component 1 個の追跡記録(型固有の状態は binder が持つ。ここは「誰が追跡しているか」+側面データ)。 */
@@ -140,9 +144,13 @@ namespace zen
 		/**
 		* entity の現況(components)と手持ちの binding を突き合わせ、acquire/update/release する。
 		* **entity 全体を再導出**するので、TransformComponent だけが変わった場合も mesh/light の transform が
-		* 追随し、末尾で子孫へ再帰する(親 transform 変更の伝播)。非表示 entity はここで binding を落とす。
+		* 追随する。非表示 entity はここで binding を落とす。
+		* propagateToDescendants = 子孫まで再導出するか。親 transform / 階層 / 可視性の変更(World が
+		* Subtree としてマークしたもの)だけが true で、component に閉じた値の変更(ライトの強度など)は
+		* false = この entity だけで止まる。子孫の world transform は親チェーンの TransformComponent だけで
+		* 決まる(ComputeWorldTransform)ので、false で取り零しは出ない。
 		*/
-		void SyncEntity(Entity& entity, EntityId id);
+		void SyncEntity(Entity& entity, EntityHandle id, bool propagateToDescendants);
 
 		/** 現況 component 1 個を upsert する。追跡対象なら true。 */
 		bool SyncComponent(EntityComponent& component, const EntityRenderState& state);
@@ -160,7 +168,7 @@ namespace zen
 		void ResyncAffectedEntities(Span<const RenderAssetChange> changes);
 
 		/** 非同期ロードの Ready(Hard 閉包込み)通知。fallback で描き始めた消費側をここで完成させる。 */
-		void OnResourceReady(const Guid& id, uint32_t typeId);
+		void OnResourceReady(const Guid& id, AssetTypeId typeId);
 
 		World& _world;                              // 非所有(EngineLoop が所有)
 		RenderScene& _scene;
@@ -174,10 +182,16 @@ namespace zen
 		std::unordered_map<const TypeInfo*, IComponentRenderBinder*> _binderByType{}; // 型解決キャッシュ
 		uint32_t _resourceReadyToken{ 0 };          // ResourceManager の Ready リスナー(ctor 登録・dtor 解除)
 
-		std::vector<EntityId> _changedFlushScratch{}; // FlushChangedEntities の引き取り先(容量再利用)
+		/**
+		* SyncEntity が「今この entity にある追跡中 ComponentID」を集める作業領域。再帰の深さ方向に積む
+		* スタックとして使い(各呼び出しの区間 = [自分の base, size))、呼び出しごとの vector 確保を無くす。
+		*/
+		std::vector<uint64_t> _presentScratch{};
+		std::vector<EntityHandle> _changedFlushScratch{}; // FlushChangedEntities の引き取り先(容量再利用)
+		std::vector<EntityHandle> _subtreeFlushScratch{}; // うち子孫まで再導出が要るもの(ソート済みで二分探索)
 		std::vector<uint64_t> _affectedScratch{};     // ResyncAffectedEntities の収集先(容量再利用)
 		std::vector<Guid> _invalidatedMaterialsScratch{}; // BeginFrame のサンプラ設定変更で破棄された材質(容量再利用)
 		std::unordered_map<uint64_t, ComponentRecord> _components{};    // runtime ComponentID → 追跡記録
-		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityId raw → ComponentID 群(diff/解放用)
+		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityHandle raw → ComponentID 群(diff/解放用)
 	};
 }

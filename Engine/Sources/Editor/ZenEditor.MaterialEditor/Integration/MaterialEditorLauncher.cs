@@ -3,6 +3,7 @@ using ZenEditor.Controls;
 using ZenEditor.UI;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Material;
 using ZenEditor.AssetTools;
 using ZenEditor.Material.Compiler;
@@ -18,7 +19,7 @@ namespace ZenEditor.MaterialEditor.Integration
     {
         // wire の fourCC(C++ kMaterialAssetTypeId / [AssetType] と同一値 = 'MATL')。ランタイムの
         // プレビューがこの型を見て「プレビュー球 + OverrideMaterials[0]」コントローラへ振り分ける。
-        private static readonly uint MaterialAssetTypeId = AssetTypeKey.Of(typeof(MaterialAsset));
+        private static readonly AssetTypeId MaterialAssetTypeId = AssetTypeId.Of(typeof(MaterialAsset));
 
         /// <summary>マテリアルエディタタブを AssetPreviewService へ渡す薄い殻(埋め込み先=プレビュー枠)。</summary>
         private sealed class TabShell : ZenEditor.RuntimePreview.IPreviewWindowShell
@@ -39,7 +40,7 @@ namespace ZenEditor.MaterialEditor.Integration
             public void Close() => _tab.Close();
         }
 
-        public static EditorTab OpenNew(Window? owner, IUndoService? undo,
+        public static EditorTab OpenNew(Window? owner, IUndoRedo? undo,
             IPropertyEditorRegistry editors, ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations,
             IThumbnailService? thumbnails = null)
         {
@@ -47,7 +48,7 @@ namespace ZenEditor.MaterialEditor.Integration
             return Open("Material Editor", graph, asset: null, undo, editors, customizations, thumbnails);
         }
 
-        public static EditorTab OpenAsset(Window? owner, string virtualPath, MaterialAsset asset, IUndoService? undo,
+        public static EditorTab OpenAsset(Window? owner, string virtualPath, MaterialAsset asset, IUndoRedo? undo,
             IPropertyEditorRegistry editors, ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations,
             IThumbnailService? thumbnails = null,
             AssetId assetId = default,
@@ -66,7 +67,7 @@ namespace ZenEditor.MaterialEditor.Integration
             string title,
             MaterialGraph graph,
             MaterialAsset? asset,
-            IUndoService? undo,
+            IUndoRedo? undo,
             IPropertyEditorRegistry editors, // 必須(DetailPanelModule の DI singleton。野良 new 禁止)
             ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations,
             IThumbnailService? thumbnails = null,

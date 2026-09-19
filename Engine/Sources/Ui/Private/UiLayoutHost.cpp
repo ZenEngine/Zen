@@ -1,4 +1,4 @@
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnUi/UiLayoutHost.h>
 
@@ -94,7 +94,7 @@ namespace zen
 	{
 		// path しか無い供給(起動引数): envelope から identity を読んで登録し、id でロードする
 		// (path はランタイム API の identity ではない=AssetSystemV2)。
-		const AssetId id{ resources.RegisterAssetFile(path.data()) };
+		const ResourceId id{ resources.RegisterAssetFile(path.data()) };
 		const TResourcePtr<ResUiLayout> layout{ id.IsValid()
 			? resources.LoadSync<ResUiLayout>(id) : TResourcePtr<ResUiLayout>{} };
 		if (!layout.IsValid())

@@ -1,10 +1,12 @@
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/RigidBodyComponent.h>
 #include <ZnEngine/Components/CharacterControllerComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Components/MeshColliderComponent.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnAsset/AssetFile.h>
@@ -18,10 +20,10 @@ namespace zen
 	namespace
 	{
 		/** TransformComponent + BoxCollider(+ 任意で RigidBody)を持つルートエンティティを作って完成通知する。 */
-		EntityId SpawnBoxEntity(World& world, const Vector3f& position, const Vector3f& halfExtents,
+		EntityHandle SpawnBoxEntity(World& world, const Vector3f& position, const Vector3f& halfExtents,
 			bool dynamic)
 		{
-			const EntityId id{ world.CreateEntity(dynamic ? "DynamicBox" : "StaticBox") };
+			const EntityHandle id{ world.CreateEntity(dynamic ? "DynamicBox" : "StaticBox") };
 			Entity* entity{ world.GetEntity(id) };
 			auto* transform{ new TransformComponent{} };
 			transform->SetLocalTransform(position, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f },
@@ -118,17 +120,21 @@ namespace zen
 			return CreateMeshResource(mesh);
 		}
 
-		/** TransformComponent + StaticMesh(コリジョン内包)を持つエンティティを作って完成通知する。 */
-		EntityId SpawnMeshFloorEntity(World& world, StaticMeshComponent*& outMeshComponent,
+		/**
+		* TransformComponent + StaticMesh + MeshCollider{AssetDefault} を持つエンティティを作って完成通知する
+		* (Collision.md D4: 当たり判定は明示 MeshCollider。spawner が置く 3 コンポーネントと同じ)。
+		*/
+		EntityHandle SpawnMeshFloorEntity(World& world, StaticMeshComponent*& outMeshComponent,
 			TResourcePtr<ResStaticMesh> mesh)
 		{
-			const EntityId id{ world.CreateEntity("MeshFloor") };
+			const EntityHandle id{ world.CreateEntity("MeshFloor") };
 			Entity* entity{ world.GetEntity(id) };
 			auto* transform{ new TransformComponent{} };
 			entity->AddComponent(transform);
 			auto* meshComponent{ new StaticMeshComponent{} };
 			meshComponent->SetMesh(std::move(mesh));
 			entity->AddComponent(meshComponent);
+			entity->AddComponent(new MeshColliderComponent{});
 			outMeshComponent = meshComponent;
 			world.NotifyEntityReady(id);
 			return id;
@@ -147,12 +153,12 @@ namespace zen
 
 			// 解決済みメッシュ参照 → Ready で即結線(メッシュ内包コリジョン)。
 			StaticMeshComponent* meshComponent{ nullptr };
-			const EntityId floor{ SpawnMeshFloorEntity(world, meshComponent,
+			const EntityHandle floor{ SpawnMeshFloorEntity(world, meshComponent,
 				TResourcePtr<ResStaticMesh>{ floorMesh }) };
 			EXPECT_EQ(physics.BindingCount(), 1u);
 
 			// 動的箱がメッシュ床(y=0)の上で静止する。
-			const EntityId box{ SpawnBoxEntity(world, Vector3f{ 0.0f, 3.0f, 0.0f },
+			const EntityHandle box{ SpawnBoxEntity(world, Vector3f{ 0.0f, 3.0f, 0.0f },
 				Vector3f{ 0.5f, 0.5f, 0.5f }, true) };
 			for (int i = 0; i < 240; ++i)
 			{
@@ -162,8 +168,13 @@ namespace zen
 				world.GetEntity(box)->FindComponentByType<TransformComponent>() };
 			EXPECT_NEAR(boxTransform->GetLocalTranslation().GetY(), 0.5f, 0.05f);
 
-			// collisionEnabled=false で再結線 → メッシュ床のボディが消える(箱だけ残る)。
-			meshComponent->SetCollisionEnabled(false);
+			// MeshCollider を None にして再結線 → メッシュ床のボディが消える(箱だけ残る)。
+			world.GetEntity(floor)->FindComponentByType<MeshColliderComponent>()->SetMode(MeshCollisionMode::None);
+			physics.BindEntity(*world.GetEntity(floor), floor);
+			EXPECT_EQ(physics.BindingCount(), 1u);
+			// StaticMesh だけ(MeshCollider を外す)= 当たらない(暗黙経路なし。D4)。
+			world.GetEntity(floor)->DestroyComponent(
+				world.GetEntity(floor)->FindComponentByType<MeshColliderComponent>()->GetComponentID());
 			physics.BindEntity(*world.GetEntity(floor), floor);
 			EXPECT_EQ(physics.BindingCount(), 1u);
 
@@ -218,7 +229,7 @@ namespace zen
 			(void)SpawnBoxEntity(world, Vector3f{ 0.0f, -1.0f, 0.0f }, Vector3f{ 50.0f, 1.0f, 50.0f }, false);
 
 			// cooked 凸包入りメッシュ + Dynamic RigidBody → 凸包で落下・静止・書き戻しまで通る。
-			const EntityId body{ world.CreateEntity("HullBody") };
+			const EntityHandle body{ world.CreateEntity("HullBody") };
 			Entity* entity{ world.GetEntity(body) };
 			auto* transform{ new TransformComponent{} };
 			transform->SetLocalTransform(Vector3f{ 0.0f, 3.0f, 0.0f },
@@ -227,6 +238,7 @@ namespace zen
 			auto* meshComponent{ new StaticMeshComponent{} };
 			meshComponent->SetMesh(TResourcePtr<ResStaticMesh>{ hullMesh });
 			entity->AddComponent(meshComponent);
+			entity->AddComponent(new MeshColliderComponent{});
 			auto* rigidBody{ new RigidBodyComponent{} };
 			rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
 			entity->AddComponent(rigidBody);
@@ -284,12 +296,12 @@ namespace zen
 
 			// 床(静的・上面 y=0)と、高さ 3m の動的箱。
 			(void)SpawnBoxEntity(world, Vector3f{ 0.0f, -1.0f, 0.0f }, Vector3f{ 50.0f, 1.0f, 50.0f }, false);
-			const EntityId box{ SpawnBoxEntity(world, Vector3f{ 0.0f, 3.0f, 0.0f },
+			const EntityHandle box{ SpawnBoxEntity(world, Vector3f{ 0.0f, 3.0f, 0.0f },
 				Vector3f{ 0.5f, 0.5f, 0.5f }, true) };
 			EXPECT_EQ(physics.BindingCount(), 2u);
 
 			int movedCount{ 0 };
-			physics.SetEntityMovedCallback([&movedCount](EntityId) { ++movedCount; });
+			physics.SetEntityMovedCallback([&movedCount](EntityHandle) { ++movedCount; });
 
 			// 3 秒ぶん(60Hz 固定ステップを 1/60 可変 dt で駆動)。
 			for (int i = 0; i < 180; ++i)
@@ -319,7 +331,7 @@ namespace zen
 			(void)world.Subsystems().Initialize();
 			WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
 
-		const EntityId block{ SpawnBoxEntity(world, Vector3f{ 0.0f, 5.0f, 0.0f },
+		const EntityHandle block{ SpawnBoxEntity(world, Vector3f{ 0.0f, 5.0f, 0.0f },
 			Vector3f{ 1.0f, 1.0f, 1.0f }, false) };
 		EXPECT_EQ(physics.BindingCount(), 1u);
 
@@ -344,7 +356,7 @@ namespace zen
 
 		// 床 + キャラクター(カプセル中心 y=1 でスポーン → 0.9 で接地)。
 		(void)SpawnBoxEntity(world, Vector3f{ 0.0f, -1.0f, 0.0f }, Vector3f{ 50.0f, 1.0f, 50.0f }, false);
-		const EntityId player{ world.CreateEntity("Player") };
+		const EntityHandle player{ world.CreateEntity("Player") };
 		{
 			Entity* entity{ world.GetEntity(player) };
 			auto* transform{ new TransformComponent{} };
@@ -401,6 +413,40 @@ namespace zen
 		ASSERT_TRUE(physics.Physics().CastRay(
 			Vector3f{ 0.0f, 10.0f, 0.0f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 100.0f, hit));
 		EXPECT_NEAR(hit.position.GetY(), 0.0f, 0.01f);
+
+		world.Subsystems().Deinitialize();
+	}
+
+	// tick 駆動の World は BeginPlay までシミュレーションしない(編集中の World に剛体/キャラクターが立っても
+	// 落ちない = 編集状態を汚さない)。BeginPlay 後は進み、EndPlay で止まる。Step() 直接呼びは常に進む。
+	TEST(WorldPhysicsAttachmentTest, TickDrivenSimulationRunsOnlyWhilePlaying)
+	{
+		World world{};
+		TickScheduler scheduler{};
+		world.Subsystems().Register<WorldPhysicsAttachment>(&scheduler);
+		(void)world.Subsystems().Initialize();
+
+		const EntityHandle box{ SpawnBoxEntity(world, Vector3f{ 0.0f, 3.0f, 0.0f }, Vector3f{ 0.5f, 0.5f, 0.5f }, true) };
+		const auto boxY = [&] { return world.GetEntity(box)->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetY(); };
+		const auto tick = [&](const int frames)
+		{
+			for (int i = 0; i < frames; ++i)
+			{
+				scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 1.0f / 60.0f, .frameNumber = static_cast<uint64_t>(i + 1) });
+			}
+		};
+
+		tick(60);
+		EXPECT_FLOAT_EQ(boxY(), 3.0f); // 編集中: 落ちない
+
+		world.Subsystems().BeginPlay();
+		tick(60);
+		EXPECT_LT(boxY(), 2.9f); // play 中: 重力で落ちる
+
+		const float atStop{ boxY() };
+		world.Subsystems().EndPlay();
+		tick(60);
+		EXPECT_FLOAT_EQ(boxY(), atStop); // 停止後: 止まる
 
 		world.Subsystems().Deinitialize();
 	}

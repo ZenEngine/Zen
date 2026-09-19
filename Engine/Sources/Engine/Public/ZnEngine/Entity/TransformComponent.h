@@ -23,6 +23,12 @@ namespace zen
 			MarkChanged(); // 描画反映は binder の PreRender flush(子孫への伝播は SyncEntity の再帰が担保)
 		}
 
+		/** local transform は子孫の world transform を変える = サブツリーを再導出させる。 */
+		[[nodiscard]] ChangePropagation GetChangePropagation() const noexcept override
+		{
+			return ChangePropagation::Subtree;
+		}
+
 		const Vector3f& GetLocalTranslation() const noexcept { return _translation; }
 		const Quaternion& GetLocalRotation() const noexcept { return _rotation; }
 		const Vector3f& GetLocalScale() const noexcept { return _scale; }

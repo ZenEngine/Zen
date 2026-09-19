@@ -58,7 +58,7 @@ namespace ZenEditor.Tests
             var header = new AssetFileHeader
             {
                 AssetId = id,
-                AssetTypeId = 0x1234,
+                AssetTypeId = new AssetTypeId(0x1234),
                 RegistryMeta = new ZenEditor.Core.Serialization.FieldTaggedSerializer()
                     .SerializeRuntime(new AssetRegistryMeta { Name = name }),
             };
@@ -66,7 +66,7 @@ namespace ZenEditor.Tests
             string real = Path.Combine(_root, name + ".znasset");
             AssetFile.Save(real, header, ReadOnlySpan<byte>.Empty);
             string virtualPath = "/Game/" + name + AssetFile.Extension; // 索引は .znasset のみ対象
-            registry.Records[id] = new AssetRecord(virtualPath, id, 0x1234);
+            registry.Records[id] = new AssetRecord(virtualPath, id, new AssetTypeId(0x1234));
             mount.Map[virtualPath] = real;
             return real;
         }

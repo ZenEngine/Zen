@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
+#include <ZnAsset/AssetTypeNames.h> // 正典型名(cooker と共有)
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <memory>
@@ -16,8 +16,7 @@ namespace zen
 	class ResAnimClip final : public Resource
 	{
 	public:
-		/** wire 型 ID('ANIM')。C# `[AssetType(0x4D494E41u)]` と一致。 */
-		static constexpr uint32_t kTypeId{ kAnimClipAssetTypeId };
+		ZN_ASSET_TYPE(AssetTypeNames::kAnimClip);
 
 		ZNENGINE_API ResAnimClip();
 		ZNENGINE_API ~ResAnimClip() override;
@@ -26,7 +25,6 @@ namespace zen
 		ResAnimClip(const ResAnimClip&) = delete;
 		ResAnimClip& operator=(const ResAnimClip&) = delete;
 
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 

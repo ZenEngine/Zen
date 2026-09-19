@@ -27,6 +27,15 @@
                                   VerticalAlignment="Center" ToolTip.Tip="床グリッド表示" />
                     <ToggleButton Classes="shelf wide" IsChecked="{Binding IsEditorIconsVisible}" Content="アイコン"
                                   VerticalAlignment="Center" ToolTip.Tip="ライト/プローブ等のエディタアイコン表示" />
+                    <!-- 描画機能のショーフラグ(ポストプロセス/ライティング機能)。**このペインだけ**に効く。
+                         中身は Opening でコードビハインドがチェック式 SearchPalette を組んで差し込む。 -->
+                    <Button Classes="shelf" Content="&#xE7B3;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="表示フラグ(Bloom・被写界深度・SSR 等の ON/OFF)。このペインのみ。PIE 中は効かない">
+                        <Button.Flyout>
+                            <Flyout Placement="Bottom" Opening="OnShowFlyoutOpening" />
+                        </Button.Flyout>
+                    </Button>
                 </StackPanel>
             </DockPanel>
         </Border>

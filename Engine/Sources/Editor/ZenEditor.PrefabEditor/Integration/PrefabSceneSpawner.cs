@@ -1,6 +1,7 @@
 using System.Linq;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Prefab;
 using ZenEditor.Reflection;
 
@@ -13,15 +14,15 @@ namespace ZenEditor.PrefabEditor.Integration
     /// </summary>
     internal sealed class PrefabSceneSpawner : ISceneAssetSpawner
     {
-        private static readonly uint PrefabTypeId = AssetTypeKey.Of(typeof(Prefab.PrefabAsset));
+        private static readonly AssetTypeId PrefabTypeId = AssetTypeId.Of(typeof(Prefab.PrefabAsset));
 
         private readonly ISceneService _scene;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly PrefabLevelExtension _prefabs;
         private readonly ILogService _log;
 
         public PrefabSceneSpawner(
-            ISceneService scene, IUndoService undo, PrefabLevelExtension prefabs, ILogService log)
+            ISceneService scene, IUndoRedo undo, PrefabLevelExtension prefabs, ILogService log)
         {
             _scene = scene;
             _undo = undo;
@@ -29,9 +30,9 @@ namespace ZenEditor.PrefabEditor.Integration
             _log = log;
         }
 
-        public bool CanSpawn(uint assetTypeId) => assetTypeId == PrefabTypeId;
+        public bool CanSpawn(AssetTypeId assetTypeId) => assetTypeId == PrefabTypeId;
 
-        public Entity? Spawn(AssetId asset, uint assetTypeId, EntityId parent, int index, SpawnPlacement? placement = null)
+        public Entity? Spawn(AssetId asset, AssetTypeId assetTypeId, EntityId parent, int index, SpawnPlacement? placement = null)
         {
             if (!CanSpawn(assetTypeId) || _scene.ActiveDocument is not { } document)
             {

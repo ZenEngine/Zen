@@ -63,6 +63,9 @@ namespace zen
 	extern CVarInt GCVarOceanHiZ;
 	extern CVarInt GCVarOceanReflection;
 	extern CVarInt GCVarOceanAerialPerspective;
+	extern CVarFloat GCVarOceanMeshPixelsPerQuad;
+	extern CVarInt GCVarOceanSkirt;
+	extern CVarInt GCVarOceanProfileDisable;
 	extern CVarFloat GCVarShadowDistance;
 	extern CVarInt GCVarShadowVisualize;
 	extern CVarInt GCVarShadowSdsm;
@@ -102,6 +105,16 @@ namespace zen
 		External = 3,
 	};
 	[[nodiscard]] AaMode GetAaMode();
+
+	/**
+	* この view で実際に走る AA モード。グローバル r.AA(エンジン全体の選択)と view の
+	* ShowFlags::AntiAliasing の AND: フラグを落とした viewport は Off に縮退し、TAA/FXAA/外部
+	* アップスケーラもジッタ注入も走らない(ジッタだけ残ると平均化されず ±0.5px の振動が見える)。
+	*/
+	[[nodiscard]] AaMode EffectiveAaMode(const RenderViewSettings& settings);
+
+	/** RenderView からの糖衣(呼び出し側の view.Settings() を省く)。 */
+	[[nodiscard]] AaMode EffectiveAaMode(const RenderView& view);
 	/** テンポラル蓄積(TAA または外部アップスケーラ)が velocity を要るモードか。 */
 	[[nodiscard]] inline bool IsTemporalVelocityWanted(const AaMode mode) noexcept
 	{
@@ -125,6 +138,23 @@ namespace zen
 
 	/** view の ViewMode → DebugViewMode 値(0 = 通常描画=可視化なし)。 */
 	[[nodiscard]] int32_t DebugViewValueFromViewMode(ViewMode mode) noexcept;
+
+	/**
+	* ライティング内訳のデバッグビュー(ViewMode 30-33)。**通常描画(RenderBranch::Main)のまま**
+	* ライティング PS の入出力を差し替えるので DebugViewMode ではなくこちらの系統になる。
+	* シェーダ側 SceneLighting.slang の kDebugLighting* と値を一致させること。
+	*/
+	enum class DebugLightingMode : uint32_t
+	{
+		Off = 0,
+		LightingOnly,   // 1: アルベド = 中間グレー + 完全拡散(光と影の分布だけを見る)
+		DetailLighting, // 2: アルベドだけ潰し粗さ/金属度は保つ(法線マップのディテールを見る)
+		DirectOnly,     // 3: 環境光/IBL/GI/SSR を落とす
+		IndirectOnly,   // 4: 直接光の全灯を落とす
+	};
+
+	/** view の ViewMode → ライティング内訳モード(Off = 通常のライティング)。 */
+	[[nodiscard]] DebugLightingMode DebugLightingModeFromViewMode(ViewMode mode) noexcept;
 
 	/**
 	* ライティング PS(DeferredLighting.slang)のシャドウ関連 CPU 設定値。メインのライティングパスと

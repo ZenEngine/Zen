@@ -75,7 +75,7 @@ namespace zen
 		ResolveRequiredComponents(*this, component->GetTypeInfo());
 		component->_id = ComponentID{ g_nextComponentId++ };
 		// 所属の焼き込み(MarkChanged 用)。Entity 本体は slot_map で move するが、component は unique_ptr の
-		// 実体が動かず、World*/EntityId は値として安定なので dangle しない。
+		// 実体が動かず、World*/EntityHandle は値として安定なので dangle しない。
 		component->_world = _world;
 		component->_owner = _id;
 		_components.push_back(std::unique_ptr<EntityComponent>(component)); // フラット(階層なし)
@@ -144,6 +144,7 @@ namespace zen
 			return;
 		}
 		_changedTick = currentTick;
-		_world->AddChangedEntity(_owner);
+		// 伝播範囲は component の型が決める(TransformComponent だけが Subtree)。
+		_world->AddChangedEntity(_owner, GetChangePropagation());
 	}
 }

@@ -34,6 +34,8 @@ namespace Zen
             conf.AddPrivateDependency<RhiProject>(target);
             // SceneSync/Picking サブシステムが RenderSceneBinder(World⇄RenderScene の結線)を使う。
             conf.AddPrivateDependency<RenderIntegrationProject>(target);
+            // SceneSync の床スナップ(End)がボディ無し空間クエリ(WorldQueryAttachment)を使う。
+            conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
             // SceneSyncWorldApplier がコンポーネント blob の読みに TaggedBinaryReader を使う。
             conf.AddPrivateDependency<AssetProject>(target);
             // EditorViewportClient のゲームパッドナビ(IGamepadDevice ポーリング)。

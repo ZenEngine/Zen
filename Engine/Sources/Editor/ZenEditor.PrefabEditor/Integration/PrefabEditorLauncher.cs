@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.UI;
 using ZenEditor.AssetTools;
@@ -17,7 +18,7 @@ namespace ZenEditor.PrefabEditor.Integration
     {
         // wire の fourCC(C++ kPrefabAssetTypeId / [AssetType] と同一値)。ランタイムのプレビューが
         // この型を見て「インスタンス化して表示」コントローラへ振り分ける。
-        private static readonly uint PrefabAssetTypeId = AssetTypeKey.Of(typeof(Prefab.PrefabAsset));
+        private static readonly AssetTypeId PrefabAssetTypeId = AssetTypeId.Of(typeof(Prefab.PrefabAsset));
 
         /// <summary>Prefab エディタタブを AssetPreviewService へ渡す薄い殻(埋め込み先=ビューポート枠)。</summary>
         private sealed class TabShell : ZenEditor.RuntimePreview.IPreviewWindowShell
@@ -59,7 +60,7 @@ namespace ZenEditor.PrefabEditor.Integration
             // 窓ローカルの Undo(本体シーンの履歴と混ざらない)。詳細パネルの組み立て
             // (editors/clipboard 含む)は VM の責務(View は Content バインドのみ)。
             var vm = new PrefabEditorViewModel(
-                asset, entities, new UndoService(), editors, assets, clipboard, previewCommands, customizations)
+                asset, entities, new UndoRedoHistory(), editors, assets, clipboard, previewCommands, customizations)
             {
                 TabTitle = title,
             };

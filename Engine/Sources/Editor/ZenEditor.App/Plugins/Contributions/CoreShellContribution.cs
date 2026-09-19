@@ -7,6 +7,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.App.ViewModels;
 using ZenEditor.App.Views;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Core.Modules;
 using ZenEditor.UI;
 using ZenEditor.Reflection.Config;
@@ -20,7 +21,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;
         private readonly IMenuService _menus;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly MainWindowViewModel _mainWindow;
         private readonly IConfigService _config;
         private readonly ZenEditor.DetailPanel.IPropertyEditorRegistry _propertyEditors; // 設定画面の DetailPanel にも共有編集子(アセットピッカー)を渡す
@@ -31,7 +32,7 @@ namespace ZenEditor.App.Plugins.Contributions
             ICommandRegistry commands,
             IKeymap keymap,
             IMenuService menus,
-            IUndoService undo,
+            IUndoRedo undo,
             MainWindowViewModel mainWindow,
             IConfigService config,
             IClipboardService clipboard,

@@ -3,7 +3,7 @@ using System.Numerics;
 namespace ZenManaged;
 
 /// <summary>
-/// ネイティブ World のエンティティを指す**ハンドル**(versioned な EntityId の u64 生値)。
+/// ネイティブ World のエンティティを指す**ハンドル**(versioned な EntityHandle の u64 生値)。
 /// 寿命は常に C++ 側が持ち、破棄済みハンドルへの操作は各 API が false を返すだけ(fake null なし)。
 /// </summary>
 public readonly struct Entity : IEquatable<Entity>
@@ -120,7 +120,7 @@ public readonly struct Entity : IEquatable<Entity>
 
     /// <summary>
     /// コンポーネントを取得する(不在は null)。native は多相一致(基底型で派生コンポーネントにも届く)。
-    /// native のラッパーは呼ぶたび新しいインスタンスを返す(同一性は <see cref="Component.Id"/> の値等価)。
+    /// native のラッパーは呼ぶたび新しいインスタンスを返す(同一性は <see cref="Component.Handle"/> の値等価)。
     /// </summary>
     public T? GetComponent<T>() where T : Component
     {
@@ -194,10 +194,10 @@ public abstract class Component
     internal bool Detached { get; set; }
 
     /// <summary>
-    /// コンポーネント個体 ID(Phase 1 = entity + 型 ID の合成。native の個体 ID 導入時に中身だけ置換)。
+    /// このコンポーネント個体を指す実行時ハンドル(エンティティ + 型 ID)。**保存してはならない**。
     /// native ラッパーの同一性はこの値等価(参照ではない——GetComponent は都度新インスタンスを返す)。
     /// </summary>
-    public ComponentId Id => new(Entity.Id, IsNativeBacked ? NativeTypeId : ManagedTypeId());
+    public ComponentHandle Handle => new(Entity, IsNativeBacked ? NativeTypeId : ManagedTypeId());
 
     /// <summary>今もエンティティに付いているか(native は多相一致の存在確認・managed は detach 検出)。</summary>
     public bool IsValid => IsNativeBacked
@@ -231,11 +231,11 @@ public abstract class Component
         {
             return true;
         }
-        return IsNativeBacked && obj is Component other && other.IsNativeBacked && Id == other.Id;
+        return IsNativeBacked && obj is Component other && other.IsNativeBacked && Handle == other.Handle;
     }
 
     public override int GetHashCode()
-        => IsNativeBacked ? Id.GetHashCode() : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+        => IsNativeBacked ? Handle.GetHashCode() : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
 
     // ライフサイクルは public virtual(別アセンブリのスクリプトが素直に public override できる。
     // protected internal は他アセンブリから override 時に修飾子を変えねばならず罠になる)。

@@ -12,6 +12,7 @@ using ZenEditor.UI;
 using ZenEditor.Generated.Cpp;
 using ZenEditor.Ipc;
 using ZenEditor.Mathematics;
+using ZenEditor.Mesh;
 using ZenEditor.RuntimePreview;
 
 namespace ZenEditor.App.ViewModels
@@ -37,6 +38,44 @@ namespace ZenEditor.App.ViewModels
             channel.On<AnimPreviewJointPickedMsgReader>(msg =>
                 Dispatcher.UIThread.Post(() => JointPicked?.Invoke(msg)));
         }
+    }
+
+    /// <summary>
+    /// 読み取り専用 Transform 表示(位置/回転/拡縮)の値。TransformComponent の詳細パネルと同じ見た目
+    /// (VectorBox 3 行・回転は ZXY オイラー度)にするための平坦なプロパティ束。値は bind pose か
+    /// ランタイムの評価ポーズ(<see cref="AnimationPreviewViewModel"/> が差し替える)。
+    /// </summary>
+    public sealed partial class TransformDisplayViewModel : ObservableObject
+    {
+        private const double R2D = 180.0 / Math.PI;
+
+        [ObservableProperty] public partial double TranslationX { get; set; }
+        [ObservableProperty] public partial double TranslationY { get; set; }
+        [ObservableProperty] public partial double TranslationZ { get; set; }
+        /// <summary>回転(ZXY 外部回転のオイラー角・度。詳細パネルの Quaternion エディタと同じ写像)。</summary>
+        [ObservableProperty] public partial double RotationX { get; set; }
+        [ObservableProperty] public partial double RotationY { get; set; }
+        [ObservableProperty] public partial double RotationZ { get; set; }
+        [ObservableProperty] public partial double ScaleX { get; set; } = 1.0;
+        [ObservableProperty] public partial double ScaleY { get; set; } = 1.0;
+        [ObservableProperty] public partial double ScaleZ { get; set; } = 1.0;
+
+        public void Set(in Vector3 translation, in Quaternion rotation, in Vector3 scale)
+        {
+            Vector3 euler = rotation.ToEulerZXYEx();
+            TranslationX = translation.X;
+            TranslationY = translation.Y;
+            TranslationZ = translation.Z;
+            RotationX = euler.X * R2D;
+            RotationY = euler.Y * R2D;
+            RotationZ = euler.Z * R2D;
+            ScaleX = scale.X;
+            ScaleY = scale.Y;
+            ScaleZ = scale.Z;
+        }
+
+        public void Set(in Vector3 translation, in Quaternion rotation, float uniformScale) =>
+            Set(translation, rotation, new Vector3(uniformScale, uniformScale, uniformScale));
     }
 
     /// <summary>joint ツリーの 1 ノード(document の joints から構築。読み取り専用)。</summary>
@@ -76,16 +115,9 @@ namespace ZenEditor.App.ViewModels
         public Quaternion LocalRotationModel { get; set; }
         public Vector3 LocalScaleModel { get; set; }
 
-        // 詳細パネル用の表示文字列(XAML を StringFormat 地獄にしない)。
+        // 詳細パネル用の表示文字列(XAML を StringFormat 地獄にしない)。Transform 値は
+        // AnimationPreviewViewModel.LocalTransform / ModelTransform(VectorBox 読み取り専用表示)。
         public string PathHashText => $"0x{PathHash:X16}";
-        public string LocalTranslationText =>
-            $"T  {LocalTranslation.X:F4}, {LocalTranslation.Y:F4}, {LocalTranslation.Z:F4}";
-        public string LocalRotationText =>
-            $"R  {LocalRotation.X:F4}, {LocalRotation.Y:F4}, {LocalRotation.Z:F4}, {LocalRotation.W:F4}";
-        public string LocalScaleText =>
-            $"S  {LocalScale.X:F4}, {LocalScale.Y:F4}, {LocalScale.Z:F4}";
-        public string ModelTranslationText =>
-            $"T  {ModelTranslation.X:F4}, {ModelTranslation.Y:F4}, {ModelTranslation.Z:F4}";
 
         /// <summary>クリップ表示中、この joint にトラックが結合できなかった(pathHash 不一致)。</summary>
         [ObservableProperty]
@@ -128,12 +160,12 @@ namespace ZenEditor.App.ViewModels
     /// </summary>
     public sealed partial class AnimationPreviewViewModel : ObservableObject, IEditorTabDocument
     {
-        private static readonly uint SkeletonTypeId = AssetTypeKey.Of(typeof(SkeletonAsset));
-        private static readonly uint AnimClipTypeId = AssetTypeKey.Of(typeof(AnimClipAsset));
+        private static readonly AssetTypeId SkeletonTypeId = AssetTypeId.Of(typeof(SkeletonAsset));
+        private static readonly AssetTypeId AnimClipTypeId = AssetTypeId.Of(typeof(AnimClipAsset));
 
         private readonly RuntimeChannel _channel;
         private readonly IAssetRegistry _registry;
-        private readonly IImportGroupIndex _importGroups;
+        private readonly AnimationPreviewResolver _resolver;
         private readonly AssetPreviewService _preview;
         private readonly AnimationPreviewMessages _messages;
         private readonly ZenEditor.Core.Sync.SceneSyncService _sync; // skeleton のパス登録(Open は clip しか登録しない)
@@ -149,12 +181,12 @@ namespace ZenEditor.App.ViewModels
         public ExternalHwndHost? Host { get; private set; }
 
         public AnimationPreviewViewModel(RuntimeChannel channel, IAssetRegistry registry,
-            IImportGroupIndex importGroups, AssetPreviewService preview, AnimationPreviewMessages messages,
+            AnimationPreviewResolver resolver, AssetPreviewService preview, AnimationPreviewMessages messages,
             ZenEditor.Core.Sync.SceneSyncService sync)
         {
             _channel = channel;
             _registry = registry;
-            _importGroups = importGroups;
+            _resolver = resolver;
             _preview = preview;
             _messages = messages;
             _sync = sync;
@@ -250,8 +282,26 @@ namespace ZenEditor.App.ViewModels
 
         partial void OnSearchTextChanged(string value) => ApplySearchFilter();
 
+        /// <summary>選択 joint の Transform(親空間)。bind pose で種を蒔き、ランタイムの評価ポーズで上書き。</summary>
+        public TransformDisplayViewModel LocalTransform { get; } = new();
+
+        /// <summary>選択 joint の Transform(骨格ルート空間)。</summary>
+        public TransformDisplayViewModel ModelTransform { get; } = new();
+
+        /// <summary>Transform 値の由来("bind" = バインドポーズ / "pose" = ランタイム評価。再生中はリアルタイム)。</summary>
+        [ObservableProperty]
+        public partial string TransformSourceText { get; set; } = "bind";
+
         partial void OnSelectedJointChanged(AnimJointNodeViewModel? value)
         {
+            if (value != null)
+            {
+                // ランタイムのポーズ便(AnimPreviewTimeMsg)が届くまでは bind pose を見せる。
+                // 選択変化はランタイム側で時刻便を dirty にするので、停止中でも 1 便で pose に置き換わる。
+                LocalTransform.Set(value.LocalTranslation, value.LocalRotation, value.LocalScale);
+                ModelTransform.Set(value.ModelTranslation, value.LocalRotationModel, value.LocalScaleModel);
+                TransformSourceText = "bind";
+            }
             SendPlaybackState(); // selectedJointPathHash 込みの全量(ビューポートのハイライト)
         }
 
@@ -374,7 +424,7 @@ namespace ZenEditor.App.ViewModels
         // ===== 入口(合成ルートの WindowFactory が呼ぶ)=====
 
         /// <summary>この窓に表示するアセットを設定する(fourCC で SKEL/ANIM を判別)。</summary>
-        public void ShowAsset(AssetId assetId, uint assetTypeId)
+        public void ShowAsset(AssetId assetId, AssetTypeId assetTypeId)
         {
             AssetId = assetId;
             IsClip = assetTypeId == AnimClipTypeId;
@@ -386,40 +436,13 @@ namespace ZenEditor.App.ViewModels
             if (IsClip)
             {
                 _clipId = assetId;
-                // 既定 Skeleton = 同一 FBX 由来(ImportGroupIndex)。索引導入前の import は未解決になる —
-                // その場合は再 import で関係が付く(将来: 明示選択 UI)。
-                if (_importGroups.TryGetDefaultSkeleton(assetId, out AssetId skeleton))
-                {
-                    _skeletonId = skeleton;
-                    StatusText = string.Empty;
-                }
-                else
-                {
-                    _skeletonId = default;
-                    StatusText = "Skeleton を解決できません(このクリップの由来 FBX を再インポートすると関連付きます)";
-                }
-                // 見た目メッシュ = 骨格に結合された SkinnedMesh 候補の先頭。アニメ専用 FBX(骨+カーブ
-                // のみ)の骨格には候補が無いので、プロジェクトに候補持ちグループが 1 つだけなら借りる
-                // (joint 結合は pathHash=同一骨格ヒエラルキーなら別 FBX 由来でも一致。将来: 明示選択 UI)。
-                // 存在確認は registry(索引から消えた削除済みアセットを送らない)。
-                _skinnedMeshId = default;
-                if (_skeletonId.IsValid)
-                {
-                    foreach (AssetId candidate in _importGroups.GetSkinnedMeshCandidates(_skeletonId))
-                    {
-                        if (candidate.IsValid && _registry.TryGetAsset(candidate, out _))
-                        {
-                            _skinnedMeshId = candidate;
-                            break;
-                        }
-                    }
-                    if (!_skinnedMeshId.IsValid
-                        && _importGroups.TryGetSoleSkinnedMeshCandidate(out AssetId sole)
-                        && _registry.TryGetAsset(sole, out _))
-                    {
-                        _skinnedMeshId = sole;
-                    }
-                }
+                // 骨格 = AnimClipAsset.Skeleton(取り込み時に確定)。参照が無い旧 import は索引へ後退。
+                _skeletonId = _resolver.ResolveSkeleton(assetId);
+                StatusText = _skeletonId.IsValid
+                    ? string.Empty
+                    : "Skeleton を解決できません(このクリップの由来 FBX を再インポートすると関連付きます)";
+                // 見た目メッシュ = SkeletonAsset.PreviewMesh(→索引候補)。無効 = ボーンのみ。
+                _skinnedMeshId = _resolver.ResolvePreviewMesh(_skeletonId);
             }
             else
             {
@@ -576,6 +599,21 @@ namespace ZenEditor.App.ViewModels
             finally
             {
                 _suppressStateSend = false;
+            }
+            // 選択 joint の評価ポーズ(同便)。選択が入れ替わった直後の古い便は hash 不一致で捨てる。
+            AnimJointNodeViewModel? selected = SelectedJoint;
+            if (selected != null && time.SelectedJointPathHash != 0
+                && time.SelectedJointPathHash == selected.PathHash)
+            {
+                LocalTransform.Set(
+                    new Vector3(time.LocalTranslationX, time.LocalTranslationY, time.LocalTranslationZ),
+                    new Quaternion(time.LocalRotationX, time.LocalRotationY, time.LocalRotationZ, time.LocalRotationW),
+                    time.LocalScale);
+                ModelTransform.Set(
+                    new Vector3(time.ModelTranslationX, time.ModelTranslationY, time.ModelTranslationZ),
+                    new Quaternion(time.ModelRotationX, time.ModelRotationY, time.ModelRotationZ, time.ModelRotationW),
+                    time.ModelScale);
+                TransformSourceText = "pose";
             }
         }
 

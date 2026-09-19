@@ -3,6 +3,7 @@
 #include <ZnRenderer/RenderAssetKey.h>
 #include <ZnRenderer/TerrainRenderResource.h>
 #include <ZnRhi/RhiFwd.h>
+#include <ZnCore/Functional/InplaceFunction.h>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -31,8 +32,18 @@ namespace zen
 		/** 常駐済みならその実体(生成しない)。 */
 		[[nodiscard]] const TerrainRenderResource* Find(const RenderAssetKey& key) const noexcept;
 
+		/**
+		* id の全世代を retire へ移す(実破棄は DrainRetired)。移す前に**全 retire リスナー**へ通知する =
+		* 全シーンの保持者(TerrainFeature インスタンス / 編集セッション / 侵食ベイク)が生ポインタを手放す。
+		* 本システムはプロセス 1 個・全シーン共有なので、無効化を起こしたシーン以外の保持者もここで落とす。
+		*/
 		bool Invalidate(const Guid& id);
 		void DrainRetired();
+
+		/** retire 直前通知(resource はまだ生きている。通知内で Invalidate/Resolve を呼ばないこと)。 */
+		using RetireListener = InplaceFunction<void(const TerrainRenderResource&), 32>;
+		[[nodiscard]] uint32_t AddRetireListener(RetireListener listener);
+		void RemoveRetireListener(uint32_t token);
 
 		[[nodiscard]] size_t Count() const noexcept { return _terrains.size(); }
 
@@ -42,5 +53,12 @@ namespace zen
 		MaterialSystem& _materials;
 		std::unordered_map<RenderAssetKey, std::unique_ptr<TerrainRenderResource>, RenderAssetKeyHash> _terrains{};
 		std::vector<std::unique_ptr<TerrainRenderResource>> _retired{};
+		struct ListenerEntry final
+		{
+			uint32_t token{ 0 };
+			RetireListener listener{};
+		};
+		std::vector<ListenerEntry> _retireListeners{};
+		uint32_t _nextListenerToken{ 1 };
 	};
 }

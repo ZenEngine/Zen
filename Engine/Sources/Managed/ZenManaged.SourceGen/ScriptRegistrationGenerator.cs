@@ -60,7 +60,7 @@ internal static class Emitter
         public string FullName = "";           // Enum/UserStruct のとき(schema の type 参照名。C# コードは CodeName)
         public string CodeName = "";           // global:: 付き完全名(Enum/UserStruct)
         public uint ResourceTypeId;            // ResourceRef のとき(T.Kind 由来。0 = 型なし=schema 非表示)
-        public string? AssetMarkerCodeName;    // SoftResourceRef<T> のとき: T の global:: 付き名(null = 型なし ResourceRef)
+        public string? AssetMarkerCodeName;    // ResourceId<T> のとき: T の global:: 付き名(null = 型なし ResourceRef)
     }
 
     private sealed class Member
@@ -109,7 +109,7 @@ internal static class Emitter
         var enums = new SortedDictionary<string, EnumModel>(StringComparer.Ordinal);
         var referencedByScript = new List<List<string>>();
 
-        // SoftResourceRef<T> の resourceTypeId 解決用: ResourceKind のメンバ名→定数値(マーカー名は ResourceKind と一致させる規約)。
+        // ResourceId<T> の resourceTypeId 解決用: ResourceKind のメンバ名→定数値(マーカー名は ResourceKind と一致させる規約)。
         var assetKinds = new Dictionary<string, uint>(StringComparer.Ordinal);
         INamedTypeSymbol? assetKindEnum = compilation.GetTypeByMetadataName("ZenManaged.ResourceKind");
         if (assetKindEnum != null)
@@ -527,9 +527,9 @@ internal static class Emitter
             case SpecialType.System_Double: return new TypeRef { Kind = Kind.Double };
             case SpecialType.System_String: return new TypeRef { Kind = Kind.String };
         }
-        // 型付き SoftResourceRef<T>: T.Kind(= ResourceKind のマーカー名)から resourceTypeId を解決。
+        // 型付き ResourceId<T>: T.Kind(= ResourceKind のマーカー名)から resourceTypeId を解決。
         if (type is INamedTypeSymbol { IsGenericType: true } generic
-            && generic.ConstructedFrom.ToDisplayString() == "ZenManaged.SoftResourceRef<T>")
+            && generic.ConstructedFrom.ToDisplayString() == "ZenManaged.ResourceId<T>")
         {
             ITypeSymbol marker = generic.TypeArguments[0];
             assetKinds.TryGetValue(marker.Name, out uint resourceTypeId);
@@ -586,7 +586,7 @@ internal static class Emitter
 
     private static bool IsUserStruct(ITypeSymbol type)
         => type.TypeKind == TypeKind.Struct && !type.IsRefLikeType
-            && !(type is INamedTypeSymbol { IsGenericType: true } g && g.ConstructedFrom.ToDisplayString() == "ZenManaged.SoftResourceRef<T>")
+            && !(type is INamedTypeSymbol { IsGenericType: true } g && g.ConstructedFrom.ToDisplayString() == "ZenManaged.ResourceId<T>")
             && type.AllInterfaces.All(static i => i.ToDisplayString() != "ZenManaged.IResourceType") // マーカー型を除外
             && type.ContainingNamespace?.ToDisplayString().StartsWith("System", StringComparison.Ordinal) != true;
 
@@ -828,7 +828,7 @@ internal static class Emitter
             case Kind.ResourceRef:
                 if (member.Type.AssetMarkerCodeName is { } marker)
                 {
-                    sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetSoftResourceRef<{marker}>({v}, out global::ZenManaged.SoftResourceRef<{marker}> {t})) {{ s.{member.Name} = {t}; }}");
+                    sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetResourceId<{marker}>({v}, out global::ZenManaged.ResourceId<{marker}> {t})) {{ s.{member.Name} = {t}; }}");
                 }
                 else
                 {
@@ -855,7 +855,7 @@ internal static class Emitter
         Kind.Vector3 => "global::System.Numerics.Vector3",
         Kind.Quaternion => "global::System.Numerics.Quaternion",
         Kind.Color => "global::ZenManaged.Color",
-        Kind.ResourceRef => element.AssetMarkerCodeName is { } m ? $"global::ZenManaged.SoftResourceRef<{m}>" : "global::ZenManaged.ResourceRef",
+        Kind.ResourceRef => element.AssetMarkerCodeName is { } m ? $"global::ZenManaged.ResourceId<{m}>" : "global::ZenManaged.ResourceRef",
         Kind.Enum or Kind.UserStruct => element.CodeName,
         _ => "object",
     };
@@ -873,7 +873,7 @@ internal static class Emitter
         Kind.Quaternion => $"global::ZenManaged.TaggedConvert.TryGetQuaternion({expr}, out global::System.Numerics.Quaternion ev) ? ev : global::System.Numerics.Quaternion.Identity",
         Kind.Color => $"global::ZenManaged.TaggedConvert.TryGetColor({expr}, out global::ZenManaged.Color ev) ? ev : default",
         Kind.ResourceRef => element.AssetMarkerCodeName is { } m
-            ? $"global::ZenManaged.TaggedConvert.TryGetSoftResourceRef<{m}>({expr}, out global::ZenManaged.SoftResourceRef<{m}> ev) ? ev : default"
+            ? $"global::ZenManaged.TaggedConvert.TryGetResourceId<{m}>({expr}, out global::ZenManaged.ResourceId<{m}> ev) ? ev : default"
             : $"global::ZenManaged.TaggedConvert.TryGetResourceRef({expr}, out global::ZenManaged.ResourceRef ev) ? ev : default",
         Kind.Enum => $"global::ZenManaged.TaggedConvert.TryGetLong({expr}, out long ev) ? ({element.CodeName})ev : default",
         Kind.UserStruct => $"global::ZenManaged.TaggedConvert.AsBag({expr}) is {{ }} eb ? ReadStruct_{Mangle(element.FullName)}(eb) : new {element.CodeName}()",

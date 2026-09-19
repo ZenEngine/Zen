@@ -88,7 +88,7 @@ namespace zen
 		PutU32(head.data() + 8, flags);
 		PutU32(head.data() + 12, headerSize);
 		std::memcpy(head.data() + 16, &header.assetGuid, GuidSize); // AssetId(Low,High) と同一 16B
-		PutU32(head.data() + 32, header.assetTypeId);
+		PutU32(head.data() + 32, header.assetTypeId.value);
 		PutU32(head.data() + 36, header.schemaVersion);
 		// inputHash(40..72) / payloadHash(72..104) はゼロのまま。
 		PutU32(head.data() + 104, sectionCount);
@@ -133,7 +133,7 @@ namespace zen
 				std::byte* d{ rows.data() + i * ImportRowSize };
 				const AssetImportRow& row{ header.imports[i] };
 				std::memcpy(d, &row.guid, GuidSize);
-				PutU32(d + 16, row.expectedTypeId);
+				PutU32(d + 16, row.expectedTypeId.value);
 				d[20] = static_cast<std::byte>(row.kind);
 			}
 			if (!file->Write(zen::Span<const std::byte>{ rows.data(), rows.size() })) { return false; }
@@ -146,7 +146,7 @@ namespace zen
 				std::byte* d{ rows.data() + i * ExportRowSize };
 				const AssetExportRow& row{ header.exports[i] };
 				PutU32(d + 0, row.subId);
-				PutU32(d + 4, row.typeId);
+				PutU32(d + 4, row.typeId.value);
 				PutU32(d + 8, row.outerSubId);
 				PutU32(d + 12, row.flags);
 				PutU64(d + 16, row.dataOffset);
@@ -242,7 +242,7 @@ namespace zen
 		AssetFileHeader header{};
 		header.isProduct = (GetU32(envelope + 8) & FlagProduct) != 0;
 		std::memcpy(&header.assetGuid, envelope + 16, GuidSize);
-		header.assetTypeId = GetU32(envelope + 32);
+		header.assetTypeId = AssetTypeId{ GetU32(envelope + 32) };
 		header.schemaVersion = GetU32(envelope + 36);
 
 		std::vector<std::byte> dir(static_cast<size_t>(sectionCount) * SectionEntrySize, std::byte{ 0 });
@@ -285,7 +285,7 @@ namespace zen
 					const std::byte* d{ body.data() + r * ImportRowSize };
 					AssetImportRow& row{ header.imports[r] };
 					std::memcpy(&row.guid, d, GuidSize);
-					row.expectedTypeId = GetU32(d + 16);
+					row.expectedTypeId = AssetTypeId{ GetU32(d + 16) };
 					row.kind = static_cast<AssetRefKind>(d[20]);
 				}
 			}
@@ -301,7 +301,7 @@ namespace zen
 					const std::byte* d{ body.data() + r * ExportRowSize };
 					AssetExportRow& row{ header.exports[r] };
 					row.subId = GetU32(d + 0);
-					row.typeId = GetU32(d + 4);
+					row.typeId = AssetTypeId{ GetU32(d + 4) };
 					row.outerSubId = GetU32(d + 8);
 					row.flags = GetU32(d + 12);
 					row.dataOffset = GetU64(d + 16);
@@ -347,6 +347,27 @@ namespace zen
 					{
 						ref.offset = GetU64(d + 16);
 						ref.size = GetU64(d + 24);
+					}
+				}
+			}
+			else if (tag == static_cast<uint32_t>(AssetSectionTag::BulkNames))
+			{
+				// [count u32] + count × [len u16][UTF-8](C# AssetFile.EncodeBulkNames と対)。壊れていれば空のまま。
+				std::vector<std::byte> body{};
+				if (!readBody(body)) { return std::nullopt; }
+				header.bulkNames.clear();
+				if (body.size() >= 4)
+				{
+					const size_t count{ GetU32(body.data()) };
+					size_t cursor{ 4 };
+					for (size_t n = 0; n < count; ++n)
+					{
+						if (cursor + 2 > body.size()) { header.bulkNames.clear(); break; }
+						const size_t len{ static_cast<size_t>(static_cast<uint8_t>(body[cursor])) | (static_cast<size_t>(static_cast<uint8_t>(body[cursor + 1])) << 8) };
+						cursor += 2;
+						if (cursor + len > body.size()) { header.bulkNames.clear(); break; }
+						header.bulkNames.emplace_back(reinterpret_cast<const char8_t*>(body.data() + cursor), len);
+						cursor += len;
 					}
 				}
 			}

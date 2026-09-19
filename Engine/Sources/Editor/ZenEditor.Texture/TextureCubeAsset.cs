@@ -18,7 +18,7 @@ namespace ZenEditor.Core.Assets
     /// product は ZPRB TextureCubeProduct(既定 BC6H。Compression=Uncompressed で RGBA16F)。
     /// </summary>
     // wire ID は native の kTextureCubeAssetTypeId(TextureCook/TextureProduct.h)と一致させる。"TEXC"。
-    [AssetType(0x43584554u)]
+    [AssetType("Zen.TextureCube")]
     public sealed class TextureCubeAsset : TextureAsset
     {
         public TextureCubeAsset()

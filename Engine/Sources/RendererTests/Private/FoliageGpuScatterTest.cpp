@@ -12,6 +12,10 @@
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/ShaderConstantSlot.h> // MakeGlobalRootSignatureDesc
 #include <ZnRenderCore/FoliageScatterGen.h>
+#include <ZnPlacementCook/PlacementGeometry.h> // PackSmallestThree / FixedQuatFromYaw(焼き込み配置レコードの参照)
+#include <ZnPlacementCook/PlacementProduct.h>
+#include <ZnPlacementCook/PlacementViability.h> // Runtime tier の命令列
+#include <ZnRenderer/PlacementViabilityGpu.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
@@ -29,7 +33,10 @@ namespace zen
 {
 	namespace
 	{
-		RenderMeshData MakeQuadMesh()
+		[[nodiscard]] Fixed F150() noexcept { return kFixedOne + kFixedHalf; }
+	[[nodiscard]] Fixed F075() noexcept { return kFixedHalf + kFixedHalf / 2; }
+
+	RenderMeshData MakeQuadMesh()
 		{
 			RenderMeshData mesh{};
 			const float positions[4][3]{ { -0.5f, -0.5f, 0.0f }, { 0.5f, -0.5f, 0.0f }, { 0.5f, 0.5f, 0.0f }, { -0.5f, 0.5f, 0.0f } };
@@ -313,6 +320,214 @@ namespace zen
 		foliage.Release(scene, handle);
 		EXPECT_EQ(scene.VisibleMeshletCapacity(), 0u);
 		_device->DestroyBuffer(readback);
+	}
+
+	// 焼き込み配置モード(ProceduralLandscape.md §6.4/§6.6): 16B PlacedInstanceProduct + セクタ表から位置(量子化)・
+	// 回転(smallest-three)・スケール(f16)を CS が復元して 128B レコードを書く。CPU 側の Unpack/Decode と一致することを固定する。
+	TEST_F(FoliageGpuScatterTest, PlacedRecordsDecodeQuantizedPositionRotationAndScale)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"FoliagePlacedQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		MeshletScene scene{ *_device };
+		FoliageFeature foliage{ *_device, *_uploads, *_shaders, *_psoCache };
+		FoliageScatterDesc desc{};
+		desc.mesh = &_resource;
+		desc.slotMaterials = { MakeDefaultBinding() };
+		desc.pickingId = 9;
+		desc.cullDistance = 0.0f;
+		desc.placedOrigin = Vector3f{ 100.0f, 5.0f, -20.0f };
+		desc.placedSectorSize = 128.0f;
+		// セクタ (1, 0): base (128, 0)、minY 10、rangeY 40。
+		FoliagePlacedSectorGpu sector{};
+		sector.baseX = 128.0f;
+		sector.baseZ = 0.0f;
+		sector.minY = 10.0f;
+		sector.rangeY = 40.0f;
+		sector.firstInstance = 0;
+		sector.count = 3;
+		desc.placedSectors.push_back(sector);
+		// 0: セクタ中央・y 中間・スケール 1.5・ヨー 90°(smallest-three)。1: 角・スケール 0.75・恒等回転。2: スケール 0 = 棄却。
+		const uint32_t yaw90{ PackSmallestThree(FixedQuatFromYaw(kFixedHalfPi)) };
+		const uint32_t identity{ PackSmallestThree(FixedQuat{}) };
+		PlacedInstanceProduct a{};
+		a.px = 32768; a.py = 32768; a.pz = 16384; a.scaleHalf = FixedToHalfBits(F150()); a.rotation = yaw90; a.flags = 0;
+		PlacedInstanceProduct b{};
+		b.px = 0; b.py = 0; b.pz = 65535; b.scaleHalf = FixedToHalfBits(F075()); b.rotation = identity;
+		PlacedInstanceProduct c{};
+		c.px = 1000; c.py = 1000; c.pz = 1000; c.scaleHalf = 0; c.rotation = identity;
+		desc.placedRecords = { a, b, c };
+		desc.placedSectorIndex = { 0, 0, 0 };
+		const FoliageScatterHandle handle{ foliage.Acquire(scene, desc) };
+		ASSERT_TRUE(handle.IsValid());
+		ASSERT_EQ(foliage.CellCount(handle), 3u);
+
+		const uint64_t readbackBytes{ 3u * 128u };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"FoliagePlacedReadback" }) };
+		RenderGraph graph{ *_device, *_pool };
+		scene.FlushUploads(graph);
+		foliage.AddGeneratePasses(graph, scene, Vector3f{ 0.0f, 0.0f, 0.0f });
+		struct ReadbackData final { RGBufferReadAccess instances{}; };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FoliagePlacedReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		graph.AddComputePass<ReadbackData>(u8"FoliagePlacedReadbackCopy",
+			[&](ComputePassBuilder& builder, ReadbackData& data)
+			{
+				data.instances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, readbackBytes](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), 0, readbackBytes);
+			});
+		graph.Compile();
+		const rhi::SyncPoint syncPoint{ graph.Execute() };
+		_device->WaitCpu(syncPoint);
+
+		MeshletInstanceGpu records[3]{};
+		std::memcpy(records, _device->GetMappedAddress(readback), readbackBytes);
+		// 0: 位置 = origin + base + 量子化(32768/65535 × 128 = 64.0)、y = 5 + 10 + 0.5 × 40 = 35、z = −20 + 0 + 32。
+		EXPECT_EQ(records[0].totalMeshletCount, 1u);
+		EXPECT_NEAR(records[0].model[12], 100.0f + 128.0f + 64.0f, 2e-3f);
+		EXPECT_NEAR(records[0].model[13], 35.0f, 2e-3f);
+		EXPECT_NEAR(records[0].model[14], -20.0f + 32.0f, 2e-3f);
+		EXPECT_NEAR(records[0].maxScale, 1.5f, 2e-3f);
+		// ヨー 90°: 列 0 = (cos, 0, −sin) × s = (0, 0, −1.5)、列 2 = (sin, 0, cos) × s = (1.5, 0, 0)。
+		EXPECT_NEAR(records[0].model[0], 0.0f, 6e-3f);
+		EXPECT_NEAR(records[0].model[2], -1.5f, 6e-3f);
+		EXPECT_NEAR(records[0].model[8], 1.5f, 6e-3f);
+		EXPECT_NEAR(records[0].model[10], 0.0f, 6e-3f);
+		EXPECT_NEAR(records[0].model[5], 1.5f, 6e-3f);
+		EXPECT_EQ(records[0].pickingId, 9u);
+		// 1: 角(px 0 / pz 65535)・恒等回転・スケール 0.75。
+		EXPECT_EQ(records[1].totalMeshletCount, 1u);
+		EXPECT_NEAR(records[1].model[12], 100.0f + 128.0f, 2e-3f);
+		EXPECT_NEAR(records[1].model[13], 15.0f, 2e-3f);
+		EXPECT_NEAR(records[1].model[14], -20.0f + 128.0f, 2e-3f);
+		EXPECT_NEAR(records[1].model[0], 0.75f, 6e-3f);
+		EXPECT_NEAR(records[1].model[5], 0.75f, 6e-3f);
+		EXPECT_NEAR(records[1].model[10], 0.75f, 6e-3f);
+		EXPECT_NEAR(records[1].model[2], 0.0f, 6e-3f);
+		// 2: スケール 0 = 棄却(全ゼロ)。
+		EXPECT_EQ(records[2].totalMeshletCount, 0u);
+		EXPECT_EQ(records[2].flags, 0u);
+
+		foliage.Release(scene, handle);
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 0u);
+		_device->DestroyBuffer(readback);
+	}
+
+	// Runtime tier(ProceduralLandscape.md §7): viability 命令列 × footprint 格子 × 種区間。WorldData 無し(平面)で
+	// 命令列 = Const v → Output とすると採用率 = acceptProbability × v、種区間 [lo,hi) は互いに素な分割になる。
+	TEST_F(FoliageGpuScatterTest, ViabilityModeAcceptsByProgramAndSpeciesInterval)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"FoliageViabilityQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		MeshletScene scene{ *_device };
+		FoliageFeature foliage{ *_device, *_uploads, *_shaders, *_psoCache };
+		const auto makeDesc{ [&](const float viability, const float lo, const float hi) {
+			FoliageScatterDesc desc{};
+			desc.mesh = &_resource;
+			desc.slotMaterials = { MakeDefaultBinding() };
+			desc.center = Vector3f{ 0.0f, 3.0f, 0.0f };
+			desc.radius = 100.0f;
+			desc.seed = 9;
+			desc.generationRadius = 60.0f;
+			desc.footprintCellSize = 4.0f;
+			desc.acceptProbability = 0.8f;
+			desc.speciesLo = lo;
+			desc.speciesHi = hi;
+			desc.minScale = 1.0f;
+			desc.maxScale = 1.0f;
+			PlacementViabilityProgram program{};
+			PlacementInstr c{};
+			c.op = PlacementOpCode::Const;
+			c.p0 = static_cast<Fixed>(viability * 65536.0f);
+			program.instrs.push_back(c);
+			PlacementInstr out{};
+			out.op = PlacementOpCode::Output;
+			program.instrs.push_back(out);
+			desc.viabilityProgram = PackPlacementProgram(program);
+			desc.pickingId = 3;
+			return desc;
+		} };
+		const auto countLive{ [&](const FoliageScatterHandle handle) -> uint32_t {
+			const uint32_t cells{ foliage.CellCount(handle) };
+			const uint64_t readbackBytes{ static_cast<uint64_t>(cells) * 128u };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"FoliageViabilityReadback" }) };
+			RenderGraph graph{ *_device, *_pool };
+			scene.FlushUploads(graph);
+			foliage.AddGeneratePasses(graph, scene, Vector3f{ 0.0f, 0.0f, 0.0f });
+			struct ReadbackData final { RGBufferReadAccess instances{}; };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FoliageViabilityReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			const uint32_t baseSlot{ scene.InstanceCount() - cells };
+			graph.AddComputePass<ReadbackData>(u8"FoliageViabilityReadbackCopy",
+				[&](ComputePassBuilder& builder, ReadbackData& data)
+				{
+					data.instances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, readbackBytes, baseSlot](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), static_cast<uint64_t>(baseSlot) * 128u, readbackBytes);
+				});
+			graph.Compile();
+			const rhi::SyncPoint syncPoint{ graph.Execute() };
+			_device->WaitCpu(syncPoint);
+			std::vector<MeshletInstanceGpu> records(cells);
+			std::memcpy(records.data(), _device->GetMappedAddress(readback), readbackBytes);
+			uint32_t live{ 0 };
+			for (const MeshletInstanceGpu& r : records)
+			{
+				live += r.totalMeshletCount != 0 ? 1u : 0u;
+			}
+			_device->DestroyBuffer(readback);
+			return live;
+		} };
+
+		// viability 1.0・全種: 生成円(半径 60、セル 4 m)の約 0.8 が採用される。
+		const FoliageScatterHandle all{ foliage.Acquire(scene, makeDesc(1.0f, 0.0f, 1.0f)) };
+		ASSERT_TRUE(all.IsValid());
+		const uint32_t cells{ foliage.CellCount(all) };
+		const uint32_t liveAll{ countLive(all) };
+		EXPECT_GT(liveAll, 0u);
+		EXPECT_LT(liveAll, cells);
+		foliage.Release(scene, all);
+		// viability 0.5: およそ半分。
+		const FoliageScatterHandle half{ foliage.Acquire(scene, makeDesc(0.5f, 0.0f, 1.0f)) };
+		const uint32_t liveHalf{ countLive(half) };
+		EXPECT_GT(liveHalf, liveAll / 3);
+		EXPECT_LT(liveHalf, liveAll * 2 / 3);
+		foliage.Release(scene, half);
+		// viability 0: 何も置かれない。
+		const FoliageScatterHandle none{ foliage.Acquire(scene, makeDesc(0.0f, 0.0f, 1.0f)) };
+		EXPECT_EQ(countLive(none), 0u);
+		foliage.Release(scene, none);
+		// 種区間 [0, 0.3) + [0.3, 1) = 全種と同じ集合(互いに素な分割)。
+		const FoliageScatterHandle a{ foliage.Acquire(scene, makeDesc(1.0f, 0.0f, 0.3f)) };
+		const uint32_t liveA{ countLive(a) };
+		foliage.Release(scene, a);
+		const FoliageScatterHandle b{ foliage.Acquire(scene, makeDesc(1.0f, 0.3f, 1.0f)) };
+		const uint32_t liveB{ countLive(b) };
+		foliage.Release(scene, b);
+		EXPECT_EQ(liveA + liveB, liveAll);
+		EXPECT_GT(liveA, 0u);
+		EXPECT_GT(liveB, liveA);
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 0u);
 	}
 
 	// M6: インポスタ範囲。アトラス(8×8 = 64 方向)は 1 フレーム 16 方向で 4 フレームかけて焼かれ、焼き上がる

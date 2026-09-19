@@ -19,7 +19,7 @@ namespace ZenEditor.Operations.Editor.Handlers
         public Task<EditorStatusResponse> HandleAsync(EditorStatusRequest request, OperationContext context)
         {
             string? scenePath = null;
-            if (scenes.ActiveSceneId.IsValid && assets.TryGetAsset(scenes.ActiveSceneId.Value, out AssetRecord record))
+            if (scenes.ActiveSceneId.IsValid && assets.TryGetAsset(scenes.ActiveSceneId, out AssetRecord record))
             {
                 scenePath = record.Path;
             }

@@ -7,6 +7,7 @@
 #include <ZnEntry/EngineLoop.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnEditorRuntime/AssetPlacementSubsystem.h>
+#include <ZnEditorRuntime/TerrainBrushSubsystem.h>
 #include <ZnEditorRuntime/AssetThumbnailSubsystem.h>
 #include <ZnEditorRuntime/ViewportCaptureSubsystem.h>
 #include <ZnEditorRuntime/EditorEngine.h>
@@ -66,6 +67,11 @@ namespace zen
 		editorEngine.RegisterSubsystem<AssetPlacementSubsystem>(
 			engineLoop.GetEditorWorld(), engineLoop.GetResourceManager(),
 			engineLoop.GetViewportClient(), engineLoop.GetViewports(), engineLoop.GetTickScheduler());
+		// 地形ブラシ(ProceduralLandscape.md L1-c): ツール状態は IPC、入力は担当ビューポートの LMB 捕捉、
+		// 適用は RenderScene の TerrainEditSession(GPU)。ストローク終了で差分をエディタへ返し物理を更新する。
+		editorEngine.RegisterSubsystem<TerrainBrushSubsystem>(
+			engineLoop.GetEditorWorld(), engineLoop.GetResourceManager(), renderBinding,
+			engineLoop.GetViewportClient(), engineLoop.GetViewports(), engineLoop.GetTickScheduler());
 		// アセットプレビュー(第 2 窓+PreviewScene+コントローラ)。要求は SceneSync の受信ポンプが
 		// 型付き(PreviewRequest)で直接配送し、Ready 通知は EditorLink 依存で送る=手配線なし。
 		// SceneSync より後に登録する(FrameBegin 内で「受信ポンプ → 要求適用」の順になる=同フレーム適用)。
@@ -101,6 +107,15 @@ namespace zen
 			play->SetPlayHandlers(
 				[&engineLoop] { engineLoop.EnterPlay(); },
 				[&engineLoop] { engineLoop.ExitPlay(); });
+			// 実行側 client(GameViewportClient)の Stop 要求(Escape)は policy(ここ)の pending 経路へ戻す
+			// (EngineLoop::ExitPlay を直接叩くと PlaySession の状態と食い違う)。
+			engineLoop.SetStopRequestHandler([play] { play->RequestStop(); });
+			// --play: 起動直後に実行モードへ入る(スタンドアロン `--level=... --play` でゲームとして起動)。
+			// 既定は編集モードのまま=camera.set/screenshot 等の自由カメラ運用を壊さない。
+			if (CommandLine::Get().HasOption(u8"play"))
+			{
+				play->RequestPlay();
+			}
 		}
 
 		while (!engineLoop.IsExitRequested())

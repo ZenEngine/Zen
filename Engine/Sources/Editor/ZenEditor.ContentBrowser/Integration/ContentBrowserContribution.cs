@@ -157,7 +157,7 @@ namespace ZenEditor.ContentBrowser.Integration
                 Title = "Reimport",
                 Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
-                Execute = ctx => AssetsOf(ctx)?.ReimportSelected(),
+                Execute = ctx => _ = AssetsOf(ctx)?.ReimportSelectedAsync(),
             });
             // 削除は「フォーカス/右クリックされたパネル」(ctx.Source)に対して動く。
             // アセットグリッド = アセット + フォルダ、フォルダツリー = フォルダ(中身ごと)。

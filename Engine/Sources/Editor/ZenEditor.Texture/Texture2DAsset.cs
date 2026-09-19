@@ -6,7 +6,7 @@ using ZenEditor.Core.Serialization;
 namespace ZenEditor.Core.Assets
 {
     // wire 型 ID を明示して C++ ランタイム(kTexture2DAssetTypeId)と一致させる。'TEX2'。
-    [AssetType(0x32584554u)]
+    [AssetType("Zen.Texture2D")]
     public partial class Texture2DAsset : TextureAsset
     {
         [Browsable(false)]
@@ -30,11 +30,15 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            byte[] rgba = pixels.Load();
-            if (rgba.Length < SourceData.Width * SourceData.Height * 4)
+            // ソースは元の深度/チャンネル数のまま格納されている。サムネイルは表示用なので RGBA8 へ畳む。
+            byte[] source = pixels.Load();
+            int bytesPerPixel = ZenEditor.Image.TextureSourceFormatInfo.BytesPerPixel(SourceData.Format);
+            if (source.Length < (long)SourceData.Width * SourceData.Height * bytesPerPixel)
             {
                 return null;
             }
+            byte[] rgba = ZenEditor.Image.ImageConvert.ToRgba8(
+                source, SourceData.Width, SourceData.Height, SourceData.Format);
             return ZenEditor.Image.Thumbnail.FromRgba(rgba, SourceData.Width, SourceData.Height);
         }
     }

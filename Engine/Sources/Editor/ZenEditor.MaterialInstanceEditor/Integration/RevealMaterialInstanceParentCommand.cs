@@ -18,7 +18,7 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
     public static class RevealMaterialInstanceParentCommand
     {
         public const string Id = "MaterialInstance.RevealParent";
-        private const uint MaterialInstanceTypeId = 0x4D415449u; // 'MATI'
+        private static readonly AssetTypeId MaterialInstanceTypeId = AssetTypeId.Hash("Zen.MaterialInstance"); // 'MATI'
 
         public static void Register(
             ICommandRegistry commands, IMenuService menus,
@@ -66,8 +66,8 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
     /// </summary>
     public sealed class MaterialInstanceParentResolver
     {
-        private const uint MaterialTypeId = 0x4D41544Cu;         // 'MATL'
-        private const uint MaterialInstanceTypeId = 0x4D415449u; // 'MATI'
+        private static readonly AssetTypeId MaterialTypeId = AssetTypeId.Hash("Zen.Material");         // 'MATL'
+        private static readonly AssetTypeId MaterialInstanceTypeId = AssetTypeId.Hash("Zen.MaterialInstance"); // 'MATI'
 
         private readonly IAssetManager _assets;
         private readonly IAssetRegistry _registry;

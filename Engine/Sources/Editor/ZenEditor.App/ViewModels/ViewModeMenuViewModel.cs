@@ -145,6 +145,19 @@ namespace ZenEditor.App.ViewModels
                 new ViewModeNode("Lit", 0),
                 new ViewModeNode("Unlit", 1),
                 new ViewModeNode("Wireframe", 6),
+                // ライティング内訳(通常描画のままライティングパスの入出力を差し替える。UE の
+                // Lighting Only / Detail Lighting / 直接・間接分離に相当する枡)。
+                new ViewModeNode("Lighting", new ViewModeNode[]
+                {
+                    // アルベドを中間グレーに潰し完全拡散で描く(光と影の分布だけが残る)。
+                    new ViewModeNode("Lighting Only", 30),
+                    // アルベドだけ潰し粗さ/金属度は保つ(法線マップのディテールを見る)。
+                    new ViewModeNode("Detail Lighting", 31),
+                    // 環境光/IBL/GI/SSR を落とす(直接光だけ)。
+                    new ViewModeNode("Direct Only", 32),
+                    // 直接光の全灯を落とす(間接光だけ。GI/プローブの調整用)。
+                    new ViewModeNode("Indirect Only", 33),
+                }),
                 new ViewModeNode("Albedo", 2),    // ViewMode.BaseColor
                 new ViewModeNode("Normal", 3),    // ViewMode.WorldNormal
                 new ViewModeNode("Roughness", 4),
@@ -152,6 +165,44 @@ namespace ZenEditor.App.ViewModels
                 new ViewModeNode("Depth", 7),
                 new ViewModeNode("SSAO", 8),
                 new ViewModeNode("SceneColorHDR", 9),
+                // バッファ/中間結果の内訳(G-Buffer の枡と各段の出力をそのまま見る)。
+                new ViewModeNode("Buffers", new ViewModeNode[]
+                {
+                    // G-Buffer0 alpha のシェーディングモデル(灰=既定 赤=肌 SSS 緑=植生)。
+                    new ViewModeNode("Shading Model", 21),
+                    // 深度から復元したワールド座標の 1m グリッド(スケール/原点ずれの確認)。
+                    new ViewModeNode("World Position", 22),
+                    // 速度バッファ(色相=向き・明度=大きさ)。TAA off でもこのモードなら生成する。
+                    new ViewModeNode("Velocity", 23),
+                    // SSR term 単独(合成前)。マゼンタ = r.SSR 0 か履歴未確定。
+                    new ViewModeNode("SSR", 27),
+                    // 積分済み froxel の inscatter。マゼンタ = フォグボリューム無し。
+                    new ViewModeNode("Volumetric Fog", 28),
+                    // 肌の拡散放射照度(Subsurface パスの入力)。マゼンタ = r.SSS 0。
+                    new ViewModeNode("SSS Diffuse", 29),
+                }),
+                // アセット/マテリアルの同定と負荷(要 r.VisBuffer 1。payload → インスタンス → スロット)。
+                new ViewModeNode("Assets", new ViewModeNode[]
+                {
+                    // マテリアル PS のコスト熱図(cook 済み DXIL 長。青灰 = 既定/組み込みで測れない)。
+                    new ViewModeNode("Shader Complexity", 37),
+                    // テクセル密度(緑 = 1:1・赤 = 解像度不足・青 = 過剰)。r.DebugView.TexelReference。
+                    new ViewModeNode("Texel Density", 36),
+                    // マテリアル同一性(paramOffset)のハッシュ色。共有できているかが見える。
+                    new ViewModeNode("Material ID", 34),
+                    // インスタンス同一性(pickingId)のハッシュ色。灰 = ピック対象外。
+                    new ViewModeNode("Object ID", 35),
+                }),
+                // 数値の健全性と負荷(見た目ではなく「壊れていないか/重くないか」を見る枡)。
+                new ViewModeNode("Diagnostics", new ViewModeNode[]
+                {
+                    // クラスタあたりのローカルライト件数(青→黄→赤。上限飽和が見える)。
+                    new ViewModeNode("Light Complexity", 24),
+                    // 露出後輝度の false color(緑 = 中間グレー・白 = クリップ)。
+                    new ViewModeNode("Luminance (EV)", 25),
+                    // SceneColor の NaN=マゼンタ / Inf=黄 / 負値=シアン。
+                    new ViewModeNode("NaN / Inf Check", 26),
+                }),
                 new ViewModeNode("MPH", new ViewModeNode[]
                 {
                     // 緑=VisBuffer/メッシュレット 赤=レガシー(=高速経路から落ちた物)暗=背景。

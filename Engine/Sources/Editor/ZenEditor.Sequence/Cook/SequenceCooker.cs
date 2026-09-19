@@ -165,7 +165,7 @@ namespace ZenEditor.Sequence.Cook
                 uint curveStart = (uint)w.Curves.Count;
                 bool step = SequencePropertyTrack.IsStepOnly(t.Kind);
                 foreach (SequenceCurve c in t.Channels) { AppendCurve(w, c, step); }
-                uint typeId = Fnv1a(t.ComponentType), fieldId = Fnv1a(t.Field);
+                uint typeId = Fnv1a(t.ComponentType), fieldId = Fnv1a(t.Field); // コンポーネント型/フィールド ID(アセット型 ID ではない)
                 w.PropertyTracks.Add(new SequenceProductPropertyTrackData
                 {
                     Slot = slot,

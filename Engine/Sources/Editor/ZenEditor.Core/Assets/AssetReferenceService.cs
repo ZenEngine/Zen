@@ -60,7 +60,7 @@ namespace ZenEditor.Core.Assets
             var referencers = new Dictionary<AssetId, List<AssetId>>();
             foreach (AssetIndexService.Entry entry in entries)
             {
-                records[entry.Id] = new AssetRecord(entry.Path, entry.Id, entry.TypeId);
+                records[entry.Id] = new AssetRecord(entry.Path, entry.Id, new AssetTypeId(entry.TypeId));
                 if (entry.Links.Count > 0)
                 {
                     dependencies[entry.Id] = entry.Links.ToArray();

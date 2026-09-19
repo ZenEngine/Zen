@@ -4,7 +4,7 @@
 #include <cstddef> // offsetof(product レイアウト検証)
 #include <ZnTerrainCook/TerrainProduct.h>
 
-static_assert(sizeof(::zen::TerrainNodeRecord) == 32, "product layout drift: TerrainNodeRecord");
+static_assert(sizeof(::zen::TerrainNodeRecord) == 88, "product layout drift: TerrainNodeRecord");
 static_assert(alignof(::zen::TerrainNodeRecord) == 4, "product layout drift: TerrainNodeRecord");
 static_assert(offsetof(::zen::TerrainNodeRecord, lod) == 0, "product layout drift: TerrainNodeRecord.lod");
 static_assert(offsetof(::zen::TerrainNodeRecord, gridX) == 4, "product layout drift: TerrainNodeRecord.gridX");
@@ -14,6 +14,20 @@ static_assert(offsetof(::zen::TerrainNodeRecord, maxHeight) == 16, "product layo
 static_assert(offsetof(::zen::TerrainNodeRecord, heightChunk) == 20, "product layout drift: TerrainNodeRecord.heightChunk");
 static_assert(offsetof(::zen::TerrainNodeRecord, materialChunk) == 24, "product layout drift: TerrainNodeRecord.materialChunk");
 static_assert(offsetof(::zen::TerrainNodeRecord, childBase) == 28, "product layout drift: TerrainNodeRecord.childBase");
+static_assert(offsetof(::zen::TerrainNodeRecord, slopeChunk) == 32, "product layout drift: TerrainNodeRecord.slopeChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, curvatureChunk) == 36, "product layout drift: TerrainNodeRecord.curvatureChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, flowChunk) == 40, "product layout drift: TerrainNodeRecord.flowChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, occlusionChunk) == 44, "product layout drift: TerrainNodeRecord.occlusionChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, distanceWaterChunk) == 48, "product layout drift: TerrainNodeRecord.distanceWaterChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, distanceRoadChunk) == 52, "product layout drift: TerrainNodeRecord.distanceRoadChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, distanceObjectChunk) == 56, "product layout drift: TerrainNodeRecord.distanceObjectChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, occupancyChunk) == 60, "product layout drift: TerrainNodeRecord.occupancyChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, paint0Chunk) == 64, "product layout drift: TerrainNodeRecord.paint0Chunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, paint1Chunk) == 68, "product layout drift: TerrainNodeRecord.paint1Chunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, paint2Chunk) == 72, "product layout drift: TerrainNodeRecord.paint2Chunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, paint3Chunk) == 76, "product layout drift: TerrainNodeRecord.paint3Chunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, biomeIdChunk) == 80, "product layout drift: TerrainNodeRecord.biomeIdChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, biomeWeightChunk) == 84, "product layout drift: TerrainNodeRecord.biomeWeightChunk");
 
 static_assert(sizeof(::zen::TerrainLayerRecord) == 80, "product layout drift: TerrainLayerRecord");
 static_assert(alignof(::zen::TerrainLayerRecord) == 8, "product layout drift: TerrainLayerRecord");

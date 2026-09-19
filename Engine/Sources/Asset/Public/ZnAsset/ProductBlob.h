@@ -131,6 +131,8 @@ namespace zen
 	/**
 	* product 型のレイアウト契約(HeaderTool が `<Module>.products.generated.h` に特殊化を生成する)。
 	* kVersion = レイアウトハッシュ(フィールド名/型/オフセットから決定的に導出。C# ProductWriter と一致)。
+	* ProductSpan<T> の要素が product struct なら要素の kVersion も畳む(2026-09-15): root の版だけを照合する
+	* Open が、ネスト record のフィールド追加(stride 変更)を必ず検出する。
 	*/
 	template<class T>
 	struct ProductTraits; // 特殊化のみ(未生成の型を Open しようとするとコンパイルエラー)

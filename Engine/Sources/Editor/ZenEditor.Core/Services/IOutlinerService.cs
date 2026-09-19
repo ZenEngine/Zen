@@ -78,14 +78,18 @@ namespace ZenEditor.Core.Services
 
         public void DeleteEntities(IReadOnlyList<Entity> entities)
         {
-            if (_scene.ActiveDocument is not { } doc)
+            if (_scene.ActiveDocument is not { } doc || entities.Count == 0)
             {
                 return;
             }
+            // 「1 操作 = 1 Undo」。1 件ずつ ApplyLocalChange すると選択数ぶんの履歴が積まれ、
+            // Ctrl+Z を 1 回押しても最後の 1 件しか戻らない(=削除が取り消せないように見える)。
+            var changes = new List<ISceneChange>(entities.Count);
             foreach (Entity entity in entities)
             {
-                doc.ApplyLocalChange(new DeleteEntity(entity.Id));
+                changes.Add(new DeleteEntity(entity.Id));
             }
+            doc.ApplyLocalChanges(changes, entities.Count > 1 ? $"Delete {entities.Count} Entities" : "Delete Entity");
         }
 
         public void Rename(Entity entity, string newName) =>

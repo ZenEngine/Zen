@@ -1,6 +1,6 @@
 #pragma once
 #include "EntityComponent.h"
-#include "EntityId.h"
+#include "EntityHandle.h"
 #include <ZnEngine/EngineApi.h>
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/Reflection/Cast.h>       // FindComponentByType<T>(多相 Cast 検索)用
@@ -37,7 +37,7 @@ namespace zen
 
 		// 自分の安定 ID(World が CreateEntity 時に焼き込む。単体構築時は無効)。
 		// カメラ解決や world transform 合成など、走査中に id が要るシステム用の読み取り口。
-		[[nodiscard]] EntityId GetId() const noexcept { return _id; }
+		[[nodiscard]] EntityHandle GetId() const noexcept { return _id; }
 
 		// ----- 可視性(Docs/Design/EntityVisibility.md)-----
 		// 2 つの入力と 1 つの導出値。**setter は World にだけある**(階層導出と変更通知が World の責務。SetParent と同じ規約):
@@ -51,8 +51,8 @@ namespace zen
 		[[nodiscard]] bool IsVisibleInHierarchy() const noexcept { return (_flags & kFlagVisibleInHierarchy) != 0; }
 
 		// ----- エンティティ階層(transform 親子)。張り替えは World::SetParent / Reparent -----
-		[[nodiscard]] EntityId GetParent() const noexcept { return _parent; }
-		[[nodiscard]] const std::vector<EntityId>& GetChildren() const noexcept { return _children; }
+		[[nodiscard]] EntityHandle GetParent() const noexcept { return _parent; }
+		[[nodiscard]] const std::vector<EntityHandle>& GetChildren() const noexcept { return _children; }
 
 		// ----- コンポーネント(フラット)-----
 		/**
@@ -114,11 +114,12 @@ namespace zen
 
 		std::string _name;
 		uint8_t _flags{ kFlagVisible | kFlagVisibleInHierarchy }; // 可視性(World が更新)。既定 = 表示
-		EntityId _parent{};                  // 既定(raw 0)= ルート(親なし)
-		std::vector<EntityId> _children{};
+		EntityHandle _parent{};                  // 既定(raw 0)= ルート(親なし)
+		std::vector<EntityHandle> _children{};
 		World* _world{ nullptr };            // 所属 World(CreateEntity で焼き込み。単体構築は null=通知なし)
-		EntityId _id{};                      // 自分の安定 ID(component 追加/削除の通知に使う)
+		EntityHandle _id{};                      // 自分の安定 ID(component 追加/削除の通知に使う)
 
-		InplaceVector<std::unique_ptr<EntityComponent>, 2> _components{}; // 所有(フラット)
+		// 所有(フラット)。inline 容量 4 = Transform + Mesh + Collider(+ RigidBody)までヒープ無し(Collision.md D8)。
+		InplaceVector<std::unique_ptr<EntityComponent>, 4> _components{};
 	};
 }

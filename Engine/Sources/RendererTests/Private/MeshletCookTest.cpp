@@ -267,6 +267,73 @@ TEST(MeshletCookTest, DagErrorIsMonotonicAndHasRoots)
 	EXPECT_TRUE(anyRoot) << "最粗(root=parentError FLT_MAX)クラスタが 1 個も無い";
 }
 
+TEST(MeshletCookTest, AssetFileStripRenderDataKeepsPhysicsAndPolicy)
+{
+	// Collision.md D2/D3: 凸包点列は物理 bulk(描画と独立)、strip 済み product は描画無し・物理あり。
+	RenderMeshData mesh{ MakeGridMesh(8, 8, 1.0f) };
+	BuildMeshlets(mesh);
+	mesh.collisionHulls = { CollisionHullRange{ 0, 4 }, CollisionHullRange{ 4, 5 } };
+	mesh.collisionHullPoints.resize(9);
+	for (size_t i = 0; i < mesh.collisionHullPoints.size(); ++i)
+	{
+		mesh.collisionHullPoints[i] = CollisionHullPoint{ float(i), float(i) * 2.0f, float(i) * 3.0f };
+	}
+	mesh.collisionFlags = kCollisionFlagUseComplexAsSimple;
+	BuildComplexCollision(mesh);
+	mesh.collisionDefault = static_cast<uint32_t>(CollisionDefaultPolicy::Simple);
+	const uint64_t hash{ ComputeCollisionHash(mesh) };
+	ASSERT_NE(hash, 0u);
+
+	const std::filesystem::path file{
+		std::filesystem::temp_directory_path() / L"ZenMeshletCookTest_strip.znasset" };
+	// 通常書き出し: 描画あり + 物理あり。ハッシュ/方針が往復する。
+	ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), mesh));
+	{
+		LoadedRenderMesh loaded{};
+		ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+		EXPECT_TRUE(loaded.view.hasRenderData);
+		EXPECT_TRUE(loaded.renderResident);
+		EXPECT_TRUE(loaded.physicsResident);
+		EXPECT_EQ(loaded.view.vertices.size(), mesh.vertices.size());
+		EXPECT_EQ(loaded.view.collisionHullPoints.size(), 9u);
+		EXPECT_EQ(loaded.view.collisionHash, hash);
+		EXPECT_EQ(loaded.view.collisionDefault, static_cast<uint32_t>(CollisionDefaultPolicy::Simple));
+		EXPECT_TRUE(loaded.view.hasHullPoints);
+		EXPECT_TRUE(loaded.view.hasComplexCollision);
+		// 物理 evict は描画 span に触れない / 描画 evict は物理 span に触れない。
+		loaded.EvictPhysicsBulk();
+		EXPECT_FALSE(loaded.physicsResident);
+		EXPECT_TRUE(loaded.view.collisionHullPoints.empty());
+		EXPECT_TRUE(loaded.view.complexPositions.empty());
+		EXPECT_EQ(loaded.view.collisionHulls.size(), 2u); // ハル表は payload
+		EXPECT_EQ(loaded.view.vertices.size(), mesh.vertices.size());
+		EXPECT_TRUE(loaded.view.hasHullPoints); // 「あった」ことは残る
+		loaded.EvictRenderBulk();
+		EXPECT_FALSE(loaded.renderResident);
+		EXPECT_TRUE(loaded.view.vertices.empty());
+	}
+	// strip 書き出し: 描画 bulk 無し。bounds/subMeshes/物理は残る。
+	ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), mesh,
+		MeshWriteOptions{ .stripRenderData = true }));
+	{
+		LoadedRenderMesh loaded{};
+		ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+		EXPECT_FALSE(loaded.view.hasRenderData);
+		EXPECT_FALSE(loaded.renderResident);
+		EXPECT_TRUE(loaded.physicsResident);
+		EXPECT_TRUE(loaded.view.vertices.empty());
+		EXPECT_TRUE(loaded.view.indices.empty());
+		EXPECT_TRUE(loaded.view.meshlets.empty());
+		EXPECT_TRUE(loaded.view.meshletLods.empty());
+		EXPECT_EQ(loaded.view.subMeshes.size(), mesh.subMeshes.size());
+		EXPECT_EQ(loaded.view.collisionHullPoints.size(), 9u);
+		EXPECT_EQ(loaded.view.complexIndices.size(), mesh.complexIndices.size());
+		EXPECT_EQ(loaded.view.collisionHash, hash); // strip は描画だけ = 物理ハッシュ不変
+		EXPECT_NEAR(loaded.view.boundsMax.GetX(), mesh.boundsMax.GetX(), 1e-6f);
+	}
+	std::filesystem::remove(file);
+}
+
 TEST(MeshletCookTest, AssetFileV3RoundTripsMeshletsAndCullInfo)
 {
 	RenderMeshData mesh{ MakeGridMesh(16, 16, /*amplitude*/ 2.0f) };

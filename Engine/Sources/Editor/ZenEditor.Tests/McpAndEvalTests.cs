@@ -149,8 +149,8 @@ namespace ZenEditor.Tests
         {
             public LevelAsset? ActiveScene => null;
             public EntityDocument? ActiveDocument => null;
-            public AssetId<LevelAsset> ActiveSceneId => default;
-            public Task<bool> OpenSceneAsync(AssetId<LevelAsset> scene, CancellationToken cancellationToken = default) => Task.FromResult(false);
+            public AssetId ActiveSceneId => default;
+            public Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default) => Task.FromResult(false);
             public event Action? ActiveSceneChanged { add { } remove { } }
             public event Action? SceneContentChanged { add { } remove { } }
             public event Action<SceneChangeBatch>? Edited { add { } remove { } }

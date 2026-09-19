@@ -47,7 +47,7 @@ namespace ZenEditor.Tests
             graph.Add(new TextureSampleNode
             {
                 ParameterId = _textureId, ParameterName = "Albedo",
-                Texture = (ZenEditor.Core.Assets.AssetId<Texture2DAsset>)new AssetId(1UL, 2UL),
+                Texture = (ZenEditor.Core.Assets.HardAssetId<Texture2DAsset>)new AssetId(1UL, 2UL),
             });
             graph.Output.BlendMode = blendMode;
             graph.Output.OpacityMaskClipValue = clipValue;

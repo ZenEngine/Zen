@@ -4,6 +4,7 @@ using System.Linq;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Prefab;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -94,7 +95,7 @@ namespace ZenEditor.Tests
             var level = new LevelAsset { Name = "L" };
             level.BindSchema(schema);
             var extension = new PrefabLevelExtension(source, factory);
-            var doc = new EntityDocument(level, new UndoService(), new[] { extension });
+            var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { extension });
             extension.Instantiate(doc, id, EntityId.None, 0);
 
             // インスタンス側で _y だけ上書きする。
@@ -138,7 +139,7 @@ namespace ZenEditor.Tests
             var level = new LevelAsset { Name = "L" };
             level.BindSchema(schema);
             var extension = new PrefabLevelExtension(source, factory);
-            var doc = new EntityDocument(level, new UndoService(), new[] { extension });
+            var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { extension });
             extension.Instantiate(doc, id, EntityId.None, 0);
             Assert.Empty(DerivedRoot(level).Children);
 

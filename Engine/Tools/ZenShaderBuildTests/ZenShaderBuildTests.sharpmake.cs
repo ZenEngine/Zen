@@ -5,6 +5,9 @@ namespace Zen
     [Sharpmake.Generate]
     public class ZenShaderBuildTestsProject : CommonProject
     {
+        // Core(zen::Memory / ModuleManager)をリンクしないので ZEN_IMPLEMENT_* の規約から外す。
+        protected override bool ImplementsZenModule => false;
+
         public ZenShaderBuildTestsProject()
         {
             AddTargets(CommonTarget.GetWin64HostToolTargets());

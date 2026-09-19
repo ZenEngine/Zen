@@ -18,8 +18,8 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
     {
         public const string Id = "MaterialInstance.CreateFromMaterial";
 
-        private const uint MaterialTypeId = 0x4D41544Cu;         // 'MATL'
-        private const uint MaterialInstanceTypeId = 0x4D415449u; // 'MATI'
+        private static readonly AssetTypeId MaterialTypeId = AssetTypeId.Hash("Zen.Material");         // 'MATL'
+        private static readonly AssetTypeId MaterialInstanceTypeId = AssetTypeId.Hash("Zen.MaterialInstance"); // 'MATI'
 
         public static void Register(ICommandRegistry commands, IMenuService menus, IAssetTools tools)
         {

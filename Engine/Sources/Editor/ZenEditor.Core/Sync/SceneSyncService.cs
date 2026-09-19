@@ -31,14 +31,18 @@ namespace ZenEditor.Core.Sync
         private bool _applyingRemote;
 
         // ===== 非同期 asset path 解決(cook-on-resolve を UI スレッドから外す)=====
-        // resolver の解決は material の Slang コンパイル / texture の BC7 など秒単位かかり得る。
-        // resolveContext(UI の SynchronizationContext)が与えられたら、解決はバックグラウンドの
-        // 単一チェーンで直列に行い(並列 cook の抑制 + resolver 内キャッシュのスレッド安全)、
+        // resolver の解決は material の Slang コンパイル / texture の BC 圧縮など秒単位かかり得る。
+        // resolveContext(UI の SynchronizationContext)が与えられたら、解決はバックグラウンドで
+        // **論理コア数を上限に並列**に行い(要求同士の並列 + 1 要求内の依存の波並列)、
         // 送信と dedupe 更新だけを UI スレッドへ戻す。null なら従来どおり同期(テスト/ヘッドレス)。
+        // resolver(AssetPathResolver)は同一 id を自前で直列化し、異なる id の同時 cook を許す契約。
+        // deps-first の順序は「並列で依存グラフを発見 → 単一スレッドで post-order に並べる」で保証する
+        // (並列に拾った順を直接送ると、共有依存が親より後に並び得る)。
         private readonly SynchronizationContext? _resolveContext;
         private readonly IProgressService? _progress;              // cook 進捗(null=テスト/ヘッドレス)
         private readonly HashSet<AssetId> _pendingAssetPaths = new(); // 解決中(二重投入防止。UI スレッドのみ触る)
-        private Task _resolveChain = Task.CompletedTask;
+        private static readonly int s_resolveParallelism = Math.Max(1, Environment.ProcessorCount);
+        private readonly SemaphoreSlim _resolveSlots = new(s_resolveParallelism, s_resolveParallelism);
         private bool _disposed;
 
         // cook(Slang コンパイル/BC 圧縮)の進捗集計。UI スレッド(resolveContext)のみ触る。
@@ -142,6 +146,7 @@ namespace ZenEditor.Core.Sync
                 _bridge.Send(new SetEntityVisibilityMsg(NextStamp(ChangeOrigin.Editor), entity.Id, entity.Visible, true));
             }
             SendComponents(entity);
+            _bridge.Send(new EntityReadyMsg(NextStamp(ChangeOrigin.Editor), entity.Id)); // 完成 = 結線点(cooked と同じ契約)
             foreach (Entity child in entity.Children)
             {
                 SendSpawnRecursive(document, child, entity.Id);
@@ -280,15 +285,23 @@ namespace ZenEditor.Core.Sync
                 return;
             }
 
-            // 非同期経路: cook-on-resolve を UI から外す。依存もバックグラウンドで再帰的に解決し切ってから、
-            // post-order(依存→自分)の一括リストを UI スレッドで順に送る。
+            // 非同期経路: cook-on-resolve を UI から外す。依存もバックグラウンドで解決し切ってから、
+            // post-order(依存→自分)の一括リストを UI スレッドで順に送る。要求同士は論理コア数を上限に並列。
             _pendingAssetPaths.Add(id);
             ReportCookQueued(); // ステータスバー: 「Cooking assets (done/total)」を進める
             ISyncAssetPathResolver resolver = _assetPaths;
-            _resolveChain = _resolveChain.ContinueWith(_ =>
+            _ = Task.Run(async () =>
             {
-                var ordered = new List<(AssetId Id, string Path)>();
-                ResolveDepsFirst(resolver, id, new HashSet<AssetId>(), ordered);
+                await _resolveSlots.WaitAsync().ConfigureAwait(false);
+                List<(AssetId Id, string Path)> ordered;
+                try
+                {
+                    ordered = ResolveDepsFirst(resolver, id);
+                }
+                finally
+                {
+                    _resolveSlots.Release();
+                }
                 _resolveContext.Post(state =>
                 {
                     _pendingAssetPaths.Remove(id);
@@ -305,7 +318,7 @@ namespace ZenEditor.Core.Sync
                         }
                     }
                 }, null);
-            }, TaskScheduler.Default);
+            });
         }
 
         // cook キューへ 1 件積まれた(UI スレッド)。実行数(total)を進め、初回はハンドルを開く。
@@ -342,36 +355,73 @@ namespace ZenEditor.Core.Sync
         }
 
         /// <summary>
-        /// バックグラウンドで依存グラフを post-order(依存が先・自分が最後)に解決して展開する。
-        /// visited が循環を止める。解決失敗は黙って除外(dedupe を汚さない=後で再試行できる)。
+        /// バックグラウンドで依存グラフを解決し、post-order(依存が先・自分が最後)に展開して返す。
+        /// 解決は**波ごとに並列**(同じ深さの依存 = 互いに独立。テクスチャ群が同時に cook される)。
+        /// 順序付けは発見したグラフを単一スレッドで DFS して作る = 並列の完了順に依存しない。
+        /// 解決失敗は黙って除外(dedupe を汚さない=後で再試行できる)。循環は visited が止める。
         /// </summary>
-        private static void ResolveDepsFirst(ISyncAssetPathResolver resolver, AssetId id,
-            HashSet<AssetId> visited, List<(AssetId Id, string Path)> ordered)
+        internal static List<(AssetId Id, string Path)> ResolveDepsFirst(ISyncAssetPathResolver resolver, AssetId root)
         {
-            if (!visited.Add(id))
+            // 1) 発見: 波ごとに TryResolve を並列実行し、(id → path, deps) を集める。
+            var resolved = new System.Collections.Concurrent.ConcurrentDictionary<AssetId, (string Path, IReadOnlyList<AssetId> Deps)>();
+            var visited = new HashSet<AssetId> { root };
+            var wave = new List<AssetId> { root };
+            var options = new ParallelOptions { MaxDegreeOfParallelism = s_resolveParallelism };
+            while (wave.Count > 0)
             {
-                return;
+                Parallel.ForEach(wave, options, id =>
+                {
+                    string absolutePath = string.Empty;
+                    IReadOnlyList<AssetId> dependencies = Array.Empty<AssetId>();
+                    bool success;
+                    try
+                    {
+                        success = resolver.TryResolve(id, out absolutePath, out dependencies);
+                    }
+                    catch (Exception)
+                    {
+                        success = false; // cook 失敗は未解決扱い
+                    }
+                    if (success)
+                    {
+                        resolved[id] = (absolutePath, dependencies);
+                    }
+                });
+                var next = new List<AssetId>();
+                foreach (AssetId id in wave)
+                {
+                    if (!resolved.TryGetValue(id, out var entry))
+                    {
+                        continue;
+                    }
+                    foreach (AssetId dependency in entry.Deps)
+                    {
+                        if (visited.Add(dependency))
+                        {
+                            next.Add(dependency);
+                        }
+                    }
+                }
+                wave = next;
             }
-            bool success;
-            string absolutePath = string.Empty;
-            IReadOnlyList<AssetId> dependencies = Array.Empty<AssetId>();
-            try
+
+            // 2) 順序付け: 発見グラフを DFS して post-order(依存 → 自分)。未解決ノードは葉として飛ばす。
+            var ordered = new List<(AssetId Id, string Path)>(resolved.Count);
+            var emitted = new HashSet<AssetId>();
+            void Emit(AssetId id)
             {
-                success = resolver.TryResolve(id, out absolutePath, out dependencies);
+                if (!emitted.Add(id) || !resolved.TryGetValue(id, out var entry))
+                {
+                    return;
+                }
+                foreach (AssetId dependency in entry.Deps)
+                {
+                    Emit(dependency);
+                }
+                ordered.Add((id, entry.Path));
             }
-            catch (Exception)
-            {
-                success = false; // cook 失敗は未解決扱い
-            }
-            if (!success)
-            {
-                return;
-            }
-            foreach (AssetId dependency in dependencies)
-            {
-                ResolveDepsFirst(resolver, dependency, visited, ordered);
-            }
-            ordered.Add((id, absolutePath));
+            Emit(root);
+            return ordered;
         }
 
         // ===== ローカル編集 → 差分送信 =====
@@ -401,6 +451,7 @@ namespace ZenEditor.Core.Sync
                 if (entityAppears)
                 {
                     SendComponents(document.GetEntity(change.Entity));
+                    _bridge.Send(new EntityReadyMsg(NextStamp(ChangeOrigin.Editor), change.Entity));
                 }
                 else if (change is AddComponentChange add)
                 {

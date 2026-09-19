@@ -36,7 +36,7 @@ namespace ZenEditor.UITests
         public void SelectingTexture_RequestsThumbnailForThatAssetId()
         {
             AssetId texId = AssetId.New();
-            var node = new TextureSampleNode { Texture = new AssetId<Texture2DAsset>(texId) };
+            var node = new TextureSampleNode { Texture = new HardAssetId<Texture2DAsset>(texId) };
             var fake = new FakeThumbnails();
 
             _ = new TextureSampleNodeViewModel(node, fake);
@@ -45,7 +45,7 @@ namespace ZenEditor.UITests
 
             // Texture を差し替えると再問い合わせ(INPC 経由)。
             AssetId next = AssetId.New();
-            node.Texture = new AssetId<Texture2DAsset>(next);
+            node.Texture = new HardAssetId<Texture2DAsset>(next);
             Assert.Equal(next, fake.Requested);
             Assert.Equal(2, fake.Calls);
         }

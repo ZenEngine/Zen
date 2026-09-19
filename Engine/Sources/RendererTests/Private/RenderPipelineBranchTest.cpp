@@ -43,6 +43,7 @@ namespace zen::test
 			uint64_t id{ 1 };
 			ViewMode mode{ ViewMode::Lit };
 			float renderScale{ 1.0f }; // 内部解像度 / 出力解像度(1 未満 = Output のフォールバックアップスケール + 深度リサンプルを通る)
+			ShowFlags showFlags{ ShowFlags::All }; // 描画機能の per-view ショーフラグ
 		};
 	}
 
@@ -105,6 +106,50 @@ namespace zen::test
 				{ { 1, ViewMode::Lit, 0.5f } },                                // 内部解像度 1/2(アップスケーラ不在 = フォールバック)
 				{ { 1, ViewMode::Lit, 0.5f }, { 2, ViewMode::Lit, 1.0f } },   // 同一フレームで比率の違う 2 viewport
 				{ { 1, ViewMode::Lit, 0.75f } },                               // 非整数比 + 履歴のリサイズ
+				// シェーディング内訳ビュー(ViewMode 21-29)。各モードが宣言した入力しか触らないこと・
+				// 中間結果が不在(r.SSR 0 / フォグ無し等)でも宣言違反も検証レイヤのエラーも出ないことを見る。
+				{ { 1, ViewMode::ShadingModel } },
+				{ { 1, ViewMode::WorldPosition } },
+				{ { 1, ViewMode::Velocity } },      // r.AA 0 でも Velocity ビューは velocity 生成を要求する
+				{ { 1, ViewMode::LightComplexity } },
+				{ { 1, ViewMode::Luminance } },
+				{ { 1, ViewMode::NumericCheck } },
+				{ { 1, ViewMode::Ssr } },
+				{ { 1, ViewMode::VolumetricFog } },
+				{ { 1, ViewMode::SssDiffuse } },
+				// ライティング内訳(30-33)。**DebugView 分岐ではなく Main**(通常描画のままライティング
+				// PS の入出力が変わる)。露出/トーンマップ以降も通る経路なので Lit と同じ構成で回す。
+				{ { 1, ViewMode::LightingOnly } },
+				{ { 1, ViewMode::DetailLighting } },
+				{ { 1, ViewMode::DirectOnly } },
+				{ { 1, ViewMode::IndirectOnly } },
+				// アセット同定(34-37)。VisBuffer payload → スロットテーブル → バケット情報の経路。
+				// TexelDensity はマテリアルパラメータバッファも読む(MaterialSystem の順序契約)。
+				{ { 1, ViewMode::MaterialId } },
+				{ { 1, ViewMode::ObjectId } },
+				{ { 1, ViewMode::TexelDensity } },
+				{ { 1, ViewMode::ShaderComplexity } },
+				// 同一フレームで「ライティング内訳(Main)」と「アセット同定(DebugView)」を混ぜる
+				// = 分岐の混在で PrepareScene が 1 回のままであることも見る。
+				{ { 1, ViewMode::LightingOnly }, { 2, ViewMode::ShaderComplexity } },
+				// ---- per-view ショーフラグ(RenderViewSettings.showFlags)----
+				// 全部 OFF: ポストもライティング機能も積まれず、Output だけで絵が出ること。
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::None } },
+				// 親だけ OFF: 子(Bloom/DOF/モーションブラー)がビットとして立っていても積まれない。
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::All & ~ShowFlags::PostProcessing } },
+				// AA だけ OFF: TAA もジッタも止まる(ResolveTemporalViewSetup の早期 return 経路)。
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::All & ~ShowFlags::AntiAliasing } },
+				// ライティング機能を個別に OFF。
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::All & ~ShowFlags::Ssao } },
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::All & ~ShowFlags::Ssr } },
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::All & ~ShowFlags::VolumetricFog } },
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::All & ~ShowFlags::VolumetricClouds } },
+				// **同一フレームで別々のフラグ**(これが per-view 化の目的: 4 分割の並置比較)。
+				// 片方だけ AA を切る = ジッタの有無が viewport 単位で分かれることも通る。
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::All },
+				  { 2, ViewMode::Lit, 1.0f, ShowFlags::None } },
+				{ { 1, ViewMode::Lit, 1.0f, ShowFlags::All & ~ShowFlags::AntiAliasing },
+				  { 2, ViewMode::Lit, 1.0f, ShowFlags::All } },
 			};
 			std::atomic<uint32_t> outputSizeMismatches{ 0 };
 			std::vector<uint32_t> violationsPerFrame{};
@@ -132,6 +177,7 @@ namespace zen::test
 					RenderViewSettings viewSettings{};
 					viewSettings.showGrid = false;
 					viewSettings.viewMode = spec.mode;
+					viewSettings.showFlags = spec.showFlags;
 					view.SetSettings(viewSettings);
 					view.SetFrameIndex(frameIndex + spec.id * 100); // viewport ローカルのカウンタ(scene 準備の境界には使われないこと)
 

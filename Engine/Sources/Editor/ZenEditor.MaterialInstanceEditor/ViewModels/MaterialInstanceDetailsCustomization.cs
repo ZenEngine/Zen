@@ -23,8 +23,8 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
     /// </summary>
     internal sealed class MaterialInstanceDetailsCustomization : IDetailCustomization
     {
-        private const uint MaterialTypeId = 0x4D41544Cu;         // 'MATL'
-        private const uint MaterialInstanceTypeId = 0x4D415449u; // 'MATI'
+        private static readonly AssetTypeId MaterialTypeId = AssetTypeId.Hash("Zen.Material");         // 'MATL'
+        private static readonly AssetTypeId MaterialInstanceTypeId = AssetTypeId.Hash("Zen.MaterialInstance"); // 'MATI'
 
         private readonly IAssetRegistry _registry;
         private readonly IAssetTypeRegistry? _types;
@@ -53,7 +53,7 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
 
         /// <summary>テクスチャピッカー候補の絞り込み(Texture2D のみ)。</summary>
         internal static readonly Func<AssetRecord, bool> TextureFilter =
-            record => record.TypeId == AssetTypeKey.Of(typeof(Texture2DAsset));
+            record => record.TypeId == AssetTypeId.Of(typeof(Texture2DAsset));
 
         public void CustomizeDetails(IDetailLayoutBuilder builder)
         {

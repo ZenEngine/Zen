@@ -5,6 +5,7 @@ using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Core.Sync;
 
 namespace ZenEditor.Tests
@@ -31,7 +32,7 @@ namespace ZenEditor.Tests
             var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
             var sessions = new AssetSessionRegistry();
             var assets = new AssetManager(new AssetSerializer(new AssetTypeRegistry()), db, mount, db, sessions);
-            return new(assets, new UndoService(), sessions);
+            return new(assets, new UndoRedoHistory(), sessions);
         }
 
         [Fact]
@@ -105,11 +106,11 @@ namespace ZenEditor.Tests
             var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
             var sessions = new AssetSessionRegistry();
             var assets = new AssetManager(new AssetSerializer(new AssetTypeRegistry()), db, mount, db, sessions);
-            var svc = new SceneService(assets, new UndoService(), sessions);
+            var svc = new SceneService(assets, new UndoRedoHistory(), sessions);
 
             AssetId id = AssetId.New();
             assets.Register(id, new LevelAsset { Name = "L" }); // キャッシュ登録 → open はキャッシュヒット
-            Assert.True(await svc.OpenSceneAsync((AssetId<LevelAsset>)id));
+            Assert.True(await svc.OpenSceneAsync(id));
 
             AssetDirtyChanged? evt = null;
             assets.DirtyChanged += e => evt = e;
@@ -142,7 +143,10 @@ namespace ZenEditor.Tests
             EntityId id = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
 
-            var spawn = Assert.IsType<SpawnEntity>(bridge.Sent[^1]);
+            // Spawn(+コンポーネント)の後に完成通知(EntityReady)が続く=ランタイムの結線点。
+            var ready = Assert.IsType<EntityReadyMsg>(bridge.Sent[^1]);
+            Assert.Equal(id, ready.Id);
+            var spawn = Assert.IsType<SpawnEntity>(bridge.Sent[^2]);
             Assert.Equal(id, spawn.Id);
             Assert.Equal("A", spawn.Name);
         }
@@ -155,7 +159,7 @@ namespace ZenEditor.Tests
             svc.ActiveSceneChanged += () => raised = true;
 
             // 未知の id → registry が解決失敗 → 無効ハンドル → false。状態は変わらずイベントも出ない。
-            bool ok = await svc.OpenSceneAsync((AssetId<LevelAsset>)AssetId.New());
+            bool ok = await svc.OpenSceneAsync(AssetId.New());
 
             Assert.False(ok);
             Assert.Null(svc.ActiveScene);

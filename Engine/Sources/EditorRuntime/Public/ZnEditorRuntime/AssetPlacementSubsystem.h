@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
 #include <ZnEditorRuntime/EditorSubsystem.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnEngine/ViewportContext.h> // ViewportContextRegistry / ViewportId
 #include <ZnCore/Misc/Guid.h>
@@ -42,7 +42,7 @@ namespace zen
 		void Deinitialize() override;
 
 	private:
-		void BeginPreview(const Guid& assetGuid, uint32_t assetType);
+		void BeginPreview(const Guid& assetGuid, AssetTypeId assetType);
 		void EndPreview();
 		void UpdatePreview();                    // PreRender: レイ交点計算 → ゴースト追従 → エディタへ交点送信
 		void UpdatePrefabResolve(); // Prefab: ResPrefab ロード → spawn → 参照メッシュ解決の反映(マークのみ)
@@ -61,9 +61,9 @@ namespace zen
 		bool _prefabSpawned{ false };           // Prefab: ResPrefab ロード完了 → ゴースト配下へ実体化済み
 		float _u{ 0.5f };
 		float _v{ 0.5f };
-		uint32_t _assetType{ 0 };
+		AssetTypeId _assetType{};
 		Guid _assetGuid{};
 		std::vector<Guid> _prefabMeshGuids{};   // spawn 時に収集した参照メッシュ(解決待ちポーリング用)
-		EntityId _ghost{};
+		EntityHandle _ghost{};
 	};
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using ZenEditor.Core.Services;
 using ZenEditor.Reflection.Entities;
+using ZenEditor.UndoRedo;
 
 namespace ZenEditor.Core.Assets
 {
@@ -23,7 +24,7 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public sealed class EntityDocument
     {
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         // 編集セッション(id + asset + 未保存状態)は汎用の AssetSession を合成して持つ。
         // EntityDocument はその上にツリー編集(索引・変更コマンド)を足す。
         private readonly AssetSession<EntityAsset> _session;
@@ -55,7 +56,7 @@ namespace ZenEditor.Core.Assets
             remove => _session.DirtyChanged -= value;
         }
 
-        public EntityDocument(EntityAsset asset, IUndoService undo,
+        public EntityDocument(EntityAsset asset, IUndoRedo undo,
             IEnumerable<IEntityDocumentExtension>? extensions = null)
         {
             if (asset == null)
@@ -169,7 +170,7 @@ namespace ZenEditor.Core.Assets
                 throw new ArgumentNullException(nameof(change));
             }
 
-            // Undo/Redo 適用中は二重記録しない(IUndoService の redo/undo Action から呼ばれる経路)。
+            // 旧 callback からの復元は二重記録しない。
             if (_undo.IsRestoring)
             {
                 change.Apply(this);
@@ -177,14 +178,7 @@ namespace ZenEditor.Core.Assets
                 return;
             }
 
-            change.Apply(this);
-            _undo.Push(
-                change.Label,
-                // Undo は逆適用(inverted=true)。SceneSync が送信方向を反転して復元させる(Detach 再送を防ぐ)。
-                undo: () => { change.Invert(this); RaiseChanged(change, inverted: true); },
-                redo: () => { change.Apply(this); RaiseChanged(change); });
-            _session.MarkDirty();
-            RaiseChanged(change);
+            _undo.Execute(new SceneUndoChange(this, Array.AsReadOnly(new[] { change }), change.Label));
         }
 
         /// <summary>
@@ -211,14 +205,6 @@ namespace ZenEditor.Core.Assets
                 }
             }
 
-            void InvertAll()
-            {
-                for (int i = changes.Count - 1; i >= 0; i--)
-                {
-                    changes[i].Invert(this);
-                }
-            }
-
             if (_undo.IsRestoring)
             {
                 ApplyAll();
@@ -226,13 +212,49 @@ namespace ZenEditor.Core.Assets
                 return;
             }
 
-            ApplyAll();
-            _undo.Push(
-                label ?? changes[0].Label,
-                undo: () => { InvertAll(); RaiseChanged(changes, inverted: true); },
-                redo: () => { ApplyAll(); RaiseChanged(changes); });
-            _session.MarkDirty();
-            RaiseChanged(changes);
+            // 呼び出し元のリストの再利用で履歴が書き換わらないよう固定する。
+            _undo.Execute(new SceneUndoChange(this, Array.AsReadOnly(changes.ToArray()), label ?? changes[0].Label));
+        }
+
+        // モデルへの適用と通知を分離する。通知は履歴の記録/カーソルの更新後に呼ばれるので、
+        // Outliner や SceneSync の例外を「モデルの復元失敗」として扱わない。
+        private sealed class SceneUndoChange(
+            EntityDocument document, IReadOnlyList<ISceneChange> changes, string label)
+            : IUndoChange, IUndoChangeNotification
+        {
+            public string Label => label;
+            public bool AffectsContent => true;
+
+            public void Redo()
+            {
+                foreach (ISceneChange change in changes)
+                {
+                    change.Apply(document);
+                }
+            }
+
+            public void Undo()
+            {
+                for (int i = changes.Count - 1; i >= 0; i--)
+                {
+                    changes[i].Invert(document);
+                }
+            }
+
+            public void NotifyApplied(UndoOrigin origin)
+            {
+                // AssetSession の既存 dirty 契約は保守的なフラグ。保存後の Undo/Redo でも立てる。
+                // 共有履歴全体の IsDirty を使うと、別アセットの編集までこの document に混ざる。
+                List<Exception>? failures = null;
+                try { document._session.MarkDirty(); }
+                catch (Exception exception) { (failures ??= new()).Add(exception); }
+                try { document.RaiseChanged(changes, origin is UndoOrigin.Undo or UndoOrigin.Rollback); }
+                catch (Exception exception) { (failures ??= new()).Add(exception); }
+                if (failures != null)
+                {
+                    throw new AggregateException("Scene change observers failed.", failures);
+                }
+            }
         }
 
         /// <summary>
@@ -282,19 +304,36 @@ namespace ZenEditor.Core.Assets
                 change.Apply(this);
             }
             Revision++;
-            Changed?.Invoke(new SceneChangeBatch(changes, Inverted: false, FromRemote: false, FromDerived: true));
+            PublishChanged(new SceneChangeBatch(changes, Inverted: false, FromRemote: false, FromDerived: true));
         }
 
         private void RaiseChanged(ISceneChange change, bool inverted = false, bool fromRemote = false)
         {
             Revision++;
-            Changed?.Invoke(new SceneChangeBatch(new[] { change }, inverted, fromRemote));
+            PublishChanged(new SceneChangeBatch(new[] { change }, inverted, fromRemote));
         }
 
         private void RaiseChanged(IReadOnlyList<ISceneChange> changes, bool inverted = false)
         {
             Revision++;
-            Changed?.Invoke(new SceneChangeBatch(changes, inverted));
+            PublishChanged(new SceneChangeBatch(changes, inverted));
+        }
+
+        private void PublishChanged(SceneChangeBatch batch)
+        {
+            List<Exception>? failures = null;
+            if (Changed != null)
+            {
+                foreach (Action<SceneChangeBatch> observer in Changed.GetInvocationList())
+                {
+                    try { observer(batch); }
+                    catch (Exception exception) { (failures ??= new()).Add(exception); }
+                }
+            }
+            if (failures != null)
+            {
+                throw new AggregateException("Scene change observers failed.", failures);
+            }
         }
 
         // ===== 変更コマンドが使う構造プリミティブ(索引と LevelAsset を atomically に更新) =====

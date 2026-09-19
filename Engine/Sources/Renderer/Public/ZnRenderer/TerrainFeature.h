@@ -41,7 +41,7 @@ namespace zen
 		uint32_t surfaceAlbedoSrv{ 0xFFFFFFFFu };
 		uint32_t surfaceNormalSrv{ 0xFFFFFFFFu };
 		uint32_t surfaceParamsSrv{ 0xFFFFFFFFu };
-		bool surfaceInitialized{ false }; // 合成 CS が一度でも書いた(import の現在状態 = SrvPixel)
+		bool surfaceInitialized{ false }; // 合成パスを含むグラフが**実行された**(import の現在状態 = SrvPixel。記録時点では立てない)
 		bool surfaceDirty{ true };        // 再合成が必要(新規 / 層テーブル変更 / ID 編集)。カメラには依存しない
 	};
 
@@ -98,6 +98,13 @@ namespace zen
 		void SetLodDistanceScale(TerrainHandle handle, float scale);
 		void SetSelected(TerrainHandle handle, bool selected);
 		void Release(TerrainHandle handle);
+		/**
+		* terrain を参照する全インスタンスからノード群(MeshFeature インスタンス・頂点バッファ・地表テクスチャ)を
+		* 返し、instance.terrain を null にする(handle は残る)。GPU 実体の retire(hot-reload)前に呼ぶ =
+		* 以後この feature は旧実体を読まない。null のインスタンスは UpdateLod/AddPasses で飛ばされ、
+		* 呼び側(binder)が新世代で Release → Acquire し直す。
+		*/
+		void ReleaseAllFor(const TerrainRenderResource& terrain);
 
 		/** cut の更新(MeshFeature への差分)。meshletScene->Update より前・フレームに 1 回。 */
 		void UpdateLod(const Vector3f& cameraPos, uint64_t frameIndex);
@@ -110,6 +117,21 @@ namespace zen
 
 		/** 全インスタンスの全ノードの地表を再合成する(層テーブル/ID マップの変更時)。 */
 		void MarkAllSurfacesDirty();
+		/**
+		* ノードの高さ/ID テクスチャが書き換わった(編集セッション)。cut 中なら頂点再生成 + 地表再合成を予約する。
+		* cut 外のノードは次に cut へ入るとき自然に生成される。
+		*/
+		void MarkNodeDirty(const TerrainRenderResource& terrain, uint32_t nodeIndex);
+
+		/**
+		* 表面変位バッファ(ProceduralLandscape.md §3.4 の読み口。雪・草刈り・轍の共通。書き手は本機能の外)。
+		* heightSrv = 高さ差分テクスチャ(R16F / R16_SNORM、texels × texels、単位 m)、flagsSrv = 種別 R8(頂点生成は読まない)。
+		* 窓 = 中心 (centerX, centerZ)・半幅 extentMeters。座標は地形リソース座標(TerrainRenderResource::Origin 込み。
+		* entity の平行移動は含めない)。窓外の頂点は 0。CVar r.Terrain.Displacement = 0 で無効。
+		* 窓やテクスチャを変えたら呼び直す(cut 中の全ノードの頂点を次の AddPasses で再生成する)。
+		*/
+		void SetSurfaceDisplacement(uint32_t heightSrv, uint32_t flagsSrv, uint32_t texels, float centerX, float centerZ, float extentMeters);
+		void ClearSurfaceDisplacement();
 
 		/**
 		* cut のノード数の目安(これを超える分割は行わない。近いノードから優先して分割する)。
@@ -146,5 +168,21 @@ namespace zen
 		// 単調ガード(OceanFeature と同じ理由: context ごとの FrameCount 差で等値ガードは view ごとに走り得る)。
 		FrameGate _lodGate{};  // フレームに 1 回(FrameGate.h。駆動ビューが消えても次フレームで復帰)
 		FrameGate _passGate{};
+
+		/** 表面変位バッファの現在値(SetSurfaceDisplacement)。revision が変わったら全ノードを再生成する。 */
+		struct SurfaceDisplacementState final
+		{
+			uint32_t heightSrv{ 0xFFFFFFFFu };
+			uint32_t flagsSrv{ 0xFFFFFFFFu };
+			uint32_t texels{ 0 };
+			float centerX{ 0.0f };
+			float centerZ{ 0.0f };
+			float extentMeters{ 0.0f };
+			uint64_t revision{ 0 };
+		};
+		SurfaceDisplacementState _displacement{};
+		uint64_t _displacementAppliedRevision{ 0 };
+		bool _displacementWasEnabled{ false };
+		void MarkAllNodesDirty();
 	};
 }

@@ -65,15 +65,15 @@ namespace ZenEditor.DetailPanel
         {
             // 型の ResourceTypeId(reflection 経路)か meta["AssetType"](C# Config 経路)があればアセット参照。
             string? fullName = h.Desc.GetMeta("AssetType");
-            uint resourceTypeId = h.Desc.Type.ResourceTypeId;
-            if (fullName == null && resourceTypeId == 0)
+            AssetTypeId resourceTypeId = h.Desc.Type.ResourceTypeId;
+            if (fullName == null && !resourceTypeId.IsValid)
             {
                 return null;
             }
             // 型制約の解決。isTyped(型指定あり)なのに target が解決できない場合は fail-closed
             // (候補ゼロ)— 任意型へ黙って落とすと「Material 欄にテクスチャが出る」事故になる。
             // 無印 AssetId(meta AssetType="")だけが意図した任意型。
-            bool isTyped = !string.IsNullOrEmpty(fullName) || resourceTypeId != 0;
+            bool isTyped = !string.IsNullOrEmpty(fullName) || resourceTypeId.IsValid;
             Type? target = ResolveTarget(fullName, resourceTypeId);
 
             // 行左の大サムネ(詳細パネルの参照ウィジェット)= 共通の AssetThumbnail(画像/グリフ + 型識別バー)。
@@ -193,7 +193,7 @@ namespace ZenEditor.DetailPanel
                 {
                     return null;
                 }
-                foreach ((AssetId id, uint typeId) in AssetDragPayload.Decode(data.Get(AssetDragPayload.Format) as string))
+                foreach ((AssetId id, AssetTypeId typeId) in AssetDragPayload.Decode(data.Get(AssetDragPayload.Format) as string))
                 {
                     if (!IsCandidate(typeId, target, isTyped) || !_registry.TryGetAsset(id, out AssetRecord rec))
                     {
@@ -316,7 +316,7 @@ namespace ZenEditor.DetailPanel
         /// wire 型 id が参照欄の型制約を満たすか。ピッカー候補(<see cref="AssetPickerButton.Filter"/>)と
         /// ドロップ受付が同じ規則を共有する: 型指定ありで未解決なら不可(fail-closed)、未登録型は保守的に除外。
         /// </summary>
-        private bool IsCandidate(uint typeId, Type? target, bool isTyped)
+        private bool IsCandidate(AssetTypeId typeId, Type? target, bool isTyped)
         {
             if (isTyped && target == null)
             {
@@ -334,7 +334,7 @@ namespace ZenEditor.DetailPanel
         // (各モジュールが登録した CLR 型の単一真実)を引く — Assembly.GetType は Core アセンブリしか
         // 見えず、MaterialAsset 等の別アセンブリ型が解決不能=任意型へ落ちる事故があった。
         // 戻り null = 解決不能(型指定の有無は呼び出し側 isTyped が判断する)。
-        private Type? ResolveTarget(string? fullName, uint resourceTypeId)
+        private Type? ResolveTarget(string? fullName, AssetTypeId resourceTypeId)
         {
             if (!string.IsNullOrEmpty(fullName))
             {
@@ -351,7 +351,7 @@ namespace ZenEditor.DetailPanel
                 // 未登録型(テスト等)への保険。Core アセンブリ内ならこれで引ける。
                 return typeof(Asset).Assembly.GetType(fullName);
             }
-            if (resourceTypeId != 0
+            if (resourceTypeId.IsValid
                 && _types != null && _types.TryGetTypeByWireId(resourceTypeId, out Type? t))
             {
                 return t;

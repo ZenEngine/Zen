@@ -1,5 +1,5 @@
 #include <ZnCore/Containers/Span.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Debug/ComponentVisualizer.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
@@ -69,7 +69,7 @@ namespace zen
 
 		for (const auto& kv : world.Entities().items())
 		{
-			const EntityId id{ kv.first };
+			const EntityHandle id{ kv.first };
 			const uint64_t raw{ static_cast<uint64_t>(id) };
 			const bool selected{ _selected.contains(raw) };
 			if (mode == 1 && !selected)

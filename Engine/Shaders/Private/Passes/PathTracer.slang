@@ -472,8 +472,18 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
     float3 rayOrigin = gViewParams.cameraWorldPos;
     float3 rayDir = CameraRayDirection(gViewParams.invViewProj, uv);
 
-    // 太陽円錐の定数(NEE と BSDF ミスの両方で使う)。
-    const float sunCosThetaMax = cos(kSunAngularRadius);
+    // 太陽円錐の定数(NEE と BSDF ミスの両方で使う)。角半径はライトの値(ラスタと同じ円盤)。0 = 点方向指定でも
+    // パストレーサは円錐サンプルに立体角が要るので実太陽の値へフォールバックする。
+    float sunAngularRadius = kSunAngularRadius;
+    if (gPathTracer.directionalLightCount > 0)
+    {
+        const GpuDirectionalLight sunLight = LoadDirectionalLight(gPathTracer.directionalLightBufferIndex, 0);
+        if (sunLight.angularRadius > 0.0)
+        {
+            sunAngularRadius = sunLight.angularRadius;
+        }
+    }
+    const float sunCosThetaMax = cos(sunAngularRadius);
     const float sunSolidAngle = TWO_PI * (1.0 - sunCosThetaMax);
     const uint sunCount = (gPathTracer.directionalLightCount > 0) ? 1u : 0u;
     const uint neeLightCount = sunCount + gPathTracer.pointLightCount + gPathTracer.spotLightCount;

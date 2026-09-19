@@ -30,7 +30,7 @@ OceanWaterPsOut PsOceanForward(OceanWaterVsOut input)
     const float2 undisplaced = float2(node.originX, node.originZ) + input.uv0 * node.size;
     const float2 ddxM = ddx(input.uv0) * node.size;
     const float2 ddyM = ddy(input.uv0) * node.size;
-    const OceanSurfaceSample surface = SampleOceanSurface(header, undisplaced, ddxM, ddyM, header.simResolution);
+    const OceanSurfaceSample surface = SampleOceanSurface(header, slotParams.paramsSrv, undisplaced, ddxM, ddyM, header.simResolution);
 
     WaterShadingInputs w;
     w.scatterColor = float3(header.deepColorR, header.deepColorG, header.deepColorB);

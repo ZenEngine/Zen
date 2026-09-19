@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/AssetCatalog.h>
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResourceLoadRequest.h>
 #include <ZnCore/Containers/Span.h>
@@ -68,14 +68,14 @@ namespace zen
 		* id → アセットファイル絶対パスの対応を登録する(ロードはしない)。供給元はエディタ IPC/カタログ。
 		* FailedSelf/FailedDependency の negative cache 解除を兼ねる(再試行が透過的に成功し得る)。
 		*/
-		ZNENGINE_API void RegisterAssetPath(const AssetId& id, std::u8string absolutePath);
+		ZNENGINE_API void RegisterAssetPath(const ResourceId& id, std::u8string absolutePath);
 
 		/**
 		* ファイルの envelope から identity を読んで `RegisterAssetPath` する(起動引数/ツールの
-		* 「path しか無い」供給用。path→AssetId の解決はランタイム API の表面から消す方針の唯一の裏口)。
+		* 「path しか無い」供給用。path→ResourceId の解決はランタイム API の表面から消す方針の唯一の裏口)。
 		* 失敗(非 ZNAS/読めない)は無効 Guid。
 		*/
-		[[nodiscard]] ZNENGINE_API AssetId RegisterAssetFile(const char8_t* absolutePath);
+		[[nodiscard]] ZNENGINE_API ResourceId RegisterAssetFile(const char8_t* absolutePath);
 
 		//--- ロード(一次経路は非同期のみ)----------------------------------------------------
 
@@ -85,7 +85,7 @@ namespace zen
 		* 行を共有する(二重 decode しない)。ゲームスレッド専用。
 		*/
 		[[nodiscard]] ZNENGINE_API ResourceLoadRequestPtr Load(
-			Span<const AssetId> ids, LoadPolicy policy = LoadPolicy::WithHardDependencies);
+			Span<const ResourceId> ids, LoadPolicy policy = LoadPolicy::WithHardDependencies);
 
 		/**
 		* ルート要求(ハンドル不要の fire-and-forget Load・行ベースで冪等)。依存閉包は product header の
@@ -95,7 +95,7 @@ namespace zen
 		* TryGet+fallback+Ready 通知の再バインドに徹する。失敗行の再試行は登録後着の自動再キューと
 		* Ready 昇格の連鎖回復がインフラ側で行う。
 		*/
-		ZNENGINE_API void RequestRoots(Span<const AssetId> ids);
+		ZNENGINE_API void RequestRoots(Span<const ResourceId> ids);
 
 		/**
 		* ロード済みなら typed ピンを返す。**ロードは起こさない**(状態観測と分離した純参照)。
@@ -108,7 +108,7 @@ namespace zen
 		*/
 		template<ResourceType T>
 		[[nodiscard]] TResourcePtr<T> TryGet(
-			const AssetId& id, LoadPolicy policy = LoadPolicy::WithHardDependencies) const
+			const ResourceId& id, LoadPolicy policy = LoadPolicy::WithHardDependencies) const
 		{
 			if (policy != LoadPolicy::SelfOnly)
 			{
@@ -125,9 +125,9 @@ namespace zen
 
 		/** Load+Wait+TryGet の糖衣。**ツール/テスト/エディタ専用**(フレーム中の呼び出しはヒッチする)。 */
 		template<ResourceType T>
-		[[nodiscard]] TResourcePtr<T> LoadSync(const AssetId& id)
+		[[nodiscard]] TResourcePtr<T> LoadSync(const ResourceId& id)
 		{
-			Load(Span<const AssetId>{ &id, 1 })->Wait();
+			Load(Span<const ResourceId>{ &id, 1 })->Wait();
 			return TryGet<T>(id);
 		}
 
@@ -151,13 +151,13 @@ namespace zen
 
 		//--- 観測 ------------------------------------------------------------------------------
 
-		[[nodiscard]] ZNENGINE_API ResourceState GetState(const AssetId& id) const;
+		[[nodiscard]] ZNENGINE_API ResourceState GetState(const ResourceId& id) const;
 
 		/**
 		* 行が ReadyWithHardDeps へ昇格した時に呼ばれるリスナー(ゲームスレッド・PumpLoads 内)。
 		* binder が「fallback で描き始めた消費側の再解決」に使う。戻り値のトークンで解除。
 		*/
-		using ResourceReadyFn = InplaceFunction<void(const AssetId& id, uint32_t typeId)>;
+		using ResourceReadyFn = InplaceFunction<void(const ResourceId& id, AssetTypeId typeId)>;
 		[[nodiscard]] ZNENGINE_API uint32_t AddReadyListener(ResourceReadyFn listener);
 		ZNENGINE_API void RemoveReadyListener(uint32_t token);
 
@@ -165,8 +165,8 @@ namespace zen
 
 		struct ReloadedEntry final
 		{
-			AssetId id{};
-			uint32_t typeId{ 0 };
+			ResourceId id{};
+			AssetTypeId typeId{};
 		};
 
 		/**
@@ -175,7 +175,7 @@ namespace zen
 		* v1 の Invalidate + DetachDependents + 再ロード誘発を 1 呼び出しへ統合。
 		* 未ロード id でも negative cache 解除+再ロード投入は行う(パス後着の再試行)。
 		*/
-		[[nodiscard]] ZNENGINE_API std::vector<ReloadedEntry> Reload(const AssetId& id);
+		[[nodiscard]] ZNENGINE_API std::vector<ReloadedEntry> Reload(const ResourceId& id);
 
 		//--- residency(CPU bulk)--------------------------------------------------------------
 
@@ -183,7 +183,7 @@ namespace zen
 		* CPU bulk を落とす(GPU upload 済みが前提=呼ぶのは bridge の fence 完了点)。
 		* identity/ヘッダ/メタは常駐のまま(正本・ピンは不変)。非対応型/未ロードは no-op。
 		*/
-		ZNENGINE_API void EvictCpuBulk(const AssetId& id);
+		ZNENGINE_API void EvictCpuBulk(const ResourceId& id);
 
 		/**
 		* 落とした bulk の非同期再取得(policy=SelfOnly 相当)。ローダが同 id を decode し直し、
@@ -191,7 +191,7 @@ namespace zen
 		* 正本が不変のまま bulk だけ戻る(消費側のピン/GPU キャッシュはそのまま)。
 		* bulk 常駐済み/未ロード id はその場で成功/失敗として数える。
 		*/
-		[[nodiscard]] ZNENGINE_API ResourceLoadRequestPtr EnsureCpuBulk(Span<const AssetId> ids);
+		[[nodiscard]] ZNENGINE_API ResourceLoadRequestPtr EnsureCpuBulk(Span<const ResourceId> ids);
 
 		//--- フレームポンプ(EngineLoop 専用)-------------------------------------------------
 
@@ -209,7 +209,7 @@ namespace zen
 		struct Row final
 		{
 			ResourceState state{ ResourceState::Unknown };
-			uint32_t typeId{ 0 };
+			AssetTypeId typeId{};
 			uint32_t generation{ 0 };        // Reload/リセットで進む(古い逆辺の誤減算防止)
 			uint32_t pendingHardDeps{ 0 };   // まだ Ready でない Hard 依存数(PayloadReady 時に確定)
 			std::vector<Guid> hardDeps{};    // fan-out 先(header の Hard ImportMap)
@@ -231,7 +231,7 @@ namespace zen
 		/** detach する Resource の imports を逆引き索引から外す(Reload/差し替え時。stale dependent 防止)。 */
 		ZNENGINE_API void RemoveImports(const Guid& owner);
 		/** 正本 detach の内部実体(所有を手放す。行は触らない)。detach したら typeId を返す。 */
-		[[nodiscard]] ZNENGINE_API std::pair<bool, uint32_t> DetachCanonical(const Guid& id);
+		[[nodiscard]] ZNENGINE_API std::pair<bool, AssetTypeId> DetachCanonical(const Guid& id);
 
 		/** 行を取得(無ければ Unknown で作成)。 */
 		[[nodiscard]] ZNENGINE_API Row& GetOrCreateRow(const Guid& id);
@@ -258,7 +258,7 @@ namespace zen
 
 		AssetCatalog _catalog{};
 		std::mutex _factoryMutex{}; // ローダスレッドの decode と登録の並行アクセスを守る
-		std::unordered_map<uint32_t, ResourceFactoryFn> _factories{};
+		std::unordered_map<AssetTypeId, ResourceFactoryFn> _factories{};
 		std::unique_ptr<AsyncLoadState> _async{};
 		// 行レジストリ(状態機械)。ゲームスレッド専用。
 		std::unordered_map<Guid, Row> _rows{};
@@ -278,38 +278,69 @@ namespace zen
 	};
 
 	/**
-	* 未ロードでよい参照(Soft。中身 = AssetId のみ・寿命への作用なし)。
-	* Hard(`TResourcePtr`)と違い、親アセットの Ready を妨げない — Dependency Visitor は本型の
-	* フィールドを ImportMap kind=Soft として機械生成する(型 = RefKind。アノテーション別指定はしない)。
-	* 必要になった時に `Resolve`(観測のみ)/ `LoadAsync`(明示ロード)する。
+	* リソースを**指定するだけ**の型付き identity(中身 = ResourceId のみ)。
+	*
+	* `TResourcePtr<T>` との分担(真実 = `Docs/Design/AssetSystemV2_RuntimeAPI.md` §1):
+	*
+	*                      cook の依存   自動ロード/Ready 閉包   参照カウント
+	*   TResourcePtr<T>         ○                ○                  ○
+	*   TResourceId<T>          ○                ✕                  ✕
+	*
+	* 保持(= 使っている間これを生かす)は `TResourcePtr` の仕事で、本型は一切関与しない。
+	* 型パラメータ T が運ぶのは「どのリソース型か」だけ — エディタのピッカー型制約と
+	* ImportMap の kind がここから決まる(型 = RefKind。アノテーション別指定はしない)。
+	*
+	* **未配線(2026-09)**: 上の 2 つとも、まだ実装が追いついていない。
+	*  - ZnCore の TypeInfo は `kResourceTypeId`(TResourcePtr 側)しかダックタイプ検出しないため、
+	*    本型のフィールドはアセット参照として分類されない。
+	*  - cook の依存導出(AssetCookDriver)は ImportMap の Hard だけを拾うため、本型で指した先が
+	*    cook・同梱される保証が無い。
 	*/
 	template<ResourceType T>
-	class TSoftResourceRef final
+	class TResourceId final
 	{
 	public:
-		/** reflection 分類 signal(schema の soft 参照型判定に使う。TResourcePtr::kResourceTypeId と対)。 */
-		static constexpr uint32_t kSoftResourceTypeId{ T::kTypeId };
+		/**
+		* reflection 分類 signal。**`TResourcePtr` と同じ名前・同じ値**(= 指す先のリソース型 id)で、
+		* 「これはリソース参照である」をダックタイプ検出の 1 本の分岐で拾えるようにする。
+		* 所有するか否かは別の signal で表す(参照であることと所有することは別の性質)。
+		*/
+		static constexpr AssetTypeId kResourceTypeId{ T::kTypeId };
 
-		TSoftResourceRef() = default;
-		explicit TSoftResourceRef(const AssetId& id) noexcept : _id{ id } {}
+		/**
+		* 本型は参照先を**所有しない**(ピンせず、cook の ImportMap では kind=Soft = 親の Ready 閉包に
+		* 入らない)。ただし cook の依存には載る(指した先は cook・同梱され、参照索引にも出る)。
+		*/
+		static constexpr bool kOwnsResource{ false };
 
-		[[nodiscard]] const AssetId& Id() const noexcept { return _id; }
-		void SetId(const AssetId& id) noexcept { _id = id; }
+		TResourceId() = default;
+		explicit TResourceId(const ResourceId& id) noexcept : _id{ id } {}
+
+		[[nodiscard]] const ResourceId& GetResourceId() const noexcept { return _id; }
+		void SetResourceId(const ResourceId& id) noexcept { _id = id; }
+
+		/**
+		* **リフレクション専用**(`TypeInfo` の `resourceAssignFn` が呼ぶ経路)。ZnCore は
+		* `ResourceId` を知らず `Guid` しか扱えないため、生 Guid を受ける口がここに要る。
+		* 通常のコードは `SetResourceId(const ResourceId&)` を使うこと。
+		*/
+		void SetResourceIdInternal(const Guid& id) noexcept { _id = ResourceId{ id }; }
 		[[nodiscard]] bool IsValid() const noexcept { return _id.IsValid(); }
 
-		/** ロード済みならピンを返す(**ロードは起こさない**)。 */
-		[[nodiscard]] TResourcePtr<T> Resolve(const ResourceManager& resources) const
-		{
-			return resources.TryGet<T>(_id);
-		}
+		/**
+		* 型を落とした identity へ暗黙変換する(`Load` / `TryGet` 等、型なし `ResourceId` を取る API へ
+		* そのまま渡せる)。継承ではなく変換にしているのは、リフレクションが基底を知らずに済む
+		* ダックタイプ検出(ZnCore の TypeInfo)を維持するため — 基底を導入すると ZnCore が本型を
+		* 知る必要が出てレイヤリングが壊れる。
+		*/
+		[[nodiscard]] operator const ResourceId&() const noexcept { return _id; }
 
-		/** 明示ロード(既定 policy=Hard 閉包込み)。 */
-		[[nodiscard]] ResourceLoadRequestPtr LoadAsync(ResourceManager& resources) const
-		{
-			return resources.Load(Span<const AssetId>{ &_id, 1 });
-		}
+		// 解決/ロードの口は**置かない** — 「参照」と「操作」を混ぜない(§1)。消費側は
+		// `resources.TryGet<T>(ref)` / `resources.Load({ ref })` を使う(上の暗黙変換でそのまま渡せる)。
+		// 特に LoadAsync を本型に生やすと、依存側でのロード発行(RequestRoots の項が禁じている
+		// 「ImportMap 欠落の cook バグを偶然補って隠す」経路)を最も書きやすい場所に置くことになる。
 
 	private:
-		AssetId _id{}; // 参照アセットの identity のみ(直列化面。解決済みポインタは持たない=ピンしない)
+		ResourceId _id{}; // 参照アセットの identity のみ(直列化面。解決済みポインタは持たない=ピンしない)
 	};
 }

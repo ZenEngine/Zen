@@ -329,6 +329,127 @@ namespace zen::test
 		}
 	}
 
+	// 穴(ProceduralLandscape.md §3.4: MaterialID 255): 穴の頂点はパッチ内で主対角線上の穴の連なりの先頭へ畳まれる
+	// (3 頂点とも穴の三角形は面積 0 = 描かれない)。穴でない頂点は動かない。
+	TEST_F(TerrainFeatureGpuTest, HoleVerticesCollapseAlongDiagonal)
+	{
+		Shape shape{};
+		ASSERT_TRUE(LoadShape("plane", shape));
+		_data.Build(shape);
+		constexpr int32_t kHole0{ 37 }, kHole1{ 61 }; // 子 0(ノード 1)の [37, 61]² が穴(パッチ境界 40/48/56 をまたぐ)
+		std::vector<uint8_t> ids(static_cast<size_t>(kN) * kN, 0);
+		const auto isHole{ [&](const int32_t x, const int32_t z) {
+			return x >= kHole0 && x <= kHole1 && z >= kHole0 && z <= kHole1;
+		} };
+		for (int32_t z = kHole0; z <= kHole1; ++z)
+			for (int32_t x = kHole0; x <= kHole1; ++x)
+				ids[static_cast<size_t>(z) * kN + x] = 255;
+		_data.nodes[1].materialIds = Span<const uint8_t>{ ids.data(), ids.size() };
+		_data.view.nodes = Span<const TerrainNodeDesc>{ _data.nodes.data(), _data.nodes.size() };
+		_resource = TerrainRenderResource::Create(*_device, *_uploads, *_materials, _data.view);
+		ASSERT_NE(_resource, nullptr);
+		_uploads->Flush();
+		const TerrainHandle handle{ _terrain->Acquire(*_resource, Matrix44f::Identity, 1, 2.0f) };
+		RunFrame(Vector3f{ 128.0f, 50.0f, 128.0f });
+		const TerrainInstance* instance{ _terrain->GetInstance(handle) };
+		ASSERT_NE(instance, nullptr);
+		const TerrainActiveNode* target{ nullptr };
+		for (const TerrainActiveNode& active : instance->active)
+		{
+			if (active.nodeIndex == 1) target = &active;
+		}
+		ASSERT_NE(target, nullptr);
+		const std::vector<std::byte> bytes{ Readback(target->vertexBuffer) };
+		size_t moved{ 0 }, holeVertices{ 0 };
+		for (uint32_t v = 0; v < kTerrainRenderVerticesPerNode; ++v)
+		{
+			const DecodedVertex d{ Decode(bytes.data(), *target, v) };
+			const int32_t xi{ static_cast<int32_t>(std::lround(d.px / kSpacing)) };
+			const int32_t zi{ static_cast<int32_t>(std::lround(d.pz / kSpacing)) };
+			if (!isHole(d.x, d.z))
+			{
+				ASSERT_EQ(xi, d.x) << "穴でない頂点は動かない v=" << v;
+				ASSERT_EQ(zi, d.z) << "穴でない頂点は動かない v=" << v;
+				continue;
+			}
+			++holeVertices;
+			const int32_t local{ static_cast<int32_t>(v % 81) };
+			const int32_t lx{ local % 9 }, lz{ local / 9 };
+			const int32_t k{ d.x - xi };
+			ASSERT_EQ(k, d.z - zi) << "主対角線上だけを動く v=" << v;
+			ASSERT_GE(k, 0);
+			ASSERT_LE(k, (std::min)(lx, lz)) << "パッチの外へは出ない v=" << v;
+			ASSERT_TRUE(isHole(xi, zi)) << "写し先も穴";
+			EXPECT_TRUE(k == (std::min)(lx, lz) || !isHole(xi - 1, zi - 1)) << "連なりの先頭まで畳む v=" << v;
+			moved += k > 0 ? 1u : 0u;
+		}
+		EXPECT_GT(holeVertices, 0u);
+		EXPECT_GT(moved, holeVertices / 2) << "穴の内部の頂点は畳まれている";
+		std::printf("[analytic-gpu] holes: holeVertices=%zu moved=%zu\n", holeVertices, moved);
+	}
+
+	// 表面変位バッファ(ProceduralLandscape.md §3.4): 窓内の頂点高さに差分を足す。変更・解除で cut 中の全ノードが再生成される。
+	TEST_F(TerrainFeatureGpuTest, SurfaceDisplacementAddsHeightAndClears)
+	{
+		Shape shape{};
+		ASSERT_TRUE(LoadShape("sine", shape));
+		const TerrainHandle handle{ Acquire(shape, 2.0f) };
+		const Vector3f camera{ 128.0f, 50.0f, 128.0f };
+		const auto readHeights{ [&]() {
+			std::vector<std::vector<float>> heights{};
+			const TerrainInstance* instance{ _terrain->GetInstance(handle) };
+			for (const TerrainActiveNode& active : instance->active)
+			{
+				const std::vector<std::byte> bytes{ Readback(active.vertexBuffer) };
+				std::vector<float>& h{ heights.emplace_back() };
+				for (uint32_t v = 0; v < kTerrainRenderVerticesPerNode; ++v)
+				{
+					h.push_back(Decode(bytes.data(), active, v).py);
+				}
+			}
+			return heights;
+		} };
+		RunFrame(camera);
+		ASSERT_EQ(_terrain->GetInstance(handle)->active.size(), 4u);
+		const std::vector<std::vector<float>> base{ readHeights() };
+
+		// 2×2 の定数 +1.5 m、窓 = 地形全体を覆う。
+		constexpr float kLift{ 1.5f };
+		rhi::TextureCreateDesc desc{};
+		desc.width = 2;
+		desc.height = 2;
+		desc.format = rhi::TextureFormat::R32_Float;
+		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+		desc.debugName = u8"TerrainDisplacementTest";
+		const rhi::TextureHandle texture{ _device->CreateTexture(desc) };
+		const float texels[4]{ kLift, kLift, kLift, kLift };
+		_uploads->UploadTexture(texture, 0, 0, Span<const std::byte>{ reinterpret_cast<const std::byte*>(texels), sizeof(texels) });
+		_terrain->SetSurfaceDisplacement(_device->GetSrvIndex(texture), 0xFFFFFFFFu, 2, 128.0f, 128.0f, 1000.0f);
+		RunFrame(camera);
+		const std::vector<std::vector<float>> lifted{ readHeights() };
+		_terrain->ClearSurfaceDisplacement();
+		RunFrame(camera);
+		const std::vector<std::vector<float>> cleared{ readHeights() };
+
+		ASSERT_EQ(lifted.size(), base.size());
+		ASSERT_EQ(cleared.size(), base.size());
+		float maxLiftErr{ 0.0f }, maxClearErr{ 0.0f };
+		for (size_t n = 0; n < base.size(); ++n)
+		{
+			for (size_t v = 0; v < base[n].size(); ++v)
+			{
+				maxLiftErr = (std::max)(maxLiftErr, std::fabs(lifted[n][v] - base[n][v] - kLift));
+				maxClearErr = (std::max)(maxClearErr, std::fabs(cleared[n][v] - base[n][v]));
+			}
+		}
+		// 量子化格子 2^-8 m(128 m ノード)の半分 ≈ 2 mm × 2 回。
+		EXPECT_LT(maxLiftErr, 4.0e-3f) << "窓内の頂点は +1.5 m";
+		EXPECT_LT(maxClearErr, 4.0e-3f) << "解除で元の高さへ戻る";
+		std::printf("[analytic-gpu] displacement: lift err=%.2fmm clear err=%.2fmm\n", maxLiftErr * 1000.0f, maxClearErr * 1000.0f);
+		_device->WaitIdle();
+		_device->DestroyTexture(texture);
+	}
+
 	TEST_F(TerrainFeatureGpuTest, MorphBandMatchesCpuReference)
 	{
 		// カメラを地形の外(x=-100)に置く: ルートは分割(距離 100 < 512)、子は LOD0 のまま。

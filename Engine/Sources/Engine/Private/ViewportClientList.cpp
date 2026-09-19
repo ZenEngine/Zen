@@ -38,6 +38,42 @@ namespace zen
 		}
 	}
 
+	void ViewportClientList::Replace(IViewportClient* from, IViewportClient* to)
+	{
+		if (to == nullptr)
+		{
+			Remove(from);
+			return;
+		}
+		std::size_t index{ _clients.size() };
+		for (std::size_t i{ 0 }; i < _clients.size(); ++i)
+		{
+			if (_clients[i] == from)
+			{
+				index = i;
+				break;
+			}
+		}
+		if (index == _clients.size())
+		{
+			_clients.push_back(to); // from 未登録=追加
+		}
+		else
+		{
+			_clients[index] = to;
+		}
+		// 交代前の viewport に残ったフォーカス/キャプチャは新しい所有者へ(ドラッグ中の交代でも dangling しない)。
+		const ViewportId fromViewport{ from != nullptr ? from->Viewport() : ViewportId{} };
+		if (_focused == fromViewport)
+		{
+			_focused = to->Viewport();
+		}
+		if (_captured == fromViewport)
+		{
+			_captured = to->Viewport();
+		}
+	}
+
 	void ViewportClientList::SetDrawItems(Span<const ViewportDrawItem> items)
 	{
 		// リスト順=合成順(先頭が下)。並べ替えはしない(hit-test 側が逆順に走査する)。
@@ -49,6 +85,14 @@ namespace zen
 		for (IViewportClient* client : _clients)
 		{
 			client->Update(deltaSeconds);
+		}
+	}
+
+	void ViewportClientList::LateUpdate(float deltaSeconds)
+	{
+		for (IViewportClient* client : _clients)
+		{
+			client->LateUpdate(deltaSeconds);
 		}
 	}
 

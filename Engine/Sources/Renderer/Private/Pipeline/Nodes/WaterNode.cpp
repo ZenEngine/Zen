@@ -91,11 +91,14 @@ namespace zen
 		// 海洋: Terrain と同じ位置・同じフレームグローバル契約(FFT → 全ノード頂点生成)。
 		OceanFeature& ocean{ scene->GetOceanFeature() };
 		ocean.SetDebugView(static_cast<uint32_t>((std::max)(GCVarOceanDebugView.Get(), 0)));
+		// 計測用の表面評価の無効化(r.Ocean.ProfileDisable の 256 以上 = OceanShading.slang kOceanSurfaceProfile*)。
+		ocean.SetSurfaceProfileFlags((static_cast<uint32_t>((std::max)(GCVarOceanProfileDisable.Get(), 0)) >> 8) & 0xFu);
 		ocean.SetResolutionOverride(static_cast<uint32_t>((std::max)(GCVarOceanResolution.Get(), 0)));
 		// Off の変化点で全ノードを即解放する(凍結した海面を残さない)。On 復帰は次の UpdateLod が再取得。
 		ocean.SetEnabled(GCVarOcean.Get() != 0);
 		// 半透明 forward(M2)⇔ 不透明 VisBuffer の切替(変化点で全ノード再取得)。
 		ocean.SetTranslucentEnabled(GCVarOceanForward.Get() != 0);
+		ocean.SetSkirtEnabled(GCVarOceanSkirt.Get() != 0);
 		if (GCVarOcean.Get() != 0)
 		{
 			// forward の外部入力(不透明シーンコピー/太陽/スカイ IBL)。全て永続 SRV = packet の
@@ -145,6 +148,9 @@ namespace zen
 			if (!orthographic)
 			{
 				ocean.SetCameraHint(CameraPositionFromWorldToView(view.WorldToView()));
+				// メッシュの画面密度: 高さ/2 × m11(= 1/tan(fovY/2))= 1 rad あたりではなく「tan 1 あたりの px」。内部解像度で測る。
+				ocean.SetScreenDensity(0.5f * static_cast<float>(view.Height()) * viewToClipM[5],
+					GCVarOceanMeshPixelsPerQuad.Get());
 			}
 			// 頂点生成の視錐台カリング(全 view の union。正射影ペインも登録 = そのペインに映るノードは生成される)。
 			ocean.AddViewFrustum(view.FrameIndex(), Frustum::FromViewProjection<DepthConvention::Reversed>(view.ViewProj()));
@@ -238,8 +244,11 @@ namespace zen
 		const bool reflectionEnabled{ GCVarOceanReflection.Get() != 0 };
 		const uint32_t ssrHiZSteps{ reflectionEnabled ? (quality >= 2 ? 48u : (quality == 1 ? 32u : 16u)) : 0u };
 		const uint32_t ssrLinearSteps{ reflectionEnabled ? (quality >= 2 ? 24u : (quality == 1 ? 16u : 10u)) : 0u };
+		// 計測用の要素別無効化(r.Ocean.ProfileDisable。SceneLighting.slang kWaterFlagProfile* = ビット << 8)。
+		const uint32_t profileDisable{ static_cast<uint32_t>((std::max)(GCVarOceanProfileDisable.Get(), 0)) & 0xFFu };
 		RGTextureHandle waterHzb{};
-		if (GCVarOceanHiZ.Get() != 0 && oceanCopyDepth.IsValid())
+		// Hi-Z の読み手は水面 SSR だけ。反射 OFF で積むと読み宣言が残って graph の自動除去が効かない。
+		if (reflectionEnabled && GCVarOceanHiZ.Get() != 0 && oceanCopyDepth.IsValid())
 		{
 			rhi::TextureDesc hzbDesc{};
 			hzbDesc.width = hzbWidth;
@@ -339,7 +348,7 @@ namespace zen
 			[device = &_device, pointLights, spotLights, directionalLights, cloudShadow, sunShadow, localShadow,
 				shadowParams, clusterGrid, sunTransmittance = sunTransmittance.camera,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount,
-				hzbWidth, hzbHeight, hzbMips, viewWidth, viewHeight, ssrHiZSteps, ssrLinearSteps](
+				hzbWidth, hzbHeight, hzbMips, viewWidth, viewHeight, ssrHiZSteps, ssrLinearSteps, profileDisable](
 				const RenderGraphRegistry& registry, const WaterPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// b2 = 遅延ライティングと同じ LightingPassConstants(水が使う項目だけ充填。他は無効 index)。
@@ -432,6 +441,7 @@ namespace zen
 					constants.waterFlags |= kWaterFlagAerialPerspective;
 					constants.waterApLutIndex = registry.GetSrvIndex(passData.aerialPerspective);
 				}
+				constants.waterFlags |= profileDisable << 8;
 				constants.waterScreenWidth = static_cast<float>(viewWidth);
 				constants.waterScreenHeight = static_cast<float>(viewHeight);
 				constants.waterSsrHiZSteps = ssrHiZSteps;

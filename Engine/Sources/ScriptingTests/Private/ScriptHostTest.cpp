@@ -1,5 +1,5 @@
 #include <cstdint>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -7,7 +7,7 @@
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
-#include <ZnEngine/Entity/WorldClone.h> // CloneWorld / EntityIdRemap(二世界 PIE 移送テスト)
+#include <ZnEngine/Entity/WorldClone.h> // CloneWorld / EntityHandleRemap(二世界 PIE 移送テスト)
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 
@@ -63,9 +63,9 @@ namespace zen::test
 			}
 
 			/** TransformComponent 付きエンティティを作る。 */
-			[[nodiscard]] EntityId CreateTransformEntity()
+			[[nodiscard]] EntityHandle CreateTransformEntity()
 			{
-				const EntityId id{ _world.CreateEntity("script-test") };
+				const EntityHandle id{ _world.CreateEntity("script-test") };
 				_world.GetEntity(id)->AddComponent(new TransformComponent());
 				return id;
 			}
@@ -75,7 +75,7 @@ namespace zen::test
 				_scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = deltaSeconds, .frameNumber = ++_frame });
 			}
 
-			[[nodiscard]] float TranslationX(EntityId id)
+			[[nodiscard]] float TranslationX(EntityHandle id)
 			{
 				return _world.GetEntity(id)->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetX();
 			}
@@ -96,7 +96,7 @@ namespace zen::test
 
 	TEST_F(ScriptHostTest, AttachUpdateMovesEntityAndDetachStops)
 	{
-		const EntityId id{ CreateTransformEntity() };
+		const EntityHandle id{ CreateTransformEntity() };
 		_sink->OnScriptAttached(id, StringView{ kSelfTestType }, {}); // 既定 Speed=1
 
 		TickUpdate(0.5f);
@@ -110,7 +110,7 @@ namespace zen::test
 
 	TEST_F(ScriptHostTest, ZtbsBlobAppliesProperties)
 	{
-		const EntityId id{ CreateTransformEntity() };
+		const EntityHandle id{ CreateTransformEntity() };
 		_sink->OnScriptAttached(id, StringView{ kSelfTestType },
 			Span<const std::byte>{ reinterpret_cast<const std::byte*>(kSpeedTwoBlob), sizeof(kSpeedTwoBlob) });
 
@@ -126,7 +126,7 @@ namespace zen::test
 
 	TEST_F(ScriptHostTest, EntityDestroyedDetachesScripts)
 	{
-		const EntityId id{ CreateTransformEntity() };
+		const EntityHandle id{ CreateTransformEntity() };
 		_sink->OnScriptAttached(id, StringView{ kSelfTestType }, {});
 		TickUpdate(1.0f);
 		EXPECT_FLOAT_EQ(TranslationX(id), 1.0f);
@@ -141,7 +141,7 @@ namespace zen::test
 	// ScriptComponent は値を持たず、真実は managed 保持の blob → 退避 blob からの再生成で往復する。
 	TEST_F(ScriptHostTest, EnterPlayMigratesScriptsToClonedGameWorldAndExitRestores)
 	{
-		const EntityId editorId{ CreateTransformEntity() };
+		const EntityHandle editorId{ CreateTransformEntity() };
 		_sink->OnScriptAttached(editorId, StringView{ kSelfTestType }, {}); // 既定 Speed=1
 
 		TickUpdate(1.0f);
@@ -149,10 +149,10 @@ namespace zen::test
 
 		// 編集世界を複製 → 実行モードへ(スクリプトを game 側の対応エンティティへ移送)。
 		World gameWorld{};
-		const std::vector<EntityIdRemap> remap{ CloneWorld(_world, gameWorld) };
+		const std::vector<EntityHandleRemap> remap{ CloneWorld(_world, gameWorld) };
 		ASSERT_FALSE(remap.empty());
-		EntityId gameId{};
-		for (const EntityIdRemap& pair : remap)
+		EntityHandle gameId{};
+		for (const EntityHandleRemap& pair : remap)
 		{
 			if (pair.src == editorId)
 			{
@@ -189,7 +189,7 @@ namespace zen::test
 	{
 		// sink の script API を一切直接呼ばず、ScriptComponent アンカーの直接 Add/Destroy(SceneSync を
 		// 経ないゲームコード相当)だけで managed インスタンスが生成・破棄されることを確認する。
-		const EntityId id{ CreateTransformEntity() };
+		const EntityHandle id{ CreateTransformEntity() };
 		auto* anchor{ new ScriptComponent() };
 		anchor->SetScriptType(std::u8string{ kSelfTestType });
 		_world.GetEntity(id)->AddComponent(anchor); // → OnComponentAdded → managed attach(既定 Speed=1)

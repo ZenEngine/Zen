@@ -8,6 +8,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.UI;
@@ -31,8 +32,8 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
     /// </summary>
     public sealed partial class MaterialInstanceEditorViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
     {
-        private const uint MaterialTypeId = 0x4D41544Cu;         // 'MATL'(親の同期解決で参照)
-        private const uint MaterialInstanceTypeId = 0x4D415449u; // 'MATI'
+        private static readonly AssetTypeId MaterialTypeId = AssetTypeId.Hash("Zen.Material");         // 'MATL'(親の同期解決で参照)
+        private static readonly AssetTypeId MaterialInstanceTypeId = AssetTypeId.Hash("Zen.MaterialInstance"); // 'MATI'
 
         private readonly IAssetManager _assets;
         private readonly IAssetRegistry _registry;
@@ -58,7 +59,7 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
         public ulong SessionId { get; set; }
 
         /// <summary>窓ローカルの Undo(詳細パネルの編集が記録される。窓を閉じれば履歴ごと消える)。</summary>
-        public IUndoService Undo { get; } = new UndoService();
+        public IUndoRedo Undo { get; } = new UndoRedoHistory();
 
         /// <summary>クリップボード(TopLevel 依存のため Launcher が窓生成後に注入)。詳細パネルのコピペ用。</summary>
         public IClipboardService? Clipboard { get; set; }
@@ -414,13 +415,13 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
             if (record.TypeId == MaterialTypeId)
             {
                 AssetHandle<MaterialAsset> handle =
-                    await _assets.LoadAssetAsync(new AssetId<MaterialAsset>(id));
+                    await _assets.LoadAssetAsync<MaterialAsset>(id);
                 return _assets.TryGet(handle, out MaterialAsset material) ? material : null;
             }
             if (record.TypeId == MaterialInstanceTypeId)
             {
                 AssetHandle<MaterialInstanceAsset> handle =
-                    await _assets.LoadAssetAsync(new AssetId<MaterialInstanceAsset>(id));
+                    await _assets.LoadAssetAsync<MaterialInstanceAsset>(id);
                 return _assets.TryGet(handle, out MaterialInstanceAsset instance) ? instance : null;
             }
             return null; // Material 系ではない → TryResolve が「解決できません」を報告する

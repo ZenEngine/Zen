@@ -42,7 +42,7 @@ namespace ZenEditor.Tests
                 byte[] inline = { 1, 2, 3, 4 };
                 byte[] shared = Enumerable.Range(0, 300).Select(i => (byte)(i * 7)).ToArray();
 
-                var headerA = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 1, IsProduct = true };
+                var headerA = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = new AssetTypeId(1), IsProduct = true };
                 string pathA = Path.Combine(directory, "a.znasset");
                 File.WriteAllBytes(pathA, AssetFile.ToBytes(headerA, ReadOnlySpan<byte>.Empty,
                     new[] { new AssetFile.BulkChunkData(inline, ContentAddressed: false),
@@ -56,7 +56,7 @@ namespace ZenEditor.Tests
                 Assert.True(AssetFile.BulkChunksResolvable(pathA, readA));
 
                 // 2 個目の product が同じバイト列を参照しても cas ファイルは増えない。
-                var headerB = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 1, IsProduct = true };
+                var headerB = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = new AssetTypeId(1), IsProduct = true };
                 string pathB = Path.Combine(directory, "b.znasset");
                 File.WriteAllBytes(pathB, AssetFile.ToBytes(headerB, ReadOnlySpan<byte>.Empty,
                     new[] { new AssetFile.BulkChunkData(shared, ContentAddressed: true) }, directory));
@@ -81,12 +81,12 @@ namespace ZenEditor.Tests
             var header = new AssetFileHeader
             {
                 AssetId = new AssetId(0x1122334455667788ul, 0x99AABBCCDDEEFF00ul),
-                AssetTypeId = 0xDEADBEEF,
+                AssetTypeId = new AssetTypeId(0xDEADBEEF),
                 SchemaVersion = 7,
                 InputHash = Hash(1),
                 PayloadHash = Hash(100),
             };
-            header.Imports.Add(new AssetImport(new AssetId(1, 2), 0x77, AssetRefKind.Hard));
+            header.Imports.Add(new AssetImport(new AssetId(1, 2), new AssetTypeId(0x77), AssetRefKind.Hard));
             header.Imports.Add(new AssetImport(new AssetId(3, 4), AssetRefKind.EditorOnly));
             header.Imports.Add(new AssetImport(new AssetId(5, 6), AssetRefKind.Soft));
 
@@ -106,13 +106,13 @@ namespace ZenEditor.Tests
             var header = new AssetFileHeader
             {
                 AssetId = AssetId.New(),
-                AssetTypeId = 5,
+                AssetTypeId = new AssetTypeId(5),
                 SchemaVersion = 0xC0FFEE, // product では ProductVersion スロット
                 IsProduct = true,
                 RegistryMeta = new byte[] { 0x5A, 0x54, 0x46, 0x53, 1, 0 }, // 空 ZTFS
             };
-            header.Exports.Add(new AssetExport(0, 5, 0, 0, 0, 1234));
-            header.Exports.Add(new AssetExport(1, 9, 0, 2, 1234, 10));
+            header.Exports.Add(new AssetExport(0, new AssetTypeId(5), 0, 0, 0, 1234));
+            header.Exports.Add(new AssetExport(1, new AssetTypeId(9), 0, 2, 1234, 10));
             header.CustomVersions.Add(new AssetCustomVersion(0xAB, 3));
 
             AssetFile.Save(_path, header, new byte[] { 1, 2, 3 });
@@ -164,7 +164,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void InlineBulk_CanBeReadLazily_FromChunkRef()
         {
-            var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 12 };
+            var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = new AssetTypeId(12) };
             byte[] payload = { 10, 20, 30, 40, 50 };
             File.WriteAllBytes(_path, AssetFile.ToBytesWithInlineBulk(header, payload));
 
@@ -195,7 +195,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void TryReadHeader_DoesNotDependOnPayloadSize()
         {
-            var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 9 };
+            var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = new AssetTypeId(9) };
             header.Imports.Add(new AssetImport(new AssetId(7, 8), AssetRefKind.Hard));
 
             // payload が巨大でも header 読みは前方の数百バイトしか触らない。
@@ -203,7 +203,7 @@ namespace ZenEditor.Tests
             AssetFile.Save(_path, header, bigPayload);
 
             Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader read));
-            Assert.Equal(9u, read.AssetTypeId);
+            Assert.Equal(new AssetTypeId(9), read.AssetTypeId);
             Assert.Equal(new AssetId(7, 8), Assert.Single(read.Imports).Id);
         }
 

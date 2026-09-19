@@ -93,6 +93,13 @@ namespace zen
 		// 地形: quadtree LOD cut の更新(**カメラ依存**なので view ごと。MeshFeature へ acquire/release/差し替えを
 		// 積む=必ず meshletScene->Update より前)→ dirty ノードの頂点生成 CS(2 つ目以降の view は差分ゼロなら no-op)。
 		scene->GetTerrainFeature().UpdateLod(CameraPositionFromWorldToView(view.WorldToView()), ctx.frameIndex);
+		// 編集セッション(ブラシ → 合成 → WorldData → 祖先間引き → ノード dirty)は頂点生成より前。dirty 無しなら no-op。
+		// 専用グラフで即提出する: ノードテクスチャ(高さ/Slope/Curvature)は UAV で書かれ、SRV へ戻るのはグラフ終端なので、
+		// view グラフに積むと同じグラフの頂点生成/リゾルブ/散布が raw index で UAV 状態のテクスチャを読んでしまう。
+		scene->GetTerrainEditSession().ExecutePending();
+		// 侵食ベイク(進行中のみ。数フレームに分けて液滴 → 熱 → 差分化。完了後は EditorRuntime が読み戻す)。
+		// ビューごとに呼ばれるので frameIndex でフレーム 1 回に絞る(液滴バッチがビューポート数ぶん走らないように)。
+		scene->GetTerrainErosionBake().AddPasses(ctx.graph, ctx.frameIndex);
 		scene->GetTerrainFeature().AddPasses(ctx.graph, ctx.frameIndex);
 		// 太陽の大気透過率(CPU 積分)。海洋 forward と不透明ライティングの太陽項に掛ける = スカイと同じ大気で
 		// 夕日の太陽が赤く暗くなる。スカイ大気なし/HDR キューブ環境は 1(従来どおり)。
@@ -251,7 +258,7 @@ namespace zen
 			// Masked マテリアル用のポイントライト距離マップ提出(Masked が無ければ空リスト=コストなし)。
 			drawListMask.Set(DrawListTags::ShadowDistance);
 		}
-		if (IsTemporalVelocityWanted(GetAaMode()))
+		if (IsTemporalVelocityWanted(EffectiveAaMode(ctx.view)))
 		{
 			drawListMask.Set(DrawListTags::Velocity); // TAA / 外部アップスケーラ用。パストレーサ有効時は未消費(収集コストのみ)
 		}

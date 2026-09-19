@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/MaterialSystem.h> // MaterialBufferRef(TexelDensity のテクスチャ実寸読み)
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -36,6 +37,21 @@ namespace zen
 		RasterClass,         // 17: SW/HW ラスタ帰属(hybrid の slotClass)
 		Overdraw,            // 18: 画素あたりのラスタ回数(HW 経路の PS カウンタ)
 		Unlit,               // 19: ライティング無し(ジオメトリ=アルベド、背景=空の HDR に露出のみ)
+		// ---- シェーディング/ライティングの内訳(ViewMode 21-29 と 1:1) ----
+		ShadingModel,        // 20: G-Buffer0 alpha のシェーディングモデル(灰=既定 赤=肌SSS 緑=植生)
+		WorldPosition,       // 21: 深度から復元したワールド座標(1m グリッドの色帯)
+		Velocity,            // 22: 速度バッファ(色相=向き・明度=大きさ)
+		LightComplexity,     // 23: クラスタあたりのローカルライト件数ヒートマップ
+		Luminance,           // 24: 露出後輝度の false color(EV 段)
+		NumericCheck,        // 25: SceneColor の NaN / Inf / 負値の検出
+		Ssr,                 // 26: SSR term
+		VolumetricFog,       // 27: フォグの inscatter/透過率
+		SssDiffuse,          // 28: 肌の拡散放射照度
+		// ---- アセット/マテリアルの同定(VisBuffer 経路のみ。ViewMode 34-37 と 1:1) ----
+		MaterialId,          // 29: マテリアル同一性(paramOffset)のハッシュ色
+		ObjectId,            // 30: インスタンス同一性(pickingId)のハッシュ色
+		TexelDensity,        // 31: テクセル密度(1px あたりのテクセル数)
+		ShaderComplexity,    // 32: マテリアル PS のコスト熱図(cook 済み DXIL 長)
 
 		Count
 	};
@@ -45,8 +61,25 @@ namespace zen
 	{
 		return mode == DebugViewMode::Meshlet || mode == DebugViewMode::PipelineAttribution
 			|| mode == DebugViewMode::TriangleDensity || mode == DebugViewMode::ClusterLod
-			|| mode == DebugViewMode::RasterClass;
+			|| mode == DebugViewMode::RasterClass || mode == DebugViewMode::MaterialId
+			|| mode == DebugViewMode::ObjectId || mode == DebugViewMode::TexelDensity
+			|| mode == DebugViewMode::ShaderComplexity;
 	}
+
+	/**
+	* LightComplexity モードが画素+深度からクラスタ index を引くためのグリッド情報
+	* (ClusteredLightGrid の写像パラメータの写し。DebugViewPass は Lighting の私有型に依存しない)。
+	*/
+	struct ClusterGridInfo final
+	{
+		uint32_t gridX{ 0 };
+		uint32_t gridY{ 0 };
+		uint32_t gridZ{ 0 };
+		uint32_t tileSizePx{ 0 };
+		uint32_t maxLightsPerCluster{ 0 };
+		float zNear{ 0.0f };
+		float zFar{ 0.0f };
+	};
 
 	/** DebugViewPass::AddPass へ渡す可視化対象のハンドル束(RenderPipeline がその場で詰める)。 */
 	struct DebugViewInputs final
@@ -75,6 +108,31 @@ namespace zen
 		uint32_t shadeTableSrv{ 0xFFFFFFFFu };
 		uint32_t shadeTableOffset{ 0 };
 		uint32_t ambientShSrv{ 0xFFFFFFFFu };   // AmbientSh モード用(baked or 空)
+		// ---- シェーディング内訳ビュー(20-28)の追加入力(無効 = その段が走っていない) ----
+		RGTextureHandle velocity{};      // Velocity モード(RG16F。TAA/水パスが書く)
+		RGTextureHandle ssr{};           // Ssr モード(rgb=放射輝度 a=信頼度)
+		RGTextureHandle sssDiffuse{};    // SssDiffuse モード(肌の拡散放射照度)
+		RGBufferHandle clusterLightCount{}; // LightComplexity モード(per-cluster ライト件数)
+		ClusterGridInfo clusterGrid{};   // 同上: 画素+深度 → クラスタ index の写像パラメータ
+		uint32_t fogVolumeSrv{ 0xFFFFFFFFu }; // VolumetricFog モード: 積分済み froxel(永続 3D。グラフ外)
+		float fogMaxDistance{ 0.0f };
+		// ---- アセット同定ビュー(29-32)----
+		uint32_t meshletSlotsSrv{ 0xFFFFFFFFu }; // スロットテーブル(8B {paramOffset, bucketIndex})の raw SRV
+		/**
+		* バケット別のマテリアル情報(ShaderComplexity / TexelDensity が引く)。index = slotTable の
+		* bucketIndex。バケット数は実運用で一桁・masked 分類と同じ 32 上限の契約なので定数へ直接載せる
+		* (専用 GPU バッファを持たない)。値は MeshletScene::BucketMaterialInfo と同形式:
+		*   bit 0..23 = cook 済み PS DXIL の dword 数(0 = エンジン組み込み/既定マテリアル)
+		*   bit 24    = パラメータブロックが既定レイアウト(GpuMaterial 32B)= アルベド index を読める
+		*/
+		static constexpr uint32_t kMaxBuckets{ 32 };
+		const uint32_t* bucketMaterialInfo{ nullptr }; // nullptr = 情報なし(全バケット 0 扱い)
+		uint32_t bucketCount{ 0 };
+		/**
+		* マテリアルパラメータバッファ(TexelDensity がアルベドテクスチャの実寸を読むのに使う)。
+		* 既定レイアウトのバケットだけが読まれる(生成マテリアルはブロックレイアウト不定)。
+		*/
+		MaterialBufferRef materials{};
 	};
 
 	/**

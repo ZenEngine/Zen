@@ -6,6 +6,7 @@ namespace ZenEditor.Core.Assets
     /// 中身(エンティティ・拡張ブロブ・スキーマ bind・永続 DTO)は <see cref="EntityAsset"/> と共通で、
     /// Prefab 資産も同じ基底に乗って**同一の hydrate/capture 経路**を通る。
     /// </summary>
+    [AssetType("Zen.Level")]
     public class LevelAsset : EntityAsset
     {
     }

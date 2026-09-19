@@ -123,7 +123,7 @@ namespace ZenEditor.Core.Assets
             }
             lock (_gate)
             {
-                if (UpdateEntryIfStale(new AssetRecord(virtualPath, id, 0), real))
+                if (UpdateEntryIfStale(new AssetRecord(virtualPath, id, AssetTypeId.None), real))
                 {
                     SaveCache();
                 }
@@ -195,7 +195,7 @@ namespace ZenEditor.Core.Assets
             var entry = new Entry
             {
                 Id = record.AssetId,
-                TypeId = record.TypeId,
+                TypeId = record.TypeId.Value, // Entry は JSON キャッシュの DTO(wire u32)
                 Path = record.Path,
                 FileSize = size,
                 FileTimeUtcTicks = timeTicks,
@@ -206,7 +206,7 @@ namespace ZenEditor.Core.Assets
                 {
                     return entry;
                 }
-                entry.TypeId = header.AssetTypeId;
+                entry.TypeId = header.AssetTypeId.Value;
 
                 // 名前 = RegistryMeta(無い/壊れは空。ブラウズはパス名へフォールバック)。
                 if (header.RegistryMeta is { Length: > 0 } meta)

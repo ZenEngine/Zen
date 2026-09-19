@@ -35,8 +35,8 @@ namespace ZenEditor.UITests
         private static (FakeRegistry Registry, AssetListItem[] Items) Build()
         {
             var registry = new FakeRegistry();
-            registry.Records.Add(new AssetRecord("/Game/A/M_Wall.znasset", AssetId.New(), 1));
-            registry.Records.Add(new AssetRecord("/Game/B/T_Wall.znasset", AssetId.New(), 2));
+            registry.Records.Add(new AssetRecord("/Game/A/M_Wall.znasset", AssetId.New(), new AssetTypeId(1)));
+            registry.Records.Add(new AssetRecord("/Game/B/T_Wall.znasset", AssetId.New(), new AssetTypeId(2)));
             return (registry, registry.Records.Select(r => AssetListItem.FromRecord(r)).ToArray());
         }
 

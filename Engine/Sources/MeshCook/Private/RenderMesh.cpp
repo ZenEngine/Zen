@@ -384,66 +384,111 @@ namespace zen
 		// bounds は位置不変なのでそのまま。meshlet はこの後の BuildMeshlets が作り直す前提。
 	}
 
-	bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh)
+	uint64_t ComputeCollisionHash(const RenderMeshData& mesh) noexcept
+	{
+		// FNV-1a 64bit。物理側で読まれる全データ(ハル表・点列・可視化 index・complex・フラグ・既定方針)を
+		// 順に畳む。同一 cook 入力 = 同一値(決定的)。
+		uint64_t hash{ 14695981039346656037ull };
+		const auto feed{ [&hash](const void* bytes, size_t size) noexcept
+		{
+			const auto* p{ static_cast<const uint8_t*>(bytes) };
+			for (size_t i{ 0 }; i < size; ++i)
+			{
+				hash ^= p[i];
+				hash *= 1099511628211ull;
+			}
+		} };
+		const auto feedCount{ [&feed](size_t count) noexcept
+		{
+			const uint64_t n{ static_cast<uint64_t>(count) };
+			feed(&n, sizeof(n));
+		} };
+		feedCount(mesh.collisionHulls.size());
+		feed(mesh.collisionHulls.data(), mesh.collisionHulls.size() * sizeof(CollisionHullRange));
+		feedCount(mesh.collisionHullPoints.size());
+		feed(mesh.collisionHullPoints.data(), mesh.collisionHullPoints.size() * sizeof(CollisionHullPoint));
+		feedCount(mesh.collisionHullIndices.size());
+		feed(mesh.collisionHullIndices.data(), mesh.collisionHullIndices.size() * sizeof(uint32_t));
+		feedCount(mesh.complexPositions.size());
+		feed(mesh.complexPositions.data(), mesh.complexPositions.size() * sizeof(CollisionHullPoint));
+		feedCount(mesh.complexIndices.size());
+		feed(mesh.complexIndices.data(), mesh.complexIndices.size() * sizeof(uint32_t));
+		feed(&mesh.collisionFlags, sizeof(mesh.collisionFlags));
+		feed(&mesh.collisionDefault, sizeof(mesh.collisionDefault));
+		return hash;
+	}
+
+	bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh,
+		const MeshWriteOptions& options)
 	{
 		// meta payload = product blob('ZPRB' + MeshProduct。AssetSystemV2 §5)。頂点/index/meshlet 本体は bulk。
+		// strip(Server profile): 描画 bulk を空で焼く(bounds/subMeshes/既定マテリアル/物理は残す)。
+		const bool strip{ options.stripRenderData };
 		ProductBlobBuilder<MeshProduct> builder{};
 		{
 			MeshProduct& product{ builder.Root() };
-			product.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
-			product.indexCount = static_cast<uint32_t>(mesh.indices.size());
+			product.vertexCount = strip ? 0u : static_cast<uint32_t>(mesh.vertices.size());
+			product.indexCount = strip ? 0u : static_cast<uint32_t>(mesh.indices.size());
 			product.vertexStride = static_cast<uint32_t>(sizeof(StaticMeshVertex));
 			product.boundsMin = mesh.boundsMin;
 			product.boundsMax = mesh.boundsMax;
 			product.subMeshes = builder.Append(
 				Span<const StaticMeshSubMesh>{ mesh.subMeshes.data(), mesh.subMeshes.size() });
-			product.meshletLods = builder.Append(
-				Span<const StaticMeshMeshletLod>{ mesh.meshletLods.data(), mesh.meshletLods.size() });
-			product.meshletCount = static_cast<uint32_t>(mesh.meshlets.size());
-			product.meshletVertexCount = static_cast<uint32_t>(mesh.meshletVertices.size());
-			product.meshletTriangleCount = static_cast<uint32_t>(mesh.meshletTriangles.size());
-			product.meshletCullInfoCount = static_cast<uint32_t>(mesh.meshletCullInfo.size());
-			product.vertexChunk = 0;
-			product.indexChunk = 1;
-			product.meshletChunk = 2;
-			product.meshletVertexChunk = 3;
-			product.meshletTriangleChunk = 4;
-			product.meshletCullInfoChunk = 5;
+			product.meshletLods = builder.Append(strip
+				? Span<const StaticMeshMeshletLod>{}
+				: Span<const StaticMeshMeshletLod>{ mesh.meshletLods.data(), mesh.meshletLods.size() });
+			product.meshletCount = strip ? 0u : static_cast<uint32_t>(mesh.meshlets.size());
+			product.meshletVertexCount = strip ? 0u : static_cast<uint32_t>(mesh.meshletVertices.size());
+			product.meshletTriangleCount = strip ? 0u : static_cast<uint32_t>(mesh.meshletTriangles.size());
+			product.meshletCullInfoCount = strip ? 0u : static_cast<uint32_t>(mesh.meshletCullInfo.size());
+			product.vertexChunk = mesh_bulk::kVertices;
+			product.indexChunk = mesh_bulk::kIndices;
+			product.meshletChunk = mesh_bulk::kMeshlets;
+			product.meshletVertexChunk = mesh_bulk::kMeshletVertices;
+			product.meshletTriangleChunk = mesh_bulk::kMeshletTriangles;
+			product.meshletCullInfoChunk = mesh_bulk::kMeshletCullInfo;
 			product.defaultMaterials = builder.Append(
 				Span<const Guid>{ mesh.defaultMaterials.data(), mesh.defaultMaterials.size() });
 			product.collisionHulls = builder.Append(
 				Span<const CollisionHullRange>{ mesh.collisionHulls.data(), mesh.collisionHulls.size() });
-			product.collisionHullPoints = builder.Append(
-				Span<const CollisionHullPoint>{ mesh.collisionHullPoints.data(), mesh.collisionHullPoints.size() });
 			product.collisionHullIndices = builder.Append(
 				Span<const uint32_t>{ mesh.collisionHullIndices.data(), mesh.collisionHullIndices.size() });
 			product.collisionFlags = mesh.collisionFlags;
 			product.complexPositionCount = static_cast<uint32_t>(mesh.complexPositions.size());
 			product.complexIndexCount = static_cast<uint32_t>(mesh.complexIndices.size());
-			product.complexPositionChunk = 6;
-			product.complexIndexChunk = 7;
-			product.foliageVertexCount = static_cast<uint32_t>(mesh.foliageVertices.size());
-			product.foliageChunk = 8;
+			product.complexPositionChunk = mesh_bulk::kComplexPositions;
+			product.complexIndexChunk = mesh_bulk::kComplexIndices;
+			product.foliageVertexCount = strip ? 0u : static_cast<uint32_t>(mesh.foliageVertices.size());
+			product.foliageChunk = mesh_bulk::kFoliage;
+			product.collisionDefault = mesh.collisionDefault;
+			product.collisionHullPointCount = static_cast<uint32_t>(mesh.collisionHullPoints.size());
+			product.collisionHullPointChunk = mesh_bulk::kCollisionHullPoints;
+			product.collisionHash = ComputeCollisionHash(mesh);
+			product.productFlags = strip ? kMeshProductFlagNoRenderData : 0u;
 		}
 		const std::vector<std::byte> payloadBytes{ builder.Finish() };
 		const Span<const std::byte> payload{ payloadBytes.data(), payloadBytes.size() };
-		const Span<const std::byte> bulks[9]{
-			{ reinterpret_cast<const std::byte*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(StaticMeshVertex) },
-			{ reinterpret_cast<const std::byte*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t) },
-			{ reinterpret_cast<const std::byte*>(mesh.meshlets.data()), mesh.meshlets.size() * sizeof(StaticMeshMeshlet) },
-			{ reinterpret_cast<const std::byte*>(mesh.meshletVertices.data()), mesh.meshletVertices.size() * sizeof(uint32_t) },
-			{ reinterpret_cast<const std::byte*>(mesh.meshletTriangles.data()), mesh.meshletTriangles.size() * sizeof(uint32_t) },
-			{ reinterpret_cast<const std::byte*>(mesh.meshletCullInfo.data()), mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo) },
-			{ reinterpret_cast<const std::byte*>(mesh.complexPositions.data()), mesh.complexPositions.size() * sizeof(CollisionHullPoint) },
-			{ reinterpret_cast<const std::byte*>(mesh.complexIndices.data()), mesh.complexIndices.size() * sizeof(uint32_t) },
-			{ reinterpret_cast<const std::byte*>(mesh.foliageVertices.data()), mesh.foliageVertices.size() * sizeof(FoliageVertexData) },
-		};
+		const auto renderBytes{ [strip](const void* data, size_t size) noexcept
+		{
+			return strip ? Span<const std::byte>{} : Span<const std::byte>{ static_cast<const std::byte*>(data), size };
+		} };
+		Span<const std::byte> bulks[mesh_bulk::kCount]{};
+		bulks[mesh_bulk::kVertices] = renderBytes(mesh.vertices.data(), mesh.vertices.size() * sizeof(StaticMeshVertex));
+		bulks[mesh_bulk::kIndices] = renderBytes(mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t));
+		bulks[mesh_bulk::kMeshlets] = renderBytes(mesh.meshlets.data(), mesh.meshlets.size() * sizeof(StaticMeshMeshlet));
+		bulks[mesh_bulk::kMeshletVertices] = renderBytes(mesh.meshletVertices.data(), mesh.meshletVertices.size() * sizeof(uint32_t));
+		bulks[mesh_bulk::kMeshletTriangles] = renderBytes(mesh.meshletTriangles.data(), mesh.meshletTriangles.size() * sizeof(uint32_t));
+		bulks[mesh_bulk::kMeshletCullInfo] = renderBytes(mesh.meshletCullInfo.data(), mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo));
+		bulks[mesh_bulk::kComplexPositions] = { reinterpret_cast<const std::byte*>(mesh.complexPositions.data()), mesh.complexPositions.size() * sizeof(CollisionHullPoint) };
+		bulks[mesh_bulk::kComplexIndices] = { reinterpret_cast<const std::byte*>(mesh.complexIndices.data()), mesh.complexIndices.size() * sizeof(uint32_t) };
+		bulks[mesh_bulk::kFoliage] = renderBytes(mesh.foliageVertices.data(), mesh.foliageVertices.size() * sizeof(FoliageVertexData));
+		bulks[mesh_bulk::kCollisionHullPoints] = { reinterpret_cast<const std::byte*>(mesh.collisionHullPoints.data()), mesh.collisionHullPoints.size() * sizeof(CollisionHullPoint) };
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
-		header.assetTypeId = kStaticMeshAssetTypeId;
+		header.assetTypeId = AssetTypeIds::kStaticMesh;
 		header.schemaVersion = ProductTraits<MeshProduct>::kVersion; // version スロット=ProductVersion(診断用)
-		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, 9 });
+		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, mesh_bulk::kCount });
 	}
 
 	RenderMeshView RenderMeshData::View() const noexcept
@@ -468,13 +513,18 @@ namespace zen
 		view.collisionFlags = collisionFlags;
 		view.complexPositions = Span<const CollisionHullPoint>{ complexPositions.data(), complexPositions.size() };
 		view.complexIndices = Span<const uint32_t>{ complexIndices.data(), complexIndices.size() };
+		view.collisionDefault = collisionDefault;
+		view.collisionHash = ComputeCollisionHash(*this);
+		view.hasRenderData = !vertices.empty();
+		view.hasHullPoints = !collisionHullPoints.empty();
+		view.hasComplexCollision = !complexPositions.empty() && !complexIndices.empty();
 		return view;
 	}
 
 	void LoadedRenderMesh::EvictRenderBulk() noexcept
 	{
-		// レンダー CPU(頂点/index/meshlet 群)だけ解放する。payload(subMeshes/凸包/フラグ)と
-		// complex コリジョン(bulk 6..7)は常駐のまま=物理/可視化/再バインドは動き続ける。
+		// 描画グループ(頂点/index/meshlet 群/植生)だけ解放する。payload(subMeshes/ハル表/フラグ)と
+		// 物理グループ(bulk 6,7,9)は常駐のまま=物理/可視化/再バインドは動き続ける。
 		view.vertices = {};
 		view.indices = {};
 		view.meshlets = {};
@@ -482,13 +532,78 @@ namespace zen
 		view.meshletTriangles = {};
 		view.meshletCullInfo = {};
 		view.foliage = {};
-		bulk[8].clear();
-		bulk[8].shrink_to_fit();
-		for (size_t i{ 0 }; i < 6; ++i)
+		for (uint32_t i{ 0 }; i < mesh_bulk::kCount; ++i)
 		{
-			bulk[i].clear();
-			bulk[i].shrink_to_fit();
+			if (mesh_bulk::IsRenderChunk(i))
+			{
+				bulk[i].clear();
+				bulk[i].shrink_to_fit();
+			}
 		}
+		renderResident = false;
+	}
+
+	void LoadedRenderMesh::EvictPhysicsBulk() noexcept
+	{
+		// 物理グループ(凸包点列・complex)だけ解放する。ハル表(payload)は残るので「凸包があるか」は
+		// 判定でき、点列だけ再取得(EnsureCpuBulk)できる。描画グループには触れない。
+		view.collisionHullPoints = {};
+		view.complexPositions = {};
+		view.complexIndices = {};
+		for (uint32_t i{ 0 }; i < mesh_bulk::kCount; ++i)
+		{
+			if (mesh_bulk::IsPhysicsChunk(i))
+			{
+				bulk[i].clear();
+				bulk[i].shrink_to_fit();
+			}
+		}
+		physicsResident = false;
+	}
+
+	void LoadedRenderMesh::AdoptRenderBulkFrom(LoadedRenderMesh& fresh) noexcept
+	{
+		if (!fresh.renderResident)
+		{
+			return;
+		}
+		for (uint32_t i{ 0 }; i < mesh_bulk::kCount; ++i)
+		{
+			if (mesh_bulk::IsRenderChunk(i))
+			{
+				bulk[i] = std::move(fresh.bulk[i]);
+			}
+		}
+		// span は fresh の view から引き継ぐ(実体は move 済みバッファ = アドレス不変)。
+		view.vertices = fresh.view.vertices;
+		view.indices = fresh.view.indices;
+		view.meshlets = fresh.view.meshlets;
+		view.meshletVertices = fresh.view.meshletVertices;
+		view.meshletTriangles = fresh.view.meshletTriangles;
+		view.meshletCullInfo = fresh.view.meshletCullInfo;
+		view.foliage = fresh.view.foliage;
+		renderResident = true;
+		fresh.EvictRenderBulk();
+	}
+
+	void LoadedRenderMesh::AdoptPhysicsBulkFrom(LoadedRenderMesh& fresh) noexcept
+	{
+		if (!fresh.physicsResident)
+		{
+			return;
+		}
+		for (uint32_t i{ 0 }; i < mesh_bulk::kCount; ++i)
+		{
+			if (mesh_bulk::IsPhysicsChunk(i))
+			{
+				bulk[i] = std::move(fresh.bulk[i]);
+			}
+		}
+		view.collisionHullPoints = fresh.view.collisionHullPoints;
+		view.complexPositions = fresh.view.complexPositions;
+		view.complexIndices = fresh.view.complexIndices;
+		physicsResident = true;
+		fresh.EvictPhysicsBulk();
 	}
 
 	void BuildComplexCollision(RenderMeshData& mesh)
@@ -597,34 +712,33 @@ namespace zen
 				|| !ResolveInto(*blob, product.meshletLods, view.meshletLods)
 				|| !ResolveInto(*blob, product.defaultMaterials, view.defaultMaterials)
 				|| !ResolveInto(*blob, product.collisionHulls, view.collisionHulls)
-				|| !ResolveInto(*blob, product.collisionHullPoints, view.collisionHullPoints)
 				|| !ResolveInto(*blob, product.collisionHullIndices, view.collisionHullIndices))
 			{
 				return false;
 			}
 			view.collisionFlags = product.collisionFlags;
+			view.collisionDefault = product.collisionDefault;
+			view.collisionHash = product.collisionHash;
+			view.hasRenderData = (product.productFlags & kMeshProductFlagNoRenderData) == 0;
+			view.hasHullPoints = product.collisionHullPointCount > 0;
+			view.hasComplexCollision = product.complexPositionCount > 0 && product.complexIndexCount > 0;
 
-			if (!ReadBulkSpan(path, header, product.vertexChunk, product.vertexCount, outMesh.bulk[0], view.vertices)
-				|| !ReadBulkSpan(path, header, product.indexChunk, product.indexCount, outMesh.bulk[1], view.indices))
+			// 描画グループ(strip 済み product はカウント 0 = 空 span のまま)。
+			if (!ReadBulkSpan(path, header, product.vertexChunk, product.vertexCount, outMesh.bulk[mesh_bulk::kVertices], view.vertices)
+				|| !ReadBulkSpan(path, header, product.indexChunk, product.indexCount, outMesh.bulk[mesh_bulk::kIndices], view.indices))
 			{
 				return false;
 			}
 			// meshlet 群(空 = レガシー描画へフォールバック。cull info は DAG 無しなら空)。
-			if (!ReadBulkSpan(path, header, product.meshletChunk, product.meshletCount, outMesh.bulk[2], view.meshlets)
-				|| !ReadBulkSpan(path, header, product.meshletVertexChunk, product.meshletVertexCount, outMesh.bulk[3], view.meshletVertices)
-				|| !ReadBulkSpan(path, header, product.meshletTriangleChunk, product.meshletTriangleCount, outMesh.bulk[4], view.meshletTriangles)
-				|| !ReadBulkSpan(path, header, product.meshletCullInfoChunk, product.meshletCullInfoCount, outMesh.bulk[5], view.meshletCullInfo))
-			{
-				return false;
-			}
-			// complex コリジョン(UseComplexAsSimple のときだけ非空。evict 対象外の常駐チャンク)。
-			if (!ReadBulkSpan(path, header, product.complexPositionChunk, product.complexPositionCount, outMesh.bulk[6], view.complexPositions)
-				|| !ReadBulkSpan(path, header, product.complexIndexChunk, product.complexIndexCount, outMesh.bulk[7], view.complexIndices))
+			if (!ReadBulkSpan(path, header, product.meshletChunk, product.meshletCount, outMesh.bulk[mesh_bulk::kMeshlets], view.meshlets)
+				|| !ReadBulkSpan(path, header, product.meshletVertexChunk, product.meshletVertexCount, outMesh.bulk[mesh_bulk::kMeshletVertices], view.meshletVertices)
+				|| !ReadBulkSpan(path, header, product.meshletTriangleChunk, product.meshletTriangleCount, outMesh.bulk[mesh_bulk::kMeshletTriangles], view.meshletTriangles)
+				|| !ReadBulkSpan(path, header, product.meshletCullInfoChunk, product.meshletCullInfoCount, outMesh.bulk[mesh_bulk::kMeshletCullInfo], view.meshletCullInfo))
 			{
 				return false;
 			}
 			// 植生頂点ストリーム(集合体 cook のみ非空。頂点数と一致しないものは無視 = 風なし)。
-			if (!ReadBulkSpan(path, header, product.foliageChunk, product.foliageVertexCount, outMesh.bulk[8], view.foliage))
+			if (!ReadBulkSpan(path, header, product.foliageChunk, product.foliageVertexCount, outMesh.bulk[mesh_bulk::kFoliage], view.foliage))
 			{
 				return false;
 			}
@@ -632,6 +746,23 @@ namespace zen
 			{
 				view.foliage = {};
 			}
+			// 物理グループ(凸包点列・complex)。描画と独立に常駐/解放(Collision.md D2)。
+			if (!ReadBulkSpan(path, header, product.collisionHullPointChunk, product.collisionHullPointCount, outMesh.bulk[mesh_bulk::kCollisionHullPoints], view.collisionHullPoints)
+				|| !ReadBulkSpan(path, header, product.complexPositionChunk, product.complexPositionCount, outMesh.bulk[mesh_bulk::kComplexPositions], view.complexPositions)
+				|| !ReadBulkSpan(path, header, product.complexIndexChunk, product.complexIndexCount, outMesh.bulk[mesh_bulk::kComplexIndices], view.complexIndices))
+			{
+				return false;
+			}
+			// ハル表が点列の範囲外を指す product は破損(fail-loud)。
+			for (const CollisionHullRange& hull : view.collisionHulls)
+			{
+				if (static_cast<size_t>(hull.pointOffset) + hull.pointCount > view.collisionHullPoints.size())
+				{
+					return false;
+				}
+			}
+			outMesh.renderResident = view.hasRenderData;
+			outMesh.physicsResident = true;
 			return true;
 		}
 	}
@@ -641,7 +772,7 @@ namespace zen
 		LoadedRenderMesh& outMesh)
 	{
 		outMesh = LoadedRenderMesh{};
-		if (header.assetTypeId != kStaticMeshAssetTypeId)
+		if (header.assetTypeId != AssetTypeIds::kStaticMesh)
 		{
 			return false;
 		}
@@ -654,7 +785,7 @@ namespace zen
 	{
 		outMesh = LoadedRenderMesh{};
 		std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
-		if (!header || header->assetTypeId != kStaticMeshAssetTypeId)
+		if (!header || header->assetTypeId != AssetTypeIds::kStaticMesh)
 		{
 			return false;
 		}
@@ -691,10 +822,11 @@ namespace zen
 		outMesh.collisionFlags = view.collisionFlags;
 		outMesh.complexPositions.assign(view.complexPositions.begin(), view.complexPositions.end());
 		outMesh.complexIndices.assign(view.complexIndices.begin(), view.complexIndices.end());
+		outMesh.collisionDefault = view.collisionDefault;
 		return true;
 	}
 }
 
-// 静的リンクアンカー(ビルドシステムが /INCLUDE で参照する。詳細は ModuleBoilerplate.h)。
-#include <ZnCore/Modules/ModuleBoilerplate.h>
-ZEN_MODULE_BOILERPLATE(MeshCook)
+// モジュール宣言(登録 + 静的リンクアンカー + DLL 時のメモリオーバーライド。詳細は ModuleManager.h)。
+#include <ZnCore/Modules/ModuleManager.h>
+ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, MeshCook)

@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 16; // v16: entity 可視性(SetEntityVisible/GetEntityVisibility)
+    public const int Version = 19; // v19: 入力コンテキストのアセット参照指定(InputSetContextActiveById)
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -42,7 +42,8 @@ internal struct ScriptActionState
     public float Z;
     public byte Event;    // InputActionPhase / C++ InputTriggerEvent の値
     public byte Active;
-    public ushort Padding;
+    public byte Player;   // ローカルプレイヤー番号(評価はプレイヤー単位)
+    public byte Padding;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -97,6 +98,9 @@ internal unsafe struct NativeApiTable
     // 可視性(Docs/Design/EntityVisibility.md)。永続 Visible の読み書き+階層合成値の読み。戻り=entity 有効。
     public delegate* unmanaged<ulong, int, int> SetEntityVisible;                          // (entity, visible)
     public delegate* unmanaged<ulong, int*, int*, int> GetEntityVisibility;                // (entity, outVisible, outVisibleInHierarchy)
+    // 入力: マッピングコンテキストを名前で積み降ろし(name, active)。戻り=名前が見つかったか(未結線=0)
+    public delegate* unmanaged<int, byte*, int, int> InputSetContextActive; // (player, name, active)
+    public delegate* unmanaged<int, ulong, ulong, int, int> InputSetContextActiveById; // (player, guidLow, guidHigh, active)
 }
 
 [StructLayout(LayoutKind.Sequential)]

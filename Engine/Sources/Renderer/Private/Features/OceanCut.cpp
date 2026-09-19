@@ -176,4 +176,34 @@ namespace zen
 		if (coveredByCoarser(node.gridX, node.gridZ + 1)) delta |= 1u << 12;
 		return delta;
 	}
+
+	uint32_t ComputeOceanCornerLodDelta(const OceanCutParams& params, const std::vector<OceanNodeKey>& cut, const OceanNodeKey& node)
+	{
+		/** 同 LOD 格子のセル (gx, gz) を覆う粗いノードとの差(2 段 → 1 段の順。自分以下の細かさなら 0)。 */
+		const auto coarserCover{ [&](const int32_t gx, const int32_t gz) -> uint32_t {
+			for (const uint32_t up : { 2u, 1u })
+			{
+				if (node.lod + up >= params.lodCount)
+				{
+					continue;
+				}
+				const OceanNodeKey cover{ node.lod + up, ShiftFloor(gx, up), ShiftFloor(gz, up) };
+				if (std::binary_search(cut.begin(), cut.end(), cover, KeyLess))
+				{
+					return up;
+				}
+			}
+			return 0;
+		} };
+		uint32_t result{ 0 };
+		for (uint32_t corner = 0; corner < 4; ++corner)
+		{
+			const int32_t dx{ (corner & 1u) != 0 ? 1 : -1 };
+			const int32_t dz{ (corner & 2u) != 0 ? 1 : -1 };
+			const uint32_t delta{ (std::max)({ coarserCover(node.gridX + dx, node.gridZ), coarserCover(node.gridX, node.gridZ + dz),
+				coarserCover(node.gridX + dx, node.gridZ + dz) }) };
+			result |= delta << (corner * 4u);
+		}
+		return result;
+	}
 }

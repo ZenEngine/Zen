@@ -27,7 +27,8 @@ namespace ZenEditor.Core.Assets
             public required string Path;
             public required string Name;
             public AssetId AssetId;
-            public uint TypeId;       // .znasset ヘッダの AssetTypeId(0=フォルダ/不明)
+            public AssetTypeId TypeId;       // .znasset ヘッダの AssetTypeId(0=フォルダ/不明)
+            public string? ImportSource; // 封筒の取り込み記録のソース絶対パス(取り込み由来でなければ null)
             public bool IsFolder;
             public List<int>? Children; // フォルダのみ
         }
@@ -129,7 +130,8 @@ namespace ZenEditor.Core.Assets
                             folderId,
                             e.IsDirectory,
                             meta.Id,
-                            meta.TypeId);
+                            meta.TypeId,
+                            meta.ImportSource);
                         if (e.IsDirectory)
                         {
                             stack.Push((childReal, childId));
@@ -151,7 +153,8 @@ namespace ZenEditor.Core.Assets
         }
 
         private static int AddNode(
-            Index idx, string path, string name, int parent, bool isFolder, AssetId assetId, uint typeId = 0)
+            Index idx, string path, string name, int parent, bool isFolder, AssetId assetId, AssetTypeId typeId = default,
+            string? importSource = null)
         {
             int id = idx.Nodes.Count;
             var node = new Node
@@ -163,6 +166,7 @@ namespace ZenEditor.Core.Assets
                 Name = isFolder ? name : StripAssetExtension(name),
                 AssetId = assetId,
                 TypeId = typeId,
+                ImportSource = importSource,
                 IsFolder = isFolder,
                 Children = isFolder ? new List<int>() : null,
             };
@@ -193,12 +197,25 @@ namespace ZenEditor.Core.Assets
             }
         }
 
+        // 列挙は確定リスト(スナップショット)で返す(Search と同方針)。遅延 yield のままだと、列挙中に
+        // 索引が変わったとき「Collection was modified」になる: エディタでは UI スレッドに直列化されるが、
+        // ヘッドレス(CLI)は SynchronizationContext が無く Watcher スレッドが索引を直接書くため、
+        // 再インポート中(封筒書き換えの一時ファイル作成イベント)に実際に起きた。
         public IEnumerable<string> EnumerateSubPaths(string path, SearchOption searchOption = SearchOption.TopDirectoryOnly)
         {
-            Index idx = _index;
+            var results = new List<string>();
+            lock (_gate)
+            {
+                CollectSubPaths(_index, path, searchOption, results);
+            }
+            return results;
+        }
+
+        private static void CollectSubPaths(Index idx, string path, SearchOption searchOption, List<string> results)
+        {
             if (!idx.IdByPath.TryGetValue(path, out int id) || idx.Nodes[id].Children is not { } children)
             {
-                yield break;
+                return;
             }
             foreach (int childId in children)
             {
@@ -207,32 +224,33 @@ namespace ZenEditor.Core.Assets
                 {
                     continue;
                 }
-                yield return child.Path;
+                results.Add(child.Path);
                 if (searchOption == SearchOption.AllDirectories)
                 {
-                    foreach (string sub in EnumerateSubPaths(child.Path, SearchOption.AllDirectories))
-                    {
-                        yield return sub;
-                    }
+                    CollectSubPaths(idx, child.Path, SearchOption.AllDirectories, results);
                 }
             }
         }
 
         public IEnumerable<string> EnumerateFiles(string path)
         {
-            Index idx = _index;
-            if (!idx.IdByPath.TryGetValue(path, out int id) || idx.Nodes[id].Children is not { } children)
+            var results = new List<string>();
+            lock (_gate)
             {
-                yield break;
-            }
-            foreach (int childId in children)
-            {
-                Node child = idx.Nodes[childId];
-                if (!child.IsFolder)
+                Index idx = _index;
+                if (idx.IdByPath.TryGetValue(path, out int id) && idx.Nodes[id].Children is { } children)
                 {
-                    yield return child.Path;
+                    foreach (int childId in children)
+                    {
+                        Node child = idx.Nodes[childId];
+                        if (!child.IsFolder)
+                        {
+                            results.Add(child.Path);
+                        }
+                    }
                 }
             }
+            return results;
         }
 
         /// <summary>scope 配下(再帰可)を名前部分一致で検索する。フラット配列の単純走査。</summary>
@@ -598,7 +616,7 @@ namespace ZenEditor.Core.Assets
                 {
                     return;
                 }
-                AddNode(idx, virtualPath, name, parentId, isFolder, meta.Id, meta.TypeId);
+                AddNode(idx, virtualPath, name, parentId, isFolder, meta.Id, meta.TypeId, meta.ImportSource);
             }
         }
 
@@ -684,7 +702,7 @@ namespace ZenEditor.Core.Assets
 
         // 実パス→仮想パス。ContentPath/監視パスの区切り(\/)と大文字小文字の差を吸収する
         // (マウントの TryResolve は ContentPath を正規化せず StartsWith するため Watcher のパスと合わない)。
-        private (AssetId Id, uint TypeId) ReadHeaderMetaFromVirtual(string virtualPath)
+        private (AssetId Id, AssetTypeId TypeId, string? ImportSource) ReadHeaderMetaFromVirtual(string virtualPath)
         {
             if (!_mount.TryResolve(virtualPath, out string real)
                 || string.IsNullOrEmpty(real))
@@ -694,15 +712,36 @@ namespace ZenEditor.Core.Assets
             return ReadHeaderMeta(real);
         }
 
-        // .znasset ヘッダから AssetId と型 ID を 1 回の読みで拾う(走査/増分でノードに保持)。
-        private static (AssetId Id, uint TypeId) ReadHeaderMeta(string realPath)
+        // .znasset ヘッダから AssetId・型 ID・取り込み元を 1 回の読みで拾う(走査/増分でノードに保持)。
+        private static (AssetId Id, AssetTypeId TypeId, string? ImportSource) ReadHeaderMeta(string realPath)
         {
             if (realPath.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase)
                 && AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
             {
-                return (header.AssetId, header.AssetTypeId);
+                return (header.AssetId, header.AssetTypeId, AssetImportInfo.TryParse(header.EditorMetadata)?.Source);
             }
             return default;
+        }
+
+        public bool TryGetVirtualPath(string realPath, out string virtualPath) => TryRealToVirtual(realPath, out virtualPath);
+
+        public IEnumerable<ImportedAssetRecord> EnumerateImported()
+        {
+            // Enumerate と同じくスナップショット(確定リスト)で返す。背景スレッドからも呼ばれる → ゲート保護。
+            var results = new List<ImportedAssetRecord>();
+            lock (_gate)
+            {
+                Index idx = _index;
+                foreach (int id in idx.IdByPath.Values)
+                {
+                    Node n = idx.Nodes[id];
+                    if (!n.IsFolder && n.AssetId.IsValid && !string.IsNullOrEmpty(n.ImportSource))
+                    {
+                        results.Add(new ImportedAssetRecord(n.Path, n.AssetId, n.TypeId, n.ImportSource));
+                    }
+                }
+            }
+            return results;
         }
 
         private bool TryRealToVirtual(string realPath, out string virtualPath)

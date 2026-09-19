@@ -1,3 +1,4 @@
+using ZenEditor.UndoRedo;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Core.Services
@@ -15,10 +16,10 @@ namespace ZenEditor.Core.Services
         EntityDocument? ActiveDocument { get; }
 
         /// <summary>アクティブシーンの型付き id。未オープンなら default(IsValid==false)。</summary>
-        AssetId<LevelAsset> ActiveSceneId { get; }
+        AssetId ActiveSceneId { get; }
 
         /// <summary>シーン(LevelAsset)を id で読み込んでアクティブにする。成功で true。</summary>
-        Task<bool> OpenSceneAsync(AssetId<LevelAsset> scene, CancellationToken cancellationToken = default);
+        Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default);
 
         /// <summary>アクティブシーンが切り替わったとき。</summary>
         event Action? ActiveSceneChanged;
@@ -46,7 +47,7 @@ namespace ZenEditor.Core.Services
     internal sealed class SceneService : ISceneService
     {
         private readonly IAssetManager _assets;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly IAssetSessionRegistry _sessions; // 開いているセッションを id で引けるよう登録
         private readonly Reflection.Entities.EntityFactory? _entityFactory; // Level 永続化の Hydrate/Capture(null=省略)
         // ドキュメントに載るモジュール拡張(派生エンティティの所有者)。DI に登録されたものが全部入る。
@@ -55,7 +56,7 @@ namespace ZenEditor.Core.Services
         private readonly IAssetTools? _tools; // 名前を付けて保存(新規ファイル書き出し)。null = ヘッドレス等で不可
         private EntityDocument? _document;
 
-        public SceneService(IAssetManager assets, IUndoService undo, IAssetSessionRegistry sessions,
+        public SceneService(IAssetManager assets, IUndoRedo undo, IAssetSessionRegistry sessions,
             Reflection.Entities.EntityFactory? entityFactory = null,
             IEnumerable<IEntityDocumentExtension>? extensions = null,
             IAssetTools? tools = null)
@@ -92,7 +93,7 @@ namespace ZenEditor.Core.Services
             _assets.Register(newId, level); // asset.AssetId = newId(+ 変更観測)
             _sessions.Register(_document.Session);
             _document.ClearDirty();
-            ActiveSceneId = new AssetId<LevelAsset>(newId);
+            ActiveSceneId = newId;
             ActiveSceneChanged?.Invoke();
             return Task.FromResult<string?>(path);
         }
@@ -102,7 +103,7 @@ namespace ZenEditor.Core.Services
 
         public EntityDocument? ActiveDocument => _document;
 
-        public AssetId<LevelAsset> ActiveSceneId { get; private set; }
+        public AssetId ActiveSceneId { get; private set; }
 
         public event Action? ActiveSceneChanged;
 
@@ -122,11 +123,11 @@ namespace ZenEditor.Core.Services
 
         public void NotifyContentChanged() => SceneContentChanged?.Invoke();
 
-        public async Task<bool> OpenSceneAsync(AssetId<LevelAsset> scene, CancellationToken cancellationToken = default)
+        public async Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
         {
             // Level は重い。id 解決 + 読み込み + デシリアライズは IAssetManager の非同期 API(背景スレッド)へ。
             // await は既定で現在の文脈(UI)を捕捉して再開するので、状態更新とイベントは UI スレッドで行われる。
-            AssetHandle<LevelAsset> handle = await _assets.LoadAssetAsync(scene, cancellationToken);
+            AssetHandle<LevelAsset> handle = await _assets.LoadAssetAsync<LevelAsset>(scene, cancellationToken);
             if (!_assets.TryGet(handle, out LevelAsset world))
             {
                 return false; // 無効ハンドル(id 未解決 / 型不一致)→ 失敗。
@@ -145,8 +146,12 @@ namespace ZenEditor.Core.Services
         }
 
         // 開いている document を差し替え、編集の Changed を SceneContentChanged へ橋渡しする(Outliner 再取得の起点)。
-        private void SetDocument(EntityDocument document, AssetId<LevelAsset> sceneId)
+        private void SetDocument(EntityDocument document, AssetId sceneId)
         {
+            // The shell currently shares one history with several asset editors. Replacing the
+            // scene ends that history's lifetime, so callbacks cannot edit an inactive document.
+            // SaveAs rebinds the same document directly and deliberately keeps its history.
+            _undo.Clear();
             if (_document != null)
             {
                 _document.Changed -= OnDocumentChanged;

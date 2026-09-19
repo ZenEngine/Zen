@@ -57,6 +57,9 @@ namespace ZenEditor.App
                 case DetachComponentMsg m:
                     _ = _channel.SendSceneDetachComponentAsync(m.Id.Value, m.ComponentTypeName);
                     break;
+                case EntityReadyMsg m:
+                    _ = _channel.SendSceneEntityReadyAsync(m.Id.Value);
+                    break;
                 case RegisterAssetPathMsg m:
                     _ = _channel.SendSceneRegisterAssetPathAsync(m.Asset, m.AbsolutePath);
                     break;

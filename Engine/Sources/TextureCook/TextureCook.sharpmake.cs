@@ -25,6 +25,12 @@ namespace Zen
             conf.AddPublicDependency<CoreProject>(target);        // Guid / Span
             conf.AddPrivateDependency<AssetProject>(target);      // AssetFile(ZNAS, bulk)
             conf.AddPrivateDependency<FileSystemProject>(target); // Archive(BinaryWriter/Reader)
+
+            // mip 生成(MipChain)は cook の主要コスト(2K で数百 ms)。Debug でも本 lib は速度最適化する
+            // (Zen-TextureCookHost.dll / Fbx2AssetHost と同じ方針。CRT(/MTd)・IDL は変えないのでリンク互換)。
+            conf.Options.Add(Sharpmake.Options.Vc.Compiler.Optimization.MaximizeSpeed);
+            conf.Options.Add(Sharpmake.Options.Vc.Compiler.Inline.AnySuitable);
+            conf.Options.Add(Sharpmake.Options.Vc.Compiler.Intrinsic.Enable);
         }
     }
 }

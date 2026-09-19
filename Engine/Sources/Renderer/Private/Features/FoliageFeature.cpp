@@ -70,6 +70,106 @@ namespace zen
 			return mesh;
 		}
 
+		/** 散布の生成モードとセル数(Acquire と TryUpdateInPlace の共通規則)。cellCount 0 = 生成しない/不正。 */
+		struct ScatterLayout final
+		{
+			uint32_t sourceMode{ 0 }; // 0 = ハッシュ / 1 = ペイント / 2 = 焼き込み配置 / 3 = viability
+			uint32_t cellCount{ 0 };
+			FoliageScatterGrid grid{};
+		};
+
+		[[nodiscard]] ScatterLayout ComputeScatterLayout(const FoliageScatterDesc& desc)
+		{
+			ScatterLayout layout{};
+			const bool placedMode{ !desc.placedRecords.empty() };
+			const bool viabilityMode{ !placedMode && !desc.viabilityProgram.empty() };
+			const bool sourceMode{ placedMode || !desc.instanceData.empty() };
+			layout.sourceMode = placedMode ? 2u : (sourceMode ? 1u : (viabilityMode ? 3u : 0u));
+			if (viabilityMode)
+			{
+				// Runtime tier: 格子セル = footprint(density は採用確率にだけ効く = §5.2 の格子規則)。生成円で切る。
+				FoliageScatterParams params{};
+				params.center = desc.center;
+				params.radius = desc.radius;
+				params.density = 100.0f / (std::max)(desc.footprintCellSize * desc.footprintCellSize, 0.01f); // cellSize = sqrt(100/density)
+				params.seed = desc.seed;
+				params.maxInstances = desc.maxInstances;
+				params.generationRadius = desc.generationRadius;
+				params.generationCenter = desc.center;
+				layout.grid = ComputeFoliageScatterGrid(params);
+				layout.cellCount = layout.grid.CellCount();
+			}
+			else if (placedMode)
+			{
+				if (desc.placedSectorIndex.size() != desc.placedRecords.size() || desc.placedSectors.empty())
+				{
+					return layout;
+				}
+				layout.cellCount = static_cast<uint32_t>(desc.placedRecords.size());
+			}
+			else if (sourceMode)
+			{
+				layout.cellCount = static_cast<uint32_t>(desc.instanceData.size() / 5u);
+				if (desc.maxInstances > 0)
+				{
+					layout.cellCount = (std::min)(layout.cellCount, desc.maxInstances);
+				}
+			}
+			else
+			{
+				FoliageScatterParams params{};
+				params.center = desc.center;
+				params.radius = desc.radius;
+				params.density = desc.density;
+				params.seed = desc.seed;
+				params.maxInstances = desc.maxInstances;
+				params.generationRadius = desc.generationRadius;
+				params.generationCenter = desc.center; // 初期格子(毎フレーム AddGeneratePasses でカメラ中心へ動く)
+				layout.grid = ComputeFoliageScatterGrid(params);
+				layout.cellCount = layout.grid.CellCount();
+			}
+			return layout;
+		}
+
+		/** スロットテーブル/焼き込みに効く結線の一致(PSO ハンドルは世代付き = 差し替えは不一致になる)。 */
+		[[nodiscard]] bool SameSlotMaterials(const std::vector<MeshMaterialBinding>& a, const std::vector<MeshMaterialBinding>& b)
+		{
+			if (a.size() != b.size())
+			{
+				return false;
+			}
+			for (size_t i = 0; i < a.size(); ++i)
+			{
+				const MeshMaterialBinding& x{ a[i] };
+				const MeshMaterialBinding& y{ b[i] };
+				if (!(x.pipeline == y.pipeline) || !(x.mirroredPipeline == y.mirroredPipeline)
+					|| !(x.resolvePipeline == y.resolvePipeline) || !(x.visBufferMaskPipeline == y.visBufferMaskPipeline)
+					|| !(x.shadowPipeline == y.shadowPipeline) || !(x.shadowDistancePipeline == y.shadowDistancePipeline)
+					|| x.masked != y.masked || x.twoSided != y.twoSided || x.usesVertexStage != y.usesVertexStage
+					|| x.paramOffset != y.paramOffset || x.shaderCostDwords != y.shaderCostDwords
+					|| x.rtDefaultMaterialLayout != y.rtDefaultMaterialLayout)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		/** Upload 常駐の元バッファの内容が data と一致するか(サイズは呼び側が照合済み)。 */
+		[[nodiscard]] bool SameUploadContents(rhi::Device& device, const rhi::BufferHandle buffer, const void* data, const size_t bytes)
+		{
+			if (bytes == 0)
+			{
+				return true;
+			}
+			if (!buffer.IsValid() || data == nullptr)
+			{
+				return false;
+			}
+			const void* const mapped{ device.GetMappedAddress(buffer) };
+			return mapped != nullptr && std::memcmp(mapped, data, bytes) == 0;
+		}
+
 		[[nodiscard]] Vector3f HemiOctDecodeCpu(const float u, const float v)
 		{
 			const float fx{ u * 2.0f - 1.0f };
@@ -137,15 +237,26 @@ namespace zen
 		}
 	}
 
+	void FoliageFeature::InvalidateWorldData(const uint32_t tableSrv)
+	{
+		if (tableSrv == TerrainWorldDataGpu{}.tableSrv)
+		{
+			return;
+		}
+		for (Scatter& scatter : _scatters)
+		{
+			if (scatter.live && scatter.desc.worldData.tableSrv == tableSrv)
+			{
+				scatter.desc.worldData = TerrainWorldDataGpu{};
+			}
+		}
+	}
+
 	FoliageFeature::~FoliageFeature()
 	{
 		for (Scatter& scatter : _scatters)
 		{
-			scatter.heightTexture.Destroy(_device);
-			if (scatter.sourceBuffer.IsValid())
-			{
-				_device.DestroyBuffer(scatter.sourceBuffer);
-			}
+			DestroyScatterBuffers(scatter);
 		}
 		for (ImpostorAtlas& atlas : _atlases)
 		{
@@ -248,30 +359,12 @@ namespace zen
 		{
 			return FoliageScatterHandle{};
 		}
-		const bool sourceMode{ !desc.instanceData.empty() };
-		FoliageScatterGrid grid{};
-		uint32_t cellCount{ 0 };
-		if (sourceMode)
-		{
-			cellCount = static_cast<uint32_t>(desc.instanceData.size() / 5u);
-			if (desc.maxInstances > 0)
-			{
-				cellCount = (std::min)(cellCount, desc.maxInstances);
-			}
-		}
-		else
-		{
-			FoliageScatterParams params{};
-			params.center = desc.center;
-			params.radius = desc.radius;
-			params.density = desc.density;
-			params.seed = desc.seed;
-			params.maxInstances = desc.maxInstances;
-			params.generationRadius = desc.generationRadius;
-			params.generationCenter = desc.center; // 初期格子(毎フレーム AddGeneratePasses でカメラ中心へ動く)
-			grid = ComputeFoliageScatterGrid(params);
-			cellCount = grid.CellCount();
-		}
+		const ScatterLayout layout{ ComputeScatterLayout(desc) };
+		const FoliageScatterGrid& grid{ layout.grid };
+		const uint32_t cellCount{ layout.cellCount };
+		const bool placedMode{ layout.sourceMode == 2 };
+		const bool sourceMode{ layout.sourceMode == 1 || layout.sourceMode == 2 };
+		const bool viabilityMode{ layout.sourceMode == 3 };
 		if (cellCount == 0)
 		{
 			return FoliageScatterHandle{};
@@ -344,35 +437,213 @@ namespace zen
 			}
 		}
 
-		// 高さ場(R32F)。空 = 平面。GPU 化したら CPU 側の配列は捨てる。
-		if (!sourceMode && desc.heightSize >= 2
-			&& desc.heights.size() == static_cast<size_t>(desc.heightSize) * desc.heightSize)
-		{
-			const Span<const std::byte> pixels{
-				reinterpret_cast<const std::byte*>(desc.heights.data()), desc.heights.size() * sizeof(float) };
-			scatter.heightTexture = TextureRenderResource::Create(_device, _uploads, desc.heightSize, desc.heightSize,
-				rhi::TextureFormat::R32_Float, pixels, /*srgb*/ false, u8"FoliageScatterHeight");
-		}
-		scatter.desc.heights.clear();
-		scatter.desc.heights.shrink_to_fit();
-
-		// ペイント植生の元バッファ(Upload 常駐 = 生成 CS が毎フレーム読む。編集で差し替え = 再 Acquire)。
-		if (sourceMode)
-		{
-			const uint64_t bytes{ static_cast<uint64_t>(cellCount) * 5u * sizeof(float) };
+		// 元バッファ(Upload 常駐 = 生成 CS が毎フレーム読む。編集で差し替え = 再 Acquire)。
+		const auto makeUpload{ [this](const void* data, const uint64_t bytes, const char8_t* name) -> rhi::BufferHandle {
 			rhi::BufferDesc bufferDesc{};
 			bufferDesc.sizeInBytes = bytes;
 			bufferDesc.usage = rhi::BufferUsage::ShaderResource;
 			bufferDesc.memory = rhi::MemoryAccess::Upload;
-			bufferDesc.debugName = u8"FoliagePaintedInstances";
-			scatter.sourceBuffer = _device.CreateBuffer(bufferDesc);
-			std::memcpy(_device.GetMappedAddress(scatter.sourceBuffer), desc.instanceData.data(), static_cast<size_t>(bytes));
+			bufferDesc.debugName = name;
+			const rhi::BufferHandle buffer{ _device.CreateBuffer(bufferDesc) };
+			std::memcpy(_device.GetMappedAddress(buffer), data, static_cast<size_t>(bytes));
+			return buffer;
+		} };
+		if (placedMode)
+		{
+			// 焼き込み配置: 16B レコード + 32B セクタ表 + u32 セクタ index。
+			scatter.sourceMode = 2;
+			scatter.sourceBuffer = makeUpload(desc.placedRecords.data(), static_cast<uint64_t>(cellCount) * sizeof(PlacedInstanceProduct), u8"FoliagePlacedRecords");
 			scatter.sourceSrv = _device.GetSrvIndex(scatter.sourceBuffer);
+			scatter.placedSectorBuffer = makeUpload(desc.placedSectors.data(), desc.placedSectors.size() * sizeof(FoliagePlacedSectorGpu), u8"FoliagePlacedSectors");
+			scatter.placedSectorSrv = _device.GetSrvIndex(scatter.placedSectorBuffer);
+			scatter.placedIndexBuffer = makeUpload(desc.placedSectorIndex.data(), static_cast<uint64_t>(cellCount) * sizeof(uint32_t), u8"FoliagePlacedSectorIndex");
+			scatter.placedIndexSrv = _device.GetSrvIndex(scatter.placedIndexBuffer);
+			scatter.placedSectorCount = static_cast<uint32_t>(desc.placedSectors.size());
+		}
+		else if (sourceMode)
+		{
+			scatter.sourceMode = 1;
+			scatter.sourceBuffer = makeUpload(desc.instanceData.data(), static_cast<uint64_t>(cellCount) * 5u * sizeof(float), u8"FoliagePaintedInstances");
+			scatter.sourceSrv = _device.GetSrvIndex(scatter.sourceBuffer);
+		}
+		else if (viabilityMode)
+		{
+			scatter.sourceMode = 3;
+			scatter.programCount = static_cast<uint32_t>(desc.viabilityProgram.size());
+			scatter.programBuffer = makeUpload(desc.viabilityProgram.data(), desc.viabilityProgram.size() * sizeof(PlacementInstrGpu), u8"FoliageViabilityProgram");
+			scatter.programSrv = _device.GetSrvIndex(scatter.programBuffer);
+			scatter.curveCount = static_cast<uint32_t>(desc.viabilityCurvePoints.size());
+			if (!desc.viabilityCurvePoints.empty())
+			{
+				scatter.curveBuffer = makeUpload(desc.viabilityCurvePoints.data(), desc.viabilityCurvePoints.size() * sizeof(int32_t), u8"FoliageViabilityCurves");
+				scatter.curveSrv = _device.GetSrvIndex(scatter.curveBuffer);
+			}
 		}
 		scatter.desc.instanceData.clear();
 		scatter.desc.instanceData.shrink_to_fit();
+		scatter.desc.placedRecords.clear();
+		scatter.desc.placedRecords.shrink_to_fit();
+		scatter.desc.placedSectors.clear();
+		scatter.desc.placedSectors.shrink_to_fit();
+		scatter.desc.placedSectorIndex.clear();
+		scatter.desc.placedSectorIndex.shrink_to_fit();
+		scatter.desc.viabilityProgram.clear();
+		scatter.desc.viabilityProgram.shrink_to_fit();
+		scatter.desc.viabilityCurvePoints.clear();
+		scatter.desc.viabilityCurvePoints.shrink_to_fit();
 		++_liveCount;
 		return FoliageScatterHandle{ index };
+	}
+
+	bool FoliageFeature::TryUpdateInPlace(const FoliageScatterHandle handle, const FoliageScatterDesc& desc, const bool sourceUnchanged)
+	{
+		if (!handle.IsValid() || handle.index >= _scatters.size() || !_scatters[handle.index].live || desc.mesh == nullptr)
+		{
+			return false;
+		}
+		Scatter& scatter{ _scatters[handle.index] };
+		// 範囲の形(スロット数・スロットテーブル・レコード共通欄)を決める入力が同じか。
+		if (desc.mesh != scatter.desc.mesh || desc.pickingId != scatter.desc.pickingId
+			|| !SameSlotMaterials(desc.slotMaterials, scatter.desc.slotMaterials))
+		{
+			return false;
+		}
+		// メッシュの GPU 実体が同一か(同じアドレスに再生成された別実体をレコード共通欄の SRV で弾く)。
+		if (_device.GetSrvIndex(desc.mesh->VertexBuffer()) != scatter.record.vertexBufferSrv
+			|| _device.GetSrvIndex(desc.mesh->MeshletBuffer()) != scatter.record.meshletBufferSrv
+			|| desc.mesh->MeshletCount() != scatter.record.totalMeshletCount)
+		{
+			return false;
+		}
+		const bool wantsImpostor{ desc.impostorDistance > 0.0f && _quad.HasMeshlets() && _materials != nullptr };
+		if (wantsImpostor != (scatter.atlasIndex != 0xFFFFFFFFu))
+		{
+			return false;
+		}
+
+		ScatterLayout layout{};
+		if (sourceUnchanged)
+		{
+			// 元データ列は読まない: モード/セル数は既存のまま。格子(ハッシュ/viability)は中心から引き直す。
+			layout.sourceMode = scatter.sourceMode;
+			layout.cellCount = scatter.cellCount;
+			if (scatter.sourceMode == 0 || scatter.sourceMode == 3)
+			{
+				FoliageScatterDesc gridDesc{};
+				gridDesc.center = desc.center;
+				gridDesc.radius = desc.radius;
+				gridDesc.density = desc.density;
+				gridDesc.seed = desc.seed;
+				gridDesc.maxInstances = desc.maxInstances;
+				gridDesc.generationRadius = desc.generationRadius;
+				gridDesc.footprintCellSize = desc.footprintCellSize;
+				if (scatter.sourceMode == 3)
+				{
+					gridDesc.viabilityProgram.resize(1); // モード判定だけに使う(内容は読まない)
+				}
+				layout = ComputeScatterLayout(gridDesc);
+			}
+		}
+		else
+		{
+			layout = ComputeScatterLayout(desc);
+		}
+		if (layout.sourceMode != scatter.sourceMode || layout.cellCount != scatter.cellCount || layout.cellCount == 0)
+		{
+			return false;
+		}
+
+		if (!sourceUnchanged)
+		{
+			const size_t cells{ scatter.cellCount };
+			switch (scatter.sourceMode)
+			{
+			case 1:
+				if (!SameUploadContents(_device, scatter.sourceBuffer, desc.instanceData.data(), cells * 5u * sizeof(float)))
+				{
+					return false;
+				}
+				break;
+			case 2:
+				if (desc.placedSectors.size() != scatter.placedSectorCount
+					|| !SameUploadContents(_device, scatter.sourceBuffer, desc.placedRecords.data(), cells * sizeof(PlacedInstanceProduct))
+					|| !SameUploadContents(_device, scatter.placedSectorBuffer, desc.placedSectors.data(), desc.placedSectors.size() * sizeof(FoliagePlacedSectorGpu))
+					|| !SameUploadContents(_device, scatter.placedIndexBuffer, desc.placedSectorIndex.data(), cells * sizeof(uint32_t)))
+				{
+					return false;
+				}
+				break;
+			case 3:
+				if (desc.viabilityProgram.size() != scatter.programCount || desc.viabilityCurvePoints.size() != scatter.curveCount
+					|| !SameUploadContents(_device, scatter.programBuffer, desc.viabilityProgram.data(), desc.viabilityProgram.size() * sizeof(PlacementInstrGpu))
+					|| !SameUploadContents(_device, scatter.curveBuffer, desc.viabilityCurvePoints.data(), desc.viabilityCurvePoints.size() * sizeof(int32_t)))
+				{
+					return false;
+				}
+				break;
+			default:
+				break;
+			}
+		}
+
+		// 成立: 毎フレーム定数だけを差し替える(元データ列は Acquire と同じく保持しない)。
+		scatter.desc.center = desc.center;
+		scatter.desc.radius = desc.radius;
+		scatter.desc.density = desc.density;
+		scatter.desc.seed = desc.seed;
+		scatter.desc.minScale = desc.minScale;
+		scatter.desc.maxScale = desc.maxScale;
+		scatter.desc.randomYaw = desc.randomYaw;
+		scatter.desc.slopeLimitDegrees = desc.slopeLimitDegrees;
+		scatter.desc.sinkDepth = desc.sinkDepth;
+		scatter.desc.maxInstances = desc.maxInstances;
+		scatter.desc.worldData = desc.worldData;
+		scatter.desc.cullDistance = desc.cullDistance;
+		scatter.desc.fadeWidth = desc.fadeWidth;
+		scatter.desc.generationRadius = desc.generationRadius;
+		scatter.desc.densitySrv = desc.densitySrv;
+		scatter.desc.densityWidth = desc.densityWidth;
+		scatter.desc.densityHeight = desc.densityHeight;
+		scatter.desc.windStrengthScale = desc.windStrengthScale;
+		scatter.desc.windSpeedScale = desc.windSpeedScale;
+		scatter.desc.impostorDistance = desc.impostorDistance;
+		scatter.desc.impostorFadeWidth = desc.impostorFadeWidth;
+		scatter.desc.placedOrigin = desc.placedOrigin;
+		scatter.desc.placedSectorSize = desc.placedSectorSize;
+		scatter.desc.heightOffsetFixed = desc.heightOffsetFixed;
+		scatter.desc.heightScaleFixed = desc.heightScaleFixed;
+		scatter.desc.footprintCellSize = desc.footprintCellSize;
+		scatter.desc.acceptProbability = desc.acceptProbability;
+		scatter.desc.speciesLo = desc.speciesLo;
+		scatter.desc.speciesHi = desc.speciesHi;
+		scatter.desc.alignToNormal = desc.alignToNormal;
+		scatter.desc.slopeLimitTan = desc.slopeLimitTan;
+		scatter.desc.sizeByViabilityMin = desc.sizeByViabilityMin;
+		scatter.desc.sizeByViabilityMax = desc.sizeByViabilityMax;
+		scatter.desc.biomeId = desc.biomeId;
+		scatter.desc.useOccupancy = desc.useOccupancy;
+		scatter.cellsPerSide = layout.grid.cellsPerSide;
+		scatter.firstCellX = layout.grid.firstCellX;
+		scatter.firstCellZ = layout.grid.firstCellZ;
+		scatter.cellSize = layout.grid.cellSize;
+		scatter.flagsExtra = (EncodeWindScale(desc.windStrengthScale) << 16) | (EncodeWindScale(desc.windSpeedScale) << 24);
+		return true;
+	}
+
+	void FoliageFeature::DestroyScatterBuffers(Scatter& scatter)
+	{
+		const auto destroy{ [this](rhi::BufferHandle& buffer) {
+			if (buffer.IsValid())
+			{
+				_device.DestroyBuffer(buffer);
+			}
+			buffer = rhi::BufferHandle{};
+		} };
+		destroy(scatter.sourceBuffer);
+		destroy(scatter.placedSectorBuffer);
+		destroy(scatter.placedIndexBuffer);
+		destroy(scatter.programBuffer);
+		destroy(scatter.curveBuffer);
 	}
 
 	void FoliageFeature::Release(MeshletScene& scene, const FoliageScatterHandle handle)
@@ -391,11 +662,7 @@ namespace zen
 		{
 			ReleaseAtlas(scatter.atlasIndex);
 		}
-		scatter.heightTexture.Destroy(_device);
-		if (scatter.sourceBuffer.IsValid())
-		{
-			_device.DestroyBuffer(scatter.sourceBuffer);
-		}
+		DestroyScatterBuffers(scatter);
 		const bool wasSelected{ scatter.selected };
 		scatter = Scatter{};
 		--_liveCount;
@@ -628,7 +895,9 @@ namespace zen
 				FoliageScatterParams params{};
 				params.center = scatter.desc.center;
 				params.radius = scatter.desc.radius;
-				params.density = scatter.desc.density;
+				params.density = scatter.sourceMode == 3
+					? 100.0f / (std::max)(scatter.desc.footprintCellSize * scatter.desc.footprintCellSize, 0.01f)
+					: scatter.desc.density;
 				params.seed = scatter.desc.seed;
 				params.maxInstances = scatter.desc.maxInstances;
 				params.generationRadius = scatter.desc.generationRadius;
@@ -654,19 +923,51 @@ namespace zen
 			constants.randomYaw = scatter.desc.randomYaw ? 1u : 0u;
 			constants.slopeCos = std::cos(std::clamp(scatter.desc.slopeLimitDegrees, 0.0f, 90.0f) * 0.017453292f);
 			constants.sinkDepth = scatter.desc.sinkDepth;
-			const bool useHeight{ scatter.heightTexture.IsValid() };
-			constants.heightSrv = useHeight ? scatter.heightTexture.SrvIndex() : 0xFFFFFFFFu;
-			constants.heightOriginX = scatter.desc.heightOriginX;
-			constants.heightOriginZ = scatter.desc.heightOriginZ;
-			constants.heightTexelSize = scatter.desc.heightTexelSize > 0.0f ? scatter.desc.heightTexelSize : 1.0f;
-			constants.heightSize = scatter.desc.heightSize;
-			constants.useHeight = useHeight ? 1u : 0u;
+			// 接地 = 地形 WorldData(ZnShaders.Terrain.WorldData。CB は平坦フィールドで運ぶ)。
+			const TerrainWorldDataGpu& wd{ scatter.desc.worldData };
+			constants.useHeight = wd.IsValid() ? 1u : 0u;
+			constants.worldDataTableSrv = wd.tableSrv;
+			constants.worldDataSectorsX = wd.sectorsX;
+			constants.worldDataSectorsZ = wd.sectorsZ;
+			constants.worldDataLodCount = wd.lodCount;
+			constants.worldDataNodeCount = wd.nodeCount;
+			constants.worldDataOriginX = wd.originX;
+			constants.worldDataOriginZ = wd.originZ;
+			constants.worldDataSectorSize = wd.sectorSizeMeters;
+			constants.worldDataSpacing = wd.sampleSpacing;
+			constants.worldDataHeightOffset = wd.heightOffset;
+			constants.worldDataHeightScale = wd.heightScale;
 			constants.cameraPos = cameraPos;
 			constants.cullDistance = scatter.desc.cullDistance;
 			constants.fadeWidth = scatter.desc.fadeWidth;
 			constants.generationRadius = scatter.desc.generationRadius;
 			constants.flagsExtra = scatter.flagsExtra;
 			constants.sourceSrv = scatter.sourceSrv;
+			constants.sourceMode = scatter.sourceMode;
+			constants.placedSectorSrv = scatter.placedSectorSrv;
+			constants.placedIndexSrv = scatter.placedIndexSrv;
+			constants.placedOriginX = scatter.desc.placedOrigin.GetX();
+			constants.placedOriginY = scatter.desc.placedOrigin.GetY();
+			constants.placedOriginZ = scatter.desc.placedOrigin.GetZ();
+			constants.placedSectorSize = scatter.desc.placedSectorSize;
+			// Runtime tier(viability 命令列)
+			constants.programSrv = scatter.programSrv;
+			constants.programCount = scatter.programCount;
+			constants.curveSrv = scatter.curveSrv;
+			constants.curveCount = scatter.curveCount;
+			constants.heightOffsetFixed = scatter.desc.heightOffsetFixed;
+			constants.heightScaleFixed = scatter.desc.heightScaleFixed;
+			constants.acceptProbability = scatter.desc.acceptProbability;
+			constants.speciesLo = scatter.desc.speciesLo;
+			constants.speciesHi = scatter.desc.speciesHi;
+			constants.alignToNormal = scatter.desc.alignToNormal;
+			constants.slopeLimitTan = scatter.desc.slopeLimitTan;
+			constants.sizeByViabilityMin = scatter.desc.sizeByViabilityMin;
+			constants.sizeByViabilityMax = scatter.desc.sizeByViabilityMax;
+			constants.biomeId = scatter.desc.biomeId;
+			constants.useOccupancy = scatter.desc.useOccupancy ? 1u : 0u;
+			constants.terrainOriginX = scatter.desc.worldData.originX;
+			constants.terrainOriginZ = scatter.desc.worldData.originZ;
 			constants.densitySrv = scatter.desc.densitySrv;
 			constants.densityWidth = scatter.desc.densityWidth;
 			constants.densityHeight = scatter.desc.densityHeight;

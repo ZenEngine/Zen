@@ -224,10 +224,17 @@ namespace ZenEditor.App.Plugins.Contributions
                     Name = node.Name,
                     TypeLabel = meshTypeName,
                 };
+                // 当たり判定は明示の MeshCollider(Collision.md D4/§4-3。StaticMesh のみ)。
+                ComponentInstance? collider = node.Skinned ? null : _factory.CreateComponent("MeshColliderComponent");
                 transform.Id = doc.AllocateComponentId();
                 meshComponent.Id = doc.AllocateComponentId();
                 entity.AddComponent(transform);
                 entity.AddComponent(meshComponent);
+                if (collider is not null)
+                {
+                    collider.Id = doc.AllocateComponentId();
+                    entity.AddComponent(collider);
+                }
                 if (animation is not null)
                 {
                     animation.Id = doc.AllocateComponentId();

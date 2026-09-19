@@ -1,7 +1,7 @@
 #include <ZnEngine/Assets/Resource.h>
 #include <cstdint>
 #include <ZnCore/Misc/Guid.h>
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/ResourceLoadRequest.h>
 #include <gtest/gtest.h>
 
@@ -24,20 +24,18 @@ namespace
 {
 	struct TestResA final : zen::Resource
 	{
-		static constexpr uint32_t kTypeId{ 0x54525341u }; // 'TRSA'
+		ZN_ASSET_TYPE(u8"Test.DepResA");
 		static inline int liveCount{ 0 };
 		TestResA() { ++liveCount; }
 		// dtor 定義で暗黙 move が消える(copy にフォールバック)ため、コピーも数える(AddProcedural の値運搬経路)。
 		TestResA(const TestResA& other) : Resource(other) { ++liveCount; }
 		~TestResA() override { --liveCount; }
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 		bool LoadProduct(zen::ResourceLoadContext&) override { return true; }
 	};
 
 	struct TestResB final : zen::Resource
 	{
-		static constexpr uint32_t kTypeId{ 0x54525342u }; // 'TRSB'
-		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
+		ZN_ASSET_TYPE(u8"Test.DepResB");
 		bool LoadProduct(zen::ResourceLoadContext&) override { return true; }
 	};
 
@@ -61,7 +59,7 @@ namespace
 		}
 
 		/** imports 宣言付きの最小 .znasset を書き、絶対パスを返す。 */
-		[[nodiscard]] std::u8string WriteAsset(const char* name, const zen::Guid& guid, uint32_t typeId,
+		[[nodiscard]] std::u8string WriteAsset(const char* name, const zen::Guid& guid, zen::AssetTypeId typeId,
 			std::vector<zen::Guid> imports = {})
 		{
 			zen::AssetFileHeader header{};
@@ -83,7 +81,7 @@ namespace
 
 	TEST_F(ResourceDependencyTest, LoadSyncSharesCanonicalAndChecksType)
 	{
-		const zen::AssetId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
 		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId));
 
 		const zen::TResourcePtr<TestResA> first{ _manager.LoadSync<TestResA>(guidA) };
@@ -100,7 +98,7 @@ namespace
 
 	TEST_F(ResourceDependencyTest, ReloadDetachesAndLoadsNewGeneration)
 	{
-		const zen::AssetId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
 		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId));
 
 		zen::TResourcePtr<TestResA> old{ _manager.LoadSync<TestResA>(guidA) };
@@ -112,7 +110,7 @@ namespace
 		EXPECT_EQ(reloaded[0].id, guidA);
 		EXPECT_EQ(reloaded[0].typeId, TestResA::kTypeId);
 
-		_manager.Load(zen::Span<const zen::AssetId>{ &guidA, 1 })->Wait();
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidA, 1 })->Wait();
 		const zen::TResourcePtr<TestResA> fresh{ _manager.TryGet<TestResA>(guidA) };
 		ASSERT_TRUE(fresh.IsValid());
 		EXPECT_NE(fresh.Get(), old.Get()); // 新インスタンス(ホットリロード)
@@ -126,13 +124,13 @@ namespace
 
 	TEST_F(ResourceDependencyTest, LatePathRegistrationHealsDependencyClosure)
 	{
-		const zen::AssetId guidA{ zen::Guid::Generate() };
-		const zen::AssetId guidB{ zen::Guid::Generate() };
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidB{ zen::Guid::Generate() };
 		const std::u8string pathA{ WriteAsset("a.znasset", guidA.value, TestResA::kTypeId) };
 		// B は A を import する。A のパスは未登録のまま B をロードする(パス後着のシナリオ)。
 		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId, { guidA.value }));
 
-		const auto request{ _manager.Load(zen::Span<const zen::AssetId>{ &guidB, 1 }) };
+		const auto request{ _manager.Load(zen::Span<const zen::ResourceId>{ &guidB, 1 }) };
 		request->Wait();
 		// B 自身は decode 済み(正本あり)だが、Hard 閉包に FailedSelf(A 未登録)がいる。
 		EXPECT_TRUE(request->HasFailures());
@@ -147,8 +145,8 @@ namespace
 		// A の Ready 昇格(SettleRow ④)が「A を import して FailedDependency で止まった B」を
 		// 連鎖的に再キューする(手動 Reload も消費者の再 Prefetch も不要)。
 		_manager.RegisterAssetPath(guidA, pathA);
-		_manager.Load(zen::Span<const zen::AssetId>{ &guidA, 1 })->Wait(); // A Ready まで(④ はこの中で発火)
-		_manager.Load(zen::Span<const zen::AssetId>{ &guidB, 1 })->Wait(); // 再キュー済み B の合流待ち
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidA, 1 })->Wait(); // A Ready まで(④ はこの中で発火)
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidB, 1 })->Wait(); // 再キュー済み B の合流待ち
 		const zen::TResourcePtr<TestResB> freshB{ _manager.TryGet<TestResB>(guidB) };
 		ASSERT_TRUE(freshB.IsValid());
 		EXPECT_NE(freshB.Get(), firstB.Get());
@@ -158,8 +156,8 @@ namespace
 
 	TEST_F(ResourceDependencyTest, ReloadOfDetachedTargetLeavesNoStaleDependents)
 	{
-		const zen::AssetId guidA{ zen::Guid::Generate() };
-		const zen::AssetId guidB{ zen::Guid::Generate() };
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidB{ zen::Guid::Generate() };
 		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId));
 		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId, { guidA.value }));
 
@@ -167,7 +165,7 @@ namespace
 		// B を Reload すると旧 B の imports は逆引きから外れる。直後の Reload(A) が返すのは
 		// A 自身+新 B(ロード完了後)の 2 件で、stale(旧 B)が重複して出ない。
 		(void)_manager.Reload(guidB);
-		_manager.Load(zen::Span<const zen::AssetId>{ &guidB, 1 })->Wait();
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidB, 1 })->Wait();
 
 		const auto detached{ _manager.Reload(guidA) };
 		ASSERT_EQ(detached.size(), 2u);
@@ -179,12 +177,12 @@ namespace
 
 	TEST_F(ResourceDependencyTest, AddProceduralAssignsGuidAndIsReady)
 	{
-		// Guid 未設定の AddProcedural は合成 Guid を採番し、正本キー/AssetId/TryGet の identity が揃う。
+		// Guid 未設定の AddProcedural は合成 Guid を採番し、正本キー/ResourceId/TryGet の identity が揃う。
 		const zen::TResourcePtr<TestResA> added{ _manager.AddProcedural<TestResA>(TestResA{}) };
 		ASSERT_TRUE(added.IsValid());
-		EXPECT_TRUE(added.AssetId().IsValid());
-		EXPECT_EQ(_manager.TryGet<TestResA>(zen::AssetId{ added.AssetId() }).Get(), added.Get());
-		EXPECT_EQ(_manager.GetState(zen::AssetId{ added.AssetId() }), zen::ResourceState::ReadyWithHardDeps);
+		EXPECT_TRUE(added.GetResourceId().IsValid());
+		EXPECT_EQ(_manager.TryGet<TestResA>(zen::ResourceId{ added.GetResourceId() }).Get(), added.Get());
+		EXPECT_EQ(_manager.GetState(zen::ResourceId{ added.GetResourceId() }), zen::ResourceState::ReadyWithHardDeps);
 	}
 
 	TEST_F(ResourceDependencyTest, ManagerShutdownLeavesZombiesToLastRelease)

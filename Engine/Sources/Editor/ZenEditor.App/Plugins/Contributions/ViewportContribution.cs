@@ -86,6 +86,26 @@ namespace ZenEditor.App.Plugins.Contributions
                 },
             });
 
+            // End = 選択を床へスナップ。F と同じ 2 経路(ビューポート内はランタイムが直接拾う)。
+            // 接地計算と書き戻し(Undo 用の TransformChanged Begin/Commit)はランタイムが行う。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Viewport.SnapToFloor",
+                Title = "Snap to Floor",
+                Category = "Viewport",
+                Execute = ctx => { _ = _channel.SendConsoleCommandAsync("scene.snaptofloor"); },
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.None, "End"),
+                CommandId = "Viewport.SnapToFloor",
+                When = ctx =>
+                {
+                    string? panel = ctx.Keys.GetString("focusedPanel");
+                    return panel == "Outliner" || panel == "Details";
+                },
+            });
+
             // 床グリッドの表示切替。描画の真実はランタイムの per-view 設定(RenderViewSettings.showGrid)で、
             // エディタは表示状態の複製(ViewportService.IsGridVisible)を持ち、常に明示値を送る。
             // 状態は PerUser 設定(EditorGeneralConfig.ShowGrid)へ保存し、次回起動でも復元する。
@@ -167,7 +187,9 @@ namespace ZenEditor.App.Plugins.Contributions
                 _viewport.PushGridVisible();
                 _viewport.PushEditorIconsVisible();
                 _viewport.PushGiProbesVisible();
+                _viewport.PushShowFlags(); // 描画機能(ポストプロセス等)の per-view フラグも再適用する
                 _viewport.PushGizmoState();
+                _viewport.PushTerrainBrush(); // 地形ブラシのツール状態(有効なら再接続後も捕捉を続ける)
                 _viewport.ReopenScenePanes(); // 分割 ON なら追加ペイン窓を開き直す(設定は Ready 後に全量 push)
             });
 

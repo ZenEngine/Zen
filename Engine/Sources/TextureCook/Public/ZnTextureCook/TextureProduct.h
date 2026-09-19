@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnAsset/AssetTypeIds.h> // kTexture2DAssetTypeId / kTextureCubeAssetTypeId(単一真実)
+#include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
 #include <ZnAsset/ProductBlob.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Misc/Guid.h>
@@ -9,7 +9,7 @@
 
 namespace zen
 {
-	// asset 型 ID は ZnAsset/AssetTypeIds.h(単一真実)。kTexture2DAssetTypeId / kTextureCubeAssetTypeId。
+	// asset 型 ID は正典型名から導出する(ZnAsset/AssetTypeNames.h)。AssetTypeIds::kTexture2D / AssetTypeIds::kTextureCube。
 
 	/** ピクセル形式(rhi::TextureFormat とは独立=直列化安定コード。product の format 欄の意味)。 */
 	enum class TextureProductFormat : uint32_t

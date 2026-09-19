@@ -45,7 +45,7 @@ namespace ZenEditor.Material
         /// <summary>非権威。解決に使わない(表示・差分用)。</summary>
         [ZnProperty] public string ParameterName { get; set; } = string.Empty;
 
-        [ZnProperty] public AssetId<Texture2DAsset> Texture { get; set; }
+        [ZnProperty] public HardAssetId<Texture2DAsset> Texture { get; set; }
     }
 
     /// <summary>
@@ -62,7 +62,7 @@ namespace ZenEditor.Material
     /// cook 時の両方で必要になる(順序の罠つき)。Guid キーならその経路が丸ごと存在しない。
     /// </para>
     /// </summary>
-    [AssetType(0x4D415449u)] // 'MATI'。C++ kMaterialInstanceAssetTypeId と一致(ランタイムは読まない=cook で MATL になる)
+    [AssetType("Zen.MaterialInstance")]
     public sealed partial class MaterialInstanceAsset : Asset
     {
         /// <summary>

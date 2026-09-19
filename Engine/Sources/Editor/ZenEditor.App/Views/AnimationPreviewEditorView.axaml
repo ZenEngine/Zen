@@ -10,6 +10,9 @@
     <!-- Skeleton('SKEL')/ AnimClip('ANIM')ビューア。read-only product なので Save/dirty は無い。
          左 = joint 階層(検索付き)、中央 = ビューポート(ランタイム第 2 窓の埋め込み。ボーンは
          DebugDraw の八面体表示)+ タイムライン(ANIM)、右 = 詳細パネル(選択 joint の Transform 等)。 -->
+    <DockPanel>
+    <!-- シェルフ: アセットエディタ共通(Save は無い=常に非活性。Browse/Reimport は固定部)。 -->
+    <zui:AssetEditorShelf DockPanel.Dock="Top" TargetAsset="{Binding AssetId}" />
     <Grid>
         <Grid.ColumnDefinitions>
             <!-- 階層 | 仕切り | ビューポート(可変) | 仕切り | 詳細。 -->
@@ -178,34 +181,41 @@
                                Foreground="{Binding DiagnosticsForeground}" />
                 </Border>
 
-                <!-- 選択 joint の詳細(Transform)。未選択時はプレースホルダ。 -->
+                <!-- 選択 joint の詳細(Transform)。未選択時はプレースホルダ。
+                     Transform は TransformComponent の詳細パネルと同じ VectorBox(読み取り専用)。
+                     値は bind pose で始まり、ランタイムの時刻便(AnimPreviewTimeMsg)が届くと評価ポーズへ
+                     置き換わる=再生中はリアルタイムに動く(見出しの bind/pose が由来を示す)。 -->
                 <ScrollViewer>
                     <StackPanel Margin="8">
                         <TextBlock Text="joint を選択すると Transform を表示します"
                                    Opacity="0.4" TextWrapping="Wrap"
                                    IsVisible="{Binding SelectedJoint, Converter={x:Static ObjectConverters.IsNull}}" />
                         <StackPanel Spacing="2"
-                                    DataContext="{Binding SelectedJoint}"
-                                    IsVisible="{Binding, Converter={x:Static ObjectConverters.IsNotNull}}">
-                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" />
-                            <TextBlock Text="{Binding CanonicalPath}" Opacity="0.6" FontSize="11"
+                                    IsVisible="{Binding SelectedJoint, Converter={x:Static ObjectConverters.IsNotNull}}">
+                            <TextBlock Text="{Binding SelectedJoint.Name}" FontWeight="SemiBold" FontSize="14" />
+                            <TextBlock Text="{Binding SelectedJoint.CanonicalPath}" Opacity="0.6" FontSize="11"
                                        TextWrapping="Wrap" />
-                            <TextBlock Text="{Binding PathHashText}" Opacity="0.6" FontSize="11"
+                            <TextBlock Text="{Binding SelectedJoint.PathHashText}" Opacity="0.6" FontSize="11"
                                        FontFamily="Consolas,Menlo,monospace" />
-                            <TextBlock Text="Local(bind)" Opacity="0.5" FontSize="11" Margin="0,10,0,2" />
-                            <TextBlock Text="{Binding LocalTranslationText}" FontSize="11"
-                                       FontFamily="Consolas,Menlo,monospace" />
-                            <TextBlock Text="{Binding LocalRotationText}" FontSize="11"
-                                       FontFamily="Consolas,Menlo,monospace" />
-                            <TextBlock Text="{Binding LocalScaleText}" FontSize="11"
-                                       FontFamily="Consolas,Menlo,monospace" />
-                            <TextBlock Text="Model(bind)" Opacity="0.5" FontSize="11" Margin="0,10,0,2" />
-                            <TextBlock Text="{Binding ModelTranslationText}" FontSize="11"
-                                       FontFamily="Consolas,Menlo,monospace" />
+
+                            <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,10,0,2">
+                                <TextBlock Text="Local" Opacity="0.5" FontSize="11" />
+                                <TextBlock Text="{Binding TransformSourceText, StringFormat='{}({0})'}"
+                                           Opacity="0.5" FontSize="11" />
+                            </StackPanel>
+                            <views:TransformDisplayView DataContext="{Binding LocalTransform}" />
+
+                            <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,10,0,2">
+                                <TextBlock Text="Model" Opacity="0.5" FontSize="11" />
+                                <TextBlock Text="{Binding TransformSourceText, StringFormat='{}({0})'}"
+                                           Opacity="0.5" FontSize="11" />
+                            </StackPanel>
+                            <views:TransformDisplayView DataContext="{Binding ModelTransform}" />
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </DockPanel>
         </Border>
     </Grid>
+    </DockPanel>
 </UserControl>

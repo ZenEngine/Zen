@@ -54,8 +54,8 @@ namespace zen
 
 		// ルート要求(Prefab open 境界)。参照メッシュ/マテリアルは product の Hard ImportMap を
 		// fan-out が自動ロードする。完了は Update のポーリングが拾う。
-		const AssetId id{ prefabGuid };
-		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
+		const ResourceId id{ prefabGuid };
+		_resources.RequestRoots(Span<const ResourceId>{ &id, 1 });
 	}
 
 	void PrefabPreviewController::Refresh()
@@ -95,7 +95,7 @@ namespace zen
 		{
 			// SelfOnly: エンティティは先に実体化する(メッシュ/マテリアルは binder が fallback→完成で吸収)。
 			const TResourcePtr<ResPrefab> prefab{
-				_resources.TryGet<ResPrefab>(AssetId{ _pendingPrefabGuid }, LoadPolicy::SelfOnly) };
+				_resources.TryGet<ResPrefab>(ResourceId{ _pendingPrefabGuid }, LoadPolicy::SelfOnly) };
 			if (!prefab)
 			{
 				// パス登録(RegisterAssetPath)後着・依存失敗の再試行は ResourceManager がイベント駆動で
@@ -116,7 +116,7 @@ namespace zen
 
 			DestroySpawned();
 			World& world{ _scene.GetWorld() };
-			PrefabSpawnResult result{ SpawnPrefab(world, _resources, *prefab, EntityId{}, WorldTransform{}) };
+			PrefabSpawnResult result{ SpawnPrefab(world, _resources, *prefab, EntityHandle{}, WorldTransform{}) };
 			_spawned = std::move(result.entities);
 			ZEN_LOG(LogPrefabPreview, Info, u8"プレビュー: Prefab Ready → spawn(entity {Count} 件)",
 				_spawned.size());
@@ -141,7 +141,7 @@ namespace zen
 		std::vector<Guid> unresolvedMeshes{}; // タイムアウト時の警告用(どの参照が解決しなかったか)
 		Vector3f boundsMin{ 0.0f, 0.0f, 0.0f };
 		Vector3f boundsMax{ 0.0f, 0.0f, 0.0f };
-		for (const EntityId id : _spawned)
+		for (const EntityHandle id : _spawned)
 		{
 			Entity* entity{ world.GetEntity(id) };
 			if (entity == nullptr)
@@ -149,16 +149,16 @@ namespace zen
 				continue;
 			}
 			StaticMeshComponent* meshComponent{ entity->FindComponentByType<StaticMeshComponent>() };
-			if (meshComponent == nullptr || !meshComponent->Mesh().AssetId().IsValid())
+			if (meshComponent == nullptr || !meshComponent->Mesh().GetResourceId().IsValid())
 			{
 				continue;
 			}
 			const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(
-				AssetId{ meshComponent->Mesh().AssetId() }, LoadPolicy::SelfOnly) };
+				ResourceId{ meshComponent->Mesh().GetResourceId() }, LoadPolicy::SelfOnly) };
 			if (!mesh)
 			{
 				allResolved = false;
-				unresolvedMeshes.push_back(meshComponent->Mesh().AssetId());
+				unresolvedMeshes.push_back(meshComponent->Mesh().GetResourceId());
 				continue;
 			}
 			// 解決済み分を「変更」としてマークする(フレーム内 dedup は change tick が担保。

@@ -193,10 +193,10 @@ namespace ZenEditor.Tests
                 await db.ScanAsync();
 
                 var manager = new AssetManager(serializer, db, mount, db, new AssetSessionRegistry());
-                var typed = new AssetId<Texture2DAsset>(id);
+                AssetId typed = id;
 
-                Task<AssetHandle<Texture2DAsset>> first = manager.LoadAssetAsync(typed);
-                Task<AssetHandle<Texture2DAsset>> second = manager.LoadAssetAsync(typed);
+                Task<AssetHandle<Texture2DAsset>> first = manager.LoadAssetAsync<Texture2DAsset>(typed);
+                Task<AssetHandle<Texture2DAsset>> second = manager.LoadAssetAsync<Texture2DAsset>(typed);
                 AssetHandle<Texture2DAsset>[] handles = await Task.WhenAll(first, second);
 
                 Assert.True(manager.TryGet(handles[0], out Texture2DAsset a));
@@ -226,7 +226,7 @@ namespace ZenEditor.Tests
                 // 既存アセットを用意して索引へ載せる(id → 保存先パスの解決に必要)。
                 AssetId id = AssetId.New();
                 AssetFile.Save(Path.Combine(root, "scene.znasset"),
-                    new AssetFileHeader { AssetId = id, AssetTypeId = 1, SchemaVersion = 1 },
+                    new AssetFileHeader { AssetId = id, AssetTypeId = new AssetTypeId(1), SchemaVersion = 1 },
                     ReadOnlySpan<byte>.Empty);
                 await db.ScanAsync();
 

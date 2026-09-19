@@ -64,17 +64,47 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void SourceRoot_Make_FallsBackToProjectThenAbsolute()
+        public void SourceRoot_Make_ProjectRelativeFirst_EvenOutsideProject()
         {
             string proj = Path.Combine(_tmp, "proj");
             string inProj = WriteFile("proj/Content/a.png");
-            string scratch = WriteFile("elsewhere/b.png");
+            string sibling = WriteFile("RawAssets/b.png");
+            string artRoot = Path.Combine(_tmp, "RawAssets");
 
             var roots = new SourceRootRegistry { ProjectRoot = proj };
+            roots.SetRoot("Art", artRoot);
 
+            // プロジェクト相対が最優先(登録ルート配下でも同一ドライブなら '..' で遡る相対)。
             Assert.Equal(SourceRootKind.Project, roots.Make(inProj).Kind);
             Assert.Equal("Content/a.png", roots.Make(inProj).Path);
-            Assert.Equal(SourceRootKind.Absolute, roots.Make(scratch).Kind);
+            SourceRef outside = roots.Make(sibling);
+            Assert.Equal(SourceRootKind.Project, outside.Kind);
+            Assert.Equal("../RawAssets/b.png", outside.Path);
+            Assert.True(roots.TryResolve(outside, out string abs));
+            Assert.Equal(Path.GetFullPath(sibling), Path.GetFullPath(abs));
+
+            // プロジェクト未ロードなら登録ルート → 絶対。
+            var noProject = new SourceRootRegistry();
+            noProject.SetRoot("Art", artRoot);
+            Assert.Equal(SourceRootKind.NamedRoot, noProject.Make(sibling).Kind);
+            Assert.Equal(SourceRootKind.Absolute, noProject.Make(inProj).Kind);
+        }
+
+        [Fact]
+        public void SourceRef_Encode_Parse_RoundTrip_AndLegacyAbsolute()
+        {
+            Assert.Equal("../Raw/a.fbx", SourceRef.ProjectRelative("..\\Raw\\a.fbx").Encode());
+            Assert.Equal("root://Art/chars/hero.fbx", SourceRef.Named("Art", "chars/hero.fbx").Encode());
+
+            SourceRef named = SourceRef.Parse("root://Art/chars/hero.fbx")!;
+            Assert.Equal(SourceRootKind.NamedRoot, named.Kind);
+            Assert.Equal("Art", named.RootId);
+            Assert.Equal("chars/hero.fbx", named.Path);
+
+            Assert.Equal(SourceRootKind.Project, SourceRef.Parse("Content/a.png")!.Kind);
+            Assert.Equal(SourceRootKind.Absolute, SourceRef.Parse(@"E:\Assets\a.png")!.Kind); // 旧記録
+            Assert.Null(SourceRef.Parse(""));
+            Assert.Null(SourceRef.Parse("root://NoSlash"));
         }
 
         [Fact]

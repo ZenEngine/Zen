@@ -27,7 +27,7 @@ public readonly struct AnimPlaybackHandle : IEquatable<AnimPlaybackHandle>
 /// </summary>
 public struct AnimPlayRequest
 {
-    public SoftResourceRef<AnimClip> Clip;
+    public ResourceId<ResAnimClip> Clip;
     public bool Loop;
     public float Rate;
     public float Fade;      // クロスフェード秒(0=即切替)

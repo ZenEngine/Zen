@@ -40,6 +40,14 @@ namespace zen
 			{
 				return false;
 			}
+			for (uint32_t l = 0; l < kTerrainWorldDataLayerCount; ++l)
+			{
+				const uint32_t chunk{ TerrainNodeWorldDataChunk(node, static_cast<TerrainWorldDataLayer>(l)) };
+				if (chunk != kTerrainInvalidChunk && chunk >= bulkCount)
+				{
+					return false;
+				}
+			}
 		}
 		if (root.physicsChunk != kTerrainInvalidChunk && root.physicsChunk >= bulkCount)
 		{
@@ -116,6 +124,39 @@ namespace zen
 		out.resize(static_cast<size_t>(kTerrainSamplesPerNode) * kTerrainSamplesPerNode);
 		std::memcpy(out.data(), bytes.data(), out.size());
 		return true;
+	}
+
+	bool ResTerrain::HasWorldDataLayer(const TerrainWorldDataLayer layer) const noexcept
+	{
+		return !_nodes.empty() && TerrainNodeWorldDataChunk(_nodes[0], layer) != kTerrainInvalidChunk;
+	}
+
+	bool ResTerrain::ReadNodeWorldData(const uint32_t nodeIndex, const TerrainWorldDataLayer layer, std::vector<uint8_t>& out) const
+	{
+		if (nodeIndex >= _nodes.size())
+		{
+			return false;
+		}
+		const uint32_t chunk{ TerrainNodeWorldDataChunk(_nodes[nodeIndex], layer) };
+		if (chunk == kTerrainInvalidChunk)
+		{
+			return false;
+		}
+		std::vector<std::byte> bytes{};
+		if (!ReadAssetBulkChunk(_path.c_str(), _bulkChunks[chunk], bytes)
+			|| bytes.size() < static_cast<size_t>(kTerrainSamplesPerNode) * kTerrainSamplesPerNode)
+		{
+			return false;
+		}
+		out.resize(static_cast<size_t>(kTerrainSamplesPerNode) * kTerrainSamplesPerNode);
+		std::memcpy(out.data(), bytes.data(), out.size());
+		return true;
+	}
+
+	Span<float> ResTerrain::MutablePhysicsHeights()
+	{
+		(void)PhysicsHeights();
+		return Span<float>{ _physicsHeights.data(), _physicsHeights.size() };
 	}
 
 	Span<const float> ResTerrain::PhysicsHeights() const

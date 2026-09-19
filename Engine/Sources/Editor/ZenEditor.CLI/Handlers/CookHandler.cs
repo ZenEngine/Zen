@@ -73,7 +73,7 @@ namespace ZenEditor.CLI.Handlers
             return Path.Combine(EditorPaths.IntermediateDir, "Cooked");
         }
 
-        private IAssetCooker ResolveCooker(uint assetTypeId, out Type type)
+        private IAssetCooker ResolveCooker(AssetTypeId assetTypeId, out Type type)
         {
             if (!types.TryGetTypeByWireId(assetTypeId, out Type? resolved) || resolved == null)
             {
@@ -91,6 +91,9 @@ namespace ZenEditor.CLI.Handlers
         }
 
         private AssetCookResult CookOne(IAssetCooker cooker, string sourcePath, string outputPath, OperationContext context)
+            => CookOne(cooker, sourcePath, outputPath, context.Info);
+
+        private AssetCookResult CookOne(IAssetCooker cooker, string sourcePath, string outputPath, Action<string> log)
         {
             var cookContext = new AssetCookContext
             {
@@ -102,57 +105,90 @@ namespace ZenEditor.CLI.Handlers
                     && mount.TryResolve(depRecord.Path, out string depReal) && !string.IsNullOrEmpty(depReal)
                         ? Path.GetFullPath(depReal) : null,
             };
-            return AssetCookDriver.Cook(cooker, cookContext, context.Info);
+            return AssetCookDriver.Cook(cooker, cookContext, log);
         }
 
-        /// <summary>産物ヘッダの Hard import を幅優先で辿り、cooked を読む型を焼く(既に新しければスキップ)。</summary>
+        /// <summary>
+        /// 産物ヘッダの Hard import を幅優先で辿り、cooked を読む型を焼く(既に新しければスキップ)。
+        /// 同じ深さの依存(= 互いに独立)は 1 つの波としてまとめ、波の中を並列に cook する。
+        /// cooker はスレッドセーフ契約(in-proc は呼び出しごとの状態のみ・native は再入可能・外部ツールは別プロセス)。
+        /// 同じアセットが複数の親から参照される場合は visited で 1 回に畳むので、同じ出力へ同時に書くことはない。
+        /// </summary>
         private void CookClosure(string rootOutput, OperationContext context, ref int cooked, ref int skipped)
         {
             string outDir = RuntimeCookedDirectory();
             var visited = new HashSet<AssetId>();
-            var queue = new Queue<string>();
-            queue.Enqueue(rootOutput);
-            while (queue.Count > 0)
+            var wave = new List<string> { rootOutput };
+            var infoLock = new object();
+            void Info(string message) { lock (infoLock) { context.Info(message); } }
+
+            while (wave.Count > 0)
             {
-                string productPath = queue.Dequeue();
-                if (!AssetFile.TryReadHeader(productPath, out AssetFileHeader product))
+                // 1) この波の産物が参照する未訪問の依存を集める(直列。visited は単一スレッドで更新する)。
+                var jobs = new List<(IAssetCooker Cooker, string Source, string Output, string Path)>();
+                var next = new List<string>();
+                foreach (string productPath in wave)
                 {
-                    continue;
+                    if (!AssetFile.TryReadHeader(productPath, out AssetFileHeader product))
+                    {
+                        continue;
+                    }
+                    foreach (AssetImport import in product.Imports)
+                    {
+                        if (import.Kind != AssetRefKind.Hard || !visited.Add(import.Id))
+                        {
+                            continue;
+                        }
+                        if (!registry.TryGetAsset(import.Id, out AssetRecord record)
+                            || !mount.TryResolve(record.Path, out string sourceReal) || !File.Exists(sourceReal)
+                            || !AssetFile.TryReadHeader(sourceReal, out AssetFileHeader sourceHeader))
+                        {
+                            Info($"[closure] unresolved import {import.Id} (skipped)");
+                            continue;
+                        }
+                        if (!types.TryGetTypeByWireId(sourceHeader.AssetTypeId, out Type? depType) || depType == null
+                            || !types.TryGetType(depType, out AssetTypeDescriptor depDescriptor)
+                            || depDescriptor.Cooker == null || !depDescriptor.RuntimeUsesCookedOutput)
+                        {
+                            continue; // source=runtime 兼用の型(mesh 等)は cook 不要。スタンドアロンは source を読む
+                        }
+                        string outFile = Path.Combine(outDir, import.Id.ToString() + AssetFile.Extension);
+                        if (File.Exists(outFile) && File.GetLastWriteTimeUtc(outFile) >= File.GetLastWriteTimeUtc(sourceReal))
+                        {
+                            skipped++;
+                            next.Add(outFile); // 既存産物の import も辿る
+                            continue;
+                        }
+                        jobs.Add((depDescriptor.Cooker, sourceReal, outFile, record.Path));
+                    }
                 }
-                foreach (AssetImport import in product.Imports)
+
+                // 2) 波の中を並列に焼く。失敗は最初の 1 件で全体を止める(従来どおり例外)。
+                if (jobs.Count > 0)
                 {
-                    if (import.Kind != AssetRefKind.Hard || !visited.Add(import.Id))
+                    var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                    System.Threading.Tasks.Parallel.ForEach(
+                        jobs,
+                        new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+                        job =>
+                        {
+                            AssetCookResult result = CookOne(job.Cooker, job.Source, job.Output, Info);
+                            if (!result.Success)
+                            {
+                                failures.Enqueue($"Cook failed for {job.Path}: " + string.Join("; ", result.Errors));
+                            }
+                        });
+                    if (failures.TryDequeue(out string? firstFailure))
                     {
-                        continue;
+                        throw new OperationException(firstFailure);
                     }
-                    if (!registry.TryGetAsset(import.Id, out AssetRecord record)
-                        || !mount.TryResolve(record.Path, out string sourceReal) || !File.Exists(sourceReal)
-                        || !AssetFile.TryReadHeader(sourceReal, out AssetFileHeader sourceHeader))
+                    cooked += jobs.Count;
+                    foreach (var job in jobs)
                     {
-                        context.Info($"[closure] unresolved import {import.Id} (skipped)");
-                        continue;
+                        next.Add(job.Output);
                     }
-                    if (!types.TryGetTypeByWireId(sourceHeader.AssetTypeId, out Type? depType) || depType == null
-                        || !types.TryGetType(depType, out AssetTypeDescriptor depDescriptor)
-                        || depDescriptor.Cooker == null || !depDescriptor.RuntimeUsesCookedOutput)
-                    {
-                        continue; // source=runtime 兼用の型(mesh 等)は cook 不要。スタンドアロンは source を読む
-                    }
-                    string outFile = Path.Combine(outDir, import.Id.ToString() + AssetFile.Extension);
-                    if (File.Exists(outFile) && File.GetLastWriteTimeUtc(outFile) >= File.GetLastWriteTimeUtc(sourceReal))
-                    {
-                        skipped++;
-                        queue.Enqueue(outFile); // 既存産物の import も辿る
-                        continue;
-                    }
-                    AssetCookResult result = CookOne(depDescriptor.Cooker, sourceReal, outFile, context);
-                    if (!result.Success)
-                    {
-                        throw new OperationException($"Cook failed for {record.Path}: " + string.Join("; ", result.Errors));
-                    }
-                    cooked++;
-                    queue.Enqueue(outFile);
                 }
+                wave = next;
             }
         }
     }

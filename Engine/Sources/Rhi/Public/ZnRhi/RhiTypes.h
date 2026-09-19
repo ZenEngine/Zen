@@ -348,7 +348,7 @@ namespace zen::rhi
 		RenderTarget,
 		DepthStencilWrite,
 		DepthStencilRead,
-		GenericRead, // 複数種の読み取り併用(例: readOnly depth + SRV)。D3D12 の GENERIC_READ に対応
+		GenericRead, // 複数種の読み取り併用(readOnly depth + SRV / SRV + コピー元)。D3D12 の GENERIC_READ に対応
 		UnorderedAccess,
 		CopySource,
 		CopyDest,
@@ -394,6 +394,11 @@ namespace zen::rhi
 		}
 		if (has(PipelineAccess::SrvCompute) || has(PipelineAccess::SrvPixel) || has(PipelineAccess::SrvNonPixel))
 		{
+			// シェーダ読み + コピー元読みの併用も GENERIC_READ(D3D12 側 ToTextureLayout と同じ優先順位)。
+			if (has(PipelineAccess::CopySrc))
+			{
+				return TextureLayoutClass::GenericRead;
+			}
 			return TextureLayoutClass::ShaderRead;
 		}
 		if (has(PipelineAccess::CopySrc))

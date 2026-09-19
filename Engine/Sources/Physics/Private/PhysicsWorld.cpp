@@ -3,6 +3,7 @@
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <utility>
 
 ZEN_THIRD_PARTY_INCLUDES_START
@@ -26,6 +27,8 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <unordered_map>
+#include <vector>
 
 namespace zen
 {
@@ -52,7 +55,9 @@ namespace zen
 				reinterpret_cast<const char8_t*>(expression),
 				reinterpret_cast<const char8_t*>(message != nullptr ? message : ""),
 				reinterpret_cast<const char8_t*>(file), line);
-			return true; // ブレークする
+			// true = Jolt が __debugbreak する。デバッガ無しでは即プロセス終了になるので、アタッチ中だけ止める
+			// (それ以外はログを残して続行 = Jolt 側の既定の防御経路へ戻す)。
+			return PlatformMisc::IsDebuggerPresent();
 		}
 #endif
 
@@ -194,8 +199,8 @@ namespace zen
 			return near1(scale.GetX()) && near1(scale.GetY()) && near1(scale.GetZ());
 		}
 
-		/** 形状を生成する(失敗 = nullptr)。凸半径は最小半辺の半分まで自動で縮める(小箱対策)。 */
-		[[nodiscard]] JPH::RefConst<JPH::Shape> CreateShape(const PhysicsShapeDesc& desc)
+		/** スケール適用前の形状を生成する(失敗 = nullptr)。凸半径は最小半辺の半分まで自動で縮める(小箱対策)。 */
+		[[nodiscard]] JPH::RefConst<JPH::Shape> CreateUnscaledShape(const PhysicsShapeDesc& desc)
 		{
 			JPH::ShapeSettings::ShapeResult result;
 			switch (desc.type)
@@ -239,14 +244,70 @@ namespace zen
 					reinterpret_cast<const char8_t*>(result.GetError().c_str()));
 				return nullptr;
 			}
-			// ConvexHull/Mesh はワールドスケールを ScaledShape で適用(プリミティブは寸法焼き込み済み)。
-			if ((desc.type == PhysicsShapeType::ConvexHull || desc.type == PhysicsShapeType::Mesh)
-				&& !IsIdentityScale(desc.scale))
-			{
-				return new JPH::ScaledShape{ result.Get(), ToJph(desc.scale) };
-			}
 			return result.Get();
 		}
+
+		/** ワールドスケールを ScaledShape で適用する(単位スケールはそのまま。共有 inner shape は不変)。 */
+		[[nodiscard]] JPH::RefConst<JPH::Shape> ApplyScale(JPH::RefConst<JPH::Shape> shape, const Vector3f& scale)
+		{
+			if (shape == nullptr || IsIdentityScale(scale))
+			{
+				return shape;
+			}
+			// Jolt はゼロスケールをアサートでブレークする(エディタでスケールを 0 にした瞬間に落ちる)。
+			// 0 近傍の軸は符号を保って最小値へ丸める(形は潰れたまま・プロセスは生きる)。
+			constexpr float kMinScale{ 1.0e-4f };
+			const auto safeAxis{ [](const float value) -> float {
+				if (!(std::abs(value) >= kMinScale)) // NaN も丸める
+				{
+					return std::signbit(value) ? -kMinScale : kMinScale;
+				}
+				return value;
+			} };
+			const Vector3f safe{ safeAxis(scale.GetX()), safeAxis(scale.GetY()), safeAxis(scale.GetZ()) };
+			return new JPH::ScaledShape{ shape, ToJph(safe) };
+		}
+
+		/** 形状を生成する(失敗 = nullptr)。ConvexHull/Mesh はワールドスケールを ScaledShape で適用。 */
+		[[nodiscard]] JPH::RefConst<JPH::Shape> CreateScaledShape(const PhysicsShapeDesc& desc)
+		{
+			JPH::RefConst<JPH::Shape> shape{ CreateUnscaledShape(desc) };
+			// プリミティブは寸法焼き込み済み(scale を二重適用しない)。
+			if (desc.type == PhysicsShapeType::ConvexHull || desc.type == PhysicsShapeType::Mesh)
+			{
+				return ApplyScale(shape, desc.scale);
+			}
+			return shape;
+		}
+
+		[[nodiscard]] JPH::EMotionType ToJphMotion(PhysicsMotionType motion) noexcept
+		{
+			return motion == PhysicsMotionType::Static ? JPH::EMotionType::Static
+				: motion == PhysicsMotionType::Kinematic ? JPH::EMotionType::Kinematic
+				: JPH::EMotionType::Dynamic;
+		}
+	}
+
+	//--- PhysicsCookedShape ----------------------------------------------------------------
+	struct PhysicsCookedShape::Impl final
+	{
+		JPH::RefConst<JPH::Shape> shape{};
+		PhysicsShapeType type{ PhysicsShapeType::Box };
+	};
+
+	PhysicsCookedShape::PhysicsCookedShape() = default;
+	PhysicsCookedShape::~PhysicsCookedShape() = default;
+	PhysicsCookedShape::PhysicsCookedShape(PhysicsCookedShape&&) noexcept = default;
+	PhysicsCookedShape& PhysicsCookedShape::operator=(PhysicsCookedShape&&) noexcept = default;
+
+	bool PhysicsCookedShape::IsValid() const noexcept
+	{
+		return _impl && _impl->shape != nullptr;
+	}
+
+	PhysicsShapeType PhysicsCookedShape::Type() const noexcept
+	{
+		return _impl ? _impl->type : PhysicsShapeType::Box;
 	}
 
 	PhysicsWorld::PhysicsWorld(const PhysicsWorldDesc& desc)
@@ -260,6 +321,171 @@ namespace zen
 
 	PhysicsWorld::~PhysicsWorld() = default;
 
+	PhysicsCookedShape PhysicsWorld::CookShape(const PhysicsShapeDesc& desc)
+	{
+		// EnsureJoltInitialized はワールド生成時に済んでいる前提(形状構築は Factory/allocator を使う)。
+		// ワーカーから呼ばれる: ワールドの状態には一切触れない(純関数)。
+		EnsureJoltInitialized();
+		PhysicsCookedShape cooked{};
+		cooked._impl = std::make_unique<PhysicsCookedShape::Impl>();
+		cooked._impl->type = desc.type;
+		cooked._impl->shape = CreateUnscaledShape(desc);
+		return cooked;
+	}
+
+	PhysicsShapeId PhysicsWorld::AdoptShape(PhysicsCookedShape&& cooked)
+	{
+		if (!cooked.IsValid())
+		{
+			return PhysicsShapeId{};
+		}
+		const uint32_t id{ _impl->nextShapeId++ };
+		_impl->shapes.emplace(id, Impl::SharedShape{ std::move(cooked._impl->shape), cooked._impl->type });
+		cooked._impl.reset();
+		return PhysicsShapeId{ id };
+	}
+
+	PhysicsShapeId PhysicsWorld::CreateShape(const PhysicsShapeDesc& desc)
+	{
+		return AdoptShape(CookShape(desc));
+	}
+
+	void PhysicsWorld::DestroyShape(PhysicsShapeId shape)
+	{
+		if (shape.IsValid())
+		{
+			_impl->shapes.erase(shape.value); // ボディが持つ RefConst は生き続ける(Jolt の参照カウント)
+		}
+	}
+
+	uint32_t PhysicsWorld::ShapeCount() const noexcept
+	{
+		return static_cast<uint32_t>(_impl->shapes.size());
+	}
+
+	namespace
+	{
+	/** 形状からボディを 1 個作る共通経路(レイヤ/Sensor/質量/Static 限定の判定はここ 1 箇所)。 */
+	[[nodiscard]] PhysicsBodyId AddBodyWithShape(JPH::PhysicsSystem& system, JPH::RefConst<JPH::Shape> shape,
+		bool staticOnlyShape, const PhysicsBodyDesc& desc)
+	{
+		if (shape == nullptr)
+		{
+			return PhysicsBodyId{};
+		}
+		// トライメッシュ/ハイトフィールドは静的専用(Jolt の MustBeStatic 制約)。動かすものは凸包を使う。
+		if (staticOnlyShape && desc.motionType != PhysicsMotionType::Static)
+		{
+			ZEN_LOG(LogPhysics, Warning,
+				u8"Mesh/HeightField 形状は Static 専用です(Kinematic/Dynamic は ConvexHull を使用)。ボディを生成しません");
+			return PhysicsBodyId{};
+		}
+		// Query(Sensor)は専用レイヤ = Static/他 Query と対を作らない(検出専用。Collision.md D12)。
+		const JPH::ObjectLayer layer{ desc.sensor ? ObjectLayers::Query
+			: desc.motionType == PhysicsMotionType::Static ? ObjectLayers::NonMoving : ObjectLayers::Moving };
+		JPH::BodyCreationSettings settings{ shape, ToJph(desc.position), ToJphQuat(desc.rotation),
+			ToJphMotion(desc.motionType), layer };
+		settings.mFriction = desc.friction;
+		settings.mRestitution = desc.restitution;
+		settings.mIsSensor = desc.sensor;
+		if (desc.massKg > 0.0f && desc.motionType == PhysicsMotionType::Dynamic)
+		{
+			settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+			settings.mMassPropertiesOverride.mMass = desc.massKg;
+		}
+		JPH::BodyInterface& bodies{ system.GetBodyInterface() };
+		const JPH::BodyID id{ bodies.CreateAndAddBody(settings,
+			desc.activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate) };
+		if (id.IsInvalid())
+		{
+			ZEN_LOG(LogPhysics, Error, u8"剛体の生成に失敗(maxBodies 超過の可能性)");
+			return PhysicsBodyId{};
+		}
+		return ToId(id);
+	}
+	}
+
+	PhysicsBodyId PhysicsWorld::CreateBody(PhysicsShapeId shapeId, const Vector3f& scale, const PhysicsBodyDesc& desc)
+	{
+		const auto it{ _impl->shapes.find(shapeId.value) };
+		if (!shapeId.IsValid() || it == _impl->shapes.end())
+		{
+			return PhysicsBodyId{};
+		}
+		const Impl::SharedShape& shared{ it->second };
+		// 共有 inner shape を ScaledShape で包む(単位スケールはそのまま共有)。プリミティブも同じ規則
+		// (共有形状は寸法焼き込みをしない=スケールは常にここで掛かる)。
+		return AddBodyWithShape(_impl->system, ApplyScale(shared.shape, scale),
+			shared.type == PhysicsShapeType::Mesh || shared.type == PhysicsShapeType::HeightField, desc);
+	}
+
+	PhysicsBodyId PhysicsWorld::CreateBody(Span<const PhysicsCompoundPart> parts, const PhysicsBodyDesc& desc)
+	{
+		if (parts.empty())
+		{
+			return PhysicsBodyId{};
+		}
+		// 各部品の形状(共有形状はスケールを掛ける / primitive は都度構築=寸法焼き込み済み)。
+		std::vector<JPH::RefConst<JPH::Shape>> shapes{};
+		shapes.reserve(parts.size());
+		std::vector<const PhysicsCompoundPart*> used{};
+		used.reserve(parts.size());
+		bool staticOnly{ false };
+		for (const PhysicsCompoundPart& part : parts)
+		{
+			JPH::RefConst<JPH::Shape> shape{};
+			if (part.shape.IsValid())
+			{
+				const auto it{ _impl->shapes.find(part.shape.value) };
+				if (it == _impl->shapes.end())
+				{
+					continue; // 解放済み id = 部品を飛ばす(他の部品で成立させる)
+				}
+				shape = ApplyScale(it->second.shape, part.scale);
+				staticOnly = staticOnly || it->second.type == PhysicsShapeType::Mesh
+					|| it->second.type == PhysicsShapeType::HeightField;
+			}
+			else
+			{
+				shape = CreateUnscaledShape(part.primitive);
+				staticOnly = staticOnly || part.primitive.type == PhysicsShapeType::Mesh
+					|| part.primitive.type == PhysicsShapeType::HeightField;
+			}
+			if (shape == nullptr)
+			{
+				continue;
+			}
+			shapes.push_back(std::move(shape));
+			used.push_back(&part);
+		}
+		if (shapes.empty())
+		{
+			return PhysicsBodyId{};
+		}
+		const auto isIdentityLocal{ [](const PhysicsCompoundPart& part) noexcept
+		{
+			return part.localPosition == Vector3f{ 0.0f, 0.0f, 0.0f }
+				&& part.localRotation == Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f };
+		} };
+		if (shapes.size() == 1 && isIdentityLocal(*used[0]))
+		{
+			return AddBodyWithShape(_impl->system, shapes[0], staticOnly, desc);
+		}
+		JPH::StaticCompoundShapeSettings compound{};
+		for (size_t i{ 0 }; i < shapes.size(); ++i)
+		{
+			compound.AddShape(ToJph(used[i]->localPosition), ToJphQuat(used[i]->localRotation), shapes[i]);
+		}
+		const JPH::ShapeSettings::ShapeResult result{ compound.Create() };
+		if (result.HasError())
+		{
+			ZEN_LOG(LogPhysics, Error, u8"複合形状の生成に失敗: {Error}",
+				reinterpret_cast<const char8_t*>(result.GetError().c_str()));
+			return PhysicsBodyId{};
+		}
+		return AddBodyWithShape(_impl->system, result.Get(), staticOnly, desc);
+	}
+
 	PhysicsBodyId PhysicsWorld::CreateBody(const PhysicsBodyDesc& desc)
 	{
 		// トライメッシュは静的専用(Jolt の MustBeStatic 制約)。動かすものは凸包を使う。
@@ -270,38 +496,8 @@ namespace zen
 				u8"Mesh/HeightField 形状は Static 専用です(Kinematic/Dynamic は ConvexHull を使用)。ボディを生成しません");
 			return PhysicsBodyId{};
 		}
-		const JPH::RefConst<JPH::Shape> shape{ CreateShape(desc.shape) };
-		if (shape == nullptr)
-		{
-			return PhysicsBodyId{};
-		}
-
-		const JPH::EMotionType motionType{
-			desc.motionType == PhysicsMotionType::Static ? JPH::EMotionType::Static
-			: desc.motionType == PhysicsMotionType::Kinematic ? JPH::EMotionType::Kinematic
-			: JPH::EMotionType::Dynamic };
-		const JPH::ObjectLayer layer{ desc.motionType == PhysicsMotionType::Static
-			? ObjectLayers::NonMoving : ObjectLayers::Moving };
-
-		JPH::BodyCreationSettings settings{ shape, ToJph(desc.position), ToJphQuat(desc.rotation),
-			motionType, layer };
-		settings.mFriction = desc.friction;
-		settings.mRestitution = desc.restitution;
-		if (desc.massKg > 0.0f && desc.motionType == PhysicsMotionType::Dynamic)
-		{
-			settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-			settings.mMassPropertiesOverride.mMass = desc.massKg;
-		}
-
-		JPH::BodyInterface& bodies{ _impl->system.GetBodyInterface() };
-		const JPH::BodyID id{ bodies.CreateAndAddBody(settings,
-			desc.activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate) };
-		if (id.IsInvalid())
-		{
-			ZEN_LOG(LogPhysics, Error, u8"剛体の生成に失敗(maxBodies 超過の可能性)");
-			return PhysicsBodyId{};
-		}
-		return ToId(id);
+		return AddBodyWithShape(_impl->system, CreateScaledShape(desc.shape),
+			desc.shape.type == PhysicsShapeType::Mesh || desc.shape.type == PhysicsShapeType::HeightField, desc);
 	}
 
 	void PhysicsWorld::DestroyBody(PhysicsBodyId body)

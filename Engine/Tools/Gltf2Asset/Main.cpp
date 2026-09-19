@@ -10,7 +10,7 @@
 #include <ZnMesh/MeshDescriptor.h>
 #include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnMeshCook/RenderMesh.h>
-#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 
 ZEN_THIRD_PARTY_INCLUDES_START
@@ -28,9 +28,8 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <unordered_set>
 #include <vector>
 
-// 各 EXE/DLL は global new/delete を zen::Memory(単一共有ヒープ)へ流す規約。
-// これが無いと DLL 側で確保した STL を本 exe の既定CRTヒープで解放し、ヒープ不一致クラッシュになる。
-ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+// EXE のモジュール宣言(メモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
+ZEN_IMPLEMENT_APPLICATION(Gltf2Asset)
 
 namespace
 {

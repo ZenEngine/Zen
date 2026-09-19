@@ -56,10 +56,14 @@ namespace zen
 		messages.Register<SetSceneViewportSettingsMsg>(
 			[this](const SetSceneViewportSettingsMsg& msg, const ProductView<SetSceneViewportSettingsMsg>&)
 			{
+				// showFlags == 0 は未設定(旧エディタ)= 既定の全部 ON。0 を「全部 OFF」と解釈すると
+				// ポストプロセスが黙って全滅するので、ここで既定へ倒すのが唯一の解釈点。
+				const ShowFlags showFlags{ msg.showFlags == 0
+					? ShowFlags::All : static_cast<ShowFlags>(msg.showFlags) };
 				_ops.push_back(Op{ .kind = Op::Kind::Settings, .sessionId = msg.sessionId,
 					.viewMode = msg.viewMode, .showGrid = msg.showGrid != 0,
 					.showEditorIcons = msg.showEditorIcons != 0, .showViewAxes = msg.showViewAxes != 0,
-					.axisView = msg.axisView });
+					.axisView = msg.axisView, .showFlags = showFlags });
 			});
 
 		_processTick.BindLambda([this](const TickInfo&) { ProcessRequests(); });
@@ -147,8 +151,8 @@ namespace zen
 				{
 					const auto viewMode{ op.viewMode < static_cast<uint8_t>(ViewMode::Count)
 						? static_cast<ViewMode>(op.viewMode) : ViewMode::Lit };
-					found->second->ApplySettings(viewMode, op.showGrid, op.showEditorIcons, op.showViewAxes,
-						op.axisView);
+					found->second->ApplySettings(viewMode, op.showFlags, op.showGrid, op.showEditorIcons,
+						op.showViewAxes, op.axisView);
 				}
 				break;
 			}

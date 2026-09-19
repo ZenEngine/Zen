@@ -97,7 +97,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void TypeColor_ResolvedFromRegistryAndDescriptor()
         {
-            const uint materialWireId = 0x4D41544Cu; // 'MATL'
+            AssetTypeId materialWireId = AssetTypeId.Hash("Zen.Material"); // 'MATL'
             var types = new AssetTypeRegistry();
             types.RegisterType(new AssetTypeDescriptor { Type = typeof(MaterialAsset), DisplayName = "Material", AccentColor = "#FF0000" });
             var registry = new FakeAssetRegistry();

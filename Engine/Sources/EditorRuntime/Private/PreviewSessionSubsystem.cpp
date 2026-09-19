@@ -1,5 +1,5 @@
 #include <ZnEditorRuntime/EditorMessageDispatcher.h>
-#include <ZnAsset/AssetTypeIds.h>
+#include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
 #include <ZnAsset/ProductBlob.h>
 #include <ZnCore/Misc/Path.h>
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
@@ -11,6 +11,11 @@
 #include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(バージョンハッシュ)
 
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Assets/ResAnimClip.h>
+#include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResSkeleton.h>
+#include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnRenderCore/RenderViewSettings.h>
 
 #include <ZnCore/Console/Console.h>
@@ -176,7 +181,13 @@ namespace zen
 			u8"プレビュー viewport の表示モード(ViewMode 値: 0=Lit 1=Unlit 2=BaseColor "
 			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe 7=Depth 8=SSAO "
 			u8"9=SceneColorHDR 10=RTAlbedo 11=RTNormal 12=RTInstance 13=AmbientSH 14=Hi-Z "
-			u8"15=Meshlet 16=PipelineAttribution)。"
+			u8"15=Meshlet 16=PipelineAttribution "
+			u8"17=TriangleDensity 18=ClusterLod 19=RasterClass 20=Overdraw(MPH) "
+			u8"21=ShadingModel 22=WorldPosition 23=Velocity 24=LightComplexity "
+			u8"25=Luminance(EV false color) 26=NumericCheck(NaN/Inf/負) 27=SSR "
+			u8"28=VolumetricFog 29=SssDiffuse "
+			u8"30=LightingOnly 31=DetailLighting 32=DirectOnly 33=IndirectOnly(ライティング内訳) "
+			u8"34=MaterialID 35=ObjectID 36=TexelDensity 37=ShaderComplexity(要 r.VisBuffer 1))。"
 			u8" preview.viewmode <mode> | preview.viewmode <sessionHex> <mode>(エディタ)",
 			[](Span<const StringView> args)
 			{
@@ -187,7 +198,7 @@ namespace zen
 					: (args.size() >= 2 && ParseHexU64(args[0], sessionId) && ParseI32(args[1], mode)) };
 				if (!ok || mode < 0 || mode >= static_cast<int32_t>(ViewMode::Count))
 				{
-					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.viewmode] 引数不正。 preview.viewmode [<sessionHex>] <0-16>");
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.viewmode] 引数不正。 preview.viewmode [<sessionHex>] <0-37>");
 					return;
 				}
 				if (g_activePreviewSubsystem != nullptr)
@@ -614,7 +625,7 @@ namespace zen
 		ZEN_LOG(LogPreviewSession, Info, u8"[asset.registerdir] {Count} 件の .znasset を登録キューに積みました", count);
 	}
 
-	AssetId PreviewSessionSubsystem::EnsureDefaultEnvironment()
+	ResourceId PreviewSessionSubsystem::EnsureDefaultEnvironment()
 	{
 		if (!_defaultEnvironmentResolved)
 		{
@@ -673,7 +684,7 @@ namespace zen
 		{
 			for (const String& path : _pendingRegisterFiles)
 			{
-				const AssetId registered{ _resources.RegisterAssetFile(path.c_str()) };
+				const ResourceId registered{ _resources.RegisterAssetFile(path.c_str()) };
 				if (!registered.IsValid())
 				{
 					ZEN_LOG(LogPreviewSession, Warning, u8"[asset.registerfile] 登録に失敗しました(非 ZNAS/読めない): {Path}",
@@ -707,7 +718,7 @@ namespace zen
 			case OpKind::MeshFile:
 			{
 				// パス直指定(スタンドアロンデバッグ): 登録の裏口で Guid 化して session 0 の Open へ。
-				const AssetId registered{ _resources.RegisterAssetFile(op.path.c_str()) };
+				const ResourceId registered{ _resources.RegisterAssetFile(op.path.c_str()) };
 				if (!registered.IsValid())
 				{
 					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.meshfile] 登録に失敗しました(非 ZNAS/読めない)");
@@ -719,14 +730,14 @@ namespace zen
 			case OpKind::PrefabFile:
 			{
 				// パス直指定(スタンドアロンデバッグ): 'PRFB' として Open へ = Prefab コントローラへ振り分ける。
-				const AssetId registered{ _resources.RegisterAssetFile(op.path.c_str()) };
+				const ResourceId registered{ _resources.RegisterAssetFile(op.path.c_str()) };
 				if (!registered.IsValid())
 				{
 					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.prefabfile] 登録に失敗しました(非 ZNAS/読めない)");
 					break;
 				}
 				_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = 0, .guid = registered.value,
-					.value = static_cast<int32_t>(kPrefabAssetTypeId) });
+					.value = static_cast<int32_t>(ResPrefab::kTypeId.value) });
 				break;
 			}
 			case OpKind::Open:
@@ -742,7 +753,7 @@ namespace zen
 				session.SetEnvironmentBackgroundVisible(true);
 				session.SetEnvironmentBackgroundBlur(0.0f);
 				// 新規/再利用の窓に既定環境を適用(project の envasset op が後続なら上書きされる)。
-				if (const AssetId defaultEnv{ EnsureDefaultEnvironment() }; defaultEnv.IsValid())
+				if (const ResourceId defaultEnv{ EnsureDefaultEnvironment() }; defaultEnv.IsValid())
 				{
 					session.ShowEnvironmentCube(defaultEnv.value);
 				}
@@ -751,25 +762,25 @@ namespace zen
 					const uint64_t requestId{ op.requestId != 0 ? op.requestId : ++_requestCounter };
 					// アセット型で表示コントローラを振り分ける(0 = StaticMesh 既定・'PRFB' = Prefab・
 					// 'MATL' = Material(プレビュー球))。
-					if (static_cast<uint32_t>(op.value) == kPrefabAssetTypeId)
+					if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResPrefab::kTypeId)
 					{
 						session.ShowPrefab(op.guid, requestId);
 					}
-					else if (static_cast<uint32_t>(op.value) == kMaterialAssetTypeId
-						|| static_cast<uint32_t>(op.value) == kMaterialInstanceAssetTypeId)
+					else if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResMaterial::kTypeId
+						|| AssetTypeId{ static_cast<uint32_t>(op.value) } == AssetTypeIds::kMaterialInstance)
 					{
 						// 'MATI' の cook 産物は 'MATL'(自己完結)なので表示経路は Material と共通。
 						session.ShowMaterial(op.guid, requestId);
 					}
-					else if (static_cast<uint32_t>(op.value) == kSkinnedMeshAssetTypeId)
+					else if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResSkinnedMesh::kTypeId)
 					{
 						session.ShowSkinnedMesh(op.guid, requestId);
 					}
-					else if (static_cast<uint32_t>(op.value) == kSkeletonAssetTypeId)
+					else if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResSkeleton::kTypeId)
 					{
 						session.ShowSkeleton(op.guid, requestId);
 					}
-					else if (static_cast<uint32_t>(op.value) == kAnimClipAssetTypeId)
+					else if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResAnimClip::kTypeId)
 					{
 						// 表示は後続の SetAnimPreviewContextMsg(エディタが skeleton を解決した組)が担う。
 						// ここでは窓の確保と Ready 返信だけ行う(guid 単体では skeleton が分からない)。
@@ -909,14 +920,30 @@ namespace zen
 			{
 				SendAnimDocument(sessionId, info);
 			}
-			float time{ 0.0f };
-			bool playing{ false };
-			if (session->ConsumeAnimTimeChanged(time, playing))
+			AnimPreviewTimeInfo timeInfo{};
+			if (session->ConsumeAnimTimeChanged(timeInfo))
 			{
 				AnimPreviewTimeMsg timeMsg{};
 				timeMsg.sessionId = sessionId;
-				timeMsg.time = time;
-				timeMsg.playing = playing ? 1 : 0;
+				timeMsg.time = timeInfo.time;
+				timeMsg.playing = timeInfo.playing ? 1 : 0;
+				timeMsg.selectedJointPathHash = timeInfo.selectedJointPathHash;
+				timeMsg.localTranslationX = timeInfo.local.translation.GetX();
+				timeMsg.localTranslationY = timeInfo.local.translation.GetY();
+				timeMsg.localTranslationZ = timeInfo.local.translation.GetZ();
+				timeMsg.localRotationX = timeInfo.local.rotation.GetX();
+				timeMsg.localRotationY = timeInfo.local.rotation.GetY();
+				timeMsg.localRotationZ = timeInfo.local.rotation.GetZ();
+				timeMsg.localRotationW = timeInfo.local.rotation.GetW();
+				timeMsg.localScale = timeInfo.local.scale;
+				timeMsg.modelTranslationX = timeInfo.model.translation.GetX();
+				timeMsg.modelTranslationY = timeInfo.model.translation.GetY();
+				timeMsg.modelTranslationZ = timeInfo.model.translation.GetZ();
+				timeMsg.modelRotationX = timeInfo.model.rotation.GetX();
+				timeMsg.modelRotationY = timeInfo.model.rotation.GetY();
+				timeMsg.modelRotationZ = timeInfo.model.rotation.GetZ();
+				timeMsg.modelRotationW = timeInfo.model.rotation.GetW();
+				timeMsg.modelScale = timeInfo.model.scale;
 				_link->Send(timeMsg);
 			}
 			uint64_t pickedJoint{ 0 };

@@ -105,6 +105,11 @@ internal static class CodeGenerator
                     string flags = string.Join(" | ", property.Attributes.Select(a => $"::zen::ReflectedFieldFlags::{a}"));
                     builder.AppendLine($"\tZEN_REFLECT_FIELD_FLAGS({property.Name}, {flags})");
                 }
+                if (property.SetterName != null)
+                {
+                    // 直前の AddField へ「正しい書き込み口」を付ける(HeaderTool が規約 `Set`+名前 で自動紐づけ)。
+                    builder.AppendLine($"	ZEN_REFLECT_FIELD_SETTER({property.Name}, {property.SetterName})");
+                }
                 if (property.Aliases.Count > 0)
                 {
                     // 直前の AddField に alias 表を付ける(ZNPROPERTY(Alias = 旧名)→ SchemaDump → エディタの読み互換)。

@@ -8,7 +8,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
     {
         private readonly Action _onChanged;
 
-        public AssetTypeFilterOption(string name, uint typeId, Action onChanged)
+        public AssetTypeFilterOption(string name, AssetTypeId typeId, Action onChanged)
         {
             Name = name;
             TypeId = typeId;
@@ -16,7 +16,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         }
 
         public string Name { get; }
-        public uint TypeId { get; }
+        public AssetTypeId TypeId { get; }
 
         [ObservableProperty]
         public partial bool IsSelected { get; set; }

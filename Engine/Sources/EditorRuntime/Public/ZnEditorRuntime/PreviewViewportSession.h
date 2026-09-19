@@ -14,6 +14,7 @@ namespace zen
 	class RenderSystem;
 	class ResourceManager;
 	struct AnimPreviewDocumentInfo;
+	struct AnimPreviewTimeInfo;
 
 	/**
 	* プレビュー 1 セッションの実体 = {第 2 OS ウィンドウ + PreviewScene + orbit viewport client +
@@ -84,8 +85,8 @@ namespace zen
 		/** ロード完了 document(1 回だけ true。ZPRB 化と送信は subsystem の責務)。 */
 		[[nodiscard]] bool ConsumeAnimDocument(AnimPreviewDocumentInfo& outInfo);
 
-		/** 権威時刻の変化(1 回だけ true)。 */
-		[[nodiscard]] bool ConsumeAnimTimeChanged(float& outTime, bool& outPlaying);
+		/** 権威時刻の変化+選択 joint の評価ポーズ(1 回だけ true)。 */
+		[[nodiscard]] bool ConsumeAnimTimeChanged(AnimPreviewTimeInfo& outInfo);
 
 		/** ビューポートクリックのボーン選択結果(1 回だけ true。0 = 空クリック=解除)。 */
 		[[nodiscard]] bool ConsumeAnimJointPicked(uint64_t& outPathHash);

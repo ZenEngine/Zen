@@ -74,12 +74,12 @@ namespace zen
 
 		// ルート要求(Anim open 境界)。Clip は Skeleton 参照を持たない設計なので独立した 2 ルート。
 		// 完了は Update のポーリング。パス後着は登録時の自動再キューで回復。
-		const AssetId skeletonId{ skeletonGuid };
-		_resources.RequestRoots(Span<const AssetId>{ &skeletonId, 1 });
+		const ResourceId skeletonId{ skeletonGuid };
+		_resources.RequestRoots(Span<const ResourceId>{ &skeletonId, 1 });
 		if (clipGuid.IsValid())
 		{
-			const AssetId clipId{ clipGuid };
-			_resources.RequestRoots(Span<const AssetId>{ &clipId, 1 });
+			const ResourceId clipId{ clipGuid };
+			_resources.RequestRoots(Span<const ResourceId>{ &clipId, 1 });
 		}
 	}
 
@@ -89,7 +89,11 @@ namespace zen
 		_playing = playing;
 		_loop = loop;
 		_rate = rate;
-		_selectedJoint = selectedJointPathHash;
+		if (_selectedJoint != selectedJointPathHash)
+		{
+			_selectedJoint = selectedJointPathHash;
+			_timeDirty = true; // 停止中でも選択 joint のポーズを返送する(時刻便に同乗)
+		}
 		// シークは seq の変化でだけ適用する — 状態の全量再送(再接続等)が再生位置を巻き戻さない。
 		if (seekSeq != 0 && seekSeq != _appliedSeekSeq)
 		{
@@ -120,21 +124,21 @@ namespace zen
 		float* const out12PerJoint) const
 	{
 		// 「実際にメッシュを駆動しているか」を Update のボーン表示判定へ渡す(宛先一致の呼び出しだけが更新する)。
-		if (!(_drivenEntity == EntityId{}) && entityRaw == _drivenEntity.raw)
+		if (!(_drivenEntity == EntityHandle{}) && entityRaw == _drivenEntity.raw)
 		{
 			_meshDriven = false;
 		}
 		// 宛先照合: セッションが指した表示メッシュのエンティティ以外には供給しない
 		// (「プレビューのスキンメッシュは 1 体」を暗黙契約にしない)。
 		// ポーズ未確定(未表示/ロード中)も false = binder が identity(bind pose)へ戻す。
-		if (_drivenEntity == EntityId{} || entityRaw != _drivenEntity.raw
+		if (_drivenEntity == EntityHandle{} || entityRaw != _drivenEntity.raw
 			|| !_skeleton || _pose.model.empty()
 			|| inverseBind12.size() != skinJointPathHashes.size() * 12)
 		{
 			// 診断(1 回だけ): 宛先とポーズは揃っているのに inverseBind の形が合わない = cook 側の
 			// 契約違反。ロード中/未表示の false は正常系なのでログしない。
 			if ((_driveDiagLogged & kDriveDiagShape) == 0
-				&& !(_drivenEntity == EntityId{}) && entityRaw == _drivenEntity.raw
+				&& !(_drivenEntity == EntityHandle{}) && entityRaw == _drivenEntity.raw
 				&& _skeleton && !_pose.model.empty())
 			{
 				_driveDiagLogged |= kDriveDiagShape;
@@ -210,7 +214,7 @@ namespace zen
 		// clamp(メッシュが境界面に張り付く)になるため、ここで実ポーズから境界を返す。
 		// 供給条件は BuildPalette と同一(全結合できるメッシュだけ)— 駆動しないメッシュに
 		// ポーズ由来の窓を張ると identity 出力(bind pose)が窓外に出得る。
-		if (_drivenEntity == EntityId{} || entityRaw != _drivenEntity.raw
+		if (_drivenEntity == EntityHandle{} || entityRaw != _drivenEntity.raw
 			|| !_skeleton || _pose.model.empty()
 			|| jointBounds.size() != skinJointPathHashes.size())
 		{
@@ -268,7 +272,7 @@ namespace zen
 	bool AnimationPreviewController::TryResolve()
 	{
 		const TResourcePtr<ResSkeleton> skeleton{
-			_resources.TryGet<ResSkeleton>(AssetId{ _skeletonGuid }) };
+			_resources.TryGet<ResSkeleton>(ResourceId{ _skeletonGuid }) };
 		if (!skeleton || skeleton->Skeleton() == nullptr)
 		{
 			return false;
@@ -276,7 +280,7 @@ namespace zen
 		TResourcePtr<ResAnimClip> clip{ nullptr };
 		if (_clipGuid.IsValid())
 		{
-			clip = _resources.TryGet<ResAnimClip>(AssetId{ _clipGuid });
+			clip = _resources.TryGet<ResAnimClip>(ResourceId{ _clipGuid });
 			if (!clip || clip->Clip() == nullptr)
 			{
 				return false;
@@ -443,7 +447,7 @@ namespace zen
 		// Skeleton ビューアと、メッシュ未指定/未解決/骨格不一致で駆動できないクリップは従来どおりボーン表示
 		//(駆動できないメッシュは bind pose で静止するので、ボーンが無いと「再生されない」ように見える)。
 		// _meshDriven は前フレームの BuildPalette(描画側 UpdateSkinnedFrames)の結果=1 フレーム遅れ。
-		if (!_clipGuid.IsValid() || _drivenEntity == EntityId{} || !_meshDriven)
+		if (!_clipGuid.IsValid() || _drivenEntity == EntityHandle{} || !_meshDriven)
 		{
 			DrawBones();
 		}
@@ -537,15 +541,35 @@ namespace zen
 		return true;
 	}
 
-	bool AnimationPreviewController::ConsumeTimeChanged(float& outTime, bool& outPlaying)
+	bool AnimationPreviewController::ConsumeTimeChanged(AnimPreviewTimeInfo& outInfo)
 	{
 		if (!_timeDirty)
 		{
 			return false;
 		}
 		_timeDirty = false;
-		outTime = _time;
-		outPlaying = _playing;
+		outInfo = AnimPreviewTimeInfo{};
+		outInfo.time = _time;
+		outInfo.playing = _playing;
+		// 選択 joint の直近評価ポーズ(Update が毎フレーム local/model を埋める。未解決なら空)。
+		if (_selectedJoint != 0 && _skeleton && !_pose.model.empty())
+		{
+			const SkeletonData& skeleton{ *_skeleton->Skeleton() };
+			for (size_t i{ 0 }; i < skeleton.joints.size() && i < _pose.model.size(); ++i)
+			{
+				if (skeleton.joints[i].pathHash != _selectedJoint)
+				{
+					continue;
+				}
+				outInfo.selectedJointPathHash = _selectedJoint;
+				if (i < _pose.local.size())
+				{
+					outInfo.local = _pose.local[i];
+				}
+				outInfo.model = _pose.model[i];
+				break;
+			}
+		}
 		return true;
 	}
 

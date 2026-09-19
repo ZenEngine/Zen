@@ -22,8 +22,8 @@ namespace ZenEditor.UITests
     /// </summary>
     public class AssetPickerTypeFilterTests
     {
-        private const uint MaterialWireId = 0x4D41544Cu; // 'MATL'
-        private const uint TextureWireId = 0x32584554u;  // 'TEX2'
+        private static readonly AssetTypeId MaterialWireId = AssetTypeId.Hash("Zen.Material"); // 'MATL'
+        private static readonly AssetTypeId TextureWireId = AssetTypeId.Hash("Zen.Texture2D");  // 'TEX2'
 
         private sealed class FakeAssetRegistry : IAssetRegistry
         {
@@ -60,7 +60,7 @@ namespace ZenEditor.UITests
             return registry;
         }
 
-        // TextureSampleNode.Texture(AssetId<Texture2DAsset>)のピッカーを開き、候補名を返す。
+        // TextureSampleNode.Texture(HardAssetId<Texture2DAsset>)のピッカーを開き、候補名を返す。
         private static IReadOnlyList<string> OpenAndListCandidates(
             AssetReferencePropertyEditor editor, object node, string rowHeader)
         {
@@ -90,7 +90,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void TypedReference_CrossAssemblyType_FiltersToAssignableOnly()
         {
-            // MaterialSlot.Material 相当: AssetId<MaterialAsset>(ZenEditor.Material アセンブリの型)。
+            // MaterialSlot.Material 相当: HardAssetId<MaterialAsset>(ZenEditor.Material アセンブリの型)。
             var editor = new AssetReferencePropertyEditor(BuildRegistry(), BuildTypes(), navigator: null, thumbnails: null,
                 assetEditors: null, log: null);
             IReadOnlyList<string> names = OpenAndListCandidates(editor, new MaterialSlotHolder(), "Material");
@@ -115,7 +115,7 @@ namespace ZenEditor.UITests
         /// <summary>StaticMaterialSlot.Material と同形のテスト用ホルダ。</summary>
         private sealed class MaterialSlotHolder
         {
-            public AssetId<MaterialAsset> Material { get; set; }
+            public HardAssetId<MaterialAsset> Material { get; set; }
         }
 
         private static DetailRow FindRow(DetailPanelViewModel vm, string header)

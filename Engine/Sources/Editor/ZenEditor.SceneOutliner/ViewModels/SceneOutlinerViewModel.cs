@@ -66,7 +66,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
         {
             EntityId parent = (target as EntityTreeItemViewModel)?.Entity.Id ?? EntityId.None;
             var spawned = new System.Collections.Generic.List<object>();
-            foreach ((AssetId id, uint typeId) in AssetDragPayload.Decode(payload))
+            foreach ((AssetId id, AssetTypeId typeId) in AssetDragPayload.Decode(payload))
             {
                 foreach (ISceneAssetSpawner spawner in _spawners)
                 {

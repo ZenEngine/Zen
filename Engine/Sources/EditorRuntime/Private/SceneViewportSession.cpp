@@ -219,8 +219,8 @@ namespace zen
 		return reinterpret_cast<uint64_t>(_state->window->GetPlatformWindow()->GetWindowHandle());
 	}
 
-	void SceneViewportSession::ApplySettings(const ViewMode viewMode, const bool showGrid,
-		const bool showEditorIcons, const bool showViewAxes, const uint8_t axisView)
+	void SceneViewportSession::ApplySettings(const ViewMode viewMode, const ShowFlags showFlags,
+		const bool showGrid, const bool showEditorIcons, const bool showViewAxes, const uint8_t axisView)
 	{
 		if (_state == nullptr || _state->viewportId == ViewportId::invalid())
 		{
@@ -230,6 +230,7 @@ namespace zen
 		{
 			RenderViewSettings& settings{ context->Settings() };
 			settings.viewMode = viewMode;
+			settings.showFlags = showFlags;
 			settings.showGrid = showGrid;
 			settings.showEditorIcons = showEditorIcons;
 			settings.showViewAxes = showViewAxes;

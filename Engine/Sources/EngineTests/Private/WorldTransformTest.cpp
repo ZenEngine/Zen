@@ -1,4 +1,4 @@
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <gtest/gtest.h>
@@ -12,12 +12,12 @@
 // エンティティ階層の TRS 合成(ComputeWorldTransform)と逆合成(ToLocalTransform)の数学検証。
 namespace
 {
-	zen::EntityId MakeEntity(zen::World& world, const char* name,
+	zen::EntityHandle MakeEntity(zen::World& world, const char* name,
 		const zen::Vector3f& translation,
 		const zen::Quaternion& rotation = zen::Quaternion::Identity,
 		const zen::Vector3f& scale = zen::Vector3f{ 1.0f, 1.0f, 1.0f })
 	{
-		const zen::EntityId id{ world.CreateEntity(name) };
+		const zen::EntityHandle id{ world.CreateEntity(name) };
 		auto* transform{ new zen::TransformComponent() };
 		transform->SetLocalTransform(translation, rotation, scale);
 		world.GetEntity(id)->AddComponent(transform);
@@ -34,8 +34,8 @@ namespace
 	TEST(WorldTransformTest, TranslationAccumulatesThroughChain)
 	{
 		zen::World world{};
-		const zen::EntityId parent{ MakeEntity(world, "parent", zen::Vector3f{ 10.0f, 0.0f, 0.0f }) };
-		const zen::EntityId child{ MakeEntity(world, "child", zen::Vector3f{ 0.0f, 5.0f, 0.0f }) };
+		const zen::EntityHandle parent{ MakeEntity(world, "parent", zen::Vector3f{ 10.0f, 0.0f, 0.0f }) };
+		const zen::EntityHandle child{ MakeEntity(world, "child", zen::Vector3f{ 0.0f, 5.0f, 0.0f }) };
 		world.SetParent(child, parent);
 
 		ExpectNear(zen::ComputeWorldTransform(world, child).translation, 10.0f, 5.0f, 0.0f);
@@ -46,8 +46,8 @@ namespace
 		// 親を Y 軸 +90° 回転: 子のローカル +X オフセットはワールドでは -Z 方向へ回る。
 		zen::World world{};
 		const zen::Quaternion yaw90{ zen::Quaternion::FromRotationY(zen::Math::Pi / 2.0f) };
-		const zen::EntityId parent{ MakeEntity(world, "parent", zen::Vector3f{ 0.0f, 0.0f, 0.0f }, yaw90) };
-		const zen::EntityId child{ MakeEntity(world, "child", zen::Vector3f{ 1.0f, 0.0f, 0.0f }) };
+		const zen::EntityHandle parent{ MakeEntity(world, "parent", zen::Vector3f{ 0.0f, 0.0f, 0.0f }, yaw90) };
+		const zen::EntityHandle child{ MakeEntity(world, "child", zen::Vector3f{ 1.0f, 0.0f, 0.0f }) };
 		world.SetParent(child, parent);
 
 		const zen::WorldTransform childWorld{ zen::ComputeWorldTransform(world, child) };
@@ -61,9 +61,9 @@ namespace
 	TEST(WorldTransformTest, ParentScaleScalesChildOffsetAndSize)
 	{
 		zen::World world{};
-		const zen::EntityId parent{ MakeEntity(world, "parent", zen::Vector3f{ 0.0f, 0.0f, 0.0f },
+		const zen::EntityHandle parent{ MakeEntity(world, "parent", zen::Vector3f{ 0.0f, 0.0f, 0.0f },
 			zen::Quaternion::Identity, zen::Vector3f{ 2.0f, 2.0f, 2.0f }) };
-		const zen::EntityId child{ MakeEntity(world, "child", zen::Vector3f{ 1.0f, 1.0f, 1.0f },
+		const zen::EntityHandle child{ MakeEntity(world, "child", zen::Vector3f{ 1.0f, 1.0f, 1.0f },
 			zen::Quaternion::Identity, zen::Vector3f{ 3.0f, 1.0f, 1.0f }) };
 		world.SetParent(child, parent);
 
@@ -76,9 +76,9 @@ namespace
 	{
 		// 中間に TransformComponent を持たないエンティティが挟まっても identity 素通し。
 		zen::World world{};
-		const zen::EntityId parent{ MakeEntity(world, "parent", zen::Vector3f{ 7.0f, 0.0f, 0.0f }) };
-		const zen::EntityId middle{ world.CreateEntity("middle") }; // transform なし
-		const zen::EntityId child{ MakeEntity(world, "child", zen::Vector3f{ 0.0f, 3.0f, 0.0f }) };
+		const zen::EntityHandle parent{ MakeEntity(world, "parent", zen::Vector3f{ 7.0f, 0.0f, 0.0f }) };
+		const zen::EntityHandle middle{ world.CreateEntity("middle") }; // transform なし
+		const zen::EntityHandle child{ MakeEntity(world, "child", zen::Vector3f{ 0.0f, 3.0f, 0.0f }) };
 		world.SetParent(middle, parent);
 		world.SetParent(child, middle);
 
@@ -90,10 +90,10 @@ namespace
 		// world = Compose(parent, local) ⇒ ToLocalTransform(parent, world) == local(往復)。
 		zen::World world{};
 		const zen::Quaternion parentRotation{ zen::Quaternion::FromRotationY(zen::Math::Pi / 3.0f) };
-		const zen::EntityId parent{ MakeEntity(world, "parent", zen::Vector3f{ 5.0f, -2.0f, 1.0f },
+		const zen::EntityHandle parent{ MakeEntity(world, "parent", zen::Vector3f{ 5.0f, -2.0f, 1.0f },
 			parentRotation, zen::Vector3f{ 2.0f, 2.0f, 2.0f }) };
 		const zen::Quaternion localRotation{ zen::Quaternion::FromRotationX(zen::Math::Pi / 5.0f) };
-		const zen::EntityId child{ MakeEntity(world, "child", zen::Vector3f{ 1.0f, 2.0f, 3.0f },
+		const zen::EntityHandle child{ MakeEntity(world, "child", zen::Vector3f{ 1.0f, 2.0f, 3.0f },
 			localRotation, zen::Vector3f{ 1.5f, 1.0f, 0.5f }) };
 		world.SetParent(child, parent);
 

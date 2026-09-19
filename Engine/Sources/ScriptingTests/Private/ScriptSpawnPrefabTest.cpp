@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Containers/Span.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -33,9 +33,9 @@ namespace zen::test
 
 		[[nodiscard]] std::vector<std::byte> BuildCookedPrefab()
 		{
-			BinaryWriter writer{ 2 };
+			BinaryWriter writer{ 3 };
 			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-			uint32_t version{ 2 }; // v2: entity record に visible(uint8)
+			uint32_t version{ 3 }; // v3: スクリプト record 対応(PrefabInstantiator と一致)
 			uint32_t dependencyCount{ 0 };
 			uint32_t entityCount{ 1 };
 			writer(magic, version, dependencyCount, entityCount);
@@ -77,13 +77,13 @@ namespace zen::test
 
 		{
 			const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
-			const EntityId scriptEntity{ world.CreateEntity("spawner") };
+			const EntityHandle scriptEntity{ world.CreateEntity("spawner") };
 			sink->OnScriptAttached(scriptEntity, StringView{ kProbeType }, {});
 			scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 1.0f / 60.0f, .frameNumber = 1 });
 
 			// spawn されたルートが World に居て、渡した TRS が適用されている。
 			Entity* spawned{ nullptr };
-			for (const EntityId rootId : world.Roots())
+			for (const EntityHandle rootId : world.Roots())
 			{
 				Entity* root{ world.GetEntity(rootId) };
 				if (root != nullptr && root->GetName() == "spawned-from-script")
@@ -97,7 +97,7 @@ namespace zen::test
 			// 2 フレーム目は spawn しない(_spawned ガード)。
 			scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 1.0f / 60.0f, .frameNumber = 2 });
 			int spawnedCount{ 0 };
-			for (const EntityId rootId : world.Roots())
+			for (const EntityHandle rootId : world.Roots())
 			{
 				Entity* root{ world.GetEntity(rootId) };
 				if (root != nullptr && root->GetName() == "spawned-from-script")

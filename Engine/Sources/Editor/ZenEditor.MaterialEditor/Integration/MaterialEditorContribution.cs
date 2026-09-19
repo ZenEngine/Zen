@@ -4,6 +4,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.UI;
 using ZenEditor.AssetTools;
 using ZenEditor.DetailPanel;
@@ -15,7 +16,7 @@ namespace ZenEditor.MaterialEditor.Integration
         private readonly IAssetEditorService _editors;
         private readonly ICommandRegistry _commands;
         private readonly IMenuService _menus;
-        private readonly IUndoService _undo;
+        private readonly IUndoRedo _undo;
         private readonly IAssetManager _assets;
         private readonly IPropertyEditorRegistry _propertyEditors;
         private readonly ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry _customizations;
@@ -27,7 +28,7 @@ namespace ZenEditor.MaterialEditor.Integration
             IAssetEditorService editors,
             ICommandRegistry commands,
             IMenuService menus,
-            IUndoService undo,
+            IUndoRedo undo,
             IAssetManager assets,
             IPropertyEditorRegistry propertyEditors,
             ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry customizations,

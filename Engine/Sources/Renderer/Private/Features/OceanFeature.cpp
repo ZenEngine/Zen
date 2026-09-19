@@ -34,6 +34,41 @@ namespace zen
 		constexpr uint32_t kOceanSlotMagic{ 0x4145434Fu };
 		/** スカートの頂点生成に渡す LOD(mip が必ず最終段へクランプされる大きな値)。 */
 		constexpr uint32_t kSkirtVertexGenLod{ 24 };
+
+		/** 辺長 size のノードの量子化定数(AABB = [−d, size+d] × [−h, h] × [−d, size+d]。同 LOD の全ノードで同値)。 */
+		[[nodiscard]] MeshVertexQuantization NodeQuantization(const float size, const float heightBound, const float horizontalBound)
+		{
+			const float boundsMin[3]{ -horizontalBound, -heightBound, -horizontalBound };
+			const float boundsMax[3]{ size + horizontalBound, heightBound, size + horizontalBound };
+			return ComputeMeshVertexQuantization(boundsMin, boundsMax);
+		}
+
+		/**
+		* LOD0 ノード辺長の格子整合(OceanVertexGen.slang「共有境界の一致」(2))。ノード原点 gx·size が**全 LOD の量子化
+		* ステップの倍数**になるよう、望む辺長(patchLength × kNodeQuadsPerSide / kLod0QuadsPerPatchLength)を root
+		* (最大ステップ)のステップの倍数へ丸める。ステップは 2 冪なので root の倍数なら全 LOD の倍数 = 隣接ノードの
+		* 量子化格子がワールドで一致する。patchLength 256 等は丸めても不変。
+		* 丸めで root のステップが 1 段上がる境界では、上がったステップで丸め直す(ステップは単調に増えるだけなので停止する)。
+		*/
+		[[nodiscard]] float ComputeNodeUnitSize(const float desiredUnitSize, const float heightBound, const float horizontalBound)
+		{
+			const float rootScale{ static_cast<float>(1u << (OceanFeature::kLodCount - 1)) };
+			const auto rootStep{ [&](const float unit) { return NodeQuantization(unit * rootScale, heightBound, horizontalBound).step; } };
+			const float patch{ (std::max)(desiredUnitSize, 1.0e-3f) };
+			float step{ rootStep(patch) };
+			float unit{ (std::max)(std::round(patch / step), 1.0f) * step };
+			for (int iteration = 0; iteration < 16; ++iteration)
+			{
+				const float needed{ rootStep(unit) };
+				if (needed <= step)
+				{
+					break;
+				}
+				step = needed;
+				unit = (std::max)(std::round(patch / step), 1.0f) * step;
+			}
+			return unit;
+		}
 	}
 
 	OceanFeature::OceanFeature(rhi::Device& device, GpuUploadManager& uploads, ShaderLibrary& shaders, PsoCache& psoCache,
@@ -283,6 +318,7 @@ namespace zen
 		_skirtMesh = MeshHandle{};
 		_slots[_skirtSlot].inUse = false;
 		_slots[_skirtSlot].lastWrittenFrame = -1;
+		_slots[_skirtSlot].lastWrittenBuffer = 0;
 		_skirtSlot = 0xFFFFFFFFu;
 	}
 
@@ -305,7 +341,9 @@ namespace zen
 		const auto makeBuffer{ [&]() {
 			rhi::BufferDesc desc{};
 			desc.sizeInBytes = kNodeVertexBufferBytes;
-			desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopyDst;
+			// CopySrc = 共有境界の一致を読み戻す試験(OceanFeatureTest)。
+			desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopyDst
+				| rhi::BufferUsage::CopySrc;
 			desc.memory = rhi::MemoryAccess::GpuOnly;
 			desc.debugName = u8"OceanNodeVertices";
 			return _device.CreateBuffer(desc);
@@ -353,6 +391,7 @@ namespace zen
 		}
 		slot.inUse = true;
 		slot.lastWrittenFrame = -1; // 再利用スロットの前フレーム頂点は別ノードのもの = 無効化
+		slot.lastWrittenBuffer = 0;
 		return fallback;
 	}
 
@@ -415,9 +454,18 @@ namespace zen
 		}
 		_topology.clear();
 		_topology.reserve(kLodCount);
+		// LOD0 辺長を量子化格子へ揃える(ComputeNodeUnitSize)。LOD 別ステップは頂点生成の共有境界(lod+1 / lod+2)が引く。
+		const float unitSize{ ComputeNodeUnitSize(
+			patchLength * static_cast<float>(kNodeQuadsPerSide) / static_cast<float>(kLod0QuadsPerPatchLength),
+			heightBound, horizontalBound) };
+		_nodeUnitSize = unitSize;
+		for (uint32_t lod = 0; lod < kLodCount + 2; ++lod)
+		{
+			_lodQuantStep[lod] = NodeQuantization(unitSize * static_cast<float>(1u << lod), heightBound, horizontalBound).step;
+		}
 		for (uint32_t lod = 0; lod < kLodCount; ++lod)
 		{
-			const float spacing{ patchLength / static_cast<float>(kNodeQuadsPerSide) * static_cast<float>(1u << lod) };
+			const float spacing{ unitSize / static_cast<float>(kNodeQuadsPerSide) * static_cast<float>(1u << lod) };
 			const RenderMeshData data{ BuildGridTopology(spacing, -heightBound, heightBound, horizontalBound,
 				kNodePatchesPerSide) };
 			_topology.push_back(StaticMeshRenderResource::Create(_device, _uploads, data, u8"OceanTopology"));
@@ -428,7 +476,8 @@ namespace zen
 		}
 		{
 			// スカートは平板なので粗い格子で作る(ノードの 1/64 の三角形数。見た目は同じ)。
-			const float skirtSpacing{ patchLength * kSkirtSizeFactor / static_cast<float>(kSkirtQuadsPerSide) };
+			const float skirtSpacing{ unitSize * static_cast<float>(1u << (kLodCount - 1)) * kSkirtRootMultiple
+				/ static_cast<float>(kSkirtQuadsPerSide) };
 			const RenderMeshData data{ BuildGridTopology(skirtSpacing, -heightBound, heightBound, horizontalBound,
 				kSkirtPatchesPerSide) };
 			_skirtTopology = StaticMeshRenderResource::Create(_device, _uploads, data, u8"OceanSkirtTopology");
@@ -451,7 +500,7 @@ namespace zen
 		}
 		const OceanCutParams params{ CutParams(instance) };
 		const float rootSize{ OceanNodeSize(params, kLodCount - 1) };
-		const float skirtSize{ _simulation->Settings().spectrum.patchLength * kSkirtSizeFactor };
+		const float skirtSize{ rootSize * kSkirtRootMultiple };
 		const float originX{ (std::floor(_cameraHint.GetX() / rootSize) - std::floor(skirtSize / rootSize * 0.5f)) * rootSize };
 		const float originZ{ (std::floor(_cameraHint.GetZ() / rootSize) - std::floor(skirtSize / rootSize * 0.5f)) * rootSize };
 		const float skirtY{ instance.transform.GetColumn(3).GetY() - (_simulation->HeightBound() + 1.0f) };
@@ -508,13 +557,39 @@ namespace zen
 	OceanCutParams OceanFeature::CutParams(const OceanInstance& instance) const noexcept
 	{
 		OceanCutParams params{};
-		params.lod0SizeMeters = _simulation->Settings().spectrum.patchLength;
+		params.lod0SizeMeters = NodeUnitSize();
 		params.lodCount = kLodCount;
-		params.lodDistanceScale = instance.settings.lodDistanceScale > 0.0f ? instance.settings.lodDistanceScale : 1.0f;
+		// 実効 lodDistanceScale = コンポーネント値 × 画面密度(SetScreenDensity)。cut と連続 LOD の距離基準(invMorphBase)が
+		// 同じ値を使う = 共有辺の mip 一致の証明(OceanVertexGen.slang)がそのまま成立する。
+		params.lodDistanceScale = (instance.settings.lodDistanceScale > 0.0f ? instance.settings.lodDistanceScale : 1.0f)
+			* ScreenDensityLodScale(_viewPixelScale, _targetPixelsPerQuad);
 		params.maxNodes = kMaxActiveNodes;
 		params.oceanY = instance.transform.GetColumn(3).GetY();
 		params.heightBound = _simulation->HeightBound();
 		return params;
+	}
+
+	float OceanFeature::NodeUnitSize() const noexcept
+	{
+		// トポロジ未確定(カメラ hint 前)は patchLength。確定後は bounds/patchLength が変わるまで不変(変われば全ノード解放)。
+		return _nodeUnitSize > 0.0f
+			? _nodeUnitSize
+			: _simulation->Settings().spectrum.patchLength * static_cast<float>(kNodeQuadsPerSide) / static_cast<float>(kLod0QuadsPerPatchLength);
+	}
+
+	float OceanFeature::NodeSizeMeters(const uint32_t lod) const noexcept
+	{
+		return NodeUnitSize() * static_cast<float>(1u << lod);
+	}
+
+	rhi::BufferHandle OceanFeature::LatestNodeVertexBuffer(const OceanActiveNode& node) const
+	{
+		if (node.slot >= _slots.size())
+		{
+			return rhi::BufferHandle{};
+		}
+		const VertexSlot& slot{ _slots[node.slot] };
+		return slot.buffer[slot.lastWrittenBuffer];
 	}
 
 	Matrix44f OceanFeature::NodeTransform(const OceanInstance& instance, const OceanNodeKey& key) const
@@ -582,9 +657,7 @@ namespace zen
 			const float size{ OceanNodeSize(params, key.lod) };
 			const float h{ _simulation->HeightBound() };
 			const float d{ _simulation->HorizontalBound() };
-			const float boundsMin[3]{ -d, -h, -d };
-			const float boundsMax[3]{ size + d, h, size + d };
-			const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(boundsMin, boundsMax) };
+			const MeshVertexQuantization quant{ NodeQuantization(size, h, d) };
 			active.quantBias[0] = quant.bias[0];
 			active.quantBias[1] = quant.bias[1];
 			active.quantBias[2] = quant.bias[2];
@@ -606,6 +679,7 @@ namespace zen
 		for (OceanActiveNode& node : next)
 		{
 			node.edgeLodDelta = ComputeOceanEdgeLodDelta(params, cut, node.key);
+			node.cornerLodDelta = ComputeOceanCornerLodDelta(params, cut, node.key);
 		}
 		instance.active = std::move(next);
 	}
@@ -620,6 +694,19 @@ namespace zen
 			_frustumsCurrent.clear();
 		}
 		_frustumsCurrent.push_back(frustum);
+	}
+
+	void OceanFeature::SetSkirtEnabled(const bool enabled)
+	{
+		if (_skirtEnabled == enabled)
+		{
+			return;
+		}
+		_skirtEnabled = enabled;
+		if (!enabled)
+		{
+			ReleaseSkirt(); // 再有効化は次の UpdateLod が EnsureSkirt で作り直す
+		}
 	}
 
 	void OceanFeature::SetQuality(const uint32_t quality)
@@ -649,7 +736,10 @@ namespace zen
 		{
 			ComputeOceanCut(CutParams(instance), _cameraHint, cut);
 			ApplyCut(instance, cut);
-			EnsureSkirt(instance);
+			if (_skirtEnabled)
+			{
+				EnsureSkirt(instance);
+			}
 		}
 	}
 
@@ -677,7 +767,7 @@ namespace zen
 		header.patch0 = sim.spectrum.patchLength;
 		header.simResolution = static_cast<float>(_simulation->Resolution());
 		header.simResolution3 = static_cast<float>(_simulation->CascadeResolution(3)); // うねりカスケードは N/4
-		header.debugView = _debugView;
+		header.debugView = (_debugView & 0xFFFFu) | (_surfaceProfileFlags << 16);
 		header.slotCount = static_cast<uint32_t>(_slots.size());
 		// forward(半透明)入力。SRV は永続(packet の定数確定後も安定)。無効 = シェーダ側フォールバック。
 		header.sceneColorCopySrv = _forwardInputs.sceneColorCopySrv;
@@ -747,7 +837,7 @@ namespace zen
 			OceanSlotGpu slot{};
 			slot.originX = _skirtOriginX;
 			slot.originZ = _skirtOriginZ;
-			slot.size = sim.spectrum.patchLength * kSkirtSizeFactor;
+			slot.size = NodeSizeMeters(kLodCount - 1) * kSkirtRootMultiple;
 			std::memcpy(bytes + sizeof(OceanParamsHeaderGpu) + static_cast<size_t>(_skirtSlot) * sizeof(OceanSlotGpu), &slot, sizeof(slot));
 		}
 		std::memcpy(bytes, &header, sizeof(header));
@@ -777,7 +867,8 @@ namespace zen
 		// ---- 3. 全 active ノードの頂点生成(毎フレーム)----
 		// mip 補正: メッシュは常に 256 quad/辺なので、カスケード c の読む mip は
 		// lod + log2(頂点間隔(lod0) / texel_c)。texel_c = L_c / N。最終 mip は 2×2。
-		const float spacingLod0{ _simulation->Settings().spectrum.patchLength / static_cast<float>(kNodeQuadsPerSide) };
+		const float unitSize{ NodeUnitSize() };
+		const float spacingLod0{ unitSize / static_cast<float>(kNodeQuadsPerSide) };
 		float invPatch[OceanSimulation::kCascadeCount]{};
 		float mipBias[OceanSimulation::kCascadeCount]{};
 		float maxMipC[OceanSimulation::kCascadeCount]{};
@@ -792,7 +883,8 @@ namespace zen
 
 		// 連続 LOD の距離基準(全ノード共通): m(d) = log2(d / (lod0Size × lodDistanceScale))。
 		// 1 バッファぶんの頂点生成パスを積む(ノード/スカート共用)。
-		const auto addVertexGenPass{ [&](const rhi::BufferHandle dstBuffer, oceangen::gOceanVertexGenCB constants) {
+		const auto addVertexGenPass{ [&](const rhi::BufferHandle dstBuffer, oceangen::gOceanVertexGenCB constants,
+			const rhi::BufferHandle frozenSource) {
 			constants.invPatch0 = invPatch[0];
 			constants.invPatch1 = invPatch[1];
 			constants.invPatch2 = invPatch[2];
@@ -809,12 +901,20 @@ namespace zen
 			const RGBufferHandle dst{ graph.ImportBuffer(u8"OceanNodeVertices", dstBuffer,
 				_device.GetBufferDesc(dstBuffer), rhi::PipelineAccess::Undefined,
 				rhi::PipelineAccess::SrvNonPixel | rhi::PipelineAccess::SrvPixel) };
+			// 凍結頂点の写し元(ping-pong の最後に書いた側。前フレーム以前に書かれ、定常 SRV 状態で終わっている)。
+			// SRV index は永続なので CB へは呼び側が直接入れる。ここは状態遷移の宣言だけ。
+			const RGBufferHandle source{ frozenSource.IsValid()
+				? graph.ImportBuffer(u8"OceanNodeVerticesFrozenSource", frozenSource, _device.GetBufferDesc(frozenSource),
+					rhi::PipelineAccess::SrvNonPixel | rhi::PipelineAccess::SrvPixel,
+					rhi::PipelineAccess::SrvNonPixel | rhi::PipelineAccess::SrvPixel)
+				: RGBufferHandle{} };
 			struct OceanVertexGenData final
 			{
 				RGTextureSRV displacement[OceanSimulation::kCascadeCount]{};
 				RGTextureSRV derivs[OceanSimulation::kCascadeCount]{};
 				RGTextureSRV foam{};
 				RGBufferWriteAccess dst{};
+				RGBufferReadAccess frozenSource{};
 			};
 			rhi::Device* const device{ &_device };
 			const rhi::PipelineHandle pipeline{ _vertexGenPipeline };
@@ -830,6 +930,10 @@ namespace zen
 					}
 					data.foam = builder.Read(graph.CreateSRV(_simulation->FoamHandle()), OceanSimulation::kOutputSteadyAccess);
 					data.dst = builder.Write(dst, rhi::PipelineAccess::UavCompute);
+					if (source.IsValid())
+					{
+						data.frozenSource = builder.Read(source, rhi::PipelineAccess::SrvCompute);
+					}
 				},
 				[device, pipeline, constants](const RenderGraphRegistry& registry, const OceanVertexGenData& data,
 					rhi::CommandContext& commandContext) mutable
@@ -854,8 +958,12 @@ namespace zen
 		// ---- GPU 予算(Ocean.md §5): 通常時に全 126 ノードを毎フレーム再生成すると 1,070 万頂点 / 163MiB 書き込みになる。
 		//      (a) 視錐台カリング: 登録された view(今+前フレームの union)のどれにも入らないノードは生成しない
 		//          (cut はカメラ周囲 360° なので通常 6〜7 割が画面外)。錐台未登録のフレームは全生成(互換)。
-		//      (b) 遠景の間引き: LOD ≥ kFarUpdateLod は品質に応じて 2/4 フレームに 1 回(位相をノードでずらす)。
-		//      いずれも初回(未書き込み)は必ず生成する。生成しないノードは前フレームの VB のまま(静止扱い)。 ----
+		//      (b) 遠景の世代: LOD ≥ kFarUpdateLod は品質に応じて 2/4 フレームに 1 回、**全遠景ノードを同じフレーム(世代)**に
+		//          生成する。遠景ノードと頂点を共有する細かいノードは、世代外フレームではその共有頂点だけを書かない
+		//          (CS の freezeLod = 世代の値のまま)ので、共有辺が別時刻の波にならない。現世代の値を持たない遠景(接触)
+		//          ノード(新規 / 世代フレームに錐台外だった)を描くフレームは世代を前倒しする。
+		//          旧実装はノードごとに位相をずらしており、隣接ノードの共有辺が 1〜3 フレーム違う時刻の波になっていた。
+		//      いずれも初回(未書き込み)は必ず生成する。生成しないノードは最後に書いた VB のまま(静止扱い)。 ----
 		const bool regenerateAll{ _regenerateAllNodes };
 		_regenerateAllNodes = false;
 		const bool useFrustums{ !regenerateAll && (!_frustumsCurrent.empty() || !_frustumsPrevious.empty()) };
@@ -874,6 +982,51 @@ namespace zen
 			}
 			return false;
 		} };
+		const auto nodeVisible{ [&](const OceanCutParams& params, const OceanActiveNode& node, const float oceanY) {
+			if (!useFrustums)
+			{
+				return true;
+			}
+			const float size{ OceanNodeSize(params, node.key.lod) };
+			const Vector3f center{ static_cast<float>(node.key.gridX) * size + size * 0.5f, oceanY,
+				static_cast<float>(node.key.gridZ) * size + size * 0.5f };
+			const Vector3f halfExtent{ size * 0.5f + horizontalBound, heightBound, size * 0.5f + horizontalBound };
+			return visibleInAnyFrustum(center, halfExtent);
+		} };
+		// 遠景と頂点を共有する細かいノードか(共有ノードのうち最も粗いものとの差 = 辺 0/1・角 0..2 の最大)。
+		const auto touchesFarLod{ [](const OceanActiveNode& node) {
+			uint32_t delta{ 0 };
+			for (uint32_t shift = 0; shift < 16; shift += 4)
+			{
+				delta = (std::max)({ delta, (node.edgeLodDelta >> shift) & 0xFu, (node.cornerLodDelta >> shift) & 0xFu });
+			}
+			return node.key.lod < kFarUpdateLod && node.key.lod + delta >= kFarUpdateLod;
+		} };
+		bool farDue{ regenerateAll || farInterval <= 1 || _farEpochFrame < 0
+			|| static_cast<int64_t>(frameIndex) - _farEpochFrame >= static_cast<int64_t>(farInterval) };
+		for (const OceanInstance& instance : _instances)
+		{
+			const OceanCutParams params{ CutParams(instance) };
+			const float oceanY{ instance.transform.GetColumn(3).GetY() };
+			for (const OceanActiveNode& node : instance.active)
+			{
+				if (farDue)
+				{
+					break;
+				}
+				// 現世代の値を持たない遠景(接触)ノードを描く = このフレームを新しい世代にする(未書き込みは錐台に依らず生成される)。
+				const int64_t lastWritten{ _slots[node.slot].lastWrittenFrame };
+				if ((node.key.lod >= kFarUpdateLod || touchesFarLod(node)) && lastWritten < _farEpochFrame
+					&& (lastWritten < 0 || nodeVisible(params, node, oceanY)))
+				{
+					farDue = true;
+				}
+			}
+		}
+		if (farDue)
+		{
+			_farEpochFrame = static_cast<int64_t>(frameIndex);
+		}
 		for (const OceanInstance& instance : _instances)
 		{
 			const OceanCutParams params{ CutParams(instance) };
@@ -888,22 +1041,13 @@ namespace zen
 				const bool neverWritten{ slot.lastWrittenFrame < 0 };
 				if (!neverWritten)
 				{
-					if (useFrustums)
+					if (!nodeVisible(params, node, oceanY))
 					{
-						const Vector3f center{ originX + size * 0.5f, oceanY, originZ + size * 0.5f };
-						const Vector3f halfExtent{ size * 0.5f + horizontalBound, heightBound, size * 0.5f + horizontalBound };
-						if (!visibleInAnyFrustum(center, halfExtent))
-						{
-							continue;
-						}
+						continue;
 					}
-					if (!regenerateAll && node.key.lod >= kFarUpdateLod && farInterval > 1)
+					if (!farDue && node.key.lod >= kFarUpdateLod)
 					{
-						const uint64_t phase{ static_cast<uint64_t>(node.key.gridX * 3 + node.key.gridZ * 7) };
-						if (((frameIndex + phase) % farInterval) != 0)
-						{
-							continue;
-						}
+						continue;
 					}
 				}
 				++_generatedNodeCount;
@@ -918,33 +1062,46 @@ namespace zen
 					const bool prevValid{ slot.lastWrittenFrame == static_cast<int64_t>(frameIndex) - 1 };
 					_meshFeature.SetVertexBufferOverridePrev(node.mesh, prevValid ? slot.srv[current ^ 1u] : 0u);
 				}
+				// 遠景の世代外フレーム: 遠景と共有する頂点は世代の値のまま(CS が書かない)。ping-pong で今回書く側が最後に
+				// 書いた側と違うときは、そこから写す(書かないと 2 フレーム前の値が残る)。
+				const bool freeze{ !farDue && touchesFarLod(node) };
+				const uint32_t lastBuffer{ slot.lastWrittenBuffer };
+				const bool copyFrozen{ freeze && lastBuffer != current };
 				slot.lastWrittenFrame = static_cast<int64_t>(frameIndex);
+				slot.lastWrittenBuffer = current;
 
 				oceangen::gOceanVertexGenCB constants{};
 				constants.edgeLodDelta = node.edgeLodDelta;
+				constants.cornerLodDelta = node.cornerLodDelta;
 				constants.lod = node.key.lod;
 				constants.spacing = size / static_cast<float>(kNodeQuadsPerSide);
 				constants.patchesPerSide = kNodePatchesPerSide;
 				constants.lastVertex = kNodeQuadsPerSide;
 				constants.originX = originX;
 				constants.originZ = originZ;
-				constants.cameraLocalX = _cameraHint.GetX() - originX;
-				constants.cameraLocalY = _cameraHint.GetY() - oceanY;
-				constants.cameraLocalZ = _cameraHint.GetZ() - originZ;
+				// 連続 LOD の距離はワールドで測る(ノードローカルのカメラを CPU で引くと原点ごとに丸めが変わり、共有頂点の mip がずれる)。
+				constants.cameraWorldX = _cameraHint.GetX();
+				constants.cameraAboveSea = _cameraHint.GetY() - oceanY;
+				constants.cameraWorldZ = _cameraHint.GetZ();
 				constants.invMorphBase = 1.0f / (params.lod0SizeMeters * lodScale);
 				constants.quantBias = Vector3f{ node.quantBias[0], node.quantBias[1], node.quantBias[2] };
 				constants.quantStep = node.quantStep;
-				addVertexGenPass(slot.buffer[current], constants);
+				constants.quantStepLod1 = LodQuantStep(node.key.lod + 1);
+				constants.quantStepLod2 = LodQuantStep(node.key.lod + 2);
+				constants.freezeLod = freeze ? kFarUpdateLod : 0u;
+				constants.frozenSourceSrv = copyFrozen ? slot.srv[lastBuffer] : 0xFFFFFFFFu;
+				addVertexGenPass(slot.buffer[current], constants, copyFrozen ? slot.buffer[lastBuffer] : rhi::BufferHandle{});
 			}
 
-			// 水平線スカート(mip 最終段 ≈ 平坦。morph 無効 = invMorphBase 0)。遠景と同じ間隔で間引く。
-			const bool skirtDue{ _skirtWrittenFrame < 0 || regenerateAll || (frameIndex % farInterval) == 0 };
+			// 水平線スカート(mip 最終段 ≈ 平坦。morph 無効 = invMorphBase 0)。遠景の世代に揃える。
+			const bool skirtDue{ _skirtWrittenFrame < 0 || farDue };
 			if (_skirtSlot < _slots.size() && skirtDue)
 			{
 				_skirtWrittenFrame = static_cast<int64_t>(frameIndex);
-				const float skirtSize{ _simulation->Settings().spectrum.patchLength * kSkirtSizeFactor };
+				const float skirtSize{ NodeSizeMeters(kLodCount - 1) * kSkirtRootMultiple };
 				oceangen::gOceanVertexGenCB constants{};
 				constants.edgeLodDelta = 0;
+				constants.cornerLodDelta = 0;
 				constants.lod = kSkirtVertexGenLod;
 				constants.spacing = skirtSize / static_cast<float>(kSkirtQuadsPerSide);
 				constants.patchesPerSide = kSkirtPatchesPerSide;
@@ -954,7 +1111,11 @@ namespace zen
 				constants.invMorphBase = 0.0f;
 				constants.quantBias = Vector3f{ _skirtQuantBias[0], _skirtQuantBias[1], _skirtQuantBias[2] };
 				constants.quantStep = _skirtQuantStep;
-				addVertexGenPass(_slots[_skirtSlot].buffer[0], constants);
+				constants.quantStepLod1 = _skirtQuantStep;
+				constants.quantStepLod2 = _skirtQuantStep;
+				constants.freezeLod = 0u;
+				constants.frozenSourceSrv = 0xFFFFFFFFu;
+				addVertexGenPass(_slots[_skirtSlot].buffer[0], constants, rhi::BufferHandle{});
 			}
 		}
 	}

@@ -46,12 +46,12 @@ namespace ZenEditor.Core.Assets
         /// <typeparamref name="T"/> でない場合は無効ハンドル(<c>default</c>)を返す。
         /// </summary>
         public async Task<AssetHandle<T>> LoadAssetAsync<T>(
-            AssetId<T> id, CancellationToken cancellationToken = default) where T : Asset
+            AssetId id, CancellationToken cancellationToken = default) where T : Asset
         {
             // 1. キャッシュ再利用(冪等)。同 id がロード済みなら handle だけ返す。
-            if (_assets.TryGetValue(id.Value, out Asset? cached) && cached is T)
+            if (_assets.TryGetValue(id, out Asset? cached) && cached is T)
             {
-                return new AssetHandle<T>(id.Value);
+                return new AssetHandle<T>(id);
             }
 
             // 2. id → 索引 → 仮想パス → 実パス。いずれか失敗で無効ハンドル。
@@ -65,11 +65,11 @@ namespace ZenEditor.Core.Assets
             // 3. 背景でデシリアライズ(重い Level)。Read は共有可変状態なしでスレッドセーフ。
             //    進行中の同 id ロードがあれば合流する。タスクは他の呼び出し元と共有なので、この呼び出しの
             //    キャンセルは自分の待機だけを解く(WaitAsync)。
-            if (!_pendingLoads.TryGetValue(id.Value, out Task<Asset?>? pending))
+            if (!_pendingLoads.TryGetValue(id, out Task<Asset?>? pending))
             {
                 string path = realPath;
                 pending = Task.Run(() => _serializer.Read(path));
-                _pendingLoads[id.Value] = pending;
+                _pendingLoads[id] = pending;
             }
             Asset? loaded;
             try
@@ -79,23 +79,23 @@ namespace ZenEditor.Core.Assets
             finally
             {
                 // 自分の待っていたタスクだけ片付ける(キャンセル脱出後に始まった新ロードを消さない)。
-                if (_pendingLoads.TryGetValue(id.Value, out Task<Asset?>? current) && ReferenceEquals(current, pending))
+                if (_pendingLoads.TryGetValue(id, out Task<Asset?>? current) && ReferenceEquals(current, pending))
                 {
-                    _pendingLoads.Remove(id.Value);
+                    _pendingLoads.Remove(id);
                 }
             }
 
             // 4. await 後(= UI 文脈)で型チェック + キャッシュ登録。合流した別呼び出しが先に登録済みなら
             //    それを使う(インスタンスを増やさない)。型不一致は無効ハンドル。
-            if (_assets.TryGetValue(id.Value, out cached) && cached is T)
+            if (_assets.TryGetValue(id, out cached) && cached is T)
             {
-                return new AssetHandle<T>(id.Value);
+                return new AssetHandle<T>(id);
             }
             if (loaded is not T typed)
             {
                 return default;
             }
-            return Register(id.Value, typed);
+            return Register(id, typed);
         }
 
         /// <summary>

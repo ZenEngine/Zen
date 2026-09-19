@@ -46,6 +46,9 @@ namespace zen
 	{
 		Result result{};
 		result.renderScale = request.requestedRenderScale; // 内部解像度は r.RenderScale のまま(TAA は等倍蓄積)
+		// ここは view を持たない provider コールバック。per-view の AA フラグは呼び出し元
+		// (RenderPipeline::ResolveTemporalViewSetup)が先に見て早期 return するので、ここは
+		// グローバルの r.AA だけを見る。
 		if (GetAaMode() != AaMode::Taa)
 		{
 			return result; // Off/FXAA/External: ジッタ無し(External は差し替えノードが provider になっているはず)
@@ -61,7 +64,7 @@ namespace zen
 	{
 		const bool pathTracerActive{ OptionalProduct<PathTracerStateProduct>(ctx).active };
 		// パストレーサ有効時はスキップ(蓄積が AA を担う。ResolveTemporalViewSetup 側もジッタ注入を止める)。
-		if (pathTracerActive || GetAaMode() != AaMode::Taa)
+		if (pathTracerActive || EffectiveAaMode(ctx.view) != AaMode::Taa)
 		{
 			return;
 		}

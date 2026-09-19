@@ -150,7 +150,10 @@ namespace zen
 		[[nodiscard]] GpuInstanceRange AcquireGpuInstanceRange(const StaticMeshRenderResource& mesh,
 			Span<const MeshMaterialBinding> slotMaterials, uint32_t count, uint32_t pickingId,
 			GpuInstanceRangeTemplate& outTemplate);
-		/** 範囲を解放する(レコードはゼロ = 空き。スロットは CPU インスタンスの再利用へ回る)。 */
+		/**
+		* 範囲を解放する(レコードはゼロ = 空き。スロットは空きブロック表へ戻り、範囲/CPU インスタンスの双方が再利用する)。
+		* 予約容量が kMaxVisibleMeshletCapacity を超える要求は Acquire が拒否する(無効範囲を返す = 描かれない)。
+		*/
 		void ReleaseGpuInstanceRange(const GpuInstanceRange& range);
 
 		/** 穴込みの high water(シェーダの走査上限。空きスロットはシェーダ側ガードで空回り)。 */
@@ -181,6 +184,27 @@ namespace zen
 		[[nodiscard]] Span<const rhi::PipelineHandle> ResolveBuckets() const noexcept
 		{
 			return Span<const rhi::PipelineHandle>{ _resolveBuckets.data(), _resolveBuckets.size() };
+		}
+
+		/**
+		* バケット別のマテリアル情報(ShaderComplexity / TexelDensity デバッグビュー専用。描画は読まない)。
+		* index = スロットテーブルの bucketIndex。パックは:
+		*   bit 0..23 = cook 済み G-Buffer PS の DXIL dword 数(0 = エンジン組み込み/既定マテリアル)
+		*   bit 24    = パラメータブロックが既定レイアウト(GpuMaterial 32B)= アルベド index を読める
+		* バケット数は実運用で一桁(masked 分類と同じ 32 上限の契約)なので、専用 GPU バッファを持たず
+		* DebugViewPass のパス定数へそのまま載せる。
+		*/
+		[[nodiscard]] Span<const uint32_t> BucketMaterialInfo() const noexcept
+		{
+			return Span<const uint32_t>{ _bucketMaterialInfo.data(), _bucketMaterialInfo.size() };
+		}
+
+		/** BucketMaterialInfo のパック(シェーダ側 DebugView.slang の復号と対で変更すること)。 */
+		[[nodiscard]] static constexpr uint32_t PackBucketMaterialInfo(
+			const uint32_t shaderCostDwords, const bool defaultLayout) noexcept
+		{
+			const uint32_t cost{ shaderCostDwords > 0xFFFFFFu ? 0xFFFFFFu : shaderCostDwords };
+			return cost | (defaultLayout ? (1u << 24) : 0u);
 		}
 
 		/**
@@ -228,8 +252,18 @@ namespace zen
 			}
 			return mask;
 		}
-		/** 可視リスト/args の容量(生存インスタンスの予約数合計。差分で増減)。 */
-		[[nodiscard]] uint32_t VisibleMeshletCapacity() const noexcept { return _visibleMeshletCapacity; }
+		/**
+		* 可視リスト/args の容量上限(カリング系の一時バッファは capacity × 数バイトをビュー毎に確保する)。
+		* 超過分のスロットはシェーダの端数ガード(slot >= capacity)で描かれない。GPU 直書き範囲はこの上限を
+		* 超える要求自体を拒否し、CPU インスタンスの合計が超えた場合は公開値だけを丸める(警告は 1 回)。
+		*/
+		static constexpr uint32_t kMaxVisibleMeshletCapacity{ 1u << 23 };
+
+		/** 可視リスト/args の容量(生存インスタンスの予約数合計。差分で増減。kMaxVisibleMeshletCapacity で頭打ち)。 */
+		[[nodiscard]] uint32_t VisibleMeshletCapacity() const noexcept
+		{
+			return static_cast<uint32_t>((std::min)(_reservedMeshletTotal, static_cast<uint64_t>(kMaxVisibleMeshletCapacity)));
+		}
 
 	private:
 		/** スロットテーブル 1 要素(8B・シェーダの raw ロードと 1:1)。 */
@@ -257,6 +291,13 @@ namespace zen
 			uint32_t count;
 		};
 
+		/** 空きスロットの連続ブロック(offset 昇順・隣接は合体済み)。 */
+		struct SlotBlock final
+		{
+			uint32_t offset;
+			uint32_t count;
+		};
+
 		void ApplyInstance(MeshHandle handle, const MeshInstance& instance);
 		/** handle にスロットがあれば解放して map から外す(released / 経路離脱の共通経路)。 */
 		void ReleaseHandleSlot(uint64_t handleRaw);
@@ -264,10 +305,17 @@ namespace zen
 		[[nodiscard]] uint32_t ResolveSlot(MeshHandle handle, uint32_t reservation, uint32_t slotCount);
 		/** スロットテーブルを in-place 更新(旧エントリのバケット参照を戻してから取り直す)。 */
 		void WriteSlotTable(const SlotMeta& meta, const MeshInstance& instance);
-		void FreeSlot(uint32_t slot);
+		/** returnToFreeList=false は同 index で取り直す realloc 用(空きブロック表へ戻さない)。 */
+		void FreeSlot(uint32_t slot, bool returnToFreeList = true);
+		/** count 個の連続空きスロットを取る(first-fit → 無ければ末尾追記。末尾に接する空きは返却時に縮めて消してある)。 */
+		[[nodiscard]] uint32_t AllocateSlotBlock(uint32_t count);
+		/** 連続スロットを空きブロック表へ戻す(隣接合体。末尾に接したら _slotMeta を縮める)。 */
+		void ReturnSlotBlock(uint32_t offset, uint32_t count);
+		/** 予約数の加算(uint64 で数え、公開容量の上限超過を 1 回だけ警告する)。 */
+		void AddReservation(uint64_t amount);
 		[[nodiscard]] uint32_t AllocateSlotTable(uint32_t count);
 		[[nodiscard]] uint32_t AcquireBucket(rhi::PipelineHandle pipeline, rhi::PipelineHandle maskedRasterPipeline,
-			bool twoSided);
+			bool twoSided, uint32_t materialInfo);
 		void ReleaseBucket(uint32_t index);
 
 		rhi::Device& _device;
@@ -281,7 +329,8 @@ namespace zen
 
 		std::unordered_map<uint64_t, uint32_t> _handleToSlot{}; // MeshHandle(raw) → 永続スロット
 		std::vector<SlotMeta> _slotMeta{};
-		std::vector<uint32_t> _freeSlots{};
+		std::vector<SlotBlock> _freeSlotBlocks{}; // 空きスロット(単一/範囲の共通台帳。同じ slot を二重に配らない)
+		std::vector<uint32_t> _bucketMaterialInfo{};       // バケット並列。デバッグビュー専用(描画は読まない)
 		std::vector<SlotTableRange> _freeSlotTableRanges{}; // first-fit(要素数は小さい前提・合体なし)
 		uint32_t _slotTableHighWater{ 0 };
 
@@ -291,6 +340,7 @@ namespace zen
 		std::vector<uint32_t> _bucketRefCounts{};
 
 		std::vector<uint32_t> _movedSlots{}; // moved(bit2)を立てたスロット(次 Update で self-refresh)
-		uint32_t _visibleMeshletCapacity{ 0 };
+		uint64_t _reservedMeshletTotal{ 0 }; // 生存スロットの予約数合計(桁あふれしないよう 64bit)
+		bool _capacityWarned{ false };
 	};
 }

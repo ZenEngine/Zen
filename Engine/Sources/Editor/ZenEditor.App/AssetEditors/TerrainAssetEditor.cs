@@ -10,6 +10,7 @@ using Avalonia.Platform.Storage;
 using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Reflection.Config;
 using ZenEditor.UI;
@@ -24,7 +25,7 @@ namespace ZenEditor.App.AssetEditors
     /// </summary>
     public static class TerrainAssetEditor
     {
-        public static void Open(IUndoService? undo, string virtualPath, TerrainAsset terrain, IClipboardService? clipboard,
+        public static void Open(IUndoRedo? undo, string virtualPath, TerrainAsset terrain, IClipboardService? clipboard,
             IAssetManager assetManager, ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
         {
             // ---- 取り込みバー ----

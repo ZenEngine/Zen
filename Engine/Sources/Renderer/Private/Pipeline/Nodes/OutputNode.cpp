@@ -142,7 +142,7 @@ namespace zen
 		RGTextureHandle ldrColor{ _tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, tonemap) };
 
 		// ---- FXAA(r.Fxaa): LDR + α luma へ掛ける。グリッド等のエディタ描画は AA 後に乗せて鮮明に保つ。 ----
-		if (GetAaMode() == AaMode::Fxaa)
+		if (EffectiveAaMode(view) == AaMode::Fxaa)
 		{
 			ldrColor = _fxaaPass->AddPass(graph, ldrColor, width, height);
 		}

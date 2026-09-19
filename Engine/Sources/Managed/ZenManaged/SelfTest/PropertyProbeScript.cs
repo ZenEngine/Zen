@@ -25,8 +25,8 @@ public sealed class PropertyProbeScript : Component
     [ZnProperty] public ProbeMode Mode = ProbeMode.Off;
     [ZnProperty] public List<float> Weights = [];
     [ZnProperty] public ProbeNested Nested;
-    [ZnProperty] public SoftResourceRef<Texture> Texture;
-
+    [ZnProperty] public ResourceId<ResTexture> Texture;
+    
     [Update]
     internal void Update(in TickContext context)
     {

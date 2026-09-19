@@ -66,9 +66,9 @@ namespace ZenEditor.AssetTools.Dialogs
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
             var targets = new HashSet<AssetId>(check.Targets.Select(t => t.AssetId));
-            uint[] targetTypes = check.Targets.Select(t => t.TypeId).Where(t => t != 0).Distinct().ToArray();
+            AssetTypeId[] targetTypes = check.Targets.Select(t => t.TypeId).Where(t => t.IsValid).Distinct().ToArray();
             bool canReplace = targetTypes.Length == 1;
-            uint replaceType = canReplace ? targetTypes[0] : 0;
+            AssetTypeId replaceType = canReplace ? targetTypes[0] : AssetTypeId.None;
 
             string targetLabel = check.Targets.Count == 1
                 ? $"「{AssetListItem.FromRecord(check.Targets[0]).Name}」"

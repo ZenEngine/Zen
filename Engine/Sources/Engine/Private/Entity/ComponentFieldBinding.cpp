@@ -27,7 +27,7 @@ namespace zen
 		return static_cast<uint32_t>(_entries.size() - 1);
 	}
 
-	uint32_t ComponentFieldBindings::BindTransform(EntityId entity)
+	uint32_t ComponentFieldBindings::BindTransform(EntityHandle entity)
 	{
 		Entry entry{};
 		entry.target.entity = entity;
@@ -68,6 +68,7 @@ namespace zen
 		entry.component = resolved.component;
 		entry.offset = resolved.offset;
 		entry.size = resolved.size;
+		entry.setterFn = resolved.setterFn;
 		entry.resolved = true;
 		entry.missing = false;
 		return true;
@@ -102,7 +103,17 @@ namespace zen
 		{
 			return false;
 		}
-		std::memcpy(reinterpret_cast<std::byte*>(entry->component) + entry->offset, value, size);
+		if (entry->setterFn != nullptr)
+		{
+			// 「正しい書き込み口」を 1 回の解決でキャッシュ済み = 毎フレームは分岐 1 つ+直の関数呼び出し
+			// (UE が ProcessEvent を捨ててネイティブ accessor の fast path へ戻ったのと同じ形)。
+			entry->setterFn(entry->component, value);
+		}
+		else
+		{
+			std::memcpy(reinterpret_cast<std::byte*>(entry->component) + entry->offset, value, size);
+		}
+		// setter 内の MarkChanged と重複してもフレーム内 dedup(change tick)で 1 回に畳まれる。
 		entry->component->MarkChanged();
 		return true;
 	}
@@ -160,7 +171,7 @@ namespace zen
 		_entries.clear();
 	}
 
-	void ComponentFieldBindings::OnEntityDestroyed(EntityId id, Entity&)
+	void ComponentFieldBindings::OnEntityDestroyed(EntityHandle id, Entity&)
 	{
 		for (Entry& entry : _entries)
 		{
@@ -173,7 +184,7 @@ namespace zen
 		}
 	}
 
-	void ComponentFieldBindings::OnComponentAdded(EntityId id, Entity&, EntityComponent&)
+	void ComponentFieldBindings::OnComponentAdded(EntityHandle id, Entity&, EntityComponent&)
 	{
 		// 同じエンティティへコンポーネントが増えた = 以前「無い」と判定したものが現れたかもしれない。次の Write で再解決。
 		for (Entry& entry : _entries)
@@ -185,7 +196,7 @@ namespace zen
 		}
 	}
 
-	void ComponentFieldBindings::OnComponentRemoving(EntityId id, Entity&, EntityComponent& component)
+	void ComponentFieldBindings::OnComponentRemoving(EntityHandle id, Entity&, EntityComponent& component)
 	{
 		for (Entry& entry : _entries)
 		{

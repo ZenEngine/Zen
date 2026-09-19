@@ -14,7 +14,7 @@ namespace ZenManaged;
 ///  - エンジン struct 参照: Vector3(→Vector3f)/Quaternion(→Quaternion)/Color(→LinearColor)。
 ///    C++ schema 側の既存 ZnStruct を名前参照する=エディタの既存 struct エディタで描画される
 ///  - enum: C# enum(schema へ category:"enum" として同時出力)
-///  - SoftResourceRef&lt;T&gt;(T=リソース型マーカー): kind ResourceRef+resourceTypeId=エディタのアセットピッカー
+///  - ResourceId&lt;T&gt;(T=リソース型マーカー): kind ResourceRef+resourceTypeId=エディタのアセットピッカー
 ///  - List&lt;T&gt; / T[]: kind Vector(+element)
 ///  - ユーザー struct(public フィールドを持つ値型): record として同時出力(再帰)
 /// default は既定構築インスタンスから読む(C# の初期化子がエディタの初期値になる)。
@@ -214,9 +214,9 @@ internal static class SchemaExport
         if (type == typeof(Vector3)) { return new TypeDesc("Struct", "Vector3f", 0); }
         if (type == typeof(Quaternion)) { return new TypeDesc("Struct", "Quaternion", 0); }
         if (type == typeof(Color)) { return new TypeDesc("Struct", "LinearColor", 0); }
-        // 型なし ResourceRef はオーサリング非露出(低レベル専用)。型付き SoftResourceRef<T> は T.Kind が型制約。
+        // 型なし ResourceRef はオーサリング非露出(低レベル専用)。型付き ResourceId<T> は T.Kind が型制約。
         if (type == typeof(ResourceRef)) { return null; }
-        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(SoftResourceRef<>))
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ResourceId<>))
         {
             Type marker = type.GetGenericArguments()[0];
             var kind = (ResourceKind)marker.GetProperty(
@@ -311,7 +311,7 @@ internal static class SchemaExport
     internal static bool IsUserStruct(Type type)
         => type.IsValueType && !type.IsEnum && !type.IsPrimitive
             && type != typeof(Vector3) && type != typeof(Quaternion) && type != typeof(Color) && type != typeof(ResourceRef)
-            && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(SoftResourceRef<>))
+            && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ResourceId<>))
             && !typeof(IResourceType).IsAssignableFrom(type)
             && type.Namespace?.StartsWith("System", StringComparison.Ordinal) != true;
 

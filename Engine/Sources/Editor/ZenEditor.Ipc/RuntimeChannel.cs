@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
@@ -66,8 +67,24 @@ namespace ZenEditor.Ipc
         /// <summary>実際に bind されたポート(0 なら未起動)。</summary>
         public int BoundPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
 
-        /// <summary>ランタイムが接続したとき。</summary>
+        /// <summary>ランタイムが接続したとき(accept スレッドで呼ばれる。<see cref="ConnectionEpoch"/> は発火前に進んでいる)。</summary>
         public event Action? RuntimeConnected;
+
+        /// <summary>
+        /// 接続エポック(accept ごとに 1 増える。0 = 一度も接続していない)。ランタイム側の採番(ストローク id 等)は
+        /// 再接続で 1 からやり直すので、受け手はこれを鍵に混ぜて前の接続の残りと区別する。
+        /// </summary>
+        public long ConnectionEpoch => Interlocked.Read(ref _connectionEpoch);
+
+        /// <summary>
+        /// いま呼ばれている受信ハンドラのメッセージが届いた接続のエポック(<see cref="On{T}"/> のハンドラ内でだけ有効。
+        /// 外では 0)。古い接続の読みループが遅れて配る分も、自分の接続のエポックで区別できる。
+        /// </summary>
+        public long DispatchConnectionEpoch => t_dispatchEpoch;
+
+        private long _connectionEpoch;
+        [ThreadStatic] private static long t_dispatchEpoch;
+        private volatile bool _disposed;
 
         // 受信は **登録制のみ**(2026-07-31 にイベント翻訳層を全廃)。機能側が生成 Reader(public)で
         // <see cref="On{T}"/> を直接呼ぶ — C++ 側 Messages().Register<T> と対称。record への詰め替えは無い。
@@ -107,12 +124,13 @@ namespace ZenEditor.Ipc
                 }
 
                 _stream = client.GetStream();
+                long epoch = Interlocked.Increment(ref _connectionEpoch);
                 RuntimeConnected?.Invoke();
-                _ = ReadLoopAsync(client, _stream, ct);
+                _ = ReadLoopAsync(client, _stream, epoch, ct);
             }
         }
 
-        private async Task ReadLoopAsync(TcpClient client, NetworkStream stream, CancellationToken ct)
+        private async Task ReadLoopAsync(TcpClient client, NetworkStream stream, long epoch, CancellationToken ct)
         {
             var header = new byte[8];
             try
@@ -134,7 +152,16 @@ namespace ZenEditor.Ipc
                     {
                         await stream.ReadExactlyAsync(payload, ct);
                     }
-                    Dispatch(unchecked((uint)type), payload);
+                    // Dispatch は同期(ハンドラはこのスレッドで走る)なので、その間だけエポックを立てる。
+                    t_dispatchEpoch = epoch;
+                    try
+                    {
+                        Dispatch(unchecked((uint)type), payload);
+                    }
+                    finally
+                    {
+                        t_dispatchEpoch = 0;
+                    }
                 }
             }
             catch
@@ -149,7 +176,8 @@ namespace ZenEditor.Ipc
 
         //--- 受信の登録制ディスパッチ(gRPC のサービス登録と同じ形。中央 switch を持たない)---
 
-        private readonly Dictionary<uint, Action<byte[]>> _handlers = new();
+        // On/Off は UI スレッド、Dispatch はソケット読みスレッドから触るので並行辞書にする。
+        private readonly ConcurrentDictionary<uint, Action<byte[]>> _handlers = new();
 
         /// <summary>
         /// メッセージ型 <typeparamref name="T"/> のハンドラを登録する(typeKey は型が知っている)。
@@ -171,7 +199,7 @@ namespace ZenEditor.Ipc
         }
 
         /// <summary>型 <typeparamref name="T"/> のハンドラを外す。</summary>
-        public void Off<T>() where T : IZenIpcMessage<T> => _handlers.Remove(T.TypeKey);
+        public void Off<T>() where T : IZenIpcMessage<T> => _handlers.TryRemove(T.TypeKey, out _);
 
         private void Dispatch(uint typeKey, byte[] payload)
         {
@@ -217,6 +245,10 @@ namespace ZenEditor.Ipc
                 new SceneRenameMsgWriter { EntityId = entityId, Name = name }.Build());
 
         /// <summary>可視性(visible=永続 / editorHidden=一時)。階層合成はランタイム側。</summary>
+        /// <summary>エンティティ完成(Spawn + 全 AttachComponent の後)。ランタイムの NotifyEntityReady に対応。</summary>
+        public Task SendSceneEntityReadyAsync(ulong entityId) =>
+            SendAsync(SceneEntityReadyMsgWriter.TypeKey, new SceneEntityReadyMsgWriter { EntityId = entityId }.Build());
+
         public Task SendSceneSetVisibilityAsync(ulong entityId, bool visible, bool editorHidden) =>
             SendAsync(SceneSetVisibilityMsgWriter.TypeKey, new SceneSetVisibilityMsgWriter
             {
@@ -303,13 +335,16 @@ namespace ZenEditor.Ipc
         /// <see cref="ThumbnailReadyReceived"/>(失敗=タイムアウト等は返信なし。呼び出し側は再要求可)。
         /// assetType はアセット型の fourCC('HSTM'/'PRFB'/'MATL')。
         /// </summary>
-        public Task SendRenderAssetThumbnailAsync(AssetId assetId, uint assetType, uint size = 256)
+        public Task SendRenderAssetThumbnailAsync(AssetId assetId, uint assetType, uint size = 256,
+            AssetId skeleton = default, AssetId skinnedMesh = default)
         {
             return SendAsync(RenderAssetThumbnailMsgWriter.TypeKey, new RenderAssetThumbnailMsgWriter
             {
                 AssetGuid = assetId,
                 AssetType = assetType,
                 Size = size,
+                SkeletonGuid = skeleton,       // AnimClip 専用(エディタ解決済み)
+                SkinnedMeshGuid = skinnedMesh, // 同上。無効 = ボーンのみ
             }.Build());
         }
 
@@ -359,6 +394,65 @@ namespace ZenEditor.Ipc
             return SendAsync(MeshPreviewCollisionMsgWriter.TypeKey, writer.Build());
         }
 
+        /// <summary>地形ブラシツールの状態(宣言的全量。ProceduralLandscape.md §3.3)。</summary>
+        public Task SendTerrainBrushToolAsync(bool enabled, byte mode, uint layerIndex, float radius, float hardness,
+            float strength, float targetHeight, float heightAlpha, float heightUnit) =>
+            SendAsync(TerrainBrushToolMsgWriter.TypeKey, new TerrainBrushToolMsgWriter
+            {
+                Enabled = (byte)(enabled ? 1 : 0),
+                Mode = mode,
+                LayerIndex = layerIndex,
+                Radius = radius,
+                Hardness = hardness,
+                Strength = strength,
+                TargetHeight = targetHeight,
+                HeightAlpha = heightAlpha,
+                HeightUnit = heightUnit,
+            }.Build());
+
+        /// <summary>
+        /// 地形 Paint 層のセクタ差分(int16 LE 257²)を上書きする(Undo/Redo・復元)。sessionId = 直近の
+        /// TerrainEditSessionBeganMsg の値(ランタイムは現セッション以外の上書きを捨てる)。
+        /// </summary>
+        public Task SendTerrainEditUploadDeltaAsync(uint sessionId, uint sectorX, uint sectorZ, byte[] delta, bool initial = false)
+        {
+            var writer = new TerrainEditUploadDeltaMsgWriter
+            {
+                SessionId = sessionId,
+                SectorX = sectorX,
+                SectorZ = sectorZ,
+                Initial = initial ? 1u : 0u,
+            };
+            writer.Delta.AddRange(delta);
+            return SendAsync(TerrainEditUploadDeltaMsgWriter.TypeKey, writer.Build());
+        }
+
+        /// <summary>
+        /// 侵食ベイクを開始する(ProceduralLandscape.md §9 L7)。結果は TerrainEditSectorDeltaMsg(strokeId に最上位ビット)で
+        /// 全セクタぶん届き、進行は TerrainErosionStatusMsg で届く。
+        /// </summary>
+        public Task SendTerrainErosionBakeAsync(uint seed, uint dropletCount, uint thermalIterations, float heightUnit) =>
+            SendAsync(TerrainErosionBakeMsgWriter.TypeKey, new TerrainErosionBakeMsgWriter
+            {
+                Seed = seed,
+                DropletCount = dropletCount,
+                MaxLifetime = 64,
+                ErosionRadius = 3,
+                ThermalIterations = thermalIterations,
+                Inertia = 0.05f,
+                SedimentCapacityFactor = 4.0f,
+                MinSedimentCapacity = 0.01f,
+                DepositSpeed = 0.3f,
+                ErodeSpeed = 0.3f,
+                EvaporateSpeed = 0.01f,
+                Gravity = 4.0f,
+                InitialWater = 1.0f,
+                InitialSpeed = 1.0f,
+                ThermalTalusTan = 0.7f,
+                ThermalRate = 0.5f,
+                HeightUnit = heightUnit,
+            }.Build());
+
         /// <summary>アセットプレビュー窓を閉じる(ランタイム側は非表示=窓/スワップチェーン保持)。</summary>
         public Task SendCloseMeshPreviewAsync(ulong sessionId) =>
             SendAsync(CloseMeshPreviewMsgWriter.TypeKey,
@@ -384,7 +478,7 @@ namespace ZenEditor.Ipc
         /// </summary>
         public Task SendSceneViewportSettingsAsync(
             ulong sessionId, byte viewMode, bool showGrid, bool showEditorIcons, bool showViewAxes,
-            byte axisView) =>
+            byte axisView, uint showFlags) =>
             SendAsync(SetSceneViewportSettingsMsgWriter.TypeKey, new SetSceneViewportSettingsMsgWriter
             {
                 SessionId = sessionId,
@@ -393,6 +487,9 @@ namespace ZenEditor.Ipc
                 ShowEditorIcons = (byte)(showEditorIcons ? 1 : 0),
                 ShowViewAxes = (byte)(showViewAxes ? 1 : 0),
                 AxisView = axisView,
+                // 0 はランタイム側で「未設定 = 既定(全部 ON)」と解釈される契約なので、
+                // 「全部 OFF」を送りたいときも 0 にはならない(親フラグだけ落ちた状態で表現される)。
+                ShowFlags = showFlags,
             }.Build());
 
         /// <summary>
@@ -435,7 +532,17 @@ namespace ZenEditor.Ipc
             return SendAsync(SetSelectionMsgWriter.TypeKey, writer.Build());
         }
 
-        private async Task SendAsync(uint typeKey, byte[] payload)
+        private Task SendAsync(uint typeKey, byte[] payload)
+        {
+            // 破棄後(終了処理中の遅れた送信)は完了済みタスクを返す(破棄済みロックで ObjectDisposedException にしない)。
+            if (_disposed || _stream == null)
+            {
+                return Task.CompletedTask;
+            }
+            return SendCoreAsync(typeKey, payload);
+        }
+
+        private async Task SendCoreAsync(uint typeKey, byte[] payload)
         {
             NetworkStream? stream = _stream;
             if (stream == null)
@@ -453,24 +560,37 @@ namespace ZenEditor.Ipc
             BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4, 4), unchecked((int)typeKey));
             payload.CopyTo(frame.AsSpan(8));
 
-            await _writeLock.WaitAsync();
+            bool acquired = false;
             try
             {
+                await _writeLock.WaitAsync();
+                acquired = true;
                 await stream.WriteAsync(frame);
                 await stream.FlushAsync();
             }
             catch
             {
-                // 切断。
+                // 切断 / 送信中の破棄。
             }
             finally
             {
-                _writeLock.Release();
+                if (acquired)
+                {
+                    try
+                    {
+                        _writeLock.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // 送信中に DisposeAsync が走った。
+                    }
+                }
             }
         }
 
         public async ValueTask DisposeAsync()
         {
+            _disposed = true;
             try { _cts.Cancel(); } catch { /* ignore */ }
             _listener?.Stop();
             _stream?.Dispose();

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <ZnCore/Containers/Array.h>
+#include <ZnCore/Misc/AssetTypeId.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
@@ -16,14 +17,15 @@
 //   (配列に ResXXX を入れる要件の土台)。
 namespace
 {
-	// TResourcePtr 相当のダック型(静的 kResourceTypeId + identity 代入の SetAssetId)。
+	// TResourcePtr 相当のダック型(kResourceTypeId + kOwnsResource + SetResourceIdInternal)。
 	struct FakeResourceRef final
 	{
-		static constexpr uint32_t kResourceTypeId{ 0xABCD1234u };
+		static constexpr zen::AssetTypeId kResourceTypeId{ 0xABCD1234u };
+		static constexpr bool kOwnsResource{ true };
 		zen::Guid id{};
 		const void* resolved{ nullptr };
 
-		void SetAssetId(const zen::Guid& newId) noexcept
+		void SetResourceIdInternal(const zen::Guid& newId) noexcept
 		{
 			id = newId;
 			resolved = nullptr;
@@ -103,7 +105,7 @@ namespace
 		ASSERT_NE(floats, nullptr);
 		EXPECT_EQ(floats->type.kind, zen::ReflectedKind::Vector);
 		EXPECT_EQ(floats->element.kind, zen::ReflectedKind::Float);
-		EXPECT_EQ(floats->element.resourceTypeId, 0u);
+		EXPECT_EQ(floats->element.resourceTypeId, zen::AssetTypeId{});
 
 		const zen::ReflectedField* ints{ FindFieldByName(type, u8"ints") };
 		ASSERT_NE(ints, nullptr);

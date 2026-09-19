@@ -1,8 +1,9 @@
 #pragma once
 #include <ZnPhysicsIntegration/PhysicsIntegrationApi.h>
+#include <ZnPhysicsIntegration/PhysicsShapeCache.h>
 #include <ZnPhysics/PhysicsWorld.h>
 #include <ZnPhysics/PhysicsCharacter.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
 #include <ZnEngine/Tick/TickScheduler.h>
@@ -17,6 +18,8 @@ namespace zen
 {
 	class Entity;
 	class World;
+	class ResourceManager;
+	class ResPlacedInstances;
 
 	/**
 	* World に添付する**物理アスペクト一式**(WorldRenderAttachment と同形。合成ルートが添付する)。
@@ -30,16 +33,21 @@ namespace zen
 	*
 	* 結線条件(優先順):
 	*  1. CharacterControllerComponent(剛体系と排他)
-	*  2. ColliderComponent 派生(明示プリミティブ)
-	*  3. StaticMeshComponent(collisionEnabled)= **メッシュ内包コリジョン**。cooked 凸包があれば
-	*     凸包、無ければトライメッシュ(Static 限定)。リソース未ロード時は pending に積み
-	*     Step() 冒頭で再試行する。
-	* RigidBodyComponent が無ければ Static。結線タイミングは OnEntityReady(Prefab 等の完成通知)。
-	* エディタ SceneSync 経路は NotifyEntityReady を発火しないため、必要なら BindEntity を直接呼ぶ
-	* (将来 SceneSync 側で統合)。
+	*  2. ColliderComponent 派生を**全部**(Box/Sphere/Capsule/**MeshCollider**)。queryOnly=false は solid
+	*     ボディ、queryOnly=true は別の Query ボディ(Sensor)へ、それぞれ複合形状にまとめる(Collision.md §3-5)。
+	*     MeshCollider は形状ソース(自身の _shapeSource か同エンティティの StaticMesh)のアセット形状を
+	*     共有キャッシュから取る。未ロード/構築中は pending に積み Step() 冒頭で再試行する。
+	*  3. 上記が無く TerrainComponent(HeightField)
+	*  4. それ以外は結線なし。**StaticMeshComponent 単独は当たらない**(暗黙経路なし。D4)
+	* RigidBodyComponent が無ければ Static。結線タイミングは OnEntityReady(完成通知。cooked 実体化も
+	* エディタ SceneSync も同じ契約 = EntityAssembly.md)。編集中の World にも剛体は立つ(クエリ/PIE 準備)が、
+	* **シミュレーションは BeginPlay〜EndPlay の間だけ**(tick は play 中のみ Step を回す。編集中の World で
+	* キャラクターが落ちて編集状態を汚さない。Step() の直接呼び出しは常に進む=テスト/手動駆動)。
 	* MVP 制約: 形状はワールドスケール焼き込み(メッシュ系は ScaledShape)で生成し、以後のスケール
-	* 変更・collider 値の live 変更には追従しない(re-bind で反映)。メッシュ形状の共有キャッシュは
-	* 未実装(エンティティごとに構築。インスタンス数が増えたら Guid キー共有を導入)。
+	* 変更・collider 値の live 変更には追従しない(re-bind で反映)。
+	* メッシュ形状は **PhysicsShapeCache** で共有する(Collision.md D6: Guid×collisionHash×種別。スケールは
+	* ボディ側 ScaledShape)。TaskSystem を注入するとワーカー構築になり、構築中のエンティティは pending
+	* に積まれて Step() 冒頭の Poll で結線される。
 	*/
 	class ZNPHYSICSINTEGRATION_API WorldPhysicsAttachment final : public WorldSubsystem, public WorldObserver
 	{
@@ -65,15 +73,32 @@ namespace zen
 
 		[[nodiscard]] PhysicsWorld& Physics() noexcept { return _physics; }
 		[[nodiscard]] const PhysicsWorld& Physics() const noexcept { return _physics; }
+		/** メッシュ形状の共有キャッシュ(統計/テスト用の読み口)。 */
+		[[nodiscard]] const PhysicsShapeCache& ShapeCache() const noexcept { return _shapes; }
+		/** 形状のワーカー構築に使う TaskSystem(null = 同期構築)。合成ルートが注入する。 */
+		void SetTaskSystem(TaskSystem* tasks) noexcept { _shapes.SetTaskSystem(tasks); }
+		/**
+		* 焼き込み配置(PlacedInstancesComponent)の衝突体が型メッシュを Guid で引くための ResourceManager(null = 配置の衝突なし)。
+		* 合成ルートが注入する。TResourcePtr の遅延解決と同じく「ロードは起こさない」(binder が要求したものを観測するだけ)。
+		*/
+		void SetResourceManager(ResourceManager* resources) noexcept { _resources = resources; }
+		/** 結線済みの焼き込み配置ボディ数(テスト/統計用)。 */
+		[[nodiscard]] size_t PlacedBodyCount() const noexcept;
+
+		/**
+		* 地形セクタの HeightField Body を作り直す(地形編集セッションが ResTerrain::MutablePhysicsHeights を
+		* 書き換えた後)。sectorOrdinal = LOD0 record 採番順(z 外側 x 内側)。未結線/範囲外は false。
+		*/
+		bool RebuildTerrainSector(EntityHandle id, uint32_t sectorOrdinal);
 
 		/**
 		* エンティティを物理へ結線する(ColliderComponent 派生が無ければ no-op)。結線済みなら
 		* 一度外して作り直す(collider 値変更の反映もこれで行う)。
 		*/
-		void BindEntity(Entity& entity, EntityId id);
+		void BindEntity(Entity& entity, EntityHandle id);
 
 		/** 結線を外して剛体を破棄する(未結線は no-op)。 */
-		void UnbindEntity(EntityId id);
+		void UnbindEntity(EntityHandle id);
 
 		/**
 		* 可変フレーム dt を accumulator へ積み、固定ステップを 0 回以上実行して Dynamic の
@@ -85,7 +110,7 @@ namespace zen
 		* 物理が transform を書いたエンティティの通知(汎用フック。描画反映は SetLocalTransform の
 		* MarkChanged → binder flush が自動で行うため、描画用途の結線は不要になった)。
 		*/
-		void SetEntityMovedCallback(InplaceFunction<void(EntityId)> callback) { _onEntityMoved = std::move(callback); }
+		void SetEntityMovedCallback(InplaceFunction<void(EntityHandle)> callback) { _onEntityMoved = std::move(callback); }
 
 		/**
 		* 各固定ステップの**直前**に呼ばれるフック(引数 = その固定ステップの dt)。
@@ -103,13 +128,13 @@ namespace zen
 		//    ZnPhysics/PhysicsCharacter.h)。それらはゲームプレイ層(C#)の責務。 ---
 
 		/** 水平の希望速度(ワールド m/s。Y 成分は無視)。次の固定ステップから効く。未結線 = false。 */
-		bool SetCharacterMoveVelocity(EntityId id, const Vector3f& horizontalVelocity);
+		bool SetCharacterMoveVelocity(EntityHandle id, const Vector3f& horizontalVelocity);
 
 		/** 接地していれば次の固定ステップで上向き初速 jumpSpeed を与える。未結線 = false。 */
-		bool RequestCharacterJump(EntityId id, float jumpSpeed);
+		bool RequestCharacterJump(EntityHandle id, float jumpSpeed);
 
 		/** キャラクターの接地状態(未結線 = false)。 */
-		bool TryGetCharacterGroundState(EntityId id, PhysicsGroundState& outState) const;
+		bool TryGetCharacterGroundState(EntityHandle id, PhysicsGroundState& outState) const;
 
 		/** 結線済み剛体数(テスト/統計用。キャラクターは含まない)。 */
 		[[nodiscard]] size_t BindingCount() const noexcept { return _bindings.size(); }
@@ -117,16 +142,22 @@ namespace zen
 		/** 結線済みキャラクター数(テスト/統計用)。 */
 		[[nodiscard]] size_t CharacterCount() const noexcept { return _characters.size(); }
 
+		//--- WorldSubsystem: play 中だけ tick がシミュレーションを進める ---
+		void BeginPlay() override;
+		void EndPlay() override;
+
 		//--- WorldObserver(World の直接操作でも剛体をリークさせない自動後始末)---
-		void OnEntityReady(EntityId id, Entity& entity) override;
-		void OnEntityDestroyed(EntityId id, Entity& entity) override;
-		void OnComponentRemoving(EntityId id, Entity& entity, EntityComponent& component) override;
+		void OnEntityReady(EntityHandle id, Entity& entity) override;
+		void OnEntityDestroyed(EntityHandle id, Entity& entity) override;
+		void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component) override;
 
 	private:
 		struct BodyBinding final
 		{
-			PhysicsBodyId body{};
-			bool dynamic{ false }; // 書き戻し対象(Dynamic のみ)
+			PhysicsBodyId body{};      // solid(無効 = solid 部品なし)
+			PhysicsBodyId queryBody{}; // queryOnly 部品(Sensor)。無効 = なし
+			bool dynamic{ false };     // 書き戻し対象(Dynamic のみ)
+			std::vector<PhysicsShapeKey> shapeKeys{}; // 共有形状の参照(Unbind で Release)
 		};
 
 		/** キャラクター結線(仮想キャラクター + 次ステップへの入力)。 */
@@ -147,29 +178,79 @@ namespace zen
 		void WriteBackTransforms();
 
 		/** 物理のワールド position/rotation を TransformComponent へ書き戻して移動通知する。 */
-		void WriteBackEntityTransform(EntityId id, const Vector3f& position, const Quaternion* rotation);
+		void WriteBackEntityTransform(EntityHandle id, const Vector3f& position, const Quaternion* rotation);
 
-		/** StaticMesh 内包コリジョンの結線を試みる(リソース未ロードなら pending 登録して false)。 */
-		bool TryBindStaticMesh(Entity& entity, EntityId id);
+		/** collider 群(solid/query)の結線。pending(未ロード/構築中)なら参照を _pendingShapeKeys に残して false。 */
+		bool TryBindColliders(Entity& entity, EntityHandle id);
 
 		/** Terrain(HeightField。セクタ = 1 Static Body)の結線を試みる(未ロードなら pending)。 */
-		bool TryBindTerrain(Entity& entity, EntityId id);
+		bool TryBindTerrain(Entity& entity, EntityHandle id);
 
-		/** pending(メッシュ未ロードで結線できなかったエンティティ)の再試行。Step() 冒頭で呼ぶ。 */
+		/**
+		* 焼き込み配置(PlacedInstancesComponent。ProceduralLandscape.md §6.5「衝突体」)の結線: collision=Static の型の個体を
+		* 共有形状(PhysicsShapeCache)の Static Body として登録する(個体 1 = Body 1。essential は品質 tier に依らず登録)。
+		* product/型メッシュ/形状が未解決なら pending。
+		*/
+		bool TryBindPlacedInstances(Entity& entity, EntityHandle id);
+
+		/** pending(collider のメッシュ未ロード/形状構築中で結線できなかったエンティティ)の再試行。Step() 冒頭で呼ぶ。 */
 		void RetryPendingMeshBindings();
+
+		/** 地形だけの pending 再試行(ResTerrain 未ロード)。配置の Body には触らない。 */
+		void RetryPendingTerrainBindings();
+
+		/**
+		* 焼き込み配置だけの pending 再試行(地形の Body は作り直さない)。形状の構築完了(shapesReady)か
+		* 一定 poll 間隔ごとにだけ回す(何も変わっていないのに毎フレーム全個体を組み直さない)。
+		*/
+		void RetryPendingPlacedBindings(bool shapesReady);
+
+		/**
+		* 結線済み配置の product が差し替わった(ベイク後の再ロード = インスタンス/世代が変わった)なら、
+		* 旧 Body を外して新しい product で結線し直す。毎 poll 呼ぶ(比較のみで軽い)。
+		*/
+		void ValidatePlacedProducts();
+
+		/** 地形セクタ Body 群を外す(未結線は no-op)。 */
+		void UnbindTerrain(uint64_t entityRaw);
+
+		/** 焼き込み配置の Body 群・共有形状参照・pending を外す(未結線は no-op)。 */
+		void UnbindPlacedInstances(uint64_t entityRaw);
+
+		/** 形状の構築完了登録 + pending 結線の再試行(シミュレーションの有無に関わらず毎 tick 進める)。 */
+		void PollBindings();
 
 		World& _world;
 		TickScheduler* _tickScheduler{ nullptr };
 		Settings _settings{};
 		PhysicsWorld _physics;
-		std::unordered_map<uint64_t, BodyBinding> _bindings{};        // EntityId raw → 剛体
-		std::unordered_map<uint64_t, std::vector<PhysicsBodyId>> _terrainBodies{}; // EntityId raw → 地形セクタ Body 群
-		std::unordered_map<uint64_t, CharacterBinding> _characters{}; // EntityId raw → 仮想キャラクター
-		std::unordered_set<uint64_t> _pendingMeshBindings{};          // メッシュロード待ちの結線
+		std::unordered_map<uint64_t, BodyBinding> _bindings{};        // EntityHandle raw → 剛体
+		// EntityHandle raw → 地形セクタ Body 群。**添字 = LOD0 セクタ採番順**(生成に失敗したセクタも無効 id で枠を残す。
+		// 詰めると以後の添字がずれ、RebuildTerrainSector が別セクタの Body を差し替える)。
+		std::unordered_map<uint64_t, std::vector<PhysicsBodyId>> _terrainBodies{};
+		struct PlacedBinding final
+		{
+			std::vector<PhysicsBodyId> bodies{};
+			std::vector<PhysicsShapeKey> shapeKeys{};
+			// 結線に使った product の実体(比較専用。逆参照しない)と世代。再ロードで差し替わったら結線し直す。
+			const ResPlacedInstances* product{ nullptr };
+			uint32_t generation{ 0 };
+		};
+		std::unordered_map<uint64_t, PlacedBinding> _placedBodies{}; // EntityHandle raw → 焼き込み配置の Body 群
+		ResourceManager* _resources{ nullptr };
+		std::unordered_map<uint64_t, CharacterBinding> _characters{}; // EntityHandle raw → 仮想キャラクター
+		std::unordered_set<uint64_t> _pendingMeshBindings{};          // メッシュロード/形状構築待ちの結線
+		std::unordered_map<uint64_t, std::vector<PhysicsShapeKey>> _pendingShapeKeys{}; // 形状構築待ちで参照を握っている key 群
+		std::unordered_set<uint64_t> _pendingTerrainBindings{};       // ResTerrain ロード待ちの地形結線
+		std::unordered_set<uint64_t> _pendingPlacedBindings{};        // product/型メッシュ/形状待ちの配置結線
+		std::unordered_map<uint64_t, std::vector<PhysicsShapeKey>> _pendingPlacedShapeKeys{}; // 配置の構築待ちで握っている key 群
+		uint32_t _placedRetryCountdown{ 0 };                           // 0 = 次の poll で配置 pending を再試行
+		PhysicsShapeCache _shapes{ _physics, nullptr };                // _physics より後に宣言(先に破棄)
+		bool _playing{ false };                                        // BeginPlay〜EndPlay(tick 駆動の Step ゲート)
 
 		TickFunction _fixedTick{};
 		float _accumulator{ 0.0f };
-		InplaceFunction<void(EntityId)> _onEntityMoved{};
+		InplaceFunction<void(EntityHandle)> _onEntityMoved{};
 		InplaceFunction<void(float)> _onPreStep{}; // 各固定ステップ直前(合成ルートがスクリプトへ結線)
 	};
 

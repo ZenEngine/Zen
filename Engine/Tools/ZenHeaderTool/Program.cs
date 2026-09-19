@@ -170,6 +170,13 @@ internal static class Program
             return 1;
         }
 
+        // アセット正典型名(ZN_ASSET_TYPE)の衝突検証。型 ID は名前のハッシュで
+        // 中央の予約表が無いため、重複・ハッシュ衝突はここで生成時に落とす。
+        if (!AssetTypeDeclarations.Validate(sourcesRoot))
+        {
+            return 1;
+        }
+
         Console.WriteLine($"ZenHeaderTool: {totalTypes} reflected types, {generatedFiles} files updated.");
         return 0;
     }

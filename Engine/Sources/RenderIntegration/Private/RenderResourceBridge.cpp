@@ -1,5 +1,6 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnEngine/Assets/ResTerrain.h>
+#include <ZnEngine/Terrain/TerrainWorldData.h> // TerrainWorldDataSlot / TerrainWorldDataLayerForSlot(行スロット → cook 層)
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderer/RenderTerrainSystem.h>
@@ -22,6 +23,7 @@ namespace zen
 	RenderResourceBridge::RenderResourceBridge(ResourceManager& resources, RenderScene& scene,
 		RenderTextureSystem& renderTextures, RenderMeshSystem& renderMeshes, RenderTerrainSystem& renderTerrains)
 		: _resources{ resources }
+		, _scene{ scene }
 		, _renderTextures{ renderTextures }
 		, _renderMeshes{ renderMeshes }
 		, _renderTerrains{ renderTerrains }
@@ -29,16 +31,41 @@ namespace zen
 		, _materials{ std::make_unique<MaterialBindingCache>(
 			resources, *_textures, scene.GetMaterialSystem(), scene.GetMaterialShaderCache(), scene.GetSamplerCache()) }
 	{
+		_terrainRetireToken = _renderTerrains.AddRetireListener(
+			[this](const TerrainRenderResource& terrain) { ReleaseTerrainHolders(terrain); });
 	}
 
-	RenderResourceBridge::~RenderResourceBridge() = default;
+	RenderResourceBridge::~RenderResourceBridge()
+	{
+		_renderTerrains.RemoveRetireListener(_terrainRetireToken);
+	}
+
+	void RenderResourceBridge::ReleaseTerrainHolders(const TerrainRenderResource& terrain)
+	{
+		// 旧実体は EndFrame(DrainRetired)で破棄される。それより前に、生ポインタを持つ全保持者から外す
+		// (インスタンスは handle を残して terrain=null になり、binder の再同期が新世代で Acquire し直す)。
+		_scene.GetTerrainFeature().ReleaseAllFor(terrain);
+		// 植生/バイオームの生成 CS は WorldData テーブルの bindless index を定数でコピーして持つ。再同期までの間に
+		// 解放済みの枠を読ませないよう、この実体のテーブルを参照している範囲は地形なしに落とす。
+		_scene.GetFoliageFeature().InvalidateWorldData(terrain.WorldData().tableSrv);
+		if (_scene.GetTerrainEditSession().Terrain() == &terrain)
+		{
+			_scene.GetTerrainEditSession().End();
+		}
+		if (_scene.GetTerrainErosionBake().Terrain() == &terrain)
+		{
+			_scene.GetTerrainErosionBake().End();
+		}
+	}
 
 	const StaticMeshRenderResource* RenderResourceBridge::ResolveMesh(const ResStaticMesh& mesh)
 	{
 		const RenderMeshView* data{ mesh.MeshData() };
-		if (data == nullptr)
+		if (data == nullptr || !data->hasRenderData)
 		{
-			return nullptr; // 未ロード/復号失敗 = 未解決
+			// 未ロード/復号失敗 = 未解決。描画データ無し(Server profile の strip)は GPU 化しない
+			// (Collision.md D3。物理と bounds だけの product)。
+			return nullptr;
 		}
 		const StaticMeshRenderResource* resource{
 			_renderMeshes.Resolve(RenderAssetKey{ mesh.SourceGuid(), mesh.Generation() }, *data) };
@@ -47,7 +74,7 @@ namespace zen
 			// GPU 化済み = レンダー CPU bulk は不要(upload は staging へ同期 memcpy 済み)。
 			// GPU 実体はグローバル共有(Guid+世代キー)なので evict は無条件で安全。payload
 			// (subMeshes/凸包)と complex コリジョンは常駐のまま=物理/可視化は動き続ける。
-			_resources.EvictCpuBulk(AssetId{ mesh.SourceGuid() });
+			_resources.EvictCpuBulk(ResourceId{ mesh.SourceGuid() });
 		}
 		return resource;
 	}
@@ -90,6 +117,11 @@ namespace zen
 		const Span<const TerrainNodeRecord> records{ terrain.Nodes() };
 		std::vector<std::vector<uint16_t>> heights(records.size());
 		std::vector<std::vector<uint8_t>> materials(records.size());
+		std::vector<std::vector<uint8_t>> slopes(records.size());
+		std::vector<std::vector<uint8_t>> curvatures(records.size());
+		// 追加層(スロット 4..15)。cook 層 = スロットから TerrainWorldDataLayerForSlot で引く。
+		std::vector<std::vector<uint8_t>> extras[kTerrainRenderWorldDataExtraCount]{};
+		for (auto& e : extras) e.resize(records.size());
 		std::vector<TerrainNodeDesc> nodes(records.size());
 		for (size_t i = 0; i < records.size(); ++i)
 		{
@@ -109,6 +141,24 @@ namespace zen
 			{
 				node.materialIds = Span<const uint8_t>{ materials[i].data(), materials[i].size() };
 			}
+			if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), TerrainWorldDataLayer::Slope, slopes[i]))
+			{
+				node.slope = Span<const uint8_t>{ slopes[i].data(), slopes[i].size() };
+			}
+			if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), TerrainWorldDataLayer::Curvature, curvatures[i]))
+			{
+				node.curvature = Span<const uint8_t>{ curvatures[i].data(), curvatures[i].size() };
+			}
+			for (uint32_t k = 0; k < kTerrainRenderWorldDataExtraCount; ++k)
+			{
+				TerrainWorldDataLayer layer{};
+				if (!TerrainWorldDataLayerForSlot(static_cast<TerrainWorldDataSlot>(kTerrainRenderWorldDataExtraFirstSlot + k), layer)) continue;
+				if (!terrain.HasWorldDataLayer(layer)) continue;
+				if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), layer, extras[k][i]))
+				{
+					node.worldDataExtra[k] = Span<const uint8_t>{ extras[k][i].data(), extras[k][i].size() };
+				}
+			}
 		}
 		std::vector<TerrainLayerDesc> layers{};
 		for (const TerrainLayerRecord& record : terrain.Layers())
@@ -122,11 +172,11 @@ namespace zen
 			layer.coverageHeightEnd = record.coverageHeightEnd;
 			layer.coverageStrength = record.coverageStrength;
 			const auto resolve{ [&](const Guid& guid) -> uint32_t {
-				if (!AssetId{ guid }.IsValid())
+				if (!ResourceId{ guid }.IsValid())
 				{
 					return rhi::InvalidBindlessIndex;
 				}
-				const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(AssetId{ guid }, LoadPolicy::SelfOnly) };
+				const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(ResourceId{ guid }, LoadPolicy::SelfOnly) };
 				return texture ? ResolveTexture(*texture) : rhi::InvalidBindlessIndex;
 			} };
 			layer.albedoSrv = resolve(record.albedo);

@@ -53,9 +53,14 @@
   <Project Path="ZenEditor.Settings/ZenEditor.Settings.csproj" />
   <Project Path="ZenEditor.Texture/ZenEditor.Texture.csproj" />
   <Project Path="ZenEditor.Terrain/ZenEditor.Terrain.csproj" />
+  <Project Path="ZenEditor.Placement/ZenEditor.Placement.csproj" />
+  <Project Path="ZenEditor.PlacementEditor/ZenEditor.PlacementEditor.csproj" />
   <Project Path="ZenEditor.Mesh/ZenEditor.Mesh.csproj" />
   <Project Path="ZenEditor.UiLayout/ZenEditor.UiLayout.csproj" />
   <Project Path="ZenEditor.Tests/ZenEditor.Tests.csproj" />
+  <Project Path="ZenEditor.UndoRedo/ZenEditor.UndoRedo.csproj" />
+  <Project Path="ZenEditor.WorldPartition/ZenEditor.WorldPartition.csproj" />
+  <Project Path="ZenEditor.UndoRedo.Tests/ZenEditor.UndoRedo.Tests.csproj" />
   <Project Path="ZenEditor.UI/ZenEditor.UI.csproj" />
   <Project Path="ZenEditor.UITests/ZenEditor.UITests.csproj" />
 </Solution>

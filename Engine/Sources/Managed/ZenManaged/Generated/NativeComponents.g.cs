@@ -6,6 +6,15 @@
 
 namespace ZenManaged;
 
+/// <summary>C++ enum MeshCollisionMode のミラー(値一致)。</summary>
+public enum MeshCollisionMode : byte
+{
+    AssetDefault = 0,
+    None = 1,
+    Simple = 2,
+    Complex = 3,
+}
+
 /// <summary>C++ enum PhysicsBodyMotion のミラー(値一致)。</summary>
 public enum PhysicsBodyMotion : byte
 {
@@ -209,6 +218,13 @@ public class ColliderComponent : Component
     {
         Entity = entity;
         NativeTypeId = typeId;
+    }
+
+    /// <summary>_queryOnly(fieldId=0xEC032B74)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool QueryOnly
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3959630708u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, NativeTypeId, 3959630708u, in b); }
     }
 }
 
@@ -623,6 +639,34 @@ public class LightComponent : Component
     {
         get { Native.GetField(Entity.Id, NativeTypeId, 1084813958u, out byte v); return v != 0; }
         set { byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, NativeTypeId, 1084813958u, in b); }
+    }
+}
+
+/// <summary>C++ MeshColliderComponent のラッパー(Entity.GetComponent&lt;MeshColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class MeshColliderComponent : ColliderComponent
+{
+    public new static uint TypeId => 3998144599u;
+    public new static string TypeName => "MeshColliderComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public MeshColliderComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(GetComponent<派生>() のラッパーが派生の TypeId で読むため)。
+    private MeshColliderComponent(Entity entity, uint typeId) : base(entity, typeId) { }
+
+    /// <summary>_shapeSource(fieldId=0x67C2CB8E)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ResourceRef ShapeSource
+    {
+        get { Native.GetResourceRef(Entity.Id, NativeTypeId, 1740819342u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(Entity.Id, NativeTypeId, 1740819342u, in value);
+    }
+
+    /// <summary>_mode(fieldId=0xCDB728B5)。不在/型不一致は get=既定値・set=無視。</summary>
+    public MeshCollisionMode Mode
+    {
+        get { Native.GetField(Entity.Id, NativeTypeId, 3451332789u, out MeshCollisionMode v); return v; }
+        set => Native.SetField(Entity.Id, NativeTypeId, 3451332789u, in value);
     }
 }
 
@@ -1198,13 +1242,6 @@ public sealed class StaticMeshComponent : MeshComponent
     {
         get { Native.GetResourceRef(Entity.Id, NativeTypeId, 1150540407u, out ResourceRef v); return v; }
         set => Native.SetResourceRef(Entity.Id, NativeTypeId, 1150540407u, in value);
-    }
-
-    /// <summary>_collisionEnabled(fieldId=0x37E5CDAB)。不在/型不一致は get=既定値・set=無視。</summary>
-    public bool CollisionEnabled
-    {
-        get { Native.GetField(Entity.Id, NativeTypeId, 937807275u, out byte v); return v != 0; }
-        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, NativeTypeId, 937807275u, in b); }
     }
 }
 
@@ -1801,6 +1838,7 @@ internal static class NativeComponentBootstrap
         NativeComponentRegistry.Register(typeof(FoliagePaintedComponent), FoliagePaintedComponent.TypeId, FoliagePaintedComponent.TypeName, static e => new FoliagePaintedComponent(e));
         NativeComponentRegistry.Register(typeof(FoliageScatterComponent), FoliageScatterComponent.TypeId, FoliageScatterComponent.TypeName, static e => new FoliageScatterComponent(e));
         NativeComponentRegistry.Register(typeof(LightComponent), LightComponent.TypeId, LightComponent.TypeName, static e => new LightComponent(e));
+        NativeComponentRegistry.Register(typeof(MeshColliderComponent), MeshColliderComponent.TypeId, MeshColliderComponent.TypeName, static e => new MeshColliderComponent(e));
         NativeComponentRegistry.Register(typeof(MeshComponent), MeshComponent.TypeId, MeshComponent.TypeName, static e => new MeshComponent(e));
         NativeComponentRegistry.Register(typeof(OceanComponent), OceanComponent.TypeId, OceanComponent.TypeName, static e => new OceanComponent(e));
         NativeComponentRegistry.Register(typeof(PointLightComponent), PointLightComponent.TypeId, PointLightComponent.TypeName, static e => new PointLightComponent(e));

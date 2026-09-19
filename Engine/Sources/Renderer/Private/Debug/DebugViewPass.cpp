@@ -7,8 +7,11 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
@@ -17,6 +20,12 @@
 namespace zen
 {
 	namespace shadergen = generated::targets::windows_dx12;
+
+	// TexelDensity ビューで「実寸が読めないマテリアル」に当てる参照テクスチャの辺長。生成マテリアルは
+	// パラメータブロックのレイアウトが不定でアルベド欄の位置が分からないため、この辺長で代用する
+	// (density = 1 が「この解像度でちょうど 1:1」の意味になる)。
+	static CVarInt GCVarDebugViewTexelReference{ u8"r.DebugView.TexelReference", 1024,
+		u8"TexelDensity ビューの参照テクスチャ辺長(px)。実寸が読めないマテリアルに適用" };
 
 	DebugViewPass::DebugViewPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
@@ -57,6 +66,18 @@ namespace zen
 			|| mode == DebugViewMode::RtInstance };
 		const rhi::PipelineHandle pipeline{ (isRtMode && _rtPipeline.IsValid()) ? _rtPipeline : _pipeline };
 
+		// バケット別マテリアル情報はパス定数へ値コピーする(実行ラムダは MeshletScene を掴まない)。
+		// 32 = masked 分類と同じバケット上限の契約。超過分はコスト不明(0)扱いで色が青灰になるだけ。
+		std::array<uint32_t, DebugViewInputs::kMaxBuckets> bucketInfoCopy{};
+		const uint32_t bucketCountClamped{ inputs.bucketMaterialInfo != nullptr
+			? (std::min)(inputs.bucketCount, DebugViewInputs::kMaxBuckets) : 0u };
+		for (uint32_t i{ 0 }; i < bucketCountClamped; ++i)
+		{
+			bucketInfoCopy[i] = inputs.bucketMaterialInfo[i];
+		}
+		const uint32_t texelReference{ static_cast<uint32_t>(
+			(std::max)(GCVarDebugViewTexelReference.Get(), 1)) };
+
 		// カメラレイ復元(RT モード)。Meshlet モードは VS 再現用に viewProj そのものも要る。
 		const Matrix44f viewProj{ view.ViewProj() };
 		const Matrix44f invViewProj{ viewProj.InverseFast() };
@@ -89,6 +110,11 @@ namespace zen
 			RGBufferReadAccess occludedFlags{}; // debug 赤塗り(無効 = debug off)
 			RGBufferReadAccess slotClass{};     // RasterClass(hybrid 時のみ有効)
 			RGBufferReadAccess overdraw{};      // Overdraw(計上時のみ有効)
+			RGTextureSRV velocity{};            // Velocity(TAA/水パスが書いたときのみ有効)
+			RGTextureSRV ssr{};                 // Ssr(r.SSR 有効かつ履歴確定時のみ)
+			RGTextureSRV sssDiffuse{};          // SssDiffuse(r.SSS 有効かつ肌画素ありのときのみ)
+			RGBufferReadAccess clusterLightCount{}; // LightComplexity(クラスタ有効時のみ)
+			uint32_t materialParamsIndex{ 0xFFFFFFFFu }; // TexelDensity(宣言した SRV index。無効 = 読まない)
 			RGTextureHandle output{};
 		};
 		const DebugViewPassData& pass{ graph.AddRasterPass<DebugViewPassData>(
@@ -98,14 +124,18 @@ namespace zen
 				// 選択モードが実際にサンプルする入力だけを Read 宣言する(対応は DebugView.slang の switch)。
 				// 読まない入力の上流パス(SSAO/ライティング/スカイ/Bloom 等)は RenderGraph の参照カウント
 				// カリングで自動的に消える=デバッグビュー中は表示に寄与しないパスを計算しない。
-				const bool needAlbedo{ mode == DebugViewMode::Albedo || mode == DebugViewMode::Unlit };
+				const bool needAlbedo{ mode == DebugViewMode::Albedo || mode == DebugViewMode::Unlit
+					|| mode == DebugViewMode::ShadingModel };
 				const bool needNormal{ mode == DebugViewMode::Normal || mode == DebugViewMode::AmbientSh };
 				const bool needRm{ mode == DebugViewMode::Roughness || mode == DebugViewMode::Metallic };
 				const bool needDepth{ mode == DebugViewMode::Depth || mode == DebugViewMode::AmbientSh
 					|| mode == DebugViewMode::PipelineAttribution || mode == DebugViewMode::Ssao
-					|| mode == DebugViewMode::Unlit };
+					|| mode == DebugViewMode::Unlit || mode == DebugViewMode::ShadingModel
+					|| mode == DebugViewMode::WorldPosition || mode == DebugViewMode::LightComplexity
+					|| mode == DebugViewMode::VolumetricFog };
 				const bool needSsao{ mode == DebugViewMode::Ssao };
-				const bool needScene{ mode == DebugViewMode::SceneColorHdr || mode == DebugViewMode::Unlit };
+				const bool needScene{ mode == DebugViewMode::SceneColorHdr || mode == DebugViewMode::Unlit
+					|| mode == DebugViewMode::Luminance || mode == DebugViewMode::NumericCheck };
 				if (needAlbedo) { passData.albedo = builder.Read(graph.CreateSRV(inputs.albedo)); }
 				if (needNormal) { passData.normal = builder.Read(graph.CreateSRV(inputs.normal)); }
 				if (needRm) { passData.rm = builder.Read(graph.CreateSRV(inputs.rm)); }
@@ -113,7 +143,9 @@ namespace zen
 				if (needSsao && inputs.ssao.IsValid()) { passData.ssao = builder.Read(graph.CreateSRV(inputs.ssao)); } // SSAO Off 時は無効
 				if (needScene) { passData.sceneColorHdr = builder.Read(graph.CreateSRV(inputs.sceneColorHdr)); }
 				// 露出を掛けて表示するモードは自動露出バッファも読む(通常描画=Tonemap と同じ明るさになる)。
-				const bool needExposure{ needScene || mode == DebugViewMode::AmbientSh };
+				const bool needExposure{ needScene || mode == DebugViewMode::AmbientSh
+					|| mode == DebugViewMode::Ssr || mode == DebugViewMode::VolumetricFog
+					|| mode == DebugViewMode::SssDiffuse };
 				if (needExposure && inputs.autoExposureState.IsValid())
 				{
 					passData.autoExposure = builder.Read(inputs.autoExposureState, rhi::PipelineAccess::SrvPixel);
@@ -157,6 +189,43 @@ namespace zen
 						passData.slotClass = builder.Read(inputs.meshletSlotClass, rhi::PipelineAccess::SrvPixel);
 					}
 				}
+				// ---- シェーディング内訳ビュー(20-28)。各モードが実際に見る 1 枚だけを読む ----
+				if (mode == DebugViewMode::Velocity && inputs.velocity.IsValid())
+				{
+					passData.velocity = builder.Read(graph.CreateSRV(inputs.velocity));
+				}
+				if (mode == DebugViewMode::Ssr && inputs.ssr.IsValid())
+				{
+					passData.ssr = builder.Read(graph.CreateSRV(inputs.ssr));
+				}
+				if (mode == DebugViewMode::SssDiffuse && inputs.sssDiffuse.IsValid())
+				{
+					passData.sssDiffuse = builder.Read(graph.CreateSRV(inputs.sssDiffuse));
+				}
+				// LightComplexity: 件数バッファを読む = クラスタカリングのコンピュートパスが
+				// 参照カウントで残る(= ライティングを積まずにカリング結果だけを観測できる)。
+				if (mode == DebugViewMode::LightComplexity && inputs.clusterLightCount.IsValid())
+				{
+					passData.clusterLightCount = builder.Read(inputs.clusterLightCount, rhi::PipelineAccess::SrvPixel);
+				}
+				// アセット同定ビュー(29-32): VisBuffer を読む = ラスタパスがカリングされずに残る。
+				// スロットテーブル/インスタンスは bindless index 直渡し(MeshletScene 所有の永続バッファ)。
+				if ((mode == DebugViewMode::MaterialId || mode == DebugViewMode::ObjectId
+					|| mode == DebugViewMode::TexelDensity || mode == DebugViewMode::ShaderComplexity)
+					&& inputs.visBuffer.IsValid())
+				{
+					passData.visBuffer = builder.Read(graph.CreateSRV(inputs.visBuffer));
+					if (inputs.meshletVisibleList.IsValid())
+					{
+						passData.visibleList = builder.Read(inputs.meshletVisibleList, rhi::PipelineAccess::SrvPixel);
+					}
+					// TexelDensity だけがマテリアルパラメータを読む(アルベドテクスチャの実寸)。
+					// MaterialSystem の順序契約どおり、SRV index は宣言の戻り値を使う。
+					if (mode == DebugViewMode::TexelDensity && inputs.materials.handle.IsValid())
+					{
+						passData.materialParamsIndex = DeclareMaterialBufferRead(builder, inputs.materials);
+					}
+				}
 				// Overdraw(18): ラスタが計上したカウンタバッファ(読むことでラスタパスがカリングされずに残る)。
 				if (mode == DebugViewMode::Overdraw && inputs.overdraw.IsValid())
 				{
@@ -167,7 +236,11 @@ namespace zen
 			[device = &_device, pipeline, mode, exposure, nearPlane, invViewProj, viewProj, cameraPos,
 				tlasSrv = inputs.tlasSrv, shadeTableSrv = inputs.shadeTableSrv,
 				shadeTableOffset = inputs.shadeTableOffset, ambientShSrv = inputs.ambientShSrv,
-				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv, width, height](
+				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv,
+				fogVolumeSrv = inputs.fogVolumeSrv, fogMaxDistance = inputs.fogMaxDistance,
+				clusterGrid = inputs.clusterGrid, meshletSlotsSrv = inputs.meshletSlotsSrv,
+				bucketInfo = bucketInfoCopy, bucketCount = bucketCountClamped,
+				texelReference = texelReference, width, height](
 				const RenderGraphRegistry& registry, const DebugViewPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DebugView.slang の DebugViewPassConstants の生成ミラー。
@@ -205,6 +278,29 @@ namespace zen
 				constants.overdrawIndex = passData.overdraw.IsValid() ? registry.GetSrvIndex(passData.overdraw) : 0xFFFFFFFFu;
 				constants.screenWidth = width;
 				constants.screenHeight = height;
+				// ---- シェーディング内訳ビュー(20-28)----
+				constants.velocityIndex = passData.velocity.IsValid() ? registry.GetSrvIndex(passData.velocity) : 0xFFFFFFFFu;
+				constants.ssrIndex = passData.ssr.IsValid() ? registry.GetSrvIndex(passData.ssr) : 0xFFFFFFFFu;
+				constants.sssIndex = passData.sssDiffuse.IsValid() ? registry.GetSrvIndex(passData.sssDiffuse) : 0xFFFFFFFFu;
+				constants.fogVolumeIndex = fogVolumeSrv; // グラフ外の永続ボリューム(bindless index 直渡し)
+				constants.fogMaxDistance = fogMaxDistance;
+				constants.clusterCountIndex = passData.clusterLightCount.IsValid()
+					? registry.GetSrvIndex(passData.clusterLightCount) : 0xFFFFFFFFu;
+				constants.clusterGridX = clusterGrid.gridX;
+				constants.clusterGridY = clusterGrid.gridY;
+				constants.clusterGridZ = clusterGrid.gridZ;
+				constants.clusterTileSizePx = clusterGrid.tileSizePx;
+				constants.clusterMaxLights = clusterGrid.maxLightsPerCluster;
+				constants.clusterZNear = clusterGrid.zNear;
+				constants.clusterZFar = clusterGrid.zFar;
+				// ---- アセット同定ビュー(29-32)----
+				constants.slotsIndex = meshletSlotsSrv;
+				constants.bucketCount = bucketCount;
+				constants.texelDensityReference = texelReference;
+				constants.materialParamsIndex = passData.materialParamsIndex;
+				static_assert(sizeof(constants.bucketMaterialInfo) == DebugViewInputs::kMaxBuckets * sizeof(uint32_t),
+					"bucketMaterialInfo の生成ミラーは uint4×8 = 32 バケットである前提");
+				std::memcpy(&constants.bucketMaterialInfo, bucketInfo.data(), sizeof(constants.bucketMaterialInfo));
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

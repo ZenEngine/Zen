@@ -20,6 +20,9 @@ namespace Zen
             conf.SourceFilesBuildExcludeRegex.Add(@".*");
             UseHostToolsTargetPath(conf);
 
+            conf.AddPrivateDependency<TextureCookHostProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
             conf.AddPrivateDependency<TextureCookerProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);
@@ -27,6 +30,9 @@ namespace Zen
                 target,
                 DependencySetting.OnlyBuildOrder);
             conf.AddPrivateDependency<ZenShaderCompilerProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
+            conf.AddPrivateDependency<Fbx2AssetHostProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);
             conf.AddPrivateDependency<Fbx2AssetProject>(

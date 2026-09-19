@@ -67,7 +67,7 @@ namespace ZenEditor.SceneOutliner.Integration
             _assets.Register(id, world);
 
             var open = Stopwatch.StartNew();
-            await _scene.OpenSceneAsync((AssetId<LevelAsset>)id); // ActiveSceneChanged → outliner が Populate を Post
+            await _scene.OpenSceneAsync(id); // ActiveSceneChanged → outliner が Populate を Post
 
             // outliner の Populate(Normal 優先)より後ろで計測を確定する(Background は Normal 完了後に走る)。
             // ここで体感する固まりが build 後の Populate + TreeDataGrid フラット化のコスト。

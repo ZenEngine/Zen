@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnCore/Misc/AssetTypeId.h> // AssetTypeId(ResourceRef の型制約)
 #include <ZnCore/CoreApi.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/AssertionMacros.h>
@@ -111,15 +112,21 @@ namespace zen
 	/**
 	* 値型の記述。**フィールド自身にも動的配列の要素にも同じ形を使う**(エディタ側スキーマの ZnTypeRef と同形)。
 	* Struct/Enum のとき structType(Enum のときは指す TypeInfo が IsEnum())、
-	* ResourceRef のとき resourceTypeId(参照先 Resource の kTypeId)と resourceAssignFn が有効。
+	* ResourceRef のとき resourceTypeId(参照先 Resource の kTypeId)/ ownsResource / resourceAssignFn が有効。
 	*/
 	struct ReflectedTypeDesc final
 	{
 		ReflectedKind kind{ ReflectedKind::None };
 		const TypeInfo* structType{ nullptr };
-		uint32_t resourceTypeId{ 0 };
+		AssetTypeId resourceTypeId{};
 		/**
-		* ResourceRef の型付き代入フック(実体は `TResourcePtr<T>::SetAssetId`)。参照ハンドルが所有
+		* ResourceRef が参照先を所有するか(= 参照カウントでピンするか)。cook はこれで ImportMap の
+		* RefKind を決める(true=Hard: 親の Ready 閉包に入る / false=Soft: 入らないが依存には載る)。
+		* 「何を指すか」(resourceTypeId)とは独立した性質なので別のフィールドで運ぶ。
+		*/
+		bool ownsResource{ false };
+		/**
+		* ResourceRef の型付き代入フック(実体は `TResourcePtr<T>::SetResourceIdInternal`)。参照ハンドルが所有
 		* (参照カウント)を持つため、型消去した生 memcpy での書き込みは参照の解放漏れになる — 適用側
 		* (シリアライザ/SceneSync applier)は必ずこのフック経由で identity を代入すること。
 		* 同一 Guid は no-op(解決済みキャッシュを壊さない)。
@@ -151,6 +158,23 @@ namespace zen
 		void* (*vectorDataFn)(void* vector){ nullptr };
 		size_t (*vectorSizeFn)(const void* vector){ nullptr };
 		void (*vectorResizeFn)(void* vector, size_t newSize){ nullptr };
+
+		/**
+		* このフィールドへの「正しい書き込み口」= 型付き setter への型消去サンク(nullptr = setter 無し)。
+		* ZenHeaderTool が宣言と同じヘッダから規約(`Set` + フィールド名)で自動的に紐づける
+		* (ZNPROPERTY(Setter = 別名) で明示、ZNPROPERTY(NoSetter) で除外)。
+		*
+		* **持つことと通すことは別**: ここにあるのは「副作用込みで書くならこの関数」というメタデータで、
+		* 実際に通すかどうかは書き手が決める。ライブ編集(シーケンサー / スクリプト / エディタの適用)は
+		* 通す —— 型消去の書き手は offset しか知らないため、直書きでは MarkChanged 以外の副作用
+		* (物理シェイプの再生成など)が丸ごと飛ぶ。ロード(タグ付きシリアライズ)は**通さない** ——
+		* 構築途中のコンポーネントで副作用が走るため、直書き + 完了後の一括処理が正しい。
+		*
+		* `value` はフィールドの実型へのポインタ(サイズ・型は呼び出し側が保証する)。
+		*/
+		void (*setterFn)(void* object, const void* value){ nullptr };
+
+		[[nodiscard]] bool HasSetter() const noexcept { return setterFn != nullptr; }
 
 		[[nodiscard]] bool IsTransient() const noexcept
 		{
@@ -298,6 +322,15 @@ namespace zen
 			{
 				_fields.back().aliases = aliases;
 				_fields.back().aliasCount = aliasCount;
+			}
+		}
+
+		/** 直前に AddField したフィールドへ setter サンクを付ける(生成コード専用。フィールドなしは no-op)。 */
+		void SetLastFieldSetter(void (*setterFn)(void*, const void*)) noexcept
+		{
+			if (!_fields.empty())
+			{
+				_fields.back().setterFn = setterFn;
 			}
 		}
 
@@ -482,11 +515,12 @@ namespace zen
 			{
 				// TResourcePtr<T> 等のアセット参照ハンドル(静的 kResourceTypeId を持つ型)をダックタイプで検出する。
 				// ZnCore は TResourcePtr を直接知らずに「T 型アセットへの参照」と分類できる(レイヤリング維持)。
-				// 代入フックも同じダックタイプで具象型から生成する(所有ハンドルの参照解放は SetAssetId が行う)。
+				// 代入フックも同じダックタイプで具象型から生成する(所有ハンドルの参照解放は SetResourceIdInternal が行う)。
 				return ReflectedTypeDesc{
 					.kind = ReflectedKind::ResourceRef,
 					.resourceTypeId = Decayed::kResourceTypeId,
-					.resourceAssignFn = [](void* ref, const Guid& id) { static_cast<Decayed*>(ref)->SetAssetId(id); },
+					.ownsResource = Decayed::kOwnsResource,
+					.resourceAssignFn = [](void* ref, const Guid& id) { static_cast<Decayed*>(ref)->SetResourceIdInternal(id); },
 				};
 			}
 			else
@@ -686,6 +720,12 @@ namespace zen
 			_info.AddField(std::move(field));
 		}
 
+		/** 直前に AddField したフィールドの setter サンク(ZEN_REFLECT_FIELD_SETTER 用)。 */
+		void SetLastFieldSetter(void (*setterFn)(void*, const void*)) noexcept
+		{
+			_info.SetLastFieldSetter(setterFn);
+		}
+
 		/** 直前に AddField したフィールドの読み互換 alias(ZEN_REFLECT_FIELD_ALIASES 用)。 */
 		void SetLastFieldAliases(const char8_t* const* aliases, uint32_t aliasCount) noexcept
 		{
@@ -705,6 +745,7 @@ namespace zen
 * ZNFUNCTION()の付いたメンバ関数の登録コード(<Module>.generated.cpp)を自動生成する。
 * ZNENUM()は enum 用。属性はツールが既知リストと照合する(タイポは生成時エラー)。
 * 現在の属性: Transient(フィールドのみ)/ Keyable(フィールドのみ。シーケンサーのトラック候補)/
+* Setter = 関数名・NoSetter(フィールドのみ。setter 規約 `Set`+フィールド名 の明示指定と除外)/
 * RequireComponent = TypeName(ZNCLASS のみ・複数可。
 * コンポーネント追加時に不足していれば自動追加される——基底の宣言は派生へ継承)/
 * Alias = 旧フィールド名(フィールドのみ・複数可。リネームの読み互換の移行窓 —— schema.json 経由で
@@ -782,6 +823,13 @@ namespace zen
 #define ZEN_REFLECT_FIELD_FLAGS(FieldName, Flags) \
 			builder.AddField(ZEN_REFLECT_U8(FieldName), static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
 				static_cast<decltype(ReflectedType::FieldName)*>(nullptr), (Flags));
+
+/**
+* 直前の ZEN_REFLECT_FIELD(_FLAGS) に「正しい書き込み口」を付ける(ZenHeaderTool が規約
+* `Set` + フィールド名 で自動生成する)。サンクはフィールドの実型で setter を呼ぶので、
+* 型が合わなければここでコンパイルエラーになる(ツールの文字列照合の二重の網)。
+*/
+#define ZEN_REFLECT_FIELD_SETTER(FieldName, SetterName) 			builder.SetLastFieldSetter([](void* object, const void* value) 			{ 				static_cast<ReflectedType*>(object)->SetterName( 					*static_cast<const decltype(ReflectedType::FieldName)*>(value)); 			});
 
 /**
 * 直前の ZEN_REFLECT_FIELD(_FLAGS) の読み互換 alias(ZNPROPERTY(Alias = 旧名) から生成される)。

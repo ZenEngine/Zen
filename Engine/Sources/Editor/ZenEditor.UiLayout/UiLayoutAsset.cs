@@ -13,7 +13,7 @@ namespace ZenEditor.Core.Assets
     /// この型のエディタへ振り分けられず、ランタイムもリソース型を解決できない。
     /// </para>
     /// </summary>
-    [AssetType(0x55494C59u)]
+    [AssetType("Zen.UiLayout")]
     public sealed partial class UiLayoutAsset : Asset
     {
         /// <summary>新規作成時のルート(空の <c>UiOverlay</c>)。ウィジェット型名は reflection 型名。</summary>

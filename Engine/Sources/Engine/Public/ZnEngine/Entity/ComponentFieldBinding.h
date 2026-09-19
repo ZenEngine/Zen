@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Entity/ComponentFieldAccess.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Vector3.h>
@@ -17,7 +17,7 @@ namespace zen
 	/** 書き込み先の宣言(cook 産物の write manifest と同形: エンティティ × コンポーネント型 × フィールド)。 */
 	struct ComponentFieldTarget final
 	{
-		EntityId entity{};
+		EntityHandle entity{};
 		uint32_t componentTypeId{ 0 };
 		uint32_t fieldId{ 0 };
 	};
@@ -27,7 +27,8 @@ namespace zen
 	*
 	* <see cref="WriteComponentField"/> は呼ぶたびにエンティティ → 型 → コンポーネント → フィールドを探索する。
 	* 再生中に毎フレーム同じ場所へ書く用途(シーケンサー・アニメーション)では、Play 時に束縛して
-	* { component*, offset, size } を持ち、Commit は memcpy + MarkChanged だけにする(§2-5 Gather/Commit)。
+	* { component*, offset, size, setterFn } を持ち、Commit は「setter があれば直の関数呼び出し、
+	* 無ければ memcpy」+ MarkChanged だけにする(§2-5 Gather/Commit)。
 	*
 	* ポインタの寿命は WorldObserver で守る: エンティティ破棄 / コンポーネント除去で該当エントリを無効化し、
 	* コンポーネント追加でそのエンティティのエントリを未解決へ戻す(次の Write で再解決 = 破棄→再生成にも追従)。
@@ -49,7 +50,7 @@ namespace zen
 		uint32_t Bind(const ComponentFieldTarget& target);
 
 		/** TransformComponent の TRS をまとめて束縛する。 */
-		uint32_t BindTransform(EntityId entity);
+		uint32_t BindTransform(EntityHandle entity);
 
 		/** 解決済みで、書き込み先が生きているか(未解決なら解決を試みる)。 */
 		[[nodiscard]] bool IsBound(uint32_t index);
@@ -73,9 +74,9 @@ namespace zen
 		void Clear() noexcept;
 
 		// ---- WorldObserver ----
-		void OnEntityDestroyed(EntityId id, Entity& entity) override;
-		void OnComponentAdded(EntityId id, Entity& entity, EntityComponent& component) override;
-		void OnComponentRemoving(EntityId id, Entity& entity, EntityComponent& component) override;
+		void OnEntityDestroyed(EntityHandle id, Entity& entity) override;
+		void OnComponentAdded(EntityHandle id, Entity& entity, EntityComponent& component) override;
+		void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component) override;
 
 	private:
 		struct Entry final
@@ -84,6 +85,8 @@ namespace zen
 			EntityComponent* component{ nullptr };
 			uint32_t offset{ 0 };
 			uint32_t size{ 0 };
+			/** 解決時にキャッシュした「正しい書き込み口」(nullptr = 直書き)。ComponentFieldAccess.h 参照。 */
+			void (*setterFn)(void* object, const void* value){ nullptr };
 			bool isTransform{ false };
 			bool resolved{ false };
 			/** 解決を試みて失敗した(存在しない)。次の構造変更まで再試行しない = 毎フレームの探索コストを避ける。 */

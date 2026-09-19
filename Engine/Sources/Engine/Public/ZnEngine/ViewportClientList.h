@@ -26,7 +26,15 @@ namespace zen
 		* 先頭 client(メインビューポート)へフォーカスを戻す(以降のキー入力が休眠ペインへ飛ばない)。
 		*/
 		void Remove(IViewportClient* client);
+		/**
+		* 配送対象の client を同じ位置で差し替える(担当 viewport の所有者交代=実行モードの possess/eject)。
+		* リスト順(先頭=メイン=フォーカス復帰先)を保つため Remove+Add ではなくこれを使う。
+		* from が未登録/null なら追加、to が null なら削除と同じ。フォーカス/キャプチャは to の viewport へ移す。
+		*/
+		void Replace(IViewportClient* from, IViewportClient* to);
 		void Update(float deltaSeconds);
+		/** ゲーム/物理の Update 位相の後に回す更新(IViewportClient::LateUpdate)。 */
+		void LateUpdate(float deltaSeconds);
 		[[nodiscard]] IViewportClient* FindByViewport(ViewportId id) const;
 		/** 登録済み client の列挙(ブリッジが pending 要求を全 client から消費する用。所有しない)。 */
 		[[nodiscard]] Span<IViewportClient* const> Clients() const

@@ -36,7 +36,7 @@ struct OceanMaterial : IMaterial
         const float2 undisplaced = float2(node.originX, node.originZ) + ctx.uv0 * node.size;
         const float2 ddxM = ctx.uv0Ddx * node.size;
         const float2 ddyM = ctx.uv0Ddy * node.size;
-        const OceanSurfaceSample s = SampleOceanSurface(header, undisplaced, ddxM, ddyM, header.simResolution);
+        const OceanSurfaceSample s = SampleOceanSurface(header, params.paramsSrv, undisplaced, ddxM, ddyM, header.simResolution);
 
         MaterialSurface surface;
         const float3 deep = float3(header.deepColorR, header.deepColorG, header.deepColorB);
@@ -47,17 +47,18 @@ struct OceanMaterial : IMaterial
         surface.metallic = 0.0;
         surface.emissive = 0.0;
         surface.alpha = 1.0;
-        if (header.debugView == 1)
+        const uint debugMode = OceanDebugMode(header); // 上位 16bit は計測用フラグ
+        if (debugMode == 1)
         {
             surface.baseColor = saturate(s.displacementSum * 0.25 + 0.5);
             surface.roughness = 1.0;
         }
-        else if (header.debugView == 2)
+        else if (debugMode == 2)
         {
             surface.baseColor = float3(saturate(s.rawFoam), s.coverage, s.bubble);
             surface.roughness = 1.0;
         }
-        else if (header.debugView == 3)
+        else if (debugMode == 3)
         {
             surface.baseColor = float3(surface.roughness, 0.0, saturate(s.slopeVariance * 20.0));
             surface.roughness = 1.0;

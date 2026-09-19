@@ -22,14 +22,14 @@ namespace ZenEditor.Tests
             var header = new AssetFileHeader
             {
                 AssetId = new AssetId(0x1122334455667788ul, 0x99AABBCCDDEEFF00ul),
-                AssetTypeId = 0xAB,
+                AssetTypeId = new AssetTypeId(0xAB),
                 SchemaVersion = 7,
                 IsProduct = true,
                 RegistryMeta = new byte[] { 0x5A, 0x54, 0x46, 0x53, 0x01, 0x00 }, // 空 ZTFS
             };
-            header.Imports.Add(new AssetImport(new AssetId(1, 2), 0x77, AssetRefKind.Hard));
+            header.Imports.Add(new AssetImport(new AssetId(1, 2), new AssetTypeId(0x77), AssetRefKind.Hard));
             header.Imports.Add(new AssetImport(new AssetId(3, 4), AssetRefKind.Soft));
-            header.Exports.Add(new AssetExport(0, 0xAB, 0, 0, 0, 3));
+            header.Exports.Add(new AssetExport(0, new AssetTypeId(0xAB), 0, 0, 0, 3));
             header.CustomVersions.Add(new AssetCustomVersion(0xC5, 9));
             return header;
         }

@@ -1,6 +1,6 @@
 #include "MaterialBindingCache.h"
 #include "TextureResidency.h"
-#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Assets/ResMaterial.h>
@@ -122,7 +122,7 @@ namespace zen
 			}
 			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミス時も要求は
 			// 積まない(テクスチャは material の Hard import=欠落は cook バグとして警告に出す)。
-			const AssetId textureId{ ref.texture };
+			const ResourceId textureId{ ref.texture };
 			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
 			const uint32_t srv{ texture ? _textures.Ensure(*texture) : rhi::InvalidBindlessIndex };
 			if (srv == rhi::InvalidBindlessIndex)
@@ -131,7 +131,7 @@ namespace zen
 				{
 					// Evict 済みで GPU キャッシュも無い稀ケース(device loss 等): bulk を非同期再取得する
 					// (W4。完了後の再結線は次の invalidation/reload イベント時=まれな復旧経路なので許容)。
-					(void)_resources.EnsureCpuBulk(Span<const AssetId>{ &textureId, 1 });
+					(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &textureId, 1 });
 				}
 				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
 				ZEN_LOG(LogMaterialBinding, Warning,
@@ -162,10 +162,10 @@ namespace zen
 		// 要る稀ケース(デバイス再作成等)に備え、evict 済みなら非同期再取得を蹴っておく — 今回の解決は
 		// キャッシュヒット or 既定 PSO で続行し、完了後の再 invalidation で本結線へ戻る(テクスチャの
 		// EnsureCpuBulk と同じ「まれな復旧経路」の割り切り)。
-		const AssetId materialId{ guid };
+		const ResourceId materialId{ guid };
 		if (!material.HasBulkResident())
 		{
-			(void)_resources.EnsureCpuBulk(Span<const AssetId>{ &materialId, 1 });
+			(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &materialId, 1 });
 		}
 
 		MeshMaterialBinding binding{};
@@ -268,6 +268,9 @@ namespace zen
 		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
 		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
 		binding.rtDefaultMaterialLayout = !material.HasPixelShader();
+		// ShaderComplexity デバッグビューの材料。EvictCpuBulk でバイト列を落とす**前**に長さだけ拾う
+		// (PSO 化後は DXIL の CPU コピーを持たない方針なので、ここが唯一の取得点)。
+		binding.shaderCostDwords = static_cast<uint32_t>(material.PixelShader().size() / sizeof(uint32_t));
 		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
 		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
 		// レイでは実行できないため近似で持つ。参照なし/未解決は invalid=シェーダが定数色で描く)。

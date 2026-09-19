@@ -1,19 +1,21 @@
 // MeshCook を C ABI で公開する cooker DLL。エディタ(StaticMeshCooker.cs)が P/Invoke する。
+#include <ZnMeshCook/ImportedAnimation.h>
 #include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnAsset/AssetFile.h>
+#include <ZnAsset/AssetTypeNames.h> // AssetTypeIds(正典型名から導出)
 #include <ZnCore/Misc/Guid.h>
-#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Modules/ModuleManager.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <vector>
 
-// 各 EXE/DLL で1回必須(new/delete を zen::Memory 単一共有ヒープへ流す)。
-// 無いと Asset.dll が確保した STL を本 DLL の既定CRTヒープで解放しヒープ不一致クラッシュ。
-ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+// ツール DLL のモジュール宣言(DLL 時のメモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
+ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, MeshCookHost)
 
 namespace
 {
@@ -70,7 +72,9 @@ extern "C"
 		const uint32_t* hullIndices, const uint32_t* hullIndexCounts, int hullCount,
 		uint32_t collisionFlags,
 		int32_t useImportedTangents,
-		uint32_t meshletFlags)
+		uint32_t meshletFlags,
+		uint32_t collisionDefault,
+		uint32_t cookFlags)
 	{
 		if (inputPath == nullptr || outputPath == nullptr
 			|| (materialCount > 0 && materialGuids == nullptr)
@@ -106,6 +110,7 @@ extern "C"
 		}
 		mesh.defaultMaterials = DecodeGuids(materialGuids, materialCount);
 		mesh.collisionFlags = collisionFlags;
+		mesh.collisionDefault = collisionDefault; // CollisionDefaultPolicy(C# StaticMeshAsset.CollisionDefault と同番号)
 
 		// simple コリジョン凸包の詰め替え(点/インデックスの範囲テーブル + 連結列へ変換)。
 		{
@@ -150,7 +155,9 @@ extern "C"
 			guid = header->assetGuid;
 		}
 
-		if (!zen::WriteMeshAssetFile(out8, guid, mesh))
+		// cookFlags bit0 = 描画データを出さない(Server profile。Collision.md D3)。
+		const zen::MeshWriteOptions writeOptions{ .stripRenderData = (cookFlags & 0x1u) != 0 };
+		if (!zen::WriteMeshAssetFile(out8, guid, mesh, writeOptions))
 		{
 			return 4;
 		}
@@ -237,5 +244,112 @@ extern "C"
 			return 4;
 		}
 		return 0;
+	}
+
+	// Skeleton source(.znasset: payload=C# ZTFS・bulk[0]=ImportedSkeleton 'ZSKA')を読み、
+	// クック済みランタイム .znasset(ZPRB SkeletonProduct)を outputPath へ書く。identity は source の AssetId。
+	// 戻り値: 0=成功 1=引数不正 2=読取失敗(bulk 無し/ZSKA 破損) 3=joint 無し 4=書込失敗
+	__declspec(dllexport) int ZenCookSkeleton(const char* inputPath, const char* outputPath)
+	{
+		if (inputPath == nullptr || outputPath == nullptr)
+		{
+			return 1;
+		}
+		const char8_t* in8{ reinterpret_cast<const char8_t*>(inputPath) };
+		const char8_t* out8{ reinterpret_cast<const char8_t*>(outputPath) };
+		zen::SkeletonData skeleton{};
+		if (!zen::ReadImportedSkeletonFromAsset(in8, skeleton))
+		{
+			return 2;
+		}
+		if (skeleton.joints.empty())
+		{
+			return 3;
+		}
+		zen::Guid guid{ zen::Guid::Generate() };
+		if (const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(in8) })
+		{
+			guid = header->assetGuid;
+		}
+		return zen::WriteSkeletonAssetFile(out8, guid, skeleton) ? 0 : 4;
+	}
+
+	// AnimClip source(.znasset: payload=C# ZTFS・bulk[0]=ImportedAnimClip 'ZANA')を読み、
+	// クック済みランタイム .znasset(ZPRB AnimClipProduct + 3 bulk)を outputPath へ書く。
+	// extractRootMotion: 1 = root の水平移動+ヨーを rootMotion へ分離(in-place 化)/ 0 = ポーズに残す。
+	// 戻り値: 0=成功 1=引数不正 2=読取失敗(bulk 無し/ZANA 破損) 3=トラック無し 4=書込失敗
+	__declspec(dllexport) int ZenCookAnimClip(const char* inputPath, const char* outputPath, int extractRootMotion)
+	{
+		if (inputPath == nullptr || outputPath == nullptr)
+		{
+			return 1;
+		}
+		const char8_t* in8{ reinterpret_cast<const char8_t*>(inputPath) };
+		const char8_t* out8{ reinterpret_cast<const char8_t*>(outputPath) };
+		zen::ImportedAnimClipData imported{};
+		if (!zen::ReadImportedAnimClipFromAsset(in8, imported))
+		{
+			return 2;
+		}
+		if (imported.jointPathHashes.empty() || imported.frameCount == 0)
+		{
+			return 3;
+		}
+		zen::AnimClipData cooked{};
+		zen::CookAnimClip(imported, zen::AnimClipCookOptions{ .extractRootMotion = extractRootMotion != 0 }, cooked);
+		zen::Guid guid{ zen::Guid::Generate() };
+		if (const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(in8) })
+		{
+			guid = header->assetGuid;
+		}
+		return zen::WriteAnimClipAssetFile(out8, guid, cooked) ? 0 : 4;
+	}
+
+	// 旧形式(product 直置きの Skeleton/AnimClip .znasset)→ authoring artifact('ZSKA' / 'ZANA' の生 blob)を
+	// outputPath へ書く(移行用。C# が bulk へ包んで source 化する)。型はヘッダの assetTypeId で判定。
+	// 戻り値: 0=成功 1=引数不正 2=読取失敗(product でない/破損) 3=対象外の型 4=書込失敗
+	__declspec(dllexport) int ZenConvertLegacyAnimationAsset(const char* inputPath, const char* outputPath)
+	{
+		if (inputPath == nullptr || outputPath == nullptr)
+		{
+			return 1;
+		}
+		const char8_t* in8{ reinterpret_cast<const char8_t*>(inputPath) };
+		const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(in8) };
+		if (!header)
+		{
+			return 2;
+		}
+		std::vector<std::byte> blob{};
+		if (header->assetTypeId == zen::AssetTypeIds::kSkeleton)
+		{
+			zen::SkeletonData skeleton{};
+			if (!zen::ReadSkeletonAssetFile(in8, skeleton))
+			{
+				return 2;
+			}
+			blob = zen::BuildImportedSkeleton(skeleton);
+		}
+		else if (header->assetTypeId == zen::AssetTypeIds::kAnimClip)
+		{
+			zen::AnimClipData cooked{};
+			if (!zen::ReadAnimClipAssetFile(in8, cooked))
+			{
+				return 2;
+			}
+			blob = zen::BuildImportedAnimClip(zen::ImportedAnimClipFromCooked(cooked));
+		}
+		else
+		{
+			return 3;
+		}
+		std::FILE* file{ nullptr };
+		if (fopen_s(&file, outputPath, "wb") != 0 || file == nullptr)
+		{
+			return 4;
+		}
+		const size_t written{ std::fwrite(blob.data(), 1, blob.size(), file) };
+		std::fclose(file);
+		return written == blob.size() ? 0 : 4;
 	}
 }

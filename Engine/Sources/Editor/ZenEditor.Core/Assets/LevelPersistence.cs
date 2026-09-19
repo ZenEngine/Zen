@@ -91,19 +91,52 @@ namespace ZenEditor.Core.Assets
             List<EntityRecord>? pending = asset.TakePendingRecords();
             if (pending != null && asset.Entities.Count == 0)
             {
+                var synthesized = new List<ComponentInstance>();
                 foreach (EntityRecord record in pending)
                 {
-                    asset.Entities.Add(HydrateEntity(record, factory));
+                    asset.Entities.Add(HydrateEntity(record, factory, synthesized));
+                }
+                // 移行で生やしたコンポーネントに、既存のどれとも衝突しない id を付ける(EntityDocument は
+                // 既存 id の最大から採番するので、ここで最大+1 を振れば以後も衝突しない)。
+                if (synthesized.Count > 0)
+                {
+                    ulong next = MaxComponentId(asset.Entities);
+                    foreach (ComponentInstance component in synthesized)
+                    {
+                        component.Id = new ComponentId(++next);
+                    }
                 }
             }
             asset.BindSchema(factory.Registry);
         }
 
-        private static Entity HydrateEntity(EntityRecord record, EntityFactory factory)
+        private static ulong MaxComponentId(IEnumerable<Entity> entities)
+        {
+            ulong max = 0;
+            foreach (Entity entity in entities)
+            {
+                foreach (ComponentInstance component in entity.Components)
+                {
+                    max = Math.Max(max, component.Id.Value);
+                }
+                max = Math.Max(max, MaxComponentId(entity.Children));
+            }
+            return max;
+        }
+
+        private static Entity HydrateEntity(EntityRecord record, EntityFactory factory, List<ComponentInstance> synthesized)
         {
             var entity = new Entity(record.Name) { Id = new EntityId(record.Id), Visible = record.Visible };
+            bool legacyCollision = false;
             foreach (ComponentRecord componentRecord in record.Components)
             {
+                // 旧 StaticMeshComponent._collisionEnabled(Collision.md §3-6)。true なら後段で MeshCollider を生やす。
+                IReadOnlySet<string>? tolerate = null;
+                if (LegacyCollisionMigration.TryReadLegacyFlag(componentRecord, out bool enabled))
+                {
+                    legacyCollision = enabled;
+                    tolerate = LegacyCollisionMigration.TolerantFields;
+                }
                 ComponentInstance? component = factory.CreateComponent(componentRecord.TypeName);
                 if (component == null)
                 {
@@ -118,7 +151,7 @@ namespace ZenEditor.Core.Assets
                 component.Id = new ComponentId(componentRecord.Id);
                 try
                 {
-                    StructValueTaggedCodec.Decode(componentRecord.Fields, component.Type, component.Values, factory.Registry);
+                    StructValueTaggedCodec.Decode(componentRecord.Fields, component.Type, component.Values, factory.Registry, tolerate);
                 }
                 catch (Exception exception)
                 {
@@ -130,9 +163,13 @@ namespace ZenEditor.Core.Assets
                 }
                 entity.AddComponent(component);
             }
+            if (legacyCollision && LegacyCollisionMigration.SynthesizeMeshCollider(entity, factory) is { } collider)
+            {
+                synthesized.Add(collider); // id は Hydrate が最後にまとめて付ける
+            }
             foreach (EntityRecord child in record.Children)
             {
-                entity.Children.Add(HydrateEntity(child, factory));
+                entity.Children.Add(HydrateEntity(child, factory, synthesized));
             }
             return entity;
         }

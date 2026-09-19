@@ -36,12 +36,12 @@ namespace ZenEditor.Tests
                     new Property { Name = "_translation", Type = ZnTypeRef.Struct("Vector3f") },
                     new Property { Name = "_intensity", Type = ZnTypeRef.Float },
                     // アセット参照であることは型(ResourceTypeId)が運ぶ(Meta ではない)。
-                    new Property { Name = "_mesh", Type = ZnTypeRef.ResourceRef(1213420621u) },
+                    new Property { Name = "_mesh", Type = ZnTypeRef.ResourceRef(new AssetTypeId(1213420621)) },
                     // 参照の配列(per-slot マテリアル相当)。要素の型記述が ResourceTypeId を持つ。
                     new Property
                     {
                         Name = "_overrideMaterials",
-                        Type = ZnTypeRef.Array(ZnTypeRef.ResourceRef(1296127052u)),
+                        Type = ZnTypeRef.Array(ZnTypeRef.ResourceRef(new AssetTypeId(1296127052))),
                     },
                 },
             };

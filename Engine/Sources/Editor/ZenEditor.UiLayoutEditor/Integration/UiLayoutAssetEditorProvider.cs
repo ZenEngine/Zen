@@ -27,7 +27,7 @@ namespace ZenEditor.UiLayoutEditor.Integration
         public async Task OpenAsync(AssetEditorRequest request)
         {
             AssetHandle<UiLayoutAsset> handle =
-                await _assets.LoadAssetAsync(new AssetId<UiLayoutAsset>(request.AssetId));
+                await _assets.LoadAssetAsync<UiLayoutAsset>(request.AssetId);
             UiLayoutAsset layout = _assets.TryGet(handle, out UiLayoutAsset loaded) ? loaded : new UiLayoutAsset();
 
             Window? owner =

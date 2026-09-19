@@ -115,7 +115,7 @@ namespace zen
 		}
 
 		// source .znasset の bulk[0] を取り出す(payload=C# ZTFS は読まない・触らない)。
-		bool ReadGeometryBulk(const char8_t* path, uint32_t expectedTypeId, std::vector<std::byte>& outBlob)
+		bool ReadGeometryBulk(const char8_t* path, AssetTypeId expectedTypeId, std::vector<std::byte>& outBlob)
 		{
 			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
 			if (!header || header->assetTypeId != expectedTypeId || header->bulkChunks.empty())
@@ -146,7 +146,7 @@ namespace zen
 	bool ReadImportedMeshGeometryFromAsset(const char8_t* path, RenderMeshData& outMesh)
 	{
 		std::vector<std::byte> blob{};
-		if (!ReadGeometryBulk(path, kStaticMeshAssetTypeId, blob)) { return false; }
+		if (!ReadGeometryBulk(path, AssetTypeIds::kStaticMesh, blob)) { return false; }
 		return ParseImportedMeshGeometry(Span<const std::byte>{ blob.data(), blob.size() }, outMesh);
 	}
 
@@ -190,7 +190,7 @@ namespace zen
 	bool ReadImportedSkinnedMeshGeometryFromAsset(const char8_t* path, SkinnedRenderMeshData& outMesh)
 	{
 		std::vector<std::byte> blob{};
-		if (!ReadGeometryBulk(path, kSkinnedMeshAssetTypeId, blob)) { return false; }
+		if (!ReadGeometryBulk(path, AssetTypeIds::kSkinnedMesh, blob)) { return false; }
 		return ParseImportedSkinnedMeshGeometry(Span<const std::byte>{ blob.data(), blob.size() }, outMesh);
 	}
 
@@ -199,7 +199,7 @@ namespace zen
 	{
 		outLods.clear();
 		const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
-		if (!header || header->assetTypeId != kSkinnedMeshAssetTypeId)
+		if (!header || header->assetTypeId != AssetTypeIds::kSkinnedMesh)
 		{
 			return false;
 		}

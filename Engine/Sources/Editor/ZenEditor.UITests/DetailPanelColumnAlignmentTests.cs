@@ -24,7 +24,7 @@ namespace ZenEditor.UITests
     /// </summary>
     public class DetailPanelColumnAlignmentTests
     {
-        private const uint MaterialTypeId = 0x4D41544Cu; // 'MATL'
+        private static readonly AssetTypeId MaterialTypeId = AssetTypeId.Hash("Zen.Material"); // 'MATL'
 
         private readonly ITestOutputHelper _out;
 

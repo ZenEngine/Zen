@@ -47,8 +47,8 @@ namespace ZenEditor.Operations.Editor.Handlers
         public Task<AssetsFindResponse> HandleAsync(AssetsFindRequest request, OperationContext context)
         {
             int limit = Math.Clamp(request.Limit, 1, 5000);
-            var typeNames = new Dictionary<uint, string>();
-            string TypeName(uint wireId)
+            var typeNames = new Dictionary<AssetTypeId, string>();
+            string TypeName(AssetTypeId wireId)
             {
                 if (!typeNames.TryGetValue(wireId, out string? name))
                 {
@@ -108,7 +108,7 @@ namespace ZenEditor.Operations.Editor.Handlers
                 roots = document.Asset.Entities;
             }
 
-            string? scenePath = scenes.ActiveSceneId.IsValid && assets.TryGetAsset(scenes.ActiveSceneId.Value, out AssetRecord record) ? record.Path : null;
+            string? scenePath = scenes.ActiveSceneId.IsValid && assets.TryGetAsset(scenes.ActiveSceneId, out AssetRecord record) ? record.Path : null;
             var builder = new SceneDumpBuilder(request.Depth <= 0 ? int.MaxValue : request.Depth, request.Components, Math.Max(1, request.MaxEntities));
             IReadOnlyList<EntityDto> dtos = builder.Build(roots);
             string sceneName = document.Asset.Name.Length > 0

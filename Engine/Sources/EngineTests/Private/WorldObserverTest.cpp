@@ -1,5 +1,5 @@
 #include <ZnEngine/Entity/WorldObserver.h>
-#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <gtest/gtest.h>
@@ -18,15 +18,15 @@ namespace
 	{
 		std::vector<std::string> events;
 
-		void OnEntityDestroyed(zen::EntityId, zen::Entity& entity) override
+		void OnEntityDestroyed(zen::EntityHandle, zen::Entity& entity) override
 		{
 			events.push_back("destroy:" + entity.GetName());
 		}
-		void OnComponentAdded(zen::EntityId, zen::Entity& entity, zen::EntityComponent&) override
+		void OnComponentAdded(zen::EntityHandle, zen::Entity& entity, zen::EntityComponent&) override
 		{
 			events.push_back("add:" + entity.GetName());
 		}
-		void OnComponentRemoving(zen::EntityId, zen::Entity& entity, zen::EntityComponent&) override
+		void OnComponentRemoving(zen::EntityHandle, zen::Entity& entity, zen::EntityComponent&) override
 		{
 			events.push_back("remove:" + entity.GetName());
 		}
@@ -38,8 +38,8 @@ namespace
 		RecordingObserver observer{};
 		world.AddObserver(observer);
 
-		const zen::EntityId parent{ world.CreateEntity("parent") };
-		const zen::EntityId child{ world.CreateEntity("child") };
+		const zen::EntityHandle parent{ world.CreateEntity("parent") };
+		const zen::EntityHandle child{ world.CreateEntity("child") };
 		world.SetParent(child, parent);
 
 		auto* component{ new zen::TransformComponent() };
@@ -62,7 +62,7 @@ namespace
 		world.AddObserver(observer);
 		world.RemoveObserver(observer);
 
-		const zen::EntityId id{ world.CreateEntity("quiet") };
+		const zen::EntityHandle id{ world.CreateEntity("quiet") };
 		world.GetEntity(id)->AddComponent(new zen::TransformComponent());
 		world.DestroyEntity(id);
 		EXPECT_TRUE(observer.events.empty());

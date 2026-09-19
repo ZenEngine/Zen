@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h> // class ZNENGINE_API用。派生コンポーネント全ヘッダへ連鎖
-#include <ZnEngine/Entity/EntityId.h> // 所有 Entity の焼き込み(MarkChanged が変更リストへ積む)
+#include <ZnEngine/Entity/EntityHandle.h> // 所有 Entity の焼き込み(MarkChanged が変更リストへ積む)
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstdint>
 
@@ -22,6 +22,20 @@ namespace zen
 	* 型判定は RTTI を使わず reflection の `Cast<T>`(`ZnCore/Reflection/Cast.h`)で行う
 	* (旧 AsSpatial/AsLight 等の型ごとの手書き仮想は撤廃。ZEN_REFLECT_BODY の GetTypeInfo が動的型を返す)。
 	*/
+	/**
+	* 変更マークの伝播範囲。「この component が変わったとき、子孫 Entity まで再導出が要るか」を型で決める。
+	* 子孫の world transform は親チェーンの TransformComponent だけで決まる(ComputeWorldTransform)ので、
+	* Subtree を返すのは TransformComponent のみ。それ以外の component に閉じた値(ライトの強度など)は
+	* 子孫に影響しないため Entity で足りる。
+	* 呼び出し側ではなく**型**で決めるのは、reflection / C# からの書き込み(ComponentFieldAccess)も
+	* 同じ MarkChanged を通るため = 書き込み経路を増やしても取りこぼさない。
+	*/
+	enum class ChangePropagation : uint8_t
+	{
+		Entity = 0,
+		Subtree = 1,
+	};
+
 	ZNCLASS()
 	class ZNENGINE_API EntityComponent
 	{
@@ -39,14 +53,26 @@ namespace zen
 		*/
 		void MarkChanged();
 
+		/**
+		* この component の変更が子孫まで波及するか(<see cref="ChangePropagation"/>)。既定は Entity。
+		* TransformComponent だけが Subtree を返す。
+		*/
+		[[nodiscard]] virtual ChangePropagation GetChangePropagation() const noexcept
+		{
+			return ChangePropagation::Entity;
+		}
+
 		/** 最後に MarkChanged された時点の change tick(0 = 一度もマークされていない)。 */
 		[[nodiscard]] uint32_t GetChangedTick() const noexcept { return _changedTick; }
+		/** 所有 Entity(未所属 = 無効 id)/ 所属 World(未所属 = null)。可視化など「同エンティティの他 component」を引く用途。 */
+		[[nodiscard]] EntityHandle GetOwner() const noexcept { return _owner; }
+		[[nodiscard]] World* GetWorld() const noexcept { return _world; }
 
 	private:
 		friend class Entity; // _world/_owner は Entity::AddComponent が焼き込む(slot_map 移動でも値ごと安定)
 		ComponentID _id{};
 		World* _world{ nullptr };   // 所属 World(未所属=null なら MarkChanged は no-op)
-		EntityId _owner{};          // 所有 Entity(変更リストへ積む ID)
+		EntityHandle _owner{};          // 所有 Entity(変更リストへ積む ID)
 		uint32_t _changedTick{ 0 }; // 最終マーク時の World change tick(World 側は 1 始まり=0 と衝突しない)
 	};
 }
