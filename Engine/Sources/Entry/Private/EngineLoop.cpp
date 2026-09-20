@@ -40,7 +40,9 @@
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnScripting/ScriptHost.h>
 #include <ZnRenderCore/DebugDraw.h>
+#include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/TransformGizmo.h>
+#include <ZnEngine/RenderViewBuilder.h> // ギズモの Update 用に担当 view の行列を組む
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
@@ -394,6 +396,25 @@ namespace zen
 					: gizmo.Space() == GizmoSpace::World };
 				gizmo.SetSpace(local ? GizmoSpace::Local : GizmoSpace::World);
 				ZEN_LOG(LogEngineLoop, Info, u8"[gizmo.space] {State}", local ? u8"Local" : u8"World");
+			}
+		};
+
+		// gizmo.show — 選択(エディタ接続)なしでギズモを出す単体確認用(スタンドアロンの描画/ホバー経路の検証)。
+		// エディタ接続中は SceneSync が選択連動で上書きする。
+		zen::ConsoleCommand g_cmdGizmoShow{
+			u8"gizmo.show",
+			u8"ギズモを表示/非表示(単体確認用)。 gizmo.show [0|1] [x y z](位置省略で現在位置)",
+			[](Span<const StringView> args)
+			{
+				TransformGizmo& gizmo{ TransformGizmo::Get() };
+				const bool visible{ args.size() >= 1 ? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !gizmo.IsVisible() };
+				if (args.size() >= 4)
+				{
+					gizmo.SetPosition(Vector3f{ ParseFloatOr(args[1], 0.0f), ParseFloatOr(args[2], 0.0f),
+						ParseFloatOr(args[3], 0.0f) });
+				}
+				gizmo.SetVisible(visible);
+				ZEN_LOG(LogEngineLoop, Info, u8"[gizmo.show] {State}", visible ? u8"On" : u8"Off");
 			}
 		};
 
@@ -1436,6 +1457,14 @@ namespace zen
 				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView);
 		}
 
+		// 全 viewport の描画入力(視点・設定・時刻・scene)を確定する。以後、描画(RenderViewport)はこの
+		// 値コピーだけを読む = client の CameraState / Settings() を描画中に覗かない。全位相の更新
+		// (カメラ LateUpdate・PreRender のプレビュー/サムネイル更新・上の SetFrameCount)より後であること。
+		for (ViewportContext& context : _viewports)
+		{
+			context.CaptureRenderInput();
+		}
+
 		// フレーム中に積まれたバッチ転送(メッシュ VB/IB・スキン済み VB ヘッダ等)を描画発行の直前に
 		// 1 回だけ submit する(同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。
 		// 位置は **UpdateSkinnedFrames / FlushChangedEntities / PreRender より後**: それらが積む転送
@@ -1468,11 +1497,32 @@ namespace zen
 		}
 		// ギズモの担当 view = キーボードフォーカスのペイン(グローバル単一状態のため、分割時は
 		// フォーカスペインだけが Update/描画/ピックする。単面時はメイン=従来と同値)。
+		//
+		// ホバー/ドラッグの解決(Update)は入力処理なので**ゲーム側のここ**で行い、見た目だけを描画入力として
+		// 公開する(GizmoPass は公開済みの GizmoDrawState を読むだけ = 描画パスがギズモ本体を読み書きしない)。
+		// 視点は担当 view の確定済み描画入力(上の CaptureRenderInput)= 描かれる絵と同じカメラで解く。
 		{
 			const ViewportId focusedViewport{ _clientList.Focus() };
-			TransformGizmo::Get().SetActiveViewId(
-				focusedViewport == ViewportId::invalid() ? 0 : focusedViewport.raw);
+			TransformGizmo& gizmo{ TransformGizmo::Get() };
+			gizmo.SetActiveViewId(focusedViewport == ViewportId::invalid() ? 0 : focusedViewport.raw);
+			const ViewportId gizmoViewport{ focusedViewport == ViewportId::invalid() ? _mainViewportId : focusedViewport };
+			if (const ViewportContext* gizmoContext{ _viewports.get(gizmoViewport) })
+			{
+				const ViewportContext::RenderInput& input{ gizmoContext->GetRenderInput() };
+				const uint32_t width{ gizmoContext->GetViewport().Width() };
+				const uint32_t height{ gizmoContext->GetViewport().Height() };
+				if (input.hasCamera && width > 0 && height > 0)
+				{
+					const RenderView gizmoView{ BuildRenderView(input.camera, width, height) };
+					gizmo.Update(TransformGizmo::MakeFrameView(gizmoView));
+				}
+			}
+			gizmo.PublishDrawState();
 		}
+
+		// デバッグ描画を描画入力として公開する(今フレームの生産者 = 各位相の tick と上の VisualizeWorld は発行済み)。
+		// 公開と同時に寿命を進める(one-shot 消去・timed 減衰)。以後に積まれた線分は次フレームの公開に載る。
+		DebugDrawQueue::Get().PublishFrame(deltaSeconds);
 
 		// ゲームUI: binding flush → layout → (dirty時のみ)paint。PreRender 後=ゲーム/エディタの
 		// UiState::Set が全て済んだ後、描画発行(UiApplication::Tick)の直前に UI 状態を確定する。
@@ -1545,15 +1595,10 @@ namespace zen
 		}
 		_tickScheduler.Tick(TickGroup::PostRender, tickInfo);
 
-		// デバッグ描画キューをフレーム末に前進(全ビューポートの flush が読んだ後)。one-shot を消し timed を減衰。
-		DebugDrawQueue::Get().EndFrame(deltaSeconds);
 
-		// TAA velocity 用: prevTransform を現 transform へ追従(フレーム末に 1 回・ビュー数非依存)。
-		// ワールドの描画アスペクトのフレーム末処理(prevTransform 追従 + retire 済み旧 GPU 実体の破棄)。
-		if (WorldRenderAttachment* render{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
-		{
-			render->EndFrame();
-		}
+		// 描画アスペクトのフレーム末処理(prevTransform 追従 + retire 済み旧 GPU 実体の破棄)は描画側の
+		// RenderSystem::EndRenderFrame(UiApplication::Tick の末尾)が全シーン分を行う。ここには無い。
+
 		// 参照ゼロになった非正本 Resource(CPU データ)の回収。
 		if (_resourceManager)
 		{

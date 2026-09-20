@@ -81,9 +81,4 @@ namespace zen
 		RenderSceneWriteGate::NoteWrite(u8"PreviewScene::SetEnvironmentTransform");
 		_render->Scene().GetSkyLightFeature().SetCubeSourceTransform(yawRadians, intensity);
 	}
-
-	void PreviewScene::EndFrame()
-	{
-		_render->EndFrame();
-	}
 }

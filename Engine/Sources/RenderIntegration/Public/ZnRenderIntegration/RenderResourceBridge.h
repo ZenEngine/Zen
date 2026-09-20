@@ -85,7 +85,8 @@ namespace zen
 		bool InvalidateSkinnedMesh(const Guid& guid);
 		/**
 		* 地形の全世代 retire。retire 直前に(全シーンの bridge が登録した)リスナーが保持者を手放す:
-		* TerrainFeature::ReleaseAllFor / 編集セッション・侵食ベイクの End。旧実体は EndFrame で破棄される。
+		* TerrainFeature::ReleaseAllFor / 編集セッション・侵食ベイクの End。旧実体は描画フレーム末尾
+		* (RenderSystem::EndRenderFrame)で破棄される。
 		*/
 		bool InvalidateTerrain(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
@@ -97,8 +98,8 @@ namespace zen
 		/** 全世代 retire(reload の即時回収。新世代は次の Resolve で常駐する)。 */
 		void InvalidateTexture(const Guid& guid);
 
-		/** retire 済みの旧 GPU 実体を破棄する(フレーム末に 1 回。EngineLoop が呼ぶ)。 */
-		void EndFrame();
+		// retire 済み旧 GPU 実体の実破棄は描画側(RenderSystem::EndRenderFrame)が行う。実体の所有者は
+		// RenderSystem 配下のグローバルなので、シーンごとの bridge が駆動する理由は無い。
 
 	private:
 		/** retire される地形実体をこのシーンの保持者から外す(RenderTerrainSystem のリスナー)。 */

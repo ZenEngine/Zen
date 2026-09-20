@@ -75,7 +75,8 @@ namespace zen
 	RGTextureHandle DebugDrawPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
 		RGTextureHandle sceneDepth, RenderView& view, const uint64_t viewChannel)
 	{
-		const TArray<DebugLineSegment>& segments{ DebugDrawQueue::Get().Segments() };
+		// 同期点で公開済みの配列(描画中は不変)。生産者が積みかけの配列は読まない。
+		const TArray<DebugLineSegment>& segments{ DebugDrawQueue::Get().PublishedSegments() };
 		// このビューに属する線分だけ数える(channel 0 = 全ビュー共通。シーン固有はチャネル一致のみ)。
 		const auto visible = [viewChannel](const DebugLineSegment& s) noexcept
 		{

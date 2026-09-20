@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <ZnCore/Math/Matrix44.h>
+#include <ZnEngine/CameraState.h> // RenderInput が値で持つ
 #include <ZnEngine/Viewport.h>
 #include <ZnEngine/ViewportId.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -7,7 +8,6 @@
 
 namespace zen
 {
-	struct CameraState;
 	class RenderScene;
 
 	/**
@@ -37,6 +37,24 @@ namespace zen
 			* (行列だけ valid=false にして色履歴が残る、という分離事故を構造的に防ぐ)。
 			*/
 			uint32_t epoch{ 1 };
+		};
+
+		/**
+		* **描画入力のスナップショット**(同期点で確定する値コピー)。描画(RenderViewport)はこれだけを読み、
+		* client 所有の CameraState や Settings() の生状態を描画中に覗かない = sim と描画を重ねても
+		* 「このフレームをどの視点・どの設定で描くか」が描画の途中で動かない。
+		* 出力寸法(Viewport)とテンポラル履歴(ViewHistory)は含めない: どちらも描画側が draw item から
+		* 導出/更新する描画側の状態。
+		*/
+		struct RenderInput final
+		{
+			bool valid{ false };           // 一度でも Capture されたか
+			bool hasCamera{ false };       // camera 未設定の viewport(寸法だけの view)
+			CameraState camera{};
+			RenderScene* scene{ nullptr };
+			uint64_t frameCount{ 0 };      // Capture 時点の Engine フレーム番号(鮮度判定にも使う)
+			double timeSeconds{ 0.0 };
+			RenderViewSettings settings{};
 		};
 
 		ViewportContext() = default;
@@ -94,6 +112,31 @@ namespace zen
 		[[nodiscard]] RenderViewSettings& Settings() { return _settings; }
 		[[nodiscard]] const RenderViewSettings& Settings() const { return _settings; }
 
+		/**
+		* 今の camera / scene / 設定 / 時刻を描画入力として確定する。フレーム駆動側が**同期点**
+		* (全位相の更新より後・描画発行より前。EngineLoop は SetFrameCount より後)で全 viewport に 1 回呼ぶ。
+		*/
+		void CaptureRenderInput()
+		{
+			_renderInput.valid = true;
+			_renderInput.hasCamera = _camera != nullptr;
+			if (_camera != nullptr)
+			{
+				_renderInput.camera = *_camera;
+			}
+			_renderInput.scene = _scene;
+			_renderInput.frameCount = _frameCount;
+			_renderInput.timeSeconds = _timeSeconds;
+			_renderInput.settings = _settings;
+		}
+
+		/** 今フレームの描画入力が確定済みか(未確定で描くのはフレーム駆動側の Capture 漏れ)。 */
+		[[nodiscard]] bool IsRenderInputCurrent() const noexcept
+		{
+			return _renderInput.valid && _renderInput.frameCount == _frameCount;
+		}
+		[[nodiscard]] const RenderInput& GetRenderInput() const noexcept { return _renderInput; }
+
 	private:
 		ViewportId _id{};
 		Viewport _viewport{};
@@ -103,5 +146,6 @@ namespace zen
 		double _timeSeconds{ 0.0 };
 		ViewHistory _history{};
 		RenderViewSettings _settings{};
+		RenderInput _renderInput{};
 	};
 }

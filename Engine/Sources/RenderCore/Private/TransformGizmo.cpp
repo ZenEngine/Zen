@@ -1,4 +1,5 @@
 #include <ZnRenderCore/TransformGizmo.h>
+#include <ZnRenderCore/RenderView.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <cmath>
 #include <cstring>
@@ -165,6 +166,43 @@ namespace zen
 		_pressPending = false;
 		_dragging = false;
 		_active = GizmoHandle::None;
+	}
+
+	GizmoFrameView TransformGizmo::MakeFrameView(const RenderView& view)
+	{
+		GizmoFrameView frameView{};
+		// 描画(ViewConstantsUnjittered)と同じ unjittered 行列でピック/ドラッグを解く(TAA 後のオーバーレイ)。
+		frameView.viewProj = view.UnjitteredViewProj();
+		frameView.invViewProj = view.UnjitteredViewProj().InverseFast();
+		frameView.viewportWidth = static_cast<float>(view.OutputWidth());  // ヒット判定は出力解像度(マウス座標系)
+		frameView.viewportHeight = static_cast<float>(view.OutputHeight());
+		float m[16];
+		const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
+		std::memcpy(m, &viewToWorld, sizeof(m));
+		frameView.cameraPos = Vector3f{ m[12], m[13], m[14] };
+		// 視線 = viewToWorld の列 2(ビュー +Z のワールド表現)の反転(右手系)。
+		frameView.cameraForward = Vector3f{ -m[8], -m[9], -m[10] }.NormalizedUnsafe();
+		std::memcpy(m, &view.ViewToClip(), sizeof(m));
+		frameView.projScaleY = m[5]; // 列優先の m[1][1] = cot(fovY/2)(正射影は 1/halfHeight)
+		frameView.orthographic = m[11] == 0.0f; // w 行が -z と結合しない = 正射影(GridPass と同じ判定)
+		return frameView;
+	}
+
+	void TransformGizmo::PublishDrawState() noexcept
+	{
+		_drawState.visible = _visible && _mode != GizmoMode::Select;
+		_drawState.mode = _mode;
+		_drawState.activeViewId = _activeViewId;
+		_drawState.position = _position;
+		_drawState.worldSize = _worldSize;
+		for (uint32_t i{ 0 }; i < 3; ++i)
+		{
+			_drawState.axes[i] = _axes[i];
+			_drawState.axisFade[i] = _axisFade[i];
+			_drawState.planeFade[i] = _planeFade[i];
+		}
+		_drawState.hover = _hover;
+		_drawState.active = ActiveHandle();
 	}
 
 	void TransformGizmo::Update(const GizmoFrameView& view)

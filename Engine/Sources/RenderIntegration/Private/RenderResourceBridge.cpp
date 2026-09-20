@@ -42,7 +42,7 @@ namespace zen
 
 	void RenderResourceBridge::ReleaseTerrainHolders(const TerrainRenderResource& terrain)
 	{
-		// 旧実体は EndFrame(DrainRetired)で破棄される。それより前に、生ポインタを持つ全保持者から外す
+		// 旧実体は描画フレーム末尾(RenderSystem::EndRenderFrame の DrainRetired)で破棄される。それより前に、生ポインタを持つ全保持者から外す
 		// (インスタンスは handle を残して terrain=null になり、binder の再同期が新世代で Acquire し直す)。
 		_scene.GetTerrainFeature().ReleaseAllFor(terrain);
 		// 植生/バイオームの生成 CS は WorldData テーブルの bindless index を定数でコピーして持つ。再同期までの間に
@@ -241,12 +241,4 @@ namespace zen
 		_renderTextures.Invalidate(guid);
 	}
 
-	void RenderResourceBridge::EndFrame()
-	{
-		_renderTerrains.DrainRetired();
-		// retire 済み旧世代の実破棄。所有者はグローバル(RenderSystem 配下)なので
-		// 複数シーンの bridge が呼んでも安全(2 回目以降は空)。
-		_renderMeshes.DrainRetired();
-		_renderTextures.DrainRetired();
-	}
 }

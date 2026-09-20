@@ -12,7 +12,7 @@ namespace zen
 
 	/**
 	* デバッグ描画 1 本の線分(ワールド空間)。Sphere/Box/Frustum/Arrow はここへ来る前に線分へ分解済み。
-	* secondsRemaining==0 は「そのフレーム限り」(one-shot)、>0 は EndFrame で減衰し期限切れで消える。
+	* secondsRemaining==0 は「そのフレーム限り」(one-shot)、>0 は PublishFrame で減衰し期限切れで消える。
 	*/
 	struct DebugLineSegment final
 	{
@@ -36,8 +36,9 @@ namespace zen
 	* flush パス(DebugDrawPass)が <see cref="Segments"/> を読んで 1 本のラインパスで描く。RenderCore に
 	* 置くのは、生産者(Engine→RenderCore)も消費者(Renderer→RenderCore)も共通して届く最下層だから。
 	*
-	* ライフサイクル: 生産者はフレーム中に積む → 各ビューポートの flush が読む(消さない)→ エンジンループが
-	* フレーム末に <see cref="EndFrame"/> を 1 回呼び、one-shot を消し timed を減衰させる。単一スレッド前提。
+	* ライフサイクル: 生産者はフレーム中に積む → エンジンループが同期点で <see cref="PublishFrame"/> を 1 回呼ぶ
+	* (公開 + one-shot 消去 + timed 減衰)→ 各ビューポートの flush が公開済み配列を読む(消さない)。
+	* 生産者 API と PublishFrame はゲームスレッド専用、公開済み配列は次の PublishFrame まで不変。
 	*/
 	class ZNRENDERCORE_API DebugDrawQueue final
 	{
@@ -70,19 +71,32 @@ namespace zen
 		void SetActiveChannel(const uint64_t channel) noexcept { _activeChannel = channel; }
 		[[nodiscard]] uint64_t ActiveChannel() const noexcept { return _activeChannel; }
 
-		/** 全消去。 */
-		void Clear() noexcept { _segments.Reset(); }
+		/** 全消去(積みかけ + 公開済み。ゲームスレッドから・描画中でないこと)。 */
+		void Clear() noexcept
+		{
+			_segments.Reset();
+			_published.Reset();
+		}
 
-		/** エンジンフレーム末に 1 回: one-shot を消し、timed を減衰させる(期限切れは削除)。 */
-		void EndFrame(float deltaSeconds);
-
-		/** flush(DebugDrawPass)が読む現在の線分群。 */
+		/** 生産者側の現在の線分群(積みかけ。診断/テスト用 — 描画は <see cref="PublishedSegments"/> を読む)。 */
 		[[nodiscard]] const TArray<DebugLineSegment>& Segments() const noexcept { return _segments; }
+
+		/**
+		* 今の線分群を**描画入力として公開**し(配列ごと入れ替え = コピーなし)、寿命を 1 フレーム進める
+		* (公開した one-shot は積みかけ側から消え、timed は減衰して積みかけ側へ戻る = 旧 EndFrame)。フレーム駆動側が同期点(今フレームの生産者の発行より後・描画発行より前)で
+		* 1 回呼ぶ。描画は公開済みの配列だけを読むので、描画中に生産者が積んでも(sim と描画を重ねても)
+		* 描いている配列は動かない。公開より後に積まれた線分は次の公開に載る(失われない・1 フレーム遅れる)。
+		*/
+		void PublishFrame(float deltaSeconds);
+
+		/** flush(DebugDrawPass)が読む公開済みの線分群。 */
+		[[nodiscard]] const TArray<DebugLineSegment>& PublishedSegments() const noexcept { return _published; }
 
 	private:
 		DebugDrawQueue() = default;
 
 		TArray<DebugLineSegment> _segments{};
+		TArray<DebugLineSegment> _published{}; // PublishFrame の公開先(描画側が読む。_segments と入れ替えて使い回す)
 		uint64_t _activeChannel{ 0 };
 	};
 

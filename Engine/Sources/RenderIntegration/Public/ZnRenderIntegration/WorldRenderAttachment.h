@@ -37,8 +37,8 @@ namespace zen
 		[[nodiscard]] RenderResourceBridge& Bridge() noexcept { return _bridge; }
 		[[nodiscard]] RenderSceneBinder& Binding() noexcept { return _binding; }
 
-		/** フレーム末処理(prevTransform 追従 + retire 済み旧 GPU 実体の破棄)を 1 呼び出しに集約。 */
-		void EndFrame();
+		// フレーム末処理(prevTransform 追従 + retire 済み旧 GPU 実体の破棄)は描画側の
+		// RenderSystem::EndRenderFrame が駆動する(ゲーム側から描画シーンへの窓外書き込みを無くすため)。
 
 	private:
 		// 宣言順=初期化順・破棄は逆順(binding → bridge → scene の順で死ぬ)。順序契約はこの並びが正。

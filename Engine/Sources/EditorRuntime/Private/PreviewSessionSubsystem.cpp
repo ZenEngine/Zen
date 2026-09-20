@@ -458,12 +458,7 @@ namespace zen
 		_drawTick.SetGroup(TickGroup::PreRender);
 		_drawTick.SetDebugName(u8"Preview.UpdateAndDraw");
 		_tickScheduler.Register(_drawTick);
-
-		// PostRender: プレビュー World の retire 前進(非表示中も安全)。
-		_endFrameTick.BindLambda([this](const TickInfo&) { EndFrame(); });
-		_endFrameTick.SetGroup(TickGroup::PostRender);
-		_endFrameTick.SetDebugName(u8"Preview.EndFrame");
-		_tickScheduler.Register(_endFrameTick);
+		// フレーム末の retire 前進 / prevTransform 追従は描画側(RenderSystem::EndRenderFrame)が全シーン分を行う。
 	}
 
 	void PreviewSessionSubsystem::Deinitialize()
@@ -477,7 +472,6 @@ namespace zen
 			_link->Messages().Unregister<SetAnimPreviewContextMsg>();
 			_link->Messages().Unregister<SetAnimPreviewStateMsg>();
 		}
-		_tickScheduler.Unregister(_endFrameTick);
 		_tickScheduler.Unregister(_drawTick);
 		_tickScheduler.Unregister(_processTick);
 		g_activePreviewSubsystem = nullptr;
@@ -1022,13 +1016,5 @@ namespace zen
 					root.markers = builder.Append(Span<const AnimPreviewMarker>{ markers.data(), markers.size() });
 				}
 			});
-	}
-
-	void PreviewSessionSubsystem::EndFrame()
-	{
-		for (const std::unique_ptr<PreviewViewportSession>& session : _sessionPool)
-		{
-			session->EndFrame();
-		}
 	}
 }

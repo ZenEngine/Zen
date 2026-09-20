@@ -160,11 +160,7 @@ namespace zen
 		_updateTick.SetGroup(TickGroup::PreRender);
 		_updateTick.SetDebugName(u8"Thumbnail.Update");
 		_tickScheduler.Register(_updateTick);
-
-		_endFrameTick.BindLambda([this](const TickInfo&) { EndFrame(); });
-		_endFrameTick.SetGroup(TickGroup::PostRender);
-		_endFrameTick.SetDebugName(u8"Thumbnail.EndFrame");
-		_tickScheduler.Register(_endFrameTick);
+		// フレーム末の retire 前進 / prevTransform 追従は描画側(RenderSystem::EndRenderFrame)が全シーン分を行う。
 	}
 
 	void AssetThumbnailSubsystem::Deinitialize()
@@ -173,7 +169,6 @@ namespace zen
 		{
 			_link->Messages().Unregister<RenderAssetThumbnailMsg>();
 		}
-		_tickScheduler.Unregister(_endFrameTick);
 		_tickScheduler.Unregister(_updateTick);
 		_tickScheduler.Unregister(_processTick);
 		_queue.clear();
@@ -622,30 +617,6 @@ namespace zen
 		}
 		case Phase::Idle:
 			break;
-		}
-	}
-
-	void AssetThumbnailSubsystem::EndFrame()
-	{
-		if (_stage == nullptr)
-		{
-			return;
-		}
-		if (_stage->meshScene != nullptr)
-		{
-			_stage->meshScene->EndFrame();
-		}
-		if (_stage->prefabScene != nullptr)
-		{
-			_stage->prefabScene->EndFrame();
-		}
-		if (_stage->materialScene != nullptr)
-		{
-			_stage->materialScene->EndFrame();
-		}
-		if (_stage->animScene != nullptr)
-		{
-			_stage->animScene->EndFrame();
 		}
 	}
 }

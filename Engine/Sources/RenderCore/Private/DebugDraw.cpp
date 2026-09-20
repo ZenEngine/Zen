@@ -4,6 +4,7 @@
 #include <ZnCore/Math/Quaternion.h>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace zen
 {
@@ -139,26 +140,28 @@ namespace zen
 		Line(to, base - up * headWidth, color, duration, depthTest);
 	}
 
-	void DebugDrawQueue::EndFrame(float deltaSeconds)
+	void DebugDrawQueue::PublishFrame(float deltaSeconds)
 	{
-		// one-shot(secondsRemaining<=0)は消す。timed は減衰させ、期限切れも消す。
-		// 生存分だけを前詰めして tail を捨てる(順序は問わない描画なので単純圧縮でよい)。
-		int32_t write{ 0 };
-		const int32_t count{ static_cast<int32_t>(_segments.Num()) };
+		// 公開と寿命の前進を 1 か所で行う。one-shot(大多数)は公開と同時に消費されるので、コピーせず
+		// 配列ごと入れ替える(swap)= 公開コストは線分数に依らずほぼゼロ。timed だけを減衰させて積みかけ側へ
+		// 戻す。公開より後に積まれた線分は積みかけ側に残り、次の公開に載る(描画中/PostRender の発行も失われない)。
+		_published.Reset(); // 容量は保持(次の積みかけ側として使い回す)
+		std::swap(_segments, _published);
+		const int32_t count{ static_cast<int32_t>(_published.Num()) };
 		for (int32_t read{ 0 }; read < count; ++read)
 		{
-			DebugLineSegment seg{ _segments[read] };
-			if (seg.secondsRemaining <= 0.0f)
+			const DebugLineSegment& published{ _published[read] };
+			if (published.secondsRemaining <= 0.0f)
 			{
-				continue; // one-shot: このフレームで消費済み
+				continue; // one-shot: 今回の公開で消費
 			}
+			DebugLineSegment seg{ published };
 			seg.secondsRemaining -= deltaSeconds;
 			if (seg.secondsRemaining <= 0.0f)
 			{
-				continue; // 期限切れ
+				continue; // 期限切れ(今回の公開が最後の 1 フレーム)
 			}
-			_segments[write++] = seg;
+			_segments.Add(seg); // 順序は問わない描画なので追記でよい
 		}
-		_segments.Resize(static_cast<uint32_t>(write));
 	}
 }

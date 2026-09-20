@@ -38,6 +38,7 @@ namespace zen
 		, _giProbeVolume{ std::make_unique<GiProbeVolume>(
 			system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice()) }
+		, _system{ system }
 		, _materials{ system.GetMaterialSystem() }
 		, _materialShaders{ system.GetMaterialShaderCache() }
 		, _samplers{ system.GetSamplerCache() }
@@ -68,10 +69,18 @@ namespace zen
 		RegisterFeature(FeatureKey<EditorIconFeature>(), _editorIcons.get());
 		RegisterFeature(FeatureKey<RayTracingScene>(), _rayTracing.get());
 		RegisterFeature(FeatureKey<MeshletScene>(), _meshletScene.get());
+
+		_system.RegisterScene(*this); // 描画フレーム末尾(RenderSystem::EndRenderFrame)の巡回対象
+	}
+
+	void RenderScene::EndRenderFrame()
+	{
+		_meshFeature->EndFrame(); // TAA velocity 用: prevTransform を描いた transform へ追従
 	}
 
 	RenderScene::~RenderScene()
 	{
+		_system.UnregisterScene(*this);
 		// 拡張 feature は組み込みより先に(登録の逆順で)畳む(組み込み feature に依存し得るため)。
 		while (!_ownedFeatures.empty())
 		{

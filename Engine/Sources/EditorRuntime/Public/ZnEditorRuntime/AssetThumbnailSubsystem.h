@@ -68,7 +68,6 @@ namespace zen
 
 		void ProcessQueue();                    // FrameBegin: 次の要求を開始
 		void Update(float deltaSeconds);        // PreRender: ロード監視 → capture → 送信
-		void EndFrame();                        // PostRender: 各ステージの retire 前進
 		void EnsureStage();
 		void UpdateEnvironment();               // 既定環境(HDR キューブ)のロード完了を各シーンへ反映
 		void AbortCurrent(const char8_t* reason);
@@ -91,6 +90,5 @@ namespace zen
 
 		TickFunction _processTick{};
 		TickFunction _updateTick{};
-		TickFunction _endFrameTick{};
 	};
 }

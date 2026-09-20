@@ -136,7 +136,6 @@ namespace zen
 
 		void ProcessRequests();                 // FrameBegin: 保留操作の適用(窓の割当/差し替え/設定)
 		void UpdateAndDraw(float deltaSeconds);  // PreRender: 全セッションのカメラ更新+draw item
-		void EndFrame();                         // PostRender: 全セッションの retire 前進
 
 		/** アニメプレビュー document(joint 木・クリップ情報・結合診断)を ZPRB 化してエディタへ送る。 */
 		void SendAnimDocument(uint64_t sessionId, const AnimPreviewDocumentInfo& info);
@@ -167,6 +166,5 @@ namespace zen
 
 		TickFunction _processTick{};
 		TickFunction _drawTick{};
-		TickFunction _endFrameTick{};
 	};
 }

@@ -14,9 +14,12 @@
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace zen
 {
+	class RenderScene;
+
 	/**
 	* レンダラのグローバルサービス(device 寿命で1個)。**device と、シーン非依存の共有資源の所有者**:
 	* - <see cref="rhi::Device"/>       : RHI デバイス(生成は合成ルート=EngineLoop、所有をここへ移譲)
@@ -113,6 +116,20 @@ namespace zen
 		*/
 		GpuMaterial RegisterDevFallbackMaterial(uint32_t albedoSrvIndex);
 
+		/**
+		* **描画フレームの末尾**(全窓の RenderGraph::Execute の後に 1 回。描画側 = UiRenderer::EndFrame が呼ぶ)。
+		* 「描画がそのフレームを処理し終えた」ことに依存する後始末をここへ集める:
+		*  - 生存する全 RenderScene の prevTransform 追従(TAA velocity 用。描いた状態が次フレームの prev)
+		*  - hot-reload で retire した旧 GPU 実体(mesh / texture / terrain)の実破棄
+		* ゲーム側(World / 結線層)は呼ばない = 描画シーンの窓外書き込みにならない(RenderSceneWriteGate)。
+		* sim と描画を重ねる段では、これが RenderThread 側のフレーム末処理になる。
+		*/
+		void EndRenderFrame();
+
+		/** RenderScene の ctor / dtor が呼ぶ(EndRenderFrame の巡回対象。非所有)。 */
+		void RegisterScene(RenderScene& scene);
+		void UnregisterScene(RenderScene& scene);
+
 	private:
 		/** 1 パイプラインを Recipe から作り直す(失敗なら標準 Recipe へフォールバック)。report に計上する。 */
 		void RebuildPipeline(uint64_t viewportId, RenderPipeline& pipeline, RebuildReport& report);
@@ -130,6 +147,7 @@ namespace zen
 		RenderTerrainSystem _renderTerrains; // 地形 GPU 実体の所有者(全シーン共有。ノード param を _materials へ登録)
 		MaterialShaderCache _materialShaders;
 		PsoCache _psoCache; // パス PSO の共有キャッシュ(pipeline 群より先に生成・後に破棄)
+		std::vector<RenderScene*> _scenes; // 生存中の RenderScene(非所有。scene の ctor/dtor が登録/解除)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderViewState>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> _viewportPipelines; // 最後に宣言 = 最初に破棄
 	};

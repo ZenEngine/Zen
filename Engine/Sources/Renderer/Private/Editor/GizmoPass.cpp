@@ -230,50 +230,35 @@ namespace zen
 
 	RGTextureHandle GizmoPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor, RenderView& view)
 	{
-		TransformGizmo& gizmo{ TransformGizmo::Get() };
-		// Select モードはハンドルを描かない(インタラクションも BeginPress/Update 側でモードゲート済み)。
-		if (!gizmo.IsVisible() || gizmo.Mode() == GizmoMode::Select)
+		// 読むのは**同期点で公開済みの見た目**だけ(値コピー)。ホバー/ドラッグの解決(TransformGizmo::Update)は
+		// 入力処理としてゲーム側が済ませている = 描画パスがギズモ本体を読み書きしない。
+		const GizmoDrawState& gizmo{ TransformGizmo::Get().PublishedDrawState() };
+		// Select モードはハンドルを描かない(visible に畳んである)。
+		if (!gizmo.visible)
 		{
 			return ldrColor;
 		}
-		// ギズモはグローバル単一状態 — 複数ペイン(4 分割)ではフォーカス中の view だけが
-		// Update/描画する(全ペインが Update すると視点が毎フレーム入れ替わり壊れる)。0 = 制限なし。
-		if (gizmo.ActiveViewId() != 0 && view.ViewId() != gizmo.ActiveViewId())
+		// ギズモはグローバル単一状態 — 複数ペイン(4 分割)ではフォーカス中の view だけが描く
+		// (Update もその view の視点で解かれている)。0 = 制限なし。
+		if (gizmo.activeViewId != 0 && view.ViewId() != gizmo.activeViewId)
 		{
 			return ldrColor;
 		}
 
-		// ---- view 情報を組み立てて gizmo を更新(ホバー/ドラッグ解決はここで起きる)。 ----
-		GizmoFrameView frameView{};
-		// 描画(ViewConstantsUnjittered)と同じ unjittered 行列でピック/ドラッグを解く(TAA 後のオーバーレイ)。
-		frameView.viewProj = view.UnjitteredViewProj();
-		frameView.invViewProj = view.UnjitteredViewProj().InverseFast();
-		frameView.viewportWidth = static_cast<float>(view.OutputWidth());  // ギズモのヒット判定/描画は出力解像度(マウス座標系)
-		frameView.viewportHeight = static_cast<float>(view.OutputHeight());
-		{
-			float m[16];
-			const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
-			std::memcpy(m, &viewToWorld, sizeof(m));
-			frameView.cameraPos = Vector3f{ m[12], m[13], m[14] };
-			// 視線 = viewToWorld の列 2(ビュー +Z のワールド表現)の反転(右手系)。
-			frameView.cameraForward = Vector3f{ -m[8], -m[9], -m[10] }.NormalizedUnsafe();
-			std::memcpy(m, &view.ViewToClip(), sizeof(m));
-			frameView.projScaleY = m[5]; // 列優先の m[1][1] = cot(fovY/2)(正射影は 1/halfHeight)
-			frameView.orthographic = m[11] == 0.0f; // w 行が -z と結合しない = 正射影(GridPass と同じ判定)
-		}
-		gizmo.Update(frameView);
+		// テッセレートの視線依存部(正対リング・ガイド線の長さ)はこの view の視点で組む。
+		const GizmoFrameView frameView{ TransformGizmo::MakeFrameView(view) };
 
-		const float S{ gizmo.WorldSize() };
+		const float S{ gizmo.worldSize };
 		if (S <= 0.0f)
 		{
 			return ldrColor;
 		}
 
 		// ---- テッセレート(半透明 → 不透明 → ガイドの順に emit = そのままブレンド順)。 ----
-		const Vector3f origin{ gizmo.Position() };
-		const GizmoHandle hover{ gizmo.HoverHandle() };
-		const GizmoHandle active{ gizmo.ActiveHandle() };
-		const GizmoMode mode{ gizmo.Mode() };
+		const Vector3f origin{ gizmo.position };
+		const GizmoHandle hover{ gizmo.hover };
+		const GizmoHandle active{ gizmo.active };
+		const GizmoMode mode{ gizmo.mode };
 		const bool anyActive{ active != GizmoHandle::None };
 		const float worldPerPixel{ S / TransformGizmo::kScreenSizePx };
 
@@ -313,7 +298,7 @@ namespace zen
 		{
 			for (uint32_t i{ 0 }; i < 3; ++i)
 			{
-				const float fade{ gizmo.PlaneFade(i) };
+				const float fade{ gizmo.planeFade[i] };
 				if (fade <= 0.02f)
 				{
 					continue;
@@ -328,7 +313,7 @@ namespace zen
 					continue;
 				}
 				const float radius{ TransformGizmo::kRingRadius * S };
-				tess.Ring(origin, gizmo.Axis((i + 1) % 3), gizmo.Axis((i + 2) % 3),
+				tess.Ring(origin, gizmo.axes[(i + 1) % 3], gizmo.axes[(i + 2) % 3],
 					radius - worldPerPixel * 2.5f, radius, color, 48);
 			}
 		}
@@ -336,14 +321,14 @@ namespace zen
 		// 平面クアッド ×3(法線 = 軸 i、対応 2 軸の正象限)。半透明フィル + 濃いボーダー枠。移動のみ。
 		for (uint32_t i{ 0 }; mode == GizmoMode::Translate && i < 3; ++i)
 		{
-			const float fade{ gizmo.PlaneFade(i) };
+			const float fade{ gizmo.planeFade[i] };
 			if (fade <= 0.02f)
 			{
 				continue;
 			}
 			const GizmoHandle handle{ static_cast<GizmoHandle>(static_cast<uint8_t>(GizmoHandle::PlaneYZ) + i) };
-			const Vector3f& axisU{ gizmo.Axis((i + 1) % 3) };
-			const Vector3f& axisV{ gizmo.Axis((i + 2) % 3) };
+			const Vector3f& axisU{ gizmo.axes[(i + 1) % 3] };
+			const Vector3f& axisV{ gizmo.axes[(i + 2) % 3] };
 			const bool hovered{ hover == handle };
 			const bool isActive{ active == handle };
 			const bool hidden{ anyActive && !isActive };
@@ -377,13 +362,13 @@ namespace zen
 		// 軸ハンドル ×3(シャフト円筒 + 移動=円錐ヘッド / スケール=立方体ヘッド)。回転は無し。
 		for (uint32_t i{ 0 }; mode != GizmoMode::Rotate && i < 3; ++i)
 		{
-			const float fade{ gizmo.AxisFade(i) };
+			const float fade{ gizmo.axisFade[i] };
 			if (fade <= 0.02f)
 			{
 				continue;
 			}
 			const GizmoHandle handle{ static_cast<GizmoHandle>(static_cast<uint8_t>(GizmoHandle::AxisX) + i) };
-			const Vector3f& axis{ gizmo.Axis(i) };
+			const Vector3f& axis{ gizmo.axes[i] };
 			Vector3f basisU{}, basisV{};
 			MakeBasis(axis, basisU, basisV);
 			const bool isActive{ active == handle };
@@ -412,7 +397,7 @@ namespace zen
 			&& (active == GizmoHandle::AxisX || active == GizmoHandle::AxisY || active == GizmoHandle::AxisZ))
 		{
 			const uint32_t i{ static_cast<uint32_t>(active) - static_cast<uint32_t>(GizmoHandle::AxisX) };
-			const Vector3f& axis{ gizmo.Axis(i) };
+			const Vector3f& axis{ gizmo.axes[i] };
 			const Vector3f side{ Vector3f::Cross(axis, viewDir) };
 			const float sideLength{ side.Length() };
 			if (sideLength > 1.0e-4f)

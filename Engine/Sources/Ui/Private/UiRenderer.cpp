@@ -379,6 +379,12 @@ namespace zen
 	void UiRenderer::EndFrame()
 	{
 		_resourcePool->EndFrame();
+		// 全窓の Execute が済んだ = 描画側のフレーム末。prevTransform 追従と retire 済み GPU 実体の破棄は
+		// 「描画がこのフレームを処理し終えた後」の仕事なので、ゲーム側の PostRender ではなくここが駆動する。
+		if (_renderSystem != nullptr)
+		{
+			_renderSystem->EndRenderFrame();
+		}
 	}
 
 	void UiRenderer::SetViewportDrawItems(UiWindow& window, Span<const ViewportDrawItem> items)

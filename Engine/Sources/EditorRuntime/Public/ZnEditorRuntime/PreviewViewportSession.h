@@ -24,7 +24,7 @@ namespace zen
 	* 描画は UiRenderer の per-window 経路に「全面 1 item を発行する普通の窓」として乗る。
 	* 入力は共有 InputRouter を迂回して orbit client へ直結(全面 1 viewport=hit-test 不要)。
 	* view mode / 露出は ViewportContext::Settings()(所有者)へ書く — pipeline へは触らない。
-	* 駆動(ProcessRequests 相当の要求適用/UpdateAndDraw/EndFrame/DetachInput)は
+	* 駆動(ProcessRequests 相当の要求適用/UpdateAndDraw/DetachInput)は
 	* PreviewSessionSubsystem が TickScheduler 経由で行う。
 	*/
 	class ZNEDITORRUNTIME_API PreviewViewportSession final
@@ -134,7 +134,6 @@ namespace zen
 		void ShowEnvironmentCube(const Guid& cubeGuid);
 
 		void UpdateAndDraw(float deltaSeconds); // PreRender: カメラ更新+ロード完了反映+draw item 発行
-		void EndFrame();                        // PostRender: プレビュー World の retire 前進
 		void DetachInput();                     // teardown 前段: listener(生ポインタ)を外す
 
 	private:

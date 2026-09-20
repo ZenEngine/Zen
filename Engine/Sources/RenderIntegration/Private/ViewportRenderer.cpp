@@ -5,6 +5,7 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/TemporalJitter.h>
 #include <ZnRenderer/RenderPipeline.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderViewState.h>
 #include <ZnRhi/Rhi.h>
@@ -41,6 +42,19 @@ namespace zen
 	RGTextureHandle RenderViewport(RenderGraph& graph, RenderSystem& system, ViewportContext& context)
 	{
 		rhi::Device& device{ system.GetDevice() };
+
+		// 視点・設定・時刻・scene は**同期点で確定したスナップショット**だけを読む(client の CameraState や
+		// Settings() の生状態を描画中に覗かない)。未確定はフレーム駆動側の Capture 漏れ: 描画中(freeze)なら
+		// 契約違反として assert し、その場で確定して描く(テスト等の単発描画は freeze 外 = 自動確定のみ)。
+		if (!context.IsRenderInputCurrent())
+		{
+			ZEN_ASSERT_MSG(!RenderSceneWriteGate::IsFrozen(),
+				u8"描画入力が未確定の viewport を描こうとした(同期点での ViewportContext::CaptureRenderInput 漏れ)");
+			context.CaptureRenderInput();
+		}
+		const ViewportContext::RenderInput& input{ context.GetRenderInput() };
+		const CameraState* const inputCamera{ input.hasCamera ? &input.camera : nullptr };
+
 		const uint32_t width{ context.GetViewport().Width() };
 		const uint32_t height{ context.GetViewport().Height() };
 
@@ -53,11 +67,11 @@ namespace zen
 		// テンポラル設定(内部解像度比 + ジッタ)はパイプラインの provider(Taa / アップスケーラノード)が決める。
 		// 置き換え表示の分岐とパストレーサは等倍・ジッタ無し(ResolveTemporalViewSetup が返す)。
 		ITemporalJitterProvider::Request temporalRequest{};
-		temporalRequest.frameIndex = context.FrameCount();
+		temporalRequest.frameIndex = input.frameCount;
 		temporalRequest.outputWidth = width;
 		temporalRequest.outputHeight = height;
 		temporalRequest.requestedRenderScale = std::clamp(GCVarRenderScale.Get(), 0.25f, 1.0f);
-		const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(context.Settings(), temporalRequest) };
+		const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(input.settings, temporalRequest) };
 
 		// 内部(レンダー)解像度: viewport(出力)サイズ × 比。置き換え表示の分岐は等倍(アップスケーラを通らない)。
 		const float renderScale{ std::clamp(temporal.renderScale, 0.25f, 1.0f) };
@@ -66,9 +80,9 @@ namespace zen
 
 		// ローカル RenderView を組む(サイズ確定後=初回/リサイズで不正にならない)。
 		RenderView view{};
-		if (const CameraState* camera{ context.Camera() })
+		if (inputCamera != nullptr)
 		{
-			view = BuildRenderView(*camera, renderWidth, renderHeight);
+			view = BuildRenderView(*inputCamera, renderWidth, renderHeight);
 		}
 		else
 		{
@@ -83,7 +97,7 @@ namespace zen
 		const Matrix44f unjitteredInvViewProj{ unjitteredViewProj.InverseFast() };
 		float jitterX{ 0.0f };
 		float jitterY{ 0.0f };
-		if (temporal.active && context.Camera() != nullptr && width > 0 && height > 0)
+		if (temporal.active && inputCamera != nullptr && width > 0 && height > 0)
 		{
 			// ピクセル単位([-0.5, 0.5]・内部解像度)→ NDC 単位(ndc += 2 * pixel / renderSize)。
 			jitterX = temporal.pixelX * 2.0f / static_cast<float>(renderWidth);
@@ -91,7 +105,7 @@ namespace zen
 			Matrix44f jitteredProj{ view.ViewToClip() };
 			float m[16];
 			std::memcpy(m, &jitteredProj, sizeof(m));
-			if (context.Camera()->projection == CameraProjection::Orthographic)
+			if (inputCamera->projection == CameraProjection::Orthographic)
 			{
 				// 正射影は w'=1 で列 2 は z 係数 — 列 2 に書くと NDC オフセットが深度比例のシアーになる。
 				// 平行移動列(列 3)へ加算すれば ndc.xy += jitter(velocity 側の unjitter `-= jitter*w` は
@@ -120,9 +134,9 @@ namespace zen
 		perView.invViewProj = view.ViewProj().InverseFast();
 		perView.invViewProjUnjittered = unjitteredInvViewProj; // prevViewProj(unjittered)との再投影組
 
-		if (const CameraState* camera{ context.Camera() })
+		if (inputCamera != nullptr)
 		{
-			std::memcpy(&perView.cameraWorldPos, &camera->position, sizeof(perView.cameraWorldPos));
+			std::memcpy(&perView.cameraWorldPos, &inputCamera->position, sizeof(perView.cameraWorldPos));
 		}
 
 		// 前フレーム行列(テンポラルリプロジェクション用)。初回/カメラカット(valid=false)は現在値で
@@ -131,7 +145,7 @@ namespace zen
 		perView.prevViewProj = history.valid ? history.prevViewProj : unjitteredViewProj;
 		perView.prevInvViewProj = history.valid ? history.prevInvViewProj : unjitteredInvViewProj;
 		view.SetPrevViewProj(perView.prevViewProj); // GPU オクルージョンも前フレーム Hi-Z を前フレーム行列で引く
-		perView.frameIndex = static_cast<uint32_t>(context.FrameCount());
+		perView.frameIndex = static_cast<uint32_t>(input.frameCount);
 		const float jitter[2]{ jitterX, jitterY };
 		const float prevJitter[2]{ history.valid ? history.prevJitterX : jitterX,
 			history.valid ? history.prevJitterY : jitterY };
@@ -170,15 +184,15 @@ namespace zen
 		// 視点依存リソース(履歴テクスチャ等)のキーと時刻。Renderer 層を Engine 層(ViewportId)に
 		// 依存させないため素の uint64 で運ぶ。
 		view.SetViewId(static_cast<uint64_t>(context.Id()));
-		view.SetFrameIndex(context.FrameCount());
+		view.SetFrameIndex(input.frameCount);
 		view.SetTemporalEpoch(history.epoch); // 履歴テクスチャ/露出が世代差で一括無効化するためのキー
-		view.SetTimeSeconds(context.TimeSecondsPrecise());
+		view.SetTimeSeconds(input.timeSeconds);
 
-		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、ここは毎フレームの
-		// スナップショットコピー。パイプラインは view.Settings() を読むだけ。
-		view.SetSettings(context.Settings());
+		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、描画が読むのは同期点で
+		// 確定したコピー。パイプラインは view.Settings() を読むだけ。
+		view.SetSettings(input.settings);
 
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。
-		return pipeline.Render(graph, context.Scene(), view, viewState);
+		return pipeline.Render(graph, input.scene, view, viewState);
 	}
 }

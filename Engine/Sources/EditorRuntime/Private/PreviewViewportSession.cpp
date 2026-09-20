@@ -709,14 +709,6 @@ namespace zen
 		}
 	}
 
-	void PreviewViewportSession::EndFrame()
-	{
-		if (_state != nullptr && _state->scene != nullptr)
-		{
-			_state->scene->EndFrame(); // プレビュー World の retire も毎フレーム前進(非表示中も安全)
-		}
-	}
-
 	void PreviewViewportSession::DetachInput()
 	{
 		// listener(生ポインタ)を UiApplication 破棄前に外す(以後の通知防止。アダプタ本体はセッションと一緒に死ぬ)。

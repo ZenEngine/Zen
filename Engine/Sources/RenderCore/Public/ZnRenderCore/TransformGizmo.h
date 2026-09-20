@@ -37,7 +37,7 @@ namespace zen
 		Select, // ギズモ非表示・非インタラクション(ハンドルがクリックを奪わない=素の選択のみ)
 	};
 
-	/** Update に渡す view 情報(1 フレームぶん)。GizmoPass が RenderView から組み立てる。 */
+	/** Update に渡す view 情報(1 フレームぶん)。TransformGizmo::MakeFrameView が RenderView から組み立てる。 */
 	struct GizmoFrameView final
 	{
 		Matrix44f viewProj{ Matrix44f::Identity };    // world→clip
@@ -51,12 +51,33 @@ namespace zen
 	};
 
 	/**
+	* 描画入力として公開するギズモの見た目(値コピー)。GizmoPass はこれだけを読む = 入力で動き続ける
+	* ギズモ本体(ターゲット/ホバー/ドラッグ)を描画中に覗かない。
+	*/
+	struct GizmoDrawState final
+	{
+		bool visible{ false };        // 表示中かつ Select 以外(描くものがある)
+		GizmoMode mode{ GizmoMode::Translate };
+		uint64_t activeViewId{ 0 };   // 担当 view(0 = 制限なし)
+		Vector3f position{};
+		float worldSize{ 0.0f };
+		Vector3f axes[3]{ { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+		float axisFade[3]{ 1.0f, 1.0f, 1.0f };
+		float planeFade[3]{ 1.0f, 1.0f, 1.0f };
+		GizmoHandle hover{ GizmoHandle::None };
+		GizmoHandle active{ GizmoHandle::None };
+	};
+
+	class RenderView;
+
+	/**
 	* 移動(translate)ギズモの状態機械 + インタラクション数学(CPU のみ・device 非依存)。**グローバルサービス**
 	* (DebugDrawQueue と同じ配置理由: 入力の生産者 EditorRuntime と描画の消費者 Renderer の共通最下層が RenderCore)。
 	*
 	* - 入力(viewport client): <see cref="SetPointer"/> / <see cref="BeginPress"/> / <see cref="EndPress"/>
-	* - 毎フレーム(GizmoPass): <see cref="Update"/> が画面一定サイズ・ホバー・ドラッグを解決して位置を進める
-	* - 描画(GizmoPass): Axis/Fade/Hover 等のアクセサを読んでハンドルメッシュをテッセレートする
+	* - 毎フレーム(ゲーム側 = フレーム駆動側): <see cref="Update"/> が画面一定サイズ・ホバー・ドラッグを解決して
+	*   位置を進め、<see cref="PublishDrawState"/> が見た目を描画入力として公開する
+	* - 描画(GizmoPass): 公開済みの <see cref="GizmoDrawState"/> だけを読んでハンドルメッシュをテッセレートする
 	*
 	* ピッキングは解析(軸=スクリーン距離、平面=レイ交差)。ハンドルは形状既知の少数プリミティブなので
 	* GPU ID バッファより低遅延・高精度(ID バッファはシーンオブジェクト選択で導入予定)。
@@ -134,8 +155,19 @@ namespace zen
 
 		[[nodiscard]] bool IsDragging() const noexcept { return _dragging; }
 
-		//--- 毎フレーム(消費者: GizmoPass が view 確定後に 1 回呼ぶ)
+		//--- 毎フレーム(ゲーム側: フレーム駆動側が担当 view の視点で 1 回呼ぶ。描画パスからは呼ばない =
+		//    ホバー/ドラッグの解決は入力処理であって描画ではない)
 		void Update(const GizmoFrameView& view);
+
+		/** 担当 view の RenderView(ジッタ注入前)から Update 用の view 情報を組む(出力解像度 = マウス座標系)。 */
+		[[nodiscard]] static GizmoFrameView MakeFrameView(const RenderView& view);
+
+		/**
+		* Update 後の見た目を描画入力として公開する(同期点で 1 回。GizmoPass は <see cref="PublishedDrawState"/> を読む)。
+		* (アクセサ名に DrawState は使えない: Win32 の DrawState マクロが DrawStateW へ置換する)
+		*/
+		void PublishDrawState() noexcept;
+		[[nodiscard]] const GizmoDrawState& PublishedDrawState() const noexcept { return _drawState; }
 
 		/**
 		* モニタDPI倍率(96dpi=1.0)。画面一定サイズ(kScreenSizePx)とピック閾値の両方に掛かる —
@@ -195,5 +227,7 @@ namespace zen
 		Vector3f _dragStartVector{}; // Rotate: 開始時の中心→ヒット方向(正規化)
 		Vector3f _dragStartScale{ 1.0f, 1.0f, 1.0f }; // Scale: 開始時のスケール
 		float _dragStartDistance{ 0.0f };              // Scale(uniform): 開始時の中心→ヒット距離
+
+		GizmoDrawState _drawState{}; // PublishDrawState のコピー先(描画側が読む)
 	};
 }

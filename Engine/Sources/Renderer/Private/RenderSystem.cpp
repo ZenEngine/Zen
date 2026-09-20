@@ -1,7 +1,11 @@
 #include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace zen
@@ -24,6 +28,38 @@ namespace zen
 	}
 
 	RenderSystem::~RenderSystem() = default; // メンバ逆順: pipeline 群 → サービス群 → device の順で破棄される
+
+	void RenderSystem::RegisterScene(RenderScene& scene)
+	{
+		_scenes.push_back(&scene);
+	}
+
+	void RenderSystem::UnregisterScene(RenderScene& scene)
+	{
+		const auto it{ std::find(_scenes.begin(), _scenes.end(), &scene) };
+		ZEN_ASSERT_MSG(it != _scenes.end(), u8"未登録の RenderScene を UnregisterScene した");
+		if (it != _scenes.end())
+		{
+			_scenes.erase(it);
+		}
+	}
+
+	void RenderSystem::EndRenderFrame()
+	{
+		ZEN_ASSERT_MSG(!RenderSceneWriteGate::IsFrozen(),
+			u8"EndRenderFrame は全窓の Execute 後(freeze 解除後)に呼ぶこと");
+		// 描いた状態が次フレームの prev になる。描かれなかったシーン(非表示のプレビュー等)も進める =
+		// 再表示の初回に古い prev との差分が velocity に出ない。
+		for (RenderScene* scene : _scenes)
+		{
+			scene->EndRenderFrame();
+		}
+		// retire 済み旧世代の実破棄(所有はここ = 全シーン共有。in-flight の GPU 参照は RHI の遅延破棄が守る)。
+		// 保持者の付け替えは retire と同じ同期点(結線層の flush)で行う契約 = 以後の描画は旧世代を読まない。
+		_renderTerrains.DrainRetired();
+		_renderMeshes.DrainRetired();
+		_renderTextures.DrainRetired();
+	}
 
 	RenderPipeline& RenderSystem::GetOrCreateViewportPipeline(
 		const uint64_t viewportId, const RenderPipelineDesc& desc)

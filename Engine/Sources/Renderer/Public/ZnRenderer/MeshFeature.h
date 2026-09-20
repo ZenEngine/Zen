@@ -274,7 +274,8 @@ namespace zen
 		void CollectDrawPackets(RenderView& view) override;
 
 		/**
-		* フレーム末に 1 回(EngineLoop::Tick。ビュー数非依存): prevTransform を現 transform へ追従させる。
+		* 描画フレーム末に 1 回(RenderSystem::EndRenderFrame → RenderScene::EndRenderFrame。ビュー数非依存):
+		* prevTransform を現 transform へ追従させる。
 		* これを呼ばないと velocity が出続ける/出ないので、呼び忘れは TAA のゴーストとして現れる。
 		*/
 		void EndFrame();

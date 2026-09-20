@@ -154,6 +154,12 @@ namespace zen
 			return true;
 		}
 
+		/**
+		* 描画フレームの末尾(RenderSystem::EndRenderFrame が生存する全 scene へ配る。描画側専用)。
+		* prevTransform を「描いた transform」へ追従させる。ゲーム側(結線層)は呼ばない。
+		*/
+		void EndRenderFrame();
+
 		/** DrawPacket を提出する feature 群(RenderViewport が毎フレーム回す)。 */
 		[[nodiscard]] const std::vector<IRenderFeature*>& Features() const noexcept { return _features; }
 
@@ -257,7 +263,8 @@ namespace zen
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
 		std::unordered_map<uint32_t, void*> _featureByKey{}; // 型キー → feature(組み込み+拡張。非所有ビュー)
 		std::vector<OwnedFeature> _ownedFeatures{};          // 拡張 feature の所有(登録順に破棄=逆順)
-		MaterialSystem& _materials;               // 非所有(RenderSystem が所有)
+		RenderSystem& _system;                    // 非所有(登録/解除の相手。scene より長寿)
+		MaterialSystem& _materials;              // 非所有(RenderSystem が所有)
 		MaterialShaderCache& _materialShaders;    // 非所有(RenderSystem が所有)
 		SamplerCache& _samplers;                  // 非所有(RenderSystem が所有)
 	};
