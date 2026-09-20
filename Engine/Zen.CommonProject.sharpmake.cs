@@ -14,6 +14,8 @@ namespace Zen
         public const int Blobbing = 25;
         public const int BuildSystem = 50;
         public const int Compiler = 75;
+        /* 最後(各プロジェクトの ConfigureAll が Output を確定した後)。バイナリ種別に依存する後処理用。 */
+        public const int Artifacts = 100;
     }
 
     public abstract class CommonProject : Sharpmake.Project
@@ -31,6 +33,16 @@ namespace Zen
             AllowInconsistentDependencies = true;
         }
 
+        // モジュール DLL を binaries/tools へ同期するスクリプト(ロード中は退避してから置く)。
+        protected static string SyncModuleToToolsScript =>
+            Path.Combine(Globals.RootDirectory, "Build", "SyncModuleToTools.cmd");
+
+        // ファーストパーティのモジュール/バイナリは ZEN_IMPLEMENT_MODULE / ZEN_IMPLEMENT_APPLICATION を 1 回置く規約
+        // (ZnCore/Modules/ModuleManager.h)。PostLink がバイナリ自身のアンカー(/INCLUDE:ZenModuleAnchor_<Name>)を
+        // 要求するので、置き忘れはリンクエラーで露見する。Core(zen::Memory / ModuleManager)をリンクしない
+        // バイナリ(Slang だけのツール等)は false にして規約から外す。
+        protected virtual bool ImplementsZenModule => true;
+
         // ファーストパーティのエンジンモジュールは自分のAPIプレフィックス(例 "CORE" → ZNCORE_API)を返す。
         // 非nullなら: Debugでは DLL(モジュラー)、それ以外は Lib(モノリシック)。
         // null(既定)= 非モジュール(Exe/テスト/Thirdparty)で、常に既定の出力のまま。
@@ -43,22 +55,38 @@ namespace Zen
             conf.TargetPath = HostToolsTargetPath;
         }
 
-        // ホストツール(binaries/tools)へ、その構成のモジュール DLL をリンク相手そのものからコピーする後処理。
-        // 古い snapshot が残るとリンク時とロード時で別バージョンを掴む(静かな ABI ずれ)ので毎ビルド同期するが、
-        // `copy /Y` だと「中身が同じでもエディタが DLL をロード中なら上書き失敗 = ビルド失敗」になる。
-        // robocopy は サイズ+更新時刻が同じファイルを既定でスキップし(コピー先を開かない)、違うときだけ
-        // コピーする。ロック中で中身が違う場合は /R:0 で即エラー(終了コード 8 以上)= ABI ずれを黙認しない。
-        // robocopy の終了コード 0〜7 は成功(0 = 同一で何もしない、1 = コピーした)なので 0 へ正規化する。
-        protected static void AddHostToolsModuleCopies(Configuration conf, CommonTarget target, params string[] modules)
+        /**
+         * <summary>
+         * バイナリ種別が確定した後(全 ConfigureAll の後)に走る、成果物まわりの共通規約。
+         *
+         * 1. **ZEN_MODULE_DLL_EXPORTS**: DLL として出力するプロジェクト自身のコンパイルにだけ定義する。
+         *    ZEN_IMPLEMENT_MODULE はこれを見て global new/delete → zen::Memory の定義を展開する(static lib では
+         *    展開しない=最終バイナリに 1 回)。「この構成は DLL か」の真実はここ 1 か所で、ヘッダ側の
+         *    ZEN_MONOLITHIC や &lt;Module&gt;Module.cpp の #if 手書きに頼らない。
+         * 2. **binaries/tools の鏡**: Debug でモジュール DLL になるプロジェクトは、自分のビルドの後処理で
+         *    自分の DLL/pdb を tools へ同期する。tools の中身の真実は各モジュールのビルドであり、ホストツール側が
+         *    依存リストを手書きして「ツールを再リンクしたときだけ」コピーする方式は取らない(モジュールだけ
+         *    直したときに tools が古いまま残り、cook が『未知型』で失敗する事故の原因だった)。
+         *    ロード中(エディタが P/Invoke 済み)の DLL は退避してから置く(SyncModuleToTools.cmd)。
+         * </summary>
+         */
+        [ConfigurePriority(ConfigurePriorities.Artifacts)]
+        [Configure]
+        public virtual void ConfigureBinaryArtifacts(Configuration conf, CommonTarget target)
         {
-            string moduleBinaries = Path.Combine(
-                Globals.OutputDirectory,
-                target.Platform.ToString(),
-                target.Optimization.ToString().ToLowerInvariant());
-            foreach (string module in modules)
+            if (conf.Output == Configuration.OutputType.Dll)
             {
+                conf.Defines.Add("ZEN_MODULE_DLL_EXPORTS=1");
+            }
+
+            if (ModuleApiName != null && conf.Output == Configuration.OutputType.Dll && target.Optimization == Optimization.Debug)
+            {
+                string moduleBinaries = Path.Combine(
+                    Globals.OutputDirectory,
+                    target.Platform.ToString(),
+                    target.Optimization.ToString().ToLowerInvariant());
                 conf.EventPostBuild.Add(
-                    $@"robocopy ""{moduleBinaries}"" ""{HostToolsTargetPath}"" ""{module}"" /R:0 /W:0 /NJH /NJS /NDL /NP & if errorlevel 8 (exit /b 1) else (exit /b 0)");
+                    $@"call ""{SyncModuleToToolsScript}"" ""{moduleBinaries}"" ""{HostToolsTargetPath}"" ""Zen-{Name}.dll"" ""Zen-{Name}.pdb""");
             }
         }
 
@@ -301,6 +329,12 @@ namespace Zen
                 if (conf.Output != Configuration.OutputType.Exe && conf.Output != Configuration.OutputType.Dll)
                 {
                     continue;
+                }
+                // バイナリ自身のアンカー: ZEN_IMPLEMENT_MODULE(DLL)/ ZEN_IMPLEMENT_APPLICATION(EXE)の置き忘れを
+                // リンクエラー(LNK2001: ZenModuleAnchor_<Name>)にする。実行時のヒープ不一致 abort にしない。
+                if (ImplementsZenModule)
+                {
+                    conf.AdditionalLinkerOptions.Add("/INCLUDE:ZenModuleAnchor_" + Name);
                 }
                 // このバイナリのリンク行に実際に載る lib 名。モジュラー(Debug)では中間 DLL に消費された
                 // static lib は EXE 側に載らない(その DLL 自身のリンクでアンカーされる)。

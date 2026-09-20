@@ -37,10 +37,13 @@ namespace Zen
                 // 事故を根治する(AssetSystemV2 N5 で実際に発生した罠)。Debug フルビルド=常に最新配備。
                 if (target.Optimization == Optimization.Debug)
                 {
+                    conf.AddProject<Fbx2AssetHostProject>(target);
                     conf.AddProject<Fbx2AssetProject>(target);
                     conf.AddProject<Gltf2AssetProject>(target);
+                    conf.AddProject<TextureCookHostProject>(target);
                     conf.AddProject<TextureCookerProject>(target);
                     conf.AddProject<TerrainCookerProject>(target);
+                    conf.AddProject<PlacementBakeHostProject>(target);
                     conf.AddProject<MeshCookHostProject>(target);
                     conf.AddProject<PrefabCookHostProject>(target);
                     conf.AddProject<UiLayoutCookHostProject>(target);
@@ -48,6 +51,7 @@ namespace Zen
             }
             conf.AddProject<AssetTestsProject>(target);
             conf.AddProject<TerrainCookTestsProject>(target);
+            conf.AddProject<PlacementCookTestsProject>(target);
             conf.AddProject<CoreTestsProject>(target);
             conf.AddProject<EngineTestsProject>(target);
             conf.AddProject<ImageTestsProject>(target);
