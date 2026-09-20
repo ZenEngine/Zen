@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
-#include <ZnEngine/Entity/EntityComponent.h> // ComponentID
+#include <ZnEngine/Entity/EntityComponent.h> // ComponentHandle
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Vector3.h>
@@ -125,11 +125,11 @@ namespace zen
 	* 型固有の acquire / update / release だけをここに委ねる。
 	*
 	* 契約:
-	*  - 1 RenderSceneBinder(= 1 World)につき binder インスタンスは 1 つ。状態(ComponentID → handle 群)は
+	*  - 1 RenderSceneBinder(= 1 World)につき binder インスタンスは 1 つ。状態(ComponentHandle → handle 群)は
 	*    binder 自身が所有する(core は「どの binder が追跡しているか」しか持たない)。
 	*  - <see cref="Sync"/> は冪等(同じ入力で何度呼んでも同じ結果)。core は entity 全体を再導出するので、
 	*    transform だけの変更でも呼ばれる。
-	*  - <see cref="Release"/> は冪等(未追跡の ComponentID は no-op)。core は NotTracked を返された component
+	*  - <see cref="Release"/> は冪等(未追跡の ComponentHandle は no-op)。core は NotTracked を返された component
 	*    にも念のため Release を呼ぶ。
 	*  - **可視性・選択の判定ロジックは書かない**。core が「隠れた entity の component は Sync されず Release される」
 	*    を保証するので、binder は常に「見えている前提」で結線してよい。
@@ -148,7 +148,7 @@ namespace zen
 		[[nodiscard]] virtual ComponentSyncResult Sync(EntityComponent& component, const EntityRenderState& state) = 0;
 
 		/** binding を解放する(未追跡は no-op)。 */
-		virtual void Release(ComponentID componentId) = 0;
+		virtual void Release(ComponentHandle componentHandle) = 0;
 
 		/** 全 binding を解放する(レベル全消し・破棄)。 */
 		virtual void ReleaseAll() = 0;
@@ -166,7 +166,7 @@ namespace zen
 		virtual void ClearSelection();
 
 		/** 選択フラグを設定する(未追跡は no-op。既定 = 何もしない)。 */
-		virtual void SetSelected(ComponentID componentId, bool selected);
+		virtual void SetSelected(ComponentHandle componentHandle, bool selected);
 	};
 
 	/** binder の生成関数(1 RenderSceneBinder につき 1 回呼ばれる。context は binder より長生き)。 */

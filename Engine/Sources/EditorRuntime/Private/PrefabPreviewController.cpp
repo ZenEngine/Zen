@@ -83,7 +83,7 @@ namespace zen
 		// 親→子の順で入っているので、親の destroy が子孫ごと畳む。無効(破棄済み)は no-op。
 		if (!_spawned.empty() && world.GetEntity(_spawned.front()) != nullptr)
 		{
-			world.DestroyEntity(_spawned.front());
+			world.DestroyEntityImmediate(_spawned.front());
 		}
 		_spawned.clear();
 	}

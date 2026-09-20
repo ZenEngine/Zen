@@ -4,6 +4,7 @@
 
 #include <ZnEngine/Entity/World.h>
 #include <ZnRenderer/LightUnits.h> // kLightPreExposure(物理光量 → FP16 内部レンジ)
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -71,11 +72,13 @@ namespace zen
 
 	void PreviewScene::SetEnvironmentCube(const uint32_t cubeSrv)
 	{
+		RenderSceneWriteGate::NoteWrite(u8"PreviewScene::SetEnvironmentCube");
 		_render->Scene().GetSkyLightFeature().SetCubeSource(cubeSrv);
 	}
 
 	void PreviewScene::SetEnvironmentTransform(const float yawRadians, const float intensity)
 	{
+		RenderSceneWriteGate::NoteWrite(u8"PreviewScene::SetEnvironmentTransform");
 		_render->Scene().GetSkyLightFeature().SetCubeSourceTransform(yawRadians, intensity);
 	}
 

@@ -405,7 +405,9 @@ namespace zen
 		{
 			if (ScriptHost::Impl* impl{ GetImplOnGameThread() })
 			{
-				(*impl->activeWorld).DestroyEntity(EntityHandle{ entityId }); // WorldObserver が binding/スクリプトを追従させる
+				// 遅延破棄(スクリプトの Update 中に呼ばれる=その場で壊すと managed 側の走査と手元の参照を壊す)。
+				// 実行は同期点 World::FlushPendingDestroys。そこで WorldObserver が binding/スクリプトを追従させる。
+				(*impl->activeWorld).DestroyEntity(EntityHandle{ entityId });
 			}
 		}
 
@@ -524,7 +526,8 @@ namespace zen
 			{
 				return 0;
 			}
-			entity->DestroyComponent(anchor->GetComponentID()); // → WorldObserver が managed へ detach を通知
+			// 遅延破棄。managed への detach 通知(WorldObserver 経由)も同期点 World::FlushPendingDestroys で飛ぶ。
+			entity->DestroyComponent(anchor->GetComponentHandle());
 			return 1;
 		}
 

@@ -23,6 +23,7 @@
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnCore/Console/Console.h>
@@ -546,7 +547,9 @@ namespace zen
 			ZEN_PROFILE_ZONE_NAMED("WaitFrameLatency");
 			const PlatformInstant waitStart{ PlatformInstant::Now() };
 			swapChain->WaitForFrameLatency();
-			ZEN_PROFILE_PLOT("FrameLatencyWaitMs", waitStart.ElapsedAsSeconds() * 1000.0);
+			const double waitSeconds{ waitStart.ElapsedAsSeconds() };
+			_blockedSeconds += waitSeconds;
+			ZEN_PROFILE_PLOT("FrameLatencyWaitMs", waitSeconds * 1000.0);
 		}
 
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
@@ -607,6 +610,12 @@ namespace zen
 			// コンテキストを渡す(受け側の DLL が自分の GImGui へ束ねるため。上記ヘッダの注記参照)。
 			windowImGui->draw(windowImGui->context, windowImGui->drawUser);
 		}
+
+		// ここから Execute までが「描画がシーンを読む区間」(RenderViewport の収集〜並列記録)。ゲーム側
+		// (結線層)からの描画シーン書き込みは契約違反 = assert(RenderSceneWriteGate)。ImGui の UI 構築
+		// (コンソール実行を含む)は上で済んでいる = ゲーム側の処理として扱う。
+		std::optional<RenderSceneFreezeScope> sceneFreeze{};
+		sceneFreeze.emplace();
 
 		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get(), _taskSystem };
 
@@ -890,6 +899,7 @@ namespace zen
 		}
 
 		const rhi::SyncPoint graphSync{ renderGraph.Execute() };
+		sceneFreeze.reset(); // 記録と Submit が済んだ = CPU 側はもうシーンを読まない
 
 		// このグラフに乗せた capture へ Execute の SyncPoint を配る(TryTake の fence 完了判定)。
 		if (firstCaptureThisGraph != SIZE_MAX)
@@ -916,7 +926,9 @@ namespace zen
 			ZEN_PROFILE_PLOT("PresentSyncInterval", static_cast<int64_t>(syncInterval));
 			const PlatformInstant presentStart{ PlatformInstant::Now() };
 			swapChain->Present(syncInterval);
-			ZEN_PROFILE_PLOT("PresentMs", presentStart.ElapsedAsSeconds() * 1000.0);
+			const double presentSeconds{ presentStart.ElapsedAsSeconds() };
+			_blockedSeconds += presentSeconds;
+			ZEN_PROFILE_PLOT("PresentMs", presentSeconds * 1000.0);
 		}
 	}
 }

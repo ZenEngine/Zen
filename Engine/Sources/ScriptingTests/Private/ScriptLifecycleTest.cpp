@@ -154,6 +154,7 @@ namespace zen::test
 
 		// スクリプト経由の破棄も WorldObserver で追従する。
 		_world.DestroyEntity(spawned);
+		_world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		TickUpdate(0.5f); // クラッシュなし=detach 済み
 	}
 }

@@ -133,6 +133,7 @@ namespace zen::test
 
 		// 直接 DestroyEntity するだけで WorldObserver(sink)が managed を追従させる(手動通知なし)。
 		_world.DestroyEntity(id);
+		_world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		TickUpdate(1.0f); // detach 済み=Update は呼ばれない(残っていれば GetLocalTransform false の空回り)
 	}
 
@@ -197,7 +198,8 @@ namespace zen::test
 		TickUpdate(1.0f);
 		EXPECT_FLOAT_EQ(TranslationX(id), 1.0f);
 
-		_world.GetEntity(id)->DestroyComponent(anchor->GetComponentID()); // → OnComponentRemoving → managed detach
+		_world.GetEntity(id)->DestroyComponent(anchor->GetComponentHandle()); // → OnComponentRemoving → managed detach
+		_world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		TickUpdate(1.0f);
 		EXPECT_FLOAT_EQ(TranslationX(id), 1.0f); // 止まっている(通知が漏れていれば動き続ける)
 	}

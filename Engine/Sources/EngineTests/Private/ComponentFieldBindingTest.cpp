@@ -91,7 +91,8 @@ TEST(ComponentFieldBindingTest, BindWriteRead_ThenInvalidateOnRemoveAndRebindOnA
 	EXPECT_FALSE(bindings.Write(radius, &wrong, sizeof(wrong)));
 
 	// コンポーネント除去 → 束縛は無効(ダングリングへ書かない)。
-	entity->DestroyComponent(probe->GetComponentID());
+	entity->DestroyComponent(probe->GetComponentHandle());
+	world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 	EXPECT_FALSE(bindings.IsBound(radius));
 	EXPECT_FALSE(bindings.Write(radius, &value, sizeof(value)));
 
@@ -116,6 +117,7 @@ TEST(ComponentFieldBindingTest, MissingTargetDoesNotRetryUntilStructureChanges_D
 	EXPECT_TRUE(bindings.IsBound(index));
 	// エンティティ破棄で無効。
 	world.DestroyEntity(id);
+	world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 	EXPECT_FALSE(bindings.IsBound(index));
 	float value{ 1.0f };
 	EXPECT_FALSE(bindings.Write(index, &value, sizeof(value)));

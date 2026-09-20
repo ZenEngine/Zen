@@ -2,6 +2,7 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
@@ -70,6 +71,8 @@ namespace zen::test
 				}
 				world.GetEntity(id)->AddComponent(new PointLightComponent());
 				world.NotifyEntityReady(id);
+				// Ready はマークのみ(単一 writer 契約)。結線は同期点 = フレーム駆動側の flush。
+				binder.FlushChangedEntities();
 				return id;
 			}
 
@@ -101,6 +104,8 @@ namespace zen::test
 		h.world.GetEntity(b)->AddComponent(new SpotLightComponent());
 		h.world.GetEntity(b)->AddComponent(new DirectionalLightComponent());
 		h.world.NotifyEntityReady(b);
+		EXPECT_EQ(h.SpotLights(), 0u); // Ready は描画シーンを触らない(マークのみ)
+		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.SpotLights(), 1u);
 		EXPECT_EQ(h.DirectionalLights(), 1u);
 		EXPECT_EQ(h.binder.TrackedComponentCount(), 3u);
@@ -112,13 +117,15 @@ namespace zen::test
 
 		// component 除去 → WorldObserver 経由で解放。
 		Entity* entityA{ h.world.GetEntity(a) };
-		entityA->DestroyComponent(entityA->FindComponentByType<PointLightComponent>()->GetComponentID());
+		entityA->DestroyComponent(entityA->FindComponentByType<PointLightComponent>()->GetComponentHandle());
+		h.world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		EXPECT_EQ(h.PointLights(), 0u);
 		h.binder.FlushChangedEntities();
 		EXPECT_FALSE(h.binder.IsEntityBound(a));
 
 		// entity 破棄 → 全 binding 解放。
 		h.world.DestroyEntity(b);
+		h.world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		EXPECT_EQ(h.SpotLights(), 0u);
 		EXPECT_EQ(h.DirectionalLights(), 0u);
 		EXPECT_EQ(h.binder.TrackedComponentCount(), 0u);
@@ -209,4 +216,100 @@ namespace zen::test
 		EXPECT_EQ(h.binder.TrackedComponentCount(), 0u);
 		EXPECT_EQ(h.binder.ResolvePickingId(0), 0u);
 	}
+
+	// 単一 writer / freeze 契約(RenderSceneWriteGate): 同期点の外の書き込みは数えられ、窓の中は数えられない。
+	TEST(RenderSceneBinder, WriteGateCountsOutOfWindowWritesOnly)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+
+		const EntityHandle a{ h.AddPointLightEntity("a") };
+		const EntityHandle b{ h.AddPointLightEntity("b") };
+		RenderSceneWriteGate::SiteCount sites[32]{};
+		(void)RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)); // ここまでの分を捨てる
+
+		// 同期点の中の破棄通知 → 窓内 = 数えない。
+		{
+			const RenderSceneSyncWindowScope syncWindow{};
+			h.world.DestroyEntity(a);
+			h.world.FlushPendingDestroys();
+		}
+		EXPECT_EQ(h.PointLights(), 1u);
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 0u);
+
+		// 窓の外の破棄通知 → 解放は行われる(寿命に縛られる)が、窓外書き込みとして現れる。
+		h.world.DestroyEntity(b);
+		h.world.FlushPendingDestroys();
+		EXPECT_EQ(h.PointLights(), 0u);
+		EXPECT_GE(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 1u);
+		EXPECT_GE(sites[0].count, 1u);
+	}
+
+#if ZEN_ENABLE_ASSERT
+	namespace
+	{
+		// アサーションを致命化せず回数だけ数える(契約違反検出の実証用。TickSchedulerTest と同形)。
+		struct ScopedAssertCounter final
+		{
+			int count{ 0 };
+			zen::AssertionHandler previous{};
+			static inline ScopedAssertCounter* s_active{ nullptr };
+			ScopedAssertCounter()
+			{
+				s_active = this;
+				previous = zen::SetAssertionHandler([](const zen::AssertionFailure&) noexcept -> zen::AssertionAction
+					{
+						if (s_active != nullptr) { ++s_active->count; }
+						return zen::AssertionAction::Continue;
+					});
+			}
+			~ScopedAssertCounter()
+			{
+				(void)zen::SetAssertionHandler(previous);
+				s_active = nullptr;
+			}
+		};
+	}
+
+	// 描画がシーンを読んでいる間(freeze)のゲーム側書き込みは assert。繰り延べ API(Ready / 選択)は
+	// freeze 中に呼ばれても描画シーンを触らない = assert しない。
+	TEST(RenderSceneBinder, WritesDuringRenderFreezeAssert)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+		const EntityHandle a{ h.AddPointLightEntity("a") };
+
+		{
+			const RenderSceneFreezeScope freeze{};
+			ScopedAssertCounter counter{};
+
+			// 繰り延べ系: キュー/マークへ積むだけ。
+			const EntityHandle late{ h.world.CreateEntity("late") };
+			h.world.GetEntity(late)->AddComponent(new PointLightComponent());
+			h.world.NotifyEntityReady(late);
+			const uint64_t selected[]{ static_cast<uint64_t>(a) };
+			h.binder.SetSelectedEntities(Span<const uint64_t>{ selected, 1 });
+			EXPECT_EQ(counter.count, 0);
+			EXPECT_EQ(h.PointLights(), 1u);
+
+			// 即時系: 破棄通知による解放は freeze 中なら契約違反。
+			h.world.DestroyEntity(a);
+			h.world.FlushPendingDestroys();
+			EXPECT_GE(counter.count, 1);
+		}
+
+		h.binder.FlushChangedEntities(); // freeze 解除後の同期点で late が載る
+		EXPECT_EQ(h.PointLights(), 1u);
+	}
+#endif
 }

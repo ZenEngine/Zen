@@ -26,6 +26,7 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h> // プレビュー窓の空
 #include "StandaloneLevel.h"                  // --level=<identity>(スタンドアロンのレベル起動)
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
@@ -407,6 +408,142 @@ namespace zen
 		// (データ競合の切り分け・決定的な再現用。tick 並列/collect 並列/並列記録が一括で単一スレッド化)。
 		CVarBool GCVarTaskSingleThreaded{ u8"task.SingleThreaded", false,
 			u8"並列ジョブ(TaskGroup/ParallelFor)を単一スレッドで inline 実行: 0=Off 1=On(デバッグ用)" };
+
+		// フレーム位相の CPU 時間内訳(ゲームスレッド上の壁時計)。sim/render パイプライン化の利得見積り用:
+		// 重ねられる上限は min(Sim, Render)。N>0 で N フレームごとに平均/最大をログへ出す(全構成で有効)。
+		// Tracy 有効時は同じ値をフレームごとに plot する("Phase * ms")。
+		CVarInt GCVarStatsFramePhases{ u8"stats.FramePhases", 0,
+			u8"フレーム位相の CPU 時間内訳を N フレームごとにログ出力(0=Off)" };
+
+		// 位相の区切り(EngineLoop::Tick の実行順)。
+		//   BeginFrame = Device::BeginFrame(N-MaxFramesInFlight のフェンス待ち=GPU 律速ならここが膨らむ)+回収
+		//   Sim        = PumpLoads〜PreRender tick(入力・UI 配送・カメラ・Update・自動化フック)
+		//   Extract    = 遅延破棄 flush〜FlushChangedEntities〜UpdateSkinnedFrames〜Uploads.Flush(World→描画の同期点)
+		//   PreDraw    = 可視化・ギズモ・ゲームUI の layout/paint・viewport draw item 発行
+		//   Render     = UiApplication::Tick(OS メッセージ+グラフ構築/記録/Submit)から待ちを除いた CPU 実作業
+		//   RenderWait = Render 内の待ち(frame latency ゲート+Present)。GPU 律速ならここが膨らむ
+		//   PostRender = PostRender tick+フレーム末処理+Device::EndFrame
+		enum class FramePhase : uint8_t { BeginFrame, Sim, Extract, PreDraw, Render, RenderWait, PostRender, Count };
+
+		// Tick 内のローカル変数が位相を跨ぐのでスコープ型にせず、Begin(次位相) が前位相を閉じるマーカー式。
+		class FramePhaseTimer final
+		{
+		public:
+			void Begin(const FramePhase phase)
+			{
+				Close();
+				_current = phase;
+				_start = PlatformInstant::Now();
+			}
+
+			// 閉じ済み位相の時間の一部を別位相へ付け替える(Render 内の待ちを RenderWait へ分離する用)。
+			void Move(const FramePhase from, const FramePhase to, const double ms)
+			{
+				_frameMs[static_cast<size_t>(from)] -= ms;
+				_frameMs[static_cast<size_t>(to)] += ms;
+			}
+
+			// 最終位相を閉じて集計する。intervalFrames<=0 なら蓄積を捨てる(CVar を切った後に古い値を残さない)。
+			void EndFrame(const int32_t intervalFrames)
+			{
+				Close();
+				_current = FramePhase::Count;
+
+				static constexpr const char* kPlotNames[]{ "Phase BeginFrame ms", "Phase Sim ms", "Phase Extract ms",
+					"Phase PreDraw ms", "Phase Render ms", "Phase RenderWait ms", "Phase PostRender ms" };
+				static_assert(std::size(kPlotNames) == static_cast<size_t>(FramePhase::Count));
+				for (size_t i{ 0 }; i < std::size(_frameMs); ++i)
+				{
+					ZEN_PROFILE_PLOT(kPlotNames[i], _frameMs[i]);
+					_sumMs[i] += _frameMs[i];
+					_maxMs[i] = (std::max)(_maxMs[i], _frameMs[i]);
+					_frameMs[i] = 0.0;
+				}
+				++_frames;
+
+				if (intervalFrames <= 0)
+				{
+					Reset();
+					return;
+				}
+				if (_frames < static_cast<uint32_t>(intervalFrames))
+				{
+					return;
+				}
+				const double inv{ 1.0 / static_cast<double>(_frames) };
+				const auto avg = [&](const FramePhase phase) { return _sumMs[static_cast<size_t>(phase)] * inv; };
+				const auto peak = [&](const FramePhase phase) { return _maxMs[static_cast<size_t>(phase)]; };
+				ZEN_LOG(LogEngineLoop, Info,
+					u8"[FramePhases] {Frames}f avg(max) ms: BeginFrame {A0:.3f}({M0:.3f}) Sim {A1:.3f}({M1:.3f}) "
+					u8"Extract {A2:.3f}({M2:.3f}) PreDraw {A3:.3f}({M3:.3f}) Render {A4:.3f}({M4:.3f}) "
+					u8"RenderWait {A6:.3f}({M6:.3f}) PostRender {A5:.3f}({M5:.3f})",
+					_frames,
+					avg(FramePhase::BeginFrame), peak(FramePhase::BeginFrame),
+					avg(FramePhase::Sim), peak(FramePhase::Sim),
+					avg(FramePhase::Extract), peak(FramePhase::Extract),
+					avg(FramePhase::PreDraw), peak(FramePhase::PreDraw),
+					avg(FramePhase::Render), peak(FramePhase::Render),
+					avg(FramePhase::RenderWait), peak(FramePhase::RenderWait),
+					avg(FramePhase::PostRender), peak(FramePhase::PostRender));
+				Reset();
+			}
+
+		private:
+			void Close()
+			{
+				if (_current != FramePhase::Count)
+				{
+					_frameMs[static_cast<size_t>(_current)] += _start.ElapsedAsSeconds() * 1000.0;
+				}
+			}
+
+			void Reset()
+			{
+				_frames = 0;
+				for (size_t i{ 0 }; i < std::size(_sumMs); ++i)
+				{
+					_sumMs[i] = 0.0;
+					_maxMs[i] = 0.0;
+				}
+			}
+
+			static constexpr size_t kCount{ static_cast<size_t>(FramePhase::Count) };
+			PlatformInstant _start{};
+			FramePhase _current{ FramePhase::Count };
+			uint32_t _frames{ 0 };
+			double _frameMs[kCount]{};
+			double _sumMs[kCount]{};
+			double _maxMs[kCount]{};
+		};
+
+		FramePhaseTimer g_framePhaseTimer{};
+
+		// 描画シーンへの**窓外書き込み**(同期点の外でのゲーム側書き込み)を site 別に N フレームごとにログへ出す。
+		// RenderThread 化の前に同期点へ寄せる(または描画側の所有へ移す)対象の洗い出し用。
+		// 描画中(freeze)の書き込みはこれとは別に常時 assert(RenderSceneWriteGate)。
+		CVarInt GCVarStatsSceneWrites{ u8"stats.SceneWrites", 0,
+			u8"描画シーンへの窓外書き込みを site 別に N フレームごとにログ出力(0=Off)" };
+
+		void ReportOutOfWindowSceneWrites(const uint64_t frameCount)
+		{
+			const int32_t interval{ GCVarStatsSceneWrites.Get() };
+			if (interval <= 0 || frameCount % static_cast<uint64_t>(interval) != 0)
+			{
+				return;
+			}
+			RenderSceneWriteGate::SiteCount sites[32]{};
+			const size_t count{ RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)) };
+			if (count == 0)
+			{
+				ZEN_LOG(LogEngineLoop, Info, u8"[SceneWrites] 直近 {Frames}f: 窓外書き込みなし", interval);
+				return;
+			}
+			for (size_t i{ 0 }; i < count; ++i)
+			{
+				ZEN_LOG(LogEngineLoop, Info, u8"[SceneWrites] 直近 {Frames}f: {Site} x{Count}",
+					interval, sites[i].site, sites[i].count);
+			}
+		}
 
 		// GPUプロファイラのバックエンドを起動引数から決める(PIXとTracyは排他)。
 		//   --attachPIX     → PIX(マーカー)
@@ -1009,6 +1146,7 @@ namespace zen
 		_frameLimiter.SetRate(maxFps > 0 ? static_cast<uint32_t>(maxFps) : 0u);
 		_frameLimiter.Start();
 
+		g_framePhaseTimer.Begin(FramePhase::BeginFrame);
 		if (_renderSystem)
 		{
 			_renderSystem->GetDevice().BeginFrame();
@@ -1033,6 +1171,7 @@ namespace zen
 
 		// 非同期ロード完了の適用(ローダスレッドの decode 済み Resource を正本へ登録)。FrameBegin より前=
 		// 同フレームの SceneSync/遅延解決が新しい正本を見られる。
+		g_framePhaseTimer.Begin(FramePhase::Sim);
 		if (_resourceManager)
 		{
 			_resourceManager->PumpLoads();
@@ -1249,6 +1388,23 @@ namespace zen
 		// (binder が SyncEntity)。全位相のコンポーネント書き込みより後・描画発行(UiApplication::Tick)より
 		// 前の単一点。editor/game 両 world を flush する(非アクティブ側の binding も新鮮に保つ=play 終了時の
 		// 巻き戻りが即時。プレビュー World は PreviewSessionSubsystem 等の所有側が自前で flush する)。
+		//
+		// その直前が**遅延破棄の同期点**(Docs/Design/DeferredDestroy.md): 全位相(FrameBegin/Update/PreRender)で
+		// 要求された破棄をここでまとめて実行する。描画反映より前=破棄済みのものが今フレームに描かれない。
+		// 観測者の通知(binder の解放・スクリプトの detach・物理の unbind)もここで飛び、破棄が積む変更マークは
+		// 直後の flush が同フレームで拾う。PostRender で要求された破棄は次フレームのこの点で実行される。
+		//
+		// ここから Uploads.Flush までが **World → 描画の同期点**(RenderSceneWriteGate の SyncWindow)。
+		// 破棄通知による binding 解放も窓の中で行う(FlushChangedEntities / UpdateSkinnedFrames は自分で窓を開く)。
+		g_framePhaseTimer.Begin(FramePhase::Extract);
+		{
+			const RenderSceneSyncWindowScope destroySyncWindow{};
+			_worldContext.Editor().FlushPendingDestroys();
+			if (World* gameWorld{ _worldContext.Game() })
+			{
+				gameWorld->FlushPendingDestroys();
+			}
+		}
 		if (WorldRenderAttachment* editorRender{ _worldContext.Editor().Subsystems().Get<WorldRenderAttachment>() })
 		{
 			editorRender->Binding().FlushChangedEntities();
@@ -1293,6 +1449,7 @@ namespace zen
 		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer が DebugDrawQueue へ発行する。
 		// 描画フラッシュ(UiApplication::Tick)より前・one-shot なので毎フレームここで積み直す。
 		// チャネル=この world のシーン(プレビュー等の他シーンのビューへ線が漏れない)。
+		g_framePhaseTimer.Begin(FramePhase::PreDraw);
 		{
 			WorldRenderAttachment* activeRender{
 				_worldContext.Active().Subsystems().Get<WorldRenderAttachment>() };
@@ -1377,9 +1534,15 @@ namespace zen
 		}
 
 		// OSメッセージのポンプと描画処理を実行。
+		g_framePhaseTimer.Begin(FramePhase::Render);
 		UiApplication::GetInstance()->Tick();
 
 		// PostRender: 描画発行の後(readback 消費・World への書き戻し)。
+		g_framePhaseTimer.Begin(FramePhase::PostRender);
+		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			g_framePhaseTimer.Move(FramePhase::Render, FramePhase::RenderWait, renderer->ConsumeBlockedSeconds() * 1000.0);
+		}
 		_tickScheduler.Tick(TickGroup::PostRender, tickInfo);
 
 		// デバッグ描画キューをフレーム末に前進(全ビューポートの flush が読んだ後)。one-shot を消し timed を減衰。
@@ -1401,6 +1564,8 @@ namespace zen
 		{
 			_renderSystem->GetDevice().EndFrame();
 		}
+		g_framePhaseTimer.EndFrame(GCVarStatsFramePhases.Get());
+		ReportOutOfWindowSceneWrites(_frameCount);
 
 		// フレームペーシング(r.MaxFPS)。vsync ではなくここで 1 回だけ待つので、ウィンドウが
 		// 何枚あってもペースは変わらない。フレームマークより前 = 待ち時間もフレーム時間に含める

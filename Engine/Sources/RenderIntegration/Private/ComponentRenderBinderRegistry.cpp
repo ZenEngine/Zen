@@ -17,7 +17,7 @@ namespace zen
 	{
 	}
 
-	void IComponentRenderBinder::SetSelected(ComponentID, bool)
+	void IComponentRenderBinder::SetSelected(ComponentHandle, bool)
 	{
 	}
 

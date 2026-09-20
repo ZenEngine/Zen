@@ -140,6 +140,17 @@ namespace zen
 		*/
 		void RequestScreenshot(StringView fileName);
 
+		/**
+		* 前回の呼び出し以降に描画スレッドが**待ちで潰した時間**(秒。frame latency ゲート+Present の合計・全窓)を
+		* 返して 0 に戻す。描画位相の壁時計から引くと CPU 実作業が出る(stats.FramePhases 用)。
+		*/
+		double ConsumeBlockedSeconds()
+		{
+			const double seconds{ _blockedSeconds };
+			_blockedSeconds = 0.0;
+			return seconds;
+		}
+
 		/** ヘッドレス viewport capture の結果(ピクセルはパイプライン最終出力 B8G8R8A8_Unorm・行は rowPitch 詰め)。 */
 		struct ViewportCaptureResult final
 		{
@@ -220,6 +231,8 @@ namespace zen
 		// スクリーンショット(TakeScreenShot): 次フレームの Present 直前に同期コピー→PNG 書き出し。
 		String _screenshotRequestName{};
 		bool _screenshotRequested{ false };
+
+		double _blockedSeconds{ 0.0 }; // ConsumeBlockedSeconds 用の蓄積(frame latency 待ち+Present)
 
 		// ヘッドレス viewport capture(サムネイル生成)。armed → オーバーレイ窓のグラフで描画+copy →
 		// Execute の SyncPoint を控え、TryTake が fence 完了で回収する。

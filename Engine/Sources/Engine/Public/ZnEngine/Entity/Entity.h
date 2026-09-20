@@ -92,8 +92,24 @@ namespace zen
 		*/
 		void AddComponent(EntityComponent* component);
 
-		/** このエンティティのコンポーネントを破棄する。 */
-		void DestroyComponent(ComponentID componentID);
+		/**
+		* このエンティティが所有するコンポーネントの破棄を**要求**する(未所有/失効ハンドルは no-op)。
+		* World 所属なら**遅延**: 実行(通知・取り外し・解放)は World::FlushPendingDestroys の同期点で、
+		* それまで対象は完全に生きている(Docs/Design/DeferredDestroy.md)。World 未所属(単体構築)は即時。
+		*
+		* **ポインタではなくハンドルで受ける**。コンポーネントは entity 単位ではなく単体でも破棄され、
+		* 解放されたアドレスは次の AddComponent が再利用し得る。失効ポインタを渡すと
+		* 「同じ entity の別コンポーネント」に一致して**別物を壊す**が、ハンドルは単調採番で
+		* 再利用されないため一致せず no-op に落ちる(失敗の向きが安全側)。
+		*/
+		void DestroyComponent(ComponentHandle componentHandle);
+
+		/**
+		* コンポーネントを**その場で**破棄する(直前に OnComponentRemoving を通知)。
+		* オーケストレーション層専用(エディタ同期の Detach 等、外して同フレームで付け直す順序に依存する処理)。
+		* 反復中・観測者コールバック中・ゲームプレイコードからは呼ばない。
+		*/
+		void DestroyComponentImmediate(ComponentHandle componentHandle);
 
 		/** 所有する各コンポーネントへ fn(EntityComponent&) を適用する(ライト収集などの走査用)。 */
 		template<typename F>

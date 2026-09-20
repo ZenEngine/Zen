@@ -33,8 +33,6 @@ namespace zen
 		[[nodiscard]] bool GetCastShadows() const noexcept { return _castShadows; }
 
 	protected:
-		ComponentID _transformComponentId{};
-
 		ZNPROPERTY(Keyable)
 		LinearColor _color{ 1.0f, 1.0f, 1.0f, 1.0f };
 

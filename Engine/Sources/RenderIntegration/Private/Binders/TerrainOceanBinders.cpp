@@ -39,13 +39,13 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				TerrainComponent& component{ *Cast<TerrainComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
 
 				// 参照 Guid → Resource(mesh と同じ staleness 規則: 常に正本を引き、差し替わっていれば書き戻す)。
 				TResourcePtr<ResTerrain> terrain{ component.Terrain() };
 				if (!terrain.GetResourceId().IsValid())
 				{
-					Release(component.GetComponentID());
+					Release(component.GetComponentHandle());
 					return ComponentSyncResult::NotTracked;
 				}
 				TResourcePtr<ResTerrain> fresh{
@@ -58,7 +58,7 @@ namespace zen
 						terrain.GetResourceId().ToString().GetData(), static_cast<uint32_t>(terrain->Nodes().size()));
 				}
 
-				State& binding{ _bindings[componentId] };
+				State& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 				binding.terrainId = terrain.GetResourceId();
 
@@ -93,9 +93,9 @@ namespace zen
 				return ComponentSyncResult::Tracked;
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					ReleaseHandles(it->second);
 					_bindings.erase(it);
@@ -104,7 +104,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					ReleaseHandles(binding);
 				}
@@ -113,7 +113,7 @@ namespace zen
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (const auto& [componentHandle, binding] : _bindings)
 				{
 					bool affected{ false };
 					switch (change.kind)
@@ -133,9 +133,9 @@ namespace zen
 				}
 			}
 
-			void SetSelected(const ComponentID componentId, const bool selected) override
+			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					_feature.SetSelected(it->second.terrain, selected);
 				}
@@ -143,7 +143,7 @@ namespace zen
 
 			void ClearSelection() override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (const auto& [componentHandle, binding] : _bindings)
 				{
 					_feature.SetSelected(binding.terrain, false);
 				}
@@ -189,7 +189,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				OceanComponent& component{ *Cast<OceanComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
 
 				// コンポーネント値 → 描画設定(Docs/Design/Ocean.md §4)。
 				OceanSettings settings{};
@@ -226,7 +226,7 @@ namespace zen
 				settings.roughness = component.Roughness();
 				settings.foamRoughness = component.FoamRoughness();
 
-				State& binding{ _bindings[componentId] };
+				State& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 				binding.materialId = component.Material().GetResourceId();
 				binding.unresolved = false;
@@ -282,9 +282,9 @@ namespace zen
 				return ComponentSyncResult::Tracked;
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					ReleaseHandles(it->second);
 					_bindings.erase(it);
@@ -293,7 +293,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					ReleaseHandles(binding);
 				}
@@ -302,7 +302,7 @@ namespace zen
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (const auto& [componentHandle, binding] : _bindings)
 				{
 					bool affected{ false };
 					switch (change.kind)
@@ -325,9 +325,9 @@ namespace zen
 				}
 			}
 
-			void SetSelected(const ComponentID componentId, const bool selected) override
+			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					_feature.SetSelected(it->second.ocean, selected);
 				}
@@ -335,7 +335,7 @@ namespace zen
 
 			void ClearSelection() override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (const auto& [componentHandle, binding] : _bindings)
 				{
 					_feature.SetSelected(binding.ocean, false);
 				}

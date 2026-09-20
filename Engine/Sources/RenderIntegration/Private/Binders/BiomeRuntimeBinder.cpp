@@ -70,9 +70,9 @@ namespace zen
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override { return BiomeComponent::StaticTypeInfo(); }
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentId.value) };
+				const auto it{ _bindings.find(componentHandle.value) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -84,7 +84,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					ReleaseScatters(binding);
 					_context.picking.Free(binding.pickingId);
@@ -94,7 +94,7 @@ namespace zen
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					if (IsAffected(binding, change))
 					{
@@ -106,7 +106,7 @@ namespace zen
 
 			void ClearSelection() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					binding.selected = false;
 					for (BiomeRangeBinding& range : binding.ranges)
@@ -116,9 +116,9 @@ namespace zen
 				}
 			}
 
-			void SetSelected(const ComponentID componentId, const bool selected) override
+			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					it->second.selected = selected;
 					for (BiomeRangeBinding& range : it->second.ranges)
@@ -131,8 +131,8 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				BiomeComponent& component{ *Cast<BiomeComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
-				BiomeBindingState& binding{ _bindings[componentId] };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				BiomeBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 				// 前回の範囲は並び順(レイヤー × 種)で新しい宣言と突き合わせ、形が同じならその場更新で使い回す
 				// (Sync は transform 変化や無関係な再同期でも呼ばれる。毎回 Release → Acquire しない)。
@@ -152,7 +152,7 @@ namespace zen
 				if (!biome && !biome.GetResourceId().IsValid())
 				{
 					releasePrevious();
-					Release(component.GetComponentID());
+					Release(component.GetComponentHandle());
 					return ComponentSyncResult::NotTracked;
 				}
 				binding.biomeId = biome.GetResourceId();

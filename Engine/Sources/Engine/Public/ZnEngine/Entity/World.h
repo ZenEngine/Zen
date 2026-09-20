@@ -92,8 +92,68 @@ namespace zen
 			return id;
 		}
 
-		/** Entity を破棄する(子孫ごと。親/ルートからも外す)。観測者へは子が先・親が後の順で通知する。 */
+		// ----- 破棄(Docs/Design/DeferredDestroy.md)-----
+		// 既定は**遅延**: 要求はキューに積まれ、同期点 <see cref="FlushPendingDestroys"/> でまとめて実行される。
+		// 同期点までは対象は完全に生きている(GetEntity で引ける・検索に出る・通知も飛んでいない)ので、
+		// 反復中/コールバック中/スクリプトの Update 中に呼んでも、手元のポインタと走査は壊れない。
+		// フレームを跨ぐ参照は従来どおりハンドルで持つこと(同期点を越えたポインタは無効)。
+
+		/**
+		* Entity の破棄を**要求**する(子孫ごと)。実行は次の同期点。無効/失効ハンドルは no-op。
+		* 同じ対象への重複要求は安全(2 回目は同期点で失効ハンドルとして no-op に落ちる)。
+		*/
 		void DestroyEntity(EntityHandle id)
+		{
+			if (GetEntity(id) != nullptr)
+			{
+				_pendingDestroys.push_back(PendingDestroy{ id, ComponentHandle{} });
+			}
+		}
+
+		/**
+		* 同期点: 要求済みの破棄を**要求順**にまとめて実行する(観測者への通知もここで飛ぶ)。
+		* World の所有者が、フレーム内の決まった 1 点で呼ぶ(EngineLoop は描画同期 FlushChangedEntities の直前。
+		* プレビュー等の自前 World も同じ位置)。ヘッドレスの World(テスト/ツール)は所有者が任意の安全点で呼ぶ。
+		*
+		* 実行中の観測者コールバックが更に破棄を要求してもよい(キューへ積まれ、同じ flush 内で処理される)。
+		* **再入は禁止**(コールバックや World の走査中から呼ばない=呼んだ時点で「遅延」の意味が消える)。
+		*/
+		void FlushPendingDestroys()
+		{
+			ZEN_CHECK(!_flushingDestroys);
+			if (_pendingDestroys.empty())
+			{
+				return;
+			}
+			_flushingDestroys = true;
+			// 処理中に要求が増え得るので index で回す(push_back の再配置に備えて要素は値で取る)。
+			for (size_t i{ 0 }; i < _pendingDestroys.size(); ++i)
+			{
+				const PendingDestroy request{ _pendingDestroys[i] };
+				if (!request.component.IsValid())
+				{
+					DestroyEntityImmediate(request.entity);
+				}
+				else if (Entity* entity{ GetEntity(request.entity) })
+				{
+					entity->DestroyComponentImmediate(request.component);
+				}
+			}
+			_pendingDestroys.clear();
+			_flushingDestroys = false;
+		}
+
+		/** 未実行の破棄要求があるか(テスト/診断用)。 */
+		[[nodiscard]] bool HasPendingDestroys() const noexcept { return !_pendingDestroys.empty(); }
+
+		/**
+		* Entity を**その場で**破棄する(子孫ごと。親/ルートからも外す)。観測者へは子が先・親が後の順で通知する。
+		*
+		* オーケストレーション層専用(エディタ同期の適用・プレビュー/サムネイルの差し替え・World の総入れ替え等)。
+		* 「外して同フレームで付け直す」順序に依存する処理は遅延だと順序が入れ替わるため、こちらを使う。
+		* **反復中・観測者コールバック中・ゲームプレイコードからは呼ばない**(手元のポインタと走査を壊す)。
+		*/
+		void DestroyEntityImmediate(EntityHandle id)
 		{
 			Entity* entity{ GetEntity(id) };
 			if (entity == nullptr)
@@ -105,7 +165,7 @@ namespace zen
 			const std::vector<EntityHandle> children{ entity->_children }; // コピーしてから再帰
 			for (const EntityHandle child : children)
 			{
-				DestroyEntity(child);
+				DestroyEntityImmediate(child);
 			}
 			// 破棄の直前に通知する(components はまだ読める)。子の破棄で slot_map が動いた可能性が
 			// あるため、ポインタは引き直す。
@@ -269,6 +329,19 @@ namespace zen
 	private:
 		friend class Entity; // component 追加/削除の通知点(Entity の API から発火)
 
+		/** 破棄要求 1 件。component が無効なら entity 破棄、有効ならその entity の component 破棄。 */
+		struct PendingDestroy final
+		{
+			EntityHandle entity{};
+			ComponentHandle component{};
+		};
+
+		/** Entity::DestroyComponent の受け口(遅延)。実行は FlushPendingDestroys。 */
+		void RequestDestroyComponent(EntityHandle entity, ComponentHandle component)
+		{
+			_pendingDestroys.push_back(PendingDestroy{ entity, component });
+		}
+
 		void NotifyComponentAdded(EntityHandle id, Entity& entity, EntityComponent& component)
 		{
 			for (WorldObserver* observer : _observers)
@@ -377,6 +450,8 @@ namespace zen
 		std::vector<EntityHandle> _changedEntities{}; // 今フレームの変更 Entity(消費者が TakeChangedEntities で引き取る)
 		std::vector<EntityHandle> _subtreeChangedEntities{}; // うち子孫まで再導出が要るもの(_changedEntities の部分集合)
 		std::vector<WorldObserver*> _observers{}; // 非所有(購読者が RAII で登録/解除。dtor で残存 check)
+		std::vector<PendingDestroy> _pendingDestroys{}; // 遅延破棄の要求キュー(同期点で要求順に実行。dtor では通知なしで捨てる)
+		bool _flushingDestroys{ false };              // FlushPendingDestroys の再入検出
 		// 型キー(TypeInfo=単一実体)→ 所有サブシステム(型消去)。順序を持たない=破棄順が要る添付は
 		// 合成ルートが明示 Detach。
 		// per-world サブシステム(所有)。**最後に宣言**=最初に破棄(添付物の dtor が _observers/_entities を

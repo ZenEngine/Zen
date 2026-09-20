@@ -44,10 +44,12 @@ namespace
 
 		auto* component{ new zen::TransformComponent() };
 		world.GetEntity(parent)->AddComponent(component);
-		world.GetEntity(parent)->DestroyComponent(component->GetComponentID());
+		world.GetEntity(parent)->DestroyComponent(component->GetComponentHandle());
+		world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 
 		// 子孫ごと破棄: 子が先・親が後の順で通知される(component 単位の remove は entity 破棄に含意)。
 		world.DestroyEntity(parent);
+		world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 
 		const std::vector<std::string> expected{ "add:parent", "remove:parent", "destroy:child", "destroy:parent" };
 		EXPECT_EQ(observer.events, expected);
@@ -65,6 +67,7 @@ namespace
 		const zen::EntityHandle id{ world.CreateEntity("quiet") };
 		world.GetEntity(id)->AddComponent(new zen::TransformComponent());
 		world.DestroyEntity(id);
+		world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		EXPECT_TRUE(observer.events.empty());
 	}
 
@@ -74,6 +77,6 @@ namespace
 		zen::Entity entity{};
 		auto* component{ new zen::TransformComponent() };
 		entity.AddComponent(component);
-		entity.DestroyComponent(component->GetComponentID());
+		entity.DestroyComponent(component->GetComponentHandle());
 	}
 }

@@ -63,9 +63,9 @@ namespace zen
 				ReleaseAll();
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentId.value) };
+				const auto it{ _bindings.find(componentHandle.value) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -77,7 +77,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					_foliage.Release(_meshletScene, binding.scatter);
 					_context.picking.Free(binding.pickingId);
@@ -87,7 +87,7 @@ namespace zen
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					if (IsAffected(binding, change))
 					{
@@ -99,16 +99,16 @@ namespace zen
 
 			void ClearSelection() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					binding.selected = false;
 					_foliage.SetSelected(binding.scatter, false);
 				}
 			}
 
-			void SetSelected(const ComponentID componentId, const bool selected) override
+			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					it->second.selected = selected;
 					_foliage.SetSelected(it->second.scatter, selected);
@@ -285,9 +285,9 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				FoliageScatterComponent& component{ *Cast<FoliageScatterComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
 
-				FoliageBindingState& binding{ _bindings[componentId] };
+				FoliageBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
@@ -295,7 +295,7 @@ namespace zen
 				std::vector<MeshMaterialBinding> slots{};
 				if (!ResolveMeshAndMaterials(mesh, binding, resource, slots))
 				{
-					Release(component.GetComponentID());
+					Release(component.GetComponentHandle());
 					return ComponentSyncResult::NotTracked;
 				}
 				if (mesh.Get() != component.Mesh().Get())
@@ -402,9 +402,9 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				FoliagePaintedComponent& component{ *Cast<FoliagePaintedComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
 
-				FoliageBindingState& binding{ _bindings[componentId] };
+				FoliageBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
@@ -412,7 +412,7 @@ namespace zen
 				std::vector<MeshMaterialBinding> slots{};
 				if (!ResolveMeshAndMaterials(mesh, binding, resource, slots) || component.InstanceCount() == 0)
 				{
-					Release(component.GetComponentID());
+					Release(component.GetComponentHandle());
 					return ComponentSyncResult::NotTracked;
 				}
 				if (mesh.Get() != component.Mesh().Get())

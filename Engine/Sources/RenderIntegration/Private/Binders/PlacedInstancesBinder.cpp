@@ -68,9 +68,9 @@ namespace zen
 				return PlacedInstancesComponent::StaticTypeInfo();
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentId.value) };
+				const auto it{ _bindings.find(componentHandle.value) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -82,7 +82,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					ReleaseScatters(binding);
 					_context.picking.Free(binding.pickingId);
@@ -92,7 +92,7 @@ namespace zen
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					if (IsAffected(binding, change))
 					{
@@ -104,7 +104,7 @@ namespace zen
 
 			void ClearSelection() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					binding.selected = false;
 					for (PlacedTypeBinding& type : binding.types)
@@ -114,9 +114,9 @@ namespace zen
 				}
 			}
 
-			void SetSelected(const ComponentID componentId, const bool selected) override
+			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					it->second.selected = selected;
 					for (PlacedTypeBinding& type : it->second.types)
@@ -129,15 +129,15 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				PlacedInstancesComponent& component{ *Cast<PlacedInstancesComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
-				PlacedBindingState& binding{ _bindings[componentId] };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				PlacedBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 
 				// product の解決(staleness 規則: 正本を引く/差し替え/未解決は Ready 待ち)。
 				TResourcePtr<ResPlacedInstances> placed{ component.Placed() };
 				if (!placed && !placed.GetResourceId().IsValid())
 				{
-					Release(component.GetComponentID());
+					Release(component.GetComponentHandle());
 					return ComponentSyncResult::NotTracked;
 				}
 				binding.placedId = placed.GetResourceId();

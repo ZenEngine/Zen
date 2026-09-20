@@ -490,18 +490,22 @@ namespace zen
 		// (コントローラ更新の後・キャプチャ要求判定の前=同フレームの描画に反映される)。
 		if (_stage->meshScene != nullptr)
 		{
+			_stage->meshScene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前)
 			_stage->meshScene->RenderAttachment().Binding().FlushChangedEntities();
 		}
 		if (_stage->prefabScene != nullptr)
 		{
+			_stage->prefabScene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前)
 			_stage->prefabScene->RenderAttachment().Binding().FlushChangedEntities();
 		}
 		if (_stage->materialScene != nullptr)
 		{
+			_stage->materialScene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前)
 			_stage->materialScene->RenderAttachment().Binding().FlushChangedEntities();
 		}
 		if (_stage->animScene != nullptr)
 		{
+			_stage->animScene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前)
 			_stage->animScene->RenderAttachment().Binding().FlushChangedEntities();
 		}
 

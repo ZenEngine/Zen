@@ -306,6 +306,7 @@ namespace zen
 			for (const EntityHandle id : ids)
 			{
 				attached.world.DestroyEntity(id);
+				attached.world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 			}
 			EXPECT_EQ(attached.physics->BindingCount(), 0u);
 			EXPECT_EQ(attached.physics->ShapeCache().EntryCount(), 0u);
@@ -396,6 +397,7 @@ namespace zen
 				Vector3f{ 0.0f, 0.0f, 0.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, false) };
 			EXPECT_EQ(attached.physics->ShapeCache().EntryCount(), 1u);
 			attached.world.DestroyEntity(id); // 構築完了前後どちらでも参照 0 になる
+			attached.world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 			const auto deadline{ std::chrono::steady_clock::now() + std::chrono::seconds(10) };
 			while (attached.physics->ShapeCache().EntryCount() != 0 && std::chrono::steady_clock::now() < deadline)
 			{

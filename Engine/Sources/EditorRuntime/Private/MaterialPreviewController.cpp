@@ -216,7 +216,7 @@ namespace zen
 		World& world{ _scene.GetWorld() };
 		if (world.GetEntity(_sphereEntity) != nullptr)
 		{
-			world.DestroyEntity(_sphereEntity); // WorldObserver 経由で binder が描画側も畳む
+			world.DestroyEntityImmediate(_sphereEntity); // WorldObserver 経由で binder が描画側も畳む
 		}
 		_sphereEntity = EntityHandle{};
 	}

@@ -195,7 +195,7 @@ namespace zen
 	{
 		if (!(_ghost == EntityHandle{}))
 		{
-			_world.DestroyEntity(_ghost); // 描画結線は WorldObserver 経由で自動解放
+			_world.DestroyEntityImmediate(_ghost); // 描画結線は WorldObserver 経由で自動解放
 			_ghost = EntityHandle{};
 		}
 		_active = false;

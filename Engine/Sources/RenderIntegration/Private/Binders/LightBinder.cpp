@@ -21,7 +21,7 @@ namespace zen
 	{
 		/**
 		* LightComponent(Point / Spot / Directional 派生)→ 各 light feature。基底型で登録するので派生 3 種を
-		* 1 binder が受け、kind(クラス型=同一 ComponentID の間は不変)で feature を使い分ける。
+		* 1 binder が受け、kind(クラス型=同一 ComponentHandle の間は不変)で feature を使い分ける。
 		*/
 		class LightRenderBinder final : public IComponentRenderBinder
 		{
@@ -46,10 +46,10 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				LightComponent& component{ *Cast<LightComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
 				const LinearColor color{ component.GetColor() };
 				const bool castShadows{ component.GetCastShadows() };
-				const auto found{ _bindings.find(componentId) };
+				const auto found{ _bindings.find(componentHandle) };
 
 				// 物理光量(Directional=lux / Point・Spot=cd)を FP16 の HDR バッファ/スカイ LUT が扱える内部レンジへ
 				// 落とすプリ露出。最終的な明るさは自動露出が決めるので、ここは「桁を FP16 に収める」固定係数。
@@ -69,7 +69,7 @@ namespace zen
 					record.sourceRadius = (std::max)(0.0f, Cast<PointLightComponent>(&component)->GetSourceRadius());
 					if (found == _bindings.end())
 					{
-						State& binding{ _bindings[componentId] };
+						State& binding{ _bindings[componentHandle] };
 						binding.kind = LightKind::Point;
 						binding.point = _pointLights.AcquireLight(record, castShadows);
 					}
@@ -100,7 +100,7 @@ namespace zen
 					record.cosOuter = std::cos(Math::DegreesToRadians(outerDeg));
 					if (found == _bindings.end())
 					{
-						State& binding{ _bindings[componentId] };
+						State& binding{ _bindings[componentHandle] };
 						binding.kind = LightKind::Spot;
 						binding.spot = _spotLights.AcquireLight(record, castShadows);
 					}
@@ -124,7 +124,7 @@ namespace zen
 					std::memcpy(record.direction, &direction, sizeof(record.direction));
 					if (found == _bindings.end())
 					{
-						State& binding{ _bindings[componentId] };
+						State& binding{ _bindings[componentHandle] };
 						binding.kind = LightKind::Directional;
 						binding.directional = _directionalLights.AcquireLight(record, castShadows);
 					}
@@ -136,9 +136,9 @@ namespace zen
 				return ComponentSyncResult::Tracked;
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentId.value) };
+				const auto it{ _bindings.find(componentHandle.value) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -149,7 +149,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					ReleaseHandle(binding);
 				}

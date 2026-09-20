@@ -200,7 +200,7 @@ namespace zen
 		}
 		// binding の解放は OnComponentRemoving 観測者(binder)が行い、DestroyComponent 自身が
 		// 変更リストへ積む → flush の SyncEntity diff が索引の残滓を掃除する(明示 Sync 不要)。
-		entity.DestroyComponent(component->GetComponentID());
+		entity.DestroyComponentImmediate(component->GetComponentHandle());
 		return true;
 	}
 
@@ -226,7 +226,7 @@ namespace zen
 		if (ScriptComponent* anchor{ FindScriptAnchor(entity, scriptType) })
 		{
 			// アンカー破棄 → WorldObserver 経由で managed 側の detach が自動で走る(手動通知しない)。
-			entity.DestroyComponent(anchor->GetComponentID());
+			entity.DestroyComponentImmediate(anchor->GetComponentHandle());
 			return true;
 		}
 		if (ScriptComponentSink* sink{ world.Subsystems().Get<ScriptComponentSink>() })

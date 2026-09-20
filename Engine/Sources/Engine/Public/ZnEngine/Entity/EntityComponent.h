@@ -8,17 +8,25 @@ namespace zen
 {
 	class World;
 
-	/** コンポーネントの安定 ID(当面プロセス内ユニーク。将来 Guid/永続化へ差し替え可)。 */
-	struct ComponentID final
+	/**
+	* コンポーネントを指す**実行時ハンドル**(World のセッション内でのみ意味を持つ)。
+	* `EntityHandle` と同じ位置づけで、**保存してはならない** — 採番はプロセス内カウンタで、
+	* World をまたぐと別の番号空間になる。
+	*
+	* 永続する同一性が要る場合は編集側の `ComponentId`(C# `EntityDocument` が採番し
+	* レベル/Prefab に保存する)を使うこと。両者は Entity と同じく**別の型として併存**する
+	* (ランタイム側を永続 ID へ「差し替える」のではない)。
+	*/
+	struct ComponentHandle final
 	{
 		uint64_t value{ 0 };
 		[[nodiscard]] bool IsValid() const noexcept { return value != 0; }
-		[[nodiscard]] bool operator==(const ComponentID&) const noexcept = default;
+		[[nodiscard]] bool operator==(const ComponentHandle&) const noexcept = default;
 	};
 
 	/**
 	* 全コンポーネントの基底。Entity が所有する(基底経由 delete のため virtual dtor が必須)。
-	* ID は Entity が AddComponent/CreateComponent 時に採番する。
+	* ハンドルは Entity が AddComponent/CreateComponent 時に採番する。
 	* 型判定は RTTI を使わず reflection の `Cast<T>`(`ZnCore/Reflection/Cast.h`)で行う
 	* (旧 AsSpatial/AsLight 等の型ごとの手書き仮想は撤廃。ZEN_REFLECT_BODY の GetTypeInfo が動的型を返す)。
 	*/
@@ -42,7 +50,7 @@ namespace zen
 		ZEN_REFLECT_BODY()
 	public:
 		virtual ~EntityComponent() = default;
-		[[nodiscard]] ComponentID GetComponentID() const noexcept { return _id; }
+		[[nodiscard]] ComponentHandle GetComponentHandle() const noexcept { return _id; }
 
 		/**
 		* 変更マーク(change tick 方式の変更検出)。値を書いた側(セッター/reflection 適用)が呼ぶ。
@@ -70,7 +78,7 @@ namespace zen
 
 	private:
 		friend class Entity; // _world/_owner は Entity::AddComponent が焼き込む(slot_map 移動でも値ごと安定)
-		ComponentID _id{};
+		ComponentHandle _id{};
 		World* _world{ nullptr };   // 所属 World(未所属=null なら MarkChanged は no-op)
 		EntityHandle _owner{};          // 所有 Entity(変更リストへ積む ID)
 		uint32_t _changedTick{ 0 }; // 最終マーク時の World change tick(World 側は 1 始まり=0 と衝突しない)

@@ -15,7 +15,10 @@ namespace zen
 	* 規約:
 	*  - 登録は非所有(<see cref="World::AddObserver"/>)。購読者は自分の ctor/dtor で RAII 登録/解除する
 	*    (World より先に解除する契約。World dtor の残存 check が守る)
-	*  - コールバック中に World を変更しない・観測者の登録/解除をしない(単一書き手のゲームスレッド前提)
+	*  - 破棄の通知は**実際に壊す直前**に飛ぶ。遅延 API(DestroyEntity / DestroyComponent)なら同期点
+	*    World::FlushPendingDestroys の中、即時 API(*Immediate)ならその呼び出しの中(Docs/Design/DeferredDestroy.md)
+	*  - コールバック中に World を変更しない・観測者の登録/解除をしない(単一書き手のゲームスレッド前提)。
+	*    例外: 遅延破棄の**要求**は可(キューへ積まれるだけで、同じ flush の続きで処理される)
 	*  - World 破棄時(dtor)は通知しない(観読者は既に解除済みの契約)
 	*/
 	class ZNENGINE_API WorldObserver

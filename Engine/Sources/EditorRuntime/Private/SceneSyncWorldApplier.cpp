@@ -51,7 +51,7 @@ namespace zen
 		const std::vector<EntityHandle> roots{ _world.Roots() };
 		for (const EntityHandle root : roots)
 		{
-			_world.DestroyEntity(root);
+			_world.DestroyEntityImmediate(root);
 		}
 		_toNative.clear();
 		_toEditor.clear();
@@ -101,7 +101,7 @@ namespace zen
 
 		const EntityHandle nativeRoot{ it->second };
 		EraseSubtreeFromMaps(nativeRoot); // subtree の各 entity で binding も解放する
-		_world.DestroyEntity(nativeRoot);
+		_world.DestroyEntityImmediate(nativeRoot);
 	}
 
 	void SceneSyncWorldApplier::Rename(uint64_t id, std::string name)

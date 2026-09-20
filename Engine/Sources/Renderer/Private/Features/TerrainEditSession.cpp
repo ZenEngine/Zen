@@ -1,5 +1,6 @@
 #include <ZnRenderer/TerrainEditSession.h>
 #include <ZnRenderer/TerrainFeature.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/GpuUploadManager.h>
@@ -157,6 +158,7 @@ namespace zen
 
 	void TerrainEditSession::End()
 	{
+		RenderSceneWriteGate::NoteWrite(u8"TerrainEditSession::End");
 		DestroySectors();
 	}
 
@@ -232,6 +234,7 @@ namespace zen
 	void TerrainEditSession::ApplyStroke(const TerrainBrushParams& params, const Span<const TerrainBrushStamp> stamps,
 		const Vector3f& terrainTranslation)
 	{
+		RenderSceneWriteGate::NoteWrite(u8"TerrainEditSession::ApplyStroke");
 		if (_terrain == nullptr || stamps.empty())
 		{
 			return;

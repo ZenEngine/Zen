@@ -173,8 +173,8 @@ namespace zen
 			physics.BindEntity(*world.GetEntity(floor), floor);
 			EXPECT_EQ(physics.BindingCount(), 1u);
 			// StaticMesh だけ(MeshCollider を外す)= 当たらない(暗黙経路なし。D4)。
-			world.GetEntity(floor)->DestroyComponent(
-				world.GetEntity(floor)->FindComponentByType<MeshColliderComponent>()->GetComponentID());
+			world.GetEntity(floor)->DestroyComponent(world.GetEntity(floor)->FindComponentByType<MeshColliderComponent>()->GetComponentHandle());
+			world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 			physics.BindEntity(*world.GetEntity(floor), floor);
 			EXPECT_EQ(physics.BindingCount(), 1u);
 
@@ -317,6 +317,7 @@ namespace zen
 
 			// エンティティ破棄 → 剛体も消える(WorldObserver 経由の自動後始末)。
 			world.DestroyEntity(box);
+			world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 			EXPECT_EQ(physics.BindingCount(), 1u);
 			EXPECT_EQ(physics.Physics().BodyCount(), 1u);
 
@@ -395,6 +396,7 @@ namespace zen
 
 		// 破棄でキャラクターも消える。
 		world.DestroyEntity(player);
+		world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		EXPECT_EQ(physics.CharacterCount(), 0u);
 
 		world.Subsystems().Deinitialize();

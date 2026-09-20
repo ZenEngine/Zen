@@ -28,6 +28,7 @@ namespace
 
 		// ツリー不変条件が守られている=子孫ごと破棄が停止する(循環していればここで無限再帰)。
 		world.DestroyEntity(a);
+		world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		EXPECT_EQ(world.GetEntity(a), nullptr);
 		EXPECT_EQ(world.GetEntity(c), nullptr);
 	}

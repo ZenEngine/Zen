@@ -66,7 +66,7 @@ namespace zen
 		// 型(Static⇄Skinned)が変わったらエンティティごと作り直す(コンポーネント差し替えより単純確実)。
 		if (_meshEntity != EntityHandle{} && _skinned != skinned)
 		{
-			world.DestroyEntity(_meshEntity);
+			world.DestroyEntityImmediate(_meshEntity);
 			_meshEntity = EntityHandle{};
 		}
 		_skinned = skinned;
@@ -229,7 +229,7 @@ namespace zen
 		World& world{ _scene.GetWorld() };
 		if (world.GetEntity(_meshEntity) != nullptr)
 		{
-			world.DestroyEntity(_meshEntity); // WorldObserver 経由で binder が描画側も畳む
+			world.DestroyEntityImmediate(_meshEntity); // WorldObserver 経由で binder が描画側も畳む
 		}
 		_meshEntity = EntityHandle{};
 	}

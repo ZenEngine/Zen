@@ -106,6 +106,7 @@ namespace zen
 
 		// 破棄 → observer で即時に外れ、走査でも復活しない。
 		f.world.DestroyEntity(desk);
+		f.world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		ASSERT_TRUE(f.query->CastRay(Vector3f{ 0.0f, 10.0f, 0.0f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
 		EXPECT_EQ(hit.userId, static_cast<uint64_t>(floor));
 		EXPECT_EQ(f.query->BindingCount(), 1u);

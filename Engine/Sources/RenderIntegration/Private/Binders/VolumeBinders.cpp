@@ -40,7 +40,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				const FogVolumeComponent& component{ *Cast<FogVolumeComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
 				// 箱 = entity の transform で [-1,1]³ を写した OBB。worldToLocal = 逆行列(スケール込み)なので局所半幅は 1、
 				// 縁のフェード幅(m)は最大スケールで局所単位へ換算する。
 				FogVolumeDesc desc{};
@@ -58,7 +58,7 @@ namespace zen
 				desc.albedo[2] = component.AlbedoB();
 				desc.falloff = component.Falloff() / maxScale;
 
-				uint32_t& volume{ _bindings[componentId] };
+				uint32_t& volume{ _bindings[componentHandle] };
 				if (volume == 0)
 				{
 					volume = _feature.AcquireVolume(desc);
@@ -74,9 +74,9 @@ namespace zen
 				return ComponentSyncResult::Tracked;
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					_feature.ReleaseVolume(it->second);
 					_bindings.erase(it);
@@ -85,7 +85,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (const auto& [componentId, volume] : _bindings)
+				for (const auto& [componentHandle, volume] : _bindings)
 				{
 					_feature.ReleaseVolume(volume);
 				}
@@ -94,7 +94,7 @@ namespace zen
 
 		private:
 			VolumetricFogFeature& _feature;
-			std::unordered_map<uint64_t, uint32_t> _bindings{}; // ComponentID → 局所ボリューム id(0 = 未取得)
+			std::unordered_map<uint64_t, uint32_t> _bindings{}; // ComponentHandle → 局所ボリューム id(0 = 未取得)
 		};
 
 		class ReflectionProbeRenderBinder final : public IComponentRenderBinder
@@ -115,7 +115,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				const ReflectionProbeComponent& component{ *Cast<ReflectionProbeComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
 
 				// component + transform → feature の純データ記述(shape は生値。Renderer は Engine の enum を知らない)。
 				ReflectionProbeDesc desc{};
@@ -131,10 +131,10 @@ namespace zen
 				// 形状/範囲/回転の変更は映り込みの中身を変えないので Update(影響ブレンド)だけでよい)。
 				const Vector3f capturePoint{ state.translation + state.rotation.RotateVector(desc.captureOffset) };
 
-				const auto found{ _bindings.find(componentId) };
+				const auto found{ _bindings.find(componentHandle) };
 				if (found == _bindings.end())
 				{
-					State& binding{ _bindings[componentId] };
+					State& binding{ _bindings[componentHandle] };
 					binding.probe = _feature.AcquireProbe(desc); // 上限超過は無効ハンドル(以後 no-op)
 					binding.capturePoint = capturePoint;
 					return ComponentSyncResult::Tracked;
@@ -147,9 +147,9 @@ namespace zen
 				return ComponentSyncResult::Tracked;
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					_feature.ReleaseProbe(it->second.probe);
 					_bindings.erase(it);
@@ -158,7 +158,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (const auto& [componentHandle, binding] : _bindings)
 				{
 					_feature.ReleaseProbe(binding.probe);
 				}
@@ -195,8 +195,8 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				DecalComponent& component{ *Cast<DecalComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
-				State& binding{ _bindings[componentId] };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				State& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 				binding.textureIds.clear();
 				bool unresolved{ false };
@@ -263,9 +263,9 @@ namespace zen
 				return ComponentSyncResult::Tracked;
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					_feature.ReleaseDecal(it->second.decal);
 					_bindings.erase(it);
@@ -274,7 +274,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (const auto& [componentHandle, binding] : _bindings)
 				{
 					_feature.ReleaseDecal(binding.decal);
 				}
@@ -283,7 +283,7 @@ namespace zen
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (const auto& [componentHandle, binding] : _bindings)
 				{
 					bool affected{ false };
 					switch (change.kind)

@@ -43,7 +43,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				StaticMeshComponent& component{ *Cast<StaticMeshComponent>(&base) };
-				const uint64_t componentId{ component.GetComponentID().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().value };
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 				bool unresolved{ false };
@@ -70,11 +70,11 @@ namespace zen
 
 				if (!mesh && !mesh.GetResourceId().IsValid())
 				{
-					Release(component.GetComponentID()); // 参照なし(guid 未設定/クリア)
+					Release(component.GetComponentHandle()); // 参照なし(guid 未設定/クリア)
 					return ComponentSyncResult::NotTracked;
 				}
 
-				State& binding{ _bindings[componentId] }; // 既存 or 新規
+				State& binding{ _bindings[componentHandle] }; // 既存 or 新規
 				binding.entityRaw = state.entityRaw;
 				binding.meshId = mesh.GetResourceId();
 
@@ -118,9 +118,9 @@ namespace zen
 				return ComponentSyncResult::Tracked;
 			}
 
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentId.value) };
+				const auto it{ _bindings.find(componentHandle.value) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -132,7 +132,7 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentId, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
 					_meshFeature.ReleaseMesh(binding.mesh);
 					_context.picking.Free(binding.pickingId);
@@ -142,7 +142,7 @@ namespace zen
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
-				for (const auto& [componentId, binding] : _bindings)
+				for (const auto& [componentHandle, binding] : _bindings)
 				{
 					if (IsAffected(binding, change))
 					{
@@ -156,9 +156,9 @@ namespace zen
 				_meshFeature.ClearSelection();
 			}
 
-			void SetSelected(const ComponentID componentId, const bool selected) override
+			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentId.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
 				{
 					_meshFeature.SetSelected(it->second.mesh, selected);
 				}

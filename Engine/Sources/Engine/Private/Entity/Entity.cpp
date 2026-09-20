@@ -2,13 +2,16 @@
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h> // 構造変更(component 追加/削除)の観測者への通知点
 #include <ZnCore/Reflection/TypeInfo.h>
+#include <atomic>
 
 namespace zen
 {
 	namespace
 	{
-		// コンポーネント ID 採番(当面プロセス内ユニーク・単一スレッド前提)。
-		uint64_t g_nextComponentId{ 1 };
+		// ComponentHandle の採番(プロセス内ユニーク・単調増加=再利用されない)。
+		// atomic: World 未所属の Entity は World の単一書き手契約の外にあり、ワーカーで組み立てられ得る
+		// (Docs/Design/EntityLifecycle.md)。採番だけはどのスレッドから呼ばれても一意でなければならない。
+		std::atomic<uint64_t> g_nextComponentHandle{ 1 };
 
 		[[nodiscard]] bool HasComponentOfType(Entity& entity, const TypeInfo& type)
 		{
@@ -73,7 +76,7 @@ namespace zen
 		// 必須コンポーネントを**先に**追加する(通知順も 要求→依存 になり、観測者=binder が
 		// 依存コンポーネントを同期する時点で sibling(Transform 等)が既に居る)。
 		ResolveRequiredComponents(*this, component->GetTypeInfo());
-		component->_id = ComponentID{ g_nextComponentId++ };
+		component->_id = ComponentHandle{ g_nextComponentHandle.fetch_add(1, std::memory_order_relaxed) };
 		// 所属の焼き込み(MarkChanged 用)。Entity 本体は slot_map で move するが、component は unique_ptr の
 		// 実体が動かず、World*/EntityHandle は値として安定なので dangle しない。
 		component->_world = _world;
@@ -107,11 +110,29 @@ namespace zen
 		return nullptr;
 	}
 
-	void Entity::DestroyComponent(ComponentID componentID)
+	void Entity::DestroyComponent(const ComponentHandle componentHandle)
+	{
+		if (_world == nullptr)
+		{
+			DestroyComponentImmediate(componentHandle); // World 未所属(単体構築)= 同期点を持たない
+			return;
+		}
+		// 自分のコンポーネントでない要求はキューに積まない(同期点でも no-op だが、無駄を残さない)。
+		for (size_t i{ 0 }; i < _components.size(); ++i)
+		{
+			if (_components[i]->GetComponentHandle() == componentHandle)
+			{
+				_world->RequestDestroyComponent(_id, componentHandle);
+				return;
+			}
+		}
+	}
+
+	void Entity::DestroyComponentImmediate(const ComponentHandle componentHandle)
 	{
 		for (size_t i{ 0 }; i < _components.size(); ++i)
 		{
-			if (_components[i]->GetComponentID() == componentID)
+			if (_components[i]->GetComponentHandle() == componentHandle)
 			{
 				// 破棄の直前に通知する(観測者はまだ component を読める。binding/スクリプトの後始末点)。
 				if (_world != nullptr)

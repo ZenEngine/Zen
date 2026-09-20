@@ -129,7 +129,8 @@ namespace
 		world.AdvanceChangeTick();
 
 		// 破棄も「変更」(消費側の SyncEntity diff が binding 索引の残滓を掃除する)。
-		world.GetEntity(id)->DestroyComponent(transform->GetComponentID());
+		world.GetEntity(id)->DestroyComponent(transform->GetComponentHandle());
+		world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		EXPECT_EQ(CountInList(world.ChangedEntities(), id), 1u);
 	}
 

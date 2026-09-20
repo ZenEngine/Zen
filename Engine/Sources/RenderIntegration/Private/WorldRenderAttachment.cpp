@@ -1,6 +1,7 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnCore/AssertionMacros.h>
 
@@ -21,6 +22,10 @@ namespace zen
 
 	void WorldRenderAttachment::EndFrame()
 	{
+		// 描画発行の**後**に走る書き込み(prevTransform の追従・retire 済み GPU 実体の破棄)。単一スレッドの今は
+		// Execute 済みなので安全だが、sim と描画を重ねるなら「描画側がそのフレームを処理し終えた後」へ移す対象
+		// (GPU フェンスは未記録の CPU 借用参照を守らない)。ゲートには窓外書き込みとして現れる。
+		RenderSceneWriteGate::NoteWrite(u8"WorldRenderAttachment::EndFrame");
 		_scene.GetMeshFeature().EndFrame(); // TAA velocity 用: prevTransform を現 transform へ追従
 		_bridge.EndFrame();                 // hot-reload で retire した旧 GPU 実体の破棄
 	}

@@ -22,6 +22,7 @@
 
 #include <ZnEngine/IViewportClient.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnEngine/ViewportDrawItem.h>
 
@@ -664,6 +665,9 @@ namespace zen
 
 		// 変更検出の flush: プレビュー World は EngineLoop(editor/game)の flush 経路の外にいるため、
 		// セッションが自分で消費する。コントローラ更新(セッター/解決マーク)より後・描画発行より前。
+		// 破棄 flush〜スキンフレーム確定までがこの World の同期点(RenderSceneWriteGate)。
+		const RenderSceneSyncWindowScope syncWindow{};
+		_state->scene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前。DeferredDestroy.md)
 		_state->scene->RenderAttachment().Binding().FlushChangedEntities();
 
 		// スキンフレーム確定(EngineLoop はアクティブ World しか UpdateSkinnedFrames を呼ばない=

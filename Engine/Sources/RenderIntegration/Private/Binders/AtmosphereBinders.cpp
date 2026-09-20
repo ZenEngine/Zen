@@ -18,13 +18,13 @@ namespace zen
 {
 	namespace
 	{
-		/** 単一レコード feature の共通骨格: 追跡 = ComponentID 集合。最後の 1 個が外れたら Clear。 */
+		/** 単一レコード feature の共通骨格: 追跡 = ComponentHandle 集合。最後の 1 個が外れたら Clear。 */
 		class SingleRecordBinderBase : public IComponentRenderBinder
 		{
 		public:
-			void Release(const ComponentID componentId) override
+			void Release(const ComponentHandle componentHandle) override
 			{
-				if (_tracked.erase(componentId.value) != 0 && _tracked.empty())
+				if (_tracked.erase(componentHandle.value) != 0 && _tracked.empty())
 				{
 					ClearRecord();
 				}
@@ -40,7 +40,7 @@ namespace zen
 			}
 
 		protected:
-			void Track(const uint64_t componentId) { _tracked.insert(componentId); }
+			void Track(const uint64_t componentHandle) { _tracked.insert(componentHandle); }
 			virtual void ClearRecord() = 0;
 
 		private:
@@ -108,7 +108,7 @@ namespace zen
 				params.useDirectionalLightAsSun = component.GetUseDirectionalLightAsSun();
 
 				_feature.SetParameters(params);
-				Track(component.GetComponentID().value);
+				Track(component.GetComponentHandle().value);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -195,7 +195,7 @@ namespace zen
 				s.shadowResolution = static_cast<uint32_t>((std::max)(component.GetShadowResolution(), 64));
 
 				_feature.SetParameters(params);
-				Track(component.GetComponentID().value);
+				Track(component.GetComponentHandle().value);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -241,7 +241,7 @@ namespace zen
 				params.windZ = component.WindZ();
 				params.temporalBlend = component.TemporalBlend();
 				_feature.SetParameters(params);
-				Track(component.GetComponentID().value);
+				Track(component.GetComponentHandle().value);
 				return ComponentSyncResult::Tracked;
 			}
 

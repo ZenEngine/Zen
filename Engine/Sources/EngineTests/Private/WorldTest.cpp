@@ -29,6 +29,7 @@ namespace
 
 		// ルートを消すと子孫ごと消える。
 		world.DestroyEntity(parent);
+		world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
 		EXPECT_EQ(world.GetEntity(parent), nullptr);
 		EXPECT_EQ(world.GetEntity(child), nullptr);
 		EXPECT_TRUE(world.Roots().empty());
