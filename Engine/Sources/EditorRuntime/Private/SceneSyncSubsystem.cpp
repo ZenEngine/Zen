@@ -441,12 +441,12 @@ namespace zen
 			{
 				const Span<const uint8_t> fields{ view.ResolveOr(msg.fields) };
 				_applier->AttachComponent(msg.entityId, ToStdString(view.ResolveOr(msg.componentTypeName)),
-					Span<const std::byte>{ reinterpret_cast<const std::byte*>(fields.data()), fields.size() });
+					Span<const std::byte>{ reinterpret_cast<const std::byte*>(fields.data()), fields.size() }, msg.componentId);
 			});
 		messages.Register<SceneDetachComponentMsg>(
 			[this](const SceneDetachComponentMsg& msg, const ProductView<SceneDetachComponentMsg>& view)
 			{
-				_applier->DetachComponent(msg.entityId, ToStdString(view.ResolveOr(msg.componentTypeName)));
+				_applier->DetachComponent(msg.entityId, ToStdString(view.ResolveOr(msg.componentTypeName)), msg.componentId);
 			});
 		messages.Register<SceneEntityReadyMsg>([this](const SceneEntityReadyMsg& msg, const ProductView<SceneEntityReadyMsg>&)
 			{

@@ -70,7 +70,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentHandle.value) };
+				const auto it{ _bindings.find(componentHandle.serial) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -116,7 +116,7 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					it->second.selected = selected;
 					for (PlacedTypeBinding& type : it->second.types)
@@ -129,7 +129,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				PlacedInstancesComponent& component{ *Cast<PlacedInstancesComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 				PlacedBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 

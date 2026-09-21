@@ -26,6 +26,9 @@ namespace ZenEditor.Core.Serialization
         Float4 = 13,        // 16B = f32 ×4。Vector4(x,y,z,w)/ Quaternion(x,y,z,w)/ LinearColor(r,g,b,a)
         Color32 = 14,       // 4B  = u8 r, g, b, a。Color(LDR)
         Guid = 15,          // 16B = RFC 4122(big-endian)。System.Guid の正準表現(旧: Wire.Bytes 特例)
+        // オブジェクト参照(Entity / コンポーネント)。16B = entityId u64 + componentId u64。**ランタイムへ渡すとき専用**
+        // (同期 / cook。保存形式では identity の文字列 = Wire.String)。受け側が id を実行時ハンドルへ変換する。
+        ObjectRef = 16,
     }
 
     /// <summary>

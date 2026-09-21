@@ -321,5 +321,198 @@ namespace ZenEditor.Tests
             Assert.NotEmpty(result.Errors);              // 循環は検出されて報告される
             Assert.Contains("循環", result.Errors[0]);
         }
+
+        // ===== 番号を再利用しない(EntityReference.md P1)=====
+
+        [Fact]
+        public void IdsAreNeverReused_AcrossSaveAndReload()
+        {
+            // 末尾の個体を消して保存 → 再読み込み → 新しい個体。現存する最大 id から再開すると同じ番号になり、
+            // 消した個体を指したまま残っている参照(Missing)が、無関係な新しい個体を黙って指してしまう。
+            var fixture = new Fixture();
+            (EntityDocument doc, LevelAsset level, _) = fixture.NewLevel();
+
+            EntityId keep = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(keep, EntityId.None, 0, "Keep"));
+            EntityId doomed = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(doomed, EntityId.None, 1, "Doomed"));
+            ComponentInstance doomedComponent = fixture.Factory.CreateComponent("LightComponent")!;
+            doomedComponent.Id = doc.AllocateComponentId();
+            doc.ApplyLocalChange(new AddComponentChange(doomed, doomedComponent));
+            doc.ApplyLocalChange(new DeleteEntity(doomed));
+
+            (EntityDocument reopened, LevelAsset loaded, _) = fixture.RoundTrip(doc, level);
+            Assert.True(loaded.EntityIdHighWater >= doomed.Value);
+
+            EntityId next = reopened.AllocateEntityId();
+            Assert.True(next.Value > doomed.Value, $"削除済みの {doomed} を再利用した: {next}");
+            Assert.True(reopened.AllocateComponentId().Value > doomedComponent.Id.Value);
+        }
+
+        [Fact]
+        public void DerivedIds_UseTheirOwnRange_AndDoNotPushTheSavedHighWater()
+        {
+            var fixture = new Fixture();
+            (EntityDocument doc, LevelAsset level, PrefabLevelExtension ext) = fixture.NewLevel();
+            EntityId placed = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(placed, EntityId.None, 0, "Placed"));
+
+            ext.Instantiate(doc, fixture.PrefabId, EntityId.None, 1);
+            Entity derivedRoot = DerivedRoot(level);
+            Assert.True(derivedRoot.Id.IsDerivedSession);                       // 保存されない個体は別の番号空間
+            Assert.True(derivedRoot.Components.All(c => c.Id.IsDerivedSession));
+            Assert.False(placed.IsDerivedSession);
+
+            // 派生個体をいくら作っても、保存される採番上限は永続の採番ぶんしか進まない。
+            (_, LevelAsset loaded, _) = fixture.RoundTrip(doc, level);
+            Assert.Equal(placed.Value, loaded.EntityIdHighWater);
+        }
+
+        [Fact]
+        public void InstanceIdsAreNeverReused_InSessionAndAcrossReload()
+        {
+            var fixture = new Fixture();
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(fixture.Registry);
+            PrefabLevelExtension ext = fixture.NewExtension();
+            var undo = new UndoRedoHistory();
+            var doc = new EntityDocument(level, undo, new[] { ext });
+
+            ext.Instantiate(doc, fixture.PrefabId, EntityId.None, 0);
+            ulong first = ext.Instances(doc).Single().InstanceId;
+            undo.Undo(); // インスタンスが消える
+            Assert.Empty(ext.Instances(doc));
+
+            // 同一セッション内: 消したインスタンスの番号を次へ割り当てない。
+            ext.Instantiate(doc, fixture.PrefabId, EntityId.None, 0);
+            ulong second = ext.Instances(doc).Single().InstanceId;
+            Assert.True(second > first);
+            undo.Undo();
+
+            // インスタンスが 0 個の状態で保存しても、採番上限は残る。
+            (EntityDocument reopened, _, PrefabLevelExtension reopenedExt) = fixture.RoundTrip(doc, level);
+            reopenedExt.Instantiate(reopened, fixture.PrefabId, EntityId.None, 0);
+            Assert.True(reopenedExt.Instances(reopened).Single().InstanceId > second);
+        }
+
+        [Fact]
+        public void ReopeningTheSameAssetObject_DoesNotDuplicateDerivedEntities()
+        {
+            // アセットはキャッシュされ得る: 同じ LevelAsset オブジェクトに対してドキュメントを作り直す(シーンを開き直す)と、
+            // 木には前回のドキュメントが実体化した派生個体が残っている。作り直しで二重に実体化してはならない —— 二重になると
+            // 同じ親の下に**同じ EntityId の個体が 2 つ**でき(派生個体の id はドキュメントごとに同じ番号から振る)、
+            // id をキーにするもの(アウトライナーのノード・索引・SceneSync)が壊れる。
+            var fixture = new Fixture();
+            (EntityDocument doc, LevelAsset level, PrefabLevelExtension ext) = fixture.NewLevel();
+            ext.Instantiate(doc, fixture.PrefabId, EntityId.None, 0);
+            doc.Session.PrepareForSave(); // ブロブへ退避(開き直しても拡張が読める状態にする)
+            Assert.Single(level.Entities);
+
+            var reopened = new EntityDocument(level, new UndoRedoHistory(), new[] { fixture.NewExtension() });
+
+            Entity root = Assert.Single(level.Entities);
+            Assert.IsType<PrefabLink>(root.DerivedFrom);
+            var ids = new HashSet<EntityId>();
+            void Visit(Entity entity)
+            {
+                Assert.True(ids.Add(entity.Id), $"EntityId が重複: {entity.Id}({entity.Name})");
+                foreach (Entity child in entity.Children)
+                {
+                    Visit(child);
+                }
+            }
+            Visit(root);
+            Assert.True(reopened.Index.TryGetEntity(root.Id, out Entity indexed));
+            Assert.Same(root, indexed);
+        }
+
+        // ===== 宛先がテンプレートから消えた構造の記録は持ち越す(EntityReference.md / NestedPrefab の契約)=====
+
+        [Fact]
+        public void StructuralRecords_WhoseTargetLeftTheTemplate_SurviveSaves_AndComeBackWithTheTarget()
+        {
+            var fixture = new Fixture();
+            (EntityDocument doc, LevelAsset level, PrefabLevelExtension ext) = fixture.NewLevel();
+            ext.Instantiate(doc, fixture.PrefabId, EntityId.None, 0);
+            Entity child = DerivedRoot(level).Children.Single();
+
+            // Child(テンプレートの 2)へ: コンポーネントを足す / 子エンティティを足す。
+            ComponentInstance light = fixture.Factory.CreateComponent("LightComponent")!;
+            light.Id = doc.AllocateComponentId();
+            light.Values.Fields["_intensity"] = new ScalarValue(7.0f);
+            doc.ApplyLocalChange(new AddComponentChange(child.Id, light));
+            doc.ApplyLocalChange(new CreateEntity(new Entity("Extra") { Id = doc.AllocateEntityId() }, child.Id, 0));
+            (doc, level, _) = fixture.RoundTrip(doc, level);
+            Assert.Single(PrefabLevelExtension.Read(level).Instances.Single().AddedComponents);
+            Assert.Single(PrefabLevelExtension.Read(level).Instances.Single().AddedEntities);
+
+            // テンプレートから Child が消える。追加先が居ないので実体化はされない(ルートへ逃がして位置を失わせない)。
+            PrefabAsset withoutChild = MakeTemplate(fixture.Factory);
+            withoutChild.Entities.Single().Children.Clear();
+            fixture.Source.Add(fixture.PrefabId, withoutChild);
+            (doc, level, _) = fixture.RoundTrip(doc, level);
+            Entity rootOnly = DerivedRoot(level);
+            Assert.Empty(rootOnly.Children);
+            Assert.DoesNotContain(rootOnly.Components, c => c.Type.Name == "LightComponent");
+
+            // その状態で保存を重ねても、記録は落ちない。
+            (doc, level, _) = fixture.RoundTrip(doc, level);
+            PrefabInstanceRecord kept = PrefabLevelExtension.Read(level).Instances.Single();
+            Assert.Equal("2", Assert.Single(kept.AddedComponents).Path);
+            Assert.Equal("2", Assert.Single(kept.AddedEntities).ParentPath);
+
+            // Child が戻れば、足したものも元の場所へ戻る(二重にもならない)。
+            fixture.Source.Add(fixture.PrefabId, MakeTemplate(fixture.Factory));
+            (doc, level, _) = fixture.RoundTrip(doc, level);
+            Entity restored = DerivedRoot(level).Children.Single();
+            Assert.Equal(7.0, ((ScalarValue)restored.Components.Single(c => c.Type.Name == "LightComponent").Values.Field("_intensity")!).AsDouble(), 3);
+            Assert.Equal("Extra", restored.Children.Single().Name);
+            (_, level, _) = fixture.RoundTrip(doc, level);
+            PrefabInstanceRecord final = PrefabLevelExtension.Read(level).Instances.Single();
+            Assert.Single(final.AddedComponents);
+            Assert.Single(final.AddedEntities);
+        }
+
+        [Fact]
+        public void LegacyFormat_ComponentTargets_AreUpgradedOnce_ToDefinerScope()
+        {
+            // 旧形式(FormatVersion なし)= コンポーネント宛のパスが「所有 Entity のパス」。読み込みで定義元のスコープへ揃う。
+            var fixture = new Fixture();
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(fixture.Registry);
+            var legacy = new PrefabInstanceRecord { InstanceId = 1, PrefabLow = fixture.PrefabId.Low, PrefabHigh = fixture.PrefabId.High };
+            legacy.Properties.Add(new PropertyOverrideRecord
+            {
+                Path = "1/2", // 旧: 所有 Entity のパス(ネスト 1 の中の Entity 2 の形)。末尾の Entity を落とすと定義元 = "1"
+                ComponentLocalId = 2,
+                Field = "_translation._x",
+                ValueJson = PropertyValueJson.Export(new ScalarValue(5.0f)),
+            });
+            legacy.Properties.Add(new PropertyOverrideRecord
+            {
+                Path = "1", // 旧: 所有 Entity = Root(1)
+                ComponentLocalId = 1,
+                Field = "_translation._x",
+                ValueJson = PropertyValueJson.Export(new ScalarValue(42.0f)),
+            });
+            level.Extensions.Add(new DocumentExtensionRecord
+            {
+                Kind = PrefabLevelExtension.ExtensionKind,
+                Data = new FieldTaggedSerializer().SerializeRuntime(new PrefabExtensionData { Instances = { legacy } }),
+            });
+
+            PrefabExtensionData upgraded = PrefabLevelExtension.Read(level);
+            Assert.Equal(PrefabExtensionData.CurrentFormatVersion, upgraded.FormatVersion);
+            Assert.Equal(new[] { "1", "" }, upgraded.Instances.Single().Properties.Select(o => o.Path).ToArray());
+
+            var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { fixture.NewExtension() });
+            Assert.Equal(42.0, GetX(DerivedRoot(level).Components.Single()), 3); // 旧形式の上書きが現行の経路で効く
+
+            (_, LevelAsset saved, _) = fixture.RoundTrip(doc, level);
+            PrefabExtensionData resaved = PrefabLevelExtension.Read(saved);
+            Assert.Equal(PrefabExtensionData.CurrentFormatVersion, resaved.FormatVersion);
+            Assert.Contains(resaved.Instances.Single().Properties, o => o.Path == "" && o.ComponentLocalId == 1);
+            Assert.Equal(42.0, GetX(DerivedRoot(saved).Components.Single()), 3); // 二重に変換されない
+        }
     }
 }

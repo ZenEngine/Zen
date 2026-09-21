@@ -27,7 +27,8 @@ using namespace zen;
 namespace
 {
 	constexpr uint32_t kCookedMagic{ 0x5A504642u }; // 'ZPFB'(PrefabInstantiator.cpp と一致)
-	constexpr uint32_t kCookedVersion{ 3 }; // v3: スクリプト record(型名 + ZTFS v2 blob)
+	constexpr uint32_t kCookedVersion{ 4 }; // v4: コンポーネント record に componentLocalId(型名の直後)
+	uint64_t noComponentId{ 0 }; // 参照されないコンポーネント(BinaryWriter は左辺値で受けるので非 const)
 
 	/** root("spawned-root": Transform+PointLight(intensity=42))+子("spawned-child": Transform)の cooked。 */
 	[[nodiscard]] std::vector<std::byte> BuildCookedPrefab()
@@ -49,11 +50,11 @@ namespace
 			uint32_t componentCount{ 2 };
 			writer(localId, parentLocalId, index, name, visible, componentCount);
 			String transformType{ u8"TransformComponent" };
-			writer(transformType);
+			writer(transformType, noComponentId);
 			TransformComponent transform{};
 			SaveTagged(writer, transform);
 			String lightType{ u8"PointLightComponent" };
-			writer(lightType);
+			writer(lightType, noComponentId);
 			PointLightComponent light{};
 			light.SetIntensity(42.0f);
 			SaveTagged(writer, light);
@@ -68,7 +69,7 @@ namespace
 			uint32_t componentCount{ 1 };
 			writer(localId, parentLocalId, index, name, visible, componentCount);
 			String transformType{ u8"TransformComponent" };
-			writer(transformType);
+			writer(transformType, noComponentId);
 			TransformComponent transform{};
 			SaveTagged(writer, transform);
 		}
@@ -105,9 +106,9 @@ namespace
 		String anchorType{ u8"ScriptComponent" };
 		String scriptType{ u8"Game.Probe" };
 		std::vector<uint8_t> fields{ 1, 2, 3 };
-		writer(anchorType, scriptType, fields);
+		writer(anchorType, noComponentId, scriptType, fields);
 		String transformType{ u8"TransformComponent" };
-		writer(transformType);
+		writer(transformType, noComponentId);
 		TransformComponent transform{};
 		transform.SetLocalTransform(Vector3f{ 7.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
 		SaveTagged(writer, transform);
@@ -131,14 +132,14 @@ namespace
 
 		[[nodiscard]] bool IsScriptType(StringView) const override { return true; }
 
-		void OnScriptAttached(EntityHandle entity, StringView typeName, Span<const std::byte> fields) override
+		void OnScriptAttached(EntityHandle entity, StringView typeName, Span<const std::byte> fields, ComponentHandle) override
 		{
 			Entity* const owner{ _world.GetEntity(entity) };
 			attached.push_back(Attached{ entity, String{ typeName }, std::vector<std::byte>{ fields.begin(), fields.end() },
 				owner != nullptr && owner->FindComponentByType<TransformComponent>() != nullptr });
 		}
 
-		void OnScriptDetached(EntityHandle, StringView) override {}
+		void OnScriptDetached(EntityHandle, StringView, ComponentHandle) override {}
 
 		std::vector<Attached> attached{};
 

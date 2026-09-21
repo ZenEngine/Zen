@@ -145,6 +145,8 @@ namespace ZenEditor.Tests
             entity.AddComponent(component);
             asset.Entities.Add(entity);
 
+            // 保存はドキュメント経由(採番上限を書き込むのは EntityDocument = 保存の直前。素の asset の直列化とは 1 回目だけ異なる)。
+            new EntityDocument(asset, new UndoRedoHistory()).Session.PrepareForSave();
             byte[] first = new FieldTaggedSerializer().SerializeRuntime(asset);
 
             // 拡張ゼロなら Extensions は既定(空)のまま = payload に現れず、往復でバイトが変わらない。

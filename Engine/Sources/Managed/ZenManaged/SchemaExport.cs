@@ -223,6 +223,9 @@ internal static class SchemaExport
                 nameof(IResourceType.Kind), BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
             return new TypeDesc("ResourceRef", null, (uint)kind);
         }
+        // オブジェクト参照: Entity = EntityRef / コンポーネント型 = ComponentRef(型制約 = native は C++ の型名、スクリプトは完全名)。
+        if (type == typeof(Entity)) { return new TypeDesc("EntityRef", null, 0); }
+        if (IsComponentReferenceType(type)) { return new TypeDesc("ComponentRef", ComponentSchemaName(type), 0); }
         if (type.IsEnum) { return new TypeDesc("Enum", type.FullName, 0); }
         if (IsUserStruct(type)) { return new TypeDesc("Struct", type.FullName, 0); }
         return null;
@@ -233,7 +236,8 @@ internal static class SchemaExport
         writer.WriteString("kind", desc.Kind);
         if (desc.TypeName != null)
         {
-            writer.WriteString("type", desc.TypeName);
+            // ComponentRef の型制約は C++ SchemaDump と同じ "componentType"(Struct/Enum の "type" とは別の属性)。
+            writer.WriteString(desc.Kind == "ComponentRef" ? "componentType" : "type", desc.TypeName);
         }
         if (desc.ResourceTypeId != 0)
         {
@@ -293,6 +297,29 @@ internal static class SchemaExport
 
     // ===== ヘルパ =====
 
+    /// <summary>コンポーネント参照として扱うフィールド型か(<see cref="Component"/> の具象派生。基底そのものは型で引けないので対象外)。</summary>
+    internal static bool IsComponentReferenceType(Type type)
+        => type.IsClass && type != typeof(Component) && typeof(Component).IsAssignableFrom(type);
+
+    /// <summary>schema 上のコンポーネント型名(native の生成ラッパー = C++ の型名 = クラス名 / スクリプト = 完全名)。</summary>
+    internal static string ComponentSchemaName(Type type)
+        => type.IsDefined(typeof(GeneratedNativeComponentAttribute), inherit: false) ? type.Name : type.FullName!;
+
+    /// <summary>型を値で受ける <see cref="Entity.GetComponent{T}"/>(reflection フォールバック専用)。</summary>
+    internal static Component? GetComponentByType(Entity entity, Type type, ulong serial = 0)
+    {
+        // 個体(serial)が届いていればその個体、無ければその型の最初の 1 個(TaggedConvert.Resolve と同じ意味論)。
+        foreach (System.Reflection.MethodInfo method in typeof(Entity).GetMethods())
+        {
+            if (method.Name == nameof(Entity.GetComponent) && method.IsGenericMethodDefinition
+                && method.GetParameters().Length == (serial != 0 ? 1 : 0))
+            {
+                return (Component?)method.MakeGenericMethod(type).Invoke(entity, serial != 0 ? [serial] : null);
+            }
+        }
+        return null;
+    }
+
     /// <summary>List&lt;T&gt; / T[] の要素型(どちらでもなければ null)。ApplyFields の変換とも共有。</summary>
     internal static Type? ElementTypeOf(Type type)
     {
@@ -311,6 +338,7 @@ internal static class SchemaExport
     internal static bool IsUserStruct(Type type)
         => type.IsValueType && !type.IsEnum && !type.IsPrimitive
             && type != typeof(Vector3) && type != typeof(Quaternion) && type != typeof(Color) && type != typeof(ResourceRef)
+            && type != typeof(Entity) // Entity は参照(EntityRef)であってユーザー struct ではない
             && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ResourceId<>))
             && !typeof(IResourceType).IsAssignableFrom(type)
             && type.Namespace?.StartsWith("System", StringComparison.Ordinal) != true;

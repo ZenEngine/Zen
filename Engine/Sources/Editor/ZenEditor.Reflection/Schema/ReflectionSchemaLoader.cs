@@ -152,6 +152,7 @@ namespace ZenEditor.Reflection.Schema
             return new ZnClass
             {
                 Id = name, Name = name, BaseId = baseId, Fields = BuildFields(t), Requires = requires,
+                DisallowMultiple = t.TryGetProperty("disallowMultiple", out JsonElement disallow) && disallow.ValueKind == JsonValueKind.True,
                 InheritedDefaults = BuildFields(t, "inheritedDefaults"),
             };
         }
@@ -295,6 +296,10 @@ namespace ZenEditor.Reflection.Schema
             "Enum" => ZnTypeRef.Enum(TypeName(e) ?? string.Empty),
             // アセット参照: 値=Guid 文字列。型制約(参照先の kTypeId)は ZnTypeRef.ResourceTypeId が運ぶ。
             "ResourceRef" => ZnTypeRef.ResourceRef(ResourceTypeId(e)),
+            // オブジェクト参照: 値 = SceneObjectRef の文字列。コンポーネント参照の型制約は componentType が運ぶ。
+            "EntityRef" => ZnTypeRef.EntityRef,
+            "ComponentRef" => ZnTypeRef.ComponentRef(
+                e.TryGetProperty("componentType", out JsonElement ct) ? ct.GetString() : null),
             _ => ZnTypeRef.String,
         };
 

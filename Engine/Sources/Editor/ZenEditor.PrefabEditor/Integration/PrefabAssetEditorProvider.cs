@@ -22,6 +22,7 @@ namespace ZenEditor.PrefabEditor.Integration
         private readonly ZenEditor.UI.IClipboardService? _clipboard;
         private readonly ZenEditor.Core.Services.ILogService? _log;
         private readonly ZenEditor.RuntimePreview.IPreviewCommands? _previewCommands; // ビューポートツールバーの送信先
+        private readonly Prefab.PrefabInstanceService? _instances; // 確定時のインスタンスへのライブ反映
 
         public PrefabAssetEditorProvider(
             IAssetManager assets, EntityFactory entities, IPropertyEditorRegistry propertyEditors,
@@ -29,8 +30,10 @@ namespace ZenEditor.PrefabEditor.Integration
             ZenEditor.UI.IClipboardService? clipboard = null,
             ZenEditor.Core.Services.ILogService? log = null,
             ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
-            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null)
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null,
+            Prefab.PrefabInstanceService? instances = null)
         {
+            _instances = instances;
             _assets = assets;
             _entities = entities;
             _propertyEditors = propertyEditors;
@@ -55,7 +58,7 @@ namespace ZenEditor.PrefabEditor.Integration
             Window? owner =
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
             PrefabEditorLauncher.OpenAsset(owner, request.VirtualPath, prefab, _entities, _propertyEditors, _assets,
-                request.AssetId, _preview, _clipboard, _log, _previewCommands, _customizations);
+                request.AssetId, _preview, _clipboard, _log, _previewCommands, _customizations, _instances);
         }
     }
 }

@@ -65,7 +65,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentHandle.value) };
+				const auto it{ _bindings.find(componentHandle.serial) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -108,7 +108,7 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					it->second.selected = selected;
 					_foliage.SetSelected(it->second.scatter, selected);
@@ -285,7 +285,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				FoliageScatterComponent& component{ *Cast<FoliageScatterComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 
 				FoliageBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
@@ -402,7 +402,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				FoliagePaintedComponent& component{ *Cast<FoliagePaintedComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 
 				FoliageBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;

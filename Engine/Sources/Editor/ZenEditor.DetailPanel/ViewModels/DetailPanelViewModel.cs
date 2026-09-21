@@ -368,6 +368,12 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// </summary>
         public Func<IPropertyTarget, Property, PropertyValue?>? Baseline { get; set; }
 
+        /// <summary>上書きの記録の供給元(<see cref="DetailRowContext.IsOverridden"/>)。ホストが差し替える。</summary>
+        public Func<IPropertyTarget, string, bool?>? IsOverridden { get; set; }
+
+        /// <summary>Reset をホストに包ませる(<see cref="DetailRowContext.Revert"/>)。ホストが差し替える。</summary>
+        public Action<IPropertyTarget, string, Action>? Revert { get; set; }
+
         private DetailRowContext Context()
         {
             EntityDocument? document = Document;
@@ -386,6 +392,8 @@ namespace ZenEditor.DetailPanel.ViewModels
                 Undo = _undo,
                 ValueChanged = () => NotifyValuesChanged(document, targets),
                 Baseline = Baseline,
+                IsOverridden = IsOverridden,
+                Revert = Revert,
             };
         }
 
@@ -715,7 +723,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             var result = new List<string>();
             foreach (string name in _factory.ComponentTypeNames())
             {
-                if (!EntityComponentAdder.HasComponentOfType(entity, name))
+                if (EntityComponentAdder.CanAdd(entity, _factory, name)) // 同型は複数可。DisallowMultiple の衝突だけ隠す
                 {
                     result.Add(name);
                 }
@@ -868,7 +876,6 @@ namespace ZenEditor.DetailPanel.ViewModels
                 loc.Fields["Z"] = new ScalarValue(30.0);
             }
             doc.Fields["Mobility"] = new EnumValue(2); // Movable
-            doc.Fields["bVisible"] = new ScalarValue(true);
             doc.Fields["BoundsScale"] = new ScalarValue(1.0);
             doc.Fields["bCastShadow"] = new ScalarValue(true);
             SetColor(doc, 0.2, 0.6, 1.0, 1.0);
@@ -890,9 +897,8 @@ namespace ZenEditor.DetailPanel.ViewModels
                 loc.Fields["Z"] = new ScalarValue(50.0);  // Z は異なる → 「—」
             }
             doc.Fields["Mobility"] = new EnumValue(0);     // Static(A と異なる) → 空「複数の値」
-            doc.Fields["bVisible"] = new ScalarValue(false); // 異なる → CheckBox「-」
             doc.Fields["BoundsScale"] = new ScalarValue(2.0); // 異なる → 「複数の値」
-            doc.Fields["bCastShadow"] = new ScalarValue(true); // 同じ
+            doc.Fields["bCastShadow"] = new ScalarValue(false); // 異なる → CheckBox「-」
             SetColor(doc, 0.2, 0.6, 1.0, 1.0);                 // 同じ
             if (doc.Field("ComponentTags") is ArrayValue tags)
             {

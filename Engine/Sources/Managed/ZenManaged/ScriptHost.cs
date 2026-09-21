@@ -30,8 +30,33 @@ public static class ScriptHost
     {
         public required ulong EntityHandle { get; init; }
         public required string TypeName { get; init; }
+        /// <summary>
+        /// この個体のアンカー(native の ScriptComponent)の serial。**個体はこれで識別する**(型名ではない)=
+        /// 同じ Entity に同じスクリプト型が複数付いていても別の記録。0 = アンカーを持たない経路(sink の直接呼び出し)。
+        /// </summary>
+        public ulong AnchorSerial { get; init; }
         public Component? Instance { get; set; } // null = 型未解決(アセンブリ後着/リロード中)
-        public byte[] Fields { get; set; } = [];
+        /// <summary>attach バッチの中で作られ、ライフサイクル(OnAddedToWorld …)がまだ走っていない。</summary>
+        public bool PendingStart { get; set; }
+
+        private byte[] _fields = [];
+
+        /// <summary>最後に届いたプロパティ blob(ZTFS v2)。差し替えると <see cref="ReferencedEntities"/> も作り直す。</summary>
+        public byte[] Fields
+        {
+            get => _fields;
+            set
+            {
+                _fields = value;
+                ReferencedEntities = CollectReferencedEntities(value);
+            }
+        }
+
+        /// <summary>
+        /// blob の中のオブジェクト参照が指している Entity(ハンドル)の集合。参照を持たないスクリプトは null
+        /// (= 大半。後から取り付いたスクリプトへの結び直しの対象を、blob を読み直さずに絞るための索引)。
+        /// </summary>
+        public HashSet<ulong>? ReferencedEntities { get; private set; }
 
         // 処理負荷の集計(script.stats。Stopwatch tick 単位・dump でリセット)。alloc-free の常時計測。
         public long StatTicks;
@@ -60,7 +85,10 @@ public static class ScriptHost
     // 二世界 PIE(item 2)の移送状態。play 開始で editor インスタンスを退避(型名+blob)し、
     // game 側 id で再生成する。stop で game 側を除去し editor 側を退避 blob から復元する。
     // ScriptRecord.Fields が値の真実なので export 不要=退避 blob からの Attach で往復する。
-    private static readonly Dictionary<ulong, List<(string TypeName, byte[] Fields)>> _editorSnapshot = new();
+    private static readonly Dictionary<ulong, List<(string TypeName, byte[] Fields, ulong AnchorSerial)>> _editorSnapshot = new();
+    // attach バッチ(入れ子可)。中で作られた個体は値の適用までで止め、ライフサイクルは最外の End でまとめて呼ぶ。
+    private static int _attachBatchDepth;
+    private static readonly List<ScriptRecord> _batchPending = [];
     private static readonly HashSet<ulong> _playCloneIds = new();
 
     private static AssemblyLoadContext? _gameContext;
@@ -139,6 +167,8 @@ public static class ScriptHost
             table->SetFixedStepDriven = &SetFixedStepDrivenExport;
             table->LaunchDebugger = &LaunchDebuggerExport;
             table->WaitForDebugger = &WaitForDebuggerExport;
+            table->BeginAttachBatch = &BeginAttachBatchExport;
+            table->EndAttachBatch = &EndAttachBatchExport;
 
             _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
             ZnTaskScheduler.ProfileZones = _profileZones;
@@ -380,12 +410,12 @@ public static class ScriptHost
     }
 
     [UnmanagedCallersOnly]
-    private static unsafe void OnScriptAttachedExport(ulong entityId, byte* typeName, byte* fields, int fieldsLength)
+    private static unsafe void OnScriptAttachedExport(ulong entityId, byte* typeName, byte* fields, int fieldsLength, ulong anchorSerial)
     {
         try
         {
             var blob = fieldsLength > 0 ? new ReadOnlySpan<byte>(fields, fieldsLength).ToArray() : [];
-            Attach(entityId, Native.FromUtf8(typeName), blob);
+            Attach(entityId, Native.FromUtf8(typeName), blob, anchorSerial);
         }
         catch (Exception e)
         {
@@ -394,10 +424,24 @@ public static class ScriptHost
     }
 
     [UnmanagedCallersOnly]
-    private static unsafe void OnScriptDetachedExport(ulong entityId, byte* typeName)
+    private static unsafe void OnScriptDetachedExport(ulong entityId, byte* typeName, ulong anchorSerial)
     {
-        try { Detach(entityId, Native.FromUtf8(typeName)); }
+        try { Detach(entityId, Native.FromUtf8(typeName), anchorSerial); }
         catch (Exception e) { Native.LogError($"Script detach failed: {e}"); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void BeginAttachBatchExport()
+    {
+        try { BeginAttachBatch(); }
+        catch (Exception e) { Native.LogError($"BeginAttachBatch failed: {e}"); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void EndAttachBatchExport()
+    {
+        try { EndAttachBatch(); }
+        catch (Exception e) { Native.LogError($"EndAttachBatch failed: {e}"); }
     }
 
     [UnmanagedCallersOnly]
@@ -427,16 +471,13 @@ public static class ScriptHost
                 {
                     continue;
                 }
-                var snapshot = new List<(string, byte[])>(records.Count);
+                var snapshot = new List<(string, byte[], ulong)>(records.Count);
                 foreach (ScriptRecord record in records)
                 {
-                    snapshot.Add((record.TypeName, record.Fields));
+                    snapshot.Add((record.TypeName, record.Fields, record.AnchorSerial));
                 }
                 _editorSnapshot[editorId] = snapshot;
-                foreach ((string type, _) in snapshot)
-                {
-                    Detach(editorId, type); // OnDisable/OnDetach は editor world へ解決
-                }
+                DetachAll(editorId); // OnDisable/OnDetach は editor world へ解決
             }
         }
         catch (Exception e)
@@ -446,24 +487,49 @@ public static class ScriptHost
     }
 
     [UnmanagedCallersOnly]
-    private static unsafe void AttachGameInstancesExport(ulong* editorIds, ulong* gameIds, int count)
+    private static unsafe void AttachGameInstancesExport(
+        ulong* editorIds, ulong* gameIds, int count, ulong* componentSrc, ulong* componentDst, int componentCount)
     {
         try
         {
             // 退避 blob を対応 game id で再生成する(active world は既に game=OnAttach/OnEnable は game world へ)。
             _playCloneIds.Clear();
+            // blob の中のオブジェクト参照は editor world のハンドル。game world の複製のハンドルへ付け替える(全個体の対応を先に作る)。
+            var editorToGame = new Dictionary<ulong, ulong>(count);
             for (int i = 0; i < count; i++)
             {
-                if (!_editorSnapshot.TryGetValue(editorIds[i], out List<(string TypeName, byte[] Fields)>? snapshot))
+                editorToGame[editorIds[i]] = gameIds[i];
+            }
+            // コンポーネント個体(serial)の editor → game の対応 = 複製という操作が持つ対応(型や並び順からの推測ではない)。
+            // スクリプトの個体(アンカー)と、値の中のコンポーネント参照の両方をこれで写す。
+            var componentToGame = new Dictionary<ulong, ulong>(componentCount);
+            for (int i = 0; i < componentCount; i++)
+            {
+                componentToGame[componentSrc[i]] = componentDst[i];
+            }
+            // 全個体を先に作ってから値の中の参照が引けるよう、バッチで括る(ライフサイクルは全部そろってから)。
+            BeginAttachBatch();
+            try
+            {
+                for (int i = 0; i < count; i++)
                 {
-                    continue;
+                    if (!_editorSnapshot.TryGetValue(editorIds[i], out List<(string TypeName, byte[] Fields, ulong AnchorSerial)>? snapshot))
+                    {
+                        continue;
+                    }
+                    ulong gameId = gameIds[i];
+                    foreach ((string type, byte[] fields, ulong anchor) in snapshot)
+                    {
+                        // instance.Entity=gameId → native は game world の複製へ解決。参照プロパティも game world の相手を指す。
+                        ulong gameAnchor = anchor != 0 && componentToGame.TryGetValue(anchor, out ulong mapped) ? mapped : 0;
+                        Attach(gameId, type, TaggedBinary.RemapObjectRefs(fields, editorToGame, componentToGame), gameAnchor);
+                    }
+                    _playCloneIds.Add(gameId);
                 }
-                ulong gameId = gameIds[i];
-                foreach ((string type, byte[] fields) in snapshot)
-                {
-                    Attach(gameId, type, fields); // instance.Entity=gameId → native は game world の複製へ解決
-                }
-                _playCloneIds.Add(gameId);
+            }
+            finally
+            {
+                EndAttachBatch();
             }
             Native.LogInfo($"二世界 PIE: editor→game へ {_playCloneIds.Count} エンティティのスクリプトを移送しました");
         }
@@ -481,13 +547,7 @@ public static class ScriptHost
             // game クローンを破棄する(active world はまだ game=OnDisable/OnDetach は game world へ)。
             foreach (ulong gameId in _playCloneIds)
             {
-                if (_instances.TryGetValue(gameId, out List<ScriptRecord>? records))
-                {
-                    foreach (string type in records.ConvertAll(static r => r.TypeName))
-                    {
-                        Detach(gameId, type);
-                    }
-                }
+                DetachAll(gameId);
             }
             _playCloneIds.Clear();
         }
@@ -503,12 +563,20 @@ public static class ScriptHost
         try
         {
             // editor を退避 blob から復元する(active world は editor へ戻り済み=編集状態へ巻き戻し)。
-            foreach ((ulong editorId, List<(string TypeName, byte[] Fields)> snapshot) in _editorSnapshot)
+            BeginAttachBatch();
+            try
             {
-                foreach ((string type, byte[] fields) in snapshot)
+                foreach ((ulong editorId, List<(string TypeName, byte[] Fields, ulong AnchorSerial)> snapshot) in _editorSnapshot)
                 {
-                    Attach(editorId, type, fields);
+                    foreach ((string type, byte[] fields, ulong anchor) in snapshot)
+                    {
+                        Attach(editorId, type, fields, anchor); // editor world のアンカーはそのまま = 同じ serial の個体へ戻る
+                    }
                 }
+            }
+            finally
+            {
+                EndAttachBatch();
             }
             _editorSnapshot.Clear();
         }
@@ -745,7 +813,20 @@ public static class ScriptHost
         => _gameTypes.TryGetValue(typeName, out ComponentDescriptor? game) ? game
             : _builtinTypes.TryGetValue(typeName, out ComponentDescriptor? builtin) ? builtin : null;
 
-    private static void Attach(ulong entityId, string typeName, byte[] fields)
+    /// <summary>記録の特定: アンカーがあればその個体、無ければその型の最初の 1 個(アンカーを持たない呼び出し側の互換)。</summary>
+    private static ScriptRecord? FindRecord(List<ScriptRecord> records, string typeName, ulong anchorSerial)
+    {
+        foreach (ScriptRecord record in records)
+        {
+            if (anchorSerial != 0 ? record.AnchorSerial == anchorSerial : record.TypeName == typeName)
+            {
+                return record;
+            }
+        }
+        return null;
+    }
+
+    private static void Attach(ulong entityId, string typeName, byte[] fields, ulong anchorSerial = 0)
     {
         if (!_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
         {
@@ -753,21 +834,19 @@ public static class ScriptHost
             _instances[entityId] = records;
         }
 
-        // upsert: 既存(entity, typeName)はプロパティ再送=blob 更新+再適用(エディタの編集経路)。
-        foreach (ScriptRecord existing in records)
+        // upsert: 同じ個体(アンカー)への再送 = blob 更新 + 再適用(エディタの編集経路)。
+        // 同じ型でも別のアンカーなら別の個体 = 新しい記録(同じ Entity に同じスクリプト型を複数持てる)。
+        if (FindRecord(records, typeName, anchorSerial) is { } existing && existing.TypeName == typeName)
         {
-            if (existing.TypeName == typeName)
+            existing.Fields = fields;
+            if (existing.Instance != null && ResolveDescriptor(typeName) is { } descriptor)
             {
-                existing.Fields = fields;
-                if (existing.Instance != null && ResolveDescriptor(typeName) is { } descriptor)
-                {
-                    ApplyBlob(descriptor, existing.Instance, fields);
-                }
-                return;
+                ApplyBlob(descriptor, existing.Instance, fields);
             }
+            return;
         }
 
-        var record = new ScriptRecord { EntityHandle = entityId, TypeName = typeName, Fields = fields };
+        var record = new ScriptRecord { EntityHandle = entityId, TypeName = typeName, Fields = fields, AnchorSerial = anchorSerial };
         records.Add(record);
         TryInstantiate(record); // 型未解決なら記録のみ(アセンブリ後着/リロードで解決)
     }
@@ -779,11 +858,39 @@ public static class ScriptHost
         {
             return;
         }
+        Component instance;
         try
         {
-            Component instance = descriptor.Create();
+            instance = descriptor.Create();
             instance.Entity = new Entity(record.EntityHandle);
+            instance.Serial = record.AnchorSerial;
             ApplyBlob(descriptor, instance, record.Fields);
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"Script instantiate failed ({record.TypeName}): {e}");
+            return;
+        }
+        if (_attachBatchDepth > 0)
+        {
+            // バッチ中: 個体は**先に公開する**(他のスクリプトの参照がこの個体へ引ける)が、ライフサイクルは最外の
+            // EndAttachBatch まで走らせない = 初期化コードに「相手がまだ居ない途中の状態」を見せない。
+            record.Instance = instance;
+            record.PendingStart = true;
+            _batchPending.Add(record);
+            return;
+        }
+        StartInstance(record, descriptor, instance);
+    }
+
+    /// <summary>
+    /// ライフサイクルの開始([RequireComponent] の解決 → OnAddedToWorld →(play 中なら)OnEnable → tick 登録)。
+    /// 失敗したインスタンスは公開しない / 取り下げる(record は残る = blob 保持なので、リロード/再 attach で再試行できる)。
+    /// </summary>
+    private static void StartInstance(ScriptRecord record, ComponentDescriptor descriptor, Component instance)
+    {
+        try
+        {
             // [RequireComponent<T>] の解決(OnAddedToWorld の前=ライフサイクルから見て要求が先に存在する)。
             ResolveRequiredComponents(instance.Entity, descriptor);
             ZnTaskScheduler.CurrentOwner = record;
@@ -793,13 +900,15 @@ public static class ScriptHost
             {
                 instance.OnEnable(); // play 中の後付け attach は即 enable(Unity 同等)
             }
-            // OnAddedToWorld 成功後に公開・tick 登録する(失敗したインスタンスを Update へ回さない。
-            // record は残る=blob 保持なので、リロード/再 attach で再試行できる)。
+            // OnAddedToWorld 成功後に公開・tick 登録する(失敗したインスタンスを Update へ回さない)。
             record.Instance = instance;
+            record.PendingStart = false;
             foreach (ComponentUpdate update in descriptor.Updates)
             {
                 _tickLists[(int)update.Phase].Add(new TickEntry { Record = record, Invoke = update.Invoke });
             }
+            // このエンティティのスクリプトを指していた参照(取り付け順が先だったので null になっていたもの)を結び直す。
+            RebindReferrers(record.EntityHandle);
             if (_playing)
             {
                 StartSimulate(record, instance); // play 中の後付け attach は即シミュレーション開始
@@ -808,11 +917,50 @@ public static class ScriptHost
         catch (Exception e)
         {
             Native.LogError($"Script instantiate failed ({record.TypeName}): {e}");
+            if (record.PendingStart && ReferenceEquals(record.Instance, instance))
+            {
+                // バッチで先に公開していた個体を取り下げる(握られている参照は IsValid = false になる)。
+                instance.Detached = true;
+                record.Instance = null;
+                record.PendingStart = false;
+            }
         }
         finally
         {
             ZnTaskScheduler.CurrentOwner = null;
             ZnTaskScheduler.CurrentOwnerName = "";
+        }
+    }
+
+    private static void BeginAttachBatch() => _attachBatchDepth++;
+
+    private static void EndAttachBatch()
+    {
+        if (_attachBatchDepth == 0 || --_attachBatchDepth > 0)
+        {
+            return;
+        }
+        if (_batchPending.Count == 0)
+        {
+            return;
+        }
+        List<ScriptRecord> pending = [.. _batchPending];
+        _batchPending.Clear();
+        // ① 参照を全部引いてから(値を受け取った時点で相手の個体がまだ無かった参照 = エディタのスナップショットの並び順など)
+        foreach (ScriptRecord record in pending)
+        {
+            if (record.PendingStart && record.Instance != null)
+            {
+                RebindReferrers(record.EntityHandle);
+            }
+        }
+        // ② ライフサイクルを呼ぶ(全個体が揃い、値も参照も入った状態)。
+        foreach (ScriptRecord record in pending)
+        {
+            if (record.PendingStart && record.Instance is { } instance && ResolveDescriptor(record.TypeName) is { } descriptor)
+            {
+                StartInstance(record, descriptor, instance);
+            }
         }
     }
 
@@ -841,23 +989,33 @@ public static class ScriptHost
         }
     }
 
-    private static void Detach(ulong entityId, string typeName)
+    private static void Detach(ulong entityId, string typeName, ulong anchorSerial = 0)
     {
         if (!_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
         {
             return;
         }
-        for (int i = records.Count - 1; i >= 0; i--)
+        // 個体(アンカー)を外す。アンカーを持たない呼び出し側だけが「その型の最初の 1 個」。
+        if (FindRecord(records, typeName, anchorSerial) is { } record)
         {
-            if (records[i].TypeName == typeName)
-            {
-                SafeDetach(records[i]);
-                records.RemoveAt(i);
-            }
+            SafeDetach(record);
+            records.Remove(record);
         }
         if (records.Count == 0)
         {
             _instances.Remove(entityId);
+        }
+    }
+
+    /// <summary>そのエンティティの全スクリプトを外す(記録ごと。二世界 PIE の退避 / 破棄)。</summary>
+    private static void DetachAll(ulong entityId)
+    {
+        if (_instances.Remove(entityId, out List<ScriptRecord>? records))
+        {
+            foreach (ScriptRecord record in records)
+            {
+                SafeDetach(record);
+            }
         }
     }
 
@@ -876,7 +1034,7 @@ public static class ScriptHost
     {
         try
         {
-            if (record.Instance != null)
+            if (record.Instance != null && !record.PendingStart)
             {
                 ZnTaskScheduler.CurrentOwner = record;
                 ZnTaskScheduler.CurrentOwnerName = record.TypeName;
@@ -898,6 +1056,8 @@ public static class ScriptHost
             record.Instance.Detached = true; // ユーザーが握り続ける参照の IsValid を false にする
         }
         record.Instance = null;
+        record.PendingStart = false;
+        _batchPending.Remove(record);
         // tick 登録を外す(Invoke デリゲートは game ALC 由来=残すとホットリロードの unload を妨げる)。
         foreach (List<TickEntry> list in _tickLists)
         {
@@ -998,6 +1158,23 @@ public static class ScriptHost
         }
     }
 
+    /// <summary>個体(アンカーの serial)で引く。</summary>
+    internal static Component? FindInstance(ulong entityId, ulong anchorSerial)
+    {
+        if (anchorSerial != 0 && _instances.TryGetValue(entityId, out List<ScriptRecord>? records))
+        {
+            foreach (ScriptRecord record in records)
+            {
+                if (record.AnchorSerial == anchorSerial)
+                {
+                    return record.Instance;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>その型の最初の 1 個。</summary>
     internal static Component? FindInstance(ulong entityId, string typeName)
     {
         if (_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
@@ -1172,10 +1349,13 @@ public static class ScriptHost
         _assemblyGeneration++;
 
         // 4) 未解決の記録(アセンブリ後着/リロード)を解決する。
+        // 全個体を作ってからライフサイクルを呼ぶ(スクリプト → スクリプトの参照が並び順に依らず入る。ライフサイクルが
+        // 記録の表を触っても走査中にならない)。
         int resolved = 0;
-        foreach (List<ScriptRecord> records in _instances.Values)
+        BeginAttachBatch();
+        try
         {
-            foreach (ScriptRecord record in records)
+            foreach (ScriptRecord record in SnapshotRecords())
             {
                 if (record.Instance == null)
                 {
@@ -1183,6 +1363,10 @@ public static class ScriptHost
                     if (record.Instance != null) { resolved++; }
                 }
             }
+        }
+        finally
+        {
+            EndAttachBatch();
         }
         Native.LogInfo($"ゲームアセンブリをロードしました: {Path.GetFileName(_gameAssemblyPath)}"
             + $"(世代 {_assemblyGeneration}、スクリプト型 {_gameTypes.Count} 件、インスタンス解決 {resolved} 件)");
@@ -1409,6 +1593,93 @@ public static class ScriptHost
     }
 
     // ===== プロパティ適用(ZTBS blob → descriptor.Apply) =====
+
+    // ===== オブジェクト参照の結び直し(スクリプト → スクリプトの参照を取り付け順に依らなくする)=====
+    //
+    // スクリプト型のフィールド(例 `public Door? Target;`)は、値を適用する時点で相手のインスタンスが取り付いていないと null に
+    // なる(native コンポーネントのラッパーと Entity は相手の生成後ならいつでも引けるので、この問題が無い)。cooked の spawn・
+    // エディタのスナップショット・ホットリロード・二世界 PIE は、どれもスクリプトを 1 個ずつ取り付けるので、相手が後ろに並ぶと
+    // 参照が入らない。そこで**インスタンスを公開した直後**に、そのエンティティを指している他のスクリプトの**参照スロットだけ**を
+    // 引き直す(値の再適用ではない)。対象は「blob がそのエンティティを指していて、今は生きた相手を持っていないスロット」だけ =
+    // 参照以外の値・構造体の他のフィールド・実行中に付け替えた参照・組み替えた配列を blob の値へ戻さない。
+
+    /// <summary>blob の中のオブジェクト参照が指す Entity の集合(無ければ null)。構造体の中・配列の要素まで降りる。</summary>
+    private static HashSet<ulong>? CollectReferencedEntities(byte[] blob)
+    {
+        if (blob.Length == 0 || TaggedBinary.Parse(blob) is not { } bag)
+        {
+            return null;
+        }
+        HashSet<ulong>? found = null;
+        foreach (object? value in bag.Values)
+        {
+            CollectReferencedEntities(value, ref found);
+        }
+        return found;
+    }
+
+    private static void CollectReferencedEntities(object? value, ref HashSet<ulong>? found)
+    {
+        switch (value)
+        {
+            case TaggedObjectRef reference when reference.Entity != 0:
+                (found ??= []).Add(reference.Entity);
+                break;
+            case Dictionary<string, object?> nested:
+                foreach (object? item in nested.Values)
+                {
+                    CollectReferencedEntities(item, ref found);
+                }
+                break;
+            case List<object?> items:
+                foreach (object? item in items)
+                {
+                    CollectReferencedEntities(item, ref found);
+                }
+                break;
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="targetEntity"/> を指す参照を持つ、取り付け済みの他のスクリプトの**参照スロットだけ**を引き直す
+    /// (<see cref="ComponentDescriptor.Rebind"/>)。値の適用(Apply)はしない = 参照以外の値、別の相手を指す参照、
+    /// 生きた相手を持つスロット、実行中に組み替えた配列は触らない。
+    /// </summary>
+    private static void RebindReferrers(ulong targetEntity)
+    {
+        List<(ScriptRecord Record, Dictionary<string, object?> Bag)>? pending = null;
+        foreach (List<ScriptRecord> records in _instances.Values)
+        {
+            foreach (ScriptRecord referrer in records)
+            {
+                if (referrer.Instance != null && referrer.ReferencedEntities?.Contains(targetEntity) == true
+                    && TaggedBinary.Parse(referrer.Fields) is { } bag)
+                {
+                    (pending ??= []).Add((referrer, bag));
+                }
+            }
+        }
+        if (pending == null)
+        {
+            return;
+        }
+        // 走査と引き直しを分ける(プロパティの setter がスクリプトのコードを呼び得る。_instances を走査中に触らせない)。
+        foreach ((ScriptRecord referrer, Dictionary<string, object?> bag) in pending)
+        {
+            if (referrer.Instance is { } instance && ResolveDescriptor(referrer.TypeName) is { } descriptor)
+            {
+                try
+                {
+                    // Rebind を持たない(旧い生成コードの)ディスクリプタは reflection 版で代替する(意味論は同じ)。
+                    (descriptor.Rebind ?? ReflectionScriptSupport.RebindBag)(instance, bag, targetEntity);
+                }
+                catch (Exception e)
+                {
+                    Native.LogError($"Script reference rebind failed ({referrer.TypeName}): {e}");
+                }
+            }
+        }
+    }
 
     private static void ApplyBlob(ComponentDescriptor descriptor, Component instance, byte[] blob)
     {

@@ -44,10 +44,78 @@ namespace zen
 		}
 	}
 
+	void RenderSystem::BeginRenderFrame()
+	{
+		ZEN_ASSERT_MSG(!_inRenderFrame, u8"BeginRenderFrame が EndRenderFrame を挟まずに 2 回呼ばれた");
+		_inRenderFrame = true;
+		_device->BeginFrame();       // transient リング前進 + MaxFramesInFlight 前のフェンス待ち + 遅延解放
+		_uploads.RetireCompleted();  // フェンス完了済みアップロードページの回収
+
+		// 完了したピック結果の回収。Device::BeginFrame が MaxFramesInFlight 前のフレームの完了を待った直後なので、
+		// そのフレームの readback はここで読める(= ゲーム側は同じ tick の PreRender で結果を受け取れる)。
+		for (auto& [viewportId, pipeline] : _viewportPipelines)
+		{
+			uint32_t pickingId{ 0 };
+			if (pipeline->TryConsumePick(_renderFrameIndex, pickingId))
+			{
+				_pickResults.push_back(PickResult{ viewportId, pickingId });
+			}
+		}
+		// 受け取り手のいない結果(診断用の要求など)を溜め込まない。古い順に捨てる。
+		constexpr size_t kMaxPendingPickResults{ 16 };
+		if (_pickResults.size() > kMaxPendingPickResults)
+		{
+			_pickResults.erase(_pickResults.begin(),
+				_pickResults.end() - static_cast<std::ptrdiff_t>(kMaxPendingPickResults));
+		}
+	}
+
+	void RenderSystem::RequestPick(const uint64_t viewportId, const uint32_t x, const uint32_t y)
+	{
+		for (PickRequest& request : _pickRequests)
+		{
+			if (request.viewportId == viewportId)
+			{
+				request.x = x; // 後勝ち
+				request.y = y;
+				return;
+			}
+		}
+		_pickRequests.push_back(PickRequest{ viewportId, x, y });
+	}
+
+	bool RenderSystem::TryTakePickResult(const uint64_t viewportId, uint32_t& outPickingId)
+	{
+		for (size_t i{ 0 }; i < _pickResults.size(); ++i)
+		{
+			if (_pickResults[i].viewportId == viewportId)
+			{
+				outPickingId = _pickResults[i].pickingId;
+				_pickResults.erase(_pickResults.begin() + static_cast<std::ptrdiff_t>(i));
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void RenderSystem::DispatchViewportRequests(const uint64_t viewportId, RenderPipeline& pipeline)
+	{
+		for (size_t i{ 0 }; i < _pickRequests.size(); ++i)
+		{
+			if (_pickRequests[i].viewportId == viewportId)
+			{
+				pipeline.RequestPick(_pickRequests[i].x, _pickRequests[i].y);
+				_pickRequests.erase(_pickRequests.begin() + static_cast<std::ptrdiff_t>(i));
+				return; // viewport ごとに高々 1 件(RequestPick が後勝ちで畳む)
+			}
+		}
+	}
+
 	void RenderSystem::EndRenderFrame()
 	{
 		ZEN_ASSERT_MSG(!RenderSceneWriteGate::IsFrozen(),
 			u8"EndRenderFrame は全窓の Execute 後(freeze 解除後)に呼ぶこと");
+		ZEN_ASSERT_MSG(_inRenderFrame, u8"EndRenderFrame が BeginRenderFrame と対になっていない");
 		// 描いた状態が次フレームの prev になる。描かれなかったシーン(非表示のプレビュー等)も進める =
 		// 再表示の初回に古い prev との差分が velocity に出ない。
 		for (RenderScene* scene : _scenes)
@@ -59,6 +127,10 @@ namespace zen
 		_renderTerrains.DrainRetired();
 		_renderMeshes.DrainRetired();
 		_renderTextures.DrainRetired();
+
+		_device->EndFrame(); // このフレームの GPU 作業は全 Submit 済み = フレーム末フェンスを打つ
+		++_renderFrameIndex;
+		_inRenderFrame = false;
 	}
 
 	RenderPipeline& RenderSystem::GetOrCreateViewportPipeline(
@@ -129,7 +201,13 @@ namespace zen
 
 	void RenderSystem::DestroyViewportPipeline(const uint64_t viewportId)
 	{
+		// ゲーム側(viewport の所有者)が描画側の所有物を壊す寿命操作。描画中は契約違反、それ以外は窓外書き込みとして
+		// 数える(sim と描画を重ねる段では「描画側が手持ちのフレームを処理し終えるまで待つ」バリアの内側へ入れる)。
+		RenderSceneWriteGate::NoteWrite(u8"RenderSystem::DestroyViewportPipeline");
 		_viewportPipelines.erase(viewportId);
+		// この viewport 宛ての要求/結果は宛先ごと消える(同じ id の再利用で古い結果を拾わない)。
+		std::erase_if(_pickRequests, [viewportId](const PickRequest& r) { return r.viewportId == viewportId; });
+		std::erase_if(_pickResults, [viewportId](const PickResult& r) { return r.viewportId == viewportId; });
 	}
 
 	RenderViewState& RenderSystem::GetOrCreateViewState(const uint64_t viewportId)
@@ -150,6 +228,7 @@ namespace zen
 
 	void RenderSystem::DestroyViewState(const uint64_t viewportId)
 	{
+		RenderSceneWriteGate::NoteWrite(u8"RenderSystem::DestroyViewState"); // DestroyViewportPipeline と同じ寿命操作
 		_viewStates.erase(viewportId);
 	}
 

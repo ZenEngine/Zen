@@ -8,9 +8,9 @@ using ZenEditor.Core.Assets;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// テクスチャ圧縮(Zen-TextureCookHost.dll = C++ texcook。CLI 検証は Zen-TextureCooker.exe 経由)の<b>未実装機能を先に固定する赤テスト</b>。
-    /// 2026-09-12 の穴出し(設定の結線漏れ / BC4 不在 / アルファ判定が二値)を、期待する契約の形で書いてある。
-    /// <b>現時点では全部落ちる</b>。実装が入った順に緑へ変わる。
+    /// テクスチャ圧縮(Zen-TextureCookHost.dll = C++ texcook。CLI 検証は Zen-TextureCooker.exe 経由)の契約テスト。
+    /// 2026-09-12 の穴出し(設定の結線漏れ / BC4 不在 / アルファ判定が二値)を期待する契約の形で先に書いた赤テストで、
+    /// 2026-09-21 に実装が入って緑になった(quality / maxsize / grayscale→BC4 / カットアウト→BC1 の 1bit アルファ)。
     /// <para>
     /// product blob のレイアウト(C++ <c>TextureProduct</c> と一致。payload +16 が root):
     /// width +0 / height +4 / mipCount +8 / format +12 / srgb +16 / pixelChunk +20 / addressMode +24。
@@ -25,7 +25,7 @@ namespace ZenEditor.Tests
         private const int FormatBc3 = 3;
         private const int FormatBc5 = 4;
 
-        /// <summary>単チャンネル(AO/Roughness/高さ/マスク)用の BC4。未定義なので次の空き値を想定する。</summary>
+        /// <summary>単チャンネル(AO/Roughness/高さ/マスク)用の BC4(C++ <c>TextureProductFormat::Bc4Unorm</c>)。</summary>
         private const int FormatBc4 = 7;
 
         private readonly List<string> _temp = new();
@@ -67,7 +67,6 @@ namespace ZenEditor.Tests
 
         /// <summary>
         /// MaxTextureSize = 0(既定)は無制限。導出 record に載るなら 0 のまま透過する(native 側で「制限なし」)。
-        /// <b>現状は MaxTextureSize 自体が無いので空振りで緑</b>。実装後に意味を持つ。
         /// </summary>
         [Fact]
         public void BuildRequest_KeepsMaxTextureSizeZeroWhenUnlimited()
@@ -125,7 +124,63 @@ namespace ZenEditor.Tests
             Assert.Equal(FormatBc1, ReadProductFormat(cooked));
         }
 
-        /// <summary>中間アルファがあるときは従来どおり BC3(この 1 本だけは現状でも通る = 退行検出用)。</summary>
+        /// <summary>
+        /// 形式が BC1 なだけでは足りない: 透明テクセルが**実際に透明として符号化されている**こと。
+        /// BC1 の 1bit アルファ = 3 色モード(color0 &lt;= color1)で index 3。市松なので全ブロックで (x+y) 奇数が index 3。
+        /// </summary>
+        [Fact]
+        public void Cook_BinaryAlpha_EncodesTransparentTexelsAsPunchThrough()
+        {
+            string? exe = FindTool();
+            if (exe == null)
+            {
+                return;
+            }
+
+            string src = WriteSource(8, 8, (x, y) => (200, 100, 50, (byte)(((x + y) % 2 == 0) ? 255 : 0)));
+            string cooked = TempPath("cooked");
+            Assert.Equal(0, RunTool(exe, "--in", src, "--out", cooked,
+                "--compression", "basecolor", "--srgb", "1", "--width", "8", "--height", "8", "--mipgen", "none"));
+            Assert.Equal(FormatBc1, ReadProductFormat(cooked));
+
+            byte[] blocks = ReadPixelBulk(cooked);
+            Assert.Equal(2 * 2 * 8, blocks.Length); // 8x8 = 2x2 ブロック × 8B
+            for (int block = 0; block < 4; block++)
+            {
+                int offset = block * 8;
+                int color0 = blocks[offset] | (blocks[offset + 1] << 8);
+                int color1 = blocks[offset + 2] | (blocks[offset + 3] << 8);
+                Assert.True(color0 <= color1, "透明を持つブロックは 3 色モード(color0 <= color1)");
+                uint indices = BitConverter.ToUInt32(blocks, offset + 4);
+                for (int i = 0; i < 16; i++)
+                {
+                    int x = i % 4;
+                    int y = i / 4;
+                    bool transparent = (x + y) % 2 != 0; // ブロック原点は 4 の倍数なので市松の位相はブロック内座標と同じ
+                    uint index = (indices >> (i * 2)) & 3u;
+                    Assert.Equal(transparent, index == 3u);
+                }
+            }
+        }
+
+        /// <summary>PackedMask の A はデータ。0/255 だけでも 1bit アルファにしない(BC1 の透明テクセルは RGB が 0 で読める)。</summary>
+        [Fact]
+        public void Cook_PackedMaskBinaryAlpha_StaysBc3()
+        {
+            string? exe = FindTool();
+            if (exe == null)
+            {
+                return;
+            }
+
+            string src = WriteSource(8, 8, (x, y) => (200, 100, 50, (byte)(((x + y) % 2 == 0) ? 255 : 0)));
+            string cooked = TempPath("cooked");
+            Assert.Equal(0, RunTool(exe, "--in", src, "--out", cooked,
+                "--compression", "packedmask", "--srgb", "0", "--width", "8", "--height", "8"));
+            Assert.Equal(FormatBc3, ReadProductFormat(cooked));
+        }
+
+        /// <summary>中間アルファがあるときは BC3。</summary>
         [Fact]
         public void Cook_GradientAlpha_UsesBc3()
         {

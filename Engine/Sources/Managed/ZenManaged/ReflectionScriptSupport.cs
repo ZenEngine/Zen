@@ -18,6 +18,7 @@ internal static class ReflectionScriptSupport
         TypeName = type.FullName!,
         Create = () => (Component)Activator.CreateInstance(type)!,
         Apply = (instance, bag) => ApplyBag(instance, bag),
+        Rebind = RebindBag,
         WriteSchemaRecord = writer => SchemaExport.WriteRecord(writer, type, superName: "EntityComponent"),
         SchemaReferencedTypes = CollectReferenced(type),
         Updates = CollectUpdates(type),
@@ -123,7 +124,7 @@ internal static class ReflectionScriptSupport
                 if (field != null)
                 {
                     if (field.GetCustomAttribute<ZnPropertyAttribute>() != null
-                        && Convert(value, field.FieldType) is { } converted)
+                        && TryConvert(value, field.FieldType, out object? converted))
                     {
                         field.SetValue(instance, converted);
                     }
@@ -132,7 +133,7 @@ internal static class ReflectionScriptSupport
                 PropertyInfo? property = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
                 if (property?.SetMethod is { IsPublic: true }
                     && property.GetCustomAttribute<ZnPropertyAttribute>() != null
-                    && Convert(value, property.PropertyType) is { } convertedProperty)
+                    && TryConvert(value, property.PropertyType, out object? convertedProperty))
                 {
                     property.SetValue(instance, convertedProperty);
                 }
@@ -144,36 +145,165 @@ internal static class ReflectionScriptSupport
         }
     }
 
-    /// <summary>
-    /// ZTBS の値 → メンバ型へ変換(不一致/未対応は null=既定のまま)。SchemaExport が出す型面と 1:1:
-    /// スカラー/Vector3・Quaternion・Color(エンジン struct のフィールド名 _x.. で往復)/enum/ResourceRef({low,high})/
-    /// List・配列(位置保持=変換不能要素は既定値で埋める)/ユーザー struct(再帰)。
-    /// </summary>
-    private static object? Convert(object value, Type target)
+    // ===== 参照だけの結び直し(ComponentDescriptor.Rebind。生成コード版 Rebind_* と同一意味論) =====
+
+    internal static void RebindBag(Component instance, Dictionary<string, object?> bag, ulong target)
     {
-        if (target == typeof(float)) { return TaggedConvert.TryGetFloat(value, out float f) ? f : null; }
-        if (target == typeof(double)) { return TaggedConvert.TryGetDouble(value, out double d) ? d : null; }
-        if (target == typeof(int)) { return TaggedConvert.TryGetInt(value, out int i) ? i : null; }
-        if (target == typeof(long)) { return TaggedConvert.TryGetLong(value, out long l) ? l : null; }
-        if (target == typeof(bool)) { return TaggedConvert.TryGetBool(value, out bool b) ? b : null; }
-        if (target == typeof(string)) { return value as string; }
-        if (target.IsEnum) { return value is long enumValue ? Enum.ToObject(target, enumValue) : null; }
-        if (target == typeof(Vector3)) { return TaggedConvert.TryGetVector3(value, out Vector3 v) ? v : null; }
-        if (target == typeof(Quaternion)) { return TaggedConvert.TryGetQuaternion(value, out Quaternion q) ? q : null; }
-        if (target == typeof(Color)) { return TaggedConvert.TryGetColor(value, out Color c) ? c : null; }
-        if (target == typeof(ResourceRef)) { return TaggedConvert.TryGetResourceRef(value, out ResourceRef a) ? a : null; }
+        Type type = instance.GetType();
+        foreach ((string name, object? value) in bag)
+        {
+            if (value == null)
+            {
+                continue;
+            }
+            try
+            {
+                FieldInfo? field = type.GetField(name, BindingFlags.Public | BindingFlags.Instance);
+                if (field != null)
+                {
+                    if (field.GetCustomAttribute<ZnPropertyAttribute>() != null)
+                    {
+                        object? current = field.GetValue(instance);
+                        if (RebindValue(ref current, field.FieldType, value, target))
+                        {
+                            field.SetValue(instance, current);
+                        }
+                    }
+                    continue;
+                }
+                PropertyInfo? property = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+                if (property is { GetMethod.IsPublic: true, SetMethod.IsPublic: true }
+                    && property.GetCustomAttribute<ZnPropertyAttribute>() != null)
+                {
+                    object? current = property.GetValue(instance);
+                    if (RebindValue(ref current, property.PropertyType, value, target))
+                    {
+                        property.SetValue(instance, current);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Native.LogWarning($"Script reference rebind failed ({type.Name}.{name}): {e.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 1 つの値の結び直し。戻り値 = <paramref name="current"/> を**差し替えた**か(呼び出し側がメンバへ書き戻す)。
+    /// 配列 / List は中身をその場で直すので false のまま。
+    /// </summary>
+    private static bool RebindValue(ref object? current, Type type, object value, ulong target)
+    {
+        if (SchemaExport.IsComponentReferenceType(type))
+        {
+            if (current is Component { IsValid: true } || value is not TaggedObjectRef reference
+                || reference.Entity != target || target == 0
+                || SchemaExport.GetComponentByType(new Entity(target), type, reference.Component) is not { } resolved)
+            {
+                return false;
+            }
+            current = resolved;
+            return true;
+        }
+        if (SchemaExport.ElementTypeOf(type) is { } elementType)
+        {
+            // 要素数が blob と同じときだけ、同じ位置のスロットを対象にする。
+            if (current is not IList slots || value is not List<object?> items || slots.Count != items.Count)
+            {
+                return false;
+            }
+            for (int i = 0; i < items.Count; i++)
+            {
+                object? element = slots[i];
+                if (items[i] is { } item && RebindValue(ref element, elementType, item, target))
+                {
+                    slots[i] = element;
+                }
+            }
+            return false;
+        }
+        if (SchemaExport.IsUserStruct(type) && value is Dictionary<string, object?> structBag && current != null)
+        {
+            bool changed = false;
+            foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (structBag.TryGetValue(field.Name, out object? fieldValue) && fieldValue != null)
+                {
+                    object? fieldCurrent = field.GetValue(current);
+                    if (RebindValue(ref fieldCurrent, field.FieldType, fieldValue, target))
+                    {
+                        field.SetValue(current, fieldCurrent); // current は箱 = 箱の中身を書き換える
+                        changed = true;
+                    }
+                }
+            }
+            return changed;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// ZTBS の値 → メンバ型へ変換。SchemaExport が出す型面と 1:1:
+    /// スカラー/Vector3・Quaternion・Color(エンジン struct のフィールド名 _x.. で往復)/enum/ResourceRef({low,high})/
+    /// Entity・コンポーネント参照/List・配列(位置保持=変換不能要素は既定値で埋める)/ユーザー struct(再帰)。
+    ///
+    /// <para>
+    /// **「変換できたか」(戻り値)と「変換した結果」(<paramref name="result"/>)は別**。参照は結果が <c>null</c> でも成功であり
+    /// (相手が居ない / 型が合わない / 未設定 = <c>null</c> を代入して前の値を引きずらない)、戻り値が偽のとき(値の形が
+    /// メンバ型と合わない / 未対応の型)だけメンバを既定のまま残す。生成コード版(<c>TaggedConvert.TryGet*</c> の戻り値で
+    /// 代入を決める)と同じ意味論。
+    /// </para>
+    /// </summary>
+    private static bool TryConvert(object value, Type target, out object? result)
+    {
+        result = null;
+        if (target == typeof(float)) { bool ok = TaggedConvert.TryGetFloat(value, out float f); result = f; return ok; }
+        if (target == typeof(double)) { bool ok = TaggedConvert.TryGetDouble(value, out double d); result = d; return ok; }
+        if (target == typeof(int)) { bool ok = TaggedConvert.TryGetInt(value, out int i); result = i; return ok; }
+        if (target == typeof(long)) { bool ok = TaggedConvert.TryGetLong(value, out long l); result = l; return ok; }
+        if (target == typeof(bool)) { bool ok = TaggedConvert.TryGetBool(value, out bool b); result = b; return ok; }
+        if (target == typeof(string)) { result = value as string; return result != null; }
+        if (target.IsEnum)
+        {
+            if (value is not long enumValue)
+            {
+                return false;
+            }
+            result = Enum.ToObject(target, enumValue);
+            return true;
+        }
+        if (target == typeof(Vector3)) { bool ok = TaggedConvert.TryGetVector3(value, out Vector3 v); result = v; return ok; }
+        if (target == typeof(Quaternion)) { bool ok = TaggedConvert.TryGetQuaternion(value, out Quaternion q); result = q; return ok; }
+        if (target == typeof(Color)) { bool ok = TaggedConvert.TryGetColor(value, out Color c); result = c; return ok; }
+        if (target == typeof(ResourceRef)) { bool ok = TaggedConvert.TryGetResourceRef(value, out ResourceRef a); result = a; return ok; }
+        if (target == typeof(Entity)) { bool ok = TaggedConvert.TryGetEntity(value, out Entity e); result = e; return ok; }
+        if (SchemaExport.IsComponentReferenceType(target))
+        {
+            // コンポーネント参照: 届いたハンドルの Entity から型で引く(TaggedConvert.TryGetComponent<T> と同じ意味論)。
+            // 参照として届いていれば成功。相手が居ない / 型が合わないときの結果は null(= null を代入する)。
+            if (value is not TaggedObjectRef reference)
+            {
+                return false;
+            }
+            result = reference.Entity != 0 ? SchemaExport.GetComponentByType(new Entity(reference.Entity), target, reference.Component) : null;
+            return true;
+        }
         if (target.IsGenericType && target.GetGenericTypeDefinition() == typeof(ResourceId<>))
         {
             // 型付き ResourceId<T>: wire は {low,high} で型なし版と同一。public ctor で構築する。
-            return TaggedConvert.TryGetResourceRef(value, out ResourceRef typed)
-                ? Activator.CreateInstance(target, typed.Low, typed.High)
-                : null;
+            if (!TaggedConvert.TryGetResourceRef(value, out ResourceRef typed))
+            {
+                return false;
+            }
+            result = Activator.CreateInstance(target, typed.Low, typed.High);
+            return true;
         }
         if (SchemaExport.ElementTypeOf(target) is { } elementType)
         {
             if (value is not List<object?> items)
             {
-                return null;
+                return false;
             }
             if (target.IsArray)
             {
@@ -182,14 +312,16 @@ internal static class ReflectionScriptSupport
                 {
                     array.SetValue(ConvertElement(items[i], elementType), i);
                 }
-                return array;
+                result = array;
+                return true;
             }
             var list = (IList)Activator.CreateInstance(target)!;
             foreach (object? item in items)
             {
                 list.Add(ConvertElement(item, elementType)); // 位置が意味を持つ=変換不能でも既定値で場所を埋める
             }
-            return list;
+            result = list;
+            return true;
         }
         if (SchemaExport.IsUserStruct(target) && value is Dictionary<string, object?> structBag)
         {
@@ -197,18 +329,24 @@ internal static class ReflectionScriptSupport
             foreach (FieldInfo field in target.GetFields(BindingFlags.Public | BindingFlags.Instance))
             {
                 if (structBag.TryGetValue(field.Name, out object? fieldValue) && fieldValue != null
-                    && Convert(fieldValue, field.FieldType) is { } converted)
+                    && TryConvert(fieldValue, field.FieldType, out object? converted))
                 {
                     field.SetValue(boxed, converted);
                 }
             }
-            return boxed;
+            result = boxed;
+            return true;
         }
-        return null;
+        return false;
     }
 
     private static object? ConvertElement(object? value, Type elementType)
-        => (value != null ? Convert(value, elementType) : null)
-            ?? (elementType.IsValueType ? Activator.CreateInstance(elementType)
-                : elementType == typeof(string) ? string.Empty : null);
+    {
+        if (value != null && TryConvert(value, elementType, out object? converted))
+        {
+            return converted; // 参照の要素は null も正しい結果(相手が居ない)
+        }
+        return elementType.IsValueType ? Activator.CreateInstance(elementType)
+            : elementType == typeof(string) ? string.Empty : null;
+    }
 }

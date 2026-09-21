@@ -70,6 +70,12 @@ namespace ZenEditor.Reflection
         public IReadOnlyList<string> Requires { get; init; } = Array.Empty<string>();
 
         /// <summary>
+        /// ZNCLASS(DisallowMultiple) を**直接**宣言したか。宣言した型 T について「同じ Entity に、T とその派生は 1 個まで」。
+        /// 既定は複数可(同じ Entity に同型のコンポーネントを複数持てる)。
+        /// </summary>
+        public bool DisallowMultiple { get; init; }
+
+        /// <summary>
         /// 継承フィールドの既定値上書き(SchemaDump "inheritedDefaults")。派生クラスのコンストラクタが基底の
         /// 初期化子を書き換える場合(DirectionalLightComponent の _intensity=100000 等)に、新規作成値を
         /// 基底の "default" ではなく派生の既定構築値にするための情報。<see cref="DefaultValues.ForClass"/> が最派生優先で適用する。

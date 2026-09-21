@@ -78,23 +78,23 @@ public readonly struct Entity : IEquatable<Entity>
 
     // 注: struct 内の lambda は this を掴めないため、Id はローカルへコピーしてから使う。
 
-    /// <summary>managed コンポーネントを取り付ける(アンカー追加→observer 経由で同期的にインスタンス生成)。失敗は null。</summary>
+    /// <summary>
+    /// managed コンポーネントを取り付ける(アンカー追加→observer 経由で同期的にインスタンス生成)。失敗は null。
+    /// 同じ型が既に付いていても**新しい個体**として足す(同じ Entity に同型を複数持てる)。
+    /// </summary>
     public unsafe T? AddScript<T>() where T : Component
     {
         string typeName = typeof(T).FullName!;
         ulong id = Id;
-        if (Native.WithUtf8(typeName, p => Native.Api.AddScriptComponent(id, (byte*)p)) == 0)
-        {
-            return null;
-        }
-        return ScriptHost.FindInstance(id, typeName) as T;
+        ulong serial = Native.WithUtf8(typeName, p => Native.Api.AddScriptComponent(id, (byte*)p));
+        return serial != 0 ? ScriptHost.FindInstance(id, serial) as T : null;
     }
 
-    /// <summary>取り付け済み managed コンポーネントを取得する(無ければ null)。</summary>
+    /// <summary>取り付け済み managed コンポーネントを取得する(その型の最初の 1 個。無ければ null)。</summary>
     public T? GetScript<T>() where T : Component
         => ScriptHost.FindInstance(Id, typeof(T).FullName!) as T;
 
-    /// <summary>managed コンポーネントを外す(アンカー破棄→observer 経由で OnRemovedFromWorld)。</summary>
+    /// <summary>managed コンポーネントを外す(その型の最初の 1 個。個体を指定するなら <see cref="RemoveComponent"/>)。</summary>
     public unsafe bool RemoveScript<T>() where T : Component
     {
         ulong id = Id;
@@ -102,15 +102,18 @@ public readonly struct Entity : IEquatable<Entity>
     }
 
     /// <summary>native コンポーネントを型名で取り付ける(フィールドは既定値。例: "PointLightComponent")。</summary>
-    public unsafe bool AddComponent(string componentTypeName)
+    public bool AddComponent(string componentTypeName) => AddComponentSerial(componentTypeName) != 0;
+
+    private unsafe ulong AddComponentSerial(string componentTypeName)
     {
         ulong id = Id;
-        return Native.WithUtf8(componentTypeName, p => Native.Api.AddComponentByTypeName(id, (byte*)p)) != 0;
+        return Native.WithUtf8(componentTypeName, p => Native.Api.AddComponentByTypeName(id, (byte*)p));
     }
 
     // ===== 統一コンポーネント API =====
     // native(C++ 実装・生成ラッパー)も managed(C# スクリプト)も同じ Component として扱う。
     // backend の分岐は NativeComponentRegistry への登録有無で行い、公開型には漏らさない。
+    // 個体は serial で指す(型ではない): 同じ Entity に同じ型が複数あっても、ラッパー / インスタンスは個体ごとに別。
 
     /// <summary>コンポーネントを持つか(native は多相一致=派生も真。managed は取り付け済みインスタンスの有無)。</summary>
     public bool HasComponent<T>() where T : Component
@@ -119,36 +122,65 @@ public readonly struct Entity : IEquatable<Entity>
             : ScriptHost.FindInstance(Id, typeof(T).FullName!) is T;
 
     /// <summary>
-    /// コンポーネントを取得する(不在は null)。native は多相一致(基底型で派生コンポーネントにも届く)。
+    /// コンポーネントを取得する(**その型の最初の 1 個**。不在は null)。native は多相一致(基底型で派生コンポーネントにも届く)。
+    /// 同じ型が複数あるときに全部欲しければ <see cref="GetComponents{T}"/>。
     /// native のラッパーは呼ぶたび新しいインスタンスを返す(同一性は <see cref="Component.Handle"/> の値等価)。
     /// </summary>
     public T? GetComponent<T>() where T : Component
     {
         if (NativeComponentRegistry.TryGet(typeof(T), out NativeComponentRegistry.Entry entry))
         {
-            return Native.HasComponent(Id, entry.TypeId) ? (T)entry.Factory(this) : null;
+            ulong serial = Native.FindComponent(Id, entry.TypeId);
+            return serial != 0 ? (T)Wrap(entry, serial) : null;
         }
         return ScriptHost.FindInstance(Id, typeof(T).FullName!) as T;
     }
 
-    /// <summary>コンポーネントを取り付けて返す(失敗は null。native は reflection 経由・managed はスクリプトアンカー経由)。</summary>
+    /// <summary>
+    /// **個体を指定して**コンポーネントを取得する(オブジェクト参照の解決用)。その個体がもう付いていない / T として読めない
+    /// (型が合わない)なら null。native は個体の実型のラッパーを作ってから T へ合わせる(基底型の T でも派生の個体に届く)。
+    /// </summary>
+    public T? GetComponent<T>(ulong serial) where T : Component
+    {
+        if (serial == 0)
+        {
+            return null;
+        }
+        if (ScriptHost.FindInstance(Id, serial) is { } script)
+        {
+            return script as T;
+        }
+        uint typeId = Native.GetComponentTypeId(Id, serial);
+        return typeId != 0 && NativeComponentRegistry.TryGetByTypeId(typeId, out NativeComponentRegistry.Entry entry)
+            ? Wrap(entry, serial) as T
+            : null;
+    }
+
+    /// <summary>コンポーネントを取り付けて返す(失敗は null。native は reflection 経由・managed はスクリプトアンカー経由)。同型が既にあっても足す。</summary>
     public T? AddComponent<T>() where T : Component
     {
         if (NativeComponentRegistry.TryGet(typeof(T), out NativeComponentRegistry.Entry entry))
         {
-            return AddComponent(entry.TypeName) ? (T)entry.Factory(this) : null;
+            ulong serial = AddComponentSerial(entry.TypeName);
+            return serial != 0 ? (T)Wrap(entry, serial) : null;
         }
         return AddScript<T>();
     }
 
+    /// <summary>その個体を外す(native も managed スクリプトも。遅延破棄)。このエンティティに付いていなければ false。</summary>
+    public unsafe bool RemoveComponent(Component component)
+        => component != null && component.Entity.Id == Id && component.Serial != 0
+            && Native.Api.RemoveComponent(Id, component.Serial) != 0;
+
     /// <summary>
     /// このエンティティの全コンポーネント(native + managed スクリプト)。native はラッパーを都度生成する
-    /// (毎フレーム呼ぶものではない——結果は必要ならフィールドへキャッシュ)。
+    /// (毎フレーム呼ぶものではない——結果は必要ならフィールドへキャッシュ)。同型が複数あれば個体ごとに 1 個ずつ返る。
     /// </summary>
     public Component[] GetComponents()
     {
         Span<uint> typeIds = stackalloc uint[64];
-        int count = Native.GetComponentTypeIds(Id, typeIds);
+        Span<ulong> serials = stackalloc ulong[64];
+        int count = Native.GetComponentTypeIds(Id, typeIds, serials);
         int written = count < typeIds.Length ? count : typeIds.Length;
         List<Component> result = new(count);
         for (int i = 0; i < written; ++i)
@@ -157,11 +189,32 @@ public readonly struct Entity : IEquatable<Entity>
             // (スクリプト実体は下の ScriptHost 側から入る)。
             if (NativeComponentRegistry.TryGetByTypeId(typeIds[i], out NativeComponentRegistry.Entry entry))
             {
-                result.Add(entry.Factory(this));
+                result.Add(Wrap(entry, serials[i]));
             }
         }
         ScriptHost.CollectInstances(Id, result);
         return result.ToArray();
+    }
+
+    /// <summary>その型(native は多相一致)のコンポーネントを**全部**(取り付け順)。</summary>
+    public T[] GetComponents<T>() where T : Component
+    {
+        List<T> result = [];
+        foreach (Component component in GetComponents())
+        {
+            if (component is T typed)
+            {
+                result.Add(typed);
+            }
+        }
+        return result.ToArray();
+    }
+
+    private Component Wrap(NativeComponentRegistry.Entry entry, ulong serial)
+    {
+        Component wrapper = entry.Factory(this);
+        wrapper.Serial = serial;
+        return wrapper;
     }
 
     public bool Equals(Entity other) => Id == other.Id;
@@ -194,32 +247,25 @@ public abstract class Component
     internal bool Detached { get; set; }
 
     /// <summary>
-    /// このコンポーネント個体を指す実行時ハンドル(エンティティ + 型 ID)。**保存してはならない**。
+    /// 個体の serial(native = C++ の ComponentHandle::serial / managed スクリプト = アンカーの serial)。
+    /// 0 = 個体を特定していない(アンカーを持たない経路で作られたスクリプト。native では「その型の最初の 1 個」として振る舞う)。
+    /// </summary>
+    internal ulong Serial { get; set; }
+
+    /// <summary>
+    /// このコンポーネント個体を指す実行時ハンドル(エンティティ + 個体の serial)。**保存してはならない**。
     /// native ラッパーの同一性はこの値等価(参照ではない——GetComponent は都度新インスタンスを返す)。
     /// </summary>
-    public ComponentHandle Handle => new(Entity, IsNativeBacked ? NativeTypeId : ManagedTypeId());
+    public ComponentHandle Handle => new(Entity, Serial);
 
-    /// <summary>今もエンティティに付いているか(native は多相一致の存在確認・managed は detach 検出)。</summary>
+    /// <summary>
+    /// 今もエンティティに付いているか(native は多相一致の存在確認・managed は detach 検出)。
+    /// 参照が null かもしれない場面(参照プロパティ / GetComponent の結果)では <see cref="ComponentExtensions.IsAlive"/> を使う
+    /// (null と消えた相手を 1 回で確かめる)。
+    /// </summary>
     public bool IsValid => IsNativeBacked
-        ? Native.HasComponent(Entity.Id, NativeTypeId)
+        ? (Serial != 0 ? Native.GetComponentTypeId(Entity.Id, Serial) != 0 : Native.HasComponent(Entity.Id, NativeTypeId))
         : !Detached && Entity.IsValid;
-
-    // managed の型 ID = 型名(FullName)の FNV-1a32。native の TypeInfo::GetTypeId と同じハッシュ規則。
-    private uint _managedTypeId;
-
-    private uint ManagedTypeId()
-    {
-        if (_managedTypeId == 0)
-        {
-            uint hash = 2166136261u;
-            foreach (byte b in System.Text.Encoding.UTF8.GetBytes(GetType().FullName!))
-            {
-                hash = (hash ^ b) * 16777619u;
-            }
-            _managedTypeId = hash;
-        }
-        return _managedTypeId;
-    }
 
     /// <summary>
     /// 同一性: native ラッパーは <see cref="Id"/> の値等価(使い捨てハンドルのため参照比較は意味を持たない)。
@@ -231,11 +277,12 @@ public abstract class Component
         {
             return true;
         }
-        return IsNativeBacked && obj is Component other && other.IsNativeBacked && Handle == other.Handle;
+        // serial を持たないラッパー(個体未特定)は値等価にしない(別の個体かもしれない)。
+        return IsNativeBacked && Serial != 0 && obj is Component other && other.IsNativeBacked && Handle == other.Handle;
     }
 
     public override int GetHashCode()
-        => IsNativeBacked ? Handle.GetHashCode() : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+        => IsNativeBacked && Serial != 0 ? Handle.GetHashCode() : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
 
     // ライフサイクルは public virtual(別アセンブリのスクリプトが素直に public override できる。
     // protected internal は他アセンブリから override 時に修飾子を変えねばならず罠になる)。

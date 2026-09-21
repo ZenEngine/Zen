@@ -266,24 +266,26 @@ namespace ZenEditor.Ipc
                 Index = index,
             }.Build());
 
-        /// <summary>コンポーネント付与/更新(upsert)。fields = ZTFS v2 full doc。</summary>
-        public Task SendSceneAttachComponentAsync(ulong entityId, string componentTypeName, byte[] fields)
+        /// <summary>コンポーネント付与/更新。fields = ZTFS v2 full doc。componentId = 個体(同じ id = その個体の更新、初めての id = 新しい個体)。</summary>
+        public Task SendSceneAttachComponentAsync(ulong entityId, string componentTypeName, byte[] fields, ulong componentId = 0)
         {
             var writer = new SceneAttachComponentMsgWriter
             {
                 EntityId = entityId,
                 ComponentTypeName = componentTypeName,
+                ComponentId = componentId, // オブジェクト参照の解決キー(セッションのコンポーネント id)
             };
             writer.Fields.AddRange(fields);
             return SendAsync(SceneAttachComponentMsgWriter.TypeKey, writer.Build());
         }
 
-        /// <summary>コンポーネント除去。</summary>
-        public Task SendSceneDetachComponentAsync(ulong entityId, string componentTypeName) =>
+        /// <summary>コンポーネント除去。componentId = 外す個体(0 = その型の最初の 1 個)。</summary>
+        public Task SendSceneDetachComponentAsync(ulong entityId, string componentTypeName, ulong componentId = 0) =>
             SendAsync(SceneDetachComponentMsgWriter.TypeKey, new SceneDetachComponentMsgWriter
             {
                 EntityId = entityId,
                 ComponentTypeName = componentTypeName,
+                ComponentId = componentId,
             }.Build());
 
         /// <summary>アセットパス登録(Guid → cooked 絶対パス。ホットリロードの再解決も起こす)。</summary>

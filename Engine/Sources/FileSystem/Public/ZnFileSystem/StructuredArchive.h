@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnCore/Misc/Guid.h> // ResourceRef(アセット参照)の値
 #include <ZnCore/Reflection/TypeInfo.h>
+#include <ZnCore/Reflection/ObjectRefTranslator.h> // EntityRef / ComponentRef の id ⇔ ハンドル変換(省略可)
 #include <ZnCore/Strings/String.h>
 #include <concepts>
 #include <cstddef>
@@ -79,7 +80,7 @@ namespace zen
 		//------------------------------------------------------------------
 
 		template<StructuredWriteArchive W>
-		void WriteStruct(W& archive, const void* object, const TypeInfo& type);
+		void WriteStruct(W& archive, const void* object, const TypeInfo& type, ObjectRefTranslator* refs);
 
 		/** プリミティブ(bool/整数/浮動小数/enum下層)を、kindに応じた最広の数値として書く。 */
 		template<StructuredWriteArchive W>
@@ -104,7 +105,7 @@ namespace zen
 
 		/** スカラ or String or struct を1値として書く(配列要素・単一フィールド共通。型は ReflectedTypeDesc で受ける)。 */
 		template<StructuredWriteArchive W>
-		void WriteScalar(W& archive, const void* address, const ReflectedTypeDesc& type)
+		void WriteScalar(W& archive, const void* address, const ReflectedTypeDesc& type, ObjectRefTranslator* refs)
 		{
 			switch (type.kind)
 			{
@@ -112,7 +113,7 @@ namespace zen
 				archive.WriteString(*static_cast<const String*>(address));
 				break;
 			case ReflectedKind::Struct:
-				WriteStruct(archive, address, *type.structType);
+				WriteStruct(archive, address, *type.structType, refs);
 				break;
 			case ReflectedKind::Enum:
 				// enum は下層整数として書く(TaggedSerialization と同じ扱い)。
@@ -134,6 +135,31 @@ namespace zen
 				archive.EndObject();
 				break;
 			}
+			case ReflectedKind::EntityRef:
+			case ReflectedKind::ComponentRef:
+			{
+				// オブジェクト参照はハンドル(World のセッション内でしか意味を持たない)ので、値は **id** で運ぶ:
+				// { "entity": u64, "component": u64 }(EntityRef は entity だけ)。変換器が無ければ 0(参照なし)。
+				uint64_t entityId{ 0 };
+				uint64_t componentId{ 0 };
+				if (refs != nullptr)
+				{
+					if (type.kind == ReflectedKind::EntityRef) { entityId = refs->SaveEntityRef(address); }
+					else { refs->SaveComponentRef(address, entityId, componentId); }
+				}
+				archive.BeginObject();
+				archive.BeginField(u8"entity");
+				archive.WriteUInt64(entityId);
+				archive.EndField();
+				if (type.kind == ReflectedKind::ComponentRef)
+				{
+					archive.BeginField(u8"component");
+					archive.WriteUInt64(componentId);
+					archive.EndField();
+				}
+				archive.EndObject();
+				break;
+			}
 			default:
 				WritePrimitive(archive, address, type.kind);
 				break;
@@ -141,7 +167,7 @@ namespace zen
 		}
 
 		template<StructuredWriteArchive W>
-		void WriteField(W& archive, const void* address, const ReflectedField& field)
+		void WriteField(W& archive, const void* address, const ReflectedField& field, ObjectRefTranslator* refs)
 		{
 			if (field.type.kind == ReflectedKind::Vector)
 			{
@@ -151,23 +177,23 @@ namespace zen
 				const std::byte* elements{ static_cast<const std::byte*>(field.vectorDataFn(const_cast<void*>(address))) };
 				for (size_t i{ 0 }; i < count; ++i)
 				{
-					WriteScalar(archive, elements + i * field.elementSize, field.element);
+					WriteScalar(archive, elements + i * field.elementSize, field.element, refs);
 				}
 				archive.EndArray();
 			}
 			else
 			{
-				WriteScalar(archive, address, field.type);
+				WriteScalar(archive, address, field.type, refs);
 			}
 		}
 
 		/** 基底→派生の順に、継承チェーン全体の非Transientフィールドを1オブジェクトへ平坦に書く。 */
 		template<StructuredWriteArchive W>
-		void WriteFieldsInHierarchy(W& archive, const void* object, const TypeInfo& type)
+		void WriteFieldsInHierarchy(W& archive, const void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 		{
 			if (const TypeInfo* super{ type.GetSuper() })
 			{
-				WriteFieldsInHierarchy(archive, object, *super);
+				WriteFieldsInHierarchy(archive, object, *super, refs);
 			}
 			for (const ReflectedField& field : type.GetFields())
 			{
@@ -176,16 +202,16 @@ namespace zen
 					continue;
 				}
 				archive.BeginField(field.name);
-				WriteField(archive, static_cast<const std::byte*>(object) + field.offset, field);
+				WriteField(archive, static_cast<const std::byte*>(object) + field.offset, field, refs);
 				archive.EndField();
 			}
 		}
 
 		template<StructuredWriteArchive W>
-		void WriteStruct(W& archive, const void* object, const TypeInfo& type)
+		void WriteStruct(W& archive, const void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 		{
 			archive.BeginObject();
-			WriteFieldsInHierarchy(archive, object, type);
+			WriteFieldsInHierarchy(archive, object, type, refs);
 			archive.EndObject();
 		}
 
@@ -194,7 +220,7 @@ namespace zen
 		//------------------------------------------------------------------
 
 		template<StructuredReadArchive R>
-		void ReadStruct(R& archive, void* object, const TypeInfo& type);
+		void ReadStruct(R& archive, void* object, const TypeInfo& type, ObjectRefTranslator* refs);
 
 		/** 符号付き整数を範囲チェック付きで読む(JSONの値が目的の幅に収まらなければエラー)。 */
 		template<StructuredReadArchive R, typename T>
@@ -252,7 +278,7 @@ namespace zen
 		}
 
 		template<StructuredReadArchive R>
-		void ReadScalar(R& archive, void* address, const ReflectedTypeDesc& type)
+		void ReadScalar(R& archive, void* address, const ReflectedTypeDesc& type, ObjectRefTranslator* refs)
 		{
 			switch (type.kind)
 			{
@@ -260,7 +286,7 @@ namespace zen
 				(void)archive.ReadString(*static_cast<String*>(address));
 				break;
 			case ReflectedKind::Struct:
-				ReadStruct(archive, address, *type.structType);
+				ReadStruct(archive, address, *type.structType, refs);
 				break;
 			case ReflectedKind::Enum:
 				// enum は下層整数として読む(範囲チェックは ReadPrimitive の Ranged 版が行う)。
@@ -292,6 +318,34 @@ namespace zen
 				}
 				break;
 			}
+			case ReflectedKind::EntityRef:
+			case ReflectedKind::ComponentRef:
+			{
+				// 書き側と対: { "entity", "component" }。変換器が無ければハンドルには触らない。
+				// 読み側の archive(JsonReader)は object を閉じない(ReadStruct も BeginObject のみ)。
+				if (!archive.BeginObject())
+				{
+					break;
+				}
+				uint64_t entityId{ 0 };
+				uint64_t componentId{ 0 };
+				if (archive.BeginField(u8"entity"))
+				{
+					(void)archive.ReadUInt64(entityId);
+					archive.EndField();
+				}
+				if (archive.BeginField(u8"component"))
+				{
+					(void)archive.ReadUInt64(componentId);
+					archive.EndField();
+				}
+				if (refs != nullptr)
+				{
+					if (type.kind == ReflectedKind::EntityRef) { refs->LoadEntityRef(address, entityId); }
+					else { refs->LoadComponentRef(address, entityId, componentId); }
+				}
+				break;
+			}
 			default:
 				ReadPrimitive(archive, address, type.kind);
 				break;
@@ -299,7 +353,7 @@ namespace zen
 		}
 
 		template<StructuredReadArchive R>
-		void ReadField(R& archive, void* address, const ReflectedField& field)
+		void ReadField(R& archive, void* address, const ReflectedField& field, ObjectRefTranslator* refs)
 		{
 			if (field.type.kind == ReflectedKind::Vector)
 			{
@@ -314,7 +368,7 @@ namespace zen
 				{
 					if (archive.BeginArrayElement(i))
 					{
-						ReadScalar(archive, elements + i * field.elementSize, field.element);
+						ReadScalar(archive, elements + i * field.elementSize, field.element, refs);
 						archive.EndArrayElement();
 					}
 				}
@@ -322,17 +376,17 @@ namespace zen
 			}
 			else
 			{
-				ReadScalar(archive, address, field.type);
+				ReadScalar(archive, address, field.type, refs);
 			}
 		}
 
 		/** スキーマ駆動: リフレクト済みフィールドを順に探す。欠落は触らない(デフォルト維持)。 */
 		template<StructuredReadArchive R>
-		void ReadFieldsInHierarchy(R& archive, void* object, const TypeInfo& type)
+		void ReadFieldsInHierarchy(R& archive, void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 		{
 			if (const TypeInfo* super{ type.GetSuper() })
 			{
-				ReadFieldsInHierarchy(archive, object, *super);
+				ReadFieldsInHierarchy(archive, object, *super, refs);
 			}
 			for (const ReflectedField& field : type.GetFields())
 			{
@@ -346,20 +400,20 @@ namespace zen
 				}
 				if (archive.BeginField(field.name))
 				{
-					ReadField(archive, static_cast<std::byte*>(object) + field.offset, field);
+					ReadField(archive, static_cast<std::byte*>(object) + field.offset, field, refs);
 					archive.EndField();
 				}
 			}
 		}
 
 		template<StructuredReadArchive R>
-		void ReadStruct(R& archive, void* object, const TypeInfo& type)
+		void ReadStruct(R& archive, void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 		{
 			if (!archive.BeginObject())
 			{
 				return;
 			}
-			ReadFieldsInHierarchy(archive, object, type);
+			ReadFieldsInHierarchy(archive, object, type, refs);
 		}
 	}
 
@@ -369,15 +423,15 @@ namespace zen
 
 	/** TypeInfoに従い、構造化シンク(JSON等)へオブジェクトを書き出す。 */
 	template<StructuredWriteArchive W>
-	void WriteReflected(W& archive, const void* object, const TypeInfo& type)
+	void WriteReflected(W& archive, const void* object, const TypeInfo& type, ObjectRefTranslator* refs = nullptr)
 	{
-		structured_detail::WriteStruct(archive, object, type);
+		structured_detail::WriteStruct(archive, object, type, refs);
 	}
 
 	template<StructuredWriteArchive W, ReflectedStruct T>
 	void WriteReflected(W& archive, const T& object)
 	{
-		structured_detail::WriteStruct(archive, &object, T::StaticTypeInfo());
+		structured_detail::WriteStruct(archive, &object, T::StaticTypeInfo(), nullptr);
 	}
 
 	/**
@@ -385,9 +439,9 @@ namespace zen
 	* 欠落フィールドは現在値のまま。エラー(型不一致・範囲外・厳密モードの欠落)時のみfalse。
 	*/
 	template<StructuredReadArchive R>
-	[[nodiscard]] bool ReadReflected(R& archive, void* object, const TypeInfo& type)
+	[[nodiscard]] bool ReadReflected(R& archive, void* object, const TypeInfo& type, ObjectRefTranslator* refs = nullptr)
 	{
-		structured_detail::ReadStruct(archive, object, type);
+		structured_detail::ReadStruct(archive, object, type, refs);
 		return !archive.HasError();
 	}
 

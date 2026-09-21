@@ -1,3 +1,5 @@
+using ZenEditor.Reflection;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -145,13 +147,9 @@ namespace ZenEditor.PrefabEditor.Integration
             var prefab = new Prefab.PrefabAsset { Name = source.Name };
             prefab.BindSchema(_entities.Registry);
 
-            ulong nextEntity = 0;
-            ulong nextComponent = 0;
-            Entity template = EntityCloner.Clone(
-                source,
-                () => new EntityId(++nextEntity),
-                () => new ComponentId(++nextComponent));
-            prefab.Entities.Add(template);
+            // 複製 + 参照値のテンプレートのスコープへの書き換えは PrefabConversion(モデルの操作だけ = ヘッドレスで検証できる)。
+            Prefab.PrefabConversion.Plan plan = Prefab.PrefabConversion.BuildTemplate(source, _entities.Registry);
+            prefab.Entities.Add(plan.Template);
 
             // ② 資産として書き出す(id は自分で決める = 直後に配置できる)。
             var assetId = AssetId.New();
@@ -164,15 +162,9 @@ namespace ZenEditor.PrefabEditor.Integration
             // コンテンツ索引は非同期増分なので、書いた直後の id はまだ引けない。作りたてを直接載せる。
             _source.Prime(assetId, prefab);
 
-            // ③ 元の場所を、その Prefab のインスタンスへ置き換える(Unity と同じ挙動)。
-            EntityId parent = document.Index.ParentOf(source.Id);
-            IList<Entity> siblings = parent.IsValid && document.Index.TryGetEntity(parent, out Entity parentEntity)
-                ? parentEntity.Children
-                : document.Asset.Entities;
-            int index = siblings.IndexOf(source);
-
-            document.ApplyLocalChange(new DeleteEntity(source.Id));
-            _prefabs.Instantiate(document, assetId, parent, index < 0 ? siblings.Count : index);
+            // ③ 元の場所を、その Prefab のインスタンスへ置き換える。削除・インスタンス化・オブジェクト参照の付け替え
+            //    (集合の外へ = インスタンスの上書き / 集合の外から = インスタンスの中へ)を 1 つの Undo 単位で行う。
+            Prefab.PrefabConversion.ReplaceWithInstance(document, _prefabs, plan, assetId, _entities.Registry);
             return true;
         }
 

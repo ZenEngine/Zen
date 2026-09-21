@@ -53,10 +53,11 @@ namespace zen
 		if (const int ssaoQuality{ GCVarSsaoQuality.Get() };
 			ssaoQuality > 0 && view.Settings().IsShown(ShowFlags::Ssao) && !IsOrthographicView(view))
 		{
-			_ssaoPass->Settings().qualityLevel = std::clamp(ssaoQuality - 1, 0, 3);
-			_ssaoPass->Settings().temporalNoiseIndex =
+			SsaoSettings settings{};
+			settings.qualityLevel = std::clamp(ssaoQuality - 1, 0, 3);
+			settings.temporalNoiseIndex =
 				(EffectiveAaMode(view) == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
-			ssaoTerm = _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal);
+			ssaoTerm = _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal, settings);
 		}
 		ctx.Write<SsaoProduct>(ssaoTerm);
 	}

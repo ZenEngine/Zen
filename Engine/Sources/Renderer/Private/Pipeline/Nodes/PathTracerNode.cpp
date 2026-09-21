@@ -72,8 +72,9 @@ namespace zen
 		if (pathTracerActive)
 		{
 			const int32_t bounces{ GCVarPathTracerBounces.Get() };
-			_pathTracerPass->Settings().maxBounces = static_cast<uint32_t>(std::clamp(bounces, 1, 16));
-			_pathTracerPass->Settings().radianceClamp = std::fmax(GCVarPathTracerClamp.Get(), 0.0f);
+			PathTracerSettings ptSettings{};
+			ptSettings.maxBounces = static_cast<uint32_t>(std::clamp(bounces, 1, 16));
+			ptSettings.radianceClamp = std::fmax(GCVarPathTracerClamp.Get(), 0.0f);
 
 			PathTracerInputs ptInputs{};
 			ptInputs.tlasSrv = scene->GetRayTracingScene().TlasSrv();
@@ -84,7 +85,7 @@ namespace zen
 			ptInputs.directionalLights = directionalLights;
 			ptInputs.pointLights = pointLights;
 			ptInputs.spotLights = spotLights;
-			sceneColor = _pathTracerPass->AddPass(graph, ptInputs, view);
+			sceneColor = _pathTracerPass->AddPass(graph, ptInputs, view, ptSettings);
 			ctx.Write<SceneColorProduct>(sceneColor);
 			}
 

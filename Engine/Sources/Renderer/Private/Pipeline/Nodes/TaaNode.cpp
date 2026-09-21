@@ -88,6 +88,6 @@ namespace zen
 		}
 		// 雲合成後の HDR へ履歴を蓄積(トーンマップ前 = 線形色で蓄積が正道)。ジッタの注入と PerView(prevViewProj/jitter)は
 		// ViewportRenderer の責務(ここは消費のみ)。
-		ctx.Write<SceneColorProduct>(_taaPass->AddPass(ctx.graph, sceneColor, sceneDepth, velocity, ctx.view, ctx.state.taaHistory));
+		ctx.Write<SceneColorProduct>(_taaPass->AddPass(ctx.graph, sceneColor, sceneDepth, velocity, ctx.view, ctx.state.taaHistory, TaaSettings{}));
 	}
 }

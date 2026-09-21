@@ -26,11 +26,25 @@ namespace ZenEditor.Core.Serialization
     {
         /// <summary>コンポーネントの値バッグを ZTFS v2 の完全な document(1 payload)へ直列化する。</summary>
         public static byte[] Encode(ZnClass type, StructValue values, TypeRegistry registry)
+            => Encode(type, values, registry, objectRefs: null);
+
+        /// <summary>
+        /// <see cref="Encode(ZnClass, StructValue, TypeRegistry)"/> + オブジェクト参照(Entity / コンポーネント)の変換。
+        ///
+        /// <para>
+        /// <paramref name="objectRefs"/> が null(**保存**): 参照は identity の文字列のまま書く(エディタの正本)。
+        /// 非 null(**ランタイムへの同期**): identity を「相手側の id の組(entity, component)」へ変換し、
+        /// wire ObjectRef(16B = entity + component)で書く。ランタイムはこの id をハンドルへ変換する。
+        /// 解決できない参照は (0, 0) を**書く**(省略しない)= ランタイム側の古い参照を確実に外す。
+        /// </para>
+        /// </summary>
+        public static byte[] Encode(ZnClass type, StructValue values, TypeRegistry registry,
+            Func<SceneObjectRef, (ulong Entity, ulong Component)>? objectRefs)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8);
             ZtfsWireFormat.WriteDocumentHeader(writer);
-            WriteObject(writer, registry.GetAllFields(type), values, registry);
+            WriteObject(writer, registry.GetAllFields(type), values, registry, objectRefs);
             writer.Flush();
             return stream.ToArray();
         }
@@ -94,7 +108,8 @@ namespace ZenEditor.Core.Serialization
         // ===== 書き込み =====
 
         private static void WriteObject(
-            BinaryWriter writer, IReadOnlyList<Property> fields, StructValue values, TypeRegistry registry)
+            BinaryWriter writer, IReadOnlyList<Property> fields, StructValue values, TypeRegistry registry,
+            Func<SceneObjectRef, (ulong Entity, ulong Component)>? objectRefs)
         {
             var written = new List<(string Name, Wire Wire, byte[] Bytes)>();
             foreach (Property field in fields)
@@ -103,7 +118,7 @@ namespace ZenEditor.Core.Serialization
                 {
                     continue;
                 }
-                if (EncodeTypedValue(field.Type, value, registry) is not { } encoded)
+                if (EncodeTypedValue(field.Type, value, registry, objectRefs) is not { } encoded)
                 {
                     continue; // 未対応 kind / 無効 guid はフィールドごと省略(欠落=既定のまま)
                 }
@@ -118,7 +133,8 @@ namespace ZenEditor.Core.Serialization
 
         /// <summary>型記述(ZnTypeRef)に従って値1個を符号化する。配列要素・struct 入れ子もこの1関数で再帰する。</summary>
         private static (Wire Wire, byte[] Bytes)? EncodeTypedValue(
-            ZnTypeRef type, PropertyValue? value, TypeRegistry registry)
+            ZnTypeRef type, PropertyValue? value, TypeRegistry registry,
+            Func<SceneObjectRef, (ulong Entity, ulong Component)>? objectRefs)
         {
             using var ms = new MemoryStream();
             using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
@@ -149,6 +165,17 @@ namespace ZenEditor.Core.Serialization
                         w.Write(id.High);
                         return Finish(Wire.AssetRef);
                     }
+                    // オブジェクト参照: 同期のときだけ id の組へ変換する(保存は identity の文字列のまま)。
+                    if (type.IsObjectRef && objectRefs != null)
+                    {
+                        (ulong entity, ulong component) = SceneObjectRef.TryParse(
+                            (value as ScalarValue)?.AsString(), out SceneObjectRef reference) && reference.IsValid
+                            ? objectRefs(reference)
+                            : (0UL, 0UL);
+                        w.Write(entity);
+                        w.Write(type.ObjectRef == ObjectRefKind.Component ? component : 0UL);
+                        return Finish(Wire.ObjectRef);
+                    }
                     w.Write(Encoding.UTF8.GetBytes((value as ScalarValue)?.AsString() ?? string.Empty));
                     return Finish(Wire.String);
                 case TypeKind.Enum:
@@ -160,7 +187,7 @@ namespace ZenEditor.Core.Serialization
                     {
                         return null;
                     }
-                    WriteObject(w, structType.Fields, nested, registry);
+                    WriteObject(w, structType.Fields, nested, registry, objectRefs);
                     return Finish(Wire.Struct);
                 case TypeKind.Array when type.Element is { } elementType:
                 {
@@ -171,7 +198,7 @@ namespace ZenEditor.Core.Serialization
                     ZtfsWireFormat.WriteArrayCount(w, count);
                     for (int i = 0; i < count; i++)
                     {
-                        if (EncodeTypedValue(elementType, array!.Items[i], registry) is { } element)
+                        if (EncodeTypedValue(elementType, array!.Items[i], registry, objectRefs) is { } element)
                         {
                             ZtfsWireFormat.WriteArrayItem(w, element.Wire, element.Bytes);
                         }

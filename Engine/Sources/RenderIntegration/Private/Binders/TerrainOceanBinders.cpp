@@ -39,7 +39,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				TerrainComponent& component{ *Cast<TerrainComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 
 				// 参照 Guid → Resource(mesh と同じ staleness 規則: 常に正本を引き、差し替わっていれば書き戻す)。
 				TResourcePtr<ResTerrain> terrain{ component.Terrain() };
@@ -95,7 +95,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					ReleaseHandles(it->second);
 					_bindings.erase(it);
@@ -135,7 +135,7 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					_feature.SetSelected(it->second.terrain, selected);
 				}
@@ -189,7 +189,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				OceanComponent& component{ *Cast<OceanComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 
 				// コンポーネント値 → 描画設定(Docs/Design/Ocean.md §4)。
 				OceanSettings settings{};
@@ -284,7 +284,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					ReleaseHandles(it->second);
 					_bindings.erase(it);
@@ -327,7 +327,7 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					_feature.SetSelected(it->second.ocean, selected);
 				}

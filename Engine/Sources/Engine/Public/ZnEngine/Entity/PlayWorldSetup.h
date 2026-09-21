@@ -25,5 +25,6 @@ namespace zen
 	* 戻り値は editor id ⇄ game id の対応表(スクリプト移送に使う)。
 	*/
 	[[nodiscard]] ZNENGINE_API std::vector<EntityHandleRemap> PopulatePlayWorld(
-		World& gameWorld, const World& editorWorld, const InplaceFunction<void(World&)>& registerAndInitialize);
+		World& gameWorld, const World& editorWorld, const InplaceFunction<void(World&)>& registerAndInitialize,
+		std::vector<ComponentHandleRemap>* outComponents = nullptr);
 }

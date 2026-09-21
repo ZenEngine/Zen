@@ -17,12 +17,14 @@ namespace ZenEditor.Core.Assets
         /// <paramref name="source"/> の部分木を複製する。id は <paramref name="allocateEntityId"/> /
         /// <paramref name="allocateComponentId"/> で採番し、対応関係が要る呼び出し側のために
         /// <paramref name="onCloned"/>(複製元 → 複製先)を通知する。
+        /// <paramref name="includeChild"/> が false を返した子(とその子孫)は複製しない(例: 派生個体 = 所有者が別に居る)。
         /// </summary>
         public static Entity Clone(
             Entity source,
             Func<EntityId> allocateEntityId,
             Func<ComponentId> allocateComponentId,
-            Action<Entity, Entity>? onCloned = null)
+            Action<Entity, Entity>? onCloned = null,
+            Func<Entity, bool>? includeChild = null)
         {
             var clone = new Entity(source.Name)
             {
@@ -35,7 +37,11 @@ namespace ZenEditor.Core.Assets
             }
             foreach (Entity child in source.Children)
             {
-                clone.Children.Add(Clone(child, allocateEntityId, allocateComponentId, onCloned));
+                if (includeChild != null && !includeChild(child))
+                {
+                    continue;
+                }
+                clone.Children.Add(Clone(child, allocateEntityId, allocateComponentId, onCloned, includeChild));
             }
             onCloned?.Invoke(source, clone);
             return clone;

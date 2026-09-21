@@ -12,6 +12,7 @@ namespace zen
 			switch (format)
 			{
 			case rhi::TextureFormat::Bc1Rgba_Unorm:
+			case rhi::TextureFormat::Bc4R_Unorm:
 				return static_cast<size_t>((width + 3u) / 4u) * ((height + 3u) / 4u) * 8u;
 			case rhi::TextureFormat::Bc3Rgba_Unorm:
 			case rhi::TextureFormat::Bc5Rg_Unorm:

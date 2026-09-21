@@ -36,7 +36,7 @@ namespace zen
 	* (Read/WriteComponentField は呼ぶたびに探索する = 単発向け)。
 	*/
 	ZNENGINE_API ResolvedComponentField ResolveComponentField(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t componentSerial = 0);
 
 	/**
 	* リフレクション経由の型消去コンポーネントフィールドアクセス。スクリプト境界(C# の生成アクセサ)などの
@@ -56,8 +56,15 @@ namespace zen
 	*   (FlushChangedEntities)が自動で行う(呼び出し側の明示 SyncEntity は不要)。
 	*   **ロード経路(タグ付きシリアライズ)はこの API を使わない** —— 構築途中のコンポーネントで副作用が
 	*   走るため、あちらは直書き + 完了後の一括処理が正しい。
+	* - **個体の指定**: `componentSerial`(ComponentHandle::serial)≠ 0 なら**その個体**を対象にする(同じ Entity に同型が
+	*   複数あっても取り違えない。型 ID は「その個体をどの型として読むか」= フィールドの解決と型検査に使う)。
+	*   0 = 「その型の最初の 1 個」(多相一致。個体を問わない呼び出し側 = GetComponent<T>() 相当)。
 	*/
 	ZNENGINE_API bool HasComponentByTypeId(World& world, EntityHandle entityId, uint32_t componentTypeId);
+	/** その型(多相一致)の最初の 1 個の ComponentHandle::serial(無ければ 0)。 */
+	ZNENGINE_API uint64_t FindComponentSerialByTypeId(World& world, EntityHandle entityId, uint32_t componentTypeId);
+	/** 個体が今もその Entity に付いているか。付いていれば実型の TypeId を返す(居なければ 0)。 */
+	ZNENGINE_API uint32_t GetComponentTypeIdBySerial(World& world, EntityHandle entityId, uint64_t componentSerial);
 
 	/**
 	* エンティティに付いている全コンポーネントの**実型** TypeId を取り付け順で列挙する。
@@ -65,17 +72,21 @@ namespace zen
 	* GetComponents()(統一 Component 列挙)用。
 	*/
 	ZNENGINE_API uint32_t GetComponentTypeIds(
-		World& world, EntityHandle entityId, uint32_t* outTypeIds, uint32_t capacity);
+		World& world, EntityHandle entityId, uint32_t* outTypeIds, uint32_t capacity, uint64_t* outSerials = nullptr);
 
 	ZNENGINE_API bool ReadComponentField(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize,
+		uint64_t componentSerial = 0);
 
 	ZNENGINE_API bool WriteComponentField(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize,
+		uint64_t componentSerial = 0);
 
 	ZNENGINE_API bool ReadComponentAssetRef(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outResourceId);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outResourceId,
+		uint64_t componentSerial = 0);
 
 	ZNENGINE_API bool WriteComponentAssetRef(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId);
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId,
+		uint64_t componentSerial = 0);
 }

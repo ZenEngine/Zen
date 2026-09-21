@@ -27,6 +27,8 @@ internal static class TaggedBinary
         Array = 8,
         Bytes = 9,
         ResourceRef = 10,
+        // 11..15 = 数学型 / Guid(スクリプトプロパティには現れない)
+        ObjectRef = 16, // オブジェクト参照(16B = EntityHandle の raw + ComponentHandle の serial。C++ が id から変換済み)
     }
 
     /// <summary>document 全体を name→値 の bag に読む(壊れ/空は null)。</summary>
@@ -95,6 +97,10 @@ internal static class TaggedBinary
                 return bytes.Length == 16
                     ? new ResourceRef { Low = reader.ReadUInt64(), High = reader.ReadUInt64() }
                     : null;
+            case Wire.ObjectRef:
+                return bytes.Length == 16
+                    ? new TaggedObjectRef(reader.ReadUInt64(), reader.ReadUInt64())
+                    : null;
             case Wire.Struct: return ReadObject(reader, bytes.Length);
             case Wire.Array:
             {
@@ -117,9 +123,138 @@ internal static class TaggedBinary
         }
     }
 
+    /// <summary>
+    /// document の中のオブジェクト参照(wire ObjectRef)の Entity ハンドルを <paramref name="entityMap"/> で付け替えた**写し**を返す
+    /// (長さは変わらない)。表に無いハンドルは 0(参照なし)。コンポーネントの serial は付け替え先が分からないので 0 にする
+    /// (managed はコンポーネントを「Entity + 型」で引くので使わない)。壊れた document はそのまま返す。
+    ///
+    /// 用途: 二世界 PIE。editor world で取った blob の中のハンドルは editor world のもので、game world の複製では別の値になる。
+    /// 値で読み替える(解釈時に表を引く)のではなく**バイト列を直す**のは、game world 由来の blob(実行時に spawn した Prefab 等)が
+    /// 同じ raw 値を別の個体に使い得るため(二つの World は別々の slot_map)。直した blob を記録しておけばホットリロードでも正しい。
+    /// </summary>
+    public static byte[] RemapObjectRefs(byte[] data, IReadOnlyDictionary<ulong, ulong> entityMap, IReadOnlyDictionary<ulong, ulong>? componentMap = null)
+    {
+        if (data.Length < 6 || BitConverter.ToUInt32(data, 0) != Magic || BitConverter.ToUInt16(data, 4) != Version)
+        {
+            return data;
+        }
+        byte[] copy = (byte[])data.Clone();
+        int position = 6;
+        return RemapRecord(copy, ref position, copy.Length, entityMap, componentMap) ? copy : data;
+    }
+
+    private static bool RemapRecord(byte[] bytes, ref int position, int end, IReadOnlyDictionary<ulong, ulong> entityMap, IReadOnlyDictionary<ulong, ulong>? componentMap)
+    {
+        while (position < end)
+        {
+            if (!TryReadVarInt(bytes, ref position, end, out int nameLength) || position + nameLength > end)
+            {
+                return false;
+            }
+            position += nameLength;
+            if (position >= end)
+            {
+                return false;
+            }
+            var wire = (Wire)bytes[position++];
+            if (!TryReadVarInt(bytes, ref position, end, out int length) || position + length > end)
+            {
+                return false;
+            }
+            int valueEnd = position + length;
+            if (!RemapValue(bytes, ref position, valueEnd, wire, entityMap, componentMap))
+            {
+                return false;
+            }
+            position = valueEnd;
+        }
+        return true;
+    }
+
+    private static bool RemapValue(byte[] bytes, ref int position, int end, Wire wire, IReadOnlyDictionary<ulong, ulong> entityMap, IReadOnlyDictionary<ulong, ulong>? componentMap)
+    {
+        switch (wire)
+        {
+            case Wire.ObjectRef:
+            {
+                if (end - position != 16)
+                {
+                    return false;
+                }
+                ulong entity = BitConverter.ToUInt64(bytes, position);
+                ulong mapped = entity != 0 && entityMap.TryGetValue(entity, out ulong found) ? found : 0;
+                BitConverter.TryWriteBytes(bytes.AsSpan(position, 8), mapped);
+                // コンポーネント個体(serial)も複製先の個体へ写す。対応が無い(複製されなかった / 表が渡されていない)= 0 =
+                // 個体を特定しない参照(受け手は Entity から型で引く)。
+                ulong component = BitConverter.ToUInt64(bytes, position + 8);
+                ulong mappedComponent = mapped != 0 && component != 0 && componentMap != null
+                    && componentMap.TryGetValue(component, out ulong foundComponent) ? foundComponent : 0;
+                BitConverter.TryWriteBytes(bytes.AsSpan(position + 8, 8), mappedComponent);
+                return true;
+            }
+            case Wire.Struct:
+                return RemapRecord(bytes, ref position, end, entityMap, componentMap);
+            case Wire.Array:
+            {
+                if (!TryReadVarInt(bytes, ref position, end, out int count))
+                {
+                    return false;
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    if (position >= end)
+                    {
+                        return false;
+                    }
+                    var itemWire = (Wire)bytes[position++];
+                    if (!TryReadVarInt(bytes, ref position, end, out int itemLength) || position + itemLength > end)
+                    {
+                        return false;
+                    }
+                    int itemEnd = position + itemLength;
+                    if (!RemapValue(bytes, ref position, itemEnd, itemWire, entityMap, componentMap))
+                    {
+                        return false;
+                    }
+                    position = itemEnd;
+                }
+                return true;
+            }
+            default:
+                return true; // 参照を含まない(読み飛ばすだけ)
+        }
+    }
+
+    private static bool TryReadVarInt(byte[] bytes, ref int position, int end, out int value)
+    {
+        value = 0;
+        for (int shift = 0; shift < 35; shift += 7)
+        {
+            if (position >= end)
+            {
+                return false;
+            }
+            byte b = bytes[position++];
+            value |= (b & 0x7F) << shift;
+            if ((b & 0x80) == 0)
+            {
+                return value >= 0;
+            }
+        }
+        return false;
+    }
+
     private static long ReadZigZag(BinaryReader reader)
     {
         ulong u = unchecked((ulong)reader.Read7BitEncodedInt64());
         return (long)(u >> 1) ^ -(long)(u & 1);
     }
 }
+
+/// <summary>
+/// ZTFS の wire ObjectRef(Entity / コンポーネントへの参照)。**届く値は実行時ハンドル** — エディタの id / cooked の id は、
+/// ネイティブ側が managed へ渡す前に変換している(managed は id を見ない)。<see cref="Entity"/> = EntityHandle の raw
+/// (0 = 参照なし / 相手が居ない)。<see cref="Component"/> = ComponentHandle の serial(managed はコンポーネントを
+/// 「Entity + 型」で引くので使わない。診断用)。
+/// </summary>
+internal readonly record struct TaggedObjectRef(ulong Entity, ulong Component);

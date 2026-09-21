@@ -10,7 +10,7 @@ namespace zen
 	* 描画は RenderSceneBinder → TerrainFeature(ノード=通常の meshlet インスタンス)、物理は
 	* WorldPhysicsAttachment → Jolt HeightFieldShape(セクタ = 1 Body)。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, DisallowMultiple) // 1 Entity = 1 地形
 	class ZNENGINE_API TerrainComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

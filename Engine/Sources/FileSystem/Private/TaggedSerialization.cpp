@@ -1,6 +1,7 @@
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
 #include <ZnCore/Misc/Guid.h> // ResourceRef の identity(所有ハンドルへは resourceAssignFn で代入する)
+#include <ZnCore/Reflection/ObjectRefTranslator.h> // EntityRef / ComponentRef のハンドル ⇔ id 変換
 
 /**
 * タグ付きフォーマット:
@@ -11,6 +12,8 @@
 *     String       → バイト列(長さ = payloadSize)
 *     Struct       → StructBlock(再帰)
 *     Vector       → count:u32 + 要素列(プリミティブは一括 / Stringはu32長+バイト列 / StructはStructBlock)
+*     EntityRef    → entityId:u64(ハンドルそのものは書かない。変換は ObjectRefTranslator)
+*     ComponentRef → entityId:u64 + componentId:u64
 */
 namespace zen
 {
@@ -35,9 +38,25 @@ namespace zen
 			writer.SerializeBytes(value.data(), value.size());
 		}
 
-		void WriteStructBlock(BinaryWriter& writer, const void* object, const TypeInfo& type);
+		void WriteStructBlock(BinaryWriter& writer, const void* object, const TypeInfo& type, ObjectRefTranslator* refs);
 
-		void WriteFieldPayload(BinaryWriter& writer, const void* fieldAddress, const ReflectedField& field)
+		void WriteEntityRef(BinaryWriter& writer, const void* handle, ObjectRefTranslator* refs)
+		{
+			const uint64_t entityId{ refs != nullptr ? refs->SaveEntityRef(handle) : 0 };
+			writer.SerializeBytes(&entityId, sizeof(entityId));
+		}
+
+		void WriteComponentRef(BinaryWriter& writer, const void* handle, ObjectRefTranslator* refs)
+		{
+			uint64_t ids[2]{ 0, 0 }; // entityId, componentId
+			if (refs != nullptr)
+			{
+				refs->SaveComponentRef(handle, ids[0], ids[1]);
+			}
+			writer.SerializeBytes(ids, sizeof(ids));
+		}
+
+		void WriteFieldPayload(BinaryWriter& writer, const void* fieldAddress, const ReflectedField& field, ObjectRefTranslator* refs)
 		{
 			switch (field.type.kind)
 			{
@@ -46,7 +65,15 @@ namespace zen
 				break;
 
 			case ReflectedKind::Struct:
-				WriteStructBlock(writer, fieldAddress, *field.type.structType);
+				WriteStructBlock(writer, fieldAddress, *field.type.structType, refs);
+				break;
+
+			case ReflectedKind::EntityRef:
+				WriteEntityRef(writer, fieldAddress, refs);
+				break;
+
+			case ReflectedKind::ComponentRef:
+				WriteComponentRef(writer, fieldAddress, refs);
 				break;
 
 			case ReflectedKind::Vector:
@@ -60,7 +87,7 @@ namespace zen
 				{
 					for (uint32_t i{ 0 }; i < count; ++i)
 					{
-						WriteStructBlock(writer, static_cast<const std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.element.structType);
+						WriteStructBlock(writer, static_cast<const std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.element.structType, refs);
 					}
 				}
 				else if (field.element.kind == ReflectedKind::String)
@@ -81,6 +108,16 @@ namespace zen
 						writer.SerializeBytes(
 							static_cast<const std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize,
 							GetReflectedKindSize(ReflectedKind::ResourceRef));
+					}
+				}
+				else if (field.element.kind == ReflectedKind::EntityRef || field.element.kind == ReflectedKind::ComponentRef)
+				{
+					// 参照の配列: 要素ごとに id へ変換して書く(elementSize はハンドルの sizeof で、wire の幅ではない)。
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						const void* element{ static_cast<const std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize };
+						if (field.element.kind == ReflectedKind::EntityRef) { WriteEntityRef(writer, element, refs); }
+						else { WriteComponentRef(writer, element, refs); }
 					}
 				}
 				else
@@ -114,7 +151,7 @@ namespace zen
 			}
 		}
 
-		void WriteStructBlock(BinaryWriter& writer, const void* object, const TypeInfo& type)
+		void WriteStructBlock(BinaryWriter& writer, const void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 		{
 			std::vector<const ReflectedField*> serializedFields{};
 			CollectSerializedFields(type, serializedFields);
@@ -135,7 +172,7 @@ namespace zen
 				WriteU32(writer, 0);
 				const size_t payloadStart{ writer.Tell() };
 
-				WriteFieldPayload(writer, static_cast<const std::byte*>(object) + field.offset, field);
+				WriteFieldPayload(writer, static_cast<const std::byte*>(object) + field.offset, field, refs);
 
 				const uint32_t payloadSize{ static_cast<uint32_t>(writer.Tell() - payloadStart) };
 				writer.PatchBytes(sizePosition, &payloadSize, sizeof(payloadSize));
@@ -175,10 +212,33 @@ namespace zen
 			return !reader.HasError();
 		}
 
-		[[nodiscard]] bool ReadStructBlock(BinaryReader& reader, void* object, const TypeInfo& type);
+		[[nodiscard]] bool ReadStructBlock(BinaryReader& reader, void* object, const TypeInfo& type, ObjectRefTranslator* refs);
+
+		/** 変換器が無ければ読み捨てる(ハンドルは現在の値のまま = 既定は無効)。 */
+		[[nodiscard]] bool ReadEntityRef(BinaryReader& reader, void* handle, ObjectRefTranslator* refs)
+		{
+			uint64_t entityId{ 0 };
+			reader.SerializeBytes(&entityId, sizeof(entityId));
+			if (!reader.HasError() && refs != nullptr)
+			{
+				refs->LoadEntityRef(handle, entityId);
+			}
+			return !reader.HasError();
+		}
+
+		[[nodiscard]] bool ReadComponentRef(BinaryReader& reader, void* handle, ObjectRefTranslator* refs)
+		{
+			uint64_t ids[2]{ 0, 0 }; // entityId, componentId
+			reader.SerializeBytes(ids, sizeof(ids));
+			if (!reader.HasError() && refs != nullptr)
+			{
+				refs->LoadComponentRef(handle, ids[0], ids[1]);
+			}
+			return !reader.HasError();
+		}
 
 		/** フィールドの中身を読む。型が照合済みであることが前提。 */
-		[[nodiscard]] bool ReadFieldPayload(BinaryReader& reader, void* fieldAddress, const ReflectedField& field, uint32_t payloadSize)
+		[[nodiscard]] bool ReadFieldPayload(BinaryReader& reader, void* fieldAddress, const ReflectedField& field, uint32_t payloadSize, ObjectRefTranslator* refs)
 		{
 			switch (field.type.kind)
 			{
@@ -186,7 +246,13 @@ namespace zen
 				return ReadString(reader, *static_cast<String*>(fieldAddress), payloadSize);
 
 			case ReflectedKind::Struct:
-				return ReadStructBlock(reader, fieldAddress, *field.type.structType);
+				return ReadStructBlock(reader, fieldAddress, *field.type.structType, refs);
+
+			case ReflectedKind::EntityRef:
+				return ReadEntityRef(reader, fieldAddress, refs);
+
+			case ReflectedKind::ComponentRef:
+				return ReadComponentRef(reader, fieldAddress, refs);
 
 			case ReflectedKind::Vector:
 			{
@@ -204,7 +270,7 @@ namespace zen
 				{
 					for (uint32_t i{ 0 }; i < count; ++i)
 					{
-						if (!ReadStructBlock(reader, static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.element.structType))
+						if (!ReadStructBlock(reader, static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.element.structType, refs))
 						{
 							return false;
 						}
@@ -238,6 +304,20 @@ namespace zen
 						}
 					}
 				}
+				else if (field.element.kind == ReflectedKind::EntityRef || field.element.kind == ReflectedKind::ComponentRef)
+				{
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						void* element{ static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize };
+						const bool ok{ field.element.kind == ReflectedKind::EntityRef
+							? ReadEntityRef(reader, element, refs)
+							: ReadComponentRef(reader, element, refs) };
+						if (!ok)
+						{
+							return false;
+						}
+					}
+				}
 				else
 				{
 					reader.SerializeBytes(elements, static_cast<size_t>(count) * field.elementSize);
@@ -264,7 +344,7 @@ namespace zen
 			}
 		}
 
-		bool ReadStructBlock(BinaryReader& reader, void* object, const TypeInfo& type)
+		bool ReadStructBlock(BinaryReader& reader, void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 		{
 			const uint32_t fieldCount{ ReadU32(reader) };
 			if (reader.HasError())
@@ -294,7 +374,9 @@ namespace zen
 					&& !field->IsTransient()
 					&& field->type.kind == kind
 					&& (kind != ReflectedKind::Vector || field->element.kind == elementKind)
-					&& (GetReflectedKindSize(kind) == 0 || GetReflectedKindSize(kind) == payloadSize) };
+					&& (GetReflectedKindSize(kind) == 0 || GetReflectedKindSize(kind) == payloadSize)
+					&& (kind != ReflectedKind::EntityRef || payloadSize == kEntityRefWireSize)
+					&& (kind != ReflectedKind::ComponentRef || payloadSize == kComponentRefWireSize) };
 				if (!matches)
 				{
 					reader.Skip(payloadSize);
@@ -307,7 +389,7 @@ namespace zen
 
 				// サイズ不整合(破損)を検出するため、消費量を照合する。
 				const size_t before{ reader.GetRemainingBytes() };
-				if (!ReadFieldPayload(reader, static_cast<std::byte*>(object) + field->offset, *field, payloadSize))
+				if (!ReadFieldPayload(reader, static_cast<std::byte*>(object) + field->offset, *field, payloadSize, refs))
 				{
 					return false;
 				}
@@ -323,13 +405,13 @@ namespace zen
 		}
 	}
 
-	void SaveTagged(BinaryWriter& writer, const void* object, const TypeInfo& type)
+	void SaveTagged(BinaryWriter& writer, const void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 	{
-		WriteStructBlock(writer, object, type);
+		WriteStructBlock(writer, object, type, refs);
 	}
 
-	bool LoadTagged(BinaryReader& reader, void* object, const TypeInfo& type)
+	bool LoadTagged(BinaryReader& reader, void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 	{
-		return ReadStructBlock(reader, object, type) && !reader.HasError();
+		return ReadStructBlock(reader, object, type, refs) && !reader.HasError();
 	}
 }

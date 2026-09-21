@@ -203,16 +203,18 @@ static_assert(offsetof(::zen::SceneSetVisibilityMsg, entityId) == 0, "product la
 static_assert(offsetof(::zen::SceneSetVisibilityMsg, visible) == 8, "product layout drift: SceneSetVisibilityMsg.visible");
 static_assert(offsetof(::zen::SceneSetVisibilityMsg, editorHidden) == 9, "product layout drift: SceneSetVisibilityMsg.editorHidden");
 
-static_assert(sizeof(::zen::SceneAttachComponentMsg) == 24, "product layout drift: SceneAttachComponentMsg");
+static_assert(sizeof(::zen::SceneAttachComponentMsg) == 32, "product layout drift: SceneAttachComponentMsg");
 static_assert(alignof(::zen::SceneAttachComponentMsg) == 8, "product layout drift: SceneAttachComponentMsg");
 static_assert(offsetof(::zen::SceneAttachComponentMsg, entityId) == 0, "product layout drift: SceneAttachComponentMsg.entityId");
 static_assert(offsetof(::zen::SceneAttachComponentMsg, componentTypeName) == 8, "product layout drift: SceneAttachComponentMsg.componentTypeName");
 static_assert(offsetof(::zen::SceneAttachComponentMsg, fields) == 16, "product layout drift: SceneAttachComponentMsg.fields");
+static_assert(offsetof(::zen::SceneAttachComponentMsg, componentId) == 24, "product layout drift: SceneAttachComponentMsg.componentId");
 
-static_assert(sizeof(::zen::SceneDetachComponentMsg) == 16, "product layout drift: SceneDetachComponentMsg");
+static_assert(sizeof(::zen::SceneDetachComponentMsg) == 24, "product layout drift: SceneDetachComponentMsg");
 static_assert(alignof(::zen::SceneDetachComponentMsg) == 8, "product layout drift: SceneDetachComponentMsg");
 static_assert(offsetof(::zen::SceneDetachComponentMsg, entityId) == 0, "product layout drift: SceneDetachComponentMsg.entityId");
 static_assert(offsetof(::zen::SceneDetachComponentMsg, componentTypeName) == 8, "product layout drift: SceneDetachComponentMsg.componentTypeName");
+static_assert(offsetof(::zen::SceneDetachComponentMsg, componentId) == 16, "product layout drift: SceneDetachComponentMsg.componentId");
 
 static_assert(sizeof(::zen::SceneEntityReadyMsg) == 8, "product layout drift: SceneEntityReadyMsg");
 static_assert(alignof(::zen::SceneEntityReadyMsg) == 8, "product layout drift: SceneEntityReadyMsg");

@@ -7,6 +7,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <algorithm>
+#include <cmath>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <Passes/Bloom.CsBloomDownsample.g.h>
@@ -24,6 +25,13 @@ namespace zen
 			uint32_t width{ 0 };
 			uint32_t height{ 0 };
 		};
+	}
+
+	void BloomSettings::BlendOverridden(BloomSettings& dst, const BloomSettings& src, const uint32_t overrideFlags, const float alpha) noexcept
+	{
+		const auto has = [overrideFlags](const BloomOverrideFlags flag) { return (overrideFlags & static_cast<uint32_t>(flag)) != 0; };
+		if (has(BloomOverrideFlags::Strength)) { dst.strength = std::lerp(dst.strength, src.strength, alpha); }
+		if (has(BloomOverrideFlags::Radius)) { dst.radius = std::lerp(dst.radius, src.radius, alpha); }
 	}
 
 	BloomPass::BloomPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
@@ -45,7 +53,8 @@ namespace zen
 	{
 	}
 
-	RGTextureHandle BloomPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor, const RenderView& view)
+	RGTextureHandle BloomPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor, const RenderView& view,
+		const BloomSettings& settings)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
@@ -57,7 +66,7 @@ namespace zen
 		// ---- ピラミッド段数(半解像度開始、最小 8px まで)。 ----
 		MipLevel mips[kAbsoluteMaxMips]{};
 		uint32_t mipCount{ 0 };
-		const uint32_t maxMips{ (std::min)(_settings.maxMipCount, kAbsoluteMaxMips) };
+		const uint32_t maxMips{ (std::min)(settings.maxMipCount, kAbsoluteMaxMips) };
 		for (uint32_t i{ 0 }; i < maxMips; ++i)
 		{
 			const uint32_t mipWidth{ (std::max)(width >> (i + 1), 1u) };
@@ -147,7 +156,7 @@ namespace zen
 			addComputePass(u8"BloomDownsample", _downsamplePipeline,
 				source, RGTextureSRV{}, graph.CreateUAV(downChain, RGTextureSubresourceRange::Mip(i)),
 				mips[i].width, mips[i].height,
-				(i == 0 && _settings.karisAverage) ? 1u : 0u, 0.0f);
+				(i == 0 && settings.karisAverage) ? 1u : 0u, 0.0f);
 		}
 
 		// ---- アップサンプル連鎖(最下段から。lerp(current, tent(下段), radius) で蓄積)。 ----
@@ -160,7 +169,7 @@ namespace zen
 			addComputePass(u8"BloomUpsample", _upsamplePipeline,
 				graph.CreateSRV(downChain, RGTextureSubresourceRange::Mip(level)), lower,
 				graph.CreateUAV(upChain, RGTextureSubresourceRange::Mip(level)),
-				mips[i].width, mips[i].height, 0u, _settings.radius);
+				mips[i].width, mips[i].height, 0u, settings.radius);
 		}
 
 		// ---- 合成: scene と bloom 最上段(半解像度)を低強度で混合した新しいシーンカラーを返す。 ----
@@ -175,7 +184,7 @@ namespace zen
 			: graph.CreateSRV(downChain, RGTextureSubresourceRange::Mip(0)) };
 		addComputePass(u8"BloomComposite", _compositePipeline,
 			graph.CreateSRV(sceneColor), bloomTop, graph.CreateUAV(composited),
-			width, height, 0u, _settings.strength);
+			width, height, 0u, settings.strength);
 		return composited;
 	}
 }

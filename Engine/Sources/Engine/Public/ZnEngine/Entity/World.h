@@ -458,4 +458,44 @@ namespace zen
 		// 参照するため、それらより先に畳む)。owner は *this(ctor 初期化リストで束縛)。
 		WorldSubsystemCollection _subsystems;
 	};
+	//------------------------------------------------------------------
+	// ComponentHandle / TComponentHandle<T> の解決(宣言は EntityComponent.h)。
+	// owner を slot_map で O(1) に引き(世代照合つき)、その Entity の数要素を serial で走査する。
+	// World にコンポーネントのレジストリは持たない。
+	//------------------------------------------------------------------
+	inline const EntityComponent* ComponentHandle::Resolve(const World& world) const
+	{
+		if (!IsValid())
+		{
+			return nullptr;
+		}
+		const Entity* entity{ world.GetEntity(owner) };
+		if (entity == nullptr)
+		{
+			return nullptr;
+		}
+		const EntityComponent* found{ nullptr };
+		entity->ForEachComponent([this, &found](const EntityComponent& component)
+		{
+			if (found == nullptr && component.GetComponentHandle().serial == serial) { found = &component; }
+		});
+		return found;
+	}
+
+	inline EntityComponent* ComponentHandle::Resolve(World& world) const
+	{
+		return const_cast<EntityComponent*>(Resolve(static_cast<const World&>(world)));
+	}
+
+	template<typename T>
+	inline const T* TComponentHandle<T>::Resolve(const World& world) const
+	{
+		return Cast<T>(ComponentHandle::Resolve(world));
+	}
+
+	template<typename T>
+	inline T* TComponentHandle<T>::Resolve(World& world) const
+	{
+		return Cast<T>(ComponentHandle::Resolve(world));
+	}
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Core.Services
@@ -52,9 +53,12 @@ namespace ZenEditor.Core.Services
     {
         private readonly ISceneService _scene;
 
-        public SceneOutlinerDataSource(ISceneService scene)
+        private readonly ISelectionService? _selection;
+
+        public SceneOutlinerDataSource(ISceneService scene, ISelectionService? selection = null)
         {
             _scene = scene;
+            _selection = selection;
             // シーン切替=全再構築。同一シーン内の編集=差分(Edited)で該当ノードだけ更新する。
             _scene.ActiveSceneChanged += () => Changed?.Invoke();
             _scene.Edited += batch => Edited?.Invoke(batch);
@@ -89,7 +93,34 @@ namespace ZenEditor.Core.Services
             {
                 changes.Add(new DeleteEntity(entity.Id));
             }
-            doc.ApplyLocalChanges(changes, entities.Count > 1 ? $"Delete {entities.Count} Entities" : "Delete Entity");
+            string label = entities.Count > 1 ? $"Delete {entities.Count} Entities" : "Delete Entity";
+
+            // 選択の解除も**同じ Undo エントリ**に入れる。選択は履歴に積まれる(Selection Change)ので、削除に任せると
+            // 行が消えた後の選択解除が別エントリとして後ろに積まれ、Ctrl+Z 1 回では選択だけが戻って個体が戻らない。
+            // 先に外しておけば、行が消えた後の publish は「変化なし」で記録されない。Undo は 個体の復元 → 再選択 の順。
+            using (doc.Undo.BeginScope(label))
+            {
+                if (_selection != null)
+                {
+                    var doomed = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+                    foreach (Entity entity in entities)
+                    {
+                        CollectSubtree(entity, doomed);
+                    }
+                    _selection.SetSelection(
+                        _selection.Selection.Where(item => item is not Entity selected || !doomed.Contains(selected)).ToList());
+                }
+                doc.ApplyLocalChanges(changes, label);
+            }
+        }
+
+        private static void CollectSubtree(Entity entity, HashSet<Entity> into)
+        {
+            into.Add(entity);
+            foreach (Entity child in entity.Children)
+            {
+                CollectSubtree(child, into);
+            }
         }
 
         public void Rename(Entity entity, string newName) =>

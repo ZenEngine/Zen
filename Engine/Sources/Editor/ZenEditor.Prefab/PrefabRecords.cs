@@ -11,8 +11,30 @@ namespace ZenEditor.Prefab
     /// </summary>
     public sealed class PrefabExtensionData
     {
+        /// <summary>現行の形式番号(<see cref="FormatVersion"/>)。</summary>
+        public const int CurrentFormatVersion = 1;
+
+        /// <summary>
+        /// 記録の形式番号。0 = 旧形式(このフィールドが無い): コンポーネント宛の <c>Path</c> が**所有 Entity のパス**だった。
+        /// 1 = コンポーネント宛の <c>Path</c> は**定義元のスコープ**(<see cref="TargetRef"/>)。旧形式は読み込みのときに 1 回だけ
+        /// 現行形へ揃える(<see cref="PrefabLevelExtension"/>。旧形式の宛先はテンプレート由来のコンポーネントしか指せなかった =
+        /// 定義元は所有 Entity と同じ prefab と証明できるので、推測なしに変換できる)。解決の経路は現行形の 1 本だけ。
+        /// 既定値は 0(フィールドの無い旧ブロブを旧形式として読むため)。書くときは必ず現行値を入れる。
+        /// </summary>
+        [ZnProperty]
+        public int FormatVersion { get; set; }
+
         [ZnProperty]
         public List<PrefabInstanceRecord> Instances { get; set; } = new();
+
+        /// <summary>
+        /// これまでに採番した <see cref="PrefabInstanceRecord.InstanceId"/> の最大値(採番上限)。インスタンスを削除しても
+        /// 同じ番号を次のインスタンスへ割り当てない — InstanceId はオブジェクト参照の連鎖の段であり、上書きの所属先でも
+        /// あるので、再利用すると「消したインスタンスの中」を指していた参照が新しいインスタンスの中を黙って指す。
+        /// 0 = 旧データ(現存する最大から再開)。
+        /// </summary>
+        [ZnProperty]
+        public ulong InstanceIdHighWater { get; set; }
     }
 
     /// <summary>配置された Prefab インスタンス 1 個(参照 + 疎な差分)。</summary>
@@ -77,7 +99,10 @@ namespace ZenEditor.Prefab
             : AnchorRef.ForTarget(new TargetRef(ParentTargetPath));
     }
 
-    /// <summary><see cref="TargetRef"/> の永続形(パス + コンポーネント local id)。</summary>
+    /// <summary>
+    /// <see cref="TargetRef"/> の永続形(パス + コンポーネント local id)。パスはインスタンスの中身からの相対。
+    /// コンポーネント宛(<see cref="ComponentLocalId"/> ≠ 0)のパスは定義元のスコープ(Entity の id を含まない)。
+    /// </summary>
     public sealed class TargetPathRecord
     {
         [ZnProperty]
@@ -98,11 +123,14 @@ namespace ZenEditor.Prefab
     /// </summary>
     public sealed class PropertyOverrideRecord
     {
-        /// <summary>宛先エンティティのパス(<see cref="TargetRef.Path"/>)。</summary>
+        /// <summary>
+        /// 宛先コンポーネントを**定義した prefab** までのパス(<see cref="TargetRef.Path"/>。インスタンスの中身からの相対。
+        /// インスタンスの prefab 自身が定義したコンポーネントは空)。所有 Entity のパスではない。
+        /// </summary>
         [ZnProperty]
         public string Path { get; set; } = string.Empty;
 
-        /// <summary>宛先コンポーネントの prefab-local id。</summary>
+        /// <summary>宛先コンポーネントの、定義元での id。</summary>
         [ZnProperty]
         public ulong ComponentLocalId { get; set; }
 

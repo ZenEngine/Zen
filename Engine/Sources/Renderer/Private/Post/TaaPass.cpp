@@ -28,7 +28,8 @@ namespace zen
 	}
 
 	RGTextureHandle TaaPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-		RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view, HistoryTexture& viewHistory)
+		RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view, HistoryTexture& viewHistory,
+		const TaaSettings& settings)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
@@ -66,7 +67,7 @@ namespace zen
 				passData.historyCur = builder.Write(graph.CreateUAV(handles.cur));
 			},
 			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
-				historyValid = handles.valid, width, height, settings = _settings](
+				historyValid = handles.valid, width, height, settings](
 				const RenderGraphRegistry& registry, const TaaPassData& passData, rhi::CommandContext& commandContext)
 			{
 				taagen::gTaaCB constants{};

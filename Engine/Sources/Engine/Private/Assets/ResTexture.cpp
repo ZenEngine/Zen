@@ -51,6 +51,8 @@ namespace zen
 		case TextureProductFormat::Bc1Unorm: _format = rhi::TextureFormat::Bc1Rgba_Unorm; break;
 		case TextureProductFormat::Bc3Unorm: _format = rhi::TextureFormat::Bc3Rgba_Unorm; break;
 		case TextureProductFormat::Bc5Unorm: _format = rhi::TextureFormat::Bc5Rg_Unorm; break;
+		// 単チャンネル(R のみ)。BC4 に sRGB SRV は存在しない。
+		case TextureProductFormat::Bc4Unorm: _format = rhi::TextureFormat::Bc4R_Unorm; _srgb = false; break;
 		// HDR(float ソース)の 2D。BC6H はアルファを持たず、値はリニア(sRGB SRV が存在しない)。
 		case TextureProductFormat::Bc6HUfloat: _format = rhi::TextureFormat::Bc6HRgb_Ufloat; _srgb = false; break;
 		case TextureProductFormat::Rgba16Float: _format = rhi::TextureFormat::R16G16B16A16_Float; _srgb = false; break;

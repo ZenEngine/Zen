@@ -3,26 +3,72 @@
 #include <ZnEngine/Entity/EntityHandle.h> // 所有 Entity の焼き込み(MarkChanged が変更リストへ積む)
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstdint>
+#include <functional>  // std::hash
+#include <type_traits>
 
 namespace zen
 {
 	class World;
+	class EntityComponent;
 
 	/**
-	* コンポーネントを指す**実行時ハンドル**(World のセッション内でのみ意味を持つ)。
-	* `EntityHandle` と同じ位置づけで、**保存してはならない** — 採番はプロセス内カウンタで、
-	* World をまたぐと別の番号空間になる。
+	* コンポーネントを指す**実行時ハンドル**(型なし)。`EntityHandle` と同じ位置づけで、**保存してはならない**
+	* — `serial` はプロセス内の単調カウンタ、`owner` は World のセッション内でしか意味を持たない。
 	*
-	* 永続する同一性が要る場合は編集側の `ComponentId`(C# `EntityDocument` が採番し
-	* レベル/Prefab に保存する)を使うこと。両者は Entity と同じく**別の型として併存**する
-	* (ランタイム側を永続 ID へ「差し替える」のではない)。
+	* - **同一性は `serial` だけで決まる**(等値・ハッシュ)。再利用されないので「既に無いものを名指す値」として
+	*   使える(binder の冪等な遅延解放)。`owner` は `Resolve` を O(1) にするための付加情報で、World の外で
+	*   組み立てている間は未定(無効)であり得る = 等値に含めると World へ入る前後で一致しなくなる。
+	* - `ComponentHandle{ serial }` は「serial だけ分かっている」ハンドル(等値比較・binder の表引きには足りる。
+	*   `Resolve` はできない)。`EntityComponent::GetComponentHandle()` は `owner` を詰めて返す。
+	* - `ZNPROPERTY() ComponentHandle` は**型を問わないコンポーネント参照**として reflection に載る
+	*   (`ReflectedKind::ComponentRef`)。型で絞るなら `TComponentHandle<T>`。どちらも値は保存されず、シリアライズの
+	*   境界で `ObjectRefTranslator` が id へ変換する(`Docs/Design/EntityReference.md` §2)。
+	*
+	* 永続する同一性が要る場合は編集側の `ComponentId`(C# `EntityDocument` が採番しレベル/Prefab に保存する)を
+	* 使うこと。両者は Entity と同じく**別の型として併存**する(ランタイム側を永続 ID へ「差し替える」のではない)。
 	*/
-	struct ComponentHandle final
+	struct ComponentHandle
 	{
-		uint64_t value{ 0 };
-		[[nodiscard]] bool IsValid() const noexcept { return value != 0; }
-		[[nodiscard]] bool operator==(const ComponentHandle&) const noexcept = default;
+		uint64_t serial{ 0 };
+		EntityHandle owner{};
+
+		[[nodiscard]] bool IsValid() const noexcept { return serial != 0; }
+		[[nodiscard]] friend bool operator==(const ComponentHandle& a, const ComponentHandle& b) noexcept
+		{
+			return a.serial == b.serial;
+		}
+
+		/** 指しているコンポーネント(居なければ nullptr)。`owner` を引いて `serial` で走査する。定義は World.h。 */
+		[[nodiscard]] inline EntityComponent* Resolve(World& world) const;
+		[[nodiscard]] inline const EntityComponent* Resolve(const World& world) const;
+
+		/** reflection の分類シグナル(`DescribeReflectedType` がダックタイプで読む)。型なし = 型制約なし。 */
+		static constexpr bool kIsComponentRef{ true };
+		[[nodiscard]] static const TypeInfo* ComponentRefType() noexcept { return nullptr; }
 	};
+
+	/**
+	* 型つきのコンポーネント参照。**メンバは足さない**(`ComponentHandle` と同じレイアウト。型なしへ暗黙に渡せて、
+	* スライスしても何も落ちない)。`T` はエディタのピッカーの絞り込みと `Resolve` 時の検査(`Cast<T>`)に使う。
+	* 型なし → 型つきは明示変換(この時点では検査しない。合わなければ `Resolve` が nullptr を返す)。
+	*/
+	template<typename T>
+	struct TComponentHandle final : ComponentHandle
+	{
+		TComponentHandle() = default;
+		explicit TComponentHandle(const ComponentHandle& untyped) noexcept : ComponentHandle{ untyped } {}
+		template<typename U>
+			requires (!std::is_same_v<U, T> && std::is_base_of_v<T, U>)
+		TComponentHandle(const TComponentHandle<U>& other) noexcept : ComponentHandle{ other } {} // Derived → Base
+
+		/** 居なければ / 型が合わなければ nullptr。定義は World.h。 */
+		[[nodiscard]] inline T* Resolve(World& world) const;
+		[[nodiscard]] inline const T* Resolve(const World& world) const;
+
+		[[nodiscard]] static const TypeInfo* ComponentRefType() noexcept { return &T::StaticTypeInfo(); }
+	};
+
+	static_assert(sizeof(TComponentHandle<EntityComponent>) == sizeof(ComponentHandle)); // 型つきはメンバを足さない
 
 	/**
 	* 全コンポーネントの基底。Entity が所有する(基底経由 delete のため virtual dtor が必須)。
@@ -50,7 +96,8 @@ namespace zen
 		ZEN_REFLECT_BODY()
 	public:
 		virtual ~EntityComponent() = default;
-		[[nodiscard]] ComponentHandle GetComponentHandle() const noexcept { return _id; }
+		/** 自分を指すハンドル(`owner` 込み = World 所属なら `Resolve` できる)。 */
+		[[nodiscard]] ComponentHandle GetComponentHandle() const noexcept { return ComponentHandle{ _id.serial, _owner }; }
 
 		/**
 		* 変更マーク(change tick 方式の変更検出)。値を書いた側(セッター/reflection 適用)が呼ぶ。
@@ -84,3 +131,12 @@ namespace zen
 		uint32_t _changedTick{ 0 }; // 最終マーク時の World change tick(World 側は 1 始まり=0 と衝突しない)
 	};
 }
+
+template<>
+struct std::hash<zen::ComponentHandle>
+{
+	[[nodiscard]] size_t operator()(const zen::ComponentHandle& handle) const noexcept
+	{
+		return std::hash<uint64_t>{}(handle.serial);
+	}
+};

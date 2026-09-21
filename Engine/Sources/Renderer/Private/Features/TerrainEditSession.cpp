@@ -628,6 +628,10 @@ namespace zen
 	{
 		// 未 Flush の初回アップロード(base/delta)が残っていると、SrvPixel での import が実体(Undefined)と食い違う。
 		// Flush は自前のコンテキストで記録・提出するだけなので、ここで先に流してよい(読み戻しより先に完了する)。
+		//
+		// ゲーム側(ブラシの確定処理)が GPU 作業を直接発行して CPU で待つ即時の読み戻し。sim と描画を重ねる段では
+		// バリアの内側で行う操作 = 描画中は契約違反・それ以外は窓外として数える。
+		RenderSceneWriteGate::NoteWrite(u8"TerrainEditSession::ReadbackTexture");
 		_uploads.Flush();
 		const rhi::TextureDesc& desc{ _device.GetTextureDesc(texture) };
 		const rhi::TextureUploadLayout layout{ _device.GetTextureUploadLayout(texture, 0) };

@@ -40,7 +40,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				const FogVolumeComponent& component{ *Cast<FogVolumeComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 				// 箱 = entity の transform で [-1,1]³ を写した OBB。worldToLocal = 逆行列(スケール込み)なので局所半幅は 1、
 				// 縁のフェード幅(m)は最大スケールで局所単位へ換算する。
 				FogVolumeDesc desc{};
@@ -76,7 +76,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					_feature.ReleaseVolume(it->second);
 					_bindings.erase(it);
@@ -115,7 +115,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				const ReflectionProbeComponent& component{ *Cast<ReflectionProbeComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 
 				// component + transform → feature の純データ記述(shape は生値。Renderer は Engine の enum を知らない)。
 				ReflectionProbeDesc desc{};
@@ -149,7 +149,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					_feature.ReleaseProbe(it->second.probe);
 					_bindings.erase(it);
@@ -195,7 +195,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				DecalComponent& component{ *Cast<DecalComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 				State& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 				binding.textureIds.clear();
@@ -265,7 +265,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					_feature.ReleaseDecal(it->second.decal);
 					_bindings.erase(it);

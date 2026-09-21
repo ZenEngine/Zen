@@ -73,7 +73,9 @@ namespace ZenEditor.Core.Assets
         TextureAddress AddressMode,
         bool Srgb,
         TextureCookMipGen MipGen,
-        float AlphaCoverageThreshold)
+        float AlphaCoverageThreshold,
+        float CompressionQuality,
+        int MaxTextureSize)
     {
         public static TextureCookRequest From(Texture2DAsset texture)
         {
@@ -95,7 +97,11 @@ namespace ZenEditor.Core.Assets
                 // sRGB は Compression から導出する(BaseColor のみ sRGB)。導出は C# 側で完結させる。
                 Srgb: compression == TextureCompression.BaseColor,
                 mipGen,
-                (float)Math.Clamp(texture.AlphaCoverageThreshold, 0.0, 1.0));
+                (float)Math.Clamp(texture.AlphaCoverageThreshold, 0.0, 1.0),
+                // BC7 の符号化強度(0 = 最速 .. 1 = 既定の品質)。意味づけ(プリセットへの割り当て)は native 側。
+                (float)Math.Clamp(texture.CompressionQuality, 0.0, 1.0),
+                // 0 = 無制限。それ以外は長辺がこの値以下になるまで縮めてから焼く。
+                Math.Max(0, texture.MaxTextureSize));
         }
     }
 
@@ -149,6 +155,8 @@ namespace ZenEditor.Core.Assets
             public uint Guid1;
             public uint Guid2;
             public uint Guid3;
+            public float CompressionQuality; // 0 = 最速 .. 1 = 既定の品質(BC7)
+            public uint MaxSize;             // 0 = 無制限
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -208,6 +216,8 @@ namespace ZenEditor.Core.Assets
                 Guid1 = (uint)(assetId.Low >> 32),
                 Guid2 = (uint)assetId.High,
                 Guid3 = (uint)(assetId.High >> 32),
+                CompressionQuality = request.CompressionQuality,
+                MaxSize = (uint)request.MaxTextureSize,
             };
             // デリゲートは呼び出し中だけ生きていればよい(native は保持しない)。
             ZenTexLogFn sink = (_, _, line) =>

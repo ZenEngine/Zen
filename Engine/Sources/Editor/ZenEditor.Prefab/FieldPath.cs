@@ -93,8 +93,13 @@ namespace ZenEditor.Prefab
         /// パスのフィールドセグメントは alias(リネームの読み互換)でも解決される — 適用は常に現行名側へ入り、
         /// 再保存時の <see cref="Diff"/> が現行名でパスを焼き直す。
         /// </summary>
+        /// <param name="transform">
+        /// 取り込んだ値を代入する前に通す変換(葉の型つき)。オブジェクト参照のスコープ合成
+        /// (上書きを保存したドキュメントのスコープ → 実体化先のスコープ)に使う。null = 変換なし。
+        /// </param>
         public static bool TryApply(
-            TypeRegistry registry, ZnClass cls, StructValue target, string path, string valueJson)
+            TypeRegistry registry, ZnClass cls, StructValue target, string path, string valueJson,
+            Func<ZnTypeRef, PropertyValue, PropertyValue>? transform = null)
         {
             IReadOnlyList<string> tokens = Tokenize(path);
             if (tokens.Count == 0
@@ -144,9 +149,62 @@ namespace ZenEditor.Prefab
             {
                 return false; // 型が変わった等 —— 上書きを捨てて既定のまま(落とさない)
             }
-            assign(imported);
+            assign(transform != null ? transform(type, imported) : imported);
             return true;
         }
+
+        /// <summary>
+        /// パスが指す現在値を読む(上書きの書き出し用)。宛先が解決できなければ false(配列が縮んだ・型が変わった等)。
+        /// 欠けているフィールドはスキーマ既定として読む(<see cref="Diff"/> と同じ規則)。
+        /// </summary>
+        public static bool TryGet(
+            TypeRegistry registry, ZnClass cls, StructValue source, string path, out PropertyValue value, out ZnTypeRef type)
+        {
+            value = null!;
+            type = default!;
+            IReadOnlyList<string> tokens = Tokenize(path);
+            if (tokens.Count == 0 || ResolveField(registry.GetAllFields(cls), tokens[0]) is not { } field)
+            {
+                return false;
+            }
+            type = field.Type;
+            PropertyValue current = source.Field(field.Name) ?? DefaultOf(registry, field);
+            for (int i = 1; i < tokens.Count; i++)
+            {
+                string token = tokens[i];
+                if (token.StartsWith('['))
+                {
+                    if (current is not ArrayValue array
+                        || type.Element is not { } element
+                        || !int.TryParse(token.AsSpan(1, token.Length - 2), out int index)
+                        || index < 0 || index >= array.Items.Count)
+                    {
+                        return false;
+                    }
+                    type = element;
+                    current = array.Items[index];
+                    continue;
+                }
+                if (current is not StructValue structValue
+                    || registry.Resolve(type) is not ZnStruct st
+                    || ResolveField(st.Fields, token) is not { } member)
+                {
+                    return false;
+                }
+                type = member.Type;
+                current = structValue.Field(member.Name) ?? DefaultOf(registry, member);
+            }
+            value = current;
+            return true;
+        }
+
+        /// <summary><paramref name="path"/> が <paramref name="ancestor"/> 自身か、その内側(struct の子・配列の要素)か。</summary>
+        public static bool IsSameOrInside(string path, string ancestor) =>
+            path.Length == ancestor.Length
+                ? string.Equals(path, ancestor, StringComparison.Ordinal)
+                : path.Length > ancestor.Length
+                  && path.StartsWith(ancestor, StringComparison.Ordinal)
+                  && path[ancestor.Length] is '.' or '[';
 
         // "_a.b[2]._c" → ["_a", "b", "[2]", "_c"]
         private static IReadOnlyList<string> Tokenize(string path)

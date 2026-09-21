@@ -56,10 +56,9 @@ namespace zen
 		/** DXR 対応デバイスで PSO を構築できたか(false なら呼び出し側はパスをスキップ)。 */
 		[[nodiscard]] bool IsSupported() const noexcept { return _pipeline.IsValid(); }
 
-		[[nodiscard]] PathTracerSettings& Settings() noexcept { return _settings; }
-
-		/** 1 サンプルぶんのトレース+蓄積を積み、蓄積結果(新しいシーンカラー)を返す。 */
-		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, const PathTracerInputs& inputs, RenderView& view);
+		/** 1 サンプルぶんのトレース+蓄積を積み、蓄積結果(新しいシーンカラー)を返す。設定は呼び出しごとに受け取る。 */
+		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, const PathTracerInputs& inputs, RenderView& view,
+			const PathTracerSettings& settings);
 
 	private:
 		/** 蓄積状態(単一。パイプライン = 1 viewport 専属)。 */
@@ -77,7 +76,6 @@ namespace zen
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
-		PathTracerSettings _settings{};
 		ViewState _viewState;
 	};
 }

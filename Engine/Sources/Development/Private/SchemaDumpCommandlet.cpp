@@ -50,6 +50,8 @@ namespace zen
 			case ReflectedKind::Vector: return u8"Vector";
 			case ReflectedKind::Enum:   return u8"Enum";
 			case ReflectedKind::ResourceRef: return u8"ResourceRef";
+			case ReflectedKind::EntityRef:   return u8"EntityRef";
+			case ReflectedKind::ComponentRef: return u8"ComponentRef";
 			default:                    return u8"None";
 			}
 		}
@@ -64,6 +66,13 @@ namespace zen
 			{
 				w.BeginField(u8"type");
 				w.WriteString(type.structType->GetName());
+				w.EndField();
+			}
+			// コンポーネント参照は参照先の型制約を出す(TComponentHandle<T> の T。型なしの ComponentHandle は出さない)。
+			if (const TypeInfo* componentType{ type.GetComponentRefType() })
+			{
+				w.BeginField(u8"componentType");
+				w.WriteString(componentType->GetName());
 				w.EndField();
 			}
 			// アセット参照は参照先の wire 型 ID を出す(エディタが型制約=どのアセット型を選べるかに使う)。
@@ -274,6 +283,11 @@ namespace zen
 					w.BeginField(u8"super"); w.WriteString(super->GetName()); w.EndField();
 				}
 				w.BeginField(u8"constructible"); w.WriteBool(type.CanConstruct()); w.EndField();
+				// ZNCLASS(DisallowMultiple)(直接宣言分。継承は読み手が super で辿る)。
+				if (type.DeclaresDisallowMultiple())
+				{
+					w.BeginField(u8"disallowMultiple"); w.WriteBool(true); w.EndField();
+				}
 				// ZNCLASS(RequireComponent = X) の X 型名(直接宣言分。継承は読み手が super で集約)。
 				// エディタ/スクリプト境界が「追加時に不足分を自動追加」を同じ宣言から再現するための露出。
 				if (!type.GetRequiredComponents().empty())

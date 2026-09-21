@@ -170,8 +170,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::SceneAttachComponentMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0xDFEFE472u };
-		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kVersion{ 0x07C43644u };
+		static constexpr uint32_t kSize{ 32u };
 		static constexpr uint32_t kTypeKey{ 0x00D9547Fu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::SceneBeginLoadMsg> final
@@ -188,8 +188,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::SceneDetachComponentMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0x2952EAE4u };
-		static constexpr uint32_t kSize{ 16u };
+		static constexpr uint32_t kVersion{ 0xF1A30E4Cu };
+		static constexpr uint32_t kSize{ 24u };
 		static constexpr uint32_t kTypeKey{ 0xC7E72385u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::SceneEndLoadMsg> final

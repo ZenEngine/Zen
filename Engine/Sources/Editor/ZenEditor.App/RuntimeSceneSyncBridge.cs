@@ -52,10 +52,10 @@ namespace ZenEditor.App
                     _ = _channel.SendSceneSetVisibilityAsync(m.Id.Value, m.Visible, m.EditorHidden);
                     break;
                 case AttachComponentMsg m:
-                    _ = _channel.SendSceneAttachComponentAsync(m.Id.Value, m.ComponentTypeName, m.Fields);
+                    _ = _channel.SendSceneAttachComponentAsync(m.Id.Value, m.ComponentTypeName, m.Fields, m.ComponentId);
                     break;
                 case DetachComponentMsg m:
-                    _ = _channel.SendSceneDetachComponentAsync(m.Id.Value, m.ComponentTypeName);
+                    _ = _channel.SendSceneDetachComponentAsync(m.Id.Value, m.ComponentTypeName, m.ComponentId);
                     break;
                 case EntityReadyMsg m:
                     _ = _channel.SendSceneEntityReadyAsync(m.Id.Value);

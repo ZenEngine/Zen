@@ -21,6 +21,7 @@ namespace zen
 		Bc5Unorm = 4, // RG 2ch。法線(Z はシェーダで再構成)
 		Rgba16Float = 5, // HDR 無圧縮(キューブの Compression=Uncompressed)
 		Bc6HUfloat = 6,  // HDR 圧縮(キューブ既定。ispc_texcomp の BC6H UF16)
+		Bc4Unorm = 7,    // R 1ch。単チャンネル役割(高さ/AO/Roughness 単体/マスク)。G/B は 0 で読める
 	};
 
 	/**

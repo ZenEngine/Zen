@@ -51,7 +51,8 @@ namespace ZenEditor.PrefabEditor.Integration
             IClipboardService? clipboard = null,
             ZenEditor.Core.Services.ILogService? log = null,
             ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
-            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null)
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null,
+            Prefab.PrefabInstanceService? instances = null) // 確定時に配置済みインスタンスへライブ反映(未登録=保存時のみ)
         {
             string title = string.IsNullOrWhiteSpace(virtualPath)
                 ? "Prefab"
@@ -60,7 +61,7 @@ namespace ZenEditor.PrefabEditor.Integration
             // 窓ローカルの Undo(本体シーンの履歴と混ざらない)。詳細パネルの組み立て
             // (editors/clipboard 含む)は VM の責務(View は Content バインドのみ)。
             var vm = new PrefabEditorViewModel(
-                asset, entities, new UndoRedoHistory(), editors, assets, clipboard, previewCommands, customizations)
+                asset, entities, new UndoRedoHistory(), editors, assets, clipboard, previewCommands, customizations, instances)
             {
                 TabTitle = title,
             };

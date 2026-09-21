@@ -35,17 +35,12 @@ namespace zen
 		TonemapPass(const TonemapPass&) = delete;
 		TonemapPass& operator=(const TonemapPass&) = delete;
 
-		[[nodiscard]] TonemapSettings& Settings() noexcept { return _settings; }
-		[[nodiscard]] const TonemapSettings& Settings() const noexcept { return _settings; }
-
 		/**
 		* トーンマップパスを graph へ積み、LDR 出力(B8G8R8A8)のハンドルを返す。
 		* `autoExposureState` が有効なら露出はそのバッファ(AutoExposurePass が書く GPU 常駐値)から読み、
-		* 無効ならマニュアル露出(Settings().exposure)を使う。
+		* 無効ならマニュアル露出(settings.exposure)を使う。
+		* 設定は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
 		*/
-		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			uint32_t width, uint32_t height, RGBufferHandle autoExposureState = {});
-		/** 設定を呼び出しごとに渡す版(パスの可変状態を触らない = view ごとに違う露出を並列に積める)。 */
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const TonemapSettings& settings);
 
@@ -53,6 +48,5 @@ namespace zen
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 		rhi::BufferHandle _acesParams{}; // ACES 2.0 パラメータ + 色相表(不変。Upload 常駐・raw SRV)
-		TonemapSettings _settings{};
 	};
 }

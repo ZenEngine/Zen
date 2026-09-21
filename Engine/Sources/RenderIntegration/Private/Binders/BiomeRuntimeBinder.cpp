@@ -72,7 +72,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentHandle.value) };
+				const auto it{ _bindings.find(componentHandle.serial) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -118,7 +118,7 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					it->second.selected = selected;
 					for (BiomeRangeBinding& range : it->second.ranges)
@@ -131,7 +131,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				BiomeComponent& component{ *Cast<BiomeComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 				BiomeBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 				// 前回の範囲は並び順(レイヤー × 種)で新しい宣言と突き合わせ、形が同じならその場更新で使い回す

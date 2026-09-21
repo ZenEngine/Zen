@@ -137,7 +137,7 @@ namespace zen
 		const ExposureResolution exposure{ ResolveExposure(ctx, sceneColor) };
 
 		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。α に知覚 luma(FXAA 入力)。 ----
-		TonemapSettings tonemap{ _tonemapPass->Settings() };
+		TonemapSettings tonemap{};
 		tonemap.exposure = exposure.manualExposure;
 		RGTextureHandle ldrColor{ _tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, tonemap) };
 
@@ -152,7 +152,7 @@ namespace zen
 		//      ON/OFF の真実は view 設定(showGrid)のみ(CVar は持たない)。 ----
 		if (_gridPass != nullptr && view.Settings().showGrid)
 		{
-			ldrColor = _gridPass->AddPass(graph, ldrColor, sceneDepth, view);
+			ldrColor = _gridPass->AddPass(graph, ldrColor, sceneDepth, view, GridSettings{});
 		}
 
 		// ---- エディタ開発アイコン(ライト/プローブ等のビルボード): LDR へ深度テスト付き(PS 手動)で
@@ -217,7 +217,7 @@ namespace zen
 		//      Auto はグローバル r.AutoExposure が全体スイッチ(無効時はマニュアル露出フォールバック)。
 		//      結果は呼び出しごとの値(ノードのパス設定には書かない = view ごとに違う露出を持てる)。 ----
 		ExposureResolution result{};
-		result.manualExposure = _tonemapPass->Settings().exposure; // 既定(TonemapSettings)
+		result.manualExposure = TonemapSettings{}.exposure; // 既定
 		const ExposureSettings viewExposure{ ctx.view.Settings().exposure };
 		if (viewExposure.mode == ExposureMode::Manual)
 		{
@@ -230,7 +230,7 @@ namespace zen
 		{
 			return result;
 		}
-		AutoExposureSettings settings{ _autoExposurePass->Settings() };
+		AutoExposureSettings settings{};
 		settings.exposureCompensation = GCVarExposureCompensation.Get();
 		// カメラカット/シーン差し替え(履歴世代の変化)では適応をやり直す(色履歴と同じ世代で一括無効化)。
 		ctx.state.ResetAutoExposureIfEpochChanged(ctx.view.TemporalEpoch());

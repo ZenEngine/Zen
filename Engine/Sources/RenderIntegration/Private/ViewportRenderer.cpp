@@ -192,6 +192,10 @@ namespace zen
 		// 確定したコピー。パイプラインは view.Settings() を読むだけ。
 		view.SetSettings(input.settings);
 
+		// ゲーム側がこの viewport 宛てに積んだ要求(GPU ピック)を、描く直前に描画側が引き取ってパイプラインへ渡す
+		// (ゲーム側は RenderPipeline を直接呼ばない)。
+		system.DispatchViewportRequests(static_cast<uint64_t>(context.Id()), pipeline);
+
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。
 		return pipeline.Render(graph, input.scene, view, viewState);
 	}

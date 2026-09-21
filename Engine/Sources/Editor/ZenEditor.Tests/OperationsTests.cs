@@ -53,7 +53,9 @@ namespace ZenEditor.Tests
             Assert.Equal(typeof(CookRequest), cook.RequestType);
             Assert.Collection(cook.Parameters,
                 p => { Assert.Equal("AssetPath", p.PropertyName); Assert.False(p.IsOption); Assert.Equal(ParameterKind.String, p.Kind); },
-                p => { Assert.Equal("Out", p.PropertyName); Assert.True(p.IsOption); Assert.Equal("--out", p.CliName); Assert.True(p.Nullable); });
+                p => { Assert.Equal("Out", p.PropertyName); Assert.True(p.IsOption); Assert.Equal("--out", p.CliName); Assert.True(p.Nullable); },
+                p => { Assert.Equal("Runtime", p.PropertyName); Assert.True(p.IsOption); Assert.Equal("--runtime", p.CliName); Assert.Equal(ParameterKind.Boolean, p.Kind); Assert.False(p.Required); },
+                p => { Assert.Equal("Closure", p.PropertyName); Assert.True(p.IsOption); Assert.Equal("--closure", p.CliName); Assert.Equal(ParameterKind.Boolean, p.Kind); Assert.False(p.Required); });
 
             var full = (CookRequest)cook.Bind(new Dictionary<string, object?> { ["AssetPath"] = "/Game/A", ["Out"] = "X" });
             Assert.Equal("/Game/A", full.AssetPath);
@@ -62,6 +64,8 @@ namespace ZenEditor.Tests
             // 未指定は record の既定値のまま(上書きしない)。
             var partial = (CookRequest)cook.Bind(new Dictionary<string, object?> { ["AssetPath"] = "/Game/B" });
             Assert.Null(partial.Out);
+            Assert.False(partial.Runtime);
+            Assert.False(partial.Closure);
 
             IOperationBinding reimport = bindings["reimport-scene"];
             Assert.True(reimport.Parameters.Single(p => p.PropertyName == "Into").Required);

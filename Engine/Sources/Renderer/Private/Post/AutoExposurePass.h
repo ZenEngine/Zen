@@ -86,9 +86,6 @@ namespace zen
 		AutoExposurePass(const AutoExposurePass&) = delete;
 		AutoExposurePass& operator=(const AutoExposurePass&) = delete;
 
-		[[nodiscard]] AutoExposureSettings& Settings() noexcept { return _settings; }
-		[[nodiscard]] const AutoExposureSettings& Settings() const noexcept { return _settings; }
-
 		/**
 		* ヒストグラム集計 + 縮約/適応の CS 2 本を graph へ積み、露出状態バッファ(import 済み)の
 		* ハンドルを返す。Tonemap はこれを Read 宣言して読む(= 依存とバリアが自動で繋がる)。
@@ -96,10 +93,9 @@ namespace zen
 		* **測光寸法は sceneColorHdr の desc から取る**(呼び手は渡さない)。呼び手が別途持っている
 		* 寸法を渡す設計だと、アップスケール時に「テクスチャは出力解像度・寸法は内部解像度」の
 		* 食い違いが起きて画面の一部しか測らない(2026-09 に実際に起きた)。
+		*
+		* 設定は呼び出しごとに受け取る(パスは設定を持たない)。
 		*/
-		[[nodiscard]] RGBufferHandle AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			RenderViewState::AutoExposureState& viewState);
-		/** 設定を呼び出しごとに渡す版(パスの可変状態を触らない)。 */
 		[[nodiscard]] RGBufferHandle AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			RenderViewState::AutoExposureState& viewState, const AutoExposureSettings& settings);
 
@@ -112,6 +108,5 @@ namespace zen
 		// 露出状態バッファと適応タイマは view 状態(RenderViewState::AutoExposureState)が所有する。
 		rhi::BufferHandle _histogram{};
 
-		AutoExposureSettings _settings{};
 	};
 }

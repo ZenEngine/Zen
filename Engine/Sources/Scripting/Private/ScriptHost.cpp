@@ -57,7 +57,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 19 }; // v19: 入力コンテキストのアセット参照指定(inputSetContextActiveById)
+		constexpr int32_t kScriptInteropVersion{ 20 }; // v20: コンポーネントを個体(serial)で指す(同じ Entity に同型を複数持てる)+ attach バッチ
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -95,24 +95,25 @@ namespace zen
 			void (*destroyEntity)(uint64_t entityId);
 			int32_t (*setParent)(uint64_t childId, uint64_t parentId);                   // parent=0 → ルートへ
 			uint64_t (*findEntityByName)(const char* nameUtf8);                          // 0 = 見つからず(深さ優先で最初の一致)
-			int32_t (*addScriptComponent)(uint64_t entityId, const char* typeNameUtf8);  // アンカー追加(observer が managed attach)
+			uint64_t (*addScriptComponent)(uint64_t entityId, const char* typeNameUtf8); // アンカー追加(observer が managed attach)。戻り=アンカーの serial(0=失敗)
 			int32_t (*removeScriptComponent)(uint64_t entityId, const char* typeNameUtf8);
-			int32_t (*addComponentByTypeName)(uint64_t entityId, const char* typeNameUtf8); // native component(reflection 経由)
+			uint64_t (*addComponentByTypeName)(uint64_t entityId, const char* typeNameUtf8); // native component(reflection 経由)。戻り=serial(0=失敗)
 			//--- アセット(AssetSystemV2 N3e。ResourceManager 未接続=ヘッドレスでは失敗/Unknown)---
 			void (*loadAsset)(uint64_t guidLow, uint64_t guidHigh);        // 非同期ロード依頼(冪等=RequestRoots)
 			int32_t (*getAssetState)(uint64_t guidLow, uint64_t guidHigh); // ResourceState(C# ZAssetState と一致)
 			//--- コンポーネントフィールドアクセス(reflection 経由の型消去 get/set。C# 側は schema から生成した
-			//    型付きアクセサが呼ぶ。id は FNV-1a32=TypeInfo::GetTypeId()/HashReflectedName)---
+			//    型付きアクセサが呼ぶ。id は FNV-1a32=TypeInfo::GetTypeId()/HashReflectedName)。
+			//    componentSerial = 個体(ComponentHandle::serial)。0 = その型の最初の 1 個 ---
 			int32_t (*hasComponent)(uint64_t entityId, uint32_t componentTypeId);
 			int32_t (*componentGetField)(
-				uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, int32_t valueSize);
+				uint64_t entityId, uint32_t componentTypeId, uint64_t componentSerial, uint32_t fieldId, void* outValue, int32_t valueSize);
 			int32_t (*componentSetField)(
-				uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, int32_t valueSize);
+				uint64_t entityId, uint32_t componentTypeId, uint64_t componentSerial, uint32_t fieldId, const void* value, int32_t valueSize);
 			// ResourceRef(TResourcePtr)専用(所有ハンドルのため生バイト書き込み禁止=assign フック経由)。
 			int32_t (*componentGetAssetRef)(
-				uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t* outGuidLow, uint64_t* outGuidHigh);
+				uint64_t entityId, uint32_t componentTypeId, uint64_t componentSerial, uint32_t fieldId, uint64_t* outGuidLow, uint64_t* outGuidHigh);
 			int32_t (*componentSetAssetRef)(
-				uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t guidLow, uint64_t guidHigh);
+				uint64_t entityId, uint32_t componentTypeId, uint64_t componentSerial, uint32_t fieldId, uint64_t guidLow, uint64_t guidHigh);
 			//--- Prefab spawn(cooked ZPFB を World へ実体化。戻り値=ルート EntityHandle、0=失敗)---
 			uint64_t (*spawnPrefab)(uint64_t guidLow, uint64_t guidHigh, uint64_t parentId,
 				const float* positionXyz, const float* rotationXyzw, const float* scaleXyz);
@@ -121,8 +122,8 @@ namespace zen
 			int32_t (*isProfilerActive)();
 			void (*profileScriptBegin)(const char* nameUtf8, int32_t nameLength);
 			void (*profileScriptEnd)();
-			//--- 統一 GetComponents(): エンティティの全コンポーネントの実型 TypeId を列挙(戻り値=実個数)---
-			int32_t (*getComponentTypeIds)(uint64_t entityId, uint32_t* outTypeIds, int32_t capacity);
+			//--- 統一 GetComponents(): エンティティの全コンポーネントの実型 TypeId と個体 serial を列挙(戻り値=実個数)---
+			int32_t (*getComponentTypeIds)(uint64_t entityId, uint32_t* outTypeIds, uint64_t* outSerials, int32_t capacity);
 			//--- アニメーション再生(AnimationModel.md §2-3 Controller 契約。WorldAnimationAttachment へ委譲)---
 			// handle = 世代付き slot_map key の raw(0=無効)。コマンドはハンドル即返し・適用は Gather
 			// (PreRender)=§2-12 の位相どおり。clip は ResourceId(guid)で渡し、解決/Prefetch は Gather 側。
@@ -152,6 +153,10 @@ namespace zen
 			//    戻り=名前が見つかったか(未結線=0)。 ---
 			int32_t (*inputSetContextActive)(int32_t playerIndex, const char* nameUtf8, int32_t active);
 			int32_t (*inputSetContextActiveById)(int32_t playerIndex, uint64_t guidLow, uint64_t guidHigh, int32_t active);
+			//--- コンポーネント個体(v20)---
+			uint64_t (*findComponent)(uint64_t entityId, uint32_t componentTypeId);       // その型(多相)の最初の 1 個の serial(0=無し)
+			uint32_t (*getComponentTypeId)(uint64_t entityId, uint64_t componentSerial);  // 個体の実型 TypeId(0=もう付いていない)
+			int32_t (*removeComponent)(uint64_t entityId, uint64_t componentSerial);      // 個体を外す(遅延破棄。native もスクリプトのアンカーも)
 		};
 
 		struct ScriptManagedApi final
@@ -159,8 +164,9 @@ namespace zen
 			int32_t interopVersion;
 			void (*update)(const ScriptFrameContext* context);
 			void (*lateUpdate)(float deltaSeconds); // TickGroup::PreRender(描画発行直前)
-			void (*onScriptAttached)(uint64_t entityId, const char* typeNameUtf8, const uint8_t* fields, int32_t fieldsLength);
-			void (*onScriptDetached)(uint64_t entityId, const char* typeNameUtf8);
+			// anchorSerial = スクリプト個体のアンカー(ScriptComponent)の serial。0 = その型の最初の 1 個(アンカーを持たない呼び出し側)。
+			void (*onScriptAttached)(uint64_t entityId, const char* typeNameUtf8, const uint8_t* fields, int32_t fieldsLength, uint64_t anchorSerial);
+			void (*onScriptDetached)(uint64_t entityId, const char* typeNameUtf8, uint64_t anchorSerial);
 			void (*onEntityDestroyed)(uint64_t entityId);
 			int32_t (*isScriptType)(const char* typeNameUtf8);
 			int32_t (*loadGameAssembly)(const char* pathUtf8);
@@ -172,7 +178,9 @@ namespace zen
 			// 二世界 PIE(item 2)。editor id → game id の対応表でインスタンスを移送/復元する 4 フェーズ
 			// (値の真実は managed の ScriptRecord.Fields=保持済み blob。C++ 側は表を渡し world 切替を各段で挟む)。
 			void (*detachEditorInstances)(const uint64_t* editorIds, int32_t count);
-			void (*attachGameInstances)(const uint64_t* editorIds, const uint64_t* gameIds, int32_t count);
+			// componentSrc / componentDst = コンポーネント個体(serial)の editor → game の対応(スクリプトの個体と、値の中のコンポーネント参照の写像)。
+			void (*attachGameInstances)(const uint64_t* editorIds, const uint64_t* gameIds, int32_t count,
+				const uint64_t* componentSrc, const uint64_t* componentDst, int32_t componentCount);
 			void (*detachGameInstances)();
 			void (*restoreEditorInstances)();
 			// ゲームアセンブリのロード成功回数(0=未ロード)。ホットリロードが「実際に起きた」ことを
@@ -186,6 +194,10 @@ namespace zen
 			// waitForDebugger=起動直後の attach 待ち(--waitManagedDebugger。ゲームスレッドをブロック)。
 			void (*launchDebugger)();
 			void (*waitForDebugger)(int32_t timeoutSeconds);
+			// attach バッチ(v20)。begin〜end の間に取り付いたスクリプトは、値の適用までで止め、ライフサイクル
+			// (OnAddedToWorld / OnEnable)は end でまとめて呼ぶ = 初期化コードに「相手がまだ居ない途中の状態」を見せない。入れ子可。
+			void (*beginAttachBatch)();
+			void (*endAttachBatch)();
 		};
 
 		using ScriptBootFn = int32_t (*)(const ScriptNativeApi* nativeApi, ScriptManagedApi* outManagedApi);
@@ -490,7 +502,7 @@ namespace zen
 			return 0;
 		}
 
-		int32_t NativeAddScriptComponent(uint64_t entityId, const char* typeNameUtf8)
+		uint64_t NativeAddScriptComponent(uint64_t entityId, const char* typeNameUtf8)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			Entity* entity{ impl != nullptr ? (*impl->activeWorld).GetEntity(EntityHandle{ entityId }) : nullptr };
@@ -501,7 +513,7 @@ namespace zen
 			auto* anchor{ new ScriptComponent() };
 			anchor->SetScriptType(std::u8string{ reinterpret_cast<const char8_t*>(typeNameUtf8) });
 			entity->AddComponent(anchor); // → WorldObserver(sink)が managed へ attach を通知する
-			return 1;
+			return anchor->GetComponentHandle().serial;
 		}
 
 		int32_t NativeRemoveScriptComponent(uint64_t entityId, const char* typeNameUtf8)
@@ -516,8 +528,9 @@ namespace zen
 			ScriptComponent* anchor{ nullptr };
 			entity->ForEachComponent([&](EntityComponent& component)
 				{
+					// その型の**最初の 1 個**(個体を指定して外すのは removeComponent)。
 					if (ScriptComponent* script{ Cast<ScriptComponent>(&component) };
-						script != nullptr && std::u8string_view{ script->GetScriptType() } == wanted)
+						anchor == nullptr && script != nullptr && std::u8string_view{ script->GetScriptType() } == wanted)
 					{
 						anchor = script;
 					}
@@ -531,7 +544,7 @@ namespace zen
 			return 1;
 		}
 
-		int32_t NativeAddComponentByTypeName(uint64_t entityId, const char* typeNameUtf8)
+		uint64_t NativeAddComponentByTypeName(uint64_t entityId, const char* typeNameUtf8)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			Entity* entity{ impl != nullptr ? (*impl->activeWorld).GetEntity(EntityHandle{ entityId }) : nullptr };
@@ -540,7 +553,8 @@ namespace zen
 				return 0;
 			}
 			const TypeInfo* type{ TypeRegistry::Get().FindByName(reinterpret_cast<const char8_t*>(typeNameUtf8)) };
-			if (type == nullptr || entity->CreateComponent(type) == nullptr)
+			EntityComponent* created{ type != nullptr ? entity->CreateComponent(type) : nullptr };
+			if (created == nullptr)
 			{
 				return 0;
 			}
@@ -548,7 +562,7 @@ namespace zen
 			{
 				impl->onEntityMutated(EntityHandle{ entityId }); // 描画へ push(SyncEntity。フィールドは既定値)
 			}
-			return 1;
+			return created->GetComponentHandle().serial;
 		}
 
 		//--- コンポーネントフィールドアクセス(native api)。実体は Engine の ComponentFieldAccess(reflection 解決)---
@@ -559,7 +573,32 @@ namespace zen
 			return impl != nullptr && HasComponentByTypeId((*impl->activeWorld), EntityHandle{ entityId }, componentTypeId) ? 1 : 0;
 		}
 
-		int32_t NativeGetComponentTypeIds(uint64_t entityId, uint32_t* outTypeIds, int32_t capacity)
+		uint64_t NativeFindComponent(uint64_t entityId, uint32_t componentTypeId)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr ? FindComponentSerialByTypeId((*impl->activeWorld), EntityHandle{ entityId }, componentTypeId) : 0;
+		}
+
+		uint32_t NativeGetComponentTypeId(uint64_t entityId, uint64_t componentSerial)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr ? GetComponentTypeIdBySerial((*impl->activeWorld), EntityHandle{ entityId }, componentSerial) : 0;
+		}
+
+		int32_t NativeRemoveComponent(uint64_t entityId, uint64_t componentSerial)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			Entity* entity{ impl != nullptr ? (*impl->activeWorld).GetEntity(EntityHandle{ entityId }) : nullptr };
+			if (entity == nullptr || GetComponentTypeIdBySerial((*impl->activeWorld), EntityHandle{ entityId }, componentSerial) == 0)
+			{
+				return 0;
+			}
+			// 遅延破棄。managed への detach 通知(アンカーの場合。WorldObserver 経由)も同期点 World::FlushPendingDestroys で飛ぶ。
+			entity->DestroyComponent(ComponentHandle{ componentSerial, EntityHandle{ entityId } });
+			return 1;
+		}
+
+		int32_t NativeGetComponentTypeIds(uint64_t entityId, uint32_t* outTypeIds, uint64_t* outSerials, int32_t capacity)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr || capacity < 0)
@@ -567,27 +606,27 @@ namespace zen
 				return 0;
 			}
 			return static_cast<int32_t>(GetComponentTypeIds(
-				(*impl->activeWorld), EntityHandle{ entityId }, outTypeIds, static_cast<uint32_t>(capacity)));
+				(*impl->activeWorld), EntityHandle{ entityId }, outTypeIds, static_cast<uint32_t>(capacity), outSerials));
 		}
 
 		int32_t NativeComponentGetField(
-			uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, int32_t valueSize)
+			uint64_t entityId, uint32_t componentTypeId, uint64_t componentSerial, uint32_t fieldId, void* outValue, int32_t valueSize)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			return impl != nullptr && valueSize > 0
 					&& ReadComponentField((*impl->activeWorld), EntityHandle{ entityId }, componentTypeId, fieldId,
-						outValue, static_cast<uint32_t>(valueSize))
+						outValue, static_cast<uint32_t>(valueSize), componentSerial)
 				? 1
 				: 0;
 		}
 
 		int32_t NativeComponentSetField(
-			uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, int32_t valueSize)
+			uint64_t entityId, uint32_t componentTypeId, uint64_t componentSerial, uint32_t fieldId, const void* value, int32_t valueSize)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr || valueSize <= 0
 				|| !WriteComponentField((*impl->activeWorld), EntityHandle{ entityId }, componentTypeId, fieldId,
-					value, static_cast<uint32_t>(valueSize)))
+					value, static_cast<uint32_t>(valueSize), componentSerial))
 			{
 				return 0;
 			}
@@ -599,12 +638,12 @@ namespace zen
 		}
 
 		int32_t NativeComponentGetAssetRef(
-			uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t* outGuidLow, uint64_t* outGuidHigh)
+			uint64_t entityId, uint32_t componentTypeId, uint64_t componentSerial, uint32_t fieldId, uint64_t* outGuidLow, uint64_t* outGuidHigh)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			Guid id{};
 			if (impl == nullptr || outGuidLow == nullptr || outGuidHigh == nullptr
-				|| !ReadComponentAssetRef((*impl->activeWorld), EntityHandle{ entityId }, componentTypeId, fieldId, id))
+				|| !ReadComponentAssetRef((*impl->activeWorld), EntityHandle{ entityId }, componentTypeId, fieldId, id, componentSerial))
 			{
 				return 0;
 			}
@@ -614,12 +653,12 @@ namespace zen
 		}
 
 		int32_t NativeComponentSetAssetRef(
-			uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t guidLow, uint64_t guidHigh)
+			uint64_t entityId, uint32_t componentTypeId, uint64_t componentSerial, uint32_t fieldId, uint64_t guidLow, uint64_t guidHigh)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr
 				|| !WriteComponentAssetRef((*impl->activeWorld), EntityHandle{ entityId }, componentTypeId, fieldId,
-					Guid{ guidLow, guidHigh }))
+					Guid{ guidLow, guidHigh }, componentSerial))
 			{
 				return 0;
 			}
@@ -945,20 +984,36 @@ namespace zen
 				return _impl.running && _impl.managed.isScriptType(ToUtf8(typeName).c_str()) != 0;
 			}
 
-			void OnScriptAttached(EntityHandle entity, StringView typeName, Span<const std::byte> fields) override
+			void OnScriptAttached(EntityHandle entity, StringView typeName, Span<const std::byte> fields, ComponentHandle anchor) override
 			{
 				if (_impl.running)
 				{
 					_impl.managed.onScriptAttached(static_cast<uint64_t>(entity), ToUtf8(typeName).c_str(),
-						reinterpret_cast<const uint8_t*>(fields.data()), static_cast<int32_t>(fields.size()));
+						reinterpret_cast<const uint8_t*>(fields.data()), static_cast<int32_t>(fields.size()), anchor.serial);
 				}
 			}
 
-			void OnScriptDetached(EntityHandle entity, StringView typeName) override
+			void OnScriptDetached(EntityHandle entity, StringView typeName, ComponentHandle anchor) override
 			{
 				if (_impl.running)
 				{
-					_impl.managed.onScriptDetached(static_cast<uint64_t>(entity), ToUtf8(typeName).c_str());
+					_impl.managed.onScriptDetached(static_cast<uint64_t>(entity), ToUtf8(typeName).c_str(), anchor.serial);
+				}
+			}
+
+			void BeginAttachBatch() override
+			{
+				if (_impl.running)
+				{
+					_impl.managed.beginAttachBatch();
+				}
+			}
+
+			void EndAttachBatch() override
+			{
+				if (_impl.running)
+				{
+					_impl.managed.endAttachBatch();
 				}
 			}
 
@@ -980,7 +1035,7 @@ namespace zen
 					script != nullptr && _impl.running)
 				{
 					_impl.managed.onScriptAttached(static_cast<uint64_t>(id),
-						reinterpret_cast<const char*>(script->GetScriptType().c_str()), nullptr, 0);
+						reinterpret_cast<const char*>(script->GetScriptType().c_str()), nullptr, 0, component.GetComponentHandle().serial);
 				}
 			}
 
@@ -990,7 +1045,7 @@ namespace zen
 					script != nullptr && _impl.running)
 				{
 					_impl.managed.onScriptDetached(static_cast<uint64_t>(id),
-						reinterpret_cast<const char*>(script->GetScriptType().c_str()));
+						reinterpret_cast<const char*>(script->GetScriptType().c_str()), component.GetComponentHandle().serial);
 				}
 			}
 
@@ -1149,6 +1204,9 @@ namespace zen
 		_impl->nativeApi.profileScriptBegin = &NativeProfileScriptBegin;
 		_impl->nativeApi.profileScriptEnd = &NativeProfileScriptEnd;
 		_impl->nativeApi.getComponentTypeIds = &NativeGetComponentTypeIds;
+		_impl->nativeApi.findComponent = &NativeFindComponent;
+		_impl->nativeApi.getComponentTypeId = &NativeGetComponentTypeId;
+		_impl->nativeApi.removeComponent = &NativeRemoveComponent;
 		_impl->nativeApi.animPlay = &NativeAnimPlay;
 		_impl->nativeApi.animStop = &NativeAnimStop;
 		_impl->nativeApi.animSetRate = &NativeAnimSetRate;
@@ -1347,7 +1405,7 @@ namespace zen
 		}
 	}
 
-	void ScriptHost::EnterPlay(World& gameWorld, Span<const EntityHandleRemap> remap)
+	void ScriptHost::EnterPlay(World& gameWorld, Span<const EntityHandleRemap> remap, Span<const ComponentHandleRemap> components)
 	{
 		if (!IsRunning())
 		{
@@ -1369,7 +1427,17 @@ namespace zen
 		_impl->managed.detachEditorInstances(editorIds.data(), count);
 		// ② 解決先を game へ切替えてから game クローンを attach(OnAttach/OnEnable が game world へ解決)。
 		_impl->activeWorld = &gameWorld;
-		_impl->managed.attachGameInstances(editorIds.data(), gameIds.data(), count);
+		std::vector<uint64_t> componentSrc{};
+		std::vector<uint64_t> componentDst{};
+		componentSrc.reserve(components.size());
+		componentDst.reserve(components.size());
+		for (const ComponentHandleRemap& pair : components)
+		{
+			componentSrc.push_back(pair.src.serial);
+			componentDst.push_back(pair.dst.serial);
+		}
+		_impl->managed.attachGameInstances(editorIds.data(), gameIds.data(), count,
+			componentSrc.data(), componentDst.data(), static_cast<int32_t>(componentSrc.size()));
 		// ③ play mode 有効化(game インスタンスの OnEnable/OnUpdate 開始)。
 		_impl->managed.setPlayMode(1);
 	}

@@ -17,7 +17,8 @@ namespace ZenEditor.Tests
         private const string Json = """
         { "schemaVersion":1, "types":[
           { "name":"EntityComponent", "id":1, "category":"record", "fields":[] },
-          { "name":"TransformComponent", "id":2, "category":"record", "super":"EntityComponent", "fields":[] },
+          { "name":"TransformComponent", "id":2, "category":"record", "super":"EntityComponent",
+            "disallowMultiple":true, "fields":[] },
           { "name":"LightComponent", "id":3, "category":"record", "super":"EntityComponent",
             "requires":["TransformComponent"], "fields":[] },
           { "name":"PointLightComponent", "id":4, "category":"record", "super":"LightComponent", "fields":[] },
@@ -89,17 +90,34 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Add_RejectsDuplicateType()
+        public void Add_AllowsTheSameTypeTwice_AsSeparateIndividuals()
         {
             (EntityDocument doc, Entity entity, EntityFactory factory) = NewDoc();
-            Assert.NotNull(EntityComponentAdder.Add(doc, entity, factory, "LightComponent"));
+            ComponentInstance? first = EntityComponentAdder.Add(doc, entity, factory, "LightComponent");
 
             ComponentInstance? second = EntityComponentAdder.Add(doc, entity, factory, "LightComponent");
 
-            // 1 エンティティ 1 型: 同型の 2 個目は拒否(null)・構成は不変。
-            Assert.Null(second);
-            Assert.Equal(new[] { "TransformComponent", "LightComponent" },
+            // 同じ Entity に同じ型を複数持てる: 2 個目は別の個体(別のコンポーネント id)。requires は既に満たされているので足さない。
+            Assert.NotNull(first);
+            Assert.NotNull(second);
+            Assert.NotEqual(first!.Id, second!.Id);
+            Assert.Equal(new[] { "TransformComponent", "LightComponent", "LightComponent" },
                 entity.Components.Select(c => c.Type.Name));
+        }
+
+        [Fact]
+        public void Add_RejectsSecond_WhenTheTypeDisallowsMultiple_IncludingDerivedTypes()
+        {
+            (EntityDocument doc, Entity entity, EntityFactory factory) = NewDoc();
+            Assert.NotNull(EntityComponentAdder.Add(doc, entity, factory, "TransformComponent"));
+
+            // ZNCLASS(DisallowMultiple) を名乗る型は 1 個まで。派生(CameraArm は Transform の派生)も同じ枠に入る。
+            Assert.False(EntityComponentAdder.CanAdd(entity, factory, "TransformComponent"));
+            Assert.False(EntityComponentAdder.CanAdd(entity, factory, "CameraArmComponent"));
+            Assert.Null(EntityComponentAdder.Add(doc, entity, factory, "TransformComponent"));
+            Assert.Null(EntityComponentAdder.Add(doc, entity, factory, "CameraArmComponent"));
+            Assert.True(EntityComponentAdder.CanAdd(entity, factory, "LightComponent"));
+            Assert.Equal(new[] { "TransformComponent" }, entity.Components.Select(c => c.Type.Name));
         }
 
         [Fact]

@@ -34,6 +34,7 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, SceneSyncContribution>();
             services.AddSingleton<IModuleContribution, SelectionSyncContribution>();      // 選択⇔ランタイム(ピック/アウトライン)
             services.AddSingleton<IModuleContribution, SceneDeleteContribution>();       // モデル選択のグローバル Delete
+            services.AddSingleton<IModuleContribution, SceneDuplicateContribution>();    // モデル選択の複製(Ctrl+D。参照の付け替えつき)
             services.AddSingleton<IModuleContribution, GizmoTransformSyncContribution>(); // ギズモ書き戻し(ランタイム → エディタ)
             services.AddSingleton<IModuleContribution, TerrainEditContribution>();       // 地形ブラシの差分書き戻し(ランタイム → TerrainAsset)+ Undo
             services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>(); // detail → document

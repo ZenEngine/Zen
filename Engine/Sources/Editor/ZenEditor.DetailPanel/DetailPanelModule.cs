@@ -35,6 +35,9 @@ namespace ZenEditor.DetailPanel
                 // 画面スポイトはプラットフォームモジュール(Windows)が登録する。無ければボタンが出ないだけ。
                 var registry = new PropertyEditorRegistry(sp.GetService<ZenEditor.Controls.IScreenColorProvider>());
                 registry.RegisterEditor(sp.GetRequiredService<AssetReferencePropertyEditor>().Create);
+                // オブジェクト参照(C++ の EntityHandle / ComponentHandle / TComponentHandle<T>)のピッカー。
+                // ISceneService は「どのドキュメントか」を Undo 履歴から引けなかったときのフォールバック(ヘッドレスでは null)。
+                registry.RegisterEditor(new SceneObjectRefPropertyEditor(sp.GetService<ISceneService>()).Create);
                 return registry;
             });
             // クラス単位のレイアウト customization(IDetailCustomization)。登録は各モジュールが

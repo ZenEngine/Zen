@@ -31,8 +31,14 @@ namespace ZenEditor.Core.Assets
         private readonly IReadOnlyList<IEntityDocumentExtension> _extensions;
         private ulong _nextEntityId;
         private ulong _nextComponentId;
+        // 派生個体(保存されない)のセッション id。永続の採番とは別の番号空間(保存する採番上限を押し上げない)。
+        private ulong _nextDerivedEntityId = EntityId.DerivedRangeStart;
+        private ulong _nextDerivedComponentId = ComponentId.DerivedRangeStart;
 
         public LevelIndex Index { get; } = new();
+
+        /// <summary>このドキュメントの編集が積まれる Undo 履歴(詳細パネルが「どのドキュメントのプロパティか」を引く鍵にもなる)。</summary>
+        public IUndoRedo Undo => _undo;
 
         /// <summary>この document の編集セッション(保存はこれを <see cref="IAssetManager.SaveAsync"/> へ渡す)。</summary>
         public IAssetSession Session => _session;
@@ -56,6 +62,34 @@ namespace ZenEditor.Core.Assets
             remove => _session.DirtyChanged -= value;
         }
 
+        // 開いているドキュメントの弱参照表(新しい順に探す)。詳細パネルのプロパティ編集子は「どのドキュメントの値か」を
+        // 直接は知らないので、編集に使う Undo 履歴から引く(レベル = アプリ共有の履歴 / Prefab エディタ = 窓ごとの履歴)。
+        // 同じ履歴で作り直された古いドキュメント(レベルの切り替え)より、新しい方が勝つ。UI スレッド専用。
+        private static readonly List<WeakReference<EntityDocument>> s_documents = new();
+
+        private static void Register(EntityDocument document)
+        {
+            s_documents.RemoveAll(reference => !reference.TryGetTarget(out _));
+            s_documents.Add(new WeakReference<EntityDocument>(document));
+        }
+
+        /// <summary>この Undo 履歴へ編集を積む、いちばん新しいドキュメント(無ければ null)。</summary>
+        public static EntityDocument? FindForUndo(IUndoRedo? undo)
+        {
+            if (undo == null)
+            {
+                return null;
+            }
+            for (int i = s_documents.Count - 1; i >= 0; i--)
+            {
+                if (s_documents[i].TryGetTarget(out EntityDocument? document) && ReferenceEquals(document._undo, undo))
+                {
+                    return document;
+                }
+            }
+            return null;
+        }
+
         public EntityDocument(EntityAsset asset, IUndoRedo undo,
             IEnumerable<IEntityDocumentExtension>? extensions = null)
         {
@@ -64,10 +98,16 @@ namespace ZenEditor.Core.Assets
                 throw new ArgumentNullException(nameof(asset));
             }
             _undo = undo ?? throw new ArgumentNullException(nameof(undo));
+            Register(this);
             // id の正本は EntityAsset 自身(ロード時に AssetManager が設定)。セッションはそれを導出する。
             _session = new AssetSession<EntityAsset>(asset);
             _extensions = extensions?.ToArray() ?? Array.Empty<IEntityDocumentExtension>();
 
+            // ⓪ 前回のドキュメントが残した派生個体を取り除く。アセットはキャッシュされ得るので、同じ EntityAsset に対して
+            //    ドキュメントを作り直す(シーンを開き直す)と、木には前回の拡張が実体化した派生個体が残っている。残したまま
+            //    ② へ進むと二重に実体化され、同じ親の下に同じ EntityId の個体が 2 つできる(派生個体の id はドキュメントごとに
+            //    同じ番号から振る)。派生個体は保存対象ではなく拡張が毎回作り直すものなので、ここで捨ててよい。
+            StripDerived(asset.Entities);
             // ① ID seed は**永続ツリーだけ**を見て行う(この時点で派生は存在しない)。拡張が派生を作る前に
             //    allocator を永続 ID の上へ押し上げておかないと、派生 ID が永続 ID と衝突する。
             SeedIdsAndAllocators(asset);
@@ -78,6 +118,27 @@ namespace ZenEditor.Core.Assets
 
             // 保存の直前に拡張へブロブを作らせる(この後の直列化が派生を除外するので、ここが唯一の退避点)。
             _session.PrepareForSaveHook = CaptureExtensions;
+        }
+
+        private static void StripDerived(IList<Entity> entities)
+        {
+            for (int i = entities.Count - 1; i >= 0; i--)
+            {
+                Entity entity = entities[i];
+                if (entity.DerivedFrom != null)
+                {
+                    entities.RemoveAt(i); // 部分木ごと(派生の下にぶら下がる追加個体も、拡張がブロブから作り直す)
+                    continue;
+                }
+                for (int c = entity.Components.Count - 1; c >= 0; c--)
+                {
+                    if (entity.Components[c].DerivedFrom != null)
+                    {
+                        entity.RemoveComponent(entity.Components[c]);
+                    }
+                }
+                StripDerived(entity.Children);
+            }
         }
 
         private void HydrateExtensions()
@@ -92,6 +153,9 @@ namespace ZenEditor.Core.Assets
 
         private void CaptureExtensions()
         {
+            // 採番上限を保存内容へ書く(保存の直前 = 唯一の退避点)。削除済みの番号を再利用しないため。
+            Asset.EntityIdHighWater = Math.Max(Asset.EntityIdHighWater, _nextEntityId);
+            Asset.ComponentIdHighWater = Math.Max(Asset.ComponentIdHighWater, _nextComponentId);
             foreach (IEntityDocumentExtension extension in _extensions)
             {
                 byte[]? data = extension.Capture(this);
@@ -103,9 +167,12 @@ namespace ZenEditor.Core.Assets
             }
         }
 
-        // 既存(永続化未対応の現状/モック)で ID 未割当のものへ採番し、採番カウンタを max+1 へ。
+        // 採番カウンタを「保存された採番上限」と「現存する最大 id」の大きい方へ(= 削除済みの番号を再利用しない)。
+        // 旧データ(上限 0)は現存する id から再開する。ID 未割当のもの(モック等)へはここで採番する。
         private void SeedIdsAndAllocators(EntityAsset world)
         {
+            _nextEntityId = world.EntityIdHighWater;
+            _nextComponentId = world.ComponentIdHighWater;
             foreach (Entity root in world.Entities)
             {
                 ScanMax(root);
@@ -118,13 +185,13 @@ namespace ZenEditor.Core.Assets
 
         private void ScanMax(Entity entity)
         {
-            if (entity.Id.IsValid && !entity.Id.IsRuntimeSpawned)
+            if (entity.Id.IsValid && !entity.Id.IsRuntimeSpawned && !entity.Id.IsDerivedSession)
             {
                 _nextEntityId = Math.Max(_nextEntityId, entity.Id.Value);
             }
             foreach (ComponentInstance c in entity.Components)
             {
-                if (c.Id.IsValid && !c.Id.IsRuntimeSpawned)
+                if (c.Id.IsValid && !c.Id.IsRuntimeSpawned && !c.Id.IsDerivedSession)
                 {
                     _nextComponentId = Math.Max(_nextComponentId, c.Id.Value);
                 }
@@ -159,6 +226,31 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>新しい Editor 採番の ComponentId(世界内一意・単調増加)。</summary>
         public ComponentId AllocateComponentId() => new(++_nextComponentId);
+
+        /// <summary>
+        /// 派生個体(拡張がテンプレートから実体化する、保存されない個体)のセッション id。永続の採番とは別の番号空間で、
+        /// 保存される採番上限に影響しない。セッションを跨いで安定しない(同一性は拡張の側のキーで持つ)。
+        /// </summary>
+        public EntityId AllocateDerivedEntityId() => new(++_nextDerivedEntityId);
+
+        /// <summary><see cref="AllocateDerivedEntityId"/> のコンポーネント版。</summary>
+        public ComponentId AllocateDerivedComponentId() => new(++_nextDerivedComponentId);
+
+        /// <summary>
+        /// 既に使われている永続 id を採番済みとして申告する(拡張のブロブの中にだけ居る個体 = インスタンス側で追加した
+        /// エンティティ / コンポーネント。永続ツリーの走査では見えない)。以後の採番はこれより上になる。
+        /// </summary>
+        public void ReserveIds(ulong maxEntityId, ulong maxComponentId)
+        {
+            if ((maxEntityId & (EntityId.RuntimeRangeStart | EntityId.DerivedRangeStart)) == 0)
+            {
+                _nextEntityId = Math.Max(_nextEntityId, maxEntityId);
+            }
+            if ((maxComponentId & (ComponentId.RuntimeRangeStart | ComponentId.DerivedRangeStart)) == 0)
+            {
+                _nextComponentId = Math.Max(_nextComponentId, maxComponentId);
+            }
+        }
 
         // ===== 唯一の編集入口 =====
 
@@ -262,6 +354,22 @@ namespace ZenEditor.Core.Assets
         /// 変更コマンドを経由しない編集(detail panel の slot 書込み + memento undo)から明示的に呼ぶ。
         /// </summary>
         public void MarkDirty() => _session.MarkDirty();
+
+        /// <summary>
+        /// 変更コマンドを経由しない値編集(詳細パネルのスロット書き込み)が**どの個体に**起きたか。
+        /// <see cref="Changed"/> はコマンド経由の編集しか運ばないので、値の編集を個体単位で追いたい拡張
+        /// (Prefab の上書きの記録など)はこちらも購読する。Undo/Redo による書き戻しでも飛ぶ。
+        /// </summary>
+        public event Action<IReadOnlyList<EntityId>>? ValuesEdited;
+
+        /// <summary>詳細パネル等、スロットへ直接書いた側が呼ぶ(<see cref="MarkDirty"/> と対)。</summary>
+        public void NotifyValuesEdited(IReadOnlyList<EntityId> entities)
+        {
+            if (entities != null && entities.Count != 0)
+            {
+                ValuesEdited?.Invoke(entities);
+            }
+        }
 
         /// <summary>保存後など、未保存状態を解除する。</summary>
         public void ClearDirty() => _session.MarkSaved();

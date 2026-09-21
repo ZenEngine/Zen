@@ -165,7 +165,7 @@ TEST(ComponentFieldAccessTest, RequireComponentAutoAddsTransform)
 	TransformComponent* transform{ fixture.entity->FindComponentByType<TransformComponent>() };
 	ASSERT_NE(transform, nullptr);
 	// 追加順 = 要求 → 依存(観測者が light を同期する時点で sibling Transform が居る契約)。
-	EXPECT_LT(transform->GetComponentHandle().value, light->GetComponentHandle().value);
+	EXPECT_LT(transform->GetComponentHandle().serial, light->GetComponentHandle().serial);
 
 	// 既に持っていれば重複追加しない。
 	auto* probe{ new ReflectionProbeComponent() };

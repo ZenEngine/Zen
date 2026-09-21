@@ -90,16 +90,18 @@ namespace
 		{
 			return std::string{ reinterpret_cast<const char*>(typeName.GetData()), typeName.Len() } == _known;
 		}
-		void OnScriptAttached(EntityHandle, StringView, Span<const std::byte> fields) override
+		void OnScriptAttached(EntityHandle, StringView, Span<const std::byte> fields, ComponentHandle anchor) override
 		{
 			++attached;
 			lastFieldsSize = fields.size();
+			lastAnchor = anchor;
 		}
-		void OnScriptDetached(EntityHandle, StringView) override { ++detachedDirect; }
+		void OnScriptDetached(EntityHandle, StringView, ComponentHandle) override { ++detachedDirect; }
 
 		int attached{ 0 };
 		int detachedDirect{ 0 };
 		size_t lastFieldsSize{ 0 };
+		ComponentHandle lastAnchor{}; // 個体の指定(アンカー)が sink まで届いているか
 
 	private:
 		std::string _known;
@@ -201,4 +203,48 @@ TEST(EntityAssemblyTest, ScriptAttachWithoutSinkKeepsAnchorOnly)
 	EXPECT_NE(entity.FindComponentByType<ScriptComponent>(), nullptr);
 	EXPECT_TRUE(DetachScriptComponent(f.world, id, entity, StringView{ u8"Game.Probe" }));
 	EXPECT_FALSE(DetachScriptComponent(f.world, id, entity, StringView{ u8"Game.Probe" })); // アンカーも sink も無い
+}
+
+TEST(EntityAssemblyTest, ScriptIndividualsAreAnchors_SameTypeCanBeAttachedTwice)
+{
+	// スクリプトの個体 = アンカー(ScriptComponent)。同じ Entity に同じスクリプト型を複数付けられ、値の再送は個体を名指す。
+	Fixture f{ true };
+	const EntityHandle id{ f.world.CreateEntity("e") };
+	Entity& entity{ *f.world.GetEntity(id) };
+	const StringView type{ u8"Game.Probe" };
+	const auto anchorCount = [&entity]()
+	{
+		int count{ 0 };
+		entity.ForEachComponent([&](EntityComponent& component) { count += Cast<ScriptComponent>(&component) != nullptr ? 1 : 0; });
+		return count;
+	};
+
+	// 新しい個体として 2 回(エディタ同期の「初めて見るコンポーネント id」/ cooked の record)。
+	const ScriptComponent* first{ AttachScriptComponent(f.world, id, entity, type, {}, ComponentHandle{}, /*createNew*/ true) };
+	const ScriptComponent* second{ AttachScriptComponent(f.world, id, entity, type, {}, ComponentHandle{}, /*createNew*/ true) };
+	ASSERT_NE(first, nullptr);
+	ASSERT_NE(second, nullptr);
+	EXPECT_NE(first, second);
+	EXPECT_EQ(anchorCount(), 2);
+	EXPECT_EQ(f.sink->lastAnchor, second->GetComponentHandle());
+
+	// 個体を名指した再送 = その個体の更新(アンカーは増えない。sink へも同じアンカーが届く)。
+	EXPECT_EQ(AttachScriptComponent(f.world, id, entity, type, {}, first->GetComponentHandle()), first);
+	EXPECT_EQ(anchorCount(), 2);
+	EXPECT_EQ(f.sink->lastAnchor, first->GetComponentHandle());
+
+	// 個体 id を持たない呼び出し側(互換)= その型の最初の 1 個への upsert。
+	EXPECT_EQ(AttachScriptComponent(f.world, id, entity, type, {}), first);
+	EXPECT_EQ(anchorCount(), 2);
+
+	// アンカーだけ先に作る入口(cooked の spawn が全個体を先に作るために使う)は sink を呼ばない。
+	const int attachedBefore{ f.sink->attached };
+	const ScriptComponent* third{ CreateScriptAnchor(entity, type) };
+	ASSERT_NE(third, nullptr);
+	EXPECT_EQ(anchorCount(), 3);
+	EXPECT_EQ(f.sink->attached, attachedBefore);
+
+	// 個体を指定して外す: 残りはそのまま。
+	EXPECT_TRUE(DetachComponent(entity, second->GetComponentHandle()));
+	EXPECT_EQ(anchorCount(), 2);
 }

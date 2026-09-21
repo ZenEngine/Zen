@@ -105,7 +105,32 @@ namespace ZenEditor.CLI.Handlers
                     && mount.TryResolve(depRecord.Path, out string depReal) && !string.IsNullOrEmpty(depReal)
                         ? Path.GetFullPath(depReal) : null,
             };
-            return AssetCookDriver.Cook(cooker, cookContext, log);
+            // staticKey は cook の**前**に確定する入力だけで決まる(cook 後に取ると、cook 中のソース書き換えを
+            // 「新鮮」と記録してしまう)。
+            string staticKey = StaticKeyFor(cooker, sourcePath);
+            AssetCookResult result = AssetCookDriver.Cook(cooker, cookContext, log);
+            if (result.Success && File.Exists(outputPath))
+            {
+                // 鮮度の真実 = マニフェスト(エディタの cook-on-resolve と同じ形式・同じキー)。これを書かないと
+                // 次の closure 判定もエディタも、この成果物の鮮度を知る手段が無い(古いマニフェストが残ると逆に誤判定する)。
+                try
+                {
+                    CookManifest.Create(staticKey, cookContext.SourceDependencies,
+                        CookManifest.HashFileHex(outputPath), result.Warnings).Save(outputPath + CookManifest.Extension);
+                }
+                catch (IOException e)
+                {
+                    log($"[cook] manifest save failed for {outputPath}: {e.Message}");
+                }
+            }
+            return result;
+        }
+
+        private static string StaticKeyFor(IAssetCooker cooker, string sourcePath)
+        {
+            uint sourceSchemaVersion = AssetFile.TryReadHeader(sourcePath, out AssetFileHeader sourceHeader)
+                ? sourceHeader.SchemaVersion : 0u;
+            return CookManifest.BuildStaticKey(cooker, sourcePath, cooker.CreateDefaultOptions(), sourceSchemaVersion);
         }
 
         /// <summary>
@@ -153,7 +178,10 @@ namespace ZenEditor.CLI.Handlers
                             continue; // source=runtime 兼用の型(mesh 等)は cook 不要。スタンドアロンは source を読む
                         }
                         string outFile = Path.Combine(outDir, import.Id.ToString() + AssetFile.Extension);
-                        if (File.Exists(outFile) && File.GetLastWriteTimeUtc(outFile) >= File.GetLastWriteTimeUtc(sourceReal))
+                        // 鮮度はマニフェスト照合(staticKey = ソース内容+cooker+product レイアウト版、+記録済み依存)。
+                        // ファイル時刻は見ない: コピー/チェックアウトで時刻が揃うと旧形式の cooked が「最新」に化け、
+                        // ランタイムが version 不一致で読めないまま closure が素通りする(2026-09-20 の T_Sine)。
+                        if (CookManifest.IsProductFresh(outFile, StaticKeyFor(depDescriptor.Cooker, sourceReal)))
                         {
                             skipped++;
                             next.Add(outFile); // 既存産物の import も辿る

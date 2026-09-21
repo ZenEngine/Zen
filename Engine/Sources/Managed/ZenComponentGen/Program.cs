@@ -257,16 +257,16 @@ foreach (JsonElement component in components)
         switch (kind)
         {
             case "Bool":
-                sb.AppendLine($"        get {{ Native.GetField(Entity.Id, NativeTypeId, {fieldId}u, out byte v); return v != 0; }}");
-                sb.AppendLine($"        set {{ byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, NativeTypeId, {fieldId}u, in b); }}");
+                sb.AppendLine($"        get {{ Native.GetField(this, {fieldId}u, out byte v); return v != 0; }}");
+                sb.AppendLine($"        set {{ byte b = value ? (byte)1 : (byte)0; Native.SetField(this, {fieldId}u, in b); }}");
                 break;
             case "ResourceRef":
-                sb.AppendLine($"        get {{ Native.GetResourceRef(Entity.Id, NativeTypeId, {fieldId}u, out ResourceRef v); return v; }}");
-                sb.AppendLine($"        set => Native.SetResourceRef(Entity.Id, NativeTypeId, {fieldId}u, in value);");
+                sb.AppendLine($"        get {{ Native.GetResourceRef(this, {fieldId}u, out ResourceRef v); return v; }}");
+                sb.AppendLine($"        set => Native.SetResourceRef(this, {fieldId}u, in value);");
                 break;
             default:
-                sb.AppendLine($"        get {{ Native.GetField(Entity.Id, NativeTypeId, {fieldId}u, out {valueType} v); return v; }}");
-                sb.AppendLine($"        set => Native.SetField(Entity.Id, NativeTypeId, {fieldId}u, in value);");
+                sb.AppendLine($"        get {{ Native.GetField(this, {fieldId}u, out {valueType} v); return v; }}");
+                sb.AppendLine($"        set => Native.SetField(this, {fieldId}u, in value);");
                 break;
         }
         sb.AppendLine("    }");

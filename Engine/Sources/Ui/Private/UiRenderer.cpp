@@ -349,6 +349,7 @@ namespace zen
 	{
 		// MaxFramesInFlight前のフレームのGPU時間を回収する。
 		_profiler->BeginFrame();
+		HarvestCompletedCaptures(); // 前フレームまでに GPU 完了した capture を完成品の棚へ
 	}
 
 	void UiRenderer::DrawWindow(UiWindow* window)
@@ -379,6 +380,8 @@ namespace zen
 	void UiRenderer::EndFrame()
 	{
 		_resourcePool->EndFrame();
+		// このフレームの描画中に GPU 完了したものも拾う(ゲーム側の受け取りは次 tick の PreRender = 待ちを 1 フレーム縮める)。
+		HarvestCompletedCaptures();
 		// 全窓の Execute が済んだ = 描画側のフレーム末。prevTransform 追従と retire 済み GPU 実体の破棄は
 		// 「描画がこのフレームを処理し終えた後」の仕事なので、ゲーム側の PostRender ではなくここが駆動する。
 		if (_renderSystem != nullptr)
@@ -416,33 +419,60 @@ namespace zen
 				return;
 			}
 		}
+		for (const CompletedViewportCapture& capture : _completedCaptures)
+		{
+			if (capture.id == id)
+			{
+				return; // 完成済みで未受け取り(受け取られるまで再要求しない = 旧来の「未回収 capture」と同じ扱い)
+			}
+		}
 		_captureRequests.push_back(id);
 	}
 
 	bool UiRenderer::TryTakeViewportCapture(const ViewportId id, ViewportCaptureResult& out)
 	{
-		for (size_t i = 0; i < _pendingCaptures.size(); ++i)
+		// 完成品の棚から取り出すだけ(Device には触らない。回収は HarvestCompletedCaptures = 描画側)。
+		for (size_t i = 0; i < _completedCaptures.size(); ++i)
+		{
+			if (_completedCaptures[i].id == id)
+			{
+				out = std::move(_completedCaptures[i].result);
+				_completedCaptures.erase(_completedCaptures.begin() + static_cast<ptrdiff_t>(i));
+				return true;
+			}
+		}
+		return false; // 未要求 / GPU 未完了(次フレーム以降に再ポーリング)
+	}
+
+	void UiRenderer::HarvestCompletedCaptures()
+	{
+		for (size_t i = 0; i < _pendingCaptures.size();)
 		{
 			PendingViewportCapture& capture{ _pendingCaptures[i] };
-			if (!(capture.id == id) || !capture.submitted)
+			if (!capture.submitted || !_device->IsSyncPointReached(capture.sync))
 			{
+				++i;
 				continue;
 			}
-			if (!_device->IsSyncPointReached(capture.sync))
-			{
-				return false; // GPU 未完了(次フレーム以降に再ポーリング)
-			}
-			out.width = capture.width;
-			out.height = capture.height;
-			out.rowPitchInBytes = capture.rowPitch;
+			CompletedViewportCapture completed{};
+			completed.id = capture.id;
+			completed.result.width = capture.width;
+			completed.result.height = capture.height;
+			completed.result.rowPitchInBytes = capture.rowPitch;
 			const auto* mapped{ static_cast<const std::byte*>(_device->GetMappedAddress(capture.readback)) };
 			const size_t bytes{ static_cast<size_t>(capture.rowPitch) * capture.height };
-			out.pixels.assign(mapped, mapped + bytes);
+			completed.result.pixels.assign(mapped, mapped + bytes);
 			_device->DestroyBuffer(capture.readback);
+			_completedCaptures.push_back(std::move(completed));
 			_pendingCaptures.erase(_pendingCaptures.begin() + static_cast<ptrdiff_t>(i));
-			return true;
 		}
-		return false;
+		// 受け取り手が消えた完成品(要求後に viewport ごと破棄された等)を溜め込まない。古い順に捨てる。
+		constexpr size_t kMaxCompletedCaptures{ 8 };
+		if (_completedCaptures.size() > kMaxCompletedCaptures)
+		{
+			_completedCaptures.erase(_completedCaptures.begin(),
+				_completedCaptures.end() - static_cast<ptrdiff_t>(kMaxCompletedCaptures));
+		}
 	}
 
 	// backbuffer(Present 状態・合成 + UI 済み)を同期コピーで CPU へ読み戻し、即 PNG へ書き出す。

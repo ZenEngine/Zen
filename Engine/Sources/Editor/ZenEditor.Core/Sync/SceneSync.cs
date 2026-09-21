@@ -53,15 +53,20 @@ namespace ZenEditor.Core.Sync
     /// エンティティへコンポーネントを付ける(Spawn 後/追加時)。<paramref name="Fields"/> は
     /// <c>StructValueTaggedCodec</c> が書いた ZTFS v2 の完全 document(フィールド名がランタイム reflection との契約)。
     /// ランタイムは型名 → TypeInfo → 生成 → reflection でフィールドを適用する。
+    /// <paramref name="ComponentId"/> = セッションのコンポーネント id(オブジェクト参照の解決キー。ランタイムは
+    /// これを実行時ハンドルへ対応付ける。0 = 参照されない)。
     /// </summary>
-    public sealed record AttachComponentMsg(ChangeStamp Stamp, EntityId Id, string ComponentTypeName, byte[] Fields) : SceneSyncMessage(Stamp);
+    public sealed record AttachComponentMsg(
+        ChangeStamp Stamp, EntityId Id, string ComponentTypeName, byte[] Fields, ulong ComponentId = 0) : SceneSyncMessage(Stamp);
 
     /// <summary>
     /// エンティティからコンポーネントを取り除く(detail panel の Remove Component 等)。ランタイムは
     /// 型名 → TypeInfo で実型一致の既存コンポーネントを探して破棄する(次フレームの走査で mesh/light も消える)。
     /// 1 エンティティに同型は 1 つ想定なので型名で一意に特定できる。
     /// </summary>
-    public sealed record DetachComponentMsg(ChangeStamp Stamp, EntityId Id, string ComponentTypeName) : SceneSyncMessage(Stamp);
+    /// <summary><paramref name="ComponentId"/> = 外す個体(セッションのコンポーネント id)。同じ Entity に同型が複数あっても取り違えない。</summary>
+    public sealed record DetachComponentMsg(
+        ChangeStamp Stamp, EntityId Id, string ComponentTypeName, ulong ComponentId = 0) : SceneSyncMessage(Stamp);
 
     /// <summary>
     /// エンティティ完成(Spawn + 全 AttachComponent の後)。ランタイムは World::NotifyEntityReady を発火し、

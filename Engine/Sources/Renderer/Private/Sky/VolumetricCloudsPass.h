@@ -52,7 +52,7 @@ namespace zen
 		VolumetricCloudsPass(const VolumetricCloudsPass&) = delete;
 		VolumetricCloudsPass& operator=(const VolumetricCloudsPass&) = delete;
 
-		[[nodiscard]] VolumetricCloudsSettings& Settings() noexcept { return _settings; }
+		/** シーンから適用済みの設定(書き手は ApplySceneParams だけ。外からは読み取りのみ)。 */
 		[[nodiscard]] const VolumetricCloudsSettings& Settings() const noexcept { return _settings; }
 
 		[[nodiscard]] const CloudWeatherState& WeatherState() const noexcept { return _weather; }

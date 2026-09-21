@@ -14,7 +14,17 @@ namespace ZenEditor.Core.Assets
         /// <summary>Runtime 発生 ID のレンジ開始(最上位ビット)。Editor 採番はこれ未満。</summary>
         public const ulong RuntimeRangeStart = 1UL << 63;
 
+        /// <summary>
+        /// 派生個体(Prefab の中身など、保存されずセッションごとに作り直されるもの)のセッション id のレンジ開始。
+        /// 永続の採番(保存される id)はこれ未満。番号空間を分けるのは、保存される**採番上限**を、保存されない
+        /// 派生個体の採番が押し上げないようにするため(<c>Docs/Design/EntityReference.md</c> P1 / U4)。
+        /// </summary>
+        public const ulong DerivedRangeStart = 1UL << 61;
+
         public bool IsValid => Value != 0;
+
+        /// <summary>派生個体のセッション id か(保存されない。セッションを跨いで安定しない)。</summary>
+        public bool IsDerivedSession => !IsRuntimeSpawned && (Value & DerivedRangeStart) != 0;
 
         /// <summary>Runtime が Play 中に発生させた(編集モデルには永続しない)ID か。</summary>
         public bool IsRuntimeSpawned => (Value & RuntimeRangeStart) != 0;

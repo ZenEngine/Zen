@@ -155,7 +155,7 @@ namespace zen
 		* gameWorld へ解決し(active world 切替)、editor world は編集状態のまま凍結される。play mode も有効化。
 		* remap は CloneWorld の戻り値(src=editor / dst=game)。
 		*/
-		void EnterPlay(World& gameWorld, Span<const EntityHandleRemap> remap);
+		void EnterPlay(World& gameWorld, Span<const EntityHandleRemap> remap, Span<const ComponentHandleRemap> components = {});
 
 		/**
 		* 二世界 PIE(item 2): 編集モードへ戻る。gameWorld 側のインスタンスを破棄し、editor world の

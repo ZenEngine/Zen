@@ -9,7 +9,7 @@ namespace zen
 	* Transform コンポーネント(ローカル transform を持つ。<b>コンポーネント階層は持たない</b>)。
 	* transform の親子は Entity(GameObject)階層で表す(Unity 流)。1 エンティティ内のコンポーネントはフラット。
 	*/
-	ZNCLASS()
+	ZNCLASS(DisallowMultiple) // Entity の位置は 1 つ(2 個あるとどちらが階層合成の対象か決まらない)
 	class ZNENGINE_API TransformComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

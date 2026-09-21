@@ -23,6 +23,21 @@ namespace ZenEditor.Core.Assets
         /// <summary>表示名(アウトライナーのルート行に出す)。</summary>
         [ZnProperty] public string Name { get; set; } = string.Empty;
 
+        /// <summary>
+        /// これまでに採番した永続 <see cref="EntityId"/> の最大値(**採番上限**)。削除した個体の番号を別の個体へ
+        /// 割り当てないために保存する — 現存する最大 id から採番を再開すると、末尾の個体を消して保存・再読み込みした後、
+        /// 次に作った個体が同じ番号になり、残っていた参照(オブジェクト参照 / Prefab の上書きの宛先)が別物を黙って指す。
+        /// 0 = 旧データ(現存する id から再開する)。書き込むのは <see cref="EntityDocument"/>(保存の直前)。
+        /// </summary>
+        [ZnProperty]
+        [System.ComponentModel.Browsable(false)]
+        public ulong EntityIdHighWater { get; set; }
+
+        /// <summary><see cref="EntityIdHighWater"/> のコンポーネント id 版。</summary>
+        [ZnProperty]
+        [System.ComponentModel.Browsable(false)]
+        public ulong ComponentIdHighWater { get; set; }
+
         /// <summary>直下のエンティティ(実体モデル)。get-only=直列化対象外(直列化は <see cref="Persisted"/>)。</summary>
         public List<Entity> Entities { get; } = new();
 

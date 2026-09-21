@@ -68,6 +68,21 @@ namespace zen
 			return found;
 		}
 
+		/** 個体(serial)で引く。その Entity に付いていて、かつ要求された型として読める(多相一致)ときだけ返す。 */
+		[[nodiscard]] EntityComponent* FindComponentBySerial(Entity& entity, const uint64_t serial, const TypeInfo* type)
+		{
+			EntityComponent* found{ nullptr };
+			entity.ForEachComponent([&](EntityComponent& component)
+				{
+					if (found == nullptr && component.GetComponentHandle().serial == serial
+						&& (type == nullptr || component.GetTypeInfo().IsChildOf(*type)))
+					{
+						found = &component;
+					}
+				});
+			return found;
+		}
+
 		struct ResolvedField final
 		{
 			EntityComponent* component{ nullptr };
@@ -81,7 +96,7 @@ namespace zen
 
 		/** entity → 型 → コンポーネント → フィールドの解決(単一継承前提でオフセット直用)。 */
 		[[nodiscard]] ResolvedField ResolveField(
-			World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId)
+			World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t componentSerial)
 		{
 			Entity* entity{ world.GetEntity(entityId) };
 			if (entity == nullptr)
@@ -93,7 +108,10 @@ namespace zen
 			{
 				return {};
 			}
-			EntityComponent* component{ FindComponentPolymorphic(*entity, *type) };
+			// serial 指定 = その個体(同型が複数あっても取り違えない)。0 = その型の最初の 1 個。
+			EntityComponent* component{ componentSerial != 0
+				? FindComponentBySerial(*entity, componentSerial, type)
+				: FindComponentPolymorphic(*entity, *type) };
 			if (component == nullptr)
 			{
 				return {};
@@ -108,9 +126,9 @@ namespace zen
 	}
 
 	ResolvedComponentField ResolveComponentField(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t componentSerial)
 	{
-		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId, componentSerial) };
 		if (resolved.component == nullptr)
 		{
 			return {};
@@ -139,7 +157,31 @@ namespace zen
 		return FindComponentPolymorphic(*entity, *type) != nullptr;
 	}
 
-	uint32_t GetComponentTypeIds(World& world, EntityHandle entityId, uint32_t* outTypeIds, uint32_t capacity)
+	uint64_t FindComponentSerialByTypeId(World& world, EntityHandle entityId, uint32_t componentTypeId)
+	{
+		Entity* entity{ world.GetEntity(entityId) };
+		const TypeInfo* type{ entity != nullptr ? TypeRegistry::Get().FindByTypeId(componentTypeId) : nullptr };
+		if (type == nullptr || !type->IsChildOf(EntityComponent::StaticTypeInfo()))
+		{
+			return 0;
+		}
+		const EntityComponent* component{ FindComponentPolymorphic(*entity, *type) };
+		return component != nullptr ? component->GetComponentHandle().serial : 0;
+	}
+
+	uint32_t GetComponentTypeIdBySerial(World& world, EntityHandle entityId, uint64_t componentSerial)
+	{
+		Entity* entity{ world.GetEntity(entityId) };
+		if (entity == nullptr || componentSerial == 0)
+		{
+			return 0;
+		}
+		const EntityComponent* component{ FindComponentBySerial(*entity, componentSerial, nullptr) };
+		return component != nullptr ? component->GetTypeInfo().GetTypeId() : 0;
+	}
+
+	uint32_t GetComponentTypeIds(
+		World& world, EntityHandle entityId, uint32_t* outTypeIds, uint32_t capacity, uint64_t* outSerials)
 	{
 		Entity* entity{ world.GetEntity(entityId) };
 		if (entity == nullptr)
@@ -153,15 +195,20 @@ namespace zen
 				{
 					outTypeIds[count] = component.GetTypeInfo().GetTypeId();
 				}
+				if (outSerials != nullptr && count < capacity)
+				{
+					outSerials[count] = component.GetComponentHandle().serial;
+				}
 				++count;
 			});
 		return count;
 	}
 
 	bool ReadComponentField(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize,
+		uint64_t componentSerial)
 	{
-		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId, componentSerial) };
 		if (resolved.component == nullptr || outValue == nullptr)
 		{
 			return false;
@@ -176,9 +223,10 @@ namespace zen
 	}
 
 	bool WriteComponentField(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize,
+		uint64_t componentSerial)
 	{
-		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId, componentSerial) };
 		if (resolved.component == nullptr || value == nullptr)
 		{
 			return false;
@@ -203,9 +251,10 @@ namespace zen
 	}
 
 	bool ReadComponentAssetRef(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outResourceId)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outResourceId,
+		uint64_t componentSerial)
 	{
-		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId, componentSerial) };
 		if (resolved.component == nullptr || resolved.field->type.kind != ReflectedKind::ResourceRef)
 		{
 			return false;
@@ -216,9 +265,10 @@ namespace zen
 	}
 
 	bool WriteComponentAssetRef(
-		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId)
+		World& world, EntityHandle entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId,
+		uint64_t componentSerial)
 	{
-		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId, componentSerial) };
 		if (resolved.component == nullptr || resolved.field->type.kind != ReflectedKind::ResourceRef
 			|| resolved.field->type.resourceAssignFn == nullptr)
 		{

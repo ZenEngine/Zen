@@ -1,4 +1,5 @@
 #include <ZnRenderer/RenderTerrainSystem.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRhi/Rhi.h>
 #include <utility>
 #include <vector>
@@ -34,6 +35,7 @@ namespace zen
 			return nullptr;
 		}
 		const TerrainRenderResource* result{ resource.get() };
+		RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderTerrainSystem::Resolve(create)"); // GPU generation + upload enqueue
 		_terrains.emplace(key, std::move(resource));
 		return result;
 	}

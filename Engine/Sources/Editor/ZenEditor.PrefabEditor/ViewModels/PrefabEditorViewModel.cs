@@ -44,8 +44,10 @@ namespace ZenEditor.PrefabEditor.ViewModels
             IAssetManager? assets = null,
             IClipboardService? clipboard = null,
             ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
-            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null)
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null,
+            Prefab.PrefabInstanceService? instances = null)
         {
+            _instances = instances;
             _asset = asset;
             _entities = entities;
             _assets = assets;
@@ -61,6 +63,10 @@ namespace ZenEditor.PrefabEditor.ViewModels
             Document = new EntityDocument(asset, undo);
             Document.Changed += _ => RebuildTree();
             Document.DirtyChanged += OnDocumentDirtyChanged; // シェルフの Save 活性/● 表示
+            // 配置済みインスタンスへのライブ反映。起点は履歴の Completed = **確定**の単位(単発の Set・ジェスチャの
+            // 確定・構造変更・Undo/Redo・取り消し)で、ドラッグ途中の値では発火しない。詳細パネルの ValueChanged は
+            // スクラブ中も毎回飛ぶので使わない(インスタンス数 × 再マージが毎フレーム走る)。
+            Undo.Completed += OnEditCompleted;
 
             RebuildTree();
             Selected = Nodes.FirstOrDefault();
@@ -137,9 +143,20 @@ namespace ZenEditor.PrefabEditor.ViewModels
             _details?.Dispose();
             _details = null;
             Document.DirtyChanged -= OnDocumentDirtyChanged;
+            Undo.Completed -= OnEditCompleted;
             if (EditorUI.Menus is { } menuService)
             {
                 menuService.Changed -= _rebuildMenuBar;
+            }
+        }
+
+        private readonly Prefab.PrefabInstanceService? _instances;
+
+        private void OnEditCompleted(UndoCompletedEventArgs e)
+        {
+            if (e.AffectsContent)
+            {
+                _instances?.NotifyTemplateEdited(_asset, Registry);
             }
         }
 

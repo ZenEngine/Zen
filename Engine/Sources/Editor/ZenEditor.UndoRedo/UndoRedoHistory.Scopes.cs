@@ -32,9 +32,24 @@ public sealed partial class UndoRedoHistory
         return frame;
     }
 
+    // Closes requested while the history is publishing, executing or replaying. A scope owner cannot
+    // choose when its UI is torn down: an observer that rebuilds a panel makes the focused editor end
+    // its gesture inside the notification. Rejecting that close would leave the frame open forever,
+    // and an open frame silently disables Undo/Redo and swallows every later edit into itself.
+    private readonly List<(Frame Frame, bool Commit)> _deferredCloses = [];
+    private bool _drainingCloses;
+
     private void Close(Frame frame, bool commit)
     {
         if (frame.Closed) return;
+        if (_notifying || _executing || IsRestoring)
+        {
+            if (Environment.CurrentManagedThreadId != _threadId)
+                throw new InvalidOperationException("History must be accessed on its owning editing thread.");
+            if (!_deferredCloses.Any(pending => ReferenceEquals(pending.Frame, frame)))
+                _deferredCloses.Add((frame, commit));
+            return;
+        }
         EnsureMutable();
         if (_frames.Count == 0 || !ReferenceEquals(_frames[^1], frame))
             throw new InvalidOperationException("Editing scopes must close in reverse order.");

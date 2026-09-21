@@ -677,18 +677,19 @@ namespace zen
 		// EditorWorld と同じ標準セット(sink は挟まない=scripts は下の interop 移送が担う)。
 		// dev の既定マテリアルは EditorWorld PreInit が global ResourceManager(固定 Guid)へ作成済み
 		// なので GameWorld で再作成しない(同一 Guid 二重 AddProcedural を避ける)。
+		std::vector<ComponentHandleRemap> componentRemap{}; // コンポーネント個体の対応(スクリプトの個体 / 値の中のコンポーネント参照の写像)
 		const std::vector<EntityHandleRemap> remap{ PopulatePlayWorld(gameWorld, _worldContext.Editor(),
 			[this](World& world)
 			{
 				RegisterWorldSubsystems(world);
 				InitializeWorldSubsystems(world);
-			}) };
+			}, &componentRemap) };
 		gameWorld.Subsystems().BeginPlay();
 		// スクリプト(item 2): editor world のインスタンスを複製の game world へ移送する(remap で写像)。
 		// subsystems 起動後に呼ぶ=移送インスタンスの OnAttach が transform 等を正しく読める。
 		if (_scriptHost)
 		{
-			_scriptHost->EnterPlay(gameWorld, remap);
+			_scriptHost->EnterPlay(gameWorld, remap, componentRemap);
 		}
 		// メインビューポートの所有者を実行側 client へ交代する(視点=GameWorld のアクティブ CameraComponent、
 		// 入力=全消費。編集側 client は配送対象から外れ、ピック/削除/自由カメラ/パッドが実行中に動かない)。
@@ -1167,16 +1168,17 @@ namespace zen
 		_frameLimiter.SetRate(maxFps > 0 ? static_cast<uint32_t>(maxFps) : 0u);
 		_frameLimiter.Start();
 
+		// 描画フレームを開く(Device のフレーム進行・アップロードページ回収・ピック結果の回収は RenderSystem が所有。
+		// ここは Device を直接進めない)。閉じるのは描画側(UiRenderer::EndFrame → RenderSystem::EndRenderFrame)。
+		// 位置が tick の先頭なのは暫定(RenderSystem::BeginRenderFrame のコメント参照)。
 		g_framePhaseTimer.Begin(FramePhase::BeginFrame);
 		if (_renderSystem)
 		{
-			_renderSystem->GetDevice().BeginFrame();
+			_renderSystem->BeginRenderFrame();
 		}
-
-		if (_renderSystem)
-		{
-			_renderSystem->GetUploads().RetireCompleted(); // フェンス完了済みアップロードページの回収
-		}
+		// 描画フレーム番号(view.FrameIndex / 履歴パリティ / readback リング / binder の BeginFrame が使う系列)。
+		// sim フレーム番号(_frameCount = tick 数)とは別系列: 描画を発行しなかった tick では進まない。
+		const uint64_t renderFrameIndex{ _renderSystem ? _renderSystem->RenderFrameIndex() : _frameCount };
 
 		// デバッグ切替(task.SingleThreaded)をフレーム境界で TaskSystem へ反映する。
 		if (_taskSystem)
@@ -1298,7 +1300,7 @@ namespace zen
 		}
 		for (ViewportContext& context : _viewports)
 		{
-			context.SetFrameCount(_frameCount);
+			context.SetFrameCount(renderFrameIndex);
 			context.SetTimeSeconds(_timeSeconds);
 			context.Settings().applyShowFlags =
 				!(playScene != nullptr && context.Scene() == playScene);
@@ -1393,11 +1395,23 @@ namespace zen
 				width = context->GetViewport().Width() / 2;
 				height = context->GetViewport().Height() / 2;
 			}
-			// ピックはメインビューポート専属パイプラインへ(初回描画前なら未生成 = スキップ)。
-			if (RenderPipeline* pipeline{ _renderSystem->FindViewportPipeline(static_cast<uint64_t>(_mainViewportId)) })
+			// 要求は RenderSystem の受け渡し口へ(描画側がメインビューポートを描く直前に引き取る)。
+			_renderSystem->RequestPick(static_cast<uint64_t>(_mainViewportId), width, height);
+			ZEN_LOG(LogEngineLoop, Info, u8"[PickDiag] フレーム {Frame} で中央へピック要求", _frameCount);
+		}
+		// 診断の結果受け取り(要求の往復 = 受け渡し口 → 描画 → readback → 受け渡し口 を 1 本で確認できる)。
+		if (_pickFrame != 0 && _frameCount > _pickFrame && _renderSystem)
+		{
+			uint32_t pickingId{ 0 };
+			if (_renderSystem->TryTakePickResult(static_cast<uint64_t>(_mainViewportId), pickingId))
 			{
-				pipeline->RequestPick(width, height);
-				ZEN_LOG(LogEngineLoop, Info, u8"[PickDiag] フレーム {Frame} で中央へピック要求", _frameCount);
+				uint64_t entityRaw{ 0 };
+				if (WorldRenderAttachment* render{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
+				{
+					entityRaw = render->Binding().ResolvePickingId(pickingId);
+				}
+				ZEN_LOG(LogEngineLoop, Info, u8"[PickDiag] フレーム {Frame} で結果 pickingId={Id} entity={Entity}",
+					_frameCount, pickingId, entityRaw);
 			}
 		}
 
@@ -1453,7 +1467,7 @@ namespace zen
 					lodView.valid = true;
 				}
 			}
-			render->Binding().UpdateSkinnedFrames(_frameCount,
+			render->Binding().UpdateSkinnedFrames(renderFrameIndex,
 				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView);
 		}
 
@@ -1605,9 +1619,11 @@ namespace zen
 			_resourceManager->CollectGarbage();
 		}
 
-		if (_renderSystem)
+		// 描画フレームは通常、描画側(UiRenderer::EndFrame)が閉じている。描画を 1 度も発行しなかった tick
+		// (終了要求で UiApplication::Tick が早期 return した等)だけ、開きっぱなしにしないようここで閉じる。
+		if (_renderSystem && _renderSystem->IsInRenderFrame())
 		{
-			_renderSystem->GetDevice().EndFrame();
+			_renderSystem->EndRenderFrame();
 		}
 		g_framePhaseTimer.EndFrame(GCVarStatsFramePhases.Get());
 		ReportOutOfWindowSceneWrites(_frameCount);

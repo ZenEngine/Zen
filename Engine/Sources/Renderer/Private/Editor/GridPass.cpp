@@ -47,7 +47,7 @@ namespace zen
 	}
 
 	RGTextureHandle GridPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-		RGTextureHandle sceneDepth, RenderView& view)
+		RGTextureHandle sceneDepth, RenderView& view, const GridSettings& settings)
 	{
 		// 正射影ビュー判定: viewToClip の w 行が -z 結合しない(列優先 m[11] == 0)= 正射影。
 		// シェーダはこのとき per-pixel 原点+平行レイでグリッドを復元する(Top ビュー等)。
@@ -67,7 +67,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstantsUnjittered(), settings = _settings,
+			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstantsUnjittered(), settings,
 				orthographic](
 				const RenderGraphRegistry& registry, const GridPassData& passData, rhi::CommandContext& commandContext)
 			{

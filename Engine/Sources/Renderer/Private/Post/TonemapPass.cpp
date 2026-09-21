@@ -65,12 +65,6 @@ namespace zen
 	}
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		uint32_t width, uint32_t height, RGBufferHandle autoExposureState)
-	{
-		return AddPass(graph, sceneColorHdr, width, height, autoExposureState, _settings);
-	}
-
-	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const TonemapSettings& settings)
 	{
 		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。

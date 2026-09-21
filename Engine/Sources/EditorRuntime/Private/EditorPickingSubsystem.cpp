@@ -55,7 +55,7 @@ namespace zen
 		_link = nullptr;
 	}
 
-	void EditorPickingSubsystem::BridgePicking(const TickInfo& info)
+	void EditorPickingSubsystem::BridgePicking(const TickInfo& /*info*/)
 	{
 		// 全ペインの client を対象にする(4 分割時はどのペインの要求も同じブリッジで拾う。
 		// 単面時は従来どおりメイン client 1 個のループ)。
@@ -133,18 +133,18 @@ namespace zen
 			uint32_t pickX{ 0 };
 			uint32_t pickY{ 0 };
 			uint8_t pickModifiers{ 0 };
-			// パイプラインは担当ビューポート専属(ViewportId で引く。初回描画前は未生成 = 何もしない)。
-			RenderPipeline* const pipeline{
-				_renderSystem.FindViewportPipeline(static_cast<uint64_t>(client.Viewport())) };
-			if (client.TryConsumePendingPick(pickX, pickY, pickModifiers) && pipeline != nullptr)
+			// 要求と結果は RenderSystem の受け渡し口を通す(描画側の所有物である RenderPipeline を直接呼ばない)。
+			// 要求は次にその viewport を描く時に描画側が引き取り、結果は描画フレームの先頭で回収されてここへ届く。
+			const uint64_t pickViewport{ static_cast<uint64_t>(client.Viewport()) };
+			if (client.TryConsumePendingPick(pickX, pickY, pickModifiers))
 			{
 				_pendingPickModifiers = pickModifiers; // 結果送信時に添える(同時 in-flight は直近優先で十分)
-				pipeline->RequestPick(pickX, pickY);
+				_renderSystem.RequestPick(pickViewport, pickX, pickY);
 				ZEN_LOG(LogEditorPicking, Info, u8"[Pick] 要求 ({X}, {Y}) mods={Mods}", pickX, pickY, pickModifiers);
 			}
 
 			uint32_t pickingId{ 0 };
-			if (pipeline != nullptr && pipeline->TryConsumePick(info.frameNumber, pickingId))
+			if (_renderSystem.TryTakePickResult(pickViewport, pickingId))
 			{
 				// pickingId → native EntityHandle → エディタ採番 id へ越境変換して返す
 				// (エディタは自分の id 空間でしか Entity を引けない)。0 = 何もない場所(エディタ側で選択解除)。

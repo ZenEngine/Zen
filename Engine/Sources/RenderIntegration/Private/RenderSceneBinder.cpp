@@ -220,7 +220,7 @@ namespace zen
 		// 対象 component の binding だけを解放する(非追跡 component は no-op)。_entities 索引に残る
 		// ComponentHandle は冪等な ReleaseComponent と次の SyncEntity の diff が吸収する。
 		RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::OnComponentRemoving");
-		ReleaseComponent(component.GetComponentHandle().value);
+		ReleaseComponent(component.GetComponentHandle().serial);
 	}
 
 	void RenderSceneBinder::ApplyPendingAssetEvents()
@@ -338,7 +338,7 @@ namespace zen
 		{
 			if (SyncComponent(component, state))
 			{
-				_presentScratch.push_back(component.GetComponentHandle().value);
+				_presentScratch.push_back(component.GetComponentHandle().serial);
 			}
 		});
 		const auto presentBegin{ [this, presentBase]
@@ -386,7 +386,7 @@ namespace zen
 
 	bool RenderSceneBinder::SyncComponent(EntityComponent& component, const EntityRenderState& state)
 	{
-		const uint64_t componentHandle{ component.GetComponentHandle().value };
+		const uint64_t componentHandle{ component.GetComponentHandle().serial };
 		IComponentRenderBinder* binder{ FindBinder(component.GetTypeInfo()) };
 		bool tracked{ false };
 		if (binder != nullptr)

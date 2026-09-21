@@ -59,6 +59,20 @@ namespace zen
 		{
 			return;
 		}
+		CountOutOfWindow(site);
+	}
+
+	void RenderSceneWriteGate::NoteSharedServiceUse(const char8_t* site) noexcept
+	{
+		if (IsFrozen() || g_syncWindowDepth > 0)
+		{
+			return; // 描画側の利用 / 同期点でのゲーム側の利用 = どちらも契約どおり
+		}
+		CountOutOfWindow(site);
+	}
+
+	void RenderSceneWriteGate::CountOutOfWindow(const char8_t* site) noexcept
+	{
 		for (size_t i{ 0 }; i < g_siteCount; ++i)
 		{
 			if (g_sites[i].site == site)

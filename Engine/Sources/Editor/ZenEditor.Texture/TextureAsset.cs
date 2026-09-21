@@ -42,6 +42,8 @@ namespace ZenEditor.Core.Assets
         PackedMask,
         HDR,
         Uncompressed,
+        /// <summary>単チャンネル(高さ/AO/Roughness 単体/マスク)。R だけを BC4 で焼く(リニア)。</summary>
+        Grayscale,
     }
 
     /// <summary>
@@ -126,6 +128,7 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         [DisplayName("Compression Quality")]
         [Category("Compression")]
+        [Description("BC7 の符号化強度。1 = 既定の品質、下げるほど cook が速くなり画質が落ちる。BC7 以外の形式には効かない。")]
         [Min(0)]
         [Max(1)]
         public partial double CompressionQuality { get; set; }
@@ -134,7 +137,7 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         [DisplayName("Max Texture Size")]
         [Category("Texture")]
-        [Description("0 で無制限。2 のべき乗を推奨。")]
+        [Description("0 で無制限。長辺がこの値以下になるまで半分に縮めてから焼く。2 のべき乗を推奨。")]
         [Min(0)]
         [Max(8192)]
         public partial int MaxTextureSize { get; set; }

@@ -50,15 +50,13 @@ namespace zen
 		SSAOPass(const SSAOPass&) = delete;
 		SSAOPass& operator=(const SSAOPass&) = delete;
 
-		[[nodiscard]] SsaoSettings& Settings() noexcept { return _settings; }
-		[[nodiscard]] const SsaoSettings& Settings() const noexcept { return _settings; }
-
 		/**
 		* SSAO のパス群を graph へ積み、最終 AO term(R8_Uint)のハンドルを返す。
 		* `view` は寸法と view/projection 行列が設定済みであること。
+		* 設定は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う値を並列に積める)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const RenderView& view,
-			RGTextureHandle sceneDepth, RGTextureHandle gbufferNormal);
+			RGTextureHandle sceneDepth, RGTextureHandle gbufferNormal, const SsaoSettings& settings);
 
 	private:
 		rhi::Device& _device;
@@ -66,6 +64,5 @@ namespace zen
 		rhi::PipelineHandle _mainPipelines[4]{}; // インデックス = qualityLevel
 		rhi::PipelineHandle _denoisePipeline{};
 		rhi::PipelineHandle _denoiseLastPipeline{};
-		SsaoSettings _settings{};
 	};
 }

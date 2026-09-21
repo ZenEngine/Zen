@@ -43,7 +43,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				StaticMeshComponent& component{ *Cast<StaticMeshComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 				bool unresolved{ false };
@@ -120,7 +120,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentHandle.value) };
+				const auto it{ _bindings.find(componentHandle.serial) };
 				if (it == _bindings.end())
 				{
 					return;
@@ -158,7 +158,7 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.value) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
 					_meshFeature.SetSelected(it->second.mesh, selected);
 				}

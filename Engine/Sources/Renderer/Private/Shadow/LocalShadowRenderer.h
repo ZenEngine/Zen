@@ -55,7 +55,8 @@ namespace zen
 		LocalShadowRenderer(const LocalShadowRenderer&) = delete;
 		LocalShadowRenderer& operator=(const LocalShadowRenderer&) = delete;
 
-		[[nodiscard]] LocalShadowSettings& Settings() noexcept { return _settings; }
+		/** 構成値(解像度・バイアスは PSO / シャドウマップと結びつくので生成後は変えない。外からは読み取りのみ)。 */
+		[[nodiscard]] const LocalShadowSettings& Settings() const noexcept { return _settings; }
 
 		/**
 		* meshlet != nullptr でメッシュレット GPU 駆動の追記描画(透視 LOD カリング → 同一パス内 dispatch)。

@@ -61,6 +61,44 @@ public sealed class NotificationAndFailureTests
     }
 
     [Fact]
+    public void ScopeClosedFromNotificationIsDeferredInsteadOfLeakingAndDisablingUndo()
+    {
+        // A panel rebuilt by an observer tears down the focused editor, which ends its gesture
+        // inside the notification. The frame must still close, or Undo stays dead for the session.
+        var history = new UndoRedoHistory();
+        int value = 0;
+        IUndoTransaction? gesture = history.BeginTransaction("gesture", coalesce: true);
+        history.Changed += () =>
+        {
+            gesture?.Commit();
+            gesture = null;
+        };
+        history.Completed += _ =>
+        {
+            gesture?.Commit();
+            gesture = null;
+        };
+
+        history.Execute(new NotifyingChange("delete", () => value = 0, () => value = 1, _ =>
+        {
+            gesture?.Commit();
+            gesture = null;
+        }));
+
+        Assert.Empty(history.ObserverErrors);
+        Assert.True(history.CanUndo);
+        Assert.Single(history.History);
+        history.Undo();
+        Assert.Equal(0, value);
+
+        // Later edits are ordinary entries again rather than being swallowed by a leaked frame.
+        history.Execute(new DelegateUndoChange("next", () => value = 0, () => value = 5));
+        Assert.True(history.CanUndo);
+        history.Undo();
+        Assert.Equal(0, value);
+    }
+
+    [Fact]
     public void ChangeNotificationsRunLiveAndAfterCompleteReplayInReverseOrder()
     {
         var history = new UndoRedoHistory();

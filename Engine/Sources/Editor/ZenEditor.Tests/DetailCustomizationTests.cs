@@ -252,7 +252,7 @@ namespace ZenEditor.Tests
             _ = BuildWith(reg, cls, doc, b => b.HideProperty("BoundsScale"), counting);
 
             Assert.DoesNotContain("BoundsScale", counting.Created);
-            Assert.Contains("bVisible", counting.Created); // 他は作られている
+            Assert.Contains("bCastShadow", counting.Created); // 他は作られている
         }
 
         [Fact]
@@ -279,12 +279,12 @@ namespace ZenEditor.Tests
         public void EditCategory_SortOrderReordersCategories()
         {
             var (reg, cls, doc) = Setup();
-            // 既定順は宣言順(Transform, Rendering, Lighting, Tags)。Tags を先頭へ。
+            // 既定順は宣言順(Transform, Lighting, Rendering, Tags)。Tags を先頭へ。
             var (_, rows) = BuildWith(reg, cls, doc, b => b.EditCategory("Tags", sortOrder: 0));
 
             Assert.Equal("Tags", rows[0].Header);
             // 残りは既定順のまま。
-            Assert.Equal(new[] { "Tags", "Transform", "Rendering", "Lighting" }, rows.Select(r => r.Header));
+            Assert.Equal(new[] { "Tags", "Transform", "Lighting", "Rendering" }, rows.Select(r => r.Header));
         }
 
         [Fact]

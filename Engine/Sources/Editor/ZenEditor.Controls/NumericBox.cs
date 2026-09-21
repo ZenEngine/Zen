@@ -657,6 +657,23 @@ namespace ZenEditor.Controls
             _scrubLastLocalX += (targetX - screen.X) / top.RenderScaling; // 巻いた分は変位として数えない
         }
 
+        /// <summary>
+        /// ツリーから外れる時点で開いているジェスチャを必ず閉じる。編集中の箱がパネルの作り直しで捨てられると、
+        /// フォーカス喪失が来る保証は無く(埋め込みネイティブ窓のクリックは Avalonia のフォーカスを動かさない)、
+        /// EditStarted だけ出して EditEnded が出ない = ホストの Undo スコープが開いたまま残る。
+        /// </summary>
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnDetachedFromVisualTree(e);
+            ExitEdit(commit: true);
+            if (_scrubbing)
+            {
+                _pressed = false;
+                SetScrubbing(false);
+                RaiseEvent(new RoutedEventArgs(EditEndedEvent));
+            }
+        }
+
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
             if (!_pressed)

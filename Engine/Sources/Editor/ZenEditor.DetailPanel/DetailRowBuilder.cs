@@ -35,6 +35,19 @@ namespace ZenEditor.DetailPanel
         /// 複数選択では基準が定まらないので呼ばれない。</para>
         /// </summary>
         public Func<IPropertyTarget, Property, PropertyValue?>? Baseline { get; init; }
+
+        /// <summary>
+        /// 「このプロパティは**上書きとして記録されているか**」の供給元(パスは <see cref="PropertyHandle.Path"/>)。
+        /// 非 null を返す対象では、変更マークは値の比較ではなくこの答えで決まる ── 値を元と同じに戻しても、明示的に
+        /// 戻す(<see cref="Revert"/>)まで上書きは上書きのまま。null = 上書きの概念を持たない対象(従来どおり値比較)。
+        /// </summary>
+        public Func<IPropertyTarget, string, bool?>? IsOverridden { get; init; }
+
+        /// <summary>
+        /// Reset(元の値へ戻す)の実行をホストに包ませる。第 3 引数が「値を基準へ書き戻す」本体で、ホストはその前後で
+        /// 上書きの記録を外す。未設定なら本体だけが走る。
+        /// </summary>
+        public Action<IPropertyTarget, string, Action>? Revert { get; init; }
     }
 
     /// <summary>
@@ -87,9 +100,17 @@ namespace ZenEditor.DetailPanel
                     handle.Changed += onChanged; // 値編集をホストへライブ通知(子 struct の変更も親へ伝播済み)
                 }
                 // 基準値は単一選択のときだけ意味を持つ(複数選択では「元の値」が定まらない)。
-                PropertyValue? baseline = targets.Count == 1 ? ctx.Baseline?.Invoke(targets[0], p) : null;
+                // **その都度引く**(行を組んだ時点の値を抱えない): Prefab のテンプレート値は行が生きている間に変わる
+                // (テンプレート編集の伝播は値の再読込だけで行を作り直さない)。抱えると Reset が古い値へ戻してしまう。
+                Func<PropertyValue?>? baseline = null;
+                if (targets.Count == 1 && ctx.Baseline is { } resolve)
+                {
+                    IPropertyTarget baselineTarget = targets[0];
+                    baseline = () => resolve(baselineTarget, p);
+                }
                 catRow.Children.Add(BuildProperty(
-                    ctx, handle, depth: depth + 1, parentKey: catRow.Key, baseline: baseline));
+                    ctx, handle, depth: depth + 1, parentKey: catRow.Key, baseline: baseline,
+                    target: targets.Count == 1 ? targets[0] : null));
             }
 
             return categories;
@@ -124,11 +145,15 @@ namespace ZenEditor.DetailPanel
                         // ハンドルはレイアウトの共有表から(Freeze 済みなので可視プロパティは必ず在る)。
                         PropertyHandle handle = layout.GetHandle(p.Name)
                             ?? throw new InvalidOperationException($"layout に '{p.Name}' のハンドルがありません。");
-                        PropertyValue? baseline = layout.Targets.Count == 1
-                            ? ctx.Baseline?.Invoke(layout.Targets[0], p)
-                            : null;
+                        Func<PropertyValue?>? baseline = null;
+                        if (layout.Targets.Count == 1 && ctx.Baseline is { } resolve)
+                        {
+                            IPropertyTarget baselineTarget = layout.Targets[0];
+                            baseline = () => resolve(baselineTarget, p);
+                        }
                         catRow.Children.Add(BuildProperty(
-                            ctx, handle, depth: depth + 1, parentKey: catRow.Key, baseline: baseline));
+                            ctx, handle, depth: depth + 1, parentKey: catRow.Key, baseline: baseline,
+                            target: layout.Targets.Count == 1 ? layout.Targets[0] : null));
                     }
                     else if (item.Custom is { } custom)
                     {
@@ -157,7 +182,8 @@ namespace ZenEditor.DetailPanel
         }
 
         private static DetailRow BuildProperty(
-            DetailRowContext ctx, PropertyHandle handle, int depth, string parentKey, PropertyValue? baseline = null)
+            DetailRowContext ctx, PropertyHandle handle, int depth, string parentKey, Func<PropertyValue?>? baseline = null,
+            IPropertyTarget? target = null)
         {
             TypeKind kind = handle.Desc.Type.Kind;
             bool isArray = kind is TypeKind.Array or TypeKind.Set;
@@ -185,22 +211,33 @@ namespace ZenEditor.DetailPanel
             // どのプロパティも「元の値へ戻す」を持てる。元の値と異なるときだけ Reset を見せる。
             // 基準は ①ホストが注入した baseline(Prefab のテンプレート値など)→ ②スキーマ既定(C++ の初期化子)
             // → ③型のゼロ値、の順。②を飛ばすと scale の Reset が (1,1,1) ではなく (0,0,0) になる。
-            PropertyValue origin = baseline
-                ?? handle.Desc.Default?.Clone()
+            PropertyValue fallback = handle.Desc.Default?.Clone()
                 ?? DefaultValues.ForType(ctx.Registry, handle.Desc.Type);
+            PropertyValue Origin() => baseline?.Invoke() ?? fallback;
 
             if (!handle.ReadOnly)
             {
                 // 「いずれかの対象が基準と異なる」で判定する。Get()(先頭対象の代表値)との比較だと、
                 // 複数選択で 2 番目以降だけが変更されているとき変更マーク/Reset が出ない。
-                void Recompute() => row.IsModified = handle.AnyDiffersFrom(origin);
+                // 上書きを明示的に記録するホスト(Prefab インスタンス)では、その記録が真実。無ければ値の比較。
+                void Recompute() => row.IsModified =
+                    (target != null ? ctx.IsOverridden?.Invoke(target, handle.Path) : null)
+                    ?? handle.AnyDiffersFrom(Origin());
                 Recompute();
                 handle.Changed += Recompute;
                 handle.ExternalChanged += Recompute;
 
                 row.ResetAction = () =>
                 {
-                    handle.Set(origin.Clone());
+                    void WriteBack() => handle.Set(Origin().Clone());
+                    if (target != null && ctx.Revert is { } revert)
+                    {
+                        revert(target, handle.Path, WriteBack);
+                    }
+                    else
+                    {
+                        WriteBack();
+                    }
                     ctx.RequestRebuild(null);
                 };
             }
@@ -240,10 +277,12 @@ namespace ZenEditor.DetailPanel
                 {
                     int captured = index++;
                     // 要素の基準は「元の配列の同じ位置」。長さが違えば基準なし(= スキーマ既定へ縮退)。
-                    PropertyValue? elementBaseline = baseline is ArrayValue baseArray && captured < baseArray.Items.Count
-                        ? baseArray.Items[captured]
-                        : null;
-                    DetailRow elementRow = BuildProperty(ctx, child, depth + 1, key, elementBaseline);
+                    Func<PropertyValue?>? elementBaseline = baseline == null
+                        ? null
+                        : () => baseline() is ArrayValue baseArray && captured < baseArray.Items.Count
+                            ? baseArray.Items[captured]
+                            : null;
+                    DetailRow elementRow = BuildProperty(ctx, child, depth + 1, key, elementBaseline, target);
                     elementRow.IsArrayElement = true;
                     elementRow.ElementIndex = captured;
                     elementRow.ArrayKey = key;
@@ -270,8 +309,11 @@ namespace ZenEditor.DetailPanel
                 foreach (PropertyHandle child in handle.Children())
                 {
                     // struct の子の基準は「元の struct の同名フィールド」。
-                    PropertyValue? childBaseline = (baseline as StructValue)?.Field(child.Desc.Name);
-                    row.Children.Add(BuildProperty(ctx, child, depth + 1, key, childBaseline));
+                    string childName = child.Desc.Name;
+                    Func<PropertyValue?>? childBaseline = baseline == null
+                        ? null
+                        : () => (baseline() as StructValue)?.Field(childName);
+                    row.Children.Add(BuildProperty(ctx, child, depth + 1, key, childBaseline, target));
                 }
             }
 

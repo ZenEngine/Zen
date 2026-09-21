@@ -43,6 +43,7 @@ namespace ZenEditor.PrefabEditor.Integration
         private readonly IMenuService _menus;
         private readonly Core.Services.ISceneService _scene;
         private readonly Prefab.PrefabLevelExtension _prefabs;
+        private readonly Prefab.PrefabInstanceService _instances; // 確定時のインスタンスへのライブ反映
         private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview; // プレビュー基盤(未登録=枠は空)
         private readonly Core.Services.ILogService? _log; // 埋め込みが外れた理由の可視化(無言スキップ防止)
         private readonly ZenEditor.RuntimePreview.IPreviewCommands? _previewCommands; // ビューポートツールバー(ViewMode)の送信先
@@ -57,6 +58,7 @@ namespace ZenEditor.PrefabEditor.Integration
             IMenuService menus,
             Core.Services.ISceneService scene,
             Prefab.PrefabLevelExtension prefabs,
+            Prefab.PrefabInstanceService instances,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
             Core.Services.ILogService? log = null,
             ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null)
@@ -71,6 +73,7 @@ namespace ZenEditor.PrefabEditor.Integration
             _menus = menus;
             _scene = scene;
             _prefabs = prefabs;
+            _instances = instances;
             // 詳細パネルの編集子レジストリ(アセット参照ピッカー込み = mesh/material 参照を Guid 生文字列で
             // 出さない)と customization レジストリ。DetailPanelModule 登録の DI singleton を注入で受け取る
             // (必須)— ここで new するとサービス欠け(Show in Content Browser が静かに消える等)の温床になる。
@@ -81,7 +84,7 @@ namespace ZenEditor.PrefabEditor.Integration
         public void Contribute()
         {
             _editors.RegisterProvider(new PrefabAssetEditorProvider(_assets, _entities, _propertyEditors, _preview,
-                clipboard: null, log: _log, previewCommands: _previewCommands, customizations: _customizations));
+                clipboard: null, log: _log, previewCommands: _previewCommands, customizations: _customizations, instances: _instances));
             PlaceInLevelCommand.Register(_commands, _menus, _scene, _prefabs);
         }
     }

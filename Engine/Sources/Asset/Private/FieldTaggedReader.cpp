@@ -119,6 +119,7 @@ namespace zen
 				c.p = c.end;
 				break;
 			case FieldWire::AssetRef:
+			case FieldWire::ObjectRef: // 同じ 16B(entityId u64 + componentId u64)
 				if (c.Remaining() != 16) { c.err = true; break; } // 16B 固定(Low u64 + High u64 LE)
 				v._refLow = c.U64();
 				v._refHigh = c.U64();
@@ -197,12 +198,12 @@ namespace zen
 
 				FieldCursor sub{ Span<const std::byte>{ c.p, static_cast<size_t>(length) } };
 				FieldTaggedValue fv{};
-				if (wire <= FieldWire::Guid)
+				if (wire <= FieldWire::ObjectRef)
 				{
 					Value(sub, wire, fv);
 					if (sub.err) { c.err = true; break; }
 				}
-				// 未知 wire(> Guid)は skip(fv は Null のまま)。全 field が長さ前置な設計の恩恵。
+				// 未知 wire(> ObjectRef)は skip(fv は Null のまま)。全 field が長さ前置な設計の恩恵。
 				c.p += static_cast<size_t>(length);
 				v._fields.emplace_back(std::move(name), std::move(fv));
 			}

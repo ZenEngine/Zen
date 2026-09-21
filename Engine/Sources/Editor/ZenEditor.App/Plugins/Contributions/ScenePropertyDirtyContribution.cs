@@ -41,6 +41,8 @@ namespace ZenEditor.App.Plugins.Contributions
             List<Exception>? failures = null;
             try { document.MarkDirty(); }
             catch (Exception error) { (failures ??= new()).Add(error); }
+            try { document.NotifyValuesEdited(entities); } // 値編集を個体単位で追う拡張(Prefab の上書きの記録)へ
+            catch (Exception error) { (failures ??= new()).Add(error); }
             if (ReferenceEquals(_scene.ActiveDocument, document))
             {
                 foreach (EntityId entity in entities)

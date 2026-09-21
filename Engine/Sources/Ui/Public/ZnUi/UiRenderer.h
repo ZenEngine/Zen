@@ -168,7 +168,10 @@ namespace zen
 		*/
 		void RequestViewportCapture(ViewportId id);
 
-		/** capture 結果の取り出し(fence 完了で pixels を返し、内部状態を解放する)。 */
+		/**
+		* capture 結果の取り出し(ゲーム側)。GPU 完了の確認と readback の写し取りは描画側がフレームの前後で済ませており、
+		* ここは完成品を受け取るだけ(未完了なら false)。
+		*/
 		[[nodiscard]] bool TryTakeViewportCapture(ViewportId id, ViewportCaptureResult& out);
 
 	private:
@@ -248,5 +251,16 @@ namespace zen
 		};
 		std::vector<ViewportId> _captureRequests{};
 		std::vector<PendingViewportCapture> _pendingCaptures{};
+
+		// GPU 完了した capture を描画側(BeginFrame / EndFrame)が readback から写し取って置く完成品の棚。
+		// ゲーム側の TryTakeViewportCapture はここから取り出すだけ = Device(フェンス照会・mapped 読み・破棄)に触らない。
+		struct CompletedViewportCapture final
+		{
+			ViewportId id{ ViewportId::invalid() };
+			ViewportCaptureResult result{};
+		};
+		std::vector<CompletedViewportCapture> _completedCaptures{};
+		/** fence 完了済みの capture を完成品の棚へ移し、readback バッファを破棄する(描画側専用)。 */
+		void HarvestCompletedCaptures();
 	};
 }

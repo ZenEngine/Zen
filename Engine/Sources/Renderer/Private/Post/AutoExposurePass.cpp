@@ -99,12 +99,6 @@ namespace zen
 	}
 
 	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		RenderViewState::AutoExposureState& viewState)
-	{
-		return AddPasses(graph, sceneColorHdr, viewState, _settings);
-	}
-
-	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		RenderViewState::AutoExposureState& viewState, const AutoExposureSettings& settings)
 	{
 		// 測光範囲 = 入力テクスチャそのもの。呼び手の持つ寸法は使わない(アップスケール時に

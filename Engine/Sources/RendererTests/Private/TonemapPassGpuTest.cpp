@@ -163,13 +163,14 @@ namespace zen::test
 
 		{
 			TonemapPass tonemap{ *_device, *_shaders, *_psoCache };
-			tonemap.Settings().exposure = 1.0f; // 自動露出バッファ無し = マニュアル露出 1.0
+			TonemapSettings tonemapSettings{};
+			tonemapSettings.exposure = 1.0f; // 自動露出バッファ無し = マニュアル露出 1.0
 
 			_device->BeginFrame();
 			RenderGraph graph{ *_device, *_pool };
 			const RGTextureHandle rgHdr{ graph.ImportTexture(u8"TonemapTestHdr", hdr, _device->GetTextureDesc(hdr),
 				rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
-			const RGTextureHandle ldr{ tonemap.AddPass(graph, rgHdr, kWidth, kHeight) };
+			const RGTextureHandle ldr{ tonemap.AddPass(graph, rgHdr, kWidth, kHeight, RGBufferHandle{}, tonemapSettings) };
 
 			struct ReadbackData { RGTextureSRV ldr{}; };
 			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"TonemapTestReadback", readback,

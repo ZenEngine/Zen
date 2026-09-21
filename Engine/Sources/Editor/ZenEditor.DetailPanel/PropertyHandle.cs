@@ -41,6 +41,15 @@ namespace ZenEditor.DetailPanel
         public TypeRegistry Registry { get; }
         public Property Desc { get; }
 
+        /// <summary>
+        /// 対象(コンポーネント等)の直下フィールドからこのハンドルまでの**葉のパス**(<c>_translation._x</c> /
+        /// <c>_materials[0]</c>)。配列要素のハンドルは名前が <c>[i]</c> なので区切りなしで連結する。
+        /// ホストが「このプロパティは上書きされているか」を引くためのキー。
+        /// </summary>
+        public string Path => _parent == null
+            ? Desc.Name
+            : Desc.Name.StartsWith('[') ? _parent.Path + Desc.Name : _parent.Path + "." + Desc.Name;
+
         /// <summary>束ねている対象の数(複数選択数)。</summary>
         public int TargetCount => _slots.Length;
 

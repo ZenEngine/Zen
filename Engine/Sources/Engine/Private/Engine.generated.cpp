@@ -215,6 +215,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(AnimationComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
 	ZEN_REFLECT_FIELD(_clip)
 	ZEN_REFLECT_FIELD_SETTER(_clip, SetClip)
 	ZEN_REFLECT_FIELD(_rate)
@@ -283,6 +284,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(CharacterControllerComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
 	ZEN_REFLECT_FIELD(_radius)
 	ZEN_REFLECT_FIELD(_halfHeight)
 	ZEN_REFLECT_FIELD(_maxSlopeDegrees)
@@ -532,6 +534,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(PlayerInputComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
 	ZEN_REFLECT_FIELD(_playerIndex)
 	ZEN_REFLECT_FIELD_SETTER(_playerIndex, SetPlayerIndex)
 	ZEN_REFLECT_FIELD(_contexts)
@@ -585,6 +588,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(RigidBodyComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
 	ZEN_REFLECT_FIELD(_motionType)
 	ZEN_REFLECT_FIELD_SETTER(_motionType, SetMotionType)
 	ZEN_REFLECT_FIELD(_massKg)
@@ -675,6 +679,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(TerrainComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
 	ZEN_REFLECT_FIELD(_terrain)
 	ZEN_REFLECT_FIELD_SETTER(_terrain, SetTerrain)
 	ZEN_REFLECT_FIELD(_collisionEnabled)
@@ -784,6 +789,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(TransformComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
 	ZEN_REFLECT_FIELD_FLAGS(_translation, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_FLAGS(_rotation, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_FLAGS(_scale, ::zen::ReflectedFieldFlags::Keyable)

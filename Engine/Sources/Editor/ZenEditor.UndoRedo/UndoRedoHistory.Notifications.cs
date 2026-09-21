@@ -44,6 +44,25 @@ public sealed partial class UndoRedoHistory
         _notifying = true;
         try { action(); }
         finally { _notifying = false; }
+        DrainDeferredCloses();
+    }
+
+    private void DrainDeferredCloses()
+    {
+        if (_drainingCloses || _deferredCloses.Count == 0 || _executing || IsRestoring) return;
+        _drainingCloses = true;
+        try
+        {
+            // Closing publishes, and those observers may request further closes; keep going until quiet.
+            while (_deferredCloses.Count > 0 && !IsFaulted)
+            {
+                (Frame frame, bool commit) = _deferredCloses[0];
+                _deferredCloses.RemoveAt(0);
+                try { Close(frame, commit); }
+                catch (Exception error) { RetainObserverError(error); }
+            }
+        }
+        finally { _drainingCloses = false; }
     }
 
     private void InvokeObserver(Action observer)

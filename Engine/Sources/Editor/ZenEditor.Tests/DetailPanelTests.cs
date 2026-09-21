@@ -102,6 +102,93 @@ namespace ZenEditor.Tests
             Assert.Equal(0, ((ScalarValue)doc.Fields["BoundsScale"]).AsDouble());
         }
 
+        /// <summary>
+        /// ホストが注入した基準(Prefab のテンプレート値)は**行が生きている間に変わる** ── テンプレート編集の伝播は値の
+        /// 再読込だけで行を作り直さない。行を組んだ時点の値を抱えていると、Reset が古いテンプレート値へ戻してしまう
+        /// (1 回目で古い値 → 行が作り直されて 2 回目でやっと一致、になる)。struct の子も同じ。
+        /// </summary>
+        [Fact]
+        public void Reset_UsesCurrentBaseline_NotTheOneCapturedAtBuild()
+        {
+            var (reg, cls, doc) = Setup();
+            doc.Fields["BoundsScale"] = new ScalarValue(7.5);
+            double templateScale = 2.0;
+            double templateX = 1.0;
+            DetailRowContext ctx = new()
+            {
+                Registry = reg,
+                Editors = new NullEditors(),
+                RequestRebuild = _ => { },
+                Baseline = (_, property) => property.Name switch
+                {
+                    "BoundsScale" => new ScalarValue(templateScale),
+                    "RelativeLocation" => TemplateLocation(),
+                    _ => null,
+                },
+            };
+            PropertyValue TemplateLocation()
+            {
+                var location = (StructValue)doc.Fields["RelativeLocation"].Clone();
+                location.Fields["X"] = new ScalarValue(templateX);
+                return location;
+            }
+            var cats = DetailRowBuilder.Build(ctx, cls, new DocumentTarget(doc));
+            DetailRow bounds = cats.First(c => c.Header == "Rendering").Children.First(r => r.Header == "BoundsScale");
+            DetailRow x = cats.First(c => c.Header == "Transform")
+                .Children.First(r => r.Header == "RelativeLocation").Children.First(r => r.Header == "X");
+
+            // 行を組んだ後でテンプレートが変わった(Prefab 側の編集が伝播した)。
+            templateScale = 4.0;
+            templateX = 9.0;
+            bounds.Handle!.NotifyExternalChanged();
+            Assert.True(bounds.IsModified);
+
+            bounds.ResetAction!.Invoke(); // 1 回で今のテンプレート値に一致する
+            Assert.Equal(4.0, ((ScalarValue)doc.Fields["BoundsScale"]).AsDouble());
+            Assert.False(bounds.IsModified);
+
+            x.ResetAction!.Invoke();
+            Assert.Equal(9.0, ((ScalarValue)((StructValue)doc.Fields["RelativeLocation"]).Fields["X"]).AsDouble());
+        }
+
+        /// <summary>
+        /// 上書きを明示的に記録するホスト(Prefab インスタンス)では、変更マークは値の比較ではなく**記録**で決まり、
+        /// Reset はホストに包まれる(ホストが記録を外す)。値が基準と同じでも、記録があれば変更マークは出る。
+        /// </summary>
+        [Fact]
+        public void OverrideRecord_DrivesModifiedMark_AndResetGoesThroughHost()
+        {
+            var (reg, cls, doc) = Setup();
+            var recorded = new HashSet<string> { "BoundsScale" };
+            var reverted = new List<string>();
+            DetailRowContext ctx = new()
+            {
+                Registry = reg,
+                Editors = new NullEditors(),
+                RequestRebuild = _ => { },
+                IsOverridden = (_, path) => recorded.Contains(path),
+                Revert = (_, path, writeBack) =>
+                {
+                    recorded.Remove(path);
+                    reverted.Add(path);
+                    writeBack();
+                },
+            };
+            var cats = DetailRowBuilder.Build(ctx, cls, new DocumentTarget(doc));
+            DetailRow bounds = cats.First(c => c.Header == "Rendering").Children.First(r => r.Header == "BoundsScale");
+            DetailRow x = cats.First(c => c.Header == "Transform")
+                .Children.First(r => r.Header == "RelativeLocation").Children.First(r => r.Header == "X");
+
+            Assert.True(bounds.IsModified);  // 値は既定のままでも、記録があれば上書き
+            Assert.False(x.IsModified);
+            Assert.Equal("RelativeLocation.X", x.Handle!.Path); // ホストへ渡るキーは葉のパス
+
+            bounds.ResetAction!.Invoke();
+            Assert.Equal(new[] { "BoundsScale" }, reverted);
+            bounds.Handle!.NotifyExternalChanged();
+            Assert.False(bounds.IsModified);
+        }
+
         [Fact]
         public void Array_Reorder_InsertBeforeSemantics()
         {

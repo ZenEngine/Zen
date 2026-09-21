@@ -5,6 +5,7 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
+using ZenEditor.UndoRedo;
 
 namespace ZenEditor.Prefab
 {
@@ -13,13 +14,16 @@ namespace ZenEditor.Prefab
     ///
     /// <list type="bullet">
     /// <item><b>Hydrate</b>(読込): ブロブ(参照 + 疎な差分)→ 派生エンティティを実体化してツリーへ挿す</item>
-    /// <item><b>Capture</b>(保存直前): 派生ツリーの現状を**テンプレートと diff** して、ブロブを作り直す。
+    /// <item><b>Capture</b>(保存直前): 派生ツリーの現状からブロブを作り直す。
     /// この後の永続化は派生を除外するので、ここで退避しそこねた編集は消える</item>
     /// </list>
     ///
     /// <para>
-    /// 上書きは**編集時に記録しない**(詳細パネルは document を通らないため、変更ストリームからは導出できない)。
-    /// 保存時に diff で導出する ── 値をテンプレートと同じに戻せば上書きが自然に消える(= Revert が特別扱い不要)。
+    /// 値の上書きは**編集した時点で「どのパスが上書きか」を記録する**(DocumentState.Overrides)。
+    /// 記録が真実で、値の比較ではない ── 値をテンプレートと同じに戻しても、明示的に戻す(<see cref="Revert"/>)まで
+    /// 上書きは上書きのまま。比較で導出すると「その値がどの時点のテンプレートに対応しているか」が暗黙になり、
+    /// 基準を取り違えた瞬間にテンプレート側の変更が上書きとして焼き付く(削除 → 伝播 → Undo、行が抱えた古い基準 等)。
+    /// 記録を通らない経路の編集(スクリプト等)は、書き出しの直前に現行の基準との差分で拾い足す(足すだけ・外さない)。
     /// </para>
     /// </summary>
     public sealed class PrefabLevelExtension : IEntityDocumentExtension
@@ -44,6 +48,9 @@ namespace ZenEditor.Prefab
         {
             public List<PrefabInstanceRecord> Instances { get; } = new();
 
+            /// <summary>これまでに採番した InstanceId の最大値(保存される。削除済みの番号を再利用しない)。</summary>
+            public ulong InstanceIdHighWater { get; set; }
+
             /// <summary>再マージで id を引き継ぐための対応表(instance id → TargetRef → id)。</summary>
             public Dictionary<ulong, Dictionary<TargetRef, EntityId>> EntityIds { get; } = new();
 
@@ -54,6 +61,35 @@ namespace ZenEditor.Prefab
 
             /// <summary>各インスタンスが読んだ Prefab(ネスト含む)。どの保存がどのインスタンスに効くか。</summary>
             public Dictionary<ulong, HashSet<AssetId>> Dependencies { get; } = new();
+
+            /// <summary>
+            /// **上書きの記録**(instance id → コンポーネントの TargetRef → 葉のパス)。値の上書きの真実はこれで、
+            /// 値とテンプレートの比較ではない。読込でブロブから種をまき、編集の通知で足し、Revert で外す。
+            /// </summary>
+            public Dictionary<ulong, Dictionary<TargetRef, HashSet<string>>> Overrides { get; } = new();
+
+            /// <summary>
+            /// 伝播の時点でドキュメントに居なかった(= レベル側で削除されていた)派生個体(instance id → TargetRef)。
+            /// 削除は Undo で戻り得て、戻ってくるのは**削除時点の値**を持った同じ個体 = 今の基準とは対応していない。
+            /// 追い付く(RefreshRestored)までは、基準との差分で上書きを拾い足さない(記録だけを信じる)。
+            /// </summary>
+            public Dictionary<ulong, HashSet<TargetRef>> Detached { get; } = new();
+
+            /// <summary>直近の確定以降に起きた上書きの記録の増減(確定で履歴の位置へ結び付け、Undo/Redo で戻す)。</summary>
+            public OverrideDelta Pending { get; set; } = new();
+
+            /// <summary>履歴の位置(確定後の AppliedCount)→ その操作が起こした記録の増減。</summary>
+            public Dictionary<int, OverrideDelta> Deltas { get; } = new();
+        }
+
+        /// <summary>上書きの記録の増減 1 単位(= 1 Undo エントリぶん)。</summary>
+        private sealed class OverrideDelta
+        {
+            public List<(ulong Instance, TargetRef Component, string Path)> Added { get; } = new();
+
+            public List<(ulong Instance, TargetRef Component, string Path)> Removed { get; } = new();
+
+            public bool IsEmpty => Added.Count == 0 && Removed.Count == 0;
         }
 
         /// <summary>上書きを当てていないテンプレートのスナップショット(TargetRef で引ける)。</summary>
@@ -70,9 +106,21 @@ namespace ZenEditor.Prefab
             {
                 state = new DocumentState();
                 _states[document] = state;
+                // 上書きの記録は編集の通知で足す。コマンド経由(ギズモ・配置・リモート)は Changed、詳細パネルの
+                // スロット書き込みは ValuesEdited。履歴の Completed は「1 操作ぶんの増減」を Undo/Redo へ結び付ける。
+                document.Changed += batch => OnDocumentChanged(document, batch);
+                document.ValuesEdited += entities => RecordEdits(document, entities);
+                if (_observedHistories.Add(document.Undo))
+                {
+                    IUndoRedo history = document.Undo;
+                    history.Completed += e => OnHistoryCompleted(history, e);
+                }
             }
             return state;
         }
+
+        // 履歴は複数のドキュメントで共有され得る(本体の履歴は 1 本)ので、購読は履歴ごとに 1 回。
+        private readonly HashSet<IUndoRedo> _observedHistories = new(ReferenceEqualityComparer.Instance);
 
         /// <summary>このドキュメントに配置されている Prefab インスタンス(読み取り専用)。</summary>
         public IReadOnlyList<PrefabInstanceRecord> Instances(EntityDocument document) => State(document).Instances;
@@ -106,17 +154,57 @@ namespace ZenEditor.Prefab
         {
             if (data is not { Length: > 0 })
             {
-                return new PrefabExtensionData();
+                return new PrefabExtensionData { FormatVersion = PrefabExtensionData.CurrentFormatVersion };
             }
             try
             {
-                return (PrefabExtensionData)new FieldTaggedSerializer()
+                var decoded = (PrefabExtensionData)new FieldTaggedSerializer()
                     .DeserializeRuntime(data, typeof(PrefabExtensionData));
+                UpgradeFormat(decoded);
+                return decoded;
             }
             catch
             {
-                return new PrefabExtensionData(); // 壊れたブロブは無視(ドキュメントは開ける)
+                // 壊れたブロブは無視(ドキュメントは開ける)
+                return new PrefabExtensionData { FormatVersion = PrefabExtensionData.CurrentFormatVersion };
             }
+        }
+
+        /// <summary>
+        /// 旧形式(<see cref="PrefabExtensionData.FormatVersion"/> = 0)を現行形へ 1 回だけ揃える。以降の解決経路は現行形だけ。
+        /// 旧形式のコンポーネント宛のパスは「所有 Entity のパス」。旧形式が宛先にできたのはテンプレート由来のコンポーネントだけ
+        /// (インスタンス側で足したコンポーネントは丸ごと記録されるので、上書き / 削除の宛先にならない)= 定義元は所有 Entity と
+        /// 同じ prefab = 所有 Entity のパスから末尾(Entity の id)を落としたものが定義元のスコープ。推測ではなく形式から決まる。
+        /// </summary>
+        private static void UpgradeFormat(PrefabExtensionData data)
+        {
+            if (data.FormatVersion >= PrefabExtensionData.CurrentFormatVersion)
+            {
+                return;
+            }
+            static string ScopeOfOwnerPath(string ownerPath)
+            {
+                int slash = ownerPath.LastIndexOf('/');
+                return slash < 0 ? string.Empty : ownerPath[..slash];
+            }
+            foreach (PrefabInstanceRecord instance in data.Instances)
+            {
+                foreach (PropertyOverrideRecord over in instance.Properties)
+                {
+                    if (over.ComponentLocalId != 0)
+                    {
+                        over.Path = ScopeOfOwnerPath(over.Path);
+                    }
+                }
+                foreach (TargetPathRecord removed in instance.RemovedComponents)
+                {
+                    if (removed.ComponentLocalId != 0)
+                    {
+                        removed.Path = ScopeOfOwnerPath(removed.Path);
+                    }
+                }
+            }
+            data.FormatVersion = PrefabExtensionData.CurrentFormatVersion;
         }
 
         // ===== 読込 =====
@@ -128,7 +216,19 @@ namespace ZenEditor.Prefab
             state.EntityIds.Clear();
             state.ComponentIds.Clear();
             state.Baselines.Clear();
-            state.Instances.AddRange(Decode(data).Instances);
+            state.Detached.Clear();
+            state.Overrides.Clear();
+            state.Deltas.Clear();
+            state.Pending = new OverrideDelta();
+            PrefabExtensionData decoded = Decode(data);
+            state.Instances.AddRange(decoded.Instances);
+            foreach (PrefabInstanceRecord instance in state.Instances)
+            {
+                SeedOverrides(state, instance); // 保存されている上書き = 記録の初期値
+            }
+            state.InstanceIdHighWater = Math.Max(
+                decoded.InstanceIdHighWater, state.Instances.Count == 0 ? 0 : state.Instances.Max(i => i.InstanceId));
+            ReserveBlobIds(document, state.Instances);
 
             foreach (PrefabInstanceRecord instance in state.Instances)
             {
@@ -146,7 +246,8 @@ namespace ZenEditor.Prefab
             state.ComponentIds.TryGetValue(instance.InstanceId, out Dictionary<TargetRef, ComponentId>? previousComponents);
 
             PrefabMergeResult result = new PrefabMerger(_source, _entities).Materialize(
-                instance, document.AllocateEntityId, document.AllocateComponentId,
+                // 派生個体は保存されないのでセッション専用の番号空間から採る(保存される採番上限を押し上げない)。
+                instance, document.AllocateDerivedEntityId, document.AllocateDerivedComponentId,
                 previousEntities, previousComponents);
 
             state.EntityIds[instance.InstanceId] = result.EntityIds;
@@ -214,12 +315,17 @@ namespace ZenEditor.Prefab
         public byte[]? Capture(EntityDocument document)
         {
             DocumentState state = State(document);
-            if (state.Instances.Count == 0)
+            if (state.Instances.Count == 0 && state.InstanceIdHighWater == 0)
             {
                 return null;
             }
 
-            var data = new PrefabExtensionData();
+            // インスタンスが 0 個でも、採番上限が残っていればブロブは書く(全部消して保存した後の再利用を防ぐ)。
+            var data = new PrefabExtensionData
+            {
+                FormatVersion = PrefabExtensionData.CurrentFormatVersion,
+                InstanceIdHighWater = state.InstanceIdHighWater,
+            };
             foreach (PrefabInstanceRecord instance in state.Instances)
             {
                 data.Instances.Add(CaptureInstance(document, instance));
@@ -283,23 +389,52 @@ namespace ZenEditor.Prefab
                 captured.Index = index;
             }
 
-            // ① 値の上書き(葉の粒度・schema-aware)。
+            // コンポーネントのキーは所有 Entity を含まないので、所有 Entity は木(派生マーカ)から引く。
+            Dictionary<TargetRef, TargetRef> liveOwners = OwnersOf(liveEntities);
+            Dictionary<TargetRef, TargetRef> baselineOwners = OwnersOf(baselineEntities);
+
+            // ① 値の上書き = **記録されているパスの現在値**(葉の粒度)。値がテンプレートと同じでも上書きは上書き。
+            DocumentState state = State(document);
+            state.Detached.TryGetValue(instance.InstanceId, out HashSet<TargetRef>? detached);
             foreach ((TargetRef target, ComponentInstance live) in liveComponents)
             {
                 if (!baselineComponents.TryGetValue(target, out ComponentInstance? template))
                 {
                     continue; // テンプレートに無い = 追加コンポーネント(② で拾う)
                 }
-                foreach (FieldPath.Override over in FieldPath.Diff(
-                    _entities.Registry, live.Type, template.Values, live.Values))
+                HashSet<string> paths = PathsOf(state, instance.InstanceId, target);
+                // 記録を通らなかった編集を拾い足す(足すだけ)。削除から戻って未だ追い付いていない個体は、値が今の基準に
+                // 対応していないので比べない(比べるとテンプレート側の変更ぶんが上書きとして焼き付く)。
+                if (detached == null || !liveOwners.TryGetValue(target, out TargetRef liveOwner) || !detached.Contains(liveOwner))
                 {
+                    foreach (FieldPath.Override over in FieldPath.Diff(
+                        _entities.Registry, live.Type, template.Values, live.Values))
+                    {
+                        paths.Add(over.Path);
+                    }
+                }
+                foreach (string path in paths.OrderBy(p => p, StringComparer.Ordinal))
+                {
+                    if (!FieldPath.TryGet(_entities.Registry, live.Type, live.Values, path, out PropertyValue value, out _))
+                    {
+                        continue; // 宛先が消えた(配列が縮んだ等)。記録は残す = 構造が戻れば再び効く
+                    }
                     captured.Properties.Add(new PropertyOverrideRecord
                     {
                         Path = target.Path,
                         ComponentLocalId = target.ComponentLocalId,
-                        Field = over.Path,
-                        ValueJson = PropertyValueJson.Export(over.Value),
+                        Field = path,
+                        ValueJson = PropertyValueJson.Export(value),
                     });
+                }
+            }
+            // 今ドキュメントに居ないコンポーネント(個体ごと削除中)の上書きは、直前の記録をそのまま持ち越す。
+            // 落とすと、Undo で個体が戻る前に保存 / 伝播が挟まっただけで上書きの値が失われる。
+            foreach (PropertyOverrideRecord previous in instance.Properties)
+            {
+                if (!liveComponents.ContainsKey(previous.Target))
+                {
+                    captured.Properties.Add(previous);
                 }
             }
 
@@ -311,7 +446,7 @@ namespace ZenEditor.Prefab
             foreach (TargetRef target in baselineComponents.Keys.Where(t => !liveComponents.ContainsKey(t)))
             {
                 // 所有エンティティごと消えている場合は RemovedEntities が担うので二重に書かない。
-                if (liveEntities.ContainsKey(target.Owner()))
+                if (baselineOwners.TryGetValue(target, out TargetRef baselineOwner) && liveEntities.ContainsKey(baselineOwner))
                 {
                     captured.RemovedComponents.Add(TargetPathRecord.From(target));
                 }
@@ -343,7 +478,57 @@ namespace ZenEditor.Prefab
                 }
             }
 
+            // ④ 宛先が**テンプレートから消えている**構造の記録は、直前の記録をそのまま持ち越す(値の上書きと同じ扱い)。
+            // 現状(ドキュメントの木)からは作り直せない —— 宛先が居ないので実体化されておらず、木に現れない。ここで落とすと、
+            // テンプレート側で個体を消して戻しただけで、インスタンス側の追加 / 削除が黙って失われる。
+            // 「このインスタンスが自分で消した」宛先(基準には居る)は対象外 = 現状が正(消した個体の下の追加は一緒に消えている)。
+            foreach (AddedComponentRecord previous in instance.AddedComponents)
+            {
+                if (!baselineEntities.ContainsKey(new TargetRef(previous.Path)))
+                {
+                    captured.AddedComponents.Add(previous);
+                }
+            }
+            foreach (AddedEntityRecord previous in instance.AddedEntities)
+            {
+                if (!string.IsNullOrEmpty(previous.ParentPath) && !baselineEntities.ContainsKey(new TargetRef(previous.ParentPath)))
+                {
+                    captured.AddedEntities.Add(previous);
+                }
+            }
+            foreach (TargetPathRecord previous in instance.RemovedEntities)
+            {
+                if (!baselineEntities.ContainsKey(previous.ToTarget()))
+                {
+                    captured.RemovedEntities.Add(previous);
+                }
+            }
+            foreach (TargetPathRecord previous in instance.RemovedComponents)
+            {
+                if (!baselineComponents.ContainsKey(previous.ToTarget()))
+                {
+                    captured.RemovedComponents.Add(previous);
+                }
+            }
+
             return captured;
+        }
+
+        /// <summary>派生コンポーネントのキー → 所有 Entity のキー(コンポーネントのキーは所有 Entity を含まない)。</summary>
+        private static Dictionary<TargetRef, TargetRef> OwnersOf(Dictionary<TargetRef, Entity> entities)
+        {
+            var owners = new Dictionary<TargetRef, TargetRef>();
+            foreach ((TargetRef target, Entity entity) in entities)
+            {
+                foreach (ComponentInstance component in entity.Components)
+                {
+                    if (component.DerivedFrom is PrefabLink link)
+                    {
+                        owners[link.Target] = target;
+                    }
+                }
+            }
+            return owners;
         }
 
         private static void CollectDerived(
@@ -446,6 +631,185 @@ namespace ZenEditor.Prefab
             return record;
         }
 
+        // ===== 上書きの記録 =====
+
+        /// <summary>上書きの記録が変わった(詳細パネルの変更マークを引き直す合図)。</summary>
+        public event Action<EntityDocument>? OverridesChanged;
+
+        private static HashSet<string> PathsOf(DocumentState state, ulong instanceId, TargetRef component)
+        {
+            if (!state.Overrides.TryGetValue(instanceId, out Dictionary<TargetRef, HashSet<string>>? components))
+            {
+                components = state.Overrides[instanceId] = new Dictionary<TargetRef, HashSet<string>>();
+            }
+            if (!components.TryGetValue(component, out HashSet<string>? paths))
+            {
+                paths = components[component] = new HashSet<string>(StringComparer.Ordinal);
+            }
+            return paths;
+        }
+
+        private static void SeedOverrides(DocumentState state, PrefabInstanceRecord instance)
+        {
+            foreach (PropertyOverrideRecord over in instance.Properties)
+            {
+                PathsOf(state, instance.InstanceId, over.Target).Add(over.Field);
+            }
+        }
+
+        /// <summary>
+        /// このコンポーネントの <paramref name="path"/>(またはその内側)が上書きとして記録されているか。
+        /// 配列まるごとの上書き(<c>_items</c>)の内側の要素行(<c>_items[0]</c>)も上書き扱い。
+        /// </summary>
+        public bool IsOverridden(EntityDocument document, PrefabLink component, string path) =>
+            State(document).Overrides.TryGetValue(component.InstanceId, out Dictionary<TargetRef, HashSet<string>>? components)
+            && components.TryGetValue(component.Target, out HashSet<string>? paths)
+            && paths.Any(recorded => FieldPath.IsSameOrInside(recorded, path) || FieldPath.IsSameOrInside(path, recorded));
+
+        /// <summary>
+        /// 上書きを外す("Revert to Prefab")。<paramref name="writeBack"/> は値をテンプレート値へ書き戻す本体で、
+        /// 呼び出し側(詳細パネル)が持つ ── 値の書き込みは Undo に載るので、記録の増減もその Undo エントリへ結び付く。
+        /// 値が既にテンプレートと同じで書き込みが起きなかった場合は、記録だけが外れる(その分は Undo に載らない)。
+        /// </summary>
+        public void Revert(EntityDocument document, PrefabLink component, string path, Action writeBack)
+        {
+            DocumentState state = State(document);
+            bool removed = false;
+            if (state.Overrides.TryGetValue(component.InstanceId, out Dictionary<TargetRef, HashSet<string>>? components)
+                && components.TryGetValue(component.Target, out HashSet<string>? paths))
+            {
+                foreach (string recorded in paths.Where(p => FieldPath.IsSameOrInside(p, path)).ToList())
+                {
+                    paths.Remove(recorded);
+                    state.Pending.Removed.Add((component.InstanceId, component.Target, recorded));
+                    removed = true;
+                }
+            }
+
+            int appliedBefore = document.Undo.AppliedCount;
+            writeBack();
+            if (document.Undo.AppliedCount == appliedBefore)
+            {
+                state.Pending = new OverrideDelta(); // 書き込みが起きなかった = 結び付ける Undo エントリが無い
+            }
+            if (removed)
+            {
+                OverridesChanged?.Invoke(document);
+            }
+        }
+
+        private void OnDocumentChanged(EntityDocument document, SceneChangeBatch batch)
+        {
+            if (!batch.FromDerived) // 伝播そのもの(テンプレート由来の変更)は上書きではない
+            {
+                RecordEdits(document, batch.Changes.Select(change => change.Entity).ToList());
+            }
+        }
+
+        /// <summary>
+        /// 編集された個体について、今テンプレートと違っているパスを上書きとして記録する。個体の値は「テンプレート +
+        /// 記録済みの上書き」に保たれている(伝播が揃える)ので、編集の直後に違っているパス = 今編集されたパス。
+        /// </summary>
+        private void RecordEdits(EntityDocument document, IReadOnlyList<EntityId> entities)
+        {
+            if (!_states.TryGetValue(document, out DocumentState? state))
+            {
+                return;
+            }
+            bool added = false;
+            foreach (EntityId id in entities.Distinct())
+            {
+                if (!document.Index.TryGetEntity(id, out Entity entity)
+                    || entity.DerivedFrom is not PrefabLink link
+                    || !state.Baselines.TryGetValue(link.InstanceId, out BaselineSnapshot? baseline)
+                    || (state.Detached.TryGetValue(link.InstanceId, out HashSet<TargetRef>? detached)
+                        && detached.Contains(link.Target)))
+                {
+                    continue;
+                }
+                foreach (ComponentInstance component in entity.Components)
+                {
+                    if (component.DerivedFrom is not PrefabLink componentLink
+                        || !baseline.Components.TryGetValue(componentLink.Target, out ComponentInstance? template))
+                    {
+                        continue;
+                    }
+                    HashSet<string> paths = PathsOf(state, link.InstanceId, componentLink.Target);
+                    foreach (FieldPath.Override over in FieldPath.Diff(
+                        _entities.Registry, component.Type, template.Values, component.Values))
+                    {
+                        if (paths.Add(over.Path))
+                        {
+                            state.Pending.Added.Add((link.InstanceId, componentLink.Target, over.Path));
+                            added = true;
+                        }
+                    }
+                }
+            }
+            if (added)
+            {
+                OverridesChanged?.Invoke(document);
+            }
+        }
+
+        // 1 操作ぶんの記録の増減を履歴の位置へ結び付け、Undo/Redo で一緒に戻す(上書きした → Ctrl+Z で上書きも消える)。
+        private void OnHistoryCompleted(IUndoRedo history, UndoCompletedEventArgs e)
+        {
+            foreach ((EntityDocument document, DocumentState state) in _states.ToList())
+            {
+                if (!ReferenceEquals(document.Undo, history))
+                {
+                    continue;
+                }
+                int applied = history.AppliedCount;
+                OverrideDelta pending = state.Pending;
+                state.Pending = new OverrideDelta();
+                bool changed = false;
+                switch (e.Origin)
+                {
+                    case UndoOrigin.Edit:
+                        foreach (int stale in state.Deltas.Keys.Where(key => key >= applied).ToList())
+                        {
+                            state.Deltas.Remove(stale); // 上書きされた Redo 枝
+                        }
+                        if (!pending.IsEmpty)
+                        {
+                            state.Deltas[applied] = pending;
+                        }
+                        break;
+                    case UndoOrigin.Rollback:
+                        changed = Apply(state, pending, forward: false); // 取り消されたジェスチャ = 無かったことに
+                        break;
+                    case UndoOrigin.Undo:
+                        changed = state.Deltas.TryGetValue(applied + 1, out OverrideDelta? undone)
+                            && Apply(state, undone, forward: false);
+                        break;
+                    case UndoOrigin.Redo:
+                        changed = state.Deltas.TryGetValue(applied, out OverrideDelta? redone)
+                            && Apply(state, redone, forward: true);
+                        break;
+                }
+                if (changed)
+                {
+                    OverridesChanged?.Invoke(document);
+                }
+            }
+        }
+
+        private static bool Apply(DocumentState state, OverrideDelta delta, bool forward)
+        {
+            bool changed = false;
+            foreach ((ulong instance, TargetRef component, string path) in forward ? delta.Added : delta.Removed)
+            {
+                changed |= PathsOf(state, instance, component).Add(path);
+            }
+            foreach ((ulong instance, TargetRef component, string path) in forward ? delta.Removed : delta.Added)
+            {
+                changed |= PathsOf(state, instance, component).Remove(path);
+            }
+            return changed;
+        }
+
         // ===== 伝播(テンプレートが保存された) =====
 
         /// <summary>
@@ -473,22 +837,56 @@ namespace ZenEditor.Prefab
             {
                 return;
             }
+            _source.Invalidate(savedPrefab); // 次の Load(= 下の再マージ)で読み直す
+            Refresh(document, state, affected);
+        }
 
+        /// <summary>
+        /// 削除されていた派生個体が Undo で戻ってきたら、テンプレートの現状へ追い付かせる(削除中に起きた伝播は
+        /// その個体に届いていない)。戻っていなければ何もしない。呼ぶのは編集の通知を受けた側
+        /// (<see cref="PrefabInstanceService"/>)で、通知の配信が終わってから。
+        /// </summary>
+        public void RefreshRestored(EntityDocument document)
+        {
+            DocumentState state = State(document);
+            if (state.Detached.Count == 0)
+            {
+                return;
+            }
+            var restored = new List<PrefabInstanceRecord>();
+            foreach (PrefabInstanceRecord instance in state.Instances)
+            {
+                if (!state.Detached.TryGetValue(instance.InstanceId, out HashSet<TargetRef>? detached))
+                {
+                    continue;
+                }
+                var liveEntities = new Dictionary<TargetRef, Entity>();
+                CollectLive(document, instance.InstanceId, liveEntities, new(), new());
+                if (detached.Any(liveEntities.ContainsKey))
+                {
+                    restored.Add(instance);
+                }
+            }
+            if (restored.Count != 0)
+            {
+                Refresh(document, state, restored);
+            }
+        }
+
+        private void Refresh(EntityDocument document, DocumentState state, List<PrefabInstanceRecord> affected)
+        {
             // ① 現在の上書きを取り込む(古いベースライン基準)。
             var refreshed = new List<PrefabInstanceRecord>();
             foreach (PrefabInstanceRecord instance in affected)
             {
                 PrefabInstanceRecord captured = CaptureInstance(document, instance);
+                RememberDetached(document, state, instance.InstanceId);
                 int index = state.Instances.IndexOf(instance);
                 state.Instances[index] = captured;
                 refreshed.Add(captured);
             }
 
-            // ② テンプレートを読み直す。
-            _source.Invalidate(savedPrefab);
-            state.Baselines.Clear();
-
-            // ③④ 再マージ → 差分だけ適用。
+            // ②③④ 基準を固定し直して再マージ → 差分だけ適用(対象外のインスタンスの基準には触れない)。
             var changes = new List<ISceneChange>();
             foreach (PrefabInstanceRecord instance in refreshed)
             {
@@ -496,6 +894,32 @@ namespace ZenEditor.Prefab
                 changes.AddRange(DiffAgainstLive(document, instance, merged));
             }
             document.ApplyDerivedChanges(changes);
+        }
+
+        /// <summary>
+        /// capture の直後・基準を差し替える直前に呼ぶ。今ドキュメントに居ない派生個体に「値が今の基準と対応していない」
+        /// 印を付け、戻ってきて capture 済みの個体からは外す(この後の再マージで値が新しい基準へ揃う)。
+        /// </summary>
+        private void RememberDetached(EntityDocument document, DocumentState state, ulong instanceId)
+        {
+            if (!state.Baselines.TryGetValue(instanceId, out BaselineSnapshot? current))
+            {
+                return;
+            }
+            var liveEntities = new Dictionary<TargetRef, Entity>();
+            CollectLive(document, instanceId, liveEntities, new(), new());
+
+            state.Detached.TryGetValue(instanceId, out HashSet<TargetRef>? detached);
+            detached?.RemoveWhere(liveEntities.ContainsKey);
+            foreach (TargetRef target in current.Entities.Keys.Where(t => !liveEntities.ContainsKey(t)))
+            {
+                detached ??= state.Detached[instanceId] = new HashSet<TargetRef>();
+                detached.Add(target);
+            }
+            if (detached is { Count: 0 })
+            {
+                state.Detached.Remove(instanceId);
+            }
         }
 
         /// <summary>再マージ結果と現状の差分を <see cref="ISceneChange"/> の列にする(順序: 削除 → 生成/移動/値)。</summary>
@@ -643,8 +1067,47 @@ namespace ZenEditor.Prefab
             return result.Roots[0];
         }
 
-        private static ulong NextInstanceId(DocumentState state) =>
-            state.Instances.Count == 0 ? 1 : state.Instances.Max(i => i.InstanceId) + 1;
+        // 現存する最大ではなく**採番上限**から振る(同一セッション内でも、消したインスタンスの番号を再利用しない)。
+        private static ulong NextInstanceId(DocumentState state)
+        {
+            ulong existing = state.Instances.Count == 0 ? 0 : state.Instances.Max(i => i.InstanceId);
+            state.InstanceIdHighWater = Math.Max(state.InstanceIdHighWater, existing) + 1;
+            return state.InstanceIdHighWater;
+        }
+
+        /// <summary>
+        /// ブロブの中にだけ居る永続 id(インスタンス側で追加したエンティティ / コンポーネント)を、ドキュメントの採番へ
+        /// 申告する。これらは永続ツリーの走査では見えないので、申告しないと同じ番号が新しい個体へ振られ得る。
+        /// </summary>
+        private static void ReserveBlobIds(EntityDocument document, IEnumerable<PrefabInstanceRecord> instances)
+        {
+            ulong maxEntity = 0;
+            ulong maxComponent = 0;
+            void Visit(EntityRecord record)
+            {
+                maxEntity = Math.Max(maxEntity, record.Id);
+                foreach (ComponentRecord component in record.Components)
+                {
+                    maxComponent = Math.Max(maxComponent, component.Id);
+                }
+                foreach (EntityRecord child in record.Children)
+                {
+                    Visit(child);
+                }
+            }
+            foreach (PrefabInstanceRecord instance in instances)
+            {
+                foreach (AddedEntityRecord added in instance.AddedEntities)
+                {
+                    Visit(added.Entity);
+                }
+                foreach (AddedComponentRecord added in instance.AddedComponents)
+                {
+                    maxComponent = Math.Max(maxComponent, added.Component.Id);
+                }
+            }
+            document.ReserveIds(maxEntity, maxComponent);
+        }
 
         // 部分木を「親 → 子」の順に個別の CreateEntity へ分解する(SceneSync は 1 変更 = 1 entity のため。
         // 子を付けたまま 1 回で挿すと、ランタイムに子が Spawn されない)。

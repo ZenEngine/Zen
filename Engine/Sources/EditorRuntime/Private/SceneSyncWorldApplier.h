@@ -1,5 +1,8 @@
 #pragma once
+#include <ZnEngine/Entity/EntityAssembly.h>  // ObjectRefLookup
+#include <ZnEngine/Entity/EntityComponent.h> // ComponentHandle
 #include <ZnEngine/Entity/EntityHandle.h>
+#include <ZnCore/Reflection/ObjectRefTranslator.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstddef>
@@ -42,8 +45,20 @@ namespace zen
 		void Reparent(uint64_t id, uint64_t parent, int32_t index);
 		/** 可視性(永続 Visible + 一時 EditorHidden)。階層合成と描画追従は World/binder が行う。 */
 		void SetVisibility(uint64_t id, bool visible, bool editorHidden);
-		void AttachComponent(uint64_t id, const std::string& typeName, Span<const std::byte> blob);
-		void DetachComponent(uint64_t id, const std::string& typeName);
+		/**
+		* **個体はエディタのコンポーネント id で識別する**(同じ Entity に同型を複数持てる):
+		*  - 既に対応表に居る id(その Entity に付いたまま・同じ型)= その個体の値の更新。
+		*  - 初めて見る id = 同じ型が既に付いていても**新しい個体**として足す。
+		*  - componentId == 0(旧送信側)だけが「その型の最初の 1 個」への upsert。
+		*
+		* componentId = エディタのセッションのコンポーネント id(オブジェクト参照の解決キー。0 = 参照されない)。
+		* blob の中のオブジェクト参照は、この applier の対応表(エディタ id → 実行時ハンドル)でハンドルへ変換する。
+		* 相手がまだ届いていない参照は無効のまま残る — エディタが、相手を送った後に参照元を送り直す契約
+		* (スナップショットの 2 パス目 / 個体が(再)出現したときの参照元の再送。SceneSyncService)。
+		*/
+		void AttachComponent(uint64_t id, const std::string& typeName, Span<const std::byte> blob, uint64_t componentId = 0);
+		/** componentId ≠ 0 = その個体を外す。0(旧送信側)= その型の最初の 1 個。 */
+		void DetachComponent(uint64_t id, const std::string& typeName, uint64_t componentId = 0);
 		/** エンティティ完成(Spawn + 全 AttachComponent の後)。World::NotifyEntityReady = cooked 実体化と同じ完成契約。 */
 		void EntityReady(uint64_t id);
 		/** Guid → cooked 絶対パス登録+ホットリロード再解決(binder 単一入口+プレビュー通知)。 */
@@ -56,6 +71,26 @@ namespace zen
 		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
 
 	private:
+		/** エディタ id → 実行時ハンドル(オブジェクト参照の適用)。未知の id は無効ハンドル。書き出し方向は使わない。 */
+		class EditorIdRefs final : public ObjectRefTranslator, public ObjectRefLookup
+		{
+		public:
+			explicit EditorIdRefs(const SceneSyncWorldApplier& owner) : _owner{ owner } {}
+			[[nodiscard]] uint64_t SaveEntityRef(const void*) override { return 0; }
+			void SaveComponentRef(const void*, uint64_t& outEntityId, uint64_t& outComponentId) override
+			{
+				outEntityId = 0;
+				outComponentId = 0;
+			}
+			void LoadEntityRef(void* handle, uint64_t entityId) override;
+			[[nodiscard]] EntityHandle FindEntity(uint64_t entityId) const override;
+			[[nodiscard]] ComponentHandle FindComponent(uint64_t componentId) const override;
+			void LoadComponentRef(void* handle, uint64_t entityId, uint64_t componentId) override;
+
+		private:
+			const SceneSyncWorldApplier& _owner;
+		};
+
 		void EraseSubtreeFromMaps(EntityHandle native);
 		[[nodiscard]] static uint64_t Raw(EntityHandle id);
 
@@ -64,5 +99,9 @@ namespace zen
 		RenderSceneBinder& _renderBinding;
 		std::unordered_map<uint64_t, EntityHandle> _toNative{};
 		std::unordered_map<uint64_t, uint64_t> _toEditor{};
+		// エディタのコンポーネント id → 実行時ハンドル。失効したハンドルは解決時に nullptr になるだけなので、
+		// 破棄のたびには掃除しない(BeginLoad で畳む。同じ id の再 Attach は上書き)。
+		std::unordered_map<uint64_t, ComponentHandle> _componentToNative{};
+		bool _inLoadBatch{ false }; // BeginLoad で開いた attach バッチを EndLoad で閉じる
 	};
 }

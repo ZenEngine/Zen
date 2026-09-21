@@ -11,7 +11,7 @@ namespace ZenManaged.SourceGen;
 /// [Component] 付き Component 派生型(public・非抽象・非ネスト)を検出し、
 /// <c>ZenManaged.Generated.ComponentRegistration</c> を生成する:
 ///  - CreateDescriptors(): 型ごとの ComponentDescriptor(生成 Create/Apply/schema writer/Updates)
-///  - Apply_*: ZTBS bag → メンバ適用(reflection 版 ReflectionScriptSupport.Convert と同一意味論)
+///  - Apply_*: ZTBS bag → メンバ適用(reflection 版 ReflectionScriptSupport.TryConvert と同一意味論)
 ///  - WriteRecord_*: schema JSON v1 の record(既定値は new T() から読む)+参照 enum/ユーザー struct
 ///  - [Update] メソッドの静的呼び出し(private は partial クラスへのサンク生成で解決)
 /// コンポーネントが 0 件でも空の登録を生成する(ScriptHost の well-known lookup がフォールバックに落ちない)。
@@ -52,6 +52,8 @@ internal static class Emitter
     private enum Kind
     {
         Bool, Int, Long, Float, Double, String, Vector3, Quaternion, Color, ResourceRef, Enum, UserStruct,
+        EntityRef,    // ZenManaged.Entity(C++ の EntityHandle)
+        ComponentRef, // Component の具象派生(C++ の TComponentHandle<T>)。FullName = schema の型制約 / CodeName = C# の型
     }
 
     private sealed class TypeRef
@@ -549,6 +551,21 @@ internal static class Emitter
             // 型なし ResourceRef: 低レベル専用(schema 非露出=ResourceTypeId 0)。apply は型なしで通す。
             case "ZenManaged.ResourceRef":
                 return new TypeRef { Kind = Kind.ResourceRef };
+            case "ZenManaged.Entity":
+                return new TypeRef { Kind = Kind.EntityRef };
+        }
+        // コンポーネント参照: Component の具象派生(基底そのものは型で引けないので対象外)。
+        // 型制約の名前 = native の生成ラッパーは C++ の型名(= クラス名)、スクリプトは完全名(SchemaExport と同じ規則)。
+        if (type.TypeKind == TypeKind.Class && type is INamedTypeSymbol componentType && DerivesFromComponent(componentType))
+        {
+            bool native = componentType.GetAttributes().Any(static a =>
+                a.AttributeClass?.ToDisplayString() == "ZenManaged.GeneratedNativeComponentAttribute");
+            return new TypeRef
+            {
+                Kind = Kind.ComponentRef,
+                FullName = native ? componentType.Name : fullName,
+                CodeName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            };
         }
         string codeName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         if (type.TypeKind == TypeKind.Enum && type is INamedTypeSymbol enumType)
@@ -584,10 +601,23 @@ internal static class Emitter
         return null;
     }
 
+    private static bool DerivesFromComponent(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type.BaseType; current != null; current = current.BaseType)
+        {
+            if (current.ToDisplayString() == "ZenManaged.Component")
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static bool IsUserStruct(ITypeSymbol type)
         => type.TypeKind == TypeKind.Struct && !type.IsRefLikeType
             && !(type is INamedTypeSymbol { IsGenericType: true } g && g.ConstructedFrom.ToDisplayString() == "ZenManaged.ResourceId<T>")
             && type.AllInterfaces.All(static i => i.ToDisplayString() != "ZenManaged.IResourceType") // マーカー型を除外
+            && type.ToDisplayString() != "ZenManaged.Entity" // Entity は参照(EntityRef)であってユーザー struct ではない
             && type.ContainingNamespace?.ToDisplayString().StartsWith("System", StringComparison.Ordinal) != true;
 
     private static long ToInt64(object value) => System.Convert.ToInt64(value);
@@ -638,6 +668,7 @@ internal static class Emitter
             sb.AppendLine($"            TypeName = \"{script.FullName}\",");
             sb.AppendLine($"            Create = static () => new {script.CodeName}(),");
             sb.AppendLine($"            Apply = static (component, bag) => Apply_{i}(({script.CodeName})component, bag),");
+            sb.AppendLine($"            Rebind = static (component, bag, target) => Rebind_{i}(({script.CodeName})component, bag, target),");
             sb.AppendLine($"            WriteSchemaRecord = WriteRecord_{i},");
             sb.AppendLine($"            SchemaReferencedTypes = s_referenced{i},");
             if (script.Updates.Count > 0)
@@ -690,11 +721,16 @@ internal static class Emitter
         for (int i = 0; i < scripts.Count; i++)
         {
             EmitApplyMethod(sb, $"Apply_{i}", scripts[i]);
+            EmitRebindMethod(sb, $"Rebind_{i}", scripts[i], isStruct: false, structs);
             EmitRecordWriter(sb, $"WriteRecord_{i}", scripts[i], superName: "EntityComponent", structs);
         }
         foreach (Record structRecord in structs.Values)
         {
             EmitStructReader(sb, structRecord);
+            if (RecordContainsComponentRef(structRecord, structs, new HashSet<string>()))
+            {
+                EmitRebindMethod(sb, $"RebindStruct_{Mangle(structRecord.FullName)}", structRecord, isStruct: true, structs);
+            }
             EmitRecordWriter(sb, $"WriteReferenced_{Mangle(structRecord.FullName)}", structRecord, superName: null, structs);
         }
         foreach (EnumModel enumModel in enums.Values)
@@ -791,7 +827,7 @@ internal static class Emitter
                 sb.AppendLine($"            var r{local} = new global::System.Collections.Generic.List<{elementCs}>({t}.Count);");
                 sb.AppendLine($"            foreach (object? e{local} in {t}) {{ r{local}.Add({ElementConvertExpr(element, $"e{local}")}); }}");
             }
-            sb.AppendLine($"            s.{member.Name} = r{local};");
+            sb.AppendLine($"            s.{member.Name} = r{local}!;"); // `!` = 要素の null 許容注釈の違い(List<T?>)で警告を出さない
             sb.AppendLine("        }");
             local++;
             return;
@@ -838,10 +874,99 @@ internal static class Emitter
             case Kind.Enum:
                 sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetLong({v}, out long {t})) {{ s.{member.Name} = ({member.Type.CodeName}){t}; }}");
                 break;
+            case Kind.EntityRef:
+                sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetEntity({v}, out global::ZenManaged.Entity {t})) {{ s.{member.Name} = {t}; }}");
+                break;
+            case Kind.ComponentRef:
+                // 相手が居ない / 型が合わない場合は null を代入する(TryGetComponent が true を返す = 前の値を引きずらない)。
+                sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetComponent<{member.Type.CodeName}>({v}, out {member.Type.CodeName}? {t})) {{ s.{member.Name} = {t}!; }}");
+                break;
             case Kind.UserStruct:
                 sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.AsBag({v}) is {{ }} {t}) {{ s.{member.Name} = ReadStruct_{Mangle(member.Type.FullName)}({t}); }}");
                 break;
         }
+    }
+
+    // ----- Rebind(参照スロットだけの引き直し。ReflectionScriptSupport.RebindBag と同一意味論) -----
+
+    private static bool RecordContainsComponentRef(Record record, SortedDictionary<string, Record> structs, HashSet<string> visiting)
+    {
+        if (!visiting.Add(record.FullName))
+        {
+            return false;
+        }
+        bool found = false;
+        foreach (Member member in record.Members)
+        {
+            if (!member.IsProperty && TypeContainsComponentRef(member.Element ?? member.Type, structs, visiting))
+            {
+                found = true;
+                break;
+            }
+        }
+        visiting.Remove(record.FullName);
+        return found;
+    }
+
+    private static bool TypeContainsComponentRef(TypeRef type, SortedDictionary<string, Record> structs, HashSet<string> visiting)
+        => type.Kind == Kind.ComponentRef
+            || (type.Kind == Kind.UserStruct && structs.TryGetValue(type.FullName, out Record? record)
+                && RecordContainsComponentRef(record, structs, visiting));
+
+    /// <summary>
+    /// スクリプト(class)= <c>Rebind_N(T s, bag, target)</c> / 構造体 = <c>RebindStruct_X(ref T s, bag, target)</c>。
+    /// 戻り値 = 何かを引き直したか(構造体は値型なので、呼び出し側が書き戻すかどうかの判断に使う)。
+    /// </summary>
+    private static void EmitRebindMethod(
+        StringBuilder sb, string methodName, Record record, bool isStruct, SortedDictionary<string, Record> structs)
+    {
+        const string bagType = "global::System.Collections.Generic.Dictionary<string, object?>";
+        sb.AppendLine($"    private static bool {methodName}({(isStruct ? "ref " : "")}{record.CodeName} s, {bagType} bag, ulong target)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        bool changed = false;");
+        int local = 0;
+        foreach (Member member in record.Members)
+        {
+            if (isStruct && member.IsProperty)
+            {
+                continue; // struct の適用はフィールドのみ(EmitStructReader と同じ)
+            }
+            TypeRef type = member.Element ?? member.Type;
+            if (!TypeContainsComponentRef(type, structs, new HashSet<string>()))
+            {
+                continue;
+            }
+            int n = local++;
+            string rebindOne = type.Kind == Kind.ComponentRef
+                ? $"global::ZenManaged.TaggedConvert.RebindComponent<{type.CodeName}>({{0}}, target, ref c{n})"
+                : $"global::ZenManaged.TaggedConvert.AsBag({{0}}) is {{{{ }}}} b{n} && RebindStruct_{Mangle(type.FullName)}(ref c{n}, b{n}, target)";
+            string slotType = type.Kind == Kind.ComponentRef ? $"{type.CodeName}?" : type.CodeName;
+            if (member.Element == null)
+            {
+                sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? v{n}))");
+                sb.AppendLine("        {");
+                sb.AppendLine($"            {slotType} c{n} = s.{member.Name};");
+                sb.AppendLine($"            if ({string.Format(rebindOne, $"v{n}")}) {{ s.{member.Name} = c{n}!; changed = true; }}");
+                sb.AppendLine("        }");
+            }
+            else
+            {
+                // 要素数が blob と同じときだけ、同じ位置のスロットを対象にする(中身はその場で直す)。
+                string count = member.IsArray ? "Length" : "Count";
+                sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? v{n}) && global::ZenManaged.TaggedConvert.AsList(v{n}) is {{ }} l{n}");
+                sb.AppendLine($"            && s.{member.Name} is {{ }} a{n} && a{n}.{count} == l{n}.Count)");
+                sb.AppendLine("        {");
+                sb.AppendLine($"            for (int i{n} = 0; i{n} < l{n}.Count; i{n}++)");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                {slotType} c{n} = a{n}[i{n}];");
+                sb.AppendLine($"                if ({string.Format(rebindOne, $"l{n}[i{n}]")}) {{ a{n}[i{n}] = c{n}!; changed = true; }}");
+                sb.AppendLine("            }");
+                sb.AppendLine("        }");
+            }
+        }
+        sb.AppendLine("        return changed;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
     }
 
     private static string ElementCsType(TypeRef element) => element.Kind switch
@@ -856,7 +981,8 @@ internal static class Emitter
         Kind.Quaternion => "global::System.Numerics.Quaternion",
         Kind.Color => "global::ZenManaged.Color",
         Kind.ResourceRef => element.AssetMarkerCodeName is { } m ? $"global::ZenManaged.ResourceId<{m}>" : "global::ZenManaged.ResourceRef",
-        Kind.Enum or Kind.UserStruct => element.CodeName,
+        Kind.Enum or Kind.UserStruct or Kind.ComponentRef => element.CodeName,
+        Kind.EntityRef => "global::ZenManaged.Entity",
         _ => "object",
     };
 
@@ -876,6 +1002,8 @@ internal static class Emitter
             ? $"global::ZenManaged.TaggedConvert.TryGetResourceId<{m}>({expr}, out global::ZenManaged.ResourceId<{m}> ev) ? ev : default"
             : $"global::ZenManaged.TaggedConvert.TryGetResourceRef({expr}, out global::ZenManaged.ResourceRef ev) ? ev : default",
         Kind.Enum => $"global::ZenManaged.TaggedConvert.TryGetLong({expr}, out long ev) ? ({element.CodeName})ev : default",
+        Kind.EntityRef => $"global::ZenManaged.TaggedConvert.TryGetEntity({expr}, out global::ZenManaged.Entity ev) ? ev : default",
+        Kind.ComponentRef => $"global::ZenManaged.TaggedConvert.TryGetComponent<{element.CodeName}>({expr}, out {element.CodeName}? ev) ? ev! : null!",
         Kind.UserStruct => $"global::ZenManaged.TaggedConvert.AsBag({expr}) is {{ }} eb ? ReadStruct_{Mangle(element.FullName)}(eb) : new {element.CodeName}()",
         _ => "default!",
     };
@@ -979,6 +1107,8 @@ internal static class Emitter
         Kind.ResourceRef => type.ResourceTypeId != 0 ? ("ResourceRef", null, type.ResourceTypeId) : null,
         Kind.Enum => ("Enum", type.FullName, 0u),
         Kind.UserStruct => ("Struct", type.FullName, 0u),
+        Kind.EntityRef => ("EntityRef", null, 0u),
+        Kind.ComponentRef => ("ComponentRef", type.FullName, 0u),
         _ => null,
     };
 
@@ -987,7 +1117,9 @@ internal static class Emitter
         sb.AppendLine($"        writer.WriteString(\"kind\", \"{desc.Kind}\");");
         if (desc.TypeName != null)
         {
-            sb.AppendLine($"        writer.WriteString(\"type\", \"{desc.TypeName}\");");
+            // ComponentRef の型制約は "componentType"(SchemaExport.WriteTypeDesc / C++ SchemaDump と同じ)。
+            string attribute = desc.Kind == "ComponentRef" ? "componentType" : "type";
+            sb.AppendLine($"        writer.WriteString(\"{attribute}\", \"{desc.TypeName}\");");
         }
         if (desc.ResourceTypeId != 0)
         {

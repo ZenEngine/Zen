@@ -21,7 +21,7 @@ namespace ZenEditor.Tests
             Assert.Equal(
                 new[]
                 {
-                    "RelativeLocation", "Mobility", "bVisible",   // SceneComponent
+                    "RelativeLocation", "Mobility",   // SceneComponent(可視性はエンティティ側へ移ったのでフィールドに無い)
                     "bCastShadow", "BoundsScale", "OverriddenLightMapRes", "OverlayColor", "ComponentTags", // StaticMeshComponent
                 },
                 names);

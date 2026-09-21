@@ -13,7 +13,7 @@ namespace zen
 	* エンジン層(このコンポーネントや WorldPhysicsAttachment)へ足すと UE CMC の神クラス化を
 	* 再演する — それらはゲームプレイ層(C#)の責務(詳細は ZnPhysics/PhysicsCharacter.h の設計境界)。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, DisallowMultiple) // 1 Entity = 1 キャラクター
 	class ZNENGINE_API CharacterControllerComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

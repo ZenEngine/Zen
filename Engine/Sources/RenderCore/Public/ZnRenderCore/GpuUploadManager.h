@@ -20,12 +20,21 @@ namespace zen
 	* staging コピーが増えるだけ)。GpuUploadArray が「Upload 常駐の動的配列」、本クラスが
 	* 「Default 常駐への一括転送」という役割分担。
 	*
-	* 使い方(フレームライフサイクル。単一レンダースレッド前提):
-	*   BeginFrame 直後       : RetireCompleted()  — フェンス完了ページの回収
+	* 使い方(フレームライフサイクル):
+	*   描画フレームの先頭    : RetireCompleted()  — フェンス完了ページの回収(RenderSystem::BeginRenderFrame が呼ぶ)
 	*   ロード中(PostLoad 等) : UploadBuffer(...)   — staging へ memcpy + コピー要求を積む
 	*   描画 submit の前      : Flush()             — 全コピーを 1 コンテキスト・1 submit で流す
 	* Flush は描画と同じ Graphics キューへ先に submit するため、キューの FIFO 順序が完了を保証する
 	* (CPU 同期 = WaitCpu は不要)。
+	*
+	* **所有(誰がいつ触れるか)**: 内部に排他は無い。利用者は 2 種類いて、触れる位相で分ける:
+	*  - 描画側(feature のグラフ構築: Ocean/Terrain のヘッダ等): 描画中(Frozen)。Flush = UiRenderer のグラフ構築後。
+	*  - ゲーム側(結線層の Resolve = GPU 実体の生成、binder のスキンヘッダ): **描画が走っていない間だけ**
+	*    = 同期点(SyncWindow)か、描画側を止めたバリアの中。Flush = 同期点の末尾(EngineLoop)。
+	* ゲーム側が同期点の外(Open)で積む経路は今は単一スレッドなので動くが、sim と描画を重ねる段では描画中の
+	* 利用と衝突する。RenderSceneWriteGate::NoteSharedServiceUse が生成箇所でそれを数える(stats.SceneWrites)。
+	* 2 インスタンスに分けない理由: feature(Skinning/Terrain)が両方の位相から同じ参照で積むため、分けると
+	* 全 feature の結線が二重化する。位相で分ける方が、同期点方式(描画は同期点の間は止まっている)と整合する。
 	*
 	* ページの状態遷移: Free → Active(書き込み中) → Flush() → InFlight(フェンス待ち)
 	*                  → RetireCompleted() → Free(規格外の大型一時ページはここで破棄)。

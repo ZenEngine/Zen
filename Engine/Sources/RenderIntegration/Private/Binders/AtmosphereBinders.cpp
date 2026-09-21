@@ -24,7 +24,7 @@ namespace zen
 		public:
 			void Release(const ComponentHandle componentHandle) override
 			{
-				if (_tracked.erase(componentHandle.value) != 0 && _tracked.empty())
+				if (_tracked.erase(componentHandle.serial) != 0 && _tracked.empty())
 				{
 					ClearRecord();
 				}
@@ -108,7 +108,7 @@ namespace zen
 				params.useDirectionalLightAsSun = component.GetUseDirectionalLightAsSun();
 
 				_feature.SetParameters(params);
-				Track(component.GetComponentHandle().value);
+				Track(component.GetComponentHandle().serial);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -195,7 +195,7 @@ namespace zen
 				s.shadowResolution = static_cast<uint32_t>((std::max)(component.GetShadowResolution(), 64));
 
 				_feature.SetParameters(params);
-				Track(component.GetComponentHandle().value);
+				Track(component.GetComponentHandle().serial);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -241,7 +241,7 @@ namespace zen
 				params.windZ = component.WindZ();
 				params.temporalBlend = component.TemporalBlend();
 				_feature.SetParameters(params);
-				Track(component.GetComponentHandle().value);
+				Track(component.GetComponentHandle().serial);
 				return ComponentSyncResult::Tracked;
 			}
 

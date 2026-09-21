@@ -141,7 +141,8 @@ namespace zen
 		// 自動露出は bloom 合成後を計測する(strength≈4% の一様加算なので実害なし)。
 		if (GCVarBloom.Get() != 0 && view.Settings().IsShown(ShowFlags::Bloom))
 		{
-			sceneColor = _bloomPass->AddPass(graph, sceneColor, view);
+			// 設定はまだ view から届かないので既定値を渡す(PostProcessRegistry.md §7 の Snapshot が入ったら差し替える)。
+			sceneColor = _bloomPass->AddPass(graph, sceneColor, view, BloomSettings{});
 			}
 		ctx.Write<SceneColorProduct>(sceneColor);
 	}

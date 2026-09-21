@@ -1,5 +1,6 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include "Post/DepthOfFieldPass.h"
+#include "Post/BloomPass.h"
 #include "Post/MotionBlurPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
@@ -597,5 +598,34 @@ namespace zen::test
 				ADD_FAILURE() << text;
 			}
 		}
+	}
+
+	// 上書きフラグの立っている項目だけが src へ寄り、立っていない項目と品質項目(フラグを持たない)は動かない。
+	TEST(BloomSettingsBlend, BlendsOnlyOverriddenFields)
+	{
+		BloomSettings src{};
+		src.strength = 1.0f;
+		src.radius = 0.25f;
+		src.maxMipCount = 2;
+		src.karisAverage = false;
+
+		BloomSettings dst{};
+		const BloomSettings defaults{};
+
+		const auto bits = [](const BloomOverrideFlags flags) { return static_cast<uint32_t>(flags); };
+
+		BloomSettings::BlendOverridden(dst, src, bits(BloomOverrideFlags::None), 1.0f);
+		EXPECT_EQ(dst.strength, defaults.strength);
+		EXPECT_EQ(dst.radius, defaults.radius);
+
+		BloomSettings::BlendOverridden(dst, src, bits(BloomOverrideFlags::Strength), 0.5f);
+		EXPECT_FLOAT_EQ(dst.strength, 0.5f * (defaults.strength + src.strength));
+		EXPECT_EQ(dst.radius, defaults.radius);
+
+		BloomSettings::BlendOverridden(dst, src, bits(BloomOverrideFlags::Strength | BloomOverrideFlags::Radius), 1.0f);
+		EXPECT_FLOAT_EQ(dst.strength, src.strength);
+		EXPECT_FLOAT_EQ(dst.radius, src.radius);
+		EXPECT_EQ(dst.maxMipCount, defaults.maxMipCount);
+		EXPECT_EQ(dst.karisAverage, defaults.karisAverage);
 	}
 }

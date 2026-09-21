@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 19; // v19: 入力コンテキストのアセット参照指定(InputSetContextActiveById)
+    public const int Version = 20; // v20: コンポーネントを個体(serial)で指す(同じ Entity に同型を複数持てる)+ attach バッチ
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -58,20 +58,21 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<ulong, void> DestroyEntity;
     public delegate* unmanaged<ulong, ulong, int> SetParent;
     public delegate* unmanaged<byte*, ulong> FindEntityByName;
-    public delegate* unmanaged<ulong, byte*, int> AddScriptComponent;
+    public delegate* unmanaged<ulong, byte*, ulong> AddScriptComponent;   // 戻り=アンカーの serial(0=失敗)
     public delegate* unmanaged<ulong, byte*, int> RemoveScriptComponent;
-    public delegate* unmanaged<ulong, byte*, int> AddComponentByTypeName;
+    public delegate* unmanaged<ulong, byte*, ulong> AddComponentByTypeName; // 戻り=serial(0=失敗)
     // アセット(AssetSystemV2 N3e)。guid は ResourceRef の Low/High。
     public delegate* unmanaged<ulong, ulong, void> LoadAsset;    // 非同期ロード依頼(冪等)
     public delegate* unmanaged<ulong, ulong, int> GetResourceState; // ResourceState(C++ ResourceState と一致)
     // コンポーネントフィールドアクセス(型消去 get/set。呼び出し側は schema から生成した型付きアクセサ。
     // id は FNV-1a32=C++ TypeInfo::GetTypeId()/HashReflectedName と同一ハッシュ)。
     public delegate* unmanaged<ulong, uint, int> HasComponent;
-    public delegate* unmanaged<ulong, uint, uint, void*, int, int> ComponentGetField;
-    public delegate* unmanaged<ulong, uint, uint, void*, int, int> ComponentSetField;
+    // (entity, typeId, componentSerial, fieldId, …)。serial = 個体(0 = その型の最初の 1 個)。
+    public delegate* unmanaged<ulong, uint, ulong, uint, void*, int, int> ComponentGetField;
+    public delegate* unmanaged<ulong, uint, ulong, uint, void*, int, int> ComponentSetField;
     // ResourceRef(アセット参照)専用(所有ハンドルのため生バイト書き込み禁止=専用経路)。
-    public delegate* unmanaged<ulong, uint, uint, ulong*, ulong*, int> ComponentGetResourceRef;
-    public delegate* unmanaged<ulong, uint, uint, ulong, ulong, int> ComponentSetResourceRef;
+    public delegate* unmanaged<ulong, uint, ulong, uint, ulong*, ulong*, int> ComponentGetResourceRef;
+    public delegate* unmanaged<ulong, uint, ulong, uint, ulong, ulong, int> ComponentSetResourceRef;
     // cooked Prefab を World へ実体化(戻り値=ルート entity。0=失敗)。pos[3]/rot[4](xyzw)/scale[3]。
     public delegate* unmanaged<ulong, ulong, ulong, float*, float*, float*, ulong> SpawnPrefab;
     // プロファイリング(per-script ゾーン)。IsProfilerActive=0 なら managed 側が呼び出し自体を省く。
@@ -79,7 +80,7 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<byte*, int, void> ProfileScriptBegin;
     public delegate* unmanaged<void> ProfileScriptEnd;
     // 統一 GetComponents(): エンティティの全コンポーネントの実型 TypeId を列挙(戻り値=実個数)。
-    public delegate* unmanaged<ulong, uint*, int, int> GetComponentTypeIds;
+    public delegate* unmanaged<ulong, uint*, ulong*, int, int> GetComponentTypeIds; // (entity, outTypeIds, outSerials, capacity)
     // アニメーション再生(Controller 契約=AnimationModel.md §2-3)。handle=世代付き slot_map key の raw
     // (0=無効)。コマンドはハンドル即返し・適用は native の Gather(PreRender)=遅延適用。
     // AnimPlay(entity, clipGuidLow, clipGuidHigh, loop, rate, fade, priority, startTime) → handle
@@ -101,6 +102,10 @@ internal unsafe struct NativeApiTable
     // 入力: マッピングコンテキストを名前で積み降ろし(name, active)。戻り=名前が見つかったか(未結線=0)
     public delegate* unmanaged<int, byte*, int, int> InputSetContextActive; // (player, name, active)
     public delegate* unmanaged<int, ulong, ulong, int, int> InputSetContextActiveById; // (player, guidLow, guidHigh, active)
+    // コンポーネント個体(v20)
+    public delegate* unmanaged<ulong, uint, ulong> FindComponent;       // (entity, typeId) → その型(多相)の最初の 1 個の serial(0=無し)
+    public delegate* unmanaged<ulong, ulong, uint> GetComponentTypeId;  // (entity, serial) → 実型 TypeId(0=もう付いていない)
+    public delegate* unmanaged<ulong, ulong, int> RemoveComponent;      // (entity, serial) 個体を外す(遅延破棄)
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -109,8 +114,8 @@ internal unsafe struct ManagedApiTable
     public int InteropVersion;
     public delegate* unmanaged<FrameContext*, void> Update;
     public delegate* unmanaged<float, void> LateUpdate; // TickGroup::PreRender(描画発行直前)
-    public delegate* unmanaged<ulong, byte*, byte*, int, void> OnScriptAttached; // (entity, typeName, ztbsFields, len)
-    public delegate* unmanaged<ulong, byte*, void> OnScriptDetached;
+    public delegate* unmanaged<ulong, byte*, byte*, int, ulong, void> OnScriptAttached; // (entity, typeName, ztbsFields, len, anchorSerial)
+    public delegate* unmanaged<ulong, byte*, ulong, void> OnScriptDetached;             // (entity, typeName, anchorSerial)
     public delegate* unmanaged<ulong, void> OnEntityDestroyed;
     public delegate* unmanaged<byte*, int> IsScriptType;
     public delegate* unmanaged<byte*, int> LoadGameAssembly;
@@ -124,7 +129,7 @@ internal unsafe struct ManagedApiTable
     // よって export 不要=退避 blob から game id で再生成する。native 側が各段の間で active world を切替えるため
     // (editor detach=editor world / game attach=game world)、4 フェーズに分けて世界切替を挟む。
     public delegate* unmanaged<ulong*, int, void> DetachEditorInstances;     // (editorIds, count) 退避+detach
-    public delegate* unmanaged<ulong*, ulong*, int, void> AttachGameInstances; // (editorIds, gameIds, count)
+    public delegate* unmanaged<ulong*, ulong*, int, ulong*, ulong*, int, void> AttachGameInstances; // (editorIds, gameIds, count, componentSrc, componentDst, componentCount)
     public delegate* unmanaged<void> DetachGameInstances;                    // game クローンを破棄
     public delegate* unmanaged<void> RestoreEditorInstances;                 // editor を退避 blob から復元
 
@@ -141,6 +146,9 @@ internal unsafe struct ManagedApiTable
     // WaitForDebugger=起動直後の attach 待ち(--waitManagedDebugger。ゲームスレッドをブロック)。
     public delegate* unmanaged<void> LaunchDebugger;
     public delegate* unmanaged<int, void> WaitForDebugger;
+    // attach バッチ(v20): begin〜end の間に取り付いたスクリプトのライフサイクルを end でまとめて呼ぶ。
+    public delegate* unmanaged<void> BeginAttachBatch;
+    public delegate* unmanaged<void> EndAttachBatch;
 }
 
 /// <summary>native 関数表の保持と、managed から使いやすい形のラッパ。</summary>
@@ -171,46 +179,55 @@ internal static unsafe class Native
     internal static bool HasComponent(ulong entityId, uint componentTypeId)
         => Api.HasComponent(entityId, componentTypeId) != 0;
 
+    /// <summary>その型(多相一致)の最初の 1 個の serial(無ければ 0)。</summary>
+    internal static ulong FindComponent(ulong entityId, uint componentTypeId) => Api.FindComponent(entityId, componentTypeId);
+
+    /// <summary>個体の実型 TypeId(もう付いていなければ 0)。</summary>
+    internal static uint GetComponentTypeId(ulong entityId, ulong serial) => serial != 0 ? Api.GetComponentTypeId(entityId, serial) : 0;
+
     /// <summary>
     /// コンポーネントフィールドの型付き読み(alloc-free)。T のサイズは C++ 側フィールドの実サイズと
     /// 一致必須(不一致・不在は false)。生成アクセサ(NativeComponents.g.cs)から呼ばれる。
+    /// 対象は**そのラッパーが指す個体**(<see cref="Component.Serial"/>)。同じ Entity に同型が複数あっても取り違えない。
     /// </summary>
-    internal static bool GetField<T>(ulong entityId, uint componentTypeId, uint fieldId, out T value)
+    internal static bool GetField<T>(Component component, uint fieldId, out T value)
         where T : unmanaged
     {
         T local = default;
-        bool ok = Api.ComponentGetField(entityId, componentTypeId, fieldId, &local, sizeof(T)) != 0;
+        bool ok = Api.ComponentGetField(component.Entity.Id, component.NativeTypeId, component.Serial, fieldId, &local, sizeof(T)) != 0;
         value = local;
         return ok;
     }
 
     /// <summary>コンポーネントフィールドの型付き書き(alloc-free。描画反映は native 側が push)。</summary>
-    internal static bool SetField<T>(ulong entityId, uint componentTypeId, uint fieldId, in T value)
+    internal static bool SetField<T>(Component component, uint fieldId, in T value)
         where T : unmanaged
     {
         fixed (T* p = &value)
         {
-            return Api.ComponentSetField(entityId, componentTypeId, fieldId, p, sizeof(T)) != 0;
+            return Api.ComponentSetField(component.Entity.Id, component.NativeTypeId, component.Serial, fieldId, p, sizeof(T)) != 0;
         }
     }
 
-    internal static bool GetResourceRef(ulong entityId, uint componentTypeId, uint fieldId, out ResourceRef value)
+    internal static bool GetResourceRef(Component component, uint fieldId, out ResourceRef value)
     {
         ulong low = 0, high = 0;
-        bool ok = Api.ComponentGetResourceRef(entityId, componentTypeId, fieldId, &low, &high) != 0;
+        bool ok = Api.ComponentGetResourceRef(component.Entity.Id, component.NativeTypeId, component.Serial, fieldId, &low, &high) != 0;
         value = new ResourceRef { Low = low, High = high };
         return ok;
     }
 
-    internal static bool SetResourceRef(ulong entityId, uint componentTypeId, uint fieldId, in ResourceRef value)
-        => Api.ComponentSetResourceRef(entityId, componentTypeId, fieldId, value.Low, value.High) != 0;
+    internal static bool SetResourceRef(Component component, uint fieldId, in ResourceRef value)
+        => Api.ComponentSetResourceRef(component.Entity.Id, component.NativeTypeId, component.Serial, fieldId, value.Low, value.High) != 0;
 
-    /// <summary>エンティティの全コンポーネントの実型 TypeId を列挙する(戻り値=実個数。バッファ超過分は書かれない)。</summary>
-    internal static int GetComponentTypeIds(ulong entityId, Span<uint> outTypeIds)
+    /// <summary>エンティティの全コンポーネントの実型 TypeId と個体 serial を列挙する(戻り値=実個数。バッファ超過分は書かれない)。</summary>
+    internal static int GetComponentTypeIds(ulong entityId, Span<uint> outTypeIds, Span<ulong> outSerials)
     {
+        int capacity = outTypeIds.Length < outSerials.Length ? outTypeIds.Length : outSerials.Length;
         fixed (uint* p = outTypeIds)
+        fixed (ulong* q = outSerials)
         {
-            return Api.GetComponentTypeIds(entityId, p, outTypeIds.Length);
+            return Api.GetComponentTypeIds(entityId, p, q, capacity);
         }
     }
 

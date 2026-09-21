@@ -35,7 +35,7 @@ namespace zen::test
 		{
 			BinaryWriter writer{ 3 };
 			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-			uint32_t version{ 3 }; // v3: スクリプト record 対応(PrefabInstantiator と一致)
+			uint32_t version{ 4 }; // v4: コンポーネント record に componentLocalId(PrefabInstantiator と一致)
 			uint32_t dependencyCount{ 0 };
 			uint32_t entityCount{ 1 };
 			writer(magic, version, dependencyCount, entityCount);
@@ -47,7 +47,8 @@ namespace zen::test
 			uint32_t componentCount{ 1 };
 			writer(localId, parentLocalId, index, name, visible, componentCount);
 			String transformType{ u8"TransformComponent" };
-			writer(transformType);
+			uint64_t componentLocalId{ 0 }; // 参照されない
+			writer(transformType, componentLocalId);
 			TransformComponent transform{};
 			SaveTagged(writer, transform);
 			const Span<const std::byte> data{ writer.GetData() };

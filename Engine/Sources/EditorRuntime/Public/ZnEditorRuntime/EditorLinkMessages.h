@@ -315,13 +315,18 @@ namespace zen
 		ZNPROPERTY(Field = 3) uint8_t editorHidden{ 0 };
 	};
 
-	/** コンポーネント付与/更新(upsert)。fields = ZTFS v2 full doc のバイト列。 */
+	/**
+	* コンポーネント付与/更新(upsert)。fields = ZTFS v2 full doc のバイト列。
+	* componentId = エディタのセッションのコンポーネント id(オブジェクト参照の解決キー。0 = 参照されない)。
+	* fields の中のオブジェクト参照(EntityHandle / ComponentHandle)は wire ObjectRef(16B = entityId + componentId)で入っており、受信側が実行時ハンドルへ変換する。
+	*/
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneAttachComponentMsg final
 	{
 		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
 		ZNPROPERTY(Field = 2) ProductStringRef componentTypeName{};
 		ZNPROPERTY(Field = 3) ProductSpan<uint8_t> fields{};
+		ZNPROPERTY(Field = 4) uint64_t componentId{ 0 };
 	};
 
 	/** コンポーネント除去。 */
@@ -330,6 +335,8 @@ namespace zen
 	{
 		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
 		ZNPROPERTY(Field = 2) ProductStringRef componentTypeName{};
+		/** 外す個体(エディタのセッションのコンポーネント id)。0 = 旧送信側(その型の最初の 1 個)。 */
+		ZNPROPERTY(Field = 3) uint64_t componentId{ 0 };
 	};
 
 	/**

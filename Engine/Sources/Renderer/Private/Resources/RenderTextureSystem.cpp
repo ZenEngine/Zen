@@ -1,4 +1,5 @@
 #include <ZnRenderer/RenderTextureSystem.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/TextureRenderResource.h>
 #include <ZnRhi/Rhi.h>
 
@@ -41,6 +42,7 @@ namespace zen
 		{
 			return rhi::InvalidBindlessIndex; // GPU 生成失敗(登録しない=次回再試行)
 		}
+		RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderTextureSystem::Resolve(create)"); // GPU 生成 + アップロード積み込み
 		_textures.emplace(key, RenderTexture{ resource.Texture(), resource.SrvIndex() });
 		return resource.SrvIndex();
 	}
@@ -61,6 +63,7 @@ namespace zen
 		{
 			return rhi::InvalidBindlessIndex;
 		}
+		RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderTextureSystem::ResolveCube(create)");
 		_textures.emplace(key, RenderTexture{ resource.Texture(), resource.SrvIndex() });
 		return resource.SrvIndex();
 	}

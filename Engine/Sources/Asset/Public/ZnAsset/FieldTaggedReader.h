@@ -42,6 +42,11 @@ namespace zen
 		Fixed64 = 5, String = 6, Struct = 7, Array = 8, Bytes = 9, AssetRef = 10,
 		// first-class 数学型(サイズ固定。不一致は parse エラー)
 		Float2 = 11, Float3 = 12, Float4 = 13, Color32 = 14, Guid = 15,
+		// オブジェクト参照(Entity / コンポーネント)。16B = entityId u64 + componentId u64。**同期 / cooked 専用**
+		// (保存形式では identity の文字列)。id の意味は文脈が決め(エディタのセッション id / cooked local id)、
+		// 受け側が実行時ハンドルへ変換する。AssetRef と幅は同じだが意味が違うので wire を分ける
+		// (スクリプトの値は型を知らずに運ぶので、wire で見分けられないと変換できない)。
+		ObjectRef = 16,
 	};
 
 	/** ZTFS のタグ付き値(木)。Struct はフィールド名で、Array は要素で辿る。 */
@@ -108,6 +113,15 @@ namespace zen
 			if (_wire != FieldWire::AssetRef) { return false; }
 			outLow = _refLow;
 			outHigh = _refHigh;
+			return true;
+		}
+
+		/** ObjectRef(16B)。wire が ObjectRef のときだけ true を返し entityId / componentId を書く。 */
+		[[nodiscard]] bool TryGetObjectRef(uint64_t& outEntityId, uint64_t& outComponentId) const noexcept
+		{
+			if (_wire != FieldWire::ObjectRef) { return false; }
+			outEntityId = _refLow;
+			outComponentId = _refHigh;
 			return true;
 		}
 

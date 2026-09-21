@@ -100,11 +100,13 @@ namespace ZenEditor.Core.Assets
                 // 既存 id の最大から採番するので、ここで最大+1 を振れば以後も衝突しない)。
                 if (synthesized.Count > 0)
                 {
-                    ulong next = MaxComponentId(asset.Entities);
+                    // 保存された採番上限より上から振る(削除済みの番号を再利用しない)。振った分は上限へ反映する。
+                    ulong next = Math.Max(MaxComponentId(asset.Entities), asset.ComponentIdHighWater);
                     foreach (ComponentInstance component in synthesized)
                     {
                         component.Id = new ComponentId(++next);
                     }
+                    asset.ComponentIdHighWater = Math.Max(asset.ComponentIdHighWater, next);
                 }
             }
             asset.BindSchema(factory.Registry);

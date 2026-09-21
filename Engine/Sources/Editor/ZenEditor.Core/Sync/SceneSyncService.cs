@@ -133,6 +133,9 @@ namespace ZenEditor.Core.Sync
             {
                 SendSpawnRecursive(document, root, EntityId.None);
             }
+            // オブジェクト参照の 2 パス目: 参照先が参照元より後ろに並んでいると、1 パス目の時点ではランタイムが相手を
+            // まだ知らない。全個体を送り終えてから、参照を持つコンポーネントだけ送り直す(Attach は upsert)。
+            ResendReferrers(document, targets: null);
             _bridge.Send(new EndLoadLevel(NextStamp(ChangeOrigin.Editor)));
         }
 
@@ -188,8 +191,93 @@ namespace ZenEditor.Core.Sync
             }
             // 参照アセット(ResourceRef)の Guid → パスを先に届ける(ランタイムが lazy ロードで解決できるように)。
             SendAssetPathsFor(component);
-            byte[] fields = StructValueTaggedCodec.Encode(component.Type, component.Values, _schema);
-            _bridge.Send(new AttachComponentMsg(NextStamp(ChangeOrigin.Editor), owner, component.Type.Name, fields));
+            // オブジェクト参照は identity → セッション id の組へ変換して送る(ランタイムがハンドルへ変換する)。
+            // 参照を持たない型では索引を作らない(大半のコンポーネントはここで終わる)。
+            Func<SceneObjectRef, (ulong Entity, ulong Component)>? objectRefs = null;
+            if (_document is { } document && HasObjectRefs(component.Type))
+            {
+                var index = new SceneObjectIndex(document);
+                objectRefs = reference =>
+                {
+                    (Entity? entity, ComponentInstance? target) = index.Resolve(reference);
+                    return entity == null ? (0UL, 0UL) : (entity.Id.Value, target?.Id.Value ?? 0UL);
+                };
+            }
+            byte[] fields = StructValueTaggedCodec.Encode(component.Type, component.Values, _schema, objectRefs);
+            _bridge.Send(new AttachComponentMsg(
+                NextStamp(ChangeOrigin.Editor), owner, component.Type.Name, fields, component.Id.Value));
+        }
+
+        // 型がオブジェクト参照を持ち得るか(型ごとに 1 回だけ調べる)。
+        private readonly Dictionary<ZnClass, bool> _hasObjectRefs = new();
+
+        private bool HasObjectRefs(ZnClass type)
+        {
+            if (_schema == null)
+            {
+                return false;
+            }
+            if (!_hasObjectRefs.TryGetValue(type, out bool has))
+            {
+                has = _schema.GetAllFields(type).Any(field => SceneObjectRefs.MayContainRefs(field.Type, _schema));
+                _hasObjectRefs[type] = has;
+            }
+            return has;
+        }
+
+        /// <summary>
+        /// オブジェクト参照を持つコンポーネントを送り直す。<paramref name="targets"/> が null なら全部、非 null なら
+        /// 「その個体のどれかを指している」ものだけ。
+        ///
+        /// 個体が(再)出現すると、それを指していた参照のセッション id が変わり得る(削除の Undo は同じ id だが、
+        /// テンプレートで消して戻した派生個体は新しい id になる)。ランタイムが持つのはハンドルなので、参照元の値を
+        /// 送り直して引き直させる。ランタイム側に「待ち表」を持たずに済む(エディタが identity を持っているため)。
+        /// </summary>
+        private void ResendReferrers(EntityDocument document, IReadOnlySet<Entity>? targets)
+        {
+            if (_schema == null)
+            {
+                return;
+            }
+            var index = new SceneObjectIndex(document);
+            foreach (SceneObjectIndex.Item item in index.Items)
+            {
+                foreach (ComponentInstance component in item.Entity.Components)
+                {
+                    if (!HasObjectRefs(component.Type))
+                    {
+                        continue;
+                    }
+                    if (targets != null)
+                    {
+                        if (targets.Contains(item.Entity))
+                        {
+                            continue; // 出現した個体自身のコンポーネントは呼び出し側が送る
+                        }
+                        bool pointsAtTarget = SceneObjectRefs.Enumerate(component.Type, component.Values, _schema)
+                            .Any(reference => index.Resolve(reference).Entity is { } entity && targets.Contains(entity));
+                        if (!pointsAtTarget)
+                        {
+                            continue;
+                        }
+                    }
+                    SendComponent(item.Entity.Id, component);
+                }
+            }
+        }
+
+        /// <summary>個体とその子孫を全部送る(コンポーネント → Ready → 子の Spawn を、親 → 子の順で)。ルートの Spawn は呼び出し側。</summary>
+        private void SendSubtree(Entity entity, HashSet<Entity> appeared)
+        {
+            appeared.Add(entity);
+            SendComponents(entity);
+            _bridge.Send(new EntityReadyMsg(NextStamp(ChangeOrigin.Editor), entity.Id));
+            for (int index = 0; index < entity.Children.Count; index++)
+            {
+                Entity child = entity.Children[index];
+                _bridge.Send(new SpawnEntity(NextStamp(ChangeOrigin.Editor), child.Id, entity.Id, index, child.Name, child.Visible));
+                SendSubtree(child, appeared);
+            }
         }
 
         private void SendAssetPathsFor(ComponentInstance component)
@@ -437,8 +525,15 @@ namespace ZenEditor.Core.Sync
             // Undo(逆適用)は送信方向を反転する: Create↔Destroy / Attach↔Detach。型だけで方向を決めると
             // Undo で「削除の再送」になり、エディタは復元されてもランタイムが復元されない。
             bool inverted = batch.Inverted;
+            var appeared = new HashSet<Entity>(); // このバッチで(再)出現した個体(子孫を含む)
             foreach (ISceneChange change in batch.Changes)
             {
+                // 削除の Undo で既に部分木ごと送った個体(同じバッチで親と子の両方が名指された場合)は重ねて送らない。
+                if (change.Kind == SceneChangeKind.Deleted && inverted
+                    && document.Index.TryGetEntity(change.Entity, out Entity alreadySent) && appeared.Contains(alreadySent))
+                {
+                    continue;
+                }
                 if (TranslateLocal(document, change, inverted) is { } message)
                 {
                     _bridge.Send(message);
@@ -450,8 +545,19 @@ namespace ZenEditor.Core.Sync
                     (change.Kind == SceneChangeKind.Deleted && inverted);
                 if (entityAppears)
                 {
-                    SendComponents(document.GetEntity(change.Entity));
-                    _bridge.Send(new EntityReadyMsg(NextStamp(ChangeOrigin.Editor), change.Entity));
+                    Entity appearedRoot = document.GetEntity(change.Entity);
+                    if (change.Kind == SceneChangeKind.Deleted)
+                    {
+                        // 削除の Undo は**部分木ごと**戻るのに、変更が名指すのはルートだけ。子孫も送らないとランタイムに
+                        // 再生成されない(EntityReference.md P2)。生成(Created)は個体ごとに変更が来るので従来どおり 1 体ずつ。
+                        SendSubtree(appearedRoot, appeared);
+                    }
+                    else
+                    {
+                        appeared.Add(appearedRoot);
+                        SendComponents(appearedRoot);
+                        _bridge.Send(new EntityReadyMsg(NextStamp(ChangeOrigin.Editor), change.Entity));
+                    }
                 }
                 else if (change is AddComponentChange add)
                 {
@@ -459,7 +565,7 @@ namespace ZenEditor.Core.Sync
                     if (inverted)
                     {
                         _bridge.Send(new DetachComponentMsg(
-                            NextStamp(ChangeOrigin.Editor), change.Entity, add.Component.Type.Name));
+                            NextStamp(ChangeOrigin.Editor), change.Entity, add.Component.Type.Name, add.Component.Id.Value));
                     }
                     else
                     {
@@ -476,14 +582,30 @@ namespace ZenEditor.Core.Sync
                     else
                     {
                         _bridge.Send(new DetachComponentMsg(
-                            NextStamp(ChangeOrigin.Editor), change.Entity, remove.Component.Type.Name));
+                            NextStamp(ChangeOrigin.Editor), change.Entity, remove.Component.Type.Name, remove.Component.Id.Value));
                     }
                 }
                 else if (change is SetComponentValuesChange values)
                 {
-                    // 値の置き換え。Attach は型名キーの upsert なので、適用も Undo も
+                    // 値の置き換え。Attach はコンポーネント id キーの upsert(同じ id = 同じ個体の更新)なので、適用も Undo も
                     // 「今の値を full payload で送る」だけでよい(方向の反転が要らない状態ベースの変更)。
                     SendComponent(change.Entity, values.Component);
+                }
+            }
+            if (appeared.Count != 0)
+            {
+                // 出現した個体を指していた参照を引き直させる(セッション id が変わっていても繋がる)。
+                ResendReferrers(document, appeared);
+                // 出現した個体同士の参照: 参照先が後ろに並んでいた分を拾う。
+                foreach (Entity entity in appeared)
+                {
+                    foreach (ComponentInstance component in entity.Components)
+                    {
+                        if (HasObjectRefs(component.Type))
+                        {
+                            SendComponent(entity.Id, component);
+                        }
+                    }
                 }
             }
         }

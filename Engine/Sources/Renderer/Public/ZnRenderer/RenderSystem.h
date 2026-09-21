@@ -116,11 +116,52 @@ namespace zen
 		*/
 		GpuMaterial RegisterDevFallbackMaterial(uint32_t albedoSrvIndex);
 
+		//--- 描画フレームの括り(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-3 の 1) ---
+		//
+		// 「描画フレーム」は RenderSystem が所有する: RHI のフレーム進行(Device::BeginFrame/EndFrame =
+		// transient リング・フレーム末フェンス)、アップロードページの回収、**描画フレーム番号**をここで進める。
+		// フレーム駆動側(EngineLoop)は Device を直接進めない。
+		//
+		// 番号は 2 系統ある:
+		//  - **sim フレーム番号**(EngineLoop の tick 数。TickInfo::frameNumber・自動化の --*-frame)
+		//  - **描画フレーム番号**(<see cref="RenderFrameIndex"/>。view.FrameIndex・履歴パリティ・readback リングの
+		//    スロット・binder の BeginFrame)。描画しなかった tick では進まない = sim と 1:1 とは限らない。
+		// 描画へ渡る値は同期点で RenderInput に写したコピーで、描画中に GT のカウンタを読む経路は無い。
+
+		/**
+		* 描画フレームを開く(Device::BeginFrame + アップロードページ回収 + 完了したピック結果の回収)。
+		* **位置は暫定で tick の先頭**(EngineLoop)。sim と描画を重ねる段では同期点の先頭へ移す — その前提は、
+		* 同期点より前にゲーム側が GPU 作業を直接発行する経路(地形の編集セッション/侵食ベイクの即時実行・
+		* 読み戻し)がバリア経由になること(今はそれらがこの括りの内側で走ることに依存している)。
+		*/
+		void BeginRenderFrame();
+
+		/** BeginRenderFrame と EndRenderFrame の間か(描画を 1 度も発行しなかった tick の後始末判定用)。 */
+		[[nodiscard]] bool IsInRenderFrame() const noexcept { return _inRenderFrame; }
+
+		/** 今の(開いていなければ次に開く)描画フレームの番号。EndRenderFrame で進む。 */
+		[[nodiscard]] uint64_t RenderFrameIndex() const noexcept { return _renderFrameIndex; }
+
+		//--- ゲーム側 ⇔ 描画側の受け渡し口(§7-3 の 5。ゲーム側は RenderPipeline のメソッドを直接呼ばない) ---
+
+		/**
+		* GPU ピックを要求する(ゲーム側)。要求は次にその viewport を描く時に描画側がパイプラインへ渡す。
+		* 同一 viewport の未消化要求は後勝ち。未生成/ピック非対応の viewport は描画側で捨てられる。
+		*/
+		void RequestPick(uint64_t viewportId, uint32_t x, uint32_t y);
+
+		/** 完了したピック結果を 1 件取り出す(ゲーム側。true = outPickingId 有効。0 = 何もない場所)。 */
+		[[nodiscard]] bool TryTakePickResult(uint64_t viewportId, uint32_t& outPickingId);
+
+		/** viewport を描く直前に描画側(RenderViewport)が呼ぶ: この viewport 宛ての要求をパイプラインへ渡す。 */
+		void DispatchViewportRequests(uint64_t viewportId, RenderPipeline& pipeline);
+
 		/**
 		* **描画フレームの末尾**(全窓の RenderGraph::Execute の後に 1 回。描画側 = UiRenderer::EndFrame が呼ぶ)。
 		* 「描画がそのフレームを処理し終えた」ことに依存する後始末をここへ集める:
 		*  - 生存する全 RenderScene の prevTransform 追従(TAA velocity 用。描いた状態が次フレームの prev)
 		*  - hot-reload で retire した旧 GPU 実体(mesh / texture / terrain)の実破棄
+		*  - Device::EndFrame(フレーム末フェンス)と描画フレーム番号の前進
 		* ゲーム側(World / 結線層)は呼ばない = 描画シーンの窓外書き込みにならない(RenderSceneWriteGate)。
 		* sim と描画を重ねる段では、これが RenderThread 側のフレーム末処理になる。
 		*/
@@ -147,6 +188,22 @@ namespace zen
 		RenderTerrainSystem _renderTerrains; // 地形 GPU 実体の所有者(全シーン共有。ノード param を _materials へ登録)
 		MaterialShaderCache _materialShaders;
 		PsoCache _psoCache; // パス PSO の共有キャッシュ(pipeline 群より先に生成・後に破棄)
+		struct PickRequest final
+		{
+			uint64_t viewportId{ 0 };
+			uint32_t x{ 0 };
+			uint32_t y{ 0 };
+		};
+		struct PickResult final
+		{
+			uint64_t viewportId{ 0 };
+			uint32_t pickingId{ 0 };
+		};
+		// 受け渡し口の実体。今は単一スレッドなので素の配列(重ねる段では同期点で受け渡すか、ここだけ排他する)。
+		std::vector<PickRequest> _pickRequests; // ゲーム側が積み、描画側が viewport を描く直前に引き取る
+		std::vector<PickResult> _pickResults;   // 描画側が BeginRenderFrame で積み、ゲーム側が取り出す
+		uint64_t _renderFrameIndex{ 0 };
+		bool _inRenderFrame{ false };
 		std::vector<RenderScene*> _scenes; // 生存中の RenderScene(非所有。scene の ctor/dtor が登録/解除)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderViewState>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> _viewportPipelines; // 最後に宣言 = 最初に破棄

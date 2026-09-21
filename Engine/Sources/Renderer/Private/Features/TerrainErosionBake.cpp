@@ -1,4 +1,5 @@
 #include <ZnRenderer/TerrainErosionBake.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/GpuUploadManager.h>
@@ -164,6 +165,8 @@ namespace zen
 	bool TerrainErosionBake::Begin(const TerrainRenderResource& terrain, const Span<const float> lod0Heights,
 		const TerrainErosionParams& params, const float heightUnit)
 	{
+		// ゲーム側(エディタのベイク操作)が描画側の実体を直接作り替える入口。描画中は契約違反・それ以外は窓外として数える。
+		RenderSceneWriteGate::NoteWrite(u8"TerrainErosionBake::Begin");
 		End();
 		const uint32_t sectorsX{ terrain.SectorsX() }, sectorsZ{ terrain.SectorsZ() };
 		const size_t sectorCount{ static_cast<size_t>(sectorsX) * sectorsZ };
@@ -477,6 +480,9 @@ namespace zen
 		{
 			return true;
 		}
+		// ここから先はゲーム側が GPU 作業を直接発行して CPU で待つ(即時の読み戻し)。sim と描画を重ねる段では
+		// 「描画側が手持ちのフレームを処理し終えるまで待つ」バリアの内側で行う操作 = 窓外として見えるようにしておく。
+		RenderSceneWriteGate::NoteWrite(u8"TerrainErosionBake::EnsureReadback");
 		const size_t count{ static_cast<size_t>(_width) * _height };
 		const std::vector<std::byte> deltaBytes{ ReadbackTexture(_delta, 2) };
 		_deltaCpu.resize(count);

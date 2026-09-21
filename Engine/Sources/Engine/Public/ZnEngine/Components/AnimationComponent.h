@@ -12,7 +12,7 @@ namespace zen
 	* (hot-reload/undo に強い。物理の WorldPhysicsAttachment と同じ分担)。
 	* ブレンド/ステートマシンは AnimGraphInstance の差し替えで載る(このコンポーネントは既定クリップの入口)。
 	*/
-	ZNCLASS()
+	ZNCLASS(DisallowMultiple) // 1 Entity = 1 再生系(ポーズの書き先が 1 つ)
 	class ZNENGINE_API AnimationComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

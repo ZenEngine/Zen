@@ -39,7 +39,8 @@ namespace zen
 	{
 	}
 
-	RGTextureHandle PathTracerPass::AddPass(RenderGraph& graph, const PathTracerInputs& inputs, RenderView& view)
+	RGTextureHandle PathTracerPass::AddPass(RenderGraph& graph, const PathTracerInputs& inputs, RenderView& view,
+		const PathTracerSettings& settings)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
@@ -90,7 +91,7 @@ namespace zen
 			},
 			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
 				inputs, historyValid = handles.valid, sampleIndex = state.sampleCount,
-				settings = _settings, width, height](
+				settings, width, height](
 				const RenderGraphRegistry& registry, const PathTracerPassData& passData, rhi::CommandContext& commandContext)
 			{
 				ptgen::gPathTracerCB constants{};

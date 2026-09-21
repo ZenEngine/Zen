@@ -107,7 +107,7 @@ namespace zen
 	SSAOPass::~SSAOPass() = default;
 
 	RGTextureHandle SSAOPass::AddPasses(RenderGraph& graph, const RenderView& view,
-		RGTextureHandle sceneDepth, RGTextureHandle gbufferNormal)
+		RGTextureHandle sceneDepth, RGTextureHandle gbufferNormal, const SsaoSettings& settings)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
@@ -115,7 +115,7 @@ namespace zen
 		// ---- GTAO 定数の共通部を組み立てる。リソースインデックスは各パスの execute 時に埋め、
 		//      パスごとに transient リングへ upload して b2 で供給する。 ----
 		SsaoPassConstants baseConstants{};
-		UpdateGtaoConstants(baseConstants, width, height, _settings, view.WorldToView(), view.ViewToClip());
+		UpdateGtaoConstants(baseConstants, width, height, settings, view.WorldToView(), view.ViewToClip());
 
 		// ---- 作業テクスチャ(すべてトランジェント)。 ----
 		// view 空間深度の MIP チェーン。プリフィルタが per-mip UAV へ書き、メインパスが SRV で SampleLevel する。
@@ -178,7 +178,7 @@ namespace zen
 			});
 
 		// ---- パス 2: メイン GTAO(AO term + エッジ出力)。 ----
-		const int qualityLevel{ std::clamp(_settings.qualityLevel, 0, 3) };
+		const int qualityLevel{ std::clamp(settings.qualityLevel, 0, 3) };
 		struct MainPassData
 		{
 			RGTextureSRV workingDepth{};
@@ -215,7 +215,7 @@ namespace zen
 			RGTextureSRV edges{};
 			RGTextureUAV outAoTerm{};
 		};
-		const int denoisePassCount{ std::clamp(_settings.denoisePasses, 1, 3) };
+		const int denoisePassCount{ std::clamp(settings.denoisePasses, 1, 3) };
 		RGTextureHandle currentAoTerm{ aoTermPing }; // main が書いた側から開始(version-less の identity)
 		RGTextureHandle spareAoTerm{ aoTermPong };
 		(void)main;

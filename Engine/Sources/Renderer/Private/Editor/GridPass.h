@@ -40,19 +40,16 @@ namespace zen
 		GridPass(const GridPass&) = delete;
 		GridPass& operator=(const GridPass&) = delete;
 
-		[[nodiscard]] GridSettings& Settings() noexcept { return _settings; }
-		[[nodiscard]] const GridSettings& Settings() const noexcept { return _settings; }
-
 		/**
 		* グリッドを graph へ積み、合成後の HDR シーンカラー(入力と同じハンドル)を返す。
 		* sceneDepth は G-Buffer の reverse-Z 深度(ShaderResource)。view は b1 定数(viewProj/invViewProj)を供給する。
+		* 設定は呼び出しごとに受け取る(パスは設定を持たない)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-			RGTextureHandle sceneDepth, RenderView& view);
+			RGTextureHandle sceneDepth, RenderView& view, const GridSettings& settings);
 
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
-		GridSettings _settings{};
 	};
 }

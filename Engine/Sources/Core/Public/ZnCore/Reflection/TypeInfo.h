@@ -65,9 +65,27 @@ namespace zen
 		Enum,
 		/** アセット/リソース参照(値は対象アセットの Guid)。`resourceTypeId` に参照先の wire 型 ID を持つ。 */
 		ResourceRef,
+		/**
+		* Entity への参照(`EntityHandle`)。実行時はハンドル、シリアライズの境界でだけ id になる
+		* (変換 = `ObjectRefTranslator`。wire は entityId:u64)。
+		*/
+		EntityRef,
+		/**
+		* コンポーネントへの参照(`ComponentHandle` / `TComponentHandle<T>`)。wire は entityId:u64 + componentId:u64。
+		* 型制約(`TComponentHandle<T>` の T)は `ReflectedTypeDesc::GetComponentRefType()`(型なしの `ComponentHandle` は nullptr)。
+		*/
+		ComponentRef,
 	};
 
-	/** プリミティブKindのバイトサイズ(String/Struct/Vectorは0)。 */
+	/** `EntityRef` / `ComponentRef` の wire サイズ(ハンドルの sizeof とは無関係 = id の幅)。 */
+	inline constexpr uint32_t kEntityRefWireSize{ 8 };
+	inline constexpr uint32_t kComponentRefWireSize{ 16 };
+
+	/**
+	* プリミティブKindのバイトサイズ(String/Struct/Vectorは0)。
+	* `EntityRef` / `ComponentRef` も **0**(= 生バイトで転送してはならない。ハンドルは World のセッション内でしか
+	* 意味を持たないので、既定の「サイズぶん memcpy」経路に落ちたら値を落とす側へ倒す)。
+	*/
 	[[nodiscard]] constexpr uint32_t GetReflectedKindSize(ReflectedKind kind) noexcept
 	{
 		switch (kind)
@@ -99,6 +117,14 @@ namespace zen
 		return hash;
 	}
 
+	/**
+	* 「この型は Entity への参照ハンドルである」という名乗り。ZnCore は `EntityHandle` を知らないので、
+	* 定義側(ZnEngine の EntityHandle.h)が `true` へ特殊化する(`DescribeReflectedType` が EntityRef と分類する)。
+	* コンポーネント参照は静的メンバ `kIsComponentRef` のダックタイプで検出する(`kResourceTypeId` と同じ流儀)。
+	*/
+	template<typename T>
+	inline constexpr bool kIsReflectedEntityRef{ false };
+
 	enum class ReflectedFieldFlags : uint32_t
 	{
 		None = 0,
@@ -113,6 +139,7 @@ namespace zen
 	* 値型の記述。**フィールド自身にも動的配列の要素にも同じ形を使う**(エディタ側スキーマの ZnTypeRef と同形)。
 	* Struct/Enum のとき structType(Enum のときは指す TypeInfo が IsEnum())、
 	* ResourceRef のとき resourceTypeId(参照先 Resource の kTypeId)/ ownsResource / resourceAssignFn が有効。
+	* ComponentRef のとき structType = 参照先コンポーネントの型制約(GetComponentRefType()。型なしは nullptr)。
 	*/
 	struct ReflectedTypeDesc final
 	{
@@ -132,6 +159,11 @@ namespace zen
 		* 同一 Guid は no-op(解決済みキャッシュを壊さない)。
 		*/
 		void (*resourceAssignFn)(void* ref, const Guid& id){ nullptr };
+		/** ComponentRef の型制約(`TComponentHandle<T>` の T。型なしの `ComponentHandle` / ComponentRef 以外は nullptr)。 */
+		[[nodiscard]] const TypeInfo* GetComponentRefType() const noexcept
+		{
+			return kind == ReflectedKind::ComponentRef ? structType : nullptr;
+		}
 	};
 
 	struct ReflectedField final
@@ -245,6 +277,25 @@ namespace zen
 		*/
 		[[nodiscard]] const std::vector<uint32_t>& GetRequiredComponents() const noexcept { return _requiredComponents; }
 
+		/**
+		* この型が**直接** ZNCLASS(DisallowMultiple) を宣言したか。宣言した型 T について「同じ Entity に、T として読める
+		* コンポーネント(T とその派生)は 1 個まで」。既定は複数可。判定は <see cref="FindDisallowMultipleRoot"/>。
+		*/
+		[[nodiscard]] bool DeclaresDisallowMultiple() const noexcept { return _disallowMultiple; }
+
+		/** 自分〜基底チェーンで最初に DisallowMultiple を宣言している型(無ければ nullptr = 複数可)。 */
+		[[nodiscard]] const TypeInfo* FindDisallowMultipleRoot() const noexcept
+		{
+			for (const TypeInfo* current{ this }; current != nullptr; current = current->GetSuper())
+			{
+				if (current->_disallowMultiple)
+				{
+					return current;
+				}
+			}
+			return nullptr;
+		}
+
 		/** この型が enum か。true のとき GetUnderlyingKind()/GetEnumValues() が有効。 */
 		[[nodiscard]] bool IsEnum() const noexcept { return _isEnum; }
 		[[nodiscard]] ReflectedKind GetUnderlyingKind() const noexcept { return _underlyingKind; }
@@ -344,6 +395,7 @@ namespace zen
 		void SetEnum(ReflectedKind underlyingKind) noexcept { _isEnum = true; _underlyingKind = underlyingKind; }
 		void AddEnumValue(ReflectedEnumValue value) { _enumValues.push_back(value); }
 		void AddRequiredComponent(uint32_t typeId) { _requiredComponents.push_back(typeId); }
+		void SetDisallowMultiple() { _disallowMultiple = true; }
 
 	private:
 		const char8_t* _name;
@@ -356,6 +408,7 @@ namespace zen
 		std::vector<ReflectedField> _fields{};
 		std::vector<ReflectedFunction> _functions{};
 		std::vector<uint32_t> _requiredComponents{}; // ZNCLASS(RequireComponent = X)。直接宣言分のみ
+		bool _disallowMultiple{ false };             // ZNCLASS(DisallowMultiple)。直接宣言分のみ
 		bool _isEnum{ false };
 		ReflectedKind _underlyingKind{ ReflectedKind::None };
 		std::vector<ReflectedEnumValue> _enumValues{};
@@ -510,6 +563,18 @@ namespace zen
 			else if constexpr (ReflectedStruct<Decayed>)
 			{
 				return ReflectedTypeDesc{ .kind = ReflectedKind::Struct, .structType = &Decayed::StaticTypeInfo() };
+			}
+			else if constexpr (kIsReflectedEntityRef<Decayed>)
+			{
+				return ReflectedTypeDesc{ .kind = ReflectedKind::EntityRef };
+			}
+			else if constexpr (requires { Decayed::kIsComponentRef; })
+			{
+				// ComponentHandle / TComponentHandle<T>。型制約は ComponentRefType()(型なし = nullptr)。
+				// T が登録中の型自身(自己参照)や互いを指し合う型(相互参照)でも安全: StaticTypeInfo() は構築の途中で
+				// 再入されると「器」をそのまま返す(ZEN_BEGIN_REFLECT)。
+				// TComponentHandle<T> は T::StaticTypeInfo() を引くので、登録する翻訳単位で T が完全型であること。
+				return ReflectedTypeDesc{ .kind = ReflectedKind::ComponentRef, .structType = Decayed::ComponentRefType() };
 			}
 			else if constexpr (requires { Decayed::kResourceTypeId; })
 			{
@@ -678,6 +743,12 @@ namespace zen
 			_info.AddRequiredComponent(HashReflectedName(typeName));
 		}
 
+		/** ZNCLASS(DisallowMultiple) → ZEN_REFLECT_DISALLOW_MULTIPLE。 */
+		void SetDisallowMultiple()
+		{
+			_info.SetDisallowMultiple();
+		}
+
 		template<typename T>
 		void AddField(const char8_t* name, uint32_t offset, T* typeTag, ReflectedFieldFlags flags = ReflectedFieldFlags::None)
 		{
@@ -794,12 +865,33 @@ namespace zen
 /** 識別子を文字列化し、UTF-8(char8_t)として扱う。リフレクション名はASCII識別子なのでreinterpretで安全。 */
 #define ZEN_REFLECT_U8(x) reinterpret_cast<const char8_t*>(#x)
 
-/** cppに書く。フィールド登録の開始。 */
+/**
+* cppに書く。フィールド登録の開始。
+*
+* **型情報は「器」と「中身」の 2 段階で作る。** 器(名前・サイズ・アライン = 同一性。アドレスが型の identity)を先に置き、
+* 中身(フィールド・関数・基底)は初回の StaticTypeInfo() が 1 回だけ構築して器へ入れる。構築の途中で StaticTypeInfo() が
+* **再入**されたら(自分自身を指すフィールド / 互いを指し合う型 / 自分を要素に持つ動的配列)、構築は始めずに器をそのまま返す。
+* = 「型情報を参照する」ことは「その型情報を完成させる」ことを待たない。参照を持つ側(structType 等)はポインタを控えるだけで、
+* 中身は相手の構築が終わった時点で同じアドレスに入る。
+*
+* 1 つの static を構築ラムダで初期化する形(旧実装)は、この再入で初期化中の static を待ち続けて止まる。
+*
+* 注意:
+*   - 構築の途中(= 静的初期化の間)に他の型の**中身**(GetFields() 等)を読むと、まだ空のことがある。登録コードが
+*     控えてよいのはポインタ・名前・サイズまで。起動後(全 TypeRegistrar の実行後)は全型が完成している。
+*   - 構築開始フラグは素の static(スレッド安全な guard を付けると再入で止まる)。TypeRegistrar が静的初期化の間に
+*     構築を済ませる(main 前・DLL ロード中 = 単一スレッド)という TypeRegistry の前提に乗る。
+*/
 #define ZEN_BEGIN_REFLECT(Type) \
 	const ::zen::TypeInfo& Type::StaticTypeInfo() \
 	{ \
 		using ReflectedType = Type; \
-		static const ::zen::TypeInfo s_typeInfo{ []() \
+		static ::zen::TypeInfo s_typeInfo{ ZEN_REFLECT_U8(Type), sizeof(ReflectedType), alignof(ReflectedType) }; \
+		static bool s_zenTypeInfoBuildStarted{ false }; \
+		if (!s_zenTypeInfoBuildStarted) \
+		{ \
+			s_zenTypeInfoBuildStarted = true; \
+			s_typeInfo = []() \
 		{ \
 			::zen::TypeInfoBuilder builder{ ZEN_REFLECT_U8(Type), sizeof(ReflectedType), alignof(ReflectedType) }; \
 			builder.SetOps<ReflectedType>();
@@ -815,6 +907,10 @@ namespace zen
 /** 必須コンポーネントの登録(ZNCLASS(RequireComponent = TypeName) から生成される)。 */
 #define ZEN_REFLECT_REQUIRE(TypeName) \
 			builder.AddRequiredComponent(ZEN_REFLECT_U8(TypeName));
+
+/** 同じ Entity に 2 個以上付けられない型の宣言(ZNCLASS(DisallowMultiple) から生成される)。 */
+#define ZEN_REFLECT_DISALLOW_MULTIPLE() \
+			builder.SetDisallowMultiple();
 
 #define ZEN_REFLECT_FIELD(FieldName) \
 			builder.AddField(ZEN_REFLECT_U8(FieldName), static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
@@ -846,7 +942,8 @@ namespace zen
 /** 終了+TypeRegistryへの静的登録。Typeは単一識別子であること(名前空間は外側で開く)。 */
 #define ZEN_END_REFLECT(Type) \
 			return builder.Build(); \
-		}() }; \
+		}(); \
+		} \
 		return s_typeInfo; \
 	} \
 	static const ::zen::TypeRegistrar s_zenTypeRegistrar_##Type{ &Type::StaticTypeInfo };

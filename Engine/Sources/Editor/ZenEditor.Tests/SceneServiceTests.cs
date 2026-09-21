@@ -81,6 +81,45 @@ namespace ZenEditor.Tests
             Assert.Equal(id, last.Changes[0].Entity);
         }
 
+        /// <summary>
+        /// Delete は選択の解除まで含めて **1 Undo エントリ**。選択は履歴に積まれるので、別エントリになると
+        /// Ctrl+Z 1 回で選択だけが戻り、個体が戻らない(= 削除が取り消せないように見える)。
+        /// </summary>
+        [Fact]
+        public void OutlinerDataSource_Delete_IsOneUndoEntry_WithDeselection()
+        {
+            var mount = new ContentMount(new List<PathPair>());
+            var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+            var sessions = new AssetSessionRegistry();
+            var assets = new AssetManager(new AssetSerializer(new AssetTypeRegistry()), db, mount, db, sessions);
+            var history = new UndoRedoHistory();
+            var svc = new SceneService(assets, history, sessions);
+            var selection = new SelectionService(history);
+            var ds = new SceneOutlinerDataSource(svc, selection);
+            svc.NewEmptyScene("L");
+
+            EntityDocument doc = svc.ActiveDocument!;
+            EntityId id = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
+            Assert.True(doc.Index.TryGetEntity(id, out Entity entity));
+            selection.SetSelection(new object[] { entity });
+            int before = history.AppliedCount;
+
+            ds.DeleteEntities(new[] { entity });
+            // アウトライナーは行が消えた後に「選択なし」を publish する。先に外してあるので記録されない。
+            selection.SetSelection(Array.Empty<object>());
+
+            Assert.False(doc.Index.TryGetEntity(id, out _));
+            Assert.Empty(selection.Selection);
+            Assert.Equal(before + 1, history.AppliedCount);
+            Assert.Equal("Delete Entity", history.History[^1].Label);
+
+            history.Undo(); // 1 回で 個体 + 選択 が戻る
+            Assert.True(doc.Index.TryGetEntity(id, out Entity restored));
+            Assert.Same(entity, restored);
+            Assert.Same(entity, Assert.Single(selection.Selection));
+        }
+
         [Fact]
         public void OutlinerDataSource_ForwardsEdited()
         {

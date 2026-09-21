@@ -24,6 +24,10 @@ namespace zen
 	*    ここでの書き込みは**窓外書き込み**として site 別に数える(stats.SceneWrites で一覧。
 	*    RenderThread 化の前に SyncWindow へ寄せる対象の洗い出し用)。
 	*
+	* **これは実行順序の契約を検査する道具で、排他ではない**。「書いてはいけない期間を表現した」ことと「並行実行時に
+	* 書き込みが起きないことを保証した」ことは別で、後者は描画側の完了待ちと受け渡しデータの所有権で作る
+	* (同設計書 §7-3「ゲートと §7-2 のスナップショットが保証していること / していないこと」)。
+	*
 	* スレッド: 状態の変更と NoteWrite はゲームスレッド専用(記録ワーカーは結線層を呼ばない)。
 	*/
 	class ZNRENDERER_API RenderSceneWriteGate final
@@ -50,8 +54,19 @@ namespace zen
 		*/
 		static void NoteWrite(const char8_t* site) noexcept;
 
+		/**
+		* **共有サービス**(GpuUploadManager への積み込み・GPU 実体の生成)の利用口で呼ぶ。ゲーム側(結線層の Resolve)と
+		* 描画側(feature のグラフ構築)の両方から正当に呼ばれるので Frozen でも assert しない。Open のときだけ
+		* 窓外として数える = 「描画が走っていない間だけゲーム側が触れる」契約(GpuUploadManager.h)から外れている
+		* ゲーム側の呼び出しが site 別に見える。
+		*/
+		static void NoteSharedServiceUse(const char8_t* site) noexcept;
+
 		/** 窓外書き込みの集計を out へ写して 0 に戻す。返値 = 書いた件数(capacity 超過分は捨てる)。 */
 		static size_t ConsumeOutOfWindowWrites(SiteCount* out, size_t capacity) noexcept;
+
+	private:
+		static void CountOutOfWindow(const char8_t* site) noexcept;
 	};
 
 	/** 描画がシーンを読む区間(グラフ構築〜Execute)を囲う。入れ子可。 */

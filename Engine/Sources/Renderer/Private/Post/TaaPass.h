@@ -34,18 +34,17 @@ namespace zen
 		TaaPass(const TaaPass&) = delete;
 		TaaPass& operator=(const TaaPass&) = delete;
 
-		[[nodiscard]] TaaSettings& Settings() noexcept { return _settings; }
-
 		/**
 		* resolve を積み、蓄積後のシーンカラー(履歴 cur)を返す。
-		* viewHistory は view(ViewportId)対応の蓄積(RenderViewState::taaHistory)— パスは stateless。
+		* viewHistory は view(ViewportId)対応の蓄積(RenderViewState::taaHistory)— パスは stateless
+		* (設定も呼び出しごとに受け取る)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-			RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view, HistoryTexture& viewHistory);
+			RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view, HistoryTexture& viewHistory,
+			const TaaSettings& settings);
 
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
-		TaaSettings _settings{};
 	};
 }

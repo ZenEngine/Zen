@@ -1,4 +1,5 @@
 #include <ZnRenderer/RenderMeshSystem.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
 #include <ZnMeshCook/RenderMesh.h>
@@ -52,6 +53,7 @@ namespace zen
 		{
 			return nullptr; // GPU 生成失敗(キャッシュしない=次回再試行)
 		}
+		RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderMeshSystem::Resolve(create)"); // GPU generation + upload enqueue
 		return _meshes.emplace(key, std::move(resource)).first->second.get();
 	}
 
@@ -75,6 +77,7 @@ namespace zen
 		{
 			resource->AddLod(_device, _uploads, lod.view, lod.screenSize);
 		}
+		RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderMeshSystem::ResolveSkinned(create)"); // GPU generation + upload enqueue
 		return _skinned.emplace(key, std::move(resource)).first->second.get();
 	}
 

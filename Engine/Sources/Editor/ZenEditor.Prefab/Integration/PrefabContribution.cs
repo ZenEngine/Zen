@@ -27,7 +27,8 @@ namespace ZenEditor.Prefab.Integration
             EntityFactory? entities = null)
         {
             _types = types;
-            _source = source;
+            // cook は保存済みの内容だけを見る(Prefab エディタで編集中の未保存テンプレートを焼かない)。
+            _source = source is PrefabSource disk ? disk.Saved : source;
             _registry = registry;
             _mount = mount;
             _entities = entities;

@@ -46,7 +46,7 @@ namespace zen
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
 			{
 				LightComponent& component{ *Cast<LightComponent>(&base) };
-				const uint64_t componentHandle{ component.GetComponentHandle().value };
+				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 				const LinearColor color{ component.GetColor() };
 				const bool castShadows{ component.GetCastShadows() };
 				const auto found{ _bindings.find(componentHandle) };
@@ -138,7 +138,7 @@ namespace zen
 
 			void Release(const ComponentHandle componentHandle) override
 			{
-				const auto it{ _bindings.find(componentHandle.value) };
+				const auto it{ _bindings.find(componentHandle.serial) };
 				if (it == _bindings.end())
 				{
 					return;

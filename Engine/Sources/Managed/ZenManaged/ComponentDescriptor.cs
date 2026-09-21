@@ -34,6 +34,16 @@ public sealed class ComponentDescriptor
     /// </summary>
     public required Action<Component, Dictionary<string, object?>> Apply { get; init; }
 
+    /// <summary>
+    /// **参照だけの結び直し**: bag の中で <c>target</c>(Entity ハンドル)を指しているコンポーネント参照のうち、インスタンス側の
+    /// 対応するスロットが今「生きた相手を持っていない」(null / 消えた相手)ものだけを引き直す。参照以外の値・別の Entity を指す
+    /// 参照・生きた相手を持つスロットは触らない(実行中にスクリプトが書き換えた値を blob の値へ戻さない)。
+    /// 構造体の中・配列/List の要素まで降りる。配列/List は要素数が blob と同じときだけ、同じ位置のスロットを対象にする
+    /// (実行中に組み替えられた並びには対応が取れないので触らない)。
+    /// null = 旧い生成コード(ScriptHost が reflection 版で代替する)。
+    /// </summary>
+    public Action<Component, Dictionary<string, object?>, ulong>? Rebind { get; init; }
+
     /// <summary>この型の schema record(JSON v1 の 1 オブジェクト)を書く。既定値は new T() から読む。</summary>
     public required Action<Utf8JsonWriter> WriteSchemaRecord { get; init; }
 
@@ -142,6 +152,67 @@ public static class TaggedConvert
         if (value is Dictionary<string, object?> bag)
         {
             result = new Color(GetBagFloat(bag, "_r"), GetBagFloat(bag, "_g"), GetBagFloat(bag, "_b"), GetBagFloat(bag, "_a"));
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    /// <summary>
+    /// コンポーネント参照(C++ の <c>TComponentHandle&lt;T&gt;</c> に対応する、<c>LightComponent</c> のような型のフィールド)。
+    /// 値が参照として届いていれば true(= フィールドへ代入する)。相手が居ない / 型が合わない場合は <c>null</c> を代入する
+    /// (前の値を引きずらない)。native は <see cref="Entity.GetComponent{T}"/> と同じ多相一致、managed スクリプトは
+    /// 取り付け済みインスタンス(相手のスクリプトがまだ取り付いていなければ null = 後から届く再適用で入る)。
+    /// </summary>
+    public static bool TryGetComponent<T>(object? value, out T? result) where T : Component
+    {
+        if (value is TaggedObjectRef reference)
+        {
+            result = Resolve<T>(reference);
+            return true;
+        }
+        result = null;
+        return false;
+    }
+
+    /// <summary>
+    /// 参照値 → コンポーネント。**個体(serial)が届いていればその個体**(同じ Entity に同型が複数あっても取り違えない。
+    /// もう付いていない / 型が合わないなら null)。serial が無い値(旧い送り手)だけ「その型の最初の 1 個」。
+    /// </summary>
+    internal static T? Resolve<T>(TaggedObjectRef reference) where T : Component
+    {
+        if (reference.Entity == 0)
+        {
+            return null;
+        }
+        var entity = new Entity(reference.Entity);
+        return reference.Component != 0 ? entity.GetComponent<T>(reference.Component) : entity.GetComponent<T>();
+    }
+
+    /// <summary>
+    /// 参照スロット 1 個の結び直し(<see cref="ComponentDescriptor.Rebind"/> の最小単位)。値が <paramref name="target"/> を指す参照で、
+    /// スロットが生きた相手を持っておらず、相手が今は引けるときだけ代入して true。
+    /// </summary>
+    public static bool RebindComponent<T>(object? value, ulong target, ref T? slot) where T : Component
+    {
+        if (slot.IsAlive() || value is not TaggedObjectRef reference || reference.Entity != target || target == 0)
+        {
+            return false;
+        }
+        if (Resolve<T>(reference) is not { } resolved)
+        {
+            return false;
+        }
+        slot = resolved;
+        return true;
+    }
+
+    /// <summary>Entity 参照(C++ の <c>EntityHandle</c> に対応する <see cref="Entity"/> 型のフィールド)。</summary>
+    public static bool TryGetEntity(object? value, out Entity result)
+    {
+        if (value is TaggedObjectRef reference)
+        {
+            result = new Entity(reference.Entity);
             return true;
         }
         result = default;

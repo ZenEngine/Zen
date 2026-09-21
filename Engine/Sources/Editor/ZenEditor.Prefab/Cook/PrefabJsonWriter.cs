@@ -25,13 +25,19 @@ namespace ZenEditor.Prefab.Cook
     ///   "dependencies": [ { "low": 123, "high": 456 } ],   // 参照アセット(mesh/material)。Imports にも入る
     ///   "entities": [
     ///     { "id": 1, "parent": 0, "index": 0, "name": "Root",
-    ///       "components": [ { "type": "TransformComponent", "properties": { "_translation": { "_x": 1.0 } } } ] }
+    ///       "components": [ { "type": "TransformComponent", "id": 1, "properties": { "_translation": { "_x": 1.0 } } } ] }
     ///   ]
     /// }
     /// </code>
     /// <para>
     /// プロパティは **名前駆動**(C++ の <c>ReadReflected</c> が読む形)。アセット参照は
     /// <c>{ "low": u64, "high": u64 }</c>(C++ に Guid の文字列 parse が無いため。SceneSync の wire と同形)。
+    /// </para>
+    /// <para>
+    /// オブジェクト参照(Entity / コンポーネント)は、エディタの identity(<see cref="SceneObjectRef"/>)を
+    /// **cooked local id** へ変換して <c>{ "entity": u64, "component": u64 }</c> で書く。Entity の id は上の
+    /// <c>"id"</c>、コンポーネントの id はコンポーネントの <c>"id"</c>(cooked 単位の中で一意)。ランタイムは spawn の
+    /// ときにこの id をハンドルへ変換する。フラット化した木の中に居ない参照先は 0(参照なし)になる。
     /// </para>
     /// </summary>
     public static class PrefabJsonWriter
@@ -63,10 +69,38 @@ namespace ZenEditor.Prefab.Cook
             var entities = new JsonArray();
             ulong next = 1;
 
+            // 先に全個体へ cooked local id を振り、identity → id の表を作る(参照先が後ろに並んでいても引ける)。
+            var ids = new CookedIds();
+            {
+                ulong nextEntity = 1;
+                ulong nextComponent = 1;
+                void Assign(Entity entity)
+                {
+                    ulong entityId = nextEntity++;
+                    string path = IdentityPath(entity);
+                    ids.Entities[path] = entityId;
+                    foreach (ComponentInstance component in entity.Components)
+                    {
+                        ulong componentId = nextComponent++;
+                        ids.ComponentIds[component] = componentId;
+                        // キー = 定義元のスコープ + id(所有 Entity は含まない)。重複は壊れたデータ = 最初の 1 個を残す。
+                        ids.Components.TryAdd(SceneObjectIdentity.ComponentKey(component), (entityId, componentId));
+                    }
+                    foreach (Entity child in entity.Children)
+                    {
+                        Assign(child);
+                    }
+                }
+                foreach (Entity topLevel in roots)
+                {
+                    Assign(topLevel); // Walk と同じ順(親 → 子)= 同じ id になる
+                }
+            }
+
             void Walk(Entity entity, ulong parent, int index)
             {
                 ulong id = next++;
-                entities.Add(WriteEntity(entity, id, parent, index, registry));
+                entities.Add(WriteEntity(entity, id, parent, index, registry, ids));
                 for (int i = 0; i < entity.Children.Count; i++)
                 {
                     Walk(entity.Children[i], id, i);
@@ -86,8 +120,20 @@ namespace ZenEditor.Prefab.Cook
             return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         }
 
+        /// <summary>identity → cooked local id の表(1 回の Write の間だけ)。</summary>
+        private sealed class CookedIds
+        {
+            public Dictionary<string, ulong> Entities { get; } = new(StringComparer.Ordinal);
+            public Dictionary<string, (ulong Entity, ulong Component)> Components { get; } = new(StringComparer.Ordinal);
+            public Dictionary<ComponentInstance, ulong> ComponentIds { get; } = new(ReferenceEqualityComparer.Instance);
+        }
+
+        // identity の計算は Core の SceneObjectIdentity(エディタのピッカー / Missing 表示と同じ真実)。
+        private static string IdentityPath(Entity entity) => SceneObjectIdentity.EntityPath(entity);
+
+
         private static JsonObject WriteEntity(
-            Entity entity, ulong id, ulong parent, int index, TypeRegistry registry)
+            Entity entity, ulong id, ulong parent, int index, TypeRegistry registry, CookedIds ids)
         {
             var components = new JsonArray();
             foreach (ComponentInstance component in entity.Components)
@@ -96,10 +142,22 @@ namespace ZenEditor.Prefab.Cook
                 {
                     // スクリプト: 値は managed 側が読む ZTFS v2(SceneSync の AttachComponent と同一エンコーダ)を
                     // 不透明な blob として運ぶ(cook host は中身を解釈しない)。hex は JSON に安全に載せるためだけの表記。
-                    byte[] fields = StructValueTaggedCodec.Encode(component.Type, component.Values, registry);
+                    // 値の中のオブジェクト参照は identity → cooked local id の組で入れる(wire ObjectRef)。ランタイムは spawn の
+                    // ときに実行時ハンドルへ書き換えてから managed へ渡す(cook host も C++ もスクリプトの型を知らない)。
+                    byte[] fields = StructValueTaggedCodec.Encode(component.Type, component.Values, registry, reference =>
+                    {
+                        if (reference.IsComponent)
+                        {
+                            return ids.Components.TryGetValue(reference.Key, out var found)
+                                ? found
+                                : (0UL, 0UL);
+                        }
+                        return ids.Entities.TryGetValue(reference.Key, out ulong entityId) ? (entityId, 0UL) : (0UL, 0UL);
+                    });
                     components.Add(new JsonObject
                     {
                         ["type"] = ScriptComponentTypeName,
+                        ["id"] = JsonValue.Create(ids.ComponentIds[component]),
                         ["script"] = component.Type.Name,
                         ["fields"] = Convert.ToHexString(fields),
                     });
@@ -110,12 +168,13 @@ namespace ZenEditor.Prefab.Cook
                 {
                     if (component.Values.Field(field.Name) is { } value)
                     {
-                        properties[field.Name] = ToNode(value, field.Type, registry);
+                        properties[field.Name] = ToNode(value, field.Type, registry, ids);
                     }
                 }
                 components.Add(new JsonObject
                 {
                     ["type"] = component.Type.Name,
+                    ["id"] = JsonValue.Create(ids.ComponentIds[component]), // cooked local なコンポーネント id(参照の解決キー)
                     ["properties"] = properties,
                 });
             }
@@ -132,8 +191,35 @@ namespace ZenEditor.Prefab.Cook
         }
 
         /// <summary>値 → JSON。アセット参照だけは C++ が読める <c>{low, high}</c> へ落とす。</summary>
-        private static JsonNode? ToNode(PropertyValue value, ZnTypeRef type, TypeRegistry registry)
+        private static JsonNode? ToNode(PropertyValue value, ZnTypeRef type, TypeRegistry registry, CookedIds ids)
         {
+            if (type.IsObjectRef)
+            {
+                // エディタの identity → cooked local id。木の中に居ない(Missing / 別の cooked 単位)は 0 = 参照なし。
+                ulong entityId = 0;
+                ulong componentId = 0;
+                if (value is ScalarValue refScalar
+                    && SceneObjectRef.TryParse(refScalar.AsString(), out SceneObjectRef reference) && reference.IsValid)
+                {
+                    if (type.ObjectRef == ObjectRefKind.Entity)
+                    {
+                        if (!reference.IsComponent)
+                        {
+                            ids.Entities.TryGetValue(reference.Key, out entityId);
+                        }
+                    }
+                    else if (reference.IsComponent && ids.Components.TryGetValue(reference.Key, out var found))
+                    {
+                        (entityId, componentId) = found;
+                    }
+                }
+                var node = new JsonObject { ["entity"] = JsonValue.Create(entityId) };
+                if (type.ObjectRef == ObjectRefKind.Component)
+                {
+                    node["component"] = JsonValue.Create(componentId);
+                }
+                return node;
+            }
             if (type.IsResourceRef)
             {
                 // エディタ内の表現は Guid 文字列。C++ には Guid の文字列 parse が無いので {low, high} にする。
@@ -156,7 +242,7 @@ namespace ZenEditor.Prefab.Cook
                     {
                         if (sv.Field(field.Name) is { } child)
                         {
-                            node[field.Name] = ToNode(child, field.Type, registry);
+                            node[field.Name] = ToNode(child, field.Type, registry, ids);
                         }
                     }
                     return node;
@@ -167,7 +253,7 @@ namespace ZenEditor.Prefab.Cook
                     var node = new JsonArray();
                     foreach (PropertyValue item in av.Items)
                     {
-                        node.Add(ToNode(item, element, registry));
+                        node.Add(ToNode(item, element, registry, ids));
                     }
                     return node;
                 }

@@ -21,6 +21,18 @@ namespace ZenEditor.Reflection
     }
 
     /// <summary>
+    /// オブジェクト参照(C++ の <c>EntityHandle</c> / <c>ComponentHandle</c> / <c>TComponentHandle&lt;T&gt;</c>)の種類。
+    /// </summary>
+    public enum ObjectRefKind
+    {
+        None = 0,
+        /// <summary>Entity への参照(C++ reflection の EntityRef)。</summary>
+        Entity,
+        /// <summary>コンポーネントへの参照(C++ reflection の ComponentRef)。</summary>
+        Component,
+    }
+
+    /// <summary>
     /// プロパティの「型」を表す再帰記述子。コンテナ(Array/Set/Map)は要素型を入れ子で持つ。
     /// Enum/Struct/Object は <see cref="TypeRegistry"/> 内の型定義を Id で参照する。
     /// </summary>
@@ -57,6 +69,23 @@ namespace ZenEditor.Reflection
         /// <summary>アセット参照か(値は Guid 文字列、<see cref="ResourceTypeId"/> が参照先の型制約)。</summary>
         public bool IsResourceRef => ResourceTypeId.IsValid;
 
+        /// <summary>
+        /// オブジェクト参照(Entity / コンポーネント)のとき、その種類。値表現は <see cref="SceneObjectRef"/> の
+        /// 文字列(<see cref="Kind"/>=String)のまま、意味を**型自身が運ぶ**(<see cref="ResourceTypeId"/> と同じ流儀。
+        /// 配列の <see cref="Element"/> にも同じ形で載る)。エディタの正本はこの identity の値で、ランタイムは
+        /// ハンドルで持つ(<c>Docs/Design/EntityReference.md</c> §2)。
+        /// </summary>
+        public ObjectRefKind ObjectRef { get; init; }
+
+        /// <summary>
+        /// <see cref="ObjectRefKind.Component"/> の型制約(C++ <c>TComponentHandle&lt;T&gt;</c> の T の型名)。
+        /// null/空 = 型を問わない(<c>ComponentHandle</c>)。
+        /// </summary>
+        public string? ComponentTypeName { get; init; }
+
+        /// <summary>オブジェクト参照か(値は <see cref="SceneObjectRef"/> の文字列)。</summary>
+        public bool IsObjectRef => ObjectRef != ObjectRefKind.None;
+
         public bool IsContainer => Kind is TypeKind.Array or TypeKind.Set or TypeKind.Map;
 
         // ---- 生成ヘルパ(MockSchema やテストで読みやすく組むため) ----
@@ -73,6 +102,11 @@ namespace ZenEditor.Reflection
         /// <summary>アセット参照(値=Guid 文字列)。resourceTypeId は参照先 Resource の kTypeId。</summary>
         public static ZnTypeRef ResourceRef(AssetTypeId resourceTypeId) =>
             new() { Kind = TypeKind.String, ResourceTypeId = resourceTypeId };
+        /// <summary>Entity への参照(値 = <see cref="SceneObjectRef"/> の文字列)。</summary>
+        public static readonly ZnTypeRef EntityRef = new() { Kind = TypeKind.String, ObjectRef = ObjectRefKind.Entity };
+        /// <summary>コンポーネントへの参照。componentTypeName = 型制約(null = 型を問わない)。</summary>
+        public static ZnTypeRef ComponentRef(string? componentTypeName) =>
+            new() { Kind = TypeKind.String, ObjectRef = ObjectRefKind.Component, ComponentTypeName = componentTypeName };
         public static ZnTypeRef Object(string classId) => new() { Kind = TypeKind.Object, ClassId = classId };
         public static ZnTypeRef Array(ZnTypeRef element) => new() { Kind = TypeKind.Array, Element = element };
         public static ZnTypeRef Set(ZnTypeRef element) => new() { Kind = TypeKind.Set, Element = element };
