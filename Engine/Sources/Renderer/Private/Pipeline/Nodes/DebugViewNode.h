@@ -10,8 +10,8 @@ namespace zen
 	class DebugViewPass;
 
 	/**
-	* バッファ可視化(AfterPostProcess): view の ViewMode が可視化モードなら選択バッファの表示で置き換え、
-	* 選択/操作オーバーレイを合成して finalColor を確定する(frame.completed)。
+	* バッファ可視化(AfterPostProcess+200 / DebugView 分岐): view の ViewMode が可視化モードなら選択バッファの表示で
+	* FinalColor を確定する。露出は ExposureProduct、選択/操作オーバーレイは AfterOutput の EditorHud(全分岐)。
 	*/
 	class DebugViewNode final : public IRenderPipelineNode
 	{

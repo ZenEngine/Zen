@@ -75,6 +75,19 @@ namespace ZenEditor.DetailPanel
         /// <summary>配列要素行の操作メニューボタン(ビルダが生成。挿入/複製/削除)。</summary>
         public Control? RowMenu { get; set; }
 
+        /// <summary>
+        /// 編集条件(EditCondition)の bool が InlineEditConditionToggle のとき、値の左に埋め込むチェックボックス
+        /// (その bool は自分の行を持たない)。null = 埋め込みなし。
+        /// </summary>
+        public Control? ConditionToggle { get; set; }
+
+        /// <summary>編集条件(EditCondition)の bool のハンドル(埋め込みでも通常でも)。null = 条件なし。</summary>
+        public PropertyHandle? ConditionHandle { get; set; }
+
+        /// <summary>編集条件(EditCondition)の bool の現在値。false のとき値の編集子を無効にする(条件なし = true)。</summary>
+        [ObservableProperty]
+        public partial bool IsConditionMet { get; set; } = true;
+
         // 配列要素の D&D 並べ替え用。
         public bool IsArrayElement { get; set; }
         public int ElementIndex { get; set; }
@@ -126,6 +139,18 @@ namespace ZenEditor.DetailPanel
 
         /// <summary>コンポーネント見出しに削除ボタンを見せるか。</summary>
         public bool CanRemoveComponent => IsComponentHeader && IsEditableComponent && Component != null;
+
+        /// <summary>
+        /// テンプレート(Prefab)由来のコンポーネントか(Core の一般概念 <c>DerivedFrom</c> 非 null。基盤は Prefab を知らない)。
+        /// 見出し名をアウトライナーの派生行と同じ水色にする。
+        /// </summary>
+        public bool IsDerivedComponent { get; init; }
+
+        /// <summary>
+        /// 派生エンティティ(Prefab インスタンス)に、このインスタンスで足されたコンポーネントか
+        /// (エンティティは派生・コンポーネントは非派生)。見出しに「+ Added」タグを出す。通常のエンティティでは常に false。
+        /// </summary>
+        public bool IsAddedComponent { get; init; }
 
         /// <summary>値の右クリックメニュー(コピー/ペースト/表示名)を出す行。
         /// カスタム行はハンドルを結びつけた(BoundTo)ものだけ。</summary>

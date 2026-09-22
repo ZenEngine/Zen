@@ -63,6 +63,7 @@ namespace Zen
             conf.AddProject<RenderCoreTestsProject>(target);
             conf.AddProject<RendererTestsProject>(target);
             conf.AddProject<RenderIntegrationTestsProject>(target);
+            conf.AddProject<EditorRuntimeTestsProject>(target);
             conf.AddProject<RhiTestsProject>(target);
             conf.AddProject<ScriptingTestsProject>(target);
             conf.AddProject<ShadingTestsProject>(target);

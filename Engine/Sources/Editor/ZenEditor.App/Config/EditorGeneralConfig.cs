@@ -23,6 +23,7 @@ namespace ZenEditor.App.Config
             FieldOfView = 90.0;
             ShowGrid = true;
             ShowEditorIcons = true;
+            CameraSpeed = 4;
             ConfirmOnExit = true;
             AutoSaveMinutes = 10;
             Author = string.Empty;
@@ -49,6 +50,14 @@ namespace ZenEditor.App.Config
         [Category("Viewport")]
         [Description("ビューポートの開発アイコン(ライト/プローブ等のビルボード)表示。ツールバー「表示 ▾」の切替がここへ保存される")]
         public partial bool ShowEditorIcons { get; set; }
+
+        [ObservableProperty]
+        [DisplayName("Camera Speed")]
+        [Category("Viewport")]
+        [Min(1)]
+        [Max(8)]
+        [Description("エディタカメラのフライ(WASD)速度段階 1..8(camera.speed。4 = 4 m/s、1 段で 2 倍)。ツールバーのスライダ / ビューポート内 RMB+ホイールの変更がここへ保存される")]
+        public partial int CameraSpeed { get; set; }
 
         [ObservableProperty]
         [Category("Viewport")]

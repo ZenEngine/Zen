@@ -53,10 +53,23 @@ namespace ZenEditor.App.Details
             {
                 return;
             }
-            if (!AssetId.TryParse(builder.GetProperty(MeshProperty)?.GetString(), out AssetId mesh)
-                || !mesh.IsValid)
+            PropertyHandle? meshHandle = builder.GetProperty(MeshProperty);
+            if (meshHandle != null)
             {
-                return; // メッシュ未設定 = slot 数が決まらない
+                // slot 行は「構築時のメッシュ」から組む。メッシュを差し替えたら(ユーザー編集・Undo/外部変更
+                // とも)旧メッシュの slot 名/既定を映し続けるので、作り直して新メッシュに追従させる。
+                // Set は全対象へ書いた後に 1 回だけ通知するので、再構築は差し替え 1 回につき 1 回。
+                meshHandle.Changed += builder.RequestRebuild;
+                meshHandle.ExternalChanged += builder.RequestRebuild;
+                builder.OwnDisposable(new Unsubscriber(() =>
+                {
+                    meshHandle.Changed -= builder.RequestRebuild;
+                    meshHandle.ExternalChanged -= builder.RequestRebuild;
+                }));
+            }
+            if (!AssetId.TryParse(meshHandle?.GetString(), out AssetId mesh) || !mesh.IsValid)
+            {
+                return; // メッシュ未設定 = slot 数が決まらない(設定されたら上の購読で組み直す)
             }
 
             IReadOnlyList<MeshMaterialSlot>? slots = _slots.TryGet(mesh);

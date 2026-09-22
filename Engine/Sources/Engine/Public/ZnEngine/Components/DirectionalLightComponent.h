@@ -4,7 +4,7 @@
 namespace zen
 {
 	// 平行光源(太陽光)。
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Rendering/Light/Directional Light")
 	class ZNENGINE_API DirectionalLightComponent : public LightComponent
 	{
 		ZEN_REFLECT_BODY()

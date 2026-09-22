@@ -12,6 +12,22 @@ public sealed class ComponentAttribute : Attribute
 }
 
 /// <summary>
+/// エディタの「コンポーネントを追加」に出す(opt-in。C++ の <c>ZNCLASS(AddComponentMenu = "…")</c>、Unity の同名属性と同じ)。
+/// パスは "カテゴリ/…/表示名"('/' 区切り。末尾が表示名)。<see cref="ComponentAttribute"/> と併用する。
+/// 付いていない <c>[Component]</c> は登録はされるがメニューには出ない(基底・内部用・RequireComponent の自動追加専用)。
+/// </summary>
+[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+public sealed class AddComponentMenuAttribute : Attribute
+{
+    public AddComponentMenuAttribute(string menuPath)
+    {
+        MenuPath = menuPath;
+    }
+
+    public string MenuPath { get; }
+}
+
+/// <summary>
 /// このコンポーネントが必要とするコンポーネントの宣言(C++ の <c>ZNCLASS(RequireComponent = X)</c> と
 /// 同じ意味論)。attach 時、エンティティに T が不足していれば**先に**自動追加される。
 /// T は統一 Component 契約でどちらの backend でもよい——生成 native ラッパー型

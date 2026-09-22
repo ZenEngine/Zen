@@ -1,5 +1,7 @@
 #include <ZnRenderIntegration/PostProcess/BloomEffect.h>
-#include <ZnRenderIntegration/PostProcess/AutoExposureEffect.h>
+#include <ZnRenderIntegration/PostProcess/ExposureEffect.h>
+#include <ZnRenderIntegration/PostProcess/DepthOfFieldEffect.h>
+#include <ZnRenderIntegration/PostProcess/MotionBlurEffect.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnFileSystem/Archive.h>
@@ -85,16 +87,36 @@ namespace zen::test
 	{
 		// Game 側(コンポーネント)と Render 側(パスの引数)は同じ struct = 代入 1 つで渡る。
 		// 合成も同じ型どうし(コンポーネントの Params を src に、解決結果を dst に)。
-		AutoExposureEffect effect{};
-		AutoExposureParams edited{};
-		edited.override_exposureCompensation = true;
-		edited.exposureCompensation = 2.0f;
+		ExposureEffect effect{};
+		ExposureParams edited{};
+		edited.override_compensationEV = true;
+		edited.compensationEV = 2.0f;
 		effect.SetParams(edited);
 
-		AutoExposureParams resolved{};                                    // 既定値から
-		AutoExposureParams::BlendOverridden(resolved, effect.Params(), 0.5f);
-		EXPECT_FLOAT_EQ(resolved.exposureCompensation, 1.0f);              // フラグの立った項目だけ半分寄る
-		EXPECT_FLOAT_EQ(resolved.speedUp, AutoExposureParams{}.speedUp);   // 立っていない項目は既定のまま
-		EXPECT_FALSE(resolved.override_exposureCompensation);              // dst 側のフラグは変わらない
+		ExposureParams resolved{};                                    // 既定値から
+		ExposureParams::BlendOverridden(resolved, effect.Params(), 0.5f);
+		EXPECT_FLOAT_EQ(resolved.compensationEV, 1.0f);                // フラグの立った項目だけ半分寄る
+		EXPECT_FLOAT_EQ(resolved.speedUp, ExposureParams{}.speedUp);   // 立っていない項目は既定のまま
+		EXPECT_FALSE(resolved.override_compensationEV);                // dst 側のフラグは変わらない
+	}
+
+	// DOF / MotionBlur の Params は ON/OFF を持たず中立値 amount 0(= 積まない)。Effect を付けただけで効くように、
+	// コンポーネントの既定は amount 1 を主張する(Volume の縁では amount が連続に立ち上がる)。
+	TEST(PostProcessEffectComponent, DepthOfFieldAndMotionBlurEffectsDefaultToAmountOne)
+	{
+		EXPECT_FALSE(DepthOfFieldParams{}.IsActive());
+		EXPECT_FALSE(MotionBlurParams{}.IsActive());
+
+		const DepthOfFieldEffect dof{};
+		EXPECT_TRUE(dof.Params().override_amount);
+		EXPECT_FLOAT_EQ(dof.Params().amount, 1.0f);
+		const MotionBlurEffect motionBlur{};
+		EXPECT_TRUE(motionBlur.Params().override_amount);
+		EXPECT_FLOAT_EQ(motionBlur.Params().amount, 1.0f);
+
+		DepthOfFieldParams resolved{};
+		DepthOfFieldParams::BlendOverridden(resolved, dof.Params(), 0.25f); // Volume の縁(alpha 0.25)
+		EXPECT_FLOAT_EQ(resolved.amount, 0.25f);
+		EXPECT_TRUE(resolved.IsActive());
 	}
 }

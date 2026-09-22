@@ -7,6 +7,7 @@ internal enum TokenKind
     Identifier,
     Number,
     Symbol,     // 1文字の記号
+    String,     // "..." の中身(引用符なし・\" と \\ だけ解釈)。ZNCLASS(AddComponentMenu = "…") 等の属性値用
     EndOfFile,
 }
 
@@ -90,8 +91,15 @@ internal sealed class Lexer
                 SkipRawString();
                 continue;
             }
-            // 通常の文字列・文字リテラル(エンコーディングプレフィックスは識別子として読まれた後に来る)。
-            if (c == '"' || c == '\'')
+            // 文字列リテラルはトークンにする(属性の値に使う。エンコーディングプレフィックスは識別子として読まれた後に来る)。
+            // 文字リテラルは従来どおり捨てる。
+            if (c == '"')
+            {
+                int line = _line;
+                tokens.Add(new Token(TokenKind.String, ReadQuoted(), line));
+                continue;
+            }
+            if (c == '\'')
             {
                 SkipQuoted(c);
                 continue;
@@ -142,6 +150,28 @@ internal sealed class Lexer
             }
             ++_pos;
         }
+    }
+
+    /** "..." を読み、中身(\" と \\ を解釈)を返す。 */
+    private string ReadQuoted()
+    {
+        ++_pos; // 開始引用符
+        var text = new StringBuilder();
+        while (_pos < _text.Length && _text[_pos] != '"')
+        {
+            if (_text[_pos] == '\\' && _pos + 1 < _text.Length)
+            {
+                char escaped = _text[_pos + 1];
+                text.Append(escaped == '"' || escaped == '\\' ? escaped.ToString() : "\\" + escaped);
+                _pos += 2;
+                continue;
+            }
+            if (_text[_pos] == '\n') { ++_line; }
+            text.Append(_text[_pos]);
+            ++_pos;
+        }
+        if (_pos < _text.Length) { ++_pos; } // 終了引用符
+        return text.ToString();
     }
 
     private void SkipQuoted(char quote)

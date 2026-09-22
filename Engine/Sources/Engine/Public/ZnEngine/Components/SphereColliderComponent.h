@@ -4,7 +4,7 @@
 namespace zen
 {
 	// 球コライダー(ローカル半径)。
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Physics/Sphere Collider")
 	class ZNENGINE_API SphereColliderComponent : public ColliderComponent
 	{
 		ZEN_REFLECT_BODY()

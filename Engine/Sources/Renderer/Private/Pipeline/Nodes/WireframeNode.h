@@ -11,8 +11,8 @@ namespace zen
 
 	/**
 	* ワイヤフレーム表示(view の ViewMode): 全パイプラインを線描画 1 パスで置き換える。
-	* Collect は Wireframe/Selection/Picking リストだけ集めている。finalColor を確定して frame.completed を立てる
-	* = 以降のステージは積まれない(最小コスト)。
+	* Collect は Wireframe/Selection/Picking リストだけ集めている。FinalColor を確定する(この分岐の唯一の producer)。
+	* 選択アウトライン/ギズモ/軸ナビは AfterOutput の EditorHud(全分岐)が乗せる。
 	*/
 	class WireframeNode final : public IRenderPipelineNode
 	{

@@ -11,7 +11,10 @@
 #include <Pipeline/Nodes/DebugViewNode.h>
 #include <Pipeline/Nodes/GBufferNode.h>
 #include <Pipeline/Nodes/LightingNode.h>
-#include <Pipeline/Nodes/OutputNode.h>
+#include <Pipeline/Nodes/TonemapNode.h>
+#include <Pipeline/Nodes/ExposureNode.h>
+#include <Pipeline/Nodes/EditorHudNode.h>
+#include <Pipeline/Nodes/SceneOverlayNode.h>
 #include <Pipeline/Nodes/PickingNode.h>
 #include <Pipeline/Nodes/SkyNode.h>
 #include <Pipeline/Nodes/SsrNode.h>
@@ -199,8 +202,8 @@ namespace zen::test
 			void BuildGraph(RenderPipelineContext&) override {}
 		};
 
-		/** Output の差し替え例: 同じ能力(IOutputServices)を提供する別実装(LDR をそのまま返す)。 */
-		class FilmOutputNode final : public IRenderPipelineNode, public IOutputServices
+		/** Tonemap の差し替え例: FinalColor を Produces する別実装(HDR をそのまま LDR 扱いで返す)。 */
+		class FilmOutputNode final : public IRenderPipelineNode
 		{
 		public:
 			ZEN_RENDER_PIPELINE_NODE(u8"Test.FilmOutput")
@@ -209,20 +212,12 @@ namespace zen::test
 			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
 			{
 				builder.Phase(RenderPhase::BeforeOutput).Branches(RenderBranchMask::Main)
-					.Requires<SceneColorProduct>().Produces<FinalColorProduct>().ProvidesCapability<IOutputServices>();
-			}
-			void* QueryCapability(const StringId capability) noexcept override
-			{
-				return capability == StringId{ IOutputServices::kCapabilityName } ? static_cast<IOutputServices*>(this) : nullptr;
+					.Requires<SceneColorProduct>().Produces<FinalColorProduct>();
 			}
 			void BuildGraph(RenderPipelineContext& ctx) override { ctx.Write<FinalColorProduct>(ctx.Read<SceneColorProduct>()); }
-			ExposureResolution ResolveExposure(RenderPipelineContext&, RGTextureHandle) override { return {}; }
-			RGTextureHandle AddReplacementOverlayPasses(RenderPipelineContext&, const RGTextureHandle ldr, Span<const DrawPacket>) override { return ldr; }
-			bool HasSelectionOutline() const noexcept override { return false; }
-			bool HasEditorIcons() const noexcept override { return false; }
 			static inline int instances{ 0 };
 		};
-		/** 能力を提供しない差し替え(Wireframe/DebugView が要求する能力が消える)。 */
+		/** 検証に落ちる差し替え(誰も作らない成果を要求する)。Rebuild の失敗経路を踏むために使う。 */
 		class BareOutputNode final : public IRenderPipelineNode
 		{
 		public:
@@ -231,7 +226,8 @@ namespace zen::test
 			~BareOutputNode() override { --instances; }
 			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
 			{
-				builder.Phase(RenderPhase::BeforeOutput).Branches(RenderBranchMask::Main).Requires<SceneColorProduct>().Produces<FinalColorProduct>();
+				builder.Phase(RenderPhase::BeforeOutput).Branches(RenderBranchMask::Main)
+					.Requires<SceneColorProduct>().Requires<OrphanProduct>().Produces<FinalColorProduct>();
 			}
 			void BuildGraph(RenderPipelineContext& ctx) override { ctx.Write<FinalColorProduct>(ctx.Read<SceneColorProduct>()); }
 			static inline int instances{ 0 };
@@ -273,31 +269,47 @@ namespace zen::test
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
 
 		EXPECT_FALSE(pipeline.HasValidationErrors()) << "標準構成に検証エラー: " << FirstError(pipeline);
-		EXPECT_EQ(pipeline.Nodes().size(), 25u);
-		// 依存順: Collect < GBuffer < Lighting < Sky < VolumetricFog < Output。
+		EXPECT_EQ(pipeline.Nodes().size(), 29u);
+		// 依存順: Collect < GBuffer < Lighting < Sky < VolumetricFog < Exposure < Tonemap < SceneOverlay < EditorHud。
 		const int collect{ IndexOf(pipeline, pipeline.FindNode<CollectNode>()) };
 		const int gbuffer{ IndexOf(pipeline, pipeline.FindNode<GBufferNode>()) };
 		const int lighting{ IndexOf(pipeline, pipeline.FindNode<LightingNode>()) };
 		const int sky{ IndexOf(pipeline, pipeline.FindNode<SkyNode>()) };
 		const int fog{ IndexOf(pipeline, pipeline.FindNode<VolumetricFogNode>()) };
-		const int output{ IndexOf(pipeline, pipeline.FindNode<OutputNode>()) };
+		const int exposure{ IndexOf(pipeline, pipeline.FindNode<ExposureNode>()) };
+		const int tonemap{ IndexOf(pipeline, pipeline.FindNode<TonemapNode>()) };
+		const int sceneOverlay{ IndexOf(pipeline, pipeline.FindNode<SceneOverlayNode>()) };
+		const int hud{ IndexOf(pipeline, pipeline.FindNode<EditorHudNode>()) };
 		ASSERT_GE(collect, 0);
 		EXPECT_LT(collect, gbuffer);
 		EXPECT_LT(gbuffer, lighting);
 		EXPECT_LT(lighting, sky);
 		EXPECT_LT(sky, fog);
-		EXPECT_LT(fog, output);
-		// 分岐: Wireframe 分岐は Collect + Wireframe だけ、DebugView 分岐は Output を含まない。
+		EXPECT_LT(fog, exposure);
+		EXPECT_LT(exposure, tonemap);
+		EXPECT_LT(tonemap, sceneOverlay);
+		EXPECT_LT(sceneOverlay, hud);
+		// 分岐: Wireframe 分岐は Collect + Wireframe + EditorHud(全分岐の HUD)。DebugView 分岐は Tonemap / SceneOverlay(深度を読む)
+		// を含まず、Exposure(露出成果)と EditorHud を含む。
 		const RenderPipelinePlan& plan{ pipeline.Plan() };
 		const auto& wire{ plan.Branch(RenderBranch::Wireframe) };
-		EXPECT_EQ(wire.size(), 2u);
+		EXPECT_EQ(wire.size(), 3u);
 		EXPECT_EQ(wire.front(), pipeline.FindNode<CollectNode>());
-		EXPECT_EQ(wire.back(), pipeline.FindNode<WireframeNode>());
+		EXPECT_EQ(wire[1], pipeline.FindNode<WireframeNode>());
+		EXPECT_EQ(wire.back(), pipeline.FindNode<EditorHudNode>());
 		const auto& debug{ plan.Branch(RenderBranch::DebugView) };
-		EXPECT_EQ(std::find(debug.begin(), debug.end(), pipeline.FindNode<OutputNode>()), debug.end());
+		EXPECT_EQ(std::find(debug.begin(), debug.end(), pipeline.FindNode<TonemapNode>()), debug.end());
+		EXPECT_EQ(std::find(debug.begin(), debug.end(), pipeline.FindNode<SceneOverlayNode>()), debug.end());
 		EXPECT_NE(std::find(debug.begin(), debug.end(), pipeline.FindNode<LightingNode>()), debug.end());
-		// 能力: Output が IOutputServices、Picking が IPickingServices を提供する。
-		EXPECT_EQ(pipeline.Capability<IOutputServices>(), static_cast<IOutputServices*>(pipeline.FindNode<OutputNode>()));
+		EXPECT_NE(std::find(debug.begin(), debug.end(), pipeline.FindNode<ExposureNode>()), debug.end());
+		EXPECT_EQ(debug.back(), pipeline.FindNode<EditorHudNode>());
+		{
+			// DebugView 分岐でも Exposure は DebugView(露出成果の読み手)より前。
+			const auto exposureIt{ std::find(debug.begin(), debug.end(), pipeline.FindNode<ExposureNode>()) };
+			const auto debugViewIt{ std::find(debug.begin(), debug.end(), pipeline.FindNode<DebugViewNode>()) };
+			EXPECT_LT(exposureIt - debug.begin(), debugViewIt - debug.begin());
+		}
+		// 能力: Picking が IPickingServices を提供する(旧 OutputServices は成果 Exposure / AfterOutput ノードへ分解済み)。
 		EXPECT_EQ(pipeline.Capability<IPickingServices>(), static_cast<IPickingServices*>(pipeline.FindNode<PickingNode>()));
 		// 成果の配置: 全成果が固定 slot を持ち、整列を満たす。PrepareView 生成の成果は相が記録される。
 		EXPECT_GT(plan.layout.Slots().size(), 10u);
@@ -313,7 +325,7 @@ namespace zen::test
 		EXPECT_EQ(RenderPipeline::SelectBranch(ViewMode::Lit), RenderBranch::Main);
 		// sealed: 具象型で内部結合している標準ノードは差し替えできない。
 		EXPECT_TRUE(RenderPipelineNodeRegistry::Get().IsSealed(StringId{ u8"GBuffer" }));
-		EXPECT_FALSE(RenderPipelineNodeRegistry::Get().IsSealed(StringId{ u8"Output" }));
+		EXPECT_FALSE(RenderPipelineNodeRegistry::Get().IsSealed(StringId{ u8"Tonemap" }));
 	}
 
 	TEST(RenderPipelineNodes, SettingsBecomeRecipeOmissionsAndSssIsIndependentOfSsr)
@@ -329,6 +341,8 @@ namespace zen::test
 		EXPECT_FALSE(pipeline.HasValidationErrors());
 		EXPECT_EQ(pipeline.FindNode<PickingNode>(), nullptr);
 		EXPECT_EQ(pipeline.Capability<IPickingServices>(), nullptr);
+		EXPECT_EQ(pipeline.FindNode<EditorHudNode>(), nullptr);   // ゲーム view: エディタ HUD は Recipe から外れる
+		EXPECT_NE(pipeline.FindNode<SceneOverlayNode>(), nullptr); // デバッグ描画/履歴検証はゲーム view でも持つ
 		EXPECT_EQ(pipeline.FindNode<SsrNode>(), nullptr);
 		EXPECT_NE(pipeline.FindNode<SubsurfaceNode>(), nullptr); // 旧構成の抱き合わせは廃止
 		uint32_t pickingId{ 0 };
@@ -390,7 +404,7 @@ namespace zen::test
 			recipe.Add(FogOfWarNode::kNodeId); // 登録簿に無い id = 検証エラー(Fail policy なら落ちるので Lenient)
 			RenderPipeline missing{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
 			EXPECT_EQ(missing.FindNode<FogOfWarNode>(), nullptr);
-			EXPECT_EQ(missing.Nodes().size(), 25u);
+			EXPECT_EQ(missing.Nodes().size(), 29u);
 			EXPECT_TRUE(missing.HasValidationErrors());
 			EXPECT_TRUE(AnyErrorContains(missing.LastCompileErrors(), u8"登録簿"));
 		}
@@ -496,7 +510,7 @@ namespace zen::test
 		EXPECT_NE(pipeline.AddNode(std::make_unique<ReadsSunInPrepare>()), nullptr) << FirstError(pipeline);
 	}
 
-	TEST(RenderPipelineNodes, OutputCanBeReplacedThroughCapabilityAndSealedNodesCannot)
+	TEST(RenderPipelineNodes, TonemapCanBeReplacedAndSealedNodesCannot)
 	{
 		Fixture fixture{};
 		if (!fixture.Available())
@@ -505,42 +519,42 @@ namespace zen::test
 		}
 		RenderSystem system{ std::move(fixture.device) };
 		{
-			// Recipe で Output を差し替える。同じ能力を提供すれば Wireframe/DebugView/Collect はそのまま動く。
+			// Recipe で Tonemap を差し替える。FinalColor を Produces すれば Wireframe/DebugView/オーバーレイはそのまま動く
+			// (旧 IOutputServices の契約は無い = 差し替え先に能力の実装を求めない)。
 			ScopedRegistration film{ FilmOutputNode::kNodeId, &Make<FilmOutputNode>, &FilmOutputNode::Describe };
 			RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
-			recipe.Replace(u8"Output", FilmOutputNode::kNodeId);
+			recipe.Replace(u8"Tonemap", FilmOutputNode::kNodeId);
 			RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, RenderPipelineDesc{} };
 			EXPECT_FALSE(pipeline.HasValidationErrors()) << FirstError(pipeline);
-			EXPECT_EQ(pipeline.FindNode<OutputNode>(), nullptr);
+			EXPECT_EQ(pipeline.FindNode<TonemapNode>(), nullptr);
 			EXPECT_NE(pipeline.FindNode<FilmOutputNode>(), nullptr);
-			EXPECT_EQ(pipeline.Capability<IOutputServices>(), static_cast<IOutputServices*>(pipeline.FindNode<FilmOutputNode>()));
 			EXPECT_NE(pipeline.FindNode<WireframeNode>(), nullptr);
 			EXPECT_NE(pipeline.FindNode<DebugViewNode>(), nullptr);
+			EXPECT_NE(pipeline.FindNode<EditorHudNode>(), nullptr);
+			EXPECT_NE(pipeline.FindNode<SceneOverlayNode>(), nullptr);
+			// FinalColor の Main producer が差し替え先になっても、AfterOutput のオーバーレイはその後ろに並ぶ。
+			EXPECT_GT(IndexOf(pipeline, pipeline.FindNode<SceneOverlayNode>()), IndexOf(pipeline, pipeline.FindNode<FilmOutputNode>()));
 		}
 		{
-			// 能力を提供しない差し替え → 能力を要求する Wireframe/DebugView が外れる。検証に落ちたノードは実体化されない。
+			// 検証に落ちる差し替え(producer 不在の成果を要求)→ その実装は実体化されない。
 			ScopedRegistration bare{ BareOutputNode::kNodeId, &Make<BareOutputNode>, &BareOutputNode::Describe };
 			RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
-			recipe.Replace(u8"Output", BareOutputNode::kNodeId);
+			recipe.Replace(u8"Tonemap", BareOutputNode::kNodeId);
 			RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
 			EXPECT_TRUE(pipeline.HasValidationErrors());
-			EXPECT_TRUE(AnyErrorContains(pipeline.LastCompileErrors(), u8"OutputServices"));
-			EXPECT_EQ(pipeline.FindNode<WireframeNode>(), nullptr);
-			EXPECT_EQ(pipeline.FindNode<DebugViewNode>(), nullptr);
-			EXPECT_NE(pipeline.FindNode<BareOutputNode>(), nullptr);
-			EXPECT_EQ(pipeline.Capability<IOutputServices>(), nullptr);
-			EXPECT_EQ(pipeline.Nodes().size(), 23u) << "外れた 2 ノードは生成されていない";
+			EXPECT_EQ(pipeline.FindNode<BareOutputNode>(), nullptr);
+			EXPECT_EQ(pipeline.FindNode<TonemapNode>(), nullptr);
+			EXPECT_NE(pipeline.FindNode<WireframeNode>(), nullptr) << "Wireframe 分岐は Main の FinalColor producer に依存しない";
 		}
 		{
-			// 登録簿で同じ id "Output" をプラグイン実装に差し替える(sealed ではない)。標準登録は上書きしない。
-			ScopedRegistration overrideOutput{ u8"Output", &Make<FilmOutputNode>, &FilmOutputNode::Describe };
+			// 登録簿で同じ id "Tonemap" をプラグイン実装に差し替える(sealed ではない)。標準登録は上書きしない。
+			ScopedRegistration overrideOutput{ u8"Tonemap", &Make<FilmOutputNode>, &FilmOutputNode::Describe };
 			EXPECT_TRUE(overrideOutput.registered);
 			RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
 			EXPECT_FALSE(pipeline.HasValidationErrors());
-			EXPECT_EQ(pipeline.FindNode<OutputNode>(), nullptr);
+			EXPECT_EQ(pipeline.FindNode<TonemapNode>(), nullptr);
 			EXPECT_NE(pipeline.FindNode<FilmOutputNode>(), nullptr);
-			EXPECT_NE(pipeline.FindNode(StringId{ u8"Output" }), nullptr) << "instanceId は Recipe の 'Output' のまま";
-			EXPECT_NE(pipeline.Capability<IOutputServices>(), nullptr);
+			EXPECT_NE(pipeline.FindNode(StringId{ u8"Tonemap" }), nullptr) << "instanceId は Recipe の 'Tonemap' のまま";
 		}
 		{
 			// sealed な標準ノード(GBuffer)は差し替えを拒否する。
@@ -551,7 +565,7 @@ namespace zen::test
 		}
 		// Unregister 後は標準実装に戻る(次の生成で RegisterIfAbsent が補う)。
 		RenderPipeline restored{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
-		EXPECT_NE(restored.FindNode<OutputNode>(), nullptr);
+		EXPECT_NE(restored.FindNode<TonemapNode>(), nullptr);
 		EXPECT_EQ(FilmOutputNode::instances, 0);
 		EXPECT_EQ(BareOutputNode::instances, 0);
 	}
@@ -575,33 +589,33 @@ namespace zen::test
 			EXPECT_TRUE(report.SafeToUnload());
 			EXPECT_EQ(pipeline.RegistryGeneration(), RenderPipelineNodeRegistry::Get().Generation());
 			EXPECT_FALSE(pipeline.HasValidationErrors());
-			EXPECT_EQ(pipeline.Nodes().size(), 25u);
+			EXPECT_EQ(pipeline.Nodes().size(), 29u);
 		}
 		{
-			// "Output" を能力の無い実装に差し替えて Rebuild → 検証に落ちる → 既存のノード/計画がそのまま残る(復旧不要)。
-			OutputNode* const before{ pipeline.FindNode<OutputNode>() };
+			// "Tonemap" を検証に落ちる実装に差し替えて Rebuild → 検証に落ちる → 既存のノード/計画がそのまま残る(復旧不要)。
+			TonemapNode* const before{ pipeline.FindNode<TonemapNode>() };
 			ASSERT_NE(before, nullptr);
-			ScopedRegistration bare{ u8"Output", &Make<BareOutputNode>, &BareOutputNode::Describe };
+			ScopedRegistration bare{ u8"Tonemap", &Make<BareOutputNode>, &BareOutputNode::Describe };
 			EXPECT_FALSE(pipeline.Rebuild());
 			EXPECT_TRUE(pipeline.HasValidationErrors());
-			EXPECT_EQ(pipeline.FindNode<OutputNode>(), before) << "失敗した Rebuild は既存実体を壊さない";
+			EXPECT_EQ(pipeline.FindNode<TonemapNode>(), before) << "失敗した Rebuild は既存実体を壊さない";
 			EXPECT_NE(pipeline.FindNode<WireframeNode>(), nullptr);
 			EXPECT_TRUE(pipeline.Plan().errors.empty());
 			EXPECT_EQ(BareOutputNode::instances, 0) << "採用されなかった実体は破棄される";
 
-			// RenderSystem 経由: Rebuild 失敗 → 標準 Recipe へフォールバックしても "Output" が bare のままなので失敗 = failed に数え unload 不可。
+			// RenderSystem 経由: Rebuild 失敗 → 標準 Recipe へフォールバックしても "Tonemap" が bare のままなので失敗 = failed に数え unload 不可。
 			const RenderSystem::RebuildReport report{ system.RebuildStalePipelines() };
 			EXPECT_EQ(report.rebuilt, 0u);
 			EXPECT_EQ(report.fellBack, 0u);
 			EXPECT_EQ(report.failed, 1u);
 			EXPECT_FALSE(report.SafeToUnload());
-			EXPECT_EQ(pipeline.FindNode<OutputNode>(), before);
+			EXPECT_EQ(pipeline.FindNode<TonemapNode>(), before);
 		}
 		{
 			// プラグインのノードを採用した Recipe → プラグイン unload(登録解除)→ Rebuild は失敗 → 標準 Recipe へフォールバック(unload 可)。
 			ScopedRegistration film{ FilmOutputNode::kNodeId, &Make<FilmOutputNode>, &FilmOutputNode::Describe };
 			RenderPipelineRecipe custom{ DefaultRenderPipelineRecipe() };
-			custom.Replace(u8"Output", FilmOutputNode::kNodeId);
+			custom.Replace(u8"Tonemap", FilmOutputNode::kNodeId);
 			ASSERT_TRUE(pipeline.RebuildWithRecipe(custom)) << FirstError(pipeline);
 			EXPECT_NE(pipeline.FindNode<FilmOutputNode>(), nullptr);
 		}
@@ -612,13 +626,13 @@ namespace zen::test
 			EXPECT_EQ(report.failed, 0u);
 			EXPECT_TRUE(report.SafeToUnload());
 			EXPECT_EQ(pipeline.FindNode<FilmOutputNode>(), nullptr) << "古いプラグインの実体は残らない";
-			EXPECT_NE(pipeline.FindNode<OutputNode>(), nullptr);
+			EXPECT_NE(pipeline.FindNode<TonemapNode>(), nullptr);
 			EXPECT_EQ(FilmOutputNode::instances, 0);
 		}
 		// 登録を戻して Rebuild → 標準に戻る。
 		EXPECT_TRUE(pipeline.Rebuild());
 		EXPECT_FALSE(pipeline.HasValidationErrors());
-		EXPECT_NE(pipeline.FindNode<OutputNode>(), nullptr);
+		EXPECT_NE(pipeline.FindNode<TonemapNode>(), nullptr);
 		system.DestroyViewportPipeline(7);
 	}
 

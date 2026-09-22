@@ -13,7 +13,7 @@ namespace zen
 	* forward(-Z) = 光の進行方向。つまり太陽へ向かう方向 = 回転 × (0,0,+1))。
 	* 描画側は Renderer の SkyAtmosphereFeature(結線は RenderSceneBinder::SyncSkyAtmosphere)。
 	*/
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Rendering/Environment/Sky Atmosphere")
 	class ZNENGINE_API SkyAtmosphereComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

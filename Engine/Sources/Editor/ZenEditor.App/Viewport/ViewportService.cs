@@ -635,6 +635,53 @@ namespace ZenEditor.App.Viewport
             }
         }
 
+        // ---- カメラ速度段階(camera.speed 1..8)。ギズモ状態と同じ双方向 LWW(エディタ=スライダ、
+        //      ランタイム=RMB+ホイール/コンソール)。エディタ → ランタイムは console command で明示値を送る ----
+
+        public const int CameraSpeedMin = 1;
+        public const int CameraSpeedMax = 8;
+
+        /// <summary>カメラ速度段階の複製(1..8。4 = 4 m/s、1 段で 2 倍)。</summary>
+        public int CameraSpeed { get; private set; } = 4;
+
+        /// <summary>カメラ速度段階が変わったとき(ツールバー/設定保存の同期用。ローカル・リモート両方)。</summary>
+        public event System.Action? CameraSpeedChanged;
+
+        /// <summary>カメラ速度段階を設定してランタイムへ送る(範囲外はクランプ)。未接続でも状態は保持し、接続時に再送する。</summary>
+        public void SetCameraSpeed(int level)
+        {
+            level = System.Math.Clamp(level, CameraSpeedMin, CameraSpeedMax);
+            if (CameraSpeed == level)
+            {
+                return;
+            }
+            CameraSpeed = level;
+            PushCameraSpeed();
+            CameraSpeedChanged?.Invoke();
+        }
+
+        /// <summary>ランタイム発の変更(RMB+ホイール等)を複製へ適用する。**再送しない**(エコー抑止)。</summary>
+        public void ApplyRemoteCameraSpeed(int level)
+        {
+            level = System.Math.Clamp(level, CameraSpeedMin, CameraSpeedMax);
+            if (CameraSpeed == level)
+            {
+                return;
+            }
+            CameraSpeed = level;
+            CameraSpeedChanged?.Invoke(); // 設定保存と UI 追従(送信はしない)
+        }
+
+        /// <summary>保持している値を明示値でランタイムへ送る(起動時の復元と再接続時の再適用)。</summary>
+        public void PushCameraSpeed()
+        {
+            _ = Channel?.SendConsoleCommandAsync($"camera.speed {CameraSpeed}");
+        }
+
+        /// <summary>設定(PerUser)から復元した初期値を、イベントを起こさずに入れる(範囲外はクランプ)。</summary>
+        public void InitializeCameraSpeed(int level) =>
+            CameraSpeed = System.Math.Clamp(level, CameraSpeedMin, CameraSpeedMax);
+
         // ---- 地形ブラシ(ProceduralLandscape.md §3.3 L1-c)。状態の真実はここ。変更のたび全量を送る ----
 
         /// <summary>地形ブラシの宣言的状態(ランタイムへ全量送る)。</summary>

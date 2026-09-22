@@ -263,7 +263,7 @@ namespace zen::test
 		const rhi::BufferHandle readbackFocus{ CreateReadback() };
 
 		DepthOfFieldParams settings{};
-		settings.enabled = true;
+		settings.amount = 1.0f;
 		settings.focusDistance = 5.0f;
 		settings.fStop = 1.4f;
 		settings.focalLengthMm = 85.0f;
@@ -349,7 +349,7 @@ namespace zen::test
 		const rhi::BufferHandle readback{ CreateReadback() };
 
 		DepthOfFieldParams settings{};
-		settings.enabled = true;
+		settings.amount = 1.0f;
 		settings.focusDistance = 5.0f;
 		settings.fStop = 1.4f;
 		settings.focalLengthMm = 85.0f;
@@ -404,7 +404,7 @@ namespace zen::test
 		const rhi::BufferHandle readbackStill{ CreateReadback() };
 
 		MotionBlurParams settings{};
-		settings.enabled = true;
+		settings.amount = 1.0f;
 		settings.shutterFraction = 1.0f; // 16px 流す
 		settings.maxRadiusPixels = 20.0f;
 		settings.sampleCount = 16;
@@ -635,38 +635,44 @@ namespace zen::test
 		EXPECT_FALSE(dst.override_radius);
 	}
 
-	// AutoExposure: 演出で動かす項目(補正 EV・適応速度・測光 percentile・EV 範囲)だけが上書きでき、
-	// 計測レンジと校正値(フラグなし)は動かない。Tonemap は上書きできる項目なし(合成は no-op)。
-	TEST(AutoExposureParamsBlend, BlendsOnlyOverriddenFields)
+	// Exposure(1 グループ): 演出で動かす項目(モード・Manual EV・補正 EV・適応速度・測光 percentile・EV 範囲)だけが
+	// 上書きでき、計測レンジと校正値(フラグなし)は動かない。
+	TEST(ExposureParamsBlend, BlendsOnlyOverriddenFields)
 	{
-		AutoExposureParams src{};
-		src.exposureCompensation = -2.0f;
+		ExposureParams src{};
+		src.compensationEV = -2.0f;
 		src.speedUp = 9.0f;
 		src.minLogLuminance = -14.0f; // フラグなし
 		src.middleGray = 0.5f;        // フラグなし
 
-		AutoExposureParams dst{};
-		const AutoExposureParams defaults{};
+		ExposureParams dst{};
+		const ExposureParams defaults{};
 
-		AutoExposureParams::BlendOverridden(dst, src, 1.0f);
-		EXPECT_FLOAT_EQ(dst.exposureCompensation, defaults.exposureCompensation);
+		ExposureParams::BlendOverridden(dst, src, 1.0f);
+		EXPECT_FLOAT_EQ(dst.compensationEV, defaults.compensationEV);
 
-		src.override_exposureCompensation = true;
-		AutoExposureParams::BlendOverridden(dst, src, 0.5f);
-		EXPECT_FLOAT_EQ(dst.exposureCompensation, -1.0f); // EV のまま線形
+		src.override_compensationEV = true;
+		ExposureParams::BlendOverridden(dst, src, 0.5f);
+		EXPECT_FLOAT_EQ(dst.compensationEV, -1.0f); // EV のまま線形
 		EXPECT_FLOAT_EQ(dst.speedUp, defaults.speedUp);
 		EXPECT_FLOAT_EQ(dst.minLogLuminance, defaults.minLogLuminance);
 		EXPECT_FLOAT_EQ(dst.middleGray, defaults.middleGray);
-		EXPECT_FALSE(dst.override_exposureCompensation);
-
-		TonemapParams tonemapSrc{};
-		tonemapSrc.exposure = 4.0f;
-		TonemapParams tonemapDst{};
-		TonemapParams::BlendOverridden(tonemapDst, tonemapSrc, 1.0f);
-		EXPECT_FLOAT_EQ(tonemapDst.exposure, TonemapParams{}.exposure);
+		EXPECT_FALSE(dst.override_compensationEV);
 
 		// フラグと 1 バイトの値が隣り合ってパディングを共有していること(並びを崩すとここが落ちる)。
-		EXPECT_EQ(sizeof(BloomParams), 16u);        // flags + karisAverage + pad2 + 4B×3
-		EXPECT_EQ(sizeof(AutoExposureParams), 44u); // flags + pad3 + float×10
+		EXPECT_EQ(sizeof(BloomParams), 16u);    // flags + karisAverage + pad2 + 4B×3
+		EXPECT_EQ(sizeof(ExposureParams), 48u); // flags(9 bit = 2B) + mode(u8) + pad1 + 4B×11
+	}
+
+	// Manual の線形露出は補正 EV を含む(UE / O3DE / HDRP と同じく補正はモードに関係なく効く)。+1 EV = 2 倍。
+	TEST(ExposureParamsBlend, ManualExposureAppliesCompensation)
+	{
+		ExposureParams manual{};
+		manual.mode = ExposureMode::Manual;
+		const float base{ manual.ManualExposure() };
+		manual.compensationEV = 1.0f;
+		EXPECT_FLOAT_EQ(manual.ManualExposure(), base * 2.0f);
+		manual.compensationEV = -1.0f;
+		EXPECT_FLOAT_EQ(manual.ManualExposure(), base * 0.5f);
 	}
 }

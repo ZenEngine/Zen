@@ -1,5 +1,6 @@
 #include <ZnInput/InputTypes.h>
 #include <ZnEditorRuntime/EditorViewportClient.h>
+#include <ZnEditorRuntime/EditorCameraSpeed.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderCore/ViewAxesWidget.h> // 右上の座標軸ナビ(レイアウト/ヒット/ホバー共有)
@@ -7,6 +8,7 @@
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/MathUtility.h>
+#include <ZnCore/Console/Console.h>
 #include <cmath>
 
 namespace zen
@@ -15,8 +17,11 @@ namespace zen
 	{
 		constexpr float kLookSensitivity{ 0.0035f };  // ピクセルあたりのラジアン(look/orbit)
 		constexpr float kPitchLimit{ 1.5f };          // ±約86度
-		constexpr float kBaseSpeed{ 4.0f };           // m/s
-		constexpr float kFastSpeed{ 16.0f };
+		// フライ(WASD/矢印/パッド)の速度はカメラ速度段階(camera.speed 1..8)で決める。オービット/パン/ドリー/
+		// ホイールが注視距離に比例するのに対し、フライだけは固定速度(UE のカメラ速度スライダと同じ規則)。
+		// 段階 4 = 4 m/s を基準に 1 段ごと 2 倍(0.5 〜 64 m/s)。Shift(+パッド LB)は一律 ×4。
+		constexpr float kFlySpeedByLevel[kCameraSpeedLevelMax]{ 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f };
+		constexpr float kFastMultiplier{ 4.0f };
 		constexpr float kPanFactor{ 0.0015f };        // パン量 = dpx * focusDistance * これ
 		constexpr float kDollyDragFactor{ 0.005f };   // Alt+RMB ドラッグの dolly 量 = dpx * focusDistance * これ
 		constexpr float kWheelFactor{ 0.15f };        // ホイール1ノッチの前進量 = 基準距離 * これ
@@ -38,6 +43,28 @@ namespace zen
 		constexpr const char8_t* kActionPadLookYaw{ u8"editorCamera.padLookYaw" };
 		constexpr const char8_t* kActionPadLookPitch{ u8"editorCamera.padLookPitch" };
 		constexpr const char8_t* kActionPadFast{ u8"editorCamera.padFast" };
+
+		// カメラ速度段階の真実(全エディタビューポート共通)。エディタのスライダは console command で
+		// これを書き、RMB+ホイールも同じ変数を動かす。範囲外の値は読み側でクランプする。
+		CVarInt g_cvarCameraSpeed{ u8"camera.speed", kCameraSpeedLevelDefault,
+			u8"エディタカメラのフライ(WASD/矢印/パッド)速度段階 1..8(4 = 4 m/s、1 段で 2 倍)。RMB+ホイールでも変更" };
+	}
+
+	uint8_t GetCameraSpeedLevel() noexcept
+	{
+		const int32_t level{ g_cvarCameraSpeed.Get() };
+		return static_cast<uint8_t>(level < kCameraSpeedLevelMin ? kCameraSpeedLevelMin
+			: level > kCameraSpeedLevelMax ? kCameraSpeedLevelMax : level);
+	}
+
+	void SetCameraSpeedLevel(const uint8_t level)
+	{
+		const uint8_t clamped{ level < kCameraSpeedLevelMin ? kCameraSpeedLevelMin
+			: level > kCameraSpeedLevelMax ? kCameraSpeedLevelMax : level };
+		if (clamped != GetCameraSpeedLevel())
+		{
+			g_cvarCameraSpeed.Set(clamped);
+		}
 	}
 
 	EditorViewportClient::EditorViewportClient() = default;
@@ -456,6 +483,18 @@ namespace zen
 		// ホイール = 視線方向への前進。注視点で頭打ちにせず、その先へも貫ける(Dolly と違い移動量を
 		// クランプしない)。速度は「近くを見るほど遅く/遠いほど速い」よう focusDistance に比例させるが、
 		// 近接/貫通後に動けなくならないよう基準距離に下限(kMinWheelReference)を設ける。
+		// RMB フライ中のホイール = カメラ速度段階の増減(UE と同じ。前進はしない)。Alt+RMB(ドリー)中は除く。
+		if (_axisView == 0 && _rmbDown && !_dragAlt)
+		{
+			const int32_t step{ deltaY > 0.0f ? 1 : deltaY < 0.0f ? -1 : 0 };
+			if (step != 0)
+			{
+				const int32_t next{ static_cast<int32_t>(GetCameraSpeedLevel()) + step };
+				SetCameraSpeedLevel(static_cast<uint8_t>(next < kCameraSpeedLevelMin ? kCameraSpeedLevelMin
+					: next > kCameraSpeedLevelMax ? kCameraSpeedLevelMax : next));
+			}
+			return InputReply::Handled();
+		}
 		_snapActive = false; // ホイール(前進)も軸スナップ補間を中断
 		// 正射影: ホイール = ズーム(画面半高の増減)。前進してもパースが無いので絵が変わらないため。
 		if (_camera.projection == CameraProjection::Orthographic)
@@ -704,7 +743,8 @@ namespace zen
 		bool fast{ _fast };
 		ApplyGamepad(deltaSeconds, move, fast);
 
-		const float speed{ (fast ? kFastSpeed : kBaseSpeed) * deltaSeconds };
+		const float flySpeed{ kFlySpeedByLevel[GetCameraSpeedLevel() - kCameraSpeedLevelMin] };
+		const float speed{ (fast ? flySpeed * kFastMultiplier : flySpeed) * deltaSeconds };
 		_camera.position += move * speed;
 
 		// 軸スナップ補間(座標軸ナビのクリック)。移動入力が入ったら中断=ユーザー操作優先。

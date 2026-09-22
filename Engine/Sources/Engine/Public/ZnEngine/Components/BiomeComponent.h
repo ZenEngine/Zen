@@ -13,7 +13,7 @@ namespace zen
 	* 1 レイヤー × 1 種 = 1 範囲。CPU に個体は無い)。Baked tier の層は zen bake-placement の入力で、ここでは無視する。
 	* 焼き個体との排他は WorldData の Occupancy 層(焼きが書く)を viability に掛ける近似(§7)。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Landscape/Biome")
 	class ZNENGINE_API BiomeComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

@@ -14,7 +14,7 @@ namespace zen
 	* マッピング集合へ contexts を積む(既定コンテキスト)。play 終了で降ろす。状態依存の切替(メニュー/乗り物)は
 	* C# Input.SetContextActive が行い、ここには書かない。
 	*/
-	ZNCLASS(DisallowMultiple) // 1 Entity = 1 プレイヤー入力
+	ZNCLASS(DisallowMultiple, AddComponentMenu = "Gameplay/Player Input") // 1 Entity = 1 プレイヤー入力
 	class ZNENGINE_API PlayerInputComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

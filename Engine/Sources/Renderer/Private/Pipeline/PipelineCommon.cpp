@@ -10,7 +10,7 @@
 namespace zen
 {
 	CVarInt GCVarHzbMip(u8"r.Hzb.Mip", 0, u8"Hi-Z 可視化で表示するミップレベル(0=最詳細)");
-	CVarInt GCVarAutoExposure(u8"r.AutoExposure", 1, u8"自動露出: 0=Manual 1=Histogram");
+	CVarInt GCVarAutoExposure(u8"r.AutoExposure", 1, u8"自動露出: 0=Manual へ強制(ExposureParams.manualEV100 を使う) 1=設定に従う");
 	CVarFloat GCVarExposureCompensation(u8"r.AutoExposure.Compensation", 0.0f,
 		u8"露出補正(EV。+で明るく)。シーンごとの見た目チューニング用");
 	CVarInt GCVarSkyLight(u8"r.SkyLight", 1, u8"スカイライト(空からのIBL): 0=Off 1=On");
@@ -52,15 +52,15 @@ namespace zen
 		u8"VisBuffer ソフトウェアラスタ(Nanite 型・要 Int64Atomics): 0=Off(HW) 1=全 SW 2=ハイブリッド(小=SW/大=HW)");
 	CVarFloat GCVarVisBufferSwPixelThreshold(u8"r.VisBuffer.SwPixelThreshold", 8.0f,
 		u8"ハイブリッド SW/HW 分類閾値(px)。投影半径がこれ未満のクラスタは SW ラスタ、以上は HW");
-	CVarInt GCVarBloom(u8"r.Bloom", 1, u8"Bloom(しきい値なしピラミッド): 0=Off 1=On");
-	CVarInt GCVarDof(u8"r.DOF", 1, u8"被写界深度: 0=Off 1=view 設定に従う 2=強制 On(r.DOF.* の値)");
+	CVarInt GCVarBloom(u8"r.Bloom", 1, u8"Bloom(しきい値なしピラミッド): 0=Off(strength 0 へ) 1=設定に従う");
+	CVarInt GCVarDof(u8"r.DOF", 1, u8"被写界深度: 0=Off(amount 0 へ) 1=設定に従う 2=強制 On(amount 1 + r.DOF.* の値)");
 	CVarFloat GCVarDofFocusDistance(u8"r.DOF.FocusDistance", 5.0f, u8"強制 On 時の合焦距離(m)");
 	CVarFloat GCVarDofFStop(u8"r.DOF.FStop", 2.8f, u8"強制 On 時の F 値");
 	CVarFloat GCVarDofFocalLength(u8"r.DOF.FocalLength", 50.0f, u8"強制 On 時の焦点距離(mm)");
 	CVarInt GCVarDofDebugView(u8"r.DOF.DebugView", 0, u8"DOF デバッグ: 0=通常 1=CoC(R=near G=far)");
 	CVarInt GCVarDofTemporal(u8"r.DOF.Temporal", 1, u8"DOF far/near 層の時間蓄積: 0=Off 1=On");
 	CVarInt GCVarDofScatter(u8"r.DOF.Scatter", 1, u8"DOF 輝点 scatter(残差スプライト): 0=Off 1=On");
-	CVarInt GCVarMotionBlur(u8"r.MotionBlur", 1, u8"モーションブラー: 0=Off 1=view 設定に従う 2=強制 On(r.MotionBlur.* の値)");
+	CVarInt GCVarMotionBlur(u8"r.MotionBlur", 1, u8"モーションブラー: 0=Off(amount 0 へ) 1=設定に従う 2=強制 On(amount 1 + r.MotionBlur.* の値)");
 	CVarFloat GCVarMotionBlurShutter(u8"r.MotionBlur.Shutter", 0.5f, u8"強制 On 時のシャッター開放割合(0.5=180°)");
 	CVarInt GCVarMotionBlurDebugView(u8"r.MotionBlur.DebugView", 0, u8"モーションブラーデバッグ: 0=通常 1=速度(RG=|v| B=タイル最大)");
 	CVarInt GCVarOcean(u8"r.Ocean", 1, u8"FFT 海洋: 0=Off(cut を空にする) 1=On");

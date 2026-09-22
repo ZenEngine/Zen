@@ -30,7 +30,7 @@ namespace zen::test
 	TEST(PostProcessBlend, DepthOfFieldBlendsOnlyOverriddenFields)
 	{
 		DepthOfFieldParams src{};
-		src.enabled = true;
+		src.amount = 1.0f;
 		src.focusDistance = 3.0f;
 		src.fStop = 8.0f;
 		src.bladeCount = 9;
@@ -41,9 +41,10 @@ namespace zen::test
 		dst.focusDistance = 1.0f;
 		const DepthOfFieldParams before{ dst };
 
-		// フラグなし: 何も変わらない。
+		// フラグなし: 何も変わらない(中立値 amount 0 のまま = 積まない)。
 		DepthOfFieldParams::BlendOverridden(dst, src, 1.0f);
-		EXPECT_EQ(dst.enabled, before.enabled);
+		EXPECT_FLOAT_EQ(dst.amount, 0.0f);
+		EXPECT_FALSE(dst.IsActive());
 		EXPECT_FLOAT_EQ(dst.focusDistance, before.focusDistance);
 		EXPECT_FLOAT_EQ(dst.fStop, before.fStop);
 
@@ -52,23 +53,24 @@ namespace zen::test
 		DepthOfFieldParams::BlendOverridden(dst, src, 0.5f);
 		EXPECT_FLOAT_EQ(dst.focusDistance, 1.5f);
 		EXPECT_FLOAT_EQ(dst.fStop, before.fStop);
-		EXPECT_EQ(dst.enabled, before.enabled);
+		EXPECT_FLOAT_EQ(dst.amount, 0.0f);
 
-		// enabled / bladeCount は段差(0.49 では変わらず、0.5 で切り替わる)。
-		src.override_enabled = true;
+		// amount は連続(Volume の縁で効果が滑らかに立ち上がる)。bladeCount は段差(0.49 では変わらず、0.5 で切り替わる)。
+		src.override_amount = true;
 		src.override_bladeCount = true;
 		DepthOfFieldParams::BlendOverridden(dst, src, 0.49f);
-		EXPECT_FALSE(dst.enabled);
+		EXPECT_FLOAT_EQ(dst.amount, 0.49f);
+		EXPECT_TRUE(dst.IsActive());
 		EXPECT_EQ(dst.bladeCount, before.bladeCount);
 		DepthOfFieldParams::BlendOverridden(dst, src, 0.5f);
-		EXPECT_TRUE(dst.enabled);
+		EXPECT_FLOAT_EQ(dst.amount, 0.49f + (1.0f - 0.49f) * 0.5f);
 		EXPECT_EQ(dst.bladeCount, 9u);
 
 		// フラグなしの項目と dst 側のフラグは、どの合成でも変わらない。
 		EXPECT_FLOAT_EQ(dst.focalLengthMm, before.focalLengthMm);
 		EXPECT_FLOAT_EQ(dst.maxCocPixels, before.maxCocPixels);
 		EXPECT_FALSE(dst.override_focusDistance);
-		EXPECT_FALSE(dst.override_enabled);
+		EXPECT_FALSE(dst.override_amount);
 	}
 
 	TEST(PostProcessBlend, MotionBlurAndExposure)
@@ -81,7 +83,8 @@ namespace zen::test
 		MotionBlurParams::BlendOverridden(mbDst, mbSrc, 0.5f);
 		EXPECT_FLOAT_EQ(mbDst.shutterFraction, 0.75f); // 既定 0.5 と 1.0 の中点
 		EXPECT_EQ(mbDst.sampleCount, MotionBlurParams{}.sampleCount);
-		EXPECT_FALSE(mbDst.enabled); // override_enabled は立てていない
+		EXPECT_FLOAT_EQ(mbDst.amount, 0.0f); // override_amount は立てていない = 中立(積まない)のまま
+		EXPECT_FALSE(mbDst.IsActive());
 
 		ExposureParams exSrc{ .mode = ExposureMode::Manual, .manualEV100 = 10.0f };
 		exSrc.override_manualEV100 = true;
@@ -99,8 +102,8 @@ namespace zen::test
 		// フラグは先頭の bool : 1 群 = 8 個まで 1 バイト。フラグを足してもサイズが増えていないこと
 		// (値だけの合計 + 整列ぶん)を確認する。フラグの間に他の型を挟むと格納単位が分かれてここが落ちる。
 		// 値: フラグ(1) + 1 バイトの値 + パディング + 4 バイトの値の合計。
-		EXPECT_EQ(sizeof(DepthOfFieldParams), 44u); // flags + enabled + pad2 + 4B×10
-		EXPECT_EQ(sizeof(MotionBlurParams), 16u);   // flags + enabled + pad2 + 4B×3
-		EXPECT_EQ(sizeof(ExposureParams), 8u);      // flags + mode(u8) + pad2 + float
+		EXPECT_EQ(sizeof(DepthOfFieldParams), 48u); // flags(7 bit = 1B) + pad3 + 4B×11
+		EXPECT_EQ(sizeof(MotionBlurParams), 20u);   // flags(2 bit = 1B) + pad3 + 4B×4
+		EXPECT_EQ(sizeof(ExposureParams), 48u);     // flags(9 bit = 2B) + mode(u8) + pad1 + 4B×11
 	}
 }

@@ -42,7 +42,7 @@ namespace zen
 	* アセットは持たず全パラメータがここ。描画は RenderSceneBinder → OceanFeature(ノード=通常の meshlet インスタンス
 	* + 毎フレーム GPU 生成頂点)。表示保証は r.VisBuffer 1。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Rendering/Environment/Ocean")
 	class ZNENGINE_API OceanComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

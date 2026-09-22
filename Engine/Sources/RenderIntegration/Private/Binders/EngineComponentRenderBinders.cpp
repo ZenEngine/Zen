@@ -15,6 +15,9 @@
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
 #include <ZnEngine/Components/PlacedInstancesComponent.h>
 #include <ZnEngine/Components/BiomeComponent.h>
+#include <ZnEngine/Components/PostProcessVolume.h>
+#include <ZnEngine/Components/CameraComponent.h>
+#include <ZnRenderIntegration/PostProcess/PostProcessEffectComponent.h>
 
 namespace zen
 {
@@ -36,5 +39,9 @@ namespace zen
 		registry.Register(FoliagePaintedComponent::StaticTypeInfo(), &CreateFoliagePaintedRenderBinder); // ペイント植生(同経路)
 		registry.Register(PlacedInstancesComponent::StaticTypeInfo(), &CreatePlacedInstancesRenderBinder); // 焼き込み配置(ProceduralLandscape.md §6.6。同経路の 16B レコードモード)
 		registry.Register(BiomeComponent::StaticTypeInfo(), &CreateBiomeRuntimeRenderBinder); // 実行時生成(§7 Runtime tier。同経路の viability モード)
+		// ポストプロセス(PostProcessRegistry.md §6): Volume / カメラ / Effect(基底で受ける = 派生とプラグインの Effect も同じ)
+		registry.Register(PostProcessVolume::StaticTypeInfo(), &CreatePostProcessVolumeRenderBinder);
+		registry.Register(CameraComponent::StaticTypeInfo(), &CreatePostProcessCameraRenderBinder);
+		registry.Register(PostProcessEffectComponent::StaticTypeInfo(), &CreatePostProcessEffectRenderBinder);
 	}
 }

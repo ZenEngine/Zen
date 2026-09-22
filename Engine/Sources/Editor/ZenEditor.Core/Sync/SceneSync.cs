@@ -43,7 +43,7 @@ namespace ZenEditor.Core.Sync
     public sealed record RenameEntityMsg(ChangeStamp Stamp, EntityId Id, string Name) : SceneSyncMessage(Stamp);
     public sealed record ReparentEntityMsg(ChangeStamp Stamp, EntityId Id, EntityId Parent, int Index) : SceneSyncMessage(Stamp);
     /// <summary>
-    /// 可視性(Docs/Design/EntityVisibility.md)。<paramref name="Visible"/> = 永続(Details の Visible)、
+    /// 可視性(Docs/Design/EntityVisibility.md)。<paramref name="Visible"/> = 永続(Details の Visible in Game)、
     /// <paramref name="EditorHidden"/> = 一時(Outliner の目アイコン。保存しない・PIE に影響しない)。
     /// 2 ビットを 1 op で送り順序問題を無くす。階層合成はランタイム(World)が行う=子は送らない。
     /// </summary>

@@ -381,6 +381,17 @@ namespace zen
 		ZNPROPERTY(Field = 2) uint8_t space{ 0 };
 	};
 
+	/**
+	* ランタイム → エディタ: カメラ速度段階(camera.speed 1..8)のローカル変更通知(RMB+ホイール・コンソール)。
+	* エディタ → ランタイム便は console command `camera.speed N`(viewport.icons と同型)なので専用 Set メッセージは無い。
+	* 永続はエディタ(EditorGeneralConfig.CameraSpeed)、接続時にエディタが初期値を送る。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct CameraSpeedChangedMsg final
+	{
+		ZNPROPERTY(Field = 1) uint8_t level{ 4 };
+	};
+
 	//--- ランタイム → エディタ(C# が読む=CsReader) ---
 
 	/** ConsoleCommandMsg(requestId != 0)への応答。text は ConsoleRegistry::Execute の表示文字列。 */

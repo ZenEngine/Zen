@@ -66,6 +66,7 @@ namespace
 		if (name == "packedmask") { return ZenTextureCompression_PackedMask; }
 		if (name == "hdr") { return ZenTextureCompression_Hdr; }
 		if (name == "uncompressed") { return ZenTextureCompression_Uncompressed; }
+		if (name == "grayscale") { return ZenTextureCompression_Grayscale; }
 		return ZenTextureCompression_BaseColor;
 	}
 
@@ -114,7 +115,7 @@ int main(int argc, char** argv)
 		("width", "Source width in pixels.", cxxopts::value<uint32_t>(), "n")
 		("height", "Source height in pixels.", cxxopts::value<uint32_t>(), "n")
 		("format", "Low-level override: rgba8(=無圧縮テスト用)。空なら --compression で決める。", cxxopts::value<std::string>()->default_value(""), "fmt")
-		("compression", "Semantic compression: basecolor|normalmap|packedmask|hdr|uncompressed.",
+		("compression", "Semantic compression: basecolor|normalmap|packedmask|hdr|uncompressed|grayscale.",
 			cxxopts::value<std::string>()->default_value("basecolor"), "name")
 		("srcformat", "Source pixel format: rgba8|g8|g16|rgba16|rgba16f|rgba32f. Default rgba8.",
 			cxxopts::value<std::string>()->default_value("rgba8"), "fmt")
@@ -129,6 +130,9 @@ int main(int argc, char** argv)
 		("alpha-coverage", "Alpha coverage threshold for --mipgen coverage (0..1).",
 			cxxopts::value<float>()->default_value("0.5"), "t")
 		("threads", "Encoder thread count (0 = all logical cores).", cxxopts::value<uint32_t>()->default_value("0"), "n")
+		("quality", "BC7 encode quality: 0 (fastest) .. 1 (default quality).", cxxopts::value<float>()->default_value("1"), "q")
+		("maxsize", "Downscale before encoding until the longer edge <= n (0 = unlimited).",
+			cxxopts::value<uint32_t>()->default_value("0"), "n")
 		("cube", "Cube mode: input bulk = original .hdr/.exr file bytes (equirect) -> RGBA16F cube product.")
 		("facesize", "Cube face size (0 = auto: pow2 of height/2).", cxxopts::value<uint32_t>()->default_value("0"), "n")
 		("h,help", "Show this help.");
@@ -271,6 +275,8 @@ int main(int argc, char** argv)
 	desc.forceRgba8 = result["format"].as<std::string>() == "rgba8" ? 1u : 0u;
 	desc.alphaCoverageThreshold = result["alpha-coverage"].as<float>();
 	desc.threadCount = threads;
+	desc.compressionQuality = result["quality"].as<float>();
+	desc.maxSize = result["maxsize"].as<uint32_t>();
 	std::memcpy(desc.assetGuid, guidBytes, sizeof(guidBytes));
 
 	return ZenCookTexture2D(&desc, pixels.data(), pixels.size(), outPath.c_str(), &PrintLogLine, nullptr);

@@ -10,7 +10,7 @@ namespace zen
 	* メッシュ側の skeletonGuid から解決する(冗長参照を持たせない)。ポーズ供給は
 	* AnimationComponent + WorldAnimationAttachment(未添付ならバインドポーズ相当で描画)。
 	*/
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Rendering/Mesh/Skinned Mesh")
 	class ZNENGINE_API SkinnedMeshComponent : public MeshComponent
 	{
 		ZEN_REFLECT_BODY()

@@ -70,10 +70,22 @@ namespace ZenEditor.Reflection
         public IReadOnlyList<string> Requires { get; init; } = Array.Empty<string>();
 
         /// <summary>
+        /// 「コンポーネントを追加」メニューのパス("カテゴリ/…/表示名")。C++ の ZNCLASS(AddComponentMenu = "…") /
+        /// C# の [AddComponentMenu("…")]。null = メニューに出さない(基底・内部用)。opt-in。
+        /// </summary>
+        public string? AddComponentMenu { get; init; }
+
+        /// <summary>この型を追加メニューに出すか(AddComponentMenu を持ち、構築できる)。</summary>
+        public bool IsAddable => AddComponentMenu != null && Constructible;
+
+        /// <summary>
         /// ZNCLASS(DisallowMultiple) を**直接**宣言したか。宣言した型 T について「同じ Entity に、T とその派生は 1 個まで」。
         /// 既定は複数可(同じ Entity に同型のコンポーネントを複数持てる)。
         /// </summary>
         public bool DisallowMultiple { get; init; }
+
+        /// <summary>既定構築できるか(SchemaDump "constructible" = TypeInfo::CanConstruct。純粋仮想の基底は false)。未指定は true。</summary>
+        public bool Constructible { get; init; } = true;
 
         /// <summary>
         /// 継承フィールドの既定値上書き(SchemaDump "inheritedDefaults")。派生クラスのコンストラクタが基底の

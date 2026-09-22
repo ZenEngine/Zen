@@ -8,7 +8,7 @@ namespace zen
 	* ものが勝つ)。単位は物理: 密度 = 消散係数 σt [1/m]、アルベド = 散乱/消散、位相 = Henyey-Greenstein(g)。
 	* 高さフォグ(基準高度から上へ指数減衰)+ 任意の 3D ノイズ。局所的な濃さは FogVolumeComponent で足す。
 	*/
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Rendering/Environment/Volumetric Fog")
 	class ZNENGINE_API VolumetricFogComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

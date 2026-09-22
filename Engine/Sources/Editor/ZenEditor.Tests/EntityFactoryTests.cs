@@ -135,5 +135,48 @@ namespace ZenEditor.Tests
             ComponentInstance? specialSun = factory.CreateComponent("SpecialSunComponent");
             Assert.Equal(5.0, ((ScalarValue)specialSun!.Values.Field("_intensity")!).AsDouble());
         }
+
+        // AddComponentMenu は opt-in: 持つ型だけが追加候補。基底(無印)・abstract(constructible=false)は出ない。
+        // 並びはメニューパス順。候補が 1 つも無いスキーマ(モック)では従来どおり全 EntityComponent 派生。
+        [Fact]
+        public void ComponentTypeNames_OnlyAddComponentMenuTypes_SortedByMenuPath()
+        {
+            var entityComponent = new ZnClass { Id = "EntityComponent", Name = "EntityComponent", Fields = System.Array.Empty<Property>() };
+            var light = new ZnClass { Id = "LightComponent", Name = "LightComponent", BaseId = "EntityComponent", Fields = System.Array.Empty<Property>() };
+            var point = new ZnClass
+            {
+                Id = "PointLightComponent", Name = "PointLightComponent", BaseId = "LightComponent",
+                Fields = System.Array.Empty<Property>(), AddComponentMenu = "Rendering/Light/Point Light",
+            };
+            var effectBase = new ZnClass
+            {
+                Id = "PostProcessEffectComponent", Name = "PostProcessEffectComponent", BaseId = "EntityComponent",
+                Fields = System.Array.Empty<Property>(), Constructible = false,
+            };
+            var bloom = new ZnClass
+            {
+                Id = "BloomEffect", Name = "BloomEffect", BaseId = "PostProcessEffectComponent",
+                Fields = System.Array.Empty<Property>(), AddComponentMenu = "Rendering/Post Process/Bloom",
+            };
+            var box = new ZnClass
+            {
+                Id = "BoxColliderComponent", Name = "BoxColliderComponent", BaseId = "EntityComponent",
+                Fields = System.Array.Empty<Property>(), AddComponentMenu = "Physics/Box Collider",
+            };
+            var notAComponent = new ZnClass
+            {
+                Id = "Helper", Name = "Helper", Fields = System.Array.Empty<Property>(), AddComponentMenu = "Misc/Helper",
+            };
+            var factory = new EntityFactory(new TypeRegistry("test",
+                new ZnType[] { entityComponent, light, point, effectBase, bloom, box, notAComponent }));
+
+            Assert.Equal(new[] { "BoxColliderComponent", "PointLightComponent", "BloomEffect" }, factory.ComponentTypeNames());
+            Assert.Equal("Rendering/Post Process/Bloom", factory.ComponentMenuPath("BloomEffect"));
+            Assert.Equal("LightComponent", factory.ComponentMenuPath("LightComponent")); // 無印は型名にフォールバック
+
+            // メニュー指定がまったく無いスキーマ: 全 EntityComponent 派生(名前順)。
+            var plain = new EntityFactory(new TypeRegistry("test", new ZnType[] { entityComponent, light, effectBase }));
+            Assert.Equal(new[] { "LightComponent", "PostProcessEffectComponent" }, plain.ComponentTypeNames());
+        }
     }
 }

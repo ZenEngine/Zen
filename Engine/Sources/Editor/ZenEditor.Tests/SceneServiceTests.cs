@@ -120,6 +120,52 @@ namespace ZenEditor.Tests
             Assert.Same(entity, Assert.Single(selection.Selection));
         }
 
+        /// <summary>
+        /// 親と子を両方選んで Delete しても壊れない。親の Unlink で子は索引から消えるので、子の DeleteEntity を
+        /// そのまま積むと GetEntity が投げる(選択順が親→子のとき)。最上位だけ削除し、Undo で子ごと戻る。
+        /// </summary>
+        [Fact]
+        public void OutlinerDataSource_Delete_ParentAndChildSelected_DeletesOnceAndUndoRestoresBoth()
+        {
+            var mount = new ContentMount(new List<PathPair>());
+            var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+            var sessions = new AssetSessionRegistry();
+            var assets = new AssetManager(new AssetSerializer(new AssetTypeRegistry()), db, mount, db, sessions);
+            var history = new UndoRedoHistory();
+            var svc = new SceneService(assets, history, sessions);
+            var selection = new SelectionService(history);
+            var ds = new SceneOutlinerDataSource(svc, selection);
+            svc.NewEmptyScene("L");
+
+            EntityDocument doc = svc.ActiveDocument!;
+            EntityId parentId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(parentId, EntityId.None, 0, "P"));
+            EntityId childId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(childId, parentId, 0, "C"));
+            Assert.True(doc.Index.TryGetEntity(parentId, out Entity parent));
+            Assert.True(doc.Index.TryGetEntity(childId, out Entity child));
+            selection.SetSelection(new object[] { parent, child });
+            int before = history.AppliedCount;
+
+            ds.DeleteEntities(new[] { parent, child }); // 親→子の順(子→親でも同じ結果)
+
+            Assert.False(doc.Index.TryGetEntity(parentId, out _));
+            Assert.False(doc.Index.TryGetEntity(childId, out _));
+            Assert.Empty(selection.Selection);
+            Assert.Equal(before + 1, history.AppliedCount);
+            Assert.Equal("Delete Entity", history.History[^1].Label); // 実際に消した個体は 1 つ
+
+            history.Undo();
+            Assert.True(doc.Index.TryGetEntity(parentId, out _));
+            Assert.True(doc.Index.TryGetEntity(childId, out _));
+            Assert.Equal(parentId, doc.Index.ParentOf(childId));
+            Assert.Equal(2, selection.Selection.Count);
+
+            history.Redo();
+            Assert.False(doc.Index.TryGetEntity(parentId, out _));
+            Assert.False(doc.Index.TryGetEntity(childId, out _));
+        }
+
         [Fact]
         public void OutlinerDataSource_ForwardsEdited()
         {

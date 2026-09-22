@@ -47,6 +47,7 @@ extern "C"
 		ZenTextureCompression_PackedMask = 2,
 		ZenTextureCompression_Hdr = 3,
 		ZenTextureCompression_Uncompressed = 4,
+		ZenTextureCompression_Grayscale = 5, // 単チャンネル(R)→ BC4
 	};
 
 	/** mip 生成方式(旧 CLI --mipgen none|average|coverage)。 */
@@ -72,6 +73,8 @@ extern "C"
 		float alphaCoverageThreshold;  // mipGen=Coverage のしきい値(0..1)
 		uint32_t threadCount;          // 圧縮の並列数。0 = 自動(論理コア数)/ 1 = 直列
 		uint8_t assetGuid[16];         // 出力ヘッダの guid(low u64 LE, high u64 LE = zen::Guid の memcpy)
+		float compressionQuality;      // BC7 の符号化強度(0 = 最速 .. 1 = 既定の品質)。旧サイズの呼び出し側 = 1
+		uint32_t maxSize;              // 0 = 無制限。それ以外は長辺がこの値以下になるまで半分にしてから焼く
 	} ZenTexture2DCookDesc;
 
 	/**

@@ -12,7 +12,9 @@
 #include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
+#include <ZnCore/Reflection/ObjectRefTranslator.h>
 #include <ZnEngine/Entity/EntityComponent.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
@@ -33,10 +35,42 @@ namespace
 {
 	// cooked Prefab のヘッダ(ランタイムの PrefabInstantiator と一致させる)。'ZPFB'。
 	constexpr uint32_t kCookedMagic{ 0x5A504642u };
-	constexpr uint32_t kCookedVersion{ 3 }; // v3: スクリプトコンポーネント record(型名 + ZTFS v2 blob)を追加(PrefabInstantiator と一致)
+	// v3: スクリプトコンポーネント record(型名 + ZTFS v2 blob)を追加
+	// v4: コンポーネント record に componentLocalId:u64(型名の直後)。参照プロパティ(ComponentHandle)の解決キー
+	constexpr uint32_t kCookedVersion{ 4 }; // PrefabInstantiator と一致させる
 
 	// スクリプトのデータアンカー型名(C++ ScriptComponent / C# PrefabJsonWriter.ScriptComponentTypeName と一致)。
 	constexpr std::u8string_view kScriptComponentTypeName{ u8"ScriptComponent" };
+
+	/**
+	* 参照プロパティ(EntityHandle / ComponentHandle)の id を、cook の 1 往復(JSON → 実体 → SaveTagged)の間だけ
+	* **ハンドルのビットにそのまま載せて運ぶ**変換器。cook host に World は無く、id を解決する相手が居ない。
+	* 読んだ id をそのまま書き戻すだけなので、実体は cook の外へ出ない(直後に破棄する)。
+	*/
+	class RawIdPassthrough final : public zen::ObjectRefTranslator
+	{
+	public:
+		[[nodiscard]] uint64_t SaveEntityRef(const void* handle) override
+		{
+			return static_cast<const zen::EntityHandle*>(handle)->raw;
+		}
+		void LoadEntityRef(void* handle, const uint64_t entityId) override
+		{
+			static_cast<zen::EntityHandle*>(handle)->raw = entityId;
+		}
+		void SaveComponentRef(const void* handle, uint64_t& outEntityId, uint64_t& outComponentId) override
+		{
+			const zen::ComponentHandle& value{ *static_cast<const zen::ComponentHandle*>(handle) };
+			outEntityId = value.owner.raw;
+			outComponentId = value.serial;
+		}
+		void LoadComponentRef(void* handle, const uint64_t entityId, const uint64_t componentId) override
+		{
+			zen::ComponentHandle& value{ *static_cast<zen::ComponentHandle*>(handle) };
+			value.owner.raw = entityId;
+			value.serial = componentId;
+		}
+	};
 
 	[[nodiscard]] bool DecodeHex(const zen::StringView text, std::vector<uint8_t>& out)
 	{
@@ -71,7 +105,7 @@ namespace
 	* → record(型名 "ScriptComponent" + script 型名 + blob)。blob は ZTFS v2(managed 側が復号・適用)で、
 	* cook host は中身を解釈しない(reflection の実体を組まない = 型名が「ドット付き」でも cook できる)。
 	*/
-	[[nodiscard]] bool CookScriptComponent(zen::JsonReader& reader, zen::BinaryWriter& writer)
+	[[nodiscard]] bool CookScriptComponent(zen::JsonReader& reader, zen::BinaryWriter& writer, uint64_t componentId)
 	{
 		zen::String scriptType{};
 		if (!reader.BeginField(u8"script") || !reader.ReadString(scriptType))
@@ -95,7 +129,7 @@ namespace
 			}
 		}
 		zen::String anchorType{ zen::StringView{ kScriptComponentTypeName.data(), kScriptComponentTypeName.size() } };
-		writer(anchorType, scriptType, fields);
+		writer(anchorType, componentId, scriptType, fields);
 		return true;
 	}
 
@@ -136,9 +170,17 @@ namespace
 		}
 		reader.EndField();
 
+		// cooked local なコンポーネント id(参照プロパティの解決キー。省略 = 0 = 参照されない)。
+		uint64_t componentId{ 0 };
+		if (reader.BeginField(u8"id"))
+		{
+			(void)reader.ReadUInt64(componentId);
+			reader.EndField();
+		}
+
 		if (std::u8string_view{ typeName.GetData(), typeName.Len() } == kScriptComponentTypeName)
 		{
-			return CookScriptComponent(reader, writer); // スクリプト: 実体を組まず blob をそのまま運ぶ
+			return CookScriptComponent(reader, writer, componentId); // スクリプト: 実体を組まず blob をそのまま運ぶ
 		}
 
 		const zen::TypeInfo* type{ zen::TypeRegistry::Get().FindByName(typeName.ToView()) };
@@ -148,20 +190,21 @@ namespace
 		}
 
 		// 実体を 1 個組んで、JSON のフィールドを reflection で流し込む。
+		RawIdPassthrough refs{}; // 参照プロパティの id を JSON → cooked へ素通しする
 		std::vector<std::byte> storage(type->GetSize());
 		type->ConstructAt(storage.data());
 		bool ok{ true };
 		if (reader.BeginField(u8"properties"))
 		{
 			// 欠落フィールドは既定値のまま(疎な JSON を許す = スキーマ進化に強い)。
-			ok = zen::ReadReflected(reader, storage.data(), *type);
+			ok = zen::ReadReflected(reader, storage.data(), *type, &refs);
 			reader.EndField();
 		}
 
 		if (ok)
 		{
-			writer(typeName);
-			zen::SaveTagged(writer, storage.data(), *type);
+			writer(typeName, componentId);
+			zen::SaveTagged(writer, storage.data(), *type, &refs);
 		}
 		type->DestructAt(storage.data());
 		return ok;

@@ -16,7 +16,7 @@ namespace zen
 	* 描画側は Renderer の VolumetricCloudsFeature(結線は RenderSceneBinder::SyncVolumetricClouds)。
 	* 見た目の真実はこのコンポーネントだけ(`r.cloud.*` は品質/デバッグ用で見た目を上書きしない)。
 	*/
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Rendering/Environment/Volumetric Cloud")
 	class ZNENGINE_API VolumetricCloudComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

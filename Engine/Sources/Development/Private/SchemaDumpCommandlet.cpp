@@ -185,14 +185,21 @@ namespace zen
 				WriteTypeDescAttributes(w, field.type);
 			}
 
-			if (field.IsTransient() || field.IsKeyable())
+			if (field.IsTransient() || field.IsKeyable() || field.IsInlineEditConditionToggle())
 			{
 				w.BeginField(u8"flags");
 				w.BeginArray();
 				if (field.IsTransient()) { w.WriteString(u8"Transient"); }
 				if (field.IsKeyable()) { w.WriteString(u8"Keyable"); }
+				if (field.IsInlineEditConditionToggle()) { w.WriteString(u8"InlineEditConditionToggle"); }
 				w.EndArray();
 				w.EndField();
+			}
+
+			// 編集条件(ZNPROPERTY(EditCondition = bool フィールド名))。エディタが編集可否 / 埋め込みトグルに使う。
+			if (field.editCondition != nullptr)
+			{
+				w.BeginField(u8"editCondition"); w.WriteString(field.editCondition); w.EndField();
 			}
 
 			// リネームの読み互換 alias(ZNPROPERTY(Alias = 旧名))。エディタが旧名の保存データを現行名へ解決する。
@@ -287,6 +294,11 @@ namespace zen
 				if (type.DeclaresDisallowMultiple())
 				{
 					w.BeginField(u8"disallowMultiple"); w.WriteBool(true); w.EndField();
+				}
+				// ZNCLASS(AddComponentMenu = "…"): エディタの追加メニューに出す型だけ(opt-in)。
+				if (type.GetAddComponentMenu() != nullptr)
+				{
+					w.BeginField(u8"addComponentMenu"); w.WriteString(type.GetAddComponentMenu()); w.EndField();
 				}
 				// ZNCLASS(RequireComponent = X) の X 型名(直接宣言分。継承は読み手が super で集約)。
 				// エディタ/スクリプト境界が「追加時に不足分を自動追加」を同じ宣言から再現するための露出。

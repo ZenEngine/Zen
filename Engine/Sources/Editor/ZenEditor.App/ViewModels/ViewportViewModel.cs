@@ -43,6 +43,13 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty]
         public partial bool IsGizmoLocal { get; set; }
 
+        /// <summary>
+        /// カメラ速度段階(camera.speed 1..8。ツールバーのスライダ)。状態の真実は <see cref="ViewportService"/>
+        /// (ビューポート内 RMB+ホイールの変更はランタイムから通知されて追従する)。double なのは Slider バインド用。
+        /// </summary>
+        [ObservableProperty]
+        public partial double CameraSpeed { get; set; }
+
         // ギズモ操作モード(0=Translate 1=Rotate 2=Scale 3=Select)。状態の真実は ViewportService。
         // ツールバーのモードボタンのハイライト用(排他=ラジオ的なので個別 bool を計算で出す)。
         public bool IsGizmoSelect => _viewport.GizmoMode == 3;
@@ -111,6 +118,10 @@ namespace ZenEditor.App.ViewModels
 
             // ギズモ操作モードはツールバー / ビューポートの Q/W/E/R キーの二経路(すべてサービスへ集約)。
             viewport.GizmoModeChanged += OnGizmoModeChanged;
+
+            // カメラ速度はツールバーのスライダ / ビューポートの RMB+ホイールの二経路(サービスへ集約)。
+            CameraSpeed = viewport.CameraSpeed;
+            viewport.CameraSpeedChanged += OnCameraSpeedChanged;
 
             // 4 分割(エディタ側スプリッタレイアウト)。追加ペインの窓開閉はサービスが行う。
             IsViewportSplit = viewport.IsViewportSplit;
@@ -314,6 +325,13 @@ namespace ZenEditor.App.ViewModels
 
         private void OnGizmoSpaceChanged() =>
             Dispatcher.UIThread.Post(() => IsGizmoLocal = _viewport.IsGizmoLocal);
+
+        // Slider は double を吐くので整数段階へ丸めてサービスへ。サービス側でクランプ+同値無視される。
+        partial void OnCameraSpeedChanged(double value) =>
+            _viewport.SetCameraSpeed((int)System.Math.Round(value));
+
+        private void OnCameraSpeedChanged() =>
+            Dispatcher.UIThread.Post(() => CameraSpeed = _viewport.CameraSpeed);
 
         private void OnViewportStateChanged() =>
             Dispatcher.UIThread.Post(() => IsPlaceholderVisible = !_viewport.IsRunning);

@@ -42,6 +42,12 @@ namespace zen
 		static constexpr uint32_t kSize{ 32u };
 		static constexpr uint32_t kTypeKey{ 0xF927E066u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::CameraSpeedChangedMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0xBD306617u };
+		static constexpr uint32_t kSize{ 1u };
+		static constexpr uint32_t kTypeKey{ 0xB5EBD9FDu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::CaptureViewportMsg> final
 	{
 		static constexpr uint32_t kVersion{ 0xF81AC417u };

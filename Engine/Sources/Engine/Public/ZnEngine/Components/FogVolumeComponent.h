@@ -7,7 +7,7 @@ namespace zen
 	* 局所フォグボリューム(Docs/Design/VolumetricFog.md)。entity の TransformComponent が作る箱(ローカル [-1,1]³ ×
 	* スケール)の内側に密度を足す。縁は Falloff(m)でフェード。最大 16 個(超過は無視・警告)。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Rendering/Environment/Fog Volume")
 	class ZNENGINE_API FogVolumeComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

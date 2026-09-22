@@ -28,14 +28,15 @@ namespace zen
 {
 	void DebugViewNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		builder.Phase(RenderPhase::AfterPostProcess, 0).Branches(RenderBranchMask::DebugView)
+		// Exposure(AfterPostProcess+150。Main/DebugView 共通)の後 = 露出を掛けて表示するモードが同じ成果を読む。
+		builder.Phase(RenderPhase::AfterPostProcess, 200).Branches(RenderBranchMask::DebugView)
 			.Requires<GBufferProduct>().Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<MeshletCullProduct>()
-			.Requires<LightInputsProduct>().Requires<DrawListsProduct>().Optional<SsaoProduct>()
+			.Requires<LightInputsProduct>().Requires<ExposureProduct>().Optional<SsaoProduct>()
 			// シェーディング内訳ビュー(ViewMode 21-29)が見る中間結果。どれも「その段が走っていれば読む」
 			// だけで、読まないモードでは上流パスが参照カウントでカリングされる(コストゼロ)。
 			.Optional<VelocityProduct>().Optional<SsrProduct>().Optional<SssDiffuseProduct>()
 			.Optional<FogVolumeProduct>().Optional<ClusterGridProduct>()
-			.Produces<FinalColorProduct>().RequiresCapability<IOutputServices>();
+			.Produces<FinalColorProduct>();
 	}
 
 	DebugViewNode::DebugViewNode(const RenderPipelineBuildContext& context)
@@ -56,11 +57,7 @@ namespace zen
 		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };
 		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };
 		const RGTextureHandle sceneDepthIn{ ctx.Read<SceneDepthProduct>() };
-		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 
-		// 出力段の能力(露出解決/オーバーレイ合成)。compile が provider の存在を保証する。
-		IOutputServices* const output{ ctx.pipeline.Capability<IOutputServices>() };
-		ZEN_CHECK(output != nullptr);
 		HzbPass* const hzbPass{ ctx.pipeline.FindNode<GBufferNode>() != nullptr ? &ctx.pipeline.FindNode<GBufferNode>()->Hzb() : nullptr };
 
 		RenderGraph& graph{ ctx.graph };
@@ -178,8 +175,8 @@ namespace zen
 			{
 				inputs.materials = scene->GetMaterialSystem().GraphRef(graph);
 			}
-			// 露出を掛けて表示するモード(HDR シーンカラー / アンビエント SH)は通常描画と同じ露出解決を使う
-			// (自動露出ならヒストグラム+適応パスを積んで状態バッファを読む。他モードでは積まない = コストゼロ)。
+			// 露出を掛けて表示するモード(HDR シーンカラー / アンビエント SH 等)は通常描画と同じ露出成果(Exposure ノード)を読む
+			// = Auto/Manual の解釈がトーンマップと一致する。他モードは露出 1(状態バッファも渡さない)。
 			float manualExposure{ 1.0f };
 			const DebugViewMode debugMode{ static_cast<DebugViewMode>(debugViewValue) };
 			if (debugMode == DebugViewMode::SceneColorHdr || debugMode == DebugViewMode::AmbientSh
@@ -187,12 +184,13 @@ namespace zen
 				|| debugMode == DebugViewMode::Ssr || debugMode == DebugViewMode::VolumetricFog
 				|| debugMode == DebugViewMode::SssDiffuse)
 			{
-				const IOutputServices::ExposureResolution exposure{ output->ResolveExposure(ctx, sceneColor) };
+				const ExposureProduct::Type& exposure{ ctx.Read<ExposureProduct>() };
 				inputs.autoExposureState = exposure.autoState;
 				manualExposure = exposure.manualExposure;
 			}
-			ctx.Write<FinalColorProduct>(output->AddReplacementOverlayPasses(ctx, _debugViewPass->AddPass(graph, inputs, width, height,
-				static_cast<DebugViewMode>(debugViewValue), manualExposure, nearPlane, view), drawLists.selection));
+			// 選択アウトライン/ギズモ/軸ナビは AfterOutput の EditorHud が全分岐共通で FinalColor へ乗せる。
+			ctx.Write<FinalColorProduct>(_debugViewPass->AddPass(graph, inputs, width, height,
+				static_cast<DebugViewMode>(debugViewValue), manualExposure, nearPlane, view));
 			return;
 		}
 

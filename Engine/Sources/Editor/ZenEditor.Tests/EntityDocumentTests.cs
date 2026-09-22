@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
@@ -98,6 +100,21 @@ namespace ZenEditor.Tests
             Assert.True(doc.Index.TryGetEntity(parent, out _));
             Assert.True(doc.Index.TryGetEntity(child, out _)); // 子ごと復活
             Assert.Equal(2, doc.Index.EntityCount);
+        }
+
+        [Fact]
+        public void TopMost_DropsEntitiesWhoseAncestorIsAlsoListed()
+        {
+            (EntityDocument doc, _) = NewDoc();
+            EntityId p = Create(doc, EntityId.None, 0, "P");
+            EntityId c = Create(doc, p, 0, "C");
+            EntityId gc = Create(doc, c, 0, "GC");
+            EntityId other = Create(doc, EntityId.None, 1, "O");
+            Entity E(EntityId id) => doc.Index.TryGetEntity(id, out Entity e) ? e : throw new Exception();
+
+            // 親・子・孫と無関係な 1 個 → 親と無関係な 1 個だけ(順序は入力どおり)。
+            List<Entity> top = doc.TopMost(new[] { E(gc), E(other), E(p), E(c) });
+            Assert.Equal(new[] { other, p }, top.Select(e => e.Id).ToArray());
         }
 
         [Fact]

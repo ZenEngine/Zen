@@ -17,7 +17,18 @@ internal sealed record ReflectedProperty(
      */
     string? SetterName = null,
     bool NoSetter = false,
-    int Line = 0);
+    /**
+     * ZNPROPERTY(EditCondition = 同じ型の bool フィールド名)。エディタがその bool でこのフィールドの編集可否を切り替える
+     * (UE の meta=(EditCondition) 相当)。参照先が InlineEditConditionToggle なら、その bool は自分の行を持たず
+     * このフィールドの値の左にチェックボックスとして埋め込まれる。null = 条件なし。
+     */
+    string? EditCondition = null,
+    int Line = 0,
+    /**
+     * `bool name : 1` のビットフィールド。offsetof もアドレスも取れないので、生成コードは
+     * ZEN_REFLECT_FIELD ではなく ZEN_REFLECT_BITFIELD(位置を実測して登録)を出す。
+     */
+    bool IsBitField = false);
 
 /** クラス本体で見つけたメンバ関数のシグネチャ(setter 規約の照合に使う)。 */
 internal sealed record MemberFunctionSignature(
@@ -55,6 +66,15 @@ internal sealed class ReflectedType
 
     /** ZNCLASS(RequireComponent = X) の X(複数可)。コンポーネント追加時の自動追加対象。 */
     public List<string> RequiredComponents { get; } = new();
+
+    /** ZNCLASS(DisallowMultiple): 同じ Entity にこの型(派生を含む)を 2 個以上付けられない。 */
+    public bool DisallowMultiple { get; set; }
+
+    /**
+     * ZNCLASS(AddComponentMenu = "カテゴリ/…/表示名"): エディタの「コンポーネントを追加」に出す(opt-in)。
+     * 付いていない型(基底・内部用)はメニューに出ない。Unity の [AddComponentMenu] と同じ意味。null = 出さない。
+     */
+    public string? AddComponentMenu { get; set; }
 }
 
 /**
@@ -75,7 +95,7 @@ internal sealed class ReflectedType
  */
 internal sealed class HeaderParser
 {
-    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable", "NoSetter" };
+    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable", "NoSetter", "InlineEditConditionToggle" };
 
     private readonly string _filePath;
     private readonly List<Token> _tokens;
@@ -197,6 +217,8 @@ internal sealed class HeaderParser
         bool isProduct = false;
         bool hasCsWriter = false;
         bool hasCsReader = false;
+        bool disallowMultiple = false;
+        string? addComponentMenu = null;
         var requiredComponents = new List<string>();
         foreach (string attribute in classAttributes)
         {
@@ -214,6 +236,28 @@ internal sealed class HeaderParser
             if (attribute == "CsReader" && marker.Is("ZNSTRUCT"))
             {
                 hasCsReader = true;
+                continue;
+            }
+            // DisallowMultiple(ZNCLASS のみ): 同じ Entity にこの型(派生を含む)を 2 個以上付けられない。
+            // 既定は複数可(同じ Entity に同型のコンポーネントを複数持てる)= 2 個あると成り立たない型だけが名乗る。
+            if (marker.Is("ZNCLASS") && attribute == "DisallowMultiple")
+            {
+                disallowMultiple = true;
+                continue;
+            }
+            // AddComponentMenu = "パス"(ZNCLASS のみ): エディタの追加メニューに出す(opt-in)。
+            if (marker.Is("ZNCLASS") && attribute.StartsWith("AddComponentMenu=", StringComparison.Ordinal))
+            {
+                string menuPath = attribute["AddComponentMenu=".Length..];
+                if (menuPath.Length == 0 || menuPath.StartsWith('/') || menuPath.EndsWith('/') || menuPath.Contains("//"))
+                {
+                    throw Error(marker, $"AddComponentMenu の値 '{menuPath}' が不正です(\"カテゴリ/表示名\" の形。空・先頭/末尾の '/'・連続 '/' は不可)");
+                }
+                if (addComponentMenu != null)
+                {
+                    throw Error(marker, "AddComponentMenu が重複しています");
+                }
+                addComponentMenu = menuPath;
                 continue;
             }
             // RequireComponent = TypeName(ZNCLASS のみ・複数可)。コンポーネント追加時に
@@ -330,6 +374,8 @@ internal sealed class HeaderParser
             HasCsReader = hasCsReader,
         };
         result.RequiredComponents.AddRange(requiredComponents);
+        result.DisallowMultiple = disallowMultiple;
+        result.AddComponentMenu = addComponentMenu;
         if (isProduct && baseName.Length > 0)
         {
             throw Error(marker, $"product struct '{nameToken.Text}' に基底は持てません(純 POD 宣言 = レイアウトの単一真実)");
@@ -403,6 +449,7 @@ internal sealed class HeaderParser
                 int? fieldId = null;
                 string? explicitSetter = null;
                 bool noSetter = false;
+                string? editCondition = null;
                 foreach (string attribute in rawAttributes)
                 {
                     int equalsIndex = attribute.IndexOf('=');
@@ -454,9 +501,24 @@ internal sealed class HeaderParser
                         explicitSetter = value;
                         continue;
                     }
+                    if (key == "EditCondition")
+                    {
+                        // 同じ型の bool フィールド名(識別子)。存在と型は型全体を読み終えてから照合する(宣言順に依存させない)。
+                        if (value.Length == 0 || !(char.IsLetter(value[0]) || value[0] == '_')
+                            || !value.All(c => char.IsLetterOrDigit(c) || c == '_'))
+                        {
+                            throw Error(token, $"EditCondition= の値 '{value}' が識別子ではありません(同じ型の bool フィールド名を引用符なしで書きます)");
+                        }
+                        if (editCondition != null)
+                        {
+                            throw Error(token, "EditCondition= が重複しています");
+                        }
+                        editCondition = value;
+                        continue;
+                    }
                     if (key != "Field")
                     {
-                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N, Alias=旧名, Setter=関数名)");
+                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N, Alias=旧名, Setter=関数名, EditCondition=bool フィールド名)");
                     }
                     if (fieldId != null)
                     {
@@ -473,9 +535,21 @@ internal sealed class HeaderParser
                 {
                     throw Error(token, "NoSetter と Setter= は同時に付けられません");
                 }
-                (string fieldName, string typeText) = ParseFieldDeclaration(token);
+                (string fieldName, string typeText, bool isBitField) = ParseFieldDeclaration(token);
+                if (isBitField && result.IsProduct)
+                {
+                    throw Error(token, "ZNSTRUCT(Product) にビットフィールドは置けません(wire レイアウトが処理系依存になります)");
+                }
+                if (attributes.Contains("InlineEditConditionToggle") && typeText != "bool")
+                {
+                    throw Error(token, $"InlineEditConditionToggle は bool フィールドにだけ付けられます('{fieldName}' は '{typeText}')");
+                }
+                if (editCondition == fieldName)
+                {
+                    throw Error(token, $"EditCondition が自分自身('{fieldName}')を指しています");
+                }
                 result.Properties.Add(new ReflectedProperty(
-                    fieldName, attributes, fieldId, typeText, aliases, explicitSetter, noSetter, token.Line));
+                    fieldName, attributes, fieldId, typeText, aliases, explicitSetter, noSetter, editCondition, token.Line, isBitField));
                 continue;
             }
             if (token.Is("ZNFUNCTION"))
@@ -509,6 +583,7 @@ internal sealed class HeaderParser
         }
 
         ResolveFieldSetters(result, memberFunctions);
+        ValidateEditConditions(result);
 
         if (!result.HasReflectBody && !isProduct)
         {
@@ -743,11 +818,13 @@ internal sealed class HeaderParser
      * 計算(ProductLayout)が既知型表と照合する。
      * テンプレート引数内のカンマと区別するため山括弧の深さを追跡し、
      * トップレベルのカンマ(int a, b;)は複数宣言子としてエラーにする。
+     * ビットフィールドは `bool name : 1` だけ対応(':' が '::' でなければビットフィールドの幅指定)。
      */
-    private (string Name, string TypeText) ParseFieldDeclaration(Token marker)
+    private (string Name, string TypeText, bool IsBitField) ParseFieldDeclaration(Token marker)
     {
         string lastIdentifier = "";
         string fieldName = "";
+        bool isBitField = false;
         int braceDepth = 0;
         int parenDepth = 0;
         int angleDepth = 0;
@@ -773,12 +850,38 @@ internal sealed class HeaderParser
                 {
                     throw Error(marker, "ZNPROPERTYの次の宣言からフィールド名が読み取れません");
                 }
-                return (fieldName, BuildTypeText(declTokens, fieldName));
+                string typeText = BuildTypeText(declTokens, fieldName);
+                if (isBitField && typeText != "bool")
+                {
+                    throw Error(marker, $"ビットフィールド '{fieldName}' の型が '{typeText}' です。ZNPROPERTY を付けられるビットフィールドは bool : 1 だけです");
+                }
+                return (fieldName, typeText, isBitField);
             }
 
             if (token.IsSymbol(',') && atTopLevel)
             {
                 throw Error(token, "1つのZNPROPERTYに複数の宣言子(int a, b; の形)は付けられません。1フィールドずつ宣言してください");
+            }
+
+            if (token.IsSymbol(':') && atTopLevel && fieldName.Length == 0)
+            {
+                if (PeekSymbol(':'))
+                {
+                    // '::'(名前空間修飾)。2 文字ぶんを型テキストへ積んで先へ進む。
+                    declTokens.Add(":");
+                    declTokens.Add(":");
+                    Next();
+                    continue;
+                }
+                // ビットフィールドの幅指定。直前の識別子がフィールド名で、幅は 1 だけ許す。
+                fieldName = lastIdentifier;
+                isBitField = true;
+                Token width = Next();
+                if (width.Kind != TokenKind.Number || width.Text != "1")
+                {
+                    throw Error(width, $"ビットフィールド '{fieldName}' の幅が '{width.Text}' です。ZNPROPERTY を付けられるビットフィールドは bool : 1 だけです");
+                }
+                continue;
             }
 
             if ((token.IsSymbol('{') || token.IsSymbol('=') || token.IsSymbol('[')) && atTopLevel && fieldName.Length == 0)
@@ -1010,6 +1113,29 @@ internal sealed class HeaderParser
      * 「エディタでは効くが実行時に効かない」を量産した失敗の再発防止。
      * 逃げ道は ZNPROPERTY(Setter = 別名) と ZNPROPERTY(NoSetter)。
      */
+    /** EditCondition の参照先が同じ型の ZNPROPERTY bool であることを照合する(基底のフィールドは対象外 = 同じ型に限る)。 */
+    private void ValidateEditConditions(ReflectedType type)
+    {
+        foreach (ReflectedProperty property in type.Properties)
+        {
+            if (property.EditCondition == null)
+            {
+                continue;
+            }
+            ReflectedProperty? condition = type.Properties.FirstOrDefault(p => p.Name == property.EditCondition);
+            if (condition == null)
+            {
+                throw new ParseException(type.HeaderPath, property.Line,
+                    $"'{property.Name}' の EditCondition='{property.EditCondition}' に対応する ZNPROPERTY が型 '{type.Name}' にありません");
+            }
+            if (condition.TypeText != "bool")
+            {
+                throw new ParseException(type.HeaderPath, property.Line,
+                    $"'{property.Name}' の EditCondition='{property.EditCondition}' は bool ではありません('{condition.TypeText}')");
+            }
+        }
+    }
+
     private void ResolveFieldSetters(ReflectedType type, List<MemberFunctionSignature> memberFunctions)
     {
         if (type.IsProduct)

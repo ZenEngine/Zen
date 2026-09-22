@@ -23,6 +23,8 @@ namespace ZenEditor.PrefabEditor.Integration
         private readonly ZenEditor.Core.Services.ILogService? _log;
         private readonly ZenEditor.RuntimePreview.IPreviewCommands? _previewCommands; // ビューポートツールバーの送信先
         private readonly Prefab.PrefabInstanceService? _instances; // 確定時のインスタンスへのライブ反映
+        private readonly System.Collections.Generic.IEnumerable<IEntityDocumentExtension>? _extensions; // ネスト Prefab の実体化
+        private readonly Prefab.PrefabLevelExtension? _prefabs; // 窓ローカルの詳細パネルへ上書き表示
 
         public PrefabAssetEditorProvider(
             IAssetManager assets, EntityFactory entities, IPropertyEditorRegistry propertyEditors,
@@ -31,9 +33,13 @@ namespace ZenEditor.PrefabEditor.Integration
             ZenEditor.Core.Services.ILogService? log = null,
             ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
             ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null,
-            Prefab.PrefabInstanceService? instances = null)
+            Prefab.PrefabInstanceService? instances = null,
+            System.Collections.Generic.IEnumerable<IEntityDocumentExtension>? extensions = null,
+            Prefab.PrefabLevelExtension? prefabs = null)
         {
             _instances = instances;
+            _extensions = extensions;
+            _prefabs = prefabs;
             _assets = assets;
             _entities = entities;
             _propertyEditors = propertyEditors;
@@ -58,7 +64,8 @@ namespace ZenEditor.PrefabEditor.Integration
             Window? owner =
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
             PrefabEditorLauncher.OpenAsset(owner, request.VirtualPath, prefab, _entities, _propertyEditors, _assets,
-                request.AssetId, _preview, _clipboard, _log, _previewCommands, _customizations, _instances);
+                request.AssetId, _preview, _clipboard, _log, _previewCommands, _customizations, _instances,
+                _extensions, _prefabs);
         }
     }
 }

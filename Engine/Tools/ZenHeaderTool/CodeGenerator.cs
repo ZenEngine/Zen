@@ -94,21 +94,36 @@ internal static class CodeGenerator
             {
                 builder.AppendLine($"\tZEN_REFLECT_REQUIRE({required})");
             }
+            if (type.DisallowMultiple)
+            {
+                builder.AppendLine("\tZEN_REFLECT_DISALLOW_MULTIPLE()");
+            }
+            if (type.AddComponentMenu != null)
+            {
+                builder.AppendLine($"\tZEN_REFLECT_ADD_COMPONENT_MENU(u8\"{type.AddComponentMenu.Replace("\\", "\\\\").Replace("\"", "\\\"")}\")");
+            }
             foreach (ReflectedProperty property in type.Properties)
             {
+                // ビットフィールド(bool : 1)は offsetof が使えないので、位置を実測する専用マクロで登録する。
+                string macro = property.IsBitField ? "ZEN_REFLECT_BITFIELD" : "ZEN_REFLECT_FIELD";
                 if (property.Attributes.Count == 0)
                 {
-                    builder.AppendLine($"\tZEN_REFLECT_FIELD({property.Name})");
+                    builder.AppendLine($"\t{macro}({property.Name})");
                 }
                 else
                 {
                     string flags = string.Join(" | ", property.Attributes.Select(a => $"::zen::ReflectedFieldFlags::{a}"));
-                    builder.AppendLine($"\tZEN_REFLECT_FIELD_FLAGS({property.Name}, {flags})");
+                    builder.AppendLine($"\t{macro}_FLAGS({property.Name}, {flags})");
                 }
                 if (property.SetterName != null)
                 {
                     // 直前の AddField へ「正しい書き込み口」を付ける(HeaderTool が規約 `Set`+名前 で自動紐づけ)。
                     builder.AppendLine($"	ZEN_REFLECT_FIELD_SETTER({property.Name}, {property.SetterName})");
+                }
+                if (property.EditCondition != null)
+                {
+                    // 直前の AddField に編集条件(同じ型の bool フィールド名)を付ける。SchemaDump → エディタが編集可否 / 埋め込みトグルに使う。
+                    builder.AppendLine($"\tZEN_REFLECT_FIELD_EDIT_CONDITION({property.Name}, u8\"{property.EditCondition}\")");
                 }
                 if (property.Aliases.Count > 0)
                 {

@@ -1,9 +1,7 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
-#include <ZnCore/Misc/StringId.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphBlackboard.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
@@ -13,51 +11,6 @@ namespace zen::test
 {
 	namespace
 	{
-		// ---- Blackboard 単体(デバイス不要)。 ----
-
-		struct SceneTexturesEntry final
-		{
-			RGTextureHandle color{};
-			RGTextureHandle depth{};
-		};
-
-		TEST(RenderGraphBlackboard, SetGetRoundTrip)
-		{
-			RenderGraphBlackboard blackboard{};
-			const StringId key{ u8"SceneTextures" };
-			EXPECT_FALSE(blackboard.Contains(key));
-
-			const SceneTexturesEntry entry{ RGTextureHandle{ .index = 3 }, RGTextureHandle{ .index = 7 } };
-			blackboard.Set(key, entry);
-			EXPECT_TRUE(blackboard.Contains(key));
-
-			const SceneTexturesEntry loaded{ blackboard.Get<SceneTexturesEntry>(key) };
-			EXPECT_EQ(loaded.color.index, entry.color.index);
-			EXPECT_EQ(loaded.depth.index, entry.depth.index);
-		}
-
-		TEST(RenderGraphBlackboard, OverwriteReplacesValue)
-		{
-			RenderGraphBlackboard blackboard{};
-			const StringId key{ u8"SceneColor" };
-			blackboard.Set(key, RGTextureHandle{ .index = 1 });
-			blackboard.Set(key, RGTextureHandle{ .index = 9 }); // 物理差し替え=上書き
-			EXPECT_EQ(blackboard.Get<RGTextureHandle>(key).index, 9);
-		}
-
-		TEST(RenderGraphBlackboard, TryGetRejectsSizeMismatch)
-		{
-			RenderGraphBlackboard blackboard{};
-			const StringId key{ u8"SceneColor" };
-			blackboard.Set(key, RGTextureHandle{ .index = 1 });
-
-			SceneTexturesEntry wrongType{};
-			EXPECT_FALSE(blackboard.TryGet(key, wrongType)); // サイズ不一致(型違い)は失敗
-			RGTextureHandle correct{};
-			EXPECT_TRUE(blackboard.TryGet(key, correct));
-			EXPECT_EQ(correct.index, 1);
-		}
-
 		// ---- version-less 意味論(要デバイス)。 ----
 
 		class RenderGraphVersionlessTest : public ::testing::Test

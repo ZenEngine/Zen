@@ -23,7 +23,11 @@
 #include "TaaNode.h"
 #include "PostProcessNode.h"
 #include "DebugViewNode.h"
-#include "OutputNode.h"
+#include "UpscaleNode.h"
+#include "ExposureNode.h"
+#include "TonemapNode.h"
+#include "SceneOverlayNode.h"
+#include "EditorHudNode.h"
 
 #include <cstring>
 
@@ -60,7 +64,7 @@ namespace zen
 		};
 		const Sealed kSealed{};
 
-		// 標準 25 ノード(語彙)。採用構成は DefaultRenderPipelineRecipe。未登録の id だけ登録する(プラグインの同 id 差し替えを上書きしない)。
+		// 標準 29 ノード(語彙)。採用構成は DefaultRenderPipelineRecipe。未登録の id だけ登録する(プラグインの同 id 差し替えを上書きしない)。
 		RenderPipelineNodeRegistry& registry{ RenderPipelineNodeRegistry::Get() };
 		registry.RegisterIfAbsent(CollectNode::kNodeId, &Make<CollectNode>, &CollectNode::Describe, kSealed.contains(CollectNode::kNodeId));
 		registry.RegisterIfAbsent(WireframeNode::kNodeId, &Make<WireframeNode>, &WireframeNode::Describe, kSealed.contains(WireframeNode::kNodeId));
@@ -86,7 +90,11 @@ namespace zen
 		registry.RegisterIfAbsent(TaaNode::kNodeId, &Make<TaaNode>, &TaaNode::Describe, kSealed.contains(TaaNode::kNodeId));
 		registry.RegisterIfAbsent(PostProcessNode::kNodeId, &Make<PostProcessNode>, &PostProcessNode::Describe, kSealed.contains(PostProcessNode::kNodeId));
 		registry.RegisterIfAbsent(DebugViewNode::kNodeId, &Make<DebugViewNode>, &DebugViewNode::Describe, kSealed.contains(DebugViewNode::kNodeId));
-		registry.RegisterIfAbsent(OutputNode::kNodeId, &Make<OutputNode>, &OutputNode::Describe, kSealed.contains(OutputNode::kNodeId));
+		registry.RegisterIfAbsent(UpscaleNode::kNodeId, &Make<UpscaleNode>, &UpscaleNode::Describe, kSealed.contains(UpscaleNode::kNodeId));
+		registry.RegisterIfAbsent(ExposureNode::kNodeId, &Make<ExposureNode>, &ExposureNode::Describe, kSealed.contains(ExposureNode::kNodeId));
+		registry.RegisterIfAbsent(TonemapNode::kNodeId, &Make<TonemapNode>, &TonemapNode::Describe, kSealed.contains(TonemapNode::kNodeId));
+		registry.RegisterIfAbsent(SceneOverlayNode::kNodeId, &Make<SceneOverlayNode>, &SceneOverlayNode::Describe, kSealed.contains(SceneOverlayNode::kNodeId));
+		registry.RegisterIfAbsent(EditorHudNode::kNodeId, &Make<EditorHudNode>, &EditorHudNode::Describe, kSealed.contains(EditorHudNode::kNodeId));
 
 	}
 }

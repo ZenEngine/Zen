@@ -80,23 +80,25 @@ namespace ZenEditor.DetailPanel.Views
             {
                 return;
             }
-            var items = new List<SearchPaletteItem>();
-            foreach (string name in vm.AddComponentCandidateNames())
+            // コンテンツブラウザの右クリックと同じ階層メニュー(AddComponentMenu のパス = サブメニュー)。
+            // 候補は VM(文脈 Source)から、木の展開と検索欄はメニュー基盤(MenuIds.DetailPanelAddComponentMenu)が担う。
+            IMenuService? menus = EditorUI.Menus;
+            if (menus == null)
             {
-                string typeName = name;
-                items.Add(new SearchPaletteItem
-                {
-                    DisplayName = typeName,
-                    Execute = () => vm.AddComponentCommand.Execute(typeName),
-                });
+                return;
             }
-            var palette = new SearchPalette(items); // 検索欄は常時表示(既定)
-            var flyout = new Flyout
+            IReadOnlyList<MenuNode> nodes = menus.Build(
+                MenuIds.DetailPanelAddComponentMenu, new CommandContext { Source = vm });
+            if (nodes.Count == 0)
             {
-                Content = palette,
+                return;
+            }
+            // 検索行は ItemsSource(ObservableCollection)を丸ごと入れ替えて絞り込むので、コピーせずそのまま渡す。
+            var flyout = new MenuFlyout
+            {
                 Placement = PlacementMode.BottomEdgeAlignedLeft,
+                ItemsSource = AvaloniaMenuFactory.BuildItemsWithSearch(nodes),
             };
-            palette.CloseRequested += () => flyout.Hide();
             flyout.ShowAt(button);
         }
 

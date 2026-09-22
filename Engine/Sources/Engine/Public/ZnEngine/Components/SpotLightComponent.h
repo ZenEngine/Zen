@@ -4,7 +4,7 @@
 namespace zen
 {
 	// スポットライト(点光源 + 円錐)。向きは sibling TransformComponent の回転(forward=-Z)。
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Rendering/Light/Spot Light")
 	class ZNENGINE_API SpotLightComponent : public LightComponent
 	{
 		ZEN_REFLECT_BODY()

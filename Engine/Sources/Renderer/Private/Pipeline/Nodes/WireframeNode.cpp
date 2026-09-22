@@ -22,7 +22,7 @@ namespace zen
 	void WireframeNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		builder.Phase(RenderPhase::BeforeRendering, 10).Branches(RenderBranchMask::Wireframe)
-			.Requires<DrawListsProduct>().Produces<FinalColorProduct>().RequiresCapability<IOutputServices>();
+			.Requires<DrawListsProduct>().Produces<FinalColorProduct>();
 	}
 
 	WireframeNode::WireframeNode(const RenderPipelineBuildContext& context)
@@ -51,10 +51,8 @@ namespace zen
 		{
 			picking->AddWireframePickPasses(ctx, drawLists.picking);
 		}
-		// 出力段の能力(compile が provider の存在を保証する。Output を差し替えたノードも同じ能力を提供する契約)。
-		IOutputServices* const output{ ctx.pipeline.Capability<IOutputServices>() };
-		ZEN_CHECK(output != nullptr);
-		ctx.Write<FinalColorProduct>(output->AddReplacementOverlayPasses(ctx, wireframe.color, drawLists.selection));
+		// 選択アウトライン/ギズモ/軸ナビは AfterOutput の EditorHud が全分岐共通で FinalColor へ乗せる。
+		ctx.Write<FinalColorProduct>(wireframe.color);
 	}
 
 }

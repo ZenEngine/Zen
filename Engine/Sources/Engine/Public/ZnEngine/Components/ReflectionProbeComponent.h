@@ -22,7 +22,7 @@ namespace zen
 	* 焼かない。複数プローブは 1 フレーム 1 個ずつ順に焼かれる)。形状/範囲だけの変更は再キャプチャしない。
 	* 描画側は Renderer の ReflectionProbeFeature、結線は RenderSceneBinder::SyncReflectionProbe。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Rendering/Reflection Probe")
 	class ZNENGINE_API ReflectionProbeComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

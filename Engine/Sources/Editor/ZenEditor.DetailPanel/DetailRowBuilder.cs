@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using ZenEditor.Core.Services;
 using ZenEditor.UndoRedo;
 using ZenEditor.Reflection;
@@ -112,8 +114,86 @@ namespace ZenEditor.DetailPanel
                     ctx, handle, depth: depth + 1, parentKey: catRow.Key, baseline: baseline,
                     target: targets.Count == 1 ? targets[0] : null));
             }
+            foreach (DetailRow catRow in categories)
+            {
+                ApplyEditConditions(catRow.Children);
+            }
 
             return categories;
+        }
+
+        /// <summary>
+        /// 兄弟行の編集条件(EditCondition)を結ぶ。条件の bool が InlineEditConditionToggle なら、その bool の行を消して
+        /// 値の行の左へチェックボックスとして埋め込む(UE の InlineEditConditionToggle)。そうでなければ値の行の
+        /// 編集子を条件で有効/無効にするだけ(bool の行は残る)。条件は**同じ親の兄弟**に限る(スキーマの契約と同じ)。
+        /// </summary>
+        private static void ApplyEditConditions(List<DetailRow> siblings)
+        {
+            var byName = new Dictionary<string, DetailRow>(StringComparer.Ordinal);
+            foreach (DetailRow row in siblings)
+            {
+                if (row.Handle is { } h)
+                {
+                    byName[h.Desc.Name] = row;
+                }
+            }
+            var consumed = new HashSet<DetailRow>();
+            foreach (DetailRow row in siblings)
+            {
+                if (row.Handle is not { } handle || handle.Desc.EditCondition is not { } conditionName)
+                {
+                    continue;
+                }
+                if (!byName.TryGetValue(conditionName, out DetailRow? conditionRow) || conditionRow.Handle is not { } condition
+                    || condition.Desc.Type.Kind != TypeKind.Bool)
+                {
+                    continue; // 参照先が無い / bool でない(HeaderTool が弾くのでスキーマ経由では来ないが、C# 側の型でも守る)
+                }
+                bool inline = (condition.Desc.Flags & PropertyFlags.InlineEditConditionToggle) != 0;
+                row.ConditionHandle = condition;
+
+                void Recompute() => row.IsConditionMet = condition.HasMultipleValues() || condition.GetBool();
+                Recompute();
+                condition.Changed += Recompute;
+                condition.ExternalChanged += Recompute;
+
+                if (inline && !condition.ReadOnly)
+                {
+                    row.ConditionToggle = MakeConditionToggle(condition);
+                    consumed.Add(conditionRow); // 埋め込んだ bool の行は出さない
+                }
+            }
+            siblings.RemoveAll(consumed.Contains);
+        }
+
+        /// <summary>埋め込みチェックボックス(条件の bool 行の編集子と同じ結線: Set は Undo 付き、外部変更で再読込)。</summary>
+        private static Control MakeConditionToggle(PropertyHandle condition)
+        {
+            bool multi = condition.HasMultipleValues();
+            var checkBox = new CheckBox
+            {
+                IsThreeState = multi,
+                IsChecked = multi ? (bool?)null : condition.GetBool(),
+                Classes = { "editor" },
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 4, 0),
+            };
+            ToolTip.SetTip(checkBox, condition.Desc.EffectiveDisplayName);
+            checkBox.IsCheckedChanged += (_, _) =>
+            {
+                if (checkBox.IsChecked is bool b)
+                {
+                    condition.SetBool(b);
+                    checkBox.IsThreeState = false;
+                }
+            };
+            condition.ExternalChanged += () =>
+            {
+                bool m = condition.HasMultipleValues();
+                checkBox.IsThreeState = m;
+                checkBox.IsChecked = m ? null : condition.GetBool();
+            };
+            return new LayoutTransformControl { Child = checkBox, Classes = { "editor" } };
         }
 
         /// <summary>
@@ -175,6 +255,7 @@ namespace ZenEditor.DetailPanel
 
                 if (catRow.Children.Count > 0)
                 {
+                    ApplyEditConditions(catRow.Children);
                     categories.Add(catRow);
                 }
             }
@@ -315,6 +396,7 @@ namespace ZenEditor.DetailPanel
                         : () => (baseline() as StructValue)?.Field(childName);
                     row.Children.Add(BuildProperty(ctx, child, depth + 1, key, childBaseline, target));
                 }
+                ApplyEditConditions(row.Children);
             }
 
             return row;

@@ -121,6 +121,25 @@ public sealed class DetailPropertyNotificationTests
     }
 
     [Fact]
+    public void EditingAValue_MarksTheDocumentDirty_AndNotifiesValuesEdited_WithoutHostWiring()
+    {
+        // 未保存マークと「この個体の値が編集された」通知はパネル自身が document へ伝える。
+        // 外側の Contribution に任せると、窓ローカルのパネル(Prefab エディタ)で結線漏れが起きる。
+        var (registry, document, first, _, history, selection) = Setup();
+        using var vm = new DetailPanelViewModel(history, registry, selection,
+            editors: new NullEditors(), document: document);
+        selection.SetSelection(new[] { first });
+        document.ClearDirty();
+        var edited = new List<EntityId[]>();
+        document.ValuesEdited += ids => edited.Add(ids.ToArray());
+
+        Handle(vm).SetDouble(9);
+
+        Assert.True(document.IsDirty);
+        Assert.Equal(new[] { first.Id }, Assert.Single(edited));
+    }
+
+    [Fact]
     public void ForeignEntityWithSameId_DoesNotReportActiveDocumentTargets()
     {
         var (registry, document, first, _, history, selection) = Setup();

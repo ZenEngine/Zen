@@ -22,6 +22,14 @@ namespace ZenEditor.UI
         /// </summary>
         void RegisterDynamicMenu(string menuId, System.Func<CommandContext, IEnumerable<MenuItemEntry>> provider);
 
+        /// <summary>
+        /// パス付きの葉("Rendering/Light/Point Light")を「開いた時」に列挙し、パスの各段をサブメニューとして
+        /// 展開する動的メニュー木を <paramref name="rootId"/> に登録する(コンポーネント追加 / 作成メニュー用)。
+        /// 下位階層の ID は <c>rootId/フォルダ</c> で、<see cref="Build"/> が同じ木として解決する。
+        /// </summary>
+        void RegisterDynamicMenuTree(string rootId, System.Func<CommandContext, IEnumerable<MenuTreeItem>> provider,
+            string section = "Tree");
+
         /// <summary>指定メニューを文脈付きで解決し、描画用ノード列を返す。</summary>
         IReadOnlyList<MenuNode> Build(string menuId, CommandContext context);
 
@@ -44,6 +52,7 @@ namespace ZenEditor.UI
     {
         private readonly Dictionary<string, List<MenuItemEntry>> _entries = new();
         private readonly Dictionary<string, Func<CommandContext, IEnumerable<MenuItemEntry>>> _dynamicProviders = new();
+        private readonly Dictionary<string, (Func<CommandContext, IEnumerable<MenuTreeItem>> Provider, string Section)> _treeProviders = new();
         private readonly Dictionary<string, string?> _labels = new();
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;
@@ -78,6 +87,13 @@ namespace ZenEditor.UI
         public void RegisterDynamicMenu(string menuId, Func<CommandContext, IEnumerable<MenuItemEntry>> provider)
         {
             _dynamicProviders[menuId] = provider;
+            Changed?.Invoke();
+        }
+
+        public void RegisterDynamicMenuTree(string rootId, Func<CommandContext, IEnumerable<MenuTreeItem>> provider,
+            string section = "Tree")
+        {
+            _treeProviders[rootId] = (provider, section);
             Changed?.Invoke();
         }
 
@@ -124,6 +140,18 @@ namespace ZenEditor.UI
             if (_dynamicProviders.TryGetValue(menuId, out Func<CommandContext, IEnumerable<MenuItemEntry>>? provider))
             {
                 declared = declared.Concat(provider(context));
+            }
+
+            // 動的メニュー木: menuId が木のルートか、その下の階層(rootId/フォルダ)ならその 1 階層分を生成する。
+            foreach ((string rootId, (Func<CommandContext, IEnumerable<MenuTreeItem>> treeProvider, string section)) in _treeProviders)
+            {
+                string? folder = menuId == rootId ? ""
+                    : menuId.StartsWith(rootId + "/", StringComparison.Ordinal) ? menuId[(rootId.Length + 1)..]
+                    : null;
+                if (folder != null)
+                {
+                    declared = declared.Concat(MenuTree.Entries(rootId, folder, treeProvider(context), section));
+                }
             }
 
             var visible = declared

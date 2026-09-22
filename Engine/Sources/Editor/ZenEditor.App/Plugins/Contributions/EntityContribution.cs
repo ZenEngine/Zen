@@ -1,6 +1,8 @@
+using System.Linq;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
+using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.UI;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -48,22 +50,29 @@ namespace ZenEditor.App.Plugins.Contributions
             _menus.Menu(MenuIds.MainMenu).Section("Core")
                 .AddSubMenu("Entity", "MainMenu/Entity", "Entity");
 
-            IMenuSection section = _menus.Menu("MainMenu/Entity").Label("Entity").Section();
-            section.Add("Entity.CreateEmpty");
-
-            // スキーマに居るコンポーネント型(EntityComponent 派生)それぞれから作成できるようにする。
-            foreach (string typeName in _factory.ComponentTypeNames())
-            {
-                string id = "Entity.Create." + typeName;
-                _commands.Register(new CommandDescriptor
+            _menus.Menu("MainMenu/Entity").Label("Entity")
+                .Section()
+                    .Add("Entity.CreateEmpty")
+                .Section("Create")
+                    // AddComponentMenu のパス("Rendering/Light/Point Light")をそのまま階層メニューにする。
+                    // 開いた時に列挙するので、C# スクリプトの追加(schema 再出力)にも追従する。
+                    .AddSubMenu("Entity.CreateWith", MenuIds.EntityCreateWithComponentMenu, "Create with Component");
+            _menus.RegisterDynamicMenuTree(MenuIds.EntityCreateWithComponentMenu, _ =>
+                _factory.ComponentTypeNames().Select(typeName => new MenuTreeItem
                 {
-                    Id = id,
-                    Title = "Create Entity with " + typeName,
-                    Category = "Entity",
+                    Path = _factory.ComponentMenuPath(typeName),
                     Execute = _ => CreateEntity(typeName),
-                });
-                section.Add(id);
-            }
+                }));
+
+            // 詳細パネルの「+ コンポーネントを追加」も同じ階層。候補(DisallowMultiple の除外)は選択中の VM が持つ。
+            _menus.RegisterDynamicMenuTree(MenuIds.DetailPanelAddComponentMenu, ctx =>
+                ctx.Source is not DetailPanelViewModel vm
+                    ? Enumerable.Empty<MenuTreeItem>()
+                    : vm.AddComponentCandidates().Select(candidate => new MenuTreeItem
+                    {
+                        Path = candidate.MenuPath,
+                        Execute = _ => vm.AddComponentCommand.Execute(candidate.TypeName),
+                    }));
         }
 
         /// <summary>typeName=null なら既定(TransformComponent/先頭クラス)。指定があればその型を root コンポーネントにする。</summary>

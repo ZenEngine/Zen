@@ -109,6 +109,9 @@ namespace zen
 		bool _hasPendingGizmoState{ false };
 		uint8_t _pendingGizmoMode{ 0 };
 		uint8_t _pendingGizmoSpace{ 0 };
+		// カメラ速度段階(CVar camera.speed)の変化検出 → CameraSpeedChangedMsg。エディタ → ランタイム便は
+		// console command なので保留は不要(CVar 直書き)。初期値 = CVar 既定と一致させ、起動直後に送らない。
+		uint8_t _lastCameraSpeed{ 4 };
 
 		TickFunction _pumpTick{};
 		TickFunction _gizmoFollowTick{};

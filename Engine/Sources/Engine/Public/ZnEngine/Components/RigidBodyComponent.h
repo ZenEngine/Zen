@@ -19,7 +19,7 @@ namespace zen
 	* (コライダーのみ = Static、本コンポーネント併設で運動種別/質量/摩擦を指定)。
 	* 物理への結線は WorldPhysicsAttachment(PhysicsIntegration)が行う。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent, DisallowMultiple) // 1 Entity = 1 剛体
+	ZNCLASS(RequireComponent = TransformComponent, DisallowMultiple, AddComponentMenu = "Physics/Rigid Body") // 1 Entity = 1 剛体
 	class ZNENGINE_API RigidBodyComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

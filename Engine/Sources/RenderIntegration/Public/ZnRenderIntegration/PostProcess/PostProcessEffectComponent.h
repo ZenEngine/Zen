@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnEngine/Entity/EntityComponent.h>
+#include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
 
 /**
 * ポストプロセス Effect のオーサリング用コンポーネントの基底(各 Effect は同ディレクトリの XxxEffect.h)(Docs/Design/PostProcessVolume.md / PostProcessRegistry.md)。
@@ -26,6 +27,11 @@ namespace zen
 	public:
 		[[nodiscard]] bool IsActive() const noexcept { return _active; }
 		void SetActive(const bool active) noexcept { _active = active; MarkChanged(); }
+
+		/** 自分の Params の slot(PostProcessRegistry)。未登録 = -1(binder が無視する)。 */
+		[[nodiscard]] virtual int32_t ParamsSlot() const noexcept = 0;
+		/** 自分の Params(Override フラグ込み)を layer の該当 slot へ代入する(型付き。binder が同期点で呼ぶ)。 */
+		virtual void ApplyTo(PostProcessSnapshot& layer) const = 0;
 
 	private:
 		ZNPROPERTY() bool _active{ true };

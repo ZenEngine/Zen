@@ -40,7 +40,7 @@ namespace ZenEditor.Core.Assets
 
             var pairs = new List<(Entity Source, Entity Clone)>();
             var duplicates = new List<(Entity Source, Entity Clone)>();
-            foreach (Entity root in TopMost(document, roots))
+            foreach (Entity root in document.TopMost(roots))
             {
                 if (!Include(root))
                 {
@@ -96,23 +96,6 @@ namespace ZenEditor.Core.Assets
             {
                 Flatten(children[i], entity.Id, i, changes);
             }
-        }
-
-        /// <summary>選択のうち「選択済みの祖先を持たない」もの(親子とも選ばれていたら親だけ = 子を二重に複製しない)。</summary>
-        private static List<Entity> TopMost(EntityDocument document, IReadOnlyList<Entity> entities)
-        {
-            var ids = entities.Select(e => e.Id).ToHashSet();
-            return entities.Where(e =>
-            {
-                for (EntityId parent = document.Index.ParentOf(e.Id); parent.IsValid; parent = document.Index.ParentOf(parent))
-                {
-                    if (ids.Contains(parent))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }).ToList();
         }
     }
 }

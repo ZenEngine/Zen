@@ -15,6 +15,11 @@ namespace ZenEditor.Reflection
         EditConst = 1 << 4,  // 実行時は編集不可
         MultiLine = 1 << 5,  // 複数行テキスト
         Keyable = 1 << 6,    // シーケンサーでキーを打てる(ZNPROPERTY(Keyable))
+        /// <summary>
+        /// この bool は自分の行を持たず、これを <c>Meta["EditCondition"]</c> に指す値の行の左にチェックボックスとして
+        /// 埋め込まれる(ZNPROPERTY(InlineEditConditionToggle)。UE の InlineEditConditionToggle)。
+        /// </summary>
+        InlineEditConditionToggle = 1 << 7,
     }
 
     /// <summary>
@@ -45,6 +50,12 @@ namespace ZenEditor.Reflection
 
         /// <summary>自由メタデータ(ClampMin/ClampMax/UIMin/UIMax/Units/ToolTip/EditCondition…)。</summary>
         public IReadOnlyDictionary<string, string> Meta { get; init; } = EmptyMeta;
+
+        /// <summary><see cref="Meta"/> のキー: 編集条件(同じ型の bool プロパティ名)。C++ の ZNPROPERTY(EditCondition = 名前)。</summary>
+        public const string EditConditionMeta = "EditCondition";
+
+        /// <summary>編集条件の bool プロパティ名(無ければ null)。</summary>
+        public string? EditCondition => Meta.TryGetValue(EditConditionMeta, out string? condition) ? condition : null;
 
         /// <summary>
         /// リネームの読み互換 alias(C++ の ZNPROPERTY(Alias = 旧名) → schema.json)。移行窓:

@@ -15,6 +15,7 @@
 #include <ispc_texcomp.h> // BC1/BC3/BC5/BC6H(Intel ISPC Texture Compressor)
 
 #include <algorithm>
+#include <climits>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -107,12 +108,25 @@ namespace
 	// perceptual=false(線形 RGBA 誤差。sRGB でも見た目十分・A も等価に扱う)。
 	std::once_flag g_bc7eInit{};
 
+	// 品質(0..1)→ bc7e のプリセット。1 = 従来の既定(bc7e_compress_block_params_init)で、下げるほど速い段へ落とす。
+	// 既定より遅い段(slow 以降)は割り当てない: アセットの既定値が 1 なので、割り当てると全テクスチャの cook が
+	// 黙って何倍も遅くなる。
+	void InitBc7Params(ispc::bc7e_compress_block_params& params, float quality)
+	{
+		constexpr bool kPerceptual{ false };
+		if (quality >= 0.875f) { ispc::bc7e_compress_block_params_init(&params, kPerceptual); }
+		else if (quality >= 0.625f) { ispc::bc7e_compress_block_params_init_basic(&params, kPerceptual); }
+		else if (quality >= 0.375f) { ispc::bc7e_compress_block_params_init_fast(&params, kPerceptual); }
+		else if (quality >= 0.125f) { ispc::bc7e_compress_block_params_init_veryfast(&params, kPerceptual); }
+		else { ispc::bc7e_compress_block_params_init_ultrafast(&params, kPerceptual); }
+	}
+
 	[[nodiscard]] std::vector<std::byte> EncodeBc7(
-		const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t threadCount)
+		const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t threadCount, float quality)
 	{
 		std::call_once(g_bc7eInit, []() { ispc::bc7e_compress_block_init(); });
 		ispc::bc7e_compress_block_params params{};
-		ispc::bc7e_compress_block_params_init(&params, /*perceptual*/ false);
+		InitBc7Params(params, quality);
 
 		const uint32_t blocksX{ (width + 3u) / 4u };
 		const uint32_t blocksY{ (height + 3u) / 4u };
@@ -172,10 +186,108 @@ namespace
 		return out;
 	}
 
-	// ispc_texcomp(BC1/BC3/BC5)。dst は blocksX*blocksY*blockBytes(BC1=8 / BC3・BC5=16)。
+	// ---- BC1 の 1bit アルファ(punch-through) ----
+	// ispc_texcomp の BC1 は不透明 4 色モードしか出さない。透明ピクセルを含むブロックだけ、ここで 3 色モード
+	// (color0 <= color1。index 3 = 透明)へ符号化し直す。端点は不透明ピクセルの RGB 包囲箱(カットアウトの縁は
+	// 色数が少ないので十分)。アルファは 128 で二値化する(下位 mip は平均でアルファが中間値になる)。
+	constexpr uint8_t kPunchThroughAlpha{ 128u };
+
+	[[nodiscard]] uint16_t PackRgb565(const uint8_t rgb[3])
+	{
+		return static_cast<uint16_t>(((rgb[0] >> 3) << 11) | ((rgb[1] >> 2) << 5) | (rgb[2] >> 3));
+	}
+
+	void UnpackRgb565(uint16_t color, int32_t out[3])
+	{
+		const int32_t r{ (color >> 11) & 31 };
+		const int32_t g{ (color >> 5) & 63 };
+		const int32_t b{ color & 31 };
+		out[0] = (r << 3) | (r >> 2);
+		out[1] = (g << 2) | (g >> 4);
+		out[2] = (b << 3) | (b >> 2);
+	}
+
+	// block = 4x4 RGBA8(行優先 16 ピクセル)。透明ピクセルが無ければ false(呼び出し側は ispc の結果を使う)。
+	[[nodiscard]] bool EncodeBc1PunchThroughBlock(const uint8_t block[64], uint8_t out[8])
+	{
+		uint8_t lo[3]{ 255u, 255u, 255u };
+		uint8_t hi[3]{ 0u, 0u, 0u };
+		uint32_t opaque{ 0 };
+		for (uint32_t i{ 0 }; i < 16u; ++i)
+		{
+			const uint8_t* p{ block + i * 4u };
+			if (p[3] < kPunchThroughAlpha)
+			{
+				continue;
+			}
+			++opaque;
+			for (uint32_t c{ 0 }; c < 3u; ++c)
+			{
+				lo[c] = std::min(lo[c], p[c]);
+				hi[c] = std::max(hi[c], p[c]);
+			}
+		}
+		if (opaque == 16u)
+		{
+			return false;
+		}
+		if (opaque == 0u)
+		{
+			lo[0] = lo[1] = lo[2] = 0u;
+			hi[0] = hi[1] = hi[2] = 0u;
+		}
+		uint16_t color0{ PackRgb565(lo) };
+		uint16_t color1{ PackRgb565(hi) };
+		if (color0 > color1)
+		{
+			std::swap(color0, color1); // 3 色モードの条件(color0 <= color1)。成分ごとの min/max でも 565 の大小は逆転し得る
+		}
+		int32_t palette[3][3]{};
+		UnpackRgb565(color0, palette[0]);
+		UnpackRgb565(color1, palette[1]);
+		for (uint32_t c{ 0 }; c < 3u; ++c)
+		{
+			palette[2][c] = (palette[0][c] + palette[1][c]) / 2;
+		}
+		uint32_t indices{ 0 };
+		for (uint32_t i{ 0 }; i < 16u; ++i)
+		{
+			const uint8_t* p{ block + i * 4u };
+			uint32_t best{ 3u };
+			if (p[3] >= kPunchThroughAlpha)
+			{
+				int32_t bestError{ INT32_MAX };
+				for (uint32_t k{ 0 }; k < 3u; ++k)
+				{
+					int32_t error{ 0 };
+					for (uint32_t c{ 0 }; c < 3u; ++c)
+					{
+						const int32_t d{ static_cast<int32_t>(p[c]) - palette[k][c] };
+						error += d * d;
+					}
+					if (error < bestError)
+					{
+						bestError = error;
+						best = k;
+					}
+				}
+			}
+			indices |= best << (i * 2u);
+		}
+		out[0] = static_cast<uint8_t>(color0 & 0xFFu);
+		out[1] = static_cast<uint8_t>(color0 >> 8);
+		out[2] = static_cast<uint8_t>(color1 & 0xFFu);
+		out[3] = static_cast<uint8_t>(color1 >> 8);
+		std::memcpy(out + 4, &indices, sizeof(indices));
+		return true;
+	}
+
+	// ispc_texcomp(BC1/BC3/BC4/BC5)。dst は blocksX*blocksY*blockBytes(BC1・BC4=8 / BC3・BC5=16)。
 	// ブロック行の区間ごとに部分サーフェス(ptr/height をずらす)で呼ぶ = 出力は行優先で連続。
+	// bc1PunchThrough: BC1 で透明ピクセルを含むブロックを 1bit アルファへ符号化し直す。
 	[[nodiscard]] std::vector<std::byte> EncodeIspc(
-		zen::TextureProductFormat format, const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t threadCount)
+		zen::TextureProductFormat format, const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t threadCount,
+		bool bc1PunchThrough = false)
 	{
 		const uint32_t padW{ (width + 3u) & ~3u };
 		const uint32_t padH{ (height + 3u) & ~3u };
@@ -183,13 +295,24 @@ namespace
 		const uint32_t blocksY{ padH / 4u };
 		const std::vector<uint8_t> padded{ PadRgba(rgba, width, height, padW, padH) };
 
-		const uint32_t blockBytes{ (format == zen::TextureProductFormat::Bc1Unorm) ? 8u : 16u };
+		const uint32_t blockBytes{ (format == zen::TextureProductFormat::Bc1Unorm
+			|| format == zen::TextureProductFormat::Bc4Unorm) ? 8u : 16u };
 		std::vector<std::byte> blocks(static_cast<size_t>(blocksX) * blocksY * blockBytes);
 
-		std::vector<uint8_t> rg{}; // BC5 用 RG8(16bit/pixel)
+		std::vector<uint8_t> rg{}; // BC5 用 RG8(16bit/pixel)/ BC4 用 R8(8bit/pixel)
 		const uint8_t* surfacePtr{ padded.data() };
 		uint32_t stride{ padW * 4u };
-		if (format == zen::TextureProductFormat::Bc5Unorm)
+		if (format == zen::TextureProductFormat::Bc4Unorm)
+		{
+			rg.resize(static_cast<size_t>(padW) * padH);
+			for (size_t i{ 0 }, n{ static_cast<size_t>(padW) * padH }; i < n; ++i)
+			{
+				rg[i] = padded[i * 4u];
+			}
+			surfacePtr = rg.data();
+			stride = padW;
+		}
+		else if (format == zen::TextureProductFormat::Bc5Unorm)
 		{
 			rg.resize(static_cast<size_t>(padW) * padH * 2u);
 			for (size_t i{ 0 }, n{ static_cast<size_t>(padW) * padH }; i < n; ++i)
@@ -213,8 +336,31 @@ namespace
 				{
 				case zen::TextureProductFormat::Bc1Unorm: CompressBlocksBC1(&surface, dst); break;
 				case zen::TextureProductFormat::Bc3Unorm: CompressBlocksBC3(&surface, dst); break;
+				case zen::TextureProductFormat::Bc4Unorm: CompressBlocksBC4(&surface, dst); break;
 				case zen::TextureProductFormat::Bc5Unorm: CompressBlocksBC5(&surface, dst); break;
 				default: break;
+				}
+				if (format == zen::TextureProductFormat::Bc1Unorm && bc1PunchThrough)
+				{
+					uint8_t block[64];
+					for (uint32_t by{ beginRow }; by < endRow; ++by)
+					{
+						for (uint32_t bx{ 0 }; bx < blocksX; ++bx)
+						{
+							for (uint32_t py{ 0 }; py < 4u; ++py)
+							{
+								std::memcpy(block + py * 16u,
+									padded.data() + (static_cast<size_t>(by * 4u + py) * padW + bx * 4u) * 4u, 16u);
+							}
+							uint8_t* out{ reinterpret_cast<uint8_t*>(blocks.data())
+								+ (static_cast<size_t>(by) * blocksX + bx) * 8u };
+							uint8_t encoded[8];
+							if (EncodeBc1PunchThroughBlock(block, encoded))
+							{
+								std::memcpy(out, encoded, sizeof(encoded));
+							}
+						}
+					}
 				}
 			});
 		return blocks;
@@ -442,17 +588,47 @@ namespace
 		return blocks;
 	}
 
-	// 不透明判定(全ピクセル A==255 なら BC1、そうでなければ BC3)。
-	[[nodiscard]] bool HasAlpha(const uint8_t* rgba, uint32_t width, uint32_t height)
+	// アルファの種類。不透明 → BC1 / 0 と 255 だけ(カットアウト)→ BC1 の 1bit アルファ / 中間値あり → BC3。
+	enum class AlphaKind : uint8_t
 	{
+		Opaque,
+		Binary,
+		Gradient,
+	};
+
+	[[nodiscard]] AlphaKind ClassifyAlpha(const uint8_t* rgba, uint32_t width, uint32_t height)
+	{
+		AlphaKind kind{ AlphaKind::Opaque };
 		for (size_t i{ 0 }, n{ static_cast<size_t>(width) * height }; i < n; ++i)
 		{
-			if (rgba[i * 4u + 3u] != 255u)
+			const uint8_t alpha{ rgba[i * 4u + 3u] };
+			if (alpha == 255u)
 			{
-				return true;
+				continue;
+			}
+			if (alpha != 0u)
+			{
+				return AlphaKind::Gradient; // 1 つでも中間値があれば確定
+			}
+			kind = AlphaKind::Binary;
+		}
+		return kind;
+	}
+
+	// 長辺が maxSize 以下になる最初の mip の番号(0 = 縮めない)。mip チェーンの先頭を落とす = 焼く前のダウンスケール。
+	[[nodiscard]] uint32_t FirstMipWithin(uint32_t width, uint32_t height, uint32_t maxSize)
+	{
+		uint32_t skip{ 0 };
+		if (maxSize != 0u)
+		{
+			while (std::max(width, height) > maxSize && (width > 1u || height > 1u))
+			{
+				width = std::max(1u, width >> 1);
+				height = std::max(1u, height >> 1);
+				++skip;
 			}
 		}
-		return false;
+		return skip;
 	}
 
 	[[nodiscard]] zen::Guid DecodeGuid(const uint8_t bytes[16])
@@ -481,6 +657,7 @@ extern "C"
 			return 1;
 		}
 		ZenTexture2DCookDesc desc{};
+		desc.compressionQuality = 1.0f; // 旧サイズの呼び出し側(この欄を持たない)= 既定の品質
 		{
 			// 呼び出し側の構造体サイズぶんだけ取り込む(将来の末尾追加に対する前方互換)。
 			const uint32_t copySize{ descIn->size < sizeof(ZenTexture2DCookDesc)
@@ -509,28 +686,35 @@ extern "C"
 		const auto addressMode{ static_cast<uint8_t>(desc.addressMode) };
 		const bool srgb{ desc.srgb != 0u };
 		const uint32_t threads{ desc.threadCount };
+		const float quality{ std::clamp(desc.compressionQuality, 0.0f, 1.0f) };
+		// 焼く前のダウンスケールは「mip チェーンの先頭を落とす」で実現する(縮小フィルタ = mip 生成と同じもの)。
+		const uint32_t skipMips{ FirstMipWithin(width, height, desc.maxSize) };
+		const bool wantsMips{ desc.mipGen != ZenTextureMipGen_None };
 
 		// ---- HDR: float ソース + compression=hdr は BC6H(UF16)へ焼く。 ----
 		// ここだけ RGBA8 を経由しない(8bit へ落とすと HDR を保つ意味が無くなる)。
 		if (compression == ZenTextureCompression_Hdr && IsFloatSource(sourceFormat))
 		{
 			const std::vector<float> hdrPixels{ SourceToRgba32f(pixels, width, height, sourceFormat) };
+			// ダウンスケールが要るなら、mip 無し指定でもチェーンは作る(落とす先頭ぶんが縮小そのもの)。
 			const std::vector<zen::MipLevelRgba32F> hdrChain{ zen::BuildMipChainRgba32f(
 				zen::Span<const float>{ hdrPixels.data(), hdrPixels.size() }, width, height,
-				desc.mipGen == ZenTextureMipGen_None ? zen::MipGenMode::None : zen::MipGenMode::Average) };
-			if (hdrChain.empty())
+				(wantsMips || skipMips != 0u) ? zen::MipGenMode::Average : zen::MipGenMode::None) };
+			if (hdrChain.size() <= skipMips)
 			{
 				sink.Write(2, "texcook: hdr mip chain build failed");
 				return 4;
 			}
+			const size_t hdrEnd{ wantsMips ? hdrChain.size() : static_cast<size_t>(skipMips) + 1u };
 			std::vector<std::byte> hdrCooked{};
-			for (const zen::MipLevelRgba32F& level : hdrChain)
+			for (size_t i{ skipMips }; i < hdrEnd; ++i)
 			{
+				const zen::MipLevelRgba32F& level{ hdrChain[i] };
 				AppendBytes(hdrCooked, EncodeBc6H2D(level.pixels.data(), level.width, level.height, threads));
 			}
 			// BC6H はアルファを持たず、値はリニア(sRGB SRV は存在しない)。
-			if (!zen::WriteTextureProduct(AsU8(outputPath), guid, width, height,
-					static_cast<uint32_t>(hdrChain.size()), zen::TextureProductFormat::Bc6HUfloat,
+			if (!zen::WriteTextureProduct(AsU8(outputPath), guid, hdrChain[skipMips].width, hdrChain[skipMips].height,
+					static_cast<uint32_t>(hdrEnd - skipMips), zen::TextureProductFormat::Bc6HUfloat,
 					/*srgb*/ false, addressMode,
 					zen::Span<const std::byte>{ hdrCooked.data(), hdrCooked.size() }))
 			{
@@ -538,7 +722,7 @@ extern "C"
 				return 5;
 			}
 			sink.Write(0, "texcook: -> %s (%ux%u mips=%zu, cookedFormat=%u srgb=0 mipgen=%s, %zu bytes, src=%u)",
-				outputPath, width, height, hdrChain.size(),
+				outputPath, hdrChain[skipMips].width, hdrChain[skipMips].height, hdrEnd - skipMips,
 				static_cast<uint32_t>(zen::TextureProductFormat::Bc6HUfloat),
 				desc.mipGen == ZenTextureMipGen_None ? "none" : "average",
 				hdrCooked.size(), desc.sourceFormat);
@@ -555,11 +739,15 @@ extern "C"
 		const uint8_t* rgba{ converted.empty() ? reinterpret_cast<const uint8_t*>(pixels) : converted.data() };
 
 		// フォーマット選択: forceRgba8 は明示 override(テスト用)。それ以外は compression で決める:
-		//   normalmap→BC5 / uncompressed→RGBA8 / basecolor・packedmask→BC1(不透明) or BC3(アルファ) / hdr・他→BC7。
+		//   normalmap→BC5 / grayscale→BC4 / uncompressed→RGBA8 / hdr・他→BC7 /
+		//   basecolor→BC1(不透明・0/255 のカットアウトは 1bit アルファ) or BC3(中間アルファ) /
+		//   packedmask→BC1(不透明) or BC3(A が 255 以外を含む)。
+		// packedmask の A はデータなので 1bit アルファにしない(BC1 の透明テクセルは RGB が 0 で読める = RGB が壊れる)。
 		// フォーマットは mip0 で決める(mip 間で変えない = 1 テクスチャ 1 フォーマット)。
 		zen::TextureProductFormat cookedFormat{ zen::TextureProductFormat::Bc7Unorm };
 		bool hasAlpha{ false };
 		bool hasAlphaEvaluated{ false };
+		bool bc1PunchThrough{ false };
 		if (desc.forceRgba8 != 0u || compression == ZenTextureCompression_Uncompressed)
 		{
 			cookedFormat = zen::TextureProductFormat::Rgba8Unorm;
@@ -567,6 +755,10 @@ extern "C"
 		else if (compression == ZenTextureCompression_NormalMap)
 		{
 			cookedFormat = zen::TextureProductFormat::Bc5Unorm;
+		}
+		else if (compression == ZenTextureCompression_Grayscale)
+		{
+			cookedFormat = zen::TextureProductFormat::Bc4Unorm;
 		}
 		else if (compression == ZenTextureCompression_Hdr)
 		{
@@ -576,21 +768,26 @@ extern "C"
 		}
 		else // basecolor / packedmask: RGB(A)。sRGB は srgb 側(basecolor のみ)で決まる。
 		{
-			hasAlpha = HasAlpha(rgba, width, height);
+			const AlphaKind alpha{ ClassifyAlpha(rgba, width, height) };
+			hasAlpha = alpha != AlphaKind::Opaque;
 			hasAlphaEvaluated = true;
-			cookedFormat = hasAlpha ? zen::TextureProductFormat::Bc3Unorm : zen::TextureProductFormat::Bc1Unorm;
+			bc1PunchThrough = alpha == AlphaKind::Binary && compression == ZenTextureCompression_BaseColor;
+			cookedFormat = (hasAlpha && !bc1PunchThrough)
+				? zen::TextureProductFormat::Bc3Unorm : zen::TextureProductFormat::Bc1Unorm;
 		}
 
 		// mip チェーン(Foliage.md M2)。none = mip0 のみ(従来)。
 		// カバレッジ保存はアルファ付きのときだけ意味がある(不透明 = 平均に縮退)。
 		zen::MipChainOptions mipOptions{};
-		mipOptions.mode = desc.mipGen == ZenTextureMipGen_None ? zen::MipGenMode::None
+		// ダウンスケールが要るなら、mip 無し指定でもチェーンは作る(落とす先頭ぶんが縮小そのもの)。
+		mipOptions.mode = desc.mipGen == ZenTextureMipGen_None
+			? (skipMips != 0u ? zen::MipGenMode::Average : zen::MipGenMode::None)
 			: desc.mipGen == ZenTextureMipGen_Coverage ? zen::MipGenMode::PreserveAlphaCoverage : zen::MipGenMode::Average;
 		if (mipOptions.mode == zen::MipGenMode::PreserveAlphaCoverage)
 		{
 			if (!hasAlphaEvaluated)
 			{
-				hasAlpha = HasAlpha(rgba, width, height); // 走査は 1 回だけ(上で済んでいれば再利用)
+				hasAlpha = ClassifyAlpha(rgba, width, height) != AlphaKind::Opaque; // 走査は 1 回だけ(上で済んでいれば再利用)
 			}
 			if (!hasAlpha)
 			{
@@ -602,16 +799,18 @@ extern "C"
 		mipOptions.renormalizeRgbAsNormal = compression == ZenTextureCompression_NormalMap;
 		const std::vector<zen::MipLevelRgba8> mipChain{ zen::BuildMipChainRgba8(
 			zen::Span<const uint8_t>{ rgba, static_cast<size_t>(width) * height * 4u }, width, height, mipOptions) };
-		if (mipChain.empty())
+		if (mipChain.size() <= skipMips)
 		{
 			sink.Write(2, "texcook: mip chain build failed");
 			return 4;
 		}
+		const size_t mipEnd{ wantsMips ? mipChain.size() : static_cast<size_t>(skipMips) + 1u };
 
 		// 各 mip を同じコーデックで圧縮して連結(D3D12 サブリソース順 = mip 0..N-1。BC は 4 未満の mip も 1 ブロック)。
 		std::vector<std::byte> cookedPixels{};
-		for (const zen::MipLevelRgba8& level : mipChain)
+		for (size_t mipIndex{ skipMips }; mipIndex < mipEnd; ++mipIndex)
 		{
+			const zen::MipLevelRgba8& level{ mipChain[mipIndex] };
 			switch (cookedFormat)
 			{
 			case zen::TextureProductFormat::Rgba8Unorm:
@@ -620,23 +819,28 @@ extern "C"
 					reinterpret_cast<const std::byte*>(level.pixels.data() + level.pixels.size()));
 				break;
 			case zen::TextureProductFormat::Bc7Unorm:
-				AppendBytes(cookedPixels, EncodeBc7(level.pixels.data(), level.width, level.height, threads));
+				AppendBytes(cookedPixels, EncodeBc7(level.pixels.data(), level.width, level.height, threads, quality));
 				break;
 			default:
-				AppendBytes(cookedPixels, EncodeIspc(cookedFormat, level.pixels.data(), level.width, level.height, threads));
+				AppendBytes(cookedPixels, EncodeIspc(
+					cookedFormat, level.pixels.data(), level.width, level.height, threads, bc1PunchThrough));
 				break;
 			}
 		}
-		const uint32_t mipCount{ static_cast<uint32_t>(mipChain.size()) };
+		const uint32_t mipCount{ static_cast<uint32_t>(mipEnd - skipMips) };
+		const uint32_t cookedWidth{ mipChain[skipMips].width };
+		const uint32_t cookedHeight{ mipChain[skipMips].height };
+		// BC4 に sRGB SRV は存在しない(単チャンネルはデータ)。
+		const bool cookedSrgb{ srgb && cookedFormat != zen::TextureProductFormat::Bc4Unorm };
 
-		if (!zen::WriteTextureProduct(AsU8(outputPath), guid, width, height, mipCount, cookedFormat, srgb,
+		if (!zen::WriteTextureProduct(AsU8(outputPath), guid, cookedWidth, cookedHeight, mipCount, cookedFormat, cookedSrgb,
 				addressMode, zen::Span<const std::byte>{ cookedPixels.data(), cookedPixels.size() }))
 		{
 			sink.Write(2, "texcook: write failed: %s", outputPath);
 			return 5;
 		}
 		sink.Write(0, "texcook: -> %s (%ux%u mips=%u, cookedFormat=%u srgb=%d mipgen=%u, %zu bytes)",
-			outputPath, width, height, mipCount, static_cast<uint32_t>(cookedFormat), srgb ? 1 : 0,
+			outputPath, cookedWidth, cookedHeight, mipCount, static_cast<uint32_t>(cookedFormat), cookedSrgb ? 1 : 0,
 			desc.mipGen, cookedPixels.size());
 		return 0;
 	}

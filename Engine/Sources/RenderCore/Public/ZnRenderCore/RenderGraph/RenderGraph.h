@@ -1,7 +1,6 @@
 #pragma once
 #include <ZnRenderCore/RenderCoreApi.h>
 #include "RenderGraphHandle.h"
-#include "RenderGraphBlackboard.h"
 #include "RenderGraphPass.h"
 #include "RenderGraphRegistry.h"
 #include "RenderGraphPool.h"
@@ -41,7 +40,8 @@ namespace zen
 	*   **サブリソース範囲の重なり**で追跡される(mip0 への書き込みと mip1 の読み取りは独立)。
 	* - 書き込み順序は宣言順(immediate-mode 構築)。内部ではバージョン(SSA 世代)が
 	*   サブリソース範囲付きで積まれ、読み取りは範囲を最新被覆するバージョン群へ束縛される。
-	* - 「論理リソースの現在のハンドル」(物理差し替えを伴う SceneColor 等)は Blackboard() で共有する。
+	* - 「論理リソースの現在のハンドル」(物理差し替えを伴う SceneColor 等)はグラフの外=パイプラインの
+	*   成果ストア(Renderer の RenderPipelineContext)が持つ。グラフ自身は key-value ストアを持たない。
 	* - 出力が消費されないパスは参照カウントでカリングされる(サブリソース単位の依存を尊重)。
 	* - バリアは宣言されたPipelineAccessから自動導出される。レイアウト遷移が必要なテクスチャだけ
 	*   TextureBarrier(サブリソース範囲付き)になり、それ以外はパス単位でマージされた
@@ -196,13 +196,6 @@ namespace zen
 		{
 			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Compute, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
-
-		//------------------------------------------------------------------
-		// Blackboard(フレーム寿命の論理リソース共有)
-		//------------------------------------------------------------------
-
-		[[nodiscard]] RenderGraphBlackboard& Blackboard() noexcept { return _blackboard; }
-		[[nodiscard]] const RenderGraphBlackboard& Blackboard() const noexcept { return _blackboard; }
 
 		//------------------------------------------------------------------
 		// フレームメモリ(CPU)
@@ -453,8 +446,6 @@ namespace zen
 
 		std::pmr::monotonic_buffer_resource _memoryResource{ 1024 * 1024 }; // 1MB。足りなければ内部で拡張される。
 		std::pmr::polymorphic_allocator<> _allocator{ &_memoryResource };
-
-		RenderGraphBlackboard _blackboard{}; // 論理リソースの現在ハンドル共有(フレーム寿命=グラフと同じ)
 
 		/** split 化したバリアのペア記録(ResolveSplitBarrierConflicts の降格判定用。compile 限定寿命)。 */
 		struct PendingSplitBarrier final

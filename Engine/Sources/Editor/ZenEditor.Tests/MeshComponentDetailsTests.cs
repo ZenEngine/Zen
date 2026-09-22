@@ -134,7 +134,11 @@ namespace ZenEditor.Tests
         /// 各 slot にはメッシュ側の既定マテリアルを 1 個ずつ割り当てて返す(未上書き表示の検証用)。
         /// </summary>
         private static (List<DetailRow> Rows, StructValue Doc, List<AssetId> Defaults) Build(
-            params string[] slotNames)
+            params string[] slotNames) => Build(null, slotNames);
+
+        /// <summary><paramref name="onRebuild"/> はレイアウトの再構築要求(RequestRebuild)を数えるため。</summary>
+        private static (List<DetailRow> Rows, StructValue Doc, List<AssetId> Defaults) Build(
+            Action? onRebuild, string[] slotNames)
         {
             var assets = new FakeAssetManager();
             var registry = new FakeRegistry();
@@ -170,7 +174,7 @@ namespace ZenEditor.Tests
             {
                 Registry = schema,
                 Editors = new RefEditors(),
-                RequestRebuild = _ => { },
+                RequestRebuild = _ => onRebuild?.Invoke(),
             };
             var targets = new IPropertyTarget[] { new DocumentTarget(doc) };
             var builder = new DetailLayoutBuilder(ctx, new[] { cls }, schema.GetAllFields(cls), targets);
@@ -286,6 +290,45 @@ namespace ZenEditor.Tests
             Assert.Equal(
                 new[] { body.ToString(), glass.ToString() },
                 items.Items.Select(i => ((ScalarValue)i).AsString()));
+        }
+
+        // ===== メッシュ差し替え =====
+
+        private static PropertyHandle MeshHandle(List<DetailRow> rows) =>
+            rows.SelectMany(c => c.Children).First(r => r.Handle?.Desc.Name == "_mesh").Handle!;
+
+        [Fact]
+        public void ChangingTheMesh_RequestsARebuild_SoSlotRowsFollowTheNewMesh()
+        {
+            int rebuilds = 0;
+            var (rows, _, _) = Build(() => rebuilds++, new[] { "Body", "Glass" });
+
+            MeshHandle(rows).SetString(AssetId.New().ToString());
+
+            Assert.Equal(1, rebuilds); // 差し替え 1 回 = 再構築 1 回(slot 行は組み直しで新メッシュに追従)
+        }
+
+        [Fact]
+        public void ExternalMeshChange_AlsoRequestsARebuild()
+        {
+            int rebuilds = 0;
+            var (rows, doc, _) = Build(() => rebuilds++, new[] { "Body", "Glass" });
+
+            doc.Fields["_mesh"] = new ScalarValue(AssetId.New().ToString()); // Undo/外部変更を模す
+            MeshHandle(rows).NotifyExternalChanged();
+
+            Assert.Equal(1, rebuilds);
+        }
+
+        [Fact]
+        public void EditingAMaterialSlot_DoesNotRebuildTheLayout()
+        {
+            int rebuilds = 0;
+            var (rows, _, _) = Build(() => rebuilds++, new[] { "Body", "Glass" });
+
+            SlotRows(rows)[1].Handle!.SetString(AssetId.New().ToString());
+
+            Assert.Equal(0, rebuilds); // slot の上書きは行を作り直さない(メッシュ購読が誤発火しない)
         }
 
         // ===== 退避路 =====

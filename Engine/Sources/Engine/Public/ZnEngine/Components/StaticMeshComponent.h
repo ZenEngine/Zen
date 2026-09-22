@@ -5,7 +5,7 @@
 
 namespace zen
 {
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Rendering/Mesh/Static Mesh")
 	class ZNENGINE_API StaticMeshComponent : public MeshComponent
 	{
 		ZEN_REFLECT_BODY()

@@ -28,6 +28,40 @@ namespace ZenEditor.Tests
                 CanExecute = canExecute,
             });
 
+        // 動的メニュー木: パスの各段がサブメニューになり、下位階層は rootId/フォルダ で解決される。
+        // 同じ階層ではサブフォルダ(名前順)→ 葉(与えた順)。静的項目(別セクション)とは区切り線で分かれる。
+        [Fact]
+        public void Build_DynamicMenuTree_ExpandsPathSegmentsAsSubMenus()
+        {
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "empty", "Create Empty");
+            menus.AddItem("Root", new MenuItemEntry { Id = "empty", CommandId = "empty", Section = "Default" });
+            var executed = new System.Collections.Generic.List<string>();
+            menus.RegisterDynamicMenuTree("Root", _ => new[]
+            {
+                new MenuTreeItem { Path = "Rendering/Light/Point Light", Execute = _ => executed.Add("Point") },
+                new MenuTreeItem { Path = "Rendering/Camera", Execute = _ => executed.Add("Camera") },
+                new MenuTreeItem { Path = "Physics/Rigid Body", Execute = _ => executed.Add("Rigid") },
+                new MenuTreeItem { Path = "Transform", Execute = _ => executed.Add("Transform") },
+            }, section: "Create");
+
+            var root = menus.Build("Root", Ctx());
+            Assert.Equal(new[] { "Create Empty", "", "Physics", "Rendering", "Transform" },
+                root.Select(n => n.IsSeparator ? "" : n.Label));
+
+            MenuNode rendering = root[3];
+            Assert.Equal(new[] { "Light", "Camera" }, rendering.Children.Select(n => n.Label)); // フォルダ → 葉
+            MenuNode light = rendering.Children[0];
+            Assert.Equal(new[] { "Point Light" }, light.Children.Select(n => n.Label));
+
+            light.Children[0].Command!.Execute(null);
+            root[4].Command!.Execute(null);
+            Assert.Equal(new[] { "Point", "Transform" }, executed);
+
+            // 下位階層 ID を直接 Build しても同じ木として解決される(AvaloniaMenuFactory の再帰と同じ経路)。
+            Assert.Equal(new[] { "Point Light" }, menus.Build("Root/Rendering/Light", Ctx()).Select(n => n.Label));
+        }
+
         [Fact]
         public void Build_UsesCommandTitle_AsLabel()
         {

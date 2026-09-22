@@ -4,7 +4,7 @@
 namespace zen
 {
 	// カプセルコライダー(Y 軸沿い。全高 = 2 * (halfHeight + radius))。
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Physics/Capsule Collider")
 	class ZNENGINE_API CapsuleColliderComponent : public ColliderComponent
 	{
 		ZEN_REFLECT_BODY()

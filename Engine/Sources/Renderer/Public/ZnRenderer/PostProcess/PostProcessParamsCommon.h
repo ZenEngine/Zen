@@ -9,7 +9,7 @@
 * 描画パス(Renderer/Private/Post)と同じモジュールに置き、オーサリング側(RenderIntegration の Effect コンポーネント)と
 * 描画側が同じ struct を使う。設計: Docs/Design/PostProcessRegistry.md / PostProcessVolume.md。
 *
-* ---- ポストプロセス設定の共通形式(BloomParams / AutoExposureParams / TonemapParams と、
+* ---- ポストプロセス設定の共通形式(BloomParams / ExposureParams と、
 *      ExposureParams / DepthOfFieldParams / MotionBlurParams) ----
 * - **上書き(Override)できる項目は `override_` + 項目名 の `bool : 1` を持つ**(名前は項目と完全一致。
 *   `override_##name` でマクロから引けるようにするための規約で、通常の camelCase の例外)。

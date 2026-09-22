@@ -26,6 +26,9 @@ public sealed class PropertyProbeScript : Component
     [ZnProperty] public List<float> Weights = [];
     [ZnProperty] public ProbeNested Nested;
     [ZnProperty] public ResourceId<ResTexture> Texture;
+    // 編集条件(エディタ表示だけ。適用のチェックサムには入れない): [EditCondition] / [InlineEditConditionToggle] は [ZnProperty] とは独立の属性。
+    [ZnProperty, InlineEditConditionToggle] public bool OverrideBonus;
+    [ZnProperty, EditCondition(nameof(OverrideBonus))] public float Bonus = 1.0f;
     
     [Update]
     internal void Update(in TickContext context)

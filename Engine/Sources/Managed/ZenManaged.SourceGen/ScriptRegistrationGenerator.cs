@@ -72,6 +72,8 @@ internal static class Emitter
         public TypeRef Type = new();
         public bool IsArray;     // Element != null のとき: T[](false なら List<T>)
         public bool IsProperty;
+        public bool InlineEditConditionToggle; // [InlineEditConditionToggle](bool のみ)
+        public string? EditCondition;          // [EditCondition("member")]
     }
 
     /// <summary>[Update] メソッド 1 個(Direct=生成コードから直接呼べる。false=partial サンク経由)。</summary>
@@ -81,6 +83,9 @@ internal static class Emitter
         public byte Phase;
         public bool Direct;
     }
+
+    /** C# 文字列リテラルへ埋め込むためのエスケープ(生成コードの中の "…")。 */
+    private static string Escape(string text) => text.Replace("\\", "\\\\").Replace("\"", "\\\"");
 
     private sealed class Record
     {
@@ -93,6 +98,7 @@ internal static class Emitter
         // [RequireComponent<T>] の T(基底集約済み)。CodeName=完全修飾(typeof/循環検出用)、
         // SchemaName=schema の "requires" に出す名前(native ラッパー=C++ 型名/managed=FullName)。
         public List<(string CodeName, string SchemaName)> RequiredComponents = new();
+        public string? AddComponentMenu; // [AddComponentMenu("…")]: 追加メニューに出す(opt-in)
     }
 
     private sealed class EnumModel
@@ -144,6 +150,14 @@ internal static class Emitter
                 CollectMembers(symbol, componentBase, record.Members, structs, enums, referenced, assetKinds);
                 CollectUpdates(symbol, componentBase, record, report);
                 CollectRequiredComponents(symbol, componentBase, record);
+                foreach (AttributeData attribute in symbol.GetAttributes())
+                {
+                    if (attribute.AttributeClass?.ToDisplayString() == "ZenManaged.AddComponentMenuAttribute"
+                        && attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is string menuPath)
+                    {
+                        record.AddComponentMenu = menuPath;
+                    }
+                }
                 scripts.Add(record);
                 referencedByScript.Add(referenced);
             }
@@ -489,6 +503,19 @@ internal static class Emitter
             return; // 未対応型(uint/参照型クラス等)は schema/apply とも出さない(reflection 版と同じ既定維持)
         }
         var member = new Member { Name = name, IsProperty = isProperty };
+        foreach (AttributeData attribute in declaring.GetAttributes())
+        {
+            string? attributeName = attribute.AttributeClass?.ToDisplayString();
+            if (attributeName == "ZenManaged.InlineEditConditionToggleAttribute")
+            {
+                member.InlineEditConditionToggle = true;
+            }
+            else if (attributeName == "ZenManaged.EditConditionAttribute"
+                && attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is string condition)
+            {
+                member.EditCondition = condition;
+            }
+        }
         if (isVector)
         {
             member.Element = typeRef;
@@ -1044,6 +1071,11 @@ internal static class Emitter
             sb.AppendLine($"        writer.WriteString(\"super\", \"{superName}\");");
         }
         sb.AppendLine("        writer.WriteBoolean(\"constructible\", true);");
+        if (record.AddComponentMenu != null)
+        {
+            // [AddComponentMenu]: 追加メニューに出す(opt-in。C++ ZNCLASS(AddComponentMenu = "…") と同じ露出)。
+            sb.AppendLine($"        writer.WriteString(\"addComponentMenu\", \"{Escape(record.AddComponentMenu)}\");");
+        }
         if (record.RequiredComponents.Count > 0)
         {
             // C++ SchemaDump の "requires" と同じ露出(エディタが Add Component/Create Entity で自動追加)。
@@ -1079,6 +1111,7 @@ internal static class Emitter
             sb.AppendLine("        writer.WriteStartObject(\"element\");");
             EmitTypeDesc(sb, elementDesc);
             sb.AppendLine("        writer.WriteEndObject();");
+            EmitEditConditionWrite(sb, member);
             sb.AppendLine("        writer.WriteEndObject();");
             return;
         }
@@ -1090,7 +1123,23 @@ internal static class Emitter
         sb.AppendLine($"        writer.WriteString(\"name\", \"{member.Name}\");");
         EmitTypeDesc(sb, desc);
         EmitDefaultWrite(sb, member, structs);
+        EmitEditConditionWrite(sb, member);
         sb.AppendLine("        writer.WriteEndObject();");
+    }
+
+    /** [InlineEditConditionToggle] → flags、[EditCondition] → editCondition(reflection 版 SchemaExport と同じ露出)。 */
+    private static void EmitEditConditionWrite(StringBuilder sb, Member member)
+    {
+        if (member.InlineEditConditionToggle)
+        {
+            sb.AppendLine("        writer.WriteStartArray(\"flags\");");
+            sb.AppendLine("        writer.WriteStringValue(\"InlineEditConditionToggle\");");
+            sb.AppendLine("        writer.WriteEndArray();");
+        }
+        if (member.EditCondition != null)
+        {
+            sb.AppendLine($"        writer.WriteString(\"editCondition\", \"{member.EditCondition}\");");
+        }
     }
 
     private static (string Kind, string? TypeName, uint ResourceTypeId)? SchemaDesc(TypeRef type) => type.Kind switch

@@ -28,6 +28,12 @@ namespace zen
 		float farPlane{ 0.0f };                      // 0 = 無限遠(reverse-Z。正射影では既定 far を使う)
 		CameraProjection projection{ CameraProjection::Perspective };
 		float orthoHalfHeight{ 10.0f };              // 正射影の画面半高(ワールド単位。ズーム=これを増減)
+		/**
+		* この視点の出どころの Entity(EntityHandle raw。0 = Entity なし = エディタのフリーカメラ等)。
+		* ポストプロセスの「カメラ層」(そのカメラ Entity に付けた Effect)をどの view に効かせるかの判定にだけ使う。
+		* 投影・位置はこの値に依存しない(Docs/Design/PostProcessRegistry.md §6)。
+		*/
+		uint64_t sourceEntityRaw{ 0 };
 
 		[[nodiscard]] Matrix44f ViewMatrix() const
 		{

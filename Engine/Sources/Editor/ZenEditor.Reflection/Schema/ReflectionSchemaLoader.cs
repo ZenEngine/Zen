@@ -153,6 +153,8 @@ namespace ZenEditor.Reflection.Schema
             {
                 Id = name, Name = name, BaseId = baseId, Fields = BuildFields(t), Requires = requires,
                 DisallowMultiple = t.TryGetProperty("disallowMultiple", out JsonElement disallow) && disallow.ValueKind == JsonValueKind.True,
+                Constructible = !(t.TryGetProperty("constructible", out JsonElement constructible) && constructible.ValueKind == JsonValueKind.False),
+                AddComponentMenu = t.TryGetProperty("addComponentMenu", out JsonElement menu) && menu.GetString() is { Length: > 0 } menuPath ? menuPath : null,
                 InheritedDefaults = BuildFields(t, "inheritedDefaults"),
             };
         }
@@ -185,9 +187,14 @@ namespace ZenEditor.Reflection.Schema
         private static IReadOnlyDictionary<string, string> ReadMeta(JsonElement f)
         {
             // ResourceRef の型制約(resourceTypeId)は Meta ではなく ZnTypeRef.ResourceTypeId が運ぶ
-            // (配列要素にも型として自然に伝播するため)。Meta は将来のフィールド属性用に残す。
-            _ = f;
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            // (配列要素にも型として自然に伝播するため)。
+            var meta = new Dictionary<string, string>(StringComparer.Ordinal);
+            // 編集条件(ZNPROPERTY(EditCondition = 同じ型の bool フィールド名)→ SchemaDump "editCondition")。
+            if (f.TryGetProperty("editCondition", out JsonElement editCondition) && editCondition.GetString() is { Length: > 0 } condition)
+            {
+                meta[Property.EditConditionMeta] = condition;
+            }
+            return meta;
         }
 
         // リネームの読み互換 alias(SchemaDump が ZNPROPERTY(Alias = 旧名) から出力)。無ければ空。
@@ -219,6 +226,7 @@ namespace ZenEditor.Reflection.Schema
                     {
                         case "Transient": flags |= PropertyFlags.Transient; break;
                         case "Keyable": flags |= PropertyFlags.Keyable; break;
+                        case "InlineEditConditionToggle": flags |= PropertyFlags.InlineEditConditionToggle; break;
                     }
                 }
             }

@@ -460,6 +460,27 @@ namespace ZenEditor.Core.Assets
             return SiblingList(parent).IndexOf(GetEntity(id));
         }
 
+        /// <summary>
+        /// <paramref name="entities"/> のうち「選択済みの祖先を持たない」ものだけを、元の順序で返す。
+        /// 部分木単位の操作(削除・複製)は親と子を両方選ばれても親 1 回で済む。子を別に扱うと、削除では親の
+        /// Unlink 後に子が索引に無く <see cref="GetEntity"/> が投げ、複製では子が二重に写る。
+        /// </summary>
+        public List<Entity> TopMost(IReadOnlyList<Entity> entities)
+        {
+            var ids = new HashSet<EntityId>(entities.Select(e => e.Id));
+            return entities.Where(e =>
+            {
+                for (EntityId parent = Index.ParentOf(e.Id); parent.IsValid; parent = Index.ParentOf(parent))
+                {
+                    if (ids.Contains(parent))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }).ToList();
+        }
+
         /// <summary>entity を parent の index 位置へ挿入し、子孫ごと索引へ登録する(Create/Delete-undo 用)。</summary>
         internal void LinkEntity(Entity entity, EntityId parent, int index)
         {

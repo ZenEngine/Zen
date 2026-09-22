@@ -29,7 +29,7 @@ internal static class SchemaExport
 
     internal static void CollectReferencedTypes(Type type, SortedDictionary<string, Type> into)
     {
-        foreach ((_, Type memberType, _) in EnumerateMembers(type))
+        foreach ((_, Type memberType, _, _) in EnumerateMembers(type))
         {
             CollectFromMemberType(memberType, into);
         }
@@ -52,7 +52,22 @@ internal static class SchemaExport
     /// スクリプト(Component 派生)は <see cref="ZnPropertyAttribute"/> の付いたメンバだけ(strict opt-in・
     /// C++ の ZNPROPERTY 同等)。ユーザー struct は従来どおり全 public(属性不要)。
     /// </summary>
-    private static IEnumerable<(string Name, Type Type, object? Default)> EnumerateMembers(Type type)
+    /** [EditCondition] / [InlineEditConditionToggle](ZnProperty とは独立の属性)。C++ SchemaDump の "editCondition" / flags と同じ露出。 */
+    private static void WriteEditCondition(Utf8JsonWriter writer, MemberInfo member)
+    {
+        if (member.GetCustomAttribute<InlineEditConditionToggleAttribute>() != null)
+        {
+            writer.WriteStartArray("flags");
+            writer.WriteStringValue("InlineEditConditionToggle");
+            writer.WriteEndArray();
+        }
+        if (member.GetCustomAttribute<EditConditionAttribute>() is { } condition)
+        {
+            writer.WriteString("editCondition", condition.ConditionMember);
+        }
+    }
+
+    private static IEnumerable<(string Name, Type Type, object? Default, MemberInfo Member)> EnumerateMembers(Type type)
     {
         bool requireAttribute = typeof(Component).IsAssignableFrom(type);
         object? defaults = null;
@@ -68,7 +83,7 @@ internal static class SchemaExport
             {
                 continue;
             }
-            yield return (field.Name, field.FieldType, defaults != null ? field.GetValue(defaults) : null);
+            yield return (field.Name, field.FieldType, defaults != null ? field.GetValue(defaults) : null, field);
         }
         foreach (PropertyInfo property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
@@ -81,7 +96,7 @@ internal static class SchemaExport
             {
                 continue;
             }
-            yield return (property.Name, property.PropertyType, defaults != null ? property.GetValue(defaults) : null);
+            yield return (property.Name, property.PropertyType, defaults != null ? property.GetValue(defaults) : null, property);
         }
     }
 
@@ -98,11 +113,15 @@ internal static class SchemaExport
             writer.WriteString("super", superName);
         }
         writer.WriteBoolean("constructible", true);
+        if (type.GetCustomAttribute<AddComponentMenuAttribute>() is { } menu)
+        {
+            writer.WriteString("addComponentMenu", menu.MenuPath); // [AddComponentMenu]: 追加メニューに出す(opt-in)
+        }
         WriteRequires(writer, type);
         writer.WriteStartArray("fields");
-        foreach ((string name, Type memberType, object? defaultValue) in EnumerateMembers(type))
+        foreach ((string name, Type memberType, object? defaultValue, MemberInfo member) in EnumerateMembers(type))
         {
-            WriteField(writer, type, name, memberType, defaultValue);
+            WriteField(writer, type, name, memberType, defaultValue, member);
         }
         writer.WriteEndArray();
         writer.WriteEndObject();
@@ -168,7 +187,7 @@ internal static class SchemaExport
 
     // ===== フィールドの出力 =====
 
-    private static void WriteField(Utf8JsonWriter writer, Type owner, string name, Type memberType, object? defaultValue)
+    private static void WriteField(Utf8JsonWriter writer, Type owner, string name, Type memberType, object? defaultValue, MemberInfo member)
     {
         Type? elementType = ElementTypeOf(memberType);
         if (elementType != null)
@@ -184,6 +203,7 @@ internal static class SchemaExport
             writer.WriteStartObject("element");
             WriteTypeDesc(writer, element);
             writer.WriteEndObject();
+            WriteEditCondition(writer, member);
             writer.WriteEndObject();
             return;
         }
@@ -196,6 +216,7 @@ internal static class SchemaExport
         writer.WriteString("name", name);
         WriteTypeDesc(writer, desc);
         WriteDefault(writer, desc, memberType, defaultValue);
+        WriteEditCondition(writer, member);
         writer.WriteEndObject();
     }
 

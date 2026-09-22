@@ -149,7 +149,7 @@ namespace zen
 		base.tileCountY = tileCountY;
 		base.cameraNear = view.NearPlane();
 		base.focusDistance = (std::max)(settings.focusDistance, 0.01f);
-		base.cocScale = ComputeCocScalePixels(settings, width);
+		base.cocScale = ComputeCocScalePixels(settings, width) * (std::clamp)(settings.amount, 0.0f, 1.0f); // amount = CoC の倍率(0 = ボケなし)
 		base.maxCocPixels = (std::max)(settings.maxCocPixels, 1.0f);
 		base.debugView = debugView ? 1.0f : 0.0f;
 		base.bladeCount = static_cast<float>(settings.bladeCount);

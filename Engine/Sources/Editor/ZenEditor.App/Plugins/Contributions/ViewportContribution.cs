@@ -171,6 +171,18 @@ namespace ZenEditor.App.Plugins.Contributions
                 _config.Save(saved);
             };
 
+            // カメラ速度段階(camera.speed)。ギズモ状態と同じ双方向 LWW: エディタ発(スライダ)はサービスが
+            // console command で送り、ランタイム発(RMB+ホイール/コンソール)は通知を受けて複製へ適用する(再送なし)。
+            _viewport.InitializeCameraSpeed(general.CameraSpeed);
+            _channel.On<ZenEditor.Generated.Cpp.CameraSpeedChangedMsgReader>(changed =>
+                Dispatcher.UIThread.Post(() => _viewport.ApplyRemoteCameraSpeed(changed.Level)));
+            _viewport.CameraSpeedChanged += () =>
+            {
+                EditorGeneralConfig saved = _config.Load<EditorGeneralConfig>();
+                saved.CameraSpeed = _viewport.CameraSpeed;
+                _config.Save(saved);
+            };
+
             // 4 分割(2x2)。状態の真実はエディタ側(復元+明示値 push=viewport.split 0|1)。
             _viewport.InitializeViewportSplit(general.ViewportSplit);
             _viewport.ViewportSplitChanged += () =>
@@ -189,6 +201,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 _viewport.PushGiProbesVisible();
                 _viewport.PushShowFlags(); // 描画機能(ポストプロセス等)の per-view フラグも再適用する
                 _viewport.PushGizmoState();
+                _viewport.PushCameraSpeed(); // カメラ速度段階(ランタイムは既定 4 で起動する)
                 _viewport.PushTerrainBrush(); // 地形ブラシのツール状態(有効なら再接続後も捕捉を続ける)
                 _viewport.ReopenScenePanes(); // 分割 ON なら追加ペイン窓を開き直す(設定は Ready 後に全量 push)
             });

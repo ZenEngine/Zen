@@ -214,7 +214,7 @@ namespace ZenEditor.ScriptingEditor
 
             namespace Game;
 
-            [Component]
+            [Component, AddComponentMenu("Scripts/{{name}}")]
             public sealed partial class {{name}} : Component
             {
                 public override void OnAddedToWorld()

@@ -13,6 +13,7 @@
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/VolumetricCloudsFeature.h>
 #include <ZnRenderer/VolumetricFogFeature.h>
+#include <ZnRenderer/PostProcess/PostProcessVolumeFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/DecalFeature.h>
@@ -84,6 +85,8 @@ namespace zen
 		/** Volumetric Fog(大域 1 レコード + 局所ボリューム。VolumetricFogComponent/FogVolumeComponent → 結線層)。 */
 		[[nodiscard]] VolumetricFogFeature& GetVolumetricFogFeature() noexcept { return *_volumetricFog; }
 		[[nodiscard]] const VolumetricFogFeature& GetVolumetricFogFeature() const noexcept { return *_volumetricFog; }
+		[[nodiscard]] PostProcessVolumeFeature& GetPostProcessVolumeFeature() noexcept { return *_postProcessVolumes; }
+		[[nodiscard]] const PostProcessVolumeFeature& GetPostProcessVolumeFeature() const noexcept { return *_postProcessVolumes; }
 		/** スカイライト(IBL)feature。MaterialSystem と同じく非所有参照の口(const scene 経由でも操作可)。 */
 		[[nodiscard]] SkyLightFeature& GetSkyLightFeature() const noexcept { return *_skyLight; }
 
@@ -253,6 +256,7 @@ namespace zen
 		std::unique_ptr<SkyAtmosphereFeature> _skyAtmosphere;
 		std::unique_ptr<VolumetricCloudsFeature> _volumetricClouds; // 雲パラメータ(単一レコード)
 		std::unique_ptr<VolumetricFogFeature> _volumetricFog;       // フォグ(大域 + 局所ボリューム)
+		std::unique_ptr<PostProcessVolumeFeature> _postProcessVolumes; // ポストプロセスの Volume / カメラ / Effect レコード(CPU のみ)
 		std::unique_ptr<SkyLightFeature> _skyLight;
 		std::unique_ptr<ReflectionProbeFeature> _reflectionProbe;
 		std::unique_ptr<DecalFeature> _decals;

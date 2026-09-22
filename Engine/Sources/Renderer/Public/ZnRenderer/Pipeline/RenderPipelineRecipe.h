@@ -38,7 +38,7 @@ namespace zen
 	* 使い方:
 	*   RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe(settings) };
 	*   recipe.Disable(u8"Ssr");
-	*   recipe.Replace(u8"Output", u8"Game.FilmOutput");   // FilmOutput は IOutputServices を提供すること
+	*   recipe.Replace(u8"Tonemap", u8"Game.FilmTonemap"); // FilmTonemap は FinalColor を Produces すること
 	*   recipe.InsertAfter(u8"Sky", u8"Game.FogOfWar");
 	*   recipe.Add(u8"Game.Blur", u8"Blur.Near").Add(u8"Game.Blur", u8"Blur.Far"); // 同型 2 インスタンス
 	* 最初は C++ で十分。必要になったら同じモデルをアセット化する(契約は変えない)。
@@ -73,7 +73,7 @@ namespace zen
 
 	/**
 	* エンジン標準の Deferred 構成(settings で不要なノードを外した状態)。
-	*  - editorOverlays=false → Picking(オーバーレイ群は Output ノードが settings を読んで持たない)
+	*  - editorOverlays=false → Picking / EditorHud を外す(SceneOverlay のグリッド/アイコンは settings を読んで持たない)
 	*  - enableSsr=false → Ssr(SSS は独立。旧構成の抱き合わせは廃止)
 	*/
 	[[nodiscard]] ZNRENDERER_API RenderPipelineRecipe DefaultRenderPipelineRecipe(const RenderPipelineDesc& settings = {});

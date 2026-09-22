@@ -76,6 +76,6 @@ namespace zen
 		bool _inUse{ false };
 	};
 
-	/** 組み込み(Bloom / AutoExposure / Tonemap / Exposure / DepthOfField / MotionBlur)を登録する。冪等。 */
+	/** 組み込み(Exposure / DepthOfField / MotionBlur / Bloom)を登録する。冪等。 */
 	ZNRENDERER_API void RegisterDefaultPostProcessEffects();
 }

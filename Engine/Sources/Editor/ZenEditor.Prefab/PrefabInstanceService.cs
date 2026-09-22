@@ -94,11 +94,41 @@ namespace ZenEditor.Prefab
             {
                 Name = template.Name,
                 Persisted = LevelPersistence.Capture(template, schema),
-                // ネスト(拡張ブロブ)は Prefab エディタが触らないので読込時のまま。
                 Extensions = new List<DocumentExtensionRecord>(template.Extensions),
             });
             Propagate(template.AssetId);
         }
+
+        /// <summary>
+        /// <see cref="NotifyTemplateEdited(PrefabAsset, TypeRegistry)"/> のドキュメント版。Prefab エディタはこちらを呼ぶ。
+        /// テンプレートの中のネスト Prefab(拡張ブロブ)は派生個体として木に展開されていて、その上書きは保存時の
+        /// Capture でしかブロブへ戻らない。ここで <see cref="IAssetSession.PrepareForSave"/>(= 拡張の Capture)を
+        /// 先に走らせ、ネストの上書きも含めた**今の永続形**をライブに載せる。
+        /// </summary>
+        public void NotifyTemplateEdited(EntityDocument document, TypeRegistry schema)
+        {
+            if (document.Asset is not PrefabAsset template)
+            {
+                return;
+            }
+            document.Session.PrepareForSave();
+            NotifyTemplateEdited(template, schema);
+        }
+
+        // 伝播先はアクティブシーンだけでなく、開いている Prefab エディタのドキュメント(ネスト Prefab を含む)も。
+        // 追跡は明示(Track/Untrack)。Prefab エディタは開いたときに登録し、閉じたときに外す。
+        private readonly List<EntityDocument> _tracked = new();
+
+        /// <summary>伝播の対象にドキュメントを加える(Prefab エディタの窓。閉じたら <see cref="Untrack"/>)。</summary>
+        public void Track(EntityDocument document)
+        {
+            if (!_tracked.Contains(document))
+            {
+                _tracked.Add(document);
+            }
+        }
+
+        public void Untrack(EntityDocument document) => _tracked.Remove(document);
 
         private void OnAssetSaved(AssetId id)
         {
@@ -109,10 +139,17 @@ namespace ZenEditor.Prefab
 
         private void Propagate(AssetId id)
         {
+            // 対象外(テクスチャ等)は、依存表に無いので Propagate 側で即 return される。
             if (_scene.ActiveDocument is { } document)
             {
-                // 対象外(テクスチャ等)は、依存表に無いので Propagate 側で即 return される。
                 _prefabs.Propagate(document, id);
+            }
+            foreach (EntityDocument tracked in _tracked.ToArray())
+            {
+                if (!ReferenceEquals(tracked, _scene.ActiveDocument))
+                {
+                    _prefabs.Propagate(tracked, id);
+                }
             }
         }
     }

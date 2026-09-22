@@ -30,6 +30,33 @@ public sealed class ZnPropertyAttribute : Attribute
 }
 
 /// <summary>
+/// 編集条件(C++ の <c>ZNPROPERTY(EditCondition = 名前)</c>、UE の meta=(EditCondition) と同じ)。
+/// 同じ型の <c>[ZnProperty]</c> 付き bool メンバ名を指す。エディタはその bool が false のときこのメンバの編集子を無効にする。
+/// 参照先が <see cref="InlineEditConditionToggleAttribute"/> なら、その bool は自分の行を持たず、
+/// このメンバの値の左にチェックボックスとして埋め込まれる。<c>[ZnProperty]</c> と併用する(単独では露出されない)。
+/// </summary>
+[AttributeUsage(AttributeTargets.Field | AttributeTargets.Property)]
+public sealed class EditConditionAttribute : Attribute
+{
+    public EditConditionAttribute(string conditionMember)
+    {
+        ConditionMember = conditionMember;
+    }
+
+    /// <summary>条件となる bool メンバの名前(同じ型の <c>[ZnProperty]</c> 付き bool)。</summary>
+    public string ConditionMember { get; }
+}
+
+/// <summary>
+/// この bool は自分の行を持たず、これを <see cref="EditConditionAttribute"/> で指す値の行の左にチェックボックスとして
+/// 埋め込まれる(C++ の <c>ZNPROPERTY(InlineEditConditionToggle)</c>、UE の InlineEditConditionToggle)。bool 以外には付けない。
+/// </summary>
+[AttributeUsage(AttributeTargets.Field | AttributeTargets.Property)]
+public sealed class InlineEditConditionToggleAttribute : Attribute
+{
+}
+
+/// <summary>
 /// アセットへの参照(Guid ハンドル・**型なし低レベル版**)。オーサリングのフィールドは型付きの
 /// <see cref="ResourceId{T}"/> を使う(ピッカー型制約が型で決まる)。この型なし版は Native / ネイティブ
 /// コンポーネント(生成コード)/ <see cref="ZLoadRequest"/> 等の低レベル経路で使う。

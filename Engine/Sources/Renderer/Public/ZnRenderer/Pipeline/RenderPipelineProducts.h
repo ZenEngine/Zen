@@ -321,7 +321,7 @@ namespace zen
 
 	/**
 	* SceneColor が**出力解像度**へアップスケール済みであることの印(FSR/XeSS 等のアップスケーラノードが
-	* SceneColor を Modifies した上で Produces する)。不在 + 内部 != 出力 なら Output がバイリニアでフォールバックする。
+	* SceneColor を Modifies した上で Produces する)。不在 + 内部 != 出力 なら Upscale ノードがバイリニアでフォールバックする。
 	*/
 	struct UpscaledColorProduct final
 	{
@@ -329,7 +329,22 @@ namespace zen
 		struct Type final { bool active{ true }; };
 	};
 
-	/** 最終出力(LDR)。Output ノード(または置き換え表示)が確定し、AfterOutput のノードが差し替えられる。 */
+	/**
+	* 露出の解決結果(Exposure ノードが view の ExposureParams(露出は 1 グループ)から解く。Main と DebugView の両分岐で走る)。
+	* Manual = 固定露出(EV100 → 線形)、Auto = 自動露出パスを積んだ上で状態バッファ(GPU 常駐値が manualExposure より優先)。
+	* トーンマップとバッファ可視化(SceneColorHdr 等)が同じ値を読む = 露出の適応は 1 フレーム 1 回だけ進む。
+	*/
+	struct ExposureProduct final
+	{
+		static constexpr const char8_t* kName{ u8"Exposure" };
+		struct Type final
+		{
+			float manualExposure{ 1.0f };   // 自動露出が無効/Manual のときにトーンマップ前へ掛ける線形露出
+			RGBufferHandle autoState{};     // 自動露出の状態バッファ(有効なら GPU 常駐値が manualExposure より優先)
+		};
+	};
+
+	/** 最終出力(LDR)。Tonemap ノード(または置き換え表示 Wireframe / DebugView)が確定し、AfterOutput のノードが差し替える。 */
 	struct FinalColorProduct final
 	{
 		static constexpr const char8_t* kName{ u8"FinalColor" };

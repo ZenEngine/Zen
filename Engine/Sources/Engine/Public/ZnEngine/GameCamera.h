@@ -40,6 +40,7 @@ namespace zen
 		outCamera.position = world_transform.translation;
 		outCamera.rotation = world_transform.rotation;
 		outCamera.fovYRadians = Math::DegreesToRadians(camera->GetFieldOfView());
+		outCamera.sourceEntityRaw = static_cast<uint64_t>(cameraId); // ポストプロセスのカメラ層の紐づけ
 		// near/far は CameraState 既定(reverse-Z 無限遠)を維持する。
 		return true;
 	}

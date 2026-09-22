@@ -5,7 +5,7 @@
 namespace zen
 {
 	// 箱コライダー(ローカル半辺長)。
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Physics/Box Collider")
 	class ZNENGINE_API BoxColliderComponent : public ColliderComponent
 	{
 		ZEN_REFLECT_BODY()

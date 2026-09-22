@@ -4,7 +4,7 @@
 namespace zen
 {
 	// 点光源。
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Rendering/Light/Point Light")
 	class ZNENGINE_API PointLightComponent : public LightComponent
 	{
 		ZEN_REFLECT_BODY()

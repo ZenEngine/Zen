@@ -14,7 +14,7 @@ namespace zen
 	* (GPU 直書き。CPU に行列は作らない)。品質 tier(0=Low/1=Med/2=High)は essential でない個体だけを間引く。
 	* 衝突体(collision=Static の型)は WorldPhysicsAttachment が Jolt へ静的ボディとして登録する(L4)。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Landscape/Placed Instances")
 	class ZNENGINE_API PlacedInstancesComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

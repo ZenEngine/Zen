@@ -45,7 +45,7 @@ namespace zen
 	*  - 同エンティティの他の ColliderComponent 派生(Box/Sphere/Capsule)と 1 ボディの複合形状になる(§3-5)。
 	*  - 結線は WorldPhysicsAttachment、ボディ無しクエリは WorldQueryAttachment(描画側はこれを知らない)。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Physics/Mesh Collider")
 	class ZNENGINE_API MeshColliderComponent : public ColliderComponent
 	{
 		ZEN_REFLECT_BODY()

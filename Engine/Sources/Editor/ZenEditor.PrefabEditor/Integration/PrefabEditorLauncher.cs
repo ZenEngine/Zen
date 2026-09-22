@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using Avalonia.Controls;
 using ZenEditor.Controls;
@@ -52,7 +53,9 @@ namespace ZenEditor.PrefabEditor.Integration
             ZenEditor.Core.Services.ILogService? log = null,
             ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
             ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null,
-            Prefab.PrefabInstanceService? instances = null) // 確定時に配置済みインスタンスへライブ反映(未登録=保存時のみ)
+            Prefab.PrefabInstanceService? instances = null, // 確定時に配置済みインスタンスへライブ反映(未登録=保存時のみ)
+            IEnumerable<IEntityDocumentExtension>? extensions = null, // ドキュメント拡張(ネスト Prefab の実体化。レベルと同じ組)
+            Prefab.PrefabLevelExtension? prefabs = null) // 窓ローカルの詳細パネルへ上書き表示を掛ける
         {
             string title = string.IsNullOrWhiteSpace(virtualPath)
                 ? "Prefab"
@@ -61,7 +64,8 @@ namespace ZenEditor.PrefabEditor.Integration
             // 窓ローカルの Undo(本体シーンの履歴と混ざらない)。詳細パネルの組み立て
             // (editors/clipboard 含む)は VM の責務(View は Content バインドのみ)。
             var vm = new PrefabEditorViewModel(
-                asset, entities, new UndoRedoHistory(), editors, assets, clipboard, previewCommands, customizations, instances)
+                asset, entities, new UndoRedoHistory(), editors, assets, clipboard, previewCommands, customizations, instances,
+                extensions, prefabs, log)
             {
                 TabTitle = title,
             };

@@ -97,7 +97,7 @@ namespace zen
 		const uint32_t height{ view.Height() };
 
 		// 出力は新しいシーンカラー(SceneColorHdr は RTV のみで UAV 書き不可)。以降のスカイ/雲/半透明/
-		// グリッド/参照球は Blackboard 経由でこちらへ **RTV(Load_Store)で描き込む**ため RenderTarget も必須。
+		// グリッド/参照球は成果 SceneColor 経由でこちらへ **RTV(Load_Store)で描き込む**ため RenderTarget も必須。
 		rhi::TextureDesc outputDesc{};
 		outputDesc.width = width;
 		outputDesc.height = height;

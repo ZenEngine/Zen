@@ -55,6 +55,16 @@
                 <ToggleButton Classes="shelf wide" IsChecked="{Binding IsGizmoLocal}" Content="ローカル"
                           VerticalAlignment="Center"
                           ToolTip.Tip="ギズモ軸空間(gizmo.space)。ON=選択物のローカル軸 / OFF=ワールド軸。ビューポート内 X キーでも切替。Scale は常にローカル" />
+                <!-- カメラ速度段階(camera.speed 1..8 = UE のカメラ速度スライダ)。フライ(RMB+WASD)の速度だけに効く
+                     (オービット/パン/ホイールは注視距離に比例)。ビューポート内 RMB+ホイールでも変わり、ここへ追従する。 -->
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                            ToolTip.Tip="カメラ速度(camera.speed 1..8)。RMB+WASD フライの速さ。4 = 4 m/s、1 段で 2 倍。ビューポート内 RMB+ホイールでも変更">
+                    <TextBlock Text="&#xE7C1;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" VerticalAlignment="Center" />
+                    <Slider Minimum="1" Maximum="8" TickFrequency="1" IsSnapToTickEnabled="True" Width="96"
+                            Value="{Binding CameraSpeed}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding CameraSpeed, StringFormat={}{0:0}}" Width="12"
+                               VerticalAlignment="Center" TextAlignment="Right" />
+                </StackPanel>
                 <!-- 地形ブラシ(ProceduralLandscape.md §3.3)。ON の間、素の LMB ドラッグは地形の Paint 層を編集する。 -->
                 <ToggleButton Classes="shelf" IsChecked="{Binding IsTerrainBrushEnabled}"
                               Content="&#xE7B8;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"

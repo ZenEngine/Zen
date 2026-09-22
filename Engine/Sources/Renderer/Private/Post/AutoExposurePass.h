@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
-#include <ZnRenderer/PostProcess/AutoExposureParams.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderer/RenderViewState.h> // AutoExposureState(適応状態は view 状態が所有)
 #include <ZnRhi/RhiFwd.h>
@@ -39,7 +39,7 @@ namespace zen
 		* 設定は呼び出しごとに受け取る(パスは設定を持たない)。
 		*/
 		[[nodiscard]] RGBufferHandle AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			RenderViewState::AutoExposureState& viewState, const AutoExposureParams& settings);
+			RenderViewState::AutoExposureState& viewState, const ExposureParams& settings);
 
 	private:
 		rhi::Device& _device;

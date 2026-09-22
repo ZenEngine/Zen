@@ -45,6 +45,10 @@ internal static class SchemaGenerator
                     writer.WriteString("base", type.BaseName);
                 }
                 writer.WriteString("header", RelativeHeader(type, sourcesRoot));
+                if (type.AddComponentMenu != null)
+                {
+                    writer.WriteString("addComponentMenu", type.AddComponentMenu);
+                }
                 writer.WriteStartArray("properties");
                 foreach (ReflectedProperty property in type.Properties) // 宣言順(意味を持つ)
                 {
@@ -62,6 +66,10 @@ internal static class SchemaGenerator
                             writer.WriteStringValue(attribute);
                         }
                         writer.WriteEndArray();
+                    }
+                    if (property.EditCondition != null)
+                    {
+                        writer.WriteString("editCondition", property.EditCondition);
                     }
                     if (property.Aliases.Count > 0)
                     {

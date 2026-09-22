@@ -14,7 +14,7 @@ namespace zen
 	* (メッシュレット経路 = カリング/連続 LOD/風は通常メッシュと同じ)。衝突は持たない(v1)。
 	* 生成は (seed, ワールド格子セル) のハッシュだけの関数 = 中心を動かしても同じセルの木は同じ場所に残る。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Landscape/Foliage Scatter")
 	class ZNENGINE_API FoliageScatterComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

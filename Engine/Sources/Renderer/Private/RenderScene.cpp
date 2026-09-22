@@ -29,6 +29,7 @@ namespace zen
 		, _skyAtmosphere{ std::make_unique<SkyAtmosphereFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _volumetricClouds{ std::make_unique<VolumetricCloudsFeature>() }
 		, _volumetricFog{ std::make_unique<VolumetricFogFeature>() }
+		, _postProcessVolumes{ std::make_unique<PostProcessVolumeFeature>() }
 		, _skyLight{ std::make_unique<SkyLightFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 	, _reflectionProbe{ std::make_unique<ReflectionProbeFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _decals{ std::make_unique<DecalFeature>() }
@@ -63,6 +64,7 @@ namespace zen
 		RegisterFeature(FeatureKey<SkyAtmosphereFeature>(), _skyAtmosphere.get());
 		RegisterFeature(FeatureKey<VolumetricCloudsFeature>(), _volumetricClouds.get());
 		RegisterFeature(FeatureKey<VolumetricFogFeature>(), _volumetricFog.get());
+		RegisterFeature(FeatureKey<PostProcessVolumeFeature>(), _postProcessVolumes.get());
 		RegisterFeature(FeatureKey<SkyLightFeature>(), _skyLight.get());
 		RegisterFeature(FeatureKey<ReflectionProbeFeature>(), _reflectionProbe.get());
 		RegisterFeature(FeatureKey<DecalFeature>(), _decals.get());

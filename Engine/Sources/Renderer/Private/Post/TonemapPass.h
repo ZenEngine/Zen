@@ -1,6 +1,5 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
-#include <ZnRenderer/PostProcess/TonemapParams.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -30,11 +29,12 @@ namespace zen
 		/**
 		* トーンマップパスを graph へ積み、LDR 出力(B8G8R8A8)のハンドルを返す。
 		* `autoExposureState` が有効なら露出はそのバッファ(AutoExposurePass が書く GPU 常駐値)から読み、
-		* 無効ならマニュアル露出(settings.exposure)を使う。
-		* 設定は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
+		* 無効なら `manualExposure`(ExposureNode が ExposureParams から解決した線形露出)を使う。
+		* トーンマッパーは露出の設定を持たない(露出は ExposureParams の 1 グループ。UE / O3DE / HDRP と同じ)。
+		* 値は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const TonemapParams& settings);
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure);
 
 	private:
 		rhi::Device& _device;

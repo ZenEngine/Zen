@@ -8,6 +8,12 @@ namespace ZenEditor.UI
         public const string MainMenu = "MainMenu";
         public const string OutlinerContextMenu = "Outliner.ContextMenu";
         public const string ContentBrowserContextMenu = "ContentBrowser.ContextMenu";
+
+        /// <summary>詳細パネル「+ コンポーネントを追加」のメニュー木(AddComponentMenu のパスで階層化。文脈 Source = DetailPanelViewModel)。</summary>
+        public const string DetailPanelAddComponentMenu = "DetailPanel.AddComponent";
+
+        /// <summary>MainMenu ▸ Entity ▸ Create with Component のメニュー木(同じ階層)。</summary>
+        public const string EntityCreateWithComponentMenu = "MainMenu/Entity/Create";
     }
 
     /// <summary>

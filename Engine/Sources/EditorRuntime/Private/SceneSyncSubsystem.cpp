@@ -6,6 +6,7 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnEditorRuntime/EditorCameraSpeed.h>               // camera.speed の変化検出(エディタへ通知)
 #include <ZnEditorRuntime/EditorEngine.h>
 #include <ZnEditorRuntime/EditorLinkMessages.h>              // 型付き IPC ペイロード宣言(単一真実)
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
@@ -590,6 +591,17 @@ namespace zen
 			state.mode = mode;
 			state.space = space;
 			_link->Send(state);
+		}
+
+		// カメラ速度段階(RMB+ホイール・コンソール camera.speed)。エディタ発の変更も CVar 経由で入り、
+		// ここで検出して送り返すが、エディタ側は同値なら無視する(エコーは 1 往復で止まる)。
+		const uint8_t cameraSpeed{ GetCameraSpeedLevel() };
+		if (cameraSpeed != _lastCameraSpeed)
+		{
+			_lastCameraSpeed = cameraSpeed;
+			CameraSpeedChangedMsg changed{};
+			changed.level = cameraSpeed;
+			_link->Send(changed);
 		}
 	}
 

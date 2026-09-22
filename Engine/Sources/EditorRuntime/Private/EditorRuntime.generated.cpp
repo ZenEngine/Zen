@@ -235,6 +235,10 @@ static_assert(alignof(::zen::GizmoStateChangedMsg) == 1, "product layout drift: 
 static_assert(offsetof(::zen::GizmoStateChangedMsg, mode) == 0, "product layout drift: GizmoStateChangedMsg.mode");
 static_assert(offsetof(::zen::GizmoStateChangedMsg, space) == 1, "product layout drift: GizmoStateChangedMsg.space");
 
+static_assert(sizeof(::zen::CameraSpeedChangedMsg) == 1, "product layout drift: CameraSpeedChangedMsg");
+static_assert(alignof(::zen::CameraSpeedChangedMsg) == 1, "product layout drift: CameraSpeedChangedMsg");
+static_assert(offsetof(::zen::CameraSpeedChangedMsg, level) == 0, "product layout drift: CameraSpeedChangedMsg.level");
+
 static_assert(sizeof(::zen::ConsoleCommandResultMsg) == 24, "product layout drift: ConsoleCommandResultMsg");
 static_assert(alignof(::zen::ConsoleCommandResultMsg) == 8, "product layout drift: ConsoleCommandResultMsg");
 static_assert(offsetof(::zen::ConsoleCommandResultMsg, requestId) == 0, "product layout drift: ConsoleCommandResultMsg.requestId");

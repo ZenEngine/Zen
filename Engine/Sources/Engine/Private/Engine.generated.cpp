@@ -26,6 +26,7 @@
 #include <ZnEngine/Components/PlacedInstancesComponent.h>
 #include <ZnEngine/Components/PlayerInputComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEngine/Components/PostProcessVolume.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Components/RigidBodyComponent.h>
 #include <ZnEngine/Components/ScriptComponent.h>
@@ -216,6 +217,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(AnimationComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Animation/Animation")
 	ZEN_REFLECT_FIELD(_clip)
 	ZEN_REFLECT_FIELD_SETTER(_clip, SetClip)
 	ZEN_REFLECT_FIELD(_rate)
@@ -230,6 +232,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(BiomeComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Landscape/Biome")
 	ZEN_REFLECT_FIELD(_biome)
 	ZEN_REFLECT_FIELD_SETTER(_biome, SetBiome)
 	ZEN_REFLECT_FIELD(_generationRadius)
@@ -253,6 +256,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(BoxColliderComponent)
 	ZEN_REFLECT_SUPER(ColliderComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Physics/Box Collider")
 	ZEN_REFLECT_FIELD(_halfExtents)
 	ZEN_REFLECT_FIELD_SETTER(_halfExtents, SetHalfExtents)
 ZEN_END_REFLECT(BoxColliderComponent)
@@ -263,8 +267,11 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(CameraComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Camera")
 	ZEN_REFLECT_FIELD_FLAGS(_fieldOfView, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_fieldOfView, SetFieldOfView)
+	ZEN_REFLECT_FIELD_FLAGS(_postProcessWeight, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_postProcessWeight, SetPostProcessWeight)
 ZEN_END_REFLECT(CameraComponent)
 }
 
@@ -272,6 +279,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(CapsuleColliderComponent)
 	ZEN_REFLECT_SUPER(ColliderComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Physics/Capsule Collider")
 	ZEN_REFLECT_FIELD(_radius)
 	ZEN_REFLECT_FIELD_SETTER(_radius, SetRadius)
 	ZEN_REFLECT_FIELD(_halfHeight)
@@ -285,6 +293,7 @@ ZEN_BEGIN_REFLECT_CLASS(CharacterControllerComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Physics/Character Controller")
 	ZEN_REFLECT_FIELD(_radius)
 	ZEN_REFLECT_FIELD(_halfHeight)
 	ZEN_REFLECT_FIELD(_maxSlopeDegrees)
@@ -307,6 +316,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(DecalComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Decal")
 	ZEN_REFLECT_FIELD(_albedo)
 	ZEN_REFLECT_FIELD_SETTER(_albedo, SetAlbedo)
 	ZEN_REFLECT_FIELD(_normal)
@@ -334,6 +344,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(DirectionalLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Light/Directional Light")
 	ZEN_REFLECT_FIELD_FLAGS(_angularRadiusDegrees, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_angularRadiusDegrees, SetAngularRadiusDegrees)
 ZEN_END_REFLECT(DirectionalLightComponent)
@@ -344,6 +355,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(FogVolumeComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Environment/Fog Volume")
 	ZEN_REFLECT_FIELD(_density)
 	ZEN_REFLECT_FIELD_SETTER(_density, SetDensity)
 	ZEN_REFLECT_FIELD(_albedoR)
@@ -358,6 +370,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(FoliagePaintedComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Landscape/Foliage Painted")
 	ZEN_REFLECT_FIELD(_mesh)
 	ZEN_REFLECT_FIELD_SETTER(_mesh, SetMesh)
 	ZEN_REFLECT_FIELD(_instanceData)
@@ -381,6 +394,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(FoliageScatterComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Landscape/Foliage Scatter")
 	ZEN_REFLECT_FIELD(_mesh)
 	ZEN_REFLECT_FIELD_SETTER(_mesh, SetMesh)
 	ZEN_REFLECT_FIELD(_radius)
@@ -448,6 +462,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(MeshColliderComponent)
 	ZEN_REFLECT_SUPER(ColliderComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Physics/Mesh Collider")
 	ZEN_REFLECT_FIELD(_shapeSource)
 	ZEN_REFLECT_FIELD_SETTER(_shapeSource, SetShapeSource)
 	ZEN_REFLECT_FIELD(_mode)
@@ -469,6 +484,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(OceanComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Environment/Ocean")
 	ZEN_REFLECT_FIELD(_windSpeed)
 	ZEN_REFLECT_FIELD_SETTER(_windSpeed, SetWindSpeed)
 	ZEN_REFLECT_FIELD(_windDirectionDegrees)
@@ -513,6 +529,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(PlacedInstancesComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Landscape/Placed Instances")
 	ZEN_REFLECT_FIELD(_placed)
 	ZEN_REFLECT_FIELD_SETTER(_placed, SetPlaced)
 	ZEN_REFLECT_FIELD(_qualityTier)
@@ -535,6 +552,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(PlayerInputComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Gameplay/Player Input")
 	ZEN_REFLECT_FIELD(_playerIndex)
 	ZEN_REFLECT_FIELD_SETTER(_playerIndex, SetPlayerIndex)
 	ZEN_REFLECT_FIELD(_contexts)
@@ -545,11 +563,41 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(PointLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Light/Point Light")
 	ZEN_REFLECT_FIELD_FLAGS(_attenuationRadius, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_attenuationRadius, SetAttenuationRadius)
 	ZEN_REFLECT_FIELD_FLAGS(_sourceRadius, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_sourceRadius, SetSourceRadius)
 ZEN_END_REFLECT(PointLightComponent)
+}
+
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::VolumeShapeKind, VolumeShapeKind)
+	ZEN_REFLECT_ENUM_VALUE(Sphere)
+	ZEN_REFLECT_ENUM_VALUE(Box)
+ZEN_END_REFLECT_ENUM(::zen::VolumeShapeKind)
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(PostProcessVolume)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Post Process/Post Process Volume")
+	ZEN_REFLECT_FIELD(_global)
+	ZEN_REFLECT_FIELD_SETTER(_global, SetGlobal)
+	ZEN_REFLECT_FIELD(_shape)
+	ZEN_REFLECT_FIELD_SETTER(_shape, SetShape)
+	ZEN_REFLECT_FIELD(_radius)
+	ZEN_REFLECT_FIELD_SETTER(_radius, SetRadius)
+	ZEN_REFLECT_FIELD(_halfExtents)
+	ZEN_REFLECT_FIELD_SETTER(_halfExtents, SetHalfExtents)
+	ZEN_REFLECT_FIELD(_blendDistance)
+	ZEN_REFLECT_FIELD_SETTER(_blendDistance, SetBlendDistance)
+	ZEN_REFLECT_FIELD_FLAGS(_weight, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_weight, SetWeight)
+	ZEN_REFLECT_FIELD(_priority)
+	ZEN_REFLECT_FIELD_SETTER(_priority, SetPriority)
+ZEN_END_REFLECT(PostProcessVolume)
 }
 
 ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::ReflectionProbeShape, ReflectionProbeShape)
@@ -562,6 +610,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(ReflectionProbeComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Reflection Probe")
 	ZEN_REFLECT_FIELD(_shape)
 	ZEN_REFLECT_FIELD_SETTER(_shape, SetShape)
 	ZEN_REFLECT_FIELD(_influenceRadius)
@@ -589,6 +638,7 @@ ZEN_BEGIN_REFLECT_CLASS(RigidBodyComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Physics/Rigid Body")
 	ZEN_REFLECT_FIELD(_motionType)
 	ZEN_REFLECT_FIELD_SETTER(_motionType, SetMotionType)
 	ZEN_REFLECT_FIELD(_massKg)
@@ -601,6 +651,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(ScriptComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Gameplay/Script")
 ZEN_END_REFLECT(ScriptComponent)
 }
 
@@ -608,6 +659,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(SkinnedMeshComponent)
 	ZEN_REFLECT_SUPER(MeshComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Mesh/Skinned Mesh")
 	ZEN_REFLECT_FIELD(_mesh)
 	ZEN_REFLECT_FIELD_SETTER(_mesh, SetMesh)
 ZEN_END_REFLECT(SkinnedMeshComponent)
@@ -617,6 +669,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(SkyAtmosphereComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Environment/Sky Atmosphere")
 	ZEN_REFLECT_FIELD(_bottomRadiusKm)
 	ZEN_REFLECT_FIELD(_topRadiusKm)
 	ZEN_REFLECT_FIELD(_rayleighScattering)
@@ -645,6 +698,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(SphereColliderComponent)
 	ZEN_REFLECT_SUPER(ColliderComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Physics/Sphere Collider")
 	ZEN_REFLECT_FIELD(_radius)
 	ZEN_REFLECT_FIELD_SETTER(_radius, SetRadius)
 ZEN_END_REFLECT(SphereColliderComponent)
@@ -654,6 +708,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(SpotLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Light/Spot Light")
 	ZEN_REFLECT_FIELD_FLAGS(_attenuationRadius, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_attenuationRadius, SetAttenuationRadius)
 	ZEN_REFLECT_FIELD_FLAGS(_sourceRadius, ::zen::ReflectedFieldFlags::Keyable)
@@ -669,6 +724,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(StaticMeshComponent)
 	ZEN_REFLECT_SUPER(MeshComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Mesh/Static Mesh")
 	ZEN_REFLECT_FIELD(_mesh)
 	ZEN_REFLECT_FIELD_SETTER(_mesh, SetMesh)
 ZEN_END_REFLECT(StaticMeshComponent)
@@ -680,6 +736,7 @@ ZEN_BEGIN_REFLECT_CLASS(TerrainComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Landscape/Terrain")
 	ZEN_REFLECT_FIELD(_terrain)
 	ZEN_REFLECT_FIELD_SETTER(_terrain, SetTerrain)
 	ZEN_REFLECT_FIELD(_collisionEnabled)
@@ -693,6 +750,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(VolumetricCloudComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Environment/Volumetric Cloud")
 	ZEN_REFLECT_FIELD(_coverageBias)
 	ZEN_REFLECT_FIELD_SETTER(_coverageBias, SetCoverageBias)
 	ZEN_REFLECT_FIELD(_coverageScale)
@@ -759,6 +817,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(VolumetricFogComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Environment/Volumetric Fog")
 	ZEN_REFLECT_FIELD(_density)
 	ZEN_REFLECT_FIELD_SETTER(_density, SetDensity)
 	ZEN_REFLECT_FIELD(_albedoR)
@@ -790,6 +849,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(TransformComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Transform")
 	ZEN_REFLECT_FIELD_FLAGS(_translation, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_FLAGS(_rotation, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_FLAGS(_scale, ::zen::ReflectedFieldFlags::Keyable)

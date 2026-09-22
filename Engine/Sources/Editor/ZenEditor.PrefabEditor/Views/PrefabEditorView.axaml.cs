@@ -1,4 +1,8 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using ZenEditor.Core.Services;
+using ZenEditor.PrefabEditor.ViewModels;
 
 namespace ZenEditor.PrefabEditor.Views
 {
@@ -9,12 +13,45 @@ namespace ZenEditor.PrefabEditor.Views
     /// 注意: InitializeComponent は**生成版**(x:Name フィールドを代入する)を呼ぶこと。手書きの
     /// AvaloniaXamlLoader.Load 直呼びで置き換えると ViewportHost が null のままになり、
     /// プレビュー埋め込みが無言で外れる(実際に起きた事故)。
+    /// 例外は階層ツリーへのアセットドロップ(コンテンツブラウザの Prefab → ネスト配置)。DragOver/Drop は
+    /// ルーティングイベントなので XAML バインドできず、ここで AddHandler する(ViewportView と同型)。
     /// </summary>
     public partial class PrefabEditorView : UserControl
     {
         public PrefabEditorView()
         {
             InitializeComponent();
+            Hierarchy.AddHandler(DragDrop.DragOverEvent, OnAssetDragOver);
+            Hierarchy.AddHandler(DragDrop.DropEvent, OnAssetDrop);
+        }
+
+        private void OnAssetDragOver(object? sender, DragEventArgs e)
+        {
+            if (!e.Data.Contains(AssetDragPayload.Format))
+            {
+                return;
+            }
+            string? payload = e.Data.Get(AssetDragPayload.Format) as string;
+            bool ok = DataContext is PrefabEditorViewModel vm && vm.CanPlacePrefabs(payload);
+            // 受理時は入ってくる値(=ドラッグ源の許可集合)を保つ。上書きすると許可外=×になる。
+            e.DragEffects = ok ? e.DragEffects : DragDropEffects.None;
+            e.Handled = true;
+        }
+
+        private void OnAssetDrop(object? sender, DragEventArgs e)
+        {
+            if (!e.Data.Contains(AssetDragPayload.Format) || DataContext is not PrefabEditorViewModel vm)
+            {
+                return;
+            }
+            e.Handled = true;
+            string? payload = e.Data.Get(AssetDragPayload.Format) as string;
+            // ドロップ先の行(無ければルート直下)。行の DataContext は PrefabTreeNode。
+            PrefabTreeNode? node = (e.Source as StyledElement)?.DataContext as PrefabTreeNode;
+            if (vm.PlacePrefabs(payload, node?.Entity))
+            {
+                Hierarchy.Focus();
+            }
         }
     }
 }

@@ -30,6 +30,8 @@ namespace zen
 
 		/** 全 slot を登録既定値(T{})で構築し直す。バッファは再利用。登録簿が空でも呼べる(何も持たない Snapshot)。 */
 		void Reset();
+		/** 1 slot だけ登録既定値に戻す(Effect が外れた / active=false になったレイヤ用)。 */
+		void ResetSlot(int32_t slot);
 		/** 構築済みか(Reset 済み)。 */
 		[[nodiscard]] bool IsValid() const noexcept { return _constructed; }
 

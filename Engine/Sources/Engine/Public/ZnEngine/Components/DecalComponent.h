@@ -20,7 +20,7 @@ namespace zen
 	* - 重なりは _sortOrder 昇順で合成(後勝ち。Unity の Decal Projector と同じ意味論)。
 	* 描画側は Renderer の DecalFeature + DecalPass、結線は RenderSceneBinder::SyncDecal。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Rendering/Decal")
 	class ZNENGINE_API DecalComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

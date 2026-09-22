@@ -74,7 +74,7 @@ namespace zen
 		base.tileCountX = tileCountX;
 		base.tileCountY = tileCountY;
 		base.sampleCount = (std::clamp)(settings.sampleCount, 4u, 64u) & ~1u;
-		base.shutterScale = (std::clamp)(settings.shutterFraction, 0.0f, 2.0f);
+		base.shutterScale = (std::clamp)(settings.shutterFraction, 0.0f, 2.0f) * (std::clamp)(settings.amount, 0.0f, 1.0f); // amount = 速度の倍率(0 = ブラーなし)
 		// タイル ≥ 最大半径が NeighborMax の前提(半径がタイルを越えると隣の隣の速度を取りこぼす)。
 		base.maxRadius = (std::clamp)(settings.maxRadiusPixels, 1.0f, static_cast<float>(kTileSize));
 		base.cameraNear = view.NearPlane();

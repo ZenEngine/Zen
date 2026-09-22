@@ -98,6 +98,16 @@ namespace ZenEditor.DetailPanel.ViewModels
         private readonly EntityDocument? _document;
         private EntityDocument? Document => _document ?? _scene?.ActiveDocument;
 
+        /// <summary>
+        /// このパネルが編集しているドキュメント(固定ドキュメント、無ければアクティブシーン)。
+        /// パネルへ機能を後付けする側(Prefab の上書き表示等)が「どのドキュメントの話か」を引くための公開点。
+        /// 本体パネルも窓ローカルのパネルも同じ問いに同じ答えを返す = 結線コードを二重に持たない。
+        /// </summary>
+        public EntityDocument? EditingDocument => Document;
+
+        /// <summary>表示中のエンティティ(単一なら 1 件、複数選択なら全件、エンティティ以外の表示なら空)。</summary>
+        public IReadOnlyList<Entity> TargetEntities => _entity != null ? new[] { _entity } : _entities;
+
         // 現在エンティティを表示中なら非 null(コンポーネント別グループ表示)。それ以外はフラット表示(_targets)。
         private Entity? _entity;
 
@@ -400,6 +410,17 @@ namespace ZenEditor.DetailPanel.ViewModels
         private void NotifyValuesChanged(EntityDocument? document, IReadOnlyList<EntityId> targets)
         {
             List<Exception>? failures = null;
+            if (document != null && targets.Count > 0)
+            {
+                // 値編集は PropertyHandle がスロットへ直接書き、document の変更コマンドを通らない。
+                // 「未保存になった」「この個体の値が編集された」の 2 つは編集の事実そのものなので、
+                // ホストの配線に任せず**パネルが document へ必ず伝える**。ここを外側の Contribution に
+                // 置くと、窓ローカルのパネル(Prefab エディタ等)で結線漏れが起きて上書きが記録されない。
+                try { document.MarkDirty(); }
+                catch (Exception error) { (failures ??= new()).Add(error); }
+                try { document.NotifyValuesEdited(targets); }
+                catch (Exception error) { (failures ??= new()).Add(error); }
+            }
             if (document != null && targets.Count > 0 && EntityValuesChanged is { } entityObservers)
             {
                 foreach (Action<EntityDocument, IReadOnlyList<EntityId>> observer in entityObservers.GetInvocationList())
@@ -508,6 +529,10 @@ namespace ZenEditor.DetailPanel.ViewModels
             // Add/Remove は EntityDocument(このシーンに属するとき)経由でのみ。編集不能なら見出しに削除を出さない。
             bool editable = Document is { } doc && doc.Index.TryGetEntity(entity.Id, out _);
 
+            // 派生エンティティ(Prefab インスタンス)では、テンプレート由来か このインスタンスで足したかを見出しで区別する
+            // (判定は Core の一般概念 DerivedFrom だけ。基盤は Prefab を知らない)。
+            bool entityDerived = entity.DerivedFrom != null;
+
             var rows = new List<DetailRow>();
             int index = 0;
             foreach (ComponentInstance comp in entity.Components)
@@ -523,6 +548,8 @@ namespace ZenEditor.DetailPanel.ViewModels
                     Key = "@comp:" + slot + ":" + comp.Id,
                     Component = comp,
                     IsEditableComponent = editable,
+                    IsDerivedComponent = comp.DerivedFrom != null,
+                    IsAddedComponent = entityDerived && comp.DerivedFrom == null,
                 };
 
                 var target = new IPropertyTarget[] { new DocumentTarget(comp.Values) };
@@ -711,22 +738,29 @@ namespace ZenEditor.DetailPanel.ViewModels
             Document is { } doc && doc.Index.TryGetEntity(entity.Id, out _);
 
         /// <summary>
-        /// Add Component の候補型名(名前順)。既に付いている型は除外する(1 エンティティ 1 型)。
-        /// 絞り込みは表示側の SearchPalette が担うので、ここは全候補を返すだけ。
+        /// Add Component の候補 1 件。TypeName = 追加コマンドに渡す id、MenuPath = AddComponentMenu のパス
+        /// ("Rendering/Light/Point Light"。メニュー木がこの各段をサブメニューにする)。
         /// </summary>
-        public IReadOnlyList<string> AddComponentCandidateNames()
+        public sealed record AddComponentCandidate(string TypeName, string MenuPath);
+
+        /// <summary>
+        /// Add Component の候補(メニューパス順)。DisallowMultiple で付けられない型は除外する。
+        /// 階層化と検索はメニュー木(MenuIds.DetailPanelAddComponentMenu)が担うので、ここは全候補を返すだけ。
+        /// </summary>
+        public IReadOnlyList<AddComponentCandidate> AddComponentCandidates()
         {
             if (_factory == null || _entity is not { } entity)
             {
-                return Array.Empty<string>();
+                return Array.Empty<AddComponentCandidate>();
             }
-            var result = new List<string>();
+            var result = new List<AddComponentCandidate>();
             foreach (string name in _factory.ComponentTypeNames())
             {
-                if (EntityComponentAdder.CanAdd(entity, _factory, name)) // 同型は複数可。DisallowMultiple の衝突だけ隠す
+                if (!EntityComponentAdder.CanAdd(entity, _factory, name)) // 同型は複数可。DisallowMultiple の衝突だけ隠す
                 {
-                    result.Add(name);
+                    continue;
                 }
+                result.Add(new AddComponentCandidate(name, _factory.ComponentMenuPath(name)));
             }
             return result;
         }

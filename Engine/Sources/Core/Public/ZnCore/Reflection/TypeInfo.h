@@ -133,6 +133,11 @@ namespace zen
 		Transient = 1 << 0,
 		/** シーケンサー(カットシーン)でキーを打てる = 時間で変化させる想定の値。エディタのトラック候補に出す。 */
 		Keyable = 1 << 1,
+		/**
+		* この bool は自分の行を持たず、これを EditCondition に指す値の行の左にチェックボックスとして埋め込まれる
+		* (UE の InlineEditConditionToggle)。bool 以外には付けられない(ZenHeaderTool が検査)。
+		*/
+		InlineEditConditionToggle = 1 << 2,
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(ReflectedFieldFlags)
 
@@ -211,6 +216,12 @@ namespace zen
 		const char8_t* const* aliases{ nullptr };
 		uint32_t aliasCount{ 0 };
 
+		/**
+		* 編集条件(ZNPROPERTY(EditCondition = 同じ型の bool フィールド名))。エディタがその bool でこのフィールドの編集可否を
+		* 切り替える。nullptr = 条件なし。ランタイムは参照しない(SchemaDump が schema.json へ流すだけ)。
+		*/
+		const char8_t* editCondition{ nullptr };
+
 		/** フィールド自身の型。kind == Vector のときは element が要素型を記述する。 */
 		ReflectedTypeDesc type{};
 
@@ -246,6 +257,11 @@ namespace zen
 		[[nodiscard]] bool IsKeyable() const noexcept
 		{
 			return EnumContainsFlags(flags, ReflectedFieldFlags::Keyable);
+		}
+
+		[[nodiscard]] bool IsInlineEditConditionToggle() const noexcept
+		{
+			return EnumContainsFlags(flags, ReflectedFieldFlags::InlineEditConditionToggle);
 		}
 	};
 
@@ -415,6 +431,15 @@ namespace zen
 			}
 		}
 
+		/** 直前に AddField したフィールドへ編集条件(同じ型の bool フィールド名)を付ける(生成コード専用)。 */
+		void SetLastFieldEditCondition(const char8_t* fieldName) noexcept
+		{
+			if (!_fields.empty())
+			{
+				_fields.back().editCondition = fieldName;
+			}
+		}
+
 		void AddFunction(ReflectedFunction&& function) { _functions.push_back(std::move(function)); }
 		void SetSuper(const TypeInfo* superType) noexcept { _superType = superType; }
 		void SetOps(void (*constructFn)(void*), void (*destructFn)(void*)) noexcept
@@ -426,6 +451,13 @@ namespace zen
 		void AddEnumValue(ReflectedEnumValue value) { _enumValues.push_back(value); }
 		void AddRequiredComponent(uint32_t typeId) { _requiredComponents.push_back(typeId); }
 		void SetDisallowMultiple() { _disallowMultiple = true; }
+		void SetAddComponentMenu(const char8_t* menuPath) noexcept { _addComponentMenu = menuPath; }
+
+		/**
+		* ZNCLASS(AddComponentMenu = "カテゴリ/…/表示名")。エディタの「コンポーネントを追加」に出す型だけが持つ(opt-in)。
+		* nullptr = 出さない(基底・内部用)。ランタイムは参照しない(SchemaDump が schema.json へ流す)。
+		*/
+		[[nodiscard]] const char8_t* GetAddComponentMenu() const noexcept { return _addComponentMenu; }
 
 	private:
 		const char8_t* _name;
@@ -439,6 +471,7 @@ namespace zen
 		std::vector<ReflectedFunction> _functions{};
 		std::vector<uint32_t> _requiredComponents{}; // ZNCLASS(RequireComponent = X)。直接宣言分のみ
 		bool _disallowMultiple{ false };             // ZNCLASS(DisallowMultiple)。直接宣言分のみ
+		const char8_t* _addComponentMenu{ nullptr }; // ZNCLASS(AddComponentMenu = "…")。直接宣言分のみ(継承しない)
 		bool _isEnum{ false };
 		ReflectedKind _underlyingKind{ ReflectedKind::None };
 		std::vector<ReflectedEnumValue> _enumValues{};
@@ -819,6 +852,12 @@ namespace zen
 			_info.SetDisallowMultiple();
 		}
 
+		/** ZNCLASS(AddComponentMenu = "…") → ZEN_REFLECT_ADD_COMPONENT_MENU。 */
+		void SetAddComponentMenu(const char8_t* menuPath) noexcept
+		{
+			_info.SetAddComponentMenu(menuPath);
+		}
+
 		template<typename T>
 		void AddField(const char8_t* name, uint32_t offset, T* typeTag, ReflectedFieldFlags flags = ReflectedFieldFlags::None)
 		{
@@ -890,6 +929,12 @@ namespace zen
 			_info.SetLastFieldAliases(aliases, aliasCount);
 		}
 
+		/** 直前に AddField したフィールドの編集条件(ZEN_REFLECT_FIELD_EDIT_CONDITION 用)。 */
+		void SetLastFieldEditCondition(const char8_t* fieldName) noexcept
+		{
+			_info.SetLastFieldEditCondition(fieldName);
+		}
+
 		[[nodiscard]] TypeInfo Build() { return std::move(_info); }
 
 	private:
@@ -905,6 +950,8 @@ namespace zen
 * ビットフィールドは `bool name : 1` だけ ZNPROPERTY を付けられる(ZEN_REFLECT_BITFIELD で登録。offset = 格納バイト、
 * ReflectedTypeDesc::bitMask = バイト内のビット)。
 * 現在の属性: Transient(フィールドのみ)/ Keyable(フィールドのみ。シーケンサーのトラック候補)/
+* InlineEditConditionToggle(bool フィールドのみ。EditCondition に指されたとき値の行へ埋め込むチェックボックスになる)/
+* EditCondition = 同じ型の bool フィールド名(フィールドのみ。エディタの編集可否)/
 * Setter = 関数名・NoSetter(フィールドのみ。setter 規約 `Set`+フィールド名 の明示指定と除外)/
 * RequireComponent = TypeName(ZNCLASS のみ・複数可。
 * コンポーネント追加時に不足していれば自動追加される——基底の宣言は派生へ継承)/
@@ -998,6 +1045,10 @@ namespace zen
 			builder.AddRequiredComponent(ZEN_REFLECT_U8(TypeName));
 
 /** 同じ Entity に 2 個以上付けられない型の宣言(ZNCLASS(DisallowMultiple) から生成される)。 */
+/** ZNCLASS(AddComponentMenu = "カテゴリ/表示名") から生成される。 */
+#define ZEN_REFLECT_ADD_COMPONENT_MENU(MenuPath) \
+			builder.SetAddComponentMenu(MenuPath);
+
 #define ZEN_REFLECT_DISALLOW_MULTIPLE() \
 			builder.SetDisallowMultiple();
 
@@ -1023,6 +1074,10 @@ namespace zen
 * 型が合わなければここでコンパイルエラーになる(ツールの文字列照合の二重の網)。
 */
 #define ZEN_REFLECT_FIELD_SETTER(FieldName, SetterName) 			builder.SetLastFieldSetter([](void* object, const void* value) 			{ 				static_cast<ReflectedType*>(object)->SetterName( 					*static_cast<const decltype(ReflectedType::FieldName)*>(value)); 			});
+
+/** 直前の ZEN_REFLECT_FIELD(_FLAGS) の編集条件(ZNPROPERTY(EditCondition = bool フィールド名) から生成される)。 */
+#define ZEN_REFLECT_FIELD_EDIT_CONDITION(FieldName, ConditionName) \
+			builder.SetLastFieldEditCondition(ConditionName);
 
 /**
 * 直前の ZEN_REFLECT_FIELD(_FLAGS) の読み互換 alias(ZNPROPERTY(Alias = 旧名) から生成される)。

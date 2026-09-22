@@ -14,7 +14,7 @@ namespace zen
 	* 生成 compute は元バッファをそのまま置く = CPU に個体は残らない)。
 	* ブラシ編集 UI は未。Add/Clear で外部(スクリプト/操作)から編集できる。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent)
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Landscape/Foliage Painted")
 	class ZNENGINE_API FoliagePaintedComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

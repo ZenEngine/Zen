@@ -1,4 +1,6 @@
-﻿#include <ZnRenderIntegration/ViewportRenderer.h>
+﻿#include <ZnRenderer/PostProcess/PostProcessResolve.h>
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderIntegration/ViewportRenderer.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/CameraState.h>
 #include <ZnEngine/RenderViewBuilder.h>
@@ -192,15 +194,23 @@ namespace zen
 		// 確定したコピー。パイプラインは view.Settings() を読むだけ。
 		view.SetSettings(input.settings);
 
-		// ポストプロセスの解決(Docs/Design/PostProcessRegistry.md §5-3): 登録既定値 → この view の基底(Override 付き)。
-		// Volume / カメラ層はここに並ぶ(§6)。描画はこの解決結果だけを読む(RenderView が指す。次の同期点まで不変)。
-		if (!viewState.postProcessBase.IsValid())
+		// ポストプロセスの解決(Docs/Design/PostProcessRegistry.md §5〜§6): 登録既定値 → この view の基底(Override 付き)
+		// → Scene の Volume 群(カメラ位置で距離 × Weight × Priority)→ カメラ層(この view の出どころ Entity)→ 開発用 CVar。
+		// 描画はこの解決結果だけを読む(RenderView が指す。次の同期点まで不変)。
 		{
-			viewState.postProcessBase.Reset(); // 基底なし = 既定値と同じ(フラグが全て落ちているので Blend は no-op)
+			PostProcessResolveInputs resolveInputs{};
+			resolveInputs.base = viewState.postProcessBase.IsValid() ? &viewState.postProcessBase : nullptr;
+			resolveInputs.scene = input.scene != nullptr ? &input.scene->GetPostProcessVolumeFeature() : nullptr;
+			resolveInputs.hasPosition = inputCamera != nullptr;
+			if (inputCamera != nullptr)
+			{
+				resolveInputs.position = inputCamera->position;
+				resolveInputs.cameraEntityRaw = inputCamera->sourceEntityRaw;
+			}
+			ResolvePostProcess(resolveInputs, viewState.postProcess);
+			ApplyDevelopmentPostProcessOverrides(viewState.postProcess);
+			view.SetPostProcess(&viewState.postProcess);
 		}
-		viewState.postProcess.Reset();
-		viewState.postProcess.BlendAll(viewState.postProcessBase, 1.0f);
-		view.SetPostProcess(&viewState.postProcess);
 
 		// ゲーム側がこの viewport 宛てに積んだ要求(GPU ピック)を、描く直前に描画側が引き取ってパイプラインへ渡す
 		// (ゲーム側は RenderPipeline を直接呼ばない)。

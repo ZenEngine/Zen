@@ -14,6 +14,7 @@ using ZenEditor.DetailPanel;
 using ZenEditor.UI;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.PrefabEditor.Integration;
+using ZenEditor.Primitives;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
@@ -45,9 +46,14 @@ namespace ZenEditor.PrefabEditor.ViewModels
             IClipboardService? clipboard = null,
             ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
             ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null,
-            Prefab.PrefabInstanceService? instances = null)
+            Prefab.PrefabInstanceService? instances = null,
+            IEnumerable<IEntityDocumentExtension>? extensions = null,
+            Prefab.PrefabLevelExtension? prefabs = null,
+            ILogService? log = null)
         {
             _instances = instances;
+            _prefabs = prefabs;
+            _log = log;
             _asset = asset;
             _entities = entities;
             _assets = assets;
@@ -60,7 +66,10 @@ namespace ZenEditor.PrefabEditor.ViewModels
 
             // 永続 DTO → 実体モデル(+ 保存用スキーマの bind)。レベルと同じ経路。
             LevelPersistence.Hydrate(asset, entities);
-            Document = new EntityDocument(asset, undo);
+            // 拡張(Prefab のネスト配置 = 拡張ブロブから派生個体を実体化)はレベルと同じ組で渡す。渡さないと
+            // Prefab の中に置かれた Prefab はツリーにも出ず、編集も保存も伝播もされない。
+            Document = new EntityDocument(asset, undo, extensions);
+            _instances?.Track(Document); // ネストしている Prefab の更新をこの窓にも届ける
             Document.Changed += _ => RebuildTree();
             Document.DirtyChanged += OnDocumentDirtyChanged; // シェルフの Save 活性/● 表示
             // 配置済みインスタンスへのライブ反映。起点は履歴の Completed = **確定**の単位(単発の Set・ジェスチャの
@@ -140,8 +149,11 @@ namespace ZenEditor.PrefabEditor.ViewModels
         /// <summary>タブクローズ時のクリーンアップ(ランチャが結線)。購読を外してリークを防ぐ。</summary>
         public void Detach()
         {
+            _detailsBinding?.Dispose();
+            _detailsBinding = null;
             _details?.Dispose();
             _details = null;
+            _instances?.Untrack(Document);
             Document.DirtyChanged -= OnDocumentDirtyChanged;
             Undo.Completed -= OnEditCompleted;
             if (EditorUI.Menus is { } menuService)
@@ -151,12 +163,14 @@ namespace ZenEditor.PrefabEditor.ViewModels
         }
 
         private readonly Prefab.PrefabInstanceService? _instances;
+        private readonly Prefab.PrefabLevelExtension? _prefabs; // 窓ローカルの詳細パネルへ上書き表示を掛ける
+        private readonly ILogService? _log; // 配置の拒否理由の可視化(ドロップ経路は無言になりがち)
 
         private void OnEditCompleted(UndoCompletedEventArgs e)
         {
             if (e.AffectsContent)
             {
-                _instances?.NotifyTemplateEdited(_asset, Registry);
+                _instances?.NotifyTemplateEdited(Document, Registry);
             }
         }
 
@@ -185,8 +199,8 @@ namespace ZenEditor.PrefabEditor.ViewModels
         /// <summary>
         /// 選択行の詳細パネル(エンティティ行=そのエンティティ、コンポーネント行=属するエンティティ)。
         /// レベルと同じ**エンティティモード**(コンポーネント別グループ + 上部 Add Component)で表示する。
-        /// 詳細編集は document を通らないので、値変更は <see cref="MarkDirty"/> で未保存マークだけ立てる
-        /// (レベル側の ScenePropertyDirtyContribution と同じ役回り)。
+        /// 詳細編集は document を通らないが、未保存マークと上書きの記録はパネル自身が document へ伝える。
+        /// Prefab の上書き表示(元の値・変更マーク・Revert)は本体パネルと同じ <see cref="PrefabDetailBinding"/> を掛ける。
         /// **遅延構築**: DetailPanelViewModel は内部で Avalonia コントロール(編集子)を組むため、
         /// ヘッドレスの VM 単体テストが選択変更でプラットフォーム初期化に触れないよう、読取時に構築する。
         /// </summary>
@@ -204,11 +218,14 @@ namespace ZenEditor.PrefabEditor.ViewModels
         }
 
         private DetailPanelViewModel? _details;
+        private IDisposable? _detailsBinding;
         private bool _detailsBuilt;
 
         private void RebuildDetails()
         {
             // 旧パネルはレジストリ(OverlayApplied)等を購読しているので、捨てる前に必ず Dispose。
+            _detailsBinding?.Dispose();
+            _detailsBinding = null;
             _details?.Dispose();
             _details = null;
             _detailsBuilt = false;
@@ -240,7 +257,10 @@ namespace ZenEditor.PrefabEditor.ViewModels
                 entity.ActiveComponent = component; // コンポーネント行選択はそのグループを主役に
             }
             details.SetEntity(entity); // レベルと同じ: コンポーネント別グループ + 上部 Add Component
-            details.ValueChanged += MarkDirty;
+            if (_prefabs != null)
+            {
+                _detailsBinding = PrefabDetailBinding.Attach(details, _prefabs);
+            }
             return details;
         }
 
@@ -261,6 +281,84 @@ namespace ZenEditor.PrefabEditor.ViewModels
             Document.ApplyLocalChange(new CreateEntity(entity, parent, index));
             SelectEntity(entity.Id);
         }
+
+        // ===== Prefab の配置(ネスト)。コンテンツブラウザからツリーへのドロップが入口 =====
+
+        private static readonly AssetTypeId PrefabTypeId = AssetTypeId.Of(typeof(Prefab.PrefabAsset));
+
+        /// <summary>ドラッグ中の可否(Prefab 型を 1 つ以上含み、自分自身ではない)。副作用なし。</summary>
+        public bool CanPlacePrefabs(string? payload) =>
+            _prefabs != null
+            && AssetDragPayload.Decode(payload).Any(a => a.TypeId == PrefabTypeId && a.Id != AssetId);
+
+        /// <summary>ドロップ確定。ペイロード中の Prefab を <paramref name="under"/> の下へ順に置く。1 つでも置けたら true。</summary>
+        public bool PlacePrefabs(string? payload, Entity? under)
+        {
+            bool any = false;
+            foreach ((AssetId id, AssetTypeId type) in AssetDragPayload.Decode(payload))
+            {
+                if (type == PrefabTypeId && PlacePrefab(id, under) != null)
+                {
+                    any = true;
+                }
+            }
+            return any;
+        }
+
+        /// <summary>
+        /// Prefab をこの Prefab の中へ配置する(= ネスト)。親は <paramref name="under"/> の**最寄りの永続エンティティ**
+        /// (ネストの中の派生個体に直接ぶら下げる形は配置レコードが表せないので、その所有者側へ寄せる)。
+        /// 無ければルート直下。配置は <see cref="Prefab.PrefabLevelExtension.Instantiate"/>(1 Undo)。
+        /// 自分自身(直接/間接)を含む Prefab は置けない — 直接は事前に、間接は配置後の依存集合で検出して取り消す。
+        /// 戻り値 = 生成したルート(選択もそこへ移す)。置けなければ null(理由は Output Log)。
+        /// </summary>
+        public Entity? PlacePrefab(AssetId prefab, Entity? under)
+        {
+            if (_prefabs == null)
+            {
+                Reject(prefab, "Prefab 拡張が注入されていない(ヘッドレス/未登録)");
+                return null;
+            }
+            if (prefab == AssetId)
+            {
+                Reject(prefab, "自分自身は置けない");
+                return null;
+            }
+            Entity? parent = PersistedAncestorOrSelf(under);
+            EntityId parentId = parent?.Id ?? EntityId.None;
+            int index = parent != null ? parent.Children.Count : Document.Asset.Entities.Count;
+
+            Entity? root = _prefabs.Instantiate(Document, prefab, parentId, index);
+            if (root == null)
+            {
+                Reject(prefab, "読み込めない、または循環している");
+                return null;
+            }
+            if (root.DerivedFrom is Prefab.PrefabLink link
+                && AssetId.IsValid
+                && _prefabs.DependenciesOf(Document, link.InstanceId).Contains(AssetId))
+            {
+                Undo.Undo(); // Instantiate は 1 Undo エントリ = 取り消しで配置前へ戻る
+                Reject(prefab, "この Prefab は(ネストの中で)自分自身を参照している");
+                return null;
+            }
+            SelectEntity(root.Id);
+            return root;
+        }
+
+        private Entity? PersistedAncestorOrSelf(Entity? entity)
+        {
+            Entity? current = entity;
+            while (current != null && current.DerivedFrom != null)
+            {
+                EntityId parent = Document.Index.ParentOf(current.Id);
+                current = parent.IsValid && Document.Index.TryGetEntity(parent, out Entity p) ? p : null;
+            }
+            return current;
+        }
+
+        private void Reject(AssetId prefab, string reason) =>
+            _log?.Log(LogLevel.Warning, $"Prefab の配置を拒否({prefab}): {reason}", category: "Prefab");
 
         // コンポーネント追加は詳細パネル(DetailPanelViewModel のエンティティモード)側が担う
         // — レベルエディタと同じ配置・同じ RequireComponent 解決。
@@ -285,9 +383,6 @@ namespace ZenEditor.PrefabEditor.ViewModels
             }
             Document.ApplyLocalChange(new DeleteEntity(entity.Id));
         }
-
-        /// <summary>詳細パネルでの値編集(document を通らない)を未保存としてマークする。</summary>
-        public void MarkDirty() => Document.MarkDirty();
 
         [RelayCommand]
         public async Task SaveAsync()

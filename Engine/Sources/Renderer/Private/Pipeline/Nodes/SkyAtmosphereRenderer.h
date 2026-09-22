@@ -16,7 +16,7 @@ namespace zen
 	/**
 	* 大気散乱のパス群(LUT 生成 CS ×4 → フルスクリーン合成)。LUT はトランジェント(毎フレーム再生成)。
 	* 合成は premultiplied alpha ブレンド。SkyNode が所有し、ReflectionProbe キャプチャ(EnvironmentNode)も
-	* 同じ実体で 6 面ぶんの空を描く。入出力は graph.Blackboard() の SceneColor/SceneDepth(合成後の SceneColor を Set し直す)。
+	* 同じ実体で 6 面ぶんの空を描く。入出力はパイプラインの成果 SceneColor/SceneDepth(呼び手のノードが Read/Write する)。
 	*/
 	class SkyAtmosphereRenderer final
 	{

@@ -86,6 +86,12 @@ namespace ZenEditor.Core.Services
             {
                 return;
             }
+            // 親と子を両方選んでいたら親だけ(親の Unlink で子は索引から消えるので、子の DeleteEntity は投げる)。
+            entities = doc.TopMost(entities);
+            if (entities.Count == 0)
+            {
+                return;
+            }
             // 「1 操作 = 1 Undo」。1 件ずつ ApplyLocalChange すると選択数ぶんの履歴が積まれ、
             // Ctrl+Z を 1 回押しても最後の 1 件しか戻らない(=削除が取り消せないように見える)。
             var changes = new List<ISceneChange>(entities.Count);

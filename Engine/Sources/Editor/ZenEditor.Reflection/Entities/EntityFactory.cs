@@ -88,12 +88,14 @@ namespace ZenEditor.Reflection.Entities
             CreateComponent("TransformComponent") ?? CreateFirstClass();
 
         /// <summary>
-        /// 追加候補のコンポーネント型を名前順で返す。基本は EntityComponent 派生(基底自身は除く)。
-        /// 派生が 1 つも無いスキーマ(モック等、EntityComponent 階層を持たない)では全クラスにフォールバックして、
-        /// どのスキーマでも Add/Create が使えるようにする。
+        /// 追加候補のコンポーネント型(型名 = id)を返す。**AddComponentMenu を持つ(opt-in)構築可能な EntityComponent 派生**だけ
+        /// (C++ ZNCLASS(AddComponentMenu = "…") / C# [AddComponentMenu("…")]。基底・内部用は付けないのでメニューに出ない)。
+        /// 並びはメニューパス順。AddComponentMenu を 1 つも持たないスキーマ(モック等)では従来どおり全 EntityComponent 派生、
+        /// EntityComponent 階層すら無ければ全クラスにフォールバックして、どのスキーマでも Add/Create が使えるようにする。
         /// </summary>
         public IReadOnlyList<string> ComponentTypeNames()
         {
+            var addable = new List<ZnClass>();
             var components = new List<string>();
             var allClasses = new List<string>();
             foreach (ZnType type in _registry.Types.Values)
@@ -106,12 +108,25 @@ namespace ZenEditor.Reflection.Entities
                 if (cls.Name != "EntityComponent" && IsComponent(cls))
                 {
                     components.Add(cls.Name);
+                    if (cls.IsAddable)
+                    {
+                        addable.Add(cls);
+                    }
                 }
+            }
+            if (addable.Count > 0)
+            {
+                addable.Sort((a, b) => string.CompareOrdinal(a.AddComponentMenu, b.AddComponentMenu));
+                return addable.ConvertAll(c => c.Name);
             }
             List<string> result = components.Count > 0 ? components : allClasses;
             result.Sort(StringComparer.Ordinal);
             return result;
         }
+
+        /// <summary>追加メニューのパス("カテゴリ/…/表示名")。無ければ型名(フォールバック列挙のとき)。</summary>
+        public string ComponentMenuPath(string typeName) =>
+            _registry.FindClass(typeName)?.AddComponentMenu ?? typeName;
 
         private bool IsComponent(ZnClass cls) => DerivesFrom(cls, "EntityComponent");
 

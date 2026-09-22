@@ -50,7 +50,7 @@ namespace zen
 			}
 		}
 
-		// 標準 Recipe への介入: r.XeSS 有効なら Taa を外し、XeSS.Upscaler を Output の直前へ挿す
+		// 標準 Recipe への介入: r.XeSS 有効なら Taa を外し、XeSS.Upscaler を Upscale(フォールバックのリサンプル)の直前へ挿す
 		// (ITemporalJitterProvider の provider は 1 つ = Taa と同居できない)。無効なら標準のまま。
 		void CustomizeRecipe(RenderPipelineRecipe& recipe, const RenderPipelineDesc&)
 		{
@@ -59,7 +59,7 @@ namespace zen
 				return;
 			}
 			recipe.Disable(u8"Taa");
-			recipe.InsertBefore(u8"Output", kXessUpscalerNodeId);
+			recipe.InsertBefore(u8"Upscale", kXessUpscalerNodeId);
 		}
 
 		std::unique_ptr<IRenderPipelineNode> MakeNode(const RenderPipelineBuildContext& context)

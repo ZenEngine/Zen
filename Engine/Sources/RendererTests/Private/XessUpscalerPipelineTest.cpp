@@ -89,14 +89,14 @@ namespace zen::test
 		const RenderPipelineRecipe on{ DefaultRenderPipelineRecipe() };
 		EXPECT_FALSE(on.Contains(StringId{ u8"Taa" }));
 		EXPECT_TRUE(on.Contains(StringId{ kXessUpscalerNodeId }));
-		// XeSS.Upscaler は Output の直前に入る。
+		// XeSS.Upscaler は Upscale(フォールバックのリサンプル)の直前に入る。
 		const std::vector<RenderPipelineNodeRequest>& nodes{ on.Nodes() };
 		size_t xessIndex{ nodes.size() };
 		size_t outputIndex{ nodes.size() };
 		for (size_t i{ 0 }; i < nodes.size(); ++i)
 		{
 			if (nodes[i].instanceId == StringId{ kXessUpscalerNodeId }) { xessIndex = i; }
-			if (nodes[i].instanceId == StringId{ u8"Output" }) { outputIndex = i; }
+			if (nodes[i].instanceId == StringId{ u8"Upscale" }) { outputIndex = i; }
 		}
 		ASSERT_LT(xessIndex, nodes.size());
 		ASSERT_LT(outputIndex, nodes.size());

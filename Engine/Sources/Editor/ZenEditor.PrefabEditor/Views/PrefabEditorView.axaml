@@ -50,7 +50,8 @@
     <!-- 階層: エンティティ + コンポーネント -->
     <TreeView Grid.Row="1" Grid.Column="0" Name="Hierarchy"
               ItemsSource="{Binding Nodes}"
-              SelectedItem="{Binding Selected, Mode=TwoWay}">
+              SelectedItem="{Binding Selected, Mode=TwoWay}"
+              DragDrop.AllowDrop="True">
       <TreeView.Styles>
         <!-- 展開状態は行 VM(PrefabTreeNode.IsExpanded・既定 true=全展開)に束ねる。 -->
         <Style Selector="TreeViewItem">

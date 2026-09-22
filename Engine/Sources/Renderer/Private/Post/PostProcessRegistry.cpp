@@ -1,11 +1,9 @@
 #include <ZnRenderer/PostProcess/PostProcessRegistry.h>
 #include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
-#include <ZnRenderer/PostProcess/AutoExposureParams.h>
 #include <ZnRenderer/PostProcess/BloomParams.h>
 #include <ZnRenderer/PostProcess/DepthOfFieldParams.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
-#include <ZnRenderer/PostProcess/TonemapParams.h>
 #include <ZnCore/Logging/Log.h>
 #include <cstring>
 
@@ -69,9 +67,7 @@ namespace zen
 	void RegisterDefaultPostProcessEffects()
 	{
 		PostProcessRegistry& registry{ PostProcessRegistry::Get() };
-		registry.Register<ExposureParams>();
-		registry.Register<AutoExposureParams>();
-		registry.Register<TonemapParams>();
+		registry.Register<ExposureParams>(); // 露出は 1 グループ(モード・Manual 値・補正・自動の適応 knob)。トーンマッパーは露出を持たない
 		registry.Register<DepthOfFieldParams>();
 		registry.Register<MotionBlurParams>();
 		registry.Register<BloomParams>();
@@ -130,6 +126,15 @@ namespace zen
 			desc.type->ConstructAt(_base + desc.offset);
 		}
 		_constructed = true;
+	}
+
+	void PostProcessSnapshot::ResetSlot(const int32_t slot)
+	{
+		const Span<const PostProcessEffectDesc> effects{ PostProcessRegistry::Get().Effects() };
+		ZEN_CHECK(_constructed && slot >= 0 && static_cast<size_t>(slot) < effects.size());
+		const PostProcessEffectDesc& desc{ effects[static_cast<size_t>(slot)] };
+		desc.type->DestructAt(_base + desc.offset);
+		desc.type->ConstructAt(_base + desc.offset);
 	}
 
 	void PostProcessSnapshot::Destroy() noexcept

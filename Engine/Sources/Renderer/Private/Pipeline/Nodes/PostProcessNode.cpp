@@ -86,19 +86,10 @@ namespace zen
 		{
 			const RenderViewSettings& viewSettings{ view.Settings() };
 			const PostProcessSnapshot& pp{ PostProcessOf(view) };
-			DepthOfFieldParams dof{ pp.Get<DepthOfFieldParams>() };
-			const int32_t dofMode{ GCVarDof.Get() };
-			if (dofMode == 2)
-			{
-				dof.enabled = true;
-				dof.focusDistance = GCVarDofFocusDistance.Get();
-				dof.fStop = GCVarDofFStop.Get();
-				dof.focalLengthMm = GCVarDofFocalLength.Get();
-			}
-			// per-view のショーフラグ AND グローバル CVar。フラグを落とした viewport では
-			// r.DOF 2(強制 On)でも積まない = 「この窓だけ切る」が常に効く。
-			if (viewSettings.IsShown(ShowFlags::DepthOfField)
-				&& dofMode != 0 && dof.IsActive() && _depthOfFieldPass != nullptr)
+			// 値は解決済み(開発用 CVar = r.DOF / r.DOF.Scatter 等も同期点で畳み込み済み = ApplyDevelopmentPostProcessOverrides)。
+			// ここは per-view のショーフラグ AND IsActive() だけ。フラグを落とした viewport では強制 On でも積まない。
+			const DepthOfFieldParams& dof{ pp.Get<DepthOfFieldParams>() };
+			if (viewSettings.IsShown(ShowFlags::DepthOfField) && dof.IsActive() && _depthOfFieldPass != nullptr)
 			{
 				DepthOfFieldInputs inputs{};
 				inputs.sceneColor = sceneColor;
@@ -110,21 +101,10 @@ namespace zen
 					inputs.farHistory = &ctx.state.dofFarHistory;
 					inputs.nearHistory = &ctx.state.dofNearHistory;
 				}
-				if (GCVarDofScatter.Get() == 0)
-				{
-					dof.scatterThreshold = 0.0f;
-				}
 				sceneColor = _depthOfFieldPass->AddPasses(graph, inputs, dof, view, GCVarDofDebugView.Get() != 0);
 					}
-			MotionBlurParams motionBlur{ pp.Get<MotionBlurParams>() };
-			const int32_t mbMode{ GCVarMotionBlur.Get() };
-			if (mbMode == 2)
-			{
-				motionBlur.enabled = true;
-				motionBlur.shutterFraction = GCVarMotionBlurShutter.Get();
-			}
-			if (viewSettings.IsShown(ShowFlags::MotionBlur)
-				&& mbMode != 0 && motionBlur.IsActive() && _motionBlurPass != nullptr)
+			const MotionBlurParams& motionBlur{ pp.Get<MotionBlurParams>() };
+			if (viewSettings.IsShown(ShowFlags::MotionBlur) && motionBlur.IsActive() && _motionBlurPass != nullptr)
 			{
 				if (!velocityProduct.IsValid())
 				{
@@ -139,10 +119,10 @@ namespace zen
 					}
 		}
 
-		// ---- Bloom(r.Bloom): TAA 後(テンポラルに安定した HDR)へ。トーンマップ前=線形色。 ----
+		// ---- Bloom: TAA 後(テンポラルに安定した HDR)へ。トーンマップ前=線形色。r.Bloom 0 は解決側で strength 0 に畳み込み済み。 ----
 		// 自動露出は bloom 合成後を計測する(strength≈4% の一様加算なので実害なし)。
 		const BloomParams& bloom{ PostProcessOf(view).Get<BloomParams>() };
-		if (GCVarBloom.Get() != 0 && view.Settings().IsShown(ShowFlags::Bloom) && bloom.IsActive())
+		if (view.Settings().IsShown(ShowFlags::Bloom) && bloom.IsActive())
 		{
 			sceneColor = _bloomPass->AddPass(graph, sceneColor, view, bloom);
 			}

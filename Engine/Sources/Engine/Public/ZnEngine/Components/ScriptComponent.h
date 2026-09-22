@@ -13,7 +13,7 @@ namespace zen
 	* プロパティの真実は wire の ZTFS v2 blob(managed が適用)であり、本コンポーネントは反映しない。
 	* 型の同一性は完全修飾型名(C++ コンポーネントと同じ規則。リネームは wire 破壊 = 再 cook)。
 	*/
-	ZNCLASS()
+	ZNCLASS(AddComponentMenu = "Gameplay/Script")
 	class ZNENGINE_API ScriptComponent final : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

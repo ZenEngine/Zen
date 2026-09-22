@@ -74,13 +74,17 @@
         <Style Selector="TextBlock.draghandle:pointerover">
             <Setter Property="Foreground" Value="#C8CDD2" />
         </Style>
+        <!-- Prefab 由来のコンポーネント見出し(アウトライナーの派生行と同じ水色)。 -->
+        <Style Selector="TextBlock.derived">
+            <Setter Property="Foreground" Value="#6FB6FF" />
+        </Style>
     </UserControl.Styles>
 
     <DockPanel>
         <!-- Add Component(エンティティ選択時のみ)。詳細パネル上部の幅広ボタン。
-             押すとボタン直下に SearchPalette(検索付き候補・単発実行)を Flyout で出す。
-             候補列挙と追加は VM(AddComponentCandidateNames / AddComponentCommand)、
-             SearchPalette はコード生成コントロールなのでコードビハインドが配線する。 -->
+             押すとボタン直下に階層 MenuFlyout(MenuIds.DetailPanelAddComponentMenu = AddComponentMenu のパスで
+             サブメニュー化。項目数が閾値超なら検索欄付き)を出す。候補と追加は VM(AddComponentCandidates /
+             AddComponentCommand)、メニュー構築は IMenuService なのでコードビハインドが配線する。 -->
         <Border DockPanel.Dock="Top" IsVisible="{Binding CanAddComponents}"
                 BorderThickness="0,0,0,1" BorderBrush="#33000000" Padding="8,6">
             <Button Click="OnAddComponentClick"
@@ -92,7 +96,7 @@
         <!-- Entity ヘッダ: 永続の可視フラグ(保存/cook に乗る。Outliner の目アイコン=一時非表示とは別)。 -->
         <Border DockPanel.Dock="Top" IsVisible="{Binding HasEntityHeader}"
                 BorderThickness="0,0,0,1" BorderBrush="#33000000" Padding="8,2">
-            <CheckBox Content="Visible" IsChecked="{Binding EntityVisible, Mode=TwoWay}"
+            <CheckBox Content="Visible in Game" IsChecked="{Binding EntityVisible, Mode=TwoWay}"
                       ToolTip.Tip="永続の可視フラグ(保存・cook に乗り、ゲームでも消えます)。一時的に隠すには Outliner の目アイコン。" />
         </Border>
 
@@ -141,12 +145,21 @@
                              カテゴリより一段濃く・太字にして境界を強調し、右端に削除(✕)を出す。 -->
                         <Border IsVisible="{Binding IsComponentHeader}" Background="#3A424B"
                                 BorderBrush="#4D555C" BorderThickness="0,0,0,1" Padding="2,5" Margin="0,4,0,0">
-                            <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                                 <ToggleButton Grid.Column="0" Classes="chevron"
                                               IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
+                                <!-- Prefab 由来のコンポーネントはアウトライナーの派生行と同じ水色(Classes.derived)。 -->
                                 <TextBlock Grid.Column="1" Text="{Binding Header}" FontWeight="Bold"
-                                           FontSize="13" Foreground="#EEF1F4" VerticalAlignment="Center" />
-                                <Button Grid.Column="2" Classes="rowbtn" Content="&#x2715;"
+                                           FontSize="13" Foreground="#EEF1F4" VerticalAlignment="Center"
+                                           Classes.derived="{Binding IsDerivedComponent}" />
+                                <!-- Prefab インスタンスに、このインスタンスで足したコンポーネント(Unity の「+」バッジ相当)。 -->
+                                <Border Grid.Column="2" IsVisible="{Binding IsAddedComponent}"
+                                        Background="#2E6B3F" CornerRadius="3" Padding="5,1" Margin="6,0"
+                                        VerticalAlignment="Center"
+                                        ToolTip.Tip="Prefab に含まれない、このインスタンスで追加されたコンポーネント">
+                                    <TextBlock Text="+ Added" FontSize="11" Foreground="#DFF5E3" />
+                                </Border>
+                                <Button Grid.Column="3" Classes="rowbtn" Content="&#x2715;"
                                         IsVisible="{Binding CanRemoveComponent}"
                                         Command="{Binding $parent[ListBox].DataContext.RemoveComponentCommand}"
                                         CommandParameter="{Binding Component}"
@@ -184,13 +197,16 @@
                             <!-- 名前セルも「列幅を要求しない」(FitToColumn)。Border(ClipToBounds)だけだと desired 幅は
                                  中身のまま=シェブロン/つまみ/インデントを持つ行(配列行)だけ列が広がりスプリッタがずれる。 -->
                             <dpv:ColumnFitDecorator Grid.Column="0" FitToColumn="True" Margin="0,0,8,0" VerticalAlignment="Center">
-                                <Grid ColumnDefinitions="Auto,Auto,*" Margin="{Binding IndentMargin}">
+                                <Grid ColumnDefinitions="Auto,Auto,Auto,*" Margin="{Binding IndentMargin}">
                                     <TextBlock Grid.Column="0" Classes="draghandle" Text="&#x2630;"
                                                IsVisible="{Binding IsArrayElement}"
                                                PointerPressed="OnDragHandlePressed" />
                                     <ToggleButton Grid.Column="1" Classes="chevron" IsVisible="{Binding IsExpandable}"
                                                   IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
-                                    <c:HighlightTextBlock Grid.Column="2" Text="{Binding Header}"
+                                    <!-- 埋め込み編集条件(InlineEditConditionToggle): 条件 bool のチェックを名前の左に置く(UE と同じ位置)。 -->
+                                    <ContentControl Grid.Column="2" Content="{Binding ConditionToggle}" VerticalAlignment="Center"
+                                                    IsVisible="{Binding ConditionToggle, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                    <c:HighlightTextBlock Grid.Column="3" Text="{Binding Header}"
                                            SearchText="{Binding $parent[ListBox].DataContext.SearchText}"
                                            TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Header}"
                                            Foreground="#C8CDD2" VerticalAlignment="Center" />
@@ -213,8 +229,11 @@
                                             Click="OnClearClick" ToolTip.Tip="Clear all elements" />
                                     <Button DockPanel.Dock="Right" Classes="arraybtn" Content="+" IsVisible="{Binding CanAdd}"
                                             Click="OnAddClick" ToolTip.Tip="Add element" Margin="1,0,2,0" />
+                                    <!-- 埋め込み編集条件(InlineEditConditionToggle)のチェックは名前列(名前の左)。
+                                         条件が偽なら値の編集子を無効にする(UE と同じ見た目)。 -->
                                     <ContentControl Content="{Binding Editor}" VerticalAlignment="Center"
-                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" />
+                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                                    IsEnabled="{Binding IsConditionMet}" />
                                 </DockPanel>
                             </dpv:ColumnFitDecorator>
                             <!-- Reset は常にこの3列目(固定 22px)。表示/非表示でエディタ位置がずれない。 -->

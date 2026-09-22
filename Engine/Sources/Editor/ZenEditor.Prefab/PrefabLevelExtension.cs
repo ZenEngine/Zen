@@ -126,6 +126,15 @@ namespace ZenEditor.Prefab
         public IReadOnlyList<PrefabInstanceRecord> Instances(EntityDocument document) => State(document).Instances;
 
         /// <summary>
+        /// インスタンスがマージで読んだ Prefab の集合(自身 + ネスト)。Prefab エディタが「自分自身を(間接にでも)
+        /// 含む Prefab を置いていないか」を配置直後に確かめるのに使う。未登録なら空。
+        /// </summary>
+        public IReadOnlySet<AssetId> DependenciesOf(EntityDocument document, ulong instanceId) =>
+            State(document).Dependencies.TryGetValue(instanceId, out HashSet<AssetId>? deps)
+                ? deps
+                : new HashSet<AssetId>();
+
+        /// <summary>
         /// インスタンス id → 参照している Prefab の <see cref="AssetId"/>(未登録なら null)。
         /// アウトライナー等が「インスタンス行から元 Prefab を開く」ときの解決に使う。
         /// </summary>

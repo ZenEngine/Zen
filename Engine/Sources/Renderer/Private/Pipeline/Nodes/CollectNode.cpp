@@ -128,11 +128,11 @@ namespace zen
 		DrawListsProduct::Type drawLists{};
 		MeshletShadowContextProduct::Type meshletShadowProduct{};
 
-		// 能力で引く(Picking/Output は Recipe で外れたり差し替わったりする。null = その機能なし)。
+		// 能力で引く(Picking は Recipe で外れたり差し替わったりする。null = その機能なし)。
 		IPickingServices* const picking{ ctx.pipeline.Capability<IPickingServices>() };
-		IOutputServices* const output{ ctx.pipeline.Capability<IOutputServices>() };
-		const bool hasSelectionOutline{ output != nullptr && output->HasSelectionOutline() };
-		const bool hasEditorIcons{ output != nullptr && output->HasEditorIcons() };
+		// 選択アウトライン(EditorHud)/開発アイコン(SceneOverlay)の有無は Desc が真実(両ノードの生成条件もこれ)。
+		const bool hasSelectionOutline{ ctx.pipeline.Settings().editorOverlays };
+		const bool hasEditorIcons{ ctx.pipeline.Settings().editorOverlays };
 		// 標準ノード同士の内部結合(差し替え対象にしない前提。null 可)。
 		MeshletCullPass* const meshletCullPass{ ctx.pipeline.FindNode<GBufferNode>() != nullptr ? &ctx.pipeline.FindNode<GBufferNode>()->MeshletCull() : nullptr };
 		MeshletShadowPass* const meshletShadowPass{ ctx.pipeline.FindNode<ShadowNode>() != nullptr ? &ctx.pipeline.FindNode<ShadowNode>()->MeshletShadow() : nullptr };
@@ -209,7 +209,7 @@ namespace zen
 		if (wireframeMode)
 		{
 			// ワイヤフレームは専用リスト+選択マスクのみ(GBuffer/シャドウ等は収集しない=コストゼロ)。
-			// 選択アウトラインは置き換え表示にも乗せる(AddReplacementOverlayPasses)。ゲートは通常経路と同一。
+			// 選択アウトラインは置き換え表示にも乗せる(EditorHud は全分岐)。ゲートは通常経路と同一。
 			drawListMask.Set(DrawListTags::Wireframe);
 			if (hasSelectionOutline && scene != nullptr && GCVarSelectionOutline.Get() != 0
 				&& (scene->GetMeshFeature().HasSelection() || scene->GetEditorIconFeature().HasSelection()))
