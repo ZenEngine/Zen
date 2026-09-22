@@ -8,7 +8,7 @@
 #include "../../Sky/VolumetricCloudsPass.h"
 #include "../../Sky/EnvironmentBackgroundPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -23,7 +23,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <cstdint>
 #include <cstring>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 
 namespace zen
 {
@@ -48,7 +48,7 @@ namespace zen
 
 	}
 
-	void SkyNode::BuildGraph(RenderPipelineContext& ctx)
+	void SkyNode::BuildGraph(RenderFrame& ctx)
 	{
 		const bool pathTracerActive{ OptionalProduct<PathTracerStateProduct>(ctx).active };
 		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };

@@ -7,13 +7,13 @@
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -311,7 +311,7 @@ namespace zen::test
 				// AfterOutput = HDR シーンカラーへの書き手がもう居ない位置。
 				builder.Phase(RenderPhase::AfterOutput).Branches(RenderBranchMask::Main).Requires<SceneColorProduct>();
 			}
-			void BuildGraph(RenderPipelineContext& ctx) override
+			void BuildGraph(RenderFrame& ctx) override
 			{
 				// 読み戻しはグラフ内で完結させる(PostProcessPassTest と同じ作法: SRV として読み宣言し、
 				// 実行では CopyTextureToBuffer でリードバックバッファへ落とす)。
@@ -423,7 +423,7 @@ namespace zen::test
 			viewSettings.showGrid = false;
 			view.SetSettings(viewSettings);
 			// 固定露出は view の基底(Override 付き)へ。解決は本来 ViewportRenderer がするが、ここは直接 Render するので手で組む。
-			RenderViewState& viewState{ system.GetOrCreateViewState(1) };
+			ViewportHistory& viewState{ system.GetOrCreateViewState(1) };
 			viewState.postProcessBase.Reset();
 			viewState.postProcessBase.Edit<ExposureParams>([](ExposureParams& e) { e.override_mode = true; e.mode = ExposureMode::Manual; });
 			viewState.postProcess.Reset();

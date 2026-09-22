@@ -44,18 +44,21 @@ namespace ZenEditor.DetailPanel
         private readonly IAssetTypeRegistry? _types;
         private readonly IContentBrowserNavigator? _navigator;
         private readonly IThumbnailService? _thumbnails;
+        private readonly IThumbnailGenerationService? _thumbnailGeneration;
         private readonly ZenEditor.AssetTools.IAssetEditorService? _assetEditors;
         private readonly ILogService? _log;
 
         public AssetReferencePropertyEditor(
             IAssetRegistry? registry, IAssetTypeRegistry? types, IContentBrowserNavigator? navigator,
-            IThumbnailService? thumbnails, ZenEditor.AssetTools.IAssetEditorService? assetEditors,
+            IThumbnailService? thumbnails, IThumbnailGenerationService? thumbnailGeneration,
+            ZenEditor.AssetTools.IAssetEditorService? assetEditors,
             ILogService? log)
         {
             _registry = registry;
             _types = types;
             _navigator = navigator;
             _thumbnails = thumbnails;
+            _thumbnailGeneration = thumbnailGeneration;
             _assetEditors = assetEditors;
             _log = log;
         }
@@ -85,6 +88,9 @@ namespace ZenEditor.DetailPanel
                 Registry = _registry,
                 Types = _types,
                 Thumbnails = _thumbnails,
+                // 参照欄に出た時点で未生成なら焼く(コンテンツブラウザのタイルと同じ自動要求)。
+                // ここを差さないと「ブラウザで一度見たアセットだけ絵が出る」になる。
+                Generation = _thumbnailGeneration,
                 Stretch = Stretch.UniformToFill,
                 ShowDirtyBadge = false,
             };

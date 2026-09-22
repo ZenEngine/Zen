@@ -220,7 +220,7 @@ namespace zen::test
 		(void)console.Execute(u8"r.SSR.Stochastic 0");
 
 		SsrPass ssr{ *_device, *_shaders, *_psoCache };
-		// 履歴は view 状態(RenderViewState)所有の設計 — テストではフレームを跨ぐ実体をここで持つ。
+		// 履歴は view 状態(ViewportHistory)所有の設計 — テストではフレームを跨ぐ実体をここで持つ。
 		HistoryTexture colorHistory{ *_device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute };
 		HistoryTexture ssrHistory{ *_device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute };
 		constexpr uint32_t kRowPitch{ kSize * 8 };

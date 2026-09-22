@@ -1,3 +1,4 @@
+#include "TestPaths.h" // FindSandboxCookedDir(exe 相対)
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include "GBuffer/GBufferPass.h"
 #include "Common/SpdPass.h"
@@ -3197,20 +3198,7 @@ namespace zen::test
 		// エディタ実機の再現(実データ版): cook 済み Sponza 全メッシュ+実フラスタム+LOD 選択有効で
 		// フレームループ(Begin/EndFrame・CPU 待ちなし)を回し、静的入力に対して可視カウントが
 		// 全フレーム同一であることを検証する(揺れ=ちらつきの再現)。
-		const std::filesystem::path candidates[]{
-			L"Samples/Sandbox/Intermediate/Cooked",
-			L"../../../../Samples/Sandbox/Intermediate/Cooked",
-		};
-		std::filesystem::path cookedDir{};
-		std::error_code ec{};
-		for (const std::filesystem::path& candidate : candidates)
-		{
-			if (std::filesystem::exists(candidate, ec))
-			{
-				cookedDir = candidate;
-				break;
-			}
-		}
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() }; // exe 相対(CWD 非依存)
 		if (cookedDir.empty())
 		{
 			GTEST_SKIP() << "Cooked ディレクトリなし";

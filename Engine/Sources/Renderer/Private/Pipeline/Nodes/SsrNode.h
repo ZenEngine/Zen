@@ -21,7 +21,7 @@ namespace zen
 		explicit SsrNode(const RenderPipelineBuildContext& context);
 		~SsrNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 		[[nodiscard]] SsrPass& Pass() noexcept { return *_ssrPass; }
 
 	private:

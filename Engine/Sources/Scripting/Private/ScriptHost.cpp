@@ -15,6 +15,7 @@
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
+#include <ZnEngine/Camera/WorldCameraAttachment.h> // カメラ(CameraDirector)native api
 #include <ZnEngine/Entity/ComponentFieldAccess.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/PrefabInstantiator.h>
@@ -57,7 +58,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 20 }; // v20: コンポーネントを個体(serial)で指す(同じ Entity に同型を複数持てる)+ attach バッチ
+		constexpr int32_t kScriptInteropVersion{ 21 }; // v21: カメラ(CameraDirector の SetTarget/ClearTarget/Cut)
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -157,6 +158,12 @@ namespace zen
 			uint64_t (*findComponent)(uint64_t entityId, uint32_t componentTypeId);       // その型(多相)の最初の 1 個の serial(0=無し)
 			uint32_t (*getComponentTypeId)(uint64_t entityId, uint64_t componentSerial);  // 個体の実型 TypeId(0=もう付いていない)
 			int32_t (*removeComponent)(uint64_t entityId, uint64_t componentSerial);      // 個体を外す(遅延破棄。native もスクリプトのアンカーも)
+			//--- カメラ(v21。Docs/Design/CameraModel.md §12: 本体は薄い Director、Rig/選択器は上位)。
+			//    view = WorldCameraAttachment の View 番号(0=メイン)。C# は「どれを映すか」を指示するだけで、
+			//    ブレンド・不連続・source 消失の扱いは Director の契約。戻り=View が存在したか(未結線=0)。 ---
+			int32_t (*cameraSetTarget)(int32_t view, uint64_t entityId, float blendSeconds, int32_t curve); // curve=CameraBlendCurve
+			int32_t (*cameraClearTarget)(int32_t view, float blendSeconds, int32_t curve);               // 自動選択へ戻す
+			int32_t (*cameraCut)(int32_t view);                                                          // 明示の不連続
 		};
 
 		struct ScriptManagedApi final
@@ -835,6 +842,55 @@ namespace zen
 			return physics != nullptr && physics->RequestCharacterJump(EntityHandle{ entityId }, jumpSpeed) ? 1 : 0;
 		}
 
+		//--- カメラ(native api)。実体は active world の WorldCameraAttachment(View ごとの CameraDirector)---
+
+		[[nodiscard]] CameraDirector* GetCameraDirector(const int32_t view)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			WorldCameraAttachment* const attachment{
+				impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldCameraAttachment>() : nullptr };
+			return attachment != nullptr && view >= 0 ? attachment->Director(static_cast<CameraViewId>(view)) : nullptr;
+		}
+
+		[[nodiscard]] CameraTransitionSpec MakeCameraTransition(const float blendSeconds, const int32_t curve)
+		{
+			const int32_t clamped{ curve < 0 || curve > static_cast<int32_t>(CameraBlendCurve::EaseOut) ? 0 : curve };
+			return CameraTransitionSpec::Blend(blendSeconds, static_cast<CameraBlendCurve>(clamped));
+		}
+
+		int32_t NativeCameraSetTarget(const int32_t view, const uint64_t entityId, const float blendSeconds, const int32_t curve)
+		{
+			CameraDirector* const director{ GetCameraDirector(view) };
+			if (director == nullptr)
+			{
+				return 0;
+			}
+			director->SetTarget(EntityHandle{ entityId }, MakeCameraTransition(blendSeconds, curve));
+			return 1;
+		}
+
+		int32_t NativeCameraClearTarget(const int32_t view, const float blendSeconds, const int32_t curve)
+		{
+			CameraDirector* const director{ GetCameraDirector(view) };
+			if (director == nullptr)
+			{
+				return 0;
+			}
+			director->ClearTarget(MakeCameraTransition(blendSeconds, curve));
+			return 1;
+		}
+
+		int32_t NativeCameraCut(const int32_t view)
+		{
+			CameraDirector* const director{ GetCameraDirector(view) };
+			if (director == nullptr)
+			{
+				return 0;
+			}
+			director->Cut();
+			return 1;
+		}
+
 		int32_t NativeCharacterGetGroundState(uint64_t entityId, int32_t* outState)
 		{
 			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
@@ -1219,6 +1275,9 @@ namespace zen
 		_impl->nativeApi.getEntityVisibility = &NativeGetEntityVisibility;
 		_impl->nativeApi.inputSetContextActive = &NativeInputSetContextActive;
 		_impl->nativeApi.inputSetContextActiveById = &NativeInputSetContextActiveById;
+		_impl->nativeApi.cameraSetTarget = &NativeCameraSetTarget;
+		_impl->nativeApi.cameraClearTarget = &NativeCameraClearTarget;
+		_impl->nativeApi.cameraCut = &NativeCameraCut;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1

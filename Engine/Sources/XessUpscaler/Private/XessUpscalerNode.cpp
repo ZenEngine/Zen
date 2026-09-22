@@ -2,7 +2,7 @@
 #include "XessUpscalerSettings.h"
 
 #include <ZnRenderer/Upscale/UpscalerVelocityPass.h>
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderCore/TemporalJitter.h>
 #include <ZnRenderCore/RenderView.h>
@@ -75,12 +75,14 @@ namespace zen
 
 	void XessUpscalerNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		// Output(BeforeOutput)の直前。ポスト(DOF/MB/Bloom)は内部解像度で済ませてから出力解像度へ再構成する
+		// Upscale(AfterPostProcess+100)の前。ポスト(DOF/MB/Bloom)は内部解像度で済ませてから出力解像度へ再構成する
 		// (各ポストパスは view.Width() = 内部解像度で確保するため。出力解像度ポストは将来課題)。
+		// SceneColor は**内部解像度のまま触らない**。出力解像度の色は UpscaledColor(ハンドル)として渡し、Upscale が
+		// OutputColor(色+深度)へまとめる = 解像度の意味は成果名で表す(RenderFrameContextCleanup.md)。
 		builder.Phase(RenderPhase::AfterPostProcess, 0).Branches(RenderBranchMask::Main)
 			.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<VelocityProduct>()
 			.Optional<PathTracerStateProduct>()
-			.Modifies<SceneColorProduct>().Produces<UpscaledColorProduct>()
+			.Produces<UpscaledColorProduct>()
 			.ProvidesCapability<ITemporalJitterProvider>();
 	}
 
@@ -206,12 +208,12 @@ namespace zen
 #endif
 	}
 
-	void XessUpscalerNode::BuildGraph(RenderPipelineContext& ctx)
+	void XessUpscalerNode::BuildGraph(RenderFrame& ctx)
 	{
 		_executedLastBuild = false;
 		if (GCVarXess.Get() == 0)
 		{
-			return; // Off: 成果は触らない(内部 != 出力なら Output がバイリニアで揃える)
+			return; // Off: 成果は触らない(内部 != 出力なら Upscale がバイリニアで揃える)
 		}
 		if (const PathTracerStateProduct::Type* pathTracer{ ctx.TryRead<PathTracerStateProduct>() }; pathTracer != nullptr && pathTracer->active)
 		{
@@ -248,13 +250,17 @@ namespace zen
 		outDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle output{ graph.CreateTexture(u8"XessUpscaledColor", outDesc) };
 
-		// 履歴リセット: 初回 / view 切替 / 入力解像度変化 / フレーム飛び(カメラカットは飛びとして現れる)。
+		// 履歴リセット: 初回 / view 切替 / 入力解像度変化 / フレーム飛び / **履歴世代(epoch)の変化**。
+		// 世代は ViewportContext::InvalidateTemporalHistory(カメラカット・シーン差し替え・ジョブ切替)が進める共通の無効化通知で、
+		// エンジン側の履歴(TAA/SSR/露出)と同じ契約に従う = プラグイン固有の状態でも無効化の口は 1 つ(RenderFrameContextCleanup.md §5-3)。
 		const bool reset{ _lastFrameIndex == ~0ull || view.ViewId() != _lastViewId || view.FrameIndex() != _lastFrameIndex + 1
-			|| inputWidth != _lastInputWidth || inputHeight != _lastInputHeight };
+			|| inputWidth != _lastInputWidth || inputHeight != _lastInputHeight || view.TemporalEpoch() != _lastEpoch };
 		_lastViewId = view.ViewId();
 		_lastFrameIndex = view.FrameIndex();
 		_lastInputWidth = inputWidth;
 		_lastInputHeight = inputHeight;
+		_lastEpoch = view.TemporalEpoch();
+		_resetLastBuild = reset;
 
 		// ジッタ: view の NDC 値(ndc += 2 * px / size)→ 内部解像度ピクセル。XeSS は [2][1] から減算する規約なので y を反転。
 		const float jitterPixelX{ view.JitterX() * static_cast<float>(inputWidth) * 0.5f };
@@ -301,8 +307,7 @@ namespace zen
 				}
 			});
 
-		ctx.Write<SceneColorProduct>(output);
-		ctx.Write<UpscaledColorProduct>(UpscaledColorProduct::Type{ true });
+		ctx.Write<UpscaledColorProduct>(UpscaledColorProduct::Type{ output });
 		_executedLastBuild = true;
 #endif
 	}

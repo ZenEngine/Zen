@@ -29,6 +29,7 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, MeshPreviewMenuContribution>(); // メッシュプレビューのメニューバー
             services.AddSingleton<IModuleContribution, TextureEditorMenuContribution>(); // テクスチャエディタのメニューバー
             services.AddSingleton<IModuleContribution, ThumbnailGenerationContribution>(); // ランタイム描画サムネ生成
+            services.AddSingleton<IModuleContribution, ProfilingContribution>();          // Tools ▸ Open Tracy Profiler
 
             // --- ランタイム⇔エディタ 同期グルー(単一機能に属さない) ---
             services.AddSingleton<IModuleContribution, SceneSyncContribution>();

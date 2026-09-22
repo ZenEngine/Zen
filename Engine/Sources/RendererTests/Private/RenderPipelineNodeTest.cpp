@@ -1,7 +1,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
 #include <ZnRenderer/Pipeline/RenderPipelineCapabilities.h>
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/Pipeline/RenderPipelinePlan.h>
 #include <ZnRenderer/Pipeline/RenderPipelineRecipe.h>
 #include <ZnRenderer/RenderSystem.h>
@@ -12,6 +12,8 @@
 #include <Pipeline/Nodes/GBufferNode.h>
 #include <Pipeline/Nodes/LightingNode.h>
 #include <Pipeline/Nodes/TonemapNode.h>
+#include <Pipeline/Nodes/FxaaNode.h>
+#include <Pipeline/Nodes/UpscaleNode.h>
 #include <Pipeline/Nodes/ExposureNode.h>
 #include <Pipeline/Nodes/EditorHudNode.h>
 #include <Pipeline/Nodes/SceneOverlayNode.h>
@@ -89,7 +91,7 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterSky, 50).Requires<SceneColorProduct>().Modifies<SceneColorProduct>();
 			}
-			void BuildGraph(RenderPipelineContext&) override { ++calls; }
+			void BuildGraph(RenderFrame&) override { ++calls; }
 			int calls{ 0 };
 		};
 		/** FogOfWar と同じ位相キーで SceneColor を差し替える = 順序が曖昧(compile エラー)。 */
@@ -101,7 +103,7 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterSky, 50).Requires<SceneColorProduct>().Modifies<SceneColorProduct>();
 			}
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 		/** 同じ位相キーでも After で順序を明示すれば通る。 */
 		class OrderedModifierNode final : public IRenderPipelineNode
@@ -112,7 +114,7 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterSky, 50).Requires<SceneColorProduct>().Modifies<SceneColorProduct>().After(u8"Test.FogOfWar");
 			}
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 
 		/** 誰も作らない成果を要求する(検証で外れる)。 */
@@ -125,7 +127,7 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterLighting, 5).Requires<OrphanProduct>();
 			}
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 
 		/** 循環: A は B の後、B は A の後。 */
@@ -134,14 +136,14 @@ namespace zen::test
 		public:
 			ZEN_RENDER_PIPELINE_NODE(u8"Test.CycleA")
 			static void Describe(RenderPipelineNodeDeclarationBuilder& builder) { builder.Phase(RenderPhase::AfterOutput).After(u8"Test.CycleB"); }
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 		class CycleB final : public IRenderPipelineNode
 		{
 		public:
 			ZEN_RENDER_PIPELINE_NODE(u8"Test.CycleB")
 			static void Describe(RenderPipelineNodeDeclarationBuilder& builder) { builder.Phase(RenderPhase::AfterOutput).After(u8"Test.CycleA"); }
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 
 		/** Wireframe 分岐で SceneColor を要求する = その分岐には producer が無い(分岐別の検証で外れる)。 */
@@ -153,7 +155,7 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterOutput).Branches(RenderBranchMask::Wireframe).Requires<SceneColorProduct>();
 			}
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 		/** 同じ要求でも Main 分岐だけなら producer(Lighting)がある。 */
 		class MainNeedsSceneColor final : public IRenderPipelineNode
@@ -164,7 +166,7 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterOutput).Branches(RenderBranchMask::Main).Requires<SceneColorProduct>();
 			}
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 		/** BuildGraph で生成される SceneColor を PrepareView で読もうとする = 相の逆行(compile エラー)。 */
 		class ReadsSceneColorInPrepare final : public IRenderPipelineNode
@@ -175,7 +177,7 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterOutput).Branches(RenderBranchMask::Main).Requires<SceneColorProduct>(RenderProductPhase::ViewPrepare);
 			}
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 		/** PrepareView で生成される SunTransmittance なら PrepareView で読める。 */
 		class ReadsSunInPrepare final : public IRenderPipelineNode
@@ -186,7 +188,7 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterOutput).Branches(RenderBranchMask::Main).Requires<SunTransmittanceProduct>(RenderProductPhase::ViewPrepare);
 			}
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 
 		/** SceneColor と同じ名前を別の型で宣言する(型指紋の矛盾で外れる)。 */
@@ -199,10 +201,10 @@ namespace zen::test
 			{
 				builder.Phase(RenderPhase::AfterOutput).Optional<SceneColorImpostor>();
 			}
-			void BuildGraph(RenderPipelineContext&) override {}
+			void BuildGraph(RenderFrame&) override {}
 		};
 
-		/** Tonemap の差し替え例: FinalColor を Produces する別実装(HDR をそのまま LDR 扱いで返す)。 */
+		/** Tonemap の差し替え例: 公開契約 Requires<OutputColor, Exposure> → Produces<FinalColor> の別実装(HDR をそのまま LDR 扱いで返す)。 */
 		class FilmOutputNode final : public IRenderPipelineNode
 		{
 		public:
@@ -211,11 +213,27 @@ namespace zen::test
 			~FilmOutputNode() override { --instances; }
 			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
 			{
-				builder.Phase(RenderPhase::BeforeOutput).Branches(RenderBranchMask::Main)
-					.Requires<SceneColorProduct>().Produces<FinalColorProduct>();
+				builder.Phase(RenderPhase::BeforeOutput, 10).Branches(RenderBranchMask::Main)
+					.Requires<OutputColorProduct>().Requires<ExposureProduct>().Produces<FinalColorProduct>();
 			}
-			void BuildGraph(RenderPipelineContext& ctx) override { ctx.Write<FinalColorProduct>(ctx.Read<SceneColorProduct>()); }
+			void BuildGraph(RenderFrame& ctx) override { ctx.Write<FinalColorProduct>(ctx.Read<OutputColorProduct>().color); }
 			static inline int instances{ 0 };
+		};
+		/** Upscale の差し替え例: 公開契約 Requires<SceneColor, SceneDepth> → Produces<OutputColor>(FSR 等の自前アップスケーラの形)。 */
+		class PassthroughUpscaleNode final : public IRenderPipelineNode
+		{
+		public:
+			ZEN_RENDER_PIPELINE_NODE(u8"Test.PassthroughUpscale")
+			explicit PassthroughUpscaleNode(const RenderPipelineBuildContext&) {}
+			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
+			{
+				builder.Phase(RenderPhase::AfterPostProcess, 100).Branches(RenderBranchMask::Main)
+					.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Produces<OutputColorProduct>();
+			}
+			void BuildGraph(RenderFrame& ctx) override
+			{
+				ctx.Write<OutputColorProduct>(OutputColorProduct::Type{ ctx.Read<SceneColorProduct>(), ctx.Read<SceneDepthProduct>() });
+			}
 		};
 		/** 検証に落ちる差し替え(誰も作らない成果を要求する)。Rebuild の失敗経路を踏むために使う。 */
 		class BareOutputNode final : public IRenderPipelineNode
@@ -229,7 +247,7 @@ namespace zen::test
 				builder.Phase(RenderPhase::BeforeOutput).Branches(RenderBranchMask::Main)
 					.Requires<SceneColorProduct>().Requires<OrphanProduct>().Produces<FinalColorProduct>();
 			}
-			void BuildGraph(RenderPipelineContext& ctx) override { ctx.Write<FinalColorProduct>(ctx.Read<SceneColorProduct>()); }
+			void BuildGraph(RenderFrame& ctx) override { ctx.Write<FinalColorProduct>(ctx.Read<SceneColorProduct>()); }
 			static inline int instances{ 0 };
 		};
 
@@ -269,15 +287,17 @@ namespace zen::test
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
 
 		EXPECT_FALSE(pipeline.HasValidationErrors()) << "標準構成に検証エラー: " << FirstError(pipeline);
-		EXPECT_EQ(pipeline.Nodes().size(), 29u);
-		// 依存順: Collect < GBuffer < Lighting < Sky < VolumetricFog < Exposure < Tonemap < SceneOverlay < EditorHud。
+		EXPECT_EQ(pipeline.Nodes().size(), 30u);
+		// 依存順: Collect < GBuffer < Lighting < Sky < VolumetricFog < Exposure < Upscale < Tonemap < Fxaa < SceneOverlay < EditorHud。
 		const int collect{ IndexOf(pipeline, pipeline.FindNode<CollectNode>()) };
 		const int gbuffer{ IndexOf(pipeline, pipeline.FindNode<GBufferNode>()) };
 		const int lighting{ IndexOf(pipeline, pipeline.FindNode<LightingNode>()) };
 		const int sky{ IndexOf(pipeline, pipeline.FindNode<SkyNode>()) };
 		const int fog{ IndexOf(pipeline, pipeline.FindNode<VolumetricFogNode>()) };
 		const int exposure{ IndexOf(pipeline, pipeline.FindNode<ExposureNode>()) };
+		const int upscale{ IndexOf(pipeline, pipeline.FindNode<UpscaleNode>()) };
 		const int tonemap{ IndexOf(pipeline, pipeline.FindNode<TonemapNode>()) };
+		const int fxaa{ IndexOf(pipeline, pipeline.FindNode<FxaaNode>()) };
 		const int sceneOverlay{ IndexOf(pipeline, pipeline.FindNode<SceneOverlayNode>()) };
 		const int hud{ IndexOf(pipeline, pipeline.FindNode<EditorHudNode>()) };
 		ASSERT_GE(collect, 0);
@@ -286,8 +306,10 @@ namespace zen::test
 		EXPECT_LT(lighting, sky);
 		EXPECT_LT(sky, fog);
 		EXPECT_LT(fog, exposure);
-		EXPECT_LT(exposure, tonemap);
-		EXPECT_LT(tonemap, sceneOverlay);
+		EXPECT_LT(exposure, upscale);
+		EXPECT_LT(upscale, tonemap);
+		EXPECT_LT(tonemap, fxaa);
+		EXPECT_LT(fxaa, sceneOverlay);
 		EXPECT_LT(sceneOverlay, hud);
 		// 分岐: Wireframe 分岐は Collect + Wireframe + EditorHud(全分岐の HUD)。DebugView 分岐は Tonemap / SceneOverlay(深度を読む)
 		// を含まず、Exposure(露出成果)と EditorHud を含む。
@@ -311,6 +333,16 @@ namespace zen::test
 		}
 		// 能力: Picking が IPickingServices を提供する(旧 OutputServices は成果 Exposure / AfterOutput ノードへ分解済み)。
 		EXPECT_EQ(pipeline.Capability<IPickingServices>(), static_cast<IPickingServices*>(pipeline.FindNode<PickingNode>()));
+		// 診断(renderpipeline.dump): 実行順の理由が「最後の書き手→成果」で読める(Tonemap は Upscale の OutputColor と Exposure に依る)。
+		{
+			const std::u8string text{ pipeline.DescribePlan() };
+			const std::string_view view{ reinterpret_cast<const char*>(text.data()), text.size() };
+			// "→"(U+2192)は UTF-8 の 3 バイト。直後の英字が 16 進として食われないよう文字列を分ける。
+			EXPECT_NE(view.find("Upscale\xE2\x86\x92" "OutputColor"), std::string_view::npos) << "Tonemap の前提に Upscale→OutputColor";
+			EXPECT_NE(view.find("Exposure\xE2\x86\x92" "Exposure"), std::string_view::npos);
+			EXPECT_NE(view.find("Wireframe"), std::string_view::npos) << "分岐ごとに列挙される";
+			EXPECT_NE(view.find("OutputColor  "), std::string_view::npos) << "成果の配置が出る";
+		}
 		// 成果の配置: 全成果が固定 slot を持ち、整列を満たす。PrepareView 生成の成果は相が記録される。
 		EXPECT_GT(plan.layout.Slots().size(), 10u);
 		for (const RenderPipelineProductLayout::Slot& slot : plan.layout.Slots())
@@ -318,9 +350,9 @@ namespace zen::test
 			EXPECT_EQ(slot.offset % slot.align, 0u);
 		}
 		ASSERT_NE(plan.layout.Find(StringId{ u8"SceneColor" }), nullptr);
-		EXPECT_EQ(plan.layout.Find(StringId{ u8"SceneColor" })->phase, RenderProductPhase::GraphBuild);
+		EXPECT_EQ(plan.layout.PhaseOf(StringId{ u8"SceneColor" }), RenderProductPhase::GraphBuild);
 		ASSERT_NE(plan.layout.Find(StringId{ u8"SunTransmittance" }), nullptr);
-		EXPECT_EQ(plan.layout.Find(StringId{ u8"SunTransmittance" })->phase, RenderProductPhase::ViewPrepare);
+		EXPECT_EQ(plan.layout.PhaseOf(StringId{ u8"SunTransmittance" }), RenderProductPhase::ViewPrepare);
 		EXPECT_EQ(RenderPipeline::SelectBranch(ViewMode::Wireframe), RenderBranch::Wireframe);
 		EXPECT_EQ(RenderPipeline::SelectBranch(ViewMode::Lit), RenderBranch::Main);
 		// sealed: 具象型で内部結合している標準ノードは差し替えできない。
@@ -404,7 +436,7 @@ namespace zen::test
 			recipe.Add(FogOfWarNode::kNodeId); // 登録簿に無い id = 検証エラー(Fail policy なら落ちるので Lenient)
 			RenderPipeline missing{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
 			EXPECT_EQ(missing.FindNode<FogOfWarNode>(), nullptr);
-			EXPECT_EQ(missing.Nodes().size(), 29u);
+			EXPECT_EQ(missing.Nodes().size(), 30u);
 			EXPECT_TRUE(missing.HasValidationErrors());
 			EXPECT_TRUE(AnyErrorContains(missing.LastCompileErrors(), u8"登録簿"));
 		}
@@ -536,6 +568,19 @@ namespace zen::test
 			EXPECT_GT(IndexOf(pipeline, pipeline.FindNode<SceneOverlayNode>()), IndexOf(pipeline, pipeline.FindNode<FilmOutputNode>()));
 		}
 		{
+			// 公開の差し替え点 Upscale: OutputColor を Produces する別実装なら Tonemap / SceneOverlay はそのまま動く。
+			ScopedRegistration passthrough{ PassthroughUpscaleNode::kNodeId, &Make<PassthroughUpscaleNode>, &PassthroughUpscaleNode::Describe };
+			RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
+			recipe.Replace(u8"Upscale", PassthroughUpscaleNode::kNodeId);
+			RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, RenderPipelineDesc{} };
+			EXPECT_FALSE(pipeline.HasValidationErrors()) << FirstError(pipeline);
+			EXPECT_EQ(pipeline.FindNode<UpscaleNode>(), nullptr);
+			EXPECT_NE(pipeline.FindNode<PassthroughUpscaleNode>(), nullptr);
+			EXPECT_NE(pipeline.FindNode<TonemapNode>(), nullptr);
+			EXPECT_NE(pipeline.FindNode<SceneOverlayNode>(), nullptr);
+			EXPECT_LT(IndexOf(pipeline, pipeline.FindNode<PassthroughUpscaleNode>()), IndexOf(pipeline, pipeline.FindNode<TonemapNode>()));
+		}
+		{
 			// 検証に落ちる差し替え(producer 不在の成果を要求)→ その実装は実体化されない。
 			ScopedRegistration bare{ BareOutputNode::kNodeId, &Make<BareOutputNode>, &BareOutputNode::Describe };
 			RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
@@ -589,7 +634,7 @@ namespace zen::test
 			EXPECT_TRUE(report.SafeToUnload());
 			EXPECT_EQ(pipeline.RegistryGeneration(), RenderPipelineNodeRegistry::Get().Generation());
 			EXPECT_FALSE(pipeline.HasValidationErrors());
-			EXPECT_EQ(pipeline.Nodes().size(), 29u);
+			EXPECT_EQ(pipeline.Nodes().size(), 30u);
 		}
 		{
 			// "Tonemap" を検証に落ちる実装に差し替えて Rebuild → 検証に落ちる → 既存のノード/計画がそのまま残る(復旧不要)。
@@ -636,19 +681,148 @@ namespace zen::test
 		system.DestroyViewportPipeline(7);
 	}
 
+	/**
+	* 公開面の凍結(RenderPipeline.md §2-1-b): 標準ノードを 1 つずつ Disable したとき「通るべきものは通り、壊れるべきものは compile
+	* エラーになる」表。差し替え点(Tonemap / Taa / Upscale / Ssr / Picking / EditorHud)以外の id は内部扱いだが、外したときに
+	* 何が起きるかは契約として固定する(暗黙の依存を成果宣言で表しているかの検査でもある)。
+	*/
+	TEST(RenderPipelineNodes, DisablingEachStandardNodeMatchesTheContractTable)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RenderSystem system{ std::move(fixture.device) };
+		struct Row final
+		{
+			const char8_t* id;
+			bool compiles;        // 外しても検証を通るか
+			const char8_t* error; // 通らない場合、エラー文に含まれるべき語(producer 不在の成果名 等)
+		};
+		// 通る = その成果を Requires するノードが無い / Optional 扱い。通らない = 必須成果の producer が消える。
+		const Row rows[]{
+			{ u8"Wireframe", false, u8"FinalColor" },      // Wireframe 分岐の FinalColor producer が消える(EditorHud が要求)
+			{ u8"Decal", true, nullptr },
+			{ u8"CloudShadow", true, nullptr },
+			{ u8"Ssao", true, nullptr },
+			{ u8"Ssr", true, nullptr },                    // 公開の差し替え点。Optional 消費のみ
+			{ u8"Picking", true, nullptr },                // 公開の差し替え点。能力は任意
+			{ u8"Subsurface", true, nullptr },
+			{ u8"PathTracer", true, nullptr },
+			{ u8"DebugSpheres", true, nullptr },
+			{ u8"Taa", true, nullptr },                    // 公開の差し替え点(XeSS が入れ替える)
+			{ u8"PostProcess", true, nullptr },
+			{ u8"Exposure", false, u8"Exposure" },         // Tonemap / DebugView が Requires
+			{ u8"Upscale", false, u8"OutputColor" },       // 公開の差し替え点。Tonemap / SceneOverlay が Requires = 解像度の契約
+			{ u8"DebugView", false, u8"FinalColor" },      // DebugView 分岐の FinalColor producer が消える(EditorHud が要求)
+			{ u8"Tonemap", false, u8"FinalColor" },        // 公開の差し替え点。Main の FinalColor producer が消える
+			{ u8"Fxaa", true, nullptr },                   // Modifies のみ = 外せる
+			{ u8"SceneOverlay", true, nullptr },
+			{ u8"EditorHud", true, nullptr },              // 公開の差し替え点(ゲーム view の Recipe が外す)
+		};
+		for (const Row& row : rows)
+		{
+			RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
+			recipe.Disable(row.id);
+			RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
+			const char* const id{ reinterpret_cast<const char*>(row.id) };
+			if (row.compiles)
+			{
+				EXPECT_FALSE(pipeline.HasValidationErrors()) << id << " を外すと: " << FirstError(pipeline);
+			}
+			else
+			{
+				EXPECT_TRUE(pipeline.HasValidationErrors()) << id << " を外しても検証が通ってしまう(契約が宣言に無い)";
+				EXPECT_TRUE(AnyErrorContains(pipeline.LastCompileErrors(), row.error)) << id << ": " << FirstError(pipeline);
+			}
+		}
+	}
+
+	TEST(RenderPipelineNodes, RecipeAnchorMissingIsValidationError)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RenderSystem system{ std::move(fixture.device) };
+		ScopedRegistration film{ FilmOutputNode::kNodeId, &Make<FilmOutputNode>, &FilmOutputNode::Describe };
+		{
+			// anchor 不在の InsertBefore/After は黙って先頭/末尾へ落とさず、Recipe に記録 → compile の検証エラー。
+			RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
+			recipe.InsertBefore(u8"Output", FilmOutputNode::kNodeId); // 旧 id(分割で消えた)
+			EXPECT_FALSE(recipe.Contains(StringId{ FilmOutputNode::kNodeId })) << "挿入されない";
+			EXPECT_EQ(recipe.Errors().size(), 1u);
+			RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
+			EXPECT_TRUE(pipeline.HasValidationErrors());
+			EXPECT_TRUE(AnyErrorContains(pipeline.LastCompileErrors(), u8"anchor"));
+			EXPECT_TRUE(AnyErrorContains(pipeline.LastCompileErrors(), u8"Output"));
+		}
+		{
+			RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
+			recipe.Replace(u8"Output", FilmOutputNode::kNodeId); // 旧 id を Replace = 末尾追加ではなくエラー
+			EXPECT_FALSE(recipe.Contains(StringId{ FilmOutputNode::kNodeId }));
+			EXPECT_EQ(recipe.Errors().size(), 1u);
+		}
+		{
+			// 正しい anchor なら従来どおり。
+			RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
+			recipe.InsertAfter(u8"Tonemap", FilmOutputNode::kNodeId).Disable(u8"Tonemap");
+			EXPECT_TRUE(recipe.Errors().empty());
+			RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, RenderPipelineDesc{} };
+			EXPECT_FALSE(pipeline.HasValidationErrors()) << FirstError(pipeline);
+			EXPECT_NE(pipeline.FindNode<FilmOutputNode>(), nullptr);
+		}
+	}
+
+	/**
+	* 状態の寿命(RenderFrameContextCleanup.md §5-3): ビュー単位の履歴(ViewportHistory)はパイプラインと別キー管理で、
+	* Recipe の再構築(Rebuild / 登録簿の世代進行)を跨いで**同じ実体が残る**。捨てるのは DestroyViewState だけ。
+	*/
+	TEST(RenderPipelineNodes, ViewStateSurvivesPipelineRebuild)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RenderSystem system{ std::move(fixture.device) };
+		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(9, Lenient()) };
+		ViewportHistory& state{ system.GetOrCreateViewState(9) };
+		state.autoExposure.epoch = 5;
+		state.autoExposure.resetAdaptation = false;
+
+		// Recipe の再構築(同じ Recipe)でも、登録簿の世代が進んで作り直されても、履歴の実体は不変。
+		EXPECT_TRUE(pipeline.Rebuild());
+		EXPECT_EQ(&system.GetOrCreateViewState(9), &state);
+		{
+			ScopedRegistration film{ FilmOutputNode::kNodeId, &Make<FilmOutputNode>, &FilmOutputNode::Describe };
+			EXPECT_EQ(system.RebuildStalePipelines().rebuilt, 1u);
+		}
+		EXPECT_EQ(&system.GetOrCreateViewState(9), &state);
+		EXPECT_EQ(state.autoExposure.epoch, 5u);
+		EXPECT_FALSE(state.autoExposure.resetAdaptation);
+
+		// 明示破棄だけが捨てる。
+		system.DestroyViewState(9);
+		EXPECT_EQ(system.FindViewState(9), nullptr);
+		system.DestroyViewportPipeline(9);
+	}
+
 	TEST(RenderPipelineProducts, StoreEnforcesDeclarationsTypeFingerprintsAndPhases)
 	{
 		// デバイス不要: 配置 + ストア + 宣言だけ。
 		RenderPipelineProductLayout layout{};
-		EXPECT_TRUE(layout.Add(RenderPipelineProductStore::TypeInfo<SceneColorProduct>()));
-		EXPECT_TRUE(layout.Add(RenderPipelineProductStore::TypeInfo<LightInputsProduct>()));
-		EXPECT_TRUE(layout.Add(RenderPipelineProductStore::TypeInfo<SunTransmittanceProduct>()));
+		EXPECT_TRUE(layout.Add(RenderPipelineBlackboard::TypeInfo<SceneColorProduct>()));
+		EXPECT_TRUE(layout.Add(RenderPipelineBlackboard::TypeInfo<LightInputsProduct>()));
+		EXPECT_TRUE(layout.Add(RenderPipelineBlackboard::TypeInfo<SunTransmittanceProduct>()));
 		EXPECT_TRUE(layout.SetPhase(StringId{ SunTransmittanceProduct::kName }, RenderProductPhase::ViewPrepare));
-		EXPECT_TRUE(layout.Add(RenderPipelineProductStore::TypeInfo<SceneColorProduct>())) << "同じ指紋の再登録は no-op";
-		EXPECT_FALSE(layout.Add(RenderPipelineProductStore::TypeInfo<SceneColorImpostor>())) << "同名の別型は拒否";
+		EXPECT_TRUE(layout.Add(RenderPipelineBlackboard::TypeInfo<SceneColorProduct>())) << "同じ指紋の再登録は no-op";
+		EXPECT_FALSE(layout.Add(RenderPipelineBlackboard::TypeInfo<SceneColorImpostor>())) << "同名の別型は拒否";
 		EXPECT_EQ(layout.Slots().size(), 3u);
 
-		RenderPipelineProductStore store{};
+		RenderPipelineBlackboard store{};
 		store.Bind(layout);
 		RenderPipelineNodeDeclaration producer{};
 		producer.id = StringId{ u8"P" };

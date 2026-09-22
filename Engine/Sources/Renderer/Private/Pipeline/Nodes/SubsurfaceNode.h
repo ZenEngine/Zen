@@ -21,7 +21,7 @@ namespace zen
 		explicit SubsurfaceNode(const RenderPipelineBuildContext& context);
 		~SubsurfaceNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 		[[nodiscard]] SubsurfaceScatteringPass& Pass() noexcept { return *_subsurfacePass; }
 
 	private:

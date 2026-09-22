@@ -20,7 +20,7 @@ namespace zen
 		explicit CloudShadowNode(const RenderPipelineBuildContext& context);
 		~CloudShadowNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

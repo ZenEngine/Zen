@@ -25,8 +25,8 @@ namespace zen
 		/** scene につき 1 回: マテリアル追記 flush・スキニング・地形(view 非依存の feature 更新)。 */
 		void PrepareScene(RenderScenePrepareContext& ctx) override;
 		/** view ごと: 太陽方向の大気透過率(feature の forward 入力=海洋より前に要る)。 */
-		void PrepareView(RenderPipelineContext& ctx) override;
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void PrepareView(RenderFrame& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

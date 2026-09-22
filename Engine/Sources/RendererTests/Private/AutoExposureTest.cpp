@@ -4,7 +4,7 @@
 #include <ZnRenderer/LightUnits.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/RenderSystem.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
@@ -171,7 +171,7 @@ namespace zen::test
 			{
 				_viewState.reset();
 				_pass = std::make_unique<AutoExposurePass>(*_device, *_shaders, *_psoCache);
-				_viewState = std::make_unique<RenderViewState>(*_device);
+				_viewState = std::make_unique<ViewportHistory>(*_device);
 			}
 
 			/** frames 回ぶん自動露出を積んで実行する。 */
@@ -242,7 +242,7 @@ namespace zen::test
 			std::unique_ptr<ShaderLibrary> _shaders{};
 			std::unique_ptr<PsoCache> _psoCache{};
 			std::unique_ptr<AutoExposurePass> _pass{};
-			std::unique_ptr<RenderViewState> _viewState{};
+			std::unique_ptr<ViewportHistory> _viewState{};
 			std::vector<rhi::TextureHandle> _textures{};
 			std::vector<rhi::BufferHandle> _buffers{};
 		};

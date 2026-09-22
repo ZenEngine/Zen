@@ -66,6 +66,85 @@ namespace ZenEditor.App
         /// <summary>composition root が構築した入力ルータを装着する(窓に locator を持たせない)。</summary>
         public void AttachInput(InputManager input) => _input = input;
 
+        // ===== 終了時の未保存確認 =====
+        // 終了の経路は 2 つ(窓の X / File.Exit)あるが、どちらもこの Closing を通す
+        // (File.Exit は Shutdown ではなく Close を呼ぶ)= 確認を 1 か所に置く。
+        private bool _closeConfirmed;
+        private bool _restartAfterClose;
+
+        /// <summary>
+        /// エディタを再起動する(起動時にしか読まれない設定の反映)。未保存の確認は通常の終了と同じ経路を通る。
+        /// 新プロセスの起動は**確認を通って実際に閉じる直前**に行う(先に起動すると、キャンセルされたときに
+        /// 2 枚目のエディタだけが残る)。
+        /// </summary>
+        public void RequestRestart()
+        {
+            _restartAfterClose = true;
+            Close();
+        }
+
+        protected override void OnClosing(WindowClosingEventArgs e)
+        {
+            base.OnClosing(e);
+            if (_closeConfirmed || e.Cancel)
+            {
+                return;
+            }
+            if (DataContext is not ViewModels.MainWindowViewModel vm)
+            {
+                return;
+            }
+            IReadOnlyList<ZenEditor.Core.Assets.UnsavedItem> unsaved = vm.UnsavedChangesSnapshot();
+            if (unsaved.Count == 0)
+            {
+                return;
+            }
+            // ダイアログは非同期。Closing は同期なので、いったん閉じるのを止めて、答えが出てから閉じ直す。
+            e.Cancel = true;
+            _ = ConfirmAndCloseAsync(vm, unsaved);
+        }
+
+        private async System.Threading.Tasks.Task ConfirmAndCloseAsync(
+            ViewModels.MainWindowViewModel vm, IReadOnlyList<ZenEditor.Core.Assets.UnsavedItem> unsaved)
+        {
+            SaveChangesChoice choice = await SaveChangesDialog.ShowAsync(
+                this,
+                "未保存の変更があります",
+                $"保存していない変更が {unsaved.Count} 件あります。保存しますか?",
+                ZenEditor.Core.Assets.UnsavedChanges.Describe(unsaved));
+
+            if (choice == SaveChangesChoice.Cancel)
+            {
+                _restartAfterClose = false; // 再起動要求だった場合も取り下げる
+                return; // 終了しない(X で閉じられた場合もここ = 黙って捨てない)
+            }
+            if (choice == SaveChangesChoice.Save && !await vm.SaveAllAsync())
+            {
+                // 保存しきれなかった(名前を付けて保存をキャンセルした等)。終了もしない
+                // = ユーザーの「保存する」という意思に反して捨てない。
+                _restartAfterClose = false;
+                return;
+            }
+            _closeConfirmed = true;
+            Close();
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            base.OnClosed(e);
+            if (!_restartAfterClose)
+            {
+                return;
+            }
+            _restartAfterClose = false;
+            // 起動できなかったら何もしない(終了は進む)。ここで握りつぶすと「再起動したらエディタが消えた」になるので、
+            // 失敗はログに残す。
+            if (!EditorRestart.StartReplacement())
+            {
+                System.Diagnostics.Debug.WriteLine("[Restart] エディタの再起動に失敗しました(新しいプロセスを起動できません)");
+            }
+        }
+
         /// <summary>メニューの活性表示を更新する(Undo/Redo の可否変化など)。</summary>
         public void RebuildMenu() => Dispatcher.UIThread.Post(BuildMenu);
 

@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/Pipeline/RenderPipelineDesc.h>
 #include <ZnCore/Misc/StringId.h>
+#include <string>
 #include <vector>
 
 namespace zen
@@ -54,11 +55,14 @@ namespace zen
 		RenderPipelineRecipe& Add(RenderPipelineNodeRequest request);
 		/** 外す(instanceId。無ければ no-op)。 */
 		RenderPipelineRecipe& Disable(const char8_t* instanceId);
-		/** 同じ位置で別の型に差し替える(instanceId は newTypeId。oldInstanceId が無ければ末尾へ追加)。 */
+		/**
+		* 同じ位置で別の型に差し替える(instanceId は newTypeId)。oldInstanceId が無ければ**検証エラー**(<see cref="Errors"/>)。
+		* 差し替え先は元ノードの成果契約(例: Tonemap = Requires<OutputColor, Exposure> → Produces<FinalColor>)を満たすこと。
+		*/
 		RenderPipelineRecipe& Replace(const char8_t* oldInstanceId, const char8_t* newTypeId);
-		/** anchor の直後へ挿す(anchor が無ければ末尾)。 */
+		/** anchor の直後へ挿す。anchor が無ければ**検証エラー**(黙って末尾へ落とさない)。 */
 		RenderPipelineRecipe& InsertAfter(const char8_t* anchorInstanceId, const char8_t* typeId);
-		/** anchor の直前へ挿す(anchor が無ければ先頭)。 */
+		/** anchor の直前へ挿す。anchor が無ければ**検証エラー**(黙って先頭へ落とさない)。 */
 		RenderPipelineRecipe& InsertBefore(const char8_t* anchorInstanceId, const char8_t* typeId);
 		/** instanceId の要求へパラメータを設定する(無ければ no-op)。 */
 		RenderPipelineRecipe& SetParam(const char8_t* instanceId, const char8_t* name, float value);
@@ -67,8 +71,18 @@ namespace zen
 		[[nodiscard]] const RenderPipelineNodeRequest* Find(StringId instanceId) const noexcept;
 		[[nodiscard]] const std::vector<RenderPipelineNodeRequest>& Nodes() const noexcept { return _nodes; }
 
+		/**
+		* 構成操作の失敗(anchor 不在の Replace/InsertAfter/InsertBefore)。RenderPipeline::Compile が検証エラーへ合流させる
+		* = Fail 方針では開発時にその場で止まり、LastKnownGood では直前の計画を維持する。
+		* 注: ここでの並びは同じ位相キーのタイブレークにしか効かない。実行順の真実はノードの位相と依存宣言(RenderPipeline.md §1-2)。
+		*/
+		[[nodiscard]] const std::vector<std::u8string>& Errors() const noexcept { return _errors; }
+
 	private:
+		void ReportMissingAnchor(const char8_t* operation, const char8_t* anchorInstanceId, const char8_t* typeId);
+
 		std::vector<RenderPipelineNodeRequest> _nodes{};
+		std::vector<std::u8string> _errors{};
 	};
 
 	/**

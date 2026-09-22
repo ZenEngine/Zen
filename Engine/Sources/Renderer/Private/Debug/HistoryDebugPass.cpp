@@ -35,7 +35,7 @@ namespace zen
 		}
 
 		// 履歴(単一。パイプライン = 1 viewport 専属)。Composite がピクセルで読むので steadyAccess=SrvPixel。
-		HistoryTexture& history{ viewHistory }; // view 状態(RenderViewState)が所有
+		HistoryTexture& history{ viewHistory }; // view 状態(ViewportHistory)が所有
 
 		// B8G8R8A8 は typed UAV 不可のため R8G8B8A8_Unorm を使う。リサイズは Import が検出して作り直す。
 		rhi::TextureDesc desc{};

@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include <ZnCore/Math/Matrix44.h>
-#include <ZnEngine/CameraState.h> // RenderInput が値で持つ
+#include <ZnEngine/CameraState.h> // CapturedView が値で持つ
 #include <ZnEngine/Viewport.h>
 #include <ZnEngine/ViewportId.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -46,7 +46,7 @@ namespace zen
 		* 出力寸法(Viewport)とテンポラル履歴(ViewHistory)は含めない: どちらも描画側が draw item から
 		* 導出/更新する描画側の状態。
 		*/
-		struct RenderInput final
+		struct CapturedView final
 		{
 			bool valid{ false };           // 一度でも Capture されたか
 			bool hasCamera{ false };       // camera 未設定の viewport(寸法だけの view)
@@ -88,6 +88,19 @@ namespace zen
 			_history.valid = false;
 			++_history.epoch;
 		}
+		/**
+		* 視点の不連続の通し番号(IViewportClient::CameraDiscontinuitySerial / CameraFrame::discontinuitySerial)を
+		* 消費する。最後に消費した値と違えば一度だけ InvalidateTemporalHistory する(同じ番号の再通知は無視)。
+		* 出力(viewport)ごとに自分の消費位置を持つ=同じ View を複数の出力が読んでも各自一度ずつ切れる。
+		*/
+		void ConsumeCameraDiscontinuity(const uint32_t serial)
+		{
+			if (serial != _consumedCameraDiscontinuity)
+			{
+				_consumedCameraDiscontinuity = serial;
+				InvalidateTemporalHistory();
+			}
+		}
 		[[nodiscard]] RenderScene* Scene() const { return _scene; }
 
 		/** Engine のフレーム番号(EngineLoop::Tick が毎フレーム描画前に書き込む)。履歴のパリティ/ノイズ index 用。 */
@@ -116,26 +129,26 @@ namespace zen
 		* 今の camera / scene / 設定 / 時刻を描画入力として確定する。フレーム駆動側が**同期点**
 		* (全位相の更新より後・描画発行より前。EngineLoop は SetFrameCount より後)で全 viewport に 1 回呼ぶ。
 		*/
-		void CaptureRenderInput()
+		void CaptureView()
 		{
-			_renderInput.valid = true;
-			_renderInput.hasCamera = _camera != nullptr;
+			_capturedView.valid = true;
+			_capturedView.hasCamera = _camera != nullptr;
 			if (_camera != nullptr)
 			{
-				_renderInput.camera = *_camera;
+				_capturedView.camera = *_camera;
 			}
-			_renderInput.scene = _scene;
-			_renderInput.frameCount = _frameCount;
-			_renderInput.timeSeconds = _timeSeconds;
-			_renderInput.settings = _settings;
+			_capturedView.scene = _scene;
+			_capturedView.frameCount = _frameCount;
+			_capturedView.timeSeconds = _timeSeconds;
+			_capturedView.settings = _settings;
 		}
 
 		/** 今フレームの描画入力が確定済みか(未確定で描くのはフレーム駆動側の Capture 漏れ)。 */
-		[[nodiscard]] bool IsRenderInputCurrent() const noexcept
+		[[nodiscard]] bool IsCapturedViewCurrent() const noexcept
 		{
-			return _renderInput.valid && _renderInput.frameCount == _frameCount;
+			return _capturedView.valid && _capturedView.frameCount == _frameCount;
 		}
-		[[nodiscard]] const RenderInput& GetRenderInput() const noexcept { return _renderInput; }
+		[[nodiscard]] const CapturedView& GetCapturedView() const noexcept { return _capturedView; }
 
 	private:
 		ViewportId _id{};
@@ -146,6 +159,7 @@ namespace zen
 		double _timeSeconds{ 0.0 };
 		ViewHistory _history{};
 		RenderViewSettings _settings{};
-		RenderInput _renderInput{};
+		CapturedView _capturedView{};
+		uint32_t _consumedCameraDiscontinuity{ 0 }; // ConsumeCameraDiscontinuity が最後に受けた番号
 	};
 }

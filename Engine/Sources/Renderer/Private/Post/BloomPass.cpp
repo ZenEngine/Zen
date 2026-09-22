@@ -48,11 +48,17 @@ namespace zen
 	RGTextureHandle BloomPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor, const RenderView& view,
 		const BloomParams& settings)
 	{
+		return AddCompositePass(graph, sceneColor, AddPyramidPasses(graph, sceneColor, view, settings), view, settings);
+	}
+
+	BloomPass::Pyramid BloomPass::AddPyramidPasses(RenderGraph& graph, RGTextureHandle sceneColor, const RenderView& view,
+		const BloomParams& settings)
+	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
 		if (width < 16 || height < 16)
 		{
-			return sceneColor;
+			return {};
 		}
 
 		// ---- ピラミッド段数(半解像度開始、最小 8px まで)。 ----
@@ -72,7 +78,7 @@ namespace zen
 		}
 		if (mipCount == 0)
 		{
-			return sceneColor;
+			return {};
 		}
 
 		// ---- ピラミッドは**単一 mip チェーン ×2**(down / up)。段ごとの独立テクスチャは廃止
@@ -164,6 +170,19 @@ namespace zen
 				mips[i].width, mips[i].height, 0u, settings.radius);
 		}
 
+		return Pyramid{ (mipCount > 1) ? upChain : downChain, true };
+	}
+
+	RGTextureHandle BloomPass::AddCompositePass(RenderGraph& graph, RGTextureHandle sceneColor, const Pyramid& pyramid,
+		const RenderView& view, const BloomParams& settings)
+	{
+		if (!pyramid.valid)
+		{
+			return sceneColor;
+		}
+		const uint32_t width{ view.Width() };
+		const uint32_t height{ view.Height() };
+
 		// ---- 合成: scene と bloom 最上段(半解像度)を低強度で混合した新しいシーンカラーを返す。 ----
 		rhi::TextureDesc compositedDesc{};
 		compositedDesc.width = width;
@@ -171,12 +190,37 @@ namespace zen
 		compositedDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		compositedDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle composited{ graph.CreateTexture(u8"SceneColorBloom", compositedDesc) };
-		const RGTextureSRV bloomTop{ (mipCount > 1)
-			? graph.CreateSRV(upChain, RGTextureSubresourceRange::Mip(0))
-			: graph.CreateSRV(downChain, RGTextureSubresourceRange::Mip(0)) };
-		addComputePass(u8"BloomComposite", _compositePipeline,
-			graph.CreateSRV(sceneColor), bloomTop, graph.CreateUAV(composited),
-			width, height, 0u, settings.strength);
+
+		struct CompositePassData final
+		{
+			RGTextureSRV scene{};
+			RGTextureSRV bloom{};
+			RGTextureUAV target{};
+		};
+		(void)graph.AddComputePass<CompositePassData>(
+			u8"BloomComposite",
+			[&](ComputePassBuilder& builder, CompositePassData& passData)
+			{
+				passData.scene = builder.Read(graph.CreateSRV(sceneColor));
+				passData.bloom = builder.Read(graph.CreateSRV(pyramid.texture, RGTextureSubresourceRange::Mip(0)));
+				passData.target = builder.Write(graph.CreateUAV(composited));
+			},
+			[device = &_device, pipeline = _compositePipeline, width, height, strength = settings.strength](
+				const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
+			{
+				bloomgen::gBloomCB constants{};
+				constants.sourceIndex = registry.GetSrvIndex(passData.scene);
+				constants.sourceBIndex = registry.GetSrvIndex(passData.bloom);
+				constants.targetUavIndex = registry.GetUavIndex(passData.target);
+				constants.karisAverage = 0u;
+				constants.targetInvSize = Vector2f{ 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height) };
+				constants.targetSize[0] = width;
+				constants.targetSize[1] = height;
+				constants.radiusStrength = strength;
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+			});
 		return composited;
 	}
 }

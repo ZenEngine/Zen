@@ -275,5 +275,38 @@ namespace ZenEditor.Tests
 
             Assert.Equal(1, count);
         }
+
+        [Fact]
+        public void MainMenu_TopLevelOrder_FollowsTheConvention_WithHelpLast()
+        {
+            // 慣例: File → Edit → Viewport → Tools → Window → Help。Tools はプラグインが後から
+            // Section("Tools") で足すので、**セクションの分け方**で順番が決まる(セクションは最小 order 順)。
+            // Window/Help を Core と同じセクションに入れると Core の最小 order で Tools の**前**に出てしまう。
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "x", "X");
+
+            menus.Menu(MenuIds.MainMenu).Section("Core")
+                .AddSubMenu("File", "MainMenu/File", "File")
+                .AddSubMenu("Edit", "MainMenu/Edit", "Edit")
+                .AddSubMenu("Viewport", "MainMenu/Viewport", "Viewport");
+            menus.Menu(MenuIds.MainMenu).Section("Window")
+                .AddSubMenu("Window", "MainMenu/Window", "Window", order: 600);
+            menus.Menu(MenuIds.MainMenu).Section("Help")
+                .AddSubMenu("Help", "MainMenu/Help", "Help", order: 900);
+            // プラグイン側(登録順は後。並びは order とセクションだけで決まること)。
+            menus.Menu(MenuIds.MainMenu).Section("Tools")
+                .AddSubMenu("Tools", "MainMenu/Tools", "Tools", order: 500);
+            foreach (string id in new[] { "MainMenu/File", "MainMenu/Edit", "MainMenu/Viewport",
+                "MainMenu/Tools", "MainMenu/Window", "MainMenu/Help" })
+            {
+                menus.Menu(id).Section("S").Add("x");
+            }
+
+            // セクション間には区切りが入る。メニューバー(横並び)では描かない = MainWindow.BuildMenu と同じ扱い。
+            string[] labels = menus.Build(MenuIds.MainMenu, Ctx())
+                .Where(n => !n.IsSeparator).Select(n => n.Label).ToArray();
+
+            Assert.Equal(new[] { "File", "Edit", "Viewport", "Tools", "Window", "Help" }, labels);
+        }
     }
 }

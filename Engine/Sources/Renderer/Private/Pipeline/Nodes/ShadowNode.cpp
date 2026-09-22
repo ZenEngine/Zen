@@ -9,7 +9,7 @@
 #include "../../Shadow/LocalShadowRenderer.h"
 #include "../../Shadow/MeshletShadowPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -48,7 +48,7 @@ namespace zen
 
 	}
 
-	void ShadowNode::BuildGraph(RenderPipelineContext& ctx)
+	void ShadowNode::BuildGraph(RenderFrame& ctx)
 	{
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };

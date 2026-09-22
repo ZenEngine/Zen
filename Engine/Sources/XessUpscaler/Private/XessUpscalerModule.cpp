@@ -149,6 +149,16 @@ namespace zen
 		return static_cast<const XessUpscalerNode*>(node)->ExecutedLastBuild();
 	}
 
+	bool DidXessResetHistoryLastRender(const RenderPipeline& pipeline) noexcept
+	{
+		const IRenderPipelineNode* const node{ pipeline.FindNode(StringId{ kXessUpscalerNodeId }) };
+		if (node == nullptr || node->TypeKey() != HashReflectedName(kXessUpscalerNodeId))
+		{
+			return false;
+		}
+		return static_cast<const XessUpscalerNode*>(node)->ResetHistoryLastBuild();
+	}
+
 	/** モジュール本体: Startup で登録・Shutdown で解除(unload 前に RenderSystem::RebuildStalePipelines を済ませること)。 */
 	class XessUpscalerModule final : public IModule
 	{

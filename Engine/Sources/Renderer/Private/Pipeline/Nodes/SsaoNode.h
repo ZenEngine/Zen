@@ -21,7 +21,7 @@ namespace zen
 		explicit SsaoNode(const RenderPipelineBuildContext& context);
 		~SsaoNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 		[[nodiscard]] SSAOPass& Pass() noexcept { return *_ssaoPass; }
 
 	private:

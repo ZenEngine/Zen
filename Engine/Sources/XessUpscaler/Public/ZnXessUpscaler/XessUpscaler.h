@@ -42,4 +42,9 @@ namespace zen
 
 	/** 診断: このパイプラインの XeSS ノードが直近の Render で xessD3D12Execute を積んだか(ノード不在/スキップは false)。 */
 	[[nodiscard]] ZNXESSUPSCALER_API bool DidXessUpscaleLastRender(const RenderPipeline& pipeline) noexcept;
+	/**
+	* 診断: 直近の Render で XeSS の履歴をリセットしたか(初回 / view 切替 / リサイズ / フレーム飛び / 履歴世代の変化 =
+	* ViewportContext::InvalidateTemporalHistory)。プラグイン固有の状態がエンジン共通の無効化通知に従うことの検証用。
+	*/
+	[[nodiscard]] ZNXESSUPSCALER_API bool DidXessResetHistoryLastRender(const RenderPipeline& pipeline) noexcept;
 }

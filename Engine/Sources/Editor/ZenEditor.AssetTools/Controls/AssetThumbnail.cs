@@ -42,6 +42,14 @@ namespace ZenEditor.AssetTools.Controls
         public static readonly StyledProperty<IThumbnailService?> ThumbnailsProperty =
             AvaloniaProperty.Register<AssetThumbnail, IThumbnailService?>(nameof(Thumbnails));
 
+        /// <summary>
+        /// サムネ未保持のときにランタイム描画での生成を要求する先(null = 要求しない)。
+        /// <b>opt-in</b>: コンテンツブラウザのタイルは自前で要求するのでここは差さない。差した控えは
+        /// 「絵が無い = グリフ」になった時点で 1 回要求する(dedupe はサービス側 = セッション内 1 回)。
+        /// </summary>
+        public static readonly StyledProperty<IThumbnailGenerationService?> GenerationProperty =
+            AvaloniaProperty.Register<AssetThumbnail, IThumbnailGenerationService?>(nameof(Generation));
+
         public static readonly StyledProperty<IAssetRegistry?> RegistryProperty =
             AvaloniaProperty.Register<AssetThumbnail, IAssetRegistry?>(nameof(Registry));
 
@@ -116,6 +124,7 @@ namespace ZenEditor.AssetTools.Controls
         public AssetId AssetId { get => GetValue(AssetIdProperty); set => SetValue(AssetIdProperty, value); }
         public Bitmap? Source { get => GetValue(SourceProperty); set => SetValue(SourceProperty, value); }
         public IThumbnailService? Thumbnails { get => GetValue(ThumbnailsProperty); set => SetValue(ThumbnailsProperty, value); }
+        public IThumbnailGenerationService? Generation { get => GetValue(GenerationProperty); set => SetValue(GenerationProperty, value); }
         public IAssetRegistry? Registry { get => GetValue(RegistryProperty); set => SetValue(RegistryProperty, value); }
         public IAssetTypeRegistry? Types { get => GetValue(TypesProperty); set => SetValue(TypesProperty, value); }
         public IBrush? TypeColor { get => GetValue(TypeColorProperty); set => SetValue(TypeColorProperty, value); }
@@ -153,7 +162,7 @@ namespace ZenEditor.AssetTools.Controls
                 Reload();
                 RecomputeTypeColor();
             }
-            else if (change.Property == ThumbnailsProperty)
+            else if (change.Property == ThumbnailsProperty || change.Property == GenerationProperty)
             {
                 Resubscribe();
                 Reload();
@@ -237,11 +246,19 @@ namespace ZenEditor.AssetTools.Controls
                 // キャッシュ済みは同期表示。詳細パネルは編集ストリーム(ギズモドラッグ等)のたびに全再構築される
                 // ため、非同期経由だと毎 tick グリフ→サムネのフリッカーになる。
                 SetDisplayed(pending.Result);
+                if (pending.Result == null)
+                {
+                    RequestGeneration(id);
+                }
                 return;
             }
             _ = pending.ContinueWith(task =>
             {
-                if (task.Status == TaskStatus.RanToCompletion && task.Result is { } bitmap)
+                if (task.Status != TaskStatus.RanToCompletion)
+                {
+                    return;
+                }
+                if (task.Result is { } bitmap)
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
@@ -250,8 +267,30 @@ namespace ZenEditor.AssetTools.Controls
                             SetDisplayed(bitmap);
                         }
                     });
+                    return;
                 }
+                // 絵が無い = 未生成。ランタイム描画で焼いてもらう(要求は UI スレッド限定)。
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (serial == _loadSerial && AssetId == id && Source == null)
+                    {
+                        RequestGeneration(id);
+                    }
+                });
             });
+        }
+
+        // サムネ未保持 → ランタイム描画へ生成要求(opt-in。成功すれば Invalidated → この控えが取り直す)。
+        // 型はアセット索引から引く(コンテンツブラウザのタイルと同じ判定)。
+        private void RequestGeneration(AssetId id)
+        {
+            if (Generation is not { } generation || Registry is not { } registry
+                || !id.IsValid || !registry.TryGetAsset(id, out AssetRecord record)
+                || !generation.CanGenerate(record.TypeId))
+            {
+                return;
+            }
+            generation.Request(id, record.TypeId);
         }
 
         private void SetDisplayed(Bitmap? bitmap)

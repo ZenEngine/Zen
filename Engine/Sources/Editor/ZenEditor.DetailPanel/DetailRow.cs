@@ -57,6 +57,22 @@ namespace ZenEditor.DetailPanel
         [ObservableProperty]
         public partial bool IsModified { get; set; }
 
+        /// <summary>
+        /// <c>[RequiresRestart]</c> の説明(空 = 付いていない)。**行には出さない** —— 設定画面は行が密なので、
+        /// バッジを足すと名前列が詰まって読みにくくなる。気づかせるのはツールチップで足りる
+        /// (変更したときは設定画面下部のバーが出る)。
+        /// </summary>
+        public string RestartToolTip => Handle?.Desc.GetMeta("RequiresRestart") switch
+        {
+            "Runtime" => "この設定は起動時にしか読まれません。ランタイム(ビューポート)を再起動すると有効になります。",
+            "RuntimeAndEditor" => "この設定は起動時にしか読まれません。エディタごと再起動すると有効になります。",
+            _ => string.Empty,
+        };
+
+        /// <summary>名前列のツールチップ。表示名 +(あれば)再起動の説明。</summary>
+        public string HeaderToolTip =>
+            RestartToolTip.Length == 0 ? Header : Header + Environment.NewLine + Environment.NewLine + RestartToolTip;
+
         // 行アクション(配列ヘッダ=Add/Clear / 配列要素=Remove / プロパティ=Reset)。
         public Action? AddAction { get; set; }
         public Action? ClearAction { get; set; }

@@ -76,7 +76,7 @@ namespace ZenEditor.UITests
 
             var editors = new PropertyEditorRegistry();
             editors.RegisterEditor(new AssetReferencePropertyEditor(registry: null, types: null, navigator: null,
-                thumbnails: null, assetEditors: null, log: null).Create);
+                thumbnails: null, thumbnailGeneration: null, assetEditors: null, log: null).Create);
             var vm = new DetailPanelViewModel(undo: null, registry: reg,
                 selection: new SelectionService(), editors: editors);
             vm.SetEntity(entity);

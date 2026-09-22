@@ -1,7 +1,7 @@
 #include <ZnRenderer/PostProcess/PostProcessRegistry.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h> // Device::FrameCount(PrepareScene のフレーム境界)
@@ -19,8 +19,8 @@ namespace zen
 {
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderPipeline, Info, All);
 
-	RenderPipelineContext::RenderPipelineContext(RenderPipeline& pipeline_, RenderPipelineProductStore& products_,
-		RenderGraph& graph_, const RenderScene* scene_, RenderView& view_, RenderViewState& state_, const RenderBranch branch_,
+	RenderFrame::RenderFrame(RenderPipeline& pipeline_, RenderPipelineBlackboard& products_,
+		RenderGraph& graph_, const RenderScene* scene_, RenderView& view_, ViewportHistory& state_, const RenderBranch branch_,
 		const uint64_t frameIndex_)
 		: pipeline{ pipeline_ }
 		, graph{ graph_ }
@@ -113,6 +113,13 @@ namespace zen
 		Build build{};
 		build.plan = RenderPipelinePlan::Compile(Span<const RenderPipelineNodeCandidate>{ candidates.data(), candidates.size() },
 			Span<const StringId>{ missing.data(), missing.size() });
+		// Recipe の構成操作の失敗(anchor 不在の Replace/InsertAfter/InsertBefore)も検証エラーに合流させる
+		// (黙って別位置へ落とすより、開発時にその場で止まるほうが変更の影響を追える)。
+		for (const std::u8string& error : _recipe.Errors())
+		{
+			ZEN_LOG(LogRenderPipeline, Error, u8"[RenderPipeline] Recipe: {Why}", error.c_str());
+			build.plan->errors.push_back(u8"Recipe: " + error);
+		}
 
 		// ---- 検証を通った候補だけインスタンス化(PSO 等の GPU 資源はここで初めて確保される)。既存実体はそのまま参照 ----
 		std::vector<IRenderPipelineNode*> enabledNodes{};
@@ -330,8 +337,232 @@ namespace zen
 		}
 	}
 
+	namespace
+	{
+		[[nodiscard]] std::u8string U8(const StringId id)
+		{
+			const StringView text{ id.ToString() };
+			return std::u8string{ reinterpret_cast<const char8_t*>(text.data()), text.size() };
+		}
+
+		[[nodiscard]] std::u8string U8(const uint64_t value)
+		{
+			const std::string text{ std::to_string(value) };
+			return std::u8string{ reinterpret_cast<const char8_t*>(text.data()), text.size() };
+		}
+
+		[[nodiscard]] const char8_t* PhaseName(const RenderPhase phase) noexcept
+		{
+			switch (phase)
+			{
+			case RenderPhase::BeforeRendering: return u8"BeforeRendering";
+			case RenderPhase::BeforeGBuffer: return u8"BeforeGBuffer";
+			case RenderPhase::AfterGBuffer: return u8"AfterGBuffer";
+			case RenderPhase::BeforeShadows: return u8"BeforeShadows";
+			case RenderPhase::AfterShadows: return u8"AfterShadows";
+			case RenderPhase::BeforeLighting: return u8"BeforeLighting";
+			case RenderPhase::AfterLighting: return u8"AfterLighting";
+			case RenderPhase::BeforeSky: return u8"BeforeSky";
+			case RenderPhase::AfterSky: return u8"AfterSky";
+			case RenderPhase::BeforeTransparents: return u8"BeforeTransparents";
+			case RenderPhase::AfterTransparents: return u8"AfterTransparents";
+			case RenderPhase::BeforePostProcess: return u8"BeforePostProcess";
+			case RenderPhase::AfterPostProcess: return u8"AfterPostProcess";
+			case RenderPhase::BeforeOutput: return u8"BeforeOutput";
+			case RenderPhase::AfterOutput: return u8"AfterOutput";
+			}
+			return u8"?";
+		}
+
+		[[nodiscard]] std::u8string BranchMaskText(const RenderBranchMask mask)
+		{
+			std::u8string text{};
+			for (uint8_t i{ 0 }; i < kRenderBranchCount; ++i)
+			{
+				const RenderBranch branch{ static_cast<RenderBranch>(i) };
+				if (Includes(mask, branch))
+				{
+					if (!text.empty()) { text += u8"+"; }
+					text += RenderBranchName(branch);
+				}
+			}
+			return text.empty() ? std::u8string{ u8"(none)" } : text;
+		}
+
+		[[nodiscard]] std::u8string ListText(const std::vector<StringId>& ids)
+		{
+			std::u8string text{ u8"[" };
+			for (size_t i{ 0 }; i < ids.size(); ++i)
+			{
+				if (i != 0) { text += u8", "; }
+				text += U8(ids[i]);
+			}
+			text += u8"]";
+			return text;
+		}
+
+		[[nodiscard]] bool Writes(const RenderPipelineNodeDeclaration& declaration, const StringId product) noexcept
+		{
+			for (const std::vector<StringId>* list : { &declaration.produces, &declaration.modifies, &declaration.modifiesIfPresent })
+			{
+				for (const StringId entry : *list)
+				{
+					if (entry == product) { return true; }
+				}
+			}
+			return false;
+		}
+	}
+
+	std::u8string RenderPipeline::DescribePlan(const RenderPipelineExecution* const execution) const
+	{
+		const RenderPipelinePlan& plan{ *_plan };
+		std::u8string out{};
+		out += u8"[RenderPipeline] 計画: 有効ノード " + U8(plan.order.size()) + u8" / 候補 " + U8(plan.entries.size())
+			+ u8"  検証エラー " + U8(plan.errors.size()) + u8"  登録簿世代 " + U8(_registryGeneration)
+			+ u8"  editorOverlays=" + (_settings.editorOverlays ? u8"1" : u8"0") + u8"\n";
+		out += u8"  実行順の真実 = 依存(成果の producer → 消費者、After/Before)。辺が無い並びは (位相, 優先度) → Recipe 順のタイブレーク。\n";
+
+		for (uint8_t b{ 0 }; b < kRenderBranchCount; ++b)
+		{
+			const RenderBranch branch{ static_cast<RenderBranch>(b) };
+			const std::vector<IRenderPipelineNode*>& nodes{ plan.Branch(branch) };
+			out += u8" 分岐 " + std::u8string{ RenderBranchName(branch) } + u8" (" + U8(nodes.size()) + u8" ノード)\n";
+			for (size_t i{ 0 }; i < nodes.size(); ++i)
+			{
+				const RenderPipelinePlan::Entry* const entry{ plan.Find(nodes[i]) };
+				if (entry == nullptr)
+				{
+					continue;
+				}
+				const RenderPipelineNodeDeclaration& d{ entry->declaration };
+				// 理由 = この分岐で自分より前にいる、自分が読む/差し替える成果の最後の書き手(直接の前提)+ After。
+				std::u8string reasons{};
+				for (const std::vector<StringId>* list : { &d.required, &d.optional, &d.modifies, &d.modifiesIfPresent })
+				{
+					for (const StringId product : *list)
+					{
+						const RenderPipelinePlan::Entry* producer{ nullptr };
+						for (size_t j{ 0 }; j < i; ++j)
+						{
+							const RenderPipelinePlan::Entry* const other{ plan.Find(nodes[j]) };
+							if (other != nullptr && Writes(other->declaration, product))
+							{
+								producer = other; // 最後の書き手が勝つ(差し替えの連鎖)
+							}
+						}
+						if (producer != nullptr)
+						{
+							if (!reasons.empty()) { reasons += u8" "; }
+							reasons += U8(producer->declaration.id) + u8"→" + U8(product);
+						}
+					}
+				}
+				for (const StringId after : d.after)
+				{
+					if (!reasons.empty()) { reasons += u8" "; }
+					reasons += u8"After(" + U8(after) + u8")";
+				}
+				if (reasons.empty())
+				{
+					reasons = u8"(依存辺なし = 位相順)";
+				}
+				out += u8"  #" + U8(i) + u8" " + U8(d.id);
+				if (d.id != d.typeId) { out += u8" (" + U8(d.typeId) + u8")"; }
+				out += u8"  " + std::u8string{ PhaseName(d.phase) } + u8"+" + U8(d.priority) + u8"  recipe#" + U8(entry->recipeIndex)
+					+ u8"  分岐=" + BranchMaskText(d.branches) + u8"\n";
+				out += u8"      前提: " + reasons + u8"\n";
+				out += u8"      requires=" + ListText(d.required) + u8" optional=" + ListText(d.optional)
+					+ u8" produces=" + ListText(d.produces) + u8" modifies=" + ListText(d.modifies)
+					+ u8" modifiesIfPresent=" + ListText(d.modifiesIfPresent);
+				if (!d.providesCapabilities.empty()) { out += u8" provides=" + ListText(d.providesCapabilities); }
+				if (!d.requiresCapabilities.empty()) { out += u8" requiresCap=" + ListText(d.requiresCapabilities); }
+				out += u8"\n";
+			}
+		}
+
+		bool anyDisabled{ false };
+		for (const RenderPipelinePlan::Entry& entry : plan.entries)
+		{
+			if (entry.enabled)
+			{
+				continue;
+			}
+			if (!anyDisabled)
+			{
+				out += u8" 検証で外れたノード:\n";
+				anyDisabled = true;
+			}
+			out += u8"  " + U8(entry.declaration.id) + u8": ";
+			const std::u8string prefix{ U8(entry.declaration.id) + u8": " };
+			bool found{ false };
+			for (const std::u8string& error : plan.errors)
+			{
+				if (error.compare(0, prefix.size(), prefix) == 0)
+				{
+					out += error.substr(prefix.size());
+					found = true;
+					break;
+				}
+			}
+			if (!found) { out += u8"(理由の記録なし)"; }
+			out += u8"\n";
+		}
+		for (const std::u8string& error : plan.errors)
+		{
+			if (error.compare(0, 8, u8"Recipe: ") == 0)
+			{
+				out += u8"  " + error + u8"\n";
+			}
+		}
+
+		out += u8" 成果の配置 (" + U8(plan.layout.Slots().size()) + u8" slot, arena " + U8(plan.layout.ArenaSize()) + u8"B):\n";
+		for (const RenderPipelineProductLayout::Slot& slot : plan.layout.Slots())
+		{
+			out += u8"  " + U8(slot.name) + u8"  " + U8(slot.size) + u8"B align" + U8(slot.align)
+				+ (plan.layout.PhaseOf(slot.name) == RenderProductPhase::ViewPrepare ? u8"  ViewPrepare" : u8"  GraphBuild") + u8"\n";
+		}
+
+		if (execution != nullptr)
+		{
+			out += u8" 直近の Render: 分岐=" + std::u8string{ RenderBranchName(execution->lastBranch) }
+				+ u8"  宣言違反(累計)=" + U8(execution->violations);
+			if (execution->skippedLastRender.empty())
+			{
+				out += u8"  飛ばしたノード: なし\n";
+			}
+			else
+			{
+				out += u8"\n  飛ばしたノード(成果不足 = producer が実行時に無効):\n";
+				for (const RenderPipelineExecution::SkippedNode& skipped : execution->skippedLastRender)
+				{
+					const char8_t* nodeName{ u8"?" };
+					for (const RenderPipelinePlan::Entry& entry : plan.entries)
+					{
+						if (entry.declaration.id.GetValue() == skipped.nodeId)
+						{
+							nodeName = entry.node != nullptr ? entry.node->Name() : u8"?";
+							break;
+						}
+					}
+					std::u8string productName{ u8"?" };
+					for (const RenderPipelineProductLayout::Slot& slot : plan.layout.Slots())
+					{
+						if (slot.name.GetValue() == skipped.productId)
+						{
+							productName = U8(slot.name);
+							break;
+						}
+					}
+					out += u8"   " + std::u8string{ nodeName } + u8" ← " + productName + u8" 不在\n";
+				}
+			}
+		}
+		return out;
+	}
+
 	RGTextureHandle RenderPipeline::Render(RenderGraph& graph, const RenderScene* scene, RenderView& view,
-		RenderViewState& state)
+		ViewportHistory& state)
 	{
 		ZEN_PROFILE_ZONE_NAMED("RenderPipeline::Render");
 		if (scene != nullptr)
@@ -352,7 +583,9 @@ namespace zen
 
 		// 分岐は view の表示モードで事前に確定する(不要なノードは Prepare も呼ばない)。
 		const RenderBranch branch{ SelectBranch(view.Settings().viewMode) };
-		RenderPipelineContext ctx{ *this, execution.products, graph, scene, view, state, branch, _device.FrameCount() };
+		execution.lastBranch = branch;
+		execution.skippedLastRender.clear();
+		RenderFrame ctx{ *this, execution.products, graph, scene, view, state, branch, _device.FrameCount() };
 
 		// HDR シーンカラー(リニア)。ライティング/スカイはここへ書き、最終段のトーンマップで LDR 化する。
 		// TODO: R11G11B10_Float(帯域=RGBA8)への切り替えを検証する(α不要か・暗部バンディング・プリエクスポージャ要否)。
@@ -385,6 +618,7 @@ namespace zen
 					}
 					if (!execution.products.Has(product))
 					{
+						execution.skippedLastRender.push_back({ entry.declaration.id.GetValue(), product.GetValue() });
 						if (execution.skipWarned.insert(entry.declaration.id.GetValue()).second)
 						{
 							ZEN_LOG(LogRenderPipeline, Warning,

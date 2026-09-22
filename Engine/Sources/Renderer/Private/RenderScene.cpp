@@ -1,11 +1,23 @@
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneApplier.h>
 #include <ZnRenderCore/IRenderFeature.h>
+#include <atomic>
 #include <ZnRenderer/RenderSystem.h>
 #include "RayTracing/GiProbeVolume.h"
 #include "VisBuffer/MeshletScene.h"
 
 namespace zen
 {
+	namespace
+	{
+		// scene の世代: 生成ごとに単調増加(1 始まり。0 = 無効/未指定)。破棄済み scene 宛ての packet を弾く。
+		uint64_t NextSceneEpoch() noexcept
+		{
+			static std::atomic<uint64_t> counter{ 0 };
+			return counter.fetch_add(1, std::memory_order_relaxed) + 1;
+		}
+	}
+
 	RenderScene::RenderScene(RenderSystem& system)
 		: _meshFeature{ std::make_unique<MeshFeature>(system.GetDevice()) }
 		, _skinning{ std::make_unique<SkinningFeature>(
@@ -39,6 +51,8 @@ namespace zen
 		, _giProbeVolume{ std::make_unique<GiProbeVolume>(
 			system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice()) }
+		, _applier{ std::make_unique<RenderSceneApplier>(*this) }
+		, _epoch{ NextSceneEpoch() }
 		, _system{ system }
 		, _materials{ system.GetMaterialSystem() }
 		, _materialShaders{ system.GetMaterialShaderCache() }

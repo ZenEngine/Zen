@@ -62,6 +62,20 @@ namespace ZenEditor.App.Plugins.Contributions
                 Category = "Viewport",
                 Execute = _ => _viewport.Stop(),
             });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Viewport.Restart",
+                Title = "Restart Runtime",
+                Category = "Viewport",
+                ExternallyInvocable = true, // 設定変更後の再起動導線(設定画面のバー)から叩く
+                // 起動時にしか読まれない設定([RequiresRestart])を反映するには、設定を読み直してから上げ直す。
+                // ここで Apply を挟まないと、エディタ起動時の値のまま再起動して「変えたのに効かない」になる。
+                Execute = _ =>
+                {
+                    RuntimeLaunchConfig.Apply(_viewport, _config.Load<RuntimeSettings>());
+                    _viewport.Start(); // 実体は Host.Restart(= 動いていれば落としてから上げ直す)
+                },
+            });
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.None, "F5"), CommandId = "Viewport.Launch" });
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Shift, "F5"), CommandId = "Viewport.Stop" });
 

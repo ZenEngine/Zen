@@ -14,6 +14,23 @@
             </StackPanel>
         </Border>
 
+        <!-- 起動時にしか読まれない設定([RequiresRestart])を触ったときだけ出る。
+             ランタイムだけで足りるならその場で再起動できる。エディタごと必要なときは案内のみ。 -->
+        <Border DockPanel.Dock="Bottom" Background="#33E0A040"
+                BorderBrush="#66E0A040" BorderThickness="0,1,0,0" Padding="10,6"
+                IsVisible="{Binding HasRestartNotice}">
+            <DockPanel LastChildFill="True">
+                <Button DockPanel.Dock="Right" Content="エディタを再起動"
+                        Command="{Binding RestartEditorCommand}"
+                        IsVisible="{Binding CanRestartEditor}" Margin="8,0,0,0" />
+                <Button DockPanel.Dock="Right" Content="ランタイムを再起動"
+                        Command="{Binding RestartRuntimeCommand}"
+                        IsVisible="{Binding CanRestartRuntime}" Margin="8,0,0,0" />
+                <TextBlock Text="{Binding RestartNotice}" FontSize="11" TextWrapping="Wrap"
+                           Foreground="#E0A040" VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+
         <Border DockPanel.Dock="Bottom" Background="{DynamicResource ZenBgToolbarBrush}"
                 BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,1,0,0"
                 Padding="10,6">

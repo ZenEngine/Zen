@@ -56,8 +56,9 @@ namespace ZenEditor.Tests
 
         private sealed class NoScene : ISceneService
         {
-            public LevelAsset? ActiveScene => null;
-            public EntityDocument? ActiveDocument => null;
+            public EntityDocument? Document { get; set; }
+            public LevelAsset? ActiveScene => Document?.Asset as LevelAsset;
+            public EntityDocument? ActiveDocument => Document;
             public AssetId ActiveSceneId => default;
             public System.Threading.Tasks.Task<bool> OpenSceneAsync(
                 AssetId scene, System.Threading.CancellationToken cancellationToken = default)
@@ -333,6 +334,87 @@ namespace ZenEditor.Tests
             IReadOnlySet<AssetId> deps = fx.Extension.DependenciesOf(fx.Document, link.InstanceId);
             Assert.Contains(wrapperId, deps);
             Assert.Contains(fx.OuterId, deps); // ← Prefab エディタはこれを見て配置を取り消す
+        }
+
+        // ===== 配置の取り除き(Unity: ネストは丸ごとしか消せない) =====
+
+        [Fact]
+        public void IsInstanceRoot_IsTrueOnlyForThePlacementItself()
+        {
+            var fx = new Fixture();
+            Entity outerRoot = fx.Outer.Entities.Single(e => e.Name == "OuterRoot");
+            Entity inner = fx.InnerRoot;
+
+            Assert.False(PrefabLevelExtension.IsInstanceRoot(fx.Document, outerRoot)); // 永続(派生でない)
+            Assert.True(PrefabLevelExtension.IsInstanceRoot(fx.Document, inner));      // 配置そのもの
+        }
+
+        [Fact]
+        public void RemovingTheInstance_DropsTheRecord_AndUndoBringsItBack()
+        {
+            var fx = new Fixture();
+            Entity outerRoot = fx.Outer.Entities.Single(e => e.Name == "OuterRoot");
+            var link = (PrefabLink)fx.InnerRoot.DerivedFrom!;
+
+            Assert.True(fx.Extension.RemoveInstance(fx.Document, link.InstanceId));
+
+            Assert.Empty(outerRoot.Children);
+            Assert.Empty(fx.Extension.Instances(fx.Document));
+            fx.Document.Session.PrepareForSave();
+            // DeleteEntity だけだと「ルートを削除した上書き」付きのレコードが残る。配置の取り除きは記録ごと消える。
+            Assert.Empty(PrefabLevelExtension.Read(fx.Outer).Instances);
+
+            fx.History.Undo();
+            Assert.Single(outerRoot.Children);
+            Assert.Single(fx.Extension.Instances(fx.Document));
+            Assert.Equal(1.0, GetX(fx.InnerRoot.Components.Single()), 3);
+        }
+
+        [Fact]
+        public void OutlinerDelete_OfAPlacedPrefabInALevel_DropsTheRecord_NotJustTheEntities()
+        {
+            var fx = new Fixture();
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(fx.Schema);
+            var history = new UndoRedoHistory();
+            var doc = new EntityDocument(level, history, new[] { fx.Extension });
+            Entity placed = fx.Extension.Instantiate(doc, fx.InnerId, EntityId.None, 0)!;
+            Assert.Single(fx.Extension.Instances(doc));
+            var outliner = new SceneOutlinerDataSource(new NoScene { Document = doc }, new SelectionService(history));
+
+            outliner.DeleteEntities(new[] { placed }); // Outliner / グローバル Delete と同じ入口
+
+            Assert.Empty(level.Entities);
+            Assert.Empty(fx.Extension.Instances(doc)); // レコードごと消える(「ルート削除の上書き」で残らない)
+            doc.Session.PrepareForSave();
+            Assert.Empty(PrefabLevelExtension.Read(level).Instances);
+
+            history.Undo(); // 1 Undo で個体もレコードも戻る
+            Assert.Single(level.Entities);
+            Assert.Single(fx.Extension.Instances(doc));
+        }
+
+        [Fact]
+        public void DeleteChangesFor_OrdinaryForPersisted_InstanceRemovalForPlacementRoot()
+        {
+            var fx = new Fixture();
+            Entity inner = fx.InnerRoot; // 外側インスタンスの所有物(ネストのルート)= 配置そのものではない
+
+            // 外側から見ればインスタンスの内側なので、拡張は関与しない = 通常の DeleteEntity。
+            IReadOnlyList<ISceneChange> changes = fx.Document.DeleteChangesFor(
+                fx.Outer.Entities.Single(e => e.Name == "OuterRoot"));
+            Assert.IsType<DeleteEntity>(Assert.Single(changes));
+            Assert.True(PrefabLevelExtension.IsInstanceRoot(fx.Document, inner));
+            Assert.Equal(2, fx.Document.DeleteChangesFor(inner).Count); // 配置ルート = 削除 + 登録解除
+        }
+
+        [Fact]
+        public void FindOwning_ResolvesTheDocumentOfADerivedEntity()
+        {
+            var fx = new Fixture();
+
+            Assert.Same(fx.Document, EntityDocument.FindOwning(fx.InnerRoot));
+            Assert.Null(EntityDocument.FindOwning(new Entity("stray") { Id = fx.InnerRoot.Id }));
         }
 
         // ===== 確定時のライブ像 / 伝播 =====

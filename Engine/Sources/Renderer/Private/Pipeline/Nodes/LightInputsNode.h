@@ -20,7 +20,7 @@ namespace zen
 		explicit LightInputsNode(const RenderPipelineBuildContext& context);
 		~LightInputsNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

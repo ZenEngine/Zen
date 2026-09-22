@@ -42,6 +42,13 @@ namespace zen
 		[[nodiscard]] virtual CameraState& Camera() = 0;
 		[[nodiscard]] virtual const CameraState& Camera() const = 0;
 
+		/**
+		* 視点の不連続(カメラカット/テレポート)の通し番号。値が変わったフレームで担当 ViewportContext が
+		* テンポラル履歴を一度だけ無効化する(ViewportContext::ConsumeCameraDiscontinuity)。
+		* 連続移動では変えない。既定 0(不連続を申告しない client)。
+		*/
+		[[nodiscard]] virtual uint32_t CameraDiscontinuitySerial() const { return 0; }
+
 		/** 担当する ViewportContext の id(疎結合の紐づけ)。 */
 		[[nodiscard]] virtual ViewportId Viewport() const = 0;
 		virtual void SetViewport(ViewportId id) = 0;

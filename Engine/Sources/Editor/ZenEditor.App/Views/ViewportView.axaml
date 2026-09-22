@@ -60,6 +60,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                             ToolTip.Tip="カメラ速度(camera.speed 1..8)。RMB+WASD フライの速さ。4 = 4 m/s、1 段で 2 倍。ビューポート内 RMB+ホイールでも変更">
                     <TextBlock Text="&#xE7C1;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" VerticalAlignment="Center" />
+                    <!-- 見た目(高さ・トラック・つまみ)はテーマが持つ。ここでは幅と値の範囲だけ決める。 -->
                     <Slider Minimum="1" Maximum="8" TickFrequency="1" IsSnapToTickEnabled="True" Width="96"
                             Value="{Binding CameraSpeed}" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding CameraSpeed, StringFormat={}{0:0}}" Width="12"

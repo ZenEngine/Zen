@@ -21,7 +21,7 @@ namespace zen
 	{
 	}
 
-	void IRenderPipelineNode::PrepareView(RenderPipelineContext&)
+	void IRenderPipelineNode::PrepareView(RenderFrame&)
 	{
 	}
 
@@ -196,6 +196,22 @@ namespace zen
 		return *this;
 	}
 
+	namespace
+	{
+		[[nodiscard]] std::u8string ToU8String(const char8_t* text)
+		{
+			return std::u8string{ text != nullptr ? text : u8"" };
+		}
+	}
+
+	void RenderPipelineRecipe::ReportMissingAnchor(const char8_t* operation, const char8_t* anchorInstanceId, const char8_t* typeId)
+	{
+		// 黙って先頭/末尾へ落とす(旧挙動)と「挿したつもりのノードが別の位置で走る」を検出できない。
+		// 記録して compile の検証エラーにする(Fail 方針なら開発時にその場で止まる)。
+		_errors.push_back(ToU8String(operation) + u8"(" + ToU8String(anchorInstanceId) + u8", " + ToU8String(typeId)
+			+ u8"): anchor '" + ToU8String(anchorInstanceId) + u8"' が Recipe にありません(Disable/改名済み? 公開 id は RenderPipeline.md §2-1-b)");
+	}
+
 	RenderPipelineRecipe& RenderPipelineRecipe::Replace(const char8_t* oldInstanceId, const char8_t* newTypeId)
 	{
 		const StringId oldKey{ oldInstanceId };
@@ -203,7 +219,8 @@ namespace zen
 			[oldKey](const RenderPipelineNodeRequest& request) { return request.instanceId == oldKey; }) };
 		if (it == _nodes.end())
 		{
-			return Add(newTypeId);
+			ReportMissingAnchor(u8"Replace", oldInstanceId, newTypeId);
+			return *this;
 		}
 		it->typeId = StringId{ newTypeId };
 		it->instanceId = it->typeId;
@@ -221,7 +238,12 @@ namespace zen
 		const StringId anchor{ anchorInstanceId };
 		const auto it{ std::find_if(_nodes.begin(), _nodes.end(),
 			[anchor](const RenderPipelineNodeRequest& request) { return request.instanceId == anchor; }) };
-		_nodes.insert(it == _nodes.end() ? _nodes.end() : it + 1, RenderPipelineNodeRequest{ key, key });
+		if (it == _nodes.end())
+		{
+			ReportMissingAnchor(u8"InsertAfter", anchorInstanceId, typeId);
+			return *this;
+		}
+		_nodes.insert(it + 1, RenderPipelineNodeRequest{ key, key });
 		return *this;
 	}
 
@@ -235,7 +257,12 @@ namespace zen
 		const StringId anchor{ anchorInstanceId };
 		const auto it{ std::find_if(_nodes.begin(), _nodes.end(),
 			[anchor](const RenderPipelineNodeRequest& request) { return request.instanceId == anchor; }) };
-		_nodes.insert(it == _nodes.end() ? _nodes.begin() : it, RenderPipelineNodeRequest{ key, key });
+		if (it == _nodes.end())
+		{
+			ReportMissingAnchor(u8"InsertBefore", anchorInstanceId, typeId);
+			return *this;
+		}
+		_nodes.insert(it, RenderPipelineNodeRequest{ key, key });
 		return *this;
 	}
 
@@ -288,7 +315,7 @@ namespace zen
 			u8"Collect", u8"Wireframe", u8"GBuffer", u8"Decal", u8"Shadow", u8"CloudShadow", u8"Environment",
 			u8"Ssao", u8"Ssr", u8"Picking", u8"LightInputs", u8"RayTracing", u8"Lighting", u8"Subsurface",
 			u8"PathTracer", u8"Sky", u8"VolumetricFog", u8"Velocity", u8"Water", u8"Translucent",
-			u8"DebugSpheres", u8"Taa", u8"PostProcess", u8"Upscale", u8"DebugView", u8"Exposure", u8"Tonemap",
+			u8"DebugSpheres", u8"Taa", u8"PostProcess", u8"Exposure", u8"Upscale", u8"DebugView", u8"Tonemap", u8"Fxaa",
 			u8"SceneOverlay", u8"EditorHud" })
 		{
 			recipe.Add(id);

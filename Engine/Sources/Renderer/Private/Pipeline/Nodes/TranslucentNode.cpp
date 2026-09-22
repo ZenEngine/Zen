@@ -4,7 +4,7 @@
 
 #include "../../Translucency/TranslucentPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 
@@ -28,7 +28,7 @@ namespace zen
 
 	}
 
-	void TranslucentNode::BuildGraph(RenderPipelineContext& ctx)
+	void TranslucentNode::BuildGraph(RenderFrame& ctx)
 	{
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 		const bool pathTracerActive{ OptionalProduct<PathTracerStateProduct>(ctx).active };

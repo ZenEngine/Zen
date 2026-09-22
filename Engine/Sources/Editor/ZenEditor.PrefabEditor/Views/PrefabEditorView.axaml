@@ -53,15 +53,19 @@
               SelectedItem="{Binding Selected, Mode=TwoWay}"
               DragDrop.AllowDrop="True">
       <TreeView.Styles>
-        <!-- 展開状態は行 VM(PrefabTreeNode.IsExpanded・既定 true=全展開)に束ねる。 -->
+        <!-- 展開状態は行 VM(PrefabTreeNode.IsExpanded)に束ねる。ネスト Prefab のルートだけ既定で畳む。 -->
         <Style Selector="TreeViewItem">
           <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+        </Style>
+        <!-- テンプレート由来(ネスト Prefab の中身)はアウトライナーと同じ水色。 -->
+        <Style Selector="TextBlock.derived">
+          <Setter Property="Foreground" Value="#6FB6FF" />
         </Style>
       </TreeView.Styles>
       <TreeView.ItemTemplate>
         <TreeDataTemplate ItemsSource="{Binding Children}" DataType="vm:PrefabTreeNode">
           <StackPanel Orientation="Horizontal" Spacing="6">
-            <TextBlock Text="{Binding Label}" />
+            <TextBlock Text="{Binding Label}" Classes.derived="{Binding IsDerived}" />
             <TextBlock Text="{Binding TypeLabel}" Opacity="0.5" />
           </StackPanel>
         </TreeDataTemplate>

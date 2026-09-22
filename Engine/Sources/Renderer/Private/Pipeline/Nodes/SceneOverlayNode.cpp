@@ -6,8 +6,8 @@
 #include "../../Debug/DebugDrawPass.h"
 #include "../../Debug/HistoryDebugPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -18,8 +18,9 @@ namespace zen
 	void SceneOverlayNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		// AfterOutput の既定は全分岐だが、深度を読むので Main に限定する(ヘッダ参照)。
+		// 深度は OutputColor(出力解像度。Upscale が揃える)から読む。SceneDepth(内部解像度)ではない = 解像度の契約を成果名で守る。
 		builder.Phase(RenderPhase::AfterOutput, 0).Branches(RenderBranchMask::Main)
-			.Requires<SceneDepthProduct>().Requires<DrawListsProduct>()
+			.Requires<OutputColorProduct>().Requires<DrawListsProduct>()
 			.Modifies<FinalColorProduct>();
 	}
 
@@ -39,11 +40,11 @@ namespace zen
 
 	}
 
-	void SceneOverlayNode::BuildGraph(RenderPipelineContext& ctx)
+	void SceneOverlayNode::BuildGraph(RenderFrame& ctx)
 	{
 		RenderGraph& graph{ ctx.graph };
 		RenderView& view{ ctx.view };
-		const RGTextureHandle sceneDepth{ ctx.Read<SceneDepthProduct>() }; // Upscale 後 = 出力解像度
+		const RGTextureHandle sceneDepth{ ctx.Read<OutputColorProduct>().depth }; // 出力解像度の深度(Upscale の成果)
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 		RGTextureHandle ldrColor{ ctx.Read<FinalColorProduct>() };
 

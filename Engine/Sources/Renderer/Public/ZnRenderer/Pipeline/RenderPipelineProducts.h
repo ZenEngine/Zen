@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/Pipeline/RenderPipelineDeclaration.h>
 #include <ZnRenderer/Pipeline/SceneTextures.h>
+#include <ZnRenderCore/TypedSlotStore.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRhi/RhiTypes.h>
@@ -23,59 +24,42 @@ namespace zen
 	class SpotLightFeature;
 
 	/**
-	* 成果の**固定 slot 配置**(compile が全ノードの宣言から作る)。成果ごとに arena 内の offset/size/align を持ち、
-	* 同じ名前を別の型指紋で宣言したノードは compile が外す。実行時のストアはこの配置へ bind して arena を
-	* 1 回だけ確保する(フレームごとの per-product 確保は無い)。
+	* 成果の**固定 slot 配置**(compile が全ノードの宣言から作る)= RenderCore の TypedSlotLayout に**生成相**を足したもの。
+	* 成果ごとに arena 内の offset/size/align を持ち、同じ名前を別の型指紋で宣言したノードは compile が外す。
+	* 実行時のストアはこの配置へ bind して arena を 1 回だけ確保する(フレームごとの per-product 確保は無い)。
+	* 生成相は基底 Slot::tag に載せる(0 = 未設定 = GraphBuild、1 = ViewPrepare、2 = GraphBuild 明示)。
 	*/
-	class ZNRENDERER_API RenderPipelineProductLayout final
+	class ZNRENDERER_API RenderPipelineProductLayout final : public TypedSlotLayout
 	{
 	public:
-		struct Slot final
-		{
-			StringId name{};
-			uint32_t offset{ 0 };
-			uint32_t size{ 0 };
-			uint32_t align{ 0 };
-			RenderProductPhase phase{ RenderProductPhase::GraphBuild }; // 生成相(producer の宣言。実行時の相逆行検出に使う)
-		};
-
-		/** 成果を登録する(既存と型指紋が一致すれば no-op)。false = 同名で別指紋(呼び側が検証エラーにする)。 */
-		bool Add(const RenderPipelineProductTypeInfo& info);
-		/** 生成相を記録する(compile が producer の宣言から書く。同名で相が食い違えば false)。 */
+		/** 生成相を記録する(compile が producer の宣言から書く。ViewPrepare 記録済みを GraphBuild と宣言した producer は false)。 */
 		bool SetPhase(StringId name, RenderProductPhase phase);
-		[[nodiscard]] const Slot* Find(StringId name) const noexcept;
-		[[nodiscard]] int32_t IndexOf(StringId name) const noexcept;
-		[[nodiscard]] const std::vector<Slot>& Slots() const noexcept { return _slots; }
-		[[nodiscard]] size_t ArenaSize() const noexcept { return _arenaSize; }
-
-	private:
-		std::vector<Slot> _slots{};
-		std::unordered_map<uint32_t, uint32_t> _index{}; // StringId 値 → slot
-		size_t _arenaSize{ 0 };
+		/** 成果の生成相(未登録/未記録 = GraphBuild)。実行時の相逆行検出と診断に使う。 */
+		[[nodiscard]] RenderProductPhase PhaseOf(StringId name) const noexcept;
 	};
 
 	/**
 	* **型付き成果ストア**(ノード間の受け渡し。Unity SRP の ContextContainer / UE RDG の Blackboard に相当)。
+	* 器は RenderCore の <see cref="TypedSlotStore"/>(配置 + 型指紋 + 存在)で、ここはそれを内包して
+	* **パイプラインの宣言との突き合わせ**を足す(= Unity の ContextContainer に無い部分。だから Renderer にある)。
 	* 成果は「タグ型」で識別する: `struct SceneColorProduct { static constexpr const char8_t* kName; using Type = ...; }`。
 	*  - `Write<Tag>(value)`  : 生成/差し替え(SceneColor のように段階的に差し替わる成果は最新値だけを持つ)
 	*  - `Read<Tag>()`        : 必須読み(不在は check 失敗。ノードが Requires を宣言していれば compile と実行時ゲートで保証される)
 	*  - `TryRead<Tag>()`     : 任意読み(不在 = その機能 Off)
 	*  - `TryMutable<Tag>()`  : 既存値の部分更新(不在 = null)
-	* 値は trivially copyable(ハンドル束/POD)に限り、compile 済みの配置(<see cref="RenderPipelineProductLayout"/>)の
-	* 固定 slot(整列済み arena)に置く。
 	*
 	* **宣言の強制**: core が各ノードの呼び出し前に <see cref="BeginNode"/> でそのノードの宣言と実行中の相を渡す。宣言に無い
 	* アクセス(Requires せず Read / Optional を Read / Produces・Modifies せず Write)と相の逆行(BuildGraph 生成の成果を
 	* PrepareView で読む)は違反として 1 回ログし、<see cref="Violations"/> に数える(テストが 0 を確認する)。
 	* 型指紋(サイズ)の不一致は check 失敗。ストアは実行(RenderPipelineExecution)ごとに 1 つ = view ごとに独立で並列構築できる。
 	*/
-	class ZNRENDERER_API RenderPipelineProductStore final
+	class ZNRENDERER_API RenderPipelineBlackboard final
 	{
 	public:
-		RenderPipelineProductStore();
-		~RenderPipelineProductStore();
-		RenderPipelineProductStore(const RenderPipelineProductStore&) = delete;
-		RenderPipelineProductStore& operator=(const RenderPipelineProductStore&) = delete;
+		RenderPipelineBlackboard();
+		~RenderPipelineBlackboard();
+		RenderPipelineBlackboard(const RenderPipelineBlackboard&) = delete;
+		RenderPipelineBlackboard& operator=(const RenderPipelineBlackboard&) = delete;
 
 		/** compile 済み配置へ bind する(arena を確保。配置が同じなら再確保しない)。 */
 		void Bind(const RenderPipelineProductLayout& layout);
@@ -129,42 +113,35 @@ namespace zen
 		}
 
 		/** 名前(StringId)で存在確認(実行時ゲート用。型は見ない)。 */
-		[[nodiscard]] bool Has(StringId name) const noexcept;
+		[[nodiscard]] bool Has(StringId name) const noexcept { return _store.Has(name); }
 
 		/** タグの StringId(内部化は型ごとに 1 回)。 */
 		template<class Tag>
 		[[nodiscard]] static StringId Key() noexcept
 		{
-			static const StringId key{ Tag::kName };
-			return key;
+			return TypedSlotStore::Key<Tag>();
 		}
 
 		/** タグの型指紋(名前 + サイズ + 整列)。 */
 		template<class Tag>
 		[[nodiscard]] static RenderPipelineProductTypeInfo TypeInfo() noexcept
 		{
-			static_assert(alignof(typename Tag::Type) <= 16, "成果の整列は 16 バイトまで(arena の整列単位)");
-			return RenderPipelineProductTypeInfo{ Key<Tag>(), static_cast<uint32_t>(sizeof(typename Tag::Type)),
-				static_cast<uint32_t>(alignof(typename Tag::Type)) };
+			return TypedSlotStore::TypeInfo<Tag>();
 		}
 
 	private:
-		static constexpr size_t kScratchBytes{ 256 }; // 配置に無い成果への Write の捨て先の大きさ
-
-		/** slot を解決し、宣言/型指紋/存在を検査する。null = 不在(TryRead)or 配置に無い。 */
+		/** 宣言と相を検査してから器へ。null = 不在(TryRead)or 配置に無い。 */
 		[[nodiscard]] const std::byte* Resolve(StringId key, const RenderPipelineProductTypeInfo& info,
 			RenderPipelineProductAccess access, bool requirePresent) const noexcept;
-		/** 書き込み用(配置に無い成果は scratch へ落とす=捨てる。違反として数える)。 */
+		/** 書き込み用(配置に無い成果は器が scratch へ落とす=捨てる。違反として数える)。 */
 		[[nodiscard]] std::byte* ResolveMutable(StringId key, const RenderPipelineProductTypeInfo& info,
 			RenderPipelineProductAccess access, bool requirePresent) noexcept;
 		void ReportViolation(StringId key, RenderPipelineProductAccess access, const char8_t* why) const noexcept;
 
-		const RenderPipelineProductLayout* _layout{ nullptr };
+		TypedSlotStore _store{};                          // 器(RenderCore)
+		const RenderPipelineProductLayout* _layout{ nullptr }; // 生成相を引くため(器は基底 TypedSlotLayout として同じものを持つ)
 		const RenderPipelineNodeDeclaration* _current{ nullptr };
 		RenderProductPhase _phase{ RenderProductPhase::GraphBuild };
-		std::vector<std::byte> _storage{};      // arena(整列のため余分に確保)
-		std::byte* _base{ nullptr };            // 16 バイト整列済みの arena 先頭
-		std::vector<uint8_t> _present{};        // slot ごとの生成済みフラグ
 		mutable std::vector<uint64_t> _reported{}; // (ノード id, 成果) の違反ログ 1 回化
 		mutable uint32_t _violations{ 0 };
 	};
@@ -320,13 +297,29 @@ namespace zen
 	};
 
 	/**
-	* SceneColor が**出力解像度**へアップスケール済みであることの印(FSR/XeSS 等のアップスケーラノードが
-	* SceneColor を Modifies した上で Produces する)。不在 + 内部 != 出力 なら Upscale ノードがバイリニアでフォールバックする。
+	* アップスケーラ(FSR/XeSS 等)が作った**出力解像度**の HDR 色。SceneColor(内部解像度)は触らずに別成果として渡す。
+	* 不在 + 内部 != 出力 なら Upscale ノードがバイリニアでフォールバックする。Upscale が OutputColor へまとめる = 後段はこれを直接読まない。
 	*/
 	struct UpscaledColorProduct final
 	{
 		static constexpr const char8_t* kName{ u8"UpscaledColor" };
-		struct Type final { bool active{ true }; };
+		struct Type final { RGTextureHandle color{}; };
+	};
+
+	/**
+	* **出力解像度**の HDR 色と深度(Upscale ノードの成果。内部 == 出力ならハンドルは SceneColor/SceneDepth と同一 = コピー無し)。
+	* SceneColor/SceneDepth は内部解像度のまま残る。出力解像度で動く段(Tonemap / Fxaa / SceneOverlay)はこれを Requires する
+	* = Upscale を Recipe から外すと producer 不在で compile が落ちる(解像度の意味を成果名で契約する。RenderFrameContextCleanup.md)。
+	* 色空間は線形 HDR(トーンマップ前)、深度は D32 reverse-Z。
+	*/
+	struct OutputColorProduct final
+	{
+		static constexpr const char8_t* kName{ u8"OutputColor" };
+		struct Type final
+		{
+			RGTextureHandle color{};
+			RGTextureHandle depth{};
+		};
 	};
 
 	/**
@@ -344,7 +337,10 @@ namespace zen
 		};
 	};
 
-	/** 最終出力(LDR)。Tonemap ノード(または置き換え表示 Wireframe / DebugView)が確定し、AfterOutput のノードが差し替える。 */
+	/**
+	* 最終出力。契約 = **LDR・sRGB 符号化・α 未使用**・出力解像度(Main)。Tonemap ノード(または置き換え表示 Wireframe / DebugView)
+	* が確定し、Fxaa(BeforeOutput)と AfterOutput のオーバーレイが差し替える。Tonemap を差し替えるノードはこの契約で書く。
+	*/
 	struct FinalColorProduct final
 	{
 		static constexpr const char8_t* kName{ u8"FinalColor" };

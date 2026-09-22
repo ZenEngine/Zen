@@ -7,6 +7,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using ZenEditor.AssetTools.Controls;
+using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.AssetTools.Dialogs
@@ -36,7 +37,7 @@ namespace ZenEditor.AssetTools.Dialogs
     /// 削除対象の型が混在しているときは置換不可(型ごとに置換先を選ぶ UI は持たない)。
     /// owner が無い(ヘッドレス)ときはキャンセルを返す。
     /// </summary>
-    public sealed class DeleteAssetsDialog : Window
+    public sealed class DeleteAssetsDialog : ZenDialogWindow
     {
         public static Task<DeleteAssetsDecision> ShowAsync(
             Window? owner,
@@ -59,11 +60,13 @@ namespace ZenEditor.AssetTools.Dialogs
             AssetDeleteGuard.Result check, IAssetRegistry registry, IAssetTypeRegistry types, IThumbnailService? thumbnails)
         {
             Title = "Delete Assets";
+            // 参照元の一覧を見ながら選ぶので、ここはリサイズ可(ZenDialogWindow の既定は固定サイズ)。
+            SizeToContent = SizeToContent.Manual;
+            CanResize = true;
             Width = 620;
             Height = 480;
             MinWidth = 480;
             MinHeight = 360;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
             var targets = new HashSet<AssetId>(check.Targets.Select(t => t.AssetId));
             AssetTypeId[] targetTypes = check.Targets.Select(t => t.TypeId).Where(t => t.IsValid).Distinct().ToArray();
@@ -154,25 +157,9 @@ namespace ZenEditor.AssetTools.Dialogs
                     _replace.IsEnabled = _picker.SelectedId.IsValid;
                 }
             };
-            var force = new Button { Content = "強制削除", MinWidth = 90 };
-            ToolTip.SetTip(force, "参照を壊したまま削除します(参照元では Missing になります)");
-            force.Click += (_, _) => Close(new DeleteAssetsDecision(DeleteAssetsChoice.ForceDelete, AssetId.Empty));
-            // 既定 = キャンセル(Enter/Esc とも)。破壊的操作の誤爆防止。
-            var cancel = new Button { Content = "キャンセル", IsDefault = true, IsCancel = true, MinWidth = 90 };
-            cancel.Click += (_, _) => Close(DeleteAssetsDecision.Cancelled);
-
-            var buttons = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Spacing = 8,
-                Children = { _replace, force, cancel },
-            };
-
             var grid = new Grid
             {
-                Margin = new Thickness(16),
-                RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto,Auto"),
+                RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
                 RowSpacing = 8,
             };
             grid.Children.Add(message);
@@ -184,9 +171,16 @@ namespace ZenEditor.AssetTools.Dialogs
             grid.Children.Add(replaceRow);
             Grid.SetRow(replaceHint, 4);
             grid.Children.Add(replaceHint);
-            Grid.SetRow(buttons, 5);
-            grid.Children.Add(buttons);
-            Content = grid;
+            SetBody(grid);
+
+            // ボタン列はフッタ(ZenDialogWindow)。_replace は置換先が決まるまで無効のまま。
+            AddButton(_replace); // 既に生成済み(ピッカー購読で IsEnabled が変わる)
+            Button force = AddButton("強制削除", ZenDialogButtonKind.Secondary,
+                () => Close(new DeleteAssetsDecision(DeleteAssetsChoice.ForceDelete, AssetId.Empty)));
+            ToolTip.SetTip(force, "参照を壊したまま削除します(参照元では Missing になります)");
+            // 既定 = キャンセル(Enter/Esc とも)。破壊的操作の誤爆防止。
+            Button cancel = AddButton("キャンセル", ZenDialogButtonKind.Cancel, () => Close(DeleteAssetsDecision.Cancelled));
+            cancel.IsDefault = true;
 
             // 閉じるボタン(×)は結果なし = default(DeleteAssetsDecision) = Cancel。
             Opened += (_, _) => cancel.Focus();

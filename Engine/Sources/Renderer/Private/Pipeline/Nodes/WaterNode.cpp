@@ -11,7 +11,7 @@
 #include <ZnCore/Math/Frustum.h>
 #include <Passes/OceanSceneCopy.CsOceanSceneCopy.g.h>
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -75,7 +75,7 @@ namespace zen
 		}
 	}
 
-	void WaterNode::PrepareView(RenderPipelineContext& ctx)
+	void WaterNode::PrepareView(RenderFrame& ctx)
 	{
 		const SunTransmittanceProduct::Type& sunTransmittance{ ctx.Read<SunTransmittanceProduct>() };
 		const FogVolumeProduct::Type fogVolume{ OptionalProduct<FogVolumeProduct>(ctx) };
@@ -160,7 +160,7 @@ namespace zen
 		}
 	}
 
-	void WaterNode::BuildGraph(RenderPipelineContext& ctx)
+	void WaterNode::BuildGraph(RenderFrame& ctx)
 	{
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 		const SunTransmittanceProduct::Type& sunTransmittance{ ctx.Read<SunTransmittanceProduct>() };

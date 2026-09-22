@@ -36,7 +36,7 @@ namespace zen
 
 		/**
 		* resolve を積み、蓄積後のシーンカラー(履歴 cur)を返す。
-		* viewHistory は view(ViewportId)対応の蓄積(RenderViewState::taaHistory)— パスは stateless
+		* viewHistory は view(ViewportId)対応の蓄積(ViewportHistory::taaHistory)— パスは stateless
 		* (設定も呼び出しごとに受け取る)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,

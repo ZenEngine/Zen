@@ -22,7 +22,7 @@ namespace zen
 		explicit WireframeNode(const RenderPipelineBuildContext& context);
 		~WireframeNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

@@ -26,7 +26,7 @@ namespace zen
 		explicit EnvironmentNode(const RenderPipelineBuildContext& context);
 		~EnvironmentNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		/**
@@ -34,7 +34,7 @@ namespace zen
 		* (G-Buffer + ライティング。SSAO/スカイ合成/ポストは省略、遠平面はスカイキューブで補完)を積み、
 		* feature の SH/プリフィルタへ焼く。one-shot(トリガ時のみ)。
 		*/
-		void AddReflectionProbeCapturePasses(RenderPipelineContext& ctx, ReflectionProbeHandle probeHandle,
+		void AddReflectionProbeCapturePasses(RenderFrame& ctx, ReflectionProbeHandle probeHandle,
 			const Vector3f& probePosition, const ShadowOutput& mainSunShadow, const LocalShadowOutput& localShadow);
 
 	private:

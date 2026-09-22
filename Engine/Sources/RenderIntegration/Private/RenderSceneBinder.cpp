@@ -3,6 +3,7 @@
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
 #include "Binders/BinderCommon.h" // LogRenderSceneBinder(extern 宣言)
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneApplier.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
@@ -29,8 +30,9 @@ namespace zen
 		, _resources{ resources }
 		, _bridge{ bridge }
 		, _editorIcons{ scene.GetEditorIconFeature() }
-		, _context{ world, scene, resources, bridge, _picking }
+		, _context{ world, scene, resources, bridge, _picking, _pendingUpdate, _objectIds }
 	{
+		_pendingUpdate.sceneEpoch = scene.Epoch();
 		// 登録済み binder を自分用に生成する(登録は起動時の RegisterEngineComponentRenderBinders)。
 		// 後着の登録は FindBinder が registry 世代で検知して取り込む。
 		(void)FindBinder(EntityComponent::StaticTypeInfo());
@@ -51,6 +53,20 @@ namespace zen
 		_world.RemoveObserver(*this);
 		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
 		_binders.clear(); // binder の dtor は ReleaseAll 済み(冪等)
+		ApplyPendingUpdate(); // binder の dtor が積んだ Remove を流す(packet 経路の binder は自分で feature を呼ばない)
+	}
+
+	void RenderSceneBinder::ApplyPendingUpdate()
+	{
+		if (!_pendingUpdate.IsEmpty())
+		{
+			_pendingUpdate.sequence = ++_updateSequence;
+			const RenderSceneUpdateResult result{ _scene.Applier().Apply(_pendingUpdate) };
+			ZEN_ASSERT_MSG(!result.rejected, u8"RenderSceneUpdate が宛先 scene の世代不一致で捨てられた(binder と scene の寿命がずれている)");
+			_pendingUpdate.removes.clear();
+			_pendingUpdate.lights.clear();
+		}
+		_objectIds.CommitSyncPoint(); // 解放 index を再利用可能に(適用後 = 同 packet 内の再利用は起きていない)
 	}
 
 	IComponentRenderBinder* RenderSceneBinder::FindBinder(const TypeInfo& type)
@@ -204,6 +220,7 @@ namespace zen
 		// 遅延破棄の通知は同期点(FlushPendingDestroys)から届く。*Immediate 経由(オーケストレーション層)は
 		// 窓外になり得る = ゲートが数える。解放自体は entity の寿命に合わせて即時でなければならない。
 		RemoveEntity(id); // 未登録は no-op(SceneSync 経由の破棄でも二重解放にならない=冪等)
+		ApplyPendingUpdate(); // 解放は寿命に縛られる = 積んだ Remove をその場で流す
 	}
 
 	void RenderSceneBinder::OnEntityReady(EntityHandle id, Entity& /*entity*/)
@@ -221,6 +238,7 @@ namespace zen
 		// ComponentHandle は冪等な ReleaseComponent と次の SyncEntity の diff が吸収する。
 		RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::OnComponentRemoving");
 		ReleaseComponent(component.GetComponentHandle().serial);
+		ApplyPendingUpdate(); // 同上
 	}
 
 	void RenderSceneBinder::ApplyPendingAssetEvents()
@@ -257,6 +275,7 @@ namespace zen
 		ApplyPendingAssetEvents();
 		FlushChangedEntityList();
 		ApplyPendingSelection();
+		ApplyPendingUpdate(); // 所有 packet 経路の binder が積んだ分をまとめて適用(同期点の末尾)
 	}
 
 	void RenderSceneBinder::FlushChangedEntityList()
@@ -493,6 +512,7 @@ namespace zen
 		_components.clear();
 		_entities.clear();
 		_picking.Clear(); // 採番カウンタは進めたまま(ID 再利用による誤ピックを避ける)
+		ApplyPendingUpdate(); // ReleaseAll が積んだ Remove を流す(全消しは即時 = レベルロードの前提)
 	}
 
 	bool RenderSceneBinder::IsEntityBound(EntityHandle id) const

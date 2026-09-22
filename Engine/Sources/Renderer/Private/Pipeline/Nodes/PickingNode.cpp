@@ -7,7 +7,7 @@
 #include "../../Editor/PickingPass.h"
 #include "../../VisBuffer/MeshletScene.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -48,7 +48,7 @@ namespace zen
 		return _hasPending || _pickingPass->HasPendingPick();
 	}
 
-	void PickingNode::ForwardPendingPick(const RenderPipelineContext& ctx)
+	void PickingNode::ForwardPendingPick(const RenderFrame& ctx)
 	{
 		if (!_hasPending)
 		{
@@ -66,7 +66,7 @@ namespace zen
 		return _pickingPass->TryConsumeResult(currentFrameIndex, outPickingId);
 	}
 
-	void PickingNode::AddWireframePickPasses(RenderPipelineContext& ctx, const Span<const DrawPacket> picking)
+	void PickingNode::AddWireframePickPasses(RenderFrame& ctx, const Span<const DrawPacket> picking)
 	{
 		ForwardPendingPick(ctx);
 		// ワイヤ表示は面ではなく**線そのもの**に当てる(wireframeLines = ID ラインラスタ+自前深度+近傍探索。DCC のワイヤ選択と同じ)。
@@ -85,7 +85,7 @@ namespace zen
 
 	}
 
-	void PickingNode::BuildGraph(RenderPipelineContext& ctx)
+	void PickingNode::BuildGraph(RenderFrame& ctx)
 	{
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };

@@ -9,7 +9,7 @@
 #include "../../Common/HzbPass.h"
 #include "../../VisBuffer/MeshletScene.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -50,7 +50,7 @@ namespace zen
 
 	}
 
-	void DebugViewNode::BuildGraph(RenderPipelineContext& ctx)
+	void DebugViewNode::BuildGraph(RenderFrame& ctx)
 	{
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
 		const MeshletCullProduct::Type& meshletCullProduct{ ctx.Read<MeshletCullProduct>() };

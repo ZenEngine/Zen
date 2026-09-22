@@ -9,12 +9,15 @@
 namespace zen
 {
 	class World;
+	class CameraDirector;
 
 	/**
 	* 実行モード(play)のビューポート操作主体。編集操作(ピック/ギズモ/自由カメラ/エディタショートカット)を
-	* 一切持たない。視点は担当 World のアクティブ CameraComponent から毎フレーム解決する(LateUpdate=
-	* ゲーム/物理の Update 位相の後。スクリプトはカメラエンティティの transform を動かすだけで、ここは読むだけ)。
-	* CameraComponent が無い間は fallback(possess 時点の視点)を維持する。
+	* 一切持たない。視点は担当 World の CameraDirector(WorldCameraAttachment のメイン View)が確定した
+	* CameraFrame を毎フレーム読むだけ(LateUpdate=ゲーム/物理の Update 位相の後。この client が View の
+	* 唯一の消費者なので Advance もここから 1 回呼ぶ)。どのカメラを映すかは Director へ明示する
+	* (ゲーム C# / Sequence / コンソール)。指定が無ければ Director が最初の CameraComponent を選ぶ。
+	* source が無い間は fallback(possess 時点の視点)を維持する。
 	*
 	* 入力の所有者: 配送対象に載っている間、担当ビューポートへ届いた入力は全て消費する(Handled)=
 	* 下流へ流さない。ゲーム側の消費者(スクリプトの入力スナップショット/ゲーム UI)は配送順で上流にいる
@@ -39,11 +42,13 @@ namespace zen
 		ZNENGINE_API ~GameViewportClient() override;
 
 		/** 視点を解決する World(GameWorld)。null の間は fallback 視点のまま。所有しない。 */
-		void SetWorld(World* world) noexcept { _world = world; }
-		/** CameraComponent が無い間に使う視点(possess 時点の編集側視点など)。現在の視点も同時に置き換える。 */
+		ZNENGINE_API void SetWorld(World* world);
+		/** source(CameraComponent)が無い間に使う視点(possess 時点の編集側視点など)。現在の視点も同時に置き換える。 */
 		ZNENGINE_API void SetFallbackCamera(const CameraState& camera);
-		/** 直近の LateUpdate でアクティブ CameraComponent を解決できたか(false=fallback 表示中)。 */
+		/** 直近の LateUpdate で Director が source を持っていたか(false=fallback 表示中)。 */
 		[[nodiscard]] bool HasActiveCamera() const noexcept { return _hasActiveCamera; }
+		/** 担当 World のメイン View の Director(World 未設定/添付なしは nullptr)。コンソール/診断用。 */
+		[[nodiscard]] ZNENGINE_API CameraDirector* Director() const noexcept;
 		/** 保留中の実行セッション要求を取り出す(1 回で消費)。 */
 		[[nodiscard]] ZNENGINE_API PendingPlayCommand TryConsumePendingPlayCommand();
 
@@ -51,6 +56,7 @@ namespace zen
 		ZNENGINE_API void LateUpdate(float deltaSeconds) override;
 		[[nodiscard]] CameraState& Camera() override { return _camera; }
 		[[nodiscard]] const CameraState& Camera() const override { return _camera; }
+		[[nodiscard]] uint32_t CameraDiscontinuitySerial() const override { return _discontinuitySerial; }
 		[[nodiscard]] ViewportId Viewport() const override { return _viewportId; }
 		void SetViewport(ViewportId id) override { _viewportId = id; }
 		[[nodiscard]] IWindowEventListener* InputListener() override { return this; }
@@ -70,6 +76,7 @@ namespace zen
 		CameraState _camera{};
 		ViewportId _viewportId{};
 		bool _hasActiveCamera{ false };
+		uint32_t _discontinuitySerial{ 0 }; // 直近 Frame の不連続番号(ViewportContext が消費)
 		bool _inputActive{ false };
 		PendingPlayCommand _pendingCommand{ PendingPlayCommand::None };
 	};

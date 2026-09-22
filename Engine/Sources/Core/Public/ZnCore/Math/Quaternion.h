@@ -5,6 +5,7 @@
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/SimdVector.h>
+#include <cmath>
 
 namespace zen
 {
@@ -58,6 +59,17 @@ namespace zen
 
 		/** 外部回転でZ軸、X軸、Y軸の順で回転を行います。 */
 		[[nodiscard]] static Quaternion FromEulerZXYEx(float xAngleRadian, float yAngleRadian, float zAngleRadian);
+
+		/** 内積(4 成分)。同じ回転を表す q と -q は符号が逆になる(最短経路判定に使う)。 */
+		[[nodiscard]] float Dot(const Quaternion& other) const noexcept;
+
+		/**
+		* 最短経路の正規化線形補間(nlerp)。dot<0 なら b を反転して短い方の弧を通り、結果を正規化する。
+		* alpha=0 で a、alpha=1 で b(の同値)に厳密一致。slerp と違い角速度は一定でないが、
+		* カメラのブレンド/アニメのポーズ補間のような短い弧では視認差がなく分岐も無い。
+		* 退化(a≈-b で長さ 0)は単位四元数を返す。
+		*/
+		[[nodiscard]] static Quaternion Nlerp(const Quaternion& a, const Quaternion& b, float alpha) noexcept;
 
 		ZNCORE_API static const Quaternion Identity;
 
@@ -131,6 +143,27 @@ namespace zen
 	ZEN_FORCEINLINE Quaternion Quaternion::Conjugated() const noexcept
 	{
 		return { -_x, -_y, -_z, _w };
+	}
+
+	ZEN_FORCEINLINE float Quaternion::Dot(const Quaternion& other) const noexcept
+	{
+		return _x * other._x + _y * other._y + _z * other._z + _w * other._w;
+	}
+
+	ZEN_FORCEINLINE Quaternion Quaternion::Nlerp(const Quaternion& a, const Quaternion& b, const float alpha) noexcept
+	{
+		const float sign{ a.Dot(b) >= 0.0f ? 1.0f : -1.0f };
+		const float x{ a._x + (b._x * sign - a._x) * alpha };
+		const float y{ a._y + (b._y * sign - a._y) * alpha };
+		const float z{ a._z + (b._z * sign - a._z) * alpha };
+		const float w{ a._w + (b._w * sign - a._w) * alpha };
+		const float length{ std::sqrt(x * x + y * y + z * z + w * w) };
+		if (length < 1e-8f)
+		{
+			return Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f };
+		}
+		const float inv{ 1.0f / length };
+		return Quaternion{ x * inv, y * inv, z * inv, w * inv };
 	}
 
 	ZEN_FORCEINLINE Quaternion Quaternion::FromRotationX(float angleRadians)

@@ -6,7 +6,7 @@
 #include "SkyNode.h"
 
 #include "../../RayTracing/GiProbeVolume.h"
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -44,7 +44,7 @@ namespace zen
 
 	}
 
-	void RayTracingNode::BuildGraph(RenderPipelineContext& ctx)
+	void RayTracingNode::BuildGraph(RenderFrame& ctx)
 	{
 		// view ごとの仕事は無い。焼いたボリュームを後段(ライティング/デバッグ球)へ公開するだけ。
 		ctx.Write<ProbeBakeProduct>(ProbeBakeProduct::Type{

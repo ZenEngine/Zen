@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // FXAA(FXAA3 CONSOLE + G3D パッチ版)。Filament の materials/antiAliasing/fxaa からの Slang 移植。
-// トーンマップ後の LDR(sRGB 符号化)へ掛ける。**入力の α に知覚空間の luma が入っている前提**
-// (Tonemap.slang が dot(srgb, (0.299, 0.587, 0.114)) を α へ書く。green-as-luma より高品質)。
+// トーンマップ後の LDR(sRGB 符号化)へ掛ける。luma は**入力 RGB から自前で計算する**(Rec.601 の知覚 luma。
+// green-as-luma より高品質)= 前段(Tonemap)の α に依存しない → Tonemap を差し替えても FXAA の入力契約は「LDR sRGB の RGB」だけ。
 // サンプラはバイリニア+クランプ必須(s2 = LinearClamp)。
 
 import ZnShaders.Core.FullscreenTriangle;
@@ -12,7 +12,7 @@ import ZnShaders.Core.FullscreenTriangle;
 // パス定数(b2)。C++ は生成ミラー(.g.h の gFxaaConstantsCB)を充填し SetPassConstants で供給する。
 struct FxaaPassConstants
 {
-    uint colorIndex;   // トーンマップ済み LDR(rgb = sRGB 符号化、a = 知覚 luma)の SRV
+    uint colorIndex;   // トーンマップ済み LDR(rgb = sRGB 符号化。α は使わない)の SRV
     float texelSizeX;  // 1 / 出力幅
     float texelSizeY;  // 1 / 出力高さ
     uint pad0;         // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
@@ -35,7 +35,8 @@ static const float kMediumpFltMin = 0.00006103515625; // 2^-14(dir 正規化の 
 
 float FxaaLuma(float4 rgba)
 {
-    return rgba.w; // luma は α 事前計算(Tonemap が書く)
+    // Rec.601 の知覚 luma(sRGB 符号化値のまま = FXAA の想定どおり)。タップごとに 1 dot(旧: Tonemap が α へ事前計算)。
+    return dot(rgba.rgb, float3(0.299, 0.587, 0.114));
 }
 
 float4 FxaaTexTop(Texture2D<float4> tex, float2 uv)

@@ -3,7 +3,7 @@
 #include "../InternalProducts.h"
 #include "SkyNode.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/PointLightFeature.h>
@@ -31,7 +31,7 @@ namespace zen
 
 	}
 
-	void LightInputsNode::BuildGraph(RenderPipelineContext& ctx)
+	void LightInputsNode::BuildGraph(RenderFrame& ctx)
 	{
 		LightInputsProduct::Type lightInputs{};
 

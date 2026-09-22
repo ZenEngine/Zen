@@ -23,7 +23,7 @@ namespace zen
 		explicit LightingNode(const RenderPipelineBuildContext& context);
 		~LightingNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 		/** ライティング PSO(ReflectionProbe キャプチャのミニライティングが同じ PSO を使う)。 */
 		[[nodiscard]] rhi::PipelineHandle LightingPipeline() const noexcept { return _lightingPipeline; }
 

@@ -6,7 +6,7 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderPipeline.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/GpuLight.h>

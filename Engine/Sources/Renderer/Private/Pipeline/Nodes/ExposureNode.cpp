@@ -5,8 +5,8 @@
 #include <ZnRenderer/PostProcess/PostProcessView.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 
@@ -14,9 +14,9 @@ namespace zen
 {
 	void ExposureNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		// Main では Upscale(+100)の後 = 出力解像度の HDR を計測する(旧 Output と同じ)。DebugView 分岐には Upscale が無く
-		// 内部解像度のまま(ヒストグラムは解像度非依存)。DebugView ノード(+200)より前に置く。
-		builder.Phase(RenderPhase::AfterPostProcess, 150).Branches(RenderBranchMask::MainAndDebugView)
+		// 測光入力は両分岐とも**内部解像度の SceneColor**(ヒストグラムは解像度非依存)。Upscale(+100)より前に置き、
+		// Main / DebugView で入力を変えない(分岐ごとの Optional で検証を逃げない)。DebugView ノード(+200)より前。
+		builder.Phase(RenderPhase::AfterPostProcess, 50).Branches(RenderBranchMask::MainAndDebugView)
 			.Requires<SceneColorProduct>().Produces<ExposureProduct>();
 	}
 
@@ -30,7 +30,7 @@ namespace zen
 
 	}
 
-	void ExposureNode::BuildGraph(RenderPipelineContext& ctx)
+	void ExposureNode::BuildGraph(RenderFrame& ctx)
 	{
 		// 露出は ExposureParams の 1 グループ。値は解決済み(r.AutoExposure=0 の Manual 強制 / r.AutoExposure.Compensation の
 		// 加算も同期点で適用済み = ApplyDevelopmentPostProcessOverrides)。ここは CVar を見ない。

@@ -1,3 +1,6 @@
+#include "TestPaths.h" // FindSandboxCookedDir(exe 相対)
+#include <ZnRenderer/PostProcess/PostProcessSnapshot.h> // 露出を Manual に固定(決定性)
+#include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -48,20 +51,7 @@ namespace zen::test
 
 	TEST(FullPipelineStability, CookedSceneImageIsFrameStableWithVisBuffer)
 	{
-		const std::filesystem::path candidates[]{
-			L"Samples/Sandbox/Intermediate/Cooked",
-			L"../../../../Samples/Sandbox/Intermediate/Cooked",
-		};
-		std::filesystem::path cookedDir{};
-		std::error_code ec{};
-		for (const std::filesystem::path& candidate : candidates)
-		{
-			if (std::filesystem::exists(candidate, ec))
-			{
-				cookedDir = candidate;
-				break;
-			}
-		}
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() }; // exe 相対(CWD 非依存)
 		if (cookedDir.empty())
 		{
 			GTEST_SKIP() << "Cooked ディレクトリなし";
@@ -193,6 +183,14 @@ namespace zen::test
 				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 				.debugName = u8"FullPipelineReadback" }) };
 
+			// 露出は Manual に固定する(決定性の検証。Auto だと適応が毎フレーム進み、全画素が ±1 LSB ずつ動く =
+			// 「安定」を測れない)。露出は view のポストプロセス Snapshot が真実で、r.AutoExposure は同期点で畳み込まれる
+			// (テストは同期点を通らない)ので、Snapshot を直接組んで view に差す。登録簿は最初のパイプライン生成で埋まる。
+			(void)system.GetOrCreateViewportPipeline(1);
+			PostProcessSnapshot postProcess{};
+			postProcess.Reset();
+			ASSERT_TRUE(postProcess.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.mode = ExposureMode::Manual; }));
+
 			rhi::SyncPoint lastSync{};
 			for (uint32_t frame = 0; frame < kFrames; ++frame)
 			{
@@ -208,6 +206,7 @@ namespace zen::test
 				view.SetDimensions(kWidth, kHeight);
 				view.SetViewTransforms(worldToView, viewToClip);
 				view.SetViewId(1);
+				view.SetPostProcess(&postProcess); // Manual 露出(上記)
 				{
 					// メッシュ由来の画素だけを数える(グリッド線を混ぜない)。
 					RenderViewSettings viewSettings{};

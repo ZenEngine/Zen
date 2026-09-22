@@ -39,16 +39,7 @@
             </StackPanel>
         </Border>
 
-        <!-- フッタ: Copy / Close -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource ZenBgToolbarBrush}"
-                BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,1,0,0"
-                Padding="12,8">
-            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                <Button Content="Copy" MinWidth="84" Command="{Binding CopyCommand}"
-                        ToolTip.Tip="バージョン情報をテキストでクリップボードへ(バグ報告用)" />
-                <Button Content="Close" MinWidth="84" Command="{Binding CloseCommand}" />
-            </StackPanel>
-        </Border>
+        <!-- フッタ(Copy / Close)は ZenDialogWindow が持つ = 余白とボタン幅が全ダイアログで揃う。 -->
 
         <!-- 本文: キー/値の 2 列 -->
         <ScrollViewer>

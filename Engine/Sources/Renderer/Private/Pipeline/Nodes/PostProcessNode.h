@@ -23,7 +23,7 @@ namespace zen
 		explicit PostProcessNode(const RenderPipelineBuildContext& context);
 		~PostProcessNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

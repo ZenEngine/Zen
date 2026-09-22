@@ -4,7 +4,7 @@
 
 #include "../../GBuffer/DecalPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderScene.h> // ユニティ再グループで露呈した include 漏れ(DecalPass::AddPass が RenderScene の完全型を要る)
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -27,7 +27,7 @@ namespace zen
 
 	}
 
-	void DecalNode::BuildGraph(RenderPipelineContext& ctx)
+	void DecalNode::BuildGraph(RenderFrame& ctx)
 	{
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
 

@@ -12,9 +12,9 @@
 #include "../../VisBuffer/VisBufferSwRasterPass.h"
 #include "../../VisBuffer/VisBufferResolvePass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -60,7 +60,7 @@ namespace zen
 
 	}
 
-	void GBufferNode::BuildGraph(RenderPipelineContext& ctx)
+	void GBufferNode::BuildGraph(RenderFrame& ctx)
 	{
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 		GBufferProduct::Type gbufferProduct{};
@@ -322,7 +322,7 @@ namespace zen
 		ctx.Write<MeshletCullProduct>(meshletCullProduct);
 	}
 
-	void GBufferNode::AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, RenderViewState& state)
+	void GBufferNode::AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewportHistory& state)
 	{
 		if (!cullOutputs.occlusionProbe.IsValid())
 		{
@@ -330,7 +330,7 @@ namespace zen
 		}
 		constexpr uint32_t kSlots{ 4 };
 		constexpr uint32_t kBytes{ 256 };
-		RenderViewState::OcclusionProbeState& probeState{ state.occlusionProbe };
+		ViewportHistory::OcclusionProbeState& probeState{ state.occlusionProbe };
 		if (!probeState.readback.IsValid())
 		{
 			probeState.readback = _device.CreateBuffer({ .sizeInBytes = kSlots * kBytes,

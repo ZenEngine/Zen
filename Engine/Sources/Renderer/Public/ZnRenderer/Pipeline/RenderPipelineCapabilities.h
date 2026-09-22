@@ -6,7 +6,7 @@
 
 namespace zen
 {
-	struct RenderPipelineContext;
+	struct RenderFrame;
 
 	/**
 	* **能力(capability)**: あるノードが他ノードへ提供する**振る舞い**の契約(成果 = データ、能力 = サービス)。
@@ -78,6 +78,6 @@ namespace zen
 		* 置き換え表示(ワイヤフレーム)向けのピックパスを積む: ID ラインラスタ + 自前深度 + 近傍探索(線そのものに当てる)。
 		* picking = 呼び出し元が読んだ DrawLists の Picking 列。
 		*/
-		virtual void AddWireframePickPasses(RenderPipelineContext& ctx, Span<const DrawPacket> picking) = 0;
+		virtual void AddWireframePickPasses(RenderFrame& ctx, Span<const DrawPacket> picking) = 0;
 	};
 }

@@ -13,7 +13,7 @@
 #include "../../Sky/VolumetricCloudsPass.h"
 #include "SkyAtmosphereRenderer.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -56,7 +56,7 @@ namespace zen
 
 	}
 
-	void EnvironmentNode::BuildGraph(RenderPipelineContext& ctx)
+	void EnvironmentNode::BuildGraph(RenderFrame& ctx)
 	{
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
 		const ShadowMapsProduct::Type& shadowMaps{ ctx.Read<ShadowMapsProduct>() };
@@ -100,7 +100,7 @@ namespace zen
 		}
 	}
 
-	void EnvironmentNode::AddReflectionProbeCapturePasses(RenderPipelineContext& ctx, ReflectionProbeHandle probeHandle, const Vector3f& probePosition, const ShadowOutput& mainSunShadow, const LocalShadowOutput& localShadow)
+	void EnvironmentNode::AddReflectionProbeCapturePasses(RenderFrame& ctx, ReflectionProbeHandle probeHandle, const Vector3f& probePosition, const ShadowOutput& mainSunShadow, const LocalShadowOutput& localShadow)
 	{
 		const SunTransmittanceProduct::Type& sunTransmittance{ ctx.Read<SunTransmittanceProduct>() };
 		const ShadowMapsProduct::Type& shadowMaps{ ctx.Read<ShadowMapsProduct>() };

@@ -35,13 +35,15 @@ namespace zen
 		~XessUpscalerNode() override;
 
 		[[nodiscard]] void* QueryCapability(StringId capability) noexcept override;
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 		//--- ITemporalJitterProvider ---
 		[[nodiscard]] Result ResolveTemporalSetup(const Request& request) const noexcept override;
 
 		/** 診断: 直近の BuildGraph で xessD3D12Execute を積んだか。 */
 		[[nodiscard]] bool ExecutedLastBuild() const noexcept { return _executedLastBuild; }
+		/** 診断: 直近の BuildGraph で SDK の履歴をリセットしたか(初回 / view 切替 / リサイズ / フレーム飛び / 履歴世代の変化)。 */
+		[[nodiscard]] bool ResetHistoryLastBuild() const noexcept { return _resetLastBuild; }
 
 	private:
 		struct Context; // SDK ハンドルと初期化状態(Private 実装。SDK ヘッダを公開ヘッダへ漏らさない)
@@ -55,10 +57,13 @@ namespace zen
 		std::unique_ptr<Context> _context;
 		bool _failed{ false };            // SDK 初期化に失敗した(以後スキップ。ログ済み)
 		bool _executedLastBuild{ false };
-		// 履歴リセット判定(初回/リサイズ/view 切替/フレーム飛び)。
+		// 履歴リセット判定(初回/リサイズ/view 切替/フレーム飛び/履歴世代 = ViewportContext::InvalidateTemporalHistory)。
+		// SDK 固有の状態(コンテキスト内の履歴/重み)はこのノードが所有し、無効化の通知(view の TemporalEpoch)にだけ従う。
 		uint64_t _lastViewId{ 0 };
 		uint64_t _lastFrameIndex{ ~0ull };
 		uint32_t _lastInputWidth{ 0 };
 		uint32_t _lastInputHeight{ 0 };
+		uint32_t _lastEpoch{ 0 };
+		bool _resetLastBuild{ false };
 	};
 }

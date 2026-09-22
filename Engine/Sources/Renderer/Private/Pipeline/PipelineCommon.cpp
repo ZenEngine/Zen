@@ -17,6 +17,10 @@ namespace zen
 	CVarInt GCVarSsaoQuality(u8"r.SSAO.Quality", 2, // 既定 Medium(2 スライス×2 ステップ)。High はフル解像度だと
 		// 3K で 2.4ms・遅延ライティングの 1.8 倍を食っていた(2026-09-09 実測)。
 		u8"SSAO: 0=Off 1=Low 2=Medium 3=High 4=Ultra");
+	// 既定 Off: Sponza 1080p(SSAO High + 影 + DOF + MB)の交互測定で async 化は +0.1ms **悪化**(3.05 → 3.15ms。フェンス/別サブミット/
+	// handoff バリアの固定費が、3ms 級のフレームでは重なりの利得を上回る)。AsyncComputeBenchmark で再測定して得が出る構成でだけ On にする。
+	CVarInt GCVarSsaoAsync(u8"r.SSAO.Async", 0,
+		u8"SSAO を compute キューで積む: 0=Off(既定。実測で得なし) 1=On(SSAO ノードは Shadow の前に置かれ、CSM/ローカルシャドウのラスタと重なる)");
 	CVarInt GCVarSsr(u8"r.SSR", 1, u8"Screen-Space Reflections: 0=Off 1=On");
 	CVarInt GCVarDecal(u8"r.Decal", 1, u8"G-Buffer デカール: 0=Off 1=On");
 	CVarInt GCVarSss(u8"r.SSS", 1, u8"肌のサブサーフェス散乱: 0=Off 1=On");
@@ -53,6 +57,9 @@ namespace zen
 	CVarFloat GCVarVisBufferSwPixelThreshold(u8"r.VisBuffer.SwPixelThreshold", 8.0f,
 		u8"ハイブリッド SW/HW 分類閾値(px)。投影半径がこれ未満のクラスタは SW ラスタ、以上は HW");
 	CVarInt GCVarBloom(u8"r.Bloom", 1, u8"Bloom(しきい値なしピラミッド): 0=Off(strength 0 へ) 1=設定に従う");
+	// 既定 Off: 同上の交互測定で +0.09ms 悪化(3.05 → 3.13ms)。ピラミッド(0.2ms 級)の重なり利得よりキュー跨ぎの固定費が大きい。
+	CVarInt GCVarBloomAsync(u8"r.Bloom.Async", 0,
+		u8"Bloom のピラミッドを compute キューで DOF/モーションブラーと重ねる: 0=Off(既定。実測で得なし。DOF 後に一括) 1=On(入力は DOF 前の HDR)");
 	CVarInt GCVarDof(u8"r.DOF", 1, u8"被写界深度: 0=Off(amount 0 へ) 1=設定に従う 2=強制 On(amount 1 + r.DOF.* の値)");
 	CVarFloat GCVarDofFocusDistance(u8"r.DOF.FocusDistance", 5.0f, u8"強制 On 時の合焦距離(m)");
 	CVarFloat GCVarDofFStop(u8"r.DOF.FStop", 2.8f, u8"強制 On 時の F 値");

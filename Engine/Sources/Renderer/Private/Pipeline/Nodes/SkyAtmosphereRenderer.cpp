@@ -5,7 +5,7 @@
 #include <ZnShaders/SkyAtmosphere/SkyViewLut.CsSkyViewLut.g.h>
 #include <ZnShaders/SkyAtmosphere/SkyAerialPerspectiveLut.CsSkyAerialPerspectiveLut.g.h>
 #include <ZnShaders/SkyAtmosphere/SkyRayMarching.PsSkyRayMarching.g.h>
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>

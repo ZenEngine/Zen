@@ -23,7 +23,7 @@ namespace zen
 		explicit PickingNode(const RenderPipelineBuildContext& context);
 		~PickingNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 		[[nodiscard]] void* QueryCapability(StringId capability) noexcept override;
 		[[nodiscard]] PickingPass& Pass() noexcept { return *_pickingPass; }
 
@@ -31,11 +31,11 @@ namespace zen
 		void RequestPick(uint32_t x, uint32_t y) override;
 		[[nodiscard]] bool HasPendingPick() const noexcept override;
 		[[nodiscard]] bool TryConsumePick(uint64_t currentFrameIndex, uint32_t& outPickingId) override;
-		void AddWireframePickPasses(RenderPipelineContext& ctx, Span<const DrawPacket> picking) override;
+		void AddWireframePickPasses(RenderFrame& ctx, Span<const DrawPacket> picking) override;
 
 	private:
 		/** 出力座標の要求を内部解像度へ写して PickingPass に渡す(BuildGraph / ワイヤ経路の直前)。 */
-		void ForwardPendingPick(const RenderPipelineContext& ctx);
+		void ForwardPendingPick(const RenderFrame& ctx);
 
 		rhi::Device& _device;
 		std::unique_ptr<PickingPass> _pickingPass;

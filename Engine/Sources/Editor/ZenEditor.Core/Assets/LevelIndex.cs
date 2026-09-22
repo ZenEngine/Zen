@@ -17,6 +17,9 @@ namespace ZenEditor.Core.Assets
         private readonly Dictionary<ComponentId, ComponentRef> _components = new();
 
         public int EntityCount => _entities.Count;
+
+        /// <summary>索引にある全エンティティ(順序は不定)。走査中に構造を変えないこと。</summary>
+        public IEnumerable<Entity> Entities => _entities.Values;
         public int ComponentCount => _components.Count;
 
         public bool TryGetEntity(EntityId id, out Entity entity) => _entities.TryGetValue(id, out entity!);

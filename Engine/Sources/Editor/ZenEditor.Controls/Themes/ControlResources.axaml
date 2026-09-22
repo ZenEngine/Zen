@@ -14,6 +14,15 @@
     <SolidColorBrush x:Key="ZenControlsHoverBrush" Color="#363636" />
     <SolidColorBrush x:Key="ZenControlsAccentBrush" Color="#8FB7E0" />
     <SolidColorBrush x:Key="ZenControlsInvalidBrush" Color="#D85A5A" />
+
+    <!-- ダイアログ窓(ZenDialogWindow)の枠。自前クロームなので窓/タイトル帯/ヘッダ・フッタ帯の 3 段が要る。 -->
+    <SolidColorBrush x:Key="ZenControlsWindowBrush" Color="#1E2123" />
+    <SolidColorBrush x:Key="ZenControlsTitleBarBrush" Color="#1A1D1F" />
+    <SolidColorBrush x:Key="ZenControlsHeaderBrush" Color="#25282B" />
+    <SolidColorBrush x:Key="ZenControlsBorderDarkBrush" Color="#16181A" />
+    <SolidColorBrush x:Key="ZenControlsAccentHoverBrush" Color="#A6C6E8" />
+    <!-- 閉じるボタンのホバー(Windows のキャプションと同じ赤)。 -->
+    <SolidColorBrush x:Key="ZenControlsCaptionCloseHoverBrush" Color="#C42B1C" />
     <SolidColorBrush x:Key="ZenControlsAxisXBrush" Color="#D85A5A" />
     <SolidColorBrush x:Key="ZenControlsAxisYBrush" Color="#7DBE5A" />
     <SolidColorBrush x:Key="ZenControlsAxisZBrush" Color="#5A8CD8" />

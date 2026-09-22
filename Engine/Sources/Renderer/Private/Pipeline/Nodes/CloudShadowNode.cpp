@@ -5,7 +5,7 @@
 
 #include "../../Sky/VolumetricCloudsPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/GpuSkyAtmosphere.h>
@@ -30,7 +30,7 @@ namespace zen
 
 	}
 
-	void CloudShadowNode::BuildGraph(RenderPipelineContext& ctx)
+	void CloudShadowNode::BuildGraph(RenderFrame& ctx)
 	{
 
 		SkyNode* const skyStage{ ctx.pipeline.FindNode<SkyNode>() };

@@ -24,7 +24,7 @@ namespace zen
 		explicit ShadowNode(const RenderPipelineBuildContext& context);
 		~ShadowNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 		[[nodiscard]] CascadedShadowRenderer& Csm() noexcept { return *_shadowRenderer; }
 		[[nodiscard]] LocalShadowRenderer& Local() noexcept { return *_localShadowRenderer; }
 		[[nodiscard]] MeshletShadowPass& MeshletShadow() noexcept { return *_meshletShadowPass; }

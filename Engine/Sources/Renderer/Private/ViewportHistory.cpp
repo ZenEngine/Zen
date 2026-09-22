@@ -1,10 +1,10 @@
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRhi/Rhi.h>
 
 namespace zen
 {
 	// steadyAccess は各パスの消費形態に一致させる(旧: パス内メンバの初期化子と同値)。
-	RenderViewState::RenderViewState(rhi::Device& device)
+	ViewportHistory::ViewportHistory(rhi::Device& device)
 		: taaHistory{ device, u8"TaaHistory" }
 		, cloudsHistory{ device, u8"CloudHistory", rhi::PipelineAccess::SrvPixel }
 		, cloudsDistanceHistory{ device, u8"CloudDistanceHistory", rhi::PipelineAccess::SrvCompute }
@@ -19,7 +19,7 @@ namespace zen
 	{
 	}
 
-	void RenderViewState::ResetAutoExposureIfEpochChanged(const uint32_t epoch)
+	void ViewportHistory::ResetAutoExposureIfEpochChanged(const uint32_t epoch)
 	{
 		if (autoExposure.epoch == epoch)
 		{
@@ -31,7 +31,7 @@ namespace zen
 		autoExposure.resetAdaptation = true;
 	}
 
-	RenderViewState::~RenderViewState()
+	ViewportHistory::~ViewportHistory()
 	{
 		// 遅延生成バッファの回収(rhi の遅延解放=フェンス完了待ちに乗るためインフライトでも安全)。
 		if (autoExposure.exposure.IsValid()) { _device.DestroyBuffer(autoExposure.exposure); }

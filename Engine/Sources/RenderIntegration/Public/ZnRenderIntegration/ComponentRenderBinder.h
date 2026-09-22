@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
+#include <ZnRenderer/RenderSceneUpdate.h> // RenderObjectId / RenderSceneUpdate(所有 packet)
 #include <ZnEngine/Entity/EntityComponent.h> // ComponentHandle
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -55,8 +56,38 @@ namespace zen
 	};
 
 	/**
+	* RenderObjectId の採番台帳(producer 側 = 結線層の core が所有し、binder は context 経由で借りる)。
+	* 解放した index は**次の同期点(packet の適用後)まで再利用しない** = 同じ packet の中で Remove と
+	* 同 index の Upsert が並ばない(RenderSceneUpdate の適用順契約の前提)。generation は index ごとに
+	* 単調増加(再利用時に +1)= 適用側が遅着を弾ける。
+	*/
+	class ZNRENDERINTEGRATION_API RenderObjectIdAllocator final
+	{
+	public:
+		[[nodiscard]] RenderObjectId Allocate();
+		/** 解放(無効 / 未割当は no-op)。index は次の CommitSyncPoint まで保留される。 */
+		void Release(RenderObjectId id);
+		/** 同期点の締め(packet 適用後に core が呼ぶ): 保留中の index を再利用可能にする。 */
+		void CommitSyncPoint();
+		/** 全解放(Reset)。generation は進めたまま(古い packet が新しい個体に当たらない)。 */
+		void Clear();
+
+		[[nodiscard]] size_t LiveCount() const noexcept { return _live; }
+
+	private:
+		std::vector<uint32_t> _generations{}; // index → 現在の世代(0 = 未使用)
+		std::vector<uint32_t> _free{};        // 再利用可能な index
+		std::vector<uint32_t> _releasedThisSync{}; // 今回の同期点で解放 = 次の同期点まで保留
+		size_t _live{ 0 };
+	};
+
+	/**
 	* binder が結線に使う共有サービス群(core が所有し、binder の生成時に渡す。binder の寿命中は有効)。
 	* binder は World / RenderScene / ResourceManager / bridge を**ここからだけ**引く。
+	*
+	* **update / objectIds**(所有 packet 経路。§7-4): 移行済みの binder は feature を直接呼ばず、
+	* `update` に Upsert / Remove を積み、`objectIds` で採番した RenderObjectId で描画物を指す。
+	* core が同期点の末尾(と即時解放の直後)に `update` を RenderScene の Applier へ渡す。
 	*/
 	struct RenderBindContext final
 	{
@@ -65,6 +96,8 @@ namespace zen
 		ResourceManager& resources;
 		RenderResourceBridge& bridge;
 		PickingIdTable& picking;
+		RenderSceneUpdate& update;
+		RenderObjectIdAllocator& objectIds;
 	};
 
 	/**

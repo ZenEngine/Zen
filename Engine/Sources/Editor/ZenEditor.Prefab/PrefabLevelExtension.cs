@@ -1076,6 +1076,69 @@ namespace ZenEditor.Prefab
             return result.Roots[0];
         }
 
+        /// <summary>
+        /// この個体がインスタンスのルート(= 配置そのもの)か。派生で、親が同じインスタンス由来でなければルート。
+        /// ネストのルート(外側インスタンスの所有物として "5/1" のようなパスで指される個体)は、外側から見れば
+        /// 外側インスタンスの内側なので false。
+        /// </summary>
+        public static bool IsInstanceRoot(EntityDocument document, Entity entity)
+        {
+            if (entity.DerivedFrom is not PrefabLink link)
+            {
+                return false;
+            }
+            EntityId parentId = document.Index.ParentOf(entity.Id);
+            return !parentId.IsValid
+                || !document.Index.TryGetEntity(parentId, out Entity parent)
+                || parent.DerivedFrom is not PrefabLink parentLink
+                || parentLink.InstanceId != link.InstanceId;
+        }
+
+        /// <summary>
+        /// 配置を取り除く(= インスタンス丸ごと)。派生ツリーの削除 + 配置レコードの登録解除を **1 Undo** にする。
+        /// <see cref="DeleteEntity"/> だけで消すとレコードが残り、保存時に「ルートを削除した上書き」として
+        /// ブロブに焼き付く(消したはずのネストが参照として残る)。配置を消す操作は必ずこちらを通す。
+        /// </summary>
+        public bool RemoveInstance(EntityDocument document, ulong instanceId)
+        {
+            if (RemoveInstanceChanges(document, instanceId) is not { } changes)
+            {
+                return false;
+            }
+            document.ApplyLocalChanges(changes, "Remove Prefab Instance");
+            return true;
+        }
+
+        /// <summary>配置を取り除く変更列(<see cref="RemoveInstance"/> の中身。未登録なら null)。</summary>
+        private IReadOnlyList<ISceneChange>? RemoveInstanceChanges(EntityDocument document, ulong instanceId)
+        {
+            DocumentState state = State(document);
+            PrefabInstanceRecord? record = state.Instances.FirstOrDefault(i => i.InstanceId == instanceId);
+            if (record == null)
+            {
+                return null;
+            }
+            var changes = new List<ISceneChange>();
+            foreach (Entity root in document.Index.Entities
+                         .Where(e => e.DerivedFrom is PrefabLink l && l.InstanceId == instanceId && IsInstanceRoot(document, e))
+                         .ToList())
+            {
+                changes.Add(new DeleteEntity(root.Id));
+            }
+            changes.Add(new UnregisterInstanceChange(this, document, record));
+            return changes;
+        }
+
+        /// <summary>
+        /// 削除の意味(<see cref="IEntityDocumentExtension.DeleteChanges"/>): 配置のルートなら配置ごと取り除く。
+        /// ネストの中の個体(外側インスタンスの所有物)や派生でない個体には関与しない = 通常の DeleteEntity
+        /// (レベルでは「テンプレートから消した」構造の上書きとして保存される)。
+        /// </summary>
+        public IReadOnlyList<ISceneChange>? DeleteChanges(EntityDocument document, Entity entity) =>
+            entity.DerivedFrom is PrefabLink link && IsInstanceRoot(document, entity)
+                ? RemoveInstanceChanges(document, link.InstanceId)
+                : null;
+
         // 現存する最大ではなく**採番上限**から振る(同一セッション内でも、消したインスタンスの番号を再利用しない)。
         private static ulong NextInstanceId(DocumentState state)
         {
@@ -1157,6 +1220,32 @@ namespace ZenEditor.Prefab
             public void Apply(EntityDocument doc) => _extension.State(_document).Instances.Add(_record);
 
             public void Invert(EntityDocument doc) => _extension.State(_document).Instances.Remove(_record);
+        }
+
+        /// <summary><see cref="RegisterInstanceChange"/> の逆(配置の取り除き)。Undo で同じレコードが戻る。</summary>
+        private sealed class UnregisterInstanceChange : ISceneChange
+        {
+            private readonly PrefabLevelExtension _extension;
+            private readonly EntityDocument _document;
+            private readonly PrefabInstanceRecord _record;
+
+            public UnregisterInstanceChange(
+                PrefabLevelExtension extension, EntityDocument document, PrefabInstanceRecord record)
+            {
+                _extension = extension;
+                _document = document;
+                _record = record;
+            }
+
+            public string Label => "Remove Prefab Instance";
+
+            public SceneChangeKind Kind => SceneChangeKind.ComponentChanged;
+
+            public EntityId Entity => EntityId.None;
+
+            public void Apply(EntityDocument doc) => _extension.State(_document).Instances.Remove(_record);
+
+            public void Invert(EntityDocument doc) => _extension.State(_document).Instances.Add(_record);
         }
     }
 }

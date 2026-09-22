@@ -202,12 +202,22 @@ namespace zen
 		/** 繰り延べた選択セットを binding へ反映する(flush の末尾 = 同フレームに生成された entity にも効く)。 */
 		void ApplyPendingSelection();
 
+		/**
+		* binder が積んだ所有 packet(_pendingUpdate)を scene の Applier へ渡し、ID 台帳の同期点を締める。
+		* 同スレッドの今は即適用。sim と描画を重ねる段ではここがキューへの push になる(binder は無変更)。
+		*/
+		void ApplyPendingUpdate();
+
 		World& _world;                              // 非所有(EngineLoop が所有)
 		RenderScene& _scene;
 		ResourceManager& _resources;
 		RenderResourceBridge& _bridge;              // Guid→GPU 実体(EngineLoop 所有・非所有参照)
 		EditorIconFeature& _editorIcons;            // 実体は scene が所有
 		PickingIdTable _picking{};                  // ピッキング ID の採番/解決(binder は context 経由で借りる)
+		// 所有 packet 経路(§7-4)。binder が積み、core が同期点の末尾(と即時解放の直後)に scene の Applier へ渡す。
+		RenderSceneUpdate _pendingUpdate{};
+		RenderObjectIdAllocator _objectIds{};
+		uint64_t _updateSequence{ 0 };
 		RenderBindContext _context;                 // binder へ渡す共有サービス(binder より先に構築・後に破棄)
 		std::vector<std::unique_ptr<IComponentRenderBinder>> _binders{}; // 登録順(registry の index と一致)
 		uint32_t _registryGeneration{ 0 };          // _binders を生成した registry 世代(後着登録の取り込み用)

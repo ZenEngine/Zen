@@ -1,7 +1,7 @@
 #pragma once
 // パイプライン共通(組み込みステージが共有する CVar・純関数ヘルパ・ライティング定数の充填)。
 // RenderPipeline.md §3。ここに置くのは「複数ステージが読む」ものだけ(1 ステージ専用の CVar は各 .cpp)。
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include "InternalProducts.h"
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRhi/RhiTypes.h>
@@ -25,6 +25,7 @@ namespace zen
 	extern CVarFloat GCVarExposureCompensation;
 	extern CVarInt GCVarSkyLight;
 	extern CVarInt GCVarSsaoQuality;
+	extern CVarInt GCVarSsaoAsync;
 	extern CVarInt GCVarSsr;
 	extern CVarInt GCVarDecal;
 	extern CVarInt GCVarSss;
@@ -45,6 +46,7 @@ namespace zen
 	extern CVarInt GCVarVisBufferSwRaster;
 	extern CVarFloat GCVarVisBufferSwPixelThreshold;
 	extern CVarInt GCVarBloom;
+	extern CVarInt GCVarBloomAsync;
 	extern CVarInt GCVarDof;
 	extern CVarFloat GCVarDofFocusDistance;
 	extern CVarFloat GCVarDofFStop;
@@ -86,7 +88,7 @@ namespace zen
 
 	/** 任意成果の読み(不在は既定値=「その機能 Off」)。 */
 	template<class Tag>
-	[[nodiscard]] typename Tag::Type OptionalProduct(const RenderPipelineContext& ctx)
+	[[nodiscard]] typename Tag::Type OptionalProduct(const RenderFrame& ctx)
 	{
 		const typename Tag::Type* value{ ctx.TryRead<Tag>() };
 		return value != nullptr ? *value : typename Tag::Type{};

@@ -154,6 +154,11 @@ namespace ZenEditor.Reflection.Config
             {
                 meta["ToolTip"] = tip;
             }
+            // [RequiresRestart]: 起動時にしか読まれない値。行に「再起動が必要」を出す。
+            if (m.GetCustomAttribute<RequiresRestartAttribute>() is { } restart)
+            {
+                meta["RequiresRestart"] = restart.Scope == RestartScope.RuntimeAndEditor ? "RuntimeAndEditor" : "Runtime";
+            }
             // [FilePath]: string をパス編集子(テキスト + 選択ボタン)で出す。
             if (m.GetCustomAttribute<FilePathAttribute>() is { } filePath)
             {

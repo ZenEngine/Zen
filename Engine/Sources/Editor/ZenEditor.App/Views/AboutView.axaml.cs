@@ -4,6 +4,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using ZenEditor.App.ViewModels;
+using ZenEditor.Controls;
 using ZenEditor.Core;
 using ZenEditor.UI;
 
@@ -34,24 +35,19 @@ namespace ZenEditor.App.Views
                     return; // ヘッドレス等、所有窓が無いときはモーダルを出せない
                 }
                 var vm = new AboutViewModel(project, clipboard);
-                var window = new Window
+                // 枠(自前クローム)・フッタ・Esc・中央寄せはエディタ共通の ZenDialogWindow が持つ。
+                // 幅は中身(AboutView.Width=560)が決める。本文は AboutView が自前の余白を持つので BodyPadding=0。
+                var window = new ZenDialogWindow
                 {
                     Title = vm.TabTitle,
-                    Content = new AboutView { DataContext = vm },
                     DataContext = vm,
-                    SizeToContent = SizeToContent.WidthAndHeight, // 幅は中身(AboutView.Width=560)が決める
-                    CanResize = false,
-                    ShowInTaskbar = false,
-                    WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                    BodyPadding = new Thickness(0),
                 };
-                vm.CloseTab = window.Close; // Close ボタン(CloseCommand)の行き先
-                window.KeyDown += (_, e) =>
-                {
-                    if (e.Key == Avalonia.Input.Key.Escape)
-                    {
-                        window.Close();
-                    }
-                };
+                window.SetBody(new AboutView { DataContext = vm });
+                window.AddButton("Copy", ZenDialogButtonKind.Secondary, () => vm.CopyCommand.Execute(null));
+                ToolTip.SetTip(window.Buttons[0], "バージョン情報をテキストでクリップボードへ(バグ報告用)");
+                window.AddButton("Close", ZenDialogButtonKind.Primary, window.Close);
+                vm.CloseTab = window.Close; // VM 側から閉じる経路(CloseCommand)も同じ窓へ
                 _ = window.ShowDialog(owner);
             }, DispatcherPriority.Background);
         }

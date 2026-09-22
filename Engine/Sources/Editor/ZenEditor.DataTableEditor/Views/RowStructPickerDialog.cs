@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using ZenEditor.Controls;
 using ZenEditor.DataTable;
 using ZenEditor.Reflection;
 
@@ -15,7 +16,7 @@ namespace ZenEditor.DataTableEditor.Views
     /// 上=検索、中=候補(C++ 反射構造体。先頭に「None (free columns)」)、下=選んだ構造体から写る列のプレビュー。
     /// OK で <see cref="DataTableCreateOptions"/> をその場で埋めて true、キャンセルは false。
     /// </summary>
-    internal sealed class RowStructPickerDialog : Window
+    internal sealed class RowStructPickerDialog : ZenDialogWindow
     {
         private const string NoneLabel = "None (free columns)";
 
@@ -34,11 +35,13 @@ namespace ZenEditor.DataTableEditor.Views
             _candidates = registry != null ? DataTableRowStructBinding.Candidates(registry) : new List<ZnStruct>();
 
             Title = "Pick Row Structure";
+            // 一覧を見ながら選ぶのでリサイズ可(ZenDialogWindow の既定は固定サイズ)。
+            SizeToContent = SizeToContent.Manual;
+            CanResize = true;
             Width = 480;
             Height = 520;
             MinWidth = 360;
             MinHeight = 320;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
             _search = new TextBox { Watermark = "Search structures…" };
             _search.TextChanged += (_, _) => Populate();
@@ -48,15 +51,12 @@ namespace ZenEditor.DataTableEditor.Views
             _list.SelectionChanged += (_, _) => UpdatePreview();
             _list.DoubleTapped += (_, _) => { if (_ok.IsEnabled) { Accept(); } };
             _preview = new TextBlock { Opacity = 0.8, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-            _ok = new Button { Content = "Create", IsDefault = true, MinWidth = 90 };
+            _ok = new Button { Content = "Create" };
             _ok.Click += (_, _) => Accept();
-            var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 90 };
-            cancel.Click += (_, _) => Close(false);
 
             var root = new Grid
             {
-                Margin = new Thickness(12),
-                RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
+                RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"),
             };
             var header = new TextBlock
             {
@@ -77,21 +77,15 @@ namespace ZenEditor.DataTableEditor.Views
                 Child = _preview,
             };
             Grid.SetRow(previewBorder, 3);
-            var buttons = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Spacing = 8,
-                Margin = new Thickness(0, 12, 0, 0),
-                Children = { _ok, cancel },
-            };
-            Grid.SetRow(buttons, 4);
             root.Children.Add(header);
             root.Children.Add(_search);
             root.Children.Add(_list);
             root.Children.Add(previewBorder);
-            root.Children.Add(buttons);
-            Content = root;
+            SetBody(root);
+
+            // ボタン列はフッタ(ZenDialogWindow)。_ok は候補選択に応じて有効/無効が変わる。
+            AddButton(_ok, ZenDialogButtonKind.Primary);
+            AddButton("Cancel", ZenDialogButtonKind.Cancel, () => Close(false));
 
             Populate();
             Opened += (_, _) => _search.Focus();

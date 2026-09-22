@@ -3,16 +3,18 @@
 
 #include "../../Post/ResamplePass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 
 namespace zen
 {
 	void UpscaleNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
+		// SceneColor/SceneDepth(内部解像度)は差し替えず、出力解像度の色+深度を **OutputColor** として必ず Produces する
+		// (内部 == 出力でも生成 = 後段は解像度で分岐しない。外すと producer 不在で compile が落ちる)。
 		builder.Phase(RenderPhase::AfterPostProcess, 100).Branches(RenderBranchMask::Main)
 			.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Optional<UpscaledColorProduct>()
-			.Modifies<SceneColorProduct>().Modifies<SceneDepthProduct>();
+			.Produces<OutputColorProduct>();
 	}
 
 	UpscaleNode::UpscaleNode(const RenderPipelineBuildContext& context)
@@ -25,22 +27,24 @@ namespace zen
 
 	}
 
-	void UpscaleNode::BuildGraph(RenderPipelineContext& ctx)
+	void UpscaleNode::BuildGraph(RenderFrame& ctx)
 	{
 		const uint32_t width{ ctx.outputWidth };
 		const uint32_t height{ ctx.outputHeight };
-		if (ctx.width == width && ctx.height == height)
-		{
-			return; // 内部 == 出力: 成果はそのまま(Modifies 宣言だが差し替え無し)
-		}
 		RenderGraph& graph{ ctx.graph };
-		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };
-		const RGTextureHandle sceneDepthIn{ ctx.Read<SceneDepthProduct>() };
-		if (!ctx.Has<UpscaledColorProduct>())
+		OutputColorProduct::Type output{};
+		output.color = ctx.Read<SceneColorProduct>();
+		output.depth = ctx.Read<SceneDepthProduct>();
+		if (ctx.width != width || ctx.height != height)
 		{
-			ctx.Write<SceneColorProduct>(_resamplePass->AddColorPass(
-				graph, sceneColorIn, graph.GetTextureDesc(sceneColorIn).format, width, height));
+			// アップスケーラの成果(出力解像度の色)があればそれ、無ければバイリニア。深度は常にポイントで出力解像度へ。
+			const UpscaledColorProduct::Type* const upscaled{ ctx.TryRead<UpscaledColorProduct>() };
+			output.color = (upscaled != nullptr && upscaled->color.IsValid())
+				? upscaled->color
+				: _resamplePass->AddColorPass(graph, output.color, graph.GetTextureDesc(output.color).format, width, height);
+			output.depth = _resamplePass->AddDepthPass(graph, output.depth, width, height);
 		}
-		ctx.Write<SceneDepthProduct>(_resamplePass->AddDepthPass(graph, sceneDepthIn, width, height));
+		// 内部 == 出力: ハンドルをそのまま渡す(コピー無し)。それでも成果は必ず生成する(契約)。
+		ctx.Write<OutputColorProduct>(output);
 	}
 }

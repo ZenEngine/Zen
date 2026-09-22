@@ -70,7 +70,7 @@ namespace zen::test
 			entity->AddComponent(new SkinnedMeshComponent{});
 			world.NotifyEntityReady(player);
 		}
-		// Camera: Transform + CameraComponent(ResolveActiveCamera が拾う形)。
+		// Camera: Transform + CameraComponent(CameraDirector の自動選択が拾う形)。
 		const EntityHandle camera{ world.CreateEntity("Camera") };
 		{
 			Entity* const entity{ world.GetEntity(camera) };

@@ -55,7 +55,8 @@ namespace ZenEditor.PrefabEditor.Integration
             ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null,
             Prefab.PrefabInstanceService? instances = null, // 確定時に配置済みインスタンスへライブ反映(未登録=保存時のみ)
             IEnumerable<IEntityDocumentExtension>? extensions = null, // ドキュメント拡張(ネスト Prefab の実体化。レベルと同じ組)
-            Prefab.PrefabLevelExtension? prefabs = null) // 窓ローカルの詳細パネルへ上書き表示を掛ける
+            Prefab.PrefabLevelExtension? prefabs = null, // 窓ローカルの詳細パネルへ上書き表示を掛ける
+            IEntityActivationService? activation = null) // 行ダブルクリック → ネスト Prefab を開く
         {
             string title = string.IsNullOrWhiteSpace(virtualPath)
                 ? "Prefab"
@@ -65,7 +66,7 @@ namespace ZenEditor.PrefabEditor.Integration
             // (editors/clipboard 含む)は VM の責務(View は Content バインドのみ)。
             var vm = new PrefabEditorViewModel(
                 asset, entities, new UndoRedoHistory(), editors, assets, clipboard, previewCommands, customizations, instances,
-                extensions, prefabs, log)
+                extensions, prefabs, log, activation)
             {
                 TabTitle = title,
             };

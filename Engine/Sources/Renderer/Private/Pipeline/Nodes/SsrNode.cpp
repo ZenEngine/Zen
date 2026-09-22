@@ -5,9 +5,9 @@
 
 #include "../../Lighting/SsrPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h> // ユニティ再グループで露呈した include 漏れ
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 
@@ -29,7 +29,7 @@ namespace zen
 
 	}
 
-	void SsrNode::BuildGraph(RenderPipelineContext& ctx)
+	void SsrNode::BuildGraph(RenderFrame& ctx)
 	{
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
 

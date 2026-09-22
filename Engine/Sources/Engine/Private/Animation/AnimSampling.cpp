@@ -8,21 +8,10 @@ namespace zen
 {
 	namespace
 	{
+		// 四元数の最短経路補間は Quaternion::Nlerp(正典)を使う。
 		[[nodiscard]] Quaternion Nlerp(const Quaternion& a, const Quaternion& b, const float alpha)
 		{
-			// 最短経路(dot<0 は反転)+正規化。ベイク時に隣接反転済みだが、remap 越しの安全のため常に判定。
-			const float dot{ a.GetX() * b.GetX() + a.GetY() * b.GetY() + a.GetZ() * b.GetZ() + a.GetW() * b.GetW() };
-			const float sign{ dot >= 0.0f ? 1.0f : -1.0f };
-			const float x{ a.GetX() + (b.GetX() * sign - a.GetX()) * alpha };
-			const float y{ a.GetY() + (b.GetY() * sign - a.GetY()) * alpha };
-			const float z{ a.GetZ() + (b.GetZ() * sign - a.GetZ()) * alpha };
-			const float w{ a.GetW() + (b.GetW() * sign - a.GetW()) * alpha };
-			const float length{ std::sqrt(x * x + y * y + z * z + w * w) };
-			if (length < 1e-8f)
-			{
-				return Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f };
-			}
-			return Quaternion{ x / length, y / length, z / length, w / length };
+			return Quaternion::Nlerp(a, b, alpha);
 		}
 	}
 

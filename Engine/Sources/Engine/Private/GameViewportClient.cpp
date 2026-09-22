@@ -1,5 +1,6 @@
 #include <ZnEngine/GameViewportClient.h>
-#include <ZnEngine/GameCamera.h> // ResolveActiveCamera(アクティブ CameraComponent → CameraState)
+#include <ZnEngine/Camera/WorldCameraAttachment.h> // メイン View の CameraDirector(Frame の書き手)
+#include <ZnEngine/Entity/World.h>
 #include <algorithm>
 #include <cmath>
 
@@ -8,10 +9,33 @@ namespace zen
 	GameViewportClient::GameViewportClient() = default;
 	GameViewportClient::~GameViewportClient() = default;
 
+	void GameViewportClient::SetWorld(World* const world)
+	{
+		_world = world;
+		if (CameraDirector* const director{ Director() })
+		{
+			director->SetFallback(_camera); // 現在の視点を新しい World の fallback として引き継ぐ
+		}
+	}
+
 	void GameViewportClient::SetFallbackCamera(const CameraState& camera)
 	{
 		_camera = camera;
 		_hasActiveCamera = false;
+		if (CameraDirector* const director{ Director() })
+		{
+			director->SetFallback(camera);
+		}
+	}
+
+	CameraDirector* GameViewportClient::Director() const noexcept
+	{
+		if (_world == nullptr)
+		{
+			return nullptr;
+		}
+		WorldCameraAttachment* const attachment{ _world->Subsystems().Get<WorldCameraAttachment>() };
+		return attachment != nullptr ? attachment->Director(kMainCameraView) : nullptr;
 	}
 
 	GameViewportClient::PendingPlayCommand GameViewportClient::TryConsumePendingPlayCommand()
@@ -21,11 +45,21 @@ namespace zen
 		return command;
 	}
 
-	void GameViewportClient::LateUpdate(float /*deltaSeconds*/)
+	void GameViewportClient::LateUpdate(const float deltaSeconds)
 	{
-		// 位置/回転/FOV だけを書き換える(near/far/projection は fallback から引き継ぐ)。
-		// 解決できない間は直前の視点を保つ(カメラエンティティの一時的な欠落でカットしない)。
-		_hasActiveCamera = _world != nullptr && ResolveActiveCamera(*_world, _camera);
+		// View の唯一の消費者としてここで 1 回だけ Director を進め、確定 Frame を視点として写す。
+		// source の選択・ブレンド・不連続の判定は Director の責務(この client は判断を持たない)。
+		CameraDirector* const director{ Director() };
+		if (director == nullptr)
+		{
+			_hasActiveCamera = false; // 添付なし(ヘッドレス等)= fallback のまま
+			return;
+		}
+		director->Advance(*_world, deltaSeconds);
+		const CameraFrame& frame{ director->Frame() };
+		_camera = frame.state;
+		_hasActiveCamera = frame.hasSource;
+		_discontinuitySerial = frame.discontinuitySerial;
 	}
 
 	void GameViewportClient::SetInputActive(const bool active)

@@ -8,7 +8,7 @@
 #include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderTerrainSystem.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/SamplerCache.h>
 #include <ZnRhi/RhiFwd.h>
@@ -89,12 +89,12 @@ namespace zen
 		RebuildReport RebuildStalePipelines();
 
 		/**
-		* viewport 毎の RenderViewState(テンポラル履歴・露出適応の所有者。UE FSceneViewState 同形)。
+		* viewport 毎の ViewportHistory(テンポラル履歴・露出適応の所有者。UE FSceneViewState 同形)。
 		* パイプラインと**別キー管理**: パイプラインを作り直しても履歴は失わない。viewport 生成時に
 		* 明示生成し(GetOrCreateViewportPipeline と対で呼ぶ)、閉鎖時は DestroyViewState で破棄する。
 		*/
-		[[nodiscard]] RenderViewState& GetOrCreateViewState(uint64_t viewportId);
-		[[nodiscard]] RenderViewState* FindViewState(uint64_t viewportId) noexcept;
+		[[nodiscard]] ViewportHistory& GetOrCreateViewState(uint64_t viewportId);
+		[[nodiscard]] ViewportHistory* FindViewState(uint64_t viewportId) noexcept;
 
 		/** ビューポート閉鎖時に呼ぶ(履歴 GPU 実体は rhi の遅延解放に乗る)。未生成なら no-op。 */
 		void DestroyViewState(uint64_t viewportId);
@@ -105,6 +105,12 @@ namespace zen
 		* 完了していること(WaitIdle か MaxFramesInFlight 経過)を保証すること。
 		*/
 		void DestroyViewportPipeline(uint64_t viewportId);
+
+		/**
+		* 診断: viewport パイプラインの計画と直近の Render をログへ出す(コンソール `renderpipeline.dump [viewportId]`。
+		* 省略 = 全 viewport)。内容は RenderPipeline::DescribePlan。
+		*/
+		void DumpViewportPipelines(uint64_t viewportId = ~0ull) const;
 
 		/**
 		* dev 用の既定(fallback)マテリアルを登録する(**一時的**: 将来レベル/ワールドのロードに置き換える)。
@@ -126,7 +132,7 @@ namespace zen
 		//  - **sim フレーム番号**(EngineLoop の tick 数。TickInfo::frameNumber・自動化の --*-frame)
 		//  - **描画フレーム番号**(<see cref="RenderFrameIndex"/>。view.FrameIndex・履歴パリティ・readback リングの
 		//    スロット・binder の BeginFrame)。描画しなかった tick では進まない = sim と 1:1 とは限らない。
-		// 描画へ渡る値は同期点で RenderInput に写したコピーで、描画中に GT のカウンタを読む経路は無い。
+		// 描画へ渡る値は同期点で CapturedView に写したコピーで、描画中に GT のカウンタを読む経路は無い。
 
 		/**
 		* 描画フレームを開く(Device::BeginFrame + アップロードページ回収 + 完了したピック結果の回収)。
@@ -205,7 +211,7 @@ namespace zen
 		uint64_t _renderFrameIndex{ 0 };
 		bool _inRenderFrame{ false };
 		std::vector<RenderScene*> _scenes; // 生存中の RenderScene(非所有。scene の ctor/dtor が登録/解除)
-		std::unordered_map<uint64_t, std::unique_ptr<RenderViewState>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)
+		std::unordered_map<uint64_t, std::unique_ptr<ViewportHistory>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> _viewportPipelines; // 最後に宣言 = 最初に破棄
 	};
 }

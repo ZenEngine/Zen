@@ -24,7 +24,7 @@ namespace zen
 		explicit SkyNode(const RenderPipelineBuildContext& context);
 		~SkyNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 		[[nodiscard]] SkyAtmosphereRenderer& Atmosphere() noexcept { return _atmosphere; }
 		[[nodiscard]] VolumetricCloudsPass& Clouds() noexcept { return *_volumetricCloudsPass; }

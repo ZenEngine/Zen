@@ -1,4 +1,4 @@
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnEditorRuntime/AssetThumbnailSubsystem.h>
 

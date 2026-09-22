@@ -1,3 +1,4 @@
+#include "TestPaths.h" // FindSandboxCookedDir(exe 相対)
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
@@ -65,20 +66,7 @@ namespace zen::test
 
 	TEST(MeshletPerfBenchmark, CookedSceneCvarSweep)
 	{
-		const std::filesystem::path candidates[]{
-			L"Samples/Sandbox/Intermediate/Cooked",
-			L"../../../../Samples/Sandbox/Intermediate/Cooked",
-		};
-		std::filesystem::path cookedDir{};
-		std::error_code ec{};
-		for (const std::filesystem::path& candidate : candidates)
-		{
-			if (std::filesystem::exists(candidate, ec))
-			{
-				cookedDir = candidate;
-				break;
-			}
-		}
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() }; // exe 相対(CWD 非依存)
 		if (cookedDir.empty())
 		{
 			GTEST_SKIP() << "Cooked ディレクトリなし";

@@ -52,7 +52,9 @@
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
-#include <ZnEngine/GameViewportClient.h> // 実行側 client(アクティブ CameraComponent の視点+入力所有)
+#include <ZnEngine/GameViewportClient.h> // 実行側 client(CameraDirector の確定 Frame を読む+入力所有)
+#include <ZnEngine/Camera/WorldCameraAttachment.h> // per-world: View ごとの CameraDirector(視点の唯一の書き手)
+#include <ZnEngine/Entity/Entity.h> // camera.target(名前 → Entity)
 #include <ZnEngine/Entity/PlayWorldSetup.h> // PopulatePlayWorld(サブシステム→複製の起動順の真実)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Strings/StringParse.h> // ParseFloatOr(camera.set 等のコンソール引数パースの正典)
@@ -76,6 +78,9 @@ namespace zen
 		// ---- カメラ再現コンソールコマンド(比較/A-B 用。参照リファレンスと同じ視点を固定して撮る) ----
 		// 現在の EngineLoop が注入した viewport client。camera.set/get はこれを介して姿勢を読み書きする。
 		IViewportClient* g_consoleViewportClient{ nullptr };
+		// 実行中(play)の実行側 client と GameWorld。camera.target/camera.cut は GameWorld の CameraDirector を叩く。
+		GameViewportClient* g_consoleGameViewportClient{ nullptr };
+		World* g_consoleGameWorld{ nullptr };
 
 		// 実行中のメインビューポート所有者の切替要求(console: play.eject)。Tick が消費して PossessGameView を呼ぶ
 		// (描画中/コマンド実行中に client 差し替えをしない=pending パターン)。
@@ -173,6 +178,63 @@ namespace zen
 				ZEN_LOG(LogEngineLoop, Info, u8"[camera.get] camera.set {X} {Y} {Z} {Yaw} {Pitch} {Fov}",
 					position.GetX(), position.GetY(), position.GetZ(),
 					Math::RadiansToDegrees(yaw), Math::RadiansToDegrees(pitch), Math::RadiansToDegrees(fov));
+			}
+		};
+
+		// camera.target <entityName|-> [blendSeconds] — 実行中に映すカメラ Entity を明示する(CameraDirector::SetTarget)。
+		// "-" でターゲット解除(自動=最初の CameraComponent へ戻る)。秒省略=カット(履歴リセット)。
+		zen::ConsoleCommand g_cmdCameraTarget{
+			u8"camera.target",
+			u8"実行中に映すカメラ Entity を指定。 camera.target <entityName|-> [blendSeconds](省略=カット)",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleGameViewportClient == nullptr || g_consoleGameWorld == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.target] 実行モードではありません");
+					return;
+				}
+				CameraDirector* const director{ g_consoleGameViewportClient->Director() };
+				if (director == nullptr || args.size() < 1)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.target] 引数不足。 camera.target <entityName|-> [blendSeconds]");
+					return;
+				}
+				const float seconds{ args.size() >= 2 ? ParseFloatOr(args[1], 0.0f) : 0.0f };
+				const CameraTransitionSpec spec{ CameraTransitionSpec::Blend(seconds) };
+				if (args[0] == StringView{ u8"-" })
+				{
+					director->ClearTarget(spec);
+					ZEN_LOG(LogEngineLoop, Info, u8"[camera.target] ターゲット解除(自動選択へ) blend={Sec}s", seconds);
+					return;
+				}
+				const std::string name{ reinterpret_cast<const char*>(args[0].data()), args[0].size() };
+				for (Entity& entity : g_consoleGameWorld->Entities())
+				{
+					if (entity.GetName() == name)
+					{
+						director->SetTarget(entity.GetId(), spec);
+						ZEN_LOG(LogEngineLoop, Info, u8"[camera.target] {Name} blend={Sec}s", args[0], seconds);
+						return;
+					}
+				}
+				ZEN_LOG(LogEngineLoop, Warning, u8"[camera.target] Entity が見つかりません: {Name}", args[0]);
+			}
+		};
+
+		// camera.cut — 実行中の視点に明示の不連続を入れる(テンポラル履歴のリセット検証用)。
+		zen::ConsoleCommand g_cmdCameraCut{
+			u8"camera.cut",
+			u8"実行中の視点にカット(不連続)を入れる=テンポラル履歴をリセット",
+			[](Span<const StringView>)
+			{
+				CameraDirector* const director{ g_consoleGameViewportClient != nullptr ? g_consoleGameViewportClient->Director() : nullptr };
+				if (director == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.cut] 実行モードではありません");
+					return;
+				}
+				director->Cut();
+				ZEN_LOG(LogEngineLoop, Info, u8"[camera.cut] serial={Serial}", director->Frame().discontinuitySerial + 1u);
 			}
 		};
 
@@ -627,6 +689,8 @@ namespace zen
 		world.Subsystems().Register<WorldAnimationAttachment>(&_tickScheduler, *_resourceManager);
 		// 入力: play 開始で PlayerInputComponent の InputMappingContext をローカルプレイヤーへ積む(Docs/Design/Input.md)。
 		world.Subsystems().Register<WorldInputAttachment>(_playerInputs.get(), _resourceManager.get());
+		// カメラ: View ごとの CameraDirector(視点の唯一の書き手)。実行側 client / C# / Sequence がここを叩く。
+		world.Subsystems().Register<WorldCameraAttachment>();
 	}
 
 	void EngineLoop::InitializeWorldSubsystems(World& world)
@@ -691,7 +755,7 @@ namespace zen
 		{
 			_scriptHost->EnterPlay(gameWorld, remap, componentRemap);
 		}
-		// メインビューポートの所有者を実行側 client へ交代する(視点=GameWorld のアクティブ CameraComponent、
+		// メインビューポートの所有者を実行側 client へ交代する(視点=GameWorld の CameraDirector の確定 Frame、
 		// 入力=全消費。編集側 client は配送対象から外れ、ピック/削除/自由カメラ/パッドが実行中に動かない)。
 		if (!_gameViewportClient)
 		{
@@ -708,6 +772,8 @@ namespace zen
 			// CameraComponent が無いレベルでも編集時の視点から続けて見える(カメラが現れ次第そちらへ)。
 			_gameViewportClient->SetFallbackCamera(_viewportClient->Camera());
 		}
+		g_consoleGameViewportClient = _gameViewportClient.get(); // camera.target/camera.cut の対象
+		g_consoleGameWorld = &gameWorld;
 		PossessGameView(true);
 		ZEN_LOG(LogEngineLoop, Info, u8"[play] GameWorld を生成して実行モードへ遷移");
 	}
@@ -726,6 +792,8 @@ namespace zen
 		}
 		// 所有者を編集側へ戻し、実行側 client から GameWorld の参照を外す(World 破棄より前)。
 		PossessGameView(false);
+		g_consoleGameViewportClient = nullptr;
+		g_consoleGameWorld = nullptr;
 		if (_gameViewportClient)
 		{
 			_gameViewportClient->SetWorld(nullptr);
@@ -766,6 +834,8 @@ namespace zen
 			if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
 			{
 				mainContext->SetCamera(&to->Camera());
+				// 出力の視点供給元の付け替え=不連続(自由カメラ⇄ゲームカメラは飛ぶ)。番号の一致に関係なく履歴を切る。
+				mainContext->InvalidateTemporalHistory();
 			}
 		}
 		// ゲーム側のマッピングコンテキスト(Input.json の activeByDefault)は実行側が所有者の間だけ積む。
@@ -1266,10 +1336,20 @@ namespace zen
 				|| (request == PossessRequest::Toggle && !_gameViewPossessed));
 		}
 
-		// LateUpdate: ワールドから視点を解決する client(実行側=アクティブ CameraComponent)の更新。
+		// LateUpdate: ワールドから視点を解決する client(実行側=CameraDirector の Frame を読む)の更新。
 		// Update 位相の後=今フレームのゲーム/物理移動を反映した視点で描く。エンジンは C# を知らない:
-		// スクリプトはカメラエンティティの transform を動かすだけ、client はそれを読むだけ。
+		// スクリプトはカメラエンティティの transform を動かす/Director へ「どれを映すか」を指示するだけ、
+		// client は確定 Frame を読むだけ。
 		_clientList.LateUpdate(deltaSeconds);
+		// 視点の不連続(カメラカット/テレポート)を各 viewport が一度だけ消費してテンポラル履歴を切る
+		// (番号の真実は client=Director の Frame。連続ブレンドでは進まない)。
+		for (IViewportClient* const client : _clientList.Clients())
+		{
+			if (ViewportContext* context{ client != nullptr ? _viewports.get(client->Viewport()) : nullptr })
+			{
+				context->ConsumeCameraDiscontinuity(client->CameraDiscontinuitySerial());
+			}
+		}
 
 		if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
 		{
@@ -1476,7 +1556,7 @@ namespace zen
 		// (カメラ LateUpdate・PreRender のプレビュー/サムネイル更新・上の SetFrameCount)より後であること。
 		for (ViewportContext& context : _viewports)
 		{
-			context.CaptureRenderInput();
+			context.CaptureView();
 		}
 
 		// フレーム中に積まれたバッチ転送(メッシュ VB/IB・スキン済み VB ヘッダ等)を描画発行の直前に
@@ -1514,7 +1594,7 @@ namespace zen
 		//
 		// ホバー/ドラッグの解決(Update)は入力処理なので**ゲーム側のここ**で行い、見た目だけを描画入力として
 		// 公開する(GizmoPass は公開済みの GizmoDrawState を読むだけ = 描画パスがギズモ本体を読み書きしない)。
-		// 視点は担当 view の確定済み描画入力(上の CaptureRenderInput)= 描かれる絵と同じカメラで解く。
+		// 視点は担当 view の確定済み描画入力(上の CaptureView)= 描かれる絵と同じカメラで解く。
 		{
 			const ViewportId focusedViewport{ _clientList.Focus() };
 			TransformGizmo& gizmo{ TransformGizmo::Get() };
@@ -1522,7 +1602,7 @@ namespace zen
 			const ViewportId gizmoViewport{ focusedViewport == ViewportId::invalid() ? _mainViewportId : focusedViewport };
 			if (const ViewportContext* gizmoContext{ _viewports.get(gizmoViewport) })
 			{
-				const ViewportContext::RenderInput& input{ gizmoContext->GetRenderInput() };
+				const ViewportContext::CapturedView& input{ gizmoContext->GetCapturedView() };
 				const uint32_t width{ gizmoContext->GetViewport().Width() };
 				const uint32_t height{ gizmoContext->GetViewport().Height() };
 				if (input.hasCamera && width > 0 && height > 0)

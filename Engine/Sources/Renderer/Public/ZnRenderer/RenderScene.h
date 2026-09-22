@@ -37,6 +37,7 @@ namespace zen
 	class MaterialShaderCache;
 	class GiProbeVolume;
 	class MeshletScene;
+	class RenderSceneApplier;
 	class RenderSystem;
 
 	/**
@@ -163,6 +164,15 @@ namespace zen
 		*/
 		void EndRenderFrame();
 
+		/**
+		* RenderSceneUpdate(結線層が同期点で作る所有 packet)の適用側。RenderObjectId → feature ハンドルの
+		* 対応表を持つ。結線層は feature を直接呼ばず、packet を作って Applier().Apply に渡す(§7-4)。
+		*/
+		[[nodiscard]] RenderSceneApplier& Applier() noexcept { return *_applier; }
+
+		/** この scene の世代(プロセス内で一意・生成ごとに増える)。packet の宛先照合に使う。 */
+		[[nodiscard]] uint64_t Epoch() const noexcept { return _epoch; }
+
 		/** DrawPacket を提出する feature 群(RenderViewport が毎フレーム回す)。 */
 		[[nodiscard]] const std::vector<IRenderFeature*>& Features() const noexcept { return _features; }
 
@@ -264,6 +274,8 @@ namespace zen
 		std::unique_ptr<RayTracingScene> _rayTracing;
 		std::unique_ptr<GiProbeVolume> _giProbeVolume; // 適応プローブボリューム GI(ベイク結果 = シーンのデータ)
 		std::unique_ptr<MeshletScene> _meshletScene;
+		std::unique_ptr<RenderSceneApplier> _applier; // feature 群より後に宣言 = 先に破棄(対応表のハンドルを feature へ返す)
+		uint64_t _epoch{ 0 };
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
 		std::unordered_map<uint32_t, void*> _featureByKey{}; // 型キー → feature(組み込み+拡張。非所有ビュー)
 		std::vector<OwnedFeature> _ownedFeatures{};          // 拡張 feature の所有(登録順に破棄=逆順)

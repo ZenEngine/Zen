@@ -48,7 +48,14 @@
             <SolidColorBrush x:Key="ZenControlsBorderBrush" Color="{StaticResource ZenBorderDarkColor}" />
             <SolidColorBrush x:Key="ZenControlsHoverBrush" Color="{StaticResource ZenHoverColor}" />
             <SolidColorBrush x:Key="ZenControlsAccentBrush" Color="{StaticResource ZenAccentColor}" />
+            <SolidColorBrush x:Key="ZenControlsAccentHoverBrush" Color="{StaticResource ZenAccentHoverColor}" />
             <SolidColorBrush x:Key="ZenControlsInvalidBrush" Color="#D85A5A" />
+            <!-- ダイアログ窓(ZenDialogWindow)の枠をアプリのパレットへ合わせる。 -->
+            <SolidColorBrush x:Key="ZenControlsWindowBrush" Color="{StaticResource ZenBgWindowColor}" />
+            <SolidColorBrush x:Key="ZenControlsTitleBarBrush" Color="#1A1D1F" />
+            <SolidColorBrush x:Key="ZenControlsHeaderBrush" Color="{StaticResource ZenBgToolbarColor}" />
+            <SolidColorBrush x:Key="ZenControlsBorderDarkBrush" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="ZenControlsCaptionCloseHoverBrush" Color="#C42B1C" />
             <SolidColorBrush x:Key="ZenControlsAxisXBrush" Color="#D85A5A" />
             <SolidColorBrush x:Key="ZenControlsAxisYBrush" Color="#7DBE5A" />
             <SolidColorBrush x:Key="ZenControlsAxisZBrush" Color="#5A8CD8" />
@@ -68,6 +75,49 @@
     <!-- 再生範囲の括弧(ルーラ): 開始 = 緑、終了 = 赤。 -->
     <SolidColorBrush x:Key="ZenControlsRangeStartBrush" Color="#6FC46A" />
     <SolidColorBrush x:Key="ZenControlsRangeEndBrush" Color="#E06A6A" />
+
+            <!-- ===== Slider(Fluent 既定の上書き。DCC / ゲームエンジン風の細トラック + 小つまみ) =====
+                 Fluent 既定はタッチ前提で背が高く(32 DIP)つまみも大きいため、密なツールバーや詳細パネルでは
+                 行の高さを押し広げて浮いて見える。下のキーは Fluent の Slider ControlTheme が引くものなので、
+                 テンプレートを丸ごと書き直さずに見た目だけを差し替えられる(= Avalonia 更新でテンプレートが
+                 変わっても壊れにくい)。
+                 色は無彩色のコントラスト(NumericBox のスクラブ帯と同じ考え方)+ 値側だけアクセント。 -->
+            <x:Double x:Key="SliderHorizontalHeight">20</x:Double>
+            <x:Double x:Key="SliderVerticalWidth">20</x:Double>
+            <x:Double x:Key="SliderTrackThemeHeight">4</x:Double>
+            <!-- つまみ: 縦長の小さなカプセル(Blender / Unity のハンドルに近い。丸より掴む場所が分かりやすい)。 -->
+            <x:Double x:Key="SliderHorizontalThumbWidth">9</x:Double>
+            <x:Double x:Key="SliderHorizontalThumbHeight">15</x:Double>
+            <x:Double x:Key="SliderVerticalThumbWidth">15</x:Double>
+            <x:Double x:Key="SliderVerticalThumbHeight">9</x:Double>
+            <CornerRadius x:Key="SliderThumbCornerRadius">2</CornerRadius>
+            <Thickness x:Key="SliderBorderThemeThickness">0</Thickness>
+            <!-- トラックの上下に入る余白**行**。型は Thickness ではなく **GridLength**(Thickness で上書きすると
+                 実行時にキャストで落ちる)。既定のままだと上の行が高さを食い、背を低くしたぶんトラック帯が
+                 下へはみ出して**クリップされる = 溝が一切見えない**(つまみだけ見える)。0 にして中央へ戻す。 -->
+            <GridLength x:Key="SliderPreContentMargin">0</GridLength>
+            <GridLength x:Key="SliderPostContentMargin">0</GridLength>
+            <x:Double x:Key="SliderOutsideTickBarThemeHeight">3</x:Double>
+            <!-- 溝(未到達側)。**背景より明るく**する: パネル/ツールバーの地(#1E2225)より暗い色にすると、
+                 4 DIP の細い帯では差が出ず「スライダーが無い」ように見える(値側だけアクセントで浮く)。
+                 凹みは色の暗さではなく、細さと値側との明度差で示す。 -->
+            <SolidColorBrush x:Key="SliderTrackFill" Color="#454B51" />
+            <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#525960" />
+            <SolidColorBrush x:Key="SliderTrackFillPressed" Color="#525960" />
+            <SolidColorBrush x:Key="SliderTrackFillDisabled" Color="#2E3236" />
+            <!-- 値側(到達済み)の色は **Slider.Foreground** が塗る(Fluent のテンプレートは PART_DecreaseButton の
+                 Background をそこから取る)。SliderTrackValueFill* は効かないので置かない。下の Style を参照。 -->
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#C8CDD2" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#E8ECEF" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundDisabled" Color="#4E555B" />
+            <SolidColorBrush x:Key="SliderContainerBackground" Color="Transparent" />
+            <SolidColorBrush x:Key="SliderContainerBackgroundPointerOver" Color="Transparent" />
+            <SolidColorBrush x:Key="SliderContainerBackgroundPressed" Color="Transparent" />
+            <SolidColorBrush x:Key="SliderContainerBackgroundDisabled" Color="Transparent" />
+            <SolidColorBrush x:Key="SliderTickBarFill" Color="#5A6167" />
+            <SolidColorBrush x:Key="SliderTickBarFillDisabled" Color="#3A3F44" />
+            <SolidColorBrush x:Key="SliderInlineTickBarFill" Color="#1E2225" />
 
             <!-- ===== コントロール寸法 (テーマ集約・個別指定しない) =====
                  入力系コントロール(TextBox/NumericUpDown/ComboBox 等)の標準高さ。
@@ -343,6 +393,37 @@
         <Setter Property="CornerRadius" Value="3" />
         <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
         <Setter Property="Padding" Value="8,2" />
+    </Style>
+
+    <!-- ===== Slider ===== -->
+    <!-- 既定の最小寸法(Fluent はタッチ前提で下限が大きい)を外す。上の Slider*Height/Width が効くようにする。 -->
+    <Style Selector="Slider">
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <!-- 値側(到達済み)の帯の色。Fluent のテンプレートがここから取る。 -->
+        <Setter Property="Foreground" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <Style Selector="Slider:horizontal">
+        <Setter Property="Height" Value="20" />
+    </Style>
+    <Style Selector="Slider:vertical">
+        <Setter Property="Width" Value="20" />
+    </Style>
+    <!-- トラックの端を丸める(細いので角があると欠けて見える)。溝と値側は別の RepeatButton。 -->
+    <Style Selector="Slider /template/ RepeatButton">
+        <Setter Property="CornerRadius" Value="2" />
+    </Style>
+    <!-- 値側 / 未到達側。Foreground 由来の既定に依らず明示する(どちらの帯かを名前で特定できる)。 -->
+    <Style Selector="Slider /template/ RepeatButton#PART_DecreaseButton">
+        <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <Style Selector="Slider:pointerover /template/ RepeatButton#PART_DecreaseButton">
+        <Setter Property="Background" Value="#4C8EBF" />
+    </Style>
+    <!-- つまみ: 枠線を持たせて溝の上でも輪郭が出るようにする(白一色だと値側の明るい帯に溶ける)。 -->
+    <Style Selector="Slider /template/ Thumb">
+        <Setter Property="BorderBrush" Value="#101315" />
+        <Setter Property="BorderThickness" Value="1" />
     </Style>
 
     <!-- ===== ScrollBar (細スリム・オーバーレイ) ===== -->

@@ -20,7 +20,7 @@ namespace zen
 		explicit TranslucentNode(const RenderPipelineBuildContext& context);
 		~TranslucentNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

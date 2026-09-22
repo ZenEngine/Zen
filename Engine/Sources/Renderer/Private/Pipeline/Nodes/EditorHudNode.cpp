@@ -10,7 +10,7 @@
 #include <ZnRenderer/FoliageFeature.h>
 #include <ZnRenderer/RenderScene.h> // ctx.scene->GetFoliageFeature/GetMeshletScene(不完全型のまま -> は使えない)
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/DrawPacket.h>
@@ -23,7 +23,7 @@ namespace zen
 	{
 		// GPU 生成の植生(CPU 側に描画 packet が無い)の選択マスク入力。VisBuffer 経路が有効で選択があるときだけ有効
 		// (置き換え表示の分岐では GBuffer/MeshletCull が無い = 無効のまま)。
-		[[nodiscard]] VisBufferSelectionMask MakeVisBufferSelectionMask(RenderPipelineContext& ctx)
+		[[nodiscard]] VisBufferSelectionMask MakeVisBufferSelectionMask(RenderFrame& ctx)
 		{
 			VisBufferSelectionMask mask{};
 			const GBufferProduct::Type* const gbuffer{ ctx.TryRead<GBufferProduct>() };
@@ -69,7 +69,7 @@ namespace zen
 
 	}
 
-	void EditorHudNode::BuildGraph(RenderPipelineContext& ctx)
+	void EditorHudNode::BuildGraph(RenderFrame& ctx)
 	{
 		RenderGraph& graph{ ctx.graph };
 		RenderView& view{ ctx.view };

@@ -21,7 +21,7 @@ namespace zen
 		explicit VelocityNode(const RenderPipelineBuildContext& context);
 		~VelocityNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 		[[nodiscard]] VelocityPass& Pass() noexcept { return *_velocityPass; }
 
 	private:

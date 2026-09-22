@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.App.Import
@@ -15,7 +16,7 @@ namespace ZenEditor.App.Import
     /// 変更されたソースをチェック付きで一覧し、[Reimport](既定・選択分を記録済み設定で焼き直す)/
     /// [Ignore](今回の変更は無視=次に変わるまで尋ねない)/ [Later](Esc。次の契機で再度尋ねる)。
     /// </summary>
-    internal sealed class ReimportSourcesDialog : Window
+    internal sealed class ReimportSourcesDialog : ZenDialogWindow
     {
         public static async Task<ReimportPromptResult> ShowAsync(Window? owner, IReadOnlyList<ImportLedgerEntry> outOfDate)
         {
@@ -33,11 +34,13 @@ namespace ZenEditor.App.Import
         private ReimportSourcesDialog(IReadOnlyList<ImportLedgerEntry> outOfDate)
         {
             Title = "Source Files Changed";
+            // 件数が多いと縦に伸びるのでリサイズ可(ZenDialogWindow の既定は固定サイズ)。
+            SizeToContent = SizeToContent.Manual;
+            CanResize = true;
             Width = 640;
             Height = 420;
             MinWidth = 480;
             MinHeight = 280;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
             var list = new StackPanel { Spacing = 6 };
             foreach (ImportLedgerEntry entry in outOfDate)
@@ -64,25 +67,23 @@ namespace ZenEditor.App.Import
                 list.Children.Add(check);
             }
 
-            var reimport = new Button { Content = "Reimport", IsDefault = true, MinWidth = 90 };
-            reimport.Click += (_, _) => Close(new ReimportPromptResult(ReimportPromptChoice.Reimport, Selected()));
-            var ignore = new Button { Content = "Ignore", MinWidth = 90 };
-            ignore.Click += (_, _) => Close(new ReimportPromptResult(ReimportPromptChoice.Ignore, outOfDate));
-            var later = new Button { Content = "Later", IsCancel = true, MinWidth = 90 };
-            later.Click += (_, _) => Close(ReimportPromptResult.LaterResult);
+            Button reimport = AddButton("Reimport", ZenDialogButtonKind.Primary,
+                () => Close(new ReimportPromptResult(ReimportPromptChoice.Reimport, Selected())));
+            AddButton("Ignore", ZenDialogButtonKind.Secondary,
+                () => Close(new ReimportPromptResult(ReimportPromptChoice.Ignore, outOfDate)));
+            AddButton("Later", ZenDialogButtonKind.Cancel, () => Close(ReimportPromptResult.LaterResult));
 
-            var selectAll = new Button { Content = "All" };
+            // 補助操作(全選択/全解除)はフッタの左端 = 主操作のボタン列と視覚的に分ける。
+            var selectAll = new Button { Content = "All", MinWidth = 56 };
             selectAll.Click += (_, _) => { foreach ((CheckBox c, _) in _rows) { c.IsChecked = true; } };
-            var selectNone = new Button { Content = "None" };
+            var selectNone = new Button { Content = "None", MinWidth = 56 };
             selectNone.Click += (_, _) => { foreach ((CheckBox c, _) in _rows) { c.IsChecked = false; } };
-
-            var buttons = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 12, 0, 0) };
-            var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { selectAll, selectNone } };
-            DockPanel.SetDock(left, Avalonia.Controls.Dock.Left);
-            buttons.Children.Add(left);
-            var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { reimport, ignore, later } };
-            DockPanel.SetDock(right, Avalonia.Controls.Dock.Right);
-            buttons.Children.Add(right);
+            SetFooterLeft(new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children = { selectAll, selectNone },
+            });
 
             var message = new TextBlock
             {
@@ -92,13 +93,11 @@ namespace ZenEditor.App.Import
                 TextWrapping = TextWrapping.Wrap,
             };
 
-            var root = new DockPanel { Margin = new Thickness(16) };
+            var root = new DockPanel();
             DockPanel.SetDock(message, Avalonia.Controls.Dock.Top);
             root.Children.Add(message);
-            DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Bottom);
-            root.Children.Add(buttons);
             root.Children.Add(new ScrollViewer { Margin = new Thickness(0, 12, 0, 0), Content = list });
-            Content = root;
+            SetBody(root);
 
             Opened += (_, _) => reimport.Focus();
         }

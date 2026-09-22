@@ -11,7 +11,7 @@
 * 登録された全 Effect の Params を 1 つのバッファに持つ値の器(Docs/Design/PostProcessRegistry.md §5)。
 *
 * 2 つの用途で同じ型を使う:
-*  - **基底 / レイヤ**: 書き手が Override フラグ付きで Params を入れる(RenderViewState.postProcessBase 等)
+*  - **基底 / レイヤ**: 書き手が Override フラグ付きで Params を入れる(ViewportHistory.postProcessBase 等)
 *  - **解決結果**: Reset(既定値)の上にレイヤを Blend した最終値。描画はこれだけを読む(RenderView が指す)
 * 描画中は不変。書くのは同期点(ViewportRenderer の解決)だけ。
 * Params の実体は TypeInfo の ConstructAt / DestructAt で扱う(非 POD メンバを持つ Params も可)。

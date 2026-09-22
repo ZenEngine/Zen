@@ -73,6 +73,24 @@ namespace ZenEditor.Core.Assets
             s_documents.Add(new WeakReference<EntityDocument>(document));
         }
 
+        /// <summary>
+        /// この個体(参照同一)を索引に持つドキュメント(無ければ null)。行のダブルクリック等、「エンティティだけが
+        /// 渡ってきて、どの窓(レベル/Prefab エディタ)のものか分からない」受け手が引く。新しい順。
+        /// </summary>
+        public static EntityDocument? FindOwning(Entity entity)
+        {
+            for (int i = s_documents.Count - 1; i >= 0; i--)
+            {
+                if (s_documents[i].TryGetTarget(out EntityDocument? document)
+                    && document.Index.TryGetEntity(entity.Id, out Entity indexed)
+                    && ReferenceEquals(indexed, entity))
+                {
+                    return document;
+                }
+            }
+            return null;
+        }
+
         /// <summary>この Undo 履歴へ編集を積む、いちばん新しいドキュメント(無ければ null)。</summary>
         public static EntityDocument? FindForUndo(IUndoRedo? undo)
         {
@@ -139,6 +157,22 @@ namespace ZenEditor.Core.Assets
                 }
                 StripDerived(entity.Children);
             }
+        }
+
+        /// <summary>
+        /// この個体を削除する変更列。拡張が意味を持つ個体(Prefab の配置ルート等)はその拡張が決め、それ以外は
+        /// 通常の <see cref="DeleteEntity"/>。削除の入口は必ずここを通す(<see cref="IEntityDocumentExtension.DeleteChanges"/>)。
+        /// </summary>
+        public IReadOnlyList<ISceneChange> DeleteChangesFor(Entity entity)
+        {
+            foreach (IEntityDocumentExtension extension in _extensions)
+            {
+                if (extension.DeleteChanges(this, entity) is { } changes)
+                {
+                    return changes;
+                }
+            }
+            return new ISceneChange[] { new DeleteEntity(entity.Id) };
         }
 
         private void HydrateExtensions()

@@ -2,6 +2,7 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneApplier.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/PointLightFeature.h>
@@ -215,6 +216,71 @@ namespace zen::test
 		EXPECT_EQ(h.PointLights(), 0u);
 		EXPECT_EQ(h.binder.TrackedComponentCount(), 0u);
 		EXPECT_EQ(h.binder.ResolvePickingId(0), 0u);
+	}
+
+	// 所有 packet 経路(§7-4 段 1): ライトは binder が feature を呼ばず RenderSceneUpdate を積み、Applier が適用する。
+	//  - 同一同期点で Remove と再 Upsert が並んでも index は再利用されない(Release → 次の同期点まで保留)
+	//  - 破棄済み scene 世代宛ての packet は捨てられる(rejected)
+	//  - 旧世代 ID への遅着 Upsert は無視される
+	TEST(RenderSceneBinder, LightPacketsApplyThroughSceneApplier)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+		RenderSceneApplier& applier{ h.scene.Applier() };
+
+		const EntityHandle a{ h.AddPointLightEntity("a") };
+		EXPECT_EQ(h.PointLights(), 1u);
+		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
+		const uint64_t firstSequence{ applier.LastAppliedSequence() };
+		EXPECT_GE(firstSequence, 1u);
+
+		// 破棄 → Remove → 再生成 → Upsert。同じ tick 内でも index は再利用されず、件数は 1 で安定する。
+		h.world.DestroyEntity(a);
+		h.world.FlushPendingDestroys();
+		EXPECT_EQ(h.PointLights(), 0u);
+		EXPECT_EQ(applier.TrackedObjectCount(), 0u);
+		(void)h.AddPointLightEntity("b");
+		EXPECT_EQ(h.PointLights(), 1u);
+		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
+		EXPECT_GT(applier.LastAppliedSequence(), firstSequence);
+
+		// 遅着: 存在しない旧世代 ID への Upsert は無視され、件数が増えない。
+		{
+			// テストが手で作る packet は sequence=0(順序主張なし)。binder(唯一の正規 producer)の連番を追い越さない。
+			RenderSceneUpdate stale{};
+			stale.sequence = 0;
+			stale.sceneEpoch = h.scene.Epoch();
+			LightUpsert light{};
+			light.object = RenderObjectId{ 0, 1 }; // index 0 は世代 2 以上が占有(または空き)= 旧世代
+			light.kind = RenderLightKind::Point;
+			stale.lights.push_back(light);
+			const RenderSceneUpdateResult result{ applier.Apply(stale) };
+			EXPECT_FALSE(result.rejected);
+		}
+		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
+
+		// 宛先世代の不一致は丸ごと捨てる。
+		{
+			RenderSceneUpdate wrongScene{};
+			wrongScene.sequence = 0;
+			wrongScene.sceneEpoch = h.scene.Epoch() + 1000;
+			LightUpsert light{};
+			light.object = RenderObjectId{ 50, 1 };
+			light.kind = RenderLightKind::Point;
+			wrongScene.lights.push_back(light);
+			EXPECT_TRUE(applier.Apply(wrongScene).rejected);
+		}
+		EXPECT_EQ(h.PointLights(), 1u);
+
+		// Reset で全解放(Applier の対応表も空になる)。
+		h.binder.Reset();
+		EXPECT_EQ(h.PointLights(), 0u);
+		EXPECT_EQ(applier.TrackedObjectCount(), 0u);
 	}
 
 	// 単一 writer / freeze 契約(RenderSceneWriteGate): 同期点の外の書き込みは数えられ、窓の中は数えられない。

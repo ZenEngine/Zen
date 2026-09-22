@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
@@ -20,7 +21,7 @@ namespace ZenEditor.App.Import
     /// 下に [Reset to Defaults] … [Import] [Import All] [Cancel]。<b>既定 = Import</b>(Enter)、Esc = Cancel。
     /// options はその場で書き換える(呼び出し側の <see cref="ImportPromptRequest.Options"/> が結果)。
     /// </summary>
-    internal sealed class ImportOptionsDialog : Window
+    internal sealed class ImportOptionsDialog : ZenDialogWindow
     {
         public static Task<ImportPromptChoice> ShowAsync(
             Window? owner, ImportPromptRequest request, Func<object?> createDefaults,
@@ -39,11 +40,13 @@ namespace ZenEditor.App.Import
         {
             string fileName = Path.GetFileName(request.SourcePath);
             Title = (request.IsReimport ? "Reimport Options - " : "Import Options - ") + fileName;
+            // オプションの行数が型によって変わるのでリサイズ可(ZenDialogWindow の既定は固定サイズ)。
+            SizeToContent = SizeToContent.Manual;
+            CanResize = true;
             Width = 560;
             Height = 520;
             MinWidth = 420;
             MinHeight = 320;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
             // ---- PropertyGrid(options の型を reflection で列挙。Undo なし・選択は隔離)。 ----
             ConfigSchema schema = ConfigReflector.BuildSchema(request.Options.GetType());
@@ -52,8 +55,8 @@ namespace ZenEditor.App.Import
             details.SetObject(schema.Root, new NativeTarget(request.Options));
             var grid = new DetailPanel.Views.DetailPanel { DataContext = details };
 
-            // ---- ヘッダ: ファイル名(太字)/ソースパス/取り込み先。 ----
-            var header = new StackPanel
+            // ---- ヘッダ帯(ZenDialogWindow): ファイル名(太字)/ソースパス/取り込み先。 ----
+            SetHeader(new StackPanel
             {
                 Spacing = 2,
                 Children =
@@ -68,9 +71,11 @@ namespace ZenEditor.App.Import
                     },
                     new TextBlock { Text = "→ " + request.TargetFolderVirtual, Opacity = 0.7 },
                 },
-            };
+            });
 
-            // ---- ボタン列。 ----
+            SetBody(new ScrollViewer { Content = grid });
+
+            // ---- フッタ(ZenDialogWindow): 左 = 補助(既定に戻す)、右 = 主操作。 ----
             var reset = new Button { Content = "Reset to Defaults", MinWidth = 120 };
             reset.Click += (_, _) =>
             {
@@ -80,47 +85,14 @@ namespace ZenEditor.App.Import
                     details.Refresh(); // write-through 対象を書き換えたので行を作り直す
                 }
             };
-            var import = new Button
-            {
-                Content = request.IsReimport ? "Reimport" : "Import",
-                IsDefault = true,
-                MinWidth = 90,
-            };
-            import.Click += (_, _) => Close(ImportPromptChoice.Import);
-            var importAll = new Button
-            {
-                Content = $"Import All ({request.RemainingCount + 1})",
-                MinWidth = 90,
-                IsVisible = request.RemainingCount > 0,
-            };
-            importAll.Click += (_, _) => Close(ImportPromptChoice.ImportAll);
-            var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 90 };
-            cancel.Click += (_, _) => Close(ImportPromptChoice.Cancel);
+            SetFooterLeft(reset);
 
-            var buttons = new DockPanel { LastChildFill = false };
-            DockPanel.SetDock(reset, Avalonia.Controls.Dock.Left);
-            buttons.Children.Add(reset);
-            var right = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                Children = { import, importAll, cancel },
-            };
-            DockPanel.SetDock(right, Avalonia.Controls.Dock.Right);
-            buttons.Children.Add(right);
-
-            var root = new DockPanel { Margin = new Thickness(16) };
-            DockPanel.SetDock(header, Avalonia.Controls.Dock.Top);
-            root.Children.Add(header);
-            DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Bottom);
-            buttons.Margin = new Thickness(0, 12, 0, 0);
-            root.Children.Add(buttons);
-            root.Children.Add(new ScrollViewer
-            {
-                Margin = new Thickness(0, 12, 0, 0),
-                Content = grid,
-            });
-            Content = root;
+            Button import = AddButton(request.IsReimport ? "Reimport" : "Import", ZenDialogButtonKind.Primary,
+                () => Close(ImportPromptChoice.Import));
+            Button importAll = AddButton($"Import All ({request.RemainingCount + 1})", ZenDialogButtonKind.Secondary,
+                () => Close(ImportPromptChoice.ImportAll));
+            importAll.IsVisible = request.RemainingCount > 0;
+            AddButton("Cancel", ZenDialogButtonKind.Cancel, () => Close(ImportPromptChoice.Cancel));
 
             Opened += (_, _) => import.Focus();
         }

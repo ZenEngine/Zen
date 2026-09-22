@@ -23,6 +23,8 @@ namespace ZenEditor.DetailPanel
                 sp.GetRequiredService<IAssetTypeRegistry>(),
                 sp.GetRequiredService<IContentBrowserNavigator>(),
                 sp.GetRequiredService<ZenEditor.AssetTools.IThumbnailService>(),
+                // 生成サービスは App 層が登録する(ヘッドレス/テストでは未登録 = null で「要求しない」)。
+                sp.GetService<ZenEditor.AssetTools.IThumbnailGenerationService>(),
                 sp.GetRequiredService<ZenEditor.AssetTools.IAssetEditorService>(),
                 sp.GetRequiredService<ILogService>()));
 

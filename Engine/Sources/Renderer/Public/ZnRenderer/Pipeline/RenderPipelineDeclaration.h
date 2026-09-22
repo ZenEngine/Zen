@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/Pipeline/RenderPhase.h>
+#include <ZnRenderCore/TypedSlotStore.h> // TypedSlotTypeInfo(成果の型指紋)
 #include <ZnCore/Misc/StringId.h>
 #include <cstdint>
 #include <vector>
@@ -7,21 +8,11 @@
 namespace zen
 {
 	/**
-	* 成果タグの**型指紋**(名前 + サイズ + 整列)。RTTI を使わないので型そのものは持てないが、
-	* 同じ名前の成果を別サイズの型で読み書きする取り違えは compile(Plan)と実行時(ProductStore)の両方で捕まえる。
+	* 成果タグの**型指紋**(名前 + サイズ + 整列)= RenderCore の TypedSlotTypeInfo。同じ名前の成果を別サイズの型で
+	* 読み書きする取り違えは compile(Plan)と実行時(RenderPipelineBlackboard)の両方で捕まえる。
 	* 名前(kName)が成果の同一性の契約 — 別の型に同じ名前を付けてはいけない。
 	*/
-	struct RenderPipelineProductTypeInfo final
-	{
-		StringId name{};
-		uint32_t size{ 0 };
-		uint32_t align{ 0 };
-
-		[[nodiscard]] bool Matches(const RenderPipelineProductTypeInfo& other) const noexcept
-		{
-			return name == other.name && size == other.size && align == other.align;
-		}
-	};
+	using RenderPipelineProductTypeInfo = TypedSlotTypeInfo;
 
 	/** 成果へのアクセス種別(宣言との突き合わせに使う)。 */
 	enum class RenderPipelineProductAccess : uint8_t

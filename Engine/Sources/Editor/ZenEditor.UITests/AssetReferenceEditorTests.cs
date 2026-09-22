@@ -31,7 +31,7 @@ namespace ZenEditor.UITests
             // サービス null はテストの明示選択(production は composition root の DI singleton が必ず供給)。
             editors.RegisterEditor(new AssetReferencePropertyEditor(
                 registry: null, types: null, navigator: null, thumbnails: null,
-                assetEditors: null, log: null).Create); // 未注入でも "None" 表示
+                thumbnailGeneration: null, assetEditors: null, log: null).Create); // 未注入でも "None" 表示
 
             var vm = new DetailPanelViewModel(undo: null, registry: schema.Registry,
                 selection: new SelectionService(), editors: editors);

@@ -63,7 +63,7 @@ namespace zen
 		void ExitPlay();
 		/**
 		* 実行中のメインビューポートの所有者を切り替える。possess=true で実行側 client(GameViewportClient=
-		* アクティブ CameraComponent の視点+入力を全消費)、false で編集側 client(自由カメラ+編集操作)へ
+		* CameraDirector の確定視点+入力を全消費)、false で編集側 client(自由カメラ+編集操作)へ
 		* 戻す(eject: 実行は続く)。EnterPlay が自動で possess し、ExitPlay が自動で戻す。console: play.eject。
 		*/
 		void PossessGameView(bool possess);

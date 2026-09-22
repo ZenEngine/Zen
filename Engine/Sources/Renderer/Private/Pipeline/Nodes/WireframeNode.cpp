@@ -6,7 +6,7 @@
 
 #include "../../Debug/WireframePass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -36,7 +36,7 @@ namespace zen
 
 	}
 
-	void WireframeNode::BuildGraph(RenderPipelineContext& ctx)
+	void WireframeNode::BuildGraph(RenderFrame& ctx)
 	{
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 

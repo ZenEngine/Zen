@@ -48,7 +48,9 @@ namespace ZenEditor.PrefabEditor.Integration
         private async void OnActivated(Entity entity)
         {
             // インスタンス由来の entity(ルート/子孫とも)は DerivedFrom に PrefabLink を持つ。
-            if (entity.DerivedFrom is not PrefabLink link || _scene.ActiveDocument is not { } document)
+            // 所属ドキュメントはレベルとは限らない(Prefab エディタの中のネスト Prefab も同じ経路で開く)。
+            if (entity.DerivedFrom is not PrefabLink link
+                || (EntityDocument.FindOwning(entity) ?? _scene.ActiveDocument) is not { } document)
             {
                 return;
             }

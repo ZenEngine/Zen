@@ -5,7 +5,7 @@
 
 #include "../../Lighting/SubsurfaceScatteringPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <cstdint>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -30,7 +30,7 @@ namespace zen
 
 	}
 
-	void SubsurfaceNode::BuildGraph(RenderPipelineContext& ctx)
+	void SubsurfaceNode::BuildGraph(RenderFrame& ctx)
 	{
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
 		const RGTextureHandle sssDiffuseProduct{ OptionalProduct<SssDiffuseProduct>(ctx) };

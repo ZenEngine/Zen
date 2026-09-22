@@ -1,5 +1,6 @@
 using ZenEditor.Core.Serialization;
 using System;
+using System.Collections.Generic;
 
 namespace ZenEditor.Core.Assets
 {
@@ -39,5 +40,14 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>現在の派生ツリーからブロブを作り直す(null/空を返すとブロブは書かれない)。</summary>
         byte[]? Capture(EntityDocument document);
+
+        /// <summary>
+        /// この個体を「削除する」ことの意味を拡張が決めるなら、その変更列(1 操作ぶん)。関与しなければ null =
+        /// 通常の <see cref="DeleteEntity"/>。例: Prefab の配置ルートは派生ツリーの削除 + 配置レコードの登録解除
+        /// (DeleteEntity だけだとレコードが「ルートを削除した上書き」として残り、保存に参照が焼き付く)。
+        /// 呼び出しは <see cref="EntityDocument.DeleteChangesFor"/>。削除の入口(Outliner / Prefab エディタ /
+        /// グローバル Delete)はすべてそこを通し、個別に DeleteEntity を組み立てない。
+        /// </summary>
+        IReadOnlyList<ISceneChange>? DeleteChanges(EntityDocument document, Entity entity) => null;
     }
 }

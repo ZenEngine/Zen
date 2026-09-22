@@ -1,3 +1,4 @@
+#include "TestPaths.h" // FindSandboxCookedDir(exe 相対)
 #include <ZnMeshCook/RenderMesh.h>
 #include <algorithm>
 #include <cstddef>
@@ -17,21 +18,7 @@ namespace zen::test
 {
 	TEST(MeshletCookedAssetAudit, AllCookedMeshesSatisfyInvariants)
 	{
-		// 実行場所(exe 直起動 / リポジトリルート)どちらでも見つかるよう候補を試す。
-		const std::filesystem::path candidates[]{
-			L"Samples/Sandbox/Intermediate/Cooked",             // CWD = リポジトリルート
-			L"../../../../Samples/Sandbox/Intermediate/Cooked", // CWD = binaries/win64/debug
-		};
-		std::filesystem::path cookedDir{};
-		std::error_code ec{};
-		for (const std::filesystem::path& candidate : candidates)
-		{
-			if (std::filesystem::exists(candidate, ec))
-			{
-				cookedDir = candidate;
-				break;
-			}
-		}
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() }; // exe 相対(CWD 非依存)
 		if (cookedDir.empty())
 		{
 			GTEST_SKIP() << "Cooked ディレクトリなし";

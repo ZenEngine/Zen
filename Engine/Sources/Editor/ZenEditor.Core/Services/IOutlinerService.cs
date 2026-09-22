@@ -94,10 +94,11 @@ namespace ZenEditor.Core.Services
             }
             // 「1 操作 = 1 Undo」。1 件ずつ ApplyLocalChange すると選択数ぶんの履歴が積まれ、
             // Ctrl+Z を 1 回押しても最後の 1 件しか戻らない(=削除が取り消せないように見える)。
+            // 削除の意味は document(拡張)が決める: Prefab の配置ルートなら派生ツリー + 配置レコードごと消える。
             var changes = new List<ISceneChange>(entities.Count);
             foreach (Entity entity in entities)
             {
-                changes.Add(new DeleteEntity(entity.Id));
+                changes.AddRange(doc.DeleteChangesFor(entity));
             }
             string label = entities.Count > 1 ? $"Delete {entities.Count} Entities" : "Delete Entity";
 

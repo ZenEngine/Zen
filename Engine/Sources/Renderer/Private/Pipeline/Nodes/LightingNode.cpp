@@ -15,7 +15,7 @@
 #include "../../RayTracing/GiProbeVolume.h"
 #include "../../Sky/VolumetricCloudsPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -72,7 +72,7 @@ namespace zen
 
 	}
 
-	void LightingNode::BuildGraph(RenderPipelineContext& ctx)
+	void LightingNode::BuildGraph(RenderFrame& ctx)
 	{
 		const SunTransmittanceProduct::Type& sunTransmittance{ ctx.Read<SunTransmittanceProduct>() };
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };

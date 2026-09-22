@@ -10,7 +10,7 @@
 #include "../../RayTracing/GiProbeVolume.h"
 #include <Passes/DebugLightingSpheres.PsDebugLightingSpheres.g.h>
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -29,7 +29,7 @@
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/LightUnits.h>   // ExposureFromEv100 / PhysicalEv100ToMeasurement
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnCore/Logging/Log.h>
 
 namespace zen
@@ -68,7 +68,7 @@ namespace zen
 
 	}
 
-	void DebugSpheresNode::BuildGraph(RenderPipelineContext& ctx)
+	void DebugSpheresNode::BuildGraph(RenderFrame& ctx)
 	{
 		const bool pathTracerActive{ OptionalProduct<PathTracerStateProduct>(ctx).active };
 		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };

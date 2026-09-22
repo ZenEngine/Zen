@@ -15,7 +15,7 @@ namespace zen
 {
 	class PsoCache;
 	class ShaderLibrary;
-	struct RenderPipelineContext;
+	struct RenderFrame;
 	struct RenderScenePrepareContext;
 	struct RenderPipelineNodeRequest;
 	class RenderPipelineRecipe;
@@ -82,9 +82,9 @@ namespace zen
 		RenderPipelineNodeDeclarationBuilder& Product(std::vector<StringId>& list,
 			std::vector<RenderPipelineNodeDeclaration::ProductPhase>* phases, const RenderProductPhase phase)
 		{
-			const StringId key{ RenderPipelineProductStore::Key<Tag>() };
+			const StringId key{ RenderPipelineBlackboard::Key<Tag>() };
 			list.push_back(key);
-			_declaration.productTypes.push_back(RenderPipelineProductStore::TypeInfo<Tag>());
+			_declaration.productTypes.push_back(RenderPipelineBlackboard::TypeInfo<Tag>());
 			if (phases != nullptr && phase != RenderProductPhase::GraphBuild)
 			{
 				phases->push_back(RenderPipelineNodeDeclaration::ProductPhase{ key, phase });
@@ -114,7 +114,7 @@ namespace zen
 	*  - `BuildGraph`   : 依存順に RenderGraph へ積み、成果を ctx.Write する。Requires/Modifies の成果が揃わないときは呼ばれない。
 	*
 	* 契約:
-	*  - 状態(PSO・永続テクスチャ)はノードが所有する。テンポラル履歴は RenderViewState(view 単位)に置く。
+	*  - 状態(PSO・永続テクスチャ)はノードが所有する。テンポラル履歴は ViewportHistory(view 単位)に置く。
 	*  - 成果は ctx から読む(宣言したものだけ。宣言外のアクセス・相の逆行は違反として検出される)。
 	*  - 他ノードの**振る舞い**が要るときは能力(RenderPipelineCapabilities.h)を Requires し `ctx.pipeline.Capability<C>()`。
 	*    能力の実装は成果を読まず、必要な値は引数で受ける(監査は呼び出し元の宣言で行われるため)。
@@ -136,8 +136,8 @@ namespace zen
 		[[nodiscard]] virtual void* QueryCapability(StringId capability) noexcept;
 
 		virtual void PrepareScene(RenderScenePrepareContext& ctx);
-		virtual void PrepareView(RenderPipelineContext& ctx);
-		virtual void BuildGraph(RenderPipelineContext& ctx) = 0;
+		virtual void PrepareView(RenderFrame& ctx);
+		virtual void BuildGraph(RenderFrame& ctx) = 0;
 	};
 
 	/**
@@ -152,6 +152,13 @@ namespace zen
 
 	/** ノードの生成関数(1 パイプラインにつき 1 回。検証を通った構成に対してだけ呼ばれる。null は返さない)。 */
 	using RenderPipelineNodeFactory = std::unique_ptr<IRenderPipelineNode> (*)(const RenderPipelineBuildContext& context);
+
+	/** 標準の factory(explicit T(const RenderPipelineBuildContext&) を持つノード型用。Registry::Register<T> が使う)。 */
+	template<class T>
+	std::unique_ptr<IRenderPipelineNode> MakeRenderPipelineNode(const RenderPipelineBuildContext& context)
+	{
+		return std::make_unique<T>(context);
+	}
 
 	/** 登録簿の 1 項目(ノード型)。 */
 	struct RenderPipelineNodeType final
@@ -192,6 +199,27 @@ namespace zen
 		bool Register(const char8_t* id, RenderPipelineNodeFactory factory, RenderPipelineNodeDescribeFn describe);
 		/** 未登録のときだけ登録する(エンジン標準用。true = 登録した)。 */
 		bool RegisterIfAbsent(const char8_t* id, RenderPipelineNodeFactory factory, RenderPipelineNodeDescribeFn describe, bool sealed = false);
+
+		/**
+		* 型から 1 行で登録する(kNodeId / factory / static Describe を型から取る)。ノード型の要件 = ZEN_RENDER_PIPELINE_NODE +
+		* `static void Describe(RenderPipelineNodeDeclarationBuilder&)` + `explicit T(const RenderPipelineBuildContext&)`。
+		* 定型(id・factory・Describe の 3 点セットを手で並べる)を無くす = 新ノードの追加はクラス 1 つ + この 1 行。
+		*/
+		template<class T>
+		bool Register()
+		{
+			return Register(T::kNodeId, &MakeRenderPipelineNode<T>, &T::Describe);
+		}
+		template<class T>
+		bool RegisterIfAbsent(const bool sealed = false)
+		{
+			return RegisterIfAbsent(T::kNodeId, &MakeRenderPipelineNode<T>, &T::Describe, sealed);
+		}
+		template<class T>
+		void Unregister()
+		{
+			Unregister(T::kNodeId);
+		}
 		/** 登録解除(プラグイン unload 用。未登録は no-op。sealed は解除できない)。 */
 		void Unregister(const char8_t* id);
 		[[nodiscard]] const RenderPipelineNodeType* Find(StringId id) const noexcept;

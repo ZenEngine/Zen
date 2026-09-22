@@ -3,11 +3,13 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
 using ZenEditor.UndoRedo;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.UI;
+using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;
 using ZenEditor.Settings;
 
@@ -43,6 +45,12 @@ namespace ZenEditor.App.ViewModels
         private readonly List<ConfigEditSession> _sessions = new();
         private readonly List<Action> _detach = new();
 
+        /// <summary>ランタイム(ビューポート)の再起動。null = 再起動の導線を持たないホスト(テスト等)。</summary>
+        private readonly Action? _restartRuntime;
+
+        /// <summary>エディタ本体の再起動(未保存の確認を通ってから上がり直す)。null = ボタンを出さない。</summary>
+        private readonly Action? _restartEditor;
+
         // ===== タブ契約(IEditorTabDocument)。クローズで最終フラッシュ =====
         public string TabTitle => "Editor Settings";
         void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Close();
@@ -55,9 +63,86 @@ namespace ZenEditor.App.ViewModels
         /// <summary>ヘッダのサブタイトル(選択ページのセクション名)。</summary>
         [ObservableProperty] public partial string Subtitle { get; set; } = string.Empty;
 
-        public SettingsWindowViewModel(IReadOnlyList<Type> pageTypes, IConfigService config,
-            IUndoRedo? undo, IClipboardService? clipboard, IPropertyEditorRegistry editors)
+        /// <summary>
+        /// 変更された設定のうち <c>[RequiresRestart]</c> が付いていたものがあるか(バーの表示条件)。
+        /// 保存はどの設定も即座に行われるが、**反映**は起動時に読み直されるまで起きない。
+        /// </summary>
+        [ObservableProperty] public partial bool NeedsRuntimeRestart { get; private set; }
+
+        /// <summary>エディタごと上げ直さないと反映されない変更があったか(ボタンは出さない: 未保存の作業を奪わない)。</summary>
+        [ObservableProperty] public partial bool NeedsEditorRestart { get; private set; }
+
+        /// <summary>バーの文言(どちらの範囲が必要かで変わる)。</summary>
+        public string RestartNotice => NeedsEditorRestart
+            ? "変更した設定の一部は、エディタを再起動すると有効になります。"
+            : "変更した設定の一部は、ランタイム(ビューポート)を再起動すると有効になります。";
+
+        public bool HasRestartNotice => NeedsRuntimeRestart || NeedsEditorRestart;
+
+        /// <summary>
+        /// ランタイムだけの再起動で足りるとき(= ボタンを出す条件)。エディタごと必要な変更が混ざっているなら、
+        /// ランタイムだけ再起動しても直らないのでボタンは出さない(押して「直らない」を体験させない)。
+        /// </summary>
+        public bool CanRestartRuntime => NeedsRuntimeRestart && !NeedsEditorRestart && _restartRuntime != null;
+
+        /// <summary>エディタごと上げ直す導線を出すか。</summary>
+        public bool CanRestartEditor => NeedsEditorRestart && _restartEditor != null;
+
+        partial void OnNeedsRuntimeRestartChanged(bool value) => RaiseRestartNoticeChanged();
+
+        partial void OnNeedsEditorRestartChanged(bool value) => RaiseRestartNoticeChanged();
+
+        private void RaiseRestartNoticeChanged()
         {
+            OnPropertyChanged(nameof(RestartNotice));
+            OnPropertyChanged(nameof(HasRestartNotice));
+            OnPropertyChanged(nameof(CanRestartRuntime));
+            OnPropertyChanged(nameof(CanRestartEditor));
+        }
+
+        /// <summary>
+        /// ランタイムを再起動して、変更した起動時設定を反映する。押した時点で編集中の値を確定
+        /// (保存はコアレスされているので、再起動が先に走ると古い値で上がる)。
+        /// </summary>
+        [RelayCommand]
+        private void RestartRuntime()
+        {
+            if (_restartRuntime == null)
+            {
+                return;
+            }
+            foreach (ConfigEditSession session in _sessions)
+            {
+                session.Save();
+            }
+            _restartRuntime();
+            NeedsRuntimeRestart = false; // 反映済み(エディタ範囲の変更は残す)
+        }
+
+        /// <summary>
+        /// エディタを再起動して、起動時にしか読まれない設定を反映する。未保存の確認は終了と同じ経路を通るので、
+        /// ここでは編集中の値を確定してから依頼するだけ(確認でキャンセルされれば何も起きない)。
+        /// </summary>
+        [RelayCommand]
+        private void RestartEditor()
+        {
+            if (_restartEditor == null)
+            {
+                return;
+            }
+            foreach (ConfigEditSession session in _sessions)
+            {
+                session.Save();
+            }
+            _restartEditor();
+        }
+
+        public SettingsWindowViewModel(IReadOnlyList<Type> pageTypes, IConfigService config,
+            IUndoRedo? undo, IClipboardService? clipboard, IPropertyEditorRegistry editors,
+            Action? restartRuntime = null, Action? restartEditor = null)
+        {
+            _restartRuntime = restartRuntime;
+            _restartEditor = restartEditor;
             var pages = new List<SettingsPageViewModel>();
             foreach (Type type in pageTypes)
             {
@@ -78,8 +163,11 @@ namespace ZenEditor.App.ViewModels
 
                 // 変更をコアレスして保存(observable な設定のみ。複数発火を tick で1回に畳む)。
                 bool savePending = false;
-                void OnSettingChanged(object? _, PropertyChangedEventArgs __)
+                void OnSettingChanged(object? _, PropertyChangedEventArgs e)
                 {
+                    // 起動時にしか読まれない設定([RequiresRestart])を触ったら、再起動の導線を出す。
+                    // 判定はスキーマのメタで行う(設定クラスごとに書き分けない)。
+                    NoteRestartScope(session.Schema.Root, e.PropertyName);
                     if (savePending)
                     {
                         return;
@@ -97,6 +185,34 @@ namespace ZenEditor.App.ViewModels
             if (pages.Count > 0)
             {
                 SelectedIndex = 0;
+            }
+        }
+
+        /// <summary>変更されたプロパティが <c>[RequiresRestart]</c> 付きなら、必要な再起動範囲を記録する。</summary>
+        private void NoteRestartScope(ZnClass root, string? propertyName)
+        {
+            if (string.IsNullOrEmpty(propertyName))
+            {
+                return;
+            }
+            foreach (Property field in root.Fields)
+            {
+                if (!string.Equals(field.Name, propertyName, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                switch (field.GetMeta("RequiresRestart"))
+                {
+                    case "Runtime":
+                        NeedsRuntimeRestart = true;
+                        break;
+                    case "RuntimeAndEditor":
+                        // エディタごと = ランタイムも上がり直る。ランタイムだけ再起動しても直らないので、
+                        // ボタンは出さずに案内だけにする(押して「直らない」を体験させない)。
+                        NeedsEditorRestart = true;
+                        break;
+                }
+                return;
             }
         }
 

@@ -1,8 +1,4 @@
 #include "BinderCommon.h"
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/PointLightFeature.h>
-#include <ZnRenderer/SpotLightFeature.h>
-#include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/LightUnits.h> // kLightPreExposure(物理光量 → FP16 内部レンジ)
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
@@ -20,22 +16,25 @@ namespace zen
 	namespace
 	{
 		/**
-		* LightComponent(Point / Spot / Directional 派生)→ 各 light feature。基底型で登録するので派生 3 種を
-		* 1 binder が受け、kind(クラス型=同一 ComponentHandle の間は不変)で feature を使い分ける。
+		* LightComponent(Point / Spot / Directional 派生)→ 所有 packet(RenderSceneUpdate::lights)。
+		* 基底型で登録するので派生 3 種を 1 binder が受け、kind(クラス型=同一 ComponentHandle の間は不変)で
+		* レコードを使い分ける。
+		*
+		* **feature を直接呼ばない**(§7-4 の段 1): World を読んで値だけの LightUpsert を作り、context.update に積む。
+		* 描画側の feature ハンドルは持たず、producer 側の RenderObjectId だけを持つ。適用(Acquire / Update /
+		* Release の判断と feature 呼び出し)は RenderSceneApplier。
 		*/
 		class LightRenderBinder final : public IComponentRenderBinder
 		{
 		public:
 			explicit LightRenderBinder(const RenderBindContext& context)
-				: _pointLights{ context.scene.GetPointLightFeature() }
-				, _spotLights{ context.scene.GetSpotLightFeature() }
-				, _directionalLights{ context.scene.GetDirectionalLightFeature() }
+				: _context{ context }
 			{
 			}
 
 			~LightRenderBinder() override
 			{
-				ReleaseAll();
+				ReleaseAll(); // Remove を積むだけ(流すのは core の ApplyPendingUpdate)
 			}
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override
@@ -48,8 +47,6 @@ namespace zen
 				LightComponent& component{ *Cast<LightComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 				const LinearColor color{ component.GetColor() };
-				const bool castShadows{ component.GetCastShadows() };
-				const auto found{ _bindings.find(componentHandle) };
 
 				// 物理光量(Directional=lux / Point・Spot=cd)を FP16 の HDR バッファ/スカイ LUT が扱える内部レンジへ
 				// 落とすプリ露出。最終的な明るさは自動露出が決めるので、ここは「桁を FP16 に収める」固定係数。
@@ -57,9 +54,20 @@ namespace zen
 				// 1 箇所で全経路(自動露出の物理 EV100 換算を含む)と整合する。
 				const float intensity{ component.GetIntensity() * kLightPreExposure };
 
+				RenderObjectId& object{ _bindings[componentHandle] }; // 既存 or 新規(無効)
+				if (!object.IsValid())
+				{
+					object = _context.objectIds.Allocate();
+				}
+
+				LightUpsert light{};
+				light.object = object;
+				light.castShadows = component.GetCastShadows();
+
 				if (component.GetLightKind() == LightKind::Point)
 				{
-					GpuPointLight record{};
+					light.kind = RenderLightKind::Point;
+					GpuPointLight& record{ light.point };
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -67,21 +75,12 @@ namespace zen
 					std::memcpy(record.position, &state.translation, sizeof(record.position));
 					record.radius = Cast<PointLightComponent>(&component)->GetAttenuationRadius();
 					record.sourceRadius = (std::max)(0.0f, Cast<PointLightComponent>(&component)->GetSourceRadius());
-					if (found == _bindings.end())
-					{
-						State& binding{ _bindings[componentHandle] };
-						binding.kind = LightKind::Point;
-						binding.point = _pointLights.AcquireLight(record, castShadows);
-					}
-					else
-					{
-						_pointLights.UpdateLight(found->second.point, record, castShadows);
-					}
 				}
 				else if (component.GetLightKind() == LightKind::Spot)
 				{
+					light.kind = RenderLightKind::Spot;
 					const SpotLightComponent* spot{ Cast<SpotLightComponent>(&component) };
-					GpuSpotLight record{};
+					GpuSpotLight& record{ light.spot };
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -98,20 +97,11 @@ namespace zen
 					const float innerDeg{ std::fmin(std::fmax(spot->GetInnerConeAngle(), 0.0f), outerDeg - 0.5f) };
 					record.cosInner = std::cos(Math::DegreesToRadians(innerDeg));
 					record.cosOuter = std::cos(Math::DegreesToRadians(outerDeg));
-					if (found == _bindings.end())
-					{
-						State& binding{ _bindings[componentHandle] };
-						binding.kind = LightKind::Spot;
-						binding.spot = _spotLights.AcquireLight(record, castShadows);
-					}
-					else
-					{
-						_spotLights.UpdateLight(found->second.spot, record, castShadows);
-					}
 				}
 				else
 				{
-					GpuDirectionalLight record{};
+					light.kind = RenderLightKind::Directional;
+					GpuDirectionalLight& record{ light.directional };
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -122,17 +112,9 @@ namespace zen
 					// 進行方向 = 回転 × forward(-Z)。シェーダは normalize(-direction) を Ldir に使う。
 					const Vector3f direction{ state.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
 					std::memcpy(record.direction, &direction, sizeof(record.direction));
-					if (found == _bindings.end())
-					{
-						State& binding{ _bindings[componentHandle] };
-						binding.kind = LightKind::Directional;
-						binding.directional = _directionalLights.AcquireLight(record, castShadows);
-					}
-					else
-					{
-						_directionalLights.UpdateLight(found->second.directional, record, castShadows);
-					}
 				}
+
+				_context.update.lights.push_back(light);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -143,42 +125,31 @@ namespace zen
 				{
 					return;
 				}
-				ReleaseHandle(it->second);
+				ReleaseObject(it->second);
 				_bindings.erase(it);
 			}
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentHandle, binding] : _bindings)
+				for (auto& [componentHandle, object] : _bindings)
 				{
-					ReleaseHandle(binding);
+					ReleaseObject(object);
 				}
 				_bindings.clear();
 			}
 
 		private:
-			struct State final
+			void ReleaseObject(const RenderObjectId object)
 			{
-				LightKind kind{ LightKind::Directional };
-				PointLightHandle point{};
-				SpotLightHandle spot{};
-				DirectionalLightHandle directional{};
-			};
-
-			void ReleaseHandle(const State& binding)
-			{
-				switch (binding.kind)
+				if (object.IsValid())
 				{
-				case LightKind::Point: _pointLights.ReleaseLight(binding.point); break;
-				case LightKind::Spot: _spotLights.ReleaseLight(binding.spot); break;
-				default: _directionalLights.ReleaseLight(binding.directional); break;
+					_context.update.removes.push_back(RemoveObject{ object });
+					_context.objectIds.Release(object); // index は次の同期点まで保留(同 packet 内の再利用なし)
 				}
 			}
 
-			PointLightFeature& _pointLights;
-			SpotLightFeature& _spotLights;
-			DirectionalLightFeature& _directionalLights;
-			std::unordered_map<uint64_t, State> _bindings{};
+			const RenderBindContext& _context;
+			std::unordered_map<uint64_t, RenderObjectId> _bindings{}; // ComponentHandle → producer 側 ID
 		};
 	}
 

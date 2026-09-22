@@ -272,18 +272,67 @@ namespace ZenEditor.App.ViewModels
             }
         }
 
+        /// <summary>
+        /// 未保存の編集(終了・再起動の前に聞く対象)。Save All と同じ集合を見る
+        /// (片方だけ見ると「保存したのにまだ聞かれる」「聞かれずに消える」になる)。
+        /// </summary>
+        public System.Collections.Generic.IReadOnlyList<UnsavedItem> UnsavedChangesSnapshot() =>
+            UnsavedChanges.Collect(_scene, _assets, NameOfAsset);
+
+        /// <summary>
+        /// Save All を実行して**完了まで待つ**(終了前の保存用)。fire-and-forget の <see cref="SaveAllCommand"/> と違い、
+        /// 書き終わる前にプロセスが落ちないようにするためこちらを使う。戻り値 = 未保存が残っていないか。
+        /// </summary>
+        public async System.Threading.Tasks.Task<bool> SaveAllAsync()
+        {
+            System.Collections.Generic.List<Asset> targets = CollectSaveTargets(out bool needsSaveAs);
+            if (needsSaveAs)
+            {
+                // 名前未定のレベルは先に「名前を付けて保存」を**待つ**(ここを待たないと、ダイアログが
+                // 出ている間に終了が進んでレベルが消える)。キャンセルされたら未保存のまま残る。
+                await SaveLevelAsAsync();
+            }
+            await SaveManyAsync(targets);
+            return UnsavedChangesSnapshot().Count == 0;
+        }
+
+        /// <summary>id → 表示名。レジストリのファイル名(リネーム追従)→ アセット内 Name の順。</summary>
+        private string? NameOfAsset(AssetId id)
+        {
+            if (_registry != null && _registry.TryGetAsset(id, out AssetRecord record))
+            {
+                return System.IO.Path.GetFileNameWithoutExtension(record.Path);
+            }
+            return _scene.ActiveSceneId == id ? _scene.ActiveScene?.Name : null;
+        }
+
         /// <summary>Save All: アクティブレベル(dirty なら)+ AssetManager が dirty と知る全アセットを保存する。
         /// レベルは document が dirty の真実なので別途見る。ロード済みでない dirty id は保存対象外(存在しない)。</summary>
         [RelayCommand]
         private void SaveAll()
         {
+            System.Collections.Generic.List<Asset> targets = CollectSaveTargets(out bool needsSaveAs);
+            if (needsSaveAs)
+            {
+                _ = SaveLevelAsAsync(); // 未保存レベルは名前を付けて保存(他アセットは続けて保存)
+            }
+            if (targets.Count > 0)
+            {
+                _ = SaveManyAsync(targets);
+            }
+        }
+
+        /// <param name="needsSaveAs">名前未定のレベルが dirty = 「名前を付けて保存」が要る(呼び出し側が待つか決める)。</param>
+        private System.Collections.Generic.List<Asset> CollectSaveTargets(out bool needsSaveAs)
+        {
+            needsSaveAs = false;
             var targets = new System.Collections.Generic.List<Asset>();
             var seen = new System.Collections.Generic.HashSet<AssetId>();
             if (_scene.ActiveDocument is { IsDirty: true } doc && seen.Add(doc.Asset.AssetId))
             {
                 if (!_scene.ActiveSceneId.IsValid)
                 {
-                    _ = SaveLevelAsAsync(); // 未保存レベルは名前を付けて保存(他アセットは続けて保存)
+                    needsSaveAs = true;
                 }
                 else
                 {
@@ -297,10 +346,7 @@ namespace ZenEditor.App.ViewModels
                     targets.Add(asset);
                 }
             }
-            if (targets.Count > 0)
-            {
-                _ = SaveManyAsync(targets);
-            }
+            return targets;
         }
 
         private async System.Threading.Tasks.Task SaveManyAsync(System.Collections.Generic.List<Asset> targets)

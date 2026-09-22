@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using ZenEditor.Core.Services;
 using ZenEditor.PrefabEditor.ViewModels;
 
@@ -23,6 +24,18 @@ namespace ZenEditor.PrefabEditor.Views
             InitializeComponent();
             Hierarchy.AddHandler(DragDrop.DragOverEvent, OnAssetDragOver);
             Hierarchy.AddHandler(DragDrop.DropEvent, OnAssetDrop);
+            // 行ダブルクリック = アクティベート(ネスト Prefab を開く)。エクスパンダ上は対象外。
+            Hierarchy.AddHandler(Gestures.DoubleTappedEvent, OnRowDoubleTapped);
+        }
+
+        private void OnRowDoubleTapped(object? sender, TappedEventArgs e)
+        {
+            if (e.Handled || e.Source is not Visual source
+                || source.FindAncestorOfType<Avalonia.Controls.Primitives.ToggleButton>(includeSelf: true) != null)
+            {
+                return;
+            }
+            (DataContext as PrefabEditorViewModel)?.ActivateSelected();
         }
 
         private void OnAssetDragOver(object? sender, DragEventArgs e)

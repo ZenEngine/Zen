@@ -20,7 +20,7 @@ namespace zen
 		explicit DecalNode(const RenderPipelineBuildContext& context);
 		~DecalNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

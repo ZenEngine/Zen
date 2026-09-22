@@ -9,7 +9,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Console/Console.h>
@@ -48,13 +48,13 @@ namespace zen
 		// 視点・設定・時刻・scene は**同期点で確定したスナップショット**だけを読む(client の CameraState や
 		// Settings() の生状態を描画中に覗かない)。未確定はフレーム駆動側の Capture 漏れ: 描画中(freeze)なら
 		// 契約違反として assert し、その場で確定して描く(テスト等の単発描画は freeze 外 = 自動確定のみ)。
-		if (!context.IsRenderInputCurrent())
+		if (!context.IsCapturedViewCurrent())
 		{
 			ZEN_ASSERT_MSG(!RenderSceneWriteGate::IsFrozen(),
-				u8"描画入力が未確定の viewport を描こうとした(同期点での ViewportContext::CaptureRenderInput 漏れ)");
-			context.CaptureRenderInput();
+				u8"描画入力が未確定の viewport を描こうとした(同期点での ViewportContext::CaptureView 漏れ)");
+			context.CaptureView();
 		}
-		const ViewportContext::RenderInput& input{ context.GetRenderInput() };
+		const ViewportContext::CapturedView& input{ context.GetCapturedView() };
 		const CameraState* const inputCamera{ input.hasCamera ? &input.camera : nullptr };
 
 		const uint32_t width{ context.GetViewport().Width() };
@@ -64,7 +64,7 @@ namespace zen
 		// 状態は ViewportId 対応で pipeline と別管理=パイプライン再生成でも履歴を失わない。
 		// PSO は PsoCache 共有なので初回生成も薄い。閉鎖時は DestroyViewportPipeline/DestroyViewState。
 		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(static_cast<uint64_t>(context.Id())) };
-		RenderViewState& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
+		ViewportHistory& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
 
 		// テンポラル設定(内部解像度比 + ジッタ)はパイプラインの provider(Taa / アップスケーラノード)が決める。
 		// 置き換え表示の分岐とパストレーサは等倍・ジッタ無し(ResolveTemporalViewSetup が返す)。

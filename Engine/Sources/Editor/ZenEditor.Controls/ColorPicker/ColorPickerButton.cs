@@ -174,48 +174,17 @@ namespace ZenEditor.Controls
             RgbaF startColor = Color;
             _picker.OldColor = startColor;
 
-            // OK / キャンセルは同一サイズ・内容中央揃え(ラベル長が違っても揃う)で、ダイアログの慣習どおり右寄せに並べる。
-            static Button DialogButton(string text) => new()
-            {
-                Content = text,
-                Width = 84,
-                Height = 26,
-                Padding = new Thickness(0),
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
-            };
-            Button okButton = DialogButton("OK");
-            okButton.IsDefault = true;
-            Button cancelButton = DialogButton("キャンセル");
-            cancelButton.IsCancel = true;
-            var buttons = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(8, 0, 8, 10),
-            };
-            buttons.Children.Add(okButton);
-            buttons.Children.Add(cancelButton);
-            var root = new StackPanel();
-            root.Children.Add(_picker);
-            root.Children.Add(buttons);
-
-            _window = new Window
-            {
-                Title = PickerTitle,
-                Content = root,
-                SizeToContent = SizeToContent.WidthAndHeight,
-                CanResize = false,
-                ShowInTaskbar = false,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            };
+            // 枠(自前クローム)・フッタのボタン列・Esc/Enter・中央寄せはエディタ共通の ZenDialogWindow が持つ。
+            // ピッカー本体が自分の余白を持つので本文の余白は 0。
+            var dialog = new ZenDialogWindow { Title = PickerTitle, BodyPadding = new Thickness(0) };
+            dialog.SetBody(_picker);
             bool cancelled = false;
-            okButton.Click += (_, _) => _window!.Close();
-            cancelButton.Click += (_, _) => { cancelled = true; _window!.Close(); };
+            dialog.AddButton("OK", ZenDialogButtonKind.Primary, () => dialog.Close());
+            dialog.AddButton("キャンセル", ZenDialogButtonKind.Cancel, () => { cancelled = true; dialog.Close(); });
+            _window = dialog;
             _window.Closed += (_, _) =>
             {
-                root.Children.Remove(_picker);
+                dialog.SetBody(null); // 次に開くとき同じ _picker を貼り直せるよう親から外す
                 if (cancelled)
                 {
                     SetCurrentValue(ColorProperty, startColor); // → ホストの Color 購読経由で元へ戻る

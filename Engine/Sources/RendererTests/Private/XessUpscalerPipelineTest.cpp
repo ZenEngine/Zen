@@ -7,7 +7,7 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderPipeline.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
@@ -197,6 +197,9 @@ namespace zen::test
 				viewSettings.viewMode = ViewMode::Lit;
 				view.SetSettings(viewSettings);
 				view.SetFrameIndex(frameIndex);
+				// 履歴世代: frame 2 でカメラカット相当(InvalidateTemporalHistory)を模す → XeSS も履歴をリセットすること。
+				const uint32_t epoch{ frameIndex >= 2 ? 2u : 1u };
+				view.SetTemporalEpoch(epoch);
 
 				PerViewConstants perView{};
 				perView.viewProj = view.ViewProj();
@@ -219,6 +222,9 @@ namespace zen::test
 				if (DidXessUpscaleLastRender(pipeline))
 				{
 					executedAny = true;
+					// 初回(frame 0)と世代変化(frame 2)でだけリセット。連続フレーム(1, 3)は履歴を引き継ぐ。
+					EXPECT_EQ(DidXessResetHistoryLastRender(pipeline), frameIndex == 0 || frameIndex == 2)
+						<< "frame " << frameIndex << ": 履歴世代(TemporalEpoch)の変化で XeSS の履歴がリセットされるべき";
 				}
 				else if (frameIndex == 0)
 				{

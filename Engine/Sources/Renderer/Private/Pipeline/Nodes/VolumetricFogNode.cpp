@@ -10,7 +10,7 @@
 #include "../../Shadow/LocalShadowRenderer.h"
 #include <Passes/VolumetricFog.CsFogScatter.g.h>
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -32,7 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 
 namespace zen
 {
@@ -56,7 +56,7 @@ namespace zen
 
 	}
 
-	void VolumetricFogNode::PrepareView(RenderPipelineContext& ctx)
+	void VolumetricFogNode::PrepareView(RenderFrame& ctx)
 	{
 		FogVolumeProduct::Type fogVolume{};
 
@@ -81,7 +81,7 @@ namespace zen
 		ctx.Write<FogVolumeProduct>(fogVolume);
 	}
 
-	void VolumetricFogNode::BuildGraph(RenderPipelineContext& ctx)
+	void VolumetricFogNode::BuildGraph(RenderFrame& ctx)
 	{
 		const SunTransmittanceProduct::Type& sunTransmittance{ ctx.Read<SunTransmittanceProduct>() };
 		const ShadowMapsProduct::Type& shadowMaps{ ctx.Read<ShadowMapsProduct>() };
@@ -110,7 +110,7 @@ namespace zen
 		const uint32_t gridY{ VolumetricFogPass::GridY(ctx.height) };
 		constexpr uint32_t kSlices{ VolumetricFogPass::kSlices };
 
-		// ---- リソース: material(トランジェント 3D)/ scatter(履歴 = RenderViewState::fogHistory)/ integrated(永続)----
+		// ---- リソース: material(トランジェント 3D)/ scatter(履歴 = ViewportHistory::fogHistory)/ integrated(永続)----
 		rhi::TextureDesc volumeDesc{};
 		volumeDesc.width = gridX;
 		volumeDesc.height = gridY;

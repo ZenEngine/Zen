@@ -7,7 +7,7 @@
 
 #include "../../RayTracing/PathTracerPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -45,7 +45,7 @@ namespace zen
 
 	}
 
-	void PathTracerNode::BuildGraph(RenderPipelineContext& ctx)
+	void PathTracerNode::BuildGraph(RenderFrame& ctx)
 	{
 		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };
 		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };

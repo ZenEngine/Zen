@@ -12,7 +12,7 @@ namespace zen
 	class RenderPipeline;
 	class RenderScene;
 	class RenderView;
-	class RenderViewState;
+	class ViewportHistory;
 
 	/**
 	* scene 単位の準備(PrepareScene)の**文脈**。view を持たない = view 依存の処理をここに書けない(型で防ぐ)。
@@ -28,25 +28,25 @@ namespace zen
 
 	/**
 	* 1 view の描画 1 回ぶんの**文脈**(寿命 = RenderPipeline::Render 1 回)。
-	* 固定情報(graph/scene/view/state/分岐/フレーム番号)と、ノード間の成果(<see cref="RenderPipelineProductStore"/>)から成る。
+	* 固定情報(graph/scene/view/state/分岐/フレーム番号)と、ノード間の成果(<see cref="RenderPipelineBlackboard"/>)から成る。
 	* 成果は型付きタグで Read/TryRead/Write する(旧 FrameContext の可変フィールド群と Blackboard の二重管理を廃止)。
 	* 誰が何を書くかは各ノードの Describe が唯一の真実で、compile(RenderPipelinePlan)が検証し、
 	* 実行時は Requires/Modifies の成果が揃っていないノードを core が飛ばす(fallback)。宣言に無いアクセスは
 	* ストアが違反として検出する(RenderPipeline::DeclarationViolations)。
 	*/
-	struct ZNRENDERER_API RenderPipelineContext final
+	struct ZNRENDERER_API RenderFrame final
 	{
-		RenderPipelineContext(RenderPipeline& pipeline, RenderPipelineProductStore& products, RenderGraph& graph,
-			const RenderScene* scene, RenderView& view, RenderViewState& state, RenderBranch branch, uint64_t frameIndex);
+		RenderFrame(RenderPipeline& pipeline, RenderPipelineBlackboard& products, RenderGraph& graph,
+			const RenderScene* scene, RenderView& view, ViewportHistory& state, RenderBranch branch, uint64_t frameIndex);
 
-		RenderPipelineContext(const RenderPipelineContext&) = delete;
-		RenderPipelineContext& operator=(const RenderPipelineContext&) = delete;
+		RenderFrame(const RenderFrame&) = delete;
+		RenderFrame& operator=(const RenderFrame&) = delete;
 
 		RenderPipeline& pipeline;         // Capability<C>() / FindNode<T>() で他ノードへアクセスする口
 		RenderGraph& graph;
 		const RenderScene* const scene;   // null = 空シーン(クリアのみ)
 		RenderView& view;
-		RenderViewState& state;           // view(ViewportId)対応のテンポラル状態(RenderSystem 所有)
+		ViewportHistory& state;           // view(ViewportId)対応のテンポラル状態(RenderSystem 所有)
 		MeshletScene* const meshletScene; // シーン寿命(RenderScene 所有)。null = scene 無し
 		const uint32_t width;             // 内部(レンダー)解像度 = view.Width()。シーンを描く全パスはこれで確保する
 		const uint32_t height;
@@ -57,7 +57,7 @@ namespace zen
 		RGTextureHandle viewportColor{};  // HDR シーンカラー(ライティングの出力先。core が生成)
 
 		/** ノード間の成果(型付き。実行状態(RenderPipelineExecution)所有の固定 slot ストア。値の寿命は Render 1 回)。 */
-		RenderPipelineProductStore& products;
+		RenderPipelineBlackboard& products;
 
 		//--- 便宜転送 ---
 		template<class Tag> [[nodiscard]] bool Has() const noexcept { return products.Has<Tag>(); }

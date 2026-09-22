@@ -10,7 +10,7 @@ namespace zen
 	class HzbPass;
 	class MeshletCullPass;
 	class RenderGraph;
-	class RenderViewState;
+	class ViewportHistory;
 	class VisBufferPass;
 	class VisBufferSwRasterPass;
 	class VisBufferResolvePass;
@@ -28,14 +28,14 @@ namespace zen
 		explicit GBufferNode(const RenderPipelineBuildContext& context);
 		~GBufferNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 		[[nodiscard]] HzbPass& Hzb() noexcept { return *_hzbPass; }
 		[[nodiscard]] MeshletCullPass& MeshletCull() noexcept { return *_meshletCullPass; }
 
 	private:
 		/** occlusion 判定の集計(256B)を readback して 1 行ログする(occlusionDebug 時のみ)。 */
-		void AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, RenderViewState& state);
+		void AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewportHistory& state);
 
 	private:
 		rhi::Device& _device;

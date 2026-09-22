@@ -208,7 +208,7 @@
                                                     IsVisible="{Binding ConditionToggle, Converter={x:Static ObjectConverters.IsNotNull}}" />
                                     <c:HighlightTextBlock Grid.Column="3" Text="{Binding Header}"
                                            SearchText="{Binding $parent[ListBox].DataContext.SearchText}"
-                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Header}"
+                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding HeaderToolTip}"
                                            Foreground="#C8CDD2" VerticalAlignment="Center" />
                                 </Grid>
                             </dpv:ColumnFitDecorator>

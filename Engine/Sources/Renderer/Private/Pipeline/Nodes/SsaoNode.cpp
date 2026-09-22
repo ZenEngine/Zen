@@ -5,7 +5,7 @@
 
 #include "../../Lighting/SSAOPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -22,7 +22,11 @@ namespace zen
 {
 	void SsaoNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		builder.Phase(RenderPhase::BeforeLighting, 0).Requires<GBufferProduct>().Produces<SsaoProduct>();
+		// AfterGBuffer+50 = Decal(GBuffer を Modifies)の後・**Shadow(ラスタ)の前**。RenderGraph のバッチは宣言順で切れるので、
+		// ここで compute キューへ積むと SSAO の compute バッチが CSM/ローカルシャドウのラスタ(グラフィックスキュー)と重なる
+		// (UE がコンソールで SSAO を Shadow Depth と重ねているのと同じ窓)。消費者(Lighting)の手前で自動 SyncPoint。
+		// 旧: BeforeLighting+0(Shadow の後)= async にしても重なる相手が無かった。
+		builder.Phase(RenderPhase::AfterGBuffer, 50).Requires<GBufferProduct>().Produces<SsaoProduct>();
 	}
 
 	SsaoNode::SsaoNode(const RenderPipelineBuildContext& context)
@@ -36,7 +40,7 @@ namespace zen
 
 	}
 
-	void SsaoNode::BuildGraph(RenderPipelineContext& ctx)
+	void SsaoNode::BuildGraph(RenderFrame& ctx)
 	{
 		const GBufferProduct::Type& gbufferProduct{ ctx.Read<GBufferProduct>() };
 
@@ -57,6 +61,9 @@ namespace zen
 			settings.qualityLevel = std::clamp(ssaoQuality - 1, 0, 3);
 			settings.temporalNoiseIndex =
 				(EffectiveAaMode(view) == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
+			// r.SSAO.Async: 3 パス(prefilter/main/denoise)を compute キューへ。入力は深度/法線の SRV だけ(ラスタ専用状態からの
+			// 遷移は RenderGraph が直前のグラフィックスバッチ末尾へ移す)。
+			const RenderGraph::AsyncComputeScope asyncScope{ graph, GCVarSsaoAsync.Get() != 0 };
 			ssaoTerm = _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal, settings);
 		}
 		ctx.Write<SsaoProduct>(ssaoTerm);

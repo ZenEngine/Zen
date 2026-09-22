@@ -8,11 +8,11 @@
 namespace zen
 {
 	class TonemapPass;
-	class FxaaPass;
 
 	/**
-	* 色の仕上げ(BeforeOutput+10 / Main): トーンマップ(ACES 2.0 + sRGB OETF)→ FXAA(r.AA=2)。HDR → LDR の FinalColor を確定する。
-	* 露出は ExposureProduct(Exposure ノード)を読む。Recipe で差し替えるならこのノード(FinalColor を Produces すること)。
+	* 色の仕上げ(BeforeOutput+10 / Main): トーンマップ(ACES 2.0 + sRGB OETF)。OutputColor(出力解像度 HDR)→ FinalColor(LDR)を確定する。
+	* 露出は ExposureProduct(Exposure ノード)を読む。FXAA は独立ノード(Fxaa)。
+	* **公開の差し替え点**: Recipe で差し替えるノードは `Requires<OutputColor, Exposure>` → `Produces<FinalColor>`(LDR・sRGB・α未使用)で書く。
 	*/
 	class TonemapNode final : public IRenderPipelineNode
 	{
@@ -22,10 +22,9 @@ namespace zen
 		explicit TonemapNode(const RenderPipelineBuildContext& context);
 		~TonemapNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		std::unique_ptr<TonemapPass> _tonemapPass; // トーンマップ(ACES 2.0 + sRGB OETF)
-		std::unique_ptr<FxaaPass> _fxaaPass;       // FXAA(r.AA=2。トーンマップ後の LDR へ)
 	};
 }

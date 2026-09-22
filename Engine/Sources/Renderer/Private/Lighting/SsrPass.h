@@ -65,7 +65,7 @@ namespace zen
 
 		HzbPass _hzb; // SSR 専用の Hi-Z 生成(SPD atomic は同一グラフ内で共有不可 = 専用実体)
 
-		// 履歴(色/蓄積)は view 状態(RenderViewState)が所有し、AddPasses が参照で受け取る。
+		// 履歴(色/蓄積)は view 状態(ViewportHistory)が所有し、AddPasses が参照で受け取る。
 		HistoryTextureHandles _frameColorHistory{}; // 今グラフの import 結果(AddPasses → capture で共有)
 		bool _colorHistoryImported{ false };
 	};

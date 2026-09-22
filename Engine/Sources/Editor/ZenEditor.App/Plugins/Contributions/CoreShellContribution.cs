@@ -143,7 +143,26 @@ namespace ZenEditor.App.Plugins.Contributions
                     var pages = SettingsCatalog.Discover(typeof(CoreShellContribution).Assembly);
                     if (pages.Count > 0)
                     {
-                        SettingsView.Open(pages, _config, _undo, _clipboard, _propertyEditors);
+                        // 再起動は既存コマンド経由(設定の読み直し + 起動引数の組み立ては ViewportContribution 側の単一経路)。
+                        SettingsView.Open(pages, _config, _undo, _clipboard, _propertyEditors,
+                            () => _commands.TryInvoke("Viewport.Restart", new CommandContext { Source = "settings" }),
+                            () => _commands.TryInvoke("Editor.Restart", new CommandContext { Source = "settings" }));
+                    }
+                },
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Editor.Restart",
+                Title = "Restart Editor",
+                Category = "File",
+                // 起動時にしか読まれない設定([RequiresRestart(RuntimeAndEditor)])の反映。
+                // 未保存の確認は通常の終了と同じ経路(MainWindow.OnClosing)を通る。
+                Execute = _ =>
+                {
+                    if ((Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)
+                        ?.MainWindow is MainWindow main)
+                    {
+                        main.RequestRestart();
                     }
                 },
             });
@@ -152,7 +171,10 @@ namespace ZenEditor.App.Plugins.Contributions
                 Id = "File.Exit",
                 Title = "Exit",
                 Category = "File",
-                Execute = _ => (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown(),
+                // Shutdown() ではなくメイン窓を閉じる: 未保存の確認は MainWindow.OnClosing に 1 か所だけ置き、
+                // X ボタンと同じ経路を通す(ShutdownMode.OnMainWindowClose なので閉じれば終了する)。
+                Execute = _ => (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)
+                    ?.MainWindow?.Close(),
             });
             _commands.Register(new CommandDescriptor
             {
@@ -173,11 +195,17 @@ namespace ZenEditor.App.Plugins.Contributions
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl | ModKeys.Shift, "Z"), CommandId = "Undo.Redo" });
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "Y"), CommandId = "Undo.Redo" });
 
+            // メニューバーの並びは慣例どおり File → Edit → Viewport → Tools → Window → Help。
+            // **セクションはその最小 order で並ぶ**(MenuService)ので、Tools(order 500・プラグインが Section("Tools") で
+            // 足す)より後ろへ出したいものは、同じ Core セクションに置かず自分のセクションへ分ける
+            // (Core に混ぜると Core の最小 order で Tools より前に出てしまい、Help が Tools の左に来る)。
             _menus.Menu(MenuIds.MainMenu).Section("Core")
                 .AddSubMenu("File", "MainMenu/File", "File")
                 .AddSubMenu("Edit", "MainMenu/Edit", "Edit")
-                .AddSubMenu("Viewport", "MainMenu/Viewport", "Viewport")
-                .AddSubMenu("Window", "MainMenu/Window", "Window")
+                .AddSubMenu("Viewport", "MainMenu/Viewport", "Viewport");
+            _menus.Menu(MenuIds.MainMenu).Section("Window")
+                .AddSubMenu("Window", "MainMenu/Window", "Window", order: 600);
+            _menus.Menu(MenuIds.MainMenu).Section("Help")
                 .AddSubMenu("Help", "MainMenu/Help", "Help", order: 900);
 
             _menus.Menu("MainMenu/File").Label("File")

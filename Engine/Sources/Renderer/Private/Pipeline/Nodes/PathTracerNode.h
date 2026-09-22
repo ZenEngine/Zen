@@ -21,7 +21,7 @@ namespace zen
 		explicit PathTracerNode(const RenderPipelineBuildContext& context);
 		~PathTracerNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 		/** PT がこの view で有効になり得るか(TAA のジッタ注入判定に使う。frame 非依存の静的判定)。 */
 		[[nodiscard]] bool WouldOverride() const;
 

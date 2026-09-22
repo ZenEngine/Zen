@@ -12,7 +12,7 @@
 #include "../../Post/VelocityPass.h"
 #include "../../Lighting/SsrPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -26,7 +26,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnCore/Containers/Span.h>
 #include <cstdint>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 
 namespace zen
 {
@@ -51,7 +51,7 @@ namespace zen
 
 	}
 
-	void PostProcessNode::BuildGraph(RenderPipelineContext& ctx)
+	void PostProcessNode::BuildGraph(RenderFrame& ctx)
 	{
 		const bool pathTracerActive{ OptionalProduct<PathTracerStateProduct>(ctx).active };
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
@@ -80,8 +80,21 @@ namespace zen
 			ssrPass->AddSceneColorCapture(graph, sceneColor, ctx.width, ctx.height, ctx.state.ssrColorHistory);
 		}
 
+		// ---- Bloom のピラミッド(r.Bloom.Async): DOF/モーションブラーと**重ねる**ため、DOF 前の HDR から compute キューで先に積む。
+		//      入力がボケ前になる(旧: DOF 後 = ボケた輝点にもブルーム)が、しきい値なし低強度合成では差が見えない。
+		//      合成は DOF/MB の後(グラフィックスキュー)。r.Bloom.Async 0 で旧配置(DOF 後に一括)へ戻る。 ----
+		const BloomParams& bloom{ PostProcessOf(view).Get<BloomParams>() };
+		const bool bloomActive{ view.Settings().IsShown(ShowFlags::Bloom) && bloom.IsActive() };
+		const bool bloomAsync{ bloomActive && GCVarBloomAsync.Get() != 0 };
+		BloomPass::Pyramid bloomPyramid{};
+		if (bloomAsync)
+		{
+			const RenderGraph::AsyncComputeScope asyncScope{ graph, true };
+			bloomPyramid = _bloomPass->AddPyramidPasses(graph, sceneColor, view, bloom);
+		}
+
 		// ---- DOF(r.DOF)→ モーションブラー(r.MotionBlur): TAA 後・SSR capture 後(反射ソースは鮮明なまま)・
-		//      Bloom 前(ボケた輝点にもブルームが乗る)。正射影と PT ではスキップ。 ----
+		//      Bloom 合成前。正射影と PT ではスキップ。 ----
 		if (!pathTracerActive && !IsOrthographicView(view))
 		{
 			const RenderViewSettings& viewSettings{ view.Settings() };
@@ -121,11 +134,14 @@ namespace zen
 
 		// ---- Bloom: TAA 後(テンポラルに安定した HDR)へ。トーンマップ前=線形色。r.Bloom 0 は解決側で strength 0 に畳み込み済み。 ----
 		// 自動露出は bloom 合成後を計測する(strength≈4% の一様加算なので実害なし)。
-		const BloomParams& bloom{ PostProcessOf(view).Get<BloomParams>() };
-		if (view.Settings().IsShown(ShowFlags::Bloom) && bloom.IsActive())
+		if (bloomAsync)
+		{
+			sceneColor = _bloomPass->AddCompositePass(graph, sceneColor, bloomPyramid, view, bloom); // ピラミッドは上で async 済み
+		}
+		else if (bloomActive)
 		{
 			sceneColor = _bloomPass->AddPass(graph, sceneColor, view, bloom);
-			}
+		}
 		ctx.Write<SceneColorProduct>(sceneColor);
 	}
 

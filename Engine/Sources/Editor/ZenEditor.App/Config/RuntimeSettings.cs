@@ -6,6 +6,30 @@ using ZenEditor.Settings;
 namespace ZenEditor.App.Config
 {
     /// <summary>
+    /// ランタイム起動時に有効化する GPU プロファイラ。**排他**(ランタイム側の <c>ResolveGpuProfilerBackend</c> が
+    /// 起動引数から 1 つ選ぶ。<c>--attachPIX</c> があれば PIX 優先)。
+    /// CPU 側(Tracy のゾーン/フレームマーク)は Debug 構成のコンパイル時トグルなので、ここでは切り替わらない。
+    /// </summary>
+    public enum RuntimeGpuProfiler
+    {
+        /// <summary>無効(既定)。計装のオーバーヘッドなし。</summary>
+        None = 0,
+
+        /// <summary>
+        /// PIX(<c>--attachPIX</c>): パス名のマーカー + <b>GPU キャプチャ</b>(コンソール <c>gpu.capture</c> /
+        /// ビューポートツールバーの PIX ボタン)が使えるようになる。
+        /// 注意: PIX アタッチ下は GPU タイムスタンプが計装で大きく狂うので、時間の計測には使わない。
+        /// </summary>
+        PIX,
+
+        /// <summary>
+        /// Tracy(<c>--trace=gpu</c>): GPU タイムラインを Tracy GUI(クライアントと同版)へ送る。
+        /// フレームキャプチャ(.wpix)は取れない。
+        /// </summary>
+        Tracy,
+    }
+
+    /// <summary>
     /// 埋め込みランタイム(<c>Zen-Entry.exe</c>)の起動設定(ユーザー単位)。
     /// Debug / Release それぞれに exe パスを**明示指定**できる。空(既定)なら「エディタと同じ構成」の
     /// dev レイアウト(<c>binaries/win64/&lt;config&gt;/Zen-Entry.exe</c>)を使う(解決は <c>RuntimeLocator</c>)。
@@ -20,6 +44,8 @@ namespace ZenEditor.App.Config
             DebugRuntimeExe = string.Empty;
             ReleaseRuntimeExe = string.Empty;
             RuntimeArguments = string.Empty;
+            GpuProfiler = RuntimeGpuProfiler.None;
+            TracyProfilerExe = string.Empty;
         }
 
         public string SettingsTitle => "Runtime";
@@ -31,6 +57,7 @@ namespace ZenEditor.App.Config
         [Category("Runtime")]
         [Description("Debug ビルドのエディタが起動するランタイム exe。空なら binaries/win64/debug/Zen-Entry.exe。")]
         [FilePath(Extensions = "exe", Title = "Debug ランタイム exe を選択")]
+        [RequiresRestart(RestartScope.Runtime)]
         public partial string DebugRuntimeExe { get; set; }
 
         [ObservableProperty]
@@ -38,12 +65,43 @@ namespace ZenEditor.App.Config
         [Category("Runtime")]
         [Description("Release ビルドのエディタが起動するランタイム exe。空なら binaries/win64/retail/Zen-Entry.exe。")]
         [FilePath(Extensions = "exe", Title = "Release ランタイム exe を選択")]
+        [RequiresRestart(RestartScope.Runtime)]
         public partial string ReleaseRuntimeExe { get; set; }
 
         [ObservableProperty]
         [DisplayName("Runtime arguments")]
         [Category("Runtime")]
-        [Description("ランタイムの起動引数(例: --attachPIX)。exe パスではなく引数のみを書く。次回のランタイム起動から有効")]
+        [Description("ランタイムの起動引数(例: --gpuvalidation)。exe パスではなく引数のみを書く。")]
+        [RequiresRestart(RestartScope.Runtime)] // 起動引数 = 起動時にしか読まれない(UI が「要再起動」を出す)
         public partial string RuntimeArguments { get; set; }
+
+        /// <summary>
+        /// GPU プロファイラ(排他。<see cref="RuntimeGpuProfiler"/>)。起動引数へ <c>--attachPIX</c> /
+        /// <c>--trace=gpu</c> を足す形で効く。<see cref="RuntimeArguments"/> に同じ指定を手書きしてあれば
+        /// そちらを尊重して二重に足さない(<c>RuntimeLaunchConfig.BuildArguments</c>)。
+        /// </summary>
+        [ObservableProperty]
+        [DisplayName("GPU profiler")]
+        [Category("Profiling")]
+        [Description("ランタイム起動時に有効化する GPU プロファイラ(排他)。PIX = マーカー + GPU キャプチャ"
+            + "(gpu.capture / ツールバーの PIX ボタン。ただし PIX 下は GPU 時間の計測値が狂う)。"
+            + "Tracy = GPU タイムライン(Tracy GUI で接続。キャプチャは取れない)。"
+            + "CPU 側の Tracy は Debug 構成のコンパイル時トグルなのでここでは変わらない。")]
+        [RequiresRestart(RestartScope.Runtime)]
+        public partial RuntimeGpuProfiler GpuProfiler { get; set; }
+
+        /// <summary>
+        /// Tracy プロファイラ GUI(<c>tracy-profiler.exe</c>)。Tools ▸ Open Tracy Profiler が起動する。
+        /// 空なら探索(<c>Engine/binaries/tools</c> → <c>Thirdparty/tracy/profiler</c> のビルド出力)= <c>TracyProfilerLocator</c>。
+        /// **クライアント(ランタイム)と同じ版**でないとプロトコル不一致で接続できないので、自動ダウンロードはしない
+        /// (同梱の <c>Thirdparty/tracy</c> の版に合わせて自分で用意する)。再起動は不要(起動時に読む値ではない)。
+        /// </summary>
+        [ObservableProperty]
+        [DisplayName("Tracy profiler exe")]
+        [Category("Profiling")]
+        [Description("Tracy プロファイラ GUI(tracy-profiler.exe)。空なら Engine/binaries/tools と "
+            + "Thirdparty/tracy/profiler のビルド出力を探索する。クライアントと同じ版であること(版が違うと接続できない)。")]
+        [FilePath(Extensions = "exe", Title = "tracy-profiler.exe を選択")]
+        public partial string TracyProfilerExe { get; set; }
     }
 }

@@ -26,7 +26,7 @@ namespace zen
 		explicit EditorHudNode(const RenderPipelineBuildContext& context);
 		~EditorHudNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		std::unique_ptr<SelectionOutlinePass> _selectionOutlinePass; // 選択アウトライン(r.SelectionOutline)

@@ -49,11 +49,13 @@ namespace ZenEditor.PrefabEditor.ViewModels
             Prefab.PrefabInstanceService? instances = null,
             IEnumerable<IEntityDocumentExtension>? extensions = null,
             Prefab.PrefabLevelExtension? prefabs = null,
-            ILogService? log = null)
+            ILogService? log = null,
+            IEntityActivationService? activation = null)
         {
             _instances = instances;
             _prefabs = prefabs;
             _log = log;
+            _activation = activation;
             _asset = asset;
             _entities = entities;
             _assets = assets;
@@ -165,6 +167,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
         private readonly Prefab.PrefabInstanceService? _instances;
         private readonly Prefab.PrefabLevelExtension? _prefabs; // 窓ローカルの詳細パネルへ上書き表示を掛ける
         private readonly ILogService? _log; // 配置の拒否理由の可視化(ドロップ経路は無言になりがち)
+        private readonly IEntityActivationService? _activation; // 行ダブルクリック → ネスト Prefab を開く(購読側が解決)
 
         private void OnEditCompleted(UndoCompletedEventArgs e)
         {
@@ -363,7 +366,11 @@ namespace ZenEditor.PrefabEditor.ViewModels
         // コンポーネント追加は詳細パネル(DetailPanelViewModel のエンティティモード)側が担う
         // — レベルエディタと同じ配置・同じ RequireComponent 解決。
 
-        /// <summary>選択行を削除する(コンポーネント行ならコンポーネント、エンティティ行ならエンティティ)。</summary>
+        /// <summary>
+        /// 選択行を削除する(コンポーネント行ならコンポーネント、エンティティ行ならエンティティ)。
+        /// ネスト Prefab は Unity と同じ規則: 配置(インスタンスのルート)は丸ごと取り除けるが、
+        /// その中の個体・コンポーネントは消せない(構造を変えたいならそのネスト Prefab を開く)。
+        /// </summary>
         [RelayCommand]
         public void DeleteSelected()
         {
@@ -373,7 +380,25 @@ namespace ZenEditor.PrefabEditor.ViewModels
             }
             if (selected.Component is { } component)
             {
+                if (component.DerivedFrom != null)
+                {
+                    Refuse("ネスト Prefab の中のコンポーネントは消せない(そのネスト Prefab を開いて編集)");
+                    return;
+                }
                 Document.ApplyLocalChange(new RemoveComponentChange(entity.Id, component));
+                return;
+            }
+            if (entity.DerivedFrom != null)
+            {
+                if (Prefab.PrefabLevelExtension.IsInstanceRoot(Document, entity))
+                {
+                    // 配置ごと(レコードも)取り除く。意味は document の拡張が決める(Outliner と同じ入口)。
+                    Document.ApplyLocalChanges(Document.DeleteChangesFor(entity), "Remove Prefab Instance");
+                }
+                else
+                {
+                    Refuse("ネスト Prefab の中の個体は消せない(配置ごと消すか、そのネスト Prefab を開いて編集)");
+                }
                 return;
             }
             // Prefab はルート 1 個が前提。ルートは消せない。
@@ -381,8 +406,20 @@ namespace ZenEditor.PrefabEditor.ViewModels
             {
                 return;
             }
-            Document.ApplyLocalChange(new DeleteEntity(entity.Id));
+            Document.ApplyLocalChanges(Document.DeleteChangesFor(entity), "Delete Entity");
         }
+
+        /// <summary>行のダブルクリック。ネスト Prefab の中の個体なら、その Prefab を開く(解決は購読側 = Prefab を知る側)。</summary>
+        public void ActivateSelected()
+        {
+            if (Selected?.Entity is { DerivedFrom: not null } entity)
+            {
+                _activation?.Publish(entity);
+            }
+        }
+
+        private void Refuse(string reason) =>
+            _log?.Log(LogLevel.Info, reason, category: "Prefab");
 
         [RelayCommand]
         public async Task SaveAsync()
@@ -401,11 +438,15 @@ namespace ZenEditor.PrefabEditor.ViewModels
         [RelayCommand]
         private void RedoEdit() => Undo.Redo();
 
+        // 作り直しを跨いで覚える展開状態(ネストのルートは既定で畳むので、開いたものを編集のたびに畳み直さない)。
+        private readonly Dictionary<EntityId, bool> _expanded = new();
+
         private void RebuildTree()
         {
             // ツリーは行数が小さい(Prefab 1 枚)ので素直に作り直す。選択は id で復元する。
             EntityId selectedEntity = Selected?.Entity?.Id ?? EntityId.None;
             ComponentId selectedComponent = Selected?.Component?.Id ?? default;
+            RememberExpanded(Nodes);
 
             Nodes.Clear();
             foreach (Entity root in Document.Asset.Entities)
@@ -416,12 +457,37 @@ namespace ZenEditor.PrefabEditor.ViewModels
             Selected = FindNode(Nodes, selectedEntity, selectedComponent) ?? Nodes.FirstOrDefault();
         }
 
+        private void RememberExpanded(IEnumerable<PrefabTreeNode> nodes)
+        {
+            foreach (PrefabTreeNode node in nodes)
+            {
+                if (!node.IsComponent && node.Entity is { } entity)
+                {
+                    _expanded[entity.Id] = node.IsExpanded;
+                }
+                RememberExpanded(node.Children);
+            }
+        }
+
+        /// <summary>
+        /// 行を組む。ネスト Prefab(派生個体)は Unity と同じ見せ方: 配置のルートは "Prefab" 行で既定は畳み、
+        /// 中の個体は出すがコンポーネント行は出さない(値の編集は詳細パネル。構造はここでは変えられない)。
+        /// </summary>
         private PrefabTreeNode BuildNode(Entity entity)
         {
-            PrefabTreeNode node = PrefabTreeNode.ForEntity(entity);
-            foreach (ComponentInstance component in entity.Components)
+            bool derived = entity.DerivedFrom != null;
+            bool instanceRoot = derived && Prefab.PrefabLevelExtension.IsInstanceRoot(Document, entity);
+            PrefabTreeNode node = PrefabTreeNode.ForEntity(entity, instanceRoot);
+            if (_expanded.TryGetValue(entity.Id, out bool expanded))
             {
-                node.Children.Add(PrefabTreeNode.ForComponent(entity, component));
+                node.IsExpanded = expanded;
+            }
+            if (!derived)
+            {
+                foreach (ComponentInstance component in entity.Components)
+                {
+                    node.Children.Add(PrefabTreeNode.ForComponent(entity, component));
+                }
             }
             foreach (Entity child in entity.Children)
             {

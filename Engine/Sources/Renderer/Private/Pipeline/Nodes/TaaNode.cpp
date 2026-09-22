@@ -6,9 +6,9 @@
 #include "../../Post/TaaPass.h"
 #include "../../Post/VelocityPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
-#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderCore/TemporalJitter.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/DrawPacket.h>
@@ -60,7 +60,7 @@ namespace zen
 		return result;
 	}
 
-	void TaaNode::BuildGraph(RenderPipelineContext& ctx)
+	void TaaNode::BuildGraph(RenderFrame& ctx)
 	{
 		const bool pathTracerActive{ OptionalProduct<PathTracerStateProduct>(ctx).active };
 		// パストレーサ有効時はスキップ(蓄積が AA を担う。ResolveTemporalViewSetup 側もジッタ注入を止める)。

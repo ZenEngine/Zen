@@ -26,13 +26,13 @@ namespace zen
 		~TaaNode() override;
 
 		[[nodiscard]] void* QueryCapability(StringId capability) noexcept override;
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 		//--- ITemporalJitterProvider ---
 		[[nodiscard]] Result ResolveTemporalSetup(const Request& request) const noexcept override;
 
 	private:
 		rhi::Device& _device;
-		std::unique_ptr<TaaPass> _taaPass; // TAA resolve(履歴は RenderViewState::taaHistory)
+		std::unique_ptr<TaaPass> _taaPass; // TAA resolve(履歴は ViewportHistory::taaHistory)
 	};
 }

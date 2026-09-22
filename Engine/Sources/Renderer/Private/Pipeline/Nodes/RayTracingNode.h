@@ -23,7 +23,7 @@ namespace zen
 		~RayTracingNode() override;
 
 		void PrepareScene(RenderScenePrepareContext& ctx) override;
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

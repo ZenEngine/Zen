@@ -4,14 +4,74 @@
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include <utility>
 
 namespace zen
 {
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderSystem, Info, All);
+
+	namespace
+	{
+		// renderpipeline.dump の対象(最初に生成された RenderSystem = アプリのもの。テストの多重生成では最初のだけ)。
+		RenderSystem* g_consoleRenderSystem{ nullptr };
+
+		ConsoleCommand g_cmdRenderPipelineDump{
+			u8"renderpipeline.dump",
+			u8"viewport パイプラインの計画(分岐ごとの実行順とその理由・宣言・検証落ち・成果配置)と直近の Render(分岐・飛ばしたノード)をログへ出す。 renderpipeline.dump [viewportId](省略で全部)",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleRenderSystem == nullptr)
+				{
+					ZEN_LOG(LogRenderSystem, Warning, u8"[renderpipeline.dump] RenderSystem 未初期化");
+					return;
+				}
+				uint64_t viewportId{ ~0ull };
+				if (!args.empty())
+				{
+					const std::string text{ reinterpret_cast<const char*>(args[0].data()), args[0].size() };
+					viewportId = std::strtoull(text.c_str(), nullptr, 10);
+				}
+				g_consoleRenderSystem->DumpViewportPipelines(viewportId);
+			}
+		};
+	}
+
+	void RenderSystem::DumpViewportPipelines(const uint64_t viewportId) const
+	{
+		size_t dumped{ 0 };
+		for (const auto& [id, pipeline] : _viewportPipelines)
+		{
+			if (viewportId != ~0ull && id != viewportId)
+			{
+				continue;
+			}
+			const auto stateIt{ _viewStates.find(id) };
+			const RenderPipelineExecution* const execution{ stateIt != _viewStates.end() ? &stateIt->second->pipelineExecution : nullptr };
+			ZEN_LOG(LogRenderSystem, Info, u8"[renderpipeline.dump] viewport {Id}", id);
+			const std::u8string text{ pipeline->DescribePlan(execution) };
+			// 1 行ずつ(ログの 1 レコード = 1 行。長文を 1 レコードにしない)。
+			size_t begin{ 0 };
+			while (begin < text.size())
+			{
+				size_t end{ text.find(u8'\n', begin) };
+				if (end == std::u8string::npos) { end = text.size(); }
+				const std::u8string line{ text.substr(begin, end - begin) };
+				ZEN_LOG(LogRenderSystem, Info, u8"{Line}", line.c_str());
+				begin = end + 1;
+			}
+			++dumped;
+		}
+		if (dumped == 0)
+		{
+			ZEN_LOG(LogRenderSystem, Warning, u8"[renderpipeline.dump] 該当する viewport パイプラインがありません(id={Id})", viewportId);
+		}
+	}
 
 	RenderSystem::RenderSystem(std::unique_ptr<rhi::Device> device)
 		: _device{ std::move(device) }
@@ -27,9 +87,19 @@ namespace zen
 	{
 		RegisterDefaultRenderPipelineNodes(); // 語彙(未登録の id だけ。プラグインの差し替えは上書きしない)
 		RegisterDefaultPostProcessEffects();  // ポストプロセスの Params 型(同型は no-op)
+		if (g_consoleRenderSystem == nullptr)
+		{
+			g_consoleRenderSystem = this; // renderpipeline.dump の対象
+		}
 	}
 
-	RenderSystem::~RenderSystem() = default; // メンバ逆順: pipeline 群 → サービス群 → device の順で破棄される
+	RenderSystem::~RenderSystem() // メンバ逆順: pipeline 群 → サービス群 → device の順で破棄される
+	{
+		if (g_consoleRenderSystem == this)
+		{
+			g_consoleRenderSystem = nullptr;
+		}
+	}
 
 	void RenderSystem::RegisterScene(RenderScene& scene)
 	{
@@ -212,17 +282,17 @@ namespace zen
 		std::erase_if(_pickResults, [viewportId](const PickResult& r) { return r.viewportId == viewportId; });
 	}
 
-	RenderViewState& RenderSystem::GetOrCreateViewState(const uint64_t viewportId)
+	ViewportHistory& RenderSystem::GetOrCreateViewState(const uint64_t viewportId)
 	{
 		const auto it{ _viewStates.find(viewportId) };
 		if (it != _viewStates.end())
 		{
 			return *it->second;
 		}
-		return *_viewStates.emplace(viewportId, std::make_unique<RenderViewState>(*_device)).first->second;
+		return *_viewStates.emplace(viewportId, std::make_unique<ViewportHistory>(*_device)).first->second;
 	}
 
-	RenderViewState* RenderSystem::FindViewState(const uint64_t viewportId) noexcept
+	ViewportHistory* RenderSystem::FindViewState(const uint64_t viewportId) noexcept
 	{
 		const auto it{ _viewStates.find(viewportId) };
 		return it != _viewStates.end() ? it->second.get() : nullptr;

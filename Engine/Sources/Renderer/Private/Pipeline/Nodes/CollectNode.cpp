@@ -13,7 +13,7 @@
 #include "../../VisBuffer/MeshletCullPass.h"
 #include "../../Shadow/MeshletShadowPass.h"
 
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -80,7 +80,7 @@ namespace zen
 		ctx.scene.GetSkinningFeature().AddPasses(ctx.graph, ctx.frameIndex);
 	}
 
-	void CollectNode::PrepareView(RenderPipelineContext& ctx)
+	void CollectNode::PrepareView(RenderFrame& ctx)
 	{
 		SunTransmittanceProduct::Type sunTransmittance{};
 		const RenderScene* const scene{ ctx.scene };
@@ -123,7 +123,7 @@ namespace zen
 		ctx.Write<SunTransmittanceProduct>(sunTransmittance);
 	}
 
-	void CollectNode::BuildGraph(RenderPipelineContext& ctx)
+	void CollectNode::BuildGraph(RenderFrame& ctx)
 	{
 		DrawListsProduct::Type drawLists{};
 		MeshletShadowContextProduct::Type meshletShadowProduct{};

@@ -31,8 +31,16 @@ namespace ZenEditor.App.Views
             InitializeComponent();
         }
 
+        /// <param name="restartRuntime">
+        /// ランタイム(ビューポート)の再起動。<c>[RequiresRestart]</c> の設定を変えたときに出るバーのボタンが呼ぶ。
+        /// null = ボタンを出さない(案内だけ)。
+        /// </param>
+        /// <param name="restartEditor">
+        /// エディタ本体の再起動(<c>RestartScope.RuntimeAndEditor</c> の設定用)。null = ボタンを出さない。
+        /// </param>
         public static void Open(IReadOnlyList<Type> pageTypes, IConfigService config,
-            IUndoRedo? undo, IClipboardService? clipboard, ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
+            IUndoRedo? undo, IClipboardService? clipboard, ZenEditor.DetailPanel.IPropertyEditorRegistry editors,
+            Action? restartRuntime = null, Action? restartEditor = null)
         {
             // メニュー項目クリック直後はメニューが閉じて元の窓が再アクティブ化されるため、
             // 次サイクルで開かないと背面に回ってしまう。
@@ -43,7 +51,7 @@ namespace ZenEditor.App.Views
                     return;
                 }
                 var view = new SettingsView();
-                var vm = new SettingsWindowViewModel(pageTypes, config, undo, clipboard, editors);
+                var vm = new SettingsWindowViewModel(pageTypes, config, undo, clipboard, editors, restartRuntime, restartEditor);
                 view.Attach(vm);
                 EditorTabWindow.Open(view, vm, TabDedupeKey);
             }, DispatcherPriority.Background);

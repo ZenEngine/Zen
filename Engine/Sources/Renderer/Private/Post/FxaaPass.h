@@ -11,8 +11,8 @@ namespace zen
 
 	/**
 	* FXAA(FXAA3 CONSOLE + G3D パッチ。Filament 移植 = ZnShaders/PostProcess/Fxaa.slang)。
-	* トーンマップ後の LDR(sRGB 符号化、α = 知覚 luma)に掛けるフルスクリーンパス。
-	* Tonemap が α へ luma を書く前提(Tonemap.slang 参照)。無効時はパスを積まない(r.Fxaa)。
+	* トーンマップ後の LDR(sRGB 符号化)に掛けるフルスクリーンパス。luma は RGB から自前計算する = 入力契約は
+	* 「LDR sRGB の RGB」だけ(Tonemap を差し替えても成立)。無効時はパスを積まない(r.AA=2 以外)。
 	*/
 	class FxaaPass final
 	{

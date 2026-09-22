@@ -69,7 +69,7 @@ namespace ZenEditor.UITests
             ConfigSchema schema = ConfigReflector.BuildSchema(holder.GetType());
             var editors = new PropertyEditorRegistry();
             editors.RegisterEditor(new AssetReferencePropertyEditor(registry, types, navigator: null,
-                thumbnails: null, assetEditors: null, log: null).Create);
+                thumbnails: null, thumbnailGeneration: null, assetEditors: null, log: null).Create);
             var vm = new DetailPanelViewModel(undo: null, registry: schema.Registry,
                 selection: new SelectionService(), editors: editors);
             vm.SetObject(schema.Root, new NativeTarget(holder));

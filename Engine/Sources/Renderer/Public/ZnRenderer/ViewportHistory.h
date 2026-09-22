@@ -22,14 +22,14 @@ namespace zen
 	* あって GPU リソースではないため)。カメラカット等の細粒度 invalidation フラグは、
 	* 消費者(呼び出し側)が出来た時に足す — 投機 API は持たない。
 	*/
-	class ZNRENDERER_API RenderViewState final
+	class ZNRENDERER_API ViewportHistory final
 	{
 	public:
-		explicit RenderViewState(rhi::Device& device);
-		~RenderViewState();
+		explicit ViewportHistory(rhi::Device& device);
+		~ViewportHistory();
 
-		RenderViewState(const RenderViewState&) = delete;
-		RenderViewState& operator=(const RenderViewState&) = delete;
+		ViewportHistory(const ViewportHistory&) = delete;
+		ViewportHistory& operator=(const ViewportHistory&) = delete;
 
 		//--- テンポラル履歴(HistoryTexture が物理 2 枚+パリティ+リサイズ時の無効化を管理)。 ---
 		HistoryTexture taaHistory;             // TAA 蓄積(TaaPass)

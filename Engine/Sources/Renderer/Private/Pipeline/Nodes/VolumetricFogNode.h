@@ -22,8 +22,8 @@ namespace zen
 		~VolumetricFogNode() override;
 
 		/** 永続の積分済みボリューム(view 状態)の確保。frame.fogIntegratedSrv を確定する(水パスが Collect 前に読む)。 */
-		void PrepareView(RenderPipelineContext& ctx) override;
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void PrepareView(RenderFrame& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

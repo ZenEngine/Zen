@@ -24,8 +24,8 @@ namespace zen
 		~WaterNode() override;
 
 		/** 海洋 feature の per-frame 入力(forward 入力・LOD・FFT シミュレーション)。feature の収集より前に要る。 */
-		void PrepareView(RenderPipelineContext& ctx) override;
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void PrepareView(RenderFrame& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		/** 海洋 forward の永続コピー確保/リサイズ。 */

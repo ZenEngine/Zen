@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 20; // v20: コンポーネントを個体(serial)で指す(同じ Entity に同型を複数持てる)+ attach バッチ
+    public const int Version = 21; // v21: カメラ(CameraDirector の SetTarget/ClearTarget/Cut)
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -106,6 +106,10 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<ulong, uint, ulong> FindComponent;       // (entity, typeId) → その型(多相)の最初の 1 個の serial(0=無し)
     public delegate* unmanaged<ulong, ulong, uint> GetComponentTypeId;  // (entity, serial) → 実型 TypeId(0=もう付いていない)
     public delegate* unmanaged<ulong, ulong, int> RemoveComponent;      // (entity, serial) 個体を外す(遅延破棄)
+    // カメラ(v21)。view=WorldCameraAttachment の View 番号(0=メイン)。戻り=View が存在したか(未結線=0)。
+    public delegate* unmanaged<int, ulong, float, int, int> CameraSetTarget;   // (view, entity, blendSeconds, curve)
+    public delegate* unmanaged<int, float, int, int> CameraClearTarget;        // (view, blendSeconds, curve)
+    public delegate* unmanaged<int, int> CameraCut;                            // (view)
 }
 
 [StructLayout(LayoutKind.Sequential)]

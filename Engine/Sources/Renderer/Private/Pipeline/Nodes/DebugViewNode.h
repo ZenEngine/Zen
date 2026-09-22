@@ -21,7 +21,7 @@ namespace zen
 		explicit DebugViewNode(const RenderPipelineBuildContext& context);
 		~DebugViewNode() override;
 
-		void BuildGraph(RenderPipelineContext& ctx) override;
+		void BuildGraph(RenderFrame& ctx) override;
 
 	private:
 		rhi::Device& _device;

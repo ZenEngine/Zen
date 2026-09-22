@@ -2,7 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
 #include <ZnRenderer/Pipeline/RenderPipelineCapabilities.h>
-#include <ZnRenderer/Pipeline/RenderPipelineContext.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/Pipeline/RenderPipelineDesc.h>
 #include <ZnRenderer/Pipeline/RenderPipelineExecution.h>
 #include <ZnRenderer/Pipeline/RenderPipelinePlan.h>
@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace zen
@@ -24,7 +25,7 @@ namespace zen
 	class RenderGraph;
 	class RenderScene;
 	class RenderView;
-	class RenderViewState;
+	class ViewportHistory;
 	class ShaderLibrary;
 
 	/**
@@ -34,18 +35,18 @@ namespace zen
 	* 循環、id 重複、位相逆走、成果の型指紋・相、Modifies の曖昧順序)→ 通った構成だけノードを生成(PSO 等)→ 確定した
 	* 実行計画(RenderPipelinePlan。不変)。フレームでは分岐を 1 つ選び、PrepareScene(scene につきエンジンフレーム 1 回・
 	* 全ノード)→ PrepareView → BuildGraph を分岐の計画順に回す。Requires/Modifies の成果が揃わないノードは飛ばす(fallback)。
-	* 実行ごとの可変状態(成果ストア・診断)は RenderPipelineExecution(RenderViewState 所有)にあり、計画(Plan)は不変。
+	* 実行ごとの可変状態(成果ストア・診断)は RenderPipelineExecution(ViewportHistory 所有)にあり、計画(Plan)は不変。
 	*
 	* **スレッド契約**: 1 つの RenderPipeline 実体は Render 呼び出し単位で単一スレッド(ノードはパス実体と永続リソースを
 	* 所有し、その一部は view 依存の可変状態を持ち得る)。並列に描くときは **viewport ごとに別実体**を使う
 	* (RenderSystem::GetOrCreateViewportPipeline がそうしている。PSO は PsoCache で共有されるので実体の重複は軽い)。
 	* 同一実体で複数 view を並列構築する契約は持たない(将来 VR 左右眼で要るなら、ノードの view 依存状態を
-	* RenderViewState へ移す監査を済ませてから契約を広げる)。
+	* ViewportHistory へ移す監査を済ませてから契約を広げる)。
 	* 本クラスは「型に依らない部分」だけを持ち、描画機能の実体は各ノード(Private/Pipeline/Nodes)。
 	*
 	* <see cref="Render"/> は「準備済みの view(定数 upload 済み)+ scene」を受けて RenderGraph へパス群を積み、
 	* 最終 lit color を返す。view の準備(camera → RenderView・per-view 定数)は結線層(RenderViewport)の責務。
-	* テンポラル履歴は RenderViewState(RenderSystem 所有・ViewportId 対応)が所有し、パイプライン再生成で失わない。
+	* テンポラル履歴は ViewportHistory(RenderSystem 所有・ViewportId 対応)が所有し、パイプライン再生成で失わない。
 	*/
 	class ZNRENDERER_API RenderPipeline final
 	{
@@ -75,7 +76,7 @@ namespace zen
 		* `scene` が null なら空のシーンを描く(クリアのみ)。同一実体への呼び出しは直列(上のスレッド契約)。
 		*/
 		[[nodiscard]] RGTextureHandle Render(RenderGraph& graph, const RenderScene* scene,
-			RenderView& view, RenderViewState& state);
+			RenderView& view, ViewportHistory& state);
 
 		//--- 構成 ---
 
@@ -89,6 +90,14 @@ namespace zen
 		[[nodiscard]] bool HasValidationErrors() const noexcept;
 		/** 直近の compile のエラー列(LastKnownGood で古い計画を使っていても、失敗した compile の内容)。 */
 		[[nodiscard]] const std::vector<std::u8string>& LastCompileErrors() const noexcept { return _lastErrors; }
+
+		/**
+		* 診断(コンソール `renderpipeline.dump`): 計画を人が読める文字列にする — 分岐ごとの実行順と**その理由**(どの成果/After の
+		* 辺で前後が決まったか。辺が無ければ位相+優先度と Recipe 順)、各ノードの宣言(Requires/Optional/Produces/Modifies/能力)、
+		* 検証で外れたノードと理由、成果の配置(サイズ/整列/生成相)。execution を渡すと直近の Render の分岐と
+		* 「成果不足で飛ばしたノード」も出す。将来の担当者が「なぜこの順で走っているか」をコードを読まずに答えるためのもの。
+		*/
+		[[nodiscard]] std::u8string DescribePlan(const RenderPipelineExecution* execution = nullptr) const;
 
 		/**
 		* 生成後にノードを足す(所有を引き取る。再 compile)。プロジェクト/エディタ機能が特定 viewport へ
