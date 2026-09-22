@@ -129,6 +129,13 @@ namespace zen
 
 			default:
 				// プリミティブ。
+				if (field.type.kind == ReflectedKind::Bool && field.type.bitMask != 0)
+				{
+					// ビットフィールド: 格納バイトをそのまま書くと隣のフラグまで混ざるので、値 1 個を bool として書く。
+					const bool value{ ReadReflectedBool(fieldAddress, field.type) };
+					writer.SerializeBytes(&value, sizeof(value));
+					break;
+				}
 				writer.SerializeBytes(fieldAddress, GetReflectedKindSize(field.type.kind));
 				break;
 			}
@@ -339,6 +346,16 @@ namespace zen
 
 			default:
 				// プリミティブ。サイズが想定と違うなら型が変わっている = スキップ対象なのでここには来ない。
+				if (field.type.kind == ReflectedKind::Bool && field.type.bitMask != 0)
+				{
+					bool value{ false };
+					reader.SerializeBytes(&value, sizeof(value));
+					if (!reader.HasError())
+					{
+						WriteReflectedBool(fieldAddress, field.type, value);
+					}
+					return !reader.HasError();
+				}
 				reader.SerializeBytes(fieldAddress, GetReflectedKindSize(field.type.kind));
 				return !reader.HasError();
 			}

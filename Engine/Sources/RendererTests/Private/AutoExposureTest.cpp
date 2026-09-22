@@ -56,7 +56,7 @@ namespace zen::test
 		};
 
 		// ヒストグラムは計測レンジを 63 ビンへ量子化するので、一様入力でも最大で半ビンぶんずれる。
-		[[nodiscard]] float HalfBinEv(const AutoExposureSettings& settings)
+		[[nodiscard]] float HalfBinEv(const AutoExposureParams& settings)
 		{
 			return settings.logLuminanceRange / 63.0f * 0.5f;
 		}
@@ -175,7 +175,7 @@ namespace zen::test
 			}
 
 			/** frames 回ぶん自動露出を積んで実行する。 */
-			void RunFrames(rhi::TextureHandle sceneColor, const AutoExposureSettings& settings, uint32_t frames = 3)
+			void RunFrames(rhi::TextureHandle sceneColor, const AutoExposureParams& settings, uint32_t frames = 3)
 			{
 				for (uint32_t frame{ 0 }; frame < frames; ++frame)
 				{
@@ -212,7 +212,7 @@ namespace zen::test
 			}
 
 			/** 新しい view で数フレーム回して確定した露出状態を返す(使い切りの近道)。 */
-			[[nodiscard]] ExposureStateReadback Run(rhi::TextureHandle sceneColor, const AutoExposureSettings& settings)
+			[[nodiscard]] ExposureStateReadback Run(rhi::TextureHandle sceneColor, const AutoExposureParams& settings)
 			{
 				BeginSession();
 				RunFrames(sceneColor, settings);
@@ -220,18 +220,18 @@ namespace zen::test
 			}
 
 			/** 時間適応を 1 フレームで畳む設定(数値の答えだけを見る)。 */
-			[[nodiscard]] static AutoExposureSettings ImmediateSettings()
+			[[nodiscard]] static AutoExposureParams ImmediateSettings()
 			{
-				AutoExposureSettings settings{};
+				AutoExposureParams settings{};
 				settings.speedUp = 1000.0f;
 				settings.speedDown = 1000.0f;
 				return settings;
 			}
 
 			/** ほとんど動かない適応(1 フレームでは目標へ届かない)。スナップとの差を見るため。 */
-			[[nodiscard]] static AutoExposureSettings SluggishSettings()
+			[[nodiscard]] static AutoExposureParams SluggishSettings()
 			{
-				AutoExposureSettings settings{};
+				AutoExposureParams settings{};
 				settings.speedUp = 0.01f;
 				settings.speedDown = 0.01f;
 				return settings;
@@ -253,7 +253,7 @@ namespace zen::test
 	TEST_F(AutoExposureTest, UniformLuminanceLandsOnMiddleGray)
 	{
 		constexpr float kLuminance{ 0.1f }; // 計測空間。EV100 も適応レンジも中央付近に入る値
-		const AutoExposureSettings settings{ ImmediateSettings() };
+		const AutoExposureParams settings{ ImmediateSettings() };
 		const rhi::TextureHandle color{ CreateHdr(u8"AutoExposureUniform", 128, 128, kLuminance) };
 
 		const ExposureStateReadback state{ Run(color, settings) };
@@ -269,7 +269,7 @@ namespace zen::test
 	TEST_F(AutoExposureTest, MetersInTheRealSceneColorFormat)
 	{
 		constexpr float kLuminance{ 0.1f }; // half の正規化数域。丸め誤差は無視できる
-		const AutoExposureSettings settings{ ImmediateSettings() };
+		const AutoExposureParams settings{ ImmediateSettings() };
 		const rhi::TextureHandle color{ CreateHdr(u8"AutoExposureHalf", 128, 128, kLuminance,
 			-1.0f, false, rhi::TextureFormat::R16G16B16A16_Float) };
 
@@ -288,7 +288,7 @@ namespace zen::test
 	TEST_F(AutoExposureTest, DarkSceneInsideConfiguredRangeIsMetered)
 	{
 		constexpr float kLuminance{ 1e-7f }; // 旧固定閾値(1e-6)より暗い
-		AutoExposureSettings settings{ ImmediateSettings() };
+		AutoExposureParams settings{ ImmediateSettings() };
 		settings.minLogLuminance = -14.0f; // 既定(実効下限 -5)ではなく設定が効くことを見る
 		const float rangeFloor{ settings.minLogLuminance + std::log2(kLightPreExposure) };
 		ASSERT_GT(std::log2(kLuminance), rangeFloor) << "テスト条件: 設定した計測レンジの内側であること";
@@ -310,7 +310,7 @@ namespace zen::test
 	{
 		constexpr float kBright{ 0.1f };
 		constexpr float kDark{ 0.01f };
-		const AutoExposureSettings settings{ ImmediateSettings() };
+		const AutoExposureParams settings{ ImmediateSettings() };
 
 		const rhi::TextureHandle uniform{ CreateHdr(u8"AutoExposureAllBright", 128, 128, kBright) };
 		const rhi::TextureHandle mixed{ CreateHdr(u8"AutoExposureQuadrant", 128, 128, kDark, kBright) };
@@ -333,7 +333,7 @@ namespace zen::test
 		constexpr float kBright{ 1.0f };
 		// log の中点 = 2 つの幾何平均。ここへ着地するなら帯は中央値について対称。
 		const float midpoint{ std::sqrt(kDark * kBright) };
-		const AutoExposureSettings settings{ ImmediateSettings() };
+		const AutoExposureParams settings{ ImmediateSettings() };
 
 		const rhi::TextureHandle color{ CreateHdr(u8"AutoExposureBimodal", 128, 128,
 			kBright, kDark, /*halfSplit*/ true) };
@@ -368,7 +368,7 @@ namespace zen::test
 		constexpr float kDark{ 0.01f };
 		const rhi::TextureHandle bright{ CreateHdr(u8"AutoExposureCutBright", 128, 128, kBright) };
 		const rhi::TextureHandle dark{ CreateHdr(u8"AutoExposureCutDark", 128, 128, kDark) };
-		const AutoExposureSettings sluggish{ SluggishSettings() };
+		const AutoExposureParams sluggish{ SluggishSettings() };
 
 		// 明るいシーンで収束 → カット → 暗いシーンを 1 フレーム。
 		BeginSession();
@@ -399,7 +399,7 @@ namespace zen::test
 	TEST_F(AutoExposureTest, ExposureCompensationAppliesEvenAtTheClampRail)
 	{
 		const rhi::TextureHandle color{ CreateHdr(u8"AutoExposureRail", 128, 128, 0.1f) };
-		AutoExposureSettings pinned{ ImmediateSettings() };
+		AutoExposureParams pinned{ ImmediateSettings() };
 		pinned.minEv100 = 0.0f; // 上下限を一致させて適応 EV を固定する
 		pinned.maxEv100 = 0.0f;
 

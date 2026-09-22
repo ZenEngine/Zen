@@ -7,7 +7,6 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <algorithm>
-#include <cmath>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <Passes/Bloom.CsBloomDownsample.g.h>
@@ -25,13 +24,6 @@ namespace zen
 			uint32_t width{ 0 };
 			uint32_t height{ 0 };
 		};
-	}
-
-	void BloomSettings::BlendOverridden(BloomSettings& dst, const BloomSettings& src, const uint32_t overrideFlags, const float alpha) noexcept
-	{
-		const auto has = [overrideFlags](const BloomOverrideFlags flag) { return (overrideFlags & static_cast<uint32_t>(flag)) != 0; };
-		if (has(BloomOverrideFlags::Strength)) { dst.strength = std::lerp(dst.strength, src.strength, alpha); }
-		if (has(BloomOverrideFlags::Radius)) { dst.radius = std::lerp(dst.radius, src.radius, alpha); }
 	}
 
 	BloomPass::BloomPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
@@ -54,7 +46,7 @@ namespace zen
 	}
 
 	RGTextureHandle BloomPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor, const RenderView& view,
-		const BloomSettings& settings)
+		const BloomParams& settings)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };

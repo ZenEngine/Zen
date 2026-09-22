@@ -21,6 +21,11 @@ namespace zen
 		uint32_t size{ 0 };
 		ReflectedKind kind{};
 		/**
+		* Bool がビットフィールドのときのバイト内マスク(0 = 通常)。非 0 のとき offset は格納バイトを指し、
+		* 値は 1 バイトの bool として転送する(直書きは WriteReflectedBool 相当 = 自分のビットだけ変える)。
+		*/
+		uint8_t bitMask{ 0 };
+		/**
 		* このフィールドへの「正しい書き込み口」(ReflectedField::setterFn)。nullptr = setter 無し。
 		* ライブ書き込みはこれがあれば通す —— 直書きでは MarkChanged 以外の副作用(物理シェイプの
 		* 再生成など)が丸ごと飛ぶ。ZenHeaderTool が `Set` + フィールド名 の規約で自動的に紐づける。

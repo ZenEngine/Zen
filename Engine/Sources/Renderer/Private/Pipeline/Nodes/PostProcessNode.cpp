@@ -1,4 +1,5 @@
 #include "PostProcessNode.h"
+#include <ZnRenderer/PostProcess/PostProcessView.h>
 #include "../PipelineCommon.h"
 #include "../InternalProducts.h"
 #include "GBufferNode.h"
@@ -84,7 +85,8 @@ namespace zen
 		if (!pathTracerActive && !IsOrthographicView(view))
 		{
 			const RenderViewSettings& viewSettings{ view.Settings() };
-			DepthOfFieldSettings dof{ viewSettings.depthOfField };
+			const PostProcessSnapshot& pp{ PostProcessOf(view) };
+			DepthOfFieldParams dof{ pp.Get<DepthOfFieldParams>() };
 			const int32_t dofMode{ GCVarDof.Get() };
 			if (dofMode == 2)
 			{
@@ -96,7 +98,7 @@ namespace zen
 			// per-view のショーフラグ AND グローバル CVar。フラグを落とした viewport では
 			// r.DOF 2(強制 On)でも積まない = 「この窓だけ切る」が常に効く。
 			if (viewSettings.IsShown(ShowFlags::DepthOfField)
-				&& dofMode != 0 && dof.enabled && _depthOfFieldPass != nullptr)
+				&& dofMode != 0 && dof.IsActive() && _depthOfFieldPass != nullptr)
 			{
 				DepthOfFieldInputs inputs{};
 				inputs.sceneColor = sceneColor;
@@ -114,7 +116,7 @@ namespace zen
 				}
 				sceneColor = _depthOfFieldPass->AddPasses(graph, inputs, dof, view, GCVarDofDebugView.Get() != 0);
 					}
-			MotionBlurSettings motionBlur{ viewSettings.motionBlur };
+			MotionBlurParams motionBlur{ pp.Get<MotionBlurParams>() };
 			const int32_t mbMode{ GCVarMotionBlur.Get() };
 			if (mbMode == 2)
 			{
@@ -122,7 +124,7 @@ namespace zen
 				motionBlur.shutterFraction = GCVarMotionBlurShutter.Get();
 			}
 			if (viewSettings.IsShown(ShowFlags::MotionBlur)
-				&& mbMode != 0 && motionBlur.enabled && _motionBlurPass != nullptr)
+				&& mbMode != 0 && motionBlur.IsActive() && _motionBlurPass != nullptr)
 			{
 				if (!velocityProduct.IsValid())
 				{
@@ -139,10 +141,10 @@ namespace zen
 
 		// ---- Bloom(r.Bloom): TAA 後(テンポラルに安定した HDR)へ。トーンマップ前=線形色。 ----
 		// 自動露出は bloom 合成後を計測する(strength≈4% の一様加算なので実害なし)。
-		if (GCVarBloom.Get() != 0 && view.Settings().IsShown(ShowFlags::Bloom))
+		const BloomParams& bloom{ PostProcessOf(view).Get<BloomParams>() };
+		if (GCVarBloom.Get() != 0 && view.Settings().IsShown(ShowFlags::Bloom) && bloom.IsActive())
 		{
-			// 設定はまだ view から届かないので既定値を渡す(PostProcessRegistry.md §7 の Snapshot が入ったら差し替える)。
-			sceneColor = _bloomPass->AddPass(graph, sceneColor, view, BloomSettings{});
+			sceneColor = _bloomPass->AddPass(graph, sceneColor, view, bloom);
 			}
 		ctx.Write<SceneColorProduct>(sceneColor);
 	}

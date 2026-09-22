@@ -8,6 +8,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/GpuLight.h>
@@ -420,8 +421,14 @@ namespace zen::test
 			view.SetNearPlane(0.1f);
 			RenderViewSettings viewSettings{};
 			viewSettings.showGrid = false;
-			viewSettings.exposure = ExposureSettings{ ExposureMode::Manual };
 			view.SetSettings(viewSettings);
+			// 固定露出は view の基底(Override 付き)へ。解決は本来 ViewportRenderer がするが、ここは直接 Render するので手で組む。
+			RenderViewState& viewState{ system.GetOrCreateViewState(1) };
+			viewState.postProcessBase.Reset();
+			viewState.postProcessBase.Edit<ExposureParams>([](ExposureParams& e) { e.override_mode = true; e.mode = ExposureMode::Manual; });
+			viewState.postProcess.Reset();
+			viewState.postProcess.BlendAll(viewState.postProcessBase, 1.0f);
+			view.SetPostProcess(&viewState.postProcess);
 			view.SetFrameIndex(0);
 
 			using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;

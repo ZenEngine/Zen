@@ -1,3 +1,4 @@
+using System.IO;
 
 namespace Zen
 {
@@ -37,6 +38,11 @@ namespace Zen
 
             // 注意: この モジュールの TU に静的自己登録(ZNCLASS/CVar/ConsoleCommand)を足す場合は
             // Entry.sharpmake.cs の非 Debug whole-archive リストへの追加が必要になる。
+            // ZenHeaderTool: ZNSTRUCT/ZNPROPERTY 等のマーカーから <Module>.generated.cpp を再生成する(Engine と同じ)。
+            string headerToolExe = Path.Combine(HostToolsTargetPath, "win64", "Zen-HeaderTool.exe");
+            string sourcesRoot = Path.Combine(Globals.RootDirectory, "Sources");
+            conf.EventPreBuild.Add("\"" + headerToolExe + "\" \"" + sourcesRoot + "\"");
+
         }
     }
 }

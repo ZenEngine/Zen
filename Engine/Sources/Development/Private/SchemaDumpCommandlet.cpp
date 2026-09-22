@@ -125,7 +125,7 @@ namespace zen
 		{
 			switch (type.kind)
 			{
-			case ReflectedKind::Bool:   w.WriteBool(*static_cast<const bool*>(valuePtr)); break;
+			case ReflectedKind::Bool:   w.WriteBool(ReadReflectedBool(valuePtr, type)); break; // ビットフィールド対応
 			case ReflectedKind::Float:  w.WriteDouble(*static_cast<const float*>(valuePtr)); break;
 			case ReflectedKind::Double: w.WriteDouble(*static_cast<const double*>(valuePtr)); break;
 			case ReflectedKind::UInt8:  w.WriteUInt64(*static_cast<const uint8_t*>(valuePtr)); break;

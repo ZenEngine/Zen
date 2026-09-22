@@ -1,3 +1,4 @@
+#include <ZnRenderer/PostProcess/PostProcessRegistry.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
@@ -25,6 +26,7 @@ namespace zen
 		, _psoCache{ *_device }
 	{
 		RegisterDefaultRenderPipelineNodes(); // 語彙(未登録の id だけ。プラグインの差し替えは上書きしない)
+		RegisterDefaultPostProcessEffects();  // ポストプロセスの Params 型(同型は no-op)
 	}
 
 	RenderSystem::~RenderSystem() = default; // メンバ逆順: pipeline 群 → サービス群 → device の順で破棄される

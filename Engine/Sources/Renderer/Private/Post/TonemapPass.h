@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/PostProcess/TonemapParams.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -9,15 +10,6 @@ namespace zen
 	class RenderGraph;
 	class PsoCache;
 	class ShaderLibrary;
-
-	/** トーンマップの設定。exposure はトーンマップ前に乗じる露出(将来は自動露出が毎フレーム書く)。 */
-	struct TonemapSettings final
-	{
-		// マニュアル露出(自動露出 OFF 時のみ使用。既定は自動=ON)。物理単位化に伴い旧「基準 10」の
-		// チューニングは撤廃。ライトのプリ露出(RenderSceneBinder)で晴天日中がほぼ中間グレーに載るため既定 1.0。
-		// 本経路は自動露出([[AutoExposurePass]])で、これはあくまでフォールバック(シーン毎に調整前提)。
-		float exposure{ 1.0f };
-	};
 
 	/**
 	* HDR シーンカラー(RGBA16F)を LDR(B8G8R8A8)へ変換するフルスクリーンパス。
@@ -42,7 +34,7 @@ namespace zen
 		* 設定は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const TonemapSettings& settings);
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const TonemapParams& settings);
 
 	private:
 		rhi::Device& _device;

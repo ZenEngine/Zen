@@ -85,6 +85,7 @@ namespace zen
 			EntityComponent* component{ nullptr };
 			uint32_t offset{ 0 };
 			uint32_t size{ 0 };
+			uint8_t bitMask{ 0 }; // Bool のビットフィールド(0 = 通常)。ComponentFieldAccess.h 参照
 			/** 解決時にキャッシュした「正しい書き込み口」(nullptr = 直書き)。ComponentFieldAccess.h 参照。 */
 			void (*setterFn)(void* object, const void* value){ nullptr };
 			bool isTransform{ false };

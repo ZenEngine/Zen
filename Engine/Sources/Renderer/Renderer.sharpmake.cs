@@ -1,3 +1,4 @@
+using System.IO;
 
 namespace Zen
 {
@@ -37,6 +38,11 @@ namespace Zen
 
             // シェーダーコンパイラ生成の .g.h(パス定数ミラー)を使用する。
             AddGeneratedShaderHeaders(conf, target);
+
+            // ZenHeaderTool: ZNSTRUCT/ZNPROPERTY 等のマーカーから <Module>.generated.cpp を再生成する(Engine と同じ)。
+            string headerToolExe = Path.Combine(HostToolsTargetPath, "win64", "Zen-HeaderTool.exe");
+            string sourcesRoot = Path.Combine(Globals.RootDirectory, "Sources");
+            conf.EventPreBuild.Add("\"" + headerToolExe + "\" \"" + sourcesRoot + "\"");
         }
     }
 }

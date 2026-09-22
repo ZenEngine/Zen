@@ -43,6 +43,7 @@ namespace zen
 		entry.component = nullptr;
 		entry.offset = 0;
 		entry.size = 0;
+		entry.bitMask = 0;
 		entry.resolved = false;
 		if (entry.isTransform)
 		{
@@ -68,6 +69,7 @@ namespace zen
 		entry.component = resolved.component;
 		entry.offset = resolved.offset;
 		entry.size = resolved.size;
+		entry.bitMask = resolved.bitMask;
 		entry.setterFn = resolved.setterFn;
 		entry.resolved = true;
 		entry.missing = false;
@@ -109,6 +111,12 @@ namespace zen
 			// (UE が ProcessEvent を捨ててネイティブ accessor の fast path へ戻ったのと同じ形)。
 			entry->setterFn(entry->component, value);
 		}
+		else if (entry->bitMask != 0)
+		{
+			// ビットフィールド: 自分のビットだけを変える(同じバイトの隣のフラグを保つ)。
+			uint8_t& storage{ *(reinterpret_cast<uint8_t*>(entry->component) + entry->offset) };
+			storage = static_cast<uint8_t>(*static_cast<const bool*>(value) ? (storage | entry->bitMask) : (storage & ~entry->bitMask));
+		}
 		else
 		{
 			std::memcpy(reinterpret_cast<std::byte*>(entry->component) + entry->offset, value, size);
@@ -124,6 +132,11 @@ namespace zen
 		if (entry == nullptr || entry->isTransform || outValue == nullptr || size != entry->size || size == 0)
 		{
 			return false;
+		}
+		if (entry->bitMask != 0)
+		{
+			*static_cast<bool*>(outValue) = (*(reinterpret_cast<const uint8_t*>(entry->component) + entry->offset) & entry->bitMask) != 0;
+			return true;
 		}
 		std::memcpy(outValue, reinterpret_cast<const std::byte*>(entry->component) + entry->offset, size);
 		return true;

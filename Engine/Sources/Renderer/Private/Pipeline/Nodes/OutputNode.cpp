@@ -6,6 +6,8 @@
 
 #include "../../Post/AutoExposurePass.h"
 #include "../../Post/TonemapPass.h"
+#include <ZnRenderer/PostProcess/PostProcessView.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
 #include "../../Post/FxaaPass.h"
 #include "../../Post/ResamplePass.h"
 #include "../../Editor/SelectionOutlinePass.h"
@@ -137,7 +139,7 @@ namespace zen
 		const ExposureResolution exposure{ ResolveExposure(ctx, sceneColor) };
 
 		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。α に知覚 luma(FXAA 入力)。 ----
-		TonemapSettings tonemap{};
+		TonemapParams tonemap{ PostProcessOf(view).Get<TonemapParams>() };
 		tonemap.exposure = exposure.manualExposure;
 		RGTextureHandle ldrColor{ _tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, tonemap) };
 
@@ -213,12 +215,13 @@ namespace zen
 
 	IOutputServices::ExposureResolution OutputNode::ResolveExposure(RenderPipelineContext& ctx, const RGTextureHandle sceneColorIn)
 	{
-		// ---- 露出: view の ExposureSettings が真実。Manual は自動露出パスを積まず固定 EV100、
+		// ---- 露出: view の ExposureParams が真実。Manual は自動露出パスを積まず固定 EV100、
 		//      Auto はグローバル r.AutoExposure が全体スイッチ(無効時はマニュアル露出フォールバック)。
 		//      結果は呼び出しごとの値(ノードのパス設定には書かない = view ごとに違う露出を持てる)。 ----
 		ExposureResolution result{};
-		result.manualExposure = TonemapSettings{}.exposure; // 既定
-		const ExposureSettings viewExposure{ ctx.view.Settings().exposure };
+		const PostProcessSnapshot& pp{ PostProcessOf(ctx.view) };
+		result.manualExposure = pp.Get<TonemapParams>().exposure;
+		const ExposureParams& viewExposure{ pp.Get<ExposureParams>() };
 		if (viewExposure.mode == ExposureMode::Manual)
 		{
 			// **物理 EV100** で書かれた設定値なので、自動露出と同じく計測空間へ落としてから露出へ。
@@ -230,8 +233,8 @@ namespace zen
 		{
 			return result;
 		}
-		AutoExposureSettings settings{};
-		settings.exposureCompensation = GCVarExposureCompensation.Get();
+		AutoExposureParams settings{ pp.Get<AutoExposureParams>() };
+		settings.exposureCompensation += GCVarExposureCompensation.Get(); // 開発用の EV 差分(既定 0。Volume の補正を消さない)
 		// カメラカット/シーン差し替え(履歴世代の変化)では適応をやり直す(色履歴と同じ世代で一括無効化)。
 		ctx.state.ResetAutoExposureIfEpochChanged(ctx.view.TemporalEpoch());
 		result.autoState = _autoExposurePass->AddPasses(ctx.graph, sceneColorIn, ctx.state.autoExposure, settings);

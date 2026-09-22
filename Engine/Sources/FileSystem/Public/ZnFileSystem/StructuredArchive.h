@@ -161,6 +161,11 @@ namespace zen
 				break;
 			}
 			default:
+				if (type.kind == ReflectedKind::Bool)
+				{
+					archive.WriteBool(ReadReflectedBool(address, type)); // ビットフィールド対応
+					break;
+				}
 				WritePrimitive(archive, address, type.kind);
 				break;
 			}
@@ -347,6 +352,12 @@ namespace zen
 				break;
 			}
 			default:
+				if (type.kind == ReflectedKind::Bool)
+				{
+					bool value{};
+					if (archive.ReadBool(value)) { WriteReflectedBool(address, type, value); } // ビットフィールド対応
+					break;
+				}
 				ReadPrimitive(archive, address, type.kind);
 				break;
 			}

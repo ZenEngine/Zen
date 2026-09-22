@@ -21,7 +21,7 @@ namespace zen
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSceneSyncApplier, Info, All);
 	}
 
-	SceneSyncWorldApplier::SceneSyncWorldApplier(World& world, ResourceManager& resources, RenderSceneBinder& renderBinding)
+	SceneSyncWorldApplier::SceneSyncWorldApplier(World& world, ResourceManager& resources, RenderSceneBinder* renderBinding)
 		: _world{ world }
 		, _resources{ resources }
 		, _renderBinding{ renderBinding }
@@ -37,7 +37,10 @@ namespace zen
 		_resources.RegisterAssetPath(ResourceId{ asset }, std::u8string{ absolutePath });
 		ZEN_LOG(LogSceneSyncApplier, Info, u8"RegisterAssetPath: {GuidLow}", asset.low);
 		// 型別の無効化・再解決(ホットリロード/後着依存/未解決再試行)は binder の単一入口に集約。
-		_renderBinding.OnAssetPathRegistered(asset);
+		if (_renderBinding != nullptr)
+		{
+			_renderBinding->OnAssetPathRegistered(asset);
+		}
 		// プレビューワールドはメイン binder のリロード経路の外にいる(表示中メッシュが旧世代を
 		// 掴んだままコリジョン等が stale になる)ため、表示中セッションへ再解決を通知する。
 		if (PreviewSessionSubsystem* preview{ PreviewSessionSubsystem::GetActive() })
@@ -49,7 +52,10 @@ namespace zen
 	void SceneSyncWorldApplier::BeginLoad()
 	{
 		// binding の解放を World 破棄より**先**に行う(消えた entity を key にした handle を残さない)。
-		_renderBinding.Reset();
+		if (_renderBinding != nullptr)
+		{
+			_renderBinding->Reset();
+		}
 		const std::vector<EntityHandle> roots{ _world.Roots() };
 		for (const EntityHandle root : roots)
 		{

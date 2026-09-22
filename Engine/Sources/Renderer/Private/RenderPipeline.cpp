@@ -1,3 +1,4 @@
+#include <ZnRenderer/PostProcess/PostProcessRegistry.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderViewState.h>
@@ -71,6 +72,7 @@ namespace zen
 	{
 		// 標準ノードは「未登録の id だけ」登録する = プラグインが同じ id を差し替えていても上書きしない。
 		RegisterDefaultRenderPipelineNodes();
+		RegisterDefaultPostProcessEffects();
 		const RenderPipelineNodeRegistry& registry{ RenderPipelineNodeRegistry::Get() };
 
 		// ---- 候補列(Recipe 順)。既存実体は instanceId で流用(reuseExisting)、無ければ登録簿の静的宣言 + factory ----

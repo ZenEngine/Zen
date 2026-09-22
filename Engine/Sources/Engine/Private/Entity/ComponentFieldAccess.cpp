@@ -138,6 +138,7 @@ namespace zen
 		result.offset = resolved.field->offset;
 		result.size = GetTransferSize(resolved.field->type);
 		result.kind = resolved.field->type.kind;
+		result.bitMask = resolved.field->type.bitMask;
 		result.setterFn = resolved.field->setterFn;
 		return result;
 	}
@@ -218,6 +219,11 @@ namespace zen
 		{
 			return false;
 		}
+		if (resolved.field->type.bitMask != 0)
+		{
+			*static_cast<bool*>(outValue) = ReadReflectedBool(resolved.ValuePtr(), resolved.field->type);
+			return true;
+		}
 		std::memcpy(outValue, resolved.ValuePtr(), size);
 		return true;
 	}
@@ -240,6 +246,10 @@ namespace zen
 		{
 			// 「正しい書き込み口」がある = 直書きでは飛ぶ副作用を持つ。ライブ書き込みなので通す。
 			resolved.field->setterFn(resolved.component, value);
+		}
+		else if (resolved.field->type.bitMask != 0)
+		{
+			WriteReflectedBool(resolved.ValuePtr(), resolved.field->type, *static_cast<const bool*>(value));
 		}
 		else
 		{

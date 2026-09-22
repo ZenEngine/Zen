@@ -62,7 +62,7 @@ namespace zen
 	void SceneSyncSubsystem::Initialize(EditorSubsystemCollection& collection)
 	{
 		_link = &collection.GetRequired<EditorLinkSubsystem>();
-		_applier = std::make_unique<SceneSyncWorldApplier>(_world, _resources, _renderBinding);
+		_applier = std::make_unique<SceneSyncWorldApplier>(_world, _resources, &_renderBinding);
 		RegisterMessageHandlers();
 
 		_pumpTick.BindLambda([this](const TickInfo&) { PumpMessages(); });

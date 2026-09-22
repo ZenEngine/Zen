@@ -76,8 +76,8 @@ namespace zen
 			{
 			case ReflectedKind::Bool:
 			{
-				const bool v{ value.AsBool() };
-				std::memcpy(dst, &v, sizeof(v));
+				// ビットフィールドは同じバイトの隣のフラグを壊さないよう、自分のビットだけを書く。
+				WriteReflectedBool(dst, type, value.AsBool());
 				break;
 			}
 			case ReflectedKind::Float:

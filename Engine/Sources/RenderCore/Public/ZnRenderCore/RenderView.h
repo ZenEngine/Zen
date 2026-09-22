@@ -15,6 +15,7 @@
 
 namespace zen
 {
+	class PostProcessSnapshot; // ZnRenderer/PostProcess/PostProcessSnapshot.h(Renderer。RenderCore は指すだけ)
 	struct RenderViewDesc final
 	{
 		StringId name{};
@@ -159,6 +160,13 @@ namespace zen
 		void SetSettings(const RenderViewSettings& settings) noexcept { _settings = settings; }
 		[[nodiscard]] const RenderViewSettings& Settings() const noexcept { return _settings; }
 
+		/**
+		* この view の解決済みポストプロセス(Renderer の PostProcessSnapshot。RenderCore は中身を知らない = 前方宣言)。
+		* 結線層が同期点で組んだものを指す。null = 未設定(ミニ view / テスト)で、読み手(Renderer の PostProcessOf)は登録既定値へ倒す。
+		*/
+		void SetPostProcess(const PostProcessSnapshot* snapshot) noexcept { _postProcess = snapshot; }
+		[[nodiscard]] const PostProcessSnapshot* PostProcessOrNull() const noexcept { return _postProcess; }
+
 		void SetViewport(const rhi::Viewport& viewport) noexcept;
 		void ClearViewport() noexcept;
 
@@ -204,7 +212,8 @@ namespace zen
 		uint64_t _frameIndex{ 0 };
 		uint32_t _temporalEpoch{ 0 };
 		double _timeSeconds{ 0.0 };
-		RenderViewSettings _settings{}; // 既定 = Lit / Auto 露出(probe capture 等のミニ view はこの既定のまま)
+		RenderViewSettings _settings{}; // 既定 = Lit(probe capture 等のミニ view はこの既定のまま)
+		const PostProcessSnapshot* _postProcess{ nullptr };
 		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
 		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTags::GBuffer) };
 		// リストは registry 容量ぶん静的に持つ(タグ数は起動後に増えないが、view 生成時点の

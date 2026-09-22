@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
-#include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnRenderer/PostProcess/MotionBlurParams.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <cstdint>
@@ -36,7 +36,7 @@ namespace zen
 
 		/** 4 パスを積み、ブラー済みのシーンカラー(新規テクスチャ)を返す。debugView = 速度可視化。 */
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const MotionBlurInputs& inputs,
-			const MotionBlurSettings& settings, const RenderView& view, bool debugView);
+			const MotionBlurParams& settings, const RenderView& view, bool debugView);
 
 		static constexpr uint32_t kTileSize{ 20 }; // px(MotionBlur.slang の kMbTileSize と一致)
 

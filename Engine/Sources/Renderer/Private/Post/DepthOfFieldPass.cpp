@@ -88,7 +88,7 @@ namespace zen
 	{
 	}
 
-	float DepthOfFieldPass::ComputeCocScalePixels(const DepthOfFieldSettings& settings, const uint32_t width) noexcept
+	float DepthOfFieldPass::ComputeCocScalePixels(const DepthOfFieldParams& settings, const uint32_t width) noexcept
 	{
 		const float f{ (std::max)(settings.focalLengthMm, 1.0f) };
 		const float n{ (std::max)(settings.fStop, 0.5f) };
@@ -100,7 +100,7 @@ namespace zen
 	}
 
 	RGTextureHandle DepthOfFieldPass::AddPasses(RenderGraph& graph, const DepthOfFieldInputs& inputs,
-		const DepthOfFieldSettings& settings, const RenderView& view, const bool debugView)
+		const DepthOfFieldParams& settings, const RenderView& view, const bool debugView)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };

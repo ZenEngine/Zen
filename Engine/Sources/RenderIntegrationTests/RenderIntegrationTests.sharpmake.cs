@@ -24,6 +24,7 @@ namespace Zen
 
             conf.AddPrivateDependency<RenderIntegrationProject>(target); // public に Engine/Renderer を連れてくる
             conf.AddPrivateDependency<CoreProject>(target);
+            conf.AddPrivateDependency<FileSystemProject>(target); // タグ付き直列化の往復テスト
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
 

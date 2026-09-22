@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/Pipeline/RenderPipelineExecution.h>
+#include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -71,6 +72,15 @@ namespace zen
 			uint64_t frame{ 0 };
 		};
 		OcclusionProbeState occlusionProbe{};
+
+		//--- ポストプロセス(Docs/Design/PostProcessRegistry.md §5)。 ---
+		/**
+		* この view の**基底**(Override フラグ付きの Params)。書き手はサムネイル / プレビュー(Manual 露出)等の view の持ち主。
+		* 初回の Reset は結線層が行う(未 Reset = 基底なし)。Volume / カメラ層はここではなく解決時に重ねる。
+		*/
+		PostProcessSnapshot postProcessBase{};
+		/** 解決結果(既定値 → 基底 → Volume → カメラ → runtime 層)。ViewportRenderer が毎フレーム組み、RenderView がこれを指す。描画中は不変。 */
+		PostProcessSnapshot postProcess{};
 
 		//--- パイプラインの実行状態(成果ストア・診断)。view ごとに独立 = 複数 view の並列構築を許す。 ---
 		RenderPipelineExecution pipelineExecution{};

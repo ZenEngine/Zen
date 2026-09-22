@@ -1,3 +1,5 @@
+#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnEditorRuntime/PreviewViewportSession.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnEditorRuntime/EditorViewportClient.h> // CreateEditorViewportClient(具象 orbit)
@@ -247,7 +249,12 @@ namespace zen
 				.applyGlobalPathTracer = false });
 		(void)_renderSystem.GetOrCreateViewState(_state->viewportId.raw);
 		// プレビューは固定露出(カメラ移動で明るさが揺れない)。
-		context->Settings().exposure = ExposureSettings{ ExposureMode::Manual }; // EV は既定(物理 EV100)
+		{
+			// 固定露出(Manual)。view の基底(Override 付き)へ書く = Volume が入っても基底として下に敷かれる。
+			PostProcessSnapshot& base{ _renderSystem.GetOrCreateViewState(_state->viewportId.raw).postProcessBase };
+			if (!base.IsValid()) { base.Reset(); }
+			base.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
+		}
 		// プレビューシーンの照明用ライト等に開発アイコンを出さない(アセットを見る窓なので既定 OFF)。
 		context->Settings().showEditorIcons = false;
 

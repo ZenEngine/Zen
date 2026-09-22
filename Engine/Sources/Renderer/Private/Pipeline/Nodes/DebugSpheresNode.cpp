@@ -1,3 +1,5 @@
+#include <ZnRenderer/PostProcess/PostProcessView.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
 #include "DebugSpheresNode.h"
 #include "../PipelineCommon.h"
 #include "../InternalProducts.h"
@@ -93,7 +95,7 @@ namespace zen
 				// 無効マーカーを表示基準で描くための露出。**パスは積まない**(自動露出は後段の
 				// PostProcess が積む。ここで ResolveExposure を呼ぶと適応が 1 フレームに 2 回進む)ので、
 				// 常駐の状態バッファを直接読む = 1 フレーム前の値。Manual view はその設定値を渡す。
-				const ExposureSettings exposureSettings{ view.Settings().exposure };
+				const ExposureParams& exposureSettings{ PostProcessOf(view).Get<ExposureParams>() };
 				const float manualExposure{ exposureSettings.mode == ExposureMode::Manual
 					? ExposureFromEv100(PhysicalEv100ToMeasurement(exposureSettings.manualEV100)) : 1.0f };
 				const uint32_t exposureStateSrv{ ctx.state.autoExposure.exposure.IsValid()

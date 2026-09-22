@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
-#include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnRenderer/PostProcess/DepthOfFieldParams.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <cstdint>
@@ -49,13 +49,13 @@ namespace zen
 
 		/** パス群を積み、DOF 合成済みのシーンカラー(新規テクスチャ)を返す。debugView = CoC 可視化。 */
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const DepthOfFieldInputs& inputs,
-			const DepthOfFieldSettings& settings, const RenderView& view, bool debugView);
+			const DepthOfFieldParams& settings, const RenderView& view, bool debugView);
 
 		/**
 		* CoC スケール(全解像度 px)。CoC(px) = scale · (d − S) / d。
 		* 薄レンズ: 直径 A = f/N、CoC(mm) = A · f · |d − S| / (d · (S − f))、px = mm / sensorWidth · width。
 		*/
-		[[nodiscard]] static float ComputeCocScalePixels(const DepthOfFieldSettings& settings, uint32_t width) noexcept;
+		[[nodiscard]] static float ComputeCocScalePixels(const DepthOfFieldParams& settings, uint32_t width) noexcept;
 
 		static constexpr uint32_t kMaxSprites{ 16384 }; // 輝点スプライトの上限(32B/個 = 512KB)
 

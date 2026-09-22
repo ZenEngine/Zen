@@ -1,6 +1,8 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include "Post/DepthOfFieldPass.h"
+#include "Post/AutoExposurePass.h"
 #include "Post/BloomPass.h"
+#include "Post/TonemapPass.h"
 #include "Post/MotionBlurPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
@@ -260,7 +262,7 @@ namespace zen::test
 		const rhi::BufferHandle readbackFar{ CreateReadback() };
 		const rhi::BufferHandle readbackFocus{ CreateReadback() };
 
-		DepthOfFieldSettings settings{};
+		DepthOfFieldParams settings{};
 		settings.enabled = true;
 		settings.focusDistance = 5.0f;
 		settings.fStop = 1.4f;
@@ -346,7 +348,7 @@ namespace zen::test
 		const rhi::TextureHandle depth{ CreateDepth(u8"DofSpotDepth", 50.0f) };
 		const rhi::BufferHandle readback{ CreateReadback() };
 
-		DepthOfFieldSettings settings{};
+		DepthOfFieldParams settings{};
 		settings.enabled = true;
 		settings.focusDistance = 5.0f;
 		settings.fStop = 1.4f;
@@ -401,7 +403,7 @@ namespace zen::test
 		const rhi::BufferHandle readbackMoving{ CreateReadback() };
 		const rhi::BufferHandle readbackStill{ CreateReadback() };
 
-		MotionBlurSettings settings{};
+		MotionBlurParams settings{};
 		settings.enabled = true;
 		settings.shutterFraction = 1.0f; // 16px 流す
 		settings.maxRadiusPixels = 20.0f;
@@ -601,31 +603,70 @@ namespace zen::test
 	}
 
 	// 上書きフラグの立っている項目だけが src へ寄り、立っていない項目と品質項目(フラグを持たない)は動かない。
-	TEST(BloomSettingsBlend, BlendsOnlyOverriddenFields)
+	TEST(BloomParamsBlend, BlendsOnlyOverriddenFields)
 	{
-		BloomSettings src{};
+		BloomParams src{};
 		src.strength = 1.0f;
 		src.radius = 0.25f;
 		src.maxMipCount = 2;
 		src.karisAverage = false;
 
-		BloomSettings dst{};
-		const BloomSettings defaults{};
+		BloomParams dst{};
+		const BloomParams defaults{};
 
-		const auto bits = [](const BloomOverrideFlags flags) { return static_cast<uint32_t>(flags); };
-
-		BloomSettings::BlendOverridden(dst, src, bits(BloomOverrideFlags::None), 1.0f);
+		// フラグなし: 何も変わらない
+		BloomParams::BlendOverridden(dst, src, 1.0f);
 		EXPECT_EQ(dst.strength, defaults.strength);
 		EXPECT_EQ(dst.radius, defaults.radius);
 
-		BloomSettings::BlendOverridden(dst, src, bits(BloomOverrideFlags::Strength), 0.5f);
+		src.override_strength = true;
+		BloomParams::BlendOverridden(dst, src, 0.5f);
 		EXPECT_FLOAT_EQ(dst.strength, 0.5f * (defaults.strength + src.strength));
 		EXPECT_EQ(dst.radius, defaults.radius);
 
-		BloomSettings::BlendOverridden(dst, src, bits(BloomOverrideFlags::Strength | BloomOverrideFlags::Radius), 1.0f);
+		src.override_radius = true;
+		BloomParams::BlendOverridden(dst, src, 1.0f);
 		EXPECT_FLOAT_EQ(dst.strength, src.strength);
 		EXPECT_FLOAT_EQ(dst.radius, src.radius);
 		EXPECT_EQ(dst.maxMipCount, defaults.maxMipCount);
 		EXPECT_EQ(dst.karisAverage, defaults.karisAverage);
+		// dst 側のフラグは合成で変わらない(フラグを読むのは src 側だけ)
+		EXPECT_FALSE(dst.override_strength);
+		EXPECT_FALSE(dst.override_radius);
+	}
+
+	// AutoExposure: 演出で動かす項目(補正 EV・適応速度・測光 percentile・EV 範囲)だけが上書きでき、
+	// 計測レンジと校正値(フラグなし)は動かない。Tonemap は上書きできる項目なし(合成は no-op)。
+	TEST(AutoExposureParamsBlend, BlendsOnlyOverriddenFields)
+	{
+		AutoExposureParams src{};
+		src.exposureCompensation = -2.0f;
+		src.speedUp = 9.0f;
+		src.minLogLuminance = -14.0f; // フラグなし
+		src.middleGray = 0.5f;        // フラグなし
+
+		AutoExposureParams dst{};
+		const AutoExposureParams defaults{};
+
+		AutoExposureParams::BlendOverridden(dst, src, 1.0f);
+		EXPECT_FLOAT_EQ(dst.exposureCompensation, defaults.exposureCompensation);
+
+		src.override_exposureCompensation = true;
+		AutoExposureParams::BlendOverridden(dst, src, 0.5f);
+		EXPECT_FLOAT_EQ(dst.exposureCompensation, -1.0f); // EV のまま線形
+		EXPECT_FLOAT_EQ(dst.speedUp, defaults.speedUp);
+		EXPECT_FLOAT_EQ(dst.minLogLuminance, defaults.minLogLuminance);
+		EXPECT_FLOAT_EQ(dst.middleGray, defaults.middleGray);
+		EXPECT_FALSE(dst.override_exposureCompensation);
+
+		TonemapParams tonemapSrc{};
+		tonemapSrc.exposure = 4.0f;
+		TonemapParams tonemapDst{};
+		TonemapParams::BlendOverridden(tonemapDst, tonemapSrc, 1.0f);
+		EXPECT_FLOAT_EQ(tonemapDst.exposure, TonemapParams{}.exposure);
+
+		// フラグと 1 バイトの値が隣り合ってパディングを共有していること(並びを崩すとここが落ちる)。
+		EXPECT_EQ(sizeof(BloomParams), 16u);        // flags + karisAverage + pad2 + 4B×3
+		EXPECT_EQ(sizeof(AutoExposureParams), 44u); // flags + pad3 + float×10
 	}
 }

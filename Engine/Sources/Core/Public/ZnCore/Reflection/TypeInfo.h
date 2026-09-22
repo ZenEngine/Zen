@@ -7,6 +7,7 @@
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <type_traits>
 #include <vector>
 
@@ -159,12 +160,41 @@ namespace zen
 		* 同一 Guid は no-op(解決済みキャッシュを壊さない)。
 		*/
 		void (*resourceAssignFn)(void* ref, const Guid& id){ nullptr };
+		/**
+		* Bool が **ビットフィールド**(`bool name : 1`)のときの、格納バイト内のビットマスク(0 = 通常の bool)。
+		* このとき field.offset は「そのビットを含む 1 バイト」の位置を指す。アドレスを bool* として読み書きすると
+		* 同じバイトに同居する隣のフラグを壊すので、Bool の読み書きは必ず ReadReflectedBool / WriteReflectedBool を通すこと。
+		* 配列要素(ReflectedField::element)では常に 0。
+		*/
+		uint8_t bitMask{ 0 };
 		/** ComponentRef の型制約(`TComponentHandle<T>` の T。型なしの `ComponentHandle` / ComponentRef 以外は nullptr)。 */
 		[[nodiscard]] const TypeInfo* GetComponentRefType() const noexcept
 		{
 			return kind == ReflectedKind::ComponentRef ? structType : nullptr;
 		}
 	};
+
+	/** Bool の値を読む(通常の bool とビットフィールドの両対応。address = フィールドの先頭 = object + field.offset)。 */
+	[[nodiscard]] inline bool ReadReflectedBool(const void* address, const ReflectedTypeDesc& type) noexcept
+	{
+		return type.bitMask != 0
+			? (*static_cast<const uint8_t*>(address) & type.bitMask) != 0
+			: *static_cast<const bool*>(address);
+	}
+
+	/** Bool の値を書く(ビットフィールドは自分のビットだけを変え、同じバイトの他のビットは保つ)。 */
+	inline void WriteReflectedBool(void* address, const ReflectedTypeDesc& type, const bool value) noexcept
+	{
+		if (type.bitMask != 0)
+		{
+			uint8_t& storage{ *static_cast<uint8_t*>(address) };
+			storage = static_cast<uint8_t>(value ? (storage | type.bitMask) : (storage & ~type.bitMask));
+		}
+		else
+		{
+			*static_cast<bool*>(address) = value;
+		}
+	}
 
 	struct ReflectedField final
 	{
@@ -624,6 +654,46 @@ namespace zen
 			}
 		}
 
+		/** ビットフィールドの位置(オブジェクト先頭からのバイト位置 + そのバイト内のマスク)。 */
+		struct BitFieldLocation final
+		{
+			uint32_t byteOffset{ 0 };
+			uint8_t bitMask{ 0 };
+		};
+
+		/**
+		* ビットフィールドは offsetof もアドレス取得もできないので、位置を実測する:
+		* ゼロ埋めした T サイズの領域に対して `setTrue`(そのビットだけを立てる代入)を実行し、立ったビットを探す。
+		* T は構築しない(抽象クラス・重いコンストラクタでも使えるように)。ビットフィールドへの代入は固定位置の
+		* 格納単位の読み書きだけで、vtable や他のメンバには触れない。
+		*/
+		template<typename T, typename SetTrue>
+		[[nodiscard]] BitFieldLocation LocateBitField(SetTrue setTrue)
+		{
+			const std::align_val_t alignment{ alignof(T) };
+			unsigned char* const storage{ static_cast<unsigned char*>(::operator new(sizeof(T), alignment)) };
+			for (size_t i{ 0 }; i < sizeof(T); ++i) { storage[i] = 0; }
+			setTrue(*reinterpret_cast<T*>(storage));
+
+			BitFieldLocation location{};
+			uint32_t setBits{ 0 };
+			for (size_t i{ 0 }; i < sizeof(T); ++i)
+			{
+				for (uint32_t bit{ 0 }; bit < 8; ++bit)
+				{
+					if ((storage[i] & (1u << bit)) != 0)
+					{
+						location.byteOffset = static_cast<uint32_t>(i);
+						location.bitMask = static_cast<uint8_t>(1u << bit);
+						++setBits;
+					}
+				}
+			}
+			::operator delete(storage, alignment);
+			ZEN_CHECK(setBits == 1); // 幅 1 のビットフィールドではない(ZNPROPERTY が付けられるのは `bool name : 1` だけ)
+			return location;
+		}
+
 		/** 型消去された普遍サンク。VM/RPC/エディタはこの1つのABIで任意の関数を呼べる。 */
 		template<auto Method, typename Owner, typename Ret, typename... Params>
 		struct TMethodInvoker
@@ -791,6 +861,23 @@ namespace zen
 			_info.AddField(std::move(field));
 		}
 
+		/**
+		* ビットフィールドの bool(`bool name : 1`)を登録する(ZEN_REFLECT_BITFIELD 用)。kind は Bool、
+		* offset は格納バイトの位置、type.bitMask がバイト内のビット。setter / alias は通常のフィールドと同じく後付けできる。
+		*/
+		void AddBitField(const char8_t* name, const reflection_detail::BitFieldLocation location,
+			ReflectedFieldFlags flags = ReflectedFieldFlags::None)
+		{
+			ReflectedField field{};
+			field.name = name;
+			field.fieldId = HashReflectedName(name);
+			field.offset = location.byteOffset;
+			field.flags = flags;
+			field.type.kind = ReflectedKind::Bool;
+			field.type.bitMask = location.bitMask;
+			_info.AddField(std::move(field));
+		}
+
 		/** 直前に AddField したフィールドの setter サンク(ZEN_REFLECT_FIELD_SETTER 用)。 */
 		void SetLastFieldSetter(void (*setterFn)(void*, const void*)) noexcept
 		{
@@ -815,6 +902,8 @@ namespace zen
 * ZNCLASS()/ZNSTRUCT()を付けた型はツールが走査し、ZNPROPERTY(...)の付いたフィールドと
 * ZNFUNCTION()の付いたメンバ関数の登録コード(<Module>.generated.cpp)を自動生成する。
 * ZNENUM()は enum 用。属性はツールが既知リストと照合する(タイポは生成時エラー)。
+* ビットフィールドは `bool name : 1` だけ ZNPROPERTY を付けられる(ZEN_REFLECT_BITFIELD で登録。offset = 格納バイト、
+* ReflectedTypeDesc::bitMask = バイト内のビット)。
 * 現在の属性: Transient(フィールドのみ)/ Keyable(フィールドのみ。シーケンサーのトラック候補)/
 * Setter = 関数名・NoSetter(フィールドのみ。setter 規約 `Set`+フィールド名 の明示指定と除外)/
 * RequireComponent = TypeName(ZNCLASS のみ・複数可。
@@ -919,6 +1008,14 @@ namespace zen
 #define ZEN_REFLECT_FIELD_FLAGS(FieldName, Flags) \
 			builder.AddField(ZEN_REFLECT_U8(FieldName), static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
 				static_cast<decltype(ReflectedType::FieldName)*>(nullptr), (Flags));
+
+/**
+* ビットフィールドの bool(`bool FieldName : 1`)の登録。offsetof が使えないので位置は LocateBitField が実測する
+* (ZenHeaderTool が宣言の `: 1` を見てこちらを出力する)。対応するのは **幅 1 の bool だけ**。
+*/
+#define ZEN_REFLECT_BITFIELD_FLAGS(FieldName, Flags) 			{ 				static_assert(std::is_same_v<decltype(ReflectedType::FieldName), bool>, "リフレクションできるビットフィールドは bool : 1 だけ"); 				builder.AddBitField(ZEN_REFLECT_U8(FieldName), 					::zen::reflection_detail::LocateBitField<ReflectedType>([](ReflectedType& object) { object.FieldName = true; }), (Flags)); 			}
+
+#define ZEN_REFLECT_BITFIELD(FieldName) ZEN_REFLECT_BITFIELD_FLAGS(FieldName, ::zen::ReflectedFieldFlags::None)
 
 /**
 * 直前の ZEN_REFLECT_FIELD(_FLAGS) に「正しい書き込み口」を付ける(ZenHeaderTool が規約

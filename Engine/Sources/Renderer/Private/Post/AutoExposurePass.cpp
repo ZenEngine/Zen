@@ -45,7 +45,7 @@ namespace zen
 		// これを忘れると、クランプ/計測レンジが実際より 16 EV 明るい側に張り付き
 		// 屋内〜夜間が常時アンダー(黒潰れ)になる(2026-08-10 修正)。幅(range)はシフト不変。
 		void FillConstants(shadergen::gAutoExposureConstantsCB& constants,
-			const AutoExposureSettings& settings, uint32_t width, uint32_t height, float deltaTime,
+			const AutoExposureParams& settings, uint32_t width, uint32_t height, float deltaTime,
 			uint32_t resetAdaptation)
 		{
 			constants.resetAdaptation = resetAdaptation;
@@ -99,7 +99,7 @@ namespace zen
 	}
 
 	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		RenderViewState::AutoExposureState& viewState, const AutoExposureSettings& settings)
+		RenderViewState::AutoExposureState& viewState, const AutoExposureParams& settings)
 	{
 		// 測光範囲 = 入力テクスチャそのもの。呼び手の持つ寸法は使わない(アップスケール時に
 		// 出力解像度のテクスチャへ内部解像度の寸法が渡り、左上の一部しか測らない事故を防ぐ)。

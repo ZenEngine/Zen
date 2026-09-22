@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnEditorRuntime/EditorRuntimeApi.h>
 #include <ZnEngine/Entity/EntityAssembly.h>  // ObjectRefLookup
 #include <ZnEngine/Entity/EntityComponent.h> // ComponentHandle
 #include <ZnEngine/Entity/EntityHandle.h>
@@ -34,17 +35,19 @@ namespace zen
 	class SceneSyncWorldApplier final
 	{
 	public:
-		SceneSyncWorldApplier(World& world, ResourceManager& resources, RenderSceneBinder& renderBinding);
+		// 公開メソッドは個別に export する(class ごと export すると STL メンバで C4251)。単体テスト(EditorRuntimeTests)が直接叩く。
+		/** renderBinding = 描画結線。nullptr = 描画無し(ヘッドレスの単体テスト。World への適用だけを確かめる)。 */
+		ZNEDITORRUNTIME_API SceneSyncWorldApplier(World& world, ResourceManager& resources, RenderSceneBinder* renderBinding);
 
 		//--- 型付き op(SceneSyncSubsystem が typeKey で振り分けて呼ぶ)---
-		void BeginLoad();
-		void EndLoad();
-		void Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name, bool visible = true);
-		void Destroy(uint64_t id);
-		void Rename(uint64_t id, std::string name);
-		void Reparent(uint64_t id, uint64_t parent, int32_t index);
+		ZNEDITORRUNTIME_API void BeginLoad();
+		ZNEDITORRUNTIME_API void EndLoad();
+		ZNEDITORRUNTIME_API void Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name, bool visible = true);
+		ZNEDITORRUNTIME_API void Destroy(uint64_t id);
+		ZNEDITORRUNTIME_API void Rename(uint64_t id, std::string name);
+		ZNEDITORRUNTIME_API void Reparent(uint64_t id, uint64_t parent, int32_t index);
 		/** 可視性(永続 Visible + 一時 EditorHidden)。階層合成と描画追従は World/binder が行う。 */
-		void SetVisibility(uint64_t id, bool visible, bool editorHidden);
+		ZNEDITORRUNTIME_API void SetVisibility(uint64_t id, bool visible, bool editorHidden);
 		/**
 		* **個体はエディタのコンポーネント id で識別する**(同じ Entity に同型を複数持てる):
 		*  - 既に対応表に居る id(その Entity に付いたまま・同じ型)= その個体の値の更新。
@@ -56,19 +59,19 @@ namespace zen
 		* 相手がまだ届いていない参照は無効のまま残る — エディタが、相手を送った後に参照元を送り直す契約
 		* (スナップショットの 2 パス目 / 個体が(再)出現したときの参照元の再送。SceneSyncService)。
 		*/
-		void AttachComponent(uint64_t id, const std::string& typeName, Span<const std::byte> blob, uint64_t componentId = 0);
+		ZNEDITORRUNTIME_API void AttachComponent(uint64_t id, const std::string& typeName, Span<const std::byte> blob, uint64_t componentId = 0);
 		/** componentId ≠ 0 = その個体を外す。0(旧送信側)= その型の最初の 1 個。 */
-		void DetachComponent(uint64_t id, const std::string& typeName, uint64_t componentId = 0);
+		ZNEDITORRUNTIME_API void DetachComponent(uint64_t id, const std::string& typeName, uint64_t componentId = 0);
 		/** エンティティ完成(Spawn + 全 AttachComponent の後)。World::NotifyEntityReady = cooked 実体化と同じ完成契約。 */
-		void EntityReady(uint64_t id);
+		ZNEDITORRUNTIME_API void EntityReady(uint64_t id);
 		/** Guid → cooked 絶対パス登録+ホットリロード再解決(binder 単一入口+プレビュー通知)。 */
-		void RegisterAssetPath(const Guid& asset, std::u8string_view absolutePath);
+		ZNEDITORRUNTIME_API void RegisterAssetPath(const Guid& asset, std::u8string_view absolutePath);
 
 		/** エディタ採番 id → native EntityHandle raw(未知は 0)。選択セット(SetSelection)の越境変換に使う。 */
-		[[nodiscard]] uint64_t ToNativeRaw(uint64_t editorId) const;
+		[[nodiscard]] ZNEDITORRUNTIME_API uint64_t ToNativeRaw(uint64_t editorId) const;
 
 		/** native EntityHandle raw → エディタ採番 id(未知は 0)。ピック結果(PickResult)の越境変換に使う。 */
-		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
+		[[nodiscard]] ZNEDITORRUNTIME_API uint64_t ToEditorId(uint64_t nativeRaw) const;
 
 	private:
 		/** エディタ id → 実行時ハンドル(オブジェクト参照の適用)。未知の id は無効ハンドル。書き出し方向は使わない。 */
@@ -96,7 +99,7 @@ namespace zen
 
 		World& _world;
 		ResourceManager& _resources;
-		RenderSceneBinder& _renderBinding;
+		RenderSceneBinder* _renderBinding; // nullptr = 描画無し
 		std::unordered_map<uint64_t, EntityHandle> _toNative{};
 		std::unordered_map<uint64_t, uint64_t> _toEditor{};
 		// エディタのコンポーネント id → 実行時ハンドル。失効したハンドルは解決時に nullptr になるだけなので、

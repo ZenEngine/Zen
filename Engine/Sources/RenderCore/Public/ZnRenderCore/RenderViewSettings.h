@@ -69,7 +69,7 @@ namespace zen
 	* 残りの機能をそれに揃えたもの。4 分割で「左は SSR あり・右は無し」の並置比較ができる。
 	*
 	* ここに無い機能は**既に per-view が真実**なので足していない:
-	*  - 露出(自動/固定)= ExposureSettings.mode / グリッド・アイコン・軸ナビ = show* の bool
+	*  - 露出(自動/固定)= ポストプロセスの基底(RenderViewState.postProcessBase の ExposureParams)/ グリッド・アイコン・軸ナビ = show* の bool
 	*  - トーンマップの素通し = ViewMode::SceneColorHdr(露出のみの生 HDR)が同じ絵を出す
 	*/
 	enum class ShowFlags : uint32_t
@@ -126,52 +126,6 @@ namespace zen
 		return HasFlag(ShowFlags::Bloom | ShowFlags::DepthOfField | ShowFlags::MotionBlur, flag);
 	}
 
-	enum class ExposureMode : uint8_t
-	{
-		Auto = 0, // ヒストグラム自動露出(r.AutoExposure が全体スイッチ)
-		Manual,   // 固定露出(アセットプレビュー等、カメラ移動で明るさが揺れてほしくない view)
-	};
-
-	struct ExposureSettings final
-	{
-		ExposureMode mode{ ExposureMode::Auto };
-		/**
-		* Manual 時の **物理 EV100**(実世界の露出値。16 ≈ 快晴日中)。線形露出への変換は
-		* 自動露出と同じ経路(PhysicalEv100ToMeasurement → ExposureFromEv100)を通る。
-		* 旧実装はプリ露出のシフトを掛けておらず、名前に反して計測空間の値だった
-		* (既定 0 が実質 物理 16 相当)。既定値はその見た目を保つよう物理 16 へ置き直してある。
-		*/
-		float manualEV100{ 16.0f };
-	};
-
-	/**
-	* 被写界深度(Docs/Design/PostProcessDofMotionBlur.md)。物理カメラで指定する: 薄レンズ近似で
-	* CoC = (f²/N)/(S−f) · |d−S|/d(mm)→ センサー幅で px 化。無効時はパスを積まない。
-	*/
-	struct DepthOfFieldSettings final
-	{
-		bool enabled{ false };
-		float focusDistance{ 5.0f };   // 合焦距離 S(m)
-		float fStop{ 2.8f };           // F 値 N(小さいほど浅い)
-		float focalLengthMm{ 50.0f };  // 焦点距離 f(mm)
-		float sensorWidthMm{ 36.0f };  // センサー幅(mm。フルサイズ 36)
-		float maxCocPixels{ 24.0f };   // CoC の上限(全解像度 px)
-		uint32_t bladeCount{ 6 };      // 絞り羽根の枚数(0 or <3 = 円)
-		float bladeRotation{ 0.0f };   // 羽根の回転(rad)
-		float vignetteStrength{ 0.4f };// 口径食(0 = なし。画面端でボケが猫目に欠ける)
-		float scatterThreshold{ 4.0f };// 輝点 scatter の輝度閾値(線形 HDR。0 = scatter なし)
-		float temporalBlend{ 0.7f };   // far/near 層の時間蓄積(0 = なし)
-	};
-
-	/** モーションブラー(同上)。速度は 1 フレーム分の再投影差 × シャッター開放割合。 */
-	struct MotionBlurSettings final
-	{
-		bool enabled{ false };
-		float shutterFraction{ 0.5f }; // 0.5 = 180° シャッター
-		float maxRadiusPixels{ 20.0f };// ブラー半径上限(px。タイル幅 20 以下)
-		uint32_t sampleCount{ 16 };    // 再構成サンプル数(偶数・4..64)
-	};
-
 	/**
 	* view 単位の永続的な描画設定。**所有者は ViewportContext**(Engine)で、結線層(RenderViewport)が
 	* 毎フレーム RenderView へコピーし、RenderPipeline はそれを読むだけ。
@@ -196,9 +150,6 @@ namespace zen
 		* **false のとき showFlags をクリアする実装にはしないこと** — Stop で編集中のトグルへ戻せなくなる。
 		*/
 		bool applyShowFlags{ true };
-		ExposureSettings exposure{};
-		DepthOfFieldSettings depthOfField{};
-		MotionBlurSettings motionBlur{};
 		/** エディタ床グリッドの表示(editorOverlays パイプラインのみ有効)。 */
 		bool showGrid{ true };
 		/**

@@ -42,7 +42,7 @@ namespace zen
 	}
 
 	RGTextureHandle MotionBlurPass::AddPasses(RenderGraph& graph, const MotionBlurInputs& inputs,
-		const MotionBlurSettings& settings, const RenderView& view, const bool debugView)
+		const MotionBlurParams& settings, const RenderView& view, const bool debugView)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
