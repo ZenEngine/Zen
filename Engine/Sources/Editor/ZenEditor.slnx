@@ -49,6 +49,9 @@
   <Project Path="ZenEditor.DataTableEditor/ZenEditor.DataTableEditor.csproj" />
   <Project Path="ZenEditor.Sequence/ZenEditor.Sequence.csproj" />
   <Project Path="ZenEditor.SequenceEditor/ZenEditor.SequenceEditor.csproj" />
+  <Project Path="ZenEditor.Curve/ZenEditor.Curve.csproj" />
+  <Project Path="ZenEditor.Effect/ZenEditor.Effect.csproj" />
+  <Project Path="ZenEditor.CurveEditor/ZenEditor.CurveEditor.csproj" />
   <Project Path="ZenEditor.SchemaGen/ZenEditor.SchemaGen.csproj" />
   <Project Path="ZenEditor.Settings/ZenEditor.Settings.csproj" />
   <Project Path="ZenEditor.Texture/ZenEditor.Texture.csproj" />

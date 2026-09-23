@@ -131,7 +131,7 @@ namespace ZenEditor.SequenceEditor.Document
 
                 var cuts = new SectionChannel(allowOverlap: false);
                 cuts.Load(Asset.CameraCuts.OrderBy(c => c.Start).Select(c =>
-                    (c.Start, c.End, BindingName(c.Binding), (object?)c.Binding)));
+                    (c.Start, c.End, (string?)BindingName(c.Binding), (object?)c.Binding)));
                 Tracks.Rows.Add(new TrackRow("Camera Cuts", sections: cuts, colorIndex: 4) { Tag = new CameraCutsRowTag() });
 
                 foreach (SequenceEventTrack t in Asset.EventTracks.Where(t => t.Binding == Guid.Empty))
@@ -180,7 +180,7 @@ namespace ZenEditor.SequenceEditor.Document
                     foreach (SequenceAnimClipTrack t in Asset.AnimClipTracks.Where(t => t.Binding == b.Id))
                     {
                         var ch = new SectionChannel(allowOverlap: false);
-                        ch.Load(t.Sections.OrderBy(s => s.Start).Select(s => (s.Start, s.End, ClipLabel(s), (object?)s)));
+                        ch.Load(t.Sections.OrderBy(s => s.Start).Select(s => (s.Start, s.End, (string?)ClipLabel(s), (object?)s)));
                         row.Children.Add(new TrackRow("Animation", sections: ch, colorIndex: 2) { Tag = new AnimClipRowTag { Binding = b, Track = t } });
                     }
                     foreach (SequenceEventTrack t in Asset.EventTracks.Where(t => t.Binding == b.Id))

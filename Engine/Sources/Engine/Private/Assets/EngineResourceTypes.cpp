@@ -2,6 +2,7 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResBiome.h>
+#include <ZnEngine/Assets/ResCurve.h>
 #include <ZnEngine/Assets/ResInputMappingContext.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResPlacedInstances.h>
@@ -33,5 +34,8 @@ namespace zen
 		resources.RegisterResourceType<ResPlacedInstances>();
 		resources.RegisterResourceType<ResBiome>();
 		resources.RegisterResourceType<ResInputMappingContext>();
+		resources.RegisterResourceType<ResCurveFloat>();
+		resources.RegisterResourceType<ResCurveVector>();
+		resources.RegisterResourceType<ResCurveLinearColor>();
 	}
 }

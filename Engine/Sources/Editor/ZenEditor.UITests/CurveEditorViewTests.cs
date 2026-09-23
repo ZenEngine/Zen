@@ -56,7 +56,7 @@ namespace ZenEditor.UITests
             w.MouseMove(new Point(300, 250));
             c.TryGetKey(a, out CurveKey k);
             Assert.Equal(30, k.Tick);
-            w.KeyPress(Key.Escape, RawInputModifiers.None);
+            w.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
             c.TryGetKey(a, out k);
             Assert.Equal(20, k.Tick);
             Assert.DoesNotContain(":dragging", view.Classes);
@@ -81,7 +81,7 @@ namespace ZenEditor.UITests
             Assert.Equal(1, ended);
             Assert.True(s.IsSelected(new KeyRef(0, a)));
 
-            w.KeyPress(Key.Delete, RawInputModifiers.None);
+            w.KeyPressQwerty(PhysicalKey.Delete, RawInputModifiers.None);
             Assert.Empty(c.Keys);
         }
 
@@ -217,30 +217,30 @@ namespace ZenEditor.UITests
             view.Focus();
             s.Select(new KeyRef(0, a));
 
-            w.KeyPress(Key.C, RawInputModifiers.Control);
+            w.KeyPressQwerty(PhysicalKey.C, RawInputModifiers.Control);
             Assert.NotNull(CurveEditorView.Clipboard);
-            w.KeyPress(Key.V, RawInputModifiers.Control); // 再生ヘッド(40)へ
+            w.KeyPressQwerty(PhysicalKey.V, RawInputModifiers.Control); // 再生ヘッド(40)へ
             Assert.Equal(new long[] { 20, 40, 60 }, c.Keys.Select(k => k.Tick));
             Assert.True(s.IsSelected(new KeyRef(0, c.Keys[1].Id)));
 
-            w.KeyPress(Key.D2, RawInputModifiers.None); // Linear
+            w.KeyPressQwerty(PhysicalKey.Digit2, RawInputModifiers.None); // Linear
             Assert.Equal(CurveInterpolation.Linear, c.Keys[1].Interpolation);
 
-            w.KeyPress(Key.Right, RawInputModifiers.Shift); // +10 tick
+            w.KeyPressQwerty(PhysicalKey.ArrowRight, RawInputModifiers.Shift); // +10 tick
             Assert.Equal(50, c.Keys[1].Tick);
-            w.KeyPress(Key.Up, RawInputModifiers.None); // 値軸グリッド 1 目盛り(2)
+            w.KeyPressQwerty(PhysicalKey.ArrowUp, RawInputModifiers.None); // 値軸グリッド 1 目盛り(2)
             Assert.Equal(2, c.Keys[1].Value, 4);
 
             view.Playhead = 80;
-            w.KeyPress(Key.Insert, RawInputModifiers.None); // 選択カーブへ 80 でキー
+            w.KeyPressQwerty(PhysicalKey.Insert, RawInputModifiers.None); // 選択カーブへ 80 でキー
             Assert.Contains(c.Keys, k => k.Tick == 80);
 
-            w.KeyPress(Key.N, RawInputModifiers.None);
+            w.KeyPressQwerty(PhysicalKey.N, RawInputModifiers.None);
             Assert.True(s.IsNormalized);
-            w.KeyPress(Key.N, RawInputModifiers.None);
+            w.KeyPressQwerty(PhysicalKey.N, RawInputModifiers.None);
             Assert.False(s.IsNormalized);
 
-            w.KeyPress(Key.Escape, RawInputModifiers.None); // ジェスチャ無し → 選択解除
+            w.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None); // ジェスチャ無し → 選択解除
             Assert.False(s.HasSelection);
             CurveEditorView.Clipboard = null;
         }

@@ -49,7 +49,7 @@ namespace ZenEditor.UITests
                 Task.FromResult(_assets.ContainsKey(id) ? new AssetHandle<T>(id) : default);
             public Task SaveAsync(Asset assetToSave) { ClearDirty(assetToSave.AssetId); return Task.CompletedTask; }
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
-            public event Action<AssetId>? Saved;
+            public event Action<AssetId>? Saved { add { } remove { } }
             public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset { _assets[id] = asset; return new AssetHandle<T>(id); }
             public bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset
             {
@@ -179,8 +179,8 @@ namespace ZenEditor.UITests
             Assert.Same(vm.Source, grid!.Source);
             Assert.Equal(5, vm.Source!.Columns.Count);
             // 表からは数値セルが消える(右の詳細パネルには選択行の Intensity 編集子が残る)。
-            Assert.Empty(view.GetVisualDescendants().OfType<NumericBox>()
-                .Where(n => n.GetVisualAncestors().OfType<TreeDataGrid>().Any()));
+            Assert.DoesNotContain(view.GetVisualDescendants().OfType<NumericBox>(),
+                n => n.GetVisualAncestors().OfType<TreeDataGrid>().Any());
             Assert.Single(view.GetVisualDescendants().OfType<NumericBox>());
             Assert.Single(vm.SelectedRows);
             Assert.Equal("Lamp1", vm.SelectedRows[0].Name);

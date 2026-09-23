@@ -55,7 +55,7 @@ namespace ZenEditor.Tests
             string Read(string name) => Assert.Single(
                 Regex.Matches(text, $@"{name}\s*=\s*(\d+)").Select(m => m.Groups[1].Value));
 
-            Assert.Equal($"{Read("Major")}.{Read("Minor")}.{Read("Patch")}", TracyProfilerLocator.ClientVersion);
+            Assert.Equal(TracyProfilerLocator.ClientVersion, $"{Read("Major")}.{Read("Minor")}.{Read("Patch")}");
         }
 
         private static string? FindVendoredVersionHeader()

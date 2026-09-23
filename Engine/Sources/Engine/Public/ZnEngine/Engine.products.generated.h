@@ -2,6 +2,7 @@
 // 再生成: ZenHeaderTool <SourcesRoot>
 #pragma once
 #include <ZnAsset/ProductBlob.h>
+#include <ZnEngine/Assets/Products/CurveProduct.h>
 #include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Assets/Products/PrefabProduct.h>
@@ -10,6 +11,24 @@
 
 namespace zen
 {
+	template<> struct ProductTraits<::zen::CurveProduct> final
+	{
+		static constexpr uint32_t kVersion{ 0x9BD75F1Cu };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0xC3A64A08u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::CurveProductChannel> final
+	{
+		static constexpr uint32_t kVersion{ 0x505D2A2Eu };
+		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0x21A8B4A3u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::CurveProductKey> final
+	{
+		static constexpr uint32_t kVersion{ 0x32CECB07u };
+		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kTypeKey{ 0x13F0AE97u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::InputMappingContextProduct> final
 	{
 		static constexpr uint32_t kVersion{ 0x8EAEAA2Au };

@@ -97,7 +97,9 @@ namespace ZenEditor.Controls.Curves
     ///   <item>1 ジェスチャ(押下→離す)は <see cref="EditStarted"/>/<see cref="EditEnded"/> で括る。ホストはこの間の
     ///   モデル変更通知を 1 トランザクションにまとめる。Undo スタックはここには無い。</item>
     ///   <item><see cref="Cancel"/>(Esc)はジェスチャ開始時のスナップショットへ戻す(Control 内で閉じる取消)。</item>
-    ///   <item>ハンドルは固定長(重み無しタンジェント)。傾き(値/秒)と画面角度の相互変換は <see cref="HandleOffset"/>/<see cref="SlopeFromHandle"/>。</item>
+    ///   <item>重み無しの側のハンドルは固定長。傾き(値/秒)と画面角度の相互変換は <see cref="HandleOffset"/>/<see cref="SlopeFromHandle"/>。
+    ///   重み付きの側(<see cref="ICurveModel.SupportsWeightedTangents"/> のモデルだけ)はハンドルの水平長 = 重み(秒)で、
+    ///   ドラッグで傾きと重みを同時に変える(<see cref="HandleOffsetOf"/>)。</item>
     ///   <item>正規化表示(<see cref="IsNormalized"/>)はカーブごとにキーの値域を [0,1] へ写す表示だけの変換。
     ///   モデルの値は変わらない。値域はジェスチャ中は固定(ドラッグで形が逃げない)。</item>
     /// </list>
@@ -189,6 +191,15 @@ namespace ZenEditor.Controls.Curves
             _normRangesDirty = true;
             Invalidated?.Invoke();
             return t;
+        }
+
+        /// <summary>トラックの表示を切り替える(非表示にしたトラックのキーは選択から外す)。</summary>
+        public void SetTrackVisible(int curve, bool visible)
+        {
+            if ((uint)curve >= (uint)_tracks.Count || _tracks[curve].IsVisible == visible) { return; }
+            _tracks[curve].IsVisible = visible;
+            if (!visible && _selection.RemoveWhere(r => r.Curve == curve) > 0) { SelectionChanged?.Invoke(); }
+            Invalidated?.Invoke();
         }
 
         public void ClearTracks()
@@ -301,6 +312,31 @@ namespace ZenEditor.Controls.Curves
             double len = Math.Sqrt(dx * dx + dy * dy);
             if (!double.IsFinite(len) || len == 0) { return (HandleLength, 0); }
             return (dx / len * HandleLength, dy / len * HandleLength);
+        }
+
+        /// <summary>
+        /// キーのハンドルの画面オフセット(出側。入側は呼び出し側が符号反転して使う)。重み付きの側は重み(秒)と傾きから
+        /// 実寸で、重み無しの側は固定長(<see cref="HandleOffset"/>)で返す。重み付きの長さは隣の区間長で頭打ち(評価と同じ)。
+        /// </summary>
+        public (double Dx, double Dy) HandleOffsetOf(int curve, in CurveKey key, bool isIn)
+        {
+            float slope = isIn ? key.InSlope : key.OutSlope;
+            bool weighted = isIn ? key.IsInWeighted : key.IsOutWeighted;
+            if (!weighted || !_tracks[curve].Model.SupportsWeightedTangents) { return HandleOffset(curve, slope); }
+            double seconds = Math.Clamp(isIn ? key.InWeight : key.OutWeight, 0, AdjacentSegmentSeconds(curve, key, isIn));
+            double sy = Values.PixelsPerValue * DisplayScaleOf(curve);
+            return (seconds * PixelsPerSecond, -slope * seconds * sy);
+        }
+
+        /// <summary>キーの入側(前の区間)/出側(次の区間)の長さ(秒)。隣が無ければ 0。</summary>
+        public double AdjacentSegmentSeconds(int curve, in CurveKey key, bool isIn)
+        {
+            ICurveModel m = _tracks[curve].Model;
+            int i = m.IndexOf(key.Id);
+            if (i < 0) { return 0; }
+            int j = isIn ? i - 1 : i + 1;
+            if (j < 0 || j >= m.Keys.Count) { return 0; }
+            return m.Rate.TicksToSeconds(Math.Abs(m.Keys[i].Tick - m.Keys[j].Tick));
         }
 
         /// <summary>ハンドル先端の画面位置 → 傾き(値/秒)。<paramref name="isIn"/> なら左向き。水平方向 0 は微小値にクランプ。</summary>
@@ -429,12 +465,12 @@ namespace ZenEditor.Controls.Curves
                 (double kx, double ky) = KeyToPixel(r.Curve, k);
                 if (showOut)
                 {
-                    (double dx, double dy) = HandleOffset(r.Curve, k.OutSlope);
+                    (double dx, double dy) = HandleOffsetOf(r.Curve, k, isIn: false);
                     if (Dist(x, y, kx + dx, ky + dy) <= HandleHitRadius) { return new CurveHit(CurveHitKind.OutHandle, r, r.Curve); }
                 }
                 if (showIn)
                 {
-                    (double dx, double dy) = HandleOffset(r.Curve, k.InSlope);
+                    (double dx, double dy) = HandleOffsetOf(r.Curve, k, isIn: true);
                     if (Dist(x, y, kx - dx, ky - dy) <= HandleHitRadius) { return new CurveHit(CurveHitKind.InHandle, r, r.Curve); }
                 }
             }
@@ -679,6 +715,13 @@ namespace ZenEditor.Controls.Curves
             CurveKey next = mode == TangentMode.Broken
                 ? (isIn ? cur with { TangentMode = mode, InSlope = slope } : cur with { TangentMode = mode, OutSlope = slope })
                 : cur with { TangentMode = mode, InSlope = slope, OutSlope = slope };
+            // 重み付きの側はハンドルの水平長 = 重み(秒)。連動モードでも重みはつまんだ側だけ変える。
+            if (_tracks[curve].Model.SupportsWeightedTangents && (isIn ? cur.IsInWeighted : cur.IsOutWeighted))
+            {
+                double dxPx = isIn ? kx - x : x - kx;
+                float weight = (float)Math.Clamp(dxPx / PixelsPerSecond, 0, AdjacentSegmentSeconds(curve, cur, isIn));
+                next = isIn ? next with { InWeight = weight } : next with { OutWeight = weight };
+            }
             _tracks[curve].Model.SetKey(next);
         }
 
@@ -814,6 +857,54 @@ namespace ZenEditor.Controls.Curves
             foreach ((KeyRef r, CurveKey k) in SelectedKeys().ToList())
             {
                 _tracks[r.Curve].Model.SetKey(k with { TangentMode = mode });
+            }
+            CloseEdit(false);
+        }
+
+        /// <summary>選択キーのうち重み付きタンジェントを持てるトラックのものがあるか(UI の出し分け)。</summary>
+        public bool CanWeightSelected => SelectedKeys().Any(p => _tracks[p.Ref.Curve].Model.SupportsWeightedTangents);
+
+        /// <summary>選択キー(重みを持てるもの)の重み付き状態: 全部 true / 全部 false / 混在 null。</summary>
+        public bool? SelectedWeightedState
+        {
+            get
+            {
+                bool? state = null;
+                bool any = false;
+                foreach ((KeyRef r, CurveKey k) in SelectedKeys())
+                {
+                    if (!_tracks[r.Curve].Model.SupportsWeightedTangents) { continue; }
+                    bool w = k.Weights != TangentWeight.None;
+                    if (!any) { state = w; any = true; }
+                    else if (state != w) { return null; }
+                }
+                return state;
+            }
+        }
+
+        /// <summary>
+        /// 選択キーの重み付きタンジェントを入れる / 外す(1 編集)。入れるとき、まだ重みを持っていない側は隣の区間長の 1/3
+        /// (= 重み無しと同じ形)で初期化するので、切り替えただけでは曲線が変わらない。重みを持てないトラックは無視する。
+        /// </summary>
+        public void SetWeightedOfSelected(bool weighted)
+        {
+            if (_selection.Count == 0) { return; }
+            OpenEdit();
+            foreach ((KeyRef r, CurveKey k) in SelectedKeys().ToList())
+            {
+                if (!_tracks[r.Curve].Model.SupportsWeightedTangents) { continue; }
+                CurveKey next = k;
+                if (weighted)
+                {
+                    if (!k.IsInWeighted) { next = next with { InWeight = (float)(AdjacentSegmentSeconds(r.Curve, k, isIn: true) / 3) }; }
+                    if (!k.IsOutWeighted) { next = next with { OutWeight = (float)(AdjacentSegmentSeconds(r.Curve, k, isIn: false) / 3) }; }
+                    next = next with { Weights = TangentWeight.Both };
+                }
+                else
+                {
+                    next = next with { Weights = TangentWeight.None };
+                }
+                _tracks[r.Curve].Model.SetKey(next);
             }
             CloseEdit(false);
         }

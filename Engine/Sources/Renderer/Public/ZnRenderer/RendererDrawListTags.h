@@ -12,7 +12,7 @@ namespace zen
 	namespace DrawListTags
 	{
 		/**
-		* 半透明 forward(TranslucencyPass.md)。提出 = MeshFeature(将来 VfxFeature)、
+		* 半透明 forward(TranslucencyPass.md)。提出 = MeshFeature(将来 EffectFeature)、
 		* 消費 = TranslucentPass(スカイ/雲の後・TAA 前の HDR 段)。
 		* sortKey = MakeTranslucentSortKey(遠→手前+安定 ID)。PSO(premultiplied・depth read-only)は
 		* packet が運ぶ(MeshMaterialBinding::forwardPipeline)。

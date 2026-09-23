@@ -50,6 +50,9 @@
     <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
     <ProjectReference Include="..\ZenEditor.Input\ZenEditor.Input.csproj" />
     <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Curve\ZenEditor.Curve.csproj" />
+    <ProjectReference Include="..\ZenEditor.Effect\ZenEditor.Effect.csproj" />
+    <ProjectReference Include="..\ZenEditor.CurveEditor\ZenEditor.CurveEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialInstanceEditor\ZenEditor.MaterialInstanceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />

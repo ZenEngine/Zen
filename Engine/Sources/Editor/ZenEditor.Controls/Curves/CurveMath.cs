@@ -40,6 +40,66 @@ namespace ZenEditor.Controls.Curves
             }
         }
 
+        /// <summary>重み付きの逆算(時刻 → Bezier パラメータ)の最大反復回数。C++ 評価器と同じ値・同じ手順であること。</summary>
+        public const int WeightedSolveIterations = 24;
+
+        /// <summary>
+        /// キー a → b の 1 区間を評価する(重み付きの側があれば <see cref="EvaluateWeightedSegment"/>、無ければ
+        /// <see cref="EvaluateSegment"/>)。u ∈ [0,1]、<paramref name="segmentSeconds"/> = 区間長(秒)。
+        /// </summary>
+        public static float EvaluateKeySegment(in CurveKey a, in CurveKey b, double segmentSeconds, double u)
+        {
+            if (a.Interpolation == CurveInterpolation.Cubic && (a.IsOutWeighted || b.IsInWeighted))
+            {
+                return EvaluateWeightedSegment(
+                    a.Value, a.OutSlope, a.IsOutWeighted ? a.OutWeight : double.NaN,
+                    b.Value, b.InSlope, b.IsInWeighted ? b.InWeight : double.NaN,
+                    segmentSeconds, u);
+            }
+            return EvaluateSegment(a.Interpolation, a.Value, a.OutSlope, b.Value, b.InSlope, segmentSeconds, u);
+        }
+
+        /// <summary>
+        /// 重み付き 3 次区間。区間を (秒, 値) 平面の 3 次 Bezier とみなす: 制御点は
+        /// P0=(0,v0)・P1=(a, v0+outSlope0·a)・P2=(T-b, v1-inSlope1·b)・P3=(T,v1)。
+        /// a / b = 出側 / 入側ハンドルの水平長(秒)。負値・NaN(重み無しの側)は T/3、それ以外は T で頭打ち
+        /// (両方 ≤ T なら時間方向が単調 = 時刻に対して値が一意)。a=b=T/3 のとき 3 次エルミートと同じ曲線になる。
+        /// 時刻 → パラメータ s は Newton 法 + 二分法(固定回数・同じ演算順)で解く。
+        /// </summary>
+        public static float EvaluateWeightedSegment(
+            float v0, float outSlope0, double outHandleSeconds,
+            float v1, float inSlope1, double inHandleSeconds,
+            double segmentSeconds, double u)
+        {
+            double T = segmentSeconds;
+            double a = !(outHandleSeconds >= 0) ? T / 3 : Math.Min(outHandleSeconds, T);
+            double b = !(inHandleSeconds >= 0) ? T / 3 : Math.Min(inHandleSeconds, T);
+            double x = u * T;
+
+            // X(s) = c3 s^3 + c2 s^2 + c1 s(P0.x = 0, P3.x = T)
+            double c1 = 3 * a;
+            double c2 = 3 * (T - b) - 6 * a;
+            double c3 = 3 * a + 3 * b - 2 * T;
+            double s = u;
+            double lo = 0, hi = 1;
+            double tolerance = 1e-9 * T;
+            for (int i = 0; i < WeightedSolveIterations; i++)
+            {
+                double fx = ((c3 * s + c2) * s + c1) * s - x;
+                if (Math.Abs(fx) <= tolerance) { break; }
+                if (fx > 0) { hi = s; } else { lo = s; }
+                double d = (3 * c3 * s + 2 * c2) * s + c1;
+                double next = d > 0 ? s - fx / d : -1;
+                if (!(next > lo && next < hi)) { next = 0.5 * (lo + hi); }
+                s = next;
+            }
+
+            double y1 = v0 + outSlope0 * a;
+            double y2 = v1 - inSlope1 * b;
+            double r = 1 - s;
+            return (float)(r * r * r * v0 + 3 * r * r * s * y1 + 3 * r * s * s * y2 + s * s * s * v1);
+        }
+
         /// <summary>
         /// 範囲外の tick を外挿規則に従ってキー範囲 [first,last] 内へ写す。
         /// 戻り値 = 写した tick。<paramref name="valueOffset"/> = CycleWithOffset の周回分の加算値

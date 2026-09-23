@@ -39,7 +39,7 @@ namespace ZenEditor.Tests.Placement
 
             undo.Undo();
             Assert.Empty(biome.Layers);
-            Assert.Empty(vm.Layers.Where(l => biome.Layers.Contains(l.Layer)));
+            Assert.DoesNotContain(vm.Layers, l => biome.Layers.Contains(l.Layer));
         }
     }
 }

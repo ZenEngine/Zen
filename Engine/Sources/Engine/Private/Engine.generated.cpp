@@ -2,6 +2,7 @@
 // 再生成: ZenHeaderTool <SourcesRoot>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstddef> // offsetof(product レイアウト検証)
+#include <ZnEngine/Assets/Products/CurveProduct.h>
 #include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Assets/Products/PrefabProduct.h>
@@ -43,6 +44,31 @@
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/WorldSubsystem.h>
 #include <ZnEngine/Subsystems/EngineSubsystem.h>
+
+static_assert(sizeof(::zen::CurveProductKey) == 32, "product layout drift: CurveProductKey");
+static_assert(alignof(::zen::CurveProductKey) == 8, "product layout drift: CurveProductKey");
+static_assert(offsetof(::zen::CurveProductKey, tick) == 0, "product layout drift: CurveProductKey.tick");
+static_assert(offsetof(::zen::CurveProductKey, value) == 8, "product layout drift: CurveProductKey.value");
+static_assert(offsetof(::zen::CurveProductKey, tanIn) == 12, "product layout drift: CurveProductKey.tanIn");
+static_assert(offsetof(::zen::CurveProductKey, tanOut) == 16, "product layout drift: CurveProductKey.tanOut");
+static_assert(offsetof(::zen::CurveProductKey, interp) == 20, "product layout drift: CurveProductKey.interp");
+static_assert(offsetof(::zen::CurveProductKey, weightMode) == 21, "product layout drift: CurveProductKey.weightMode");
+static_assert(offsetof(::zen::CurveProductKey, tanInWeight) == 24, "product layout drift: CurveProductKey.tanInWeight");
+static_assert(offsetof(::zen::CurveProductKey, tanOutWeight) == 28, "product layout drift: CurveProductKey.tanOutWeight");
+
+static_assert(sizeof(::zen::CurveProductChannel) == 12, "product layout drift: CurveProductChannel");
+static_assert(alignof(::zen::CurveProductChannel) == 4, "product layout drift: CurveProductChannel");
+static_assert(offsetof(::zen::CurveProductChannel, keyStart) == 0, "product layout drift: CurveProductChannel.keyStart");
+static_assert(offsetof(::zen::CurveProductChannel, keyCount) == 4, "product layout drift: CurveProductChannel.keyCount");
+static_assert(offsetof(::zen::CurveProductChannel, preExtrapolation) == 8, "product layout drift: CurveProductChannel.preExtrapolation");
+static_assert(offsetof(::zen::CurveProductChannel, postExtrapolation) == 9, "product layout drift: CurveProductChannel.postExtrapolation");
+
+static_assert(sizeof(::zen::CurveProduct) == 24, "product layout drift: CurveProduct");
+static_assert(alignof(::zen::CurveProduct) == 4, "product layout drift: CurveProduct");
+static_assert(offsetof(::zen::CurveProduct, rateNumerator) == 0, "product layout drift: CurveProduct.rateNumerator");
+static_assert(offsetof(::zen::CurveProduct, rateDenominator) == 4, "product layout drift: CurveProduct.rateDenominator");
+static_assert(offsetof(::zen::CurveProduct, channels) == 8, "product layout drift: CurveProduct.channels");
+static_assert(offsetof(::zen::CurveProduct, keys) == 16, "product layout drift: CurveProduct.keys");
 
 static_assert(sizeof(::zen::InputProductAction) == 32, "product layout drift: InputProductAction");
 static_assert(alignof(::zen::InputProductAction) == 8, "product layout drift: InputProductAction");

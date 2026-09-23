@@ -65,6 +65,7 @@ namespace ZenEditor.Tests
             Assert.Equal(4, texture.SourceData!.Width);
             Assert.Equal(4, texture.SourceData.Height);
             Assert.Equal(ZenEditor.Image.TextureSourceFormat.RGBA8, texture.SourceData.Format);
+            Assert.NotNull(texture.SourceData.Pixels);
             Assert.Equal(4 * 4 * 4, texture.SourceData.Pixels.Load().Length);
         }
 
@@ -115,6 +116,7 @@ namespace ZenEditor.Tests
                 Assert.Equal(size, texture.SourceData!.Width);
                 Assert.Equal(size, texture.SourceData.Height);
                 Assert.Equal(ZenEditor.Image.TextureSourceFormat.RGBA8, texture.SourceData.Format);
+                Assert.NotNull(texture.SourceData.Pixels);
                 byte[] pixels = texture.SourceData.Pixels.Load();
                 Assert.Equal(size * size * 4, pixels.Length);
                 Assert.InRange(pixels[0], 185, 215); // 量子化誤差ぶんの許容。

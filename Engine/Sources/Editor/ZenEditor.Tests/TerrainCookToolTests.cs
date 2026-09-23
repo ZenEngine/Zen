@@ -268,8 +268,10 @@ namespace ZenEditor.Tests
                 Shape = TerrainPatchShape.Circle, CenterX = 32.0f, CenterZ = 32.0f, HalfSizeX = 8.0f, HalfSizeZ = 8.0f,
                 Falloff = 0.25f, Blend = TerrainPatchBlend.Alpha, HeightValue = 60.0f, MaterialId = 5,
             });
-            TerrainEditLayer roads = asset.AddGeneratedLayer(TerrainEditLayerKind.Splines, "roads");
-            TerrainEditLayer patches = asset.AddGeneratedLayer(TerrainEditLayerKind.Patches, "patches");
+            TerrainEditLayer? roads = asset.AddGeneratedLayer(TerrainEditLayerKind.Splines, "roads");
+            TerrainEditLayer? patches = asset.AddGeneratedLayer(TerrainEditLayerKind.Patches, "patches");
+            Assert.NotNull(roads);
+            Assert.NotNull(patches);
             Assert.Equal(TerrainEditLayerKind.Splines, roads.Kind);
             Assert.Equal(TerrainEditLayerKind.Patches, patches.Kind);
             Assert.Equal(2, asset.EditLayerHeightDeltas.Count); // 並列 bulk は index を揃える(空)

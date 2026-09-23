@@ -45,8 +45,23 @@ namespace ZenEditor.Controls.Curves
     }
 
     /// <summary>
+    /// 重み付きタンジェントの側(フラグ)。重み付きの側はハンドルの長さ(<see cref="CurveKey.InWeight"/>/<see cref="CurveKey.OutWeight"/>)
+    /// が曲線の張りを決める。重み無しの側は区間長の 1/3 の長さとして扱う(= 3 次エルミートと同じ形)。
+    /// </summary>
+    [Flags]
+    public enum TangentWeight : byte
+    {
+        None = 0,
+        In = 1,
+        Out = 2,
+        Both = In | Out,
+    }
+
+    /// <summary>
     /// 1 キー。<see cref="Id"/> はカーブ内で安定(ソートで並びが変わっても選択・Undo が追える)。
     /// 傾きの単位は「値 / 秒」(tick ではない = レート変更に耐え、交換フォーマットと直接対応する)。
+    /// 重み(<see cref="InWeight"/>/<see cref="OutWeight"/>)はハンドルの**水平方向の長さ(秒)**。<see cref="Weights"/> で
+    /// 立っている側だけが評価に効く(区間長を超える分はその区間長で頭打ち)。
     /// </summary>
     public readonly record struct CurveKey(
         uint Id,
@@ -55,11 +70,17 @@ namespace ZenEditor.Controls.Curves
         CurveInterpolation Interpolation,
         TangentMode TangentMode,
         float InSlope,
-        float OutSlope)
+        float OutSlope,
+        TangentWeight Weights = TangentWeight.None,
+        float InWeight = 0,
+        float OutWeight = 0)
     {
         public CurveKey WithTick(long tick) => this with { Tick = tick };
         public CurveKey WithValue(float value) => this with { Value = value };
         public CurveKey WithSlopes(float inSlope, float outSlope) => this with { InSlope = inSlope, OutSlope = outSlope };
+
+        public bool IsInWeighted => (Weights & TangentWeight.In) != 0;
+        public bool IsOutWeighted => (Weights & TangentWeight.Out) != 0;
 
         /// <summary>傾きが自動計算されるモードか。</summary>
         public bool HasAutoTangents => TangentMode is TangentMode.Auto or TangentMode.AutoSmooth or TangentMode.Flat;

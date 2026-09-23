@@ -25,6 +25,9 @@ namespace ZenEditor.Controls.Curves
         /// <summary>ステップ専用(bool/enum)。true なら補間は常に Constant。</summary>
         bool IsStepOnly { get; }
 
+        /// <summary>重み付きタンジェントを編集できるか(保存先が重みを持てるモデルだけ true。UI はこれで操作を出し分ける)。</summary>
+        bool SupportsWeightedTangents => false;
+
         /// <summary>Id → 現在のインデックス。無ければ -1。</summary>
         int IndexOf(uint keyId);
 

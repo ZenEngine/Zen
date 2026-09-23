@@ -55,6 +55,7 @@ namespace ZenEditor.CLI
             services.AddOperationHandler<MigrateAnimationSourcesRequest, MigrateAnimationSourcesResponse, MigrateAnimationSourcesHandler>();
             services.AddOperationHandler<MigrateInputRequest, MigrateInputResponse, MigrateInputHandler>();
             services.AddOperationHandler<TerrainImportHeightmapRequest, TerrainImportHeightmapResponse, TerrainImportHeightmapHandler>();
+            services.AddOperationHandler<EffectCompileRequest, EffectCompileResponse, EffectCompileHandler>();
             services.AddOperationHandler<BakePlacementRequest, BakePlacementResponse, BakePlacementHandler>();
             services.AddOperationHandler<PlacementOverrideRequest, PlacementOverrideResponse, PlacementOverrideHandler>();
             services.AddOperationHandler<PlacementHeatmapRequest, PlacementHeatmapResponse, PlacementHeatmapHandler>();

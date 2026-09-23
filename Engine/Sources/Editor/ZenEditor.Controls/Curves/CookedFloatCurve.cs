@@ -12,10 +12,15 @@ namespace ZenEditor.Controls.Curves
     public sealed class CookedFloatCurve
     {
         public CookedFloatCurve(TimeRate rate, long[] ticks, float[] values, float[] inSlopes, float[] outSlopes, CurveInterpolation[] interpolations,
-            CurveExtrapolation pre, CurveExtrapolation post)
+            CurveExtrapolation pre, CurveExtrapolation post,
+            TangentWeight[]? weights = null, float[]? inWeights = null, float[]? outWeights = null)
         {
             int n = ticks.Length;
-            if (values.Length != n || inSlopes.Length != n || outSlopes.Length != n || interpolations.Length != n)
+            weights ??= new TangentWeight[n];
+            inWeights ??= new float[n];
+            outWeights ??= new float[n];
+            if (values.Length != n || inSlopes.Length != n || outSlopes.Length != n || interpolations.Length != n
+                || weights.Length != n || inWeights.Length != n || outWeights.Length != n)
             {
                 throw new ArgumentException("配列長が一致しない");
             }
@@ -31,6 +36,9 @@ namespace ZenEditor.Controls.Curves
             Interpolations = interpolations;
             PreExtrapolation = pre;
             PostExtrapolation = post;
+            Weights = weights;
+            InWeights = inWeights;
+            OutWeights = outWeights;
         }
 
         public static CookedFloatCurve FromKeys(TimeRate rate, IReadOnlyList<CurveKey> keys, CurveExtrapolation pre, CurveExtrapolation post)
@@ -41,6 +49,9 @@ namespace ZenEditor.Controls.Curves
             var tin = new float[n];
             var tout = new float[n];
             var interp = new CurveInterpolation[n];
+            var weights = new TangentWeight[n];
+            var win = new float[n];
+            var wout = new float[n];
             for (int i = 0; i < n; i++)
             {
                 CurveKey k = keys[i];
@@ -49,8 +60,11 @@ namespace ZenEditor.Controls.Curves
                 tin[i] = k.InSlope;
                 tout[i] = k.OutSlope;
                 interp[i] = k.Interpolation;
+                weights[i] = k.Weights;
+                win[i] = k.InWeight;
+                wout[i] = k.OutWeight;
             }
-            return new CookedFloatCurve(rate, ticks, values, tin, tout, interp, pre, post);
+            return new CookedFloatCurve(rate, ticks, values, tin, tout, interp, pre, post, weights, win, wout);
         }
 
         public TimeRate Rate { get; }
@@ -62,6 +76,10 @@ namespace ZenEditor.Controls.Curves
         public CurveInterpolation[] Interpolations { get; }
         public CurveExtrapolation PreExtrapolation { get; }
         public CurveExtrapolation PostExtrapolation { get; }
+        /// <summary>重み付きの側(フラグ)と重み(ハンドルの水平長・秒)。</summary>
+        public TangentWeight[] Weights { get; }
+        public float[] InWeights { get; }
+        public float[] OutWeights { get; }
 
         public int Count => Ticks.Length;
 
@@ -94,7 +112,17 @@ namespace ZenEditor.Controls.Curves
             if (i >= n - 1) { return Values[n - 1] + offset; }
             double segTicks = Ticks[i + 1] - Ticks[i];
             double u = (t - Ticks[i]) / segTicks;
-            return CurveMath.EvaluateSegment(Interpolations[i], Values[i], OutSlopes[i], Values[i + 1], InSlopes[i + 1], Rate.TicksToSeconds(segTicks), u) + offset;
+            double segSeconds = Rate.TicksToSeconds(segTicks);
+            bool outWeighted = (Weights[i] & TangentWeight.Out) != 0;
+            bool inWeighted = (Weights[i + 1] & TangentWeight.In) != 0;
+            if (Interpolations[i] == CurveInterpolation.Cubic && (outWeighted || inWeighted))
+            {
+                return CurveMath.EvaluateWeightedSegment(
+                    Values[i], OutSlopes[i], outWeighted ? OutWeights[i] : double.NaN,
+                    Values[i + 1], InSlopes[i + 1], inWeighted ? InWeights[i + 1] : double.NaN,
+                    segSeconds, u) + offset;
+            }
+            return CurveMath.EvaluateSegment(Interpolations[i], Values[i], OutSlopes[i], Values[i + 1], InSlopes[i + 1], segSeconds, u) + offset;
         }
 
         public float Evaluate(double tick)

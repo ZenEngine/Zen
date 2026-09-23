@@ -55,7 +55,7 @@ namespace ZenEditor.UITests
             window.MouseUp(new Point(80, 9), MouseButton.Left);
             Assert.True(box.IsEditing);
             window.KeyTextInput("7.5");
-            window.KeyPress(Key.Enter, RawInputModifiers.None);
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
             Assert.False(box.IsEditing);
             Assert.Equal(7.5, box.Value);
             Assert.Equal(new[] { "start", "value:7.5", "end" }, log);
@@ -63,7 +63,7 @@ namespace ZenEditor.UITests
             // 編集中でなければ K = キーマーク
             log.Clear();
             box.Focus();
-            window.KeyPress(Key.K, RawInputModifiers.None);
+            window.KeyPressQwerty(PhysicalKey.K, RawInputModifiers.None);
             Assert.Equal(new[] { "key" }, log);
 
             // 流し込みは編集中でなければ反映される
@@ -105,7 +105,6 @@ namespace ZenEditor.UITests
         private sealed class FakeSource : IChannelValueSource
         {
             public readonly List<string> Log = new();
-            public double Base;
 
             public IReadOnlyList<ChannelValueInfo> ChannelsOf(TrackRow row, long playhead)
             {
@@ -114,7 +113,7 @@ namespace ZenEditor.UITests
                 var list = new ChannelValueInfo[n];
                 for (int i = 0; i < n; i++)
                 {
-                    list[i] = new ChannelValueInfo($"c{i}", Base + playhead + i, playhead == 10 ? ChannelKeyState.Keyed : ChannelKeyState.Animated, n > 1 ? i : -1);
+                    list[i] = new ChannelValueInfo($"c{i}", playhead + i, playhead == 10 ? ChannelKeyState.Keyed : ChannelKeyState.Animated, n > 1 ? i : -1);
                 }
                 return list;
             }
@@ -173,11 +172,11 @@ namespace ZenEditor.UITests
             window.MouseDown(p, MouseButton.Left);
             window.MouseUp(p, MouseButton.Left);
             window.KeyTextInput("42");
-            window.KeyPress(Key.Enter, RawInputModifiers.None);
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
             Assert.Equal(new[] { "begin Scalar[0]", "set Scalar[0]@10=42", "end Scalar[0]" }, source.Log);
             source.Log.Clear();
             scalar.Focus();
-            window.KeyPress(Key.K, RawInputModifiers.None);
+            window.KeyPressQwerty(PhysicalKey.K, RawInputModifiers.None);
             Assert.Equal(new[] { "toggle Scalar[0]@10" }, source.Log);
         }
     }

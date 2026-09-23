@@ -82,7 +82,7 @@ namespace ZenEditor.Tests
             }
 
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
-            public event Action<AssetId>? Saved;
+            public event Action<AssetId>? Saved { add { } remove { } }
 
             public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset
             {

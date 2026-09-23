@@ -134,8 +134,8 @@ namespace ZenEditor.Reflection.Schema
         private static ZnClass BuildClass(string name, JsonElement t)
         {
             TypeId? baseId = t.TryGetProperty("super", out JsonElement sup)
-                ? (TypeId)sup.GetString()!
-                : null;
+                ? new TypeId(sup.GetString()!)
+                : (TypeId?)null; // 型を TypeId? に固定する(string からの暗黙変換で null が TypeId(null) に化けるのを防ぐ)
             IReadOnlyList<string> requires = Array.Empty<string>();
             if (t.TryGetProperty("requires", out JsonElement requiresJson))
             {

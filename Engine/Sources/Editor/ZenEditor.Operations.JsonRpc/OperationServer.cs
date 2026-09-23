@@ -66,7 +66,7 @@ namespace ZenEditor.Operations.JsonRpc
                     continue;
                 }
                 var id = Guid.NewGuid();
-                _connections[id] = RunConnectionAsync(client, ct).ContinueWith(_ => _connections.TryRemove(id, out _), TaskScheduler.Default);
+                _connections[id] = RunConnectionAsync(client, ct).ContinueWith(_ => _connections.TryRemove(id, out Task? _), TaskScheduler.Default);
             }
         }
 

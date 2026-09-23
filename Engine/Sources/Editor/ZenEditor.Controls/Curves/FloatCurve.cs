@@ -49,6 +49,9 @@ namespace ZenEditor.Controls.Curves
 
         public bool IsStepOnly { get; }
 
+        /// <summary>重み付きタンジェントを編集できるか(保存先が重みを持てるホストが立てる。既定 false)。</summary>
+        public bool SupportsWeightedTangents { get; set; }
+
         public CurveExtrapolation PreExtrapolation
         {
             get => _pre;
@@ -225,7 +228,7 @@ namespace ZenEditor.Controls.Curves
             CurveKey b = _keys[i + 1];
             double segTicks = b.Tick - a.Tick;
             double u = (t - a.Tick) / segTicks;
-            return CurveMath.EvaluateSegment(a.Interpolation, a.Value, a.OutSlope, b.Value, b.InSlope, _rate.TicksToSeconds(segTicks), u) + offset;
+            return CurveMath.EvaluateKeySegment(a, b, _rate.TicksToSeconds(segTicks), u) + offset;
         }
 
         /// <summary>ランタイム向けのフラット表現。</summary>

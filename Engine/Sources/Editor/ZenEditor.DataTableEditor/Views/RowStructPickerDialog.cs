@@ -49,7 +49,7 @@ namespace ZenEditor.DataTableEditor.Views
             _list.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<object>((item, _) =>
                 new TextBlock { Text = item is ZnStruct zs ? zs.Name : item?.ToString() ?? string.Empty });
             _list.SelectionChanged += (_, _) => UpdatePreview();
-            _list.DoubleTapped += (_, _) => { if (_ok.IsEnabled) { Accept(); } };
+            _list.DoubleTapped += (_, _) => { if (_ok?.IsEnabled == true) { Accept(); } }; // _ok は直後に作る(ラムダは生成後にしか走らない)
             _preview = new TextBlock { Opacity = 0.8, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
             _ok = new Button { Content = "Create" };
             _ok.Click += (_, _) => Accept();

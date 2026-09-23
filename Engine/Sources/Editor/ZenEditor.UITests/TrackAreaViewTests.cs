@@ -65,7 +65,7 @@ namespace ZenEditor.UITests
             w.MouseMove(new Point(300, 36));
             keys.TryGetKey(a, out TrackKey k);
             Assert.Equal(30, k.Tick);
-            w.KeyPress(Key.Escape, RawInputModifiers.None);
+            w.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
             keys.TryGetKey(a, out k);
             Assert.Equal(20, k.Tick);
             Assert.DoesNotContain(":dragging", view.Classes);
@@ -77,7 +77,7 @@ namespace ZenEditor.UITests
             keys.TryGetKey(a, out k);
             Assert.Equal(35, k.Tick);
             Assert.True(s.HasSelection);
-            w.KeyPress(Key.Delete, RawInputModifiers.None);
+            w.KeyPressQwerty(PhysicalKey.Delete, RawInputModifiers.None);
             Assert.Single(keys.Keys);
         }
 

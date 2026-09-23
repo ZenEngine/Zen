@@ -321,13 +321,13 @@ namespace ZenEditor.Controls.Curves
                     {
                         if (showOut)
                         {
-                            (double dx, double dy) = s.HandleOffset(c, k.OutSlope);
+                            (double dx, double dy) = s.HandleOffsetOf(c, k, isIn: false);
                             context.DrawLine(handlePen, new Point(x, y), new Point(x + dx, y + dy));
                             context.DrawEllipse(handleBrush, null, new Point(x + dx, y + dy), 3, 3);
                         }
                         if (showIn)
                         {
-                            (double dx, double dy) = s.HandleOffset(c, k.InSlope);
+                            (double dx, double dy) = s.HandleOffsetOf(c, k, isIn: true);
                             context.DrawLine(handlePen, new Point(x, y), new Point(x - dx, y - dy));
                             context.DrawEllipse(handleBrush, null, new Point(x - dx, y - dy), 3, 3);
                         }
@@ -654,6 +654,17 @@ namespace ZenEditor.Controls.Curves
                     tangent.Items.Add(new MenuItem { Header = label, Command = new Cmd(() => s.SetTangentModeOfSelected(v)) });
                 }
                 items.Add(tangent);
+                if (s.CanWeightSelected)
+                {
+                    bool weighted = s.SelectedWeightedState == true;
+                    items.Add(new MenuItem
+                    {
+                        Header = "Weighted Tangents",
+                        ToggleType = MenuItemToggleType.CheckBox,
+                        IsChecked = weighted,
+                        Command = new Cmd(() => s.SetWeightedOfSelected(!weighted)),
+                    });
+                }
             }
             if (items.Count > 0) { items.Add(new Separator()); }
             items.Add(new MenuItem { Header = "Insert Key at Playhead", InputGesture = new KeyGesture(Key.Insert), Command = new Cmd(() => s.InsertKeysAtTick(Playhead)) });

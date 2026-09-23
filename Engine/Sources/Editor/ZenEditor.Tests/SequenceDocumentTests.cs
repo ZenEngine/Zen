@@ -114,10 +114,10 @@ namespace ZenEditor.Tests
 
             TrackRow fov = camRow.Children[1];
             Assert.True(doc.RemoveRow(fov));
-            Assert.Empty(doc.Asset.PropertyTracks.Where(t => t.Binding == cam.Id));
+            Assert.DoesNotContain(doc.Asset.PropertyTracks, t => t.Binding == cam.Id);
             doc.RemoveBinding(hero);
             Assert.DoesNotContain(doc.Asset.Bindings, b => b.Id == hero.Id);
-            Assert.Empty(doc.Asset.TransformTracks.Where(t => t.Binding == hero.Id));
+            Assert.DoesNotContain(doc.Asset.TransformTracks, t => t.Binding == hero.Id);
             Assert.Equal(5, edits.Count); // transform / property / binding / remove track / remove binding
         }
 
