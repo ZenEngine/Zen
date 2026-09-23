@@ -1,0 +1,835 @@
+#include <ZnRenderer/EffectFeature.h>
+#include <ZnRenderer/Pipeline/SceneTextures.h> // kGBufferDepthFormat
+#include <ZnRenderer/PsoCache.h>
+#include <ZnRenderer/RendererDrawListTags.h>
+#include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRenderCore/PassConstants.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderCore/RenderView.h>
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h>
+
+#include "../Translucency/TranslucentPass.h"
+#include "../Translucency/TranslucentSortKey.h"
+
+#include <Passes/EffectSimulation.CsEffectSpawn.g.h>
+#include <Passes/EffectSprite.VsEffectSprite.g.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace zen
+{
+	namespace
+	{
+		using EffectConstants = generated::targets::windows_dx12::gEffectCB;
+		using SpritePushConstants = generated::targets::windows_dx12::EffectSpritePushConstantsCB;
+
+		// EffectSimulation.slang の骨格と一致させる定数。
+		constexpr uint32_t kGroupSize{ 64 };
+		constexpr uint32_t kArgsWords{ 16 };
+		constexpr uint64_t kArgsUpdateOffset{ 0 };
+		constexpr uint64_t kArgsInitOffset{ 4 * 4 };
+		constexpr uint64_t kArgsEvaluateOffset{ 8 * 4 };
+		constexpr uint64_t kArgsDrawOffset{ 12 * 4 };
+		constexpr uint32_t kNoTexture{ 0xFFFFFFFFu };
+
+		// 描画(半透明パス)が読む状態。シミュレーションの最後にこの状態へ揃え、グラフ終端の状態にもする。
+		constexpr rhi::PipelineAccess kArgsDrawAccess{ rhi::PipelineAccess::IndirectArgs };
+		constexpr rhi::PipelineAccess kDisplayDrawAccess{ rhi::PipelineAccess::SrvNonPixel };
+		constexpr rhi::PipelineAccess kSimulationAccess{ rhi::PipelineAccess::UavCompute };
+
+		constexpr float kVelocityStretch{ 0.03f }; // 速度方向の伸び(秒)
+
+		// 再現性のための固定 dt(effect.simulate が使う)。0 = view 時刻の差(0..0.1 秒に丸め)。
+		CVarFloat GCVarEffectFixedDeltaTime(u8"r.Effect.FixedDeltaTime", 0.0f,
+			u8"エフェクトのシミュレーションの dt を固定する(秒)。0 = view 時刻の差");
+
+		CVarInt GCVarEffectSoftFade(u8"r.Effect.SoftFade", 1, u8"エフェクトのソフトフェード: 0=Off 1=On(A/B 用)");
+
+		constexpr uint32_t kStatsListHeaderBytes{ 64 * 4 };
+		constexpr uint32_t kStatsChannelHeaderBytes{ 16 };
+
+		[[nodiscard]] uint32_t Align16(uint32_t value) { return (value + 15u) & ~15u; }
+
+		[[nodiscard]] uint32_t GroupCount(uint32_t threads) { return (threads + kGroupSize - 1) / kGroupSize; }
+
+		[[nodiscard]] rhi::BufferHandle CreateRawBuffer(rhi::Device& device, uint64_t bytes, rhi::BufferUsage usage, const char8_t* name)
+		{
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = (std::max<uint64_t>)(bytes, 16);
+			desc.usage = usage;
+			desc.memory = rhi::MemoryAccess::GpuOnly;
+			desc.debugName = name;
+			return device.CreateBuffer(desc);
+		}
+	}
+
+	/** Part 1 つの GPU 実体。 */
+	struct EffectPartGpu final
+	{
+		EffectPartDesc layout{}; // Span は空にして保持する(寸法と表示 SoA の配置だけ)
+		rhi::BufferHandle particles{};
+		rhi::BufferHandle display{};
+		rhi::BufferHandle lists{};
+		rhi::BufferHandle args{};
+		rhi::BufferHandle params{};
+		uint32_t paramsSrv{ rhi::InvalidBindlessIndex };
+		uint32_t displaySrv{ rhi::InvalidBindlessIndex };
+		rhi::PipelineHandle update{};
+		rhi::PipelineHandle init{};
+		rhi::PipelineHandle evaluate{};
+		// グラフをまたいだ状態追跡(import 時の current = 前グラフの final)。
+		rhi::PipelineAccess particlesAccess{ rhi::PipelineAccess::Undefined };
+		rhi::PipelineAccess displayAccess{ rhi::PipelineAccess::Undefined };
+		rhi::PipelineAccess listsAccess{ rhi::PipelineAccess::Undefined };
+		rhi::PipelineAccess argsAccess{ rhi::PipelineAccess::Undefined };
+	};
+
+	struct EffectEntry final
+	{
+		std::vector<EffectPartGpu> parts{};
+		rhi::BufferHandle inputs{};
+		uint32_t inputsSrv{ rhi::InvalidBindlessIndex };
+		uint32_t inputBlockBytes{ 16 };
+		EffectInstanceState state{};
+		Matrix44f prevLocalToWorld{ Matrix44f::Identity };
+		Vector3f boundsMin{};
+		Vector3f boundsMax{};
+		float time{ 0.0f };
+		uint32_t step{ 0 };      // シミュレーションした回数(alive 列の parity = step & 1)
+		bool needsReset{ true }; // 次のシミュレーションでリストを初期化する
+		bool hasPrev{ false };
+		bool simulated{ false }; // 1 回以上シミュレーション済み(引数バッファが有効)
+		uint64_t serial{ 0 };    // 統計の識別(Acquire 順)
+
+		// 統計の読み戻し(リング = MaxFramesInFlight スロット。スロット内: Part ごとに [list ヘッダ 256B + 位置 capacity×12B] + Channel ヘッダ)
+		struct StatsSlot final
+		{
+			bool armed{ false };
+			uint64_t frameIndex{ 0 };
+			uint32_t step{ 0 };
+			float time{ 0.0f };
+		};
+		rhi::BufferHandle statsReadback{};
+		uint32_t statsSlotBytes{ 0 };
+		std::vector<uint32_t> statsPartOffsets{};
+		uint32_t statsChannelOffset{ 0 };
+		StatsSlot statsSlots[rhi::MaxFramesInFlight]{};
+		EffectStats latestStats{};
+		bool hasLatestStats{ false };
+		// Channel(全 Channel × 二重バッファ。Effect の全 Part が共有する。EffectSystem.md §4)
+		rhi::BufferHandle channels{};
+		rhi::PipelineAccess channelsAccess{ rhi::PipelineAccess::Undefined };
+		uint32_t channelCount{ 0 };
+		uint32_t channelCapacity{ 0 };
+		uint32_t maxGeneration{ 4 };
+	};
+
+	EffectFeature::EffectFeature(rhi::Device& device, GpuUploadManager& uploads, ShaderLibrary& shaders, PsoCache& psoCache)
+		: _device{ device }
+		, _uploads{ uploads }
+		, _psoCache{ psoCache }
+	{
+		auto makeCompute = [&](const char* entry, const char8_t* name)
+		{
+			rhi::ComputePipelineDesc desc{};
+			desc.computeShader = shaders.GetBytecode("Passes.EffectSimulation", entry);
+			desc.debugName = name;
+			return psoCache.GetOrCreate(desc);
+		};
+		_resetPipeline = makeCompute("CsEffectReset", u8"EffectResetPipeline");
+		_spawnPipeline = makeCompute("CsEffectSpawn", u8"EffectSpawnPipeline");
+		_finalizePipeline = makeCompute("CsEffectFinalize", u8"EffectFinalizePipeline");
+		_channelBeginPipeline = makeCompute("CsEffectChannelBegin", u8"EffectChannelBeginPipeline");
+
+		// 半透明パス(SceneColorHdr + read-only reverse-Z 深度)と同じ構成。premultiplied(TranslucencyPass.md §8)。
+		rhi::GraphicsPipelineDesc desc{};
+		desc.vertexShader = shaders.GetBytecode("Passes.EffectSprite", "VsEffectSprite");
+		desc.pixelShader = shaders.GetBytecode("Passes.EffectSprite", "PsEffectSprite");
+		desc.topology = rhi::PrimitiveTopology::TriangleList;
+		desc.raster.cullMode = rhi::CullMode::None;
+		desc.depthStencil.depthTestEnable = true;
+		desc.depthStencil.depthWriteEnable = false;
+		desc.depthStencil.depthCompareOp = rhi::CompareOp::GreaterEqual;
+		desc.numColorTargets = 1;
+		desc.colorFormats[0] = kSceneColorHdrFormat;
+		desc.depthFormat = kGBufferDepthFormat;
+		desc.blend[0].blendEnable = true;
+		desc.blend[0].srcColor = rhi::BlendFactor::One;
+		desc.blend[0].dstColor = rhi::BlendFactor::InvSrcAlpha;
+		desc.blend[0].colorOp = rhi::BlendOp::Add;
+		desc.blend[0].srcAlpha = rhi::BlendFactor::Zero;
+		desc.blend[0].dstAlpha = rhi::BlendFactor::One;
+		desc.blend[0].alphaOp = rhi::BlendOp::Add;
+		desc.debugName = u8"EffectSpritePipeline";
+		_spritePipeline = psoCache.GetOrCreate(desc);
+	}
+
+	EffectFeature::~EffectFeature()
+	{
+		for (std::unique_ptr<EffectEntry>& entry : _entries)
+		{
+			if (entry)
+			{
+				DestroyGpu(*entry);
+			}
+		}
+	}
+
+	void EffectFeature::CreateGpu(EffectEntry& entry, const EffectDesc& desc)
+	{
+		entry.inputBlockBytes = (std::max<uint32_t>)(desc.inputBlockBytes, 16);
+		entry.boundsMin = desc.boundsMin;
+		entry.boundsMax = desc.boundsMax;
+		entry.inputs = CreateRawBuffer(_device, entry.inputBlockBytes,
+			rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, u8"EffectInputs");
+		entry.inputsSrv = _device.GetSrvIndex(entry.inputs);
+		std::vector<std::byte> inputs(entry.inputBlockBytes, std::byte{ 0 });
+		std::memcpy(inputs.data(), desc.inputDefaults.data(), (std::min<size_t>)(desc.inputDefaults.size(), inputs.size()));
+		_uploads.UploadBuffer(entry.inputs, 0, Span<const std::byte>{ inputs.data(), inputs.size() });
+
+		constexpr rhi::BufferUsage kRw{ rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource };
+		entry.channelCount = desc.channelCount;
+		entry.channelCapacity = desc.channelCapacity;
+		entry.maxGeneration = desc.maxGeneration;
+		entry.channelsAccess = rhi::PipelineAccess::Undefined;
+		if (desc.channelCount > 0 && desc.channelCapacity > 0)
+		{
+			// Channel c の領域 parity = (c × 2 + parity) × (16B ヘッダ + 容量 × 64B)(EffectModule.slang zfxChannelRegion)。
+			const uint64_t regionBytes{ 16ull + static_cast<uint64_t>(desc.channelCapacity) * 64ull };
+			entry.channels = CreateRawBuffer(_device, regionBytes * 2ull * desc.channelCount, kRw | rhi::BufferUsage::CopySrc,
+				u8"EffectChannels");
+		}
+		entry.parts.clear();
+		entry.parts.reserve(desc.parts.size());
+		for (const EffectPartDesc& partDesc : desc.parts)
+		{
+			EffectPartGpu part{};
+			part.layout = partDesc;
+			part.layout.params = {};
+			part.layout.updateKernel = {};
+			part.layout.initKernel = {};
+			part.layout.evaluateKernel = {};
+
+			part.particles = CreateRawBuffer(_device, partDesc.particleBufferBytes, kRw, u8"EffectParticles");
+			part.display = CreateRawBuffer(_device, partDesc.displayBufferBytes, kRw | rhi::BufferUsage::CopySrc, u8"EffectDisplay");
+			part.displaySrv = _device.GetSrvIndex(part.display);
+			part.lists = CreateRawBuffer(_device, partDesc.listBufferBytes, kRw | rhi::BufferUsage::CopySrc, u8"EffectLists");
+			part.args = CreateRawBuffer(_device, kArgsWords * 4, kRw | rhi::BufferUsage::Indirect, u8"EffectArgs");
+			part.params = CreateRawBuffer(_device, partDesc.params.size(),
+				rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, u8"EffectParams");
+			part.paramsSrv = _device.GetSrvIndex(part.params);
+			_uploads.UploadBuffer(part.params, 0, partDesc.params);
+
+			auto makeCompute = [&](Span<const std::byte> bytes, const char8_t* name)
+			{
+				rhi::ComputePipelineDesc pipelineDesc{};
+				pipelineDesc.computeShader = bytes;
+				pipelineDesc.debugName = name;
+				return _psoCache.GetOrCreate(pipelineDesc); // 内容ハッシュで共有(同じカーネルの Effect は 1 PSO)
+			};
+			part.update = makeCompute(partDesc.updateKernel, u8"EffectUpdatePipeline");
+			part.init = makeCompute(partDesc.initKernel, u8"EffectInitPipeline");
+			part.evaluate = makeCompute(partDesc.evaluateKernel, u8"EffectEvaluatePipeline");
+			entry.parts.push_back(part);
+		}
+		// 統計スロットの配置(読み戻しバッファは統計が有効になったときに作る)。
+		entry.statsPartOffsets.clear();
+		uint32_t statsBytes{ 0 };
+		for (const EffectPartGpu& part : entry.parts)
+		{
+			entry.statsPartOffsets.push_back(statsBytes);
+			statsBytes += kStatsListHeaderBytes + Align16(part.layout.capacity * 12u);
+		}
+		entry.statsChannelOffset = statsBytes;
+		statsBytes += entry.channelCount * kStatsChannelHeaderBytes;
+		entry.statsSlotBytes = Align16((std::max)(statsBytes, 16u));
+		for (EffectEntry::StatsSlot& slot : entry.statsSlots)
+		{
+			slot = {};
+		}
+		entry.hasLatestStats = false;
+
+		entry.needsReset = true;
+		entry.simulated = false;
+		entry.time = 0.0f;
+		entry.step = 0;
+		entry.hasPrev = false;
+	}
+
+	void EffectFeature::DestroyGpu(EffectEntry& entry)
+	{
+		auto destroy = [&](rhi::BufferHandle& buffer)
+		{
+			if (buffer.IsValid())
+			{
+				_uploads.CancelPendingBuffer(buffer);
+				_device.DestroyBuffer(buffer); // デバイスが GPU 完了まで遅延破棄する
+				buffer = {};
+			}
+		};
+		for (EffectPartGpu& part : entry.parts)
+		{
+			destroy(part.particles);
+			destroy(part.display);
+			destroy(part.lists);
+			destroy(part.args);
+			destroy(part.params);
+		}
+		entry.parts.clear();
+		destroy(entry.inputs);
+		destroy(entry.channels);
+		if (entry.statsReadback.IsValid())
+		{
+			_device.DestroyBuffer(entry.statsReadback);
+			entry.statsReadback = {};
+		}
+	}
+
+	EffectHandle EffectFeature::Acquire(const EffectDesc& desc, const EffectInstanceState& state)
+	{
+		auto entry{ std::make_unique<EffectEntry>() };
+		entry->state = state;
+		CreateGpu(*entry, desc);
+		static uint64_t s_serial{ 0 };
+		entry->serial = ++s_serial;
+		return _entries.emplace(std::move(entry));
+	}
+
+	void EffectFeature::Rebuild(const EffectHandle handle, const EffectDesc& desc)
+	{
+		std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) };
+		if (entry == nullptr || !*entry)
+		{
+			return;
+		}
+		DestroyGpu(**entry);
+		CreateGpu(**entry, desc);
+	}
+
+	void EffectFeature::UpdateState(const EffectHandle handle, const EffectInstanceState& state)
+	{
+		if (std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) }; entry != nullptr && *entry)
+		{
+			(*entry)->state = state;
+		}
+	}
+
+	void EffectFeature::SetInput(const EffectHandle handle, const uint32_t offset, const float (&value)[4])
+	{
+		std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) };
+		if (entry == nullptr || !*entry || offset + 16u > (*entry)->inputBlockBytes)
+		{
+			return;
+		}
+		_uploads.UploadBuffer((*entry)->inputs, offset, Span<const std::byte>{ reinterpret_cast<const std::byte*>(value), 16 });
+	}
+
+	void EffectFeature::Release(const EffectHandle handle)
+	{
+		std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) };
+		if (entry == nullptr)
+		{
+			return;
+		}
+		if (*entry)
+		{
+			DestroyGpu(**entry);
+		}
+		_entries.erase(handle);
+	}
+
+	uint32_t EffectFeature::InstanceCount() const noexcept
+	{
+		return static_cast<uint32_t>(_entries.size());
+	}
+
+	void EffectFeature::AddSimulationPasses(RenderGraph& graph, const RenderView& view, const RGTextureHandle sceneDepth,
+		const uint64_t frameIndex)
+	{
+		if (_simulatedFrame == frameIndex + 1 || _entries.size() == 0)
+		{
+			return;
+		}
+		_simulatedFrame = frameIndex + 1;
+
+		// 経過時間(view の時刻の差。巻き戻り・大きな飛びは 0..0.1 秒に丸める)。
+		const double now{ view.TimeSecondsPrecise() };
+		double dt{ _lastTimeSeconds < 0.0 ? 1.0 / 60.0 : now - _lastTimeSeconds };
+		dt = std::clamp(dt, 0.0, 0.1);
+		if (const float fixedDt{ GCVarEffectFixedDeltaTime.Get() }; fixedDt > 0.0f)
+		{
+			dt = fixedDt;
+		}
+		_lastTimeSeconds = now;
+		++_frameCounter;
+
+		const Matrix44f viewProj{ view.ViewProj() };
+		const Matrix44f invViewProj{ viewProj.InverseFast() };
+		const uint32_t depthWidth{ view.Width() };
+		const uint32_t depthHeight{ view.Height() };
+
+		for (std::unique_ptr<EffectEntry>& entryPtr : _entries)
+		{
+			if (!entryPtr)
+			{
+				continue;
+			}
+			EffectEntry& entry{ *entryPtr };
+			PollStats(entry, frameIndex);
+			const bool recordStats{ _statsEnabled };
+			if (recordStats && !entry.statsReadback.IsValid())
+			{
+				rhi::BufferDesc desc{};
+				desc.sizeInBytes = static_cast<uint64_t>(entry.statsSlotBytes) * rhi::MaxFramesInFlight;
+				desc.usage = rhi::BufferUsage::CopyDst;
+				desc.memory = rhi::MemoryAccess::Readback;
+				desc.debugName = u8"EffectStatsReadback";
+				entry.statsReadback = _device.CreateBuffer(desc);
+			}
+			const uint32_t statsSlot{ static_cast<uint32_t>(frameIndex % rhi::MaxFramesInFlight) };
+			const uint64_t statsSlotBase{ static_cast<uint64_t>(statsSlot) * entry.statsSlotBytes };
+			uint32_t partIndex{ 0 };
+			entry.time += static_cast<float>(dt);
+			const Matrix44f prev{ entry.hasPrev ? entry.prevLocalToWorld : entry.state.localToWorld };
+			const uint32_t channelWriteParity{ entry.step & 1u };
+
+			// Channel: このフレームに書く側を空にする(Part のパスより前に 1 回)。読む側 = 前フレームに書かれた分。
+			RGBufferHandle channels{};
+			if (entry.channels.IsValid())
+			{
+				channels = graph.ImportBuffer(u8"EffectChannels", entry.channels, _device.GetBufferDesc(entry.channels),
+					entry.channelsAccess, kSimulationAccess);
+				entry.channelsAccess = kSimulationAccess;
+
+				EffectConstants channelBase{};
+				channelBase.channelCount = entry.channelCount;
+				channelBase.channelCapacity = entry.channelCapacity;
+				channelBase.channelWriteParity = channelWriteParity;
+				channelBase.channelClearAll = entry.needsReset ? 1u : 0u;
+				struct ChannelBeginData
+				{
+					RGBufferWriteAccess channels{};
+				};
+				graph.AddComputePass<ChannelBeginData>(u8"EffectChannelBegin",
+					[&](ComputePassBuilder& builder, ChannelBeginData& d)
+					{
+						d.channels = builder.ReadWrite(channels, kSimulationAccess);
+						builder.SideEffect();
+					},
+					[device = &_device, pipeline = _channelBeginPipeline, channelBase](
+						const RenderGraphRegistry& r, const ChannelBeginData& d, rhi::CommandContext& ctx)
+					{
+						EffectConstants c{ channelBase };
+						c.channelBuffer = r.GetUavIndex(d.channels);
+						ctx.SetPipeline(pipeline);
+						UploadPassConstants(*device, ctx, c);
+						ctx.Dispatch(GroupCount(c.channelCount), 1, 1);
+					});
+			}
+
+			for (EffectPartGpu& part : entry.parts)
+			{
+				const RGBufferHandle particles{ graph.ImportBuffer(u8"EffectParticles", part.particles,
+					_device.GetBufferDesc(part.particles), part.particlesAccess, kSimulationAccess) };
+				const RGBufferHandle display{ graph.ImportBuffer(u8"EffectDisplay", part.display,
+					_device.GetBufferDesc(part.display), part.displayAccess, kDisplayDrawAccess) };
+				const RGBufferHandle lists{ graph.ImportBuffer(u8"EffectLists", part.lists,
+					_device.GetBufferDesc(part.lists), part.listsAccess, kSimulationAccess) };
+				const RGBufferHandle args{ graph.ImportBuffer(u8"EffectArgs", part.args,
+					_device.GetBufferDesc(part.args), part.argsAccess, kArgsDrawAccess) };
+				part.particlesAccess = kSimulationAccess;
+				part.displayAccess = kDisplayDrawAccess;
+				part.listsAccess = kSimulationAccess;
+				part.argsAccess = kArgsDrawAccess;
+
+				EffectConstants base{};
+				base.localToWorld = entry.state.localToWorld;
+				base.prevLocalToWorld = prev;
+				base.viewProj = viewProj;
+				base.invViewProj = invViewProj;
+				base.paramBuffer = part.paramsSrv;
+				base.inputBuffer = entry.inputsSrv;
+				base.depthTexture = kNoTexture;
+				base.capacity = part.layout.capacity;
+				base.time = entry.time;
+				base.deltaTime = static_cast<float>(dt);
+				base.frameIndex = _frameCounter;
+				base.parity = entry.step & 1u;
+				base.seed = entry.state.seed;
+				base.depthWidth = depthWidth;
+				base.depthHeight = depthHeight;
+				base.spawnEnabled = entry.state.playing ? 1u : 0u;
+				base.channelBuffer = kNoTexture; // execute 時に UAV index を詰める(Channel が無ければ無効のまま)
+				base.channelCount = entry.channelCount;
+				base.channelCapacity = entry.channelCapacity;
+				base.channelWriteParity = channelWriteParity;
+				base.maxGeneration = entry.maxGeneration;
+
+				struct SimData
+				{
+					RGBufferWriteAccess particles{};
+					RGBufferWriteAccess display{};
+					RGBufferWriteAccess lists{};
+					RGBufferWriteAccess argsUav{};
+					RGBufferReadAccess argsIndirect{};
+					RGTextureSRV depth{};
+					RGBufferWriteAccess channels{};
+				};
+				rhi::Device* device{ &_device };
+				// bindless index は execute 時にしか確定しないので、ここで詰める。
+				auto fill = [base](const RenderGraphRegistry& registry, const SimData& d, bool withDepth)
+				{
+					EffectConstants c{ base };
+					if (d.particles.IsValid()) { c.particleBuffer = registry.GetUavIndex(d.particles); }
+					if (d.display.IsValid()) { c.displayBuffer = registry.GetUavIndex(d.display); }
+					if (d.lists.IsValid()) { c.listBuffer = registry.GetUavIndex(d.lists); }
+					if (d.argsUav.IsValid()) { c.argsBuffer = registry.GetUavIndex(d.argsUav); }
+					if (withDepth && d.depth.IsValid()) { c.depthTexture = registry.GetSrvIndex(d.depth); }
+					if (d.channels.IsValid()) { c.channelBuffer = registry.GetUavIndex(d.channels); }
+					return c;
+				};
+
+				// 1. Reset(初回・作り直し直後だけ)
+				if (entry.needsReset)
+				{
+					const uint32_t groups{ GroupCount((std::max<uint32_t>)(part.layout.capacity, kArgsWords * 4)) };
+					graph.AddComputePass<SimData>(u8"EffectReset",
+						[&](ComputePassBuilder& builder, SimData& d)
+						{
+							d.lists = builder.ReadWrite(lists, kSimulationAccess);
+							d.argsUav = builder.ReadWrite(args, kSimulationAccess);
+							builder.SideEffect();
+						},
+						[device, pipeline = _resetPipeline, fill, groups](const RenderGraphRegistry& r, const SimData& d, rhi::CommandContext& ctx)
+						{
+							ctx.SetPipeline(pipeline);
+							UploadPassConstants(*device, ctx, fill(r, d, false));
+							ctx.Dispatch(groups, 1, 1);
+						});
+				}
+
+				// 2. Spawn(1 スレッド): 個数と Update / Init の引数
+				graph.AddComputePass<SimData>(u8"EffectSpawn",
+					[&](ComputePassBuilder& builder, SimData& d)
+					{
+						d.lists = builder.ReadWrite(lists, kSimulationAccess);
+						d.argsUav = builder.ReadWrite(args, kSimulationAccess);
+						if (channels.IsValid())
+						{
+							d.channels = builder.ReadWrite(channels, kSimulationAccess); // FromChannel の件数を読む
+						}
+						builder.SideEffect();
+					},
+					[device, pipeline = _spawnPipeline, fill](const RenderGraphRegistry& r, const SimData& d, rhi::CommandContext& ctx)
+					{
+						ctx.SetPipeline(pipeline);
+						UploadPassConstants(*device, ctx, fill(r, d, false));
+						ctx.Dispatch(1, 1, 1);
+					});
+
+				// 3. Update / 4. Init(indirect)
+				auto addIndirect = [&](const char8_t* name, rhi::PipelineHandle pipeline, uint64_t argsOffset, bool withDepth,
+					bool writesDisplay, bool usesChannels)
+				{
+					graph.AddComputePass<SimData>(name,
+						[&](ComputePassBuilder& builder, SimData& d)
+						{
+							d.argsIndirect = builder.Read(args, rhi::PipelineAccess::IndirectArgs);
+							d.particles = builder.ReadWrite(particles, kSimulationAccess);
+							d.lists = builder.ReadWrite(lists, kSimulationAccess);
+							if (writesDisplay)
+							{
+								d.display = builder.ReadWrite(display, kSimulationAccess);
+							}
+							if (usesChannels && channels.IsValid())
+							{
+								d.channels = builder.ReadWrite(channels, kSimulationAccess); // emit / イベントの読み取り
+							}
+							if (withDepth && sceneDepth.IsValid())
+							{
+								d.depth = builder.Read(graph.CreateSRV(sceneDepth), rhi::PipelineAccess::SrvCompute);
+							}
+							builder.SideEffect();
+						},
+						[device, pipeline, fill, argsOffset, withDepth](const RenderGraphRegistry& r, const SimData& d, rhi::CommandContext& ctx)
+						{
+							ctx.SetPipeline(pipeline);
+							UploadPassConstants(*device, ctx, fill(r, d, withDepth));
+							ctx.DispatchIndirect(r.GetBuffer(d.argsIndirect), argsOffset);
+						});
+				};
+				addIndirect(u8"EffectUpdate", part.update, kArgsUpdateOffset, true, false, true);
+				addIndirect(u8"EffectInit", part.init, kArgsInitOffset, false, false, true);
+
+				// 5. Finalize(1 スレッド): Evaluate / Draw の引数
+				graph.AddComputePass<SimData>(u8"EffectFinalize",
+					[&](ComputePassBuilder& builder, SimData& d)
+					{
+						d.lists = builder.ReadWrite(lists, kSimulationAccess);
+						d.argsUav = builder.ReadWrite(args, kSimulationAccess);
+						builder.SideEffect();
+					},
+					[device, pipeline = _finalizePipeline, fill](const RenderGraphRegistry& r, const SimData& d, rhi::CommandContext& ctx)
+					{
+						ctx.SetPipeline(pipeline);
+						UploadPassConstants(*device, ctx, fill(r, d, false));
+						ctx.Dispatch(1, 1, 1);
+					});
+
+				// 6. Evaluate(indirect): 表示値を詰めた順に書く
+				addIndirect(u8"EffectEvaluate", part.evaluate, kArgsEvaluateOffset, false, true, false); // Evaluate は emit できない
+
+				// 統計: list ヘッダと表示位置を読み戻しバッファへ(描画用の遷移より前 = 最終状態を崩さない)。
+				if (recordStats && entry.statsReadback.IsValid())
+				{
+					struct StatsCopyData
+					{
+						RGBufferReadAccess lists{};
+						RGBufferReadAccess display{};
+					};
+					const uint64_t dst{ statsSlotBase + entry.statsPartOffsets[partIndex] };
+					const uint32_t positionOffset{ part.layout.displayPosition };
+					const uint32_t positionBytes{ part.layout.capacity * 12u };
+					graph.AddComputePass<StatsCopyData>(u8"EffectStatsCopy",
+						[&](ComputePassBuilder& builder, StatsCopyData& d)
+						{
+							d.lists = builder.Read(lists, rhi::PipelineAccess::CopySrc);
+							d.display = builder.Read(display, rhi::PipelineAccess::CopySrc);
+							builder.SideEffect(); // 出力(読み戻しバッファ)はグラフ外
+						},
+						[readback = entry.statsReadback, dst, positionOffset, positionBytes](
+							const RenderGraphRegistry& r, const StatsCopyData& d, rhi::CommandContext& ctx)
+						{
+							ctx.CopyBuffer(readback, dst, r.GetBuffer(d.lists), 0, kStatsListHeaderBytes);
+							if (positionOffset != 0xFFFFFFFFu)
+							{
+								ctx.CopyBuffer(readback, dst + kStatsListHeaderBytes, r.GetBuffer(d.display), positionOffset, positionBytes);
+							}
+						});
+				}
+				++partIndex;
+
+				// 7. 描画で読む状態へ揃えるだけのパス(半透明パスはこれらを宣言しない = ここで遷移を済ませる)。
+				struct DrawPrepData
+				{
+					RGBufferReadAccess args{};
+					RGBufferReadAccess display{};
+				};
+				graph.AddComputePass<DrawPrepData>(u8"EffectDrawPrep",
+					[&](ComputePassBuilder& builder, DrawPrepData& d)
+					{
+						d.args = builder.Read(args, kArgsDrawAccess);
+						d.display = builder.Read(display, kDisplayDrawAccess);
+						builder.SideEffect();
+					},
+					[](const RenderGraphRegistry&, const DrawPrepData&, rhi::CommandContext&) {});
+			}
+
+			if (recordStats && entry.statsReadback.IsValid())
+			{
+				// Channel: このフレームに書かれた側のヘッダ(count / overflow / 世代打ち切り)。
+				if (channels.IsValid())
+				{
+					struct ChannelStatsData
+					{
+						RGBufferReadAccess channels{};
+					};
+					const uint64_t dst{ statsSlotBase + entry.statsChannelOffset };
+					const uint64_t regionBytes{ 16ull + static_cast<uint64_t>(entry.channelCapacity) * 64ull };
+					graph.AddComputePass<ChannelStatsData>(u8"EffectChannelStatsCopy",
+						[&](ComputePassBuilder& builder, ChannelStatsData& d)
+						{
+							d.channels = builder.Read(channels, rhi::PipelineAccess::CopySrc);
+							builder.SideEffect();
+						},
+						[readback = entry.statsReadback, dst, regionBytes, count = entry.channelCount, parity = channelWriteParity](
+							const RenderGraphRegistry& r, const ChannelStatsData& d, rhi::CommandContext& ctx)
+						{
+							for (uint32_t c = 0; c < count; ++c)
+							{
+								ctx.CopyBuffer(readback, dst + c * kStatsChannelHeaderBytes, r.GetBuffer(d.channels),
+									(c * 2ull + parity) * regionBytes, kStatsChannelHeaderBytes);
+							}
+						});
+				}
+				EffectEntry::StatsSlot& slot{ entry.statsSlots[statsSlot] };
+				slot.armed = true;
+				slot.frameIndex = frameIndex;
+				slot.step = entry.step;
+				slot.time = entry.time;
+			}
+
+			entry.prevLocalToWorld = entry.state.localToWorld;
+			entry.hasPrev = true;
+			entry.needsReset = false;
+			entry.simulated = true;
+			++entry.step;
+		}
+	}
+
+	void EffectFeature::PollStats(EffectEntry& entry, const uint64_t frameIndex)
+	{
+		const void* mapped{ entry.statsReadback.IsValid() ? _device.GetMappedAddress(entry.statsReadback) : nullptr };
+		if (mapped == nullptr)
+		{
+			return;
+		}
+		// 提出から MaxFramesInFlight 経過 = GPU 完了済み(SkinningFeature / Picking と同じ根拠)。最も新しい完了スロットを採る。
+		const EffectEntry::StatsSlot* newest{ nullptr };
+		uint32_t newestIndex{ 0 };
+		for (uint32_t i = 0; i < rhi::MaxFramesInFlight; ++i)
+		{
+			EffectEntry::StatsSlot& slot{ entry.statsSlots[i] };
+			if (!slot.armed || frameIndex < slot.frameIndex + rhi::MaxFramesInFlight)
+			{
+				continue;
+			}
+			slot.armed = false;
+			if (newest == nullptr || slot.frameIndex > newest->frameIndex)
+			{
+				newest = &slot;
+				newestIndex = i;
+			}
+		}
+		if (newest == nullptr)
+		{
+			return;
+		}
+		const uint8_t* base{ static_cast<const uint8_t*>(mapped) + static_cast<size_t>(newestIndex) * entry.statsSlotBytes };
+		auto word = [](const uint8_t* p, uint32_t index) { uint32_t v{ 0 }; std::memcpy(&v, p + index * 4u, 4); return v; };
+
+		EffectStats stats{};
+		stats.instance = entry.serial;
+		stats.step = newest->step;
+		stats.time = newest->time;
+		const uint32_t parity{ newest->step & 1u };
+		for (size_t p = 0; p < entry.parts.size(); ++p)
+		{
+			const EffectPartGpu& part{ entry.parts[p] };
+			const uint8_t* header{ base + entry.statsPartOffsets[p] };
+			EffectPartStats ps{};
+			ps.capacity = part.layout.capacity;
+			ps.alive = (std::min)(word(header, 1u - parity), part.layout.capacity); // シミュレーション後の alive = 次の列
+			ps.dead = word(header, 2);
+			ps.spawned = word(header, 3);
+			if (part.layout.displayPosition != 0xFFFFFFFFu)
+			{
+				const uint8_t* positions{ header + kStatsListHeaderBytes };
+				for (uint32_t i = 0; i < ps.alive; ++i)
+				{
+					float v[3];
+					std::memcpy(v, positions + i * 12u, sizeof(v));
+					if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2]))
+					{
+						++ps.nanCount;
+						continue;
+					}
+					if (!ps.hasBounds)
+					{
+						ps.boundsMin = Vector3f{ v[0], v[1], v[2] };
+						ps.boundsMax = ps.boundsMin;
+						ps.hasBounds = true;
+					}
+					else
+					{
+						ps.boundsMin = Vector3f{ (std::min)(ps.boundsMin.GetX(), v[0]), (std::min)(ps.boundsMin.GetY(), v[1]),
+							(std::min)(ps.boundsMin.GetZ(), v[2]) };
+						ps.boundsMax = Vector3f{ (std::max)(ps.boundsMax.GetX(), v[0]), (std::max)(ps.boundsMax.GetY(), v[1]),
+							(std::max)(ps.boundsMax.GetZ(), v[2]) };
+					}
+				}
+			}
+			stats.parts.push_back(ps);
+		}
+		for (uint32_t c = 0; c < entry.channelCount; ++c)
+		{
+			const uint8_t* header{ base + entry.statsChannelOffset + c * kStatsChannelHeaderBytes };
+			stats.channels.push_back(EffectChannelStats{ word(header, 0), word(header, 1), word(header, 2) });
+		}
+		entry.latestStats = std::move(stats);
+		entry.hasLatestStats = true;
+	}
+
+	void EffectFeature::CollectStats(std::vector<EffectStats>& out) const
+	{
+		for (const std::unique_ptr<EffectEntry>& entry : _entries)
+		{
+			if (entry && entry->hasLatestStats)
+			{
+				out.push_back(entry->latestStats);
+			}
+		}
+	}
+
+	void EffectFeature::SetViewExposure(const uint64_t viewId, const uint32_t exposureStateSrv, const float manualExposure)
+	{
+		for (ViewExposure& entry : _viewExposures)
+		{
+			if (entry.viewId == viewId)
+			{
+				entry.stateSrv = exposureStateSrv;
+				entry.manual = manualExposure;
+				return;
+			}
+		}
+		_viewExposures.push_back(ViewExposure{ viewId, exposureStateSrv, manualExposure });
+	}
+
+	void EffectFeature::CollectDrawPackets(RenderView& view)
+	{
+		if (!view.NeedsDrawList(DrawListTags::Translucent))
+		{
+			return;
+		}
+		ViewExposure exposure{};
+		for (const ViewExposure& entry : _viewExposures)
+		{
+			if (entry.viewId == view.ViewId())
+			{
+				exposure = entry;
+			}
+		}
+		uint32_t stableId{ 0 };
+		for (std::unique_ptr<EffectEntry>& entryPtr : _entries)
+		{
+			if (!entryPtr || !entryPtr->simulated)
+			{
+				continue;
+			}
+			const EffectEntry& entry{ *entryPtr };
+			const Vector3f centerLocal{ (entry.boundsMin + entry.boundsMax) * 0.5f };
+			const Vector4f centerWorld{ entry.state.localToWorld
+				* Vector4f{ centerLocal.GetX(), centerLocal.GetY(), centerLocal.GetZ(), 1.0f } };
+			const Vector4f centerView{ view.WorldToView() * centerWorld };
+			const float viewDepth{ -centerView.GetZ() }; // RH: 前方 = -Z
+
+			for (const EffectPartGpu& part : entry.parts)
+			{
+				const uint32_t id{ 0x80000000u | (stableId++ & 0x7FFFFFFFu) }; // メッシュの ID 帯と重ねない
+				SpritePushConstants push{};
+				push.gDisplayBuffer = part.displaySrv;
+				push.gPositionOffset = part.layout.displayPosition;
+				push.gColorOffset = part.layout.displayColor;
+				push.gSizeOffset = part.layout.displaySize;
+				push.gRotationOffset = part.layout.displayRotation;
+				push.gVelocityOffset = part.layout.displayVelocity;
+				push.gFacing = part.layout.facing;
+				push.gVelocityStretch = kVelocityStretch;
+				push.gExposureState = exposure.stateSrv;
+				push.gManualExposure = exposure.manual;
+				push.gSoftFadeDistance = GCVarEffectSoftFade.Get() != 0 ? part.layout.softFadeDistance : 0.0f;
+				DrawPacket packet{ DrawPacket::CreateDrawIndirect(StringId{ u8"EffectSprite" }, _spritePipeline,
+					part.args, kArgsDrawOffset, 1, MakeTranslucentSortKey(viewDepth, id)) };
+				packet.state.viewConstants = view.ViewConstants();
+				packet.SetPushConstants(push);
+				view.AddDrawPacket(DrawListTags::Translucent, std::move(packet));
+			}
+		}
+	}
+}

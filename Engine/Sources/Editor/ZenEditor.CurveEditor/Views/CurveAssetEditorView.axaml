@@ -29,8 +29,11 @@
       </ui:AssetEditorShelf.ShelfContent>
     </ui:AssetEditorShelf>
 
-    <!-- 選択キーの時刻/値/傾き。 -->
-    <cv:CurveKeyInspector Grid.Row="1" State="{Binding Document.Curves}" Margin="8,4" />
+    <!-- 選択キーの時刻/値/傾き + 編集操作(変形ボックス・スナップ・整列・接線・Retime)。 -->
+    <WrapPanel Grid.Row="1" Margin="8,4" Orientation="Horizontal">
+      <cv:CurveKeyInspector x:Name="KeyInspector" State="{Binding Document.Curves}" Margin="0,0,16,2" />
+      <cv:CurveEditorToolbar x:Name="CurveToolbar" State="{Binding Document.Curves}" Margin="0,0,0,2" />
+    </WrapPanel>
 
     <!-- 見出し列(チャンネルの表示 + 外挿) | ルーラ + (色プレビュー) + カーブビュー。共有 TimeViewport なので右列は同幅。 -->
     <Grid Grid.Row="2" ColumnDefinitions="260,1,*" RowDefinitions="24,Auto,*">

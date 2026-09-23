@@ -40,7 +40,7 @@ namespace ZenEditor.App.Views
         /// </param>
         public static void Open(IReadOnlyList<Type> pageTypes, IConfigService config,
             IUndoRedo? undo, IClipboardService? clipboard, ZenEditor.DetailPanel.IPropertyEditorRegistry editors,
-            Action? restartRuntime = null, Action? restartEditor = null)
+            Action? restartRuntime = null, Action? restartEditor = null, ZenEditor.Reflection.TypeRegistry? typeReferences = null)
         {
             // メニュー項目クリック直後はメニューが閉じて元の窓が再アクティブ化されるため、
             // 次サイクルで開かないと背面に回ってしまう。
@@ -51,7 +51,8 @@ namespace ZenEditor.App.Views
                     return;
                 }
                 var view = new SettingsView();
-                var vm = new SettingsWindowViewModel(pageTypes, config, undo, clipboard, editors, restartRuntime, restartEditor);
+                var vm = new SettingsWindowViewModel(
+                    pageTypes, config, undo, clipboard, editors, restartRuntime, restartEditor, typeReferences);
                 view.Attach(vm);
                 EditorTabWindow.Open(view, vm, TabDedupeKey);
             }, DispatcherPriority.Background);

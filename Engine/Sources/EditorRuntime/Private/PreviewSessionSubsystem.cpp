@@ -13,6 +13,8 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResEffect.h>
+#include "EffectPreviewController.h" // EffectPreviewStatsInfo
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
@@ -135,6 +137,78 @@ namespace zen
 				if (g_activePreviewSubsystem != nullptr)
 				{
 					g_activePreviewSubsystem->RequestOpenPrefabFile(args[0]);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEffectFile{
+			u8"preview.effectfile",
+			u8"cooked Effect(.znasset)を直接プレビュー表示する(スタンドアロンデバッグ用。パスは空白なしの絶対パス)。"
+			u8" preview.effectfile <absolute-path>",
+			[](Span<const StringView> args)
+			{
+				if (args.size() < 1)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.effectfile] 引数不足。 preview.effectfile <absolute-path>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestOpenEffectFile(args[0]);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEffectState{
+			u8"preview.effectstate",
+			u8"Effect プレビューの状態(session 0)。 preview.effectstate <restartSeq> <loop 0|1> <floor 0|1> [move 0|1]",
+			[](Span<const StringView> args)
+			{
+				int32_t seq{ 0 };
+				int32_t loop{ 1 };
+				int32_t floor{ 1 };
+				int32_t move{ 0 };
+				if (args.size() < 3 || !ParseI32(args[0], seq) || !ParseI32(args[1], loop) || !ParseI32(args[2], floor))
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.effectstate] 引数不足。 preview.effectstate <restartSeq> <loop> <floor> [move]");
+					return;
+				}
+				if (args.size() >= 4)
+				{
+					(void)ParseI32(args[3], move);
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestEffectState(0, static_cast<uint32_t>(seq), loop != 0, floor != 0, move != 0);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEffectStats{
+			u8"preview.effectstats",
+			u8"Effect プレビューの指標をログへ出す(スタンドアロン検証用。エディタには IPC で届く)。 preview.effectstats <0|1>",
+			[](Span<const StringView> args)
+			{
+				int32_t enabled{ 1 };
+				if (args.size() >= 1)
+				{
+					(void)ParseI32(args[0], enabled);
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->SetLogEffectStats(enabled != 0);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewScreenshot{
+			u8"preview.screenshot",
+			u8"プレビュー窓(session 0)のスクリーンショットを PNG で保存する。 preview.screenshot <name>",
+			[](Span<const StringView> args)
+			{
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestScreenshot(0, args.size() > 0 ? args[0] : StringView{});
 				}
 			}
 		};
@@ -432,6 +506,13 @@ namespace zen
 					.f0 = msg.rate, .f1 = msg.time, .seq = msg.seekSeq,
 					.hash = msg.selectedJointPathHash });
 			});
+		messages.Register<SetEffectPreviewStateMsg>(
+			[this](const SetEffectPreviewStateMsg& msg, const ProductView<SetEffectPreviewStateMsg>&)
+			{
+				_ops.push_back(PendingOp{ .kind = OpKind::EffectState, .sessionId = msg.sessionId,
+					.value = msg.loop != 0 ? 1 : 0, .value2 = msg.floor != 0 ? 1 : 0, .seq = msg.restartSeq,
+					.hash = msg.move != 0 ? 1u : 0u });
+			});
 		messages.Register<MeshPreviewCollisionMsg>(
 			[this](const MeshPreviewCollisionMsg& msg, const ProductView<MeshPreviewCollisionMsg>& view)
 			{
@@ -471,6 +552,7 @@ namespace zen
 			_link->Messages().Unregister<MeshPreviewCollisionMsg>();
 			_link->Messages().Unregister<SetAnimPreviewContextMsg>();
 			_link->Messages().Unregister<SetAnimPreviewStateMsg>();
+			_link->Messages().Unregister<SetEffectPreviewStateMsg>();
 		}
 		_tickScheduler.Unregister(_drawTick);
 		_tickScheduler.Unregister(_processTick);
@@ -586,6 +668,23 @@ namespace zen
 		_ops.push_back(PendingOp{ .kind = OpKind::PrefabFile, .path = String{ absolutePath } });
 	}
 
+	void PreviewSessionSubsystem::RequestOpenEffectFile(const StringView absolutePath)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EffectFile, .path = String{ absolutePath } });
+	}
+
+	void PreviewSessionSubsystem::RequestEffectState(const uint64_t sessionId, const uint32_t restartSeq,
+		const bool loop, const bool floor, const bool move)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EffectState, .sessionId = sessionId,
+			.value = loop ? 1 : 0, .value2 = floor ? 1 : 0, .seq = restartSeq, .hash = move ? 1u : 0u });
+	}
+
+	void PreviewSessionSubsystem::RequestScreenshot(const uint64_t sessionId, const StringView fileName)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::Screenshot, .sessionId = sessionId, .path = String{ fileName } });
+	}
+
 	void PreviewSessionSubsystem::RequestRegisterAssetFile(const StringView absolutePath)
 	{
 		_pendingRegisterFiles.emplace_back(absolutePath);
@@ -661,6 +760,7 @@ namespace zen
 
 	void PreviewSessionSubsystem::ReleaseSession(const uint64_t sessionId)
 	{
+		_deferredEffectState.erase(sessionId);
 		const auto it{ _active.find(sessionId) };
 		if (it == _active.end())
 		{
@@ -721,6 +821,27 @@ namespace zen
 				_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = 0, .guid = registered.value });
 				break;
 			}
+			case OpKind::EffectFile:
+			{
+				// パス直指定(スタンドアロンデバッグ): Effect として Open へ = Effect コントローラへ振り分ける。
+				const ResourceId registered{ _resources.RegisterAssetFile(op.path.c_str()) };
+				if (!registered.IsValid())
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.effectfile] 登録に失敗しました(非 ZNAS/読めない)");
+					break;
+				}
+				_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = 0, .guid = registered.value,
+					.value = static_cast<int32_t>(ResEffect::kTypeId.value) });
+				break;
+			}
+			case OpKind::Screenshot:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->RequestScreenshot(op.path);
+				}
+				break;
+			}
 			case OpKind::PrefabFile:
 			{
 				// パス直指定(スタンドアロンデバッグ): 'PRFB' として Open へ = Prefab コントローラへ振り分ける。
@@ -765,6 +886,16 @@ namespace zen
 					{
 						// 'MATI' の cook 産物は 'MATL'(自己完結)なので表示経路は Material と共通。
 						session.ShowMaterial(op.guid, requestId);
+					}
+					else if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResEffect::kTypeId)
+					{
+						session.ShowEffect(op.guid, requestId);
+						if (const auto deferred{ _deferredEffectState.find(op.sessionId) }; deferred != _deferredEffectState.end())
+						{
+							const PendingOp& state{ deferred->second };
+							session.SetEffectPreviewState(state.seq, state.value != 0, state.value2 != 0, state.hash != 0);
+							_deferredEffectState.erase(deferred);
+						}
 					}
 					else if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResSkinnedMesh::kTypeId)
 					{
@@ -888,6 +1019,18 @@ namespace zen
 				}
 				break;
 			}
+			case OpKind::EffectState:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->SetEffectPreviewState(op.seq, op.value != 0, op.value2 != 0, op.hash != 0);
+				}
+				else
+				{
+					_deferredEffectState[op.sessionId] = op; // セッションができたら適用(Open の case)
+				}
+				break;
+			}
 			}
 		}
 		_ops.clear();
@@ -899,6 +1042,37 @@ namespace zen
 		for (const std::unique_ptr<PreviewViewportSession>& session : _sessionPool)
 		{
 			session->UpdateAndDraw(deltaSeconds);
+		}
+
+		// Effect プレビューの指標(約 4 回 / 秒)。スタンドアロン(送り先なし)でも preview.effectstats でログへ出せる。
+		for (const auto& [sessionId, session] : _active)
+		{
+			EffectPreviewStatsInfo effectStats{};
+			if (!session->ConsumeEffectStats(effectStats))
+			{
+				continue;
+			}
+			if (_logEffectStats)
+			{
+				for (size_t i = 0; i < effectStats.parts.size(); ++i)
+				{
+					const EffectPreviewStatsInfo::Part& p{ effectStats.parts[i] };
+					ZEN_LOG(LogPreviewSession, Info,
+						u8"[preview.effectstats] t={Time} part={Part} alive={Alive}/{Capacity} born/s={Born} peak={Peak} nan={Nan} outOfBounds={Out} restarts={Restarts}",
+						effectStats.time, static_cast<uint32_t>(i), p.alive, p.capacity, p.spawnedPerSecond, p.maxAlive, p.nanCount,
+						p.outOfBounds ? 1 : 0, effectStats.restarts);
+				}
+				for (size_t i = 0; i < effectStats.channels.size(); ++i)
+				{
+					const EffectPreviewStatsInfo::Channel& c{ effectStats.channels[i] };
+					ZEN_LOG(LogPreviewSession, Info, u8"[preview.effectstats] channel={Channel} written={Written} overflow={Overflow}",
+						static_cast<uint32_t>(i), c.written, c.overflow);
+				}
+			}
+			if (_link != nullptr)
+			{
+				SendEffectStats(sessionId, effectStats);
+			}
 		}
 
 		// アニメプレビューの返送(document = ロード完了時 1 回 / time = 権威時刻の変化時)。
@@ -1015,6 +1189,46 @@ namespace zen
 					}
 					root.markers = builder.Append(Span<const AnimPreviewMarker>{ markers.data(), markers.size() });
 				}
+			});
+	}
+
+	void PreviewSessionSubsystem::SendEffectStats(const uint64_t sessionId, const EffectPreviewStatsInfo& info)
+	{
+		_link->Send<EffectPreviewStatsMsg>([&](ProductBlobBuilder<EffectPreviewStatsMsg>& builder)
+			{
+				EffectPreviewStatsMsg& root{ builder.Root() };
+				root.sessionId = sessionId;
+				root.time = info.time;
+				root.restarts = info.restarts;
+				std::vector<EffectPreviewPartStats> parts{};
+				parts.reserve(info.parts.size());
+				for (const EffectPreviewStatsInfo::Part& p : info.parts)
+				{
+					EffectPreviewPartStats out{};
+					out.capacity = p.capacity;
+					out.alive = p.alive;
+					out.spawnedPerSecond = p.spawnedPerSecond;
+					out.nanCount = p.nanCount;
+					out.maxAlive = p.maxAlive;
+					out.hasBounds = p.hasBounds ? 1 : 0;
+					out.outOfBounds = p.outOfBounds ? 1 : 0;
+					out.boundsMinX = p.boundsMin.GetX();
+					out.boundsMinY = p.boundsMin.GetY();
+					out.boundsMinZ = p.boundsMin.GetZ();
+					out.boundsMaxX = p.boundsMax.GetX();
+					out.boundsMaxY = p.boundsMax.GetY();
+					out.boundsMaxZ = p.boundsMax.GetZ();
+					parts.push_back(out);
+				}
+				std::vector<EffectPreviewChannelStats> channels{};
+				channels.reserve(info.channels.size());
+				for (const EffectPreviewStatsInfo::Channel& c : info.channels)
+				{
+					channels.push_back(EffectPreviewChannelStats{ .written = c.written, .overflow = c.overflow,
+						.droppedByGeneration = c.droppedByGeneration });
+				}
+				root.parts = builder.Append(Span<const EffectPreviewPartStats>{ parts.data(), parts.size() });
+				root.channels = builder.Append(Span<const EffectPreviewChannelStats>{ channels.data(), channels.size() });
 			});
 	}
 }

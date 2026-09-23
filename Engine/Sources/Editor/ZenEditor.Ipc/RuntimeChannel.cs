@@ -288,6 +288,17 @@ namespace ZenEditor.Ipc
                 ComponentId = componentId,
             }.Build());
 
+        /// <summary>
+        /// 起動構成(レベル設定・プロジェクト設定の既定の Experience と既定の GameRules。全状態。Docs/Design/GameFramework.md §3)。
+        /// </summary>
+        public Task SendSceneGameSettingsAsync(AssetId levelExperience, AssetId projectExperience, string projectDefaultRules) =>
+            SendAsync(SceneGameSettingsMsgWriter.TypeKey, new SceneGameSettingsMsgWriter
+            {
+                LevelExperience = levelExperience,
+                ProjectExperience = projectExperience,
+                ProjectDefaultRules = projectDefaultRules,
+            }.Build());
+
         /// <summary>アセットパス登録(Guid → cooked 絶対パス。ホットリロードの再解決も起こす)。</summary>
         public Task SendSceneRegisterAssetPathAsync(AssetId asset, string absolutePath) =>
             SendAsync(SceneRegisterAssetPathMsgWriter.TypeKey, new SceneRegisterAssetPathMsgWriter
@@ -525,6 +536,20 @@ namespace ZenEditor.Ipc
                 Time = time,
                 SeekSeq = seekSeq,
                 SelectedJointPathHash = selectedJointPathHash,
+            }.Build());
+
+        /// <summary>
+        /// Effect プレビューの状態(宣言的全量)。restartSeq を進めると最初から流し直す。loop = 粒が全部消えたら流し直す。
+        /// floor = 足元に床を置く(深度衝突・ソフトフェードの確認用)。move = 発生源を円で動かす(移動距離で生む spawner の確認用)。
+        /// </summary>
+        public Task SendSetEffectPreviewStateAsync(ulong sessionId, uint restartSeq, bool loop, bool floor, bool move) =>
+            SendAsync(SetEffectPreviewStateMsgWriter.TypeKey, new SetEffectPreviewStateMsgWriter
+            {
+                SessionId = sessionId,
+                RestartSeq = restartSeq,
+                Loop = loop ? (byte)1 : (byte)0,
+                Floor = floor ? (byte)1 : (byte)0,
+                Move = move ? (byte)1 : (byte)0,
             }.Build());
 
         public Task SendSetSelectionAsync(IReadOnlyList<ulong> entityIds)

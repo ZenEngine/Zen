@@ -9,8 +9,11 @@ namespace ZenManaged;
 /// </summary>
 internal static class SchemaWriter
 {
-    public static void Write(string outPath, List<ComponentDescriptor> descriptors)
+    public static void Write(string outPath, List<ComponentDescriptor> descriptors, List<ScriptTypeEntry>? types = null)
     {
+        types ??= new List<ScriptTypeEntry>();
+        types.RemoveAll(static t => t.WriteSchemaRecord == null);
+        types.Sort((a, b) => string.CompareOrdinal(a.TypeName, b.TypeName));
         string? directory = Path.GetDirectoryName(outPath);
         if (!string.IsNullOrEmpty(directory))
         {
@@ -19,11 +22,17 @@ internal static class SchemaWriter
 
         descriptors.Sort((a, b) => string.CompareOrdinal(a.TypeName, b.TypeName)); // 決定論的出力
 
-        // スクリプト型が参照する enum / ユーザー struct(スクリプト型の後に同時出力・完全名で重複排除)。
+        // スクリプト型が参照する enum / ユーザー struct / 中間の基底クラス(スクリプト型の後に同時出力・完全名で重複排除)。
+        // 登録済みの型そのもの(別アセンブリの派生から基底として参照された登録型)は、登録側の record を正とする。
+        var registered = new HashSet<string>(descriptors.Select(static d => d.TypeName), StringComparer.Ordinal);
+        registered.UnionWith(types.Select(static t => t.TypeName));
         var referenced = new SortedDictionary<string, Action<Utf8JsonWriter>>(StringComparer.Ordinal);
-        foreach (ComponentDescriptor descriptor in descriptors)
+        IEnumerable<KeyValuePair<string, Action<Utf8JsonWriter>>> allReferenced = descriptors
+            .SelectMany(static d => d.SchemaReferencedTypes)
+            .Concat(types.SelectMany(static t => t.SchemaReferencedTypes));
+        foreach ((string name, Action<Utf8JsonWriter> write) in allReferenced)
         {
-            foreach ((string name, Action<Utf8JsonWriter> write) in descriptor.SchemaReferencedTypes)
+            if (!registered.Contains(name))
             {
                 referenced.TryAdd(name, write);
             }
@@ -39,6 +48,10 @@ internal static class SchemaWriter
         foreach (ComponentDescriptor descriptor in descriptors)
         {
             descriptor.WriteSchemaRecord(writer);
+        }
+        foreach (ScriptTypeEntry type in types)
+        {
+            type.WriteSchemaRecord!(writer); // 型参照の候補階層([SubclassRoot] の根と派生)
         }
         foreach ((_, Action<Utf8JsonWriter> write) in referenced)
         {

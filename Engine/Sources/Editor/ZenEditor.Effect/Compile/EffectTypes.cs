@@ -18,6 +18,7 @@ namespace ZenEditor.Effect.Compile
             EffectValueType.Bool => "bool",
             EffectValueType.FloatRamp => "FloatRamp",
             EffectValueType.ColorRamp => "ColorRamp",
+            EffectValueType.Channel => "EffectChannel",
             _ => throw new ArgumentOutOfRangeException(nameof(type)),
         };
 
@@ -35,6 +36,38 @@ namespace ZenEditor.Effect.Compile
                 or EffectValueType.Float4 or EffectValueType.Uint;
 
         public static bool IsRamp(EffectValueType type) => type is EffectValueType.FloatRamp or EffectValueType.ColorRamp;
+
+        /// <summary>
+        /// 資産が整数を float(Vector4)で持つので、誤差なく表せる範囲 = ±2^24 の整数だけを受け付ける(黙って丸めない)。
+        /// ゲームからの SetInput は整数をビットのまま運ぶので、この制限は資産に書く値(既定値・定数・乱数範囲)だけ。
+        /// </summary>
+        public const int MaxExactInteger = 1 << 24;
+
+        public const string ExactIntegerHint =
+            "資産の値は float で保存するので、int / uint は ±16,777,216 の整数まで。それより大きい値はゲームから Effect.SetInput で渡してください(整数のまま届く)。";
+
+        /// <summary>int / uint の値が資産に誤差なく入るか。問題があれば理由、無ければ null。</summary>
+        public static string? CheckExactInteger(EffectValueType type, Mathematics.Vector4 value)
+        {
+            if (type is not (EffectValueType.Int or EffectValueType.Uint))
+            {
+                return null;
+            }
+            float x = value.X;
+            if (!float.IsFinite(x) || x != MathF.Floor(x))
+            {
+                return $"{SlangName(type)} に整数でない値 {x} が入っています。";
+            }
+            if (type == EffectValueType.Uint && x < 0f)
+            {
+                return $"uint に負の値 {x} が入っています。";
+            }
+            if (MathF.Abs(x) > MaxExactInteger)
+            {
+                return $"{SlangName(type)} の値 {x:0} は資産に誤差なく保存できる範囲(±{MaxExactInteger:N0})を超えています。";
+            }
+            return null;
+        }
 
         /// <summary>1 要素のバイト数(属性 SoA / Input 領域)。</summary>
         public static int ByteSize(EffectValueType type) => type switch
@@ -59,6 +92,7 @@ namespace ZenEditor.Effect.Compile
             EffectValueType.Bool => "Bool",
             EffectValueType.FloatRamp => "FloatRamp",
             EffectValueType.ColorRamp => "ColorRamp",
+            EffectValueType.Channel => "Channel",
             _ => throw new ArgumentOutOfRangeException(nameof(type)),
         };
 

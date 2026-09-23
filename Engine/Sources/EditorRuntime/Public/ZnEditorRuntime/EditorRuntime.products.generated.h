@@ -96,6 +96,24 @@ namespace zen
 		static constexpr uint32_t kSize{ 8u };
 		static constexpr uint32_t kTypeKey{ 0xF8C84D3Du }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::EffectPreviewChannelStats> final
+	{
+		static constexpr uint32_t kVersion{ 0x951BD1C9u };
+		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0x9BDEA087u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::EffectPreviewPartStats> final
+	{
+		static constexpr uint32_t kVersion{ 0x2AA5A812u };
+		static constexpr uint32_t kSize{ 48u };
+		static constexpr uint32_t kTypeKey{ 0x06E6B987u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::EffectPreviewStatsMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0x68E71C5Cu };
+		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kTypeKey{ 0x25978D0Du }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::GizmoStateChangedMsg> final
 	{
 		static constexpr uint32_t kVersion{ 0xD2D8C77Au };
@@ -210,6 +228,12 @@ namespace zen
 		static constexpr uint32_t kSize{ 8u };
 		static constexpr uint32_t kTypeKey{ 0x259ADEEDu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::SceneGameSettingsMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0x418A2DC8u };
+		static constexpr uint32_t kSize{ 40u };
+		static constexpr uint32_t kTypeKey{ 0xD18648D6u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::SceneRegisterAssetPathMsg> final
 	{
 		static constexpr uint32_t kVersion{ 0x6BF8B222u };
@@ -257,6 +281,12 @@ namespace zen
 		static constexpr uint32_t kVersion{ 0x969C97A5u };
 		static constexpr uint32_t kSize{ 32u };
 		static constexpr uint32_t kTypeKey{ 0x939C7C87u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SetEffectPreviewStateMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0xA585BA74u };
+		static constexpr uint32_t kSize{ 16u };
+		static constexpr uint32_t kTypeKey{ 0x30F1EDF3u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::SetGizmoStateMsg> final
 	{

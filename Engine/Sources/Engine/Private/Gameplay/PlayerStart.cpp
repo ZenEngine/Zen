@@ -27,7 +27,8 @@ namespace zen
 			}
 			outPoints.Add(PlayerStartPoint{
 				.entity = entity.GetId(),
-				.transform = ComputeWorldTransform(world, entity.GetId()) });
+				.transform = ComputeWorldTransform(world, entity.GetId()),
+				.playerIndex = start->GetPlayerIndex() });
 		}
 	}
 
@@ -60,6 +61,7 @@ namespace zen
 		}
 		outPoint.entity = chosen->GetId();
 		outPoint.transform = ComputeWorldTransform(world, chosen->GetId());
+		outPoint.playerIndex = chosen->FindComponentByType<PlayerStartComponent>()->GetPlayerIndex();
 		return true;
 	}
 }

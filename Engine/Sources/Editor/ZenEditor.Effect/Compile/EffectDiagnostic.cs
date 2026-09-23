@@ -32,6 +32,15 @@ namespace ZenEditor.Effect.Compile
             string message, string? file = null, int line = 0, Guid? part = null, Guid? module = null, string? hint = null) =>
             new(EffectDiagnosticSeverity.Warning, message, File: file, Line: line, Part: part, ModuleInstance: module, Hint: hint);
 
+        /// <summary>重大度を除いた 1 行(CLI が error: / warning: を自分で付ける経路用)。</summary>
+        public string Describe()
+        {
+            string where = File != null ? $"{File}({Line},{Column}): " : string.Empty;
+            string code = Code != null ? $"{Code}: " : string.Empty;
+            string hint = Hint != null ? $" [hint] {Hint}" : string.Empty;
+            return $"{where}{code}{Message}{hint}";
+        }
+
         public override string ToString()
         {
             string where = File != null ? $"{File}({Line},{Column}): " : string.Empty;

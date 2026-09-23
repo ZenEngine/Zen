@@ -3,9 +3,13 @@
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstddef> // offsetof(product レイアウト検証)
 #include <ZnEngine/Assets/Products/CurveProduct.h>
+#include <ZnEngine/Assets/Products/EffectProduct.h>
 #include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
+#include <ZnEngine/Assets/Products/LevelProduct.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Assets/Products/PrefabProduct.h>
+#include <ZnEngine/Assets/Products/ProjectSettingsProduct.h>
+#include <ZnEngine/Assets/Products/ScriptDataProduct.h>
 #include <ZnEngine/Assets/Products/SequenceProduct.h>
 #include <ZnEngine/Assets/Products/UiLayoutProduct.h>
 #include <ZnEngine/Components/AnimationComponent.h>
@@ -17,6 +21,7 @@
 #include <ZnEngine/Components/ColliderComponent.h>
 #include <ZnEngine/Components/DecalComponent.h>
 #include <ZnEngine/Components/DirectionalLightComponent.h>
+#include <ZnEngine/Components/EffectComponent.h>
 #include <ZnEngine/Components/FogVolumeComponent.h>
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
 #include <ZnEngine/Components/FoliageScatterComponent.h>
@@ -40,10 +45,17 @@
 #include <ZnEngine/Components/TerrainComponent.h>
 #include <ZnEngine/Components/VolumetricCloudComponent.h>
 #include <ZnEngine/Components/VolumetricFogComponent.h>
+#include <ZnEngine/Curves/RuntimeCurve.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/WorldSubsystem.h>
 #include <ZnEngine/Subsystems/EngineSubsystem.h>
+#include <ZnCore/Math/Vector3.h>
+#include <type_traits>
+
+static_assert(sizeof(::zen::Vector3f) == 12, "Vector3f は wire 公認型: レイアウト変更不可");
+static_assert(alignof(::zen::Vector3f) == 4, "Vector3f は wire 公認型: レイアウト変更不可");
+static_assert(std::is_trivially_copyable_v<::zen::Vector3f>, "Vector3f は wire 公認型: トリビアル必須");
 
 static_assert(sizeof(::zen::CurveProductKey) == 32, "product layout drift: CurveProductKey");
 static_assert(alignof(::zen::CurveProductKey) == 8, "product layout drift: CurveProductKey");
@@ -69,6 +81,50 @@ static_assert(offsetof(::zen::CurveProduct, rateNumerator) == 0, "product layout
 static_assert(offsetof(::zen::CurveProduct, rateDenominator) == 4, "product layout drift: CurveProduct.rateDenominator");
 static_assert(offsetof(::zen::CurveProduct, channels) == 8, "product layout drift: CurveProduct.channels");
 static_assert(offsetof(::zen::CurveProduct, keys) == 16, "product layout drift: CurveProduct.keys");
+
+static_assert(sizeof(::zen::EffectProductPart) == 104, "product layout drift: EffectProductPart");
+static_assert(alignof(::zen::EffectProductPart) == 8, "product layout drift: EffectProductPart");
+static_assert(offsetof(::zen::EffectProductPart, id) == 0, "product layout drift: EffectProductPart.id");
+static_assert(offsetof(::zen::EffectProductPart, capacity) == 16, "product layout drift: EffectProductPart.capacity");
+static_assert(offsetof(::zen::EffectProductPart, particleBufferBytes) == 20, "product layout drift: EffectProductPart.particleBufferBytes");
+static_assert(offsetof(::zen::EffectProductPart, displayBufferBytes) == 24, "product layout drift: EffectProductPart.displayBufferBytes");
+static_assert(offsetof(::zen::EffectProductPart, listBufferBytes) == 28, "product layout drift: EffectProductPart.listBufferBytes");
+static_assert(offsetof(::zen::EffectProductPart, paramOffset) == 32, "product layout drift: EffectProductPart.paramOffset");
+static_assert(offsetof(::zen::EffectProductPart, paramSize) == 36, "product layout drift: EffectProductPart.paramSize");
+static_assert(offsetof(::zen::EffectProductPart, updateChunk) == 40, "product layout drift: EffectProductPart.updateChunk");
+static_assert(offsetof(::zen::EffectProductPart, initChunk) == 44, "product layout drift: EffectProductPart.initChunk");
+static_assert(offsetof(::zen::EffectProductPart, evaluateChunk) == 48, "product layout drift: EffectProductPart.evaluateChunk");
+static_assert(offsetof(::zen::EffectProductPart, displayPosition) == 52, "product layout drift: EffectProductPart.displayPosition");
+static_assert(offsetof(::zen::EffectProductPart, displayColor) == 56, "product layout drift: EffectProductPart.displayColor");
+static_assert(offsetof(::zen::EffectProductPart, displaySize) == 60, "product layout drift: EffectProductPart.displaySize");
+static_assert(offsetof(::zen::EffectProductPart, displayRotation) == 64, "product layout drift: EffectProductPart.displayRotation");
+static_assert(offsetof(::zen::EffectProductPart, displayVelocity) == 68, "product layout drift: EffectProductPart.displayVelocity");
+static_assert(offsetof(::zen::EffectProductPart, lookKind) == 72, "product layout drift: EffectProductPart.lookKind");
+static_assert(offsetof(::zen::EffectProductPart, facing) == 76, "product layout drift: EffectProductPart.facing");
+static_assert(offsetof(::zen::EffectProductPart, material) == 80, "product layout drift: EffectProductPart.material");
+static_assert(offsetof(::zen::EffectProductPart, softFadeDistance) == 96, "product layout drift: EffectProductPart.softFadeDistance");
+
+static_assert(sizeof(::zen::EffectProductInput) == 28, "product layout drift: EffectProductInput");
+static_assert(alignof(::zen::EffectProductInput) == 4, "product layout drift: EffectProductInput");
+static_assert(offsetof(::zen::EffectProductInput, nameHash) == 0, "product layout drift: EffectProductInput.nameHash");
+static_assert(offsetof(::zen::EffectProductInput, type) == 4, "product layout drift: EffectProductInput.type");
+static_assert(offsetof(::zen::EffectProductInput, offset) == 8, "product layout drift: EffectProductInput.offset");
+static_assert(offsetof(::zen::EffectProductInput, defaultX) == 12, "product layout drift: EffectProductInput.defaultX");
+static_assert(offsetof(::zen::EffectProductInput, defaultY) == 16, "product layout drift: EffectProductInput.defaultY");
+static_assert(offsetof(::zen::EffectProductInput, defaultZ) == 20, "product layout drift: EffectProductInput.defaultZ");
+static_assert(offsetof(::zen::EffectProductInput, defaultW) == 24, "product layout drift: EffectProductInput.defaultW");
+
+static_assert(sizeof(::zen::EffectProduct) == 64, "product layout drift: EffectProduct");
+static_assert(alignof(::zen::EffectProduct) == 4, "product layout drift: EffectProduct");
+static_assert(offsetof(::zen::EffectProduct, parts) == 0, "product layout drift: EffectProduct.parts");
+static_assert(offsetof(::zen::EffectProduct, inputs) == 8, "product layout drift: EffectProduct.inputs");
+static_assert(offsetof(::zen::EffectProduct, bytes) == 16, "product layout drift: EffectProduct.bytes");
+static_assert(offsetof(::zen::EffectProduct, inputBlockBytes) == 24, "product layout drift: EffectProduct.inputBlockBytes");
+static_assert(offsetof(::zen::EffectProduct, boundsMin) == 28, "product layout drift: EffectProduct.boundsMin");
+static_assert(offsetof(::zen::EffectProduct, boundsMax) == 40, "product layout drift: EffectProduct.boundsMax");
+static_assert(offsetof(::zen::EffectProduct, channelCount) == 52, "product layout drift: EffectProduct.channelCount");
+static_assert(offsetof(::zen::EffectProduct, channelCapacity) == 56, "product layout drift: EffectProduct.channelCapacity");
+static_assert(offsetof(::zen::EffectProduct, maxGeneration) == 60, "product layout drift: EffectProduct.maxGeneration");
 
 static_assert(sizeof(::zen::InputProductAction) == 32, "product layout drift: InputProductAction");
 static_assert(alignof(::zen::InputProductAction) == 8, "product layout drift: InputProductAction");
@@ -110,6 +166,11 @@ static_assert(offsetof(::zen::InputMappingContextProduct, bindings) == 20, "prod
 static_assert(offsetof(::zen::InputMappingContextProduct, modifiers) == 28, "product layout drift: InputMappingContextProduct.modifiers");
 static_assert(offsetof(::zen::InputMappingContextProduct, triggers) == 36, "product layout drift: InputMappingContextProduct.triggers");
 
+static_assert(sizeof(::zen::LevelProduct) == 24, "product layout drift: LevelProduct");
+static_assert(alignof(::zen::LevelProduct) == 8, "product layout drift: LevelProduct");
+static_assert(offsetof(::zen::LevelProduct, entities) == 0, "product layout drift: LevelProduct.entities");
+static_assert(offsetof(::zen::LevelProduct, defaultExperience) == 8, "product layout drift: LevelProduct.defaultExperience");
+
 static_assert(sizeof(::zen::MaterialProductParameter) == 32, "product layout drift: MaterialProductParameter");
 static_assert(alignof(::zen::MaterialProductParameter) == 8, "product layout drift: MaterialProductParameter");
 static_assert(offsetof(::zen::MaterialProductParameter, parameterId) == 0, "product layout drift: MaterialProductParameter.parameterId");
@@ -145,6 +206,16 @@ static_assert(offsetof(::zen::MaterialProduct, flags) == 64, "product layout dri
 static_assert(sizeof(::zen::PrefabProduct) == 8, "product layout drift: PrefabProduct");
 static_assert(alignof(::zen::PrefabProduct) == 4, "product layout drift: PrefabProduct");
 static_assert(offsetof(::zen::PrefabProduct, entities) == 0, "product layout drift: PrefabProduct.entities");
+
+static_assert(sizeof(::zen::ProjectSettingsProduct) == 24, "product layout drift: ProjectSettingsProduct");
+static_assert(alignof(::zen::ProjectSettingsProduct) == 8, "product layout drift: ProjectSettingsProduct");
+static_assert(offsetof(::zen::ProjectSettingsProduct, defaultExperience) == 0, "product layout drift: ProjectSettingsProduct.defaultExperience");
+static_assert(offsetof(::zen::ProjectSettingsProduct, defaultGameRules) == 16, "product layout drift: ProjectSettingsProduct.defaultGameRules");
+
+static_assert(sizeof(::zen::ScriptDataProduct) == 16, "product layout drift: ScriptDataProduct");
+static_assert(alignof(::zen::ScriptDataProduct) == 4, "product layout drift: ScriptDataProduct");
+static_assert(offsetof(::zen::ScriptDataProduct, typeName) == 0, "product layout drift: ScriptDataProduct.typeName");
+static_assert(offsetof(::zen::ScriptDataProduct, values) == 8, "product layout drift: ScriptDataProduct.values");
 
 static_assert(sizeof(::zen::SequenceProductBinding) == 48, "product layout drift: SequenceProductBinding");
 static_assert(alignof(::zen::SequenceProductBinding) == 8, "product layout drift: SequenceProductBinding");
@@ -375,6 +446,21 @@ ZEN_BEGIN_REFLECT_CLASS(DirectionalLightComponent)
 	ZEN_REFLECT_FIELD_FLAGS(_angularRadiusDegrees, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_angularRadiusDegrees, SetAngularRadiusDegrees)
 ZEN_END_REFLECT(DirectionalLightComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(EffectComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Effect")
+	ZEN_REFLECT_FIELD(_effect)
+	ZEN_REFLECT_FIELD_SETTER(_effect, SetEffect)
+	ZEN_REFLECT_FIELD(_seed)
+	ZEN_REFLECT_FIELD_SETTER(_seed, SetSeed)
+	ZEN_REFLECT_FIELD(_playing)
+	ZEN_REFLECT_FIELD_SETTER(_playing, SetPlaying)
+ZEN_END_REFLECT(EffectComponent)
 }
 
 namespace zen
@@ -876,6 +962,65 @@ ZEN_BEGIN_REFLECT_CLASS(VolumetricFogComponent)
 	ZEN_REFLECT_FIELD(_windZ)
 	ZEN_REFLECT_FIELD(_temporalBlend)
 ZEN_END_REFLECT(VolumetricFogComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_STRUCT(RuntimeCurveKey)
+	ZEN_REFLECT_FIELD(tick)
+	ZEN_REFLECT_FIELD(value)
+	ZEN_REFLECT_FIELD(tanIn)
+	ZEN_REFLECT_FIELD(tanOut)
+	ZEN_REFLECT_FIELD(interp)
+	ZEN_REFLECT_FIELD(weightMode)
+	ZEN_REFLECT_FIELD(tanInWeight)
+	ZEN_REFLECT_FIELD(tanOutWeight)
+	ZEN_REFLECT_FIELD(tangentMode)
+ZEN_END_REFLECT(RuntimeCurveKey)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_STRUCT(RuntimeCurveChannel)
+	ZEN_REFLECT_FIELD(preExtrapolation)
+	ZEN_REFLECT_FIELD(postExtrapolation)
+	ZEN_REFLECT_FIELD(keys)
+ZEN_END_REFLECT(RuntimeCurveChannel)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_STRUCT(RuntimeFloatCurve)
+	ZEN_REFLECT_FIELD(asset)
+	ZEN_REFLECT_FIELD(rateNumerator)
+	ZEN_REFLECT_FIELD(rateDenominator)
+	ZEN_REFLECT_FIELD(channel)
+ZEN_END_REFLECT(RuntimeFloatCurve)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_STRUCT(RuntimeVectorCurve)
+	ZEN_REFLECT_FIELD(asset)
+	ZEN_REFLECT_FIELD(rateNumerator)
+	ZEN_REFLECT_FIELD(rateDenominator)
+	ZEN_REFLECT_FIELD(x)
+	ZEN_REFLECT_FIELD(y)
+	ZEN_REFLECT_FIELD(z)
+ZEN_END_REFLECT(RuntimeVectorCurve)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_STRUCT(RuntimeLinearColorCurve)
+	ZEN_REFLECT_FIELD(asset)
+	ZEN_REFLECT_FIELD(rateNumerator)
+	ZEN_REFLECT_FIELD(rateDenominator)
+	ZEN_REFLECT_FIELD(r)
+	ZEN_REFLECT_FIELD(g)
+	ZEN_REFLECT_FIELD(b)
+	ZEN_REFLECT_FIELD(a)
+ZEN_END_REFLECT(RuntimeLinearColorCurve)
 }
 
 namespace zen

@@ -17,7 +17,7 @@ namespace ZenEditor.DetailPanel
     /// 複数選択で値が割れている場合はプレースホルダ(「複数の値」)や三状態で表す。
     /// 特定型に依存した編集子(アセット参照ピッカー等)は基盤に持たず、<see cref="RegisterEditor"/> で外から差す。
     /// </summary>
-    internal sealed class PropertyEditorRegistry : IPropertyEditorRegistry
+    internal sealed class PropertyEditorRegistry : IPropertyEditorRegistrar
     {
         // 行を詰めるためのコンパクトな編集子の高さ。
         /// <summary>行内編集子に付ける Classes。寸法は Themes/DetailEditors.axaml(単一の真実)。</summary>

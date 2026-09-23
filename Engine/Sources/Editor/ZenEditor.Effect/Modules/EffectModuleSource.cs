@@ -109,7 +109,16 @@ namespace ZenEditor.Effect.Modules
                 Match m = ImportLine.Match(lines[i]);
                 if (m.Success)
                 {
-                    imports.Add(m.Groups[1].Value);
+                    string imported = m.Groups[1].Value;
+                    if (!IsAllowedImport(imported))
+                    {
+                        diagnostics.Add(new EffectDiagnostic(
+                            EffectDiagnosticSeverity.Error,
+                            $"モジュールから import できるのは ZnShaders.Core.* だけです('{imported}')。",
+                            Code: "ZFX0003", File: path, Line: i + 1, Column: 1,
+                            Hint: "取り決め(ZnShaders.Effects.EffectModule)は自動で見えます。Effect の内部(骨格)や描画パスのモジュールは参照できません。"));
+                    }
+                    imports.Add(imported);
                     lines[i] = string.Empty;
                 }
             }
@@ -197,7 +206,7 @@ namespace ZenEditor.Effect.Modules
                 if (!TryParseValueType(typeName, out EffectValueType type))
                 {
                     diagnostics.Add(EffectDiagnostic.Error(
-                        $"パラメータ '{name}' の型 '{typeName}' は使えません(float〜float4 / int / uint / bool / FloatRamp / ColorRamp)。",
+                        $"パラメータ '{name}' の型 '{typeName}' は使えません(float〜float4 / int / uint / bool / FloatRamp / ColorRamp / EffectChannel)。",
                         file: path, line: line));
                     continue;
                 }
@@ -209,9 +218,9 @@ namespace ZenEditor.Effect.Modules
                 Vector4 value = DefaultFor(type);
                 if (m.Groups[3].Success)
                 {
-                    if (type is EffectValueType.FloatRamp or EffectValueType.ColorRamp)
+                    if (type is EffectValueType.FloatRamp or EffectValueType.ColorRamp or EffectValueType.Channel)
                     {
-                        diagnostics.Add(EffectDiagnostic.Error($"ランプ型パラメータ '{name}' に既定値は書けません(スタックで制御点を編集します)。", file: path, line: line));
+                        diagnostics.Add(EffectDiagnostic.Error($"パラメータ '{name}'({typeName})に既定値は書けません(スタックで編集します)。", file: path, line: line));
                         continue;
                     }
                     if (!TryParseLiteral(m.Groups[3].Value.Trim(), type, out value))
@@ -224,6 +233,8 @@ namespace ZenEditor.Effect.Modules
                 }
                 parameters.Add(new EffectModuleParam(name, type, value, line));
             }
+
+            LintBody(code, path, diagnostics);
 
             if (diagnostics.Count(d => d.Severity == EffectDiagnosticSeverity.Error) > errorsBefore)
             {
@@ -246,6 +257,69 @@ namespace ZenEditor.Effect.Modules
             };
         }
 
+        /// <summary>
+        /// ZFX0002: モジュール本文の禁止語(EffectSystem.md §2-4)。モジュールが触れてよいのは p / ctx / [Param] と
+        /// 取り決め(EffectModule.slang)の公開 API だけで、資源の直接参照・書き込み可能な資源・スレッド間の共有と同期は使えない
+        /// (粒は並べ替え・圧縮・分割されるので、これらを使うとフレームワークの前提 = 粒どうしが独立 が崩れる)。
+        /// 予約名(zfx* = 取り決めの中のランタイム専用メンバ、__* = コンパイラ組み込み)と前処理指令も禁止する
+        /// — 名前を合成されると、内部 API が見えない翻訳単位での検査(ZFX0003。EffectCompiler)をすり抜けられるため。
+        /// シェーダを通さなくても出る(スタック UI・effect.apply の --no-shader でも見える)。
+        /// </summary>
+        private static void LintBody(string code, string path, List<EffectDiagnostic> diagnostics)
+        {
+            string[] lines = code.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].TrimStart().StartsWith('#'))
+                {
+                    diagnostics.Add(new EffectDiagnostic(
+                        EffectDiagnosticSeverity.Error,
+                        "モジュールでは前処理指令(#define / #include / #if など)を使えません。",
+                        Code: "ZFX0002", File: path, Line: i + 1, Column: lines[i].IndexOf('#') + 1,
+                        Hint: "定数は static const に、共通の処理は ZnShaders.Core のモジュールの import か、このファイル内の関数にしてください。"));
+                }
+            }
+            foreach (Match m in ForbiddenInBody.Matches(code))
+            {
+                int line = 1 + code.AsSpan(0, m.Index).Count('\n');
+                int lineStart = code.LastIndexOf('\n', Math.Max(0, m.Index - 1)) + 1;
+                string word = m.Value;
+                bool reserved = word.StartsWith("zfx", StringComparison.OrdinalIgnoreCase) || word.StartsWith("__", StringComparison.Ordinal);
+                bool structural = word is "import" or "implementing" or "module";
+                string hint =
+                    reserved
+                        ? "zfx で始まる名前は取り決めの中のランタイム専用、__ で始まる名前はコンパイラ組み込みです。別の名前にしてください。"
+                    : structural
+                        ? "import はファイル先頭に 1 行ずつ(import ZnShaders.Core.… だけ)。モジュールは 1 ファイルで完結させてください。"
+                    : word == "groupshared" || word.Contains("Barrier", StringComparison.Ordinal)
+                        ? "粒は独立に評価されます。粒どうしのやり取りは Channel(ctx.emit / from_channel)で行ってください。"
+                    : word.StartsWith("Interlocked", StringComparison.Ordinal)
+                        ? "数え上げや集計が要るなら Channel に書いて、受け側の Part で扱ってください。"
+                    : "外から値を渡すなら [Param] に、周囲の情報は ctx(scene など)から取ってください。";
+                diagnostics.Add(new EffectDiagnostic(
+                    EffectDiagnosticSeverity.Error,
+                    reserved
+                        ? $"'{word}' は予約名です(モジュールでは使えません)。"
+                        : $"モジュールでは '{word}' を使えません(参照できるのは p / ctx / [Param] だけ)。",
+                    Code: "ZFX0002",
+                    File: path,
+                    Line: line,
+                    Column: m.Index - lineStart + 1,
+                    Hint: hint));
+            }
+        }
+
+        private static readonly Regex ForbiddenInBody = new(
+            @"\b(DescriptorHandle|ResourceDescriptorHeap|SamplerDescriptorHeap|RW[A-Z]\w*|RasterizerOrdered\w+|AppendStructuredBuffer|ConsumeStructuredBuffer|groupshared|Interlocked\w+|\w*MemoryBarrier\w*|(?i:zfx)\w*|__\w+|spirv_asm|import|implementing|module)\b",
+            RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// モジュールが import してよいモジュール(ZnShaders.Core.* = 数学・乱数・色などの純関数)。取り決め自体は生成コードが入れる。
+        /// Effect の骨格(ZnShaders.Effects.EffectSimulation)などランタイム内部は不可(ZFX0003)。
+        /// </summary>
+        public static bool IsAllowedImport(string name) =>
+            name.StartsWith("ZnShaders.Core.", StringComparison.Ordinal) && name.Length > "ZnShaders.Core.".Length;
+
         public static bool IsValidAttributeName(string name) =>
             Identifier.IsMatch(name) && !name.StartsWith("zfx", StringComparison.OrdinalIgnoreCase);
 
@@ -262,6 +336,7 @@ namespace ZenEditor.Effect.Modules
                 case "bool": type = EffectValueType.Bool; return true;
                 case "FloatRamp": type = EffectValueType.FloatRamp; return true;
                 case "ColorRamp": type = EffectValueType.ColorRamp; return true;
+                case "EffectChannel": type = EffectValueType.Channel; return true;
                 default: type = default; return false;
             }
         }

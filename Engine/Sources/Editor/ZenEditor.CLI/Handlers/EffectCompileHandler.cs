@@ -68,8 +68,8 @@ namespace ZenEditor.CLI.Handlers
             {
                 switch (d.Severity)
                 {
-                    case EffectDiagnosticSeverity.Error: context.Error(d.ToString()); break;
-                    case EffectDiagnosticSeverity.Warning: context.Warning(d.ToString()); break;
+                    case EffectDiagnosticSeverity.Error: context.Error(d.Describe()); break;
+                    case EffectDiagnosticSeverity.Warning: context.Warning(d.Describe()); break;
                 }
             }
 

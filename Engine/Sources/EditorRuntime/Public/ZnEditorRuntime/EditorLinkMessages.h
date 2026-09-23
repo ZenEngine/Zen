@@ -248,6 +248,66 @@ namespace zen
 		ZNPROPERTY(Field = 2) uint64_t jointPathHash{ 0 };
 	};
 
+	/**
+	* エディタ → ランタイム: Effect プレビューの状態(宣言的全量。EffectSystem.md §6)。
+	* restartSeq が前回適用値と異なれば最初から流し直す。loop = 粒が全部消えて 1 秒たったら流し直す
+	* (一度きりの burst を見続けるため)。floor = 足元(y=0)に床を置く(深度衝突・ソフトフェードの確認用)。
+	* move = 発生源を半径 1.5m の円で動かす(移動距離で生む spawner・速度の継承・煙の尾の確認用)。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct SetEffectPreviewStateMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t restartSeq{ 0 };
+		ZNPROPERTY(Field = 3) uint8_t loop{ 1 };
+		ZNPROPERTY(Field = 4) uint8_t floor{ 1 };
+		ZNPROPERTY(Field = 5) uint8_t move{ 0 };
+		ZNPROPERTY(Field = 6) uint8_t _reserved{ 0 }; // 4B 整列(パディング決定性)
+	};
+
+	/** Effect プレビューの Part 1 つの統計(GPU の読み戻し。数フレーム遅れ)。 */
+	ZNSTRUCT(Product)
+	struct EffectPreviewPartStats final
+	{
+		ZNPROPERTY(Field = 1)  uint32_t capacity{ 0 };
+		ZNPROPERTY(Field = 2)  uint32_t alive{ 0 };
+		ZNPROPERTY(Field = 3)  uint32_t spawnedPerSecond{ 0 }; // 送信間隔の間に生まれた数 / 秒
+		ZNPROPERTY(Field = 4)  uint32_t nanCount{ 0 };
+		ZNPROPERTY(Field = 5)  uint32_t maxAlive{ 0 };         // 流し直してからの最大
+		ZNPROPERTY(Field = 6)  uint8_t hasBounds{ 0 };
+		ZNPROPERTY(Field = 7)  uint8_t outOfBounds{ 0 };       // 実測 bounds が資産の bounds をはみ出した
+		ZNPROPERTY(Field = 8)  uint16_t _reserved{ 0 };        // 4B 整列(パディング決定性)
+		ZNPROPERTY(Field = 9)  float boundsMinX{ 0.0f };
+		ZNPROPERTY(Field = 10) float boundsMinY{ 0.0f };
+		ZNPROPERTY(Field = 11) float boundsMinZ{ 0.0f };
+		ZNPROPERTY(Field = 12) float boundsMaxX{ 0.0f };
+		ZNPROPERTY(Field = 13) float boundsMaxY{ 0.0f };
+		ZNPROPERTY(Field = 14) float boundsMaxZ{ 0.0f };
+	};
+
+	/** Effect プレビューの Channel 1 本の統計(送信間隔の間の合計)。 */
+	ZNSTRUCT(Product)
+	struct EffectPreviewChannelStats final
+	{
+		ZNPROPERTY(Field = 1) uint32_t written{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t overflow{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t droppedByGeneration{ 0 };
+	};
+
+	/**
+	* ランタイム → エディタ: Effect プレビューの指標(約 4 回 / 秒)。エディタのプレビュー下の欄が表示し、
+	* NaN・容量超過・bounds のはみ出し・Channel の溢れを目に見える形にする(effect.simulate と同じ量をライブで)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct EffectPreviewStatsMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) float time{ 0.0f };      // 流し直してからの秒
+		ZNPROPERTY(Field = 3) uint32_t restarts{ 0 };  // 流し直した回数(loop 含む)
+		ZNPROPERTY(Field = 4) ProductSpan<EffectPreviewPartStats> parts{};
+		ZNPROPERTY(Field = 5) ProductSpan<EffectPreviewChannelStats> channels{};
+	};
+
 	//--- シーン同期(エディタ → ランタイム。旧 SceneSync ストリームの op 群を型付きメッセージへ統合)---
 	// 1 op = 1 メッセージ(順序は TCP+受信 SPSC キューが保証)。エディタ側 ChangeStamp は wire に
 	// 載せない(ランタイムは従来から読み飛ばしており、エコーバックも存在しない=編集側の帳簿)。
@@ -258,6 +318,19 @@ namespace zen
 	struct SceneBeginLoadMsg final
 	{
 		ZNPROPERTY(Field = 1) Guid level{};
+	};
+
+	/**
+	* 起動構成(Docs/Design/GameFramework.md §3)。レベル設定・プロジェクト設定の既定の Experience と、プロジェクトの
+	* 既定の GameRules。スナップショットのたびと、設定が変わったときに送る(全状態の再送)。ランタイムはエディタの World の
+	* WorldGameSettings へ書き、Play 開始時に game world へ写る。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct SceneGameSettingsMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid levelExperience{};
+		ZNPROPERTY(Field = 2) Guid projectExperience{};
+		ZNPROPERTY(Field = 3) ProductStringRef projectDefaultRules{};
 	};
 
 	/** レベルロード終了(スナップショット末尾)。 */

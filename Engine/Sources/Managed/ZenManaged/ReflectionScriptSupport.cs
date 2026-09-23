@@ -19,11 +19,16 @@ internal static class ReflectionScriptSupport
         Create = () => (Component)Activator.CreateInstance(type)!,
         Apply = (instance, bag) => ApplyBag(instance, bag),
         Rebind = RebindBag,
-        WriteSchemaRecord = writer => SchemaExport.WriteRecord(writer, type, superName: "EntityComponent"),
+        CollectHardRefs = ContainsHardRefs(type, new HashSet<Type>()) ? CollectHardRefsOf : null,
+        WriteSchemaRecord = writer => SchemaExport.WriteRecord(writer, type, SchemaExport.SuperNameOf(type)),
         SchemaReferencedTypes = CollectReferenced(type),
         Updates = CollectUpdates(type),
         RequiredComponents = CollectRequiredComponents(type),
+        FormerNames = FormerNamesOf(type),
     };
+
+    internal static IReadOnlyList<string> FormerNamesOf(Type type)
+        => type.GetCustomAttributes<FormerNameAttribute>(inherit: false).Select(static a => a.Name).ToArray();
 
     /// <summary>
     /// [RequireComponent&lt;T&gt;] の収集(生成コード版と同じ意味論: 基底チェーンを集約・重複は 1 つ)。
@@ -91,6 +96,49 @@ internal static class ReflectionScriptSupport
         return updates;
     }
 
+    /// <summary>
+    /// 型参照の候補階層([SubclassRoot] の根と派生)の登録(生成コード版 CreateTypeEntries と同じ: 生成・schema 付き)。
+    /// 根は super を持たない class record、派生は実際の基底を super にする。
+    /// </summary>
+    internal static ScriptTypeEntry CreateHierarchyEntry(Type type, Type root)
+    {
+        bool constructible = !type.IsAbstract && type.GetConstructor(Type.EmptyTypes) is { IsPublic: true };
+        string? superName = type == root ? null : type.BaseType!.FullName;
+        var referenced = new SortedDictionary<string, Type>(StringComparer.Ordinal);
+        SchemaExport.CollectReferencedTypes(type, referenced);
+        var referencedWriters = new List<KeyValuePair<string, Action<Utf8JsonWriter>>>(referenced.Count);
+        foreach ((string name, Type referencedType) in referenced)
+        {
+            Action<Utf8JsonWriter> write = referencedType.IsEnum
+                ? writer => SchemaExport.WriteEnum(writer, referencedType)
+                : writer => SchemaExport.WriteRecord(writer, referencedType, superName: null);
+            referencedWriters.Add(new KeyValuePair<string, Action<Utf8JsonWriter>>(name, write));
+        }
+        return new ScriptTypeEntry
+        {
+            TypeName = type.FullName!,
+            Type = type,
+            Create = constructible ? () => Activator.CreateInstance(type)! : null,
+            Apply = constructible ? ApplyBag : null,
+            WriteSchemaRecord = writer => SchemaExport.WriteRecord(writer, type, superName, constructible, isClass: true),
+            SchemaReferencedTypes = referencedWriters,
+            FormerNames = FormerNamesOf(type),
+        };
+    }
+
+    /// <summary>型参照の候補階層の根(自分から基底へたどって最初に [SubclassRoot] を宣言している型。無ければ null)。</summary>
+    internal static Type? FindSubclassRoot(Type type)
+    {
+        for (Type? current = type; current != null; current = current.BaseType)
+        {
+            if (current.GetCustomAttribute<SubclassRootAttribute>(inherit: false) != null)
+            {
+                return current;
+            }
+        }
+        return null;
+    }
+
     private static IReadOnlyList<KeyValuePair<string, Action<Utf8JsonWriter>>> CollectReferenced(Type type)
     {
         var referenced = new SortedDictionary<string, Type>(StringComparer.Ordinal);
@@ -103,12 +151,19 @@ internal static class ReflectionScriptSupport
                 : writer => SchemaExport.WriteRecord(writer, referencedType, superName: null);
             result.Add(new KeyValuePair<string, Action<Utf8JsonWriter>>(name, write));
         }
+        // 中間の基底クラス(生成コード版の CollectBaseRecords と同じ: 作れない record・宣言したフィールドだけ)。
+        for (Type? current = type.BaseType; current != null && current != typeof(Component); current = current.BaseType)
+        {
+            Type baseType = current;
+            result.Add(new KeyValuePair<string, Action<Utf8JsonWriter>>(baseType.FullName!,
+                writer => SchemaExport.WriteRecord(writer, baseType, SchemaExport.SuperNameOf(baseType), constructible: false)));
+        }
         return result;
     }
 
     // ===== プロパティ適用(ZTBS bag → public フィールド/プロパティ) =====
 
-    private static void ApplyBag(Component instance, Dictionary<string, object?> bag)
+    internal static void ApplyBag(object instance, Dictionary<string, object?> bag)
     {
         Type type = instance.GetType();
         foreach ((string name, object? value) in bag)
@@ -141,6 +196,65 @@ internal static class ReflectionScriptSupport
             catch (Exception e)
             {
                 Native.LogWarning($"Script property apply failed ({type.Name}.{name}): {e.Message}");
+            }
+        }
+    }
+
+    // ===== hard 参照の収集(ComponentDescriptor.CollectHardRefs。生成コード版 CollectHardRefs_* と同一意味論) =====
+
+    /// <summary>型(の [ZnProperty] メンバ・構造体の中・配列/List の要素)に hard 参照があるか。</summary>
+    private static bool ContainsHardRefs(Type type, HashSet<Type> visiting)
+    {
+        if (SchemaExport.IsHardResourceType(type)) { return true; }
+        if (SchemaExport.ElementTypeOf(type) is { } element) { return ContainsHardRefs(element, visiting); }
+        if (type != typeof(Component) && !typeof(Component).IsAssignableFrom(type) && !SchemaExport.IsUserStruct(type)) { return false; }
+        if (!visiting.Add(type)) { return false; }
+        try
+        {
+            foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (field.GetCustomAttribute<ZnPropertyAttribute>() != null && ContainsHardRefs(field.FieldType, visiting)) { return true; }
+            }
+            foreach (PropertyInfo property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (property.GetCustomAttribute<ZnPropertyAttribute>() != null && ContainsHardRefs(property.PropertyType, visiting)) { return true; }
+            }
+            return false;
+        }
+        finally
+        {
+            visiting.Remove(type);
+        }
+    }
+
+    private static void CollectHardRefsOf(Component instance, List<ResourceRef> output) => CollectHardRefsValue(instance, output, 0);
+
+    private static void CollectHardRefsValue(object? value, List<ResourceRef> output, int depth)
+    {
+        if (value == null || depth > 16) { return; }
+        Type type = value.GetType();
+        if (SchemaExport.IsHardResourceType(type))
+        {
+            ulong low = (ulong)type.GetProperty("Low")!.GetValue(value)!;
+            ulong high = (ulong)type.GetProperty("High")!.GetValue(value)!;
+            if (low != 0 || high != 0) { output.Add(new ResourceRef { Low = low, High = high }); }
+            return;
+        }
+        if (value is System.Collections.IList list && SchemaExport.ElementTypeOf(type) != null)
+        {
+            foreach (object? item in list) { CollectHardRefsValue(item, output, depth + 1); }
+            return;
+        }
+        if (!(value is Component) && !SchemaExport.IsUserStruct(type)) { return; }
+        foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (field.GetCustomAttribute<ZnPropertyAttribute>() != null) { CollectHardRefsValue(field.GetValue(value), output, depth + 1); }
+        }
+        foreach (PropertyInfo property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (property.GetCustomAttribute<ZnPropertyAttribute>() != null && property.GetMethod is { IsPublic: true })
+            {
+                CollectHardRefsValue(property.GetValue(value), output, depth + 1);
             }
         }
     }
@@ -264,6 +378,17 @@ internal static class ReflectionScriptSupport
         if (target == typeof(long)) { bool ok = TaggedConvert.TryGetLong(value, out long l); result = l; return ok; }
         if (target == typeof(bool)) { bool ok = TaggedConvert.TryGetBool(value, out bool b); result = b; return ok; }
         if (target == typeof(string)) { result = value as string; return result != null; }
+        if (target.IsGenericType && target.GetGenericTypeDefinition() == typeof(ScriptDataRef<>))
+        {
+            bool ok = TaggedConvert.TryGetResourceRef(value, out ResourceRef asset);
+            result = Activator.CreateInstance(target, asset.Low, asset.High); // ScriptData 資産の Guid
+            return ok;
+        }
+        if (target.IsGenericType && target.GetGenericTypeDefinition() == typeof(SubclassOf<>))
+        {
+            result = Activator.CreateInstance(target, value as string); // 型参照 = 型名の文字列
+            return value is string;
+        }
         if (target.IsEnum)
         {
             if (value is not long enumValue)
@@ -287,6 +412,16 @@ internal static class ReflectionScriptSupport
                 return false;
             }
             result = reference.Entity != 0 ? SchemaExport.GetComponentByType(new Entity(reference.Entity), target, reference.Component) : null;
+            return true;
+        }
+        if (SchemaExport.IsHardResourceType(target))
+        {
+            // hard 参照(無印のアセット型): wire は {low,high}。public ctor (low, high) で構築する。
+            if (!TaggedConvert.TryGetResourceRef(value, out ResourceRef hard))
+            {
+                return false;
+            }
+            result = Activator.CreateInstance(target, hard.Low, hard.High);
             return true;
         }
         if (target.IsGenericType && target.GetGenericTypeDefinition() == typeof(ResourceId<>))

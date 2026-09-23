@@ -1,0 +1,24 @@
+#pragma once
+#include <ZnAsset/ProductBlob.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Reflection/TypeInfo.h> // ZNSTRUCT/ZNPROPERTY マーカー(product 宣言)
+#include <cstdint>
+
+namespace zen
+{
+	/**
+	* レベル product の wire 宣言(Docs/Design/GameFramework.md §3。この POD 宣言 = レイアウトの単一真実)。
+	* Prefab と同じエンティティ列に、レベル全体の設定を足したもの。読み手は ResLevel だけ(Prefab は PrefabProduct のまま)。
+	* 書き手は C#(LevelCooker → 生成 LevelProductWriter)。設定が参照する資産は cook が Hard の依存(Imports)にする。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct LevelProduct final
+	{
+		/** cooked エンティティ列(PrefabProduct::entities と同じ形式。復号は PrefabInstantiator)。 */
+		ZNPROPERTY(Field = 1)
+		ProductSpan<uint8_t> entities{};
+		/** レベル設定: 既定の Experience(ScriptData 資産)。無効 = 指定なし。 */
+		ZNPROPERTY(Field = 2)
+		Guid defaultExperience{};
+	};
+}

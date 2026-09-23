@@ -22,13 +22,31 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace zen
 {
 	int32_t MainRun()
 	{
-		const Path logPath{ PathOps::Combine(Paths::SavedDirectory(), u8"Zen.log") };
-		FileLogSink fileLogSink{ logPath };
+		// Zen.log を別のランタイム(エディタの埋め込みランタイムなど)が掴んでいるときは Zen-2.log … へ書く
+		// (同時に動かした検証用ランタイムのログが消えないように)。
+		std::optional<FileLogSink> fileLogSink{};
+		for (int32_t attempt{ 1 }; attempt <= 9; ++attempt)
+		{
+			std::u8string name{ u8"Zen" };
+			if (attempt > 1)
+			{
+				name += u8"-";
+				name += static_cast<char8_t>(u8'0' + attempt);
+			}
+			name += u8".log";
+			fileLogSink.emplace(PathOps::Combine(Paths::SavedDirectory(), name.c_str()));
+			if (fileLogSink->IsOpen())
+			{
+				break;
+			}
+			fileLogSink.reset();
+		}
 
 		if (const std::optional<StringView> commandletName{ CommandLine::Get().GetOptionValue(u8"run") })
 		{

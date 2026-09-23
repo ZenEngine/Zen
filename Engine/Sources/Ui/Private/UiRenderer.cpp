@@ -396,10 +396,11 @@ namespace zen
 		_windowDrawItems[&window].assign(items.begin(), items.end());
 	}
 
-	void UiRenderer::RequestScreenshot(StringView fileName)
+	void UiRenderer::RequestScreenshot(StringView fileName, const UiWindow* window)
 	{
 		_screenshotRequested = true;
 		_screenshotRequestName = String{ fileName };
+		_screenshotWindow = window;
 	}
 
 	void UiRenderer::RequestViewportCapture(const ViewportId id)
@@ -949,10 +950,11 @@ namespace zen
 
 		// スクリーンショット要求: グラフ実行後(backbuffer は epilogue で Present 状態)、Present の直前に
 		// 同期コピーで読み戻して PNG 保存する。TakeScreenShot コマンド / --screenshot-frame から要求される。
-		// 対象はオーバーレイ窓(=メイン)のみ。
-		if (overlay && _screenshotRequested)
+		// 対象は指定窓(プレビュー窓など)、指定が無ければオーバーレイ窓(=メイン)。
+		if (_screenshotRequested && (_screenshotWindow != nullptr ? &window == _screenshotWindow : overlay))
 		{
 			_screenshotRequested = false;
+			_screenshotWindow = nullptr;
 			CaptureScreenshot(backBufferTexture);
 		}
 

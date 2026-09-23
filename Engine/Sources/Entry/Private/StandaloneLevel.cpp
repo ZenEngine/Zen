@@ -1,4 +1,5 @@
 #include "StandaloneLevel.h"
+#include "StartupAsset.h"
 #include <ZnAsset/AssetFile.h>         // ReadAssetFileHeader(identity の解決に header だけ読む)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
@@ -9,6 +10,8 @@
 #include <ZnEngine/Assets/ResLevel.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Entity/PrefabInstantiator.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Gameplay/WorldGameSettings.h>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -190,28 +193,37 @@ namespace zen
 			sourceCount, cookedCount, project.c_str());
 	}
 
-	bool SpawnStartupLevel(World& world, ResourceManager& resources, const StringView levelIdentity)
+	std::optional<Guid> ResolveStartupAsset(const StringView identity, const AssetTypeId expectedType, const char8_t* option)
 	{
 		// identity → Guid。Guid 文字列ならそのまま、そうでなければ仮想パス → source の header から読む。
-		std::optional<Guid> guid{ ParseGuid(levelIdentity) };
+		if (std::optional<Guid> guid{ ParseGuid(identity) })
+		{
+			return guid;
+		}
+		const std::filesystem::path sourceFile{ VirtualPathToSourceFile(identity) };
+		const std::u8string sourcePath{ sourceFile.u8string() };
+		const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(sourcePath.c_str()) };
+		if (!header)
+		{
+			ZEN_LOG(LogStandaloneLevel, Error, u8"{Option}: アセットが見つかりません: {Identity} → {Path}",
+				option, std::u8string{ identity.GetData(), identity.Len() }.c_str(), sourcePath.c_str());
+			return std::nullopt;
+		}
+		if (header->assetTypeId != expectedType)
+		{
+			ZEN_LOG(LogStandaloneLevel, Error, u8"{Option}: 型が違います(assetTypeId={TypeId}): {Path}",
+				option, header->assetTypeId.value, sourcePath.c_str());
+			return std::nullopt;
+		}
+		return header->assetGuid;
+	}
+
+	bool SpawnStartupLevel(World& world, ResourceManager& resources, const StringView levelIdentity)
+	{
+		const std::optional<Guid> guid{ ResolveStartupAsset(levelIdentity, ResLevel::kTypeId, u8"--level") };
 		if (!guid)
 		{
-			const std::filesystem::path sourceFile{ VirtualPathToSourceFile(levelIdentity) };
-			const std::u8string sourcePath{ sourceFile.u8string() };
-			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(sourcePath.c_str()) };
-			if (!header)
-			{
-				ZEN_LOG(LogStandaloneLevel, Error, u8"--level: レベルが見つかりません: {Identity} → {Path}",
-					std::u8string{ levelIdentity.GetData(), levelIdentity.Len() }.c_str(), sourcePath.c_str());
-				return false;
-			}
-			if (header->assetTypeId != ResLevel::kTypeId)
-			{
-				ZEN_LOG(LogStandaloneLevel, Error, u8"--level: レベル型ではありません(assetTypeId={TypeId}): {Path}",
-					header->assetTypeId.value, sourcePath.c_str());
-				return false;
-			}
-			guid = header->assetGuid;
+			return false;
 		}
 
 		const ResourceId id{ *guid };
@@ -237,6 +249,11 @@ namespace zen
 		}
 		ZEN_LOG(LogStandaloneLevel, Info, u8"--level: {Count} エンティティを実体化しました({Id})",
 			static_cast<uint32_t>(spawned.entities.size()), ToEditorGuidString(*guid).c_str());
+		// レベル設定(既定の Experience)を起動構成へ(Play 開始時に game world へ写る。GameFramework.md §3)。
+		if (WorldGameSettings* const settings{ world.Subsystems().Get<WorldGameSettings>() })
+		{
+			settings->levelExperience = level->DefaultExperience();
+		}
 		return true;
 	}
 }

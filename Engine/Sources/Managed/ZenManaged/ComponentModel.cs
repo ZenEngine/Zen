@@ -16,6 +16,23 @@ public sealed class ComponentAttribute : Attribute
 /// パスは "カテゴリ/…/表示名"('/' 区切り。末尾が表示名)。<see cref="ComponentAttribute"/> と併用する。
 /// 付いていない <c>[Component]</c> は登録はされるがメニューには出ない(基底・内部用・RequireComponent の自動追加専用)。
 /// </summary>
+/// <summary>
+/// 型の旧名(Docs/Design/ScriptData.md §3)。改名したスクリプト型に付けると、保存済みの旧名(スクリプトのアンカー・
+/// 型参照・ScriptData アセットの型名)が新しい型へ読み替えられる。改名と同じ変更で付けること(書き忘れると参照が切れる)。
+/// 複数可。旧名で見つかったものは再保存で新名に置き換わる。
+/// </summary>
+[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
+public sealed class FormerNameAttribute : Attribute
+{
+    public FormerNameAttribute(string name)
+    {
+        Name = name;
+    }
+
+    /// <summary>旧名(改名前の完全名)。</summary>
+    public string Name { get; }
+}
+
 [AttributeUsage(AttributeTargets.Class, Inherited = false)]
 public sealed class AddComponentMenuAttribute : Attribute
 {

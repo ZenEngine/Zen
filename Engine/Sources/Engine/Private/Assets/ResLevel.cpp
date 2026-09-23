@@ -1,0 +1,31 @@
+#include <ZnAsset/ProductBlob.h>
+#include <ZnEngine/Assets/ResLevel.h>
+#include <ZnEngine/Assets/Products/LevelProduct.h>
+#include <ZnEngine/Engine.products.generated.h> // ProductTraits<LevelProduct>
+
+#include <optional>
+#include <utility>
+
+namespace zen
+{
+	bool ResLevel::LoadProduct(ResourceLoadContext& ctx)
+	{
+		// LevelProduct(エンティティ列 + レベル設定)。開けなければ設定を持つ前の PrefabProduct として読む(互換)。
+		const std::optional<ProductView<LevelProduct>> view{ ProductView<LevelProduct>::Open(ctx.payload.Bytes()) };
+		if (!view)
+		{
+			_defaultExperience = Guid{};
+			return ResPrefab::LoadProduct(ctx);
+		}
+		const std::optional<Span<const uint8_t>> entities{ view->TryResolve(view->Root().entities) };
+		if (!entities || entities->empty())
+		{
+			return false;
+		}
+		const Span<const std::byte> cooked{ reinterpret_cast<const std::byte*>(entities->data()), entities->size() };
+		_defaultExperience = view->Root().defaultExperience;
+		AdoptProduct(std::move(ctx.payload)); // blob を保持 = view の裏付け
+		SetCookedView(cooked);
+		return true;
+	}
+}

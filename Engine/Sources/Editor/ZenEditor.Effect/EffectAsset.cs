@@ -18,6 +18,9 @@ namespace ZenEditor.Effect
         Bool = 6,
         FloatRamp = 7,
         ColorRamp = 8,
+
+        /// <summary>Channel への参照(EffectChannel)。値はスタックで Channel 名に結び付ける。</summary>
+        Channel = 9,
     }
 
     /// <summary>パラメータの値の取り方(スタックの行で切り替える。種類の変更はソースを変える = 再コンパイル)。</summary>
@@ -57,6 +60,9 @@ namespace ZenEditor.Effect
 
         /// <summary>発生源が <see cref="EffectSpawner.Spacing"/> メートル進むごとに 1 個。</summary>
         PerDistance = 3,
+
+        /// <summary>Channel <see cref="EffectSpawner.Channel"/> の前フレームのイベント 1 件につき <see cref="EffectSpawner.Count"/> 個。</summary>
+        FromChannel = 4,
     }
 
     public enum EffectLookKind : byte
@@ -98,6 +104,9 @@ namespace ZenEditor.Effect
         /// <summary><see cref="EffectParamSource.Input"/> のときの Input 名。</summary>
         [ZnProperty] public string Input { get; set; } = string.Empty;
         [ZnProperty] public EffectInputCapture Capture { get; set; }
+
+        /// <summary>Channel 型パラメータが結び付く Channel 名(空 = 何もしない)。</summary>
+        [ZnProperty] public string Channel { get; set; } = string.Empty;
 
         /// <summary>ランプ型パラメータの制御点(Time 昇順でなくてよい。cook が並べる)。空ならモジュールの既定。</summary>
         [ZnProperty] public List<EffectRampStop> Stops { get; set; } = new();
@@ -142,6 +151,9 @@ namespace ZenEditor.Effect
         [ZnProperty] public float Interval { get; set; }
         [ZnProperty] public float Spacing { get; set; } = 0.1f;
 
+        /// <summary><see cref="EffectSpawnerKind.FromChannel"/> が読む Channel 名。</summary>
+        [ZnProperty] public string Channel { get; set; } = string.Empty;
+
         public EffectSpawner Clone() => (EffectSpawner)MemberwiseClone();
     }
 
@@ -150,6 +162,9 @@ namespace ZenEditor.Effect
         [ZnProperty] public EffectLookKind Kind { get; set; } = EffectLookKind.Sprite;
         [ZnProperty] public AssetId Material { get; set; }
         [ZnProperty] public EffectSpriteFacing Facing { get; set; }
+
+        /// <summary>ソフトフェードの距離(m)。背後の不透明面との奥行き差がこれ以下で薄くする。0 = しない。</summary>
+        [ZnProperty] public float SoftFade { get; set; } = 0.25f;
 
         public EffectLook Clone() => (EffectLook)MemberwiseClone();
     }
@@ -180,6 +195,17 @@ namespace ZenEditor.Effect
         }
     }
 
+    /// <summary>
+    /// Effect 内の Channel(EffectSystem.md §4)。v0 の payload は固定の EffectEvent(位置・速度・法線・色・値)。
+    /// 容量と連鎖の深さの上限は Effect で共通(<see cref="EffectAsset.ChannelCapacity"/> / <see cref="EffectAsset.MaxGeneration"/>)。
+    /// </summary>
+    public sealed class EffectChannelDef
+    {
+        [ZnProperty] public string Name { get; set; } = string.Empty;
+
+        public EffectChannelDef Clone() => (EffectChannelDef)MemberwiseClone();
+    }
+
     /// <summary>ゲームへ公開するパラメータ(型付き)。ランプ型は使えない。</summary>
     public sealed class EffectInput
     {
@@ -204,16 +230,29 @@ namespace ZenEditor.Effect
 
         [ZnProperty] public List<EffectPart> Parts { get; set; } = new();
 
+        [ZnProperty] public List<EffectChannelDef> Channels { get; set; } = new();
+
+        /// <summary>Channel 1 本・1 フレームあたりのイベント数の上限(超えた分は捨てて数える)。</summary>
+        [ZnProperty] public int ChannelCapacity { get; set; } = 256;
+
+        /// <summary>イベントの連鎖の深さの上限(ゲームから書いたもの = 0、そこから生まれた粒が書くもの = 1 …)。</summary>
+        [ZnProperty] public int MaxGeneration { get; set; } = 4;
+
         /// <summary>読み込み直後・cook 前に null を空へ直す。</summary>
         public void EnsureShape()
         {
             Inputs ??= new List<EffectInput>();
             Parts ??= new List<EffectPart>();
+            Channels ??= new List<EffectChannelDef>();
             foreach (EffectPart part in Parts)
             {
                 part.Spawn ??= new List<EffectSpawner>();
                 part.Behavior ??= new List<EffectModuleInstance>();
                 part.Look ??= new EffectLook();
+                foreach (EffectSpawner spawner in part.Spawn)
+                {
+                    spawner.Channel ??= string.Empty;
+                }
                 foreach (EffectModuleInstance module in part.Behavior)
                 {
                     module.Params ??= new List<EffectParamValue>();
@@ -222,6 +261,7 @@ namespace ZenEditor.Effect
                         value.Stops ??= new List<EffectRampStop>();
                         value.Name ??= string.Empty;
                         value.Input ??= string.Empty;
+                        value.Channel ??= string.Empty;
                     }
                 }
             }

@@ -28,5 +28,11 @@ namespace ZenEditor.Settings
         public SettingsFileAttribute(SettingsFileType type) => Type = type;
 
         public SettingsFileType Type { get; }
+
+        /// <summary>
+        /// <see cref="SettingsFileType.PerProject"/> の保存先ファイル名(拡張子なし。プロジェクトの Config/ 直下)。
+        /// 未指定 = "ProjectEditor"(エディタのプロジェクト設定)。例: ゲームの設定は "Game"(= Config/Game.toml。cook が読む)。
+        /// </summary>
+        public string? FileName { get; set; }
     }
 }

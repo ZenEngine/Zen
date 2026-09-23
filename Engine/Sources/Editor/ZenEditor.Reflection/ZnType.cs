@@ -93,5 +93,17 @@ namespace ZenEditor.Reflection
         /// 基底の "default" ではなく派生の既定構築値にするための情報。<see cref="DefaultValues.ForClass"/> が最派生優先で適用する。
         /// </summary>
         public IReadOnlyList<Property> InheritedDefaults { get; init; } = Array.Empty<Property>();
+
+        /// <summary>
+        /// 型の旧名(C# [FormerName] / C++ ZNCLASS(FormerName)。schema "formerNames")。<see cref="TypeRegistry"/> の名前引きは
+        /// 旧名もこの型へ解決する(保存は正典名で書くので、開いて保存すれば新名に置き換わる)。<c>Docs/Design/ScriptData.md</c> §3。
+        /// </summary>
+        public IReadOnlyList<string> FormerNames { get; init; } = Array.Empty<string>();
+
+        /// <summary>
+        /// ScriptData のクラスをエディタの作成メニューに出すときのパス(C# [CreateMenu("…")]。schema "createMenu")。
+        /// null = メニューに直接は出さない(型を選ぶ作成画面では選べる)。<c>Docs/Design/ScriptData.md</c> §4。
+        /// </summary>
+        public string? CreateMenu { get; init; }
     }
 }

@@ -244,10 +244,10 @@ namespace ZenEditor.Tests
             Assert.Equal(new float[] { 3, 6, 12 }, c.Keys.Select(k => k.Value));
             Assert.Equal(2, started); // 2 回の操作 = 2 セッション
 
-            // 縮小で同 tick に潰れたら後勝ち(キー数が減る)
+            // 縮小で同 tick に潰れるなら何もしない(キーを消さない)
             s.SelectAll();
-            s.ScaleSelected(0.01, 1, pivotTick: 80, pivotValue: 0);
-            Assert.Single(c.Keys);
+            Assert.False(s.ScaleSelected(0.01, 1, pivotTick: 80, pivotValue: 0));
+            Assert.Equal(3, c.Keys.Count);
         }
 
         [Fact]

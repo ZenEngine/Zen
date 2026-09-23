@@ -29,23 +29,43 @@ namespace ZenEditor.Settings
 
         /// <summary>型指定でセッションを開く(Preferences の発見経路用)。</summary>
         ConfigEditSession Open(Type type);
+
+        /// <summary>設定を保存した直後(引数 = 設定クラスの型)。保存された値を使う側が読み直す合図。</summary>
+        event Action<Type>? Saved
+        {
+            add { }
+            remove { }
+        }
     }
 
     /// <summary>
     /// 層状 TOML 設定サービス。読み取り専用の下位層(Engine/Project)→ 書き込み可能な User 層の順で
     /// 上書きマージし、編集は User 層(<see cref="_userFilePath"/>)へスパースに書き戻す。
     /// 下位層が未指定でも「C# 既定値 + User 層」で機能する(縦串の最小構成)。
+    ///
+    /// <para>
+    /// <see cref="SettingsFileType.PerProject"/> の設定(プロジェクトの Config ディレクトリが与えられたとき)は User 層を使わず、
+    /// プロジェクトのファイル(<c>Config/&lt;FileName&gt;.toml</c>)が書き込み先 = 最上位の層になる(チームで共有する値。
+    /// 個人の上書きで cook の結果が変わらないように)。
+    /// </para>
     /// </summary>
     public sealed class ConfigService : IConfigService
     {
         private readonly string _userFilePath;
         private readonly IReadOnlyList<string> _baseLayerFiles;
+        private readonly string? _projectConfigDir;
 
-        public ConfigService(string userFilePath, IReadOnlyList<string>? baseLayerFiles = null)
+        /// <summary>プロジェクト単位の設定の既定のファイル名(拡張子なし)。</summary>
+        public const string DefaultProjectFileName = "ProjectEditor";
+
+        public ConfigService(string userFilePath, IReadOnlyList<string>? baseLayerFiles = null, string? projectConfigDir = null)
         {
             _userFilePath = userFilePath;
             _baseLayerFiles = baseLayerFiles ?? Array.Empty<string>();
+            _projectConfigDir = projectConfigDir;
         }
+
+        public event Action<Type>? Saved;
 
         public T Load<T>() where T : new() => (T)LoadObject(typeof(T));
 
@@ -61,36 +81,66 @@ namespace ZenEditor.Settings
             return new ConfigEditSession(schema, instance, new NativeTarget(instance), () => SaveObject(instance));
         }
 
-        // 既定インスタンス + 各層(下→User)の上書きで実効値を組む。
+        // 既定インスタンス + 各層(下→書き込み先)の上書きで実効値を組む。
         private object LoadObject(Type type)
         {
             object instance = Activator.CreateInstance(type)!;
             string section = SectionOf(type);
+            string target = WritableFileOf(type);
             foreach (string layer in _baseLayerFiles)
             {
-                ApplyLayer(layer, section, instance);
+                if (!SamePath(layer, target)) // 書き込み先が下位層にも並んでいたら最上位として 1 回だけ読む
+                {
+                    ApplyLayer(layer, section, instance);
+                }
             }
-            ApplyLayer(_userFilePath, section, instance);
+            ApplyLayer(target, section, instance);
             return instance;
         }
 
-        // 既定との差分だけを User 層へスパースに書き戻す(全リセットなら節ごと消える)。
+        // 既定との差分だけを書き込み先の層へスパースに書き戻す(全リセットなら節ごと消える)。
         private void SaveObject(object instance)
         {
             Type type = instance.GetType();
             string section = SectionOf(type);
-            TomlTable root = ReadTable(_userFilePath);
+            string target = WritableFileOf(type);
+            TomlTable root = ReadTable(target);
 
             RemoveSection(root, section);
             TomlConfig.WriteSection(root, section, instance, Activator.CreateInstance(type)!);
 
-            string? dir = Path.GetDirectoryName(_userFilePath);
+            string? dir = Path.GetDirectoryName(target);
             if (!string.IsNullOrEmpty(dir))
             {
                 Directory.CreateDirectory(dir);
             }
-            File.WriteAllText(_userFilePath, Toml.FromModel(root));
+            File.WriteAllText(target, Toml.FromModel(root));
+            Saved?.Invoke(type);
         }
+
+        /// <summary>
+        /// 設定クラスの書き込み先ファイル。プロジェクト単位の設定はプロジェクトの Config ディレクトリ(与えられていれば)、
+        /// それ以外は User 層。
+        /// </summary>
+        public string WritableFileOf(Type type)
+        {
+            if (_projectConfigDir != null && SettingsFileTypeOf(type) == SettingsFileType.PerProject)
+            {
+                return ProjectFileOf(_projectConfigDir, type);
+            }
+            return _userFilePath;
+        }
+
+        /// <summary>プロジェクト単位の設定クラスのファイル(<c>&lt;configDir&gt;/&lt;FileName&gt;.toml</c>)。</summary>
+        public static string ProjectFileOf(string projectConfigDir, Type type)
+        {
+            string name = ((SettingsFileAttribute?)Attribute.GetCustomAttribute(type, typeof(SettingsFileAttribute)))?.FileName
+                ?? DefaultProjectFileName;
+            return Path.Combine(projectConfigDir, name + ".toml");
+        }
+
+        private static bool SamePath(string a, string b) =>
+            string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
 
         /// <summary>セクション名はクラス名をそのまま使う。</summary>
         public static string SectionOf(Type type) => type.Name;

@@ -1,0 +1,622 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
+using ZenEditor.Effect;
+using ZenEditor.Effect.Compile;
+using ZenEditor.Effect.Editing;
+using ZenEditor.Effect.Modules;
+using ZenEditor.UndoRedo;
+
+namespace ZenEditor.EffectEditor.ViewModels
+{
+    /// <summary>診断 1 件(右下の一覧)。</summary>
+    public sealed record EffectDiagnosticItem(EffectDiagnostic Diagnostic, string Location)
+    {
+        public bool IsError => Diagnostic.Severity == EffectDiagnosticSeverity.Error;
+        public bool IsWarning => Diagnostic.Severity == EffectDiagnosticSeverity.Warning;
+        public string Severity => Diagnostic.Severity.ToString();
+        public string Message => Diagnostic.Code != null ? $"{Diagnostic.Code}: {Diagnostic.Message}" : Diagnostic.Message;
+        public string? Hint => Diagnostic.Hint;
+        public bool HasHint => !string.IsNullOrEmpty(Diagnostic.Hint);
+        public string? FileLine => Diagnostic.File != null ? $"{Path.GetFileName(Diagnostic.File)}({Diagnostic.Line})" : null;
+    }
+
+    /// <summary>
+    /// Effect 資産エディタタブ 1 枚ぶんの VM。編集の実体は <see cref="Document"/>(UI 非依存)。ここはスタックの行の並び・
+    /// 選択と詳細・Undo 登録・dirty・保存・診断(編集ごとの軽い検査 + ボタンでのシェーダ込み検査)・テキスト(TOML)を受け持つ。
+    /// Undo は窓ローカル。1 操作 / 1 ジェスチャ = 1 件。
+    /// </summary>
+    public sealed partial class EffectEditorViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
+    {
+        private readonly IAssetManager _assets;
+        private readonly ILogService? _log;
+        private readonly DispatcherTimer _analyzeTimer;
+        private bool _applyingUndo;
+        private string _structureKey = string.Empty;
+        private int _compileGeneration;
+
+        public EffectEditorViewModel(IAssetManager assets, ILogService? log = null)
+        {
+            _assets = assets;
+            _log = log;
+            _assets.DirtyChanged += OnDirtyChanged;
+            _analyzeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            _analyzeTimer.Tick += (_, _) =>
+            {
+                _analyzeTimer.Stop();
+                Analyze();
+            };
+        }
+
+        public IUndoRedo Undo { get; } = new UndoRedoHistory();
+
+        [ObservableProperty]
+        public partial EffectDocument? Document { get; set; }
+
+        public ObservableCollection<EffectStackNode> Stack { get; } = new();
+
+        public ObservableCollection<EffectDiagnosticItem> Diagnostics { get; } = new();
+
+        [ObservableProperty]
+        public partial EffectStackNode? SelectedNode { get; set; }
+
+        [ObservableProperty]
+        public partial EffectDetails? Details { get; set; }
+
+        [ObservableProperty]
+        public partial string AssetTitle { get; set; } = string.Empty;
+
+        [ObservableProperty]
+        public partial bool IsDirty { get; set; }
+
+        [ObservableProperty]
+        public partial string DiagnosticsSummary { get; set; } = string.Empty;
+
+        [ObservableProperty]
+        public partial bool IsCompiling { get; set; }
+
+        /// <summary>プレビューの操作と指標(埋め込みランタイムがある本体だけ。テスト / ヘッドレスでは null)。</summary>
+        [ObservableProperty]
+        public partial EffectPreviewViewModel? Preview { get; set; }
+
+        partial void OnPreviewChanged(EffectPreviewViewModel? value) => Analyze();
+
+        /// <summary>テキスト(TOML)タブの中身。編集してから Apply で取り込む(Undo 1 件)。</summary>
+        [ObservableProperty]
+        public partial string Text { get; set; } = string.Empty;
+
+        [ObservableProperty]
+        public partial string TextStatus { get; set; } = string.Empty;
+
+        public AssetId AssetId { get; private set; }
+
+        /// <summary>中身が変わった(プレビューの作り直しの合図。ジェスチャ中の途中値も含む)。</summary>
+        public event Action? ContentChanged;
+
+        /// <summary>保存が終わった(プレビューが cook 済みの資産を読み直す合図)。</summary>
+        public event Action? Saved;
+
+        // ===== タブ契約 =====
+        public string TabTitle => string.IsNullOrEmpty(AssetTitle) ? "Effect" : AssetTitle;
+        partial void OnAssetTitleChanged(string value) => OnPropertyChanged(nameof(TabTitle));
+        public Action? CloseWindow { get; private set; }
+        Action? ZenEditor.UI.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
+        void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Detach();
+
+        public void Detach()
+        {
+            _analyzeTimer.Stop();
+            _assets.DirtyChanged -= OnDirtyChanged;
+            if (Document != null)
+            {
+                Document.EditCommitted -= OnEditCommitted;
+                Document.Changed -= OnDocumentChanged;
+            }
+        }
+
+        /// <summary>編集対象を結ぶ(Provider がロード済みで渡す)。</summary>
+        public void SetAsset(EffectAsset asset, AssetId assetId, string virtualPath, EffectModuleLibrary library)
+        {
+            AssetId = assetId;
+            OnPropertyChanged(nameof(AssetId));
+            AssetTitle = string.IsNullOrWhiteSpace(virtualPath) ? assetId.ToString() : Path.GetFileNameWithoutExtension(virtualPath);
+            IsDirty = assetId.IsValid && _assets.IsDirty(assetId);
+            if (Document != null)
+            {
+                Document.EditCommitted -= OnEditCommitted;
+                Document.Changed -= OnDocumentChanged;
+            }
+            var doc = new EffectDocument(asset, library);
+            doc.EditCommitted += OnEditCommitted;
+            doc.Changed += OnDocumentChanged;
+            Document = doc;
+            RebuildStack();
+            SelectedNode = Stack.OfType<EffectModuleNode>().FirstOrDefault() ?? Stack.FirstOrDefault();
+            RefreshText();
+            Analyze();
+            OnPropertyChanged(nameof(TabTitle));
+        }
+
+        // ===== スタック =====
+
+        /// <summary>スタックの構成(行の並びと見出しの文字)。これが変わったときだけ行を作り直す(値の変更では作り直さない)。</summary>
+        private string StructureKey()
+        {
+            if (Document == null)
+            {
+                return string.Empty;
+            }
+            var sb = new StringBuilder();
+            EffectAsset a = Document.Asset;
+            sb.Append(a.Inputs.Count).Append('/').Append(a.Channels.Count).Append('|');
+            foreach (EffectPart part in a.Parts)
+            {
+                sb.Append(part.Id).Append(part.Name).Append(part.Enabled).Append(part.Capacity).Append(part.Look.Facing).Append('[');
+                foreach (EffectSpawner s in part.Spawn)
+                {
+                    sb.Append(s.Id).Append(s.Enabled).Append(s.Kind).Append(s.Rate).Append(s.Count).Append(s.Time).Append(s.Interval)
+                        .Append(s.Spacing).Append(s.Channel).Append(',');
+                }
+                foreach (EffectModuleInstance m in part.Behavior)
+                {
+                    sb.Append(m.Id).Append(m.Enabled).Append(m.Params.Count).Append(',');
+                }
+                sb.Append(']');
+            }
+            return sb.ToString();
+        }
+
+        private void RebuildStack()
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            string? selectedKey = SelectedNode?.Key;
+            var expanded = Stack.OfType<EffectPartNode>().ToDictionary(p => p.Part.Id, p => p.IsExpanded);
+            _structureKey = StructureKey();
+
+            var nodes = new List<EffectStackNode> { new EffectRootNode(Document) };
+            EffectAsset asset = Document.Asset;
+            for (int i = 0; i < asset.Parts.Count; i++)
+            {
+                EffectPart part = asset.Parts[i];
+                var header = new EffectPartNode(Document, part, i) { IsExpanded = !expanded.TryGetValue(part.Id, out bool e) || e };
+                nodes.Add(header);
+                if (!header.IsExpanded)
+                {
+                    continue;
+                }
+                nodes.Add(new EffectLaneNode(Document, part, EffectLane.Spawn, part.Spawn.Count));
+                nodes.AddRange(part.Spawn.Select(s => new EffectSpawnerNode(Document, part, s)));
+                foreach ((EffectLane lane, EffectStage stage) in new[]
+                {
+                    (EffectLane.Init, EffectStage.Init), (EffectLane.Update, EffectStage.Update), (EffectLane.Evaluate, EffectStage.Evaluate),
+                })
+                {
+                    IReadOnlyList<EffectModuleInstance> modules = Document.ModulesIn(part, stage);
+                    nodes.Add(new EffectLaneNode(Document, part, lane, modules.Count));
+                    nodes.AddRange(modules.Select(m => new EffectModuleNode(Document, part, m)));
+                }
+                IReadOnlyList<EffectModuleInstance> unknown = Document.ModulesIn(part, null);
+                if (unknown.Count > 0)
+                {
+                    nodes.Add(new EffectLaneNode(Document, part, EffectLane.Unknown, unknown.Count));
+                    nodes.AddRange(unknown.Select(m => new EffectModuleNode(Document, part, m)));
+                }
+                nodes.Add(new EffectLaneNode(Document, part, EffectLane.Look, 1));
+                nodes.Add(new EffectLookNode(Document, part));
+            }
+
+            Stack.Clear();
+            foreach (EffectStackNode node in nodes)
+            {
+                Stack.Add(node);
+            }
+            ApplyMarks();
+            EffectStackNode? reselect = selectedKey != null ? Stack.FirstOrDefault(n => n.Key == selectedKey) : null;
+            SelectedNode = reselect ?? (selectedKey != null ? Stack.FirstOrDefault() : SelectedNode);
+        }
+
+        public void ToggleExpanded(EffectPartNode node)
+        {
+            node.IsExpanded = !node.IsExpanded;
+            RebuildStack();
+        }
+
+        partial void OnSelectedNodeChanged(EffectStackNode? oldValue, EffectStackNode? newValue)
+        {
+            if (oldValue != null)
+            {
+                oldValue.IsSelected = false;
+            }
+            if (newValue != null)
+            {
+                newValue.IsSelected = true;
+            }
+            Details = CreateDetails(newValue);
+        }
+
+        private EffectDetails? CreateDetails(EffectStackNode? node)
+        {
+            if (Document == null || node == null)
+            {
+                return null;
+            }
+            return node switch
+            {
+                EffectRootNode => new EffectRootDetails(Document),
+                EffectPartNode p => new EffectPartDetails(Document, p.Part.Id),
+                EffectSpawnerNode s => new EffectSpawnerDetails(Document, s.Part.Id, s.Spawner.Id),
+                EffectModuleNode m => new EffectModuleDetails(Document, m.Part.Id, m.Instance.Id),
+                EffectLookNode l => new EffectLookDetails(Document, l.Part.Id),
+                EffectLaneNode lane => new EffectPartDetails(Document, lane.Part.Id),
+                _ => null,
+            };
+        }
+
+        // ===== 変更の受け取り =====
+
+        private void OnDocumentChanged()
+        {
+            ContentChanged?.Invoke();
+            if (Document == null || Document.InGesture)
+            {
+                return; // ドラッグ中は詳細を作り直さない(値はコントロールが持っている)
+            }
+            if (StructureKey() != _structureKey)
+            {
+                RebuildStack();
+            }
+            if (Details is { IsAlive: false })
+            {
+                Details = CreateDetails(SelectedNode);
+            }
+            else
+            {
+                Details?.Sync();
+            }
+            _analyzeTimer.Stop();
+            _analyzeTimer.Start();
+        }
+
+        private void OnEditCommitted(EffectEdit edit)
+        {
+            if (_applyingUndo || Document == null)
+            {
+                return;
+            }
+            EffectDocument doc = Document;
+            Undo.Push(edit.Label,
+                undo: () => { _applyingUndo = true; try { doc.Restore(edit.Before); } finally { _applyingUndo = false; } },
+                redo: () => { _applyingUndo = true; try { doc.Restore(edit.After); } finally { _applyingUndo = false; } });
+            MarkDirty();
+        }
+
+        /// <summary>数値欄のドラッグ / 入力の開始と終了(View が NumericBox / VectorBox のバブルイベントから呼ぶ)。</summary>
+        public void BeginGesture() => Document?.BeginGesture();
+
+        public void EndGesture()
+        {
+            if (Document == null || !Document.InGesture)
+            {
+                return;
+            }
+            string label = Details switch
+            {
+                EffectModuleDetails m => $"Edit {m.ModuleId}",
+                EffectSpawnerDetails => "Edit spawner",
+                EffectRootDetails => "Edit effect",
+                _ => "Edit",
+            };
+            Document.EndGesture(label);
+            OnDocumentChanged(); // ジェスチャ中に止めていた同期と検査を回す(差分が無くても)
+        }
+
+        // ===== 診断 =====
+
+        private void Analyze()
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            EffectCompileResult result = Document.AnalyzeResult(AssetTitle);
+            ShowDiagnostics(result.Diagnostics, shaders: false);
+            if (Preview != null && !result.HasErrors)
+            {
+                Preview.SetLayout(
+                    result.Parts.Select(p => p.Plan.Part.Name).ToList(),
+                    result.Parts.Count > 0 ? result.Parts[0].Plan.Channels : Array.Empty<string>(),
+                    result.Parts.Select(p => (long)p.Plan.ParticleBufferBytes + p.Plan.DisplayBufferBytes + p.Plan.ListBufferBytes).ToList());
+            }
+            Analyzed?.Invoke(result);
+        }
+
+        /// <summary>軽い検査が終わった(ライブプレビューはエラーが無いときだけ cook する)。</summary>
+        public event Action<EffectCompileResult>? Analyzed;
+
+        /// <summary>シェーダの実コンパイルまで行う検査(数秒かかる。バックグラウンド)。</summary>
+        [RelayCommand]
+        private async Task CompileAsync()
+        {
+            if (Document == null || IsCompiling)
+            {
+                return;
+            }
+            IsCompiling = true;
+            int generation = ++_compileGeneration;
+            try
+            {
+                EffectDocument doc = Document;
+                EffectAsset copy = new();
+                EffectSnapshot.Take(doc.Asset).ApplyTo(copy);
+                string name = AssetTitle;
+                EffectCompileResult result = await Task.Run(() =>
+                    new EffectCompiler(doc.Library).Compile(copy, name, new EffectCompileOptions { CompileShaders = true }));
+                if (generation == _compileGeneration)
+                {
+                    ShowDiagnostics(result.Diagnostics, shaders: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                _log?.Log(LogLevel.Error, $"Effect compile failed: {ex.Message}", "Effect");
+            }
+            finally
+            {
+                IsCompiling = false;
+            }
+        }
+
+        private void ShowDiagnostics(IReadOnlyList<EffectDiagnostic> diagnostics, bool shaders)
+        {
+            Diagnostics.Clear();
+            foreach (EffectDiagnostic d in diagnostics.OrderByDescending(d => d.Severity == EffectDiagnosticSeverity.Error)
+                         .ThenByDescending(d => d.Severity == EffectDiagnosticSeverity.Warning))
+            {
+                Diagnostics.Add(new EffectDiagnosticItem(d, LocationOf(d)));
+            }
+            int errors = diagnostics.Count(d => d.Severity == EffectDiagnosticSeverity.Error);
+            int warnings = diagnostics.Count(d => d.Severity == EffectDiagnosticSeverity.Warning);
+            DiagnosticsSummary = errors == 0 && warnings == 0
+                ? (shaders ? "OK (shaders compiled)" : "OK")
+                : $"{errors} error(s), {warnings} warning(s)" + (shaders ? " — shaders compiled" : string.Empty);
+            ApplyMarks();
+        }
+
+        private string LocationOf(EffectDiagnostic d)
+        {
+            if (Document == null)
+            {
+                return string.Empty;
+            }
+            EffectPart? part = d.Part is { } p ? Document.FindPart(p) : null;
+            EffectModuleInstance? module = d.ModuleInstance is { } m ? part?.Behavior.FirstOrDefault(x => x.Id == m)
+                ?? Document.Asset.Parts.SelectMany(x => x.Behavior).FirstOrDefault(x => x.Id == m) : null;
+            return (part?.Name, module?.Module) switch
+            {
+                ({ } pn, { } mn) => $"{pn} › {mn}",
+                ({ } pn, null) => pn,
+                (null, { } mn) => mn,
+                _ => string.Empty,
+            };
+        }
+
+        /// <summary>診断の付いた行に印を付ける(モジュール行と、その Part の見出し)。</summary>
+        private void ApplyMarks()
+        {
+            foreach (EffectStackNode node in Stack)
+            {
+                node.Mark = EffectDiagnosticMark.None;
+            }
+            foreach (EffectDiagnosticItem item in Diagnostics)
+            {
+                EffectDiagnostic d = item.Diagnostic;
+                if (d.Severity == EffectDiagnosticSeverity.Info)
+                {
+                    continue;
+                }
+                EffectDiagnosticMark mark = d.Severity == EffectDiagnosticSeverity.Error ? EffectDiagnosticMark.Error : EffectDiagnosticMark.Warning;
+                foreach (EffectStackNode node in Stack)
+                {
+                    bool hit = node switch
+                    {
+                        EffectModuleNode m => d.ModuleInstance == m.Instance.Id,
+                        EffectPartNode p => d.Part == p.Part.Id,
+                        EffectRootNode => d.Part == null && d.ModuleInstance == null,
+                        _ => false,
+                    };
+                    if (hit && node.Mark < mark)
+                    {
+                        node.Mark = mark;
+                    }
+                }
+            }
+        }
+
+        /// <summary>診断をダブルクリック → 該当の行を選ぶ。</summary>
+        public void Reveal(EffectDiagnosticItem item)
+        {
+            EffectStackNode? node = item.Diagnostic.ModuleInstance is { } m
+                ? Stack.OfType<EffectModuleNode>().FirstOrDefault(n => n.Instance.Id == m)
+                : item.Diagnostic.Part is { } p ? Stack.OfType<EffectPartNode>().FirstOrDefault(n => n.Part.Id == p) : null;
+            if (node != null)
+            {
+                SelectedNode = node;
+            }
+        }
+
+        // ===== スタックの操作 =====
+
+        [RelayCommand]
+        private void AddPart()
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            EffectPart part = Document.AddPart("Part");
+            SelectedNode = Stack.OfType<EffectPartNode>().FirstOrDefault(n => n.Part.Id == part.Id);
+        }
+
+        public void AddModule(EffectLaneNode lane, string moduleId)
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            EffectModuleInstance instance = Document.AddModule(lane.Part.Id, moduleId);
+            SelectedNode = Stack.OfType<EffectModuleNode>().FirstOrDefault(n => n.Instance.Id == instance.Id);
+        }
+
+        public void AddSpawner(EffectLaneNode lane, EffectSpawnerKind kind)
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            EffectSpawner spawner = Document.AddSpawner(lane.Part.Id, kind);
+            SelectedNode = Stack.OfType<EffectSpawnerNode>().FirstOrDefault(n => n.Spawner.Id == spawner.Id);
+        }
+
+        /// <summary>選択行を消す(Part 見出しなら Part ごと)。</summary>
+        [RelayCommand]
+        private void RemoveSelected()
+        {
+            if (Document == null || SelectedNode == null)
+            {
+                return;
+            }
+            int index = Stack.IndexOf(SelectedNode);
+            switch (SelectedNode)
+            {
+                case EffectPartNode p: Document.RemovePart(p.Part.Id); break;
+                case EffectSpawnerNode s: Document.RemoveSpawner(s.Part.Id, s.Spawner.Id); break;
+                case EffectModuleNode m: Document.RemoveModule(m.Part.Id, m.Instance.Id); break;
+                default: return;
+            }
+            SelectedNode = Stack.Count == 0 ? null : Stack[Math.Clamp(index - 1, 0, Stack.Count - 1)];
+        }
+
+        [RelayCommand]
+        private void DuplicateSelected()
+        {
+            if (Document == null || SelectedNode is not EffectPartNode p)
+            {
+                return;
+            }
+            EffectPart copy = Document.DuplicatePart(p.Part.Id);
+            SelectedNode = Stack.OfType<EffectPartNode>().FirstOrDefault(n => n.Part.Id == copy.Id);
+        }
+
+        [RelayCommand]
+        private void MoveSelectedUp() => MoveSelected(-1);
+
+        [RelayCommand]
+        private void MoveSelectedDown() => MoveSelected(+1);
+
+        private void MoveSelected(int delta)
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            switch (SelectedNode)
+            {
+                case EffectPartNode p:
+                    Document.MovePart(p.Part.Id, Document.Asset.Parts.IndexOf(p.Part) + delta);
+                    break;
+                case EffectModuleNode m:
+                    Document.MoveModuleWithinStage(m.Part.Id, m.Instance.Id, delta);
+                    break;
+            }
+        }
+
+        // ===== テキスト(TOML)=====
+
+        [RelayCommand]
+        private void RefreshText()
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            Text = Document.ToText();
+            TextStatus = string.Empty;
+        }
+
+        [RelayCommand]
+        private void ApplyText()
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            var diagnostics = new List<EffectDiagnostic>();
+            if (Document.ApplyText(Text, diagnostics))
+            {
+                TextStatus = "Applied.";
+                RefreshText();
+                TextStatus = "Applied.";
+            }
+            else
+            {
+                TextStatus = string.Join("\n", diagnostics.Select(d => d.Describe()));
+            }
+        }
+
+        // ===== Undo / dirty / 保存 =====
+
+        private void MarkDirty()
+        {
+            if (AssetId.IsValid)
+            {
+                _assets.MarkDirty(AssetId);
+            }
+            IsDirty = true;
+        }
+
+        private void OnDirtyChanged(AssetDirtyChanged change)
+        {
+            if (change.Id != AssetId)
+            {
+                return;
+            }
+            Dispatcher.UIThread.Post(() => IsDirty = change.IsDirty);
+        }
+
+        [RelayCommand]
+        private async Task SaveAsync()
+        {
+            if (Document == null || !AssetId.IsValid)
+            {
+                return;
+            }
+            try
+            {
+                await _assets.SaveAsync(Document.Asset);
+                Saved?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                _log?.Log(LogLevel.Error, $"Failed to save effect '{AssetTitle}': {ex.Message}", "Effect");
+            }
+        }
+
+        [RelayCommand]
+        private void UndoEdit() => Undo.Undo();
+
+        [RelayCommand]
+        private void RedoEdit() => Undo.Redo();
+    }
+}

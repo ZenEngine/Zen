@@ -1,3 +1,5 @@
+using System.Linq;
+
 namespace ZenEditor.Operations.Contracts
 {
     /// <summary>
@@ -46,5 +48,127 @@ namespace ZenEditor.Operations.Contracts
     {
         public string Summary =>
             $"{(Succeeded ? "OK" : "FAILED")}: {AssetPath} — {Parts.Length} part(s), {Errors} error(s), {Warnings} warning(s)";
+    }
+}
+
+namespace ZenEditor.Operations.Contracts
+{
+    /// <summary>
+    /// <c>zen effect preset &lt;folder&gt; &lt;name&gt; &lt;preset&gt;</c> — 最初の到達点の 3 種類(sparks / smoke / debris)の
+    /// Effect 資産を作る(EffectSystem.md §9)。中身は EffectPresets と同じ。
+    /// </summary>
+    [Operation("effect.preset", Description = "Create an Effect asset from a built-in preset (sparks, smoke, debris)",
+        Target = OperationTarget.Headless, TimeoutSeconds = 60)]
+    public sealed record EffectPresetRequest : IOperationRequest<EffectPresetResponse>
+    {
+        [Argument(Description = "Target virtual folder (e.g. /Game)")]
+        public string Folder { get; init; } = string.Empty;
+
+        [Argument(Description = "File base name without extension")]
+        public string Name { get; init; } = string.Empty;
+
+        [Argument(Description = "Preset: sparks | smoke | debris")]
+        public string Preset { get; init; } = string.Empty;
+    }
+
+    public sealed record EffectPresetResponse(string AssetPath, string Preset) : IHasSummary
+    {
+        public string Summary => $"Created {Preset} effect: {AssetPath}";
+    }
+}
+
+namespace ZenEditor.Operations.Contracts
+{
+    /// <summary>
+    /// <c>zen effect simulate &lt;assetPath&gt; [--frames N] [--dt s] [--level /Game/…] [--out json]</c> —
+    /// Effect を cook し、ランタイム(Zen-Entry)を画面外のウィンドウで起動して固定 dt で N フレーム回し、GPU から読み戻した統計を返す
+    /// (EffectSystem.md §6)。Effect はワールド原点に置く(bounds は Effect ローカルと比べられる)。
+    /// 見るもの: Part ごとの生存数(最大・最後)・生まれた総数・NaN / Inf の粒・実測 bounds、Channel の書き込み・容量超過・世代打ち切り。
+    /// レベル無しなら深度が無い = 深度衝突は起きない(衝突やイベントを見るときは --level)。
+    /// </summary>
+    [Operation("effect.simulate", Description = "Cook an Effect, run it on the GPU for N frames (fixed dt) and report alive counts, bounds, NaNs and channel overflow",
+        Target = OperationTarget.Headless, ReadOnly = true, TimeoutSeconds = 600)]
+    public sealed record EffectSimulateRequest : IOperationRequest<EffectSimulateResponse>
+    {
+        [Argument(Description = "Virtual path of the Effect asset")]
+        public string AssetPath { get; init; } = string.Empty;
+
+        [Option("frames", Description = "Frames to simulate (default 180)")]
+        public int Frames { get; init; } = 180;
+
+        [Option("dt", Description = "Fixed delta time in seconds (default 1/60)")]
+        public double Dt { get; init; } = 1.0 / 60.0;
+
+        [Option("level", Description = "Optional level to run in (virtual path). Without it there is no scene depth (no depth collision)")]
+        public string? Level { get; init; }
+
+        [Option("out", Description = "Write every per-frame sample (raw JSON from the runtime) to this file")]
+        public string? Out { get; init; }
+    }
+
+    public sealed record EffectSimulatePartSummary(
+        int Index, int Capacity, int MaxAlive, int FinalAlive, long TotalSpawned, long NanParticles, int FramesAtCapacity,
+        double[]? BoundsMin, double[]? BoundsMax);
+
+    public sealed record EffectSimulateChannelSummary(int Index, long Written, long Overflow, long DroppedByGeneration);
+
+    public sealed record EffectSimulateResponse(
+        string AssetPath, bool Succeeded, int Samples, double SimulatedSeconds,
+        EffectSimulatePartSummary[] Parts, EffectSimulateChannelSummary[] Channels, EffectDiagnosticInfo[] Diagnostics, string? RawFile)
+        : IHasSummary
+    {
+        public string Summary =>
+            $"{(Succeeded ? "OK" : "FAILED")}: {AssetPath} — {Samples} samples / {SimulatedSeconds:0.##}s, " +
+            string.Join(", ", Parts.Select(p => $"part{p.Index} alive max {p.MaxAlive}/{p.Capacity} nan {p.NanParticles}"));
+    }
+}
+
+namespace ZenEditor.Operations.Contracts
+{
+    /// <summary>
+    /// <c>zen effect dump &lt;assetPath&gt; [--out file]</c> — Effect 資産を TOML テキストにする(EffectSystem.md §6)。
+    /// 資産本体はバイナリ + ロックのまま、AI と人間はこのテキストで読み、<c>effect.apply</c> で書き戻す。
+    /// </summary>
+    [Operation("effect.dump", Description = "Print an Effect asset as TOML text (round-trips through effect.apply)",
+        Target = OperationTarget.Headless, ReadOnly = true, TimeoutSeconds = 60)]
+    public sealed record EffectDumpRequest : IOperationRequest<EffectDumpResponse>
+    {
+        [Argument(Description = "Virtual path of the Effect asset")]
+        public string AssetPath { get; init; } = string.Empty;
+
+        [Option("out", Description = "Write the TOML to this file instead of the response")]
+        public string? Out { get; init; }
+    }
+
+    public sealed record EffectDumpResponse(string AssetPath, string? Toml, string? OutFile) : IHasSummary
+    {
+        public string Summary => OutFile != null ? $"Wrote {AssetPath} to {OutFile}" : Toml ?? string.Empty;
+    }
+
+    /// <summary>
+    /// <c>zen effect apply &lt;assetPath&gt; &lt;tomlFile&gt; [--no-shader] [--force]</c> — TOML の内容で Effect 資産の中身を置き換える
+    /// (全置換。資産の AssetId は保つ)。書く前に effect.compile と同じ検査をし、エラーがあれば書かない(<c>--force</c> で書く)。
+    /// id を省いた Part / 行 / spawner には新しい Guid を振る(乱数の salt が変わる)ので、dump の id は残すこと。
+    /// </summary>
+    [Operation("effect.apply", Description = "Replace an Effect asset's contents from TOML (validated by compile before writing)",
+        Target = OperationTarget.Headless, TimeoutSeconds = 300)]
+    public sealed record EffectApplyRequest : IOperationRequest<EffectApplyResponse>
+    {
+        [Argument(Description = "Virtual path of the Effect asset")]
+        public string AssetPath { get; init; } = string.Empty;
+
+        [Argument(Description = "TOML file (as written by effect.dump)")]
+        public string TomlFile { get; init; } = string.Empty;
+
+        [Option("no-shader", Description = "Validate without compiling shaders")]
+        public bool NoShader { get; init; }
+
+        [Option("force", Description = "Write even if validation reports errors")]
+        public bool Force { get; init; }
+    }
+
+    public sealed record EffectApplyResponse(string AssetPath, bool Written, int Errors, int Warnings, EffectDiagnosticInfo[] Diagnostics) : IHasSummary
+    {
+        public string Summary => $"{(Written ? "Applied" : "NOT written")}: {AssetPath} — {Errors} error(s), {Warnings} warning(s)";
     }
 }

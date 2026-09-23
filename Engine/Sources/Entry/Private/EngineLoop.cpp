@@ -20,6 +20,7 @@
 #include <ZnInput/PlayerInput.h>          // ローカルプレイヤー単位の評価器+マッピング+デバイス割り当て
 #include <ZnInput/PlayerInputRegistry.h>  // プレイヤー台帳(WorldInputAttachment が参照)
 #include <ZnEngine/Input/WorldInputAttachment.h> // per-world: PlayerInputComponent → コンテキスト積み降ろし
+#include <ZnEngine/Gameplay/WorldGameSettings.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>      // 既定 UI コンテンツ(viewport スロットの器)
 #include <ZnUiCore/Widgets/UiViewportSlot.h> // シーン viewport の合成先スロット(矩形の真実=UI layout)
 #include <ZnAppCore/Window.h> // PlatformBaseWindow::GetClientSize(UIビューポートサイズ)
@@ -29,12 +30,16 @@
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h> // プレビュー窓の空
 #include "StandaloneLevel.h"                  // --level=<identity>(スタンドアロンのレベル起動)
+#include "StartupAsset.h"                     // --experience=<identity>(起動時の Experience の指定)
+#include <ZnEngine/Assets/ResProjectSettings.h>
+#include <ZnEngine/Assets/ResScriptData.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include "EffectConsole.h" // effect.spawn / effect.clear(検証用)
 #include <ZnEngine/Debug/ComponentVisualizer.h>
 #include <ZnEngine/Debug/EditorIconRegistry.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
@@ -697,6 +702,8 @@ namespace zen
 		world.Subsystems().Register<WorldInputAttachment>(_playerInputs.get(), _resourceManager.get());
 		// カメラ: View ごとの CameraDirector(視点の唯一の書き手)。実行側 client / C# / Sequence がここを叩く。
 		world.Subsystems().Register<WorldCameraAttachment>();
+		// 起動構成(Experience / GameRules の既定。Docs/Design/GameFramework.md §3)。C# の GameSession が Play 開始時に読む。
+		world.Subsystems().Register<WorldGameSettings>();
 	}
 
 	void EngineLoop::InitializeWorldSubsystems(World& world)
@@ -744,7 +751,7 @@ namespace zen
 		World& gameWorld{ _worldContext.CreateGameWorld() };
 		// 起動順は PopulatePlayWorld が真実: サブシステム(登録+初期化)→ 複製。複製時の NotifyEntityReady が
 		// 物理/アニメ/入力の添付へ届く(逆順だと結線されず「絵は出るが動かない」になる=2026-09-14 の実害)。
-		// EditorWorld と同じ標準セット(sink は挟まない=scripts は下の interop 移送が担う)。
+		// EditorWorld と同じ標準セット(sink は挟まない=scripts は下の interop 移送が担い、以後の変化の購読は ScriptHost::EnterPlay が付ける)。
 		// dev の既定マテリアルは EditorWorld PreInit が global ResourceManager(固定 Guid)へ作成済み
 		// なので GameWorld で再作成しない(同一 Guid 二重 AddProcedural を避ける)。
 		std::vector<ComponentHandleRemap> componentRemap{}; // コンポーネント個体の対応(スクリプトの個体 / 値の中のコンポーネント参照の写像)
@@ -754,6 +761,15 @@ namespace zen
 				RegisterWorldSubsystems(world);
 				InitializeWorldSubsystems(world);
 			}, &componentRemap) };
+		// 起動構成(Experience / GameRules の既定)は Entity ではないので複製に乗らない。ここで写す(C# の GameSession が
+		// Play 開始時に game world から読む。Docs/Design/GameFramework.md §3)。
+		if (const WorldGameSettings* const from{ _worldContext.Editor().Subsystems().Get<WorldGameSettings>() })
+		{
+			if (WorldGameSettings* const to{ gameWorld.Subsystems().Get<WorldGameSettings>() })
+			{
+				to->CopyFrom(*from);
+			}
+		}
 		gameWorld.Subsystems().BeginPlay();
 		// スクリプト(item 2): editor world のインスタンスを複製の game world へ移送する(remap で写像)。
 		// subsystems 起動後に呼ぶ=移送インスタンスの OnAttach が transform 等を正しく読める。
@@ -991,12 +1007,44 @@ namespace zen
 		// どちらも同じ identity を指す(UE のパッケージパスと同じ発想: 環境で実体が差し替わる)。
 		// 旧 --devsky(既定パラメータの空/雲を Feature へ直セット)は廃止: 真実がコンポーネントと二重になるため。
 		(void)render;
+		bool projectAssetsRegistered{ false };
 		if (const std::optional<StringView> level{ CommandLine::Get().GetOptionValue(u8"level") })
 		{
 			// Guid → パスの供給はスタンドアロンでは自前(エディタの RegisterAssetPath push 相当):
 			// <Project>/Assets の source と <Project>/Intermediate/Cooked の product を登録する(cooked 優先)。
 			RegisterProjectAssets(*_resourceManager);
+			projectAssetsRegistered = true;
 			SpawnStartupLevel(_worldContext.Editor(), *_resourceManager, *level);
+		}
+		// プロジェクト設定(cook 済み。固定の AssetId)。スタンドアロンでだけ読む(PIE はエディタが送る)。
+		if (projectAssetsRegistered)
+		{
+			const ResourceId settingsId{ ResProjectSettings::kAssetId };
+			_resourceManager->Load(Span<const ResourceId>{ &settingsId, 1 }, LoadPolicy::SelfOnly)->Wait();
+			if (const TResourcePtr<ResProjectSettings> project{ _resourceManager->TryGet<ResProjectSettings>(settingsId, LoadPolicy::SelfOnly) })
+			{
+				if (WorldGameSettings* const settings{ _worldContext.Editor().Subsystems().Get<WorldGameSettings>() })
+				{
+					settings->projectExperience = project->DefaultExperience();
+					settings->projectDefaultRules = String{ StringView{ project->DefaultGameRules().data(), project->DefaultGameRules().size() } };
+				}
+			}
+		}
+		// 起動時の Experience の指定(Docs/Design/GameFramework.md §2: 起動時の指定 > レベル設定 > プロジェクト設定)。
+		// エディタの World の起動構成に書き、Play 開始時に game world へ写る(EnterPlay)。
+		if (const std::optional<StringView> experience{ CommandLine::Get().GetOptionValue(u8"experience") })
+		{
+			if (!projectAssetsRegistered)
+			{
+				RegisterProjectAssets(*_resourceManager);
+			}
+			if (const std::optional<Guid> guid{ ResolveStartupAsset(*experience, ResScriptData::kTypeId, u8"--experience") })
+			{
+				if (WorldGameSettings* const settings{ _worldContext.Editor().Subsystems().Get<WorldGameSettings>() })
+				{
+					settings->launchExperience = *guid;
+				}
+			}
 		}
 
 		// 自動化オプション(CI/自動チューニング):
@@ -1033,6 +1081,7 @@ namespace zen
 		(void)_renderSystem->GetOrCreateViewportPipeline(static_cast<uint64_t>(_mainViewportId));
 		(void)_renderSystem->GetOrCreateViewState(static_cast<uint64_t>(_mainViewportId));
 		g_consoleViewports = &_viewports; // viewport.grid の対象(メインビューポートの per-view 設定)
+		SetEffectConsoleTargets(&_worldContext, _resourceManager.get(), _viewportClient.get()); // effect.spawn の対象
 		g_consoleMainViewportId = _mainViewportId;
 
 		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
@@ -1392,6 +1441,13 @@ namespace zen
 				!(playScene != nullptr && context.Scene() == playScene);
 		}
 
+
+		// effect.spawn の周回移動(移動する発生源の検証)。
+		{
+			static double lastEffectTime{ -1.0 };
+			TickEffectConsole(lastEffectTime >= 0.0 ? static_cast<float>(std::clamp(_timeSeconds - lastEffectTime, 0.0, 0.1)) : 0.0f);
+			lastEffectTime = _timeSeconds;
+		}
 
 		// camera.spin: 自由カメラを連続回転(テンポラル検証用)。dt は壁時計の差分(初回はスキップ)。
 		if ((g_cameraSpinYawRadPerSec != 0.0f || g_cameraSpinPitchRadPerSec != 0.0f || g_cameraMoveWorldPerSec.LengthSquared() > 0.0f)
@@ -1787,6 +1843,7 @@ namespace zen
 		// per-world サブシステム。**Subsystems().Deinitialize() が初期化の逆順(sink→anim→physics→render)で
 		// 破棄=手書き detach 順を撤廃**。sink は _scriptHost の Impl(C++)をまだ参照するので reset より先。
 		g_consoleViewports = nullptr; // dangling 防止(コマンドは以後「未初期化」扱い)
+		SetEffectConsoleTargets(nullptr, nullptr, nullptr);
 		_viewports.reset();        // ViewportContext 群(scene/deferred 参照を断つ)
 		_worldContext.Editor().Subsystems().Deinitialize();
 

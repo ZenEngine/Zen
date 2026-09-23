@@ -1,0 +1,760 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using ZenEditor.Effect;
+using ZenEditor.Effect.Compile;
+using ZenEditor.Effect.Editing;
+using ZenEditor.Effect.Modules;
+using ZenEditor.Mathematics;
+
+namespace ZenEditor.EffectEditor.ViewModels
+{
+    /// <summary>
+    /// 右の列(選択行の詳細)の基底。値は Document から読み、書き込みは Document の操作(= Undo 1 件 / ジェスチャ)を通す。
+    /// Undo/Redo や別の場所の編集のあとは <see cref="Sync"/> で読み直す(作り直さない = 編集中のコントロールを壊さない)。
+    /// </summary>
+    public abstract partial class EffectDetails : ObservableObject
+    {
+        private int _syncing;
+
+        protected EffectDetails(EffectDocument document) => Document = document;
+
+        public EffectDocument Document { get; }
+
+        public abstract string Header { get; }
+
+        /// <summary>対象がまだ資産の中にあるか(Undo で消えたら false = 詳細を閉じる)。</summary>
+        public abstract bool IsAlive { get; }
+
+        protected bool Syncing => _syncing > 0;
+
+        public void Sync()
+        {
+            _syncing++;
+            try
+            {
+                OnSync();
+            }
+            finally
+            {
+                _syncing--;
+            }
+        }
+
+        protected abstract void OnSync();
+
+        protected static Vector4 With(Vector4 v, int index, double value)
+        {
+            v[index] = (float)value;
+            return v;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Effect 全体
+    // ---------------------------------------------------------------------------------------------
+
+    public sealed partial class EffectInputItem : ObservableObject
+    {
+        private readonly EffectDocument _document;
+        private bool _syncing;
+
+        public EffectInputItem(EffectDocument document, EffectInput input)
+        {
+            _document = document;
+            Name = input.Name;
+            Sync(input);
+        }
+
+        public string Name { get; }
+
+        public IReadOnlyList<EffectValueType> TypeChoices { get; } = new[]
+        {
+            EffectValueType.Float, EffectValueType.Float2, EffectValueType.Float3, EffectValueType.Float4,
+            EffectValueType.Int, EffectValueType.Uint, EffectValueType.Bool,
+        };
+
+        [ObservableProperty] public partial EffectValueType Type { get; set; }
+        [ObservableProperty] public partial int Dimension { get; set; }
+        [ObservableProperty] public partial double X { get; set; }
+        [ObservableProperty] public partial double Y { get; set; }
+        [ObservableProperty] public partial double Z { get; set; }
+        [ObservableProperty] public partial double W { get; set; }
+
+        public void Sync(EffectInput input)
+        {
+            _syncing = true;
+            try
+            {
+                Type = input.Type;
+                Dimension = EffectTypes.ComponentCount(input.Type);
+                X = input.Default.X;
+                Y = input.Default.Y;
+                Z = input.Default.Z;
+                W = input.Default.W;
+            }
+            finally
+            {
+                _syncing = false;
+            }
+        }
+
+        partial void OnTypeChanged(EffectValueType value)
+        {
+            Dimension = EffectTypes.ComponentCount(value);
+            if (!_syncing)
+            {
+                _document.EditInput(Name, i => i.Type = value);
+            }
+        }
+
+        partial void OnXChanged(double value) => SetComponent(0, value);
+        partial void OnYChanged(double value) => SetComponent(1, value);
+        partial void OnZChanged(double value) => SetComponent(2, value);
+        partial void OnWChanged(double value) => SetComponent(3, value);
+
+        private void SetComponent(int index, double value)
+        {
+            if (_syncing)
+            {
+                return;
+            }
+            _document.EditInput(Name, i =>
+            {
+                Vector4 v = i.Default;
+                v[index] = (float)value;
+                i.Default = v;
+            });
+        }
+
+        [RelayCommand]
+        private void Remove() => _document.RemoveInput(Name);
+    }
+
+    public sealed partial class EffectChannelItem : ObservableObject
+    {
+        private readonly EffectDocument _document;
+
+        public EffectChannelItem(EffectDocument document, string name)
+        {
+            _document = document;
+            Name = name;
+        }
+
+        public string Name { get; }
+
+        [RelayCommand]
+        private void Remove() => _document.RemoveChannel(Name);
+    }
+
+    public sealed partial class EffectRootDetails : EffectDetails
+    {
+        public EffectRootDetails(EffectDocument document) : base(document) => Sync();
+
+        public override string Header => "Effect";
+
+        public override bool IsAlive => true;
+
+        public ObservableCollection<EffectInputItem> Inputs { get; } = new();
+
+        public ObservableCollection<EffectChannelItem> Channels { get; } = new();
+
+        [ObservableProperty] public partial double MinX { get; set; }
+        [ObservableProperty] public partial double MinY { get; set; }
+        [ObservableProperty] public partial double MinZ { get; set; }
+        [ObservableProperty] public partial double MaxX { get; set; }
+        [ObservableProperty] public partial double MaxY { get; set; }
+        [ObservableProperty] public partial double MaxZ { get; set; }
+        [ObservableProperty] public partial double ChannelCapacity { get; set; }
+        [ObservableProperty] public partial double MaxGeneration { get; set; }
+        [ObservableProperty] public partial string NewInputName { get; set; } = "Strength";
+        [ObservableProperty] public partial string NewChannelName { get; set; } = "Events";
+
+        public bool HasChannels => Channels.Count > 0;
+
+        protected override void OnSync()
+        {
+            EffectAsset a = Document.Asset;
+            MinX = a.BoundsMin.X; MinY = a.BoundsMin.Y; MinZ = a.BoundsMin.Z;
+            MaxX = a.BoundsMax.X; MaxY = a.BoundsMax.Y; MaxZ = a.BoundsMax.Z;
+            ChannelCapacity = a.ChannelCapacity;
+            MaxGeneration = a.MaxGeneration;
+
+            if (Inputs.Select(i => i.Name).SequenceEqual(a.Inputs.Select(i => i.Name)))
+            {
+                for (int i = 0; i < Inputs.Count; i++)
+                {
+                    Inputs[i].Sync(a.Inputs[i]);
+                }
+            }
+            else
+            {
+                Inputs.Clear();
+                foreach (EffectInput input in a.Inputs)
+                {
+                    Inputs.Add(new EffectInputItem(Document, input));
+                }
+            }
+            if (!Channels.Select(c => c.Name).SequenceEqual(a.Channels.Select(c => c.Name)))
+            {
+                Channels.Clear();
+                foreach (EffectChannelDef c in a.Channels)
+                {
+                    Channels.Add(new EffectChannelItem(Document, c.Name));
+                }
+            }
+            OnPropertyChanged(nameof(HasChannels));
+        }
+
+        partial void OnMinXChanged(double value) => PushBounds();
+        partial void OnMinYChanged(double value) => PushBounds();
+        partial void OnMinZChanged(double value) => PushBounds();
+        partial void OnMaxXChanged(double value) => PushBounds();
+        partial void OnMaxYChanged(double value) => PushBounds();
+        partial void OnMaxZChanged(double value) => PushBounds();
+
+        private void PushBounds()
+        {
+            if (Syncing)
+            {
+                return;
+            }
+            Document.SetBounds(
+                new Vector3((float)MinX, (float)MinY, (float)MinZ),
+                new Vector3((float)MaxX, (float)MaxY, (float)MaxZ));
+        }
+
+        partial void OnChannelCapacityChanged(double value)
+        {
+            if (!Syncing)
+            {
+                Document.Mutate("Set channel capacity", () => Document.Asset.ChannelCapacity = Math.Max(1, (int)value));
+            }
+        }
+
+        partial void OnMaxGenerationChanged(double value)
+        {
+            if (!Syncing)
+            {
+                Document.Mutate("Set max generation", () => Document.Asset.MaxGeneration = Math.Max(1, (int)value));
+            }
+        }
+
+        [RelayCommand]
+        private void AddInput() => Document.AddInput(NewInputName, EffectValueType.Float);
+
+        [RelayCommand]
+        private void AddChannel() => Document.AddChannel(NewChannelName);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Part / Look / Spawner
+    // ---------------------------------------------------------------------------------------------
+
+    public sealed partial class EffectPartDetails : EffectDetails
+    {
+        private readonly Guid _partId;
+
+        public EffectPartDetails(EffectDocument document, Guid partId) : base(document)
+        {
+            _partId = partId;
+            Sync();
+        }
+
+        private EffectPart? Part => Document.FindPart(_partId);
+
+        public override string Header => "Part";
+
+        public override bool IsAlive => Part != null;
+
+        [ObservableProperty] public partial string Name { get; set; } = string.Empty;
+        [ObservableProperty] public partial double Capacity { get; set; }
+        [ObservableProperty] public partial bool Enabled { get; set; }
+
+        protected override void OnSync()
+        {
+            if (Part is not { } part)
+            {
+                return;
+            }
+            Name = part.Name;
+            Capacity = part.Capacity;
+            Enabled = part.Enabled;
+        }
+
+        partial void OnNameChanged(string value)
+        {
+            if (!Syncing && Part != null)
+            {
+                Document.RenamePart(_partId, value);
+            }
+        }
+
+        partial void OnCapacityChanged(double value)
+        {
+            if (!Syncing && Part != null)
+            {
+                Document.SetPartCapacity(_partId, (int)value);
+            }
+        }
+
+        partial void OnEnabledChanged(bool value)
+        {
+            if (!Syncing && Part != null)
+            {
+                Document.SetPartEnabled(_partId, value);
+            }
+        }
+    }
+
+    public sealed partial class EffectLookDetails : EffectDetails
+    {
+        private readonly Guid _partId;
+
+        public EffectLookDetails(EffectDocument document, Guid partId) : base(document)
+        {
+            _partId = partId;
+            Sync();
+        }
+
+        private EffectPart? Part => Document.FindPart(_partId);
+
+        public override string Header => "Look";
+
+        public override bool IsAlive => Part != null;
+
+        public IReadOnlyList<EffectSpriteFacing> FacingChoices { get; } = Enum.GetValues<EffectSpriteFacing>();
+
+        [ObservableProperty] public partial EffectSpriteFacing Facing { get; set; }
+        [ObservableProperty] public partial double SoftFade { get; set; }
+
+        protected override void OnSync()
+        {
+            if (Part is not { } part)
+            {
+                return;
+            }
+            Facing = part.Look.Facing;
+            SoftFade = part.Look.SoftFade;
+        }
+
+        partial void OnFacingChanged(EffectSpriteFacing value)
+        {
+            if (!Syncing && Part != null)
+            {
+                Document.EditLook(_partId, l => l.Facing = value);
+            }
+        }
+
+        partial void OnSoftFadeChanged(double value)
+        {
+            if (!Syncing && Part != null)
+            {
+                Document.EditLook(_partId, l => l.SoftFade = (float)Math.Max(0.0, value));
+            }
+        }
+    }
+
+    public sealed partial class EffectSpawnerDetails : EffectDetails
+    {
+        private readonly Guid _partId;
+        private readonly Guid _spawnerId;
+
+        public EffectSpawnerDetails(EffectDocument document, Guid partId, Guid spawnerId) : base(document)
+        {
+            _partId = partId;
+            _spawnerId = spawnerId;
+            Sync();
+        }
+
+        private EffectSpawner? Spawner => Document.FindPart(_partId)?.Spawn.FirstOrDefault(s => s.Id == _spawnerId);
+
+        public override string Header => "Spawner";
+
+        public override bool IsAlive => Spawner != null;
+
+        public IReadOnlyList<EffectSpawnerKind> KindChoices { get; } = Enum.GetValues<EffectSpawnerKind>();
+
+        public IReadOnlyList<string> ChannelChoices => Document.Asset.Channels.Select(c => c.Name).ToList();
+
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(IsRate), nameof(IsBurst), nameof(IsPerDistance), nameof(IsFromChannel), nameof(UsesCount))]
+        public partial EffectSpawnerKind Kind { get; set; }
+
+        [ObservableProperty] public partial double Rate { get; set; }
+        [ObservableProperty] public partial double Count { get; set; }
+        [ObservableProperty] public partial double Time { get; set; }
+        [ObservableProperty] public partial double Interval { get; set; }
+        [ObservableProperty] public partial double Spacing { get; set; }
+        [ObservableProperty] public partial string? Channel { get; set; }
+
+        public bool IsRate => Kind == EffectSpawnerKind.Rate;
+        public bool IsBurst => Kind == EffectSpawnerKind.Burst;
+        public bool IsPerDistance => Kind == EffectSpawnerKind.PerDistance;
+        public bool IsFromChannel => Kind == EffectSpawnerKind.FromChannel;
+        public bool UsesCount => IsBurst || IsFromChannel;
+
+        protected override void OnSync()
+        {
+            if (Spawner is not { } s)
+            {
+                return;
+            }
+            Kind = s.Kind;
+            Rate = s.Rate;
+            Count = s.Count;
+            Time = s.Time;
+            Interval = s.Interval;
+            Spacing = s.Spacing;
+            Channel = s.Channel;
+            OnPropertyChanged(nameof(ChannelChoices));
+        }
+
+        private void Edit(Action<EffectSpawner> edit)
+        {
+            if (!Syncing && Spawner != null)
+            {
+                Document.EditSpawner(_partId, _spawnerId, edit);
+            }
+        }
+
+        partial void OnKindChanged(EffectSpawnerKind value) => Edit(s => s.Kind = value);
+        partial void OnRateChanged(double value) => Edit(s => s.Rate = (float)Math.Max(0.0, value));
+        partial void OnCountChanged(double value) => Edit(s => s.Count = Math.Max(0, (int)value));
+        partial void OnTimeChanged(double value) => Edit(s => s.Time = (float)Math.Max(0.0, value));
+        partial void OnIntervalChanged(double value) => Edit(s => s.Interval = (float)Math.Max(0.0, value));
+        partial void OnSpacingChanged(double value) => Edit(s => s.Spacing = (float)Math.Max(0.001, value));
+        partial void OnChannelChanged(string? value) => Edit(s => s.Channel = value ?? string.Empty);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // モジュール(行)とパラメータ
+    // ---------------------------------------------------------------------------------------------
+
+    public sealed partial class EffectModuleDetails : EffectDetails
+    {
+        private readonly Guid _partId;
+        private readonly Guid _instanceId;
+
+        public EffectModuleDetails(EffectDocument document, Guid partId, Guid instanceId) : base(document)
+        {
+            _partId = partId;
+            _instanceId = instanceId;
+            EffectModuleInstance? instance = Instance;
+            EffectModuleSource? source = instance != null ? document.SourceOf(instance) : null;
+            ModuleId = instance?.Module ?? string.Empty;
+            FilePath = source?.FilePath;
+            Stage = source?.Stage;
+            Reads = source == null ? string.Empty : string.Join(", ", source.Reads.Where(r => !source.Writes.Contains(r)));
+            Writes = source == null ? string.Empty : string.Join(", ", source.Writes);
+            if (source != null)
+            {
+                foreach (EffectModuleParam p in source.Params)
+                {
+                    Params.Add(new EffectParamEditor(document, partId, instanceId, p));
+                }
+            }
+            Sync();
+        }
+
+        private EffectModuleInstance? Instance => Document.FindModule(_partId, _instanceId);
+
+        public override string Header => ModuleId;
+
+        public override bool IsAlive => Instance != null;
+
+        public string ModuleId { get; }
+
+        public string? FilePath { get; }
+
+        public EffectStage? Stage { get; }
+
+        public bool IsMissing => FilePath == null;
+
+        public string Reads { get; }
+
+        public string Writes { get; }
+
+        public ObservableCollection<EffectParamEditor> Params { get; } = new();
+
+        public bool HasParams => Params.Count > 0;
+
+        protected override void OnSync()
+        {
+            foreach (EffectParamEditor p in Params)
+            {
+                p.Sync();
+            }
+        }
+    }
+
+    /// <summary>ランプの制御点 1 つ。</summary>
+    public sealed partial class EffectRampStopItem : ObservableObject
+    {
+        private readonly EffectParamEditor _owner;
+        private bool _syncing;
+
+        public EffectRampStopItem(EffectParamEditor owner, int index, EffectRampStop stop)
+        {
+            _owner = owner;
+            Index = index;
+            Sync(stop);
+        }
+
+        public int Index { get; }
+
+        public int Dimension => _owner.RampDimension;
+
+        [ObservableProperty] public partial double Time { get; set; }
+        [ObservableProperty] public partial double X { get; set; }
+        [ObservableProperty] public partial double Y { get; set; }
+        [ObservableProperty] public partial double Z { get; set; }
+        [ObservableProperty] public partial double W { get; set; }
+
+        public void Sync(EffectRampStop stop)
+        {
+            _syncing = true;
+            try
+            {
+                Time = stop.Time;
+                X = stop.Value.X;
+                Y = stop.Value.Y;
+                Z = stop.Value.Z;
+                W = stop.Value.W;
+            }
+            finally
+            {
+                _syncing = false;
+            }
+        }
+
+        partial void OnTimeChanged(double value) => Push(s => s.Time = (float)Math.Clamp(value, 0.0, 1.0));
+        partial void OnXChanged(double value) => Push(s => s.Value = Component(s.Value, 0, value));
+        partial void OnYChanged(double value) => Push(s => s.Value = Component(s.Value, 1, value));
+        partial void OnZChanged(double value) => Push(s => s.Value = Component(s.Value, 2, value));
+        partial void OnWChanged(double value) => Push(s => s.Value = Component(s.Value, 3, value));
+
+        private Vector4 Component(Vector4 v, int index, double value)
+        {
+            if (Dimension == 1)
+            {
+                return new Vector4((float)value); // FloatRamp は X だけを使うが、全成分に入れておく(TOML の読みと同じ)
+            }
+            v[index] = (float)value;
+            return v;
+        }
+
+        private void Push(Action<EffectRampStop> edit)
+        {
+            if (!_syncing)
+            {
+                _owner.EditStop(Index, edit);
+            }
+        }
+
+        [RelayCommand]
+        private void Remove() => _owner.RemoveStop(Index);
+    }
+
+    /// <summary>
+    /// パラメータ 1 つの編集子。値の出どころ(定数 / 乱数範囲 / Input)を選び、型に合った欄を出す。ランプは制御点の並び、
+    /// Channel は Channel 名。上書きが無い = モジュールの既定値(薄く表示し、触ると上書きが作られる)。
+    /// </summary>
+    public sealed partial class EffectParamEditor : ObservableObject
+    {
+        private readonly EffectDocument _document;
+        private readonly Guid _partId;
+        private readonly Guid _instanceId;
+        private bool _syncing;
+
+        public EffectParamEditor(EffectDocument document, Guid partId, Guid instanceId, EffectModuleParam declaration)
+        {
+            _document = document;
+            _partId = partId;
+            _instanceId = instanceId;
+            Declaration = declaration;
+        }
+
+        public EffectModuleParam Declaration { get; }
+
+        public string Name => Declaration.Name;
+
+        public string TypeName => EffectTypes.SlangName(Declaration.Type);
+
+        public int Dimension => EffectTypes.ComponentCount(Declaration.Type);
+
+        public int RampDimension => Declaration.Type == EffectValueType.FloatRamp ? 1 : 4;
+
+        public bool IsRamp => EffectTypes.IsRamp(Declaration.Type);
+
+        public bool IsChannel => Declaration.Type == EffectValueType.Channel;
+
+        public bool IsBool => Declaration.Type == EffectValueType.Bool;
+
+        public bool IsInteger => Declaration.Type is EffectValueType.Int or EffectValueType.Uint;
+
+        /// <summary>数値の欄を出す型(ランプ / Channel / bool 以外)。</summary>
+        public bool IsNumeric => !IsRamp && !IsChannel && !IsBool;
+
+        public IReadOnlyList<EffectParamSource> SourceChoices { get; } = Enum.GetValues<EffectParamSource>();
+
+        public IReadOnlyList<EffectInputCapture> CaptureChoices { get; } = Enum.GetValues<EffectInputCapture>();
+
+        public IReadOnlyList<string> InputChoices => _document.Asset.Inputs.Select(i => i.Name).ToList();
+
+        public IReadOnlyList<string> ChannelChoices => _document.Asset.Channels.Select(c => c.Name).ToList();
+
+        public ObservableCollection<EffectRampStopItem> Stops { get; } = new();
+
+        [ObservableProperty] public partial bool IsOverridden { get; set; }
+
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(IsConstant), nameof(IsRange), nameof(IsInput))]
+        public partial EffectParamSource Source { get; set; }
+
+        public bool IsConstant => IsNumeric && Source == EffectParamSource.Constant || IsBool && Source != EffectParamSource.Input;
+        public bool IsRange => IsNumeric && Source == EffectParamSource.RandomRange;
+        public bool IsInput => !IsRamp && !IsChannel && Source == EffectParamSource.Input;
+        public bool CanChooseSource => !IsRamp && !IsChannel;
+
+        [ObservableProperty] public partial double X { get; set; }
+        [ObservableProperty] public partial double Y { get; set; }
+        [ObservableProperty] public partial double Z { get; set; }
+        [ObservableProperty] public partial double W { get; set; }
+        [ObservableProperty] public partial double MaxX { get; set; }
+        [ObservableProperty] public partial double MaxY { get; set; }
+        [ObservableProperty] public partial double MaxZ { get; set; }
+        [ObservableProperty] public partial double MaxW { get; set; }
+        [ObservableProperty] public partial bool BoolValue { get; set; }
+        [ObservableProperty] public partial string? InputName { get; set; }
+        [ObservableProperty] public partial EffectInputCapture Capture { get; set; }
+        [ObservableProperty] public partial string? ChannelName { get; set; }
+
+        private EffectParamValue? Override =>
+            _document.FindModule(_partId, _instanceId)?.Params.FirstOrDefault(p => p.Name == Name);
+
+        public void Sync()
+        {
+            _syncing = true;
+            try
+            {
+                EffectParamValue? value = Override;
+                IsOverridden = value != null;
+                Vector4 v = value?.Value ?? Declaration.Default;
+                Vector4 max = value?.Max ?? Declaration.Default;
+                Source = value?.Source ?? EffectParamSource.Constant;
+                X = v.X; Y = v.Y; Z = v.Z; W = v.W;
+                MaxX = max.X; MaxY = max.Y; MaxZ = max.Z; MaxW = max.W;
+                BoolValue = v.X != 0f;
+                InputName = value?.Input;
+                Capture = value?.Capture ?? EffectInputCapture.Default;
+                ChannelName = value?.Channel;
+
+                List<EffectRampStop> stops = value?.Stops.OrderBy(s => s.Time).ToList() ?? new List<EffectRampStop>();
+                if (Stops.Count == stops.Count)
+                {
+                    for (int i = 0; i < stops.Count; i++)
+                    {
+                        Stops[i].Sync(stops[i]);
+                    }
+                }
+                else
+                {
+                    Stops.Clear();
+                    for (int i = 0; i < stops.Count; i++)
+                    {
+                        Stops.Add(new EffectRampStopItem(this, i, stops[i]));
+                    }
+                }
+                OnPropertyChanged(nameof(InputChoices));
+                OnPropertyChanged(nameof(ChannelChoices));
+                OnPropertyChanged(nameof(HasDefaultRamp));
+            }
+            finally
+            {
+                _syncing = false;
+            }
+        }
+
+        /// <summary>ランプの上書きが無い(= モジュールの既定のランプを使う)。</summary>
+        public bool HasDefaultRamp => IsRamp && Stops.Count == 0;
+
+        private void Edit(Action<EffectParamValue> edit)
+        {
+            if (_syncing)
+            {
+                return;
+            }
+            _document.EditParam(_partId, _instanceId, Name, edit);
+        }
+
+        partial void OnSourceChanged(EffectParamSource value)
+        {
+            Edit(p =>
+            {
+                p.Source = value;
+                if (value == EffectParamSource.Input && string.IsNullOrEmpty(p.Input) && _document.Asset.Inputs.Count > 0)
+                {
+                    p.Input = _document.Asset.Inputs[0].Name;
+                }
+            });
+        }
+
+        partial void OnXChanged(double value) => Edit(p => p.Value = WithComponent(p.Value, 0, value));
+        partial void OnYChanged(double value) => Edit(p => p.Value = WithComponent(p.Value, 1, value));
+        partial void OnZChanged(double value) => Edit(p => p.Value = WithComponent(p.Value, 2, value));
+        partial void OnWChanged(double value) => Edit(p => p.Value = WithComponent(p.Value, 3, value));
+        partial void OnMaxXChanged(double value) => Edit(p => p.Max = WithComponent(p.Max, 0, value));
+        partial void OnMaxYChanged(double value) => Edit(p => p.Max = WithComponent(p.Max, 1, value));
+        partial void OnMaxZChanged(double value) => Edit(p => p.Max = WithComponent(p.Max, 2, value));
+        partial void OnMaxWChanged(double value) => Edit(p => p.Max = WithComponent(p.Max, 3, value));
+        partial void OnBoolValueChanged(bool value) => Edit(p => p.Value = new Vector4(value ? 1f : 0f, 0f, 0f, 0f));
+        partial void OnInputNameChanged(string? value) => Edit(p => p.Input = value ?? string.Empty);
+        partial void OnCaptureChanged(EffectInputCapture value) => Edit(p => p.Capture = value);
+        partial void OnChannelNameChanged(string? value) => Edit(p => p.Channel = value ?? string.Empty);
+
+        private static Vector4 WithComponent(Vector4 v, int index, double value)
+        {
+            v[index] = (float)value;
+            return v;
+        }
+
+        internal void EditStop(int index, Action<EffectRampStop> edit) => Edit(p =>
+        {
+            List<EffectRampStop> ordered = p.Stops.OrderBy(s => s.Time).ToList();
+            if (index < ordered.Count)
+            {
+                edit(ordered[index]);
+            }
+        });
+
+        internal void RemoveStop(int index) => Edit(p =>
+        {
+            List<EffectRampStop> ordered = p.Stops.OrderBy(s => s.Time).ToList();
+            if (index < ordered.Count)
+            {
+                p.Stops.Remove(ordered[index]);
+            }
+        });
+
+        /// <summary>制御点を足す。上書きが無ければ 0 と 1 の 2 点(白・不透明)から始める。</summary>
+        [RelayCommand]
+        private void AddStop() => Edit(p =>
+        {
+            if (p.Stops.Count == 0)
+            {
+                p.Stops.Add(new EffectRampStop { Time = 0f, Value = new Vector4(1f) });
+                p.Stops.Add(new EffectRampStop { Time = 1f, Value = new Vector4(1f) });
+                return;
+            }
+            EffectRampStop last = p.Stops.OrderBy(s => s.Time).Last();
+            p.Stops.Add(new EffectRampStop { Time = Math.Min(1f, last.Time + 0.1f), Value = last.Value });
+        });
+
+        [RelayCommand]
+        private void Reset() => _document.ResetParam(_partId, _instanceId, Name);
+    }
+}

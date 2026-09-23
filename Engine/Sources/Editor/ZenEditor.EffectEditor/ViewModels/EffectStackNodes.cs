@@ -1,0 +1,261 @@
+using System;
+using System.Linq;
+using CommunityToolkit.Mvvm.ComponentModel;
+using ZenEditor.Effect;
+using ZenEditor.Effect.Editing;
+using ZenEditor.Effect.Modules;
+
+namespace ZenEditor.EffectEditor.ViewModels
+{
+    /// <summary>スタックの欄(Part の中の区切り)。</summary>
+    public enum EffectLane
+    {
+        Spawn,
+        Init,
+        Update,
+        Evaluate,
+        Unknown,
+        Look,
+    }
+
+    /// <summary>
+    /// スタック(左の列)の 1 行。平らな列で並べ、行の種類ごとにテンプレートを切り替える(木にしない = 行の位置が安定し、
+    /// Part の開閉だけで済む)。<see cref="Key"/> は作り直しても同じ行を指す(選択の保持に使う)。
+    /// </summary>
+    public abstract partial class EffectStackNode : ObservableObject
+    {
+        protected EffectStackNode(EffectDocument document) => Document = document;
+
+        public EffectDocument Document { get; }
+
+        public abstract string Key { get; }
+
+        /// <summary>行に出す文字。</summary>
+        public abstract string Title { get; }
+
+        /// <summary>この行に診断(エラー / 警告)が付いているか(行の印)。</summary>
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(HasError), nameof(HasWarning))]
+        public partial EffectDiagnosticMark Mark { get; set; }
+
+        public bool HasError => Mark == EffectDiagnosticMark.Error;
+
+        public bool HasWarning => Mark == EffectDiagnosticMark.Warning;
+
+        [ObservableProperty]
+        public partial bool IsSelected { get; set; }
+    }
+
+    public enum EffectDiagnosticMark
+    {
+        None,
+        Warning,
+        Error,
+    }
+
+    /// <summary>先頭の「Effect」行(Inputs / Channels / bounds)。</summary>
+    public sealed class EffectRootNode : EffectStackNode
+    {
+        public EffectRootNode(EffectDocument document) : base(document) { }
+
+        public override string Key => "root";
+
+        public override string Title => "Effect";
+
+        public string Summary
+        {
+            get
+            {
+                EffectAsset a = Document.Asset;
+                string inputs = a.Inputs.Count == 0 ? "no inputs" : $"{a.Inputs.Count} input(s)";
+                string channels = a.Channels.Count == 0 ? string.Empty : $" · {a.Channels.Count} channel(s)";
+                return inputs + channels;
+            }
+        }
+    }
+
+    /// <summary>Part の見出し行(有効 / 名前 / 容量)。</summary>
+    public sealed partial class EffectPartNode : EffectStackNode
+    {
+        public EffectPartNode(EffectDocument document, EffectPart part, int index) : base(document)
+        {
+            Part = part;
+            Index = index;
+        }
+
+        public EffectPart Part { get; }
+
+        public int Index { get; }
+
+        public override string Key => $"part:{Part.Id}";
+
+        public override string Title => Part.Name;
+
+        public string Summary => $"{Part.Capacity} max";
+
+        public bool IsEnabled
+        {
+            get => Part.Enabled;
+            set
+            {
+                if (value != Part.Enabled)
+                {
+                    Document.SetPartEnabled(Part.Id, value);
+                }
+            }
+        }
+
+        [ObservableProperty]
+        public partial bool IsExpanded { get; set; } = true;
+    }
+
+    /// <summary>欄の見出し(「生まれたとき」など)。追加ボタンを持つ。</summary>
+    public sealed class EffectLaneNode : EffectStackNode
+    {
+        public EffectLaneNode(EffectDocument document, EffectPart part, EffectLane lane, int count) : base(document)
+        {
+            Part = part;
+            Lane = lane;
+            Count = count;
+        }
+
+        public EffectPart Part { get; }
+
+        public EffectLane Lane { get; }
+
+        public int Count { get; }
+
+        public override string Key => $"lane:{Part.Id}:{Lane}";
+
+        /// <summary>欄の名前は「いつ動くか」で書く(Init / Update / Evaluate の区別は内部で正確に、画面は簡潔に)。</summary>
+        public override string Title => Lane switch
+        {
+            EffectLane.Spawn => "Spawn",
+            EffectLane.Init => "On birth",
+            EffectLane.Update => "Every frame",
+            EffectLane.Evaluate => "Display",
+            EffectLane.Look => "Look",
+            _ => "Unknown modules",
+        };
+
+        public string Tip => Lane switch
+        {
+            EffectLane.Spawn => "When particles are born",
+            EffectLane.Init => "Runs once when a particle is born (Init modules)",
+            EffectLane.Update => "Runs every frame and changes the particle's state (Update modules)",
+            EffectLane.Evaluate => "Computes display values from the state; never fed back (Evaluate modules)",
+            EffectLane.Look => "How particles are drawn",
+            _ => "Modules that could not be found in the library",
+        };
+
+        public bool CanAdd => Lane is EffectLane.Spawn or EffectLane.Init or EffectLane.Update or EffectLane.Evaluate;
+
+        public EffectStage? Stage => Lane switch
+        {
+            EffectLane.Init => EffectStage.Init,
+            EffectLane.Update => EffectStage.Update,
+            EffectLane.Evaluate => EffectStage.Evaluate,
+            _ => null,
+        };
+    }
+
+    /// <summary>spawner 1 つ。</summary>
+    public sealed class EffectSpawnerNode : EffectStackNode
+    {
+        public EffectSpawnerNode(EffectDocument document, EffectPart part, EffectSpawner spawner) : base(document)
+        {
+            Part = part;
+            Spawner = spawner;
+        }
+
+        public EffectPart Part { get; }
+
+        public EffectSpawner Spawner { get; }
+
+        public override string Key => $"spawn:{Spawner.Id}";
+
+        public override string Title => Spawner.Kind switch
+        {
+            EffectSpawnerKind.Rate => $"Rate  {Spawner.Rate:0.##}/s",
+            EffectSpawnerKind.Burst => Spawner.Interval > 0f
+                ? $"Burst  {Spawner.Count} every {Spawner.Interval:0.##}s"
+                : $"Burst  {Spawner.Count} at {Spawner.Time:0.##}s",
+            EffectSpawnerKind.PerDistance => $"Per distance  {Spawner.Spacing:0.###}m",
+            _ => $"From channel  {Spawner.Channel} ×{Spawner.Count}",
+        };
+
+        public bool IsEnabled
+        {
+            get => Spawner.Enabled;
+            set
+            {
+                if (value != Spawner.Enabled)
+                {
+                    Document.EditSpawner(Part.Id, Spawner.Id, s => s.Enabled = value);
+                }
+            }
+        }
+    }
+
+    /// <summary>モジュールの行。</summary>
+    public sealed class EffectModuleNode : EffectStackNode
+    {
+        public EffectModuleNode(EffectDocument document, EffectPart part, EffectModuleInstance instance) : base(document)
+        {
+            Part = part;
+            Instance = instance;
+            Source = document.SourceOf(instance);
+        }
+
+        public EffectPart Part { get; }
+
+        public EffectModuleInstance Instance { get; }
+
+        public EffectModuleSource? Source { get; }
+
+        public override string Key => $"module:{Instance.Id}";
+
+        /// <summary>メニューのパスの最後(「Forces/Gravity」なら Gravity)。見つからないモジュールは id のまま。</summary>
+        public override string Title => Source == null ? Instance.Module : Source.Menu.Split('/').Last();
+
+        /// <summary>上書きしているパラメータの数(行の右に薄く出す)。</summary>
+        public string Summary => Instance.Params.Count == 0 ? string.Empty : $"{Instance.Params.Count} set";
+
+        public bool IsEnabled
+        {
+            get => Instance.Enabled;
+            set
+            {
+                if (value != Instance.Enabled)
+                {
+                    Document.SetModuleEnabled(Part.Id, Instance.Id, value);
+                }
+            }
+        }
+    }
+
+    /// <summary>Look の行(表示の仕方)。</summary>
+    public sealed class EffectLookNode : EffectStackNode
+    {
+        public EffectLookNode(EffectDocument document, EffectPart part) : base(document) => Part = part;
+
+        public EffectPart Part { get; }
+
+        public override string Key => $"look:{Part.Id}";
+
+        public override string Title => Part.Look.Facing == EffectSpriteFacing.Velocity ? "Sprite (velocity aligned)" : "Sprite (camera facing)";
+    }
+
+    internal static class EffectStackNodeExtensions
+    {
+        public static Guid? PartId(this EffectStackNode node) => node switch
+        {
+            EffectPartNode p => p.Part.Id,
+            EffectLaneNode l => l.Part.Id,
+            EffectSpawnerNode s => s.Part.Id,
+            EffectModuleNode m => m.Part.Id,
+            EffectLookNode k => k.Part.Id,
+            _ => null,
+        };
+    }
+}

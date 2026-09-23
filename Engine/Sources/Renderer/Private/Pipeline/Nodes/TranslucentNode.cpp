@@ -20,7 +20,7 @@ namespace zen
 	TranslucentNode::TranslucentNode(const RenderPipelineBuildContext& context)
 		: _device{ context.device }
 	{
-		_translucentPass = std::make_unique<TranslucentPass>();
+		_translucentPass = std::make_unique<TranslucentPass>(context.device);
 	}
 
 	TranslucentNode::~TranslucentNode()

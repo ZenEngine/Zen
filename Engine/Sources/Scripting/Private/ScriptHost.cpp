@@ -11,7 +11,10 @@
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnScripting/ScriptHost.h>
 #include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResCurve.h> // curveEvaluate(v26)
+#include <ZnEngine/Assets/ResScriptData.h> // scriptDataGetInfo / scriptDataCopy(v27)
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/EffectComponent.h> // effectSetInput(v25)
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
@@ -22,6 +25,8 @@
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Gameplay/PlayerStart.h> // プレイヤー開始地点の検索(native api)
+#include <ZnEngine/Gameplay/WorldGameSettings.h> // 起動構成(native api v28)
+#include <ZnEngine/Input/WorldInputAttachment.h> // Possess の入力結線(native api v24)
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
@@ -46,6 +51,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 namespace zen
@@ -59,7 +65,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 22 }; // v22: プレイヤー開始地点(PlayerStartComponent の検索)
+		constexpr int32_t kScriptInteropVersion{ 28 }; // v28: 起動構成(getGameSettings)と開始地点の候補(collectPlayerStarts)
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -170,6 +176,35 @@ namespace zen
 			//    playerIndex = -1(kAnyPlayerStartIndex)は番号を問わない。戻り=見つかったか。 ---
 			int32_t (*findPlayerStart)(int32_t playerIndex, uint64_t* outEntityId,
 				float* outPositionXyz, float* outRotationXyzw);
+			//--- エフェクト(v23。EffectSystem.md §7)。Input の上書き = ゲーム → Effect の唯一の口。
+			//    nameHash = Input 名の FNV-1a 32(C# がキャッシュして渡す)。戻り=EffectComponent があったか。 ---
+			// kind = EffectInputKind(0 float / 1 int / 2 uint / 3 bool)。x..w は値のビット列(float は bit_cast、整数はそのまま)。
+			int32_t (*effectSetInput)(uint64_t entityId, uint32_t nameHash, uint32_t kind, uint32_t x, uint32_t y, uint32_t z, uint32_t w);
+			//--- ゲームフレームワーク(v24。Docs/Design/GameFramework.md)。Possess が Body 単位で入力を結線する口と、
+			//    Body の消失検出・Body 内のカメラ探索。操作権の判断(誰がどの Body か)は C# GameSession が持つ。 ---
+			int32_t (*inputBindEntity)(uint64_t entityId, int32_t playerIndex); // InputBindResult(-1 失敗 / 0 入力無し / 1 結線)
+			int32_t (*inputUnbindEntity)(uint64_t entityId);                    // 結線があったか(破棄済みでも通る)
+			int32_t (*isEntityAlive)(uint64_t entityId);                        // 破棄要求中は同期点まで生存扱い
+			uint64_t (*findComponentInSubtree)(uint64_t entityId, uint32_t componentTypeId); // 自分→子孫(深さ優先)で最初に持つ entity(0=無し)
+			//--- アセット参照の値(v26)。hard 参照 = 無印マーカー型のフィールド(`ResCurveFloat Curve;`)。
+			//    setScriptHardRefs: スクリプト個体(アンカー serial)の hard 参照の全 guid(low,high の組 × count)を渡す
+			//    = 自動ロード + ピン(値を適用するたびに差し替え。count 0 で外す)。戻り=アンカーが見つかったか。
+			//    curveEvaluate: カーブ資産を秒で評価して out[count] へ書く(count = 型のチャンネル数 1/3/4)。
+			//    戻り 1=評価した / 0=未ロード(読み込みを要求済み。out は触らない)/ -1=型違い・チャンネル数違い。 ---
+			int32_t (*setScriptHardRefs)(uint64_t entityId, uint64_t anchorSerial, const uint64_t* guidPairs, int32_t count);
+			int32_t (*curveEvaluate)(uint64_t guidLow, uint64_t guidHigh, uint32_t typeId, float seconds, float* out, int32_t count);
+			//--- ScriptData(v27。Docs/Design/ScriptData.md §4)。C++ は型名と値を渡すだけで、インスタンス化は C#。
+			//    getInfo: Ready の ResScriptData の型名 / 値のバイト数(未ロード・型違いは 0)。copy: 呼び出し側のバッファへ写す。 ---
+			int32_t (*scriptDataGetInfo)(uint64_t guidLow, uint64_t guidHigh, int32_t* outTypeNameLength, int32_t* outValuesLength);
+			int32_t (*scriptDataCopy)(uint64_t guidLow, uint64_t guidHigh, uint8_t* outTypeName, int32_t typeNameCapacity,
+				uint8_t* outValues, int32_t valuesCapacity);
+			//--- ゲームフレームワーク v1(v28。Docs/Design/GameFramework.md §2・§5)。
+			//    getGameSettings: active world の WorldGameSettings(Experience の Guid 3 組 = 起動時の指定・レベル・プロジェクト)と
+			//      プロジェクトの既定の GameRules の型名。戻り = 型名のバイト数(-1 = 設定が無い World)。
+			//    collectPlayerStarts: 有効な開始地点(番号の突き合わせ済み)を entity・位置・回転・受け入れ番号で返す。戻り = 実個数。 ---
+			int32_t (*getGameSettings)(uint64_t* outExperienceGuids, uint8_t* outRulesUtf8, int32_t rulesCapacity);
+			int32_t (*collectPlayerStarts)(int32_t playerIndex, uint64_t* outEntities, float* outPositionsXyz,
+				float* outRotationsXyzw, int32_t* outPlayerIndices, int32_t capacity);
 		};
 
 		struct ScriptManagedApi final
@@ -241,6 +276,17 @@ namespace zen
 		hostfxr_handle hostContext{ nullptr };
 		hostfxr_close_fn hostfxrClose{ nullptr };
 		bool running{ false };
+		// 二世界 PIE の game world の購読(EnterPlay で付け ExitPlay / Shutdown で外す)。編集世界の購読は sink が持つ。
+		std::unique_ptr<WorldObserver> playWorldObserver{};
+		World* observedPlayWorld{ nullptr };
+		// curveEvaluate の最後に評価できた世代(再ロード中 = 新世代がまだ Ready でない間はこれで評価を続ける)。
+		struct CurveCacheEntry final
+		{
+			TResourcePtr<ResCurveFloat> scalar{};
+			TResourcePtr<ResCurveVector> vector{};
+			TResourcePtr<ResCurveLinearColor> color{};
+		};
+		std::unordered_map<Guid, CurveCacheEntry> curveCache{};
 
 		Impl(World& worldRef, TickScheduler& scheduler)
 			: editorWorld{ worldRef }, activeWorld{ &worldRef }, tickScheduler{ scheduler } {}
@@ -409,6 +455,97 @@ namespace zen
 				return 0; // ResourceState::Unknown
 			}
 			return static_cast<int32_t>(impl->resources->GetState(ResourceId{ Guid{ guidLow, guidHigh } }));
+		}
+
+		int32_t NativeSetScriptHardRefs(uint64_t entityId, uint64_t anchorSerial, const uint64_t* guidPairs, int32_t count)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			Entity* entity{ impl != nullptr ? (*impl->activeWorld).GetEntity(EntityHandle{ entityId }) : nullptr };
+			if (entity == nullptr || anchorSerial == 0 || count < 0 || (count > 0 && guidPairs == nullptr))
+			{
+				return 0;
+			}
+			ScriptComponent* anchor{ nullptr };
+			entity->ForEachComponent([&](EntityComponent& component)
+				{
+					if (ScriptComponent* script{ Cast<ScriptComponent>(&component) };
+						script != nullptr && component.GetComponentHandle().serial == anchorSerial)
+					{
+						anchor = script;
+					}
+				});
+			if (anchor == nullptr)
+			{
+				return 0;
+			}
+			if (count == 0 || impl->resources == nullptr)
+			{
+				anchor->SetHardResourcePins({});
+				return 1;
+			}
+			std::vector<ResourceId> ids{};
+			ids.reserve(static_cast<size_t>(count));
+			for (int32_t i = 0; i < count; ++i)
+			{
+				const Guid guid{ guidPairs[i * 2], guidPairs[i * 2 + 1] };
+				if (guid.IsValid())
+				{
+					ids.push_back(ResourceId{ guid });
+				}
+			}
+			// Load = 自動ロード + ピン(要求ハンドルの生存中)。C++ の TResourcePtr フィールドの代入と同じ位置づけ。
+			anchor->SetHardResourcePins(ids.empty() ? ResourceLoadRequestPtr{}
+				: impl->resources->Load(Span<const ResourceId>{ ids.data(), ids.size() }));
+			return 1;
+		}
+
+		template<class TCurve>
+		[[nodiscard]] int32_t EvaluateCachedCurve(
+			ScriptHost::Impl& impl, const ResourceId& id, TResourcePtr<TCurve>& cached, float seconds, float* out, int32_t count)
+		{
+			if (TResourcePtr<TCurve> current{ impl.resources->TryGet<TCurve>(id) })
+			{
+				cached = std::move(current); // 再ロード後は新しい世代 = ライブ反映
+			}
+			if (!cached)
+			{
+				impl.resources->RequestRoots(Span<const ResourceId>{ &id, 1 }); // 未ロード: 読み込みを始めて今回は評価しない
+				return 0;
+			}
+			if (static_cast<uint32_t>(count) != cached->ChannelCount())
+			{
+				return -1;
+			}
+			for (int32_t c = 0; c < count; ++c)
+			{
+				out[c] = cached->EvaluateChannel(static_cast<uint32_t>(c), seconds);
+			}
+			return 1;
+		}
+
+		int32_t NativeCurveEvaluate(uint64_t guidLow, uint64_t guidHigh, uint32_t typeId, float seconds, float* out, int32_t count)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const Guid guid{ guidLow, guidHigh };
+			if (impl == nullptr || impl->resources == nullptr || out == nullptr || count <= 0 || !guid.IsValid())
+			{
+				return 0;
+			}
+			const ResourceId id{ guid };
+			ScriptHost::Impl::CurveCacheEntry& entry{ impl->curveCache[guid] };
+			if (typeId == ResCurveFloat::kTypeId.value)
+			{
+				return EvaluateCachedCurve(*impl, id, entry.scalar, seconds, out, count);
+			}
+			if (typeId == ResCurveVector::kTypeId.value)
+			{
+				return EvaluateCachedCurve(*impl, id, entry.vector, seconds, out, count);
+			}
+			if (typeId == ResCurveLinearColor::kTypeId.value)
+			{
+				return EvaluateCachedCurve(*impl, id, entry.color, seconds, out, count);
+			}
+			return -1;
 		}
 
 		//--- World 操作(native api)。全てゲームスレッド(managed の Update/ライフサイクル中から呼ばれる)---
@@ -756,6 +893,183 @@ namespace zen
 			return 1;
 		}
 
+		int32_t NativeEffectSetInput(uint64_t entityId, uint32_t nameHash, uint32_t kind, uint32_t x, uint32_t y, uint32_t z, uint32_t w)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			Entity* entity{ impl != nullptr ? impl->activeWorld->GetEntity(EntityHandle{ entityId }) : nullptr };
+			EffectComponent* effect{ entity != nullptr ? entity->FindComponentByType<EffectComponent>() : nullptr };
+			if (effect == nullptr)
+			{
+				return 0;
+			}
+			if (kind > static_cast<uint32_t>(EffectInputKind::Bool))
+			{
+				return 0;
+			}
+			const uint32_t bits[4]{ x, y, z, w };
+			effect->SetInputBits(nameHash, static_cast<EffectInputKind>(kind), bits); // MarkChanged → 描画側の Sync が反映する
+			if (impl->onEntityMutated)
+			{
+				impl->onEntityMutated(EntityHandle{ entityId });
+			}
+			return 1;
+		}
+
+		//--- ゲームフレームワーク v1(native api。v28) ---
+
+		int32_t NativeGetGameSettings(uint64_t* outExperienceGuids, uint8_t* outRulesUtf8, const int32_t rulesCapacity)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const WorldGameSettings* const settings{
+				impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldGameSettings>() : nullptr };
+			if (settings == nullptr || outExperienceGuids == nullptr)
+			{
+				return -1;
+			}
+			const Guid guids[3]{ settings->launchExperience, settings->levelExperience, settings->projectExperience };
+			for (int32_t i = 0; i < 3; ++i)
+			{
+				outExperienceGuids[i * 2] = guids[i].low;
+				outExperienceGuids[i * 2 + 1] = guids[i].high;
+			}
+			const std::string rules{ ToUtf8(settings->projectDefaultRules.ToView()) };
+			if (outRulesUtf8 != nullptr && static_cast<size_t>(rulesCapacity) >= rules.size() && !rules.empty())
+			{
+				std::memcpy(outRulesUtf8, rules.data(), rules.size());
+			}
+			return static_cast<int32_t>(rules.size());
+		}
+
+		int32_t NativeCollectPlayerStarts(const int32_t playerIndex, uint64_t* outEntities, float* outPositionsXyz,
+			float* outRotationsXyzw, int32_t* outPlayerIndices, const int32_t capacity)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr)
+			{
+				return 0;
+			}
+			TArray<PlayerStartPoint> points{};
+			CollectPlayerStarts(*impl->activeWorld, playerIndex, points);
+			const int32_t count{ static_cast<int32_t>(points.Num()) };
+			for (int32_t i = 0; i < count && i < capacity; ++i)
+			{
+				const PlayerStartPoint& point{ points[static_cast<size_t>(i)] };
+				if (outEntities != nullptr) { outEntities[i] = static_cast<uint64_t>(point.entity); }
+				if (outPositionsXyz != nullptr)
+				{
+					outPositionsXyz[i * 3] = point.transform.translation.GetX();
+					outPositionsXyz[i * 3 + 1] = point.transform.translation.GetY();
+					outPositionsXyz[i * 3 + 2] = point.transform.translation.GetZ();
+				}
+				if (outRotationsXyzw != nullptr)
+				{
+					outRotationsXyzw[i * 4] = point.transform.rotation.GetX();
+					outRotationsXyzw[i * 4 + 1] = point.transform.rotation.GetY();
+					outRotationsXyzw[i * 4 + 2] = point.transform.rotation.GetZ();
+					outRotationsXyzw[i * 4 + 3] = point.transform.rotation.GetW();
+				}
+				if (outPlayerIndices != nullptr) { outPlayerIndices[i] = point.playerIndex; }
+			}
+			return count;
+		}
+
+		//--- ScriptData(native api。v27)。Ready の資産だけを返す(ロードは C# が LoadAsync で起こす) ---
+
+		[[nodiscard]] TResourcePtr<ResScriptData> FindReadyScriptData(const uint64_t guidLow, const uint64_t guidHigh)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr || impl->resources == nullptr)
+			{
+				return {};
+			}
+			return impl->resources->TryGet<ResScriptData>(ResourceId{ Guid{ guidLow, guidHigh } });
+		}
+
+		int32_t NativeScriptDataGetInfo(const uint64_t guidLow, const uint64_t guidHigh, int32_t* outTypeNameLength, int32_t* outValuesLength)
+		{
+			const TResourcePtr<ResScriptData> data{ FindReadyScriptData(guidLow, guidHigh) };
+			if (!data || outTypeNameLength == nullptr || outValuesLength == nullptr)
+			{
+				return 0;
+			}
+			*outTypeNameLength = static_cast<int32_t>(data->TypeName().size());
+			*outValuesLength = static_cast<int32_t>(data->Values().size());
+			return 1;
+		}
+
+		int32_t NativeScriptDataCopy(const uint64_t guidLow, const uint64_t guidHigh, uint8_t* outTypeName, const int32_t typeNameCapacity,
+			uint8_t* outValues, const int32_t valuesCapacity)
+		{
+			const TResourcePtr<ResScriptData> data{ FindReadyScriptData(guidLow, guidHigh) };
+			if (!data || static_cast<size_t>(typeNameCapacity) < data->TypeName().size()
+				|| static_cast<size_t>(valuesCapacity) < data->Values().size())
+			{
+				return 0;
+			}
+			if (!data->TypeName().empty())
+			{
+				std::memcpy(outTypeName, data->TypeName().data(), data->TypeName().size());
+			}
+			if (!data->Values().empty())
+			{
+				std::memcpy(outValues, data->Values().data(), data->Values().size());
+			}
+			return 1;
+		}
+
+		//--- ゲームフレームワーク(native api。v24)。入力の実体は active world の WorldInputAttachment ---
+
+		int32_t NativeInputBindEntity(const uint64_t entityId, const int32_t playerIndex)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			WorldInputAttachment* const input{
+				impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldInputAttachment>() : nullptr };
+			return input != nullptr
+				? static_cast<int32_t>(input->BindEntity(EntityHandle{ entityId }, playerIndex))
+				: static_cast<int32_t>(InputBindResult::Failed);
+		}
+
+		int32_t NativeInputUnbindEntity(const uint64_t entityId)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			WorldInputAttachment* const input{
+				impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldInputAttachment>() : nullptr };
+			return input != nullptr && input->UnbindEntity(EntityHandle{ entityId }) ? 1 : 0;
+		}
+
+		int32_t NativeIsEntityAlive(const uint64_t entityId)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr && impl->activeWorld->GetEntity(EntityHandle{ entityId }) != nullptr ? 1 : 0;
+		}
+
+		[[nodiscard]] uint64_t FindComponentInSubtree(World& world, const EntityHandle id, const uint32_t componentTypeId)
+		{
+			const Entity* const entity{ world.GetEntity(id) };
+			if (entity == nullptr)
+			{
+				return 0;
+			}
+			if (HasComponentByTypeId(world, id, componentTypeId))
+			{
+				return static_cast<uint64_t>(id);
+			}
+			for (const EntityHandle child : entity->GetChildren())
+			{
+				if (const uint64_t found{ FindComponentInSubtree(world, child, componentTypeId) }; found != 0)
+				{
+					return found;
+				}
+			}
+			return 0;
+		}
+
+		uint64_t NativeFindComponentInSubtree(const uint64_t entityId, const uint32_t componentTypeId)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr ? FindComponentInSubtree(*impl->activeWorld, EntityHandle{ entityId }, componentTypeId) : 0;
+		}
+
 		//--- アニメーション再生(native api)。実体は active world の WorldAnimationAttachment ---
 
 		/** active world のアニメーションアスペクト(未添付=null。ヘッドレステストでは登録が無いことがある)。 */
@@ -1036,6 +1350,88 @@ namespace zen
 			return std::filesystem::path{ exePath }.parent_path().parent_path().parent_path() / L"managed";
 		}
 
+		//--- World の構造変更 → managed(編集世界の sink と game world の購読で共有) ---
+
+		void ForwardEntityDestroyed(ScriptHost::Impl& impl, const EntityHandle id)
+		{
+			if (impl.running)
+			{
+				impl.managed.onEntityDestroyed(static_cast<uint64_t>(id));
+			}
+		}
+
+		void ForwardComponentAdded(ScriptHost::Impl& impl, const EntityHandle id, EntityComponent& component)
+		{
+			// ScriptComponent アンカーの追加=managed インスタンス生成(フィールドは既定値。
+			// SceneSync 経由なら直後の OnScriptAttached(blob) が upsert で値を運ぶ)。
+			if (const ScriptComponent* script{ Cast<ScriptComponent>(&component) };
+				script != nullptr && impl.running)
+			{
+				impl.managed.onScriptAttached(static_cast<uint64_t>(id),
+					reinterpret_cast<const char*>(script->GetScriptType().c_str()), nullptr, 0, component.GetComponentHandle().serial);
+			}
+		}
+
+		void ForwardComponentRemoving(ScriptHost::Impl& impl, const EntityHandle id, EntityComponent& component)
+		{
+			if (const ScriptComponent* script{ Cast<ScriptComponent>(&component) };
+				script != nullptr && impl.running)
+			{
+				impl.managed.onScriptDetached(static_cast<uint64_t>(id),
+					reinterpret_cast<const char*>(script->GetScriptType().c_str()), component.GetComponentHandle().serial);
+			}
+		}
+
+		/**
+		* 二世界 PIE の game world の購読(World の変化を managed へ伝える役だけ)。sink の残りの役割
+		* (SceneSync の振り分け・play/stop の通知)は持たない — game world のスクリプトは EnterPlay の移送で
+		* 作られ、play の開始/停止も EnterPlay/ExitPlay が直接通知する。購読は移送の後に付けるので、
+		* 複製されたアンカーを二重に生成しない。
+		*/
+		class ScriptPlayWorldObserver final : public WorldObserver
+		{
+		public:
+			explicit ScriptPlayWorldObserver(ScriptHost::Impl& impl) noexcept : _impl{ impl } {}
+
+			void OnEntityDestroyed(EntityHandle id, Entity& /*entity*/) override { ForwardEntityDestroyed(_impl, id); }
+			void OnComponentAdded(EntityHandle id, Entity& /*entity*/, EntityComponent& component) override
+			{
+				ForwardComponentAdded(_impl, id, component);
+			}
+			void OnComponentRemoving(EntityHandle id, Entity& /*entity*/, EntityComponent& component) override
+			{
+				ForwardComponentRemoving(_impl, id, component);
+			}
+
+		private:
+			ScriptHost::Impl& _impl;
+		};
+
+		/** game world の購読を外す(冪等)。game world はこれより長生きしている前提(World dtor は購読の外し漏れを検査する)。 */
+		void DetachPlayWorldObserver(ScriptHost::Impl& impl)
+		{
+			if (impl.observedPlayWorld != nullptr && impl.playWorldObserver)
+			{
+				impl.observedPlayWorld->RemoveObserver(*impl.playWorldObserver);
+			}
+			impl.observedPlayWorld = nullptr;
+		}
+
+		void AttachPlayWorldObserver(ScriptHost::Impl& impl, World& gameWorld)
+		{
+			if (impl.observedPlayWorld == &gameWorld)
+			{
+				return;
+			}
+			DetachPlayWorldObserver(impl);
+			if (!impl.playWorldObserver)
+			{
+				impl.playWorldObserver = std::make_unique<ScriptPlayWorldObserver>(impl);
+			}
+			gameWorld.AddObserver(*impl.playWorldObserver);
+			impl.observedPlayWorld = &gameWorld;
+		}
+
 		/**
 		* World 添付用 sink(ScriptHost への転送だけを行う)。ホストより先に detach される前提。
 		* WorldObserver として World を購読する(ctor/dtor の RAII 登録)ため、SceneSync を経ない
@@ -1116,34 +1512,16 @@ namespace zen
 
 			//--- WorldObserver: World の直接操作でも managed 側を追従させる ---
 
-			void OnEntityDestroyed(EntityHandle id, Entity& /*entity*/) override
-			{
-				if (_impl.running)
-				{
-					_impl.managed.onEntityDestroyed(static_cast<uint64_t>(id));
-				}
-			}
+			void OnEntityDestroyed(EntityHandle id, Entity& /*entity*/) override { ForwardEntityDestroyed(_impl, id); }
 
 			void OnComponentAdded(EntityHandle id, Entity& /*entity*/, EntityComponent& component) override
 			{
-				// ScriptComponent アンカーの追加=managed インスタンス生成(フィールドは既定値。
-				// SceneSync 経由なら直後の OnScriptAttached(blob) が upsert で値を運ぶ)。
-				if (const ScriptComponent* script{ Cast<ScriptComponent>(&component) };
-					script != nullptr && _impl.running)
-				{
-					_impl.managed.onScriptAttached(static_cast<uint64_t>(id),
-						reinterpret_cast<const char*>(script->GetScriptType().c_str()), nullptr, 0, component.GetComponentHandle().serial);
-				}
+				ForwardComponentAdded(_impl, id, component);
 			}
 
 			void OnComponentRemoving(EntityHandle id, Entity& /*entity*/, EntityComponent& component) override
 			{
-				if (const ScriptComponent* script{ Cast<ScriptComponent>(&component) };
-					script != nullptr && _impl.running)
-				{
-					_impl.managed.onScriptDetached(static_cast<uint64_t>(id),
-						reinterpret_cast<const char*>(script->GetScriptType().c_str()), component.GetComponentHandle().serial);
-				}
+				ForwardComponentRemoving(_impl, id, component);
 			}
 
 		private:
@@ -1298,6 +1676,11 @@ namespace zen
 		_impl->nativeApi.componentSetAssetRef = &NativeComponentSetAssetRef;
 		_impl->nativeApi.spawnPrefab = &NativeSpawnPrefab;
 		_impl->nativeApi.findPlayerStart = &NativeFindPlayerStart;
+		_impl->nativeApi.effectSetInput = &NativeEffectSetInput;
+		_impl->nativeApi.inputBindEntity = &NativeInputBindEntity;
+		_impl->nativeApi.inputUnbindEntity = &NativeInputUnbindEntity;
+		_impl->nativeApi.isEntityAlive = &NativeIsEntityAlive;
+		_impl->nativeApi.findComponentInSubtree = &NativeFindComponentInSubtree;
 		_impl->nativeApi.isProfilerActive = &NativeIsProfilerActive;
 		_impl->nativeApi.profileScriptBegin = &NativeProfileScriptBegin;
 		_impl->nativeApi.profileScriptEnd = &NativeProfileScriptEnd;
@@ -1320,6 +1703,12 @@ namespace zen
 		_impl->nativeApi.cameraSetTarget = &NativeCameraSetTarget;
 		_impl->nativeApi.cameraClearTarget = &NativeCameraClearTarget;
 		_impl->nativeApi.cameraCut = &NativeCameraCut;
+		_impl->nativeApi.setScriptHardRefs = &NativeSetScriptHardRefs;
+		_impl->nativeApi.curveEvaluate = &NativeCurveEvaluate;
+		_impl->nativeApi.scriptDataGetInfo = &NativeScriptDataGetInfo;
+		_impl->nativeApi.scriptDataCopy = &NativeScriptDataCopy;
+		_impl->nativeApi.getGameSettings = &NativeGetGameSettings;
+		_impl->nativeApi.collectPlayerStarts = &NativeCollectPlayerStarts;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1
@@ -1424,6 +1813,7 @@ namespace zen
 		}
 		_impl->tickScheduler.Unregister(_impl->updateTick);
 		_impl->tickScheduler.Unregister(_impl->lateUpdateTick);
+		DetachPlayWorldObserver(*_impl); // ExitPlay を経ずに止まる経路(テスト等)でも game world に購読を残さない
 		_impl->managed.shutdown(); // watcher 停止+全インスタンス detach(CoreCLR 自体は unload 不可=プロセス終了まで常駐)
 		_impl->running = false;
 		g_scriptHostImpl = nullptr;
@@ -1539,6 +1929,9 @@ namespace zen
 		}
 		_impl->managed.attachGameInstances(editorIds.data(), gameIds.data(), count,
 			componentSrc.data(), componentDst.data(), static_cast<int32_t>(componentSrc.size()));
+		// ②' game world を購読する(移送の後=複製されたアンカーは移送が扱い、以後の直接操作 — Entity の破棄・
+		//     AddScript・スクリプト付き Prefab の生成 — だけが observer 経由で managed に届く)。OnEnable より前に付ける。
+		AttachPlayWorldObserver(*_impl, gameWorld);
 		// ③ play mode 有効化(game インスタンスの OnEnable/OnUpdate 開始)。
 		_impl->managed.setPlayMode(1);
 	}
@@ -1551,6 +1944,8 @@ namespace zen
 			_impl->managed.setPlayMode(0);
 			// ② game クローンを破棄(OnDetach が game world へ解決)。
 			_impl->managed.detachGameInstances();
+			// ②' game world の購読を外す(この後 game world は EndPlay/破棄される。editor へ戻す前に外す)。
+			DetachPlayWorldObserver(*_impl);
 			// ③ 解決先を editor へ戻してから editor を退避 blob から復元(OnAttach が editor world へ解決)。
 			_impl->activeWorld = &_impl->editorWorld;
 			_impl->managed.restoreEditorInstances();

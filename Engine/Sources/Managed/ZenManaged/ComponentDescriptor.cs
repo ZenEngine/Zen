@@ -44,6 +44,12 @@ public sealed class ComponentDescriptor
     /// </summary>
     public Action<Component, Dictionary<string, object?>, ulong>? Rebind { get; init; }
 
+    /// <summary>
+    /// hard 参照(無印のアセット型 <c>ResCurveFloat</c> 等のフィールド。構造体の中・配列/List の要素を含む)の guid を集める。
+    /// ScriptHost が値の適用ごとに呼び、native のアンカーへ渡して自動ロード + ピンする。null = この型は hard 参照を持たない。
+    /// </summary>
+    public Action<Component, List<ResourceRef>>? CollectHardRefs { get; init; }
+
     /// <summary>この型の schema record(JSON v1 の 1 オブジェクト)を書く。既定値は new T() から読む。</summary>
     public required Action<Utf8JsonWriter> WriteSchemaRecord { get; init; }
 
@@ -65,6 +71,9 @@ public sealed class ComponentDescriptor
     /// C++ 側の ZNCLASS(RequireComponent) と同じ意味論)。
     /// </summary>
     public IReadOnlyList<Type> RequiredComponents { get; init; } = [];
+
+    /// <summary>[FormerName] の旧名(保存済みの旧名をこの型へ読み替える)。</summary>
+    public IReadOnlyList<string> FormerNames { get; init; } = [];
 }
 
 /// <summary>
@@ -232,6 +241,27 @@ public static class TaggedConvert
     }
 
     /// <summary>型付き <see cref="ResourceId{T}"/> 版(wire は型なし版と同一の ResourceRef 16B)。</summary>
+    /// <summary>hard 参照の値(無印のアセット型)を wire の ResourceRef から組み立てる。</summary>
+    public static bool TryGetResource<T>(object? value, out T result) where T : struct, IResourceRef<T>
+    {
+        if (value is ResourceRef reference)
+        {
+            result = T.FromIds(reference.Low, reference.High);
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    /// <summary>hard 参照の収集(生成コード用。未設定は数えない)。</summary>
+    public static void AddHardRef<T>(List<ResourceRef> output, T value) where T : struct, IResourceRef<T>
+    {
+        if (value.Low != 0 || value.High != 0)
+        {
+            output.Add(new ResourceRef { Low = value.Low, High = value.High });
+        }
+    }
+
     public static bool TryGetResourceId<T>(object? value, out ResourceId<T> result) where T : IResourceType
     {
         if (value is ResourceRef reference)

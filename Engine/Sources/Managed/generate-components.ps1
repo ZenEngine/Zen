@@ -12,8 +12,10 @@ $entry = Join-Path $engine "binaries/win64/$Config/Zen-Entry.exe"
 if (-not (Test-Path $entry)) { throw "Zen-Entry.exe not found ($entry). Build the C++ engine first." }
 
 $schema = Join-Path $env:TEMP "zen-schema-dump.json"
-& $entry --run=SchemaDump "--out=$schema"
-if ($LASTEXITCODE -ne 0) { throw "SchemaDump failed" }
+# Zen-Entry.exe is a GUI-subsystem app: the call operator (&) does not wait for it and leaves
+# $LASTEXITCODE empty, so wait explicitly and check the real exit code.
+$dump = Start-Process -FilePath $entry -ArgumentList @("--run=SchemaDump", "--out=$schema") -Wait -PassThru -NoNewWindow
+if ($dump.ExitCode -ne 0 -or -not (Test-Path $schema)) { throw "SchemaDump failed (exit=$($dump.ExitCode))" }
 
 $gen = Join-Path $PSScriptRoot "ZenComponentGen/ZenComponentGen.csproj"
 $out = Join-Path $PSScriptRoot "ZenManaged/Generated/NativeComponents.g.cs"

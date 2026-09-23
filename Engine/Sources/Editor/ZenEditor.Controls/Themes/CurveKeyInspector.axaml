@@ -3,7 +3,8 @@
                     xmlns:c="clr-namespace:ZenEditor.Controls"
                     xmlns:cv="clr-namespace:ZenEditor.Controls.Curves">
     <!--
-      CurveKeyInspector の既定テーマ。横一列に Time / Value / In / Out の NumericBox。
+      CurveKeyInspector の既定テーマ。横一列に Time / Value / In / Out の NumericBox、続けて重み(In W / Out W・秒)。
+      重み欄(PART_WeightPanel)は重み付きタンジェントを持てるキーを選んでいるときだけ出る(コードが IsVisible を決める)。
       :empty(選択なし)は全欄無効、:multi(複数選択)は Time 欄が無効(コードが IsEnabled を決める)。
     -->
     <ControlTheme x:Key="{x:Type cv:CurveKeyInspector}" TargetType="cv:CurveKeyInspector">
@@ -26,6 +27,16 @@
                                Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
                     <c:NumericBox Name="PART_OutSlope" Width="60" Step="0.1" Increment="0.02" FormatString="0.###"
                                   PlaceholderText="—" ToolTip.Tip="Out tangent (value per second)" />
+                    <StackPanel Name="PART_WeightPanel" Orientation="Horizontal" Spacing="4" IsVisible="False">
+                        <TextBlock Text="In W" VerticalAlignment="Center" Margin="6,0,2,0"
+                                   Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
+                        <c:NumericBox Name="PART_InWeight" Width="60" Step="0.01" Increment="0.002" Minimum="0" FormatString="0.###"
+                                      PlaceholderText="—" ToolTip.Tip="In tangent weight (handle length, seconds). Typing a value makes this side weighted" />
+                        <TextBlock Text="Out W" VerticalAlignment="Center" Margin="6,0,2,0"
+                                   Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
+                        <c:NumericBox Name="PART_OutWeight" Width="60" Step="0.01" Increment="0.002" Minimum="0" FormatString="0.###"
+                                      PlaceholderText="—" ToolTip.Tip="Out tangent weight (handle length, seconds). Typing a value makes this side weighted" />
+                    </StackPanel>
                 </StackPanel>
             </ControlTemplate>
         </Setter>

@@ -13,29 +13,40 @@ namespace ZenEditor.Controls.Curves
     ///   <item>複数選択で値が揃っていない欄はプレースホルダ表示(<see cref="NumericBox.IsValueUnset"/>)。確定すると全キーへ同じ値が入る。</item>
     ///   <item>時刻は単一選択のときだけ編集可(複数選択で同時刻へ寄せる操作は衝突するので提供しない)。</item>
     ///   <item>傾きの編集規則は <see cref="CurveEditorState.SetSelectedSlope"/>(Auto 系 → User 連動、Broken は片側)。</item>
+    ///   <item>重み(秒)は重み付きタンジェントを持てるトラックのキーを選んでいるときだけ出す(<c>PART_WeightPanel</c>・擬似クラス
+    ///   <c>:weightable</c>)。重み付きでない側はプレースホルダ表示で、数値を入れるとその側が重み付きになる
+    ///   (<see cref="CurveEditorState.SetSelectedWeight"/>)。</item>
     ///   <item>1 回のスクラブ/入力は NumericBox の EditStarted/EditEnded を <see cref="CurveEditorState.BeginEditScope"/> で
     ///   括り直すので、ホストの Undo 集約はカーブビューの操作と同じ契約で受けられる。</item>
     /// </list>
-    /// テンプレート部品: <c>PART_Time</c> / <c>PART_Value</c> / <c>PART_InSlope</c> / <c>PART_OutSlope</c>(いずれも NumericBox・任意)。
-    /// 擬似クラス: <c>:empty</c>(選択なし)/<c>:multi</c>(複数選択)。
+    /// テンプレート部品: <c>PART_Time</c> / <c>PART_Value</c> / <c>PART_InSlope</c> / <c>PART_OutSlope</c> /
+    /// <c>PART_InWeight</c> / <c>PART_OutWeight</c>(いずれも NumericBox・任意)+ <c>PART_WeightPanel</c>(重み欄の親・任意)。
+    /// 擬似クラス: <c>:empty</c>(選択なし)/<c>:multi</c>(複数選択)/<c>:weightable</c>(重みを持てるキーを選択中)。
     /// </summary>
     [TemplatePart(PartTime, typeof(NumericBox), IsRequired = false)]
     [TemplatePart(PartValue, typeof(NumericBox), IsRequired = false)]
     [TemplatePart(PartInSlope, typeof(NumericBox), IsRequired = false)]
     [TemplatePart(PartOutSlope, typeof(NumericBox), IsRequired = false)]
-    [PseudoClasses(":empty", ":multi")]
+    [TemplatePart(PartInWeight, typeof(NumericBox), IsRequired = false)]
+    [TemplatePart(PartOutWeight, typeof(NumericBox), IsRequired = false)]
+    [TemplatePart(PartWeightPanel, typeof(Control), IsRequired = false)]
+    [PseudoClasses(":empty", ":multi", ":weightable")]
     public class CurveKeyInspector : TemplatedControl
     {
         public const string PartTime = "PART_Time";
         public const string PartValue = "PART_Value";
         public const string PartInSlope = "PART_InSlope";
         public const string PartOutSlope = "PART_OutSlope";
+        public const string PartInWeight = "PART_InWeight";
+        public const string PartOutWeight = "PART_OutWeight";
+        public const string PartWeightPanel = "PART_WeightPanel";
 
         public static readonly StyledProperty<CurveEditorState?> StateProperty =
             AvaloniaProperty.Register<CurveKeyInspector, CurveEditorState?>(nameof(State));
 
         private CurveEditorState? _subscribed;
-        private NumericBox? _time, _value, _in, _out;
+        private NumericBox? _time, _value, _in, _out, _inWeight, _outWeight;
+        private Control? _weightPanel;
         private IDisposable? _editScope;
         private bool _refreshing;
 
@@ -60,19 +71,26 @@ namespace ZenEditor.Controls.Curves
         public NumericBox? ValueBox => _value;
         public NumericBox? InSlopeBox => _in;
         public NumericBox? OutSlopeBox => _out;
+        public NumericBox? InWeightBox => _inWeight;
+        public NumericBox? OutWeightBox => _outWeight;
 
         protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
         {
             base.OnApplyTemplate(e);
-            Unhook(_time); Unhook(_value); Unhook(_in); Unhook(_out);
+            Unhook(_time); Unhook(_value); Unhook(_in); Unhook(_out); Unhook(_inWeight); Unhook(_outWeight);
             _time = e.NameScope.Find<NumericBox>(PartTime);
             _value = e.NameScope.Find<NumericBox>(PartValue);
             _in = e.NameScope.Find<NumericBox>(PartInSlope);
             _out = e.NameScope.Find<NumericBox>(PartOutSlope);
+            _inWeight = e.NameScope.Find<NumericBox>(PartInWeight);
+            _outWeight = e.NameScope.Find<NumericBox>(PartOutWeight);
+            _weightPanel = e.NameScope.Find<Control>(PartWeightPanel);
             Hook(_time, OnTimeChanged);
             Hook(_value, OnValueChanged);
             Hook(_in, OnInChanged);
             Hook(_out, OnOutChanged);
+            Hook(_inWeight, OnInWeightChanged);
+            Hook(_outWeight, OnOutWeightChanged);
             Refresh();
         }
 
@@ -91,6 +109,8 @@ namespace ZenEditor.Controls.Curves
             box.ValueChanged -= OnValueChanged;
             box.ValueChanged -= OnInChanged;
             box.ValueChanged -= OnOutChanged;
+            box.ValueChanged -= OnInWeightChanged;
+            box.ValueChanged -= OnOutWeightChanged;
             box.EditStarted -= OnBoxEditStarted;
             box.EditEnded -= OnBoxEditEnded;
         }
@@ -147,6 +167,18 @@ namespace ZenEditor.Controls.Curves
             State?.SetSelectedSlope(inSide: false, e.NewValue);
         }
 
+        private void OnInWeightChanged(object? sender, NumericValueChangedEventArgs e)
+        {
+            if (_refreshing) { return; }
+            State?.SetSelectedWeight(inSide: true, e.NewValue);
+        }
+
+        private void OnOutWeightChanged(object? sender, NumericValueChangedEventArgs e)
+        {
+            if (_refreshing) { return; }
+            State?.SetSelectedWeight(inSide: false, e.NewValue);
+        }
+
         /// <summary>選択から欄を読み直す(ユーザー編集中の欄は触らない)。</summary>
         public void Refresh()
         {
@@ -154,6 +186,9 @@ namespace ZenEditor.Controls.Curves
             int count = s?.Selection.Count ?? 0;
             PseudoClasses.Set(":empty", count == 0);
             PseudoClasses.Set(":multi", count > 1);
+            bool weightable = s != null && count > 0 && s.CanWeightSelected;
+            PseudoClasses.Set(":weightable", weightable);
+            if (_weightPanel != null) { _weightPanel.IsVisible = weightable; }
             _refreshing = true;
             try
             {
@@ -163,6 +198,8 @@ namespace ZenEditor.Controls.Curves
                     Apply(_value, null, enabled: false);
                     Apply(_in, null, enabled: false);
                     Apply(_out, null, enabled: false);
+                    Apply(_inWeight, null, enabled: false);
+                    Apply(_outWeight, null, enabled: false);
                     return;
                 }
                 (long? tick, double? value, double? tin, double? tout, _) = s.SelectedCommonValues();
@@ -170,6 +207,9 @@ namespace ZenEditor.Controls.Curves
                 Apply(_value, value, enabled: true);
                 Apply(_in, tin, enabled: true);
                 Apply(_out, tout, enabled: true);
+                (double? win, double? wout) = s.SelectedCommonWeights();
+                Apply(_inWeight, win, enabled: weightable);
+                Apply(_outWeight, wout, enabled: weightable);
             }
             finally
             {

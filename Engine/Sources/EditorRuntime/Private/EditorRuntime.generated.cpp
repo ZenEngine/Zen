@@ -166,9 +166,55 @@ static_assert(alignof(::zen::AnimPreviewJointPickedMsg) == 8, "product layout dr
 static_assert(offsetof(::zen::AnimPreviewJointPickedMsg, sessionId) == 0, "product layout drift: AnimPreviewJointPickedMsg.sessionId");
 static_assert(offsetof(::zen::AnimPreviewJointPickedMsg, jointPathHash) == 8, "product layout drift: AnimPreviewJointPickedMsg.jointPathHash");
 
+static_assert(sizeof(::zen::SetEffectPreviewStateMsg) == 16, "product layout drift: SetEffectPreviewStateMsg");
+static_assert(alignof(::zen::SetEffectPreviewStateMsg) == 8, "product layout drift: SetEffectPreviewStateMsg");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, sessionId) == 0, "product layout drift: SetEffectPreviewStateMsg.sessionId");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, restartSeq) == 8, "product layout drift: SetEffectPreviewStateMsg.restartSeq");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, loop) == 12, "product layout drift: SetEffectPreviewStateMsg.loop");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, floor) == 13, "product layout drift: SetEffectPreviewStateMsg.floor");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, move) == 14, "product layout drift: SetEffectPreviewStateMsg.move");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, _reserved) == 15, "product layout drift: SetEffectPreviewStateMsg._reserved");
+
+static_assert(sizeof(::zen::EffectPreviewPartStats) == 48, "product layout drift: EffectPreviewPartStats");
+static_assert(alignof(::zen::EffectPreviewPartStats) == 4, "product layout drift: EffectPreviewPartStats");
+static_assert(offsetof(::zen::EffectPreviewPartStats, capacity) == 0, "product layout drift: EffectPreviewPartStats.capacity");
+static_assert(offsetof(::zen::EffectPreviewPartStats, alive) == 4, "product layout drift: EffectPreviewPartStats.alive");
+static_assert(offsetof(::zen::EffectPreviewPartStats, spawnedPerSecond) == 8, "product layout drift: EffectPreviewPartStats.spawnedPerSecond");
+static_assert(offsetof(::zen::EffectPreviewPartStats, nanCount) == 12, "product layout drift: EffectPreviewPartStats.nanCount");
+static_assert(offsetof(::zen::EffectPreviewPartStats, maxAlive) == 16, "product layout drift: EffectPreviewPartStats.maxAlive");
+static_assert(offsetof(::zen::EffectPreviewPartStats, hasBounds) == 20, "product layout drift: EffectPreviewPartStats.hasBounds");
+static_assert(offsetof(::zen::EffectPreviewPartStats, outOfBounds) == 21, "product layout drift: EffectPreviewPartStats.outOfBounds");
+static_assert(offsetof(::zen::EffectPreviewPartStats, _reserved) == 22, "product layout drift: EffectPreviewPartStats._reserved");
+static_assert(offsetof(::zen::EffectPreviewPartStats, boundsMinX) == 24, "product layout drift: EffectPreviewPartStats.boundsMinX");
+static_assert(offsetof(::zen::EffectPreviewPartStats, boundsMinY) == 28, "product layout drift: EffectPreviewPartStats.boundsMinY");
+static_assert(offsetof(::zen::EffectPreviewPartStats, boundsMinZ) == 32, "product layout drift: EffectPreviewPartStats.boundsMinZ");
+static_assert(offsetof(::zen::EffectPreviewPartStats, boundsMaxX) == 36, "product layout drift: EffectPreviewPartStats.boundsMaxX");
+static_assert(offsetof(::zen::EffectPreviewPartStats, boundsMaxY) == 40, "product layout drift: EffectPreviewPartStats.boundsMaxY");
+static_assert(offsetof(::zen::EffectPreviewPartStats, boundsMaxZ) == 44, "product layout drift: EffectPreviewPartStats.boundsMaxZ");
+
+static_assert(sizeof(::zen::EffectPreviewChannelStats) == 12, "product layout drift: EffectPreviewChannelStats");
+static_assert(alignof(::zen::EffectPreviewChannelStats) == 4, "product layout drift: EffectPreviewChannelStats");
+static_assert(offsetof(::zen::EffectPreviewChannelStats, written) == 0, "product layout drift: EffectPreviewChannelStats.written");
+static_assert(offsetof(::zen::EffectPreviewChannelStats, overflow) == 4, "product layout drift: EffectPreviewChannelStats.overflow");
+static_assert(offsetof(::zen::EffectPreviewChannelStats, droppedByGeneration) == 8, "product layout drift: EffectPreviewChannelStats.droppedByGeneration");
+
+static_assert(sizeof(::zen::EffectPreviewStatsMsg) == 32, "product layout drift: EffectPreviewStatsMsg");
+static_assert(alignof(::zen::EffectPreviewStatsMsg) == 8, "product layout drift: EffectPreviewStatsMsg");
+static_assert(offsetof(::zen::EffectPreviewStatsMsg, sessionId) == 0, "product layout drift: EffectPreviewStatsMsg.sessionId");
+static_assert(offsetof(::zen::EffectPreviewStatsMsg, time) == 8, "product layout drift: EffectPreviewStatsMsg.time");
+static_assert(offsetof(::zen::EffectPreviewStatsMsg, restarts) == 12, "product layout drift: EffectPreviewStatsMsg.restarts");
+static_assert(offsetof(::zen::EffectPreviewStatsMsg, parts) == 16, "product layout drift: EffectPreviewStatsMsg.parts");
+static_assert(offsetof(::zen::EffectPreviewStatsMsg, channels) == 24, "product layout drift: EffectPreviewStatsMsg.channels");
+
 static_assert(sizeof(::zen::SceneBeginLoadMsg) == 16, "product layout drift: SceneBeginLoadMsg");
 static_assert(alignof(::zen::SceneBeginLoadMsg) == 8, "product layout drift: SceneBeginLoadMsg");
 static_assert(offsetof(::zen::SceneBeginLoadMsg, level) == 0, "product layout drift: SceneBeginLoadMsg.level");
+
+static_assert(sizeof(::zen::SceneGameSettingsMsg) == 40, "product layout drift: SceneGameSettingsMsg");
+static_assert(alignof(::zen::SceneGameSettingsMsg) == 8, "product layout drift: SceneGameSettingsMsg");
+static_assert(offsetof(::zen::SceneGameSettingsMsg, levelExperience) == 0, "product layout drift: SceneGameSettingsMsg.levelExperience");
+static_assert(offsetof(::zen::SceneGameSettingsMsg, projectExperience) == 16, "product layout drift: SceneGameSettingsMsg.projectExperience");
+static_assert(offsetof(::zen::SceneGameSettingsMsg, projectDefaultRules) == 32, "product layout drift: SceneGameSettingsMsg.projectDefaultRules");
 
 static_assert(sizeof(::zen::SceneEndLoadMsg) == 1, "product layout drift: SceneEndLoadMsg");
 static_assert(alignof(::zen::SceneEndLoadMsg) == 1, "product layout drift: SceneEndLoadMsg");

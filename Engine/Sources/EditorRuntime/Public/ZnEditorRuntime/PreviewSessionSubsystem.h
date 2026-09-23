@@ -20,6 +20,7 @@ namespace zen
 	class RenderSystem;
 	class ResourceManager;
 	struct AnimPreviewDocumentInfo;
+	struct EffectPreviewStatsInfo;
 
 	/** プレビュー要求(エディタの OpenMeshPreview / コンソール preview.* の共通の型付き入口)。 */
 	struct PreviewRequest final
@@ -99,6 +100,10 @@ namespace zen
 		void RequestEnvironmentAsset(uint64_t sessionId, const Guid& cubeGuid);
 		void RequestOpenMeshFile(StringView absolutePath);   // スタンドアロンデバッグ(session 0)
 		void RequestOpenPrefabFile(StringView absolutePath); // スタンドアロンデバッグ(session 0・'PRFB' 経路)
+		void RequestOpenEffectFile(StringView absolutePath); // スタンドアロンデバッグ(session 0・Effect 経路)
+		void RequestEffectState(uint64_t sessionId, uint32_t restartSeq, bool loop, bool floor, bool move);
+		void RequestScreenshot(uint64_t sessionId, StringView fileName); // プレビュー窓の PNG(スタンドアロン検証)
+		void SetLogEffectStats(bool enabled) noexcept { _logEffectStats = enabled; }
 		void RequestRegisterAssetFile(StringView absolutePath);
 		void RequestRegisterAssetDirectory(StringView absoluteDir); // ディレクトリ一括(スタンドアロンデバッグ)
 
@@ -106,8 +111,9 @@ namespace zen
 		//--- 保留操作(コンソール/IPC はフレーム途中に届く。適用は FrameBegin の ProcessRequests)。 ---
 		enum class OpKind : uint8_t
 		{
-			Open, Close, MeshFile, PrefabFile, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride,
+			Open, Close, MeshFile, PrefabFile, EffectFile, Screenshot, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride,
 			AnimContext, AnimState, SkinnedLod,
+			EffectState, // value=loop, value2=floor, hash=move, seq=restartSeq
 			EnvRotation, EnvIntensity, EnvBackground, EnvBlur // 環境表示設定(f0 / value)
 		};
 		struct PendingOp final
@@ -140,6 +146,9 @@ namespace zen
 		/** アニメプレビュー document(joint 木・クリップ情報・結合診断)を ZPRB 化してエディタへ送る。 */
 		void SendAnimDocument(uint64_t sessionId, const AnimPreviewDocumentInfo& info);
 
+		/** Effect プレビューの指標を ZPRB 化してエディタへ送る(EffectPreviewStatsMsg)。 */
+		void SendEffectStats(uint64_t sessionId, const EffectPreviewStatsInfo& info);
+
 		/** sessionId の窓を確保する(active にあれば再利用 / free があれば再利用 / 無ければ生成)。 */
 		[[nodiscard]] PreviewViewportSession& AcquireSession(uint64_t sessionId);
 		/** sessionId の窓を Hide して free へ返す(active から外す)。 */
@@ -152,6 +161,10 @@ namespace zen
 		ViewportContextRegistry& _viewports;
 		TickScheduler& _tickScheduler;
 		EditorLinkSubsystem* _link{ nullptr }; // Initialize で解決(Required 依存=初期化済み保証)
+		// Open より先に届いた Effect プレビューの状態(sessionId → op)。Open でセッションができたら適用する
+		// (エディタは Open の直後に状態を送るが、コンソールや再接続では順序が逆になり得る)。
+		std::unordered_map<uint64_t, PendingOp> _deferredEffectState{};
+		bool _logEffectStats{ false }; // preview.effectstats(スタンドアロンでは送り先が無いのでログへ出す)
 
 		// 窓プール: 所有は _sessionPool、割当は _active(sessionId→窓)、空きは _free。
 		std::vector<std::unique_ptr<PreviewViewportSession>> _sessionPool;

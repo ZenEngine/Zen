@@ -63,6 +63,9 @@ namespace ZenEditor.App
                 case RegisterAssetPathMsg m:
                     _ = _channel.SendSceneRegisterAssetPathAsync(m.Asset, m.AbsolutePath);
                     break;
+                case GameSettingsMsg m:
+                    _ = _channel.SendSceneGameSettingsAsync(m.LevelExperience, m.ProjectExperience, m.ProjectDefaultRules);
+                    break;
                 default:
                     throw new NotSupportedException($"Unknown sync message: {message.GetType().Name}");
             }

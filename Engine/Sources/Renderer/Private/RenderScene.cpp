@@ -45,6 +45,8 @@ namespace zen
 		, _skyLight{ std::make_unique<SkyLightFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 	, _reflectionProbe{ std::make_unique<ReflectionProbeFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _decals{ std::make_unique<DecalFeature>() }
+		, _effects{ std::make_unique<EffectFeature>(
+			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _editorIcons{ std::make_unique<EditorIconFeature>(
 			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _rayTracing{ std::make_unique<RayTracingScene>(system.GetDevice(), system.GetRenderMeshSystem()) }
@@ -63,6 +65,7 @@ namespace zen
 		// (専用 PSO 持ち)がメッシュ packet(PSO 無効 = パス側 set-once)の後に並ぶ前提のため。
 		_features.push_back(_meshFeature.get());
 		_features.push_back(_editorIcons.get());
+		_features.push_back(_effects.get()); // Translucent リストへ DrawIndirect(シミュレーションは EffectNode)
 		// 共有マテリアルバッファは参照で結線(SRV index は feature が record 時に毎フレーム pull する。
 		// index をキャッシュするとバッファ再生成=SRV 変化で stale になるため、キャッシュ API は持たない)。
 		_meshFeature->SetMaterialSystem(&system.GetMaterialSystem());
@@ -82,6 +85,7 @@ namespace zen
 		RegisterFeature(FeatureKey<SkyLightFeature>(), _skyLight.get());
 		RegisterFeature(FeatureKey<ReflectionProbeFeature>(), _reflectionProbe.get());
 		RegisterFeature(FeatureKey<DecalFeature>(), _decals.get());
+		RegisterFeature(FeatureKey<EffectFeature>(), _effects.get());
 		RegisterFeature(FeatureKey<EditorIconFeature>(), _editorIcons.get());
 		RegisterFeature(FeatureKey<RayTracingScene>(), _rayTracing.get());
 		RegisterFeature(FeatureKey<MeshletScene>(), _meshletScene.get());

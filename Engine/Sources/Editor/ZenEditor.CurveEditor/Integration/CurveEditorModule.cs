@@ -19,6 +19,8 @@ namespace ZenEditor.CurveEditor.Integration
         public void RegisterServices(IServiceCollection services)
         {
             services.AddSingleton<IModuleContribution, CurveEditorContribution>();
+            // 埋め込みカーブ(RuntimeFloatCurve 等のコンポーネントフィールド)の詳細パネル編集子。
+            services.AddSingleton<ZenEditor.DetailPanel.IPropertyEditorRegistration, Embedded.RuntimeCurvePropertyEditorRegistration>();
         }
     }
 

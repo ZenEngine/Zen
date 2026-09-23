@@ -95,8 +95,15 @@ namespace ZenEditor.Effect.Compile
         /// <summary>Input 領域のバイト数(Effect で共通)。</summary>
         public required int InputBlockBytes { get; init; }
 
+        /// <summary>Effect の Channel 名(番号 = 並び順。Effect で共通)。</summary>
+        public IReadOnlyList<string> Channels { get; init; } = Array.Empty<string>();
+
+        /// <summary>FromChannel で生まれる粒がある(隠し属性 zfxGeneration を持つ)。</summary>
+        public bool HasGeneration { get; init; }
+
         /// <summary>list buffer のバイト数(ヘッダ + alive ×2 + dead)。</summary>
-        public int ListBufferBytes => (EffectLayoutConstants.ListHeaderWords + 3 * Capacity) * 4;
+        /// <summary>リスト: ヘッダ + alive ×2 + dead + stillborn(生まれたフレームのうちに寿命が尽きた粒。各 capacity 語)。</summary>
+        public int ListBufferBytes => (EffectLayoutConstants.ListHeaderWords + 4 * Capacity) * 4;
 
         public IEnumerable<EffectModulePlan> Stage(EffectStage stage) => Modules.Where(m => m.Stage == stage);
 

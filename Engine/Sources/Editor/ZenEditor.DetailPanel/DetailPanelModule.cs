@@ -40,6 +40,13 @@ namespace ZenEditor.DetailPanel
                 // オブジェクト参照(C++ の EntityHandle / ComponentHandle / TComponentHandle<T>)のピッカー。
                 // ISceneService は「どのドキュメントか」を Undo 履歴から引けなかったときのフォールバック(ヘッドレスでは null)。
                 registry.RegisterEditor(new SceneObjectRefPropertyEditor(sp.GetService<ISceneService>()).Create);
+                // 型参照(C# SubclassOf<T> / C++ TSubclassOf<T>)の選択欄。候補は型制約の派生で作れる型。
+                registry.RegisterEditor(new TypeReferencePropertyEditor().Create);
+                // 上位モジュールのドメイン型(カーブ等)の編集子。組み込みの後で登録順に呼ぶ。
+                foreach (IPropertyEditorRegistration registration in sp.GetServices<IPropertyEditorRegistration>())
+                {
+                    registration.Register(registry);
+                }
                 return registry;
             });
             // クラス単位のレイアウト customization(IDetailCustomization)。登録は各モジュールが

@@ -13,22 +13,26 @@ namespace ZenEditor.Effect
         public static EffectAsset Sparks()
         {
             var part = new EffectPart { Name = "Sparks", Capacity = 512 };
-            part.Spawn.Add(new EffectSpawner { Kind = EffectSpawnerKind.Burst, Count = 60, Time = 0f, Interval = 1f });
+            part.Spawn.Add(new EffectSpawner { Kind = EffectSpawnerKind.Burst, Count = 60, Time = 0f, Interval = 0.5f });
             part.Behavior.AddRange(new[]
             {
                 Module("Zen.Lifetime", Range("lifetime", 0.4f, 0.9f)),
                 Module("Zen.SphereLocation", Const("radius", 0.05f)),
                 Module("Zen.ConeVelocity", Range("speed", 4f, 8f), Const("angle", 35f)),
                 Module("Zen.InitialColor", Const("color", new Vector4(4f, 2.4f, 0.8f, 1f))),
-                Module("Zen.InitialSize", Const("size", new Vector4(0.03f, 0.03f, 0f, 0f))),
+                Module("Zen.InitialSize", Const("size", new Vector4(0.06f, 0.06f, 0f, 0f))), // 細すぎると TAA で背景に溶ける
                 Module("Zen.Gravity"),
                 Module("Zen.Drag", Const("drag", 0.5f)),
                 Module("Zen.Integrate"),
                 Module("Zen.ColorOverLife", Ramp("color", (0f, new Vector4(1f, 1f, 1f, 1f)), (1f, new Vector4(1f, 0.3f, 0.1f, 0f)))),
-                Module("Zen.SizeOverLife", Ramp("scale", (0f, new Vector4(1f)), (1f, new Vector4(0.3f)))),
+                Module("Zen.SizeOverLife", Ramp("scale", (0f, new Vector4(1f)), (1f, new Vector4(0.5f)))),
             });
             part.Look.Facing = EffectSpriteFacing.Velocity;
-            return Effect(part);
+            EffectAsset effect = Effect(part);
+            // effect.simulate の実測(4 秒・原点)に余白を足した値。
+            effect.BoundsMin = new Vector3(-3f, -1.5f, -3f);
+            effect.BoundsMax = new Vector3(3.2f, 3f, 3f);
+            return effect;
         }
 
         /// <summary>
@@ -66,7 +70,8 @@ namespace ZenEditor.Effect
         }
 
         /// <summary>
-        /// 衝突する破片: 深度衝突で跳ねる。衝突時に子の火花を出す部分は Channel(E1)で足す — 今は CollisionCount を数えるまで。
+        /// 衝突する破片: 深度衝突で跳ね、速くぶつかったら Channel "Impacts" にイベントを出す。
+        /// 2 つ目の Part(HitSparks)が前フレームのイベント 1 件につき 5 個の火花を当たった面から出す(EffectSystem.md §4)。
         /// </summary>
         public static EffectAsset Debris()
         {
@@ -83,10 +88,28 @@ namespace ZenEditor.Effect
                 Module("Zen.Gravity"),
                 Module("Zen.Drag", Const("drag", 0.1f)),
                 Module("Zen.Integrate"),
-                Module("Zen.CollideDepth", Const("bounce", 0.4f)),
+                Module("Zen.CollideDepth", Const("bounce", 0.4f), ChannelRef("hitChannel", "Impacts"), Const("hitMinSpeed", 1.5f)),
                 Module("Zen.RotationRate", Const("degreesPerSecond", 180f)),
             });
+
+            var sparks = new EffectPart { Name = "HitSparks", Capacity = 512 };
+            sparks.Spawn.Add(new EffectSpawner { Kind = EffectSpawnerKind.FromChannel, Channel = "Impacts", Count = 5 });
+            sparks.Behavior.AddRange(new[]
+            {
+                Module("Zen.Lifetime", Range("lifetime", 0.2f, 0.45f)),
+                Module("Zen.EventLocation", Const("offset", 0.02f)),
+                Module("Zen.EventVelocity", Range("speed", 1.5f, 3.5f), Const("angle", 70f)),
+                Module("Zen.InitialColor", Const("color", new Vector4(4f, 2.2f, 0.7f, 1f))),
+                Module("Zen.InitialSize", Const("size", new Vector4(0.04f, 0.04f, 0f, 0f))),
+                Module("Zen.Gravity"),
+                Module("Zen.Integrate"),
+                Module("Zen.ColorOverLife", Ramp("color", (0f, new Vector4(1f, 1f, 1f, 1f)), (1f, new Vector4(1f, 0.3f, 0.1f, 0f)))),
+            });
+            sparks.Look.Facing = EffectSpriteFacing.Velocity;
+
             EffectAsset effect = Effect(part);
+            effect.Parts.Add(sparks);
+            effect.Channels.Add(new EffectChannelDef { Name = "Impacts" });
             effect.BoundsMin = new Vector3(-5f, -2f, -5f);
             effect.BoundsMax = new Vector3(5f, 5f, 5f);
             return effect;
@@ -115,6 +138,9 @@ namespace ZenEditor.Effect
 
         public static EffectParamValue Range(string name, Vector4 min, Vector4 max) =>
             new() { Name = name, Source = EffectParamSource.RandomRange, Value = min, Max = max };
+
+        public static EffectParamValue ChannelRef(string name, string channel) =>
+            new() { Name = name, Source = EffectParamSource.Constant, Channel = channel };
 
         public static EffectParamValue Input(string name, string input, EffectInputCapture capture = EffectInputCapture.Default) =>
             new() { Name = name, Source = EffectParamSource.Input, Input = input, Capture = capture };

@@ -66,11 +66,13 @@ namespace ZenEditor.Prefab.Cook
 
         /// <summary>
         /// マージ済みツリーを cook する。中間 JSON → <c>Zen-PrefabCookHost.dll</c>(タグ付きバイナリ)→
-        /// ZPRB(PrefabProduct)封筒で <see cref="AssetCookContext.OutputPath"/> へ書く。封筒の AssetId/AssetTypeId は
-        /// ソースのもの(Level は Level の型 ID のまま。ランタイムは ResLevel = ResPrefab と同じ復号)。
+        /// ZPRB 封筒で <see cref="AssetCookContext.OutputPath"/> へ書く。封筒の AssetId/AssetTypeId はソースのもの。
+        /// <paramref name="level"/> = null なら Prefab(<c>PrefabProduct</c>)、非 null ならレベル(<c>LevelProduct</c> =
+        /// エンティティ列 + レベル設定。Docs/Design/GameFramework.md §3。読み手は ResLevel)。
         /// </summary>
         public static AssetCookResult CookMerged(
-            PrefabMergeResult merged, AssetFileHeader source, AssetCookContext context, TypeRegistry registry, string kindLabel)
+            PrefabMergeResult merged, AssetFileHeader source, AssetCookContext context, TypeRegistry registry, string kindLabel,
+            LevelSettings? level = null)
         {
             if (!NativePrefabCook.IsAvailable(out string? error))
             {
@@ -89,6 +91,12 @@ namespace ZenEditor.Prefab.Cook
             // スクリプトコンポーネントも cooked に入る(アンカー + ZTFS v2 blob)。参照アセットは CollectAssetReferences が
             // スクリプトのフィールドも歩くので dependencies/Imports に含まれる(現状は種別に関わらず Hard)。
             string json = PrefabJsonWriter.Write(merged.Roots, dependencies, registry);
+            // レベル設定の参照(既定の Experience)は Play 開始時に必ず要る = Hard の依存(閉包に入る)。エンティティの参照ではないので
+            // 中間 JSON には載せず、Imports と cook の依存にだけ足す。
+            if (level is { DefaultExperience.IsValid: true } && !dependencies.Contains(level.DefaultExperience))
+            {
+                dependencies = dependencies.Append(level.DefaultExperience).ToList();
+            }
             string[] warnings = Array.Empty<string>();
 
             string tempDirectory = Path.Combine(Path.GetTempPath(), "ZenPrefabCook", Guid.NewGuid().ToString("N"));
@@ -108,16 +116,33 @@ namespace ZenEditor.Prefab.Cook
                     return AssetCookResult.Fail($"ZenCookPrefab failed ({DescribeCode(code)}). Intermediate JSON: {diagnosticPath}");
                 }
 
-                // native cook が吐いたタグ付きバイナリを ZPRB(PrefabProduct)で包む(ロード時の version
+                // native cook が吐いたタグ付きバイナリを ZPRB で包む(ロード時の version
                 // 照合=fail-loud。他の product と同じ保証)。封筒の SchemaVersion も layout ハッシュへ統一。
-                var product = new ZenEditor.Generated.Cpp.PrefabProductWriter();
-                product.Entities.AddRange(File.ReadAllBytes(binaryPath));
-                byte[] payload = product.Build();
+                byte[] entities = File.ReadAllBytes(binaryPath);
+                byte[] payload;
+                uint schemaVersion;
+                if (level != null)
+                {
+                    var product = new ZenEditor.Generated.Cpp.LevelProductWriter
+                    {
+                        DefaultExperience = level.DefaultExperience,
+                    };
+                    product.Entities.AddRange(entities);
+                    payload = product.Build();
+                    schemaVersion = ZenEditor.Generated.Cpp.LevelProductWriter.ProductVersion;
+                }
+                else
+                {
+                    var product = new ZenEditor.Generated.Cpp.PrefabProductWriter();
+                    product.Entities.AddRange(entities);
+                    payload = product.Build();
+                    schemaVersion = ZenEditor.Generated.Cpp.PrefabProductWriter.ProductVersion;
+                }
                 var header = new AssetFileHeader
                 {
                     AssetId = source.AssetId,
                     AssetTypeId = source.AssetTypeId,
-                    SchemaVersion = ZenEditor.Generated.Cpp.PrefabProductWriter.ProductVersion,
+                    SchemaVersion = schemaVersion,
                     IsProduct = true,
                 };
                 // ★ 参照アセットをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが
@@ -163,7 +188,7 @@ namespace ZenEditor.Prefab.Cook
 
     /// <summary>
     /// レベルを cook する: レベル直下のエンティティ + 配置済み Prefab(ネスト/上書き解決済み)→ タグ付きバイナリ。
-    /// 産物は Prefab と同じ <c>PrefabProduct</c>(型 ID だけ Level)。スタンドアロン起動
+    /// 産物はレベル専用の <c>LevelProduct</c>(エンティティ列 + レベル設定。Docs/Design/GameFramework.md §3)。スタンドアロン起動
     /// (<c>Zen-Entry --level=&lt;identity&gt;</c>)が <c>ResLevel</c> として読み、<c>SpawnLevel</c> で実体化する。
     /// エディタ接続時のレベルは SceneSync がエンティティ単位に流すので、この cook を通らない
     /// (= <see cref="AssetTypeDescriptor.RuntimeUsesCookedOutput"/> は false のまま。<c>zen cook --runtime</c> で明示的に焼く)。
@@ -180,7 +205,9 @@ namespace ZenEditor.Prefab.Cook
             _entities = entities;
         }
 
-        public override string CacheStamp => EngineTools.ToolSourceStamp("Zen-PrefabCookHost.dll");
+        // 産物の形(LevelProduct の layout)も鍵に入れる(形が変われば旧 cooked を使わない)。
+        public override string CacheStamp =>
+            $"{EngineTools.ToolSourceStamp("Zen-PrefabCookHost.dll")}/level{ZenEditor.Generated.Cpp.LevelProductWriter.ProductVersion:X8}";
 
         public override AssetCookResult Cook(LevelAsset asset, AssetCookContext context)
         {
@@ -195,7 +222,8 @@ namespace ZenEditor.Prefab.Cook
                 asset,
                 () => new EntityId(++next),
                 () => new ComponentId(++next));
-            return EntityAssetCookCore.CookMerged(merged, source, context, _entities.Registry, "Level");
+            return EntityAssetCookCore.CookMerged(
+                merged, source, context, _entities.Registry, "Level", LevelSettingsExtension.Read(asset));
         }
     }
 }

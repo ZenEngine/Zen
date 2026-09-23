@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnCore/Containers/StringView.h>
+#include <ZnCore/Strings/String.h> // StringView(= Utf8StringView)
 
 namespace zen
 {

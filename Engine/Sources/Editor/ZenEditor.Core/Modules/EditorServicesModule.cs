@@ -36,6 +36,9 @@ namespace ZenEditor.Core.Modules
             services.AddSingleton<ISceneService, SceneService>();
             // エディタの一時非表示(Outliner の目アイコン)+階層合成の導出。document 外(Undo/Dirty/保存なし)。
             services.AddSingleton<IEntityVisibilityService, EntityVisibilityService>();
+            // レベル設定(既定の Experience。GameFramework.md §3)。SceneService が IEnumerable<IEntityDocumentExtension> で拾う。
+            services.AddSingleton<Assets.LevelSettingsExtension>();
+            services.AddSingleton<Assets.IEntityDocumentExtension>(sp => sp.GetRequiredService<Assets.LevelSettingsExtension>());
 
             // Core owns the sync model/service. ZenEditor.App replaces this with RuntimeSceneSyncBridge.
             // schema(TypeRegistry)/asset path resolver は上位(App)が登録すれば使われる(無ければコンポーネント
@@ -52,7 +55,10 @@ namespace ZenEditor.Core.Modules
                     // 進捗ハブ(cook = Slang コンパイル/BC 圧縮 の進行をステータスバーへ)。
                     sp.GetService<IProgressService>(),
                     // 目アイコン(一時非表示)の変更をランタイムへ流す(document 外の状態)。
-                    sp.GetService<IEntityVisibilityService>()));
+                    sp.GetService<IEntityVisibilityService>(),
+                    // 起動構成(レベル設定 + プロジェクト設定)。プロジェクト設定の読み口は上位(App)が登録すれば使われる。
+                    sp.GetService<Assets.LevelSettingsExtension>(),
+                    sp.GetService<IGameSettingsSource>()));
         }
 
         private sealed class NoopSceneSyncBridge : ISceneSyncBridge

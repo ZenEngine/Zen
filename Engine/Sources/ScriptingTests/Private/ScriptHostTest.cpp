@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
 
 // CoreCLR ホスト(ScriptHost)の実ランタイム検証。ZenManaged.dll(<binaries>/managed)が必要で、
 // 未ビルド環境では SKIP する(dotnet build Engine/Sources/Managed/ZenManaged)。
@@ -26,6 +27,36 @@ namespace zen::test
 	namespace
 	{
 		constexpr char8_t kSelfTestType[]{ u8"ZenManaged.SelfTest.SelfTestScript" };
+		constexpr char8_t kPlayWorldProbeType[]{ u8"ZenManaged.SelfTest.PlayWorldProbeScript" };
+
+		[[nodiscard]] EntityHandle FindRemapped(const std::vector<EntityHandleRemap>& remap, const EntityHandle src)
+		{
+			for (const EntityHandleRemap& pair : remap)
+			{
+				if (pair.src == src)
+				{
+					return pair.dst;
+				}
+			}
+			return EntityHandle{};
+		}
+
+		[[nodiscard]] bool HasEntityNamed(World& world, const std::string_view name)
+		{
+			for (Entity& entity : world.Entities())
+			{
+				if (entity.GetName() == name)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		[[nodiscard]] float GameTranslationX(World& world, const EntityHandle id)
+		{
+			return world.GetEntity(id)->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetX();
+		}
 
 		// StructValueTaggedCodec(C#)が書く ZTFS v2 document と同一バイト列: { Speed: Single 2.0f }。
 		// [magic 'ZTFS'][ver 2][nameLen 5]["Speed"][wire Fixed32][len 4][2.0f]
@@ -184,6 +215,59 @@ namespace zen::test
 		_host->SetPlayMode(true);
 		TickUpdate(1.0f);
 		EXPECT_FLOAT_EQ(TranslationX(editorId), 2.0f);  // 復元スクリプトが再び動く(1.0 + 1.0)
+	}
+
+	// 二世界 PIE 中の game world でも、World の直接操作(アンカーの追加/削除)が managed に届く
+	// (EnterPlay で game world を購読する。複製は EnterPlay より前なので、複製されたアンカーを二重に生成しない)。
+	TEST_F(ScriptHostTest, PlayWorldAnchorAddAndRemoveFollowObserver)
+	{
+		const EntityHandle editorId{ CreateTransformEntity() };
+		World gameWorld{};
+		const std::vector<EntityHandleRemap> remap{ CloneWorld(_world, gameWorld) };
+		const EntityHandle gameId{ FindRemapped(remap, editorId) };
+		ASSERT_NE(static_cast<uint64_t>(gameId), 0u);
+		_host->EnterPlay(gameWorld, remap);
+
+		auto* anchor{ new ScriptComponent() };
+		anchor->SetScriptType(std::u8string{ kSelfTestType });
+		gameWorld.GetEntity(gameId)->AddComponent(anchor); // → game world の observer → managed attach(既定 Speed=1)
+		TickUpdate(1.0f);
+		EXPECT_FLOAT_EQ(GameTranslationX(gameWorld, gameId), 1.0f);
+
+		gameWorld.GetEntity(gameId)->DestroyComponent(anchor->GetComponentHandle());
+		gameWorld.FlushPendingDestroys();
+		TickUpdate(1.0f);
+		EXPECT_FLOAT_EQ(GameTranslationX(gameWorld, gameId), 1.0f); // detach 済み=動かない
+
+		_host->ExitPlay();
+		_host->SetPlayMode(true); // managed の play 状態はプロセス内で共有=後続テストへ edit mode を持ち越さない
+	}
+
+	// 二世界 PIE 中に game world の Entity を破棄すると、移送されたスクリプトが切り離される。
+	// C# の AddScript(アンカー追加 → observer 経由のインスタンス生成)も game world で成立する。
+	TEST_F(ScriptHostTest, PlayWorldEntityDestroyDetachesScriptAndAddScriptWorks)
+	{
+		const EntityHandle editorId{ CreateTransformEntity() };
+		_sink->OnScriptAttached(editorId, StringView{ kPlayWorldProbeType }, {});
+		World gameWorld{};
+		const std::vector<EntityHandleRemap> remap{ CloneWorld(_world, gameWorld) };
+		const EntityHandle gameId{ FindRemapped(remap, editorId) };
+		ASSERT_NE(static_cast<uint64_t>(gameId), 0u);
+		_host->EnterPlay(gameWorld, remap);
+
+		TickUpdate(1.0f); // probe が AddScript<SelfTestScript>()
+		EXPECT_TRUE(HasEntityNamed(gameWorld, "addscript:ok"));
+		EXPECT_FALSE(HasEntityNamed(gameWorld, "addscript:null"));
+		TickUpdate(1.0f);
+		EXPECT_FLOAT_EQ(GameTranslationX(gameWorld, gameId), 1.0f); // AddScript した SelfTestScript が動く
+
+		gameWorld.DestroyEntity(gameId);
+		gameWorld.FlushPendingDestroys();
+		EXPECT_TRUE(HasEntityNamed(gameWorld, "removed-from-world")); // 破棄で OnRemovedFromWorld
+		TickUpdate(1.0f); // 切り離し済み=破棄済み Entity への Update は呼ばれない
+
+		_host->ExitPlay();
+		_host->SetPlayMode(true); // managed の play 状態はプロセス内で共有=後続テストへ edit mode を持ち越さない
 	}
 
 	TEST_F(ScriptHostTest, WorldObserverDrivesAnchorAttachAndDetach)

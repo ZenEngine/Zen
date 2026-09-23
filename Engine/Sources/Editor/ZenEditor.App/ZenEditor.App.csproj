@@ -75,6 +75,9 @@
     <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Curve\ZenEditor.Curve.csproj" />
     <ProjectReference Include="..\ZenEditor.CurveEditor\ZenEditor.CurveEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.ScriptData\ZenEditor.ScriptData.csproj" />
+    <ProjectReference Include="..\ZenEditor.ScriptDataEditor\ZenEditor.ScriptDataEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.EffectEditor\ZenEditor.EffectEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.RuntimePreview\ZenEditor.RuntimePreview.csproj" />
     <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />
     <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />

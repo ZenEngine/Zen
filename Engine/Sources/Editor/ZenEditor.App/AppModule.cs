@@ -92,7 +92,13 @@ namespace ZenEditor.App
                     {
                         Path.Combine(EditorPaths.EngineDir, "EngineEditor.toml"),
                         Path.Combine(EditorPaths.ConfigDir, "ProjectEditor.toml"),
-                    }));
+                    },
+                    // プロジェクト単位の設定([SettingsFile(PerProject)])の書き込み先 = Project/Config/<FileName>.toml。
+                    EditorPaths.ConfigDir));
+
+            // 起動構成のうちプロジェクト設定(Config/Game.toml)の読み口。SceneSyncService がランタイムへ送る(GameFramework.md §3)。
+            services.AddSingleton<Core.Sync.IGameSettingsSource>(sp =>
+                new ScriptData.GameSettingsSource(sp.GetRequiredService<IConfigService>()));
 
             // ホスト固有
             services.AddSingleton<RuntimeChannel>(); // ランタイム⇔エディタの生 TCP チャネル

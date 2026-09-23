@@ -17,6 +17,7 @@
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/DecalFeature.h>
+#include <ZnRenderer/EffectFeature.h>
 #include <ZnRenderer/EditorIconFeature.h>
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRhi/RhiFwd.h>
@@ -96,6 +97,7 @@ namespace zen
 
 		/** デカール feature(G-Buffer デカール)。SkyLight と同じく非所有参照の口。 */
 		[[nodiscard]] DecalFeature& GetDecalFeature() const noexcept { return *_decals; }
+		[[nodiscard]] EffectFeature& GetEffectFeature() const noexcept { return *_effects; }
 
 		/** エディタ開発アイコン feature(メッシュを持たないコンポーネントの選択可能ビルボード)。 */
 		[[nodiscard]] EditorIconFeature& GetEditorIconFeature() const noexcept { return *_editorIcons; }
@@ -270,6 +272,7 @@ namespace zen
 		std::unique_ptr<SkyLightFeature> _skyLight;
 		std::unique_ptr<ReflectionProbeFeature> _reflectionProbe;
 		std::unique_ptr<DecalFeature> _decals;
+		std::unique_ptr<EffectFeature> _effects;
 		std::unique_ptr<EditorIconFeature> _editorIcons; // エディタ開発アイコン(ビルボード)
 		std::unique_ptr<RayTracingScene> _rayTracing;
 		std::unique_ptr<GiProbeVolume> _giProbeVolume; // 適応プローブボリューム GI(ベイク結果 = シーンのデータ)

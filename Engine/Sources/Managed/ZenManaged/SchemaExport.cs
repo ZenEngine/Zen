@@ -69,7 +69,8 @@ internal static class SchemaExport
 
     private static IEnumerable<(string Name, Type Type, object? Default, MemberInfo Member)> EnumerateMembers(Type type)
     {
-        bool requireAttribute = typeof(Component).IsAssignableFrom(type);
+        // クラス(スクリプト・型参照の候補階層)は [ZnProperty] の付いたメンバだけ。ユーザー struct は全 public。
+        bool requireAttribute = !type.IsValueType;
         object? defaults = null;
         try { defaults = Activator.CreateInstance(type); } catch { /* 既定値なしで出力 */ }
 
@@ -102,8 +103,20 @@ internal static class SchemaExport
 
     // ===== record / enum の出力 =====
 
-    internal static void WriteRecord(Utf8JsonWriter writer, Type type, string? superName)
+    /// <summary>schema の "super" = 実際の基底クラスの完全名(Component の直下は C++ 側の基底 "EntityComponent")。</summary>
+    internal static string SuperNameOf(Type type)
+        => type.BaseType is { } baseType && baseType != typeof(Component) ? baseType.FullName! : "EntityComponent";
+
+    /// <summary>
+    /// record の出力。class record(<paramref name="superName"/> 非 null)は**その型が宣言したフィールドだけ**を載せ、
+    /// 継承フィールドの既定値は "inheritedDefaults" に出す(生成コード版 EmitRecordWriter と同一意味論)。
+    /// 作れない型(抽象の中間基底)は既定値を出さない。
+    /// </summary>
+    internal static void WriteRecord(
+        Utf8JsonWriter writer, Type type, string? superName, bool constructible = true, bool? isClass = null)
     {
+        bool classRecord = isClass ?? superName != null;
+        var members = EnumerateMembers(type).ToList();
         writer.WriteStartObject();
         writer.WriteString("name", type.FullName);
         writer.WriteNumber("id", Fnv1a32(type.FullName!));
@@ -112,20 +125,66 @@ internal static class SchemaExport
         {
             writer.WriteString("super", superName);
         }
-        writer.WriteBoolean("constructible", true);
-        if (type.GetCustomAttribute<AddComponentMenuAttribute>() is { } menu)
+        else if (classRecord)
+        {
+            writer.WriteBoolean("isClass", true); // super を持たない階層の根(派生が無くても class として読ませる)
+        }
+        writer.WriteBoolean("constructible", constructible);
+        if (type.GetCustomAttributes<FormerNameAttribute>(inherit: false).ToArray() is { Length: > 0 } formerNames)
+        {
+            writer.WriteStartArray("formerNames"); // [FormerName]: 旧名(エディタが保存済みの旧名を読み替える)
+            foreach (FormerNameAttribute former in formerNames)
+            {
+                writer.WriteStringValue(former.Name);
+            }
+            writer.WriteEndArray();
+        }
+        if (type.GetCustomAttribute<CreateMenuAttribute>(inherit: false) is { } createMenu)
+        {
+            writer.WriteString("createMenu", createMenu.MenuPath); // [CreateMenu]: ScriptData の作成メニューに出す(opt-in)
+        }
+        if (type.GetCustomAttribute<AddComponentMenuAttribute>(inherit: false) is { } menu)
         {
             writer.WriteString("addComponentMenu", menu.MenuPath); // [AddComponentMenu]: 追加メニューに出す(opt-in)
         }
         WriteRequires(writer, type);
         writer.WriteStartArray("fields");
-        foreach ((string name, Type memberType, object? defaultValue, MemberInfo member) in EnumerateMembers(type))
+        foreach ((string name, Type memberType, object? defaultValue, MemberInfo member) in members)
         {
-            WriteField(writer, type, name, memberType, defaultValue, member);
+            if (!classRecord || member.DeclaringType == type)
+            {
+                WriteField(writer, type, name, memberType, constructible ? defaultValue : null, member, writeDefault: constructible);
+            }
         }
         writer.WriteEndArray();
+        if (classRecord && constructible)
+        {
+            bool opened = false;
+            foreach ((string name, Type memberType, object? defaultValue, MemberInfo member) in members)
+            {
+                if (member.DeclaringType == type || !HasEmittableDefault(type, name, memberType))
+                {
+                    continue;
+                }
+                if (!opened)
+                {
+                    writer.WriteStartArray("inheritedDefaults");
+                    opened = true;
+                }
+                WriteField(writer, type, name, memberType, defaultValue, member, writeDefault: true);
+            }
+            if (opened)
+            {
+                writer.WriteEndArray();
+            }
+        }
         writer.WriteEndObject();
     }
+
+    /** 既定値を出せるフィールドか(C++ SchemaDump の HasEmittableDefault と同じ範囲: スカラー・値の struct・enum)。 */
+    private static bool HasEmittableDefault(Type owner, string name, Type memberType)
+        => ElementTypeOf(memberType) == null
+            && DescribeType(owner, name, memberType) is { Kind: "Bool" or "Int32" or "Int64" or "Float" or "Double" or "Enum" or "Struct" };
 
     /// <summary>
     /// [RequireComponent&lt;T&gt;] の schema "requires" 出力(生成コード版と同一意味論: 基底チェーン集約・
@@ -187,7 +246,8 @@ internal static class SchemaExport
 
     // ===== フィールドの出力 =====
 
-    private static void WriteField(Utf8JsonWriter writer, Type owner, string name, Type memberType, object? defaultValue, MemberInfo member)
+    private static void WriteField(
+        Utf8JsonWriter writer, Type owner, string name, Type memberType, object? defaultValue, MemberInfo member, bool writeDefault = true)
     {
         Type? elementType = ElementTypeOf(memberType);
         if (elementType != null)
@@ -215,7 +275,10 @@ internal static class SchemaExport
         writer.WriteStartObject();
         writer.WriteString("name", name);
         WriteTypeDesc(writer, desc);
-        WriteDefault(writer, desc, memberType, defaultValue);
+        if (writeDefault)
+        {
+            WriteDefault(writer, desc, memberType, defaultValue);
+        }
         WriteEditCondition(writer, member);
         writer.WriteEndObject();
     }
@@ -237,6 +300,18 @@ internal static class SchemaExport
         if (type == typeof(Color)) { return new TypeDesc("Struct", "LinearColor", 0); }
         // 型なし ResourceRef はオーサリング非露出(低レベル専用)。型付き ResourceId<T> は T.Kind が型制約。
         if (type == typeof(ResourceRef)) { return null; }
+        // hard 参照(無印のアセット型 = ResCurveFloat 等)。wire / ピッカーは soft と同じ(違いはロードとピンだけ)。
+        if (IsHardResourceType(type))
+        {
+            var hardKind = (ResourceKind)type.GetProperty(
+                nameof(IResourceType.Kind), BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
+            return new TypeDesc("ResourceRef", null, (uint)hardKind);
+        }
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ScriptDataRef<>))
+        {
+            // ScriptData 資産の参照: ピッカーの型制約 = Zen.ScriptData、さらにクラスで絞る(scriptDataType)。
+            return new TypeDesc("ResourceRef", type.GetGenericArguments()[0].FullName, (uint)ResourceKind.ResScriptData);
+        }
         if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ResourceId<>))
         {
             Type marker = type.GetGenericArguments()[0];
@@ -247,6 +322,12 @@ internal static class SchemaExport
         // オブジェクト参照: Entity = EntityRef / コンポーネント型 = ComponentRef(型制約 = native は C++ の型名、スクリプトは完全名)。
         if (type == typeof(Entity)) { return new TypeDesc("EntityRef", null, 0); }
         if (IsComponentReferenceType(type)) { return new TypeDesc("ComponentRef", ComponentSchemaName(type), 0); }
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(SubclassOf<>))
+        {
+            Type baseType = type.GetGenericArguments()[0];
+            string baseName = baseType == typeof(Component) ? "EntityComponent" : ScriptTypes.CanonicalNameOf(baseType);
+            return new TypeDesc("TypeRef", baseName, 0);
+        }
         if (type.IsEnum) { return new TypeDesc("Enum", type.FullName, 0); }
         if (IsUserStruct(type)) { return new TypeDesc("Struct", type.FullName, 0); }
         return null;
@@ -258,7 +339,13 @@ internal static class SchemaExport
         if (desc.TypeName != null)
         {
             // ComponentRef の型制約は C++ SchemaDump と同じ "componentType"(Struct/Enum の "type" とは別の属性)。
-            writer.WriteString(desc.Kind == "ComponentRef" ? "componentType" : "type", desc.TypeName);
+            writer.WriteString(desc.Kind switch
+            {
+                "ComponentRef" => "componentType",
+                "TypeRef" => "baseType",
+                "ResourceRef" => "scriptDataType",
+                _ => "type",
+            }, desc.TypeName);
         }
         if (desc.ResourceTypeId != 0)
         {
@@ -355,12 +442,19 @@ internal static class SchemaExport
         return null;
     }
 
+    /// <summary>hard 参照として使えるアセット型(<see cref="IResourceRef{TSelf}"/> を実装する値型)か。</summary>
+    internal static bool IsHardResourceType(Type type)
+        => type.IsValueType && Array.Exists(type.GetInterfaces(),
+            static i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IResourceRef<>));
+
     /// <summary>スクリプト作者定義の値型(組み込み/エンジン参照型/アセット参照型を除く、struct)。</summary>
     internal static bool IsUserStruct(Type type)
         => type.IsValueType && !type.IsEnum && !type.IsPrimitive
             && type != typeof(Vector3) && type != typeof(Quaternion) && type != typeof(Color) && type != typeof(ResourceRef)
             && type != typeof(Entity) // Entity は参照(EntityRef)であってユーザー struct ではない
-            && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ResourceId<>))
+            && !(type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(ResourceId<>)
+                || type.GetGenericTypeDefinition() == typeof(SubclassOf<>)
+                || type.GetGenericTypeDefinition() == typeof(ScriptDataRef<>)))
             && !typeof(IResourceType).IsAssignableFrom(type)
             && type.Namespace?.StartsWith("System", StringComparison.Ordinal) != true;
 

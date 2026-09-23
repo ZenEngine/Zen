@@ -7,6 +7,7 @@
 #include "StaticMeshPreviewController.h"
 #include "PrefabPreviewController.h"
 #include "MaterialPreviewController.h"
+#include "EffectPreviewController.h"
 #include "AnimationPreviewController.h"
 #include <ZnAppCore/PlatformBase/InputReply.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
@@ -15,6 +16,7 @@
 #include <ZnEngine/Assets/Resource.h>
 
 #include <ZnRenderIntegration/PreviewScene.h>
+#include <ZnEngine/Entity/World.h> // FlushPendingDestroys(unity の束ね方に依存しない)
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 
@@ -144,6 +146,7 @@ namespace zen
 		std::unique_ptr<StaticMeshPreviewController> meshController{};
 		std::unique_ptr<PrefabPreviewController> prefabController{};
 		std::unique_ptr<MaterialPreviewController> materialController{};
+		std::unique_ptr<EffectPreviewController> effectController{};
 		std::unique_ptr<AnimationPreviewController> animController{};
 		ViewportId viewportId{ ViewportId::invalid() };
 		InputAdapter adapter{};
@@ -204,6 +207,7 @@ namespace zen
 		_state->meshController = std::make_unique<StaticMeshPreviewController>(*_state->scene, _resources);
 		_state->prefabController = std::make_unique<PrefabPreviewController>(*_state->scene, _resources);
 		_state->materialController = std::make_unique<MaterialPreviewController>(*_state->scene, _resources);
+		_state->effectController = std::make_unique<EffectPreviewController>(*_state->scene, _resources);
 		_state->animController = std::make_unique<AnimationPreviewController>(*_state->scene, _resources);
 	}
 
@@ -306,6 +310,7 @@ namespace zen
 		EnsureState();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
+		_state->effectController->Hide();
 		_state->animController->Hide();
 		_state->meshController->ShowMesh(meshGuid, requestId);
 	}
@@ -315,6 +320,7 @@ namespace zen
 		EnsureState();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
+		_state->effectController->Hide();
 		_state->animController->Hide();
 		_state->meshController->ShowSkinnedMesh(meshGuid, requestId);
 	}
@@ -324,6 +330,7 @@ namespace zen
 		EnsureState();
 		_state->meshController->Hide();
 		_state->materialController->Hide();
+		_state->effectController->Hide();
 		_state->animController->Hide();
 		_state->prefabController->ShowPrefab(prefabGuid, requestId);
 	}
@@ -334,7 +341,42 @@ namespace zen
 		_state->meshController->Hide();
 		_state->prefabController->Hide();
 		_state->animController->Hide();
+		_state->effectController->Hide();
 		_state->materialController->ShowMaterial(materialGuid, requestId);
+	}
+
+	void PreviewViewportSession::RequestScreenshot(const StringView fileName)
+	{
+		if (_state == nullptr || _state->window == nullptr || UiApplication::GetInstance() == nullptr)
+		{
+			return;
+		}
+		if (UiRenderer* const renderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			renderer->RequestScreenshot(fileName, _state->window.get());
+		}
+	}
+
+	void PreviewViewportSession::ShowEffect(const Guid& effectGuid, const uint64_t requestId)
+	{
+		EnsureState();
+		_state->meshController->Hide();
+		_state->prefabController->Hide();
+		_state->materialController->Hide();
+		_state->animController->Hide();
+		_state->effectController->ShowEffect(effectGuid, requestId);
+	}
+
+	void PreviewViewportSession::SetEffectPreviewState(const uint32_t restartSeq, const bool loop, const bool floor,
+		const bool move)
+	{
+		EnsureState();
+		_state->effectController->SetState(restartSeq, loop, floor, move);
+	}
+
+	bool PreviewViewportSession::ConsumeEffectStats(EffectPreviewStatsInfo& outInfo)
+	{
+		return _state != nullptr && _state->effectController != nullptr && _state->effectController->ConsumeStats(outInfo);
 	}
 
 	void PreviewViewportSession::ShowSkeleton(const Guid& skeletonGuid, const uint64_t requestId)
@@ -343,6 +385,7 @@ namespace zen
 		_state->meshController->Hide();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
+		_state->effectController->Hide();
 		_state->animController->ShowSkeleton(skeletonGuid, requestId);
 	}
 
@@ -352,6 +395,7 @@ namespace zen
 		EnsureState();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
+		_state->effectController->Hide();
 		if (skinnedMeshGuid.IsValid())
 		{
 			// 見た目: 同 FBX 由来の SkinnedMesh を重ねる(エンティティ管理は meshController を再利用。
@@ -525,6 +569,7 @@ namespace zen
 			&& ((_state->meshController != nullptr && _state->meshController->IsShowing(meshGuid))
 				|| (_state->prefabController != nullptr && _state->prefabController->IsShowing(meshGuid))
 				|| (_state->materialController != nullptr && _state->materialController->IsShowing(meshGuid))
+				|| (_state->effectController != nullptr && _state->effectController->IsShowing(meshGuid))
 				|| (_state->animController != nullptr && _state->animController->IsShowing(meshGuid)));
 	}
 
@@ -541,6 +586,10 @@ namespace zen
 		if (_state != nullptr && _state->materialController != nullptr)
 		{
 			_state->materialController->Refresh();
+		}
+		if (_state != nullptr && _state->effectController != nullptr)
+		{
+			_state->effectController->Refresh();
 		}
 		if (_state != nullptr && _state->animController != nullptr)
 		{
@@ -624,6 +673,7 @@ namespace zen
 		_state->meshController->Update(_state->client.get());
 		_state->prefabController->Update(_state->client.get());
 		_state->materialController->Update(_state->client.get());
+		_state->effectController->Update(_state->client.get(), deltaSeconds);
 		// ポーズ供給の宛先はボーン描画より前に確定する(anim コントローラの Update が
 		// 「メッシュ実体があるクリップはボーンを描かない」判定に使う)。
 		_state->animController->SetDrivenEntity(_state->meshController->ShownEntity());

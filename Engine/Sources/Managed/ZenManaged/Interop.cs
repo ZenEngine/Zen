@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 22; // v22: プレイヤー開始地点(PlayerStartComponent の検索)
+    public const int Version = 28; // v28: 起動構成(GetGameSettings)と開始地点の候補(CollectPlayerStarts)
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -113,6 +113,25 @@ internal unsafe struct NativeApiTable
     // プレイヤー開始地点(v22)。マーカを引くだけで、湧かすのは呼び出し側(C#)。
     // (playerIndex, outEntity, outPos[3], outRot[4](xyzw)) → 見つかったか
     public delegate* unmanaged<int, ulong*, float*, float*, int> FindPlayerStart;
+    // v23: エフェクトの Input 上書き(entity, nameHash, x, y, z, w)→ EffectComponent があったか。
+    // (entity, nameHash, kind 0 float / 1 int / 2 uint / 3 bool, x, y, z, w = 値のビット列)
+    public delegate* unmanaged<ulong, uint, uint, uint, uint, uint, uint, int> EffectSetInput;
+    // v24: ゲームフレームワーク(Docs/Design/GameFramework.md)。Possess が Body 単位で入力を結線する口など。
+    public delegate* unmanaged<ulong, int, int> InputBindEntity;       // (entity, player) → -1 失敗 / 0 入力無し / 1 結線
+    public delegate* unmanaged<ulong, int> InputUnbindEntity;          // (entity) → 結線があったか(破棄済みでも通る)
+    public delegate* unmanaged<ulong, int> IsEntityAlive;              // 破棄要求中は同期点まで生存扱い
+    public delegate* unmanaged<ulong, uint, ulong> FindComponentInSubtree; // (entity, typeId) → 自分→子孫で最初に持つ entity
+    // v26: アセット参照の値。hard 参照(無印マーカー型のフィールド)の自動ロード + ピンと、カーブ資産の評価。
+    public delegate* unmanaged<ulong, ulong, ulong*, int, int> SetScriptHardRefs;      // (entity, anchorSerial, guid 組[low,high]×n, n) → アンカーがあったか
+    public delegate* unmanaged<ulong, ulong, uint, float, float*, int, int> CurveEvaluate; // (low, high, typeId, 秒, out[], n) → 1 評価 / 0 未ロード / -1 型違い
+    // v27: ScriptData(Docs/Design/ScriptData.md §4)。Ready の資産の型名と値(ZTFS)を受け取り、C# がインスタンスを作る。
+    public delegate* unmanaged<ulong, ulong, int*, int*, int> ScriptDataGetInfo;          // (low, high, outTypeNameLen, outValuesLen) → Ready か
+    public delegate* unmanaged<ulong, ulong, byte*, int, byte*, int, int> ScriptDataCopy;  // (low, high, typeName, cap, values, cap) → 写したか
+    // v28: ゲームフレームワーク v1(Docs/Design/GameFramework.md §2・§5)。
+    // (outGuids[6] = 起動時の指定・レベル・プロジェクトの Experience の low/high, rulesUtf8, cap) → 型名のバイト数(-1 = 設定なし)
+    public delegate* unmanaged<ulong*, byte*, int, int> GetGameSettings;
+    // (playerIndex, outEntities, outPos[3n], outRot[4n], outPlayerIndices, capacity) → 実個数
+    public delegate* unmanaged<int, ulong*, float*, float*, int*, int, int> CollectPlayerStarts;
 }
 
 [StructLayout(LayoutKind.Sequential)]

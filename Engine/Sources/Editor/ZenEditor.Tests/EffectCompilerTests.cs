@@ -80,6 +80,25 @@ namespace ZenEditor.Tests
             Assert.StartsWith("[EffectModule", module.Body.Split('\n')[1]);
         }
 
+        [Fact]
+        public void Parser_RejectsResourcesAndCrossParticleSyncInBody_ZFX0002()
+        {
+            var library = new EffectModuleLibrary();
+            Assert.Null(library.AddSource(
+                "[EffectModule(\"T.D\")]\n[Writes(\"Velocity\")]\nstruct D : IUpdateModule\n{\n" +
+                "    void update(inout D_View p, UpdateContext ctx)\n    {\n" +
+                "        // RWStructuredBuffer はコメントなので見ない\n" +
+                "        RWByteAddressBuffer b = ResourceDescriptorHeap[0];\n" +
+                "        uint old; InterlockedAdd(old, 1);\n    }\n};\n",
+                "E:/virtual/D.slang"));
+            EffectDiagnostic[] lint = library.Diagnostics.Where(d => d.Code == "ZFX0002").ToArray();
+            Assert.Equal(new[] { "RWByteAddressBuffer", "ResourceDescriptorHeap", "InterlockedAdd" },
+                lint.Select(d => d.Message.Split('\'')[1]).ToArray());
+            Assert.Equal(new[] { 8, 8, 9 }, lint.Select(d => d.Line).ToArray());
+            Assert.Equal(9, lint[0].Column);
+            Assert.All(lint, d => Assert.Equal("E:/virtual/D.slang", d.File));
+        }
+
         // ---- 分類とレイアウト ----
 
         [Fact]
@@ -166,6 +185,69 @@ namespace ZenEditor.Tests
             Assert.Contains(diagnostics, d => d.Severity == EffectDiagnosticSeverity.Warning && d.Message.Contains("次フレームの Update に戻らない"));
         }
 
+        // ---- Channel(EffectSystem.md §4)----
+
+        [Fact]
+        public void Debris_ChildPartFromChannel_CarriesGenerationAndBindsChannelParam()
+        {
+            EffectAsset asset = EffectPresets.Debris();
+            var diagnostics = new List<EffectDiagnostic>();
+            EffectModuleLibrary library = Library();
+            EffectPartPlan debris = EffectPartAnalyzer.Analyze(asset, asset.Parts[0], library, diagnostics)!;
+            EffectPartPlan sparks = EffectPartAnalyzer.Analyze(asset, asset.Parts[1], library, diagnostics)!;
+            Assert.DoesNotContain(diagnostics, d => d.Severity == EffectDiagnosticSeverity.Error);
+            Assert.Equal(new[] { "Impacts" }, debris.Channels);
+
+            // 自前の spawner だけの Part は世代 0 固定(隠し属性なし)。FromChannel で生まれる Part は世代を保存する。
+            Assert.False(debris.HasGeneration);
+            Assert.Null(debris.FindAttribute(EffectPartAnalyzer.GenerationAttribute));
+            Assert.True(sparks.HasGeneration);
+            EffectAttributePlan generation = sparks.FindAttribute(EffectPartAnalyzer.GenerationAttribute)!;
+            Assert.Equal(EffectAttributeClass.Birth, generation.Class);
+            Assert.True(generation.IsStored);
+
+            string debrisText = EffectCodeGenerator.Generate(debris, "Debris").Text;
+            Assert.Contains("m.hitChannel = EffectParamChannel(", debrisText);
+            Assert.Contains("EffectMakeUpdateContext(p.UniqueId, 0u)", debrisText);
+            string sparksText = EffectCodeGenerator.Generate(sparks, "Debris").Text;
+            Assert.Contains("p.zfxGeneration = ctx.zfxChannels.generation;", sparksText);
+            Assert.Contains("EffectMakeUpdateContext(p.UniqueId, p.zfxGeneration)", sparksText);
+        }
+
+        [Fact]
+        public void Channel_UnknownNameIsRejectedForParamAndSpawner()
+        {
+            EffectAsset asset = EffectPresets.Debris();
+            asset.Channels.Clear();
+            var diagnostics = new List<EffectDiagnostic>();
+            Assert.Null(EffectPartAnalyzer.Analyze(asset, asset.Parts[0], Library(), diagnostics));
+            Assert.Null(EffectPartAnalyzer.Analyze(asset, asset.Parts[1], Library(), diagnostics));
+            Assert.Contains(diagnostics, d => d.Message.Contains("hitChannel") && d.Message.Contains("'Impacts' がありません"));
+            Assert.Contains(diagnostics, d => d.Message.Contains("FromChannel") && d.Message.Contains("'Impacts' がありません"));
+        }
+
+        [Fact]
+        public void Channel_UnboundParamCompilesAsNone()
+        {
+            // CollideDepth の hitChannel を結び付けない = emit は何もしない(0xFFFFFFFF)。
+            EffectPartPlan plan = Plan(EffectPresets.Debris() is var a ? Only(a, 0, withoutChannelBinding: true) : null!);
+            EffectParamPlan hit = plan.Modules.Single(m => m.Source.Id == "Zen.CollideDepth").Params.Single(p => p.Param.Name == "hitChannel");
+            Assert.Equal(0xFFFFFFFFu, System.BitConverter.ToUInt32(plan.ParamBlob, hit.Offset));
+        }
+
+        private static EffectAsset Only(EffectAsset asset, int part, bool withoutChannelBinding)
+        {
+            asset.Parts = new List<EffectPart> { asset.Parts[part] };
+            if (withoutChannelBinding)
+            {
+                foreach (EffectModuleInstance m in asset.Parts[0].Behavior)
+                {
+                    m.Params.RemoveAll(p => p.Name == "hitChannel");
+                }
+            }
+            return asset;
+        }
+
         // ---- コード生成の性質 ----
 
         [Fact]
@@ -248,6 +330,43 @@ namespace ZenEditor.Tests
             return compiler.ShaderCompiler.IsAvailable ? compiler : null;
         }
 
+        /// <summary>
+        /// エディタのライブプレビューの経路: メモリ上の資産を任意のディレクトリへ cook する(DXIL は隣の cas/)。
+        /// 出力は %TEMP%/ZenEffectCookTest に残す(ランタイムで preview.effectfile に渡して手で確かめられる)。
+        /// </summary>
+        [Fact]
+        public void CookToFile_WritesSelfContainedProductIntoAnyDirectory()
+        {
+            if (CompilerOrNull(Library()) == null)
+            {
+                return;
+            }
+            string directory = Path.Combine(Path.GetTempPath(), "ZenEffectCookTest");
+            string output = Path.Combine(directory, "live1.cooked.znasset");
+            if (File.Exists(output))
+            {
+                File.Delete(output);
+            }
+            var id = AssetId.New();
+            EffectCompileResult? result = ZenEditor.Effect.Cook.EffectCooker.CookToFile(
+                EffectPresets.Debris(), id, AssetTypeId.Of(typeof(EffectAsset)), "Debris", output, Library(), out string? failure);
+            Assert.True(result != null, failure);
+            Assert.False(result!.HasErrors, string.Join("\n", result.Diagnostics));
+            Assert.True(AssetFile.TryReadHeader(output, out AssetFileHeader header));
+            Assert.Equal(id, header.AssetId);
+            Assert.True(header.IsProduct);
+            Assert.NotEmpty(Directory.EnumerateFiles(Path.Combine(directory, "cas"), "*", SearchOption.AllDirectories));
+
+            // エラーのある中身は書かない(前の出力を壊さない)。
+            EffectAsset broken = EffectPresets.Sparks();
+            broken.Parts[0].Behavior.Add(EffectPresets.Module("T.Missing"));
+            string brokenOutput = Path.Combine(directory, "broken.cooked.znasset");
+            EffectCompileResult? brokenResult = ZenEditor.Effect.Cook.EffectCooker.CookToFile(
+                broken, id, AssetTypeId.Of(typeof(EffectAsset)), "Broken", brokenOutput, Library(), out _);
+            Assert.True(brokenResult!.HasErrors);
+            Assert.False(File.Exists(brokenOutput));
+        }
+
         [Fact]
         public void Presets_CompileToKernels()
         {
@@ -265,10 +384,12 @@ namespace ZenEditor.Tests
             {
                 EffectCompileResult result = compiler.Compile(asset, name);
                 Assert.False(result.HasErrors, name + ":\n" + string.Join("\n", result.Diagnostics) + "\n" + result.Parts.FirstOrDefault()?.Source.Text);
-                EffectPartCompileResult part = Assert.Single(result.Parts);
-                Assert.Equal(EffectCodeGenerator.GeneratedEntries.OrderBy(e => e), part.Kernels.Keys.OrderBy(e => e));
-                Assert.Equal(EffectCodeGenerator.FixedEntries.OrderBy(e => e), result.FixedKernels.Keys.OrderBy(e => e));
-                Assert.All(part.Kernels.Values, dxil => Assert.True(dxil.Length > 0));
+                Assert.Equal(asset.Parts.Count, result.Parts.Count);
+                foreach (EffectPartCompileResult part in result.Parts)
+                {
+                    Assert.Equal(EffectCodeGenerator.GeneratedEntries.OrderBy(e => e), part.Kernels.Keys.OrderBy(e => e));
+                    Assert.All(part.Kernels.Values, dxil => Assert.True(dxil.Length > 0));
+                }
             }
         }
 
@@ -347,7 +468,7 @@ namespace ZenEditor.Tests
                 "{\n" +
                 "    void update(inout Sneaky_View p, UpdateContext ctx) { p.Velocity *= 1.0; }\n" +
                 "};\n" +
-                "RWByteAddressBuffer gSneakyOutput;\n", path);
+                "Texture2D<float4> gSneakyOutput;\n", path); // RW* / ヒープは字句検査(ZFX0002)が先に止める。それ以外のグローバルはここで捕まる
             EffectCompiler? compiler = CompilerOrNull(library);
             if (compiler == null)
             {

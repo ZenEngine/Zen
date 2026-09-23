@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
+using ZenEditor.Effect.Cook;
 
 namespace ZenEditor.Effect
 {
@@ -15,8 +16,7 @@ namespace ZenEditor.Effect
     }
 
     /// <summary>
-    /// Zen.Effect を中央レジストリへ登録する。cook(ZPRB product)とランタイムの読み手は E1(EffectSystem.md §9)で足す —
-    /// それまでは cooker 無し(編集と effect.compile による検査だけ)。
+    /// Zen.Effect を中央レジストリへ登録する。ランタイムはソース(ZTFS)を読めないので cook 出力(EffectProduct)を登録する。
     /// </summary>
     public sealed class EffectContribution : IModuleContribution
     {
@@ -36,6 +36,8 @@ namespace ZenEditor.Effect
                 DisplayName = "Effect",
                 AccentColor = AccentColor,
                 Factory = new EffectFactory(),
+                Cooker = new EffectCooker(types),
+                RuntimeUsesCookedOutput = true,
             });
         }
     }

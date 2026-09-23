@@ -9,6 +9,7 @@
 #include <ZnEngine/Components/FogVolumeComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Components/DecalComponent.h>
+#include <ZnEngine/Components/EffectComponent.h>
 #include <ZnEngine/Components/TerrainComponent.h>
 #include <ZnEngine/Components/OceanComponent.h>
 #include <ZnEngine/Components/FoliageScatterComponent.h>
@@ -33,6 +34,7 @@ namespace zen
 		registry.Register(FogVolumeComponent::StaticTypeInfo(), &CreateFogVolumeRenderBinder);
 		registry.Register(ReflectionProbeComponent::StaticTypeInfo(), &CreateReflectionProbeRenderBinder);
 		registry.Register(DecalComponent::StaticTypeInfo(), &CreateDecalRenderBinder);
+		registry.Register(EffectComponent::StaticTypeInfo(), &CreateEffectRenderBinder); // GPU パーティクル(EffectSystem.md §7)
 		registry.Register(TerrainComponent::StaticTypeInfo(), &CreateTerrainRenderBinder);
 		registry.Register(OceanComponent::StaticTypeInfo(), &CreateOceanRenderBinder);
 		registry.Register(FoliageScatterComponent::StaticTypeInfo(), &CreateFoliageScatterRenderBinder); // 植生散布(Foliage.md M7)

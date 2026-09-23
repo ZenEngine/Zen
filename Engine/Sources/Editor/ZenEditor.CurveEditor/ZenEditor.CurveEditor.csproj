@@ -23,6 +23,7 @@
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
+    <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
   </ItemGroup>
 
   <ItemGroup>

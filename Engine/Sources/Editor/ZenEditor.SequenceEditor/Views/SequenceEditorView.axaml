@@ -121,7 +121,10 @@
 
     <!-- カーブエディタ: カーブ行にフォーカスがある間(またはピン留め)だけ出す。共有 TimeViewport は同幅前提なので列幅を揃える。 -->
     <Grid Grid.Row="4" ColumnDefinitions="380,1,*" RowDefinitions="Auto,220" IsVisible="{Binding IsCurvePaneVisible}">
-      <cv:CurveKeyInspector Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3" State="{Binding Document.Curves}" Margin="8,2" />
+      <WrapPanel Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3" Margin="8,2" Orientation="Horizontal">
+        <cv:CurveKeyInspector State="{Binding Document.Curves}" Margin="0,0,16,2" />
+        <cv:CurveEditorToolbar x:Name="CurveToolbar" State="{Binding Document.Curves}" Margin="0,0,0,2" />
+      </WrapPanel>
       <Border Grid.Row="1" Grid.Column="0" Background="{DynamicResource ZenControlsFieldBackgroundBrush}">
         <TextBlock Text="Curves" Opacity="0.6" Margin="8,6" VerticalAlignment="Top" />
       </Border>

@@ -253,13 +253,23 @@ namespace ZenEditor.Reflection.Config
                     Name = m.Name,
                     DisplayName = DisplayNameOf(m.Info),
                     Category = CategoryOf(m.Info),
-                    Type = BuildTypeRef(m.Type, types, registered),
+                    Type = MemberTypeRef(m, types, registered),
                     Flags = ReadOnlyOf(m.Info) ? PropertyFlags.ReadOnly : PropertyFlags.None,
                     Meta = FieldMeta(m),
                     Default = defaults?.Field(m.Name)?.Clone(),
                 });
             }
             return new ZnClass { Id = TypeIdOf(type), Name = type.Name, Fields = fields };
+        }
+
+        // メンバ属性で型の見せ方が変わるもの(型参照)を先に見て、残りは CLR 型から組む。
+        private static ZnTypeRef MemberTypeRef(Member m, List<ZnType> types, HashSet<string> registered)
+        {
+            if (m.Type == typeof(string) && m.Info.GetCustomAttribute<TypeReferenceAttribute>() is { } typeRef)
+            {
+                return ZnTypeRef.TypeReference(typeRef.BaseTypeName);
+            }
+            return BuildTypeRef(m.Type, types, registered);
         }
 
         private static ZnTypeRef BuildTypeRef(Type t, List<ZnType> types, HashSet<string> registered)
@@ -315,7 +325,7 @@ namespace ZenEditor.Reflection.Config
                     Name = m.Name,
                     DisplayName = DisplayNameOf(m.Info),
                     Category = CategoryOf(m.Info),
-                    Type = BuildTypeRef(m.Type, types, registered),
+                    Type = MemberTypeRef(m, types, registered),
                     Meta = FieldMeta(m),
                     Default = defaults?.Field(m.Name)?.Clone(),
                 });

@@ -31,6 +31,10 @@ namespace zen
 		/** cook 結果を直接与える(cooker/テスト用。合成 blob として所有する)。 */
 		ZNENGINE_API void SetCookedEntities(Span<const std::byte> cooked);
 
+	protected:
+		/** 派生(ResLevel)が別の product から開いたエンティティ列を指す(blob の保持は呼び出し側が AdoptProduct する)。 */
+		void SetCookedView(const Span<const std::byte> cooked) noexcept { _cooked = cooked; }
+
 	private:
 		Span<const std::byte> _cooked{}; // product blob 内 view(または SetCookedEntities の合成 blob)
 	};

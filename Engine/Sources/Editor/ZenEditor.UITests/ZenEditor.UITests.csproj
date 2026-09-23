@@ -33,6 +33,8 @@
     <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Curve\ZenEditor.Curve.csproj" />
     <ProjectReference Include="..\ZenEditor.CurveEditor\ZenEditor.CurveEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Effect\ZenEditor.Effect.csproj" />
+    <ProjectReference Include="..\ZenEditor.EffectEditor\ZenEditor.EffectEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />
     <ProjectReference Include="..\ZenEditor.WorldPartition\ZenEditor.WorldPartition.csproj" />
   </ItemGroup>

@@ -198,6 +198,62 @@ namespace ZenEditor.Tests
             return component;
         }
 
+        private sealed class RecordingAssetPaths : ISyncAssetPathResolver
+        {
+            public bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
+            {
+                absolutePath = $"C:/assets/{id}.znasset";
+                dependencies = Array.Empty<AssetId>();
+                return true;
+            }
+        }
+
+        [Fact]
+        public void AssetRefsInsideNestedStructs_AreRegistered()
+        {
+            // 埋め込みカーブ(struct の中の資産参照)と、その配列。トップレベルの参照だけでなく struct の中も辿る。
+            var curveStruct = new ZenEditor.Reflection.ZnStruct
+            {
+                Id = "RuntimeFloatCurve", Name = "RuntimeFloatCurve",
+                Fields = new[] { new ZenEditor.Reflection.Property { Name = "asset", Type = ZenEditor.Reflection.ZnTypeRef.ResourceRef(AssetTypeId.Hash("Zen.CurveFloat")) } },
+            };
+            var baseClass = new ZenEditor.Reflection.ZnClass { Id = "EntityComponent", Name = "EntityComponent", Fields = Array.Empty<ZenEditor.Reflection.Property>() };
+            var holder = new ZenEditor.Reflection.ZnClass
+            {
+                Id = "CurveHolderComponent", Name = "CurveHolderComponent", BaseId = "EntityComponent",
+                Fields = new[]
+                {
+                    new ZenEditor.Reflection.Property { Name = "_falloff", Type = ZenEditor.Reflection.ZnTypeRef.Struct("RuntimeFloatCurve") },
+                    new ZenEditor.Reflection.Property { Name = "_extra", Type = ZenEditor.Reflection.ZnTypeRef.Array(ZenEditor.Reflection.ZnTypeRef.Struct("RuntimeFloatCurve")) },
+                },
+            };
+            var schema = new ZenEditor.Reflection.TypeRegistry("test", new ZenEditor.Reflection.ZnType[] { curveStruct, baseClass, holder });
+            var factory = new ZenEditor.Reflection.Entities.EntityFactory(schema);
+            (EntityDocument doc, _) = NewDoc();
+            EntityId owner = Create(doc, EntityId.None, 0, "Holder");
+            ZenEditor.Reflection.Entities.ComponentInstance component = factory.CreateComponent("CurveHolderComponent")!;
+            component.Id = doc.AllocateComponentId();
+            var first = new AssetId(11, 1);
+            var second = new AssetId(22, 2);
+            var falloff = new ZenEditor.Reflection.StructValue();
+            falloff.Fields["asset"] = new ZenEditor.Reflection.ScalarValue(first.ToString());
+            var element = new ZenEditor.Reflection.StructValue();
+            element.Fields["asset"] = new ZenEditor.Reflection.ScalarValue(second.ToString());
+            var extra = new ZenEditor.Reflection.ArrayValue();
+            extra.Items.Add(element);
+            component.Values.Fields["_falloff"] = falloff;
+            component.Values.Fields["_extra"] = extra;
+            doc.ApplyLocalChange(new AddComponentChange(owner, component));
+
+            var bridge = new FakeSceneSyncBridge();
+            using var sync = new SceneSyncService(bridge, schema, new RecordingAssetPaths());
+            sync.Attach(doc);
+
+            List<AssetId> registered = bridge.Sent.OfType<RegisterAssetPathMsg>().Select(m => m.Asset).ToList();
+            Assert.Contains(first, registered);
+            Assert.Contains(second, registered);
+        }
+
         [Fact]
         public void ObjectRef_IsSentAsSessionIds_WithComponentId_AndResentAfterTargetArrives()
         {

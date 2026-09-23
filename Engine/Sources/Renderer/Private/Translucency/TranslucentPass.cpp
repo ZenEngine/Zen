@@ -4,7 +4,12 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
+
+// パス定数(b2)の生成ミラー。TranslucentPassConstants は ZnShaders/Scene/TranslucentPassConstants.slang の module で、
+// それを使う最初のシェーダ(エフェクトのスプライト PS)の生成ヘッダにミラーが出る。
+#include <Passes/EffectSprite.PsEffectSprite.g.h>
 
 namespace zen
 {
@@ -16,10 +21,10 @@ namespace zen
 	}
 
 	RGTextureHandle TranslucentPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-		RGTextureHandle sceneDepth, [[maybe_unused]] RenderView& view, Span<const DrawPacket> packets,
+		RGTextureHandle sceneDepth, RenderView& view, Span<const DrawPacket> packets,
 		const RGTextureHandle oceanCopyColor, const RGTextureHandle oceanCopyDepth)
 	{
-		// view は現状未使用(b0/b1 は packet が運ぶ)。T1 のパス定数(ソフトフェード用深度 SRV 等)で使う。
+		// b0/b1 は packet が運ぶ。パスは b2(TranslucentPassConstants: シーン深度 SRV = ソフトフェード)を全 packet の前に 1 回だけ設定する。
 		if (packets.empty())
 		{
 			return sceneColor; // 半透明なし = パス自体を積まない(恒常コスト 0)
@@ -28,6 +33,7 @@ namespace zen
 		struct TranslucentPassData
 		{
 			RGTextureHandle output{};
+			RGTextureSRV depth{};
 			Span<const DrawPacket> packets{};
 		};
 		const TranslucentPassData& pass{ graph.AddRasterPass<TranslucentPassData>(
@@ -39,6 +45,8 @@ namespace zen
 				// 深度は read-only(テストのみ)。半透明は深度を書かない(TranslucencyPass.md §2)。
 				(void)builder.UseDepthTarget(graph.CreateDSV(sceneDepth),
 					rhi::DepthStencilTargetAction::Load_Store, 0.0f, /*readOnly=*/true);
+				// 同じ深度を SRV でも読む(ソフトフェード)。read × read は readUnion で DsvRead + SrvPixel に合成される。
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth), rhi::PipelineAccess::SrvPixel);
 				// 海洋 forward の不透明シーンコピー(packet は bindless の安定 SRV で読む。宣言は
 				// コピー CS → このパスの状態遷移をグラフ内に張るため)。
 				if (oceanCopyColor.IsValid())
@@ -51,8 +59,14 @@ namespace zen
 				}
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
-			[](const RenderGraphRegistry&, const TranslucentPassData& passData, rhi::CommandContext& commandContext)
+			[device = &_device, width = view.Width(), height = view.Height()](
+				const RenderGraphRegistry& registry, const TranslucentPassData& passData, rhi::CommandContext& commandContext)
 			{
+				generated::targets::windows_dx12::gTranslucentPassCB constants{};
+				constants.sceneDepthSrv = registry.GetSrvIndex(passData.depth);
+				constants.width = width;
+				constants.height = height;
+				UploadPassConstants(*device, commandContext, constants);
 				// TAA 前の HDR 段 = ジッタあり座標で描く(unjittered 規約は TAA 後オーバーレイのもの)。
 				// PSO/b0/b1 は packet が運ぶ(遠→手前ソート済み。GBuffer リストと同じ規約)。
 				for (const DrawPacket& packet : passData.packets)

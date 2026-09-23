@@ -54,6 +54,8 @@ internal static class Emitter
         Bool, Int, Long, Float, Double, String, Vector3, Quaternion, Color, ResourceRef, Enum, UserStruct,
         EntityRef,    // ZenManaged.Entity(C++ の EntityHandle)
         ComponentRef, // Component の具象派生(C++ の TComponentHandle<T>)。FullName = schema の型制約 / CodeName = C# の型
+        TypeRef,      // SubclassOf<T>(型への参照)。FullName = schema の基底型名(baseType)/ CodeName = T の global:: 付き名
+        ScriptDataRef, // ScriptDataRef<T>(ScriptData 資産の参照)。FullName = T の完全名(scriptDataType)/ CodeName = T の global:: 付き名
     }
 
     private sealed class TypeRef
@@ -63,6 +65,7 @@ internal static class Emitter
         public string CodeName = "";           // global:: 付き完全名(Enum/UserStruct)
         public uint ResourceTypeId;            // ResourceRef のとき(T.Kind 由来。0 = 型なし=schema 非表示)
         public string? AssetMarkerCodeName;    // ResourceId<T> のとき: T の global:: 付き名(null = 型なし ResourceRef)
+        public bool IsHard;                    // 無印のアセット型(ResCurveFloat 等)= hard 参照(自動ロード + ピン)
     }
 
     private sealed class Member
@@ -74,6 +77,7 @@ internal static class Emitter
         public bool IsProperty;
         public bool InlineEditConditionToggle; // [InlineEditConditionToggle](bool のみ)
         public string? EditCondition;          // [EditCondition("member")]
+        public string DeclaringFullName = "";   // 宣言した型の完全名(schema は宣言した型の record に載せる=継承は super で表す)
     }
 
     /// <summary>[Update] メソッド 1 個(Direct=生成コードから直接呼べる。false=partial サンク経由)。</summary>
@@ -99,6 +103,11 @@ internal static class Emitter
         // SchemaName=schema の "requires" に出す名前(native ラッパー=C++ 型名/managed=FullName)。
         public List<(string CodeName, string SchemaName)> RequiredComponents = new();
         public string? AddComponentMenu; // [AddComponentMenu("…")]: 追加メニューに出す(opt-in)
+        public string SuperName = "EntityComponent"; // class record の schema "super"(実際の基底。Component 直下は EntityComponent)
+        public bool IsHierarchyRoot;  // 型参照の階層の根([SubclassRoot] を付けた型)= super を持たない class record("isClass")
+        public List<string> FormerNames = new(); // [FormerName("…")] の旧名
+        public string? CreateMenu;               // [CreateMenu("…")]: ScriptData の作成メニューに出す(opt-in)
+        public bool Constructible = true;
     }
 
     private sealed class EnumModel
@@ -131,11 +140,13 @@ internal static class Emitter
             }
         }
 
+        var bases = new SortedDictionary<string, Record>(StringComparer.Ordinal);
         if (componentBase != null)
         {
             var scriptSymbols = new List<INamedTypeSymbol>();
             CollectComponentTypes(compilation.Assembly.GlobalNamespace, componentBase, scriptSymbols, report);
             scriptSymbols.Sort((a, b) => string.CompareOrdinal(a.ToDisplayString(), b.ToDisplayString()));
+            var registered = new HashSet<string>(scriptSymbols.Select(static t => t.ToDisplayString()), StringComparer.Ordinal);
             foreach (INamedTypeSymbol symbol in scriptSymbols)
             {
                 var referenced = new List<string>();
@@ -148,6 +159,8 @@ internal static class Emitter
                         ? null : symbol.ContainingNamespace.ToDisplayString(),
                 };
                 CollectMembers(symbol, componentBase, record.Members, structs, enums, referenced, assetKinds);
+                record.SuperName = SuperNameOf(symbol, componentBase, "EntityComponent");
+                CollectBaseRecords(symbol, componentBase, "EntityComponent", record, registered, bases, referenced);
                 CollectUpdates(symbol, componentBase, record, report);
                 CollectRequiredComponents(symbol, componentBase, record);
                 foreach (AttributeData attribute in symbol.GetAttributes())
@@ -158,6 +171,7 @@ internal static class Emitter
                         record.AddComponentMenu = menuPath;
                     }
                 }
+                record.FormerNames.AddRange(FormerNamesOf(symbol));
                 scripts.Add(record);
                 referencedByScript.Add(referenced);
             }
@@ -166,7 +180,153 @@ internal static class Emitter
             ReportRequireComponentCycles(scripts, scriptSymbols, report);
         }
 
-        return (EmitSource(scripts, referencedByScript, structs, enums), EmitThunks(scripts));
+        // 型参照(SubclassOf<T>)の候補階層: [SubclassRoot] を付けた根と、その public・非ネストの派生(このコンパイル内)。
+        var hierarchy = new List<Record>();
+        var referencedByHierarchy = new List<List<string>>();
+        var hierarchySymbols = new List<(INamedTypeSymbol Type, INamedTypeSymbol Root)>();
+        CollectSubclassHierarchy(compilation.Assembly.GlobalNamespace, hierarchySymbols);
+        hierarchySymbols.Sort((a, b) => string.CompareOrdinal(a.Type.ToDisplayString(), b.Type.ToDisplayString()));
+        foreach ((INamedTypeSymbol type, INamedTypeSymbol root) in hierarchySymbols)
+        {
+            var referenced = new List<string>();
+            bool isRoot = SymbolEqualityComparer.Default.Equals(type, root);
+            var record = new Record
+            {
+                FullName = type.ToDisplayString(),
+                CodeName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                SimpleName = type.Name,
+                IsHierarchyRoot = isRoot,
+                SuperName = isRoot ? "" : type.BaseType!.ToDisplayString(),
+                Constructible = !type.IsAbstract && HasPublicParameterlessConstructor(type),
+            };
+            CollectMembers(type, root.BaseType, record.Members, structs, enums, referenced, assetKinds);
+            record.FormerNames.AddRange(FormerNamesOf(type));
+            foreach (AttributeData attribute in type.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() == "ZenManaged.CreateMenuAttribute"
+                    && attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is string menuPath)
+                {
+                    record.CreateMenu = menuPath;
+                }
+            }
+            // ScriptData はアセットに入る: Entity / コンポーネント参照は保存先の World が無いので持てない。
+            if (DerivesFromName(type, "ZenManaged.ScriptData"))
+            {
+                foreach (Member member in record.Members)
+                {
+                    TypeRef memberType = member.Element ?? member.Type;
+                    if (memberType.Kind is Kind.EntityRef or Kind.ComponentRef)
+                    {
+                        report(Diagnostic.Create(Rules.ScriptDataObjectReference, type.Locations.FirstOrDefault(), type.Name, member.Name));
+                    }
+                }
+            }
+            hierarchy.Add(record);
+            referencedByHierarchy.Add(referenced);
+        }
+
+        return (EmitSource(scripts, referencedByScript, structs, enums, bases, hierarchy, referencedByHierarchy), EmitThunks(scripts));
+    }
+
+    /// <summary>
+    /// 型参照の候補階層を集める。型ごとに、自分から基底へたどって最初に [SubclassRoot] を宣言している型を根とする
+    /// (属性は継承しない=根に 1 回だけ。根が別アセンブリでも派生はこのコンパイルで登録される)。public・非ネストのクラスだけ。
+    /// </summary>
+    private static void CollectSubclassHierarchy(INamespaceSymbol ns, List<(INamedTypeSymbol Type, INamedTypeSymbol Root)> into)
+    {
+        foreach (INamespaceOrTypeSymbol member in ns.GetMembers())
+        {
+            if (member is INamespaceSymbol nested)
+            {
+                CollectSubclassHierarchy(nested, into);
+            }
+            else if (member is INamedTypeSymbol { TypeKind: TypeKind.Class, DeclaredAccessibility: Accessibility.Public, ContainingType: null } type)
+            {
+                for (INamedTypeSymbol? current = type; current != null; current = current.BaseType)
+                {
+                    if (HasAttribute(current, "ZenManaged.SubclassRootAttribute"))
+                    {
+                        into.Add((type, current));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /** [FormerName("…")](複数可・継承しない)の旧名。 */
+    private static IEnumerable<string> FormerNamesOf(INamedTypeSymbol type)
+    {
+        foreach (AttributeData attribute in type.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == "ZenManaged.FormerNameAttribute"
+                && attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is string name)
+            {
+                yield return name;
+            }
+        }
+    }
+
+    private static string FormerNamesArray(Record record)
+        => $"new string[] {{ {string.Join(", ", record.FormerNames.Select(static n => $"\"{Escape(n)}\""))} }}";
+
+    private static bool DerivesFromName(INamedTypeSymbol type, string baseName)
+    {
+        for (INamedTypeSymbol? current = type.BaseType; current != null; current = current.BaseType)
+        {
+            if (current.ToDisplayString() == baseName)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasPublicParameterlessConstructor(INamedTypeSymbol type)
+        => type.InstanceConstructors.Any(static c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public);
+
+    /// <summary>
+    /// schema の "super" = 実際の基底クラスの完全名。階層の根(<paramref name="root"/>)の直下は <paramref name="rootSuperName"/>
+    /// (Component の直下 = C++ 側の基底 "EntityComponent")。
+    /// </summary>
+    private static string SuperNameOf(INamedTypeSymbol type, INamedTypeSymbol root, string rootSuperName)
+        => type.BaseType is { } baseType && !SymbolEqualityComparer.Default.Equals(baseType, root)
+            ? baseType.ToDisplayString()
+            : rootSuperName;
+
+    /// <summary>
+    /// 登録型と根の間にある中間の基底クラス(抽象・未登録)を、作れない(constructible:false)record として集める。
+    /// フィールドはその基底が宣言したものだけ(= 派生の record には載らない)。エディタは super をたどって合成する。
+    /// 同じアセンブリで登録されている基底はそれ自身の record を持つので作らない(別アセンブリの登録型との重複は
+    /// SchemaWriter が登録側を優先して畳む)。
+    /// </summary>
+    private static void CollectBaseRecords(
+        INamedTypeSymbol type, INamedTypeSymbol root, string rootSuperName, Record derived,
+        HashSet<string> registered, SortedDictionary<string, Record> bases, List<string> referenced)
+    {
+        for (INamedTypeSymbol? current = type.BaseType;
+            current != null && !SymbolEqualityComparer.Default.Equals(current, root);
+            current = current.BaseType)
+        {
+            string fullName = current.ToDisplayString();
+            if (registered.Contains(fullName))
+            {
+                continue;
+            }
+            if (!bases.ContainsKey(fullName))
+            {
+                var record = new Record
+                {
+                    FullName = fullName,
+                    CodeName = current.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    SimpleName = current.Name,
+                    SuperName = SuperNameOf(current, root, rootSuperName),
+                };
+                record.Members.AddRange(derived.Members.Where(m => m.DeclaringFullName == fullName));
+                bases[fullName] = record;
+            }
+            referenced.Add(fullName);
+        }
     }
 
     /**
@@ -405,6 +565,11 @@ internal static class Emitter
             "RequireComponent の宣言が循環しています: {0}(要求グラフは非循環であること)",
             "ZenManaged", DiagnosticSeverity.Error, true);
 
+        public static readonly DiagnosticDescriptor ScriptDataObjectReference = new(
+            "ZENSG007", "ScriptData に Entity / コンポーネント参照は持てません",
+            "{0}.{1}: ScriptData はアセットに保存されるため、Entity / コンポーネント参照のフィールドは持てません",
+            "ZenManaged", DiagnosticSeverity.Error, true);
+
         public static readonly DiagnosticDescriptor InvalidUpdateSignature = new(
             "ZENSG004", "[Update] のシグネチャが不正です",
             "{0} は void メソッド名(in TickContext) ではないため登録されません",
@@ -459,7 +624,7 @@ internal static class Emitter
                         IsConst: false, IsReadOnly: false, IsImplicitlyDeclared: false } field
                     && (!requireAttribute || HasZnProperty(field)))
                 {
-                    AddMember(field.Name, field.Type, field, isProperty: false, into, structs, enums, referenced, assetKinds);
+                    AddMember(field.Name, field.Type, field, isProperty: false, link, into, structs, enums, referenced, assetKinds);
                 }
             }
         }
@@ -473,7 +638,7 @@ internal static class Emitter
                     && property.SetMethod is { DeclaredAccessibility: Accessibility.Public }
                     && (!requireAttribute || HasZnProperty(property)))
                 {
-                    AddMember(property.Name, property.Type, property, isProperty: true, into, structs, enums, referenced, assetKinds);
+                    AddMember(property.Name, property.Type, property, isProperty: true, link, into, structs, enums, referenced, assetKinds);
                 }
             }
         }
@@ -492,7 +657,7 @@ internal static class Emitter
     }
 
     private static void AddMember(
-        string name, ITypeSymbol memberType, ISymbol declaring, bool isProperty, List<Member> into,
+        string name, ITypeSymbol memberType, ISymbol declaring, bool isProperty, INamedTypeSymbol declaringType, List<Member> into,
         SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums, List<string> referenced,
         Dictionary<string, uint> assetKinds)
     {
@@ -502,7 +667,7 @@ internal static class Emitter
         {
             return; // 未対応型(uint/参照型クラス等)は schema/apply とも出さない(reflection 版と同じ既定維持)
         }
-        var member = new Member { Name = name, IsProperty = isProperty };
+        var member = new Member { Name = name, IsProperty = isProperty, DeclaringFullName = declaringType.ToDisplayString() };
         foreach (AttributeData attribute in declaring.GetAttributes())
         {
             string? attributeName = attribute.AttributeClass?.ToDisplayString();
@@ -556,6 +721,36 @@ internal static class Emitter
             case SpecialType.System_Double: return new TypeRef { Kind = Kind.Double };
             case SpecialType.System_String: return new TypeRef { Kind = Kind.String };
         }
+        // 型参照 SubclassOf<T>: 値は型の正典名の文字列。schema の型制約 = T の schema 名(native ラッパーは C++ の型名、
+        // Component そのものは C++ 側の基底 EntityComponent)。
+        if (type is INamedTypeSymbol { IsGenericType: true } subclassOf
+            && subclassOf.ConstructedFrom.ToDisplayString() == "ZenManaged.SubclassOf<T>")
+        {
+            ITypeSymbol baseType = subclassOf.TypeArguments[0];
+            string baseName = baseType.ToDisplayString() == "ZenManaged.Component" ? "EntityComponent"
+                : HasAttribute(baseType, "ZenManaged.GeneratedNativeComponentAttribute") ? baseType.Name
+                : baseType.ToDisplayString();
+            return new TypeRef
+            {
+                Kind = Kind.TypeRef,
+                FullName = baseName,
+                CodeName = baseType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            };
+        }
+        // ScriptData 資産の参照 ScriptDataRef<T>: wire はアセット参照(Guid)。schema は ResourceRef(Zen.ScriptData)+ クラスの型制約。
+        if (type is INamedTypeSymbol { IsGenericType: true } scriptDataRef
+            && scriptDataRef.ConstructedFrom.ToDisplayString() == "ZenManaged.ScriptDataRef<T>")
+        {
+            ITypeSymbol dataType = scriptDataRef.TypeArguments[0];
+            assetKinds.TryGetValue("ResScriptData", out uint scriptDataKind);
+            return new TypeRef
+            {
+                Kind = Kind.ScriptDataRef,
+                FullName = dataType.ToDisplayString(),
+                CodeName = dataType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                ResourceTypeId = scriptDataKind,
+            };
+        }
         // 型付き ResourceId<T>: T.Kind(= ResourceKind のマーカー名)から resourceTypeId を解決。
         if (type is INamedTypeSymbol { IsGenericType: true } generic
             && generic.ConstructedFrom.ToDisplayString() == "ZenManaged.ResourceId<T>")
@@ -567,6 +762,19 @@ internal static class Emitter
                 Kind = Kind.ResourceRef,
                 ResourceTypeId = resourceTypeId,
                 AssetMarkerCodeName = marker.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            };
+        }
+        // hard 参照: 無印のアセット型(IResourceRef<TSelf> を実装する struct)。wire / schema は soft と同じ。
+        if (type is INamedTypeSymbol { IsGenericType: false, TypeKind: TypeKind.Struct } hardType
+            && hardType.AllInterfaces.Any(static i => i.IsGenericType && i.ConstructedFrom.ToDisplayString() == "ZenManaged.IResourceRef<TSelf>"))
+        {
+            assetKinds.TryGetValue(hardType.Name, out uint hardTypeId);
+            return new TypeRef
+            {
+                Kind = Kind.ResourceRef,
+                ResourceTypeId = hardTypeId,
+                AssetMarkerCodeName = hardType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                IsHard = true,
             };
         }
         string fullName = type.ToDisplayString();
@@ -642,7 +850,8 @@ internal static class Emitter
 
     private static bool IsUserStruct(ITypeSymbol type)
         => type.TypeKind == TypeKind.Struct && !type.IsRefLikeType
-            && !(type is INamedTypeSymbol { IsGenericType: true } g && g.ConstructedFrom.ToDisplayString() == "ZenManaged.ResourceId<T>")
+            && !(type is INamedTypeSymbol { IsGenericType: true } g
+                && g.ConstructedFrom.ToDisplayString() is "ZenManaged.ResourceId<T>" or "ZenManaged.SubclassOf<T>" or "ZenManaged.ScriptDataRef<T>")
             && type.AllInterfaces.All(static i => i.ToDisplayString() != "ZenManaged.IResourceType") // マーカー型を除外
             && type.ToDisplayString() != "ZenManaged.Entity" // Entity は参照(EntityRef)であってユーザー struct ではない
             && type.ContainingNamespace?.ToDisplayString().StartsWith("System", StringComparison.Ordinal) != true;
@@ -674,7 +883,8 @@ internal static class Emitter
 
     private static string EmitSource(
         List<Record> scripts, List<List<string>> referencedByScript,
-        SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums)
+        SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums,
+        SortedDictionary<string, Record> bases, List<Record> hierarchy, List<List<string>> referencedByHierarchy)
     {
         var sb = new StringBuilder(16 * 1024);
         sb.AppendLine("// <auto-generated>");
@@ -696,6 +906,10 @@ internal static class Emitter
             sb.AppendLine($"            Create = static () => new {script.CodeName}(),");
             sb.AppendLine($"            Apply = static (component, bag) => Apply_{i}(({script.CodeName})component, bag),");
             sb.AppendLine($"            Rebind = static (component, bag, target) => Rebind_{i}(({script.CodeName})component, bag, target),");
+            if (RecordContainsHardRef(script, structs, new HashSet<string>()))
+            {
+                sb.AppendLine($"            CollectHardRefs = static (component, refs) => CollectHardRefs_{i}(({script.CodeName})component, refs),");
+            }
             sb.AppendLine($"            WriteSchemaRecord = WriteRecord_{i},");
             sb.AppendLine($"            SchemaReferencedTypes = s_referenced{i},");
             if (script.Updates.Count > 0)
@@ -720,10 +934,35 @@ internal static class Emitter
                 string types = string.Join(", ", script.RequiredComponents.Select(t => $"typeof({t.CodeName})"));
                 sb.AppendLine($"            RequiredComponents = new global::System.Type[] {{ {types} }},");
             }
+            if (script.FormerNames.Count > 0)
+            {
+                sb.AppendLine($"            FormerNames = {FormerNamesArray(script)},");
+            }
             sb.AppendLine("        },");
         }
         sb.AppendLine("    };");
         sb.AppendLine();
+
+        // 型参照の解決表(コンポーネント = 名前 → 型だけ / 候補階層 = 生成と schema も持つ)。
+        sb.AppendLine("    public static global::ZenManaged.ScriptTypeEntry[] CreateTypeEntries() => new global::ZenManaged.ScriptTypeEntry[]");
+        sb.AppendLine("    {");
+        foreach (Record script in scripts)
+        {
+            sb.AppendLine($"        new global::ZenManaged.ScriptTypeEntry {{ TypeName = \"{script.FullName}\", Type = typeof({script.CodeName}), FormerNames = {FormerNamesArray(script)} }},");
+        }
+        for (int i = 0; i < hierarchy.Count; i++)
+        {
+            Record type = hierarchy[i];
+            string create = type.Constructible ? $"static () => new {type.CodeName}()" : "null";
+            string apply = type.Constructible ? $"static (o, bag) => ApplyH_{i}(({type.CodeName})o, bag)" : "null";
+            sb.AppendLine($"        new global::ZenManaged.ScriptTypeEntry {{ TypeName = \"{type.FullName}\", Type = typeof({type.CodeName}), Create = {create}, Apply = {apply}, WriteSchemaRecord = WriteHierarchy_{i}, SchemaReferencedTypes = s_hierarchyReferenced{i}, FormerNames = {FormerNamesArray(type)} }},");
+        }
+        sb.AppendLine("    };");
+        sb.AppendLine();
+        for (int i = 0; i < hierarchy.Count; i++)
+        {
+            EmitReferencedList(sb, $"s_hierarchyReferenced{i}", referencedByHierarchy[i]);
+        }
 
         for (int i = 0; i < scripts.Count; i++)
         {
@@ -749,7 +988,25 @@ internal static class Emitter
         {
             EmitApplyMethod(sb, $"Apply_{i}", scripts[i]);
             EmitRebindMethod(sb, $"Rebind_{i}", scripts[i], isStruct: false, structs);
-            EmitRecordWriter(sb, $"WriteRecord_{i}", scripts[i], superName: "EntityComponent", structs);
+            if (RecordContainsHardRef(scripts[i], structs, new HashSet<string>()))
+            {
+                EmitCollectHardRefsMethod(sb, $"CollectHardRefs_{i}", scripts[i], isStruct: false, structs);
+            }
+            EmitRecordWriter(sb, $"WriteRecord_{i}", scripts[i], scripts[i].SuperName, structs, constructible: true);
+        }
+        foreach (Record baseRecord in bases.Values)
+        {
+            EmitRecordWriter(sb, $"WriteReferenced_{Mangle(baseRecord.FullName)}", baseRecord, baseRecord.SuperName, structs, constructible: false);
+        }
+        for (int i = 0; i < hierarchy.Count; i++)
+        {
+            Record type = hierarchy[i];
+            EmitRecordWriter(sb, $"WriteHierarchy_{i}", type, type.IsHierarchyRoot ? null : type.SuperName, structs,
+                type.Constructible, isClass: true);
+            if (type.Constructible)
+            {
+                EmitApplyMethod(sb, $"ApplyH_{i}", type);
+            }
         }
         foreach (Record structRecord in structs.Values)
         {
@@ -758,7 +1015,11 @@ internal static class Emitter
             {
                 EmitRebindMethod(sb, $"RebindStruct_{Mangle(structRecord.FullName)}", structRecord, isStruct: true, structs);
             }
-            EmitRecordWriter(sb, $"WriteReferenced_{Mangle(structRecord.FullName)}", structRecord, superName: null, structs);
+            if (RecordContainsHardRef(structRecord, structs, new HashSet<string>()))
+            {
+                EmitCollectHardRefsMethod(sb, $"CollectHardRefsStruct_{Mangle(structRecord.FullName)}", structRecord, isStruct: true, structs);
+            }
+            EmitRecordWriter(sb, $"WriteReferenced_{Mangle(structRecord.FullName)}", structRecord, superName: null, structs, constructible: true);
         }
         foreach (EnumModel enumModel in enums.Values)
         {
@@ -767,6 +1028,25 @@ internal static class Emitter
 
         sb.AppendLine("}");
         return sb.ToString();
+    }
+
+    private static void EmitReferencedList(StringBuilder sb, string fieldName, List<string> names)
+    {
+        var unique = new List<string>();
+        foreach (string name in names)
+        {
+            if (!unique.Contains(name))
+            {
+                unique.Add(name);
+            }
+        }
+        sb.AppendLine($"    private static readonly global::System.Collections.Generic.KeyValuePair<string, global::System.Action<global::System.Text.Json.Utf8JsonWriter>>[] {fieldName} = new global::System.Collections.Generic.KeyValuePair<string, global::System.Action<global::System.Text.Json.Utf8JsonWriter>>[]");
+        sb.AppendLine("    {");
+        foreach (string name in unique)
+        {
+            sb.AppendLine($"        new(\"{name}\", WriteReferenced_{Mangle(name)}),");
+        }
+        sb.AppendLine("    };");
     }
 
     /// <summary>
@@ -889,7 +1169,12 @@ internal static class Emitter
                 sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetColor({v}, out global::ZenManaged.Color {t})) {{ s.{member.Name} = {t}; }}");
                 break;
             case Kind.ResourceRef:
-                if (member.Type.AssetMarkerCodeName is { } marker)
+                if (member.Type.IsHard)
+                {
+                    string hard = member.Type.AssetMarkerCodeName!;
+                    sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetResource<{hard}>({v}, out {hard} {t})) {{ s.{member.Name} = {t}; }}");
+                }
+                else if (member.Type.AssetMarkerCodeName is { } marker)
                 {
                     sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetResourceId<{marker}>({v}, out global::ZenManaged.ResourceId<{marker}> {t})) {{ s.{member.Name} = {t}; }}");
                 }
@@ -911,7 +1196,67 @@ internal static class Emitter
             case Kind.UserStruct:
                 sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.AsBag({v}) is {{ }} {t}) {{ s.{member.Name} = ReadStruct_{Mangle(member.Type.FullName)}({t}); }}");
                 break;
+            case Kind.TypeRef:
+                sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && {v} is string {t}) {{ s.{member.Name} = new global::ZenManaged.SubclassOf<{member.Type.CodeName}>({t}); }}");
+                break;
+            case Kind.ScriptDataRef:
+                sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetResourceRef({v}, out global::ZenManaged.ResourceRef {t})) {{ s.{member.Name} = new global::ZenManaged.ScriptDataRef<{member.Type.CodeName}>({t}.Low, {t}.High); }}");
+                break;
         }
+    }
+
+    // ----- hard 参照の収集(ReflectionScriptSupport.CollectHardRefsValue と同一意味論) -----
+
+    private static bool RecordContainsHardRef(Record record, SortedDictionary<string, Record> structs, HashSet<string> visiting)
+    {
+        if (!visiting.Add(record.FullName))
+        {
+            return false;
+        }
+        bool found = record.Members.Any(m => TypeContainsHardRef(m.Element ?? m.Type, structs, visiting));
+        visiting.Remove(record.FullName);
+        return found;
+    }
+
+    private static bool TypeContainsHardRef(TypeRef type, SortedDictionary<string, Record> structs, HashSet<string> visiting)
+        => (type.Kind == Kind.ResourceRef && type.IsHard)
+            || (type.Kind == Kind.UserStruct && structs.TryGetValue(type.FullName, out Record? record)
+                && RecordContainsHardRef(record, structs, visiting));
+
+    /// <summary>スクリプト(class)= <c>CollectHardRefs_N(T s, refs)</c> / 構造体 = <c>CollectHardRefsStruct_X(in T s, refs)</c>。</summary>
+    private static void EmitCollectHardRefsMethod(
+        StringBuilder sb, string methodName, Record record, bool isStruct, SortedDictionary<string, Record> structs)
+    {
+        const string listType = "global::System.Collections.Generic.List<global::ZenManaged.ResourceRef>";
+        sb.AppendLine($"    private static void {methodName}({(isStruct ? "in " : "")}{record.CodeName} s, {listType} refs)");
+        sb.AppendLine("    {");
+        int local = 0;
+        foreach (Member member in record.Members)
+        {
+            if (isStruct && member.IsProperty)
+            {
+                continue; // struct はフィールドのみ(EmitStructReader と同じ)
+            }
+            TypeRef type = member.Element ?? member.Type;
+            if (!TypeContainsHardRef(type, structs, new HashSet<string>()))
+            {
+                continue;
+            }
+            string one = type.Kind == Kind.ResourceRef
+                ? $"global::ZenManaged.TaggedConvert.AddHardRef(refs, {{0}});"
+                : $"CollectHardRefsStruct_{Mangle(type.FullName)}({{0}}, refs);";
+            if (member.Element == null)
+            {
+                sb.AppendLine($"        {string.Format(one, $"s.{member.Name}")}");
+            }
+            else
+            {
+                int n = local++;
+                sb.AppendLine($"        if (s.{member.Name} is {{ }} a{n}) {{ foreach (var e{n} in a{n}) {{ {string.Format(one, $"e{n}")} }} }}");
+            }
+        }
+        sb.AppendLine("    }");
+        sb.AppendLine();
     }
 
     // ----- Rebind(参照スロットだけの引き直し。ReflectionScriptSupport.RebindBag と同一意味論) -----
@@ -1007,9 +1352,12 @@ internal static class Emitter
         Kind.Vector3 => "global::System.Numerics.Vector3",
         Kind.Quaternion => "global::System.Numerics.Quaternion",
         Kind.Color => "global::ZenManaged.Color",
-        Kind.ResourceRef => element.AssetMarkerCodeName is { } m ? $"global::ZenManaged.ResourceId<{m}>" : "global::ZenManaged.ResourceRef",
+        Kind.ResourceRef => element.IsHard ? element.AssetMarkerCodeName!
+            : element.AssetMarkerCodeName is { } m ? $"global::ZenManaged.ResourceId<{m}>" : "global::ZenManaged.ResourceRef",
         Kind.Enum or Kind.UserStruct or Kind.ComponentRef => element.CodeName,
         Kind.EntityRef => "global::ZenManaged.Entity",
+        Kind.TypeRef => $"global::ZenManaged.SubclassOf<{element.CodeName}>",
+        Kind.ScriptDataRef => $"global::ZenManaged.ScriptDataRef<{element.CodeName}>",
         _ => "object",
     };
 
@@ -1025,13 +1373,17 @@ internal static class Emitter
         Kind.Vector3 => $"global::ZenManaged.TaggedConvert.TryGetVector3({expr}, out global::System.Numerics.Vector3 ev) ? ev : default",
         Kind.Quaternion => $"global::ZenManaged.TaggedConvert.TryGetQuaternion({expr}, out global::System.Numerics.Quaternion ev) ? ev : global::System.Numerics.Quaternion.Identity",
         Kind.Color => $"global::ZenManaged.TaggedConvert.TryGetColor({expr}, out global::ZenManaged.Color ev) ? ev : default",
-        Kind.ResourceRef => element.AssetMarkerCodeName is { } m
+        Kind.ResourceRef => element.IsHard
+            ? $"global::ZenManaged.TaggedConvert.TryGetResource<{element.AssetMarkerCodeName}>({expr}, out {element.AssetMarkerCodeName} ev) ? ev : default"
+            : element.AssetMarkerCodeName is { } m
             ? $"global::ZenManaged.TaggedConvert.TryGetResourceId<{m}>({expr}, out global::ZenManaged.ResourceId<{m}> ev) ? ev : default"
             : $"global::ZenManaged.TaggedConvert.TryGetResourceRef({expr}, out global::ZenManaged.ResourceRef ev) ? ev : default",
         Kind.Enum => $"global::ZenManaged.TaggedConvert.TryGetLong({expr}, out long ev) ? ({element.CodeName})ev : default",
         Kind.EntityRef => $"global::ZenManaged.TaggedConvert.TryGetEntity({expr}, out global::ZenManaged.Entity ev) ? ev : default",
         Kind.ComponentRef => $"global::ZenManaged.TaggedConvert.TryGetComponent<{element.CodeName}>({expr}, out {element.CodeName}? ev) ? ev! : null!",
         Kind.UserStruct => $"global::ZenManaged.TaggedConvert.AsBag({expr}) is {{ }} eb ? ReadStruct_{Mangle(element.FullName)}(eb) : new {element.CodeName}()",
+        Kind.TypeRef => $"new global::ZenManaged.SubclassOf<{element.CodeName}>({expr} as string)",
+        Kind.ScriptDataRef => $"global::ZenManaged.TaggedConvert.TryGetResourceRef({expr}, out global::ZenManaged.ResourceRef ev) ? new global::ZenManaged.ScriptDataRef<{element.CodeName}>(ev.Low, ev.High) : default",
         _ => "default!",
     };
 
@@ -1056,12 +1408,26 @@ internal static class Emitter
 
     // ----- schema record(SchemaExport.WriteRecord/WriteField と同一の JSON) -----
 
+    /// <summary>
+    /// class record(<paramref name="superName"/> 非 null)のフィールドは**その型が宣言したものだけ**(継承分は super の record)。
+    /// 継承フィールドの既定値は派生の既定構築から読んで "inheritedDefaults" に出す(C++ SchemaDump と同じ。読み手は最派生を優先)。
+    /// 作れない型(<paramref name="constructible"/>=false: 抽象の中間基底)は既定値を出さない。
+    /// </summary>
     private static void EmitRecordWriter(
-        StringBuilder sb, string methodName, Record record, string? superName, SortedDictionary<string, Record> structs)
+        StringBuilder sb, string methodName, Record record, string? superName, SortedDictionary<string, Record> structs,
+        bool constructible, bool? isClass = null)
     {
+        bool classRecord = isClass ?? superName != null;
+        List<Member> own = classRecord ? record.Members.Where(m => m.DeclaringFullName == record.FullName).ToList() : record.Members;
+        List<Member> inherited = classRecord && constructible
+            ? record.Members.Where(m => m.DeclaringFullName != record.FullName && HasEmittableDefault(m)).ToList()
+            : new List<Member>();
         sb.AppendLine($"    private static void {methodName}(global::System.Text.Json.Utf8JsonWriter writer)");
         sb.AppendLine("    {");
-        sb.AppendLine($"        var d = new {record.CodeName}();");
+        if (constructible)
+        {
+            sb.AppendLine($"        var d = new {record.CodeName}();");
+        }
         sb.AppendLine("        writer.WriteStartObject();");
         sb.AppendLine($"        writer.WriteString(\"name\", \"{record.FullName}\");");
         sb.AppendLine($"        writer.WriteNumber(\"id\", {Fnv1a32(record.FullName)}u);");
@@ -1070,7 +1436,27 @@ internal static class Emitter
         {
             sb.AppendLine($"        writer.WriteString(\"super\", \"{superName}\");");
         }
-        sb.AppendLine("        writer.WriteBoolean(\"constructible\", true);");
+        else if (classRecord)
+        {
+            // super を持たない階層の根(型参照の候補階層)。派生が無くても class として読ませる。
+            sb.AppendLine("        writer.WriteBoolean(\"isClass\", true);");
+        }
+        sb.AppendLine($"        writer.WriteBoolean(\"constructible\", {(constructible ? "true" : "false")});");
+        if (record.FormerNames.Count > 0)
+        {
+            // [FormerName]: 旧名(エディタが保存済みの旧名を読み替える)。
+            sb.AppendLine("        writer.WriteStartArray(\"formerNames\");");
+            foreach (string former in record.FormerNames)
+            {
+                sb.AppendLine($"        writer.WriteStringValue(\"{Escape(former)}\");");
+            }
+            sb.AppendLine("        writer.WriteEndArray();");
+        }
+        if (record.CreateMenu != null)
+        {
+            // [CreateMenu]: ScriptData の作成メニューに出す(opt-in)。
+            sb.AppendLine($"        writer.WriteString(\"createMenu\", \"{Escape(record.CreateMenu)}\");");
+        }
         if (record.AddComponentMenu != null)
         {
             // [AddComponentMenu]: 追加メニューに出す(opt-in。C++ ZNCLASS(AddComponentMenu = "…") と同じ露出)。
@@ -1087,17 +1473,31 @@ internal static class Emitter
             sb.AppendLine("        writer.WriteEndArray();");
         }
         sb.AppendLine("        writer.WriteStartArray(\"fields\");");
-        foreach (Member member in record.Members)
+        foreach (Member member in own)
         {
-            EmitFieldWrite(sb, member, structs);
+            EmitFieldWrite(sb, member, structs, emitDefault: constructible);
         }
         sb.AppendLine("        writer.WriteEndArray();");
+        if (inherited.Count > 0)
+        {
+            sb.AppendLine("        writer.WriteStartArray(\"inheritedDefaults\");");
+            foreach (Member member in inherited)
+            {
+                EmitFieldWrite(sb, member, structs, emitDefault: true);
+            }
+            sb.AppendLine("        writer.WriteEndArray();");
+        }
         sb.AppendLine("        writer.WriteEndObject();");
         sb.AppendLine("    }");
         sb.AppendLine();
     }
 
-    private static void EmitFieldWrite(StringBuilder sb, Member member, SortedDictionary<string, Record> structs)
+    /** 既定値を出せるフィールドか(C++ SchemaDump の HasEmittableDefault と同じ範囲: スカラー・値の struct・enum。配列/文字列/参照は出さない)。 */
+    private static bool HasEmittableDefault(Member member)
+        => member.Element == null && member.Type.Kind is Kind.Bool or Kind.Int or Kind.Long or Kind.Float or Kind.Double
+            or Kind.Vector3 or Kind.Quaternion or Kind.Color or Kind.Enum or Kind.UserStruct;
+
+    private static void EmitFieldWrite(StringBuilder sb, Member member, SortedDictionary<string, Record> structs, bool emitDefault)
     {
         if (member.Element is { } element)
         {
@@ -1122,7 +1522,10 @@ internal static class Emitter
         sb.AppendLine("        writer.WriteStartObject();");
         sb.AppendLine($"        writer.WriteString(\"name\", \"{member.Name}\");");
         EmitTypeDesc(sb, desc);
-        EmitDefaultWrite(sb, member, structs);
+        if (emitDefault)
+        {
+            EmitDefaultWrite(sb, member, structs);
+        }
         EmitEditConditionWrite(sb, member);
         sb.AppendLine("        writer.WriteEndObject();");
     }
@@ -1158,6 +1561,8 @@ internal static class Emitter
         Kind.UserStruct => ("Struct", type.FullName, 0u),
         Kind.EntityRef => ("EntityRef", null, 0u),
         Kind.ComponentRef => ("ComponentRef", type.FullName, 0u),
+        Kind.TypeRef => ("TypeRef", type.FullName, 0u),
+        Kind.ScriptDataRef => ("ResourceRef", type.FullName, type.ResourceTypeId),
         _ => null,
     };
 
@@ -1166,8 +1571,8 @@ internal static class Emitter
         sb.AppendLine($"        writer.WriteString(\"kind\", \"{desc.Kind}\");");
         if (desc.TypeName != null)
         {
-            // ComponentRef の型制約は "componentType"(SchemaExport.WriteTypeDesc / C++ SchemaDump と同じ)。
-            string attribute = desc.Kind == "ComponentRef" ? "componentType" : "type";
+            // ComponentRef の型制約は "componentType"、TypeRef の基底は "baseType"(SchemaExport.WriteTypeDesc / C++ SchemaDump と同じ)。
+            string attribute = desc.Kind switch { "ComponentRef" => "componentType", "TypeRef" => "baseType", "ResourceRef" => "scriptDataType", _ => "type" };
             sb.AppendLine($"        writer.WriteString(\"{attribute}\", \"{desc.TypeName}\");");
         }
         if (desc.ResourceTypeId != 0)

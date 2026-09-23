@@ -37,42 +37,9 @@ namespace zen
 		}
 		for (Entity& entity : GetWorld().Entities())
 		{
-			const PlayerInputComponent* const component{ entity.FindComponentByType<PlayerInputComponent>() };
-			if (component == nullptr)
+			if (entity.FindComponentByType<PlayerInputComponent>() != nullptr)
 			{
-				continue;
-			}
-			input::PlayerInput* const player{ _registry->Get(component->GetPlayerIndex()) };
-			if (player == nullptr)
-			{
-				ZEN_LOG(LogWorldInput, Warning, u8"PlayerInputComponent: プレイヤー {Index} は存在しません(登録数 {Count})",
-					component->GetPlayerIndex(), _registry->Count());
-				continue;
-			}
-			for (const TResourcePtr<ResInputMappingContext>& ref : component->Contexts())
-			{
-				// 参照は解決済みポインタ優先。未解決(id のみ)は ResourceManager を観測する(ロードは起こさない=
-				// レベル閉包の Hard ロードで届いている前提。届いていなければ警告して飛ばす)。
-				const ResInputMappingContext* context{ ref.Get() };
-				TResourcePtr<ResInputMappingContext> pinned{};
-				if (context == nullptr && _resources != nullptr && ref.GetResourceId().IsValid())
-				{
-					pinned = _resources->TryGet<ResInputMappingContext>(ResourceId{ ref.GetResourceId() });
-					context = pinned.Get();
-				}
-				if (context == nullptr)
-				{
-					ZEN_LOG(LogWorldInput, Warning, u8"PlayerInputComponent: InputMappingContext {High}-{Low} が未ロードのため積めません",
-						ref.GetResourceId().high, ref.GetResourceId().low);
-					continue;
-				}
-				// id はアセット Guid(Res の SourceGuid)。手組み(SetSettings)でも同じ規約で通す。
-				input::InputContextDesc desc{ context->Context() };
-				desc.id = context->SourceGuid().IsValid() ? context->SourceGuid() : ref.GetResourceId();
-				player->Mappings().AddContext(desc, Span<const input::InputActionDesc>{
-					context->Settings().actions.data(), context->Settings().actions.size() }, /*activeByDefault*/ true);
-				(void)player->Mappings().SetContextActive(desc.id, true);
-				_activated.push_back(Activated{ .playerIndex = player->Index(), .contextId = desc.id });
+				(void)BindEntity(entity.GetId());
 			}
 		}
 		ZEN_LOG(LogWorldInput, Info, u8"[input] play 開始: {Count} コンテキストを積みました", _activated.size());
@@ -80,18 +47,150 @@ namespace zen
 
 	void WorldInputAttachment::EndPlay()
 	{
-		if (_registry == nullptr || _activated.empty())
+		if (_registry != nullptr)
 		{
-			_activated.clear();
-			return;
-		}
-		for (const Activated& activated : _activated)
-		{
-			if (input::PlayerInput* const player{ _registry->Get(activated.playerIndex) })
+			for (const Binding& binding : _bindings)
 			{
-				(void)player->Mappings().RemoveContext(activated.contextId);
+				Release(binding);
 			}
 		}
+		_bindings.clear();
 		_activated.clear();
+	}
+
+	InputBindResult WorldInputAttachment::BindEntity(const EntityHandle entityId, const int32_t playerIndex)
+	{
+		if (_registry == nullptr)
+		{
+			return InputBindResult::Failed;
+		}
+		Entity* const entity{ GetWorld().GetEntity(entityId) };
+		if (entity == nullptr)
+		{
+			return InputBindResult::Failed;
+		}
+		const PlayerInputComponent* const component{ entity->FindComponentByType<PlayerInputComponent>() };
+		if (component == nullptr)
+		{
+			return InputBindResult::NoInputComponent;
+		}
+		const int32_t index{ playerIndex >= 0 ? playerIndex : component->GetPlayerIndex() };
+		input::PlayerInput* const player{ _registry->Get(index) };
+		if (player == nullptr)
+		{
+			ZEN_LOG(LogWorldInput, Warning, u8"PlayerInputComponent: プレイヤー {Index} は存在しません(登録数 {Count})",
+				index, _registry->Count());
+			return InputBindResult::Failed;
+		}
+		// 結線済み: 同じプレイヤーなら何もしない(冪等)。別のプレイヤーなら付け替える。
+		for (const Binding& existing : _bindings)
+		{
+			if (existing.entity == entityId)
+			{
+				if (existing.playerIndex == index)
+				{
+					return InputBindResult::Bound;
+				}
+				(void)UnbindEntity(entityId);
+				break;
+			}
+		}
+
+		Binding binding{ .entity = entityId, .playerIndex = index, .contexts = {} };
+		for (const TResourcePtr<ResInputMappingContext>& ref : component->Contexts())
+		{
+			// 参照は解決済みポインタ優先。未解決(id のみ)は ResourceManager を観測する(ロードは起こさない=
+			// レベル閉包 / Prefab 閉包の Hard ロードで届いている前提。届いていなければ警告して飛ばす)。
+			const ResInputMappingContext* context{ ref.Get() };
+			TResourcePtr<ResInputMappingContext> pinned{};
+			if (context == nullptr && _resources != nullptr && ref.GetResourceId().IsValid())
+			{
+				pinned = _resources->TryGet<ResInputMappingContext>(ResourceId{ ref.GetResourceId() });
+				context = pinned.Get();
+			}
+			if (context == nullptr)
+			{
+				ZEN_LOG(LogWorldInput, Warning, u8"PlayerInputComponent: InputMappingContext {High}-{Low} が未ロードのため積めません",
+					ref.GetResourceId().high, ref.GetResourceId().low);
+				continue;
+			}
+			// id はアセット Guid(Res の SourceGuid)。手組み(SetSettings)でも同じ規約で通す。
+			input::InputContextDesc desc{ context->Context() };
+			desc.id = context->SourceGuid().IsValid() ? context->SourceGuid() : ref.GetResourceId();
+			binding.contexts.push_back(desc.id);
+
+			Activated* found{ nullptr };
+			for (Activated& activated : _activated)
+			{
+				if (activated.playerIndex == index && activated.contextId == desc.id)
+				{
+					found = &activated;
+					break;
+				}
+			}
+			if (found != nullptr)
+			{
+				++found->references; // 他のエンティティが既に積んでいる(差し替えない=相手の分を壊さない)
+				continue;
+			}
+			player->Mappings().AddContext(desc, Span<const input::InputActionDesc>{
+				context->Settings().actions.data(), context->Settings().actions.size() }, /*activeByDefault*/ true);
+			(void)player->Mappings().SetContextActive(desc.id, true);
+			_activated.push_back(Activated{ .playerIndex = index, .contextId = desc.id, .references = 1 });
+		}
+		_bindings.push_back(std::move(binding));
+		return InputBindResult::Bound;
+	}
+
+	bool WorldInputAttachment::UnbindEntity(const EntityHandle entityId)
+	{
+		for (size_t i = 0; i < _bindings.size(); ++i)
+		{
+			if (_bindings[i].entity == entityId)
+			{
+				const Binding binding{ std::move(_bindings[i]) };
+				_bindings.erase(_bindings.begin() + static_cast<std::ptrdiff_t>(i));
+				Release(binding);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool WorldInputAttachment::IsBound(const EntityHandle entityId) const noexcept
+	{
+		for (const Binding& binding : _bindings)
+		{
+			if (binding.entity == entityId)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void WorldInputAttachment::Release(const Binding& binding)
+	{
+		input::PlayerInput* const player{ _registry != nullptr ? _registry->Get(binding.playerIndex) : nullptr };
+		for (const Guid& contextId : binding.contexts)
+		{
+			for (size_t i = 0; i < _activated.size(); ++i)
+			{
+				Activated& activated{ _activated[i] };
+				if (activated.playerIndex != binding.playerIndex || activated.contextId != contextId)
+				{
+					continue;
+				}
+				if (--activated.references == 0)
+				{
+					if (player != nullptr)
+					{
+						(void)player->Mappings().RemoveContext(contextId);
+					}
+					_activated.erase(_activated.begin() + static_cast<std::ptrdiff_t>(i));
+				}
+				break;
+			}
+		}
 	}
 }

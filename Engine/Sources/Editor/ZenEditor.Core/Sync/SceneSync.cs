@@ -82,6 +82,14 @@ namespace ZenEditor.Core.Sync
     public sealed record RegisterAssetPathMsg(ChangeStamp Stamp, AssetId Asset, string AbsolutePath) : SceneSyncMessage(Stamp);
 
     /// <summary>
+    /// 起動構成(Docs/Design/GameFramework.md §3): レベル設定・プロジェクト設定の既定の Experience と、プロジェクトの既定の
+    /// GameRules。全状態の再送(差分ではない)。スナップショットのたびと、どちらかの設定が変わったときに送る。
+    /// ランタイムはエディタの World の起動構成へ書き、Play 開始時に game world へ写す。
+    /// </summary>
+    public sealed record GameSettingsMsg(
+        ChangeStamp Stamp, AssetId LevelExperience, AssetId ProjectExperience, string ProjectDefaultRules) : SceneSyncMessage(Stamp);
+
+    /// <summary>
     /// アセット参照 Guid → ランタイムが読める実ファイル絶対パスの解決(App の IAssetRegistry+IContentMount が実装)。
     /// ランタイムがソースを読めない型(material/texture)は cook 出力のパスを返し(cook-on-resolve)、
     /// cooked が参照する他アセット(material→albedo テクスチャ等)を <paramref name="dependencies"/> で報告する

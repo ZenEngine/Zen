@@ -11,6 +11,9 @@ namespace ZenEditor.Effect.Compile
     {
         /// <summary>false なら解析とコード生成まで(シェーダコンパイラを呼ばない)。</summary>
         public bool CompileShaders { get; init; } = true;
+
+        /// <summary>取り消し(エディタのライブプレビューが古い cook を打ち切る)。コンパイラのプロセスも止める。</summary>
+        public System.Threading.CancellationToken CancellationToken { get; init; }
     }
 
     /// <summary>Part 1 つの結果。</summary>
@@ -26,9 +29,6 @@ namespace ZenEditor.Effect.Compile
     public sealed class EffectCompileResult
     {
         public List<EffectPartCompileResult> Parts { get; } = new();
-
-        /// <summary>全 Effect 共通の固定カーネル(Reset / Spawn / Finalize)。</summary>
-        public Dictionary<string, byte[]> FixedKernels { get; } = new(StringComparer.Ordinal);
 
         public List<EffectDiagnostic> Diagnostics { get; } = new();
 
@@ -73,6 +73,15 @@ namespace ZenEditor.Effect.Compile
                 result.Diagnostics.Add(d.Severity == EffectDiagnosticSeverity.Error ? d with { Severity = EffectDiagnosticSeverity.Warning } : d);
             }
 
+            foreach (EffectInput input in asset.Inputs)
+            {
+                if (EffectTypes.CheckExactInteger(input.Type, input.Default) is { } problem)
+                {
+                    result.Diagnostics.Add(new EffectDiagnostic(EffectDiagnosticSeverity.Error,
+                        $"Input '{input.Name}' の既定値: {problem}", Code: "ZFX0004", Hint: EffectTypes.ExactIntegerHint));
+                }
+            }
+
             var partIds = new HashSet<Guid>();
             foreach (EffectPart part in asset.Parts)
             {
@@ -104,42 +113,49 @@ namespace ZenEditor.Effect.Compile
                 return result;
             }
 
-            // エントリ単位で並列にコンパイルする(プロセス起動が支配的なので効く)。
-            var jobs = new List<(EffectPartCompileResult? Part, string Entry)>();
+            // エントリ単位で並列にコンパイルする(プロセス起動が支配的なので効く)。Part ごとに参照制限の検査用
+            // (取り決めしか見えない翻訳単位。EffectCodeGenerator.GenerateProbe)も同じ並びでコンパイルする。
+            var jobs = new List<(EffectPartCompileResult Part, string Entry, EffectGeneratedSource Source)>();
             foreach (EffectPartCompileResult part in result.Parts)
             {
                 foreach (string entry in EffectCodeGenerator.GeneratedEntries)
                 {
-                    jobs.Add((part, entry));
+                    jobs.Add((part, entry, part.Source));
                 }
-            }
-            foreach (string entry in EffectCodeGenerator.FixedEntries)
-            {
-                jobs.Add((null, entry));
+                jobs.Add((part, EffectCodeGenerator.EntryProbe, EffectCodeGenerator.GenerateProbe(part.Plan, effectName)));
             }
             var outputs = new EffectShaderOutput[jobs.Count];
-            Parallel.For(0, jobs.Count, i =>
+            Parallel.For(0, jobs.Count, new ParallelOptions { CancellationToken = options.CancellationToken }, i =>
             {
-                (EffectPartCompileResult? part, string entry) = jobs[i];
-                outputs[i] = part != null
-                    ? _shaderCompiler.Compile(part.Source.Text, part.Source.VirtualPath, entry)
-                    : _shaderCompiler.Compile(EffectCodeGenerator.FixedKernelSource, "EffectFixedKernels.g.slang", entry);
+                (_, string entry, EffectGeneratedSource source) = jobs[i];
+                outputs[i] = _shaderCompiler.Compile(source.Text, source.VirtualPath, entry, options.CancellationToken);
             });
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < jobs.Count; i++)
             {
-                (EffectPartCompileResult? part, string entry) = jobs[i];
+                (EffectPartCompileResult part, string entry, EffectGeneratedSource source) = jobs[i];
                 EffectShaderOutput output = outputs[i];
-                if (part == null)
+                if (entry == EffectCodeGenerator.EntryProbe)
                 {
-                    if (output.Dxil != null)
+                    // 本番が通って検査用だけが落ちた = モジュールが骨格など取り決めの外の名前を使っている(ZFX0003)。
+                    // 本番も落ちているなら、そちらの診断が本体(検査用の分は重複なので出さない)。
+                    bool realSucceeded = EffectCodeGenerator.GeneratedEntries.All(e => part.Kernels.ContainsKey(e));
+                    if (!output.Succeeded && realSucceeded)
                     {
-                        result.FixedKernels[entry] = output.Dxil;
-                    }
-                    else
-                    {
-                        AddUnique(result.Diagnostics, seen, EffectDiagnostic.Error($"固定カーネル {entry} のコンパイルに失敗しました(骨格の不具合)。\n{output.Log}"));
+                        part.Kernels.Clear(); // 参照制限を満たさないカーネルは cook に載せない
+                        var probe = new EffectPartCompileResult { Plan = part.Plan, Source = source };
+                        foreach (EffectDiagnostic d in ParseLog(output.Log, probe, succeeded: false))
+                        {
+                            AddUnique(result.Diagnostics, seen, d with
+                            {
+                                Severity = EffectDiagnosticSeverity.Error,
+                                Code = "ZFX0003",
+                                Message = $"取り決め(EffectModule.slang)の外の名前を使っています: {d.Message}",
+                                Hint = "モジュールが使えるのは p / ctx / [Param]、EffectModule.slang の公開 API、import した ZnShaders.Core.* だけです"
+                                    + "(骨格 EffectSimulation の関数・粒のバッファ・gEffect は使えない)。",
+                            });
+                        }
                     }
                     continue;
                 }

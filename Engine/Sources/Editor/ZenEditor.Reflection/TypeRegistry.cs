@@ -10,6 +10,8 @@ namespace ZenEditor.Reflection
     public sealed class TypeRegistry
     {
         private readonly Dictionary<TypeId, ZnType> _types;
+        // 旧名 → 正典名(ZnClass.FormerNames)。名前引きの最後に試す。
+        private readonly Dictionary<string, TypeId> _formerNames = new(StringComparer.Ordinal);
 
         public TypeRegistry(string version, IEnumerable<ZnType> types)
         {
@@ -18,6 +20,7 @@ namespace ZenEditor.Reflection
             foreach (ZnType t in types)
             {
                 _types[t.Id] = t;
+                IndexFormerNames(t);
             }
         }
 
@@ -36,6 +39,7 @@ namespace ZenEditor.Reflection
             foreach (ZnType t in types)
             {
                 _types[t.Id] = t;
+                IndexFormerNames(t);
             }
             OverlayApplied?.Invoke();
         }
@@ -47,7 +51,39 @@ namespace ZenEditor.Reflection
         /// </summary>
         public event Action? OverlayApplied;
 
-        public ZnType? Find(TypeId id) => _types.TryGetValue(id, out ZnType? t) ? t : null;
+        /// <summary>Id(型名)で引く。無ければ旧名([FormerName] / ZNCLASS(FormerName))として正典の型を引く。</summary>
+        public ZnType? Find(TypeId id)
+        {
+            if (_types.TryGetValue(id, out ZnType? t))
+            {
+                return t;
+            }
+            return id.Value != null && _formerNames.TryGetValue(id.Value, out TypeId canonical)
+                && _types.TryGetValue(canonical, out ZnType? renamed) ? renamed : null;
+        }
+
+        /// <summary>name が旧名なら true と正典名を返す(正典名そのもの・未知の名前は false)。</summary>
+        public bool TryGetRenamed(string name, out string canonicalName)
+        {
+            if (!_types.ContainsKey(name) && _formerNames.TryGetValue(name, out TypeId canonical))
+            {
+                canonicalName = canonical.Value;
+                return true;
+            }
+            canonicalName = name;
+            return false;
+        }
+
+        private void IndexFormerNames(ZnType type)
+        {
+            if (type is ZnClass cls)
+            {
+                foreach (string former in cls.FormerNames)
+                {
+                    _formerNames[former] = cls.Id;
+                }
+            }
+        }
 
         public ZnEnum? FindEnum(TypeId id) => Find(id) as ZnEnum;
         public ZnStruct? FindStruct(TypeId id) => Find(id) as ZnStruct;

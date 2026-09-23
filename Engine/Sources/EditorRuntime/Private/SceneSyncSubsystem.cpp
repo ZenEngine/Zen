@@ -22,6 +22,7 @@
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnEngine/Gameplay/WorldGameSettings.h> // 起動構成(SceneGameSettingsMsg の書き先)
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 
@@ -416,6 +417,18 @@ namespace zen
 		messages.Register<SceneEndLoadMsg>([this](const SceneEndLoadMsg&, const ProductView<SceneEndLoadMsg>&)
 			{
 				_applier->EndLoad();
+			});
+		messages.Register<SceneGameSettingsMsg>(
+			[this](const SceneGameSettingsMsg& msg, const ProductView<SceneGameSettingsMsg>& view)
+			{
+				// 起動構成はエディタの World に置く(Play 開始時に game world へ写る)。
+				if (WorldGameSettings* const settings{ _world.Subsystems().Get<WorldGameSettings>() })
+				{
+					settings->levelExperience = msg.levelExperience;
+					settings->projectExperience = msg.projectExperience;
+					const std::u8string_view rules{ view.ResolveOr(msg.projectDefaultRules) };
+					settings->projectDefaultRules = String{ StringView{ rules.data(), rules.size() } };
+				}
 			});
 		messages.Register<SceneSpawnMsg>([this](const SceneSpawnMsg& msg, const ProductView<SceneSpawnMsg>& view)
 			{

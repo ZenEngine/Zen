@@ -39,9 +39,51 @@ namespace ZenEditor.Controls.Curves
         OutHandle,
         /// <summary>カーブ線の上(キーではない)。</summary>
         Curve,
+        /// <summary>変形ボックスのつまみ(<see cref="CurveHit.Box"/> がどれか)。</summary>
+        TransformHandle,
     }
 
-    public readonly record struct CurveHit(CurveHitKind Kind, KeyRef Key, int Curve)
+    /// <summary>変形ボックスのつまみ(辺の中点 4 + 角 4)。辺は 1 軸、角は 2 軸を拡縮する。</summary>
+    public enum TransformBoxHandle : byte
+    {
+        None,
+        Left,
+        Right,
+        Top,
+        Bottom,
+        TopLeft,
+        TopRight,
+        BottomLeft,
+        BottomRight,
+    }
+
+    /// <summary>数値 Retime の基点。</summary>
+    public enum RetimePivot : byte
+    {
+        /// <summary>選択の最初のキー。</summary>
+        First,
+        /// <summary>選択の最後のキー。</summary>
+        Last,
+        /// <summary>再生ヘッド(<see cref="CurveEditorState.PlayheadTick"/>。未設定なら最初のキー)。</summary>
+        Playhead,
+    }
+
+    /// <summary>値の整列先。</summary>
+    public enum ValueAlignMode : byte
+    {
+        Min,
+        Max,
+        Average,
+    }
+
+    /// <summary>時刻の整列先。</summary>
+    public enum TimeAlignMode : byte
+    {
+        Earliest,
+        Latest,
+    }
+
+    public readonly record struct CurveHit(CurveHitKind Kind, KeyRef Key, int Curve, TransformBoxHandle Box = TransformBoxHandle.None)
     {
         public static readonly CurveHit None = new(CurveHitKind.None, default, -1);
         public bool IsNone => Kind == CurveHitKind.None;
@@ -63,6 +105,8 @@ namespace ZenEditor.Controls.Curves
         DragKeys,
         DragHandle,
         BoxSelect,
+        /// <summary>変形ボックスのつまみで選択キーを拡縮(時間方向 = Retime)。</summary>
+        ScaleBox,
     }
 
     /// <summary>ドラッグ中の軸ロック(Shift で最初に大きく動いた軸だけに拘束)。</summary>
@@ -120,6 +164,12 @@ namespace ZenEditor.Controls.Curves
         private bool _editOpen;
         private bool _normalized;
         private bool _normRangesDirty = true;
+        private KeyRef? _primary;
+        // 変形ボックスのジェスチャ: 開始時のボックス(tick / 表示値)とつまみ。
+        private TransformBoxHandle _boxHandle;
+        private long _scaleT0, _scaleT1;
+        private double _scaleV0, _scaleV1;
+        private double _lastTimeFactor = 1;
 
         public CurveEditorState(TimeViewport time)
         {
@@ -146,6 +196,30 @@ namespace ZenEditor.Controls.Curves
 
         /// <summary>値のスナップ刻み。null = スナップしない。ドラッグ・キー追加・ナッジで使う(数値入力には掛けない)。</summary>
         public double? ValueSnapStep { get; set; }
+
+        /// <summary>キードラッグの時刻を、他のキー(未選択・表示中のカーブ)と再生ヘッドへ吸着させるか。</summary>
+        public bool SnapToKeys { get; set; }
+
+        /// <summary><see cref="SnapToKeys"/> の吸着距離(px)。</summary>
+        public double KeySnapDistance { get; set; } = 8;
+
+        /// <summary>再生ヘッドの tick(ビューが渡す。吸着と Retime の基点に使う)。null = 無し。</summary>
+        public long? PlayheadTick { get; set; }
+
+        /// <summary>2 キー以上の選択に変形ボックス(拡縮つまみ)を出すか。</summary>
+        public bool ShowTransformBox
+        {
+            get => _showTransformBox;
+            set { if (value != _showTransformBox) { _showTransformBox = value; Invalidated?.Invoke(); } }
+        }
+        private bool _showTransformBox = true;
+
+        /// <summary>変形ボックスのつまみの大きさ(px)と、キーからボックス枠までの余白(px)。</summary>
+        public double TransformHandleSize { get; set; } = 7;
+        public double TransformBoxPadding { get; set; } = 8;
+
+        /// <summary>主キー(最後にクリック/選択したキー)。接線の一致操作の写し元。選択から外れたら null。</summary>
+        public KeyRef? PrimaryKey => _primary is KeyRef p && _selection.Contains(p) ? p : null;
 
         /// <summary>正規化表示(カーブごとに値域を [0,1] へ)。切り替えると値軸は [−0.05, 1.05] に合わせる。</summary>
         public bool IsNormalized
@@ -375,6 +449,7 @@ namespace ZenEditor.Controls.Curves
         {
             if (!additive) { _selection.Clear(); }
             _selection.Add(key);
+            _primary = key;
             SelectionChanged?.Invoke();
             Invalidated?.Invoke();
         }
@@ -389,7 +464,7 @@ namespace ZenEditor.Controls.Curves
 
         public void ToggleSelect(KeyRef key)
         {
-            if (!_selection.Remove(key)) { _selection.Add(key); }
+            if (!_selection.Remove(key)) { _selection.Add(key); _primary = key; }
             SelectionChanged?.Invoke();
             Invalidated?.Invoke();
         }
@@ -474,6 +549,9 @@ namespace ZenEditor.Controls.Curves
                     if (Dist(x, y, kx - dx, ky - dy) <= HandleHitRadius) { return new CurveHit(CurveHitKind.InHandle, r, r.Curve); }
                 }
             }
+            // 変形ボックスのつまみ
+            TransformBoxHandle box = HitTestTransformBox(x, y);
+            if (box != TransformBoxHandle.None) { return new CurveHit(CurveHitKind.TransformHandle, default, -1, box); }
             // キー(後ろのトラックが手前)
             double best = double.MaxValue;
             CurveHit bestHit = CurveHit.None;
@@ -533,7 +611,15 @@ namespace ZenEditor.Controls.Curves
                     _gestureHandle = hit.Kind;
                     SnapshotSelection();
                     return true;
+                case CurveHitKind.TransformHandle:
+                    _gesture = CurveGesture.ScaleBox;
+                    _boxHandle = hit.Box;
+                    _gestureKey = default;
+                    SnapshotSelection();
+                    BeginScaleBox();
+                    return true;
                 case CurveHitKind.Key:
+                    _primary = hit.Key;
                     if (_gestureAdditive)
                     {
                         ToggleSelect(hit.Key);
@@ -584,6 +670,9 @@ namespace ZenEditor.Controls.Curves
                     break;
                 case CurveGesture.DragHandle:
                     ApplyHandleDrag(x, y);
+                    break;
+                case CurveGesture.ScaleBox:
+                    ApplyScaleBoxDrag(x, y, (mods & EditModifiers.Alt) != 0);
                     break;
                 case CurveGesture.BoxSelect:
                     _boxX = x;
@@ -649,8 +738,19 @@ namespace ZenEditor.Controls.Curves
 
         private void ApplyKeyDrag(double x, double y)
         {
-            double dTick = Time.Snap(Time.PixelToTick(x) - Time.PixelToTick(_downX));
-            long dt = (long)Math.Round(dTick);
+            // 時刻のスナップはつまんだキーの絶対 tick で行う(格子から外れたキーも格子へ乗る)。吸着はその後で上書き。
+            double rawDelta = Time.PixelToTick(x) - Time.PixelToTick(_downX);
+            long dt;
+            if (_dragOrigin.TryGetValue(_gestureKey, out CurveKey grabbed))
+            {
+                double target = Time.Snap(grabbed.Tick + rawDelta);
+                if (SnapToKeys && TryFindKeySnapTick(grabbed.Tick + rawDelta, out long snapped)) { target = snapped; }
+                dt = (long)Math.Round(target) - grabbed.Tick;
+            }
+            else
+            {
+                dt = (long)Math.Round(Time.Snap(rawDelta));
+            }
             double dvDisplay = Values.PixelToValue(y) - Values.PixelToValue(_downY);
             if (_axisLock == DragAxisLock.Time) { dvDisplay = 0; }
             if (_axisLock == DragAxisLock.Value) { dt = 0; }
@@ -826,6 +926,53 @@ namespace ZenEditor.Controls.Curves
         }
 
         /// <summary>
+        /// 選択キーの片側の重み(秒)を数値で入れる(1 編集)。その側を重み付きにしてから値を入れる = 数値を打てば効く。
+        /// 値は [0, 隣の区間長] に丸める(評価の頭打ちと同じ範囲。ドラッグと揃える)。重みを持てないトラックのキーと、
+        /// その側に区間が無いキー(先頭の入側・末尾の出側)は触らない。
+        /// </summary>
+        public void SetSelectedWeight(bool inSide, double seconds)
+        {
+            if (_selection.Count == 0 || !double.IsFinite(seconds)) { return; }
+            using (BeginEditScope())
+            {
+                foreach ((KeyRef r, CurveKey k) in SelectedKeys().ToList())
+                {
+                    if (!_tracks[r.Curve].Model.SupportsWeightedTangents) { continue; }
+                    double segment = AdjacentSegmentSeconds(r.Curve, k, inSide);
+                    if (segment <= 0) { continue; }
+                    float w = (float)Math.Clamp(seconds, 0, segment);
+                    CurveKey next = inSide
+                        ? k with { Weights = k.Weights | TangentWeight.In, InWeight = w }
+                        : k with { Weights = k.Weights | TangentWeight.Out, OutWeight = w };
+                    if (next != k) { _tracks[r.Curve].Model.SetKey(next); }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 選択の重みの共通値(数値入力欄の表示用。秒)。その側が重み付きのキーだけを見て、全部同じなら値・違えば/1 つも無ければ null。
+        /// 重みを持てないトラックのキーは数えない。
+        /// </summary>
+        public (double? InWeight, double? OutWeight) SelectedCommonWeights()
+        {
+            double? win = null, wout = null;
+            bool inAny = false, outAny = false, inSame = true, outSame = true;
+            foreach ((KeyRef r, CurveKey k) in SelectedKeys())
+            {
+                if (!_tracks[r.Curve].Model.SupportsWeightedTangents) { continue; }
+                if (k.IsInWeighted)
+                {
+                    if (!inAny) { win = k.InWeight; inAny = true; } else { inSame &= win == k.InWeight; }
+                }
+                if (k.IsOutWeighted)
+                {
+                    if (!outAny) { wout = k.OutWeight; outAny = true; } else { outSame &= wout == k.OutWeight; }
+                }
+            }
+            return (inAny && inSame ? win : null, outAny && outSame ? wout : null);
+        }
+
+        /// <summary>
         /// 選択の共通値(数値入力欄の表示用)。全キーで同じなら値、違えば null。選択が無ければ全部 null。
         /// </summary>
         public (long? Tick, double? Value, double? InSlope, double? OutSlope, TangentMode? Mode) SelectedCommonValues()
@@ -925,31 +1072,383 @@ namespace ZenEditor.Controls.Curves
         }
 
         /// <summary>
-        /// 選択キーを時間/値方向にスケール(ピボット基準)。tick は丸める。
-        /// 縮小で複数キーが同 tick に潰れた場合は後勝ち(置換)。適用順はピボットからの距離順(縮小は近い順、拡大は遠い順)で
-        /// 選択同士の一時衝突を避ける。
+        /// 選択キーを時間/値方向にスケール(ピボット基準・1 編集)。tick は丸める。傾きは 値倍率/時間倍率、重み(秒)は時間倍率を掛ける。
+        /// 縮小で同じカーブのキーが同 tick に潰れる、または未選択キーの tick に重なる場合は**何もしない**(false。キーを消さない)。
         /// </summary>
-        public void ScaleSelected(double timeFactor, double valueFactor, long pivotTick, double pivotValue)
+        public bool ScaleSelected(double timeFactor, double valueFactor, long pivotTick, double pivotValue)
         {
-            if (_selection.Count == 0) { return; }
-            if (!double.IsFinite(timeFactor) || !double.IsFinite(valueFactor) || timeFactor <= 0) { return; }
-            List<(KeyRef Ref, CurveKey Key)> keys = SelectedKeys().ToList();
-            keys.Sort((a, b) =>
-            {
-                long da = Math.Abs(a.Key.Tick - pivotTick), db = Math.Abs(b.Key.Tick - pivotTick);
-                return timeFactor < 1 ? da.CompareTo(db) : db.CompareTo(da);
-            });
+            if (_selection.Count == 0) { return false; }
+            if (!double.IsFinite(timeFactor) || !double.IsFinite(valueFactor) || timeFactor <= 0) { return false; }
+            var origin = SelectedKeys().ToDictionary(p => p.Ref, p => p.Key);
             OpenEdit();
-            foreach ((KeyRef r, CurveKey k) in keys)
-            {
-                long tick = pivotTick + (long)Math.Round((k.Tick - pivotTick) * timeFactor);
-                double value = pivotValue + (k.Value - pivotValue) * valueFactor;
-                CurveKey next = k with { Tick = tick, Value = (float)value, InSlope = (float)(k.InSlope * valueFactor / timeFactor), OutSlope = (float)(k.OutSlope * valueFactor / timeFactor) };
-                if (next != k) { _tracks[r.Curve].Model.SetKey(next); }
-            }
+            bool ok = ApplyScaled(origin, pivotTick, timeFactor, (_, v) => (float)(pivotValue + (v - pivotValue) * valueFactor), valueFactor);
             CloseEdit(false);
             _normRangesDirty = true;
             Invalidated?.Invoke();
+            return ok;
+        }
+
+        /// <summary>選択キーの時間だけを <paramref name="factor"/> 倍にする(Retime・1 編集)。衝突するなら何もしない(false)。</summary>
+        public bool RetimeSelected(double factor, RetimePivot pivot)
+        {
+            if (_selection.Count == 0) { return false; }
+            if (!double.IsFinite(factor) || factor <= 0) { return false; }
+            var origin = SelectedKeys().ToDictionary(p => p.Ref, p => p.Key);
+            long first = origin.Values.Min(k => k.Tick);
+            long last = origin.Values.Max(k => k.Tick);
+            long pivotTick = pivot switch
+            {
+                RetimePivot.Last => last,
+                RetimePivot.Playhead => PlayheadTick ?? first,
+                _ => first,
+            };
+            OpenEdit();
+            bool ok = ApplyScaled(origin, pivotTick, factor, (_, v) => v, 1);
+            CloseEdit(false);
+            Invalidated?.Invoke();
+            return ok;
+        }
+
+        /// <summary>
+        /// 拡縮の中核: <paramref name="origin"/>(開始時のキー)から新しい tick/値を計算して書く。時間は <paramref name="pivotTick"/> 基準で
+        /// <paramref name="timeFactor"/> 倍、値は <paramref name="mapValue"/>(カーブ番号, 元の値)、傾きは valueFactor/timeFactor 倍、
+        /// 重みは timeFactor 倍。結果の tick が同じカーブの他キー(選択同士・未選択)と重なるなら何も書かずに false。
+        /// 適用順はピボットからの遠近で決め、選択同士が途中で重ならないようにする(拡大 = 遠い順、縮小 = 近い順)。
+        /// </summary>
+        private bool ApplyScaled(IReadOnlyDictionary<KeyRef, CurveKey> origin, long pivotTick, double timeFactor, Func<int, float, float> mapValue, double valueFactor)
+        {
+            var targets = new List<(KeyRef Ref, CurveKey Next, long CurTick)>(origin.Count);
+            var taken = new HashSet<(int Curve, long Tick)>();
+            float slopeScale = (float)(valueFactor / timeFactor);
+            foreach ((KeyRef r, CurveKey k) in origin)
+            {
+                long tick = pivotTick + (long)Math.Round((k.Tick - pivotTick) * timeFactor);
+                if (!taken.Add((r.Curve, tick))) { return false; } // 選択同士が潰れる
+                foreach (CurveKey other in _tracks[r.Curve].Model.Keys)
+                {
+                    if (other.Tick == tick && !origin.ContainsKey(new KeyRef(r.Curve, other.Id))) { return false; } // 未選択キーに重なる
+                }
+                CurveKey next = k with
+                {
+                    Tick = tick,
+                    Value = mapValue(r.Curve, k.Value),
+                    InSlope = k.InSlope * slopeScale,
+                    OutSlope = k.OutSlope * slopeScale,
+                    InWeight = (float)(k.InWeight * timeFactor),
+                    OutWeight = (float)(k.OutWeight * timeFactor),
+                };
+                long cur = TryGetKey(r, out CurveKey now) ? now.Tick : k.Tick;
+                targets.Add((r, next, cur));
+            }
+            // 現在位置 → 目標で、ピボットから離れる移動は遠い順、近づく移動は近い順(同じ倍率なら全キーが同じ向き)。
+            targets.Sort((a, b) =>
+            {
+                long da = Math.Abs(a.CurTick - pivotTick), db = Math.Abs(b.CurTick - pivotTick);
+                bool outward = Math.Abs(a.Next.Tick - pivotTick) >= Math.Abs(a.CurTick - pivotTick);
+                return outward ? db.CompareTo(da) : da.CompareTo(db);
+            });
+            foreach ((KeyRef r, CurveKey next, _) in targets)
+            {
+                if (TryGetKey(r, out CurveKey now) && now != next) { _tracks[r.Curve].Model.SetKey(next); }
+            }
+            return true;
+        }
+
+        // ---- 変形ボックス ----
+
+        /// <summary>
+        /// 変形ボックスの矩形(px: x0,y0,x1,y1)。<see cref="ShowTransformBox"/> かつ表示中の選択キーが 2 つ以上のときだけ。
+        /// キーの外接矩形に <see cref="TransformBoxPadding"/> を足した大きさ。
+        /// </summary>
+        public (double X0, double Y0, double X1, double Y1)? TransformBox
+        {
+            get
+            {
+                if (!_showTransformBox || _selection.Count < 2 || _gesture == CurveGesture.BoxSelect) { return null; }
+                double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+                int n = 0;
+                foreach ((KeyRef r, CurveKey k) in SelectedKeys())
+                {
+                    if (!_tracks[r.Curve].IsVisible || !_tracks[r.Curve].IsEditable) { continue; }
+                    (double x, double y) = KeyToPixel(r.Curve, k);
+                    x0 = Math.Min(x0, x); x1 = Math.Max(x1, x);
+                    y0 = Math.Min(y0, y); y1 = Math.Max(y1, y);
+                    n++;
+                }
+                if (n < 2) { return null; }
+                double pad = TransformBoxPadding;
+                return (x0 - pad, y0 - pad, x1 + pad, y1 + pad);
+            }
+        }
+
+        /// <summary>つまみの中心(px)。</summary>
+        public static (double X, double Y) TransformHandlePosition((double X0, double Y0, double X1, double Y1) box, TransformBoxHandle handle)
+        {
+            double cx = (box.X0 + box.X1) * 0.5, cy = (box.Y0 + box.Y1) * 0.5;
+            return handle switch
+            {
+                TransformBoxHandle.Left => (box.X0, cy),
+                TransformBoxHandle.Right => (box.X1, cy),
+                TransformBoxHandle.Top => (cx, box.Y0),
+                TransformBoxHandle.Bottom => (cx, box.Y1),
+                TransformBoxHandle.TopLeft => (box.X0, box.Y0),
+                TransformBoxHandle.TopRight => (box.X1, box.Y0),
+                TransformBoxHandle.BottomLeft => (box.X0, box.Y1),
+                TransformBoxHandle.BottomRight => (box.X1, box.Y1),
+                _ => (cx, cy),
+            };
+        }
+
+        /// <summary>つまみの一覧(ヒットテストは角を先に見る)。</summary>
+        public static readonly TransformBoxHandle[] AllTransformHandles =
+        {
+            TransformBoxHandle.TopLeft, TransformBoxHandle.TopRight, TransformBoxHandle.BottomLeft, TransformBoxHandle.BottomRight,
+            TransformBoxHandle.Left, TransformBoxHandle.Right, TransformBoxHandle.Top, TransformBoxHandle.Bottom,
+        };
+
+        private TransformBoxHandle HitTestTransformBox(double x, double y)
+        {
+            if (TransformBox is not { } box) { return TransformBoxHandle.None; }
+            double r = Math.Max(TransformHandleSize, HandleHitRadius);
+            foreach (TransformBoxHandle h in AllTransformHandles)
+            {
+                (double hx, double hy) = TransformHandlePosition(box, h);
+                if (Math.Abs(x - hx) <= r && Math.Abs(y - hy) <= r) { return h; }
+            }
+            return TransformBoxHandle.None;
+        }
+
+        private void BeginScaleBox()
+        {
+            _scaleT0 = _dragOrigin.Values.Min(k => k.Tick);
+            _scaleT1 = _dragOrigin.Values.Max(k => k.Tick);
+            _scaleV0 = _dragOrigin.Min(p => ToDisplay(p.Key.Curve, p.Value.Value));
+            _scaleV1 = _dragOrigin.Max(p => ToDisplay(p.Key.Curve, p.Value.Value));
+            _lastTimeFactor = 1;
+        }
+
+        private void ApplyScaleBoxDrag(double x, double y, bool fromCenter)
+        {
+            bool left = _boxHandle is TransformBoxHandle.Left or TransformBoxHandle.TopLeft or TransformBoxHandle.BottomLeft;
+            bool right = _boxHandle is TransformBoxHandle.Right or TransformBoxHandle.TopRight or TransformBoxHandle.BottomRight;
+            bool top = _boxHandle is TransformBoxHandle.Top or TransformBoxHandle.TopLeft or TransformBoxHandle.TopRight;
+            bool bottom = _boxHandle is TransformBoxHandle.Bottom or TransformBoxHandle.BottomLeft or TransformBoxHandle.BottomRight;
+
+            // 時間: つまんだ辺を動かし、反対の辺(Alt なら中心)を基点にする。元の幅が 0 なら拡縮しない。
+            double timeFactor = 1;
+            long pivotTick = _scaleT0;
+            if ((left || right) && _scaleT1 > _scaleT0)
+            {
+                double pivot = fromCenter ? (_scaleT0 + _scaleT1) * 0.5 : (left ? _scaleT1 : _scaleT0);
+                double edge = left ? _scaleT0 : _scaleT1;
+                double moved = Time.Snap(edge + Time.PixelToTick(x) - Time.PixelToTick(_downX));
+                timeFactor = Math.Max(1e-3, (moved - pivot) / (edge - pivot));
+                pivotTick = (long)Math.Round(pivot);
+            }
+            // 値(表示空間): 上辺 = 大きい値。反転(負の倍率)も許す。
+            double valueFactor = 1;
+            double pivotDisplay = _scaleV0;
+            if ((top || bottom) && _scaleV1 > _scaleV0)
+            {
+                pivotDisplay = fromCenter ? (_scaleV0 + _scaleV1) * 0.5 : (top ? _scaleV0 : _scaleV1);
+                double edge = top ? _scaleV1 : _scaleV0;
+                double moved = edge + Values.PixelToValue(y) - Values.PixelToValue(_downY);
+                valueFactor = (moved - pivotDisplay) / (edge - pivotDisplay);
+            }
+            float MapValue(int curve, float v) =>
+                (float)SnapValue(FromDisplay(curve, pivotDisplay + (ToDisplay(curve, v) - pivotDisplay) * valueFactor));
+            // 衝突する倍率は採らず、直前に通った時間倍率で値だけ更新する(ドラッグ中にキーを消さない)。
+            if (ApplyScaled(_dragOrigin, pivotTick, timeFactor, MapValue, valueFactor))
+            {
+                _lastTimeFactor = timeFactor;
+            }
+            else
+            {
+                ApplyScaled(_dragOrigin, pivotTick, _lastTimeFactor, MapValue, valueFactor);
+            }
+        }
+
+        // ---- 吸着 ----
+
+        /// <summary>
+        /// <paramref name="tick"/> から <see cref="KeySnapDistance"/> px 以内で最も近い吸着先(未選択・表示中のキーの tick、再生ヘッド)。
+        /// </summary>
+        public bool TryFindKeySnapTick(double tick, out long snapped)
+        {
+            long found = 0;
+            double limit = KeySnapDistance * Time.TicksPerPixel;
+            double best = double.MaxValue;
+            void Consider(long candidate)
+            {
+                double d = Math.Abs(candidate - tick);
+                if (d <= limit && d < best) { best = d; found = candidate; }
+            }
+            if (PlayheadTick is long ph) { Consider(ph); }
+            for (int c = 0; c < _tracks.Count; c++)
+            {
+                if (!_tracks[c].IsVisible) { continue; }
+                foreach (CurveKey k in _tracks[c].Model.Keys)
+                {
+                    var r = new KeyRef(c, k.Id);
+                    if (_dragOrigin.ContainsKey(r) || _selection.Contains(r)) { continue; }
+                    Consider(k.Tick);
+                }
+            }
+            snapped = found;
+            return best < double.MaxValue;
+        }
+
+        // ---- 整列 / 等間隔 ----
+
+        /// <summary>選択キーの値を 最小 / 最大 / 平均 に揃える(1 編集。値はモデル値で比べる)。</summary>
+        public void AlignSelectedValues(ValueAlignMode mode)
+        {
+            List<(KeyRef Ref, CurveKey Key)> keys = SelectedKeys().ToList();
+            if (keys.Count < 2) { return; }
+            float target = mode switch
+            {
+                ValueAlignMode.Min => keys.Min(p => p.Key.Value),
+                ValueAlignMode.Max => keys.Max(p => p.Key.Value),
+                _ => (float)keys.Average(p => p.Key.Value),
+            };
+            OpenEdit();
+            foreach ((KeyRef r, CurveKey k) in keys)
+            {
+                if (k.Value != target) { _tracks[r.Curve].Model.SetKey(k.WithValue(target)); }
+            }
+            CloseEdit(false);
+        }
+
+        /// <summary>
+        /// 選択キーの時刻を 最初 / 最後 に揃える(1 編集)。同じカーブの中では 1 キーしかその tick に置けないので、
+        /// 目標に近いキーから順に置き、行き先が埋まっているキーは動かさない(戻り値 = 動かせなかった数)。
+        /// </summary>
+        public int AlignSelectedTimes(TimeAlignMode mode)
+        {
+            List<(KeyRef Ref, CurveKey Key)> keys = SelectedKeys().ToList();
+            if (keys.Count < 2) { return 0; }
+            long target = mode == TimeAlignMode.Earliest ? keys.Min(p => p.Key.Tick) : keys.Max(p => p.Key.Tick);
+            int skipped = 0;
+            OpenEdit();
+            foreach ((KeyRef r, CurveKey k) in keys.OrderBy(p => Math.Abs(p.Key.Tick - target)))
+            {
+                if (!TryMoveKeyTick(r, target)) { skipped++; }
+            }
+            CloseEdit(false);
+            return skipped;
+        }
+
+        /// <summary>カーブごとに、選択キー(3 つ以上)の時刻を両端を固定して等間隔にする(1 編集。行き先が埋まっているキーは動かさない)。</summary>
+        public void DistributeSelectedTimes()
+        {
+            OpenEdit();
+            foreach (IGrouping<int, (KeyRef Ref, CurveKey Key)> group in SelectedKeys().ToList().GroupBy(p => p.Ref.Curve))
+            {
+                List<(KeyRef Ref, CurveKey Key)> sorted = group.OrderBy(p => p.Key.Tick).ToList();
+                if (sorted.Count < 3) { continue; }
+                long t0 = sorted[0].Key.Tick, t1 = sorted[^1].Key.Tick;
+                var targets = new List<(KeyRef Ref, long From, long To)>();
+                for (int i = 1; i < sorted.Count - 1; i++)
+                {
+                    targets.Add((sorted[i].Ref, sorted[i].Key.Tick, t0 + (long)Math.Round((t1 - t0) * (double)i / (sorted.Count - 1))));
+                }
+                // 右へ動くキーは右側から、左へ動くキーは左側から(選択同士の一時衝突を避ける)。
+                foreach ((KeyRef r, _, long to) in targets.Where(t => t.To > t.From).OrderByDescending(t => t.From))
+                {
+                    TryMoveKeyTick(r, to);
+                }
+                foreach ((KeyRef r, _, long to) in targets.Where(t => t.To < t.From).OrderBy(t => t.From))
+                {
+                    TryMoveKeyTick(r, to);
+                }
+            }
+            CloseEdit(false);
+        }
+
+        /// <summary>カーブごとに、選択キー(3 つ以上)の値を両端を固定して時刻に比例して並べる(1 編集)。</summary>
+        public void DistributeSelectedValues()
+        {
+            OpenEdit();
+            foreach (IGrouping<int, (KeyRef Ref, CurveKey Key)> group in SelectedKeys().ToList().GroupBy(p => p.Ref.Curve))
+            {
+                List<(KeyRef Ref, CurveKey Key)> sorted = group.OrderBy(p => p.Key.Tick).ToList();
+                if (sorted.Count < 3) { continue; }
+                CurveKey a = sorted[0].Key, b = sorted[^1].Key;
+                for (int i = 1; i < sorted.Count - 1; i++)
+                {
+                    CurveKey k = sorted[i].Key;
+                    double u = (double)(k.Tick - a.Tick) / (b.Tick - a.Tick);
+                    float v = (float)(a.Value + (b.Value - a.Value) * u);
+                    if (v != k.Value) { _tracks[sorted[i].Ref.Curve].Model.SetKey(k.WithValue(v)); }
+                }
+            }
+            CloseEdit(false);
+        }
+
+        // 行き先の tick が同じカーブの別キーで埋まっていなければ動かす(キーを消さない)。
+        private bool TryMoveKeyTick(KeyRef r, long tick)
+        {
+            if (!TryGetKey(r, out CurveKey k)) { return false; }
+            if (k.Tick == tick) { return true; }
+            foreach (CurveKey other in _tracks[r.Curve].Model.Keys)
+            {
+                if (other.Tick == tick && other.Id != k.Id) { return false; }
+            }
+            _tracks[r.Curve].Model.SetKey(k.WithTick(tick));
+            return true;
+        }
+
+        // ---- 接線操作 ----
+
+        /// <summary>
+        /// 主キー(<see cref="PrimaryKey"/>)の接線を他の選択キーへ写す(1 編集)。モード・傾き・重み(重みを持てるモデルだけ)を写す。
+        /// 主キーが Auto 系なら傾きは各キーで再計算される。主キーが無い / 他に選択が無ければ何もしない(false)。
+        /// </summary>
+        public bool MatchTangentsToPrimary()
+        {
+            if (PrimaryKey is not KeyRef primary || !TryGetKey(primary, out CurveKey src)) { return false; }
+            List<(KeyRef Ref, CurveKey Key)> others = SelectedKeys().Where(p => p.Ref != primary).ToList();
+            if (others.Count == 0) { return false; }
+            OpenEdit();
+            foreach ((KeyRef r, CurveKey k) in others)
+            {
+                CurveKey next = k with { TangentMode = src.TangentMode, InSlope = src.InSlope, OutSlope = src.OutSlope };
+                if (_tracks[r.Curve].Model.SupportsWeightedTangents)
+                {
+                    next = next with { Weights = src.Weights, InWeight = src.InWeight, OutWeight = src.OutWeight };
+                }
+                if (next != k) { _tracks[r.Curve].Model.SetKey(next); }
+            }
+            CloseEdit(false);
+            return true;
+        }
+
+        /// <summary>入と出が別々(Broken)の選択キーを、両側の平均の傾きで連動(User)にする(1 編集)。</summary>
+        public void UnifyTangentsOfSelected()
+        {
+            OpenEdit();
+            foreach ((KeyRef r, CurveKey k) in SelectedKeys().ToList())
+            {
+                if (k.TangentMode != TangentMode.Broken) { continue; }
+                float avg = (k.InSlope + k.OutSlope) * 0.5f;
+                _tracks[r.Curve].Model.SetKey(k with { TangentMode = TangentMode.User, InSlope = avg, OutSlope = avg });
+            }
+            CloseEdit(false);
+        }
+
+        /// <summary>重み付きの側の重みを、隣の区間長の 1/3(= 重み無しと同じ張り)に戻す(1 編集)。</summary>
+        public void ResetWeightsOfSelected()
+        {
+            OpenEdit();
+            foreach ((KeyRef r, CurveKey k) in SelectedKeys().ToList())
+            {
+                if (!_tracks[r.Curve].Model.SupportsWeightedTangents || k.Weights == TangentWeight.None) { continue; }
+                CurveKey next = k;
+                if (k.IsInWeighted) { next = next with { InWeight = (float)(AdjacentSegmentSeconds(r.Curve, k, isIn: true) / 3) }; }
+                if (k.IsOutWeighted) { next = next with { OutWeight = (float)(AdjacentSegmentSeconds(r.Curve, k, isIn: false) / 3) }; }
+                if (next != k) { _tracks[r.Curve].Model.SetKey(next); }
+            }
+            CloseEdit(false);
         }
 
         /// <summary>カーブ上へキーを追加して選択する(ダブルクリック)。値はその時刻のカーブ値。</summary>

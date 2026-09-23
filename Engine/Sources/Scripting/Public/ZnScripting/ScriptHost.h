@@ -154,12 +154,14 @@ namespace zen
 		* gameWorld の対応エンティティ(remap)へ移送する(managed 保持の blob から再生成)。以後 native api は
 		* gameWorld へ解決し(active world 切替)、editor world は編集状態のまま凍結される。play mode も有効化。
 		* remap は CloneWorld の戻り値(src=editor / dst=game)。
+		* 移送の後に gameWorld を購読する(Entity の破棄・スクリプトのアンカーの追加/削除が managed へ届く)。
+		* gameWorld は ExitPlay(または Shutdown)まで生きていること。
 		*/
 		void EnterPlay(World& gameWorld, Span<const EntityHandleRemap> remap, Span<const ComponentHandleRemap> components = {});
 
 		/**
 		* 二世界 PIE(item 2): 編集モードへ戻る。gameWorld 側のインスタンスを破棄し、editor world の
-		* インスタンスを退避 blob から復元する(active world を editor へ戻す)。EnterPlay と対称・冪等。
+		* インスタンスを退避 blob から復元する(active world を editor へ戻す)。gameWorld の購読も外す。EnterPlay と対称・冪等。
 		*/
 		void ExitPlay();
 

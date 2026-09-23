@@ -3,6 +3,7 @@
 #include "WireframeNode.h"
 #include "GBufferNode.h"
 #include "DecalNode.h"
+#include "EffectNode.h"
 #include "ShadowNode.h"
 #include "CloudShadowNode.h"
 #include "EnvironmentNode.h"
@@ -44,6 +45,7 @@ namespace zen
 		registry.RegisterIfAbsent<WireframeNode>();
 		registry.RegisterIfAbsent<GBufferNode>(kSealed);
 		registry.RegisterIfAbsent<DecalNode>();
+		registry.RegisterIfAbsent<EffectNode>();
 		registry.RegisterIfAbsent<ShadowNode>(kSealed);
 		registry.RegisterIfAbsent<CloudShadowNode>();
 		registry.RegisterIfAbsent<EnvironmentNode>();

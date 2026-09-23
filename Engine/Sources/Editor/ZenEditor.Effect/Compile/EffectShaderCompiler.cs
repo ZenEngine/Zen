@@ -24,8 +24,10 @@ namespace ZenEditor.Effect.Compile
 
     /// <summary>
     /// <c>Zen-ShaderCompiler.exe</c> で生成ソースを DXIL にする(一時ディレクトリに置き、<c>--search-path</c> で
-    /// Engine/Shaders/Private の import を解決する)。同じソース・同じエントリは同一プロセス内でキャッシュする
-    /// (取り決め側の .slang を変えたらキーが変わる)。
+    /// Engine/Shaders/Private の import を解決する)。同じソース・同じエントリは同一プロセス内でキャッシュする。
+    /// キーには検索パス配下の .slang 一式の内容の版(<see cref="EffectSourceStamp"/>)とコンパイラ自身の内容を含める
+    /// (import 先を推移的に辿る代わりの保守的な判定。どれかが変われば作り直す)。
+    /// コンパイラは 120 秒で打ち切る(出力の読み取りと終了待ちを並べて、終了待ち自体に期限と取り消しを掛ける)。
     /// </summary>
     public sealed class EffectShaderCompiler
     {
@@ -47,7 +49,11 @@ namespace ZenEditor.Effect.Compile
         public string? CompilerPath => _compilerPath;
         public string? ShaderSourceDirectory => _shaderSourceDirectory;
 
-        public EffectShaderOutput Compile(string source, string fileName, string entryPoint)
+        /// <summary>コンパイラの制限時間(既定 120 秒)。</summary>
+        public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(120);
+
+        public EffectShaderOutput Compile(string source, string fileName, string entryPoint,
+            System.Threading.CancellationToken cancellationToken = default)
         {
             if (!IsAvailable)
             {
@@ -87,15 +93,29 @@ namespace ZenEditor.Effect.Compile
                 psi.ArgumentList.Add("--profile"); psi.ArgumentList.Add("sm_6_6");
                 psi.ArgumentList.Add("--format"); psi.ArgumentList.Add("dxil");
 
+                cancellationToken.ThrowIfCancellationRequested();
                 using Process process = Process.Start(psi)!;
-                var stderrTask = process.StandardError.ReadToEndAsync();
-                string stdout = process.StandardOutput.ReadToEnd();
-                string stderr = stderrTask.Result;
-                if (!process.WaitForExit(120_000))
+                // 出力は先に非同期で読み始める(パイプが詰まってコンパイラが止まらないように)。終了待ちは期限と取り消し付き。
+                System.Threading.Tasks.Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+                System.Threading.Tasks.Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+                using var timeout = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(Timeout);
+                try
+                {
+                    process.WaitForExitAsync(timeout.Token).GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
                 {
                     try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
-                    return new EffectShaderOutput { Log = "シェーダコンパイラが 120 秒で終わりませんでした。" };
+                    // 止めたプロセスの出力は短く待って回収する(ストリームを開いたままの子が残っても待ち続けない)。
+                    System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, TimeSpan.FromSeconds(5));
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return new EffectShaderOutput { Log = $"シェーダコンパイラが {Timeout.TotalSeconds:0} 秒で終わらなかったので止めました。" };
                 }
+                // 終了後もストリームを掴んだ孫プロセスがいると ReadToEnd が返らないので、ここも期限付き。
+                System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, TimeSpan.FromSeconds(10));
+                string stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
+                string stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
 
                 string log = (stderr + "\n" + stdout).Trim();
                 EffectShaderOutput output = process.ExitCode == 0 && File.Exists(bytecode)
@@ -111,6 +131,10 @@ namespace ZenEditor.Effect.Compile
                     Cache[key] = output;
                 }
                 return output;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -145,16 +169,9 @@ namespace ZenEditor.Effect.Compile
             using var sha = SHA256.Create();
             var sb = new StringBuilder();
             sb.Append(entryPoint).Append('\0').Append(fileName).Append('\0').Append(source).Append('\0');
-            // 取り決め・骨格の .slang が変わったらキャッシュを無効にする。
-            string effects = Path.Combine(_shaderSourceDirectory!, "ZnShaders", "Effects");
-            if (Directory.Exists(effects))
-            {
-                foreach (string f in Directory.EnumerateFiles(effects, "*.slang").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
-                {
-                    sb.Append(f).Append(File.GetLastWriteTimeUtc(f).Ticks).Append('\0');
-                }
-            }
-            sb.Append(File.GetLastWriteTimeUtc(_compilerPath!).Ticks);
+            // import は取り決め・骨格からさらに ZnShaders.Core などへ推移的に広がる → 検索パス配下の .slang 一式の内容を含める。
+            sb.Append(EffectSourceStamp.HashDirectory(_shaderSourceDirectory!)).Append('\0');
+            sb.Append(EffectSourceStamp.HashFile(_compilerPath!));
             return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString())));
         }
 

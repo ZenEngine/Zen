@@ -27,6 +27,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ZenEditor.DetailPanel.IPropertyEditorRegistry _propertyEditors; // 設定画面の DetailPanel にも共有編集子(アセットピッカー)を渡す
         private readonly IClipboardService _clipboard;
         private readonly ZenEditor.Core.ZenProject _project; // About(バージョン情報)に開いているプロジェクトを出す
+        private readonly ZenEditor.Reflection.TypeRegistry? _types; // 設定の型参照(既定の GameRules 等)の候補
 
         public CoreShellContribution(
             ICommandRegistry commands,
@@ -37,9 +38,11 @@ namespace ZenEditor.App.Plugins.Contributions
             IConfigService config,
             IClipboardService clipboard,
             ZenEditor.DetailPanel.IPropertyEditorRegistry propertyEditors,
-            ZenEditor.Core.ZenProject project)
+            ZenEditor.Core.ZenProject project,
+            ZenEditor.Reflection.TypeRegistry? types = null)
         {
             _project = project;
+            _types = types;
             _propertyEditors = propertyEditors;
             _commands = commands;
             _keymap = keymap;
@@ -140,13 +143,16 @@ namespace ZenEditor.App.Plugins.Contributions
                 {
                     // 表示対象は ISettingsUIProvider 実装クラス([SettingsFile] の保存とは独立)。
                     // 全ページを左ナビに並べ、選択したページを PropertyGrid で編集する。
-                    var pages = SettingsCatalog.Discover(typeof(CoreShellContribution).Assembly);
+                    var pages = SettingsCatalog.Discover(
+                        typeof(CoreShellContribution).Assembly,
+                        typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly); // プロジェクト設定(ゲーム)
                     if (pages.Count > 0)
                     {
                         // 再起動は既存コマンド経由(設定の読み直し + 起動引数の組み立ては ViewportContribution 側の単一経路)。
                         SettingsView.Open(pages, _config, _undo, _clipboard, _propertyEditors,
                             () => _commands.TryInvoke("Viewport.Restart", new CommandContext { Source = "settings" }),
-                            () => _commands.TryInvoke("Editor.Restart", new CommandContext { Source = "settings" }));
+                            () => _commands.TryInvoke("Editor.Restart", new CommandContext { Source = "settings" }),
+                            _types);
                     }
                 },
             });

@@ -54,9 +54,15 @@ namespace ZenEditor.Core.Sync
         // エディタの一時非表示(目アイコン)。document に無い(Undo/Dirty 外)状態なので、別途購読して送る。
         private readonly IEntityVisibilityService? _visibility;
 
+        // 起動構成(GameFramework.md §3)の読み口。レベル設定はドキュメント拡張、プロジェクト設定は設定ファイル。
+        // どちらも document の変更コマンドに乗らないので、別途購読して送る(null = 送らない。テスト/ヘッドレス)。
+        private readonly LevelSettingsExtension? _levelSettings;
+        private readonly IGameSettingsSource? _gameSettings;
+
         public SceneSyncService(ISceneSyncBridge bridge, TypeRegistry? schema = null,
             ISyncAssetPathResolver? assetPaths = null, SynchronizationContext? resolveContext = null,
-            IProgressService? progress = null, IEntityVisibilityService? visibility = null)
+            IProgressService? progress = null, IEntityVisibilityService? visibility = null,
+            LevelSettingsExtension? levelSettings = null, IGameSettingsSource? gameSettings = null)
         {
             _bridge = bridge;
             _schema = schema;
@@ -69,6 +75,55 @@ namespace ZenEditor.Core.Sync
             {
                 _visibility.EditorHiddenChanged += OnEditorHiddenChanged;
             }
+            _levelSettings = levelSettings;
+            _gameSettings = gameSettings;
+            if (_levelSettings != null)
+            {
+                _levelSettings.Changed += OnLevelSettingsChanged;
+            }
+            if (_gameSettings != null)
+            {
+                _gameSettings.Changed += OnGameSettingsChanged;
+            }
+        }
+
+        private void OnLevelSettingsChanged(EntityDocument document)
+        {
+            if (ReferenceEquals(document, _document))
+            {
+                SendGameSettings(document);
+            }
+        }
+
+        private void OnGameSettingsChanged()
+        {
+            if (_document is { } document)
+            {
+                SendGameSettings(document);
+            }
+        }
+
+        /// <summary>
+        /// 起動構成を送る(全状態)。参照する Experience のパスも先に届ける(Play 開始時にランタイムが読む。依存の Body Prefab も
+        /// deps-first で一緒に登録される)。どちらの読み口も無ければ送らない。
+        /// </summary>
+        private void SendGameSettings(EntityDocument document)
+        {
+            if (_levelSettings == null && _gameSettings == null)
+            {
+                return;
+            }
+            AssetId level = _levelSettings?.Get(document).DefaultExperience ?? AssetId.Empty;
+            AssetId project = _gameSettings?.ProjectExperience ?? AssetId.Empty;
+            foreach (AssetId experience in new[] { level, project })
+            {
+                if (experience.IsValid)
+                {
+                    SendAssetPathById(experience);
+                }
+            }
+            _bridge.Send(new GameSettingsMsg(
+                NextStamp(ChangeOrigin.Editor), level, project, _gameSettings?.ProjectDefaultRules ?? string.Empty));
         }
 
         /// <summary>目アイコン(一時非表示)の変更 → ランタイムへ現在の 2 ビットを送る(document は触らない)。</summary>
@@ -136,6 +191,7 @@ namespace ZenEditor.Core.Sync
             // オブジェクト参照の 2 パス目: 参照先が参照元より後ろに並んでいると、1 パス目の時点ではランタイムが相手を
             // まだ知らない。全個体を送り終えてから、参照を持つコンポーネントだけ送り直す(Attach は upsert)。
             ResendReferrers(document, targets: null);
+            SendGameSettings(document); // 起動構成(Entity ではないのでスナップショットの末尾で全状態を送る)
             _bridge.Send(new EndLoadLevel(NextStamp(ChangeOrigin.Editor)));
         }
 
@@ -288,19 +344,37 @@ namespace ZenEditor.Core.Sync
             }
             foreach (Property field in _schema.GetAllFields(component.Type))
             {
-                // アセット参照であることは型自身(ZnTypeRef.ResourceTypeId)が知っている。
-                if (field.Type.IsResourceRef)
+                SendAssetPathsIn(field.Type, component.Values.Field(field.Name), depth: 0);
+            }
+        }
+
+        /// <summary>
+        /// 値の中のアセット参照を全部送る。アセット参照であることは型自身(ZnTypeRef.ResourceTypeId)が知っている。
+        /// 参照の配列(per-slot マテリアル等)は要素ごと、struct(埋め込みカーブの資産参照等)はスキーマのフィールドを辿る。
+        /// </summary>
+        private void SendAssetPathsIn(ZnTypeRef type, PropertyValue? value, int depth)
+        {
+            if (value == null || depth > 16)
+            {
+                return;
+            }
+            if (type.IsResourceRef)
+            {
+                SendAssetPath(value);
+            }
+            else if (type is { Kind: TypeKind.Array, Element: { } element } && value is ArrayValue array)
+            {
+                foreach (PropertyValue item in array.Items)
                 {
-                    SendAssetPath(component.Values.Field(field.Name));
+                    SendAssetPathsIn(element, item, depth + 1);
                 }
-                else if (field.Type is { Kind: TypeKind.Array, Element.IsResourceRef: true }
-                    && component.Values.Field(field.Name) is ArrayValue array)
+            }
+            else if (type is { Kind: TypeKind.Struct, StructId: { } structId } && value is StructValue structValue
+                && _schema!.FindStruct(structId) is { } schemaStruct)
+            {
+                foreach (Property field in schemaStruct.Fields)
                 {
-                    // 参照の配列(per-slot マテリアル等)は要素ごとに送る。
-                    foreach (PropertyValue item in array.Items)
-                    {
-                        SendAssetPath(item);
-                    }
+                    SendAssetPathsIn(field.Type, structValue.Field(field.Name), depth + 1);
                 }
             }
         }
@@ -708,6 +782,14 @@ namespace ZenEditor.Core.Sync
             if (_visibility != null)
             {
                 _visibility.EditorHiddenChanged -= OnEditorHiddenChanged;
+            }
+            if (_levelSettings != null)
+            {
+                _levelSettings.Changed -= OnLevelSettingsChanged;
+            }
+            if (_gameSettings != null)
+            {
+                _gameSettings.Changed -= OnGameSettingsChanged;
             }
             if (_document != null)
             {

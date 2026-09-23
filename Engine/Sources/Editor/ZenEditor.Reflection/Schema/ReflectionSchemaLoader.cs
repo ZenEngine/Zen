@@ -88,6 +88,12 @@ namespace ZenEditor.Reflection.Schema
                     inInheritance.Add(t.GetProperty("name").GetString()!);
                     inInheritance.Add(sup.GetString()!);
                 }
+                // super を持たない階層の根(型参照の候補階層)。派生が無くても class として読む。
+                else if (Category(t) == "record" && t.TryGetProperty("isClass", out JsonElement isClass)
+                    && isClass.ValueKind == JsonValueKind.True)
+                {
+                    inInheritance.Add(t.GetProperty("name").GetString()!);
+                }
             }
 
             var types = new List<ZnType>();
@@ -156,7 +162,27 @@ namespace ZenEditor.Reflection.Schema
                 Constructible = !(t.TryGetProperty("constructible", out JsonElement constructible) && constructible.ValueKind == JsonValueKind.False),
                 AddComponentMenu = t.TryGetProperty("addComponentMenu", out JsonElement menu) && menu.GetString() is { Length: > 0 } menuPath ? menuPath : null,
                 InheritedDefaults = BuildFields(t, "inheritedDefaults"),
+                FormerNames = ReadStrings(t, "formerNames"),
+                CreateMenu = t.TryGetProperty("createMenu", out JsonElement createMenu) && createMenu.GetString() is { Length: > 0 } createPath
+                    ? createPath : null,
             };
+        }
+
+        private static IReadOnlyList<string> ReadStrings(JsonElement t, string propertyName)
+        {
+            if (!t.TryGetProperty(propertyName, out JsonElement array) || array.ValueKind != JsonValueKind.Array)
+            {
+                return Array.Empty<string>();
+            }
+            var list = new List<string>();
+            foreach (JsonElement item in array.EnumerateArray())
+            {
+                if (item.GetString() is { Length: > 0 } value)
+                {
+                    list.Add(value);
+                }
+            }
+            return list;
         }
 
         private static ZnStruct BuildStruct(string name, JsonElement t) =>
@@ -308,6 +334,9 @@ namespace ZenEditor.Reflection.Schema
             "EntityRef" => ZnTypeRef.EntityRef,
             "ComponentRef" => ZnTypeRef.ComponentRef(
                 e.TryGetProperty("componentType", out JsonElement ct) ? ct.GetString() : null),
+            // 型参照: 値 = 型の正典名。型制約(この型の派生だけ)は baseType が運ぶ。
+            "TypeRef" => ZnTypeRef.TypeReference(
+                e.TryGetProperty("baseType", out JsonElement bt) ? bt.GetString() ?? string.Empty : string.Empty),
             _ => ZnTypeRef.String,
         };
 

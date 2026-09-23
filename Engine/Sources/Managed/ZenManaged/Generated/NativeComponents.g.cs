@@ -30,6 +30,13 @@ public enum ReflectionProbeShape : byte
     Box = 1,
 }
 
+/// <summary>C++ enum VolumeShapeKind のミラー(値一致)。</summary>
+public enum VolumeShapeKind : byte
+{
+    Sphere = 0,
+    Box = 1,
+}
+
 /// <summary>C++ AnimationComponent のラッパー(Entity.GetComponent&lt;AnimationComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public sealed class AnimationComponent : Component
@@ -83,6 +90,110 @@ public sealed class AnimationComponent : Component
     }
 }
 
+/// <summary>C++ BiomeComponent のラッパー(Entity.GetComponent&lt;BiomeComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class BiomeComponent : Component
+{
+    public static uint TypeId => 3732708766u;
+    public static string TypeName => "BiomeComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public BiomeComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private BiomeComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_biome(fieldId=0x6300DEAE)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ResourceRef Biome
+    {
+        get { Native.GetResourceRef(this, 1661001390u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(this, 1661001390u, in value);
+    }
+
+    /// <summary>_generationRadius(fieldId=0x11E620D6)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float GenerationRadius
+    {
+        get { Native.GetField(this, 300294358u, out float v); return v; }
+        set => Native.SetField(this, 300294358u, in value);
+    }
+
+    /// <summary>_cullDistance(fieldId=0xACD4139D)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CullDistance
+    {
+        get { Native.GetField(this, 2899579805u, out float v); return v; }
+        set => Native.SetField(this, 2899579805u, in value);
+    }
+
+    /// <summary>_fadeWidth(fieldId=0x7F36E794)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FadeWidth
+    {
+        get { Native.GetField(this, 2134304660u, out float v); return v; }
+        set => Native.SetField(this, 2134304660u, in value);
+    }
+
+    /// <summary>_maxInstancesPerLayer(fieldId=0x1F1BA510)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int MaxInstancesPerLayer
+    {
+        get { Native.GetField(this, 521905424u, out int v); return v; }
+        set => Native.SetField(this, 521905424u, in value);
+    }
+
+    /// <summary>_seed(fieldId=0xE95798E7)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int Seed
+    {
+        get { Native.GetField(this, 3914832103u, out int v); return v; }
+        set => Native.SetField(this, 3914832103u, in value);
+    }
+
+    /// <summary>_windStrengthScale(fieldId=0x3E07CDD9)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WindStrengthScale
+    {
+        get { Native.GetField(this, 1040698841u, out float v); return v; }
+        set => Native.SetField(this, 1040698841u, in value);
+    }
+
+    /// <summary>_windSpeedScale(fieldId=0x263F192F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float WindSpeedScale
+    {
+        get { Native.GetField(this, 641669423u, out float v); return v; }
+        set => Native.SetField(this, 641669423u, in value);
+    }
+
+    /// <summary>_impostorDistance(fieldId=0x51891CC8)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float ImpostorDistance
+    {
+        get { Native.GetField(this, 1367940296u, out float v); return v; }
+        set => Native.SetField(this, 1367940296u, in value);
+    }
+
+    /// <summary>_impostorFadeWidth(fieldId=0x264536DB)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float ImpostorFadeWidth
+    {
+        get { Native.GetField(this, 642070235u, out float v); return v; }
+        set => Native.SetField(this, 642070235u, in value);
+    }
+}
+
+/// <summary>C++ BloomEffect のラッパー(Entity.GetComponent&lt;BloomEffect&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class BloomEffect : PostProcessEffectComponent
+{
+    public new static uint TypeId => 1832360709u;
+    public new static string TypeName => "BloomEffect";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public BloomEffect(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(GetComponent<派生>() のラッパーが派生の TypeId で読むため)。
+    private BloomEffect(Entity entity, uint typeId) : base(entity, typeId) { }
+
+    // _params(Struct)は未対応のため非公開(String/配列/未知 struct)。
+}
+
 /// <summary>C++ BoxColliderComponent のラッパー(Entity.GetComponent&lt;BoxColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public sealed class BoxColliderComponent : ColliderComponent
@@ -126,6 +237,13 @@ public sealed class CameraComponent : Component
     {
         get { Native.GetField(this, 15170398u, out float v); return v; }
         set => Native.SetField(this, 15170398u, in value);
+    }
+
+    /// <summary>_postProcessWeight(fieldId=0xD40FDCF1)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float PostProcessWeight
+    {
+        get { Native.GetField(this, 3557809393u, out float v); return v; }
+        set => Native.SetField(this, 3557809393u, in value);
     }
 }
 
@@ -316,6 +434,22 @@ public sealed class DecalComponent : Component
     }
 }
 
+/// <summary>C++ DepthOfFieldEffect のラッパー(Entity.GetComponent&lt;DepthOfFieldEffect&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class DepthOfFieldEffect : PostProcessEffectComponent
+{
+    public new static uint TypeId => 1738423668u;
+    public new static string TypeName => "DepthOfFieldEffect";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public DepthOfFieldEffect(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(GetComponent<派生>() のラッパーが派生の TypeId で読むため)。
+    private DepthOfFieldEffect(Entity entity, uint typeId) : base(entity, typeId) { }
+
+    // _params(Struct)は未対応のため非公開(String/配列/未知 struct)。
+}
+
 /// <summary>C++ DirectionalLightComponent のラッパー(Entity.GetComponent&lt;DirectionalLightComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public sealed class DirectionalLightComponent : LightComponent
@@ -328,6 +462,68 @@ public sealed class DirectionalLightComponent : LightComponent
 
     // 派生 class から実型 TypeId を受け取る(GetComponent<派生>() のラッパーが派生の TypeId で読むため)。
     private DirectionalLightComponent(Entity entity, uint typeId) : base(entity, typeId) { }
+
+    /// <summary>_angularRadiusDegrees(fieldId=0x9C5F0E2B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float AngularRadiusDegrees
+    {
+        get { Native.GetField(this, 2623475243u, out float v); return v; }
+        set => Native.SetField(this, 2623475243u, in value);
+    }
+}
+
+/// <summary>C++ EffectComponent のラッパー(Entity.GetComponent&lt;EffectComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class EffectComponent : Component
+{
+    public static uint TypeId => 4100115155u;
+    public static string TypeName => "EffectComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public EffectComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private EffectComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_effect(fieldId=0x5C03C903)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ResourceRef Effect
+    {
+        get { Native.GetResourceRef(this, 1543751939u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(this, 1543751939u, in value);
+    }
+
+    /// <summary>_seed(fieldId=0xE95798E7)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int Seed
+    {
+        get { Native.GetField(this, 3914832103u, out int v); return v; }
+        set => Native.SetField(this, 3914832103u, in value);
+    }
+
+    /// <summary>_playing(fieldId=0x7386EAC8)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool Playing
+    {
+        get { Native.GetField(this, 1938221768u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1938221768u, in b); }
+    }
+}
+
+/// <summary>C++ ExposureEffect のラッパー(Entity.GetComponent&lt;ExposureEffect&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class ExposureEffect : PostProcessEffectComponent
+{
+    public new static uint TypeId => 3704293393u;
+    public new static string TypeName => "ExposureEffect";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public ExposureEffect(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(GetComponent<派生>() のラッパーが派生の TypeId で読むため)。
+    private ExposureEffect(Entity entity, uint typeId) : base(entity, typeId) { }
+
+    // _params(Struct)は未対応のため非公開(String/配列/未知 struct)。
 }
 
 /// <summary>C++ FogVolumeComponent のラッパー(Entity.GetComponent&lt;FogVolumeComponent&gt;())。C++ の継承をそのまま写す。</summary>
@@ -690,6 +886,22 @@ public class MeshComponent : Component
     // _overrideMaterials(Vector)は未対応のため非公開(String/配列/未知 struct)。
 }
 
+/// <summary>C++ MotionBlurEffect のラッパー(Entity.GetComponent&lt;MotionBlurEffect&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class MotionBlurEffect : PostProcessEffectComponent
+{
+    public new static uint TypeId => 3341800927u;
+    public new static string TypeName => "MotionBlurEffect";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public MotionBlurEffect(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(GetComponent<派生>() のラッパーが派生の TypeId で読むため)。
+    private MotionBlurEffect(Entity entity, uint typeId) : base(entity, typeId) { }
+
+    // _params(Struct)は未対応のため非公開(String/配列/未知 struct)。
+}
+
 /// <summary>C++ OceanComponent のラッパー(Entity.GetComponent&lt;OceanComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public sealed class OceanComponent : Component
@@ -848,6 +1060,132 @@ public sealed class OceanComponent : Component
     }
 }
 
+/// <summary>C++ PlacedInstancesComponent のラッパー(Entity.GetComponent&lt;PlacedInstancesComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class PlacedInstancesComponent : Component
+{
+    public static uint TypeId => 440503727u;
+    public static string TypeName => "PlacedInstancesComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public PlacedInstancesComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private PlacedInstancesComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_placed(fieldId=0x68DC6A2F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ResourceRef Placed
+    {
+        get { Native.GetResourceRef(this, 1759275567u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(this, 1759275567u, in value);
+    }
+
+    /// <summary>_qualityTier(fieldId=0x9F57B51B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int QualityTier
+    {
+        get { Native.GetField(this, 2673325339u, out int v); return v; }
+        set => Native.SetField(this, 2673325339u, in value);
+    }
+
+    /// <summary>_cullDistance(fieldId=0xACD4139D)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CullDistance
+    {
+        get { Native.GetField(this, 2899579805u, out float v); return v; }
+        set => Native.SetField(this, 2899579805u, in value);
+    }
+
+    /// <summary>_fadeWidth(fieldId=0x7F36E794)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FadeWidth
+    {
+        get { Native.GetField(this, 2134304660u, out float v); return v; }
+        set => Native.SetField(this, 2134304660u, in value);
+    }
+
+    /// <summary>_impostorDistance(fieldId=0x51891CC8)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float ImpostorDistance
+    {
+        get { Native.GetField(this, 1367940296u, out float v); return v; }
+        set => Native.SetField(this, 1367940296u, in value);
+    }
+
+    /// <summary>_impostorFadeWidth(fieldId=0x264536DB)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float ImpostorFadeWidth
+    {
+        get { Native.GetField(this, 642070235u, out float v); return v; }
+        set => Native.SetField(this, 642070235u, in value);
+    }
+
+    /// <summary>_collisionEnabled(fieldId=0x37E5CDAB)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool CollisionEnabled
+    {
+        get { Native.GetField(this, 937807275u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 937807275u, in b); }
+    }
+}
+
+/// <summary>C++ PlayerInputComponent のラッパー(Entity.GetComponent&lt;PlayerInputComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class PlayerInputComponent : Component
+{
+    public static uint TypeId => 3032180963u;
+    public static string TypeName => "PlayerInputComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public PlayerInputComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private PlayerInputComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_playerIndex(fieldId=0xDC4DC7DD)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int PlayerIndex
+    {
+        get { Native.GetField(this, 3696084957u, out int v); return v; }
+        set => Native.SetField(this, 3696084957u, in value);
+    }
+
+    // _contexts(Vector)は未対応のため非公開(String/配列/未知 struct)。
+}
+
+/// <summary>C++ PlayerStartComponent のラッパー(Entity.GetComponent&lt;PlayerStartComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class PlayerStartComponent : Component
+{
+    public static uint TypeId => 1690348859u;
+    public static string TypeName => "PlayerStartComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public PlayerStartComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private PlayerStartComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_playerIndex(fieldId=0xDC4DC7DD)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int PlayerIndex
+    {
+        get { Native.GetField(this, 3696084957u, out int v); return v; }
+        set => Native.SetField(this, 3696084957u, in value);
+    }
+
+    /// <summary>_enabled(fieldId=0x4E5F380B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool Enabled
+    {
+        get { Native.GetField(this, 1314863115u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1314863115u, in b); }
+    }
+}
+
 /// <summary>C++ PointLightComponent のラッパー(Entity.GetComponent&lt;PointLightComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public sealed class PointLightComponent : LightComponent
@@ -873,6 +1211,98 @@ public sealed class PointLightComponent : LightComponent
     {
         get { Native.GetField(this, 726357137u, out float v); return v; }
         set => Native.SetField(this, 726357137u, in value);
+    }
+}
+
+/// <summary>C++ PostProcessEffectComponent のラッパー(Entity.GetComponent&lt;PostProcessEffectComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public class PostProcessEffectComponent : Component
+{
+    public static uint TypeId => 1492711160u;
+    public static string TypeName => "PostProcessEffectComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public PostProcessEffectComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private protected PostProcessEffectComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_active(fieldId=0xA6185A28)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool Active
+    {
+        get { Native.GetField(this, 2786613800u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 2786613800u, in b); }
+    }
+}
+
+/// <summary>C++ PostProcessVolume のラッパー(Entity.GetComponent&lt;PostProcessVolume&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class PostProcessVolume : Component
+{
+    public static uint TypeId => 3327248358u;
+    public static string TypeName => "PostProcessVolume";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public PostProcessVolume(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private PostProcessVolume(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_global(fieldId=0x06919319)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool Global
+    {
+        get { Native.GetField(this, 110203673u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 110203673u, in b); }
+    }
+
+    /// <summary>_shape(fieldId=0x6930250B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public VolumeShapeKind Shape
+    {
+        get { Native.GetField(this, 1764762891u, out VolumeShapeKind v); return v; }
+        set => Native.SetField(this, 1764762891u, in value);
+    }
+
+    /// <summary>_radius(fieldId=0x8B9C143C)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Radius
+    {
+        get { Native.GetField(this, 2342261820u, out float v); return v; }
+        set => Native.SetField(this, 2342261820u, in value);
+    }
+
+    /// <summary>_halfExtents(fieldId=0xD93DA330)。不在/型不一致は get=既定値・set=無視。</summary>
+    public System.Numerics.Vector3 HalfExtents
+    {
+        get { Native.GetField(this, 3644695344u, out System.Numerics.Vector3 v); return v; }
+        set => Native.SetField(this, 3644695344u, in value);
+    }
+
+    /// <summary>_blendDistance(fieldId=0xE31D903A)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float BlendDistance
+    {
+        get { Native.GetField(this, 3810365498u, out float v); return v; }
+        set => Native.SetField(this, 3810365498u, in value);
+    }
+
+    /// <summary>_weight(fieldId=0x9EF70656)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Weight
+    {
+        get { Native.GetField(this, 2666989142u, out float v); return v; }
+        set => Native.SetField(this, 2666989142u, in value);
+    }
+
+    /// <summary>_priority(fieldId=0x866C8FB2)。不在/型不一致は get=既定値・set=無視。</summary>
+    public int Priority
+    {
+        get { Native.GetField(this, 2255261618u, out int v); return v; }
+        set => Native.SetField(this, 2255261618u, in value);
     }
 }
 
@@ -1827,21 +2257,32 @@ internal static class NativeComponentBootstrap
     internal static void RegisterAll()
     {
         NativeComponentRegistry.Register(typeof(AnimationComponent), AnimationComponent.TypeId, AnimationComponent.TypeName, static e => new AnimationComponent(e));
+        NativeComponentRegistry.Register(typeof(BiomeComponent), BiomeComponent.TypeId, BiomeComponent.TypeName, static e => new BiomeComponent(e));
+        NativeComponentRegistry.Register(typeof(BloomEffect), BloomEffect.TypeId, BloomEffect.TypeName, static e => new BloomEffect(e));
         NativeComponentRegistry.Register(typeof(BoxColliderComponent), BoxColliderComponent.TypeId, BoxColliderComponent.TypeName, static e => new BoxColliderComponent(e));
         NativeComponentRegistry.Register(typeof(CameraComponent), CameraComponent.TypeId, CameraComponent.TypeName, static e => new CameraComponent(e));
         NativeComponentRegistry.Register(typeof(CapsuleColliderComponent), CapsuleColliderComponent.TypeId, CapsuleColliderComponent.TypeName, static e => new CapsuleColliderComponent(e));
         NativeComponentRegistry.Register(typeof(CharacterControllerComponent), CharacterControllerComponent.TypeId, CharacterControllerComponent.TypeName, static e => new CharacterControllerComponent(e));
         NativeComponentRegistry.Register(typeof(ColliderComponent), ColliderComponent.TypeId, ColliderComponent.TypeName, static e => new ColliderComponent(e));
         NativeComponentRegistry.Register(typeof(DecalComponent), DecalComponent.TypeId, DecalComponent.TypeName, static e => new DecalComponent(e));
+        NativeComponentRegistry.Register(typeof(DepthOfFieldEffect), DepthOfFieldEffect.TypeId, DepthOfFieldEffect.TypeName, static e => new DepthOfFieldEffect(e));
         NativeComponentRegistry.Register(typeof(DirectionalLightComponent), DirectionalLightComponent.TypeId, DirectionalLightComponent.TypeName, static e => new DirectionalLightComponent(e));
+        NativeComponentRegistry.Register(typeof(EffectComponent), EffectComponent.TypeId, EffectComponent.TypeName, static e => new EffectComponent(e));
+        NativeComponentRegistry.Register(typeof(ExposureEffect), ExposureEffect.TypeId, ExposureEffect.TypeName, static e => new ExposureEffect(e));
         NativeComponentRegistry.Register(typeof(FogVolumeComponent), FogVolumeComponent.TypeId, FogVolumeComponent.TypeName, static e => new FogVolumeComponent(e));
         NativeComponentRegistry.Register(typeof(FoliagePaintedComponent), FoliagePaintedComponent.TypeId, FoliagePaintedComponent.TypeName, static e => new FoliagePaintedComponent(e));
         NativeComponentRegistry.Register(typeof(FoliageScatterComponent), FoliageScatterComponent.TypeId, FoliageScatterComponent.TypeName, static e => new FoliageScatterComponent(e));
         NativeComponentRegistry.Register(typeof(LightComponent), LightComponent.TypeId, LightComponent.TypeName, static e => new LightComponent(e));
         NativeComponentRegistry.Register(typeof(MeshColliderComponent), MeshColliderComponent.TypeId, MeshColliderComponent.TypeName, static e => new MeshColliderComponent(e));
         NativeComponentRegistry.Register(typeof(MeshComponent), MeshComponent.TypeId, MeshComponent.TypeName, static e => new MeshComponent(e));
+        NativeComponentRegistry.Register(typeof(MotionBlurEffect), MotionBlurEffect.TypeId, MotionBlurEffect.TypeName, static e => new MotionBlurEffect(e));
         NativeComponentRegistry.Register(typeof(OceanComponent), OceanComponent.TypeId, OceanComponent.TypeName, static e => new OceanComponent(e));
+        NativeComponentRegistry.Register(typeof(PlacedInstancesComponent), PlacedInstancesComponent.TypeId, PlacedInstancesComponent.TypeName, static e => new PlacedInstancesComponent(e));
+        NativeComponentRegistry.Register(typeof(PlayerInputComponent), PlayerInputComponent.TypeId, PlayerInputComponent.TypeName, static e => new PlayerInputComponent(e));
+        NativeComponentRegistry.Register(typeof(PlayerStartComponent), PlayerStartComponent.TypeId, PlayerStartComponent.TypeName, static e => new PlayerStartComponent(e));
         NativeComponentRegistry.Register(typeof(PointLightComponent), PointLightComponent.TypeId, PointLightComponent.TypeName, static e => new PointLightComponent(e));
+        NativeComponentRegistry.Register(typeof(PostProcessEffectComponent), PostProcessEffectComponent.TypeId, PostProcessEffectComponent.TypeName, static e => new PostProcessEffectComponent(e));
+        NativeComponentRegistry.Register(typeof(PostProcessVolume), PostProcessVolume.TypeId, PostProcessVolume.TypeName, static e => new PostProcessVolume(e));
         NativeComponentRegistry.Register(typeof(ReflectionProbeComponent), ReflectionProbeComponent.TypeId, ReflectionProbeComponent.TypeName, static e => new ReflectionProbeComponent(e));
         NativeComponentRegistry.Register(typeof(RigidBodyComponent), RigidBodyComponent.TypeId, RigidBodyComponent.TypeName, static e => new RigidBodyComponent(e));
         NativeComponentRegistry.Register(typeof(SkinnedMeshComponent), SkinnedMeshComponent.TypeId, SkinnedMeshComponent.TypeName, static e => new SkinnedMeshComponent(e));

@@ -108,6 +108,33 @@ namespace ZenEditor.UITests
         }
 
         [AvaloniaFact]
+        public void Toolbar_TogglesSnapAndBox_AndRetimeIsOneUndo()
+        {
+            (CurveAssetEditorViewModel vm, CurveAssetEditorView view, Window window) = Mount(CurveFloatAsset.CreateDefault());
+            var bar = view.FindControl<CurveEditorToolbar>("CurveToolbar")!;
+            CurveEditorState state = vm.Document!.Curves;
+            Assert.True(bar.TransformBoxToggle!.IsChecked);
+
+            bar.ValueSnapToggle!.IsChecked = true;
+            Assert.Equal(CurveEditorToolbar.DefaultValueSnapStep, state.ValueSnapStep);
+            bar.ValueSnapToggle.IsChecked = false;
+            Assert.Null(state.ValueSnapStep);
+            bar.KeySnapToggle!.IsChecked = true;
+            Assert.True(state.SnapToKeys);
+            bar.TransformBoxToggle.IsChecked = false;
+            Assert.False(state.ShowTransformBox);
+
+            state.SelectAll();
+            Assert.True(bar.RetimeButton!.IsEnabled);
+            bar.RetimeFactorBox!.Value = 2;
+            Assert.True(bar.ApplyRetime());
+            Assert.Equal(new long[] { 0, 2000 }, vm.Document.Channels[0].Keys.Select(k => k.Tick));
+            vm.UndoEditCommand.Execute(null);
+            Assert.Equal(new long[] { 0, 1000 }, vm.Document.Channels[0].Keys.Select(k => k.Tick));
+            window.UpdateLayout(); // 変形ボックスの描画経路を通す
+        }
+
+        [AvaloniaFact]
         public void VisibilityToggle_HidesTrack_WithoutUndo()
         {
             (CurveAssetEditorViewModel vm, _, _) = Mount(CurveVectorAsset.CreateDefault());

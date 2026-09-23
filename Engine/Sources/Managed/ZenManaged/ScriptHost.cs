@@ -29,7 +29,7 @@ public static class ScriptHost
     private sealed class ScriptRecord
     {
         public required ulong EntityHandle { get; init; }
-        public required string TypeName { get; init; }
+        public required string TypeName { get; set; } // 正典名(旧名で来たものは型の解決時に置き換える)
         /// <summary>
         /// この個体のアンカー(native の ScriptComponent)の serial。**個体はこれで識別する**(型名ではない)=
         /// 同じ Entity に同じスクリプト型が複数付いていても別の記録。0 = アンカーを持たない経路(sink の直接呼び出し)。
@@ -118,6 +118,12 @@ public static class ScriptHost
     /// <summary>指定世代の play セッションが今も実行中か(ComponentLifetime.IsActive の裏)。</summary>
     internal static bool IsPlaySessionActive(int session) => _playing && session == _playSession;
 
+    /// <summary>play 中か(GameSession.Current の裏)。</summary>
+    internal static bool IsPlaying => _playing;
+
+    /// <summary>現在の play セッション世代(GameSession の番号)。</summary>
+    internal static int CurrentPlaySession => _playSession;
+
     // per-script の Tracy/PIX ゾーンを張るか(C++ 側のコンパイル時定数。Boot で 1 回取得)。
     // false のとき境界呼び出し自体を省く=プロファイラ無効ビルドのコストゼロ。
     private static bool _profileZones;
@@ -185,6 +191,7 @@ public static class ScriptHost
             {
                 _builtinTypes[descriptor.TypeName] = descriptor;
             }
+            ScriptTypes.RegisterBuiltin(Generated.ComponentRegistration.CreateTypeEntries()); // 型参照(SubclassOf)の解決表
             Native.LogInfo($"ZenManaged boot ({Environment.Version}, 組み込みスクリプト型 {_builtinTypes.Count} 件)");
             return 1;
         }
@@ -215,6 +222,9 @@ public static class ScriptHost
                 _fixedAccumulator = 0.0f; // edit 中は固定ステップを溜めない(play 開始時のバーストを防ぐ)
                 return;
             }
+
+            // 操作中 Body の消失検出(破棄の同期点の後・継続再開の前=同じフレームの WaitUntil が結果を見る)。
+            GameSession.Pump();
 
             // ZnTask の継続再開(NextFrame/Delay/WaitUntil)。契約=「次フレーム Update 先頭・
             // スクリプトディスパッチ前・play 中のみ」。
@@ -362,6 +372,12 @@ public static class ScriptHost
             if (play)
             {
                 _playSession++; // 新しい play セッション(前セッションの ComponentLifetime は失効)
+                GameSession.OnPlayStarted(_playSession); // OnEnable/OnSimulate より前(スクリプトが Current を引ける)
+                ScriptDataLoader.Clear(); // 編集中に値が変わった ScriptData を前の Play のインスタンスで返さない
+            }
+            else
+            {
+                GameSession.OnPlayStopping(); // 以後の Possess/参加を拒否(OnDisable・finally から触られても増えない)
             }
             // 遷移通知: play 開始=OnEnable+OnSimulate 起動、停止=OnDisable(インスタンスは生きたまま
             // =Inspector は動き続ける)。
@@ -378,7 +394,7 @@ public static class ScriptHost
                     if (play)
                     {
                         record.Instance.OnEnable();
-                        StartSimulate(record, record.Instance);
+                        StartOrDeferSimulate(record, record.Instance); // GameSession の準備完了までは保留
                     }
                     else
                     {
@@ -400,6 +416,9 @@ public static class ScriptHost
                 // 停止中に継続が走らない契約: play→edit で全 ZnTask をキャンセル(finally は走る)。
                 // 巻き戻しの思想(真実はエディタ/blob)とも一貫=停止で走行状態は残さない。
                 ZnTaskScheduler.CancelAll();
+                _pendingSimulate.Clear();
+                // 最後にセッションの取り消しスコープを逆順に解放(入力の結線を降ろす。active world はまだ game)。
+                GameSession.OnPlayStopped();
             }
             Native.LogInfo(play ? "スクリプト実行を開始しました(play)" : "スクリプト実行を停止しました(edit)");
         }
@@ -591,8 +610,7 @@ public static class ScriptHost
     {
         try
         {
-            string name = Native.FromUtf8(typeName);
-            return _builtinTypes.ContainsKey(name) || _gameTypes.ContainsKey(name) ? 1 : 0;
+            return ResolveDescriptor(Native.FromUtf8(typeName)) != null ? 1 : 0; // 旧名([FormerName])も含む
         }
         catch { return 0; }
     }
@@ -668,7 +686,7 @@ public static class ScriptHost
     {
         try
         {
-            SchemaWriter.Write(Native.FromUtf8(path), CollectEditorVisibleDescriptors());
+            SchemaWriter.Write(Native.FromUtf8(path), CollectEditorVisibleDescriptors(), CollectEditorVisibleTypeEntries());
             return 1;
         }
         catch (Exception e)
@@ -678,19 +696,32 @@ public static class ScriptHost
         }
     }
 
-    /// <summary>schema へ出す型(SelfTest=ScriptingTests 用の組み込みは除外。attach 自体は可能なまま)。</summary>
+    /// <summary>
+    /// schema へ出す型(SelfTest=ScriptingTests 用の組み込みは除外。attach 自体は可能なまま)。
+    /// 環境変数 ZEN_SCRIPT_SCHEMA_SELFTEST=1 のときだけ SelfTest も出す(schema の形を検証するテスト用)。
+    /// </summary>
     private static List<ComponentDescriptor> CollectEditorVisibleDescriptors()
     {
+        bool includeSelfTest = Environment.GetEnvironmentVariable("ZEN_SCRIPT_SCHEMA_SELFTEST") == "1";
         var descriptors = new List<ComponentDescriptor>();
         foreach (ComponentDescriptor descriptor in _builtinTypes.Values)
         {
-            if (!descriptor.TypeName.StartsWith("ZenManaged.SelfTest", StringComparison.Ordinal))
+            if (includeSelfTest || !descriptor.TypeName.StartsWith("ZenManaged.SelfTest", StringComparison.Ordinal))
             {
                 descriptors.Add(descriptor);
             }
         }
         descriptors.AddRange(_gameTypes.Values);
         return descriptors;
+    }
+
+    /// <summary>schema へ出す型参照の候補階層(SelfTest の扱いは <see cref="CollectEditorVisibleDescriptors"/> と同じ)。</summary>
+    private static List<ScriptTypeEntry> CollectEditorVisibleTypeEntries()
+    {
+        bool includeSelfTest = Environment.GetEnvironmentVariable("ZEN_SCRIPT_SCHEMA_SELFTEST") == "1";
+        return ScriptTypes.All()
+            .Where(t => includeSelfTest || !t.TypeName.StartsWith("ZenManaged.SelfTest", StringComparison.Ordinal))
+            .ToList();
     }
 
     [UnmanagedCallersOnly]
@@ -751,6 +782,7 @@ public static class ScriptHost
         {
             _watcher?.Dispose();
             _watcher = null;
+            GameSession.OnPlayStopping();
             foreach (List<ScriptRecord> records in _instances.Values)
             {
                 foreach (ScriptRecord record in records)
@@ -766,6 +798,8 @@ public static class ScriptHost
             _gameTypes.Clear();
             _gameAssemblyPath = null;
             ZnTaskScheduler.CancelAll(); // owner なしの継続も含めて畳む(再初期化に持ち越さない)
+            GameSession.OnPlayStopped();
+            ScriptDataLoader.Clear();
             UnloadGameContext(synchronous: true); // 同一プロセスでの再初期化(テスト等)に旧アセンブリ/static 状態を持ち越さない
         }
         catch (Exception e)
@@ -809,9 +843,116 @@ public static class ScriptHost
         return types;
     }
 
+    /// <summary>
+    /// ゲームアセンブリの型参照の解決表(生成コードの CreateTypeEntries。無ければ reflection で同じ形に包む:
+    /// コンポーネント = 名前 → 型、[SubclassRoot] の階層 = 生成と schema 付き)。
+    /// </summary>
+    private static List<ScriptTypeEntry> CollectGameTypeEntries(Assembly assembly)
+    {
+        if (assembly.GetType("ZenManaged.Generated.ComponentRegistration") is { } registration
+            && registration.GetMethod("CreateTypeEntries", BindingFlags.Public | BindingFlags.Static) is { } factory
+            && factory.Invoke(null, null) is ScriptTypeEntry[] generated)
+        {
+            return generated.ToList();
+        }
+        var entries = new List<ScriptTypeEntry>();
+        foreach (Type type in assembly.GetTypes())
+        {
+            if (!type.IsClass || !type.IsPublic || type.FullName == null)
+            {
+                continue;
+            }
+            if (typeof(Component).IsAssignableFrom(type))
+            {
+                if (!type.IsAbstract && type.GetCustomAttribute<ComponentAttribute>() != null)
+                {
+                    entries.Add(new ScriptTypeEntry { TypeName = type.FullName, Type = type });
+                }
+            }
+            else if (ReflectionScriptSupport.FindSubclassRoot(type) is { } root)
+            {
+                entries.Add(ReflectionScriptSupport.CreateHierarchyEntry(type, root));
+            }
+        }
+        return entries;
+    }
+
     private static ComponentDescriptor? ResolveDescriptor(string typeName)
-        => _gameTypes.TryGetValue(typeName, out ComponentDescriptor? game) ? game
-            : _builtinTypes.TryGetValue(typeName, out ComponentDescriptor? builtin) ? builtin : null;
+    {
+        if (_gameTypes.TryGetValue(typeName, out ComponentDescriptor? game))
+        {
+            return game;
+        }
+        if (_builtinTypes.TryGetValue(typeName, out ComponentDescriptor? builtin))
+        {
+            return builtin;
+        }
+        // 旧名([FormerName])。保存データは再保存で新名に置き換わる。
+        foreach (ComponentDescriptor descriptor in _gameTypes.Values.Concat(_builtinTypes.Values))
+        {
+            if (descriptor.FormerNames.Contains(typeName, StringComparer.Ordinal))
+            {
+                if (_reportedFormerNames.Add(typeName))
+                {
+                    Native.LogWarning($"スクリプト型 {typeName} は {descriptor.TypeName} に改名されています(旧名で読み替えました。保存し直すと新名になります)");
+                }
+                return descriptor;
+            }
+        }
+        return null;
+    }
+
+    private static readonly HashSet<string> _reportedFormerNames = new(StringComparer.Ordinal);
+
+    // GameSession の準備完了まで開始を保留している OnSimulate(Docs/Design/GameFramework.md §4)。
+    private static readonly List<ScriptRecord> _pendingSimulate = new();
+
+    /// <summary>OnSimulate を始める。GameSession がまだ準備中なら、準備完了まで保留する。</summary>
+    private static void StartOrDeferSimulate(ScriptRecord record, Component instance)
+    {
+        if (GameSession.IsGameplayOpen())
+        {
+            StartSimulate(record, instance);
+        }
+        else if (!_pendingSimulate.Contains(record))
+        {
+            _pendingSimulate.Add(record);
+        }
+    }
+
+    /// <summary>GameSession が準備完了になった: 保留していた OnSimulate を始める(GameSession が呼ぶ)。</summary>
+    internal static void OnGameplayReady()
+    {
+        if (_pendingSimulate.Count == 0)
+        {
+            return;
+        }
+        ScriptRecord[] pending = _pendingSimulate.ToArray();
+        _pendingSimulate.Clear();
+        foreach (ScriptRecord record in pending)
+        {
+            if (record.Instance is not { Detached: false } instance)
+            {
+                continue;
+            }
+            object? previousOwner = ZnTaskScheduler.CurrentOwner;
+            string previousOwnerName = ZnTaskScheduler.CurrentOwnerName;
+            try
+            {
+                ZnTaskScheduler.CurrentOwner = record;
+                ZnTaskScheduler.CurrentOwnerName = record.TypeName;
+                StartSimulate(record, instance);
+            }
+            finally
+            {
+                ZnTaskScheduler.CurrentOwner = previousOwner;
+                ZnTaskScheduler.CurrentOwnerName = previousOwnerName;
+            }
+        }
+    }
+
+    /// <summary>入口で型名を正典名へそろえる(旧名で来たら新名。未知の名前はそのまま=後で型が来たら解決する)。</summary>
+    private static string CanonicalTypeName(string typeName) => ResolveDescriptor(typeName)?.TypeName ?? typeName;
 
     /// <summary>記録の特定: アンカーがあればその個体、無ければその型の最初の 1 個(アンカーを持たない呼び出し側の互換)。</summary>
     private static ScriptRecord? FindRecord(List<ScriptRecord> records, string typeName, ulong anchorSerial)
@@ -828,6 +969,7 @@ public static class ScriptHost
 
     private static void Attach(ulong entityId, string typeName, byte[] fields, ulong anchorSerial = 0)
     {
+        typeName = CanonicalTypeName(typeName);
         if (!_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
         {
             records = [];
@@ -842,6 +984,7 @@ public static class ScriptHost
             if (existing.Instance != null && ResolveDescriptor(typeName) is { } descriptor)
             {
                 ApplyBlob(descriptor, existing.Instance, fields);
+                PinHardRefs(descriptor, existing.Instance, existing);
             }
             return;
         }
@@ -858,6 +1001,7 @@ public static class ScriptHost
         {
             return;
         }
+        record.TypeName = descriptor.TypeName; // 旧名のまま記録されていたら正典名へ(GetScript<T> は正典名で引く)
         Component instance;
         try
         {
@@ -865,6 +1009,7 @@ public static class ScriptHost
             instance.Entity = new Entity(record.EntityHandle);
             instance.Serial = record.AnchorSerial;
             ApplyBlob(descriptor, instance, record.Fields);
+            PinHardRefs(descriptor, instance, record);
         }
         catch (Exception e)
         {
@@ -911,7 +1056,7 @@ public static class ScriptHost
             RebindReferrers(record.EntityHandle);
             if (_playing)
             {
-                StartSimulate(record, instance); // play 中の後付け attach は即シミュレーション開始
+                StartOrDeferSimulate(record, instance); // play 中の後付け attach は即シミュレーション開始(準備中なら保留)
             }
         }
         catch (Exception e)
@@ -991,6 +1136,7 @@ public static class ScriptHost
 
     private static void Detach(ulong entityId, string typeName, ulong anchorSerial = 0)
     {
+        typeName = CanonicalTypeName(typeName);
         if (!_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
         {
             return;
@@ -1032,6 +1178,7 @@ public static class ScriptHost
 
     private static void SafeDetach(ScriptRecord record)
     {
+        _pendingSimulate.Remove(record);
         try
         {
             if (record.Instance != null && !record.PendingStart)
@@ -1090,6 +1237,10 @@ public static class ScriptHost
     // dispatch は入れ子にならない(Update/Fixed/PreRender は逐次・スクリプトから DispatchPhase は届かない)。
     private static void DispatchPhase(UpdatePhase phase, in TickContext context, string phaseName)
     {
+        if (!GameSession.IsGameplayOpen())
+        {
+            return; // GameSession の準備完了(構成の読み込み・GameRules・初回スポーン)まで通常のスクリプトは動かさない
+        }
         List<TickEntry> list = _tickLists[(int)phase];
         if (list.Count == 0)
         {
@@ -1232,6 +1383,7 @@ public static class ScriptHost
     {
         public required AssemblyLoadContext Context;
         public required Dictionary<string, ComponentDescriptor> Types;
+        public required List<ScriptTypeEntry> TypeEntries; // 型参照(SubclassOf)の解決表
     }
 
     /// <summary>
@@ -1250,7 +1402,12 @@ public static class ScriptHost
             }
             // 型登録(生成コードの CreateDescriptors 実行 or reflection 走査)は、壊れた DLL /
             // 依存欠落が最も現れる場所。ここを Commit の前に通すのが検証の要。
-            return new PreparedAssembly { Context = candidate, Types = CollectGameDescriptors(assembly) };
+            return new PreparedAssembly
+            {
+                Context = candidate,
+                Types = CollectGameDescriptors(assembly),
+                TypeEntries = CollectGameTypeEntries(assembly),
+            };
         }
         catch (Exception e)
         {
@@ -1346,6 +1503,8 @@ public static class ScriptHost
         {
             _gameTypes[entry.Key] = entry.Value;
         }
+        ScriptTypes.SetGame(prepared.TypeEntries);
+        GameSession.OnGameAssemblyLoaded(); // ゲームの型だった GameRules を新しい型で作り直す
         _assemblyGeneration++;
 
         // 4) 未解決の記録(アセンブリ後着/リロード)を解決する。
@@ -1395,7 +1554,7 @@ public static class ScriptHost
         {
             string projectDir = Path.GetFullPath(Path.Combine(managedDir, "..", ".."));
             string schemaPath = Path.Combine(projectDir, "Intermediate", "Reflection", "scripts.schema.json");
-            SchemaWriter.Write(schemaPath, CollectEditorVisibleDescriptors());
+            SchemaWriter.Write(schemaPath, CollectEditorVisibleDescriptors(), CollectEditorVisibleTypeEntries());
         }
         catch (Exception e)
         {
@@ -1501,6 +1660,9 @@ public static class ScriptHost
         // Type をキーに持つキャッシュは旧アセンブリの型を根で掴む=collectible ALC の回収を阻む。
         // unload 前に必ず空にする(組み込み型ぶんは次の参照で安価に再判定される)。
         _hasSimulateCache.Clear();
+        ScriptTypes.ClearGame(); // 旧アセンブリの型を掴まない
+        ScriptDataLoader.DropCollectible(); // ゲーム側の型の ScriptData インスタンス(次の Load で作り直す)
+        GameSession.OnGameAssemblyUnloading(); // 参加者の状態・購読がゲーム型を掴んでいれば捨てる
         // 直前の確認がまだ終わっていないなら、ここで決着を付けてから引き継ぐ。黙って捨てると
         // 「短い間隔で 2 回リロード」「リロード直後に shutdown」でリークを取りこぼす。
         if (_pendingUnloadCheck != null)
@@ -1678,6 +1840,30 @@ public static class ScriptHost
                     Native.LogError($"Script reference rebind failed ({referrer.TypeName}): {e}");
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// hard 参照(無印のアセット型のフィールド)を集めて native のアンカーへ渡す = 自動ロード + ピン(C++ の TResourcePtr
+    /// フィールドと同じ意味論)。値を適用するたびに差し替える(外れた参照のピンは解放される)。アンカーを持たない経路は対象外。
+    /// </summary>
+    private static unsafe void PinHardRefs(ComponentDescriptor descriptor, Component instance, ScriptRecord record)
+    {
+        if (descriptor.CollectHardRefs == null || record.AnchorSerial == 0 || Native.Api.SetScriptHardRefs == null)
+        {
+            return;
+        }
+        var refs = new List<ResourceRef>();
+        descriptor.CollectHardRefs(instance, refs);
+        ulong[] pairs = new ulong[refs.Count * 2];
+        for (int i = 0; i < refs.Count; i++)
+        {
+            pairs[i * 2] = refs[i].Low;
+            pairs[i * 2 + 1] = refs[i].High;
+        }
+        fixed (ulong* p = pairs)
+        {
+            Native.Api.SetScriptHardRefs(record.EntityHandle, record.AnchorSerial, p, refs.Count);
         }
     }
 

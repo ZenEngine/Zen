@@ -33,6 +33,7 @@
     <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
     <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
     <ProjectReference Include="..\ZenEditor.Curve\ZenEditor.Curve.csproj" />
+    <ProjectReference Include="..\ZenEditor.ScriptData\ZenEditor.ScriptData.csproj" />
     <ProjectReference Include="..\ZenEditor.Effect\ZenEditor.Effect.csproj" />
     <ProjectReference Include="..\ZenEditor.Input\ZenEditor.Input.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />

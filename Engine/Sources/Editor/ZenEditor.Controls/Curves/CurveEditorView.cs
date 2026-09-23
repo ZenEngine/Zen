@@ -95,6 +95,7 @@ namespace ZenEditor.Controls.Curves
                 AxisBrushProperty, LabelBrushProperty, KeyBrushProperty, SelectedKeyBrushProperty, HandleBrushProperty, SelectionBoxBrushProperty,
                 PlayheadBrushProperty, CurvePaletteProperty, FontSizeProperty, FontFamilyProperty);
             StateProperty.Changed.AddClassHandler<CurveEditorView>((v, e) => v.OnStateChanged(e));
+            PlayheadProperty.Changed.AddClassHandler<CurveEditorView>((v, _) => { if (v.State != null) { v.State.PlayheadTick = v.Playhead; } });
             FocusableProperty.OverrideDefaultValue<CurveEditorView>(true);
         }
 
@@ -133,6 +134,7 @@ namespace ZenEditor.Controls.Curves
             if (_subscribed != null)
             {
                 _subscribed.Invalidated += OnStateInvalidated;
+                _subscribed.PlayheadTick = Playhead;
                 PushSize(Bounds.Size);
             }
         }
@@ -180,6 +182,7 @@ namespace ZenEditor.Controls.Curves
             DrawGrid(context, s, b);
             DrawCurves(context, s, b);
             DrawKeysAndHandles(context, s);
+            DrawTransformBox(context, s);
             DrawSelectionBox(context, s);
             DrawHoverLabel(context, s, b);
             DrawPlayhead(context, s, b);
@@ -374,6 +377,26 @@ namespace ZenEditor.Controls.Curves
             if (bg != null) { context.FillRectangle(bg, box); }
             if (GridBrush != null) { context.DrawRectangle(new Pen(GridBrush, 1), box); }
             context.DrawText(ft, new Point(px, py));
+        }
+
+        // 変形ボックス: 選択の外接矩形(破線)+ 辺と角のつまみ(四角)。
+        private void DrawTransformBox(DrawingContext context, CurveEditorState s)
+        {
+            if (s.TransformBox is not { } box) { return; }
+            IBrush? brush = HandleBrush ?? SelectedKeyBrush;
+            if (brush == null) { return; }
+            var pen = new Pen(brush, 1, new DashStyle(new double[] { 3, 3 }, 0));
+            context.DrawRectangle(pen, new Rect(box.X0, box.Y0, Math.Max(0, box.X1 - box.X0), Math.Max(0, box.Y1 - box.Y0)));
+            double h = s.TransformHandleSize * 0.5;
+            IBrush fill = Background ?? Brushes.Transparent;
+            var solid = new Pen(brush, 1);
+            foreach (TransformBoxHandle handle in CurveEditorState.AllTransformHandles)
+            {
+                (double hx, double hy) = CurveEditorState.TransformHandlePosition(box, handle);
+                var r = new Rect(hx - h, hy - h, h * 2, h * 2);
+                context.FillRectangle(fill, r);
+                context.DrawRectangle(solid, r);
+            }
         }
 
         private void DrawSelectionBox(DrawingContext context, CurveEditorState s)
@@ -653,7 +676,36 @@ namespace ZenEditor.Controls.Curves
                     TangentMode v = m;
                     tangent.Items.Add(new MenuItem { Header = label, Command = new Cmd(() => s.SetTangentModeOfSelected(v)) });
                 }
+                tangent.Items.Add(new Separator());
+                tangent.Items.Add(new MenuItem { Header = "Match to Primary Key", Command = new Cmd(() => s.MatchTangentsToPrimary()), IsEnabled = s.PrimaryKey != null && n > 1 });
+                tangent.Items.Add(new MenuItem { Header = "Unify Broken Tangents", Command = new Cmd(() => s.UnifyTangentsOfSelected()) });
+                if (s.CanWeightSelected)
+                {
+                    tangent.Items.Add(new MenuItem { Header = "Reset Weights", Command = new Cmd(() => s.ResetWeightsOfSelected()) });
+                }
                 items.Add(tangent);
+                if (n > 1)
+                {
+                    var align = new MenuItem { Header = "Align" };
+                    align.Items.Add(new MenuItem { Header = "Values to Min", Command = new Cmd(() => s.AlignSelectedValues(ValueAlignMode.Min)) });
+                    align.Items.Add(new MenuItem { Header = "Values to Max", Command = new Cmd(() => s.AlignSelectedValues(ValueAlignMode.Max)) });
+                    align.Items.Add(new MenuItem { Header = "Values to Average", Command = new Cmd(() => s.AlignSelectedValues(ValueAlignMode.Average)) });
+                    align.Items.Add(new Separator());
+                    align.Items.Add(new MenuItem { Header = "Times to Earliest", Command = new Cmd(() => s.AlignSelectedTimes(TimeAlignMode.Earliest)) });
+                    align.Items.Add(new MenuItem { Header = "Times to Latest", Command = new Cmd(() => s.AlignSelectedTimes(TimeAlignMode.Latest)) });
+                    items.Add(align);
+                    var distribute = new MenuItem { Header = "Distribute" };
+                    distribute.Items.Add(new MenuItem { Header = "Times Evenly", Command = new Cmd(() => s.DistributeSelectedTimes()) });
+                    distribute.Items.Add(new MenuItem { Header = "Values Along Time", Command = new Cmd(() => s.DistributeSelectedValues()) });
+                    items.Add(distribute);
+                    var retime = new MenuItem { Header = "Retime" };
+                    foreach ((double factor, string label) in new[] { (2.0, "×2 (slower)"), (0.5, "×0.5 (faster)") })
+                    {
+                        double f = factor;
+                        retime.Items.Add(new MenuItem { Header = label, Command = new Cmd(() => s.RetimeSelected(f, RetimePivot.First)) });
+                    }
+                    items.Add(retime);
+                }
                 if (s.CanWeightSelected)
                 {
                     bool weighted = s.SelectedWeightedState == true;

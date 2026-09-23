@@ -137,9 +137,13 @@ namespace ZenEditor.App.ViewModels
             _restartEditor();
         }
 
+        /// <param name="typeReferences">
+        /// 型参照の設定(<c>[TypeReference]</c>。例: 既定の GameRules)の候補を引く型の索引(スクリプトのスキーマを含むもの)。
+        /// 設定クラスの索引はその設定の型しか持たないので、ページの索引へ重ねて渡す。null = 重ねない(候補は出ない)。
+        /// </param>
         public SettingsWindowViewModel(IReadOnlyList<Type> pageTypes, IConfigService config,
             IUndoRedo? undo, IClipboardService? clipboard, IPropertyEditorRegistry editors,
-            Action? restartRuntime = null, Action? restartEditor = null)
+            Action? restartRuntime = null, Action? restartEditor = null, TypeRegistry? typeReferences = null)
         {
             _restartRuntime = restartRuntime;
             _restartEditor = restartEditor;
@@ -153,7 +157,7 @@ namespace ZenEditor.App.ViewModels
                 // VM は session 固有の registry と隔離した選択を持つ別インスタンス(共有 singleton ではない)。
                 // 共有の編集子レジストリ(アセットピッカー等)を必ず渡す。省略すると DetailPanelViewModel が
                 // 空のレジストリを黙って使い、型付き参照等が素の編集子へ落ちる(設定画面だけ見た目が違う事故)。
-                var vm = new DetailPanelViewModel(undo, session.Schema.Registry, new SelectionService(), clipboard,
+                var vm = new DetailPanelViewModel(undo, RegistryFor(session.Schema, typeReferences), new SelectionService(), clipboard,
                     editors: editors);
                 vm.SetObject(session.Schema.Root, session.Target);
 
@@ -189,6 +193,18 @@ namespace ZenEditor.App.ViewModels
         }
 
         /// <summary>変更されたプロパティが <c>[RequiresRestart]</c> 付きなら、必要な再起動範囲を記録する。</summary>
+        // 型参照のプロパティを持つページだけ、型の索引を重ねる(設定の型が同じ id なら設定側を優先)。
+        private static TypeRegistry RegistryFor(ConfigSchema schema, TypeRegistry? typeReferences)
+        {
+            if (typeReferences == null || !System.Linq.Enumerable.Any(schema.Root.Fields, static f => f.Type.IsTypeReference))
+            {
+                return schema.Registry;
+            }
+            var merged = new List<ZnType>(typeReferences.Types.Values);
+            merged.AddRange(schema.Registry.Types.Values);
+            return new TypeRegistry(schema.Registry.Version, merged);
+        }
+
         private void NoteRestartScope(ZnClass root, string? propertyName)
         {
             if (string.IsNullOrEmpty(propertyName))

@@ -7,11 +7,15 @@
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResPlacedInstances.h>
 #include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResProjectSettings.h>
+#include <ZnEngine/Assets/ResScriptData.h>
+#include <ZnEngine/Assets/ResSequence.h>
 #include <ZnEngine/Assets/ResLevel.h>
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResTerrain.h>
+#include <ZnEngine/Assets/ResEffect.h>
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnEngine/Assets/ResUiLayout.h>
@@ -37,5 +41,9 @@ namespace zen
 		resources.RegisterResourceType<ResCurveFloat>();
 		resources.RegisterResourceType<ResCurveVector>();
 		resources.RegisterResourceType<ResCurveLinearColor>();
+		resources.RegisterResourceType<ResSequence>();
+		resources.RegisterResourceType<ResEffect>();
+		resources.RegisterResourceType<ResScriptData>();
+		resources.RegisterResourceType<ResProjectSettings>();
 	}
 }

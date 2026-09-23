@@ -16,13 +16,13 @@ namespace ZenEditor.Tests
         [Fact]
         public void ResourceRefField_MapsToStringWithResourceTypeId()
         {
-            // SchemaDumpCommandlet が出す形。_mesh は StaticMesh(0x4853544D=1213420621)への参照。
+            // SchemaDumpCommandlet が出す形。_mesh は StaticMesh(FNV-1a 32("Zen.StaticMesh") = 0xC338E823 = 3275286563)への参照。
             const string json = """
             { "schemaVersion":1, "types":[
               { "name":"SceneComponent", "id":3, "category":"record", "fields":[] },
               { "name":"MeshComponent", "id":2, "category":"record", "super":"SceneComponent", "fields":[] },
               { "name":"StaticMeshComponent", "id":1, "category":"record", "super":"MeshComponent",
-                "fields":[ { "name":"_mesh", "kind":"ResourceRef", "resourceTypeId":1213420621 } ] }
+                "fields":[ { "name":"_mesh", "kind":"ResourceRef", "resourceTypeId":3275286563 } ] }
             ] }
             """;
 
@@ -33,20 +33,20 @@ namespace ZenEditor.Tests
             // 値は Guid 文字列(String)、型制約は型自身(ResourceTypeId)が運ぶ。
             Assert.Equal(TypeKind.String, mesh.Type.Kind);
             Assert.True(mesh.Type.IsResourceRef);
-            Assert.Equal(new AssetTypeId(1213420621), mesh.Type.ResourceTypeId);
+            Assert.Equal(new AssetTypeId(3275286563u), mesh.Type.ResourceTypeId);
         }
 
         [Fact]
         public void ArrayOfResourceRef_CarriesResourceTypeIdOnElement()
         {
             // MeshComponent._overrideMaterials(TArray<TResourcePtr<ResMaterial>>)の SchemaDump 出力形。
-            // 'MATL' = 0x4D41544C = 1296127052。
+            // FNV-1a 32("Zen.Material") = 0x1435A64D = 339060301。
             const string json = """
             { "schemaVersion":1, "types":[
               { "name":"EntityComponent", "id":2, "category":"record", "fields":[] },
               { "name":"MeshComponent", "id":1, "category":"record", "super":"EntityComponent", "fields":[
                 { "name":"_overrideMaterials", "kind":"Vector",
-                  "element": { "kind":"ResourceRef", "resourceTypeId":1296127052 } } ] }
+                  "element": { "kind":"ResourceRef", "resourceTypeId":339060301 } } ] }
             ] }
             """;
 
@@ -58,7 +58,7 @@ namespace ZenEditor.Tests
             Assert.NotNull(overrides.Type.Element);
             Assert.Equal(TypeKind.String, overrides.Type.Element!.Kind);
             Assert.True(overrides.Type.Element!.IsResourceRef);
-            Assert.Equal(new AssetTypeId(1296127052u), overrides.Type.Element!.ResourceTypeId);
+            Assert.Equal(new AssetTypeId(339060301u), overrides.Type.Element!.ResourceTypeId);
         }
     }
 }

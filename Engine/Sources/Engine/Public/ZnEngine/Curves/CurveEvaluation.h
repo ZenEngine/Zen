@@ -101,8 +101,8 @@ namespace zen::curves
 		double segmentSeconds, double u) noexcept
 	{
 		const double T{ segmentSeconds };
-		const double a{ !(outHandleSeconds >= 0.0) ? T / 3 : std::min(outHandleSeconds, T) };
-		const double b{ !(inHandleSeconds >= 0.0) ? T / 3 : std::min(inHandleSeconds, T) };
+		const double a{ !(outHandleSeconds >= 0.0) ? T / 3 : (std::min)(outHandleSeconds, T) };
+		const double b{ !(inHandleSeconds >= 0.0) ? T / 3 : (std::min)(inHandleSeconds, T) };
 		const double x{ u * T };
 
 		// X(s) = c3 s^3 + c2 s^2 + c1 s(P0.x = 0, P3.x = T)
@@ -273,6 +273,10 @@ namespace zen::curves
 		const TKey& k0{ keys[static_cast<size_t>(i)] };
 		const TKey& k1{ keys[static_cast<size_t>(i) + 1] };
 		const double segTicks{ static_cast<double>(k1.tick - k0.tick) };
+		if (!(segTicks > 0.0))
+		{
+			return k0.value + offset; // 並びが壊れたキー列(検証を通らない埋め込みカーブ)でもゼロ除算・NaN にしない
+		}
 		const double u{ (t - static_cast<double>(k0.tick)) / segTicks };
 		if constexpr (WeightedKey<TKey>)
 		{

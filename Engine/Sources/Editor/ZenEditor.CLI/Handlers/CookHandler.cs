@@ -18,6 +18,8 @@ namespace ZenEditor.CLI.Handlers
     /// <item><c>--closure</c>: 産物ヘッダの Hard import を辿り、cooked を読む型(RuntimeUsesCookedOutput)を推移的に焼く。
     /// 産物がソースより新しければスキップ(簡易鮮度。厳密なマニフェスト照合はエディタ側の cook-on-resolve)</item>
     /// </list>
+    /// <c>--runtime</c> ではプロジェクト設定(ゲーム。<c>Config/Game.toml</c>)も毎回焼く(固定 id。スタンドアロン起動が読む。
+    /// 参照する既定の Experience は閉包の起点に入る。Docs/Design/GameFramework.md §3)。
     /// </summary>
     internal sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types, IAssetRegistry registry)
         : IOperationHandler<CookRequest, CookResponse>
@@ -49,6 +51,12 @@ namespace ZenEditor.CLI.Handlers
                 throw new OperationException("Cook failed: " + string.Join("; ", cook.Errors));
             }
 
+            var closureRoots = new List<string> { outFile };
+            if (request.Runtime)
+            {
+                closureRoots.Add(CookProjectSettings(outDir, context));
+            }
+
             int closureCooked = 0;
             int closureSkipped = 0;
             if (request.Closure)
@@ -57,11 +65,23 @@ namespace ZenEditor.CLI.Handlers
                 {
                     context.Info("--closure without --runtime: closure outputs go to the runtime layout regardless.");
                 }
-                CookClosure(outFile, context, ref closureCooked, ref closureSkipped);
+                CookClosure(closureRoots, context, ref closureCooked, ref closureSkipped);
             }
 
             long size = File.Exists(outFile) ? new FileInfo(outFile).Length : 0;
             return Task.FromResult(new CookResponse(virtualPath, outFile, size, closureCooked, closureSkipped));
+        }
+
+        /// <summary>プロジェクト設定(ゲーム)を読み、cooked ディレクトリへ固定 id で書く。戻り値 = 書いたファイル。</summary>
+        private static string CookProjectSettings(string cookedDirectory, OperationContext context)
+        {
+            // 読むのはプロジェクト単位の層だけ(User 層は PerProject の設定に関与しない。ConfigService の規約)。
+            var config = new ZenEditor.Settings.ConfigService(
+                Path.Combine(EditorPaths.SavedDir, "UserEditor.toml"), projectConfigDir: EditorPaths.ConfigDir);
+            ZenEditor.ScriptData.GameProjectSettings settings = config.Load<ZenEditor.ScriptData.GameProjectSettings>();
+            string path = ZenEditor.ScriptData.Cook.ProjectSettingsCook.Write(settings, cookedDirectory);
+            context.Info($"project settings: experience={settings.DefaultExperience.Value} rules='{settings.DefaultGameRules}' -> {path}");
+            return path;
         }
 
         private static string RuntimeCookedDirectory()
@@ -139,11 +159,11 @@ namespace ZenEditor.CLI.Handlers
         /// cooker はスレッドセーフ契約(in-proc は呼び出しごとの状態のみ・native は再入可能・外部ツールは別プロセス)。
         /// 同じアセットが複数の親から参照される場合は visited で 1 回に畳むので、同じ出力へ同時に書くことはない。
         /// </summary>
-        private void CookClosure(string rootOutput, OperationContext context, ref int cooked, ref int skipped)
+        private void CookClosure(IEnumerable<string> rootOutputs, OperationContext context, ref int cooked, ref int skipped)
         {
             string outDir = RuntimeCookedDirectory();
             var visited = new HashSet<AssetId>();
-            var wave = new List<string> { rootOutput };
+            var wave = new List<string>(rootOutputs);
             var infoLock = new object();
             void Info(string message) { lock (infoLock) { context.Info(message); } }
 

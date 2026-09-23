@@ -28,6 +28,8 @@ namespace Zen
             conf.AddPrivateDependency<MeshCookProject>(target);
             // ScriptCharacterPhysicsTest が WorldPhysicsAttachment(CharacterVirtual)を駆動する。
             conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
+            // ScriptSchemaHierarchyTest がスクリプト型 schema(JSON)を読む。
+            conf.AddPrivateDependency<JsonProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);

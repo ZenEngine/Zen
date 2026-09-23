@@ -86,6 +86,16 @@ namespace ZenEditor.Reflection
         /// <summary>オブジェクト参照か(値は <see cref="SceneObjectRef"/> の文字列)。</summary>
         public bool IsObjectRef => ObjectRef != ObjectRefKind.None;
 
+        /// <summary>
+        /// 型参照(C# <c>SubclassOf&lt;T&gt;</c> / C++ <c>TSubclassOf&lt;T&gt;</c>。schema の kind "TypeRef")のとき、T の型名
+        /// (候補 = この型の派生で作れるもの)。値は型の正典名の文字列(<see cref="Kind"/>=String)。
+        /// <c>Docs/Design/ScriptData.md</c> §2。
+        /// </summary>
+        public string? SubclassBaseName { get; init; }
+
+        /// <summary>型参照か(値は型名の文字列、<see cref="SubclassBaseName"/> が型制約)。</summary>
+        public bool IsTypeReference => SubclassBaseName != null;
+
         public bool IsContainer => Kind is TypeKind.Array or TypeKind.Set or TypeKind.Map;
 
         // ---- 生成ヘルパ(MockSchema やテストで読みやすく組むため) ----
@@ -107,6 +117,9 @@ namespace ZenEditor.Reflection
         /// <summary>コンポーネントへの参照。componentTypeName = 型制約(null = 型を問わない)。</summary>
         public static ZnTypeRef ComponentRef(string? componentTypeName) =>
             new() { Kind = TypeKind.String, ObjectRef = ObjectRefKind.Component, ComponentTypeName = componentTypeName };
+        /// <summary>型参照(値 = 型の正典名の文字列)。baseName = 型制約(この型の派生だけを選べる)。</summary>
+        public static ZnTypeRef TypeReference(string baseName) =>
+            new() { Kind = TypeKind.String, SubclassBaseName = baseName };
         public static ZnTypeRef Object(string classId) => new() { Kind = TypeKind.Object, ClassId = classId };
         public static ZnTypeRef Array(ZnTypeRef element) => new() { Kind = TypeKind.Array, Element = element };
         public static ZnTypeRef Set(ZnTypeRef element) => new() { Kind = TypeKind.Set, Element = element };

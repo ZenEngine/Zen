@@ -2,6 +2,7 @@
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 
 namespace zen
@@ -24,7 +25,7 @@ namespace zen
 	class TranslucentPass final
 	{
 	public:
-		TranslucentPass() = default;
+		explicit TranslucentPass(rhi::Device& device) : _device{ device } {}
 
 		TranslucentPass(const TranslucentPass&) = delete;
 		TranslucentPass& operator=(const TranslucentPass&) = delete;
@@ -38,5 +39,8 @@ namespace zen
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
 			RGTextureHandle sceneDepth, RenderView& view, Span<const DrawPacket> packets,
 			RGTextureHandle oceanCopyColor = {}, RGTextureHandle oceanCopyDepth = {});
+
+	private:
+		rhi::Device& _device; // パス定数(b2)の upload
 	};
 }

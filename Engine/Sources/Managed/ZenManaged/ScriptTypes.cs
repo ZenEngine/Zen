@@ -3,17 +3,24 @@ using System.Collections.Generic;
 namespace ZenManaged;
 
 /// <summary>
-/// アセット種別(wire 型 ID)。**C++ の Res*::kTypeId のミラー**(ResTexture/ResStaticMesh/ResMaterial)。
-/// C++ 側で kTypeId を追加/変更したらここも合わせること(エディタのアセットピッカーの型制約に使われる)。
+/// アセット種別(wire 型 ID)。**C++ の Res*::kTypeId のミラー** = 正典型名の FNV-1a 32
+/// (C++ <c>HashAssetTypeName</c> / C# <c>[AssetType]</c> と同じ値。旧 4CC 表は廃止済み)。
+/// スクリプトのスキーマに resourceTypeId として出力され、エディタのアセットピッカーが型レジストリの wire 型 ID で解決する
+/// = ずれるとピッカーの型制約が効かない。C++ 側で型を追加/改名したらここも合わせること(ZenEditor.Tests の ScriptResourceKindTests が C++ の ZN_ASSET_TYPE と突き合わせる)。
 /// </summary>
 public enum ResourceKind : uint
 {
-    ResTexture = 0x32584554u,
-    ResStaticMesh = 0x4853544Du,
-    ResMaterial = 0x4D41544Cu,
-    ResPrefab = 0x50524642u,   // 'PRFB'。World.SpawnPrefab に渡す
-    ResAnimClip = 0x4D494E41u, // 'ANIM'。Animation.Play に渡す
-    ResInputMappingContext = 0x434D4E49u, // 'INMC'。Input.SetContextActive に渡す
+    ResTexture = 0x56842269u,             // "Zen.Texture2D"
+    ResStaticMesh = 0xC338E823u,          // "Zen.StaticMesh"
+    ResMaterial = 0x1435A64Du,            // "Zen.Material"
+    ResPrefab = 0x211FBB06u,              // "Zen.Prefab"。World.SpawnPrefab に渡す
+    ResAnimClip = 0x35475427u,            // "Zen.AnimClip"。Animation.Play に渡す
+    ResInputMappingContext = 0x3C0622A1u, // "Zen.InputMappingContext"。Input.SetContextActive に渡す
+    ResEffect = 0xEE949D8Du,              // "Zen.Effect"。Effect.Spawn に渡す
+    ResCurveFloat = 0x81F267DBu,          // "Zen.CurveFloat"。Evaluate(秒) → float
+    ResCurveVector = 0xF1B499CCu,         // "Zen.CurveVector"。Evaluate(秒) → Vector3
+    ResCurveLinearColor = 0x37743675u,    // "Zen.CurveLinearColor"。Evaluate(秒) → Color(線形 RGBA)
+    ResScriptData = 0x38D92787u,          // "Zen.ScriptData"。ScriptDataRef<T>.Load() → C# のインスタンス
 }
 
 /// <summary>
@@ -92,22 +99,110 @@ public readonly struct ResourceRef : IEquatable<ResourceRef>
 }
 
 /// <summary>
-/// アセット種別マーカー(型パラメータ専用)。<see cref="ResourceId{T}"/> の T に使い、エディタのピッカー
-/// 型制約(<see cref="ResourceKind"/>)を型レベルで運ぶ。<c>static abstract</c> は <c>INativeComponent&lt;T&gt;</c>
-/// と同じ手法。実装マーカーの名前は <see cref="ResourceKind"/> のメンバと一致させること(生成器がその名前で
-/// ResourceKind を引く。reflection 版は <see cref="Kind"/> を直接読む)。
+/// アセット種別(型)。二つの役割を持つ:
+/// <list type="bullet">
+///   <item><b>型パラメータ</b>: <see cref="ResourceId{T}"/>(soft 参照)の T。エディタのピッカー型制約(<see cref="ResourceKind"/>)を
+///   型レベルで運ぶ。</item>
+///   <item><b>hard 参照の値</b>: 無印のまま <c>[ZnProperty]</c> フィールドの型にする(<c>public ResCurveFloat Curve;</c>)。
+///   C++ の <c>TResourcePtr&lt;T&gt;</c> と同じく、スクリプト個体が付いた時点でエンジンが自動ロードしてピンする
+///   (ピンを持つのはフィールドのスロット = native のアンカー。値のコピーは何もピンしない)。
+///   型固有の操作(<see cref="ResCurveFloat.Evaluate"/> 等)はこの値のメンバとして持つ。</item>
+/// </list>
+/// 実装の名前は <see cref="ResourceKind"/> のメンバと一致させること(生成器がその名前で ResourceKind を引く)。
 /// </summary>
 public interface IResourceType
 {
     static abstract ResourceKind Kind { get; }
 }
 
-public readonly struct ResPrefab : IResourceType { public static ResourceKind Kind => ResourceKind.ResPrefab; }
-public readonly struct ResTexture : IResourceType { public static ResourceKind Kind => ResourceKind.ResTexture; }
-public readonly struct ResStaticMesh : IResourceType { public static ResourceKind Kind => ResourceKind.ResStaticMesh; }
-public readonly struct ResInputMappingContext : IResourceType { public static ResourceKind Kind => ResourceKind.ResInputMappingContext; }
-public readonly struct ResMaterial : IResourceType { public static ResourceKind Kind => ResourceKind.ResMaterial; }
-public readonly struct ResAnimClip : IResourceType { public static ResourceKind Kind => ResourceKind.ResAnimClip; }
+/// <summary>hard 参照の値として使えるアセット型(guid を持つ)。生成器 / reflection 版が wire の {low,high} から組み立てる。</summary>
+public interface IResourceRef<TSelf> : IResourceType where TSelf : struct, IResourceRef<TSelf>
+{
+    static abstract TSelf FromIds(ulong low, ulong high);
+    ulong Low { get; }
+    ulong High { get; }
+}
+
+public readonly struct ResPrefab(ulong low, ulong high) : IResourceRef<ResPrefab>
+{
+    public static ResourceKind Kind => ResourceKind.ResPrefab;
+    public static ResPrefab FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResPrefab> Id => new(Low, High);
+}
+
+public readonly struct ResTexture(ulong low, ulong high) : IResourceRef<ResTexture>
+{
+    public static ResourceKind Kind => ResourceKind.ResTexture;
+    public static ResTexture FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResTexture> Id => new(Low, High);
+}
+
+public readonly struct ResStaticMesh(ulong low, ulong high) : IResourceRef<ResStaticMesh>
+{
+    public static ResourceKind Kind => ResourceKind.ResStaticMesh;
+    public static ResStaticMesh FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResStaticMesh> Id => new(Low, High);
+}
+
+/// <summary>ScriptData 資産のマーカー(型を問わない参照。クラスで絞るなら <see cref="ScriptDataRef{T}"/>)。</summary>
+public readonly struct ResScriptData(ulong low, ulong high) : IResourceRef<ResScriptData>
+{
+    public static ResourceKind Kind => ResourceKind.ResScriptData;
+    public static ResScriptData FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResScriptData> Id => new(Low, High);
+}
+
+public readonly struct ResInputMappingContext(ulong low, ulong high) : IResourceRef<ResInputMappingContext>
+{
+    public static ResourceKind Kind => ResourceKind.ResInputMappingContext;
+    public static ResInputMappingContext FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResInputMappingContext> Id => new(Low, High);
+}
+
+public readonly struct ResMaterial(ulong low, ulong high) : IResourceRef<ResMaterial>
+{
+    public static ResourceKind Kind => ResourceKind.ResMaterial;
+    public static ResMaterial FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResMaterial> Id => new(Low, High);
+}
+
+public readonly struct ResAnimClip(ulong low, ulong high) : IResourceRef<ResAnimClip>
+{
+    public static ResourceKind Kind => ResourceKind.ResAnimClip;
+    public static ResAnimClip FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResAnimClip> Id => new(Low, High);
+}
+
+public readonly struct ResEffect(ulong low, ulong high) : IResourceRef<ResEffect>
+{
+    public static ResourceKind Kind => ResourceKind.ResEffect;
+    public static ResEffect FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResEffect> Id => new(Low, High);
+}
 
 /// <summary>
 /// 型付き **soft** アセット参照。owner の依存閉包に**入らず**、<see cref="LoadAsync"/> で明示ロードする

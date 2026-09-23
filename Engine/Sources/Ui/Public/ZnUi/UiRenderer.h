@@ -138,7 +138,8 @@ namespace zen
 		* 出力先: ProjectSavedDirectory()/ScreenShots/。fileName 空ならタイムスタンプ名。
 		* GPU 完了待ちのため実際の書き込みは数フレーム後(完了は stdout ログ)。
 		*/
-		void RequestScreenshot(StringView fileName);
+		/** 次のフレームでスクリーンショットを PNG 保存する。window 省略 = メイン(オーバーレイ)窓。 */
+		void RequestScreenshot(StringView fileName, const UiWindow* window = nullptr);
 
 		/**
 		* 前回の呼び出し以降に描画スレッドが**待ちで潰した時間**(秒。frame latency ゲート+Present の合計・全窓)を
@@ -234,6 +235,7 @@ namespace zen
 		// スクリーンショット(TakeScreenShot): 次フレームの Present 直前に同期コピー→PNG 書き出し。
 		String _screenshotRequestName{};
 		bool _screenshotRequested{ false };
+		const UiWindow* _screenshotWindow{ nullptr }; // null = オーバーレイ窓(メイン)
 
 		double _blockedSeconds{ 0.0 }; // ConsumeBlockedSeconds 用の蓄積(frame latency 待ち+Present)
 

@@ -17,6 +17,8 @@ namespace zen
 	{
 		EntityHandle entity{};
 		WorldTransform transform{};
+		/** 地点が受け入れるプレイヤー番号(<see cref="kAnyPlayerStartIndex"/> = 誰でも可)。 */
+		int32_t playerIndex{ kAnyPlayerStartIndex };
 	};
 
 	/**

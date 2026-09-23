@@ -34,8 +34,9 @@ namespace ZenEditor.Effect.Compile
             }
 
             List<EffectInputPlan> inputs = LayoutInputs(asset, diagnostics);
+            List<string> channels = LayoutChannels(asset, diagnostics);
             var blob = new BlobWriter();
-            WriteSpawnerTable(part, blob, diagnostics);
+            WriteSpawnerTable(part, channels, blob, diagnostics);
 
             // ---- モジュール ----
             var namespaces = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -76,7 +77,7 @@ namespace ZenEditor.Effect.Compile
                 {
                     EffectParamValue? value = instance.Params.FirstOrDefault(v => v.Name == param.Name);
                     EffectParamPlan? plan = PlanParam(
-                        param, value, source, instance, partId, inputs, blob, paramIndex++, diagnostics);
+                        param, value, source, instance, partId, inputs, channels, blob, paramIndex++, diagnostics);
                     if (plan == null)
                     {
                         continue;
@@ -101,6 +102,17 @@ namespace ZenEditor.Effect.Compile
             // ---- 属性 ----
             Dictionary<string, EffectAttributeDef> defs = CollectDefinitions(library, modules, partId, diagnostics);
             List<EffectAttributePlan> attributes = ClassifyAttributes(part, modules, defs, inputs, capturedInputs, partId, diagnostics);
+            // FromChannel で生まれる粒は、きっかけのイベントの世代を持つ(その粒が書くイベントは +1。§4)。
+            bool hasGeneration = part.Spawn.Any(s => s.Enabled && s.Kind == EffectSpawnerKind.FromChannel);
+            if (hasGeneration)
+            {
+                attributes.Add(new EffectAttributePlan
+                {
+                    Def = new EffectAttributeDef(GenerationAttribute, EffectValueType.Uint, default, FrameworkManaged: true,
+                        Description: "イベントの世代(FromChannel で生まれた粒)"),
+                    Class = EffectAttributeClass.Birth,
+                });
+            }
 
             if (CountErrors(diagnostics) > errorsBefore)
             {
@@ -133,6 +145,8 @@ namespace ZenEditor.Effect.Compile
                 DisplayBufferBytes = Math.Max(displayBytes, 16),
                 ParamBlob = blob.ToArray(),
                 InputBlockBytes = Math.Max(inputs.Count * 16, 16),
+                Channels = channels,
+                HasGeneration = hasGeneration,
             };
         }
 
@@ -164,7 +178,40 @@ namespace ZenEditor.Effect.Compile
             return list;
         }
 
-        private static void WriteSpawnerTable(EffectPart part, BlobWriter blob, List<EffectDiagnostic> diagnostics)
+        /// <summary>FromChannel で生まれた粒の世代を持つ隠し属性。</summary>
+        public const string GenerationAttribute = "zfxGeneration";
+
+        public const int MaxChannels = 16;
+
+        private static List<string> LayoutChannels(EffectAsset asset, List<EffectDiagnostic> diagnostics)
+        {
+            var list = new List<string>();
+            foreach (EffectChannelDef channel in asset.Channels)
+            {
+                if (!Identifier.IsMatch(channel.Name))
+                {
+                    diagnostics.Add(EffectDiagnostic.Error($"Channel 名 '{channel.Name}' は使えません(英字で始まる識別子)。"));
+                    continue;
+                }
+                if (list.Contains(channel.Name, StringComparer.Ordinal))
+                {
+                    diagnostics.Add(EffectDiagnostic.Error($"Channel '{channel.Name}' が重複しています。"));
+                    continue;
+                }
+                list.Add(channel.Name);
+            }
+            if (list.Count > MaxChannels)
+            {
+                diagnostics.Add(EffectDiagnostic.Error($"Channel は {MaxChannels} 本までです({list.Count} 本)。"));
+            }
+            if (list.Count > 0 && (asset.ChannelCapacity < 1 || asset.ChannelCapacity > 65536))
+            {
+                diagnostics.Add(EffectDiagnostic.Error($"Channel の容量 {asset.ChannelCapacity} は範囲外です(1〜65536)。"));
+            }
+            return list;
+        }
+
+        private static void WriteSpawnerTable(EffectPart part, List<string> channels, BlobWriter blob, List<EffectDiagnostic> diagnostics)
         {
             List<EffectSpawner> enabled = part.Spawn.Where(s => s.Enabled).ToList();
             if (enabled.Count > EffectLayoutConstants.MaxSpawners)
@@ -200,6 +247,18 @@ namespace ZenEditor.Effect.Compile
                     case EffectSpawnerKind.PerDistance:
                         blob.WriteFloat(s.Spacing); blob.WriteFloat(0); blob.WriteFloat(0);
                         break;
+                    case EffectSpawnerKind.FromChannel:
+                    {
+                        int channel = channels.IndexOf(s.Channel);
+                        if (channel < 0)
+                        {
+                            diagnostics.Add(EffectDiagnostic.Error(
+                                $"Part '{part.Name}' の FromChannel が読む Channel '{s.Channel}' がありません。", part: part.Id,
+                                hint: "Effect の Channels に同じ名前を足してください。"));
+                        }
+                        blob.WriteFloat(Math.Max(channel, 0)); blob.WriteFloat(Math.Max(1, s.Count)); blob.WriteFloat(0);
+                        break;
+                    }
                     default:
                         diagnostics.Add(EffectDiagnostic.Error($"Spawn の種類 {s.Kind} は未対応です。", part: part.Id));
                         blob.WriteFloat(0); blob.WriteFloat(0); blob.WriteFloat(0);
@@ -211,10 +270,40 @@ namespace ZenEditor.Effect.Compile
 
         private static EffectParamPlan? PlanParam(
             EffectModuleParam param, EffectParamValue? value, EffectModuleSource source, EffectModuleInstance instance,
-            Guid partId, List<EffectInputPlan> inputs, BlobWriter blob, uint paramIndex, List<EffectDiagnostic> diagnostics)
+            Guid partId, List<EffectInputPlan> inputs, List<string> channels, BlobWriter blob, uint paramIndex,
+            List<EffectDiagnostic> diagnostics)
         {
             EffectParamSource kind = value?.Source ?? EffectParamSource.Constant;
             string where = $"{source.Id}.{param.Name}";
+
+            if (param.Type == EffectValueType.Channel)
+            {
+                if (kind != EffectParamSource.Constant)
+                {
+                    diagnostics.Add(EffectDiagnostic.Error($"{where}: Channel 型は Channel 名を結び付けるだけです(乱数範囲・Input は不可)。",
+                        file: source.FilePath, line: param.Line, part: partId, module: instance.Id));
+                    return null;
+                }
+                string name = value?.Channel ?? string.Empty;
+                uint index = 0xFFFFFFFFu; // 未設定 = emit は何もしない
+                if (name.Length > 0)
+                {
+                    int found = channels.IndexOf(name);
+                    if (found < 0)
+                    {
+                        diagnostics.Add(EffectDiagnostic.Error($"{where}: Channel '{name}' がありません。",
+                            file: source.FilePath, line: param.Line, part: partId, module: instance.Id,
+                            hint: "Effect の Channels に同じ名前を足してください。"));
+                        return null;
+                    }
+                    index = (uint)found;
+                }
+                blob.Align(16);
+                int channelOffset = blob.Position;
+                blob.WriteUint(index);
+                blob.Align(16);
+                return new EffectParamPlan { Param = param, Source = kind, Offset = channelOffset };
+            }
 
             if (EffectTypes.IsRamp(param.Type))
             {
@@ -228,6 +317,20 @@ namespace ZenEditor.Effect.Compile
                 int rampOffset = blob.Position;
                 WriteRamp(blob, param.Type, value?.Stops);
                 return new EffectParamPlan { Param = param, Source = kind, Offset = rampOffset };
+            }
+
+            if (kind == EffectParamSource.Constant || kind == EffectParamSource.RandomRange)
+            {
+                Vector4 lo = value?.Value ?? param.Default;
+                string? problem = EffectTypes.CheckExactInteger(param.Type, lo)
+                    ?? (kind == EffectParamSource.RandomRange ? EffectTypes.CheckExactInteger(param.Type, value!.Max) : null);
+                if (problem != null)
+                {
+                    diagnostics.Add(new EffectDiagnostic(EffectDiagnosticSeverity.Error, $"{where}: {problem}",
+                        Code: "ZFX0004", File: source.FilePath, Line: param.Line, Part: partId, ModuleInstance: instance.Id,
+                        Hint: EffectTypes.ExactIntegerHint));
+                    return null;
+                }
             }
 
             switch (kind)

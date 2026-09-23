@@ -3,6 +3,7 @@
 #include <ZnEngine/ViewportContext.h> // ViewportContextRegistry / ViewportId
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Strings/String.h>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -15,6 +16,7 @@ namespace zen
 	class ResourceManager;
 	struct AnimPreviewDocumentInfo;
 	struct AnimPreviewTimeInfo;
+	struct EffectPreviewStatsInfo;
 
 	/**
 	* プレビュー 1 セッションの実体 = {第 2 OS ウィンドウ + PreviewScene + orbit viewport client +
@@ -66,6 +68,21 @@ namespace zen
 		* (サムネイル生成と同じ MaterialPreviewController。マテリアルエディタの埋め込みビューポート用)。
 		*/
 		void ShowMaterial(const Guid& materialGuid, uint64_t requestId);
+
+		/**
+		* Effect(Zen.Effect)を原点に置いて流す(足元に床。EffectPreviewController)。
+		* Effect エディタの埋め込みビューポート用。指標は ConsumeEffectStats で取り出す。
+		*/
+		void ShowEffect(const Guid& effectGuid, uint64_t requestId);
+
+		/** Effect プレビューの状態(宣言的全量。SetEffectPreviewStateMsg の適用先)。 */
+		void SetEffectPreviewState(uint32_t restartSeq, bool loop, bool floor, bool move);
+
+		/** Effect プレビューの指標(約 4 回 / 秒で 1 回だけ true。ZPRB 化と送信は subsystem の責務)。 */
+		[[nodiscard]] bool ConsumeEffectStats(EffectPreviewStatsInfo& outInfo);
+
+		/** この窓のスクリーンショット(次の描画で PNG 保存。スタンドアロン検証用)。 */
+		void RequestScreenshot(StringView fileName);
 
 		/** Skeleton('SKEL')を bind pose のボーン表示で開く。 */
 		void ShowSkeleton(const Guid& skeletonGuid, uint64_t requestId);
