@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Markup.Xaml;
 using Avalonia.VisualTree;
 using ZenEditor.SceneOutliner.ViewModels;
+using ZenEditor.UI.Controls;
 
 namespace ZenEditor.SceneOutliner.Views
 {
@@ -14,6 +15,9 @@ namespace ZenEditor.SceneOutliner.Views
             new List<AbstractSceneOutlinerTreeItem>();
 
         private SceneOutlinerViewModel? _vm;
+
+        // SHIFT + エクスパンダ = 部分木ごと開閉(ソースのモデル型が要るので添付プロパティにできない)。
+        private System.IDisposable? _subtreeToggle;
 
         public SceneOutliner()
         {
@@ -78,10 +82,18 @@ namespace ZenEditor.SceneOutliner.Views
             {
                 _vm.ScrollToRowRequested -= OnScrollToRowRequested;
             }
+            _subtreeToggle?.Dispose();
+            _subtreeToggle = null;
             _vm = DataContext as SceneOutlinerViewModel;
             if (_vm != null)
             {
                 _vm.ScrollToRowRequested += OnScrollToRowRequested;
+                // SHIFT + エクスパンダ = 部分木ごと開閉(TreeView 一般の作法)。階層ソースは VM が持つので、
+                // DataContext が定まってから結ぶ。
+                if (this.FindControl<TreeDataGrid>("Tree") is { } tree)
+                {
+                    _subtreeToggle = TreeDataGridSubtreeToggle.Attach(tree, _vm.Source);
+                }
             }
         }
 

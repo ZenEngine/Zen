@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using Xunit;
 using ZenEditor.App.Config;
 using ZenEditor.App.Viewport;
@@ -37,6 +39,36 @@ namespace ZenEditor.Tests
 
             Assert.False(result.Found);
             Assert.Contains(exe, result.ExePath + result.Reason); // どのパスが駄目だったか言う
+        }
+
+        [Fact]
+        public void ClientVersionMatchesTheVendoredHeader()
+        {
+            // 製品コードは定数で持つ(配布物に Thirdparty のソースがあるとは限らないため)。
+            // その代わり、Thirdparty を更新して定数を直し忘れたらここで落ちる
+            // = ユーザーに「要 v0.13.1」と嘘をつく前に気付ける。
+            // テストは常にリポジトリ内で走る(出力先も Engine/Intermediate 配下)ので、ヘッダは必ずある。
+            string header = FindVendoredVersionHeader()
+                ?? throw new InvalidOperationException("Thirdparty/tracy/public/common/TracyVersion.hpp が見つからない");
+
+            string text = File.ReadAllText(header);
+            string Read(string name) => Assert.Single(
+                Regex.Matches(text, $@"{name}\s*=\s*(\d+)").Select(m => m.Groups[1].Value));
+
+            Assert.Equal($"{Read("Major")}.{Read("Minor")}.{Read("Patch")}", TracyProfilerLocator.ClientVersion);
+        }
+
+        private static string? FindVendoredVersionHeader()
+        {
+            for (DirectoryInfo? dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+            {
+                string header = Path.Combine(dir.FullName, "Thirdparty", "tracy", "public", "common", "TracyVersion.hpp");
+                if (File.Exists(header))
+                {
+                    return header;
+                }
+            }
+            return null;
         }
 
         [Fact]

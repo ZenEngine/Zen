@@ -80,13 +80,12 @@ namespace ZenEditor.App.ViewModels
         public IReadOnlyList<SearchPaletteItem> BuildShowFlagItems()
         {
             List<SearchPaletteItem> items = new();
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
+            foreach ((string category, ViewportShowFlagInfo[] group) in ViewportShowFlagCatalog.Groups)
             {
-                items.Add(MakeItem(info, "ポストプロセス"));
-            }
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
-            {
-                items.Add(MakeItem(info, "ライティング機能"));
+                foreach (ViewportShowFlagInfo info in group)
+                {
+                    items.Add(MakeItem(info, category));
+                }
             }
             return items;
         }

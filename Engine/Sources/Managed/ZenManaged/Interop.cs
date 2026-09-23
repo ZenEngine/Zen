@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 21; // v21: カメラ(CameraDirector の SetTarget/ClearTarget/Cut)
+    public const int Version = 22; // v22: プレイヤー開始地点(PlayerStartComponent の検索)
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -110,6 +110,9 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<int, ulong, float, int, int> CameraSetTarget;   // (view, entity, blendSeconds, curve)
     public delegate* unmanaged<int, float, int, int> CameraClearTarget;        // (view, blendSeconds, curve)
     public delegate* unmanaged<int, int> CameraCut;                            // (view)
+    // プレイヤー開始地点(v22)。マーカを引くだけで、湧かすのは呼び出し側(C#)。
+    // (playerIndex, outEntity, outPos[3], outRot[4](xyzw)) → 見つかったか
+    public delegate* unmanaged<int, ulong*, float*, float*, int> FindPlayerStart;
 }
 
 [StructLayout(LayoutKind.Sequential)]

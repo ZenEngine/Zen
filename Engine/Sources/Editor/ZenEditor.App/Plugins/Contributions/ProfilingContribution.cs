@@ -82,7 +82,17 @@ namespace ZenEditor.App.Plugins.Contributions
                 if (process is null)
                 {
                     ShowSettingsError($"Tracy を起動できませんでした: {resolved.ExePath}");
+                    return;
                 }
+
+                // 起動できても**版が違えば接続だけが失敗する**(GUI の版は exe から読めないので事前検証できない)。
+                // 繋がらなかったときに原因へ辿り着けるよう、必要な版をここで一度言っておく。
+                _toasts.Show(new Toast
+                {
+                    Message = $"Tracy GUI を起動しました。クライアントは v{TracyProfilerLocator.ClientVersion} です"
+                        + "(GUI が別版だと接続できません)。",
+                    Severity = ToastSeverity.Info,
+                });
             }
             catch (Exception ex)
             {

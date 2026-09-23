@@ -113,6 +113,38 @@ namespace zen::test
 			EXPECT_FALSE(IsPostProcessChild(ShowFlags::PostProcessing));
 			EXPECT_FALSE(IsPostProcessChild(ShowFlags::AntiAliasing));
 			EXPECT_FALSE(IsPostProcessChild(ShowFlags::Ssr));
+			EXPECT_FALSE(IsPostProcessChild(ShowFlags::Collision));
+		}
+
+		// コンポーネント可視化(配置ギズモ)は DebugDrawCategory → ShowFlags の写像で per-view に切る。
+		// Default(分類なし)は None を返す = ショーフラグで消えない、が DebugDrawPass の前提。
+		TEST(RenderViewShowFlags, DebugCategoriesMapToTheirOwnFlag)
+		{
+			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::Default), ShowFlags::None);
+			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::Collision), ShowFlags::Collision);
+			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::LightGizmo), ShowFlags::LightGizmos);
+			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::ReflectionProbeGizmo),
+				ShowFlags::ReflectionProbeGizmos);
+			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::DecalGizmo), ShowFlags::DecalGizmos);
+			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::PlayerStartGizmo),
+				ShowFlags::PlayerStartGizmos);
+		}
+
+		TEST(RenderViewShowFlags, ComponentGizmosAreIndependentAndIgnoredInPlay)
+		{
+			RenderViewSettings settings{};
+			settings.showFlags &= ~ShowFlags::Collision;
+			EXPECT_FALSE(settings.IsShown(ShowFlags::Collision));
+			// 他のギズモもポストプロセス親も巻き込まない(独立ビット)。
+			EXPECT_TRUE(settings.IsShown(ShowFlags::LightGizmos));
+			EXPECT_TRUE(settings.IsShown(ShowFlags::DecalGizmos));
+			EXPECT_TRUE(settings.IsShown(ShowFlags::Bloom));
+
+			// PIE: エディタで切ったコリジョン表示はゲーム描画へ漏れない(中身は残る)。
+			settings.applyShowFlags = false;
+			EXPECT_TRUE(settings.IsShown(ShowFlags::Collision));
+			settings.applyShowFlags = true;
+			EXPECT_FALSE(settings.IsShown(ShowFlags::Collision));
 		}
 	}
 }

@@ -25,6 +25,7 @@
 #include <ZnEngine/Components/OceanComponent.h>
 #include <ZnEngine/Components/PlacedInstancesComponent.h>
 #include <ZnEngine/Components/PlayerInputComponent.h>
+#include <ZnEngine/Components/PlayerStartComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/PostProcessVolume.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
@@ -557,6 +558,19 @@ ZEN_BEGIN_REFLECT_CLASS(PlayerInputComponent)
 	ZEN_REFLECT_FIELD_SETTER(_playerIndex, SetPlayerIndex)
 	ZEN_REFLECT_FIELD(_contexts)
 ZEN_END_REFLECT(PlayerInputComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(PlayerStartComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Gameplay/Player Start")
+	ZEN_REFLECT_FIELD(_playerIndex)
+	ZEN_REFLECT_FIELD_SETTER(_playerIndex, SetPlayerIndex)
+	ZEN_REFLECT_FIELD(_enabled)
+	ZEN_REFLECT_FIELD_SETTER(_enabled, SetEnabled)
+ZEN_END_REFLECT(PlayerStartComponent)
 }
 
 namespace zen

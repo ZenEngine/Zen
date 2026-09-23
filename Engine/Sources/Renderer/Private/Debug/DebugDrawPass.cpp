@@ -78,9 +78,17 @@ namespace zen
 		// 同期点で公開済みの配列(描画中は不変)。生産者が積みかけの配列は読まない。
 		const TArray<DebugLineSegment>& segments{ DebugDrawQueue::Get().PublishedSegments() };
 		// このビューに属する線分だけ数える(channel 0 = 全ビュー共通。シーン固有はチャネル一致のみ)。
-		const auto visible = [viewChannel](const DebugLineSegment& s) noexcept
+		// さらに用途分類 → ショーフラグで絞る(Default = 分類なしは常に描く)= 4 分割で
+		// 「左はコリジョン表示・右は無し」が成立する。PIE は applyShowFlags=false で素通り。
+		const RenderViewSettings& settings{ view.Settings() };
+		const auto visible = [viewChannel, &settings](const DebugLineSegment& s) noexcept
 		{
-			return s.channel == 0 || s.channel == viewChannel;
+			if (s.channel != 0 && s.channel != viewChannel)
+			{
+				return false;
+			}
+			const ShowFlags flag{ ShowFlagForDebugCategory(s.category) };
+			return flag == ShowFlags::None || settings.IsShown(flag);
 		};
 		uint32_t depthTestedSegs{ 0 };
 		uint32_t totalSegs{ 0 };

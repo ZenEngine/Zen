@@ -147,30 +147,22 @@ namespace ZenEditor.App.ViewModels
         public IReadOnlyList<SearchPaletteItem> BuildShowFlagItems()
         {
             List<SearchPaletteItem> items = new(BuildEditorShowFlagItems());
-            // 描画機能(per-view の RenderViewSettings.showFlags)。ポストプロセスとライティング機能を
-            // カテゴリ(Detail)で分けて 1 枚のパレットに並べる = 検索で直接引ける。
+            // 描画機能(per-view の RenderViewSettings.showFlags)。グループ(Detail)で分けて 1 枚の
+            // パレットに並べる = 検索で直接引ける。
             // r.* の CVar とは AND なので、CVar 側で切ってある機能はここを立てても出ない。
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
+            foreach ((string category, ViewportShowFlagInfo[] group) in ViewportShowFlagCatalog.Groups)
             {
-                ViewportShowFlagInfo captured = info;
-                items.Add(new SearchPaletteItem
+                foreach (ViewportShowFlagInfo info in group)
                 {
-                    DisplayName = captured.DisplayName,
-                    Detail = "ポストプロセス",
-                    GetIsChecked = () => _viewport.IsShown(captured.Flag),
-                    SetIsChecked = v => _viewport.SetShowFlag(captured.Flag, v),
-                });
-            }
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
-            {
-                ViewportShowFlagInfo captured = info;
-                items.Add(new SearchPaletteItem
-                {
-                    DisplayName = captured.DisplayName,
-                    Detail = "ライティング機能",
-                    GetIsChecked = () => _viewport.IsShown(captured.Flag),
-                    SetIsChecked = v => _viewport.SetShowFlag(captured.Flag, v),
-                });
+                    ViewportShowFlagInfo captured = info;
+                    items.Add(new SearchPaletteItem
+                    {
+                        DisplayName = captured.DisplayName,
+                        Detail = category,
+                        GetIsChecked = () => _viewport.IsShown(captured.Flag),
+                        SetIsChecked = v => _viewport.SetShowFlag(captured.Flag, v),
+                    });
+                }
             }
             return items;
         }

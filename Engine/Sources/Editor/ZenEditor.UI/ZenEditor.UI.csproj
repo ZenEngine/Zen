@@ -18,6 +18,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- TreeDataGrid は NuGet(11.3+ は商用ライセンス必須)でなく、ローカルの MIT 版 11.1.0 ソースを参照。
+         Controls/TreeDataGridSubtreeToggle(SHIFT+エクスパンダ = 部分木開閉)が使う。 -->
+    <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
     <ProjectReference Include="..\ZenEditor.Primitives\ZenEditor.Primitives.csproj" />
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
     <!-- タブ枠組み(EditorTabWindow/IEditorTabDocument)。JsonViewer 等のツールタブが使う。 -->

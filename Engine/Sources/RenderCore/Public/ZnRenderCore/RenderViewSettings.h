@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderCore/DebugDrawCategory.h>
 #include <cstdint>
 
 namespace zen
@@ -91,9 +92,21 @@ namespace zen
 		Ssr = 1u << 6,
 		VolumetricFog = 1u << 7,
 		VolumetricClouds = 1u << 8,
+		// ---- コンポーネント可視化(配置ギズモ。DebugDrawCategory と 1 対 1) ----
+		/** コライダー形状のワイヤ(ボックス/球/カプセル/メッシュコリジョン)。 */
+		Collision = 1u << 9,
+		/** ライトの影響範囲(減衰球・スポットの外角コーン)。 */
+		LightGizmos = 1u << 10,
+		/** リフレクションプローブの影響境界・遷移内枠・キャプチャ点。 */
+		ReflectionProbeGizmos = 1u << 11,
+		/** デカールの投影ボックス。 */
+		DecalGizmos = 1u << 12,
+		/** プレイヤー開始地点のカプセルと向き矢印。 */
+		PlayerStartGizmos = 1u << 13,
 
 		All = PostProcessing | Bloom | DepthOfField | MotionBlur | AntiAliasing
-			| Ssao | Ssr | VolumetricFog | VolumetricClouds,
+			| Ssao | Ssr | VolumetricFog | VolumetricClouds
+			| Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos,
 	};
 
 	[[nodiscard]] constexpr ShowFlags operator|(const ShowFlags a, const ShowFlags b) noexcept
@@ -118,6 +131,24 @@ namespace zen
 	[[nodiscard]] constexpr bool HasFlag(const ShowFlags set, const ShowFlags flag) noexcept
 	{
 		return (static_cast<uint32_t>(set) & static_cast<uint32_t>(flag)) != 0;
+	}
+
+	/**
+	* デバッグ線分の用途分類 → ショーフラグ。Default(分類なし)は None を返す = ショーフラグで
+	* 消えない(ビューは常に描く)。<see cref="ShowFlags::None"/> 以外が返ったビットだけ照合する。
+	*/
+	[[nodiscard]] constexpr ShowFlags ShowFlagForDebugCategory(const DebugDrawCategory category) noexcept
+	{
+		switch (category)
+		{
+		case DebugDrawCategory::Collision: return ShowFlags::Collision;
+		case DebugDrawCategory::LightGizmo: return ShowFlags::LightGizmos;
+		case DebugDrawCategory::ReflectionProbeGizmo: return ShowFlags::ReflectionProbeGizmos;
+		case DebugDrawCategory::DecalGizmo: return ShowFlags::DecalGizmos;
+		case DebugDrawCategory::PlayerStartGizmo: return ShowFlags::PlayerStartGizmos;
+		case DebugDrawCategory::Default: break;
+		}
+		return ShowFlags::None;
 	}
 
 	/** ポストプロセス群の親(PostProcessing)に従う子フラグか。 */

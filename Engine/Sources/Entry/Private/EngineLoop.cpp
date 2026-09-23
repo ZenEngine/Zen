@@ -357,12 +357,18 @@ namespace zen
 			{ u8"ssr", ShowFlags::Ssr },
 			{ u8"fog", ShowFlags::VolumetricFog },
 			{ u8"clouds", ShowFlags::VolumetricClouds },
+			{ u8"collision", ShowFlags::Collision },
+			{ u8"lightgizmo", ShowFlags::LightGizmos },
+			{ u8"probegizmo", ShowFlags::ReflectionProbeGizmos },
+			{ u8"decalgizmo", ShowFlags::DecalGizmos },
+			{ u8"playerstart", ShowFlags::PlayerStartGizmos },
 		};
 		zen::ConsoleCommand g_cmdViewportShow{
 			u8"viewport.show",
 			u8"メインビューポートの描画機能を切替(per-view。r.* CVar とは AND)。"
 			u8" viewport.show <name> [0|1](省略でトグル) / viewport.show all [0|1] / 引数なしで一覧。"
-			u8" name = postprocess(bloom/dof/motionblur の親) bloom dof motionblur aa ssao ssr fog clouds",
+			u8" name = postprocess(bloom/dof/motionblur の親) bloom dof motionblur aa ssao ssr fog clouds"
+			u8" collision lightgizmo probegizmo decalgizmo playerstart(コンポーネント可視化。viz.Mode とは AND)",
 			[](Span<const StringView> args)
 			{
 				ViewportContext* context{ g_consoleViewports != nullptr

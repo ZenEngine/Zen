@@ -34,4 +34,30 @@ public static class World
         float* scl = stackalloc float[3] { scale.X, scale.Y, scale.Z };
         return new Entity(Native.Api.SpawnPrefab(prefab.Low, prefab.High, parent.Id, pos, rot, scl));
     }
+
+    /// <summary>
+    /// プレイヤー開始地点(PlayerStartComponent を持つエンティティ)を引く。見つからなければ
+    /// IsValid=false で、position/rotation は既定値。
+    ///
+    /// engine は地点を**返すだけで何も湧かさない** — そこに pawn を作るのは呼び出し側の責務
+    /// (<see cref="SpawnPrefab(ResourceId{ResPrefab}, Entity, in System.Numerics.Vector3, in System.Numerics.Quaternion, in System.Numerics.Vector3)"/>)。
+    /// 番号一致の地点が「誰でも可」(-1)の地点より優先される。play 開始/リスポーンで撃つ低頻度 API。
+    /// </summary>
+    /// <param name="playerIndex">ローカルプレイヤー番号。-1 = 番号を問わない。</param>
+    public static unsafe Entity FindPlayerStart(
+        int playerIndex, out System.Numerics.Vector3 position, out System.Numerics.Quaternion rotation)
+    {
+        float* pos = stackalloc float[3];
+        float* rot = stackalloc float[4];
+        ulong entityId = 0;
+        if (Native.Api.FindPlayerStart(playerIndex, &entityId, pos, rot) == 0)
+        {
+            position = System.Numerics.Vector3.Zero;
+            rotation = System.Numerics.Quaternion.Identity;
+            return default;
+        }
+        position = new System.Numerics.Vector3(pos[0], pos[1], pos[2]);
+        rotation = new System.Numerics.Quaternion(rot[0], rot[1], rot[2], rot[3]);
+        return new Entity(entityId);
+    }
 }

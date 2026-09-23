@@ -5,6 +5,7 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnCore/Console/Console.h>
+#include <ZnRenderCore/DebugDraw.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <memory>
 #include <utility>
@@ -98,6 +99,8 @@ namespace zen
 						transform = ComputeWorldTransform(world, id);
 						transformComputed = true;
 					}
+					// 用途分類で囲む = DebugDrawPass がビューのショーフラグと照合できる。
+					const DebugDrawCategoryScope categoryScope{ visualizer->Category() };
 					visualizer->Visualize(component, transform, selected);
 				}
 			});

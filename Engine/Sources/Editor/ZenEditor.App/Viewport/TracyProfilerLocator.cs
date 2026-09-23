@@ -16,13 +16,31 @@ namespace ZenEditor.App.Viewport
     /// <list type="number">
     ///   <item><see cref="RuntimeSettings.TracyProfilerExe"/>(明示指定。存在しなければ失敗として理由を返す)</item>
     ///   <item><c>Engine/binaries/tools/tracy-profiler.exe</c>(他のツールと同じ置き場所)</item>
-    ///   <item><c>Thirdparty/tracy/profiler/**/tracy-profiler.exe</c>(自前で cmake ビルドした出力)</item>
+    ///   <item><c>Engine/Thirdparty/tracy/profiler/**/tracy-profiler.exe</c>(自前で cmake ビルドした出力)</item>
     /// </list>
     /// </para>
     /// </summary>
     internal static class TracyProfilerLocator
     {
         private const string ExeName = "tracy-profiler.exe";
+
+        /// <summary>
+        /// 同梱している Tracy **クライアント**の版。GUI はこの版でないと接続できない。
+        ///
+        /// <para>
+        /// 定数で持つ(<c>TracyVersion.hpp</c> を実行時に読まない): エディタ配布物に Thirdparty の
+        /// ソースが入っている保証がなく、読めた環境でだけ版を言う挙動になってしまうため。
+        /// Thirdparty を更新したときの取りこぼしは、ヘッダと突き合わせるテスト
+        /// (<c>TracyProfilerLocatorTests</c>。常にリポジトリ内で走る)が落ちて気付く。
+        /// </para>
+        ///
+        /// <para>
+        /// なお **GUI 側の版は exe から読めない**: Tracy の win32 リソース(<c>profiler/win32/Tracy.rc</c>)は
+        /// アイコンだけで <c>VS_VERSION_INFO</c> を持たないため、ファイルバージョン情報が入らない。
+        /// 不一致の検出は Tracy 自身の接続時プロトコルチェックに任せ、ここでは「必要な版」を伝えるに留める。
+        /// </para>
+        /// </summary>
+        public const string ClientVersion = "0.13.1";
 
         /// <summary>解決結果。<see cref="ExePath"/> が空なら失敗で、<see cref="Reason"/> に理由(UI へ出す文)が入る。</summary>
         public readonly record struct Result(string ExePath, string Reason)
@@ -52,7 +70,7 @@ namespace ZenEditor.App.Viewport
                 }
 
                 // 3) 自前ビルド(cmake の出力先は構成によって違うので profiler 配下を再帰で探す)。
-                string profilerDir = Path.GetFullPath(Path.Combine(engineDir, "..", "Thirdparty", "tracy", "profiler"));
+                string profilerDir = Path.Combine(engineDir, "Thirdparty", "tracy", "profiler");
                 if (Directory.Exists(profilerDir) && FindUnder(profilerDir) is { } built)
                 {
                     return new Result(built, string.Empty);
@@ -60,7 +78,7 @@ namespace ZenEditor.App.Viewport
             }
 
             return new Result(string.Empty,
-                "Tracy プロファイラ GUI(tracy-profiler.exe)が見つかりません。"
+                $"Tracy プロファイラ GUI(tracy-profiler.exe v{ClientVersion})が見つかりません。"
                 + "クライアントと同じ版の exe を用意して、設定で指定してください。");
         }
 

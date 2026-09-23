@@ -3,6 +3,7 @@
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Color.h>
 #include <ZnCore/Containers/Array.h>
+#include <ZnRenderCore/DebugDrawCategory.h>
 #include <cstdint>
 
 namespace zen
@@ -27,6 +28,12 @@ namespace zen
 		* 照合する — プレビューの線がメインビューへ漏れない(per-world LineBatcher 相当)。
 		*/
 		uint64_t channel{ 0 };
+		/**
+		* 用途分類(Default = 分類なし = ショーフラグで消えない)。コリジョン等の配置ギズモは積む側が
+		* SetActiveCategory のスコープ内で積み、flush パスがビューのショーフラグと照合する
+		* — 「このビューポートだけコリジョンを消す」が成立する。
+		*/
+		DebugDrawCategory category{ DebugDrawCategory::Default };
 	};
 
 	/**
@@ -71,6 +78,13 @@ namespace zen
 		void SetActiveChannel(const uint64_t channel) noexcept { _activeChannel = channel; }
 		[[nodiscard]] uint64_t ActiveChannel() const noexcept { return _activeChannel; }
 
+		/**
+		* 以降に積む線分の用途分類(Default = 分類なし)。ビューのショーフラグで切りたい発行区間を
+		* 囲む(RAII は <see cref="DebugDrawCategoryScope"/>)。単一スレッド前提。
+		*/
+		void SetActiveCategory(const DebugDrawCategory category) noexcept { _activeCategory = category; }
+		[[nodiscard]] DebugDrawCategory ActiveCategory() const noexcept { return _activeCategory; }
+
 		/** 全消去(積みかけ + 公開済み。ゲームスレッドから・描画中でないこと)。 */
 		void Clear() noexcept
 		{
@@ -98,6 +112,7 @@ namespace zen
 		TArray<DebugLineSegment> _segments{};
 		TArray<DebugLineSegment> _published{}; // PublishFrame の公開先(描画側が読む。_segments と入れ替えて使い回す)
 		uint64_t _activeChannel{ 0 };
+		DebugDrawCategory _activeCategory{ DebugDrawCategory::Default };
 	};
 
 	/** アクティブチャネルのスコープ設定(シーン固有の可視化発行区間を囲む)。 */
@@ -115,6 +130,23 @@ namespace zen
 
 	private:
 		uint64_t _previous;
+	};
+
+	/** アクティブ分類のスコープ設定(ショーフラグで切りたい可視化の発行区間を囲む)。 */
+	class DebugDrawCategoryScope final
+	{
+	public:
+		explicit DebugDrawCategoryScope(const DebugDrawCategory category) noexcept
+			: _previous{ DebugDrawQueue::Get().ActiveCategory() }
+		{
+			DebugDrawQueue::Get().SetActiveCategory(category);
+		}
+		~DebugDrawCategoryScope() noexcept { DebugDrawQueue::Get().SetActiveCategory(_previous); }
+		DebugDrawCategoryScope(const DebugDrawCategoryScope&) = delete;
+		DebugDrawCategoryScope& operator=(const DebugDrawCategoryScope&) = delete;
+
+	private:
+		DebugDrawCategory _previous;
 	};
 
 	/** 呼び出し側を短く書くための薄いラッパ(zen::DebugDraw::Line(...) など)。 */

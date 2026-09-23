@@ -240,16 +240,7 @@ namespace ZenEditor.App.Viewport
         /// <summary>1 フラグ分だけ明示値で送る(名前は C++ 側 viewport.show の表と同じ)。</summary>
         private void PushShowFlag(ViewportShowFlags flag)
         {
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
-            {
-                if (info.Flag == flag)
-                {
-                    _ = Channel?.SendConsoleCommandAsync(
-                        $"viewport.show {info.ConsoleName} {((ShowFlags & flag) != 0 ? 1 : 0)}");
-                    return;
-                }
-            }
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.AllItems)
             {
                 if (info.Flag == flag)
                 {
@@ -266,12 +257,7 @@ namespace ZenEditor.App.Viewport
         /// </summary>
         public void PushShowFlags()
         {
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
-            {
-                _ = Channel?.SendConsoleCommandAsync(
-                    $"viewport.show {info.ConsoleName} {((ShowFlags & info.Flag) != 0 ? 1 : 0)}");
-            }
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
+            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.AllItems)
             {
                 _ = Channel?.SendConsoleCommandAsync(
                     $"viewport.show {info.ConsoleName} {((ShowFlags & info.Flag) != 0 ? 1 : 0)}");

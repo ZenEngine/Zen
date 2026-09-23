@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace ZenEditor.App.Viewport
 {
@@ -25,9 +27,20 @@ namespace ZenEditor.App.Viewport
         Ssr = 1u << 6,
         VolumetricFog = 1u << 7,
         VolumetricClouds = 1u << 8,
+        /// <summary>コライダー形状のワイヤ(ボックス/球/カプセル/メッシュコリジョン)。</summary>
+        Collision = 1u << 9,
+        /// <summary>ライトの影響範囲(減衰球・スポットの外角コーン)。</summary>
+        LightGizmos = 1u << 10,
+        /// <summary>リフレクションプローブの影響境界・遷移内枠・キャプチャ点。</summary>
+        ReflectionProbeGizmos = 1u << 11,
+        /// <summary>デカールの投影ボックス。</summary>
+        DecalGizmos = 1u << 12,
+        /// <summary>プレイヤー開始地点のカプセルと向き矢印。</summary>
+        PlayerStartGizmos = 1u << 13,
 
         All = PostProcessing | Bloom | DepthOfField | MotionBlur | AntiAliasing
-            | Ssao | Ssr | VolumetricFog | VolumetricClouds,
+            | Ssao | Ssr | VolumetricFog | VolumetricClouds
+            | Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos,
     }
 
     /// <summary>ショーフラグ 1 件のメニュー定義(表示名 + コンソール名 + ビット)。</summary>
@@ -53,5 +66,34 @@ namespace ZenEditor.App.Viewport
             new("ボリューメトリックフォグ", "fog", ViewportShowFlags.VolumetricFog),
             new("ボリューメトリック雲", "clouds", ViewportShowFlags.VolumetricClouds),
         };
+
+        /// <summary>
+        /// 「表示 ▾ ▸ コンポーネント可視化」に出す項目(配置ギズモ)。ランタイム側は
+        /// <c>viz.Mode</c>(0=Off / 1=選択中のみ / 2=全部)との AND なので、ここを立てても
+        /// 既定では**選択中のエンティティ**のぶんだけ出る。
+        /// </summary>
+        public static readonly ViewportShowFlagInfo[] ComponentGizmos =
+        {
+            new("コリジョン", "collision", ViewportShowFlags.Collision),
+            new("ライトの範囲", "lightgizmo", ViewportShowFlags.LightGizmos),
+            new("リフレクションプローブの範囲", "probegizmo", ViewportShowFlags.ReflectionProbeGizmos),
+            new("デカールの範囲", "decalgizmo", ViewportShowFlags.DecalGizmos),
+            new("プレイヤー開始地点", "playerstart", ViewportShowFlags.PlayerStartGizmos),
+        };
+
+        /// <summary>
+        /// メニューに出すグループ(カテゴリ表示名 + 項目)。**フラグを足すときはここへ 1 行**で、
+        /// メイン/ペインの「表示 ▾」・再送(PushShowFlags)・テストの網羅が全部追従する。
+        /// </summary>
+        public static readonly (string Category, ViewportShowFlagInfo[] Items)[] Groups =
+        {
+            ("ポストプロセス", PostProcess),
+            ("ライティング機能", LightingFeatures),
+            ("コンポーネント可視化", ComponentGizmos),
+        };
+
+        /// <summary>全グループの項目を平坦に並べたもの(順序は Groups の並び)。</summary>
+        public static IEnumerable<ViewportShowFlagInfo> AllItems =>
+            Groups.SelectMany(g => g.Items);
     }
 }

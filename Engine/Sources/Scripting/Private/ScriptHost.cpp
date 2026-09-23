@@ -21,6 +21,7 @@
 #include <ZnEngine/Entity/PrefabInstantiator.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Gameplay/PlayerStart.h> // プレイヤー開始地点の検索(native api)
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
@@ -58,7 +59,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 21 }; // v21: カメラ(CameraDirector の SetTarget/ClearTarget/Cut)
+		constexpr int32_t kScriptInteropVersion{ 22 }; // v22: プレイヤー開始地点(PlayerStartComponent の検索)
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -164,6 +165,11 @@ namespace zen
 			int32_t (*cameraSetTarget)(int32_t view, uint64_t entityId, float blendSeconds, int32_t curve); // curve=CameraBlendCurve
 			int32_t (*cameraClearTarget)(int32_t view, float blendSeconds, int32_t curve);               // 自動選択へ戻す
 			int32_t (*cameraCut)(int32_t view);                                                          // 明示の不連続
+			//--- プレイヤー開始地点(v22。PlayerStartComponent = 位置と番号だけのマーカで、engine は
+			//    そこへ**何も湧かさない**)。湧かすのは C# 側の責務で、ここは「どこから始めるか」を引くだけ。
+			//    playerIndex = -1(kAnyPlayerStartIndex)は番号を問わない。戻り=見つかったか。 ---
+			int32_t (*findPlayerStart)(int32_t playerIndex, uint64_t* outEntityId,
+				float* outPositionXyz, float* outRotationXyzw);
 		};
 
 		struct ScriptManagedApi final
@@ -715,6 +721,41 @@ namespace zen
 			return static_cast<uint64_t>(result.root);
 		}
 
+		//--- プレイヤー開始地点(native api)。engine は地点を返すだけ = 実体化は C# 側 ---
+
+		int32_t NativeFindPlayerStart(int32_t playerIndex, uint64_t* outEntityId,
+			float* outPosition, float* outRotation)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr)
+			{
+				return 0;
+			}
+			PlayerStartPoint point{};
+			if (!FindPlayerStart((*impl->activeWorld), playerIndex, point))
+			{
+				return 0;
+			}
+			if (outEntityId != nullptr)
+			{
+				*outEntityId = static_cast<uint64_t>(point.entity);
+			}
+			if (outPosition != nullptr)
+			{
+				outPosition[0] = point.transform.translation.GetX();
+				outPosition[1] = point.transform.translation.GetY();
+				outPosition[2] = point.transform.translation.GetZ();
+			}
+			if (outRotation != nullptr)
+			{
+				outRotation[0] = point.transform.rotation.GetX();
+				outRotation[1] = point.transform.rotation.GetY();
+				outRotation[2] = point.transform.rotation.GetZ();
+				outRotation[3] = point.transform.rotation.GetW();
+			}
+			return 1;
+		}
+
 		//--- アニメーション再生(native api)。実体は active world の WorldAnimationAttachment ---
 
 		/** active world のアニメーションアスペクト(未添付=null。ヘッドレステストでは登録が無いことがある)。 */
@@ -1256,6 +1297,7 @@ namespace zen
 		_impl->nativeApi.componentGetAssetRef = &NativeComponentGetAssetRef;
 		_impl->nativeApi.componentSetAssetRef = &NativeComponentSetAssetRef;
 		_impl->nativeApi.spawnPrefab = &NativeSpawnPrefab;
+		_impl->nativeApi.findPlayerStart = &NativeFindPlayerStart;
 		_impl->nativeApi.isProfilerActive = &NativeIsProfilerActive;
 		_impl->nativeApi.profileScriptBegin = &NativeProfileScriptBegin;
 		_impl->nativeApi.profileScriptEnd = &NativeProfileScriptEnd;

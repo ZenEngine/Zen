@@ -9,6 +9,7 @@
 #include <ZnEngine/Components/CapsuleColliderComponent.h>
 #include <ZnEngine/Components/MeshColliderComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Components/PlayerStartComponent.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Debug/CollisionDebugDraw.h>
 #include <ZnEngine/Entity/World.h> // MeshCollider の形状ソース解決(同エンティティの StaticMesh)
@@ -29,6 +30,7 @@ namespace zen
 		const LinearColor kLightColor{ 1.0f, 0.9f, 0.3f, 1.0f };    // 黄
 		const LinearColor kColliderColor{ 0.3f, 1.0f, 0.4f, 1.0f }; // 緑
 		const LinearColor kDecalColor{ 1.0f, 0.45f, 0.85f, 1.0f };  // マゼンタ
+		const LinearColor kPlayerStartColor{ 0.4f, 0.6f, 1.0f, 1.0f }; // 青
 
 		// 選択中は明るく(強調)、非選択(viz.Mode 2 の全表示)は落ち着いた色。
 		[[nodiscard]] LinearColor Emphasize(const LinearColor& base, const bool selected)
@@ -49,6 +51,7 @@ namespace zen
 		public:
 			const TypeInfo& TargetType() const override { return ReflectionProbeComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizReflectionProbe.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::ReflectionProbeGizmo; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -101,6 +104,7 @@ namespace zen
 		public:
 			const TypeInfo& TargetType() const override { return DecalComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizDecal.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::DecalGizmo; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -137,6 +141,7 @@ namespace zen
 		public:
 			const TypeInfo& TargetType() const override { return PointLightComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizLight.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::LightGizmo; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -156,6 +161,7 @@ namespace zen
 		public:
 			const TypeInfo& TargetType() const override { return SpotLightComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizLight.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::LightGizmo; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -200,6 +206,7 @@ namespace zen
 		public:
 			const TypeInfo& TargetType() const override { return BoxColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::Collision; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -215,6 +222,7 @@ namespace zen
 		public:
 			const TypeInfo& TargetType() const override { return SphereColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::Collision; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -230,6 +238,7 @@ namespace zen
 		public:
 			const TypeInfo& TargetType() const override { return CapsuleColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::Collision; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -267,6 +276,7 @@ namespace zen
 
 			const TypeInfo& TargetType() const override { return MeshColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizMeshCollision.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::Collision; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -308,6 +318,48 @@ namespace zen
 		private:
 			ResourceManager& _resources;
 		};
+		//------------------------------------------------------------------
+		// PlayerStart: 立ち位置のカプセル + 向きの矢印(engine は湧かさないので、見えるのは「地点」だけ)
+		//------------------------------------------------------------------
+		static CVarInt GCVarVizPlayerStart(u8"viz.PlayerStart", 1,
+			u8"プレイヤー開始地点のカプセルと向き矢印を表示(viz.Mode でゲート): 0=Off 1=On");
+
+		class PlayerStartVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return PlayerStartComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizPlayerStart.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::PlayerStartGizmo; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& start{ static_cast<const PlayerStartComponent&>(component) };
+				// 無効化した地点は一段暗く残す(消すと「置いたのに見えない」になる)。
+				const LinearColor base{ Emphasize(kPlayerStartColor, selected) };
+				const LinearColor color{ start.IsEnabled()
+					? base
+					: LinearColor{ base.GetR() * 0.4f, base.GetG() * 0.4f, base.GetB() * 0.4f, 1.0f } };
+
+				// 原点は**足元**(配置しやすい側を採る)。人ひとりぶんの立ち姿を近似する。
+				constexpr float kRadius{ 0.34f };
+				constexpr float kHeight{ 1.8f };
+				const Vector3f up{ transform.rotation.RotateVector(Vector3f{ 0.0f, 1.0f, 0.0f }) };
+				const Vector3f right{ transform.rotation.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }) };
+				const Vector3f forward{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
+				const Vector3f bottom{ transform.translation + up * kRadius };
+				const Vector3f top{ transform.translation + up * (kHeight - kRadius) };
+				DebugDraw::Sphere(bottom, kRadius, color);
+				DebugDraw::Sphere(top, kRadius, color);
+				DebugDraw::Line(top + right * kRadius, bottom + right * kRadius, color);
+				DebugDraw::Line(top - right * kRadius, bottom - right * kRadius, color);
+				DebugDraw::Line(top + forward * kRadius, bottom + forward * kRadius, color);
+				DebugDraw::Line(top - forward * kRadius, bottom - forward * kRadius, color);
+
+				// 向き(TransformComponent の回転がそのまま初期の向き)を足元から前方へ。
+				DebugDraw::Arrow(transform.translation, transform.translation + forward * (kRadius * 3.0f), color);
+			}
+		};
 	}
 
 	void RegisterEngineVisualizers(ResourceManager& resources)
@@ -321,5 +373,6 @@ namespace zen
 		registry.Register(std::make_unique<SphereColliderVisualizer>());
 		registry.Register(std::make_unique<CapsuleColliderVisualizer>());
 		registry.Register(std::make_unique<MeshColliderVisualizer>(resources));
+		registry.Register(std::make_unique<PlayerStartVisualizer>());
 	}
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnRenderCore/DebugDrawCategory.h>
 #include <cstdint>
 #include <memory>
 #include <unordered_set>
@@ -32,6 +33,13 @@ namespace zen
 		/** 型別トグル(`viz.<名前>` CVar)。false なら Visualize は呼ばれない。 */
 		[[nodiscard]] virtual bool IsEnabled() const = 0;
 
+		/**
+		* 発行する線分の用途分類。**ビューポートのショーフラグ**(「表示 ▾」)がこの分類で絞るので、
+		* CVar = エンジン全体のトグル / 分類 = この viewport だけ切る口、の二層になる。
+		* Default を返すとどのビューでも消せない = 分類を持つなら必ず返すこと。
+		*/
+		[[nodiscard]] virtual DebugDrawCategory Category() const = 0;
+
 		virtual void Visualize(const EntityComponent& component, const WorldTransform& transform,
 			bool selected) const = 0;
 	};
@@ -42,6 +50,8 @@ namespace zen
 	* - 登録: 起動時に <see cref="RegisterEngineVisualizers"/>(明示登録。static 登録は不採用)。
 	*   プラグイン/上位モジュールは Register で自型の visualizer を足せる。
 	* - 駆動: EngineLoop が毎フレーム <see cref="VisualizeWorld"/> を呼ぶ(描画フラッシュより前)。
+	*   発行は visualizer の <see cref="IComponentVisualizer::Category"/> のスコープで囲む
+	*   (= ビューポートのショーフラグで per-view に消せる)。
 	*   World を走査し、`viz.Mode`(0=Off / 1=選択中のみ / 2=全部)と型別トグルで絞って発行する。
 	* - 選択: エディタの選択セット(EntityHandle raw)を <see cref="SetSelectedEntities"/> で受ける
 	*   (SceneSync が binder への通知と同じ場所で push)。

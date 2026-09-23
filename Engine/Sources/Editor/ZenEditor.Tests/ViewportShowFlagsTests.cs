@@ -55,18 +55,15 @@ namespace ZenEditor.Tests
             var vm = new ViewportViewModel(service);
 
             // カタログ(表示名 + コンソール名 + ビット)の単一表がそのままパレットへ出る。
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.PostProcess)
+            foreach ((string category, ViewportShowFlagInfo[] group) in ViewportShowFlagCatalog.Groups)
             {
-                SearchPaletteItem item = vm.BuildShowFlagItems().Single(i => i.DisplayName == info.DisplayName);
-                Assert.Equal("ポストプロセス", item.Detail);
-                Assert.True(item.IsCheckable);
-                Assert.True(item.GetIsChecked!()); // 既定は全部 ON
-            }
-            foreach (ViewportShowFlagInfo info in ViewportShowFlagCatalog.LightingFeatures)
-            {
-                SearchPaletteItem item = vm.BuildShowFlagItems().Single(i => i.DisplayName == info.DisplayName);
-                Assert.Equal("ライティング機能", item.Detail);
-                Assert.True(item.GetIsChecked!());
+                foreach (ViewportShowFlagInfo info in group)
+                {
+                    SearchPaletteItem item = vm.BuildShowFlagItems().Single(i => i.DisplayName == info.DisplayName);
+                    Assert.Equal(category, item.Detail);
+                    Assert.True(item.IsCheckable);
+                    Assert.True(item.GetIsChecked!()); // 既定は全部 ON
+                }
             }
         }
 
@@ -159,19 +156,35 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void ShowFlagItems_CollisionToggle_RoundTripsThroughService()
+        {
+            var service = new ViewportService();
+            var vm = new ViewportViewModel(service);
+
+            SearchPaletteItem collision = vm.BuildShowFlagItems().Single(i => i.DisplayName == "コリジョン");
+            Assert.Equal("コンポーネント可視化", collision.Detail);
+            collision.SetIsChecked!(false);
+            Assert.False(service.IsShown(ViewportShowFlags.Collision));
+            // 同じグループの他のギズモは巻き込まない(型別に切れること)。
+            Assert.True(service.IsShown(ViewportShowFlags.LightGizmos));
+            Assert.True(service.IsShown(ViewportShowFlags.ReflectionProbeGizmos));
+
+            collision.SetIsChecked!(true);
+            Assert.True(service.IsShown(ViewportShowFlags.Collision));
+        }
+
+        [Fact]
         public void ShowFlagCatalog_ConsoleNamesAreUniqueAndNonEmpty()
         {
             // コンソール名は C++ EngineLoop の g_showFlagNames と一致させる契約。重複すると
             // viewport.show が別フラグを切ってしまうので、表としての健全性だけ機械で押さえる。
-            string[] names = ViewportShowFlagCatalog.PostProcess
-                .Concat(ViewportShowFlagCatalog.LightingFeatures)
+            string[] names = ViewportShowFlagCatalog.AllItems
                 .Select(i => i.ConsoleName)
                 .ToArray();
             Assert.All(names, n => Assert.False(string.IsNullOrWhiteSpace(n)));
             Assert.Equal(names.Length, names.Distinct().Count());
             // ビットも 1 つずつ別(All に全部入っていること)。
-            ViewportShowFlags union = ViewportShowFlagCatalog.PostProcess
-                .Concat(ViewportShowFlagCatalog.LightingFeatures)
+            ViewportShowFlags union = ViewportShowFlagCatalog.AllItems
                 .Aggregate(ViewportShowFlags.None, (acc, i) => acc | i.Flag);
             Assert.Equal(ViewportShowFlags.All, union);
         }

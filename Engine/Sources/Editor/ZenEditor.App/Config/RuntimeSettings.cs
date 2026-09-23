@@ -100,7 +100,8 @@ namespace ZenEditor.App.Config
         [DisplayName("Tracy profiler exe")]
         [Category("Profiling")]
         [Description("Tracy プロファイラ GUI(tracy-profiler.exe)。空なら Engine/binaries/tools と "
-            + "Thirdparty/tracy/profiler のビルド出力を探索する。クライアントと同じ版であること(版が違うと接続できない)。")]
+            + "Engine/Thirdparty/tracy/profiler のビルド出力を探索する。クライアントと同じ版であること"
+            + "(版が違うと接続できない。必要な版は Tools ▸ Open Tracy Profiler が通知で出す)。")]
         [FilePath(Extensions = "exe", Title = "tracy-profiler.exe を選択")]
         public partial string TracyProfilerExe { get; set; }
     }
