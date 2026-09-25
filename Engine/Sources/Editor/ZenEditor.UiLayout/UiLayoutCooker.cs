@@ -111,6 +111,10 @@ namespace ZenEditor.Core.Assets
             [MarshalAs(UnmanagedType.LPUTF8Str)] string inputJsonPath,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string outputPayloadPath);
 
+        /// <summary>ウィジェットの作法(UTF-8 JSON)。戻り値 = バイト数(NUL 除く)。容量不足なら書かずに必要量だけ返す。</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int ZenDescribeUiWidgets(byte[]? buffer, int capacity);
+
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetDllDirectory(string? path);
 

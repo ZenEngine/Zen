@@ -40,6 +40,7 @@ namespace ZenEditor.Effect.Editing
             to.Inputs = from.Inputs.ConvertAll(i => i.Clone());
             to.Parts = from.Parts.ConvertAll(p => p.Clone());
             to.Channels = from.Channels.ConvertAll(c => c.Clone());
+            to.References = from.References.ConvertAll(r => r.Clone());
             to.ChannelCapacity = from.ChannelCapacity;
             to.MaxGeneration = from.MaxGeneration;
             to.BoundsMin = from.BoundsMin;
@@ -78,6 +79,21 @@ namespace ZenEditor.Effect.Editing
 
         public EffectAsset Asset { get; }
         public EffectModuleLibrary Library { get; }
+
+        /// <summary>このドキュメントの資産の AssetId(自分自身の参照を見つける。空 = 調べない)。</summary>
+        public AssetId AssetId { get; set; }
+
+        /// <summary>参照先 Effect の引き方(保存済みのソースを読む。EffectSystem.md §1-1)。null なら参照はエラーになる。</summary>
+        public EffectReferenceResolver? ReferenceResolver { get; set; }
+
+        /// <summary>検査・cook に渡す設定(参照の解決と自分の AssetId を含む)。</summary>
+        public EffectCompileOptions CompileOptions(bool compileShaders, System.Threading.CancellationToken cancellationToken = default) => new()
+        {
+            CompileShaders = compileShaders,
+            CancellationToken = cancellationToken,
+            ResolveReference = ReferenceResolver,
+            SelfId = AssetId,
+        };
 
         /// <summary>1 回の編集が確定した(Undo 1 件)。</summary>
         public event Action<EffectEdit>? EditCommitted;
@@ -403,6 +419,169 @@ namespace ZenEditor.Effect.Editing
             return created;
         }
 
+        // ---- 参照(EffectSystem.md §1-1)----
+
+        public EffectReference? FindReference(Guid id) => Asset.References.FirstOrDefault(r => r.Id == id);
+
+        public EffectReference ReferenceOf(Guid id) =>
+            FindReference(id) ?? throw new ArgumentException($"参照 {id} がありません。", nameof(id));
+
+        /// <summary>別 Effect の参照を足す(同じ Effect を何度でも。名前は重ならないように番号を付ける)。</summary>
+        public EffectReference AddReference(AssetId effect, string name)
+        {
+            var reference = new EffectReference
+            {
+                Effect = effect,
+                Name = UniqueName(string.IsNullOrWhiteSpace(name) ? "Reference" : name, Asset.References.Select(r => r.Name)),
+            };
+            Mutate("Add reference", () => Asset.References.Add(reference));
+            return reference;
+        }
+
+        public void RemoveReference(Guid id)
+        {
+            EffectReference reference = ReferenceOf(id);
+            Mutate("Remove reference", () => Asset.References.Remove(reference));
+        }
+
+        /// <summary>参照を編集する(配置・参照先・名前・有効)。ジェスチャ中はまとまる。</summary>
+        public void EditReference(Guid id, Action<EffectReference> edit)
+        {
+            EffectReference reference = ReferenceOf(id);
+            Mutate("Edit reference", () => edit(reference));
+        }
+
+        /// <summary>参照先の Input の結び付けを編集する(無ければ作る)。</summary>
+        public void EditReferenceInput(Guid id, string input, Action<EffectReferenceInput> edit)
+        {
+            EffectReference reference = ReferenceOf(id);
+            Mutate($"Edit {input}", () =>
+            {
+                EffectReferenceInput binding = reference.Inputs.FirstOrDefault(i => i.Name == input) ?? AddBinding(reference, input);
+                edit(binding);
+            });
+        }
+
+        /// <summary>結び付けを外して参照先の既定値へ戻す。</summary>
+        public void ResetReferenceInput(Guid id, string input)
+        {
+            EffectReference reference = ReferenceOf(id);
+            Mutate($"Reset {input}", () => reference.Inputs.RemoveAll(i => i.Name == input));
+        }
+
+        private static EffectReferenceInput AddBinding(EffectReference reference, string input)
+        {
+            var created = new EffectReferenceInput { Name = input };
+            reference.Inputs.Add(created);
+            return created;
+        }
+
+        /// <summary>参照先(保存済みのソース)。読めなければ null。</summary>
+        public EffectReferenceTarget? ResolveReference(EffectReference reference) =>
+            reference.Effect.IsValid ? ReferenceResolver?.Invoke(reference.Effect) : null;
+
+        /// <summary>
+        /// 「切り離して編集」: 参照先の Part をこの Effect へコピーして参照を外す(Undo 1 件)。Part・行・spawner の id は振り直す
+        /// (= 乱数は変わる)。参照先の Input を読むパラメータは、結び付けが親の Input ならその Input へ付け替え、
+        /// 定数(または結び付け無し = 参照先の既定値)なら定数にする。参照先の Channel は参照名を前に付けてこの Effect へ足す。
+        /// 配置は Part へ持ち込めないので、位置・回転・スケールが単位でなければ false(理由は <paramref name="reason"/>)。
+        /// </summary>
+        public bool DetachReference(Guid id, out string? reason)
+        {
+            EffectReference reference = ReferenceOf(id);
+            reason = null;
+            EffectReferenceTarget? target = ResolveReference(reference);
+            if (target == null)
+            {
+                reason = "参照先の Effect を読めません。";
+                return false;
+            }
+            if (reference.Position != default || reference.Rotation != default || reference.Scale != 1f)
+            {
+                reason = "配置(位置・回転・スケール)がある参照は切り離せません(Part は配置を持たない)。配置を 0 / 1 に戻してから切り離してください。";
+                return false;
+            }
+            EffectAsset child = target.Asset;
+            child.EnsureShape();
+            if (child.References.Count > 0)
+            {
+                reason = "参照先がさらに参照を持っています。";
+                return false;
+            }
+
+            string prefix = reference.Name;
+            var channelNames = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (EffectChannelDef channel in child.Channels)
+            {
+                channelNames[channel.Name] = UniqueName(Sanitize(prefix) + channel.Name,
+                    Asset.Channels.Select(c => c.Name).Concat(channelNames.Values));
+            }
+            var parts = new List<EffectPart>();
+            foreach (EffectPart source in child.Parts)
+            {
+                EffectPart copy = source.Clone();
+                copy.Id = Guid.NewGuid();
+                copy.Name = $"{prefix} {source.Name}";
+                foreach (EffectSpawner spawner in copy.Spawn)
+                {
+                    spawner.Id = Guid.NewGuid();
+                    if (channelNames.TryGetValue(spawner.Channel, out string? renamed))
+                    {
+                        spawner.Channel = renamed;
+                    }
+                }
+                foreach (EffectModuleInstance module in copy.Behavior)
+                {
+                    module.Id = Guid.NewGuid();
+                    foreach (EffectParamValue value in module.Params)
+                    {
+                        if (channelNames.TryGetValue(value.Channel, out string? renamed))
+                        {
+                            value.Channel = renamed;
+                        }
+                        if (value.Source == EffectParamSource.Input)
+                        {
+                            ResolveDetachedInput(value, reference, child);
+                        }
+                    }
+                }
+                parts.Add(copy);
+            }
+            Mutate("Detach reference", () =>
+            {
+                Asset.References.Remove(reference);
+                Asset.Parts.AddRange(parts);
+                foreach (string name in channelNames.Values)
+                {
+                    Asset.Channels.Add(new EffectChannelDef { Name = name });
+                }
+            });
+            return true;
+        }
+
+        /// <summary>切り離した Part のパラメータが参照先の Input を読んでいたら、結び付けの先へ付け替える。</summary>
+        private static void ResolveDetachedInput(EffectParamValue value, EffectReference reference, EffectAsset child)
+        {
+            EffectReferenceInput? binding = reference.Inputs.FirstOrDefault(i => i.Name == value.Input);
+            if (binding is { Source: EffectReferenceInputSource.Input })
+            {
+                value.Input = binding.Input; // 親の Input を読む(取り込み方はそのまま)
+                return;
+            }
+            Vector4 constant = binding?.Value ?? child.Inputs.FirstOrDefault(i => i.Name == value.Input)?.Default ?? default;
+            value.Source = EffectParamSource.Constant;
+            value.Value = constant;
+            value.Max = constant;
+            value.Input = string.Empty;
+            value.Capture = EffectInputCapture.Default;
+        }
+
+        private static string Sanitize(string name)
+        {
+            string text = new(name.Where(char.IsLetterOrDigit).ToArray());
+            return text.Length > 0 && char.IsLetter(text[0]) ? text : "Ref" + text;
+        }
+
         // ---- Inputs / Channels / 全体 ----
 
         public EffectInput AddInput(string name, EffectValueType type)
@@ -457,7 +636,7 @@ namespace ZenEditor.Effect.Editing
 
         /// <summary><see cref="Analyze"/> の結果全体(Part ごとの配置・メモリも見る呼び出し側向け)。</summary>
         public EffectCompileResult AnalyzeResult(string name) =>
-            new EffectCompiler(Library).Compile(Asset, name, new EffectCompileOptions { CompileShaders = false });
+            new EffectCompiler(Library).Compile(Asset, name, CompileOptions(compileShaders: false));
 
         private static string UniqueName(string name, IEnumerable<string> existing)
         {

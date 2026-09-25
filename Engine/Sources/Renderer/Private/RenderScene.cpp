@@ -69,6 +69,7 @@ namespace zen
 		// 共有マテリアルバッファは参照で結線(SRV index は feature が record 時に毎フレーム pull する。
 		// index をキャッシュするとバッファ再生成=SRV 変化で stale になるため、キャッシュ API は持たない)。
 		_meshFeature->SetMaterialSystem(&system.GetMaterialSystem());
+		_effects->SetMaterialSystem(&system.GetMaterialSystem()); // 粒をマテリアルで描くときの共有パラメータバッファ
 
 		// 型キー登録(Get<T>/Find<T>)。typed getter と同じ実体を指す非所有ビュー。
 		RegisterFeature(FeatureKey<MeshFeature>(), _meshFeature.get());

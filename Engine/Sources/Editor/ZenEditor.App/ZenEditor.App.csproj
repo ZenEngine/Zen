@@ -13,6 +13,7 @@
   <ItemGroup>
     <!-- AssetPathResolver 等の internal をテストから検証する(cook-on-resolve の atomic publish/直列化/循環)。 -->
     <InternalsVisibleTo Include="ZenEditor.Tests" />
+    <InternalsVisibleTo Include="ZenEditor.UITests" />
   </ItemGroup>
 
   <ItemGroup>

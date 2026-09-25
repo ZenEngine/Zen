@@ -9,6 +9,7 @@
 #include "MaterialPreviewController.h"
 #include "EffectPreviewController.h"
 #include "AnimationPreviewController.h"
+#include "UiLayoutPreviewController.h"
 #include <ZnAppCore/PlatformBase/InputReply.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnRenderer/RenderPipeline.h>
@@ -67,6 +68,8 @@ namespace zen
 			UiRenderer* renderer{ nullptr };                 // swapchain リサイズ追従(非所有)
 			PreviewViewportSession* owner{ nullptr };        // クリックピックの届け先(非所有)
 			bool closeRequested{ false };                    // 所有者(subsystem)が Tick 冒頭で消費
+			// false = マウスを orbit へ渡さない(UI レイアウトプレビュー: 左ボタンはノードの選択と移動、カメラは固定)。
+			bool forwardMouseToClient{ true };
 
 			// クリック判定(左ボタンの押下→ほぼ動かず離す)。orbit の左ドラッグと共存させるため、
 			// 押している間の移動量がしきい値未満のときだけ「クリック」としてピックへ回す。
@@ -90,12 +93,26 @@ namespace zen
 				}
 				lastX = x;
 				lastY = y;
-				return clientListener != nullptr ? clientListener->OnMouseMove(window, x, y) : InputReply::Unhandled();
+				if (!forwardMouseToClient && leftPressed && owner != nullptr)
+				{
+					owner->HandleUiLayoutPointer(UiLayoutPointer::Move, x, y);
+				}
+				return clientListener != nullptr && forwardMouseToClient ? clientListener->OnMouseMove(window, x, y) : InputReply::Unhandled();
 			}
 			InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers) override
 			{
 				if (button == MouseButton::Left)
 				{
+					if (!forwardMouseToClient)
+					{
+						// UI レイアウトプレビュー: 押下で選択、押したままの移動でドラッグ移動(クリック判定は使わない)。
+						if (pressed != leftPressed && owner != nullptr)
+						{
+							owner->HandleUiLayoutPointer(pressed ? UiLayoutPointer::Down : UiLayoutPointer::Up, lastX, lastY);
+						}
+						leftPressed = pressed;
+						return InputReply::Unhandled();
+					}
 					if (pressed)
 					{
 						leftPressed = true;
@@ -110,11 +127,11 @@ namespace zen
 						}
 					}
 				}
-				return clientListener != nullptr ? clientListener->OnMouseButton(window, button, pressed, modifiers) : InputReply::Unhandled();
+				return clientListener != nullptr && forwardMouseToClient ? clientListener->OnMouseButton(window, button, pressed, modifiers) : InputReply::Unhandled();
 			}
 			InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override
 			{
-				return clientListener != nullptr ? clientListener->OnMouseWheel(window, deltaX, deltaY) : InputReply::Unhandled();
+				return clientListener != nullptr && forwardMouseToClient ? clientListener->OnMouseWheel(window, deltaX, deltaY) : InputReply::Unhandled();
 			}
 			InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override
 			{
@@ -148,6 +165,7 @@ namespace zen
 		std::unique_ptr<MaterialPreviewController> materialController{};
 		std::unique_ptr<EffectPreviewController> effectController{};
 		std::unique_ptr<AnimationPreviewController> animController{};
+		std::unique_ptr<UiLayoutPreviewController> uiLayoutController{};
 		ViewportId viewportId{ ViewportId::invalid() };
 		InputAdapter adapter{};
 		bool environmentEnabled{ true };
@@ -209,6 +227,7 @@ namespace zen
 		_state->materialController = std::make_unique<MaterialPreviewController>(*_state->scene, _resources);
 		_state->effectController = std::make_unique<EffectPreviewController>(*_state->scene, _resources);
 		_state->animController = std::make_unique<AnimationPreviewController>(*_state->scene, _resources);
+		_state->uiLayoutController = std::make_unique<UiLayoutPreviewController>();
 	}
 
 	void PreviewViewportSession::EnsureWindowOpen()
@@ -278,6 +297,7 @@ namespace zen
 	{
 		if (_state != nullptr && _state->window != nullptr)
 		{
+			HideUiLayout(); // プールに戻る窓に UI の面を残さない(次の持ち主が別の型でも映らない)
 			_state->window->Hide(); // 非可視=UiApplication の描画ループから外れる(Present しない)
 		}
 	}
@@ -305,9 +325,15 @@ namespace zen
 	// (例: StaticMesh を見ていた窓を Material エディタが掴む)ため、片付けを怠ると前回の
 	// メッシュ/球/Prefab が新しい表示に重なって映る。
 
+	ViewportId PreviewViewportSession::Viewport() const noexcept
+	{
+		return _state != nullptr ? _state->viewportId : ViewportId::invalid();
+	}
+
 	void PreviewViewportSession::ShowStaticMesh(const Guid& meshGuid, const uint64_t requestId)
 	{
 		EnsureState();
+		HideUiLayout();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
 		_state->effectController->Hide();
@@ -318,6 +344,7 @@ namespace zen
 	void PreviewViewportSession::ShowSkinnedMesh(const Guid& meshGuid, const uint64_t requestId)
 	{
 		EnsureState();
+		HideUiLayout();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
 		_state->effectController->Hide();
@@ -328,6 +355,7 @@ namespace zen
 	void PreviewViewportSession::ShowPrefab(const Guid& prefabGuid, const uint64_t requestId)
 	{
 		EnsureState();
+		HideUiLayout();
 		_state->meshController->Hide();
 		_state->materialController->Hide();
 		_state->effectController->Hide();
@@ -338,6 +366,7 @@ namespace zen
 	void PreviewViewportSession::ShowMaterial(const Guid& materialGuid, const uint64_t requestId)
 	{
 		EnsureState();
+		HideUiLayout();
 		_state->meshController->Hide();
 		_state->prefabController->Hide();
 		_state->animController->Hide();
@@ -360,6 +389,7 @@ namespace zen
 	void PreviewViewportSession::ShowEffect(const Guid& effectGuid, const uint64_t requestId)
 	{
 		EnsureState();
+		HideUiLayout();
 		_state->meshController->Hide();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
@@ -382,6 +412,7 @@ namespace zen
 	void PreviewViewportSession::ShowSkeleton(const Guid& skeletonGuid, const uint64_t requestId)
 	{
 		EnsureState();
+		HideUiLayout();
 		_state->meshController->Hide();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
@@ -393,6 +424,7 @@ namespace zen
 		const Guid& skinnedMeshGuid, const uint64_t requestId)
 	{
 		EnsureState();
+		HideUiLayout();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
 		_state->effectController->Hide();
@@ -433,6 +465,20 @@ namespace zen
 	{
 		return _state != nullptr && _state->animController != nullptr
 			&& _state->animController->ConsumePickedJoint(outPathHash);
+	}
+
+	void PreviewViewportSession::HandleUiLayoutPointer(const UiLayoutPointer kind, const float x, const float y)
+	{
+		if (_state == nullptr || _state->uiLayoutController == nullptr || !_state->uiLayoutController->IsShown())
+		{
+			return;
+		}
+		switch (kind)
+		{
+		case UiLayoutPointer::Down: _state->uiLayoutController->PointerDown(x, y); break;
+		case UiLayoutPointer::Move: _state->uiLayoutController->PointerMove(x, y); break;
+		case UiLayoutPointer::Up: _state->uiLayoutController->PointerUp(); break;
+		}
 	}
 
 	void PreviewViewportSession::HandleViewportClick(const float x, const float y)
@@ -636,6 +682,10 @@ namespace zen
 		}
 
 		PreviewViewportSession* const self{ static_cast<PreviewViewportSession*>(user) };
+		if (self != nullptr && self->_state != nullptr && self->_state->uiLayoutController != nullptr)
+		{
+			self->_state->uiLayoutController->DrawSelectionOverlay();
+		}
 		if (self == nullptr || self->_state == nullptr || !self->_state->meshStatsVisible)
 		{
 			return;
@@ -664,6 +714,17 @@ namespace zen
 		// per-window 経路の「普通の窓」なので、ここで item を出す以外に特別な描画はない。
 		if (_state == nullptr || _state->window == nullptr || !_state->window->IsVisible())
 		{
+			return;
+		}
+		// UI レイアウトプレビューは 2D だけ: viewport を発行しない(= 3D パイプラインもシーン更新も回さない)。
+		// 窓はクリア → UI の面(UiSystem が駆動)だけで描かれる。
+		if (_state->uiLayoutController->IsShown())
+		{
+			_state->uiLayoutController->Update();
+			if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
+			{
+				renderer->SetViewportDrawItems(*_state->window, Span<const ViewportDrawItem>{});
+			}
 			return;
 		}
 		if (_state->client)
@@ -764,6 +825,43 @@ namespace zen
 					*_state->window, Span<const ViewportDrawItem>{ &previewItem, 1 });
 			}
 		}
+	}
+
+	void PreviewViewportSession::ShowUiLayout()
+	{
+		EnsureState();
+		_state->meshController->Hide();
+		_state->prefabController->Hide();
+		_state->materialController->Hide();
+		_state->effectController->Hide();
+		_state->animController->Hide();
+		if (_state->window != nullptr)
+		{
+			_state->uiLayoutController->Show(_state->window);
+		}
+		_state->adapter.forwardMouseToClient = false;
+	}
+
+	void PreviewViewportSession::HideUiLayout()
+	{
+		if (_state == nullptr || _state->uiLayoutController == nullptr)
+		{
+			return;
+		}
+		_state->uiLayoutController->Hide();
+		_state->adapter.forwardMouseToClient = true;
+	}
+
+	void PreviewViewportSession::SetUiLayoutPreviewState(const StringView markup, const StringView selectedPath)
+	{
+		EnsureState();
+		_state->uiLayoutController->SetState(markup, selectedPath);
+	}
+
+	bool PreviewViewportSession::ConsumeUiLayoutEvent(UiLayoutPreviewEvent& outEvent)
+	{
+		return _state != nullptr && _state->uiLayoutController != nullptr
+			&& _state->uiLayoutController->ConsumeEvent(outEvent);
 	}
 
 	void PreviewViewportSession::DetachInput()

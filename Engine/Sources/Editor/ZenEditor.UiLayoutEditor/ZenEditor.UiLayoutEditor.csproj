@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    UI レイアウトエディタ(UMG 相当)。ウィジェットツリーの階層パネルと、選択ウィジェットの詳細パネル。
-    ウィジェットの型・プロパティの真実は C++ の TypeInfo(reflection schema)なので、この層は
-    型を一つも C# で再定義しない ── スキーマから引いた ZnClass と StructValue だけで編集する。
+    UI レイアウトエディタ(UMG 相当・タブ)。パレット / 階層 / 詳細パネル。設計 = Docs/Design/UiLayoutEditor.md。
+    ウィジェットの型・プロパティの真実は C++ の TypeInfo(reflection schema)、作法(子の数・Slot・パレット)の
+    真実は C++ のウィジェット自身(IUiWidgetCatalog 経由)なので、この層は型も表も C# で再定義しない。
     保存はオーサリング JSON(C++ UiLayoutSerializer と同形)。cook はアセットパイプライン側。
   -->
   <PropertyGroup>
@@ -26,6 +26,17 @@
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
+    <!-- ライブプレビュー(ランタイムのプレビューセッションを埋め込む)。トランスポート(Ipc)は RuntimePreview の
+         IUiLayoutPreviewChannel の背後 = 機能エディタは Ipc を参照しない(FeatureEditorTransportIsolationTests)。 -->
+    <ProjectReference Include="..\ZenEditor.RuntimePreview\ZenEditor.RuntimePreview.csproj" />
+    <!-- TreeDataGrid は NuGet(11.3+ は商用ライセンス必須)でなく、ローカルの MIT 版 11.1.0 ソースを参照。 -->
+    <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+    <InternalsVisibleTo Include="ZenEditor.UITests" />
   </ItemGroup>
 
   <ItemGroup>

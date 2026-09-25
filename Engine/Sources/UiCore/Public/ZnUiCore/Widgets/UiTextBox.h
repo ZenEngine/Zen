@@ -4,23 +4,23 @@
 #include <ZnUiCore/Style/UiStyles.h>
 #include <ZnUiCore/Text/UiFontProvider.h>
 #include <ZnUiCore/Text/UiTextEditBuffer.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Widgets/UiLeafWidget.h>
 
 namespace zen::ui
 {
 	struct UiTextBoxStyle final
 	{
-		UiColor background{ 0.09f, 0.10f, 0.12f, 1.0f };
-		UiColor backgroundFocused{ 0.07f, 0.08f, 0.10f, 1.0f };
-		UiColor border{ 1.0f, 1.0f, 1.0f, 0.14f };
-		UiColor borderHovered{ 1.0f, 1.0f, 1.0f, 0.28f };
-		UiColor borderFocused{ 0.55f, 0.85f, 1.0f, 1.0f };
-		UiColor text{ UiColor::White };
-		UiColor placeholder{ 1.0f, 1.0f, 1.0f, 0.35f };
-		UiColor selection{ 0.35f, 0.60f, 1.0f, 0.45f };
-		UiColor caret{ UiColor::White };
-		UiColor composition{ 0.55f, 0.85f, 1.0f, 1.0f };	// IME 未確定の下線
-		UiColor disabled{ 0.16f, 0.17f, 0.19f, 0.55f };
+		LinearColor background{ LinearColor::FromSrgb(0.09f, 0.10f, 0.12f, 1.0f) };
+		LinearColor backgroundFocused{ LinearColor::FromSrgb(0.07f, 0.08f, 0.10f, 1.0f) };
+		LinearColor border{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.14f) };
+		LinearColor borderHovered{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.28f) };
+		LinearColor borderFocused{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f) };
+		LinearColor text{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
+		LinearColor placeholder{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.35f) };
+		LinearColor selection{ LinearColor::FromSrgb(0.35f, 0.60f, 1.0f, 0.45f) };
+		LinearColor caret{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
+		LinearColor composition{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f) };	// IME 未確定の下線
+		LinearColor disabled{ LinearColor::FromSrgb(0.16f, 0.17f, 0.19f, 0.55f) };
 		float fontSize{ 16.0f };
 		float cornerRadius{ 4.0f };
 		float borderThickness{ 1.0f };
@@ -39,7 +39,7 @@ namespace zen::ui
 	* - 通知: OnTextChanged(操作起点の変更のみ。SetText は通知しない=binding でループしない)、OnSubmit。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiTextBox final : public UiWidget
+	class ZNUICORE_API UiTextBox final : public UiLeafWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:
@@ -52,6 +52,12 @@ namespace zen::ui
 		[[nodiscard]] StringView GetText() const noexcept { return _buffer.GetText(); }
 
 		void SetPlaceholder(StringView text);
+
+		void ApplyDesignerDefaults() override
+		{
+			SetPreferredSize(Vector2f{ 200.0f, 36.0f });
+			SetPlaceholder(u8"Text");
+		}
 		void SetFontSize(float size);
 		void SetMultiLine(bool multiLine);
 		[[nodiscard]] bool IsMultiLine() const noexcept { return _multiLine; }

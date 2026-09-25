@@ -15,6 +15,12 @@ namespace zen::ui
 	class ZNUICORE_API UiOverlay : public UiPanel
 	{
 		ZEN_REFLECT_BODY()
+	public:
+		[[nodiscard]] UiSlotFields GetChildSlotFields() const noexcept override
+		{
+			return UiSlotFields::Margin | UiSlotFields::Anchors | UiSlotFields::AnchorOffset;
+		}
+
 	protected:
 		[[nodiscard]] Vector2f MeasureContent(const UiConstraints& constraints) override;
 		void ArrangeContent(const UiRect& finalRect) override;

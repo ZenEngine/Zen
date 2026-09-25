@@ -116,8 +116,8 @@ namespace
 		EXPECT_EQ(checkPtr->GetArrangedRect().size, (Vector2f{ 32.0f, 32.0f }));
 
 		// Text: fontSize/color の一括適用。
-		auto text{ Text().Style(UiTextStyle{ .fontSize = 24.0f, .color = UiColor{ 1.0f, 0.0f, 0.0f, 1.0f } }).Build() };
+		auto text{ Text().Style(UiTextStyle{ .fontSize = 24.0f, .color = LinearColor::FromSrgb(1.0f, 0.0f, 0.0f, 1.0f) }).Build() };
 		EXPECT_FLOAT_EQ(text->GetFontSize(), 24.0f);
-		EXPECT_EQ(text->GetColor(), (UiColor{ 1.0f, 0.0f, 0.0f, 1.0f }));
+		EXPECT_EQ(text->GetColor(), (LinearColor::FromSrgb(1.0f, 0.0f, 0.0f, 1.0f)));
 	}
 }

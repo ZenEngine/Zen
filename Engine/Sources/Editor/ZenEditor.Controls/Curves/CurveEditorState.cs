@@ -189,6 +189,9 @@ namespace ZenEditor.Controls.Curves
         public double HandleHitRadius { get; set; } = 6;
         /// <summary>ハンドルの長さ(px、固定)。</summary>
         public double HandleLength { get; set; } = 40;
+
+        /// <summary>ハンドルドラッグで付けられる画面上の最大角度(度)。90° ちょうどは傾き無限大になるので手前で止める。</summary>
+        public double MaxHandleAngleDegrees { get; set; } = 89;
         /// <summary>カーブ線のヒット距離(px)。</summary>
         public double CurveHitDistance { get; set; } = 5;
         /// <summary>この距離(px)未満の移動はクリック扱い(ジェスチャ未開始)。</summary>
@@ -413,14 +416,18 @@ namespace ZenEditor.Controls.Curves
             return m.Rate.TicksToSeconds(Math.Abs(m.Keys[i].Tick - m.Keys[j].Tick));
         }
 
-        /// <summary>ハンドル先端の画面位置 → 傾き(値/秒)。<paramref name="isIn"/> なら左向き。水平方向 0 は微小値にクランプ。</summary>
+        /// <summary>
+        /// ハンドル先端の画面位置 → 傾き(値/秒)。<paramref name="isIn"/> なら左向き。画面上の角度を
+        /// ±<see cref="MaxHandleAngleDegrees"/> で頭打ちにする(真上/キーの後ろへ引いても傾きが天井知らずにならない)。
+        /// </summary>
         public float SlopeFromHandle(int curve, double keyX, double keyY, double px, double py, bool isIn)
         {
             double dx = px - keyX;
             double dy = py - keyY;
             if (isIn) { dx = -dx; dy = -dy; }
-            if (dx < 1e-3) { dx = 1e-3; }
-            double slopePx = -dy / dx;
+            double maxAngle = Math.Clamp(MaxHandleAngleDegrees, 0, 89.9) * (Math.PI / 180);
+            double angle = Math.Clamp(Math.Atan2(-dy, Math.Max(dx, 0)), -maxAngle, maxAngle); // y は下向き
+            double slopePx = Math.Tan(angle);
             return (float)(slopePx * PixelsPerSecond / (Values.PixelsPerValue * DisplayScaleOf(curve)));
         }
 

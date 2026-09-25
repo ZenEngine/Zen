@@ -1,15 +1,15 @@
 #pragma once
 
 #include <ZnCore/Delegate/Delegate.h>
-#include <ZnUiCore/Paint/UiColor.h>
+#include <ZnUiCore/Paint/UiVertexColor.h>
 #include <ZnUiCore/Widgets/UiPanel.h>
 
 namespace zen::ui
 {
 	struct UiSplitterStyle final
 	{
-		UiColor divider{ 1.0f, 1.0f, 1.0f, 0.06f };
-		UiColor dividerHovered{ 0.55f, 0.85f, 1.0f, 0.6f };
+		LinearColor divider{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.06f) };
+		LinearColor dividerHovered{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 0.6f) };
 		float thickness{ 6.0f };
 	};
 
@@ -39,6 +39,10 @@ namespace zen::ui
 
 		[[nodiscard]] UiRect GetDividerRect() const noexcept;
 		[[nodiscard]] bool IsDragging() const noexcept { return _dragging; }
+
+		/** 子は 2 つ(1 つ目=左/上、2 つ目=右/下)。3 つ目以降は配置されない。 */
+		[[nodiscard]] uint32_t GetMaxDataChildren() const noexcept override { return 2u; }
+		[[nodiscard]] UiSlotFields GetChildSlotFields() const noexcept override { return UiSlotFields::Margin; }
 
 		[[nodiscard]] CursorShape GetCursorShape() const noexcept override;
 		void OnPointerEnter() override;

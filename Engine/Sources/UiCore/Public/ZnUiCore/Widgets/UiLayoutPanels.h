@@ -50,6 +50,11 @@ namespace zen::ui
 		[[nodiscard]] std::size_t RowCount() const noexcept { return _rows.Num() > 0 ? _rows.Num() : 1; }
 		[[nodiscard]] std::size_t ColumnCount() const noexcept { return _columns.Num() > 0 ? _columns.Num() : 1; }
 
+		[[nodiscard]] UiSlotFields GetChildSlotFields() const noexcept override
+		{
+			return UiSlotFields::Margin | UiSlotFields::GridCell | UiSlotFields::CrossAlignment;
+		}
+
 	protected:
 		[[nodiscard]] Vector2f MeasureContent(const UiConstraints& constraints) override;
 		void ArrangeContent(const UiRect& finalRect) override;
@@ -81,6 +86,11 @@ namespace zen::ui
 	public:
 		void SetLastChildFill(bool fill);
 
+		[[nodiscard]] UiSlotFields GetChildSlotFields() const noexcept override
+		{
+			return UiSlotFields::Margin | UiSlotFields::Dock;
+		}
+
 	protected:
 		[[nodiscard]] Vector2f MeasureContent(const UiConstraints& constraints) override;
 		void ArrangeContent(const UiRect& finalRect) override;
@@ -100,6 +110,8 @@ namespace zen::ui
 	public:
 		void SetDirection(UiStackDirection direction);
 		void SetSpacing(Vector2f spacing);
+
+		[[nodiscard]] UiSlotFields GetChildSlotFields() const noexcept override { return UiSlotFields::Margin; }
 
 	protected:
 		[[nodiscard]] Vector2f MeasureContent(const UiConstraints& constraints) override;

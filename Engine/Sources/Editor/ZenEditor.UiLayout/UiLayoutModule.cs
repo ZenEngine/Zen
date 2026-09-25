@@ -11,7 +11,12 @@ namespace ZenEditor.UiLayout
     [Module(ModuleKind.Runtime)]
     public sealed class UiLayoutModule : IModule
     {
-        public void RegisterServices(IServiceCollection services) =>
+        public void RegisterServices(IServiceCollection services)
+        {
             services.AddSingleton<IModuleContribution, UiLayoutContribution>();
+            // ウィジェットの作法(パレット・子の数・Slot)は cook と同じ native DLL に問い合わせる。
+            // 最初に使われたとき(= レイアウトエディタを開いたとき)に 1 回だけ読む。
+            services.AddSingleton<IUiWidgetCatalog>(_ => UiWidgetCatalog.LoadNative());
+        }
     }
 }

@@ -75,6 +75,8 @@ namespace zen::ui
 	* - margin: 全パネル共通。
 	* - anchors / anchorOffset: UiOverlay(アンカー配置)が解釈。
 	* - crossAlignment / flexGrow: UiStackPanel(交差軸の揃え / 主軸の余白分配)が解釈。
+	* - horizontalAlignment / verticalAlignment: 中身を 1 つ揃えて置く型(UiButton)が解釈。margin はその中身の外側余白
+	*   (ボタン自身の内側余白 = padding ではない。同じ余白を二重に持たない)。
 	*/
 	ZNSTRUCT()
 	struct UiLayoutParams final
@@ -105,5 +107,66 @@ namespace zen::ui
 		//--- UiDockPanel が解釈
 		ZNPROPERTY()
 		UiDock dock{ UiDock::Left };
+
+		//--- 中身を揃えて置く型(UiButton)が解釈。既定は中央(ボタンの中身の典型)。他の型は読まない。
+		ZNPROPERTY()
+		UiAlignment horizontalAlignment{ UiAlignment::Center };
+		ZNPROPERTY()
+		UiAlignment verticalAlignment{ UiAlignment::Center };
 	};
+
+	/**
+	* 親パネルが子の UiLayoutParams のどのフィールドを読むか(ビット集合)。
+	* パネルは UiWidget::GetChildSlotFields で申告する —— 真実は「実際に読んでいる Measure/Arrange」で、
+	* 申告はそれと一致させる。エディタはこれで詳細パネルの Slot 欄を親ごとに絞る。
+	*/
+	enum class UiSlotFields : uint16_t
+	{
+		None = 0,
+		Margin = 1u << 0,
+		Anchors = 1u << 1,
+		AnchorOffset = 1u << 2,
+		CrossAlignment = 1u << 3,
+		FlexGrow = 1u << 4,
+		GridCell = 1u << 5,	// gridRow / gridColumn / gridRowSpan / gridColumnSpan
+		Dock = 1u << 6,
+		HorizontalAlignment = 1u << 7,
+		VerticalAlignment = 1u << 8,
+	};
+
+	[[nodiscard]] constexpr UiSlotFields operator|(const UiSlotFields a, const UiSlotFields b) noexcept
+	{
+		return static_cast<UiSlotFields>(static_cast<uint16_t>(a) | static_cast<uint16_t>(b));
+	}
+
+	[[nodiscard]] constexpr bool HasAnySlotField(const UiSlotFields set, const UiSlotFields fields) noexcept
+	{
+		return (static_cast<uint16_t>(set) & static_cast<uint16_t>(fields)) != 0;
+	}
+
+	/** UiSlotFields のビット → UiLayoutParams のフィールド名(リフレクション名。1 ビットが複数フィールドを持つことがある)。 */
+	struct UiSlotFieldName final
+	{
+		UiSlotFields bit;
+		const char8_t* fieldName;
+	};
+
+	/** 対応表。名前が UiLayoutParams の ZNPROPERTY と一致することは UiCoreTests が検査する。 */
+	inline constexpr UiSlotFieldName kUiSlotFieldNames[]{
+		{ UiSlotFields::Margin, u8"margin" },
+		{ UiSlotFields::Anchors, u8"anchors" },
+		{ UiSlotFields::AnchorOffset, u8"anchorOffset" },
+		{ UiSlotFields::CrossAlignment, u8"crossAlignment" },
+		{ UiSlotFields::FlexGrow, u8"flexGrow" },
+		{ UiSlotFields::GridCell, u8"gridRow" },
+		{ UiSlotFields::GridCell, u8"gridColumn" },
+		{ UiSlotFields::GridCell, u8"gridRowSpan" },
+		{ UiSlotFields::GridCell, u8"gridColumnSpan" },
+		{ UiSlotFields::Dock, u8"dock" },
+		{ UiSlotFields::HorizontalAlignment, u8"horizontalAlignment" },
+		{ UiSlotFields::VerticalAlignment, u8"verticalAlignment" },
+	};
+
+	/** データ(マークアップ)から受け取れる子の数に上限が無いことを表す値。 */
+	inline constexpr uint32_t kUiUnlimitedChildren{ (std::numeric_limits<uint32_t>::max)() };	// 括弧 = Windows.h の max マクロ除け
 }

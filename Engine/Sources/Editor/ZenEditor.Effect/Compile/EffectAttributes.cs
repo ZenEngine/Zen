@@ -88,6 +88,10 @@ namespace ZenEditor.Effect.Compile
             {
                 list.Add(Velocity);
             }
+            if (look.SubUVColumns * look.SubUVRows > 1)
+            {
+                list.Add(SubUVIndex); // フリップブックのコマ(書くモジュールが無ければ 0 = 最初のコマ)
+            }
             return list;
         }
     }

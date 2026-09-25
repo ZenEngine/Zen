@@ -40,12 +40,13 @@ static_assert(alignof(::zen::ConsoleCommandMsg) == 8, "product layout drift: Con
 static_assert(offsetof(::zen::ConsoleCommandMsg, commandLine) == 0, "product layout drift: ConsoleCommandMsg.commandLine");
 static_assert(offsetof(::zen::ConsoleCommandMsg, requestId) == 8, "product layout drift: ConsoleCommandMsg.requestId");
 
-static_assert(sizeof(::zen::CaptureViewportMsg) == 24, "product layout drift: CaptureViewportMsg");
+static_assert(sizeof(::zen::CaptureViewportMsg) == 32, "product layout drift: CaptureViewportMsg");
 static_assert(alignof(::zen::CaptureViewportMsg) == 8, "product layout drift: CaptureViewportMsg");
 static_assert(offsetof(::zen::CaptureViewportMsg, requestId) == 0, "product layout drift: CaptureViewportMsg.requestId");
 static_assert(offsetof(::zen::CaptureViewportMsg, sessionId) == 8, "product layout drift: CaptureViewportMsg.sessionId");
 static_assert(offsetof(::zen::CaptureViewportMsg, maxWidth) == 16, "product layout drift: CaptureViewportMsg.maxWidth");
 static_assert(offsetof(::zen::CaptureViewportMsg, maxHeight) == 20, "product layout drift: CaptureViewportMsg.maxHeight");
+static_assert(offsetof(::zen::CaptureViewportMsg, source) == 24, "product layout drift: CaptureViewportMsg.source");
 
 static_assert(sizeof(::zen::SetSelectionMsg) == 8, "product layout drift: SetSelectionMsg");
 static_assert(alignof(::zen::SetSelectionMsg) == 4, "product layout drift: SetSelectionMsg");
@@ -175,6 +176,19 @@ static_assert(offsetof(::zen::SetEffectPreviewStateMsg, floor) == 13, "product l
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, move) == 14, "product layout drift: SetEffectPreviewStateMsg.move");
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, _reserved) == 15, "product layout drift: SetEffectPreviewStateMsg._reserved");
 
+static_assert(sizeof(::zen::SetUiLayoutPreviewStateMsg) == 24, "product layout drift: SetUiLayoutPreviewStateMsg");
+static_assert(alignof(::zen::SetUiLayoutPreviewStateMsg) == 8, "product layout drift: SetUiLayoutPreviewStateMsg");
+static_assert(offsetof(::zen::SetUiLayoutPreviewStateMsg, sessionId) == 0, "product layout drift: SetUiLayoutPreviewStateMsg.sessionId");
+static_assert(offsetof(::zen::SetUiLayoutPreviewStateMsg, markup) == 8, "product layout drift: SetUiLayoutPreviewStateMsg.markup");
+static_assert(offsetof(::zen::SetUiLayoutPreviewStateMsg, selectedPath) == 16, "product layout drift: SetUiLayoutPreviewStateMsg.selectedPath");
+
+static_assert(sizeof(::zen::UiLayoutPreviewEventMsg) == 24, "product layout drift: UiLayoutPreviewEventMsg");
+static_assert(alignof(::zen::UiLayoutPreviewEventMsg) == 8, "product layout drift: UiLayoutPreviewEventMsg");
+static_assert(offsetof(::zen::UiLayoutPreviewEventMsg, sessionId) == 0, "product layout drift: UiLayoutPreviewEventMsg.sessionId");
+static_assert(offsetof(::zen::UiLayoutPreviewEventMsg, kind) == 8, "product layout drift: UiLayoutPreviewEventMsg.kind");
+static_assert(offsetof(::zen::UiLayoutPreviewEventMsg, _reserved) == 12, "product layout drift: UiLayoutPreviewEventMsg._reserved");
+static_assert(offsetof(::zen::UiLayoutPreviewEventMsg, text) == 16, "product layout drift: UiLayoutPreviewEventMsg.text");
+
 static_assert(sizeof(::zen::EffectPreviewPartStats) == 48, "product layout drift: EffectPreviewPartStats");
 static_assert(alignof(::zen::EffectPreviewPartStats) == 4, "product layout drift: EffectPreviewPartStats");
 static_assert(offsetof(::zen::EffectPreviewPartStats, capacity) == 0, "product layout drift: EffectPreviewPartStats.capacity");
@@ -210,11 +224,12 @@ static_assert(sizeof(::zen::SceneBeginLoadMsg) == 16, "product layout drift: Sce
 static_assert(alignof(::zen::SceneBeginLoadMsg) == 8, "product layout drift: SceneBeginLoadMsg");
 static_assert(offsetof(::zen::SceneBeginLoadMsg, level) == 0, "product layout drift: SceneBeginLoadMsg.level");
 
-static_assert(sizeof(::zen::SceneGameSettingsMsg) == 40, "product layout drift: SceneGameSettingsMsg");
+static_assert(sizeof(::zen::SceneGameSettingsMsg) == 48, "product layout drift: SceneGameSettingsMsg");
 static_assert(alignof(::zen::SceneGameSettingsMsg) == 8, "product layout drift: SceneGameSettingsMsg");
 static_assert(offsetof(::zen::SceneGameSettingsMsg, levelExperience) == 0, "product layout drift: SceneGameSettingsMsg.levelExperience");
 static_assert(offsetof(::zen::SceneGameSettingsMsg, projectExperience) == 16, "product layout drift: SceneGameSettingsMsg.projectExperience");
 static_assert(offsetof(::zen::SceneGameSettingsMsg, projectDefaultRules) == 32, "product layout drift: SceneGameSettingsMsg.projectDefaultRules");
+static_assert(offsetof(::zen::SceneGameSettingsMsg, levelExperienceChoice) == 40, "product layout drift: SceneGameSettingsMsg.levelExperienceChoice");
 
 static_assert(sizeof(::zen::SceneEndLoadMsg) == 1, "product layout drift: SceneEndLoadMsg");
 static_assert(alignof(::zen::SceneEndLoadMsg) == 1, "product layout drift: SceneEndLoadMsg");

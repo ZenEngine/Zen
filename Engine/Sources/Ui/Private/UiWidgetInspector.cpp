@@ -52,7 +52,7 @@ namespace zen
 			{
 				return true;
 			}
-			for (const std::unique_ptr<ui::UiWidget>& child : widget.GetChildren())
+			for (ui::UiWidget* const child : widget.GetChildren())
 			{
 				if (SubtreeMatches(*child, filter))
 				{
@@ -177,7 +177,7 @@ namespace zen
 		{
 			return;
 		}
-		const Span<const std::unique_ptr<ui::UiWidget>> children{ widget.GetChildren() };
+		const ui::UiChildList children{ widget.GetChildren() };
 		ImGuiTreeNodeFlags flags{ ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth };
 		if (children.empty())
 		{
@@ -223,7 +223,7 @@ namespace zen
 		}
 		if (opened)
 		{
-			for (const std::unique_ptr<ui::UiWidget>& child : children)
+			for (ui::UiWidget* const child : children)
 			{
 				DrawTree(*child, root, depth + 1);
 			}

@@ -72,19 +72,19 @@ namespace zen::ui
 	{
 		const UiRect& rect{ GetArrangedRect() };
 		const bool enabled{ IsEnabledInHierarchy() };
-		const UiColor& boxColor{ !enabled ? _style.disabled : (_hovered ? _style.boxHovered : _style.box) };
-		context.DrawList().AddRoundedRect(rect, _style.cornerRadius, context.ApplyOpacity(boxColor.ToRgba8()));
+		const LinearColor& boxColor{ !enabled ? _style.disabled : (_hovered ? _style.boxHovered : _style.box) };
+		context.DrawList().AddRoundedRect(rect, _style.cornerRadius, context.ApplyOpacity(ToVertexColor(boxColor)));
 		if (_checked)
 		{
-			const UiColor& checkColor{ enabled ? _style.check : _style.disabled };
+			const LinearColor& checkColor{ enabled ? _style.check : _style.disabled };
 			const float inset{ rect.Width() * 0.25f };
 			context.DrawList().AddRoundedRect(
 				rect.Deflate(UiMargin{ inset }), _style.cornerRadius * 0.5f,
-				context.ApplyOpacity(checkColor.ToRgba8()));
+				context.ApplyOpacity(ToVertexColor(checkColor)));
 		}
 		if (_focused)
 		{
-			context.DrawList().AddBorder(rect, 2.0f, context.ApplyOpacity(UiColor{ 1.0f, 1.0f, 1.0f, 0.8f }.ToRgba8()));
+			context.DrawList().AddBorder(rect, 2.0f, context.ApplyOpacity(ToVertexColor(LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.8f))));
 		}
 	}
 }

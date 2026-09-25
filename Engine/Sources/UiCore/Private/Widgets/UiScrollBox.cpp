@@ -18,18 +18,7 @@ namespace zen::ui
 		bar->SetOnScroll(TDelegate<void(float)>::CreateLambda([this](const float value) { ScrollToImmediate(value); }));
 		_scrollBar = bar.get();
 		SetParent(*bar, this);
-		_children.Add(std::move(bar));
-	}
-
-	void UiScrollBox::SetChild(std::unique_ptr<UiWidget> child)
-	{
-		ZEN_ASSERT(Content() == nullptr);
-		ZEN_ASSERT(!IsMounted());
-		if (child != nullptr)
-		{
-			SetParent(*child, this);
-			_children.Insert(0, std::move(child));
-		}
+		_scrollBarOwner = std::move(bar);
 	}
 
 	void UiScrollBox::SetScrollBarStyle(const UiScrollBarStyle& style)
@@ -60,7 +49,7 @@ namespace zen::ui
 
 	Vector2f UiScrollBox::MeasureContent(const UiConstraints& constraints)
 	{
-		UiWidget* const content{ Content() };
+		UiWidget* const content{ GetContent() };
 		(void)_scrollBar->Measure(UiConstraints::Loose(Vector2f{ kUiUnbounded, kUiUnbounded }));
 		if (content == nullptr)
 		{
@@ -76,7 +65,7 @@ namespace zen::ui
 
 	void UiScrollBox::ArrangeContent(const UiRect& finalRect)
 	{
-		UiWidget* const content{ Content() };
+		UiWidget* const content{ GetContent() };
 		if (content == nullptr)
 		{
 			_contentLength = 0.0f;

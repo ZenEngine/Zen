@@ -6,6 +6,7 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
 using ZenEditor.Effect;
+using ZenEditor.Effect.Editing;
 using ZenEditor.Effect.Modules;
 using ZenEditor.EffectEditor.ViewModels;
 using ZenEditor.EffectEditor.Views;
@@ -25,6 +26,13 @@ namespace ZenEditor.EffectEditor.Integration
             services.AddSingleton<IModuleContribution, EffectEditorContribution>();
             // プレビュー指標の受け口(RuntimeChannel.On は型ごとに 1 つ = 全タブで共有)。解決はプレビューを開くときだけ。
             services.AddSingleton<EffectPreviewMessages>();
+            // プレビューの状態の置き場(セッションが書き、effect.preview-status が読む)。
+            services.AddSingleton<EffectPreviewRegistry>();
+            // エディタで開いている Effect に対する Operations(ハンドラは UI スレッドで動く)。
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.EffectEditRequest, ZenEditor.Operations.Contracts.EffectEditResponse, EffectEditHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.EffectPreviewStatusRequest, ZenEditor.Operations.Contracts.EffectPreviewStatusResponse, EffectPreviewStatusHandler>(services);
         }
     }
 
@@ -73,16 +81,22 @@ namespace ZenEditor.EffectEditor.Integration
         public EditorTab Open(string virtualPath, EffectAsset asset, AssetId assetId)
         {
             ILogService? log = _services.GetService<ILogService>();
-            var vm = new EffectEditorViewModel(_services.GetRequiredService<IAssetManager>(), log);
+            var vm = new EffectEditorViewModel(_services.GetRequiredService<IAssetManager>(), log,
+                _services.GetService<IAssetRegistry>(), _services.GetService<IAssetTypeRegistry>(), _services.GetService<IThumbnailService>());
+            // ドキュメントは登録簿が持つ(Operations の effect.edit など外からの編集も同じドキュメントへ入る)。
             // モジュールは開くたびに読み直す(.slang を書き換えてから開き直せば反映される)。
-            vm.SetAsset(asset, assetId, virtualPath, EffectModuleLibrary.Load());
+            var documents = _services.GetRequiredService<IEffectDocumentRegistry>();
+            EffectDocument document = documents.Open(assetId, asset, EffectModuleLibrary.Load());
+            vm.SetDocument(document, assetId, virtualPath);
             var view = new EffectEditorView { DataContext = vm };
             EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            tab.Closed += () => documents.Close(assetId);
 
             if (_services.GetService<AssetPreviewService>() is { } preview && _services.GetService<RuntimeChannel>() is { } channel)
             {
                 EffectPreviewSession.Attach(vm, view, tab, assetId, preview, channel,
-                    _services.GetService<SceneSyncService>(), _services.GetRequiredService<EffectPreviewMessages>(), log);
+                    _services.GetService<SceneSyncService>(), _services.GetRequiredService<EffectPreviewMessages>(),
+                    _services.GetRequiredService<EffectPreviewRegistry>(), log);
             }
             else
             {

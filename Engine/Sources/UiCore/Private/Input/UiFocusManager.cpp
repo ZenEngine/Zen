@@ -18,7 +18,7 @@ namespace zen::ui
 			{
 				out.Add(&widget);
 			}
-			for (const std::unique_ptr<UiWidget>& child : widget.GetChildren())
+			for (UiWidget* const child : widget.GetChildren())
 			{
 				CollectFocusable(*child, enabled, out);
 			}

@@ -160,11 +160,20 @@ namespace ZenEditor.Effect
     public sealed class EffectLook
     {
         [ZnProperty] public EffectLookKind Kind { get; set; } = EffectLookKind.Sprite;
-        [ZnProperty] public AssetId Material { get; set; }
+
+        /// <summary>
+        /// 粒を描くマテリアル(Translucent / Additive。EffectSystem.md §3-2)。無効 = 組み込みの丸いスプライト。
+        /// 粒の色はマテリアルグラフの Particle Color ノードで読む。Hard 参照(Effect と一緒にロードされる)。
+        /// </summary>
+        [ZnProperty] public HardAssetId<ZenEditor.Material.MaterialAsset> Material { get; set; }
         [ZnProperty] public EffectSpriteFacing Facing { get; set; }
 
         /// <summary>ソフトフェードの距離(m)。背後の不透明面との奥行き差がこれ以下で薄くする。0 = しない。</summary>
         [ZnProperty] public float SoftFade { get; set; } = 0.25f;
+
+        /// <summary>SubUV フリップブックの列数・行数(1×1 = しない)。コマ番号は表示属性 SubUVIndex(Zen.SubUVAnimation など)。</summary>
+        [ZnProperty] public int SubUVColumns { get; set; } = 1;
+        [ZnProperty] public int SubUVRows { get; set; } = 1;
 
         public EffectLook Clone() => (EffectLook)MemberwiseClone();
     }
@@ -216,6 +225,70 @@ namespace ZenEditor.Effect
         public EffectInput Clone() => (EffectInput)MemberwiseClone();
     }
 
+    /// <summary>参照先の Input 1 つへ渡す値の出どころ(EffectSystem.md §1-1)。</summary>
+    public enum EffectReferenceInputSource : byte
+    {
+        /// <summary>定数(<see cref="EffectReferenceInput.Value"/>)。</summary>
+        Constant = 0,
+
+        /// <summary>親の Input(<see cref="EffectReferenceInput.Input"/>。型が同じものだけ)。</summary>
+        Input = 1,
+    }
+
+    /// <summary>参照先の Input 1 つの結び付け。書かれていない Input は参照先の既定値。</summary>
+    public sealed class EffectReferenceInput
+    {
+        /// <summary>参照先の Input 名。</summary>
+        [ZnProperty] public string Name { get; set; } = string.Empty;
+        [ZnProperty] public EffectReferenceInputSource Source { get; set; }
+        [ZnProperty] public Vector4 Value { get; set; }
+
+        /// <summary><see cref="EffectReferenceInputSource.Input"/> のときの親の Input 名。</summary>
+        [ZnProperty] public string Input { get; set; } = string.Empty;
+
+        public EffectReferenceInput Clone() => (EffectReferenceInput)MemberwiseClone();
+    }
+
+    /// <summary>
+    /// 別 Effect の参照(EffectSystem.md §1-1)。cook で参照先の Part を親の Part の並びへ展開する。
+    /// 変えられるのは配置と参照先の公開 Input だけ(中身を変えるなら参照先を直すか切り離す)。
+    /// <see cref="Id"/> は乱数の salt と Channel の分離に使う(並び順は使わない)。
+    /// </summary>
+    public sealed class EffectReference
+    {
+        [ZnProperty] public Guid Id { get; set; } = Guid.NewGuid();
+        [ZnProperty] public string Name { get; set; } = "Reference";
+        [ZnProperty] public bool Enabled { get; set; } = true;
+
+        /// <summary>参照先(内容を cook 時に焼き込む。ランタイムは参照先を別にロードしない)。</summary>
+        [ZnProperty] public AssetId Effect { get; set; }
+
+        /// <summary>親 Effect ローカルでの位置(m)・回転(度。ZXY 外部回転 = Transform と同じ)・一様スケール。</summary>
+        [ZnProperty] public Vector3 Position { get; set; }
+        [ZnProperty] public Vector3 Rotation { get; set; }
+        [ZnProperty] public float Scale { get; set; } = 1f;
+
+        [ZnProperty] public List<EffectReferenceInput> Inputs { get; set; } = new();
+
+        /// <summary>親 Effect ローカルへの変換(列ベクトル規約 = m * v。列 0..2 = 軸、列 3 = 位置)。</summary>
+        public Matrix44f LocalToParent() =>
+            Matrix44f.FromScaleRotationTranslation(new Vector3(Scale, Scale, Scale), RotationQuaternion(), Position);
+
+        /// <summary>回転(<see cref="Rotation"/> の度 → ZXY 外部回転のクォータニオン)。</summary>
+        public Quaternion RotationQuaternion()
+        {
+            const float toRadians = MathF.PI / 180f;
+            return Quaternion.FromEulerZXYEx(Rotation.X * toRadians, Rotation.Y * toRadians, Rotation.Z * toRadians);
+        }
+
+        public EffectReference Clone()
+        {
+            var clone = (EffectReference)MemberwiseClone();
+            clone.Inputs = Inputs.ConvertAll(i => i.Clone());
+            return clone;
+        }
+    }
+
     /// <summary>
     /// エフェクト資産(Docs/Design/EffectSystem.md)。構造(スタック・値)はこのデータ、処理は Slang モジュール。
     /// </summary>
@@ -232,6 +305,9 @@ namespace ZenEditor.Effect
 
         [ZnProperty] public List<EffectChannelDef> Channels { get; set; } = new();
 
+        /// <summary>別 Effect の参照(§1-1。1 段だけ = 参照先はさらに参照を持てない)。</summary>
+        [ZnProperty] public List<EffectReference> References { get; set; } = new();
+
         /// <summary>Channel 1 本・1 フレームあたりのイベント数の上限(超えた分は捨てて数える)。</summary>
         [ZnProperty] public int ChannelCapacity { get; set; } = 256;
 
@@ -244,6 +320,17 @@ namespace ZenEditor.Effect
             Inputs ??= new List<EffectInput>();
             Parts ??= new List<EffectPart>();
             Channels ??= new List<EffectChannelDef>();
+            References ??= new List<EffectReference>();
+            foreach (EffectReference reference in References)
+            {
+                reference.Name ??= string.Empty;
+                reference.Inputs ??= new List<EffectReferenceInput>();
+                foreach (EffectReferenceInput input in reference.Inputs)
+                {
+                    input.Name ??= string.Empty;
+                    input.Input ??= string.Empty;
+                }
+            }
             foreach (EffectPart part in Parts)
             {
                 part.Spawn ??= new List<EffectSpawner>();

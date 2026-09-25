@@ -252,6 +252,7 @@ namespace zen
 		// レベル設定(既定の Experience)を起動構成へ(Play 開始時に game world へ写る。GameFramework.md §3)。
 		if (WorldGameSettings* const settings{ world.Subsystems().Get<WorldGameSettings>() })
 		{
+			settings->levelChoice = level->DefaultExperienceChoice();
 			settings->levelExperience = level->DefaultExperience();
 		}
 		return true;

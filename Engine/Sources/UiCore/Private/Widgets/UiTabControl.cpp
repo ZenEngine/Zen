@@ -176,7 +176,10 @@ namespace zen::ui
 			_dragging = false;
 			if (!wasDragging && onClose && owner != nullptr)
 			{
+				// 既定の閉じる(RemoveTab)はこの見出し自身を破棄する。再描画要求を先に出し、以後 this に触れない。
+				InvalidatePaint();
 				owner->RequestClose(owner->IndexOfHeader(*this));
+				return true;
 			}
 			InvalidatePaint();
 			return true;
@@ -190,16 +193,16 @@ namespace zen::ui
 	{
 		const UiRect& rect{ GetArrangedRect() };
 		UiDrawList& drawList{ context.DrawList() };
-		const UiColor& background{ _selected ? _style.headerSelected : (_hovered ? _style.headerHovered : _style.header) };
+		const LinearColor& background{ _selected ? _style.headerSelected : (_hovered ? _style.headerHovered : _style.header) };
 		drawList.AddRoundedBox(rect, UiCornerRadii{ _style.cornerRadius, _style.cornerRadius, 0.0f, 0.0f },
-			context.ApplyOpacity(background.ToRgba8()));
+			context.ApplyOpacity(ToVertexColor(background)));
 		if (_selected)
 		{
-			drawList.AddRect(UiRect{ rect.Left(), rect.Top(), rect.Width(), 2.0f }, context.ApplyOpacity(_style.accent.ToRgba8()));
+			drawList.AddRect(UiRect{ rect.Left(), rect.Top(), rect.Width(), 2.0f }, context.ApplyOpacity(ToVertexColor(_style.accent)));
 		}
 		if (_focused)
 		{
-			drawList.AddBorder(rect, 1.0f, context.ApplyOpacity(_style.accent.ToRgba8()), UiCornerRadii{ _style.cornerRadius });
+			drawList.AddBorder(rect, 1.0f, context.ApplyOpacity(ToVertexColor(_style.accent)), UiCornerRadii{ _style.cornerRadius });
 		}
 		IUiFontProvider* const provider{ context.FontProvider() };
 		if (provider != nullptr)
@@ -209,7 +212,7 @@ namespace zen::ui
 			const float textHeight{ _title.shaped.size.GetY() > 0.0f ? _title.shaped.size.GetY() : _style.fontSize };
 			drawList.PushClipRect(inner);
 			_title.Paint(context, Vector2f{ inner.Left(), rect.Top() + (rect.Height() - textHeight) * 0.5f },
-				context.ApplyOpacity((_selected ? _style.textSelected : _style.text).ToRgba8()));
+				context.ApplyOpacity(ToVertexColor((_selected ? _style.textSelected : _style.text))));
 			drawList.PopClipRect();
 		}
 		if (_closable)
@@ -217,7 +220,7 @@ namespace zen::ui
 			// ×(2 本の線)。
 			const UiRect close{ GetCloseRect() };
 			const UiRect glyph{ close.Deflate(UiMargin{ close.Width() * 0.28f }) };
-			const uint32_t color{ context.ApplyOpacity((_closeHovered ? _style.closeHovered : _style.close).ToRgba8()) };
+			const uint32_t color{ context.ApplyOpacity(ToVertexColor((_closeHovered ? _style.closeHovered : _style.close))) };
 			drawList.AddLine(Vector2f{ glyph.Left(), glyph.Top() }, Vector2f{ glyph.Right(), glyph.Bottom() }, 1.5f, color);
 			drawList.AddLine(Vector2f{ glyph.Right(), glyph.Top() }, Vector2f{ glyph.Left(), glyph.Bottom() }, 1.5f, color);
 		}
@@ -324,7 +327,7 @@ namespace zen::ui
 
 	void UiTabStrip::PaintContent(UiPaintContext& context)
 	{
-		context.DrawList().AddRect(GetArrangedRect(), context.ApplyOpacity(_style.strip.ToRgba8()));
+		context.DrawList().AddRect(GetArrangedRect(), context.ApplyOpacity(ToVertexColor(_style.strip)));
 	}
 
 	void UiTabStrip::PaintPostChildren(UiPaintContext& context)
@@ -336,7 +339,7 @@ namespace zen::ui
 		// "▾" 相当の下向き山形。
 		const Vector2f center{ _overflowButton.Center() };
 		const float half{ 4.0f };
-		const uint32_t color{ context.ApplyOpacity(_style.text.ToRgba8()) };
+		const uint32_t color{ context.ApplyOpacity(ToVertexColor(_style.text)) };
 		context.DrawList().AddLine(Vector2f{ center.GetX() - half, center.GetY() - half * 0.5f }, Vector2f{ center.GetX(), center.GetY() + half * 0.5f }, 1.5f, color);
 		context.DrawList().AddLine(Vector2f{ center.GetX(), center.GetY() + half * 0.5f }, Vector2f{ center.GetX() + half, center.GetY() - half * 0.5f }, 1.5f, color);
 	}
@@ -391,7 +394,9 @@ namespace zen::ui
 
 	void UiTabControl::AddChildFromData(std::unique_ptr<UiWidget> child)
 	{
-		AddTab(child->GetSemanticName(), std::move(child));
+		// タイトルを先に取る(同じ呼び出しの引数で child をムーブすると、評価順しだいで null を読む)。
+		const String title{ child->GetSemanticName() };
+		AddTab(title.ToView(), std::move(child));
 	}
 
 	void UiTabControl::RemoveTab(const std::size_t index)
@@ -452,21 +457,21 @@ namespace zen::ui
 		{
 			return nullptr;
 		}
-		const Span<const std::unique_ptr<UiWidget>> pageChildren{ _children[index + 1]->GetChildren() };
-		return pageChildren.empty() ? nullptr : pageChildren[0].get();
+		const UiChildList pageChildren{ _children[index + 1]->GetChildren() };
+		return pageChildren.empty() ? nullptr : pageChildren[0];
 	}
 
 	UiTabHeader* UiTabControl::GetTabHeader(const std::size_t index) const noexcept
 	{
-		return index < GetTabCount() ? Cast<UiTabHeader>(_strip->GetChildren()[index].get()) : nullptr;
+		return index < GetTabCount() ? Cast<UiTabHeader>(_strip->GetChildren()[index]) : nullptr;
 	}
 
 	std::size_t UiTabControl::IndexOfHeader(const UiTabHeader& header) const noexcept
 	{
-		const Span<const std::unique_ptr<UiWidget>> headers{ _strip->GetChildren() };
+		const UiChildList headers{ _strip->GetChildren() };
 		for (std::size_t i{ 0 }; i < headers.size(); ++i)
 		{
-			if (headers[i].get() == &header)
+			if (headers[i] == &header)
 			{
 				return i;
 			}
@@ -590,6 +595,6 @@ namespace zen::ui
 		// 選択見出しと同色の下地(見出しとページが繋がって見える)。
 		const UiRect& rect{ GetArrangedRect() };
 		context.DrawList().AddRect(UiRect{ rect.Left(), rect.Top() + _style.headerHeight, rect.Width(), 2.0f },
-			context.ApplyOpacity(_style.headerSelected.ToRgba8()));
+			context.ApplyOpacity(ToVertexColor(_style.headerSelected)));
 	}
 }

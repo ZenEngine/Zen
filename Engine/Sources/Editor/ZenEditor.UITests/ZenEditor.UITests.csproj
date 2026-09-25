@@ -42,4 +42,9 @@
   <ItemGroup>
     <Using Include="ZenEditor.Primitives" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- UI レイアウトエディタのテスト用スキーマ/作法は ZenEditor.Tests と共有する(C++ の宣言を写すのは 1 か所)。 -->
+    <Compile Include="..\ZenEditor.Tests\UiLayout\UiLayoutTestFixture.cs" Link="UiLayout\UiLayoutTestFixture.cs" />
+  </ItemGroup>
 </Project>

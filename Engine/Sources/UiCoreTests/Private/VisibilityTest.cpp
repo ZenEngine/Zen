@@ -34,7 +34,7 @@ namespace
 		root.SetContent(std::move(stack));
 		root.UpdateLayout();
 
-		const auto last{ [&] { return panel->GetChildren()[2].get(); } };
+		const auto last{ [&] { return panel->GetChildren()[2]; } };
 		EXPECT_EQ(last()->GetArrangedRect(), (UiRect{ 0.0f, 70.0f, 50.0f, 10.0f }));
 
 		// Hidden: 描画されないがレイアウトは占有したまま(位置が変わらない)。

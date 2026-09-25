@@ -82,7 +82,7 @@ static_assert(offsetof(::zen::CurveProduct, rateDenominator) == 4, "product layo
 static_assert(offsetof(::zen::CurveProduct, channels) == 8, "product layout drift: CurveProduct.channels");
 static_assert(offsetof(::zen::CurveProduct, keys) == 16, "product layout drift: CurveProduct.keys");
 
-static_assert(sizeof(::zen::EffectProductPart) == 104, "product layout drift: EffectProductPart");
+static_assert(sizeof(::zen::EffectProductPart) == 168, "product layout drift: EffectProductPart");
 static_assert(alignof(::zen::EffectProductPart) == 8, "product layout drift: EffectProductPart");
 static_assert(offsetof(::zen::EffectProductPart, id) == 0, "product layout drift: EffectProductPart.id");
 static_assert(offsetof(::zen::EffectProductPart, capacity) == 16, "product layout drift: EffectProductPart.capacity");
@@ -103,6 +103,20 @@ static_assert(offsetof(::zen::EffectProductPart, lookKind) == 72, "product layou
 static_assert(offsetof(::zen::EffectProductPart, facing) == 76, "product layout drift: EffectProductPart.facing");
 static_assert(offsetof(::zen::EffectProductPart, material) == 80, "product layout drift: EffectProductPart.material");
 static_assert(offsetof(::zen::EffectProductPart, softFadeDistance) == 96, "product layout drift: EffectProductPart.softFadeDistance");
+static_assert(offsetof(::zen::EffectProductPart, subUVColumns) == 100, "product layout drift: EffectProductPart.subUVColumns");
+static_assert(offsetof(::zen::EffectProductPart, subUVRows) == 104, "product layout drift: EffectProductPart.subUVRows");
+static_assert(offsetof(::zen::EffectProductPart, displaySubUV) == 108, "product layout drift: EffectProductPart.displaySubUV");
+static_assert(offsetof(::zen::EffectProductPart, seedSalt) == 112, "product layout drift: EffectProductPart.seedSalt");
+static_assert(offsetof(::zen::EffectProductPart, inputBase) == 116, "product layout drift: EffectProductPart.inputBase");
+static_assert(offsetof(::zen::EffectProductPart, placementAxisX) == 120, "product layout drift: EffectProductPart.placementAxisX");
+static_assert(offsetof(::zen::EffectProductPart, placementAxisY) == 132, "product layout drift: EffectProductPart.placementAxisY");
+static_assert(offsetof(::zen::EffectProductPart, placementAxisZ) == 144, "product layout drift: EffectProductPart.placementAxisZ");
+static_assert(offsetof(::zen::EffectProductPart, placementPosition) == 156, "product layout drift: EffectProductPart.placementPosition");
+
+static_assert(sizeof(::zen::EffectProductInputCopy) == 8, "product layout drift: EffectProductInputCopy");
+static_assert(alignof(::zen::EffectProductInputCopy) == 4, "product layout drift: EffectProductInputCopy");
+static_assert(offsetof(::zen::EffectProductInputCopy, source) == 0, "product layout drift: EffectProductInputCopy.source");
+static_assert(offsetof(::zen::EffectProductInputCopy, destination) == 4, "product layout drift: EffectProductInputCopy.destination");
 
 static_assert(sizeof(::zen::EffectProductInput) == 28, "product layout drift: EffectProductInput");
 static_assert(alignof(::zen::EffectProductInput) == 4, "product layout drift: EffectProductInput");
@@ -114,7 +128,7 @@ static_assert(offsetof(::zen::EffectProductInput, defaultY) == 16, "product layo
 static_assert(offsetof(::zen::EffectProductInput, defaultZ) == 20, "product layout drift: EffectProductInput.defaultZ");
 static_assert(offsetof(::zen::EffectProductInput, defaultW) == 24, "product layout drift: EffectProductInput.defaultW");
 
-static_assert(sizeof(::zen::EffectProduct) == 64, "product layout drift: EffectProduct");
+static_assert(sizeof(::zen::EffectProduct) == 80, "product layout drift: EffectProduct");
 static_assert(alignof(::zen::EffectProduct) == 4, "product layout drift: EffectProduct");
 static_assert(offsetof(::zen::EffectProduct, parts) == 0, "product layout drift: EffectProduct.parts");
 static_assert(offsetof(::zen::EffectProduct, inputs) == 8, "product layout drift: EffectProduct.inputs");
@@ -125,6 +139,8 @@ static_assert(offsetof(::zen::EffectProduct, boundsMax) == 40, "product layout d
 static_assert(offsetof(::zen::EffectProduct, channelCount) == 52, "product layout drift: EffectProduct.channelCount");
 static_assert(offsetof(::zen::EffectProduct, channelCapacity) == 56, "product layout drift: EffectProduct.channelCapacity");
 static_assert(offsetof(::zen::EffectProduct, maxGeneration) == 60, "product layout drift: EffectProduct.maxGeneration");
+static_assert(offsetof(::zen::EffectProduct, inputInitial) == 64, "product layout drift: EffectProduct.inputInitial");
+static_assert(offsetof(::zen::EffectProduct, inputCopies) == 72, "product layout drift: EffectProduct.inputCopies");
 
 static_assert(sizeof(::zen::InputProductAction) == 32, "product layout drift: InputProductAction");
 static_assert(alignof(::zen::InputProductAction) == 8, "product layout drift: InputProductAction");
@@ -166,10 +182,11 @@ static_assert(offsetof(::zen::InputMappingContextProduct, bindings) == 20, "prod
 static_assert(offsetof(::zen::InputMappingContextProduct, modifiers) == 28, "product layout drift: InputMappingContextProduct.modifiers");
 static_assert(offsetof(::zen::InputMappingContextProduct, triggers) == 36, "product layout drift: InputMappingContextProduct.triggers");
 
-static_assert(sizeof(::zen::LevelProduct) == 24, "product layout drift: LevelProduct");
+static_assert(sizeof(::zen::LevelProduct) == 32, "product layout drift: LevelProduct");
 static_assert(alignof(::zen::LevelProduct) == 8, "product layout drift: LevelProduct");
 static_assert(offsetof(::zen::LevelProduct, entities) == 0, "product layout drift: LevelProduct.entities");
 static_assert(offsetof(::zen::LevelProduct, defaultExperience) == 8, "product layout drift: LevelProduct.defaultExperience");
+static_assert(offsetof(::zen::LevelProduct, defaultExperienceChoice) == 24, "product layout drift: LevelProduct.defaultExperienceChoice");
 
 static_assert(sizeof(::zen::MaterialProductParameter) == 32, "product layout drift: MaterialProductParameter");
 static_assert(alignof(::zen::MaterialProductParameter) == 8, "product layout drift: MaterialProductParameter");
@@ -186,7 +203,7 @@ static_assert(offsetof(::zen::MaterialProductTexture, parameterId) == 24, "produ
 static_assert(offsetof(::zen::MaterialProductTexture, name) == 40, "product layout drift: MaterialProductTexture.name");
 static_assert(offsetof(::zen::MaterialProductTexture, addressOverride) == 48, "product layout drift: MaterialProductTexture.addressOverride");
 
-static_assert(sizeof(::zen::MaterialProduct) == 68, "product layout drift: MaterialProduct");
+static_assert(sizeof(::zen::MaterialProduct) == 72, "product layout drift: MaterialProduct");
 static_assert(alignof(::zen::MaterialProduct) == 4, "product layout drift: MaterialProduct");
 static_assert(offsetof(::zen::MaterialProduct, sourceHash) == 0, "product layout drift: MaterialProduct.sourceHash");
 static_assert(offsetof(::zen::MaterialProduct, paramBlockChunk) == 8, "product layout drift: MaterialProduct.paramBlockChunk");
@@ -202,6 +219,7 @@ static_assert(offsetof(::zen::MaterialProduct, visBufferMaskShaderChunk) == 52, 
 static_assert(offsetof(::zen::MaterialProduct, vertexShaderChunk) == 56, "product layout drift: MaterialProduct.vertexShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, forwardShaderChunk) == 60, "product layout drift: MaterialProduct.forwardShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, flags) == 64, "product layout drift: MaterialProduct.flags");
+static_assert(offsetof(::zen::MaterialProduct, particleShaderChunk) == 68, "product layout drift: MaterialProduct.particleShaderChunk");
 
 static_assert(sizeof(::zen::PrefabProduct) == 8, "product layout drift: PrefabProduct");
 static_assert(alignof(::zen::PrefabProduct) == 4, "product layout drift: PrefabProduct");

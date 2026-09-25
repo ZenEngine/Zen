@@ -42,6 +42,15 @@ namespace zen
 		[[nodiscard]] uint32_t ChannelCapacity() const noexcept { return _root != nullptr ? _root->channelCapacity : 0; }
 		[[nodiscard]] uint32_t MaxGeneration() const noexcept { return _root != nullptr ? _root->maxGeneration : 0; }
 
+		/** Input 領域全体の初期内容(参照の Input ブロックを含む。空 = 旧 cooked で Inputs の既定値から作る)。 */
+		[[nodiscard]] Span<const std::byte> InputInitial() const noexcept
+		{
+			return Span<const std::byte>{ reinterpret_cast<const std::byte*>(_inputInitial.data()), _inputInitial.size() };
+		}
+
+		/** 親の Input を書いたら一緒に書く参照の Input スロット(EffectSystem.md §1-1)。 */
+		[[nodiscard]] Span<const EffectProductInputCopy> InputCopies() const noexcept { return _inputCopies; }
+
 		/** Part のパラメータ領域の初期内容。 */
 		[[nodiscard]] ZNENGINE_API Span<const std::byte> PartParams(uint32_t part) const noexcept;
 
@@ -58,6 +67,8 @@ namespace zen
 		Span<const EffectProductPart> _parts{};
 		Span<const EffectProductInput> _inputs{};
 		Span<const uint8_t> _bytes{};
+		Span<const uint8_t> _inputInitial{};
+		Span<const EffectProductInputCopy> _inputCopies{};
 		std::vector<std::array<std::vector<std::byte>, static_cast<size_t>(PartKernel::Count)>> _partKernels{};
 	};
 }

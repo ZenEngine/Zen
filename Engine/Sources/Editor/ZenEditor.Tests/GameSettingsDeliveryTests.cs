@@ -63,25 +63,56 @@ namespace ZenEditor.Tests
             EntityDocument document = NewLevel(extension);
             Assert.Null(extension.Capture(document)); // 既定のままならブロブを持たないレベルと同じ形
 
-            Assert.True(extension.SetDefaultExperience(document, Experience));
-            Assert.False(extension.SetDefaultExperience(document, Experience)); // 同値は何もしない
+            Assert.True(extension.SetExperience(document, ExperienceChoice.Use, Experience));
+            Assert.False(extension.SetExperience(document, ExperienceChoice.Use, Experience)); // 同値は何もしない
             byte[]? blob = extension.Capture(document);
             Assert.NotNull(blob);
 
             var asset = new LevelAsset { Name = "L" };
             asset.Extensions.Add(new DocumentExtensionRecord { Kind = LevelSettingsExtension.ExtensionKind, Data = blob! });
-            Assert.Equal(Experience, LevelSettingsExtension.Read(asset).DefaultExperience);
+            LevelSettings read = LevelSettingsExtension.Read(asset);
+            Assert.Equal(ExperienceChoice.Use, read.Experience);
+            Assert.Equal(Experience, read.DefaultExperience);
 
             var reopened = new LevelSettingsExtension();
             EntityDocument again = NewLevel(reopened, asset);
-            Assert.Equal(Experience, reopened.Get(again).DefaultExperience);
+            Assert.Equal(Experience, reopened.Get(again).ReferencedExperience);
+        }
+
+        [Fact]
+        public void LevelSettings_ExplicitNoneIsPersisted_AndDropsTheAsset()
+        {
+            var extension = new LevelSettingsExtension();
+            EntityDocument document = NewLevel(extension);
+            extension.SetExperience(document, ExperienceChoice.Use, Experience);
+            Assert.True(extension.SetExperience(document, ExperienceChoice.None, Experience));
+
+            LevelSettings current = extension.Get(document);
+            Assert.Equal(ExperienceChoice.None, current.Experience);
+            Assert.False(current.DefaultExperience.IsValid); // 使わない参照をレベルに残さない
+            Assert.False(current.ReferencedExperience.IsValid);
+
+            byte[]? blob = extension.Capture(document);
+            Assert.NotNull(blob); // 「構成なし」は既定(継承)ではないので書く
+            Assert.DoesNotContain(Experience, AssetReferenceScanner.ScanPayload(blob!));
+            Assert.Equal(ExperienceChoice.None, LevelSettingsExtension.Decode(blob)!.Experience);
+        }
+
+        [Fact]
+        public void LevelSettings_BlobWithOnlyAnAssetReadsAsUse()
+        {
+            // 指定の欄を持つ前のブロブ(資産だけ)は「指定」として読む。
+            byte[] legacy = LevelSettingsExtension.Encode(new LevelSettings { DefaultExperience = Experience });
+            LevelSettings decoded = LevelSettingsExtension.Decode(legacy)!;
+            Assert.Equal(ExperienceChoice.Use, decoded.Experience);
+            Assert.Equal(Experience, decoded.ReferencedExperience);
         }
 
         [Fact]
         public void LevelSettings_BlobReferenceIsVisibleToReferenceScanner()
         {
             // ZTFS で書くので、参照索引(参照ビューア・削除時の参照置換)が中の Experience を拾う。
-            byte[] blob = LevelSettingsExtension.Encode(new LevelSettings { DefaultExperience = Experience });
+            byte[] blob = LevelSettingsExtension.Encode(new LevelSettings { Experience = ExperienceChoice.Use, DefaultExperience = Experience });
             Assert.Contains(Experience, AssetReferenceScanner.ScanPayload(blob));
         }
 
@@ -100,7 +131,7 @@ namespace ZenEditor.Tests
         {
             var extension = new LevelSettingsExtension();
             EntityDocument document = NewLevel(extension);
-            extension.SetDefaultExperience(document, Experience);
+            extension.SetExperience(document, ExperienceChoice.Use, Experience);
             var source = new FakeSource { ProjectExperience = OtherExperience, ProjectDefaultRules = "Game.MyRules" };
             var bridge = new FakeBridge();
             using var sync = new SceneSyncService(bridge, levelSettings: extension, gameSettings: source);
@@ -111,6 +142,7 @@ namespace ZenEditor.Tests
             Assert.True(settingsIndex >= 0);
             Assert.IsType<EndLoadLevel>(bridge.Sent[settingsIndex + 1]); // End の直前(End 時点で揃っている)
             var message = (GameSettingsMsg)bridge.Sent[settingsIndex];
+            Assert.Equal(ExperienceChoice.Use, message.LevelChoice);
             Assert.Equal(Experience, message.LevelExperience);
             Assert.Equal(OtherExperience, message.ProjectExperience);
             Assert.Equal("Game.MyRules", message.ProjectDefaultRules);
@@ -127,9 +159,16 @@ namespace ZenEditor.Tests
             sync.Attach(document);
             bridge.Sent.Clear();
 
-            extension.SetDefaultExperience(document, Experience);
+            extension.SetExperience(document, ExperienceChoice.Use, Experience);
             GameSettingsMsg level = Assert.IsType<GameSettingsMsg>(Assert.Single(bridge.Sent));
             Assert.Equal(Experience, level.LevelExperience);
+
+            bridge.Sent.Clear();
+            extension.SetExperience(document, ExperienceChoice.None, AssetId.Empty);
+            GameSettingsMsg none = Assert.IsType<GameSettingsMsg>(Assert.Single(bridge.Sent));
+            Assert.Equal(ExperienceChoice.None, none.LevelChoice);
+            Assert.False(none.LevelExperience.IsValid);
+            extension.SetExperience(document, ExperienceChoice.Use, Experience);
 
             bridge.Sent.Clear();
             source.ProjectDefaultRules = "Game.MyRules";
@@ -140,8 +179,34 @@ namespace ZenEditor.Tests
 
             // 同期していない別のドキュメントの変更は送らない。
             bridge.Sent.Clear();
-            extension.SetDefaultExperience(NewLevel(extension), OtherExperience);
+            extension.SetExperience(NewLevel(extension), ExperienceChoice.Use, OtherExperience);
             Assert.Empty(bridge.Sent);
+        }
+
+        [Fact]
+        public void EmptySnapshot_WhenNoLevelIsOpen_StillCarriesSettings()
+        {
+            // ランタイムは受信完了まで Play を待つので、レベルが無くても Begin + 起動構成 + End を送る。
+            var source = new FakeSource { ProjectExperience = OtherExperience };
+            var bridge = new FakeBridge();
+            using var sync = new SceneSyncService(bridge, levelSettings: new LevelSettingsExtension(), gameSettings: source);
+
+            sync.SendEmptySnapshot();
+
+            Assert.Collection(bridge.Sent,
+                static m => Assert.IsType<BeginLoadLevel>(m),
+                m =>
+                {
+                    GameSettingsMsg settings = Assert.IsType<GameSettingsMsg>(m);
+                    Assert.Equal(ExperienceChoice.Inherit, settings.LevelChoice);
+                    Assert.Equal(OtherExperience, settings.ProjectExperience);
+                },
+                static m => Assert.IsType<EndLoadLevel>(m));
+
+            // 設定の変更はレベルが無くても送る(レベル設定 = 継承)。
+            bridge.Sent.Clear();
+            source.Raise();
+            Assert.IsType<GameSettingsMsg>(Assert.Single(bridge.Sent));
         }
 
         [Fact]

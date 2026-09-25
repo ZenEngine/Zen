@@ -14,6 +14,7 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Gameplay/PlayerStart.h>
 #include <ZnEngine/Gameplay/WorldGameSettings.h>
+#include <ZnEngine/Gameplay/WorldGameplayGate.h>
 #include <ZnEngine/Input/WorldInputAttachment.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
@@ -33,6 +34,8 @@
 // ゲームフレームワーク v1 の起動の契約(GameFramework.md §2・§4〜§6・§9)を実 CoreCLR 経由で検証する:
 //  - 準備(GameRules.OnPrepareAsync)が終わるまで通常のスクリプトの OnSimulate / Update が始まらない。準備完了の時点で参加者と初回の Body が揃う
 //  - GameRules の決め方(Experience の指定 → プロジェクトの既定 → エンジン標準)と、解決できない型での起動の失敗
+//  - 構成の決め方(層ごとの 継承 / 指定 / 構成なし)・ゲーム用シミュレーションの門(準備中・失敗中は閉じる)・必須の初回 Body
+//  - ホットリロードの GameRules のフィールドの引き継ぎ(GameRulesCarryOver)
 //  - ChoosePlayerStart の上書き・既定の選び方・自動リスポーン・World の切り替え(参加者は重複しない)
 // C# 側は SelfTest/GameStartupProbeScript.cs。
 namespace zen::test
@@ -40,6 +43,11 @@ namespace zen::test
 	namespace
 	{
 		constexpr char8_t kProbeType[]{ u8"ZenManaged.SelfTest.GameStartupProbeScript" };
+		constexpr char8_t kCarryOverProbeType[]{ u8"ZenManaged.SelfTest.RulesCarryOverProbeScript" };
+
+		// ExperienceDefinition.InitialBody の数値(InitialBodyPolicy)。
+		constexpr int64_t kInitialBodyRequired{ 0 };
+		constexpr int64_t kInitialBodyOptional{ 1 };
 		constexpr Guid kBodyPrefabGuid{ 0xB0D2, 0x7 };
 		constexpr Guid kExperienceGuid{ 0xE1, 0x7 };
 
@@ -150,7 +158,7 @@ namespace zen::test
 			{
 			}
 
-			[[nodiscard]] bool Initialize()
+			[[nodiscard]] bool Initialize(const bool withStarts = true)
 			{
 				if (!host.Initialize(ScriptHostDesc{}))
 				{
@@ -168,12 +176,16 @@ namespace zen::test
 				world.Subsystems().Register<WorldInputAttachment>(&registry, &resources);
 				world.Subsystems().Register<WorldCameraAttachment>();
 				world.Subsystems().Register<WorldGameSettings>();
+				world.Subsystems().Register<WorldGameplayGate>();
 				if (!world.Subsystems().Initialize())
 				{
 					return false;
 				}
-				MakeStart("StartExact", 1.0f, 0);
-				MakeStart("StartAny", 5.0f, kAnyPlayerStartIndex);
+				if (withStarts)
+				{
+					MakeStart("StartExact", 1.0f, 0);
+					MakeStart("StartAny", 5.0f, kAnyPlayerStartIndex);
+				}
 				sink = host.CreateSink();
 				return true;
 			}
@@ -182,7 +194,7 @@ namespace zen::test
 			{
 				if (sink)
 				{
-					sink->OnScriptDetached(probe, StringView{ kProbeType });
+					sink->OnScriptDetached(probe, StringView{ probeType });
 					sink.reset();
 				}
 				host.Shutdown(); // 操作権の解放(入力の結線)を添付が生きているうちに
@@ -192,15 +204,23 @@ namespace zen::test
 			StartupStage(const StartupStage&) = delete;
 			StartupStage& operator=(const StartupStage&) = delete;
 
-			/** Experience(ExperienceDefinition の ScriptData)を登録する。 */
-			void AddExperience(const Guid& id, const std::string& rules, const bool autoRespawn)
+			/** Experience(ExperienceDefinition の ScriptData)を登録する。initialBody < 0 = 書かない(既定 = 必須)。 */
+			void AddExperience(const Guid& id, const std::string& rules, const bool autoRespawn,
+				const bool withBody = true, const int64_t initialBody = -1)
 			{
 				ZtfsDocument values{};
 				if (!rules.empty())
 				{
 					values.Text("Rules", rules);
 				}
-				values.Asset("DefaultBody", kBodyPrefabGuid);
+				if (withBody)
+				{
+					values.Asset("DefaultBody", kBodyPrefabGuid);
+				}
+				if (initialBody >= 0)
+				{
+					values.Int("InitialBody", initialBody);
+				}
 				values.Int("LocalParticipants", 1);
 				values.Bool("AutoRespawn", autoRespawn);
 				ResScriptData data{};
@@ -211,11 +231,26 @@ namespace zen::test
 
 			[[nodiscard]] WorldGameSettings& Settings() { return *world.Subsystems().Get<WorldGameSettings>(); }
 
-			void AttachProbe()
+			void AttachProbe(const char8_t* type = kProbeType)
 			{
 				probe = world.CreateEntity("probe");
+				probeType = type;
 				world.GetEntity(probe)->AddComponent(new TransformComponent{});
-				sink->OnScriptAttached(probe, StringView{ kProbeType }, {}); // play 中の attach → 起動が始まる
+				sink->OnScriptAttached(probe, StringView{ type }, {}); // play 中の attach → 起動が始まる
+			}
+
+			[[nodiscard]] bool GameplayOpen() const { return IsGameplayOpen(world); }
+
+			/** 何フレームか進めても通常のスクリプトが始まらず、門も閉じたまま(起動失敗)であることを確かめる。 */
+			void ExpectStartupFailed()
+			{
+				for (int i = 0; i < 10; ++i)
+				{
+					Tick();
+				}
+				EXPECT_FALSE(Has(world, "simulate-started"));
+				EXPECT_FALSE(Has(world, "update-ran"));
+				EXPECT_FALSE(GameplayOpen()) << "起動に失敗した World のゲーム用シミュレーションが進んでいる";
 			}
 
 			void Tick()
@@ -260,6 +295,7 @@ namespace zen::test
 			input::PlayerInputRegistry registry{};
 			std::unique_ptr<ScriptComponentSink> sink{};
 			EntityHandle probe{};
+			const char8_t* probeType{ kProbeType };
 			uint64_t frame{ 0 };
 
 		private:
@@ -293,14 +329,17 @@ namespace zen::test
 		{
 			stage.Tick();
 		}
-		// 準備中: 通常のスクリプトは動かず、参加者の Body もまだ無い。
+		// 準備中: 通常のスクリプトは動かず、参加者の Body もまだ無い。ゲーム用シミュレーションの門も閉じている。
 		EXPECT_FALSE(Has(stage.world, "simulate-started"));
 		EXPECT_FALSE(Has(stage.world, "update-ran"));
 		EXPECT_TRUE(FindAllByName(stage.world, "StartupBody").empty());
+		EXPECT_FALSE(stage.GameplayOpen());
 
 		stage.Remove("hold-startup");
 		ASSERT_TRUE(stage.TickUntil("simulate-started"));
 		ASSERT_TRUE(stage.TickUntil("update-ran"));
+		EXPECT_TRUE(stage.GameplayOpen());
+		EXPECT_TRUE(Has(stage.world, "body:yes"));
 		EXPECT_TRUE(Has(stage.world, "rules:ProbeRules"));
 		const std::vector<EntityHandle> bodies{ FindAllByName(stage.world, "StartupBody") };
 		ASSERT_EQ(bodies.size(), 1u);
@@ -324,15 +363,11 @@ namespace zen::test
 		stage.AddExperience(kExperienceGuid, "", false);
 		stage.AddExperience(kBroken, "Game.NoSuchRules", false);
 		stage.Settings().projectExperience = kExperienceGuid;
-		stage.Settings().levelExperience = kBroken; // レベル > プロジェクト
+		stage.Settings().levelChoice = ExperienceChoice::Use; // レベル > プロジェクト
+		stage.Settings().levelExperience = kBroken;
 
 		stage.AttachProbe();
-		for (int i = 0; i < 10; ++i)
-		{
-			stage.Tick();
-		}
-		EXPECT_FALSE(Has(stage.world, "simulate-started"));
-		EXPECT_FALSE(Has(stage.world, "update-ran"));
+		stage.ExpectStartupFailed();
 		EXPECT_TRUE(FindAllByName(stage.world, "StartupBody").empty());
 		stage.ExpectNoFailures();
 	}
@@ -346,7 +381,8 @@ namespace zen::test
 		}
 		constexpr Guid kRespawning{ 0xE3, 0x7 };
 		stage.AddExperience(kRespawning, "", true);
-		stage.Settings().launchExperience = kRespawning; // 起動時の指定(ルールの指定なし・プロジェクトの既定なし → エンジン標準)
+		stage.Settings().launchChoice = ExperienceChoice::Use; // 起動時の指定(ルールの指定なし・プロジェクトの既定なし → エンジン標準)
+		stage.Settings().launchExperience = kRespawning;
 
 		stage.AttachProbe();
 		ASSERT_TRUE(stage.TickUntil("simulate-started"));
@@ -366,6 +402,123 @@ namespace zen::test
 		ASSERT_EQ(bodies.size(), 1u); // 消失の検出 → OnBodyLost → 自動リスポーン
 		EXPECT_NE(bodies[0], first);
 		EXPECT_FLOAT_EQ(TranslationX(stage.world, bodies[0]), 1.0f);
+		stage.ExpectNoFailures();
+	}
+
+	TEST(ScriptGameStartupTest, ExplicitNoneOverridesProjectDefault)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize())
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		stage.AddExperience(kExperienceGuid, "", false);
+		stage.Settings().projectExperience = kExperienceGuid;
+		stage.Settings().levelChoice = ExperienceChoice::None; // プロジェクト既定があっても構成なし(描画・物理だけのテストレベル)
+
+		stage.AttachProbe();
+		ASSERT_TRUE(stage.TickUntil("no-config"));
+		EXPECT_TRUE(Has(stage.world, "rules:none"));
+		EXPECT_TRUE(FindAllByName(stage.world, "StartupBody").empty());
+		EXPECT_TRUE(stage.GameplayOpen());
+		stage.ExpectNoFailures();
+	}
+
+	TEST(ScriptGameStartupTest, InheritFallsThroughToProjectDefault)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize())
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		constexpr Guid kIgnored{ 0xE4, 0x7 };
+		stage.AddExperience(kExperienceGuid, "", false);
+		stage.Settings().projectExperience = kExperienceGuid;
+		stage.Settings().levelChoice = ExperienceChoice::Inherit;
+		stage.Settings().levelExperience = kIgnored; // 継承の層の id は見ない
+
+		stage.AttachProbe();
+		ASSERT_TRUE(stage.TickUntil("simulate-started"));
+		EXPECT_TRUE(Has(stage.world, "rules:GameRules"));
+		EXPECT_TRUE(Has(stage.world, "body:yes"));
+		stage.ExpectNoFailures();
+	}
+
+	TEST(ScriptGameStartupTest, SpecifiedButEmptyExperienceFailsStartup)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize())
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		stage.AddExperience(kExperienceGuid, "", false);
+		stage.Settings().projectExperience = kExperienceGuid;
+		stage.Settings().launchChoice = ExperienceChoice::Use; // 「指定」なのに資産が空 → 下の層へ黙って落ちない
+		stage.Settings().launchExperience = Guid{};
+
+		stage.AttachProbe();
+		stage.ExpectStartupFailed();
+		EXPECT_TRUE(FindAllByName(stage.world, "StartupBody").empty());
+		stage.ExpectNoFailures();
+	}
+
+	TEST(ScriptGameStartupTest, RequiredInitialBodyThatCannotSpawnFailsStartup)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize(/*withStarts*/ false))
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		stage.AddExperience(kExperienceGuid, "", false); // InitialBody の既定 = 必須
+		stage.Settings().projectExperience = kExperienceGuid;
+
+		stage.AttachProbe();
+		stage.ExpectStartupFailed(); // 開始地点が無い → 初回スポーン失敗 → 起動失敗
+		EXPECT_TRUE(FindAllByName(stage.world, "StartupBody").empty());
+		stage.ExpectNoFailures();
+	}
+
+	TEST(ScriptGameStartupTest, RequiredInitialBodyWithoutDefaultBodyFailsStartup)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize())
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		stage.AddExperience(kExperienceGuid, "", false, /*withBody*/ false, kInitialBodyRequired);
+		stage.Settings().projectExperience = kExperienceGuid;
+
+		stage.AttachProbe();
+		stage.ExpectStartupFailed();
+		stage.ExpectNoFailures();
+	}
+
+	TEST(ScriptGameStartupTest, OptionalInitialBodyStartsWithoutBodyWhenSpawnFails)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize(/*withStarts*/ false))
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		stage.AddExperience(kExperienceGuid, "", false, /*withBody*/ true, kInitialBodyOptional);
+		stage.Settings().projectExperience = kExperienceGuid;
+
+		stage.AttachProbe();
+		ASSERT_TRUE(stage.TickUntil("simulate-started")); // 失敗はエラーログだけで Body なしのまま始める
+		EXPECT_TRUE(Has(stage.world, "body:no"));
+		EXPECT_TRUE(stage.GameplayOpen());
+		stage.ExpectNoFailures();
+	}
+
+	TEST(ScriptGameStartupTest, GameRulesFieldsCarryOverByNameAndType)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize())
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		stage.AttachProbe(kCarryOverProbeType); // 構成なし → すぐ Ready → OnSimulate で Capture / Apply を確かめる
+		ASSERT_TRUE(stage.TickUntil("carry-ok"));
 		stage.ExpectNoFailures();
 	}
 }

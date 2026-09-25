@@ -144,6 +144,22 @@ namespace ZenEditor.Material.Compiler
         public string Field { get; }
     }
 
+    /// <summary>
+    /// 粒の色(<c>GetParticleInfo().&lt;field&gt;</c>)。エフェクトの粒用ピクセル段が evalSurface の前に詰める
+    /// (ZenMaterial.slang)。粒以外の段では白のまま = どのブレンドモードでもコンパイルできる。
+    /// </summary>
+    public sealed class ParticleColorExpr : MaterialExpr
+    {
+        public ParticleColorExpr(string field, MaterialValueType type)
+        {
+            Field = field;
+            Type = type;
+        }
+
+        /// <summary>ParticleInfo のメンバ参照(color / color.rgb / color.a)。</summary>
+        public string Field { get; }
+    }
+
     public enum CompareOp { Greater, GreaterEqual, Less, LessEqual, Equal }
 
     /// <summary>

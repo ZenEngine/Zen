@@ -47,14 +47,15 @@ namespace ZenEditor.Operations.Editor.Handlers
             }
         }
 
-        public async Task<ViewportCaptureReadyMsgReader> CaptureViewportAsync(ulong sessionId, uint maxWidth, uint maxHeight, CancellationToken ct)
+        public async Task<ViewportCaptureReadyMsgReader> CaptureViewportAsync(ulong sessionId, uint maxWidth, uint maxHeight, CancellationToken ct,
+            bool assetPreview = false)
         {
             ulong id = NextRequestId();
             var tcs = new TaskCompletionSource<ViewportCaptureReadyMsgReader>(TaskCreationOptions.RunContinuationsAsynchronously);
             _captures[id] = tcs;
             try
             {
-                await _channel.SendCaptureViewportAsync(id, sessionId, maxWidth, maxHeight).ConfigureAwait(false);
+                await _channel.SendCaptureViewportAsync(id, sessionId, maxWidth, maxHeight, assetPreview).ConfigureAwait(false);
                 using CancellationTokenRegistration reg = ct.Register(() => tcs.TrySetCanceled(ct));
                 return await tcs.Task.ConfigureAwait(false);
             }
@@ -114,7 +115,9 @@ namespace ZenEditor.Operations.Editor.Handlers
             {
                 throw new OperationException("--view must be 0 (main) or a scene pane id.", OperationExitCode.InvalidArguments);
             }
-            ViewportCaptureReadyMsgReader ready = await bridge.CaptureViewportAsync((ulong)request.View, maxW, maxH, context.Cancellation);
+            bool preview = request.Preview is not null;
+            ulong session = preview ? (ulong)request.Preview!.Value : (ulong)request.View;
+            ViewportCaptureReadyMsgReader ready = await bridge.CaptureViewportAsync(session, maxW, maxH, context.Cancellation, preview);
             if (ready.Ok == 0)
             {
                 throw new OperationException("The runtime could not capture the viewport: " + ready.Error);
@@ -124,7 +127,7 @@ namespace ZenEditor.Operations.Editor.Handlers
             string path = request.Out ?? Path.Combine(EditorPaths.SavedSubDir("ScreenShots"), $"viewport_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             await File.WriteAllBytesAsync(path, png, context.Cancellation);
-            return new ViewportScreenshotResponse(request.View, PathHelper.Normalize(Path.GetFullPath(path)), (int)ready.Width, (int)ready.Height, png.LongLength)
+            return new ViewportScreenshotResponse(preview ? (long)session : request.View, PathHelper.Normalize(Path.GetFullPath(path)), (int)ready.Width, (int)ready.Height, png.LongLength)
             {
                 ImageBytes = png,
             };

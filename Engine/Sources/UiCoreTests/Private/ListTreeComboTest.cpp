@@ -197,7 +197,7 @@ namespace
 		// 展開した行の中身はインデント+矢印+ラベル。
 		const UiListRow* const row{ treePtr->FindRow(2) };
 		ASSERT_NE(row, nullptr);
-		const UiWidget* const line{ row->GetChildren()[0].get() };
+		const UiWidget* const line{ row->GetChildren()[0] };
 		ASSERT_EQ(line->GetChildren().size(), 3u);
 		EXPECT_FLOAT_EQ(line->GetChildren()[0]->GetArrangedRect().Width(), 16.0f + 4.0f);	// depth 1
 
@@ -272,8 +272,8 @@ namespace
 			// ポップアップ → 枠 → 縦積み → [検索, リスト]
 			const UiWidget* const frame{ f.root.GetPopupContent(f.root.FindPopupOf(*focused)) };
 			ASSERT_NE(frame, nullptr);
-			const UiWidget* const column{ frame->GetChildren()[0].get() };
-			list = static_cast<UiListView*>(column->GetChildren()[1].get());
+			const UiWidget* const column{ frame->GetChildren()[0] };
+			list = static_cast<UiListView*>(column->GetChildren()[1]);
 		}
 		EXPECT_EQ(list->GetItemCount(), 3u);
 		// リストの 2 行目(item10)をクリック → 選択・閉じる。

@@ -264,4 +264,29 @@ namespace
 		EXPECT_NEAR(lhs.GetZ(), rhs.GetZ(), 1e-4f);
 		EXPECT_NEAR(lhs.GetW(), rhs.GetW(), 1e-4f);
 	}
+
+	// FromColumns / FromRows: 列(GetColumn)・行(GetRow)がそのまま返り、互いに転置の関係。SRT から取り出した列で作り直すと同じ行列。
+	TEST(Matrix44fTest, FromColumnsAndFromRowsRoundTrip)
+	{
+		const zen::Matrix44f srt{ zen::Matrix44f::FromScaleRotationTranslation(
+			zen::Vector3f{ 1.5f, 1.5f, 1.5f },
+			zen::Quaternion::FromEulerZXYEx(0.3f, 1.1f, -0.4f),
+			zen::Vector3f{ 5.0f, -6.0f, 7.0f }) };
+		const zen::Matrix44f fromColumns{ zen::Matrix44f::FromColumns(
+			srt.GetColumn(0), srt.GetColumn(1), srt.GetColumn(2), srt.GetColumn(3)) };
+		EXPECT_EQ(fromColumns, srt);
+		const zen::Matrix44f fromRows{ zen::Matrix44f::FromRows(srt.GetRow(0), srt.GetRow(1), srt.GetRow(2), srt.GetRow(3)) };
+		EXPECT_EQ(fromRows, srt);
+
+		const zen::Vector4f a{ 1.0f, 2.0f, 3.0f, 4.0f };
+		const zen::Vector4f b{ 5.0f, 6.0f, 7.0f, 8.0f };
+		const zen::Vector4f c{ 9.0f, 10.0f, 11.0f, 12.0f };
+		const zen::Vector4f d{ 13.0f, 14.0f, 15.0f, 16.0f };
+		const zen::Matrix44f columns{ zen::Matrix44f::FromColumns(a, b, c, d) };
+		EXPECT_EQ(columns.GetColumn(2), c);
+		EXPECT_EQ(columns.GetRow(1), (zen::Vector4f{ 2.0f, 6.0f, 10.0f, 14.0f }));
+		EXPECT_EQ(zen::Matrix44f::FromRows(a, b, c, d).GetRow(3), d);
+		EXPECT_EQ(zen::Matrix44f::FromRows(a, b, c, d), zen::Matrix44f::FromColumns(
+			columns.GetRow(0), columns.GetRow(1), columns.GetRow(2), columns.GetRow(3)));
+	}
 }

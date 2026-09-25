@@ -1,4 +1,5 @@
 #include <ZnEditorRuntime/PlaySessionSubsystem.h>
+#include <ZnEditorRuntime/SceneSyncSubsystem.h>
 
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
@@ -44,12 +45,14 @@ namespace zen
 		_onExitPlay = std::move(onExitPlay);
 	}
 
-	void PlaySessionSubsystem::DeclareDependencies([[maybe_unused]] EditorSubsystemDependencyBuilder& builder) const
+	void PlaySessionSubsystem::DeclareDependencies(EditorSubsystemDependencyBuilder& builder) const
 	{
+		builder.Optional<SceneSyncSubsystem>(); // Play の開始はシーンの受信完了を待つ(GameFramework.md §4 の 0)
 	}
 
-	void PlaySessionSubsystem::Initialize([[maybe_unused]] EditorSubsystemCollection& collection)
+	void PlaySessionSubsystem::Initialize(EditorSubsystemCollection& collection)
 	{
+		_sceneSync = collection.Get<SceneSyncSubsystem>();
 		_applyTick.BindLambda([this](const TickInfo&) { ApplyPending(); });
 		_applyTick.SetGroup(TickGroup::FrameBegin);
 		_applyTick.SetDebugName(u8"PlaySession.Apply");
@@ -79,11 +82,24 @@ namespace zen
 
 	void PlaySessionSubsystem::ApplyPending()
 	{
-		if (g_playPending)
+		if (!g_playPending)
 		{
-			g_playPending = false;
-			SetPlaying(g_playTarget);
+			return;
 		}
+		// Play は、エディタからのシーン(Entity と起動構成)を受け終えてから始める。先に `play` が届いたら保留する
+		// (接続直後はスナップショットの送信より `play` が先に着き得る。起動構成が未着のまま始めると「未指定」と区別できない)。
+		if (g_playTarget && _sceneSync != nullptr && !_sceneSync->IsReadyForPlay())
+		{
+			if (!_loggedWaiting)
+			{
+				_loggedWaiting = true;
+				ZEN_LOG(LogPlaySession, Info, u8"Play: エディタからのシーンの受信を待っています");
+			}
+			return;
+		}
+		_loggedWaiting = false;
+		g_playPending = false;
+		SetPlaying(g_playTarget);
 	}
 
 	void PlaySessionSubsystem::SetPlaying(const bool play)

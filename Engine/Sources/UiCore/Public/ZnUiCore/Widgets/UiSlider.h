@@ -1,7 +1,7 @@
 #pragma once
 
 #include <ZnUiCore/Style/UiStyles.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Widgets/UiLeafWidget.h>
 
 namespace zen::ui
 {
@@ -12,7 +12,7 @@ namespace zen::ui
 	* SetValue(binding 用)は通知しない。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiSlider final : public UiWidget
+	class ZNUICORE_API UiSlider final : public UiLeafWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:
@@ -20,6 +20,8 @@ namespace zen::ui
 
 		/** 値の直接設定(0..1 clamp。binding の書き込み先。OnValueChanged は発火しない)。 */
 		void SetValue(float value);
+
+		void ApplyDesignerDefaults() override { SetPreferredSize(Vector2f{ 200.0f, 24.0f }); }
 		[[nodiscard]] float GetValue() const noexcept { return _value; }
 
 		void SetOnValueChanged(TDelegate<void(float)>&& callback) { _onValueChanged = std::move(callback); }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Avalonia;
 using Avalonia.Reactive;
 using Avalonia.Controls;
@@ -107,18 +108,24 @@ namespace ZenEditor.App
         private async System.Threading.Tasks.Task ConfirmAndCloseAsync(
             ViewModels.MainWindowViewModel vm, IReadOnlyList<ZenEditor.Core.Assets.UnsavedItem> unsaved)
         {
-            SaveChangesChoice choice = await SaveChangesDialog.ShowAsync(
+            var entries = new List<SaveChangesEntry>(unsaved.Count);
+            foreach (ZenEditor.Core.Assets.UnsavedItem item in unsaved)
+            {
+                entries.Add(new SaveChangesEntry(item.DisplayName, vm.DescribeUnsaved(item)));
+            }
+            SaveChangesResult result = await SaveChangesDialog.ShowAsync(
                 this,
                 "未保存の変更があります",
-                $"保存していない変更が {unsaved.Count} 件あります。保存しますか?",
-                ZenEditor.Core.Assets.UnsavedChanges.Describe(unsaved));
+                $"保存していない変更が {unsaved.Count} 件あります。保存するアセットを選んでください。",
+                entries);
 
-            if (choice == SaveChangesChoice.Cancel)
+            if (result.Choice == SaveChangesChoice.Cancel)
             {
                 _restartAfterClose = false; // 再起動要求だった場合も取り下げる
                 return; // 終了しない(X で閉じられた場合もここ = 黙って捨てない)
             }
-            if (choice == SaveChangesChoice.Save && !await vm.SaveAllAsync())
+            if (result.Choice == SaveChangesChoice.Save
+                && !await vm.SaveSelectedAsync(result.SelectedOrEmpty.Select(i => unsaved[i]).ToList()))
             {
                 // 保存しきれなかった(名前を付けて保存をキャンセルした等)。終了もしない
                 // = ユーザーの「保存する」という意思に反して捨てない。

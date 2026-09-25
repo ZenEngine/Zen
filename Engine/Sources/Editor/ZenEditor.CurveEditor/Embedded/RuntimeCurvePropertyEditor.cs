@@ -237,9 +237,9 @@ namespace ZenEditor.CurveEditor.Embedded
                 channels.Children.Add(row);
             }
 
-            var ruler = new TimeRuler { Viewport = Time, Height = 24 };
-            var view = new CurveEditorView { State = State };
-            ruler.PlayheadChanged += (_, e) => view.Playhead = e.NewTick;
+            // 単体のカーブ編集なので再生ヘッドは持たない(ルーラは時間目盛り+ズーム/スクロールだけ)。
+            var ruler = new TimeRuler { Viewport = Time, Height = 24, IsPlayheadVisible = false, IsScrubEnabled = false };
+            var view = new CurveEditorView { State = State, IsPlayheadVisible = false };
 
             var right = new DockPanel();
             DockPanel.SetDock(ruler, Dock.Top);

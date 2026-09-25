@@ -1,7 +1,7 @@
 #pragma once
 
+#include <ZnUiCore/Widgets/UiContentWidget.h>
 #include <ZnUiCore/Widgets/UiScrollBar.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
 
 namespace zen::ui
 {
@@ -13,20 +13,16 @@ namespace zen::ui
 	*   自分はヒット対象(Visible)かつ WantsWheelInput なので、内側のボタン上のホイールも
 	*   バブリングでここに届く。
 	* - スクロールバーは内蔵の UiScrollBar(右端に重ねる。ドラッグ/トラッククリック可、収まれば自動非表示)。
+	* - 中身の所有は UiContentWidget(構築時に一度だけ)。スクロールバーは内部部品として別に所有し、列挙でつなぐ。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiScrollBox final : public UiWidget
+	class ZNUICORE_API UiScrollBox final : public UiContentWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:
 		static constexpr UiPropertyId kScrollOffsetProperty{ 1 };
 
 		UiScrollBox();
-
-		/** 子を設定する(ビルド時専用)。 */
-		void SetChild(std::unique_ptr<UiWidget> child);
-		[[nodiscard]] bool AcceptsChildren() const noexcept override { return true; }
-		void AddChildFromData(std::unique_ptr<UiWidget> child) override { SetChild(std::move(child)); }
 
 		/** 目標オフセット(0..max)。遷移宣言があれば現在値からブレンドする。 */
 		void ScrollTo(float offset);
@@ -41,10 +37,10 @@ namespace zen::ui
 		void SetScrollBarStyle(const UiScrollBarStyle& style);
 		[[nodiscard]] UiScrollBar& GetScrollBar() noexcept { return *_scrollBar; }
 
-		[[nodiscard]] Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept override
+		/** 中身(あれば)→ スクロールバー(後の兄弟ほど手前 = バーが上)。データの子は中身だけ(基底)。 */
+		[[nodiscard]] UiChildList GetChildren() const noexcept override
 		{
-			// [0]=コンテンツ(あれば), 末尾=スクロールバー(後の兄弟ほど手前=バーが上)。
-			return Span<const std::unique_ptr<UiWidget>>{ _children.GetData(), _children.Num() };
+			return UiContentWidget::GetChildren().Then(UiChildList::Of(_scrollBarOwner));
 		}
 
 		[[nodiscard]] bool ClipsChildren() const noexcept override { return true; }
@@ -55,9 +51,7 @@ namespace zen::ui
 		[[nodiscard]] bool OnPointerEvent(const UiPointerEvent& event) override;
 
 	private:
-		[[nodiscard]] UiWidget* Content() const noexcept { return _children.Num() > 1 ? _children[0].get() : nullptr; }
-
-		TArray<std::unique_ptr<UiWidget>> _children;	// content?, scrollBar
+		std::unique_ptr<UiWidget> _scrollBarOwner;	// 内部部品(データの子ではない)
 		UiScrollBar* _scrollBar{ nullptr };
 		UiAnimatedValue _scrollOffset{ 1 };
 		float _contentLength{ 0.0f };

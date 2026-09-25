@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ZenEditor.AssetTools;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Effect;
@@ -44,10 +45,14 @@ namespace ZenEditor.EffectEditor.ViewModels
         private string _structureKey = string.Empty;
         private int _compileGeneration;
 
-        public EffectEditorViewModel(IAssetManager assets, ILogService? log = null)
+        public EffectEditorViewModel(IAssetManager assets, ILogService? log = null,
+            IAssetRegistry? registry = null, IAssetTypeRegistry? types = null, IThumbnailService? thumbnails = null)
         {
             _assets = assets;
             _log = log;
+            Registry = registry;
+            Types = types;
+            Thumbnails = thumbnails;
             _assets.DirtyChanged += OnDirtyChanged;
             _analyzeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
             _analyzeTimer.Tick += (_, _) =>
@@ -58,6 +63,20 @@ namespace ZenEditor.EffectEditor.ViewModels
         }
 
         public IUndoRedo Undo { get; } = new UndoRedoHistory();
+
+        // ---- アセットピッカー(Look のマテリアル)が使うサービス。無ければピッカーは候補を出さない ----
+        public IAssetRegistry? Registry { get; }
+        public IAssetTypeRegistry? Types { get; }
+        public IThumbnailService? Thumbnails { get; }
+
+        /// <summary>粒に貼れるマテリアルの候補(Material / Material Instance。ブレンドモードは cook 時とランタイムが確かめる)。</summary>
+        public Func<AssetRecord, bool> MaterialFilter { get; } = record =>
+            record.TypeId == AssetTypeId.Of(typeof(ZenEditor.Material.MaterialAsset))
+            || record.TypeId == AssetTypeId.Of(typeof(ZenEditor.Material.MaterialInstanceAsset));
+
+        /// <summary>参照できる Effect の候補(自分自身は除く。参照先がさらに参照を持つかは検査が見る)。</summary>
+        public Func<AssetRecord, bool> EffectFilter => record =>
+            record.TypeId == AssetTypeId.Of(typeof(EffectAsset)) && record.AssetId != AssetId;
 
         [ObservableProperty]
         public partial EffectDocument? Document { get; set; }
@@ -123,8 +142,11 @@ namespace ZenEditor.EffectEditor.ViewModels
             }
         }
 
-        /// <summary>編集対象を結ぶ(Provider がロード済みで渡す)。</summary>
-        public void SetAsset(EffectAsset asset, AssetId assetId, string virtualPath, EffectModuleLibrary library)
+        /// <summary>
+        /// 編集対象を結ぶ。ドキュメントは <see cref="IEffectDocumentRegistry"/> が持つもの(VM は作らない = 外からの編集も
+        /// 同じドキュメントに入り、Document のイベントでこの VM に届く)。
+        /// </summary>
+        public void SetDocument(EffectDocument document, AssetId assetId, string virtualPath)
         {
             AssetId = assetId;
             OnPropertyChanged(nameof(AssetId));
@@ -135,7 +157,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 Document.EditCommitted -= OnEditCommitted;
                 Document.Changed -= OnDocumentChanged;
             }
-            var doc = new EffectDocument(asset, library);
+            EffectDocument doc = document;
             doc.EditCommitted += OnEditCommitted;
             doc.Changed += OnDocumentChanged;
             Document = doc;
@@ -171,6 +193,10 @@ namespace ZenEditor.EffectEditor.ViewModels
                     sb.Append(m.Id).Append(m.Enabled).Append(m.Params.Count).Append(',');
                 }
                 sb.Append(']');
+            }
+            foreach (EffectReference r in a.References)
+            {
+                sb.Append('<').Append(r.Id).Append(r.Name).Append(r.Enabled).Append(r.Effect).Append('>');
             }
             return sb.ToString();
         }
@@ -216,6 +242,13 @@ namespace ZenEditor.EffectEditor.ViewModels
                 nodes.Add(new EffectLaneNode(Document, part, EffectLane.Look, 1));
                 nodes.Add(new EffectLookNode(Document, part));
             }
+            // 参照(EffectSystem.md §1-1)は cook の並びと同じく Part の後ろ。
+            foreach (EffectReference reference in asset.References)
+            {
+                string target = !reference.Effect.IsValid ? "(no effect)"
+                    : Document.ResolveReference(reference)?.Name ?? "(missing)";
+                nodes.Add(new EffectReferenceNode(Document, reference, target));
+            }
 
             Stack.Clear();
             foreach (EffectStackNode node in nodes)
@@ -260,6 +293,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 EffectModuleNode m => new EffectModuleDetails(Document, m.Part.Id, m.Instance.Id),
                 EffectLookNode l => new EffectLookDetails(Document, l.Part.Id),
                 EffectLaneNode lane => new EffectPartDetails(Document, lane.Part.Id),
+                EffectReferenceNode r => new EffectReferenceDetails(Document, r.Reference.Id),
                 _ => null,
             };
         }
@@ -316,6 +350,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 EffectModuleDetails m => $"Edit {m.ModuleId}",
                 EffectSpawnerDetails => "Edit spawner",
                 EffectRootDetails => "Edit effect",
+                EffectReferenceDetails => "Edit reference",
                 _ => "Edit",
             };
             Document.EndGesture(label);
@@ -335,8 +370,8 @@ namespace ZenEditor.EffectEditor.ViewModels
             if (Preview != null && !result.HasErrors)
             {
                 Preview.SetLayout(
-                    result.Parts.Select(p => p.Plan.Part.Name).ToList(),
-                    result.Parts.Count > 0 ? result.Parts[0].Plan.Channels : Array.Empty<string>(),
+                    result.Parts.Select(p => p.DisplayName).ToList(),
+                    result.ChannelNames,
                     result.Parts.Select(p => (long)p.Plan.ParticleBufferBytes + p.Plan.DisplayBufferBytes + p.Plan.ListBufferBytes).ToList());
             }
             Analyzed?.Invoke(result);
@@ -362,7 +397,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 EffectSnapshot.Take(doc.Asset).ApplyTo(copy);
                 string name = AssetTitle;
                 EffectCompileResult result = await Task.Run(() =>
-                    new EffectCompiler(doc.Library).Compile(copy, name, new EffectCompileOptions { CompileShaders = true }));
+                    new EffectCompiler(doc.Library).Compile(copy, name, doc.CompileOptions(compileShaders: true)));
                 if (generation == _compileGeneration)
                 {
                     ShowDiagnostics(result.Diagnostics, shaders: true);
@@ -400,6 +435,10 @@ namespace ZenEditor.EffectEditor.ViewModels
             {
                 return string.Empty;
             }
+            if (d.Reference is { } referenceId && Document.FindReference(referenceId) is { } reference)
+            {
+                return $"reference {reference.Name}";
+            }
             EffectPart? part = d.Part is { } p ? Document.FindPart(p) : null;
             EffectModuleInstance? module = d.ModuleInstance is { } m ? part?.Behavior.FirstOrDefault(x => x.Id == m)
                 ?? Document.Asset.Parts.SelectMany(x => x.Behavior).FirstOrDefault(x => x.Id == m) : null;
@@ -431,6 +470,8 @@ namespace ZenEditor.EffectEditor.ViewModels
                 {
                     bool hit = node switch
                     {
+                        EffectReferenceNode r => d.Reference == r.Reference.Id,
+                        _ when d.Reference != null => false, // 参照先の中の Part / 行はこの Effect のスタックに無い
                         EffectModuleNode m => d.ModuleInstance == m.Instance.Id,
                         EffectPartNode p => d.Part == p.Part.Id,
                         EffectRootNode => d.Part == null && d.ModuleInstance == null,
@@ -447,7 +488,9 @@ namespace ZenEditor.EffectEditor.ViewModels
         /// <summary>診断をダブルクリック → 該当の行を選ぶ。</summary>
         public void Reveal(EffectDiagnosticItem item)
         {
-            EffectStackNode? node = item.Diagnostic.ModuleInstance is { } m
+            EffectStackNode? node = item.Diagnostic.Reference is { } r
+                ? Stack.OfType<EffectReferenceNode>().FirstOrDefault(n => n.Reference.Id == r)
+                : item.Diagnostic.ModuleInstance is { } m
                 ? Stack.OfType<EffectModuleNode>().FirstOrDefault(n => n.Instance.Id == m)
                 : item.Diagnostic.Part is { } p ? Stack.OfType<EffectPartNode>().FirstOrDefault(n => n.Part.Id == p) : null;
             if (node != null)
@@ -467,6 +510,18 @@ namespace ZenEditor.EffectEditor.ViewModels
             }
             EffectPart part = Document.AddPart("Part");
             SelectedNode = Stack.OfType<EffectPartNode>().FirstOrDefault(n => n.Part.Id == part.Id);
+        }
+
+        /// <summary>別 Effect の参照を足す(参照先は詳細で選ぶ)。</summary>
+        [RelayCommand]
+        private void AddReference()
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            EffectReference reference = Document.AddReference(default, "Reference");
+            SelectedNode = Stack.OfType<EffectReferenceNode>().FirstOrDefault(n => n.Reference.Id == reference.Id);
         }
 
         public void AddModule(EffectLaneNode lane, string moduleId)
@@ -503,6 +558,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 case EffectPartNode p: Document.RemovePart(p.Part.Id); break;
                 case EffectSpawnerNode s: Document.RemoveSpawner(s.Part.Id, s.Spawner.Id); break;
                 case EffectModuleNode m: Document.RemoveModule(m.Part.Id, m.Instance.Id); break;
+                case EffectReferenceNode r: Document.RemoveReference(r.Reference.Id); break;
                 default: return;
             }
             SelectedNode = Stack.Count == 0 ? null : Stack[Math.Clamp(index - 1, 0, Stack.Count - 1)];

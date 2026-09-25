@@ -9,6 +9,7 @@
 #include <ZnUiCore/Input/UiEvents.h>
 #include <ZnUiCore/Layout/UiLayoutTypes.h>
 #include <ZnUiCore/Signals/UiLifetimeScope.h>
+#include <ZnUiCore/Widgets/UiChildList.h>
 #include <ZnUiCore/Paint/UiDrawList.h>	// UiTransform2D(レンダートランスフォーム)
 #include <ZnUiCore/UiCoreApi.h>
 
@@ -122,6 +123,29 @@ namespace zen::ui
 		virtual void AddChildFromData(std::unique_ptr<UiWidget> child);
 
 		/**
+		* データ(マークアップ)から受け取れる子の数。0 = 子を持たない / kUiUnlimitedChildren = 上限なし。
+		* 単一の子を差し替える型(UiShow/UiScrollBox)や固定数の型(UiSplitter)は上書きする。
+		* ローダは超過をエラーにし、エディタは置ける場所の判定に使う。
+		*/
+		[[nodiscard]] virtual uint32_t GetMaxDataChildren() const noexcept
+		{
+			return AcceptsChildren() ? kUiUnlimitedChildren : 0u;
+		}
+
+		/**
+		* 子の UiLayoutParams のうち、このウィジェットが配置に使うフィールド。
+		* Measure/Arrange が実際に読んでいるものと一致させること(エディタの Slot 欄はこれで絞られる)。
+		*/
+		[[nodiscard]] virtual UiSlotFields GetChildSlotFields() const noexcept { return UiSlotFields::None; }
+
+		/**
+		* エディタのパレットから置いたときの初期値(UMG の「置いた直後から見える」)。既定値のままだと大きさ 0 や空文字で
+		* 何も映らない型が上書きする。ランタイムの既定値(DSL で組んだとき)は変えない = 置いたときだけの値。
+		* エディタはこれを適用した直後のプロパティを UiWidgetCatalog 経由で受け取る(C# に初期値の表を作らない)。
+		*/
+		virtual void ApplyDesignerDefaults() {}
+
+		/**
 		* リフレクション経由でプロパティを書き換えた後に呼ぶ(ローダ/エディタの適用の最後)。
 		* setter を通らないため、派生は派生キャッシュ(整形結果・状態色など)をここで作り直す。
 		* 既定はレイアウトと描画の無効化。
@@ -140,8 +164,28 @@ namespace zen::ui
 		/** ハンドル解決。破棄済みなら nullptr(スロット再利用は generation が防ぐ)。 */
 		[[nodiscard]] static UiWidget* Resolve(UiWidgetHandle handle) noexcept;
 
-		/** 子(所有)。paint/hit-test/mount の共通走査に使う。UiShow は表示中のみ返す。 */
-		[[nodiscard]] virtual Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept { return {}; }
+		/**
+		* 子の列挙(非所有のビュー。所有は各型が unique_ptr で好きな形に持つ = 単独の中身と内部部品を別メンバにできる)。
+		* paint/hit-test/mount の共通走査に使う。UiShow は表示中のみ返す(保存は GetDataChildren = 表示状態に依らない)。
+		*/
+		[[nodiscard]] virtual UiChildList GetChildren() const noexcept { return {}; }
+
+		/**
+		* データ(マークアップ)としての子 = AddChildFromData で受け取った子だけ。GetChildren には内部部品
+		* (UiScrollBox のスクロールバー、UiTabControl の見出し帯など)も含まれるので、シリアライザの書き出しと
+		* エディタのノード対応(子インデックスのパス)はこちらを使う。内部部品を持つ型は上書きする。
+		*/
+		/**
+		* キーボード/パッドのナビゲーションの範囲(レイヤーのルートとして問われる)。既定は自分全体。
+		* UiScreenStack はアクティブな「フォーカス画面」だけを返す(非アクティブな画面へフォーカスが抜けない)。
+		* nullptr = ナビゲーション対象なし。
+		*/
+		[[nodiscard]] virtual UiWidget* GetNavigationScope() noexcept { return this; }
+
+		[[nodiscard]] virtual UiChildList GetDataChildren() const noexcept
+		{
+			return AcceptsChildren() ? GetChildren() : UiChildList{};
+		}
 
 		//--- 配置パラメータ / 共通プロパティ(変更はレイアウトを無効化する)
 
@@ -151,6 +195,9 @@ namespace zen::ui
 		void SetAnchors(UiAnchorPreset preset);
 		void SetAnchorOffset(Vector2f offset);
 		void SetCrossAlignment(UiAlignment alignment);
+		/** 中身を揃えて置く親(UiButton)が読む左右 / 上下の揃え(UiLayoutParams)。 */
+		void SetHorizontalAlignment(UiAlignment alignment);
+		void SetVerticalAlignment(UiAlignment alignment);
 		void SetFlexGrow(float grow);
 		/** UiGrid のセル(行・列・スパン)。 */
 		void SetGridCell(uint16_t row, uint16_t column, uint16_t rowSpan = 1, uint16_t columnSpan = 1);

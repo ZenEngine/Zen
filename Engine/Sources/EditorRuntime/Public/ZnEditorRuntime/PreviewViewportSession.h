@@ -17,6 +17,7 @@ namespace zen
 	struct AnimPreviewDocumentInfo;
 	struct AnimPreviewTimeInfo;
 	struct EffectPreviewStatsInfo;
+	struct UiLayoutPreviewEvent;
 
 	/**
 	* プレビュー 1 セッションの実体 = {第 2 OS ウィンドウ + PreviewScene + orbit viewport client +
@@ -47,6 +48,9 @@ namespace zen
 
 		/** ×ボタン(WM_CLOSE)要求を消費する(true = 呼び出し側が Hide 等のクローズ手順を行う)。 */
 		[[nodiscard]] bool ConsumeWindowCloseRequest();
+
+		/** この窓の ViewportContext(未生成は invalid。viewport キャプチャの対象解決)。 */
+		[[nodiscard]] ViewportId Viewport() const noexcept;
 
 		/** 埋め込み対象のネイティブウィンドウハンドル(未生成は 0)。 */
 		[[nodiscard]] uint64_t WindowHandle() const;
@@ -80,6 +84,16 @@ namespace zen
 
 		/** Effect プレビューの指標(約 4 回 / 秒で 1 回だけ true。ZPRB 化と送信は subsystem の責務)。 */
 		[[nodiscard]] bool ConsumeEffectStats(EffectPreviewStatsInfo& outInfo);
+
+		/**
+		* UI レイアウト(Zen.UiLayout)のライブプレビュー。窓に UiSystem の面を付け、SetUiLayoutPreviewState で
+		* 届くマークアップをランタイムそのもので表示する。クリックはノード選択(カメラは固定)。
+		*/
+		void ShowUiLayout();
+		/** マークアップと選択(宣言的全量。SetUiLayoutPreviewStateMsg の適用先)。 */
+		void SetUiLayoutPreviewState(StringView markup, StringView selectedPath);
+		/** 出来事(ノード選択・表示結果)を 1 件取り出す。ZPRB 化と送信は subsystem の責務。 */
+		[[nodiscard]] bool ConsumeUiLayoutEvent(UiLayoutPreviewEvent& outEvent);
 
 		/** この窓のスクリーンショット(次の描画で PNG 保存。スタンドアロン検証用)。 */
 		void RequestScreenshot(StringView fileName);
@@ -157,8 +171,15 @@ namespace zen
 		struct State; // 窓/adapter/scene/client/controller の実体(ZnUi 依存をヘッダに漏らさない)
 		void EnsureState();
 
+		/** UI レイアウトの面を外し、マウスを orbit へ戻す(他の型の Show* と窓の Hide が呼ぶ)。 */
+		void HideUiLayout();
+
 		/** ビューポートの左クリック(ドラッグでない)→ カメラレイでボーンをピックする。 */
 		void HandleViewportClick(float x, float y);
+
+		/** UI レイアウトプレビュー中の左ボタン操作(押下 / 押したままの移動 / 離す)。選択とドラッグ移動。 */
+		enum class UiLayoutPointer : uint8_t { Down, Move, Up };
+		void HandleUiLayoutPointer(UiLayoutPointer kind, float x, float y);
 
 		/**
 		* この窓の ImGui フレーム内で呼ばれる描画フック(UiRenderer::SetWindowImGuiDraw に登録)。

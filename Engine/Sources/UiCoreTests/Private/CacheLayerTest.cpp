@@ -65,7 +65,7 @@ namespace
 		EXPECT_GT(vertexCount, 0u);
 
 		// 左の 1 ラベルだけ変える → 記録し直すのは左だけ。右は再生。頂点総数は変わらない。
-		left.text->SetColor(UiColor{ 1.0f, 0.0f, 0.0f, 1.0f });
+		left.text->SetColor(LinearColor::FromSrgb(1.0f, 0.0f, 0.0f, 1.0f));
 		root.UpdateLayout();
 		ASSERT_TRUE(root.PaintIfNeeded(drawList));
 		EXPECT_EQ(root.GetLastPaintStats().recordedCacheLayers, 1u);
@@ -96,7 +96,7 @@ namespace
 		ASSERT_TRUE(root.PaintIfNeeded(fresh));
 
 		// 境界の外側だけ変える(marker の色)→ 境界は再生される。結果は全再記録と同一でなければならない。
-		markerPtr->SetTint(UiColor{ 0.0f, 1.0f, 0.0f, 1.0f });
+		markerPtr->SetTint(LinearColor::FromSrgb(0.0f, 1.0f, 0.0f, 1.0f));
 		UiDrawList replayed{};
 		ASSERT_TRUE(root.PaintIfNeeded(replayed));
 		EXPECT_EQ(root.GetLastPaintStats().replayedCacheLayers, 1u);
@@ -150,7 +150,7 @@ namespace
 
 		auto inner{ CacheLayer().Children(Image().PreferredSize(Vector2f{ 10.0f, 10.0f })).Build() };
 		UiCacheLayer* const innerPtr{ inner.get() };
-		UiImage* const innerImage{ static_cast<UiImage*>(innerPtr->GetChildren()[0].get()) };
+		UiImage* const innerImage{ static_cast<UiImage*>(innerPtr->GetChildren()[0]) };
 		auto outer{ CacheLayer().Children(std::move(inner)).Build() };
 		UiCacheLayer* const outerPtr{ outer.get() };
 		root.SetContent(std::move(outer));
@@ -162,12 +162,12 @@ namespace
 		EXPECT_EQ(outerPtr->GetRecordCount(), 1u);
 
 		// 内側の変更は外側の記録(内側の再生結果を含む)も無効にする。
-		innerImage->SetTint(UiColor{ 1.0f, 0.0f, 0.0f, 1.0f });
+		innerImage->SetTint(LinearColor::FromSrgb(1.0f, 0.0f, 0.0f, 1.0f));
 		ASSERT_TRUE(root.PaintIfNeeded(drawList));
 		EXPECT_EQ(innerPtr->GetRecordCount(), 2u);
 		EXPECT_EQ(outerPtr->GetRecordCount(), 2u);
 		EXPECT_EQ(drawList.Vertices().size(), 4u);
-		const uint32_t red{ UiColor{ 1.0f, 0.0f, 0.0f, 1.0f }.ToRgba8() };
+		const uint32_t red{ ToVertexColor(LinearColor::FromSrgb(1.0f, 0.0f, 0.0f, 1.0f)) };
 		EXPECT_EQ(drawList.Vertices()[0].color, red);
 	}
 
@@ -191,7 +191,7 @@ namespace
 		EXPECT_EQ(root.GetViewportSlots()[0].viewportId, 7u);
 
 		// 境界外の変更で再生経路を通っても、合成項目は再発行される。
-		markerPtr->SetTint(UiColor{ 0.0f, 0.0f, 1.0f, 1.0f });
+		markerPtr->SetTint(LinearColor::FromSrgb(0.0f, 0.0f, 1.0f, 1.0f));
 		ASSERT_TRUE(root.PaintIfNeeded(drawList));
 		EXPECT_EQ(root.GetLastPaintStats().replayedCacheLayers, 1u);
 		ASSERT_EQ(root.GetViewportSlots().size(), 1u);

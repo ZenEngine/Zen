@@ -27,12 +27,12 @@ namespace zen::ui::UiLayoutSerializer
 			WriteReflected(writer, &widget, type);
 			writer.EndField();
 
-			const Span<const std::unique_ptr<UiWidget>> children{ widget.GetChildren() };
+			const UiChildList children{ widget.GetDataChildren() };	// 内部部品は書かない
 			if (!children.empty())
 			{
 				writer.BeginField(u8"children");
 				writer.BeginArray();
-				for (const std::unique_ptr<UiWidget>& child : children)
+				for (UiWidget* const child : children)
 				{
 					WriteNode(writer, *child);
 				}
@@ -104,6 +104,15 @@ namespace zen::ui::UiLayoutSerializer
 							}
 							return nullptr;
 						}
+						if (i >= widget->GetMaxDataChildren())
+						{
+							// 単一子の型へ 2 つ目を渡すと SetChild が黙って差し替えるので、ここで弾く。
+							if (outError != nullptr)
+							{
+								*outError = String{ u8"子の数が上限を超えている: " } + typeName;
+							}
+							return nullptr;
+						}
 						widget->AddChildFromData(std::move(child));
 						reader.EndArrayElement();
 					}
@@ -155,10 +164,10 @@ namespace zen::ui::UiLayoutSerializer
 			// プロパティ: タグ付き({fieldId, kind, size})=前方互換。
 			SaveTagged(writer, &widget, type);
 
-			const Span<const std::unique_ptr<UiWidget>> children{ widget.GetChildren() };
+			const UiChildList children{ widget.GetDataChildren() };	// 内部部品は書かない
 			uint32_t childCount{ static_cast<uint32_t>(children.size()) };
 			writer(childCount);
-			for (const std::unique_ptr<UiWidget>& child : children)
+			for (UiWidget* const child : children)
 			{
 				WriteNodeBinary(writer, *child);
 			}
@@ -209,6 +218,14 @@ namespace zen::ui::UiLayoutSerializer
 					if (outError != nullptr)
 					{
 						*outError = String{ u8"子を受け取れない型に子がある: " } + typeName;
+					}
+					return nullptr;
+				}
+				if (i >= widget->GetMaxDataChildren())
+				{
+					if (outError != nullptr)
+					{
+						*outError = String{ u8"子の数が上限を超えている: " } + typeName;
 					}
 					return nullptr;
 				}

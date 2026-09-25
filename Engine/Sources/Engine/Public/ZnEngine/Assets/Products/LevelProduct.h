@@ -17,8 +17,11 @@ namespace zen
 		/** cooked エンティティ列(PrefabProduct::entities と同じ形式。復号は PrefabInstantiator)。 */
 		ZNPROPERTY(Field = 1)
 		ProductSpan<uint8_t> entities{};
-		/** レベル設定: 既定の Experience(ScriptData 資産)。無効 = 指定なし。 */
+		/** レベル設定: 既定の Experience(ScriptData 資産)。defaultExperienceChoice が Use のときだけ意味を持つ。 */
 		ZNPROPERTY(Field = 2)
 		Guid defaultExperience{};
+		/** レベル設定: Experience の指定(ExperienceChoice の数値。0 = 継承 / 1 = 指定 / 2 = 構成なし)。 */
+		ZNPROPERTY(Field = 3)
+		uint8_t defaultExperienceChoice{ 0 };
 	};
 }

@@ -32,7 +32,7 @@ namespace zen::ui
 	{
 		ApplyStateColor();
 		ApplyStateScale();
-		UiOverlay::OnPropertiesChanged();
+		UiContentWidget::OnPropertiesChanged();
 	}
 
 	void UiButton::SetOnClick(TDelegate<void()>&& callback)
@@ -40,19 +40,19 @@ namespace zen::ui
 		_onClick = std::move(callback);
 	}
 
-	void UiButton::SetNormalColor(const UiColor& color)
+	void UiButton::SetNormalColor(const LinearColor& color)
 	{
 		_normalColor = color;
 		ApplyStateColor();
 	}
 
-	void UiButton::SetHoveredColor(const UiColor& color)
+	void UiButton::SetHoveredColor(const LinearColor& color)
 	{
 		_hoveredColor = color;
 		ApplyStateColor();
 	}
 
-	void UiButton::SetPressedColor(const UiColor& color)
+	void UiButton::SetPressedColor(const LinearColor& color)
 	{
 		_pressedColor = color;
 		ApplyStateColor();
@@ -142,8 +142,8 @@ namespace zen::ui
 
 	void UiButton::ApplyStateColor()
 	{
-		const UiColor& target{ _pressed ? _pressedColor : (_hovered ? _hoveredColor : _normalColor) };
-		const float value[4]{ target.r, target.g, target.b, target.a };
+		const LinearColor& target{ _pressed ? _pressedColor : (_hovered ? _hoveredColor : _normalColor) };
+		const float value[4]{ target.GetR(), target.GetG(), target.GetB(), target.GetA() };
 		SetAnimatedValue(_backgroundColor, Span<const float>{ value, 4 }, kBackgroundColorProperty, /*affectsLayout*/ false);
 	}
 
@@ -153,6 +153,16 @@ namespace zen::ui
 		SetRenderScale(Vector2f{ target, target });	// 遷移宣言があれば現在値からブレンド
 	}
 
+	Vector2f UiButton::MeasureContent(const UiConstraints& constraints)
+	{
+		return UiAlignedContent::Measure(GetContent(), constraints);
+	}
+
+	void UiButton::ArrangeContent(const UiRect& finalRect)
+	{
+		UiAlignedContent::Arrange(GetContent(), finalRect);
+	}
+
 	void UiButton::PaintContent(UiPaintContext& context)
 	{
 		const UiRect& rect{ GetArrangedRect() };
@@ -160,7 +170,7 @@ namespace zen::ui
 		// コマンド束縛時は CanExecute も無効条件(毎 paint で文脈解決=メニューと同じ見え方)。
 		const bool enabled{ IsEnabledInHierarchy()
 			&& (_command == UiCommandId{} || GetRoot() == nullptr || GetRoot()->GetCommandRouter().CanExecute(_command)) };
-		const UiColor background{ enabled ? _backgroundColor.AsColor() : _disabledColor };
+		const LinearColor background{ enabled ? _backgroundColor.AsColor() : _disabledColor };
 
 		// 塗り・枠線(フォーカスリング)・ドロップシャドウを1つの SDF ボックスで出す
 		// (距離場から AA 込みで生成。CPU テッセレーションもオーバードローも無い)。
@@ -168,15 +178,15 @@ namespace zen::ui
 		if (_focused && enabled)
 		{
 			effects.borderThickness = 2.0f;
-			effects.borderColor = context.ApplyOpacity(_focusBorderColor.ToRgba8());
+			effects.borderColor = context.ApplyOpacity(ToVertexColor(_focusBorderColor));
 		}
 		if (_shadow.size > 0.0f && enabled)
 		{
 			effects.shadowSize = _shadow.size;
 			effects.shadowOffset = _shadow.offset;
-			effects.shadowColor = context.ApplyOpacity(_shadow.color.ToRgba8());
+			effects.shadowColor = context.ApplyOpacity(ToVertexColor(_shadow.color));
 		}
 		context.DrawList().AddRoundedBox(
-			rect, UiCornerRadii{ _cornerRadius }, context.ApplyOpacity(background.ToRgba8()), effects);
+			rect, UiCornerRadii{ _cornerRadius }, context.ApplyOpacity(ToVertexColor(background)), effects);
 	}
 }

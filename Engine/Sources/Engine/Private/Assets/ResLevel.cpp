@@ -14,6 +14,7 @@ namespace zen
 		const std::optional<ProductView<LevelProduct>> view{ ProductView<LevelProduct>::Open(ctx.payload.Bytes()) };
 		if (!view)
 		{
+			_defaultExperienceChoice = ExperienceChoice::Inherit;
 			_defaultExperience = Guid{};
 			return ResPrefab::LoadProduct(ctx);
 		}
@@ -23,6 +24,10 @@ namespace zen
 			return false;
 		}
 		const Span<const std::byte> cooked{ reinterpret_cast<const std::byte*>(entities->data()), entities->size() };
+		const uint8_t choice{ view->Root().defaultExperienceChoice };
+		_defaultExperienceChoice = choice <= static_cast<uint8_t>(ExperienceChoice::None)
+			? static_cast<ExperienceChoice>(choice)
+			: ExperienceChoice::Inherit; // 未知の値は継承(下の層に任せる)
 		_defaultExperience = view->Root().defaultExperience;
 		AdoptProduct(std::move(ctx.payload)); // blob を保持 = view の裏付け
 		SetCookedView(cooked);

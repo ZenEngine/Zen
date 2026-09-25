@@ -117,6 +117,26 @@ namespace zen::ui
 		InvalidateLayout();
 	}
 
+	void UiWidget::SetHorizontalAlignment(const UiAlignment alignment)
+	{
+		if (_layoutParams.horizontalAlignment == alignment)
+		{
+			return;
+		}
+		_layoutParams.horizontalAlignment = alignment;
+		InvalidateLayout();
+	}
+
+	void UiWidget::SetVerticalAlignment(const UiAlignment alignment)
+	{
+		if (_layoutParams.verticalAlignment == alignment)
+		{
+			return;
+		}
+		_layoutParams.verticalAlignment = alignment;
+		InvalidateLayout();
+	}
+
 	void UiWidget::SetFlexGrow(const float grow)
 	{
 		if (_layoutParams.flexGrow == grow)
@@ -271,7 +291,7 @@ namespace zen::ui
 		{
 			context.DrawList().PushClipRect(GetArrangedRect());
 		}
-		for (const std::unique_ptr<UiWidget>& child : GetChildren())
+		for (UiWidget* const child : GetChildren())
 		{
 			child->Paint(context);
 		}
@@ -349,7 +369,7 @@ namespace zen::ui
 
 	void UiWidget::MountChildren(UiRoot& root, UiMountScope& scope)
 	{
-		for (const std::unique_ptr<UiWidget>& child : GetChildren())
+		for (UiWidget* const child : GetChildren())
 		{
 			child->Mount(root, scope);
 		}
@@ -357,7 +377,7 @@ namespace zen::ui
 
 	void UiWidget::UnmountChildren()
 	{
-		for (const std::unique_ptr<UiWidget>& child : GetChildren())
+		for (UiWidget* const child : GetChildren())
 		{
 			child->Unmount();
 		}
@@ -379,7 +399,13 @@ namespace zen::ui
 	bool UiWidget::DeliverPointerEvent(const UiPointerEvent& event)
 	{
 		// ジェスチャは全部に配送する(短絡しない=複数ジェスチャの併用を壊さない)。
+		// ハンドラが自分を破棄することがある(タブの × = RemoveTab)。その後はメンバに触れない。
+		const UiWidgetHandle self{ _handle };
 		bool consumed{ OnPointerEvent(event) };
+		if (Resolve(self) != this)
+		{
+			return consumed;
+		}
 		for (const std::unique_ptr<UiGestureRecognizer>& gesture : _gestures)
 		{
 			consumed |= gesture->OnPointer(*this, event);

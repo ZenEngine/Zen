@@ -53,6 +53,11 @@ namespace zen
 		*/
 		rhi::PipelineHandle visBufferMaskPipeline{};
 		/**
+		* エフェクトの粒の PSO(MaterialVertexPath::ParticleSprite)。Translucent/Additive で粒用 PS を持つときだけ有効。
+		* 無効 = 粒はこのマテリアルで描けない(エフェクトが組み込みスプライトへ倒す)。
+		*/
+		rhi::PipelineHandle particlePipeline{};
+		/**
 		* Masked マテリアルか(product の blendMode)。メッシュレット/VisBuffer 経路の除外判定
 		* (MeshletPathSupported)と ShadowDistance リスト提出の判定に使う。PSO の有無と独立
 		* (PSO 生成失敗時も Masked はメッシュレット経路に乗せない=マスク無視の穴あき欠落を防ぐ)。

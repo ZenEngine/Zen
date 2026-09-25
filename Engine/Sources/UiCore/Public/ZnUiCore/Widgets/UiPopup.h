@@ -44,7 +44,7 @@ namespace zen::ui
 		/** モーダル中でもヒットを許す部分木(メニューバー等。UiInputDispatcher::PushModal 参照)。 */
 		UiWidgetHandle hitPassThrough{};
 		/** 背後を暗くする色(alpha 0 = 無し。ダイアログ用。ホストがポップアップの手前・下に全面塗りする)。 */
-		UiColor backdrop{ 0.0f, 0.0f, 0.0f, 0.0f };
+		LinearColor backdrop{ LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.0f) };
 	};
 
 	inline constexpr uint32_t kUiPopupGroupDialog{ 3 };
@@ -78,7 +78,7 @@ namespace zen::ui
 		/** 閉じ済みエントリの unmount/破棄(UiRoot::UpdateLayout の先頭で呼ぶ)。 */
 		void FlushClosed();
 
-		[[nodiscard]] Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept override
+		[[nodiscard]] UiChildList GetChildren() const noexcept override
 		{
 			return Span<const std::unique_ptr<UiWidget>>{ _children.GetData(), _children.Num() };
 		}
@@ -109,8 +109,8 @@ namespace zen::ui
 
 	struct UiPopupStyle final
 	{
-		UiColor background{ 0.13f, 0.14f, 0.17f, 0.98f };
-		UiColor border{ 1.0f, 1.0f, 1.0f, 0.12f };
+		LinearColor background{ LinearColor::FromSrgb(0.13f, 0.14f, 0.17f, 0.98f) };
+		LinearColor border{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.12f) };
 		float cornerRadius{ 6.0f };
 		float borderThickness{ 1.0f };
 		UiMargin padding{ 4.0f, 4.0f, 4.0f, 4.0f };
@@ -120,7 +120,7 @@ namespace zen::ui
 		{
 			shadow.size = 14.0f;
 			shadow.offset = Vector2f{ 0.0f, 4.0f };
-			shadow.color = UiColor{ 0.0f, 0.0f, 0.0f, 0.5f };
+			shadow.color = LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.5f);
 		}
 	};
 
@@ -183,9 +183,9 @@ namespace zen::ui
 
 	struct UiToolTipStyle final
 	{
-		UiColor background{ 0.10f, 0.10f, 0.12f, 0.96f };
-		UiColor border{ 1.0f, 1.0f, 1.0f, 0.15f };
-		UiColor text{ 0.95f, 0.95f, 0.95f, 1.0f };
+		LinearColor background{ LinearColor::FromSrgb(0.10f, 0.10f, 0.12f, 0.96f) };
+		LinearColor border{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.15f) };
+		LinearColor text{ LinearColor::FromSrgb(0.95f, 0.95f, 0.95f, 1.0f) };
 		float fontSize{ 14.0f };
 		float cornerRadius{ 4.0f };
 		UiMargin padding{ 8.0f, 5.0f, 8.0f, 5.0f };

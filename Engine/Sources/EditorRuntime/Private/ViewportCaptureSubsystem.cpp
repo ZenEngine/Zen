@@ -5,6 +5,7 @@
 #include <ZnEditorRuntime/EditorMessageDispatcher.h>
 #include <ZnEditorRuntime/EditorRuntime.products.generated.h>
 #include <ZnEditorRuntime/SceneViewportSubsystem.h>
+#include <ZnEditorRuntime/PreviewSessionSubsystem.h> // アセットプレビュー窓(source = 1)の viewport 解決
 
 #include <ZnCore/Logging/Log.h>
 #include <ZnEngine/IViewportClient.h>
@@ -104,6 +105,7 @@ namespace zen
 				Request request{};
 				request.requestId = msg.requestId;
 				request.sessionId = msg.sessionId;
+				request.source = msg.source;
 				request.maxWidth = std::clamp<uint32_t>(msg.maxWidth, 64u, 1920u);
 				request.maxHeight = std::clamp<uint32_t>(msg.maxHeight, 64u, 1080u);
 				if (_queue.size() >= kMaxQueued)
@@ -165,14 +167,19 @@ namespace zen
 			}
 			_current = _queue.front();
 			_queue.pop_front();
-			const ViewportId viewport{ _current.sessionId == 0
-				? _mainViewport.Viewport()
-				: _panes->FindViewport(_current.sessionId) };
+			PreviewSessionSubsystem* const previews{ PreviewSessionSubsystem::GetActive() };
+			const ViewportId viewport{ _current.source == 1
+				? (previews != nullptr ? previews->FindViewport(_current.sessionId) : ViewportId::invalid())
+				: _current.sessionId == 0
+					? _mainViewport.Viewport()
+					: _panes->FindViewport(_current.sessionId) };
 			if (viewport == ViewportId::invalid())
 			{
-				Fail(_current, _current.sessionId == 0
-					? u8"main viewport is not created yet"
-					: u8"scene pane is not open (enable the viewport split, or check `zen viewport list`)");
+				Fail(_current, _current.source == 1
+					? u8"asset preview session is not open"
+					: _current.sessionId == 0
+						? u8"main viewport is not created yet"
+						: u8"scene pane is not open (enable the viewport split, or check `zen viewport list`)");
 				return;
 			}
 			_currentViewport = viewport;

@@ -93,9 +93,9 @@ namespace ZenEditor.Prefab.Cook
             string json = PrefabJsonWriter.Write(merged.Roots, dependencies, registry);
             // レベル設定の参照(既定の Experience)は Play 開始時に必ず要る = Hard の依存(閉包に入る)。エンティティの参照ではないので
             // 中間 JSON には載せず、Imports と cook の依存にだけ足す。
-            if (level is { DefaultExperience.IsValid: true } && !dependencies.Contains(level.DefaultExperience))
+            if (level is { ReferencedExperience.IsValid: true } && !dependencies.Contains(level.ReferencedExperience))
             {
-                dependencies = dependencies.Append(level.DefaultExperience).ToList();
+                dependencies = dependencies.Append(level.ReferencedExperience).ToList();
             }
             string[] warnings = Array.Empty<string>();
 
@@ -125,7 +125,8 @@ namespace ZenEditor.Prefab.Cook
                 {
                     var product = new ZenEditor.Generated.Cpp.LevelProductWriter
                     {
-                        DefaultExperience = level.DefaultExperience,
+                        DefaultExperience = level.ReferencedExperience,
+                        DefaultExperienceChoice = (byte)level.Experience,
                     };
                     product.Entities.AddRange(entities);
                     payload = product.Build();

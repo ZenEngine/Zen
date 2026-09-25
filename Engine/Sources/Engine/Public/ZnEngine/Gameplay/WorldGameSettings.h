@@ -5,8 +5,21 @@
 #include <ZnCore/Reflection/TypeInfo.h> // ZEN_REFLECT_BODY(WorldSubsystem の型キー=TypeInfo)
 #include <ZnCore/Strings/String.h>
 
+#include <cstdint>
+
 namespace zen
 {
+	/**
+	* 起動構成の層ごとの Experience の指定(Docs/Design/GameFramework.md §2)。上の層から見て、最初に Inherit でない層で決まる。
+	* 値は wire(SceneGameSettingsMsg / LevelProduct)と C#(GameSession)でも同じ数値を使う。
+	*/
+	enum class ExperienceChoice : uint8_t
+	{
+		Inherit = 0, // 下の層に任せる
+		Use = 1,     // この Experience
+		None = 2,    // 構成なし(明示)
+	};
+
 	/**
 	* World の起動構成(Docs/Design/GameFramework.md §2・§3)。Play 開始時に C#(GameSession)が native API で読み、
 	* Experience と GameRules を決める。値の決め方(起動時の指定 > レベル > プロジェクト)は C# 側が持ち、ここは
@@ -25,11 +38,13 @@ namespace zen
 		WorldGameSettings(const WorldGameSettings&) = delete;
 		WorldGameSettings& operator=(const WorldGameSettings&) = delete;
 
-		/** 起動時の指定(スタンドアロン --experience / PIE の上書き)の Experience(ScriptData 資産)。無効 = 指定なし。 */
+		/** 起動時の指定(スタンドアロン --experience)。Use のとき launchExperience。 */
+		ExperienceChoice launchChoice{ ExperienceChoice::Inherit };
 		Guid launchExperience{};
-		/** レベル設定の既定の Experience。 */
+		/** レベル設定。Use のとき levelExperience。 */
+		ExperienceChoice levelChoice{ ExperienceChoice::Inherit };
 		Guid levelExperience{};
-		/** プロジェクト設定の既定の Experience。 */
+		/** プロジェクト設定の既定の Experience(最下層。無効 = 構成なし)。 */
 		Guid projectExperience{};
 		/** プロジェクト設定の既定の GameRules(型の正典名。空 = エンジン標準)。 */
 		String projectDefaultRules{};

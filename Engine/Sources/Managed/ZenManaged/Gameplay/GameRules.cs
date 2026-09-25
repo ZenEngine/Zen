@@ -12,8 +12,14 @@ public class ExperienceDefinition : ScriptData
     /// <summary>この World の GameRules(空 = プロジェクト設定の既定 → エンジン標準の <see cref="GameRules"/>)。</summary>
     [ZnProperty] public SubclassOf<GameRules> Rules;
 
-    /// <summary>ローカル参加者に与える既定の Body(初回スポーン・自動リスポーンで使う)。無効なら出さない。</summary>
+    /// <summary>ローカル参加者に与える既定の Body(初回スポーン・自動リスポーンで使う)。</summary>
     [ZnProperty] public ResourceId<ResPrefab> DefaultBody;
+
+    /// <summary>
+    /// 初回の Body の方針(既定 = 必須)。必須で出せなければ(<see cref="DefaultBody"/> が空の場合も)起動失敗。
+    /// Body なしで始めるモード(観戦から始める等)は <see cref="InitialBodyPolicy.None"/> にする。
+    /// </summary>
+    [ZnProperty] public InitialBodyPolicy InitialBody;
 
     /// <summary>作るローカル参加者の数(ローカルプレイヤー 0..N-1)。</summary>
     [ZnProperty] public int LocalParticipants = 1;
@@ -23,6 +29,52 @@ public class ExperienceDefinition : ScriptData
 
     /// <summary>自動リスポーンまでの秒数(ゲーム時間)。</summary>
     [ZnProperty] public float RespawnDelaySeconds;
+}
+
+/// <summary>初回の Body の方針(<see cref="ExperienceDefinition.InitialBody"/>。Docs/Design/GameFramework.md §6)。</summary>
+public enum InitialBodyPolicy
+{
+    /// <summary>必ず出す。出せなければ起動失敗(操作キャラクターが必須のゲーム)。</summary>
+    Required,
+    /// <summary>出してみる。失敗はエラーログだけで、Body なしのまま始める。</summary>
+    Optional,
+    /// <summary>出さない(Body なしで始める)。</summary>
+    None,
+}
+
+/// <summary>参加者の開始の結果(<see cref="GameRules.OnParticipantReadyAsync"/>)。</summary>
+public readonly struct ParticipantStart
+{
+    private ParticipantStart(ParticipantStartKind kind, string? failureReason)
+    {
+        Kind = kind;
+        FailureReason = failureReason;
+    }
+
+    public ParticipantStartKind Kind { get; }
+
+    /// <summary>失敗の理由(<see cref="ParticipantStartKind.Failed"/> のとき)。起動失敗の理由としてそのまま出る。</summary>
+    public string? FailureReason { get; }
+
+    public bool Succeeded => Kind != ParticipantStartKind.Failed;
+
+    /// <summary>Body を出して操作させた。</summary>
+    public static ParticipantStart Spawned => new(ParticipantStartKind.Spawned, null);
+
+    /// <summary>Body なしで始める(観戦など。ルールの判断)。</summary>
+    public static ParticipantStart WithoutBody => new(ParticipantStartKind.WithoutBody, null);
+
+    /// <summary>始められない = 起動失敗(GameSession は Failed になり、ゲームは始まらない)。</summary>
+    public static ParticipantStart Failed(string reason) => new(ParticipantStartKind.Failed, reason);
+
+    public override string ToString() => Kind == ParticipantStartKind.Failed ? $"Failed({FailureReason})" : Kind.ToString();
+}
+
+public enum ParticipantStartKind
+{
+    Spawned,
+    WithoutBody,
+    Failed,
 }
 
 /// <summary>Body を出す理由。</summary>
@@ -99,9 +151,16 @@ public sealed class PlayerSpawnContext
 
 /// <summary>
 /// モードの判断(Docs/Design/GameFramework.md §5)。GameSession が World ごとに 1 インスタンス作る(コンポーネントではない)。
-/// 値は <see cref="Experience"/> から読み、状態(スコアなど)は持たない約束(ホットリロードで作り直す。参加者の状態は
-/// <see cref="Participant"/> に置く)。指定は <see cref="ExperienceDefinition.Rules"/> / プロジェクト設定の型参照。
+/// 指定は <see cref="ExperienceDefinition.Rules"/> / プロジェクト設定の型参照。
 /// 派生は public・非ネストで、既定コンストラクタを持つこと([SubclassRoot] の階層として登録される)。
+///
+/// <para>状態の置き場所(寿命で分ける): この World の進行・モードの状態(ラウンドのフェーズ・得点など)はこのクラスの
+/// フィールドに持ってよい。World をまたいで持ち越すものは <see cref="GameSession.GetState{T}"/>、参加者ごとのものは
+/// <see cref="Participant.GetState{T}"/>。</para>
+///
+/// <para>ホットリロード: 新しい型で作り直し、名前と型が一致するフィールドの値を引き継ぐ(値型・文字列。ゲームの型の列挙は数値で)。
+/// ゲームの型のオブジェクトを指すフィールドは既定値に戻るので、<see cref="OnReloaded"/> で作り直す。World は続いている
+/// (<see cref="OnStart"/> は呼ばない)。</para>
 /// </summary>
 [SubclassRoot]
 public class GameRules
@@ -130,23 +189,51 @@ public class GameRules
     public virtual PlayerStartSelection ChoosePlayerStart(PlayerSpawnContext context) => context.ChooseDefault();
 
     /// <summary>
-    /// その地点が今使えるか。選んだ地点は生成の直前にもう一度確かめる。既定は常に使える
-    /// (出現する Body の形状を考慮する判定は次の段階。GameFramework.md §11)。
+    /// その地点が今使えるか(ルールの判断)。選んだ地点は生成の直前にもう一度確かめる。既定は常に使える。
+    /// **空き空間は保証しない**: 地点に何かが重なっていても true になり得る(出現する Body の形状で重なりを調べる判定は
+    /// 次の段階。GameFramework.md §11)。
     /// </summary>
     public virtual bool CanSpawnAt(PlayerStartCandidate start, PlayerSpawnContext context) => true;
 
-    /// <summary>参加者がこの World で用意できた。既定 = 初回スポーン(<see cref="ExperienceDefinition.DefaultBody"/>)。</summary>
-    protected internal virtual void OnParticipantReady(Participant participant)
+    /// <summary>
+    /// 参加者がこの World で用意できた。既定 = <see cref="ExperienceDefinition.InitialBody"/> に従う初回スポーン
+    /// (GameFramework.md §6)。<see cref="ParticipantStart.Failed"/> を返すと起動失敗(ゲームは始まらない)。
+    /// 準備完了はすべての参加者の開始を待つ。Play 停止・World の終了でキャンセルされる。
+    /// </summary>
+    protected internal virtual async ZnTask<ParticipantStart> OnParticipantReadyAsync(Participant participant)
     {
+        InitialBodyPolicy policy = Experience.InitialBody;
+        if (policy == InitialBodyPolicy.None)
+        {
+            return ParticipantStart.WithoutBody;
+        }
         if (!Experience.DefaultBody.IsValid)
         {
-            return;
+            return policy == InitialBodyPolicy.Required
+                ? ParticipantStart.Failed($"{participant.Name} の初回の Body が必須ですが、Experience の DefaultBody が空です"
+                    + "(Body なしで始めるなら InitialBody = None)")
+                : ParticipantStart.WithoutBody;
         }
-        SpawnResult result = Session.SpawnBody(participant, new SpawnRequest(Experience.DefaultBody) { Reason = SpawnReason.Initial });
-        if (!result.Succeeded)
+        SpawnResult result = await Session.SpawnBodyAsync(participant,
+            new SpawnRequest(Experience.DefaultBody) { Reason = SpawnReason.Initial });
+        if (result.Succeeded)
         {
-            Native.LogError($"GameRules: {participant.Name} の初回スポーンに失敗しました({result})");
+            return ParticipantStart.Spawned;
         }
+        if (policy == InitialBodyPolicy.Required)
+        {
+            return ParticipantStart.Failed($"{participant.Name} の初回スポーンに失敗しました({result})");
+        }
+        Native.LogError($"GameRules: {participant.Name} の初回スポーンに失敗しました({result})。Body なしで始めます");
+        return ParticipantStart.WithoutBody;
+    }
+
+    /// <summary>
+    /// ホットリロードで作り直された(World は続いている。<see cref="OnStart"/> は呼ばない)。引き継げたフィールドは設定済み。
+    /// 引き継げなかった状態(ゲームの型のオブジェクト)の再構築に使う。
+    /// </summary>
+    protected internal virtual void OnReloaded()
+    {
     }
 
     /// <summary>

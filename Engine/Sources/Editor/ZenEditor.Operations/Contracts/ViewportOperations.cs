@@ -18,6 +18,9 @@ namespace ZenEditor.Operations.Contracts
         [Option("view", Description = "Viewport to capture: 0 = main (default), 1..3 = scene panes (see `zen viewport list`)")]
         public long View { get; init; }
 
+        [Option("preview", Description = "Capture an asset preview window instead (its session id, e.g. from `zen effect preview-status`)")]
+        public long? Preview { get; init; }
+
         [Option("max-width", Description = "Downscale so width <= this (default 1920, max 1920)")]
         public int MaxWidth { get; init; } = 1920;
 

@@ -14,7 +14,7 @@ namespace ZenManaged;
 /// </summary>
 public sealed class Participant
 {
-    private readonly Dictionary<Type, object> _state = new();
+    private readonly TypedStateStore _state = new();
 
     internal Participant(GameSession session, int id, string name, int localPlayerIndex)
     {
@@ -52,49 +52,13 @@ public sealed class Participant
     /// 参加者ごとの状態(スコア・所持品など)。型ごとに 1 個を遅延生成して返す。Body の死亡・乗り換えでは消えない。
     /// ゲームアセンブリの型もここに置けるが、ホットリロードでは破棄される(旧アセンブリを掴まないため)。
     /// </summary>
-    public T GetState<T>() where T : class, new()
-    {
-        if (_state.TryGetValue(typeof(T), out object? existing))
-        {
-            return (T)existing;
-        }
-        var created = new T();
-        _state[typeof(T)] = created;
-        return created;
-    }
+    public T GetState<T>() where T : class, new() => _state.Get<T>();
 
     /// <summary>状態を持っているか(生成はしない)。</summary>
-    public bool TryGetState<T>(out T? state) where T : class
-    {
-        if (_state.TryGetValue(typeof(T), out object? existing))
-        {
-            state = (T)existing;
-            return true;
-        }
-        state = null;
-        return false;
-    }
+    public bool TryGetState<T>(out T? state) where T : class => _state.TryGet(out state);
 
     /// <summary>ホットリロード前: 回収対象アセンブリの型の状態を捨てる。</summary>
-    internal void DropCollectibleState()
-    {
-        List<Type>? drop = null;
-        foreach (Type type in _state.Keys)
-        {
-            if (type.Assembly.IsCollectible)
-            {
-                (drop ??= new()).Add(type);
-            }
-        }
-        if (drop == null)
-        {
-            return;
-        }
-        foreach (Type type in drop)
-        {
-            _state.Remove(type);
-        }
-    }
+    internal void DropCollectibleState() => _state.DropCollectible();
 
     public override string ToString() => $"Participant({Id}:{Name}, local={LocalPlayerIndex}, body={Body})";
 }

@@ -32,8 +32,11 @@ namespace zen
 		Span<const EffectProductPart> parts{};
 		Span<const EffectProductInput> inputs{};
 		Span<const uint8_t> bytes{};
+		Span<const uint8_t> inputInitial{};
+		Span<const EffectProductInputCopy> inputCopies{};
 		if (!ResolveInto(*view, root.parts, parts) || !ResolveInto(*view, root.inputs, inputs)
-			|| !ResolveInto(*view, root.bytes, bytes))
+			|| !ResolveInto(*view, root.bytes, bytes) || !ResolveInto(*view, root.inputInitial, inputInitial)
+			|| !ResolveInto(*view, root.inputCopies, inputCopies))
 		{
 			return false;
 		}
@@ -60,12 +63,27 @@ namespace zen
 				return false;
 			}
 		}
+		// 参照から展開した Part の Input ブロックと写し(EffectSystem.md §1-1)は Input 領域の中に収まること。
+		if (inputInitial.size() > root.inputBlockBytes)
+		{
+			return false;
+		}
+		for (const EffectProductInputCopy& copy : inputCopies)
+		{
+			if (static_cast<uint64_t>(copy.source) + 16u > root.inputBlockBytes
+				|| static_cast<uint64_t>(copy.destination) + 16u > root.inputBlockBytes)
+			{
+				return false;
+			}
+		}
 
 		AdoptProduct(std::move(ctx.payload)); // move しても buffer のアドレスは動かない = view/Span は有効なまま
 		_root = &root;
 		_parts = parts;
 		_inputs = inputs;
 		_bytes = bytes;
+		_inputInitial = inputInitial;
+		_inputCopies = inputCopies;
 		_partKernels = std::move(partKernels);
 		return true;
 	}

@@ -37,6 +37,7 @@
     <ProjectReference Include="..\ZenEditor.PlacementEditor\ZenEditor.PlacementEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
     <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
+    <ProjectReference Include="..\ZenEditor.UiLayoutEditor\ZenEditor.UiLayoutEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
     <ProjectReference Include="..\ZenEditor.App\ZenEditor.App.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />

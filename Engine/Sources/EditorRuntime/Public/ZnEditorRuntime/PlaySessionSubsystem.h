@@ -7,6 +7,7 @@
 
 namespace zen
 {
+	class SceneSyncSubsystem;
 
 	/**
 	* 実行モード(play)/編集モード(edit)の切り替えを統括するサブシステム。UE の UEditorEngine PIE /
@@ -51,6 +52,8 @@ namespace zen
 		void SetPlaying(bool play); // 実際の遷移(EngineLoop へ結線したハンドラを叩く)
 
 		TickScheduler& _tickScheduler;
+		const SceneSyncSubsystem* _sceneSync{ nullptr }; // Play の開始待ち(シーンの受信完了)の判定。無ければ待たない
+		bool _loggedWaiting{ false };                           // 待ちのログは 1 回だけ
 		InplaceFunction<void()> _onEnterPlay{};
 		InplaceFunction<void()> _onExitPlay{};
 		bool _playing{ false };

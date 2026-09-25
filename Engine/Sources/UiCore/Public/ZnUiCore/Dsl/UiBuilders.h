@@ -117,6 +117,19 @@ namespace zen::ui
 			return Self();
 		}
 
+		/** 中身を揃えて置く親(Button)での左右 / 上下の揃え(既定は中央)。 */
+		[[nodiscard]] DerivedBuilder&& HorizontalAlignment(const UiAlignment alignment) &&
+		{
+			_widget->SetHorizontalAlignment(alignment);
+			return Self();
+		}
+
+		[[nodiscard]] DerivedBuilder&& VerticalAlignment(const UiAlignment alignment) &&
+		{
+			_widget->SetVerticalAlignment(alignment);
+			return Self();
+		}
+
 		/** Stack系親の主軸余白の分配比率。 */
 		[[nodiscard]] DerivedBuilder&& Grow(const float grow) &&
 		{
@@ -279,6 +292,28 @@ namespace zen::ui
 		}
 	};
 
+	/** 中身を 0〜1 個持つ型(UiContentWidget 派生)のビルダー。中身は構築時に一度だけ。 */
+	template<typename WidgetType, typename DerivedBuilder>
+	class TUiContentBuilder : public TUiWidgetBuilder<WidgetType, DerivedBuilder>
+	{
+	public:
+		/** 中身を設定する(一度だけ。二度目は開発時の誤用として assert)。 */
+		template<typename ChildType>
+		[[nodiscard]] DerivedBuilder&& Content(ChildType&& child) &&
+		{
+			this->Widget().SetContent(ToWidget(std::forward<ChildType>(child)));
+			return this->Self();
+		}
+
+		/** Content の別名(パネルと同じ書き味。子は 1 つだけ受ける = 2 つ以上はコンパイルエラー)。 */
+		template<typename ChildType>
+		[[nodiscard]] DerivedBuilder&& Children(ChildType&& child) &&
+		{
+			this->Widget().SetContent(ToWidget(std::forward<ChildType>(child)));
+			return this->Self();
+		}
+	};
+
 	//--- 具象ビルダー
 
 	class UiOverlayBuilder final : public TUiPanelBuilder<UiOverlay, UiOverlayBuilder>
@@ -320,7 +355,7 @@ namespace zen::ui
 			return Self();
 		}
 
-		[[nodiscard]] UiTextBuilder&& Color(const UiColor& color) &&
+		[[nodiscard]] UiTextBuilder&& Color(const LinearColor& color) &&
 		{
 			Widget().SetColor(color);
 			return Self();
@@ -358,13 +393,13 @@ namespace zen::ui
 		}
 
 		/** 線形グラデーション塗り(テクスチャ無しのとき)。 */
-		[[nodiscard]] UiImageBuilder&& Gradient(const UiColor& start, const UiColor& end, const bool vertical = true) &&
+		[[nodiscard]] UiImageBuilder&& Gradient(const LinearColor& start, const LinearColor& end, const bool vertical = true) &&
 		{
 			Widget().SetGradient(start, end, vertical);
 			return Self();
 		}
 
-		[[nodiscard]] UiImageBuilder&& Tint(const UiColor& tint) &&
+		[[nodiscard]] UiImageBuilder&& Tint(const LinearColor& tint) &&
 		{
 			Widget().SetTint(tint);
 			return Self();
@@ -383,7 +418,7 @@ namespace zen::ui
 		}
 	};
 
-	class UiButtonBuilder final : public TUiPanelBuilder<UiButton, UiButtonBuilder>
+	class UiButtonBuilder final : public TUiContentBuilder<UiButton, UiButtonBuilder>
 	{
 	public:
 		template<typename Fn>
@@ -400,19 +435,19 @@ namespace zen::ui
 			return Self();
 		}
 
-		[[nodiscard]] UiButtonBuilder&& NormalColor(const UiColor& color) &&
+		[[nodiscard]] UiButtonBuilder&& NormalColor(const LinearColor& color) &&
 		{
 			Widget().SetNormalColor(color);
 			return Self();
 		}
 
-		[[nodiscard]] UiButtonBuilder&& HoveredColor(const UiColor& color) &&
+		[[nodiscard]] UiButtonBuilder&& HoveredColor(const LinearColor& color) &&
 		{
 			Widget().SetHoveredColor(color);
 			return Self();
 		}
 
-		[[nodiscard]] UiButtonBuilder&& PressedColor(const UiColor& color) &&
+		[[nodiscard]] UiButtonBuilder&& PressedColor(const LinearColor& color) &&
 		{
 			Widget().SetPressedColor(color);
 			return Self();
@@ -455,13 +490,13 @@ namespace zen::ui
 			return Self();
 		}
 
-		[[nodiscard]] UiProgressBarBuilder&& FillColor(const UiColor& color) &&
+		[[nodiscard]] UiProgressBarBuilder&& FillColor(const LinearColor& color) &&
 		{
 			Widget().SetFillColor(color);
 			return Self();
 		}
 
-		[[nodiscard]] UiProgressBarBuilder&& BackgroundColor(const UiColor& color) &&
+		[[nodiscard]] UiProgressBarBuilder&& BackgroundColor(const LinearColor& color) &&
 		{
 			Widget().SetBackgroundColor(color);
 			return Self();
@@ -495,17 +530,10 @@ namespace zen::ui
 		}
 	};
 
-	class UiScrollBoxBuilder final : public TUiWidgetBuilder<UiScrollBox, UiScrollBoxBuilder>
+	/** 中身は 1 つ(通常 VStack / ForEach)。Content / Children は TUiContentBuilder。 */
+	class UiScrollBoxBuilder final : public TUiContentBuilder<UiScrollBox, UiScrollBoxBuilder>
 	{
 	public:
-		/** 単一の子(中身は通常 VStack / ForEach)。 */
-		template<typename ChildType>
-		[[nodiscard]] UiScrollBoxBuilder&& Children(ChildType&& child) &&
-		{
-			Widget().SetChild(ToWidget(std::forward<ChildType>(child)));
-			return Self();
-		}
-
 		[[nodiscard]] UiScrollBoxBuilder&& WheelStep(const float step) &&
 		{
 			Widget().SetWheelStep(step);
@@ -591,7 +619,7 @@ namespace zen::ui
 		}
 	};
 
-	class UiShowBuilder final : public TUiWidgetBuilder<UiShow, UiShowBuilder>
+	class UiShowBuilder final : public TUiContentBuilder<UiShow, UiShowBuilder>
 	{
 	public:
 		/** condition() の真偽で子のマウント/アンマウントを切り替える。 */
@@ -604,14 +632,6 @@ namespace zen::ui
 				{
 					scope.AddEffect(scheduler, [widget, condition] { widget->SetShown(condition()); });
 				}));
-		}
-
-		/** 単一の子(サブツリー)。 */
-		template<typename ChildType>
-		[[nodiscard]] UiShowBuilder&& Children(ChildType&& child) &&
-		{
-			Widget().SetChild(ToWidget(std::forward<ChildType>(child)));
-			return Self();
 		}
 	};
 

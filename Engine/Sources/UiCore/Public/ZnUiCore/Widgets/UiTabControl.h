@@ -10,15 +10,15 @@ namespace zen::ui
 
 	struct UiTabStyle final
 	{
-		UiColor strip{ 0.10f, 0.11f, 0.13f, 1.0f };
-		UiColor header{ 0.14f, 0.15f, 0.18f, 1.0f };
-		UiColor headerHovered{ 0.20f, 0.22f, 0.27f, 1.0f };
-		UiColor headerSelected{ 0.22f, 0.24f, 0.29f, 1.0f };
-		UiColor text{ 0.85f, 0.87f, 0.92f, 1.0f };
-		UiColor textSelected{ UiColor::White };
-		UiColor accent{ 0.55f, 0.85f, 1.0f, 1.0f };
-		UiColor close{ 1.0f, 1.0f, 1.0f, 0.5f };
-		UiColor closeHovered{ 1.0f, 0.4f, 0.4f, 1.0f };
+		LinearColor strip{ LinearColor::FromSrgb(0.10f, 0.11f, 0.13f, 1.0f) };
+		LinearColor header{ LinearColor::FromSrgb(0.14f, 0.15f, 0.18f, 1.0f) };
+		LinearColor headerHovered{ LinearColor::FromSrgb(0.20f, 0.22f, 0.27f, 1.0f) };
+		LinearColor headerSelected{ LinearColor::FromSrgb(0.22f, 0.24f, 0.29f, 1.0f) };
+		LinearColor text{ LinearColor::FromSrgb(0.85f, 0.87f, 0.92f, 1.0f) };
+		LinearColor textSelected{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
+		LinearColor accent{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f) };
+		LinearColor close{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.5f) };
+		LinearColor closeHovered{ LinearColor::FromSrgb(1.0f, 0.4f, 0.4f, 1.0f) };
 		float fontSize{ 14.0f };
 		float headerHeight{ 28.0f };
 		float headerPadding{ 12.0f };
@@ -147,9 +147,16 @@ namespace zen::ui
 
 		[[nodiscard]] bool AcceptsChildren() const noexcept override { return true; }
 		void AddChildFromData(std::unique_ptr<UiWidget> child) override;
-		[[nodiscard]] Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept override
+		[[nodiscard]] UiChildList GetChildren() const noexcept override
 		{
 			return Span<const std::unique_ptr<UiWidget>>{ _children.GetData(), _children.Num() };
+		}
+		/** データの子 = ページ(見出し帯 [0] は内部部品)。 */
+		[[nodiscard]] UiChildList GetDataChildren() const noexcept override
+		{
+			return _children.Num() > 1
+				? Span<const std::unique_ptr<UiWidget>>{ _children.GetData() + 1, _children.Num() - 1 }
+				: Span<const std::unique_ptr<UiWidget>>{};
 		}
 		[[nodiscard]] bool ClipsChildren() const noexcept override { return true; }
 		[[nodiscard]] bool OnKeyEvent(const UiKeyEvent& event) override;

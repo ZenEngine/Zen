@@ -46,6 +46,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
             new NodeCatalogEntry("Texture Coordinate", () => new TextureCoordinateNode()),
             new NodeCatalogEntry("Time", () => new TimeNode()),
             new NodeCatalogEntry("Water Info", () => new WaterInfoNode()),
+            new NodeCatalogEntry("Particle Color", () => new ParticleColorNode()),
             new NodeCatalogEntry("Texture Sample", () => new TextureSampleNode()),
             new NodeCatalogEntry("Add", () => new AddNode()),
             new NodeCatalogEntry("Subtract", () => new SubtractNode()),

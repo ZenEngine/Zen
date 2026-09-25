@@ -186,6 +186,14 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 14)
 		uint8_t flags{ 0 };
+
+		/**
+		* エフェクトの粒用 PS(EffectParticleMaterialPixelStage&lt;GeneratedMaterial&gt;。Passes/EffectSprite の
+		* VsEffectSprite と組む。EffectSystem.md §3-2)の bulk チャンク。**Translucent/Additive のときだけ**存在し、
+		* それ以外と旧 cooked は 0xFFFFFFFF(= 粒はこのマテリアルで描けない → 組み込みスプライトへ倒す)。
+		*/
+		ZNPROPERTY(Field = 15)
+		uint32_t particleShaderChunk{ 0xFFFFFFFFu };
 	};
 
 	inline constexpr uint8_t kMaterialProductFlagTwoSided{ 0x1 };

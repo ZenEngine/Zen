@@ -146,3 +146,23 @@ namespace ZenEditor.Operations.Contracts
             + $"linked {ClipsLinked} clip(s) to skeletons, {PreviewMeshesLinked} skeleton(s) to preview meshes, {LinksUnresolved} unresolved";
     }
 }
+
+namespace ZenEditor.Operations.Contracts
+{
+    /// <summary>
+    /// <c>zen assets open &lt;assetPath&gt;</c> — 動いているエディタでアセットのエディタを開く(コンテンツブラウザでダブルクリック
+    /// したのと同じ経路 = IAssetEditorService。同じアセットが開いていれば前面化)。
+    /// </summary>
+    [Operation("assets.open", Description = "Open the editor for an asset in the running editor (same path as double-clicking it in the Content Browser)",
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 60)]
+    public sealed record AssetsOpenRequest : IOperationRequest<AssetsOpenResponse>
+    {
+        [Argument(Description = "Virtual path of the asset (e.g. /Game/FX_Sparks.znasset)")]
+        public string AssetPath { get; init; } = string.Empty;
+    }
+
+    public sealed record AssetsOpenResponse(string AssetPath, string AssetId, string? AssetType) : IHasSummary
+    {
+        public string Summary => $"Opened {AssetPath} ({AssetType ?? "unknown type"}, {AssetId}).";
+    }
+}

@@ -80,13 +80,62 @@ namespace zen
 		ZNPROPERTY(Field = 17)
 		uint32_t facing{ 0 };
 
-		/** マテリアル(AssetId の Guid。v0 の描画は組み込みのスプライトで、まだ使わない)。 */
+		/**
+		* マテリアル(AssetId の Guid。無効 = 組み込みの丸いスプライト)。Translucent/Additive のマテリアルの粒用 PS
+		* (MaterialProduct::particleShaderChunk)で描く。粒の色はマテリアルグラフの Particle Color ノードで読む。
+		*/
 		ZNPROPERTY(Field = 18)
 		Guid material{};
 
 		/** ソフトフェードの距離(m)。0 = しない。 */
 		ZNPROPERTY(Field = 19)
 		float softFadeDistance{ 0.25f };
+
+		/** SubUV フリップブックの列数・行数(1×1 = しない)。コマ番号は表示属性 SubUVIndex(displaySubUV)。 */
+		ZNPROPERTY(Field = 20)
+		uint32_t subUVColumns{ 1 };
+
+		ZNPROPERTY(Field = 21)
+		uint32_t subUVRows{ 1 };
+
+		ZNPROPERTY(Field = 22)
+		uint32_t displaySubUV{ kEffectNoOffset }; // float(SubUVIndex)
+
+		/**
+		* 別 Effect の参照から展開した Part の置き場所(EffectSystem.md §1-1)。直接の Part は salt 0・Input 先頭 0・単位変換。
+		* - seedSalt: インスタンスの seed に混ぜる(参照の Id から。同じ参照先を 2 回参照しても乱数がずれる)。
+		* - inputBase: この Part が読む Input ブロックの先頭(カーネルは参照先のレイアウトの相対オフセットで読む)。
+		* - placement*: 親 Effect ローカルへの変換の列(軸 X / Y / Z = 回転 × スケール、位置)。cook が計算した行列をそのまま運ぶ。
+		*   Part の変換 = インスタンスの変換 × Matrix44f::FromColumns(配置)。
+		*/
+		ZNPROPERTY(Field = 23)
+		uint32_t seedSalt{ 0 };
+
+		ZNPROPERTY(Field = 24)
+		uint32_t inputBase{ 0 };
+
+		ZNPROPERTY(Field = 25)
+		Vector3f placementAxisX{ 1.0f, 0.0f, 0.0f };
+
+		ZNPROPERTY(Field = 26)
+		Vector3f placementAxisY{ 0.0f, 1.0f, 0.0f };
+
+		ZNPROPERTY(Field = 27)
+		Vector3f placementAxisZ{ 0.0f, 0.0f, 1.0f };
+
+		ZNPROPERTY(Field = 28)
+		Vector3f placementPosition{};
+	};
+
+	/** 親の Input の 16B スロットを、参照の Input ブロックへ写す 1 件(EffectSystem.md §1-1)。 */
+	ZNSTRUCT(Product)
+	struct EffectProductInputCopy final
+	{
+		ZNPROPERTY(Field = 1)
+		uint32_t source{ 0 };
+
+		ZNPROPERTY(Field = 2)
+		uint32_t destination{ 0 };
 	};
 
 	/** ゲームへ公開する Input 1 つ。値はインスタンスごとの Input 領域の offset に置く(16B スロット)。 */
@@ -150,5 +199,13 @@ namespace zen
 
 		ZNPROPERTY(Field = 9)
 		uint32_t maxGeneration{ 4 };
+
+		/** Input 領域全体(親 + 参照ごとのブロック)の初期内容(inputBlockBytes)。参照の Input の既定値・定数はここにだけある。 */
+		ZNPROPERTY(Field = 10)
+		ProductSpan<uint8_t> inputInitial{};
+
+		/** 親の Input を書いたら一緒に書く参照の Input スロット(型は cook で同じと確認済み)。 */
+		ZNPROPERTY(Field = 11)
+		ProductSpan<EffectProductInputCopy> inputCopies{};
 	};
 }

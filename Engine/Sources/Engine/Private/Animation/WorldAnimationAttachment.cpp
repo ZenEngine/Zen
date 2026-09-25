@@ -3,6 +3,7 @@
 #include <ZnEngine/Components/AnimationComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Gameplay/WorldGameplayGate.h> // IsGameplayOpen(ゲーム用シミュレーションの門)
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnCore/Reflection/Cast.h>
@@ -27,7 +28,8 @@ namespace zen
 			// PreRender = ゲームプレイ(Update)の結果を同フレームのポーズへ反映し、描画同期
 			// (UpdateSkinnedFrames)より前に評価を終える位相。tick 内で Gather→Evaluate→Commit
 			// を直列実行する(位相マップの正本コメント=AnimPlayback.h)。
-			_tick.BindLambda([this](const TickInfo& info) { EvaluatePoses(info.deltaSeconds); });
+			// ゲーム用シミュレーションの門が閉じている間は時間を進めない(ポーズの評価は続ける = 描画は今の姿勢)。
+			_tick.BindLambda([this](const TickInfo& info) { EvaluatePoses(IsGameplayOpen(_world) ? info.deltaSeconds : 0.0f); });
 			_tick.SetGroup(TickGroup::PreRender);
 			_tick.SetPriority(0);
 			_tick.SetDebugName(u8"AnimationEvaluate");

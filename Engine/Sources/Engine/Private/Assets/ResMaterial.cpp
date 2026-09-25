@@ -96,6 +96,11 @@ namespace zen
 			(void)ReadAssetBulkChunk(
 				ctx.path, ctx.header.bulkChunks[product.visBufferMaskShaderChunk], _visBufferMaskShader);
 		}
+		// エフェクトの粒用 PS(Translucent/Additive のみ・任意)。無ければ粒は組み込みスプライトで描く。
+		if (product.particleShaderChunk < ctx.header.bulkChunks.size())
+		{
+			(void)ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.particleShaderChunk], _particleShader);
+		}
 		// 生成 VS(WPO のみ)。空 = 共有 VS(VsMeshGBufferMaterial)= 従来どおり。
 		if (product.vertexShaderChunk < ctx.header.bulkChunks.size())
 		{
@@ -148,6 +153,7 @@ namespace zen
 		_hasVisBufferMaskShader = !_visBufferMaskShader.empty();
 		_hasVertexShader = !_vertexShader.empty();
 		_hasForwardShader = !_forwardShader.empty();
+		_hasParticleShader = !_particleShader.empty();
 		return true;
 	}
 }

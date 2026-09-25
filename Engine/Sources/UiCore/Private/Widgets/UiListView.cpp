@@ -78,15 +78,15 @@ namespace zen::ui
 		UiDrawList& drawList{ context.DrawList() };
 		if (selection.IsSelected(_index))
 		{
-			drawList.AddRect(rect, context.ApplyOpacity((owner->IsFocused() ? style.rowSelected : style.rowSelectedInactive).ToRgba8()));
+			drawList.AddRect(rect, context.ApplyOpacity(ToVertexColor((owner->IsFocused() ? style.rowSelected : style.rowSelectedInactive))));
 		}
 		else if (_hovered)
 		{
-			drawList.AddRect(rect, context.ApplyOpacity(style.rowHovered.ToRgba8()));
+			drawList.AddRect(rect, context.ApplyOpacity(ToVertexColor(style.rowHovered)));
 		}
 		if (owner->IsFocused() && selection.GetCurrent() == _index)
 		{
-			drawList.AddBorder(rect, 1.0f, context.ApplyOpacity(style.currentBorder.ToRgba8()));
+			drawList.AddBorder(rect, 1.0f, context.ApplyOpacity(ToVertexColor(style.currentBorder)));
 		}
 	}
 
@@ -313,13 +313,13 @@ namespace zen::ui
 
 	void UiListView::PaintContent(UiPaintContext& context)
 	{
-		context.DrawList().AddRoundedRect(GetArrangedRect(), _style.cornerRadius, context.ApplyOpacity(_style.background.ToRgba8()));
+		context.DrawList().AddRoundedRect(GetArrangedRect(), _style.cornerRadius, context.ApplyOpacity(ToVertexColor(_style.background)));
 	}
 
 	void UiListView::PaintPostChildren(UiPaintContext& context)
 	{
-		const UiColor& border{ _focused ? _style.focusBorder : _style.border };
-		context.DrawList().AddBorder(GetArrangedRect(), 1.0f, context.ApplyOpacity(border.ToRgba8()), UiCornerRadii{ _style.cornerRadius });
+		const LinearColor& border{ _focused ? _style.focusBorder : _style.border };
+		context.DrawList().AddBorder(GetArrangedRect(), 1.0f, context.ApplyOpacity(ToVertexColor(border)), UiCornerRadii{ _style.cornerRadius });
 	}
 
 	void UiListView::MountChildren(UiRoot& root, UiMountScope& scope)

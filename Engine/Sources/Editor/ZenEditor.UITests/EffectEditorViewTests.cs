@@ -30,7 +30,7 @@ namespace ZenEditor.UITests
             services.AddSingleton<IContentMount>(new ContentMount(new List<PathPair>()));
             ServiceProvider provider = services.BuildServiceProvider();
             var vm = new EffectEditorViewModel(provider.GetRequiredService<IAssetManager>());
-            vm.SetAsset(asset, AssetId.New(), "/Game/FX/FX_Test", Library);
+            vm.SetDocument(new ZenEditor.Effect.Editing.EffectDocument(asset, Library), AssetId.New(), "/Game/FX/FX_Test");
 
             var view = new EffectEditorView { DataContext = vm };
             var window = new Window { Content = view, Width = 1400, Height = 800 };

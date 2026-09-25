@@ -17,9 +17,14 @@ namespace ZenEditor.ScriptDataEditor.ViewModels
     /// </summary>
     public sealed class LevelSettingsPage
     {
+        [DisplayName("Experience")]
+        [Category("Game")]
+        [Description("Inherit = プロジェクト設定の既定に任せる / Use = 下の Experience を使う / None = 構成なし(参加者も GameRules も作らない。描画・物理だけのテスト用)")]
+        public ExperienceChoice Experience { get; set; }
+
         [DisplayName("Default experience")]
         [Category("Game")]
-        [Description("このレベルを Play したときの既定の Experience(ScriptData 資産。ExperienceDefinition)。空ならプロジェクト設定の既定")]
+        [Description("Experience が Use のときに使う Experience(ScriptData 資産。ExperienceDefinition)")]
         public HardAssetId<ScriptDataAsset> DefaultExperience { get; set; }
     }
 
@@ -87,9 +92,11 @@ namespace ZenEditor.ScriptDataEditor.ViewModels
                 return;
             }
             Notice = string.Empty;
+            LevelSettings current = _settings.Get(_document);
             _page = new LevelSettingsPage
             {
-                DefaultExperience = new HardAssetId<ScriptDataAsset>(_settings.Get(_document).DefaultExperience),
+                Experience = current.Experience,
+                DefaultExperience = new HardAssetId<ScriptDataAsset>(current.DefaultExperience),
             };
             ConfigSchema schema = ConfigReflector.BuildSchema(typeof(LevelSettingsPage));
             var details = new DetailPanelViewModel(null, schema.Registry, new SelectionService(), _clipboard, editors: _editors);
@@ -108,7 +115,11 @@ namespace ZenEditor.ScriptDataEditor.ViewModels
             _writing = true;
             try
             {
-                _settings.SetDefaultExperience(_document, _page.DefaultExperience.Value);
+                // 資産を選んだら「指定」にする(継承のまま資産だけ選んでも効かない、を避ける)。
+                ExperienceChoice choice = _page.Experience == ExperienceChoice.Inherit && _page.DefaultExperience.IsValid
+                    ? ExperienceChoice.Use
+                    : _page.Experience;
+                _settings.SetExperience(_document, choice, _page.DefaultExperience.Value);
             }
             finally
             {
@@ -116,12 +127,19 @@ namespace ZenEditor.ScriptDataEditor.ViewModels
             }
         }
 
-        // よそ(スクリプト・別のタブ)からの変更は表示を作り直して追従する。
+        // よそ(スクリプト・別のタブ)からの変更は表示を作り直して追従する。自分の書き込みでも、正規化(資産を選んだら指定・
+        // 指定以外では資産を持たない)で表示と食い違ったら作り直す。
         private void OnSettingsChanged(EntityDocument document)
         {
-            if (!_writing && ReferenceEquals(document, _document))
+            if (!ReferenceEquals(document, _document))
             {
-                Rebuild();
+                return;
+            }
+            LevelSettings current = _settings.Get(document);
+            if (!_writing || _page == null || _page.Experience != current.Experience
+                || _page.DefaultExperience.Value != current.DefaultExperience)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.Post(Rebuild); // 詳細パネルの編集中の通知の中で作り直さない
             }
         }
     }

@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 28; // v28: 起動構成(GetGameSettings)と開始地点の候補(CollectPlayerStarts)
+    public const int Version = 29; // v29: 起動構成の層ごとの指定(継承/指定/構成なし)と SetGameplayOpen
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -128,10 +128,13 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<ulong, ulong, int*, int*, int> ScriptDataGetInfo;          // (low, high, outTypeNameLen, outValuesLen) → Ready か
     public delegate* unmanaged<ulong, ulong, byte*, int, byte*, int, int> ScriptDataCopy;  // (low, high, typeName, cap, values, cap) → 写したか
     // v28: ゲームフレームワーク v1(Docs/Design/GameFramework.md §2・§5)。
-    // (outGuids[6] = 起動時の指定・レベル・プロジェクトの Experience の low/high, rulesUtf8, cap) → 型名のバイト数(-1 = 設定なし)
-    public delegate* unmanaged<ulong*, byte*, int, int> GetGameSettings;
+    // (outChoices[3] = 起動時の指定・レベル・プロジェクトの指定 [0 継承 / 1 指定 / 2 構成なし], outGuids[6] = 各層の Experience の
+    //  low/high, rulesUtf8, cap) → 型名のバイト数(-1 = 設定なし)。v29 で指定を追加。
+    public delegate* unmanaged<byte*, ulong*, byte*, int, int> GetGameSettings;
     // (playerIndex, outEntities, outPos[3n], outRot[4n], outPlayerIndices, capacity) → 実個数
     public delegate* unmanaged<int, ulong*, float*, float*, int*, int, int> CollectPlayerStarts;
+    // v29: active world のゲーム用シミュレーションの門(GameFramework.md §4)。(open 0/1)
+    public delegate* unmanaged<int, void> SetGameplayOpen;
 }
 
 [StructLayout(LayoutKind.Sequential)]

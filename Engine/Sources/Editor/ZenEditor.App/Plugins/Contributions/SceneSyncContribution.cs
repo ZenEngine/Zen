@@ -52,6 +52,11 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 _sync.Attach(document); // 同期対象を差し替え + 初期スナップショット送信
             }
+            else
+            {
+                // レベルが無くても空のスナップショットを送る(ランタイムは受信完了まで Play を待つ。GameFramework.md §4 の 0)。
+                _sync.SendEmptySnapshot();
+            }
         }
     }
 }

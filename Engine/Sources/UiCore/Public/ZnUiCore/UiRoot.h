@@ -21,6 +21,7 @@ namespace zen::ui
 	class IUiClipboard;
 	class IUiFontProvider;
 	class UiDrawList;
+	class UiScreenStack;
 	class UiShow;
 	class UiWidget;
 
@@ -75,6 +76,14 @@ namespace zen::ui
 		void SetLayer(uint32_t layer, std::unique_ptr<UiWidget> content);
 		[[nodiscard]] UiWidget* GetLayer(uint32_t layer) const noexcept;
 
+		/**
+		* ゲームUIレイヤーに画面スタックを据える(以後、画面の出し入れはスタックの Push/Pop だけ。UiFramework.md §2)。
+		* 据えた後に kGameLayer を SetLayer で差し替えるのは誤用(assert)= スタックを迂回して画面を出す経路を塞ぐ。
+		*/
+		UiScreenStack& InstallScreenStack(std::unique_ptr<UiScreenStack> stack);
+		/** 据えた画面スタック(未設定なら nullptr)。 */
+		[[nodiscard]] UiScreenStack* GetScreens() const noexcept { return _screens; }
+
 		/** 中身のある最前面レイヤー(フォーカスナビの対象。ポップアップ層は除く=ポップアップはモーダルで扱う)。 */
 		[[nodiscard]] UiWidget* GetTopmostLayer() const noexcept;
 
@@ -111,6 +120,16 @@ namespace zen::ui
 		/** ビューポート(論理px)。変更でレイアウトを無効化する。 */
 		void SetViewportSize(Vector2f size);
 		[[nodiscard]] Vector2f GetViewportSize() const noexcept { return _viewportSize; }
+
+		/**
+		* 各レイヤーを並べる領域をビューポートの内側へ縮める(論理px。既定 0 = 全面)。デザイン時専用:
+		* レイアウトエディタのプレビューが「配置領域より一回り大きいキャンバス」を作るのに使う(はみ出した部品も
+		* 余白に描かれ、掴める)。描画のクリップはビューポート全面のまま。変更でレイアウトを無効化する。
+		*/
+		void SetLayoutInset(const UiMargin& inset);
+		[[nodiscard]] const UiMargin& GetLayoutInset() const noexcept { return _layoutInset; }
+		/** レイヤーを並べる矩形(= ビューポートを LayoutInset で縮めたもの)。 */
+		[[nodiscard]] UiRect GetLayoutRect() const noexcept { return UiRect{ Vector2f{}, _viewportSize }.Deflate(_layoutInset); }
 
 		/** dirty な場合のみ measure + arrange(定常フレームは即 return)。 */
 		void UpdateLayout();
@@ -180,6 +199,7 @@ namespace zen::ui
 		uint64_t _lastSetLayerFrame[kLayerCount]{ kNoFrame, kNoFrame, kNoFrame, kNoFrame };
 		// 連続フレームでの SetLayer 回数(誤用=毎フレーム再構築の検出。単発のリロードは 1 のまま)。
 		uint32_t _consecutiveSetLayer[kLayerCount]{};
+		UiScreenStack* _screens{ nullptr };	// kGameLayer の中身(InstallScreenStack。非所有=_layers が所有)
 		UiBindingScheduler _scheduler;
 		UiAnimationClock _animationClock;
 		UiInputDispatcher _inputDispatcher{ *this };
@@ -198,6 +218,7 @@ namespace zen::ui
 		float _toolTipHoverSeconds{ 0.0f };
 		uint32_t _toolTipPointerSerial{ 0 };
 		Vector2f _viewportSize{};
+		UiMargin _layoutInset{};
 		uint64_t _frameNumber{ 0 };
 		bool _repaintRequested{ true };
 		bool _viewportDirty{ true };

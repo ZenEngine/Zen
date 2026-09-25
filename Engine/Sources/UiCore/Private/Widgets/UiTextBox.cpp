@@ -628,10 +628,10 @@ namespace zen::ui
 		{
 			UiBoxEffects effects{};
 			effects.borderThickness = _style.borderThickness;
-			const UiColor& border{ _focused ? _style.borderFocused : (_hovered ? _style.borderHovered : _style.border) };
-			effects.borderColor = context.ApplyOpacity(border.ToRgba8());
-			const UiColor& background{ !enabled ? _style.disabled : (_focused ? _style.backgroundFocused : _style.background) };
-			context.DrawList().AddRoundedBox(rect, UiCornerRadii{ _style.cornerRadius }, context.ApplyOpacity(background.ToRgba8()), effects);
+			const LinearColor& border{ _focused ? _style.borderFocused : (_hovered ? _style.borderHovered : _style.border) };
+			effects.borderColor = context.ApplyOpacity(ToVertexColor(border));
+			const LinearColor& background{ !enabled ? _style.disabled : (_focused ? _style.backgroundFocused : _style.background) };
+			context.DrawList().AddRoundedBox(rect, UiCornerRadii{ _style.cornerRadius }, context.ApplyOpacity(ToVertexColor(background)), effects);
 		}
 
 		IUiFontProvider* const provider{ context.FontProvider() };
@@ -658,7 +658,7 @@ namespace zen::ui
 			UiTextSelectionRects(_shaped, textLength,
 				static_cast<uint32_t>(_buffer.GetSelectionStart()), static_cast<uint32_t>(_buffer.GetSelectionEnd()),
 				LineHeight(), rects);
-			const uint32_t color{ context.ApplyOpacity(_style.selection.ToRgba8()) };
+			const uint32_t color{ context.ApplyOpacity(ToVertexColor(_style.selection)) };
 			for (const UiRect& selection : rects)
 			{
 				drawList.AddRect(selection.Offset(origin), color);
@@ -666,8 +666,8 @@ namespace zen::ui
 		}
 		// 文字
 		{
-			const UiColor& textColor{ _shapedIsPlaceholder ? _style.placeholder : _style.text };
-			const uint32_t color{ context.ApplyOpacity(textColor.ToRgba8()) };
+			const LinearColor& textColor{ _shapedIsPlaceholder ? _style.placeholder : _style.text };
+			const uint32_t color{ context.ApplyOpacity(ToVertexColor(textColor)) };
 			for (const UiTextRun& run : _shaped.runs)
 			{
 				drawList.AddGlyphRun(Span<const UiGlyphQuad>{ run.glyphs.GetData(), run.glyphs.Num() }, origin, color, run.atlasTexture);
@@ -681,7 +681,7 @@ namespace zen::ui
 			_buffer.GetCompositionRangeInDisplay(start, end);
 			TArray<UiRect> rects;
 			UiTextSelectionRects(_shaped, textLength, static_cast<uint32_t>(start), static_cast<uint32_t>(end), LineHeight(), rects);
-			const uint32_t color{ context.ApplyOpacity(_style.composition.ToRgba8()) };
+			const uint32_t color{ context.ApplyOpacity(ToVertexColor(_style.composition)) };
 			for (const UiRect& range : rects)
 			{
 				drawList.AddRect(UiRect{ range.Left() + origin.GetX(), range.Bottom() + origin.GetY() - 2.0f, range.Width(), 1.5f }, color);
@@ -691,7 +691,7 @@ namespace zen::ui
 		if (_focused && enabled && _caretVisible && !_readOnly)
 		{
 			const UiRect caret{ GetCaretRect() };
-			drawList.AddRect(UiRect{ caret.position, Vector2f{ 1.5f, caret.Height() } }, context.ApplyOpacity(_style.caret.ToRgba8()));
+			drawList.AddRect(UiRect{ caret.position, Vector2f{ 1.5f, caret.Height() } }, context.ApplyOpacity(ToVertexColor(_style.caret)));
 		}
 		drawList.PopClipRect();
 	}

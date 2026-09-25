@@ -51,6 +51,8 @@ namespace zen
 		ZNPROPERTY(Field = 2) uint64_t sessionId{ 0 };
 		ZNPROPERTY(Field = 3) uint32_t maxWidth{ 1920 };
 		ZNPROPERTY(Field = 4) uint32_t maxHeight{ 1080 };
+		/** sessionId の番号体系: 0 = シーンのビューポート(0 = メイン / それ以外 = シーンペイン)、1 = アセットプレビュー窓。 */
+		ZNPROPERTY(Field = 5) uint32_t source{ 0 };
 	};
 
 	/** 選択セット(アウトライン表示対象)。空 = 選択解除。 */
@@ -265,6 +267,32 @@ namespace zen
 		ZNPROPERTY(Field = 6) uint8_t _reserved{ 0 }; // 4B 整列(パディング決定性)
 	};
 
+	/**
+	* エディタ → ランタイム: UI レイアウトのライブプレビューの状態(宣言的全量。UiLayoutEditor.md P2)。
+	* markup = オーサリング JSON(前回と同じなら作り直さない = アニメ状態を飛ばさない)。
+	* selectedPath = 選択ノードのデータ子インデックス列("0/2/1"、ルート = ""、解釈できなければ選択なし)。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct SetUiLayoutPreviewStateMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) ProductStringRef markup{};
+		ZNPROPERTY(Field = 3) ProductStringRef selectedPath{};
+	};
+
+	/**
+	* ランタイム → エディタ: UI レイアウトプレビューの出来事。kind: 0 = クリックでノードを選んだ(text = パス)、
+	* 1 = マークアップを表示した、2 = マークアップを読めなかった(text = 理由。表示は前の状態のまま)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct UiLayoutPreviewEventMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t kind{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
+		ZNPROPERTY(Field = 4) ProductStringRef text{};
+	};
+
 	/** Effect プレビューの Part 1 つの統計(GPU の読み戻し。数フレーム遅れ)。 */
 	ZNSTRUCT(Product)
 	struct EffectPreviewPartStats final
@@ -331,6 +359,8 @@ namespace zen
 		ZNPROPERTY(Field = 1) Guid levelExperience{};
 		ZNPROPERTY(Field = 2) Guid projectExperience{};
 		ZNPROPERTY(Field = 3) ProductStringRef projectDefaultRules{};
+		/** レベル設定の Experience の指定(ExperienceChoice の数値。0 = 継承 / 1 = 指定 / 2 = 構成なし)。 */
+		ZNPROPERTY(Field = 4) uint8_t levelExperienceChoice{ 0 };
 	};
 
 	/** レベルロード終了(スナップショット末尾)。 */

@@ -18,6 +18,8 @@
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
+#include <ZnEngine/Assets/ResUiLayout.h>
+#include "UiLayoutPreviewController.h" // UiLayoutPreviewEvent
 #include <ZnRenderCore/RenderViewSettings.h>
 
 #include <ZnCore/Console/Console.h>
@@ -28,6 +30,9 @@
 
 #include <cstring>
 #include <filesystem> // asset.registerdir(スタンドアロンデバッグ)のディレクトリ列挙
+#include <fstream>    // preview.uilayoutfile
+#include <iterator>
+#include <string>
 
 namespace zen
 {
@@ -38,6 +43,7 @@ namespace zen
 		// コンソールコマンド(静的登録)からアクティブなサブシステムへ届けるための橋。
 		// Initialize/Deinitialize で張り替える(プロセスにエディタエンジンは 1 個)。
 		PreviewSessionSubsystem* g_activePreviewSubsystem{ nullptr };
+		String g_uiLayoutFileSelection{};	// preview.uilayoutfile の選択パス(省略時 = 選択なし)
 
 		// 数値パースは正典 TryParse(ZnCore/Strings/StringParse.h)。Guid は hex 2 分割で受ける。
 		[[nodiscard]] bool ParseHexU64(StringView text, uint64_t& outValue)
@@ -155,6 +161,25 @@ namespace zen
 				if (g_activePreviewSubsystem != nullptr)
 				{
 					g_activePreviewSubsystem->RequestOpenEffectFile(args[0]);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewUiLayoutFile{
+			u8"preview.uilayoutfile",
+			u8"UI レイアウトのマークアップ(JSON)を、エディタのライブプレビューと同じ経路で表示する(スタンドアロン検証用。"
+			u8"パスは空白なしの絶対パス)。 preview.uilayoutfile <absolute-path> [selectedPath]",
+			[](Span<const StringView> args)
+			{
+				if (args.size() < 1)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.uilayoutfile] 引数不足。 preview.uilayoutfile <absolute-path>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_uiLayoutFileSelection = args.size() > 1 ? String{ args[1] } : String{ u8"-" };
+					g_activePreviewSubsystem->RequestOpenUiLayoutFile(args[0]);
 				}
 			}
 		};
@@ -473,6 +498,14 @@ namespace zen
 		builder.Required<EditorLinkSubsystem>(); // MeshPreviewReady の送信先
 	}
 
+	namespace
+	{
+		[[nodiscard]] StringView ToStringView(const std::u8string_view text) noexcept
+		{
+			return StringView{ text.data(), text.size() };
+		}
+	}
+
 	void PreviewSessionSubsystem::Initialize(EditorSubsystemCollection& collection)
 	{
 		_link = &collection.GetRequired<EditorLinkSubsystem>();
@@ -512,6 +545,14 @@ namespace zen
 				_ops.push_back(PendingOp{ .kind = OpKind::EffectState, .sessionId = msg.sessionId,
 					.value = msg.loop != 0 ? 1 : 0, .value2 = msg.floor != 0 ? 1 : 0, .seq = msg.restartSeq,
 					.hash = msg.move != 0 ? 1u : 0u });
+			});
+		messages.Register<SetUiLayoutPreviewStateMsg>(
+			[this](const SetUiLayoutPreviewStateMsg& msg, const ProductView<SetUiLayoutPreviewStateMsg>& view)
+			{
+				// view はこの呼び出しの間だけ有効 = 文字列は保留操作へコピーする。
+				_ops.push_back(PendingOp{ .kind = OpKind::UiLayoutState, .sessionId = msg.sessionId,
+					.path = String{ ToStringView(view.ResolveOr(msg.markup)) },
+					.text = String{ ToStringView(view.ResolveOr(msg.selectedPath)) } });
 			});
 		messages.Register<MeshPreviewCollisionMsg>(
 			[this](const MeshPreviewCollisionMsg& msg, const ProductView<MeshPreviewCollisionMsg>& view)
@@ -553,6 +594,7 @@ namespace zen
 			_link->Messages().Unregister<SetAnimPreviewContextMsg>();
 			_link->Messages().Unregister<SetAnimPreviewStateMsg>();
 			_link->Messages().Unregister<SetEffectPreviewStateMsg>();
+			_link->Messages().Unregister<SetUiLayoutPreviewStateMsg>();
 		}
 		_tickScheduler.Unregister(_drawTick);
 		_tickScheduler.Unregister(_processTick);
@@ -637,6 +679,12 @@ namespace zen
 			.indices = std::move(indices), .hullIndexCounts = std::move(hullIndexCounts) });
 	}
 
+	ViewportId PreviewSessionSubsystem::FindViewport(const uint64_t sessionId) noexcept
+	{
+		PreviewViewportSession* session{ Find(sessionId) };
+		return session != nullptr ? session->Viewport() : ViewportId::invalid();
+	}
+
 	PreviewSessionSubsystem* PreviewSessionSubsystem::GetActive() noexcept
 	{
 		return g_activePreviewSubsystem;
@@ -666,6 +714,26 @@ namespace zen
 	void PreviewSessionSubsystem::RequestOpenPrefabFile(const StringView absolutePath)
 	{
 		_ops.push_back(PendingOp{ .kind = OpKind::PrefabFile, .path = String{ absolutePath } });
+	}
+
+	void PreviewSessionSubsystem::RequestOpenUiLayoutFile(const StringView absolutePath)
+	{
+		String markup{};
+		{
+			std::ifstream file{ std::filesystem::path{ std::u8string{ absolutePath.data(), absolutePath.size() } }, std::ios::binary };
+			const std::string text{ std::istreambuf_iterator<char>{ file }, std::istreambuf_iterator<char>{} };
+			markup = StringView{ reinterpret_cast<const char8_t*>(text.data()), text.size() };
+		}
+		if (markup.IsEmpty())
+		{
+			ZEN_LOG(LogPreviewSession, Warning, u8"[preview.uilayoutfile] 読めない: {Path}", String{ absolutePath }.c_str());
+			return;
+		}
+		// エディタと同じ順序: Open(UI レイアウト)→ 状態(マークアップ + 選択)。guid は表示に使われない。
+		_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = 0, .guid = Guid::Generate(),
+			.value = static_cast<int32_t>(ResUiLayout::kTypeId.value) });
+		_ops.push_back(PendingOp{ .kind = OpKind::UiLayoutState, .sessionId = 0, .path = std::move(markup),
+			.text = g_uiLayoutFileSelection });
 	}
 
 	void PreviewSessionSubsystem::RequestOpenEffectFile(const StringView absolutePath)
@@ -761,6 +829,7 @@ namespace zen
 	void PreviewSessionSubsystem::ReleaseSession(const uint64_t sessionId)
 	{
 		_deferredEffectState.erase(sessionId);
+		_deferredUiLayoutState.erase(sessionId);
 		const auto it{ _active.find(sessionId) };
 		if (it == _active.end())
 		{
@@ -897,6 +966,16 @@ namespace zen
 							_deferredEffectState.erase(deferred);
 						}
 					}
+					else if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResUiLayout::kTypeId)
+					{
+						// 表示の中身は SetUiLayoutPreviewStateMsg(エディタの未保存マークアップ)で届く。
+						session.ShowUiLayout();
+						if (const auto deferred{ _deferredUiLayoutState.find(op.sessionId) }; deferred != _deferredUiLayoutState.end())
+						{
+							session.SetUiLayoutPreviewState(deferred->second.path.ToView(), deferred->second.text.ToView());
+							_deferredUiLayoutState.erase(deferred);
+						}
+					}
 					else if (AssetTypeId{ static_cast<uint32_t>(op.value) } == ResSkinnedMesh::kTypeId)
 					{
 						session.ShowSkinnedMesh(op.guid, requestId);
@@ -1031,6 +1110,18 @@ namespace zen
 				}
 				break;
 			}
+			case OpKind::UiLayoutState:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->SetUiLayoutPreviewState(op.path.ToView(), op.text.ToView());
+				}
+				else
+				{
+					_deferredUiLayoutState[op.sessionId] = op; // セッションができたら適用(Open の case)
+				}
+				break;
+			}
 			}
 		}
 		_ops.clear();
@@ -1121,6 +1212,23 @@ namespace zen
 				pickedMsg.sessionId = sessionId;
 				pickedMsg.jointPathHash = pickedJoint;
 				_link->Send(pickedMsg);
+			}
+		}
+
+		// UI レイアウトプレビューの出来事(クリックのノード選択・表示結果)。
+		for (const auto& [sessionId, session] : _active)
+		{
+			UiLayoutPreviewEvent event{};
+			while (session->ConsumeUiLayoutEvent(event))
+			{
+				_link->Send<UiLayoutPreviewEventMsg>([&](ProductBlobBuilder<UiLayoutPreviewEventMsg>& builder)
+					{
+						UiLayoutPreviewEventMsg& root{ builder.Root() };
+						root.sessionId = sessionId;
+						root.kind = static_cast<uint32_t>(event.kind);
+						const StringView text{ event.text.ToView() };
+						root.text = builder.AppendString(std::u8string_view{ text.GetData(), text.Len() });
+					});
 			}
 		}
 	}

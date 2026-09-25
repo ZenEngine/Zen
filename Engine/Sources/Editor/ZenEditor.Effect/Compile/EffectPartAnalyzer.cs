@@ -19,8 +19,12 @@ namespace ZenEditor.Effect.Compile
         /// <summary>乱数範囲パラメータの stream 帯域(モジュール自身の ctx.random(0..) と重ならない)。</summary>
         public const uint ParamRandomStreamBase = 0x7F000000u;
 
+        /// <param name="channelBase">
+        /// この Effect の Channel 番号の始まり(参照から展開する Part = 親と先に並んだ参照の Channel の後ろ。EffectSystem.md §1-1)。
+        /// 番号はパラメータ領域に入るだけで、生成コードは変わらない。
+        /// </param>
         public static EffectPartPlan? Analyze(
-            EffectAsset asset, EffectPart part, EffectModuleLibrary library, List<EffectDiagnostic> diagnostics)
+            EffectAsset asset, EffectPart part, EffectModuleLibrary library, List<EffectDiagnostic> diagnostics, int channelBase = 0)
         {
             int errorsBefore = CountErrors(diagnostics);
             Guid partId = part.Id;
@@ -35,6 +39,11 @@ namespace ZenEditor.Effect.Compile
 
             List<EffectInputPlan> inputs = LayoutInputs(asset, diagnostics);
             List<string> channels = LayoutChannels(asset, diagnostics);
+            if (channelBase > 0)
+            {
+                // 前に並ぶ Channel の分だけ番号をずらす(名前が識別子にならない詰め物なので、名前で引いても当たらない)。
+                channels.InsertRange(0, Enumerable.Repeat("\0", channelBase));
+            }
             var blob = new BlobWriter();
             WriteSpawnerTable(part, channels, blob, diagnostics);
 
@@ -152,7 +161,7 @@ namespace ZenEditor.Effect.Compile
 
         // -----------------------------------------------------------------------------------------
 
-        private static List<EffectInputPlan> LayoutInputs(EffectAsset asset, List<EffectDiagnostic> diagnostics)
+        internal static List<EffectInputPlan> LayoutInputs(EffectAsset asset, List<EffectDiagnostic> diagnostics)
         {
             var list = new List<EffectInputPlan>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -183,7 +192,7 @@ namespace ZenEditor.Effect.Compile
 
         public const int MaxChannels = 16;
 
-        private static List<string> LayoutChannels(EffectAsset asset, List<EffectDiagnostic> diagnostics)
+        internal static List<string> LayoutChannels(EffectAsset asset, List<EffectDiagnostic> diagnostics)
         {
             var list = new List<string>();
             foreach (EffectChannelDef channel in asset.Channels)

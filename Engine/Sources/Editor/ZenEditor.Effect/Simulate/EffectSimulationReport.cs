@@ -29,7 +29,11 @@ namespace ZenEditor.Effect.Simulate
         public bool HasErrors => Diagnostics.Any(d => d.Severity == EffectDiagnosticSeverity.Error);
 
         /// <param name="hasSceneDepth">レベル付きで回したか(無ければ深度衝突・衝突イベントは起きないのが正しい)。</param>
-        public static EffectSimulationReport Analyze(string json, EffectAsset asset, bool hasSceneDepth)
+        /// <param name="layout">
+        /// cook と同じ並びの解析結果(参照から展開した Part / Channel の名前と合成した bounds。EffectSystem.md §1-1)。
+        /// null なら資産の有効な Part と Channel の並びで名前を付ける(参照が無い Effect と同じ)。
+        /// </param>
+        public static EffectSimulationReport Analyze(string json, EffectAsset asset, bool hasSceneDepth, Compile.EffectCompileResult? layout = null)
         {
             using JsonDocument doc = JsonDocument.Parse(json);
             JsonElement samples = doc.RootElement.GetProperty("samples");
@@ -80,11 +84,11 @@ namespace ZenEditor.Effect.Simulate
                 Parts = parts.Select(a => a.ToSummary()).ToList(),
                 Channels = channels,
             };
-            report.Diagnose(asset, hasSceneDepth);
+            report.Diagnose(asset, hasSceneDepth, layout);
             return report;
         }
 
-        private void Diagnose(EffectAsset asset, bool hasSceneDepth)
+        private void Diagnose(EffectAsset asset, bool hasSceneDepth, Compile.EffectCompileResult? layout)
         {
             if (Samples == 0)
             {
@@ -92,12 +96,17 @@ namespace ZenEditor.Effect.Simulate
                     hint: "effect.compile でエラーが無いか、cook が成功しているかを確認してください。"));
                 return;
             }
-            List<EffectPart> enabled = asset.Parts.Where(p => p.Enabled).ToList();
+            // cook と同じ並び(参照から展開した Part は「参照名/Part 名」で、スタック上の位置は持たない)。
+            List<(EffectPart Part, string Name, bool Direct)> order = layout != null
+                ? layout.Parts.Select(p => (p.Plan.Part, p.DisplayName, p.Placement == null)).ToList()
+                : asset.Parts.Where(p => p.Enabled).Select(p => (p, p.Name, true)).ToList();
+            Vector3 boundsMin = layout?.BoundsMin ?? asset.BoundsMin;
+            Vector3 boundsMax = layout?.BoundsMax ?? asset.BoundsMax;
             foreach (EffectSimulatedPart part in Parts)
             {
-                EffectPart? source = part.Index < enabled.Count ? enabled[part.Index] : null;
-                string name = source?.Name ?? $"#{part.Index}";
-                Guid? id = source?.Id;
+                EffectPart? source = part.Index < order.Count ? order[part.Index].Part : null;
+                string name = part.Index < order.Count ? order[part.Index].Name : $"#{part.Index}";
+                Guid? id = part.Index < order.Count && order[part.Index].Direct ? source?.Id : null;
                 if (part.NanParticles > 0)
                 {
                     Diagnostics.Add(EffectDiagnostic.Error(
@@ -120,18 +129,19 @@ namespace ZenEditor.Effect.Simulate
                         : EffectDiagnostic.Warning($"Part '{name}': 粒が一度も生まれませんでした。", part: id,
                             hint: "Spawn 欄(Rate / Burst の時刻と周期 / 有効)を確認してください。"));
                 }
-                if (part.BoundsMin is { } min && part.BoundsMax is { } max && !Inside(min, max, asset.BoundsMin, asset.BoundsMax))
+                if (part.BoundsMin is { } min && part.BoundsMax is { } max && !Inside(min, max, boundsMin, boundsMax))
                 {
-                    (Vector3 suggestMin, Vector3 suggestMax) = Pad(Union(min, asset.BoundsMin, Math.Min), Union(max, asset.BoundsMax, Math.Max));
+                    (Vector3 suggestMin, Vector3 suggestMax) = Pad(Union(min, boundsMin, Math.Min), Union(max, boundsMax, Math.Max));
                     Diagnostics.Add(EffectDiagnostic.Warning(
-                        $"Part '{name}': 粒が固定 bounds の外へ出ました(実測 {Format(min)}〜{Format(max)}、設定 {Format(asset.BoundsMin)}〜{Format(asset.BoundsMax)})。", part: id,
+                        $"Part '{name}': 粒が固定 bounds の外へ出ました(実測 {Format(min)}〜{Format(max)}、設定 {Format(boundsMin)}〜{Format(boundsMax)})。", part: id,
                         hint: $"BoundsMin / BoundsMax を {Format(suggestMin)} / {Format(suggestMax)} にしてください(カリングとソートが bounds を使う)。"));
                 }
             }
             for (int c = 0; c < Channels.Count; c++)
             {
                 EffectSimulatedChannel channel = Channels[c];
-                string name = c < asset.Channels.Count ? asset.Channels[c].Name : $"#{c}";
+                IReadOnlyList<string> channelNames = layout?.ChannelNames ?? asset.Channels.Select(x => x.Name).ToList();
+                string name = c < channelNames.Count ? channelNames[c] : $"#{c}";
                 if (channel.Overflow > 0)
                 {
                     Diagnostics.Add(EffectDiagnostic.Warning(

@@ -87,7 +87,8 @@ namespace ZenEditor.Core.Sync
     /// ランタイムはエディタの World の起動構成へ書き、Play 開始時に game world へ写す。
     /// </summary>
     public sealed record GameSettingsMsg(
-        ChangeStamp Stamp, AssetId LevelExperience, AssetId ProjectExperience, string ProjectDefaultRules) : SceneSyncMessage(Stamp);
+        ChangeStamp Stamp, ExperienceChoice LevelChoice, AssetId LevelExperience, AssetId ProjectExperience, string ProjectDefaultRules)
+        : SceneSyncMessage(Stamp);
 
     /// <summary>
     /// アセット参照 Guid → ランタイムが読める実ファイル絶対パスの解決(App の IAssetRegistry+IContentMount が実装)。

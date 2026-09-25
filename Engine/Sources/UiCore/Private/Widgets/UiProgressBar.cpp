@@ -9,7 +9,7 @@ namespace zen::ui
 		SetAnimatedValue(_fill, Span<const float>{ &clamped, 1 }, kFillProperty, /*affectsLayout*/ false);
 	}
 
-	void UiProgressBar::SetFillColor(const UiColor& color)
+	void UiProgressBar::SetFillColor(const LinearColor& color)
 	{
 		if (_fillColor == color)
 		{
@@ -19,7 +19,7 @@ namespace zen::ui
 		InvalidatePaint();
 	}
 
-	void UiProgressBar::SetBackgroundColor(const UiColor& color)
+	void UiProgressBar::SetBackgroundColor(const LinearColor& color)
 	{
 		if (_backgroundColor == color)
 		{
@@ -42,15 +42,15 @@ namespace zen::ui
 	void UiProgressBar::PaintContent(UiPaintContext& context)
 	{
 		const UiRect& rect{ GetArrangedRect() };
-		if (_backgroundColor.a > 0.0f)
+		if (_backgroundColor.GetA() > 0.0f)
 		{
-			context.DrawList().AddRoundedRect(rect, _cornerRadius, context.ApplyOpacity(_backgroundColor.ToRgba8()));
+			context.DrawList().AddRoundedRect(rect, _cornerRadius, context.ApplyOpacity(ToVertexColor(_backgroundColor)));
 		}
 		const float fill{ _fill.AsFloat() };
-		if (fill > 0.0f && _fillColor.a > 0.0f)
+		if (fill > 0.0f && _fillColor.GetA() > 0.0f)
 		{
 			const UiRect fillRect{ rect.position, Vector2f{ rect.Width() * fill, rect.Height() } };
-			context.DrawList().AddRoundedRect(fillRect, _cornerRadius, context.ApplyOpacity(_fillColor.ToRgba8()));
+			context.DrawList().AddRoundedRect(fillRect, _cornerRadius, context.ApplyOpacity(ToVertexColor(_fillColor)));
 		}
 	}
 }

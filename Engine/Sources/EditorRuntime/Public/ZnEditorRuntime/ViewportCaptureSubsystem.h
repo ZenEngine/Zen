@@ -42,6 +42,7 @@ namespace zen
 			uint64_t sessionId{ 0 };
 			uint32_t maxWidth{ 1920 };
 			uint32_t maxHeight{ 1080 };
+			uint32_t source{ 0 }; // 0 = シーンのビューポート / 1 = アセットプレビュー窓(CaptureViewportMsg::source)
 		};
 
 		enum class Phase : uint8_t

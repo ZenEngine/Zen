@@ -51,8 +51,8 @@ namespace
 		root.SetContent(std::move(forEach));
 
 		const auto children{ panel->GetChildren() };
-		UiWidget* const w1{ children[0].get() };
-		UiWidget* const w3{ children[2].get() };
+		UiWidget* const w1{ children[0] };
+		UiWidget* const w3{ children[2] };
 
 		// 並べ替え+削除: 同一 key の子はポインタ不変(identity 維持)、削除分は消える。
 		items.SetAlways(TArray<int>{ 3, 1 });
@@ -60,8 +60,8 @@ namespace
 
 		const auto reordered{ panel->GetChildren() };
 		ASSERT_EQ(reordered.size(), 2u);
-		EXPECT_EQ(reordered[0].get(), w3);
-		EXPECT_EQ(reordered[1].get(), w1);
+		EXPECT_EQ(reordered[0], w3);
+		EXPECT_EQ(reordered[1], w1);
 		EXPECT_TRUE(reordered[0]->IsMounted());
 
 		// 追加: 新 key だけ新規構築される。
@@ -69,8 +69,8 @@ namespace
 		root.GetScheduler().Flush();
 		const auto grown{ panel->GetChildren() };
 		ASSERT_EQ(grown.size(), 3u);
-		EXPECT_EQ(grown[0].get(), w3);
-		EXPECT_EQ(grown[1].get(), w1);
+		EXPECT_EQ(grown[0], w3);
+		EXPECT_EQ(grown[1], w1);
 		// 新 key の子は buildFn から新規構築されている(高さ=値7)。
 		EXPECT_EQ(grown[2]->GetPreferredSize(), (Vector2f{ 10.0f, 7.0f }));
 		EXPECT_TRUE(grown[2]->IsMounted());
@@ -94,7 +94,7 @@ namespace
 		root.SetContent(std::move(forEach));
 		root.UpdateLayout();
 		ASSERT_EQ(panel->GetChildren().size(), 1000u);
-		UiWidget* const lastWidget{ panel->GetChildren()[999].get() };
+		UiWidget* const lastWidget{ panel->GetChildren()[999] };
 
 		// 逆順: 全 key 再利用(identity 維持)で並びだけ変わる。
 		TArray<int> reversed;
@@ -107,7 +107,7 @@ namespace
 		root.GetScheduler().Flush();
 		root.UpdateLayout();
 		ASSERT_EQ(panel->GetChildren().size(), 1000u);
-		EXPECT_EQ(panel->GetChildren()[0].get(), lastWidget);
+		EXPECT_EQ(panel->GetChildren()[0], lastWidget);
 
 		// 偶数だけ残す: 500 個へ縮む。
 		TArray<int> evens;

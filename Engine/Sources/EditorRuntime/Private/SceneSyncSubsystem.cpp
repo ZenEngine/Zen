@@ -403,6 +403,11 @@ namespace zen
 		return moved;
 	}
 
+	bool SceneSyncSubsystem::IsReadyForPlay() const noexcept
+	{
+		return _link == nullptr || !_link->IsConnected() || _snapshotComplete;
+	}
+
 	void SceneSyncSubsystem::RegisterMessageHandlers()
 	{
 		// 自分が扱うメッセージ型だけを登録する(中央 switch は無い)。ハンドラは Open 済みの
@@ -412,11 +417,13 @@ namespace zen
 		//--- シーン同期 op(エディタが唯一の書き手。順序は TCP+受信キューが保証)---
 		messages.Register<SceneBeginLoadMsg>([this](const SceneBeginLoadMsg&, const ProductView<SceneBeginLoadMsg>&)
 			{
+				_snapshotComplete = false; // 受け終えるまで Play を始めない(起動構成もこの中で届く)
 				_applier->BeginLoad(); // level guid は現状スナップショット単位のため未使用
 			});
 		messages.Register<SceneEndLoadMsg>([this](const SceneEndLoadMsg&, const ProductView<SceneEndLoadMsg>&)
 			{
 				_applier->EndLoad();
+				_snapshotComplete = true;
 			});
 		messages.Register<SceneGameSettingsMsg>(
 			[this](const SceneGameSettingsMsg& msg, const ProductView<SceneGameSettingsMsg>& view)
@@ -424,6 +431,9 @@ namespace zen
 				// 起動構成はエディタの World に置く(Play 開始時に game world へ写る)。
 				if (WorldGameSettings* const settings{ _world.Subsystems().Get<WorldGameSettings>() })
 				{
+					settings->levelChoice = msg.levelExperienceChoice <= static_cast<uint8_t>(ExperienceChoice::None)
+						? static_cast<ExperienceChoice>(msg.levelExperienceChoice)
+						: ExperienceChoice::Inherit;
 					settings->levelExperience = msg.levelExperience;
 					settings->projectExperience = msg.projectExperience;
 					const std::u8string_view rules{ view.ResolveOr(msg.projectDefaultRules) };

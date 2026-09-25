@@ -172,3 +172,53 @@ namespace ZenEditor.Operations.Contracts
         public string Summary => $"{(Written ? "Applied" : "NOT written")}: {AssetPath} — {Errors} error(s), {Warnings} warning(s)";
     }
 }
+
+namespace ZenEditor.Operations.Contracts
+{
+    /// <summary>
+    /// <c>zen effect edit &lt;assetPath&gt; &lt;tomlFile&gt;</c> — 動いているエディタで<b>開いている</b> Effect のドキュメントへ TOML を適用する
+    /// (エディタの Text タブの Apply と同じ = Undo 1 件・dirty になる・保存はしない。Live プレビューが有効ならそのまま映る)。
+    /// 開いていなければエラー(<c>zen assets open</c> で開く)。ファイルへ直接書くのは <c>effect.apply</c>。
+    /// </summary>
+    [Operation("effect.edit", Description = "Apply TOML to the Effect document open in the running editor (one undo step, not saved; Live preview picks it up)",
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 60)]
+    public sealed record EffectEditRequest : IOperationRequest<EffectEditResponse>
+    {
+        [Argument(Description = "Virtual path of the Effect asset (must be open in the editor)")]
+        public string AssetPath { get; init; } = string.Empty;
+
+        [Argument(Description = "TOML file (as written by effect.dump)")]
+        public string TomlFile { get; init; } = string.Empty;
+    }
+
+    public sealed record EffectEditResponse(string AssetPath, bool Applied, int Errors, int Warnings, EffectDiagnosticInfo[] Diagnostics) : IHasSummary
+    {
+        public string Summary => $"{(Applied ? "Applied to the open document" : "NOT applied")}: {AssetPath} — {Errors} error(s), {Warnings} warning(s)";
+    }
+
+    /// <summary>
+    /// <c>zen effect preview-status &lt;assetPath&gt;</c> — 開いている Effect エディタのプレビューの状態: セッション番号
+    /// (<c>zen viewport screenshot --preview &lt;id&gt;</c> で撮れる)・Live の状態(一時 cook を登録した回数・最後の結果)・
+    /// ランタイムから届いた最新の指標。
+    /// </summary>
+    [Operation("effect.preview-status", Description = "Report the preview of an Effect open in the running editor (session id, Live cook state, latest runtime stats)",
+        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 10)]
+    public sealed record EffectPreviewStatusRequest : IOperationRequest<EffectPreviewStatusResponse>
+    {
+        [Argument(Description = "Virtual path of the Effect asset (must be open in the editor)")]
+        public string AssetPath { get; init; } = string.Empty;
+    }
+
+    public sealed record EffectPreviewPartInfo(uint Capacity, uint Alive, uint SpawnedPerSecond, uint MaxAlive, uint NanCount, bool OutOfBounds);
+
+    public sealed record EffectPreviewChannelInfo(uint Written, uint Overflow, uint DroppedByGeneration);
+
+    public sealed record EffectPreviewStatusResponse(
+        string AssetPath, long SessionId, bool Live, int LiveRegistrations, string? LiveStatus, bool DocumentDirty,
+        int StatsReceived, float Time, uint Restarts, EffectPreviewPartInfo[] Parts, EffectPreviewChannelInfo[] Channels) : IHasSummary
+    {
+        public string Summary =>
+            $"{AssetPath}: session {SessionId}, live {(Live ? "on" : "off")} ({LiveRegistrations} registration(s){(LiveStatus != null ? ", " + LiveStatus : string.Empty)}), " +
+            $"stats {StatsReceived} @ {Time:0.00}s — " + string.Join(", ", Parts.Select((p, i) => $"part{i} {p.Alive}/{p.Capacity}"));
+    }
+}

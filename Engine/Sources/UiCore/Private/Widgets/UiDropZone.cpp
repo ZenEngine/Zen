@@ -66,9 +66,9 @@ namespace zen::ui
 		const UiRect& rect{ GetArrangedRect() };
 		UiBoxEffects effects{};
 		effects.borderThickness = _dragOver ? 2.0f : 1.0f;
-		effects.borderColor = context.ApplyOpacity((_dragOver ? _style.borderActive : _style.border).ToRgba8());
+		effects.borderColor = context.ApplyOpacity(ToVertexColor((_dragOver ? _style.borderActive : _style.border)));
 		context.DrawList().AddRoundedBox(rect, UiCornerRadii{ _style.cornerRadius },
-			context.ApplyOpacity((_dragOver ? _style.backgroundActive : _style.background).ToRgba8()), effects);
+			context.ApplyOpacity(ToVertexColor((_dragOver ? _style.backgroundActive : _style.background))), effects);
 		IUiFontProvider* const provider{ context.FontProvider() };
 		if (provider == nullptr || _label.text.IsEmpty())
 		{
@@ -79,6 +79,6 @@ namespace zen::ui
 		_label.Ensure(*provider, font, kUiUnbounded);
 		const Vector2f size{ _label.shaped.size };
 		_label.Paint(context, Vector2f{ rect.Center().GetX() - size.GetX() * 0.5f, rect.Center().GetY() - size.GetY() * 0.5f },
-			context.ApplyOpacity(_style.text.ToRgba8()));
+			context.ApplyOpacity(ToVertexColor(_style.text)));
 	}
 }

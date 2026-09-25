@@ -4,22 +4,24 @@
 #include <ZnUiCore/Commands/UiCommand.h>
 #include <ZnUiCore/Geometry/UiGeometry.h>
 #include <ZnUiCore/Layout/UiLayoutTypes.h>
-#include <ZnUiCore/Paint/UiColor.h>
 #include <ZnUiCore/Style/UiStyles.h>
 #include <ZnUiCore/Text/UiFontProvider.h>
 #include <ZnUiCore/Widgets/UiButton.h>
 #include <ZnUiCore/Widgets/UiCacheLayer.h>
 #include <ZnUiCore/Widgets/UiCheckBox.h>
 #include <ZnUiCore/Widgets/UiComboBox.h>
+#include <ZnUiCore/Widgets/UiContentWidget.h>
 #include <ZnUiCore/Widgets/UiDropZone.h>
 #include <ZnUiCore/Widgets/UiImage.h>
 #include <ZnUiCore/Widgets/UiLayoutPanels.h>
+#include <ZnUiCore/Widgets/UiLeafWidget.h>
 #include <ZnUiCore/Widgets/UiListView.h>
 #include <ZnUiCore/Widgets/UiMenu.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>
 #include <ZnUiCore/Widgets/UiPanel.h>
 #include <ZnUiCore/Widgets/UiPopup.h>
 #include <ZnUiCore/Widgets/UiProgressBar.h>
+#include <ZnUiCore/Widgets/UiScreen.h>
 #include <ZnUiCore/Widgets/UiScrollBar.h>
 #include <ZnUiCore/Widgets/UiScrollBox.h>
 #include <ZnUiCore/Widgets/UiShow.h>
@@ -30,6 +32,7 @@
 #include <ZnUiCore/Widgets/UiTextBlock.h>
 #include <ZnUiCore/Widgets/UiTextBox.h>
 #include <ZnUiCore/Widgets/UiTreeView.h>
+#include <ZnUiCore/Widgets/UiViewportSlot.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 
 namespace zen
@@ -113,20 +116,9 @@ ZEN_BEGIN_REFLECT_STRUCT(UiLayoutParams)
 	ZEN_REFLECT_FIELD(gridRowSpan)
 	ZEN_REFLECT_FIELD(gridColumnSpan)
 	ZEN_REFLECT_FIELD(dock)
+	ZEN_REFLECT_FIELD(horizontalAlignment)
+	ZEN_REFLECT_FIELD(verticalAlignment)
 ZEN_END_REFLECT(UiLayoutParams)
-}
-}
-
-namespace zen
-{
-namespace ui
-{
-ZEN_BEGIN_REFLECT_STRUCT(UiColor)
-	ZEN_REFLECT_FIELD(r)
-	ZEN_REFLECT_FIELD(g)
-	ZEN_REFLECT_FIELD(b)
-	ZEN_REFLECT_FIELD(a)
-ZEN_END_REFLECT(UiColor)
 }
 }
 
@@ -160,7 +152,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiButton)
-	ZEN_REFLECT_SUPER(UiOverlay)
+	ZEN_REFLECT_SUPER(UiContentWidget)
 	ZEN_REFLECT_FIELD(_normalColor)
 	ZEN_REFLECT_FIELD_SETTER(_normalColor, SetNormalColor)
 	ZEN_REFLECT_FIELD(_hoveredColor)
@@ -195,7 +187,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiCheckBox)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiLeafWidget)
 	ZEN_REFLECT_FIELD(_checked)
 	ZEN_REFLECT_FIELD_SETTER(_checked, SetChecked)
 ZEN_END_REFLECT(UiCheckBox)
@@ -216,6 +208,16 @@ namespace zen
 {
 namespace ui
 {
+ZEN_BEGIN_REFLECT_CLASS(UiContentWidget)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiContentWidget)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
 ZEN_BEGIN_REFLECT_CLASS(UiDropZone)
 	ZEN_REFLECT_SUPER(UiOverlay)
 ZEN_END_REFLECT(UiDropZone)
@@ -227,7 +229,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiImage)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiLeafWidget)
 	ZEN_REFLECT_FIELD(_tint)
 	ZEN_REFLECT_FIELD_SETTER(_tint, SetTint)
 	ZEN_REFLECT_FIELD(_nineSlice)
@@ -298,6 +300,16 @@ ZEN_BEGIN_REFLECT_CLASS(UiWrapPanel)
 	ZEN_REFLECT_FIELD(_spacing)
 	ZEN_REFLECT_FIELD_SETTER(_spacing, SetSpacing)
 ZEN_END_REFLECT(UiWrapPanel)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiLeafWidget)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiLeafWidget)
 }
 }
 
@@ -432,7 +444,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiProgressBar)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiLeafWidget)
 	ZEN_REFLECT_FIELD(_fillColor)
 	ZEN_REFLECT_FIELD_SETTER(_fillColor, SetFillColor)
 	ZEN_REFLECT_FIELD(_backgroundColor)
@@ -443,12 +455,38 @@ ZEN_END_REFLECT(UiProgressBar)
 }
 }
 
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::ui::UiInputMode, UiInputMode)
+	ZEN_REFLECT_ENUM_VALUE(Game)
+	ZEN_REFLECT_ENUM_VALUE(Menu)
+	ZEN_REFLECT_ENUM_VALUE(All)
+ZEN_END_REFLECT_ENUM(::zen::ui::UiInputMode)
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiScreen)
+	ZEN_REFLECT_SUPER(UiOverlay)
+	ZEN_REFLECT_FIELD(_inputMode)
+	ZEN_REFLECT_FIELD_SETTER(_inputMode, SetInputMode)
+	ZEN_REFLECT_FIELD(_desiredFocus)
+	ZEN_REFLECT_FIELD_SETTER(_desiredFocus, SetDesiredFocus)
+	ZEN_REFLECT_FIELD(_restoreFocus)
+	ZEN_REFLECT_FIELD_SETTER(_restoreFocus, SetRestoreFocus)
+	ZEN_REFLECT_FIELD(_takesFocus)
+	ZEN_REFLECT_FIELD_SETTER(_takesFocus, SetTakesFocus)
+	ZEN_REFLECT_FIELD(_backCommand)
+	ZEN_REFLECT_FIELD_SETTER(_backCommand, SetBackCommand)
+ZEN_END_REFLECT(UiScreen)
+}
+}
+
 namespace zen
 {
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiScrollBar)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiLeafWidget)
 	ZEN_REFLECT_FIELD(_orientation)
 	ZEN_REFLECT_FIELD_SETTER(_orientation, SetOrientation)
 ZEN_END_REFLECT(UiScrollBar)
@@ -460,7 +498,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiScrollBox)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiContentWidget)
 	ZEN_REFLECT_FIELD(_wheelStep)
 	ZEN_REFLECT_FIELD_SETTER(_wheelStep, SetWheelStep)
 ZEN_END_REFLECT(UiScrollBox)
@@ -472,7 +510,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiShow)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiContentWidget)
 ZEN_END_REFLECT(UiShow)
 }
 }
@@ -482,7 +520,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiSlider)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiLeafWidget)
 	ZEN_REFLECT_FIELD(_value)
 	ZEN_REFLECT_FIELD_SETTER(_value, SetValue)
 	ZEN_REFLECT_FIELD(_navStep)
@@ -558,7 +596,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiTextBlock)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiLeafWidget)
 	ZEN_REFLECT_FIELD(_text)
 	ZEN_REFLECT_FIELD_SETTER(_text, SetText)
 	ZEN_REFLECT_FIELD(_font)
@@ -573,7 +611,7 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_CLASS(UiTextBox)
-	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_SUPER(UiLeafWidget)
 	ZEN_REFLECT_FIELD(_placeholder)
 	ZEN_REFLECT_FIELD_SETTER(_placeholder, SetPlaceholder)
 	ZEN_REFLECT_FIELD(_multiLine)
@@ -603,6 +641,16 @@ ZEN_BEGIN_REFLECT_CLASS(UiTreeView)
 	ZEN_REFLECT_FIELD(_indent)
 	ZEN_REFLECT_FIELD_SETTER(_indent, SetIndent)
 ZEN_END_REFLECT(UiTreeView)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiViewportSlot)
+	ZEN_REFLECT_SUPER(UiLeafWidget)
+ZEN_END_REFLECT(UiViewportSlot)
 }
 }
 

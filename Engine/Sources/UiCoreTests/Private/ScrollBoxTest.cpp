@@ -107,7 +107,7 @@ namespace
 		UiWidget* const hit{ UiHitTest::Query(*contentRoot, Vector2f{ 50.0f, 50.0f }) };
 		ASSERT_NE(hit, nullptr);
 		// コンテンツ座標 y=250 のアイテム(index 8)が画面 y=50 に来ている。
-		EXPECT_EQ(hit, fixture.content->GetChildren()[8].get());
+		EXPECT_EQ(hit, fixture.content->GetChildren()[8]);
 	}
 
 	TEST(UiScrollBoxTest, WheelOverInnerButtonBubblesToScrollBox)

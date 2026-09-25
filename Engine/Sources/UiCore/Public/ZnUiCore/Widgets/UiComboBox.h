@@ -9,13 +9,13 @@ namespace zen::ui
 {
 	struct UiComboBoxStyle final
 	{
-		UiColor background{ 0.20f, 0.22f, 0.27f, 0.90f };
-		UiColor backgroundHovered{ 0.30f, 0.34f, 0.42f, 0.95f };
-		UiColor border{ 1.0f, 1.0f, 1.0f, 0.12f };
-		UiColor focusBorder{ 0.55f, 0.85f, 1.0f, 1.0f };
-		UiColor text{ UiColor::White };
-		UiColor placeholder{ 1.0f, 1.0f, 1.0f, 0.4f };
-		UiColor arrow{ 1.0f, 1.0f, 1.0f, 0.7f };
+		LinearColor background{ LinearColor::FromSrgb(0.20f, 0.22f, 0.27f, 0.90f) };
+		LinearColor backgroundHovered{ LinearColor::FromSrgb(0.30f, 0.34f, 0.42f, 0.95f) };
+		LinearColor border{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.12f) };
+		LinearColor focusBorder{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f) };
+		LinearColor text{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
+		LinearColor placeholder{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.4f) };
+		LinearColor arrow{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.7f) };
 		float fontSize{ 16.0f };
 		float height{ 30.0f };
 		float cornerRadius{ 4.0f };

@@ -291,9 +291,11 @@ namespace ZenEditor.Ipc
         /// <summary>
         /// 起動構成(レベル設定・プロジェクト設定の既定の Experience と既定の GameRules。全状態。Docs/Design/GameFramework.md §3)。
         /// </summary>
-        public Task SendSceneGameSettingsAsync(AssetId levelExperience, AssetId projectExperience, string projectDefaultRules) =>
+        public Task SendSceneGameSettingsAsync(
+            byte levelChoice, AssetId levelExperience, AssetId projectExperience, string projectDefaultRules) =>
             SendAsync(SceneGameSettingsMsgWriter.TypeKey, new SceneGameSettingsMsgWriter
             {
+                LevelExperienceChoice = levelChoice,
                 LevelExperience = levelExperience,
                 ProjectExperience = projectExperience,
                 ProjectDefaultRules = projectDefaultRules,
@@ -316,13 +318,18 @@ namespace ZenEditor.Ipc
                 new ConsoleCommandMsgWriter { CommandLine = commandLine, RequestId = requestId }.Build());
 
         /// <summary>viewport のスクリーンショット要求(応答は ViewportCaptureReadyMsg、requestId で相関)。</summary>
-        public Task SendCaptureViewportAsync(ulong requestId, ulong sessionId, uint maxWidth, uint maxHeight) =>
+        /// <summary>
+        /// viewport の PNG を要求する。<paramref name="assetPreview"/> = false: sessionId 0 = メイン / それ以外 = シーンペイン、
+        /// true: sessionId = アセットプレビュー窓(AssetPreviewService の番号)。
+        /// </summary>
+        public Task SendCaptureViewportAsync(ulong requestId, ulong sessionId, uint maxWidth, uint maxHeight, bool assetPreview = false) =>
             SendAsync(CaptureViewportMsgWriter.TypeKey, new CaptureViewportMsgWriter
             {
                 RequestId = requestId,
                 SessionId = sessionId,
                 MaxWidth = maxWidth,
                 MaxHeight = maxHeight,
+                Source = assetPreview ? 1u : 0u,
             }.Build());
 
         /// <summary>
@@ -550,6 +557,18 @@ namespace ZenEditor.Ipc
                 Loop = loop ? (byte)1 : (byte)0,
                 Floor = floor ? (byte)1 : (byte)0,
                 Move = move ? (byte)1 : (byte)0,
+            }.Build());
+
+        /// <summary>
+        /// UI レイアウトのライブプレビューの状態(宣言的全量)。markup = オーサリング JSON(同じなら作り直さない)、
+        /// selectedPath = 選択ノードのデータ子インデックス列("0/2/1"、ルート = ""、それ以外の文字列 = 選択なし)。
+        /// </summary>
+        public Task SendSetUiLayoutPreviewStateAsync(ulong sessionId, string markup, string selectedPath) =>
+            SendAsync(SetUiLayoutPreviewStateMsgWriter.TypeKey, new SetUiLayoutPreviewStateMsgWriter
+            {
+                SessionId = sessionId,
+                Markup = markup,
+                SelectedPath = selectedPath,
             }.Build());
 
         public Task SendSetSelectionAsync(IReadOnlyList<ulong> entityIds)

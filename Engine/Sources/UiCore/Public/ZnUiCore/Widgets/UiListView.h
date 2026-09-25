@@ -17,13 +17,13 @@ namespace zen::ui
 
 	struct UiListStyle final
 	{
-		UiColor background{ 0.09f, 0.10f, 0.12f, 1.0f };
-		UiColor border{ 1.0f, 1.0f, 1.0f, 0.12f };
-		UiColor rowHovered{ 1.0f, 1.0f, 1.0f, 0.06f };
-		UiColor rowSelected{ 0.25f, 0.45f, 0.75f, 0.65f };
-		UiColor rowSelectedInactive{ 1.0f, 1.0f, 1.0f, 0.14f };
-		UiColor currentBorder{ 0.55f, 0.85f, 1.0f, 0.9f };
-		UiColor focusBorder{ 0.55f, 0.85f, 1.0f, 1.0f };
+		LinearColor background{ LinearColor::FromSrgb(0.09f, 0.10f, 0.12f, 1.0f) };
+		LinearColor border{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.12f) };
+		LinearColor rowHovered{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.06f) };
+		LinearColor rowSelected{ LinearColor::FromSrgb(0.25f, 0.45f, 0.75f, 0.65f) };
+		LinearColor rowSelectedInactive{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.14f) };
+		LinearColor currentBorder{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 0.9f) };
+		LinearColor focusBorder{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f) };
 		float rowHeight{ 26.0f };
 		float cornerRadius{ 4.0f };
 		std::size_t defaultVisibleRows{ 8 };	// 望む高さ(親が無制限のとき)
@@ -107,7 +107,7 @@ namespace zen::ui
 		void OnRowReleased(std::size_t index, const UiPointerEvent& event);
 
 		//--- UiWidget
-		[[nodiscard]] Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept override
+		[[nodiscard]] UiChildList GetChildren() const noexcept override
 		{
 			return Span<const std::unique_ptr<UiWidget>>{ _children.GetData(), _children.Num() };
 		}

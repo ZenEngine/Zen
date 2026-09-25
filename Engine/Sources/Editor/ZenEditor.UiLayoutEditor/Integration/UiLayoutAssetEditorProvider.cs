@@ -1,38 +1,72 @@
 using System;
 using System.Threading.Tasks;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Controls.ApplicationLifetimes;
-using ZenEditor.Core.Assets;
-using ZenEditor.UI;
+using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.AssetTools;
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
+using ZenEditor.DetailPanel;
 using ZenEditor.Reflection;
+using ZenEditor.RuntimePreview;
+using ZenEditor.UI;
+using ZenEditor.UiLayout;
+using ZenEditor.UiLayoutEditor.ViewModels;
+using ZenEditor.UiLayoutEditor.Views;
 
 namespace ZenEditor.UiLayoutEditor.Integration
 {
-    /// <summary>コンテンツブラウザで .znasset(UI レイアウト)を開いたときの振り分け先。</summary>
+    /// <summary>コンテンツブラウザで UI レイアウト(.znasset)を開いたときの振り分け先。タブで開く。</summary>
     public sealed class UiLayoutAssetEditorProvider : IAssetEditorProvider
     {
-        private readonly IAssetManager _assets;
-        private readonly TypeRegistry _registry;
+        private readonly IServiceProvider _services;
 
-        public UiLayoutAssetEditorProvider(IAssetManager assets, TypeRegistry registry)
-        {
-            _assets = assets;
-            _registry = registry;
-        }
+        public UiLayoutAssetEditorProvider(IServiceProvider services) => _services = services;
 
         public Type AssetType => typeof(UiLayoutAsset);
 
         public async Task OpenAsync(AssetEditorRequest request)
         {
-            AssetHandle<UiLayoutAsset> handle =
-                await _assets.LoadAssetAsync<UiLayoutAsset>(request.AssetId);
-            UiLayoutAsset layout = _assets.TryGet(handle, out UiLayoutAsset loaded) ? loaded : new UiLayoutAsset();
+            // 同一アセットの二重オープンは前面化(タブの dedupeKey = AssetId)。
+            if (EditorTabWindow.TryActivateExisting(request.AssetId))
+            {
+                return;
+            }
+            var assets = _services.GetRequiredService<IAssetManager>();
+            AssetHandle<UiLayoutAsset> handle = await assets.LoadAssetAsync<UiLayoutAsset>(request.AssetId);
+            if (!assets.TryGet(handle, out UiLayoutAsset layout))
+            {
+                return; // id 未解決 / 型不一致
+            }
+            Open(request.VirtualPath, layout, request.AssetId);
+        }
 
-            Window? owner =
-                (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-            UiLayoutEditorLauncher.OpenAsset(owner, request.VirtualPath, layout, _registry, _assets);
+        public EditorTab Open(string virtualPath, UiLayoutAsset asset, AssetId assetId)
+        {
+            var vm = new UiLayoutEditorViewModel(
+                asset,
+                _services.GetRequiredService<TypeRegistry>(),
+                _services.GetRequiredService<IUiWidgetCatalog>(),
+                _services.GetRequiredService<IAssetManager>(),
+                assetId,
+                virtualPath,
+                _services.GetService<IPropertyEditorRegistry>(),
+                _services.GetService<IClipboardService>(),
+                _services.GetService<ILogService>());
+            var view = new UiLayoutEditorView { DataContext = vm };
+            EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+
+            // ライブプレビューは埋め込みランタイムのある本体(AssetPreviewService と IUiLayoutPreviewChannel が DI にある)だけで結ぶ。
+            // テストやヘッドレスでは編集だけ。
+            if (_services.GetService<AssetPreviewService>() is { } preview
+                && _services.GetService<IUiLayoutPreviewChannel>() is { } channel)
+            {
+                view.SetPreviewPlaceholder(null);
+                UiLayoutPreviewSession.Attach(vm, view, tab, preview, channel, _services.GetService<ILogService>());
+            }
+            else
+            {
+                view.SetPreviewPlaceholder("PREVIEW (runtime not available)");
+            }
+            return tab;
         }
     }
 }

@@ -62,6 +62,14 @@ namespace ZenEditor.App.Input
                 return; // 修飾キー単独
             }
 
+            // テキスト入力中は文字になるキー(修飾なし/Shift のみ)をショートカットへ回さない。
+            // Avalonia は KeyDown → TextInput の順で、TextBox は文字キーの KeyDown を Handled にしないため、
+            // ここで拾うと F/G/H 等の単キーバインドが文字を食う(TextInput が発火しない)。
+            if (IsTypingKey(e.Key, e.KeyModifiers) && IsInTextInput(e.Source as Visual))
+            {
+                return;
+            }
+
             // ビュー固有コマンド（Outliner.Rename 等）が対象ビューに届くよう、
             // フォーカススコープの DataContext を Source に載せる（右クリック経路と対称）。
             Control? scope = InputScope.ResolveControlFrom(e.Source as Visual);
@@ -84,6 +92,30 @@ namespace ZenEditor.App.Input
             {
                 e.Handled = true;
             }
+        }
+
+        /// <summary>修飾なし(または Shift のみ)で文字を打つキーか。</summary>
+        internal static bool IsTypingKey(Key key, KeyModifiers mods)
+        {
+            if ((mods & ~KeyModifiers.Shift) != KeyModifiers.None)
+            {
+                return false;
+            }
+            return key is (>= Key.A and <= Key.Z) or (>= Key.D0 and <= Key.D9) or (>= Key.NumPad0 and <= Key.Divide)
+                or Key.Space or (>= Key.OemSemicolon and <= Key.OemBackslash) or Key.Oem102; // Oem 記号キーは連番
+        }
+
+        /// <summary>フォーカス元がテキスト入力(TextBox またはその内部)か。</summary>
+        internal static bool IsInTextInput(Visual? source)
+        {
+            for (Visual? v = source; v != null; v = v.GetVisualParent())
+            {
+                if (v is TextBox)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

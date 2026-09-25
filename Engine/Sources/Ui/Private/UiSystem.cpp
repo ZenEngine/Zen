@@ -22,6 +22,7 @@
 #include <ZnUi/Widgets/UiWindow.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseApplication.h>
 #include <ZnUi/UiLayoutHost.h>
+#include <ZnUiCore/Widgets/UiScreenStack.h>
 #include <ZnUi/UiSystem.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
@@ -34,6 +35,36 @@
 namespace
 {
 	zen::UiSystem* g_uiSystem{ nullptr };
+
+	// デモ/設定画面(非所有 = 画面スタックが所有)。閉じるのは RemoveScreen だけ。
+	zen::ui::UiScreen* g_demoScreen{ nullptr };
+	zen::ui::UiScreen* g_settingsScreen{ nullptr };
+
+	/** DSL で組んだ画面を既定の UiScreen で包んで積む(入力はゲームにも届き、ナビでフォーカスできる)。 */
+	[[nodiscard]] zen::ui::UiScreen* PushWrappedScreen(const zen::StringView layer, std::unique_ptr<zen::ui::UiWidget> content)
+	{
+		if (g_uiSystem == nullptr)
+		{
+			return nullptr;
+		}
+		return g_uiSystem->GetScreens().Push(layer, zen::ui::UiScreen::Wrap(std::move(content)));
+	}
+
+	void RemoveScreen(zen::ui::UiScreen*& screen)
+	{
+		if (screen != nullptr && g_uiSystem != nullptr)
+		{
+			zen::ui::UiScreen* const removing{ screen };
+			screen = nullptr;	// 先に外す(破棄中の再入で二重に外さない)
+			g_uiSystem->GetScreens().Remove(*removing);
+		}
+	}
+
+	[[nodiscard]] const zen::ui::UiWidget* WrappedContent(const zen::ui::UiScreen& screen)
+	{
+		const zen::ui::UiChildList children{ screen.GetChildren() };
+		return children.empty() ? nullptr : children[0];
+	}
 	// cooked 資産のロードに使う ResourceManager(EngineLoop が注入。非所有)。
 	zen::ResourceManager* g_uiResources{ nullptr };
 
@@ -76,7 +107,7 @@ namespace
 		menuStyle.cornerRadius = 8.0f;
 		menuStyle.shadow.size = 12.0f;
 		menuStyle.shadow.offset = Vector2f{ 0.0f, 3.0f };
-		menuStyle.shadow.color = UiColor{ 0.0f, 0.0f, 0.0f, 0.55f };
+		menuStyle.shadow.color = zen::LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.55f);
 
 		const auto menuButton{ [menuStyle](const zen::StringView label, auto&& onClick)
 		{
@@ -86,7 +117,7 @@ namespace
 				.HoverScale(1.06f, 0.97f)	// ホバーで膨らみ、押下で沈む
 				.Transition(UiWidget::kRenderScaleProperty, 0.12f, UiEasing::CubicOut)
 				.OnClick(std::forward<decltype(onClick)>(onClick))
-				.Children(Text().Content(label).FontSize(22.0f).Anchors(UiAnchorPreset::Center));
+				.Children(Text().Content(label).FontSize(22.0f));
 		} };
 
 		// ポーズを開いたときの初期フォーカス先(パッド/キーボード操作の起点)。
@@ -101,8 +132,8 @@ namespace
 				Text().FontSize(28.0f).BindText(
 					[&model] { return FormatText("HP %d", static_cast<int>(model.health.Get())); }),
 				ProgressBar().PreferredSize(Vector2f{ 320.0f, 18.0f }).CornerRadius(6.0f)
-					.FillColor(UiColor{ 0.85f, 0.2f, 0.2f, 1.0f })
-					.BackgroundColor(UiColor{ 0.08f, 0.08f, 0.10f, 0.9f })
+					.FillColor(zen::LinearColor::FromSrgb(0.85f, 0.2f, 0.2f, 1.0f))
+					.BackgroundColor(zen::LinearColor::FromSrgb(0.08f, 0.08f, 0.10f, 0.9f))
 					.Transition(UiProgressBar::kFillProperty, 0.15f, UiEasing::CubicOut)
 					.BindFill([&model] { return model.health.Get() / model.maxHealth.Get(); }),
 				HStack().Spacing(8.0f).Children(
@@ -112,7 +143,7 @@ namespace
 							const float next{ model.health.Peek() - 15.0f };
 							model.health.Set(next > 0.0f ? next : 0.0f);
 						})
-						.Children(Text().Content(u8"ダメージ").FontSize(18.0f).Anchors(UiAnchorPreset::Center)),
+						.Children(Text().Content(u8"ダメージ").FontSize(18.0f)),
 					Button().PreferredSize(Vector2f{ 130.0f, 36.0f }).CornerRadius(6.0f)
 						.OnClick([&model]
 						{
@@ -120,7 +151,7 @@ namespace
 							const float max{ model.maxHealth.Peek() };
 							model.health.Set(next < max ? next : max);
 						})
-						.Children(Text().Content(u8"回復").FontSize(18.0f).Anchors(UiAnchorPreset::Center)))),
+						.Children(Text().Content(u8"回復").FontSize(18.0f)))),
 			// 弾薬 右下
 			Text().Anchors(UiAnchorPreset::BottomRight).Margin(24.0f).FontSize(22.0f)
 				.BindText([&model] { return FormatText("%d / 48", model.ammo.Get()); }),
@@ -136,7 +167,7 @@ namespace
 						g_uiSystem->GetRoot().GetInputDispatcher().GetFocusManager().SetFocus(resumeHandle);
 					}
 				})
-				.Children(Text().Content(u8"ポーズ").FontSize(18.0f).Anchors(UiAnchorPreset::Center)),
+				.Children(Text().Content(u8"ポーズ").FontSize(18.0f)),
 			// ポーズメニュー(全画面。0.2s フェード。退場中はレイアウト維持のまま薄くなって遅延 unmount)
 			// 中身は ScrollBox: 高さ 300 を超える分はホイールでスクロール(バー表示・クリップ)。
 			Show([&model] { return model.paused.Get(); })
@@ -145,7 +176,7 @@ namespace
 				.Children(Overlay().Children(
 					// 暗幕(下をクリック不可に)。上から下へ濃くなるグラデーション。
 					Image().Anchors(UiAnchorPreset::Fill)
-						.Gradient(UiColor{ 0.0f, 0.0f, 0.0f, 0.45f }, UiColor{ 0.0f, 0.0f, 0.05f, 0.8f }),
+						.Gradient(zen::LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.45f), zen::LinearColor::FromSrgb(0.0f, 0.0f, 0.05f, 0.8f)),
 					ScrollBox().Anchors(UiAnchorPreset::Center).PreferredSize(Vector2f{ 340.0f, 300.0f })
 						.Children(VStack().Spacing(12.0f).Children(
 							Text().Content(u8"ポーズ").FontSize(40.0f).Align(UiAlignment::Center),
@@ -230,7 +261,7 @@ namespace
 		using zen::String;
 		using zen::StringView;
 
-		const UiTextStyle label{ 16.0f, UiColor{ 0.85f, 0.87f, 0.92f, 1.0f } };
+		const UiTextStyle label{ 16.0f, zen::LinearColor::FromSrgb(0.85f, 0.87f, 0.92f, 1.0f) };
 
 		// 行: ラベル + コントロール(Grid の 1 行。列 0=Auto, 列 1=Star)。
 		int gridRow{ 0 };
@@ -294,14 +325,14 @@ namespace
 						}
 						// 追加 OS 窓: 独自の UiRoot(フォーカス/IME/ポップアップも窓ごと)。閉じるボタン or × で閉じる。
 						// 所有者=設定レイヤーのスコープ(設定を閉じれば窓も閉じ、&model のダングリングを防ぐ)。
-						UiMountScope* const owner{ &g_uiSystem->GetRoot().GetLayerScope(UiRoot::kGameLayer) };
+						UiMountScope* const owner{ g_settingsScreen != nullptr ? g_settingsScreen->GetMountScope() : nullptr };
 						static zen::UiWindowSurface* s_surface{ nullptr };
-						const UiTextStyle subStyle{ 15.0f, UiColor{ 0.85f, 0.87f, 0.92f, 1.0f } };
+						const UiTextStyle subStyle{ 15.0f, zen::LinearColor::FromSrgb(0.85f, 0.87f, 0.92f, 1.0f) };
 						s_surface = g_uiSystem->OpenWindow(u8"サブウィンドウ", 480, 320,
 							Overlay().Children(
-								Image().Anchors(UiAnchorPreset::Fill).Gradient(UiColor{ 0.14f, 0.15f, 0.18f, 1.0f }, UiColor{ 0.10f, 0.11f, 0.13f, 1.0f }),
+								Image().Anchors(UiAnchorPreset::Fill).Gradient(zen::LinearColor::FromSrgb(0.14f, 0.15f, 0.18f, 1.0f), zen::LinearColor::FromSrgb(0.10f, 0.11f, 0.13f, 1.0f)),
 								VStack().Anchors(UiAnchorPreset::Fill).Margin(16.0f).Spacing(10.0f).Children(
-									Text().Style(UiTextStyle{ 20.0f, UiColor{ 0.55f, 0.85f, 1.0f, 1.0f } }).Content(u8"別ウィンドウ"),
+									Text().Style(UiTextStyle{ 20.0f, zen::LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f) }).Content(u8"別ウィンドウ"),
 									Text().Style(subStyle).Content(u8"この窓は独自の UiRoot を持ちます(フォーカス・IME・ポップアップも窓ごと)。"),
 									TextBox().Align(UiAlignment::Stretch).Placeholder(u8"ここにも入力できます")
 										.OnSubmit([&model](const StringView text) { model.status.Set(String{ u8"サブ窓から: " } + String{ text }); }),
@@ -310,7 +341,7 @@ namespace
 										.OnDrop([&model](const zen::Span<const StringView> paths) { model.status.Set(String{ u8"サブ窓にドロップ: " } + String{ paths[0] }); }),
 									Button().PreferredSize(Vector2f{ 120.0f, 32.0f }).CornerRadius(6.0f)
 										.OnClick([] { if (g_uiSystem != nullptr && s_surface != nullptr) { g_uiSystem->CloseWindow(*s_surface); } })
-										.Children(Text().Style(subStyle).Content(u8"閉じる").Anchors(UiAnchorPreset::Center)))).Build(), owner);
+										.Children(Text().Style(subStyle).Content(u8"閉じる")))).Build(), owner);
 					})
 					.Item(u8"フォルダを選ぶ…", [&model]
 					{
@@ -339,7 +370,7 @@ namespace
 						UiOpenDialog(g_uiSystem->GetRoot(), desc, zen::TDelegate<void(std::size_t)>::CreateLambda([&model](const std::size_t index)
 						{
 							model.status.Set(index == kUiDialogCancelled ? String{ u8"ダイアログ: キャンセル(Esc)" } : String{ u8"ダイアログ: " } + kButtons[index]);
-						}), &g_uiSystem->GetRoot().GetLayerScope(UiRoot::kGameLayer));	// 所有=設定レイヤー
+						}), g_settingsScreen != nullptr ? g_settingsScreen->GetMountScope() : nullptr);	// 所有=設定画面
 					})
 					.Item(u8"メッセージ(ネイティブ)", [&model]
 					{
@@ -353,7 +384,7 @@ namespace
 						model.status.Set(String{ result == zen::MessageBoxResult::Yes ? u8"MessageBox: はい" : u8"MessageBox: いいえ" });
 					})
 					.Separator()
-					.Item(u8"閉じる", [] { if (g_uiSystem != nullptr) { g_uiSystem->GetRoot().SetLayer(UiRoot::kGameLayer, nullptr); } }, u8"Esc");
+					.Item(u8"閉じる", [] { RemoveScreen(g_settingsScreen); }, u8"Esc");
 			})
 			.Menu(u8"表示", [&model]
 			{
@@ -423,7 +454,7 @@ namespace
 		for (const char8_t* const tag : { u8"FPS", u8"競技", u8"シネマティック", u8"省電力", u8"HDR", u8"レイトレ", u8"実験的" })
 		{
 			tags = std::move(tags).Children(Button().PreferredSize(Vector2f{ 0.0f, 26.0f }).CornerRadius(13.0f)
-				.Children(Text().FontSize(13.0f).Content(tag).Anchors(UiAnchorPreset::Center).Margin(UiMargin{ 12.0f, 0.0f, 12.0f, 0.0f })));
+				.Children(Text().FontSize(13.0f).Content(tag).Margin(UiMargin{ 12.0f, 0.0f, 12.0f, 0.0f })));
 		}
 
 		auto tabControl{ TabControl().CaptureHandle(model.tabs)
@@ -448,7 +479,7 @@ namespace
 							control->SelectTab(i);
 						}
 					})
-					.Children(Text().Style(label).Content(kCategoryNames[i]).Anchors(UiAnchorPreset::CenterLeft).Margin(UiMargin{ 10.0f, 0.0f, 0.0f, 0.0f })));
+					.Children(Text().Style(label).Content(kCategoryNames[i]).HorizontalAlignment(UiAlignment::Start).Margin(UiMargin{ 10.0f, 0.0f, 0.0f, 0.0f })));
 		}
 
 		// 設定全体のコマンド文脈(グローバルより優先。Delete はリストにフォーカスがあるときだけ実行可)。
@@ -495,10 +526,10 @@ namespace
 
 		return std::move(commands).Children(
 			// 暗幕
-			Image().Anchors(UiAnchorPreset::Fill).Gradient(UiColor{ 0.0f, 0.0f, 0.0f, 0.35f }, UiColor{ 0.0f, 0.0f, 0.05f, 0.6f }),
+			Image().Anchors(UiAnchorPreset::Fill).Gradient(zen::LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.35f), zen::LinearColor::FromSrgb(0.0f, 0.0f, 0.05f, 0.6f)),
 			// ウィンドウ本体(paint cache 境界=静止中はドローリスト再生のみ)。DockPanel: 上=メニュー、下=フッター、残り=Splitter。
 			CacheLayer().Anchors(UiAnchorPreset::Center).PreferredSize(Vector2f{ 760.0f, 540.0f }).Children(
-				Image().Anchors(UiAnchorPreset::Fill).Gradient(UiColor{ 0.16f, 0.17f, 0.20f, 1.0f }, UiColor{ 0.12f, 0.13f, 0.16f, 1.0f }).CornerRadius(8.0f),
+				Image().Anchors(UiAnchorPreset::Fill).Gradient(zen::LinearColor::FromSrgb(0.16f, 0.17f, 0.20f, 1.0f), zen::LinearColor::FromSrgb(0.12f, 0.13f, 0.16f, 1.0f)).CornerRadius(8.0f),
 				DockPanel().Anchors(UiAnchorPreset::Fill).Children(
 					std::move(menuBar).Dock(UiDock::Top),
 					HStack().Dock(UiDock::Bottom).Spacing(8.0f).Margin(UiMargin{ 20.0f, 8.0f, 20.0f, 16.0f }).Children(
@@ -506,10 +537,10 @@ namespace
 							.BindText([&model] { return model.status.Get(); }),
 						Button().PreferredSize(Vector2f{ 100.0f, 32.0f }).CornerRadius(6.0f).ToolTip(u8"変更を保存して閉じる(Ctrl+S)")
 							.Command(kCmdSave)
-							.Children(Text().Style(label).Content(u8"OK").Anchors(UiAnchorPreset::Center)),
+							.Children(Text().Style(label).Content(u8"OK")),
 						Button().PreferredSize(Vector2f{ 100.0f, 32.0f }).CornerRadius(6.0f)
-							.OnClick([] { if (g_uiSystem != nullptr) { g_uiSystem->GetRoot().SetLayer(UiRoot::kGameLayer, nullptr); } })
-							.Children(Text().Style(label).Content(u8"キャンセル").Anchors(UiAnchorPreset::Center))),
+							.OnClick([] { RemoveScreen(g_settingsScreen); })
+							.Children(Text().Style(label).Content(u8"キャンセル"))),
 					Splitter().Orientation(UiStackDirection::Horizontal).FirstLength(model.sidebarWidth.Peek()).MinLengths(100.0f, 300.0f)
 						.Margin(UiMargin{ 8.0f, 4.0f, 8.0f, 0.0f })
 						.OnResized([&model](const float width) { model.sidebarWidth.Set(width); })
@@ -524,18 +555,18 @@ namespace
 			{
 				return;
 			}
-			zen::ui::UiRoot& root{ g_uiSystem->GetRoot() };
-			if (root.GetLayer(zen::ui::UiRoot::kGameLayer) != nullptr)
+			if (g_settingsScreen != nullptr)
 			{
-				// 破棄順序: レイヤー(lifetime→binding→widget)→ Model。
-				root.SetLayer(zen::ui::UiRoot::kGameLayer, nullptr);
+				// 破棄順序: 画面(lifetime→binding→widget)→ Model。
+				RemoveScreen(g_settingsScreen);
 				g_settingsModel.reset();
 			}
 			else
 			{
 				g_settingsModel = std::make_unique<UiSettingsModel>();
 				RegisterSettingsCommands(g_uiSystem->GetCommands());
-				root.SetLayer(zen::ui::UiRoot::kGameLayer, BuildSettingsContent(*g_settingsModel));
+				g_settingsScreen = PushWrappedScreen(zen::StringView{ zen::ui::UiScreenStack::kMenuLayerName },
+					BuildSettingsContent(*g_settingsModel));
 			}
 		} };
 
@@ -654,7 +685,10 @@ namespace
 			{
 				return;
 			}
-			const zen::ui::UiWidget* const content{ g_uiSystem->GetRoot().GetLayer(zen::ui::UiRoot::kGameLayer) };
+			// 保存するのは表示中の画面の中身(設定 → デモ → ui.load の順)。
+			const zen::ui::UiWidget* const content{ g_settingsScreen != nullptr ? WrappedContent(*g_settingsScreen)
+				: g_demoScreen != nullptr ? WrappedContent(*g_demoScreen)
+				: g_uiSystem->GetLayoutHost().GetContentRoot() };
 			if (content == nullptr)
 			{
 				return;
@@ -698,16 +732,16 @@ namespace
 			if (g_uiSystem != nullptr)
 			{
 				// ゲームUIレイヤーのみを差し替える(シーン viewport スロットのレイヤーは触らない)。
-				zen::ui::UiRoot& root{ g_uiSystem->GetRoot() };
-				if (root.GetLayer(zen::ui::UiRoot::kGameLayer) != nullptr)
+				if (g_demoScreen != nullptr)
 				{
-					root.SetLayer(zen::ui::UiRoot::kGameLayer, nullptr);
+					RemoveScreen(g_demoScreen);
 					g_demoModel.reset();
 				}
 				else
 				{
 					g_demoModel = std::make_unique<UiDemoModel>();
-					root.SetLayer(zen::ui::UiRoot::kGameLayer, BuildDemoContent(*g_demoModel));
+					g_demoScreen = PushWrappedScreen(zen::StringView{ zen::ui::UiScreenStack::kGameLayerName },
+						BuildDemoContent(*g_demoModel));
 				}
 			}
 			else
@@ -832,7 +866,6 @@ namespace zen
 		: _commands{ std::make_unique<ui::UiCommandRegistry>() }
 		, _inputBackend{ std::make_unique<UiInputBackend>(*this) }
 		, _gamepadNav{ std::make_unique<GamepadNav>() }
-		, _layoutHost{ std::make_unique<UiLayoutHost>(_root, ui::UiRoot::kGameLayer) }
 	{
 		// signal(UiState::Set 等)はゲームスレッド専用。デバッグ検証の基準スレッドをここで固定する。
 		ui::UiSignalThread::SetOwningThreadToCurrent();
@@ -854,6 +887,10 @@ namespace zen
 		}
 		_root.SetFontProvider(_fontProvider.get());
 		_root.SetCommandRegistry(_commands.get());
+		// ゲームUIレイヤーの中身 = 画面スタック(以後 kGameLayer を直接差し替える経路は無い)。
+		ui::UiScreenStack& screens{ _root.InstallScreenStack(std::make_unique<ui::UiScreenStack>()) };
+		// dev のマークアップ(ui.load / ホットリロード)は Game レイヤーへ積む。
+		_layoutHost = std::make_unique<UiLayoutHost>(screens, StringView{ ui::UiScreenStack::kGameLayerName });
 		g_uiSystem = this;
 
 		// 入力リスナー登録(登録順=配信順: ImGui → ゲームUI → viewport client の並びになるよう、
@@ -873,13 +910,18 @@ namespace zen
 		{
 			g_demoRequestedBeforeInit = false;
 			g_demoModel = std::make_unique<UiDemoModel>();
-			_root.SetLayer(ui::UiRoot::kGameLayer, BuildDemoContent(*g_demoModel));
+			g_demoScreen = PushWrappedScreen(StringView{ ui::UiScreenStack::kGameLayerName }, BuildDemoContent(*g_demoModel));
 			if (g_demoPauseRequestedBeforeInit)
 			{
 				g_demoPauseRequestedBeforeInit = false;
 				g_demoModel->paused.Set(true);
 			}
 		}
+	}
+
+	ui::UiScreenStack& UiSystem::GetScreens() noexcept
+	{
+		return *_root.GetScreens();
 	}
 
 	UiSystem::~UiSystem()
@@ -1001,7 +1043,7 @@ namespace zen
 		UiWindowSurface* surface{ nullptr };
 		for (const std::unique_ptr<UiWindowSurface>& candidate : _surfaces)
 		{
-			if (!candidate->open)
+			if (!candidate->open && candidate->ownsWindow)
 			{
 				surface = candidate.get();
 				break;
@@ -1049,6 +1091,52 @@ namespace zen
 			}));
 		}
 		return surface;
+	}
+
+	UiWindowSurface* UiSystem::AttachSurface(std::shared_ptr<UiWindow> window)
+	{
+		if (window == nullptr)
+		{
+			return nullptr;
+		}
+		auto surface{ std::make_unique<UiWindowSurface>() };
+		surface->root = std::make_unique<ui::UiRoot>();
+		surface->root->SetFontProvider(_fontProvider.get());
+		surface->root->SetClipboard(_clipboard.get());
+		surface->root->SetCommandRegistry(_commands.get());
+		surface->window = std::move(window);
+		surface->ownsWindow = false;
+		surface->open = true;
+		_surfaces.push_back(std::move(surface));
+		return _surfaces.back().get();
+	}
+
+	void UiSystem::DetachSurface(UiWindowSurface& surface)
+	{
+		ZEN_ASSERT(!surface.ownsWindow);
+		surface.root->CloseAllPopups();
+		// レイヤーは外さない: 面は下で UiRoot ごと破棄される(UiRoot の破棄がレイヤーを正しい順序で畳む)。
+		// 付けた側が kGameLayer に画面スタックを据えていれば、SetLayer はそもそも誤用になる。
+		if (UiApplication* const application{ UiApplication::GetInstance() })
+		{
+			if (UiRenderer* const renderer{ application->GetRenderer() })
+			{
+				renderer->SetWindowGameUiSource(*surface.window, nullptr, 1.0f);
+			}
+		}
+		for (auto it{ _surfaces.begin() }; it != _surfaces.end(); ++it)
+		{
+			if (it->get() == &surface)
+			{
+				_surfaces.erase(it);
+				return;
+			}
+		}
+	}
+
+	UiSystem* UiSystem::GetInstance() noexcept
+	{
+		return g_uiSystem;
 	}
 
 	void UiSystem::CloseWindow(UiWindowSurface& surface)

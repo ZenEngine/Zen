@@ -23,7 +23,7 @@ namespace zen::ui
 		[[nodiscard]] bool AcceptsChildren() const noexcept override { return true; }
 		void AddChildFromData(std::unique_ptr<UiWidget> child) override { AddChild(std::move(child)); }
 
-		[[nodiscard]] Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept override
+		[[nodiscard]] UiChildList GetChildren() const noexcept override
 		{
 			return Span<const std::unique_ptr<UiWidget>>{ _children.GetData(), _children.Num() };
 		}

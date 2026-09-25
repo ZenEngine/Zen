@@ -243,7 +243,7 @@ namespace zen::ui
 		if (enabled && IsHighlighted())
 		{
 			drawList.AddRoundedRect(rect.Deflate(UiMargin{ 2.0f, 1.0f, 2.0f, 1.0f }), _style.cornerRadius,
-				context.ApplyOpacity(_style.itemHighlight.ToRgba8()));
+				context.ApplyOpacity(ToVertexColor(_style.itemHighlight)));
 		}
 		IUiFontProvider* const provider{ context.FontProvider() };
 		if (provider == nullptr)
@@ -254,14 +254,14 @@ namespace zen::ui
 		_label.Ensure(*provider, font, kUiUnbounded);
 		const float textHeight{ _label.shaped.size.GetY() > 0.0f ? _label.shaped.size.GetY() : _style.fontSize };
 		const float textTop{ rect.Top() + (rect.Height() - textHeight) * 0.5f };
-		const uint32_t textColor{ context.ApplyOpacity((enabled ? _style.text : _style.disabledText).ToRgba8()) };
+		const uint32_t textColor{ context.ApplyOpacity(ToVertexColor((enabled ? _style.text : _style.disabledText))) };
 		_label.Paint(context, Vector2f{ rect.Left() + _style.leftGutter, textTop }, textColor);
 
 		if (!_shortcut.text.IsEmpty())
 		{
 			_shortcut.Ensure(*provider, font, kUiUnbounded);
 			const float x{ rect.Right() - _style.rightGutter - _shortcut.shaped.size.GetX() };
-			_shortcut.Paint(context, Vector2f{ x, textTop }, context.ApplyOpacity(_style.shortcut.ToRgba8()));
+			_shortcut.Paint(context, Vector2f{ x, textTop }, context.ApplyOpacity(ToVertexColor(_style.shortcut)));
 		}
 		if (_checkable && _checked)
 		{
@@ -269,14 +269,14 @@ namespace zen::ui
 			const float size{ _style.fontSize * 0.5f };
 			const Vector2f center{ rect.Left() + _style.leftGutter * 0.5f, rect.Center().GetY() };
 			drawList.AddRoundedRect(UiRect{ center.GetX() - size * 0.5f, center.GetY() - size * 0.5f, size, size }, 2.0f,
-				context.ApplyOpacity(_style.check.ToRgba8()));
+				context.ApplyOpacity(ToVertexColor(_style.check)));
 		}
 		if (HasSubMenu())
 		{
 			// サブメニュー矢印(右向き山形)。
 			const float half{ _style.fontSize * 0.2f };
 			const Vector2f tip{ rect.Right() - _style.rightGutter * 0.5f + half * 0.5f, rect.Center().GetY() };
-			const uint32_t color{ context.ApplyOpacity((enabled ? _style.shortcut : _style.disabledText).ToRgba8()) };
+			const uint32_t color{ context.ApplyOpacity(ToVertexColor((enabled ? _style.shortcut : _style.disabledText))) };
 			drawList.AddLine(Vector2f{ tip.GetX() - half, tip.GetY() - half }, tip, 1.5f, color);
 			drawList.AddLine(tip, Vector2f{ tip.GetX() - half, tip.GetY() + half }, 1.5f, color);
 		}
@@ -299,7 +299,7 @@ namespace zen::ui
 	{
 		const UiRect& rect{ GetArrangedRect() };
 		context.DrawList().AddRect(UiRect{ rect.Left() + 8.0f, rect.Center().GetY() - 0.5f, rect.Width() - 16.0f, 1.0f },
-			context.ApplyOpacity(_color.ToRgba8()));
+			context.ApplyOpacity(ToVertexColor(_color)));
 	}
 
 	//--- UiMenu
@@ -328,13 +328,13 @@ namespace zen::ui
 	void UiMenu::SetStyle(const UiMenuStyle& style)
 	{
 		_style = style;
-		for (const std::unique_ptr<UiWidget>& child : GetChildren())
+		for (UiWidget* const child : GetChildren())
 		{
-			if (UiMenuItem* const item{ Cast<UiMenuItem>(child.get()) })
+			if (UiMenuItem* const item{ Cast<UiMenuItem>(child) })
 			{
 				item->SetStyle(style);
 			}
-			else if (UiMenuSeparator* const separator{ Cast<UiMenuSeparator>(child.get()) })
+			else if (UiMenuSeparator* const separator{ Cast<UiMenuSeparator>(child) })
 			{
 				separator->SetStyle(style);
 			}
@@ -497,9 +497,9 @@ namespace zen::ui
 	void UiMenuBar::SetStyle(const UiMenuStyle& style)
 	{
 		_style = style;
-		for (const std::unique_ptr<UiWidget>& child : GetChildren())
+		for (UiWidget* const child : GetChildren())
 		{
-			if (UiMenuBarItem* const item{ Cast<UiMenuBarItem>(child.get()) })
+			if (UiMenuBarItem* const item{ Cast<UiMenuBarItem>(child) })
 			{
 				item->SetStyle(style);
 			}
@@ -524,7 +524,7 @@ namespace zen::ui
 			return;
 		}
 		CloseOpenMenu();
-		UiMenuBarItem* const item{ Cast<UiMenuBarItem>(GetChildren()[index].get()) };
+		UiMenuBarItem* const item{ Cast<UiMenuBarItem>(GetChildren()[index]) };
 		if (item == nullptr)
 		{
 			return;
@@ -553,7 +553,7 @@ namespace zen::ui
 
 	void UiMenuBar::PaintContent(UiPaintContext& context)
 	{
-		context.DrawList().AddRect(GetArrangedRect(), context.ApplyOpacity(_background.ToRgba8()));
+		context.DrawList().AddRect(GetArrangedRect(), context.ApplyOpacity(ToVertexColor(_background)));
 	}
 
 	//--- UiMenuBarItem
@@ -655,7 +655,7 @@ namespace zen::ui
 		if (open || _hovered)
 		{
 			context.DrawList().AddRoundedRect(rect.Deflate(UiMargin{ 2.0f, 2.0f, 2.0f, 2.0f }), _style.cornerRadius,
-				context.ApplyOpacity(_style.itemHighlight.ToRgba8()));
+				context.ApplyOpacity(ToVertexColor(_style.itemHighlight)));
 		}
 		IUiFontProvider* const provider{ context.FontProvider() };
 		if (provider == nullptr)
@@ -665,6 +665,6 @@ namespace zen::ui
 		_title.Ensure(*provider, MenuFont(_style), kUiUnbounded);
 		const float textHeight{ _title.shaped.size.GetY() > 0.0f ? _title.shaped.size.GetY() : _style.fontSize };
 		_title.Paint(context, Vector2f{ rect.Left() + 12.0f, rect.Top() + (rect.Height() - textHeight) * 0.5f },
-			context.ApplyOpacity(_style.text.ToRgba8()));
+			context.ApplyOpacity(ToVertexColor(_style.text)));
 	}
 }

@@ -33,6 +33,9 @@ namespace ZenEditor.App
                 .AddOperationHandler<ZenEditor.Operations.Contracts.ViewportListRequest, ZenEditor.Operations.Contracts.ViewportListResponse, Operations.ViewportListHandler>(services);
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.ViewportSplitRequest, ZenEditor.Operations.Contracts.ViewportSplitResponse, Operations.ViewportSplitHandler>(services);
+            // assets.open(IAssetEditorService は UI 層 = ハンドラは App に置く)。
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.AssetsOpenRequest, ZenEditor.Operations.Contracts.AssetsOpenResponse, Operations.AssetOpenHandler>(services);
             services.AddSingleton<IKeymap, Keymap>();
             services.AddSingleton<IContextKeyService, ContextKeyService>();
             services.AddSingleton<IMenuService, MenuService>();

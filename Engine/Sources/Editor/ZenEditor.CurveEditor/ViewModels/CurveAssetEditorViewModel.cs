@@ -106,9 +106,6 @@ namespace ZenEditor.CurveEditor.ViewModels
         [ObservableProperty]
         public partial bool IsDirty { get; set; }
 
-        [ObservableProperty]
-        public partial long Playhead { get; set; }
-
         /// <summary>型の表示名(ツールバー)。</summary>
         public string KindText => Document?.Asset switch
         {

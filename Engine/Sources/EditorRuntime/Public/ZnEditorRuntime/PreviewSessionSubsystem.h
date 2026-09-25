@@ -68,6 +68,9 @@ namespace zen
 		/** セッションの実体(未生成は nullptr)。 */
 		[[nodiscard]] PreviewViewportSession* Find(PreviewSessionId sessionId) noexcept;
 
+		/** sessionId の窓の ViewportId(開いていなければ invalid。viewport キャプチャの対象解決)。 */
+		[[nodiscard]] ViewportId FindViewport(uint64_t sessionId) noexcept;
+
 		//--- コンソール(preview.* / asset.registerfile)の型付き thin 入口。適用は次の FrameBegin。 ---
 		//    sessionId=0 はコンソール/スタンドアロンの既定窓。エディタは各窓の sessionId を渡す。
 		void RequestViewMode(uint64_t sessionId, int32_t viewMode);
@@ -101,6 +104,8 @@ namespace zen
 		void RequestOpenMeshFile(StringView absolutePath);   // スタンドアロンデバッグ(session 0)
 		void RequestOpenPrefabFile(StringView absolutePath); // スタンドアロンデバッグ(session 0・'PRFB' 経路)
 		void RequestOpenEffectFile(StringView absolutePath); // スタンドアロンデバッグ(session 0・Effect 経路)
+		/** スタンドアロンデバッグ(session 0・UI レイアウト経路): JSON マークアップをエディタと同じ経路で表示する。 */
+		void RequestOpenUiLayoutFile(StringView absolutePath);
 		void RequestEffectState(uint64_t sessionId, uint32_t restartSeq, bool loop, bool floor, bool move);
 		void RequestScreenshot(uint64_t sessionId, StringView fileName); // プレビュー窓の PNG(スタンドアロン検証)
 		void SetLogEffectStats(bool enabled) noexcept { _logEffectStats = enabled; }
@@ -114,7 +119,8 @@ namespace zen
 			Open, Close, MeshFile, PrefabFile, EffectFile, Screenshot, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride,
 			AnimContext, AnimState, SkinnedLod,
 			EffectState, // value=loop, value2=floor, hash=move, seq=restartSeq
-			EnvRotation, EnvIntensity, EnvBackground, EnvBlur // 環境表示設定(f0 / value)
+			EnvRotation, EnvIntensity, EnvBackground, EnvBlur, // 環境表示設定(f0 / value)
+			UiLayoutState // path=markup, text=selectedPath
 		};
 		struct PendingOp final
 		{
@@ -123,7 +129,8 @@ namespace zen
 			Guid guid{};
 			uint64_t requestId{ 0 };
 			int32_t value{ 0 };
-			String path{}; // MeshFile のみ
+			String path{}; // MeshFile / UiLayoutState(markup)
+			String text{}; // UiLayoutState(selectedPath)のみ
 			// AnimContext(guid=skeleton / guid2=clip / guid3=skinnedMesh)・AnimState(value=playing,
 			// value2=loop, f0=rate, f1=time, seq=seekSeq, hash=selectedJointPathHash)のみ。
 			Guid guid2{};
@@ -164,6 +171,7 @@ namespace zen
 		// Open より先に届いた Effect プレビューの状態(sessionId → op)。Open でセッションができたら適用する
 		// (エディタは Open の直後に状態を送るが、コンソールや再接続では順序が逆になり得る)。
 		std::unordered_map<uint64_t, PendingOp> _deferredEffectState{};
+		std::unordered_map<uint64_t, PendingOp> _deferredUiLayoutState{}; // Open より先に届いた UI レイアウト状態
 		bool _logEffectStats{ false }; // preview.effectstats(スタンドアロンでは送り先が無いのでログへ出す)
 
 		// 窓プール: 所有は _sessionPool、割当は _active(sessionId→窓)、空きは _free。

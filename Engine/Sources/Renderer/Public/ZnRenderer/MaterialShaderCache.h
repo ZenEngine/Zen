@@ -47,6 +47,11 @@ namespace zen
 		// ping-pong VB の前フレーム頂点から velocity)。PS は OceanWaterPixelStage<M> の cook 産 or 組み込み
 		// PsOceanForward。消費 = WaterPass(スカイ/雲の後・半透明の前)。既定 PSO は無い(海側が組み込みへ倒す)。
 		WaterForward,
+		// エフェクトの粒(EffectSystem.md §3-2)。VS はエンジン共有(Passes.EffectSprite / VsEffectSprite = 表示 SoA から
+		// 板を展開)、PS は EffectParticleMaterialPixelStage<M> の cook 産(粒の b0 で動く forward 段)。
+		// ステートは TranslucentForward と同じ(premultiplied・depth read-only)で、板は裏返らないので cull None。
+		// 既定 PSO は無い(粒用 PS が無いマテリアルはエフェクト側が組み込みスプライトへ倒す)。
+		ParticleSprite,
 		Count,
 	};
 

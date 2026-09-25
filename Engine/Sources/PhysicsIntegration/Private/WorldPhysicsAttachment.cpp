@@ -1,6 +1,7 @@
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include "ColliderShapeDesc.h" // collider → PhysicsShapeDesc(ボディ無しクエリと共有)
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Gameplay/WorldGameplayGate.h> // IsGameplayOpen(ゲーム用シミュレーションの門)
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Components/ColliderComponent.h>
@@ -51,7 +52,8 @@ namespace zen
 			// 結線の完了(形状構築/ロード待ち)は常に進め、シミュレーションは play 中だけ。
 			_fixedTick.BindLambda([this](const TickInfo& info)
 				{
-					if (_playing)
+					// ゲーム用シミュレーションの門(GameSession の起動中・起動失敗)が閉じていれば進めない。
+					if (_playing && IsGameplayOpen(_world))
 					{
 						Step(info.deltaSeconds);
 					}

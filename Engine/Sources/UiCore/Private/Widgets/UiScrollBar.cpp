@@ -182,12 +182,12 @@ namespace zen::ui
 	{
 		const UiRect& rect{ GetArrangedRect() };
 		const float radius{ _style.thickness * 0.5f };
-		context.DrawList().AddRoundedRect(rect, radius, context.ApplyOpacity(_style.track.ToRgba8()));
+		context.DrawList().AddRoundedRect(rect, radius, context.ApplyOpacity(ToVertexColor(_style.track)));
 		if (GetMaxValue() <= 0.0f && _autoHide)
 		{
 			return;
 		}
-		const UiColor& color{ _dragging ? _style.thumbDragging : (_hovered ? _style.thumbHovered : _style.thumb) };
-		context.DrawList().AddRoundedRect(GetThumbRect(), radius, context.ApplyOpacity(color.ToRgba8()));
+		const LinearColor& color{ _dragging ? _style.thumbDragging : (_hovered ? _style.thumbHovered : _style.thumb) };
+		context.DrawList().AddRoundedRect(GetThumbRect(), radius, context.ApplyOpacity(ToVertexColor(color)));
 	}
 }

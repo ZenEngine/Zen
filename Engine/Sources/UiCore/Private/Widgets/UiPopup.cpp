@@ -275,9 +275,9 @@ namespace zen::ui
 			{
 				continue;
 			}
-			if (entry.options.backdrop.a > 0.0f)
+			if (entry.options.backdrop.GetA() > 0.0f)
 			{
-				context.DrawList().AddRect(GetArrangedRect(), context.ApplyOpacity(entry.options.backdrop.ToRgba8()));
+				context.DrawList().AddRect(GetArrangedRect(), context.ApplyOpacity(ToVertexColor(entry.options.backdrop)));
 			}
 			_children[i]->Paint(context);
 		}
@@ -348,15 +348,15 @@ namespace zen::ui
 	{
 		UiBoxEffects effects{};
 		effects.borderThickness = _style.borderThickness;
-		effects.borderColor = context.ApplyOpacity(_style.border.ToRgba8());
+		effects.borderColor = context.ApplyOpacity(ToVertexColor(_style.border));
 		if (_style.shadow.size > 0.0f)
 		{
 			effects.shadowSize = _style.shadow.size;
 			effects.shadowOffset = _style.shadow.offset;
-			effects.shadowColor = context.ApplyOpacity(_style.shadow.color.ToRgba8());
+			effects.shadowColor = context.ApplyOpacity(ToVertexColor(_style.shadow.color));
 		}
 		context.DrawList().AddRoundedBox(
-			GetArrangedRect(), UiCornerRadii{ _style.cornerRadius }, context.ApplyOpacity(_style.background.ToRgba8()), effects);
+			GetArrangedRect(), UiCornerRadii{ _style.cornerRadius }, context.ApplyOpacity(ToVertexColor(_style.background)), effects);
 	}
 
 	//--- ダイアログ
@@ -411,7 +411,7 @@ namespace zen::ui
 		options.lightDismiss = true;	// Escape のため(外側クリックは UiPopup 既定=閉じる… ダイアログは UiOpenDialog を推奨)
 		if (backdrop)
 		{
-			options.backdrop = UiColor{ 0.0f, 0.0f, 0.0f, 0.45f };
+			options.backdrop = LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.45f);
 		}
 		const UiPopupId id{ root.OpenPopup(std::move(frame), options) };
 		if (owner != nullptr)
@@ -448,7 +448,7 @@ namespace zen::ui
 			std::unique_ptr<UiTextBlock> title{ std::make_unique<UiTextBlock>() };
 			title->SetText(desc.title);
 			title->SetFontSize(18.0f);
-			title->SetColor(UiColor{ 0.55f, 0.85f, 1.0f, 1.0f });
+			title->SetColor(LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f));
 			column->AddChild(std::move(title));
 		}
 		if (!desc.message.IsEmpty())
@@ -475,8 +475,7 @@ namespace zen::ui
 			std::unique_ptr<UiTextBlock> label{ std::make_unique<UiTextBlock>() };
 			label->SetText(desc.buttons.empty() ? fallback : desc.buttons[i]);
 			label->SetFontSize(15.0f);
-			label->SetAnchors(UiAnchorPreset::Center);
-			button->AddChild(std::move(label));
+			button->SetContent(std::move(label));	// 中身の揃えは既定の中央
 			if (i == desc.defaultButton)
 			{
 				defaultButton = button.get();
@@ -493,7 +492,7 @@ namespace zen::ui
 		options.lightDismiss = true;
 		if (desc.backdrop)
 		{
-			options.backdrop = UiColor{ 0.0f, 0.0f, 0.0f, 0.45f };
+			options.backdrop = LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.45f);
 		}
 		const UiPopupId id{ root.OpenPopup(std::move(frame), options) };
 		if (owner != nullptr)
@@ -547,9 +546,9 @@ namespace zen::ui
 		const UiRect& rect{ GetArrangedRect() };
 		UiBoxEffects effects{};
 		effects.borderThickness = 1.0f;
-		effects.borderColor = context.ApplyOpacity(_style.border.ToRgba8());
+		effects.borderColor = context.ApplyOpacity(ToVertexColor(_style.border));
 		context.DrawList().AddRoundedBox(
-			rect, UiCornerRadii{ _style.cornerRadius }, context.ApplyOpacity(_style.background.ToRgba8()), effects);
+			rect, UiCornerRadii{ _style.cornerRadius }, context.ApplyOpacity(ToVertexColor(_style.background)), effects);
 
 		IUiFontProvider* const provider{ context.FontProvider() };
 		if (provider == nullptr || _text.IsEmpty())
@@ -574,7 +573,7 @@ namespace zen::ui
 			_shapeDirty = false;
 		}
 		const Vector2f origin{ rect.Left() + _style.padding.left, rect.Top() + _style.padding.top };
-		const uint32_t color{ context.ApplyOpacity(_style.text.ToRgba8()) };
+		const uint32_t color{ context.ApplyOpacity(ToVertexColor(_style.text)) };
 		for (const UiTextRun& run : _shaped.runs)
 		{
 			context.DrawList().AddGlyphRun(

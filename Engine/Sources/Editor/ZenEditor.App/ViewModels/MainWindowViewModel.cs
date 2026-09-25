@@ -296,6 +296,52 @@ namespace ZenEditor.App.ViewModels
             return UnsavedChangesSnapshot().Count == 0;
         }
 
+        /// <summary>
+        /// 選んだ未保存の編集だけを保存して**完了まで待つ**(終了前の確認で、チェックした行だけ保存する)。選ばなかったものは
+        /// 触らない(終了すれば破棄される)。戻り値 = 選んだものが全部保存できたか(名前を付けて保存のキャンセル・書き込み失敗で false)。
+        /// </summary>
+        public async System.Threading.Tasks.Task<bool> SaveSelectedAsync(System.Collections.Generic.IReadOnlyList<UnsavedItem> selected)
+        {
+            bool includeLevel = false;
+            var ids = new System.Collections.Generic.HashSet<AssetId>();
+            foreach (UnsavedItem item in selected)
+            {
+                if (item.IsLevel)
+                {
+                    includeLevel = true;
+                }
+                else
+                {
+                    ids.Add(item.Id);
+                }
+            }
+            System.Collections.Generic.List<Asset> targets = CollectSaveTargets(out bool needsSaveAs, includeLevel, ids);
+            if (needsSaveAs)
+            {
+                await SaveLevelAsAsync(); // 名前未定のレベル(待つ理由は SaveAllAsync と同じ)
+            }
+            await SaveManyAsync(targets);
+            foreach (UnsavedItem remaining in UnsavedChangesSnapshot())
+            {
+                if (remaining.IsLevel ? includeLevel : ids.Contains(remaining.Id))
+                {
+                    return false; // 選んだのに保存できなかったものがある
+                }
+            }
+            return true;
+        }
+
+        /// <summary>終了時の一覧の補足(仮想パス。名前未定のレベルはその旨)。</summary>
+        public string DescribeUnsaved(UnsavedItem item)
+        {
+            if (item.IsLevel && !item.Id.IsValid)
+            {
+                return "レベル(未保存の新規。保存すると名前を聞きます)";
+            }
+            string? path = _registry != null && _registry.TryGetAsset(item.Id, out AssetRecord record) ? record.Path : null;
+            return item.IsLevel ? $"レベル  {path}" : path ?? item.Id.ToString();
+        }
+
         /// <summary>id → 表示名。レジストリのファイル名(リネーム追従)→ アセット内 Name の順。</summary>
         private string? NameOfAsset(AssetId id)
         {
@@ -323,12 +369,15 @@ namespace ZenEditor.App.ViewModels
         }
 
         /// <param name="needsSaveAs">名前未定のレベルが dirty = 「名前を付けて保存」が要る(呼び出し側が待つか決める)。</param>
-        private System.Collections.Generic.List<Asset> CollectSaveTargets(out bool needsSaveAs)
+        /// <param name="includeLevel">アクティブレベルを対象にするか(既定 = する)。</param>
+        /// <param name="only">レベル以外のアセットをこの id に絞る(null = dirty な全部)。</param>
+        private System.Collections.Generic.List<Asset> CollectSaveTargets(out bool needsSaveAs,
+            bool includeLevel = true, System.Collections.Generic.IReadOnlySet<AssetId>? only = null)
         {
             needsSaveAs = false;
             var targets = new System.Collections.Generic.List<Asset>();
             var seen = new System.Collections.Generic.HashSet<AssetId>();
-            if (_scene.ActiveDocument is { IsDirty: true } doc && seen.Add(doc.Asset.AssetId))
+            if (_scene.ActiveDocument is { IsDirty: true } doc && seen.Add(doc.Asset.AssetId) && includeLevel)
             {
                 if (!_scene.ActiveSceneId.IsValid)
                 {
@@ -341,7 +390,7 @@ namespace ZenEditor.App.ViewModels
             }
             foreach (AssetId id in _assets.DirtyAssets)
             {
-                if (seen.Add(id) && _assets.TryGetUntyped(new AssetHandle(id), out Asset asset))
+                if (seen.Add(id) && (only == null || only.Contains(id)) && _assets.TryGetUntyped(new AssetHandle(id), out Asset asset))
                 {
                     targets.Add(asset);
                 }

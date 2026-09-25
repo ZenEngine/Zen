@@ -60,7 +60,7 @@ namespace
 		[[nodiscard]] UiMenu* MenuOf(const UiPopupId id) const
 		{
 			const UiWidget* const frame{ root.GetPopupContent(id) };
-			return frame != nullptr && !frame->GetChildren().empty() ? static_cast<UiMenu*>(frame->GetChildren()[0].get()) : nullptr;
+			return frame != nullptr && !frame->GetChildren().empty() ? static_cast<UiMenu*>(frame->GetChildren()[0]) : nullptr;
 		}
 		[[nodiscard]] UiPopupId TopPopup()
 		{
@@ -142,7 +142,7 @@ namespace
 		ASSERT_EQ(menu->GetChildren().size(), 4u);
 		const UiRect openRect{ menu->GetChildren()[0]->GetArrangedRect() };
 		EXPECT_GE(openRect.Top(), 40.0f);	// アンカーの下
-		EXPECT_EQ(f.Dispatcher().GetFocusManager().GetFocused(), menu->GetChildren()[0].get());	// 先頭項目へ
+		EXPECT_EQ(f.Dispatcher().GetFocusManager().GetFocused(), menu->GetChildren()[0]);	// 先頭項目へ
 
 		// 項目クリック → 実行 → 連鎖ごと閉じる。
 		f.Click(openRect.Center());
@@ -174,15 +174,15 @@ namespace
 		ASSERT_NE(subMenu, nullptr);
 		EXPECT_TRUE(subMenu->IsSubMenu());
 		// 親項目はサブメニューが開いている間ハイライトされたまま(フォーカスはサブメニュー側)。
-		UiMenuItem* const moreItem{ static_cast<UiMenuItem*>(menu3->GetChildren()[3].get()) };
+		UiMenuItem* const moreItem{ static_cast<UiMenuItem*>(menu3->GetChildren()[3]) };
 		EXPECT_TRUE(moreItem->IsHighlighted());
-		EXPECT_EQ(f.Dispatcher().GetFocusManager().GetFocused(), subMenu->GetChildren()[0].get());
+		EXPECT_EQ(f.Dispatcher().GetFocusManager().GetFocused(), subMenu->GetChildren()[0]);
 		// サブメニューが開いていても親メニューの兄弟項目はホバーできる → サブメニューが閉じ、兄弟へハイライトが移る。
 		f.Move(openRect.Center());
 		EXPECT_FALSE(menu3->IsSubMenuOpen());
 		EXPECT_EQ(f.root.GetOpenPopupCount(), 1u);
 		EXPECT_FALSE(moreItem->IsHighlighted());
-		EXPECT_TRUE(static_cast<UiMenuItem*>(menu3->GetChildren()[0].get())->IsHighlighted());
+		EXPECT_TRUE(static_cast<UiMenuItem*>(menu3->GetChildren()[0])->IsHighlighted());
 		f.root.UpdateLayout();
 		f.Move(moreRect.Center());	// 開き直して Escape の検証へ
 		EXPECT_EQ(f.root.GetOpenPopupCount(), 2u);
@@ -190,7 +190,7 @@ namespace
 		f.Key(Key::Escape);
 		EXPECT_FALSE(menu3->IsSubMenuOpen());
 		EXPECT_TRUE(f.root.IsPopupOpen(id3));
-		EXPECT_EQ(f.Dispatcher().GetFocusManager().GetFocused(), menu3->GetChildren()[3].get());	// 親項目へ戻る
+		EXPECT_EQ(f.Dispatcher().GetFocusManager().GetFocused(), menu3->GetChildren()[3]);	// 親項目へ戻る
 		f.root.UpdateLayout();
 
 		f.Key(Key::RightArrow);	// → でサブメニューを開き直す

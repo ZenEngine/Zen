@@ -17,6 +17,7 @@
 
 #include <Passes/EffectSimulation.CsEffectSpawn.g.h>
 #include <Passes/EffectSprite.VsEffectSprite.g.h>
+#include <ZnRenderer/MaterialSystem.h> // BufferSrvIndex(粒をマテリアルで描くときの b0)
 
 #include <algorithm>
 #include <cmath>
@@ -57,6 +58,20 @@ namespace zen
 		[[nodiscard]] uint32_t Align16(uint32_t value) { return (value + 15u) & ~15u; }
 
 		[[nodiscard]] uint32_t GroupCount(uint32_t threads) { return (threads + kGroupSize - 1) / kGroupSize; }
+
+		/** 参照から展開した Part の seed(インスタンスの seed に参照の salt を混ぜる。salt 0 = 直接の Part はそのまま)。 */
+		[[nodiscard]] uint32_t PartSeed(const uint32_t seed, const uint32_t salt)
+		{
+			if (salt == 0)
+			{
+				return seed;
+			}
+			uint32_t h{ seed ^ (salt + 0x9E3779B9u + (seed << 6) + (seed >> 2)) };
+			h ^= h >> 16;
+			h *= 0x7FEB352Du;
+			h ^= h >> 15;
+			return h != 0 ? h : 1u;
+		}
 
 		[[nodiscard]] rhi::BufferHandle CreateRawBuffer(rhi::Device& device, uint64_t bytes, rhi::BufferUsage usage, const char8_t* name)
 		{
@@ -312,6 +327,19 @@ namespace zen
 		CreateGpu(**entry, desc);
 	}
 
+	void EffectFeature::SetPartMaterial(const EffectHandle handle, const uint32_t partIndex,
+		const rhi::PipelineHandle pipeline, const uint32_t paramOffset)
+	{
+		std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) };
+		if (entry == nullptr || !*entry || partIndex >= (*entry)->parts.size())
+		{
+			return;
+		}
+		EffectPartDesc& layout{ (*entry)->parts[partIndex].layout };
+		layout.materialPipeline = pipeline;
+		layout.materialParamOffset = paramOffset;
+	}
+
 	void EffectFeature::UpdateState(const EffectHandle handle, const EffectInstanceState& state)
 	{
 		if (std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) }; entry != nullptr && *entry)
@@ -449,8 +477,8 @@ namespace zen
 				part.argsAccess = kArgsDrawAccess;
 
 				EffectConstants base{};
-				base.localToWorld = entry.state.localToWorld;
-				base.prevLocalToWorld = prev;
+				base.localToWorld = entry.state.localToWorld * part.layout.placement;
+				base.prevLocalToWorld = prev * part.layout.placement;
 				base.viewProj = viewProj;
 				base.invViewProj = invViewProj;
 				base.paramBuffer = part.paramsSrv;
@@ -461,7 +489,8 @@ namespace zen
 				base.deltaTime = static_cast<float>(dt);
 				base.frameIndex = _frameCounter;
 				base.parity = entry.step & 1u;
-				base.seed = entry.state.seed;
+				base.seed = PartSeed(entry.state.seed, part.layout.seedSalt);
+				base.inputBase = part.layout.inputBase;
 				base.depthWidth = depthWidth;
 				base.depthHeight = depthHeight;
 				base.spawnEnabled = entry.state.playing ? 1u : 0u;
@@ -812,6 +841,9 @@ namespace zen
 			for (const EffectPartGpu& part : entry.parts)
 			{
 				const uint32_t id{ 0x80000000u | (stableId++ & 0x7FFFFFFFu) }; // メッシュの ID 帯と重ねない
+				// マテリアルがあり、粒用 PSO と共有パラメータバッファが揃っていればマテリアルで描く(無ければ組み込み)。
+				const uint32_t materialBufferSrv{ _materials != nullptr ? _materials->BufferSrvIndex() : rhi::InvalidBindlessIndex };
+				const bool useMaterial{ part.layout.materialPipeline.IsValid() && materialBufferSrv != rhi::InvalidBindlessIndex };
 				SpritePushConstants push{};
 				push.gDisplayBuffer = part.displaySrv;
 				push.gPositionOffset = part.layout.displayPosition;
@@ -824,7 +856,14 @@ namespace zen
 				push.gExposureState = exposure.stateSrv;
 				push.gManualExposure = exposure.manual;
 				push.gSoftFadeDistance = GCVarEffectSoftFade.Get() != 0 ? part.layout.softFadeDistance : 0.0f;
-				DrawPacket packet{ DrawPacket::CreateDrawIndirect(StringId{ u8"EffectSprite" }, _spritePipeline,
+				push.gMaterialBufferIndex = useMaterial ? materialBufferSrv : 0u;
+				push.gMaterialParamOffset = useMaterial ? part.layout.materialParamOffset : 0u;
+				push.gTimeSeconds = view.TimeSeconds();
+				push.gSubUVOffset = part.layout.displaySubUV;
+				push.gSubUVColumns = (std::max)(part.layout.subUVColumns, 1u);
+				push.gSubUVRows = (std::max)(part.layout.subUVRows, 1u);
+				DrawPacket packet{ DrawPacket::CreateDrawIndirect(StringId{ useMaterial ? u8"EffectSpriteMaterial" : u8"EffectSprite" },
+					useMaterial ? part.layout.materialPipeline : _spritePipeline,
 					part.args, kArgsDrawOffset, 1, MakeTranslucentSortKey(viewDepth, id)) };
 				packet.state.viewConstants = view.ViewConstants();
 				packet.SetPushConstants(push);

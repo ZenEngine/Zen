@@ -75,8 +75,12 @@ namespace ZenEditor.Tests
             Assert.Equal(s.HandleLength, Math.Sqrt(dx * dx + dy * dy), 6);
             Assert.Equal(12, s.SlopeFromHandle(0, 100, 100, 100 + dx, 100 + dy, isIn: false), 4);
             Assert.Equal(12, s.SlopeFromHandle(0, 100, 100, 100 - dx, 100 - dy, isIn: true), 4);
-            // 真上へ引いても発散しない(水平成分をクランプ)
-            Assert.True(double.IsFinite(s.SlopeFromHandle(0, 100, 100, 100, 0, false)));
+            // 真上/キーの後ろへ引いても画面角度は MaxHandleAngleDegrees で頭打ち(300px/秒・25px/値: 画面傾き 1 = 12 値/秒)
+            double capped = Math.Tan(s.MaxHandleAngleDegrees * Math.PI / 180) * 12;
+            Assert.Equal(capped, s.SlopeFromHandle(0, 100, 100, 100, 0, false), 2);
+            Assert.Equal(capped, s.SlopeFromHandle(0, 100, 100, 50, 0, false), 2);
+            Assert.Equal(-capped, s.SlopeFromHandle(0, 100, 100, 100, 200, false), 2);
+            Assert.Equal(capped, s.SlopeFromHandle(0, 100, 100, 100, 200, isIn: true), 2);
         }
 
         [Fact]

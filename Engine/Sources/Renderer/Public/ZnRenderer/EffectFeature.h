@@ -17,6 +17,7 @@
 namespace zen
 {
 	class GpuUploadManager;
+	class MaterialSystem;
 	class PsoCache;
 	class RenderGraph;
 	class RenderView;
@@ -40,6 +41,17 @@ namespace zen
 		uint32_t displayVelocity{ 0xFFFFFFFFu };
 		uint32_t facing{ 0 };
 		float softFadeDistance{ 0.25f }; // m。0 = しない
+		// SubUV フリップブック(1×1 = しない)。コマ番号は表示属性 SubUVIndex(displaySubUV)。
+		uint32_t subUVColumns{ 1 };
+		uint32_t subUVRows{ 1 };
+		uint32_t displaySubUV{ 0xFFFFFFFFu };
+		// マテリアル(binder が解決して入れる。無効 = 組み込みの丸いスプライト)。解決が遅れたら SetPartMaterial で後から入れる。
+		rhi::PipelineHandle materialPipeline{};
+		uint32_t materialParamOffset{ 0 };
+		// 別 Effect の参照から展開した Part の置き場所(EffectSystem.md §1-1)。直接の Part は単位変換・salt 0・先頭 0。
+		Matrix44f placement{ Matrix44f::Identity }; // Part の変換 = インスタンスの変換 × これ
+		uint32_t seedSalt{ 0 };                     // 0 以外ならインスタンスの seed に混ぜる
+		uint32_t inputBase{ 0 };                    // この Part が読む Input ブロックの先頭(バイト)
 	};
 
 	/** Effect の記述(cook 産物の中身。Renderer は Res* を知らない)。 */
@@ -47,7 +59,7 @@ namespace zen
 	{
 		Span<const EffectPartDesc> parts{};
 		uint32_t inputBlockBytes{ 16 };
-		Span<const std::byte> inputDefaults{}; // Input 領域の初期内容(inputBlockBytes 以下)
+		Span<const std::byte> inputDefaults{}; // Input 領域の初期内容(inputBlockBytes 以下。参照の Input ブロックを含む)
 		Vector3f boundsMin{ -1.0f, -1.0f, -1.0f };
 		Vector3f boundsMax{ 1.0f, 1.0f, 1.0f };
 		uint32_t channelCount{ 0 };    // Channel(EffectSystem.md §4)。0 = 使わない
@@ -121,6 +133,15 @@ namespace zen
 		void UpdateState(EffectHandle handle, const EffectInstanceState& state);
 		/** Input 領域の 16B スロット 1 つを書く(offset は cook が決めた位置)。 */
 		void SetInput(EffectHandle handle, uint32_t offset, const float (&value)[4]);
+		/**
+		* Part をマテリアルで描く(ParticleSprite PSO + パラメータブロック)。無効 PSO で組み込みスプライトへ戻す。
+		* シミュレーションは作り直さない(マテリアルの解決が資産のロードより遅れても再生は続く)。
+		*/
+		void SetPartMaterial(EffectHandle handle, uint32_t partIndex, rhi::PipelineHandle pipeline, uint32_t paramOffset);
+
+		/** マテリアルのパラメータバッファ(粒をマテリアルで描くときの b0)。RenderScene が結ぶ。 */
+		void SetMaterialSystem(const MaterialSystem* materials) noexcept { _materials = materials; }
+
 		/** 無効ハンドルは no-op(冪等)。 */
 		void Release(EffectHandle handle);
 
@@ -153,6 +174,7 @@ namespace zen
 		void PollStats(EffectEntry& entry, uint64_t frameIndex);
 
 		rhi::Device& _device;
+		const MaterialSystem* _materials{ nullptr };
 		GpuUploadManager& _uploads;
 		PsoCache& _psoCache;
 		rhi::PipelineHandle _resetPipeline{};

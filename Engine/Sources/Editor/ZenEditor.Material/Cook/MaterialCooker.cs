@@ -103,6 +103,7 @@ namespace ZenEditor.Material.Cook
             return AssetCookResult.Ok(bake.Compiled.Diagnostics
                 .Where(d => d.Severity == DiagnosticSeverity.Warning)
                 .Select(d => d.Message)
+                .Concat(bake.Warnings)
                 .ToArray());
         }
     }

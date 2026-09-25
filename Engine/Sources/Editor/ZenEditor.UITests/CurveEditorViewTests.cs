@@ -246,6 +246,33 @@ namespace ZenEditor.UITests
         }
 
         [AvaloniaFact]
+        public void NoPlayhead_InsertAndPaste_UsePointerTime_AndNoPlayheadSnap()
+        {
+            (Window w, CurveEditorView view, CurveEditorState s, FloatCurve c) = Mount();
+            view.Playhead = 40;
+            view.IsPlayheadVisible = false;
+            Assert.Null(s.PlayheadTick); // 吸着/Retime の基点にしない
+            uint a = c.AddKey(20, 0);
+            c.AddKey(90, 5);
+            view.Focus();
+            s.Select(new KeyRef(0, a));
+
+            w.KeyPressQwerty(PhysicalKey.C, RawInputModifiers.Control);
+            w.MouseMove(new Point(600, 400)); // 1000px/100tick → 60
+            w.KeyPressQwerty(PhysicalKey.V, RawInputModifiers.Control);
+            Assert.Equal(new long[] { 20, 60, 90 }, c.Keys.Select(k => k.Tick));
+
+            w.MouseMove(new Point(700, 400));
+            w.KeyPressQwerty(PhysicalKey.Insert, RawInputModifiers.None); // 選択カーブへ 70 でキー
+            Assert.Contains(c.Keys, k => k.Tick == 70);
+            Assert.DoesNotContain(c.Keys, k => k.Tick == 40); // 隠れた再生ヘッドは使わない
+
+            view.IsPlayheadVisible = true;
+            Assert.Equal(40, s.PlayheadTick);
+            CurveEditorView.Clipboard = null;
+        }
+
+        [AvaloniaFact]
         public void SharedTimeViewport_WithRuler_StaysInSync()
         {
             var time = new TimeViewport();

@@ -65,7 +65,7 @@ namespace
 		root.SetContent(
 			Show([&] { return model.paused.Get(); })
 				.Children(Overlay().Children(
-					Image().Tint(UiColor{ 0.0f, 0.0f, 0.0f, 0.6f }).Anchors(UiAnchorPreset::Fill),
+					Image().Tint(LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.6f)).Anchors(UiAnchorPreset::Fill),
 					VStack().Anchors(UiAnchorPreset::Center).Spacing(12.0f).Children(std::move(title))))
 				.Build());
 		root.UpdateLayout();

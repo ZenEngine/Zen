@@ -229,7 +229,9 @@ namespace zen::ui
 	{
 		if (_modals.IsEmpty())
 		{
-			return _root->GetTopmostLayer();
+			// レイヤーのルートに範囲を問う(画面スタックはアクティブなフォーカス画面だけを返す)。
+			UiWidget* const layer{ _root->GetTopmostLayer() };
+			return layer != nullptr ? layer->GetNavigationScope() : nullptr;
 		}
 		// フォーカスを含むルート(サブメニュー内なら親メニューへ抜けない)。無ければ最前面のルート。
 		const ModalEntry& entry{ _modals[_modals.Num() - 1] };

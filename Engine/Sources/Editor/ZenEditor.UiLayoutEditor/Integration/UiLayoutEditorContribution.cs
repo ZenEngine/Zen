@@ -1,29 +1,25 @@
-using ZenEditor.Core.Assets;
+using System;
 using ZenEditor.Core.Modules;
-using ZenEditor.UI;
 using ZenEditor.AssetTools;
-using ZenEditor.Reflection;
 
 namespace ZenEditor.UiLayoutEditor.Integration
 {
     /// <summary>
-    /// UI レイアウトエディタの配線(DI 構築後)。アセット型は Core が既に登録しているので、
+    /// UI レイアウトエディタの配線(DI 構築後)。アセット型は UiLayout ドメインが既に登録しているので、
     /// ここは「開く経路」= <see cref="IAssetEditorProvider"/> の登録だけでよい。
     /// </summary>
     public sealed class UiLayoutEditorContribution : IModuleContribution
     {
         private readonly IAssetEditorService _editors;
-        private readonly IAssetManager _assets;
-        private readonly TypeRegistry _registry;
+        private readonly IServiceProvider _services;
 
-        public UiLayoutEditorContribution(IAssetEditorService editors, IAssetManager assets, TypeRegistry registry)
+        public UiLayoutEditorContribution(IAssetEditorService editors, IServiceProvider services)
         {
             _editors = editors;
-            _assets = assets;
-            _registry = registry;
+            _services = services;
         }
 
         public void Contribute() =>
-            _editors.RegisterProvider(new UiLayoutAssetEditorProvider(_assets, _registry));
+            _editors.RegisterProvider(new UiLayoutAssetEditorProvider(_services));
     }
 }

@@ -22,6 +22,11 @@ namespace zen::ui
 		void SetSpacing(float spacing);
 		[[nodiscard]] float GetSpacing() const noexcept { return _spacing; }
 
+		[[nodiscard]] UiSlotFields GetChildSlotFields() const noexcept override
+		{
+			return UiSlotFields::Margin | UiSlotFields::CrossAlignment | UiSlotFields::FlexGrow;
+		}
+
 	protected:
 		[[nodiscard]] Vector2f MeasureContent(const UiConstraints& constraints) override;
 		void ArrangeContent(const UiRect& finalRect) override;

@@ -147,9 +147,9 @@ namespace
 		root.UpdateLayout();
 		const UiWidget* const frame{ root.GetPopupContent(id) };
 		ASSERT_NE(frame, nullptr);
-		const UiWidget* const menu{ frame->GetChildren()[0].get() };
-		const UiMenuItem* const toggleItem{ static_cast<const UiMenuItem*>(menu->GetChildren()[0].get()) };
-		const UiMenuItem* const runItem{ static_cast<const UiMenuItem*>(menu->GetChildren()[1].get()) };
+		const UiWidget* const menu{ frame->GetChildren()[0] };
+		const UiMenuItem* const toggleItem{ static_cast<const UiMenuItem*>(menu->GetChildren()[0]) };
+		const UiMenuItem* const runItem{ static_cast<const UiMenuItem*>(menu->GetChildren()[1]) };
 		EXPECT_TRUE(toggleItem->GetLabel().Equals(u8"グリッド"));
 		EXPECT_TRUE(toggleItem->IsChecked());
 		EXPECT_TRUE(toggleItem->IsEnabled());

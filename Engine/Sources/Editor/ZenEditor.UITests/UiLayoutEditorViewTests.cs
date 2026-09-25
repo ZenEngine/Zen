@@ -1,0 +1,220 @@
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Xunit;
+using ZenEditor.Core.Assets;
+using ZenEditor.DetailPanel;
+using ZenEditor.UiLayoutEditor.Model;
+using ZenEditor.UiLayoutEditor.TestSupport;
+using ZenEditor.UiLayoutEditor.ViewModels;
+using ZenEditor.UiLayoutEditor.Views;
+
+namespace ZenEditor.UITests
+{
+    /// <summary>
+    /// UI レイアウトエディタ(パレット / 階層 / 詳細)をヘッドレス窓に載せ、パレットからの追加・階層の同期・
+    /// 親に応じた Slot 欄・Undo の結線を検証する。構造編集そのものは Tests/UiLayout/UiLayoutDocumentTests。
+    /// </summary>
+    public sealed class UiLayoutEditorViewTests
+    {
+        private static (UiLayoutEditorViewModel Vm, UiLayoutEditorView View, UiLayoutAsset Asset) Mount()
+        {
+            var asset = new UiLayoutAsset { Markup = UiLayoutTestFixture.EmptyOverlayMarkup };
+            var vm = new UiLayoutEditorViewModel(
+                asset, UiLayoutTestFixture.Registry(), UiLayoutTestFixture.Catalog(), virtualPath: "/Game/UI/Hud");
+            var view = new UiLayoutEditorView { DataContext = vm };
+            var window = new Window { Content = view, Width = 1200, Height = 700 };
+            window.Show();
+            window.UpdateLayout();
+            return (vm, view, asset);
+        }
+
+        private static List<string> PropertyPaths(UiLayoutEditorViewModel vm) =>
+            vm.Details.Rows.Where(r => r.Handle != null).Select(r => r.Handle!.Path).ToList();
+
+        [AvaloniaFact]
+        public void Palette_ListsOnlyPaletteWidgets_GroupedInRegistrationOrder_AndSearchFilters()
+        {
+            (UiLayoutEditorViewModel vm, _, _) = Mount();
+
+            Assert.Equal(new[] { "Layout", "Common" }, vm.PaletteCategories.Select(c => c.Name));
+            Assert.Equal(new[] { "Grid", "Overlay", "Scroll Box", "Stack Panel" },
+                vm.PaletteCategories[0].Items.Select(i => i.DisplayName));
+            Assert.DoesNotContain(vm.PaletteCategories.SelectMany(c => c.Items), i => i.TypeName == "UiMenuItem");
+
+            vm.PaletteSearch = "grid";
+            UiPaletteItem only = Assert.Single(Assert.Single(vm.PaletteCategories).Items);
+            Assert.Equal("UiGrid", only.TypeName);
+
+            vm.PaletteSearch = string.Empty;
+            Assert.Equal(2, vm.PaletteCategories.Count);
+            Assert.Equal("Hud", vm.TabTitle);
+        }
+
+        [AvaloniaFact]
+        public void AddFromPalette_InsertsUnderSelection_SelectsIt_WritesMarkup_AndUndoRemovesIt()
+        {
+            (UiLayoutEditorViewModel vm, UiLayoutEditorView view, UiLayoutAsset asset) = Mount();
+            UiWidgetNode root = vm.Roots[0];
+
+            UiWidgetNode stack = vm.AddFromPalette("UiStackPanel")!;
+            Assert.Same(root, stack.Parent);
+            Assert.Same(stack, vm.SelectedNode);
+            Assert.Same(stack, vm.Source.RowSelection!.SelectedItem); // 階層パネルの選択も追従
+            Assert.Contains("UiStackPanel", asset.Markup);
+            Assert.True(vm.IsDirty);
+
+            UiWidgetNode text = vm.AddFromPalette("UiTextBlock")!;
+            Assert.Same(stack, text.Parent); // 選択(StackPanel)の子へ
+            UiWidgetNode next = vm.AddFromPalette("UiTextBlock")!;
+            Assert.Same(stack, next.Parent); // テキストは子を持てない → 直後の兄弟
+            Assert.Equal(1, next.IndexInParent);
+
+            vm.UndoEditCommand.Execute(null);
+            vm.UndoEditCommand.Execute(null);
+            Assert.Empty(stack.Children);
+            Assert.Same(stack, vm.SelectedNode); // Undo された挿入の親へ選択が戻る
+            Assert.DoesNotContain("UiTextBlock", asset.Markup);
+
+            Assert.Same(vm.Source, view.FindControl<TreeDataGrid>("Hierarchy")!.Source);
+        }
+
+        [AvaloniaFact]
+        public void SlotRows_ShowOnlyWhatTheParentArrangesWith()
+        {
+            (UiLayoutEditorViewModel vm, _, _) = Mount();
+
+            // ルート: 親が無い = Slot 欄そのものを出さない。
+            Assert.DoesNotContain(PropertyPaths(vm), p => p.StartsWith("_layoutParams"));
+            Assert.Contains("_semanticName", PropertyPaths(vm));
+
+            UiWidgetNode grid = vm.AddFromPalette("UiGrid")!;
+            List<string> inOverlay = PropertyPaths(vm);
+            Assert.Contains("_layoutParams.anchors", inOverlay);
+            Assert.DoesNotContain("_layoutParams.gridRow", inOverlay);
+            Assert.Contains(vm.Details.Rows, r => r.IsCategory && r.Header == "Slot (UiOverlay)");
+
+            vm.AddFromPalette("UiTextBlock");
+            List<string> inGrid = PropertyPaths(vm);
+            Assert.Contains("_layoutParams.gridRow", inGrid);
+            Assert.Contains("_layoutParams.crossAlignment", inGrid);
+            Assert.DoesNotContain("_layoutParams.anchors", inGrid);
+            Assert.DoesNotContain("_layoutParams.dock", inGrid);
+            Assert.Contains(vm.Details.Rows, r => r.IsCategory && r.Header == "Slot (UiGrid)");
+
+            // ScrollBox は子の配置パラメータを読まない = 行ごと消える。
+            vm.SelectedNode = vm.Roots[0];
+            UiWidgetNode scroll = vm.AddFromPalette("UiScrollBox")!;
+            vm.AddFromPalette("UiTextBlock");
+            Assert.Same(scroll, vm.SelectedNode!.Parent);
+            Assert.DoesNotContain(PropertyPaths(vm), p => p.StartsWith("_layoutParams"));
+        }
+
+        [AvaloniaFact]
+        public void ButtonContentSlot_ShowsMarginAndAlignment_NotAnchors()
+        {
+            // ボタンの中身の配置は「中身の margin + 左右 / 上下の揃え」(アンカーは使わない)。
+            (UiLayoutEditorViewModel vm, _, _) = Mount();
+            vm.AddFromPalette("UiButton");
+            vm.AddFromPalette("UiTextBlock");
+            List<string> paths = PropertyPaths(vm);
+            Assert.Contains("_layoutParams.margin", paths);
+            Assert.Contains("_layoutParams.horizontalAlignment", paths);
+            Assert.Contains("_layoutParams.verticalAlignment", paths);
+            Assert.DoesNotContain("_layoutParams.anchors", paths);
+            Assert.DoesNotContain("_layoutParams.anchorOffset", paths);
+            Assert.Contains(vm.Details.Rows, r => r.IsCategory && r.Header == "Slot (UiButton)");
+
+            // 中身は 1 つ: 2 つ目はボタンの中へは置けない(直後の兄弟へ回る)。
+            UiWidgetNode button = vm.SelectedNode!.Parent!;
+            vm.SelectedNode = button;
+            UiWidgetNode second = vm.AddFromPalette("UiTextBlock")!;
+            Assert.NotSame(button, second.Parent);
+            Assert.Single(button.Children);
+        }
+
+        [AvaloniaFact]
+        public void MovingTheSelectedWidget_RefreshesItsSlotRowsForTheNewParent()
+        {
+            (UiLayoutEditorViewModel vm, _, _) = Mount();
+            UiWidgetNode grid = vm.AddFromPalette("UiGrid")!;
+            vm.SelectedNode = vm.Roots[0];
+            UiWidgetNode text = vm.AddFromPalette("UiTextBlock")!;
+            Assert.Contains("_layoutParams.anchors", PropertyPaths(vm));
+
+            Assert.True(vm.CanMoveTo(text, grid, UiDropPosition.Inside));
+            Assert.True(vm.MoveTo(text, grid, UiDropPosition.Inside));
+            Assert.Same(text, vm.SelectedNode);
+            Assert.Contains("_layoutParams.gridRow", PropertyPaths(vm));
+
+            vm.UndoEditCommand.Execute(null);
+            Assert.Same(vm.Roots[0], text.Parent);
+            Assert.Contains("_layoutParams.anchors", PropertyPaths(vm));
+        }
+
+        [AvaloniaFact]
+        public void PropertyEdits_ShareTheTabHistory_WithStructureEdits()
+        {
+            (UiLayoutEditorViewModel vm, _, UiLayoutAsset asset) = Mount();
+            UiWidgetNode text = vm.AddFromPalette("UiTextBlock")!;
+            PropertyHandle name = vm.Details.Rows.First(r => r.Handle?.Path == "_semanticName").Handle!;
+
+            name.Set(new ZenEditor.Reflection.ScalarValue("Title"));
+            Assert.Equal("Title", text.DisplayName);
+            Assert.Contains("Title", asset.Markup);
+
+            vm.UndoEditCommand.Execute(null); // 名前の変更
+            Assert.Equal("UiTextBlock", text.DisplayName);
+            Assert.DoesNotContain("Title", asset.Markup);
+            vm.UndoEditCommand.Execute(null); // 追加
+            Assert.Empty(vm.Roots[0].Children);
+            vm.RedoEditCommand.Execute(null);
+            vm.RedoEditCommand.Execute(null);
+            Assert.Same(text, Assert.Single(vm.Roots[0].Children));
+            Assert.Equal("Title", text.DisplayName);
+        }
+
+        [AvaloniaFact]
+        public void SelectedPath_IsTheChildIndexPath_AndPreviewPicksSelectByIt()
+        {
+            // ランタイムはマークアップの children の並びで同じノードを引く(UiAuthoringPath)。パスの形はそれと同じ。
+            (UiLayoutEditorViewModel vm, UiLayoutEditorView view, _) = Mount();
+            Assert.Equal(string.Empty, vm.SelectedPath); // ルート
+            UiWidgetNode stack = vm.AddFromPalette("UiStackPanel")!;
+            vm.AddFromPalette("UiTextBlock");
+            UiWidgetNode second = vm.AddFromPalette("UiTextBlock")!;
+            Assert.Equal("0/1", vm.SelectedPath);
+
+            Assert.True(vm.SelectByPath("0"));
+            Assert.Same(stack, vm.SelectedNode);
+            Assert.True(vm.SelectByPath("0/1"));
+            Assert.Same(second, vm.SelectedNode);
+            Assert.False(vm.SelectByPath("0/5"));
+            Assert.False(vm.SelectByPath("x"));
+            Assert.Same(second, vm.SelectedNode); // 解決できないパスは選択を変えない
+            Assert.True(vm.SelectByPath(string.Empty));
+            Assert.Same(vm.Roots[0], vm.SelectedNode);
+
+            Assert.NotNull(view.PreviewViewportHost);
+        }
+
+        [AvaloniaFact]
+        public void DeleteAndDuplicate_AreDisabledForTheRoot()
+        {
+            (UiLayoutEditorViewModel vm, _, _) = Mount();
+            Assert.False(vm.DeleteSelectedCommand.CanExecute(null));
+            Assert.False(vm.DuplicateSelectedCommand.CanExecute(null));
+
+            UiWidgetNode button = vm.AddFromPalette("UiButton")!;
+            Assert.True(vm.DuplicateSelectedCommand.CanExecute(null));
+            vm.DuplicateSelectedCommand.Execute(null);
+            Assert.Equal(2, vm.Roots[0].Children.Count);
+
+            vm.SelectedNode = button;
+            vm.DeleteSelectedCommand.Execute(null);
+            Assert.Single(vm.Roots[0].Children);
+            Assert.Same(vm.Roots[0], vm.SelectedNode);
+        }
+    }
+}

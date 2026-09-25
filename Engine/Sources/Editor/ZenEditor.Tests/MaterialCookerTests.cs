@@ -383,6 +383,34 @@ namespace ZenEditor.Tests
             return graph;
         }
 
+        /// <summary>
+        /// Particle Color ノード(EffectSystem.md §3-2): 半透明では粒用 PS が焼けて DXIL になる。Opaque のマテリアルに置いても
+        /// コンパイルは通る(粒以外の段では白 = GetParticleInfo() は常に解決できる)。
+        /// </summary>
+        [Fact]
+        public void Cook_ParticleColorNode_BakesParticleShader_AndCompilesInOpaque()
+        {
+            var graph = new MaterialGraph();
+            var particle = new ParticleColorNode();
+            graph.Add(particle);
+            graph.Connect(particle.Outputs[0], graph.Output.Emissive); // Color
+            graph.Connect(particle.Outputs[1], graph.Output.Alpha);    // Alpha
+            graph.Output.BlendMode = MaterialBlendMode.Additive;
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+            Assert.NotEqual(0xFFFFFFFFu, cooked.ParticleShaderChunk);
+            byte[] dxil = ReadBulk(header, (int)cooked.ParticleShaderChunk);
+            Assert.True(dxil.Length > 64);
+            Assert.Equal((byte)'D', dxil[0]);
+
+            var opaque = new MaterialGraph();
+            var color = new ParticleColorNode();
+            opaque.Add(color);
+            opaque.Connect(color.Outputs[0], opaque.Output.BaseColor);
+            ParsedMaterial opaqueCooked = CookGraph(opaque, out _);
+            Assert.NotEqual(0xFFFFFFFFu, opaqueCooked.PixelShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, opaqueCooked.ParticleShaderChunk); // 粒用 PS は半透明だけ
+        }
+
         [Fact]
         public void Cook_TranslucentGraph_EmitsForwardShaderOnly()
         {
@@ -399,7 +427,7 @@ namespace ZenEditor.Tests
 
             ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
-            Assert.Equal(2, header.BulkChunks.Count); // param / forward PS のみ
+            Assert.Equal(3, header.BulkChunks.Count); // param / forward PS / 粒用 PS のみ
             Assert.Equal(2, cooked.BlendMode);
             Assert.Equal(0xFFFFFFFFu, cooked.PixelShaderChunk);
             Assert.Equal(0xFFFFFFFFu, cooked.ResolveShaderChunk);
@@ -407,6 +435,7 @@ namespace ZenEditor.Tests
             Assert.Equal(0xFFFFFFFFu, cooked.ShadowDistanceShaderChunk);
             Assert.Equal(0xFFFFFFFFu, cooked.VisBufferMaskShaderChunk);
             Assert.Equal(1u, cooked.ForwardShaderChunk);
+            Assert.Equal(2u, cooked.ParticleShaderChunk); // エフェクトの粒用(EffectSystem.md §3-2)
 
             // forward PS は実コンパイル済みの DXIL コンテナ('DXBC')。
             byte[] dxil = ReadBulk(header, (int)cooked.ForwardShaderChunk);
@@ -553,6 +582,7 @@ namespace ZenEditor.Tests
             public uint VisBufferMaskShaderChunk;
             public uint VertexShaderChunk;
             public uint ForwardShaderChunk;
+            public uint ParticleShaderChunk;
             public byte BlendMode;
             public float OpacityMaskClipValue;
             public readonly System.Collections.Generic.List<ParsedTexture> Textures = new();
@@ -614,6 +644,7 @@ namespace ZenEditor.Tests
                 VisBufferMaskShaderChunk = BitConverter.ToUInt32(payload, root + 52),
                 VertexShaderChunk = BitConverter.ToUInt32(payload, root + 56),
                 ForwardShaderChunk = BitConverter.ToUInt32(payload, root + 60),
+                ParticleShaderChunk = BitConverter.ToUInt32(payload, root + 68), // flags(u8)@64 の後の 4B 境界
             };
             uint texOffset = BitConverter.ToUInt32(payload, root + 20);
             uint texCount = BitConverter.ToUInt32(payload, root + 24);

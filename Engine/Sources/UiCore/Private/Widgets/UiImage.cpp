@@ -14,7 +14,7 @@ namespace zen::ui
 		InvalidatePaint();
 	}
 
-	void UiImage::SetTint(const UiColor& tint)
+	void UiImage::SetTint(const LinearColor& tint)
 	{
 		if (_tint == tint)
 		{
@@ -44,7 +44,7 @@ namespace zen::ui
 		InvalidatePaint();
 	}
 
-	void UiImage::SetGradient(const UiColor& start, const UiColor& end, const bool vertical)
+	void UiImage::SetGradient(const LinearColor& start, const LinearColor& end, const bool vertical)
 	{
 		if (_hasGradient && _gradientStart == start && _gradientEnd == end && _gradientVertical == vertical)
 		{
@@ -73,7 +73,7 @@ namespace zen::ui
 
 		if (_texture != kNoTexture)
 		{
-			const uint32_t tint{ context.ApplyOpacity(_tint.ToRgba8()) };
+			const uint32_t tint{ context.ApplyOpacity(ToVertexColor(_tint)) };
 			// 9-slice(分割幅とテクスチャ寸法が揃っているときのみ。角は原寸のまま辺だけ伸びる)。
 			const bool nineSlice{ _textureSize.GetX() > 0.0f && _textureSize.GetY() > 0.0f
 				&& (_nineSlice.Horizontal() > 0.0f || _nineSlice.Vertical() > 0.0f) };
@@ -91,17 +91,17 @@ namespace zen::ui
 		if (_hasGradient)
 		{
 			context.DrawList().AddGradientRect(rect, UiGradient{
-				context.ApplyOpacity(_gradientStart.ToRgba8()),
-				context.ApplyOpacity(_gradientEnd.ToRgba8()),
+				context.ApplyOpacity(ToVertexColor(_gradientStart)),
+				context.ApplyOpacity(ToVertexColor(_gradientEnd)),
 				_gradientVertical });
 			return;
 		}
 
-		if (_tint.a <= 0.0f)
+		if (_tint.GetA() <= 0.0f)
 		{
 			return;
 		}
-		const uint32_t color{ context.ApplyOpacity(_tint.ToRgba8()) };
+		const uint32_t color{ context.ApplyOpacity(ToVertexColor(_tint)) };
 		if (_cornerRadius > 0.0f)
 		{
 			context.DrawList().AddRoundedRect(rect, _cornerRadius, color);

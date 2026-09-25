@@ -129,27 +129,27 @@ namespace zen::ui
 		const float trackHalf{ _style.trackThickness * 0.5f };
 		const UiRect track{ rect.Left() + pad, centerY - trackHalf, rect.Width() - pad * 2.0f, _style.trackThickness };
 
-		const UiColor& trackColor{ enabled ? _style.track : _style.disabled };
-		context.DrawList().AddRoundedRect(track, trackHalf, context.ApplyOpacity(trackColor.ToRgba8()));
+		const LinearColor& trackColor{ enabled ? _style.track : _style.disabled };
+		context.DrawList().AddRoundedRect(track, trackHalf, context.ApplyOpacity(ToVertexColor(trackColor)));
 
 		const float fillWidth{ track.Width() * _value };
 		if (fillWidth > 0.0f && enabled)
 		{
 			context.DrawList().AddRoundedRect(
 				UiRect{ track.Left(), track.Top(), fillWidth, track.Height() }, trackHalf,
-				context.ApplyOpacity(_style.fill.ToRgba8()));
+				context.ApplyOpacity(ToVertexColor(_style.fill)));
 		}
 
 		const float thumbX{ track.Left() + fillWidth };
-		const UiColor& thumbColor{ enabled ? _style.thumb : _style.disabled };
+		const LinearColor& thumbColor{ enabled ? _style.thumb : _style.disabled };
 		context.DrawList().AddRoundedRect(
 			UiRect{ thumbX - _style.thumbRadius, centerY - _style.thumbRadius,
 				_style.thumbRadius * 2.0f, _style.thumbRadius * 2.0f },
-			_style.thumbRadius, context.ApplyOpacity(thumbColor.ToRgba8()));
+			_style.thumbRadius, context.ApplyOpacity(ToVertexColor(thumbColor)));
 
 		if (_focused)
 		{
-			context.DrawList().AddBorder(rect, 2.0f, context.ApplyOpacity(UiColor{ 1.0f, 1.0f, 1.0f, 0.8f }.ToRgba8()));
+			context.DrawList().AddBorder(rect, 2.0f, context.ApplyOpacity(ToVertexColor(LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.8f))));
 		}
 	}
 }

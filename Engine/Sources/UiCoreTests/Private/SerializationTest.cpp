@@ -42,10 +42,10 @@ namespace
 	{
 		// DSL で組んだツリーを JSON へ → 読み戻して構造とプロパティが一致する。
 		auto original{ VStack().Spacing(8.0f).Margin(UiMargin{ 4.0f, 5.0f, 6.0f, 7.0f }).Children(
-			Text().Content(u8"こんにちは").FontSize(28.0f).Color(UiColor{ 1.0f, 0.5f, 0.25f, 1.0f }),
+			Text().Content(u8"こんにちは").FontSize(28.0f).Color(LinearColor::FromSrgb(1.0f, 0.5f, 0.25f, 1.0f)),
 			Button().PreferredSize(Vector2f{ 120.0f, 40.0f }).CornerRadius(9.0f).Enabled(false).Children(
 				Text().Content(u8"OK").FontSize(18.0f)),
-			Image().Anchors(UiAnchorPreset::Center).Tint(UiColor{ 0.1f, 0.2f, 0.3f, 0.4f })).Build() };
+			Image().Anchors(UiAnchorPreset::Center).Tint(LinearColor::FromSrgb(0.1f, 0.2f, 0.3f, 0.4f))).Build() };
 
 		String saveError{};
 		const String json{ UiLayoutSerializer::SaveToJson(*original, true, &saveError) };
@@ -63,25 +63,25 @@ namespace
 		ASSERT_EQ(stack->GetChildren().size(), 3u);
 
 		// 子1: テキスト(文字列・フォント・色)。
-		UiTextBlock* const text{ Cast<UiTextBlock>(stack->GetChildren()[0].get()) };
+		UiTextBlock* const text{ Cast<UiTextBlock>(stack->GetChildren()[0]) };
 		ASSERT_NE(text, nullptr);
 		EXPECT_TRUE(text->GetText().Equals(u8"こんにちは"));
 		EXPECT_FLOAT_EQ(text->GetFontSize(), 28.0f);
-		EXPECT_EQ(text->GetColor(), (UiColor{ 1.0f, 0.5f, 0.25f, 1.0f }));
+		EXPECT_EQ(text->GetColor(), (LinearColor::FromSrgb(1.0f, 0.5f, 0.25f, 1.0f)));
 
 		// 子2: ボタン(サイズ・enabled・入れ子の子)。
-		UiButton* const button{ Cast<UiButton>(stack->GetChildren()[1].get()) };
+		UiButton* const button{ Cast<UiButton>(stack->GetChildren()[1]) };
 		ASSERT_NE(button, nullptr);
 		EXPECT_EQ(button->GetPreferredSize(), (Vector2f{ 120.0f, 40.0f }));
 		EXPECT_FALSE(button->IsEnabled());
 		ASSERT_EQ(button->GetChildren().size(), 1u);
-		EXPECT_TRUE(Cast<UiTextBlock>(button->GetChildren()[0].get())->GetText().Equals(u8"OK"));
+		EXPECT_TRUE(Cast<UiTextBlock>(button->GetChildren()[0])->GetText().Equals(u8"OK"));
 
 		// 子3: 画像(アンカー・tint)。
-		UiImage* const image{ Cast<UiImage>(stack->GetChildren()[2].get()) };
+		UiImage* const image{ Cast<UiImage>(stack->GetChildren()[2]) };
 		ASSERT_NE(image, nullptr);
 		EXPECT_EQ(image->GetLayoutParams().anchors, UiAnchors::FromPreset(UiAnchorPreset::Center));
-		EXPECT_EQ(image->GetTint(), (UiColor{ 0.1f, 0.2f, 0.3f, 0.4f }));
+		EXPECT_EQ(image->GetTint(), (LinearColor::FromSrgb(0.1f, 0.2f, 0.3f, 0.4f)));
 	}
 
 	TEST(UiSerializationTest, LoadedTreeLaysOutIdentically)
@@ -103,7 +103,7 @@ namespace
 			root.SetContent(std::move(content));
 			root.UpdateLayout();
 			TArray<UiRect> rects;
-			for (const std::unique_ptr<UiWidget>& child : raw->GetChildren())
+			for (UiWidget* const child : raw->GetChildren())
 			{
 				rects.Add(child->GetArrangedRect());
 			}
@@ -141,7 +141,7 @@ namespace
 		EXPECT_FLOAT_EQ(stack->GetSpacing(), 12.0f);
 		EXPECT_EQ(stack->GetDirection(), UiStackDirection::Vertical);	// 既定のまま
 
-		UiTextBlock* const text{ Cast<UiTextBlock>(stack->GetChildren()[0].get()) };
+		UiTextBlock* const text{ Cast<UiTextBlock>(stack->GetChildren()[0]) };
 		ASSERT_NE(text, nullptr);
 		EXPECT_TRUE(text->GetText().Equals(u8"Hi"));
 		EXPECT_FLOAT_EQ(text->GetFontSize(), 16.0f);	// 既定のまま
@@ -152,7 +152,7 @@ namespace
 		// cooked(タグ付きバイナリ)= シッピングが読む形式。JSON と同じ TypeInfo を消費するので
 		// 同じツリー・同じプロパティが復元される(JSON パースは走らない)。
 		auto original{ VStack().Spacing(6.0f).Children(
-			Text().Content(u8"バイナリ").FontSize(22.0f).Color(UiColor{ 0.2f, 0.4f, 0.6f, 1.0f }),
+			Text().Content(u8"バイナリ").FontSize(22.0f).Color(LinearColor::FromSrgb(0.2f, 0.4f, 0.6f, 1.0f)),
 			Button().PreferredSize(Vector2f{ 90.0f, 30.0f }).CornerRadius(5.0f).Enabled(false)).Build() };
 
 		const std::vector<std::byte> cooked{ UiLayoutSerializer::SaveToBinary(*original) };
@@ -170,13 +170,13 @@ namespace
 		EXPECT_FLOAT_EQ(stack->GetSpacing(), 6.0f);
 		ASSERT_EQ(stack->GetChildren().size(), 2u);
 
-		UiTextBlock* const text{ Cast<UiTextBlock>(stack->GetChildren()[0].get()) };
+		UiTextBlock* const text{ Cast<UiTextBlock>(stack->GetChildren()[0]) };
 		ASSERT_NE(text, nullptr);
 		EXPECT_TRUE(text->GetText().Equals(u8"バイナリ"));
 		EXPECT_FLOAT_EQ(text->GetFontSize(), 22.0f);
-		EXPECT_EQ(text->GetColor(), (UiColor{ 0.2f, 0.4f, 0.6f, 1.0f }));
+		EXPECT_EQ(text->GetColor(), (LinearColor::FromSrgb(0.2f, 0.4f, 0.6f, 1.0f)));
 
-		UiButton* const button{ Cast<UiButton>(stack->GetChildren()[1].get()) };
+		UiButton* const button{ Cast<UiButton>(stack->GetChildren()[1]) };
 		ASSERT_NE(button, nullptr);
 		EXPECT_EQ(button->GetPreferredSize(), (Vector2f{ 90.0f, 30.0f }));
 		EXPECT_FALSE(button->IsEnabled());

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Widgets/UiLeafWidget.h>
 
 #include <cstdint>
 
@@ -16,8 +16,10 @@ namespace zen::ui
 	*   後段(ViewportClientList)へ素通りしてカメラ操作になり、子に置いた HUD はその矩形だけ消費する
 	* - サイズ/位置はアンカー+SetPreferredSize で決める(メイン=Fill、プレビュー小窓=点アンカー等)
 	*/
-	class ZNUICORE_API UiViewportSlot final : public UiWidget
+	ZNCLASS()
+	class ZNUICORE_API UiViewportSlot final : public UiLeafWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		void SetViewportId(const uint64_t viewportId) noexcept { _viewportId = viewportId; }
 		[[nodiscard]] uint64_t GetViewportId() const noexcept { return _viewportId; }

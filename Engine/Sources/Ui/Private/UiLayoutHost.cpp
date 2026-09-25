@@ -8,7 +8,7 @@
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <ZnUiCore/Serialization/UiLayoutSerializer.h>
-#include <ZnUiCore/UiRoot.h>
+#include <ZnUiCore/Widgets/UiScreenStack.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 
 #include <cstdint>
@@ -24,10 +24,38 @@ namespace zen
 		constexpr float kPollIntervalSeconds{ 0.5f };
 	}
 
-	UiLayoutHost::UiLayoutHost(ui::UiRoot& root, const uint32_t layer)
-		: _root{ &root }
+	UiLayoutHost::UiLayoutHost(ui::UiScreenStack& screens, const StringView layer)
+		: _screens{ &screens }
 		, _layer{ layer }
 	{
+	}
+
+	void UiLayoutHost::Show(std::unique_ptr<ui::UiWidget> tree)
+	{
+		// 画面の張り替え(diff/reconcile はしない=このフレームワークの規約)。前回このホストが積んだ画面だけを外す。
+		if (_screen != nullptr)
+		{
+			_screens->Remove(*_screen);
+			_screen = nullptr;
+			_content = nullptr;
+		}
+		if (tree == nullptr)
+		{
+			return;
+		}
+		ui::UiWidget* const content{ tree.get() };
+		std::unique_ptr<ui::UiScreen> screen{};
+		if (tree->IsA<ui::UiScreen>())
+		{
+			screen.reset(static_cast<ui::UiScreen*>(tree.release()));
+		}
+		else
+		{
+			// 画面でないルート(従来の HUD 等): 既定の画面で包む(入力はゲームにも届き、ナビでフォーカスできる)。
+			screen = ui::UiScreen::Wrap(std::move(tree));
+		}
+		_screen = _screens->Push(_layer.ToView(), std::move(screen));
+		_content = _screen != nullptr ? content : nullptr;
 	}
 
 	bool UiLayoutHost::ReadFileText(const PathView path, String& outText)
@@ -66,8 +94,7 @@ namespace zen
 			return false;
 		}
 
-		// レイヤー丸ごとの張り替え(diff/reconcile はしない=このフレームワークの規約)。
-		_root->SetLayer(_layer, std::move(tree));
+		Show(std::move(tree));
 		_loadedMarkup = markup;
 		_lastError.Reset();
 		return true;
@@ -115,14 +142,14 @@ namespace zen
 			ZEN_LOG(LogUiLayout, Error, u8"cooked UI レイアウトの実体化に失敗: {Error}", error.GetData());
 			return false;
 		}
-		_root->SetLayer(_layer, std::move(tree));
+		Show(std::move(tree));
 		_loadedMarkup.Reset();	// cooked 経路はファイル監視しない
 		return true;
 	}
 
 	void UiLayoutHost::Clear()
 	{
-		_root->SetLayer(_layer, nullptr);
+		Show(nullptr);
 		_loadedMarkup.Reset();
 		_watchedPath = Path{};
 	}

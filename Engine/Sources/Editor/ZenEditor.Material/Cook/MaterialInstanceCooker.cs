@@ -85,6 +85,7 @@ namespace ZenEditor.Material.Cook
             warnings.AddRange(bake.Compiled.Diagnostics
                 .Where(d => d.Severity == Compiler.DiagnosticSeverity.Warning)
                 .Select(d => d.Message));
+            warnings.AddRange(bake.Warnings);
             return AssetCookResult.Ok(warnings.ToArray());
         }
 

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <ZnUiCore/Style/UiStyles.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Widgets/UiLeafWidget.h>
 
 namespace zen::ui
 {
@@ -11,7 +11,7 @@ namespace zen::ui
 	* SetChecked(binding 用)は通知しない=モデル→UI の一方向反映でループしない。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiCheckBox final : public UiWidget
+	class ZNUICORE_API UiCheckBox final : public UiLeafWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:

@@ -4,6 +4,8 @@
 #include <ZnRenderer/EffectFeature.h>
 #include <ZnEngine/Components/EffectComponent.h>
 #include <ZnEngine/Assets/ResEffect.h>
+#include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnRenderIntegration/RenderResourceBridge.h> // ResolveMaterial(粒をマテリアルで描く)
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnCore/Reflection/Cast.h>
 
@@ -92,11 +94,16 @@ namespace zen
 					}
 					binding.builtFrom = resource;
 					binding.inputsDirty = true; // 作り直した Input 領域は既定値に戻っている
+					// 作り直した Part は組み込みスプライトから始まる = マテリアルを入れ直す。
+					binding.materialIds.assign(resource->Parts().size(), Guid{});
+					binding.materialsBuilt.assign(resource->Parts().size(), nullptr);
 				}
 				else
 				{
 					_feature.UpdateState(binding.instance, instance);
 				}
+
+				ResolveMaterials(*resource, binding);
 
 				// Input の上書き(変わったときだけ。GPU 実体を作り直したら全部入れ直す)。
 				if (binding.appliedInputVersion != component.GetInputVersion() || binding.inputsDirty)
@@ -134,10 +141,12 @@ namespace zen
 					switch (change.kind)
 					{
 					case RenderAssetChange::Kind::Ready:
-						affected = change.typeId == ResEffect::kTypeId && binding.unresolved && binding.effectId == change.id;
+						affected = (change.typeId == ResEffect::kTypeId && binding.unresolved && binding.effectId == change.id)
+							|| (change.typeId == ResMaterial::kTypeId && binding.materialsPending && UsesMaterial(binding, change.id));
 						break;
 					case RenderAssetChange::Kind::Reloaded:
-						affected = change.typeId == ResEffect::kTypeId && binding.effectId == change.id;
+						affected = (change.typeId == ResEffect::kTypeId && binding.effectId == change.id)
+							|| (change.typeId == ResMaterial::kTypeId && UsesMaterial(binding, change.id));
 						break;
 					case RenderAssetChange::Kind::PathRegistered:
 						affected = binding.unresolved;
@@ -160,7 +169,57 @@ namespace zen
 				bool unresolved{ false };
 				uint32_t appliedInputVersion{ 0 };
 				bool inputsDirty{ true };
+				// Part ごとのマテリアル(EffectSystem.md §3-2)。materialsBuilt = PSO を入れたときの資産(差し替わったら入れ直す)。
+				std::vector<Guid> materialIds{};
+				std::vector<const ResMaterial*> materialsBuilt{};
+				bool materialsPending{ false }; // 未ロードのマテリアルがある(Ready で再同期)
 			};
+
+			[[nodiscard]] static bool UsesMaterial(const State& binding, const Guid& id)
+			{
+				return std::find(binding.materialIds.begin(), binding.materialIds.end(), id) != binding.materialIds.end();
+			}
+
+			/**
+			* Part の Look.Material を解決して粒用 PSO を入れる(シミュレーションは作り直さない)。
+			* 未ロードは組み込みスプライトのまま描き、Ready で入れ直す。粒用 PS を持たないマテリアル(Opaque / 旧 cooked)も
+			* 組み込みスプライトのまま(PSO が無効)。マテリアルのロードは資産の Hard 参照(cook の ImportMap)が起こす。
+			*/
+			void ResolveMaterials(const ResEffect& effect, State& binding)
+			{
+				const Span<const EffectProductPart> parts{ effect.Parts() };
+				binding.materialIds.resize(parts.size());
+				binding.materialsBuilt.resize(parts.size(), nullptr);
+				binding.materialsPending = false;
+				for (uint32_t i = 0; i < parts.size(); ++i)
+				{
+					const Guid id{ parts[i].material };
+					binding.materialIds[i] = id;
+					if (!id.IsValid())
+					{
+						continue;
+					}
+					const TResourcePtr<ResMaterial> material{ _context.resources.TryGet<ResMaterial>(ResourceId{ id }) };
+					if (!material)
+					{
+						binding.materialsPending = true;
+						continue;
+					}
+					if (binding.materialsBuilt[i] == material.Get())
+					{
+						continue;
+					}
+					const MeshMaterialBinding resolved{ _context.bridge.ResolveMaterial(*material) };
+					_feature.SetPartMaterial(binding.instance, i, resolved.particlePipeline, resolved.paramOffset);
+					binding.materialsBuilt[i] = material.Get();
+					if (!resolved.particlePipeline.IsValid())
+					{
+						ZEN_LOG(LogRenderSceneBinder, Warning,
+							u8"Effect の Part {Part} のマテリアルは粒を描けません(Translucent / Additive で再 cook が必要)。組み込みスプライトで描きます: {Guid}",
+							i, id.ToString().c_str());
+					}
+				}
+			}
 
 			/**
 			* ゲームから渡した値(種類 + ビット)を、資産の Input の型の 16B スロットの中身へ変換する(変換はここ 1 か所)。
@@ -238,6 +297,14 @@ namespace zen
 					float value[4]{};
 					std::memcpy(value, bits, sizeof(value));
 					_feature.SetInput(instance, slot->offset, value);
+					// 参照の Input に結び付いていれば同じ値を写す(型は cook で同じと確認済み。EffectSystem.md §1-1)。
+					for (const EffectProductInputCopy& copy : effect.InputCopies())
+					{
+						if (copy.source == slot->offset)
+						{
+							_feature.SetInput(instance, copy.destination, value);
+						}
+					}
 				}
 			}
 
@@ -276,25 +343,23 @@ namespace zen
 					desc.displayVelocity = p.displayVelocity;
 					desc.facing = p.facing;
 					desc.softFadeDistance = p.softFadeDistance;
+					desc.subUVColumns = p.subUVColumns;
+					desc.subUVRows = p.subUVRows;
+					desc.displaySubUV = p.displaySubUV;
+					desc.seedSalt = p.seedSalt;
+					desc.inputBase = p.inputBase;
+					const auto column = [](const Vector3f& v, float w) { return Vector4f{ v.GetX(), v.GetY(), v.GetZ(), w }; };
+					desc.placement = Matrix44f::FromColumns(column(p.placementAxisX, 0.0f), column(p.placementAxisY, 0.0f),
+						column(p.placementAxisZ, 0.0f), column(p.placementPosition, 1.0f));
 					parts.push_back(desc);
 				}
 
-				// Input の既定値(16B スロット。float 系は 4 成分、int / uint / bool は先頭の値を整数で)。
+				// Input 領域の初期内容は cook が領域全体(親の Input の既定値 + 参照の Input ブロック)として書いたもの。
+				const Span<const std::byte> initial{ effect.InputInitial() };
 				inputs.assign(effect.InputBlockBytes(), std::byte{ 0 });
-				for (const EffectProductInput& input : effect.Inputs())
+				if (!initial.empty())
 				{
-					if (input.type <= 3u) // Float .. Float4
-					{
-						const float values[4]{ input.defaultX, input.defaultY, input.defaultZ, input.defaultW };
-						std::memcpy(inputs.data() + input.offset, values, sizeof(values));
-					}
-					else
-					{
-						const uint32_t value{ input.type == 4u
-							? static_cast<uint32_t>(static_cast<int32_t>(input.defaultX))
-							: static_cast<uint32_t>(input.defaultX > 0.0f ? input.defaultX : 0.0f) };
-						std::memcpy(inputs.data() + input.offset, &value, sizeof(value));
-					}
+					std::memcpy(inputs.data(), initial.data(), (std::min<size_t>)(initial.size(), inputs.size()));
 				}
 
 				EffectDesc desc{};

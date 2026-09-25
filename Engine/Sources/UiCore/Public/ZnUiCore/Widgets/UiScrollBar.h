@@ -1,17 +1,17 @@
 #pragma once
 
 #include <ZnCore/Delegate/Delegate.h>
-#include <ZnUiCore/Paint/UiColor.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Paint/UiVertexColor.h>
+#include <ZnUiCore/Widgets/UiLeafWidget.h>
 
 namespace zen::ui
 {
 	struct UiScrollBarStyle final
 	{
-		UiColor track{ 1.0f, 1.0f, 1.0f, 0.08f };
-		UiColor thumb{ 1.0f, 1.0f, 1.0f, 0.35f };
-		UiColor thumbHovered{ 1.0f, 1.0f, 1.0f, 0.55f };
-		UiColor thumbDragging{ 1.0f, 1.0f, 1.0f, 0.75f };
+		LinearColor track{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.08f) };
+		LinearColor thumb{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.35f) };
+		LinearColor thumbHovered{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.55f) };
+		LinearColor thumbDragging{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.75f) };
 		float thickness{ 8.0f };
 		float minThumbLength{ 20.0f };
 	};
@@ -24,7 +24,7 @@ namespace zen::ui
 	* - コンテンツがビューポートに収まるときは自動で Collapsed(所有側のレイアウトから消える)。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiScrollBar final : public UiWidget
+	class ZNUICORE_API UiScrollBar final : public UiLeafWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:

@@ -135,8 +135,8 @@ namespace zen::ui
 
 	void UiSplitter::PaintPostChildren(UiPaintContext& context)
 	{
-		const UiColor& color{ _dragging || _hovered ? _style.dividerHovered : _style.divider };
-		context.DrawList().AddRect(GetDividerRect(), context.ApplyOpacity(color.ToRgba8()));
+		const LinearColor& color{ _dragging || _hovered ? _style.dividerHovered : _style.divider };
+		context.DrawList().AddRect(GetDividerRect(), context.ApplyOpacity(ToVertexColor(color)));
 	}
 
 	bool UiSplitter::OnPointerEvent(const UiPointerEvent& event)

@@ -4,7 +4,7 @@
 #include <ZnCore/Containers/SlotMap.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnUiCore/Animation/UiEasing.h>
-#include <ZnUiCore/Paint/UiColor.h>
+#include <ZnUiCore/Paint/UiVertexColor.h>
 #include <ZnUiCore/UiCoreApi.h>
 
 #include <cstdint>
@@ -20,7 +20,7 @@ namespace zen::ui
 	using UiPropertyId = uint16_t;
 
 	/**
-	* アニメ可能な値スロット(float 1〜4成分。float/Vector2f/UiColor を包摂)。
+	* アニメ可能な値スロット(float 1〜4成分。float/Vector2f/LinearColor を包摂)。
 	*
 	* - 「ベース値(遷移完了後の目標)+稼働トラックの現在値」を持つ。宣言層/binding は目標を書き、
 	*   時間は UiAnimationClock(保持層)が所有する。
@@ -65,18 +65,18 @@ namespace zen::ui
 		[[nodiscard]] float TargetFloat() const noexcept { return _base[0]; }
 		void SetImmediate(const float value) { SetImmediate(Span<const float>{ &value, 1 }); }
 
-		[[nodiscard]] UiColor AsColor() const noexcept
+		[[nodiscard]] LinearColor AsColor() const noexcept
 		{
 			const Span<const float> value{ Effective() };
-			return UiColor{ value[0], value[1], value[2], value[3] };
+			return LinearColor{ value[0], value[1], value[2], value[3] };
 		}
-		[[nodiscard]] UiColor TargetColor() const noexcept
+		[[nodiscard]] LinearColor TargetColor() const noexcept
 		{
-			return UiColor{ _base[0], _base[1], _base[2], _base[3] };
+			return LinearColor{ _base[0], _base[1], _base[2], _base[3] };
 		}
-		void SetImmediate(const UiColor& color)
+		void SetImmediate(const LinearColor& color)
 		{
-			const float value[4]{ color.r, color.g, color.b, color.a };
+			const float value[4]{ color.GetR(), color.GetG(), color.GetB(), color.GetA() };
 			SetImmediate(Span<const float>{ value, 4 });
 		}
 

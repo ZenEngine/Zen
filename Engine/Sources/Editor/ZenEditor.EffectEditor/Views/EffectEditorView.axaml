@@ -3,6 +3,7 @@
              xmlns:vm="clr-namespace:ZenEditor.EffectEditor.ViewModels"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:at="clr-namespace:ZenEditor.AssetTools.Controls;assembly=ZenEditor.AssetTools"
              x:Class="ZenEditor.EffectEditor.Views.EffectEditorView"
              x:DataType="vm:EffectEditorViewModel">
 
@@ -65,6 +66,8 @@
       <DockPanel Grid.Column="0" Background="{DynamicResource ZenControlsFieldBackgroundBrush}">
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="4" Margin="6,4">
           <Button Classes="tool" Content="+ Part" Command="{Binding AddPartCommand}" ToolTip.Tip="Add a part (a group of particles)" />
+          <Button Classes="tool" Content="+ Effect" Command="{Binding AddReferenceCommand}"
+                  ToolTip.Tip="Reference another effect (reuse it here; the same effect can be added many times)" />
           <Button Classes="tool" Content="&#x25B2;" Command="{Binding MoveSelectedUpCommand}" ToolTip.Tip="Move up (within its lane)" />
           <Button Classes="tool" Content="&#x25BC;" Command="{Binding MoveSelectedDownCommand}" ToolTip.Tip="Move down (within its lane)" />
           <Button Classes="tool" Content="Dup" Command="{Binding DuplicateSelectedCommand}" ToolTip.Tip="Duplicate the selected part" />
@@ -129,6 +132,21 @@
             </DataTemplate>
             <DataTemplate DataType="vm:EffectLookNode">
               <TextBlock Text="{Binding Title}" Margin="26,3,6,3" />
+            </DataTemplate>
+            <DataTemplate DataType="vm:EffectReferenceNode">
+              <Border Background="#23282E" Margin="0,6,0,0">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="4,3">
+                  <TextBlock Text="&#x29C9;" Margin="4,0,2,0" Opacity="0.7" VerticalAlignment="Center" ToolTip.Tip="Referenced effect" />
+                  <CheckBox Grid.Column="1" IsChecked="{Binding IsEnabled, Mode=TwoWay}" MinWidth="0" Margin="2,0"
+                            ToolTip.Tip="Enable / disable this reference" />
+                  <TextBlock Grid.Column="2" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                    <TextBlock Text="{Binding Summary}" Opacity="0.5" FontSize="11" VerticalAlignment="Center" />
+                    <TextBlock Text="&#x25CF;" Foreground="#E0605A" IsVisible="{Binding HasError}" VerticalAlignment="Center" />
+                    <TextBlock Text="&#x25CF;" Foreground="#E0B050" IsVisible="{Binding HasWarning}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Grid>
+              </Border>
             </DataTemplate>
           </ListBox.DataTemplates>
         </ListBox>
@@ -278,12 +296,83 @@
 
                   <!-- Look -->
                   <DataTemplate DataType="vm:EffectLookDetails">
-                    <Grid ColumnDefinitions="100,*" RowDefinitions="Auto,Auto">
-                      <TextBlock Text="Facing" Classes="label" />
-                      <ComboBox Grid.Column="1" ItemsSource="{Binding FacingChoices}" SelectedItem="{Binding Facing, Mode=TwoWay}" HorizontalAlignment="Stretch" />
-                      <TextBlock Grid.Row="1" Text="Soft fade (m)" Classes="label" ToolTip.Tip="Fade near surfaces behind the sprite (0 = off)" />
-                      <c:NumericBox Grid.Row="1" Grid.Column="1" Value="{Binding SoftFade}" Minimum="0" SoftMaximum="2" Step="0.05" Increment="0.005" Margin="0,2" />
+                    <Grid ColumnDefinitions="100,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+                      <TextBlock Text="Material" Classes="label"
+                                 ToolTip.Tip="Translucent / Additive material. Read the particle color with the Particle Color node. None = built-in round sprite" />
+                      <at:AssetPickerButton Grid.Column="1" SelectedId="{Binding MaterialId, Mode=TwoWay}"
+                                            Registry="{Binding $parent[UserControl].((vm:EffectEditorViewModel)DataContext).Registry}"
+                                            Types="{Binding $parent[UserControl].((vm:EffectEditorViewModel)DataContext).Types}"
+                                            Thumbnails="{Binding $parent[UserControl].((vm:EffectEditorViewModel)DataContext).Thumbnails}"
+                                            Filter="{Binding $parent[UserControl].((vm:EffectEditorViewModel)DataContext).MaterialFilter}" />
+                      <TextBlock Grid.Row="1" Text="Facing" Classes="label" />
+                      <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding FacingChoices}" SelectedItem="{Binding Facing, Mode=TwoWay}" HorizontalAlignment="Stretch" Margin="0,2" />
+                      <TextBlock Grid.Row="2" Text="Soft fade (m)" Classes="label" ToolTip.Tip="Fade near surfaces behind the sprite (0 = off)" />
+                      <c:NumericBox Grid.Row="2" Grid.Column="1" Value="{Binding SoftFade}" Minimum="0" SoftMaximum="2" Step="0.05" Increment="0.005" Margin="0,2" />
+                      <TextBlock Grid.Row="3" Text="SubUV (cols × rows)" Classes="label"
+                                 ToolTip.Tip="Flipbook grid of the material's texture. The frame comes from SubUVIndex (e.g. the SubUV Animation module). 1 × 1 = off" />
+                      <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,Auto,*" Margin="0,2">
+                        <c:NumericBox Value="{Binding SubUVColumns}" IsInteger="True" Minimum="1" Maximum="64" Step="1" Increment="0.1" />
+                        <TextBlock Grid.Column="1" Text="×" Margin="4,0" VerticalAlignment="Center" Opacity="0.6" />
+                        <c:NumericBox Grid.Column="2" Value="{Binding SubUVRows}" IsInteger="True" Minimum="1" Maximum="64" Step="1" Increment="0.1" />
+                      </Grid>
                     </Grid>
+                  </DataTemplate>
+
+                  <!-- 参照(別 Effect を使い回す。EffectSystem.md §1-1) -->
+                  <DataTemplate DataType="vm:EffectReferenceDetails">
+                    <StackPanel Spacing="2">
+                      <Grid ColumnDefinitions="100,*" RowDefinitions="Auto,Auto,Auto">
+                        <TextBlock Text="Effect" Classes="label" ToolTip.Tip="The effect to reuse (its saved content). Edit it in its own tab, or detach to edit here" />
+                        <at:AssetPickerButton Grid.Column="1" SelectedId="{Binding EffectId, Mode=TwoWay}"
+                                              Registry="{Binding $parent[UserControl].((vm:EffectEditorViewModel)DataContext).Registry}"
+                                              Types="{Binding $parent[UserControl].((vm:EffectEditorViewModel)DataContext).Types}"
+                                              Thumbnails="{Binding $parent[UserControl].((vm:EffectEditorViewModel)DataContext).Thumbnails}"
+                                              Filter="{Binding $parent[UserControl].((vm:EffectEditorViewModel)DataContext).EffectFilter}" />
+                        <TextBlock Grid.Row="1" Text="Name" Classes="label" />
+                        <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Name}" Margin="0,2" />
+                        <TextBlock Grid.Row="2" Text="Enabled" Classes="label" />
+                        <CheckBox Grid.Row="2" Grid.Column="1" IsChecked="{Binding Enabled}" />
+                      </Grid>
+                      <TextBlock Text="{Binding TargetSummary}" Opacity="0.6" FontSize="11" TextWrapping="Wrap" />
+
+                      <TextBlock Text="Placement (in this effect)" Classes="section" />
+                      <Grid ColumnDefinitions="100,*" RowDefinitions="Auto,Auto,Auto">
+                        <TextBlock Text="Position (m)" Classes="label" />
+                        <c:VectorBox Grid.Column="1" Dimension="3" X="{Binding PositionX}" Y="{Binding PositionY}" Z="{Binding PositionZ}" Increment="0.01" />
+                        <TextBlock Grid.Row="1" Text="Rotation (°)" Classes="label" />
+                        <c:VectorBox Grid.Row="1" Grid.Column="1" Dimension="3" X="{Binding RotationX}" Y="{Binding RotationY}" Z="{Binding RotationZ}" Increment="0.5" Margin="0,2" />
+                        <TextBlock Grid.Row="2" Text="Scale" Classes="label" />
+                        <c:NumericBox Grid.Row="2" Grid.Column="1" Value="{Binding Scale}" Minimum="0.001" Step="0.1" Increment="0.005" />
+                      </Grid>
+
+                      <TextBlock Text="Inputs of the referenced effect" Classes="section" IsVisible="{Binding HasInputs}" />
+                      <ItemsControl ItemsSource="{Binding Inputs}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate DataType="vm:EffectReferenceInputItem">
+                            <Border BorderBrush="#2E3338" BorderThickness="0,0,0,1" Padding="0,3">
+                              <StackPanel Spacing="2">
+                                <Grid ColumnDefinitions="*,Auto">
+                                  <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding TypeName}" Opacity="0.45" FontSize="11" VerticalAlignment="Center" />
+                                  </StackPanel>
+                                  <ComboBox Grid.Column="1" ItemsSource="{Binding SourceChoices}" SelectedItem="{Binding Source, Mode=TwoWay}" FontSize="11" MinWidth="110"
+                                            ToolTip.Tip="Default = the referenced effect's default · Constant = a value for this reference · ParentInput = one of this effect's inputs" />
+                                </Grid>
+                                <c:VectorBox IsVisible="{Binding IsConstant}" Dimension="{Binding Dimension}" IsInteger="{Binding IsInteger}"
+                                             X="{Binding X}" Y="{Binding Y}" Z="{Binding Z}" W="{Binding W}" />
+                                <ComboBox IsVisible="{Binding IsParentInput}" ItemsSource="{Binding ParentInputChoices}" SelectedItem="{Binding ParentInput, Mode=TwoWay}"
+                                          HorizontalAlignment="Stretch" PlaceholderText="(add an input of the same type on the Effect row)" />
+                              </StackPanel>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+
+                      <Button Classes="tool" Content="Detach and edit here" Command="{Binding DetachCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                              ToolTip.Tip="Copy the referenced parts into this effect and remove the reference (changes to the original no longer apply)" />
+                      <TextBlock Text="{Binding DetachStatus}" Foreground="#E0B050" TextWrapping="Wrap" FontSize="11" />
+                    </StackPanel>
                   </DataTemplate>
 
                   <!-- Spawner -->

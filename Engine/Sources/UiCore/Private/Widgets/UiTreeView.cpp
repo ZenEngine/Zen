@@ -38,7 +38,7 @@ namespace zen::ui
 	{
 		const Vector2f center{ GetArrangedRect().Center() };
 		const float half{ 3.5f };
-		const uint32_t color{ context.ApplyOpacity(UiColor{ 1.0f, 1.0f, 1.0f, 0.7f }.ToRgba8()) };
+		const uint32_t color{ context.ApplyOpacity(ToVertexColor(LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.7f))) };
 		UiDrawList& drawList{ context.DrawList() };
 		if (_expanded)
 		{

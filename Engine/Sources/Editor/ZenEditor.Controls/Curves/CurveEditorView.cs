@@ -21,7 +21,8 @@ namespace ZenEditor.Controls.Curves
     /// ホイール = 両軸ズーム(Ctrl = 時間軸のみ、Alt = 値軸のみ、Shift = 横スクロール)、中/右ドラッグ = 両軸パン、
     /// Shift+ドラッグ = 軸ロック(最初に大きく動いた軸だけ)。ホバー = キーの時刻/値ラベル。外挿区間は点線。
     /// Esc = ジェスチャ取消(無ければ選択解除)、Delete = 選択削除、Home = 全体表示、F = 選択を表示、Ctrl+A = 全選択、
-    /// Ctrl+C/X/V = コピー/カット/再生ヘッドへ貼り付け(<see cref="Clipboard"/>)、Insert = 再生ヘッドへキー挿入、
+    /// Ctrl+C/X/V = コピー/カット/再生ヘッドへ貼り付け(<see cref="Clipboard"/>)、Insert = 再生ヘッドへキー挿入
+    /// (<see cref="IsPlayheadVisible"/> = false のビュー=シーケンサーに属さない単体カーブ編集では、どちらもポインタ位置の時刻へ)、
     /// 1/2/3 = 補間(Constant/Linear/Cubic)、矢印 = ナッジ(Shift で ×10)、N = 正規化表示。右クリック(動かさず離す) = コンテキストメニュー
     /// (キー追加 / 削除 / 補間 / タンジェントモード / 全選択 / 全体表示。<see cref="CreateContextMenu"/>)。
     /// それ以外のバインドはホストが <see cref="State"/> の公開メソッドへ結ぶ。
@@ -37,6 +38,10 @@ namespace ZenEditor.Controls.Curves
         public static readonly StyledProperty<long> PlayheadProperty =
             AvaloniaProperty.Register<CurveEditorView, long>(nameof(Playhead), defaultBindingMode: BindingMode.TwoWay);
 
+        /// <summary>
+        /// 再生ヘッドを持つか(シーケンサー等の時間軸に属するビューだけ true)。false なら描かず、吸着/Retime の基点にもせず、
+        /// Insert/Ctrl+V はポインタ位置の時刻を使う。
+        /// </summary>
         public static readonly StyledProperty<bool> IsPlayheadVisibleProperty =
             AvaloniaProperty.Register<CurveEditorView, bool>(nameof(IsPlayheadVisible), true);
 
@@ -88,6 +93,7 @@ namespace ZenEditor.Controls.Curves
         private double _panStartX, _panStartY;
         private double _panLastX, _panLastY;
         private bool _gestureCaptured;
+        private double? _pointerX;     // ビュー上のポインタ位置(外なら null)。再生ヘッド無しの Insert/Ctrl+V の時刻
 
         static CurveEditorView()
         {
@@ -95,7 +101,8 @@ namespace ZenEditor.Controls.Curves
                 AxisBrushProperty, LabelBrushProperty, KeyBrushProperty, SelectedKeyBrushProperty, HandleBrushProperty, SelectionBoxBrushProperty,
                 PlayheadBrushProperty, CurvePaletteProperty, FontSizeProperty, FontFamilyProperty);
             StateProperty.Changed.AddClassHandler<CurveEditorView>((v, e) => v.OnStateChanged(e));
-            PlayheadProperty.Changed.AddClassHandler<CurveEditorView>((v, _) => { if (v.State != null) { v.State.PlayheadTick = v.Playhead; } });
+            PlayheadProperty.Changed.AddClassHandler<CurveEditorView>((v, _) => v.SyncPlayhead());
+            IsPlayheadVisibleProperty.Changed.AddClassHandler<CurveEditorView>((v, _) => v.SyncPlayhead());
             FocusableProperty.OverrideDefaultValue<CurveEditorView>(true);
         }
 
@@ -134,10 +141,19 @@ namespace ZenEditor.Controls.Curves
             if (_subscribed != null)
             {
                 _subscribed.Invalidated += OnStateInvalidated;
-                _subscribed.PlayheadTick = Playhead;
+                SyncPlayhead();
                 PushSize(Bounds.Size);
             }
         }
+
+        private void SyncPlayhead()
+        {
+            if (State != null) { State.PlayheadTick = IsPlayheadVisible ? Playhead : null; }
+        }
+
+        /// <summary>Insert/Ctrl+V の時刻。再生ヘッドがあればそれ、無ければポインタ位置(ビュー外なら null)。</summary>
+        private long? ActionTick(CurveEditorState s) =>
+            IsPlayheadVisible ? Playhead : _pointerX is double x ? s.Time.PixelToTickSnapped(x) : null;
 
         private void OnStateInvalidated() => InvalidateVisual();
 
@@ -507,6 +523,7 @@ namespace ZenEditor.Controls.Curves
             CurveEditorState? s = State;
             if (s == null) { return; }
             Point p = e.GetPosition(this);
+            _pointerX = p.X;
             if (_panning)
             {
                 _panMoved += Math.Abs(p.X - _panLastX) + Math.Abs(p.Y - _panLastY);
@@ -537,6 +554,7 @@ namespace ZenEditor.Controls.Curves
         protected override void OnPointerExited(PointerEventArgs e)
         {
             base.OnPointerExited(e);
+            _pointerX = null;
             if (HoverKey != null)
             {
                 HoverKey = null;
@@ -719,7 +737,13 @@ namespace ZenEditor.Controls.Curves
                 }
             }
             if (items.Count > 0) { items.Add(new Separator()); }
-            items.Add(new MenuItem { Header = "Insert Key at Playhead", InputGesture = new KeyGesture(Key.Insert), Command = new Cmd(() => s.InsertKeysAtTick(Playhead)) });
+            long insertAt = IsPlayheadVisible ? Playhead : s.Time.PixelToTickSnapped(x);
+            items.Add(new MenuItem
+            {
+                Header = IsPlayheadVisible ? "Insert Key at Playhead" : "Insert Key Here",
+                InputGesture = new KeyGesture(Key.Insert),
+                Command = new Cmd(() => s.InsertKeysAtTick(insertAt)),
+            });
             if (s.HasSelection)
             {
                 items.Add(new MenuItem { Header = "Copy", InputGesture = new KeyGesture(Key.C, KeyModifiers.Control), Command = new Cmd(() => Clipboard = s.CopySelected()) });
@@ -728,8 +752,15 @@ namespace ZenEditor.Controls.Curves
             if (Clipboard != null && !Clipboard.IsEmpty)
             {
                 long at = s.Time.PixelToTickSnapped(x);
-                items.Add(new MenuItem { Header = "Paste Here", Command = new Cmd(() => s.Paste(Clipboard!, at)) });
-                items.Add(new MenuItem { Header = "Paste at Playhead", InputGesture = new KeyGesture(Key.V, KeyModifiers.Control), Command = new Cmd(() => s.Paste(Clipboard!, Playhead)) });
+                if (IsPlayheadVisible)
+                {
+                    items.Add(new MenuItem { Header = "Paste Here", Command = new Cmd(() => s.Paste(Clipboard!, at)) });
+                    items.Add(new MenuItem { Header = "Paste at Playhead", InputGesture = new KeyGesture(Key.V, KeyModifiers.Control), Command = new Cmd(() => s.Paste(Clipboard!, Playhead)) });
+                }
+                else
+                {
+                    items.Add(new MenuItem { Header = "Paste Here", InputGesture = new KeyGesture(Key.V, KeyModifiers.Control), Command = new Cmd(() => s.Paste(Clipboard!, at)) });
+                }
             }
             items.Add(new Separator());
             items.Add(new MenuItem { Header = "Select All", InputGesture = new KeyGesture(Key.A, KeyModifiers.Control), Command = new Cmd(() => s.SelectAll()) });
@@ -794,11 +825,10 @@ namespace ZenEditor.Controls.Curves
                     if (ctrl && s.HasSelection) { Clipboard = s.CutSelected(); e.Handled = true; }
                     break;
                 case Key.V:
-                    if (ctrl && Clipboard != null && !Clipboard.IsEmpty) { s.Paste(Clipboard, Playhead); e.Handled = true; }
+                    if (ctrl && Clipboard != null && !Clipboard.IsEmpty && ActionTick(s) is long pasteAt) { s.Paste(Clipboard, pasteAt); e.Handled = true; }
                     break;
                 case Key.Insert:
-                    s.InsertKeysAtTick(Playhead);
-                    e.Handled = true;
+                    if (ActionTick(s) is long insertTick) { s.InsertKeysAtTick(insertTick); e.Handled = true; }
                     break;
                 case Key.D1:
                 case Key.NumPad1:

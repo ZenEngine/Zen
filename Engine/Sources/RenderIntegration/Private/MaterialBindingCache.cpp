@@ -207,6 +207,12 @@ namespace zen
 				binding.forwardMirroredPipeline =
 					_shaders.DefaultPipeline(MaterialVertexPath::TranslucentForward, /*mirrored*/ true);
 			}
+			// エフェクトの粒用 PSO も同時に作る(DXIL は下で解放される)。粒用 PS が無い旧 cooked は無効のまま。
+			if (material.HasParticlePixelShader())
+			{
+				binding.particlePipeline = _shaders.GetOrCreate(material.SourceHash(),
+					material.ParticlePixelShader(), MaterialVertexPath::ParticleSprite, Span<const std::byte>{});
+			}
 			_bindings.emplace(guid, binding);
 			// PSO 化済み = DXIL の CPU コピーは不要(インスタンス数に比例した常駐を消す)。
 			_resources.EvictCpuBulk(materialId);

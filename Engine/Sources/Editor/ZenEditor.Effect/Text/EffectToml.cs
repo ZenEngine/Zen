@@ -18,7 +18,7 @@ namespace ZenEditor.Effect.Text
     /// channels = ["Impacts"]
     /// [[inputs]] name = "Strength"  type = "float"  default = [1.0]
     /// [[parts]]  id = "…"  name = "Sparks"  capacity = 512
-    ///   [parts.look]  facing = "velocity"  soft_fade = 0.25  material = "<AssetId>"(省略 = 既定のスプライト)
+    ///   [parts.look]  facing = "velocity"  soft_fade = 0.25  material = "<AssetId>"(省略 = 既定のスプライト)  subuv = [4, 4](列, 行)
     ///   [[parts.spawn]]  kind = "burst"  count = 60  time = 0.0  interval = 0.5
     ///   [[parts.behavior]]  module = "Zen.Lifetime"
     ///     [parts.behavior.params]
@@ -27,6 +27,10 @@ namespace ZenEditor.Effect.Text
     ///     alpha = { input = "Strength", capture = "current" }
     ///     hitChannel = { channel = "Impacts" }
     ///     color = { ramp = [[0.0, 1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 0.3, 0.1, 0.0]] }  # [時刻, 値…]
+    /// [[references]]  id = "…"  name = "SmokeA"  effect = "<AssetId>"  position = [x, y, z]  rotation = [度…]  scale = 1.0
+    ///   [references.inputs]                        # 参照先の Input へ渡す値(書かない Input は参照先の既定値)
+    ///   Color = [1.0, 0.2, 0.2, 1.0]               # 定数(4 成分)
+    ///   Strength = { input = "Strength" }          # 親の Input(型が同じもの)
     /// </code>
     /// id(Part / 行 / spawner の Guid)は省略可。省略すると新しい Guid を振る(= 乱数の salt が変わる)ので、dump した id は残す。
     /// </summary>
@@ -84,7 +88,11 @@ namespace ZenEditor.Effect.Text
                 };
                 if (part.Look.Material.IsValid)
                 {
-                    ((TomlTable)p["look"])["material"] = part.Look.Material.ToString();
+                    ((TomlTable)p["look"])["material"] = part.Look.Material.Value.ToString();
+                }
+                if (part.Look.SubUVColumns > 1 || part.Look.SubUVRows > 1)
+                {
+                    ((TomlTable)p["look"])["subuv"] = new TomlArray { (long)part.Look.SubUVColumns, (long)part.Look.SubUVRows };
                 }
                 var spawn = new TomlTableArray();
                 foreach (EffectSpawner s in part.Spawn)
@@ -130,6 +138,37 @@ namespace ZenEditor.Effect.Text
                 parts.Add(p);
             }
             root["parts"] = parts;
+
+            if (asset.References.Count > 0)
+            {
+                var references = new TomlTableArray();
+                foreach (EffectReference r in asset.References)
+                {
+                    var t = new TomlTable
+                    {
+                        ["id"] = r.Id.ToString(),
+                        ["name"] = r.Name,
+                        ["enabled"] = r.Enabled,
+                        ["effect"] = r.Effect.ToString(),
+                        ["position"] = Vec(r.Position.X, r.Position.Y, r.Position.Z),
+                        ["rotation"] = Vec(r.Rotation.X, r.Rotation.Y, r.Rotation.Z),
+                        ["scale"] = D(r.Scale),
+                    };
+                    if (r.Inputs.Count > 0)
+                    {
+                        var inputs = new TomlTable();
+                        foreach (EffectReferenceInput i in r.Inputs)
+                        {
+                            inputs[i.Name] = i.Source == EffectReferenceInputSource.Input
+                                ? new TomlTable { ["input"] = i.Input }
+                                : Components(i.Value, 4);
+                        }
+                        t["inputs"] = inputs;
+                    }
+                    references.Add(t);
+                }
+                root["references"] = references;
+            }
             return Toml.FromModel(root);
         }
 
@@ -195,12 +234,17 @@ namespace ZenEditor.Effect.Text
                         string facing = Str(look, "facing", "camera");
                         part.Look.Facing = facing == "velocity" ? EffectSpriteFacing.Velocity : EffectSpriteFacing.Camera;
                         part.Look.SoftFade = (float)Double(look, "soft_fade", part.Look.SoftFade);
+                        if (look.TryGetValue("subuv", out object? subUv) && subUv is TomlArray grid && grid.Count == 2)
+                        {
+                            part.Look.SubUVColumns = Math.Max(1, (int)Convert.ToInt64(grid[0], CultureInfo.InvariantCulture));
+                            part.Look.SubUVRows = Math.Max(1, (int)Convert.ToInt64(grid[1], CultureInfo.InvariantCulture));
+                        }
                         string material = Str(look, "material", string.Empty);
                         if (material.Length > 0)
                         {
                             if (AssetId.TryParse(material, out AssetId id))
                             {
-                                part.Look.Material = id;
+                                part.Look.Material = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Material.MaterialAsset>(id);
                             }
                             else
                             {
@@ -259,6 +303,56 @@ namespace ZenEditor.Effect.Text
                     asset.Parts.Add(part);
                 }
             }
+            if (root.TryGetValue("references", out object? rs))
+            {
+                foreach (TomlTable t in Tables(rs))
+                {
+                    var reference = new EffectReference
+                    {
+                        Id = GuidOr(t, "id"),
+                        Name = Str(t, "name", "Reference"),
+                        Enabled = Bool(t, "enabled", true),
+                        Scale = (float)Double(t, "scale", 1.0),
+                    };
+                    string effect = Str(t, "effect", string.Empty);
+                    if (AssetId.TryParse(effect, out AssetId effectId))
+                    {
+                        reference.Effect = effectId;
+                    }
+                    else
+                    {
+                        diagnostics.Add(EffectDiagnostic.Error($"参照 '{reference.Name}': effect '{effect}' は AssetId ではありません。"));
+                    }
+                    if (TryVec3(t, "position", out Vector3 position, diagnostics)) { reference.Position = position; }
+                    if (TryVec3(t, "rotation", out Vector3 rotation, diagnostics)) { reference.Rotation = rotation; }
+                    if (t.TryGetValue("inputs", out object? iv) && iv is TomlTable inputs)
+                    {
+                        foreach ((string name, object? value) in inputs)
+                        {
+                            var binding = new EffectReferenceInput { Name = name };
+                            switch (value)
+                            {
+                                case TomlTable link when link.TryGetValue("input", out object? parent):
+                                    binding.Source = EffectReferenceInputSource.Input;
+                                    binding.Input = parent?.ToString() ?? string.Empty;
+                                    break;
+                                case bool b:
+                                    binding.Value = new Vector4(b ? 1f : 0f, 0f, 0f, 0f);
+                                    break;
+                                case TomlArray or long or double:
+                                    binding.Value = ToVector(value);
+                                    break;
+                                default:
+                                    diagnostics.Add(EffectDiagnostic.Error(
+                                        $"参照 '{reference.Name}': Input '{name}' の値は数値・配列・bool か {{ input = \"親の Input\" }} です。"));
+                                    continue;
+                            }
+                            reference.Inputs.Add(binding);
+                        }
+                    }
+                    asset.References.Add(reference);
+                }
+            }
             return diagnostics.Count(d => d.Severity == EffectDiagnosticSeverity.Error) > before ? null : asset;
         }
 
@@ -268,6 +362,7 @@ namespace ZenEditor.Effect.Text
             to.Inputs = from.Inputs;
             to.Parts = from.Parts;
             to.Channels = from.Channels;
+            to.References = from.References;
             to.ChannelCapacity = from.ChannelCapacity;
             to.MaxGeneration = from.MaxGeneration;
             to.BoundsMin = from.BoundsMin;

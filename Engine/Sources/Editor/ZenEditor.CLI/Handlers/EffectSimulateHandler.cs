@@ -8,6 +8,7 @@ using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Effect;
 using ZenEditor.Effect.Compile;
+using ZenEditor.Effect.Modules;
 using ZenEditor.Effect.Simulate;
 using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
@@ -18,7 +19,7 @@ namespace ZenEditor.CLI.Handlers
     /// <c>effect.simulate</c> の headless 実装: cook → ランタイム(Zen-Entry)を画面外のウィンドウで起動し
     /// (<c>--embedded --noeditorlink</c>)、固定 dt で N フレーム回して <c>effect.record</c> の JSON を集計する。
     /// </summary>
-    internal sealed class EffectSimulateHandler(IContentMount mount, AssetSerializer serializer, IAssetTypeRegistry types)
+    internal sealed class EffectSimulateHandler(IContentMount mount, AssetSerializer serializer, IAssetTypeRegistry types, IAssetRegistry registry)
         : IOperationHandler<EffectSimulateRequest, EffectSimulateResponse>
     {
         public async Task<EffectSimulateResponse> HandleAsync(EffectSimulateRequest request, OperationContext context)
@@ -53,6 +54,11 @@ namespace ZenEditor.CLI.Handlers
                 AssetFilePath = real,
                 OutputPath = cooked,
                 Options = descriptor.Cooker.CreateDefaultOptions(),
+                // 参照先 Effect(EffectSystem.md §1-1)をソースから読む。
+                DependencyPathResolver = depId =>
+                    registry.TryGetAsset(depId, out AssetRecord depRecord)
+                    && mount.TryResolve(depRecord.Path, out string depReal) && !string.IsNullOrEmpty(depReal)
+                        ? Path.GetFullPath(depReal) : null,
             }, context.Info);
             if (!cook.Success)
             {
@@ -111,7 +117,16 @@ namespace ZenEditor.CLI.Handlers
             }
             try { File.Delete(recordPath); } catch { /* best effort */ }
 
-            EffectSimulationReport report = EffectSimulationReport.Analyze(json, effect, hasSceneDepth: !string.IsNullOrEmpty(request.Level));
+            // 統計の並び = cook の並び(参照から展開した Part を含む)。名前と合成した bounds を解析で求める(シェーダは通さない)。
+            EffectCompileResult layout = new EffectCompiler(EffectModuleLibrary.Load(null)).Compile(
+                effect, Path.GetFileNameWithoutExtension(real), new EffectCompileOptions
+                {
+                    CompileShaders = false,
+                    ResolveReference = EffectReferenceResolvers.FromRegistry(registry, mount, serializer),
+                    SelfId = AssetFile.TryReadHeader(real, out AssetFileHeader header) ? header.AssetId : AssetId.Empty,
+                });
+            EffectSimulationReport report = EffectSimulationReport.Analyze(
+                json, effect, hasSceneDepth: !string.IsNullOrEmpty(request.Level), layout: layout);
             string? PartName(Guid? id) => id == null ? null : effect.Parts.FirstOrDefault(p => p.Id == id)?.Name;
             var diagnostics = report.Diagnostics.Select(d => new EffectDiagnosticInfo(
                 d.Severity.ToString(), d.Message, d.Code, d.File, d.Line, d.Column, PartName(d.Part), null, d.Hint)).ToArray();

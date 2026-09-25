@@ -384,6 +384,9 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>Reset をホストに包ませる(<see cref="DetailRowContext.Revert"/>)。ホストが差し替える。</summary>
         public Action<IPropertyTarget, string, Action>? Revert { get; set; }
 
+        /// <summary>行の絞り込み(<see cref="DetailRowContext.PropertyFilter"/>)。ホストが差し替え、変えたら <see cref="Refresh"/>。</summary>
+        public Func<PropertyHandle, bool>? PropertyFilter { get; set; }
+
         private DetailRowContext Context()
         {
             EntityDocument? document = Document;
@@ -404,6 +407,7 @@ namespace ZenEditor.DetailPanel.ViewModels
                 Baseline = Baseline,
                 IsOverridden = IsOverridden,
                 Revert = Revert,
+                PropertyFilter = PropertyFilter,
             };
         }
 

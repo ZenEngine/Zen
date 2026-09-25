@@ -62,6 +62,8 @@ namespace ZenEditor.EffectEditor.Integration
         private readonly string _liveDirectory;
         private ulong _sessionId;
         private AssetPreviewService? _preview;
+        private EffectPreviewRegistry? _states;
+        private EffectPreviewState? _state; // Operations(effect.preview-status)が読む状態。VM と同じ値をここにも置く
         private bool _liveDirty;
         private bool _liveRegistered;
         private bool _cooking;
@@ -104,7 +106,8 @@ namespace ZenEditor.EffectEditor.Integration
         /// <summary>タブにプレビューを結ぶ(埋め込み先が無い・id が無効なら理由をログへ出して何もしない)。</summary>
         public static EffectPreviewSession? Attach(
             EffectEditorViewModel vm, EffectEditorView view, EditorTab tab, AssetId assetId,
-            AssetPreviewService preview, RuntimeChannel channel, SceneSyncService? sync, EffectPreviewMessages messages, ILogService? log)
+            AssetPreviewService preview, RuntimeChannel channel, SceneSyncService? sync, EffectPreviewMessages messages,
+            EffectPreviewRegistry states, ILogService? log)
         {
             if (!assetId.IsValid || view.ViewportHost is not { } host)
             {
@@ -119,6 +122,10 @@ namespace ZenEditor.EffectEditor.Integration
             // 保留するが、窓の再割り当て = Open の再送のたびに今の状態を送り直す)。
             preview.SessionOpenSent += session.OnSessionOpenSent;
             session._sessionId = preview.OpenEmbedded(assetId, session._typeId, new TabShell(tab, host));
+            session._states = states;
+            session._state = states.Open(assetId);
+            session._state.SessionId = session._sessionId;
+            session._state.Live = vm.Preview.Live;
             session.Wire(tab);
             return session;
         }
@@ -148,6 +155,10 @@ namespace ZenEditor.EffectEditor.Integration
             {
                 return;
             }
+            if (_state != null)
+            {
+                _state.Live = live;
+            }
             if (live)
             {
                 _liveDirty = true;
@@ -172,6 +183,10 @@ namespace ZenEditor.EffectEditor.Integration
         private void Detach()
         {
             _closed = true;
+            if (_state != null)
+            {
+                _states?.Close(_assetId, _state);
+            }
             _cookCancel?.Cancel(); // 進行中の cook は完了しても登録しない(下の後始末とも競合させない)
             if (_vm.Preview is { } previewVm)
             {
@@ -230,6 +245,14 @@ namespace ZenEditor.EffectEditor.Integration
                 p.Capacity, p.Alive, p.SpawnedPerSecond, p.NanCount, p.MaxAlive, p.HasBounds != 0, p.OutOfBounds != 0)).ToList();
             var channels = msg.Channels.Select(c => new EffectChannelStatsSample(c.Written, c.Overflow, c.DroppedByGeneration)).ToList();
             preview.Apply(msg.Time, msg.Restarts, parts, channels);
+            if (_state != null)
+            {
+                _state.StatsReceived++;
+                _state.Time = msg.Time;
+                _state.Restarts = msg.Restarts;
+                _state.Parts = parts;
+                _state.Channels = channels;
+            }
         }
 
         private void OnContentChanged()
@@ -285,7 +308,8 @@ namespace ZenEditor.EffectEditor.Integration
                     try
                     {
                         result = await Task.Run(() => EffectCooker.CookToFile(
-                            copy, _assetId, _typeId, name, output, doc.Library, out failure, cancel.Token), cancel.Token);
+                            copy, _assetId, _typeId, name, output, doc.Library, out failure, cancel.Token,
+                            doc.ReferenceResolver), cancel.Token);
                     }
                     catch (OperationCanceledException)
                     {
@@ -310,15 +334,23 @@ namespace ZenEditor.EffectEditor.Integration
                     if (result == null)
                     {
                         _log?.Log(LogLevel.Warning, $"Effect のライブプレビューを cook できません: {failure}", "Effect");
+                        SetLiveStatus("cook unavailable: " + failure);
                         return;
                     }
                     if (result.HasErrors)
                     {
-                        _vm.Preview!.Status = "Not updated: " + result.Diagnostics.First(d => d.Severity == EffectDiagnosticSeverity.Error).Message;
+                        string message = result.Diagnostics.First(d => d.Severity == EffectDiagnosticSeverity.Error).Message;
+                        _vm.Preview!.Status = "Not updated: " + message;
+                        SetLiveStatus("not updated: " + message);
                         continue;
                     }
                     await _channel.SendSceneRegisterAssetPathAsync(_assetId, output);
                     _liveRegistered = true;
+                    if (_state != null)
+                    {
+                        _state.LiveRegistrations++;
+                    }
+                    SetLiveStatus(null);
                     DeleteOldLiveFiles(output);
                     if (_closed || _vm.Preview is not { Live: true })
                     {
@@ -334,6 +366,14 @@ namespace ZenEditor.EffectEditor.Integration
             finally
             {
                 _cooking = false;
+            }
+        }
+
+        private void SetLiveStatus(string? status)
+        {
+            if (_state != null)
+            {
+                _state.LiveStatus = status;
             }
         }
 

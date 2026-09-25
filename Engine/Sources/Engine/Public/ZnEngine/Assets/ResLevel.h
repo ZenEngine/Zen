@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Gameplay/WorldGameSettings.h> // ExperienceChoice
 #include <ZnCore/Misc/Guid.h>
 
 namespace zen
@@ -22,10 +23,13 @@ namespace zen
 
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
-		/** レベル設定: 既定の Experience(無効 = 指定なし)。 */
+		/** レベル設定: Experience の指定(継承 / 指定 / 構成なし)。 */
+		[[nodiscard]] ExperienceChoice DefaultExperienceChoice() const noexcept { return _defaultExperienceChoice; }
+		/** レベル設定: 既定の Experience(<see cref="DefaultExperienceChoice"/> が Use のとき)。 */
 		[[nodiscard]] const Guid& DefaultExperience() const noexcept { return _defaultExperience; }
 
 	private:
+		ExperienceChoice _defaultExperienceChoice{ ExperienceChoice::Inherit };
 		Guid _defaultExperience{};
 	};
 }

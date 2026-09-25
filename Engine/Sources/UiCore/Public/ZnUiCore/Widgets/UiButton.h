@@ -1,14 +1,15 @@
 #pragma once
 
 #include <ZnUiCore/Style/UiStyles.h>
-#include <ZnUiCore/Widgets/UiOverlay.h>
+#include <ZnUiCore/Widgets/UiContentWidget.h>
 
 namespace zen::ui
 {
 	class UiClickGesture;
 
 	/**
-	* ボタン(背景+任意コンテンツの重ね合わせ)。
+	* ボタン(背景 + 中身 1 つ)。中身の所有は UiContentWidget、配置は「中身の margin + 左右 / 上下の揃え」
+	* (UiAlignedContent。既定は中央)。アイコン + 文字のように並べたいときは中身にパネルを置く。
 	*
 	* - 視覚状態(Normal/Hovered/Pressed)は保持型で持ち、背景色は既定 0.1s の中断可能遷移で
 	*   ブレンドする(ホバーアウト途中に押されても現在の見た目の色から繋がる)。
@@ -16,7 +17,7 @@ namespace zen::ui
 	* - focusable(キーボード/パッドの Accept = クリック)。フォーカス中は枠線を描く。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiButton final : public UiOverlay
+	class ZNUICORE_API UiButton final : public UiContentWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:
@@ -29,13 +30,18 @@ namespace zen::ui
 
 		/** クリック(ポインタ/ナビ Accept 共通)のコールバック。 */
 		void SetOnClick(TDelegate<void()>&& callback);
+
+		void ApplyDesignerDefaults() override { SetPreferredSize(Vector2f{ 160.0f, 48.0f }); }
+
+		/** 中身の Slot = 中身の margin と左右 / 上下の揃え(アンカーは使わない)。 */
+		[[nodiscard]] UiSlotFields GetChildSlotFields() const noexcept override { return UiAlignedContent::kSlotFields; }
 		/** コマンドに束縛する(クリック=ルーターで実行。CanExecute でなければ無効表示・クリック無効)。 */
 		void SetCommand(const UiCommandId id) noexcept { _command = id; }
 		[[nodiscard]] UiCommandId GetCommand() const noexcept { return _command; }
 
-		void SetNormalColor(const UiColor& color);
-		void SetHoveredColor(const UiColor& color);
-		void SetPressedColor(const UiColor& color);
+		void SetNormalColor(const LinearColor& color);
+		void SetHoveredColor(const LinearColor& color);
+		void SetPressedColor(const LinearColor& color);
 		void SetCornerRadius(float radius);
 
 		/** 名前付きスタイルの一括適用(値コピー)。 */
@@ -61,6 +67,8 @@ namespace zen::ui
 		void OnNavAccept() override;
 
 	protected:
+		[[nodiscard]] Vector2f MeasureContent(const UiConstraints& constraints) override;
+		void ArrangeContent(const UiRect& finalRect) override;
 		[[nodiscard]] bool OnPointerEvent(const UiPointerEvent& event) override;
 		void PaintContent(UiPaintContext& context) override;
 
@@ -72,19 +80,19 @@ namespace zen::ui
 		UiAnimatedValue _backgroundColor{ 4 };
 
 		ZNPROPERTY()
-		UiColor _normalColor{ 0.20f, 0.22f, 0.27f, 0.90f };
+		LinearColor _normalColor{ LinearColor::FromSrgb(0.20f, 0.22f, 0.27f, 0.90f) };
 
 		ZNPROPERTY()
-		UiColor _hoveredColor{ 0.30f, 0.34f, 0.42f, 0.95f };
+		LinearColor _hoveredColor{ LinearColor::FromSrgb(0.30f, 0.34f, 0.42f, 0.95f) };
 
 		ZNPROPERTY()
-		UiColor _pressedColor{ 0.14f, 0.15f, 0.18f, 1.00f };
+		LinearColor _pressedColor{ LinearColor::FromSrgb(0.14f, 0.15f, 0.18f, 1.00f) };
 
 		ZNPROPERTY()
-		UiColor _disabledColor{ 0.16f, 0.17f, 0.19f, 0.55f };
+		LinearColor _disabledColor{ LinearColor::FromSrgb(0.16f, 0.17f, 0.19f, 0.55f) };
 
 		ZNPROPERTY()
-		UiColor _focusBorderColor{ 1.0f, 1.0f, 1.0f, 0.8f };
+		LinearColor _focusBorderColor{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.8f) };
 
 		ZNPROPERTY()
 		UiShadowStyle _shadow{};

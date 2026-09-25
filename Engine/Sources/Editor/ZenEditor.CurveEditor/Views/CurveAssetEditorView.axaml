@@ -70,11 +70,11 @@
       </Border>
       <Border Grid.Row="0" Grid.RowSpan="3" Grid.Column="1" Background="{DynamicResource ZenControlsBorderBrush}" />
       <tl:TimeRuler x:Name="Ruler" Grid.Row="0" Grid.Column="2"
-                    Viewport="{Binding Document.Time}" Playhead="{Binding Playhead, Mode=TwoWay}" />
+                    Viewport="{Binding Document.Time}" IsPlayheadVisible="False" IsScrubEnabled="False" />
       <v:CurveColorPreview x:Name="ColorPreview" Grid.Row="1" Grid.Column="2" Height="20"
                            Document="{Binding Document}" IsVisible="{Binding IsColorCurve}" />
       <cv:CurveEditorView x:Name="CurveView" Grid.Row="2" Grid.Column="2"
-                          State="{Binding Document.Curves}" Playhead="{Binding Playhead, Mode=TwoWay}" />
+                          State="{Binding Document.Curves}" IsPlayheadVisible="False" />
     </Grid>
   </Grid>
 </UserControl>

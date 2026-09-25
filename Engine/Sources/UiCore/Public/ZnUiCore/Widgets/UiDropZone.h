@@ -8,11 +8,11 @@ namespace zen::ui
 {
 	struct UiDropZoneStyle final
 	{
-		UiColor background{ 1.0f, 1.0f, 1.0f, 0.03f };
-		UiColor backgroundActive{ 0.55f, 0.85f, 1.0f, 0.15f };
-		UiColor border{ 1.0f, 1.0f, 1.0f, 0.2f };
-		UiColor borderActive{ 0.55f, 0.85f, 1.0f, 1.0f };
-		UiColor text{ 1.0f, 1.0f, 1.0f, 0.5f };
+		LinearColor background{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.03f) };
+		LinearColor backgroundActive{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 0.15f) };
+		LinearColor border{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.2f) };
+		LinearColor borderActive{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f) };
+		LinearColor text{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.5f) };
 		float fontSize{ 14.0f };
 		float cornerRadius{ 6.0f };
 	};

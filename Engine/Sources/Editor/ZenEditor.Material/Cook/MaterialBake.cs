@@ -46,6 +46,16 @@ namespace ZenEditor.Material.Cook
         public required byte[]? ForwardShader { get; init; }
 
         /// <summary>
+        /// エフェクトの粒用 PS(EffectParticleMaterialPixelStage = 粒の b0 で動く forward 段。EffectSystem.md §3-2)。
+        /// **Translucent/Additive のときだけ**非 null。コンパイルに失敗しても cook は通す(メッシュ用のマテリアルとしては
+        /// 使える)= null + <see cref="Warnings"/>(粒は組み込みスプライトで描かれる)。
+        /// </summary>
+        public byte[]? ParticleShader { get; init; }
+
+        /// <summary>cook を止めない問題(粒用 PS のコンパイル失敗など)。</summary>
+        public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
+
+        /// <summary>
         /// シャドウ depth 用 PS(マスク評価+discard のみ)。**Masked のときだけ**非 null。
         /// Opaque は null = product にチャンク自体が載らない(bulk 3 本のまま不変)。
         /// </summary>
@@ -97,6 +107,9 @@ namespace ZenEditor.Material.Cook
 
         // 半透明 forward のエントリ(Translucent/Additive のみ。MeshMaterialForwardPixelStage)。
         public const string ForwardEntryPoint = "PsMaterialForward";
+
+        // エフェクトの粒用エントリ(Translucent/Additive のみ。EffectParticleMaterialPixelStage)。
+        public const string ParticleEntryPoint = "PsMaterialParticle";
 
         // SingleLayerWater のエントリ(OceanWaterPixelStage。product 上は forward chunk に載る)。
         public const string WaterEntryPoint = "PsMaterialWater";
@@ -182,6 +195,14 @@ namespace ZenEditor.Material.Cook
                         return false;
                     }
                 }
+                // エフェクトの粒用 PS(同じマテリアルを粒にも貼れる)。失敗は警告(メッシュ用としては使える)。
+                byte[]? particleDxil = CompileCached(
+                    ComposeParticleShaderSource(compiled, additive), ParticleEntryPoint, out string particleLog);
+                var warnings = new List<string>();
+                if (particleDxil == null)
+                {
+                    warnings.Add($"Material particle PS のコンパイルに失敗(エフェクトの粒は組み込みスプライトで描かれます): {particleLog}");
+                }
                 result = new MaterialBakeResult
                 {
                     Compiled = compiled,
@@ -191,6 +212,8 @@ namespace ZenEditor.Material.Cook
                     PixelShader = null,
                     ResolveShader = null,
                     ForwardShader = forwardDxil,
+                    ParticleShader = particleDxil,
+                    Warnings = warnings,
                     ShadowShader = null,
                     ShadowDistanceShader = null,
                     VisBufferMaskShader = null,
@@ -298,6 +321,7 @@ namespace ZenEditor.Material.Cook
             uint visBufferMaskChunk = bake.VisBufferMaskShader != null ? nextChunk++ : 0xFFFFFFFFu;
             uint vertexChunk = bake.VertexShader != null ? nextChunk++ : 0xFFFFFFFFu;
             uint forwardChunk = bake.ForwardShader != null ? nextChunk++ : 0xFFFFFFFFu;
+            uint particleChunk = bake.ParticleShader != null ? nextChunk++ : 0xFFFFFFFFu;
             var product = new ZenEditor.Generated.Cpp.MaterialProductWriter
             {
                 SourceHash = bake.SourceHash,
@@ -305,6 +329,7 @@ namespace ZenEditor.Material.Cook
                 PixelShaderChunk = pixelChunk,
                 ResolveShaderChunk = resolveChunk,
                 ForwardShaderChunk = forwardChunk,
+                ParticleShaderChunk = particleChunk,
                 ShadowShaderChunk = shadowChunk,
                 ShadowDistanceShaderChunk = shadowDistanceChunk,
                 VisBufferMaskShaderChunk = visBufferMaskChunk,
@@ -372,6 +397,10 @@ namespace ZenEditor.Material.Cook
             if (bake.ForwardShader != null)
             {
                 bulk.Add(new(bake.ForwardShader, ContentAddressed: true)); // Translucent/Additive のみ(forwardChunk)
+            }
+            if (bake.ParticleShader != null)
+            {
+                bulk.Add(new(bake.ParticleShader, ContentAddressed: true)); // Translucent/Additive のみ(particleChunk。エフェクトの粒)
             }
             // CAS の場所は「最終的にこのファイルが置かれるディレクトリ」= outputPath のディレクトリ
             // (atomic publish の temp も同ディレクトリ内で rename されるので一致する)。
@@ -666,6 +695,25 @@ namespace ZenEditor.Material.Cook
             sb.AppendLine($"float4 {ForwardEntryPoint}(MeshVsOut input) : SV_Target0");
             sb.AppendLine("{");
             sb.AppendLine($"    return MeshMaterialForwardPixelStage<{compiled.MaterialTypeName}>(input, {(additive ? "true" : "false")});");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// エフェクトの粒用 PS ソースを組み立てる(Translucent/Additive のみ。EffectSystem.md §3-2)。
+        /// EffectParticleMaterialPixelStage は粒の b0(Passes/EffectSprite と共有)でパラメータを読み、evalSurface の前に
+        /// 粒の色を詰める(Particle Color ノード)。出力の契約は半透明 forward と同じ(premultiplied・Additive は alpha 0)。
+        /// </summary>
+        private static string ComposeParticleShaderSource(SlangCompileResult compiled, bool additive)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("import ZnShaders.Effects.EffectParticleMaterial;");
+            sb.Append(compiled.Source);
+            sb.AppendLine();
+            sb.AppendLine("[shader(\"pixel\")]");
+            sb.AppendLine($"float4 {ParticleEntryPoint}(EffectParticleVsOut input) : SV_Target0");
+            sb.AppendLine("{");
+            sb.AppendLine($"    return EffectParticleMaterialPixelStage<{compiled.MaterialTypeName}>(input, {(additive ? "true" : "false")});");
             sb.AppendLine("}");
             return sb.ToString();
         }

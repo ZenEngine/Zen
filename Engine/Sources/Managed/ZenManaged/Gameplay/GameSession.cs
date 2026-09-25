@@ -16,11 +16,14 @@ public enum PossessResult
 /// <summary>GameSession の起動の状態(Docs/Design/GameFramework.md §4)。</summary>
 public enum GameSessionState
 {
-    /// <summary>構成を読み込んでいる。通常のスクリプトの OnSimulate / Update はまだ始まらない。</summary>
+    /// <summary>構成を読み込んでいる。通常のスクリプトの OnSimulate / Update と、物理・アニメーションの時間はまだ進まない。</summary>
     Starting,
-    /// <summary>準備完了(構成なしの場合もここ)。通常のスクリプトが動く。</summary>
+    /// <summary>準備完了(構成なしの場合もここ)。ゲーム用シミュレーションの門が開き、通常のスクリプトが動く。</summary>
     Ready,
-    /// <summary>起動に失敗した(Experience を読めない・GameRules の型を解決できない等)。通常のスクリプトは始まらない。</summary>
+    /// <summary>
+    /// 起動に失敗した(Experience を読めない・GameRules の型を解決できない・必須の初回 Body を出せない等)。門は閉じたまま
+    /// (通常のスクリプトも物理も進まない。描画は動く)。
+    /// </summary>
     Failed,
 }
 
@@ -30,9 +33,9 @@ public enum GameSessionState
 /// <para>寿命: Play 開始で作られ、Play 停止で終了する(エディタでは同じプロセスで何度も作り直される)。World をまたいで
 /// 続き、参加者はセッションに、GameRules・Body の操作権は World ごとのスコープに属する。<see cref="Current"/> は Play 中だけ非 null。</para>
 ///
-/// <para>起動(§4): 構成(Experience)を決めて読み込み、GameRules を作り、参加者を用意して初回スポーンを済ませてから
-/// <see cref="GameSessionState.Ready"/> にする。それまで ScriptHost は通常のスクリプトの OnSimulate / Update を始めない。
-/// 構成が無ければすぐ Ready(参加者も GameRules も作らない)。</para>
+/// <para>起動(§4): 構成(Experience)を決めて読み込み、GameRules を作り、参加者を用意して開始(初回スポーン)を済ませてから
+/// <see cref="GameSessionState.Ready"/> にする。それまで World のゲーム用シミュレーションの門(native の WorldGameplayGate)を
+/// 閉じ、ScriptHost は通常のスクリプトの OnSimulate / Update を始めない。構成が無ければすぐ Ready(参加者も GameRules も作らない)。</para>
 ///
 /// <para>停止の順序(ScriptHost が駆動): ① <see cref="IsActive"/>=false → ② 全スクリプトの OnDisable → ③ 全 ZnTask キャンセル →
 /// ④ World スコープ(GameRules.OnEnd・操作権)→ セッションのスコープを逆順に解放 → Current=null。Body の Entity は World の持ち物なので破棄しない。</para>
@@ -44,6 +47,7 @@ public sealed class GameSession
     private static GameSession? _current;
 
     private readonly List<Participant> _participants = new();
+    private readonly TypedStateStore _state = new();
     private readonly List<Participant> _lostScratch = new();
     private readonly List<Entity> _lostBodies = new();
     private int _nextParticipantId = 1;
@@ -112,6 +116,16 @@ public sealed class GameSession
     /// <summary>準備完了になった(<see cref="GameSessionState.Ready"/> へ遷移したとき 1 回)。</summary>
     public event Action? Ready;
 
+    /// <summary>
+    /// セッション全体の状態(キャンペーンの進行・World をまたいで持ち越すもの)。型ごとに 1 個を遅延生成して返す。
+    /// World の切り替えでは消えない(World の状態は GameRules、参加者ごとの状態は <see cref="Participant.GetState{T}"/>)。
+    /// ゲームアセンブリの型もここに置けるが、ホットリロードでは破棄される(旧アセンブリを掴まないため)。
+    /// </summary>
+    public T GetState<T>() where T : class, new() => _state.Get<T>();
+
+    /// <summary>状態を持っているか(生成はしない)。</summary>
+    public bool TryGetState<T>(out T? state) where T : class => _state.TryGet(out state);
+
     // ===== 起動 =====
 
     /// <summary>通常のスクリプトを動かしてよいか(Play 中でなければ true。ScriptHost のゲート)。</summary>
@@ -121,9 +135,19 @@ public sealed class GameSession
     private void BeginStartup()
     {
         StartupSettings settings = ReadSettings();
+        if (!settings.Specified)
+        {
+            if (!string.IsNullOrEmpty(settings.ExperienceSource))
+            {
+                Native.LogInfo($"GameSession: 構成なし({settings.ExperienceSource})");
+            }
+            MarkReady(); // 構成なし: 参加者も GameRules も作らない
+            return;
+        }
+        SetGameplayOpen(false); // 準備完了まで World のゲーム用シミュレーションを止める(描画・ロードは動く)
         if (!settings.Experience.IsValid)
         {
-            MarkReady(); // 構成なし: 参加者も GameRules も作らない
+            Fail($"Experience が「指定」ですが資産が空です({settings.ExperienceSource})");
             return;
         }
         object? previousOwner = ZnTaskScheduler.CurrentOwner;
@@ -167,6 +191,7 @@ public sealed class GameSession
     /// </summary>
     internal async ZnTask<bool> BeginWorldAsync(ExperienceDefinition experience, string? projectDefaultRules, string experienceSource)
     {
+        SetGameplayOpen(false); // この World の準備が終わるまで止める(起動時は既に閉じている。World の切り替えではここで閉じる)
         if (!CreateRules(experience, projectDefaultRules, experienceSource))
         {
             return false;
@@ -205,7 +230,20 @@ public sealed class GameSession
         {
             return false; // 待っている間に止まった / World が替わった
         }
-        return StartWorld();
+        bool started;
+        try
+        {
+            started = await StartWorldAsync(rules);
+        }
+        catch (OperationCanceledException)
+        {
+            return false; // Play 停止・World の終了
+        }
+        if (started && State == GameSessionState.Ready)
+        {
+            SetGameplayOpen(true); // World の切り替え(起動時は MarkReady が開く)
+        }
+        return started;
     }
 
     /// <summary>GameRules の型を決めて作る(§2: Experience の指定 → プロジェクトの既定 → エンジン標準)。</summary>
@@ -255,8 +293,11 @@ public sealed class GameSession
         return true;
     }
 
-    /// <summary>OnStart・ローカル参加者の用意(既にいれば作らない)・各参加者の初回スポーン(OnParticipantReady)。</summary>
-    private bool StartWorld()
+    /// <summary>
+    /// OnStart・ローカル参加者の用意(既にいれば作らない)・各参加者の開始(OnParticipantReadyAsync。既定 = 初回スポーン)。
+    /// 開始の失敗は起動失敗(<see cref="Fail"/> して false)。
+    /// </summary>
+    private async ZnTask<bool> StartWorldAsync(GameRules rules)
     {
         if (!InvokeRules(static r => r.OnStart(), "OnStart"))
         {
@@ -273,9 +314,57 @@ public sealed class GameSession
         }
         foreach (Participant participant in _participants.ToArray())
         {
-            InvokeRules(r => r.OnParticipantReady(participant), "OnParticipantReady");
+            if (!participant.IsActive)
+            {
+                continue;
+            }
+            ParticipantStart start = await StartParticipantAsync(rules, participant);
+            if (!IsActive || !ReferenceEquals(Rules, rules))
+            {
+                return false; // 待っている間に止まった / World が替わった
+            }
+            if (!start.Succeeded)
+            {
+                Fail(start.FailureReason ?? $"{participant.Name} を開始できません");
+                return false;
+            }
         }
         return true;
+    }
+
+    /// <summary>GameRules.OnParticipantReadyAsync を World の ZnTask owner の下で呼ぶ(例外は失敗の結果にする)。</summary>
+    private async ZnTask<ParticipantStart> StartParticipantAsync(GameRules rules, Participant participant)
+    {
+        object? previousOwner = ZnTaskScheduler.CurrentOwner;
+        string previousOwnerName = ZnTaskScheduler.CurrentOwnerName;
+        ZnTaskScheduler.CurrentOwner = _worldOwner;
+        ZnTaskScheduler.CurrentOwnerName = rules.GetType().Name;
+        ZnTask<ParticipantStart> pending;
+        try
+        {
+            pending = rules.OnParticipantReadyAsync(participant);
+        }
+        catch (Exception e)
+        {
+            return ParticipantStart.Failed($"GameRules.OnParticipantReadyAsync が例外を投げました({participant.Name}): {e.Message}");
+        }
+        finally
+        {
+            ZnTaskScheduler.CurrentOwner = previousOwner;
+            ZnTaskScheduler.CurrentOwnerName = previousOwnerName;
+        }
+        try
+        {
+            return await pending;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            return ParticipantStart.Failed($"GameRules.OnParticipantReadyAsync が失敗しました({participant.Name}): {e.Message}");
+        }
     }
 
     /// <summary>World を終える(GameRules.OnEnd → World の継続をキャンセル → 操作権を外す)。参加者は残る。</summary>
@@ -303,6 +392,7 @@ public sealed class GameSession
             return;
         }
         State = GameSessionState.Ready;
+        SetGameplayOpen(true);         // 物理・アニメーションの時間を進め始める
         ScriptHost.OnGameplayReady(); // 保留していた OnSimulate を始める
         try
         {
@@ -318,7 +408,17 @@ public sealed class GameSession
     {
         State = GameSessionState.Failed;
         FailureReason = reason;
-        Native.LogError($"GameSession の起動に失敗しました: {reason}(通常のスクリプトは始まりません)");
+        SetGameplayOpen(false); // 門は閉じたまま(ゲームは始まらない。描画は動く)
+        Native.LogError($"GameSession の起動に失敗しました: {reason}(ゲームは始まりません)");
+    }
+
+    /// <summary>active world のゲーム用シミュレーションの門(native の WorldGameplayGate)を開閉する。</summary>
+    private static unsafe void SetGameplayOpen(bool open)
+    {
+        if (Native.Api.SetGameplayOpen != null)
+        {
+            Native.Api.SetGameplayOpen(open ? 1 : 0);
+        }
     }
 
     /// <summary>GameRules を呼ぶ(World の ZnTask owner の下で。例外はログして false)。</summary>
@@ -349,18 +449,31 @@ public sealed class GameSession
         }
     }
 
-    private readonly record struct StartupSettings(ResourceRef Experience, string ExperienceSource, string? DefaultRules);
+    /// <summary>
+    /// 起動構成の決定結果。<see cref="Specified"/> = false は構成なし(明示・または全層が継承)。true で Experience が無効なのは
+    /// 「指定」なのに資産が空の層(起動エラー)。
+    /// </summary>
+    private readonly record struct StartupSettings(bool Specified, ResourceRef Experience, string ExperienceSource, string? DefaultRules);
 
-    /// <summary>起動構成を native(WorldGameSettings)から読む。Experience = 起動時の指定 > レベル > プロジェクト。</summary>
+    // 層ごとの指定(native の ExperienceChoice と同じ数値)。
+    private const byte ChoiceInherit = 0;
+    private const byte ChoiceUse = 1;
+    private const byte ChoiceNone = 2;
+
+    /// <summary>
+    /// 起動構成を native(WorldGameSettings)から読む(GameFramework.md §2)。層 = 起動時の指定 &gt; レベル &gt; プロジェクト。
+    /// 最初に「継承」でない層で決まる(「構成なし」の明示で下の層の既定を止められる)。
+    /// </summary>
     private static unsafe StartupSettings ReadSettings()
     {
         if (Native.Api.GetGameSettings == null)
         {
             return default;
         }
+        byte* choices = stackalloc byte[3];
         ulong* guids = stackalloc ulong[6];
         byte* rules = stackalloc byte[512];
-        int rulesLength = Native.Api.GetGameSettings(guids, rules, 512);
+        int rulesLength = Native.Api.GetGameSettings(choices, guids, rules, 512);
         if (rulesLength < 0)
         {
             return default; // 設定の無い World(ヘッドレスのテスト等)= 構成なし
@@ -371,13 +484,19 @@ public sealed class GameSession
         string[] sources = ["起動時の指定", "レベル設定", "プロジェクト設定"];
         for (int i = 0; i < 3; ++i)
         {
-            var experience = new ResourceRef { Low = guids[i * 2], High = guids[i * 2 + 1] };
-            if (experience.IsValid)
+            switch (choices[i])
             {
-                return new StartupSettings(experience, sources[i], defaultRules);
+                case ChoiceInherit:
+                    continue;
+                case ChoiceNone:
+                    return new StartupSettings(false, default, sources[i], defaultRules);
+                case ChoiceUse:
+                    return new StartupSettings(true, new ResourceRef { Low = guids[i * 2], High = guids[i * 2 + 1] }, sources[i], defaultRules);
+                default:
+                    continue; // 未知の値は継承として扱う
             }
         }
-        return new StartupSettings(default, string.Empty, defaultRules);
+        return new StartupSettings(false, default, string.Empty, defaultRules);
     }
 
     // ===== 参加者 =====
@@ -768,12 +887,14 @@ public sealed class GameSession
         {
             participant.DropCollectibleState();
         }
+        session._state.DropCollectible();
         session.BodyLost = DropCollectibleHandlers(session.BodyLost);
         session.Ready = DropCollectibleHandlers(session.Ready);
-        // GameRules / Experience がゲームの型なら作り直す(ゲームの型を掴まない。状態は持たない約束)。
+        // GameRules / Experience がゲームの型なら作り直す(ゲームの型を掴まない)。フィールドは引き継げるものだけ控えておく。
         if (session.Rules is { } rules && rules.GetType().Assembly.IsCollectible)
         {
             session._pendingRulesRecreate = true;
+            session._rulesCarryOver = GameRulesCarryOver.Capture(rules);
             session.Rules = null;
         }
         if (session.Experience is { } experience && experience.GetType().Assembly.IsCollectible)
@@ -792,8 +913,10 @@ public sealed class GameSession
             return;
         }
         session._pendingRulesRecreate = false;
+        Dictionary<string, object?>? carryOver = session._rulesCarryOver;
+        session._rulesCarryOver = null;
         StartupSettings settings = ReadSettings();
-        if (!settings.Experience.IsValid)
+        if (!settings.Specified || !settings.Experience.IsValid)
         {
             return;
         }
@@ -813,10 +936,16 @@ public sealed class GameSession
         }
         rules.Session = session;
         rules.Experience = experience;
+        if (carryOver != null)
+        {
+            GameRulesCarryOver.Apply(rules, carryOver);
+        }
         session.Rules = rules;
+        session.InvokeRules(static r => r.OnReloaded(), "OnReloaded"); // World は続いている(OnStart は呼ばない)
     }
 
     private bool _pendingRulesRecreate;
+    private Dictionary<string, object?>? _rulesCarryOver;
 
     private static T? DropCollectibleHandlers<T>(T? handlers) where T : Delegate
     {

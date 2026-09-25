@@ -12,6 +12,18 @@ namespace ZenEditor.Effect
         public void RegisterServices(IServiceCollection services)
         {
             services.AddSingleton<IModuleContribution, EffectContribution>();
+            // 開いている Effect ドキュメントの置き場(エディタのタブと Operations の effect.edit が共有する)。
+            // 参照先 Effect は保存済みのソースを索引から引く(EffectSystem.md §1-1)。
+            services.AddSingleton<Editing.IEffectDocumentRegistry>(sp =>
+            {
+                IAssetRegistry? registry = sp.GetService<IAssetRegistry>();
+                IContentMount? mount = sp.GetService<IContentMount>();
+                IAssetTypeRegistry? types = sp.GetService<IAssetTypeRegistry>();
+                Compile.EffectReferenceResolver? references = registry != null && mount != null && types != null
+                    ? Compile.EffectReferenceResolvers.FromRegistry(registry, mount, new AssetSerializer(types))
+                    : null;
+                return new Editing.EffectDocumentRegistry(references);
+            });
         }
     }
 

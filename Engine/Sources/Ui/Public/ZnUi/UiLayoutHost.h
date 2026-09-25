@@ -12,11 +12,15 @@ namespace zen
 
 	namespace ui
 	{
-		class UiRoot;
+		class UiScreen;
+		class UiScreenStack;
+		class UiWidget;
 	}
 
 	/**
-	* マークアップ(JSON)からウィジェットツリーを作り、UiRoot のレイヤーへ載せる橋渡し。
+	* マークアップ(JSON)からウィジェットツリーを作り、**画面として画面スタックへ積む**橋渡し(UiFramework.md §2)。
+	* ルートが UiScreen ならそのまま、そうでなければ既定の UiScreen(inputMode = All・フォーカスを取る)で包んで積む。
+	* 読み直すと、このホストが前回積んだ画面を外して新しい画面を積む(他の画面には触れない)。
 	*
 	* 2つの入口を持つ:
 	*  - **cooked**: `LoadAsset(resources, path)` … .znasset(ResUiLayout)をロードして構築
@@ -29,7 +33,8 @@ namespace zen
 	class ZNUI_API UiLayoutHost final
 	{
 	public:
-		UiLayoutHost(ui::UiRoot& root, uint32_t layer);
+		/** screens の layer(レイヤー名)へ積む。 */
+		UiLayoutHost(ui::UiScreenStack& screens, StringView layer);
 
 		/** 生の JSON ファイルから構築する(dev 経路。以後この path が監視対象)。 */
 		bool LoadFile(PathView path);
@@ -42,6 +47,9 @@ namespace zen
 
 		/** 現在のレイアウトを外す。 */
 		void Clear();
+
+		/** マークアップのルート(包んだ場合は包まれた側。読み込んでいなければ nullptr)。エディタのノード対応の起点。 */
+		[[nodiscard]] ui::UiWidget* GetContentRoot() const noexcept { return _content; }
 
 		//--- ホットリロード(dev)
 
@@ -57,8 +65,13 @@ namespace zen
 	private:
 		[[nodiscard]] bool ReadFileText(PathView path, String& outText);
 
-		ui::UiRoot* _root;
-		uint32_t _layer;
+		/** 前回の画面を外して tree を画面として積む。 */
+		void Show(std::unique_ptr<ui::UiWidget> tree);
+
+		ui::UiScreenStack* _screens;
+		String _layer;
+		ui::UiScreen* _screen{ nullptr };	// このホストが積んだ画面(非所有=スタックが所有)
+		ui::UiWidget* _content{ nullptr };	// マークアップのルート
 		Path _watchedPath{};
 		String _loadedMarkup{};	// 監視の比較元(内容一致なら再構築しない)
 		String _lastError{};

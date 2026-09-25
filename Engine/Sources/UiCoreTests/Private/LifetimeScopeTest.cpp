@@ -127,8 +127,8 @@ namespace
 		root.UpdateLayout();
 		ASSERT_EQ(listPtr->GetChildren().size(), 50u);
 		EXPECT_EQ(built, 50);
-		const UiWidget* const w7{ listPtr->GetChildren()[7].get() };
-		const UiWidget* const w42{ listPtr->GetChildren()[42].get() };
+		const UiWidget* const w7{ listPtr->GetChildren()[7] };
+		const UiWidget* const w42{ listPtr->GetChildren()[42] };
 		const UiLifetimeToken token7{ w7->GetLifetimeToken() };
 
 		// 逆順 + 一部削除: 生き残った key はポインタが同じ、削除された key のトークンは死ぬ。
@@ -148,7 +148,7 @@ namespace
 		}
 		ASSERT_EQ(listPtr->GetChildren().size(), 49u);
 		EXPECT_EQ(built, 50);	// 再構築なし
-		EXPECT_EQ(listPtr->GetChildren()[49 - 1 - 7].get(), w7);	// 7 は逆順で index 41
+		EXPECT_EQ(listPtr->GetChildren()[49 - 1 - 7], w7);	// 7 は逆順で index 41
 		EXPECT_TRUE(token7.IsAlive());
 		// 追加: 新 key だけ build。
 		{

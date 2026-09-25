@@ -53,6 +53,7 @@ namespace zen
 			drop(_visBufferMaskShader);
 			drop(_vertexShader);
 			drop(_forwardShader);
+			drop(_particleShader);
 			_bulkEvicted = true;
 		}
 		[[nodiscard]] bool HasBulkResident() const override { return !_bulkEvicted; }
@@ -69,6 +70,7 @@ namespace zen
 				_visBufferMaskShader = std::move(other._visBufferMaskShader);
 				_vertexShader = std::move(other._vertexShader);
 				_forwardShader = std::move(other._forwardShader);
+				_particleShader = std::move(other._particleShader);
 				_bulkEvicted = false;
 			}
 		}
@@ -80,6 +82,7 @@ namespace zen
 		[[nodiscard]] bool HasShadowDistancePixelShader() const noexcept { return _hasShadowDistanceShader; }
 		[[nodiscard]] bool HasVisBufferMaskPixelShader() const noexcept { return _hasVisBufferMaskShader; }
 		[[nodiscard]] bool HasForwardPixelShader() const noexcept { return _hasForwardShader; }
+		[[nodiscard]] bool HasParticlePixelShader() const noexcept { return _hasParticleShader; }
 
 		/** 生成 PS の DXIL(空なら既定マテリアルで描く)。 */
 		[[nodiscard]] Span<const std::byte> PixelShader() const
@@ -144,6 +147,15 @@ namespace zen
 		[[nodiscard]] Span<const std::byte> ForwardPixelShader() const
 		{
 			return Span<const std::byte>{ _forwardShader.data(), _forwardShader.size() };
+		}
+
+		/**
+		* エフェクトの粒用の生成 PS DXIL(Translucent/Additive のみ・任意)。空 = 粒はこのマテリアルで描けない
+		* (旧 cooked など。エフェクト側が組み込みスプライトへ倒す)。
+		*/
+		[[nodiscard]] Span<const std::byte> ParticlePixelShader() const
+		{
+			return Span<const std::byte>{ _particleShader.data(), _particleShader.size() };
 		}
 
 		/** 半透明(Translucent/Additive)か。true なら G-Buffer 系 PS は不在で forward PS が必須。 */
@@ -217,6 +229,7 @@ namespace zen
 		std::vector<std::byte> _visBufferMaskShader{};  // bulk チャンク(Masked のみ)
 		std::vector<std::byte> _vertexShader{};         // bulk チャンク(WPO のみ。生成 VS)
 		std::vector<std::byte> _forwardShader{};        // bulk チャンク(Translucent/Additive のみ)
+		std::vector<std::byte> _particleShader{};       // bulk チャンク(Translucent/Additive のみ・任意。エフェクトの粒用)
 		std::vector<std::byte> _paramBlock{};    // bulk チャンク
 		Span<const MaterialProductTexture> _textures{};     // product blob 内 view(検証済み)
 		Span<const MaterialProductParameter> _parameters{}; // product blob 内 view(検証済み)
@@ -234,5 +247,6 @@ namespace zen
 		bool _hasVisBufferMaskShader{ false };
 		bool _hasVertexShader{ false };
 		bool _hasForwardShader{ false };
+		bool _hasParticleShader{ false };
 	};
 }

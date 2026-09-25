@@ -18,7 +18,7 @@ namespace zen::ui::UiHitTest
 		if (childrenReachable)
 		{
 			// 後の兄弟ほど手前(paint 順の逆に探索)。SelfHitTestInvisible は子だけ判定する。
-			const Span<const std::unique_ptr<UiWidget>> children{ root.GetChildren() };
+			const UiChildList children{ root.GetChildren() };
 			for (std::size_t i{ children.size() }; i-- > 0;)
 			{
 				if (UiWidget* const hit{ Query(*children[i], position) })

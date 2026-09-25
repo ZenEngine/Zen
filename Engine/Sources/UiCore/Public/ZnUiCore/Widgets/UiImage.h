@@ -1,7 +1,7 @@
 #pragma once
 
-#include <ZnUiCore/Paint/UiColor.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Paint/UiVertexColor.h>
+#include <ZnUiCore/Widgets/UiLeafWidget.h>
 
 #include <cstdint>
 
@@ -13,7 +13,7 @@ namespace zen::ui
 	* サイズは SetPreferredSize / アンカーで決める(テクスチャ原寸への自動フィットは持たない)。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiImage final : public UiWidget
+	class ZNUICORE_API UiImage final : public UiLeafWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:
@@ -32,8 +32,10 @@ namespace zen::ui
 		[[nodiscard]] uint32_t GetTexture() const noexcept { return _texture; }
 		[[nodiscard]] Vector2f GetTextureSize() const noexcept { return _textureSize; }
 
-		void SetTint(const UiColor& tint);
-		[[nodiscard]] const UiColor& GetTint() const noexcept { return _tint; }
+		void SetTint(const LinearColor& tint);
+
+		void ApplyDesignerDefaults() override { SetPreferredSize(Vector2f{ 100.0f, 100.0f }); }
+		[[nodiscard]] const LinearColor& GetTint() const noexcept { return _tint; }
 
 		/**
 		* 9-slice の分割幅(**テクセル単位**。0なら通常の引き伸ばし)。角は原寸のまま辺と中央が伸びる。
@@ -47,7 +49,7 @@ namespace zen::ui
 		[[nodiscard]] float GetCornerRadius() const noexcept { return _cornerRadius; }
 
 		/** 線形グラデーション塗り(テクスチャ無しのとき。tint の代わりに使う)。 */
-		void SetGradient(const UiColor& start, const UiColor& end, bool vertical = true);
+		void SetGradient(const LinearColor& start, const LinearColor& end, bool vertical = true);
 		void ClearGradient();
 		[[nodiscard]] bool HasGradient() const noexcept { return _hasGradient; }
 
@@ -60,7 +62,7 @@ namespace zen::ui
 		Vector2f _textureSize{};
 
 		ZNPROPERTY()
-		UiColor _tint{ UiColor::White };
+		LinearColor _tint{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
 
 		ZNPROPERTY()
 		UiMargin _nineSlice{};
@@ -69,10 +71,10 @@ namespace zen::ui
 		float _cornerRadius{ 0.0f };
 
 		ZNPROPERTY()
-		UiColor _gradientStart{ UiColor::White };
+		LinearColor _gradientStart{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
 
 		ZNPROPERTY()
-		UiColor _gradientEnd{ UiColor::White };
+		LinearColor _gradientEnd{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
 
 		ZNPROPERTY()
 		bool _gradientVertical{ true };

@@ -26,6 +26,7 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Gameplay/PlayerStart.h> // プレイヤー開始地点の検索(native api)
 #include <ZnEngine/Gameplay/WorldGameSettings.h> // 起動構成(native api v28)
+#include <ZnEngine/Gameplay/WorldGameplayGate.h> // ゲーム用シミュレーションの門(native api v29)
 #include <ZnEngine/Input/WorldInputAttachment.h> // Possess の入力結線(native api v24)
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
@@ -65,7 +66,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 28 }; // v28: 起動構成(getGameSettings)と開始地点の候補(collectPlayerStarts)
+		constexpr int32_t kScriptInteropVersion{ 29 }; // v29: 起動構成の層ごとの指定(継承/指定/構成なし)と setGameplayOpen
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -199,12 +200,16 @@ namespace zen
 			int32_t (*scriptDataCopy)(uint64_t guidLow, uint64_t guidHigh, uint8_t* outTypeName, int32_t typeNameCapacity,
 				uint8_t* outValues, int32_t valuesCapacity);
 			//--- ゲームフレームワーク v1(v28。Docs/Design/GameFramework.md §2・§5)。
-			//    getGameSettings: active world の WorldGameSettings(Experience の Guid 3 組 = 起動時の指定・レベル・プロジェクト)と
-			//      プロジェクトの既定の GameRules の型名。戻り = 型名のバイト数(-1 = 設定が無い World)。
+			//    getGameSettings: active world の WorldGameSettings(層 3 つ = 起動時の指定・レベル・プロジェクトの指定
+			//      [ExperienceChoice の数値] と Experience の Guid)と、プロジェクトの既定の GameRules の型名。
+			//      戻り = 型名のバイト数(-1 = 設定が無い World)。v29 で指定を追加。
 			//    collectPlayerStarts: 有効な開始地点(番号の突き合わせ済み)を entity・位置・回転・受け入れ番号で返す。戻り = 実個数。 ---
-			int32_t (*getGameSettings)(uint64_t* outExperienceGuids, uint8_t* outRulesUtf8, int32_t rulesCapacity);
+			int32_t (*getGameSettings)(uint8_t* outChoices, uint64_t* outExperienceGuids, uint8_t* outRulesUtf8, int32_t rulesCapacity);
 			int32_t (*collectPlayerStarts)(int32_t playerIndex, uint64_t* outEntities, float* outPositionsXyz,
 				float* outRotationsXyzw, int32_t* outPlayerIndices, int32_t capacity);
+			//--- v29: active world のゲーム用シミュレーションの門(WorldGameplayGate。GameFramework.md §4)を開閉する。
+			//    GameSession が起動中は閉じ、準備完了で開く。門の無い World では何もしない。 ---
+			void (*setGameplayOpen)(int32_t open);
 		};
 
 		struct ScriptManagedApi final
@@ -917,7 +922,7 @@ namespace zen
 
 		//--- ゲームフレームワーク v1(native api。v28) ---
 
-		int32_t NativeGetGameSettings(uint64_t* outExperienceGuids, uint8_t* outRulesUtf8, const int32_t rulesCapacity)
+		int32_t NativeGetGameSettings(uint8_t* outChoices, uint64_t* outExperienceGuids, uint8_t* outRulesUtf8, const int32_t rulesCapacity)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			const WorldGameSettings* const settings{
@@ -927,10 +932,20 @@ namespace zen
 				return -1;
 			}
 			const Guid guids[3]{ settings->launchExperience, settings->levelExperience, settings->projectExperience };
+			// プロジェクトは最下層: 有効な id = 指定、無ければ構成なし(継承先が無い)。
+			const ExperienceChoice choices[3]{
+				settings->launchChoice,
+				settings->levelChoice,
+				settings->projectExperience.IsValid() ? ExperienceChoice::Use : ExperienceChoice::None,
+			};
 			for (int32_t i = 0; i < 3; ++i)
 			{
 				outExperienceGuids[i * 2] = guids[i].low;
 				outExperienceGuids[i * 2 + 1] = guids[i].high;
+				if (outChoices != nullptr)
+				{
+					outChoices[i] = static_cast<uint8_t>(choices[i]);
+				}
 			}
 			const std::string rules{ ToUtf8(settings->projectDefaultRules.ToView()) };
 			if (outRulesUtf8 != nullptr && static_cast<size_t>(rulesCapacity) >= rules.size() && !rules.empty())
@@ -938,6 +953,19 @@ namespace zen
 				std::memcpy(outRulesUtf8, rules.data(), rules.size());
 			}
 			return static_cast<int32_t>(rules.size());
+		}
+
+		void NativeSetGameplayOpen(const int32_t open)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr)
+			{
+				return;
+			}
+			if (WorldGameplayGate* const gate{ impl->activeWorld->Subsystems().Get<WorldGameplayGate>() })
+			{
+				gate->SetOpen(open != 0);
+			}
 		}
 
 		int32_t NativeCollectPlayerStarts(const int32_t playerIndex, uint64_t* outEntities, float* outPositionsXyz,
@@ -1709,6 +1737,7 @@ namespace zen
 		_impl->nativeApi.scriptDataCopy = &NativeScriptDataCopy;
 		_impl->nativeApi.getGameSettings = &NativeGetGameSettings;
 		_impl->nativeApi.collectPlayerStarts = &NativeCollectPlayerStarts;
+		_impl->nativeApi.setGameplayOpen = &NativeSetGameplayOpen;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1

@@ -1,9 +1,9 @@
 #pragma once
 
 #include <ZnCore/Strings/String.h>
-#include <ZnUiCore/Paint/UiColor.h>
+#include <ZnUiCore/Paint/UiVertexColor.h>
 #include <ZnUiCore/Text/UiFontProvider.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Widgets/UiLeafWidget.h>
 
 namespace zen::ui
 {
@@ -12,7 +12,7 @@ namespace zen::ui
 	* テキスト/フォントサイズの変更はレイアウトを、色の変更は再描画のみを無効化する。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiTextBlock final : public UiWidget
+	class ZNUICORE_API UiTextBlock final : public UiLeafWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:
@@ -29,13 +29,15 @@ namespace zen::ui
 		}
 
 		void SetText(StringView text);
+
+		void ApplyDesignerDefaults() override { SetText(u8"Text"); }
 		[[nodiscard]] StringView GetText() const noexcept { return _text.ToView(); }
 
 		void SetFontSize(float size);
 		[[nodiscard]] float GetFontSize() const noexcept { return _font.size; }
 
-		void SetColor(const UiColor& color);
-		[[nodiscard]] const UiColor& GetColor() const noexcept { return _color; }
+		void SetColor(const LinearColor& color);
+		[[nodiscard]] const LinearColor& GetColor() const noexcept { return _color; }
 
 	protected:
 		[[nodiscard]] Vector2f MeasureContent(const UiConstraints& constraints) override;
@@ -49,7 +51,7 @@ namespace zen::ui
 		UiFontDesc _font{};
 
 		ZNPROPERTY()
-		UiColor _color{ UiColor::White };
+		LinearColor _color{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
 
 		// shaping キャッシュ(テキスト/フォント/折返し幅/グリフキャッシュ世代が変わった時のみ再整形)。
 		UiShapedText _shaped;

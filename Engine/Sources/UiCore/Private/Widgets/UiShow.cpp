@@ -4,17 +4,6 @@
 
 namespace zen::ui
 {
-	void UiShow::SetChild(std::unique_ptr<UiWidget> child)
-	{
-		ZEN_ASSERT(_child == nullptr);
-		ZEN_ASSERT(!IsMounted());
-		_child = std::move(child);
-		if (_child != nullptr)
-		{
-			SetParent(*_child, this);
-		}
-	}
-
 	void UiShow::SetShown(const bool shown)
 	{
 		if (_shown == shown)
@@ -35,7 +24,7 @@ namespace zen::ui
 					GetRoot()->CancelDeferredHide(*this);
 				}
 			}
-			if (IsMounted() && _child != nullptr && !_child->IsMounted())
+			if (IsMounted() && GetContent() != nullptr && !GetContent()->IsMounted())
 			{
 				MountChild();
 			}
@@ -57,7 +46,7 @@ namespace zen::ui
 		}
 		else
 		{
-			if (fade != nullptr && fade->duration > 0.0f && IsMounted() && _child != nullptr && _child->IsMounted())
+			if (fade != nullptr && fade->duration > 0.0f && IsMounted() && GetContent() != nullptr && GetContent()->IsMounted())
 			{
 				// 退場フェード: マウント・レイアウトを維持したまま薄くし、完了時に遅延 unmount。
 				_pendingHide = true;
@@ -67,7 +56,7 @@ namespace zen::ui
 			}
 			else
 			{
-				if (_child != nullptr && _child->IsMounted())
+				if (GetContent() != nullptr && GetContent()->IsMounted())
 				{
 					UnmountChild();
 				}
@@ -83,7 +72,7 @@ namespace zen::ui
 			return;
 		}
 		_pendingHide = false;
-		if (_child != nullptr && _child->IsMounted())
+		if (GetContent() != nullptr && GetContent()->IsMounted())
 		{
 			UnmountChild();
 		}
@@ -92,30 +81,24 @@ namespace zen::ui
 
 	Vector2f UiShow::MeasureContent(const UiConstraints& constraints)
 	{
-		if (!IsPresent() || _child == nullptr)
-		{
-			return Vector2f{};
-		}
-		const UiMargin& margin{ _child->GetLayoutParams().margin };
-		const Vector2f available{
-			constraints.HasBoundedWidth() ? constraints.max.GetX() - margin.Horizontal() : kUiUnbounded,
-			constraints.HasBoundedHeight() ? constraints.max.GetY() - margin.Vertical() : kUiUnbounded };
-		const Vector2f childSize{ _child->Measure(UiConstraints::Loose(available)) };
-		return Vector2f{ childSize.GetX() + margin.Horizontal(), childSize.GetY() + margin.Vertical() };
+		// 計測は「margin ぶん狭い空間(0 未満にしない)+ margin」= ボタンと同じ共通処理。
+		return IsPresent() ? UiAlignedContent::Measure(GetContent(), constraints) : Vector2f{};
 	}
 
 	void UiShow::ArrangeContent(const UiRect& finalRect)
 	{
-		if (IsPresent() && _child != nullptr)
+		// 配置は margin を除いた領域いっぱい(Show は揃えを読まない = Slot は margin だけ)。
+		UiWidget* const content{ GetContent() };
+		if (IsPresent() && content != nullptr)
 		{
-			_child->Arrange(finalRect.Deflate(_child->GetLayoutParams().margin));
+			content->Arrange(finalRect.Deflate(content->GetLayoutParams().margin));
 		}
 	}
 
 	void UiShow::OnMounted()
 	{
 		// 条件 binding より前に静的に表示指定されていた場合の取りこぼし防止。
-		if (_shown && _child != nullptr && !_child->IsMounted())
+		if (_shown && GetContent() != nullptr && !GetContent()->IsMounted())
 		{
 			MountChild();
 		}
@@ -133,7 +116,7 @@ namespace zen::ui
 			GetRoot()->CancelDeferredHide(*this);
 			_pendingHide = false;
 		}
-		if (_child != nullptr && _child->IsMounted())
+		if (GetContent() != nullptr && GetContent()->IsMounted())
 		{
 			UnmountChild();
 		}
@@ -141,13 +124,13 @@ namespace zen::ui
 
 	void UiShow::MountChild()
 	{
-		_child->Mount(*GetRoot(), _childScope);
+		GetContent()->Mount(*GetRoot(), _childScope);
 	}
 
 	void UiShow::UnmountChild()
 	{
 		// effect(子のbinding)を先に殺してから unmount する(死んだウィジェットを触らせない)。
 		_childScope.Reset();
-		_child->Unmount();
+		GetContent()->Unmount();
 	}
 }

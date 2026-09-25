@@ -215,9 +215,9 @@ namespace zen::ui
 		std::unique_ptr<UiListView> list{ std::make_unique<UiListView>() };
 		UiListStyle listStyle{};
 		listStyle.rowHeight = _style.rowHeight;
-		listStyle.background = UiColor{ 0.0f, 0.0f, 0.0f, 0.0f };
-		listStyle.border = UiColor{ 0.0f, 0.0f, 0.0f, 0.0f };
-		listStyle.focusBorder = UiColor{ 0.0f, 0.0f, 0.0f, 0.0f };
+		listStyle.background = LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.0f);
+		listStyle.border = LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.0f);
+		listStyle.focusBorder = LinearColor::FromSrgb(0.0f, 0.0f, 0.0f, 0.0f);
 		list->SetStyle(listStyle);
 		list->SetSelectionMode(UiSelectionMode::Single);
 		const float fontSize{ _style.fontSize };
@@ -368,9 +368,9 @@ namespace zen::ui
 		UiDrawList& drawList{ context.DrawList() };
 		UiBoxEffects effects{};
 		effects.borderThickness = 1.0f;
-		effects.borderColor = context.ApplyOpacity((_focused ? _style.focusBorder : _style.border).ToRgba8());
-		const UiColor& background{ _hovered || IsOpen() ? _style.backgroundHovered : _style.background };
-		drawList.AddRoundedBox(rect, UiCornerRadii{ _style.cornerRadius }, context.ApplyOpacity(background.ToRgba8()), effects);
+		effects.borderColor = context.ApplyOpacity(ToVertexColor((_focused ? _style.focusBorder : _style.border)));
+		const LinearColor& background{ _hovered || IsOpen() ? _style.backgroundHovered : _style.background };
+		drawList.AddRoundedBox(rect, UiCornerRadii{ _style.cornerRadius }, context.ApplyOpacity(ToVertexColor(background)), effects);
 
 		IUiFontProvider* const provider{ context.FontProvider() };
 		if (provider != nullptr)
@@ -386,13 +386,13 @@ namespace zen::ui
 			const float textHeight{ _label.shaped.size.GetY() > 0.0f ? _label.shaped.size.GetY() : _style.fontSize };
 			drawList.PushClipRect(rect.Deflate(UiMargin{ _style.padding, 0.0f, _style.padding + 20.0f, 0.0f }));
 			_label.Paint(context, Vector2f{ rect.Left() + _style.padding, rect.Top() + (rect.Height() - textHeight) * 0.5f },
-				context.ApplyOpacity((empty ? _style.placeholder : _style.text).ToRgba8()));
+				context.ApplyOpacity(ToVertexColor((empty ? _style.placeholder : _style.text))));
 			drawList.PopClipRect();
 		}
 		// ▼(山形)
 		const Vector2f center{ rect.Right() - _style.padding - 5.0f, rect.Center().GetY() };
 		const float half{ 4.0f };
-		const uint32_t arrow{ context.ApplyOpacity(_style.arrow.ToRgba8()) };
+		const uint32_t arrow{ context.ApplyOpacity(ToVertexColor(_style.arrow)) };
 		drawList.AddLine(Vector2f{ center.GetX() - half, center.GetY() - half * 0.5f }, Vector2f{ center.GetX(), center.GetY() + half * 0.5f }, 1.5f, arrow);
 		drawList.AddLine(Vector2f{ center.GetX(), center.GetY() + half * 0.5f }, Vector2f{ center.GetX() + half, center.GetY() - half * 0.5f }, 1.5f, arrow);
 	}

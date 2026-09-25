@@ -16,12 +16,12 @@ namespace zen::ui
 
 	struct UiMenuStyle final
 	{
-		UiColor itemHighlight{ 0.30f, 0.34f, 0.42f, 1.0f };
-		UiColor text{ UiColor::White };
-		UiColor shortcut{ 1.0f, 1.0f, 1.0f, 0.5f };
-		UiColor disabledText{ 1.0f, 1.0f, 1.0f, 0.35f };
-		UiColor separator{ 1.0f, 1.0f, 1.0f, 0.12f };
-		UiColor check{ 0.55f, 0.85f, 1.0f, 1.0f };
+		LinearColor itemHighlight{ LinearColor::FromSrgb(0.30f, 0.34f, 0.42f, 1.0f) };
+		LinearColor text{ LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f } };
+		LinearColor shortcut{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.5f) };
+		LinearColor disabledText{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.35f) };
+		LinearColor separator{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.12f) };
+		LinearColor check{ LinearColor::FromSrgb(0.55f, 0.85f, 1.0f, 1.0f) };
 		float fontSize{ 15.0f };
 		float itemHeight{ 26.0f };
 		float minWidth{ 160.0f };
@@ -110,7 +110,7 @@ namespace zen::ui
 		void PaintContent(UiPaintContext& context) override;
 
 	private:
-		UiColor _color{ 1.0f, 1.0f, 1.0f, 0.12f };
+		LinearColor _color{ LinearColor::FromSrgb(1.0f, 1.0f, 1.0f, 0.12f) };
 	};
 
 	/**
@@ -190,7 +190,7 @@ namespace zen::ui
 
 	private:
 		UiMenuStyle _style{};
-		UiColor _background{ 0.11f, 0.12f, 0.14f, 1.0f };
+		LinearColor _background{ LinearColor::FromSrgb(0.11f, 0.12f, 0.14f, 1.0f) };
 		UiPopupId _openPopup{ kUiPopupNone };
 		std::size_t _openIndex{ npos };
 	};

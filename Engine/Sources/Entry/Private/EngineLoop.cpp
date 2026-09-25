@@ -21,6 +21,7 @@
 #include <ZnInput/PlayerInputRegistry.h>  // プレイヤー台帳(WorldInputAttachment が参照)
 #include <ZnEngine/Input/WorldInputAttachment.h> // per-world: PlayerInputComponent → コンテキスト積み降ろし
 #include <ZnEngine/Gameplay/WorldGameSettings.h>
+#include <ZnEngine/Gameplay/WorldGameplayGate.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>      // 既定 UI コンテンツ(viewport スロットの器)
 #include <ZnUiCore/Widgets/UiViewportSlot.h> // シーン viewport の合成先スロット(矩形の真実=UI layout)
 #include <ZnAppCore/Window.h> // PlatformBaseWindow::GetClientSize(UIビューポートサイズ)
@@ -704,6 +705,8 @@ namespace zen
 		world.Subsystems().Register<WorldCameraAttachment>();
 		// 起動構成(Experience / GameRules の既定。Docs/Design/GameFramework.md §3)。C# の GameSession が Play 開始時に読む。
 		world.Subsystems().Register<WorldGameSettings>();
+		// ゲーム用シミュレーションの門(GameFramework.md §4)。C# の GameSession が起動中は閉じ、準備完了で開く。
+		world.Subsystems().Register<WorldGameplayGate>();
 	}
 
 	void EngineLoop::InitializeWorldSubsystems(World& world)
@@ -1030,19 +1033,26 @@ namespace zen
 				}
 			}
 		}
-		// 起動時の Experience の指定(Docs/Design/GameFramework.md §2: 起動時の指定 > レベル設定 > プロジェクト設定)。
-		// エディタの World の起動構成に書き、Play 開始時に game world へ写る(EnterPlay)。
+		// 起動時の Experience の指定(Docs/Design/GameFramework.md §2: 最初に「継承」でない層 = 起動時の指定 > レベル設定 >
+		// プロジェクト設定)。`--experience=none` = 構成なしの明示。エディタの World の起動構成に書き、Play 開始時に
+		// game world へ写る(EnterPlay)。解決できない指定は構成なしにせず、指定のまま(無効な id)にして起動エラーにする。
 		if (const std::optional<StringView> experience{ CommandLine::Get().GetOptionValue(u8"experience") })
 		{
-			if (!projectAssetsRegistered)
+			if (WorldGameSettings* const settings{ _worldContext.Editor().Subsystems().Get<WorldGameSettings>() })
 			{
-				RegisterProjectAssets(*_resourceManager);
-			}
-			if (const std::optional<Guid> guid{ ResolveStartupAsset(*experience, ResScriptData::kTypeId, u8"--experience") })
-			{
-				if (WorldGameSettings* const settings{ _worldContext.Editor().Subsystems().Get<WorldGameSettings>() })
+				if (*experience == StringView{ u8"none" })
 				{
-					settings->launchExperience = *guid;
+					settings->launchChoice = ExperienceChoice::None;
+				}
+				else
+				{
+					if (!projectAssetsRegistered)
+					{
+						RegisterProjectAssets(*_resourceManager);
+					}
+					const std::optional<Guid> guid{ ResolveStartupAsset(*experience, ResScriptData::kTypeId, u8"--experience") };
+					settings->launchChoice = ExperienceChoice::Use;
+					settings->launchExperience = guid.value_or(Guid{});
 				}
 			}
 		}

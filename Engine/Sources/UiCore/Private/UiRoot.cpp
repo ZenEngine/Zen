@@ -2,6 +2,7 @@
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Text/UiFontProvider.h>
 #include <ZnUiCore/UiRoot.h>
+#include <ZnUiCore/Widgets/UiScreenStack.h>
 #include <ZnUiCore/Widgets/UiShow.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 
@@ -32,6 +33,8 @@ namespace zen::ui
 		_consecutiveSetLayer[layer] = consecutive ? _consecutiveSetLayer[layer] + 1 : 1;
 		ZEN_ASSERT_MSG(_consecutiveSetLayer[layer] < kMaxConsecutiveRebuilds,
 			u8"SetLayer を毎フレーム呼んでいる(宣言層の再実行はこのフレームワークでは不要)");
+		ZEN_ASSERT_MSG(!(layer == kGameLayer && _screens != nullptr),
+			u8"kGameLayer は画面スタックが所有している(画面は GetScreens()->Push で出す)");
 		_lastSetLayerFrame[layer] = _frameNumber;
 
 		if (_layers[layer] != nullptr)
@@ -50,6 +53,15 @@ namespace zen::ui
 		}
 		_viewportDirty = true;	// 新レイヤーは未 arrange(次の UpdateLayout で必ず配置する)
 		RequestRepaint();
+	}
+
+	UiScreenStack& UiRoot::InstallScreenStack(std::unique_ptr<UiScreenStack> stack)
+	{
+		ZEN_ASSERT(stack != nullptr && _screens == nullptr);
+		UiScreenStack& installed{ *stack };
+		SetLayer(kGameLayer, std::move(stack));
+		_screens = &installed;
+		return installed;
 	}
 
 	UiWidget* UiRoot::GetLayer(const uint32_t layer) const noexcept
@@ -89,6 +101,17 @@ namespace zen::ui
 			return;
 		}
 		_viewportSize = size;
+		_viewportDirty = true;
+		RequestRepaint();
+	}
+
+	void UiRoot::SetLayoutInset(const UiMargin& inset)
+	{
+		if (_layoutInset == inset)
+		{
+			return;
+		}
+		_layoutInset = inset;
 		_viewportDirty = true;
 		RequestRepaint();
 	}
@@ -229,7 +252,8 @@ namespace zen::ui
 		{
 			host->FlushClosed();
 		}
-		// レイヤーは互いに独立(各々がビューポート全面に measure/arrange される)。
+		// レイヤーは互いに独立(各々がビューポート全面 = LayoutInset で縮めた矩形に measure/arrange される)。
+		const UiRect layoutRect{ GetLayoutRect() };
 		for (uint32_t layer{ 0 }; layer < kLayerCount; ++layer)
 		{
 			UiWidget* const content{ _layers[layer].get() };
@@ -237,8 +261,8 @@ namespace zen::ui
 			{
 				continue;	// 定常フレーム: 何もしない
 			}
-			content->Measure(UiConstraints::Tight(_viewportSize));
-			content->Arrange(UiRect{ Vector2f{}, _viewportSize });
+			content->Measure(UiConstraints::Tight(layoutRect.size));
+			content->Arrange(layoutRect);
 		}
 		_viewportDirty = false;
 	}

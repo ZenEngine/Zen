@@ -50,8 +50,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::CaptureViewportMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0xF81AC417u };
-		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kVersion{ 0x07006FB2u };
+		static constexpr uint32_t kSize{ 32u };
 		static constexpr uint32_t kTypeKey{ 0xCF98305Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::CloseMeshPreviewMsg> final
@@ -230,8 +230,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::SceneGameSettingsMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0x418A2DC8u };
-		static constexpr uint32_t kSize{ 40u };
+		static constexpr uint32_t kVersion{ 0xA71FF176u };
+		static constexpr uint32_t kSize{ 48u };
 		static constexpr uint32_t kTypeKey{ 0xD18648D6u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::SceneRegisterAssetPathMsg> final
@@ -306,6 +306,12 @@ namespace zen
 		static constexpr uint32_t kSize{ 8u };
 		static constexpr uint32_t kTypeKey{ 0x2C84C649u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::SetUiLayoutPreviewStateMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0xEC5DE298u };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0x3BA9C530u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::TerrainBrushToolMsg> final
 	{
 		static constexpr uint32_t kVersion{ 0x988CA418u };
@@ -347,6 +353,12 @@ namespace zen
 		static constexpr uint32_t kVersion{ 0x32F465ECu };
 		static constexpr uint32_t kSize{ 56u };
 		static constexpr uint32_t kTypeKey{ 0xCAB8F4EFu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::UiLayoutPreviewEventMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0x3F0CFA1Du };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0xC6FF86D3u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::ViewportCaptureReadyMsg> final
 	{

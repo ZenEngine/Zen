@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+    <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
   </ItemGroup>
 
   <ItemGroup>

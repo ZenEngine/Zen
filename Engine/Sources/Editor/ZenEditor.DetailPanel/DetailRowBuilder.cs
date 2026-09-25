@@ -50,6 +50,13 @@ namespace ZenEditor.DetailPanel
         /// 上書きの記録を外す。未設定なら本体だけが走る。
         /// </summary>
         public Action<IPropertyTarget, string, Action>? Revert { get; init; }
+
+        /// <summary>
+        /// 行を出すかの絞り込み(null = 全部出す)。トップレベルにも struct の子にも効く。判定はパス
+        /// (<see cref="PropertyHandle.Path"/>、例 <c>_layoutParams.gridRow</c>)で行えばよい。
+        /// 「親によって意味が変わるフィールド」を文脈で隠す用途(UI レイアウトの Slot 等)。基盤は文脈を知らない。
+        /// </summary>
+        public Func<PropertyHandle, bool>? PropertyFilter { get; init; }
     }
 
     /// <summary>
@@ -97,6 +104,10 @@ namespace ZenEditor.DetailPanel
                 }
                 var handle = new PropertyHandle(ctx.Registry, p, slots,
                     ctx.Undo, () => ctx.RequestRebuild(null));
+                if (ctx.PropertyFilter is { } filter && !filter(handle))
+                {
+                    continue;
+                }
                 if (ctx.ValueChanged is { } onChanged)
                 {
                     handle.Changed += onChanged; // 値編集をホストへライブ通知(子 struct の変更も親へ伝播済み)
@@ -114,6 +125,8 @@ namespace ZenEditor.DetailPanel
                     ctx, handle, depth: depth + 1, parentKey: catRow.Key, baseline: baseline,
                     target: targets.Count == 1 ? targets[0] : null));
             }
+            // 絞り込みで行が 1 つも残らなかったカテゴリは見出しごと出さない(customization 経路と同じ扱い)。
+            categories.RemoveAll(catRow => catRow.Children.Count == 0);
             foreach (DetailRow catRow in categories)
             {
                 ApplyEditConditions(catRow.Children);
@@ -225,6 +238,10 @@ namespace ZenEditor.DetailPanel
                         // ハンドルはレイアウトの共有表から(Freeze 済みなので可視プロパティは必ず在る)。
                         PropertyHandle handle = layout.GetHandle(p.Name)
                             ?? throw new InvalidOperationException($"layout に '{p.Name}' のハンドルがありません。");
+                        if (ctx.PropertyFilter is { } filter && !filter(handle))
+                        {
+                            continue;
+                        }
                         Func<PropertyValue?>? baseline = null;
                         if (layout.Targets.Count == 1 && ctx.Baseline is { } resolve)
                         {
@@ -389,6 +406,10 @@ namespace ZenEditor.DetailPanel
             {
                 foreach (PropertyHandle child in handle.Children())
                 {
+                    if (ctx.PropertyFilter is { } filter && !filter(child))
+                    {
+                        continue;
+                    }
                     // struct の子の基準は「元の struct の同名フィールド」。
                     string childName = child.Desc.Name;
                     Func<PropertyValue?>? childBaseline = baseline == null

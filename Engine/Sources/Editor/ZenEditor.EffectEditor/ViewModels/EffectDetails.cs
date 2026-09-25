@@ -331,6 +331,16 @@ namespace ZenEditor.EffectEditor.ViewModels
         [ObservableProperty] public partial EffectSpriteFacing Facing { get; set; }
         [ObservableProperty] public partial double SoftFade { get; set; }
 
+        /// <summary>粒を描くマテリアル(無効 = 組み込みの丸いスプライト)。Translucent / Additive のマテリアルで、粒の色は Particle Color ノード。</summary>
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(HasMaterial))]
+        public partial AssetId MaterialId { get; set; }
+
+        public bool HasMaterial => MaterialId.IsValid;
+
+        [ObservableProperty] public partial double SubUVColumns { get; set; }
+        [ObservableProperty] public partial double SubUVRows { get; set; }
+
         protected override void OnSync()
         {
             if (Part is not { } part)
@@ -339,6 +349,33 @@ namespace ZenEditor.EffectEditor.ViewModels
             }
             Facing = part.Look.Facing;
             SoftFade = part.Look.SoftFade;
+            MaterialId = part.Look.Material.Value;
+            SubUVColumns = part.Look.SubUVColumns;
+            SubUVRows = part.Look.SubUVRows;
+        }
+
+        partial void OnMaterialIdChanged(AssetId value)
+        {
+            if (!Syncing && Part != null)
+            {
+                Document.EditLook(_partId, l => l.Material = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Material.MaterialAsset>(value));
+            }
+        }
+
+        partial void OnSubUVColumnsChanged(double value)
+        {
+            if (!Syncing && Part != null)
+            {
+                Document.EditLook(_partId, l => l.SubUVColumns = Math.Clamp((int)value, 1, 64));
+            }
+        }
+
+        partial void OnSubUVRowsChanged(double value)
+        {
+            if (!Syncing && Part != null)
+            {
+                Document.EditLook(_partId, l => l.SubUVRows = Math.Clamp((int)value, 1, 64));
+            }
         }
 
         partial void OnFacingChanged(EffectSpriteFacing value)

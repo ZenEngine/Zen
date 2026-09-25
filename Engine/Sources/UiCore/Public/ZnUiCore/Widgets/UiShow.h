@@ -1,7 +1,7 @@
 #pragma once
 
 #include <ZnUiCore/Signals/UiLifetimeScope.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Widgets/UiContentWidget.h>
 
 namespace zen::ui
 {
@@ -15,9 +15,13 @@ namespace zen::ui
 	* フェード: `.Transition(UiShow::kOpacityProperty, duration, easing)` を宣言すると、
 	* 表示は不透明度 0→1、非表示は 1→0 の中断可能遷移になり、退場中はマウント・レイアウトを
 	* 維持したまま描画だけ薄くなる(完了時に UiRoot 経由で遅延 unmount)。
+	*
+	* 中身の所有(構築時に一度だけ・データの子 = 中身)は UiContentWidget。**寿命はここが持つ**: 列挙(GetChildren)は
+	* 表示中だけ中身を返し、マウントは既定の再帰を使わず _childScope で自分が行う。保存は表示状態に依らない(基底の
+	* GetDataChildren)。
 	*/
 	ZNCLASS()
-	class ZNUICORE_API UiShow final : public UiWidget
+	class ZNUICORE_API UiShow final : public UiContentWidget
 	{
 		ZEN_REFLECT_BODY()
 	public:
@@ -28,22 +32,16 @@ namespace zen::ui
 			_opacity.SetImmediate(1.0f);
 		}
 
-		/** 子を設定する(ビルド時専用)。 */
-		void SetChild(std::unique_ptr<UiWidget> child);
-
-		[[nodiscard]] bool AcceptsChildren() const noexcept override { return true; }
-		void AddChildFromData(std::unique_ptr<UiWidget> child) override { SetChild(std::move(child)); }
+		[[nodiscard]] UiSlotFields GetChildSlotFields() const noexcept override { return UiSlotFields::Margin; }
 
 		/** 表示状態を切り替える(通常は Show() ビルダーの条件 binding が呼ぶ)。 */
 		void SetShown(bool shown);
 		[[nodiscard]] bool IsShown() const noexcept { return _shown; }
 
-		/** paint / hit-test 用: 表示中(退場フェード中を含む)のみ子を返す。 */
-		[[nodiscard]] Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept override
+		/** paint / hit-test / mount 用: 表示中(退場フェード中を含む)のみ中身を返す。 */
+		[[nodiscard]] UiChildList GetChildren() const noexcept override
 		{
-			return IsPresent() && _child != nullptr
-				? Span<const std::unique_ptr<UiWidget>>{ &_child, 1 }
-				: Span<const std::unique_ptr<UiWidget>>{};
+			return IsPresent() ? UiContentWidget::GetChildren() : UiChildList{};
 		}
 
 		[[nodiscard]] float GetPaintOpacity() const noexcept override { return _opacity.AsFloat(); }
@@ -69,7 +67,6 @@ namespace zen::ui
 		void MountChild();
 		void UnmountChild();
 
-		std::unique_ptr<UiWidget> _child;
 		UiMountScope _childScope;
 		UiAnimatedValue _opacity{ 1 };
 		bool _shown{ false };

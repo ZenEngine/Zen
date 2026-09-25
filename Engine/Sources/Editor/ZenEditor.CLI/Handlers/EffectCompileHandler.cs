@@ -12,7 +12,7 @@ using ZenEditor.Operations.Contracts;
 namespace ZenEditor.CLI.Handlers
 {
     /// <summary><c>effect.compile</c> の headless 実装(資産を読むだけ。書き戻さない)。</summary>
-    internal sealed class EffectCompileHandler(IContentMount mount, AssetSerializer serializer)
+    internal sealed class EffectCompileHandler(IContentMount mount, AssetSerializer serializer, IAssetRegistry registry)
         : IOperationHandler<EffectCompileRequest, EffectCompileResponse>
     {
         public Task<EffectCompileResponse> HandleAsync(EffectCompileRequest request, OperationContext context)
@@ -29,7 +29,12 @@ namespace ZenEditor.CLI.Handlers
             EffectModuleLibrary library = EffectModuleLibrary.Load(request.Modules);
             var compiler = new EffectCompiler(library);
             string name = Path.GetFileNameWithoutExtension(real);
-            EffectCompileResult result = compiler.Compile(effect, name, new EffectCompileOptions { CompileShaders = !request.NoShader });
+            EffectCompileResult result = compiler.Compile(effect, name, new EffectCompileOptions
+            {
+                CompileShaders = !request.NoShader,
+                ResolveReference = EffectReferenceResolvers.FromRegistry(registry, mount, serializer),
+                SelfId = AssetFile.TryReadHeader(real, out AssetFileHeader header) ? header.AssetId : AssetId.Empty,
+            });
 
             if (!string.IsNullOrEmpty(request.SourceDir))
             {

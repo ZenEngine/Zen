@@ -109,6 +109,39 @@ namespace ZenEditor.EffectEditor.ViewModels
         public partial bool IsExpanded { get; set; } = true;
     }
 
+    /// <summary>別 Effect の参照の行(EffectSystem.md §1-1。有効 / 名前 / 参照先)。</summary>
+    public sealed class EffectReferenceNode : EffectStackNode
+    {
+        public EffectReferenceNode(EffectDocument document, EffectReference reference, string target) : base(document)
+        {
+            Reference = reference;
+            Target = target;
+        }
+
+        public EffectReference Reference { get; }
+
+        /// <summary>参照先の名前(読めなければ理由)。</summary>
+        public string Target { get; }
+
+        public override string Key => $"reference:{Reference.Id}";
+
+        public override string Title => Reference.Name;
+
+        public string Summary => Target;
+
+        public bool IsEnabled
+        {
+            get => Reference.Enabled;
+            set
+            {
+                if (value != Reference.Enabled)
+                {
+                    Document.EditReference(Reference.Id, r => r.Enabled = value);
+                }
+            }
+        }
+    }
+
     /// <summary>欄の見出し(「生まれたとき」など)。追加ボタンを持つ。</summary>
     public sealed class EffectLaneNode : EffectStackNode
     {

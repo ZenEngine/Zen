@@ -14,7 +14,9 @@ namespace zen
 
 	void WorldGameSettings::CopyFrom(const WorldGameSettings& other)
 	{
+		launchChoice = other.launchChoice;
 		launchExperience = other.launchExperience;
+		levelChoice = other.levelChoice;
 		levelExperience = other.levelExperience;
 		projectExperience = other.projectExperience;
 		projectDefaultRules = other.projectDefaultRules;

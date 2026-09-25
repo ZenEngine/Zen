@@ -95,35 +95,47 @@ namespace ZenEditor.Core.Sync
             }
         }
 
-        private void OnGameSettingsChanged()
-        {
-            if (_document is { } document)
-            {
-                SendGameSettings(document);
-            }
-        }
+        private void OnGameSettingsChanged() => SendGameSettings(_document);
 
         /// <summary>
         /// 起動構成を送る(全状態)。参照する Experience のパスも先に届ける(Play 開始時にランタイムが読む。依存の Body Prefab も
-        /// deps-first で一緒に登録される)。どちらの読み口も無ければ送らない。
+        /// deps-first で一緒に登録される)。どちらの読み口も無ければ送らない。<paramref name="document"/> = null はレベルが
+        /// 開かれていない(レベル設定 = 継承)。
         /// </summary>
-        private void SendGameSettings(EntityDocument document)
+        private void SendGameSettings(EntityDocument? document)
         {
             if (_levelSettings == null && _gameSettings == null)
             {
                 return;
             }
-            AssetId level = _levelSettings?.Get(document).DefaultExperience ?? AssetId.Empty;
+            LevelSettings level = document != null && _levelSettings != null ? _levelSettings.Get(document) : new LevelSettings();
             AssetId project = _gameSettings?.ProjectExperience ?? AssetId.Empty;
-            foreach (AssetId experience in new[] { level, project })
+            foreach (AssetId experience in new[] { level.ReferencedExperience, project })
             {
                 if (experience.IsValid)
                 {
                     SendAssetPathById(experience);
                 }
             }
-            _bridge.Send(new GameSettingsMsg(
-                NextStamp(ChangeOrigin.Editor), level, project, _gameSettings?.ProjectDefaultRules ?? string.Empty));
+            _bridge.Send(new GameSettingsMsg(NextStamp(ChangeOrigin.Editor), level.Experience, level.ReferencedExperience,
+                project, _gameSettings?.ProjectDefaultRules ?? string.Empty));
+        }
+
+        /// <summary>
+        /// レベルが開かれていないときの空のスナップショット(Begin + 起動構成 + End)。ランタイムは Play をスナップショットの
+        /// 受信完了まで待つ(GameFramework.md §4 の 0)ので、レベルが無くても 1 回は送って待ちを解く。
+        /// </summary>
+        public void SendEmptySnapshot()
+        {
+            if (_document != null)
+            {
+                _document.Changed -= OnLocalChanged;
+                _document = null;
+            }
+            _sentAssetPaths.Clear();
+            _bridge.Send(new BeginLoadLevel(NextStamp(ChangeOrigin.Editor), AssetId.Empty));
+            SendGameSettings(null);
+            _bridge.Send(new EndLoadLevel(NextStamp(ChangeOrigin.Editor)));
         }
 
         /// <summary>目アイコン(一時非表示)の変更 → ランタイムへ現在の 2 ビットを送る(document は触らない)。</summary>

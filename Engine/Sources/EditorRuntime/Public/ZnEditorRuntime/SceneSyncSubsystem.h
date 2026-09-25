@@ -61,6 +61,13 @@ namespace zen
 		*/
 		uint32_t SnapSelectionToFloor();
 
+		/**
+		* Play を始めてよいか(Docs/Design/GameFramework.md §4 の 0)。エディタと接続していれば、シーンのスナップショット
+		* (Begin..End。起動構成を含む)を受け終えているときだけ true。接続していなければ常に true(スタンドアロン)。
+		* 「Experience 未指定」と「起動構成がまだ届いていない」を区別するための判定。
+		*/
+		[[nodiscard]] bool IsReadyForPlay() const noexcept;
+
 	private:
 		void RegisterMessageHandlers();             // Initialize: 自分が扱うメッセージ型を dispatcher へ登録
 		void ApplySelection(Span<const uint64_t> editorIds); // 選択セット適用(アウトライン+ギズモアンカー)
@@ -85,6 +92,7 @@ namespace zen
 		TickScheduler& _tickScheduler;
 		EditorLinkSubsystem* _link{ nullptr }; // Initialize で解決(Required 依存=初期化済み保証)
 		std::unique_ptr<SceneSyncWorldApplier> _applier{};
+		bool _snapshotComplete{ false }; // スナップショットを End まで受け終えたか(Begin で false に戻る)
 		uint64_t _gizmoTargetNative{ 0 };          // ギズモのアンカー entity(native raw。0 = 非表示)
 		std::vector<uint64_t> _selectedNatives{};  // 選択セット全体(native raw。複数選択ドラッグの対象)
 

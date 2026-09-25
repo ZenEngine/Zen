@@ -32,7 +32,7 @@ namespace ZenEditor.CLI.Handlers
     }
 
     /// <summary><c>effect.apply</c> の headless 実装(読む → 検査 → エラーが無ければ書く)。</summary>
-    internal sealed class EffectApplyHandler(IContentMount mount, AssetSerializer serializer)
+    internal sealed class EffectApplyHandler(IContentMount mount, AssetSerializer serializer, IAssetRegistry registry)
         : IOperationHandler<EffectApplyRequest, EffectApplyResponse>
     {
         public Task<EffectApplyResponse> HandleAsync(EffectApplyRequest request, OperationContext context)
@@ -49,7 +49,12 @@ namespace ZenEditor.CLI.Handlers
             {
                 var compiler = new EffectCompiler(EffectModuleLibrary.Load(null));
                 EffectCompileResult result = compiler.Compile(
-                    parsed, Path.GetFileNameWithoutExtension(real), new EffectCompileOptions { CompileShaders = !request.NoShader });
+                    parsed, Path.GetFileNameWithoutExtension(real), new EffectCompileOptions
+                    {
+                        CompileShaders = !request.NoShader,
+                        ResolveReference = EffectReferenceResolvers.FromRegistry(registry, mount, serializer),
+                        SelfId = header.AssetId,
+                    });
                 diagnostics.AddRange(result.Diagnostics);
             }
             EffectDiagnosticInfo[] infos = EffectAssetFiles.Report(diagnostics, parsed ?? effect, context);

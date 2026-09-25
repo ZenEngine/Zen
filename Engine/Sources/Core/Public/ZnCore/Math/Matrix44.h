@@ -59,6 +59,12 @@ namespace zen
 		[[nodiscard]] static Matrix44f FromRotationZ(float angleRadians);
 		[[nodiscard]] static Matrix44f FromScaleRotationTranslation(const Vector3f& scale, const Quaternion& rotation, const Vector3f& translation);
 
+		/** 列から作る(<c>GetColumn(i)</c> が <paramref name="column0"/>.. をそのまま返す)。変換済みの行列を運ぶときに使う。 */
+		[[nodiscard]] static Matrix44f FromColumns(const Vector4f& column0, const Vector4f& column1, const Vector4f& column2, const Vector4f& column3) noexcept;
+
+		/** 行から作る(<c>GetRow(i)</c> が <paramref name="row0"/>.. を返す)。数学の表記どおりに並べるときに使う。 */
+		[[nodiscard]] static Matrix44f FromRows(const Vector4f& row0, const Vector4f& row1, const Vector4f& row2, const Vector4f& row3) noexcept;
+
 		ZNCORE_API static const Matrix44f Identity;
 		ZNCORE_API static const Matrix44f Zero;
 
@@ -465,6 +471,22 @@ namespace zen
 
 			return result;
 		}
+	}
+
+	inline Matrix44f Matrix44f::FromColumns(
+		const Vector4f& column0, const Vector4f& column1, const Vector4f& column2, const Vector4f& column3) noexcept
+	{
+		const auto simd = [](const Vector4f& v) noexcept { return Simd::Set(v.GetX(), v.GetY(), v.GetZ(), v.GetW()); };
+		return Matrix44f(simd(column0), simd(column1), simd(column2), simd(column3));
+	}
+
+	inline Matrix44f Matrix44f::FromRows(const Vector4f& row0, const Vector4f& row1, const Vector4f& row2, const Vector4f& row3) noexcept
+	{
+		return Matrix44f(
+			Simd::Set(row0.GetX(), row1.GetX(), row2.GetX(), row3.GetX()),
+			Simd::Set(row0.GetY(), row1.GetY(), row2.GetY(), row3.GetY()),
+			Simd::Set(row0.GetZ(), row1.GetZ(), row2.GetZ(), row3.GetZ()),
+			Simd::Set(row0.GetW(), row1.GetW(), row2.GetW(), row3.GetW()));
 	}
 
 	inline Matrix44f Matrix44f::FromScaleRotationTranslation(const Vector3f& scale, const Quaternion& rotation, const Vector3f& translation)

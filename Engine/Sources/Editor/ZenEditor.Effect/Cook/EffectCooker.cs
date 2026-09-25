@@ -50,7 +50,9 @@ namespace ZenEditor.Effect.Cook
                 modules != null ? EffectSourceStamp.HashDirectory(modules) : "no-modules");
         }
 
-        public EffectCooker(IAssetTypeRegistry types) : base(types) { }
+        private readonly IAssetTypeRegistry _types;
+
+        public EffectCooker(IAssetTypeRegistry types) : base(types) => _types = types;
 
         public override AssetCookResult Cook(EffectAsset asset, AssetCookContext context)
         {
@@ -58,9 +60,13 @@ namespace ZenEditor.Effect.Cook
             {
                 return AssetCookResult.Fail($"Could not read source header '{context.AssetFilePath}'.");
             }
+            // 参照先は焼き込む(Include 依存): OpenDependencySource で開く = 参照先を直すとこの Effect も再 cook される。
+            // ランタイムは参照先を別にロードしない(ドライバが消費した Id を product の ImportMap から外す)。
+            var serializer = new AssetSerializer(_types);
+            EffectReferenceResolver resolve = EffectReferenceResolvers.FromPaths(id => context.OpenDependencySource(id), serializer);
             EffectCompileResult? result = CookToFile(
                 asset, src.AssetId, src.AssetTypeId, Path.GetFileNameWithoutExtension(context.AssetFilePath), context.OutputPath,
-                EffectModuleLibrary.Load(), out string? failure);
+                EffectModuleLibrary.Load(), out string? failure, resolveReference: resolve);
             if (result == null)
             {
                 return AssetCookResult.Fail(failure ?? "cook failed");
@@ -83,7 +89,8 @@ namespace ZenEditor.Effect.Cook
         /// </summary>
         public static EffectCompileResult? CookToFile(
             EffectAsset asset, AssetId assetId, AssetTypeId assetTypeId, string name, string outputPath,
-            EffectModuleLibrary library, out string? failure, System.Threading.CancellationToken cancellationToken = default)
+            EffectModuleLibrary library, out string? failure, System.Threading.CancellationToken cancellationToken = default,
+            EffectReferenceResolver? resolveReference = null)
         {
             failure = null;
             var compiler = new EffectCompiler(library);
@@ -92,7 +99,12 @@ namespace ZenEditor.Effect.Cook
                 failure = "Zen-ShaderCompiler.exe または Engine/Shaders/Private が見つかりません。";
                 return null;
             }
-            EffectCompileResult result = compiler.Compile(asset, name, new EffectCompileOptions { CancellationToken = cancellationToken });
+            EffectCompileResult result = compiler.Compile(asset, name, new EffectCompileOptions
+            {
+                CancellationToken = cancellationToken,
+                ResolveReference = resolveReference,
+                SelfId = assetId,
+            });
             if (result.HasErrors)
             {
                 return result;
@@ -108,6 +120,14 @@ namespace ZenEditor.Effect.Cook
                 SchemaVersion = EffectProductWriter.ProductVersion,
                 IsProduct = true,
             };
+            // Part のマテリアルを Hard で宣言する(ランタイムの汎用ローダが Effect と一緒にロードし、エディタの
+            // cook-on-resolve もこの行から依存のパス登録を送る)。参照から展開した Part のマテリアルも含む。
+            header.Imports.AddRange(result.Parts
+                .Select(p => p.Plan.Part)
+                .Where(p => p.Look.Material.IsValid)
+                .Select(p => p.Look.Material.Value)
+                .Distinct()
+                .Select(id => new AssetImport(id, AssetRefKind.Hard)));
             string? directory = Path.GetDirectoryName(outputPath);
             if (!string.IsNullOrEmpty(directory))
             {
@@ -127,15 +147,15 @@ namespace ZenEditor.Effect.Cook
             }
             var w = new EffectProductWriter
             {
-                BoundsMin = asset.BoundsMin,
-                BoundsMax = asset.BoundsMax,
+                BoundsMin = result.BoundsMin,
+                BoundsMax = result.BoundsMax,
             };
 
-            uint inputBlockBytes = 16;
             foreach (EffectPartCompileResult part in result.Parts)
             {
                 EffectPartPlan plan = part.Plan;
-                inputBlockBytes = Math.Max(inputBlockBytes, (uint)plan.InputBlockBytes);
+                EffectReferencePlacement? placement = part.Placement;
+                ZenEditor.Mathematics.Matrix44f local = placement?.LocalToParent ?? ZenEditor.Mathematics.Matrix44f.Identity;
                 uint paramOffset = (uint)w.Bytes.Count;
                 w.Bytes.AddRange(plan.ParamBlob);
                 uint Kernel(string entry) => part.Kernels.TryGetValue(entry, out byte[]? dxil) ? AddChunk(dxil) : NoChunk;
@@ -144,7 +164,15 @@ namespace ZenEditor.Effect.Cook
 
                 w.Parts.Add(new EffectProductPartData
                 {
-                    Id = ToAssetId(plan.Part.Id),
+                    // 参照から展開した Part は「参照の Id × 参照先の Part の Id」(同じ参照先を 2 回参照しても別の Part)。
+                    Id = ToAssetId(placement != null ? Combine(placement.Reference.Id, plan.Part.Id) : plan.Part.Id),
+                    SeedSalt = placement?.SeedSalt ?? 0u,
+                    InputBase = placement?.InputBase ?? 0u,
+                    // 列(軸 X / Y / Z・位置)をそのまま運ぶ(ランタイムは Matrix44f::FromColumns)。
+                    PlacementAxisX = local.Column0.XYZ,
+                    PlacementAxisY = local.Column1.XYZ,
+                    PlacementAxisZ = local.Column2.XYZ,
+                    PlacementPosition = local.Column3.XYZ,
                     Capacity = (uint)plan.Capacity,
                     ParticleBufferBytes = (uint)plan.ParticleBufferBytes,
                     DisplayBufferBytes = (uint)plan.DisplayBufferBytes,
@@ -161,30 +189,35 @@ namespace ZenEditor.Effect.Cook
                     DisplayVelocity = Display(EffectStandardAttributes.Velocity),
                     LookKind = (uint)plan.Part.Look.Kind,
                     Facing = (uint)plan.Part.Look.Facing,
-                    Material = plan.Part.Look.Material,
+                    Material = plan.Part.Look.Material.Value,
+                    SubUVColumns = (uint)Math.Max(1, plan.Part.Look.SubUVColumns),
+                    SubUVRows = (uint)Math.Max(1, plan.Part.Look.SubUVRows),
+                    DisplaySubUV = Display(EffectStandardAttributes.SubUVIndex),
                     SoftFadeDistance = Math.Max(plan.Part.Look.SoftFade, 0f),
                 });
-
-                foreach (EffectInputPlan input in plan.Inputs)
-                {
-                    if (w.Inputs.Any(i => i.NameHash == NameHash(input.Input.Name)))
-                    {
-                        continue; // Input は Effect 共通(どの Part の plan も同じ配置)
-                    }
-                    w.Inputs.Add(new EffectProductInputData
-                    {
-                        NameHash = NameHash(input.Input.Name),
-                        Type = (uint)input.Input.Type,
-                        Offset = (uint)input.Offset,
-                        DefaultX = input.Input.Default.X,
-                        DefaultY = input.Input.Default.Y,
-                        DefaultZ = input.Input.Default.Z,
-                        DefaultW = input.Input.Default.W,
-                    });
-                }
             }
-            w.InputBlockBytes = inputBlockBytes;
-            w.ChannelCount = (uint)(result.Parts.Count > 0 ? result.Parts[0].Plan.Channels.Count : 0);
+
+            // ゲームへ公開する Input は親の分だけ(参照先の Input は親の Input か定数で結び付ける。EffectSystem.md §1-1)。
+            foreach (EffectInputPlan input in result.Inputs)
+            {
+                w.Inputs.Add(new EffectProductInputData
+                {
+                    NameHash = NameHash(input.Input.Name),
+                    Type = (uint)input.Input.Type,
+                    Offset = (uint)input.Offset,
+                    DefaultX = input.Input.Default.X,
+                    DefaultY = input.Input.Default.Y,
+                    DefaultZ = input.Input.Default.Z,
+                    DefaultW = input.Input.Default.W,
+                });
+            }
+            w.InputBlockBytes = (uint)result.InputBlockBytes;
+            w.InputInitial.AddRange(result.InputInitial);
+            foreach (EffectInputCopy copy in result.InputCopies)
+            {
+                w.InputCopies.Add(new EffectProductInputCopyData { Source = copy.Source, Destination = copy.Destination });
+            }
+            w.ChannelCount = (uint)result.ChannelCount;
             w.ChannelCapacity = w.ChannelCount > 0 ? (uint)Math.Max(asset.ChannelCapacity, 1) : 0u;
             w.MaxGeneration = (uint)Math.Max(asset.MaxGeneration, 0);
             return w;
@@ -194,6 +227,24 @@ namespace ZenEditor.Effect.Cook
         {
             // AssetId.TryParse と同じ変換(Guid のバイト列 → low/high)。
             return ZenEditor.Primitives.AssetId.Parse(guid.ToString());
+        }
+
+        /// <summary>2 つの Guid から決まる Guid(バイトごとの FNV-1a を 2 本。並びが違えば別の値)。</summary>
+        private static Guid Combine(Guid a, Guid b)
+        {
+            Span<byte> bytes = stackalloc byte[32];
+            a.TryWriteBytes(bytes[..16]);
+            b.TryWriteBytes(bytes[16..]);
+            ulong h1 = 14695981039346656037ul, h2 = 1099511628211ul ^ 0x9E3779B97F4A7C15ul;
+            foreach (byte x in bytes)
+            {
+                h1 = (h1 ^ x) * 1099511628211ul;
+                h2 = (h2 ^ x) * 0x100000001B3ul + 0x9E37ul;
+            }
+            Span<byte> result = stackalloc byte[16];
+            BitConverter.TryWriteBytes(result[..8], h1);
+            BitConverter.TryWriteBytes(result[8..], h2);
+            return new Guid(result);
         }
 
         public const uint NoChunk = 0xFFFFFFFFu;

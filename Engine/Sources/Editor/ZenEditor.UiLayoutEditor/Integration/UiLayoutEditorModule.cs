@@ -7,7 +7,9 @@ namespace ZenEditor.UiLayoutEditor.Integration
     [Module(ModuleKind.Editor)]
     public sealed class UiLayoutEditorModule : IModule
     {
-        public void RegisterServices(IServiceCollection services) =>
+        public void RegisterServices(IServiceCollection services)
+        {
             services.AddSingleton<IModuleContribution, UiLayoutEditorContribution>();
+        }
     }
 }

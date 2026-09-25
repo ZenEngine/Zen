@@ -26,7 +26,7 @@ namespace zen::ui
 		InvalidateLayout();
 	}
 
-	void UiTextBlock::SetColor(const UiColor& color)
+	void UiTextBlock::SetColor(const LinearColor& color)
 	{
 		if (_color == color)
 		{
@@ -76,7 +76,7 @@ namespace zen::ui
 			_shapeDirty = false;
 		}
 
-		const uint32_t color{ context.ApplyOpacity(_color.ToRgba8()) };
+		const uint32_t color{ context.ApplyOpacity(ToVertexColor(_color)) };
 		for (const UiTextRun& run : _shaped.runs)
 		{
 			context.DrawList().AddGlyphRun(
