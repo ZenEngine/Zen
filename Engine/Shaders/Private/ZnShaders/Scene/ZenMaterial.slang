@@ -167,6 +167,32 @@ public float3 PerturbNormalFromMap(SurfaceContext ctx, float3 encodedNormalTS)
     return normalize(tangent * normalTS.x + bitangent * normalTS.y + n * normalTS.z);
 }
 
+// ---- パーティクル(エフェクト)の粒情報(Docs/Design/EffectSystem.md §3-2) ----
+// マテリアルグラフの **Particle Color ノード**の lower 先。エフェクトの粒用ピクセル段
+// (ZnShaders.Effects.EffectParticleMaterial)が evalSurface の前に粒の色を詰める。それ以外の段(メッシュの
+// forward / G-Buffer など)では既定値の白のまま = 同じマテリアルをメッシュに貼っても色は変わらない。
+// 色は露出で割り戻した値(粒の色は表示基準 = 0.5 はシーンの明るさに依らず 0.5 に見える。組み込みスプライトと同じ)。
+public struct ParticleInfo
+{
+    public float4 color; // rgb = 粒の色(露出で割り戻し済み)、a = 粒の不透明度
+};
+
+static float4 gZnParticleColor = float4(1.0, 1.0, 1.0, 1.0);
+
+/** Particle Color ノードの lower 先。 */
+public ParticleInfo GetParticleInfo()
+{
+    ParticleInfo info;
+    info.color = gZnParticleColor;
+    return info;
+}
+
+/** 粒用ピクセル段が evalSurface の前に呼ぶ。 */
+public void SetParticleColor(float4 color)
+{
+    gZnParticleColor = color;
+}
+
 public interface IMaterial
 {
     associatedtype ParameterType;
