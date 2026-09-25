@@ -10,6 +10,9 @@
         <Style Selector="Button.shelf.active /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
         </Style>
+        <Style Selector="TextBlock.blocked">
+            <Setter Property="Foreground" Value="#FF7A6E" />
+        </Style>
     </UserControl.Styles>
     <DockPanel>
         <!-- ツールバー: 表示モード(viewport.viewmode = per-view ViewMode。可視化含む単一系統。
@@ -70,31 +73,8 @@
                 <ToggleButton Classes="shelf" IsChecked="{Binding IsTerrainBrushEnabled}"
                               Content="&#xE7B8;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
                               VerticalAlignment="Center"
-                              ToolTip.Tip="地形ブラシ。ON の間は LMB ドラッグで地形を彫る(Paint 層)。カメラは Alt/RMB/MMB" />
-                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center"
-                            IsVisible="{Binding IsTerrainBrushEnabled}">
-                    <Button Classes="shelf wide" Classes.active="{Binding IsBrushRaise}" Content="Raise"
-                            Command="{Binding SetBrushModeCommand}" CommandParameter="0" ToolTip.Tip="盛る" />
-                    <Button Classes="shelf wide" Classes.active="{Binding IsBrushLower}" Content="Lower"
-                            Command="{Binding SetBrushModeCommand}" CommandParameter="1" ToolTip.Tip="削る" />
-                    <Button Classes="shelf wide" Classes.active="{Binding IsBrushFlatten}" Content="Flatten"
-                            Command="{Binding SetBrushModeCommand}" CommandParameter="2" ToolTip.Tip="目標高さへ均す" />
-                    <Button Classes="shelf wide" Content="Erode" Command="{Binding BakeTerrainErosionCommand}"
-                            ToolTip.Tip="侵食ベイク(GPU)。結果は地形の Procedural 層 Erosion に書く(保存 → 再 cook で確定。Undo 1 段)" />
-                    <TextBlock Text="R" VerticalAlignment="Center" Margin="6,0,0,0" ToolTip.Tip="半径 (m)" />
-                    <NumericUpDown Value="{Binding BrushRadius}" Minimum="0.25" Maximum="256" Increment="0.5" Width="84"
-                                   FormatString="0.##" VerticalAlignment="Center" />
-                    <TextBlock Text="S" VerticalAlignment="Center" Margin="6,0,0,0" ToolTip.Tip="強さ (m / スタンプ)" />
-                    <NumericUpDown Value="{Binding BrushStrength}" Minimum="0.001" Maximum="50" Increment="0.05" Width="84"
-                                   FormatString="0.###" VerticalAlignment="Center" />
-                    <TextBlock Text="H" VerticalAlignment="Center" Margin="6,0,0,0" ToolTip.Tip="硬さ (0..1)" />
-                    <NumericUpDown Value="{Binding BrushHardness}" Minimum="0" Maximum="1" Increment="0.05" Width="72"
-                                   FormatString="0.##" VerticalAlignment="Center" />
-                    <TextBlock Text="T" VerticalAlignment="Center" Margin="6,0,0,0" ToolTip.Tip="Flatten の目標高さ (m)"
-                               IsVisible="{Binding IsBrushFlatten}" />
-                    <NumericUpDown Value="{Binding BrushTargetHeight}" Increment="0.5" Width="84" FormatString="0.##"
-                                   VerticalAlignment="Center" IsVisible="{Binding IsBrushFlatten}" />
-                </StackPanel>
+                              ToolTip.Tip="地形ブラシ。ON の間は LMB ドラッグで地形を彫る。道具・レイヤー・ブラシ設定は Terrain パネル(Window ▸ Terrain)。カメラは Alt/RMB/MMB" />
+                <!-- 道具・レイヤー・ブラシ設定・侵食ベイクは Terrain パネル(ProceduralLandscape.md §8.2 (g))。ここは ON/OFF だけ。 -->
                 <!-- 4 分割(2x2)。ON=アクセント(ToggleButton の checked スタイル)。 -->
                 <ToggleButton Classes="shelf" IsChecked="{Binding IsViewportSplit}"
                               Content="&#xE8A9;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"

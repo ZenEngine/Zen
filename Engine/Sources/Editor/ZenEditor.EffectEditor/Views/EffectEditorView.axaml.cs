@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -30,6 +31,101 @@ namespace ZenEditor.EffectEditor.Views
         }
 
         private EffectEditorViewModel? ViewModel => DataContext as EffectEditorViewModel;
+
+        // 色見本(ピッカー窓を開いてから閉じるまで)とグラデーション(つまみのドラッグ・追加・削除)を 1 ジェスチャ = Undo 1 件に。
+        // どちらも通常の C# イベントなので、コントロールが木に載ったときに結ぶ(テンプレートの中でも 1 回ずつ)。
+        private void OnColorEditorAttached(object? sender, VisualTreeAttachmentEventArgs e)
+        {
+            switch (sender)
+            {
+                case ColorPickerButton button:
+                    button.EditStarted += OnColorEditStarted;
+                    button.EditEnded += OnColorPickerEditEnded;
+                    break;
+                case ColorGradientEditor gradient:
+                    gradient.EditStarted += OnColorEditStarted;
+                    gradient.EditEnded += OnColorEditEnded;
+                    break;
+            }
+        }
+
+        private void OnColorEditorDetached(object? sender, VisualTreeAttachmentEventArgs e)
+        {
+            switch (sender)
+            {
+                case ColorPickerButton button:
+                    button.EditStarted -= OnColorEditStarted;
+                    button.EditEnded -= OnColorPickerEditEnded;
+                    break;
+                case ColorGradientEditor gradient:
+                    gradient.EditStarted -= OnColorEditStarted;
+                    gradient.EditEnded -= OnColorEditEnded;
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// パラメータの行の「⋯」: 値の出どころ(定数 / 乱数範囲 / Input の選択)・Input の取り込み方・リセット。
+        /// 行を 1 行に保つため、普段は出さない操作をここにしまう。
+        /// </summary>
+        private void OnParamMenu(object? sender, RoutedEventArgs e)
+        {
+            if (sender is not Control { Tag: EffectParamEditor param } button)
+            {
+                return;
+            }
+            static MenuItem Choice(string header, bool selected, Action action)
+            {
+                var item = new MenuItem { Header = header, ToggleType = MenuItemToggleType.Radio, IsChecked = selected };
+                item.Click += (_, _) => action();
+                return item;
+            }
+            var flyout = new MenuFlyout();
+            if (param.CanChooseSource)
+            {
+                flyout.Items.Add(Choice("Constant", param.Source == EffectParamSource.Constant,
+                    () => param.ChooseSource(EffectParamSource.Constant)));
+                if (param.CanUseRange)
+                {
+                    flyout.Items.Add(Choice("Random range", param.Source == EffectParamSource.RandomRange,
+                        () => param.ChooseSource(EffectParamSource.RandomRange)));
+                }
+                var inputs = new MenuItem { Header = "Input" };
+                if (param.InputChoices.Count == 0)
+                {
+                    inputs.Items.Add(new MenuItem { Header = "(no inputs — add one on the Effect row)", IsEnabled = false });
+                }
+                foreach (string name in param.InputChoices)
+                {
+                    string captured = name;
+                    inputs.Items.Add(Choice(name, param.IsInput && param.InputName == name, () => param.BindInput(captured)));
+                }
+                flyout.Items.Add(inputs);
+                if (param.IsInput)
+                {
+                    var capture = new MenuItem { Header = "Read the input" };
+                    capture.Items.Add(Choice("By stage (default)", param.Capture == EffectInputCapture.Default,
+                        () => param.Capture = EffectInputCapture.Default));
+                    capture.Items.Add(Choice("Once at birth", param.Capture == EffectInputCapture.Birth,
+                        () => param.Capture = EffectInputCapture.Birth));
+                    capture.Items.Add(Choice("Every frame", param.Capture == EffectInputCapture.Current,
+                        () => param.Capture = EffectInputCapture.Current));
+                    flyout.Items.Add(capture);
+                }
+                flyout.Items.Add(new Separator());
+            }
+            var reset = new MenuItem { Header = "Reset to the module default", IsEnabled = param.IsOverridden };
+            reset.Click += (_, _) => param.ResetCommand.Execute(null);
+            flyout.Items.Add(reset);
+            flyout.ShowAt(button);
+        }
+
+        private void OnColorEditStarted() => ViewModel?.BeginGesture();
+
+        private void OnColorEditEnded() => ViewModel?.EndGesture();
+
+        // キャンセルでもボタンが開始前の色へ戻してから閉じる = 差分なしで Undo に積まれない。
+        private void OnColorPickerEditEnded(bool cancelled) => ViewModel?.EndGesture();
 
         /// <summary>プレビューの埋め込み先(ランタイムのプレビューセッションの窓)。</summary>
         public ExternalHwndHost? ViewportHost => PreviewHost;

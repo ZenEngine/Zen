@@ -8,10 +8,13 @@ using Avalonia.Interactivity;
 namespace ZenEditor.Controls.Curves
 {
     /// <summary>
-    /// 選択キーの数値入力欄(lookless)。時刻(tick)・値・入側/出側の傾き(値/秒)を NumericBox で編集する。
+    /// 選択キーの数値入力欄(lookless)。時刻・値・入側/出側の傾き(値/秒)を NumericBox で編集する。
     /// <list type="bullet">
     ///   <item>複数選択で値が揃っていない欄はプレースホルダ表示(<see cref="NumericBox.IsValueUnset"/>)。確定すると全キーへ同じ値が入る。</item>
-    ///   <item>時刻は単一選択のときだけ編集可(複数選択で同時刻へ寄せる操作は衝突するので提供しない)。</item>
+    ///   <item>時刻の単位はビューの表示(<see cref="Timeline.TimeViewport.DisplayMode"/>)に合わせる: Seconds なら秒(小数)、
+    ///   それ以外はフレーム(tick の整数)。欄は選択の**最も早いキー**の時刻で、入力するとそのキーがその時刻に来るよう選択全体を
+    ///   ずらす(間隔は保つ。複数選択でも同じ。未選択キーに重なるなら動かさない = <see cref="CurveEditorState.MoveSelectedTimeTo"/>)。
+    ///   NumericBox は式を受けるので、今の値に「+0.1」を足せば相対移動になる。</item>
     ///   <item>傾きの編集規則は <see cref="CurveEditorState.SetSelectedSlope"/>(Auto 系 → User 連動、Broken は片側)。</item>
     ///   <item>重み(秒)は重み付きタンジェントを持てるトラックのキーを選んでいるときだけ出す(<c>PART_WeightPanel</c>・擬似クラス
     ///   <c>:weightable</c>)。重み付きでない側はプレースホルダ表示で、数値を入れるとその側が重み付きになる
@@ -145,8 +148,29 @@ namespace ZenEditor.Controls.Curves
 
         private void OnTimeChanged(object? sender, NumericValueChangedEventArgs e)
         {
-            if (_refreshing) { return; }
-            State?.SetSelectedTime((long)Math.Round(e.NewValue));
+            if (_refreshing || State is not { } s) { return; }
+            long tick = ShowsSeconds(s) ? s.Time.Rate.SecondsToTickRounded(e.NewValue) : (long)Math.Round(e.NewValue);
+            if (!s.MoveSelectedTimeTo(tick))
+            {
+                Refresh(); // 動かせなかった(未選択キーと重なる)= 欄を今の時刻へ戻す
+            }
+        }
+
+        /// <summary>時刻欄を秒で出すか(ビューが秒表示のとき)。それ以外はフレーム = tick。</summary>
+        private static bool ShowsSeconds(CurveEditorState s) => s.Time.DisplayMode == Timeline.TimeDisplayMode.Seconds;
+
+        /// <summary>時刻欄の単位(秒 / フレーム)に合わせて入力の刻みと書式を切り替える。</summary>
+        private void ApplyTimeUnit(CurveEditorState s)
+        {
+            if (_time == null) { return; }
+            bool seconds = ShowsSeconds(s);
+            _time.SetCurrentValue(NumericBox.IsIntegerProperty, !seconds);
+            _time.SetCurrentValue(NumericBox.FormatStringProperty, seconds ? "0.###" : NumericBox.DefaultFormat);
+            _time.SetCurrentValue(NumericBox.StepProperty, seconds ? 0.1 : 1.0);
+            _time.SetCurrentValue(NumericBox.IncrementProperty, seconds ? 0.005 : 0.25);
+            ToolTip.SetTip(_time, seconds
+                ? "Key time (seconds). With several keys selected, moves the earliest key here and keeps the spacing"
+                : "Key time (frames). With several keys selected, moves the earliest key here and keeps the spacing");
         }
 
         private void OnValueChanged(object? sender, NumericValueChangedEventArgs e)
@@ -202,8 +226,11 @@ namespace ZenEditor.Controls.Curves
                     Apply(_outWeight, null, enabled: false);
                     return;
                 }
-                (long? tick, double? value, double? tin, double? tout, _) = s.SelectedCommonValues();
-                Apply(_time, tick, enabled: count == 1);
+                (_, double? value, double? tin, double? tout, _) = s.SelectedCommonValues();
+                ApplyTimeUnit(s);
+                long? earliest = s.SelectedEarliestTick();
+                double? time = earliest is long t ? (ShowsSeconds(s) ? s.Time.Rate.TicksToSeconds(t) : t) : null;
+                Apply(_time, time, enabled: true);
                 Apply(_value, value, enabled: true);
                 Apply(_in, tin, enabled: true);
                 Apply(_out, tout, enabled: true);

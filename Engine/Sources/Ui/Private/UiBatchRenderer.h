@@ -27,10 +27,13 @@ namespace zen
 		UiBatchRenderer(const UiBatchRenderer&) = delete;
 		UiBatchRenderer& operator=(const UiBatchRenderer&) = delete;
 
-		/** contentScale = 論理px→物理pxの倍率(DrawList は論理px、framebuffer は物理px)。 */
+		/**
+		* contentScale = 論理px→物理pxの倍率(DrawList は論理px、framebuffer は物理px)。
+		* origin = 論理座標 (0,0) を置く物理px 位置(既定 0。決めた解像度を窓の中央へ寄せて映すプレビュー用)。
+		*/
 		void Render(
 			rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
-			uint32_t framebufferWidth, uint32_t framebufferHeight, float contentScale);
+			uint32_t framebufferWidth, uint32_t framebufferHeight, float contentScale, Vector2f origin = Vector2f{});
 
 		/** FreeType アトラス(id 0x40000000〜)の解決元(非所有。null なら ImGui atlas / ゲームテクスチャのみ)。 */
 		void SetFontAtlas(const UiFontAtlasUploader* atlas) noexcept { _fontAtlas = atlas; }

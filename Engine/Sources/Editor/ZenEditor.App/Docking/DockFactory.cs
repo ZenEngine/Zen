@@ -17,6 +17,7 @@ namespace ZenEditor.App.Docking
         private readonly object _logVm;
         private readonly object _historyVm;
         private readonly object _viewportVm;
+        private readonly object? _terrainVm;
 
         // 現在のメインレイアウト(CreateLayout ごとに差し替え)と、ツール id → 既定の居場所(dock id)。
         // ShowTool が「隠れた/浮いたツールをホームへ戻す」ときの行き先。
@@ -35,14 +36,16 @@ namespace ZenEditor.App.Docking
             ("ContentBrowser", "Content Browser"),
             ("OutputLog", "Output Log"),
             ("History", "History"),
+            ("TerrainTool", "Terrain"),
             ("Viewport", "Viewport"),
         };
 
         public DockFactory(
             IPaneFactory<object> outlinerFactory,
             IPaneFactory<object> contentBrowserFactory,
-            object detailVm, object logVm, object historyVm, object viewportVm)
+            object detailVm, object logVm, object historyVm, object viewportVm, object? terrainVm = null)
         {
+            _terrainVm = terrainVm;
             _outlinerFactory = outlinerFactory;
             _contentBrowserFactory = contentBrowserFactory;
             _detailVm = detailVm;
@@ -134,10 +137,14 @@ namespace ZenEditor.App.Docking
                 CanClose = true,
             };
 
+            // Terrain パネルは Details の隣のタブ(地形モードに入ると前に出る)。VM が無い構成(テスト)では作らない。
+            TerrainToolPanelTool? terrainPanel = _terrainVm != null
+                ? new TerrainToolPanelTool(_terrainVm) { Id = "TerrainTool", Title = "Terrain", CanClose = true }
+                : null;
             var detailDock = new ToolDock
             {
                 Id = "DetailDock",
-                VisibleDockables = CreateList<IDockable>(detail),
+                VisibleDockables = terrainPanel != null ? CreateList<IDockable>(detail, terrainPanel) : CreateList<IDockable>(detail),
                 ActiveDockable = detail,
             };
 
@@ -197,6 +204,11 @@ namespace ZenEditor.App.Docking
             {
                 _tools[tool.Id] = tool;
                 _homeDockIds[tool.Id] = home;
+            }
+            if (terrainPanel != null)
+            {
+                _tools[terrainPanel.Id] = terrainPanel;
+                _homeDockIds[terrainPanel.Id] = "DetailDock";
             }
 
             var root = CreateRootDock();

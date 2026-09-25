@@ -7,6 +7,7 @@
 #include <ZnEngine/ViewportId.h> // ViewportId / ViewportContextRegistry(描画対象を id で解決)
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/Vector2.h>
 #include <ZnUiCore/Text/UiFontAtlas.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnCore/Strings/String.h>
@@ -80,7 +81,8 @@ namespace zen
 		* 追加ウィンドウのゲームUI(UiSystem の窓サーフェス)。窓ごとの DrawList と論理→物理スケール。
 		* null で解除。オーバーレイ窓(最初の窓)は SetGameUiSource/SetGameUiContentScale のまま。
 		*/
-		void SetWindowGameUiSource(UiWindow& window, const ui::UiDrawList* drawList, float contentScale);
+		void SetWindowGameUiSource(UiWindow& window, const ui::UiDrawList* drawList, float contentScale,
+			Vector2f origin = Vector2f{});
 
 		/**
 		* ゲームUIのフォントアトラス供給元(FreeTypeFontProvider。非所有。null 可)。設定すると毎フレーム
@@ -224,6 +226,7 @@ namespace zen
 		{
 			const ui::UiDrawList* drawList{ nullptr };
 			float contentScale{ 1.0f };
+			Vector2f origin{};	// 論理 (0,0) を置く物理px(決めた解像度を中央へ寄せるプレビュー用)
 		};
 		std::unordered_map<UiWindow*, WindowGameUiSource> _windowGameUiSources{};
 		ui::IUiFontAtlasSource* _gameUiFontAtlas{ nullptr };	// FreeType アトラス(非所有)

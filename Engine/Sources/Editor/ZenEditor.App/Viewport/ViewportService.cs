@@ -668,15 +668,37 @@ namespace ZenEditor.App.Viewport
         public void InitializeCameraSpeed(int level) =>
             CameraSpeed = System.Math.Clamp(level, CameraSpeedMin, CameraSpeedMax);
 
-        // ---- 地形ブラシ(ProceduralLandscape.md §3.3 L1-c)。状態の真実はここ。変更のたび全量を送る ----
+        // ---- 地形ブラシ(ProceduralLandscape.md §3.3 L1-c / §8.2)。状態の真実はここ。変更のたび全量を送る ----
 
-        /// <summary>地形ブラシの宣言的状態(ランタイムへ全量送る)。</summary>
+        /// <summary>
+        /// 地形ブラシの宣言的状態(ランタイムへ全量送る)。LayerId = 書き込み先の編集層(TerrainEditLayer.Id。空 = なし)。
+        /// CanWrite/HeightAlpha/HeightUnit はその層から TerrainEditContribution が写す(ランタイムはセッションをこれに束縛する)。
+        /// </summary>
         public sealed record TerrainBrushState(
-            bool Enabled, byte Mode, uint LayerIndex, float Radius, float Hardness, float Strength,
+            bool Enabled, byte Mode, AssetId LayerId, bool CanWrite, float Radius, float Hardness, float Strength,
             float TargetHeight, float HeightAlpha, float HeightUnit);
 
         public TerrainBrushState TerrainBrush { get; private set; } =
-            new(false, 0, 0, 8.0f, 0.5f, 0.5f, 0.0f, 1.0f, 0.01f);
+            new(false, 0, AssetId.Empty, false, 8.0f, 0.5f, 0.5f, 0.0f, 1.0f, 0.01f);
+
+        /// <summary>編集中のレイヤーの表示(Terrain パネル)。Text = レイヤー名または描けない理由、CanAddLayer = Paint レイヤーが無い。</summary>
+        public sealed record TerrainBrushTargetInfo(string Text, bool CanWrite, bool CanAddLayer);
+
+        public TerrainBrushTargetInfo TerrainBrushTarget { get; private set; } = new("地形なし", false, false);
+
+        /// <summary>書き込み先の表示が変わったとき。</summary>
+        public event System.Action? TerrainBrushTargetChanged;
+
+        public void SetTerrainBrushTarget(TerrainBrushTargetInfo info)
+        {
+            if (TerrainBrushTarget == info)
+            {
+                return;
+            }
+            TerrainBrushTarget = info;
+            TerrainBrushTargetChanged?.Invoke();
+        }
+
 
         /// <summary>地形ブラシの状態が変わったとき(ツールバー追従)。</summary>
         public event System.Action? TerrainBrushChanged;
@@ -699,7 +721,7 @@ namespace ZenEditor.App.Viewport
         public void PushTerrainBrush()
         {
             TerrainBrushState b = TerrainBrush;
-            _ = Channel?.SendTerrainBrushToolAsync(b.Enabled, b.Mode, b.LayerIndex, b.Radius, b.Hardness, b.Strength,
+            _ = Channel?.SendTerrainBrushToolAsync(b.Enabled, b.Mode, b.CanWrite, b.LayerId, b.Radius, b.Hardness, b.Strength,
                 b.TargetHeight, b.HeightAlpha, b.HeightUnit);
         }
 
@@ -707,8 +729,20 @@ namespace ZenEditor.App.Viewport
         /// 地形 Paint 層のセクタ差分をランタイムへ上書き送信する(Undo/Redo・復元)。sessionId = 直近の編集セッション開始通知の値
         /// (前のセッション宛ての上書きはランタイムが捨てる)。
         /// </summary>
-        public void UploadTerrainDelta(uint sessionId, uint sectorX, uint sectorZ, byte[] delta, bool initial = false) =>
-            _ = Channel?.SendTerrainEditUploadDeltaAsync(sessionId, sectorX, sectorZ, delta, initial);
+        public void UploadTerrainDelta(uint sessionId, AssetId layerId, uint sectorX, uint sectorZ, byte[] delta, bool initial = false) =>
+            _ = Channel?.SendTerrainEditUploadDeltaAsync(sessionId, layerId, sectorX, sectorZ, delta, initial);
+
+        /// <summary>
+        /// セッション外の層の変化(α·u·(後 − 前)、m・257²)をランタイムの base へ足す(ProceduralLandscape.md §8.2 (e))。
+        /// </summary>
+        public void AdjustTerrainBase(uint sessionId, uint sectorX, uint sectorZ, float[] offsets)
+        {
+            TerrainBaseAdjustSent?.Invoke(sessionId, sectorX, sectorZ, offsets);
+            _ = Channel?.SendTerrainEditBaseAdjustAsync(sessionId, sectorX, sectorZ, offsets);
+        }
+
+        /// <summary>テスト用: 送った base 補正の記録(null = 記録しない)。</summary>
+        internal System.Action<uint, uint, uint, float[]>? TerrainBaseAdjustSent { get; set; }
 
         /// <summary>
         /// 侵食ベイクを開始する(ランタイムが World 内の地形を GPU で侵食し、結果をエディタの Procedural 層 "Erosion" へ返す)。

@@ -17,8 +17,9 @@ namespace ZenEditor.Effect.Modules
         Evaluate = 2,
     }
 
-    /// <summary>モジュールの <c>[Param]</c> 1 つ。</summary>
-    public sealed record EffectModuleParam(string Name, EffectValueType Type, Vector4 Default, int Line);
+    /// <summary>モジュールの <c>[Param]</c> 1 つ。<see cref="Display"/> は <c>[LinearColor]</c> の印(エディタの部品だけ)。</summary>
+    public sealed record EffectModuleParam(string Name, EffectValueType Type, Vector4 Default, int Line,
+        EffectValueDisplay Display = EffectValueDisplay.Value);
 
     /// <summary>モジュールが <c>[ParticleAttribute]</c> で宣言した独自属性。</summary>
     public sealed record EffectDeclaredAttribute(string Name, EffectValueType Type, int Line);
@@ -77,7 +78,10 @@ namespace ZenEditor.Effect.Modules
         private static readonly Regex WritesAttr = new(@"\[\s*Writes\s*\(\s*""([^""]*)""\s*\)\s*\]", RegexOptions.Compiled);
         private static readonly Regex AttributeAttr = new(@"\[\s*ParticleAttribute\s*\(\s*""([^""]*)""\s*,\s*""([^""]*)""\s*\)\s*\]", RegexOptions.Compiled);
         private static readonly Regex StructDecl = new(@"\bstruct\s+(\w+)\s*:\s*([^{]+)\{", RegexOptions.Compiled);
-        private static readonly Regex ParamDecl = new(@"\[\s*Param\s*\]\s*(\w+)\s+(\w+)\s*(?:=\s*([^;]+))?;", RegexOptions.Compiled);
+        // [Param] の前後に引数なしの印([LinearColor])を並べてよい: 1 = 前の印、2 = 後の印、3 = 型、4 = 名前、5 = 既定値。
+        private static readonly Regex ParamDecl = new(
+            @"((?:\[\s*\w+\s*\]\s*)*)\[\s*Param\s*\]\s*((?:\[\s*\w+\s*\]\s*)*)(\w+)\s+(\w+)\s*(?:=\s*([^;]+))?;", RegexOptions.Compiled);
+        private static readonly Regex MarkName = new(@"\[\s*(\w+)\s*\]", RegexOptions.Compiled);
         private static readonly Regex Identifier = new(@"^[A-Za-z_]\w*$", RegexOptions.Compiled);
 
         /// <summary>ファイルを読む。失敗は null(理由は <paramref name="diagnostics"/>)。</summary>
@@ -201,8 +205,8 @@ namespace ZenEditor.Effect.Modules
             foreach (Match m in ParamDecl.Matches(code))
             {
                 int line = LineOf(code, m.Index);
-                string typeName = m.Groups[1].Value;
-                string name = m.Groups[2].Value;
+                string typeName = m.Groups[3].Value;
+                string name = m.Groups[4].Value;
                 if (!TryParseValueType(typeName, out EffectValueType type))
                 {
                     diagnostics.Add(EffectDiagnostic.Error(
@@ -215,23 +219,27 @@ namespace ZenEditor.Effect.Modules
                     diagnostics.Add(EffectDiagnostic.Error($"パラメータ '{name}' が重複しています。", file: path, line: line));
                     continue;
                 }
+                if (!TryParseDisplay(m.Groups[1].Value + m.Groups[2].Value, type, name, path, line, diagnostics, out EffectValueDisplay display))
+                {
+                    continue;
+                }
                 Vector4 value = DefaultFor(type);
-                if (m.Groups[3].Success)
+                if (m.Groups[5].Success)
                 {
                     if (type is EffectValueType.FloatRamp or EffectValueType.ColorRamp or EffectValueType.Channel)
                     {
                         diagnostics.Add(EffectDiagnostic.Error($"パラメータ '{name}'({typeName})に既定値は書けません(スタックで編集します)。", file: path, line: line));
                         continue;
                     }
-                    if (!TryParseLiteral(m.Groups[3].Value.Trim(), type, out value))
+                    if (!TryParseLiteral(m.Groups[5].Value.Trim(), type, out value))
                     {
                         diagnostics.Add(EffectDiagnostic.Error(
-                            $"パラメータ '{name}' の既定値 '{m.Groups[3].Value.Trim()}' を読めません(リテラルか {typeName}(…) のリテラルだけ)。",
+                            $"パラメータ '{name}' の既定値 '{m.Groups[5].Value.Trim()}' を読めません(リテラルか {typeName}(…) のリテラルだけ)。",
                             file: path, line: line));
                         continue;
                     }
                 }
-                parameters.Add(new EffectModuleParam(name, type, value, line));
+                parameters.Add(new EffectModuleParam(name, type, value, line, display));
             }
 
             LintBody(code, path, diagnostics);
@@ -353,6 +361,44 @@ namespace ZenEditor.Effect.Modules
         };
 
         /// <summary>リテラル(<c>1.0</c> / <c>-9.8</c> / <c>2u</c> / <c>true</c> / <c>float3(0, -9.8, 0)</c> / <c>float3(1)</c>)を読む。</summary>
+        /// <summary>
+        /// <c>[Param]</c> に並んだ印を読む。知っている印は <c>[LinearColor]</c> だけ(float3 / float4)。
+        /// 知らない印・型に合わない印・重なった印はエラー(黙って無視しない)。
+        /// </summary>
+        private static bool TryParseDisplay(string marks, EffectValueType type, string name, string path, int line,
+            List<EffectDiagnostic> diagnostics, out EffectValueDisplay display)
+        {
+            display = EffectValueDisplay.Value;
+            foreach (Match mark in MarkName.Matches(marks))
+            {
+                EffectValueDisplay? next = mark.Groups[1].Value switch
+                {
+                    "LinearColor" => EffectValueDisplay.LinearColor,
+                    _ => null,
+                };
+                if (next == null)
+                {
+                    diagnostics.Add(EffectDiagnostic.Error(
+                        $"パラメータ '{name}' の印 [{mark.Groups[1].Value}] は使えません([LinearColor] だけ)。", file: path, line: line));
+                    return false;
+                }
+                if (display != EffectValueDisplay.Value)
+                {
+                    diagnostics.Add(EffectDiagnostic.Error($"パラメータ '{name}' に印が重なっています。", file: path, line: line));
+                    return false;
+                }
+                if (type is not (EffectValueType.Float3 or EffectValueType.Float4))
+                {
+                    diagnostics.Add(EffectDiagnostic.Error(
+                        $"パラメータ '{name}' の [{mark.Groups[1].Value}] は float3 / float4 だけに付けられます。", file: path, line: line,
+                        hint: "ColorRamp は印なしで色のグラデーションとして編集されます。"));
+                    return false;
+                }
+                display = next.Value;
+            }
+            return true;
+        }
+
         public static bool TryParseLiteral(string text, EffectValueType type, out Vector4 value)
         {
             value = default;

@@ -9,6 +9,8 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+
 #include "Shaders/ZenUiVS.h"
 #include "Shaders/ZenUiPS.h"
 
@@ -102,7 +104,7 @@ namespace zen
 
 	void UiBatchRenderer::Render(
 		rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
-		const uint32_t framebufferWidth, const uint32_t framebufferHeight, const float contentScale)
+		const uint32_t framebufferWidth, const uint32_t framebufferHeight, const float contentScale, const Vector2f origin)
 	{
 		// shaping が要求した新グリフの atlas 反映は、グラフ構築時の ImGuiRenderer::PrepareRender が
 		// 一括処理済み(テクスチャ生成は記録スレッド不可=デバイスのスレッディング契約)。
@@ -143,8 +145,8 @@ namespace zen
 		ZenUiPushConstants pushConstants{};
 		pushConstants.scale[0] = 2.0f * scale / static_cast<float>(framebufferWidth);
 		pushConstants.scale[1] = -2.0f * scale / static_cast<float>(framebufferHeight);
-		pushConstants.translate[0] = -1.0f;
-		pushConstants.translate[1] = 1.0f;
+		pushConstants.translate[0] = -1.0f + 2.0f * origin.GetX() / static_cast<float>(framebufferWidth);
+		pushConstants.translate[1] = 1.0f - 2.0f * origin.GetY() / static_cast<float>(framebufferHeight);
 		pushConstants.vertexBufferIndex = vertexMemory.srvIndex;
 		pushConstants.vertexOffsetBytes = vertexMemory.offsetInBytes;
 		pushConstants.shapeBufferIndex = shapeBufferIndex;
@@ -157,10 +159,14 @@ namespace zen
 				continue;
 			}
 			// シザーは物理px(切り捨て/切り上げでクリップ領域を欠けさせない)。
-			const float clipLeft{ command.clipRect.Left() > 0.0f ? command.clipRect.Left() * scale : 0.0f };
-			const float clipTop{ command.clipRect.Top() > 0.0f ? command.clipRect.Top() * scale : 0.0f };
-			const float clipRight{ command.clipRect.Right() * scale };
-			const float clipBottom{ command.clipRect.Bottom() * scale };
+			// origin ずらし込み。論理の負座標は origin(= 決めた解像度の左上)で切る。
+			// ズーム・パンで窓の外へ出た分はフレームバッファの縁で切る。
+			const float fbWidth{ static_cast<float>(framebufferWidth) };
+			const float fbHeight{ static_cast<float>(framebufferHeight) };
+			const float clipLeft{ (std::max)((command.clipRect.Left() > 0.0f ? command.clipRect.Left() * scale : 0.0f) + origin.GetX(), 0.0f) };
+			const float clipTop{ (std::max)((command.clipRect.Top() > 0.0f ? command.clipRect.Top() * scale : 0.0f) + origin.GetY(), 0.0f) };
+			const float clipRight{ (std::min)(command.clipRect.Right() * scale + origin.GetX(), fbWidth) };
+			const float clipBottom{ (std::min)(command.clipRect.Bottom() * scale + origin.GetY(), fbHeight) };
 			if (clipRight <= clipLeft || clipBottom <= clipTop)
 			{
 				continue;

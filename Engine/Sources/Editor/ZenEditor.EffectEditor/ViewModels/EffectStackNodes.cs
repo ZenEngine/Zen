@@ -1,9 +1,11 @@
 using System;
+using System.Collections.ObjectModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Effect;
 using ZenEditor.Effect.Editing;
 using ZenEditor.Effect.Modules;
+using ZenEditor.EffectEditor.Properties;
 
 namespace ZenEditor.EffectEditor.ViewModels
 {
@@ -230,14 +232,55 @@ namespace ZenEditor.EffectEditor.ViewModels
         }
     }
 
-    /// <summary>モジュールの行。</summary>
-    public sealed class EffectModuleNode : EffectStackNode
+    /// <summary>
+    /// モジュールの行。開くとパラメータを行の中に並べる(1 列のインスペクター。値の欄は共通の詳細パネルの部品)。
+    /// パラメータの編集子は開いたときに作る。
+    /// </summary>
+    public sealed partial class EffectModuleNode : EffectStackNode
     {
-        public EffectModuleNode(EffectDocument document, EffectPart part, EffectModuleInstance instance) : base(document)
+        private readonly EffectFieldFactory _fields;
+
+        public EffectModuleNode(EffectDocument document, EffectFieldFactory fields, EffectPart part, EffectModuleInstance instance,
+            bool expanded) : base(document)
         {
+            _fields = fields;
             Part = part;
             Instance = instance;
             Source = document.SourceOf(instance);
+            IsExpanded = expanded;
+        }
+
+        /// <summary>パラメータ(開いている間だけ中身がある)。</summary>
+        public ObservableCollection<EffectParamEditor> Params { get; } = new();
+
+        public bool HasParams => Source is { Params.Count: > 0 };
+
+        /// <summary>行の中にパラメータを出しているか。</summary>
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(ShowsParams))]
+        public partial bool IsExpanded { get; set; }
+
+        public bool ShowsParams => IsExpanded && HasParams;
+
+        partial void OnIsExpandedChanged(bool value)
+        {
+            if (value && Params.Count == 0 && Source != null)
+            {
+                foreach (EffectModuleParam param in Source.Params)
+                {
+                    Params.Add(new EffectParamEditor(Document, _fields, Part.Id, Instance.Id, param));
+                }
+            }
+        }
+
+        /// <summary>Document が変わった → 開いているパラメータを読み直す(行は作り直さない)。</summary>
+        public void SyncParams()
+        {
+            foreach (EffectParamEditor param in Params)
+            {
+                param.Sync();
+            }
+            OnPropertyChanged(nameof(Summary));
         }
 
         public EffectPart Part { get; }

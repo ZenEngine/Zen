@@ -120,7 +120,7 @@ namespace zen
 			AnimContext, AnimState, SkinnedLod,
 			EffectState, // value=loop, value2=floor, hash=move, seq=restartSeq
 			EnvRotation, EnvIntensity, EnvBackground, EnvBlur, // 環境表示設定(f0 / value)
-			UiLayoutState // path=markup, text=selectedPath
+			UiLayoutState // path=markup, text=selectedPath, value=designWidth, value2=designHeight
 		};
 		struct PendingOp final
 		{

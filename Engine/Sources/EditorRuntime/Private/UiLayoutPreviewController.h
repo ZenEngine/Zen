@@ -22,6 +22,7 @@ namespace zen
 			Loaded = 1,		// マークアップを表示した
 			LoadFailed = 2,	// text = 理由(表示は前の状態のまま)
 			Moved = 3,		// text = "パス|x|y"(ドラッグで動かしたノードと、その anchorOffset の確定値。論理 px の整数)
+			ContextMenu = 4,	// text = "パス|x|y"(右クリックしたノードと位置 = 窓のクライアント物理 px)。直前に Picked を積む
 		};
 		Kind kind{ Kind::Loaded };
 		String text{};
@@ -36,8 +37,9 @@ namespace zen
 	* クリックは UI の操作ではなく「ノードの選択」: デザイン時のピック(UiAuthoringPath)でマークアップ上の
 	* パスを求めて返す。選択ノードは窓の ImGui オーバーレイで枠を描く。
 	*
-	* 配置領域(レイアウトを並べる矩形)は窓より一回り小さい(`UiRoot::SetLayoutInset`)。周りの余白は
-	* はみ出した部品を描いて掴めるためのキャンバス。
+	* 配置領域(レイアウトを並べる矩形)は**決めた解像度**(既定 1920x1080。エディタが選ぶ)。窓の大きさでは
+	* レイアウトし直さない: 配置領域 + 周りのキャンバス余白(`UiRoot::SetLayoutInset`。はみ出した部品を描いて
+	* 掴める)を窓に収まる倍率で中央へ映し、余りは帯で塗る(UiWindowSurface::designSize)。
 	*
 	* ドラッグ = 部品の移動(UiLayoutEditor.md P3)。動かすのは「掴んだ部品か、その祖先のうち、親が anchorOffset を
 	* 読む(Overlay 系)最寄りのもの」。ドラッグ中はランタイムの部品へ直接反映し(往復を待たない)、離したときの
@@ -59,7 +61,7 @@ namespace zen
 		[[nodiscard]] bool IsShown() const noexcept { return _surface != nullptr; }
 
 		/** 表示するマークアップと選択(宣言的全量)。マークアップの反映は Update が間引いて行う。 */
-		void SetState(StringView markup, StringView selectedPath);
+		void SetState(StringView markup, StringView selectedPath, int32_t designWidth = 0, int32_t designHeight = 0);
 
 		/** PreRender: 保留中のマークアップを反映する(同じ内容なら作り直さない)。 */
 		void Update();
@@ -70,6 +72,19 @@ namespace zen
 		void PointerMove(float physicalX, float physicalY);
 		/** 左ボタンを離した。動かしていれば Moved を積む。 */
 		void PointerUp();
+		/** 右クリック(動かさずに離した)。下の部品を選び、メニューを求める(ContextMenu)。 */
+		void ContextRequest(float physicalX, float physicalY);
+
+		// 表示操作(見る側の拡大と平行移動。レイアウトもマークアップも変えない)。
+		/** ホイール(1 ノッチ = 1.0)。カーソルの下の点を動かさずに拡大縮小する。 */
+		void Zoom(float steps, float physicalX, float physicalY);
+		/** 中・右ボタンのドラッグでパンする(移動は PointerMove が受ける)。 */
+		void BeginPan(float physicalX, float physicalY);
+		void EndPan();
+		/** 全体を窓に収める(ズーム・パンを戻す)。 */
+		void ResetView();
+		/** 1 論理 px = 1 物理 px(窓の中央を基準にする)。 */
+		void ZoomToActualSize();
 
 		/** 出来事を 1 件取り出す(無ければ false)。 */
 		[[nodiscard]] bool ConsumeEvent(UiLayoutPreviewEvent& outEvent);
@@ -79,6 +94,12 @@ namespace zen
 
 	private:
 		UiWindowSurface* _surface{ nullptr };
+		Vector2f _designSize{ 1920.0f, 1080.0f };
+		float _zoom{ 1.0f };			// 収まる倍率に対する倍率
+		Vector2f _pan{};				// 中央寄せからのずれ(物理 px)
+		bool _panning{ false };
+		Vector2f _panStartPointer{};
+		Vector2f _panStartPan{};
 		std::unique_ptr<UiLayoutHost> _host;
 		String _pendingMarkup{};
 		String _appliedMarkup{};
@@ -100,6 +121,15 @@ namespace zen
 		Drag _drag{};
 
 		[[nodiscard]] float Scale() const noexcept;
+		/** 窓のクライアント座標(物理 px)⇔ ルートの論理 px。 */
+		[[nodiscard]] Vector2f ToLogical(float physicalX, float physicalY) const noexcept;
+		[[nodiscard]] Vector2f ToPhysical(Vector2f logical) const noexcept;
+		void ApplyDesignSize() noexcept;
+		/** 窓に収まる倍率(ズーム前)。 */
+		[[nodiscard]] float FitScale() const noexcept;
+		/** ズームを変え、物理 px の点 anchor の下の論理点を動かさない。 */
+		void SetZoomAround(float zoom, Vector2f anchor) noexcept;
+		void ApplyView() noexcept;
 		void Select(Span<const uint32_t> path);
 	};
 }

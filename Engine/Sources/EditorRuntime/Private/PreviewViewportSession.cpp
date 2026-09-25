@@ -77,6 +77,9 @@ namespace zen
 			float lastY{ 0.0f };
 			bool leftPressed{ false };
 			float dragDistance{ 0.0f };
+			uint32_t panButtons{ 0 };	// UI レイアウトプレビュー: 押している中・右ボタン(bit)
+			float rightPressX{ 0.0f };	// 右ボタンを押した位置(動かさずに離したら = 右クリック = メニュー)
+			float rightPressY{ 0.0f };
 
 			void OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight) override
 			{
@@ -93,7 +96,7 @@ namespace zen
 				}
 				lastX = x;
 				lastY = y;
-				if (!forwardMouseToClient && leftPressed && owner != nullptr)
+				if (!forwardMouseToClient && (leftPressed || panButtons != 0) && owner != nullptr)
 				{
 					owner->HandleUiLayoutPointer(UiLayoutPointer::Move, x, y);
 				}
@@ -101,6 +104,31 @@ namespace zen
 			}
 			InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers) override
 			{
+				if (!forwardMouseToClient && (button == MouseButton::Middle || button == MouseButton::Right))
+				{
+					// UI レイアウトプレビュー: 中・右ドラッグ = 表示のパン(1 つ目の押下で始め、全部離したら終える)。
+					const uint32_t bit{ button == MouseButton::Middle ? 1u : 2u };
+					const uint32_t before{ panButtons };
+					if (button == MouseButton::Right)
+					{
+						if (pressed)
+						{
+							rightPressX = lastX;
+							rightPressY = lastY;
+						}
+						else if ((panButtons & bit) != 0 && owner != nullptr
+							&& std::abs(lastX - rightPressX) + std::abs(lastY - rightPressY) < 4.0f)
+						{
+							owner->HandleUiLayoutContextMenu(lastX, lastY); // パンせずに離した = 右クリック
+						}
+					}
+					panButtons = pressed ? (panButtons | bit) : (panButtons & ~bit);
+					if (owner != nullptr && (before == 0) != (panButtons == 0))
+					{
+						owner->HandleUiLayoutPointer(panButtons != 0 ? UiLayoutPointer::PanDown : UiLayoutPointer::PanUp, lastX, lastY);
+					}
+					return InputReply::Unhandled();
+				}
 				if (button == MouseButton::Left)
 				{
 					if (!forwardMouseToClient)
@@ -131,10 +159,22 @@ namespace zen
 			}
 			InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override
 			{
+				if (!forwardMouseToClient)
+				{
+					if (owner != nullptr && deltaY != 0.0f)
+					{
+						owner->HandleUiLayoutWheel(deltaY, lastX, lastY); // ホイール = カーソル位置を中心にズーム
+					}
+					return InputReply::Unhandled();
+				}
 				return clientListener != nullptr && forwardMouseToClient ? clientListener->OnMouseWheel(window, deltaX, deltaY) : InputReply::Unhandled();
 			}
 			InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override
 			{
+				if (!forwardMouseToClient && pressed && owner != nullptr && owner->HandleUiLayoutKey(key))
+				{
+					return InputReply::Unhandled();
+				}
 				return clientListener != nullptr ? clientListener->OnKey(window, key, pressed) : InputReply::Unhandled();
 			}
 			InputReply OnChar(PlatformBaseWindow& window, uint32_t codepoint) override
@@ -478,6 +518,38 @@ namespace zen
 		case UiLayoutPointer::Down: _state->uiLayoutController->PointerDown(x, y); break;
 		case UiLayoutPointer::Move: _state->uiLayoutController->PointerMove(x, y); break;
 		case UiLayoutPointer::Up: _state->uiLayoutController->PointerUp(); break;
+		case UiLayoutPointer::PanDown: _state->uiLayoutController->BeginPan(x, y); break;
+		case UiLayoutPointer::PanUp: _state->uiLayoutController->EndPan(); break;
+		}
+	}
+
+	void PreviewViewportSession::HandleUiLayoutContextMenu(const float x, const float y)
+	{
+		if (_state != nullptr && _state->uiLayoutController != nullptr && _state->uiLayoutController->IsShown())
+		{
+			_state->uiLayoutController->ContextRequest(x, y);
+		}
+	}
+
+	void PreviewViewportSession::HandleUiLayoutWheel(const float steps, const float x, const float y)
+	{
+		if (_state != nullptr && _state->uiLayoutController != nullptr && _state->uiLayoutController->IsShown())
+		{
+			_state->uiLayoutController->Zoom(steps, x, y);
+		}
+	}
+
+	bool PreviewViewportSession::HandleUiLayoutKey(const Key key)
+	{
+		if (_state == nullptr || _state->uiLayoutController == nullptr || !_state->uiLayoutController->IsShown())
+		{
+			return false;
+		}
+		switch (key)
+		{
+		case Key::F: _state->uiLayoutController->ResetView(); return true;
+		case Key::Num1: _state->uiLayoutController->ZoomToActualSize(); return true;
+		default: return false;
 		}
 	}
 
@@ -852,10 +924,11 @@ namespace zen
 		_state->adapter.forwardMouseToClient = true;
 	}
 
-	void PreviewViewportSession::SetUiLayoutPreviewState(const StringView markup, const StringView selectedPath)
+	void PreviewViewportSession::SetUiLayoutPreviewState(const StringView markup, const StringView selectedPath,
+		const int32_t designWidth, const int32_t designHeight)
 	{
 		EnsureState();
-		_state->uiLayoutController->SetState(markup, selectedPath);
+		_state->uiLayoutController->SetState(markup, selectedPath, designWidth, designHeight);
 	}
 
 	bool PreviewViewportSession::ConsumeUiLayoutEvent(UiLayoutPreviewEvent& outEvent)

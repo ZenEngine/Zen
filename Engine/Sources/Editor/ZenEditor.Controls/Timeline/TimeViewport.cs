@@ -253,6 +253,22 @@ namespace ZenEditor.Controls.Timeline
             SetRangeCore(start, start + newTpp * _pixelWidth);
         }
 
+        /// <summary>
+        /// <see cref="ZoomAt"/> に <paramref name="factor"/> を渡したとき実際に掛かる倍率(拡大・縮小の上下限と
+        /// スクロール範囲で頭打ちになる分を除いたもの)。両軸を同じ倍率でズームする側が、軸ごとの頭打ちで縦横比が
+        /// 崩れないよう、制限のきつい方へ揃えるのに使う。
+        /// </summary>
+        public double AchievableZoomFactor(double factor)
+        {
+            if (factor <= 0 || !double.IsFinite(factor) || TicksPerPixel <= 0) { return 1; }
+            double newTpp = Math.Clamp(TicksPerPixel / factor, MinTicksPerPixel, MaxTicksPerPixel);
+            if (_scrollMin.HasValue && _scrollMax.HasValue && _pixelWidth > 0)
+            {
+                newTpp = Math.Min(newTpp, (_scrollMax.Value - _scrollMin.Value) / _pixelWidth);
+            }
+            return TicksPerPixel / newTpp;
+        }
+
         /// <summary>指定区間を余白付きで画面に収める。</summary>
         public void FrameRange(double start, double end, double paddingFraction = 0.05)
         {

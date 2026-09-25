@@ -106,6 +106,8 @@ namespace zen
 		}
 		_sectors.clear();
 		_lod0Heights.clear();
+		_base.clear();
+		_baseAdjust.clear();
 		_dirtySectors.clear();
 		_pendingStrokes.clear();
 		_touchedSectors.clear();
@@ -132,6 +134,8 @@ namespace zen
 		_heightUnit = heightUnit;
 		_sectors.resize(sectorCount);
 		_lod0Heights.assign(lod0Heights.begin(), lod0Heights.begin() + sectorCount * kSamples);
+		_base = _lod0Heights;
+		_baseAdjust.assign(sectorCount * kSamples, 0.0f);
 		const std::vector<int16_t> zeroDelta(kSamples, 0);
 		for (size_t s = 0; s < sectorCount; ++s)
 		{
@@ -206,16 +210,49 @@ namespace zen
 			return;
 		}
 		const size_t s{ static_cast<size_t>(sectorZ) * _sectorsX + sectorX };
-		std::vector<float> base(kSamples);
 		const float scale{ _heightAlpha * _heightUnit };
 		for (size_t i = 0; i < kSamples; ++i)
 		{
 			const float cooked{ _lod0Heights[s * kSamples + i] };
-			base[i] = cooked >= 3.0e38f ? cooked : cooked - scale * static_cast<float>(delta[i]);
+			_base[s * kSamples + i] = cooked >= 3.0e38f ? cooked : cooked - scale * static_cast<float>(delta[i]);
 		}
-		_uploads.UploadTexture(sector->base, 0, 0, Span<const std::byte>{
-			reinterpret_cast<const std::byte*>(base.data()), kSamples * sizeof(float) });
+		UploadBase(s);
 		(void)UploadDeltaTexture(sectorX, sectorZ, delta); // cooked と同じ絵 = 読み戻し不要(touched にしない)
+	}
+
+	void TerrainEditSession::AdjustBase(const uint32_t sectorX, const uint32_t sectorZ, const Span<const float> offsets)
+	{
+		if (SectorAt(static_cast<int32_t>(sectorX), static_cast<int32_t>(sectorZ)) == nullptr || offsets.size() < kSamples)
+		{
+			return;
+		}
+		const size_t s{ static_cast<size_t>(sectorZ) * _sectorsX + sectorX };
+		for (size_t i = 0; i < kSamples; ++i)
+		{
+			if (std::isfinite(offsets[i]))
+			{
+				_baseAdjust[s * kSamples + i] += offsets[i];
+			}
+		}
+		UploadBase(s);
+		MarkSectorDirty(sectorX, sectorZ);
+		const uint32_t index{ static_cast<uint32_t>(s) };
+		if (std::find(_touchedSectors.begin(), _touchedSectors.end(), index) == _touchedSectors.end())
+		{
+			_touchedSectors.push_back(index);
+		}
+	}
+
+	void TerrainEditSession::UploadBase(const size_t sectorOrdinal)
+	{
+		std::vector<float> base(kSamples);
+		for (size_t i = 0; i < kSamples; ++i)
+		{
+			const float b{ _base[sectorOrdinal * kSamples + i] };
+			base[i] = b >= 3.0e38f ? b : b + _baseAdjust[sectorOrdinal * kSamples + i]; // 穴は穴のまま
+		}
+		_uploads.UploadTexture(_sectors[sectorOrdinal].base, 0, 0, Span<const std::byte>{
+			reinterpret_cast<const std::byte*>(base.data()), kSamples * sizeof(float) });
 	}
 
 	void TerrainEditSession::MarkSectorDirty(const uint32_t sectorX, const uint32_t sectorZ)

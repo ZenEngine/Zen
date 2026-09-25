@@ -29,6 +29,18 @@ namespace zen
 		std::unique_ptr<ui::UiRoot> root;
 		ui::UiDrawList drawList;
 		float contentScale{ 1.0f };
+		/**
+		* 決めた解像度(論理px。0 = 窓に合わせる)。設定すると、UI はこの大きさでレイアウトされ、窓に収まる倍率で
+		* 中央へ寄せて描かれる(UI レイアウトエディタのプレビュー = 「1920x1080 で遊んだときの見た目」)。
+		* このとき contentScale は収まる倍率 × designZoom、designOrigin は論理 (0,0) を置く物理px
+		* (中央寄せ + designPan。入力の変換は持ち主の責務)。designZoom / designPan は見る側の拡大と平行移動
+		* (エディタのズーム・パン。レイアウトは変えない)。
+		*/
+		Vector2f designSize{};
+		Vector2f designOrigin{};
+		float designZoom{ 1.0f };
+		Vector2f designPan{};
+		Vector2f clientSize{};			// 窓のクライアント領域(物理px。Update が書く)
 		Vector2f lastMousePosition{};
 		std::size_t generation{ 0 };	// Open のたびに進む(所有者の遅延クローズが別の再利用を閉じない)
 		bool open{ false };

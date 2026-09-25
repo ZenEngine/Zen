@@ -71,7 +71,7 @@ namespace ZenEditor.App.ViewModels
         public partial int MaximizedPaneIndex { get; set; } = -1;
 
         /// <summary>メインペインの最大化ボタン(分割中のみ表示)のグリフ。</summary>
-        public string MainMaximizeGlyph => MaximizedPaneIndex == 0 ? "" : ""; // BackToWindow / FullScreen
+        public string MainMaximizeGlyph => MaximizedPaneIndex == 0 ? "\uE73F" : "\uE740"; // BackToWindow / FullScreen
 
         /// <summary>メインペインの最大化トグル。</summary>
         [RelayCommand]
@@ -206,61 +206,19 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand]
         private void CapturePix() => _viewport.CapturePixFrame();
 
-        /// <summary>地形の侵食ベイク(Procedural 層 "Erosion" へ書く。1 回 = Undo 1 段)。</summary>
-        [RelayCommand]
-        private void BakeTerrainErosion() => _viewport.BakeTerrainErosion();
-
-        // ---- 地形ブラシ(ツールバーのトグル + パラメータ。状態の真実は ViewportService.TerrainBrush)----
+        // ---- 地形ブラシ(ツールバーはトグルと書き込み先だけ。モード/設定/侵食は TerrainToolPanelViewModel。
+        //      状態の真実は ViewportService.TerrainBrush)----
 
         public bool IsTerrainBrushEnabled
         {
             get => _viewport.TerrainBrush.Enabled;
             set => _viewport.SetTerrainBrushEnabled(value);
         }
-        public bool IsBrushRaise => _viewport.TerrainBrush.Mode == 0;
-        public bool IsBrushLower => _viewport.TerrainBrush.Mode == 1;
-        public bool IsBrushFlatten => _viewport.TerrainBrush.Mode == 2;
-        public double BrushRadius
-        {
-            get => _viewport.TerrainBrush.Radius;
-            set => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Radius = (float)System.Math.Clamp(value, 0.25, 256.0) });
-        }
-        public double BrushStrength
-        {
-            get => _viewport.TerrainBrush.Strength;
-            set => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Strength = (float)System.Math.Clamp(value, 0.001, 50.0) });
-        }
-        public double BrushHardness
-        {
-            get => _viewport.TerrainBrush.Hardness;
-            set => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Hardness = (float)System.Math.Clamp(value, 0.0, 1.0) });
-        }
-        public double BrushTargetHeight
-        {
-            get => _viewport.TerrainBrush.TargetHeight;
-            set => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { TargetHeight = (float)value });
-        }
 
-        /// <summary>地形ブラシのモード(CommandParameter = 0 Raise / 1 Lower / 2 Flatten)。</summary>
-        [RelayCommand]
-        private void SetBrushMode(string? mode)
-        {
-            if (byte.TryParse(mode, out byte value))
-            {
-                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Mode = value });
-            }
-        }
 
         private void OnTerrainBrushChanged() => Dispatcher.UIThread.Post(() =>
         {
             OnPropertyChanged(nameof(IsTerrainBrushEnabled));
-            OnPropertyChanged(nameof(IsBrushRaise));
-            OnPropertyChanged(nameof(IsBrushLower));
-            OnPropertyChanged(nameof(IsBrushFlatten));
-            OnPropertyChanged(nameof(BrushRadius));
-            OnPropertyChanged(nameof(BrushStrength));
-            OnPropertyChanged(nameof(BrushHardness));
-            OnPropertyChanged(nameof(BrushTargetHeight));
         });
 
         /// <summary>ギズモ操作モードのツールバーボタン(CommandParameter = モード値の文字列)。</summary>

@@ -56,6 +56,8 @@ namespace ZenEditor.DetailPanel
             RegisterStruct("Vector3f", VectorEditor);
             // 同じ理由で 2 成分(UI ウィジェットの preferredSize / renderPivot 等)にも使える。
             RegisterStruct("Vector2f", VectorEditor);
+            // 4 成分(_x/_y/_z/_w)も同じ VectorBox で編集する。
+            RegisterStruct("Vector4f", VectorEditor);
             // Quaternion は内部はクォータニオン(_x/_y/_z/_w)のまま、表示・編集は ZXY オイラー角(度)で行う。
             RegisterStruct("Quaternion", QuaternionEditor);
         }
@@ -508,6 +510,8 @@ namespace ZenEditor.DetailPanel
 
         /// <summary>
         /// LinearColor: スウォッチのボタン(<see cref="ColorPickerButton"/>)。クリックでモードレスのピッカー窓が開く。
+        /// meta <c>HDR</c> があれば横に強さの欄を出し、値を「0..1 の色 × 強さ」として編集する(ピッカーは 0..1 の色だけを扱うため。
+        /// 1 を超える成分があれば最大の成分を強さとして見せる)。
         /// 開→閉を 1 ジェスチャに: 開いている間はライブ反映とスコープ内の変更記録を行い、閉じたときに
         /// 「開始前→確定色」の Undo を 1 件だけ積む。キャンセルはボタン側が開始前の色へ戻してから閉じる。
         /// ウィジェット側の色型は <see cref="RgbaF"/>(Zen 非依存)で、LinearColor との対応はここで取る。
@@ -533,17 +537,42 @@ namespace ZenEditor.DetailPanel
 
             // RGB / RGBA の切替: A 成分が無い struct、または meta NoAlpha(例: ライト色など α に意味が無い欄)は RGB のみ。
             bool hasAlpha = Ch("A") != null && h.Desc.GetMeta("NoAlpha") == null;
+            // HDR(meta HDR): 値 = 0..1 の色 × 強さ。1 以下の色は強さ 1 のまま見せる。
+            bool hdr = h.Desc.GetMeta("HDR") != null;
+            (RgbaF Color, double Intensity) Split(RgbaF c)
+            {
+                float peak = Math.Max(c.R, Math.Max(c.G, c.B));
+                return !hdr || peak <= 1f ? (c, 1.0) : (new RgbaF(c.R / peak, c.G / peak, c.B / peak, c.A), peak);
+            }
+            (RgbaF initialColor, double initialIntensity) = Split(ReadRgba());
             var button = new ColorPickerButton
             {
                 Width = SwatchWidth,
                 Classes = { EditorClass },
-                Color = ReadRgba(),
+                Color = initialColor,
                 IsAlphaEnabled = hasAlpha,
                 ScreenColorProvider = _screenColor,
             };
+            NumericBox? intensityBox = hdr
+                ? new NumericBox
+                {
+                    Classes = { EditorClass },
+                    Value = initialIntensity,
+                    Minimum = 0,
+                    Increment = 0.02,
+                    Step = 0.1,
+                    FormatString = NumericBox.DefaultFormat,
+                    MinWidth = VectorComponentWidth,
+                    MaxWidth = ScalarMaxWidth,
+                    VerticalAlignment = VerticalAlignment.Center,
+                }
+                : null;
 
-            void WriteColor(RgbaF linear)
+            void WriteColor(RgbaF picked)
             {
+                double intensity = intensityBox?.Value ?? 1.0;
+                var linear = new RgbaF(
+                    (float)(picked.R * intensity), (float)(picked.G * intensity), (float)(picked.B * intensity), picked.A);
                 RgbaF c = fromLinear(linear);
                 // 4成分をまとめて親(struct)ハンドルへ1 Set(ライブ編集中はスコープ内へ記録)。
                 var sv = new StructValue();
@@ -574,15 +603,34 @@ namespace ZenEditor.DetailPanel
             button.EditStarted += h.BeginLiveEdit;
             button.EditEnded += _ => h.EndLiveEdit(); // キャンセル時はボタンが Color を戻し済み → WriteColor でランタイムも戻る
 
-            // 外部変更の再読込。ピッカーで編集中は触らない。同値代入は no-op に落ちるのでエコーしない。
+            // 外部変更の再読込。ピッカー / 強さを編集中は触らない。強さを先に入れてから色を入れる
+            // (色の代入は WriteColor を呼ぶが、そのときの強さが新しい値なら書く値は同じ = no-op でエコーしない)。
             h.ExternalChanged += () =>
             {
-                if (!button.IsEditing)
+                if (button.IsEditing || intensityBox is { IsUserEditing: true })
                 {
-                    button.Color = ReadRgba();
+                    return;
                 }
+                (RgbaF color, double intensity) = Split(ReadRgba());
+                if (intensityBox != null)
+                {
+                    intensityBox.Value = intensity;
+                }
+                button.Color = color;
             };
-            return button;
+            if (intensityBox == null)
+            {
+                return button;
+            }
+            intensityBox.ValueChanged += (_, _) => WriteColor(button.Color);
+            intensityBox.EditStarted += (_, _) => h.BeginLiveEdit();
+            intensityBox.EditEnded += (_, _) => h.EndLiveEdit();
+            ToolTip.SetTip(intensityBox, "Intensity (the value is color × intensity)");
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(button);
+            row.Children.Add(new TextBlock { Text = "×", Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(intensityBox);
+            return row;
         }
     }
 }

@@ -176,11 +176,13 @@ static_assert(offsetof(::zen::SetEffectPreviewStateMsg, floor) == 13, "product l
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, move) == 14, "product layout drift: SetEffectPreviewStateMsg.move");
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, _reserved) == 15, "product layout drift: SetEffectPreviewStateMsg._reserved");
 
-static_assert(sizeof(::zen::SetUiLayoutPreviewStateMsg) == 24, "product layout drift: SetUiLayoutPreviewStateMsg");
+static_assert(sizeof(::zen::SetUiLayoutPreviewStateMsg) == 32, "product layout drift: SetUiLayoutPreviewStateMsg");
 static_assert(alignof(::zen::SetUiLayoutPreviewStateMsg) == 8, "product layout drift: SetUiLayoutPreviewStateMsg");
 static_assert(offsetof(::zen::SetUiLayoutPreviewStateMsg, sessionId) == 0, "product layout drift: SetUiLayoutPreviewStateMsg.sessionId");
 static_assert(offsetof(::zen::SetUiLayoutPreviewStateMsg, markup) == 8, "product layout drift: SetUiLayoutPreviewStateMsg.markup");
 static_assert(offsetof(::zen::SetUiLayoutPreviewStateMsg, selectedPath) == 16, "product layout drift: SetUiLayoutPreviewStateMsg.selectedPath");
+static_assert(offsetof(::zen::SetUiLayoutPreviewStateMsg, designWidth) == 24, "product layout drift: SetUiLayoutPreviewStateMsg.designWidth");
+static_assert(offsetof(::zen::SetUiLayoutPreviewStateMsg, designHeight) == 28, "product layout drift: SetUiLayoutPreviewStateMsg.designHeight");
 
 static_assert(sizeof(::zen::UiLayoutPreviewEventMsg) == 24, "product layout drift: UiLayoutPreviewEventMsg");
 static_assert(alignof(::zen::UiLayoutPreviewEventMsg) == 8, "product layout drift: UiLayoutPreviewEventMsg");
@@ -410,48 +412,58 @@ static_assert(alignof(::zen::SceneViewportReadyMsg) == 8, "product layout drift:
 static_assert(offsetof(::zen::SceneViewportReadyMsg, sessionId) == 0, "product layout drift: SceneViewportReadyMsg.sessionId");
 static_assert(offsetof(::zen::SceneViewportReadyMsg, hwnd) == 8, "product layout drift: SceneViewportReadyMsg.hwnd");
 
-static_assert(sizeof(::zen::TerrainBrushToolMsg) == 32, "product layout drift: TerrainBrushToolMsg");
-static_assert(alignof(::zen::TerrainBrushToolMsg) == 4, "product layout drift: TerrainBrushToolMsg");
+static_assert(sizeof(::zen::TerrainBrushToolMsg) == 48, "product layout drift: TerrainBrushToolMsg");
+static_assert(alignof(::zen::TerrainBrushToolMsg) == 8, "product layout drift: TerrainBrushToolMsg");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, enabled) == 0, "product layout drift: TerrainBrushToolMsg.enabled");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, mode) == 1, "product layout drift: TerrainBrushToolMsg.mode");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, _reserved0) == 2, "product layout drift: TerrainBrushToolMsg._reserved0");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, layerIndex) == 4, "product layout drift: TerrainBrushToolMsg.layerIndex");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, radius) == 8, "product layout drift: TerrainBrushToolMsg.radius");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, hardness) == 12, "product layout drift: TerrainBrushToolMsg.hardness");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, strength) == 16, "product layout drift: TerrainBrushToolMsg.strength");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, targetHeight) == 20, "product layout drift: TerrainBrushToolMsg.targetHeight");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, heightAlpha) == 24, "product layout drift: TerrainBrushToolMsg.heightAlpha");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, heightUnit) == 28, "product layout drift: TerrainBrushToolMsg.heightUnit");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, canWrite) == 2, "product layout drift: TerrainBrushToolMsg.canWrite");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, _reserved0) == 3, "product layout drift: TerrainBrushToolMsg._reserved0");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, radius) == 4, "product layout drift: TerrainBrushToolMsg.radius");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, hardness) == 8, "product layout drift: TerrainBrushToolMsg.hardness");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, strength) == 12, "product layout drift: TerrainBrushToolMsg.strength");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, targetHeight) == 16, "product layout drift: TerrainBrushToolMsg.targetHeight");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, heightAlpha) == 20, "product layout drift: TerrainBrushToolMsg.heightAlpha");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, heightUnit) == 24, "product layout drift: TerrainBrushToolMsg.heightUnit");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, layerId) == 32, "product layout drift: TerrainBrushToolMsg.layerId");
 
-static_assert(sizeof(::zen::TerrainEditUploadDeltaMsg) == 28, "product layout drift: TerrainEditUploadDeltaMsg");
-static_assert(alignof(::zen::TerrainEditUploadDeltaMsg) == 4, "product layout drift: TerrainEditUploadDeltaMsg");
+static_assert(sizeof(::zen::TerrainEditUploadDeltaMsg) == 48, "product layout drift: TerrainEditUploadDeltaMsg");
+static_assert(alignof(::zen::TerrainEditUploadDeltaMsg) == 8, "product layout drift: TerrainEditUploadDeltaMsg");
 static_assert(offsetof(::zen::TerrainEditUploadDeltaMsg, sectorX) == 0, "product layout drift: TerrainEditUploadDeltaMsg.sectorX");
 static_assert(offsetof(::zen::TerrainEditUploadDeltaMsg, sectorZ) == 4, "product layout drift: TerrainEditUploadDeltaMsg.sectorZ");
 static_assert(offsetof(::zen::TerrainEditUploadDeltaMsg, initial) == 8, "product layout drift: TerrainEditUploadDeltaMsg.initial");
 static_assert(offsetof(::zen::TerrainEditUploadDeltaMsg, _reserved0) == 12, "product layout drift: TerrainEditUploadDeltaMsg._reserved0");
 static_assert(offsetof(::zen::TerrainEditUploadDeltaMsg, delta) == 16, "product layout drift: TerrainEditUploadDeltaMsg.delta");
 static_assert(offsetof(::zen::TerrainEditUploadDeltaMsg, sessionId) == 24, "product layout drift: TerrainEditUploadDeltaMsg.sessionId");
+static_assert(offsetof(::zen::TerrainEditUploadDeltaMsg, layerId) == 32, "product layout drift: TerrainEditUploadDeltaMsg.layerId");
 
-static_assert(sizeof(::zen::TerrainEditSessionBeganMsg) == 32, "product layout drift: TerrainEditSessionBeganMsg");
+static_assert(sizeof(::zen::TerrainEditBaseAdjustMsg) == 24, "product layout drift: TerrainEditBaseAdjustMsg");
+static_assert(alignof(::zen::TerrainEditBaseAdjustMsg) == 4, "product layout drift: TerrainEditBaseAdjustMsg");
+static_assert(offsetof(::zen::TerrainEditBaseAdjustMsg, sessionId) == 0, "product layout drift: TerrainEditBaseAdjustMsg.sessionId");
+static_assert(offsetof(::zen::TerrainEditBaseAdjustMsg, sectorX) == 4, "product layout drift: TerrainEditBaseAdjustMsg.sectorX");
+static_assert(offsetof(::zen::TerrainEditBaseAdjustMsg, sectorZ) == 8, "product layout drift: TerrainEditBaseAdjustMsg.sectorZ");
+static_assert(offsetof(::zen::TerrainEditBaseAdjustMsg, _reserved0) == 12, "product layout drift: TerrainEditBaseAdjustMsg._reserved0");
+static_assert(offsetof(::zen::TerrainEditBaseAdjustMsg, offsets) == 16, "product layout drift: TerrainEditBaseAdjustMsg.offsets");
+
+static_assert(sizeof(::zen::TerrainEditSessionBeganMsg) == 48, "product layout drift: TerrainEditSessionBeganMsg");
 static_assert(alignof(::zen::TerrainEditSessionBeganMsg) == 8, "product layout drift: TerrainEditSessionBeganMsg");
 static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, terrainGuid) == 0, "product layout drift: TerrainEditSessionBeganMsg.terrainGuid");
-static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, layerIndex) == 16, "product layout drift: TerrainEditSessionBeganMsg.layerIndex");
-static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, sectorsX) == 20, "product layout drift: TerrainEditSessionBeganMsg.sectorsX");
-static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, sectorsZ) == 24, "product layout drift: TerrainEditSessionBeganMsg.sectorsZ");
-static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, sessionId) == 28, "product layout drift: TerrainEditSessionBeganMsg.sessionId");
+static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, sectorsX) == 16, "product layout drift: TerrainEditSessionBeganMsg.sectorsX");
+static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, sectorsZ) == 20, "product layout drift: TerrainEditSessionBeganMsg.sectorsZ");
+static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, sessionId) == 24, "product layout drift: TerrainEditSessionBeganMsg.sessionId");
+static_assert(offsetof(::zen::TerrainEditSessionBeganMsg, layerId) == 32, "product layout drift: TerrainEditSessionBeganMsg.layerId");
 
-static_assert(sizeof(::zen::TerrainEditSectorDeltaMsg) == 56, "product layout drift: TerrainEditSectorDeltaMsg");
+static_assert(sizeof(::zen::TerrainEditSectorDeltaMsg) == 72, "product layout drift: TerrainEditSectorDeltaMsg");
 static_assert(alignof(::zen::TerrainEditSectorDeltaMsg) == 8, "product layout drift: TerrainEditSectorDeltaMsg");
 static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, terrainGuid) == 0, "product layout drift: TerrainEditSectorDeltaMsg.terrainGuid");
 static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, strokeId) == 16, "product layout drift: TerrainEditSectorDeltaMsg.strokeId");
-static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, layerIndex) == 20, "product layout drift: TerrainEditSectorDeltaMsg.layerIndex");
-static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorX) == 24, "product layout drift: TerrainEditSectorDeltaMsg.sectorX");
-static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorZ) == 28, "product layout drift: TerrainEditSectorDeltaMsg.sectorZ");
-static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorsX) == 32, "product layout drift: TerrainEditSectorDeltaMsg.sectorsX");
-static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorsZ) == 36, "product layout drift: TerrainEditSectorDeltaMsg.sectorsZ");
-static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorCount) == 40, "product layout drift: TerrainEditSectorDeltaMsg.sectorCount");
-static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorIndex) == 44, "product layout drift: TerrainEditSectorDeltaMsg.sectorIndex");
-static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, delta) == 48, "product layout drift: TerrainEditSectorDeltaMsg.delta");
+static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorX) == 20, "product layout drift: TerrainEditSectorDeltaMsg.sectorX");
+static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorZ) == 24, "product layout drift: TerrainEditSectorDeltaMsg.sectorZ");
+static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorsX) == 28, "product layout drift: TerrainEditSectorDeltaMsg.sectorsX");
+static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorsZ) == 32, "product layout drift: TerrainEditSectorDeltaMsg.sectorsZ");
+static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorCount) == 36, "product layout drift: TerrainEditSectorDeltaMsg.sectorCount");
+static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, sectorIndex) == 40, "product layout drift: TerrainEditSectorDeltaMsg.sectorIndex");
+static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, delta) == 44, "product layout drift: TerrainEditSectorDeltaMsg.delta");
+static_assert(offsetof(::zen::TerrainEditSectorDeltaMsg, layerId) == 56, "product layout drift: TerrainEditSectorDeltaMsg.layerId");
 
 static_assert(sizeof(::zen::TerrainErosionBakeMsg) == 72, "product layout drift: TerrainErosionBakeMsg");
 static_assert(alignof(::zen::TerrainErosionBakeMsg) == 4, "product layout drift: TerrainErosionBakeMsg");

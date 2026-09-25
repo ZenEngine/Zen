@@ -51,6 +51,12 @@ namespace ZenEditor.DetailPanel.ViewModels
         [ObservableProperty]
         public partial string SearchText { get; set; } = string.Empty;
 
+        /// <summary>
+        /// 上部の検索欄を出すか(既定 = 出す)。行数の少ない埋め込み(Terrain パネルのブラシ設定など、1 画面に複数並べる用途)
+        /// では消す。生成時に決める(実行中に切り替えない)。
+        /// </summary>
+        public bool IsSearchVisible { get; init; } = true;
+
         [ObservableProperty]
         public partial string ObjectTitle { get; set; } = string.Empty;
 

@@ -65,6 +65,19 @@ namespace ZenEditor.Effect
         FromChannel = 4,
     }
 
+    /// <summary>
+    /// 値の見せ方(エディタの部品だけが変わる。値・生成コードは同じ)。モジュールのパラメータは <c>[LinearColor]</c> で、
+    /// Effect の Input は <see cref="EffectInput.Display"/> で選ぶ。色は float3 / float4 だけ。
+    /// </summary>
+    public enum EffectValueDisplay : byte
+    {
+        /// <summary>数値の欄。</summary>
+        Value = 0,
+
+        /// <summary>リニア色(エンジンの LinearColor と同じ意味。1 を超えてよい)。色見本 + 強さ(値 = 色 × 強さ)。</summary>
+        LinearColor = 1,
+    }
+
     public enum EffectLookKind : byte
     {
         Sprite = 0,
@@ -221,6 +234,9 @@ namespace ZenEditor.Effect
         [ZnProperty] public string Name { get; set; } = string.Empty;
         [ZnProperty] public EffectValueType Type { get; set; } = EffectValueType.Float;
         [ZnProperty] public Vector4 Default { get; set; }
+
+        /// <summary>エディタでの見せ方(float3 / float4 のときだけ色にできる)。</summary>
+        [ZnProperty] public EffectValueDisplay Display { get; set; }
 
         public EffectInput Clone() => (EffectInput)MemberwiseClone();
     }

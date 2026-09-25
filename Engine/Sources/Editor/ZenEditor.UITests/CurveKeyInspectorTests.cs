@@ -1,3 +1,4 @@
+using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Xunit;
@@ -41,7 +42,7 @@ namespace ZenEditor.UITests
         }
 
         [AvaloniaFact]
-        public void Selection_FillsBoxes_MultiShowsUnsetAndDisablesTime()
+        public void Selection_FillsBoxes_MultiShowsUnset_AndTimeShowsTheEarliestKey()
         {
             (CurveKeyInspector ins, CurveEditorState s, FloatCurve c) = Mount();
             uint a = c.AddKey(20, 1.5f, tangentMode: TangentMode.User);
@@ -59,8 +60,8 @@ namespace ZenEditor.UITests
 
             s.Select(new KeyRef(0, b), additive: true);
             Assert.Contains(":multi", ins.Classes);
-            Assert.False(ins.TimeBox.IsEnabled);
-            Assert.True(ins.TimeBox.IsValueUnset);
+            Assert.True(ins.TimeBox.IsEnabled);           // 複数でも編集できる(選択全体をずらす)
+            Assert.Equal(20, ins.TimeBox.Value);          // 最も早いキー
             Assert.False(ins.ValueBox.IsValueUnset); // 1.5 で揃っている
             Assert.True(ins.InSlopeBox.IsValueUnset); // 2 と 3
         }
@@ -181,6 +182,32 @@ namespace ZenEditor.UITests
             Assert.Equal(0.2, ins.OutWeightBox!.Value, 5);
             c.SetKey(c.Keys[1] with { OutWeight = 0.25f });
             Assert.True(ins.OutWeightBox.IsValueUnset); // 0.2 と 0.25 で揃っていない
+        }
+
+        [AvaloniaFact]
+        public void SecondsView_TimeIsInSeconds_AndTypingMovesTheSelectionKeepingSpacing()
+        {
+            (CurveKeyInspector ins, CurveEditorState s, FloatCurve c) = Mount();
+            s.Time.DisplayMode = TimeDisplayMode.Seconds; // 30 tick/秒
+            uint a = c.AddKey(15, 0);
+            uint b = c.AddKey(45, 1);
+            c.AddKey(90, 2);
+            s.Select(new KeyRef(0, a));
+            s.Select(new KeyRef(0, b), additive: true);
+            Assert.False(ins.TimeBox!.IsInteger);
+            Assert.Equal(0.5, ins.TimeBox.Value, 6);      // 15 tick = 0.5 秒
+
+            ins.TimeBox.BeginEdit();
+            ins.TimeBox.Text = "0.5+0.2";                 // 式 = 相対移動
+            ins.TimeBox.CommitEdit();
+            Assert.Equal(new long[] { 21, 51, 90 }, c.Keys.Select(k => k.Tick)); // 0.7 秒 = 21 tick、間隔 30 を保つ
+
+            // 未選択キー(90)に重なる移動は拒否して欄を戻す。
+            ins.TimeBox.BeginEdit();
+            ins.TimeBox.Text = "2";                       // 60 tick → 2 つ目が 90 に重なる
+            ins.TimeBox.CommitEdit();
+            Assert.Equal(new long[] { 21, 51, 90 }, c.Keys.Select(k => k.Tick));
+            Assert.Equal(0.7, ins.TimeBox.Value, 6);
         }
     }
 }

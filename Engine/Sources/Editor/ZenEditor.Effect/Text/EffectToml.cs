@@ -16,7 +16,7 @@ namespace ZenEditor.Effect.Text
     /// <code>
     /// bounds_min = [-1.0, -1.0, -1.0]
     /// channels = ["Impacts"]
-    /// [[inputs]] name = "Strength"  type = "float"  default = [1.0]
+    /// [[inputs]] name = "Strength"  type = "float"  default = [1.0]  display = "linear_color"(float3 / float4 を色見本 + 強さで編集。省略 = 数値)
     /// [[parts]]  id = "…"  name = "Sparks"  capacity = 512
     ///   [parts.look]  facing = "velocity"  soft_fade = 0.25  material = "<AssetId>"(省略 = 既定のスプライト)  subuv = [4, 4](列, 行)
     ///   [[parts.spawn]]  kind = "burst"  count = 60  time = 0.0  interval = 0.5
@@ -60,12 +60,17 @@ namespace ZenEditor.Effect.Text
                 var inputs = new TomlTableArray();
                 foreach (EffectInput input in asset.Inputs)
                 {
-                    inputs.Add(new TomlTable
+                    var t = new TomlTable
                     {
                         ["name"] = input.Name,
                         ["type"] = TypeName(input.Type),
                         ["default"] = Components(input.Default, EffectTypes.ComponentCount(input.Type)),
-                    });
+                    };
+                    if (input.Display != EffectValueDisplay.Value)
+                    {
+                        t["display"] = "linear_color";
+                    }
+                    inputs.Add(t);
                 }
                 root["inputs"] = inputs;
             }
@@ -209,11 +214,18 @@ namespace ZenEditor.Effect.Text
                         diagnostics.Add(EffectDiagnostic.Error($"inputs: 型 '{typeName}' は使えません(float / float2 / float3 / float4 / int / uint / bool)。"));
                         continue;
                     }
+                    string display = Str(t, "display", "value");
+                    if (display is not ("value" or "linear_color"))
+                    {
+                        diagnostics.Add(EffectDiagnostic.Error($"inputs: display '{display}' は使えません(value / linear_color)。"));
+                        continue;
+                    }
                     asset.Inputs.Add(new EffectInput
                     {
                         Name = Str(t, "name", string.Empty),
                         Type = type,
                         Default = t.TryGetValue("default", out object? d) ? ToVector(d) : default,
+                        Display = display == "linear_color" ? EffectValueDisplay.LinearColor : EffectValueDisplay.Value,
                     });
                 }
             }

@@ -2,6 +2,7 @@
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
 #include <ZnEngine/ViewportContext.h> // ViewportContextRegistry / ViewportId
 #include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h> // Key(UI レイアウトプレビューの表示操作キー)
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Strings/String.h>
 #include <cstdint>
@@ -90,8 +91,8 @@ namespace zen
 		* 届くマークアップをランタイムそのもので表示する。クリックはノード選択(カメラは固定)。
 		*/
 		void ShowUiLayout();
-		/** マークアップと選択(宣言的全量。SetUiLayoutPreviewStateMsg の適用先)。 */
-		void SetUiLayoutPreviewState(StringView markup, StringView selectedPath);
+		/** マークアップ・選択・決めた解像度(宣言的全量。SetUiLayoutPreviewStateMsg の適用先。解像度 0 = 既定)。 */
+		void SetUiLayoutPreviewState(StringView markup, StringView selectedPath, int32_t designWidth, int32_t designHeight);
 		/** 出来事(ノード選択・表示結果)を 1 件取り出す。ZPRB 化と送信は subsystem の責務。 */
 		[[nodiscard]] bool ConsumeUiLayoutEvent(UiLayoutPreviewEvent& outEvent);
 
@@ -178,8 +179,13 @@ namespace zen
 		void HandleViewportClick(float x, float y);
 
 		/** UI レイアウトプレビュー中の左ボタン操作(押下 / 押したままの移動 / 離す)。選択とドラッグ移動。 */
-		enum class UiLayoutPointer : uint8_t { Down, Move, Up };
+		// Down/Up = 左ボタン(選択とドラッグ移動)、PanDown/PanUp = 中・右ボタン(表示のパン)、Move = どちらの途中も。
+		enum class UiLayoutPointer : uint8_t { Down, Move, Up, PanDown, PanUp };
 		void HandleUiLayoutPointer(UiLayoutPointer kind, float x, float y);
+		void HandleUiLayoutWheel(float steps, float x, float y);
+		void HandleUiLayoutContextMenu(float x, float y);
+		/** true = 表示操作のキーとして使った(F = 全体を収める、1 = 100%)。 */
+		bool HandleUiLayoutKey(Key key);
 
 		/**
 		* この窓の ImGui フレーム内で呼ばれる描画フック(UiRenderer::SetWindowImGuiDraw に登録)。

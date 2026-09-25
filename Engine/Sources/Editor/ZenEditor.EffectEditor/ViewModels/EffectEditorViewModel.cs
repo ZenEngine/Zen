@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
 using Avalonia.Threading;
@@ -15,6 +16,8 @@ using ZenEditor.Effect;
 using ZenEditor.Effect.Compile;
 using ZenEditor.Effect.Editing;
 using ZenEditor.Effect.Modules;
+using ZenEditor.DetailPanel;
+using ZenEditor.EffectEditor.Properties;
 using ZenEditor.UndoRedo;
 
 namespace ZenEditor.EffectEditor.ViewModels
@@ -39,16 +42,21 @@ namespace ZenEditor.EffectEditor.ViewModels
     public sealed partial class EffectEditorViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
     {
         private readonly IAssetManager _assets;
+        private readonly IPropertyEditorRegistry _editors;
         private readonly ILogService? _log;
+        // モジュール行の開閉(行を作り直しても保つ。既定 = 開く)。
+        private readonly Dictionary<Guid, bool> _moduleExpanded = new();
         private readonly DispatcherTimer _analyzeTimer;
         private bool _applyingUndo;
         private string _structureKey = string.Empty;
         private int _compileGeneration;
 
-        public EffectEditorViewModel(IAssetManager assets, ILogService? log = null,
+        /// <param name="editors">共通の詳細パネルの部品(値の欄は他のエディタと同じ部品で出す)。</param>
+        public EffectEditorViewModel(IAssetManager assets, IPropertyEditorRegistry editors, ILogService? log = null,
             IAssetRegistry? registry = null, IAssetTypeRegistry? types = null, IThumbnailService? thumbnails = null)
         {
             _assets = assets;
+            _editors = editors;
             _log = log;
             Registry = registry;
             Types = types;
@@ -80,6 +88,15 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         [ObservableProperty]
         public partial EffectDocument? Document { get; set; }
+
+        /// <summary>値の欄の作り手(ドキュメントごと。部品のレジストリと Undo の橋渡し)。</summary>
+        public EffectFieldFactory? Fields { get; private set; }
+
+        /// <summary>スタックの絞り込み(モジュール名・パラメータ名。空 = すべて)。</summary>
+        [ObservableProperty]
+        public partial string StackFilter { get; set; } = string.Empty;
+
+        partial void OnStackFilterChanged(string value) => RebuildStack();
 
         public ObservableCollection<EffectStackNode> Stack { get; } = new();
 
@@ -160,6 +177,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             EffectDocument doc = document;
             doc.EditCommitted += OnEditCommitted;
             doc.Changed += OnDocumentChanged;
+            Fields = new EffectFieldFactory(_editors, doc);
             Document = doc;
             RebuildStack();
             SelectedNode = Stack.OfType<EffectModuleNode>().FirstOrDefault() ?? Stack.FirstOrDefault();
@@ -182,7 +200,9 @@ namespace ZenEditor.EffectEditor.ViewModels
             sb.Append(a.Inputs.Count).Append('/').Append(a.Channels.Count).Append('|');
             foreach (EffectPart part in a.Parts)
             {
-                sb.Append(part.Id).Append(part.Name).Append(part.Enabled).Append(part.Capacity).Append(part.Look.Facing).Append('[');
+                // 同一性も含める: Undo / テキスト適用は中身をクローンへ差し替える = 行が古いオブジェクトを掴まないよう作り直す。
+                sb.Append(RuntimeHelpers.GetHashCode(part)).Append(part.Id).Append(part.Name).Append(part.Enabled).Append(part.Capacity)
+                    .Append(part.Look.Facing).Append('[');
                 foreach (EffectSpawner s in part.Spawn)
                 {
                     sb.Append(s.Id).Append(s.Enabled).Append(s.Kind).Append(s.Rate).Append(s.Count).Append(s.Time).Append(s.Interval)
@@ -190,60 +210,93 @@ namespace ZenEditor.EffectEditor.ViewModels
                 }
                 foreach (EffectModuleInstance m in part.Behavior)
                 {
-                    sb.Append(m.Id).Append(m.Enabled).Append(m.Params.Count).Append(',');
+                    sb.Append(RuntimeHelpers.GetHashCode(m)).Append(m.Id).Append(m.Enabled).Append(','); // 上書きの数は行の要約だけ(SyncParams)
                 }
                 sb.Append(']');
             }
             foreach (EffectReference r in a.References)
             {
-                sb.Append('<').Append(r.Id).Append(r.Name).Append(r.Enabled).Append(r.Effect).Append('>');
+                sb.Append('<').Append(RuntimeHelpers.GetHashCode(r)).Append(r.Id).Append(r.Name).Append(r.Enabled).Append(r.Effect).Append('>');
             }
             return sb.ToString();
         }
 
         private void RebuildStack()
         {
-            if (Document == null)
+            if (Document == null || Fields == null)
             {
                 return;
             }
             string? selectedKey = SelectedNode?.Key;
             var expanded = Stack.OfType<EffectPartNode>().ToDictionary(p => p.Part.Id, p => p.IsExpanded);
+            foreach (EffectModuleNode module in Stack.OfType<EffectModuleNode>())
+            {
+                _moduleExpanded[module.Instance.Id] = module.IsExpanded;
+            }
             _structureKey = StructureKey();
+            string filter = StackFilter.Trim();
+            bool filtering = filter.Length > 0;
+            bool Matches(EffectModuleInstance m)
+            {
+                if (!filtering)
+                {
+                    return true;
+                }
+                EffectModuleSource? source = Document.SourceOf(m);
+                return m.Module.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                    || (source?.Menu.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (source?.Params.Any(p => p.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)) ?? false);
+            }
+            EffectModuleNode Module(EffectPart part, EffectModuleInstance m) =>
+                new(Document, Fields, part, m, !_moduleExpanded.TryGetValue(m.Id, out bool open) || open);
 
             var nodes = new List<EffectStackNode> { new EffectRootNode(Document) };
             EffectAsset asset = Document.Asset;
             for (int i = 0; i < asset.Parts.Count; i++)
             {
                 EffectPart part = asset.Parts[i];
+                if (filtering && !part.Behavior.Any(Matches))
+                {
+                    continue; // 絞り込み中は該当するモジュールのある Part だけ
+                }
                 var header = new EffectPartNode(Document, part, i) { IsExpanded = !expanded.TryGetValue(part.Id, out bool e) || e };
                 nodes.Add(header);
                 if (!header.IsExpanded)
                 {
                     continue;
                 }
-                nodes.Add(new EffectLaneNode(Document, part, EffectLane.Spawn, part.Spawn.Count));
-                nodes.AddRange(part.Spawn.Select(s => new EffectSpawnerNode(Document, part, s)));
+                if (!filtering)
+                {
+                    nodes.Add(new EffectLaneNode(Document, part, EffectLane.Spawn, part.Spawn.Count));
+                    nodes.AddRange(part.Spawn.Select(s => new EffectSpawnerNode(Document, part, s)));
+                }
                 foreach ((EffectLane lane, EffectStage stage) in new[]
                 {
                     (EffectLane.Init, EffectStage.Init), (EffectLane.Update, EffectStage.Update), (EffectLane.Evaluate, EffectStage.Evaluate),
                 })
                 {
-                    IReadOnlyList<EffectModuleInstance> modules = Document.ModulesIn(part, stage);
+                    List<EffectModuleInstance> modules = Document.ModulesIn(part, stage).Where(Matches).ToList();
+                    if (filtering && modules.Count == 0)
+                    {
+                        continue;
+                    }
                     nodes.Add(new EffectLaneNode(Document, part, lane, modules.Count));
-                    nodes.AddRange(modules.Select(m => new EffectModuleNode(Document, part, m)));
+                    nodes.AddRange(modules.Select(m => Module(part, m)));
                 }
-                IReadOnlyList<EffectModuleInstance> unknown = Document.ModulesIn(part, null);
+                List<EffectModuleInstance> unknown = Document.ModulesIn(part, null).Where(Matches).ToList();
                 if (unknown.Count > 0)
                 {
                     nodes.Add(new EffectLaneNode(Document, part, EffectLane.Unknown, unknown.Count));
-                    nodes.AddRange(unknown.Select(m => new EffectModuleNode(Document, part, m)));
+                    nodes.AddRange(unknown.Select(m => Module(part, m)));
                 }
-                nodes.Add(new EffectLaneNode(Document, part, EffectLane.Look, 1));
-                nodes.Add(new EffectLookNode(Document, part));
+                if (!filtering)
+                {
+                    nodes.Add(new EffectLaneNode(Document, part, EffectLane.Look, 1));
+                    nodes.Add(new EffectLookNode(Document, part));
+                }
             }
             // 参照(EffectSystem.md §1-1)は cook の並びと同じく Part の後ろ。
-            foreach (EffectReference reference in asset.References)
+            foreach (EffectReference reference in filtering ? Enumerable.Empty<EffectReference>() : asset.References)
             {
                 string target = !reference.Effect.IsValid ? "(no effect)"
                     : Document.ResolveReference(reference)?.Name ?? "(missing)";
@@ -264,6 +317,22 @@ namespace ZenEditor.EffectEditor.ViewModels
         {
             node.IsExpanded = !node.IsExpanded;
             RebuildStack();
+        }
+
+        /// <summary>すべてのモジュール行を開く / 閉じる(パラメータを行の中に出す)。</summary>
+        [RelayCommand]
+        private void ExpandAllModules() => SetAllModulesExpanded(true);
+
+        [RelayCommand]
+        private void CollapseAllModules() => SetAllModulesExpanded(false);
+
+        private void SetAllModulesExpanded(bool expanded)
+        {
+            foreach (EffectModuleNode module in Stack.OfType<EffectModuleNode>())
+            {
+                module.IsExpanded = expanded;
+                _moduleExpanded[module.Instance.Id] = expanded;
+            }
         }
 
         partial void OnSelectedNodeChanged(EffectStackNode? oldValue, EffectStackNode? newValue)
@@ -287,13 +356,13 @@ namespace ZenEditor.EffectEditor.ViewModels
             }
             return node switch
             {
-                EffectRootNode => new EffectRootDetails(Document),
+                EffectRootNode => new EffectRootDetails(Document, Fields!),
                 EffectPartNode p => new EffectPartDetails(Document, p.Part.Id),
                 EffectSpawnerNode s => new EffectSpawnerDetails(Document, s.Part.Id, s.Spawner.Id),
                 EffectModuleNode m => new EffectModuleDetails(Document, m.Part.Id, m.Instance.Id),
                 EffectLookNode l => new EffectLookDetails(Document, l.Part.Id),
                 EffectLaneNode lane => new EffectPartDetails(Document, lane.Part.Id),
-                EffectReferenceNode r => new EffectReferenceDetails(Document, r.Reference.Id),
+                EffectReferenceNode r => new EffectReferenceDetails(Document, Fields!, r.Reference.Id),
                 _ => null,
             };
         }
@@ -318,6 +387,10 @@ namespace ZenEditor.EffectEditor.ViewModels
             else
             {
                 Details?.Sync();
+            }
+            foreach (EffectModuleNode module in Stack.OfType<EffectModuleNode>())
+            {
+                module.SyncParams();
             }
             _analyzeTimer.Stop();
             _analyzeTimer.Start();

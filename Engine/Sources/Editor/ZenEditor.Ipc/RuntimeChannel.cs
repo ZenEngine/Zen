@@ -414,14 +414,18 @@ namespace ZenEditor.Ipc
             return SendAsync(MeshPreviewCollisionMsgWriter.TypeKey, writer.Build());
         }
 
-        /// <summary>地形ブラシツールの状態(宣言的全量。ProceduralLandscape.md §3.3)。</summary>
-        public Task SendTerrainBrushToolAsync(bool enabled, byte mode, uint layerIndex, float radius, float hardness,
+        /// <summary>
+        /// 地形ブラシツールの状態(宣言的全量。ProceduralLandscape.md §8.2)。layerId = 書き込み先の編集層(空 = なし)、
+        /// canWrite = その層に書けるか(false の間ランタイムはストロークを始めない)。
+        /// </summary>
+        public Task SendTerrainBrushToolAsync(bool enabled, byte mode, bool canWrite, AssetId layerId, float radius, float hardness,
             float strength, float targetHeight, float heightAlpha, float heightUnit) =>
             SendAsync(TerrainBrushToolMsgWriter.TypeKey, new TerrainBrushToolMsgWriter
             {
                 Enabled = (byte)(enabled ? 1 : 0),
                 Mode = mode,
-                LayerIndex = layerIndex,
+                CanWrite = (byte)(canWrite ? 1 : 0),
+                LayerId = layerId,
                 Radius = radius,
                 Hardness = hardness,
                 Strength = strength,
@@ -434,17 +438,36 @@ namespace ZenEditor.Ipc
         /// 地形 Paint 層のセクタ差分(int16 LE 257²)を上書きする(Undo/Redo・復元)。sessionId = 直近の
         /// TerrainEditSessionBeganMsg の値(ランタイムは現セッション以外の上書きを捨てる)。
         /// </summary>
-        public Task SendTerrainEditUploadDeltaAsync(uint sessionId, uint sectorX, uint sectorZ, byte[] delta, bool initial = false)
+        public Task SendTerrainEditUploadDeltaAsync(uint sessionId, AssetId layerId, uint sectorX, uint sectorZ, byte[] delta, bool initial = false)
         {
             var writer = new TerrainEditUploadDeltaMsgWriter
             {
                 SessionId = sessionId,
+                LayerId = layerId,
                 SectorX = sectorX,
                 SectorZ = sectorZ,
                 Initial = initial ? 1u : 0u,
             };
             writer.Delta.AddRange(delta);
             return SendAsync(TerrainEditUploadDeltaMsgWriter.TypeKey, writer.Build());
+        }
+
+        /// <summary>
+        /// セッション外の層の変化を base へ足す(ProceduralLandscape.md §8.2 (e))。offsets = m・float32 257²(LE で送る)。
+        /// sessionId が今のセッションでなければランタイムは捨てる。
+        /// </summary>
+        public Task SendTerrainEditBaseAdjustAsync(uint sessionId, uint sectorX, uint sectorZ, float[] offsets)
+        {
+            var writer = new TerrainEditBaseAdjustMsgWriter
+            {
+                SessionId = sessionId,
+                SectorX = sectorX,
+                SectorZ = sectorZ,
+            };
+            byte[] bytes = new byte[offsets.Length * sizeof(float)];
+            Buffer.BlockCopy(offsets, 0, bytes, 0, bytes.Length); // x64 はリトルエンディアン(ランタイムと同じ)
+            writer.Offsets.AddRange(bytes);
+            return SendAsync(TerrainEditBaseAdjustMsgWriter.TypeKey, writer.Build());
         }
 
         /// <summary>
@@ -561,14 +584,18 @@ namespace ZenEditor.Ipc
 
         /// <summary>
         /// UI レイアウトのライブプレビューの状態(宣言的全量)。markup = オーサリング JSON(同じなら作り直さない)、
-        /// selectedPath = 選択ノードのデータ子インデックス列("0/2/1"、ルート = ""、それ以外の文字列 = 選択なし)。
+        /// selectedPath = 選択ノードのデータ子インデックス列("0/2/1"、ルート = ""、それ以外の文字列 = 選択なし)、
+        /// designWidth/Height = 決めた解像度(論理 px。0 = 既定)。
         /// </summary>
-        public Task SendSetUiLayoutPreviewStateAsync(ulong sessionId, string markup, string selectedPath) =>
+        public Task SendSetUiLayoutPreviewStateAsync(
+            ulong sessionId, string markup, string selectedPath, uint designWidth, uint designHeight) =>
             SendAsync(SetUiLayoutPreviewStateMsgWriter.TypeKey, new SetUiLayoutPreviewStateMsgWriter
             {
                 SessionId = sessionId,
                 Markup = markup,
                 SelectedPath = selectedPath,
+                DesignWidth = designWidth,
+                DesignHeight = designHeight,
             }.Build());
 
         public Task SendSetSelectionAsync(IReadOnlyList<ulong> entityIds)

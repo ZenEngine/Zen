@@ -49,6 +49,7 @@ namespace zen
 		void RequestSnapSelectionToFloor() override { _hasPendingSnapToFloor = true; }
 		void SetToolCapture(bool capture) override;
 		[[nodiscard]] bool GetToolPointer(float& outX, float& outY, bool& outDragging) const override;
+		[[nodiscard]] bool IsToolInvertHeld() const override { return _fast; } // _fast = Shift 押下
 		[[nodiscard]] bool TryConsumePendingSnapSelectionToFloor() override;
 		void FocusOn(const Vector3f& center, float distance) override;
 		/** 担当 viewport の矩形サイズ(ViewportClientList が配送時に通知。分割ペインの軸ナビヒット用)。 */

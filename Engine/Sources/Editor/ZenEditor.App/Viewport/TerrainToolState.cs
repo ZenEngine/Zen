@@ -1,0 +1,76 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using ZenEditor.Core.Assets;
+
+namespace ZenEditor.App.Viewport
+{
+    /// <summary>Terrain パネルに出す編集層 1 枚(ProceduralLandscape.md §8.2 (g))。</summary>
+    public sealed record TerrainLayerInfo(
+        AssetId Id, string Name, TerrainEditLayerKind Kind, bool Visible, bool Locked, float HeightAlpha,
+        bool IsTarget, bool Selectable, string Status);
+
+    /// <summary>Terrain パネルからの層の操作(段階 3。実体は TerrainEditContribution・Undo 1 段ずつ)。</summary>
+    public enum TerrainLayerOp : byte
+    {
+        ToggleVisible,
+        ToggleLock,
+        MoveUp,
+        MoveDown,
+        SetHeightAlpha,
+    }
+
+    /// <summary>
+    /// 地形ツールの表示用の状態(対象の地形・編集層の一覧・侵食ベイクの進捗)。書き手は TerrainEditContribution だけで、
+    /// Terrain パネルは読むだけ(操作は要求イベント / コマンドで返す)。ブラシの宣言的状態は <see cref="ViewportService.TerrainBrush"/>。
+    /// </summary>
+    public sealed class TerrainToolState
+    {
+        public string TerrainName { get; private set; } = string.Empty;
+        public IReadOnlyList<TerrainLayerInfo> Layers { get; private set; } = Array.Empty<TerrainLayerInfo>();
+        public string ErosionStatus { get; private set; } = string.Empty;
+
+        /// <summary>編集中のレイヤーの実体(詳細パネルの編集対象。無ければ null)。</summary>
+        public TerrainEditLayer? TargetLayer { get; private set; }
+
+        /// <summary>上のどれかが変わったとき(呼ばれるスレッドは書き手 = UI スレッド)。</summary>
+        public event Action? Changed;
+
+        /// <summary>パネルで層が選ばれたとき(TerrainEditContribution が検証してブラシ状態へ写す)。</summary>
+        public event Action<AssetId>? SelectLayerRequested;
+
+        public void Publish(string terrainName, IReadOnlyList<TerrainLayerInfo> layers, TerrainEditLayer? targetLayer = null)
+        {
+            if (TerrainName == terrainName && Layers.SequenceEqual(layers) && ReferenceEquals(TargetLayer, targetLayer))
+            {
+                return;
+            }
+            TerrainName = terrainName;
+            Layers = layers;
+            TargetLayer = targetLayer;
+            Changed?.Invoke();
+        }
+
+        /// <summary>詳細パネルでレイヤーの値が変わった(TerrainEditContribution が dirty 化と表示への追従をする)。</summary>
+        public event Action<TerrainEditLayer>? LayerEdited;
+
+        public void NotifyLayerEdited(TerrainEditLayer layer) => LayerEdited?.Invoke(layer);
+
+        public void SetErosionStatus(string text)
+        {
+            if (ErosionStatus == text)
+            {
+                return;
+            }
+            ErosionStatus = text;
+            Changed?.Invoke();
+        }
+
+        public void RequestSelectLayer(AssetId id) => SelectLayerRequested?.Invoke(id);
+
+        /// <summary>層の操作の要求(value = SetHeightAlpha の値)。</summary>
+        public event Action<AssetId, TerrainLayerOp, float>? LayerOpRequested;
+
+        public void RequestLayerOp(AssetId id, TerrainLayerOp op, float value = 0.0f) => LayerOpRequested?.Invoke(id, op, value);
+    }
+}

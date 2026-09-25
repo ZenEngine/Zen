@@ -22,15 +22,18 @@ namespace ZenEditor.UiLayoutEditor.Integration
     {
         private static readonly TimeSpan SendInterval = TimeSpan.FromMilliseconds(60);
         private readonly UiLayoutEditorViewModel _vm;
+        private readonly UiLayoutEditorView _view;
         private readonly IUiLayoutPreviewChannel _channel;
         private readonly AssetPreviewService _preview;
         private readonly DispatcherTimer _sendTimer;
         private ulong _sessionId;
         private bool _closed;
 
-        private UiLayoutPreviewSession(UiLayoutEditorViewModel vm, IUiLayoutPreviewChannel channel, AssetPreviewService preview)
+        private UiLayoutPreviewSession(
+            UiLayoutEditorViewModel vm, UiLayoutEditorView view, IUiLayoutPreviewChannel channel, AssetPreviewService preview)
         {
             _vm = vm;
+            _view = view;
             _channel = channel;
             _preview = preview;
             _sendTimer = new DispatcherTimer { Interval = SendInterval };
@@ -70,7 +73,7 @@ namespace ZenEditor.UiLayoutEditor.Integration
                     $"UI レイアウトのプレビューを開始できません: {(vm.AssetId.IsValid ? "PreviewHost が null" : "AssetId が無効")}", "AssetPreview");
                 return null;
             }
-            var session = new UiLayoutPreviewSession(vm, channel, preview);
+            var session = new UiLayoutPreviewSession(vm, view, channel, preview);
             vm.PreviewStatus = "Starting preview…";
             // 状態は Open の後にも送る(Open はランタイムの起動・枠の準備を待って遅れて出る。窓の再割り当て = Open の再送の
             // たびに今の状態を送り直す)。
@@ -97,7 +100,7 @@ namespace ZenEditor.UiLayoutEditor.Integration
 
         private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == nameof(UiLayoutEditorViewModel.SelectedPath))
+            if (e.PropertyName is nameof(UiLayoutEditorViewModel.SelectedPath) or nameof(UiLayoutEditorViewModel.PreviewResolution))
             {
                 ScheduleSend();
             }
@@ -117,7 +120,8 @@ namespace ZenEditor.UiLayoutEditor.Integration
             {
                 return;
             }
-            _ = _channel.SendStateAsync(_sessionId, _vm.Markup, _vm.SelectedPath);
+            UiPreviewResolution resolution = _vm.PreviewResolution;
+            _ = _channel.SendStateAsync(_sessionId, _vm.Markup, _vm.SelectedPath, resolution.Width, resolution.Height);
         }
 
         private void OnEvent(UiLayoutPreviewEvent e)
@@ -141,6 +145,12 @@ namespace ZenEditor.UiLayoutEditor.Integration
                     if (TryParseMove(e.Text, out string path, out float x, out float y))
                     {
                         _vm.ApplyPreviewMove(path, x, y); // 書けばマークアップが変わり、送り直しで確定値が表示される
+                    }
+                    break;
+                case UiLayoutPreviewEventKind.ContextMenu:
+                    if (TryParseMove(e.Text, out string menuPath, out float menuX, out float menuY) && _vm.SelectByPath(menuPath))
+                    {
+                        _view.OpenPreviewContextMenu(menuX, menuY); // 階層と同じメニュー(対象 = いまの選択)
                     }
                     break;
             }

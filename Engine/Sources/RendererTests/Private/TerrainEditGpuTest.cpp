@@ -407,4 +407,101 @@ namespace
 		EXPECT_FALSE(_session->TouchedSectors().empty());
 		_session->End();
 	}
+
+	// セッション外の層の変化を base 補正で追従させる(ProceduralLandscape.md §8.2 (e))。
+	// cooked = base + A_old + B。セッションは B に束縛(initial = B)。A が A_new に変わったら α_A·u_A·(A_new − A_old) を
+	// AdjustBase で足す → 合成 == cook(base + A_new + B)。加算順が cook と違うので float の差は ulp 程度を許容する。
+	TEST_F(TerrainEditGpuTest, BaseAdjustForOtherLayerMatchesCookCompose)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		std::mt19937 rng{ 4242u };
+		std::uniform_int_distribution<int32_t> dv{ -500, 500 };
+		std::vector<int16_t> aOld(baseField.size()), aNew(baseField.size()), b(baseField.size());
+		for (size_t i = 0; i < baseField.size(); ++i)
+		{
+			aOld[i] = static_cast<int16_t>(dv(rng));
+			aNew[i] = static_cast<int16_t>(dv(rng));
+			b[i] = static_cast<int16_t>(dv(rng));
+		}
+		const float alphaA{ 0.5f }, unitA{ 0.02f }, alphaB{ 1.0f }, unitB{ 0.01f };
+		const auto compose = [&](const std::vector<int16_t>& a)
+		{
+			TerrainEditLayerInput layers[2]{};
+			layers[0].heightAlpha = alphaA; layers[0].heightUnit = unitA; layers[0].heightDelta = a.data();
+			layers[1].heightAlpha = alphaB; layers[1].heightUnit = unitB; layers[1].heightDelta = b.data();
+			std::vector<float> out(baseField.size());
+			ComposeTerrainEditLayers(baseField.data(), nullptr, kW, kH, Span<const TerrainEditLayerInput>{ layers, 2 }, out.data(), nullptr);
+			return out;
+		};
+		const std::vector<float> cookedOld{ compose(aOld) };
+		const std::vector<float> cookedNew{ compose(aNew) };
+		CpuReference cooked{};
+		cooked.Build(cookedOld);
+		CreateResource(cooked);
+		std::vector<float> lod0{};
+		for (size_t n = 0; n < cooked.nodes.nodes.size(); ++n)
+		{
+			if (cooked.nodes.nodes[n].lod != 0) continue;
+			lod0.insert(lod0.end(), cooked.nodes.nodeHeights[n].begin(), cooked.nodes.nodeHeights[n].end());
+		}
+		ASSERT_TRUE(_session->Begin(*_resource, Span<const float>{ lod0.data(), lod0.size() }, alphaB, unitB));
+		const auto slice = [&](const auto& field, uint32_t sx, uint32_t sz, auto value)
+		{
+			std::vector<decltype(value)> out(kN * kN);
+			for (uint32_t j = 0; j < kN; ++j)
+				for (uint32_t i = 0; i < kN; ++i)
+					out[j * kN + i] = static_cast<decltype(value)>(field[(sz * kTerrainQuadsPerNode + j) * kW + sx * kTerrainQuadsPerNode + i]);
+			return out;
+		};
+		for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+			for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+			{
+				const std::vector<int16_t> initial{ slice(b, sx, sz, int16_t{}) };
+				_session->SetInitialDelta(sx, sz, Span<const int16_t>{ initial.data(), initial.size() });
+			}
+		RunEditPasses();
+
+		// A の変化を base へ(セクタごと)。
+		for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+			for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+			{
+				std::vector<float> offsets(kN * kN);
+				const std::vector<int16_t> before{ slice(aOld, sx, sz, int16_t{}) };
+				const std::vector<int16_t> after{ slice(aNew, sx, sz, int16_t{}) };
+				for (size_t i = 0; i < offsets.size(); ++i)
+				{
+					offsets[i] = alphaA * unitA * static_cast<float>(after[i] - before[i]);
+				}
+				_session->AdjustBase(sx, sz, Span<const float>{ offsets.data(), offsets.size() });
+			}
+		EXPECT_EQ(_session->TouchedSectors().size(), static_cast<size_t>(kSectorsX) * kSectorsZ); // 物理も追従させる対象
+		RunEditPasses();
+
+		float maxDiff{ 0.0f };
+		for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+			for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+			{
+				std::vector<float> composed{};
+				ASSERT_TRUE(_session->ReadbackComposed(sx, sz, composed));
+				const std::vector<float> expected{ slice(cookedNew, sx, sz, float{}) };
+				for (size_t i = 0; i < composed.size(); ++i)
+				{
+					maxDiff = (std::max)(maxDiff, std::abs(composed[i] - expected[i]));
+				}
+			}
+		std::printf("[terrain-edit] base adjust: max |composed - cook| = %.3g m\n", maxDiff);
+		EXPECT_LT(maxDiff, 1.0e-4f);
+
+		// initial の再適用で補正が消えない(二重にも引かれない)。
+		const std::vector<int16_t> initial00{ slice(b, 0, 0, int16_t{}) };
+		_session->SetInitialDelta(0, 0, Span<const int16_t>{ initial00.data(), initial00.size() });
+		RunEditPasses();
+		std::vector<float> again{};
+		ASSERT_TRUE(_session->ReadbackComposed(0, 0, again));
+		const std::vector<float> expected00{ slice(cookedNew, 0, 0, float{}) };
+		float maxAgain{ 0.0f };
+		for (size_t i = 0; i < again.size(); ++i) maxAgain = (std::max)(maxAgain, std::abs(again[i] - expected00[i]));
+		EXPECT_LT(maxAgain, 1.0e-4f);
+		_session->End();
+	}
 }

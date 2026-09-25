@@ -8,6 +8,7 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
 using ZenEditor.Ipc;
+using ZenEditor.UI;
 using ZenEditor.UndoRedo;
 using LogLevel = ZenEditor.Core.Services.LogLevel;
 
@@ -21,9 +22,11 @@ namespace ZenEditor.App.Plugins.Contributions
     /// ランタイムへはセクタ丸ごとを <c>TerrainEditUploadDeltaMsg</c> で上書き送信する。
     /// 同じストローク id のセクタ群は 1 つの Undo 段にまとめる(コアレス)。
     /// <para>
-    /// ブラシが書く層はエディタが決める(最初のロックされていない Paint 層。無ければ "Sculpt" を作る)。
-    /// ランタイムから届く layerIndex は信用しない(層 0 が Procedural / 生成層のことがある)。決めた index は
-    /// ブラシ状態の LayerIndex としてランタイムへ返し、表示上の対応を揃える。
+    /// 書き込み先(ProceduralLandscape.md §8.2): 選択はブラシ状態の LayerId(エディタの状態)で、適用時に決め直さない。
+    /// 地形を開いたときだけ <see cref="TerrainBrushTargeting.Resolve"/> で初期値を選び、書けない層なら切り替えずに
+    /// canWrite=0 と理由を表示する(層の自動作成はしない。「Paint 層を追加」で明示的に足す)。
+    /// ランタイムは編集セッションを層に束縛し、返す差分には**セッションの層 id** を載せる。書き戻しはその id の層へ
+    /// (現在の選択ではない)。セッション開始時の既存差分(initial)も SessionBegan の層を送る。
     /// </para>
     /// <para>
     /// ストローク id はランタイムの再接続で 1 からやり直すので、受信中のセクタ群は (地形, ストローク id, 接続エポック) で束ねる。
@@ -42,6 +45,21 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IAssetManager _assets;
         private readonly IUndoRedo _undo;
         private readonly ILogService _log;
+        private readonly ICommandRegistry? _commands;
+        private readonly TerrainToolState? _toolState;
+        private readonly IAssetRegistry? _registry;
+        /** 直近に見たブラシの有効状態(OFF → ON で Terrain パネルを前に出す)。 */
+        private bool _brushWasEnabled;
+        /**
+         * 層ごとの「ランタイムの表示に入っている係数」(表示中 = α·u、非表示 = 0。段階 3)。RefreshTarget が今の値と比べ、
+         * 変わった層の寄与の差 (新 − 旧)·D を base 補正で送る = パネル操作・詳細パネルでの直接編集・Undo が同じ経路で追従する。
+         * 地形の差し替え / 再接続で今の値から取り直す(ランタイムの物理高さ = cooked = 保存済みの値、とみなす)。
+         */
+        private readonly Dictionary<Guid, float> _appliedScale = new();
+        /** 直近の編集セッションのセクタ数(base 補正の範囲)。 */
+        private int _sessionSectorsX, _sessionSectorsZ;
+        /** 直近に出した書き込み先の文言(変わったときだけ Output Log へ出す)。 */
+        private string? _lastTargetText;
 
         /**
          * Undo 1 段ぶんの矩形。層は index ではなく実体で持つ(層の追加/削除で index がずれても正しい層へ戻す)。
@@ -54,17 +72,21 @@ namespace ZenEditor.App.Plugins.Contributions
         private const uint ErosionStrokeIdBit = 0x80000000u;
         /// <summary>侵食結果を書く Procedural 層の名前(無ければ作る)。</summary>
         private const string ErosionLayerName = "Erosion";
-        /// <summary>ブラシ用の Paint 層が無いときに作る層の名前。</summary>
+        /// <summary>「Paint 層を追加」で作る層の名前(重なれば番号を付ける)。</summary>
         private const string SculptLayerName = "Sculpt";
+        /// <summary>ブラシ有効中に書き込み先の状態(ロック/可視/alpha の変更)を見直す間隔。</summary>
+        private static readonly TimeSpan TargetRefreshInterval = TimeSpan.FromMilliseconds(500);
 
         /** 受信中ストロークの鍵(ランタイムの採番は再接続でやり直すのでエポックを混ぜる)。 */
         private readonly record struct StrokeKey(AssetId Terrain, uint StrokeId, long Epoch);
 
         /** ストローク単位で溜める受信セクタ(全部揃ってから一括適用 = 共有境界列の「前」が隣の「後」で汚れない)。 */
-        private sealed record PendingSector(int Sx, int Sz, byte[] Delta);
+        internal sealed record PendingSector(int Sx, int Sz, byte[] Delta);
 
         private sealed class PendingStroke
         {
+            /** 最初に届いたセクタの層 id(同じストロークで違う層のセクタは捨てる)。 */
+            public AssetId LayerId;
             public int SectorCount;
             public long LastReceivedMs;
             /** sectorIndex → セクタ(同じ index / 同じ (sx,sz) の重複は捨てる)。 */
@@ -78,14 +100,23 @@ namespace ZenEditor.App.Plugins.Contributions
         private long _epoch;
         /** 直近の編集セッション id(TerrainEditSessionBeganMsg。Upload に載せる)。 */
         private uint _sessionId;
+        /** 直近の編集セッションが束縛している層(Undo/Redo の上書きはこの層のときだけランタイムへ送る)。 */
+        private AssetId _sessionLayerId;
+        /** 直近の編集セッションの地形(書き込み先の選択・表示の対象)。 */
+        private TerrainAsset? _terrain;
+        private DispatcherTimer? _targetRefreshTimer;
 
-        public TerrainEditContribution(RuntimeChannel channel, ViewportService viewport, IAssetManager assets, IUndoRedo undo, ILogService log)
+        public TerrainEditContribution(RuntimeChannel channel, ViewportService viewport, IAssetManager assets, IUndoRedo undo, ILogService log,
+            ICommandRegistry? commands = null, TerrainToolState? toolState = null, IAssetRegistry? registry = null)
         {
+            _toolState = toolState;
+            _registry = registry;
             _channel = channel;
             _viewport = viewport;
             _assets = assets;
             _undo = undo;
             _log = log;
+            _commands = commands;
         }
 
         public void Contribute()
@@ -102,6 +133,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 long epoch = _channel.DispatchConnectionEpoch;
                 AssetId terrainId = msg.TerrainGuid;
                 uint sessionId = msg.SessionId;
+                AssetId layerId = msg.LayerId;
                 int sectorsX = (int)msg.SectorsX, sectorsZ = (int)msg.SectorsZ;
                 Dispatcher.UIThread.Post(() =>
                 {
@@ -109,20 +141,37 @@ namespace ZenEditor.App.Plugins.Contributions
                     {
                         return;
                     }
-                    _sessionId = sessionId;
-                    _ = SendInitialDeltasAsync(terrainId, sessionId, sectorsX, sectorsZ);
+                    BeginSession(sessionId, layerId);
+                    _ = BeginSessionAsync(terrainId, sessionId, layerId, sectorsX, sectorsZ);
                 });
             });
+            RegisterCommands();
+            // Undo/Redo(詳細パネルでのレイヤー編集の取り消しを含む)の直後に表示へ追従させる(寄与の差の base 補正)。
+            _undo.Changed += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (_terrain != null)
+                {
+                    RefreshTarget();
+                }
+            });
+            _viewport.TerrainBrushChanged += () => Dispatcher.UIThread.Post(OnBrushChanged);
+            if (_toolState != null)
+            {
+                _toolState.SelectLayerRequested += id => Dispatcher.UIThread.Post(() => SelectLayer(id));
+                _toolState.LayerOpRequested += (id, op, value) => Dispatcher.UIThread.Post(() => ApplyLayerOp(id, op, value));
+                _toolState.LayerEdited += layer => Dispatcher.UIThread.Post(() => OnLayerEditedInDetails(layer));
+            }
             _channel.On<ZenEditor.Generated.Cpp.TerrainEditSectorDeltaMsgReader>(msg =>
             {
                 long epoch = _channel.DispatchConnectionEpoch;
                 AssetId terrainId = msg.TerrainGuid;
                 uint strokeId = msg.StrokeId;
+                AssetId layerId = msg.LayerId;
                 int sx = (int)msg.SectorX, sz = (int)msg.SectorZ;
                 int sectorCount = (int)msg.SectorCount;
                 uint sectorIndex = msg.SectorIndex;
                 byte[] delta = msg.Delta;
-                Dispatcher.UIThread.Post(() => ReceiveSector(epoch, terrainId, strokeId, sx, sz, sectorCount, sectorIndex, delta));
+                Dispatcher.UIThread.Post(() => ReceiveSector(epoch, terrainId, strokeId, layerId, sx, sz, sectorCount, sectorIndex, delta));
             });
             _channel.On<ZenEditor.Generated.Cpp.TerrainErosionStatusMsgReader>(msg =>
             {
@@ -137,7 +186,11 @@ namespace ZenEditor.App.Plugins.Contributions
                     _ => $"侵食ベイク {bakeId} 失敗(ロード済みの地形がない)",
                 };
                 LogLevel level = state == 3 ? LogLevel.Warning : LogLevel.Info;
-                Dispatcher.UIThread.Post(() => _log.Log(level, text, "TerrainEdit"));
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _log.Log(level, text, "TerrainEdit");
+                    _toolState?.SetErosionStatus(text);
+                });
             });
         }
 
@@ -157,6 +210,8 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             _epoch = epoch;
             _sessionId = 0; // 新しい接続のセッション開始を待つ
+            _sessionLayerId = AssetId.Empty;
+            _appliedScale.Clear(); // ランタイムが上げ直された = 物理高さは cooked から(次の AttachTerrain で取り直す)
             List<StrokeKey> stale = _pendingStrokes.Keys.Where(k => k.Epoch != epoch).ToList();
             foreach (StrokeKey key in stale)
             {
@@ -169,7 +224,7 @@ namespace ZenEditor.App.Plugins.Contributions
             return true;
         }
 
-        private void ReceiveSector(long epoch, AssetId terrainId, uint strokeId, int sx, int sz, int sectorCount, uint sectorIndex, byte[] delta)
+        private void ReceiveSector(long epoch, AssetId terrainId, uint strokeId, AssetId layerId, int sx, int sz, int sectorCount, uint sectorIndex, byte[] delta)
         {
             if (!AdvanceEpoch(epoch) || delta.Length < SectorSamples * SectorSamples * 2)
             {
@@ -178,8 +233,13 @@ namespace ZenEditor.App.Plugins.Contributions
             var key = new StrokeKey(terrainId, strokeId, epoch);
             if (!_pendingStrokes.TryGetValue(key, out PendingStroke? stroke))
             {
-                stroke = new PendingStroke();
+                stroke = new PendingStroke { LayerId = layerId };
                 _pendingStrokes[key] = stroke;
+            }
+            else if (stroke.LayerId != layerId)
+            {
+                _log.Log(LogLevel.Warning, $"ストローク {strokeId}: 層の違うセクタ ({sx},{sz}) を無視しました", "TerrainEdit");
+                return;
             }
             stroke.SectorCount = Math.Max(stroke.SectorCount, Math.Max(sectorCount, 1));
             stroke.LastReceivedMs = Environment.TickCount64;
@@ -196,7 +256,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 return;
             }
             _pendingStrokes.Remove(key);
-            _ = ApplyStrokeAsync(key, stroke.Sectors.Values.ToList());
+            _ = ApplyStrokeAsync(key, stroke.LayerId, stroke.Sectors.Values.ToList());
         }
 
         private void EnsureStrokeTimeoutTimer()
@@ -224,7 +284,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 _log.Log(LogLevel.Warning,
                     $"ストローク {key.StrokeId}: {stroke.SectorCount} セクタ中 {stroke.Sectors.Count} しか届かないまま時間切れ。届いた分だけ適用します(欠けたセクタの編集はアセットに入りません)",
                     "TerrainEdit");
-                _ = ApplyStrokeAsync(key, stroke.Sectors.Values.ToList());
+                _ = ApplyStrokeAsync(key, stroke.LayerId, stroke.Sectors.Values.ToList());
             }
             if (_pendingStrokes.Count == 0)
             {
@@ -232,7 +292,7 @@ namespace ZenEditor.App.Plugins.Contributions
             }
         }
 
-        private async Task ApplyStrokeAsync(StrokeKey key, List<PendingSector> pending)
+        private async Task ApplyStrokeAsync(StrokeKey key, AssetId layerId, List<PendingSector> pending)
         {
             if (pending.Count == 0)
             {
@@ -251,7 +311,7 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             try
             {
-                ApplyStroke(terrain, key.StrokeId, pending);
+                ApplyStroke(terrain, key.StrokeId, layerId, pending);
             }
             catch (Exception e)
             {
@@ -259,7 +319,12 @@ namespace ZenEditor.App.Plugins.Contributions
             }
         }
 
-        private void ApplyStroke(TerrainAsset terrain, uint strokeId, List<PendingSector> pending)
+        /// <summary>
+        /// ストロークのセクタ群を層へ書き戻して Undo 1 段にする。ブラシは <paramref name="layerId"/>(ランタイムのセッションが
+        /// 束縛していた層)へ書く: 現在の選択ではない・見つからなければ捨てる(別の層へ落とさない)・開始後にロック/非表示に
+        /// なっていても書く(開始時点では正当な編集)。侵食は Procedural 層 "Erosion"(無ければ作る)へ加算する。
+        /// </summary>
+        internal void ApplyStroke(TerrainAsset terrain, uint strokeId, AssetId layerId, List<PendingSector> pending)
         {
             int width = terrain.SourceWidth, height = terrain.SourceHeight;
             if (width <= 0 || height <= 0)
@@ -268,18 +333,30 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             bool erosion = (strokeId & ErosionStrokeIdBit) != 0;
             // 侵食: Procedural 層 "Erosion" に**加算**する(差分はランタイムの現在の合成高さ = この層の既存分を含む高さからの変化)。
-            // ブラシ: 最初のロックされていない Paint 層(無ければ作る)。
-            int layer = erosion ? EnsureErosionLayer(terrain) : ResolveBrushLayer(terrain, create: true);
+            // ブラシ: セッションの層(id で引く)。
+            int layer;
+            bool writtenAfterBlocked = false; // 開始後にロック/非表示になった層への書き戻し(変化があったときだけ知らせる)
+            if (erosion)
+            {
+                layer = EnsureErosionLayer(terrain);
+            }
+            else
+            {
+                TerrainEditLayer? target = TerrainBrushTargeting.FindLayer(terrain, layerId.ToGuid());
+                if (target == null)
+                {
+                    _log.Log(LogLevel.Warning, $"ストローク {strokeId} の書き込み先の層 {layerId} が見つからない(削除済み)ので書き戻しません", "TerrainEdit");
+                    return;
+                }
+                writtenAfterBlocked = TerrainBrushTargeting.Check(target) != TerrainBrushBlockReason.None;
+                layer = terrain.EditLayers.IndexOf(target);
+            }
             if (layer < 0 || layer >= terrain.EditLayerHeightDeltas.Count)
             {
                 return;
             }
             TerrainEditLayer layerObject = terrain.EditLayers[layer];
-            if (!erosion)
-            {
-                SyncBrushLayerIndex(layer);
-            }
-            byte[] field = terrain.EditLayerHeightDeltas[layer].Load();
+            byte[] field = terrain.EditLayerHeightDeltas[layer]?.Load() ?? Array.Empty<byte>(); // 追加直後の層は bulk 未確保(null)
             if (field.Length == 0)
             {
                 field = new byte[width * height * 2]; // 空の層(未確保)だけは新しく作る
@@ -327,7 +404,11 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             if (!anyChange)
             {
-                return;
+                return; // 読み戻しだけ(Undo/Redo・base 補正の後の物理更新)= 何も書かない
+            }
+            if (writtenAfterBlocked)
+            {
+                _log.Log(LogLevel.Info, $"ストローク {strokeId}: 層 \"{layerObject.Name}\" は開始後に書けない状態になりましたが、開始時点の編集として書き戻します", "TerrainEdit");
             }
             terrain.EditLayerHeightDeltas[layer] = new AssetBulkData(field);
             _assets.MarkDirty(terrain.AssetId);
@@ -365,7 +446,7 @@ namespace ZenEditor.App.Plugins.Contributions
                         "TerrainEdit");
                     return;
                 }
-                byte[] field = terrain.EditLayerHeightDeltas[layer].Load();
+                byte[] field = terrain.EditLayerHeightDeltas[layer]?.Load() ?? Array.Empty<byte>(); // 追加直後の層は bulk 未確保(null)
                 if (field.Length == 0)
                 {
                     field = new byte[width * height * 2];
@@ -381,21 +462,48 @@ namespace ZenEditor.App.Plugins.Contributions
                 }
                 terrain.EditLayerHeightDeltas[layer] = new AssetBulkData(field);
                 _assets.MarkDirty(terrain.AssetId);
-                if (first.Erosion)
+                bool sessionLayer = !first.Erosion && AssetId.FromGuid(first.Layer.Id) == _sessionLayerId;
+                if (sessionLayer)
                 {
-                    // ランタイムの編集セッションは Paint 層 1 枚だけを持つので、侵食層の Undo/Redo は保存 → 再 cook で表示に反映する。
-                    _log.Log(LogLevel.Info, "侵食層の Undo/Redo はアセットに反映済み。表示は保存 → 再 cook で更新されます", "TerrainEdit");
+                    // セッションが持っている層 = 差分テクスチャをセクタ丸ごと上書きする。
+                    foreach (SectorEdit e in group)
+                    {
+                        _viewport.UploadTerrainDelta(_sessionId, _sessionLayerId, (uint)e.Sx, (uint)e.Sz, BuildSector(field, width, height, e.X0, e.Z0));
+                        if (!first.Layer.Visible)
+                        {
+                            // 非表示の層: 合成は差分を α·u で足すので、その分を base から引いて表示を変えない(段階 3)。
+                            float hiddenScale = first.Layer.HeightAlpha * (first.Layer.HeightUnit > 0.0f ? first.Layer.HeightUnit : 0.01f);
+                            float[] cancel = TerrainBaseAdjust.BuildSectorOffsets(useBefore ? e.After : e.Before, useBefore ? e.Before : e.After,
+                                e.Cols, e.Rows, -hiddenScale);
+                            if (!TerrainBaseAdjust.IsZero(cancel))
+                            {
+                                _viewport.AdjustTerrainBase(_sessionId, (uint)e.Sx, (uint)e.Sz, cancel);
+                            }
+                        }
+                    }
                     return;
                 }
-                if (layer != (int)_viewport.TerrainBrush.LayerIndex)
+                // セッション外の層(侵食層・別の Paint 層): 寄与の差 α·u·(後 − 前) を base に足す(§8.2 (e))。
+                // 非表示の層は cooked にも表示にも寄与していないので、アセットだけ変えれば足りる。
+                if (!first.Layer.Visible)
                 {
-                    // ランタイムのセッションが持っているのは現在のブラシ層だけ。
-                    _log.Log(LogLevel.Info, $"層 \"{first.Layer.Name}\" の Undo/Redo はアセットに反映済み。表示は保存 → 再 cook で更新されます", "TerrainEdit");
                     return;
                 }
+                if (_sessionId == 0)
+                {
+                    _log.Log(LogLevel.Info, $"層 \"{first.Layer.Name}\" の Undo/Redo はアセットに反映済み(編集セッションが無いので表示は次のセッションで反映)", "TerrainEdit");
+                    return;
+                }
+                float scale = first.Layer.HeightAlpha * (first.Layer.HeightUnit > 0.0f ? first.Layer.HeightUnit : 0.01f);
                 foreach (SectorEdit e in group)
                 {
-                    _viewport.UploadTerrainDelta(_sessionId, (uint)e.Sx, (uint)e.Sz, BuildSector(field, width, height, e.X0, e.Z0));
+                    byte[] from = useBefore ? e.After : e.Before;
+                    byte[] to = useBefore ? e.Before : e.After;
+                    float[] offsets = TerrainBaseAdjust.BuildSectorOffsets(from, to, e.Cols, e.Rows, scale);
+                    if (!TerrainBaseAdjust.IsZero(offsets))
+                    {
+                        _viewport.AdjustTerrainBase(_sessionId, (uint)e.Sx, (uint)e.Sz, offsets);
+                    }
                 }
             }
             catch (Exception e)
@@ -404,7 +512,11 @@ namespace ZenEditor.App.Plugins.Contributions
             }
         }
 
-        private async Task SendInitialDeltasAsync(AssetId terrainId, uint sessionId, int sectorsX, int sectorsZ)
+        /// <summary>
+        /// セッション開始(SessionBegan): 地形を開き、書き込み先を見直してランタイムへ知らせ(変われば張り直される)、
+        /// セッションの層の既存差分を initial で送る。
+        /// </summary>
+        private async Task BeginSessionAsync(AssetId terrainId, uint sessionId, AssetId layerId, int sectorsX, int sectorsZ)
         {
             TerrainAsset terrain;
             try
@@ -421,6 +533,233 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 return; // ロード待ちの間に次のセッションが始まった(そちらが送る)
             }
+            _sessionSectorsX = sectorsX;
+            _sessionSectorsZ = sectorsZ;
+            AttachTerrain(terrain);
+            SendInitialDeltas(terrain, sessionId, layerId, sectorsX, sectorsZ);
+        }
+
+        /// <summary>編集セッションの開始通知(セッション id と、セッションが束縛した層)を受ける。</summary>
+        internal void BeginSession(uint sessionId, AssetId layerId)
+        {
+            _sessionId = sessionId;
+            _sessionLayerId = layerId;
+        }
+
+        /// <summary>パネルから層を選ぶ(Paint 層だけ。書けない層も選べる = 理由を表示する)。</summary>
+        internal void SelectLayer(AssetId id)
+        {
+            TerrainEditLayer? layer = _terrain != null ? TerrainBrushTargeting.FindLayer(_terrain, id.ToGuid()) : null;
+            if (layer == null || layer.Kind != TerrainEditLayerKind.Paint)
+            {
+                return;
+            }
+            _viewport.SetTerrainBrush(_viewport.TerrainBrush with { LayerId = id });
+            RefreshTarget();
+        }
+
+        private void OnBrushChanged()
+        {
+            UpdateTargetRefreshTimer();
+            bool enabled = _viewport.TerrainBrush.Enabled;
+            if (enabled && !_brushWasEnabled)
+            {
+                _commands?.TryInvoke("Window.Panel.TerrainTool", new CommandContext()); // 地形モードに入ったらパネルを前へ
+            }
+            _brushWasEnabled = enabled;
+        }
+
+        /// <summary>ブラシの対象の地形を差し替えて書き込み先を見直す(セッション開始時)。</summary>
+        internal void AttachTerrain(TerrainAsset terrain)
+        {
+            if (!ReferenceEquals(_terrain, terrain) || _appliedScale.Count == 0)
+            {
+                _appliedScale.Clear();
+                foreach (TerrainEditLayer layer in terrain.EditLayers)
+                {
+                    _appliedScale[layer.Id] = EffectiveScale(layer);
+                }
+            }
+            _terrain = terrain;
+            RefreshTarget();
+        }
+
+        /// <summary>テスト用: base 補正の範囲(セクタ数)を与える(実機では SessionBegan が与える)。</summary>
+        internal void SetSessionSectors(int sectorsX, int sectorsZ)
+        {
+            _sessionSectorsX = sectorsX;
+            _sessionSectorsZ = sectorsZ;
+        }
+
+        /** 層が表示に寄与している係数(m / 単位)。生成層(Splines/Patches)は差分を持たない(cook が生成)ので 0 扱い。 */
+        private static float EffectiveScale(TerrainEditLayer layer)
+        {
+            if (layer.Kind is TerrainEditLayerKind.Splines or TerrainEditLayerKind.Patches || !layer.Visible)
+            {
+                return 0.0f;
+            }
+            return layer.HeightAlpha * (layer.HeightUnit > 0.0f ? layer.HeightUnit : 0.01f);
+        }
+
+        /**
+         * 表示中の係数が変わった層の寄与の差をランタイムの base へ送る(段階 3)。ツール状態(α/単位 → セッションの張り直し)より
+         * **先に**呼ぶこと: ランタイムは補正の読み戻しを待ってから張り直すので、張り直し後の base = 物理高さ − 新 α·u·D0 が合う。
+         */
+        private void SyncLayerContributions()
+        {
+            if (_terrain == null)
+            {
+                return;
+            }
+            TerrainAsset terrain = _terrain;
+            foreach (TerrainEditLayer layer in terrain.EditLayers)
+            {
+                float current = EffectiveScale(layer);
+                if (!_appliedScale.TryGetValue(layer.Id, out float applied))
+                {
+                    _appliedScale[layer.Id] = current; // 新しい層(差分 0 / ランタイムが既に反映済みの侵食層)
+                    continue;
+                }
+                if (applied == current)
+                {
+                    continue;
+                }
+                if (layer.Kind is TerrainEditLayerKind.Splines or TerrainEditLayerKind.Patches)
+                {
+                    _appliedScale[layer.Id] = current;
+                    continue;
+                }
+                if (_sessionId == 0 || _sessionSectorsX <= 0 || _sessionSectorsZ <= 0)
+                {
+                    continue; // セッション待ち(始まったら送る)
+                }
+                int index = terrain.EditLayers.IndexOf(layer);
+                byte[] field = index < terrain.EditLayerHeightDeltas.Count ? terrain.EditLayerHeightDeltas[index]?.Load() ?? Array.Empty<byte>() : Array.Empty<byte>();
+                int width = terrain.SourceWidth, height = terrain.SourceHeight;
+                if (field.Length == width * height * 2 && width > 0 && height > 0)
+                {
+                    int sent = 0;
+                    for (int sz = 0; sz < _sessionSectorsZ; sz++)
+                    {
+                        for (int sx = 0; sx < _sessionSectorsX; sx++)
+                        {
+                            float[] offsets = TerrainBaseAdjust.BuildSectorOffsetsFromField(field, width, height, sx, sz, current - applied);
+                            if (!TerrainBaseAdjust.IsZero(offsets))
+                            {
+                                _viewport.AdjustTerrainBase(_sessionId, (uint)sx, (uint)sz, offsets);
+                                sent++;
+                            }
+                        }
+                    }
+                    if (sent > 0)
+                    {
+                        _log.Log(LogLevel.Info, $"層 \"{layer.Name}\" の寄与の変化({sent} セクタ)を表示へ反映しました", "TerrainEdit");
+                    }
+                }
+                _appliedScale[layer.Id] = current;
+            }
+        }
+
+        /// <summary>
+        /// Terrain パネルからの層の操作(段階 3)。どれもアセットを変えて Undo 1 段を積み、RefreshTarget(= 寄与の差の base 補正と
+        /// 書き込み先の見直し)で表示へ追従させる。並べ替えは高さの加算に影響しない(生成層とマテリアル ID は保存 → 再 cook で反映)。
+        /// </summary>
+        internal void ApplyLayerOp(AssetId id, TerrainLayerOp op, float value)
+        {
+            TerrainAsset? terrain = _terrain;
+            TerrainEditLayer? layer = terrain != null ? TerrainBrushTargeting.FindLayer(terrain, id.ToGuid()) : null;
+            if (terrain == null || layer == null)
+            {
+                return;
+            }
+            switch (op)
+            {
+                case TerrainLayerOp.ToggleVisible:
+                    PushLayerChange(terrain, layer.Visible ? "Hide Terrain Layer" : "Show Terrain Layer",
+                        layer.Visible, !layer.Visible, v => layer.Visible = v);
+                    break;
+                case TerrainLayerOp.ToggleLock:
+                    PushLayerChange(terrain, layer.Locked ? "Unlock Terrain Layer" : "Lock Terrain Layer",
+                        layer.Locked, !layer.Locked, v => layer.Locked = v);
+                    break;
+                case TerrainLayerOp.SetHeightAlpha:
+                    float alpha = Math.Clamp(value, -1.0f, 1.0f);
+                    if (alpha != layer.HeightAlpha)
+                    {
+                        PushLayerChange(terrain, "Terrain Layer Alpha", layer.HeightAlpha, alpha, v => layer.HeightAlpha = v);
+                    }
+                    break;
+                case TerrainLayerOp.MoveUp:
+                case TerrainLayerOp.MoveDown:
+                    MoveLayer(terrain, layer, op == TerrainLayerOp.MoveUp ? -1 : +1);
+                    break;
+            }
+        }
+
+        private void PushLayerChange<T>(TerrainAsset terrain, string label, T before, T after, Action<T> set)
+        {
+            void Apply(T v)
+            {
+                set(v);
+                _assets.MarkDirty(terrain.AssetId);
+                RefreshTarget();
+            }
+            Apply(after);
+            _undo.Push(label, undo: () => Apply(before), redo: () => Apply(after));
+        }
+
+        /** 詳細パネルで層の値が変わった(Undo は詳細パネルが積む)。dirty にして表示へ追従させる。 */
+        private void OnLayerEditedInDetails(TerrainEditLayer layer)
+        {
+            if (_terrain == null || !_terrain.EditLayers.Contains(layer))
+            {
+                return;
+            }
+            _assets.MarkDirty(_terrain.AssetId);
+            RefreshTarget();
+        }
+
+        /** 層を合成順で 1 つ動かす(3 つの bulk 配列も同じ添字で動かす)。 */
+        private void MoveLayer(TerrainAsset terrain, TerrainEditLayer layer, int direction)
+        {
+            int from = terrain.EditLayers.IndexOf(layer);
+            int to = from + direction;
+            if (from < 0 || to < 0 || to >= terrain.EditLayers.Count)
+            {
+                return;
+            }
+            void Swap(int a, int b)
+            {
+                (terrain.EditLayers[a], terrain.EditLayers[b]) = (terrain.EditLayers[b], terrain.EditLayers[a]);
+                SwapIfPresent(terrain.EditLayerHeightDeltas, a, b);
+                SwapIfPresent(terrain.EditLayerMaterialIds, a, b);
+                SwapIfPresent(terrain.EditLayerMaterialWeights, a, b);
+                _assets.MarkDirty(terrain.AssetId);
+                RefreshTarget();
+            }
+            Swap(from, to);
+            _undo.Push("Reorder Terrain Layer", undo: () => Swap(from, to), redo: () => Swap(from, to));
+            _log.Log(LogLevel.Info, "層の並べ替え: 高さの表示は変わりません(加算)。生成層とマテリアル ID の結果は保存 → 再 cook で反映されます", "TerrainEdit");
+        }
+
+        private static void SwapIfPresent(List<AssetBulkData> list, int a, int b)
+        {
+            if (a < list.Count && b < list.Count)
+            {
+                (list[a], list[b]) = (list[b], list[a]);
+            }
+        }
+
+        /// <summary>
+        /// セッションの層(<paramref name="layerId"/>。現在の選択ではない)の既存差分をフットプリントの全セクタぶん initial で送る
+        /// (cooked は含み済み → ランタイムが base を戻して二重適用を防ぐ)。層なしのセッションは送らない。
+        /// </summary>
+        private void SendInitialDeltas(TerrainAsset terrain, uint sessionId, AssetId layerId, int sectorsX, int sectorsZ)
+        {
+            if (!layerId.IsValid)
+            {
+                return;
+            }
             try
             {
                 int width = terrain.SourceWidth, height = terrain.SourceHeight;
@@ -428,10 +767,14 @@ namespace ZenEditor.App.Plugins.Contributions
                 {
                     return;
                 }
-                // ブラシ層を決めてランタイムへ知らせる(層が無ければ、最初のストロークで末尾に作る index を先に伝える)。
-                int layer = ResolveBrushLayer(terrain, create: false);
-                SyncBrushLayerIndex(layer >= 0 ? layer : terrain.EditLayers.Count);
-                byte[]? field = layer >= 0 && layer < terrain.EditLayerHeightDeltas.Count ? terrain.EditLayerHeightDeltas[layer].Load() : null;
+                TerrainEditLayer? target = TerrainBrushTargeting.FindLayer(terrain, layerId.ToGuid());
+                if (target == null)
+                {
+                    _log.Log(LogLevel.Warning, $"編集セッションの層 {layerId} が地形に見つからないので既存差分を送りません", "TerrainEdit");
+                    return;
+                }
+                int layer = terrain.EditLayers.IndexOf(target);
+                byte[]? field = layer < terrain.EditLayerHeightDeltas.Count ? terrain.EditLayerHeightDeltas[layer]?.Load() : null;
                 if (field != null && field.Length == 0)
                 {
                     field = null;
@@ -450,7 +793,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     for (int sx = 0; sx < sectorsX; sx++)
                     {
                         byte[] sector = field != null ? BuildSector(field, width, height, sx * SectorQuads, sz * SectorQuads) : zero;
-                        _viewport.UploadTerrainDelta(sessionId, (uint)sx, (uint)sz, sector, initial: true);
+                        _viewport.UploadTerrainDelta(sessionId, layerId, (uint)sx, (uint)sz, sector, initial: true);
                     }
                 }
             }
@@ -461,33 +804,205 @@ namespace ZenEditor.App.Plugins.Contributions
         }
 
         /// <summary>
-        /// ブラシが書く層の index(最初のロックされていない Paint 層)。無ければ create=true で "Sculpt" を末尾に作る。
-        /// 取り込み前の地形・create=false で無いときは -1。
+        /// 書き込み先を見直してブラシ状態(LayerId/CanWrite/HeightAlpha/HeightUnit)と表示へ写す。選択中の Paint 層は
+        /// 書けなくなっても保つ(理由を表示)。値が変わったときだけランタイムへ送られる(= セッションの張り直し)。
         /// </summary>
-        private int ResolveBrushLayer(TerrainAsset terrain, bool create)
+        internal void RefreshTarget()
         {
-            for (int i = 0; i < terrain.EditLayers.Count; i++)
+            if (_terrain == null)
             {
-                TerrainEditLayer l = terrain.EditLayers[i];
-                if (l.Kind == TerrainEditLayerKind.Paint && !l.Locked)
-                {
-                    return i;
-                }
+                _viewport.SetTerrainBrushTarget(new ViewportService.TerrainBrushTargetInfo("地形なし", false, false));
+                return;
             }
-            if (!create || terrain.AddPaintLayer(SculptLayerName) == null)
+            SyncLayerContributions(); // ツール状態(α → 張り直し)より先に寄与の差を送る
+            ViewportService.TerrainBrushState brush = _viewport.TerrainBrush;
+            TerrainBrushTarget target = TerrainBrushTargeting.Resolve(_terrain, brush.LayerId.ToGuid());
+            TerrainEditLayer? layer = target.Layer;
+            _viewport.SetTerrainBrush(brush with
             {
-                return -1;
+                LayerId = layer != null ? AssetId.FromGuid(layer.Id) : AssetId.Empty,
+                CanWrite = target.CanWrite,
+                HeightAlpha = layer?.HeightAlpha ?? 1.0f,
+                HeightUnit = layer != null && layer.HeightUnit > 0.0f ? layer.HeightUnit : 0.01f,
+            });
+            PublishLayers(target);
+            string text = TerrainBrushTargeting.Describe(target);
+            _viewport.SetTerrainBrushTarget(new ViewportService.TerrainBrushTargetInfo(
+                text, target.CanWrite, target.Reason == TerrainBrushBlockReason.NoPaintLayer));
+            if (text != _lastTargetText)
+            {
+                _lastTargetText = text;
+                _log.Log(LogLevel.Info, $"地形ブラシ: {text}", "TerrainEdit");
             }
-            _assets.MarkDirty(terrain.AssetId);
-            return terrain.EditLayers.Count - 1;
         }
 
-        /** ブラシ状態の LayerIndex をエディタが決めた層に揃える(変わったときだけ全量送信される)。 */
-        private void SyncBrushLayerIndex(int layer)
+        /** Terrain パネルへ層の一覧を写す(上から合成順 = EditLayers の順)。 */
+        private void PublishLayers(TerrainBrushTarget target)
         {
-            if (layer >= 0 && _viewport.TerrainBrush.LayerIndex != (uint)layer)
+            if (_toolState == null || _terrain == null)
             {
-                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { LayerIndex = (uint)layer });
+                return;
+            }
+            var rows = new List<TerrainLayerInfo>(_terrain.EditLayers.Count);
+            foreach (TerrainEditLayer layer in _terrain.EditLayers)
+            {
+                bool paint = layer.Kind == TerrainEditLayerKind.Paint;
+                string status = !paint ? "生成物(手描き不可)"
+                    : TerrainBrushTargeting.Check(layer) switch
+                    {
+                        TerrainBrushBlockReason.None => string.Empty,
+                        TerrainBrushBlockReason.Locked => "ロック中",
+                        TerrainBrushBlockReason.Hidden => "非表示",
+                        TerrainBrushBlockReason.ZeroHeightAlpha => "不透明度 0",
+                        _ => "描けない",
+                    };
+                rows.Add(new TerrainLayerInfo(AssetId.FromGuid(layer.Id), layer.Name, layer.Kind, layer.Visible, layer.Locked,
+                    layer.HeightAlpha, target.Layer == layer, paint, status));
+            }
+            string name = _registry != null && _registry.TryGetAsset(_terrain.AssetId, out AssetRecord record)
+                ? System.IO.Path.GetFileNameWithoutExtension(record.Path)
+                : _terrain.AssetId.ToString();
+            _toolState.Publish(name, rows, target.Layer);
+        }
+
+        /// <summary>「Paint 層を追加」: 地形に Paint 層を足して書き込み先に選ぶ(保存で確定)。</summary>
+        private void AddPaintLayer()
+        {
+            if (_terrain == null)
+            {
+                _log.Log(LogLevel.Warning, "地形ブラシの対象の地形がまだありません(ブラシを有効にしてビューポートに地形を表示してください)", "TerrainEdit");
+                return;
+            }
+            TerrainEditLayer? layer = _terrain.AddPaintLayer(TerrainBrushTargeting.UniqueLayerName(_terrain, SculptLayerName));
+            if (layer == null)
+            {
+                return;
+            }
+            _assets.MarkDirty(_terrain.AssetId);
+            _viewport.SetTerrainBrush(_viewport.TerrainBrush with { LayerId = AssetId.FromGuid(layer.Id) });
+            RefreshTarget();
+            _log.Log(LogLevel.Info, $"地形に Paint 層 \"{layer.Name}\" を追加して書き込み先にしました", "TerrainEdit");
+        }
+
+        /// <summary>
+        /// 地形ブラシのコマンド(ツールバーと同じ操作を CLI `zen command invoke` / キーマップからも叩ける。
+        /// 段階 2 の Tool Settings パネルもこれを使う)。
+        /// </summary>
+        private void RegisterCommands()
+        {
+            if (_commands == null)
+            {
+                return;
+            }
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.ToggleBrush",
+                Title = "Toggle Terrain Brush",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                Execute = _ => _viewport.SetTerrainBrushEnabled(!_viewport.TerrainBrush.Enabled),
+            });
+            // [ / ](ビューポート内はランタイムが転送)= 半径を 1 段(×1.25)小さく / 大きく。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.BrushRadiusDown",
+                Title = "Terrain Brush Radius Down",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                Execute = _ => ScaleBrushRadius(1.0f / RadiusStep),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.BrushRadiusUp",
+                Title = "Terrain Brush Radius Up",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                Execute = _ => ScaleBrushRadius(RadiusStep),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.AddPaintLayer",
+                Title = "Add Terrain Paint Layer",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                CanExecute = _ => _terrain != null,
+                Execute = _ => AddPaintLayer(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.SelectNextPaintLayer",
+                Title = "Select Next Terrain Paint Layer",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                CanExecute = _ => _terrain != null,
+                Execute = _ => SelectNextPaintLayer(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.ToggleTargetLayerLock",
+                Title = "Toggle Lock of Terrain Brush Target Layer",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                CanExecute = _ => _terrain != null,
+                Execute = _ => ToggleTargetLayerLock(),
+            });
+        }
+
+        private const float RadiusStep = 1.25f;
+
+        /** ブラシ半径を倍率で変える(0.25..256 m に丸める)。 */
+        internal void ScaleBrushRadius(float factor)
+        {
+            ViewportService.TerrainBrushState brush = _viewport.TerrainBrush;
+            _viewport.SetTerrainBrush(brush with { Radius = Math.Clamp(brush.Radius * factor, 0.25f, 256.0f) });
+        }
+
+        /// <summary>書き込み先を次の Paint 層へ(書けない層も選べる = 理由を表示する)。</summary>
+        internal void SelectNextPaintLayer()
+        {
+            if (_terrain == null)
+            {
+                return;
+            }
+            List<TerrainEditLayer> paint = _terrain.EditLayers.Where(l => l.Kind == TerrainEditLayerKind.Paint).ToList();
+            if (paint.Count == 0)
+            {
+                RefreshTarget();
+                return;
+            }
+            TerrainEditLayer? current = TerrainBrushTargeting.FindLayer(_terrain, _viewport.TerrainBrush.LayerId.ToGuid());
+            int index = current != null ? paint.IndexOf(current) : -1;
+            TerrainEditLayer next = paint[(index + 1) % paint.Count];
+            _viewport.SetTerrainBrush(_viewport.TerrainBrush with { LayerId = AssetId.FromGuid(next.Id) });
+            RefreshTarget();
+        }
+
+        /// <summary>書き込み先の層のロックを切り替える(Undo 1 段)。</summary>
+        private void ToggleTargetLayerLock()
+        {
+            ApplyLayerOp(_viewport.TerrainBrush.LayerId, TerrainLayerOp.ToggleLock, 0.0f);
+        }
+
+        /** ブラシ有効中だけ書き込み先を定期的に見直す(詳細パネルでのロック/可視/alpha の変更を拾う)。 */
+        private void UpdateTargetRefreshTimer()
+        {
+            bool enabled = _viewport.TerrainBrush.Enabled;
+            if (enabled && _targetRefreshTimer == null)
+            {
+                _targetRefreshTimer = new DispatcherTimer { Interval = TargetRefreshInterval };
+                _targetRefreshTimer.Tick += (_, _) => RefreshTarget();
+            }
+            if (_targetRefreshTimer == null)
+            {
+                return;
+            }
+            if (enabled && !_targetRefreshTimer.IsEnabled)
+            {
+                _targetRefreshTimer.Start();
+            }
+            else if (!enabled && _targetRefreshTimer.IsEnabled)
+            {
+                _targetRefreshTimer.Stop();
             }
         }
 

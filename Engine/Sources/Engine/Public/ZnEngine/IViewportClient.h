@@ -98,6 +98,8 @@ namespace zen
 			Redo,
 			ToggleEditorIcons, // G キー。表示状態の真実はエディタ側(チェック/永続/明示 push)なので転送する
 			DeleteSelection,   // Delete キー。選択とモデルの真実はエディタ側(Undo 可)なので転送する
+			TerrainBrushSmaller, // [ キー(地形ブラシ中)。ブラシ状態の真実はエディタ側なので転送する
+			TerrainBrushLarger,  // ] キー(地形ブラシ中)
 		};
 		[[nodiscard]] virtual PendingEditorCommand TryConsumePendingEditorCommand()
 		{
@@ -155,6 +157,8 @@ namespace zen
 			(void)outX; (void)outY; (void)outDragging;
 			return false;
 		}
+		/** ツールの「逆向き」修飾(Shift)が押されているか(地形ブラシ: 盛る ⇄ 削る)。既定=無し。 */
+		[[nodiscard]] virtual bool IsToolInvertHeld() const { return false; }
 
 		/**
 		* 視線方向を保ったまま center を注視点にして distance だけ引いた位置へ移動する(選択のフレーム)。

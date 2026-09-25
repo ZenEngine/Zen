@@ -155,7 +155,8 @@ namespace ZenEditor.App.ViewModels
             ISceneService sceneService,
             IAssetManager assetManager,
             ZenEditor.Core.ZenProject project,
-            IAssetRegistry? assetRegistry = null)
+            IAssetRegistry? assetRegistry = null,
+            TerrainToolPanelViewModel? terrainToolPanelViewModel = null)
         {
             _registry = assetRegistry;
             _project = project;
@@ -191,7 +192,7 @@ namespace ZenEditor.App.ViewModels
             var factory = new DockFactory(
                 new ObjectPaneFactory<SceneOutlinerViewModel>(sceneOutlinerFactory),
                 new ObjectPaneFactory<ContentBrowserViewModel>(contentBrowserFactory),
-                detailPanelViewModel, logPanelViewModel, historyPanelViewModel, viewportViewModel);
+                detailPanelViewModel, logPanelViewModel, historyPanelViewModel, viewportViewModel, terrainToolPanelViewModel);
             Factory = factory;
             IRootDock layout = factory.CreateLayout();
             Layout = layout;

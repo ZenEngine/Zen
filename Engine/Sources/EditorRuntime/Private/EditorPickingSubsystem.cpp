@@ -85,6 +85,8 @@ namespace zen
 				case IViewportClient::PendingEditorCommand::DeleteSelection:
 					commandId = u8"Scene.DeleteSelection"; // Delete キー(選択とモデルの真実はエディタ側)
 					break;
+				case IViewportClient::PendingEditorCommand::TerrainBrushSmaller: commandId = u8"Terrain.BrushRadiusDown"; break;
+				case IViewportClient::PendingEditorCommand::TerrainBrushLarger: commandId = u8"Terrain.BrushRadiusUp"; break;
 				case IViewportClient::PendingEditorCommand::None: break;
 				}
 				if (commandId == nullptr)

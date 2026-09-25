@@ -1,0 +1,212 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:dp="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             x:Class="ZenEditor.App.Views.TerrainToolPanelView">
+    <!-- 地形ツール(ProceduralLandscape.md §8.2 (g))。上から 道具 → レイヤー → 選択中のレイヤー(詳細パネル)→
+         ブラシ設定(詳細パネル)→ 生成・ベイク。数値の編集はすべて既存の詳細パネル(出し分けは customization)。 -->
+    <UserControl.Styles>
+        <Style Selector="TextBlock.section">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.dim">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+        </Style>
+        <Style Selector="TextBlock.glyph">
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons,Segoe MDL2 Assets" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+        </Style>
+        <!-- 見出しの帯(節の区切りをはっきりさせる)。 -->
+        <Style Selector="Border.header">
+            <Setter Property="Background" Value="{DynamicResource ZenBgHeaderBrush}" />
+            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="Margin" Value="0,8,0,0" />
+        </Style>
+        <!-- 道具タイル: 枠つきのアイコン + ラベル(押せることが一目で分かる)。選択中 = アクセント。 -->
+        <Style Selector="Button.tool">
+            <Setter Property="Width" Value="66" />
+            <Setter Property="Height" Value="56" />
+            <Setter Property="Padding" Value="2" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ZenBorderLightBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ZenBgPanelAltBrush}" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.tool.active /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ZenAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ZenAccentHoverBrush}" />
+        </Style>
+        <!-- 小さなアイコンボタン(レイヤー行の目・錠 / 見出しの + ↑ ↓)。 -->
+        <Style Selector="Button.icon">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="5,3" />
+            <Setter Property="MinWidth" Value="0" />
+        </Style>
+        <Style Selector="Button.icon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ZenHoverBrush}" />
+        </Style>
+        <!-- レイヤー行の名前ボタン(クリック = 編集中のレイヤーにする)。 -->
+        <Style Selector="Button.layerName">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="4,3" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+        </Style>
+        <Style Selector="Button.layerName:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ZenHoverBrush}" />
+        </Style>
+        <Style Selector="Button.layerName:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <!-- 編集中のレイヤー = 左の色帯 + 太字 + 選択色。描けない状態なら帯と理由を警告色に。 -->
+        <Style Selector="Grid.layerRow.target">
+            <Setter Property="Background" Value="{DynamicResource ZenSelectionBrush}" />
+        </Style>
+        <Style Selector="Grid.layerRow.target TextBlock.layerNameText">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.targetBar">
+            <Setter Property="Width" Value="3" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Grid.layerRow.target Border.targetBar">
+            <Setter Property="Background" Value="{DynamicResource ZenAccentBrush}" />
+        </Style>
+        <Style Selector="Grid.layerRow.blocked Border.targetBar">
+            <Setter Property="Background" Value="#FF7A6E" />
+        </Style>
+        <!-- 「生成・ベイク」の見出しを左寄せ(Fluent の Expander は既定で中央)。 -->
+        <Style Selector="Expander /template/ ToggleButton#ExpanderHeader">
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+        </Style>
+        <Style Selector="TextBlock.status">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+        </Style>
+        <Style Selector="Grid.layerRow.blocked TextBlock.status">
+            <Setter Property="Foreground" Value="#FF7A6E" />
+        </Style>
+    </UserControl.Styles>
+
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+            <!-- 対象の地形 -->
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="8,6,8,0">
+                <TextBlock Text="対象" Classes="dim" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding TerrainName}" TextWrapping="Wrap" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <!-- 道具(選択 = ブラシ OFF。ほかを押すとブラシ ON) -->
+            <Border Classes="header">
+                <TextBlock Text="道具" Classes="section" />
+            </Border>
+            <WrapPanel Orientation="Horizontal" Margin="8,6,8,0">
+                <Button Classes="tool" Classes.active="{Binding IsToolSelect}" Margin="0,0,4,4"
+                        Command="{Binding SelectToolCommand}" CommandParameter="select"
+                        ToolTip.Tip="選択(ブラシ OFF)。ビューポートの LMB は通常のクリック選択に戻る">
+                    <StackPanel Spacing="3">
+                        <PathIcon Width="14" Height="14" HorizontalAlignment="Center"
+                                  Data="M3,1 L3,17 L7,13.2 L9.6,19 L12.2,17.9 L9.6,12.3 L14.5,12.3 Z" />
+                        <TextBlock Text="選択" HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button Classes="tool" Classes.active="{Binding IsToolRaise}" Margin="0,0,4,4"
+                        Command="{Binding SelectToolCommand}" CommandParameter="0"
+                        ToolTip.Tip="盛る。LMB ドラッグで持ち上げる(Shift を押しながらで削る)">
+                    <StackPanel Spacing="3">
+                        <TextBlock Classes="glyph" Text="&#xE74A;" FontSize="16" />
+                        <TextBlock Text="盛る" HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button Classes="tool" Classes.active="{Binding IsToolLower}" Margin="0,0,4,4"
+                        Command="{Binding SelectToolCommand}" CommandParameter="1"
+                        ToolTip.Tip="削る。LMB ドラッグで掘り下げる(Shift を押しながらで盛る)">
+                    <StackPanel Spacing="3">
+                        <TextBlock Classes="glyph" Text="&#xE74B;" FontSize="16" />
+                        <TextBlock Text="削る" HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button Classes="tool" Classes.active="{Binding IsToolFlatten}" Margin="0,0,4,4"
+                        Command="{Binding SelectToolCommand}" CommandParameter="2"
+                        ToolTip.Tip="均す。ブラシ設定の目標高さへ寄せる">
+                    <StackPanel Spacing="3">
+                        <TextBlock Classes="glyph" Text="&#xE738;" FontSize="16" />
+                        <TextBlock Text="均す" HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </WrapPanel>
+            <TextBlock Text="[ / ] で半径、Shift+ドラッグで盛る ⇄ 削る。カメラは Alt / RMB / MMB" Classes="dim"
+                       TextWrapping="Wrap" FontSize="11" Margin="8,0,8,0" />
+
+            <!-- レイヤー(上から合成順)。見出しの + ↑ ↓ は編集中のレイヤーに効く。 -->
+            <Border Classes="header">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Classes="icon" Command="{Binding AddPaintLayerCommand}" ToolTip.Tip="Paint レイヤーを追加して編集中にする">
+                            <TextBlock Classes="glyph" Text="&#xE710;" />
+                        </Button>
+                        <Button Classes="icon" Command="{Binding MoveTargetUpCommand}" ToolTip.Tip="編集中のレイヤーを上へ(合成順)">
+                            <TextBlock Classes="glyph" Text="&#xE70E;" />
+                        </Button>
+                        <Button Classes="icon" Command="{Binding MoveTargetDownCommand}" ToolTip.Tip="編集中のレイヤーを下へ(合成順)">
+                            <TextBlock Classes="glyph" Text="&#xE70D;" />
+                        </Button>
+                    </StackPanel>
+                    <TextBlock Text="レイヤー" Classes="section" />
+                </DockPanel>
+            </Border>
+            <ItemsControl ItemsSource="{Binding Layers}" Margin="0,2,0,0">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <!-- [帯][目][錠][種類][名前 + 状態] -->
+                        <Grid Classes="layerRow" Classes.target="{Binding IsTarget}" Classes.blocked="{Binding IsBlockedTarget}"
+                              ColumnDefinitions="Auto,Auto,Auto,Auto,*">
+                            <Border Grid.Column="0" Classes="targetBar" />
+                            <Button Grid.Column="1" Classes="icon" Command="{Binding ToggleVisibleCommand}"
+                                    ToolTip.Tip="表示 / 非表示(非表示のレイヤーは地形に反映されず、描けない)">
+                                <TextBlock Classes="glyph" Text="{Binding VisibleGlyph}" />
+                            </Button>
+                            <Button Grid.Column="2" Classes="icon" Command="{Binding ToggleLockCommand}"
+                                    ToolTip.Tip="ロック(ロック中のレイヤーには描けない)">
+                                <TextBlock Classes="glyph" Text="{Binding LockGlyph}" />
+                            </Button>
+                            <TextBlock Grid.Column="3" Classes="glyph dim" Text="{Binding KindGlyph}" Margin="4,0"
+                                       ToolTip.Tip="{Binding KindTip}" />
+                            <Button Grid.Column="4" Classes="layerName" IsEnabled="{Binding Selectable}"
+                                    Command="{Binding SelectCommand}" ToolTip.Tip="{Binding KindTip}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Classes="layerNameText" Text="{Binding Name}" />
+                                    <TextBlock Classes="status" Text="{Binding Status}" IsVisible="{Binding HasStatus}" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- 選択中のレイヤー(既存の詳細パネル。Undo あり) -->
+            <dp:DetailPanel DataContext="{Binding LayerDetails}" Margin="0,6,0,0"
+                            IsVisible="{Binding $parent[UserControl].DataContext.HasTargetLayer}" />
+
+            <!-- ブラシ設定(既存の詳細パネル。ツールの状態なので Undo なし) -->
+            <dp:DetailPanel DataContext="{Binding BrushDetails}" Margin="0,6,0,0" />
+
+            <!-- 生成・ベイク(ドラッグ操作ではないので既定で閉じる) -->
+            <Expander Header="生成・ベイク" Margin="0,8,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="4" Margin="4">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="侵食ベイク" Command="{Binding BakeErosionCommand}"
+                                ToolTip.Tip="GPU で侵食を計算する。結果は Procedural レイヤー Erosion に入る(Undo 1 段・保存 → 再 cook で確定)" />
+                        <TextBlock Text="出力: Erosion レイヤー" Classes="dim" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding ErosionStatus}" Classes="dim" TextWrapping="Wrap" />
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -470,8 +470,7 @@ namespace ZenEditor.Controls.Curves
             }
             else
             {
-                s.Time.ZoomAt(p.X, factor);
-                s.Values.ZoomAt(p.Y, factor);
+                s.ZoomBothAt(p.X, p.Y, factor);
             }
             e.Handled = true;
         }

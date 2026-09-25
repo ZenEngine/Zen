@@ -13,6 +13,7 @@
 #include <ZnEngine/RenderViewBuilder.h>
 #include <ZnEngine/Foliage/FoliageScatter.h> // TerrainHeightSampler(物理高さ = 編集で更新される方を読む)
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
+#include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
@@ -25,6 +26,7 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Strings/StringParse.h>
+#include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/Matrix44.h>
 
 #include <algorithm>
@@ -119,7 +121,8 @@ namespace zen
 			{
 				const bool wasEnabled{ _tool.enabled };
 				_tool.enabled = msg.enabled != 0;
-				_tool.layerIndex = msg.layerIndex;
+				_tool.canWrite = msg.canWrite != 0;
+				_tool.layerId = msg.layerId;
 				_tool.params.mode = static_cast<TerrainBrushMode>((std::min)(static_cast<uint32_t>(msg.mode), static_cast<uint32_t>(TerrainBrushMode::Count) - 1u));
 				// IPC の値は信用しない: 非有限は捨てて直前の値を保つ、有限は安全な範囲へ丸める
 				// (巨大半径はスタンプ数/影響セクタの走査が爆発し、NaN は GPU/物理へ伝播する)。
@@ -146,6 +149,7 @@ namespace zen
 					_tool.params.heightAlpha = msg.heightAlpha;
 				}
 				_tool.params.heightUnit = (std::isfinite(msg.heightUnit) && msg.heightUnit > 0.0f) ? msg.heightUnit : kTerrainEditLayerDefaultHeightUnit;
+				// 層/alpha/単位の変更はここでは適用しない(Update が、ドラッグ・読み戻し待ちが無いときにセッションを張り直す)。
 				_client.SetToolCapture(_tool.enabled);
 				if (!_tool.enabled && wasEnabled)
 				{
@@ -169,8 +173,34 @@ namespace zen
 				const std::optional<Span<const uint8_t>> bytes{ view.TryResolve(msg.delta) };
 				if (bytes)
 				{
-					UploadDelta(msg.sectorX, msg.sectorZ, *bytes, msg.initial != 0);
+					UploadDelta(msg.layerId, msg.sectorX, msg.sectorZ, *bytes, msg.initial != 0);
 				}
+			});
+		messages.Register<TerrainEditBaseAdjustMsg>(
+			[this](const TerrainEditBaseAdjustMsg& msg, const ProductView<TerrainEditBaseAdjustMsg>& view)
+			{
+				// 宛先は「今のセッション」だけ(0 = 不明は受けない: base 補正は張り直すと意味を失う)。
+				if (msg.sessionId == 0 || msg.sessionId != _sessionId || !_sessionActive)
+				{
+					ZEN_LOG(LogTerrainBrush, Warning, u8"古いセッション宛ての base 補正を破棄: msg={Msg} current={Current} sector=({SX}, {SZ})",
+						msg.sessionId, _sessionId, msg.sectorX, msg.sectorZ);
+					return;
+				}
+				if (_erosionActive)
+				{
+					ZEN_LOG(LogTerrainBrush, Warning, u8"侵食ベイク {Id} の実行中は base 補正を無視します", _erosionId);
+					return;
+				}
+				const std::optional<Span<const uint8_t>> bytes{ view.TryResolve(msg.offsets) };
+				TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };
+				if (!bytes || bytes->size() < kSamples * sizeof(float) || msg.sectorX >= session.SectorsX() || msg.sectorZ >= session.SectorsZ())
+				{
+					return;
+				}
+				std::vector<float> offsets(kSamples);
+				std::memcpy(offsets.data(), bytes->data(), kSamples * sizeof(float));
+				session.AdjustBase(msg.sectorX, msg.sectorZ, Span<const float>{ offsets.data(), offsets.size() });
+				_pendingReadbackFrames = 2; // 物理/CPU 高さへ追従(UploadDelta と同じ 1 フレーム遅らせる規則)
 			});
 		messages.Register<TerrainErosionBakeMsg>(
 			[this](const TerrainErosionBakeMsg& msg, const ProductView<TerrainErosionBakeMsg>&)
@@ -217,6 +247,7 @@ namespace zen
 			EditorMessageDispatcher& messages{ _link->Messages() };
 			messages.Unregister<TerrainBrushToolMsg>();
 			messages.Unregister<TerrainEditUploadDeltaMsg>();
+			messages.Unregister<TerrainEditBaseAdjustMsg>();
 			messages.Unregister<TerrainErosionBakeMsg>();
 			_link = nullptr;
 		}
@@ -252,6 +283,9 @@ namespace zen
 			{
 				return false;
 			}
+			_sessionLayerId = _tool.layerId;
+			_sessionHeightAlpha = _tool.params.heightAlpha;
+			_sessionHeightUnit = _tool.params.heightUnit;
 			_terrainEntity = entity.GetId();
 			_terrainGuid = component->Terrain().GetResourceId();
 			_sessionTerrainSerial = resource->Serial();
@@ -268,7 +302,7 @@ namespace zen
 			{
 				TerrainEditSessionBeganMsg began{};
 				began.terrainGuid = _terrainGuid;
-				began.layerIndex = _tool.layerIndex;
+				began.layerId = _sessionLayerId;
 				began.sectorsX = session.SectorsX();
 				began.sectorsZ = session.SectorsZ();
 				began.sessionId = _sessionId;
@@ -288,6 +322,7 @@ namespace zen
 		_sessionActive = false;
 		_wasDragging = false;
 		_haveLastStamp = false;
+		_strokeBlocked = false;
 		_sampler.reset();
 		_terrainEntity = EntityHandle{};
 		_sessionTerrainSerial = 0;
@@ -568,14 +603,13 @@ namespace zen
 		{
 			for (uint32_t sx = 0; sx < sectorsX; ++sx)
 			{
-				// (1) エディタへ: Procedural 層 "Erosion" に足すセクタ差分(層の決定はエディタ = kTerrainErosionLayerAuto)。
+				// (1) エディタへ: Procedural 層 "Erosion" に足すセクタ差分(layerId = 空 = 層の決定はエディタ)。
 				if (_link != nullptr && bake.ReadbackSectorDelta(sx, sz, delta))
 				{
 					_link->Send<TerrainEditSectorDeltaMsg>([&](ProductBlobBuilder<TerrainEditSectorDeltaMsg>& builder)
 					{
 						builder.Root().terrainGuid = _erosionTerrainGuid;
 						builder.Root().strokeId = kTerrainErosionStrokeIdBit | _erosionId;
-						builder.Root().layerIndex = kTerrainErosionLayerAuto;
 						builder.Root().sectorX = sx;
 						builder.Root().sectorZ = sz;
 						builder.Root().sectorsX = sectorsX;
@@ -653,16 +687,40 @@ namespace zen
 		{
 			return;
 		}
+		// 書き込み先の変更(ProceduralLandscape.md §8.2 (c)): ドラッグ中・読み戻し待ちの間は保留し、今のストロークは
+		// 開始時の層のまま終える。待ちが無くなったら張り直す(base = 物理高さ − 新しい層の寄与。物理高さはそれまでの
+		// 全ストロークの合成結果を含むので、張り直しても表示は変わらない。侵食完了時の張り直しと同じ経路)。
+		if (!_wasDragging && _pendingReadbackFrames == 0 && !SessionMatchesTool())
+		{
+			ZEN_LOG(LogTerrainBrush, Info, u8"ブラシの書き込み先が変わったので編集セッションを張り直します");
+			EndSession();
+			if (!EnsureSession())
+			{
+				return;
+			}
+		}
 		float px{}, py{};
 		bool dragging{ false };
 		if (!_client.GetToolPointer(px, py, dragging))
 		{
 			return;
 		}
+		Vector3f hit{};
+		const bool haveHit{ IntersectTerrain(px, py, hit) };
 		if (dragging)
 		{
-			Vector3f hit{};
-			if (IntersectTerrain(px, py, hit))
+			if (!_wasDragging)
+			{
+				// 押した時点で書けるかを決め、離すまで変えない(途中で書けるようになっても途中から彫り始めない)。
+				_strokeBlocked = !CanStartStroke();
+				_strokeInvert = _client.IsToolInvertHeld();
+				if (_strokeBlocked && !_blockedLogged)
+				{
+					ZEN_LOG(LogTerrainBrush, Info, u8"書き込み先が無い/書けない層なのでストロークを始めません");
+					_blockedLogged = true;
+				}
+			}
+			if (haveHit && !_strokeBlocked)
 			{
 				// スタンプ間隔 = 半径の 1/4(連続ストロークの密度。最初のスタンプは必ず置く)。
 				const float spacing{ (std::max)(_tool.params.radius * 0.25f, 0.05f) };
@@ -691,7 +749,19 @@ namespace zen
 				}
 				if (!_frameStamps.empty())
 				{
-					_renderBinding.Scene().GetTerrainEditSession().ApplyStroke(_tool.params,
+					// 層の換算(Flatten の目標高さ → 差分)はセッションの層の値で行う(張り直し保留中にツール側が変わっていても)。
+					TerrainBrushParams params{ _tool.params };
+					if (_strokeInvert && params.mode == TerrainBrushMode::Raise)
+					{
+						params.mode = TerrainBrushMode::Lower;
+					}
+					else if (_strokeInvert && params.mode == TerrainBrushMode::Lower)
+					{
+						params.mode = TerrainBrushMode::Raise;
+					}
+					params.heightAlpha = _sessionHeightAlpha;
+					params.heightUnit = _sessionHeightUnit;
+					_renderBinding.Scene().GetTerrainEditSession().ApplyStroke(params,
 						Span<const TerrainBrushStamp>{ _frameStamps.data(), _frameStamps.size() }, _terrainTranslation);
 				}
 			}
@@ -701,12 +771,81 @@ namespace zen
 		{
 			FinishStroke();
 		}
+		if (haveHit)
+		{
+			DrawBrushRing(hit, _wasDragging && !_strokeBlocked, _wasDragging ? !_strokeBlocked : CanStartStroke());
+		}
+	}
+
+	bool TerrainBrushSubsystem::SessionMatchesTool() const noexcept
+	{
+		// 束縛の鍵 = 層 + alpha + 単位。base = 物理高さ − α·u·D0 は物理高さに入っている α でしか成り立たないので、
+		// エディタは α/単位/可視を変えるとき**先に**寄与の差を TerrainEditBaseAdjustMsg で送る(§8.2 (e) / 段階 3)。
+		// 補正は読み戻し待ち(_pendingReadbackFrames)を立てるので、張り直しは物理高さが新しい α に揃ってからになる。
+		return _sessionLayerId == _tool.layerId
+			&& _sessionHeightAlpha == _tool.params.heightAlpha
+			&& _sessionHeightUnit == _tool.params.heightUnit;
+	}
+
+	bool TerrainBrushSubsystem::CanStartStroke() const noexcept
+	{
+		return _tool.canWrite && _sessionActive && _sessionLayerId.IsValid() && SessionMatchesTool();
+	}
+
+	void TerrainBrushSubsystem::DrawBrushRing(const Vector3f& center, const bool painting, const bool writable) const
+	{
+		// 円はスタンプと同じ値から出す(ProceduralLandscape.md §8.2 (f)): 中心 = IntersectTerrain の交点、
+		// 外周 = 半径(重み 0)、内周 = 半径×硬さ(重み 1 の平坦部の端 = TerrainBrushWeightSq の定義)。値は IPC を丸めた後の _tool.params。
+		// 高さは交点と同じ物理高さ(ストローク終了ごとに更新)から取る = ドラッグ中は開始前の面に乗る。作用は XZ で決まるので範囲はずれない。
+		constexpr uint32_t kSegments{ 64 };
+		const float radius{ _tool.params.radius };
+		const float inner{ radius * _tool.params.hardness };
+		const float lift{ 0.05f + radius * 0.002f }; // 地表との z-fight 避け
+		const LinearColor color{ !writable ? LinearColor{ 1.0f, 0.25f, 0.2f, 1.0f }
+			: painting ? LinearColor{ 1.0f, 0.78f, 0.25f, 1.0f }
+			: LinearColor{ 0.92f, 0.92f, 0.92f, 1.0f } };
+		DebugDrawQueue& queue{ DebugDrawQueue::Get() };
+		// チャネル = この World のシーン(プレビュー等、別シーンのビューへ漏らさない。EngineLoop の可視化と同じ規約)。
+		const DebugDrawChannelScope channel{ reinterpret_cast<uint64_t>(&_renderBinding.Scene()) };
+		const auto ring = [&](const float r, const bool depthTest)
+		{
+			Vector3f previous{};
+			for (uint32_t i = 0; i <= kSegments; ++i)
+			{
+				const float angle{ Math::TwoPi * static_cast<float>(i) / static_cast<float>(kSegments) };
+				const float x{ center.GetX() + r * std::cos(angle) };
+				const float z{ center.GetZ() + r * std::sin(angle) };
+				float y{ center.GetY() };
+				if (_sampler != nullptr)
+				{
+					(void)_sampler->Height(x, z, y); // 地形の外 = 交点の高さのまま
+				}
+				const Vector3f point{ x, y + lift, z };
+				if (i > 0)
+				{
+					queue.Line(previous, point, color, 0.0f, depthTest);
+				}
+				previous = point;
+			}
+		};
+		// 外周は重み 0 = 彫っても動かない面に乗るので深度テストあり。内周と中心は彫ると面が動く(盛ると埋まる)ので深度テストなし。
+		ring(radius, true);
+		if (inner > 0.01f && inner < radius * 0.99f)
+		{
+			ring(inner, false);
+		}
+		const float tick{ (std::max)(radius * 0.05f, 0.1f) };
+		const Vector3f c{ center.GetX(), center.GetY() + lift, center.GetZ() };
+		queue.Line(c - Vector3f{ tick, 0.0f, 0.0f }, c + Vector3f{ tick, 0.0f, 0.0f }, color, 0.0f, false);
+		queue.Line(c - Vector3f{ 0.0f, 0.0f, tick }, c + Vector3f{ 0.0f, 0.0f, tick }, color, 0.0f, false);
 	}
 
 	void TerrainBrushSubsystem::FinishStroke(const bool writePhysics)
 	{
 		_wasDragging = false;
 		_haveLastStamp = false;
+		_strokeBlocked = false;
+		_blockedLogged = false;
 		if (!_sessionActive)
 		{
 			return;
@@ -737,7 +876,7 @@ namespace zen
 				{
 					builder.Root().terrainGuid = _terrainGuid;
 					builder.Root().strokeId = _strokeId;
-					builder.Root().layerIndex = _tool.layerIndex;
+					builder.Root().layerId = _sessionLayerId; // セッションの層(ツールの現在値ではない)
 					builder.Root().sectorX = sx;
 					builder.Root().sectorZ = sz;
 					builder.Root().sectorsX = sectorsX;
@@ -769,7 +908,7 @@ namespace zen
 		ZEN_LOG(LogTerrainBrush, Info, u8"ストローク {Id}: {Count} セクタを更新", _strokeId, static_cast<uint32_t>(touched.size()));
 	}
 
-	void TerrainBrushSubsystem::UploadDelta(const uint32_t sectorX, const uint32_t sectorZ, const Span<const uint8_t> bytes, const bool initial)
+	void TerrainBrushSubsystem::UploadDelta(const Guid& layerId, const uint32_t sectorX, const uint32_t sectorZ, const Span<const uint8_t> bytes, const bool initial)
 	{
 		if (!initial && _erosionActive)
 		{
@@ -783,6 +922,12 @@ namespace zen
 		}
 		if (!EnsureSession() || bytes.size() < kSamples * sizeof(int16_t))
 		{
+			return;
+		}
+		if (layerId != _sessionLayerId)
+		{
+			// セッションの delta は 1 層ぶん。別層の値を当てると表示が狂う(選択の切替直後に届いた旧層宛て等)。
+			ZEN_LOG(LogTerrainBrush, Warning, u8"セッションの層と違う層宛ての地形差分を破棄: sector=({SX}, {SZ})", sectorX, sectorZ);
 			return;
 		}
 		TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };

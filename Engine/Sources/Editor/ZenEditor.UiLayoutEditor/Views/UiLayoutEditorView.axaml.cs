@@ -3,6 +3,7 @@ using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Primitives.PopupPositioning;
 using Avalonia.Input;
 using Avalonia.VisualTree;
 using ZenEditor.UiLayoutEditor.Model;
@@ -40,6 +41,24 @@ namespace ZenEditor.UiLayoutEditor.Views
             AddHandler(DragDrop.DragOverEvent, OnPaletteDragOver);
             AddHandler(DragDrop.DropEvent, OnPaletteDrop);
             AddHandler(DragDrop.DragLeaveEvent, (_, _) => HideDropMarker());
+        }
+
+        /// <summary>
+        /// プレビューで右クリックした位置にウィジェットのメニューを開く(x/y = プレビュー窓のクライアント物理 px)。
+        /// ランタイムの窓の上は Avalonia に入力が来ないので、ランタイムが位置を返し、ここで開く(メニューは別窓 = airspace を越える)。
+        /// </summary>
+        public void OpenPreviewContextMenu(double physicalX, double physicalY)
+        {
+            if (PreviewHost.ContextMenu is not { } menu)
+            {
+                return;
+            }
+            double scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+            menu.Placement = PlacementMode.AnchorAndGravity;
+            menu.PlacementAnchor = PopupAnchor.TopLeft;
+            menu.PlacementGravity = PopupGravity.BottomRight;
+            menu.PlacementRect = new Rect(physicalX / scaling, physicalY / scaling, 1, 1);
+            menu.Open(PreviewHost);
         }
 
         private UiLayoutEditorViewModel? Vm => DataContext as UiLayoutEditorViewModel;

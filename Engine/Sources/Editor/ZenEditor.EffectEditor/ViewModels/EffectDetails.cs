@@ -4,6 +4,8 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ZenEditor.Controls;
+using ZenEditor.EffectEditor.Properties;
 using ZenEditor.Effect;
 using ZenEditor.Effect.Compile;
 using ZenEditor.Effect.Editing;
@@ -60,11 +62,13 @@ namespace ZenEditor.EffectEditor.ViewModels
     public sealed partial class EffectInputItem : ObservableObject
     {
         private readonly EffectDocument _document;
+        private readonly EffectFieldFactory _fields;
         private bool _syncing;
 
-        public EffectInputItem(EffectDocument document, EffectInput input)
+        public EffectInputItem(EffectDocument document, EffectFieldFactory fields, EffectInput input)
         {
             _document = document;
+            _fields = fields;
             Name = input.Name;
             Sync(input);
         }
@@ -77,12 +81,21 @@ namespace ZenEditor.EffectEditor.ViewModels
             EffectValueType.Int, EffectValueType.Uint, EffectValueType.Bool,
         };
 
-        [ObservableProperty] public partial EffectValueType Type { get; set; }
-        [ObservableProperty] public partial int Dimension { get; set; }
-        [ObservableProperty] public partial double X { get; set; }
-        [ObservableProperty] public partial double Y { get; set; }
-        [ObservableProperty] public partial double Z { get; set; }
-        [ObservableProperty] public partial double W { get; set; }
+        public IReadOnlyList<EffectValueDisplay> DisplayChoices { get; } = Enum.GetValues<EffectValueDisplay>();
+
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(CanBeColor))]
+        public partial EffectValueType Type { get; set; }
+
+        [ObservableProperty] public partial EffectValueDisplay Display { get; set; }
+
+        /// <summary>既定値の欄(共通の詳細パネルの部品。型か見せ方が変わったら作り直す)。</summary>
+        [ObservableProperty] public partial EffectValueField? DefaultField { get; set; }
+
+        /// <summary>色の選択肢を出せる型か。</summary>
+        public bool CanBeColor => Type is EffectValueType.Float3 or EffectValueType.Float4;
+
+        private EffectInput? Input => _document.Asset.Inputs.FirstOrDefault(i => i.Name == Name);
 
         public void Sync(EffectInput input)
         {
@@ -90,11 +103,17 @@ namespace ZenEditor.EffectEditor.ViewModels
             try
             {
                 Type = input.Type;
-                Dimension = EffectTypes.ComponentCount(input.Type);
-                X = input.Default.X;
-                Y = input.Default.Y;
-                Z = input.Default.Z;
-                W = input.Default.W;
+                Display = input.Display;
+                if (DefaultField == null || DefaultField.Type != input.Type || DefaultField.Display != input.Display)
+                {
+                    DefaultField = _fields.Create(Name, input.Type, input.Display, default,
+                        () => Input?.Default ?? default,
+                        v => _document.EditInput(Name, i => i.Default = v));
+                }
+                else
+                {
+                    DefaultField.Refresh();
+                }
             }
             finally
             {
@@ -102,32 +121,20 @@ namespace ZenEditor.EffectEditor.ViewModels
             }
         }
 
+        partial void OnDisplayChanged(EffectValueDisplay value)
+        {
+            if (!_syncing)
+            {
+                _document.EditInput(Name, i => i.Display = value);
+            }
+        }
+
         partial void OnTypeChanged(EffectValueType value)
         {
-            Dimension = EffectTypes.ComponentCount(value);
             if (!_syncing)
             {
                 _document.EditInput(Name, i => i.Type = value);
             }
-        }
-
-        partial void OnXChanged(double value) => SetComponent(0, value);
-        partial void OnYChanged(double value) => SetComponent(1, value);
-        partial void OnZChanged(double value) => SetComponent(2, value);
-        partial void OnWChanged(double value) => SetComponent(3, value);
-
-        private void SetComponent(int index, double value)
-        {
-            if (_syncing)
-            {
-                return;
-            }
-            _document.EditInput(Name, i =>
-            {
-                Vector4 v = i.Default;
-                v[index] = (float)value;
-                i.Default = v;
-            });
         }
 
         [RelayCommand]
@@ -152,7 +159,13 @@ namespace ZenEditor.EffectEditor.ViewModels
 
     public sealed partial class EffectRootDetails : EffectDetails
     {
-        public EffectRootDetails(EffectDocument document) : base(document) => Sync();
+        private readonly EffectFieldFactory _fields;
+
+        public EffectRootDetails(EffectDocument document, EffectFieldFactory fields) : base(document)
+        {
+            _fields = fields;
+            Sync();
+        }
 
         public override string Header => "Effect";
 
@@ -195,7 +208,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 Inputs.Clear();
                 foreach (EffectInput input in a.Inputs)
                 {
-                    Inputs.Add(new EffectInputItem(Document, input));
+                    Inputs.Add(new EffectInputItem(Document, _fields, input));
                 }
             }
             if (!Channels.Select(c => c.Name).SequenceEqual(a.Channels.Select(c => c.Name)))
@@ -487,13 +500,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             Stage = source?.Stage;
             Reads = source == null ? string.Empty : string.Join(", ", source.Reads.Where(r => !source.Writes.Contains(r)));
             Writes = source == null ? string.Empty : string.Join(", ", source.Writes);
-            if (source != null)
-            {
-                foreach (EffectModuleParam p in source.Params)
-                {
-                    Params.Add(new EffectParamEditor(document, partId, instanceId, p));
-                }
-            }
+            ParamCount = source?.Params.Count ?? 0;
             Sync();
         }
 
@@ -515,16 +522,11 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         public string Writes { get; }
 
-        public ObservableCollection<EffectParamEditor> Params { get; } = new();
-
-        public bool HasParams => Params.Count > 0;
+        /// <summary>パラメータの数(編集はスタックの行の中で行う)。</summary>
+        public int ParamCount { get; }
 
         protected override void OnSync()
         {
-            foreach (EffectParamEditor p in Params)
-            {
-                p.Sync();
-            }
         }
     }
 
@@ -607,15 +609,42 @@ namespace ZenEditor.EffectEditor.ViewModels
         private readonly Guid _instanceId;
         private bool _syncing;
 
-        public EffectParamEditor(EffectDocument document, Guid partId, Guid instanceId, EffectModuleParam declaration)
+        public EffectParamEditor(EffectDocument document, EffectFieldFactory fields, Guid partId, Guid instanceId, EffectModuleParam declaration)
         {
             _document = document;
             _partId = partId;
             _instanceId = instanceId;
             Declaration = declaration;
+            if (EffectPropertyModel.HasValueField(declaration.Type))
+            {
+                // 定数(乱数範囲なら下限)と上限。部品は型と [LinearColor] で決まる(共通の詳細パネル)。
+                ValueField = fields.Create(declaration.Name, declaration.Type, declaration.Display, declaration.Default,
+                    () => Override?.Value ?? Declaration.Default,
+                    v => _document.EditParam(_partId, _instanceId, Name, p => p.Value = v));
+                MaxField = fields.Create(declaration.Name + " (max)", declaration.Type, declaration.Display, declaration.Default,
+                    () => Override?.Max ?? Declaration.Default,
+                    v => _document.EditParam(_partId, _instanceId, Name, p => p.Max = v));
+            }
+            if (IsColorRamp)
+            {
+                Gradient = new ColorGradient();
+                Gradient.Changed += OnGradientChanged;
+            }
+            Sync();
         }
 
         public EffectModuleParam Declaration { get; }
+
+        /// <summary>定数(乱数範囲なら下限)の欄。ランプ / Channel は null。</summary>
+        public EffectValueField? ValueField { get; }
+
+        /// <summary>乱数範囲の上限の欄。</summary>
+        public EffectValueField? MaxField { get; }
+
+        public bool IsColorRamp => Declaration.Type == EffectValueType.ColorRamp;
+
+        /// <summary>ColorRamp のグラデーション(制御点と同じ中身。<see cref="EffectRampGradient"/>)。</summary>
+        public ColorGradient? Gradient { get; }
 
         public string Name => Declaration.Name;
 
@@ -646,28 +675,63 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         public ObservableCollection<EffectRampStopItem> Stops { get; } = new();
 
-        [ObservableProperty] public partial bool IsOverridden { get; set; }
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(Tip))]
+        public partial bool IsOverridden { get; set; }
 
         [ObservableProperty]
-        [NotifyPropertyChangedFor(nameof(IsConstant), nameof(IsRange), nameof(IsInput))]
+        [NotifyPropertyChangedFor(nameof(ShowsValue), nameof(ShowsRange), nameof(ShowsValueOrRange), nameof(IsInput), nameof(InputSummary))]
         public partial EffectParamSource Source { get; set; }
 
-        public bool IsConstant => IsNumeric && Source == EffectParamSource.Constant || IsBool && Source != EffectParamSource.Input;
-        public bool IsRange => IsNumeric && Source == EffectParamSource.RandomRange;
+        /// <summary>1 つの値の欄を出す(定数。bool は乱数範囲でも 1 つ)。</summary>
+        public bool ShowsValue => ValueField != null && (Source == EffectParamSource.Constant || IsBool && Source == EffectParamSource.RandomRange);
+
+        /// <summary>乱数範囲(下限と上限の 2 つの欄。行の値の列に「min – max」で並べ、入らなければ折り返す)。</summary>
+        public bool ShowsRange => ValueField != null && !IsBool && Source == EffectParamSource.RandomRange;
+
+        public bool ShowsValueOrRange => ShowsValue || ShowsRange;
+
         public bool IsInput => !IsRamp && !IsChannel && Source == EffectParamSource.Input;
         public bool CanChooseSource => !IsRamp && !IsChannel;
 
-        [ObservableProperty] public partial double X { get; set; }
-        [ObservableProperty] public partial double Y { get; set; }
-        [ObservableProperty] public partial double Z { get; set; }
-        [ObservableProperty] public partial double W { get; set; }
-        [ObservableProperty] public partial double MaxX { get; set; }
-        [ObservableProperty] public partial double MaxY { get; set; }
-        [ObservableProperty] public partial double MaxZ { get; set; }
-        [ObservableProperty] public partial double MaxW { get; set; }
-        [ObservableProperty] public partial bool BoolValue { get; set; }
-        [ObservableProperty] public partial string? InputName { get; set; }
-        [ObservableProperty] public partial EffectInputCapture Capture { get; set; }
+        /// <summary>乱数範囲を選べる型(数値。bool / ランプ / Channel は選べない)。</summary>
+        public bool CanUseRange => IsNumeric;
+
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(InputSummary))]
+        public partial string? InputName { get; set; }
+
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(InputSummary))]
+        public partial EffectInputCapture Capture { get; set; }
+
+        /// <summary>Input に結び付いているときの値の列の札(「→ Strength (Birth)」)。</summary>
+        public string InputSummary => string.IsNullOrEmpty(InputName)
+            ? "→ (choose an input)"
+            : Capture == EffectInputCapture.Default ? $"→ {InputName}" : $"→ {InputName} ({Capture})";
+
+        /// <summary>名前のツールチップ(型と、既定値のままか)。</summary>
+        public string Tip => IsOverridden ? $"{Name} : {TypeName}" : $"{Name} : {TypeName} (module default)";
+
+        /// <summary>ランプの編集子を行の下に開いているか。</summary>
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(RampSummary), nameof(ShowsRampEditor))]
+        public partial bool IsRampOpen { get; set; }
+
+        public bool ShowsRampEditor => IsRamp && IsRampOpen;
+
+        /// <summary>ランプの行の要約(押すと下に編集子が開く)。</summary>
+        public string RampSummary => (Stops.Count == 0 ? "module default" : $"{Stops.Count} keys") + (IsRampOpen ? "  ▾" : "  ▸");
+
+        /// <summary>値の出どころを選ぶ(行の「⋯」メニュー)。Input は <see cref="BindInput"/>。</summary>
+        public void ChooseSource(EffectParamSource source) => Source = source;
+
+        /// <summary>Input に結び付ける(出どころと Input 名を 1 回の編集で)。</summary>
+        public void BindInput(string input) => Edit(p =>
+        {
+            p.Source = EffectParamSource.Input;
+            p.Input = input;
+        });
         [ObservableProperty] public partial string? ChannelName { get; set; }
 
         private EffectParamValue? Override =>
@@ -680,15 +744,13 @@ namespace ZenEditor.EffectEditor.ViewModels
             {
                 EffectParamValue? value = Override;
                 IsOverridden = value != null;
-                Vector4 v = value?.Value ?? Declaration.Default;
-                Vector4 max = value?.Max ?? Declaration.Default;
                 Source = value?.Source ?? EffectParamSource.Constant;
-                X = v.X; Y = v.Y; Z = v.Z; W = v.W;
-                MaxX = max.X; MaxY = max.Y; MaxZ = max.Z; MaxW = max.W;
-                BoolValue = v.X != 0f;
                 InputName = value?.Input;
                 Capture = value?.Capture ?? EffectInputCapture.Default;
                 ChannelName = value?.Channel;
+                ValueField?.Refresh();
+                MaxField?.Refresh();
+                SyncGradient(value);
 
                 List<EffectRampStop> stops = value?.Stops.OrderBy(s => s.Time).ToList() ?? new List<EffectRampStop>();
                 if (Stops.Count == stops.Count)
@@ -709,11 +771,50 @@ namespace ZenEditor.EffectEditor.ViewModels
                 OnPropertyChanged(nameof(InputChoices));
                 OnPropertyChanged(nameof(ChannelChoices));
                 OnPropertyChanged(nameof(HasDefaultRamp));
+                OnPropertyChanged(nameof(RampSummary));
             }
             finally
             {
                 _syncing = false;
             }
+        }
+
+        /// <summary>制御点 → グラデーション(同じ中身なら作り直さない = 選択中のストップを保つ)。</summary>
+        private void SyncGradient(EffectParamValue? value)
+        {
+            if (Gradient == null)
+            {
+                return;
+            }
+            List<EffectRampStop> stops = value?.Stops.OrderBy(s => s.Time).ToList() ?? new List<EffectRampStop>();
+            if (stops.Count > 0 && EffectRampGradient.SameStops(stops, EffectRampGradient.ToStops(Gradient)))
+            {
+                return;
+            }
+            Gradient.Restore(EffectRampGradient.ToGradient(stops, EffectModuleParser.DefaultFor(Declaration.Type)));
+        }
+
+        /// <summary>グラデーションの編集 → 制御点(ランプは線形補間だけ。ステップ補間を選ばれたら線形へ戻す)。</summary>
+        private void OnGradientChanged(GradientStopRef? _)
+        {
+            if (_syncing || Gradient == null)
+            {
+                return;
+            }
+            if (Gradient.Interpolation != GradientInterpolation.Linear)
+            {
+                _syncing = true;
+                try
+                {
+                    Gradient.Interpolation = GradientInterpolation.Linear;
+                }
+                finally
+                {
+                    _syncing = false;
+                }
+            }
+            List<EffectRampStop> stops = EffectRampGradient.ToStops(Gradient);
+            Edit(p => p.Stops = stops);
         }
 
         /// <summary>ランプの上書きが無い(= モジュールの既定のランプを使う)。</summary>
@@ -740,24 +841,9 @@ namespace ZenEditor.EffectEditor.ViewModels
             });
         }
 
-        partial void OnXChanged(double value) => Edit(p => p.Value = WithComponent(p.Value, 0, value));
-        partial void OnYChanged(double value) => Edit(p => p.Value = WithComponent(p.Value, 1, value));
-        partial void OnZChanged(double value) => Edit(p => p.Value = WithComponent(p.Value, 2, value));
-        partial void OnWChanged(double value) => Edit(p => p.Value = WithComponent(p.Value, 3, value));
-        partial void OnMaxXChanged(double value) => Edit(p => p.Max = WithComponent(p.Max, 0, value));
-        partial void OnMaxYChanged(double value) => Edit(p => p.Max = WithComponent(p.Max, 1, value));
-        partial void OnMaxZChanged(double value) => Edit(p => p.Max = WithComponent(p.Max, 2, value));
-        partial void OnMaxWChanged(double value) => Edit(p => p.Max = WithComponent(p.Max, 3, value));
-        partial void OnBoolValueChanged(bool value) => Edit(p => p.Value = new Vector4(value ? 1f : 0f, 0f, 0f, 0f));
         partial void OnInputNameChanged(string? value) => Edit(p => p.Input = value ?? string.Empty);
         partial void OnCaptureChanged(EffectInputCapture value) => Edit(p => p.Capture = value);
         partial void OnChannelNameChanged(string? value) => Edit(p => p.Channel = value ?? string.Empty);
-
-        private static Vector4 WithComponent(Vector4 v, int index, double value)
-        {
-            v[index] = (float)value;
-            return v;
-        }
 
         internal void EditStop(int index, Action<EffectRampStop> edit) => Edit(p =>
         {

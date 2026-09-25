@@ -83,6 +83,14 @@ namespace ZenEditor.Controls.Curves
             SetRangeCore(max - newVpp * _pixelHeight, max);
         }
 
+        /// <summary><see cref="ZoomAt"/> に <paramref name="factor"/> を渡したとき実際に掛かる倍率(値域の上下限で頭打ちの分を除く)。</summary>
+        public double AchievableZoomFactor(double factor)
+        {
+            if (factor <= 0 || !double.IsFinite(factor) || ValuesPerPixel <= 0 || _pixelHeight <= 0) { return 1; }
+            double newVpp = Math.Clamp(ValuesPerPixel / factor, MinRange / _pixelHeight, MaxRange / _pixelHeight);
+            return ValuesPerPixel / newVpp;
+        }
+
         /// <summary>値の区間を余白付きで収める。区間が 0 幅なら ±1 を見せる。</summary>
         public void FrameRange(double min, double max, double paddingFraction = 0.1)
         {

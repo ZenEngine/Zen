@@ -58,6 +58,13 @@ namespace zen
 		* 作り直すので最終結果は変わらない。ストローク前に 1 回だけ呼ぶ(以後は UploadDelta)。
 		*/
 		void SetInitialDelta(uint32_t sectorX, uint32_t sectorZ, Span<const int16_t> delta);
+		/**
+		* セッション外の層の変化を base に足す(ProceduralLandscape.md §8.2 (e))。高さ合成は加算なので、層 A が変わったら
+		* その寄与の差 α_A·u_A·(後 − 前)(m・float32 257²)を足せば表示が追従する。穴(≥ 3e38)には足さない。
+		* 補正は SetInitialDelta と別に積算する(initial の再適用で消えない・二重に引かれない)。dirty + touched になる
+		* (次の読み戻しで物理/CPU 高さも追従)。
+		*/
+		void AdjustBase(uint32_t sectorX, uint32_t sectorZ, Span<const float> offsets);
 		/** セクタを dirty にする(次の AddPasses で合成〜間引きまで走る)。 */
 		void MarkSectorDirty(uint32_t sectorX, uint32_t sectorZ);
 
@@ -138,5 +145,8 @@ namespace zen
 		float _heightAlpha{ 1.0f };
 		float _heightUnit{ 0.01f };
 		std::vector<float> _lod0Heights{}; // Begin に渡された cooked 高さ(SetInitialDelta の base 再計算用)
+		std::vector<float> _base{};        // lod0 − α·u·D0(SetInitialDelta で確定。全セクタ連結)
+		std::vector<float> _baseAdjust{};  // AdjustBase の累積(全セクタ連結)。GPU の base = _base + _baseAdjust
+		void UploadBase(size_t sectorOrdinal);
 	};
 }

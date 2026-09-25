@@ -117,19 +117,33 @@ namespace ZenEditor.Controls.Curves
         Value,
     }
 
-    /// <summary>コピーしたキー(カーブ番号ごと・先頭キーからの相対 tick)。カーブ番号が無いトラックへは貼れない。</summary>
+    /// <summary>
+    /// コピーしたキー(カーブ番号ごと・先頭キーからの相対時刻)。キーは**形をそのまま**持つ(補間・接線モード・傾き・重み)。
+    /// 時刻は <see cref="Rate"/> の tick で持ち、貼り付け先のレートへ秒で換算する(1000 tick/秒の資産から 30 tick/秒の
+    /// シーケンスへ貼っても間隔が変わらない)。傾き(値/秒)と重み(秒)はレートに依らないので換算しない。
+    /// </summary>
     public sealed class CurveClipboard
     {
-        public CurveClipboard(IReadOnlyList<(int Curve, CurveKey Key)> keys, long originTick)
+        public CurveClipboard(IReadOnlyList<(int Curve, CurveKey Key)> keys, long originTick, TimeRate rate)
         {
             Keys = keys;
             OriginTick = originTick;
+            Rate = rate;
         }
 
-        /// <summary>Key.Tick は元の絶対 tick。貼り付け時に (Tick - OriginTick) + 貼り付け先 で配置する。</summary>
+        /// <summary>Key.Tick は元の絶対 tick(<see cref="Rate"/>)。貼り付け時に (Tick - OriginTick) を秒で換算して貼り付け先へ置く。</summary>
         public IReadOnlyList<(int Curve, CurveKey Key)> Keys { get; }
         public long OriginTick { get; }
+        /// <summary><see cref="Keys"/> と <see cref="OriginTick"/> の tick のレート。</summary>
+        public TimeRate Rate { get; }
         public bool IsEmpty => Keys.Count == 0;
+
+        /// <summary>コピー元が 1 本のカーブだけか(なら選択中の別カーブへ貼れる)。</summary>
+        public bool IsSingleCurve => Keys.Count > 0 && Keys.All(k => k.Curve == Keys[0].Curve);
+
+        /// <summary>先頭キーからの相対 tick を貼り付け先のレートへ(同じレートなら整数のまま)。</summary>
+        public long OffsetIn(long tick, TimeRate target) =>
+            target == Rate ? tick - OriginTick : target.SecondsToTickRounded(Rate.TicksToSeconds(tick - OriginTick));
     }
 
     /// <summary>
@@ -887,6 +901,63 @@ namespace ZenEditor.Controls.Curves
         }
 
         /// <summary>選択キーの時刻を絶対値で設定(単一選択専用。複数選択では false)。移動先の衝突は SetKey の置換規則。</summary>
+        /// <summary>選択キーのうち最も早い時刻(ビューのレートの tick)。選択が無ければ null。</summary>
+        public long? SelectedEarliestTick()
+        {
+            long? earliest = null;
+            foreach ((KeyRef r, CurveKey k) in SelectedKeys())
+            {
+                long tick = ToViewTick(r.Curve, k.Tick);
+                if (earliest is not long e || tick < e) { earliest = tick; }
+            }
+            return earliest;
+        }
+
+        /// <summary>
+        /// 選択キーを時間方向へまとめてずらす(間隔は保つ・1 編集)。<paramref name="deltaTicks"/> はビューのレートの tick。
+        /// 未選択キーと同じ時刻に重なる場合は**何もしない**(false。キーを消さない = <see cref="ScaleSelected"/> と同じ規則)。
+        /// </summary>
+        public bool OffsetSelectedTime(long deltaTicks)
+        {
+            if (_selection.Count == 0) { return false; }
+            if (deltaTicks == 0) { return true; }
+            var moves = new List<(KeyRef Ref, CurveKey Key, long Tick)>();
+            foreach ((KeyRef r, CurveKey k) in SelectedKeys())
+            {
+                TimeRate rate = _tracks[r.Curve].Model.Rate;
+                long delta = rate == Time.Rate ? deltaTicks : rate.SecondsToTickRounded(Time.Rate.TicksToSeconds(deltaTicks));
+                moves.Add((r, k, k.Tick + delta));
+            }
+            foreach (IGrouping<int, (KeyRef Ref, CurveKey Key, long Tick)> curve in moves.GroupBy(m => m.Ref.Curve))
+            {
+                var targets = curve.Select(m => m.Tick).ToHashSet();
+                if (targets.Count != curve.Count()) { return false; } // レート換算で潰れる
+                foreach (CurveKey k in _tracks[curve.Key].Model.Keys)
+                {
+                    if (!IsSelected(new KeyRef(curve.Key, k.Id)) && targets.Contains(k.Tick)) { return false; }
+                }
+            }
+            using (BeginEditScope())
+            {
+                // 進む向きの先頭から動かす(移動中に選択キー同士が重ならない)。
+                foreach ((KeyRef r, CurveKey k, long tick) in deltaTicks > 0 ? moves.OrderByDescending(m => m.Key.Tick) : moves.OrderBy(m => m.Key.Tick))
+                {
+                    _tracks[r.Curve].Model.SetKey(k.WithTick(tick));
+                }
+            }
+            return true;
+        }
+
+        /// <summary>選択キーのうち最も早いものが <paramref name="tick"/> に来るよう、選択全体をずらす(<see cref="OffsetSelectedTime"/>)。</summary>
+        public bool MoveSelectedTimeTo(long tick) =>
+            SelectedEarliestTick() is long earliest && OffsetSelectedTime(tick - earliest);
+
+        private long ToViewTick(int curve, long tick)
+        {
+            TimeRate rate = _tracks[curve].Model.Rate;
+            return rate == Time.Rate ? tick : Time.Rate.SecondsToTickRounded(rate.TicksToSeconds(tick));
+        }
+
         public bool SetSelectedTime(long tick)
         {
             if (_selection.Count != 1) { return false; }
@@ -1458,15 +1529,14 @@ namespace ZenEditor.Controls.Curves
             CloseEdit(false);
         }
 
-        /// <summary>カーブ上へキーを追加して選択する(ダブルクリック)。値はその時刻のカーブ値。</summary>
+        /// <summary>カーブ上へキーを追加して選択する(ダブルクリック)。形を変えない(<see cref="InsertKeyPreservingShape"/>)。</summary>
         public KeyRef? AddKeyOnCurve(int curve, double x)
         {
             if (curve < 0 || curve >= _tracks.Count || !_tracks[curve].IsEditable) { return null; }
             ICurveModel m = _tracks[curve].Model;
             long tick = Time.PixelToTickSnapped(x);
-            float value = m.Evaluate(tick);
             OpenEdit();
-            uint id = m.AddKey(tick, value);
+            uint id = InsertKeyPreservingShape(m, tick);
             CloseEdit(false);
             var r = new KeyRef(curve, id);
             Select(r);
@@ -1488,8 +1558,9 @@ namespace ZenEditor.Controls.Curves
         }
 
         /// <summary>
-        /// 指定 tick に「現在のカーブ値」でキーを打つ(再生ヘッド位置へのキー挿入)。対象 = 選択キーのあるカーブ、
-        /// 選択が無ければ表示中の編集可能な全カーブ。打ったキーを選択する。戻り値 = 打った数。
+        /// 指定 tick にキーを打つ(再生ヘッド / ポインタ位置へのキー挿入)。曲線の形は変えない(<see cref="InsertKeyPreservingShape"/>。
+        /// 既にキーがある時刻はそのキーを選ぶだけ)。対象 = 選択キーのあるカーブ、選択が無ければ表示中の編集可能な全カーブ。
+        /// 打ったキーを選択する。戻り値 = 対象にしたカーブの数。
         /// </summary>
         public int InsertKeysAtTick(long tick)
         {
@@ -1508,12 +1579,91 @@ namespace ZenEditor.Controls.Curves
             foreach (int c in targets)
             {
                 ICurveModel m = _tracks[c].Model;
-                float value = m.Keys.Count > 0 ? m.Evaluate(tick) : 0;
-                added.Add(new KeyRef(c, m.AddKey(tick, value)));
+                long t = m.Rate == Time.Rate ? tick : m.Rate.SecondsToTickRounded(Time.Rate.TicksToSeconds(tick));
+                added.Add(new KeyRef(c, InsertKeyPreservingShape(m, t)));
             }
             CloseEdit(false);
             SelectMany(added);
             return added.Count;
+        }
+
+        /// <summary>
+        /// 曲線の形を変えずにキーを 1 つ足す(DCC の「形状維持の挿入」)。戻り値 = そのキーの Id。
+        /// <list type="bullet">
+        ///   <item>既にその時刻のキーがあれば何もしない(置き換えると接線が失われる)。</item>
+        ///   <item>区間の中: <see cref="CurveMath.SplitKeySegment"/> の値・傾き(重み付きなら両側の重み)で置く。</item>
+        ///   <item>範囲の外: 外挿の値と傾きで置く(外挿区間の形までは保たない)。</item>
+        ///   <item>隣のキーの Auto / AutoSmooth は、キーが増えると傾きが再計算されて形が変わる = 今の傾きのまま User に固定する。</item>
+        /// </list>
+        /// </summary>
+        private static uint InsertKeyPreservingShape(ICurveModel m, long t)
+        {
+            IReadOnlyList<CurveKey> keys = m.Keys;
+            if (keys.Count == 0)
+            {
+                return m.AddKey(t, 0);
+            }
+            int next = 0;
+            while (next < keys.Count && keys[next].Tick < t) { next++; }
+            if (next < keys.Count && keys[next].Tick == t)
+            {
+                return keys[next].Id;
+            }
+            int prev = next - 1;
+            uint? prevId = prev >= 0 ? keys[prev].Id : null;
+            uint? nextId = next < keys.Count ? keys[next].Id : null;
+
+            float value;
+            float slope;
+            CurveInterpolation interpolation;
+            CurveMath.SegmentSplit? split = null;
+            if (prevId.HasValue && nextId.HasValue)
+            {
+                CurveKey a = keys[prev], b = keys[next];
+                double seconds = m.Rate.TicksToSeconds(b.Tick - a.Tick);
+                split = CurveMath.SplitKeySegment(a, b, seconds, (double)(t - a.Tick) / (b.Tick - a.Tick));
+                value = split.Value.Value;
+                slope = split.Value.Slope;
+                interpolation = a.Interpolation;
+            }
+            else
+            {
+                // 範囲外: 外挿の値と、その点の傾き(中心差分)。
+                value = m.Evaluate(t);
+                double h = 0.5;
+                double dt = m.Rate.TicksToSeconds(2 * h);
+                slope = dt > 0 ? (float)((m.Evaluate(t + h) - m.Evaluate(t - h)) / dt) : 0;
+                interpolation = nextId.HasValue ? CurveInterpolation.Cubic : keys[prev].Interpolation;
+            }
+
+            // 隣の Auto 系を今の傾きで固定する(Flat は傾き 0 のままで隣に依らない)。重み付きの分割は隣の片側に重みを持たせる。
+            void Freeze(uint? id, Func<CurveKey, CurveKey>? shape)
+            {
+                if (id is not uint keyId || !m.TryGetKey(keyId, out CurveKey k)) { return; }
+                CurveKey frozen = k.TangentMode is TangentMode.Auto or TangentMode.AutoSmooth ? k with { TangentMode = TangentMode.User } : k;
+                if (shape != null) { frozen = shape(frozen); }
+                if (frozen != k) { m.SetKey(frozen); }
+            }
+            bool weighted = split is { Weighted: true } && m.SupportsWeightedTangents;
+            Freeze(prevId, weighted ? k => k with { Weights = k.Weights | TangentWeight.Out, OutWeight = (float)split!.Value.LeftOutWeight } : null);
+            Freeze(nextId, weighted ? k => k with { Weights = k.Weights | TangentWeight.In, InWeight = (float)split!.Value.RightInWeight } : null);
+
+            uint id = m.AddKey(t, value, m.IsStepOnly ? CurveInterpolation.Constant : interpolation, TangentMode.User);
+            if (m.TryGetKey(id, out CurveKey placed))
+            {
+                CurveKey shaped = placed.WithSlopes(slope, slope);
+                if (weighted)
+                {
+                    shaped = shaped with
+                    {
+                        Weights = TangentWeight.Both,
+                        InWeight = (float)split!.Value.InWeight,
+                        OutWeight = (float)split.Value.OutWeight,
+                    };
+                }
+                m.SetKey(shaped);
+            }
+            return id;
         }
 
         // ---- コピー / ペースト ----
@@ -1521,15 +1671,19 @@ namespace ZenEditor.Controls.Curves
         /// <summary>選択キーをコピー(モデルは変えない)。空選択なら空のクリップボード。</summary>
         public CurveClipboard CopySelected()
         {
+            // 時刻はビューのレートの tick で持つ(トラックのレートが違えば換算する。通常は同じ = そのまま)。
+            TimeRate rate = Time.Rate;
             var list = new List<(int, CurveKey)>();
             long origin = long.MaxValue;
             foreach ((KeyRef r, CurveKey k) in SelectedKeys())
             {
-                list.Add((r.Curve, k));
-                if (k.Tick < origin) { origin = k.Tick; }
+                TimeRate trackRate = _tracks[r.Curve].Model.Rate;
+                long tick = trackRate == rate ? k.Tick : rate.SecondsToTickRounded(trackRate.TicksToSeconds(k.Tick));
+                list.Add((r.Curve, k with { Tick = tick }));
+                if (tick < origin) { origin = tick; }
             }
             list.Sort((a, b) => a.Item2.Tick.CompareTo(b.Item2.Tick));
-            return new CurveClipboard(list, list.Count == 0 ? 0 : origin);
+            return new CurveClipboard(list, list.Count == 0 ? 0 : origin, rate);
         }
 
         /// <summary>コピーして削除。</summary>
@@ -1541,24 +1695,42 @@ namespace ZenEditor.Controls.Curves
         }
 
         /// <summary>
-        /// 貼り付け。先頭キーが <paramref name="atTick"/> に来るよう相対配置し、同カーブ番号のトラックへ入れる
-        /// (無いカーブ番号は捨てる)。同 tick の既存キーは置換。貼ったキーを選択する。戻り値 = 貼った数。
+        /// 貼り付け。先頭キーが <paramref name="atTick"/>(ビューのレート)に来るよう相対配置する。キーの形(補間・接線モード・
+        /// 傾き・重み)をそのまま戻し、時刻は貼り付け先のレートへ秒で換算する。
+        /// <list type="bullet">
+        ///   <item>貼り付け先: コピー元が 1 本のカーブで、選択中のキーが 1 本の編集可能なカーブに収まっていればそのカーブ
+        ///   (X からコピーして Y へ貼る)。それ以外は同じカーブ番号(無い番号は捨てる)。</item>
+        ///   <item>重みは貼り付け先が重み付きタンジェントを持てるときだけ戻す(持てなければ重み無し = 形が変わりうる)。</item>
+        ///   <item>同 tick の既存キーは置換。レート換算で貼るキー同士が同じ tick に丸まったら先のキーを残す。</item>
+        /// </list>
+        /// 貼ったキーを選択する。戻り値 = 貼った数。
         /// </summary>
         public int Paste(CurveClipboard clip, long atTick)
         {
             if (clip.IsEmpty) { return 0; }
+            int? retarget = PasteTarget(clip);
             var added = new List<KeyRef>();
+            var used = new HashSet<(int Curve, long Tick)>();
             OpenEdit();
-            foreach ((int curve, CurveKey k) in clip.Keys)
+            foreach ((int sourceCurve, CurveKey k) in clip.Keys)
             {
+                int curve = retarget ?? sourceCurve;
                 if (curve < 0 || curve >= _tracks.Count || !_tracks[curve].IsEditable) { continue; }
                 ICurveModel m = _tracks[curve].Model;
-                long tick = atTick + (k.Tick - clip.OriginTick);
-                uint id = m.AddKey(tick, k.Value, k.Interpolation, k.TangentMode);
-                if (!k.HasAutoTangents)
+                long at = m.Rate == Time.Rate ? atTick : m.Rate.SecondsToTickRounded(Time.Rate.TicksToSeconds(atTick));
+                long tick = at + clip.OffsetIn(k.Tick, m.Rate);
+                if (!used.Add((curve, tick))) { continue; }
+                CurveInterpolation interpolation = m.IsStepOnly ? CurveInterpolation.Constant : k.Interpolation;
+                uint id = m.AddKey(tick, k.Value, interpolation, k.TangentMode);
+                bool weighted = m.SupportsWeightedTangents && k.Weights != TangentWeight.None;
+                if ((!k.HasAutoTangents || weighted) && m.TryGetKey(id, out CurveKey placed))
                 {
-                    m.TryGetKey(id, out CurveKey placed);
-                    m.SetKey(placed.WithSlopes(k.InSlope, k.OutSlope));
+                    CurveKey shaped = k.HasAutoTangents ? placed : placed.WithSlopes(k.InSlope, k.OutSlope);
+                    if (weighted)
+                    {
+                        shaped = shaped with { Weights = k.Weights, InWeight = k.InWeight, OutWeight = k.OutWeight };
+                    }
+                    m.SetKey(shaped);
                 }
                 added.Add(new KeyRef(curve, id));
             }
@@ -1567,7 +1739,32 @@ namespace ZenEditor.Controls.Curves
             return added.Count;
         }
 
+        /// <summary>1 本のカーブのコピーを、選択中の別の 1 本へ貼るときの貼り付け先(該当しなければ null = 同じカーブ番号)。</summary>
+        private int? PasteTarget(CurveClipboard clip)
+        {
+            if (!clip.IsSingleCurve || _selection.Count == 0) { return null; }
+            int curve = _selection.First().Curve;
+            if (_selection.Any(r => r.Curve != curve) || curve >= _tracks.Count || !_tracks[curve].IsEditable) { return null; }
+            return curve;
+        }
+
         // ---- フレーミング ----
+
+        /// <summary>
+        /// 両軸を同じ倍率でズームする(ホイール)。片方の軸が拡大・縮小の上下限やスクロール範囲で頭打ちになるなら、
+        /// もう片方もそこで止める = 縦横比を変えない(拡大しきってから戻すと横だけ潰れて見える、を起こさない)。
+        /// 戻り値 = 実際に掛けた倍率(1 = 動かなかった)。
+        /// </summary>
+        public double ZoomBothAt(double pivotX, double pivotY, double factor)
+        {
+            double t = Time.AchievableZoomFactor(factor);
+            double v = Values.AchievableZoomFactor(factor);
+            double applied = factor >= 1 ? Math.Min(t, v) : Math.Max(t, v);
+            if (!double.IsFinite(applied) || applied == 1 || (factor >= 1) != (applied >= 1)) { return 1; }
+            Time.ZoomAt(pivotX, applied);
+            Values.ZoomAt(pivotY, applied);
+            return applied;
+        }
 
         /// <summary>全カーブの全キーが収まるよう両軸を合わせる。キーが無ければ false。</summary>
         public bool FrameAll()

@@ -217,6 +217,14 @@ namespace zen
 			return InputReply::Handled();
 		}
 
+		// [ / ] = 地形ブラシの半径(ツール捕捉中のみ)。ブラシ状態の真実はエディタ側なのでコマンド転送する。
+		if (pressed && !_rmbDown && _toolCapture && (key == Key::LeftBracket || key == Key::RightBracket))
+		{
+			_pendingEditorCommands.push_back(key == Key::LeftBracket
+				? PendingEditorCommand::TerrainBrushSmaller : PendingEditorCommand::TerrainBrushLarger);
+			return InputReply::Handled();
+		}
+
 		// ギズモのモード切替(Q/W/E/R)。RMB フライ中はカメラ移動キーとして扱う(押下時のみ・ドラッグ中は無視)。
 		if (pressed && !_rmbDown)
 		{

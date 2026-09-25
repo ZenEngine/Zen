@@ -1,10 +1,17 @@
 using System.Collections.Generic;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.VisualTree;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.DetailPanel;
+using ZenEditor.UI;
+using ZenEditor.UiLayoutEditor.Integration;
 using ZenEditor.UiLayoutEditor.Model;
 using ZenEditor.UiLayoutEditor.TestSupport;
 using ZenEditor.UiLayoutEditor.ViewModels;
@@ -20,6 +27,12 @@ namespace ZenEditor.UITests
     {
         private static (UiLayoutEditorViewModel Vm, UiLayoutEditorView View, UiLayoutAsset Asset) Mount()
         {
+            (UiLayoutEditorViewModel vm, UiLayoutEditorView view, UiLayoutAsset asset, _) = MountInWindow();
+            return (vm, view, asset);
+        }
+
+        private static (UiLayoutEditorViewModel Vm, UiLayoutEditorView View, UiLayoutAsset Asset, Window Window) MountInWindow()
+        {
             var asset = new UiLayoutAsset { Markup = UiLayoutTestFixture.EmptyOverlayMarkup };
             var vm = new UiLayoutEditorViewModel(
                 asset, UiLayoutTestFixture.Registry(), UiLayoutTestFixture.Catalog(), virtualPath: "/Game/UI/Hud");
@@ -27,7 +40,16 @@ namespace ZenEditor.UITests
             var window = new Window { Content = view, Width = 1200, Height = 700 };
             window.Show();
             window.UpdateLayout();
-            return (vm, view, asset);
+            return (vm, view, asset, window);
+        }
+
+        private static (MenuService Menus, CommandRegistry Commands) WidgetMenu()
+        {
+            var commands = new CommandRegistry();
+            var keymap = new Keymap();
+            var menus = new MenuService(commands, keymap);
+            UiLayoutEditorContribution.RegisterWidgetCommands(commands, keymap, menus);
+            return (menus, commands);
         }
 
         private static List<string> PropertyPaths(UiLayoutEditorViewModel vm) =>
@@ -197,6 +219,92 @@ namespace ZenEditor.UITests
             Assert.Same(vm.Roots[0], vm.SelectedNode);
 
             Assert.NotNull(view.PreviewViewportHost);
+        }
+
+        [AvaloniaFact]
+        public void PreviewResolution_DefaultsTo1080p_AndTheComboBoxDrivesIt()
+        {
+            // 決めた解像度はペインの大きさと無関係(プレビューはこの大きさで並べて枠に収める)。
+            (UiLayoutEditorViewModel vm, UiLayoutEditorView view, UiLayoutAsset asset) = Mount();
+            Assert.Equal((1920u, 1080u), (vm.PreviewResolution.Width, vm.PreviewResolution.Height));
+            string markup = asset.Markup;
+
+            ComboBox combo = view.FindControl<ComboBox>("PreviewResolution")!;
+            Assert.Same(vm.PreviewResolution, combo.SelectedItem);
+            combo.SelectedItem = vm.PreviewResolutions.Single(r => r.Height > r.Width);
+            Assert.Equal((1080u, 1920u), (vm.PreviewResolution.Width, vm.PreviewResolution.Height));
+            Assert.Equal(markup, asset.Markup); // 見る側の設定 = アセットは変えない
+            Assert.False(vm.IsDirty);
+        }
+
+        [AvaloniaFact]
+        public void WidgetContextMenu_ListsEditAndOrder_EnabledBySelection_AndRunsOnTheEditor()
+        {
+            (UiLayoutEditorViewModel vm, UiLayoutEditorView view, _) = Mount();
+            (MenuService menus, CommandRegistry commands) = WidgetMenu();
+            CommandContext Ctx() => new() { Source = vm };
+
+            // 階層とプレビューは同じメニューを開く。
+            Assert.Equal(UiLayoutEditorMenuIds.WidgetContextMenu,
+                MenuExtensions.GetContextMenuId(view.FindControl<TreeDataGrid>("Hierarchy")!));
+            Assert.Equal(UiLayoutEditorMenuIds.WidgetContextMenu, MenuExtensions.GetContextMenuId(view.PreviewViewportHost!));
+
+            IReadOnlyList<MenuNode> rootMenu = menus.Build(UiLayoutEditorMenuIds.WidgetContextMenu, Ctx());
+            List<MenuNode> items = rootMenu.Where(n => !n.IsSeparator).ToList();
+            Assert.Equal(new[] { "Duplicate", "Delete", "Move Up", "Move Down" }, items.Select(n => n.Label));
+            Assert.Contains(rootMenu, n => n.IsSeparator); // Edit と Order の間
+            Assert.All(items, n => Assert.False(n.IsEnabled)); // ルート選択 = 消せない・動かせない
+            Assert.Equal(new KeyChord(ModKeys.Ctrl, "D"), items[0].InputGesture);
+
+            UiWidgetNode first = vm.AddFromPalette("UiButton")!;
+            vm.SelectedNode = vm.Roots[0];
+            UiWidgetNode second = vm.AddFromPalette("UiTextBlock")!;
+            Assert.All(menus.Build(UiLayoutEditorMenuIds.WidgetContextMenu, Ctx()).Where(n => !n.IsSeparator),
+                n => Assert.True(n.IsEnabled));
+
+            Assert.True(commands.TryInvoke("UiLayout.MoveUp", Ctx()));
+            Assert.Equal(0, second.IndexInParent);
+            Assert.True(commands.TryInvoke("UiLayout.Delete", Ctx()));
+            Assert.Same(first, Assert.Single(vm.Roots[0].Children));
+            Assert.False(commands.TryInvoke("UiLayout.Delete", new CommandContext { Source = new object() })); // 別の文脈には効かない
+        }
+
+        /// <summary>メニューの対象 = 右クリックした行(TreeDataGrid が右押下でも行を選ぶ。その挙動に依存しているので固定する)。</summary>
+        [AvaloniaFact]
+        public void RightPressOnAHierarchyRow_SelectsIt_BeforeTheMenuOpens()
+        {
+            // 階層の行を実体化させる(テスト用アプリは Fluent だけ。TreeDataGrid のテンプレートはエディタ本体の App が足している)。
+            var treeTheme = new Avalonia.Markup.Xaml.Styling.StyleInclude(new System.Uri("avares://ZenEditor.UITests/"))
+            {
+                Source = new System.Uri("avares://Avalonia.Controls.TreeDataGrid/Themes/Fluent.axaml"),
+            };
+            Application.Current!.Styles.Add(treeTheme);
+            try
+            {
+                RightPressSelectsRow();
+            }
+            finally
+            {
+                Application.Current.Styles.Remove(treeTheme);
+            }
+        }
+
+        private static void RightPressSelectsRow()
+        {
+            (UiLayoutEditorViewModel vm, UiLayoutEditorView view, _, Window window) = MountInWindow();
+            UiWidgetNode button = vm.AddFromPalette("UiButton")!;
+            vm.SelectedNode = vm.Roots[0];
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            List<TreeDataGridRow> rows = view.FindControl<TreeDataGrid>("Hierarchy")!.GetVisualDescendants()
+                .OfType<TreeDataGridRow>().ToList();
+            TreeDataGridRow row = rows.Single(r => ReferenceEquals(r.Model, button));
+            Point center = row.TranslatePoint(new Point(row.Bounds.Width / 2, row.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(center, MouseButton.Right);
+            window.MouseUp(center, MouseButton.Right);
+
+            Assert.Same(button, vm.SelectedNode);
         }
 
         [AvaloniaFact]

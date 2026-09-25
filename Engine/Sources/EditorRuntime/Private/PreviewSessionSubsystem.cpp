@@ -551,8 +551,10 @@ namespace zen
 			{
 				// view はこの呼び出しの間だけ有効 = 文字列は保留操作へコピーする。
 				_ops.push_back(PendingOp{ .kind = OpKind::UiLayoutState, .sessionId = msg.sessionId,
+					.value = static_cast<int32_t>(msg.designWidth),
 					.path = String{ ToStringView(view.ResolveOr(msg.markup)) },
-					.text = String{ ToStringView(view.ResolveOr(msg.selectedPath)) } });
+					.text = String{ ToStringView(view.ResolveOr(msg.selectedPath)) },
+					.value2 = static_cast<int32_t>(msg.designHeight) });
 			});
 		messages.Register<MeshPreviewCollisionMsg>(
 			[this](const MeshPreviewCollisionMsg& msg, const ProductView<MeshPreviewCollisionMsg>& view)
@@ -972,7 +974,8 @@ namespace zen
 						session.ShowUiLayout();
 						if (const auto deferred{ _deferredUiLayoutState.find(op.sessionId) }; deferred != _deferredUiLayoutState.end())
 						{
-							session.SetUiLayoutPreviewState(deferred->second.path.ToView(), deferred->second.text.ToView());
+							session.SetUiLayoutPreviewState(deferred->second.path.ToView(), deferred->second.text.ToView(),
+								deferred->second.value, deferred->second.value2);
 							_deferredUiLayoutState.erase(deferred);
 						}
 					}
@@ -1114,7 +1117,7 @@ namespace zen
 			{
 				if (PreviewViewportSession* session{ Find(op.sessionId) })
 				{
-					session->SetUiLayoutPreviewState(op.path.ToView(), op.text.ToView());
+					session->SetUiLayoutPreviewState(op.path.ToView(), op.text.ToView(), op.value, op.value2);
 				}
 				else
 				{

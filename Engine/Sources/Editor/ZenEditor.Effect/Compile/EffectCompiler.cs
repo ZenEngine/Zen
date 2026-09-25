@@ -458,6 +458,11 @@ namespace ZenEditor.Effect.Compile
                     diagnostics.Add(new EffectDiagnostic(EffectDiagnosticSeverity.Error,
                         $"{prefix}Input '{input.Name}' の既定値: {problem}", Code: "ZFX0004", Hint: EffectTypes.ExactIntegerHint));
                 }
+                if (input.Display != EffectValueDisplay.Value && input.Type is not (EffectValueType.Float3 or EffectValueType.Float4))
+                {
+                    diagnostics.Add(EffectDiagnostic.Warning(
+                        $"{prefix}Input '{input.Name}' の色表示は float3 / float4 だけです(数値の欄で表示します)。"));
+                }
             }
         }
 

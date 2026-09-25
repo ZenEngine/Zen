@@ -30,6 +30,11 @@ namespace zen
 	* - ストローク終了(release)で、触ったセクタの Paint 層差分を読み戻して TerrainEditSectorDeltaMsg で
 	*   エディタへ返し(保存/Undo の正本はエディタ)、合成済み高さで ResTerrain の物理高さと Jolt Body を更新する。
 	* - TerrainEditUploadDeltaMsg(Undo/Redo・復元)でセクタ差分を上書きする。
+	* - 書き込み先(ProceduralLandscape.md §8.2): 編集セッションは (地形, layerId, heightAlpha, heightUnit) に束縛する
+	*   (α/単位の変更はエディタが先に base 補正を送るので、読み戻し後に張り直せば表示は変わらない)。
+	*   ツール状態の層が変わってもドラッグ中・読み戻し待ちの間は保留し、終わってから張り直す(返す差分は常にセッションの層)。
+	*   canWrite=0 の間はストロークを始めない。
+	* - ツール有効中はホバー位置にブラシ円を描く(外周 = 半径 = 重み 0、内周 = 半径×硬さ = 平坦部の端。スタンプと同じ値)。
 	* - TerrainErosionBakeMsg で侵食ベイク(RenderScene の TerrainErosionBake)を回し、完了後に全セクタの差分を
 	*   strokeId 最上位ビット付きの TerrainEditSectorDeltaMsg で返す(エディタが Procedural 層 "Erosion" へ書く)。
 	*   物理高さと Jolt Body を侵食後で更新し、編集セッションを張り直して表示も更新する。
@@ -53,7 +58,8 @@ namespace zen
 		struct Tool final
 		{
 			bool enabled{ false };
-			uint32_t layerIndex{ 0 };
+			bool canWrite{ false };
+			Guid layerId{};
 			TerrainBrushParams params{};
 		};
 		[[nodiscard]] bool EnsureSession();  // 地形を見つけてセッションを開始(済みなら true)
@@ -75,8 +81,14 @@ namespace zen
 		*/
 		void ValidateTerrainBindings();
 		[[nodiscard]] uint64_t CurrentTerrainSerial(EntityHandle entity) const;
-		void UploadDelta(uint32_t sectorX, uint32_t sectorZ, Span<const uint8_t> bytes, bool initial);
+		void UploadDelta(const Guid& layerId, uint32_t sectorX, uint32_t sectorZ, Span<const uint8_t> bytes, bool initial);
 		[[nodiscard]] bool IntersectTerrain(float px, float py, Vector3f& outHit) const;
+		/** セッションの束縛(層・alpha・単位)がツール状態と一致するか(不一致 = 張り直し待ち)。 */
+		[[nodiscard]] bool SessionMatchesTool() const noexcept;
+		/** 今ストロークを始めてよいか(書ける層がセッションに束縛済みで、ツールもそれを指している)。 */
+		[[nodiscard]] bool CanStartStroke() const noexcept;
+		/** ブラシ円(ホバー位置。painting = ストローク中、writable = 書ける)。 */
+		void DrawBrushRing(const Vector3f& center, bool painting, bool writable) const;
 
 		World& _world;
 		ResourceManager& _resources;
@@ -91,11 +103,17 @@ namespace zen
 		bool _sessionActive{ false };
 		bool _wasDragging{ false };
 		bool _haveLastStamp{ false };
+		bool _strokeBlocked{ false };
+		bool _strokeInvert{ false };         // 押した時点で Shift = 盛る ⇄ 削る(離すまで変えない)        // 押した時点で書けなかった(離すまでスタンプしない。途中で書けるようになっても始めない)
+		bool _blockedLogged{ false };        // 書けない旨のログをドラッグ 1 回につき 1 回に抑える
 		uint32_t _pendingReadbackFrames{ 0 }; // UploadDelta 後の読み戻し待ち(フレーム数)
 		EntityHandle _terrainEntity{};
 		Guid _terrainGuid{};
 		uint64_t _sessionTerrainSerial{ 0 }; // 編集セッションが掴んでいる GPU 実体の Serial
 		uint32_t _sessionId{ 0 };            // EnsureSession がセッションを張るたびに増やす(0 = 未開始。SessionBegan で送る)
+		Guid _sessionLayerId{};              // セッションが束縛している層(空 = 書き込み先なし)
+		float _sessionHeightAlpha{ 1.0f };
+		float _sessionHeightUnit{ 0.01f };
 		Vector3f _terrainTranslation{ 0.0f, 0.0f, 0.0f };
 		Vector3f _lastStamp{ 0.0f, 0.0f, 0.0f };
 		uint32_t _strokeId{ 0 };

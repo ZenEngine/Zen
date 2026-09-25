@@ -271,6 +271,8 @@ namespace zen
 	* エディタ → ランタイム: UI レイアウトのライブプレビューの状態(宣言的全量。UiLayoutEditor.md P2)。
 	* markup = オーサリング JSON(前回と同じなら作り直さない = アニメ状態を飛ばさない)。
 	* selectedPath = 選択ノードのデータ子インデックス列("0/2/1"、ルート = ""、解釈できなければ選択なし)。
+	* designWidth / designHeight = 決めた解像度(論理px)。UI はこの大きさでレイアウトし、窓に収まる倍率で映す
+	* (窓の大きさでレイアウトが変わらない)。0 = 既定(1920x1080)。
 	*/
 	ZNSTRUCT(Product, CsWriter)
 	struct SetUiLayoutPreviewStateMsg final
@@ -278,11 +280,15 @@ namespace zen
 		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
 		ZNPROPERTY(Field = 2) ProductStringRef markup{};
 		ZNPROPERTY(Field = 3) ProductStringRef selectedPath{};
+		ZNPROPERTY(Field = 4) uint32_t designWidth{ 0 };
+		ZNPROPERTY(Field = 5) uint32_t designHeight{ 0 };
 	};
 
 	/**
 	* ランタイム → エディタ: UI レイアウトプレビューの出来事。kind: 0 = クリックでノードを選んだ(text = パス)、
-	* 1 = マークアップを表示した、2 = マークアップを読めなかった(text = 理由。表示は前の状態のまま)。
+	* 1 = マークアップを表示した、2 = マークアップを読めなかった(text = 理由。表示は前の状態のまま)、
+	* 3 = ドラッグで動かした(text = "パス|x|y"、anchorOffset の確定値)、
+	* 4 = 右クリックでメニューを求めた(text = "パス|x|y"、x/y = 窓のクライアント物理 px。選択は直前の 0 で済んでいる)。
 	*/
 	ZNSTRUCT(Product, CsReader)
 	struct UiLayoutPreviewEventMsg final
@@ -687,22 +693,29 @@ namespace zen
 	/**
 	* エディタ → ランタイム: 地形ブラシツールの状態(宣言的全量。変更のたび送る)。
 	* enabled=1 の間、ランタイムは担当ビューポートの素の LMB ドラッグをブラシとして捕捉し、World 内の
-	* 最初の TerrainComponent の Paint 層(layerIndex)に適用する。ストローク終了(release)ごとに触った
-	* セクタの差分を TerrainEditSectorDeltaMsg で返す。
+	* 最初の TerrainComponent の編集層 layerId に適用する。ストローク終了(release)ごとに触った
+	* セクタの差分を TerrainEditSectorDeltaMsg で返す。ブラシ円はランタイムが描く(ProceduralLandscape.md §8.2 (f))。
+	* 書き込み先はエディタが決め、ランタイムは編集セッションに束縛する(§8.2 (c)): layerId が変わってもドラッグ中・
+	* 読み戻し待ちの間は保留し、終わってからセッションを張り直す。heightAlpha/heightUnit の変更も張り直し(エディタは先に
+	* TerrainEditBaseAdjustMsg で寄与の差を送る)。
+	* canWrite=0(書ける層が無い・ロック・非表示・alpha 0)の間はストロークを始めない(円は「編集不可」の色)。
 	*/
 	ZNSTRUCT(Product, CsWriter)
 	struct TerrainBrushToolMsg final
 	{
 		ZNPROPERTY(Field = 1) uint8_t enabled{ 0 };
 		ZNPROPERTY(Field = 2) uint8_t mode{ 0 };        // 0 Raise / 1 Lower / 2 Flatten(TerrainBrushMode)
-		ZNPROPERTY(Field = 3) uint16_t _reserved0{ 0 };
-		ZNPROPERTY(Field = 4) uint32_t layerIndex{ 0 };  // TerrainAsset.EditLayers の index
+		ZNPROPERTY(Field = 3) uint8_t canWrite{ 0 };
+		ZNPROPERTY(Field = 11) uint8_t _reserved0{ 0 };
+		// Field 4 = 旧 layerIndex(uint32。2026-09-25 に layerId へ置換 = 欠番)
 		ZNPROPERTY(Field = 5) float radius{ 8.0f };
 		ZNPROPERTY(Field = 6) float hardness{ 0.5f };
 		ZNPROPERTY(Field = 7) float strength{ 0.5f };    // m / スタンプ(筆圧 1)
 		ZNPROPERTY(Field = 8) float targetHeight{ 0.0f };
 		ZNPROPERTY(Field = 9) float heightAlpha{ 1.0f }; // 層の alpha / 単位(合成に使う。エディタの層設定の写し)
 		ZNPROPERTY(Field = 10) float heightUnit{ 0.01f };
+		/** 書き込み先の編集層(TerrainEditLayer.Id)。空 = 書き込み先なし。ランタイムは反響するだけ(層構成を知らない)。 */
+		ZNPROPERTY(Field = 13) Guid layerId{};
 	};
 
 	/**
@@ -723,34 +736,58 @@ namespace zen
 		* 違う id を捨てる(張り直し前のセッション宛ての差分を新しいセッションへ当てない)。0 = 不明(旧送信側)で受理。
 		*/
 		ZNPROPERTY(Field = 6) uint32_t sessionId{ 0 };
+		/**
+		* 宛先の層(セッションが束縛している層 = TerrainEditSessionBeganMsg::layerId の反響)。ランタイムは違う層宛てを捨てる
+		* (セッションの delta テクスチャは 1 層ぶんなので、別層の値を当てると表示が狂う)。
+		*/
+		ZNPROPERTY(Field = 7) Guid layerId{};
 	};
 
 	/**
-	* ランタイム → エディタ: 地形編集セッションが始まった(対象アセットとセクタ数)。エディタは Paint 層(layerIndex)に
-	* 既存の差分があるセクタを TerrainEditUploadDeltaMsg(initial=1)で送り返す(cooked との二重適用を防ぐ)。
+	* エディタ → ランタイム: セッション外の層の変化を base に足す(ProceduralLandscape.md §8.2 (e))。
+	* offsets = float32 LE 257²(m。エディタが α·u·(後 − 前) を計算する。int16 差は範囲を超え得るので float)。
+	* 別層のストローク / 侵食層の Undo/Redo、層の可視・alpha の変更(段階 3)で使う。宛先セッションの照合は Upload と同じ。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct TerrainEditBaseAdjustMsg final
+	{
+		ZNPROPERTY(Field = 1) uint32_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t sectorX{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t sectorZ{ 0 };
+		ZNPROPERTY(Field = 4) uint32_t _reserved0{ 0 };
+		ZNPROPERTY(Field = 5) ProductSpan<uint8_t> offsets{};
+	};
+
+	/**
+	* ランタイム → エディタ: 地形編集セッションが始まった(対象アセット・束縛した層・セクタ数)。エディタは**この layerId の層**
+	* (現在の選択ではない)に既存の差分があるセクタを TerrainEditUploadDeltaMsg(initial=1)で送り返す(cooked との二重適用を防ぐ)。
+	* layerId が空 = 書き込み先なしのセッション(円の表示だけ。initial は不要)。
 	*/
 	ZNSTRUCT(Product, CsReader)
 	struct TerrainEditSessionBeganMsg final
 	{
 		ZNPROPERTY(Field = 1) Guid terrainGuid{};
-		ZNPROPERTY(Field = 2) uint32_t layerIndex{ 0 };
+		// Field 2 = 旧 layerIndex(2026-09-25 に layerId へ置換 = 欠番)
 		ZNPROPERTY(Field = 3) uint32_t sectorsX{ 0 };
 		ZNPROPERTY(Field = 4) uint32_t sectorsZ{ 0 };
 		/** セッション開始ごとに増える id(1 始まり)。エディタは以後の TerrainEditUploadDeltaMsg::sessionId に載せて返す。 */
 		ZNPROPERTY(Field = 5) uint32_t sessionId{ 0 };
+		ZNPROPERTY(Field = 6) Guid layerId{};
 	};
 
 	/**
 	* ランタイム → エディタ: ストローク終了時に触ったセクタの Paint 層差分(int16 LE 257²)。エディタは
 	* TerrainAsset の EditLayerHeightDeltas[layer] のセクタ矩形へ書き戻し、Undo 用に前後を保持する。
 	* terrainGuid = 地形アセット、strokeId = 同じストロークのセクタ群をまとめる id(Undo 1 段)。
+	* layerId = **セッションが束縛している層**(ツールの現在値ではない。ストローク中に選択が変わっても開始時の層)。
+	* 侵食結果は layerId が空(strokeId の kTerrainErosionStrokeIdBit で区別し、エディタが Procedural 層 "Erosion" を探す/作る)。
 	*/
 	ZNSTRUCT(Product, CsReader)
 	struct TerrainEditSectorDeltaMsg final
 	{
 		ZNPROPERTY(Field = 1) Guid terrainGuid{};
 		ZNPROPERTY(Field = 2) uint32_t strokeId{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t layerIndex{ 0 };
+		// Field 3 = 旧 layerIndex(2026-09-25 に layerId へ置換 = 欠番)
 		ZNPROPERTY(Field = 4) uint32_t sectorX{ 0 };
 		ZNPROPERTY(Field = 5) uint32_t sectorZ{ 0 };
 		ZNPROPERTY(Field = 6) uint32_t sectorsX{ 0 };  // 地形のセクタ数(エディタが source 寸法と突き合わせる)
@@ -759,18 +796,17 @@ namespace zen
 		ZNPROPERTY(Field = 8) uint32_t sectorCount{ 0 };
 		ZNPROPERTY(Field = 9) uint32_t sectorIndex{ 0 };
 		ZNPROPERTY(Field = 10) ProductSpan<uint8_t> delta{};
+		ZNPROPERTY(Field = 11) Guid layerId{};
 	};
 
 	/** 侵食ベイクの結果は TerrainEditSectorDeltaMsg で返す。その strokeId にこのビットが立つ(ブラシのストロークと区別)。 */
 	inline constexpr uint32_t kTerrainErosionStrokeIdBit{ 0x80000000u };
-	/** 侵食ベイクの結果の layerIndex。エディタが地形の Procedural 層 "Erosion" を探す/作る(ランタイムは層構成を知らない)。 */
-	inline constexpr uint32_t kTerrainErosionLayerAuto{ 0xFFFFFFFFu };
 
 	/**
 	* エディタ → ランタイム: 侵食ベイクの開始(ProceduralLandscape.md §3.1 Procedural 層 / §9 L7)。World 内の最初の地形の
 	* LOD0 合成済み高さ(物理高さ)を入力に GPU ベイク(RenderScene::GetTerrainErosionBake)を回し、完了したら全セクタの
 	* 差分(後 − 前 / heightUnit)を TerrainEditSectorDeltaMsg(strokeId = kTerrainErosionStrokeIdBit | bakeId、
-	* layerIndex = kTerrainErosionLayerAuto)で返し、物理と表示を侵食後の高さへ更新する。パラメータは TerrainErosionParams と 1:1。
+	* layerId = 空)で返し、物理と表示を侵食後の高さへ更新する。パラメータは TerrainErosionParams と 1:1。
 	*/
 	ZNSTRUCT(Product, CsWriter)
 	struct TerrainErosionBakeMsg final

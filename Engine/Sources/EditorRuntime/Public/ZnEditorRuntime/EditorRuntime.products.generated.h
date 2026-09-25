@@ -308,32 +308,38 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::SetUiLayoutPreviewStateMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0xEC5DE298u };
-		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kVersion{ 0x702E58C3u };
+		static constexpr uint32_t kSize{ 32u };
 		static constexpr uint32_t kTypeKey{ 0x3BA9C530u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::TerrainBrushToolMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0x988CA418u };
-		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kVersion{ 0xED12BC1Cu };
+		static constexpr uint32_t kSize{ 48u };
 		static constexpr uint32_t kTypeKey{ 0x435B33D0u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::TerrainEditBaseAdjustMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0x15309A1Eu };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0xF33E814Au }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::TerrainEditSectorDeltaMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0xBE01C5ADu };
-		static constexpr uint32_t kSize{ 56u };
+		static constexpr uint32_t kVersion{ 0x1A2A0D7Bu };
+		static constexpr uint32_t kSize{ 72u };
 		static constexpr uint32_t kTypeKey{ 0x99F51B16u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::TerrainEditSessionBeganMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0x39CC6CD2u };
-		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kVersion{ 0xD47AF69Au };
+		static constexpr uint32_t kSize{ 48u };
 		static constexpr uint32_t kTypeKey{ 0x417D3923u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::TerrainEditUploadDeltaMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0xCED059D7u };
-		static constexpr uint32_t kSize{ 28u };
+		static constexpr uint32_t kVersion{ 0xFA2EE480u };
+		static constexpr uint32_t kSize{ 48u };
 		static constexpr uint32_t kTypeKey{ 0xCB1815E9u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::TerrainErosionBakeMsg> final

@@ -26,21 +26,30 @@ namespace ZenEditor.Primitives
             High != other.High ? High.CompareTo(other.High) : Low.CompareTo(other.Low);
 
         /// <summary>標準的な Guid 文字列("xxxxxxxx-xxxx-…")。</summary>
-        public override string ToString()
+        public override string ToString() => ToGuid().ToString();
+
+        /// <summary>System.Guid から(バイト列 = <see cref="ToGuid"/> と往復一致)。IPC で Guid の id を wire へ載せるとき。</summary>
+        public static AssetId FromGuid(Guid guid)
+        {
+            Span<byte> bytes = stackalloc byte[16];
+            guid.TryWriteBytes(bytes);
+            return FromBytes(bytes);
+        }
+
+        /// <summary>System.Guid へ(<see cref="FromGuid"/> の逆)。</summary>
+        public Guid ToGuid()
         {
             Span<byte> bytes = stackalloc byte[16];
             BinaryPrimitives.WriteUInt64LittleEndian(bytes, Low);
             BinaryPrimitives.WriteUInt64LittleEndian(bytes[8..], High);
-            return new Guid(bytes).ToString();
+            return new Guid(bytes);
         }
 
         public static bool TryParse(string? input, out AssetId result)
         {
             if (Guid.TryParse(input, out Guid guid))
             {
-                Span<byte> bytes = stackalloc byte[16];
-                guid.TryWriteBytes(bytes);
-                result = FromBytes(bytes);
+                result = FromGuid(guid);
                 return true;
             }
             result = default;

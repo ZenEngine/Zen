@@ -129,6 +129,8 @@ namespace ZenEditor.App
             services.AddSingleton<ViewportViewModel>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();
+            services.AddSingleton<Viewport.TerrainToolState>();       // Terrain パネルの表示状態(書き手 = TerrainEditContribution)
+            services.AddSingleton<TerrainToolPanelViewModel>();
             services.AddSingleton<ToastHostViewModel>(); // トーストオーバーレイ(IToastService を購読)
             services.AddSingleton<StatusBarViewModel>(); // 下端ステータスバー(IProgressService を購読)
             services.AddSingleton<MainWindowViewModel>();

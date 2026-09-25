@@ -54,6 +54,12 @@ namespace ZenEditor.App.Docking
         public HistoryPanelTool(object contentViewModel) : base(contentViewModel) { }
     }
 
+    /// <summary>地形ツール(ProceduralLandscape.md §8.2 (g))。</summary>
+    public sealed class TerrainToolPanelTool : ToolViewModelBase
+    {
+        public TerrainToolPanelTool(object contentViewModel) : base(contentViewModel) { }
+    }
+
     /// <summary>中央のビューポート（埋め込みランタイム）。</summary>
     public sealed class ViewportTool : ToolViewModelBase
     {

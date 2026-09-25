@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Effect;
 using ZenEditor.Effect.Compile;
 using ZenEditor.Effect.Editing;
+using ZenEditor.EffectEditor.Properties;
 using ZenEditor.Mathematics;
 
 namespace ZenEditor.EffectEditor.ViewModels
@@ -19,30 +20,32 @@ namespace ZenEditor.EffectEditor.ViewModels
         ParentInput,
     }
 
-    /// <summary>参照先の Input 1 つの結び付けの編集子。</summary>
+    /// <summary>参照先の Input 1 つの結び付けの編集子。定数の欄は共通の詳細パネルの部品(参照先の Input の型と見せ方)。</summary>
     public sealed partial class EffectReferenceInputItem : ObservableObject
     {
         private readonly EffectDocument _document;
         private readonly Guid _referenceId;
         private bool _syncing;
 
-        public EffectReferenceInputItem(EffectDocument document, Guid referenceId, EffectInput declaration)
+        public EffectReferenceInputItem(EffectDocument document, EffectFieldFactory fields, Guid referenceId, EffectInput declaration)
         {
             _document = document;
             _referenceId = referenceId;
             Declaration = declaration;
+            ValueField = fields.Create(declaration.Name, declaration.Type, declaration.Display, declaration.Default,
+                () => Binding is { Source: EffectReferenceInputSource.Constant } b ? b.Value : Declaration.Default,
+                v => _document.EditReferenceInput(_referenceId, Name, b => b.Value = v));
         }
 
-        /// <summary>参照先の Input の宣言(名前・型・既定値)。</summary>
+        /// <summary>参照先の Input の宣言(名前・型・既定値・見せ方)。</summary>
         public EffectInput Declaration { get; }
+
+        /// <summary>定数の欄。</summary>
+        public EffectValueField ValueField { get; }
 
         public string Name => Declaration.Name;
 
         public string TypeName => EffectTypes.SlangName(Declaration.Type);
-
-        public int Dimension => EffectTypes.ComponentCount(Declaration.Type);
-
-        public bool IsInteger => Declaration.Type is EffectValueType.Int or EffectValueType.Uint or EffectValueType.Bool;
 
         public IReadOnlyList<EffectReferenceInputChoice> SourceChoices { get; } = Enum.GetValues<EffectReferenceInputChoice>();
 
@@ -58,11 +61,9 @@ namespace ZenEditor.EffectEditor.ViewModels
         public bool IsParentInput => Source == EffectReferenceInputChoice.ParentInput;
         public bool IsDefault => Source == EffectReferenceInputChoice.Default;
 
-        [ObservableProperty] public partial double X { get; set; }
-        [ObservableProperty] public partial double Y { get; set; }
-        [ObservableProperty] public partial double Z { get; set; }
-        [ObservableProperty] public partial double W { get; set; }
         [ObservableProperty] public partial string? ParentInput { get; set; }
+
+        private EffectReferenceInput? Binding => _document.FindReference(_referenceId)?.Inputs.FirstOrDefault(i => i.Name == Name);
 
         public void Sync(EffectReference reference)
         {
@@ -73,9 +74,8 @@ namespace ZenEditor.EffectEditor.ViewModels
                 Source = binding == null ? EffectReferenceInputChoice.Default
                     : binding.Source == EffectReferenceInputSource.Input ? EffectReferenceInputChoice.ParentInput
                     : EffectReferenceInputChoice.Constant;
-                Vector4 v = binding is { Source: EffectReferenceInputSource.Constant } ? binding.Value : Declaration.Default;
-                X = v.X; Y = v.Y; Z = v.Z; W = v.W;
                 ParentInput = binding?.Input;
+                ValueField.Refresh();
                 OnPropertyChanged(nameof(ParentInputChoices));
             }
             finally
@@ -111,25 +111,6 @@ namespace ZenEditor.EffectEditor.ViewModels
             });
         }
 
-        partial void OnXChanged(double value) => SetComponent(0, value);
-        partial void OnYChanged(double value) => SetComponent(1, value);
-        partial void OnZChanged(double value) => SetComponent(2, value);
-        partial void OnWChanged(double value) => SetComponent(3, value);
-
-        private void SetComponent(int index, double value)
-        {
-            if (_syncing || Source != EffectReferenceInputChoice.Constant)
-            {
-                return;
-            }
-            _document.EditReferenceInput(_referenceId, Name, b =>
-            {
-                Vector4 v = b.Value;
-                v[index] = (float)value;
-                b.Value = v;
-            });
-        }
-
         partial void OnParentInputChanged(string? value)
         {
             if (!_syncing && Source == EffectReferenceInputChoice.ParentInput)
@@ -146,14 +127,32 @@ namespace ZenEditor.EffectEditor.ViewModels
     public sealed partial class EffectReferenceDetails : EffectDetails
     {
         private readonly Guid _referenceId;
+        private readonly EffectFieldFactory _fields;
         private AssetId _resolvedFor;
         private EffectReferenceTarget? _target;
 
-        public EffectReferenceDetails(EffectDocument document, Guid referenceId) : base(document)
+        public EffectReferenceDetails(EffectDocument document, EffectFieldFactory fields, Guid referenceId) : base(document)
         {
             _referenceId = referenceId;
+            _fields = fields;
+            // 配置も共通の詳細パネルの部品(位置 / 回転 = VectorBox、スケール = 数値)。
+            PositionField = fields.Create("Position", EffectValueType.Float3, EffectValueDisplay.Value, default,
+                () => Reference is { } r ? new Vector4(r.Position.X, r.Position.Y, r.Position.Z, 0f) : default,
+                v => Document.EditReference(_referenceId, r => r.Position = new Vector3(v.X, v.Y, v.Z)));
+            RotationField = fields.Create("Rotation", EffectValueType.Float3, EffectValueDisplay.Value, default,
+                () => Reference is { } r ? new Vector4(r.Rotation.X, r.Rotation.Y, r.Rotation.Z, 0f) : default,
+                v => Document.EditReference(_referenceId, r => r.Rotation = new Vector3(v.X, v.Y, v.Z)));
+            ScaleField = fields.Create("Scale", EffectValueType.Float, EffectValueDisplay.Value, new Vector4(1f, 0f, 0f, 0f),
+                () => new Vector4(Reference?.Scale ?? 1f, 0f, 0f, 0f),
+                v => Document.EditReference(_referenceId, r => r.Scale = Math.Max(0.001f, v.X)));
             Sync();
         }
+
+        public EffectValueField PositionField { get; }
+
+        public EffectValueField RotationField { get; }
+
+        public EffectValueField ScaleField { get; }
 
         private EffectReference? Reference => Document.FindReference(_referenceId);
 
@@ -166,14 +165,6 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         /// <summary>参照先の Effect(保存済みのソースを読む。編集中の未保存の内容は保存するまで映らない)。</summary>
         [ObservableProperty] public partial AssetId EffectId { get; set; }
-
-        [ObservableProperty] public partial double PositionX { get; set; }
-        [ObservableProperty] public partial double PositionY { get; set; }
-        [ObservableProperty] public partial double PositionZ { get; set; }
-        [ObservableProperty] public partial double RotationX { get; set; }
-        [ObservableProperty] public partial double RotationY { get; set; }
-        [ObservableProperty] public partial double RotationZ { get; set; }
-        [ObservableProperty] public partial double Scale { get; set; }
 
         /// <summary>参照先の要約(Part の数など)か、読めない理由。</summary>
         [ObservableProperty] public partial string TargetSummary { get; set; } = string.Empty;
@@ -194,9 +185,9 @@ namespace ZenEditor.EffectEditor.ViewModels
             Name = r.Name;
             Enabled = r.Enabled;
             EffectId = r.Effect;
-            PositionX = r.Position.X; PositionY = r.Position.Y; PositionZ = r.Position.Z;
-            RotationX = r.Rotation.X; RotationY = r.Rotation.Y; RotationZ = r.Rotation.Z;
-            Scale = r.Scale;
+            PositionField.Refresh();
+            RotationField.Refresh();
+            ScaleField.Refresh();
 
             if (_resolvedFor != r.Effect || _target == null)
             {
@@ -207,7 +198,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 {
                     foreach (EffectInput input in _target.Asset.Inputs)
                     {
-                        Inputs.Add(new EffectReferenceInputItem(Document, _referenceId, input));
+                        Inputs.Add(new EffectReferenceInputItem(Document, _fields, _referenceId, input));
                     }
                 }
                 OnPropertyChanged(nameof(HasInputs));
@@ -241,13 +232,6 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         partial void OnEnabledChanged(bool value) => Edit(r => r.Enabled = value);
         partial void OnEffectIdChanged(AssetId value) => Edit(r => r.Effect = value);
-        partial void OnPositionXChanged(double value) => Edit(r => r.Position = new Vector3((float)value, r.Position.Y, r.Position.Z));
-        partial void OnPositionYChanged(double value) => Edit(r => r.Position = new Vector3(r.Position.X, (float)value, r.Position.Z));
-        partial void OnPositionZChanged(double value) => Edit(r => r.Position = new Vector3(r.Position.X, r.Position.Y, (float)value));
-        partial void OnRotationXChanged(double value) => Edit(r => r.Rotation = new Vector3((float)value, r.Rotation.Y, r.Rotation.Z));
-        partial void OnRotationYChanged(double value) => Edit(r => r.Rotation = new Vector3(r.Rotation.X, (float)value, r.Rotation.Z));
-        partial void OnRotationZChanged(double value) => Edit(r => r.Rotation = new Vector3(r.Rotation.X, r.Rotation.Y, (float)value));
-        partial void OnScaleChanged(double value) => Edit(r => r.Scale = (float)Math.Max(0.001, value));
 
         /// <summary>参照先の Part をこの Effect へコピーして参照を外す(Undo 1 件)。</summary>
         [RelayCommand]

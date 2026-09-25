@@ -335,14 +335,15 @@ namespace zen
 		it->second.drawUser = user;
 	}
 
-	void UiRenderer::SetWindowGameUiSource(UiWindow& window, const ui::UiDrawList* const drawList, const float contentScale)
+	void UiRenderer::SetWindowGameUiSource(UiWindow& window, const ui::UiDrawList* const drawList, const float contentScale,
+		const Vector2f origin)
 	{
 		if (drawList == nullptr)
 		{
 			_windowGameUiSources.erase(&window);
 			return;
 		}
-		_windowGameUiSources[&window] = WindowGameUiSource{ drawList, contentScale };
+		_windowGameUiSources[&window] = WindowGameUiSource{ drawList, contentScale, origin };
 	}
 
 	void UiRenderer::BeginFrame()
@@ -833,12 +834,14 @@ namespace zen
 		// この窓のゲームUI DrawList(オーバーレイ窓=UiSystem のメイン、それ以外=窓サーフェス)。
 		const ui::UiDrawList* windowGameUi{ overlay ? _gameUiDrawList : nullptr };
 		float windowGameUiScale{ _gameUiContentScale };
+		Vector2f windowGameUiOrigin{};
 		if (!overlay)
 		{
 			if (const auto sourceIt{ _windowGameUiSources.find(&window) }; sourceIt != _windowGameUiSources.end())
 			{
 				windowGameUi = sourceIt->second.drawList;
 				windowGameUiScale = sourceIt->second.contentScale;
+				windowGameUiOrigin = sourceIt->second.origin;
 			}
 		}
 
@@ -872,16 +875,17 @@ namespace zen
 			const uint32_t gameUiWidth{ backBufferDesc.width };
 			const uint32_t gameUiHeight{ backBufferDesc.height };
 			const float gameUiScale{ windowGameUiScale };
+			const Vector2f gameUiOrigin{ windowGameUiOrigin };
 			renderGraph.AddRasterPass<GameUiPassData>(
 				u8"GameUi",
 				[&](RasterPassBuilder& builder, GameUiPassData& passData)
 				{
 					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
 				},
-				[gameUi, gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale](
+				[gameUi, gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin](
 					const RenderGraphRegistry& /*registry*/, const GameUiPassData& /*passData*/, rhi::CommandContext& commandContext)
 				{
-					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale);
+					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin);
 				});
 		}
 

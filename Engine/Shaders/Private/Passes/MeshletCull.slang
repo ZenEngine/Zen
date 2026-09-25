@@ -1,6 +1,6 @@
 // メッシュレット GPU カリング(VisBuffer 前段)。
 //   1. CsInstanceCull            : 1 スレッド = 1 インスタンス。フラスタム球 + LOD 段選択 → 可視インスタンス
-//   2. CsMeshletCullScan         : 直列プレフィックス和で base スロットと合計スロット数を確定し、
+//   2. CsMeshletCullScan         : 1 グループ並列プレフィックス和で base スロットと合計スロット数を確定し、
 //                                  **DispatchMesh の引数(グループ数 = 合計スロット数)**を書く
 //   3. CsMeshletVisibleListClear : 可視リストを空きマーカーでクリア
 //   4. CsMeshletCull             : 1 グループ = 1 可視インスタンス。meshlet の球/コーン判定 → 可視リスト
@@ -402,30 +402,79 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     visibleInstances.Store4(dtid.x * 16, uint4(reserveOffset, reserveCount, 0, 0));
 }
 
-// インスタンス順の直列プレフィックス和(1 スレッド・インスタンス数百程度なら十分安価)。
+// 1 グループ並列プレフィックス和(CsMeshletCullScan / CsMeshletCompactScan 共用)。dispatch は (1,1,1) の
+// まま、要素列を kScanThreads 個の**連続チャンク**に割り、チャンク内は直列・チャンク間はグループ走査で繋ぐ。
+// 整数加算だけなので結果は直列版とビット一致 = スロット割り当ての決定性はそのまま。
+// (旧: 1 スレッド直列。380 インスタンスで 0.045ms = 反復ごとのロード遅延が線形に積もる)
+static const uint kScanThreads = 1024;
+groupshared uint gScanSums[kScanThreads];
+groupshared uint gScanVisible;
+
+// 要素 [0, count) をスレッドへ割ったときの、このスレッドの担当範囲。
+uint2 ScanChunkRange(uint tid, uint count)
+{
+    const uint perThread = (count + kScanThreads - 1) / kScanThreads;
+    const uint begin = min(tid * perThread, count);
+    return uint2(begin, min(begin + perThread, count));
+}
+
+// グループ内の排他プレフィックス和(Hillis-Steele)。value = このスレッドのチャンク合計。
+// 戻り値 = 前のスレッド群の合計、total = 全スレッドの合計。全スレッドが呼ぶこと(バリアを含む)。
+uint GroupExclusiveScan(uint tid, uint value, out uint total)
+{
+    gScanSums[tid] = value;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint offset = 1; offset < kScanThreads; offset <<= 1)
+    {
+        const uint add = tid >= offset ? gScanSums[tid - offset] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        gScanSums[tid] += add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    total = gScanSums[kScanThreads - 1];
+    return gScanSums[tid] - value;
+}
+
+// インスタンス順のプレフィックス和(1 グループ並列)。
 // 各可視インスタンスの決定的な base スロットと、合計スロット数(= DrawIndirect count)を確定する。
 // 深度タイ(同一平面の重複ジオメトリ)の勝者が描画順=スロット順で決まるため、スロットの決定性が
 // そのまま絵の決定性になる(アトミック追記だとフレーム毎に勝者が入れ替わり、ちらつく)。
-[numthreads(1, 1, 1)]
+[numthreads(kScanThreads, 1, 1)]
 [shader("compute")]
-void CsMeshletCullScan()
+void CsMeshletCullScan(uint3 gtid : SV_GroupThreadID)
 {
+    const uint tid = gtid.x;
     RWByteAddressBuffer visibleInstances = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleInstancesUav;
-    uint visibleCount = 0;
-    uint totalSlots = 0;
-    for (uint i = 0; i < gMeshletCull.instanceCount; ++i)
+    const uint2 range = ScanChunkRange(tid, gMeshletCull.instanceCount);
+    if (tid == 0)
+    {
+        gScanVisible = 0;
+    }
+    uint localSlots = 0;
+    uint localVisible = 0;
+    for (uint i = range.x; i < range.y; ++i)
+    {
+        const uint lodCount = visibleInstances.Load(i * 16 + 4);
+        localSlots += lodCount;
+        localVisible += lodCount != 0 ? 1u : 0u;
+    }
+    uint totalSlots;
+    uint base = GroupExclusiveScan(tid, localSlots, totalSlots); // 内部バリアが gScanVisible の初期化も公開する
+    uint unused;
+    InterlockedAdd(gScanVisible, localVisible, unused);
+    for (uint i = range.x; i < range.y; ++i)
     {
         // baseOffset は**不可視(lodCount=0)にも書く**(走査中の prefix 値)。base が単調非減少になり、
         // CsMeshletCull がスロット → インスタンスを二分探索で引ける(count=0 行はどのスロットも所有しない)。
-        visibleInstances.Store(i * 16 + 8, totalSlots);
-        const uint lodCount = visibleInstances.Load(i * 16 + 4);
-        if (lodCount == 0)
-        {
-            continue;
-        }
-        totalSlots += lodCount;
-        ++visibleCount;
+        visibleInstances.Store(i * 16 + 8, base);
+        base += visibleInstances.Load(i * 16 + 4);
     }
+    GroupMemoryBarrierWithGroupSync();
+    if (tid != 0)
+    {
+        return;
+    }
+    const uint visibleCount = gScanVisible;
     RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.countersUav;
     // [byte0]=可視インスタンス数 [byte4]=合計スロット数(スロット領域の上限。メッシュレット単位で
     // カリングされたスロットは可視リストが空きのまま残る)。
@@ -710,20 +759,31 @@ void CsMeshletCompactCount(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThre
     }
 }
 
-// パス2: ブロック生存数の直列排他プレフィックス和(in-place)+ **ラスタ dispatch 引数を生存数で上書き**。
-// 1 スレッド直列(scan と同型)。ブロック数 = ceil(capacity/64) は capacity 2^22 でも 65536 = 許容。
-[numthreads(1, 1, 1)]
+// パス2: ブロック生存数の排他プレフィックス和(in-place)+ **ラスタ dispatch 引数を生存数で上書き**。
+// 1 グループ並列(CsMeshletCullScan と同型)。ブロック数 = ceil(capacity/64)(capacity 2^22 で 65536)。
+[numthreads(kScanThreads, 1, 1)]
 [shader("compute")]
-void CsMeshletCompactScan()
+void CsMeshletCompactScan(uint3 gtid : SV_GroupThreadID)
 {
+    const uint tid = gtid.x;
     RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
-    const uint numBlocks = (gMeshletCull.visibleMeshletCapacity + 63) / 64;
-    uint total = 0;
-    for (uint b = 0; b < numBlocks; ++b)
+    const uint2 range = ScanChunkRange(tid, (gMeshletCull.visibleMeshletCapacity + 63) / 64);
+    uint localSum = 0;
+    for (uint b = range.x; b < range.y; ++b)
+    {
+        localSum += blockSums.Load(b * 4);
+    }
+    uint total;
+    uint prefix = GroupExclusiveScan(tid, localSum, total);
+    for (uint b = range.x; b < range.y; ++b)
     {
         const uint count = blockSums.Load(b * 4);
-        blockSums.Store(b * 4, total); // 排他プレフィックス(ブロックの詰め先ベース)
-        total += count;
+        blockSums.Store(b * 4, prefix); // 排他プレフィックス(ブロックの詰め先ベース)。自チャンクだけを書く
+        prefix += count;
+    }
+    if (tid != 0)
+    {
+        return;
     }
     // ラスタ(HW DispatchMesh / SW DispatchIndirect)のグループ数 = 生存クラスタ数(2D タイル化)。
     // 相1: CsMeshletCullScan が書いた「予約スロット総数」を上書きする。相2(append)は相2専用 args。

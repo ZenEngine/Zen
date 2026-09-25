@@ -1,0 +1,560 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Xunit;
+using ZenEditor.App.Plugins.Contributions;
+using ZenEditor.App.Viewport;
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
+using ZenEditor.Ipc;
+using ZenEditor.UI;
+using ZenEditor.UndoRedo;
+
+namespace ZenEditor.Tests
+{
+    /// <summary>
+    /// 地形ブラシの書き込み先(Docs/Design/ProceduralLandscape.md §8.2 (b)(d))。選択はエディタの状態で適用時に決め直さない・
+    /// 書き戻しはランタイムが返したセッションの層 id へ・層を自動作成しない。
+    /// </summary>
+    public sealed class TerrainBrushTargetTests
+    {
+        private const int Samples = 257;
+
+        private static TerrainAsset NewTerrain()
+        {
+            var terrain = new TerrainAsset { SourceWidth = Samples, SourceHeight = Samples };
+            terrain.SetAssetId(AssetId.New());
+            return terrain;
+        }
+
+        [Fact]
+        public void Resolve_KeepsSelectedPaintLayerEvenWhenNotWritable()
+        {
+            TerrainAsset terrain = NewTerrain();
+            TerrainEditLayer a = terrain.AddPaintLayer("A")!;
+            TerrainEditLayer b = terrain.AddPaintLayer("B")!;
+            b.Locked = true;
+
+            TerrainBrushTarget target = TerrainBrushTargeting.Resolve(terrain, b.Id);
+
+            // 書けないからといって A へ黙って切り替えない。
+            Assert.Same(b, target.Layer);
+            Assert.Equal(TerrainBrushBlockReason.Locked, target.Reason);
+            Assert.False(target.CanWrite);
+            Assert.NotSame(a, target.Layer);
+        }
+
+        [Fact]
+        public void Resolve_WithoutSelection_PicksFirstWritablePaintLayer()
+        {
+            TerrainAsset terrain = NewTerrain();
+            terrain.AddProceduralLayer("Erosion");
+            TerrainEditLayer hidden = terrain.AddPaintLayer("Hidden")!;
+            hidden.Visible = false;
+            TerrainEditLayer ok = terrain.AddPaintLayer("Ok")!;
+
+            TerrainBrushTarget target = TerrainBrushTargeting.Resolve(terrain, Guid.Empty);
+
+            Assert.Same(ok, target.Layer);
+            Assert.True(target.CanWrite);
+        }
+
+        [Fact]
+        public void Resolve_DeletedOrNonPaintSelection_FallsBackToDefault()
+        {
+            TerrainAsset terrain = NewTerrain();
+            TerrainEditLayer erosion = terrain.AddProceduralLayer("Erosion")!;
+            TerrainEditLayer paint = terrain.AddPaintLayer("Paint")!;
+
+            Assert.Same(paint, TerrainBrushTargeting.Resolve(terrain, Guid.NewGuid()).Layer);
+            Assert.Same(paint, TerrainBrushTargeting.Resolve(terrain, erosion.Id).Layer);
+        }
+
+        [Fact]
+        public void Resolve_OnlyUnwritablePaintLayers_ReturnsFirstWithReason()
+        {
+            TerrainAsset terrain = NewTerrain();
+            TerrainEditLayer zero = terrain.AddPaintLayer("Zero")!;
+            zero.HeightAlpha = 0.0f;
+            TerrainEditLayer locked = terrain.AddPaintLayer("Locked")!;
+            locked.Locked = true;
+
+            TerrainBrushTarget target = TerrainBrushTargeting.Resolve(terrain, Guid.Empty);
+
+            Assert.Same(zero, target.Layer);
+            Assert.Equal(TerrainBrushBlockReason.ZeroHeightAlpha, target.Reason);
+        }
+
+        [Fact]
+        public void Resolve_NoPaintLayer_ReturnsNoLayer()
+        {
+            TerrainAsset terrain = NewTerrain();
+            terrain.AddProceduralLayer("Erosion");
+
+            TerrainBrushTarget target = TerrainBrushTargeting.Resolve(terrain, Guid.Empty);
+
+            Assert.Null(target.Layer);
+            Assert.Equal(TerrainBrushBlockReason.NoPaintLayer, target.Reason);
+            Assert.False(target.CanWrite);
+            Assert.Contains("描けるレイヤーがありません", TerrainBrushTargeting.Describe(target));
+        }
+
+        [Fact]
+        public void UniqueLayerName_AppendsNumberOnCollision()
+        {
+            TerrainAsset terrain = NewTerrain();
+            Assert.Equal("Sculpt", TerrainBrushTargeting.UniqueLayerName(terrain, "Sculpt"));
+            terrain.AddPaintLayer("Sculpt");
+            terrain.AddPaintLayer("Sculpt 2");
+            Assert.Equal("Sculpt 3", TerrainBrushTargeting.UniqueLayerName(terrain, "Sculpt"));
+        }
+
+        [Fact]
+        public void AssetId_GuidRoundTrip()
+        {
+            Guid guid = Guid.NewGuid();
+            AssetId id = AssetId.FromGuid(guid);
+            Assert.Equal(guid, id.ToGuid());
+            Assert.Equal(guid.ToString(), id.ToString());
+            Assert.Equal(Guid.Empty, AssetId.Empty.ToGuid());
+        }
+
+        // ---- 書き戻し(TerrainEditContribution.ApplyStroke)----
+
+        private sealed class Harness
+        {
+            public readonly TerrainAsset Terrain = NewTerrain();
+            public readonly ViewportService Viewport = new();
+            public readonly UndoRedoHistory Undo = new();
+            public readonly TerrainEditContribution Contribution;
+
+            public Harness()
+            {
+                Contribution = new TerrainEditContribution(new RuntimeChannel(), Viewport, new NullAssets(), Undo, new LogService());
+            }
+
+            /** セクタ (0,0) の全サンプルが value の差分。 */
+            public static List<TerrainEditContribution.PendingSector> Sector(short value)
+            {
+                byte[] delta = new byte[Samples * Samples * 2];
+                for (int i = 0; i < Samples * Samples; i++)
+                {
+                    BitConverter.TryWriteBytes(delta.AsSpan(i * 2, 2), value);
+                }
+                return new List<TerrainEditContribution.PendingSector> { new(0, 0, delta) };
+            }
+
+            public short SampleOf(TerrainEditLayer layer)
+            {
+                int index = Terrain.EditLayers.IndexOf(layer);
+                byte[] field = Terrain.EditLayerHeightDeltas[index]?.Load() ?? Array.Empty<byte>();
+                return field.Length == 0 ? (short)0 : BitConverter.ToInt16(field, (100 * Samples + 100) * 2);
+            }
+        }
+
+        [Fact]
+        public void ApplyStroke_WritesToSessionLayerNotCurrentSelection()
+        {
+            var h = new Harness();
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            TerrainEditLayer b = h.Terrain.AddPaintLayer("B")!;
+            // 受信待ちの間に選択が B へ変わった。
+            h.Viewport.SetTerrainBrush(h.Viewport.TerrainBrush with { LayerId = AssetId.FromGuid(b.Id) });
+
+            h.Contribution.ApplyStroke(h.Terrain, 1, AssetId.FromGuid(a.Id), Harness.Sector(42));
+
+            Assert.Equal(42, h.SampleOf(a));
+            Assert.Equal(0, h.SampleOf(b));
+            Assert.True(h.Undo.CanUndo);
+            h.Undo.Undo();
+            Assert.Equal(0, h.SampleOf(a));
+        }
+
+        [Fact]
+        public void ApplyStroke_UnknownLayer_IsDiscardedWithoutCreatingLayer()
+        {
+            var h = new Harness();
+
+            h.Contribution.ApplyStroke(h.Terrain, 1, AssetId.New(), Harness.Sector(7));
+
+            Assert.Empty(h.Terrain.EditLayers); // 旧実装は "Sculpt" を自動作成していた
+            Assert.False(h.Undo.CanUndo);
+        }
+
+        [Fact]
+        public void ApplyStroke_LayerLockedAfterStrokeStarted_IsStillApplied()
+        {
+            var h = new Harness();
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            a.Locked = true; // ストローク開始後にロックされた(ロックはそれ以降に効く)
+
+            h.Contribution.ApplyStroke(h.Terrain, 1, AssetId.FromGuid(a.Id), Harness.Sector(-5));
+
+            Assert.Equal(-5, h.SampleOf(a));
+        }
+
+        [Fact]
+        public void AttachTerrain_CopiesTargetLayerIntoBrushState()
+        {
+            var h = new Harness();
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            a.HeightAlpha = 0.5f;
+            a.HeightUnit = 0.02f;
+
+            h.Contribution.AttachTerrain(h.Terrain);
+
+            ViewportService.TerrainBrushState brush = h.Viewport.TerrainBrush;
+            Assert.Equal(AssetId.FromGuid(a.Id), brush.LayerId);
+            Assert.True(brush.CanWrite);
+            Assert.Equal(0.5f, brush.HeightAlpha);
+            Assert.Equal(0.02f, brush.HeightUnit);
+            Assert.Equal("編集中: A", h.Viewport.TerrainBrushTarget.Text);
+            Assert.False(h.Viewport.TerrainBrushTarget.CanAddLayer);
+        }
+
+        [Fact]
+        public void AttachTerrain_WithoutPaintLayer_OffersAddLayer()
+        {
+            var h = new Harness();
+            h.Terrain.AddProceduralLayer("Erosion");
+
+            h.Contribution.AttachTerrain(h.Terrain);
+
+            Assert.False(h.Viewport.TerrainBrush.LayerId.IsValid);
+            Assert.False(h.Viewport.TerrainBrush.CanWrite);
+            Assert.True(h.Viewport.TerrainBrushTarget.CanAddLayer);
+        }
+
+        [Fact]
+        public void SelectNextPaintLayer_CyclesAndKeepsUnwritableSelection()
+        {
+            var h = new Harness();
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            h.Terrain.AddProceduralLayer("Erosion");
+            TerrainEditLayer b = h.Terrain.AddPaintLayer("B")!;
+            b.Locked = true;
+            h.Contribution.AttachTerrain(h.Terrain);
+            Assert.Equal(AssetId.FromGuid(a.Id), h.Viewport.TerrainBrush.LayerId);
+
+            h.Contribution.SelectNextPaintLayer();
+
+            // ロック中の B でも選べる(書けない理由を出し、A へ戻さない)。
+            Assert.Equal(AssetId.FromGuid(b.Id), h.Viewport.TerrainBrush.LayerId);
+            Assert.False(h.Viewport.TerrainBrush.CanWrite);
+            h.Contribution.RefreshTarget();
+            Assert.Equal(AssetId.FromGuid(b.Id), h.Viewport.TerrainBrush.LayerId);
+
+            h.Contribution.SelectNextPaintLayer();
+            Assert.Equal(AssetId.FromGuid(a.Id), h.Viewport.TerrainBrush.LayerId);
+            Assert.True(h.Viewport.TerrainBrush.CanWrite);
+        }
+
+        [Fact]
+        public void ToggleTargetLayerLockCommand_UpdatesCanWriteAndUndoes()
+        {
+            var commands = new CommandRegistry();
+            var terrain = NewTerrain();
+            var viewport = new ViewportService();
+            var undo = new UndoRedoHistory();
+            var contribution = new TerrainEditContribution(new RuntimeChannel(), viewport, new NullAssets(), undo, new LogService(), commands);
+            contribution.Contribute();
+            TerrainEditLayer a = terrain.AddPaintLayer("A")!;
+            contribution.AttachTerrain(terrain);
+            Assert.True(viewport.TerrainBrush.CanWrite);
+
+            Assert.True(commands.TryInvoke("Terrain.ToggleTargetLayerLock", new CommandContext()));
+            Assert.True(a.Locked);
+            Assert.False(viewport.TerrainBrush.CanWrite);
+            Assert.Contains("ロック中", viewport.TerrainBrushTarget.Text);
+
+            undo.Undo();
+            Assert.False(a.Locked);
+            Assert.True(viewport.TerrainBrush.CanWrite);
+        }
+
+        // ---- 段階 2: セッション外の層の base 補正(§8.2 (e))/ Terrain パネル(§8.2 (g))----
+
+        private static List<(uint Session, uint Sx, uint Sz, float[] Offsets)> RecordAdjusts(ViewportService viewport)
+        {
+            var sent = new List<(uint, uint, uint, float[])>();
+            viewport.TerrainBaseAdjustSent = (session, sx, sz, offsets) => sent.Add((session, sx, sz, offsets));
+            return sent;
+        }
+
+        [Fact]
+        public void UndoOfOtherLayer_SendsBaseAdjustOfItsContribution()
+        {
+            var h = new Harness();
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            a.HeightAlpha = 0.5f;
+            a.HeightUnit = 0.02f;
+            TerrainEditLayer b = h.Terrain.AddPaintLayer("B")!;
+            List<(uint Session, uint Sx, uint Sz, float[] Offsets)> sent = RecordAdjusts(h.Viewport);
+            h.Contribution.ApplyStroke(h.Terrain, 1, AssetId.FromGuid(a.Id), Harness.Sector(40));
+            h.Contribution.BeginSession(7, AssetId.FromGuid(b.Id)); // その後セッションは B へ張り直された
+
+            h.Undo.Undo();
+
+            // A の寄与 0.5 × 0.02 × (0 − 40) = −0.4 m を base へ。
+            var adjust = Assert.Single(sent);
+            Assert.Equal(7u, adjust.Session);
+            Assert.Equal((0u, 0u), (adjust.Sx, adjust.Sz));
+            Assert.All(adjust.Offsets, v => Assert.Equal(-0.4f, v, 5));
+            Assert.Equal(0, h.SampleOf(a));
+
+            h.Undo.Redo();
+            Assert.Equal(2, sent.Count);
+            Assert.All(sent[1].Offsets, v => Assert.Equal(0.4f, v, 5));
+        }
+
+        [Fact]
+        public void UndoOfHiddenOrSessionLayer_SendsNoBaseAdjust()
+        {
+            var h = new Harness();
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            TerrainEditLayer b = h.Terrain.AddPaintLayer("B")!;
+            List<(uint Session, uint Sx, uint Sz, float[] Offsets)> sent = RecordAdjusts(h.Viewport);
+            h.Contribution.ApplyStroke(h.Terrain, 1, AssetId.FromGuid(a.Id), Harness.Sector(40));
+            h.Contribution.ApplyStroke(h.Terrain, 2, AssetId.FromGuid(b.Id), Harness.Sector(9));
+            h.Contribution.BeginSession(3, AssetId.FromGuid(b.Id));
+
+            h.Undo.Undo(); // B = セッションの層 → 差分の上書き(base 補正ではない)
+            Assert.Empty(sent);
+            a.Visible = false;
+            h.Undo.Undo(); // A = 非表示 → cooked に寄与していないので表示は変わらない
+            Assert.Empty(sent);
+            Assert.Equal(0, h.SampleOf(a));
+        }
+
+        [Fact]
+        public void BuildSectorOffsets_ClampsBeyondRectLikeSectorAssembly()
+        {
+            // 2×2 矩形(ソース端)。矩形外の列/行は端の値を複製する。
+            byte[] before = new byte[2 * 2 * 2];
+            byte[] after = new byte[2 * 2 * 2];
+            BitConverter.TryWriteBytes(after.AsSpan(0, 2), (short)10); // (0,0)
+            BitConverter.TryWriteBytes(after.AsSpan(6, 2), (short)-20); // (1,1)
+            float[] offsets = TerrainBaseAdjust.BuildSectorOffsets(before, after, 2, 2, 0.01f);
+            Assert.Equal(TerrainBaseAdjust.SectorSamples * TerrainBaseAdjust.SectorSamples, offsets.Length);
+            Assert.Equal(0.1f, offsets[0], 5);
+            Assert.Equal(-0.2f, offsets[1 * 257 + 1], 5);
+            Assert.Equal(-0.2f, offsets[256 * 257 + 256], 5); // 右下の外 = (1,1) の複製
+            Assert.Equal(0.0f, offsets[0 * 257 + 200], 5);    // 上端の外 = (0,1) の複製
+            Assert.False(TerrainBaseAdjust.IsZero(offsets));
+        }
+
+        [Fact]
+        public void RefreshTarget_PublishesLayersToTerrainPanelState()
+        {
+            var state = new TerrainToolState();
+            var viewport = new ViewportService();
+            var terrain = NewTerrain();
+            var contribution = new TerrainEditContribution(new RuntimeChannel(), viewport, new NullAssets(), new UndoRedoHistory(), new LogService(),
+                toolState: state);
+            TerrainEditLayer paint = terrain.AddPaintLayer("Sculpt")!;
+            TerrainEditLayer erosion = terrain.AddProceduralLayer("Erosion")!;
+            TerrainEditLayer locked = terrain.AddPaintLayer("Locked")!;
+            locked.Locked = true;
+
+            contribution.AttachTerrain(terrain);
+
+            Assert.Equal(3, state.Layers.Count);
+            Assert.True(state.Layers[0].IsTarget);
+            Assert.True(state.Layers[0].Selectable);
+            Assert.False(state.Layers[1].Selectable); // 生成層は選べない
+            Assert.Equal("生成物(手描き不可)", state.Layers[1].Status);
+            Assert.Equal("ロック中", state.Layers[2].Status);
+
+            contribution.SelectLayer(AssetId.FromGuid(locked.Id));
+            Assert.True(state.Layers[2].IsTarget);
+            Assert.False(viewport.TerrainBrush.CanWrite);
+            contribution.SelectLayer(AssetId.FromGuid(erosion.Id)); // Paint 以外は無視
+            Assert.Equal(AssetId.FromGuid(locked.Id), viewport.TerrainBrush.LayerId);
+            Assert.Equal(AssetId.FromGuid(paint.Id), state.Layers[0].Id);
+        }
+
+        [Fact]
+        public void DockFactory_WithTerrainViewModel_PutsTerrainPanelNextToDetails()
+        {
+            var factory = new ZenEditor.App.Docking.DockFactory(
+                new ZenEditor.UI.Panes.DelegatePaneFactory<object>(() => new object()),
+                new ZenEditor.UI.Panes.DelegatePaneFactory<object>(() => new object()),
+                new object(), new object(), new object(), new object(), terrainVm: new object());
+            Dock.Model.Core.IDock root = factory.CreateLayout();
+            factory.InitLayout(root);
+            static IEnumerable<Dock.Model.Core.IDockable> All(Dock.Model.Core.IDockable d)
+            {
+                yield return d;
+                if (d is Dock.Model.Core.IDock dock && dock.VisibleDockables != null)
+                {
+                    foreach (Dock.Model.Core.IDockable c in dock.VisibleDockables)
+                    {
+                        foreach (Dock.Model.Core.IDockable x in All(c)) { yield return x; }
+                    }
+                }
+            }
+            Dock.Model.Core.IDockable terrainTool = Assert.Single(All(root), d => d.Id == "TerrainTool");
+            Assert.Equal("DetailDock", terrainTool.Owner?.Id);
+            Assert.Contains(ZenEditor.App.Docking.DockFactory.PanelIds, p => p.Id == "TerrainTool");
+        }
+
+        // ---- 段階 3: 層の可視・alpha・ロック・並べ替え(寄与の差を base 補正で表示へ)----
+
+        /** 層 A(差分 40)と B を持ち、セッション = B・1×1 セクタの状態にする。 */
+        private static (Harness H, TerrainEditLayer A, TerrainEditLayer B, List<(uint Session, uint Sx, uint Sz, float[] Offsets)> Sent) Stage3()
+        {
+            var h = new Harness();
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            TerrainEditLayer b = h.Terrain.AddPaintLayer("B")!;
+            h.Contribution.ApplyStroke(h.Terrain, 1, AssetId.FromGuid(a.Id), Harness.Sector(40));
+            h.Contribution.AttachTerrain(h.Terrain);
+            h.Contribution.BeginSession(9, AssetId.FromGuid(b.Id));
+            h.Contribution.SetSessionSectors(1, 1);
+            List<(uint Session, uint Sx, uint Sz, float[] Offsets)> sent = RecordAdjusts(h.Viewport);
+            return (h, a, b, sent);
+        }
+
+        [Fact]
+        public void ToggleVisible_SendsMinusThenPlusContribution_AndUndoes()
+        {
+            var (h, a, _, sent) = Stage3();
+
+            h.Contribution.ApplyLayerOp(AssetId.FromGuid(a.Id), TerrainLayerOp.ToggleVisible, 0);
+            Assert.False(a.Visible);
+            Assert.All(Assert.Single(sent).Offsets, v => Assert.Equal(-0.4f, v, 5)); // 1 × 0.01 × 40
+
+            h.Undo.Undo();
+            Assert.True(a.Visible);
+            Assert.Equal(2, sent.Count);
+            Assert.All(sent[1].Offsets, v => Assert.Equal(0.4f, v, 5));
+        }
+
+        [Fact]
+        public void SetHeightAlpha_SendsScaledDifference()
+        {
+            var (h, a, _, sent) = Stage3();
+
+            h.Contribution.ApplyLayerOp(AssetId.FromGuid(a.Id), TerrainLayerOp.SetHeightAlpha, 0.25f);
+
+            Assert.Equal(0.25f, a.HeightAlpha);
+            Assert.All(Assert.Single(sent).Offsets, v => Assert.Equal(-0.3f, v, 5)); // (0.25 − 1) × 0.01 × 40
+        }
+
+        [Fact]
+        public void DirectEditInDetails_IsPickedUpByRefresh()
+        {
+            var (h, a, _, sent) = Stage3();
+
+            a.Visible = false; // 詳細パネルで直接(コマンドを通らない)
+            h.Contribution.RefreshTarget();
+            h.Contribution.RefreshTarget(); // 2 回目は差が無いので送らない
+
+            Assert.All(Assert.Single(sent).Offsets, v => Assert.Equal(-0.4f, v, 5));
+        }
+
+        [Fact]
+        public void UndoOnHiddenSessionLayer_CancelsItsContribution()
+        {
+            var h = new Harness();
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            h.Contribution.ApplyStroke(h.Terrain, 1, AssetId.FromGuid(a.Id), Harness.Sector(40));
+            h.Contribution.AttachTerrain(h.Terrain);
+            h.Contribution.BeginSession(4, AssetId.FromGuid(a.Id));
+            h.Contribution.SetSessionSectors(1, 1);
+            List<(uint Session, uint Sx, uint Sz, float[] Offsets)> sent = RecordAdjusts(h.Viewport);
+            h.Contribution.ApplyLayerOp(AssetId.FromGuid(a.Id), TerrainLayerOp.ToggleVisible, 0); // 非表示: −0.4
+            Assert.Single(sent);
+
+            h.Undo.Undo(); // 可視に戻す: +0.4
+            h.Undo.Undo(); // ストロークの Undo(表示中のセッション層 = 差分の上書きのみ・補正なし)
+            Assert.Equal(2, sent.Count);
+
+            h.Undo.Redo();  // ストロークを戻す
+            h.Undo.Redo();  // 再び非表示: −0.4
+            Assert.Equal(3, sent.Count);
+            // 非表示のまま、セッション層のストロークを Undo: 差分の上書き + その寄与を base から引く(表示は変わらない)
+            h.Contribution.ApplyStroke(h.Terrain, 2, AssetId.FromGuid(a.Id), Harness.Sector(50));
+            h.Undo.Undo();
+            Assert.Equal(4, sent.Count);
+            Assert.All(sent[3].Offsets, v => Assert.Equal(0.1f, v, 5)); // −(0.01 × (40 − 50))
+        }
+
+        [Fact]
+        public void MoveLayer_SwapsLayerAndBulks_WithoutBaseAdjust()
+        {
+            var (h, a, b, sent) = Stage3();
+            AssetBulkData deltaA = h.Terrain.EditLayerHeightDeltas[0];
+
+            h.Contribution.ApplyLayerOp(AssetId.FromGuid(a.Id), TerrainLayerOp.MoveDown, 0);
+            Assert.Same(b, h.Terrain.EditLayers[0]);
+            Assert.Same(a, h.Terrain.EditLayers[1]);
+            Assert.Same(deltaA, h.Terrain.EditLayerHeightDeltas[1]);
+            Assert.Empty(sent); // 高さは加算 = 順序で表示は変わらない
+
+            h.Undo.Undo();
+            Assert.Same(a, h.Terrain.EditLayers[0]);
+            Assert.Same(deltaA, h.Terrain.EditLayerHeightDeltas[0]);
+            h.Contribution.ApplyLayerOp(AssetId.FromGuid(a.Id), TerrainLayerOp.MoveUp, 0); // 先頭より上は無い
+            Assert.Same(a, h.Terrain.EditLayers[0]);
+        }
+
+        [Fact]
+        public void GeneratedLayerToggle_DoesNotSendBaseAdjust()
+        {
+            var (h, _, _, sent) = Stage3();
+            TerrainEditLayer patches = h.Terrain.AddGeneratedLayer(TerrainEditLayerKind.Patches, "Patches")!;
+            h.Contribution.RefreshTarget();
+
+            h.Contribution.ApplyLayerOp(AssetId.FromGuid(patches.Id), TerrainLayerOp.ToggleVisible, 0);
+
+            Assert.False(patches.Visible);
+            Assert.Empty(sent); // 生成層は差分を持たない(cook が生成)= 保存 → 再 cook で反映
+        }
+
+        [Fact]
+        public void BrushRadiusCommands_ScaleWithinRange()
+        {
+            var commands = new CommandRegistry();
+            var viewport = new ViewportService();
+            var contribution = new TerrainEditContribution(new RuntimeChannel(), viewport, new NullAssets(), new UndoRedoHistory(), new LogService(), commands);
+            contribution.Contribute();
+
+            Assert.True(commands.TryInvoke("Terrain.BrushRadiusUp", new CommandContext()));
+            Assert.Equal(10.0f, viewport.TerrainBrush.Radius, 4); // 8 × 1.25
+            for (int i = 0; i < 40; i++)
+            {
+                commands.TryInvoke("Terrain.BrushRadiusDown", new CommandContext());
+            }
+            Assert.Equal(0.25f, viewport.TerrainBrush.Radius, 4);
+        }
+
+        /** LoadAssetAsync を使わない経路の代役(ApplyStroke は地形を直接受け取る)。 */
+        private sealed class NullAssets : IAssetManager
+        {
+            public bool IsDirty(AssetId id) => false;
+            public IReadOnlyCollection<AssetId> DirtyAssets => Array.Empty<AssetId>();
+            public void MarkDirty(AssetId id) { }
+            public void ClearDirty(AssetId id) { }
+            public event Action<AssetDirtyChanged>? DirtyChanged { add { } remove { } }
+            public event Action<AssetId>? Saved { add { } remove { } }
+            public Task<AssetHandle<T>> LoadAssetAsync<T>(AssetId id, CancellationToken cancellationToken = default) where T : Asset =>
+                Task.FromResult<AssetHandle<T>>(default);
+            public Task SaveAsync(Asset assetToSave) => Task.CompletedTask;
+            public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
+            public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset => new(id);
+            public bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset
+            {
+                asset = null!;
+                return false;
+            }
+            public T Get<T>(AssetHandle<T> handle) where T : Asset => throw new KeyNotFoundException();
+            public bool TryGetUntyped(AssetHandle handle, out Asset asset)
+            {
+                asset = null!;
+                return false;
+            }
+        }
+    }
+}

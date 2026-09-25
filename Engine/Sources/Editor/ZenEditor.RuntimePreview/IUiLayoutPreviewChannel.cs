@@ -16,6 +16,8 @@ namespace ZenEditor.RuntimePreview
         LoadFailed = 2,
         /// <summary>ドラッグで部品を動かした(Text = "パス|x|y"。x/y = 離した時点の anchorOffset、論理 px の整数)。</summary>
         Moved = 3,
+        /// <summary>右クリックでメニューを求めた(Text = "パス|x|y"。x/y = プレビュー窓のクライアント物理 px。選択は直前の Picked で済んでいる)。</summary>
+        ContextMenu = 4,
     }
 
     public readonly record struct UiLayoutPreviewEvent(ulong SessionId, UiLayoutPreviewEventKind Kind, string Text);
@@ -26,8 +28,8 @@ namespace ZenEditor.RuntimePreview
     /// </summary>
     public interface IUiLayoutPreviewChannel
     {
-        /// <summary>表示するマークアップと選択(宣言的全量)。</summary>
-        Task SendStateAsync(ulong sessionId, string markup, string selectedPath);
+        /// <summary>表示するマークアップ・選択・決めた解像度(宣言的全量。UI はこの解像度で並べ、枠に収めて映す)。</summary>
+        Task SendStateAsync(ulong sessionId, string markup, string selectedPath, uint designWidth, uint designHeight);
 
         /// <summary>ランタイムからの出来事(UI スレッドで通知。sessionId で自分の分を選ぶ)。</summary>
         event Action<UiLayoutPreviewEvent>? EventReceived;
@@ -50,7 +52,7 @@ namespace ZenEditor.RuntimePreview
 
         public event Action<UiLayoutPreviewEvent>? EventReceived;
 
-        public Task SendStateAsync(ulong sessionId, string markup, string selectedPath) =>
-            _channel.SendSetUiLayoutPreviewStateAsync(sessionId, markup, selectedPath);
+        public Task SendStateAsync(ulong sessionId, string markup, string selectedPath, uint designWidth, uint designHeight) =>
+            _channel.SendSetUiLayoutPreviewStateAsync(sessionId, markup, selectedPath, designWidth, designHeight);
     }
 }

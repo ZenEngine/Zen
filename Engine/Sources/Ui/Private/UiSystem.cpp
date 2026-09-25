@@ -1251,10 +1251,24 @@ namespace zen
 			{
 				surfaceScale = 1.0f;
 			}
+			Vector2f viewportSize{ static_cast<float>(width) / surfaceScale, static_cast<float>(height) / surfaceScale };
+			surface->designOrigin = Vector2f{};
+			surface->clientSize = Vector2f{ static_cast<float>(width), static_cast<float>(height) };
+			if (surface->designSize.GetX() > 0.0f && surface->designSize.GetY() > 0.0f && width > 0 && height > 0)
+			{
+				// 決めた解像度でレイアウトし、窓に収まる倍率で中央へ寄せる(窓の大きさでレイアウトが変わらない)。
+				const float fitX{ static_cast<float>(width) / surface->designSize.GetX() };
+				const float fitY{ static_cast<float>(height) / surface->designSize.GetY() };
+				surfaceScale = (fitX < fitY ? fitX : fitY) * (surface->designZoom > 0.0f ? surface->designZoom : 1.0f);
+				viewportSize = surface->designSize;
+				surface->designOrigin = Vector2f{
+					(static_cast<float>(width) - surface->designSize.GetX() * surfaceScale) * 0.5f + surface->designPan.GetX(),
+					(static_cast<float>(height) - surface->designSize.GetY() * surfaceScale) * 0.5f + surface->designPan.GetY() };
+			}
 			surface->contentScale = surfaceScale;
 			ui::UiRoot& root{ *surface->root };
 			root.BeginFrame();
-			root.SetViewportSize(Vector2f{ static_cast<float>(width) / surfaceScale, static_cast<float>(height) / surfaceScale });
+			root.SetViewportSize(viewportSize);
 			root.GetScheduler().Flush();
 			root.TickAnimations(deltaSeconds);
 			root.UpdateLayout();
@@ -1272,7 +1286,7 @@ namespace zen
 			{
 				if (UiRenderer* const renderer{ application->GetRenderer() })
 				{
-					renderer->SetWindowGameUiSource(*surface->window, &surface->drawList, surfaceScale);
+					renderer->SetWindowGameUiSource(*surface->window, &surface->drawList, surfaceScale, surface->designOrigin);
 				}
 			}
 		}

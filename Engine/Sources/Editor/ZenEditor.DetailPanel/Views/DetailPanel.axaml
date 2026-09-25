@@ -101,7 +101,7 @@
         </Border>
 
         <TextBox DockPanel.Dock="Top" Classes="search" Margin="4,3" Watermark="Search"
-                 Text="{Binding SearchText}" />
+                 Text="{Binding SearchText}" IsVisible="{Binding IsSearchVisible}" />
 
       <Grid>
         <ListBox Name="RowList" ItemsSource="{Binding Rows}" Background="Transparent"

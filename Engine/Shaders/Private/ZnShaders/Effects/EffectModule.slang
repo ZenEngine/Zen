@@ -54,6 +54,12 @@ public struct ParticleAttributeAttribute { public string name; public string typ
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct ParamAttribute {};
 
+// [Param] に並べる表示の印(値・生成コードは変わらない。エディタの部品だけが変わる)。
+// [LinearColor] = リニア色(エンジンの LinearColor と同じ意味。1 を超えてよい)。色見本 + 強さ(値 = 色 × 強さ)で編集する。
+// float3 / float4 だけ。
+[__AttributeUsage(_AttributeTargets.Var)]
+public struct LinearColorAttribute {};
+
 // ---------------------------------------------------------------------------------------------
 // 乱数(再現可能: 粒の UniqueId・Effect の seed・モジュールインスタンスの salt・stream から決まる)
 // ---------------------------------------------------------------------------------------------

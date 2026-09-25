@@ -252,6 +252,15 @@ namespace ZenEditor.UiLayoutEditor.ViewModels
         [ObservableProperty]
         public partial string? PreviewStatus { get; set; }
 
+        /// <summary>
+        /// プレビューの決めた解像度(UMG のデザイナーと同じ)。UI はこの大きさで並べ、枠に収まる倍率で映す
+        /// = ペインの大きさでレイアウトが変わらない。アセットには保存しない(見る側の設定)。
+        /// </summary>
+        [ObservableProperty]
+        public partial UiPreviewResolution PreviewResolution { get; set; } = UiPreviewResolution.Presets[0];
+
+        public IReadOnlyList<UiPreviewResolution> PreviewResolutions => UiPreviewResolution.Presets;
+
         // ===== タブ契約 =====
 
         public string TabTitle => AssetTitle;

@@ -72,8 +72,23 @@ namespace ZenEditor.Controls.Curves
             double segmentSeconds, double u)
         {
             double T = segmentSeconds;
-            double a = !(outHandleSeconds >= 0) ? T / 3 : Math.Min(outHandleSeconds, T);
-            double b = !(inHandleSeconds >= 0) ? T / 3 : Math.Min(inHandleSeconds, T);
+            double a = WeightedHandle(outHandleSeconds, T);
+            double b = WeightedHandle(inHandleSeconds, T);
+            double s = SolveWeightedParameter(a, b, T, u);
+
+            double y1 = v0 + outSlope0 * a;
+            double y2 = v1 - inSlope1 * b;
+            double r = 1 - s;
+            return (float)(r * r * r * v0 + 3 * r * r * s * y1 + 3 * r * s * s * y2 + s * s * s * v1);
+        }
+
+        /// <summary>重み付き区間の実効ハンドル長(秒)。負値・NaN(重み無しの側)は T/3、それ以外は T で頭打ち。</summary>
+        private static double WeightedHandle(double handleSeconds, double T) =>
+            !(handleSeconds >= 0) ? T / 3 : Math.Min(handleSeconds, T);
+
+        /// <summary>時刻 u·T に対応する Bezier パラメータ s(X(s) = u·T)。C++ 評価器と同じ手順・同じ演算順。</summary>
+        private static double SolveWeightedParameter(double a, double b, double T, double u)
+        {
             double x = u * T;
 
             // X(s) = c3 s^3 + c2 s^2 + c1 s(P0.x = 0, P3.x = T)
@@ -93,11 +108,77 @@ namespace ZenEditor.Controls.Curves
                 if (!(next > lo && next < hi)) { next = 0.5 * (lo + hi); }
                 s = next;
             }
+            return s;
+        }
 
-            double y1 = v0 + outSlope0 * a;
-            double y2 = v1 - inSlope1 * b;
-            double r = 1 - s;
-            return (float)(r * r * r * v0 + 3 * r * r * s * y1 + 3 * r * s * s * y2 + s * s * s * v1);
+        /// <summary>
+        /// 区間を途中で分けたときの新しいキー(<see cref="SplitKeySegment"/>)。<see cref="Weighted"/> なら分けた両側を
+        /// 重み付きの Bezier として持つ: 左キーの出側 = <see cref="LeftOutWeight"/>、新キーの入 / 出 = <see cref="InWeight"/> /
+        /// <see cref="OutWeight"/>、右キーの入側 = <see cref="RightInWeight"/>(いずれも秒。左右キーの傾きは変わらない)。
+        /// </summary>
+        public readonly record struct SegmentSplit(
+            float Value, float Slope, bool Weighted,
+            double LeftOutWeight = 0, double InWeight = 0, double OutWeight = 0, double RightInWeight = 0);
+
+        /// <summary>
+        /// キー a → b の区間を u ∈ (0,1) で分けて、曲線の形を変えない新しいキーを求める(形状維持の挿入)。
+        /// <list type="bullet">
+        ///   <item>Constant / Linear: その時刻の値。傾きは区間の傾き(Constant は 0)。</item>
+        ///   <item>重み無しの 3 次(エルミート): 部分区間も同じ端の傾きを持つエルミートなので、新キー = 値と微分(左右キーはそのまま)。</item>
+        ///   <item>重み付き: (秒, 値) 平面の 3 次 Bezier を de Casteljau で分け、両側のハンドル長を重みにする。
+        ///   評価側の頭打ち(ハンドル ≤ 区間長)に掛からない範囲で同じ曲線になる。</item>
+        /// </list>
+        /// 左右キーの Auto 系の傾きは、キーが増えると再計算で変わる = 呼び出し側が今の傾きで固定すること。
+        /// </summary>
+        public static SegmentSplit SplitKeySegment(in CurveKey a, in CurveKey b, double segmentSeconds, double u)
+        {
+            double T = segmentSeconds;
+            switch (a.Interpolation)
+            {
+                case CurveInterpolation.Constant:
+                    return new SegmentSplit(a.Value, 0, false);
+                case CurveInterpolation.Linear:
+                    return new SegmentSplit(EvaluateKeySegment(a, b, T, u), T > 0 ? (float)((b.Value - a.Value) / T) : 0, false);
+            }
+            if (!(a.IsOutWeighted || b.IsInWeighted))
+            {
+                // エルミートの値と dv/du(→ 秒あたりへ)。
+                double m0 = a.OutSlope * T;
+                double m1 = b.InSlope * T;
+                double u2 = u * u;
+                double dh00 = 6 * u2 - 6 * u;
+                double dh10 = 3 * u2 - 4 * u + 1;
+                double dh01 = -6 * u2 + 6 * u;
+                double dh11 = 3 * u2 - 2 * u;
+                double dvdu = dh00 * a.Value + dh10 * m0 + dh01 * b.Value + dh11 * m1;
+                return new SegmentSplit(EvaluateKeySegment(a, b, T, u), T > 0 ? (float)(dvdu / T) : 0, false);
+            }
+
+            double ha = WeightedHandle(a.IsOutWeighted ? a.OutWeight : double.NaN, T);
+            double hb = WeightedHandle(b.IsInWeighted ? b.InWeight : double.NaN, T);
+            double s = SolveWeightedParameter(ha, hb, T, u);
+            // 制御点(秒, 値)と de Casteljau。
+            (double X, double Y) p0 = (0, a.Value);
+            (double X, double Y) p1 = (ha, a.Value + a.OutSlope * ha);
+            (double X, double Y) p2 = (T - hb, b.Value - b.InSlope * hb);
+            (double X, double Y) p3 = (T, b.Value);
+            (double X, double Y) Lerp((double X, double Y) p, (double X, double Y) q) => (p.X + (q.X - p.X) * s, p.Y + (q.Y - p.Y) * s);
+            var p01 = Lerp(p0, p1);
+            var p12 = Lerp(p1, p2);
+            var p23 = Lerp(p2, p3);
+            var p012 = Lerp(p01, p12);
+            var p123 = Lerp(p12, p23);
+            var point = Lerp(p012, p123);
+            double dx = p123.X - p012.X;
+            float slope = dx > 1e-12
+                ? (float)((p123.Y - p012.Y) / dx)
+                : (float)(point.X - p01.X > 1e-12 ? (point.Y - p01.Y) / (point.X - p01.X) : 0);
+            return new SegmentSplit(
+                (float)point.Y, slope, true,
+                LeftOutWeight: p01.X,
+                InWeight: point.X - p012.X,
+                OutWeight: p123.X - point.X,
+                RightInWeight: T - p23.X);
         }
 
         /// <summary>

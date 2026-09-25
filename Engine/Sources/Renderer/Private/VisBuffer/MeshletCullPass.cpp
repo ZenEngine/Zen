@@ -287,7 +287,7 @@ namespace zen
 				DispatchTiled2D(ctx, (base.instanceCount + 63) / 64);
 			});
 
-		// インスタンス順の直列スキャン: 可視インスタンスの base スロットと合計スロット数(counters)を
+		// インスタンス順のプレフィックス和(1 グループ並列): 可視インスタンスの base スロットと合計スロット数(counters)を
 		// 決定的に確定する。スロットの決定性 = 深度タイの勝者の決定性 = 絵のフレーム安定性。
 		// スキャンは counters と **単一の DispatchMesh 引数**(グループ数 = 合計スロット数)を確定する。
 		struct ScanPassData
@@ -649,7 +649,7 @@ namespace zen
 				}
 			});
 
-		// ---- ステージ 2: Scan ×N(直列プレフィックス。決定的スロット確定)。 ----
+		// ---- ステージ 2: Scan ×N(1 グループ並列プレフィックス。決定的スロット確定)。 ----
 		struct MultiScanData
 		{
 			RGBufferWriteAccess visibleInstances[kMaxMultiViews]{};
