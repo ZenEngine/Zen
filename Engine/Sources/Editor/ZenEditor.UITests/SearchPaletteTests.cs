@@ -223,7 +223,7 @@ namespace ZenEditor.UITests
             Assert.True(state["Mesh"]);
 
             Button clear = palette.GetVisualDescendants().OfType<Button>()
-                .Single(b => (string?)b.Content == "Clear");
+                .Single(b => b.Content as string == "Clear");
             clear.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 

@@ -164,6 +164,18 @@ namespace ZenEditor.App.Plugins.Contributions
                 },
             });
 
+            // F9 = スクリーンショット。撮影・保存・完了通知はランタイムの TakeScreenShot(開発機能)が担い、
+            // エディタはコマンドを送るだけ。ビューポート内の F9 はランタイム自身のショートカットが拾うので、
+            // ここはエディタ側パネルにフォーカスがある場合。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Viewport.Screenshot",
+                Title = "Take Screenshot",
+                Category = "Viewport",
+                Execute = _ => _viewport.TakeScreenshot(),
+            });
+            _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.None, "F9"), CommandId = "Viewport.Screenshot" });
+
             // ギズモ共有状態(GizmoStateMsg の双方向 LWW)。エディタ発の変更はサービスが送信し、
             // ランタイム発(ビューポート内の W/E/R/X キー)はここで受けて複製へ適用する(再送なし)。
             // 永続(EditorGeneralConfig.GizmoSpace)はどちら発でも GizmoSpaceChanged 経由で保存される。
@@ -225,7 +237,9 @@ namespace ZenEditor.App.Plugins.Contributions
             _menus.Menu("MainMenu/Viewport").Label("Viewport")
                 .Section("Run")
                     .Add("Viewport.Launch")
-                    .Add("Viewport.Stop");
+                    .Add("Viewport.Stop")
+                .Section("Capture")
+                    .Add("Viewport.Screenshot");
         }
     }
 }

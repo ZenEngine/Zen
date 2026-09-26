@@ -206,6 +206,10 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand]
         private void CapturePix() => _viewport.CapturePixFrame();
 
+        /// <summary>スクリーンショット(ランタイムの TakeScreenShot。F9 と同じ)。</summary>
+        [RelayCommand]
+        private void TakeScreenshot() => _viewport.TakeScreenshot();
+
         // ---- 地形ブラシ(ツールバーはトグルと書き込み先だけ。モード/設定/侵食は TerrainToolPanelViewModel。
         //      状態の真実は ViewportService.TerrainBrush)----
 

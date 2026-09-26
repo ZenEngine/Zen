@@ -83,7 +83,8 @@ namespace ZenEditor.EffectEditor.Integration
             ILogService? log = _services.GetService<ILogService>();
             var vm = new EffectEditorViewModel(_services.GetRequiredService<IAssetManager>(),
                 _services.GetRequiredService<ZenEditor.DetailPanel.IPropertyEditorRegistry>(), log,
-                _services.GetService<IAssetRegistry>(), _services.GetService<IAssetTypeRegistry>(), _services.GetService<IThumbnailService>());
+                _services.GetService<IAssetRegistry>(), _services.GetService<IAssetTypeRegistry>(), _services.GetService<IThumbnailService>(),
+                new Views.EffectDetailCustomizations());
             // ドキュメントは登録簿が持つ(Operations の effect.edit など外からの編集も同じドキュメントへ入る)。
             // モジュールは開くたびに読み直す(.slang を書き換えてから開き直せば反映される)。
             var documents = _services.GetRequiredService<IEffectDocumentRegistry>();

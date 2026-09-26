@@ -9,24 +9,47 @@ using ZenEditor.Reflection.Config;
 namespace ZenEditor.App.Details
 {
     /// <summary>
-    /// Terrain パネルの「ブラシ設定」の出し分け(ProceduralLandscape.md §8.2 (g))。目標高さは「均す」のときだけ出す。
+    /// Terrain パネルの「ブラシ設定」の出し分け(ProceduralLandscape.md §8.2 (g))。「開始地点の高さに均す」は均すのときだけ、
+    /// 目標高さは均す かつ 開始地点を使わないときだけ出す。
     /// 表示条件の属性は使わず、パネル専用の customization で決める(ブラシの種類はパネル外の状態 = 種類が変わったら
     /// パネル側が Refresh してここを走らせ直す)。
     /// </summary>
-    internal sealed class TerrainBrushDetailsRegistration(System.Func<bool> isFlatten) : IDetailCustomizationRegistration
+    internal sealed class TerrainBrushDetailsRegistration(System.Func<bool> isFlatten, TerrainBrushSettings settings) : IDetailCustomizationRegistration
     {
         public TypeId ClassId => ConfigReflector.TypeIdOf(typeof(TerrainBrushSettings));
 
-        public IDetailCustomization Create() => new Customization(isFlatten);
+        public IDetailCustomization Create() => new Customization(isFlatten, settings);
 
-        private sealed class Customization(System.Func<bool> isFlatten) : IDetailCustomization
+        private sealed class Customization(System.Func<bool> isFlatten, TerrainBrushSettings settings) : IDetailCustomization
         {
             public void CustomizeDetails(IDetailLayoutBuilder builder)
             {
                 if (!isFlatten())
                 {
+                    builder.HideProperty(nameof(TerrainBrushSettings.FlattenFromStart));
                     builder.HideProperty(nameof(TerrainBrushSettings.TargetHeight));
                 }
+                else if (settings.FlattenFromStart)
+                {
+                    builder.HideProperty(nameof(TerrainBrushSettings.TargetHeight));
+                }
+            }
+        }
+    }
+
+    /// <summary>Terrain パネル「生成・ベイク」の侵食パラメータ: 細かい係数(「侵食(詳細)」)は既定で閉じる。</summary>
+    internal sealed class TerrainErosionDetailsRegistration : IDetailCustomizationRegistration
+    {
+        public TypeId ClassId => ConfigReflector.TypeIdOf(typeof(TerrainErosionSettings));
+
+        public IDetailCustomization Create() => new Customization();
+
+        private sealed class Customization : IDetailCustomization
+        {
+            public void CustomizeDetails(IDetailLayoutBuilder builder)
+            {
+                builder.EditCategory(TerrainErosionSettings.CategoryName, sortOrder: 0);
+                builder.EditCategory(TerrainErosionSettings.AdvancedCategoryName, sortOrder: 1).InitiallyExpanded = false;
             }
         }
     }
@@ -58,7 +81,7 @@ namespace ZenEditor.App.Details
                 string? note = layer.Kind switch
                 {
                     TerrainEditLayerKind.Splines or TerrainEditLayerKind.Patches =>
-                        "スプライン / パッチから生成されるレイヤー。表示・不透明度の変更は保存 → 再 cook で地形に反映されます",
+                        "スプライン / パッチから生成されるレイヤー。変更は自動で cook し直して地形に反映されます(保存は不要・数秒)",
                     TerrainEditLayerKind.Procedural =>
                         "侵食などの生成結果を持つレイヤー。ブラシでは描けません(表示・不透明度の変更はすぐ反映)",
                     _ => null,

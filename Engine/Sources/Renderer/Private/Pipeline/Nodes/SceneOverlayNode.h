@@ -11,6 +11,7 @@ namespace zen
 	class EditorIconPass;
 	class DebugDrawPass;
 	class HistoryDebugPass;
+	class TerrainBrushRingPass;
 
 	/**
 	* シーン深度を読むオーバーレイ(AfterOutput+0 / **Main のみ**): 床グリッド / エディタ開発アイコン / デバッグ描画 / 履歴検証を
@@ -33,5 +34,6 @@ namespace zen
 		std::unique_ptr<EditorIconPass> _editorIconPass;     // エディタ開発アイコン(view 設定 showEditorIcons)
 		std::unique_ptr<DebugDrawPass> _debugDrawPass;       // デバッグ描画フラッシュ(DebugDrawQueue のライン群)
 		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug)
+		std::unique_ptr<TerrainBrushRingPass> _terrainBrushRingPass; // 地形ブラシの円(エディタ実機・地表へ描く)
 	};
 }

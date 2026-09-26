@@ -20,6 +20,21 @@ namespace zen
 	class TerrainFeature;
 
 	/**
+	* ブラシの円のプレビュー(エディタ実機。TerrainBrushSubsystem が毎フレーム置き、SceneOverlay の
+	* TerrainBrushRingPass が地表へ描く)。中心・半径はスタンプと同じ値。translation = 地形 entity の平行移動。
+	*/
+	struct TerrainBrushPreview final
+	{
+		bool enabled{ false };
+		float centerX{ 0.0f };
+		float centerZ{ 0.0f };
+		float radius{ 0.0f };
+		float innerRadius{ 0.0f };
+		float color[4]{ 0.92f, 0.92f, 0.92f, 1.0f };
+		Vector3f translation{ 0.0f, 0.0f, 0.0f };
+	};
+
+	/**
 	* 地形の**編集セッション**(ProceduralLandscape.md §3 L1-b)。エディタ実機で編集レイヤー(Paint 層 1 枚)を
 	* GPU 上で合成し、cooked ノードテクスチャ(高さ R16 / WorldData Slope・Curvature R8)を**その場で上書き**する。
 	* cook と同じ純関数(EditLayerCompose / WorldDataBuild / DownsampleTerrainNode)を GPU に写しているので、
@@ -98,6 +113,12 @@ namespace zen
 		/** Paint 層差分(int16 257²)の同期読み戻し(保存用)。 */
 		[[nodiscard]] bool ReadbackDelta(uint32_t sectorX, uint32_t sectorZ, std::vector<int16_t>& out);
 
+		/** ブラシの円のプレビューを置く(毎フレーム。enabled=false で消す)。 */
+		void SetBrushPreview(const TerrainBrushPreview& preview);
+		[[nodiscard]] const TerrainBrushPreview& BrushPreview() const noexcept { return _brushPreview; }
+		/** プレビューを描くための WorldData(entity の平行移動込み)。セッションが無い/WorldData が無ければ false。 */
+		[[nodiscard]] bool BrushPreviewWorldData(TerrainWorldDataGpu& out) const;
+
 		[[nodiscard]] uint32_t SectorsX() const noexcept { return _sectorsX; }
 		[[nodiscard]] uint32_t SectorsZ() const noexcept { return _sectorsZ; }
 
@@ -120,7 +141,10 @@ namespace zen
 			Vector3f translation{ 0.0f, 0.0f, 0.0f };
 			std::vector<uint32_t> sectors{};
 		};
-		void AddBrushPasses(RenderGraph& graph, std::unordered_map<uint32_t, RGTextureHandle>& deltaHandles);
+		void AddBrushPasses(RenderGraph& graph, std::unordered_map<uint32_t, RGTextureHandle>& deltaHandles,
+			std::unordered_map<uint32_t, RGTextureHandle>& composedHandles);
+		/** composed の import(グラフ内で 1 回だけ。初回合成前は Undefined から)。 */
+		[[nodiscard]] RGTextureHandle ImportComposed(RenderGraph& graph, std::unordered_map<uint32_t, RGTextureHandle>& handles, uint32_t sector);
 		[[nodiscard]] bool UploadDeltaTexture(uint32_t sectorX, uint32_t sectorZ, Span<const int16_t> delta); // delta テクスチャ書き + dirty(touched は呼び手)
 		[[nodiscard]] Sector* SectorAt(int32_t sx, int32_t sz) noexcept;
 		[[nodiscard]] std::vector<std::byte> ReadbackTexture(rhi::TextureHandle texture, uint32_t bytesPerPixel);
@@ -145,6 +169,7 @@ namespace zen
 		float _heightAlpha{ 1.0f };
 		float _heightUnit{ 0.01f };
 		std::vector<float> _lod0Heights{}; // Begin に渡された cooked 高さ(SetInitialDelta の base 再計算用)
+		TerrainBrushPreview _brushPreview{};
 		std::vector<float> _base{};        // lod0 − α·u·D0(SetInitialDelta で確定。全セクタ連結)
 		std::vector<float> _baseAdjust{};  // AdjustBase の累積(全セクタ連結)。GPU の base = _base + _baseAdjust
 		void UploadBase(size_t sectorOrdinal);

@@ -52,6 +52,37 @@ namespace ZenEditor.UI
             }
         }
 
+        /// <summary>
+        /// どの要素も処理しなかった Undo / Redo のキー(フォーカスがタブの中身の外にある等)を、アクティブなタブの
+        /// Undo 履歴へ届ける(<see cref="IEditorTabDocument.UndoHistory"/>)。メインウィンドウと同じ約束。
+        /// </summary>
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.Handled || HostPanel.ActiveTab?.Document?.UndoHistory is not { } history)
+            {
+                return;
+            }
+            bool ctrl = (e.KeyModifiers & KeyModifiers.Control) != 0;
+            bool shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+            if (ctrl && e.Key == Key.Z && !shift)
+            {
+                if (history.CanUndo)
+                {
+                    history.Undo();
+                }
+                e.Handled = true;
+            }
+            else if (ctrl && (e.Key == Key.Y || e.Key == Key.Z && shift))
+            {
+                if (history.CanRedo)
+                {
+                    history.Redo();
+                }
+                e.Handled = true;
+            }
+        }
+
         protected override void OnClosed(EventArgs e)
         {
             // 窓クローズ=残タブ全クローズ。購読解除/セッション終了は各タブの Closed 側の責務。

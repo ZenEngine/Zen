@@ -173,6 +173,13 @@ namespace ZenEditor.Material.Model.Nodes
             return true;
         }
 
+        /// <summary>
+        /// Blend Mode / Shading Model で使われないピンは未接続なら隠す(水専用・SSS・Foliage ピン等で
+        /// ノードが縦に伸びるのを防ぐ)。ピン自体はモデルに常に全部ある = 保存済みグラフの
+        /// ピン index 互換とモード切替時の配線保持はそのまま。
+        /// </summary>
+        public override bool HidesUnusableInputs => true;
+
         public override MaterialExpr Lower(IMaterialLowering lowering) => lowering.LowerInput(BaseColor);
     }
 }

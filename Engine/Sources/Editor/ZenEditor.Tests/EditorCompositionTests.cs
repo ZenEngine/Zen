@@ -21,6 +21,7 @@ namespace ZenEditor.Tests
     /// 生成はせず「全登録のコンストラクタ依存が解決可能か」だけを見る = 起動直後の解決失敗
     /// (例: ペイン工場 <see cref="IPaneFactory{T}"/> の登録漏れ、貢献の ctor 引数変更)を単体テストで捕まえる。
     /// </summary>
+    [Collection("AvaloniaStatics")] // TreeDataGrid の source = Avalonia の静的な弱イベント表を触る
     public class EditorCompositionTests
     {
         private sealed class NoopOperationsBridge : ZenEditor.Operations.Hosting.IUiThreadInvoker, ZenEditor.Operations.Editor.IEditorLifetime

@@ -39,6 +39,7 @@ namespace ZenEditor.UI
             IReadOnlyList<MenuNode> nodes, List<Control> normalItems)
         {
             var box = new TextBox { Watermark = "Search...", MinWidth = 160, HorizontalAlignment = HorizontalAlignment.Stretch };
+            SearchBox.SetIsClearable(box, true);
             var row = new MenuItem
             {
                 Header = box,

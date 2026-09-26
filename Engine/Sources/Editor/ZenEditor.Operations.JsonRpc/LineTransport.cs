@@ -54,17 +54,22 @@ namespace ZenEditor.Operations.JsonRpc
 
         public async Task WriteAsync(JsonNode message, CancellationToken ct)
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(message.ToJsonString());
-            if (bytes.Length > JsonRpcLimits.MaxMessageBytes)
+            string json = message.ToJsonString();
+            int length = Encoding.UTF8.GetByteCount(json);
+            if (length > JsonRpcLimits.MaxMessageBytes)
             {
                 throw new MessageTooLargeException();
             }
+            byte[] line = new byte[length + 1]; // 本文 + 改行を 1 回で書く
+            Encoding.UTF8.GetBytes(json, 0, json.Length, line, 0);
+            line[length] = (byte)'\n';
+            // キャンセルは書き込みの順番待ちの間だけ効かせる。書き始めた 1 行は最後まで書く
+            // (途中で止めると改行の無い行が残り、次の要求がそこへつながって接続全体が壊れる)。
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await _stream.WriteAsync(bytes, ct).ConfigureAwait(false);
-                await _stream.WriteAsync(new[] { (byte)'\n' }, ct).ConfigureAwait(false);
-                await _stream.FlushAsync(ct).ConfigureAwait(false);
+                await _stream.WriteAsync(line, CancellationToken.None).ConfigureAwait(false);
+                await _stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             }
             finally
             {

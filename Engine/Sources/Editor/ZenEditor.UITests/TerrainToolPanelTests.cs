@@ -40,9 +40,23 @@ namespace ZenEditor.UITests
             panel.OnBrushChanged();
             Assert.True(viewport.TerrainBrush.Enabled);
             Assert.Equal((byte)2, viewport.TerrainBrush.Mode);
+            // 既定 = 開始地点の高さに均す → 目標高さは出さない。オフにすると出る。
+            Assert.Contains("開始点に均す", Headers(panel.BrushDetails));
+            Assert.DoesNotContain("目標高さ (m)", Headers(panel.BrushDetails));
+            Row(panel.BrushDetails, "開始点に均す").Handle!.SetBool(false);
+            Assert.False(viewport.TerrainBrush.FlattenFromStart);
+            panel.BrushDetails.Refresh();
             Assert.Contains("目標高さ (m)", Headers(panel.BrushDetails));
 
+            panel.SelectToolCommand.Execute("4"); // 消す
+            panel.OnBrushChanged();
+            Assert.True(panel.IsToolErase);
+            Assert.DoesNotContain("目標高さ (m)", Headers(panel.BrushDetails));
+            panel.SelectToolCommand.Execute("2");
+            panel.OnBrushChanged();
+
             Row(panel.BrushDetails, "半径 (m)").Handle!.SetDouble(20.0); // 詳細パネルでの編集 → ブラシ状態(真実)へ
+            Assert.Contains("雨粒の数", Headers(panel.ErosionDetails));
             Assert.Equal(20.0f, viewport.TerrainBrush.Radius);
 
             viewport.SetTerrainBrush(viewport.TerrainBrush with { Radius = 3.0f }); // 外から([ ] 等)→ 詳細パネルへ
@@ -99,9 +113,9 @@ namespace ZenEditor.UITests
             window.UpdateLayout();
 
             List<Button> tiles = view.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("tool")).ToList();
-            Assert.Equal(4, tiles.Count); // 選択 / 盛る / 削る / 均す
+            Assert.Equal(6, tiles.Count); // 選択 / 盛る / 削る / 均す / 滑らか / 消す
             Assert.Contains(tiles, t => t.Classes.Contains("active")); // 初期 = 選択(ブラシ OFF)
-            Assert.Equal(2, view.GetVisualDescendants().OfType<ZenEditor.DetailPanel.Views.DetailPanel>().Count());
+            Assert.True(view.GetVisualDescendants().OfType<ZenEditor.DetailPanel.Views.DetailPanel>().Count() >= 2); // レイヤー / ブラシ(侵食は閉じた Expander の中)
             Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Sculpt");
         }
     }

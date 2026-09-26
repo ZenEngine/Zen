@@ -43,6 +43,8 @@ namespace ZenEditor.EffectEditor.ViewModels
     {
         private readonly IAssetManager _assets;
         private readonly IPropertyEditorRegistry _editors;
+        private readonly ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? _detailCustomizations;
+        private string _detailShape = string.Empty;
         private readonly ILogService? _log;
         // モジュール行の開閉(行を作り直しても保つ。既定 = 開く)。
         private readonly Dictionary<Guid, bool> _moduleExpanded = new();
@@ -52,11 +54,14 @@ namespace ZenEditor.EffectEditor.ViewModels
         private int _compileGeneration;
 
         /// <param name="editors">共通の詳細パネルの部品(値の欄は他のエディタと同じ部品で出す)。</param>
+        /// <param name="detailCustomizations">右の詳細パネルの Effect 用の独自の行(Input の表・ピッカー・Detach)。</param>
         public EffectEditorViewModel(IAssetManager assets, IPropertyEditorRegistry editors, ILogService? log = null,
-            IAssetRegistry? registry = null, IAssetTypeRegistry? types = null, IThumbnailService? thumbnails = null)
+            IAssetRegistry? registry = null, IAssetTypeRegistry? types = null, IThumbnailService? thumbnails = null,
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? detailCustomizations = null)
         {
             _assets = assets;
             _editors = editors;
+            _detailCustomizations = detailCustomizations;
             _log = log;
             Registry = registry;
             Types = types;
@@ -108,6 +113,46 @@ namespace ZenEditor.EffectEditor.ViewModels
         [ObservableProperty]
         public partial EffectDetails? Details { get; set; }
 
+        /// <summary>
+        /// 右の詳細パネル(レベルの Details と同じ共通の <c>DetailPanel</c>)。選んだ行の <see cref="Details"/> を
+        /// <see cref="EffectDetailSpecs"/> でフィールドと値の入れ物に写して表示する。
+        /// </summary>
+        [ObservableProperty]
+        public partial ZenEditor.DetailPanel.ViewModels.DetailPanelViewModel? DetailsPanel { get; set; }
+
+        partial void OnDetailsChanged(EffectDetails? value) => ShowDetails(rebuild: true);
+
+        /// <summary>詳細を右のパネルへ。構造(フィールドの集合)が変わったときだけ組み直し、値だけなら読み直す。</summary>
+        private void ShowDetails(bool rebuild)
+        {
+            if (DetailsPanel == null)
+            {
+                return;
+            }
+            EffectDetailSpec? spec = EffectDetailSpecs.Build(Details, this);
+            if (spec == null)
+            {
+                _detailShape = string.Empty;
+                DetailsPanel.SetFields(string.Empty, Array.Empty<ZenEditor.Reflection.Property>(), new EmptyTarget());
+                return;
+            }
+            if (rebuild || spec.ShapeKey != _detailShape)
+            {
+                _detailShape = spec.ShapeKey;
+                DetailsPanel.SetObject(spec.Class, spec.Target);
+            }
+            else
+            {
+                DetailsPanel.RefreshValues();
+            }
+        }
+
+        private sealed class EmptyTarget : ZenEditor.Reflection.IPropertyTarget
+        {
+            public ZenEditor.Reflection.IValueSlot Slot(ZenEditor.Reflection.Property field) =>
+                throw new InvalidOperationException("no fields");
+        }
+
         [ObservableProperty]
         public partial string AssetTitle { get; set; } = string.Empty;
 
@@ -147,6 +192,8 @@ namespace ZenEditor.EffectEditor.ViewModels
         public Action? CloseWindow { get; private set; }
         Action? ZenEditor.UI.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
         void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Detach();
+        // フォーカスがこのビューの外へ出ていても(↺ が消えた・行を作り直した・背景をクリックした)Ctrl+Z はこの履歴へ。
+        ZenEditor.UndoRedo.IUndoRedo? ZenEditor.UI.IEditorTabDocument.UndoHistory => Undo;
 
         public void Detach()
         {
@@ -178,6 +225,15 @@ namespace ZenEditor.EffectEditor.ViewModels
             doc.EditCommitted += OnEditCommitted;
             doc.Changed += OnDocumentChanged;
             Fields = new EffectFieldFactory(_editors, doc);
+            // 右の詳細パネル: 共通の DetailPanel。編集は Undo の橋渡しで Document へ(1 操作 / 1 ジェスチャ = 1 件)。
+            // 変更マーク(既定値との比較)は出さない: Effect の欄の「既定」はフィールドの型の 0 ではない。
+            DetailsPanel = new ZenEditor.DetailPanel.ViewModels.DetailPanelViewModel(
+                undo: Fields.History, registry: EffectPropertyModel.Types,
+                selection: new SelectionService(), // 選択は Effect のスタックが持つ(空の選択 = デモ表示を出さない)
+                editors: _editors, customizations: _detailCustomizations)
+            {
+                IsOverridden = (_, _) => false,
+            };
             Document = doc;
             RebuildStack();
             SelectedNode = Stack.OfType<EffectModuleNode>().FirstOrDefault() ?? Stack.FirstOrDefault();
@@ -388,6 +444,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             {
                 Details?.Sync();
             }
+            ShowDetails(rebuild: false);
             foreach (EffectModuleNode module in Stack.OfType<EffectModuleNode>())
             {
                 module.SyncParams();

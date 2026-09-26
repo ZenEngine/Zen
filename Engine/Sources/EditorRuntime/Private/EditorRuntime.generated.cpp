@@ -417,7 +417,7 @@ static_assert(alignof(::zen::TerrainBrushToolMsg) == 8, "product layout drift: T
 static_assert(offsetof(::zen::TerrainBrushToolMsg, enabled) == 0, "product layout drift: TerrainBrushToolMsg.enabled");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, mode) == 1, "product layout drift: TerrainBrushToolMsg.mode");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, canWrite) == 2, "product layout drift: TerrainBrushToolMsg.canWrite");
-static_assert(offsetof(::zen::TerrainBrushToolMsg, _reserved0) == 3, "product layout drift: TerrainBrushToolMsg._reserved0");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, flattenFromStart) == 3, "product layout drift: TerrainBrushToolMsg.flattenFromStart");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, radius) == 4, "product layout drift: TerrainBrushToolMsg.radius");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, hardness) == 8, "product layout drift: TerrainBrushToolMsg.hardness");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, strength) == 12, "product layout drift: TerrainBrushToolMsg.strength");

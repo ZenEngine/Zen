@@ -61,7 +61,12 @@ namespace ZenEditor.Tests
             Assert.True(resolver.MaxConcurrent >= 1);
         }
 
-        /// <summary>同じ深さの依存(B, C)は同時に解決される(波並列)。失敗した依存は除外され、親は残る。</summary>
+        /// <summary>
+        /// 同じ深さの依存(B, C)は同時に解決される(波並列)。失敗した依存は除外され、親は残る。
+        /// 同時性は「兄弟が 2 つ同時に入るまで待つ」待ち合わせで見る(固定時間の Sleep だと、全体実行でスレッドプールが
+        /// 他のテストに使われている間に 2 本目のワーカーが間に合わず、呼び出し元スレッドが直列に全部こなして落ちていた)。
+        /// 直列実装なら待ち合わせが時間切れになり max = 1 で落ちる。
+        /// </summary>
         [Fact]
         public void ResolveDepsFirst_ResolvesSiblingsInParallel_AndDropsFailures()
         {
@@ -75,7 +80,7 @@ namespace ZenEditor.Tests
                 [a] = new[] { b, c, broken },
                 [b] = Array.Empty<AssetId>(),
                 [c] = Array.Empty<AssetId>(),
-            }, holdMs: 150);
+            }, rendezvous: new HashSet<AssetId> { b, c, broken });
 
             List<(AssetId Id, string Path)> ordered = SceneSyncService.ResolveDepsFirst(resolver, a);
             Assert.Equal(new[] { b, c, a }, ordered.Select(o => o.Id).ToArray());
@@ -99,14 +104,16 @@ namespace ZenEditor.Tests
         private sealed class FakeResolver : ISyncAssetPathResolver
         {
             private readonly Dictionary<AssetId, AssetId[]> _graph;
-            private readonly int _holdMs;
+            private static readonly TimeSpan RendezvousTimeout = TimeSpan.FromSeconds(10);
+            private readonly HashSet<AssetId>? _rendezvous;
             private int _inFlight;
             public int MaxConcurrent;
 
-            public FakeResolver(Dictionary<AssetId, AssetId[]> graph, int holdMs = 0)
+            /// <param name="rendezvous">この id の解決は、同時に 2 つ以上が解決中になるまで(最長 10 秒)待つ。</param>
+            public FakeResolver(Dictionary<AssetId, AssetId[]> graph, HashSet<AssetId>? rendezvous = null)
             {
                 _graph = graph;
-                _holdMs = holdMs;
+                _rendezvous = rendezvous;
             }
 
             public bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
@@ -116,7 +123,10 @@ namespace ZenEditor.Tests
                 do { seen = MaxConcurrent; } while (now > seen && Interlocked.CompareExchange(ref MaxConcurrent, now, seen) != seen);
                 try
                 {
-                    if (_holdMs > 0) { Thread.Sleep(_holdMs); }
+                    if (_rendezvous != null && _rendezvous.Contains(id))
+                    {
+                        SpinWait.SpinUntil(() => Volatile.Read(ref MaxConcurrent) >= 2, RendezvousTimeout);
+                    }
                     if (_graph.TryGetValue(id, out AssetId[]? deps))
                     {
                         absolutePath = id.ToString();

@@ -100,6 +100,7 @@ namespace zen
 			}
 		}
 		_terrainBodies.clear();
+		_terrainBoundSources.clear();
 	}
 
 	void WorldPhysicsAttachment::BindEntity(Entity& entity, EntityHandle id)
@@ -358,6 +359,7 @@ namespace zen
 			static_cast<uint64_t>(id), static_cast<uint32_t>(bodies.size()), created);
 		// 全セクタ失敗でも枠は残す(編集後の RebuildTerrainSector が作り直せる)。
 		_terrainBodies.insert_or_assign(static_cast<uint64_t>(id), std::move(bodies));
+		_terrainBoundSources.insert_or_assign(static_cast<uint64_t>(id), TerrainBindingSource{ terrain, terrain->Generation() });
 		return created > 0;
 	}
 
@@ -731,6 +733,39 @@ namespace zen
 		}
 	}
 
+	void WorldPhysicsAttachment::ValidateTerrainResources()
+	{
+		if (_terrainBoundSources.empty())
+		{
+			return;
+		}
+		std::vector<uint64_t> stale{};
+		for (const auto& [raw, source] : _terrainBoundSources)
+		{
+			Entity* entity{ _world.GetEntity(EntityHandle{ raw }) };
+			const TerrainComponent* component{ entity != nullptr ? entity->FindComponentByType<TerrainComponent>() : nullptr };
+			const ResTerrain* current{ component != nullptr ? component->Terrain().Get() : nullptr };
+			if (current == nullptr || !current->IsLoaded())
+			{
+				continue; // 読み直し中(新しい方が揃うまで古い Body で当たる)
+			}
+			if (current != source.terrain || current->Generation() != source.generation)
+			{
+				stale.push_back(raw);
+			}
+		}
+		for (const uint64_t raw : stale)
+		{
+			ZEN_LOG(LogPhysicsIntegration, Info, u8"地形のリソースが読み直されたのでコリジョンを結線し直します: entity={Id}", raw);
+			UnbindTerrain(raw);
+			const EntityHandle id{ raw };
+			if (Entity* entity{ _world.GetEntity(id) })
+			{
+				(void)TryBindTerrain(*entity, id);
+			}
+		}
+	}
+
 	void WorldPhysicsAttachment::UnbindTerrain(const uint64_t entityRaw)
 	{
 		_pendingTerrainBindings.erase(entityRaw);
@@ -745,6 +780,7 @@ namespace zen
 			}
 			_terrainBodies.erase(terrainIt);
 		}
+		_terrainBoundSources.erase(entityRaw);
 	}
 
 	void WorldPhysicsAttachment::UnbindPlacedInstances(const uint64_t entityRaw)
@@ -805,6 +841,7 @@ namespace zen
 		const bool shapesReady{ _shapes.Poll() }; // ワーカー構築の完了を登録(Ready になった形状で pending が結線できる)
 		RetryPendingMeshBindings();               // collider のメッシュロード/形状構築待ちを再試行(完了で剛体が生える)
 		RetryPendingTerrainBindings();            // 地形だけ(配置 Body は触らない)
+		ValidateTerrainResources();               // 地形リソースの読み直し(保存 → 再 cook / ライブ cook)を検出して結線し直す
 		ValidatePlacedProducts();                 // 配置 product の再ロード(ベイク後)を検出して結線し直す
 		RetryPendingPlacedBindings(shapesReady);  // 配置だけ(地形 Body は触らない・間隔付き)
 	}

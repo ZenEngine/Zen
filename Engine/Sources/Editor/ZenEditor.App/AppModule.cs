@@ -117,8 +117,7 @@ namespace ZenEditor.App
             services.AddSingleton<ViewportService>();
             // ランタイム PID の提供(VS デバッガアタッチ等)を具象非依存の seam として公開する。
             services.AddSingleton<Core.Services.IRuntimeProcessProvider>(sp => sp.GetRequiredService<ViewportService>());
-            services.AddSingleton<PlayModeService>(); // シェルフ ▶/■ のスクリプト play/edit(接続時の edit 落とし含む)
-            // ランタイムプレビュー基盤(AssetPreviewService)は ZenEditor.RuntimePreview モジュールが自己登録。
+            services.AddSingleton<PlayModeService>(); // シェルフ ▶/■ のスクリプト play/edit(接続時の edit 落とし含む)            // ランタイムプレビュー基盤(AssetPreviewService)は ZenEditor.RuntimePreview モジュールが自己登録。
             // App はランタイムプロセスの起動口(IRuntimeHost)だけを提供する(実体 = ViewportService)。
             services.AddSingleton<ZenEditor.RuntimePreview.IRuntimeHost>(
                 sp => sp.GetRequiredService<ViewportService>());

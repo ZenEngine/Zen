@@ -163,7 +163,27 @@ namespace zen
 	void TerrainEditSession::End()
 	{
 		RenderSceneWriteGate::NoteWrite(u8"TerrainEditSession::End");
+		_brushPreview.enabled = false;
 		DestroySectors();
+	}
+
+	void TerrainEditSession::SetBrushPreview(const TerrainBrushPreview& preview)
+	{
+		RenderSceneWriteGate::NoteWrite(u8"TerrainEditSession::SetBrushPreview");
+		_brushPreview = preview;
+	}
+
+	bool TerrainEditSession::BrushPreviewWorldData(TerrainWorldDataGpu& out) const
+	{
+		if (_terrain == nullptr || !_terrain->WorldData().IsValid())
+		{
+			return false;
+		}
+		out = _terrain->WorldData();
+		out.originX += _brushPreview.translation.GetX();
+		out.originZ += _brushPreview.translation.GetZ();
+		out.heightOffset += _brushPreview.translation.GetY();
+		return true;
 	}
 
 	TerrainEditSession::Sector* TerrainEditSession::SectorAt(const int32_t sx, const int32_t sz) noexcept
@@ -340,7 +360,32 @@ namespace zen
 		_pendingStrokes.push_back(std::move(stroke));
 	}
 
-	void TerrainEditSession::AddBrushPasses(RenderGraph& graph, std::unordered_map<uint32_t, RGTextureHandle>& deltaHandles)
+	RGTextureHandle TerrainEditSession::ImportComposed(RenderGraph& graph, std::unordered_map<uint32_t, RGTextureHandle>& handles, const uint32_t s)
+	{
+		const auto found{ handles.find(s) };
+		if (found != handles.end()) return found->second;
+		Sector& sector{ _sectors[s] };
+		const rhi::PipelineAccess current{ sector.composedInitialized ? rhi::PipelineAccess::SrvPixel : rhi::PipelineAccess::Undefined };
+		const RGTextureHandle h{ graph.ImportTexture(u8"TerrainEditComposed", sector.composed,
+			_device.GetTextureDesc(sector.composed), current, rhi::PipelineAccess::SrvPixel) };
+		if (!sector.composedInitialized)
+		{
+			// 初期化済みは**実行後**に確定する(記録だけで捨てたグラフの後に SrvPixel で import しない)。
+			// セッションが張り直されてセクタ配列が変わっていたらハンドル不一致で何もしない。
+			graph.AddPostExecute([this, s, composed = sector.composed](const RenderGraph&)
+				{
+					if (s < _sectors.size() && _sectors[s].composed == composed)
+					{
+						_sectors[s].composedInitialized = true;
+					}
+				});
+		}
+		handles.emplace(s, h);
+		return h;
+	}
+
+	void TerrainEditSession::AddBrushPasses(RenderGraph& graph, std::unordered_map<uint32_t, RGTextureHandle>& deltaHandles,
+		std::unordered_map<uint32_t, RGTextureHandle>& composedHandles)
 	{
 		if (_terrain == nullptr || _pendingStrokes.empty())
 		{
@@ -368,6 +413,37 @@ namespace zen
 				constants.heightAlpha = stroke.params.heightAlpha;
 				constants.heightUnit = stroke.params.heightUnit;
 				constants.samples = kN;
+				// Smooth: 3×3 セクタの composed(ストローク前の合成高さ)を読む。合成済みのセクタだけ(未合成 = 無い扱い)。
+				const bool smooth{ stroke.params.mode == TerrainBrushMode::Smooth };
+				uint32_t neighborSrv[9]{};
+				RGTextureHandle neighborHandles[9]{};
+				bool neighborValid[9]{};
+				for (int32_t dz = -1; dz <= 1; ++dz)
+				{
+					for (int32_t dx = -1; dx <= 1; ++dx)
+					{
+						const int32_t k{ (dz + 1) * 3 + (dx + 1) };
+						neighborSrv[k] = kInvalid;
+						const Sector* n{ smooth ? SectorAt(static_cast<int32_t>(sx) + dx, static_cast<int32_t>(sz) + dz) : nullptr };
+						if (n != nullptr && n->composedInitialized)
+						{
+							const uint32_t ns{ static_cast<uint32_t>((static_cast<int32_t>(sz) + dz) * static_cast<int32_t>(_sectorsX) + (static_cast<int32_t>(sx) + dx)) };
+							neighborSrv[k] = n->composedSrv;
+							neighborHandles[k] = ImportComposed(graph, composedHandles, ns);
+							neighborValid[k] = true;
+						}
+					}
+				}
+				constants.neighborSrv0 = neighborSrv[0];
+				constants.neighborSrv1 = neighborSrv[1];
+				constants.neighborSrv2 = neighborSrv[2];
+				constants.neighborSrv3 = neighborSrv[3];
+				constants.neighborSrv4 = neighborSrv[4];
+				constants.neighborSrv5 = neighborSrv[5];
+				constants.neighborSrv6 = neighborSrv[6];
+				constants.neighborSrv7 = neighborSrv[7];
+				constants.neighborSrv8 = neighborSrv[8];
+				constants.smoothRadius = static_cast<uint32_t>(TerrainBrushSmoothRadiusFor(stroke.params.radius, _terrain->SampleSpacing()));
 				for (size_t i = 0; i < stroke.stamps.size() && i < kTerrainBrushMaxStampsPerDispatch; ++i)
 				{
 					constants.stamps[i] = Vector4f{ stroke.stamps[i].x, stroke.stamps[i].z, stroke.stamps[i].pressure, 0.0f };
@@ -383,12 +459,20 @@ namespace zen
 						rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
 					deltaHandles.emplace(s, delta);
 				}
-				struct BrushData final { RGTextureUAV delta{}; };
+				struct BrushData final { RGTextureUAV delta{}; RGTextureSRV composed[9]{}; };
 				const rhi::PipelineHandle pipeline{ _brushPipeline };
 				(void)graph.AddComputePass<BrushData>(u8"TerrainBrushApply",
 					[&](ComputePassBuilder& builder, BrushData& data)
 					{
 						data.delta = builder.Write(graph.CreateUAV(delta));
+						// bindless で読む composed も宣言する(同じグラフの後段の合成が書く = 読み → 書きの順序/バリアを確定)。
+						for (uint32_t k = 0; k < 9; ++k)
+						{
+							if (neighborValid[k])
+							{
+								data.composed[k] = builder.Read(graph.CreateSRV(neighborHandles[k]), rhi::PipelineAccess::SrvCompute);
+							}
+						}
 					},
 					[device, pipeline, constants](const RenderGraphRegistry& registry, const BrushData& data, rhi::CommandContext& ctx) mutable
 					{
@@ -410,7 +494,8 @@ namespace zen
 		}
 		// ブラシ → 合成(同じグラフ内。delta は RenderGraph が UAV→SRV のバリアを張る)。
 		std::unordered_map<uint32_t, RGTextureHandle> deltaHandles{};   // sector → delta(ブラシと合成で共有)
-		AddBrushPasses(graph, deltaHandles);
+		std::unordered_map<uint32_t, RGTextureHandle> composedHandles{}; // sector → composed(Smooth の読みと合成の書きで共有)
+		AddBrushPasses(graph, deltaHandles, composedHandles);
 		if (_dirtySectors.empty())
 		{
 			return;
@@ -440,32 +525,9 @@ namespace zen
 		_dirtySectors.clear();
 
 		// ---- グラフ内の import(同じテクスチャは 1 回だけ)----
-		std::unordered_map<uint32_t, RGTextureHandle> composedHandles{};  // sector → composed
 		std::unordered_map<uint32_t, RGTextureHandle> heightHandles{};    // node → height
 		std::unordered_map<uint32_t, RGTextureHandle> slopeHandles{};
 		std::unordered_map<uint32_t, RGTextureHandle> curvHandles{};
-		const auto importComposed{ [&](uint32_t s) -> RGTextureHandle {
-			const auto found{ composedHandles.find(s) };
-			if (found != composedHandles.end()) return found->second;
-			Sector& sector{ _sectors[s] };
-			const rhi::PipelineAccess current{ sector.composedInitialized ? rhi::PipelineAccess::SrvPixel : rhi::PipelineAccess::Undefined };
-			const RGTextureHandle h{ graph.ImportTexture(u8"TerrainEditComposed", sector.composed,
-				_device.GetTextureDesc(sector.composed), current, rhi::PipelineAccess::SrvPixel) };
-			if (!sector.composedInitialized)
-			{
-				// 初期化済みは**実行後**に確定する(記録だけで捨てたグラフの後に SrvPixel で import しない)。
-				// セッションが張り直されてセクタ配列が変わっていたらハンドル不一致で何もしない。
-				graph.AddPostExecute([this, s, composed = sector.composed](const RenderGraph&)
-					{
-						if (s < _sectors.size() && _sectors[s].composed == composed)
-						{
-							_sectors[s].composedInitialized = true;
-						}
-					});
-			}
-			composedHandles.emplace(s, h);
-			return h;
-		} };
 		const auto importNodeTexture{ [&](std::unordered_map<uint32_t, RGTextureHandle>& map, uint32_t nodeIndex,
 			rhi::TextureHandle texture, const char8_t* name) -> RGTextureHandle {
 			const auto found{ map.find(nodeIndex) };
@@ -485,7 +547,7 @@ namespace zen
 			const uint32_t nodeIndex{ lod0Node(s) };
 			if (nodeIndex == kTerrainRenderInvalidNode || !nodes[nodeIndex].height.IsValid()) continue;
 			const Sector& sector{ _sectors[s] };
-			const RGTextureHandle composed{ importComposed(s) };
+			const RGTextureHandle composed{ ImportComposed(graph, composedHandles, s) };
 			const RGTextureHandle height{ importNodeTexture(heightHandles, nodeIndex, nodes[nodeIndex].height, u8"TerrainNodeHeight") };
 			gen::gEditComposeCB constants{};
 			constants.baseSrv = sector.baseSrv;
@@ -536,9 +598,9 @@ namespace zen
 				RGTextureUAV slope{};
 				RGTextureUAV curvature{};
 			};
-			const RGTextureHandle center{ importComposed(s) };
+			const RGTextureHandle center{ ImportComposed(graph, composedHandles, s) };
 			RGTextureHandle neighbourHandles[4]{};
-			for (uint32_t k = 0; k < 4; ++k) if (ns[k] != kInvalid) neighbourHandles[k] = importComposed(ns[k]);
+			for (uint32_t k = 0; k < 4; ++k) if (ns[k] != kInvalid) neighbourHandles[k] = ImportComposed(graph, composedHandles, ns[k]);
 			const RGTextureHandle slope{ importNodeTexture(slopeHandles, nodeIndex, nodes[nodeIndex].slope, u8"TerrainNodeSlope") };
 			const RGTextureHandle curvature{ importNodeTexture(curvHandles, nodeIndex, nodes[nodeIndex].curvature, u8"TerrainNodeCurvature") };
 			gen::gWorldDataGenCB constants{};

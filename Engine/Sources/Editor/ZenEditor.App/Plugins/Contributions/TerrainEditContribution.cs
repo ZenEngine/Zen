@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Threading;
@@ -48,6 +49,23 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ICommandRegistry? _commands;
         private readonly TerrainToolState? _toolState;
         private readonly IAssetRegistry? _registry;
+        private readonly AssetSerializer? _serializer;
+
+        // ---- ライブ cook(§8.2 (i)): 高さの足し算で出せない変更を、保存せずに cook してランタイムへ差し替える ----
+        /** ライブ cook の待ち時間(連続した編集をまとめる)。 */
+        private static readonly TimeSpan LiveCookDebounce = TimeSpan.FromMilliseconds(400);
+        /** 最後に表示へ出した(または出す予定の)「足し算で出せない部分」の指紋。null = まだ見ていない。 */
+        private string? _liveSignature;
+        private bool _liveDirty;
+        private bool _liveCooking;
+        private long _liveGeneration;
+        private int _liveCounter;
+        private DispatcherTimer? _liveDebounceTimer;
+        /** 差し替え後の最初のセッション開始で _appliedScale をこれに揃える(= ランタイムの物理高さに入っている係数)。 */
+        private Dictionary<Guid, float>? _liveSnapshotScales;
+        private bool _liveReloadPending;
+        /** 再接続後、保存済みの cook を表示しているが中身は未保存 = 最初のセッションでライブ cook する。 */
+        private bool _liveNeededOnSession;
         /** 直近に見たブラシの有効状態(OFF → ON で Terrain パネルを前に出す)。 */
         private bool _brushWasEnabled;
         /**
@@ -56,6 +74,8 @@ namespace ZenEditor.App.Plugins.Contributions
          * 地形の差し替え / 再接続で今の値から取り直す(ランタイムの物理高さ = cooked = 保存済みの値、とみなす)。
          */
         private readonly Dictionary<Guid, float> _appliedScale = new();
+        /** 消した層(Undo で戻るまで)。消した直後に届く読み戻し(同じ層宛て)は黙って捨てる = 紛らわしい警告を出さない。 */
+        private readonly HashSet<Guid> _deletedLayerIds = new();
         /** 直近の編集セッションのセクタ数(base 補正の範囲)。 */
         private int _sessionSectorsX, _sessionSectorsZ;
         /** 直近に出した書き込み先の文言(変わったときだけ Output Log へ出す)。 */
@@ -107,10 +127,12 @@ namespace ZenEditor.App.Plugins.Contributions
         private DispatcherTimer? _targetRefreshTimer;
 
         public TerrainEditContribution(RuntimeChannel channel, ViewportService viewport, IAssetManager assets, IUndoRedo undo, ILogService log,
-            ICommandRegistry? commands = null, TerrainToolState? toolState = null, IAssetRegistry? registry = null)
+            ICommandRegistry? commands = null, TerrainToolState? toolState = null, IAssetRegistry? registry = null,
+            AssetSerializer? serializer = null)
         {
             _toolState = toolState;
             _registry = registry;
+            _serializer = serializer;
             _channel = channel;
             _viewport = viewport;
             _assets = assets;
@@ -146,6 +168,8 @@ namespace ZenEditor.App.Plugins.Contributions
                 });
             });
             RegisterCommands();
+            // 保存 → 通常の cook-on-resolve が保存済みの結果を読み直させる(中身は今と同じ)= その時点の係数で揃える。
+            _assets.Saved += id => Dispatcher.UIThread.Post(() => OnAssetSaved(id));
             // Undo/Redo(詳細パネルでのレイヤー編集の取り消しを含む)の直後に表示へ追従させる(寄与の差の base 補正)。
             _undo.Changed += () => Dispatcher.UIThread.Post(() =>
             {
@@ -160,6 +184,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 _toolState.SelectLayerRequested += id => Dispatcher.UIThread.Post(() => SelectLayer(id));
                 _toolState.LayerOpRequested += (id, op, value) => Dispatcher.UIThread.Post(() => ApplyLayerOp(id, op, value));
                 _toolState.LayerEdited += layer => Dispatcher.UIThread.Post(() => OnLayerEditedInDetails(layer));
+                _toolState.ErosionBakeRequested += options => Dispatcher.UIThread.Post(() => BakeErosion(options));
             }
             _channel.On<ZenEditor.Generated.Cpp.TerrainEditSectorDeltaMsgReader>(msg =>
             {
@@ -212,6 +237,10 @@ namespace ZenEditor.App.Plugins.Contributions
             _sessionId = 0; // 新しい接続のセッション開始を待つ
             _sessionLayerId = AssetId.Empty;
             _appliedScale.Clear(); // ランタイムが上げ直された = 物理高さは cooked から(次の AttachTerrain で取り直す)
+            // 上げ直したランタイムは保存済みの cook を読む。未保存の変更があれば、最初のセッションでライブ cook し直す。
+            _liveNeededOnSession = _terrain != null && _assets.IsDirty(_terrain.AssetId);
+            _liveReloadPending = false;
+            _liveSignature = null;
             List<StrokeKey> stale = _pendingStrokes.Keys.Where(k => k.Epoch != epoch).ToList();
             foreach (StrokeKey key in stale)
             {
@@ -228,6 +257,7 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             if (!AdvanceEpoch(epoch) || delta.Length < SectorSamples * SectorSamples * 2)
             {
+                _log.Log(LogLevel.Debug, $"ストローク {strokeId}: 古い接続か寸法違いのセクタ ({sx},{sz}) を捨てました", "TerrainEdit");
                 return;
             }
             var key = new StrokeKey(terrainId, strokeId, epoch);
@@ -345,16 +375,21 @@ namespace ZenEditor.App.Plugins.Contributions
                 TerrainEditLayer? target = TerrainBrushTargeting.FindLayer(terrain, layerId.ToGuid());
                 if (target == null)
                 {
-                    _log.Log(LogLevel.Warning, $"ストローク {strokeId} の書き込み先の層 {layerId} が見つからない(削除済み)ので書き戻しません", "TerrainEdit");
+                    if (!_deletedLayerIds.Contains(layerId.ToGuid()))
+                    {
+                        _log.Log(LogLevel.Warning, $"ストローク {strokeId} の書き込み先の層 {layerId} が見つからないので書き戻しません", "TerrainEdit");
+                    }
                     return;
                 }
                 writtenAfterBlocked = TerrainBrushTargeting.Check(target) != TerrainBrushBlockReason.None;
                 layer = terrain.EditLayers.IndexOf(target);
             }
-            if (layer < 0 || layer >= terrain.EditLayerHeightDeltas.Count)
+            if (layer < 0 || layer >= terrain.EditLayers.Count)
             {
                 return;
             }
+            // bulk 配列は層より短いことがある(遅延確保。アセットの詳細パネルで足した層など)= 添字を揃えてから書く。
+            terrain.EnsureEditLayerBulkSlots();
             TerrainEditLayer layerObject = terrain.EditLayers[layer];
             byte[] field = terrain.EditLayerHeightDeltas[layer]?.Load() ?? Array.Empty<byte>(); // 追加直後の層は bulk 未確保(null)
             if (field.Length == 0)
@@ -402,6 +437,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 anyChange = true;
                 WriteRect(field, width, e.X0, e.Z0, e.Cols, e.Rows, e.After);
             }
+            _log.Log(LogLevel.Debug, $"ストローク {strokeId}: 層 \"{layerObject.Name}\" へ {edits.Count} セクタ(変化 {(anyChange ? "あり" : "なし")})", "TerrainEdit");
             if (!anyChange)
             {
                 return; // 読み戻しだけ(Undo/Redo・base 補正の後の物理更新)= 何も書かない
@@ -412,6 +448,10 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             terrain.EditLayerHeightDeltas[layer] = new AssetBulkData(field);
             _assets.MarkDirty(terrain.AssetId);
+            if (TerrainLiveCook.HasVisibleGeneratedLayerAbove(terrain, layer))
+            {
+                RequestLiveCook("生成物レイヤーの下を編集"); // 生成物は下の合成結果から作られる = 足し算では出せない
+            }
             SectorEdit[] group = edits.ToArray();
             _undo.Push(erosion ? "Terrain Erosion" : "Terrain Brush",
                 undo: () => RestoreGroup(group, useBefore: true),
@@ -433,7 +473,8 @@ namespace ZenEditor.App.Plugins.Contributions
                 SectorEdit first = group[0];
                 TerrainAsset terrain = first.Terrain;
                 int layer = terrain.EditLayers.IndexOf(first.Layer);
-                if (layer < 0 || layer >= terrain.EditLayerHeightDeltas.Count)
+                terrain.EnsureEditLayerBulkSlots();
+                if (layer < 0)
                 {
                     _log.Log(LogLevel.Warning, $"層 \"{first.Layer.Name}\" は削除済みのため地形編集の Undo/Redo を適用しません", "TerrainEdit");
                     return;
@@ -462,6 +503,10 @@ namespace ZenEditor.App.Plugins.Contributions
                 }
                 terrain.EditLayerHeightDeltas[layer] = new AssetBulkData(field);
                 _assets.MarkDirty(terrain.AssetId);
+                if (TerrainLiveCook.HasVisibleGeneratedLayerAbove(terrain, layer))
+                {
+                    RequestLiveCook("生成物レイヤーの下の Undo/Redo");
+                }
                 bool sessionLayer = !first.Erosion && AssetId.FromGuid(first.Layer.Id) == _sessionLayerId;
                 if (sessionLayer)
                 {
@@ -535,7 +580,22 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             _sessionSectorsX = sectorsX;
             _sessionSectorsZ = sectorsZ;
+            if (_liveReloadPending && _liveSnapshotScales != null && ReferenceEquals(_terrain, terrain))
+            {
+                // cook し直した結果へ差し替わった = 物理高さに入っている係数は cook したときの値。
+                _appliedScale.Clear();
+                foreach ((Guid id, float scale) in _liveSnapshotScales)
+                {
+                    _appliedScale[id] = scale;
+                }
+                _liveReloadPending = false;
+            }
             AttachTerrain(terrain);
+            if (_liveNeededOnSession)
+            {
+                _liveNeededOnSession = false;
+                RequestLiveCook("未保存の変更を再接続したランタイムへ反映");
+            }
             SendInitialDeltas(terrain, sessionId, layerId, sectorsX, sectorsZ);
         }
 
@@ -546,11 +606,11 @@ namespace ZenEditor.App.Plugins.Contributions
             _sessionLayerId = layerId;
         }
 
-        /// <summary>パネルから層を選ぶ(Paint 層だけ。書けない層も選べる = 理由を表示する)。</summary>
+        /// <summary>パネルから層を選ぶ(どの層も選べる。描けない層なら理由を表示し、ストロークは始まらない)。</summary>
         internal void SelectLayer(AssetId id)
         {
             TerrainEditLayer? layer = _terrain != null ? TerrainBrushTargeting.FindLayer(_terrain, id.ToGuid()) : null;
-            if (layer == null || layer.Kind != TerrainEditLayerKind.Paint)
+            if (layer == null)
             {
                 return;
             }
@@ -657,12 +717,142 @@ namespace ZenEditor.App.Plugins.Contributions
                     }
                 }
                 _appliedScale[layer.Id] = current;
+                if (TerrainLiveCook.HasVisibleGeneratedLayerAbove(terrain, terrain.EditLayers.IndexOf(layer)))
+                {
+                    RequestLiveCook("生成物レイヤーの下の表示 / 不透明度");
+                }
             }
+        }
+
+        /** 「足し算で出せない部分」の指紋を見て、変わっていればライブ cook を予約する。最初の 1 回は基準にするだけ。 */
+        private void CheckLiveSignature()
+        {
+            if (_terrain == null)
+            {
+                return;
+            }
+            string signature = TerrainLiveCook.ComputeCookOnlySignature(_terrain);
+            if (_liveSignature == null)
+            {
+                _liveSignature = signature; // ランタイムが今表示している状態(= 保存済みの cook か、直前のライブ cook)
+                return;
+            }
+            if (signature != _liveSignature)
+            {
+                _liveSignature = signature;
+                RequestLiveCook("生成物 / 順序 / マテリアル / 地形の設定の変更");
+            }
+        }
+
+        /** ライブ cook を予約する(待ち時間の間に続いた編集はまとめて 1 回)。 */
+        internal void RequestLiveCook(string reason)
+        {
+            if (_terrain == null)
+            {
+                return;
+            }
+            LiveCookRequested?.Invoke(reason);
+            if (_serializer == null)
+            {
+                return; // シリアライザ無し(テスト等)= 予約だけ観測
+            }
+            _liveDirty = true;
+            _liveGeneration++;
+            if (_liveDebounceTimer == null)
+            {
+                _liveDebounceTimer = new DispatcherTimer { Interval = LiveCookDebounce };
+                _liveDebounceTimer.Tick += (_, _) =>
+                {
+                    _liveDebounceTimer!.Stop();
+                    _ = CookLiveAsync();
+                };
+            }
+            _liveDebounceTimer.Stop();
+            _liveDebounceTimer.Start();
+        }
+
+        /// <summary>テスト用: ライブ cook の予約(理由)を観測する。</summary>
+        internal event Action<string>? LiveCookRequested;
+
+        /**
+         * 今の中身を保存せずに cook し、ランタイムへ差し替える(同時に 1 つ。終わった後に変更があれば続けてもう 1 回)。
+         * 通常の cook 済みキャッシュには書かない(Intermediate/TerrainLive/&lt;guid&gt;/ の一時ファイル)= 保存済みの結果と混ざらない。
+         * 保存すると通常の cook-on-resolve が保存済みの結果へ戻す(中身は同じ)。
+         */
+        private async Task CookLiveAsync()
+        {
+            if (_liveCooking || _terrain == null || _serializer == null)
+            {
+                return;
+            }
+            _liveCooking = true;
+            try
+            {
+                while (_liveDirty && _terrain != null)
+                {
+                    _liveDirty = false;
+                    TerrainAsset terrain = _terrain;
+                    long generation = _liveGeneration;
+                    byte[] snapshot = TerrainLiveCook.Snapshot(terrain, _serializer); // UI スレッド
+                    var scales = new Dictionary<Guid, float>();
+                    foreach (TerrainEditLayer layer in terrain.EditLayers)
+                    {
+                        scales[layer.Id] = EffectiveScale(layer);
+                    }
+                    string directory = Path.Combine(ZenEditor.Core.EditorPaths.IntermediateDir, "TerrainLive", terrain.AssetId.ToString());
+                    string output = Path.Combine(directory, $"live{++_liveCounter}.cooked.znasset");
+                    var started = System.Diagnostics.Stopwatch.StartNew();
+                    AssetCookResult result = await Task.Run(() => TerrainLiveCook.CookSnapshot(snapshot, directory, output,
+                        line => _log.Log(LogLevel.Debug, line, "LogCook")));
+                    if (!ReferenceEquals(_terrain, terrain) || generation != _liveGeneration)
+                    {
+                        continue; // 待つ間に中身が進んだ / 地形が変わった(_liveDirty が立っていればもう一周)
+                    }
+                    if (!result.Success)
+                    {
+                        _log.Log(LogLevel.Warning, $"地形のライブ cook に失敗しました(保存 → 再 cook で反映されます): {string.Join("; ", result.Errors)}", "TerrainEdit");
+                        return;
+                    }
+                    _liveSnapshotScales = scales;
+                    _liveReloadPending = true;
+                    await _channel.SendSceneRegisterAssetPathAsync(terrain.AssetId, output);
+                    TerrainLiveCook.DeleteOldOutputs(directory, output);
+                    _log.Log(LogLevel.Info, $"地形の変更を保存せずに反映しました(ライブ cook {started.ElapsedMilliseconds} ms)", "TerrainEdit");
+                }
+            }
+            catch (Exception e)
+            {
+                _log.Log(LogLevel.Warning, $"地形のライブ cook に失敗しました: {e.Message}", "TerrainEdit");
+            }
+            finally
+            {
+                _liveCooking = false;
+            }
+        }
+
+        private void OnAssetSaved(AssetId id)
+        {
+            if (_terrain == null || _terrain.AssetId != id)
+            {
+                return;
+            }
+            // 保存した中身 = 今の中身。通常の cook-on-resolve が読み直させる結果の係数 = 今の値。
+            var scales = new Dictionary<Guid, float>();
+            foreach (TerrainEditLayer layer in _terrain.EditLayers)
+            {
+                scales[layer.Id] = EffectiveScale(layer);
+            }
+            _liveSnapshotScales = scales;
+            _liveReloadPending = true;
+            _liveSignature = TerrainLiveCook.ComputeCookOnlySignature(_terrain);
+            _liveDirty = false; // 予約中のライブ cook は不要(保存済みの cook が同じ中身を出す)
+            _liveGeneration++;
+            _liveDebounceTimer?.Stop();
         }
 
         /// <summary>
         /// Terrain パネルからの層の操作(段階 3)。どれもアセットを変えて Undo 1 段を積み、RefreshTarget(= 寄与の差の base 補正と
-        /// 書き込み先の見直し)で表示へ追従させる。並べ替えは高さの加算に影響しない(生成層とマテリアル ID は保存 → 再 cook で反映)。
+        /// 書き込み先の見直し)で表示へ追従させる。並べ替えは高さの加算に影響しない(生成層とマテリアル ID は ライブ cook /保存 → 再 cook で反映)。
         /// </summary>
         internal void ApplyLayerOp(AssetId id, TerrainLayerOp op, float value)
         {
@@ -691,7 +881,10 @@ namespace ZenEditor.App.Plugins.Contributions
                     break;
                 case TerrainLayerOp.MoveUp:
                 case TerrainLayerOp.MoveDown:
-                    MoveLayer(terrain, layer, op == TerrainLayerOp.MoveUp ? -1 : +1);
+                    MoveLayer(terrain, layer, op == TerrainLayerOp.MoveUp ? +1 : -1); // 上 = 後に適用 = 添字 +1
+                    break;
+                case TerrainLayerOp.Delete:
+                    DeleteLayer(terrain, layer);
                     break;
             }
         }
@@ -708,6 +901,23 @@ namespace ZenEditor.App.Plugins.Contributions
             _undo.Push(label, undo: () => Apply(before), redo: () => Apply(after));
         }
 
+        /**
+         * 侵食ベイクを送る。結果の差分は Erosion レイヤーへ足すので、差分の単位 = そのレイヤーの 不透明度 × 高さの単位
+         * (ランタイムは「侵食前 + 単位 × 丸めた差分」を表示・物理に書く = 保存 → 再 cook の結果と同じ値)。
+         * レイヤーがまだ無ければ作られるときの既定(1 × 0.01 m)。非表示 / 不透明度 ≤ 0 のレイヤーには焼かない(結果が見えない)。
+         */
+        internal void BakeErosion(ZenEditor.Ipc.TerrainErosionBakeOptions options)
+        {
+            TerrainEditLayer? layer = _terrain?.EditLayers.Find(l => l.Kind == TerrainEditLayerKind.Procedural && l.Name == ErosionLayerName);
+            float scale = layer != null ? EffectiveScale(layer) : 0.01f;
+            if (scale <= 0.0f)
+            {
+                _log.Log(LogLevel.Warning, $"レイヤー \"{ErosionLayerName}\" が非表示か不透明度 0 以下なので侵食ベイクしません(表示して不透明度を正にしてください)", "TerrainEdit");
+                return;
+            }
+            _viewport.BakeTerrainErosion(options with { HeightUnit = scale });
+        }
+
         /** 詳細パネルで層の値が変わった(Undo は詳細パネルが積む)。dirty にして表示へ追従させる。 */
         private void OnLayerEditedInDetails(TerrainEditLayer layer)
         {
@@ -717,6 +927,86 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             _assets.MarkDirty(_terrain.AssetId);
             RefreshTarget();
+        }
+
+        /**
+         * 層を消す(Undo 1 段)。表示に入っている寄与(_appliedScale·D)を先に base から引き、消した層を追跡から外す。
+         * Undo = 同じ位置へ戻して寄与を足し直す。編集中の層を消したら書き込み先は既定(最初の描ける Paint 層)へ移る。
+         */
+        private void DeleteLayer(TerrainAsset terrain, TerrainEditLayer layer)
+        {
+            TerrainAsset.RemovedEditLayer? removed = null;
+            void Remove()
+            {
+                int index = terrain.EditLayers.IndexOf(layer);
+                if (index < 0)
+                {
+                    return;
+                }
+                float applied = _appliedScale.TryGetValue(layer.Id, out float a) ? a : EffectiveScale(layer);
+                SendLayerContribution(terrain, index, -applied, layer.Name);
+                _appliedScale.Remove(layer.Id);
+                _deletedLayerIds.Add(layer.Id);
+                removed = terrain.TakeEditLayer(index);
+                _assets.MarkDirty(terrain.AssetId);
+                RefreshTarget();
+            }
+            void Restore()
+            {
+                if (removed == null || terrain.EditLayers.Contains(layer))
+                {
+                    return;
+                }
+                terrain.InsertEditLayer(removed);
+                _deletedLayerIds.Remove(layer.Id);
+                float scale = EffectiveScale(layer);
+                SendLayerContribution(terrain, terrain.EditLayers.IndexOf(layer), scale, layer.Name);
+                _appliedScale[layer.Id] = scale;
+                _assets.MarkDirty(terrain.AssetId);
+                RefreshTarget();
+            }
+            Remove();
+            if (removed == null)
+            {
+                return;
+            }
+            _undo.Push("Delete Terrain Layer", undo: Restore, redo: Remove);
+            if (layer.Kind is TerrainEditLayerKind.Splines or TerrainEditLayerKind.Patches)
+            {
+                _log.Log(LogLevel.Info, $"生成物のレイヤー \"{layer.Name}\" を消しました(自動で cook し直して反映します)", "TerrainEdit");
+            }
+        }
+
+        /** 層 index の差分全体 × scale を base へ足す(scale = 係数の変化。0 やセッション無しなら何もしない)。 */
+        private void SendLayerContribution(TerrainAsset terrain, int index, float scale, string name)
+        {
+            if (scale == 0.0f || index < 0 || _sessionId == 0 || _sessionSectorsX <= 0 || _sessionSectorsZ <= 0)
+            {
+                return;
+            }
+            byte[] field = index < terrain.EditLayerHeightDeltas.Count ? terrain.EditLayerHeightDeltas[index]?.Load() ?? Array.Empty<byte>() : Array.Empty<byte>();
+            int width = terrain.SourceWidth, height = terrain.SourceHeight;
+            if (width <= 0 || height <= 0 || field.Length != width * height * 2)
+            {
+                return;
+            }
+            int sent = 0;
+            for (int sz = 0; sz < _sessionSectorsZ; sz++)
+            {
+                for (int sx = 0; sx < _sessionSectorsX; sx++)
+                {
+                    float[] offsets = TerrainBaseAdjust.BuildSectorOffsetsFromField(field, width, height, sx, sz, scale);
+                    if (!TerrainBaseAdjust.IsZero(offsets))
+                    {
+                        _viewport.AdjustTerrainBase(_sessionId, (uint)sx, (uint)sz, offsets);
+                        sent++;
+                    }
+                }
+            }
+            if (sent > 0)
+            {
+                _log.Log(LogLevel.Info, $"層 \"{name}\" の寄与の変化({sent} セクタ)を表示へ反映しました", "TerrainEdit");
+            }
         }
 
         /** 層を合成順で 1 つ動かす(3 つの bulk 配列も同じ添字で動かす)。 */
@@ -730,25 +1020,21 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             void Swap(int a, int b)
             {
+                terrain.EnsureEditLayerBulkSlots(); // 短い bulk 配列のまま入れ替えると層と添字がずれる
                 (terrain.EditLayers[a], terrain.EditLayers[b]) = (terrain.EditLayers[b], terrain.EditLayers[a]);
-                SwapIfPresent(terrain.EditLayerHeightDeltas, a, b);
-                SwapIfPresent(terrain.EditLayerMaterialIds, a, b);
-                SwapIfPresent(terrain.EditLayerMaterialWeights, a, b);
+                SwapBulk(terrain.EditLayerHeightDeltas, a, b);
+                SwapBulk(terrain.EditLayerMaterialIds, a, b);
+                SwapBulk(terrain.EditLayerMaterialWeights, a, b);
                 _assets.MarkDirty(terrain.AssetId);
                 RefreshTarget();
             }
             Swap(from, to);
             _undo.Push("Reorder Terrain Layer", undo: () => Swap(from, to), redo: () => Swap(from, to));
-            _log.Log(LogLevel.Info, "層の並べ替え: 高さの表示は変わりません(加算)。生成層とマテリアル ID の結果は保存 → 再 cook で反映されます", "TerrainEdit");
+            _log.Log(LogLevel.Info, "層の並べ替え: 高さは加算なので即時。生成物とマテリアル ID の結果は自動で cook し直して反映します", "TerrainEdit");
         }
 
-        private static void SwapIfPresent(List<AssetBulkData> list, int a, int b)
-        {
-            if (a < list.Count && b < list.Count)
-            {
-                (list[a], list[b]) = (list[b], list[a]);
-            }
-        }
+        private static void SwapBulk(List<AssetBulkData> list, int a, int b) =>
+            (list[a], list[b]) = (list[b], list[a]);
 
         /// <summary>
         /// セッションの層(<paramref name="layerId"/>。現在の選択ではない)の既存差分をフットプリントの全セクタぶん initial で送る
@@ -826,6 +1112,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 HeightUnit = layer != null && layer.HeightUnit > 0.0f ? layer.HeightUnit : 0.01f,
             });
             PublishLayers(target);
+            CheckLiveSignature();
             string text = TerrainBrushTargeting.Describe(target);
             _viewport.SetTerrainBrushTarget(new ViewportService.TerrainBrushTargetInfo(
                 text, target.CanWrite, target.Reason == TerrainBrushBlockReason.NoPaintLayer));
@@ -843,9 +1130,11 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 return;
             }
+            // 行の並び = 上ほど後に適用(EditLayers は下から上)= 逆順に出す。
             var rows = new List<TerrainLayerInfo>(_terrain.EditLayers.Count);
-            foreach (TerrainEditLayer layer in _terrain.EditLayers)
+            for (int index = _terrain.EditLayers.Count - 1; index >= 0; index--)
             {
+                TerrainEditLayer layer = _terrain.EditLayers[index];
                 bool paint = layer.Kind == TerrainEditLayerKind.Paint;
                 string status = !paint ? "生成物(手描き不可)"
                     : TerrainBrushTargeting.Check(layer) switch
@@ -857,7 +1146,7 @@ namespace ZenEditor.App.Plugins.Contributions
                         _ => "描けない",
                     };
                 rows.Add(new TerrainLayerInfo(AssetId.FromGuid(layer.Id), layer.Name, layer.Kind, layer.Visible, layer.Locked,
-                    layer.HeightAlpha, target.Layer == layer, paint, status));
+                    layer.HeightAlpha, target.Layer == layer, true, status)); // どの層も選べる(描けなければ理由を出す)
             }
             string name = _registry != null && _registry.TryGetAsset(_terrain.AssetId, out AssetRecord record)
                 ? System.IO.Path.GetFileNameWithoutExtension(record.Path)
@@ -873,14 +1162,42 @@ namespace ZenEditor.App.Plugins.Contributions
                 _log.Log(LogLevel.Warning, "地形ブラシの対象の地形がまだありません(ブラシを有効にしてビューポートに地形を表示してください)", "TerrainEdit");
                 return;
             }
-            TerrainEditLayer? layer = _terrain.AddPaintLayer(TerrainBrushTargeting.UniqueLayerName(_terrain, SculptLayerName));
+            TerrainAsset terrain = _terrain;
+            TerrainEditLayer? layer = terrain.AddPaintLayer(TerrainBrushTargeting.UniqueLayerName(terrain, SculptLayerName));
             if (layer == null)
             {
                 return;
             }
-            _assets.MarkDirty(_terrain.AssetId);
-            _viewport.SetTerrainBrush(_viewport.TerrainBrush with { LayerId = AssetId.FromGuid(layer.Id) });
-            RefreshTarget();
+            AssetId previousTarget = _viewport.TerrainBrush.LayerId;
+            TerrainAsset.RemovedEditLayer added = new(terrain.EditLayers.Count - 1, layer, null, null, null);
+            void Select(AssetId id)
+            {
+                _assets.MarkDirty(terrain.AssetId);
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { LayerId = id });
+                RefreshTarget();
+            }
+            Select(AssetId.FromGuid(layer.Id));
+            // Undo = 追加した層を外して元の書き込み先へ(追加直後の層は差分が空 = 表示の補正は要らない。
+            // 描いた後の Undo は先にストロークの Undo が走るので、ここに来る時点で差分は空に戻っている)。
+            _undo.Push("Add Terrain Paint Layer",
+                undo: () =>
+                {
+                    int index = terrain.EditLayers.IndexOf(layer);
+                    if (index >= 0)
+                    {
+                        added = terrain.TakeEditLayer(index) ?? added;
+                        _appliedScale.Remove(layer.Id);
+                    }
+                    Select(previousTarget);
+                },
+                redo: () =>
+                {
+                    if (!terrain.EditLayers.Contains(layer))
+                    {
+                        terrain.InsertEditLayer(added);
+                    }
+                    Select(AssetId.FromGuid(layer.Id));
+                });
             _log.Log(LogLevel.Info, $"地形に Paint 層 \"{layer.Name}\" を追加して書き込み先にしました", "TerrainEdit");
         }
 
@@ -927,6 +1244,15 @@ namespace ZenEditor.App.Plugins.Contributions
                 ExternallyInvocable = true,
                 CanExecute = _ => _terrain != null,
                 Execute = _ => AddPaintLayer(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.DeleteTargetLayer",
+                Title = "Delete Terrain Brush Target Layer",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                CanExecute = _ => _terrain != null,
+                Execute = _ => ApplyLayerOp(_viewport.TerrainBrush.LayerId, TerrainLayerOp.Delete, 0.0f),
             });
             _commands.Register(new CommandDescriptor
             {

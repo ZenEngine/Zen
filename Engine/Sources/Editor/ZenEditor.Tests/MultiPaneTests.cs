@@ -19,6 +19,7 @@ namespace ZenEditor.Tests
     /// Outliner / Content Browser を複数開ける仕組み: ペイン単位 lease(DI スコープ)、追加ペインの開閉と破棄、
     /// Reset 前の全域回収(隠し/ピン留め含む)、台帳のアクティブ解決、後から開いた Outliner の初期同期。
     /// </summary>
+    [Collection("AvaloniaStatics")] // TreeDataGrid の source = Avalonia の静的な弱イベント表を触る
     public class MultiPaneTests
     {
         // ===== lease / factory =====

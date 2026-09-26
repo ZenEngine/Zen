@@ -693,7 +693,7 @@ namespace zen
 	/**
 	* エディタ → ランタイム: 地形ブラシツールの状態(宣言的全量。変更のたび送る)。
 	* enabled=1 の間、ランタイムは担当ビューポートの素の LMB ドラッグをブラシとして捕捉し、World 内の
-	* 最初の TerrainComponent の編集層 layerId に適用する。ストローク終了(release)ごとに触った
+	* 対象の地形(選択中のエンティティに TerrainComponent があればそれ、無ければ最初の TerrainComponent)の編集層 layerId に適用する。ストローク終了(release)ごとに触った
 	* セクタの差分を TerrainEditSectorDeltaMsg で返す。ブラシ円はランタイムが描く(ProceduralLandscape.md §8.2 (f))。
 	* 書き込み先はエディタが決め、ランタイムは編集セッションに束縛する(§8.2 (c)): layerId が変わってもドラッグ中・
 	* 読み戻し待ちの間は保留し、終わってからセッションを張り直す。heightAlpha/heightUnit の変更も張り直し(エディタは先に
@@ -704,9 +704,10 @@ namespace zen
 	struct TerrainBrushToolMsg final
 	{
 		ZNPROPERTY(Field = 1) uint8_t enabled{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t mode{ 0 };        // 0 Raise / 1 Lower / 2 Flatten(TerrainBrushMode)
+		ZNPROPERTY(Field = 2) uint8_t mode{ 0 };        // 0 Raise / 1 Lower / 2 Flatten / 3 Smooth / 4 Erase(TerrainBrushMode)
 		ZNPROPERTY(Field = 3) uint8_t canWrite{ 0 };
-		ZNPROPERTY(Field = 11) uint8_t _reserved0{ 0 };
+		/** 1 = 均すの目標高さ = ストローク開始地点の地表の高さ(targetHeight は使わない)。0 = targetHeight(ワールド Y)。 */
+		ZNPROPERTY(Field = 11) uint8_t flattenFromStart{ 1 };
 		// Field 4 = 旧 layerIndex(uint32。2026-09-25 に layerId へ置換 = 欠番)
 		ZNPROPERTY(Field = 5) float radius{ 8.0f };
 		ZNPROPERTY(Field = 6) float hardness{ 0.5f };

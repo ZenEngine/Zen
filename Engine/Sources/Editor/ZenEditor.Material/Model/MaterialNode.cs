@@ -114,5 +114,13 @@ namespace ZenEditor.Material.Model
         /// PropertyChanged で表示を追従させる。
         /// </summary>
         public virtual bool IsInputUsable(NodePin pin) => true;
+
+        /// <summary>
+        /// 使われない入力ピン(<see cref="IsInputUsable"/> が false)を、未接続なら**非表示**にするか。
+        /// 既定 false = グレーアウトのみ(Static Switch のように「取られない側」も見えていてほしいノード)。
+        /// 出力ノードのようにモード別ピンが多数並ぶノードが true にする。接続済みのピンは
+        /// 配線の行き先が消えないよう、使われなくても表示(グレーアウト)のまま。
+        /// </summary>
+        public virtual bool HidesUnusableInputs => false;
     }
 }

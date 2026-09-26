@@ -21,6 +21,8 @@ namespace ZenEditor.CurveEditor.Integration
             services.AddSingleton<IModuleContribution, CurveEditorContribution>();
             // 埋め込みカーブ(RuntimeFloatCurve 等のコンポーネントフィールド)の詳細パネル編集子。
             services.AddSingleton<ZenEditor.DetailPanel.IPropertyEditorRegistration, Embedded.RuntimeCurvePropertyEditorRegistration>();
+            // サムネイル(Float/Vector = 形、Color = グラデーション)。ランタイムを通さずエディタ内で描く。
+            services.AddSingleton<ILocalThumbnailRenderer, Thumbnails.CurveThumbnailRenderer>();
         }
     }
 

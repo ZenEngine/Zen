@@ -170,6 +170,11 @@ namespace ZenEditor.App
 
         private void BuildMenu()
         {
+            // Undo / Redo の宛先 = アクティブなアセットタブの履歴(持っていれば)。レベルのタブではレベルの Undo。
+            if (DataContext is ViewModels.MainWindowViewModel vm)
+            {
+                vm.TabUndoHistory = _editorTabs.ActiveTab is { IsPermanent: false } tab ? tab.Document?.UndoHistory : null;
+            }
             // アセットタブ(Material/Prefab 等)がアクティブ: タイトルバーのメニュー=そのタブのメニュー。
             // タブ側の項目コントロールをそのまま載せる(タブが別窓へ出て行けば向こうのメニュー行が引き取る)。
             // メニューを持たないタブでも本体メニューは出さない(Level 以外の文脈で Level 用コマンドを

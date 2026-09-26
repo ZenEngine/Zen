@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using Avalonia;
 using Xunit;
 using ZenEditor.Material.Model;
@@ -354,6 +354,85 @@ namespace ZenEditor.Tests
 
             var vm = new MaterialNodeViewModel(new TimeNode());
             Assert.Same(NodeCategoryColors.HeaderBrush(NodeCategory.Input), vm.HeaderBrush);
+        }
+
+        [Fact]
+        public void OutputNode_HidesUnusedUnconnectedPins_PerBlendMode()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            MaterialNodeViewModel output = vm.Nodes.First(n => n.Model is MaterialOutputNode);
+            var model = (MaterialOutputNode)output.Model;
+            ConnectorViewModel Pin(NodePin p) => output.Input.First(c => c.Pin == p);
+
+            // 既定 Opaque: Opacity Mask / 水専用ピンは隠れ、Base Color は出ている。
+            Assert.True(Pin(model.BaseColor).IsShown);
+            Assert.False(Pin(model.OpacityMask).IsShown);
+            Assert.False(Pin(model.Absorption).IsShown);
+
+            model.BlendMode = MaterialBlendMode.Masked;
+            Assert.True(Pin(model.OpacityMask).IsShown);
+
+            model.BlendMode = MaterialBlendMode.SingleLayerWater;
+            Assert.True(Pin(model.Absorption).IsShown);
+            Assert.False(Pin(model.Metallic).IsShown);
+        }
+
+        [Fact]
+        public void OutputNode_KeepsConnectedUnusedPinVisible_Grayed()
+        {
+            // 使われないピンでも接続済みなら隠さない(配線の行き先を消さない)。グレーアウトは維持。
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Constant"));
+            MaterialNodeViewModel constant = vm.Nodes.Last();
+            MaterialNodeViewModel output = vm.Nodes.First(n => n.Model is MaterialOutputNode);
+            var model = (MaterialOutputNode)output.Model;
+            ConnectorViewModel metallic = output.Input.First(c => c.Pin == model.Metallic);
+
+            vm.StartConnectionCommand.Execute(constant.Output[0]);
+            vm.CreateConnectionCommand.Execute(metallic);
+            model.BlendMode = MaterialBlendMode.Translucent;
+
+            Assert.False(metallic.IsUsable);
+            Assert.True(metallic.IsShown);
+        }
+
+        [Fact]
+        public void StaticSwitch_DoesNotHideUntakenInput()
+        {
+            // 非表示は出力ノードだけの opt-in。Static Switch の取られない側はグレーアウトで見えたまま。
+            var node = new MaterialNodeViewModel(new StaticSwitchNode { Value = true });
+            Assert.All(node.Input, c => Assert.True(c.IsShown));
+        }
+
+        [Fact]
+        public void DropTexture_CreatesTextureSampleReferencingIt_AtLocation()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            var tex = ZenEditor.Primitives.AssetId.New();
+            var texType = ZenEditor.Primitives.AssetTypeId.Of(typeof(ZenEditor.Core.Assets.Texture2DAsset));
+            string payload = ZenEditor.Core.Services.AssetDragPayload.Encode(new[] { (tex, texType) });
+
+            Assert.True(vm.CanDropAssets(payload));
+            Assert.True(vm.DropAssets(payload, new Point(120, 40)));
+
+            MaterialNodeViewModel added = Assert.Single(vm.SelectedNodes);
+            var sample = Assert.IsType<TextureSampleNode>(added.Model);
+            Assert.Equal(tex, sample.Texture.Value);
+            Assert.Equal(120, sample.EditorX);
+            Assert.Equal(40, sample.EditorY);
+        }
+
+        [Fact]
+        public void DropNonTexture_IsRejected()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            int before = vm.Nodes.Count;
+            var mat = ZenEditor.Primitives.AssetTypeId.Hash("Zen.Material");
+            string payload = ZenEditor.Core.Services.AssetDragPayload.Encode(new[] { (ZenEditor.Primitives.AssetId.New(), mat) });
+
+            Assert.False(vm.CanDropAssets(payload));
+            Assert.False(vm.DropAssets(payload, new Point(0, 0)));
+            Assert.Equal(before, vm.Nodes.Count);
         }
     }
 }

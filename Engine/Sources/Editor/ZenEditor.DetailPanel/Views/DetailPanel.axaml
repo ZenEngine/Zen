@@ -9,24 +9,9 @@
     <UserControl.Styles>
         <!-- 行内編集子(Text/Enum/Bool/数値/色)の寸法は Themes/DetailEditors.axaml が単一の真実。 -->
         <StyleInclude Source="avares://ZenEditor.DetailPanel/Themes/DetailEditors.axaml" />
-        <!-- 展開シェブロン(カテゴリ/struct/array 共用)。 -->
-        <Style Selector="ToggleButton.chevron">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="Width" Value="16" />
-            <Setter Property="MinWidth" Value="0" />
-            <Setter Property="MinHeight" Value="0" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Foreground" Value="#C8CDD2" />
-            <Setter Property="Content" Value="&#x25B8;" />
-        </Style>
-        <Style Selector="ToggleButton.chevron:checked">
-            <Setter Property="Content" Value="&#x25BE;" />
-        </Style>
-        <Style Selector="ToggleButton.chevron /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="Transparent" />
-        </Style>
+        <!-- 展開シェブロン・コンポーネント見出し・カテゴリ見出しの見た目は ZenEditor.UI の EditorGroups が単一の真実
+             (ツールパネルも同じ見出しを使う)。 -->
+        <StyleInclude Source="avares://ZenEditor.UI/Themes/EditorGroups.axaml" />
         <!-- 行末の小ボタン(Add/Remove/Reset)。 -->
         <Style Selector="Button.rowbtn">
             <Setter Property="Background" Value="Transparent" />
@@ -143,14 +128,12 @@
                         </Panel.ContextMenu>
                         <!-- コンポーネント見出し(エンティティ選択時。Unity のコンポーネント区切り相当)。
                              カテゴリより一段濃く・太字にして境界を強調し、右端に削除(✕)を出す。 -->
-                        <Border IsVisible="{Binding IsComponentHeader}" Background="#3A424B"
-                                BorderBrush="#4D555C" BorderThickness="0,0,0,1" Padding="2,5" Margin="0,4,0,0">
+                        <Border IsVisible="{Binding IsComponentHeader}" Classes="groupHeader">
                             <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                                 <ToggleButton Grid.Column="0" Classes="chevron"
                                               IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
                                 <!-- Prefab 由来のコンポーネントはアウトライナーの派生行と同じ水色(Classes.derived)。 -->
-                                <TextBlock Grid.Column="1" Text="{Binding Header}" FontWeight="Bold"
-                                           FontSize="13" Foreground="#EEF1F4" VerticalAlignment="Center"
+                                <TextBlock Grid.Column="1" Text="{Binding Header}" Classes="groupHeaderText"
                                            Classes.derived="{Binding IsDerivedComponent}" />
                                 <!-- Prefab インスタンスに、このインスタンスで足したコンポーネント(Unity の「+」バッジ相当)。 -->
                                 <Border Grid.Column="2" IsVisible="{Binding IsAddedComponent}"
@@ -168,11 +151,10 @@
                         </Border>
 
                         <!-- カテゴリ見出し -->
-                        <Border IsVisible="{Binding IsCategory}" Background="#2B3036" Padding="2,3" Margin="0,1">
+                        <Border IsVisible="{Binding IsCategory}" Classes="categoryHeader">
                             <StackPanel Orientation="Horizontal" Margin="{Binding IndentMargin}">
                                 <ToggleButton Classes="chevron" IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
-                                <TextBlock Text="{Binding Header}" FontWeight="SemiBold"
-                                           Foreground="#E1E6EB" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding Header}" Classes="categoryHeaderText" />
                             </StackPanel>
                         </Border>
 

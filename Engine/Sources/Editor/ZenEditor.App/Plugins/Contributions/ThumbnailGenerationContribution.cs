@@ -40,7 +40,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 Id = "ContentBrowser.GenerateThumbnail",
                 Title = "Generate Thumbnail",
                 Category = "Content Browser",
-                CanExecute = ctx => _generation.IsAvailable && SelectedAssets(ctx).Any(),
+                CanExecute = ctx => SelectedAssets(ctx).Any(i => _generation.CanGenerateNow(i.TypeId)),
                 Execute = ctx =>
                 {
                     int requested = 0;
@@ -61,7 +61,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     isVisible: ctx => SelectedAssets(ctx).Any());
         }
 
-        // 選択中の生成対象アセット(メッシュ/Prefab/マテリアルのみ。フォルダ・他型は対象外)。
+        // 選択中の生成対象アセット(生成できる型だけ。フォルダ・他型は対象外)。
         private IEnumerable<AssetViewItem> SelectedAssets(CommandContext ctx) =>
             ctx.Selection.OfType<AssetViewItem>()
                 .Where(i => !i.IsFolder && i.AssetId.IsValid && _generation.CanGenerate(i.TypeId));

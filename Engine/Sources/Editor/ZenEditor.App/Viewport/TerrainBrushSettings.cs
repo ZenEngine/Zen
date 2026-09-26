@@ -25,7 +25,7 @@ namespace ZenEditor.App.Viewport
 
         [Category(CategoryName)]
         [DisplayName("強さ")]
-        [Description("1 スタンプで動かす高さ (m)。Shift を押しながらドラッグすると盛る ⇄ 削るが逆になる")]
+        [Description("盛る / 削る: 1 スタンプで動かす高さ (m)。滑らか / 消す: 1 スタンプで寄せる割合 (0..1)。Shift を押しながらドラッグすると盛る ⇄ 削るが逆になる")]
         [Min(0.001)]
         [Max(50)]
         [UIMin(0.01)]
@@ -40,8 +40,13 @@ namespace ZenEditor.App.Viewport
         public float Hardness { get; set; } = 0.5f;
 
         [Category(CategoryName)]
+        [DisplayName("開始点に均す")]
+        [Description("オン = ドラッグを始めた地点の地表の高さへ均す(UE / Decima と同じ)。オフ = 目標高さへ均す")]
+        public bool FlattenFromStart { get; set; } = true;
+
+        [Category(CategoryName)]
         [DisplayName("目標高さ (m)")]
-        [Description("均すブラシが寄せる高さ")]
+        [Description("均すブラシが寄せる高さ(ワールド Y)。「開始地点の高さに均す」がオフのときだけ使う")]
         public float TargetHeight { get; set; }
 
         public void CopyFrom(ViewportService.TerrainBrushState state)
@@ -50,6 +55,7 @@ namespace ZenEditor.App.Viewport
             Strength = state.Strength;
             Hardness = state.Hardness;
             TargetHeight = state.TargetHeight;
+            FlattenFromStart = state.FlattenFromStart;
         }
 
         public ViewportService.TerrainBrushState ApplyTo(ViewportService.TerrainBrushState state) => state with
@@ -58,6 +64,7 @@ namespace ZenEditor.App.Viewport
             Strength = System.Math.Clamp(Strength, 0.001f, 50.0f),
             Hardness = System.Math.Clamp(Hardness, 0.0f, 1.0f),
             TargetHeight = TargetHeight,
+            FlattenFromStart = FlattenFromStart,
         };
     }
 
@@ -111,7 +118,7 @@ namespace ZenEditor.App.Viewport
 
         [Category(AdvancedCategoryName)]
         [DisplayName("マテリアルの効き")]
-        [Description("このレイヤーのマテリアル塗りの効き具合(0..1)。反映は保存 → 再 cook")]
+        [Description("このレイヤーのマテリアル塗りの効き具合(0..1)。変更は自動で cook し直して反映(保存は不要)")]
         [Min(0)]
         [Max(1)]
         public float WeightAlpha { get => _layer.WeightAlpha; set => _layer.WeightAlpha = value; }

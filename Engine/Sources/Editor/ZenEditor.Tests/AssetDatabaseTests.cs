@@ -143,6 +143,23 @@ namespace ZenEditor.Tests
             Assert.Contains("/TestRoot/Added", reg.EnumerateSubPaths("/TestRoot").ToList());
         }
 
+        /// <summary>
+        /// 通知が届いた時点でもう消えているファイル(作成 → 即削除・消えたフォルダの中)でも例外を出さない。
+        /// 以前はヘッダ読みの DirectoryNotFoundException が Watcher のスレッドで未処理になり、プロセスごと落ちた。
+        /// </summary>
+        [Fact]
+        public async Task ApplyCreated_VanishedFile_DoesNotThrow()
+        {
+            ContentDatabase reg = await CreateScannedAsync();
+
+            reg.ApplyCreated(Path.Combine(_root, "Gone", "clip.znasset")); // 親フォルダごと無い
+            reg.ApplyCreated(Path.Combine(_root, "gone.znasset"));         // ファイルが無い
+            reg.ApplyRemoved(Path.Combine(_root, "Gone"));                 // 続く削除通知で外れる
+            reg.ApplyRemoved(Path.Combine(_root, "gone.znasset"));
+
+            Assert.DoesNotContain("/TestRoot/Gone", reg.EnumerateSubPaths("/TestRoot").ToList());
+        }
+
         [Fact]
         public async Task ScanAsync_FiresOnFileLoadedOnce()
         {

@@ -20,6 +20,7 @@ namespace ZenEditor.Tests
     /// プロパティマトリクス: スキーマ結合(異種型の共通フィールド)・行/列の構築・ピン留めによる列の作り直し・
     /// 行フィルタ・行選択→詳細パネルの N 対象編集(dirty/Undo/保存)・コンテンツブラウザのコマンド登録を検証する。
     /// </summary>
+    [Collection("AvaloniaStatics")] // TreeDataGrid の source = Avalonia の静的な弱イベント表を触る
     public class PropertyMatrixTests
     {
         // ---- テスト用アセット型(INPC 無しの素朴なプロパティ = MarkDirty の明示経路を検証する) ----

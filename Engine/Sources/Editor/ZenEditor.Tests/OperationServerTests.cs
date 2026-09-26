@@ -133,6 +133,24 @@ namespace ZenEditor.Tests
             Assert.Equal("after", (string)ok!["value"]!["text"]!);
         }
 
+        /// <summary>
+        /// 送る前に取り消された呼び出しは「キャンセル」で返り(接続断にしない)、接続はそのまま使える。
+        /// 以前は書き込み中のキャンセルが接続断(InvalidOperationException)に化け、改行の無い行が残ると次の要求も壊れた
+        /// (上の 50 ms のテストが負荷の高いときに時々落ちた原因)。
+        /// </summary>
+        [Fact]
+        public async Task CancelBeforeSend_IsCancellation_AndConnectionStaysUsable()
+        {
+            await using OperationClient client = await OperationClient.ConnectAsync(_server.Port, Token);
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                client.CallAsync("test.echo", new JsonObject { ["text"] = "never" }, cts.Token));
+            JsonNode? ok = await client.CallAsync("test.echo", new JsonObject { ["text"] = "after" });
+            Assert.Equal("after", (string)ok!["value"]!["text"]!);
+        }
+
         [Fact]
         public async Task OversizedMessage_ClosesConnection()
         {

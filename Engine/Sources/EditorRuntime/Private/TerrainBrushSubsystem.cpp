@@ -2,6 +2,7 @@
 
 #include <ZnEditorRuntime/EditorLinkMessages.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/SceneSyncSubsystem.h>
 
 #include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -13,7 +14,6 @@
 #include <ZnEngine/RenderViewBuilder.h>
 #include <ZnEngine/Foliage/FoliageScatter.h> // TerrainHeightSampler(物理高さ = 編集で更新される方を読む)
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
-#include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
@@ -26,7 +26,6 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Strings/StringParse.h>
-#include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/Matrix44.h>
 
 #include <algorithm>
@@ -110,11 +109,13 @@ namespace zen
 	void TerrainBrushSubsystem::DeclareDependencies(EditorSubsystemDependencyBuilder& builder) const
 	{
 		builder.Required<EditorLinkSubsystem>();
+		builder.Required<SceneSyncSubsystem>(); // 選択中の地形を対象にする
 	}
 
 	void TerrainBrushSubsystem::Initialize(EditorSubsystemCollection& collection)
 	{
 		_link = &collection.GetRequired<EditorLinkSubsystem>();
+		_sceneSync = &collection.GetRequired<SceneSyncSubsystem>();
 		EditorMessageDispatcher& messages{ _link->Messages() };
 		messages.Register<TerrainBrushToolMsg>(
 			[this](const TerrainBrushToolMsg& msg, const ProductView<TerrainBrushToolMsg>&)
@@ -122,6 +123,7 @@ namespace zen
 				const bool wasEnabled{ _tool.enabled };
 				_tool.enabled = msg.enabled != 0;
 				_tool.canWrite = msg.canWrite != 0;
+				_tool.flattenFromStart = msg.flattenFromStart != 0;
 				_tool.layerId = msg.layerId;
 				_tool.params.mode = static_cast<TerrainBrushMode>((std::min)(static_cast<uint32_t>(msg.mode), static_cast<uint32_t>(TerrainBrushMode::Count) - 1u));
 				// IPC の値は信用しない: 非有限は捨てて直前の値を保つ、有限は安全な範囲へ丸める
@@ -260,9 +262,24 @@ namespace zen
 		{
 			return true;
 		}
-		// World 内の最初のロード済み TerrainComponent(FoliageScatterBinder と同じ規約)。
+		// 対象 = 選択中の地形 → 無ければ World 内の最初のロード済み TerrainComponent(FoliageScatterBinder と同じ規約)。
+		std::vector<EntityHandle> candidates{};
+		if (const EntityHandle selected{ SelectedTerrainEntity() }; selected.raw != 0)
+		{
+			candidates.push_back(selected);
+		}
 		for (Entity& entity : _world.Entities())
 		{
+			candidates.push_back(entity.GetId());
+		}
+		for (const EntityHandle candidate : candidates)
+		{
+			Entity* candidateEntity{ _world.GetEntity(candidate) };
+			if (candidateEntity == nullptr)
+			{
+				continue;
+			}
+			Entity& entity{ *candidateEntity };
 			const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
 			if (component == nullptr || !component->Terrain().GetResourceId().IsValid())
 			{
@@ -513,9 +530,28 @@ namespace zen
 				FinishStroke(); // 途中のストロークを確定してから(物理高さ = 侵食の入力)
 			}
 			bool started{ false };
-			// World 内の最初のロード済み地形(ブラシと同じ規約)。入力 = 物理高さ(ブラシ結果を含む合成済み LOD0)。
-			for (Entity& entity : _world.Entities())
+			// 対象 = ブラシと同じ規約(選択中の地形 → 編集セッションの地形 → 最初のロード済み地形)。入力 = 物理高さ。
+			std::vector<EntityHandle> candidates{};
+			if (const EntityHandle selected{ SelectedTerrainEntity() }; selected.raw != 0)
 			{
+				candidates.push_back(selected);
+			}
+			if (_sessionActive && _terrainEntity.raw != 0)
+			{
+				candidates.push_back(_terrainEntity);
+			}
+			for (Entity& e : _world.Entities())
+			{
+				candidates.push_back(e.GetId());
+			}
+			for (const EntityHandle candidate : candidates)
+			{
+				Entity* candidateEntity{ _world.GetEntity(candidate) };
+				if (candidateEntity == nullptr)
+				{
+					continue;
+				}
+				Entity& entity{ *candidateEntity };
 				const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
 				const ResTerrain* terrain{ component != nullptr ? component->Terrain().Get() : nullptr };
 				if (terrain == nullptr || !terrain->IsLoaded())
@@ -604,7 +640,8 @@ namespace zen
 			for (uint32_t sx = 0; sx < sectorsX; ++sx)
 			{
 				// (1) エディタへ: Procedural 層 "Erosion" に足すセクタ差分(layerId = 空 = 層の決定はエディタ)。
-				if (_link != nullptr && bake.ReadbackSectorDelta(sx, sz, delta))
+				const bool haveDelta{ bake.ReadbackSectorDelta(sx, sz, delta) && delta.size() >= kSamples };
+				if (_link != nullptr && haveDelta)
 				{
 					_link->Send<TerrainEditSectorDeltaMsg>([&](ProductBlobBuilder<TerrainEditSectorDeltaMsg>& builder)
 					{
@@ -621,14 +658,31 @@ namespace zen
 					});
 				}
 				++sectorIndex;
-				// (2) 物理: 侵食後の高さを書き戻し、セクタの Body を作り直す。
-				if (terrain != nullptr && bake.ReadbackSectorHeights(sx, sz, after) && after.size() >= kSamples)
+				// (2) 物理: 侵食後の高さを書き戻し、セクタの Body を作り直す。書くのは**保存される値**
+				//     = 侵食前 + 単位 × 丸めた差分(丸める前の高さを書くと、表示とアセットが丸め分だけ食い違い、
+				//     侵食の Undo 後に最大 ±半単位ずれて残る)。差分が読めないときだけ丸める前の高さ。
+				const bool haveAfter{ !haveDelta && bake.ReadbackSectorHeights(sx, sz, after) && after.size() >= kSamples };
+				if (terrain != nullptr && (haveDelta || haveAfter))
 				{
 					const Span<float> heights{ terrain->MutablePhysicsHeights() };
 					const size_t ordinal{ static_cast<size_t>(sz) * sectorsX + sx };
 					if ((ordinal + 1) * kSamples <= heights.size())
 					{
-						std::memcpy(heights.data() + ordinal * kSamples, after.data(), kSamples * sizeof(float));
+						float* const sector{ heights.data() + ordinal * kSamples };
+						if (haveDelta)
+						{
+							for (size_t i = 0; i < kSamples; ++i)
+							{
+								if (sector[i] < 3.0e38f) // 穴は穴のまま
+								{
+									sector[i] = sector[i] + _erosionHeightUnit * static_cast<float>(delta[i]);
+								}
+							}
+						}
+						else
+						{
+							std::memcpy(sector, after.data(), kSamples * sizeof(float));
+						}
 						if (physics != nullptr && physics->RebuildTerrainSector(_erosionEntity, static_cast<uint32_t>(ordinal)))
 						{
 							++rebuilt;
@@ -670,6 +724,7 @@ namespace zen
 		ServiceErosion();
 		if (!_tool.enabled)
 		{
+			ClearBrushPreview();
 			return;
 		}
 		if (_erosionActive)
@@ -690,9 +745,18 @@ namespace zen
 		// 書き込み先の変更(ProceduralLandscape.md §8.2 (c)): ドラッグ中・読み戻し待ちの間は保留し、今のストロークは
 		// 開始時の層のまま終える。待ちが無くなったら張り直す(base = 物理高さ − 新しい層の寄与。物理高さはそれまでの
 		// 全ストロークの合成結果を含むので、張り直しても表示は変わらない。侵食完了時の張り直しと同じ経路)。
-		if (!_wasDragging && _pendingReadbackFrames == 0 && !SessionMatchesTool())
+		const EntityHandle selectedTerrain{ SelectedTerrainEntity() };
+		const bool terrainChanged{ selectedTerrain.raw != 0 && selectedTerrain != _terrainEntity };
+		if (!_wasDragging && _pendingReadbackFrames == 0 && (!SessionMatchesTool() || terrainChanged))
 		{
-			ZEN_LOG(LogTerrainBrush, Info, u8"ブラシの書き込み先が変わったので編集セッションを張り直します");
+			if (terrainChanged)
+			{
+				ZEN_LOG(LogTerrainBrush, Info, u8"選択中の地形が変わったので編集セッションを張り直します");
+			}
+			else
+			{
+				ZEN_LOG(LogTerrainBrush, Info, u8"ブラシの書き込み先が変わったので編集セッションを張り直します");
+			}
 			EndSession();
 			if (!EnsureSession())
 			{
@@ -703,6 +767,7 @@ namespace zen
 		bool dragging{ false };
 		if (!_client.GetToolPointer(px, py, dragging))
 		{
+			ClearBrushPreview();
 			return;
 		}
 		Vector3f hit{};
@@ -714,6 +779,9 @@ namespace zen
 				// 押した時点で書けるかを決め、離すまで変えない(途中で書けるようになっても途中から彫り始めない)。
 				_strokeBlocked = !CanStartStroke();
 				_strokeInvert = _client.IsToolInvertHeld();
+				// 均すの目標(地形ローカル): 開始地点の地表 / 指定のワールド Y。合成(base + α·u·d)は地形ローカルの高さ。
+				_strokeTargetLocal = (_tool.flattenFromStart && haveHit ? hit.GetY() : _tool.params.targetHeight)
+					- _terrainTranslation.GetY();
 				if (_strokeBlocked && !_blockedLogged)
 				{
 					ZEN_LOG(LogTerrainBrush, Info, u8"書き込み先が無い/書けない層なのでストロークを始めません");
@@ -759,6 +827,7 @@ namespace zen
 					{
 						params.mode = TerrainBrushMode::Raise;
 					}
+					params.targetHeight = _strokeTargetLocal;
 					params.heightAlpha = _sessionHeightAlpha;
 					params.heightUnit = _sessionHeightUnit;
 					_renderBinding.Scene().GetTerrainEditSession().ApplyStroke(params,
@@ -775,6 +844,34 @@ namespace zen
 		{
 			DrawBrushRing(hit, _wasDragging && !_strokeBlocked, _wasDragging ? !_strokeBlocked : CanStartStroke());
 		}
+		else
+		{
+			ClearBrushPreview();
+		}
+	}
+
+	EntityHandle TerrainBrushSubsystem::SelectedTerrainEntity() const
+	{
+		if (_sceneSync == nullptr)
+		{
+			return EntityHandle{};
+		}
+		for (const uint64_t raw : _sceneSync->SelectedEntities())
+		{
+			if (raw != 0 && IsUsableTerrain(EntityHandle{ raw }))
+			{
+				return EntityHandle{ raw };
+			}
+		}
+		return EntityHandle{};
+	}
+
+	bool TerrainBrushSubsystem::IsUsableTerrain(const EntityHandle entityId) const
+	{
+		Entity* entity{ _world.GetEntity(entityId) };
+		const TerrainComponent* component{ entity != nullptr ? entity->FindComponentByType<TerrainComponent>() : nullptr };
+		const ResTerrain* terrain{ component != nullptr ? component->Terrain().Get() : nullptr };
+		return terrain != nullptr && terrain->IsLoaded() && _renderBinding.Bridge().ResolveTerrain(*terrain) != nullptr;
 	}
 
 	bool TerrainBrushSubsystem::SessionMatchesTool() const noexcept
@@ -794,50 +891,35 @@ namespace zen
 
 	void TerrainBrushSubsystem::DrawBrushRing(const Vector3f& center, const bool painting, const bool writable) const
 	{
-		// 円はスタンプと同じ値から出す(ProceduralLandscape.md §8.2 (f)): 中心 = IntersectTerrain の交点、
-		// 外周 = 半径(重み 0)、内周 = 半径×硬さ(重み 1 の平坦部の端 = TerrainBrushWeightSq の定義)。値は IPC を丸めた後の _tool.params。
-		// 高さは交点と同じ物理高さ(ストローク終了ごとに更新)から取る = ドラッグ中は開始前の面に乗る。作用は XZ で決まるので範囲はずれない。
-		constexpr uint32_t kSegments{ 64 };
-		const float radius{ _tool.params.radius };
-		const float inner{ radius * _tool.params.hardness };
-		const float lift{ 0.05f + radius * 0.002f }; // 地表との z-fight 避け
-		const LinearColor color{ !writable ? LinearColor{ 1.0f, 0.25f, 0.2f, 1.0f }
-			: painting ? LinearColor{ 1.0f, 0.78f, 0.25f, 1.0f }
-			: LinearColor{ 0.92f, 0.92f, 0.92f, 1.0f } };
-		DebugDrawQueue& queue{ DebugDrawQueue::Get() };
-		// チャネル = この World のシーン(プレビュー等、別シーンのビューへ漏らさない。EngineLoop の可視化と同じ規約)。
-		const DebugDrawChannelScope channel{ reinterpret_cast<uint64_t>(&_renderBinding.Scene()) };
-		const auto ring = [&](const float r, const bool depthTest)
+		// 円はスタンプと同じ値から出す(ProceduralLandscape.md §8.2 (f)): 中心 = IntersectTerrain の交点(XZ)、
+		// 外周 = 半径(重み 0)、内周 = 半径×硬さ(重み 1 の平坦部の端)。値は IPC を丸めた後の _tool.params。
+		// 描画は GPU(SceneOverlay の TerrainBrushRingPass)が深度から地表の画素だけへ描く = 今フレームの地表に沿う
+		// (ドラッグ中に盛った面にも乗る・読み戻し不要)。高さは使わない。
+		TerrainBrushPreview preview{};
+		preview.enabled = true;
+		preview.centerX = center.GetX();
+		preview.centerZ = center.GetZ();
+		preview.radius = _tool.params.radius;
+		preview.innerRadius = _tool.params.radius * _tool.params.hardness;
+		const float white[4]{ 0.92f, 0.92f, 0.92f, 1.0f };
+		const float amber[4]{ 1.0f, 0.78f, 0.25f, 1.0f };
+		const float red[4]{ 1.0f, 0.25f, 0.2f, 1.0f };
+		const float* color{ !writable ? red : painting ? amber : white };
+		for (int i = 0; i < 4; ++i)
 		{
-			Vector3f previous{};
-			for (uint32_t i = 0; i <= kSegments; ++i)
-			{
-				const float angle{ Math::TwoPi * static_cast<float>(i) / static_cast<float>(kSegments) };
-				const float x{ center.GetX() + r * std::cos(angle) };
-				const float z{ center.GetZ() + r * std::sin(angle) };
-				float y{ center.GetY() };
-				if (_sampler != nullptr)
-				{
-					(void)_sampler->Height(x, z, y); // 地形の外 = 交点の高さのまま
-				}
-				const Vector3f point{ x, y + lift, z };
-				if (i > 0)
-				{
-					queue.Line(previous, point, color, 0.0f, depthTest);
-				}
-				previous = point;
-			}
-		};
-		// 外周は重み 0 = 彫っても動かない面に乗るので深度テストあり。内周と中心は彫ると面が動く(盛ると埋まる)ので深度テストなし。
-		ring(radius, true);
-		if (inner > 0.01f && inner < radius * 0.99f)
-		{
-			ring(inner, false);
+			preview.color[i] = color[i];
 		}
-		const float tick{ (std::max)(radius * 0.05f, 0.1f) };
-		const Vector3f c{ center.GetX(), center.GetY() + lift, center.GetZ() };
-		queue.Line(c - Vector3f{ tick, 0.0f, 0.0f }, c + Vector3f{ tick, 0.0f, 0.0f }, color, 0.0f, false);
-		queue.Line(c - Vector3f{ 0.0f, 0.0f, tick }, c + Vector3f{ 0.0f, 0.0f, tick }, color, 0.0f, false);
+		preview.translation = _terrainTranslation;
+		_renderBinding.Scene().GetTerrainEditSession().SetBrushPreview(preview);
+	}
+
+	void TerrainBrushSubsystem::ClearBrushPreview() const
+	{
+		TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };
+		if (session.BrushPreview().enabled)
+		{
+			session.SetBrushPreview(TerrainBrushPreview{});
+		}
 	}
 
 	void TerrainBrushSubsystem::FinishStroke(const bool writePhysics)

@@ -19,14 +19,26 @@ namespace ZenEditor.EffectEditor.Properties
         private static readonly string[] VectorFields = { "_x", "_y", "_z", "_w" };
         private static readonly string[] ColorFields = { "_r", "_g", "_b", "_a" };
 
-        /// <summary>写し先の struct 定義(共通パネルは struct 名で部品を選ぶ)。</summary>
+        /// <summary>写し先の型定義(共通パネルは struct 名で部品を選ぶ。列挙は右の詳細パネルの選択肢)。</summary>
         public static TypeRegistry Types { get; } = new("effect", new ZnType[]
         {
             Struct("Vector2f", VectorFields.Take(2)),
             Struct("Vector3f", VectorFields.Take(3)),
             Struct("Vector4f", VectorFields),
             Struct("LinearColor", ColorFields),
+            Enum<EffectSpriteFacing>(),
+            Enum<EffectSpawnerKind>(),
         });
+
+        /// <summary>C# の列挙 → 共通パネルの列挙(型 Id = 列挙の名前)。</summary>
+        public static ZnTypeRef EnumRef<T>() where T : struct, System.Enum => new() { Kind = TypeKind.Enum, EnumId = typeof(T).Name };
+
+        private static ZnEnum Enum<T>() where T : struct, System.Enum => new()
+        {
+            Id = typeof(T).Name,
+            Name = typeof(T).Name,
+            Entries = System.Enum.GetValues<T>().Select(v => new ZnEnumEntry { Name = v.ToString(), Value = System.Convert.ToInt64(v) }).ToList(),
+        };
 
         private static ZnStruct Struct(string name, IEnumerable<string> fields) => new()
         {

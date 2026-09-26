@@ -247,7 +247,7 @@ namespace ZenEditor.UITests
             Assert.Equal(100.0, shift.Value, 0.5);
         }
 
-        /// <summary>塗り(PART_Fill)の幅 = SliderFraction × TextBox の内側幅。</summary>
+        /// <summary>塗り(PART_Fill)の幅 = SliderFraction × TextBox の内側幅(外周から FillInset ずつ除く)。</summary>
         [AvaloniaFact]
         public void SliderFill_WidthFollowsFraction()
         {
@@ -255,13 +255,35 @@ namespace ZenEditor.UITests
             Border fill = box.GetVisualDescendants().OfType<Border>().First(b => b.Name == "PART_Fill");
             TextBox textBox = box.FindDescendantOfType<TextBox>()!;
             w.UpdateLayout();
+            double inset = NumericBox.FillInset;
 
             Assert.True(fill.IsVisible);
-            Assert.Equal(0.25 * (textBox.Bounds.Width - 2), fill.Width, 1.0);
+            Assert.Equal(0.25 * (textBox.Bounds.Width - inset * 2), fill.Width, 1.0);
 
             box.Value = 75;
             w.UpdateLayout();
-            Assert.Equal(0.75 * (textBox.Bounds.Width - 2), fill.Width, 1.0);
+            Assert.Equal(0.75 * (textBox.Bounds.Width - inset * 2), fill.Width, 1.0);
+        }
+
+        /// <summary>
+        /// 塗りは枠に接しない: 外周から FillInset(枠 1px + 下地の隙間)だけ内側に置き、上下にも同じ隙間を残す
+        /// (隙間に下地が見えて、枠と塗りの境界がはっきりする)。
+        /// </summary>
+        [AvaloniaFact]
+        public void SliderFill_InsetLeavesGapInsideBorder()
+        {
+            (Window w, NumericBox box) = Mount(new NumericBox { Value = 100, Minimum = 0, Maximum = 100 });
+            Border fill = box.GetVisualDescendants().OfType<Border>().First(b => b.Name == "PART_Fill");
+            TextBox textBox = box.FindDescendantOfType<TextBox>()!;
+            w.UpdateLayout();
+            double inset = NumericBox.FillInset;
+
+            Assert.True(inset >= 2.0); // 枠 1px の内側に最低 1px の隙間
+            Assert.Equal(inset, Canvas.GetLeft(fill));
+            Assert.Equal(inset, Canvas.GetTop(fill));
+            Assert.Equal(textBox.Bounds.Height - inset * 2, fill.Height, 0.5);
+            // 満杯(fraction=1)でも右端に隙間が残る。
+            Assert.Equal(textBox.Bounds.Width - inset * 2, fill.Width, 0.5);
         }
 
         /// <summary>IsSliderFillEnabled=false は塗りもスライダ写像も無効(隣に帯がある ColorView の行など)。</summary>

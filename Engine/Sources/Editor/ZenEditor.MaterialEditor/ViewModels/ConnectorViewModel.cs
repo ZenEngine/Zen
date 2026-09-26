@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Avalonia;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -55,15 +55,16 @@ namespace ZenEditor.MaterialEditor.ViewModels
             {
                 if (Pin.DefaultValue != value)
                 {
+                    float old = Pin.DefaultValue;
                     Pin.DefaultValue = value;
                     OnPropertyChanged();
-                    DefaultValueEdited?.Invoke();
+                    DefaultValueEdited?.Invoke(this, old);
                 }
             }
         }
 
-        /// <summary>既定値が編集されたとき(グラフ VM が再コンパイルに繋ぐ)。</summary>
-        public Action? DefaultValueEdited { get; set; }
+        /// <summary>既定値が編集されたとき(引数=このコネクタと編集前の値。グラフ VM が Undo 記録+再コンパイルに繋ぐ)。</summary>
+        public Action<ConnectorViewModel, float>? DefaultValueEdited { get; set; }
 
         [ObservableProperty]
         public partial string Title { get; set; }
@@ -79,7 +80,14 @@ namespace ZenEditor.MaterialEditor.ViewModels
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(PinOpacity))]
         [NotifyPropertyChangedFor(nameof(UnusableHint))]
+        [NotifyPropertyChangedFor(nameof(IsShown))]
         public partial bool IsUsable { get; set; }
+
+        /// <summary>
+        /// ピン行を表示するか。使われないピンは、ノードが <see cref="MaterialNode.HidesUnusableInputs"/> なら
+        /// 未接続のとき隠す(接続済みはグレーアウトで残す = 配線の行き先を消さず、効いていないことに気づける)。
+        /// </summary>
+        public bool IsShown => IsUsable || IsConnected || !Pin.Owner.HidesUnusableInputs;
 
         /// <summary>グレーアウト用の行不透明度(ビューが NodeInput の Opacity にバインドする)。</summary>
         public double PinOpacity => IsUsable ? 1.0 : 0.35;
@@ -113,6 +121,10 @@ namespace ZenEditor.MaterialEditor.ViewModels
         public partial Point Anchor { get; set; }
 
         // 接続状態が変われば「TextBox を出すか」も変わる。
-        partial void OnIsConnectedChanged(bool value) => OnPropertyChanged(nameof(ShowDefaultEditor));
+        partial void OnIsConnectedChanged(bool value)
+        {
+            OnPropertyChanged(nameof(ShowDefaultEditor));
+            OnPropertyChanged(nameof(IsShown));
+        }
     }
 }

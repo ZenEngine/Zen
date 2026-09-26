@@ -18,6 +18,9 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>高さの寄与率が 0(彫っても何も見えない)。</summary>
         ZeroHeightAlpha,
+
+        /// <summary>Paint 以外(侵食・スプライン・パッチの生成物)。選べるが描けない。</summary>
+        NotPaint,
     }
 
     /// <summary>ブラシの書き込み先(層と、書けないならその理由)。</summary>
@@ -36,7 +39,7 @@ namespace ZenEditor.Core.Assets
         {
             if (layer.Kind != TerrainEditLayerKind.Paint)
             {
-                return TerrainBrushBlockReason.NoPaintLayer;
+                return TerrainBrushBlockReason.NotPaint;
             }
             if (layer.Locked)
             {
@@ -66,14 +69,14 @@ namespace ZenEditor.Core.Assets
         }
 
         /// <summary>
-        /// 書き込み先を決める。<paramref name="current"/> が存在する Paint 層なら、書けなくても**それを保つ**(別の層へ黙って
-        /// 切り替えない。理由を返す)。空・削除済み・Paint 以外なら、最初の書ける Paint 層 → 無ければ最初の Paint 層(理由つき)。
+        /// 書き込み先を決める。<paramref name="current"/> が存在する層なら、書けなくても(Paint 以外でも)**それを保つ**
+        /// (別の層へ黙って切り替えない。理由を返す)。空・削除済みなら、最初の書ける Paint 層 → 無ければ最初の Paint 層(理由つき)。
         /// Paint 層が 1 枚もなければ Layer = null。
         /// </summary>
         public static TerrainBrushTarget Resolve(TerrainAsset terrain, Guid current)
         {
             TerrainEditLayer? selected = FindLayer(terrain, current);
-            if (selected != null && selected.Kind == TerrainEditLayerKind.Paint)
+            if (selected != null)
             {
                 return new TerrainBrushTarget(selected, Check(selected));
             }
@@ -109,6 +112,7 @@ namespace ZenEditor.Core.Assets
                 TerrainBrushBlockReason.Locked => $"編集中: {name}(ロック中・描けません)",
                 TerrainBrushBlockReason.Hidden => $"編集中: {name}(非表示・描けません)",
                 TerrainBrushBlockReason.ZeroHeightAlpha => $"編集中: {name}(不透明度 0・描けません)",
+                TerrainBrushBlockReason.NotPaint => $"編集中: {name}(生成物・描けません)",
                 _ => $"編集中: {name}(描けません)",
             };
         }

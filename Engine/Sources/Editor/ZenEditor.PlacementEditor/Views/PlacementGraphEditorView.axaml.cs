@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -26,6 +26,8 @@ namespace ZenEditor.PlacementEditor.Views
         {
             // 右ボタンドラッグ = パン(MaterialEditor と同じ。EditorGestures は静的シングルトン = 両エディタで同じ値)。
             EditorGestures.Mappings.Editor.Pan.Value = new MouseGesture(MouseAction.RightClick);
+            // 左押下系をクリック回数非依存へ(2 回目の押下で配線ドラッグ/選択が始まらない問題。NodifyPressGestures 参照)。
+            ZenEditor.UI.Controls.NodifyPressGestures.Apply();
             if (!NodifyEditor.CuttingConnectionTypes.Contains(typeof(CircuitConnection)))
             {
                 NodifyEditor.CuttingConnectionTypes.Add(typeof(CircuitConnection));

@@ -12,6 +12,7 @@
 #include <ZnCore/Strings/String.h>
 #include <ZnNet/TcpStream.h>
 #include <ZnRhi/GpuCapture.h>
+#include <ZnUi/UiRenderer.h> // スクリーンショット完了フック(SetScreenshotNotifier)
 
 #include <atomic>
 #include <chrono>
@@ -450,6 +451,25 @@ namespace zen
 			}
 			link->SendNotification(1, u8"GPUキャプチャを保存しました", filePath, filePath);
 		}
+
+		void ForwardScreenshotToEditor(void* context, StringView filePath, uint32_t /*width*/, uint32_t /*height*/,
+			const bool succeeded) noexcept
+		{
+			EditorLinkImpl* link{ static_cast<EditorLinkImpl*>(context) };
+			if (link == nullptr)
+			{
+				return;
+			}
+			// severity: 1=Success / 3=Error(NotificationMsg)。リンク(開く)は成功時だけ。
+			if (succeeded)
+			{
+				link->SendNotification(1, u8"スクリーンショットを保存しました", filePath, filePath);
+			}
+			else
+			{
+				link->SendNotification(3, u8"スクリーンショットを保存できませんでした", StringView{}, StringView{});
+			}
+		}
 	}
 
 	EditorLinkSubsystem::EditorLinkSubsystem(EditorEngine& editor) noexcept
@@ -475,12 +495,15 @@ namespace zen
 
 		// GPUキャプチャ開始をエディタへトースト通知する(gpu.capture 実行時にパス付きで飛ぶ)。
 		rhi::SetGpuCaptureNotifier(&ForwardGpuCaptureToEditor, _impl.get());
+		// スクリーンショット(TakeScreenShot / F9)の保存完了も同じくトースト通知する。
+		UiRenderer::SetScreenshotNotifier(&ForwardScreenshotToEditor, _impl.get());
 	}
 
 	void EditorLinkSubsystem::Deinitialize()
 	{
 		// 実体破棄より先にフックを外す(dangling 参照を残さない)。
 		rhi::SetGpuCaptureNotifier(nullptr, nullptr);
+		UiRenderer::SetScreenshotNotifier(nullptr, nullptr);
 		Logger::SetStructuredSink(nullptr);
 
 		if (_impl != nullptr)

@@ -210,6 +210,11 @@ namespace zen
 		* 旧 Body を外して新しい product で結線し直す。毎 poll 呼ぶ(比較のみで軽い)。
 		*/
 		void ValidatePlacedProducts();
+		/**
+		* 地形のリソースが読み直された(保存 → 再 cook / エディタのライブ cook)なら、Body を新しい物理高さで結線し直す。
+		* Body は結線時の ResTerrain の物理高さから作るので、読み直しを見ないと表示だけ新しく当たりは古いまま残る。
+		*/
+		void ValidateTerrainResources();
 
 		/** 地形セクタ Body 群を外す(未結線は no-op)。 */
 		void UnbindTerrain(uint64_t entityRaw);
@@ -228,6 +233,12 @@ namespace zen
 		// EntityHandle raw → 地形セクタ Body 群。**添字 = LOD0 セクタ採番順**(生成に失敗したセクタも無効 id で枠を残す。
 		// 詰めると以後の添字がずれ、RebuildTerrainSector が別セクタの Body を差し替える)。
 		std::unordered_map<uint64_t, std::vector<PhysicsBodyId>> _terrainBodies{};
+		struct TerrainBindingSource final
+		{
+			const void* terrain{ nullptr }; // 結線した ResTerrain(同一性の比較だけに使う)
+			uint32_t generation{ 0 };
+		};
+		std::unordered_map<uint64_t, TerrainBindingSource> _terrainBoundSources{}; // entity → 結線した地形リソース
 		struct PlacedBinding final
 		{
 			std::vector<PhysicsBodyId> bodies{};

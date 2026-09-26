@@ -5,6 +5,11 @@
 #include "../../Editor/EditorIconPass.h"
 #include "../../Debug/DebugDrawPass.h"
 #include "../../Debug/HistoryDebugPass.h"
+#include "../../Editor/TerrainBrushRingPass.h"
+
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/TerrainEditSession.h>
+#include <ZnRenderer/TerrainRenderResource.h>
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/ViewportHistory.h>
@@ -32,6 +37,7 @@ namespace zen
 		{
 			_gridPass = std::make_unique<GridPass>(context.device, context.shaders, context.psoCache);
 			_editorIconPass = std::make_unique<EditorIconPass>(context.device);
+			_terrainBrushRingPass = std::make_unique<TerrainBrushRingPass>(context.device, context.shaders, context.psoCache);
 		}
 	}
 
@@ -61,6 +67,18 @@ namespace zen
 		if (_editorIconPass != nullptr)
 		{
 			ldrColor = _editorIconPass->AddPass(graph, ldrColor, sceneDepth, view, drawLists.editorIcon);
+		}
+
+		// ---- 地形ブラシの円: 地表の画素だけへ描く(深度から復元した高さ == 地形の WorldData 高さ)。
+		//      ブラシ有効かつホバーが地形に当たっているフレームだけ(TerrainBrushSubsystem が毎フレーム置く)。 ----
+		if (_terrainBrushRingPass != nullptr && ctx.scene != nullptr)
+		{
+			const TerrainEditSession& session{ ctx.scene->GetTerrainEditSession() };
+			TerrainWorldDataGpu worldData{};
+			if (session.BrushPreview().enabled && session.BrushPreviewWorldData(worldData))
+			{
+				ldrColor = _terrainBrushRingPass->AddPass(graph, ldrColor, sceneDepth, view, session.BrushPreview(), worldData);
+			}
 		}
 
 		// ---- デバッグ描画(DebugDrawQueue): ライン群を LDR へ乗せる。キューが空なら no-op。 ----

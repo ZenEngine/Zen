@@ -1,6 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:idc="clr-namespace:Dock.Avalonia.Controls;assembly=Dock.Avalonia">
+        xmlns:idc="clr-namespace:Dock.Avalonia.Controls;assembly=Dock.Avalonia"
+        xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI">
 
     <!--
         Zen Editor 商用級ダークテーマ。クールグレー(やや青み) + teal アクセント。
@@ -362,10 +363,27 @@
     <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
         <Setter Property="BorderBrush" Value="{StaticResource ZenAccentBrush}" />
     </Style>
-    <!-- 検索ボックスは既定より少し高め。 -->
+    <!-- 検索ボックスは既定より少し高め。文字が入っている間は右端にクリア(×)を出す(ui:SearchBox)。 -->
     <Style Selector="TextBox.search">
         <Setter Property="MinHeight" Value="{StaticResource ZenControlHeightSearch}" />
         <Setter Property="Height" Value="{StaticResource ZenControlHeightSearch}" />
+        <Setter Property="ui:SearchBox.IsClearable" Value="True" />
+    </Style>
+    <!-- 検索ボックスのクリアボタン: 普段は控えめ、ホバーで明るく(押下でアクセント色にしない)。 -->
+    <Style Selector="Button.searchClear">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextDimBrush}" />
+        <Setter Property="CornerRadius" Value="9" />
+    </Style>
+    <Style Selector="Button.searchClear:pointerover">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+    </Style>
+    <Style Selector="Button.searchClear:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.searchClear:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
     </Style>
 
     <!-- ===== NumericUpDown / ButtonSpinner ===== -->

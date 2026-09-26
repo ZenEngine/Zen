@@ -120,7 +120,7 @@
                         <TextBlock Classes="label" Text="Name" />
                         <TextBox Text="PlayerCharacter_BP" />
                         <TextBlock Classes="label" Text="Search (watermark)" />
-                        <TextBox Watermark="Search assets…" />
+                        <TextBox Classes="search" Watermark="Search assets…" />
                         <TextBlock Classes="label" Text="Numeric (Mass)" />
                         <NumericUpDown Value="12.5" Increment="0.5" Minimum="0" Maximum="100"
                                        FormatString="0.0" />

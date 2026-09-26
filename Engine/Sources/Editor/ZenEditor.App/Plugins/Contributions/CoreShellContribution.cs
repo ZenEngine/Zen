@@ -63,16 +63,17 @@ namespace ZenEditor.App.Plugins.Contributions
                 Id = "Undo.Undo",
                 Title = "Undo",
                 Category = "Edit",
-                CanExecute = _ => _undo.CanUndo,
-                Execute = _ => _undo.Undo(),
+                // 宛先はメインウィンドウが決める(アクティブなアセットタブの履歴、無ければレベル)。
+                CanExecute = _ => _mainWindow.UndoCommand.CanExecute(null),
+                Execute = _ => _mainWindow.UndoCommand.Execute(null),
             });
             _commands.Register(new CommandDescriptor
             {
                 Id = "Undo.Redo",
                 Title = "Redo",
                 Category = "Edit",
-                CanExecute = _ => _undo.CanRedo,
-                Execute = _ => _undo.Redo(),
+                CanExecute = _ => _mainWindow.RedoCommand.CanExecute(null),
+                Execute = _ => _mainWindow.RedoCommand.Execute(null),
             });
             // 現在のレベルを保存する(上部シェルフの Save と同経路)。Ctrl+S のグローバル既定。
             _commands.Register(new CommandDescriptor

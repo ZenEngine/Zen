@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -11,6 +11,7 @@ using Nodify;
 using Nodify.Compatibility;
 using Xunit;
 using ZenEditor.UI;
+using ZenEditor.UI.Controls;
 using ZenEditor.MaterialEditor.Integration;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
@@ -369,13 +370,12 @@ namespace ZenEditor.UITests
             // なので、切断へ割り当てるなら反転側を退避しないと奪い合う。
             _ = OpenWithTwoNodes(); // 静的コンストラクタ(ジェスチャ設定)を走らせる
 
-            var cutting = Assert.IsType<MouseGesture>(EditorGestures.Mappings.Editor.Cutting.Value);
-            Assert.Equal(MouseAction.LeftClick, cutting.MouseAction);
+            var cutting = Assert.IsType<NodifyPressGestures.LeftPress>(EditorGestures.Mappings.Editor.Cutting.Value);
             Assert.Equal(KeyModifiers.Control, cutting.Modifiers);
 
-            var invert = Assert.IsType<MouseGesture>(EditorGestures.Mappings.Editor.Selection.Invert.Value);
+            var invert = Assert.IsType<NodifyPressGestures.LeftPress>(EditorGestures.Mappings.Editor.Selection.Invert.Value);
             Assert.NotEqual(KeyModifiers.Control, invert.Modifiers); // 切断と同じにしない
-            var itemInvert = Assert.IsType<MouseGesture>(EditorGestures.Mappings.ItemContainer.Selection.Invert.Value);
+            var itemInvert = Assert.IsType<NodifyPressGestures.LeftPress>(EditorGestures.Mappings.ItemContainer.Selection.Invert.Value);
             Assert.NotEqual(KeyModifiers.Control, itemInvert.Modifiers);
 
             Assert.Contains(typeof(CircuitConnection), NodifyEditor.CuttingConnectionTypes);

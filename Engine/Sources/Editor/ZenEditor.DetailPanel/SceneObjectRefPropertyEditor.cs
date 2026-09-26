@@ -69,6 +69,7 @@ namespace ZenEditor.DetailPanel
             };
 
             var search = new TextBox { Watermark = "検索", MinWidth = 260 };
+            ZenEditor.UI.SearchBox.SetIsClearable(search, true);
             var list = new ListBox { MaxHeight = 320, MinWidth = 260 };
             var clear = new Button { Content = "None(参照を外す)", HorizontalAlignment = HorizontalAlignment.Stretch };
             var panel = new StackPanel { Spacing = 4, Margin = new Thickness(4) };

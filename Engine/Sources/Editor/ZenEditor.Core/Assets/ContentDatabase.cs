@@ -713,12 +713,22 @@ namespace ZenEditor.Core.Assets
         }
 
         // .znasset ヘッダから AssetId・型 ID・取り込み元を 1 回の読みで拾う(走査/増分でノードに保持)。
+        // 読む前に消えた / 書き込み中で開けないファイルはメタ無し(default)で返す: Watcher の通知や走査とファイル操作は
+        // 競合する(作成 → 即削除・一時ファイルの rename → 削除)。例外を出すと Watcher のスレッドで未処理になりプロセスが落ちる。
+        // 消えたファイルは続く削除通知で索引から外れる。
         private static (AssetId Id, AssetTypeId TypeId, string? ImportSource) ReadHeaderMeta(string realPath)
         {
-            if (realPath.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase)
-                && AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
+            try
             {
-                return (header.AssetId, header.AssetTypeId, AssetImportInfo.TryParse(header.EditorMetadata)?.Source);
+                if (realPath.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase)
+                    && AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
+                {
+                    return (header.AssetId, header.AssetTypeId, AssetImportInfo.TryParse(header.EditorMetadata)?.Source);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // FileNotFound / DirectoryNotFound は IOException の派生。
             }
             return default;
         }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Xunit;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Prefab;
@@ -13,26 +14,11 @@ namespace ZenEditor.Tests
     /// 保存データ(ZTFS bag)と Prefab 上書き(FieldPath)の両経路が旧名を現行名へ解決すること、
     /// 解決できない保存データ(未知フィールド・型変更)が無警告で消えず観測点へ流れることを固定する。
     /// </summary>
-    [Collection("SerializationDiagnostics")] // グローバル sink(SerializationDiagnostics.Warn)を触るため直列化
-    public sealed class ComponentSchemaAliasTests : IDisposable
+    public sealed class ComponentSchemaAliasTests
     {
-        private readonly List<string> _warnings = new();
-
-        public ComponentSchemaAliasTests()
-        {
-            SerializationDiagnostics.Reset();
-            SerializationDiagnostics.Warn = _warnings.Add;
-        }
-
-        public void Dispose()
-        {
-            SerializationDiagnostics.Warn = null;
-            SerializationDiagnostics.Reset();
-        }
-
-        // sink はグローバル(他コレクションのテストの警告が混入しうる)ので、内容で絞って検証する。
-        private List<string> WarningsFor(string needle) =>
-            _warnings.FindAll(w => w.Contains(needle, StringComparison.Ordinal));
+        // 警告はテストごとの捕捉(SerializationDiagnostics.BeginCapture)で見る = 並列の他テストの警告は混ざらない。
+        private static List<string> WarningsFor(SerializationDiagnostics.Capture capture, string needle) =>
+            capture.Messages.Where(w => w.Contains(needle, StringComparison.Ordinal)).ToList();
 
         // 旧スキーマ: MoverComponent { float _speed; Vector3f _origin { _x, _y, _z } }
         private static TypeRegistry BuildOldSchema()
@@ -91,6 +77,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Decode_ResolvesRenamedField_ThroughAlias()
         {
+            using SerializationDiagnostics.Capture capture = SerializationDiagnostics.BeginCapture();
             TypeRegistry oldSchema = BuildOldSchema();
             var values = new StructValue();
             values.Fields["_speed"] = new ScalarValue(4.5);
@@ -103,12 +90,13 @@ namespace ZenEditor.Tests
             // 旧名 _speed の保存データが現行名 _velocity に入る(置き場は常に現行名)。
             Assert.Equal(4.5, ((ScalarValue)restored.Field("_velocity")!).AsDouble(), 5);
             Assert.Null(restored.Field("_speed"));
-            Assert.Empty(WarningsFor("MoverComponent"));
+            Assert.Empty(WarningsFor(capture, "MoverComponent"));
         }
 
         [Fact]
         public void Decode_ResolvesNestedStructField_ThroughAlias()
         {
+            using SerializationDiagnostics.Capture capture = SerializationDiagnostics.BeginCapture();
             TypeRegistry oldSchema = BuildOldSchema();
             var origin = new StructValue();
             origin.Fields["_x"] = new ScalarValue(1.25);
@@ -124,13 +112,14 @@ namespace ZenEditor.Tests
             var back = Assert.IsType<StructValue>(restored.Field("_origin"));
             Assert.Equal(1.25, ((ScalarValue)back.Field("_px")!).AsDouble(), 5);
             Assert.Equal(2.5, ((ScalarValue)back.Field("_y")!).AsDouble(), 5);
-            Assert.Empty(WarningsFor("MoverComponent"));
-            Assert.Empty(WarningsFor("Vector3f"));
+            Assert.Empty(WarningsFor(capture, "MoverComponent"));
+            Assert.Empty(WarningsFor(capture, "Vector3f"));
         }
 
         [Fact]
         public void Decode_UnknownField_WarnsInsteadOfSilentDrop()
         {
+            using SerializationDiagnostics.Capture capture = SerializationDiagnostics.BeginCapture();
             TypeRegistry oldSchema = BuildOldSchema();
             var values = new StructValue();
             values.Fields["_speed"] = new ScalarValue(4.5);
@@ -148,13 +137,14 @@ namespace ZenEditor.Tests
             StructValueTaggedCodec.Decode(payload, component, restored, schema);
 
             Assert.Null(restored.Field("_velocity"));
-            string warning = Assert.Single(WarningsFor("MoverComponent._speed"));
+            string warning = Assert.Single(WarningsFor(capture, "MoverComponent._speed"));
             Assert.Contains("破棄", warning);
         }
 
         [Fact]
         public void Decode_TypeMismatch_WarnsAndKeepsDefault()
         {
+            using SerializationDiagnostics.Capture capture = SerializationDiagnostics.BeginCapture();
             TypeRegistry oldSchema = BuildOldSchema();
             var values = new StructValue();
             values.Fields["_speed"] = new ScalarValue(4.5);
@@ -178,7 +168,7 @@ namespace ZenEditor.Tests
             StructValueTaggedCodec.Decode(payload, component, restored, schema);
 
             Assert.Null(restored.Field("_speed")); // 既定値のまま(壊さない)
-            string warning = Assert.Single(WarningsFor("MoverComponent._speed"));
+            string warning = Assert.Single(WarningsFor(capture, "MoverComponent._speed"));
             Assert.Contains("型変更", warning);
         }
 

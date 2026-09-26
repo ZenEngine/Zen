@@ -241,6 +241,63 @@ namespace ZenEditor.Core.Assets
             return layer;
         }
 
+        /// <summary>外した層 1 枚(層 + 同じ添字の 3 つの bulk)。<see cref="InsertEditLayer"/> で同じ位置へ戻せる(Undo)。</summary>
+        public sealed record RemovedEditLayer(int Index, TerrainEditLayer Layer,
+            AssetBulkData? HeightDelta, AssetBulkData? MaterialIds, AssetBulkData? MaterialWeights);
+
+        /// <summary>層を外し、戻すための情報を返す(範囲外は null)。</summary>
+        public RemovedEditLayer? TakeEditLayer(int index)
+        {
+            if (index < 0 || index >= EditLayers.Count)
+            {
+                return null;
+            }
+            var removed = new RemovedEditLayer(index, EditLayers[index],
+                ElementOrNull(EditLayerHeightDeltas, index), ElementOrNull(EditLayerMaterialIds, index),
+                ElementOrNull(EditLayerMaterialWeights, index));
+            RemoveEditLayer(index);
+            return removed;
+        }
+
+        /// <summary><see cref="TakeEditLayer"/> で外した層を元の位置へ戻す(3 つの bulk 配列も同じ添字へ)。</summary>
+        public void InsertEditLayer(RemovedEditLayer removed)
+        {
+            int index = System.Math.Clamp(removed.Index, 0, EditLayers.Count);
+            EditLayers.Insert(index, removed.Layer);
+            InsertPadded(EditLayerHeightDeltas, index, removed.HeightDelta);
+            InsertPadded(EditLayerMaterialIds, index, removed.MaterialIds);
+            InsertPadded(EditLayerMaterialWeights, index, removed.MaterialWeights);
+        }
+
+        /// <summary>3 つの bulk 配列を層の数まで null で埋める(遅延確保の配列へ添字で書く前に呼ぶ)。</summary>
+        public void EnsureEditLayerBulkSlots()
+        {
+            PadTo(EditLayerHeightDeltas, EditLayers.Count);
+            PadTo(EditLayerMaterialIds, EditLayers.Count);
+            PadTo(EditLayerMaterialWeights, EditLayers.Count);
+        }
+
+        private static void PadTo(List<AssetBulkData> list, int count)
+        {
+            while (list.Count < count)
+            {
+                list.Add(null!);
+            }
+        }
+
+        private static AssetBulkData? ElementOrNull(List<AssetBulkData> list, int index) =>
+            index < list.Count ? list[index] : null;
+
+        /** bulk 配列は層より短いことがある(遅延確保)。足りない分を null で埋めてから差し込む。 */
+        private static void InsertPadded(List<AssetBulkData> list, int index, AssetBulkData? value)
+        {
+            while (list.Count < index)
+            {
+                list.Add(null!);
+            }
+            list.Insert(index, value!);
+        }
+
         /// <summary>層と、それに対応する 3 つの bulk を同時に外す。</summary>
         public void RemoveEditLayer(int index)
         {

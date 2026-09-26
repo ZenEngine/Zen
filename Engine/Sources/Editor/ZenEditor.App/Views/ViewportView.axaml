@@ -86,6 +86,10 @@
                         Command="{Binding ToggleMainMaximizeCommand}" VerticalAlignment="Center"
                         IsVisible="{Binding IsViewportSplit}"
                         ToolTip.Tip="メインビューを最大化 / 2x2 へ戻す" />
+                <!-- スクリーンショット(ランタイムの TakeScreenShot を送る。F9 と同じ)。 -->
+                <Button Classes="shelf" Content="&#xE722;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                        Command="{Binding TakeScreenshotCommand}" VerticalAlignment="Center"
+                        ToolTip.Tip="スクリーンショット (F9)。ランタイムの画面を原寸・UI 込みの PNG で保存(TakeScreenShot。保存先: Saved/ScreenShots)" />
                 <Button Classes="shelf wide" Content="PIX" Command="{Binding CapturePixCommand}"
                         VerticalAlignment="Center"
                         ToolTip.Tip="現在フレームの GPU キャプチャ(gpu.capture。--attachPIX 起動時のみ有効。保存先: Saved/Captures)" />

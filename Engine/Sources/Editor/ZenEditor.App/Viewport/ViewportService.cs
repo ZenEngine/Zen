@@ -149,6 +149,13 @@ namespace ZenEditor.App.Viewport
             _ = Channel?.SendConsoleCommandAsync("gpu.capture");
         }
 
+        /// <summary>スクリーンショットを要求する(ランタイムの TakeScreenShot コマンド。原寸・UI 込みで Saved/ScreenShots へ。
+        /// 完了はランタイムからの通知がトーストになる)。未接続なら何もしない。</summary>
+        public void TakeScreenshot()
+        {
+            _ = Channel?.SendConsoleCommandAsync("TakeScreenShot");
+        }
+
         /// <summary>
         /// メインビューポートの表示モード(per-view の viewport.viewmode = C++ ViewMode 値。
         /// バッファ可視化 Depth/SSAO/Hi-Z 等も同じ enum に統合済み)をランタイムへ送る。
@@ -676,7 +683,7 @@ namespace ZenEditor.App.Viewport
         /// </summary>
         public sealed record TerrainBrushState(
             bool Enabled, byte Mode, AssetId LayerId, bool CanWrite, float Radius, float Hardness, float Strength,
-            float TargetHeight, float HeightAlpha, float HeightUnit);
+            float TargetHeight, float HeightAlpha, float HeightUnit, bool FlattenFromStart = true);
 
         public TerrainBrushState TerrainBrush { get; private set; } =
             new(false, 0, AssetId.Empty, false, 8.0f, 0.5f, 0.5f, 0.0f, 1.0f, 0.01f);
@@ -722,7 +729,7 @@ namespace ZenEditor.App.Viewport
         {
             TerrainBrushState b = TerrainBrush;
             _ = Channel?.SendTerrainBrushToolAsync(b.Enabled, b.Mode, b.CanWrite, b.LayerId, b.Radius, b.Hardness, b.Strength,
-                b.TargetHeight, b.HeightAlpha, b.HeightUnit);
+                b.TargetHeight, b.HeightAlpha, b.HeightUnit, b.FlattenFromStart);
         }
 
         /// <summary>
@@ -750,6 +757,16 @@ namespace ZenEditor.App.Viewport
         /// </summary>
         public void BakeTerrainErosion(uint seed = 1, uint dropletCount = 200000, uint thermalIterations = 8) =>
             _ = Channel?.SendTerrainErosionBakeAsync(seed, dropletCount, thermalIterations, 0.01f);
+
+        /// <summary>侵食ベイクを全パラメータ指定で開始する(Terrain パネルの「生成・ベイク」)。</summary>
+        public void BakeTerrainErosion(TerrainErosionBakeOptions options)
+        {
+            TerrainErosionBakeSent?.Invoke(options);
+            _ = Channel?.SendTerrainErosionBakeAsync(options);
+        }
+
+        /// <summary>テスト用: 送った侵食ベイクの記録(null = 記録しない)。</summary>
+        internal System.Action<TerrainErosionBakeOptions>? TerrainErosionBakeSent { get; set; }
 
         /// <summary>保持している状態を全量でランタイムへ送る(起動時の復元と再接続時の再適用)。</summary>
         public void PushGizmoState()

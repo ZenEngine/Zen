@@ -419,12 +419,13 @@ namespace ZenEditor.Ipc
         /// canWrite = その層に書けるか(false の間ランタイムはストロークを始めない)。
         /// </summary>
         public Task SendTerrainBrushToolAsync(bool enabled, byte mode, bool canWrite, AssetId layerId, float radius, float hardness,
-            float strength, float targetHeight, float heightAlpha, float heightUnit) =>
+            float strength, float targetHeight, float heightAlpha, float heightUnit, bool flattenFromStart = true) =>
             SendAsync(TerrainBrushToolMsgWriter.TypeKey, new TerrainBrushToolMsgWriter
             {
                 Enabled = (byte)(enabled ? 1 : 0),
                 Mode = mode,
                 CanWrite = (byte)(canWrite ? 1 : 0),
+                FlattenFromStart = (byte)(flattenFromStart ? 1 : 0),
                 LayerId = layerId,
                 Radius = radius,
                 Hardness = hardness,
@@ -475,25 +476,35 @@ namespace ZenEditor.Ipc
         /// 全セクタぶん届き、進行は TerrainErosionStatusMsg で届く。
         /// </summary>
         public Task SendTerrainErosionBakeAsync(uint seed, uint dropletCount, uint thermalIterations, float heightUnit) =>
-            SendAsync(TerrainErosionBakeMsgWriter.TypeKey, new TerrainErosionBakeMsgWriter
+            SendTerrainErosionBakeAsync(new TerrainErosionBakeOptions
             {
                 Seed = seed,
                 DropletCount = dropletCount,
-                MaxLifetime = 64,
-                ErosionRadius = 3,
                 ThermalIterations = thermalIterations,
-                Inertia = 0.05f,
-                SedimentCapacityFactor = 4.0f,
-                MinSedimentCapacity = 0.01f,
-                DepositSpeed = 0.3f,
-                ErodeSpeed = 0.3f,
-                EvaporateSpeed = 0.01f,
-                Gravity = 4.0f,
-                InitialWater = 1.0f,
-                InitialSpeed = 1.0f,
-                ThermalTalusTan = 0.7f,
-                ThermalRate = 0.5f,
                 HeightUnit = heightUnit,
+            });
+
+        /// <summary>侵食ベイクを全パラメータ指定で開始する(値は C++ TerrainErosionParams と 1:1)。</summary>
+        public Task SendTerrainErosionBakeAsync(TerrainErosionBakeOptions o) =>
+            SendAsync(TerrainErosionBakeMsgWriter.TypeKey, new TerrainErosionBakeMsgWriter
+            {
+                Seed = o.Seed,
+                DropletCount = o.DropletCount,
+                MaxLifetime = o.MaxLifetime,
+                ErosionRadius = o.ErosionRadius,
+                ThermalIterations = o.ThermalIterations,
+                Inertia = o.Inertia,
+                SedimentCapacityFactor = o.SedimentCapacityFactor,
+                MinSedimentCapacity = o.MinSedimentCapacity,
+                DepositSpeed = o.DepositSpeed,
+                ErodeSpeed = o.ErodeSpeed,
+                EvaporateSpeed = o.EvaporateSpeed,
+                Gravity = o.Gravity,
+                InitialWater = o.InitialWater,
+                InitialSpeed = o.InitialSpeed,
+                ThermalTalusTan = o.ThermalTalusTan,
+                ThermalRate = o.ThermalRate,
+                HeightUnit = o.HeightUnit,
             }.Build());
 
         /// <summary>アセットプレビュー窓を閉じる(ランタイム側は非表示=窓/スワップチェーン保持)。</summary>

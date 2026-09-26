@@ -156,6 +156,8 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         private EffectReference? Reference => Document.FindReference(_referenceId);
 
+        public Guid ReferenceId => _referenceId;
+
         public override string Header => "Reference";
 
         public override bool IsAlive => Reference != null;

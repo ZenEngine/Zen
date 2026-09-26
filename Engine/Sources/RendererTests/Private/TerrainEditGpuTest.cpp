@@ -408,6 +408,158 @@ namespace
 		_session->End();
 	}
 
+	// Smooth(周囲 5×5 の合成高さの平均へ寄せる・隣のセクタを読む)と Erase(差分を 0 へ寄せる・0 方向の切り捨て)が
+	// CPU 参照(BrushApply.h)と一致する。入力 = GPU の読み戻し(差分 / composed)= ブラシの式だけを比べる。
+	TEST_F(TerrainEditGpuTest, SmoothAndEraseMatchCpuReference)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+		std::vector<float> lod0{};
+		for (size_t n = 0; n < base.nodes.nodes.size(); ++n)
+		{
+			if (base.nodes.nodes[n].lod != 0) continue;
+			lod0.insert(lod0.end(), base.nodes.nodeHeights[n].begin(), base.nodes.nodeHeights[n].end());
+		}
+		const float heightAlpha{ 0.8f }, heightUnit{ 0.01f };
+		ASSERT_TRUE(_session->Begin(*_resource, Span<const float>{ lod0.data(), lod0.size() }, heightAlpha, heightUnit));
+		RunEditPasses();
+		const auto nodeOf = [&](uint32_t sx, uint32_t sz)
+		{
+			for (size_t n = 0; n < base.nodes.nodes.size(); ++n)
+				if (base.nodes.nodes[n].lod == 0 && base.nodes.nodes[n].gridX == static_cast<int32_t>(sx) && base.nodes.nodes[n].gridZ == static_cast<int32_t>(sz)) return n;
+			return SIZE_MAX;
+		};
+
+		TerrainBrushParams params{};
+		params.heightAlpha = heightAlpha;
+		params.heightUnit = heightUnit;
+		params.radius = 9.5f;
+		params.hardness = 0.35f;
+		// 1) 起伏を作る: 共有列(x = 128)をまたぐ細い尾根(小半径の Raise)。
+		std::vector<TerrainBrushStamp> ridge{};
+		for (int i = 0; i < 16; ++i) ridge.push_back(TerrainBrushStamp{ 120.0f + i * 1.0f, 118.0f + i * 0.6f, 1.0f });
+		params.mode = TerrainBrushMode::Raise;
+		params.radius = 2.5f;
+		params.strength = 1.5f;
+		_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ ridge.data(), ridge.size() }, Vector3f{ 0.0f, 0.0f, 0.0f });
+		RunEditPasses();
+
+		std::vector<TerrainBrushStamp> stamps{};
+		for (int i = 0; i < 12; ++i) stamps.push_back(TerrainBrushStamp{ 118.0f + i * 1.7f, 120.0f + i * 0.9f, 0.5f + 0.04f * i });
+		const TerrainBrushMode modes[]{ TerrainBrushMode::Smooth, TerrainBrushMode::Erase };
+		for (const TerrainBrushMode mode : modes)
+		{
+			// 入力(GPU の現状態)を読む。
+			std::vector<std::vector<int16_t>> delta(static_cast<size_t>(kSectorsX) * kSectorsZ);
+			std::vector<std::vector<float>> composed(static_cast<size_t>(kSectorsX) * kSectorsZ);
+			for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+				for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+				{
+					ASSERT_TRUE(_session->ReadbackDelta(sx, sz, delta[sz * kSectorsX + sx]));
+					ASSERT_TRUE(_session->ReadbackComposed(sx, sz, composed[sz * kSectorsX + sx]));
+				}
+			params.mode = mode;
+			params.radius = 9.5f;
+			params.strength = mode == TerrainBrushMode::Smooth ? 0.6f : 1.0f;
+			_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ stamps.data(), stamps.size() }, Vector3f{ 0.0f, 0.0f, 0.0f });
+			RunEditPasses();
+			size_t mismatch{ 0 }, changed{ 0 };
+			for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+				for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+				{
+					const float ox{ sx * kSectorSize }, oz{ sz * kSectorSize };
+					bool overlaps{ false };
+					for (const TerrainBrushStamp& st : stamps)
+						overlaps |= st.x + params.radius >= ox && st.x - params.radius <= ox + kSectorSize
+							&& st.z + params.radius >= oz && st.z - params.radius <= oz + kSectorSize;
+					std::vector<int16_t> cpu{ delta[sz * kSectorsX + sx] };
+					if (overlaps)
+					{
+						const float* neighborhood[9]{};
+						for (int32_t dz = -1; dz <= 1; ++dz)
+							for (int32_t dx = -1; dx <= 1; ++dx)
+							{
+								const int32_t nx{ static_cast<int32_t>(sx) + dx }, nz{ static_cast<int32_t>(sz) + dz };
+								if (nx >= 0 && nz >= 0 && nx < static_cast<int32_t>(kSectorsX) && nz < static_cast<int32_t>(kSectorsZ))
+									neighborhood[(dz + 1) * 3 + (dx + 1)] = composed[static_cast<size_t>(nz) * kSectorsX + static_cast<size_t>(nx)].data();
+							}
+						ApplyTerrainBrushToSector(params, Span<const TerrainBrushStamp>{ stamps.data(), stamps.size() }, ox, oz, kSpacing,
+							base.nodes.nodeHeights[nodeOf(sx, sz)].data(), cpu.data(), neighborhood);
+					}
+					std::vector<int16_t> gpu{};
+					ASSERT_TRUE(_session->ReadbackDelta(sx, sz, gpu));
+					for (size_t i = 0; i < gpu.size(); ++i)
+					{
+						EXPECT_LE(std::abs(static_cast<int>(gpu[i]) - static_cast<int>(cpu[i])), 1) << "mode " << static_cast<int>(mode) << " sector " << sx << "," << sz << " texel " << i;
+						mismatch += gpu[i] != cpu[i];
+						changed += gpu[i] != delta[sz * kSectorsX + sx][i];
+					}
+				}
+			std::printf("[terrain-brush] mode=%d changed=%zu mismatches=%zu\n", static_cast<int>(mode), changed, mismatch);
+			EXPECT_GT(changed, 100u);
+			EXPECT_LE(mismatch, changed / 1000u + 1u);
+		}
+
+		// 強さ 1・筆圧 1 の Erase: 内側(重み 1)の差分は 1 スタンプで 0 に戻る(0 方向の切り捨て = ±1 が残らない)。
+		// 中心 (118, 120) = セクタ (0,0)。(上の Erase は筆圧 < 1 なので割合でしか減らない = 仕様)
+		params.mode = TerrainBrushMode::Erase;
+		params.strength = 1.0f;
+		const TerrainBrushStamp full{ 118.0f, 120.0f, 1.0f };
+		_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ &full, 1 }, Vector3f{ 0.0f, 0.0f, 0.0f });
+		RunEditPasses();
+		std::vector<int16_t> erased{};
+		ASSERT_TRUE(_session->ReadbackDelta(0, 0, erased));
+		const uint32_t ci{ static_cast<uint32_t>(118.0f / kSpacing) }, cj{ static_cast<uint32_t>(120.0f / kSpacing) };
+		EXPECT_EQ(erased[static_cast<size_t>(cj) * kN + ci], 0);
+		_session->End();
+	}
+
+	// Smooth は起伏を減らす(尾根の高低差が縮む)。
+	TEST_F(TerrainEditGpuTest, SmoothReducesRidgeRelief)
+	{
+		const std::vector<float> baseField(static_cast<size_t>(kW) * kH, 10.0f); // 平面
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+		std::vector<float> lod0{};
+		for (size_t n = 0; n < base.nodes.nodes.size(); ++n)
+		{
+			if (base.nodes.nodes[n].lod != 0) continue;
+			lod0.insert(lod0.end(), base.nodes.nodeHeights[n].begin(), base.nodes.nodeHeights[n].end());
+		}
+		ASSERT_TRUE(_session->Begin(*_resource, Span<const float>{ lod0.data(), lod0.size() }, 1.0f, 0.01f));
+		RunEditPasses();
+		TerrainBrushParams params{};
+		params.mode = TerrainBrushMode::Raise;
+		params.radius = 1.5f;
+		params.hardness = 0.5f;
+		params.strength = 2.0f;
+		const TerrainBrushStamp spike{ 64.0f, 64.0f, 1.0f };
+		_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ &spike, 1 }, Vector3f{ 0.0f, 0.0f, 0.0f });
+		RunEditPasses();
+		std::vector<float> before{};
+		ASSERT_TRUE(_session->ReadbackComposed(0, 0, before));
+		const size_t center{ static_cast<size_t>(64.0f / kSpacing) * kN + static_cast<size_t>(64.0f / kSpacing) };
+		const float reliefBefore{ before[center] - 10.0f };
+		params.mode = TerrainBrushMode::Smooth;
+		params.radius = 6.0f;
+		params.strength = 1.0f;
+		for (int i = 0; i < 4; ++i)
+		{
+			_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ &spike, 1 }, Vector3f{ 0.0f, 0.0f, 0.0f });
+			RunEditPasses();
+		}
+		std::vector<float> after{};
+		ASSERT_TRUE(_session->ReadbackComposed(0, 0, after));
+		const float reliefAfter{ after[center] - 10.0f };
+		std::printf("[terrain-brush] smooth relief %.3f -> %.3f m\n", reliefBefore, reliefAfter);
+		EXPECT_GT(reliefBefore, 1.0f);
+		EXPECT_LT(reliefAfter, reliefBefore * 0.5f);
+		_session->End();
+	}
+
 	// セッション外の層の変化を base 補正で追従させる(ProceduralLandscape.md §8.2 (e))。
 	// cooked = base + A_old + B。セッションは B に束縛(initial = B)。A が A_new に変わったら α_A·u_A·(A_new − A_old) を
 	// AdjustBase で足す → 合成 == cook(base + A_new + B)。加算順が cook と違うので float の差は ulp 程度を許容する。

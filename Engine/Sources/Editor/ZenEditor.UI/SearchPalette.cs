@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
@@ -102,6 +102,7 @@ namespace ZenEditor.UI
                 // 閾値指定時は項目数が超過するまで検索欄を出さない(メニュー検索と同じ思想)。
                 IsVisible = options?.SearchThreshold is not { } threshold || items.Count > threshold,
             };
+            SearchBox.SetIsClearable(_box, true);
             _list = new ListBox
             {
                 MaxHeight = 320,
@@ -324,15 +325,19 @@ namespace ZenEditor.UI
 
         /// <summary>
         /// ポインタ位置(既定)に Flyout で開く。項目実行 / Esc / 外側クリックで閉じる。
+        /// <paramref name="passThroughDismiss"/> = true なら、閉じるための外側クリックを下の要素へも届ける
+        /// (閉じる操作に 1 回ぶんの空振りを要求しない。ついでに開いたパレット向け)。
         /// </summary>
         public static FlyoutBase ShowAt(
-            Control target, IReadOnlyList<SearchPaletteItem> items, bool showAtPointer = true)
+            Control target, IReadOnlyList<SearchPaletteItem> items, bool showAtPointer = true,
+            bool passThroughDismiss = false)
         {
             var palette = new SearchPalette(items);
             var flyout = new Flyout
             {
                 Content = palette,
                 Placement = PlacementMode.Pointer,
+                OverlayDismissEventPassThrough = passThroughDismiss,
             };
             palette.CloseRequested += () => flyout.Hide();
             flyout.ShowAt(target, showAtPointer);

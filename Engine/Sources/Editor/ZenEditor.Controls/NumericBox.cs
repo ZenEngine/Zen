@@ -394,17 +394,25 @@ namespace ZenEditor.Controls
             UpdateFillWidth();
         }
 
-        /// <summary>塗り(PART_Fill)の幅 = 割合 × TextBox の内側幅(枠 1px ぶんを除く)。</summary>
+        /// <summary>
+        /// 塗り(PART_Fill)を欄の外周から内側へ寄せる量(px)。枠 1px + 下地の隙間 1px。隙間に下地(暗)が
+        /// 見えることで、枠と塗り(灰)の境界がはっきりする。位置もここから与える(テンプレートと二重に持たない)。
+        /// </summary>
+        public const double FillInset = 2.0;
+
+        /// <summary>塗り(PART_Fill)の幅 = 割合 × TextBox の内側幅(<see cref="FillInset"/> ぶんを両側で除く)。</summary>
         private void UpdateFillWidth()
         {
             if (_fill == null)
             {
                 return;
             }
-            // 塗りは Canvas 内(測定不参加)なので幅と高さを実寸から与える。枠 1px ぶんを除く。
-            double inner = _textBox != null ? Math.Max(0, _textBox.Bounds.Width - 2) : 0;
+            // 塗りは Canvas 内(測定不参加)なので位置・幅・高さを実寸から与える。
+            Canvas.SetLeft(_fill, FillInset);
+            Canvas.SetTop(_fill, FillInset);
+            double inner = _textBox != null ? Math.Max(0, _textBox.Bounds.Width - FillInset * 2) : 0;
             _fill.Width = _hasSliderRange ? inner * _sliderFraction : 0;
-            _fill.Height = _textBox != null ? Math.Max(0, _textBox.Bounds.Height - 2) : 0;
+            _fill.Height = _textBox != null ? Math.Max(0, _textBox.Bounds.Height - FillInset * 2) : 0;
         }
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)

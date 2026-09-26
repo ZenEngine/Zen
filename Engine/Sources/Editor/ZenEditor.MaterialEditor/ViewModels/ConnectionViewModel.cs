@@ -1,4 +1,4 @@
-using System.Windows.Input;
+﻿using System.Windows.Input;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Material.Model;
@@ -24,11 +24,8 @@ namespace ZenEditor.MaterialEditor.ViewModels
         /// <summary>接続先(入力ピンのコネクタ)。</summary>
         public ConnectorViewModel Input { get; }
 
-        [ObservableProperty]
-        public partial MaterialConnection Model { get; private set; }
-
-        /// <summary>削除→Undo で復帰させる際、張り直したモデル接続に貼り替える。</summary>
-        public void RebindModel(MaterialConnection model) => Model = model;
+        /// <summary>対応するモデル接続(Undo での張り直しはピンの組から新しい接続 VM を作る)。</summary>
+        public MaterialConnection Model { get; }
 
         /// <summary>配線色(出力ピンの値型に応じる)。</summary>
         public IBrush StrokeBrush => Output.TypeBrush;

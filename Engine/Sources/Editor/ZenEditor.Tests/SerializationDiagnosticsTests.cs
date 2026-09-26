@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
+using System.Threading;
 using Xunit;
 using ZenEditor.Core.Serialization;
 
@@ -40,12 +42,12 @@ namespace ZenEditor.Tests
         [Fact]
         public void UnknownField_WarnsOnce_AndIsDropped()
         {
+            using SerializationDiagnostics.Capture capture = SerializationDiagnostics.BeginCapture();
             var serializer = new FieldTaggedSerializer();
             _ = serializer.Deserialize<Slim>(DocumentWithUnknown());
             var second = serializer.Deserialize<Slim>(DocumentWithUnknown()); // 同じ型+名前 = 2 回目は黙る
 
-            // sink はグローバルなので並列テストの警告が混ざり得る — 自分の分だけ内容で絞って検証する。
-            Assert.Single(_warnings.FindAll(w => w.Contains("Slim.Ghost", StringComparison.Ordinal)));
+            Assert.Single(capture.Messages, w => w.Contains("Slim.Ghost", StringComparison.Ordinal));
 
             // 即捨て方針: 再保存に未知フィールドは出ない(消えるからこそ警告する)。
             byte[] resaved = serializer.Serialize(second,
@@ -65,6 +67,34 @@ namespace ZenEditor.Tests
 
             SerializationDiagnostics.Warn = null;
             SerializationDiagnostics.WarnOnce("k3", "dropped"); // 未結線でも落ちない
+        }
+
+        /// <summary>
+        /// 捕捉(BeginCapture)は開いたフローの警告だけを受け、グローバルの sink へは出さない。dedupe は捕捉ごと
+        /// (他所が先に同じ key を出していても自分の分は落ちない)。並列に走る他のフローの警告は混ざらない。
+        /// </summary>
+        [Fact]
+        public async Task Capture_IsolatesFlow_AndDedupesPerCapture()
+        {
+            SerializationDiagnostics.WarnOnce("diagcap-k", "diagcap-global"); // グローバルで先に出た key
+            using (SerializationDiagnostics.Capture capture = SerializationDiagnostics.BeginCapture())
+            {
+                SerializationDiagnostics.WarnOnce("diagcap-k", "diagcap-mine");
+                SerializationDiagnostics.WarnOnce("diagcap-k", "diagcap-mine-again");
+                await Task.Run(() => SerializationDiagnostics.WarnOnce("diagcap-k2", "diagcap-child")); // 子の Task は同じフロー
+                // 捕捉の外で始めたフロー(ExecutionContext を持ち越さない)= 別のテスト相当。
+                var other = new Thread(() => SerializationDiagnostics.WarnOnce("diagcap-k3", "diagcap-other"));
+                using (ExecutionContext.SuppressFlow())
+                {
+                    other.Start();
+                }
+                other.Join();
+
+                Assert.Equal(new[] { "diagcap-mine", "diagcap-child" }, capture.Messages);
+            }
+            Assert.Contains("diagcap-global", _warnings);
+            Assert.Contains("diagcap-other", _warnings);
+            Assert.DoesNotContain(_warnings, w => w.StartsWith("diagcap-mine", StringComparison.Ordinal) || w == "diagcap-child");
         }
     }
 }

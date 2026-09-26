@@ -138,10 +138,20 @@ namespace zen
 		/**
 		* 次に描くフレームの合成結果(UI 込みの backbuffer)を PNG へ書き出す(TakeScreenShot コマンド)。
 		* 出力先: ProjectSavedDirectory()/ScreenShots/。fileName 空ならタイムスタンプ名。
-		* GPU 完了待ちのため実際の書き込みは数フレーム後(完了は stdout ログ)。
+		* 書き込みは次に描くフレームの Present 直前(完了はログ+<see cref="SetScreenshotNotifier"/> のフック)。
+		* window 省略 = メイン(オーバーレイ)窓。
 		*/
-		/** 次のフレームでスクリーンショットを PNG 保存する。window 省略 = メイン(オーバーレイ)窓。 */
 		void RequestScreenshot(StringView fileName, const UiWindow* window = nullptr);
+
+		/**
+		* スクリーンショット保存の完了を上位へ知らせる任意フック(エディタへのトースト通知など)。
+		* UI 層をエディタ層に依存させないため単純な関数ポインタで受け、結線は合成ルート(エディタ連携)が行う。
+		* 書き込みの成否と保存先パスで呼ばれる(filePath は呼び出し中のみ有効なので実装側で複製すること)。
+		*/
+		using ScreenshotNotifier = void (*)(void* user, StringView filePath, uint32_t width, uint32_t height, bool succeeded);
+
+		/** スクリーンショット完了通知のフックを設定する(null で解除)。プロセスに 1 つ。 */
+		static void SetScreenshotNotifier(ScreenshotNotifier notifier, void* user);
 
 		/**
 		* 前回の呼び出し以降に描画スレッドが**待ちで潰した時間**(秒。frame latency ゲート+Present の合計・全窓)を

@@ -1,9 +1,11 @@
-using System;
+﻿using System;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Data;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Nodify;
 using Nodify.Compatibility;
@@ -38,13 +40,16 @@ namespace ZenEditor.MaterialEditor.Views
             // Nodify の既定は InputKeyGesture(None) = **未割り当て**で、切断線が一度も始まらない。
             // そのため切断手段が「細い配線の上を Alt+左クリック」しかなく、当たらなかった。
             EditorGestures.Mappings.Editor.Cutting.Value =
-                new MouseGesture(MouseAction.LeftClick, KeyModifiers.Control);
+                new UI.Controls.NodifyPressGestures.LeftPress(KeyModifiers.Control);
             // Ctrl+左クリックは既定で「選択の反転」。同じジェスチャのままだと切断と奪い合うので、
             // 反転側を Ctrl+Shift へ退避する(エディタ背景・ノードの両方)。
             EditorGestures.Mappings.Editor.Selection.Invert.Value =
-                new MouseGesture(MouseAction.LeftClick, KeyModifiers.Control | KeyModifiers.Shift);
+                new UI.Controls.NodifyPressGestures.LeftPress(KeyModifiers.Control | KeyModifiers.Shift);
             EditorGestures.Mappings.ItemContainer.Selection.Invert.Value =
-                new MouseGesture(MouseAction.LeftClick, KeyModifiers.Control | KeyModifiers.Shift);
+                new UI.Controls.NodifyPressGestures.LeftPress(KeyModifiers.Control | KeyModifiers.Shift);
+            // 左押下系(配線ドラッグ/選択/移動)をクリック回数非依存へ。既定のままだとダブルクリック時間内の
+            // 2 回目の押下が無視され、「繋がったり繋がらなかったり」になる(理由は NodifyPressGestures)。
+            UI.Controls.NodifyPressGestures.Apply();
             // 切断線が交差を見る接続型。**既定は空**なので、使っている型を登録しないと何も切れない。
             if (!NodifyEditor.CuttingConnectionTypes.Contains(typeof(CircuitConnection)))
             {
@@ -72,15 +77,53 @@ namespace ZenEditor.MaterialEditor.Views
             // C キーでコメント枠を追加(選択中ノードを内包)。グラフにフォーカスがある時のみ。
             Editor.AddHandler(KeyDownEvent, OnEditorKeyDown, handledEventsToo: true);
 
-            // コメント枠リサイズ用グリップ(Tag=B/BR/BL)のドラッグを捌く。
+            // コメント枠リサイズ用グリップ(Tag=B/BR/BL)のドラッグを捌く。開始〜完了を Undo 1 回分にする。
             Editor.AddHandler(Thumb.DragDeltaEvent, OnGripDragDelta, handledEventsToo: true);
+            Editor.AddHandler(Thumb.DragStartedEvent, OnGripDragStarted, handledEventsToo: true);
+            Editor.AddHandler(Thumb.DragCompletedEvent, OnGripDragCompleted, handledEventsToo: true);
+
+            // ピン既定値の TextBox はフォーカス離脱で確定する(1 編集 = Undo 1 回分)。Enter でも確定させる。
+            Editor.AddHandler(KeyDownEvent, OnDefaultValueKeyDown, RoutingStrategies.Tunnel);
 
             // 右ボタン: ドラッグ=パン / 単発クリック=追加パレット(検索付き)。
             // 押下位置を覚え、離した位置との移動量が小さいときだけパレットを開く(パンでは出さない)。
             // editor.ContextMenu にするとノード上でも出る&Nodify が ContextRequested を出さないため自前で捌く。
             Editor.AddHandler(PointerPressedEvent, OnEditorPointerPressed, handledEventsToo: true);
             Editor.AddHandler(PointerReleasedEvent, OnEditorPointerReleased, handledEventsToo: true);
+
+            // コンテンツブラウザからのアセットドロップ(テクスチャ → Texture Sample ノード)。
+            DragDrop.SetAllowDrop(Editor, true);
+            Editor.AddHandler(DragDrop.DragOverEvent, OnAssetDragOver);
+            Editor.AddHandler(DragDrop.DropEvent, OnAssetDrop);
         }
+
+        // ===== アセットのドロップ(判定と生成は VM。ここは形式の取り出しと座標変換だけ)=====
+
+        private void OnAssetDragOver(object? sender, DragEventArgs e)
+        {
+            if (!e.Data.Contains(ZenEditor.Core.Services.AssetDragPayload.Format))
+            {
+                return;
+            }
+            string? payload = e.Data.Get(ZenEditor.Core.Services.AssetDragPayload.Format) as string;
+            e.DragEffects = _graph?.CanDropAssets(payload) == true ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        }
+
+        private void OnAssetDrop(object? sender, DragEventArgs e)
+        {
+            if (_graph == null || !e.Data.Contains(ZenEditor.Core.Services.AssetDragPayload.Format))
+            {
+                return;
+            }
+            string? payload = e.Data.Get(ZenEditor.Core.Services.AssetDragPayload.Format) as string;
+            e.Handled = _graph.DropAssets(payload, EditorToGraph(e.GetPosition(Editor)));
+        }
+
+        // エディタのローカル座標 → グラフ座標(GraphToEditor の逆)。
+        private Point EditorToGraph(Point local) => new(
+            local.X / Editor.ViewportZoom + Editor.ViewportLocation.X,
+            local.Y / Editor.ViewportZoom + Editor.ViewportLocation.Y);
 
         // C キー: コメント枠を追加(マウス位置を追加先に、選択ノードを内包)。
         // TextBox 等の文字入力中は無視する。
@@ -121,6 +164,31 @@ namespace ZenEditor.MaterialEditor.Views
             }
         }
 
+        private void OnDefaultValueKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter && e.Source is TextBox { DataContext: ConnectorViewModel } box)
+            {
+                BindingOperations.GetBindingExpressionBase(box, TextBox.TextProperty)?.UpdateSource();
+                e.Handled = true;
+            }
+        }
+
+        private void OnGripDragStarted(object? sender, VectorEventArgs e)
+        {
+            if (e.Source is Thumb { Tag: string } thumb && thumb.DataContext is CommentNodeViewModel vm)
+            {
+                _graph?.BeginCommentResize(vm);
+            }
+        }
+
+        private void OnGripDragCompleted(object? sender, VectorEventArgs e)
+        {
+            if (e.Source is Thumb { Tag: string, DataContext: CommentNodeViewModel })
+            {
+                _graph?.EndCommentResize();
+            }
+        }
+
         // コメント枠の自前リサイズ。寸法計算は VM(CommentNodeViewModel.ResizeFrom)側。
         // ビューはグリップの向き(Tag)とドラッグ量(e.Vector)を渡すだけ。
         private void OnGripDragDelta(object? sender, VectorEventArgs e)
@@ -137,6 +205,7 @@ namespace ZenEditor.MaterialEditor.Views
             if (_graph != null)
             {
                 _graph.CommentCreated -= OnCommentCreated;
+                _graph.PinDroppedOnEmpty -= OnPinDroppedOnEmpty;
             }
             _graph = DataContext as MaterialGraphViewModel;
             if (_graph != null)
@@ -146,7 +215,21 @@ namespace ZenEditor.MaterialEditor.Views
                 // File > Close 用のクローズ操作(実行時にホスト Window を解決する)。
                 _graph.CloseWindow = () => (TopLevel.GetTopLevel(this) as Window)?.Close();
                 _graph.CommentCreated += OnCommentCreated;
+                _graph.PinDroppedOnEmpty += OnPinDroppedOnEmpty;
             }
+        }
+
+        // ピンからの配線を空き地で離した: その位置へ、繋げるノードだけに絞った追加パレットを開く。
+        private void OnPinDroppedOnEmpty(ConnectorViewModel source)
+        {
+            if (_graph == null)
+            {
+                return;
+            }
+            _graph.SetSpawnLocation(Editor.MouseLocation); // 追加先=離したグラフ座標
+            // ピンをわずかに外して落としただけでも開くので、閉じるクリックは下へ通す
+            // (パレットを無視してそのままピンを引き直せる。飲み込むと次の操作が 1 回空振りする)。
+            SearchPalette.ShowAt(Editor, _graph.BuildPaletteItemsFor(source), passThroughDismiss: true);
         }
 
         // コメント枠を作ったら、コンテナ生成後にヘッダの EditableLabel を編集状態にする。
@@ -248,10 +331,7 @@ namespace ZenEditor.MaterialEditor.Views
                     }
                 }
             }
-            foreach (ConnectionViewModel connection in cut)
-            {
-                _graph.RemoveConnectionCommand.Execute(connection);
-            }
+            _graph.RemoveConnections(cut); // 横切った配線をまとめて切る = Undo 1 回分
         }
 
         // グラフ座標 → エディタのローカル座標(当たり判定に使う)。

@@ -15,9 +15,12 @@ namespace ZenEditor.App.Viewport
     {
         ToggleVisible,
         ToggleLock,
+        /** 1 つ上へ(= 後に適用。添字 +1)。パネルは上の行ほど後に適用される層。 */
         MoveUp,
+        /** 1 つ下へ(= 先に適用。添字 −1)。 */
         MoveDown,
         SetHeightAlpha,
+        Delete,
     }
 
     /// <summary>
@@ -55,6 +58,11 @@ namespace ZenEditor.App.Viewport
         public event Action<TerrainEditLayer>? LayerEdited;
 
         public void NotifyLayerEdited(TerrainEditLayer layer) => LayerEdited?.Invoke(layer);
+
+        /// <summary>侵食ベイクの要求(TerrainEditContribution が Erosion レイヤーの 不透明度 × 単位 を差分の単位にして送る)。</summary>
+        public event Action<ZenEditor.Ipc.TerrainErosionBakeOptions>? ErosionBakeRequested;
+
+        public void RequestErosionBake(ZenEditor.Ipc.TerrainErosionBakeOptions options) => ErosionBakeRequested?.Invoke(options);
 
         public void SetErosionStatus(string text)
         {

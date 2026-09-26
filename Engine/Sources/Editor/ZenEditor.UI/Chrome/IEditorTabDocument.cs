@@ -34,5 +34,12 @@ namespace ZenEditor.UI
 
         /// <summary>タブが閉じたとき(X ボタン/ホスト窓クローズ)の後始末。購読解除はここで。</summary>
         void OnTabClosed() { }
+
+        /// <summary>
+        /// このタブ独自の Undo 履歴(アセットエディタの窓ローカル Undo)。null = 持たない(レベルの Undo を使う)。
+        /// タブがアクティブな間、ホスト窓の Undo / Redo(Ctrl+Z・Ctrl+Y・メニュー・ツールバー)はこちらへ届く。
+        /// フォーカスがタブの中身の外へ出ていても(ボタンが消えた・行を作り直した・背景をクリックした)同じ。
+        /// </summary>
+        ZenEditor.UndoRedo.IUndoRedo? UndoHistory => null;
     }
 }

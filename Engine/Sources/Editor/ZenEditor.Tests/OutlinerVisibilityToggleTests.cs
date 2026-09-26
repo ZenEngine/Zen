@@ -15,6 +15,7 @@ namespace ZenEditor.Tests
     //  - 複数選択中の行の目を押すと、その行の新しい状態が選択中の全エンティティへ一括適用される
     //  - 選択外の行 / 単独選択の目は自行だけ
     //  - 行のダブルクリック(ActivateItem)は F キーと同じ Viewport.FrameSelected を起動し、activation も publish する
+    [Collection("AvaloniaStatics")] // TreeDataGrid の source = Avalonia の静的な弱イベント表を触る
     public sealed class OutlinerVisibilityToggleTests
     {
         private sealed class FakeOutlinerSource : IOutlinerDataSource

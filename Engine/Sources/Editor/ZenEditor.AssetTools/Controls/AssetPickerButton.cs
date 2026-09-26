@@ -117,6 +117,7 @@ namespace ZenEditor.AssetTools.Controls
                 MinWidth = 220,
                 Margin = new Thickness(0, 0, 0, 4),
             };
+            ZenEditor.UI.SearchBox.SetIsClearable(_search, true);
             _list = new AssetListView
             {
                 ViewMode = AssetListViewMode.Rows,

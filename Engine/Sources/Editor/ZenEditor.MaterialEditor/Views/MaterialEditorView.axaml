@@ -121,9 +121,10 @@
             <!-- 入出力コネクタのテンプレート(通常ノードと Texture ノードで共有)。 -->
             <DataTemplate x:Key="NodeInputConnectorTemplate" DataType="vm:ConnectorViewModel">
                 <!-- 現在のノード設定(出力ノードの Blend Mode 等)で消費されないピンはグレーアウト
-                     (接続は許す = 設定を戻せば配線が復活する)。 -->
+                     (接続は許す = 設定を戻せば配線が復活する)。出力ノードは未接続の不使用ピンを隠す(IsShown)。 -->
                 <nodify:NodeInput IsConnected="{Binding IsConnected}"
                                   Anchor="{Binding Anchor, Mode=TwoWay}"
+                                  IsVisible="{Binding IsShown}"
                                   Opacity="{Binding PinOpacity}"
                                   ToolTip.Tip="{Binding UnusableHint}">
                     <nodify:NodeInput.Header>
@@ -134,7 +135,7 @@
                                      VerticalContentAlignment="Center"
                                      IsVisible="{Binding ShowDefaultEditor}"
                                      IsEnabled="{Binding IsUsable}"
-                                     Text="{Binding DefaultValue, Mode=TwoWay}" />
+                                     Text="{Binding DefaultValue, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
                         </StackPanel>
                     </nodify:NodeInput.Header>
                 </nodify:NodeInput>
@@ -264,7 +265,7 @@
                             <!-- ヘッダ(上部)をダブルクリック or F2 でインライン編集。モデルの Text に TwoWay。 -->
                             <nodify:GroupingNode.HeaderTemplate>
                                 <DataTemplate DataType="vm:CommentNodeViewModel">
-                                    <ctrl:EditableLabel Text="{Binding Comment.Text, Mode=TwoWay}" />
+                                    <ctrl:EditableLabel Text="{Binding Text, Mode=TwoWay}" />
                                 </DataTemplate>
                             </nodify:GroupingNode.HeaderTemplate>
                             <!-- 本体(ヘッダ下)にリサイズ用の透明グリップを重ねる。Tag でハンドラが向きを判別。 -->

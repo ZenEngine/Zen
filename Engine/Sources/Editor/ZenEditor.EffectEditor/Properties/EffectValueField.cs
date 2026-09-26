@@ -47,6 +47,9 @@ namespace ZenEditor.EffectEditor.Properties
 
         public IPropertyEditorRegistry Editors { get; }
 
+        /// <summary>共通パネルの編集を Document の Undo へつなぐ橋渡し(右の詳細パネルも同じものを使う)。</summary>
+        public ZenEditor.UndoRedo.IUndoRedo History => _history;
+
         /// <param name="read">現在の値(上書きが無ければ既定値)。</param>
         /// <param name="write">値を書く Document の操作(1 回 = Undo 1 件。ジェスチャ中はまとまる)。</param>
         public EffectValueField Create(string name, EffectValueType type, EffectValueDisplay display, Vector4 defaultValue,

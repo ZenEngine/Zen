@@ -175,11 +175,7 @@ namespace ZenEditor.App.ViewModels
             });
             RefreshLevelTabTitle();
             TrackLevelDirty();
-            _undo.Changed += () =>
-            {
-                UndoCommand.NotifyCanExecuteChanged();
-                RedoCommand.NotifyCanExecuteChanged();
-            };
+            _undo.Changed += OnUndoChanged;
             _viewport.StateChanged += () =>
                 Dispatcher.UIThread.Post(() => IsRuntimeConnected = _viewport.IsRunning);
             IsRuntimeConnected = _viewport.IsRunning;
@@ -199,14 +195,51 @@ namespace ZenEditor.App.ViewModels
             factory.InitLayout(layout);
         }
 
-        private bool CanUndo => _undo.CanUndo;
-        private bool CanRedo => _undo.CanRedo;
+        private IUndoRedo? _tabUndo;
+
+        /// <summary>
+        /// アクティブなアセットタブの Undo 履歴(<c>IEditorTabDocument.UndoHistory</c>)。null = レベルのタブ / 持たないタブ。
+        /// 設定されている間、Undo / Redo(Ctrl+Z・メニュー・ツールバー)はこちらへ届く。窓がアクティブタブの変化で書く。
+        /// </summary>
+        public IUndoRedo? TabUndoHistory
+        {
+            get => _tabUndo;
+            set
+            {
+                if (ReferenceEquals(_tabUndo, value))
+                {
+                    return;
+                }
+                if (_tabUndo != null)
+                {
+                    _tabUndo.Changed -= OnUndoChanged;
+                }
+                _tabUndo = value;
+                if (_tabUndo != null)
+                {
+                    _tabUndo.Changed += OnUndoChanged;
+                }
+                OnUndoChanged();
+            }
+        }
+
+        /// <summary>今の Undo の宛先(アクティブなアセットタブの履歴、無ければレベル)。</summary>
+        private IUndoRedo CurrentUndo => _tabUndo ?? _undo;
+
+        private void OnUndoChanged()
+        {
+            UndoCommand.NotifyCanExecuteChanged();
+            RedoCommand.NotifyCanExecuteChanged();
+        }
+
+        private bool CanUndo => CurrentUndo.CanUndo;
+        private bool CanRedo => CurrentUndo.CanRedo;
 
         [RelayCommand(CanExecute = nameof(CanUndo))]
-        private void Undo() => _undo.Undo();
+        private void Undo() => CurrentUndo.Undo();
 
         [RelayCommand(CanExecute = nameof(CanRedo))]
-        private void Redo() => _undo.Redo();
+        private void Redo() => CurrentUndo.Redo();
 
         /// <summary>シェルフの Play/Stop 兼用ボタン。編集中は実行開始(ランタイム未起動なら起動してから)、
         /// 実行中は停止して編集モードへ戻る。ランタイムプロセス自体は維持する

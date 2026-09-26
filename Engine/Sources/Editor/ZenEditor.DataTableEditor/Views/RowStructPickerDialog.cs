@@ -44,6 +44,7 @@ namespace ZenEditor.DataTableEditor.Views
             MinHeight = 320;
 
             _search = new TextBox { Watermark = "Search structures…" };
+            ZenEditor.UI.SearchBox.SetIsClearable(_search, true);
             _search.TextChanged += (_, _) => Populate();
             _list = new ListBox();
             _list.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<object>((item, _) =>

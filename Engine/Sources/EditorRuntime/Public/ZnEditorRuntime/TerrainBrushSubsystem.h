@@ -16,6 +16,7 @@
 namespace zen
 {
 	class EditorLinkSubsystem;
+	class SceneSyncSubsystem;
 	class IViewportClient;
 	class RenderSceneBinder;
 	class ResourceManager;
@@ -38,7 +39,8 @@ namespace zen
 	* - TerrainErosionBakeMsg で侵食ベイク(RenderScene の TerrainErosionBake)を回し、完了後に全セクタの差分を
 	*   strokeId 最上位ビット付きの TerrainEditSectorDeltaMsg で返す(エディタが Procedural 層 "Erosion" へ書く)。
 	*   物理高さと Jolt Body を侵食後で更新し、編集セッションを張り直して表示も更新する。
-	* 対象 = World 内の最初の TerrainComponent(FoliageScatterBinder と同じ規約)。cooked/ResTerrain は変えない。
+	* 対象 = 選択中のエンティティに TerrainComponent があればそれ(選択が別の地形へ移ったらドラッグ・読み戻し待ちが無いときに
+	* 張り直す)、無ければ World 内の最初の TerrainComponent。cooked/ResTerrain は変えない。
 	*/
 	ZNCLASS()
 	class ZNEDITORRUNTIME_API TerrainBrushSubsystem final : public EditorSubsystem
@@ -59,6 +61,7 @@ namespace zen
 		{
 			bool enabled{ false };
 			bool canWrite{ false };
+			bool flattenFromStart{ true }; // 均す = ストローク開始地点の高さへ
 			Guid layerId{};
 			TerrainBrushParams params{};
 		};
@@ -85,10 +88,16 @@ namespace zen
 		[[nodiscard]] bool IntersectTerrain(float px, float py, Vector3f& outHit) const;
 		/** セッションの束縛(層・alpha・単位)がツール状態と一致するか(不一致 = 張り直し待ち)。 */
 		[[nodiscard]] bool SessionMatchesTool() const noexcept;
+		/** 選択中のエンティティのうち、ロード済みの TerrainComponent を持つ最初のもの(無ければ無効)。 */
+		[[nodiscard]] EntityHandle SelectedTerrainEntity() const;
+		/** entity の地形がロード済みで GPU 実体が解決できるか。 */
+		[[nodiscard]] bool IsUsableTerrain(EntityHandle entity) const;
 		/** 今ストロークを始めてよいか(書ける層がセッションに束縛済みで、ツールもそれを指している)。 */
 		[[nodiscard]] bool CanStartStroke() const noexcept;
-		/** ブラシ円(ホバー位置。painting = ストローク中、writable = 書ける)。 */
+		/** ブラシ円(ホバー位置。painting = ストローク中、writable = 書ける)を GPU プレビューとして置く。 */
 		void DrawBrushRing(const Vector3f& center, bool painting, bool writable) const;
+		/** ブラシ円のプレビューを消す(ツール OFF・ホバー外)。 */
+		void ClearBrushPreview() const;
 
 		World& _world;
 		ResourceManager& _resources;
@@ -97,6 +106,7 @@ namespace zen
 		ViewportContextRegistry& _viewports;
 		TickScheduler& _tickScheduler;
 		EditorLinkSubsystem* _link{ nullptr };
+		SceneSyncSubsystem* _sceneSync{ nullptr };
 		TickFunction _updateTick{};
 
 		Tool _tool{};
@@ -104,7 +114,8 @@ namespace zen
 		bool _wasDragging{ false };
 		bool _haveLastStamp{ false };
 		bool _strokeBlocked{ false };
-		bool _strokeInvert{ false };         // 押した時点で Shift = 盛る ⇄ 削る(離すまで変えない)        // 押した時点で書けなかった(離すまでスタンプしない。途中で書けるようになっても始めない)
+		bool _strokeInvert{ false };         // 押した時点で Shift = 盛る ⇄ 削る(離すまで変えない)
+		float _strokeTargetLocal{ 0.0f };    // 均すの目標(地形ローカルの高さ。押した時点で決める)        // 押した時点で書けなかった(離すまでスタンプしない。途中で書けるようになっても始めない)
 		bool _blockedLogged{ false };        // 書けない旨のログをドラッグ 1 回につき 1 回に抑える
 		uint32_t _pendingReadbackFrames{ 0 }; // UploadDelta 後の読み戻し待ち(フレーム数)
 		EntityHandle _terrainEntity{};

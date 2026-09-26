@@ -28,11 +28,12 @@
                             IsHitTestVisible="False" />
                     <!-- 値の塗り(左から SliderFraction ぶん)。Canvas の中に置くのは、塗りの幅を測定に参加させない
                          ため: 塗りが Panel の望むサイズに数えられると「TextBox 実幅 → 塗り幅 → 望むサイズ → 実幅」の
-                         循環になり、DPI 丸めで fraction=1 のとき 1px ずつ肥大化する。Canvas の望むサイズは常に 0。 -->
+                         循環になり、DPI 丸めで fraction=1 のとき 1px ずつ肥大化する。Canvas の望むサイズは常に 0。
+                         位置はコードが NumericBox.FillInset(枠 1px + 下地の隙間 1px)から与える。角は外周(3)から
+                         内側へ寄せた分だけ小さくして同心にする。 -->
                     <Canvas IsHitTestVisible="False" ClipToBounds="True">
                         <Border Name="PART_Fill"
-                                Canvas.Left="1" Canvas.Top="1"
-                                CornerRadius="{TemplateBinding CornerRadius}"
+                                CornerRadius="1"
                                 Background="{DynamicResource ZenControlsSliderFillBrush}"
                                 IsVisible="{Binding $parent[ctrl:NumericBox].HasSliderRange}"
                                 IsHitTestVisible="False" />

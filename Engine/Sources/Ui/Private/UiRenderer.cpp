@@ -27,6 +27,8 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnCore/Console/Console.h>
+#include <ZnCore/DateTime.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
@@ -146,8 +148,9 @@ namespace
 		DrawerTop,
 	};
 
-	// スクリーンショット: 合成結果(UI 込み)を Saved/ScreenShots へ PNG 保存する。
-	// 引数: [ファイル名](省略時はタイムスタンプ名)。
+#if !ZEN_BUILD_RETAIL
+	// スクリーンショット(開発機能。Retail には無い): 合成結果(UI 込み)を Saved/ScreenShots へ PNG 保存する。
+	// 引数: [ファイル名](省略時はタイムスタンプ名)。F9 の既定ショートカット(UiApplication)とエディタのボタンもこれを叩く。
 	zen::ConsoleCommand g_cmdTakeScreenshot{ u8"TakeScreenShot", u8"合成結果を ProjectSaved/ScreenShots へ PNG 保存。引数: [ファイル名]",
 		[](zen::Span<const zen::StringView> args)
 		{
@@ -159,6 +162,11 @@ namespace
 				}
 			}
 		} };
+#endif
+
+	// スクリーンショット完了通知フック(合成ルートで設定)。ゲームスレッドからのみ触る前提でロックなし。
+	zen::UiRenderer::ScreenshotNotifier g_screenshotNotifier{ nullptr };
+	void* g_screenshotNotifierUser{ nullptr };
 
 	ConsoleDisplayMode g_consoleMode{ ConsoleDisplayMode::Closed };
 	zen::ConsoleCommand g_cmdToggleConsole{ u8"console.toggle", u8"コンソールの表示/非表示",
@@ -397,6 +405,12 @@ namespace zen
 		_windowDrawItems[&window].assign(items.begin(), items.end());
 	}
 
+	void UiRenderer::SetScreenshotNotifier(const ScreenshotNotifier notifier, void* const user)
+	{
+		g_screenshotNotifier = notifier;
+		g_screenshotNotifierUser = user;
+	}
+
 	void UiRenderer::RequestScreenshot(StringView fileName, const UiWindow* window)
 	{
 		_screenshotRequested = true;
@@ -477,6 +491,8 @@ namespace zen
 		}
 	}
 
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogScreenshot, Info, All);
+
 	// backbuffer(Present 状態・合成 + UI 済み)を同期コピーで CPU へ読み戻し、即 PNG へ書き出す。
 	// グラフ外で完結させる(RhiTestFixture::ReadbackRgba8 と同じ実績パターン)。Present の直前に呼ぶこと。
 	void UiRenderer::CaptureScreenshot(rhi::TextureHandle backBuffer)
@@ -504,7 +520,7 @@ namespace zen
 		const rhi::SyncPoint syncPoint{ _device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts) };
 		_device->WaitCpu(syncPoint); // GPU 完了を待つ = 以降 mapped は有効
 
-		// 出力先: Saved/ScreenShots/<name>.png(name 省略時はタイムスタンプ)。
+		// 出力先: Saved/ScreenShots/<name>.png(name 省略時はタイムスタンプ。連写で上書きしないようミリ秒まで)。
 		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
 		const Path directory{ PathOps::Combine(Paths::ProjectSavedDirectory(), u8"ScreenShots") };
 		files.MakeDirectoryTree(directory);
@@ -517,12 +533,9 @@ namespace zen
 		}
 		else
 		{
-			const std::time_t now{ std::time(nullptr) };
-			std::tm local{};
-			localtime_s(&local, &now);
-			std::snprintf(nameBuffer, sizeof(nameBuffer), "Screenshot_%04d%02d%02d_%02d%02d%02d",
-				local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
-				local.tm_hour, local.tm_min, local.tm_sec);
+			const DateTime now{ DateTime::Now() };
+			std::snprintf(nameBuffer, sizeof(nameBuffer), "Screenshot_%04d%02u%02u_%02u%02u%02u_%03u",
+				now.year, now.month, now.day, now.hour, now.minute, now.second, now.millisecond);
 		}
 		char fileName[144]{};
 		std::snprintf(fileName, sizeof(fileName),
@@ -531,6 +544,7 @@ namespace zen
 
 		// BGRA(バックバッファ) → RGBA、行ピッチ(256B アライン)を詰める。
 		const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		bool wroteFile{ false };
 		if (mapped != nullptr)
 		{
 			std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4u);
@@ -546,17 +560,30 @@ namespace zen
 					dstRow[x * 4 + 3] = 255;
 				}
 			}
-			const int wrote{ stbi_write_png(reinterpret_cast<const char*>(outPath.c_str()),
-				static_cast<int>(width), static_cast<int>(height), 4, rgba.data(), static_cast<int>(width * 4u)) };
-			std::printf("[screenshot] %s %s (%ux%u)\n", wrote != 0 ? "wrote" : "FAILED to write",
-				reinterpret_cast<const char*>(outPath.c_str()), width, height);
+			wroteFile = stbi_write_png(reinterpret_cast<const char*>(outPath.c_str()),
+				static_cast<int>(width), static_cast<int>(height), 4, rgba.data(), static_cast<int>(width * 4u)) != 0;
+			if (wroteFile)
+			{
+				ZEN_LOG(LogScreenshot, Info, u8"スクリーンショットを保存しました({W}x{H}): {Path}",
+					width, height, StringView{ outPath.c_str() });
+			}
+			else
+			{
+				ZEN_LOG(LogScreenshot, Error, u8"スクリーンショットを書き出せません: {Path}", StringView{ outPath.c_str() });
+			}
 		}
 		else
 		{
-			std::printf("[screenshot] readback buffer has no CPU address\n");
+			ZEN_LOG(LogScreenshot, Error, u8"スクリーンショット: readback バッファに CPU アドレスがありません");
 		}
 
 		_device->DestroyBuffer(readback);
+
+		// 上位(エディタへのトーストなど)へ知らせる。設定されていなければ何もしない。
+		if (g_screenshotNotifier != nullptr)
+		{
+			g_screenshotNotifier(g_screenshotNotifierUser, StringView{ outPath.c_str() }, width, height, wroteFile);
+		}
 	}
 
 	void UiRenderer::

@@ -51,6 +51,11 @@ namespace zen
 		* その位置(ワールド translation)を点として含める。選択が空/対象が解決できない場合は false。
 		*/
 		[[nodiscard]] bool ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const;
+		/** 選択セット(native raw = EntityHandle の値。エディタから届いた順)。地形ブラシの対象選びなどが読む。 */
+		[[nodiscard]] Span<const uint64_t> SelectedEntities() const noexcept
+		{
+			return Span<const uint64_t>{ _selectedNatives.data(), _selectedNatives.size() };
+		}
 
 		/**
 		* 選択セットを「床」へスナップする(End キー)。対象は Transform を持ち選択済み祖先が居ない entity

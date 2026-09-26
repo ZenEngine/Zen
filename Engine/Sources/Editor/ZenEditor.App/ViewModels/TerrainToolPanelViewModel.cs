@@ -11,6 +11,7 @@ using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.Customization;
 using ZenEditor.DetailPanel.ViewModels;
+using ZenEditor.Ipc;
 using ZenEditor.Reflection.Config;
 using ZenEditor.UI;
 using ZenEditor.UndoRedo;
@@ -44,8 +45,11 @@ namespace ZenEditor.App.ViewModels
         }
 
         public string Name => string.IsNullOrEmpty(_info.Name) ? "(無名のレイヤー)" : _info.Name;
-        /// <summary>Segoe Fluent Icons: 表示 = 目 / 非表示 = 斜線の目。</summary>
-        public string VisibleGlyph => _info.Visible ? "\uE7B3" : "\uED1A";
+        /// <summary>非表示(目のトグル = アウトライナーと同じ ToggleButton.eye・名前を薄く斜体に)。</summary>
+        public bool IsHidden => !_info.Visible;
+        public bool IsLocked => _info.Locked;
+        /// <summary>手描き以外(生成物・侵食)。名前をアウトライナーの派生行と同じ水色にする(内容は別の元から作られる)。</summary>
+        public bool IsGenerated => _info.Kind != TerrainEditLayerKind.Paint;
         /// <summary>ロック = 錠 / 解除 = 開いた錠。</summary>
         public string LockGlyph => _info.Locked ? "\uE72E" : "\uE785";
         /// <summary>種類: 手描き = ペン / 生成物 = 歯車。</summary>
@@ -88,6 +92,7 @@ namespace ZenEditor.App.ViewModels
         private readonly TerrainToolState _state;
         private readonly ICommandRegistry _commands;
         private readonly TerrainBrushSettings _brushSettings = new();
+        private readonly TerrainErosionSettings _erosionSettings = new();
         private readonly ConfigSchema _layerSchema;
         private TerrainEditLayer? _shownLayer;
         private bool _applyingBrushFromDetails;
@@ -104,7 +109,7 @@ namespace ZenEditor.App.ViewModels
             ConfigSchema brushSchema = ConfigReflector.BuildSchema(typeof(TerrainBrushSettings));
             BrushDetails = new DetailPanelViewModel(null, brushSchema.Registry, new SelectionService(), clipboard, editors: editors,
                 customizations: new DetailCustomizationRegistry(brushSchema.Registry,
-                    new IDetailCustomizationRegistration[] { new TerrainBrushDetailsRegistration(() => IsToolFlatten) }))
+                    new IDetailCustomizationRegistration[] { new TerrainBrushDetailsRegistration(() => IsToolFlatten, _brushSettings) }))
             {
                 IsSearchVisible = false, // 数行しかない(Terrain パネルに 2 つ並ぶので検索欄は出さない)
             };
@@ -123,6 +128,16 @@ namespace ZenEditor.App.ViewModels
             };
             LayerDetails.ValueChanged += OnLayerDetailsChanged;
 
+            // 侵食のパラメータ = ツールの設定(Undo なし)。「侵食(詳細)」は既定で閉じる(customization なしで見出しの開閉だけ)。
+            ConfigSchema erosionSchema = ConfigReflector.BuildSchema(typeof(TerrainErosionSettings));
+            ErosionDetails = new DetailPanelViewModel(null, erosionSchema.Registry, new SelectionService(), clipboard, editors: editors,
+                customizations: new DetailCustomizationRegistry(erosionSchema.Registry,
+                    new IDetailCustomizationRegistration[] { new TerrainErosionDetailsRegistration() }))
+            {
+                IsSearchVisible = false,
+            };
+            ErosionDetails.SetObject(erosionSchema.Root, new NativeTarget(_erosionSettings));
+
             _viewport.TerrainBrushChanged += OnBrushChangedAnyThread;
             _viewport.TerrainBrushTargetChanged += OnTargetChangedAnyThread;
             _state.Changed += OnStateChangedAnyThread;
@@ -131,6 +146,7 @@ namespace ZenEditor.App.ViewModels
 
         public DetailPanelViewModel BrushDetails { get; }
         public DetailPanelViewModel LayerDetails { get; }
+        public DetailPanelViewModel ErosionDetails { get; }
         public ObservableCollection<TerrainLayerRowViewModel> Layers { get; } = new();
 
         public string TerrainName => string.IsNullOrEmpty(_state.TerrainName) ? "地形なし(道具を選ぶと World 内の最初の地形を掴む)" : _state.TerrainName;
@@ -144,8 +160,10 @@ namespace ZenEditor.App.ViewModels
         public bool IsToolRaise => _viewport.TerrainBrush.Enabled && _viewport.TerrainBrush.Mode == 0;
         public bool IsToolLower => _viewport.TerrainBrush.Enabled && _viewport.TerrainBrush.Mode == 1;
         public bool IsToolFlatten => _viewport.TerrainBrush.Enabled && _viewport.TerrainBrush.Mode == 2;
+        public bool IsToolSmooth => _viewport.TerrainBrush.Enabled && _viewport.TerrainBrush.Mode == 3;
+        public bool IsToolErase => _viewport.TerrainBrush.Enabled && _viewport.TerrainBrush.Mode == 4;
 
-        /// <summary>CommandParameter = "select" / "0" 盛る / "1" 削る / "2" 均す。</summary>
+        /// <summary>CommandParameter = "select" / "0" 盛る / "1" 削る / "2" 均す / "3" 滑らか / "4" 消す。</summary>
         [RelayCommand]
         private void SelectTool(string? tool)
         {
@@ -164,6 +182,16 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand]
         private void AddPaintLayer() => _commands.TryInvoke("Terrain.AddPaintLayer", new CommandContext());
 
+        /// <summary>編集中(選択中)のレイヤーを消す(Undo 1 段)。</summary>
+        [RelayCommand]
+        private void DeleteTarget()
+        {
+            if (_shownLayer != null)
+            {
+                _state.RequestLayerOp(AssetId.FromGuid(_shownLayer.Id), TerrainLayerOp.Delete);
+            }
+        }
+
         [RelayCommand]
         private void MoveTargetUp() => _state.RequestLayerOp(_viewport.TerrainBrush.LayerId, TerrainLayerOp.MoveUp);
 
@@ -173,10 +201,11 @@ namespace ZenEditor.App.ViewModels
         // ---- 生成・ベイク ----
         /// <summary>侵食ベイク(ドラッグ操作ではない。結果は Procedural レイヤー "Erosion"・Undo 1 段)。</summary>
         [RelayCommand]
-        private void BakeErosion() => _viewport.BakeTerrainErosion();
+        private void BakeErosion() => _state.RequestErosionBake(_erosionSettings.ToOptions());
 
         private void OnBrushDetailsChanged()
         {
+            bool fromStartChanged = _brushSettings.FlattenFromStart != _viewport.TerrainBrush.FlattenFromStart;
             _applyingBrushFromDetails = true;
             try
             {
@@ -185,6 +214,11 @@ namespace ZenEditor.App.ViewModels
             finally
             {
                 _applyingBrushFromDetails = false;
+            }
+            if (fromStartChanged)
+            {
+                // 目標高さの出し分けが変わる(編集イベントの中で行を作り直さないよう後で)。
+                Dispatcher.UIThread.Post(BrushDetails.Refresh);
             }
         }
 
@@ -206,6 +240,8 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(IsToolRaise));
             OnPropertyChanged(nameof(IsToolLower));
             OnPropertyChanged(nameof(IsToolFlatten));
+            OnPropertyChanged(nameof(IsToolSmooth));
+            OnPropertyChanged(nameof(IsToolErase));
             if (!_applyingBrushFromDetails)
             {
                 _brushSettings.CopyFrom(_viewport.TerrainBrush); // ショートカット([ ])など外からの変更を写す
@@ -273,6 +309,7 @@ namespace ZenEditor.App.ViewModels
             _state.Changed -= OnStateChangedAnyThread;
             BrushDetails.Dispose();
             LayerDetails.Dispose();
+            ErosionDetails.Dispose();
         }
     }
 }

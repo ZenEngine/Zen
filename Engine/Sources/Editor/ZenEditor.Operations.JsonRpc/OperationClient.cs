@@ -97,6 +97,12 @@ namespace ZenEditor.Operations.JsonRpc
             {
                 await _transport.WriteAsync(JsonRpcCodec.Request(idNode, method, @params), ct).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // 送る前(書き込みの順番待ち中)に取り消された = 要求はサーバーへ出ていない。接続断ではない。
+                _pending.TryRemove(JsonRpcCodec.IdKey(idNode), out _);
+                throw;
+            }
             catch (Exception ex)
             {
                 _pending.TryRemove(JsonRpcCodec.IdKey(idNode), out _);

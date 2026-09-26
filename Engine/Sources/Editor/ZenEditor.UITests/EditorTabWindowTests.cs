@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
 using Avalonia.Headless.XUnit;
@@ -330,6 +331,15 @@ namespace ZenEditor.UITests
             Assert.True(tab.IsDirty);
             TextBlock mark = DirtyMark(tab);
             Assert.True(mark.IsVisible);
+
+            // * は見出しの真横(タブ右端に寄らない)。短い見出しでもタブ幅は MinTabWidth 以上あるので余白が出る。
+            TextBlock title = tab.Host!.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Classes.Contains("tabTitle") && ReferenceEquals(t.DataContext, tab));
+            Point? titleRight = title.TranslatePoint(new Point(title.Bounds.Width, 0), tab.Host!);
+            Point? markLeft = mark.TranslatePoint(new Point(0, 0), tab.Host!);
+            Assert.NotNull(titleRight);
+            Assert.NotNull(markLeft);
+            Assert.InRange(markLeft!.Value.X - titleRight!.Value.X, 0.0, 4.0);
 
             document.IsDirty = false;
             Dispatcher.UIThread.RunJobs();

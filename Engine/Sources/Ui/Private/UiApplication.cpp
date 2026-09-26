@@ -33,6 +33,11 @@ namespace zen
 		// 既定キーバインド: @(JIS)/`(US) = Esc下の物理キー(VK_OEM_3 → GraveAccent)でコンソール開閉。
 		_instance->_inputRouter->Shortcuts().Bind(
 			InputChord{ Key::GraveAccent, KeyModifier::None }, u8"console.toggle");
+#if !ZEN_BUILD_RETAIL
+		// F9 = スクリーンショット(開発機能)。全体ショートカットなので編集/Play/スタンドアロンのどれでも効く。
+		_instance->_inputRouter->Shortcuts().Bind(
+			InputChord{ Key::F9, KeyModifier::None }, u8"TakeScreenShot");
+#endif
 	}
 
 	void UiApplication::Shutdown()

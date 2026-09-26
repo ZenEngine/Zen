@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using Avalonia.Threading;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
@@ -23,6 +25,9 @@ namespace ZenEditor.App.Services
     ///  - 自動要求はアセット×ランタイムセッション単位で dedupe(失敗=無応答でも要求スパムしない。
     ///    ランタイム再接続でクリア = 再起動ごとに 1 回だけ再試行)
     ///  - 未接続中の要求はキューし、接続時にまとめて送る
+    /// エディタ内で描ける型(<see cref="ILocalThumbnailRenderer"/>。カーブ等)はランタイムを通さない: 保存済みファイルを読んで
+    /// 背景で描き、同じ後書き経路(JPEG → Thumbnail セクション → Invalidate)へ流す。保存のたびに描き直す
+    /// (保存は Thumbnail を持たない型のサムネイルを消すので、描き直さないと古いか空になる)。
     /// </summary>
     internal sealed class ThumbnailGenerationService : IThumbnailGenerationService
     {
@@ -47,6 +52,8 @@ namespace ZenEditor.App.Services
         private readonly IThumbnailService _thumbnails;
         private readonly AnimationPreviewResolver _animResolver;
         private readonly ILogService _log;
+        private readonly IReadOnlyList<ILocalThumbnailRenderer> _localRenderers;
+        private readonly AssetSerializer _serializer;
 
         // UI スレッド限定(SceneSyncService と同じ制約)。
         private readonly HashSet<AssetId> _sessionRequested = new();
@@ -60,7 +67,10 @@ namespace ZenEditor.App.Services
             IContentMount mount,
             IThumbnailService thumbnails,
             AnimationPreviewResolver animResolver,
-            ILogService log)
+            ILogService log,
+            IEnumerable<ILocalThumbnailRenderer> localRenderers,
+            AssetSerializer serializer,
+            IAssetManager assets)
         {
             _channel = channel;
             _sync = sync;
@@ -70,6 +80,10 @@ namespace ZenEditor.App.Services
             _thumbnails = thumbnails;
             _animResolver = animResolver;
             _log = log;
+            _localRenderers = localRenderers.ToList();
+            _serializer = serializer;
+            // 保存 = 中身が変わった。エディタ内で描ける型は描き直す(Saved の通知スレッドは問わない)。
+            assets.Saved += id => Dispatcher.UIThread.Post(() => OnAssetSaved(id));
 
             // 受信は IPC スレッド。ファイル IO と JPEG エンコードはそのまま背景で行い、UI へは
             // Invalidate 経由(表示側が自分でマーシャリング)でしか触れない。
@@ -80,12 +94,27 @@ namespace ZenEditor.App.Services
 
         public bool IsAvailable => _runtime.IsRunning;
 
-        public bool CanGenerate(AssetTypeId typeId) => Array.IndexOf(SupportedTypes, typeId) >= 0;
+        public bool CanGenerate(AssetTypeId typeId) => Array.IndexOf(SupportedTypes, typeId) >= 0 || LocalRendererFor(typeId) != null;
+
+        public bool CanGenerateNow(AssetTypeId typeId) =>
+            LocalRendererFor(typeId) != null || (Array.IndexOf(SupportedTypes, typeId) >= 0 && IsAvailable);
+
+        private ILocalThumbnailRenderer? LocalRendererFor(AssetTypeId typeId) =>
+            _localRenderers.FirstOrDefault(r => r.CanRender(typeId));
 
         public void Request(AssetId id, AssetTypeId typeId, bool userInitiated = false)
         {
             if (!id.IsValid || !CanGenerate(typeId))
             {
+                return;
+            }
+            if (LocalRendererFor(typeId) is { } local)
+            {
+                // エディタ内で描ける型: 自動要求はエディタの起動中 1 回まで(失敗しても要求を繰り返さない)。
+                if (_sessionRequested.Add(id) || userInitiated)
+                {
+                    RenderLocally(id, local);
+                }
                 return;
             }
             // 自動要求はセッション内 1 回まで(失敗はランタイム無応答なので、これが再試行の唯一の抑止)。
@@ -155,6 +184,50 @@ namespace ZenEditor.App.Services
             }
         }
 
+        private void OnAssetSaved(AssetId id)
+        {
+            if (_registry.TryGetAsset(id, out AssetRecord record) && LocalRendererFor(record.TypeId) != null)
+            {
+                Request(id, record.TypeId, userInitiated: true);
+            }
+        }
+
+        // エディタ内で描く: 保存済みファイルを読む → 描く → 後書き(背景。UI へは Invalidate 経由でしか触れない)。
+        private void RenderLocally(AssetId id, ILocalThumbnailRenderer renderer)
+        {
+            if (!_registry.TryGetAsset(id, out AssetRecord record) || !_mount.TryResolve(record.Path, out string filePath))
+            {
+                return;
+            }
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (_serializer.Read(filePath) is not { } asset || renderer.Render(asset) is not { } image)
+                    {
+                        return;
+                    }
+                    WriteThumbnail(id, record.Path, filePath, image.Rgba, image.Width, image.Height);
+                }
+                catch (Exception e)
+                {
+                    _log.Log(LogLevel.Warning, $"サムネイルを描けませんでした: {record.Path}: {e.Message}", category: "Thumbnail");
+                }
+            });
+        }
+
+        // RGBA8 → JPEG(長辺 256 へ縮小)→ Thumbnail セクション差し替え → 表示側へ無効化通知。
+        private void WriteThumbnail(AssetId id, string assetPath, string filePath, byte[] rgba, int width, int height)
+        {
+            byte[] jpeg = Image.Thumbnail.FromRgba(rgba, width, height);
+            if (!AssetFile.ReplaceThumbnail(filePath, jpeg))
+            {
+                _log.Log(LogLevel.Warning, $"サムネイルの書き込みに失敗しました: {assetPath}", category: "Thumbnail");
+                return;
+            }
+            _thumbnails.Invalidate(id); // タイル/詳細パネルが取り直す(Invalidated イベント)
+        }
+
         // 返信: JPEG 化 → Thumbnail セクション差し替え → 表示側へ無効化通知(IPC スレッド)。
         private void OnThumbnailReady(ZenEditor.Generated.Cpp.AssetThumbnailReadyMsgReader ready)
         {
@@ -168,16 +241,7 @@ namespace ZenEditor.App.Services
                         $"サムネイル書き込み先が見つかりません: {id}", category: "Thumbnail");
                     return;
                 }
-                // RGBA8 → JPEG(長辺 256 へ縮小。ランタイム出力が 256 ならそのままエンコード)。
-                byte[] jpeg = Image.Thumbnail.FromRgba(
-                    ready.Rgba, (int)ready.Width, (int)ready.Height);
-                if (!AssetFile.ReplaceThumbnail(filePath, jpeg))
-                {
-                    _log.Log(LogLevel.Warning,
-                        $"サムネイルの書き込みに失敗しました: {record.Path}", category: "Thumbnail");
-                    return;
-                }
-                _thumbnails.Invalidate(id); // タイル/詳細パネルが取り直す(Invalidated イベント)
+                WriteThumbnail(id, record.Path, filePath, ready.Rgba, (int)ready.Width, (int)ready.Height);
                 _log.Log(LogLevel.Info,
                     $"サムネイルを更新しました: {record.Path} ({ready.Width}x{ready.Height})",
                     category: "Thumbnail");

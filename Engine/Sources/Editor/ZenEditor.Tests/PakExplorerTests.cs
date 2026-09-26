@@ -17,6 +17,7 @@ namespace ZenEditor.Tests
     /// 形式判定(registry)、フォルダツリー構築、VM のナビゲーション/検索。UnrealPak は無いので
     /// 書き手は自前(PakWriter)。実機 pak の互換は別途目視。
     /// </summary>
+    [Collection("AvaloniaStatics")] // TreeDataGrid の source = Avalonia の静的な弱イベント表を触る
     public class PakExplorerTests : IDisposable
     {
         private readonly string _dir;
