@@ -183,6 +183,8 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 _toolState.SelectLayerRequested += id => Dispatcher.UIThread.Post(() => SelectLayer(id));
                 _toolState.LayerOpRequested += (id, op, value) => Dispatcher.UIThread.Post(() => ApplyLayerOp(id, op, value));
+                _toolState.RenameLayerRequested += (id, name) => Dispatcher.UIThread.Post(() => RenameLayer(id, name));
+                _toolState.MoveLayerToRequested += (id, index) => Dispatcher.UIThread.Post(() => MoveLayerTo(id, index));
                 _toolState.LayerEdited += layer => Dispatcher.UIThread.Post(() => OnLayerEditedInDetails(layer));
                 _toolState.ErosionBakeRequested += options => Dispatcher.UIThread.Post(() => BakeErosion(options));
             }
@@ -1013,28 +1015,65 @@ namespace ZenEditor.App.Plugins.Contributions
         private void MoveLayer(TerrainAsset terrain, TerrainEditLayer layer, int direction)
         {
             int from = terrain.EditLayers.IndexOf(layer);
-            int to = from + direction;
-            if (from < 0 || to < 0 || to >= terrain.EditLayers.Count)
+            MoveLayerTo(terrain, layer, from + direction);
+        }
+
+        /// <summary>行のドラッグ: 層を EditLayers の添字 index へ動かす(Undo 1 段)。</summary>
+        internal void MoveLayerTo(AssetId id, int index)
+        {
+            TerrainAsset? terrain = _terrain;
+            TerrainEditLayer? layer = terrain != null ? TerrainBrushTargeting.FindLayer(terrain, id.ToGuid()) : null;
+            if (terrain != null && layer != null)
+            {
+                MoveLayerTo(terrain, layer, index);
+            }
+        }
+
+        /**
+         * 層と同じ添字の 3 つの bulk を from → to へ動かす(間の層は 1 つずつずれる)。高さは加算なので表示は変わらない
+         * (生成物・マテリアル ID の結果はライブ cook が拾う = 指紋に順序が入っている)。
+         */
+        private void MoveLayerTo(TerrainAsset terrain, TerrainEditLayer layer, int to)
+        {
+            int from = terrain.EditLayers.IndexOf(layer);
+            if (from < 0 || to < 0 || to >= terrain.EditLayers.Count || to == from)
             {
                 return;
             }
-            void Swap(int a, int b)
+            void Move(int a, int b)
             {
-                terrain.EnsureEditLayerBulkSlots(); // 短い bulk 配列のまま入れ替えると層と添字がずれる
-                (terrain.EditLayers[a], terrain.EditLayers[b]) = (terrain.EditLayers[b], terrain.EditLayers[a]);
-                SwapBulk(terrain.EditLayerHeightDeltas, a, b);
-                SwapBulk(terrain.EditLayerMaterialIds, a, b);
-                SwapBulk(terrain.EditLayerMaterialWeights, a, b);
+                terrain.EnsureEditLayerBulkSlots(); // 短い bulk 配列のまま動かすと層と添字がずれる
+                MoveItem(terrain.EditLayers, a, b);
+                MoveItem(terrain.EditLayerHeightDeltas, a, b);
+                MoveItem(terrain.EditLayerMaterialIds, a, b);
+                MoveItem(terrain.EditLayerMaterialWeights, a, b);
                 _assets.MarkDirty(terrain.AssetId);
                 RefreshTarget();
             }
-            Swap(from, to);
-            _undo.Push("Reorder Terrain Layer", undo: () => Swap(from, to), redo: () => Swap(from, to));
+            Move(from, to);
+            _undo.Push("Reorder Terrain Layer", undo: () => Move(to, from), redo: () => Move(from, to));
             _log.Log(LogLevel.Info, "層の並べ替え: 高さは加算なので即時。生成物とマテリアル ID の結果は自動で cook し直して反映します", "TerrainEdit");
         }
 
-        private static void SwapBulk(List<AssetBulkData> list, int a, int b) =>
-            (list[a], list[b]) = (list[b], list[a]);
+        private static void MoveItem<T>(List<T> list, int from, int to)
+        {
+            T item = list[from];
+            list.RemoveAt(from);
+            list.Insert(to, item);
+        }
+
+        /// <summary>層の名前を変える(Undo 1 段)。空は受けない。</summary>
+        internal void RenameLayer(AssetId id, string name)
+        {
+            TerrainAsset? terrain = _terrain;
+            TerrainEditLayer? layer = terrain != null ? TerrainBrushTargeting.FindLayer(terrain, id.ToGuid()) : null;
+            name = name.Trim();
+            if (terrain == null || layer == null || name.Length == 0 || name == layer.Name)
+            {
+                return;
+            }
+            PushLayerChange(terrain, "Rename Terrain Layer", layer.Name, name, v => layer.Name = v);
+        }
 
         /// <summary>
         /// セッションの層(<paramref name="layerId"/>。現在の選択ではない)の既存差分をフットプリントの全セクタぶん initial で送る

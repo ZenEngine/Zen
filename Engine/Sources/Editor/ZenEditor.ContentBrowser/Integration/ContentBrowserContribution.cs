@@ -354,24 +354,25 @@ namespace ZenEditor.ContentBrowser.Integration
             // 右クリックメニューは選択状態で項目を出し分ける(配置レベルの表示可否 = IsVisible)。
             // 述語は ContentSelection の拡張メソッドに集約(選択に応じた表示可否の判定)。
             // 例: フォルダ選択時は「New Asset」を出さない / リネームは単一選択時のみ / 複製はアセットのみ。
+            // 見出し(UE と同じく区切り線の位置にカテゴリ名)。同じセクションへ足す他モジュールの項目も同じ見出しの下に入る。
             _menus.Menu(MenuIds.ContentBrowserContextMenu)
-                .Section("Create")
+                .Section("Create").Title("Create")
                     // 作成系はグリッド(現在フォルダ)でのみ。New Asset はフォルダ選択中は出さない。
                     .Add("ContentBrowser.NewFolder", isVisible: c => c.InGrid())
                     .AddSubMenu("ContentBrowser.NewAsset", "ContentBrowser.NewAssetMenu", "New Asset",
                         isVisible: c => c.InGrid() && !c.AnyFolder())
-                .Section("Favorite")
+                .Section("Favorite").Title("Favorites")
                     .Add("ContentBrowser.ToggleFavorite", isVisible: c => c.HasSelection())
-                .Section("Asset")
+                .Section("Asset").Title("Asset Actions")
                     .Add("ContentBrowser.Save", isVisible: c => c.AnyDirty())     // 未保存があるときだけ
                     .Add("ContentBrowser.Rename", isVisible: c => c.IsSingle())   // 単一選択のみ
                     .Add("ContentBrowser.Duplicate", isVisible: c => c.AllAssets()) // アセットのみ
                     .Add("ContentBrowser.Reimport", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.Delete", isVisible: c => c.HasSelection())
-                .Section("Navigate")
+                .Section("Navigate").Title("Navigate")
                     .Add("ContentBrowser.ShowInContentBrowser", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.ShowInExplorer", isVisible: c => c.HasSelection() || c.InGrid())
-                .Section("Debug")
+                .Section("Debug").Title("Debug")
                     .Add("ContentBrowser.ForceCookDebug", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.ShowHeaderJson", isVisible: c => c.AnyAsset());
         }

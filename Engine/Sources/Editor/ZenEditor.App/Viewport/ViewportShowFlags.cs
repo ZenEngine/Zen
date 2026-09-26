@@ -37,10 +37,12 @@ namespace ZenEditor.App.Viewport
         DecalGizmos = 1u << 12,
         /// <summary>プレイヤー開始地点のカプセルと向き矢印。</summary>
         PlayerStartGizmos = 1u << 13,
+        /// <summary>スプラインの曲線と制御点・接線のハンドル。</summary>
+        SplineGizmos = 1u << 14,
 
         All = PostProcessing | Bloom | DepthOfField | MotionBlur | AntiAliasing
             | Ssao | Ssr | VolumetricFog | VolumetricClouds
-            | Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos,
+            | Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos | SplineGizmos,
     }
 
     /// <summary>ショーフラグ 1 件のメニュー定義(表示名 + コンソール名 + ビット)。</summary>
@@ -79,6 +81,7 @@ namespace ZenEditor.App.Viewport
             new("リフレクションプローブの範囲", "probegizmo", ViewportShowFlags.ReflectionProbeGizmos),
             new("デカールの範囲", "decalgizmo", ViewportShowFlags.DecalGizmos),
             new("プレイヤー開始地点", "playerstart", ViewportShowFlags.PlayerStartGizmos),
+            new("スプライン", "spline", ViewportShowFlags.SplineGizmos),
         };
 
         /// <summary>

@@ -128,6 +128,7 @@ namespace zen::test
 			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::DecalGizmo), ShowFlags::DecalGizmos);
 			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::PlayerStartGizmo),
 				ShowFlags::PlayerStartGizmos);
+			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::SplineGizmo), ShowFlags::SplineGizmos);
 		}
 
 		TEST(RenderViewShowFlags, ComponentGizmosAreIndependentAndIgnoredInPlay)

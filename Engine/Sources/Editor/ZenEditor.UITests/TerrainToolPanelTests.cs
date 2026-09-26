@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using Xunit;
@@ -94,6 +96,200 @@ namespace ZenEditor.UITests
             state.Publish("T", Array.Empty<TerrainLayerInfo>(), patches);
             panel.OnStateChanged();
             Assert.DoesNotContain("不透明度", Headers(panel.LayerDetails)); // 生成物は高さの数値を持たない
+        }
+
+        /** 3 枚の層(EditLayers = A, B, C)を出したパネル。行は上ほど後に適用 = C, B, A。 */
+        private static (TerrainToolPanelViewModel Panel, TerrainToolState State, TerrainEditLayer[] Layers) ThreeLayers()
+        {
+            var state = new TerrainToolState();
+            var panel = new TerrainToolPanelViewModel(new ViewportService(), state, new CommandRegistry(), new UndoRedoHistory());
+            var layers = new[]
+            {
+                new TerrainEditLayer { Name = "A" }, new TerrainEditLayer { Name = "B" }, new TerrainEditLayer { Name = "C" },
+            };
+            var rows = new List<TerrainLayerInfo>();
+            for (int i = layers.Length - 1; i >= 0; i--)
+            {
+                rows.Add(new TerrainLayerInfo(AssetId.FromGuid(layers[i].Id), layers[i].Name, TerrainEditLayerKind.Paint,
+                    true, false, 1.0f, i == 0, true, string.Empty));
+            }
+            state.Publish("T", rows, layers[0]);
+            panel.OnStateChanged();
+            return (panel, state, layers);
+        }
+
+        [AvaloniaFact]
+        public void LayerRow_InlineRename_CommitsThroughState_AndCancelDoesNot()
+        {
+            var (panel, state, layers) = ThreeLayers();
+            using var _ = panel;
+            var requests = new List<(AssetId, string)>();
+            state.RenameLayerRequested += (id, name) => requests.Add((id, name));
+
+            panel.BeginRenameTarget(); // F2 = 編集中のレイヤー(A = 最下段の行)
+            TerrainLayerRowViewModel row = panel.Layers[2];
+            Assert.True(row.IsEditing);
+            Assert.Equal("A", row.EditingName);
+            row.EditingName = "  Cliffs ";
+            row.CommitRename();
+            row.CommitRename(); // Enter とフォーカスアウトの二重発火 = 1 回
+            Assert.False(row.IsEditing);
+            Assert.Equal(new[] { (AssetId.FromGuid(layers[0].Id), "Cliffs") }, requests);
+
+            TerrainLayerRowViewModel other = panel.Layers[0];
+            other.BeginRename();
+            other.EditingName = "Nope";
+            other.CancelRename(); // Esc
+            other.BeginRename();
+            other.EditingName = "C"; // 変化なし
+            other.CommitRename();
+            Assert.Single(requests);
+        }
+
+        [AvaloniaFact]
+        public void DragDropGap_MapsDisplayRowsToEditLayerIndices()
+        {
+            var (panel, state, layers) = ThreeLayers();
+            using var _ = panel;
+            var moves = new List<(AssetId, int)>();
+            state.MoveLayerToRequested += (id, index) => moves.Add((id, index));
+
+            // 行 = [C, B, A]。A(最下段)を先頭の行の上へ = 最後に適用 = EditLayers の末尾(2)。
+            Assert.True(panel.MoveLayerToGap(panel.Layers[2], 0));
+            // C(先頭の行)を最後の行の下へ = 最初に適用 = EditLayers の 0。
+            Assert.True(panel.MoveLayerToGap(panel.Layers[0], 3));
+            // B を自分の上下のすき間へ = 動かない。
+            Assert.False(panel.MoveLayerToGap(panel.Layers[1], 1));
+            Assert.False(panel.MoveLayerToGap(panel.Layers[1], 2));
+            Assert.Equal(new[] { (AssetId.FromGuid(layers[0].Id), 2), (AssetId.FromGuid(layers[2].Id), 0) }, moves);
+        }
+
+        [AvaloniaFact]
+        public void LayerContextMenu_ActsOnClickedRow_AndF2IsScopedToLayerList()
+        {
+            var (panel, state, layers) = ThreeLayers();
+            using var _ = panel;
+            var commands = new CommandRegistry();
+            var keymap = new Keymap();
+            var menus = new MenuService(commands, keymap);
+            new ZenEditor.App.Plugins.Contributions.TerrainLayerCommandsContribution(commands, keymap, menus, state, new ViewportService())
+                .Contribute();
+            var ops = new List<(AssetId, TerrainLayerOp)>();
+            state.LayerOpRequested += (id, op, _) => ops.Add((id, op));
+
+            TerrainLayerRowViewModel rowC = panel.Layers[0];
+            var onRow = new CommandContext { Source = rowC };
+            List<string> labels = menus.Build(ZenEditor.App.Plugins.Contributions.TerrainLayerCommandsContribution.ContextMenuId, onRow)
+                .Where(n => !n.IsSeparator).Select(n => n.Label).ToList();
+            Assert.Contains("Rename", labels);
+            Assert.Contains("Delete", labels);
+            Assert.Contains("Move Up", labels);
+
+            Assert.True(commands.TryInvoke("TerrainLayer.ToggleLock", onRow)); // 右クリックした行(C)が対象
+            Assert.Equal(new[] { (AssetId.FromGuid(layers[2].Id), TerrainLayerOp.ToggleLock) }, ops);
+            Assert.True(commands.TryInvoke("TerrainLayer.Rename", onRow));
+            Assert.True(rowC.IsEditing);
+
+            var inList = new CommandContext
+            {
+                Source = panel,
+                Keys = new ContextSnapshot(new Dictionary<string, object?> { [InputScope.FocusedPanelKey] = "TerrainLayers" }),
+            };
+            Assert.Equal("TerrainLayer.Rename", keymap.Resolve(new KeyChord(ModKeys.None, "F2"), inList));
+            var elsewhere = new CommandContext
+            {
+                Keys = new ContextSnapshot(new Dictionary<string, object?> { [InputScope.FocusedPanelKey] = "Outliner" }),
+            };
+            Assert.NotEqual("TerrainLayer.Rename", keymap.Resolve(new KeyChord(ModKeys.None, "F2"), elsewhere));
+        }
+
+        /** 行 i(表示順)の中心(窓の座標)。名前の列(目・錠の右)を押す。 */
+        private static Avalonia.Point RowPoint(ItemsControl list, Window window, int i, double yFraction = 0.5)
+        {
+            var container = (Control)list.ContainerFromIndex(i)!;
+            return container.TranslatePoint(new Avalonia.Point(container.Bounds.Width * 0.6, container.Bounds.Height * yFraction), window)!.Value;
+        }
+
+        [AvaloniaFact]
+        public void View_DragRow_ReordersToDropGap_ClickDoesNot_RightClickSelects()
+        {
+            var (panel, state, layers) = ThreeLayers();
+            using var _ = panel;
+            var moves = new List<(AssetId, int)>();
+            var selects = new List<AssetId>();
+            state.MoveLayerToRequested += (id, index) => moves.Add((id, index));
+            state.SelectLayerRequested += id => selects.Add(id);
+            var view = new TerrainToolPanelView { DataContext = panel };
+            var window = new Window { Content = view, Width = 480, Height = 900 };
+            window.Show();
+            window.UpdateLayout();
+            ItemsControl list = view.GetVisualDescendants().OfType<ItemsControl>().First(c => c.Name == "LayerList");
+            Assert.Equal(3, list.ItemCount);
+
+            // クリック(動かさない)= 並べ替えない・行を選ぶ。
+            window.MouseDown(RowPoint(list, window, 1), Avalonia.Input.MouseButton.Left);
+            window.MouseUp(RowPoint(list, window, 1), Avalonia.Input.MouseButton.Left);
+            Assert.Empty(moves);
+            Assert.Contains(AssetId.FromGuid(layers[1].Id), selects);
+
+            // C(先頭の行)をつかんで最後の行の下半分へ = 最初に適用(EditLayers の 0)。
+            window.MouseDown(RowPoint(list, window, 0), Avalonia.Input.MouseButton.Left);
+            window.MouseMove(RowPoint(list, window, 1));
+            window.MouseMove(RowPoint(list, window, 2, 0.9));
+            window.MouseUp(RowPoint(list, window, 2, 0.9), Avalonia.Input.MouseButton.Left);
+            Assert.Equal(new[] { (AssetId.FromGuid(layers[2].Id), 0) }, moves);
+
+            // 右クリック = その行を選ぶ(メニューの対象)。
+            selects.Clear();
+            window.MouseDown(RowPoint(list, window, 0), Avalonia.Input.MouseButton.Right);
+            window.MouseUp(RowPoint(list, window, 0), Avalonia.Input.MouseButton.Right);
+            Assert.Contains(AssetId.FromGuid(layers[2].Id), selects);
+
+            // その場編集: 行の名前ボタンが隠れて編集欄が出る。
+            panel.Layers[0].BeginRename();
+            window.UpdateLayout();
+            Assert.Contains(view.GetVisualDescendants().OfType<ZenEditor.Controls.InlineEditTextBox>(), t => t.IsEffectivelyVisible && t.Text == "C");
+        }
+
+        [AvaloniaFact]
+        public void LayerDetails_DoesNotShowNameVisibleOrLock_TheyAreInTheRow()
+        {
+            // 名前(その場編集)・表示・ロック(行のアイコン)は一覧で操作する = 詳細に二重に出さない。
+            var (panel, _, _) = ThreeLayers();
+            using var _ = panel;
+            Assert.Contains("不透明度", Headers(panel.LayerDetails));
+            Assert.DoesNotContain("名前", Headers(panel.LayerDetails));
+            Assert.DoesNotContain("表示", Headers(panel.LayerDetails));
+            Assert.DoesNotContain("ロック", Headers(panel.LayerDetails));
+        }
+
+        /// <summary>
+        /// 値だけの変化(不透明度のドラッグは毎回ブラシ状態の更新 → 一覧の配り直しを起こす)では詳細の行を作り直さない
+        /// = ドラッグ中の数値欄が消えない(以前はここで作り直してドラッグが途中で止まった)。名前が変わったときだけ組み直す。
+        /// </summary>
+        [AvaloniaFact]
+        public void LayerDetails_ValueOnlyChangesKeepTheRows_RenameRebuildsTheHeading()
+        {
+            var (panel, state, layers) = ThreeLayers();
+            using var _ = panel;
+            DetailRow alpha = Row(panel.LayerDetails, "不透明度");
+            Control editor = alpha.Editor!;
+
+            alpha.Handle!.SetDouble(0.25); // ドラッグ中の 1 歩
+            state.Publish("T", state.Layers, layers[0]); // 書き込み先の更新 → 一覧の配り直し
+            panel.OnStateChanged();
+            Assert.Same(alpha, Row(panel.LayerDetails, "不透明度")); // 行も
+            Assert.Same(editor, alpha.Editor);                       // 編集欄もそのまま
+
+            layers[0].HeightAlpha = 0.75f; // Undo など外からの値の変化は読み直す
+            state.Publish("T", state.Layers, layers[0]);
+            panel.OnStateChanged();
+            Assert.Equal(0.75, Assert.IsType<ZenEditor.Controls.NumericBox>(alpha.Editor).Value, 3);
+
+            layers[0].Name = "Renamed";
+            state.Publish("T", state.Layers, layers[0]);
+            panel.OnStateChanged();
+            Assert.Contains("選択中のレイヤー: Renamed", Headers(panel.LayerDetails));
         }
 
         [AvaloniaFact]

@@ -2,6 +2,7 @@
 
 #include <ZnEditorRuntime/EditorLinkMessages.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(Register/Send の型キー)
 
 #include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
 #include <ZnEngine/Assets/ResPrefab.h>

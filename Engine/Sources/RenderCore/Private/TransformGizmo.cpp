@@ -150,6 +150,19 @@ namespace zen
 		return instance;
 	}
 
+	bool TransformGizmo::ProjectToScreen(const GizmoFrameView& view, const Vector3f& world, float& outX, float& outY) noexcept
+	{
+		return WorldToScreen(view, world, outX, outY);
+	}
+
+	float TransformGizmo::WorldPerPixel(const GizmoFrameView& view, const Vector3f& world) noexcept
+	{
+		// Update の画面一定サイズと同じ換算(透視 = 2d / (projScaleY × 高さ)、正射影 = 距離を掛けない)。
+		const float depthFactor{ view.orthographic ? 1.0f : (world - view.cameraPos).Length() };
+		return (view.projScaleY > 1.0e-6f && depthFactor > 1.0e-6f && view.viewportHeight > 0.0f)
+			? (2.0f * depthFactor / (view.projScaleY * view.viewportHeight)) : 0.0f;
+	}
+
 	bool TransformGizmo::BeginPress() noexcept
 	{
 		// Select モードはハンドルを一切掴ませない(Update が呼ばれず _hover が stale でも安全側)。

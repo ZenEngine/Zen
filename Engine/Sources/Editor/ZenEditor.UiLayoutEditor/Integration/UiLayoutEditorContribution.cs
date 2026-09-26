@@ -57,10 +57,10 @@ namespace ZenEditor.UiLayoutEditor.Integration
             Bind(keymap, ModKeys.Alt, "Up", "UiLayout.MoveUp");
             Bind(keymap, ModKeys.Alt, "Down", "UiLayout.MoveDown");
 
-            menus.Menu(UiLayoutEditorMenuIds.WidgetContextMenu).Section("Edit")
+            menus.Menu(UiLayoutEditorMenuIds.WidgetContextMenu).Section("Edit").Title("Edit")
                 .Add("UiLayout.Duplicate")
                 .Add("UiLayout.Delete");
-            menus.Menu(UiLayoutEditorMenuIds.WidgetContextMenu).Section("Order")
+            menus.Menu(UiLayoutEditorMenuIds.WidgetContextMenu).Section("Order").Title("Order")
                 .Add("UiLayout.MoveUp")
                 .Add("UiLayout.MoveDown");
         }

@@ -132,10 +132,14 @@ namespace ZenEditor.Tests
             public readonly ViewportService Viewport = new();
             public readonly UndoRedoHistory Undo = new();
             public readonly TerrainEditContribution Contribution;
+            /** パネルの表示状態(渡したときだけ。null = パネル無し)。 */
+            public readonly TerrainToolState? State;
 
-            public Harness()
+            public Harness(TerrainToolState? state = null)
             {
-                Contribution = new TerrainEditContribution(new RuntimeChannel(), Viewport, new NullAssets(), Undo, new LogService());
+                State = state;
+                Contribution = new TerrainEditContribution(new RuntimeChannel(), Viewport, new NullAssets(), Undo, new LogService(),
+                    toolState: state);
             }
 
             /** セクタ (0,0) の全サンプルが value の差分。 */
@@ -524,6 +528,51 @@ namespace ZenEditor.Tests
             Assert.Same(deltaA, h.Terrain.EditLayerHeightDeltas[0]);
             h.Contribution.ApplyLayerOp(AssetId.FromGuid(a.Id), TerrainLayerOp.MoveDown, 0); // 最下層より下は無い
             Assert.Same(a, h.Terrain.EditLayers[0]);
+        }
+
+        /// <summary>行のドラッグ: 任意の位置へ 1 回で動かす(間の層は 1 つずつずれる・3 つの bulk も同じ添字で・Undo 1 段)。</summary>
+        [Fact]
+        public void MoveLayerTo_MovesLayerAndBulksAcrossSeveralPositions_AndUndoes()
+        {
+            var (h, a, b, sent) = Stage3();
+            TerrainEditLayer c = h.Terrain.AddPaintLayer("C")!;
+            var extra = new TerrainEditLayer { Name = "D", Kind = TerrainEditLayerKind.Paint }; // 詳細パネルで足した層 = bulk の枠が無い
+            h.Terrain.EditLayers.Add(extra);
+            AssetBulkData deltaA = h.Terrain.EditLayerHeightDeltas[0];
+
+            h.Contribution.MoveLayerTo(AssetId.FromGuid(a.Id), 3); // A を最上位へ(0 → 3)
+            Assert.Equal(new[] { b, c, extra, a }, h.Terrain.EditLayers);
+            Assert.Equal(4, h.Terrain.EditLayerHeightDeltas.Count); // 枠を埋めてから動かす
+            Assert.Same(deltaA, h.Terrain.EditLayerHeightDeltas[3]);
+            Assert.Empty(sent); // 高さは加算 = 順序で表示は変わらない
+
+            h.Undo.Undo();
+            Assert.Equal(new[] { a, b, c, extra }, h.Terrain.EditLayers);
+            Assert.Same(deltaA, h.Terrain.EditLayerHeightDeltas[0]);
+            h.Undo.Redo();
+            Assert.Same(a, h.Terrain.EditLayers[3]);
+
+            h.Contribution.MoveLayerTo(AssetId.FromGuid(a.Id), 3); // 同じ位置 = 何もしない(Undo を積まない)
+            h.Undo.Undo();
+            Assert.Same(a, h.Terrain.EditLayers[0]);
+        }
+
+        [Fact]
+        public void RenameLayer_IsUndoable_AndIgnoresEmptyOrSame()
+        {
+            var h = new Harness(new TerrainToolState());
+            TerrainEditLayer a = h.Terrain.AddPaintLayer("A")!;
+            h.Contribution.AttachTerrain(h.Terrain);
+
+            h.Contribution.RenameLayer(AssetId.FromGuid(a.Id), "  Cliffs  ");
+            Assert.Equal("Cliffs", a.Name);
+            Assert.Equal("Cliffs", h.State!.Layers.Single(l => l.Id == AssetId.FromGuid(a.Id)).Name); // パネルへ出し直す
+            h.Contribution.RenameLayer(AssetId.FromGuid(a.Id), "   "); // 空は受けない
+            h.Contribution.RenameLayer(AssetId.FromGuid(a.Id), "Cliffs"); // 同じ名前 = Undo を積まない
+            Assert.Equal("Cliffs", a.Name);
+
+            h.Undo.Undo();
+            Assert.Equal("A", a.Name);
         }
 
         [Fact]

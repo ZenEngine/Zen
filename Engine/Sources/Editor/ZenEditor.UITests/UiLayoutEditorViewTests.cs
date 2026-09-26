@@ -252,7 +252,7 @@ namespace ZenEditor.UITests
             IReadOnlyList<MenuNode> rootMenu = menus.Build(UiLayoutEditorMenuIds.WidgetContextMenu, Ctx());
             List<MenuNode> items = rootMenu.Where(n => !n.IsSeparator).ToList();
             Assert.Equal(new[] { "Duplicate", "Delete", "Move Up", "Move Down" }, items.Select(n => n.Label));
-            Assert.Contains(rootMenu, n => n.IsSeparator); // Edit と Order の間
+            Assert.Equal(new[] { "Edit", "Order" }, rootMenu.Where(n => n.IsSectionHeader).Select(n => n.Label)); // 見出し付き
             Assert.All(items, n => Assert.False(n.IsEnabled)); // ルート選択 = 消せない・動かせない
             Assert.Equal(new KeyChord(ModKeys.Ctrl, "D"), items[0].InputGesture);
 
@@ -305,6 +305,50 @@ namespace ZenEditor.UITests
             window.MouseUp(center, MouseButton.Right);
 
             Assert.Same(button, vm.SelectedNode);
+        }
+
+        /// <summary>
+        /// 文字列欄は Enter で確定する(フォーカスを外すまで待たない = プレビューへすぐ届く)。続く LostFocus で二重に
+        /// 書かないので Undo は 1 回で戻る。Esc は入力を捨てる。
+        /// </summary>
+        [AvaloniaFact]
+        public void TextProperty_CommitsOnEnter_OnceForUndo_AndEscapeDiscards()
+        {
+            (UiLayoutEditorViewModel vm, _, UiLayoutAsset asset, Window window) = MountInWindow();
+            UiWidgetNode text = vm.AddFromPalette("UiTextBlock")!;
+            window.UpdateLayout();
+            TextBox box = Assert.IsType<TextBox>(vm.Details.Rows.First(r => r.Handle?.Path == "_text").Editor);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.Same(window, TopLevel.GetTopLevel(box)); // 詳細パネルに載っている本物の欄に打つ
+            TopLevel top = window;
+
+            box.Focus();
+            box.SelectAll();
+            ((Window)top).KeyTextInput("Title");
+            Assert.DoesNotContain("Title", asset.Markup); // 打っている間は書かない
+            ((Window)top).KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            Assert.Contains("\"Title\"", asset.Markup);
+            Assert.True(box.IsFocused); // 確定しても欄に残る
+
+            top.FocusManager!.ClearFocus(); // 続けてフォーカスが外れても二重に書かない
+            vm.UndoEditCommand.Execute(null);
+            Assert.DoesNotContain("Title", asset.Markup);
+            Assert.Same(text, vm.SelectedNode);
+
+            // Esc: 入力を捨てて今の値へ戻す(書き込まない)。
+            box = Assert.IsType<TextBox>(vm.Details.Rows.First(r => r.Handle?.Path == "_text").Editor);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.Same(window, TopLevel.GetTopLevel(box));
+            string before = asset.Markup;
+            box.Focus();
+            box.SelectAll();
+            ((Window)top).KeyTextInput("Discard");
+            ((Window)top).KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+            top.FocusManager!.ClearFocus();
+            Assert.Equal(before, asset.Markup);
+            Assert.Equal("Text", box.Text);
         }
 
         [AvaloniaFact]

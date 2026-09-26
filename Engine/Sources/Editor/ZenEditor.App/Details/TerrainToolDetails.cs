@@ -77,6 +77,11 @@ namespace ZenEditor.App.Details
                 string name = string.IsNullOrEmpty(layer.Name) ? "(無名のレイヤー)" : layer.Name;
                 builder.EditCategory(TerrainLayerProperties.CategoryName, $"選択中のレイヤー: {name}", sortOrder: 0);
                 builder.EditCategory(TerrainLayerProperties.AdvancedCategoryName, sortOrder: 1).InitiallyExpanded = false;
+                // 名前・表示・ロックは一覧の行で操作する(名前 = F2 / 右クリック「Rename」、表示・ロック = 行のアイコン。
+                // アウトライナーと同じ)。詳細に二重に出さない。
+                builder.HideProperty(nameof(TerrainLayerProperties.Name));
+                builder.HideProperty(nameof(TerrainLayerProperties.Visible));
+                builder.HideProperty(nameof(TerrainLayerProperties.Locked));
 
                 string? note = layer.Kind switch
                 {

@@ -34,6 +34,11 @@ namespace ZenEditor.App.ViewModels
 
         public IReadOnlyList<ViewModeNode> Children { get; }
 
+        /// <summary>
+        /// 最上段での区分(メニューの見出し。区分が変わる所に見出しが入る)。子(サブメニュー内)は持たない。
+        /// </summary>
+        public string? Section { get; internal set; }
+
         public bool IsGroup => Value is null;
 
         /// <summary>葉 = 選択中 / グループ = 子孫に選択中がある(親メニューの●)。</summary>
@@ -140,28 +145,28 @@ namespace ZenEditor.App.ViewModels
         /// </summary>
         public static IReadOnlyList<ViewModeNode> BuildSceneModes(bool includePathTracer)
         {
-            List<ViewModeNode> roots = new()
+            // 最上段は区分ごとに並べ、区分名はメニューの見出しになる(右クリックメニューと同じ見た目)。
+            List<ViewModeNode> viewModes = new()
             {
                 new ViewModeNode("Lit", 0),
                 new ViewModeNode("Unlit", 1),
                 new ViewModeNode("Wireframe", 6),
-                // ライティング内訳(通常描画のままライティングパスの入出力を差し替える。UE の
-                // Lighting Only / Detail Lighting / 直接・間接分離に相当する枡)。
-                new ViewModeNode("Lighting", new ViewModeNode[]
-                {
-                    // アルベドを中間グレーに潰し完全拡散で描く(光と影の分布だけが残る)。
-                    new ViewModeNode("Lighting Only", 30),
-                    // アルベドだけ潰し粗さ/金属度は保つ(法線マップのディテールを見る)。
-                    new ViewModeNode("Detail Lighting", 31),
-                    // 環境光/IBL/GI/SSR を落とす(直接光だけ)。
-                    new ViewModeNode("Direct Only", 32),
-                    // 直接光の全灯を落とす(間接光だけ。GI/プローブの調整用)。
-                    new ViewModeNode("Indirect Only", 33),
-                }),
+            };
+            if (includePathTracer)
+            {
+                viewModes.Add(new ViewModeNode("Path Traced", -1)); // 別系統 r.PathTracer の番兵
+            }
+            List<ViewModeNode> roots = new();
+            roots.AddRange(InSection("View Mode", viewModes));
+            roots.AddRange(InSection("Material", new[]
+            {
                 new ViewModeNode("Albedo", 2),    // ViewMode.BaseColor
                 new ViewModeNode("Normal", 3),    // ViewMode.WorldNormal
                 new ViewModeNode("Roughness", 4),
                 new ViewModeNode("Metallic", 5),
+            }));
+            roots.AddRange(InSection("Buffers", new[]
+            {
                 new ViewModeNode("Depth", 7),
                 new ViewModeNode("SSAO", 8),
                 new ViewModeNode("SceneColorHDR", 9),
@@ -180,6 +185,22 @@ namespace ZenEditor.App.ViewModels
                     new ViewModeNode("Volumetric Fog", 28),
                     // 肌の拡散放射照度(Subsurface パスの入力)。マゼンタ = r.SSS 0。
                     new ViewModeNode("SSS Diffuse", 29),
+                }),
+            }));
+            roots.AddRange(InSection("Visualize", new[]
+            {
+                // ライティング内訳(通常描画のままライティングパスの入出力を差し替える。UE の
+                // Lighting Only / Detail Lighting / 直接・間接分離に相当する枡)。
+                new ViewModeNode("Lighting", new ViewModeNode[]
+                {
+                    // アルベドを中間グレーに潰し完全拡散で描く(光と影の分布だけが残る)。
+                    new ViewModeNode("Lighting Only", 30),
+                    // アルベドだけ潰し粗さ/金属度は保つ(法線マップのディテールを見る)。
+                    new ViewModeNode("Detail Lighting", 31),
+                    // 環境光/IBL/GI/SSR を落とす(直接光だけ)。
+                    new ViewModeNode("Direct Only", 32),
+                    // 直接光の全灯を落とす(間接光だけ。GI/プローブの調整用)。
+                    new ViewModeNode("Indirect Only", 33),
                 }),
                 // アセット/マテリアルの同定と負荷(要 r.VisBuffer 1。payload → インスタンス → スロット)。
                 new ViewModeNode("Assets", new ViewModeNode[]
@@ -220,12 +241,17 @@ namespace ZenEditor.App.ViewModels
                     // 画素あたりのラスタ回数(HW 経路の PS カウンタ。1=暗緑 → 8+=赤)。
                     new ViewModeNode("Overdraw", 20),
                 }),
-            };
-            if (includePathTracer)
-            {
-                roots.Add(new ViewModeNode("Path Traced", -1)); // 別系統 r.PathTracer の番兵
-            }
+            }));
             return roots;
+        }
+
+        private static IEnumerable<ViewModeNode> InSection(string section, IEnumerable<ViewModeNode> nodes)
+        {
+            foreach (ViewModeNode node in nodes)
+            {
+                node.Section = section;
+                yield return node;
+            }
         }
     }
 }

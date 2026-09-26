@@ -12,6 +12,11 @@ namespace ZenEditor.UI
             var result = new List<Control>(nodes.Count);
             foreach (MenuNode node in nodes)
             {
+                if (node.IsSectionHeader)
+                {
+                    result.Add(new MenuSectionHeader(node.Label));
+                    continue;
+                }
                 if (node.IsSeparator)
                 {
                     result.Add(new Separator());
@@ -24,11 +29,10 @@ namespace ZenEditor.UI
                     IsEnabled = node.IsEnabled,
                 };
 
-                // チェック可能項目(トグル)。状態の真実はコマンド側=クリックで実行→メニュー再構築で反映。
+                // チェック可能項目(トグル)。押しても閉じず、表示は実行後に状態の真実から読み直す(エディタ共通の作法)。
                 if (node.IsChecked is { } isChecked)
                 {
-                    item.ToggleType = MenuItemToggleType.CheckBox;
-                    item.IsChecked = isChecked;
+                    ZenEditor.Controls.CheckMenuItem.MakeCheckable(item, node.ReadIsChecked ?? (() => isChecked));
                 }
 
                 // ショートカット表示（右寄せ）。発火はしない=表示専用。実発火は InputManager に集約。

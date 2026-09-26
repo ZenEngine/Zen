@@ -18,21 +18,23 @@ namespace ZenEditor.App.Views
         }
 
         /// <summary>
-        /// 「表示 ▾」を開く直前に、チェック式 SearchPalette を組んで差し込む(メインビューポートと同型)。
-        /// 項目は VM(<see cref="SceneViewportPaneViewModel.BuildShowFlagItems"/>)が組む = ここは配線のみ。
+        /// 表示フラグのドロップダウン: 右クリックメニューと同じ共通メニューで開く(カテゴリ = 見出し・チェックは
+        /// 押しても閉じない・項目が多ければ検索欄)。項目は VM(<see cref="SceneViewportPaneViewModel.BuildShowFlagItems"/>)が組む = ここは配線のみ。
+        /// 開くたびに組み直す = チェック表示は常に最新。
         /// </summary>
-        private void OnShowFlyoutOpening(object? sender, System.EventArgs e)
+        private void OnShowFlagsClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
         {
-            if (DataContext is not SceneViewportPaneViewModel vm || sender is not Flyout flyout)
+            if (DataContext is not SceneViewportPaneViewModel vm || sender is not Control button)
             {
                 return;
             }
-            var palette = new SearchPalette(vm.BuildShowFlagItems(), new SearchPaletteOptions
+            var menu = new ContextMenu
             {
-                SearchThreshold = MenuSearch.DefaultThreshold,
-            });
-            palette.CloseRequested += flyout.Hide;
-            flyout.Content = palette;
+                ItemsSource = AvaloniaMenuFactory.BuildItemsWithSearch(CheckMenuNodes.FromItems(vm.BuildShowFlagItems())),
+                Placement = PlacementMode.BottomEdgeAlignedLeft,
+                PlacementTarget = button,
+            };
+            menu.Open(button);
         }
 
         protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)

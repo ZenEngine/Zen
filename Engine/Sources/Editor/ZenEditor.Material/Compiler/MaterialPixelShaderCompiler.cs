@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -7,8 +7,9 @@ namespace ZenEditor.Material.Compiler
 {
     /// <summary>
     /// 生成マテリアル Slang を <c>Zen-ShaderCompiler.exe</c> で DXIL へ実コンパイルする(cook 用)。
-    /// 一時ファイルをエンジンの Shaders/Private に置いて import(ZenMaterial / MeshMaterial)を解決させる
-    /// (<see cref="SlangValidator"/> と同じ方式)。成功時は DXIL バイト列を返す。
+    /// 一時ソースは OS の一時フォルダへ置き、import(ZenMaterial / MeshMaterial)は Shaders/Private を
+    /// --search-path に渡して解決させる(<see cref="SlangValidator"/> と同じ方式。ソースツリーへは書かない)。
+    /// 成功時は DXIL バイト列を返す。
     /// </summary>
     public sealed class MaterialPixelShaderCompiler
     {
@@ -29,8 +30,8 @@ namespace ZenEditor.Material.Compiler
                 return null;
             }
 
-            string temp = Path.Combine(_shaderSourceDirectory!, $"__zen_mat_cook_{Guid.NewGuid():N}.slang");
             string tempDir = Path.Combine(Path.GetTempPath(), "ZenEditorMaterialCook", Guid.NewGuid().ToString("N"));
+            string temp = Path.Combine(tempDir, "Material.slang");
             try
             {
                 Directory.CreateDirectory(tempDir);
@@ -60,6 +61,8 @@ namespace ZenEditor.Material.Compiler
                 psi.ArgumentList.Add("sm_6_6");
                 psi.ArgumentList.Add("--format");
                 psi.ArgumentList.Add("dxil");
+                psi.ArgumentList.Add("--search-path");
+                psi.ArgumentList.Add(_shaderSourceDirectory!);
 
                 using Process process = Process.Start(psi)!;
                 string stderr = process.StandardError.ReadToEnd();
@@ -80,7 +83,6 @@ namespace ZenEditor.Material.Compiler
             }
             finally
             {
-                try { File.Delete(temp); } catch { /* best effort */ }
                 try { Directory.Delete(tempDir, recursive: true); } catch { /* best effort */ }
             }
         }

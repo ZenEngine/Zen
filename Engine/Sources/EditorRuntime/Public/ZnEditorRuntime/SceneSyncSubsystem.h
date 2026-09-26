@@ -17,7 +17,31 @@ namespace zen
 	class RenderSceneBinder;
 	class SceneSyncWorldApplier;
 	class TransformComponent;
+	class TransformGizmo;
 	class Entity;
+	struct ComponentHandle;
+
+	/**
+	* ギズモの対象を entity 以外(スプラインの制御点など、コンポーネントの中の一部)へ差し替える口。
+	* 登録した側が <see cref="OwnsGizmo"/> = true を返す間、SceneSync は選択 entity への追従と書き戻しをやめ、
+	* 非ドラッグ時の追従とドラッグの 3 相(Begin / Update / Commit)をこちらへ回す。ドラッグの持ち主は
+	* 立ち上がりで決まり、途中で OwnsGizmo が変わっても立ち下がりまで同じ側へ回す。
+	*/
+	class IGizmoTargetOverride
+	{
+	public:
+		virtual ~IGizmoTargetOverride() = default;
+
+		[[nodiscard]] virtual bool OwnsGizmo() const = 0;
+		/** 非ドラッグ時(PreRender・ギズモ Update の前): ギズモの姿勢を対象へ合わせる。 */
+		virtual void FollowGizmo(TransformGizmo& gizmo) = 0;
+		/** ドラッグ立ち上がり(PostRender): 操作前の値を控えて Begin を送る。gizmo は開始姿勢から 1 フレーム進んでいる。 */
+		virtual void BeginGizmoDrag(const TransformGizmo& gizmo) = 0;
+		/** ドラッグ中(PostRender): ギズモの姿勢を対象へ書き戻す。sendLive = エディタへのライブ送信の間引きの番。 */
+		virtual void UpdateGizmoDrag(const TransformGizmo& gizmo, bool sendLive) = 0;
+		/** ドラッグ立ち下がり: 確定値の Commit を送る。 */
+		virtual void CommitGizmoDrag() = 0;
+	};
 
 	/**
 	* エディタ⇔ランタイムのシーン同期サブシステム。エディタからの受信メッセージ
@@ -44,6 +68,11 @@ namespace zen
 
 		/** native EntityHandle raw → エディタ採番 id(未知は 0)。ピック結果の越境変換(picking サブシステムが使う)。 */
 		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
+		/** 実行時コンポーネント → エディタのコンポーネント id(未知は 0)。ビューポート編集の書き戻し先。 */
+		[[nodiscard]] uint64_t ToEditorComponentId(ComponentHandle component) const;
+
+		/** ギズモ対象の差し替え口を登録する(nullptr で外す)。登録側は自分の Deinitialize で外すこと。 */
+		void SetGizmoTargetOverride(IGizmoTargetOverride* gizmoOverride) noexcept { _gizmoOverride = gizmoOverride; }
 
 		/**
 		* 現在の選択セットのワールド空間 AABB を求め、中心と包含球半径を返す(F キーの「選択をフレーム」用)。
@@ -112,6 +141,10 @@ namespace zen
 
 		// ギズモにドラッグ開始/終了の通知 API が無いので、前フレームとの比較で立ち上がり/立ち下がりを見る。
 		bool _wasGizmoDragging{ false };
+
+		IGizmoTargetOverride* _gizmoOverride{ nullptr }; // ギズモ対象の差し替え(スプラインの点など)
+		bool _overrideOwnedGizmo{ false };               // 前フレームで差し替え側がギズモを持っていたか(手放した瞬間に表示を戻す)
+		bool _overrideDragging{ false };                 // 今のドラッグの持ち主が差し替え側か(立ち上がりで確定)
 		float _liveSendAccumulator{ 0.0f }; // ドラッグ中のライブ送信の間引き(秒)
 
 		// ギズモ共有状態(mode/space)の双方向 LWW 同期。ローカル変更(W/E/R/X・コンソール)は

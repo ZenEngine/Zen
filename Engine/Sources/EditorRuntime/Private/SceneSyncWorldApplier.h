@@ -73,6 +73,9 @@ namespace zen
 		/** native EntityHandle raw → エディタ採番 id(未知は 0)。ピック結果(PickResult)の越境変換に使う。 */
 		[[nodiscard]] ZNEDITORRUNTIME_API uint64_t ToEditorId(uint64_t nativeRaw) const;
 
+		/** 実行時コンポーネント → エディタのコンポーネント id(未知は 0)。ビューポートでの編集の書き戻し先に使う。 */
+		[[nodiscard]] ZNEDITORRUNTIME_API uint64_t ToEditorComponentId(ComponentHandle component) const;
+
 	private:
 		/** エディタ id → 実行時ハンドル(オブジェクト参照の適用)。未知の id は無効ハンドル。書き出し方向は使わない。 */
 		class EditorIdRefs final : public ObjectRefTranslator, public ObjectRefLookup

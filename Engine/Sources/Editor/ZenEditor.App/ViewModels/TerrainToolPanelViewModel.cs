@@ -68,6 +68,38 @@ namespace ZenEditor.App.ViewModels
         public bool Selectable => _info.Selectable;
         public string Status => _info.Status;
         public bool HasStatus => _info.Status.Length > 0;
+        public AssetId Id => _info.Id;
+
+        /// <summary>名前のその場編集中(アウトライナーと同じ: F2 / 右クリック「Rename」で開始・Enter で確定・Esc で取消)。</summary>
+        [ObservableProperty]
+        public partial bool IsEditing { get; set; }
+
+        /// <summary>編集用バッファ(確定するまで層の名前には書かない)。</summary>
+        [ObservableProperty]
+        public partial string EditingName { get; set; } = string.Empty;
+
+        public void BeginRename()
+        {
+            EditingName = _info.Name;
+            IsEditing = true;
+        }
+
+        /// <summary>確定(空・変化なしは何もしない)。Enter とフォーカスアウトの二重発火は 1 回にする。</summary>
+        public void CommitRename()
+        {
+            if (!IsEditing)
+            {
+                return;
+            }
+            IsEditing = false;
+            string name = (EditingName ?? string.Empty).Trim();
+            if (name.Length > 0 && name != _info.Name)
+            {
+                _state.RequestRenameLayer(_info.Id, name);
+            }
+        }
+
+        public void CancelRename() => IsEditing = false;
 
         [RelayCommand]
         private void Select() => _state.RequestSelectLayer(_info.Id);
@@ -95,6 +127,7 @@ namespace ZenEditor.App.ViewModels
         private readonly TerrainErosionSettings _erosionSettings = new();
         private readonly ConfigSchema _layerSchema;
         private TerrainEditLayer? _shownLayer;
+        private string? _shownLayerName; // 詳細の見出しに出しているレイヤー名(変わったら組み直す)
         private bool _applyingBrushFromDetails;
         private bool _lastFlatten;
 
@@ -198,6 +231,47 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand]
         private void MoveTargetDown() => _state.RequestLayerOp(_viewport.TerrainBrush.LayerId, TerrainLayerOp.MoveDown);
 
+        /// <summary>編集中のレイヤーの行(無ければ null)。F2 / 見出しの操作の対象。</summary>
+        public TerrainLayerRowViewModel? TargetRow
+        {
+            get
+            {
+                foreach (TerrainLayerRowViewModel row in Layers)
+                {
+                    if (row.IsTarget)
+                    {
+                        return row;
+                    }
+                }
+                return null;
+            }
+        }
+
+        /// <summary>F2: 編集中のレイヤーの名前をその場編集する。</summary>
+        public void BeginRenameTarget() => TargetRow?.BeginRename();
+
+        /// <summary>
+        /// 行のドラッグの落とし先。gap = 行と行のすき間(0 = 先頭の行の上 … Layers.Count = 最後の行の下)。
+        /// 行は上ほど後に適用(EditLayers の逆順)なので、表示位置を EditLayers の添字へ直して要求する。動かないなら false。
+        /// </summary>
+        public bool MoveLayerToGap(TerrainLayerRowViewModel row, int gap)
+        {
+            int count = Layers.Count;
+            int from = Layers.IndexOf(row);
+            if (from < 0 || count < 2)
+            {
+                return false;
+            }
+            gap = Math.Clamp(gap, 0, count);
+            int to = gap > from ? gap - 1 : gap; // 自分を抜いた後の表示位置
+            if (to == from)
+            {
+                return false;
+            }
+            _state.RequestMoveLayerTo(row.Id, count - 1 - to);
+            return true;
+        }
+
         // ---- 生成・ベイク ----
         /// <summary>侵食ベイク(ドラッグ操作ではない。結果は Procedural レイヤー "Erosion"・Undo 1 段)。</summary>
         [RelayCommand]
@@ -288,6 +362,7 @@ namespace ZenEditor.App.ViewModels
             if (!ReferenceEquals(target, _shownLayer))
             {
                 _shownLayer = target;
+                _shownLayerName = target?.Name;
                 if (target != null)
                 {
                     LayerDetails.SetObject(_layerSchema.Root, new NativeTarget(new TerrainLayerProperties(target)));
@@ -296,7 +371,18 @@ namespace ZenEditor.App.ViewModels
             }
             else if (target != null)
             {
-                LayerDetails.Refresh(); // 行のアイコン操作・Undo・名前変更の見出しを反映(customization も走らせ直す)
+                // 行を組み直すのは見出し(レイヤー名)が変わったときだけ(customization を走らせ直す)。
+                // 値だけの変化(不透明度のドラッグ・Undo・一覧のアイコン操作)は既存の行へ読み直させる = 編集中の欄を作り直さない
+                // (組み直すとドラッグ中の数値欄が消えてドラッグが途中で止まる。不透明度はブラシ状態にも載るので毎回ここへ来る)。
+                if (target.Name != _shownLayerName)
+                {
+                    _shownLayerName = target.Name;
+                    LayerDetails.Refresh();
+                }
+                else
+                {
+                    LayerDetails.RefreshValues();
+                }
             }
             OnPropertyChanged(nameof(TerrainName));
             OnPropertyChanged(nameof(ErosionStatus));

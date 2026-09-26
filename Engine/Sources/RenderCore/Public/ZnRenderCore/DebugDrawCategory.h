@@ -24,5 +24,7 @@ namespace zen
 		DecalGizmo,
 		/** プレイヤー開始地点のカプセルと向き矢印。 */
 		PlayerStartGizmo,
+		/** スプラインの曲線と制御点・接線のハンドル。 */
+		SplineGizmo,
 	};
 }

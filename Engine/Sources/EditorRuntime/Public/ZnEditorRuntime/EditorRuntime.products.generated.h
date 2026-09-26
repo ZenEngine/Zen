@@ -312,6 +312,18 @@ namespace zen
 		static constexpr uint32_t kSize{ 32u };
 		static constexpr uint32_t kTypeKey{ 0x3BA9C530u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::SplinePointWire> final
+	{
+		static constexpr uint32_t kVersion{ 0x9A04224Au };
+		static constexpr uint32_t kSize{ 40u };
+		static constexpr uint32_t kTypeKey{ 0x65D73EEAu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SplinePointsChangedMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0x1CCDA1CBu };
+		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kTypeKey{ 0xAB095B69u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::TerrainBrushToolMsg> final
 	{
 		static constexpr uint32_t kVersion{ 0xC28010A3u };

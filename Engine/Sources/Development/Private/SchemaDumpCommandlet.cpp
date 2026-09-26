@@ -84,8 +84,8 @@ namespace zen
 			}
 		}
 
-		// この kind は field の既定値を JSON に出せるか(scalar/enum/struct のみ。
-		// String/Vector/ResourceRef/Map はエディタの空/null が正しいので出さない)。
+		// この kind は値の既定を JSON に出せるか(scalar/enum/struct のみ。
+		// String/ResourceRef/Map はエディタの空/null が正しいので出さない。Vector は HasEmittableFieldDefault)。
 		[[nodiscard]] bool HasEmittableDefault(ReflectedKind kind) noexcept
 		{
 			switch (kind)
@@ -119,6 +119,39 @@ namespace zen
 			}
 		}
 
+		// フィールドの既定値を JSON に出せるか。配列(Vector)は要素が出せる種類のときだけ(要素ごとに出す。
+		// 空配列は [] = エディタの空と同じ)。
+		[[nodiscard]] bool HasEmittableFieldDefault(const ReflectedField& field) noexcept
+		{
+			if (field.type.kind == ReflectedKind::Vector)
+			{
+				return field.element.kind != ReflectedKind::Vector && HasEmittableDefault(field.element.kind)
+					&& field.vectorSizeFn != nullptr && field.vectorDataFn != nullptr;
+			}
+			return HasEmittableDefault(field.type.kind);
+		}
+
+		void WriteDefaultValue(JsonWriter& w, const ReflectedTypeDesc& type, const void* valuePtr);
+
+		// フィールド 1 つの既定値(fieldPtr = 所有インスタンスの base + offset)。配列は要素ごとに WriteDefaultValue。
+		void WriteFieldDefault(JsonWriter& w, const ReflectedField& field, const void* fieldPtr)
+		{
+			if (field.type.kind != ReflectedKind::Vector)
+			{
+				WriteDefaultValue(w, field.type, fieldPtr);
+				return;
+			}
+			const size_t count{ field.vectorSizeFn(fieldPtr) };
+			// vectorDataFn は非 const だが、ここでは読むだけ。
+			const auto* elements{ static_cast<const std::byte*>(field.vectorDataFn(const_cast<void*>(fieldPtr))) };
+			w.BeginArray();
+			for (size_t i{ 0 }; i < count; ++i)
+			{
+				WriteDefaultValue(w, field.element, elements + i * field.elementSize);
+			}
+			w.EndArray();
+		}
+
 		// 型記述に従って valuePtr の既定値を書く。**scalar と nested struct を再帰**で扱う
 		// (struct は所有インスタンスの該当バイト列から各サブフィールドを読む=フィールド単位の既定を捉える)。
 		void WriteDefaultValue(JsonWriter& w, const ReflectedTypeDesc& type, const void* valuePtr)
@@ -147,12 +180,12 @@ namespace zen
 				{
 					for (const ReflectedField& sub : type.structType->GetFields())
 					{
-						if (!HasEmittableDefault(sub.type.kind))
+						if (!HasEmittableFieldDefault(sub))
 						{
 							continue;
 						}
 						w.BeginField(sub.name);
-						WriteDefaultValue(w, sub.type, static_cast<const std::byte*>(valuePtr) + sub.offset);
+						WriteFieldDefault(w, sub, static_cast<const std::byte*>(valuePtr) + sub.offset);
 						w.EndField();
 					}
 				}
@@ -222,10 +255,10 @@ namespace zen
 
 			// 既定値: 所有インスタンスの当該フィールド(base + offset)から読む。エディタが 0 合成ではなく
 			// C++ の初期化子(例 LinearColor _color{1,1,1,1})を使えるようにする。
-			if (instanceBase != nullptr && HasEmittableDefault(field.type.kind))
+			if (instanceBase != nullptr && HasEmittableFieldDefault(field))
 			{
 				w.BeginField(u8"default");
-				WriteDefaultValue(w, field.type, static_cast<const std::byte*>(instanceBase) + field.offset);
+				WriteFieldDefault(w, field, static_cast<const std::byte*>(instanceBase) + field.offset);
 				w.EndField();
 			}
 
@@ -349,7 +382,7 @@ namespace zen
 					{
 						for (const ReflectedField& field : super->GetFields())
 						{
-							if (HasEmittableDefault(field.type.kind))
+							if (HasEmittableFieldDefault(field))
 							{
 								WriteField(w, field, false, instance);
 							}

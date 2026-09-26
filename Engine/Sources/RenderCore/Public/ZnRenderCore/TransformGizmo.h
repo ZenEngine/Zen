@@ -174,6 +174,13 @@ namespace zen
 		* 高DPIでギズモが見た目も当たり判定も縮むのを防ぐ。供給元はウィンドウを知る層(EngineLoop)。
 		*/
 		void SetDpiScale(float scale) noexcept { _dpiScale = scale > 0.1f ? scale : 1.0f; }
+		[[nodiscard]] float DpiScale() const noexcept { return _dpiScale; }
+
+		//--- 画面上の当たり判定の共有数学(ギズモ以外のビューポートハンドル = スプラインの点などが使う)
+		/** world → viewport px(出力解像度 = マウス座標系)。カメラ背後は false。 */
+		[[nodiscard]] static bool ProjectToScreen(const GizmoFrameView& view, const Vector3f& world, float& outX, float& outY) noexcept;
+		/** world の位置で「画面上 1px」が占めるワールド長(透視 = 距離比例 / 正射影 = 一定)。 */
+		[[nodiscard]] static float WorldPerPixel(const GizmoFrameView& view, const Vector3f& world) noexcept;
 
 		//--- 描画用アクセサ(Update 後に有効)
 		[[nodiscard]] float WorldSize() const noexcept { return _worldSize; }

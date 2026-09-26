@@ -120,6 +120,27 @@ namespace ZenEditor.CurveEditor.Document
         /// <summary>チャンネルを秒で評価する(プレビュー帯・テスト用。cook 後のランタイム評価と同じ規則)。</summary>
         public float Evaluate(int channel, double seconds) => _channels[channel].Evaluate(Rate.SecondsToTicks(seconds));
 
+        /// <summary>
+        /// 秒位置の表示色(R/G/B/A を線形 → sRGB 8bit。範囲外はクランプ。チャンネルが足りなければ R を流用・A = 1)。
+        /// UI に依存しない純関数(サムネイルは背景スレッドで呼ぶ)。プレビュー帯とサムネイルの共通の真実。
+        /// </summary>
+        public (byte R, byte G, byte B, byte A) DisplayColorAt(double seconds)
+        {
+            float r = Evaluate(0, seconds);
+            float g = ChannelCount > 1 ? Evaluate(1, seconds) : r;
+            float b = ChannelCount > 2 ? Evaluate(2, seconds) : r;
+            float a = ChannelCount > 3 ? Evaluate(3, seconds) : 1f;
+            return (ToByte(LinearToSrgb(r)), ToByte(LinearToSrgb(g)), ToByte(LinearToSrgb(b)), ToByte(a));
+        }
+
+        private static double LinearToSrgb(double c)
+        {
+            c = Math.Clamp(c, 0, 1);
+            return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.Pow(c, 1 / 2.4) - 0.055;
+        }
+
+        private static byte ToByte(double v) => (byte)Math.Round(Math.Clamp(v, 0, 1) * 255);
+
         // ---- 読み込み / 書き戻し ----
 
         private void LoadCurvesFromAsset()

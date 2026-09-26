@@ -142,5 +142,19 @@ namespace ZenEditor.UITests
             Assert.False(vm.Document!.Curves.Tracks[0].IsVisible);
             Assert.False(vm.Undo.CanUndo);
         }
+
+        [AvaloniaFact]
+        public void ColorThumbnail_RendersOffTheUiThread_AndThePreviewStillWorks()
+        {
+            // サムネイルは背景スレッドで描く。以前は色の変換を CurveColorPreview から借りていて、背景スレッドが
+            // この型を最初に触ると静的初期化子(SolidColorBrush = UI スレッド専用)が失敗し、以後エディタが開けなくなった。
+            CurveLinearColorAsset asset = CurveLinearColorAsset.CreateDefault();
+            var renderer = new ZenEditor.CurveEditor.Thumbnails.CurveThumbnailRenderer();
+            var worker = System.Threading.Tasks.Task.Run(() => renderer.Render(asset));
+            Assert.NotNull(worker.GetAwaiter().GetResult());
+            System.Threading.Tasks.Task.Run(() =>
+                System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(CurveColorPreview).TypeHandle)).GetAwaiter().GetResult();
+            Assert.NotNull(new CurveColorPreview()); // UI スレッドで普通に作れる
+        }
     }
 }

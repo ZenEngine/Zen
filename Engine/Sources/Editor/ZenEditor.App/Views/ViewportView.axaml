@@ -23,16 +23,11 @@
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <!-- ビューモード(Lit/Unlit/MPH ▸ …)。ラベル無し=ドロップダウン自身が現在値を示す(UE 同型)。 -->
                 <views:ViewModeDropDown DataContext="{Binding ViewModeMenu}" VerticalAlignment="Center" />
-                <!-- 表示フラグ(Show Flags: グリッド/アイコン等)。ビューモードとは別物なので目アイコンで区別する
-                     (チェック式・stay-open)。項目は VM が組む。 -->
-                <Button Classes="shelf" Content="&#xE7B3;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
-                        VerticalAlignment="Center"
-                        ToolTip.Tip="表示フラグ(グリッド・アイコン等の ON/OFF)。メニュー Viewport → Show Grid と状態を共有">
-                    <Button.Flyout>
-                        <!-- 中身は Opening でコードビハインドがチェック式 SearchPalette を組んで差し込む。 -->
-                        <Flyout Placement="Bottom" Opening="OnShowFlyoutOpening" />
-                    </Button.Flyout>
-                </Button>
+                <!-- 表示フラグ(Show Flags: グリッド/アイコン等)。ビューモードとは別物なので目アイコンで区別する。
+                     中身は右クリックメニューと同じ共通メニュー(カテゴリ見出し・チェックは押しても閉じない)。項目は VM が組む。 -->
+                <Button x:Name="ShowFlagsButton" Classes="shelf" Content="&#xE7B3;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                        VerticalAlignment="Center" Click="OnShowFlagsClick"
+                        ToolTip.Tip="表示フラグ(グリッド・アイコン等の ON/OFF)。メニュー Viewport → Show Grid と状態を共有" />
                 <!-- ギズモ操作モード(選択/移動/回転/スケール = ビューポート内 Q/W/E/R と同じ状態を共有)。 -->
                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                     <!-- 選択はマウスカーソル(矢印)。Segoe Fluent に確実な矢印カーソル字形が無いので Path で描く。 -->

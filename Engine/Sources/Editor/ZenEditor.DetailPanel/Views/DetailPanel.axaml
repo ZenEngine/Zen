@@ -107,7 +107,9 @@
                             <!-- コマンドは VM の RelayCommand を直接バインド。対象行は各項目の DataContext(=行)を
                                  CommandParameter で渡す。VM は ListBox の DataContext から辿る。 -->
                             <ContextMenu>
+                                <!-- 見出し付きの区分(右クリックメニュー共通の見た目)。行の種類で出す区分が変わる。 -->
                                 <!-- 開閉する行(カテゴリ/展開可能) -->
+                                <ui:MenuSectionHeader Title="表示" IsVisible="{Binding IsExpandable}" />
                                 <MenuItem Header="すべて展開" IsVisible="{Binding IsExpandable}"
                                           Command="{Binding $parent[ListBox].DataContext.ExpandSubtreeCommand}"
                                           CommandParameter="{Binding}" />
@@ -115,6 +117,7 @@
                                           Command="{Binding $parent[ListBox].DataContext.CollapseSubtreeCommand}"
                                           CommandParameter="{Binding}" />
                                 <!-- 値の行(非展開プロパティ) -->
+                                <ui:MenuSectionHeader Title="編集" IsVisible="{Binding ShowValueMenu}" />
                                 <MenuItem Header="コピー" IsVisible="{Binding ShowValueMenu}"
                                           Command="{Binding $parent[ListBox].DataContext.CopyValueCommand}"
                                           CommandParameter="{Binding}" />

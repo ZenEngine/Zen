@@ -1,4 +1,6 @@
-﻿using System.Linq;
+﻿using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using Xunit;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
@@ -708,6 +710,34 @@ namespace ZenEditor.Tests
 
             Assert.False(r.HasErrors);
             Assert.Contains("return (A * 2.0);", r.Source);
+        }
+
+        [Fact]
+        public void Validate_BrokenCustomCode_ReportsError_AndLeavesNothingInShaderSourceTree()
+        {
+            // 回帰: 検証/cook の一時 .slang を Shaders/Private へ書いていたため、途中で落ちた実行の残骸
+            // (例: 壊れた Custom コード `return undefined_symbol;`)を ShaderBuild が拾いエンジンのビルドが壊れた。
+            // 一時ソースは OS の一時フォルダへ置き、import は --search-path で解決する。
+            var validator = new SlangValidator();
+            if (!validator.IsAvailable)
+            {
+                return; // slangc.exe 不在はスキップ
+            }
+            string shaderDir = validator.ShaderSourceDirectory!;
+            var before = new HashSet<string>(Directory.GetFiles(shaderDir, "*", SearchOption.AllDirectories));
+
+            var graph = new MaterialGraph();
+            var custom = new CustomNode { InputsSpec = "A", Code = "return undefined_symbol;" };
+            graph.Add(custom);
+            graph.Connect(custom.Outputs[0], graph.Output.Metallic);
+            var diagnostics = validator.Validate(new SlangMaterialCompiler().Compile(graph));
+            byte[]? dxil = new MaterialPixelShaderCompiler().Compile(
+                new SlangMaterialCompiler().Compile(new MaterialGraph()).Source, "__missingEntry", out _);
+
+            Assert.Contains(diagnostics, d => d.Severity == DiagnosticSeverity.Error && d.Node == custom); // 由来ノードへ逆引き
+            Assert.Null(dxil);
+            var after = Directory.GetFiles(shaderDir, "*", SearchOption.AllDirectories).Where(f => !before.Contains(f)).ToList();
+            Assert.True(after.Count == 0, "シェーダのソースツリーに一時ファイルが残った: " + string.Join(", ", after));
         }
 
         [Fact]

@@ -105,10 +105,10 @@ namespace ZenEditor.SceneOutliner.Integration
                 When = ctx => ctx.Keys.GetString("focusedPanel") == "Outliner",
             });
 
-            _menus.Menu(MenuIds.OutlinerContextMenu).Section("Edit")
+            _menus.Menu(MenuIds.OutlinerContextMenu).Section("Edit").Title("Edit")
                 .Add("Outliner.Rename")
                 .Add("Outliner.Delete");
-            _menus.Menu(MenuIds.OutlinerContextMenu).Section("Visibility")
+            _menus.Menu(MenuIds.OutlinerContextMenu).Section("Visibility").Title("Visibility")
                 .Add("Outliner.HideSelected")
                 .Add("Outliner.IsolateSelected")
                 .Add("Outliner.ShowAll");

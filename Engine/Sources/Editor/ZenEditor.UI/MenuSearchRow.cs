@@ -167,8 +167,7 @@ namespace ZenEditor.UI
             };
             if (m.Node.IsChecked is { } isChecked)
             {
-                item.ToggleType = MenuItemToggleType.CheckBox;
-                item.IsChecked = isChecked;
+                ZenEditor.Controls.CheckMenuItem.MakeCheckable(item, m.Node.ReadIsChecked ?? (() => isChecked));
             }
             if (m.Node.InputGesture is { } chord)
             {

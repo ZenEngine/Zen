@@ -59,6 +59,11 @@ namespace zen
 
 		/** 外部回転でZ軸、X軸、Y軸の順で回転を行います。 */
 		[[nodiscard]] static Quaternion FromEulerZXYEx(float xAngleRadian, float yAngleRadian, float zAngleRadian);
+		/**
+		* ローカル +Z を forward、+Y を up に寄せる回転(+X = up × forward)。forward は正規化不要。
+		* forward がゼロなら単位四元数、up と平行なら up の代わりに +Z(それも平行なら +X)を使う。
+		*/
+		[[nodiscard]] static Quaternion FromLookRotation(const Vector3f& forward, const Vector3f& up) noexcept;
 
 		/** 内積(4 成分)。同じ回転を表す q と -q は符号が逆になる(最短経路判定に使う)。 */
 		[[nodiscard]] float Dot(const Quaternion& other) const noexcept;
@@ -182,6 +187,47 @@ namespace zen
 	{
 		const auto [s, c] { Math::SinCos(angleRadians * 0.5f)};
 		return Quaternion(0.0f, 0.0f, s, c);
+	}
+
+	ZEN_FORCEINLINE Quaternion Quaternion::FromLookRotation(const Vector3f& forward, const Vector3f& up) noexcept
+	{
+		const float forwardLength{ forward.Length() };
+		if (forwardLength < 1.0e-8f)
+		{
+			return Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f };
+		}
+		const Vector3f z{ forward / forwardLength };
+		Vector3f x{ Vector3f::Cross(up, z) };
+		if (x.LengthSquared() < 1.0e-12f)
+		{
+			// up と forward が平行: 別の参照軸で横方向を決める。
+			x = Vector3f::Cross(Math::Abs(z.GetZ()) < 0.999f ? Vector3f{ 0.0f, 0.0f, 1.0f } : Vector3f{ 1.0f, 0.0f, 0.0f }, z);
+		}
+		x = x / x.Length();
+		const Vector3f y{ Vector3f::Cross(z, x) };
+
+		// 列 = 基底ベクトルの回転行列 → 四元数(トレースの大きい成分で割る数値安定版)。
+		const float m00{ x.GetX() }, m01{ y.GetX() }, m02{ z.GetX() };
+		const float m10{ x.GetY() }, m11{ y.GetY() }, m12{ z.GetY() };
+		const float m20{ x.GetZ() }, m21{ y.GetZ() }, m22{ z.GetZ() };
+		const float trace{ m00 + m11 + m22 };
+		if (trace > 0.0f)
+		{
+			const float s{ std::sqrt(trace + 1.0f) * 2.0f };
+			return Quaternion{ (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25f * s };
+		}
+		if (m00 > m11 && m00 > m22)
+		{
+			const float s{ std::sqrt(1.0f + m00 - m11 - m22) * 2.0f };
+			return Quaternion{ 0.25f * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s };
+		}
+		if (m11 > m22)
+		{
+			const float s{ std::sqrt(1.0f + m11 - m00 - m22) * 2.0f };
+			return Quaternion{ (m01 + m10) / s, 0.25f * s, (m12 + m21) / s, (m02 - m20) / s };
+		}
+		const float s{ std::sqrt(1.0f + m22 - m00 - m11) * 2.0f };
+		return Quaternion{ (m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s };
 	}
 
 	ZEN_FORCEINLINE Vector3f Quaternion::RotateVector(const Vector3f& v) const noexcept

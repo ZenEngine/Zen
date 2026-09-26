@@ -40,6 +40,7 @@
 #include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
 #include <ZnEngine/Components/SphereColliderComponent.h>
+#include <ZnEngine/Components/SplineComponent.h>
 #include <ZnEngine/Components/SpotLightComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Components/TerrainComponent.h>
@@ -49,6 +50,7 @@
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/WorldSubsystem.h>
+#include <ZnEngine/Spline/SplinePoint.h>
 #include <ZnEngine/Subsystems/EngineSubsystem.h>
 #include <ZnCore/Math/Vector3.h>
 #include <type_traits>
@@ -850,6 +852,19 @@ ZEN_END_REFLECT(SphereColliderComponent)
 
 namespace zen
 {
+ZEN_BEGIN_REFLECT_CLASS(SplineComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Misc/Spline")
+	ZEN_REFLECT_FIELD(_points)
+	ZEN_REFLECT_FIELD_SETTER(_points, SetPoints)
+	ZEN_REFLECT_FIELD(_closedLoop)
+	ZEN_REFLECT_FIELD_SETTER(_closedLoop, SetClosedLoop)
+ZEN_END_REFLECT(SplineComponent)
+}
+
+namespace zen
+{
 ZEN_BEGIN_REFLECT_CLASS(SpotLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
 	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Light/Spot Light")
@@ -1063,6 +1078,24 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(WorldSubsystem)
 ZEN_END_REFLECT(WorldSubsystem)
+}
+
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::SplinePointType, SplinePointType)
+	ZEN_REFLECT_ENUM_VALUE(Auto)
+	ZEN_REFLECT_ENUM_VALUE(Curve)
+	ZEN_REFLECT_ENUM_VALUE(CurveBreak)
+	ZEN_REFLECT_ENUM_VALUE(Linear)
+	ZEN_REFLECT_ENUM_VALUE(Constant)
+ZEN_END_REFLECT_ENUM(::zen::SplinePointType)
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_STRUCT(SplinePoint)
+	ZEN_REFLECT_FIELD(position)
+	ZEN_REFLECT_FIELD(arriveTangent)
+	ZEN_REFLECT_FIELD(leaveTangent)
+	ZEN_REFLECT_FIELD(type)
+ZEN_END_REFLECT(SplinePoint)
 }
 
 namespace zen

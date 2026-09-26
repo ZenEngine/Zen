@@ -28,14 +28,10 @@
                     <ToggleButton Classes="shelf wide" IsChecked="{Binding IsEditorIconsVisible}" Content="アイコン"
                                   VerticalAlignment="Center" ToolTip.Tip="ライト/プローブ等のエディタアイコン表示" />
                     <!-- 描画機能のショーフラグ(ポストプロセス/ライティング機能)。**このペインだけ**に効く。
-                         中身は Opening でコードビハインドがチェック式 SearchPalette を組んで差し込む。 -->
-                    <Button Classes="shelf" Content="&#xE7B3;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
-                            VerticalAlignment="Center"
-                            ToolTip.Tip="表示フラグ(Bloom・被写界深度・SSR 等の ON/OFF)。このペインのみ。PIE 中は効かない">
-                        <Button.Flyout>
-                            <Flyout Placement="Bottom" Opening="OnShowFlyoutOpening" />
-                        </Button.Flyout>
-                    </Button>
+                         中身は右クリックメニューと同じ共通メニュー(カテゴリ見出し・チェックは押しても閉じない)。 -->
+                    <Button x:Name="ShowFlagsButton" Classes="shelf" Content="&#xE7B3;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            VerticalAlignment="Center" Click="OnShowFlagsClick"
+                            ToolTip.Tip="表示フラグ(Bloom・被写界深度・SSR 等の ON/OFF)。このペインのみ。PIE 中は効かない" />
                 </StackPanel>
             </DockPanel>
         </Border>

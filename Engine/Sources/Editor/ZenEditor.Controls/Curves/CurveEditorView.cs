@@ -725,14 +725,8 @@ namespace ZenEditor.Controls.Curves
                 }
                 if (s.CanWeightSelected)
                 {
-                    bool weighted = s.SelectedWeightedState == true;
-                    items.Add(new MenuItem
-                    {
-                        Header = "Weighted Tangents",
-                        ToggleType = MenuItemToggleType.CheckBox,
-                        IsChecked = weighted,
-                        Command = new Cmd(() => s.SetWeightedOfSelected(!weighted)),
-                    });
+                    items.Add(CheckMenuItem.Create("Weighted Tangents",
+                        () => s.SelectedWeightedState == true, v => s.SetWeightedOfSelected(v)));
                 }
             }
             if (items.Count > 0) { items.Add(new Separator()); }
@@ -765,8 +759,8 @@ namespace ZenEditor.Controls.Curves
             items.Add(new MenuItem { Header = "Select All", InputGesture = new KeyGesture(Key.A, KeyModifiers.Control), Command = new Cmd(() => s.SelectAll()) });
             items.Add(new MenuItem { Header = "Frame All", InputGesture = new KeyGesture(Key.Home), Command = new Cmd(() => s.FrameAll()) });
             if (s.HasSelection) { items.Add(new MenuItem { Header = "Frame Selection", InputGesture = new KeyGesture(Key.F), Command = new Cmd(() => s.FrameSelection()) }); }
-            var normalized = new MenuItem { Header = "Normalized View", InputGesture = new KeyGesture(Key.N), ToggleType = MenuItemToggleType.CheckBox, IsChecked = s.IsNormalized };
-            normalized.Command = new Cmd(() => s.IsNormalized = !s.IsNormalized);
+            MenuItem normalized = CheckMenuItem.Create("Normalized View", () => s.IsNormalized, v => s.IsNormalized = v);
+            normalized.InputGesture = new KeyGesture(Key.N);
             items.Add(normalized);
             menu.ItemsSource = items;
             return menu;

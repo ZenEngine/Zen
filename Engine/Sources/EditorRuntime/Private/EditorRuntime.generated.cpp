@@ -12,6 +12,7 @@
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
 #include <ZnEditorRuntime/SceneViewportSubsystem.h>
+#include <ZnEditorRuntime/SplineEditSubsystem.h>
 #include <ZnEditorRuntime/TerrainBrushSubsystem.h>
 #include <ZnEditorRuntime/ViewportCaptureSubsystem.h>
 #include <ZnCore/Math/Vector3.h>
@@ -377,6 +378,31 @@ static_assert(offsetof(::zen::TransformChangedMsg, qz) == 32, "product layout dr
 static_assert(offsetof(::zen::TransformChangedMsg, qw) == 36, "product layout drift: TransformChangedMsg.qw");
 static_assert(offsetof(::zen::TransformChangedMsg, scale) == 40, "product layout drift: TransformChangedMsg.scale");
 
+static_assert(sizeof(::zen::SplinePointWire) == 40, "product layout drift: SplinePointWire");
+static_assert(alignof(::zen::SplinePointWire) == 4, "product layout drift: SplinePointWire");
+static_assert(offsetof(::zen::SplinePointWire, positionX) == 0, "product layout drift: SplinePointWire.positionX");
+static_assert(offsetof(::zen::SplinePointWire, positionY) == 4, "product layout drift: SplinePointWire.positionY");
+static_assert(offsetof(::zen::SplinePointWire, positionZ) == 8, "product layout drift: SplinePointWire.positionZ");
+static_assert(offsetof(::zen::SplinePointWire, arriveX) == 12, "product layout drift: SplinePointWire.arriveX");
+static_assert(offsetof(::zen::SplinePointWire, arriveY) == 16, "product layout drift: SplinePointWire.arriveY");
+static_assert(offsetof(::zen::SplinePointWire, arriveZ) == 20, "product layout drift: SplinePointWire.arriveZ");
+static_assert(offsetof(::zen::SplinePointWire, leaveX) == 24, "product layout drift: SplinePointWire.leaveX");
+static_assert(offsetof(::zen::SplinePointWire, leaveY) == 28, "product layout drift: SplinePointWire.leaveY");
+static_assert(offsetof(::zen::SplinePointWire, leaveZ) == 32, "product layout drift: SplinePointWire.leaveZ");
+static_assert(offsetof(::zen::SplinePointWire, type) == 36, "product layout drift: SplinePointWire.type");
+static_assert(offsetof(::zen::SplinePointWire, _reserved0) == 37, "product layout drift: SplinePointWire._reserved0");
+static_assert(offsetof(::zen::SplinePointWire, _reserved1) == 38, "product layout drift: SplinePointWire._reserved1");
+
+static_assert(sizeof(::zen::SplinePointsChangedMsg) == 32, "product layout drift: SplinePointsChangedMsg");
+static_assert(alignof(::zen::SplinePointsChangedMsg) == 8, "product layout drift: SplinePointsChangedMsg");
+static_assert(offsetof(::zen::SplinePointsChangedMsg, entityId) == 0, "product layout drift: SplinePointsChangedMsg.entityId");
+static_assert(offsetof(::zen::SplinePointsChangedMsg, componentId) == 8, "product layout drift: SplinePointsChangedMsg.componentId");
+static_assert(offsetof(::zen::SplinePointsChangedMsg, phase) == 16, "product layout drift: SplinePointsChangedMsg.phase");
+static_assert(offsetof(::zen::SplinePointsChangedMsg, _reserved0) == 17, "product layout drift: SplinePointsChangedMsg._reserved0");
+static_assert(offsetof(::zen::SplinePointsChangedMsg, _reserved1) == 18, "product layout drift: SplinePointsChangedMsg._reserved1");
+static_assert(offsetof(::zen::SplinePointsChangedMsg, _reserved2) == 20, "product layout drift: SplinePointsChangedMsg._reserved2");
+static_assert(offsetof(::zen::SplinePointsChangedMsg, points) == 24, "product layout drift: SplinePointsChangedMsg.points");
+
 static_assert(sizeof(::zen::EditorCommandMsg) == 8, "product layout drift: EditorCommandMsg");
 static_assert(alignof(::zen::EditorCommandMsg) == 4, "product layout drift: EditorCommandMsg");
 static_assert(offsetof(::zen::EditorCommandMsg, commandId) == 0, "product layout drift: EditorCommandMsg.commandId");
@@ -547,6 +573,13 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(SceneViewportSubsystem)
 	ZEN_REFLECT_SUPER(EditorSubsystem)
 ZEN_END_REFLECT(SceneViewportSubsystem)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(SplineEditSubsystem)
+	ZEN_REFLECT_SUPER(EditorSubsystem)
+ZEN_END_REFLECT(SplineEditSubsystem)
 }
 
 namespace zen

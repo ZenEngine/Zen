@@ -54,6 +54,13 @@
             <!-- ダイアログ窓(ZenDialogWindow)の枠をアプリのパレットへ合わせる。 -->
             <SolidColorBrush x:Key="ZenControlsWindowBrush" Color="{StaticResource ZenBgWindowColor}" />
             <SolidColorBrush x:Key="ZenControlsTitleBarBrush" Color="#1A1D1F" />
+            <!-- メニュー(メニューバーのドロップダウン・右クリック・ドロップダウン・サブメニュー)の配色を 1 つにする。
+                 Fluent の既定(#2B2B2B・真っ白の文字)のままだとメニューバー側だけ Zen の配色から外れていた。 -->
+            <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="{StaticResource ZenBgHeaderColor}" />
+            <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="{StaticResource ZenTextColor}" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" Color="{StaticResource ZenTextDimColor}" />
+            <SolidColorBrush x:Key="MenuFlyoutSubItemChevron" Color="{StaticResource ZenTextDimColor}" />
             <SolidColorBrush x:Key="ZenControlsHeaderBrush" Color="{StaticResource ZenBgToolbarColor}" />
             <SolidColorBrush x:Key="ZenControlsBorderDarkBrush" Color="{StaticResource ZenBorderDarkColor}" />
             <SolidColorBrush x:Key="ZenControlsCaptionCloseHoverBrush" Color="#C42B1C" />
@@ -184,6 +191,11 @@
     </Style>
 
     <!-- ===== Flyout / ContextMenu ===== -->
+    <!-- 右クリック・ドロップダウンのメニューは窓の外のポップアップ = Window の FontSize(12)が届かず Fluent 既定の 14 に
+         なっていた(メニューバーのドロップダウンだけ 12)。全メニューを 12 に揃える(サブメニューは親から継承)。 -->
+    <Style Selector="ContextMenu, MenuFlyoutPresenter">
+        <Setter Property="FontSize" Value="12" />
+    </Style>
     <Style Selector="FlyoutPresenter, MenuFlyoutPresenter, ContextMenu">
         <Setter Property="Background" Value="{StaticResource ZenBgHeaderBrush}" />
         <Setter Property="BorderBrush" Value="{StaticResource ZenBorderDarkBrush}" />

@@ -75,6 +75,25 @@ namespace ZenEditor.UITests
             }
         }
 
+        /// <summary>右クリックメニューと同じく、区分(View Mode / Material / Buffers / Visualize)の変わり目に見出しが入る。</summary>
+        [AvaloniaFact]
+        public void FlyoutItems_HaveSectionHeadersAtEachSection()
+        {
+            ViewModeMenuViewModel vm = new(ViewModeMenuViewModel.BuildSceneModes(includePathTracer: true), _ => { });
+            ViewModeDropDown dropDown = new() { DataContext = vm };
+            var flyout = Assert.IsType<MenuFlyout>(dropDown.FindControl<DropDownButton>("Button")!.Flyout);
+
+            string[] layout = flyout.ItemsSource!.Cast<object>()
+                .Select(i => i is ZenEditor.UI.MenuSectionHeader h ? $"[{h.Title}]" : ((ViewModeNode)i).Name).ToArray();
+            Assert.Equal(new[]
+            {
+                "[View Mode]", "Lit", "Unlit", "Wireframe", "Path Traced",
+                "[Material]", "Albedo", "Normal", "Roughness", "Metallic",
+                "[Buffers]", "Depth", "SSAO", "SceneColorHDR", "Buffers",
+                "[Visualize]", "Lighting", "Assets", "Diagnostics", "MPH",
+            }, layout);
+        }
+
         [AvaloniaFact]
         public void NestedThemePropagatesAndClickSelects()
         {

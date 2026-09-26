@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -299,13 +301,35 @@ namespace ZenEditor.DetailPanel
             // 未編集なら(複数選択時に)空文字で上書きしないよう、編集有無を見て確定する。
             bool edited = false;
             tb.TextChanged += (_, _) => edited = true;
-            tb.LostFocus += (_, _) =>
+            void Commit()
             {
                 if (edited)
                 {
+                    edited = false; // 確定済み = 続く LostFocus で二重に書かない(Undo が 1 件で済む)
                     h.SetString(tb.Text ?? string.Empty);
                 }
-            };
+            }
+            // 確定 = Enter / フォーカスが外れたとき(DCC ツールと同じ)。Esc = 入力を捨てて今の値へ戻す。
+            // トンネルで受ける(TextBox 自身や親のキー割り当てより先。Enter が既定ボタン等へ流れない)。
+            tb.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+            {
+                if (tb.AcceptsReturn || e.KeyModifiers != KeyModifiers.None)
+                {
+                    return;
+                }
+                if (e.Key == Key.Enter)
+                {
+                    Commit();
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Escape && edited)
+                {
+                    tb.Text = h.HasMultipleValues() ? string.Empty : h.GetString();
+                    edited = false;
+                    e.Handled = true;
+                }
+            }, RoutingStrategies.Tunnel);
+            tb.LostFocus += (_, _) => Commit();
             // 外部変更の再読込。入力中(フォーカス保持)は触らない。プログラム的な Text 代入で
             // TextChanged → edited=true になるので、確定扱いにならないよう明示的に戻す。
             h.ExternalChanged += () =>

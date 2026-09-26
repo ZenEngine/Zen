@@ -34,6 +34,14 @@ namespace zen
 		Vector3f translation{ 0.0f, 0.0f, 0.0f };
 	};
 
+	/** 合成済み高さの非同期読み戻しの結果(セクタ 1 つ・float32 257²・地形ローカルの m)。 */
+	struct TerrainComposedReadback final
+	{
+		uint32_t sectorX{ 0 };
+		uint32_t sectorZ{ 0 };
+		std::vector<float> heights{};
+	};
+
 	/**
 	* 地形の**編集セッション**(ProceduralLandscape.md §3 L1-b)。エディタ実機で編集レイヤー(Paint 層 1 枚)を
 	* GPU 上で合成し、cooked ノードテクスチャ(高さ R16 / WorldData Slope・Curvature R8)を**その場で上書き**する。
@@ -112,6 +120,20 @@ namespace zen
 		[[nodiscard]] bool ReadbackComposed(uint32_t sectorX, uint32_t sectorZ, std::vector<float>& out);
 		/** Paint 層差分(int16 257²)の同期読み戻し(保存用)。 */
 		[[nodiscard]] bool ReadbackDelta(uint32_t sectorX, uint32_t sectorZ, std::vector<int16_t>& out);
+		/**
+		* 合成済み高さの**非同期**読み戻しを出す(CPU は待たない = ドラッグ中に毎フレーム呼べる)。コピーはこの時点までに
+		* 提出済みの GPU 作業の後に走る(= 1〜2 フレーム前までのスタンプを含む)。同じセクタが未完了なら何もしない(false)。
+		* 用途 = ドラッグ中のカーソルの当たり(CPU 高さ)を盛った面へ追従させる。確定値は従来どおり ReadbackComposed。
+		*/
+		bool RequestComposedReadbackAsync(uint32_t sectorX, uint32_t sectorZ);
+		/** 完了した非同期読み戻しを out へ足す(完了していないものは残す)。捨てた要求の結果は出さない。 */
+		void CollectComposedReadbacks(std::vector<TerrainComposedReadback>& out);
+		/**
+		* 未完了の非同期読み戻しの結果を捨てる(ストロークの確定・Undo の上書きの後に、古い高さで CPU 高さを戻さない)。
+		* バッファは GPU の完了後に解放する。
+		*/
+		void DiscardComposedReadbacks();
+		[[nodiscard]] size_t PendingComposedReadbacks() const noexcept { return _asyncReadbacks.size(); }
 
 		/** ブラシの円のプレビューを置く(毎フレーム。enabled=false で消す)。 */
 		void SetBrushPreview(const TerrainBrushPreview& preview);
@@ -148,6 +170,27 @@ namespace zen
 		[[nodiscard]] bool UploadDeltaTexture(uint32_t sectorX, uint32_t sectorZ, Span<const int16_t> delta); // delta テクスチャ書き + dirty(touched は呼び手)
 		[[nodiscard]] Sector* SectorAt(int32_t sx, int32_t sz) noexcept;
 		[[nodiscard]] std::vector<std::byte> ReadbackTexture(rhi::TextureHandle texture, uint32_t bytesPerPixel);
+		/** テクスチャ → readback バッファのコピーを専用グラフで提出する(待たない)。 */
+		struct TextureReadback final
+		{
+			rhi::BufferHandle buffer{};
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			uint32_t rowPitch{ 0 };
+			rhi::SyncPoint sync{};
+		};
+		[[nodiscard]] TextureReadback IssueTextureReadback(rhi::TextureHandle texture);
+		/** 完了済みの readback バッファを詰めて取り出し、バッファを解放する。 */
+		[[nodiscard]] std::vector<std::byte> TakeTextureReadback(const TextureReadback& readback, uint32_t bytesPerPixel);
+		struct AsyncComposedReadback final
+		{
+			uint32_t sector{ 0 };
+			TextureReadback readback{};
+			bool discarded{ false };
+		};
+		std::vector<AsyncComposedReadback> _asyncReadbacks{};
+		/** 未完了の非同期読み戻しを全部待って解放する(セクタのテクスチャを壊す前)。 */
+		void DrainComposedReadbacks();
 		void DestroySectors();
 
 		rhi::Device& _device;

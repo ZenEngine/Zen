@@ -4,7 +4,9 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(Register/Send の型キー)
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
+#include <ZnEditorRuntime/SplineEditSubsystem.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnEngine/ViewportClientList.h>
 #include <ZnRenderer/RenderSystem.h>
@@ -35,12 +37,14 @@ namespace zen
 	{
 		builder.Required<EditorLinkSubsystem>(); // 結果送信先
 		builder.Required<SceneSyncSubsystem>();  // native → エディタ id の越境変換
+		builder.Optional<SplineEditSubsystem>(); // クリック/Delete をスプラインのハンドルへ先に渡す
 	}
 
 	void EditorPickingSubsystem::Initialize(EditorSubsystemCollection& collection)
 	{
 		_link = &collection.GetRequired<EditorLinkSubsystem>();
 		_sceneSync = &collection.GetRequired<SceneSyncSubsystem>();
+		_splineEdit = collection.Get<SplineEditSubsystem>();
 
 		_pickTick.BindLambda([this](const TickInfo& info) { BridgePicking(info); });
 		_pickTick.SetGroup(TickGroup::PreRender);
@@ -51,6 +55,7 @@ namespace zen
 	void EditorPickingSubsystem::Deinitialize()
 	{
 		_tickScheduler.Unregister(_pickTick);
+		_splineEdit = nullptr;
 		_sceneSync = nullptr;
 		_link = nullptr;
 	}
@@ -83,6 +88,11 @@ namespace zen
 					commandId = u8"Viewport.ToggleEditorIcons"; // G キー(表示状態の真実はエディタ側)
 					break;
 				case IViewportClient::PendingEditorCommand::DeleteSelection:
+					// スプラインの点を選んでいる間は点を消す(エンティティは消さない)。
+					if (_splineEdit != nullptr && _splineEdit->DeleteSelectedPoint())
+					{
+						break;
+					}
 					commandId = u8"Scene.DeleteSelection"; // Delete キー(選択とモデルの真実はエディタ側)
 					break;
 				case IViewportClient::PendingEditorCommand::TerrainBrushSmaller: commandId = u8"Terrain.BrushRadiusDown"; break;
@@ -140,9 +150,18 @@ namespace zen
 			const uint64_t pickViewport{ static_cast<uint64_t>(client.Viewport()) };
 			if (client.TryConsumePendingPick(pickX, pickY, pickModifiers))
 			{
-				_pendingPickModifiers = pickModifiers; // 結果送信時に添える(同時 in-flight は直近優先で十分)
-				_renderSystem.RequestPick(pickViewport, pickX, pickY);
-				ZEN_LOG(LogEditorPicking, Info, u8"[Pick] 要求 ({X}, {Y}) mods={Mods}", pickX, pickY, pickModifiers);
+				if (_splineEdit != nullptr
+					&& _splineEdit->HandleClick(client, static_cast<float>(pickX), static_cast<float>(pickY), pickModifiers))
+				{
+					// スプラインのハンドルに当たった(選択 / Ctrl で点の追加)= エンティティのピックはしない。
+					ZEN_LOG(LogEditorPicking, Info, u8"[Pick] スプラインのハンドル ({X}, {Y})", pickX, pickY);
+				}
+				else
+				{
+					_pendingPickModifiers = pickModifiers; // 結果送信時に添える(同時 in-flight は直近優先で十分)
+					_renderSystem.RequestPick(pickViewport, pickX, pickY);
+					ZEN_LOG(LogEditorPicking, Info, u8"[Pick] 要求 ({X}, {Y}) mods={Mods}", pickX, pickY, pickModifiers);
+				}
 			}
 
 			uint32_t pickingId{ 0 };

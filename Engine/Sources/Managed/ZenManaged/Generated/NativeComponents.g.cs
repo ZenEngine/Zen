@@ -1612,6 +1612,33 @@ public sealed class SphereColliderComponent : ColliderComponent
     }
 }
 
+/// <summary>C++ SplineComponent のラッパー(Entity.GetComponent&lt;SplineComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class SplineComponent : Component
+{
+    public static uint TypeId => 1518562331u;
+    public static string TypeName => "SplineComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public SplineComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private SplineComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    // _points(Vector)は未対応のため非公開(String/配列/未知 struct)。
+
+    /// <summary>_closedLoop(fieldId=0x58B50FA8)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool ClosedLoop
+    {
+        get { Native.GetField(this, 1488261032u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1488261032u, in b); }
+    }
+}
+
 /// <summary>C++ SpotLightComponent のラッパー(Entity.GetComponent&lt;SpotLightComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public sealed class SpotLightComponent : LightComponent
@@ -2288,6 +2315,7 @@ internal static class NativeComponentBootstrap
         NativeComponentRegistry.Register(typeof(SkinnedMeshComponent), SkinnedMeshComponent.TypeId, SkinnedMeshComponent.TypeName, static e => new SkinnedMeshComponent(e));
         NativeComponentRegistry.Register(typeof(SkyAtmosphereComponent), SkyAtmosphereComponent.TypeId, SkyAtmosphereComponent.TypeName, static e => new SkyAtmosphereComponent(e));
         NativeComponentRegistry.Register(typeof(SphereColliderComponent), SphereColliderComponent.TypeId, SphereColliderComponent.TypeName, static e => new SphereColliderComponent(e));
+        NativeComponentRegistry.Register(typeof(SplineComponent), SplineComponent.TypeId, SplineComponent.TypeName, static e => new SplineComponent(e));
         NativeComponentRegistry.Register(typeof(SpotLightComponent), SpotLightComponent.TypeId, SpotLightComponent.TypeName, static e => new SpotLightComponent(e));
         NativeComponentRegistry.Register(typeof(StaticMeshComponent), StaticMeshComponent.TypeId, StaticMeshComponent.TypeName, static e => new StaticMeshComponent(e));
         NativeComponentRegistry.Register(typeof(TerrainComponent), TerrainComponent.TypeId, TerrainComponent.TypeName, static e => new TerrainComponent(e));

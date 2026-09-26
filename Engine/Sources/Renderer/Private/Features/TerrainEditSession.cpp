@@ -91,6 +91,7 @@ namespace zen
 
 	void TerrainEditSession::DestroySectors()
 	{
+		DrainComposedReadbacks(); // コピー元(composed)を壊す前に、走っている非同期の読み戻しを終わらせる
 		for (Sector& sector : _sectors)
 		{
 			// 同フレームで積んだアップロード(Begin / UploadDelta / SetInitialDelta)が Flush 前に残っていると、
@@ -723,12 +724,12 @@ namespace zen
 		(void)graph.Execute(); // CPU 待ちは不要(キューの FIFO が後続の view グラフより先の完了を保証する)
 	}
 
-	std::vector<std::byte> TerrainEditSession::ReadbackTexture(const rhi::TextureHandle texture, const uint32_t bytesPerPixel)
+	TerrainEditSession::TextureReadback TerrainEditSession::IssueTextureReadback(const rhi::TextureHandle texture)
 	{
 		// 未 Flush の初回アップロード(base/delta)が残っていると、SrvPixel での import が実体(Undefined)と食い違う。
 		// Flush は自前のコンテキストで記録・提出するだけなので、ここで先に流してよい(読み戻しより先に完了する)。
 		//
-		// ゲーム側(ブラシの確定処理)が GPU 作業を直接発行して CPU で待つ即時の読み戻し。sim と描画を重ねる段では
+		// ゲーム側(ブラシの確定処理・ドラッグ中の当たり)が GPU 作業を直接発行する読み戻し。sim と描画を重ねる段では
 		// バリアの内側で行う操作 = 描画中は契約違反・それ以外は窓外として数える。
 		RenderSceneWriteGate::NoteWrite(u8"TerrainEditSession::ReadbackTexture");
 		_uploads.Flush();
@@ -739,38 +740,113 @@ namespace zen
 		readbackDesc.usage = rhi::BufferUsage::CopyDst;
 		readbackDesc.memory = rhi::MemoryAccess::Readback;
 		readbackDesc.debugName = u8"TerrainEditReadback";
-		const rhi::BufferHandle readback{ _device.CreateBuffer(readbackDesc) };
+		TextureReadback result{};
+		result.buffer = _device.CreateBuffer(readbackDesc);
+		result.width = desc.width;
+		result.height = desc.height;
+		result.rowPitch = layout.rowPitchInBytes;
+		const rhi::BufferHandle readback{ result.buffer };
+		RenderGraphResourcePool pool{ _device };
+		RenderGraph graph{ _device, pool };
+		const RGTextureHandle src{ graph.ImportTexture(u8"TerrainEditReadSrc", texture, desc,
+			rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+		const RGBufferHandle dst{ graph.ImportBuffer(u8"TerrainEditReadDst", readback, readbackDesc,
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData final { RGTextureSRV src{}; };
+		(void)graph.AddComputePass<CopyData>(u8"TerrainEditReadback",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				data.src = builder.Read(graph.CreateSRV(src), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(dst, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, src](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(src), 0, 0);
+			});
+		graph.Compile();
+		result.sync = graph.Execute();
+		return result;
+	}
+
+	std::vector<std::byte> TerrainEditSession::TakeTextureReadback(const TextureReadback& readback, const uint32_t bytesPerPixel)
+	{
+		std::vector<std::byte> pixels(static_cast<size_t>(readback.width) * readback.height * bytesPerPixel);
+		const std::byte* mapped{ static_cast<const std::byte*>(_device.GetMappedAddress(readback.buffer)) };
+		for (uint32_t y = 0; y < readback.height; ++y)
 		{
-			RenderGraphResourcePool pool{ _device };
-			RenderGraph graph{ _device, pool };
-			const RGTextureHandle src{ graph.ImportTexture(u8"TerrainEditReadSrc", texture, desc,
-				rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
-			const RGBufferHandle dst{ graph.ImportBuffer(u8"TerrainEditReadDst", readback, readbackDesc,
-				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-			struct CopyData final { RGTextureSRV src{}; };
-			(void)graph.AddComputePass<CopyData>(u8"TerrainEditReadback",
-				[&](ComputePassBuilder& builder, CopyData& data)
-				{
-					data.src = builder.Read(graph.CreateSRV(src), rhi::PipelineAccess::CopySrc);
-					(void)builder.Write(dst, rhi::PipelineAccess::CopyDst);
-				},
-				[readback, src](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
-				{
-					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(src), 0, 0);
-				});
-			graph.Compile();
-			const rhi::SyncPoint sync{ graph.Execute() };
-			_device.WaitCpu(sync);
+			std::memcpy(pixels.data() + static_cast<size_t>(y) * readback.width * bytesPerPixel,
+				mapped + static_cast<size_t>(y) * readback.rowPitch, static_cast<size_t>(readback.width) * bytesPerPixel);
 		}
-		std::vector<std::byte> pixels(static_cast<size_t>(desc.width) * desc.height * bytesPerPixel);
-		const std::byte* mapped{ static_cast<const std::byte*>(_device.GetMappedAddress(readback)) };
-		for (uint32_t y = 0; y < desc.height; ++y)
-		{
-			std::memcpy(pixels.data() + static_cast<size_t>(y) * desc.width * bytesPerPixel,
-				mapped + static_cast<size_t>(y) * layout.rowPitchInBytes, static_cast<size_t>(desc.width) * bytesPerPixel);
-		}
-		_device.DestroyBuffer(readback);
+		_device.DestroyBuffer(readback.buffer);
 		return pixels;
+	}
+
+	std::vector<std::byte> TerrainEditSession::ReadbackTexture(const rhi::TextureHandle texture, const uint32_t bytesPerPixel)
+	{
+		const TextureReadback readback{ IssueTextureReadback(texture) };
+		_device.WaitCpu(readback.sync);
+		return TakeTextureReadback(readback, bytesPerPixel);
+	}
+
+	bool TerrainEditSession::RequestComposedReadbackAsync(const uint32_t sectorX, const uint32_t sectorZ)
+	{
+		Sector* sector{ SectorAt(static_cast<int32_t>(sectorX), static_cast<int32_t>(sectorZ)) };
+		if (sector == nullptr || !sector->composedInitialized)
+		{
+			return false;
+		}
+		const uint32_t index{ sectorZ * _sectorsX + sectorX };
+		for (const AsyncComposedReadback& pending : _asyncReadbacks)
+		{
+			if (pending.sector == index && !pending.discarded)
+			{
+				return false; // 1 セクタにつき同時に 1 本(GPU の遅延がそのまま頻度の上限になる)
+			}
+		}
+		_asyncReadbacks.push_back(AsyncComposedReadback{ index, IssueTextureReadback(sector->composed), false });
+		return true;
+	}
+
+	void TerrainEditSession::CollectComposedReadbacks(std::vector<TerrainComposedReadback>& out)
+	{
+		for (size_t i = 0; i < _asyncReadbacks.size();)
+		{
+			AsyncComposedReadback& pending{ _asyncReadbacks[i] };
+			if (!_device.IsComplete(pending.readback.sync))
+			{
+				++i;
+				continue;
+			}
+			std::vector<std::byte> bytes{ TakeTextureReadback(pending.readback, 4) };
+			if (!pending.discarded && _sectorsX != 0 && bytes.size() >= kSamples * sizeof(float))
+			{
+				TerrainComposedReadback result{};
+				result.sectorX = pending.sector % _sectorsX;
+				result.sectorZ = pending.sector / _sectorsX;
+				result.heights.resize(kSamples);
+				std::memcpy(result.heights.data(), bytes.data(), kSamples * sizeof(float));
+				out.push_back(std::move(result));
+			}
+			_asyncReadbacks.erase(_asyncReadbacks.begin() + static_cast<std::ptrdiff_t>(i));
+		}
+	}
+
+	void TerrainEditSession::DiscardComposedReadbacks()
+	{
+		for (AsyncComposedReadback& pending : _asyncReadbacks)
+		{
+			pending.discarded = true;
+		}
+	}
+
+	void TerrainEditSession::DrainComposedReadbacks()
+	{
+		for (const AsyncComposedReadback& pending : _asyncReadbacks)
+		{
+			_device.WaitCpu(pending.readback.sync);
+			_device.DestroyBuffer(pending.readback.buffer);
+		}
+		_asyncReadbacks.clear();
 	}
 
 	bool TerrainEditSession::ReadbackComposed(const uint32_t sectorX, const uint32_t sectorZ, std::vector<float>& out)

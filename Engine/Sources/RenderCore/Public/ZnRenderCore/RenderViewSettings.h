@@ -103,10 +103,12 @@ namespace zen
 		DecalGizmos = 1u << 12,
 		/** プレイヤー開始地点のカプセルと向き矢印。 */
 		PlayerStartGizmos = 1u << 13,
+		/** スプラインの曲線と制御点・接線のハンドル。 */
+		SplineGizmos = 1u << 14,
 
 		All = PostProcessing | Bloom | DepthOfField | MotionBlur | AntiAliasing
 			| Ssao | Ssr | VolumetricFog | VolumetricClouds
-			| Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos,
+			| Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos | SplineGizmos,
 	};
 
 	[[nodiscard]] constexpr ShowFlags operator|(const ShowFlags a, const ShowFlags b) noexcept
@@ -146,6 +148,7 @@ namespace zen
 		case DebugDrawCategory::ReflectionProbeGizmo: return ShowFlags::ReflectionProbeGizmos;
 		case DebugDrawCategory::DecalGizmo: return ShowFlags::DecalGizmos;
 		case DebugDrawCategory::PlayerStartGizmo: return ShowFlags::PlayerStartGizmos;
+		case DebugDrawCategory::SplineGizmo: return ShowFlags::SplineGizmos;
 		case DebugDrawCategory::Default: break;
 		}
 		return ShowFlags::None;

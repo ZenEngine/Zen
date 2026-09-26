@@ -96,6 +96,16 @@ namespace ZenEditor.Reflection.Schema
                 }
             }
 
+            // record 名 → JSON(struct 既定のサブフィールドを schema の型で読むための索引)。
+            var records = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (JsonElement t in typesEl.EnumerateArray())
+            {
+                if (Category(t) == "record")
+                {
+                    records[t.GetProperty("name").GetString()!] = t;
+                }
+            }
+
             var types = new List<ZnType>();
             foreach (JsonElement t in typesEl.EnumerateArray())
             {
@@ -106,11 +116,11 @@ namespace ZenEditor.Reflection.Schema
                 }
                 else if (inInheritance.Contains(name))
                 {
-                    types.Add(BuildClass(name, t));
+                    types.Add(BuildClass(name, t, records));
                 }
                 else
                 {
-                    types.Add(BuildStruct(name, t));
+                    types.Add(BuildStruct(name, t, records));
                 }
             }
 
@@ -137,7 +147,7 @@ namespace ZenEditor.Reflection.Schema
             return new ZnEnum { Id = name, Name = name, Entries = entries };
         }
 
-        private static ZnClass BuildClass(string name, JsonElement t)
+        private static ZnClass BuildClass(string name, JsonElement t, IReadOnlyDictionary<string, JsonElement> records)
         {
             TypeId? baseId = t.TryGetProperty("super", out JsonElement sup)
                 ? new TypeId(sup.GetString()!)
@@ -157,11 +167,11 @@ namespace ZenEditor.Reflection.Schema
             }
             return new ZnClass
             {
-                Id = name, Name = name, BaseId = baseId, Fields = BuildFields(t), Requires = requires,
+                Id = name, Name = name, BaseId = baseId, Fields = BuildFields(t, records), Requires = requires,
                 DisallowMultiple = t.TryGetProperty("disallowMultiple", out JsonElement disallow) && disallow.ValueKind == JsonValueKind.True,
                 Constructible = !(t.TryGetProperty("constructible", out JsonElement constructible) && constructible.ValueKind == JsonValueKind.False),
                 AddComponentMenu = t.TryGetProperty("addComponentMenu", out JsonElement menu) && menu.GetString() is { Length: > 0 } menuPath ? menuPath : null,
-                InheritedDefaults = BuildFields(t, "inheritedDefaults"),
+                InheritedDefaults = BuildFields(t, records, "inheritedDefaults"),
                 FormerNames = ReadStrings(t, "formerNames"),
                 CreateMenu = t.TryGetProperty("createMenu", out JsonElement createMenu) && createMenu.GetString() is { Length: > 0 } createPath
                     ? createPath : null,
@@ -185,10 +195,11 @@ namespace ZenEditor.Reflection.Schema
             return list;
         }
 
-        private static ZnStruct BuildStruct(string name, JsonElement t) =>
-            new() { Id = name, Name = name, Fields = BuildFields(t) };
+        private static ZnStruct BuildStruct(string name, JsonElement t, IReadOnlyDictionary<string, JsonElement> records) =>
+            new() { Id = name, Name = name, Fields = BuildFields(t, records) };
 
-        private static IReadOnlyList<Property> BuildFields(JsonElement t, string propertyName = "fields")
+        private static IReadOnlyList<Property> BuildFields(
+            JsonElement t, IReadOnlyDictionary<string, JsonElement> records, string propertyName = "fields")
         {
             var fields = new List<Property>();
             if (t.TryGetProperty(propertyName, out JsonElement fieldsEl))
@@ -202,7 +213,7 @@ namespace ZenEditor.Reflection.Schema
                         Type = fieldType,
                         Flags = ReadFlags(f),
                         Meta = ReadMeta(f),
-                        Default = ReadDefault(f, fieldType),
+                        Default = ReadDefault(f, fieldType, records),
                         Aliases = ReadAliases(f),
                     });
                 }
@@ -260,37 +271,73 @@ namespace ZenEditor.Reflection.Schema
         }
 
         // フィールドの "default"(SchemaDump が C++ 初期化子から出力)を PropertyValue へ。無ければ null。
-        private static PropertyValue? ReadDefault(JsonElement f, ZnTypeRef type) =>
-            f.TryGetProperty("default", out JsonElement d) ? BuildDefault(d, type) : null;
+        private static PropertyValue? ReadDefault(
+            JsonElement f, ZnTypeRef type, IReadOnlyDictionary<string, JsonElement> records) =>
+            f.TryGetProperty("default", out JsonElement d) ? BuildDefault(d, type, records) : null;
 
-        private static PropertyValue BuildDefault(JsonElement d, ZnTypeRef type) => type.Kind switch
+        private static PropertyValue BuildDefault(
+            JsonElement d, ZnTypeRef type, IReadOnlyDictionary<string, JsonElement> records) => type.Kind switch
         {
             TypeKind.Bool => new ScalarValue(d.ValueKind == JsonValueKind.True),
             TypeKind.Int => new ScalarValue(d.TryGetInt64(out long l) ? l : 0L),
             TypeKind.Float => new ScalarValue(d.TryGetSingle(out float fv) ? fv : 0f),
             TypeKind.Double => new ScalarValue(d.TryGetDouble(out double dv) ? dv : 0d),
             TypeKind.Enum => new EnumValue(d.TryGetInt64(out long e) ? e : 0L),
-            TypeKind.Struct => BuildStructDefault(d),
+            TypeKind.Struct => BuildStructDefault(d, type.StructId?.Value, records),
+            TypeKind.Array when type.Element is { } element => BuildArrayDefault(d, element, records),
             _ => new ScalarValue(null),
         };
 
-        // struct 既定(JSON オブジェクト)。サブフィールド型は registry を辿らず JSON の種別から推定する
+        // 配列既定(SchemaDump は要素が scalar/enum/struct の配列だけ出す)。要素は要素型で読む。
+        private static ArrayValue BuildArrayDefault(
+            JsonElement d, ZnTypeRef element, IReadOnlyDictionary<string, JsonElement> records)
+        {
+            var array = new ArrayValue();
+            if (d.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in d.EnumerateArray())
+                {
+                    array.Items.Add(BuildDefault(item, element, records));
+                }
+            }
+            return array;
+        }
+
+        // struct 既定(JSON オブジェクト)。サブフィールドは struct の schema(records)の型で読む
+        // = enum は EnumValue・整数は long・配列は ArrayValue になる。schema に居ない名前だけ JSON の種別から推定する
         // (実在する struct 既定=Vector/Color/Quaternion は全て float。codec は schema 型で読むので寛容)。
-        private static StructValue BuildStructDefault(JsonElement obj)
+        private static StructValue BuildStructDefault(
+            JsonElement obj, string? structName, IReadOnlyDictionary<string, JsonElement> records)
         {
             var sv = new StructValue();
-            if (obj.ValueKind == JsonValueKind.Object)
+            if (obj.ValueKind != JsonValueKind.Object)
             {
-                foreach (JsonProperty p in obj.EnumerateObject())
+                return sv;
+            }
+            Dictionary<string, JsonElement>? fieldSchemas = null;
+            if (structName != null && records.TryGetValue(structName, out JsonElement record)
+                && record.TryGetProperty("fields", out JsonElement fieldsEl))
+            {
+                fieldSchemas = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (JsonElement f in fieldsEl.EnumerateArray())
                 {
-                    sv.Fields[p.Name] = p.Value.ValueKind switch
-                    {
-                        JsonValueKind.True or JsonValueKind.False => new ScalarValue(p.Value.GetBoolean()),
-                        JsonValueKind.Number => new ScalarValue(p.Value.GetDouble()),
-                        JsonValueKind.Object => BuildStructDefault(p.Value),
-                        _ => new ScalarValue(null),
-                    };
+                    fieldSchemas[f.GetProperty("name").GetString()!] = f;
                 }
+            }
+            foreach (JsonProperty p in obj.EnumerateObject())
+            {
+                if (fieldSchemas != null && fieldSchemas.TryGetValue(p.Name, out JsonElement fieldSchema))
+                {
+                    sv.Fields[p.Name] = BuildDefault(p.Value, ReadFieldType(fieldSchema), records);
+                    continue;
+                }
+                sv.Fields[p.Name] = p.Value.ValueKind switch
+                {
+                    JsonValueKind.True or JsonValueKind.False => new ScalarValue(p.Value.GetBoolean()),
+                    JsonValueKind.Number => new ScalarValue(p.Value.GetDouble()),
+                    JsonValueKind.Object => BuildStructDefault(p.Value, null, records),
+                    _ => new ScalarValue(null),
+                };
             }
             return sv;
         }

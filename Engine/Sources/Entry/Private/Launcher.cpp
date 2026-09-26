@@ -8,6 +8,7 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnEditorRuntime/AssetPlacementSubsystem.h>
 #include <ZnEditorRuntime/TerrainBrushSubsystem.h>
+#include <ZnEditorRuntime/SplineEditSubsystem.h>
 #include <ZnEditorRuntime/AssetThumbnailSubsystem.h>
 #include <ZnEditorRuntime/ViewportCaptureSubsystem.h>
 #include <ZnEditorRuntime/EditorEngine.h>
@@ -77,6 +78,11 @@ namespace zen
 		editorEngine.RegisterSubsystem<SceneSyncSubsystem>(
 			engineLoop.GetEditorWorld(), engineLoop.GetResourceManager(),
 			renderBinding, engineLoop.GetTickScheduler());
+		// スプラインの点/接線のハンドル(選択中の SplineComponent)。クリックと Delete は Picking が先にここへ渡し、
+		// ギズモは SceneSync の差し替え口で点を動かす。書き戻しは SplinePointsChangedMsg(エディタが Undo 1 件)。
+		editorEngine.RegisterSubsystem<SplineEditSubsystem>(
+			engineLoop.GetEditorWorld(), engineLoop.GetViewports(), engineLoop.GetClientList(),
+			engineLoop.GetTickScheduler());
 		editorEngine.RegisterSubsystem<EditorPickingSubsystem>(
 			engineLoop.GetRenderSystem(), renderBinding,
 			engineLoop.GetClientList(), engineLoop.GetTickScheduler());

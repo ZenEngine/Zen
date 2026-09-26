@@ -560,6 +560,65 @@ namespace
 		_session->End();
 	}
 
+	// ドラッグ中のカーソル追従用の非同期読み戻し(RequestComposedReadbackAsync / Collect / Discard)。
+	// 結果は同期の ReadbackComposed とビット一致・同じセクタは同時に 1 本・捨てた要求は出てこない・
+	// 未完了のまま End してもバッファを漏らさない(検証層のエラーなし)。
+	TEST_F(TerrainEditGpuTest, AsyncComposedReadbackMatchesSyncAndHonorsDiscard)
+	{
+		const std::vector<float> baseField(static_cast<size_t>(kW) * kH, 10.0f);
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+		std::vector<float> lod0{};
+		for (size_t n = 0; n < base.nodes.nodes.size(); ++n)
+		{
+			if (base.nodes.nodes[n].lod != 0) continue;
+			lod0.insert(lod0.end(), base.nodes.nodeHeights[n].begin(), base.nodes.nodeHeights[n].end());
+		}
+		ASSERT_TRUE(_session->Begin(*_resource, Span<const float>{ lod0.data(), lod0.size() }, 1.0f, 0.01f));
+		EXPECT_FALSE(_session->RequestComposedReadbackAsync(0, 0)); // 合成前は出さない(composed が未初期化)
+		RunEditPasses();
+		TerrainBrushParams params{};
+		params.mode = TerrainBrushMode::Raise;
+		params.radius = 4.0f;
+		params.hardness = 0.5f;
+		params.strength = 1.5f;
+		const TerrainBrushStamp stamp{ 64.0f, 64.0f, 1.0f };
+		_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ &stamp, 1 }, Vector3f{ 0.0f, 0.0f, 0.0f });
+		RunEditPasses();
+
+		ASSERT_TRUE(_session->RequestComposedReadbackAsync(0, 0));
+		EXPECT_FALSE(_session->RequestComposedReadbackAsync(0, 0)); // 未完了の間は 2 本目を出さない
+		_device->WaitIdle();
+		std::vector<TerrainComposedReadback> results{};
+		_session->CollectComposedReadbacks(results);
+		ASSERT_EQ(results.size(), 1u);
+		EXPECT_EQ(results[0].sectorX, 0u);
+		EXPECT_EQ(results[0].sectorZ, 0u);
+		std::vector<float> sync{};
+		ASSERT_TRUE(_session->ReadbackComposed(0, 0, sync));
+		ASSERT_EQ(results[0].heights.size(), sync.size());
+		EXPECT_EQ(std::memcmp(results[0].heights.data(), sync.data(), sync.size() * sizeof(float)), 0);
+		const size_t center{ static_cast<size_t>(64.0f / kSpacing) * kN + static_cast<size_t>(64.0f / kSpacing) };
+		EXPECT_GT(results[0].heights[center], 10.5f); // 盛った後の高さ(読み戻しがストロークの後に走った)
+		EXPECT_EQ(_session->PendingComposedReadbacks(), 0u);
+
+		// 捨てた要求は結果を出さない(バッファは完了後に解放)。捨てた後は同じセクタを出し直せる。
+		ASSERT_TRUE(_session->RequestComposedReadbackAsync(0, 0));
+		_session->DiscardComposedReadbacks();
+		ASSERT_TRUE(_session->RequestComposedReadbackAsync(0, 0));
+		_device->WaitIdle();
+		results.clear();
+		_session->CollectComposedReadbacks(results);
+		EXPECT_EQ(results.size(), 1u);
+		EXPECT_EQ(_session->PendingComposedReadbacks(), 0u);
+
+		// 未完了のまま End(DestroySectors が待ってから解放する)。
+		ASSERT_TRUE(_session->RequestComposedReadbackAsync(1, 0));
+		_session->End();
+		EXPECT_EQ(_session->PendingComposedReadbacks(), 0u);
+	}
+
 	// セッション外の層の変化を base 補正で追従させる(ProceduralLandscape.md §8.2 (e))。
 	// cooked = base + A_old + B。セッションは B に束縛(initial = B)。A が A_new に変わったら α_A·u_A·(A_new − A_old) を
 	// AdjustBase で足す → 合成 == cook(base + A_new + B)。加算順が cook と違うので float の差は ulp 程度を許容する。

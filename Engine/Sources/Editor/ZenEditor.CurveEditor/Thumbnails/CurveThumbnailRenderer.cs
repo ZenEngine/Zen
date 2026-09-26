@@ -4,7 +4,6 @@ using ZenEditor.AssetTools;
 using ZenEditor.Core.Assets;
 using ZenEditor.Curve;
 using ZenEditor.CurveEditor.Document;
-using ZenEditor.CurveEditor.Views;
 
 namespace ZenEditor.CurveEditor.Thumbnails
 {
@@ -14,8 +13,9 @@ namespace ZenEditor.CurveEditor.Thumbnails
     ///   <item>Float / Vector: カーブの形。時間 = キーの範囲、値 = 評価値の範囲(上下に余白)。Vector は X/Y/Z を軸色で重ねる。</item>
     ///   <item>LinearColor: 時間に沿ったグラデーション(線形 → sRGB。アルファは JPEG 化で市松の上に合成)。</item>
     /// </list>
-    /// 評価はエディタと同じ <see cref="CurveAssetDocument"/>(読み込み時の Auto 接線の再計算も同じ)、色の変換は
-    /// <see cref="CurveColorPreview"/> と同じ。画像は焼き込みなのでテーマに依らない固定色(暗色テーマの値)で描く。
+    /// 評価と色の変換はエディタと同じ <see cref="CurveAssetDocument"/>(読み込み時の Auto 接線の再計算・プレビュー帯と同じ
+    /// <see cref="CurveAssetDocument.DisplayColorAt"/>)。**背景スレッドで呼ばれるので Avalonia の型(ビュー・ブラシ)に触れない**。
+    /// 画像は焼き込みなのでテーマに依らない固定色(暗色テーマの値)で描く。
     /// </summary>
     public sealed class CurveThumbnailRenderer : ILocalThumbnailRenderer
     {
@@ -67,14 +67,14 @@ namespace ZenEditor.CurveEditor.Thumbnails
             for (int x = 0; x < Size; x++)
             {
                 double seconds = start + (end - start) * (x + 0.5) / Size;
-                Avalonia.Media.Color c = CurveColorPreview.DisplayColorAt(doc, seconds);
+                (byte r, byte g, byte b, byte a) = doc.DisplayColorAt(seconds);
                 for (int y = 0; y < Size; y++)
                 {
                     int i = (y * Size + x) * 4;
-                    rgba[i] = c.R;
-                    rgba[i + 1] = c.G;
-                    rgba[i + 2] = c.B;
-                    rgba[i + 3] = c.A;
+                    rgba[i] = r;
+                    rgba[i + 1] = g;
+                    rgba[i + 2] = b;
+                    rgba[i + 3] = a;
                 }
             }
             return new LocalThumbnail(rgba, Size, Size);

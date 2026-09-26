@@ -80,5 +80,15 @@ namespace ZenEditor.App.Viewport
         public event Action<AssetId, TerrainLayerOp, float>? LayerOpRequested;
 
         public void RequestLayerOp(AssetId id, TerrainLayerOp op, float value = 0.0f) => LayerOpRequested?.Invoke(id, op, value);
+
+        /// <summary>層の名前変更の要求(行のその場編集 / F2 / 右クリック「Rename」の確定)。</summary>
+        public event Action<AssetId, string>? RenameLayerRequested;
+
+        public void RequestRenameLayer(AssetId id, string name) => RenameLayerRequested?.Invoke(id, name);
+
+        /// <summary>層を EditLayers の添字 index へ動かす要求(行のドラッグ)。</summary>
+        public event Action<AssetId, int>? MoveLayerToRequested;
+
+        public void RequestMoveLayerTo(AssetId id, int index) => MoveLayerToRequested?.Invoke(id, index);
     }
 }

@@ -38,6 +38,9 @@ namespace ZenEditor.UI
         IMenuSection AddSubMenu(string entryId, string childMenuId, string label,
             int order = IMenuGroup.OrderAuto, System.Func<CommandContext, bool>? isVisible = null);
 
+        /// <summary>このセクションの見出し(区切り線の位置に出すカテゴリ名)を付ける。</summary>
+        IMenuSection Title(string title);
+
         /// <summary>別セクションへ移る（チェーン継続用）。</summary>
         IMenuSection Section(string name);
 
@@ -125,6 +128,12 @@ namespace ZenEditor.UI
                 Order = Resolve(order),
                 IsVisible = isVisible,
             });
+            return this;
+        }
+
+        public IMenuSection Title(string title)
+        {
+            _service.SetSectionTitle(_menuId, _section, title);
             return this;
         }
 

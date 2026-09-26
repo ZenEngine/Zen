@@ -347,4 +347,22 @@ namespace zen
 		const auto it{ _toEditor.find(nativeRaw) };
 		return it != _toEditor.end() ? it->second : 0;
 	}
+
+	uint64_t SceneSyncWorldApplier::ToEditorComponentId(const ComponentHandle component) const
+	{
+		// 逆引き表は持たない: 呼ぶのはビューポート編集の送信(ドラッグの開始/確定と間引いたライブ)だけで、走査で足りる。
+		// 失効したハンドルは serial が再利用されないので誤って一致しない。
+		if (!component.IsValid())
+		{
+			return 0;
+		}
+		for (const auto& [editorId, handle] : _componentToNative)
+		{
+			if (handle == component)
+			{
+				return editorId;
+			}
+		}
+		return 0;
+	}
 }

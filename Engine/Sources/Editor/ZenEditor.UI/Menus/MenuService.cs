@@ -17,6 +17,12 @@ namespace ZenEditor.UI
         void AddItem(string menuId, MenuItemEntry entry);
 
         /// <summary>
+        /// セクションの見出し(区切り線の位置に出すカテゴリ名)。null = 見出しなし(ただの区切り線)。
+        /// 見出しのあるセクションは先頭のセクションでも見出しを出す。
+        /// </summary>
+        void SetSectionTitle(string menuId, string section, string? title);
+
+        /// <summary>
         /// メニュー項目を「開いた時」に動的生成するプロバイダを登録する(静的 <see cref="AddItem"/> と併用可・
         /// Build 時に合流)。作成可能型のように**実行時に列挙**する項目に使い、登録=Contribute 順への依存を無くす。
         /// </summary>
@@ -54,6 +60,7 @@ namespace ZenEditor.UI
         private readonly Dictionary<string, Func<CommandContext, IEnumerable<MenuItemEntry>>> _dynamicProviders = new();
         private readonly Dictionary<string, (Func<CommandContext, IEnumerable<MenuTreeItem>> Provider, string Section)> _treeProviders = new();
         private readonly Dictionary<string, string?> _labels = new();
+        private readonly Dictionary<(string MenuId, string Section), string> _sectionTitles = new();
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;
 
@@ -94,6 +101,19 @@ namespace ZenEditor.UI
             string section = "Tree")
         {
             _treeProviders[rootId] = (provider, section);
+            Changed?.Invoke();
+        }
+
+        public void SetSectionTitle(string menuId, string section, string? title)
+        {
+            if (string.IsNullOrEmpty(title))
+            {
+                _sectionTitles.Remove((menuId, section));
+            }
+            else
+            {
+                _sectionTitles[(menuId, section)] = title;
+            }
             Changed?.Invoke();
         }
 
@@ -168,6 +188,7 @@ namespace ZenEditor.UI
                 .GroupBy(e => e.Section)
                 .Select(g => new
                 {
+                    Title = _sectionTitles.GetValueOrDefault((menuId, g.Key)),
                     MinOrder = g.Min(e => e.Order),
                     Items = g.OrderBy(e => e.Order).ToList(),
                 })
@@ -177,7 +198,11 @@ namespace ZenEditor.UI
             var nodes = new List<MenuNode>();
             for (int s = 0; s < sections.Count; ++s)
             {
-                if (s > 0)
+                if (sections[s].Title is { } title)
+                {
+                    nodes.Add(MenuNode.SectionHeader(title)); // 区切り線の位置にカテゴリ名(先頭でも出す)
+                }
+                else if (s > 0)
                 {
                     nodes.Add(MenuNode.Separator);
                 }
@@ -213,6 +238,7 @@ namespace ZenEditor.UI
                     IsEnabled = true,
                     Command = new InlineMenuCommand(entry.Execute, context),
                     IsChecked = entry.IsChecked?.Invoke(context),
+                    ReadIsChecked = ReadChecked(entry, context),
                 };
             }
 
@@ -236,6 +262,7 @@ namespace ZenEditor.UI
                 IsEnabled = enabled,
                 Command = command,
                 IsChecked = entry.IsChecked?.Invoke(context),
+                ReadIsChecked = ReadChecked(entry, context),
                 InputGesture = entry.CommandId != null ? _keymap.PrimaryChord(entry.CommandId) : null,
             };
         }
@@ -264,6 +291,9 @@ namespace ZenEditor.UI
         }
 
         /// <summary>動的メニュー項目のクリックを、登録済みコマンドを介さず直接アクションで実行するアダプタ。</summary>
+        private static Func<bool>? ReadChecked(MenuItemEntry entry, CommandContext context) =>
+            entry.IsChecked is { } isChecked ? () => isChecked(context) : null;
+
         private sealed class InlineMenuCommand : ICommand
         {
             private readonly Action<CommandContext> _execute;

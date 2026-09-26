@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -32,6 +32,9 @@ namespace ZenEditor.Material.Compiler
             _shaderSourceDirectory = FindShaderSourceDirectory();
         }
 
+        /// <summary>import 解決に使うシェーダソースのルート(Shaders/Private)。見つからなければ null。ここへは書き込まない。</summary>
+        public string? ShaderSourceDirectory => _shaderSourceDirectory;
+
         public bool IsAvailable =>
             _shaderCompilerPath != null
             && File.Exists(_shaderCompilerPath)
@@ -45,8 +48,11 @@ namespace ZenEditor.Material.Compiler
                 return new[] { new MaterialDiagnostic(null, DiagnosticSeverity.Warning, "Zen-ShaderCompiler.exe または ZenMaterial.slang が見つからず検証をスキップしました。") };
             }
 
-            string temp = Path.Combine(_shaderSourceDirectory!, $"__zen_mat_{Guid.NewGuid():N}.slang");
+            // 一時ソースは OS の一時フォルダへ置き、import(ZnShaders.*)は --search-path で解決させる。
+            // シェーダのソースツリー(Shaders/Private)へ書くと、プロセスが途中で落ちた/殺されたときに残骸が残り、
+            // ShaderBuild がそれを本物のシェーダとして拾ってビルドが壊れる(Custom ノードの壊れたコード等)。
             string tempDir = Path.Combine(Path.GetTempPath(), "ZenEditorMaterialValidation", Guid.NewGuid().ToString("N"));
+            string temp = Path.Combine(tempDir, "MaterialValidation.slang");
             try
             {
                 Directory.CreateDirectory(tempDir);
@@ -75,7 +81,6 @@ namespace ZenEditor.Material.Compiler
             }
             finally
             {
-                try { File.Delete(temp); } catch { /* best effort */ }
                 try { Directory.Delete(tempDir, recursive: true); } catch { /* best effort */ }
             }
         }
@@ -105,6 +110,8 @@ namespace ZenEditor.Material.Compiler
             psi.ArgumentList.Add("sm_6_6");
             psi.ArgumentList.Add("--format");
             psi.ArgumentList.Add("dxil");
+            psi.ArgumentList.Add("--search-path");
+            psi.ArgumentList.Add(_shaderSourceDirectory!);
 
             using var process = Process.Start(psi)!;
             string stderr = process.StandardError.ReadToEnd();

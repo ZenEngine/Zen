@@ -10,6 +10,7 @@
 #include <ZnEngine/Components/MeshColliderComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Components/PlayerStartComponent.h>
+#include <ZnEngine/Components/SplineComponent.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Debug/CollisionDebugDraw.h>
 #include <ZnEngine/Entity/World.h> // MeshCollider の形状ソース解決(同エンティティの StaticMesh)
@@ -31,6 +32,7 @@ namespace zen
 		const LinearColor kColliderColor{ 0.3f, 1.0f, 0.4f, 1.0f }; // 緑
 		const LinearColor kDecalColor{ 1.0f, 0.45f, 0.85f, 1.0f };  // マゼンタ
 		const LinearColor kPlayerStartColor{ 0.4f, 0.6f, 1.0f, 1.0f }; // 青
+		const LinearColor kSplineColor{ 1.0f, 0.55f, 0.15f, 1.0f };    // 橙
 
 		// 選択中は明るく(強調)、非選択(viz.Mode 2 の全表示)は落ち着いた色。
 		[[nodiscard]] LinearColor Emphasize(const LinearColor& base, const bool selected)
@@ -360,6 +362,50 @@ namespace zen
 				DebugDraw::Arrow(transform.translation, transform.translation + forward * (kRadius * 3.0f), color);
 			}
 		};
+
+		//------------------------------------------------------------------
+		// Spline: 曲線そのもの(区間ごとに等分した折れ線)。制御点と接線のハンドルは画面一定サイズが要るので
+		// カメラを知るエディタ側(SplineEditSubsystem)が描く。
+		//------------------------------------------------------------------
+		static CVarInt GCVarVizSpline(u8"viz.Spline", 1,
+			u8"スプラインの曲線を表示(viz.Mode でゲート): 0=Off 1=On");
+
+		class SplineVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return SplineComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizSpline.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::SplineGizmo; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const SplineCurve& curve{ static_cast<const SplineComponent&>(component).Curve() };
+				const uint32_t segments{ curve.NumSegments() };
+				if (segments == 0)
+				{
+					return;
+				}
+				const LinearColor color{ Emphasize(kSplineColor, selected) };
+				const auto toWorld{ [&transform](const Vector3f& local)
+				{
+					return transform.translation + transform.rotation.RotateVector(transform.scale * local);
+				} };
+				// 区間あたりの分割数は弧長表と同じ(形の見え方と距離の問い合わせが同じ解像度になる)。
+				constexpr uint32_t kSteps{ SplineCurve::kSamplesPerSegment };
+				Vector3f previous{ toWorld(curve.Position(0.0f)) };
+				for (uint32_t s{ 0 }; s < segments; ++s)
+				{
+					for (uint32_t j{ 1 }; j <= kSteps; ++j)
+					{
+						const float key{ static_cast<float>(s) + static_cast<float>(j) / static_cast<float>(kSteps) };
+						const Vector3f current{ toWorld(curve.Position(key)) };
+						DebugDraw::Line(previous, current, color);
+						previous = current;
+					}
+				}
+			}
+		};
 	}
 
 	void RegisterEngineVisualizers(ResourceManager& resources)
@@ -374,5 +420,6 @@ namespace zen
 		registry.Register(std::make_unique<CapsuleColliderVisualizer>());
 		registry.Register(std::make_unique<MeshColliderVisualizer>(resources));
 		registry.Register(std::make_unique<PlayerStartVisualizer>());
+		registry.Register(std::make_unique<SplineVisualizer>());
 	}
 }

@@ -144,4 +144,34 @@ namespace
 			zenProduct.RotateVector(probe),
 			DirectX::XMVector3Rotate(directXProbe, directXProduct));
 	}
+	// FromLookRotation: ローカル +Z → forward、+Y → up(直交化後)。正規化・直交性・退化(up と平行)を確かめる。
+	TEST(QuaternionTest, FromLookRotationMapsLocalAxesToForwardAndUp)
+	{
+		const zen::Vector3f forward{ 1.0f, 2.0f, -0.5f };
+		const zen::Vector3f up{ 0.0f, 1.0f, 0.0f };
+		const zen::Quaternion rotation{ zen::Quaternion::FromLookRotation(forward, up) };
+		const zen::Vector3f expectedForward{ forward / forward.Length() };
+		ExpectVector3Near(rotation.RotateVector(zen::Vector3f{ 0.0f, 0.0f, 1.0f }), expectedForward, 1.0e-5f);
+		// +Y は forward に直交し、up 側を向く(forward と up の張る面の中)。
+		const zen::Vector3f mappedUp{ rotation.RotateVector(zen::Vector3f{ 0.0f, 1.0f, 0.0f }) };
+		EXPECT_NEAR(zen::Vector3f::Dot(mappedUp, expectedForward), 0.0f, 1.0e-5f);
+		EXPECT_GT(zen::Vector3f::Dot(mappedUp, up), 0.0f);
+		EXPECT_NEAR(zen::Vector3f::Dot(zen::Vector3f::Cross(expectedForward, up), mappedUp), 0.0f, 1.0e-5f);
+		// +X = up × forward(右手系でも左手系でも同じ式 = 行列式 +1 の回転)。
+		const zen::Vector3f right{ zen::Vector3f::Cross(up, expectedForward) };
+		ExpectVector3Near(rotation.RotateVector(zen::Vector3f{ 1.0f, 0.0f, 0.0f }), right / right.Length(), 1.0e-5f);
+		const float norm{ rotation.Dot(rotation) };
+		EXPECT_NEAR(norm, 1.0f, 1.0e-5f);
+
+		// 既定の向き(forward = +Z, up = +Y)は単位回転。
+		const zen::Quaternion identity{ zen::Quaternion::FromLookRotation(zen::Vector3f{ 0.0f, 0.0f, 3.0f }, up) };
+		ExpectVector3Near(identity.RotateVector(zen::Vector3f{ 0.3f, -0.2f, 0.7f }), zen::Vector3f{ 0.3f, -0.2f, 0.7f }, 1.0e-5f);
+
+		// up と平行な forward でも壊れない(真上を向く)。
+		const zen::Quaternion straightUp{ zen::Quaternion::FromLookRotation(up, up) };
+		ExpectVector3Near(straightUp.RotateVector(zen::Vector3f{ 0.0f, 0.0f, 1.0f }), up, 1.0e-5f);
+
+		// forward ゼロは単位回転。
+		EXPECT_EQ(zen::Quaternion::FromLookRotation(zen::Vector3f{ 0.0f, 0.0f, 0.0f }, up), zen::Quaternion::Identity);
+	}
 }

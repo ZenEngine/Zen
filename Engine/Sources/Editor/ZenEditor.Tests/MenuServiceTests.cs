@@ -133,6 +133,29 @@ namespace ZenEditor.Tests
             Assert.Equal("Visible", nodes[0].Label);
         }
 
+        // セクション見出し(UE と同じく区切り線の位置にカテゴリ名): 見出しのあるセクションは先頭でも見出しを出し、
+        // 見出しの無いセクションは従来どおりの区切り線。他の貢献が同じセクションへ足した項目も同じ見出しの下に入る。
+        [Fact]
+        public void Build_SectionTitle_ReplacesTheSeparator_EvenForTheFirstSection()
+        {
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "cut", "Cut");
+            Cmd(commands, "paste", "Paste");
+            Cmd(commands, "hide", "Hide");
+            Cmd(commands, "plugin", "Plugin Action");
+            menus.Menu("Ctx").Section("Edit").Title("Edit").Add("cut");
+            menus.Menu("Ctx").Section("Visibility").Title("Visibility").Add("hide");
+            menus.Menu("Ctx").Section("Plugins").Add("plugin"); // 見出しなし
+            menus.Menu("Ctx").Section("Edit").Add("paste");       // 別の貢献が同じセクションへ
+
+            var nodes = menus.Build("Ctx", Ctx());
+
+            Assert.Equal(new[] { "[Edit]", "Cut", "Paste", "[Visibility]", "Hide", "---", "Plugin Action" },
+                nodes.Select(n => n.IsSectionHeader ? $"[{n.Label}]" : n.IsSeparator ? "---" : n.Label));
+            Assert.Equal(4, MenuSearch.CountItems(nodes)); // 見出しは項目に数えない
+            Assert.Empty(MenuSearch.Filter(nodes, "Edit")); // 見出しは検索に当たらない
+        }
+
         [Fact]
         public void Build_CommandCanExecute_ControlsIsEnabled()
         {

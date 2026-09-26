@@ -264,14 +264,8 @@ namespace ZenEditor.Controls.Curves
             f.Items.Add(Item("Unify Broken Tangents", s.UnifyTangentsOfSelected));
             if (s.CanWeightSelected)
             {
-                bool weighted = s.SelectedWeightedState == true;
-                f.Items.Add(new MenuItem
-                {
-                    Header = "Weighted Tangents",
-                    ToggleType = MenuItemToggleType.CheckBox,
-                    IsChecked = weighted,
-                    Command = new ActionCommand(() => s.SetWeightedOfSelected(!weighted)),
-                });
+                f.Items.Add(CheckMenuItem.Create("Weighted Tangents",
+                    () => s.SelectedWeightedState == true, v => s.SetWeightedOfSelected(v)));
                 f.Items.Add(Item("Reset Weights", s.ResetWeightsOfSelected));
             }
             return f;

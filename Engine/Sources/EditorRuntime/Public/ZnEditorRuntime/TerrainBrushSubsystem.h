@@ -21,6 +21,7 @@ namespace zen
 	class RenderSceneBinder;
 	class ResourceManager;
 	class TerrainHeightSampler;
+	struct TerrainComposedReadback;
 	class World;
 
 	/**
@@ -73,6 +74,11 @@ namespace zen
 		* writePhysics=false = 地形の GPU 実体が差し替わった後(物理高さは新しい実体の物なので書かない)。
 		*/
 		void FinishStroke(bool writePhysics = true);
+		/**
+		* ドラッグ中: 触ったセクタの合成高さを非同期で読み戻し、届いた分を CPU 高さ(当たりのレイマーチが読む物理高さの配列)
+		* へ書く = カーソルの当たりと円の中心が盛った面に追従する。Body の作り直しはしない(確定は FinishStroke)。
+		*/
+		void TrackStrokeHeights();
 		void ServiceProbe();                // terrain.probe コンソール要求を主スレッドで処理
 		void ServiceErosion();              // 侵食ベイク(TerrainErosionBakeMsg)の開始・進行通知・完了後の書き戻し
 		void FinishErosion();
@@ -130,6 +136,7 @@ namespace zen
 		uint32_t _strokeId{ 0 };
 		std::unique_ptr<TerrainHeightSampler> _sampler{}; // 交点計算用(物理高さ = ストローク終了ごとに合成結果で更新)
 		std::vector<TerrainBrushStamp> _frameStamps{};
+		std::vector<TerrainComposedReadback> _asyncHeights{}; // TrackStrokeHeights の受け皿(毎フレーム使い回す)
 
 		// ---- 侵食ベイク(ProceduralLandscape.md §9 L7)----
 		TerrainErosionParams _erosionParams{};

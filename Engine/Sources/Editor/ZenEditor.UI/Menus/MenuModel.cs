@@ -65,6 +65,10 @@ namespace ZenEditor.UI
     {
         public string Label { get; init; } = string.Empty;
         public string? Icon { get; init; }
+        /// <summary>
+        /// 区切り。<see cref="Label"/> が空でなければセクションの見出し(区切り線の位置にカテゴリ名を出す)。
+        /// 見出しも区切りなので押せない・検索や項目数には数えない。
+        /// </summary>
         public bool IsSeparator { get; init; }
         public bool IsEnabled { get; init; } = true;
         public ICommand? Command { get; init; }
@@ -72,12 +76,24 @@ namespace ZenEditor.UI
         /// <summary>チェック可能項目の現在値(null = 非チェック項目=通常表示)。</summary>
         public bool? IsChecked { get; init; }
 
+        /// <summary>
+        /// チェック状態の読み直し(開いたまま切り替えたときに表示を真実へ合わせる。null なら <see cref="IsChecked"/> の固定値)。
+        /// チェック項目は押してもメニューを閉じない(<c>ZenEditor.Controls.CheckMenuItem</c>)。
+        /// </summary>
+        public System.Func<bool>? ReadIsChecked { get; init; }
+
         /// <summary>ショートカット表示（中立 chord）。UI 層が KeyGesture へ変換して右寄せ表示する。</summary>
         public KeyChord? InputGesture { get; init; }
 
         public IReadOnlyList<MenuNode> Children { get; init; } = System.Array.Empty<MenuNode>();
 
         public static MenuNode Separator { get; } = new() { IsSeparator = true };
+
+        /// <summary>セクションの見出し(<see cref="IsSeparator"/> かつ <see cref="Label"/> = 見出し文字)。</summary>
+        public static MenuNode SectionHeader(string title) => new() { IsSeparator = true, Label = title };
+
+        /// <summary>見出し付きの区切りか。</summary>
+        public bool IsSectionHeader => IsSeparator && Label.Length > 0;
     }
 
     /// <summary>

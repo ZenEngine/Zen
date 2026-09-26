@@ -27,6 +27,8 @@ namespace Zen
             // メッシュ内包コリジョンのテスト: cooked メッシュ資産の生成(MeshCook)と封筒読み(Asset)。
             conf.AddPrivateDependency<MeshCookProject>(target);
             conf.AddPrivateDependency<AssetProject>(target);
+            // 地形の読み直しで当たりを結線し直すテスト: 地形 product の生成(TerrainCook の純関数 + WriteTerrainProduct)。
+            conf.AddPrivateDependency<TerrainCookProject>(target);
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }
     }

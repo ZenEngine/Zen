@@ -436,6 +436,7 @@ namespace ZenEditor.DetailPanel
             delete.Click += (_, _) => elementRow.RemoveAction?.Invoke();
 
             var flyout = new MenuFlyout();
+            flyout.Items.Add(new ZenEditor.UI.MenuSectionHeader("配列の要素")); // 右クリックメニュー共通の見出し
             flyout.Items.Add(insert);
             flyout.Items.Add(duplicate);
             flyout.Items.Add(delete);

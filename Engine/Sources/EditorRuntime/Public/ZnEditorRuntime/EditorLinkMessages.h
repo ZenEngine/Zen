@@ -619,6 +619,42 @@ namespace zen
 		ZNPROPERTY(Field = 8)  Vector3f scale{ 1.0f, 1.0f, 1.0f };
 	};
 
+	/** スプラインの制御点 1 つ(SplinePoint のローカル空間の値。type = SplinePointType)。 */
+	ZNSTRUCT(Product)
+	struct SplinePointWire final
+	{
+		ZNPROPERTY(Field = 1)  float positionX{ 0.0f };
+		ZNPROPERTY(Field = 2)  float positionY{ 0.0f };
+		ZNPROPERTY(Field = 3)  float positionZ{ 0.0f };
+		ZNPROPERTY(Field = 4)  float arriveX{ 0.0f };
+		ZNPROPERTY(Field = 5)  float arriveY{ 0.0f };
+		ZNPROPERTY(Field = 6)  float arriveZ{ 0.0f };
+		ZNPROPERTY(Field = 7)  float leaveX{ 0.0f };
+		ZNPROPERTY(Field = 8)  float leaveY{ 0.0f };
+		ZNPROPERTY(Field = 9)  float leaveZ{ 0.0f };
+		ZNPROPERTY(Field = 10) uint8_t type{ 0 };
+		ZNPROPERTY(Field = 11) uint8_t _reserved0{ 0 };  // 4B 整列(パディング決定性)
+		ZNPROPERTY(Field = 12) uint16_t _reserved1{ 0 };
+	};
+
+	/**
+	* ランタイム → エディタ: ビューポートのハンドル操作で変えたスプラインの点列(SplineComponent._points の全量)。
+	* phase = GizmoTransformPhase(Begin=0 操作前の値 / Live=1 操作中(間引き)/ Commit=2 確定)。TransformChangedMsg と
+	* 同じ 3 相で、エディタは Begin を Undo の基準に控え、Live は Undo に積まず反映、Commit で 1 件の Undo にする。
+	* componentId = エディタのセッションのコンポーネント id(同じ Entity に Spline が複数あっても個体を取り違えない)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct SplinePointsChangedMsg final
+	{
+		ZNPROPERTY(Field = 1)  uint64_t entityId{ 0 };
+		ZNPROPERTY(Field = 2)  uint64_t componentId{ 0 };
+		ZNPROPERTY(Field = 3)  uint8_t phase{ 0 };
+		ZNPROPERTY(Field = 4)  uint8_t _reserved0{ 0 };  // 8B 整列(パディング決定性)
+		ZNPROPERTY(Field = 5)  uint16_t _reserved1{ 0 };
+		ZNPROPERTY(Field = 6)  uint32_t _reserved2{ 0 };
+		ZNPROPERTY(Field = 7)  ProductSpan<SplinePointWire> points{};
+	};
+
 	/** ランタイム → エディタのコマンド転送(Ctrl+Z 等のフォーカス外コマンド)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct EditorCommandMsg final

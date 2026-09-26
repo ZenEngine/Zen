@@ -329,3 +329,30 @@ TEST(SceneSyncWorldApplierTest, EntityLifecycle_MapsEditorIdsBothWays)
 	f.applier->AttachComponent(2, "PointLightComponent", ZtfsDoc{}.Bytes(), 10); // 落ちない・何も作らない
 	EXPECT_EQ(f.world.GetEntity(EntityHandle{ childRaw }), nullptr);
 }
+
+// ビューポートでの編集(スプラインのハンドル等)の書き戻し先: 実行時の個体 → エディタのコンポーネント id。
+TEST(SceneSyncWorldApplierTest, ComponentHandles_MapBackToEditorComponentIds)
+{
+	Fixture f{};
+	f.applier->Spawn(1, 0, 0, "lamps");
+	f.applier->AttachComponent(1, "PointLightComponent", ZtfsDoc{}.Float("_intensity", 1.0f).Bytes(), 10);
+	f.applier->AttachComponent(1, "PointLightComponent", ZtfsDoc{}.Float("_intensity", 2.0f).Bytes(), 11);
+
+	std::vector<ComponentHandle> lights{};
+	f.Native(1)->ForEachComponent([&lights](EntityComponent& component)
+	{
+		if (Cast<PointLightComponent>(&component) != nullptr)
+		{
+			lights.push_back(component.GetComponentHandle());
+		}
+	});
+	ASSERT_EQ(lights.size(), 2u);
+	EXPECT_EQ(f.applier->ToEditorComponentId(lights[0]), 10u);
+	EXPECT_EQ(f.applier->ToEditorComponentId(lights[1]), 11u); // 同型でも個体ごと
+	EXPECT_EQ(f.applier->ToEditorComponentId(ComponentHandle{}), 0u);
+
+	// 外した個体はもう引けない(serial は再利用されない)。
+	f.applier->DetachComponent(1, "PointLightComponent", 10);
+	EXPECT_EQ(f.applier->ToEditorComponentId(lights[0]), 0u);
+	EXPECT_EQ(f.applier->ToEditorComponentId(lights[1]), 11u);
+}

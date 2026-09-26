@@ -2,6 +2,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using ZenEditor.CurveEditor.Document;
 
 namespace ZenEditor.CurveEditor.Views
@@ -17,8 +18,10 @@ namespace ZenEditor.CurveEditor.Views
 
         private const double SampleStep = 2; // px
         private const double CheckerSize = 6;
-        private static readonly IBrush CheckerLight = new SolidColorBrush(Color.FromRgb(0xCC, 0xCC, 0xCC));
-        private static readonly IBrush CheckerDark = new SolidColorBrush(Color.FromRgb(0x88, 0x88, 0x88));
+        // 不変ブラシ = スレッドを問わず作れる(SolidColorBrush は UI スレッド専用。静的初期化子で作ると、別スレッドが
+        // この型に最初に触れたとき型初期化が失敗し、以後この型が使えなくなる)。
+        private static readonly IBrush CheckerLight = new ImmutableSolidColorBrush(Color.FromRgb(0xCC, 0xCC, 0xCC));
+        private static readonly IBrush CheckerDark = new ImmutableSolidColorBrush(Color.FromRgb(0x88, 0x88, 0x88));
 
         private CurveAssetDocument? _subscribed;
 
@@ -45,23 +48,12 @@ namespace ZenEditor.CurveEditor.Views
             }
         }
 
-        /// <summary>秒位置の表示色(線形 RGBA → sRGB 8bit。範囲外はクランプ)。テストからも使う。</summary>
+        /// <summary>秒位置の表示色(<see cref="CurveAssetDocument.DisplayColorAt"/> を Avalonia の色へ)。テストからも使う。</summary>
         public static Color DisplayColorAt(CurveAssetDocument doc, double seconds)
         {
-            float r = doc.Evaluate(0, seconds);
-            float g = doc.ChannelCount > 1 ? doc.Evaluate(1, seconds) : r;
-            float b = doc.ChannelCount > 2 ? doc.Evaluate(2, seconds) : r;
-            float a = doc.ChannelCount > 3 ? doc.Evaluate(3, seconds) : 1f;
-            return Color.FromArgb(ToByte(a), ToByte(LinearToSrgb(r)), ToByte(LinearToSrgb(g)), ToByte(LinearToSrgb(b)));
+            (byte r, byte g, byte b, byte a) = doc.DisplayColorAt(seconds);
+            return Color.FromArgb(a, r, g, b);
         }
-
-        private static double LinearToSrgb(double c)
-        {
-            c = Math.Clamp(c, 0, 1);
-            return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.Pow(c, 1 / 2.4) - 0.055;
-        }
-
-        private static byte ToByte(double v) => (byte)Math.Round(Math.Clamp(v, 0, 1) * 255);
 
         public override void Render(DrawingContext context)
         {
@@ -87,7 +79,7 @@ namespace ZenEditor.CurveEditor.Views
             {
                 double tick = doc.Time.PixelToTick((x + SampleStep * 0.5) * scale);
                 Color color = DisplayColorAt(doc, doc.Rate.TicksToSeconds(tick));
-                context.FillRectangle(new SolidColorBrush(color), new Rect(x, 0, Math.Min(SampleStep, bounds.Width - x), bounds.Height));
+                context.FillRectangle(new ImmutableSolidColorBrush(color), new Rect(x, 0, Math.Min(SampleStep, bounds.Width - x), bounds.Height));
             }
         }
     }

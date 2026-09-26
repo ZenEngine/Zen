@@ -97,6 +97,11 @@ namespace zen
 		return _applier != nullptr ? _applier->ToEditorId(nativeRaw) : 0;
 	}
 
+	uint64_t SceneSyncSubsystem::ToEditorComponentId(const ComponentHandle component) const
+	{
+		return _applier != nullptr ? _applier->ToEditorComponentId(component) : 0;
+	}
+
 	namespace
 	{
 		// ワールド AABB の合成(min/max は Windows マクロと衝突するため std:: を使わず素の比較)。
@@ -633,6 +638,25 @@ namespace zen
 		// 共有状態の同期は選択の有無に関係なく毎フレーム(このティックがギズモ Update の前で最適)。
 		SyncGizmoState();
 
+		// ギズモ対象の差し替え(スプラインの点など): 持っている間は entity への追従をやめて差し替え側へ回す。
+		// 手放した瞬間だけ、表示を選択 entity の有無へ戻す(毎フレーム書くと gizmo.show の単体確認を潰す)。
+		const bool overrideOwns{ _gizmoOverride != nullptr && _gizmoOverride->OwnsGizmo() };
+		const bool overrideReleased{ _overrideOwnedGizmo && !overrideOwns };
+		_overrideOwnedGizmo = overrideOwns;
+		if (overrideOwns)
+		{
+			if (!TransformGizmo::Get().IsDragging())
+			{
+				_gizmoOverride->FollowGizmo(TransformGizmo::Get());
+			}
+			TransformGizmo::Get().SetVisible(true);
+			return;
+		}
+		if (overrideReleased)
+		{
+			TransformGizmo::Get().SetVisible(_gizmoTargetNative != 0);
+		}
+
 		// ギズモ⇔選択エンティティの連動(描画=ギズモ Update の前): 非ドラッグ中はエンティティへ追従
 		// (エディタ側の transform 編集にも追随)。対象が消えていたら隠す。
 		if (_gizmoTargetNative == 0)
@@ -666,12 +690,26 @@ namespace zen
 		//
 		// ギズモにはドラッグ開始/終了の通知が無いので、前フレームとの比較でエッジを見る:
 		//   立ち上がり = Begin(ドラッグ**前**の値。Undo の基準)/ ドラッグ中 = Live(間引き)/ 立ち下がり = Commit。
-		const bool dragging{ _gizmoTargetNative != 0 && TransformGizmo::Get().IsDragging() };
+		// ドラッグの持ち主(entity / 差し替え側)は立ち上がりで決める。
+		const bool gizmoDragging{ TransformGizmo::Get().IsDragging() };
 		const bool wasDragging{ _wasGizmoDragging };
+		const bool overrideOwns{ _gizmoOverride != nullptr && _gizmoOverride->OwnsGizmo() };
+		const bool dragging{ !gizmoDragging ? false
+			: wasDragging ? (_overrideDragging || _gizmoTargetNative != 0)
+			: (overrideOwns || _gizmoTargetNative != 0) };
 		_wasGizmoDragging = dragging;
 
 		if (wasDragging && !dragging)
 		{
+			if (_overrideDragging)
+			{
+				_overrideDragging = false;
+				if (_gizmoOverride != nullptr)
+				{
+					_gizmoOverride->CommitGizmoDrag();
+				}
+				return;
+			}
 			CommitGizmoDrag();
 			return;
 		}
@@ -681,7 +719,15 @@ namespace zen
 		}
 		if (!wasDragging)
 		{
-			BeginGizmoDrag();
+			_overrideDragging = overrideOwns;
+			if (_overrideDragging)
+			{
+				_gizmoOverride->BeginGizmoDrag(TransformGizmo::Get());
+			}
+			else
+			{
+				BeginGizmoDrag();
+			}
 			_liveSendAccumulator = 0.0f;
 		}
 
@@ -692,6 +738,15 @@ namespace zen
 		if (sendLive)
 		{
 			_liveSendAccumulator = 0.0f;
+		}
+
+		if (_overrideDragging)
+		{
+			if (_gizmoOverride != nullptr)
+			{
+				_gizmoOverride->UpdateGizmoDrag(TransformGizmo::Get(), sendLive);
+			}
+			return;
 		}
 
 		// ギズモは**ワールド空間**。各対象は「現在のギズモ姿勢 × 開始時の相対」でワールドを求め、

@@ -1,6 +1,8 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:dp="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:ctl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              x:Class="ZenEditor.App.Views.TerrainToolPanelView">
     <!-- 地形ツール(ProceduralLandscape.md §8.2 (g))。詳細パネルと同じ「見出し(コンポーネント)→ カテゴリ」の構成:
          道具(タイル + ブラシ設定)→ レイヤー(アウトライナーと同じ行 + 選択中のレイヤー)→ 生成・ベイク。
@@ -189,37 +191,56 @@
             </Border>
             <StackPanel IsVisible="{Binding #LayersToggle.IsChecked}">
                 <!-- 行 = アウトライナーと同じ塗り(ゼブラ・ホバー・選択 = 編集中)と目。
-                     名前: 生成物 = 水色(アウトライナーの派生行と同じ)/ 非表示 = 薄い斜体。 -->
-                <ItemsControl Classes="outlinerRows" ItemsSource="{Binding Layers}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Grid Classes="outlinerRow" Classes.selected="{Binding IsTarget}" Classes.blocked="{Binding IsBlockedTarget}"
-                                  ColumnDefinitions="Auto,Auto,Auto,*">
-                                <ToggleButton Grid.Column="0" Classes="eye" Margin="4,0,0,0"
-                                              IsChecked="{Binding IsHidden, Mode=OneWay}"
-                                              Command="{Binding ToggleVisibleCommand}"
-                                              ToolTip.Tip="表示 / 非表示(非表示のレイヤーは地形に反映されず、描けない)" />
-                                <Button Grid.Column="1" Classes="icon lock" Classes.locked="{Binding IsLocked}"
-                                        Command="{Binding ToggleLockCommand}"
-                                        ToolTip.Tip="ロック(ロック中のレイヤーには描けない)">
-                                    <TextBlock Classes="glyph" Text="{Binding LockGlyph}" FontSize="12" />
-                                </Button>
-                                <TextBlock Grid.Column="2" Classes="glyph dim" Text="{Binding KindGlyph}" FontSize="12" Margin="2,0,0,0"
-                                           ToolTip.Tip="{Binding KindTip}" />
-                                <Button Grid.Column="3" Classes="layerName" IsEnabled="{Binding Selectable}"
-                                        Command="{Binding SelectCommand}" ToolTip.Tip="{Binding KindTip}">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <TextBlock Classes="layerNameText" Text="{Binding Name}" VerticalAlignment="Center"
-                                                   Classes.derived="{Binding IsGenerated}"
-                                                   Classes.hidden="{Binding IsHidden}"
-                                                   Classes.persistentHidden="{Binding IsHidden}" />
-                                        <TextBlock Classes="status" Text="{Binding Status}" IsVisible="{Binding HasStatus}" />
-                                    </StackPanel>
-                                </Button>
-                            </Grid>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                     名前: 生成物 = 水色(アウトライナーの派生行と同じ)/ 非表示 = 薄い斜体。
+                     操作もアウトライナーと同じ: 右クリック = メニュー / F2 = 名前の変更(その場編集)/ Delete = 削除 /
+                     行をドラッグ = 並べ替え(挿入位置に線)。 -->
+                <Panel>
+                    <ItemsControl x:Name="LayerList" Classes="outlinerRows" ItemsSource="{Binding Layers}"
+                                  ui:InputScope.Name="TerrainLayers">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Classes="outlinerRow" Classes.selected="{Binding IsTarget}" Classes.blocked="{Binding IsBlockedTarget}"
+                                      ColumnDefinitions="Auto,Auto,Auto,*"
+                                      ui:MenuExtensions.ContextMenuId="TerrainLayer.ContextMenu">
+                                    <ToggleButton Grid.Column="0" Classes="eye" Margin="4,0,0,0"
+                                                  IsChecked="{Binding IsHidden, Mode=OneWay}"
+                                                  Command="{Binding ToggleVisibleCommand}"
+                                                  ToolTip.Tip="表示 / 非表示(非表示のレイヤーは地形に反映されず、描けない)" />
+                                    <Button Grid.Column="1" Classes="icon lock" Classes.locked="{Binding IsLocked}"
+                                            Command="{Binding ToggleLockCommand}"
+                                            ToolTip.Tip="ロック(ロック中のレイヤーには描けない)">
+                                        <TextBlock Classes="glyph" Text="{Binding LockGlyph}" FontSize="12" />
+                                    </Button>
+                                    <TextBlock Grid.Column="2" Classes="glyph dim" Text="{Binding KindGlyph}" FontSize="12" Margin="2,0,0,0"
+                                               ToolTip.Tip="{Binding KindTip}" />
+                                    <Button Grid.Column="3" Classes="layerName" IsEnabled="{Binding Selectable}"
+                                            IsVisible="{Binding !IsEditing}"
+                                            Command="{Binding SelectCommand}" ToolTip.Tip="{Binding KindTip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Classes="layerNameText" Text="{Binding Name}" VerticalAlignment="Center"
+                                                       Classes.derived="{Binding IsGenerated}"
+                                                       Classes.hidden="{Binding IsHidden}"
+                                                       Classes.persistentHidden="{Binding IsHidden}" />
+                                            <TextBlock Classes="status" Text="{Binding Status}" IsVisible="{Binding HasStatus}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <!-- 名前のその場編集(Enter / フォーカスアウト = 確定・Esc = 取消)。 -->
+                                    <ctl:InlineEditTextBox Grid.Column="3" Margin="4,1" Padding="2,0" MinHeight="0"
+                                                           VerticalAlignment="Center"
+                                                           IsVisible="{Binding IsEditing}"
+                                                           Text="{Binding EditingName, Mode=TwoWay}"
+                                                           Committed="OnLayerRenameCommitted"
+                                                           Cancelled="OnLayerRenameCancelled" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <!-- ドラッグ中の挿入位置 -->
+                    <Canvas IsHitTestVisible="False">
+                        <Border x:Name="DropIndicator" Height="2" IsVisible="False"
+                                Background="{DynamicResource ZenAccentBrush}" />
+                    </Canvas>
+                </Panel>
                 <!-- 選択中のレイヤー(既存の詳細パネル。カテゴリ「選択中のレイヤー: 名前」。Undo あり) -->
                 <dp:DetailPanel DataContext="{Binding LayerDetails}" Margin="0,4,0,0"
                                 IsVisible="{Binding $parent[UserControl].DataContext.HasTargetLayer}" />

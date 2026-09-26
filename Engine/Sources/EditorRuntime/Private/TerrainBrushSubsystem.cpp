@@ -2,6 +2,7 @@
 
 #include <ZnEditorRuntime/EditorLinkMessages.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(Register/Send の型キー)
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
 
 #include <ZnEngine/Assets/ResTerrain.h>
@@ -833,6 +834,7 @@ namespace zen
 					_renderBinding.Scene().GetTerrainEditSession().ApplyStroke(params,
 						Span<const TerrainBrushStamp>{ _frameStamps.data(), _frameStamps.size() }, _terrainTranslation);
 				}
+				TrackStrokeHeights();
 			}
 			_wasDragging = true;
 		}
@@ -922,9 +924,44 @@ namespace zen
 		}
 	}
 
+	void TerrainBrushSubsystem::TrackStrokeHeights()
+	{
+		TerrainEditSession& session{ _renderBinding.Scene().GetTerrainEditSession() };
+		Entity* entity{ _world.GetEntity(_terrainEntity) };
+		const TerrainComponent* component{ entity != nullptr ? entity->FindComponentByType<TerrainComponent>() : nullptr };
+		// 物理高さの配列は Resource の可変キャッシュ(FinishStroke と同じ書き口)。Body は配列を複製して持つので、
+		// ここで書いても当たり判定(物理)は変わらない = ドラッグ中は CPU のレイマーチだけが新しい面を見る。
+		ResTerrain* terrain{ component != nullptr ? const_cast<ResTerrain*>(component->Terrain().Get()) : nullptr };
+		_asyncHeights.clear();
+		session.CollectComposedReadbacks(_asyncHeights);
+		if (terrain != nullptr)
+		{
+			const Span<float> heights{ terrain->MutablePhysicsHeights() };
+			for (const TerrainComposedReadback& result : _asyncHeights)
+			{
+				// physics bulk の順 = lod0 record の採番順 = z 外側 x 内側 = sz * sectorsX + sx。
+				const size_t ordinal{ static_cast<size_t>(result.sectorZ) * session.SectorsX() + result.sectorX };
+				if ((ordinal + 1) * kSamples <= heights.size() && result.heights.size() >= kSamples)
+				{
+					std::memcpy(heights.data() + ordinal * kSamples, result.heights.data(), kSamples * sizeof(float));
+				}
+			}
+		}
+		// 次の分を出す(1 セクタ 1 本まで。GPU の遅延ぶん = 1〜数フレーム遅れで追従する)。
+		for (const uint32_t s : session.TouchedSectors())
+		{
+			(void)session.RequestComposedReadbackAsync(s % session.SectorsX(), s / session.SectorsX());
+		}
+	}
+
 	void TerrainBrushSubsystem::FinishStroke(const bool writePhysics)
 	{
 		_wasDragging = false;
+		// ドラッグ中に出した非同期の読み戻しは捨てる(この後の同期読み戻しが確定値を書く。遅れて届いた古い高さで戻さない)。
+		if (_sessionActive)
+		{
+			_renderBinding.Scene().GetTerrainEditSession().DiscardComposedReadbacks();
+		}
 		_haveLastStamp = false;
 		_strokeBlocked = false;
 		_blockedLogged = false;
