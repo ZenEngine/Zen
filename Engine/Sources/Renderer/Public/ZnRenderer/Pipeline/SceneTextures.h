@@ -8,7 +8,8 @@ namespace zen
 	// SSAO/SSR/ライティング/デバッグ表示/拡張パスがこの契約を共有する)。
 	inline constexpr rhi::TextureFormat kGBufferBaseColorFormat{ rhi::TextureFormat::B8G8R8A8_Unorm };
 	inline constexpr rhi::TextureFormat kGBufferNormalFormat{ rhi::TextureFormat::R16G16_Float };     // octahedral 法線
-	inline constexpr rhi::TextureFormat kGBufferRoughnessMetallicFormat{ rhi::TextureFormat::R8G8_Unorm };
+	// r = roughness / g = metallic / b = clearCoat / a = clearCoatRoughness(ClearCoat.slang。非コートは b/a = 0。デカールは writeMask RG)
+	inline constexpr rhi::TextureFormat kGBufferRoughnessMetallicFormat{ rhi::TextureFormat::R8G8B8A8_Unorm };
 	inline constexpr rhi::TextureFormat kGBufferDepthFormat{ rhi::TextureFormat::D32_Float };         // reverse-Z(クリア 0)
 
 	/**

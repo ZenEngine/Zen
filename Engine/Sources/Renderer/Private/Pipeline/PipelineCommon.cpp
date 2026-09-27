@@ -298,6 +298,7 @@ namespace zen
 		case ViewMode::ObjectId:            return static_cast<int32_t>(DebugViewMode::ObjectId);
 		case ViewMode::TexelDensity:        return static_cast<int32_t>(DebugViewMode::TexelDensity);
 		case ViewMode::ShaderComplexity:    return static_cast<int32_t>(DebugViewMode::ShaderComplexity);
+		case ViewMode::TerrainWorldData:    return static_cast<int32_t>(DebugViewMode::TerrainWorldData);
 		// ライティング内訳(30-33)は **通常描画のまま**ライティングパス側で差し替える経路なので、
 		// バッファ可視化は 0(= DebugView 分岐へ入れない)。LightingNode が view の ViewMode を直接読む。
 		default:                            return 0;

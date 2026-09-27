@@ -52,7 +52,10 @@ namespace ZenEditor.App.ViewModels
         private readonly Action? _restartEditor;
 
         // ===== タブ契約(IEditorTabDocument)。クローズで最終フラッシュ =====
-        public string TabTitle => "Editor Settings";
+        public string TabTitle => WindowTitle;
+
+        /// <summary>ウィンドウの見出し(「Editor Settings」/「Game Settings」)。</summary>
+        public string WindowTitle { get; }
         void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Close();
 
         public IReadOnlyList<SettingsPageViewModel> Pages { get; }
@@ -143,8 +146,10 @@ namespace ZenEditor.App.ViewModels
         /// </param>
         public SettingsWindowViewModel(IReadOnlyList<Type> pageTypes, IConfigService config,
             IUndoRedo? undo, IClipboardService? clipboard, IPropertyEditorRegistry editors,
-            Action? restartRuntime = null, Action? restartEditor = null, TypeRegistry? typeReferences = null)
+            Action? restartRuntime = null, Action? restartEditor = null, TypeRegistry? typeReferences = null,
+            string windowTitle = "Editor Settings")
         {
+            WindowTitle = windowTitle;
             _restartRuntime = restartRuntime;
             _restartEditor = restartEditor;
             var pages = new List<SettingsPageViewModel>();

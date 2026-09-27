@@ -17,6 +17,8 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ViewportService _viewport;
         private readonly RuntimeChannel _channel;
         private readonly IConfigService _config;
+        private readonly PlayModeService _playMode;
+        private readonly StandaloneLaunchService _standalone;
 
         public ViewportContribution(
             ICommandRegistry commands,
@@ -24,7 +26,9 @@ namespace ZenEditor.App.Plugins.Contributions
             IMenuService menus,
             ViewportService viewport,
             RuntimeChannel channel,
-            IConfigService config)
+            IConfigService config,
+            PlayModeService playMode,
+            StandaloneLaunchService standalone)
         {
             _commands = commands;
             _keymap = keymap;
@@ -32,6 +36,8 @@ namespace ZenEditor.App.Plugins.Contributions
             _viewport = viewport;
             _channel = channel;
             _config = config;
+            _playMode = playMode;
+            _standalone = standalone;
         }
 
         public void Contribute()
@@ -72,9 +78,18 @@ namespace ZenEditor.App.Plugins.Contributions
                 // ここで Apply を挟まないと、エディタ起動時の値のまま再起動して「変えたのに効かない」になる。
                 Execute = _ =>
                 {
-                    RuntimeLaunchConfig.Apply(_viewport, _config.Load<RuntimeSettings>());
+                    RuntimeLaunchConfig.Apply(_viewport, _config.Load<RuntimeSettings>(), _channel);
                     _viewport.Start(); // 実体は Host.Restart(= 動いていれば落としてから上げ直す)
                 },
+            });
+            // シェルフ ▶ 横の ▾ と同じ「Standalone Game で起動」(CLI/MCP の command.invoke からも叩ける)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Play.LaunchStandalone",
+                Title = "Launch Standalone Game",
+                Category = "Play",
+                ExternallyInvocable = true,
+                Execute = ctx => { _ = _standalone.LaunchAsync(); },
             });
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.None, "F5"), CommandId = "Viewport.Launch" });
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Shift, "F5"), CommandId = "Viewport.Stop" });
@@ -175,6 +190,25 @@ namespace ZenEditor.App.Plugins.Contributions
                 Execute = _ => _viewport.TakeScreenshot(),
             });
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.None, "F9"), CommandId = "Viewport.Screenshot" });
+
+            // デバッグ用 Pause / Step(Docs/Design/PlayPause.md §10)。状態の真実はランタイムの時計で、ここは
+            // コンソールコマンドを送るだけ。ビューポート内の Pause / F10 はランタイム自身のショートカットが拾う。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Play.TogglePause",
+                Title = "Pause / Resume",
+                Category = "Play",
+                Execute = ctx => { _ = _playMode.TogglePauseAsync(); },
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Play.Step",
+                Title = "Step One Frame",
+                Category = "Play",
+                Execute = ctx => { _ = _playMode.StepAsync(); },
+            });
+            _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.None, "Pause"), CommandId = "Play.TogglePause" });
+            _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.None, "F10"), CommandId = "Play.Step" });
 
             // ギズモ共有状態(GizmoStateMsg の双方向 LWW)。エディタ発の変更はサービスが送信し、
             // ランタイム発(ビューポート内の W/E/R/X キー)はここで受けて複製へ適用する(再送なし)。

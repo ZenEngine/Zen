@@ -19,6 +19,7 @@ namespace ZenEditor.Operations.JsonRpc
         public const int Timeout = -32003;
         public const int Cancelled = -32004;
         public const int TooManyRequests = -32005;
+        public const int PolicyDenied = -32006;
 
         public static int FromKind(OperationErrorKind kind) => kind switch
         {
@@ -27,6 +28,7 @@ namespace ZenEditor.Operations.JsonRpc
             OperationErrorKind.Timeout => Timeout,
             OperationErrorKind.Cancelled => Cancelled,
             OperationErrorKind.NoHandler => MethodNotFound,
+            OperationErrorKind.PolicyDenied => PolicyDenied,
             _ => OperationFailed,
         };
 
@@ -37,6 +39,7 @@ namespace ZenEditor.Operations.JsonRpc
             Timeout => OperationErrorKind.Timeout,
             Cancelled => OperationErrorKind.Cancelled,
             MethodNotFound => OperationErrorKind.NoHandler,
+            PolicyDenied => OperationErrorKind.PolicyDenied,
             _ => OperationErrorKind.Failed,
         };
     }
@@ -136,6 +139,10 @@ namespace ZenEditor.Operations.JsonRpc
             {
                 data["type"] = error.Type;
             }
+            if (error.Hint != null)
+            {
+                data["hint"] = error.Hint;
+            }
             return Error(id, JsonRpcError.FromKind(error.Kind), error.Message, data);
         }
 
@@ -149,7 +156,8 @@ namespace ZenEditor.Operations.JsonRpc
                 OperationErrorKind kind = JsonRpcError.ToKind(code);
                 int exitCode = data?["exitCode"]?.GetValue<int>() ?? (kind == OperationErrorKind.Timeout ? OperationExitCode.Timeout : OperationExitCode.Failure);
                 return OperationOutcome.Failure(descriptor,
-                    new OperationError(kind, error["message"]?.GetValue<string>() ?? "error", data?["type"]?.GetValue<string>(), exitCode),
+                    new OperationError(kind, error["message"]?.GetValue<string>() ?? "error", data?["type"]?.GetValue<string>(), exitCode,
+                        data?["hint"]?.GetValue<string>()),
                     ReadDiagnostics(data?["diagnostics"]));
             }
             JsonNode? result = response["result"];
@@ -180,6 +188,8 @@ namespace ZenEditor.Operations.JsonRpc
         {
             ["name"] = d.Name,
             ["description"] = d.Description,
+            ["group"] = d.Group,
+            ["groupDescription"] = OperationCatalog.DescribeGroup(d.Group),
             ["target"] = d.Target.ToString().ToLowerInvariant(),
             ["readOnly"] = d.ReadOnly,
             ["capabilities"] = new JsonArray(d.Capabilities.Select(c => (JsonNode?)c).ToArray()),

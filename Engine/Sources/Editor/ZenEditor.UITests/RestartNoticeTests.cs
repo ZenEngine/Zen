@@ -72,6 +72,19 @@ namespace ZenEditor.UITests
             return (vm, config.Load<Sample>(), restarts);
         }
 
+        /// <summary>エディタ設定とゲーム設定は別のウィンドウ = 見出しとタブ名が置き場を示す(既定はエディタ設定)。</summary>
+        [AvaloniaFact]
+        public void WindowTitle_NamesTheScope()
+        {
+            (SettingsWindowViewModel editor, _, _) = NewWindow();
+            Assert.Equal("Editor Settings", editor.WindowTitle);
+            Assert.Equal("Editor Settings", editor.TabTitle);
+
+            var game = new SettingsWindowViewModel([typeof(Sample)], new MemoryConfig(), undo: null, clipboard: null,
+                editors: new PropertyEditorRegistry(), windowTitle: "Game Settings");
+            Assert.Equal("Game Settings", game.TabTitle);
+        }
+
         [AvaloniaFact]
         public void BarStaysHiddenUntilARestartScopedSettingChanges()
         {

@@ -175,6 +175,7 @@ public static class ScriptHost
             table->WaitForDebugger = &WaitForDebuggerExport;
             table->BeginAttachBatch = &BeginAttachBatchExport;
             table->EndAttachBatch = &EndAttachBatchExport;
+            table->RuntimeOperation = &RuntimeOperationExport;
 
             _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
             ZnTaskScheduler.ProfileZones = _profileZones;
@@ -203,32 +204,94 @@ public static class ScriptHost
 
     // ===== エクスポート(例外を境界から漏らさない=UnmanagedCallersOnly からの例外はプロセス死) =====
 
+    // ===== デバッグ Pause/Step(Docs/Design/PlayPause.md §3.1・§5) =====
+    // 止まったフレームでは「止める入口」を呼ばない。止まっているかは native の時計が決めて FrameContext で渡す。
+    // 準備完了の瞬間(予約 Pause 中に門が開いた)はフレームの途中で止める(Halt)。
+
+    /// <summary>このフレームのこの時点でゲームを止めているか(止まったフレーム、または準備完了の瞬間に止めた)。</summary>
+    internal static bool Halted { get; private set; }
+
+    // Pause 要求(予約を含む)。門が開いた瞬間に止めるかの判定に使う(GameSession.SetGameplayOpen が見る)。
+    private static bool _pauseRequested;
+    private static bool _reloadDeferredLogged;
+
+    // 止まっている間の attach(ユーザーのコンストラクタ以降を保留した記録)。次の進めるフレームで生成する。
+    private static readonly List<ScriptRecord> _deferredInstantiate = new();
+
+    /// <summary>
+    /// 門が開いた直後に呼ぶ(GameSession)。Pause 要求があれば、このフレームの残りを止める(PlayPause.md §5)。
+    /// native 側も同じ瞬間から止まる(時計が門を読む)ので、同じフレームの物理・アニメも進まない。
+    /// </summary>
+    internal static void HaltIfPauseRequested()
+    {
+        if (_playing && _pauseRequested && !Halted)
+        {
+            Halted = true;
+            Native.LogInfo("Pause 予約: 準備が完了したので停止しました");
+        }
+    }
+
     [UnmanagedCallersOnly]
     private static unsafe void UpdateExport(FrameContext* context)
     {
         try
         {
-            ZTime.DeltaSeconds = context->DeltaSeconds;
-            ZTime.TotalSeconds = context->TotalSeconds;
-            ZTime.FrameNumber = context->FrameNumber;
-            Input.BeginFrame(context);
-
-            PumpReload();
-            PumpUnloadCheck(); // 旧 ALC の回収確認(リロード直後の数フレームだけ働く)
-            ZLoadRequest.PumpPending(); // アセットロードの完了発火(edit 中も動く=Inspector 起点のロード)
+            PumpUnloadCheck(); // 旧 ALC の回収確認(ユーザーコードなし。リロード直後の数フレームだけ働く)
 
             if (!_playing)
             {
+                Halted = false;
+                _pauseRequested = false;
+                ZTime.DeltaSeconds = context->DeltaSeconds;
+                ZTime.TotalSeconds = context->TotalSeconds;
+                ZTime.FrameNumber = context->FrameNumber;
+                ZTime.Tick = context->Tick;
+                Input.BeginFrame(context);
+                PumpReload(); // edit 中のリロードは即時
+                ZLoadRequest.PumpPending(); // アセットロードの完了発火(edit 中も動く=Inspector 起点のロード)
                 _fixedAccumulator = 0.0f; // edit 中は固定ステップを溜めない(play 開始時のバーストを防ぐ)
                 return;
             }
 
+            _pauseRequested = context->PauseRequested != 0;
+            if (context->Advancing == 0)
+            {
+                // 止まったフレーム: 止める入口を呼ばない。入力の前回状態・フレーム番号は「最後に進めたフレーム」のまま。
+                Halted = true;
+                ZTime.DeltaSeconds = 0.0f;
+                if (IsReloadRequested() && !_reloadDeferredLogged)
+                {
+                    _reloadDeferredLogged = true;
+                    Native.LogInfo("Pause 中のためホットリロードを保留しています(再開 / Step で適用します)");
+                }
+                return;
+            }
+            Halted = false;
+            _reloadDeferredLogged = false;
+            ZTime.DeltaSeconds = context->DeltaSeconds;
+            ZTime.TotalSeconds = context->TotalSeconds;
+            ZTime.FrameNumber = context->FrameNumber;
+            ZTime.Tick = context->Tick;
+
+            // 進めるフレーム。準備完了の瞬間に本来走るはずだった順序を保つ(§5):
+            // リロード → 入力 → ロード完了 → Body 消失検出 → 保留した開始 → 継続 → 固定ステップ → Update。
+            PumpReload(); // 保留していたリロードもここ(先頭)で適用する
+            Input.BeginFrame(context);
+            ZLoadRequest.PumpPending();
+            if (Halted) { return; }
+
             // 操作中 Body の消失検出(破棄の同期点の後・継続再開の前=同じフレームの WaitUntil が結果を見る)。
             GameSession.Pump();
+            if (Halted) { return; }
+
+            // 止まっている間に保留したもの: attach の生成 → OnSimulate の開始 → Ready の発火。
+            RunDeferredStarts();
+            if (Halted) { return; }
 
             // ZnTask の継続再開(NextFrame/Delay/WaitUntil)。契約=「次フレーム Update 先頭・
-            // スクリプトディスパッチ前・play 中のみ」。
+            // スクリプトディスパッチ前・play 中のみ」。途中で止まったら残りは保留へ戻る(ZnTaskScheduler.Pump)。
             ZnTaskScheduler.Pump(ZnTaskPhase.Update, context->DeltaSeconds);
+            if (Halted) { return; }
 
             // 固定ステップ。ネイティブのシミュレーション位相(物理)が繋がっている世界では、そちらの
             // アキュムレータ 1 本が刻む(FixedStepExport が 1 ステップずつ呼ばれる)ので、ここでは回さない。
@@ -269,7 +332,8 @@ public static class ScriptHost
     {
         try
         {
-            if (_playing)
+            // 止まっている間は物理が進まないので呼ばれない。呼ばれても無視する(防御)。
+            if (_playing && !Halted)
             {
                 RunFixedStep(deltaSeconds, ZTime.FrameNumber);
             }
@@ -305,7 +369,7 @@ public static class ScriptHost
     {
         try
         {
-            if (_playing)
+            if (_playing && !Halted) // 止まったフレーム・準備完了の瞬間に止めたフレームは LateUpdate も止める
             {
                 ZnTaskScheduler.Pump(ZnTaskPhase.PreRender, deltaSeconds); // NextPreRender=ディスパッチ前
                 DispatchPhase(
@@ -369,9 +433,18 @@ public static class ScriptHost
             }
             _playing = play;
             _fixedAccumulator = 0.0f;
+            // デバッグ Pause の状態は Play ごと(停止すれば保留も捨てる。Stop は Pause 中でも通常どおり後始末を走らせる)。
+            Halted = false;
+            _pauseRequested = false;
+            _deferredInstantiate.Clear();
             if (play)
             {
                 _playSession++; // 新しい play セッション(前セッションの ComponentLifetime は失効)
+                // ゲームプレイ用乱数の根を起動構成の seed から作り直す(GameVerificationLoop.md §6.2。GameSession より前=GameRules から引ける)。
+                unsafe
+                {
+                    ZnRandom.ResetRoots(Native.Api.GetGameSeed != null ? Native.Api.GetGameSeed() : 0ul);
+                }
                 GameSession.OnPlayStarted(_playSession); // OnEnable/OnSimulate より前(スクリプトが Current を引ける)
                 ScriptDataLoader.Clear(); // 編集中に値が変わった ScriptData を前の Play のインスタンスで返さない
             }
@@ -557,6 +630,43 @@ public static class ScriptHost
             Native.LogError($"AttachGameInstances failed: {e}");
         }
     }
+
+    /// <summary>ランタイム operation(game.state / game.hash / input.inject / playtest.*)。応答は Native.Api.RuntimeOperationReply。</summary>
+    [UnmanagedCallersOnly]
+    private static unsafe int RuntimeOperationExport(ulong requestId, byte* nameUtf8, byte* paramsJsonUtf8)
+    {
+        try
+        {
+            string name = System.Runtime.InteropServices.Marshal.PtrToStringUTF8((nint)nameUtf8) ?? "";
+            string paramsJson = System.Runtime.InteropServices.Marshal.PtrToStringUTF8((nint)paramsJsonUtf8) ?? "";
+            return RuntimeOperations.Dispatch(requestId, name, paramsJson);
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"RuntimeOperation failed: {e}");
+            return 0;
+        }
+    }
+
+    /// <summary>生きているスクリプト個体(Entity ハンドル, インスタンス)を全部集める(ツール経路: スナップショット用)。</summary>
+    internal static List<(ulong entity, Component instance)> CollectLiveInstances()
+    {
+        var result = new List<(ulong, Component)>();
+        foreach (KeyValuePair<ulong, List<ScriptRecord>> pair in _instances)
+        {
+            foreach (ScriptRecord record in pair.Value)
+            {
+                if (record.Instance is { } instance && !instance.Detached)
+                {
+                    result.Add((pair.Key, instance));
+                }
+            }
+        }
+        return result;
+    }
+
+    /// <summary>ロード済みのゲームアセンブリ(無ければ空)。[PlayTest] の探索用。</summary>
+    internal static IEnumerable<System.Reflection.Assembly> GameAssemblies => _gameContext?.Assemblies ?? [];
 
     [UnmanagedCallersOnly]
     private static void DetachGameInstancesExport()
@@ -920,12 +1030,52 @@ public static class ScriptHost
         }
     }
 
+    /// <summary>
+    /// 止まっている間に保留した開始を、進めるフレームで行う(PlayPause.md §5 の順序: attach の生成 →
+    /// OnSimulate の開始 → Ready の発火)。止まっていないフレームでは、どれも空なので何もしない。
+    /// </summary>
+    private static void RunDeferredStarts()
+    {
+        if (_deferredInstantiate.Count > 0)
+        {
+            ScriptRecord[] deferred = _deferredInstantiate.ToArray();
+            _deferredInstantiate.Clear();
+            foreach (ScriptRecord record in deferred)
+            {
+                // 保留中に detach/破棄された記録は、もう _instances に居ない。
+                if (record.Instance == null
+                    && _instances.TryGetValue(record.EntityHandle, out List<ScriptRecord>? records)
+                    && records.Contains(record))
+                {
+                    TryInstantiate(record);
+                }
+                if (Halted)
+                {
+                    return; // 生成したスクリプトが門を開けた(準備完了の瞬間)= 残りは次の進めるフレーム
+                }
+            }
+        }
+        if (GameSession.IsGameplayOpen())
+        {
+            OnGameplayReady(); // 準備完了の瞬間に止めたため始めていなかった OnSimulate
+            if (Halted)
+            {
+                return;
+            }
+        }
+        GameSession.FireDeferredReady();
+    }
+
     /// <summary>GameSession が準備完了になった: 保留していた OnSimulate を始める(GameSession が呼ぶ)。</summary>
     internal static void OnGameplayReady()
     {
         if (_pendingSimulate.Count == 0)
         {
             return;
+        }
+        if (Halted)
+        {
+            return; // 準備完了の瞬間に Pause 予約が実効になった: 始めずに保留したまま(次の進めるフレームで始める)
         }
         ScriptRecord[] pending = _pendingSimulate.ToArray();
         _pendingSimulate.Clear();
@@ -996,6 +1146,15 @@ public static class ScriptHost
 
     private static void TryInstantiate(ScriptRecord record)
     {
+        if (_playing && Halted)
+        {
+            // 止まっている間の attach は、ユーザーのコンストラクタから保留する(記録だけ残す。PlayPause.md §3.1)。
+            if (!_deferredInstantiate.Contains(record))
+            {
+                _deferredInstantiate.Add(record);
+            }
+            return;
+        }
         ComponentDescriptor? descriptor = ResolveDescriptor(record.TypeName);
         if (descriptor == null)
         {
@@ -1581,6 +1740,9 @@ public static class ScriptHost
         _watcher.Renamed += (_, _) => Interlocked.Exchange(ref _reloadRequestedAtMs, Environment.TickCount64);
         _watcher.EnableRaisingEvents = true;
     }
+
+    /// <summary>ホットリロードの要求が出ているか(Pause 中に保留していることを知らせる用)。</summary>
+    private static bool IsReloadRequested() => Interlocked.Read(ref _reloadRequestedAtMs) >= 0;
 
     private static void PumpReload()
     {

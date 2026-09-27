@@ -44,7 +44,7 @@ TAA → (SSR 色履歴 capture) → DOF → モーションブラー → Bloom �
 | 3 | `CsDofTileDilate` | タイル | 3×3 膨張。near の散乱半径をタイルへ広げる(scatter を gather で近似する要) |
 | 4 | `CsDofGather` | 半 | 3 リング 48 タップ。far は自 CoC を半径に「サンプル CoC ≥ 距離」で重み(手前の鮮明な物体は背景へ滲まない)。near はタイルの最大 near CoC を半径に同様に集め、被覆率(alpha)を出す。カーネルは**絞り多角形**(bladeCount)に沿わせ、**口径食**(vignetteStrength。画面中心からのオフセット円で切る = 猫目)の外は捨てる。IGN はフレームで位相を回す |
 | 5 | `VsDofScatter` / `PsDofScatter` | 半 | **輝点 scatter**(ハイブリッド)。Setup で輝度 > scatterThreshold の半解像度画素は閾値分だけ gather に残し、残差を raw バッファへ append(InterlockedAdd)。間接 draw(`DrawIndirect`)でスプライト(半径 = \|CoC\|)を描き、PS でボケ形状(多角形 ∧ 口径食)の内側に `残差 / 面積` を加算。far/near の 2 枚(RGBA16F・加算ブレンド)。上限 16384 個 |
-| 6 | `CsDofTemporal` | 半 | far/near 層の時間蓄積。prevUv = velocity か depth+prevViewProj のカメラ再投影。3×3 AABB クランプ、`lerp(cur, hist, temporalBlend)`。履歴は RenderViewState::dofFarHistory / dofNearHistory |
+| 6 | `CsDofTemporal` | 半 | far/near 層の時間蓄積。prevUv = velocity か depth+prevViewProj のカメラ再投影。3×3 AABB クランプ、`lerp(cur, hist, temporalBlend)`。履歴は ViewportHistory::dofFarHistory / dofNearHistory |
 | 7 | `CsDofComposite` | 全 | sharp → far + scatterFar(自 CoC でブレンド)→ near(被覆で上書き)+ scatterNear。**slight out of focus**(\|CoC\| < 6px)は全解像度の小 gather(2 リング 24 タップ、CoC 重み)で作り、4..6px で半解像度層へ移行 = 合焦付近に半解像度の階段を出さない。デバッグ表示 = CoC(R=near G=far) |
 
 `CsDofScatterClear`(1 スレッド)が毎フレーム間接引数 {6, 0, 0, 0} を初期化する。
@@ -85,11 +85,14 @@ CoC を決める。Setup と Composite の両方で参照する。今は誰も�
 
 ## 設定と CVar
 
-- `RenderViewSettings::depthOfField` / `motionBlur`(既定 enabled=false。真実は view 設定 = ViewportContext)。
-- `r.DOF` 0/1/2、`r.DOF.FocusDistance`、`r.DOF.FStop`、`r.DOF.FocalLength`、`r.DOF.DebugView`、`r.DOF.Temporal`、`r.DOF.Scatter`。
-- `DepthOfFieldSettings`: bladeCount(6)/bladeRotation/vignetteStrength(0.4)/scatterThreshold(4.0 線形 HDR)/temporalBlend(0.7)。
-- `r.MotionBlur` 0/1/2、`r.MotionBlur.Shutter`、`r.MotionBlur.DebugView`。
-- 2 = view 設定を無視して強制 On(CVar の値)。デバッグ/検証用。
+- 値の真実は `DepthOfFieldParams` / `MotionBlurParams`(PostProcessRegistry.md。Volume / カメラの Effect が Override 付きで主張し、同期点で解決)。
+  **ON/OFF は無い**: 強度 `amount`(中立値 0 = 積まない。DOF は CoC の倍率、MB は速度の倍率。2026-09-22 に `enabled` を廃止)。
+  `DepthOfFieldEffect` / `MotionBlurEffect` の既定は `amount = 1`(付けたら効く)。
+- `DepthOfFieldParams`: amount/focusDistance/fStop/focalLengthMm/sensorWidthMm/maxCocPixels/bladeCount(6)/bladeRotation/vignetteStrength(0.4)/
+  scatterThreshold(4.0 線形 HDR)/temporalBlend(0.7)。
+- `r.DOF` 0/1/2、`r.DOF.FocusDistance`、`r.DOF.FStop`、`r.DOF.FocalLength`、`r.DOF.Scatter` / `r.MotionBlur` 0/1/2、`r.MotionBlur.Shutter`:
+  すべて `ApplyDevelopmentPostProcessOverrides`(同期点)が解決結果へ畳む(0 = amount 0 / 2 = amount 1 + CVar の値。デバッグ/検証用)。
+  ノードは per-view のショーフラグと `IsActive()` だけを見る。`r.DOF.DebugView` / `r.DOF.Temporal` / `r.MotionBlur.DebugView` はパスの実行 knob(ノード側)。
 
 ## テスト
 

@@ -42,6 +42,29 @@ namespace ZenEditor.Core.Services
 
         /// <summary>entity の表示名を変更し、Model/ランタイム側を更新する(Undo 可能)。</summary>
         void Rename(Entity entity, string newName);
+
+        // ----- フォルダ(エディタ専用の整理。Docs/Design/OutlinerFolders.md)。既定 = 未対応の供給元 -----
+
+        /// <summary>フォルダ操作ができるか(編集中のドキュメントがある)。</summary>
+        bool CanEditFolders => false;
+
+        /// <summary>複数の編集を 1 つの Undo にまとめる(未対応なら null)。</summary>
+        IDisposable? BeginEdit(string label) => null;
+
+        /// <summary>フォルダ <paramref name="path"/> を作り、<paramref name="moveIn"/>(ルートのみ)を中へ移す。</summary>
+        void CreateFolder(string path, IReadOnlyList<Entity> moveIn) { }
+
+        /// <summary>フォルダの改名/移動。配下のフォルダ・エンティティも付け替える。</summary>
+        void MoveFolder(string oldPath, string newPath) { }
+
+        /// <summary>フォルダを解散する(中身は 1 つ上へ。エンティティは消さない)。</summary>
+        void DeleteFolders(IReadOnlyList<string> paths) { }
+
+        /// <summary>
+        /// entities をルートへ出して(子なら親から外す)フォルダ <paramref name="folder"/>(空 = フォルダ無し)へ入れる。
+        /// <paramref name="rootIndex"/> ≥ 0 ならルート列のその位置へ並べ、負ならルートの並びは変えない(子は末尾へ)。
+        /// </summary>
+        void MoveToFolder(IReadOnlyList<Entity> entities, string folder, int rootIndex) { }
     }
 
     /// <summary>
@@ -132,5 +155,86 @@ namespace ZenEditor.Core.Services
 
         public void Rename(Entity entity, string newName) =>
             _scene.ActiveDocument?.ApplyLocalChange(new RenameEntity(entity.Id, newName));
+
+        // ===== フォルダ(Docs/Design/OutlinerFolders.md)=====
+
+        public bool CanEditFolders => _scene.ActiveDocument != null;
+
+        public IDisposable? BeginEdit(string label) => _scene.ActiveDocument?.Undo.BeginScope(label);
+
+        public void CreateFolder(string path, IReadOnlyList<Entity> moveIn)
+        {
+            if (_scene.ActiveDocument is not { } doc || EntityFolderPath.Normalize(path).Length == 0)
+            {
+                return;
+            }
+            var roots = moveIn.Where(entity => !doc.Index.ParentOf(entity.Id).IsValid).ToList();
+            doc.ApplyLocalChanges(EntityFolders.Create(path, roots), "New Folder");
+        }
+
+        public void MoveFolder(string oldPath, string newPath)
+        {
+            if (_scene.ActiveDocument is not { } doc)
+            {
+                return;
+            }
+            string label = EntityFolderPath.Parent(EntityFolderPath.Normalize(oldPath))
+                == EntityFolderPath.Parent(EntityFolderPath.Normalize(newPath)) ? "Rename Folder" : "Move Folder";
+            doc.ApplyLocalChanges(EntityFolders.Move(doc.Asset, oldPath, newPath), label);
+        }
+
+        public void DeleteFolders(IReadOnlyList<string> paths)
+        {
+            if (_scene.ActiveDocument is not { } doc || paths.Count == 0)
+            {
+                return;
+            }
+            // 深い順に 1 つずつ解散する(親と子を両方選んでいても、各解散は直前の状態に対して組み立てる)。
+            using (doc.Undo.BeginScope(paths.Count > 1 ? $"Delete {paths.Count} Folders" : "Delete Folder"))
+            {
+                foreach (string path in paths.Select(EntityFolderPath.Normalize).Distinct()
+                             .OrderByDescending(p => p.Count(c => c == EntityFolderPath.Separator)))
+                {
+                    doc.ApplyLocalChanges(EntityFolders.Dissolve(doc.Asset, path), "Delete Folder");
+                }
+            }
+        }
+
+        public void MoveToFolder(IReadOnlyList<Entity> entities, string folder, int rootIndex)
+        {
+            if (_scene.ActiveDocument is not { } doc || entities.Count == 0)
+            {
+                return;
+            }
+            // ルートの並びを模擬しながら index を決める(ReparentEntity は「外してから入れる」ので、手前から抜けた分だけずれる)。
+            var changes = new List<ISceneChange>();
+            var order = doc.Asset.Entities.ToList();
+            int insertAt = rootIndex;
+            foreach (Entity entity in entities)
+            {
+                bool isRoot = !doc.Index.ParentOf(entity.Id).IsValid;
+                if (rootIndex >= 0 || !isRoot)
+                {
+                    int current = order.IndexOf(entity);
+                    if (current >= 0)
+                    {
+                        order.RemoveAt(current);
+                        if (current < insertAt)
+                        {
+                            insertAt--;
+                        }
+                    }
+                    int index = rootIndex >= 0 ? Math.Clamp(insertAt, 0, order.Count) : order.Count;
+                    order.Insert(index, entity);
+                    changes.Add(new ReparentEntity(entity.Id, EntityId.None, index));
+                    insertAt = index + 1;
+                }
+            }
+            changes.AddRange(EntityFolders.MoveEntities(entities, folder));
+            if (changes.Count > 0)
+            {
+                doc.ApplyLocalChanges(changes, "Move to Folder");
+            }
+        }
     }
 }

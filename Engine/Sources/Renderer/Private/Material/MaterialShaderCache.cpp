@@ -28,6 +28,10 @@ namespace zen
 				return VertexEntry{ "Passes.OceanForward", "VsOceanWater" };
 			case MaterialVertexPath::ParticleSprite: // エフェクトの粒(表示 SoA から板を展開)
 				return VertexEntry{ "Passes.EffectSprite", "VsEffectSprite" };
+			case MaterialVertexPath::ParticleMesh: // エフェクトの粒のメッシュ(表示 SoA の変換でメッシュの頂点を置く)
+				return VertexEntry{ "Passes.EffectMesh", "VsEffectMesh" };
+			case MaterialVertexPath::ParticleRibbon: // エフェクトの粒の帯
+				return VertexEntry{ "Passes.EffectRibbon", "VsEffectRibbon" };
 			case MaterialVertexPath::ShadowDepth:    // VS は Standard と共用(b1=ライト viewProj 差し替え規約)
 			case MaterialVertexPath::ShadowDistance: // 同上(面ごとの 90° 透視 viewProj)
 			case MaterialVertexPath::TranslucentForward: // VS は Standard と共用(頂点変換は不透明と同一)
@@ -207,13 +211,15 @@ namespace zen
 			desc.debugName = debugName;
 			return _device.CreateGraphicsPipeline(desc);
 		}
-		if (path == MaterialVertexPath::TranslucentForward || path == MaterialVertexPath::ParticleSprite)
+		if (path == MaterialVertexPath::TranslucentForward || path == MaterialVertexPath::ParticleSprite
+			|| path == MaterialVertexPath::ParticleMesh || path == MaterialVertexPath::ParticleRibbon)
 		{
 			// 半透明 forward: SceneColorHdr 1 枚 + read-only 深度(TranslucencyPass.md §3)。
 			// ブレンドは premultiplied 一本(Additive は PS の alpha=0 で表現 = ステート差なし)。
 			// alpha は Zero/One で SceneColorHdr の既存 alpha を温存(スカイ/雲の合成値を壊さない)。
 			// 粒の板はカメラを向くので裏返らない = cull None(組み込みスプライトの PSO と同じ)。
-			desc.raster.cullMode = path == MaterialVertexPath::ParticleSprite ? rhi::CullMode::None : rhi::CullMode::Back;
+			desc.raster.cullMode = (path == MaterialVertexPath::ParticleSprite || path == MaterialVertexPath::ParticleRibbon)
+				? rhi::CullMode::None : rhi::CullMode::Back;
 			// 鏡映(det<0)インスタンスは三角形の巻き順が反転する = front face を逆にして裏面カリングを
 			// 成立させる(mirrored バリアント。VisBuffer 経路の i1↔i2 入替と同じ意図の raster 側対応)。
 			desc.raster.frontCounterClockwise = !mirrored;

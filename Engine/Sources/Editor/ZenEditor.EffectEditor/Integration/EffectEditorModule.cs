@@ -33,6 +33,8 @@ namespace ZenEditor.EffectEditor.Integration
                 .AddOperationHandler<ZenEditor.Operations.Contracts.EffectEditRequest, ZenEditor.Operations.Contracts.EffectEditResponse, EffectEditHandler>(services);
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.EffectPreviewStatusRequest, ZenEditor.Operations.Contracts.EffectPreviewStatusResponse, EffectPreviewStatusHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.EffectParticlesRequest, ZenEditor.Operations.Contracts.EffectParticlesResponse, EffectParticlesHandler>(services);
         }
     }
 
@@ -92,6 +94,7 @@ namespace ZenEditor.EffectEditor.Integration
             vm.SetDocument(document, assetId, virtualPath);
             var view = new EffectEditorView { DataContext = vm };
             EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            tab.Icon = AssetTypeIcons.ResolveOptional(AssetTypeId.Of(typeof(EffectAsset)));
             tab.Closed += () => documents.Close(assetId);
 
             if (_services.GetService<AssetPreviewService>() is { } preview && _services.GetService<RuntimeChannel>() is { } channel)

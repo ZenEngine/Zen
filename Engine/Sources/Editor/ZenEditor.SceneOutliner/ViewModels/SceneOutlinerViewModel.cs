@@ -47,6 +47,12 @@ namespace ZenEditor.SceneOutliner.ViewModels
         private readonly Dictionary<EntityId, EntityTreeItemViewModel> _entityNodes = new();
         private LevelTreeItemViewModel? _levelNode;
 
+        // フォルダ行もパス → 据え置きノード(展開状態を保つ)。改名/移動は VM がキーを付け替える(RekeyFolders)。
+        private readonly Dictionary<string, FolderTreeItem> _folderNodes = new(StringComparer.Ordinal);
+
+        // 新規フォルダ: 行ができたら選択して名前の入力を始める(作成 → 反映は Dispatcher 経由で後から来る)。
+        private string? _pendingFolderRename;
+
         // 検索のために一時展開したノードの「元の IsExpanded」。フィルタ解除時に戻す(検索後に開きっぱなしを防ぐ)。
         private readonly Dictionary<AbstractSceneOutlinerTreeItem, bool> _revealedExpansion = new();
 
@@ -66,16 +72,25 @@ namespace ZenEditor.SceneOutliner.ViewModels
         {
             EntityId parent = (target as EntityTreeItemViewModel)?.Entity.Id ?? EntityId.None;
             var spawned = new System.Collections.Generic.List<object>();
-            foreach ((AssetId id, AssetTypeId typeId) in AssetDragPayload.Decode(payload))
+            // フォルダ行へ落としたら、ルートに生成してそのフォルダへ入れる(生成とフォルダ入れで 1 Undo)。
+            string? folder = (target as FolderTreeItem)?.Path;
+            using (folder != null ? _dataSource.BeginEdit("Place in Folder") : null)
             {
-                foreach (ISceneAssetSpawner spawner in _spawners)
+                foreach ((AssetId id, AssetTypeId typeId) in AssetDragPayload.Decode(payload))
                 {
-                    if (spawner.CanSpawn(typeId)
-                        && spawner.Spawn(id, typeId, parent, index: -1) is { } entity)
+                    foreach (ISceneAssetSpawner spawner in _spawners)
                     {
-                        spawned.Add(entity);
-                        break;
+                        if (spawner.CanSpawn(typeId)
+                            && spawner.Spawn(id, typeId, parent, index: -1) is { } entity)
+                        {
+                            spawned.Add(entity);
+                            break;
+                        }
                     }
+                }
+                if (folder != null)
+                {
+                    _dataSource.MoveToFolder(spawned.OfType<Entity>().ToList(), folder, rootIndex: -1);
                 }
             }
             // 生成 → 選択(共通挙動)。source=null で自分の行選択にも反映させる(this だと watcher が無視する)。
@@ -119,6 +134,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
                             RefreshVisibilitySubtree(node.Entity);
                         }
                     }
+                    RefreshFolderVisibility();
                 });
                 _visibility.EditorHiddenChanged += _onEditorHiddenChanged;
             }
@@ -137,8 +153,10 @@ namespace ZenEditor.SceneOutliner.ViewModels
                     return;
                 }
                 _entityNodes.Clear();
+                _folderNodes.Clear();
                 _revealedExpansion.Clear();
                 _levelNode = null;
+                _pendingFolderRename = null;
                 Populate();
             });
             _dataSource.Changed += _onDataSourceChanged;
@@ -262,6 +280,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
                         {
                             RefreshVisibilitySubtree(visibilityNode.Entity);
                         }
+                        RefreshFolderVisibility();
+                        break;
+
+                    case SceneChangeKind.FolderChanged:
+                        structural = true; // フォルダの出し入れ/改名 = 行の並びが変わる
                         break;
 
                     default: // Created / Reparented
@@ -272,12 +295,26 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
             if (structural)
             {
+                // フォルダ行の選択はモデル選択(エンティティだけ)に載らないので、行を引き直す前に覚えておく。
+                var keptFolders = SelectedItems.OfType<FolderTreeItem>().ToList();
+
                 Populate(); // キャッシュ非クリア → ノード据え置き(展開状態保持)、構造だけ最小差分で同期
+                RefreshFolderVisibility();
+
+                // 新規フォルダ: その行だけを選んで名前の入力を始める。
+                FolderTreeItem? renameFolder = null;
+                if (_pendingFolderRename != null && _folderNodes.TryGetValue(_pendingFolderRename, out FolderTreeItem? created))
+                {
+                    renameFolder = created;
+                    keptFolders = new List<FolderTreeItem> { created }; // モデル選択は CreateFolder が同じ Undo 内で空にしてある
+                }
+                _pendingFolderRename = null;
 
                 // モデル選択を行へ再適用する。選択サービス(同期)とツリー反映(Post)の順序は保証されない —
                 // D&D 配置のように「生成 → 即選択 publish」だと、publish 時点では新エンティティの行が
                 // まだ無く突き合わせが空振りする。行が揃った今、真実(モデル選択)から引き直す。
-                OnModelSelectionChanged(source: null);
+                OnModelSelectionChanged(source: null, keptFolders.Where(_folderNodes.ContainsValue).ToList());
+                renameFolder?.BeginRename();
             }
         }
 
@@ -307,19 +344,34 @@ namespace ZenEditor.SceneOutliner.ViewModels
             {
                 SyncList(_rootItems, EmptyItems, null);
                 OnPropertyChanged(nameof(IsEmpty));
+            OnPropertyChanged(nameof(CanCreateFolder));
                 return;
             }
 
             _levelNode ??= new LevelTreeItemViewModel(level) { IsExpanded = true };
 
-            var visibleRoots = new List<AbstractSceneOutlinerTreeItem>();
+            // フォルダ: パス → 直下のフォルダ / 直下のルートエンティティ。消えたフォルダのノードは捨てる。
+            SortedSet<string> folders = EntityFolders.All(level);
+            foreach (string stale in _folderNodes.Keys.Where(path => !folders.Contains(path)).ToList())
+            {
+                _revealedExpansion.Remove(_folderNodes[stale]);
+                _folderNodes.Remove(stale);
+            }
+            var layout = new FolderLayout();
+            foreach (string folder in folders)
+            {
+                layout.SubfoldersOf(EntityFolderPath.Parent(folder)).Add(folder);
+            }
+            foreach (List<string> siblings in layout.Subfolders.Values)
+            {
+                siblings.Sort(CompareFolderNames);
+            }
             foreach (Entity entity in level.Entities)
             {
-                if (BuildVisible(entity, filter) is { } node)
-                {
-                    visibleRoots.Add(node);
-                }
+                layout.EntitiesOf(entity.FolderPath).Add(entity);
             }
+
+            List<AbstractSceneOutlinerTreeItem> visibleRoots = BuildFolderContents(string.Empty, layout, filter);
             SyncList(_levelNode.Children, visibleRoots, _levelNode);
 
             // フィルタ時は一致が配下に無ければレベルごと隠す。無フィルタなら常に表示。
@@ -327,9 +379,86 @@ namespace ZenEditor.SceneOutliner.ViewModels
             SyncList(_rootItems, levelVisible ? new List<AbstractSceneOutlinerTreeItem> { _levelNode } : EmptyItems, null);
 
             OnPropertyChanged(nameof(IsEmpty));
+            OnPropertyChanged(nameof(CanCreateFolder));
         }
 
         private static readonly List<AbstractSceneOutlinerTreeItem> EmptyItems = new();
+
+        // 同じ親の下のフォルダは名前順(大文字小文字を区別しない。同名違いは ordinal で安定させる)。
+        private static int CompareFolderNames(string a, string b)
+        {
+            int byName = StringComparer.OrdinalIgnoreCase.Compare(EntityFolderPath.Leaf(a), EntityFolderPath.Leaf(b));
+            return byName != 0 ? byName : StringComparer.Ordinal.Compare(a, b);
+        }
+
+        // Populate 1 回分のフォルダ配置(パス → 直下のフォルダ / ルートエンティティ)。
+        private sealed class FolderLayout
+        {
+            public Dictionary<string, List<string>> Subfolders { get; } = new(StringComparer.Ordinal);
+            public Dictionary<string, List<Entity>> Entities { get; } = new(StringComparer.Ordinal);
+
+            public List<string> SubfoldersOf(string path) =>
+                Subfolders.TryGetValue(path, out List<string>? list) ? list : Subfolders[path] = new List<string>();
+
+            public List<Entity> EntitiesOf(string path) =>
+                Entities.TryGetValue(path, out List<Entity>? list) ? list : Entities[path] = new List<Entity>();
+        }
+
+        // フォルダ path の直下に出す行 = サブフォルダ(名前順)→ ルートエンティティ(レベルの並び順)。
+        private List<AbstractSceneOutlinerTreeItem> BuildFolderContents(string path, FolderLayout layout, string? filter)
+        {
+            var visible = new List<AbstractSceneOutlinerTreeItem>();
+            if (layout.Subfolders.TryGetValue(path, out List<string>? subfolders))
+            {
+                foreach (string subfolder in subfolders)
+                {
+                    if (BuildFolder(subfolder, layout, filter) is { } folderNode)
+                    {
+                        visible.Add(folderNode);
+                    }
+                }
+            }
+            if (layout.Entities.TryGetValue(path, out List<Entity>? entities))
+            {
+                foreach (Entity entity in entities)
+                {
+                    if (BuildVisible(entity, filter) is { } node)
+                    {
+                        visible.Add(node);
+                    }
+                }
+            }
+            return visible;
+        }
+
+        // フォルダの据え置きノードを返し、可視な中身を増分同期する(フィルタの規則は BuildVisible と同じ)。
+        private FolderTreeItem? BuildFolder(string path, FolderLayout layout, string? filter)
+        {
+            FolderTreeItem node = GetOrCreateFolderNode(path);
+            bool selfMatch = filter == null || EntityFolderPath.Leaf(path).Contains(filter, StringComparison.OrdinalIgnoreCase);
+            List<AbstractSceneOutlinerTreeItem> contents = BuildFolderContents(path, layout, filter);
+            if (filter != null && !selfMatch && contents.Count == 0)
+            {
+                return null;
+            }
+            SyncList(node.Children, contents, node);
+            if (filter != null && contents.Count > 0 && !node.IsExpanded)
+            {
+                _revealedExpansion.TryAdd(node, node.IsExpanded);
+                node.IsExpanded = true;
+            }
+            return node;
+        }
+
+        private FolderTreeItem GetOrCreateFolderNode(string path)
+        {
+            if (!_folderNodes.TryGetValue(path, out FolderTreeItem? node))
+            {
+                node = new FolderTreeItem(this, path) { IsExpanded = true };
+                _folderNodes[path] = node;
+            }
+            return node;
+        }
 
         // entity に対応する据え置きノードを返し、可視な子を増分同期する。フィルタ時に「自身も子孫も不一致」なら null。
         private EntityTreeItemViewModel? BuildVisible(Entity entity, string? filter)
@@ -417,6 +546,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
         /// </summary>
         public void ActivateItem(AbstractSceneOutlinerTreeItem? item)
         {
+            if (item is FolderTreeItem folder)
+            {
+                folder.IsExpanded = !folder.IsExpanded; // フォルダはビューポートに対応物が無い = 開閉だけ
+                return;
+            }
             if (item is not EntityTreeItemViewModel entityItem)
             {
                 return;
@@ -438,8 +572,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 return false;
             }
             bool hidden = !item.IsEditorHidden;
-            List<EntityId> ids = SelectedItems.OfType<EntityTreeItemViewModel>().Select(selected => selected.Entity.Id).ToList();
-            _visibility.SetEditorHidden(ids, hidden);
+            _visibility.SetEditorHidden(SelectedEntityIds(), hidden);
             return true;
         }
 
@@ -485,15 +618,185 @@ namespace ZenEditor.SceneOutliner.ViewModels
         }
 
         /// <summary>選択中のエンティティをシーンから削除する(右クリック「Delete」と Delete キーの共通実体)。</summary>
+        /// <remarks>
+        /// フォルダは**解散**する(フォルダだけを消し、中身は 1 つ上へ出す)。エンティティを消すのは明示的に選んだものだけ —
+        /// フォルダを消したつもりで中身まで消える事故を作らない。両方選んでいれば 1 つの Undo にまとめる。
+        /// </remarks>
         public void DeleteSelected()
         {
             List<Entity> entities = SelectedItems
                 .OfType<EntityTreeItemViewModel>()
                 .Select(item => item.Entity)
                 .ToList();
-            if (entities.Count > 0)
+            List<string> folders = SelectedItems.OfType<FolderTreeItem>().Select(folder => folder.Path).ToList();
+            using (entities.Count > 0 && folders.Count > 0 ? _dataSource.BeginEdit("Delete") : null)
             {
-                _dataSource.DeleteEntities(entities);
+                if (entities.Count > 0)
+                {
+                    _dataSource.DeleteEntities(entities);
+                }
+                if (folders.Count > 0)
+                {
+                    _dataSource.DeleteFolders(folders);
+                }
+            }
+        }
+
+        // ===== フォルダ(Docs/Design/OutlinerFolders.md)=====
+
+        /// <summary>フォルダを作れるか(ドキュメントが開いている)。</summary>
+        public bool CanCreateFolder => _dataSource.CanEditFolders && _dataSource.Level != null;
+
+        /// <summary>
+        /// 新しいフォルダを作って名前の入力を始める(右クリック「New Folder」/ 検索欄横のボタン)。
+        /// 置き場所: フォルダを選んでいればその中、そうでなければ選択中のルートエンティティが共通に居るフォルダ(無ければルート)。
+        /// 選択中のルートエンティティは新しいフォルダへ移す(子エンティティは親の下のまま = transform の親子は変えない)。
+        /// </summary>
+        [CommunityToolkit.Mvvm.Input.RelayCommand]
+        public void CreateFolder()
+        {
+            if (!CanCreateFolder || _dataSource.Level is not { } level)
+            {
+                return;
+            }
+            List<Entity> roots = SelectedItems.OfType<EntityTreeItemViewModel>()
+                .Select(item => item.Entity)
+                .Where(entity => level.Entities.Contains(entity))
+                .ToList();
+            string parent;
+            if (SelectedItems.OfType<FolderTreeItem>().FirstOrDefault() is { } selectedFolder)
+            {
+                parent = selectedFolder.Path;
+            }
+            else
+            {
+                List<string> homes = roots.Select(entity => entity.FolderPath).Distinct().ToList();
+                parent = homes.Count == 1 ? homes[0] : string.Empty;
+            }
+            string path = EntityFolders.UniqueChildPath(level, parent);
+            _pendingFolderRename = path;
+            // 選択の解除も同じ Undo に入れる(別エントリだと Ctrl+Z 1 回目が選択だけを戻す)。新しい行は反映時に選ぶ。
+            using (_dataSource.BeginEdit("New Folder"))
+            {
+                _selection?.SetSelection(Array.Empty<object>(), source: null);
+                _dataSource.CreateFolder(path, roots);
+            }
+        }
+
+        /// <summary>フォルダ行の改名(インライン編集の確定)。区切り文字は '_' に置き換える。</summary>
+        internal void RenameFolder(FolderTreeItem folder, string newName)
+        {
+            string leaf = EntityFolderPath.SanitizeLeaf(newName);
+            if (leaf.Length > 0)
+            {
+                MoveFolder(folder, EntityFolderPath.Combine(EntityFolderPath.Parent(folder.Path), leaf));
+            }
+        }
+
+        private void MoveFolder(FolderTreeItem folder, string newPath)
+        {
+            string oldPath = folder.Path;
+            if (!_dataSource.CanEditFolders || oldPath == newPath || EntityFolderPath.IsSameOrUnder(newPath, oldPath))
+            {
+                return;
+            }
+            RekeyFolders(oldPath, newPath);
+            _dataSource.MoveFolder(oldPath, newPath);
+        }
+
+        // 改名/移動の前に据え置きノードのキーを付け替える(展開状態と選択を保つ)。行き先に既存フォルダがあれば合流 =
+        // 付け替えない(次の Populate で古いノードは捨てられる)。
+        private void RekeyFolders(string oldPath, string newPath)
+        {
+            List<string> moving = _folderNodes.Keys.Where(path => EntityFolderPath.IsSameOrUnder(path, oldPath)).ToList();
+            List<string> targets = moving.Select(path => EntityFolderPath.Rebase(path, oldPath, newPath)).ToList();
+            if (targets.Any(target => _folderNodes.ContainsKey(target) && !moving.Contains(target)))
+            {
+                return;
+            }
+            List<FolderTreeItem> nodes = moving.Select(path => _folderNodes[path]).ToList();
+            foreach (string path in moving)
+            {
+                _folderNodes.Remove(path);
+            }
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                nodes[i].Path = targets[i];
+                _folderNodes[targets[i]] = nodes[i];
+            }
+        }
+
+        // フォルダ配下(サブフォルダ含む)のルートエンティティ。
+        private IEnumerable<Entity> RootsInFolder(string path) =>
+            _dataSource.Level?.Entities.Where(entity =>
+                entity.FolderPath.Length > 0 && EntityFolderPath.IsSameOrUnder(entity.FolderPath, path))
+            ?? Enumerable.Empty<Entity>();
+
+        /// <summary>選択中のエンティティ + 選択中のフォルダの中身(ルート)。可視性の一括操作の対象。</summary>
+        private List<EntityId> SelectedEntityIds()
+        {
+            var ids = new List<EntityId>();
+            var seen = new HashSet<EntityId>();
+            foreach (AbstractSceneOutlinerTreeItem item in SelectedItems)
+            {
+                IEnumerable<Entity> entities = item switch
+                {
+                    EntityTreeItemViewModel entityItem => new[] { entityItem.Entity },
+                    FolderTreeItem folder => RootsInFolder(folder.Path),
+                    _ => Enumerable.Empty<Entity>(),
+                };
+                foreach (Entity entity in entities)
+                {
+                    if (seen.Add(entity.Id))
+                    {
+                        ids.Add(entity.Id);
+                    }
+                }
+            }
+            return ids;
+        }
+
+        /// <summary>フォルダの目アイコンの表示: 中身のルートが 1 つ以上あり、全部隠れている(集計)。</summary>
+        internal bool IsFolderHidden(FolderTreeItem folder)
+        {
+            bool any = false;
+            foreach (Entity root in RootsInFolder(folder.Path))
+            {
+                any = true;
+                bool visible = _visibility != null ? _visibility.IsVisibleInHierarchy(root) : root.Visible;
+                if (visible)
+                {
+                    return false;
+                }
+            }
+            return any;
+        }
+
+        /// <summary>
+        /// フォルダの目アイコン: 中身のルートの一時非表示をまとめて切り替える(フォルダ自身は状態を持たない)。
+        /// そのフォルダが複数選択の一部なら、選択全体(エンティティ + フォルダの中身)へ同じ状態を適用する。
+        /// </summary>
+        internal void ToggleFolderVisibility(FolderTreeItem folder)
+        {
+            if (_visibility == null)
+            {
+                return;
+            }
+            bool hide = !IsFolderHidden(folder);
+            List<EntityId> ids = SelectedItems.Count > 1 && SelectedItems.Contains(folder)
+                ? SelectedEntityIds()
+                : RootsInFolder(folder.Path).Select(entity => entity.Id).ToList();
+            if (ids.Count > 0)
+            {
+                _visibility.SetEditorHidden(ids, hide);
+            }
+        }
+
+        private void RefreshFolderVisibility()
+        {
+            foreach (FolderTreeItem folder in _folderNodes.Values)
+            {
+                folder.RefreshVisibility();
             }
         }
 
@@ -509,7 +812,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
             {
                 return;
             }
-            List<EntityId> ids = SelectedItems.OfType<EntityTreeItemViewModel>().Select(item => item.Entity.Id).ToList();
+            List<EntityId> ids = SelectedEntityIds();
             if (ids.Count > 0)
             {
                 _visibility.SetEditorHidden(ids, true);
@@ -529,7 +832,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
             {
                 return;
             }
-            var keep = new HashSet<EntityId>(SelectedItems.OfType<EntityTreeItemViewModel>().Select(item => item.Entity.Id));
+            var keep = new HashSet<EntityId>(SelectedEntityIds());
             if (keep.Count == 0)
             {
                 return;
@@ -590,16 +893,21 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 return false;
             }
 
+            AbstractSceneOutlinerTreeItem? newParentNode =
+                position == TreeDataGridRowDropPosition.Inside ? target : target.Parent;
+            if (newParentNode == null)
+            {
+                return false; // レベル行の前後(ツリーの外)
+            }
+            // 落とし先が「ルートの文脈」(レベル行 / フォルダ行の直下)か、エンティティの子か。
+            bool rootContext = newParentNode is LevelTreeItemViewModel or FolderTreeItem;
+            if (newParentNode is FolderTreeItem && !_dataSource.CanEditFolders)
+            {
+                return false;
+            }
+
             foreach (AbstractSceneOutlinerTreeItem item in dragged)
             {
-                if (item is not EntityTreeItemViewModel dragVm)
-                {
-                    return false; // エンティティ以外(レベル行)は移動対象外。
-                }
-
-                AbstractSceneOutlinerTreeItem? newParentNode =
-                    position == TreeDataGridRowDropPosition.Inside ? target : target.Parent;
-
                 // 自分自身・自分の子孫へは落とせない（循環防止）。
                 if (newParentNode == item || IsDescendantOf(newParentNode, item))
                 {
@@ -610,11 +918,27 @@ namespace ZenEditor.SceneOutliner.ViewModels
                     return false;
                 }
 
-                // 親がレベル行(Entity 非保持)なら null=ルート扱い。
-                Entity? newParentEntity = (newParentNode as EntityTreeItemViewModel)?.Entity;
-                if (!_dataSource.CanReparent(dragVm.Entity, newParentEntity))
+                switch (item)
                 {
-                    return false;
+                    case FolderTreeItem:
+                        // フォルダはフォルダ/レベルの下にだけ置ける(エンティティの子にはならない=transform と無関係)。
+                        if (!rootContext || !_dataSource.CanEditFolders)
+                        {
+                            return false;
+                        }
+                        break;
+
+                    case EntityTreeItemViewModel dragVm:
+                        // ルートの文脈(レベル行/フォルダ行の直下)なら null=ルート扱い。
+                        Entity? newParentEntity = (newParentNode as EntityTreeItemViewModel)?.Entity;
+                        if (!_dataSource.CanReparent(dragVm.Entity, newParentEntity))
+                        {
+                            return false;
+                        }
+                        break;
+
+                    default:
+                        return false; // レベル行は移動対象外。
                 }
             }
 
@@ -629,6 +953,16 @@ namespace ZenEditor.SceneOutliner.ViewModels
         {
             if (!CanDrop(dragged, target, position))
             {
+                return;
+            }
+
+            // ルートの文脈(レベル行 / フォルダ行の直下)へ落とす = フォルダの付け替え(+ 必要ならルートへ出す)。
+            AbstractSceneOutlinerTreeItem? newParentNode =
+                position == TreeDataGridRowDropPosition.Inside ? target : target!.Parent;
+            if (newParentNode is FolderTreeItem || (newParentNode is LevelTreeItemViewModel && _dataSource.CanEditFolders))
+            {
+                DropIntoFolder(dragged, target!, position, (newParentNode as FolderTreeItem)?.Path ?? string.Empty);
+                Populate();
                 return;
             }
 
@@ -662,6 +996,40 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
             // Model が単一の真実。コミット後に再構築して表示を同期する。
             Populate();
+        }
+
+        // フォルダ folder(空 = フォルダ無し)へ落とす。フォルダは移動(配下ごと)、エンティティはルートへ出してフォルダを付け替える。
+        // 1 回のドロップ = 1 Undo。ドラッグ対象の祖先も一緒にドラッグしていれば、祖先の移動に任せる(二重に動かさない)。
+        private void DropIntoFolder(
+            IReadOnlyList<AbstractSceneOutlinerTreeItem> dragged,
+            AbstractSceneOutlinerTreeItem target,
+            TreeDataGridRowDropPosition position,
+            string folder)
+        {
+            List<AbstractSceneOutlinerTreeItem> movers = dragged
+                .Where(item => !dragged.Any(other => other != item && IsDescendantOf(item, other)))
+                .ToList();
+
+            // ルート列の並び位置: ルートのエンティティ行の前後に落としたときだけ意味がある(フォルダは名前順)。
+            int rootIndex = -1;
+            if (position != TreeDataGridRowDropPosition.Inside && target is EntityTreeItemViewModel targetEntity
+                && _dataSource.Level?.Entities.IndexOf(targetEntity.Entity) is int targetIndex and >= 0)
+            {
+                rootIndex = targetIndex + (position == TreeDataGridRowDropPosition.After ? 1 : 0);
+            }
+
+            using (_dataSource.BeginEdit("Move to Folder"))
+            {
+                foreach (FolderTreeItem moved in movers.OfType<FolderTreeItem>())
+                {
+                    MoveFolder(moved, EntityFolderPath.Combine(folder, EntityFolderPath.Leaf(moved.Path)));
+                }
+                List<Entity> entities = movers.OfType<EntityTreeItemViewModel>().Select(item => item.Entity).ToList();
+                if (entities.Count > 0)
+                {
+                    _dataSource.MoveToFolder(entities, folder, rootIndex);
+                }
+            }
         }
 
         private static bool IsDescendantOf(AbstractSceneOutlinerTreeItem? node, AbstractSceneOutlinerTreeItem ancestor)
@@ -716,7 +1084,13 @@ namespace ZenEditor.SceneOutliner.ViewModels
         public event Action<int>? ScrollToRowRequested;
 
         /// <summary>モデル層の選択変更(外部要因)を TreeDataGrid の行選択へ反映する。</summary>
-        private void OnModelSelectionChanged(object? source)
+        private void OnModelSelectionChanged(object? source) => OnModelSelectionChanged(source, null);
+
+        /// <param name="keepFolders">
+        /// モデル選択に載らない行(フォルダ)で、引き直した後も選んだままにするもの。構造変更の反映(ApplyEdit)が渡す。
+        /// 外部要因の選択変更では null(= フォルダ行の選択は外れる)。
+        /// </param>
+        private void OnModelSelectionChanged(object? source, IReadOnlyList<FolderTreeItem>? keepFolders)
         {
             if (ReferenceEquals(source, this) || _selection == null)
             {
@@ -737,7 +1111,8 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 rowSelection.Clear();
                 foreach ((AbstractSceneOutlinerTreeItem node, IndexPath path) in EnumerateWithPath(_rootItems, default, true))
                 {
-                    if (node is EntityTreeItemViewModel e && payloads.Contains(e.Entity))
+                    if ((node is EntityTreeItemViewModel e && payloads.Contains(e.Entity))
+                        || (node is FolderTreeItem f && keepFolders?.Contains(f) == true))
                     {
                         rowSelection.Select(path);
                         if (!haveFirst)

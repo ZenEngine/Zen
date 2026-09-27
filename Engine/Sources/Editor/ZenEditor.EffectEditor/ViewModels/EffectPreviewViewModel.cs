@@ -49,6 +49,7 @@ namespace ZenEditor.EffectEditor.ViewModels
     public sealed partial class EffectPreviewViewModel : ObservableObject
     {
         private uint _restartSeq;
+        private uint _snapshotSeq;
 
         public ObservableCollection<EffectPartStatsRow> Parts { get; } = new();
 
@@ -63,12 +64,24 @@ namespace ZenEditor.EffectEditor.ViewModels
         /// <summary>保存しなくても編集をプレビューへ映す(一時ファイルへ cook してランタイムへ登録し直す)。</summary>
         [ObservableProperty] public partial bool Live { get; set; } = true;
 
+        /// <summary>シミュレーションを止める(描画は最後の状態のまま)。止めた瞬間の粒を読み戻す(属性スプレッドシート)。</summary>
+        [ObservableProperty] public partial bool Paused { get; set; }
+
+        /// <summary>属性スプレッドシート(粒ごとの属性の表)をプレビューの下に出す。出した時点の粒を読み戻す。</summary>
+        [ObservableProperty] public partial bool ShowParticles { get; set; }
+
         [ObservableProperty] public partial string Status { get; set; } = "Waiting for the runtime…";
         [ObservableProperty] public partial string Time { get; set; } = string.Empty;
 
         public bool HasChannels => Channels.Count > 0;
 
         public uint RestartSeq => _restartSeq;
+
+        /// <summary>粒の読み戻しの要求番号(進めるとランタイムが今の粒を返す)。</summary>
+        public uint SnapshotSeq => _snapshotSeq;
+
+        /// <summary>ランタイムから粒のスナップショットが届いた(UI スレッド)。</summary>
+        public event Action<ZenEditor.Effect.Inspect.EffectParticleSnapshot>? SnapshotReceived;
 
         /// <summary>状態(restart / loop / floor)が変わった → ランタイムへ送る。</summary>
         public event Action? StateChanged;
@@ -80,6 +93,34 @@ namespace ZenEditor.EffectEditor.ViewModels
         partial void OnFloorChanged(bool value) => StateChanged?.Invoke();
         partial void OnMoveChanged(bool value) => StateChanged?.Invoke();
         partial void OnLiveChanged(bool value) => LiveChanged?.Invoke(value);
+
+        partial void OnPausedChanged(bool value)
+        {
+            if (value)
+            {
+                _snapshotSeq++; // 止めた瞬間の粒を見る(止める要求と同じ状態の送信で読み戻す)
+            }
+            StateChanged?.Invoke();
+        }
+
+        partial void OnShowParticlesChanged(bool value)
+        {
+            if (value)
+            {
+                Capture();
+            }
+        }
+
+        /// <summary>今の粒を読み戻す(止めていなくても、その瞬間の値)。</summary>
+        [RelayCommand]
+        private void Capture()
+        {
+            _snapshotSeq++;
+            StateChanged?.Invoke();
+        }
+
+        /// <summary>ランタイムから届いた粒のスナップショット(UI スレッド)。</summary>
+        public void ApplySnapshot(ZenEditor.Effect.Inspect.EffectParticleSnapshot snapshot) => SnapshotReceived?.Invoke(snapshot);
 
         [RelayCommand]
         private void Restart()

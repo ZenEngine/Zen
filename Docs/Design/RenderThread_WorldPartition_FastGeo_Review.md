@@ -1,6 +1,6 @@
 # RenderThread / WorldPartition / FastGeo に向けた設計評価
 
-2026-09-12。状態: **現行コードの調査と提案。未実装**。
+2026-09-12。状態: **現行コードの調査と提案。未実装**(例外: §7-1 単一 writer / freeze 契約と §7-2 描画入力スナップショットは 2026-09-20 実装)。
 作業ツリーの既存変更を含めて確認した。実装変更・ビルド・実行検証は行っていない。
 
 ## 結論
@@ -254,6 +254,362 @@ Skinning palette にも bump-only 区画があるため、キャラクタ出入�
 - main view と shadow / RT / picking / preview で同じ公開世代を参照し、無効な GPU resource / descriptor、履歴不整合、collision の穴がない。
 
 静的コード調査から、改修箇所を既存の境界へ集中できると判断した。AAA 規模での処理時間・常駐量が成立するかは、上記の負荷試験で別途確認する。
+
+## 7-1. 単一 writer / freeze 契約(実装済み 2026-09-20)
+
+§7 の「今」の段のうち、描画の単一 writer / freeze 契約を実装した。スレッドは増やしていない。
+
+**ゲート** = `ZnRenderer/RenderSceneWriteGate.h`(プロセスで 1 つ。3 状態)。対象は**ゲーム側の書き手**
+(結線層 = RenderSceneBinder / PreviewScene、エディタ → 描画実体の直書き =
+TerrainEditSession)。描画側の書き手(PrepareScene 配下の feature 更新)は対象外 = 将来 RT が所有する側。
+
+| 状態 | 区間 | ゲーム側の書き込み |
+|---|---|---|
+| Frozen | `UiRenderer::DrawWindow` の RenderGraph 構築〜`Execute`(収集・並列記録がシーンを読む) | **assert**(契約違反) |
+| SyncWindow | EngineLoop の遅延破棄 flush、`FlushChangedEntities`、`BeginFrame`(後ろ 2 つは自分で窓を開く。プレビューはセッションが開く) | 正規の場所 |
+| Open | 上記以外 | 通るが**窓外書き込み**として site 別に数える(`stats.SceneWrites=N` でログ) |
+
+**同期点へ寄せたもの**(通知はキュー/マークへ積むだけになり、適用は `FlushChangedEntities`):
+
+- `OnEntityReady`: 即時 `SyncEntity` → `World::AddChangedEntity`(Subtree)。flush は描画より前なので同フレームで載る。
+- 資産イベント(`OnResourceReady` / `OnAssetPathRegistered`): `Reload`(Resource の detach)だけ即時。
+  GPU 実体の retire と影響 entity の再同期は flush の先頭で到着順に適用(変更リストより先 = 後続の SyncEntity が新世代を引く)。
+- `SetSelectedEntities`: 後勝ちで保留し flush の末尾で適用(同フレームに生成された entity にも効く)。
+
+**即時のまま残したもの**(entity の寿命に縛られる解放): `OnEntityDestroyed` / `OnComponentRemoving` / `Reset`。
+遅延破棄は同期点から届くので窓内。`*Immediate` 破棄と `Reset`(BeginLoad / play 終了)は窓外として数えられる。
+
+**フレーム末処理は描画側へ移した**(2026-09-20): 旧 `WorldRenderAttachment::EndFrame`(prevTransform 追従 + retire 済み
+GPU 実体の破棄)は「描画がそのフレームを処理し終えた後」の仕事なので、ゲーム側の PostRender から外し
+`RenderSystem::EndRenderFrame`(`UiRenderer::EndFrame` = 全窓の Execute 後に 1 回)が駆動する。RenderScene は ctor/dtor で
+RenderSystem に登録され、生存する全 scene が巡回される(旧来は Active World とプレビューだけ)。retire 列の所有者は
+元々 RenderSystem 配下のグローバルなので、シーンごとの bridge が drain する理由は無かった。これに伴い
+`WorldRenderAttachment` / `RenderResourceBridge` / `PreviewScene` / `PreviewViewportSession` の `EndFrame` と、
+`PreviewSessionSubsystem` / `AssetThumbnailSubsystem` の PostRender tick を削除した。overlap 時はこの関数がそのまま
+RenderThread 側のフレーム末処理になる(GPU フェンスが守らない CPU 借用参照の寿命が、描画側の進行に紐づく)。
+
+**窓外書き込みの現状**(Sponza + play/stop の実測。GT/RT overlap の段で片付ける対象):
+
+- 定常フレームは**ゼロ**。
+- `RenderSceneBinder::Reset`(play 終了・レベル全消し)と `*Immediate` 破棄(SceneSync): scene の寿命操作。packet 化時に Remove として流す。
+- 未計測(エディタ接続が要る): SceneSync 経由の `*Immediate` 破棄、`TerrainEditSession`(ブラシ)、`PreviewScene` の環境設定。
+
+ゲートが見ていないもの: feature の API を結線層を通さず直接叩く経路(テスト、`EngineLoop` の devpreview 空設定)、
+scene 自体の生成/破棄、`RenderResourceBridge::Resolve*` の GPU 生成(SyncEntity 配下 = 窓内で呼ばれる前提)。
+
+検証: RenderIntegrationTests に契約テスト 2 件(窓内外の計数 / freeze 中の即時書き込みが assert・繰り延べ API は assert しない)。
+
+## 7-2. 描画入力のスナップショット(実装済み 2026-09-20)
+
+§4-5「camera、描画設定、寸法、時刻、skin palette、debug/UI の描画入力も公開時に確定する」のうち、描画中に
+ゲーム側の生状態を読んで(または書いて)いた 3 系統を、同期点で確定した値コピーに置き換えた。
+
+| 入力 | 旧 | 新 |
+|---|---|---|
+| 視点・設定・時刻・scene | `RenderViewport` が `ViewportContext::Camera()`(client 所有の `CameraState*`)/ `Settings()` / `Scene()` を描画中に読む | `ViewportContext::CapturedView`(値)。EngineLoop が同期点で全 viewport に `CaptureView()`、`RenderViewport` はこれだけ読む。未確定のまま freeze 中に描くと assert(その場で確定して続行。テスト等の単発描画は自動確定) |
+| DebugDraw | `DebugDrawPass` がグローバルキューの積みかけ配列を読み、フレーム末の `EndFrame` が寿命を進める | `DebugDrawQueue::PublishFrame(dt)`(同期点で 1 回): 配列ごと swap して公開し、timed だけ減衰して積みかけ側へ戻す。パスは `PublishedSegments()` を読む。`EndFrame` は廃止。公開後に積まれた線分は次フレームに載る(失われない) |
+| ギズモ | `GizmoPass::AddPass` の中で `TransformGizmo::Update`(ホバー/ドラッグ解決 = 入力処理)を実行 = **描画がゲーム側状態を書いていた** | `Update` は EngineLoop の PreDraw(担当 view の確定済み描画入力で解く)。`PublishDrawState()` が見た目を `GizmoDrawState`(値)へ公開し、パスはそれだけ読む。view 情報の組み立ては `TransformGizmo::MakeFrameView` に一本化 |
+
+skin palette は元から対象外: `ISkinnedPoseSource*` を読むのは binder の `BeginFrame`(同期点)だけで、描画側には
+palette の値が push 済み。
+
+**残り**(GT/RT overlap の段で要対応。今回は触っていない):
+
+- `ViewportContext::ViewHistory`(prev 行列・epoch)と `Viewport` 寸法: 描画側(`RenderViewport` / `UiRenderer`)が
+  ゲーム側オブジェクトへ書いている。履歴は `ViewportHistory`(描画側所有)へ移し、epoch の無効化要求だけを入力に載せる。
+- ゲーム UI の `UiDrawList*` と ImGui: 記録ラムダがゲーム側の DrawList をポインタで読む。ImGui は UI 構築
+  (コンソール実行を含む)自体が `DrawWindow` の中で走る。二重バッファ化と、UI 構築のゲーム側への移動が要る。
+- パスが構築時に直接読む CVar。screenshot / capture 要求のキュー。
+- PostRender の readback 消費(ピック等)は描画側 → ゲーム側の結果キューにする。
+
+## 7-3. 残計画の精査: 公開されている AAA の構成 / O3DE との比較(2026-09-20)
+
+対象 = §7-2 の「残り」(ViewHistory・UI 二重バッファ・readback 結果キュー)と、GT/RT overlap 段
+(consumer の RenderThread 移設・RHI オーナースレッド移管・CPU リソースの退役順)。
+AAA 側の根拠は公開講演/公開ドキュメントの粒度に限る(Destiny の multithreaded rendering〔GDC 2015〕、
+Naughty Dog の fiber ジョブ+フレーム単位パイプライン〔GDC 2015〕、game / render / RHI の 3 段構成の公開解説)。
+
+**読み方の注意**: 描画データの分離 / 差分更新か毎フレーム抽出か / ジョブ化 / GPU 駆動 / フレームの重ね方 は**別々の設計軸**で、
+公開事例は軸ごとに選択が割れている(例: Naughty Dog の資料はカメラ・スキニング行列・描画メッシュ一覧を毎フレーム別構造体へ
+コピーする構成で、保持型+差分更新ではない)。「業界はこの形に収束している」「この方式が新しい世代」という一般化は
+この根拠からはできない。以下は「Zen の選択と同じ選択をしている公開事例がある」という対応表であって、優劣の主張ではない。
+Zen がこの設計を採る理由は別に立つ: (1) World / Component を描画から切り離したまま保てる(結線層に依存が集まる)、
+(2) WorldPartition のセル投入と同じ受け渡し境界を使える(§4 / §5)、(3) 同スレッドで先に検証できる順序で段階導入できる。
+
+### Zen の選択と同じ選択をしている公開事例
+
+| 公開事例に見られる選択(全事例に共通ではない) | Zen |
+|---|---|
+| sim → **extract(同期点)** → prepare → submit。描画は extract で確定したデータだけを読む | §7-1 の SyncWindow / Frozen、§7-2 の CapturedView・PublishFrame・GizmoDrawState |
+| 保持型の描画シーン+差分更新(全量コピーしない) | RenderScene + binder の mark → flush |
+| フレーム単位の入力パケット(視点・設定・時刻を値で持つ) | `ViewportContext::CapturedView`(今は viewport ごと。overlap 段でフレーム単位の 1 構造体へ束ねる) |
+| フレーム末の後始末と CPU 資源の退役は描画側の進行に紐づく | `RenderSystem::EndRenderFrame` |
+| 描画 → ゲームの結果は遅延キュー(readback) | 計画にあり(ピック/capture)。現状は GT が pipeline を直接 poll |
+| UI はゲーム側で構築し、描画データだけ渡す | 計画にあり(ImGui は draw data の複製、ゲーム UI は DrawList の二重バッファ) |
+
+### 計画に欠けているもの(overlap 段に入る前に決める)
+
+1. **フレーム番号の分離**。今は `_frameCount` 1 本を GT(tick・CapturedView)、描画(view.FrameIndex・履歴パリティ)、
+   RHI(`Device::FrameCount`・transient リング・`GpuUploadArray` の回収判定)が共有している。overlap すると
+   「sim フレーム N+1」と「描画フレーム N」が同時に存在する = sim 番号 / 描画番号を別の値にし、どの消費者が
+   どちらを読むかを決める。`Device::BeginFrame/EndFrame` は今 EngineLoop(GT)が呼んでいる → 描画側へ移す。
+2. **GpuUploadManager の所有**。`GetUploads().Flush()` は EngineLoop(extract の末尾)と `UiRenderer::DrawWindow`
+   (グラフ構築後)の 2 か所から呼ばれ、積む側も結線層(GT)と feature(描画)の両方。overlap では同一インスタンスを
+   2 スレッドが触る。GT 用と描画用に分けるか、GT 側は「所有 payload を packet に載せるだけ」にして GPU 転送は描画側に寄せる(§4-4)。
+3. **リソース生成スレッドの単一化はストリーミングの律速になる**。`AssertResourceOwnerThread` の契約のまま所有を RT へ移すと、
+   テクスチャ/メッシュの生成が全部 RT に乗る。公開されている大規模タイトルは、ロード/ストリーミング側のスレッドから GPU 資源を
+   生成できる(または専用のコピーキュー+生成スレッドを持つ)。選択肢は (a) 生成は RT のまま・1 フレームの生成予算を設ける
+   (WorldPartition §5 の「RT 登録予算」と同じ枠)、(b) handle pool を再配置しない構造(チャンク式)へ変えて複数スレッド生成を許す。
+   どちらを取るかで §5 のセル準備の設計が変わる。先回りの同期プリミティブ追加ではなく、契約の選択として決める。
+4. **フラッシュ(バリア)プリミティブ**。scene/World の破棄(play 終了・プレビュー閉鎖)、swapchain リサイズ、
+   パイプライン再構築、シャットダウンは「描画側が手持ちのフレームを処理し終えるまで GT が待つ」操作が要る。
+   今は単一スレッドなので `WaitIdle`(GPU)だけで足りているが、overlap では CPU 側の待ち(RT のキューが空になるまで)が別に必要。
+   `RenderSceneBinder::Reset` / `*Immediate` 破棄の窓外書き込み(§7-1)はこのバリアの内側へ入れる。
+5. **GT が描画側オブジェクトを直接触る経路の棚卸し**。`FindViewportPipeline` → `RequestPick` / `TryConsumePick`、
+   `RequestScreenshot` / `RequestViewportCapture` / `TryTakeViewportCapture`、`TerrainEditSession` の Readback 系、
+   プレビューの `TryGetMeshStats`。要求はフレーム入力へ、結果は結果キューへ寄せ、GT が RT 所有物のメソッドを呼ばない規約にする。
+6. **フレーム先行の上限と入力遅延**。GT が RT より先行できるのは 1 フレームまで(有限キュー。§4-6)。overlap は入力→表示の
+   遅延を最大 1 フレーム増やすので、入力サンプリングを extract の直前へ寄せられるか確認する(今は FrameBegin)。
+7. **単一スレッド実行へ戻すスイッチ**。`task.SingleThreaded` と同じ位置づけで、RT を使わず同一スレッドで packet を即時適用する
+   モードを恒久的に残す(競合の切り分け・決定的再現・CI)。§4 末尾の「最初は同じスレッドで即時適用」をそのままモードとして残せばよい。
+8. **extract の並列化**。Destiny 型は extract の間 sim を止めて全コアで抽出する。Zen の flush は entity ごとの `SyncEntity` を
+   単一スレッドで回すので、セル一括投入(§5/§6)の規模では同期点が伸びる。ただし**今の binder は読み取り専用の抽出ではない**
+   (`StaticMeshBinder::Sync` で確認): (a) コンポーネントへの書き戻し(`component.SetMesh` = 変更マークも積む)、
+   (b) GPU 資産の解決(`bridge.ResolveMesh` = miss なら GPU 生成+アップロード)、(c) 描画ハンドルの即時取得
+   (`AcquireMesh` の返値を binding に保持)+ピッキング ID の採番、を同じ関数の中で行う。並列化の前に、この 3 つを
+   抽出から切り離す必要がある(下の「実装計画」の段 1)。
+   また GPU 駆動経路があっても、`MeshFeature::CollectDrawPackets` は view ごとに全インスタンスのポインタ配列を作って
+   全走査する(メッシュレット経路が描くインスタンスも走査は通る)。CPU 側の収集コストは残っている。
+
+### 1・2・5 の実施状況(2026-09-20。スレッドは増やしていない)
+
+**1. フレーム番号の分離 / フレームの括りの所有** — `RenderSystem::BeginRenderFrame` / `EndRenderFrame` が描画フレームを所有する:
+`Device::BeginFrame/EndFrame`、アップロードページの回収、**描画フレーム番号**(`RenderFrameIndex()`)の前進。EngineLoop は Device を
+直接進めない。番号は 2 系統 = sim(`EngineLoop::_frameCount`。`TickInfo::frameNumber`・`--*-frame` の自動化)と描画
+(`ViewportContext::SetFrameCount` → `CapturedView.frameCount` → `view.FrameIndex`、binder の `BeginFrame`、readback リング)。
+描画を発行しなかった tick では描画番号は進まない。`EndRenderFrame` は描画側(`UiRenderer::EndFrame`)が呼び、描画を 1 度も
+発行しなかった tick だけ EngineLoop が後始末として閉じる。
+*残り*: `BeginRenderFrame` の位置は暫定で tick の先頭。同期点の先頭へ移す前提は、同期点より前にゲーム側が GPU 作業を直接発行する
+経路(下の 5 の地形ツール)がバリア経由になること — それらは今、この括りの内側で走ることに依存している(transient リングの寿命)。
+
+**2. GpuUploadManager の所有** — 2 インスタンスには分けず、**位相で分ける**契約にした(`GpuUploadManager.h`)。描画側は描画中、
+ゲーム側は描画が走っていない間(同期点かバリアの中)だけ触れる。同期点方式(描画は同期点の間は止まっている)と整合し、
+両方の位相から同じ参照で積む feature(Skinning / Terrain)の結線を二重化せずに済む。回収(`RetireCompleted`)は描画フレームの
+括りへ移動。契約から外れるゲーム側の利用は、GPU 実体の生成箇所(`RenderMeshSystem` / `RenderTextureSystem` /
+`RenderTerrainSystem` の miss 経路)に置いた `RenderSceneWriteGate::NoteSharedServiceUse` が数える(描画側からも正当に呼ばれ得るので
+assert はしない)。実測(Sponza + play/stop): レベルロード・play 開始の生成は全部同期点の中。窓外は起動時の
+フォールバックテクスチャ 1 件だけ(初期化 = バリア相当)。
+
+**5. ゲーム側が描画側の所有物を直接触る経路**
+
+| 経路 | 対応 |
+|---|---|
+| GPU ピック(`FindViewportPipeline` → `RequestPick` / `TryConsumePick`) | **受け渡し口へ移行**: `RenderSystem::RequestPick(viewportId,x,y)` → 描画側が viewport を描く直前に引き取る(`DispatchViewportRequests`)。結果は `BeginRenderFrame` が全パイプラインから回収 → `TryTakePickResult`。遅延は従来と同じ(要求から `MaxFramesInFlight` フレーム)。ゲーム側は `RenderPipeline` を呼ばない |
+| viewport capture(`TryTakeViewportCapture` が Device のフェンス照会・mapped 読み・バッファ破棄をしていた) | **完成品の棚へ移行**: 描画側(`UiRenderer::BeginFrame/EndFrame`)が回収して写し取り、ゲーム側は取り出すだけ。要求(`RequestViewportCapture` / `RequestScreenshot`)は元から値を積むだけ |
+| パイプライン / ViewState の破棄(`DestroyViewportPipeline` / `DestroyViewState`) | 寿命操作。ゲートで計数(描画中は assert)。バリアの内側へ入れる対象 |
+| 地形ツールの即時 GPU 実行(`TerrainEditSession::ReadbackTexture`、`TerrainErosionBake::Begin` / `EnsureReadback`) | ゲーム側が GPU 作業を発行して CPU で待つ。ゲートで計数(描画中は assert)。バリアの内側で行う操作として残す |
+| パイプライン / ViewState の生成(`GetOrCreate*` を viewport の所有者が呼ぶ) | 未対応。描画側(`RenderViewport`)も同じ関数で遅延生成するので gate を置けない。生成要求を入力へ載せる形にする |
+| `RebuildStalePipelines`(プラグインの load/unload) | 未対応。`WaitIdle` 前提の稀な操作 = バリア操作 |
+
+### 「RenderThread / RHIThread」という固定スレッドにするか(方針: しない)
+
+game → render → RHI の固定スレッド 3 段は、API が単一スレッド前提(即時コンテキスト)でドライバ変換が重かった世代に、
+段を別コアへ逃がすための形。D3D12 / Vulkan ではコマンド記録にスレッド親和性が無く、並列化は「ジョブで並列記録 → 1 回 Submit」で
+得られる(Zen は実装済み)。Zen にとって固定スレッドに残る主な利得は **フレームの重ね(sim N+1 ∥ 描画 N)**で、それは固定スレッドで
+なくても得られる(スレッドローカル状態を前提にできる単純さ等、固定スレッドの利点が他に無いという意味ではない。Zen の条件での判断)。
+
+固定スレッドの代償: (1) 段数ぶんの遅延が構造に固定される、(2) 律速でない段のコアが遊ぶ(GPU 律速なら描画スレッドは待つだけ)、
+(3) 「この処理はスレッド X でしか呼べない」制約がコード全体へ広がり、クロージャ投函と寿命管理(代理オブジェクト・遅延破棄)が増える。
+公開事例でも、固定の描画スレッドを持たず**フレームをジョブグラフの段として流す**構成がある(Naughty Dog のフレーム単位
+パイプライン、Destiny の extract/prepare/submit ジョブ)。
+
+Zen の方針:
+
+- 所有権は **スレッドではなく位相**で表す(§7-1 の SyncWindow / Frozen が既にそう)。「描画フレーム N」は extract 後に起動する
+  **直列のタスク連鎖**(グラフ構築 → 並列記録 fork-join → Submit)で、同時に走る描画フレームは 1 本だけ。GT は連鎖の完了を
+  次の extract の手前で待つ(= 先行 1 フレームの上限。これは遅延と単純さを優先した **Zen の選択**で、業界の定数ではない)。
+  固定 OS スレッドは要らない。
+- `AssertResourceOwnerThread` は「生成したスレッド ID」ではなく「描画フレーム連鎖の中(または初期化/バリア中)」を検査する形へ変える
+  (連鎖は直列なので handle pool の単一 writer 性は保たれる。上の 3 の選択肢 (a) と両立)。
+- **ブロックする呼び出しだけ専用スレッドへ隔離する**: frame latency ゲートの待ちと `Present`(計測で 2〜5 ms)。計算ではなく待ちなので
+  ジョブワーカーを占有させない(§8 の blocking executor と同じ理由)。O3DE の `RHI::CommandQueue` スレッドがこの形。
+- OS メッセージポンプはウィンドウを作ったスレッド(メイン)に残す。
+- `TaskExecutionTarget::RenderThread / RhiThread`(列挙値のみ・未使用)はこの方針なら不要。使い始める前に削る。
+
+以下、本節で「RenderThread」と書いている箇所は「描画フレームのタスク連鎖(+提出/Present スレッド)」と読み替える。
+
+### コマンド変換のための 3 段目は要らない
+
+公開されている構成には描画段の後ろに API 変換専用の段を持つものがある。Zen は D3D12 の並列コマンド記録が既にあり、
+提出は 1 回の `Submit(Span)` なので、変換のために段を分ける利得は無い。分ける価値があるのは上記の「待ち」
+(`stats.FramePhases` の RenderWait)だけで、それは提出/Present スレッドが受け持つ。
+
+### O3DE(Atom)との比較
+
+確認元 = `E:\o3de`(RPISystem.cpp / Scene.cpp / RHI FrameScheduler.cpp / RHI CommandQueue.cpp / DX12 CommandQueue.cpp)。
+
+| 観点 | O3DE(Atom) | Zen(現状) | Zen(計画) |
+|---|---|---|---|
+| 描画専用スレッド | **無い**。メインスレッドが `SimulationTick` → `RenderTick` を連続実行 | 無い(同型) | RenderThread を持つ |
+| sim と描画のフレーム重ね | しない | しない | する(1 フレーム先行) |
+| フレーム内並列 | FeatureProcessor の Simulate を TaskGraph/Job で非同期起動し `PrepareRender` 冒頭で join。収集もジョブ。FrameScheduler が Execute グループを並列記録 | concurrent tick / 収集チャンク並列 / セグメント並列記録(同型) | 同左 |
+| 提出 | `RHI::CommandQueue` が**専用スレッド**で ExecuteWork と Present を処理 | メインスレッドが Submit / Present | RenderThread が Submit / Present |
+| ゲーム → 描画の書き込み | コンポーネントがメインスレッドから FeatureProcessor の API を直接呼ぶ(`MeshComponentController` → `SetTransform` / `AcquireMesh`)。安全を作っているのはジョブの依存関係と完了待ち(`Scene::Simulate` / `PrepareRender` 冒頭の join)+書き込み規約で、`TransformServiceFeatureProcessor::m_isWriteable` のようなフラグは**違反の検出**(`AZ_Error`)であって防止ではない | **同期点に限定**(§7-1。描画中は assert = これも検出であって防止ではない) | packet 化 |
+| 描画入力 | View / ViewportContext をメインスレッドが直接更新 | 同期点で値コピー(§7-2) | フレーム単位の packet |
+| GPU 資源の遅延解放 | フレーム遅延のコレクタ | fence ベース+`EndRenderFrame` | 同左+CPU 借用参照の退役 |
+
+読み取れること:
+
+- 今の Zen のスレッド構成は O3DE と近い(メインスレッド駆動+fork-join+並列記録)。確認した範囲で目立つ違いは提出スレッドの有無。
+- 確認した範囲での主な違いは**抽出の担い手**(O3DE = コンポーネント自身が描画 API を呼ぶ / Zen = 結線層が同期点で写す)。
+  ほかに更新の粒度、資産解決の場所、寿命管理、適用側の所有権も比較軸になるが、そこまでは突き合わせていない。
+  どちらが新しい/優れているという話ではない。
+- O3DE は sim と描画のフレームを重ねない構成なので、重ねる段の設計(所有 packet・寿命・フラッシュ)の直接の手本は O3DE の外にある。
+  参考になるのは Simulate を早めに非同期起動して描画準備の直前で join する形(Zen の concurrent tick と同じ発想)と、提出スレッド。
+
+### ゲートと §7-2 のスナップショットが保証していること / していないこと
+
+- `RenderSceneWriteGate` は**既存の実行順序を検査する契約**で、排他ではない。「書いてはいけない期間を表現した」ことと
+  「並行実行時に書き込みが起きないことを保証した」ことは別。並行実行の安全は、描画タスク連鎖の完了待ち(同期点の手前で GT が待つ)と
+  受け渡しデータの所有権で作る。ゲートはその規約の違反を見つける道具として残る。
+- §7-2 のスナップショットは「**内容が同期点で確定する**」ことは満たすが、「**消費完了まで生存する**」ことは満たしていない。
+  どれも同じ場所を次の同期点で上書きする: `ViewportContext::_capturedView`(次の `CaptureView`)、
+  `DebugDrawQueue::_published`(次の `PublishFrame` の swap)、`TransformGizmo::_drawState`、そしてスキニング
+  (`SkinningFeature::SetPalette` は描画側の常駐配列 `_palettes` をその場で上書きし、ping-pong の flip と量子化窓も
+  インスタンスを直接書き換える = そもそも packet ではなく、ゲーム側による描画側状態の直接変更)。
+  「描画フレーム N が終わるまで次の同期点に入らない」排他の下でだけ成立する。所有 packet へ進む段で、これらは
+  描画フレームが所有するデータ(packet に載せるか、描画側が適用するコマンド)へ移す。
+
+### 実装計画(overlap 段の前にやること)
+
+順序 = §4 末尾の「最初は packet を同じスレッドで即時適用」。各段は単一スレッドのまま検証できる。
+
+1. **binder の出力を所有 packet にする(同スレッドで生成 → 即適用)**。binder は World / Component を読んで
+   Upsert / Transform / Remove / Palette 等の所有データを出すだけにし、producer 側の ID(index+generation)だけを持つ。
+   描画側の対応表が ID → `MeshHandle` 等を解決する。今 `Sync` の中にある 3 つの副作用を切り分ける:
+   コンポーネントへの書き戻し(解決済み Resource の差し替え)は結線より前のゲーム側の段へ、GPU 資産の解決は適用側へ、
+   ハンドル取得とピッキング ID の対応は適用側の対応表へ。
+2. **完了基準 = 適用側が World / Component / ResourceManager を読まずに、packet と描画側の状態だけで完結する**。
+   これが満たせれば並行実行へ進むための境界が具体的になる(満たせない箇所が、そのまま残作業の一覧になる)。
+3. **同スレッドのまま寿命と順序を検証する**: 資産の寿命(packet が参照する資産世代が適用・描画完了まで生きる)、
+   生成 → 更新 → 削除の順序と再利用 ID への遅着更新、カメラ・スキニング等の入力が packet 所有になっていること(上の節)。
+   §7 末尾の完了条件(適用を意図的に遅らせて move / remove / hot reload / World 破棄)をここで回す。
+4. その後に、描画タスク連鎖との並行実行(バリア = 欠けているものの 4、先行上限 = 6、単一スレッドへ戻すスイッチ = 7)。
+
+## 7-4. binder の棚卸し(2026-09-21。所有 packet 化の入力)
+
+確認方法 = `RenderIntegration/Private/Binders/*.cpp` の全 binder について `Sync` / `BeginFrame` / 選択系を通読
+(Biome / PlacedInstances / FoliageScatter は `Sync` 本体と共有ヘルパ、Volume のうち Fog/Probe は grep のみ)。
+**ここに書くのは今のコードの事実**。packet の語彙は下の「案」に分けてある。
+
+### binder が `Sync` の中でしていること
+
+凡例: **W** = Component への書き戻し / **R** = ResourceManager から正本を引く / **G** = bridge で GPU 実体・結線を解決
+(miss なら GPU 生成+アップロード)/ **H** = feature ハンドルの即時取得と保持 / **Q** = 描画側の状態を読んで分岐 /
+**X** = 他 entity を走査。
+
+| binder(component) | W | R | G | H | Q | X | 描画側へ渡しているもの |
+|---|---|---|---|---|---|---|---|
+| Light(Point / Spot / Directional) | – | – | – | ✓ | – | – | 値だけの GPU レコード(`GpuPointLight` 等)+ castShadows |
+| SkyAtmosphere / VolumetricCloud / VolumetricFog(大域) | – | – | – | –(単一レコード) | – | – | 値だけの params(`SetParameters` / `ClearParameters`) |
+| FogVolume / ReflectionProbe | – | – | – | ✓ | – | – | 値だけの desc(grep 確認のみ) |
+| Decal | ✓ `SetAlbedo/Normal/Orm` | ✓ | ✓ `ResolveTexture` → SRV | ✓ | – | – | 値の desc + **解決済み SRV index** ×3 |
+| StaticMesh | ✓ `SetMesh` | ✓(mesh + slot material) | ✓ `ResolveMesh` / `ResolveMaterial` | ✓ + ピッキング ID 採番 | – | – | **`StaticMeshRenderResource` の生ポインタ** + `MeshMaterialBinding`(PSO ハンドル・param offset)+ transform |
+| SkinnedMesh | ✓ `SetMesh` | ✓ | ✓ `ResolveSkinnedMesh` / material | ✓ ×2(mesh + skinning)+ ピッキング ID | ✓ `GetInstance`(source 比較) | – | 同上 + `SkinnedMeshRenderResource*` |
+| Terrain | ✓ `SetTerrain` | ✓ | ✓ `ResolveTerrain` | ✓ + ピッキング ID | ✓ `GetInstance`(資産差し替え判定) | – | **`TerrainRenderResource` の参照** + transform + LOD 係数 |
+| Ocean | ✓ `component.Material() = fresh`(**セッターを通さない直書き** = 変更マークが積まれない) | ✓ | ✓ `ResolveMaterial`(water PSO / param offset) | ✓ + ピッキング ID | ✓ `GetInstance` | – | 値の settings(解決済み PSO ハンドル入り)+ transform |
+| FoliageScatter / FoliagePainted | ✓ `SetMesh` / `SetDensityMap` | ✓ | ✓ mesh / material / texture / **terrain の WorldData** | ✓ | ✓ `TryUpdateInPlace` の成否で Release→Acquire を分岐 | ✓ `FindTerrain` = World の全 entity を走査して最初の TerrainComponent を探し、その world transform も合成 | `FoliageScatterDesc`(値 + `StaticMeshRenderResource*` + SRV 群 + CPU 配列) |
+| PlacedInstances | ✓ `SetPlaced` | ✓(placed + 型ごとの mesh) | ✓ | ✓ **1 component → N 範囲**(型の数) | ✓ `TryUpdateInPlace` | ✓(地形) | 同上(`placedRecords` 等の大きい CPU 配列を desc が値で持つ) |
+| BiomeRuntime | ✓ `SetBiome` | ✓(biome + 種ごとの mesh) | ✓ mesh / material / terrain | ✓ **1 component → N 範囲**(レイヤ×種。並び位置で前回範囲を引き継ぐ)+ ピッキング ID | ✓ `TryUpdateInPlace` | ✓ `FindTerrain` | 同上(viability 命令列・曲線を desc が値で持つ) |
+
+`BeginFrame` を持つのは SkinnedMesh だけ: `ISkinnedPoseSource`(ゲーム側)から palette / swept 境界を引き、LOD を選び、
+`SetPalette` / `SetFrameBounds` / `SetLod` / `SetMesh` / `SetSkinnedFrameState` で**描画側の常駐状態をその場で書き換える**。
+途中で `GetInstance` / `GetFrameState` として描画側の状態も読む(ping-pong の cur/prev SRV を MeshFeature へ中継するため)。
+
+core(`RenderSceneBinder`)側: エディタアイコンの Acquire / Update / Release とピッキング ID、選択フラグの配布(`SetSelected`)。
+
+### 棚卸しから分かること(事実)
+
+1. **値だけで済む binder は少数**(Light、大域の Atmosphere / Cloud / Fog、FogVolume / Probe)。これらは今の desc がそのまま packet の中身になる。
+2. 資産を参照する binder は全部、同じ 4 手順を `Sync` の中で直列に行う: 正本を引く(R)→ 差し替わっていれば Component へ書き戻す(W)→
+   GPU 実体を解決する(G)→ その**生ポインタ / SRV index / PSO ハンドル**を feature へ渡す。描画側へ渡るのは
+   「資産の ID」ではなく「解決済みの描画側実体への参照」。
+3. **W の理由は 1 つ**: reload 追従(正本が差し替わったら Component の `TResourcePtr` を新世代へ向け直す)。描画の都合ではなく
+   ゲーム側の資産参照の鮮度の問題で、結線の中でやる必然は無い(Ocean だけセッターを通さず直書きしている)。
+4. **Q は 2 種類**ある: (a) 「前回と同じ実体か」の判定(`GetInstance` の `terrain` / `source` 比較)、(b) 描画側の都合で決まる
+   更新可否(`TryUpdateInPlace` = 範囲の形が同じなら定数だけ差し替え)。(a) は binding 側に前回の資産世代を持てば読まずに済む。
+   (b) は適用側の内部判断にできる(binder は「この desc にしたい」とだけ言う)。
+5. **X(`FindTerrain`)は `Sync` のたびに World 全走査**。地形に乗る散布が多いと同期点のコストに直結する。抽出の並列化以前に、
+   「この World の地形」は core が同期点ごとに 1 回解決して `EntityRenderState` 相当で配る形にできる。
+6. **1 component → N 描画物**(PlacedInstances / Biome)。packet の対応表は「component → 1 ハンドル」ではなく
+   「producer の ID(component + 連番)→ 描画物」で持つ必要がある。
+7. スキニングの per-frame 入力は packet ではなく直接変更(§7-3 の「保証していること / していないこと」)。
+
+### 段 1 の実装(2026-09-22): ライトの所有 packet 経路
+
+- Renderer: `RenderSceneUpdate.h`(`RenderObjectId{index, generation}` / `RenderLightKind` / `LightUpsert` / `RemoveObject` /
+  `RenderSceneUpdate{sequence, sceneEpoch, removes, lights}` / `RenderSceneUpdateResult{sequence, rejected, unresolved}`)、
+  `RenderSceneApplier`(RenderScene が所有。`RenderScene::Applier()` / `Epoch()`)。**適用側は `ZnEngine/` を include しない**。
+- RenderIntegration: `RenderObjectIdAllocator`(core が所有。`RenderBindContext::objectIds` / `update` で binder へ)。
+  `RenderSceneBinder::ApplyPendingUpdate` が同期点の末尾(`FlushChangedEntities`)・即時解放の直後(`OnEntityDestroyed` /
+  `OnComponentRemoving`)・`Reset`・dtor で packet を Applier へ渡し、台帳の同期点を締める。
+- `LightRenderBinder` は feature を呼ばず `LightUpsert` / `RemoveObject` を積むだけ。持つのは `RenderObjectId` のみ。
+- レビュー指摘(2026-09-21)への対応: **削除順序** = 適用順 removes → upserts 固定+解放 index は次の同期点まで保留(同 packet 内で
+  再利用しない)。**scene 寿命** = `sceneEpoch` 不一致は丸ごと rejected。**sequence** = 正規 producer は単調増加(逆行は assert)、
+  0 は「順序主張なし」(テスト/ツール)。lease / 解決失敗時のハンドル解放 / 材質 3 段 / unresolved の帰還は**資産系の段で**
+  (ライトには資産が無い)。
+- 検証: RenderIntegrationTests 16 件(新規 `LightPacketsApplyThroughSceneApplier` = 同 tick の Remove→再 Upsert・旧世代への遅着・
+  世代不一致の棄却・Reset)。Sponza play/stop の Debug 実行で assert 0・絵は変更前と同一(目視)。
+
+### packet の語彙(案。ライト以外は未実装)
+
+producer 側 ID = `RenderObjectId { uint32 index; uint32 generation; }`(binder が採番。描画側の対応表が feature ハンドルへ解決)。
+1 component が複数持てる。資産は **ID + 世代**で指し、GPU 実体への解決は適用側が行う(R は抽出側、G は適用側)。
+
+| packet | 中身 | 今のどれに当たるか |
+|---|---|---|
+| `Upsert<Kind>`(Light / Decal / FogVolume / Probe / Mesh / SkinnedMesh / Terrain / Ocean / Scatter) | `RenderObjectId` + kind 別の**値 desc** + 資産参照(`{Guid, generation}` の列。mesh・slot material・texture・terrain)+ ピッキング ID + 選択フラグ | `Acquire*` / `Update*` / `SetMesh` / `TryUpdateInPlace`(新規か更新か、その場更新できるかは適用側が決める) |
+| `SetTransform` | `RenderObjectId` + 行列 | transform だけの再同期(今は entity 全体を再導出して `Set*` し直している) |
+| `Remove` | `RenderObjectId` | `Release*` |
+| `SetSingleton<Kind>` / `ClearSingleton<Kind>` | 値 params | SkyAtmosphere / Cloud / 大域 Fog |
+| `SkinFrame` | `RenderObjectId` + palette(所有配列)+ 境界 + LOD | SkinnedMesh の `BeginFrame` |
+| `SetSelection` | `RenderObjectId` の列 | `ClearSelection` + `SetSelected` |
+| `AssetRetire` | `{Guid}` | `ApplyAssetPathRegistered` の bridge `Invalidate*` |
+
+抽出側に残るもの: World / Component の読み取り、正本の引き直しと Component への書き戻し(W。結線より前の段へ出す)、
+「この World の地形」の解決(X を 1 回に)、binding(component → `RenderObjectId` 群 + 前回送った資産世代 + unresolved フラグ)。
+適用側へ移るもの: G(bridge の解決)、H(feature ハンドル)、Q の (b)、ピッキング ID → `RenderObjectId` の対応。
+
+**資産系(StaticMesh 以降)に進む前に確定する事項**(2026-09-21 レビューの 5 点を反映):
+
+1. **資産の「指す」と「保持する」をつなぐ**: packet は ID だけでなく CPU データの保持を運ぶ。
+   `RenderAssetLease{ Guid id; uint32 generation; shared_ptr<const void> keepAlive; }`。同スレッド段は `TResourcePtr` を包む。
+   並行段では lease の解放を「描画フレーム完了後の結果キュー」経由でゲーム側へ戻す(ゼロ参照通知のスレッド前提を守る)。
+   `keepAlive` 無しの packet は作れない(コンストラクタで要求)。これが入るまで「キューに積むだけで並行化できる」とは言わない。
+2. **削除と再利用の順序**: ライト段で確定済み(removes 先・index の保留・`sceneEpoch`)。World / scene 破棄は加えて
+   「キューを閉じて処理完了を待つ」バリア(§7-3 の 4)の内側でのみ行う。
+3. **reload 後の解決失敗**: 現行どおり**描画ハンドルを外す**(`ReleaseMesh` して対応表を空にし unresolved へ)。旧表示の維持は
+   旧世代の lease を持ち続けることとセットなので最初の版では採らない。`retiredAssets` の適用時、退役実体を参照する
+   対応表の項目もその場で外す。
+4. **材質は現行の 3 段を保つ**: `MeshUpsert{ mesh; overrides[slot] (optional); defaults[slot]; transform; pickingId }`。
+   適用側の解決順 = overrides → defaults → fallback(`SlotMaterialResolve.cpp` をそのまま移す)。unresolved は
+   「mesh か、いずれかの slot が未解決」で立て、結果にはどの資産が未解決かを含める。
+5. **結果の sequence を判定に使う**: binding は `lastSentSequence` と `unresolved` を持つ。`result.sequence < lastSentSequence`
+   の結果は捨てる。一致で unresolved を更新。Ready 通知が結果より先に届いたら binding をマークして次の同期点で再送し、
+   その結果が返るまで unresolved は変えない(再送は新しい sequence なので古い結果は落ちる)。
+
+そのほかの未決: ピッキング採番の置き場(抽出側に残せば `ResolvePickingId` は今のまま)、`SetTransform` を独立 packet にするときの
+core の再導出粒度(細分化は資産系の後でよい)。
+
+### 進め方(段 1 の内訳)
+
+1. **値だけの binder から**(Light)。`RenderObjectId` と対応表、`Upsert` / `Remove` の生成 → 同スレッド即適用を通す。
+   見た目と `RenderIntegrationTests` が変わらないことを確認。
+2. W を結線の外へ出す(正本の引き直しを core の前段 1 か所へ。Ocean の直書きもここで解消)。
+3. StaticMesh: 資産参照を `{Guid, generation}`(+同スレッド段階の lease)で運び、G / H を適用側へ。unresolved の帰還経路を作る。
+4. 残りの資産系(Decal / Terrain / Ocean / SkinnedMesh / Scatter 系)。X の 1 回化、1 component → N の対応表。
+5. `SkinFrame`(per-frame 入力の packet 化)。
+6. 完了基準の確認 = 適用側のコードが World / Component / ResourceManager のヘッダを include せずにビルドできること。
 
 ## 8. ジョブシステム: 短期・長期・待機の扱い
 

@@ -8,6 +8,7 @@ namespace ZenEditor.App.ViewModels
     /// ステータスバー(MainWindow 下端)の VM。<see cref="IProgressService"/> を購読し、進行中の
     /// 長時間処理(FBX インポート / マテリアル・テクスチャ cook)を進捗バー付きで表示する。
     /// 複数処理が同時進行するときは最新更新の 1 件を主表示し、残数を「+N」で示す。
+    /// バーは常設(処理の有無でレイアウトがずれない)。処理が無いときは <see cref="IdleTitle"/> だけを出す。
     /// </summary>
     public sealed partial class StatusBarViewModel : ObservableObject
     {
@@ -16,8 +17,11 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty]
         public partial bool IsBusy { get; set; }
 
+        /// <summary>処理が無いときの表示。</summary>
+        public const string IdleTitle = "準備完了";
+
         [ObservableProperty]
-        public partial string Title { get; set; } = string.Empty;
+        public partial string Title { get; set; } = IdleTitle;
 
         [ObservableProperty]
         public partial string Status { get; set; } = string.Empty;
@@ -54,7 +58,12 @@ namespace ZenEditor.App.ViewModels
             System.Collections.Generic.IReadOnlyList<ProgressSnapshot> ops = _progress.ActiveOperations;
             if (ops.Count == 0)
             {
+                // 常設のバーを「準備完了」へ戻す(前の処理の文言・件数を残さない)。
                 IsBusy = false;
+                Title = IdleTitle;
+                Status = string.Empty;
+                CountText = string.Empty;
+                ExtraText = string.Empty;
                 return;
             }
 

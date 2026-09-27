@@ -31,7 +31,7 @@ namespace ZenEditor.Operations.Editor
             // エディタが提供する operation = 契約アセンブリのうち Target が Editor/Runtime のもの(headless は zen.exe 側)。
             var catalog = new OperationCatalog();
             foreach (OperationDescriptor d in OperationCatalog.From(typeof(OperationAttribute).Assembly).All
-                         .Where(d => d.Target != OperationTarget.Headless))
+                         .Where(d => d.Target != OperationTarget.Headless || d.EditorOwnsWrites))
             {
                 catalog.Add(d);
             }

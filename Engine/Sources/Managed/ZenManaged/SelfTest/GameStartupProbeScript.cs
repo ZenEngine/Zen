@@ -75,7 +75,8 @@ public sealed class GameStartupProbeScript : Component
         {
             Fail("possession-survived-world-end");
         }
-        if (!await session.BeginWorldAsync(experience, null, "テスト"))
+        // 切り替え後も ProbeRules = 準備が "hold-startup" を待つ(切り替え中の Pause 予約を観測する窓。PlayPause.md §5)。
+        if (!await session.BeginWorldAsync(experience, "ZenManaged.SelfTest.ProbeRules", "テスト"))
         {
             Fail("begin-world");
             return;

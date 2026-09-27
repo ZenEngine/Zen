@@ -38,6 +38,15 @@ namespace ZenEditor.Core.Assets
         [System.ComponentModel.Browsable(false)]
         public ulong ComponentIdHighWater { get; set; }
 
+        /// <summary>
+        /// 明示的に作られたアウトライナーのフォルダ(Docs/Design/OutlinerFolders.md)。空のフォルダも残すために保存する。
+        /// 表示されるフォルダ = これ ∪ ルートエンティティの <see cref="Entity.FolderPath"/> の全祖先(こちらに無くても出る)。
+        /// 編集は <c>AddEntityFolder</c>/<c>RemoveEntityFolder</c>(Undo 可)経由。
+        /// </summary>
+        [ZnProperty]
+        [System.ComponentModel.Browsable(false)]
+        public List<string> Folders { get; set; } = new();
+
         /// <summary>直下のエンティティ(実体モデル)。get-only=直列化対象外(直列化は <see cref="Persisted"/>)。</summary>
         public List<Entity> Entities { get; } = new();
 

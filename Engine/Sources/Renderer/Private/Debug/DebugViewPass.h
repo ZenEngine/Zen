@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/MaterialSystem.h> // MaterialBufferRef(TexelDensity のテクスチャ実寸読み)
+#include <ZnRenderer/TerrainRenderResource.h> // TerrainWorldDataGpu(地形 WorldData ビュー)
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -38,7 +39,7 @@ namespace zen
 		Overdraw,            // 18: 画素あたりのラスタ回数(HW 経路の PS カウンタ)
 		Unlit,               // 19: ライティング無し(ジオメトリ=アルベド、背景=空の HDR に露出のみ)
 		// ---- シェーディング/ライティングの内訳(ViewMode 21-29 と 1:1) ----
-		ShadingModel,        // 20: G-Buffer0 alpha のシェーディングモデル(灰=既定 赤=肌SSS 緑=植生)
+		ShadingModel,        // 20: G-Buffer0 alpha のシェーディングモデル(灰=既定 赤=肌SSS 緑=植生 青=クリアコート)
 		WorldPosition,       // 21: 深度から復元したワールド座標(1m グリッドの色帯)
 		Velocity,            // 22: 速度バッファ(色相=向き・明度=大きさ)
 		LightComplexity,     // 23: クラスタあたりのローカルライト件数ヒートマップ
@@ -52,6 +53,8 @@ namespace zen
 		ObjectId,            // 30: インスタンス同一性(pickingId)のハッシュ色
 		TexelDensity,        // 31: テクセル密度(1px あたりのテクセル数)
 		ShaderComplexity,    // 32: マテリアル PS のコスト熱図(cook 済み DXIL 長)
+		// ---- 地形 ----
+		TerrainWorldData,    // 33: 地形 WorldData 層の熱図オーバーレイ(深度 → ワールド XZ → WorldData サンプラ。Lit に重ねる)
 
 		Count
 	};
@@ -133,6 +136,10 @@ namespace zen
 		* 既定レイアウトのバケットだけが読まれる(生成マテリアルはブロックレイアウト不定)。
 		*/
 		MaterialBufferRef materials{};
+		// ---- 地形 WorldData(33)----
+		/** 最初の地形の WorldData 参照(無効 = 地形なし → 通常の Lit のまま)。ノードテクスチャは bindless(グラフ外)。 */
+		TerrainWorldDataGpu terrainWorldData{};
+		uint32_t terrainWorldDataSlot{ 10 }; // 0..15(TerrainWorldDataSlot。既定 Paint0)
 	};
 
 	/**

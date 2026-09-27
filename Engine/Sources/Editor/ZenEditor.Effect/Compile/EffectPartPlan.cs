@@ -117,7 +117,11 @@ namespace ZenEditor.Effect.Compile
     public static class EffectLayoutConstants
     {
         public const int ListHeaderWords = 64;
-        public const int ArgsWords = 16;
+        /** 引数バッファ: Update / Init / Evaluate / Draw(4 語 × 4)+ Mesh Renderer の indexed draw(5 語 → 8 語 × 4 枠)。 */
+        public const int ArgsWords = 52;
+        public const int MaxMeshRenderersPerPart = 4;
+        /** Ribbon Renderer のある Part の capacity の上限(並べ替えを 1 グループで行う)。 */
+        public const int MaxRibbonCapacity = 2048;
         public const int MaxSpawners = 8;
         public const int SpawnerWords = 8;
         public const int SpawnerTableBytes = 16 + MaxSpawners * SpawnerWords * 4;

@@ -236,12 +236,19 @@ namespace zen
 	void VolumetricCloudsPass::BuildFrameConstants(const SkyAtmosphereParams& skyParams,
 		const DirectionalLightFeature* directionalLights, RenderView& view, FrameConstants& out)
 	{
-		const float wrapSeconds{ 3600.0f * 24.0f };
-		const float timeSeconds{ std::fmod((std::max)(view.TimeSeconds(), 0.0f), wrapSeconds) };
+		// 周期の剰余は double の時刻から取る(float にしてから剰余を取っても、失った精度は戻らない。
+		// Docs/Design/GameTime.md §4.3)。時刻はビューが映すシーンの時計(PlayPause.md §7.2)。
+		const double wrapSeconds{ 3600.0 * 24.0 };
+		const float timeSeconds{ static_cast<float>(std::fmod((std::max)(view.TimeSecondsPrecise(), 0.0), wrapSeconds)) };
 		if (view.FrameIndex() != _prevFrameIndex)
 		{
-			_frameDtSeconds = (_prevTimeSeconds >= 0.0f) ? std::clamp(timeSeconds - _prevTimeSeconds, 0.0f, 0.1f) : 0.0f;
+			// 履歴の世代が変わった(シーン差し替え・リサイズ・カメラカット)フレームは、前の時刻との差を取らない
+			// (別のシーンの時計との差になり得る)。
+			const bool sameHistory{ view.TemporalEpoch() == _prevTemporalEpoch };
+			_frameDtSeconds = (_prevTimeSeconds >= 0.0f && sameHistory)
+				? std::clamp(timeSeconds - _prevTimeSeconds, 0.0f, 0.1f) : 0.0f;
 			_prevTimeSeconds = timeSeconds;
+			_prevTemporalEpoch = view.TemporalEpoch();
 			_prevFrameIndex = view.FrameIndex();
 			// 履歴無効化 pending は「最初に捨てたフレーム」を記録し、そのフレームが過ぎてから下ろす(全ビューが 1 回ずつ捨てる)。
 			// 旧実装はここで無条件に下ろしていたため、ApplySceneParams → 最初の BuildFrameConstants で消え、resolve に届かなかった。

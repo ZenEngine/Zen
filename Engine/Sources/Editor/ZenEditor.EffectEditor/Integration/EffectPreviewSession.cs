@@ -29,9 +29,13 @@ namespace ZenEditor.EffectEditor.Integration
         public EffectPreviewMessages(RuntimeChannel channel)
         {
             channel.On<EffectPreviewStatsMsgReader>(msg => Dispatcher.UIThread.Post(() => StatsReceived?.Invoke(msg)));
+            channel.On<EffectPreviewSnapshotMsgReader>(msg => Dispatcher.UIThread.Post(() => SnapshotReceived?.Invoke(msg)));
         }
 
         public event Action<EffectPreviewStatsMsgReader>? StatsReceived;
+
+        /// <summary>粒のスナップショット(属性スプレッドシート)。</summary>
+        public event Action<EffectPreviewSnapshotMsgReader>? SnapshotReceived;
     }
 
     /// <summary>
@@ -126,6 +130,8 @@ namespace ZenEditor.EffectEditor.Integration
             session._state = states.Open(assetId);
             session._state.SessionId = session._sessionId;
             session._state.Live = vm.Preview.Live;
+            session._state.RequestCapture = session.Capture;
+            session._state.Layout = () => (vm.Particles.PartNames.ToList(), vm.Particles.Plans);
             session.Wire(tab);
             return session;
         }
@@ -135,7 +141,9 @@ namespace ZenEditor.EffectEditor.Integration
             EffectPreviewViewModel preview = _vm.Preview!;
             preview.StateChanged += SendState;
             preview.LiveChanged += OnLiveChanged;
+            _vm.Visibility.Changed += SendState; // Hide / Solo(保存されない作業状態)
             _messages.StatsReceived += OnStats;
+            _messages.SnapshotReceived += OnSnapshot;
             _vm.ContentChanged += OnContentChanged;
             _vm.Analyzed += OnAnalyzed;
             _vm.Saved += OnSaved;
@@ -192,12 +200,14 @@ namespace ZenEditor.EffectEditor.Integration
             {
                 previewVm.StateChanged -= SendState;
                 previewVm.LiveChanged -= OnLiveChanged;
+                _vm.Visibility.Changed -= SendState;
             }
             if (_preview != null)
             {
                 _preview.SessionOpenSent -= OnSessionOpenSent;
             }
             _messages.StatsReceived -= OnStats;
+            _messages.SnapshotReceived -= OnSnapshot;
             _vm.ContentChanged -= OnContentChanged;
             _vm.Analyzed -= OnAnalyzed;
             _vm.Saved -= OnSaved;
@@ -232,8 +242,59 @@ namespace ZenEditor.EffectEditor.Integration
             {
                 return;
             }
-            _ = _channel.SendSetEffectPreviewStateAsync(_sessionId, preview.RestartSeq, preview.Loop, preview.Floor, preview.Move);
+            _ = _channel.SendSetEffectPreviewStateAsync(_sessionId, preview.RestartSeq, preview.Loop, preview.Floor, preview.Move,
+                preview.Paused, preview.SnapshotSeq, _vm.Visibility.Mask(_vm.PartOwners));
+            if (_state != null)
+            {
+                _state.Paused = preview.Paused;
+            }
         }
+
+        /// <summary>Operations から: 止める / 再開する / そのままで粒を読み戻す(VM の操作と同じ経路)。</summary>
+        private void Capture(bool? pause)
+        {
+            if (_vm.Preview is not { } preview)
+            {
+                return;
+            }
+            if (pause is bool p && preview.Paused != p)
+            {
+                preview.Paused = p; // 止めるときはこれ自体が読み戻しを要求する
+                if (p)
+                {
+                    return;
+                }
+            }
+            preview.CaptureCommand.Execute(null);
+        }
+
+        private void OnSnapshot(EffectPreviewSnapshotMsgReader msg)
+        {
+            if (msg.SessionId != _sessionId || _vm.Preview is not { } preview)
+            {
+                return;
+            }
+            // 連結配列を Part ごとに切り出す(範囲が壊れていれば空 = 表は「読めない」を出す)。
+            var parts = new List<ZenEditor.Effect.Inspect.EffectParticleSnapshotPart>(msg.Parts.Length);
+            foreach (EffectPreviewSnapshotPartItem p in msg.Parts)
+            {
+                bool omitted = p.Omitted != 0;
+                uint[] slots = !omitted && (ulong)p.SlotOffset + p.Alive <= (ulong)msg.Slots.Length
+                    ? msg.Slots.AsSpan((int)p.SlotOffset, (int)p.Alive).ToArray() : Array.Empty<uint>();
+                byte[] particles = Slice(msg.Bytes, p.ParticleOffset, p.ParticleBytes, omitted);
+                byte[] display = Slice(msg.Bytes, p.DisplayOffset, p.DisplayBytes, omitted);
+                parts.Add(new ZenEditor.Effect.Inspect.EffectParticleSnapshotPart(p.Capacity, p.Alive, slots, particles, display, omitted));
+            }
+            preview.ApplySnapshot(new ZenEditor.Effect.Inspect.EffectParticleSnapshot(msg.Step, msg.Time, parts));
+            if (_state != null)
+            {
+                _state.SnapshotsReceived++;
+                _state.LastSnapshot = _vm.Particles.LastSnapshot;
+            }
+        }
+
+        private static byte[] Slice(byte[] bytes, uint offset, uint length, bool omitted) =>
+            !omitted && (ulong)offset + length <= (ulong)bytes.Length ? bytes.AsSpan((int)offset, (int)length).ToArray() : Array.Empty<byte>();
 
         private void OnStats(EffectPreviewStatsMsgReader msg)
         {
@@ -263,6 +324,10 @@ namespace ZenEditor.EffectEditor.Integration
 
         private void OnAnalyzed(EffectCompileResult result)
         {
+            if (_vm.Visibility.Hidden.Count > 0 || _vm.Visibility.Solo != null)
+            {
+                SendState(); // Part の並び(印の番号)が変わったかもしれない
+            }
             if (_vm.Preview is { Live: true } && _liveDirty && !result.HasErrors && _vm.Document is { InGesture: false })
             {
                 _ = CookLiveAsync();
@@ -343,6 +408,12 @@ namespace ZenEditor.EffectEditor.Integration
                         _vm.Preview!.Status = "Not updated: " + message;
                         SetLiveStatus("not updated: " + message);
                         continue;
+                    }
+                    // 編集で新しく参照した Hard 依存(マテリアル / メッシュ)のパスを先に登録する(保存済みの分は開いたときに
+                    // 登録済み。未登録の Hard 依存があるとランタイムは Effect ごと「依存失敗で利用不能」にする)。
+                    foreach (AssetId import in EffectCooker.HardImports(result))
+                    {
+                        _sync?.EnsureAssetPathRegistered(import);
                     }
                     await _channel.SendSceneRegisterAssetPathAsync(_assetId, output);
                     _liveRegistered = true;

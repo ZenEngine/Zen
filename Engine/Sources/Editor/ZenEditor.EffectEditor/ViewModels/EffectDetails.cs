@@ -323,26 +323,50 @@ namespace ZenEditor.EffectEditor.ViewModels
         }
     }
 
-    public sealed partial class EffectLookDetails : EffectDetails
+    /// <summary>Renderer 1 つ(Look 欄の行。EffectSystem.md §3-2)。Part の粒を読んで描く方法の設定だけを持つ。</summary>
+    public sealed partial class EffectRendererDetails : EffectDetails
     {
         private readonly Guid _partId;
+        private readonly Guid _rendererId;
 
-        public EffectLookDetails(EffectDocument document, Guid partId) : base(document)
+        public EffectRendererDetails(EffectDocument document, Guid partId, Guid rendererId) : base(document)
         {
             _partId = partId;
+            _rendererId = rendererId;
             Sync();
         }
 
-        private EffectPart? Part => Document.FindPart(_partId);
+        private EffectRenderer? Renderer => Document.FindRenderer(_partId, _rendererId);
 
-        public override string Header => "Look";
+        public Guid PartId => _partId;
 
-        public override bool IsAlive => Part != null;
+        public Guid RendererId => _rendererId;
+
+        public override string Header => Kind switch { EffectRendererKind.Mesh => "Mesh", EffectRendererKind.Ribbon => "Ribbon", _ => "Sprite" };
+
+        public override bool IsAlive => Renderer != null;
+
+        public EffectRendererKind Kind => Renderer?.Kind ?? EffectRendererKind.Sprite;
 
         public IReadOnlyList<EffectSpriteFacing> FacingChoices { get; } = Enum.GetValues<EffectSpriteFacing>();
 
+        /// <summary>Mesh Renderer が置くメッシュ(無効 = 描かない)。</summary>
+        [ObservableProperty] public partial AssetId MeshId { get; set; }
+
+        [ObservableProperty] public partial EffectMeshOrientation Orientation { get; set; }
+
+        /// <summary>ライティングを受ける(粒の色 = 反射率)。</summary>
+        [ObservableProperty] public partial bool Lit { get; set; }
+
+        /// <summary>Ribbon: 帯 1 本あたりのテクスチャの繰り返し数。</summary>
+        [ObservableProperty] public partial double UvTiles { get; set; }
+
+        [ObservableProperty] public partial bool Enabled { get; set; }
         [ObservableProperty] public partial EffectSpriteFacing Facing { get; set; }
         [ObservableProperty] public partial double SoftFade { get; set; }
+
+        /// <summary>粒のサイズに掛ける倍率(同じ粒を小さな芯と大きな光芒で描くなど)。</summary>
+        [ObservableProperty] public partial double SizeScale { get; set; }
 
         /// <summary>粒を描くマテリアル(無効 = 組み込みの丸いスプライト)。Translucent / Additive のマテリアルで、粒の色は Particle Color ノード。</summary>
         [ObservableProperty]
@@ -356,56 +380,54 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         protected override void OnSync()
         {
-            if (Part is not { } part)
+            if (Renderer is not { } renderer)
             {
                 return;
             }
-            Facing = part.Look.Facing;
-            SoftFade = part.Look.SoftFade;
-            MaterialId = part.Look.Material.Value;
-            SubUVColumns = part.Look.SubUVColumns;
-            SubUVRows = part.Look.SubUVRows;
+            Enabled = renderer.Enabled;
+            Facing = renderer.Facing;
+            Orientation = renderer.Orientation;
+            MeshId = renderer.Mesh.Value;
+            Lit = renderer.Lit;
+            UvTiles = renderer.RibbonUvTiles;
+            SoftFade = renderer.SoftFade;
+            SizeScale = renderer.SizeScale;
+            MaterialId = renderer.Material.Value;
+            SubUVColumns = renderer.SubUVColumns;
+            SubUVRows = renderer.SubUVRows;
         }
 
-        partial void OnMaterialIdChanged(AssetId value)
+        private void Edit(Action<EffectRenderer> edit)
         {
-            if (!Syncing && Part != null)
+            if (!Syncing && Renderer != null)
             {
-                Document.EditLook(_partId, l => l.Material = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Material.MaterialAsset>(value));
+                Document.EditRenderer(_partId, _rendererId, edit);
             }
         }
 
-        partial void OnSubUVColumnsChanged(double value)
-        {
-            if (!Syncing && Part != null)
-            {
-                Document.EditLook(_partId, l => l.SubUVColumns = Math.Clamp((int)value, 1, 64));
-            }
-        }
+        partial void OnEnabledChanged(bool value) => Edit(r => r.Enabled = value);
 
-        partial void OnSubUVRowsChanged(double value)
-        {
-            if (!Syncing && Part != null)
-            {
-                Document.EditLook(_partId, l => l.SubUVRows = Math.Clamp((int)value, 1, 64));
-            }
-        }
+        partial void OnMaterialIdChanged(AssetId value) =>
+            Edit(r => r.Material = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Material.MaterialAsset>(value));
 
-        partial void OnFacingChanged(EffectSpriteFacing value)
-        {
-            if (!Syncing && Part != null)
-            {
-                Document.EditLook(_partId, l => l.Facing = value);
-            }
-        }
+        partial void OnSubUVColumnsChanged(double value) => Edit(r => r.SubUVColumns = Math.Clamp((int)value, 1, 64));
 
-        partial void OnSoftFadeChanged(double value)
-        {
-            if (!Syncing && Part != null)
-            {
-                Document.EditLook(_partId, l => l.SoftFade = (float)Math.Max(0.0, value));
-            }
-        }
+        partial void OnSubUVRowsChanged(double value) => Edit(r => r.SubUVRows = Math.Clamp((int)value, 1, 64));
+
+        partial void OnFacingChanged(EffectSpriteFacing value) => Edit(r => r.Facing = value);
+
+        partial void OnSoftFadeChanged(double value) => Edit(r => r.SoftFade = (float)Math.Max(0.0, value));
+
+        partial void OnSizeScaleChanged(double value) => Edit(r => r.SizeScale = (float)Math.Max(0.0, value));
+
+        partial void OnOrientationChanged(EffectMeshOrientation value) => Edit(r => r.Orientation = value);
+
+        partial void OnLitChanged(bool value) => Edit(r => r.Lit = value);
+
+        partial void OnUvTilesChanged(double value) => Edit(r => r.RibbonUvTiles = (float)Math.Max(0.0, value));
+
+        partial void OnMeshIdChanged(AssetId value) =>
+            Edit(r => r.Mesh = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Core.Assets.StaticMeshAsset>(value));
     }
 
     public sealed partial class EffectSpawnerDetails : EffectDetails

@@ -55,6 +55,8 @@ namespace zen
 			// 可視性: 永続の Visible は複製、EditorHidden(エディタの一時非表示)は複製しない
 			// (PIE 世界は「編集専用非表示」を持たない=目アイコンはゲームに影響しない)。
 			dst.SetVisible(dstId, srcEntity->IsVisible());
+			// 安定キーは複製元と同じ(PIE の game world でもエディタのセッション id で同じ個体を指せる)。
+			dst.SetStableKey(dstId, srcEntity->GetStableKeyKind(), srcEntity->GetStableKeyValue());
 			created.push_back(EntityHandleRemap{ srcId, dstId });
 			refs.RegisterEntity(srcId.raw, dstId);
 

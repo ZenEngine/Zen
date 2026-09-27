@@ -104,9 +104,25 @@ namespace zen
 		/** 1 固定ステップ進める。collisionSteps は Jolt の内部サブステップ(既定 1)。 */
 		void Step(float fixedDeltaSeconds, int collisionSteps = 1);
 
-		/** closest-hit レイキャスト。ヒットなし = false。 */
+		/** closest-hit レイキャスト(全ボディ対象)。ヒットなし = false。 */
 		[[nodiscard]] bool CastRay(const Vector3f& origin, const Vector3f& direction, float maxDistance,
 			PhysicsRayHit& outHit) const;
+		/** チャネルフィルタ付き closest-hit レイキャスト(Docs/Design/CollisionChannels.md)。 */
+		[[nodiscard]] bool CastRay(const Vector3f& origin, const Vector3f& direction, float maxDistance,
+			const PhysicsQueryChannelFilter& filter, PhysicsRayHit& outHit) const;
+
+		/**
+		* 球のスイープ(最近傍)。origin に半径 radius の球を置き、direction(単位)へ maxDistance 動かす。
+		* 開始時点で既に重なっている相手は fraction 0 で返る。フィルタはレイと同じ(CollisionChannels.md)。
+		* カメラの引き寄せ(SpringArm の probe)や足元判定など「太さのあるレイ」向け。
+		*/
+		[[nodiscard]] bool CastSphere(const Vector3f& origin, float radius, const Vector3f& direction, float maxDistance,
+			const PhysicsQueryChannelFilter& filter, PhysicsRayHit& outHit) const;
+
+		/** ボディの衝突プロファイルを差し替える(対の再評価は次の Step)。無効 id は false。 */
+		bool SetBodyCollisionProfile(PhysicsBodyId body, const PhysicsCollisionProfile& profile);
+		/** ボディの衝突プロファイルを読む(無効 id は false)。 */
+		[[nodiscard]] bool GetBodyCollisionProfile(PhysicsBodyId body, PhysicsCollisionProfile& outProfile) const;
 
 		/** 重力(PhysicsCharacter の落下積分などが参照する)。 */
 		[[nodiscard]] Vector3f Gravity() const noexcept;

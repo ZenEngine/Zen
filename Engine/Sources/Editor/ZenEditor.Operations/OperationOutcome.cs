@@ -13,9 +13,11 @@ namespace ZenEditor.Operations
         Cancelled,
         NotConnected,
         NoHandler,
+        PolicyDenied,
     }
 
-    public sealed record OperationError(OperationErrorKind Kind, string Message, string? Type = null, int ExitCode = OperationExitCode.Failure);
+    /// <summary>失敗。<paramref name="Hint"/> = 次に何を試すか(AgentOperations.md §1)。</summary>
+    public sealed record OperationError(OperationErrorKind Kind, string Message, string? Type = null, int ExitCode = OperationExitCode.Failure, string? Hint = null);
 
     /// <summary>1 回の実行結果(成功=Result、失敗=Error)+診断。すべての入口がこれを自分の形式に変換する。</summary>
     public sealed class OperationOutcome
@@ -50,7 +52,7 @@ namespace ZenEditor.Operations
             {
                 OperationException op => new OperationError(
                     op.ExitCode == OperationExitCode.InvalidArguments ? OperationErrorKind.InvalidArguments : OperationErrorKind.Failed,
-                    op.Message, nameof(OperationException), op.ExitCode),
+                    op.Message, nameof(OperationException), op.ExitCode, op.Hint),
                 OperationCanceledException => new OperationError(OperationErrorKind.Cancelled, "Operation was cancelled.", nameof(OperationCanceledException)),
                 _ => new OperationError(OperationErrorKind.Failed, exception.Message, exception.GetType().Name),
             };

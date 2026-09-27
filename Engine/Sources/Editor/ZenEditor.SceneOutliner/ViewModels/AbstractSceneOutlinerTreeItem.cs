@@ -51,13 +51,16 @@ namespace ZenEditor.SceneOutliner.ViewModels
         public void CancelRename() => IsEditing = false;
 
         /// <summary>TreeListView の「Type」列に出す種別ラベル。</summary>
-        public virtual string TypeLabel => Children.Count > 0 ? "Folder" : "Entity";
+        public virtual string TypeLabel => "Entity";
 
         /// <summary>
         /// テンプレート由来の派生行か(Prefab インスタンスの中身等)。名前セルの色分けに使う
         /// 既定 false(レベル行/フォルダ行)。
         /// </summary>
         public virtual bool IsDerived => false;
+
+        /// <summary>フォルダ行か(名前セルにフォルダアイコンを出す)。</summary>
+        public virtual bool IsFolder => false;
 
         // ----- 可視性(目アイコン列。Docs/Design/EntityVisibility.md)。レベル行は対象外(既定値) -----
 

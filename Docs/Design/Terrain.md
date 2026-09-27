@@ -49,6 +49,7 @@
 - 進化計画(WorldData 派生層/ペイント層+ブラシ IPC/編集レイヤー/侵食/配置グラフ)= **`ProceduralLandscape.md`**(L0〜L7。M2 ブラシは L1 に吸収)。**L0 実装済(2026-09-15)**: Slope/Curvature の cook・product・GPU 常駐・共通サンプラ(Slang/CPU)・植生散布の接地を WorldData 直読みへ置換(R32F 焼き廃止)。**L1-a/b/c 実装済(同日)**: 編集レイヤー(`TerrainAsset.EditLayers` + 並列 bulk)と cook 合成、`TerrainEditSession`(GPU 合成 → WorldData → 祖先間引き → ノード dirty。cook とバイト一致)、ブラシ(`TerrainBrushSubsystem` + `TerrainBrushToolMsg`。ビューポートの LMB ドラッグ → Paint 層 → 差分をエディタへ書き戻し + 物理 Body 再生成)。量子化の丸めは「+0.5 切り捨て」・傾斜は勾配²しきい値表に統一(GPU 一致のため。既存 cooked は再 cook)。
 - 次(ビジュアル先行): **地表合成(疎でない VT)= `TerrainSurfaceComposite.md`**(段階 A0〜A5・第一ゲートは基準画像 FLIP 一致)。その後 M2 = IPC ブラシ編集(`PlacementRayFromUv` → ハイトフィールド交点 → 層テクスチャ更新 → dirty ノード再生成)。
 
+- 道・川・木(2026-09-27・ProceduralLandscape.md §13): `TerrainSplineComponent`(Entity のスプライン → `TerrainAsset.Splines` の生成物 → 種類別 Splines 層・LayerId 束縛)と WorldData ペイントブラシ(スタンプをエディタへ返して CPU で塗り、`TerrainRenderResource::UploadWorldDataLayer` で表示へ写す)。
 - 穴と表面変位(2026-09-15・ProceduralLandscape.md §9 L7): MaterialID 255 = 穴。cooker が物理高さを FLT_MAX にし、頂点生成(`TerrainVertexGen.slang`)が穴の頂点をパッチ内で主対角線上の穴の連なりの先頭へ畳む(3 頂点とも穴の三角形は面積 0)。表面変位バッファ = `TerrainFeature::SetSurfaceDisplacement`(窓内の頂点高さへ差分をバイリニア加算・`r.Terrain.Displacement`)。侵食 GPU ベイク = `TerrainErosionBake`(ProceduralLandscape.md 参照)。
 
 ## 6. 検証

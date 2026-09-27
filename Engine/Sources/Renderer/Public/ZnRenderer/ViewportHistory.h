@@ -65,6 +65,19 @@ namespace zen
 		*/
 		void ResetAutoExposureIfEpochChanged(uint32_t epoch);
 
+		/**
+		* 植生の風を**このビューの履歴画像を描いたとき**に使った時刻(動きベクトルの前時刻。Docs/Design/GameTime.md §4.2)。
+		* シーンで 1 つ持つと、同じシーンを複数のビューで描いたとき 2 つ目以降の前時刻が今の時刻になり(動き 0)、
+		* 描画を飛ばしたビューでは履歴画像と食い違う。世代(TemporalEpoch)が変わったら無効 = 前時刻 = 今の時刻。
+		*/
+		struct FoliageWindHistory final
+		{
+			float time{ 0.0f };
+			uint32_t epoch{ 0 };
+			bool valid{ false };
+		};
+		FoliageWindHistory foliageWind{};
+
 		//--- VisBuffer occlusion 判定集計の readback リング(256B×4。r.VisBuffer.OcclusionDebug)。 ---
 		struct OcclusionProbeState final
 		{

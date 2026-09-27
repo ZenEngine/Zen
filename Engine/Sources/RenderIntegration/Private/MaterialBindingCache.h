@@ -12,6 +12,8 @@ namespace zen
 	class ResourceManager;
 	class SamplerCache;
 	class TextureResidency;
+	class MaterialCollectionResidency;
+	class MaterialCollectionBuffer;
 
 	/**
 	* マテリアル(Guid)→ 描画結線 {PSO, パラメータオフセット, RT 近似} の解決キャッシュ。
@@ -25,7 +27,8 @@ namespace zen
 	{
 	public:
 		MaterialBindingCache(ResourceManager& resources, TextureResidency& textures,
-			MaterialSystem& materials, MaterialShaderCache& shaders, SamplerCache& samplers);
+			MaterialSystem& materials, MaterialShaderCache& shaders, SamplerCache& samplers,
+			MaterialCollectionResidency& collections, MaterialCollectionBuffer& collectionBuffer);
 
 		MaterialBindingCache(const MaterialBindingCache&) = delete;
 		MaterialBindingCache& operator=(const MaterialBindingCache&) = delete;
@@ -50,13 +53,35 @@ namespace zen
 		*/
 		void CollectSamplerSettingsChanges(std::vector<Guid>& outInvalidated);
 
+		/**
+		* Dynamic Material Instance(DynamicMaterialInstance.md)の値の変化を GPU 側へ写す(フレーム先頭に 1 回)。
+		* Resolve 済みの動的インスタンスごとに ResMaterial::DynamicGeneration を比べ、進んでいればテクスチャ/コレクション
+		* 参照を焼き直したブロックで登録済みの位置を**その場で**更新する(MaterialSystem::UpdateBlock。PSO/結線は不変)。
+		* 資産が消えていれば追跡から外す。
+		*/
+		void SyncDynamicMaterials();
+
 	private:
+		/** パラメータブロックのコピーへテクスチャ SRV / コレクション参照を焼き込む(Resolve と SyncDynamicMaterials の共通部)。 */
+		void PatchBlock(const Guid& guid, const ResMaterial& material, std::vector<std::byte>& block);
+
+		/** 追跡中の動的インスタンス(Guid → 登録位置と最後に写した世代)。 */
+		struct DynamicEntry final
+		{
+			uint32_t paramOffset{ 0 };
+			uint32_t generation{ 0 };
+		};
+
 		ResourceManager& _resources;     // テクスチャ参照 Guid の解決(非所有参照)
 		TextureResidency& _textures;     // テクスチャ GPU 常駐化(実体はリソース自身が所有・非所有参照)
 		MaterialSystem& _materials;      // 共有マテリアルパラメータバッファ(RenderSystem 所有・非所有参照)
 		MaterialShaderCache& _shaders;   // マテリアルシェーダ PSO キャッシュ(RenderSystem 所有・非所有参照)
 		SamplerCache& _samplers;         // 動的サンプラ(アドレスモード+フィルタ → bindless index。RenderSystem 所有・非所有参照)
+		MaterialCollectionResidency& _collections; // Material Parameter Collection の値 → レジスタ範囲(bridge 所有・非所有参照)
+		MaterialCollectionBuffer& _collectionBuffer; // 参照欄へ焼く SRV(RenderSystem 所有・非所有参照)
 		std::unordered_map<Guid, MeshMaterialBinding> _bindings{}; // マテリアル Guid → 結線
+		std::unordered_map<Guid, DynamicEntry> _dynamic{};         // 動的インスタンス Guid → 登録位置/世代
+		std::vector<std::byte> _dynamicBlockScratch{};             // SyncDynamicMaterials の作業領域
 		uint32_t _samplerSettingsGeneration{ 0 }; // 最後に確認したサンプラ設定の世代(CVar 変更で進む)
 	};
 }

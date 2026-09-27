@@ -32,6 +32,12 @@ namespace ZenEditor.Material.Compiler
         Guid Id, string Name, string Field, AssetId Texture,
         Model.Nodes.TextureSamplerOverride SamplerOverride = Model.Nodes.TextureSamplerOverride.Inherit);
 
+    /// <summary>
+    /// Material Parameter Collection の参照 1 欄(<c>GeneratedMaterialParams</c> の <c>uint &lt;Field&gt;</c> = コレクション
+    /// バッファの SRV + レジスタ index のパック。ランタイムが解決して書く)。集約キーは(コレクション, パラメータ名)。
+    /// </summary>
+    public sealed record MaterialCollectionBinding(string Field, AssetId Collection, string ParameterName);
+
     public sealed class SlangCompileResult
     {
         public string Source { get; init; } = string.Empty;
@@ -44,6 +50,9 @@ namespace ZenEditor.Material.Compiler
 
         /// <summary>このマテリアルが参照するテクスチャ(=データ側で bindless index へ解決)。空ならテクスチャ無し。</summary>
         public IReadOnlyList<MaterialTextureBinding> Textures { get; init; } = new List<MaterialTextureBinding>();
+
+        /// <summary>このマテリアルが参照する Material Parameter Collection の欄(=データ側でレジスタへ解決)。空なら無し。</summary>
+        public IReadOnlyList<MaterialCollectionBinding> Collections { get; init; } = new List<MaterialCollectionBinding>();
 
         /// <summary>生成ソースの行番号(1始まり)→ 由来ノード。外部コンパイラ(slangc)の診断をノードへ戻すのに使う。</summary>
         public IReadOnlyDictionary<int, MaterialNode> LineToNode { get; init; } =
@@ -168,10 +177,19 @@ namespace ZenEditor.Material.Compiler
             {
                 foliageTranslucency = Coerce(LowerInput(graph.Output.FoliageTranslucency), MaterialValueType.Float1, graph.Output);
             }
+            // Clear Coat: 量/粗さの 2 ピンを lower(evalClearCoat に焼かれる)。他モードでは触らない。
+            MaterialExpr? clearCoat = null;
+            MaterialExpr? clearCoatRoughness = null;
+            if (graph.Output.IsClearCoatActive)
+            {
+                clearCoat = Coerce(LowerInput(graph.Output.ClearCoat), MaterialValueType.Float1, graph.Output);
+                clearCoatRoughness = Coerce(LowerInput(graph.Output.ClearCoatRoughness), MaterialValueType.Float1, graph.Output);
+            }
 
             string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal, opacityMask, clipValue,
                 positionOffset, absorption, refractionStrength, sssStrength, foamColor, foamRoughness,
-                foamMask, specularScale, scatterIntensity, subsurfaceThickness, foliageTranslucency);
+                foamMask, specularScale, scatterIntensity, subsurfaceThickness, foliageTranslucency,
+                clearCoat, clearCoatRoughness);
             // 半透明はモードをソースへ焼き込む: Translucent と Additive の差は forward エントリの
             // alpha 出力だけでグラフ本体には現れないため、これが無いと同一グラフの両モードが
             // SourceHash 衝突を起こし、ランタイム PSO キャッシュ(hash × path)が PS を取り違える。
@@ -187,7 +205,8 @@ namespace ZenEditor.Material.Compiler
                 Source = source,
                 BlendMode = graph.Output.BlendMode,
                 ShadingModel = graph.Output.IsSubsurfaceActive ? MaterialShadingModel.Subsurface
-                    : graph.Output.IsFoliageActive ? MaterialShadingModel.Foliage : MaterialShadingModel.Default,
+                    : graph.Output.IsFoliageActive ? MaterialShadingModel.Foliage
+                    : graph.Output.IsClearCoatActive ? MaterialShadingModel.ClearCoat : MaterialShadingModel.Default,
                 UsesVertexStage = positionOffset != null,
                 TwoSided = graph.Output.TwoSided && graph.Output.BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked,
                 MaterialTypeName = "GeneratedMaterial",
@@ -195,6 +214,7 @@ namespace ZenEditor.Material.Compiler
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
                 Parameters = new List<MaterialParameter>(_params),
                 Textures = new List<MaterialTextureBinding>(_textures),
+                Collections = new List<MaterialCollectionBinding>(_collections),
                 LineToNode = new Dictionary<int, MaterialNode>(_lineToNode),
             };
         }
@@ -278,6 +298,8 @@ namespace ZenEditor.Material.Compiler
         // テクスチャバインディング(=GeneratedMaterialParams の uint フィールド)。同一 Guid は 1 フィールドへ集約。
         private readonly List<MaterialTextureBinding> _textures = new();
         private readonly Dictionary<Guid, MaterialTextureBinding> _textureById = new();
+        private readonly List<MaterialCollectionBinding> _collections = new();
+        private readonly Dictionary<(AssetId, string), MaterialCollectionBinding> _collectionByKey = new();
 
         // Guid → 由来ノード(表示名重複の警告をノードへ紐づけるため)。
         private readonly Dictionary<Guid, MaterialNode?> _paramSource = new();
@@ -325,7 +347,9 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr? specularScaleRoot = null,
             MaterialExpr? scatterIntensityRoot = null,
             MaterialExpr? subsurfaceThicknessRoot = null,
-            MaterialExpr? foliageTranslucencyRoot = null)
+            MaterialExpr? foliageTranslucencyRoot = null,
+            MaterialExpr? clearCoatRoot = null,
+            MaterialExpr? clearCoatRoughnessRoot = null)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -334,6 +358,8 @@ namespace ZenEditor.Material.Compiler
             _params.Clear();
             _paramById.Clear();
             _textures.Clear();
+            _collections.Clear();
+            _collectionByKey.Clear();
             _textureById.Clear();
             _paramSource.Clear();
             _customFunctions.Clear();
@@ -454,6 +480,27 @@ namespace ZenEditor.Material.Compiler
                 _bodyLines = 0;
             }
 
+            // ---- Clear Coat: evalClearCoat の本体を独立スコープで先に出す(Foliage と同じ流儀)。x = 量 / y = 粗さ。 ----
+            string? clearCoatBody = null;
+            Dictionary<int, MaterialNode> clearCoatLineToNode = new();
+            if (clearCoatRoot != null && clearCoatRoughnessRoot != null)
+            {
+                string amount = EmitExpr(clearCoatRoot);
+                string coatRoughness = EmitExpr(clearCoatRoughnessRoot);
+                _body.AppendLine($"    return float2(saturate({amount}), saturate({coatRoughness}));  // Clear Coat(x = 量 0..1 / y = 粗さ 0..1)");
+                _bodyLines++;
+                if (clearCoatRoot.Source != null)
+                {
+                    _bodyLineToNode[_bodyLines] = clearCoatRoot.Source;
+                }
+                clearCoatBody = _body.ToString();
+                clearCoatLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
+                _body = new StringBuilder();
+                _symbols.Clear();
+                _bodyLineToNode.Clear();
+                _bodyLines = 0;
+            }
+
             // ---- Masked: alphaTestPasses の本体を**独立スコープ**で先に出す(evalSurface とローカル記号を
             //      共有しない = 関数を跨いだ参照を作らない)。パラメータ/テクスチャ登録(_params/_textures)は
             //      共有(パラメータブロックは 1 つ)。discard は生成コードへ焼かない — 消費テンプレート側が
@@ -485,7 +532,7 @@ namespace ZenEditor.Material.Compiler
             string alpha = EmitExpr(alphaRoot);
             string? normal = normalRoot != null ? EmitExpr(normalRoot) : null;
 
-            bool hasFields = _params.Count > 0 || _textures.Count > 0;
+            bool hasFields = _params.Count > 0 || _textures.Count > 0 || _collections.Count > 0;
 
             var header = new StringBuilder();
             header.AppendLine("// Auto-generated material (Slang)");
@@ -538,6 +585,11 @@ namespace ZenEditor.Material.Compiler
                 foreach (MaterialTextureBinding t in _textures)
                 {
                     header.AppendLine($"    public uint {t.Field};");
+                }
+                // Material Parameter Collection の参照欄(uint = コレクションバッファ SRV + レジスタ index)。ランタイムが書く。
+                foreach (MaterialCollectionBinding c in _collections)
+                {
+                    header.AppendLine($"    public uint {c.Field};");
                 }
             }
             else
@@ -631,6 +683,17 @@ namespace ZenEditor.Material.Compiler
                 sb.Append(foliageBody);
                 sb.AppendLine("    }");
             }
+            int clearCoatStartLines = 0;
+            if (clearCoatBody != null)
+            {
+                sb.AppendLine();
+                // Clear Coat の量/粗さ(IMaterial の既定実装 = (-1, 0)(非対応)のオーバーライド。`override` 必須)。
+                sb.AppendLine("    public override float2 evalClearCoat(SurfaceContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                clearCoatStartLines = CountNewlines(sb); // 本体直前までの行数
+                sb.Append(clearCoatBody);
+                sb.AppendLine("    }");
+            }
             sb.AppendLine("}");
 
             // body 相対行 → 絶対行へ(診断のノード逆引き用)。
@@ -657,6 +720,10 @@ namespace ZenEditor.Material.Compiler
             foreach (KeyValuePair<int, MaterialNode> kv in foliageLineToNode)
             {
                 _lineToNode[foliageStartLines + kv.Key] = kv.Value;
+            }
+            foreach (KeyValuePair<int, MaterialNode> kv in clearCoatLineToNode)
+            {
+                _lineToNode[clearCoatStartLines + kv.Key] = kv.Value;
             }
             return sb.ToString();
         }
@@ -707,6 +774,8 @@ namespace ZenEditor.Material.Compiler
                         ? $"sampleBindless2D(ctx, params.{ResolveTexture(tex)})"
                         : $"sampleBindless2D(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})",
                 SwizzleExpr sw => $"{EmitExpr(sw.Operand)}.{sw.Mask}",
+                // Material Parameter Collection: 参照欄(uint)からレジスタ 1 本(float4)を読む(未解決は 0)。
+                CollectionParamExpr col => $"loadCollectionParameter(params.{ResolveCollection(col)})",
                 // Custom ノード: 自由関数(header へ埋め込み)の呼び出しに落とす。関数は emit 順に登録。
                 CustomExpr cu => $"{ResolveCustom(cu)}({string.Join(", ", cu.Args.Select(EmitExpr))})",
                 ConditionalExpr cond =>
@@ -760,6 +829,29 @@ namespace ZenEditor.Material.Compiler
             _textureById[t.Id] = binding;
             _paramSource[t.Id] = t.Source;
             _textures.Add(binding);
+            return field;
+        }
+
+        // 同じ(コレクション, パラメータ名)は 1 欄へ集約。フィールド名は接頭辞 c で他と衝突しない。
+        private string ResolveCollection(CollectionParamExpr c)
+        {
+            (AssetId, string) key = (c.Collection, c.ParameterName ?? string.Empty);
+            if (_collectionByKey.TryGetValue(key, out MaterialCollectionBinding? existing))
+            {
+                return existing.Field;
+            }
+            if (!c.Collection.IsValid)
+            {
+                Warn(c.Source, "Collection Parameter にコレクション資産が設定されていません(値は 0 になります)。");
+            }
+            if (string.IsNullOrEmpty(c.ParameterName))
+            {
+                Warn(c.Source, "Collection Parameter のパラメータ名が空です(値は 0 になります)。");
+            }
+            string field = $"c{_collections.Count}";
+            var binding = new MaterialCollectionBinding(field, c.Collection, c.ParameterName ?? string.Empty);
+            _collectionByKey[key] = binding;
+            _collections.Add(binding);
             return field;
         }
 

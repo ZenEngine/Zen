@@ -82,7 +82,9 @@ namespace ZenEditor.SequenceEditor.Integration
                 _services.GetService<ILogService>());
             vm.SetAsset(asset, assetId, virtualPath);
             var view = new SequenceEditorView { DataContext = vm };
-            return EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            tab.Icon = AssetTypeIcons.ResolveOptional(AssetTypeId.Of(typeof(SequenceAsset)));
+            return tab;
         }
     }
 }

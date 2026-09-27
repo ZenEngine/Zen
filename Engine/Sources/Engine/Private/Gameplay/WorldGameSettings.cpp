@@ -20,5 +20,24 @@ namespace zen
 		levelExperience = other.levelExperience;
 		projectExperience = other.projectExperience;
 		projectDefaultRules = other.projectDefaultRules;
+		seed = other.seed;
+		collisionChannels = other.collisionChannels;
+		collisionPresets = other.collisionPresets;
+	}
+
+	const CollisionPresetDefinition* WorldGameSettings::FindCollisionPreset(StringView name) const noexcept
+	{
+		if (name.IsEmpty())
+		{
+			return nullptr;
+		}
+		for (const CollisionPresetDefinition& preset : collisionPresets)
+		{
+			if (preset.name.Equals(name))
+			{
+				return &preset;
+			}
+		}
+		return nullptr;
 	}
 }

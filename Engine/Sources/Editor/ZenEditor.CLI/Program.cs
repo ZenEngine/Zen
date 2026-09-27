@@ -91,6 +91,11 @@ namespace ZenEditor.CLI
             {
                 if (descriptor.Target == OperationTarget.Headless)
                 {
+                    // 書き込みの所有者(AgentOperations.md §8.4): エディタが同じプロジェクトで生きていればエディタへ委譲する。
+                    if (descriptor.EditorOwnsWrites && editor.Find() != null)
+                    {
+                        return await editor.InvokeAsync(descriptor, request);
+                    }
                     await scan.Value;
                     return await invoker.InvokeAsync(descriptor, request);
                 }

@@ -81,6 +81,93 @@ namespace ZenEditor.ContentBrowser.ViewModels
         [ObservableProperty]
         public partial string StatusText { get; set; } = string.Empty;
 
+        /// <summary>
+        /// 表示形式(false = タイル / true = リスト)。リストの行は共有の <see cref="ZenEditor.AssetTools.Controls.AssetRow"/>
+        /// = 詳細パネルのアセットピッカーと同じ見た目。
+        /// </summary>
+        [ObservableProperty]
+        public partial bool IsListView { get; set; }
+
+        /// <summary>サムネイルの大きさ(タイルの画像・タイル寸法・リストの行の画像がこれに従う)。</summary>
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(TileImageSize), nameof(TileWidth), nameof(TileHeight), nameof(RowIconSize),
+            nameof(IsSmallThumbnails), nameof(IsMediumThumbnails), nameof(IsLargeThumbnails), nameof(IsHugeThumbnails))]
+        public partial AssetThumbnailSize ThumbnailSize { get; set; } = AssetThumbnailSize.Medium;
+
+        /// <summary>タイルの画像(px)。</summary>
+        public double TileImageSize => ThumbnailSize switch
+        {
+            AssetThumbnailSize.Small => 48,
+            AssetThumbnailSize.Large => 128,
+            AssetThumbnailSize.Huge => 192,
+            _ => 80,
+        };
+
+        /// <summary>タイルの幅 = 画像 + カードの余白。</summary>
+        public double TileWidth => TileImageSize + 16;
+
+        /// <summary>タイルの高さ = 画像 + 名前 2 行 + 余白。</summary>
+        public double TileHeight => TileImageSize + 80;
+
+        /// <summary>リストの行の画像(px。共有の行 AssetRow の標準は中 = 32)。</summary>
+        public double RowIconSize => ThumbnailSize switch
+        {
+            AssetThumbnailSize.Small => 24,
+            AssetThumbnailSize.Large => 48,
+            AssetThumbnailSize.Huge => 64,
+            _ => 32,
+        };
+
+        public bool IsSmallThumbnails => ThumbnailSize == AssetThumbnailSize.Small;
+        public bool IsMediumThumbnails => ThumbnailSize == AssetThumbnailSize.Medium;
+        public bool IsLargeThumbnails => ThumbnailSize == AssetThumbnailSize.Large;
+        public bool IsHugeThumbnails => ThumbnailSize == AssetThumbnailSize.Huge;
+
+        [CommunityToolkit.Mvvm.Input.RelayCommand]
+        private void ShowTiles() => IsListView = false;
+
+        [CommunityToolkit.Mvvm.Input.RelayCommand]
+        private void ShowList() => IsListView = true;
+
+        [CommunityToolkit.Mvvm.Input.RelayCommand]
+        private void SetThumbnailSize(AssetThumbnailSize size) => ThumbnailSize = size;
+
+        // 表示設定は見る人ごとの好み = ユーザー層に保存し、次に開いたときも同じ見た目にする。
+        private readonly ZenEditor.Settings.IConfigService? _config;
+        private bool _loadingViewSettings;
+
+        partial void OnIsListViewChanged(bool value) => SaveViewSettings();
+
+        partial void OnThumbnailSizeChanged(AssetThumbnailSize value) => SaveViewSettings();
+
+        private void LoadViewSettings()
+        {
+            if (_config == null)
+            {
+                return;
+            }
+            ContentBrowserViewSettings settings = _config.Load<ContentBrowserViewSettings>();
+            _loadingViewSettings = true;
+            try
+            {
+                IsListView = settings.IsListView;
+                ThumbnailSize = settings.ThumbnailSize;
+            }
+            finally
+            {
+                _loadingViewSettings = false;
+            }
+        }
+
+        private void SaveViewSettings()
+        {
+            if (_config == null || _loadingViewSettings)
+            {
+                return;
+            }
+            _config.Save(new ContentBrowserViewSettings { IsListView = IsListView, ThumbnailSize = ThumbnailSize });
+        }
+
         public AssetViewModel(
             IAssetTypeRegistry assetTypeRegistry,
             IAssetImporterRegistry assetImporterRegistry,
@@ -97,9 +184,12 @@ namespace ZenEditor.ContentBrowser.ViewModels
             ILogService log,
             IEnumerable<IContentDropHandler>? dropHandlers = null,
             IThumbnailGenerationService? thumbnailGeneration = null,
-            IImportOptionsPrompt? importPrompt = null)
+            IImportOptionsPrompt? importPrompt = null,
+            ZenEditor.Settings.IConfigService? config = null)
         {
             _log = log;
+            _config = config;
+            LoadViewSettings();
             // インポート設定ダイアログ。エディタ本体が登録する。未登録(テスト/ヘッドレス)は無対話で既定/記録済み設定。
             _importPrompt = importPrompt ?? HeadlessImportOptionsPrompt.Instance;
             _dropHandlers = dropHandlers?.ToArray() ?? Array.Empty<IContentDropHandler>();
@@ -517,6 +607,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                     TooltipProvider = BuildTooltip,
                     IsDirty = _assetManager.IsDirty(item.AssetId),
                     TypeColor = item.IsFolder ? null : GetTypeBrush(item.TypeId),
+                    TypeName = item.IsFolder ? null : ResolveTypeName(item.TypeId),
                 });
             }
             UpdateView();
@@ -526,6 +617,13 @@ namespace ZenEditor.ContentBrowser.ViewModels
         /// ホバー時の簡易情報。名前+型 / 仮想パス / サイズ+更新日時(実ファイルがあるとき)。
         /// タイルの可視化時に 1 回だけ呼ばれ item 側でキャッシュされる(全件の先読みはしない)。
         /// </summary>
+        /// <summary>型の表示名(ツールチップ・リスト表示の 2 行目。解けなければ null)。</summary>
+        private string? ResolveTypeName(AssetTypeId typeId) =>
+            _assetTypeRegistry.TryGetTypeByWireId(typeId, out Type? type) && type != null
+                && _assetTypeRegistry.TryGetType(type, out AssetTypeDescriptor descriptor)
+                ? descriptor.DisplayName
+                : null;
+
         private string? BuildTooltip(AssetViewItem item)
         {
             if (item.IsPendingCreate)
@@ -539,12 +637,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
             try
             {
                 var text = new System.Text.StringBuilder();
-                string typeName = "Unknown";
-                if (_assetTypeRegistry.TryGetTypeByWireId(item.TypeId, out Type? type) && type != null
-                    && _assetTypeRegistry.TryGetType(type, out AssetTypeDescriptor descriptor))
-                {
-                    typeName = descriptor.DisplayName;
-                }
+                string typeName = item.TypeName ?? ResolveTypeName(item.TypeId) ?? "Unknown";
                 text.Append(item.DisplayName).Append(" (").Append(typeName).AppendLine(")");
                 text.Append(item.VirtualPath);
                 if (_mount.TryResolve(item.VirtualPath, out string real) && System.IO.File.Exists(real))
@@ -710,6 +803,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                         TooltipProvider = BuildTooltip,
                         IsDirty = _assetManager.IsDirty(ci.AssetId),
                         TypeColor = isFolder ? null : GetTypeBrush(ci.TypeId),
+                        TypeName = isFolder ? null : ResolveTypeName(ci.TypeId),
                     };
                     if (PassesTypeFilter(item))
                     {

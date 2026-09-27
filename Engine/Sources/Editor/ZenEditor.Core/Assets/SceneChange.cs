@@ -21,6 +21,11 @@ namespace ZenEditor.Core.Assets
         ComponentChanged,
         /// <summary>永続の可視フラグ(<see cref="Entity.Visible"/>)の変更(表示だけ更新でよい。構造は不変)。</summary>
         VisibilityChanged,
+        /// <summary>
+        /// アウトライナーのフォルダ(<see cref="Entity.FolderPath"/> / <see cref="EntityAsset.Folders"/>)の変更。
+        /// エディタ専用の整理なのでランタイムへは送らない。対象がフォルダ自体のときは <see cref="ISceneChange.Entity"/> = None。
+        /// </summary>
+        FolderChanged,
     }
 
     public interface ISceneChange

@@ -68,8 +68,9 @@ namespace ZenEditor.UITests
             Assert.Contains("rows", list.Classes);
             Assert.Empty(list.GetVisualDescendants().OfType<ZenEditor.Controls.VirtualizingTilePanel>());
             Assert.Equal(2, list.GetVisualDescendants().OfType<AssetThumbnail>().Count());
-            // 行モードはパス列を持つ(既定 ShowPathInRows = true)。
-            Assert.Contains(list.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "/Game/A/M_Wall");
+            // 行モードは共有の行(AssetRow): 2 行目に型 · 場所(既定 ShowPathInRows = true)。
+            Assert.Equal(2, list.GetVisualDescendants().OfType<AssetRow>().Count());
+            Assert.Contains(list.GetVisualDescendants().OfType<TextBlock>(), t => t.Text != null && t.Text.EndsWith("/Game/A"));
             window.Close();
         }
 

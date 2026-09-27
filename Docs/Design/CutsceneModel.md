@@ -27,7 +27,7 @@ Zen の既存原則 —— **編集=C#、評価=エンジン純関数、書き�
   4 段位相+ClipMarker pull 配送。AnimClipTrack はこのサービスへ**委譲**する(再実装しない)。
 - **SpawnPrefab**(Entity/PrefabInstantiator.h): cooked Prefab→World 実体化+NotifyEntityReady
   で描画 binding 自動追従。Spawnable はこれで生成する。
-- **ResolveActiveCamera**(GameCamera.h): v0=最初の CameraComponent。CameraCut は
+- **CameraDirector**(ZnEngine/Camera。旧 ResolveActiveCamera を吸収): 自動=最初の CameraComponent。CameraCut は
   ここに override slot を足す(§2-7)。
 - **エディタ基盤**: EditorTabWindow/IEditorTabDocument・宣言的 IPC(EditorLinkMessages.h)・
   ZTFS v2 編集シリアライズ・cook=C# cooker(MaterialCooker 流の「編集表現→フラット product」)。
@@ -120,10 +120,12 @@ Zen の既存原則 —— **編集=C#、評価=エンジン純関数、書き�
      終了後に必要なら EventTrack→C# が再 Play を発行する(ロジック=C# の原則どおり。§4)。
    ゲームプレイ(C# Update)との裁定は**位相順序そのもの**: 再生中は Commit(PreRender)が
    Update の後に書くので構造的にシーケンスが勝つ。
-7. **カメラは override slot 方式**。WorldSequenceAttachment が「シネマティックカメラ
-   override(EntityId+有効フラグ)」を保持し、ResolveActiveCamera がそれを最優先で読む
-   (v0 の「最初の CameraComponent」はフォールバックに降格)。CameraCutTrack が無い/区間外
-   ならば override は無効=ゲームカメラへ自動で返る(復元処理そのものが不要な構造)。
+7. **カメラは override slot 方式**。WorldSequenceAttachment はカット区間の入退で
+   `CameraDirector::SetOverride(entity, spec)` / `ClearOverride(spec)`(WorldCameraAttachment のメイン View。
+   CameraModel.md §12-0)を呼ぶだけで、Director がそれを最優先で読む(明示ターゲット/自動選択より上)。
+   CameraCutTrack が無い/区間外ならば override は無効=ゲームカメラへ自動で返る(復元処理そのものが不要な構造)。
+   区間内のカット=`CameraTransitionSpec::Cut()`(不連続番号が進み履歴がリセットされる)。
+   (旧 `ResolveActiveCamera` は 2026-09-22 に Director へ吸収済み。)
 8. **ハンドル・寿命は AnimPlayback と同形**: `SequencePlaybackHandle` = slot_map_key64、
    Stop/entity 破棄で stale(全操作 no-op)。C# 契約はサービス型(Component ミューテーション
    ではない):
@@ -149,6 +151,21 @@ Zen の既存原則 —— **編集=C#、評価=エンジン純関数、書き�
 ## 3. 実装順
 
 **進捗(2026-09-05)**: 2(product 型)・6(cook)・7(エディタ MVP のうち編集 UI)が実装済み。ランタイム側(3〜5・8)は未着手。
+
+**進捗(2026-09-23)**: 手順 3(純関数 EvaluateSequence + 再生状態 + テスト)を実装した。
+- `ResSequence`(`Zen.Sequence`)がロード時に評価器の前提を全部検証し、不正ならロード失敗(= 再 cook)にする。
+  - curve / key の範囲と並び
+  - トラックの slot・カーブ本数
+  - カメラカットの並びと重なり
+  - 区間とイベントの並び
+- `ZnEngine/Sequence/SequenceEvaluation.h`
+  - `EvaluateSequence(seq, tick, out)`: Transform = ZXY オイラー角(度)→ クォータニオン。Property の値、カメラの slot、可視、AnimClip の駆動時刻を出す。
+  - `CollectSequenceEvents`: AnimPlayback の CollectAnimEvents と同じ規則を tick で書いた。
+  - `SequencePlaybackState`: Advance / Seek / ループ / 範囲 / 逆再生。
+- カーブはカーブ資産と同じ共有評価器(`curves::Evaluate<SequenceProductKey>`)で評価する(§2-10「評価器は一つ」)。
+- §2-9 の「前回キーのキャッシュ」は採らず、二分探索だけにした。評価は状態を持たず、seek に対して決定的。
+- テスト = EngineTests `SequenceEvaluationTest`(product は ProductBlobBuilder で手組み)。
+- 手順 4(WorldSequenceAttachment)以降は未着手。
 - product 宣言 = `Engine/Public/ZnEngine/Assets/Products/SequenceProduct.h`(ZNSTRUCT(Product, CsWriter)。本文の 'SEQP' に相当。
   アセット型 ID は `kSequenceAssetTypeId` 'SEQN' で、ソースと product は同じ ID = 封筒の IsProduct で区別)。
   span 要素はネスト span を持てないので、track → curve → key は索引範囲(curveStart / keyStart+keyCount)で平坦化。

@@ -47,6 +47,8 @@ namespace ZenEditor.Tests
         {
             public AssetId ProjectExperience { get; set; }
             public string ProjectDefaultRules { get; set; } = string.Empty;
+            public IReadOnlyList<CollisionChannelInfo> CollisionChannels { get; set; } = Array.Empty<CollisionChannelInfo>();
+            public IReadOnlyList<CollisionPresetInfo> CollisionPresets { get; set; } = Array.Empty<CollisionPresetInfo>();
             public event Action? Changed;
             public void Raise() => Changed?.Invoke();
         }
@@ -303,6 +305,118 @@ namespace ZenEditor.Tests
         {
             ProjectSettingsCook.Build(new GameProjectSettings(), out IReadOnlyList<AssetId> dependencies);
             Assert.Empty(dependencies);
+        }
+
+        // ===== 衝突チャネル(Docs/Design/CollisionChannels.md) =====
+
+        [Fact]
+        public void CollisionSettings_DefaultsMatchEngineChannelsAndPackResponses()
+        {
+            var collision = new CollisionProjectSettings();
+            Assert.Equal(8, collision.Channels.Count);
+            Assert.Equal(0, collision.FindChannelBit("WorldStatic"));
+            Assert.Equal(2, collision.FindChannelBit("Pawn"));
+            Assert.Equal(3, collision.FindChannelBit("Visibility"));
+            Assert.Null(collision.FindChannelBit("NoSuchChannel"));
+
+            // 全 Block = 0xAAAA...、全 Ignore = 0、全 Overlap = 0x5555...。
+            Assert.Equal(0xAAAAAAAAAAAAAAAAul, CollisionProjectSettings.Fill(CollisionResponse.Block));
+            Assert.Equal(0ul, CollisionProjectSettings.Fill(CollisionResponse.Ignore));
+            Assert.Equal(0x5555555555555555ul, CollisionProjectSettings.Fill(CollisionResponse.Overlap));
+
+            // Pawn プリセット = 種別 Pawn(2)・Visibility(3)だけ Ignore・他は Block。
+            IReadOnlyList<CollisionPresetInfo> presets = collision.ToPresetInfos();
+            CollisionPresetInfo pawn = Assert.Single(presets, p => p.Name == "Pawn");
+            Assert.Equal(2, pawn.ObjectChannel);
+            Assert.Equal(CollisionResponse.Ignore, CollisionProjectSettings.GetResponse(pawn.Responses, 3));
+            Assert.Equal(CollisionResponse.Block, CollisionProjectSettings.GetResponse(pawn.Responses, 0));
+            Assert.Equal(CollisionResponse.Block, CollisionProjectSettings.GetResponse(pawn.Responses, 31));
+            // Trigger = 既定 Overlap・Visibility Ignore。
+            CollisionPresetInfo trigger = Assert.Single(presets, p => p.Name == "Trigger");
+            Assert.Equal(CollisionResponse.Overlap, CollisionProjectSettings.GetResponse(trigger.Responses, 0));
+            Assert.Equal(CollisionResponse.Ignore, CollisionProjectSettings.GetResponse(trigger.Responses, 3));
+            // SetResponse は隣を壊さない。
+            ulong packed = CollisionProjectSettings.SetResponse(pawn.Responses, 4, CollisionResponse.Overlap);
+            Assert.Equal(CollisionResponse.Overlap, CollisionProjectSettings.GetResponse(packed, 4));
+            Assert.Equal(CollisionResponse.Ignore, CollisionProjectSettings.GetResponse(packed, 3));
+            Assert.Equal(CollisionResponse.Block, CollisionProjectSettings.GetResponse(packed, 5));
+        }
+
+        [Fact]
+        public void CollisionSettings_RoundTripThroughProjectToml_WithCustomChannelAndPreset()
+        {
+            var config = new ConfigService(Path.Combine(_dir, "UserEditor.toml"), projectConfigDir: Path.Combine(_dir, "Config"));
+            CollisionProjectSettings collision = config.Load<CollisionProjectSettings>();
+            collision.Channels.Add(new CollisionChannelSetting { Name = "Projectile", Bit = 8, DefaultResponse = CollisionResponse.Overlap });
+            collision.Presets.Add(new CollisionPresetSetting { Name = "Bullet", ObjectType = "Projectile", DefaultResponse = CollisionResponse.Ignore }
+                .With("WorldStatic", CollisionResponse.Block).With("Pawn", CollisionResponse.Overlap));
+            config.Save(collision);
+            Assert.True(File.Exists(Path.Combine(_dir, "Config", "Collision.toml"))); // PerProject = Config/<FileName>.toml
+
+            CollisionProjectSettings reloaded = new ConfigService(Path.Combine(_dir, "UserEditor.toml"), projectConfigDir: Path.Combine(_dir, "Config"))
+                .Load<CollisionProjectSettings>();
+            Assert.Equal(9, reloaded.Channels.Count);
+            Assert.Equal(8, reloaded.FindChannelBit("Projectile"));
+            Assert.Equal(CollisionResponse.Overlap, reloaded.Channels[8].DefaultResponse);
+            CollisionPresetInfo bullet = Assert.Single(reloaded.ToPresetInfos(), p => p.Name == "Bullet");
+            Assert.Equal(8, bullet.ObjectChannel);
+            Assert.Equal(CollisionResponse.Block, CollisionProjectSettings.GetResponse(bullet.Responses, 0));
+            Assert.Equal(CollisionResponse.Overlap, CollisionProjectSettings.GetResponse(bullet.Responses, 2));
+            Assert.Equal(CollisionResponse.Ignore, CollisionProjectSettings.GetResponse(bullet.Responses, 1));
+            // 既定のプリセットも残っている(リスト全体が書かれる)。
+            Assert.Contains(reloaded.Presets, p => p.Name == "Pawn");
+        }
+
+        [Fact]
+        public void ProjectSettingsCook_WritesCollisionChannelsAndPresets()
+        {
+            var collision = new CollisionProjectSettings();
+            byte[] bytes = ProjectSettingsCook.Build(new GameProjectSettings(), collision, out _);
+            byte[] withoutCollision = ProjectSettingsCook.Build(new GameProjectSettings(), null, out _);
+            Assert.True(bytes.Length > withoutCollision.Length); // 表が tail に載る
+            // 名前は UTF-8 でそのまま blob に入る。
+            string text = System.Text.Encoding.UTF8.GetString(bytes);
+            Assert.Contains("WorldStatic", text);
+            Assert.Contains("Visibility", text);
+            Assert.Contains("PhysicsActor", text);
+        }
+
+        [Fact]
+        public void Snapshot_GameSettingsCarriesCollisionChannelsAndPresets()
+        {
+            var collision = new CollisionProjectSettings();
+            var source = new FakeSource
+            {
+                CollisionChannels = collision.ToChannelInfos(),
+                CollisionPresets = collision.ToPresetInfos(),
+            };
+            var bridge = new FakeBridge();
+            using var sync = new SceneSyncService(bridge, gameSettings: source);
+            sync.SendEmptySnapshot();
+
+            GameSettingsMsg message = Assert.IsType<GameSettingsMsg>(Assert.Single(bridge.Sent, static m => m is GameSettingsMsg));
+            Assert.Equal(8, message.CollisionChannels.Count);
+            Assert.Equal("Pawn", message.CollisionChannels[2].Name);
+            Assert.Contains(message.CollisionPresets, p => p.Name == "BlockAll" && p.Responses == 0xAAAAAAAAAAAAAAAAul);
+            Assert.Contains(message.CollisionPresets, p => p.Name == "NoCollision" && p.Responses == 0ul);
+        }
+
+        [Fact]
+        public void GameSettingsSource_ReloadsCollisionOnSave()
+        {
+            var config = new ConfigService(Path.Combine(_dir, "UserEditor.toml"), projectConfigDir: Path.Combine(_dir, "Config"));
+            using var source = new GameSettingsSource(config);
+            Assert.Equal(8, source.CollisionChannels.Count); // 既定
+            int changed = 0;
+            source.Changed += () => changed++;
+
+            var collision = new CollisionProjectSettings();
+            collision.Channels.Add(new CollisionChannelSetting { Name = "Projectile", Bit = 8 });
+            config.Save(collision);
+
+            Assert.Equal(1, changed);
+            Assert.Equal(9, source.CollisionChannels.Count);
+            Assert.Contains(source.CollisionChannels, c => c.Name == "Projectile" && c.Bit == 8);
         }
     }
 }

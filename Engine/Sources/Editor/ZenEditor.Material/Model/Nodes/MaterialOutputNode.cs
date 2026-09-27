@@ -46,6 +46,11 @@ namespace ZenEditor.Material.Model.Nodes
             // ---- Shading Model = Foliage 専用ピン(2026-09-06 追加・末尾)。葉の透過量 0..1(背面光がどれだけ抜けるか)。
             //      lower は Foliage のときだけ = Default の生成ソースはバイト同一(SourceHash/PSO 不変)。 ----
             FoliageTranslucency = AddInput("Foliage Translucency", MaterialValueType.Float1, 0.5f);
+            // ---- Shading Model = Clear Coat 専用ピン(2026-09-27 追加・末尾)。Clear Coat = コートの量 0..1(既定 1 = 全面)、
+            //      Clear Coat Roughness = コートの粗さ 0..1(既定 0.1 = 磨いた塗装。下地の Roughness とは独立)。
+            //      lower は Clear Coat のときだけ = Default の生成ソースはバイト同一(SourceHash/PSO 不変)。 ----
+            ClearCoat = AddInput("Clear Coat", MaterialValueType.Float1, 1.0f);
+            ClearCoatRoughness = AddInput("Clear Coat Roughness", MaterialValueType.Float1, 0.1f);
         }
 
         public override string Title => "Material Output";
@@ -68,6 +73,8 @@ namespace ZenEditor.Material.Model.Nodes
         public NodePin ScatterIntensity { get; }
         public NodePin SubsurfaceThickness { get; }
         public NodePin FoliageTranslucency { get; }
+        public NodePin ClearCoat { get; }
+        public NodePin ClearCoatRoughness { get; }
 
         private MaterialBlendMode _blendMode = MaterialBlendMode.Opaque;
         private MaterialShadingModel _shadingModel = MaterialShadingModel.Default;
@@ -106,6 +113,11 @@ namespace ZenEditor.Material.Model.Nodes
         /// <summary>Foliage シェーディングが実際に効く組み合わせか(Foliage かつ G-Buffer に描くモード)。</summary>
         public bool IsFoliageActive =>
             ShadingModel == MaterialShadingModel.Foliage
+            && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
+
+        /// <summary>Clear Coat シェーディングが実際に効く組み合わせか(ClearCoat かつ G-Buffer に描くモード)。</summary>
+        public bool IsClearCoatActive =>
+            ShadingModel == MaterialShadingModel.ClearCoat
             && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
 
         /// <summary>
@@ -161,6 +173,10 @@ namespace ZenEditor.Material.Model.Nodes
             if (pin == FoliageTranslucency)
             {
                 return IsFoliageActive;
+            }
+            if (pin == ClearCoat || pin == ClearCoatRoughness)
+            {
+                return IsClearCoatActive;
             }
             if (pin == OpacityMask)
             {

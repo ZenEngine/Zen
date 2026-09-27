@@ -159,6 +159,8 @@ namespace zen
 		}
 		/** ツールの「逆向き」修飾(Shift)が押されているか(地形ブラシ: 盛る ⇄ 削る)。既定=無し。 */
 		[[nodiscard]] virtual bool IsToolInvertHeld() const { return false; }
+		/** ツールのポインタの筆圧 0..1(ペンタブレット。マウス/未対応は 1)。GetToolPointer と同じ時点の値。既定=1。 */
+		[[nodiscard]] virtual float GetToolPressure() const { return 1.0f; }
 
 		/**
 		* 視線方向を保ったまま center を注視点にして distance だけ引いた位置へ移動する(選択のフレーム)。

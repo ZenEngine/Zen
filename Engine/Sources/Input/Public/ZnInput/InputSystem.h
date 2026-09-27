@@ -116,6 +116,17 @@ namespace zen::input
 		/// <summary>アクション名のハッシュ(FNV-1a32・UTF-8 バイト列)。読む側(C# 等)と同一の定義。</summary>
 		[[nodiscard]] static uint32_t HashActionName(StringView name) noexcept;
 
+		/// <summary>
+		/// アクション状態の注入(Docs/Design/GameVerificationLoop.md §4.1)。バインド評価の**後**に上書きするので、注入がある
+		/// tick はデバイス由来の値を捨てる。delayTicks = 何回目の Tick から効くか(0 = 次の Tick)、holdTicks = 継続する Tick 数。
+		/// イベントは値の変化から決める: 最初の Tick = Started(pressedEvent なら Triggered)/ 継続 = Ongoing / 終了 = Completed。
+		/// 同じアクションの重なる注入は後勝ち。戻り値 = アクションが登録されているか。
+		/// </summary>
+		bool Inject(StringView actionName, InputActionValue value, uint32_t delayTicks, uint32_t holdTicks, bool pressedEvent = false);
+		/// <summary>注入を全部捨てる(Play 停止・reset)。</summary>
+		void ClearInjections();
+		[[nodiscard]] size_t InjectionCount() const noexcept { return _injections.size(); }
+
 	private:
 		struct ControlState final
 		{
@@ -137,6 +148,17 @@ namespace zen::input
 			bool pressResolved{ false };
 		};
 
+		struct Injection final
+		{
+			uint32_t nameHash{ 0 };
+			InputActionValue value{};
+			uint32_t delayTicks{ 0 };
+			uint32_t holdTicks{ 0 };
+			bool pressedEvent{ false };
+			bool started{ false }; // 最初の Tick を出したか
+		};
+		void ApplyInjections();
+
 		[[nodiscard]] RuntimeAction* FindAction(StringView actionName);
 		[[nodiscard]] const RuntimeAction* FindAction(StringView actionName) const;
 		[[nodiscard]] ControlState* FindControl(ControlId control);
@@ -152,6 +174,7 @@ namespace zen::input
 			zen::Span<const InputTriggerDesc> triggers) noexcept;
 
 		std::vector<RuntimeAction> _actions{};
+		std::vector<Injection> _injections{}; // アクション状態の注入(GameVerificationLoop.md §4)
 		std::vector<MappingContextEntry> _contexts{};
 		std::vector<ControlState> _controls{};
 		std::vector<RawInputEvent> _queuedEvents{};

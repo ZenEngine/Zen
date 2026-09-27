@@ -1,0 +1,149 @@
+using System.Numerics;
+
+namespace ZenManaged;
+
+/// <summary>エンジン既定の衝突チャネル(bit 0..7。Docs/Design/CollisionChannels.md。プロジェクトのチャネルは 8 以降)。</summary>
+public static class CollisionChannel
+{
+    /// <summary>トレースチャネル未指定(相手の応答を見ない = 全ボディに当たる)。</summary>
+    public const int Any = -1;
+    public const int WorldStatic = 0;
+    public const int WorldDynamic = 1;
+    public const int Pawn = 2;
+    public const int Visibility = 3;
+    public const int Camera = 4;
+    public const int PhysicsBody = 5;
+    public const int Vehicle = 6;
+    public const int Destructible = 7;
+
+    /// <summary>種別マスク: 全チャネル。</summary>
+    public const uint AllObjectTypes = 0xFFFFFFFFu;
+
+    /// <summary>チャネル番号 → 種別マスクのビット。</summary>
+    public static uint ObjectTypeBit(int channel) => channel is >= 0 and < 32 ? 1u << channel : 0u;
+}
+
+/// <summary>ボディ無しクエリ層(WorldQueryAttachment)のレイヤ。エディタ操作は Visible だけ、ゲームは両方を対象にできる。</summary>
+[System.Flags]
+public enum QueryLayers : uint
+{
+    Visible = 1u << 0,
+    Hidden = 1u << 1,
+    All = Visible | Hidden,
+}
+
+/// <summary>レイ/スイープのヒット。</summary>
+public readonly struct PhysicsHit
+{
+    public PhysicsHit(Vector3 position, Vector3 normal, float fraction, float distance, Entity entity, int objectChannel)
+    {
+        Position = position;
+        Normal = normal;
+        Fraction = fraction;
+        Distance = distance;
+        Entity = entity;
+        ObjectChannel = objectChannel;
+    }
+
+    /// <summary>ワールド空間のヒット位置。</summary>
+    public Vector3 Position { get; }
+    /// <summary>当たった面のワールド法線(単位)。</summary>
+    public Vector3 Normal { get; }
+    /// <summary>移動量に対する割合 [0,1]。</summary>
+    public float Fraction { get; }
+    /// <summary>始点からの距離(m)= Fraction × maxDistance。</summary>
+    public float Distance { get; }
+    /// <summary>当たったボディの結線元 Entity(地形/焼き込み配置はその Entity。不明なら Id 0)。</summary>
+    public Entity Entity { get; }
+    /// <summary>相手の種別チャネル(CollisionChannel)。</summary>
+    public int ObjectChannel { get; }
+}
+
+/// <summary>
+/// 物理クエリのサービス契約(Character と同じ流儀の静的サービス。ゲームスレッド専用)。
+/// <list type="bullet">
+///   <item><see cref="CastRay"/> = シミュレーションのボディ(PhysicsWorld)へのレイ。動くもの(Dynamic/Kinematic/キャラクターの押し相手)を含む。</item>
+///   <item><see cref="QueryCastRay"/> / <see cref="QueryCastBox"/> = ボディ無しのクエリ層(PhysicsQueryScene)。編集中の World でも
+///     コライダー/地形の形状に答える(床スナップ・配置と同じ層)。</item>
+/// </list>
+/// フィルタは UE と同じ 2 軸(Docs/Design/CollisionChannels.md): <c>traceChannel</c>(ByChannel = 相手の応答が Block のボディだけ)と
+/// <c>objectTypeMask</c>(ByObjectType = 相手の種別ビット)。既定は全ボディ。
+/// </summary>
+public static class Physics
+{
+    /// <summary>シミュレーションのボディへの closest-hit レイ。物理が World に無い/ミスは false。</summary>
+    public static unsafe bool CastRay(in Vector3 origin, in Vector3 direction, float maxDistance, out PhysicsHit hit,
+        int traceChannel = CollisionChannel.Any, uint objectTypeMask = CollisionChannel.AllObjectTypes)
+    {
+        hit = default;
+        if (Native.Api.PhysicsCastRay == null)
+        {
+            return false;
+        }
+        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
+        float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
+        float* result = stackalloc float[7];
+        ulong entity = 0;
+        int channel = 0;
+        if (Native.Api.PhysicsCastRay(o, d, maxDistance, traceChannel, objectTypeMask, result, &entity, &channel) != 1)
+        {
+            return false;
+        }
+        hit = Make(result, maxDistance, entity, channel);
+        return true;
+    }
+
+    /// <summary>ボディ無しクエリ層への closest-hit レイ(形状は面として扱う = 凸の内側から始まるレイは捕まらない)。</summary>
+    public static unsafe bool QueryCastRay(in Vector3 origin, in Vector3 direction, float maxDistance, out PhysicsHit hit,
+        QueryLayers layers = QueryLayers.All, int traceChannel = CollisionChannel.Any, uint objectTypeMask = CollisionChannel.AllObjectTypes)
+    {
+        hit = default;
+        if (Native.Api.QueryCastRay == null)
+        {
+            return false;
+        }
+        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
+        float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
+        float* result = stackalloc float[7];
+        ulong entity = 0;
+        int channel = 0;
+        if (Native.Api.QueryCastRay(o, d, maxDistance, (uint)layers, traceChannel, objectTypeMask, result, &entity, &channel) != 1)
+        {
+            return false;
+        }
+        hit = Make(result, maxDistance, entity, channel);
+        return true;
+    }
+
+    /// <summary>
+    /// ボディ無しクエリ層への箱のスイープ(halfExtents の箱を position/rotation に置き、direction へ maxDistance 動かす)。
+    /// 開始時点で重なっている相手は Fraction 0 で返る。
+    /// </summary>
+    public static unsafe bool QueryCastBox(in Vector3 halfExtents, in Vector3 position, in Quaternion rotation,
+        in Vector3 direction, float maxDistance, out PhysicsHit hit,
+        QueryLayers layers = QueryLayers.All, int traceChannel = CollisionChannel.Any, uint objectTypeMask = CollisionChannel.AllObjectTypes)
+    {
+        hit = default;
+        if (Native.Api.QueryCastBox == null)
+        {
+            return false;
+        }
+        float* h = stackalloc float[3] { halfExtents.X, halfExtents.Y, halfExtents.Z };
+        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* r = stackalloc float[4] { rotation.X, rotation.Y, rotation.Z, rotation.W };
+        float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
+        float* result = stackalloc float[7];
+        ulong entity = 0;
+        int channel = 0;
+        if (Native.Api.QueryCastBox(h, p, r, d, maxDistance, (uint)layers, traceChannel, objectTypeMask, result, &entity, &channel) != 1)
+        {
+            return false;
+        }
+        hit = Make(result, maxDistance, entity, channel);
+        return true;
+    }
+
+    private static unsafe PhysicsHit Make(float* result, float maxDistance, ulong entity, int channel) =>
+        new(new Vector3(result[0], result[1], result[2]), new Vector3(result[3], result[4], result[5]),
+            result[6], result[6] * maxDistance, new Entity(entity), channel);
+}

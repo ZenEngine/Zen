@@ -96,6 +96,24 @@
     <Style Selector="c|NumericBox">
       <Setter Property="MinHeight" Value="22" />
     </Style>
+    <!-- Hide / Solo の小さな押しボタン(押した = 隠す / Solo 中。薄い地に文字だけ)。 -->
+    <Style Selector="ToggleButton.eye">
+      <Setter Property="MinWidth" Value="18" />
+      <Setter Property="MinHeight" Value="18" />
+      <Setter Property="Height" Value="18" />
+      <Setter Property="Padding" Value="3,0" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Opacity" Value="0.45" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton.eye:checked">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="ToggleButton.eye:checked /template/ ContentPresenter">
+      <Setter Property="Background" Value="#3A5F8A" />
+    </Style>
     <Style Selector="TabControl.compact TabItem">
       <Setter Property="FontSize" Value="12" />
       <Setter Property="MinHeight" Value="26" />
@@ -246,6 +264,11 @@
                   </LayoutTransformControl>
                   <TextBlock Grid.Column="2" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
                   <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                    <!-- プレビューの Hide / Solo(保存されない。描画だけを絞る = シミュレーションは続く)。 -->
+                    <ToggleButton Classes="eye" IsChecked="{Binding IsHidden, Mode=TwoWay}" Content="&#x25C9;"
+                                  ToolTip.Tip="Hide in the preview (the simulation keeps running)" />
+                    <ToggleButton Classes="eye" IsChecked="{Binding IsSolo, Mode=TwoWay}" Content="S"
+                                  ToolTip.Tip="Solo: draw only this in the preview" />
                     <TextBlock Text="{Binding Summary}" Opacity="0.5" FontSize="11" VerticalAlignment="Center" />
                     <TextBlock Text="&#x25CF;" Foreground="#E0605A" IsVisible="{Binding HasError}" VerticalAlignment="Center" />
                     <TextBlock Text="&#x25CF;" Foreground="#E0B050" IsVisible="{Binding HasWarning}" VerticalAlignment="Center" />
@@ -276,7 +299,7 @@
                   <LayoutTransformControl Grid.Column="1" Classes="detail-editor" Margin="2,0,4,0">
                     <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}" MinWidth="0" />
                   </LayoutTransformControl>
-                  <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center" ToolTip.Tip="{Binding Tip}" />
                   <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
                     <TextBlock Text="{Binding Summary}" Opacity="0.45" FontSize="11" VerticalAlignment="Center" />
                     <TextBlock Text="&#x25CF;" Foreground="#E0605A" IsVisible="{Binding HasError}" VerticalAlignment="Center" />
@@ -286,8 +309,13 @@
                 <ItemsControl ItemsSource="{Binding Params}" IsVisible="{Binding ShowsParams}" Margin="16,0,0,2" />
               </StackPanel>
             </DataTemplate>
-            <DataTemplate DataType="vm:EffectLookNode">
-              <TextBlock Text="{Binding Title}" Margin="26,3,6,3" />
+            <DataTemplate DataType="vm:EffectRendererNode">
+              <Grid ColumnDefinitions="Auto,*" Margin="26,0,6,0" MinHeight="22">
+                <LayoutTransformControl Classes="detail-editor" Margin="0,0,4,0">
+                  <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}" MinWidth="0" ToolTip.Tip="Draw with this renderer (the simulation keeps running)" />
+                </LayoutTransformControl>
+                <TextBlock Grid.Column="1" Text="{Binding Title}" VerticalAlignment="Center" />
+              </Grid>
             </DataTemplate>
             <DataTemplate DataType="vm:EffectReferenceNode">
               <Border Background="#23282E" Margin="0,3,0,0">
@@ -298,6 +326,10 @@
                   </LayoutTransformControl>
                   <TextBlock Grid.Column="2" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
                   <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                    <ToggleButton Classes="eye" IsChecked="{Binding IsHidden, Mode=TwoWay}" Content="&#x25C9;"
+                                  ToolTip.Tip="Hide in the preview (the simulation keeps running)" />
+                    <ToggleButton Classes="eye" IsChecked="{Binding IsSolo, Mode=TwoWay}" Content="S"
+                                  ToolTip.Tip="Solo: draw only this in the preview" />
                     <TextBlock Text="{Binding Summary}" Opacity="0.5" FontSize="11" VerticalAlignment="Center" />
                     <TextBlock Text="&#x25CF;" Foreground="#E0605A" IsVisible="{Binding HasError}" VerticalAlignment="Center" />
                     <TextBlock Text="&#x25CF;" Foreground="#E0B050" IsVisible="{Binding HasWarning}" VerticalAlignment="Center" />
@@ -312,25 +344,49 @@
       <GridSplitter Grid.Column="1" Width="5" Background="#0F1113" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
 
       <!-- ===== 中央: プレビュー(ランタイムのプレビューセッションを埋め込む)+ 指標 ===== -->
-      <Grid Grid.Column="2" RowDefinitions="*,Auto">
+      <Grid Grid.Column="2" RowDefinitions="*,Auto,Auto">
         <Panel Background="#15181A">
           <ui:ExternalHwndHost x:Name="PreviewHost" />
           <TextBlock x:Name="PreviewPlaceholder" Text="PREVIEW" FontSize="13" Opacity="0.4"
                      HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
         </Panel>
+        <!--
+          属性スプレッドシート(粒 = 行 / 属性の成分 = 列。EffectSystem.md §6)。プレビューの窓はネイティブなので重ねず、
+          下に並べる。上端のつまみで高さを変える(見た目だけの状態 = コードビハインド)。
+        -->
+        <Border Grid.Row="1" x:Name="ParticleSheet" Height="260" Background="#1A1D20" BorderBrush="#0F1113" BorderThickness="0,1,0,0"
+                IsVisible="{Binding Preview.ShowParticles, FallbackValue=False}">
+          <DockPanel DataContext="{Binding Particles}" x:DataType="vm:EffectParticleSheetViewModel">
+            <Thumb DockPanel.Dock="Top" Height="5" Cursor="SizeNorthSouth" Background="#0F1113" DragDelta="OnParticleSheetResize"
+                   ToolTip.Tip="Drag to resize" />
+            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="8,3">
+              <ComboBox Classes="detail-editor" ItemsSource="{Binding PartNames}" SelectedIndex="{Binding SelectedPart}" MinWidth="140"
+                        ToolTip.Tip="Part to show" />
+              <TextBlock Text="{Binding Summary}" Opacity="0.7" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock DockPanel.Dock="Top" Text="{Binding Problem}" IsVisible="{Binding HasProblem}" Foreground="#E0B050"
+                       Margin="8,2" TextWrapping="Wrap" />
+            <TreeDataGrid x:Name="ParticleGrid" Source="{Binding Source}" CanUserResizeColumns="True" CanUserSortColumns="True" FontSize="11" />
+          </DockPanel>
+        </Border>
         <!-- プレビューの操作と指標(ランタイムから約 4 回 / 秒)。 -->
-        <Border Grid.Row="1" Background="#1A1D20" BorderBrush="#0F1113" BorderThickness="0,1,0,0"
+        <Border Grid.Row="2" Background="#1A1D20" BorderBrush="#0F1113" BorderThickness="0,1,0,0"
                 IsVisible="{Binding Preview, Converter={x:Static ObjectConverters.IsNotNull}}">
           <StackPanel DataContext="{Binding Preview}" Margin="8,4" Spacing="2" x:DataType="vm:EffectPreviewViewModel">
-            <StackPanel Orientation="Horizontal" Spacing="10">
+            <!-- 操作が増えたので、中央が狭いときは折り返す(切れて見えなくならない)。 -->
+            <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="2">
               <Button Classes="tool" Content="&#x21BB; Restart" Command="{Binding RestartCommand}" ToolTip.Tip="Play from the beginning" />
               <CheckBox Content="Loop" IsChecked="{Binding Loop}" ToolTip.Tip="Restart 1 s after every particle is gone" />
               <CheckBox Content="Floor" IsChecked="{Binding Floor}" ToolTip.Tip="Show a floor at y = 0 (depth collision / soft fade)" />
               <CheckBox Content="Move" IsChecked="{Binding Move}" ToolTip.Tip="Move the emitter in a 1.5 m circle (per-distance spawners, trails)" />
               <CheckBox Content="Live" IsChecked="{Binding Live}" ToolTip.Tip="Show edits without saving (cooks to a temporary file)" />
+              <CheckBox Content="Pause" IsChecked="{Binding Paused}" ToolTip.Tip="Stop the simulation (the particles stay as they are) and capture them" />
+              <CheckBox Content="Particles" IsChecked="{Binding ShowParticles}" ToolTip.Tip="Show every live particle's attributes in a table" />
+              <Button Classes="tool" Content="Capture" Command="{Binding CaptureCommand}" IsVisible="{Binding ShowParticles}"
+                      ToolTip.Tip="Read the particles as they are now" />
               <TextBlock Text="{Binding Time}" Opacity="0.6" VerticalAlignment="Center" />
               <TextBlock Text="{Binding Status}" Opacity="0.6" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-            </StackPanel>
+            </WrapPanel>
             <Grid ColumnDefinitions="120,160,70,60,70,*" Opacity="0.55" Margin="0,2,0,0">
               <TextBlock Text="Part" FontSize="11" />
               <TextBlock Grid.Column="1" Text="Alive / max" FontSize="11" />

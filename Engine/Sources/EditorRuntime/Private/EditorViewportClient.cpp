@@ -403,7 +403,8 @@ namespace zen
 
 	InputReply EditorViewportClient::OnMouseMove(PlatformBaseWindow& window, float x, float y)
 	{
-		// ツール捕捉中のドラッグ: ポインタだけ更新して消費(カメラを動かさない)。
+		// ツール捕捉中のドラッグ: ポインタだけ更新して消費(カメラを動かさない)。筆圧は窓が WM_POINTER から読んだ値。
+		_toolPressure = window.GetPenPressure();
 		if (_toolDragging)
 		{
 			_lastMouseX = x;

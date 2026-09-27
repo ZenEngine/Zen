@@ -10,12 +10,14 @@
 
 #include "../../VisBuffer/MeshletScene.h"
 #include <ZnRenderer/FoliageFeature.h> // kFoliageImpostorViewsPerAxis
+#include <ZnRenderer/MaterialCollectionBuffer.h> // Material Parameter Collection の値バッファ Flush
 #include "../../VisBuffer/MeshletCullPass.h"
 #include "../../Shadow/MeshletShadowPass.h"
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/ViewportHistory.h> // 植生の風の前時刻(ビューごと)
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -75,6 +77,8 @@ namespace zen
 		// マテリアルパラメータバッファ(DEFAULT ヒープ常駐)の追記分コピーを最初に積む
 		// (以降の G-Buffer/リゾルブ/PT が record 時に SRV を pull して読む)。追記ゼロなら no-op。
 		ctx.scene.GetMaterialSystem().Flush(ctx.graph);
+		// Material Parameter Collection の値(実行時に書き換わる)も同じ位置で dirty 範囲をコピーする。
+		ctx.scene.GetMaterialCollectionBuffer().Flush(ctx.graph);
 		// コンピュートスキニング(全読みパスより前)。「同一 frameIndex の再呼び出しは no-op」契約には device のフレーム番号を渡す
 		// (viewport ローカルの FrameIndex だと 2 つ目の viewport が別フレームに見えて二重 dispatch / 取りこぼしになる)。
 		ctx.scene.GetSkinningFeature().AddPasses(ctx.graph, ctx.frameIndex);
@@ -168,6 +172,14 @@ namespace zen
 				wind.direction[2] = std::sin(radians);
 				wind.speed = GCVarFoliageWindSpeed.Get();
 				wind.time = view.TimeSeconds();
+				// 前時刻 = このビューの履歴画像を描いたときの時刻(Docs/Design/GameTime.md §4.2)。履歴が無効
+				// (初回・シーン差し替え・リサイズ・カメラカット)なら今の時刻 = 動き 0。止まった直後の最初の描画では
+				// 前回描いた時刻から止まった時刻までの動きが正しく出る(差を強制的に 0 にしない)。
+				ViewportHistory::FoliageWindHistory& windHistory{ ctx.state.foliageWind };
+				wind.prevTime = (windHistory.valid && windHistory.epoch == view.TemporalEpoch())
+					? windHistory.time : wind.time;
+				windHistory = ViewportHistory::FoliageWindHistory{
+					.time = wind.time, .epoch = view.TemporalEpoch(), .valid = true };
 				wind.gust = GCVarFoliageWindGust.Get();
 				wind.strength = GCVarFoliageWindStrength.Get();
 				meshletScene->SetFoliageWind(wind);

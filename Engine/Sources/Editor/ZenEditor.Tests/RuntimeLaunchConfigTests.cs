@@ -11,7 +11,7 @@ namespace ZenEditor.Tests
     public class RuntimeLaunchConfigTests
     {
         private static string Build(RuntimeSettings settings) =>
-            RuntimeLaunchConfig.BuildArguments(settings, hasProject: false, projectDir: "", scriptsDir: "", gameAssemblyFile: "");
+            RuntimeLaunchConfig.BuildArguments(settings, editorLinkPort: 0, launchId: "L", hasProject: false, projectDir: "", scriptsDir: "", gameAssemblyFile: "");
 
         [Fact]
         public void NoneAddsNoProfilerArgument()
@@ -41,6 +41,26 @@ namespace ZenEditor.Tests
                 Assert.False(arguments.Contains("attachPIX") && arguments.Contains("--trace"),
                     $"{profiler}: PIX と Tracy が同時に指定された({arguments})");
             }
+        }
+
+        [Fact]
+        public void BoundEditorPortIsPassedAsEditorLink()
+        {
+            // ポートは起動ごとに OS 任せ。ランタイムは --editorlink が無ければどのエディタにも繋がない。
+            string arguments = RuntimeLaunchConfig.BuildArguments(
+                new RuntimeSettings(), editorLinkPort: 50123, launchId: "abc", hasProject: false, projectDir: "", scriptsDir: "",
+                gameAssemblyFile: "");
+            Assert.Contains("--editorlink=50123", arguments);
+            // 身元: この値で名乗った接続だけが編集ビューポート(固定の接続先)になる。
+            Assert.Contains("--launch=abc", arguments);
+            Assert.Contains("--purpose=editor", arguments);
+        }
+
+        [Fact]
+        public void FailedListenPassesNoEditorLink()
+        {
+            // listen 失敗(0)で固定ポートへ逃げると、別のエディタへ繋がって混線する。繋がない方を選ぶ。
+            Assert.DoesNotContain("--editorlink", Build(new RuntimeSettings()));
         }
 
         [Fact]

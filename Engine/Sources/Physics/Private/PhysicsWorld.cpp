@@ -19,7 +19,10 @@ ZEN_THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>              // CastSphere(球のスイープ)
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h> // ClosestHitCollisionCollector
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h> // チャネルフィルタ付きレイキャスト
 #include <Jolt/Physics/Body/BodyLock.h>
 ZEN_THIRD_PARTY_INCLUDES_END
 
@@ -316,6 +319,7 @@ namespace zen
 		_impl = std::make_unique<Impl>();
 		_impl->system.Init(desc.maxBodies, 0, desc.maxBodyPairs, desc.maxContactConstraints,
 			_impl->broadPhaseLayers, _impl->objectVsBroadPhase, _impl->objectLayerPairs);
+		_impl->system.SetContactListener(&_impl->contactListener); // Overlap 応答の対を sensor 接触にする
 		_impl->system.SetGravity(ToJph(desc.gravity));
 	}
 
@@ -366,8 +370,8 @@ namespace zen
 	namespace
 	{
 	/** 形状からボディを 1 個作る共通経路(レイヤ/Sensor/質量/Static 限定の判定はここ 1 箇所)。 */
-	[[nodiscard]] PhysicsBodyId AddBodyWithShape(JPH::PhysicsSystem& system, JPH::RefConst<JPH::Shape> shape,
-		bool staticOnlyShape, const PhysicsBodyDesc& desc)
+	[[nodiscard]] PhysicsBodyId AddBodyWithShape(JPH::PhysicsSystem& system, physics_impl::CollisionProfileTable& profiles,
+		JPH::RefConst<JPH::Shape> shape, bool staticOnlyShape, const PhysicsBodyDesc& desc)
 	{
 		if (shape == nullptr)
 		{
@@ -380,9 +384,11 @@ namespace zen
 				u8"Mesh/HeightField 形状は Static 専用です(Kinematic/Dynamic は ConvexHull を使用)。ボディを生成しません");
 			return PhysicsBodyId{};
 		}
-		// Query(Sensor)は専用レイヤ = Static/他 Query と対を作らない(検出専用。Collision.md D12)。
-		const JPH::ObjectLayer layer{ desc.sensor ? ObjectLayers::Query
+		// Query(Sensor)は専用クラス = Static/他 Query と対を作らない(検出専用。Collision.md D12)。
+		// 下位ビットは衝突プロファイルの slot(CollisionChannels.md)。
+		const uint32_t layerClass{ desc.sensor ? ObjectLayers::Query
 			: desc.motionType == PhysicsMotionType::Static ? ObjectLayers::NonMoving : ObjectLayers::Moving };
+		const JPH::ObjectLayer layer{ MakeObjectLayer(layerClass, profiles.Intern(desc.profile)) };
 		JPH::BodyCreationSettings settings{ shape, ToJph(desc.position), ToJphQuat(desc.rotation),
 			ToJphMotion(desc.motionType), layer };
 		settings.mFriction = desc.friction;
@@ -415,7 +421,7 @@ namespace zen
 		const Impl::SharedShape& shared{ it->second };
 		// 共有 inner shape を ScaledShape で包む(単位スケールはそのまま共有)。プリミティブも同じ規則
 		// (共有形状は寸法焼き込みをしない=スケールは常にここで掛かる)。
-		return AddBodyWithShape(_impl->system, ApplyScale(shared.shape, scale),
+		return AddBodyWithShape(_impl->system, _impl->profiles, ApplyScale(shared.shape, scale),
 			shared.type == PhysicsShapeType::Mesh || shared.type == PhysicsShapeType::HeightField, desc);
 	}
 
@@ -469,7 +475,7 @@ namespace zen
 		} };
 		if (shapes.size() == 1 && isIdentityLocal(*used[0]))
 		{
-			return AddBodyWithShape(_impl->system, shapes[0], staticOnly, desc);
+			return AddBodyWithShape(_impl->system, _impl->profiles, shapes[0], staticOnly, desc);
 		}
 		JPH::StaticCompoundShapeSettings compound{};
 		for (size_t i{ 0 }; i < shapes.size(); ++i)
@@ -483,7 +489,7 @@ namespace zen
 				reinterpret_cast<const char8_t*>(result.GetError().c_str()));
 			return PhysicsBodyId{};
 		}
-		return AddBodyWithShape(_impl->system, result.Get(), staticOnly, desc);
+		return AddBodyWithShape(_impl->system, _impl->profiles, result.Get(), staticOnly, desc);
 	}
 
 	PhysicsBodyId PhysicsWorld::CreateBody(const PhysicsBodyDesc& desc)
@@ -496,7 +502,7 @@ namespace zen
 				u8"Mesh/HeightField 形状は Static 専用です(Kinematic/Dynamic は ConvexHull を使用)。ボディを生成しません");
 			return PhysicsBodyId{};
 		}
-		return AddBodyWithShape(_impl->system, CreateScaledShape(desc.shape),
+		return AddBodyWithShape(_impl->system, _impl->profiles, CreateScaledShape(desc.shape),
 			desc.shape.type == PhysicsShapeType::Mesh || desc.shape.type == PhysicsShapeType::HeightField, desc);
 	}
 
@@ -562,9 +568,35 @@ namespace zen
 	bool PhysicsWorld::CastRay(const Vector3f& origin, const Vector3f& direction, float maxDistance,
 		PhysicsRayHit& outHit) const
 	{
+		return CastRay(origin, direction, maxDistance, PhysicsQueryChannelFilter{}, outHit);
+	}
+
+	namespace
+	{
+		/** チャネルフィルタをボディ単位で当てる(ObjectLayer の slot → プロファイル)。 */
+		class ChannelBodyFilter final : public JPH::BodyFilter
+		{
+		public:
+			ChannelBodyFilter(const physics_impl::CollisionProfileTable& profiles, const PhysicsQueryChannelFilter& filter) noexcept
+				: _profiles{ &profiles }, _filter{ filter } {}
+			bool ShouldCollideLocked(const JPH::Body& body) const override
+			{
+				return PhysicsProfileAcceptsQuery(_profiles->OfLayer(body.GetObjectLayer()), _filter);
+			}
+
+		private:
+			const physics_impl::CollisionProfileTable* _profiles;
+			PhysicsQueryChannelFilter _filter;
+		};
+	}
+
+	bool PhysicsWorld::CastRay(const Vector3f& origin, const Vector3f& direction, float maxDistance,
+		const PhysicsQueryChannelFilter& filter, PhysicsRayHit& outHit) const
+	{
 		const JPH::RRayCast ray{ ToJph(origin), ToJph(direction) * maxDistance };
 		JPH::RayCastResult hit;
-		if (!_impl->system.GetNarrowPhaseQuery().CastRay(ray, hit))
+		const ChannelBodyFilter bodyFilter{ _impl->profiles, filter };
+		if (!_impl->system.GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, bodyFilter))
 		{
 			return false;
 		}
@@ -577,7 +609,81 @@ namespace zen
 		if (lock.Succeeded())
 		{
 			outHit.normal = FromJph(lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPosition));
+			outHit.objectChannel = _impl->profiles.OfLayer(lock.GetBody().GetObjectLayer()).objectChannel;
 		}
+		return true;
+	}
+
+	bool PhysicsWorld::CastSphere(const Vector3f& origin, const float radius, const Vector3f& direction, const float maxDistance,
+		const PhysicsQueryChannelFilter& filter, PhysicsRayHit& outHit) const
+	{
+		if (radius <= 0.0f || maxDistance <= 0.0f)
+		{
+			return false;
+		}
+		const JPH::SphereShape sphere{ radius };
+		const JPH::Vec3 jDirection{ ToJph(direction) * maxDistance };
+		const JPH::RShapeCast cast{ JPH::RShapeCast::sFromWorldTransform(
+			&sphere, JPH::Vec3::sOne(), JPH::RMat44::sTranslation(ToJph(origin)), jDirection) };
+		JPH::ShapeCastSettings settings{};
+		settings.mReturnDeepestPoint = false;
+		JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector{};
+		const ChannelBodyFilter bodyFilter{ _impl->profiles, filter };
+		_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector, {}, {}, bodyFilter);
+		if (!collector.HadHit())
+		{
+			return false;
+		}
+		const JPH::ShapeCastResult& hit{ collector.mHit };
+		outHit.body = ToId(hit.mBodyID2);
+		outHit.fraction = hit.mFraction;
+		outHit.position = FromJph(hit.mContactPointOn2);
+		// mPenetrationAxis = 相手を押し出す向き(自分→相手)。面法線は逆向き。
+		const JPH::Vec3 axis{ hit.mPenetrationAxis };
+		outHit.normal = axis.LengthSq() > 1.0e-12f ? FromJph(-axis.Normalized()) : Vector3f{ 0.0f, 1.0f, 0.0f };
+		const JPH::BodyLockRead lock{ _impl->system.GetBodyLockInterface(), hit.mBodyID2 };
+		if (lock.Succeeded())
+		{
+			outHit.objectChannel = _impl->profiles.OfLayer(lock.GetBody().GetObjectLayer()).objectChannel;
+		}
+		return true;
+	}
+
+	bool PhysicsWorld::SetBodyCollisionProfile(PhysicsBodyId body, const PhysicsCollisionProfile& profile)
+	{
+		if (!body.IsValid())
+		{
+			return false;
+		}
+		JPH::BodyInterface& bodies{ _impl->system.GetBodyInterface() };
+		const JPH::BodyID id{ FromId(body) };
+		if (!bodies.IsAdded(id))
+		{
+			return false;
+		}
+		const uint32_t layerClass{ LayerClassOf(bodies.GetObjectLayer(id)) };
+		bodies.SetObjectLayer(id, MakeObjectLayer(layerClass, _impl->profiles.Intern(profile)));
+		// スリープ中だと対の再評価が起きない(床を無視する設定へ変えても寝たまま浮く)ので起こす。
+		if (bodies.GetMotionType(id) != JPH::EMotionType::Static)
+		{
+			bodies.ActivateBody(id);
+		}
+		return true;
+	}
+
+	bool PhysicsWorld::GetBodyCollisionProfile(PhysicsBodyId body, PhysicsCollisionProfile& outProfile) const
+	{
+		if (!body.IsValid())
+		{
+			return false;
+		}
+		const JPH::BodyInterface& bodies{ _impl->system.GetBodyInterface() };
+		const JPH::BodyID id{ FromId(body) };
+		if (!bodies.IsAdded(id))
+		{
+			return false;
+		}
+		outProfile = _impl->profiles.OfLayer(bodies.GetObjectLayer(id));
 		return true;
 	}
 

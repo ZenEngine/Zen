@@ -156,7 +156,7 @@ struct DecalPsOut
 {
     float4 baseColor : SV_Target0; // 通常のアルファブレンド
     float2 normal : SV_Target1;    // ブレンド無し(PS 内で lerp 済みの oct を全書き)
-    float4 rm : SV_Target2;        // rg=roughness/metallic、a=ブレンド係数
+    float4 rm : SV_Target2;        // rg=roughness/metallic、a=ブレンド係数(PSO の writeMask = RG。b/a のクリアコートには触らない)
 };
 
 [shader("pixel")]

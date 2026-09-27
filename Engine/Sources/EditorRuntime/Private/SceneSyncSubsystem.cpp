@@ -410,7 +410,9 @@ namespace zen
 
 	bool SceneSyncSubsystem::IsReadyForPlay() const noexcept
 	{
-		return _link == nullptr || !_link->IsConnected() || _snapshotComplete;
+		// シーンを受け取らない立場(Standalone 等のゲーム実行)は待たない — エディタは編集ビューポートにしか
+		// スナップショットを流さないので、待つと永久に Play が始まらない。
+		return _link == nullptr || !_link->IsConnected() || !_link->ReceivesSceneFromEditor() || _snapshotComplete;
 	}
 
 	void SceneSyncSubsystem::RegisterMessageHandlers()
@@ -443,6 +445,21 @@ namespace zen
 					settings->projectExperience = msg.projectExperience;
 					const std::u8string_view rules{ view.ResolveOr(msg.projectDefaultRules) };
 					settings->projectDefaultRules = String{ StringView{ rules.data(), rules.size() } };
+					// 衝突チャネル/プリセット(CollisionChannels.md)。結線済みのボディには効かない(次の結線から)。
+					settings->collisionChannels.clear();
+					for (const SceneCollisionChannelEntry& channel : view.ResolveOr(msg.collisionChannels))
+					{
+						const std::u8string_view name{ view.ResolveOr(channel.name) };
+						settings->collisionChannels.push_back(CollisionChannelDefinition{
+							channel.bit, String{ StringView{ name.data(), name.size() } }, channel.defaultResponse });
+					}
+					settings->collisionPresets.clear();
+					for (const SceneCollisionPresetEntry& preset : view.ResolveOr(msg.collisionPresets))
+					{
+						const std::u8string_view name{ view.ResolveOr(preset.name) };
+						settings->collisionPresets.push_back(CollisionPresetDefinition{
+							String{ StringView{ name.data(), name.size() } }, preset.objectChannel, preset.responses });
+					}
 				}
 			});
 		messages.Register<SceneSpawnMsg>([this](const SceneSpawnMsg& msg, const ProductView<SceneSpawnMsg>& view)

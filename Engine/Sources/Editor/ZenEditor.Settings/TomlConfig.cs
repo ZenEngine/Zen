@@ -63,6 +63,20 @@ namespace ZenEditor.Settings
             {
                 // 既定と等しければ省略。違えば全体を書く。
                 if (SequenceEquals(value, def)) return null;
+                bool objectElements = !IsScalar(elem!) && !elem!.IsEnum && ConfigReflector.AdapterFor(elem!) == null;
+                if (objectElements)
+                {
+                    // 要素がオブジェクト(設定レコード)ならテーブル配列([[Section.Member]])。要素は既定インスタンスと
+                    // 違うメンバだけ(読み側は既定インスタンスへ部分適用するので疎で足りる)。
+                    var tables = new TomlTableArray();
+                    foreach (object? item in list)
+                    {
+                        if (item == null) continue;
+                        object elementDefaults = Activator.CreateInstance(elem!)!;
+                        tables.Add(WriteObject(item, elementDefaults) as TomlTable ?? new TomlTable());
+                    }
+                    return tables;
+                }
                 var arr = new TomlArray();
                 foreach (object? item in list)
                 {
@@ -155,11 +169,12 @@ namespace ZenEditor.Settings
                     ? e
                     : Enum.ToObject(t, Convert.ToInt64(tomlValue));
             }
-            if (IsList(t, out Type? elem) && tomlValue is TomlArray arr)
+            if (IsList(t, out Type? elem) && tomlValue is IEnumerable items && tomlValue is TomlArray or TomlTableArray)
             {
+                // 値の配列(TomlArray)もテーブル配列(TomlTableArray = オブジェクト要素)も同じ経路。
                 var listType = typeof(List<>).MakeGenericType(elem!);
                 var list = (IList)Activator.CreateInstance(listType)!;
-                foreach (object? item in arr)
+                foreach (object? item in items)
                 {
                     list.Add(ReadMember(elem!, item, null));
                 }

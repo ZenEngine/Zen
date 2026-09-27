@@ -255,6 +255,8 @@ namespace zen
 	* restartSeq が前回適用値と異なれば最初から流し直す。loop = 粒が全部消えて 1 秒たったら流し直す
 	* (一度きりの burst を見続けるため)。floor = 足元(y=0)に床を置く(深度衝突・ソフトフェードの確認用)。
 	* move = 発生源を半径 1.5m の円で動かす(移動距離で生む spawner・速度の継承・煙の尾の確認用)。
+	* paused = シミュレーションを止める(描画は最後の状態のまま。属性スプレッドシートで粒を止めて見る)。
+	* snapshotSeq が前回適用値と異なれば粒を読み戻して EffectPreviewSnapshotMsg で返す。
 	*/
 	ZNSTRUCT(Product, CsWriter)
 	struct SetEffectPreviewStateMsg final
@@ -264,7 +266,10 @@ namespace zen
 		ZNPROPERTY(Field = 3) uint8_t loop{ 1 };
 		ZNPROPERTY(Field = 4) uint8_t floor{ 1 };
 		ZNPROPERTY(Field = 5) uint8_t move{ 0 };
-		ZNPROPERTY(Field = 6) uint8_t _reserved{ 0 }; // 4B 整列(パディング決定性)
+		ZNPROPERTY(Field = 6) uint8_t paused{ 0 };
+		ZNPROPERTY(Field = 7) uint32_t snapshotSeq{ 0 };
+		/** 描かない Part(index = cook 産物の Part 番号。1 = 隠す。Hide / Solo。空 = 全部描く。シミュレーションは続く)。 */
+		ZNPROPERTY(Field = 8) ProductSpan<uint8_t> hiddenParts{};
 	};
 
 	/**
@@ -342,6 +347,44 @@ namespace zen
 		ZNPROPERTY(Field = 5) ProductSpan<EffectPreviewChannelStats> channels{};
 	};
 
+	/**
+	* Effect プレビューのスナップショットの Part 1 つ(EffectPreviewSnapshotMsg の中)。slots / bytes は親の連結配列の範囲。
+	* omitted = 大きすぎて送らなかった(alive と寸法だけ)。
+	*/
+	ZNSTRUCT(Product)
+	struct EffectPreviewSnapshotPart final
+	{
+		ZNPROPERTY(Field = 1) uint32_t capacity{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t alive{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t slotOffset{ 0 };    // slots の先頭(要素数 = alive)
+		ZNPROPERTY(Field = 4) uint32_t particleOffset{ 0 }; // bytes の中の保存属性 SoA
+		ZNPROPERTY(Field = 5) uint32_t particleBytes{ 0 };
+		ZNPROPERTY(Field = 6) uint32_t displayOffset{ 0 };  // bytes の中の表示 SoA
+		ZNPROPERTY(Field = 7) uint32_t displayBytes{ 0 };
+		ZNPROPERTY(Field = 8) uint8_t omitted{ 0 };
+		ZNPROPERTY(Field = 9) uint8_t _reserved0{ 0 };      // 4B 整列(パディング決定性)
+		ZNPROPERTY(Field = 10) uint16_t _reserved1{ 0 };
+	};
+
+	/**
+	* ランタイム → エディタ: Effect プレビューの粒のスナップショット(属性スプレッドシート。EffectSystem.md §6)。
+	* SetEffectPreviewStateMsg.snapshotSeq の変化に応えて 1 回送る。GPU のバッファをそのまま運び、属性の配置
+	* (cook が決めた SoA)はエディタが同じ Effect の解析結果で読む。表示順 i の粒 = 保存 SoA の slots[slotOffset + i]、
+	* 表示 SoA の i 番目。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct EffectPreviewSnapshotMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t snapshotSeq{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t step{ 0 };     // 何回目のシミュレーションの結果か
+		ZNPROPERTY(Field = 4) float time{ 0.0f };     // Effect の時刻(秒)
+		ZNPROPERTY(Field = 5) uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
+		ZNPROPERTY(Field = 6) ProductSpan<EffectPreviewSnapshotPart> parts{};
+		ZNPROPERTY(Field = 7) ProductSpan<uint32_t> slots{};
+		ZNPROPERTY(Field = 8) ProductSpan<uint8_t> bytes{};
+	};
+
 	//--- シーン同期(エディタ → ランタイム。旧 SceneSync ストリームの op 群を型付きメッセージへ統合)---
 	// 1 op = 1 メッセージ(順序は TCP+受信 SPSC キューが保証)。エディタ側 ChangeStamp は wire に
 	// 載せない(ランタイムは従来から読み飛ばしており、エコーバックも存在しない=編集側の帳簿)。
@@ -359,6 +402,24 @@ namespace zen
 	* 既定の GameRules。スナップショットのたびと、設定が変わったときに送る(全状態の再送)。ランタイムはエディタの World の
 	* WorldGameSettings へ書き、Play 開始時に game world へ写る。
 	*/
+	/** 衝突チャネル 1 本(プロジェクト設定 Config/Collision.toml。Docs/Design/CollisionChannels.md)。 */
+	ZNSTRUCT(Product)
+	struct SceneCollisionChannelEntry final
+	{
+		ZNPROPERTY(Field = 1) ProductStringRef name{};
+		ZNPROPERTY(Field = 2) uint8_t bit{ 0 };
+		ZNPROPERTY(Field = 3) uint8_t defaultResponse{ 2 };
+	};
+
+	/** 衝突プリセット 1 本(名前 → 種別チャネル + 応答表 32 × 2bit)。 */
+	ZNSTRUCT(Product)
+	struct SceneCollisionPresetEntry final
+	{
+		ZNPROPERTY(Field = 1) ProductStringRef name{};
+		ZNPROPERTY(Field = 2) uint64_t responses{ 0xAAAAAAAAAAAAAAAAull };
+		ZNPROPERTY(Field = 3) uint8_t objectChannel{ 0 };
+	};
+
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneGameSettingsMsg final
 	{
@@ -367,6 +428,9 @@ namespace zen
 		ZNPROPERTY(Field = 3) ProductStringRef projectDefaultRules{};
 		/** レベル設定の Experience の指定(ExperienceChoice の数値。0 = 継承 / 1 = 指定 / 2 = 構成なし)。 */
 		ZNPROPERTY(Field = 4) uint8_t levelExperienceChoice{ 0 };
+		/** 衝突チャネル/プリセット(プロジェクト設定。全状態を毎回送る)。 */
+		ZNPROPERTY(Field = 5) ProductSpan<SceneCollisionChannelEntry> collisionChannels{};
+		ZNPROPERTY(Field = 6) ProductSpan<SceneCollisionPresetEntry> collisionPresets{};
 	};
 
 	/** レベルロード終了(スナップショット末尾)。 */
@@ -501,6 +565,19 @@ namespace zen
 		ZNPROPERTY(Field = 1) uint8_t level{ 4 };
 	};
 
+	/**
+	* ランタイム → エディタ: デバッグ用 Pause/Step の状態(Docs/Design/PlayPause.md §10)。真実はランタイム(GameWorld の時計)で、
+	* 変化したときだけ送る。エディタ → ランタイム便は console command(play.pause / play.resume / play.togglepause / play.step)。
+	* pauseRequested && !pauseEffective = 予約(準備完了で止まる)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct PlayStateMsg final
+	{
+		ZNPROPERTY(Field = 1) uint8_t playing{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t pauseRequested{ 0 };
+		ZNPROPERTY(Field = 3) uint8_t pauseEffective{ 0 };
+	};
+
 	//--- ランタイム → エディタ(C# が読む=CsReader) ---
 
 	/** ConsoleCommandMsg(requestId != 0)への応答。text は ConsoleRegistry::Execute の表示文字列。 */
@@ -510,6 +587,29 @@ namespace zen
 		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
 		ZNPROPERTY(Field = 2) uint8_t ok{ 1 };
 		ZNPROPERTY(Field = 3) ProductStringRef text{};
+	};
+
+	/**
+	* エディタ → ランタイム: operation の委譲(Docs/Design/GameVerificationLoop.md §7.1・AgentOperations.md)。
+	* name = operation 名(`game.step` 等)、paramsJson = request record の JSON。ランタイムの RuntimeOperationSubsystem が
+	* 名前でハンドラへ配り、RuntimeOperationResultMsg で同じ requestId を返す(同期でも後のフレームでもよい)。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct RuntimeOperationMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
+		ZNPROPERTY(Field = 2) ProductStringRef name{};
+		ZNPROPERTY(Field = 3) ProductStringRef paramsJson{};
+	};
+
+	/** ランタイム → エディタ: RuntimeOperationMsg の応答。ok=0 のとき error に理由。resultJson は response の JSON(`{}` 可)。 */
+	ZNSTRUCT(Product, CsReader)
+	struct RuntimeOperationResultMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t ok{ 0 };
+		ZNPROPERTY(Field = 3) ProductStringRef resultJson{};
+		ZNPROPERTY(Field = 4) ProductStringRef error{};
 	};
 
 	/** CaptureViewportMsg への応答(PNG バイト列。ok=0 なら error に理由)。 */
@@ -552,6 +652,23 @@ namespace zen
 	struct ConsoleCatalogMsg final
 	{
 		ZNPROPERTY(Field = 1) ProductSpan<ConsoleCatalogEntry> entries{};
+	};
+
+	/**
+	 * 接続直後の最初の 1 通(ランタイムの身元。Docs/Design/RuntimeTargets.md §5)。エディタはこれで接続を見分ける:
+	 * launchId が自分の発行した「編集ビューポート用」の値なら固定の接続先(シーン同期等)、それ以外は操作対象の候補。
+	 * purpose: 0=不明 1=編集ビューポート(--embedded) 2=ゲーム実行。launchId/instanceName は起動引数
+	 * (--launch= / --instance-name=)の写し(手動起動なら空)。
+	 */
+	ZNSTRUCT(Product, CsReader)
+	struct TargetHelloMsg final
+	{
+		ZNPROPERTY(Field = 1) ProductStringRef runtimeInstanceId{};
+		ZNPROPERTY(Field = 2) ProductStringRef launchId{};
+		ZNPROPERTY(Field = 3) uint8_t purpose{ 0 };
+		ZNPROPERTY(Field = 4) ProductStringRef instanceName{};
+		ZNPROPERTY(Field = 5) uint32_t processId{ 0 };
+		ZNPROPERTY(Field = 6) ProductStringRef projectDir{};
 	};
 
 	/** トースト通知。severity: 0=Info 1=Success 2=Warning 3=Error。linkPath 非空 = クリック可能リンク。 */
@@ -619,32 +736,17 @@ namespace zen
 		ZNPROPERTY(Field = 8)  Vector3f scale{ 1.0f, 1.0f, 1.0f };
 	};
 
-	/** スプラインの制御点 1 つ(SplinePoint のローカル空間の値。type = SplinePointType)。 */
-	ZNSTRUCT(Product)
-	struct SplinePointWire final
-	{
-		ZNPROPERTY(Field = 1)  float positionX{ 0.0f };
-		ZNPROPERTY(Field = 2)  float positionY{ 0.0f };
-		ZNPROPERTY(Field = 3)  float positionZ{ 0.0f };
-		ZNPROPERTY(Field = 4)  float arriveX{ 0.0f };
-		ZNPROPERTY(Field = 5)  float arriveY{ 0.0f };
-		ZNPROPERTY(Field = 6)  float arriveZ{ 0.0f };
-		ZNPROPERTY(Field = 7)  float leaveX{ 0.0f };
-		ZNPROPERTY(Field = 8)  float leaveY{ 0.0f };
-		ZNPROPERTY(Field = 9)  float leaveZ{ 0.0f };
-		ZNPROPERTY(Field = 10) uint8_t type{ 0 };
-		ZNPROPERTY(Field = 11) uint8_t _reserved0{ 0 };  // 4B 整列(パディング決定性)
-		ZNPROPERTY(Field = 12) uint16_t _reserved1{ 0 };
-	};
-
 	/**
-	* ランタイム → エディタ: ビューポートのハンドル操作で変えたスプラインの点列(SplineComponent._points の全量)。
+	* ランタイム → エディタ: ビューポートでの編集(コンポーネント編集 visualizer)で変えたコンポーネントの値。
+	* fields = ZTFS v2(名前キー)の完全 document(C++ WriteNamedFieldDocument。エディタ → ランタイムの
+	* SceneAttachComponentMsg と同じ codec)。オブジェクト参照・Transient は入っていない = エディタは今の値のまま残す。
 	* phase = GizmoTransformPhase(Begin=0 操作前の値 / Live=1 操作中(間引き)/ Commit=2 確定)。TransformChangedMsg と
-	* 同じ 3 相で、エディタは Begin を Undo の基準に控え、Live は Undo に積まず反映、Commit で 1 件の Undo にする。
-	* componentId = エディタのセッションのコンポーネント id(同じ Entity に Spline が複数あっても個体を取り違えない)。
+	* 同じ 3 相で、エディタは Begin で自分の値を控え、Live は Undo に積まず反映、Commit で控えへ戻してから Undo 1 件にする。
+	* componentId = エディタのセッションのコンポーネント id(同じ Entity に同型が複数あっても個体を取り違えない)。
+	* **型ごとのメッセージは作らない**: どの型の編集もこの 1 通で戻る(Docs/Design/ComponentEditVisualizer.md)。
 	*/
 	ZNSTRUCT(Product, CsReader)
-	struct SplinePointsChangedMsg final
+	struct ComponentFieldsChangedMsg final
 	{
 		ZNPROPERTY(Field = 1)  uint64_t entityId{ 0 };
 		ZNPROPERTY(Field = 2)  uint64_t componentId{ 0 };
@@ -652,7 +754,7 @@ namespace zen
 		ZNPROPERTY(Field = 4)  uint8_t _reserved0{ 0 };  // 8B 整列(パディング決定性)
 		ZNPROPERTY(Field = 5)  uint16_t _reserved1{ 0 };
 		ZNPROPERTY(Field = 6)  uint32_t _reserved2{ 0 };
-		ZNPROPERTY(Field = 7)  ProductSpan<SplinePointWire> points{};
+		ZNPROPERTY(Field = 7)  ProductSpan<uint8_t> fields{};
 	};
 
 	/** ランタイム → エディタのコマンド転送(Ctrl+Z 等のフォーカス外コマンド)。 */
@@ -753,6 +855,69 @@ namespace zen
 		ZNPROPERTY(Field = 10) float heightUnit{ 0.01f };
 		/** 書き込み先の編集層(TerrainEditLayer.Id)。空 = 書き込み先なし。ランタイムは反響するだけ(層構成を知らない)。 */
 		ZNPROPERTY(Field = 13) Guid layerId{};
+		/**
+		* 書き込み先の種類(ProceduralLandscape.md §13.5): 0 = 高さ(Paint 層 = GPU で彫る)/ 1..4 = WorldData Paint0..3
+		* (ランタイムは彫らず、スタンプを TerrainBrushStampsMsg でエディタへ返す。エディタが CPU で塗って
+		* TerrainWorldDataUploadMsg で表示へ写す)/ 5 = 植生インスタンス(§13.9。ランタイムが地表に個体を生成して
+		* FoliageBrushMsg で返し、エディタが FoliagePaintedComponent へ書く。Shift = 消す)。
+		*/
+		ZNPROPERTY(Field = 14) uint8_t target{ 0 };
+		/** 1 = ペンタブレットの筆圧をスタンプに載せる(強さ × 筆圧。WM_POINTER)。0 = 筆圧を無視(常に 1)。 */
+		ZNPROPERTY(Field = 15) uint8_t penPressure{ 0 };
+	};
+
+	/**
+	* ランタイム → エディタ: WorldData ペイント(target ≠ 0)のスタンプ列(§13.5)。毎フレーム 1 通(phase 0)、
+	* 離したとき 1 通(phase 1・stamps 空)。stamps = float32 LE の (x, z, pressure) の並び(ワールド XZ)。
+	* mode/invert/radius/hardness/strength は押した時点のツール値(ストローク中に変わっても使わない)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct TerrainBrushStampsMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid terrainGuid{};
+		ZNPROPERTY(Field = 2) uint32_t strokeId{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t target{ 0 };   // 1..4 = Paint0..3
+		ZNPROPERTY(Field = 4) uint32_t phase{ 0 };    // 0 = スタンプ / 1 = ストローク終了
+		ZNPROPERTY(Field = 5) uint32_t invert{ 0 };   // 1 = Shift(足す ⇄ 引く)
+		ZNPROPERTY(Field = 6) float radius{ 8.0f };
+		ZNPROPERTY(Field = 7) float hardness{ 0.5f };
+		ZNPROPERTY(Field = 8) float strength{ 0.5f }; // 1 スタンプ(筆圧 1)で足す割合(0..1)
+		ZNPROPERTY(Field = 9) ProductSpan<uint8_t> stamps{};
+		/** 地形 Entity のワールド平行移動(エディタが Origin と合わせてテクセルへ換算する)。 */
+		ZNPROPERTY(Field = 10) float translationX{ 0.0f };
+		ZNPROPERTY(Field = 11) float translationY{ 0.0f };
+		ZNPROPERTY(Field = 12) float translationZ{ 0.0f };
+	};
+
+	/**
+	* ランタイム → エディタ: 植生ブラシ(target = 5。§13.9)。置く = ランタイムが各スタンプの円内に決定的な乱数で個体
+	* {x, y, z, yaw, scale}(ワールド。y は地形の高さ)を生成して返す(data = float32 LE × 5 × N)。消す(erase=1)= スタンプの
+	* (x, z) の並び(float32 LE × 2 × M。エディタが半径内の個体を消す)。phase 0 = 今フレームぶん / 1 = ストローク終了(data 空)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct FoliageBrushMsg final
+	{
+		ZNPROPERTY(Field = 1) uint32_t strokeId{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t phase{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t erase{ 0 };
+		ZNPROPERTY(Field = 4) float radius{ 8.0f };
+		ZNPROPERTY(Field = 5) ProductSpan<uint8_t> data{};
+	};
+
+	/**
+	* エディタ → ランタイム: WorldData の u8 層 1 ノードぶん(257²)を GPU 常駐テクスチャへ上書きする(§13.5)。
+	* slot = TerrainWorldDataSlot(4..15 の追加層。10..13 = Paint0..3)。層が無ければ作って行テーブルへ登録する。
+	* 表示(地表合成・実行時生成の viability)へすぐ効く。保存/cook の正本はエディタの bulk。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct TerrainWorldDataUploadMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid terrainGuid{};
+		ZNPROPERTY(Field = 2) uint32_t slot{ 10 };
+		ZNPROPERTY(Field = 3) uint32_t lod{ 0 };
+		ZNPROPERTY(Field = 4) uint32_t gridX{ 0 };
+		ZNPROPERTY(Field = 5) uint32_t gridZ{ 0 };
+		ZNPROPERTY(Field = 6) ProductSpan<uint8_t> data{};
 	};
 
 	/**

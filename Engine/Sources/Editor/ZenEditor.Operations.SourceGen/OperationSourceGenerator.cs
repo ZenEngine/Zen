@@ -34,6 +34,11 @@ namespace ZenEditor.Operations.SourceGen
             "'{0}' has [Operation] but does not implement ZenEditor.Operations.IOperationRequest<TResponse>",
             "ZenOperations", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
+        private static readonly DiagnosticDescriptor MissingDescription = new(
+            "ZENOP004", "Operation must have a Description",
+            "'{0}' has [Operation] without Description; agents cannot use an operation they cannot read about (AgentOperations.md §6)",
+            "ZenOperations", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
         private static readonly DiagnosticDescriptor NotRecord = new(
             "ZENOP003", "Operation request must be a record with a parameterless constructor",
             "'{0}' must be a record with a public parameterless constructor and init/set properties (binding uses 'with')",
@@ -84,6 +89,10 @@ namespace ZenEditor.Operations.SourceGen
             if (!isRequest)
             {
                 model.Diagnostics.Add(Diagnostic.Create(NotRequest, loc, symbol.Name));
+            }
+            if (string.IsNullOrWhiteSpace(Named(attr, "Description") as string))
+            {
+                model.Diagnostics.Add(Diagnostic.Create(MissingDescription, loc, symbol.Name));
             }
             bool hasDefaultCtor = symbol.InstanceConstructors.Any(c =>
                 c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public);

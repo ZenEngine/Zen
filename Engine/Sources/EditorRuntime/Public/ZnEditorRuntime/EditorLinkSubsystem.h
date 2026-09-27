@@ -66,6 +66,13 @@ namespace zen
 
 		[[nodiscard]] bool IsConnected() const noexcept;
 
+		/**
+		 * エディタからシーン(SceneSync のスナップショット)を受け取る立場か = 編集ビューポートとして起動された
+		 * (--purpose=editor、未指定なら --embedded)。ゲーム実行(Standalone 等)は自分でレベルを読むので false
+		 * (エディタは編集ビューポートにしかシーンを流さない。Docs/Design/RuntimeTargets.md §8)。
+		 */
+		[[nodiscard]] bool ReceivesSceneFromEditor() const noexcept;
+
 		/** 受信スレッドが積んだメッセージを main thread 側で取り出す。 */
 		[[nodiscard]] bool TryDequeue(EditorRuntimeMessage& outMessage);
 

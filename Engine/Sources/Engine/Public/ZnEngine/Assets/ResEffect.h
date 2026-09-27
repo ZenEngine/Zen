@@ -35,6 +35,9 @@ namespace zen
 		[[nodiscard]] bool IsLoaded() const noexcept { return _root != nullptr; }
 		[[nodiscard]] Span<const EffectProductPart> Parts() const noexcept { return _parts; }
 		[[nodiscard]] Span<const EffectProductInput> Inputs() const noexcept { return _inputs; }
+
+		/** 描き方(並び = 描画順。part は Parts() の番号 = ロード時に範囲を確認済み)。 */
+		[[nodiscard]] Span<const EffectProductRenderer> Renderers() const noexcept { return _renderers; }
 		[[nodiscard]] uint32_t InputBlockBytes() const noexcept { return _root != nullptr ? _root->inputBlockBytes : 0; }
 		[[nodiscard]] Vector3f BoundsMin() const noexcept { return _root != nullptr ? _root->boundsMin : Vector3f{}; }
 		[[nodiscard]] Vector3f BoundsMax() const noexcept { return _root != nullptr ? _root->boundsMax : Vector3f{}; }
@@ -69,6 +72,7 @@ namespace zen
 		Span<const uint8_t> _bytes{};
 		Span<const uint8_t> _inputInitial{};
 		Span<const EffectProductInputCopy> _inputCopies{};
+		Span<const EffectProductRenderer> _renderers{};
 		std::vector<std::array<std::vector<std::byte>, static_cast<size_t>(PartKernel::Count)>> _partKernels{};
 	};
 }

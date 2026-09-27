@@ -99,10 +99,35 @@ namespace ZenEditor.ContentBrowser.ViewModels
         /// <summary>ツールチップ本文を組むコールバック(VM が設定。null を返すと非表示)。</summary>
         internal Func<AssetViewItem, string?>? TooltipProvider { get; set; }
 
+        /// <summary>型の表示名(VM が設定。フォルダ・不明は null)。</summary>
+        public string? TypeName { get; internal set; }
+
+        /// <summary>
+        /// リスト表示の 2 行目(型 · 場所)。書式は共有の行 <see cref="ZenEditor.AssetTools.Controls.AssetRow"/> と同じ
+        /// (詳細パネルのアセットピッカーと同じ見た目)。
+        /// </summary>
+        public string RowSubtitle
+        {
+            get
+            {
+                string path = VirtualPath.Replace('\\', '/');
+                int slash = path.LastIndexOf('/');
+                string location = slash > 0 ? path.Substring(0, slash) : string.Empty;
+                return ZenEditor.AssetTools.Controls.AssetRow.FormatSubtitle(IsFolder ? "フォルダ" : TypeName ?? "Unknown", location);
+            }
+        }
+
         /// <summary>タイル下部の型識別バーの色。VM が設定する(null = 非表示。フォルダ等)。</summary>
         public Avalonia.Media.IBrush? TypeColor { get; internal set; }
 
         public bool ShowTypeColor => TypeColor != null;
+
+        public Avalonia.Media.IImage FallbackIcon => Item.Kind switch
+        {
+            ContentItemKind.VirtualFolder => ZenEditor.AssetTools.AssetTypeIcons.Favorites,
+            ContentItemKind.Folder => ZenEditor.AssetTools.AssetTypeIcons.Folder,
+            _ => ZenEditor.AssetTools.AssetTypeIcons.Resolve(TypeId),
+        };
 
         /// <summary>サムネが無いときのフォールバックグリフ。お気に入りは ⭐。</summary>
         public string Glyph => Item.Kind switch

@@ -193,4 +193,108 @@ namespace zen
 		EXPECT_FALSE(scene.CastBox(Vector3f{ 0.5f, 0.5f, 0.5f }, Vector3f{ 20.0f, 5.0f, 0.0f }, Quaternion::Identity,
 			kDown, 10.0f, PhysicsQueryFilter{}, hit));
 	}
+
+	// 4 分木(広域判定)の検証: 格子に並べた多数の箱に対し、真下レイ/横レイ/スイープが解析的に決まる相手へ当たること。
+	// 姿勢変更(refit)・削除(葉の無効化)・追加(組み直し)・広げすぎ(組み直し閾値)の各経路を通す。
+	TEST(PhysicsQuerySceneTest, TreeGridQueriesAndIncrementalUpdates)
+	{
+		PhysicsWorld store{};
+		PhysicsQueryScene scene{ store };
+		const PhysicsShapeId unit{ MakeBox(store, Vector3f{ 0.5f, 0.5f, 0.5f }) };
+		ASSERT_TRUE(unit.IsValid());
+
+		constexpr uint32_t kSide{ 50 };
+		constexpr float kPitch{ 3.0f };
+		std::vector<PhysicsQueryInstanceId> ids{};
+		ids.reserve(kSide * kSide);
+		for (uint32_t x{ 0 }; x < kSide; ++x)
+		{
+			for (uint32_t z{ 0 }; z < kSide; ++z)
+			{
+				const Vector3f at{ static_cast<float>(x) * kPitch, 0.0f, static_cast<float>(z) * kPitch };
+				ids.push_back(scene.Add(unit, at, Quaternion::Identity, kOne, static_cast<uint64_t>(x) * 100u + z));
+				ASSERT_TRUE(ids.back().IsValid());
+			}
+		}
+		EXPECT_EQ(scene.InstanceCount(), kSide * kSide);
+
+		const auto cellId = [](const uint32_t x, const uint32_t z) { return static_cast<uint64_t>(x) * 100u + z; };
+		const auto cellIndex = [](const uint32_t x, const uint32_t z) { return x * kSide + z; };
+
+		// 真下レイ: 各セルへ少しずらして落とし、そのセルの上面(y=0.5)に当たる。
+		PhysicsQueryHit hit{};
+		for (uint32_t x{ 0 }; x < kSide; x += 7)
+		{
+			for (uint32_t z{ 0 }; z < kSide; z += 5)
+			{
+				const Vector3f from{ static_cast<float>(x) * kPitch + 0.2f, 10.0f, static_cast<float>(z) * kPitch - 0.3f };
+				ASSERT_TRUE(scene.CastRay(from, kDown, 100.0f, PhysicsQueryFilter{}, hit)) << x << "," << z;
+				EXPECT_EQ(hit.userId, cellId(x, z));
+				EXPECT_NEAR(hit.position.GetY(), 0.5f, kTol);
+			}
+		}
+		// 箱の隙間は当たらない。
+		EXPECT_FALSE(scene.CastRay(Vector3f{ 1.5f, 10.0f, 1.5f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+
+		// 横レイ: 列 z=10 を x 負側から通すと最初の箱 (0,10) の x=-0.5 面。近い順の枝刈りが最近傍を取りこぼさない。
+		ASSERT_TRUE(scene.CastRay(Vector3f{ -20.0f, 0.0f, 30.0f }, Vector3f{ 1.0f, 0.0f, 0.0f }, 500.0f,
+			PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, cellId(0, 10));
+		EXPECT_NEAR(hit.position.GetX(), -0.5f, kTol);
+		// 逆向き(x 正側から)は (49,10) の x=147.5 面。
+		ASSERT_TRUE(scene.CastRay(Vector3f{ 200.0f, 0.0f, 30.0f }, Vector3f{ -1.0f, 0.0f, 0.0f }, 500.0f,
+			PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, cellId(49, 10));
+		EXPECT_NEAR(hit.position.GetX(), 49.0f * kPitch + 0.5f, kTol);
+
+		// 姿勢変更(refit): (10,10) を y=5 へ上げると、そのセルは y=5.5 で当たる(葉と祖先の AABB が広がる)。
+		ASSERT_TRUE(scene.SetTransform(ids[cellIndex(10, 10)], Vector3f{ 30.0f, 5.0f, 30.0f }, Quaternion::Identity, kOne));
+		ASSERT_TRUE(scene.CastRay(Vector3f{ 30.1f, 10.0f, 30.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, cellId(10, 10));
+		EXPECT_NEAR(hit.position.GetY(), 5.5f, kTol);
+		// 別のセルへ引っ越し: (11,11) の真上に移すと、そこでは高い方(y=5.5)が先に当たる。
+		ASSERT_TRUE(scene.SetTransform(ids[cellIndex(10, 10)], Vector3f{ 33.0f, 5.0f, 33.0f }, Quaternion::Identity, kOne));
+		ASSERT_TRUE(scene.CastRay(Vector3f{ 33.1f, 10.0f, 33.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, cellId(10, 10));
+		EXPECT_NEAR(hit.position.GetY(), 5.5f, kTol);
+		// 元の場所には何も無い。
+		EXPECT_FALSE(scene.CastRay(Vector3f{ 30.1f, 10.0f, 30.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+
+		// 削除: (20,20) を消すと当たらない。隣は残る。
+		scene.Remove(ids[cellIndex(20, 20)]);
+		EXPECT_FALSE(scene.CastRay(Vector3f{ 60.1f, 10.0f, 60.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+		ASSERT_TRUE(scene.CastRay(Vector3f{ 63.1f, 10.0f, 60.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, cellId(21, 20));
+
+		// 追加(組み直し): 同じ場所へ新しい箱を置くと再び当たる。
+		const PhysicsQueryInstanceId readded{ scene.Add(unit, Vector3f{ 60.0f, 0.0f, 60.0f }, Quaternion::Identity, kOne, 999u) };
+		ASSERT_TRUE(readded.IsValid());
+		ASSERT_TRUE(scene.CastRay(Vector3f{ 60.1f, 10.0f, 60.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, 999u);
+		EXPECT_EQ(hit.instance, readded);
+
+		// 広げすぎ → 組み直し: 1 個の箱を生存数より多く動かしても結果は正しい。
+		for (uint32_t i{ 0 }; i < kSide * kSide + 10; ++i)
+		{
+			const float y{ static_cast<float>(i % 3) };
+			ASSERT_TRUE(scene.SetTransform(ids[cellIndex(5, 5)], Vector3f{ 15.0f, y, 15.0f }, Quaternion::Identity, kOne));
+		}
+		ASSERT_TRUE(scene.CastRay(Vector3f{ 15.1f, 10.0f, 15.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, cellId(5, 5));
+		EXPECT_NEAR(hit.position.GetY(), 0.5f + static_cast<float>((kSide * kSide + 9) % 3), kTol);
+
+		// スイープ: 格子上へ箱を落とすと、そのセルの上面(y=0.5)で止まる。
+		ASSERT_TRUE(scene.CastBox(Vector3f{ 0.5f, 0.5f, 0.5f }, Vector3f{ 90.0f, 5.0f, 90.0f }, Quaternion::Identity,
+			kDown, 10.0f, PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, cellId(30, 30));
+		EXPECT_NEAR(hit.fraction, 0.4f, 1.0e-2f);
+
+		// Clear 後は何も当たらず、再追加で復帰する。
+		scene.Clear();
+		EXPECT_EQ(scene.InstanceCount(), 0u);
+		EXPECT_FALSE(scene.CastRay(Vector3f{ 0.1f, 10.0f, 0.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+		ASSERT_TRUE(scene.Add(unit, Vector3f{ 0.0f, 0.0f, 0.0f }, Quaternion::Identity, kOne, 7u).IsValid());
+		ASSERT_TRUE(scene.CastRay(Vector3f{ 0.1f, 10.0f, 0.1f }, kDown, 100.0f, PhysicsQueryFilter{}, hit));
+		EXPECT_EQ(hit.userId, 7u);
+	}
 }

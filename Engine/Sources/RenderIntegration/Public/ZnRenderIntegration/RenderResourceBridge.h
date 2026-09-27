@@ -3,12 +3,14 @@
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding(結線レコード)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Containers/Span.h>
 #include <memory>
 #include <vector>
 
 namespace zen
 {
 	class MaterialBindingCache;
+	class MaterialCollectionResidency;
 	class RenderMeshSystem;
 	class RenderScene;
 	class RenderTextureSystem;
@@ -70,6 +72,11 @@ namespace zen
 		* ここで bindless index へ解決する(未ロードの層は無効 index=シェーダが定数色)。データ無し/生成失敗は nullptr。
 		*/
 		[[nodiscard]] const TerrainRenderResource* ResolveTerrain(const ResTerrain& terrain);
+		/**
+		* 常駐中の地形実体 1 ノードの WorldData u8 層(スロット 4..15)を上書きする(エディタの WorldData ペイント。
+		* ProceduralLandscape.md §13.5)。resource = ResolveTerrain の戻り値。所有外は false。
+		*/
+		bool UploadTerrainWorldData(const TerrainRenderResource& resource, uint32_t nodeIndex, uint32_t slot, Span<const uint8_t> data);
 
 		/**
 		* マテリアル → 描画結線 {PSO, パラメータオフセット, RT 近似}(Guid キャッシュ・SRV 焼き込み込み)。
@@ -95,6 +102,16 @@ namespace zen
 		* (呼び側 = RenderSceneBinder::BeginFrame がそれらの使用箇所を再同期する)。変更が無ければ空。
 		*/
 		void CollectMaterialSamplerChanges(std::vector<Guid>& outInvalidated);
+		/**
+		* Material Parameter Collection の値(スクリプトが書き換えた世代)を GPU バッファ側へ写す(フレーム先頭に 1 回。
+		* 呼び側 = RenderSceneBinder::BeginFrame)。GPU コピーは CollectNode::PrepareScene の Flush。
+		*/
+		void SyncMaterialParameterCollections();
+		/**
+		* Dynamic Material Instance(DynamicMaterialInstance.md)の値の変化(世代)を登録済みブロックへ写す
+		* (フレーム先頭に 1 回。呼び側 = RenderSceneBinder::BeginFrame)。GPU コピーは CollectNode の Flush。
+		*/
+		void SyncDynamicMaterials();
 		/** 全世代 retire(reload の即時回収。新世代は次の Resolve で常駐する)。 */
 		void InvalidateTexture(const Guid& guid);
 
@@ -111,6 +128,7 @@ namespace zen
 		RenderMeshSystem& _renderMeshes;      // 非所有(RenderSystem が所有・全シーン共有)
 		RenderTerrainSystem& _renderTerrains; // 非所有(同上。地形ノードのテクスチャ/トポロジ/param)
 		std::unique_ptr<TextureResidency> _textures;
+		std::unique_ptr<MaterialCollectionResidency> _collections; // _materials より先に宣言(結線キャッシュが参照する)
 		std::unique_ptr<MaterialBindingCache> _materials;
 		uint32_t _terrainRetireToken{ 0 };    // RenderTerrainSystem の retire リスナー(ctor 登録・dtor 解除)
 	};

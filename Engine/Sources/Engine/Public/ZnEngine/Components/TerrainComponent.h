@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Assets/ResTerrain.h>
+#include <ZnCore/Strings/String.h>
 
 namespace zen
 {
@@ -25,9 +26,24 @@ namespace zen
 		[[nodiscard]] float LodDistanceScale() const noexcept { return _lodDistanceScale; }
 		void SetLodDistanceScale(float scale) noexcept { _lodDistanceScale = scale; MarkChanged(); }
 
+		/** 衝突プリセット名(空 = カスタム。CollisionChannels.md)。 */
+		[[nodiscard]] const String& CollisionPreset() const noexcept { return _collisionPreset; }
+		void SetCollisionPreset(StringView preset) { _collisionPreset = String{ preset }; MarkChanged(); }
+		[[nodiscard]] uint8_t ObjectChannel() const noexcept { return _objectChannel; }
+		void SetObjectChannel(uint8_t channel) noexcept { _objectChannel = channel; MarkChanged(); }
+		[[nodiscard]] uint64_t CollisionResponses() const noexcept { return _collisionResponses; }
+		void SetCollisionResponses(uint64_t responses) noexcept { _collisionResponses = responses; MarkChanged(); }
+
 	private:
 		ZNPROPERTY() TResourcePtr<ResTerrain> _terrain{ nullptr };
 		ZNPROPERTY() bool _collisionEnabled{ true };
 		ZNPROPERTY() float _lodDistanceScale{ 1.0f };
+		//--- 衝突チャネル(Docs/Design/CollisionChannels.md)。UE の Collision Presets / Object Type / Collision Responses と同形。
+		//    preset が空でなければプロジェクト設定(WorldGameSettings::collisionPresets)のその名前を使い、下の 2 値は無視される
+		//    (プリセットを直せば全配置に効く)。空 = カスタム(objectChannel + responses をそのまま使う)。
+		//    responses = 32 チャネル × 2bit(0 Ignore / 1 Overlap / 2 Block)。既定 = チャネル 0(WorldStatic)・全 Block。 ---
+		ZNPROPERTY() String _collisionPreset{};
+		ZNPROPERTY() uint8_t _objectChannel{ 0 };
+		ZNPROPERTY() uint64_t _collisionResponses{ 0xAAAAAAAAAAAAAAAAull };
 	};
 }

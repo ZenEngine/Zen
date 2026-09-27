@@ -119,27 +119,36 @@ namespace zen
 		}
 	}
 
-	void EffectPreviewController::SetState(const uint32_t restartSeq, const bool loop, const bool floor, const bool move)
+	void EffectPreviewController::SetState(const EffectPreviewState& state)
 	{
-		_loop = loop;
-		if (_move != move)
+		_loop = state.loop;
+		if (_move != state.move)
 		{
-			_move = move;
+			_move = state.move;
 			_moveAngle = 0.0f;
 			UpdateMotion(0.0f); // 止めたら原点へ戻す
 		}
-		if (_floor != floor)
+		if (_floor != state.floor)
 		{
-			_floor = floor;
+			_floor = state.floor;
 			UpdateFloor();
 		}
-		if (restartSeq != _restartSeq)
+		if (state.restartSeq != _restartSeq)
 		{
-			_restartSeq = restartSeq;
+			_restartSeq = state.restartSeq;
 			if (_effectGuid.IsValid())
 			{
 				SpawnEffect();
 			}
+		}
+		_paused = state.paused;
+		_scene.Scene().GetEffectFeature().SetSimulationPaused(_paused);
+		_scene.Scene().GetEffectFeature().SetHiddenParts(Span<const uint8_t>{ state.hiddenParts.data(), state.hiddenParts.size() });
+		if (state.snapshotSeq != _snapshotSeq)
+		{
+			_snapshotSeq = state.snapshotSeq;
+			_snapshotWanted = state.snapshotSeq;
+			_scene.Scene().GetEffectFeature().RequestSnapshot();
 		}
 	}
 
@@ -253,7 +262,12 @@ namespace zen
 		UpdateFloor(); // _effectGuid 無効 = 床も片付ける
 		_hasLatest = false;
 		_statsPending = false;
+		_snapshotWanted = 0;
+		_snapshotPending = false;
+		_paused = false;
 		_scene.Scene().GetEffectFeature().SetStatsEnabled(false);
+		_scene.Scene().GetEffectFeature().SetSimulationPaused(false); // 窓プールの再利用で別型を表示する(このシーンの feature は共有)
+		_scene.Scene().GetEffectFeature().SetHiddenParts(Span<const uint8_t>{});
 	}
 
 	void EffectPreviewController::Update(IViewportClient* client, const float deltaSeconds)
@@ -288,8 +302,12 @@ namespace zen
 			}
 			ZEN_LOG(LogEffectPreview, Info, u8"Effect プレビュー Ready({GuidLow})", _effectGuid.low);
 		}
-		UpdateMotion(deltaSeconds);
-		CollectStats(deltaSeconds);
+		if (!_paused)
+		{
+			UpdateMotion(deltaSeconds); // 止めている間は発生源も止める(再開したら続きから)
+		}
+		CollectStats(_paused ? 0.0f : deltaSeconds); // 止めている間は時刻も loop の待ちも進めない
+		CollectSnapshot();
 		if (_refitPending && _time >= kRefitSeconds)
 		{
 			_refitPending = false;
@@ -459,6 +477,41 @@ namespace zen
 			_windowSeconds = 0.0f;
 			_statsPending = true;
 		}
+	}
+
+	void EffectPreviewController::CollectSnapshot()
+	{
+		std::vector<EffectSnapshot> all{};
+		_scene.Scene().GetEffectFeature().TakeSnapshots(all);
+		if (all.empty() || _snapshotWanted == 0)
+		{
+			return;
+		}
+		// プレビューの World には Effect が 1 つだけ。流し直しの直後に古い実体の分が混ざっても、新しい実体(serial が大きい)を採る。
+		EffectSnapshot* newest{ nullptr };
+		for (EffectSnapshot& s : all)
+		{
+			if (newest == nullptr || s.instance > newest->instance)
+			{
+				newest = &s;
+			}
+		}
+		_snapshot.snapshotSeq = _snapshotWanted;
+		_snapshot.snapshot = std::move(*newest);
+		_snapshotWanted = 0;
+		_snapshotPending = true;
+	}
+
+	bool EffectPreviewController::ConsumeSnapshot(EffectPreviewSnapshotInfo& out)
+	{
+		if (!_snapshotPending)
+		{
+			return false;
+		}
+		_snapshotPending = false;
+		out = std::move(_snapshot);
+		_snapshot = {};
+		return true;
 	}
 
 	bool EffectPreviewController::ConsumeStats(EffectPreviewStatsInfo& out)

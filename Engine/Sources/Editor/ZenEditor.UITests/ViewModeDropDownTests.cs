@@ -90,7 +90,7 @@ namespace ZenEditor.UITests
                 "[View Mode]", "Lit", "Unlit", "Wireframe", "Path Traced",
                 "[Material]", "Albedo", "Normal", "Roughness", "Metallic",
                 "[Buffers]", "Depth", "SSAO", "SceneColorHDR", "Buffers",
-                "[Visualize]", "Lighting", "Assets", "Diagnostics", "MPH",
+                "[Visualize]", "Lighting", "Assets", "Diagnostics", "MPH", "Terrain",
             }, layout);
         }
 

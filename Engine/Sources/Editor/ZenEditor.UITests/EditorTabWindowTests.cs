@@ -23,6 +23,58 @@ namespace ZenEditor.UITests
             new() { Title = title, Content = new Border() };
 
         [AvaloniaFact]
+        public void TabIcon_TracksChanges_CollapsesWhenMissing_AndSurvivesTransfer()
+        {
+            var tab = NewTab("Asset");
+            var source = new EditorTabWindow();
+            var target = new EditorTabWindow();
+            source.AddTab(tab);
+            source.Show();
+            target.Show();
+            try
+            {
+                Avalonia.Controls.Image FindIcon(EditorTabWindow window) => window.GetVisualDescendants()
+                    .OfType<Avalonia.Controls.Image>().Single(i => i.Name == "PART_TabIcon");
+                source.UpdateLayout();
+                var icon = FindIcon(source);
+                Assert.False(icon.IsVisible);
+                Assert.Equal(default, icon.DesiredSize);
+
+                var prefab = ZenEditor.AssetTools.AssetTypeIcons.ResolveOptional(AssetTypeId.Hash("Zen.Prefab"));
+                Assert.NotNull(prefab);
+                tab.Icon = prefab;
+                source.UpdateLayout();
+                Assert.True(icon.IsVisible);
+                Assert.Same(prefab, icon.Source);
+                Assert.Equal(16, icon.Bounds.Width);
+
+                source.DetachTab(tab);
+                target.AddTab(tab);
+                target.UpdateLayout();
+                Assert.Same(prefab, FindIcon(target).Source);
+
+                tab.Icon = ZenEditor.AssetTools.AssetTypeIcons.ResolveOptional(AssetTypeId.Hash("Plugin.Unsupported"));
+                target.UpdateLayout();
+                Assert.False(FindIcon(target).IsVisible);
+                Assert.Equal(default, FindIcon(target).DesiredSize);
+            }
+            finally { source.Close(); target.Close(); }
+        }
+
+        [AvaloniaFact]
+        public void PermanentTab_ReceivesIconBeforeCreation_AndTracksReplacement()
+        {
+            var host = new EditorTabHostPanel
+            {
+                PermanentTabIcon = ZenEditor.AssetTools.AssetTypeIcons.Level,
+                PermanentContent = new Border(),
+            };
+            Assert.Same(ZenEditor.AssetTools.AssetTypeIcons.Level, host.Tabs.Single().Icon);
+            host.PermanentTabIcon = null;
+            Assert.Null(host.Tabs.Single().Icon);
+        }
+
+        [AvaloniaFact]
         public void Open_ReusesLastActiveHost_AndActivatesNewTab()
         {
             EditorTab a = NewTab("A");

@@ -141,6 +141,23 @@ namespace zen
 		void SetInputContextByIdHandler(ScriptInputContextByIdFn fn, void* user);
 
 		/**
+		* アクション入力の注入(C# PlayTestContext.Inject / input.inject。Docs/Design/GameVerificationLoop.md §4)の届け先。
+		* 戻り値 = 1 注入した / 0 プレイヤーまたはアクションが無い。合成ルートが PlayerInput の InputSystem::Inject で結線する。
+		*/
+		using ScriptInputInjectFn = int32_t (*)(void* user, int32_t playerIndex, const char* nameUtf8, float x, float y, float z,
+			uint32_t delayTicks, uint32_t holdTicks, int32_t pressedEvent);
+		void SetInputInjectHandler(ScriptInputInjectFn fn, void* user);
+
+		/**
+		* ランタイム operation(Docs/Design/GameVerificationLoop.md §7.1)。C# 側のハンドラ(game.state / game.hash / playtest.run …)へ
+		* 名前と params JSON を渡す。戻り値 = 1 受け付けた(応答は reply ハンドラへ後で/同期で届く)/ 0 C# に無い名前 / -1 ホスト未起動。
+		*/
+		int32_t InvokeRuntimeOperation(uint64_t requestId, const char8_t* nameUtf8, const char8_t* paramsJsonUtf8);
+		/** C# からの応答の届け先(合成ルートが RuntimeOperationSubsystem::Reply へ結ぶ)。 */
+		using RuntimeOperationReplyFn = void (*)(void* user, uint64_t requestId, int32_t ok, const char* resultJsonUtf8, const char* errorUtf8);
+		void SetRuntimeOperationReplyHandler(RuntimeOperationReplyFn fn, void* user);
+
+		/**
 		* スクリプト用の入力状態トラッカー(InputRouter の下流に登録する。静的寿命=解除不要)。
 		* 合成ルートが `UiApplication::AddInputListener` へ渡す。イベントは消費しない(状態記録のみ)。
 		*/

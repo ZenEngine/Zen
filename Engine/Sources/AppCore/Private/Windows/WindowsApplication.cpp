@@ -134,6 +134,32 @@ namespace zen
         case WM_DESTROY:
             return 0;
 
+        //--- ペン(ペンタブレット)の筆圧: WM_POINTER* から読むだけで、既定処理へ流して従来のマウスメッセージも生成させる
+        //    (EnableMouseInPointer は使わない = 入力経路は変えず、筆圧という属性だけ足す)。
+#if defined(WM_POINTERUPDATE)
+        case WM_POINTERDOWN: case WM_POINTERUPDATE: case WM_POINTERUP: case WM_POINTERLEAVE:
+        {
+            if (WindowsWindow* window{ FindWindow(hWnd) })
+            {
+                const UINT32 pointerId{ GET_POINTERID_WPARAM(wParam) };
+                POINTER_INPUT_TYPE type{};
+                POINTER_PEN_INFO pen{};
+                const bool isPen{ ::GetPointerType(pointerId, &type) != FALSE && type == PT_PEN };
+                if (isPen && message != WM_POINTERUP && message != WM_POINTERLEAVE && ::GetPointerPenInfo(pointerId, &pen) != FALSE)
+                {
+                    // pressure は 0..1024(接触していない hover は 0 → 触れていない間は全圧扱いにしない = 0)。
+                    const bool inContact{ (pen.pointerInfo.pointerFlags & POINTER_FLAG_INCONTACT) != 0 };
+                    window->SetPenState(true, inContact ? static_cast<float>(pen.pressure) / 1024.0f : 0.0f);
+                }
+                else
+                {
+                    window->SetPenState(false, 1.0f);
+                }
+            }
+            break; // 既定処理へ(マウスメッセージの合成)
+        }
+#endif
+
         //--- マウス
         case WM_MOUSEMOVE:
             if (WindowsWindow* window{ FindWindow(hWnd) }; window && window->GetEventListener())

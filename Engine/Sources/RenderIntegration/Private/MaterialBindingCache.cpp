@@ -1,5 +1,8 @@
 #include "MaterialBindingCache.h"
 #include "TextureResidency.h"
+#include "MaterialCollectionResidency.h"
+#include <ZnEngine/Assets/ResMaterialParameterCollection.h>
+#include <ZnRenderer/MaterialCollectionBuffer.h>
 #include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -73,12 +76,15 @@ namespace zen
 	}
 
 	MaterialBindingCache::MaterialBindingCache(ResourceManager& resources, TextureResidency& textures,
-		MaterialSystem& materials, MaterialShaderCache& shaders, SamplerCache& samplers)
+		MaterialSystem& materials, MaterialShaderCache& shaders, SamplerCache& samplers,
+		MaterialCollectionResidency& collections, MaterialCollectionBuffer& collectionBuffer)
 		: _resources{ resources }
 		, _textures{ textures }
 		, _materials{ materials }
 		, _shaders{ shaders }
 		, _samplers{ samplers }
+		, _collections{ collections }
+		, _collectionBuffer{ collectionBuffer }
 		, _samplerSettingsGeneration{ GSamplerSettingsGeneration.load(std::memory_order::relaxed) }
 	{
 	}
@@ -99,6 +105,7 @@ namespace zen
 		// 結線(パラメータブロックのサンプラ index)を捨てる。PSO は SourceHash キーのキャッシュで共有されるので
 		// 再結線は安価(ブロック登録 + サンプラ解決のみ)。
 		_bindings.clear();
+		_dynamic.clear(); // 次の Resolve で登録位置が変わる(古い位置は追跡しない)
 	}
 
 	MeshMaterialBinding MaterialBindingCache::Resolve(const Guid& guid, const ResMaterial& material)
@@ -111,58 +118,27 @@ namespace zen
 		// テクスチャ参照 Guid → bindless SRV をパラメータブロックの**コピー**へ焼き込む(ResMaterial の
 		// 生ブロックは不変=Engine は Renderer を知らない)。被参照テクスチャのロードはコンテナの Imports
 		// 宣言経由で汎用ローダが済ませている(ResourceManager::LoadResource ⓪)。GPU 化はここで初回解決。
+		// 動的インスタンス(DynamicMaterialInstance.md)は先に親を結線して PSO キャッシュ(SourceHash)を温める
+		// (親の DXIL は親の初回結線で PSO 化 → evict 済みでもここはキャッシュヒット)。
+		if (material.IsDynamicInstance())
+		{
+			const ResMaterial* parent{ material.DynamicParent() };
+			if (parent != nullptr && !_bindings.contains(material.DynamicParentId()))
+			{
+				(void)Resolve(material.DynamicParentId(), *parent);
+			}
+		}
 		const Span<const std::byte> source{ material.ParamBlock() };
 		std::vector<std::byte> block(source.begin(), source.end());
-		for (const MaterialProductTexture& ref : material.Textures())
-		{
-			// offsetInBlock の範囲は ResMaterial::LoadProduct が全件検証済み(ここは有効性だけ見る)。
-			if (!ref.texture.IsValid())
-			{
-				continue;
-			}
-			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミス時も要求は
-			// 積まない(テクスチャは material の Hard import=欠落は cook バグとして警告に出す)。
-			const ResourceId textureId{ ref.texture };
-			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
-			const uint32_t srv{ texture ? _textures.Ensure(*texture) : rhi::InvalidBindlessIndex };
-			if (srv == rhi::InvalidBindlessIndex)
-			{
-				if (texture && !texture->HasBulkResident())
-				{
-					// Evict 済みで GPU キャッシュも無い稀ケース(device loss 等): bulk を非同期再取得する
-					// (W4。完了後の再結線は次の invalidation/reload イベント時=まれな復旧経路なので許容)。
-					(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &textureId, 1 });
-				}
-				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
-				ZEN_LOG(LogMaterialBinding, Warning,
-					u8"テクスチャ未解決: material={MatLow}, texture={TexLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
-					guid.low, ref.texture.low);
-				continue; // invalid のまま=シェーダが定数色で描く
-			}
-			// 実効アドレスモード(override が Inherit ならアセット既定 ResTexture::AddressMode)+ フィルタ設定から
-			// 動的サンプラ(SamplerCache。記述ごとに共有)を解決し、SRV index と一緒に 1 欄へパックする
-			// (MaterialTextureRef.h: 下位 24bit=SRV / 上位 8bit=サンプラ)。解決は bind 時のここ = cook は
-			// テクスチャ asset を開かない(Reference 依存のまま。AssetSystemV2 §6)。サンプラはデータ bit のみを
-			// 流れる = 生成ソース/SourceHash/PSO 不変。invalid SRV は上でスキップ済み = 0xFFFFFFFF はそのまま。
-			const TextureAddress effectiveAddress{ ref.addressOverride != 0
-				? static_cast<TextureAddress>(ref.addressOverride - 1)
-				: texture->AddressMode() };
-			const uint32_t samplerIndex{ _samplers.GetOrCreate(MakeMaterialSamplerDesc(effectiveAddress)) };
-			ZEN_ASSERT(samplerIndex < kMaterialTextureSamplerMax);
-			const uint32_t packed{ PackMaterialTextureRef(srv, samplerIndex) };
-			std::memcpy(block.data() + ref.offsetInBlock, &packed, sizeof(packed));
-			// GPU 化済み = CPU ピクセルは不要(upload は staging へ同期 memcpy 済み=fence 待ち不要)。
-			// GPU 実体はリソース自身が所有し全シーン共有なので、evict は無条件で安全
-			// (再アップロードという概念が無い。identity/ヘッダ/ChunkRef は常駐のまま=EnsureCpuBulk で復元可)。
-			_resources.EvictCpuBulk(textureId);
-		}
+		PatchBlock(guid, material, block);
 
 		// residency: DXIL は PSO 化後に EvictCpuBulk で解放している(下)。再結線(invalidation 後)は
 		// 通常 PSO キャッシュ(sourceHash キー)にヒットしバイト列不要だが、キャッシュに無い permutation が
 		// 要る稀ケース(デバイス再作成等)に備え、evict 済みなら非同期再取得を蹴っておく — 今回の解決は
 		// キャッシュヒット or 既定 PSO で続行し、完了後の再 invalidation で本結線へ戻る(テクスチャの
 		// EnsureCpuBulk と同じ「まれな復旧経路」の割り切り)。
-		const ResourceId materialId{ guid };
+		// 動的インスタンスは DXIL を持たない(親のバイト列を見せる)ので、bulk の主体は親。
+		const ResourceId materialId{ material.IsDynamicInstance() ? material.DynamicParentId() : guid };
 		if (!material.HasBulkResident())
 		{
 			(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &materialId, 1 });
@@ -170,6 +146,10 @@ namespace zen
 
 		MeshMaterialBinding binding{};
 		binding.paramOffset = _materials.RegisterBlock(Span<const std::byte>{ block.data(), block.size() });
+		if (material.IsDynamicInstance())
+		{
+			_dynamic[guid] = DynamicEntry{ .paramOffset = binding.paramOffset, .generation = material.DynamicGeneration() };
+		}
 		// WPO(生成 VS)を持つマテリアルは G-Buffer/シャドウ系 PSO の VS を cook 産へ差し替える。
 		binding.usesVertexStage = material.UsesVertexStage();
 		const Span<const std::byte> vertexShader{ material.VertexShader() };
@@ -212,6 +192,10 @@ namespace zen
 			{
 				binding.particlePipeline = _shaders.GetOrCreate(material.SourceHash(),
 					material.ParticlePixelShader(), MaterialVertexPath::ParticleSprite, Span<const std::byte>{});
+				binding.particleMeshPipeline = _shaders.GetOrCreate(material.SourceHash(),
+					material.ParticlePixelShader(), MaterialVertexPath::ParticleMesh, Span<const std::byte>{});
+				binding.particleRibbonPipeline = _shaders.GetOrCreate(material.SourceHash(),
+					material.ParticlePixelShader(), MaterialVertexPath::ParticleRibbon, Span<const std::byte>{});
 			}
 			_bindings.emplace(guid, binding);
 			// PSO 化済み = DXIL の CPU コピーは不要(インスタンス数に比例した常駐を消す)。
@@ -303,6 +287,127 @@ namespace zen
 		return binding;
 	}
 
+	void MaterialBindingCache::PatchBlock(const Guid& guid, const ResMaterial& material, std::vector<std::byte>& block)
+	{
+		const Span<const MaterialProductTexture> textureRefs{ material.Textures() };
+		for (size_t textureIndex{ 0 }; textureIndex < textureRefs.size(); ++textureIndex)
+		{
+			const MaterialProductTexture& ref{ textureRefs[textureIndex] };
+			// offsetInBlock の範囲は ResMaterial::LoadProduct が全件検証済み(ここは有効性だけ見る)。
+			// 実効 Guid = 動的インスタンスの上書き(SetTextureParameterValue)があればそれ、無ければ product の参照。
+			const Guid textureGuid{ material.EffectiveTexture(textureIndex) };
+			if (!textureGuid.IsValid())
+			{
+				continue;
+			}
+			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミス時も要求は
+			// 積まない(テクスチャは material の Hard import=欠落は cook バグとして警告に出す)。
+			// 動的インスタンスの上書きテクスチャは Hard import ではないので、未ロードなら読み込みを要求する
+			// (次の世代同期で解決される。C# 側は事前に LoadAsset しておくのが作法)。
+			const ResourceId textureId{ textureGuid };
+			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
+			const uint32_t srv{ texture ? _textures.Ensure(*texture) : rhi::InvalidBindlessIndex };
+			if (srv == rhi::InvalidBindlessIndex)
+			{
+				if (!texture && material.IsDynamicInstance() && textureIndex < material.Textures().size()
+					&& textureGuid != ref.texture)
+				{
+					_resources.RequestRoots(Span<const ResourceId>{ &textureId, 1 });
+				}
+				if (texture && !texture->HasBulkResident())
+				{
+					// Evict 済みで GPU キャッシュも無い稀ケース(device loss 等): bulk を非同期再取得する
+					// (W4。完了後の再結線は次の invalidation/reload イベント時=まれな復旧経路なので許容)。
+					(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &textureId, 1 });
+				}
+				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
+				ZEN_LOG(LogMaterialBinding, Warning,
+					u8"テクスチャ未解決: material={MatLow}, texture={TexLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
+					guid.low, textureGuid.low);
+				continue; // invalid のまま=シェーダが定数色で描く
+			}
+			// 実効アドレスモード(override が Inherit ならアセット既定 ResTexture::AddressMode)+ フィルタ設定から
+			// 動的サンプラ(SamplerCache。記述ごとに共有)を解決し、SRV index と一緒に 1 欄へパックする
+			// (MaterialTextureRef.h: 下位 24bit=SRV / 上位 8bit=サンプラ)。解決は bind 時のここ = cook は
+			// テクスチャ asset を開かない(Reference 依存のまま。AssetSystemV2 §6)。サンプラはデータ bit のみを
+			// 流れる = 生成ソース/SourceHash/PSO 不変。invalid SRV は上でスキップ済み = 0xFFFFFFFF はそのまま。
+			const TextureAddress effectiveAddress{ ref.addressOverride != 0
+				? static_cast<TextureAddress>(ref.addressOverride - 1)
+				: texture->AddressMode() };
+			const uint32_t samplerIndex{ _samplers.GetOrCreate(MakeMaterialSamplerDesc(effectiveAddress)) };
+			ZEN_ASSERT(samplerIndex < kMaterialTextureSamplerMax);
+			const uint32_t packed{ PackMaterialTextureRef(srv, samplerIndex) };
+			std::memcpy(block.data() + ref.offsetInBlock, &packed, sizeof(packed));
+			// GPU 化済み = CPU ピクセルは不要(upload は staging へ同期 memcpy 済み=fence 待ち不要)。
+			// GPU 実体はリソース自身が所有し全シーン共有なので、evict は無条件で安全
+			// (再アップロードという概念が無い。identity/ヘッダ/ChunkRef は常駐のまま=EnsureCpuBulk で復元可)。
+			_resources.EvictCpuBulk(textureId);
+		}
+
+		// Material Parameter Collection 参照 → 「コレクションバッファの SRV + レジスタ index」を焼き込む
+		// (MaterialParameterCollection.md。テクスチャと同じ流儀: 生成 Slang は uint 欄を loadCollectionParameter で読む)。
+		// コレクションは material の Hard import なので Ready 後は通常ロード済み。未ロード/未知のパラメータ名は
+		// 0xFFFFFFFF のまま = シェーダが 0 を返す(値の欠落は決定的)。
+		for (const MaterialProductCollectionRef& ref : material.Collections())
+		{
+			if (!ref.collection.IsValid())
+			{
+				continue;
+			}
+			const TResourcePtr<ResMaterialParameterCollection> collection{
+				_resources.TryGet<ResMaterialParameterCollection>(ResourceId{ ref.collection }) };
+			if (!collection || !collection->IsLoaded())
+			{
+				ZEN_LOG(LogMaterialBinding, Warning,
+					u8"Material Parameter Collection 未解決: material={MatLow}, collection={ColLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
+					guid.low, ref.collection.low);
+				continue;
+			}
+			const std::u8string_view parameterName{ material.Name(ref.parameterName) };
+			const ResMaterialParameterCollection::Parameter* parameter{
+				collection->FindParameter(StringView{ parameterName.data(), parameterName.size() }) };
+			if (parameter == nullptr)
+			{
+				ZEN_LOG(LogMaterialBinding, Warning,
+					u8"Material Parameter Collection: パラメータが見つかりません(material={MatLow}, collection={ColLow})。0 で描きます",
+					guid.low, ref.collection.low);
+				continue;
+			}
+			const uint32_t baseRegister{ _collections.Ensure(collection) };
+			const uint32_t srv{ _collectionBuffer.SrvIndex() };
+			if (baseRegister == MaterialCollectionBuffer::kInvalidRegister || srv == rhi::InvalidBindlessIndex)
+			{
+				continue; // 容量溢れ/バッファ無し(警告は residency 側)
+			}
+			const uint32_t packed{ PackMaterialCollectionRef(srv, baseRegister + parameter->registerIndex) };
+			std::memcpy(block.data() + ref.offsetInBlock, &packed, sizeof(packed));
+		}
+
+	}
+
+	void MaterialBindingCache::SyncDynamicMaterials()
+	{
+		for (auto it{ _dynamic.begin() }; it != _dynamic.end();)
+		{
+			const TResourcePtr<ResMaterial> material{ _resources.TryGet<ResMaterial>(ResourceId{ it->first }) };
+			if (!material || !material->IsDynamicInstance())
+			{
+				it = _dynamic.erase(it); // 資産が消えた(結線は残るが値はもう変わらない)
+				continue;
+			}
+			if (material->DynamicGeneration() != it->second.generation)
+			{
+				const Span<const std::byte> source{ material->ParamBlock() };
+				_dynamicBlockScratch.assign(source.begin(), source.end());
+				PatchBlock(it->first, *material, _dynamicBlockScratch);
+				(void)_materials.UpdateBlock(it->second.paramOffset,
+					Span<const std::byte>{ _dynamicBlockScratch.data(), _dynamicBlockScratch.size() });
+				it->second.generation = material->DynamicGeneration();
+			}
+			++it;
+		}
+	}
+
 	MeshMaterialBinding MaterialBindingCache::Fallback() const
 	{
 		// 位置指定の集成体初期化は使わない: resolvePipeline フィールド追加時に 2 引数目(paramOffset)が
@@ -319,6 +424,7 @@ namespace zen
 
 	bool MaterialBindingCache::Invalidate(const Guid& guid)
 	{
+		_dynamic.erase(guid);
 		return _bindings.erase(guid) != 0;
 	}
 }

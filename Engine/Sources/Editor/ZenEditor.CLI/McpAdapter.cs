@@ -261,6 +261,10 @@ namespace ZenEditor.CLI
         private static Tool ToTool(OperationDescriptor d, bool editorReachable)
         {
             string description = d.Description;
+            if (OperationCatalog.DescribeGroup(d.Group) is { Length: > 0 } groupDescription)
+            {
+                description = $"[{d.Group}: {groupDescription}] {description}";
+            }
             if (d.Capabilities.Count > 0)
             {
                 description += $" [requires capability: {string.Join(", ", d.Capabilities)}]";
@@ -308,6 +312,10 @@ namespace ZenEditor.CLI
             if (!outcome.Ok)
             {
                 content.Add(new TextContentBlock { Text = $"error ({outcome.Error!.Kind}): {outcome.Error.Message}" });
+                if (outcome.Error.Hint is { } hint)
+                {
+                    content.Add(new TextContentBlock { Text = $"hint: {hint}" });
+                }
                 return new CallToolResult { IsError = true, Content = content };
             }
 

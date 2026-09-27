@@ -128,6 +128,53 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(PlayStopTooltip));
         }
 
+        /// <summary>操作対象が実行中で Pause/Step を送れるか(PlayModeService の写し)。</summary>
+        [ObservableProperty]
+        public partial bool CanPauseOrStep { get; set; }
+
+        partial void OnCanPauseOrStepChanged(bool value)
+        {
+            TogglePauseCommand.NotifyCanExecuteChanged();
+            StepCommand.NotifyCanExecuteChanged();
+        }
+
+        /// <summary>デバッグ用 Pause の要求があるか(予約を含む。PlayModeService の写し)。⏸ ボタンの押下状態。</summary>
+        [ObservableProperty]
+        public partial bool IsPauseRequested { get; set; }
+
+        /// <summary>実際に止まっているか。要求ありで false = 予約(準備完了で止まる)。</summary>
+        [ObservableProperty]
+        public partial bool IsPauseEffective { get; set; }
+
+        /// <summary>予約中(準備完了で止まる)。⏸ ボタンを予約の見た目にする。</summary>
+        public bool IsPauseReserved => IsPauseRequested && !IsPauseEffective;
+
+        public string PauseTooltip => IsPauseReserved
+            ? "Pause 予約中(準備が完了したら止まります)。押すと取り消し(Pause キー)"
+            : IsPauseRequested
+                ? "再開 (Pause キー)"
+                : "一時停止 (Pause キー。デバッグ用: ゲームの時間・スクリプト・物理を止める)";
+
+        partial void OnIsPauseRequestedChanged(bool value)
+        {
+            OnPropertyChanged(nameof(IsPauseReserved));
+            OnPropertyChanged(nameof(PauseTooltip));
+        }
+
+        partial void OnIsPauseEffectiveChanged(bool value)
+        {
+            OnPropertyChanged(nameof(IsPauseReserved));
+            OnPropertyChanged(nameof(PauseTooltip));
+        }
+
+        /// <summary>シェルフの ⏸: 操作対象の一時停止 / 解除(実行中だけ)。</summary>
+        [RelayCommand(CanExecute = nameof(CanPauseOrStep))]
+        private void TogglePause() => _ = _playMode.TogglePauseAsync();
+
+        /// <summary>シェルフの ⏭: 操作対象を 1 フレーム進める(Pause していなければ Pause してから)。</summary>
+        [RelayCommand(CanExecute = nameof(CanPauseOrStep))]
+        private void Step() => _ = _playMode.StepAsync();
+
         /// <summary>複数開けるペインの型別 lease 工場を、DockFactory が扱う object 版へ包む。</summary>
         private sealed class ObjectPaneFactory<T> : IPaneFactory<object> where T : class
         {
@@ -156,7 +203,9 @@ namespace ZenEditor.App.ViewModels
             IAssetManager assetManager,
             ZenEditor.Core.ZenProject project,
             IAssetRegistry? assetRegistry = null,
-            TerrainToolPanelViewModel? terrainToolPanelViewModel = null)
+            TerrainToolPanelViewModel? terrainToolPanelViewModel = null,
+            ZenEditor.Ipc.RuntimeChannel? runtimeChannel = null,
+            StandaloneLaunchService? standaloneLaunch = null)
         {
             _registry = assetRegistry;
             _project = project;
@@ -180,9 +229,9 @@ namespace ZenEditor.App.ViewModels
                 Dispatcher.UIThread.Post(() => IsRuntimeConnected = _viewport.IsRunning);
             IsRuntimeConnected = _viewport.IsRunning;
             // Play 状態の真実はランタイム(PlayModeService が写しを持つ)。Changed は非 UI スレッドから届き得る。
-            _playMode.Changed += () =>
-                Dispatcher.UIThread.Post(() => IsPlaying = _playMode.IsPlaying);
-            IsPlaying = _playMode.IsPlaying;
+            _playMode.Changed += () => Dispatcher.UIThread.Post(CopyPlayState);
+            CopyPlayState();
+            InitializeRuntimeTargets(runtimeChannel, standaloneLaunch);
             // 具象 DockFactory.CreateLayout() は非 null の IRootDock を返す(IFactory 経由だと nullable 扱い)。
             // 具象ローカルで受けて InitLayout へ渡し、CS8604(null 渡しの可能性)を防ぐ。
             var factory = new DockFactory(
@@ -193,6 +242,15 @@ namespace ZenEditor.App.ViewModels
             IRootDock layout = factory.CreateLayout();
             Layout = layout;
             factory.InitLayout(layout);
+        }
+
+        /// <summary>Play / Pause の状態を PlayModeService(ランタイムの写し)から写す。</summary>
+        private void CopyPlayState()
+        {
+            IsPlaying = _playMode.IsPlaying;
+            IsPauseRequested = _playMode.IsPauseRequested;
+            IsPauseEffective = _playMode.IsPauseEffective;
+            CanPauseOrStep = _playMode.CanPauseOrStep;
         }
 
         private IUndoRedo? _tabUndo;
@@ -256,6 +314,7 @@ namespace ZenEditor.App.ViewModels
                 _ = _playMode.PlayAsync();
             }
         }
+
 
         /// <summary>シェルフの Save: アクティブなレベルを保存する。
         /// dirty の真実は EntityDocument。保存は型非依存の <see cref="IAssetManager.SaveAsync"/> へ Level アセットを渡す

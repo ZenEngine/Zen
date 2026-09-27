@@ -95,7 +95,9 @@ namespace ZenEditor.DataTableEditor.Integration
                 _services.GetService<ILogService>());
             vm.SetAsset(asset, assetId, virtualPath);
             var view = new DataTableEditorView { DataContext = vm };
-            return EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            tab.Icon = AssetTypeIcons.ResolveOptional(AssetTypeId.Of(typeof(DataTableAsset)));
+            return tab;
         }
     }
 }

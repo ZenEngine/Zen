@@ -135,27 +135,22 @@ namespace ZenEditor.App.Plugins.Contributions
                 ExternallyInvocable = true, // UI 点検を CLI から開けるように(zen command invoke Window.ThemeGallery)
                 Execute = _ => ThemeGalleryView.ShowSingleton(),
             });
+            // 設定は置き場ごとに別のウィンドウ(UE の Editor Preferences / Project Settings と同じ分け方):
+            // エディタ設定 = 個人・エディタ単位の好み / ゲーム設定 = プロジェクト単位(チームで共有・cook とランタイムが読む)。
+            // 振り分けは保存先の種類(SettingsCatalog.ScopeOf)= ページごとに書き分けない。
             _commands.Register(new CommandDescriptor
             {
                 Id = "Editor.Settings",
                 Title = "Editor Settings…",
-                Category = "Window",
-                Execute = _ =>
-                {
-                    // 表示対象は ISettingsUIProvider 実装クラス([SettingsFile] の保存とは独立)。
-                    // 全ページを左ナビに並べ、選択したページを PropertyGrid で編集する。
-                    var pages = SettingsCatalog.Discover(
-                        typeof(CoreShellContribution).Assembly,
-                        typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly); // プロジェクト設定(ゲーム)
-                    if (pages.Count > 0)
-                    {
-                        // 再起動は既存コマンド経由(設定の読み直し + 起動引数の組み立ては ViewportContribution 側の単一経路)。
-                        SettingsView.Open(pages, _config, _undo, _clipboard, _propertyEditors,
-                            () => _commands.TryInvoke("Viewport.Restart", new CommandContext { Source = "settings" }),
-                            () => _commands.TryInvoke("Editor.Restart", new CommandContext { Source = "settings" }),
-                            _types);
-                    }
-                },
+                Category = "Edit",
+                Execute = _ => OpenSettings(SettingsScope.Editor),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Game.Settings",
+                Title = "Game Settings…",
+                Category = "Edit",
+                Execute = _ => OpenSettings(SettingsScope.Game),
             });
             _commands.Register(new CommandDescriptor
             {
@@ -224,7 +219,10 @@ namespace ZenEditor.App.Plugins.Contributions
 
             _menus.Menu("MainMenu/Edit").Label("Edit").Section("History")
                 .Add("Undo.Undo")
-                .Add("Undo.Redo");
+                .Add("Undo.Redo")
+                .Section("Settings")
+                    .Add("Editor.Settings")
+                    .Add("Game.Settings");
 
             var windowMenu = _menus.Menu("MainMenu/Window").Label("Window");
             var panels = windowMenu.Section("Panels");
@@ -238,13 +236,30 @@ namespace ZenEditor.App.Plugins.Contributions
                     .Add("Window.NewContentBrowser")
                 .Section("Default")
                     .Add("Window.ResetLayout")
-                .Section("Prefs")
-                    .Add("Editor.Settings")
                 .Section("Dev")
                     .Add("Window.ThemeGallery");
 
             _menus.Menu("MainMenu/Help").Label("Help").Section()
                 .Add("Help.About");
+        }
+
+        /// <summary>
+        /// 設定ウィンドウを開く(置き場ごとに 1 つ)。表示対象は ISettingsUIProvider 実装クラス([SettingsFile] の保存とは独立)。
+        /// 全ページを左ナビに並べ、選択したページを PropertyGrid で編集する。
+        /// </summary>
+        private void OpenSettings(SettingsScope scope)
+        {
+            var pages = SettingsCatalog.Discover(scope,
+                typeof(CoreShellContribution).Assembly,
+                typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly); // ゲーム設定(プロジェクト)
+            if (pages.Count > 0)
+            {
+                // 再起動は既存コマンド経由(設定の読み直し + 起動引数の組み立ては ViewportContribution 側の単一経路)。
+                SettingsView.Open(scope, pages, _config, _undo, _clipboard, _propertyEditors,
+                    () => _commands.TryInvoke("Viewport.Restart", new CommandContext { Source = "settings" }),
+                    () => _commands.TryInvoke("Editor.Restart", new CommandContext { Source = "settings" }),
+                    _types);
+            }
         }
     }
 }

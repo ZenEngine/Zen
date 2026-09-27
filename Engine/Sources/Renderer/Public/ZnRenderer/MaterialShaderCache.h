@@ -52,6 +52,12 @@ namespace zen
 		// ステートは TranslucentForward と同じ(premultiplied・depth read-only)で、板は裏返らないので cull None。
 		// 既定 PSO は無い(粒用 PS が無いマテリアルはエフェクト側が組み込みスプライトへ倒す)。
 		ParticleSprite,
+		// エフェクトの粒のメッシュ(Mesh Renderer)。VS はエンジン共有(Passes.EffectMesh / VsEffectMesh = 表示 SoA の位置・向き・
+		// 大きさでメッシュの頂点を変換)、PS は ParticleSprite と同じ cook 産(署名が同じ)。ステートは ParticleSprite と同じで cull Back。
+		ParticleMesh,
+		// エフェクトの粒の帯(Ribbon Renderer)。VS はエンジン共有(Passes.EffectRibbon / VsEffectRibbon)、PS は ParticleSprite と同じ。
+		// ステートは ParticleSprite と同じ(cull None)。
+		ParticleRibbon,
 		Count,
 	};
 

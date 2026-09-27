@@ -1,6 +1,7 @@
 #include <ZnEngine/GameViewportClient.h>
 #include <ZnEngine/Camera/WorldCameraAttachment.h> // メイン View の CameraDirector(Frame の書き手)
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Gameplay/WorldGameClock.h> // WorldDeltaSeconds(デバッグ Pause/Step)
 #include <algorithm>
 #include <cmath>
 
@@ -55,7 +56,9 @@ namespace zen
 			_hasActiveCamera = false; // 添付なし(ヘッドレス等)= fallback のまま
 			return;
 		}
-		director->Advance(*_world, deltaSeconds);
+		// ブレンド・補間はワールド時間で進める(デバッグ Pause の止まったフレームは 0 = 視点は止まった位置のまま。
+		// Eject 中の自由カメラは編集側 client = 実時間なので影響しない)。
+		director->Advance(*_world, WorldDeltaSeconds(*_world, deltaSeconds));
 		const CameraFrame& frame{ director->Frame() };
 		_camera = frame.state;
 		_hasActiveCamera = frame.hasSource;

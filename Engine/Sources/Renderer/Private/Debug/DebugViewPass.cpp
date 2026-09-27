@@ -132,10 +132,11 @@ namespace zen
 					|| mode == DebugViewMode::PipelineAttribution || mode == DebugViewMode::Ssao
 					|| mode == DebugViewMode::Unlit || mode == DebugViewMode::ShadingModel
 					|| mode == DebugViewMode::WorldPosition || mode == DebugViewMode::LightComplexity
-					|| mode == DebugViewMode::VolumetricFog };
+					|| mode == DebugViewMode::VolumetricFog || mode == DebugViewMode::TerrainWorldData };
 				const bool needSsao{ mode == DebugViewMode::Ssao };
 				const bool needScene{ mode == DebugViewMode::SceneColorHdr || mode == DebugViewMode::Unlit
-					|| mode == DebugViewMode::Luminance || mode == DebugViewMode::NumericCheck };
+					|| mode == DebugViewMode::Luminance || mode == DebugViewMode::NumericCheck
+					|| mode == DebugViewMode::TerrainWorldData };
 				if (needAlbedo) { passData.albedo = builder.Read(graph.CreateSRV(inputs.albedo)); }
 				if (needNormal) { passData.normal = builder.Read(graph.CreateSRV(inputs.normal)); }
 				if (needRm) { passData.rm = builder.Read(graph.CreateSRV(inputs.rm)); }
@@ -240,7 +241,8 @@ namespace zen
 				fogVolumeSrv = inputs.fogVolumeSrv, fogMaxDistance = inputs.fogMaxDistance,
 				clusterGrid = inputs.clusterGrid, meshletSlotsSrv = inputs.meshletSlotsSrv,
 				bucketInfo = bucketInfoCopy, bucketCount = bucketCountClamped,
-				texelReference = texelReference, width, height](
+				texelReference = texelReference, terrainWorldData = inputs.terrainWorldData,
+				terrainWorldDataSlot = inputs.terrainWorldDataSlot, width, height](
 				const RenderGraphRegistry& registry, const DebugViewPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DebugView.slang の DebugViewPassConstants の生成ミラー。
@@ -298,6 +300,19 @@ namespace zen
 				constants.bucketCount = bucketCount;
 				constants.texelDensityReference = texelReference;
 				constants.materialParamsIndex = passData.materialParamsIndex;
+				// 地形 WorldData ビュー(33): 最初の地形の参照(無効 = 地形なし)。ノードテクスチャは bindless。
+				constants.terrainTableSrv = terrainWorldData.IsValid() ? terrainWorldData.tableSrv : 0xFFFFFFFFu;
+				constants.terrainSectorsX = terrainWorldData.sectorsX;
+				constants.terrainSectorsZ = terrainWorldData.sectorsZ;
+				constants.terrainLodCount = terrainWorldData.lodCount;
+				constants.terrainOriginX = terrainWorldData.originX;
+				constants.terrainOriginZ = terrainWorldData.originZ;
+				constants.terrainSectorSize = terrainWorldData.sectorSizeMeters;
+				constants.terrainSampleSpacing = terrainWorldData.sampleSpacing;
+				constants.terrainHeightOffset = terrainWorldData.heightOffset;
+				constants.terrainHeightScale = terrainWorldData.heightScale;
+				constants.terrainNodeCount = terrainWorldData.nodeCount;
+				constants.terrainSlot = terrainWorldDataSlot;
 				static_assert(sizeof(constants.bucketMaterialInfo) == DebugViewInputs::kMaxBuckets * sizeof(uint32_t),
 					"bucketMaterialInfo の生成ミラーは uint4×8 = 32 バケットである前提");
 				std::memcpy(&constants.bucketMaterialInfo, bucketInfo.data(), sizeof(constants.bucketMaterialInfo));

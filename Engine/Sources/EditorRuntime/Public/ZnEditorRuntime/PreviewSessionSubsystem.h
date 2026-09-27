@@ -21,6 +21,8 @@ namespace zen
 	class ResourceManager;
 	struct AnimPreviewDocumentInfo;
 	struct EffectPreviewStatsInfo;
+	struct EffectPreviewState;
+	struct EffectPreviewSnapshotInfo;
 
 	/** プレビュー要求(エディタの OpenMeshPreview / コンソール preview.* の共通の型付き入口)。 */
 	struct PreviewRequest final
@@ -106,7 +108,9 @@ namespace zen
 		void RequestOpenEffectFile(StringView absolutePath); // スタンドアロンデバッグ(session 0・Effect 経路)
 		/** スタンドアロンデバッグ(session 0・UI レイアウト経路): JSON マークアップをエディタと同じ経路で表示する。 */
 		void RequestOpenUiLayoutFile(StringView absolutePath);
-		void RequestEffectState(uint64_t sessionId, uint32_t restartSeq, bool loop, bool floor, bool move);
+		void RequestEffectState(uint64_t sessionId, const EffectPreviewState& state);
+		/** スタンドアロン検証(session 0): 粒を読み戻して要約をログへ出す(エディタには IPC で届く)。 */
+		void RequestEffectSnapshot(uint64_t sessionId);
 		void RequestScreenshot(uint64_t sessionId, StringView fileName); // プレビュー窓の PNG(スタンドアロン検証)
 		void SetLogEffectStats(bool enabled) noexcept { _logEffectStats = enabled; }
 		void RequestRegisterAssetFile(StringView absolutePath);
@@ -118,7 +122,8 @@ namespace zen
 		{
 			Open, Close, MeshFile, PrefabFile, EffectFile, Screenshot, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride,
 			AnimContext, AnimState, SkinnedLod,
-			EffectState, // value=loop, value2=floor, hash=move, seq=restartSeq
+			EffectState, // value=loop, value2=floor, hash=move(bit0)|paused(bit1), seq=restartSeq, requestId=snapshotSeq
+			EffectSnapshot, // スタンドアロン検証: 今の状態のまま snapshotSeq だけ進める
 			EnvRotation, EnvIntensity, EnvBackground, EnvBlur, // 環境表示設定(f0 / value)
 			UiLayoutState // path=markup, text=selectedPath, value=designWidth, value2=designHeight
 		};
@@ -145,6 +150,7 @@ namespace zen
 			std::vector<uint32_t> hullPointCounts{};
 			std::vector<uint32_t> indices{};
 			std::vector<uint32_t> hullIndexCounts{};
+			std::vector<uint8_t> flags{}; // EffectState のみ(hiddenParts)
 		};
 
 		void ProcessRequests();                 // FrameBegin: 保留操作の適用(窓の割当/差し替え/設定)
@@ -155,6 +161,12 @@ namespace zen
 
 		/** Effect プレビューの指標を ZPRB 化してエディタへ送る(EffectPreviewStatsMsg)。 */
 		void SendEffectStats(uint64_t sessionId, const EffectPreviewStatsInfo& info);
+
+		/** Effect プレビューの粒のスナップショットを ZPRB 化してエディタへ送る(EffectPreviewSnapshotMsg)。 */
+		void SendEffectSnapshot(uint64_t sessionId, const EffectPreviewSnapshotInfo& info);
+
+		/** EffectState の保留操作 → 状態(ビットの詰め方は OpKind::EffectState の注記)。 */
+		[[nodiscard]] static EffectPreviewState ToEffectState(const PendingOp& op);
 
 		/** sessionId の窓を確保する(active にあれば再利用 / free があれば再利用 / 無ければ生成)。 */
 		[[nodiscard]] PreviewViewportSession& AcquireSession(uint64_t sessionId);
@@ -171,6 +183,8 @@ namespace zen
 		// Open より先に届いた Effect プレビューの状態(sessionId → op)。Open でセッションができたら適用する
 		// (エディタは Open の直後に状態を送るが、コンソールや再接続では順序が逆になり得る)。
 		std::unordered_map<uint64_t, PendingOp> _deferredEffectState{};
+		// 最後に適用した Effect プレビューの状態(sessionId → op)。スタンドアロンの preview.effectsnapshot が snapshotSeq だけ進める。
+		std::unordered_map<uint64_t, PendingOp> _lastEffectState{};
 		std::unordered_map<uint64_t, PendingOp> _deferredUiLayoutState{}; // Open より先に届いた UI レイアウト状態
 		bool _logEffectStats{ false }; // preview.effectstats(スタンドアロンでは送り先が無いのでログへ出す)
 

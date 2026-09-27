@@ -73,11 +73,17 @@ namespace ZenEditor.ScriptData
     {
         private readonly IConfigService _config;
         private GameProjectSettings _current;
+        private CollisionProjectSettings _collision;
+        private IReadOnlyList<CollisionChannelInfo> _channels;
+        private IReadOnlyList<CollisionPresetInfo> _presets;
 
         public GameSettingsSource(IConfigService config)
         {
             _config = config;
             _current = config.Load<GameProjectSettings>();
+            _collision = config.Load<CollisionProjectSettings>();
+            _channels = _collision.ToChannelInfos();
+            _presets = _collision.ToPresetInfos();
             _config.Saved += OnSaved;
         }
 
@@ -85,15 +91,31 @@ namespace ZenEditor.ScriptData
 
         public string ProjectDefaultRules => _current.DefaultGameRules;
 
+        public IReadOnlyList<CollisionChannelInfo> CollisionChannels => _channels;
+
+        public IReadOnlyList<CollisionPresetInfo> CollisionPresets => _presets;
+
+        /// <summary>衝突設定そのもの(詳細パネルの customization がチャネル名/プリセットの候補に使う)。</summary>
+        public CollisionProjectSettings Collision => _collision;
+
         public event Action? Changed;
 
         private void OnSaved(Type type)
         {
-            if (type != typeof(GameProjectSettings))
+            if (type == typeof(GameProjectSettings))
+            {
+                _current = _config.Load<GameProjectSettings>();
+            }
+            else if (type == typeof(CollisionProjectSettings))
+            {
+                _collision = _config.Load<CollisionProjectSettings>();
+                _channels = _collision.ToChannelInfos();
+                _presets = _collision.ToPresetInfos();
+            }
+            else
             {
                 return;
             }
-            _current = _config.Load<GameProjectSettings>();
             Changed?.Invoke();
         }
 

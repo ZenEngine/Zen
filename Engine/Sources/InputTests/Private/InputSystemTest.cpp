@@ -316,3 +316,37 @@ TEST(InputSystemTest, RadialDeadZoneRescalesByVectorLength)
 	radial.Tick(1.0f / 60.0f);
 	EXPECT_NEAR(radial.GetActionValue(u8"Aim").x, 0.5f, 1e-4f);
 }
+
+// 注入(Docs/Design/GameVerificationLoop.md §4.1): バインド評価の後にアクション状態を上書きする。delay の後に holdTicks の間だけ効き、
+// 最初の Tick は Started(pressed 指定なら Triggered)、継続は Ongoing、終了で Completed を 1 回出して消える。
+TEST(InputSystemTest, InjectOverridesActionForHeldTicks)
+{
+	InputSystem input{};
+	input.RegisterAction(InputActionDesc{ .name = u8"Move", .valueType = InputActionValueType::Axis1D });
+	EXPECT_FALSE(input.Inject(u8"Nope", InputActionValue::Axis1D(1.0f), 0, 1));
+	EXPECT_TRUE(input.Inject(u8"Move", InputActionValue::Axis1D(0.5f), 1, 2));
+
+	input.Tick(1.0f / 60.0f); // delay 1: まだ効かない
+	EXPECT_FALSE(input.FindActionState(u8"Move")->active);
+	input.Tick(1.0f / 60.0f); // 1 tick 目
+	EXPECT_TRUE(input.FindActionState(u8"Move")->active);
+	EXPECT_FLOAT_EQ(input.GetActionValue(u8"Move").x, 0.5f);
+	EXPECT_EQ(input.GetActionEvent(u8"Move"), InputTriggerEvent::Started);
+	input.Tick(1.0f / 60.0f); // 2 tick 目
+	EXPECT_EQ(input.GetActionEvent(u8"Move"), InputTriggerEvent::Ongoing);
+	input.Tick(1.0f / 60.0f); // 期限切れ: Completed
+	EXPECT_FALSE(input.FindActionState(u8"Move")->active);
+	EXPECT_EQ(input.GetActionEvent(u8"Move"), InputTriggerEvent::Completed);
+	EXPECT_EQ(input.InjectionCount(), 0u);
+	input.Tick(1.0f / 60.0f);
+	EXPECT_EQ(input.GetActionEvent(u8"Move"), InputTriggerEvent::None);
+
+	// pressed 指定 = 最初の Tick が Triggered(Pressed バインドと同じ見え方)。後勝ち: 重なる注入は後のものの値。
+	EXPECT_TRUE(input.Inject(u8"Move", InputActionValue::Axis1D(1.0f), 0, 2, true));
+	EXPECT_TRUE(input.Inject(u8"Move", InputActionValue::Axis1D(-1.0f), 0, 1, true));
+	input.Tick(1.0f / 60.0f);
+	EXPECT_EQ(input.GetActionEvent(u8"Move"), InputTriggerEvent::Triggered);
+	EXPECT_FLOAT_EQ(input.GetActionValue(u8"Move").x, -1.0f);
+	input.ClearInjections();
+	EXPECT_EQ(input.InjectionCount(), 0u);
+}

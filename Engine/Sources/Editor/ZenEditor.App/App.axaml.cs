@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.Input;
 using ZenEditor.App.Plugins;
@@ -35,6 +38,50 @@ namespace ZenEditor.App
 
         public override void OnFrameworkInitializationCompleted()
         {
+            if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            {
+                var splash = new Views.SplashWindow();
+                var startupCancellation = new CancellationTokenSource();
+                desktop.MainWindow = splash;
+                desktop.ShutdownMode = Avalonia.Controls.ShutdownMode.OnMainWindowClose;
+                desktop.Exit += (_, _) => startupCancellation.Cancel();
+                desktop.Exit += OnExit;
+                splash.Opened += async (_, _) =>
+                {
+                    try
+                    {
+                        await InitializeEditorAsync(splash, startupCancellation.Token);
+                        startupCancellation.Token.ThrowIfCancellationRequested();
+                        desktop.MainWindow!.Show();
+                        splash.Close();
+                    }
+                    catch (OperationCanceledException) when (startupCancellation.IsCancellationRequested)
+                    {
+                        // The user closed the splash while startup yielded to the UI.
+                    }
+                    catch (Exception error)
+                    {
+                        desktop.MainWindow = splash;
+                        splash.ShowFailure(error);
+                    }
+                };
+            }
+            base.OnFrameworkInitializationCompleted();
+        }
+
+        private async Task InitializeEditorAsync(Views.SplashWindow splash, CancellationToken cancellationToken)
+        {
+            async Task Stage(int stage, string message)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                splash.SetStage(stage, message);
+                // Let layout and rendering run before each synchronous startup phase.
+                // There is deliberately no minimum display time or artificial delay.
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            await Stage(1, "Opening project");
             // ドラッグ中のプレビューは 11.3 既定(プレビューボックス)を使う。
             // 四角い枠アドナー(UseFloatingDockAdorner=true)ではなく、こちらの方が分かりやすい。
             Dock.Settings.DockSettings.UseFloatingDockAdorner = false;
@@ -52,6 +99,7 @@ namespace ZenEditor.App
             // 2. モジュール(.csproj)ごとにサービス登録（水平分割）+ マウント表を共有。
             //    仮想⇔実パスのマウント表(IContentMount)は EditorPaths の content root から作る。
             var serviceCollection = new ServiceCollection();
+            await Stage(2, "Loading editor modules");
             ServiceConfig.RegisterModules(serviceCollection);
             serviceCollection.AddSingleton(project);
             serviceCollection.AddSingleton<IContentMount>(new ContentMount(EditorPaths.ContentRoots));
@@ -69,6 +117,7 @@ namespace ZenEditor.App
             // 3. 外部プラグイン探索（Plugins/ フォルダの IModule）→ 隔離付き RegisterServices。
             //    本体機能(AppIntegrationModule + 各機能モジュール)は上の RegisterModules で登録済み。
             var pluginManager = new PluginManager();
+            await Stage(3, "Discovering plugins");
             foreach (string pluginsDir in EditorPaths.PluginSearchDirs) // エンジン同梱 + プロジェクト固有
             {
                 pluginManager.Discover(pluginsDir);
@@ -77,6 +126,7 @@ namespace ZenEditor.App
 
             // 4. DI 構築 + UI 静的アクセサ設定
             _services = serviceCollection.BuildServiceProvider();
+            await Stage(4, "Preparing workspace services");
             EditorUI.Menus = _services.GetRequiredService<IMenuService>();
             EditorUI.Commands = _services.GetRequiredService<ICommandRegistry>();
             EditorUI.Keymap = _services.GetRequiredService<IKeymap>();
@@ -131,6 +181,7 @@ namespace ZenEditor.App
 
             // 5. ランタイム IPC(生 TCP)を開始。接続の成立そのものがハンドシェイク(Hello 便は廃止)。
             _channel = _services.GetRequiredService<RuntimeChannel>();
+            await Stage(5, "Connecting runtime services");
             ILogService log = _services.GetRequiredService<ILogService>();
 
             // シリアライズ層の「静かな劣化」警告(未知フィールド破棄・未知コンポーネント skip 等)を
@@ -139,16 +190,33 @@ namespace ZenEditor.App
                 message => log.Log(LogLevel.Warning, message, "Serialization");
             _channel.RuntimeConnected += () =>
                 log.Log(LogLevel.Info, "Runtime connected (raw TCP).", "LogIpc", "Runtime");
-            // ランタイムのログを Output Log へマージする(Source="Runtime"・カテゴリ/重大度はランタイム由来)。
-            // 受信は登録制(生成 Reader を On<T> へ直接。ハンドラはソケット読みスレッド — ILogService は
+            // 拒否したフレーム/接続を黙らせない。特に「身元(TargetHello)を送らない=古いランタイム」は
+            // ビューポートが繋がらない理由そのものなので、トーストでも知らせる(ランタイムの再ビルドが必要)。
+            _channel.FrameRejected += reason =>
+            {
+                log.Log(LogLevel.Error, $"Runtime IPC: {reason}", "LogIpc", "Editor");
+                if (reason.Contains("TargetHello", StringComparison.Ordinal))
+                {
+                    _services.GetRequiredService<IToastService>().Show(new Toast
+                    {
+                        Message = "ランタイムが身元を名乗らないため接続を拒否しました(ランタイムが古い可能性。Zen-Entry を再ビルドしてください)",
+                        Severity = ToastSeverity.Error,
+                    });
+                }
+            };
+            // ランタイムのログを Output Log へマージする(カテゴリ/重大度はランタイム由来)。全ターゲットから受け、
+            // Source で出どころを分ける: 編集ビューポート="Runtime" / それ以外="Runtime:<名前>"(検索で絞れる)。
+            // 受信は登録制(生成 Reader を直接。ハンドラはソケット読みスレッド — ILogService は
             // スレッドセーフなのでマーシャリング不要)。
-            _channel.On<ZenEditor.Generated.Cpp.LogMsgReader>(entry =>
-                log.Log(MapRuntimeVerbosity(entry.Level), entry.Message, entry.Category, "Runtime"));
+            _channel.OnTarget<ZenEditor.Generated.Cpp.LogMsgReader>((target, entry) =>
+                log.Log(MapRuntimeVerbosity(entry.Level), entry.Message, entry.Category,
+                    target.IsEditorViewport ? "Runtime" : $"Runtime:{target.DisplayName}"));
             // ランタイムの通知(GPUキャプチャ完了など)をエディタ内トーストで出す。リンクがあれば
             // クリックで OS 関連付けアプリ(例: .wpix→PIX)で開く。将来スクショ等もこの経路を再利用。
             IToastService toasts = _services.GetRequiredService<IToastService>();
             IShellService? shell = _services.GetService<IShellService>(); // 非 Windows では未登録 → リンクは無効
-            _channel.On<ZenEditor.Generated.Cpp.NotificationMsgReader>(n =>
+            // 全ターゲットから受ける(スタンドアロンの GPU キャプチャ完了なども出す)。
+            _channel.OnTarget<ZenEditor.Generated.Cpp.NotificationMsgReader>((_, n) =>
             {
                 bool hasLink = !string.IsNullOrEmpty(n.LinkLabel) && !string.IsNullOrEmpty(n.LinkPath);
                 string linkPath = n.LinkPath;
@@ -164,7 +232,22 @@ namespace ZenEditor.App
             });
             // ランタイム応答(ConsoleCommandResult / ViewportCaptureReady)の購読を接続前に張る。
             _ = _services.GetRequiredService<ZenEditor.Operations.Editor.Handlers.RuntimeRequestBridge>();
-            _channel.Start();
+            if (_channel.Start())
+            {
+                // ポートは起動ごとに変わる。手で起動したランタイムを繋ぐときは --editorlink=<この値> を渡す。
+                log.Log(LogLevel.Info, $"Runtime IPC listening on 127.0.0.1:{_channel.BoundPort}", "LogIpc", "Editor");
+            }
+            else
+            {
+                // 黙って続けない: ビューポートのランタイムはどのエディタにも繋がらない(--editorlink を付けない)ので、
+                // シーン同期・ギズモ・ログ転送が効かない理由をここで示す。
+                log.Log(LogLevel.Error, $"Runtime IPC の listen に失敗しました: {_channel.StartError}", "LogIpc", "Editor");
+                _services.GetRequiredService<IToastService>().Show(new Toast
+                {
+                    Message = "ランタイムとの接続を開始できませんでした(Output Log 参照)",
+                    Severity = ToastSeverity.Error,
+                });
+            }
 
             // 5b. 制御 API(JSON-RPC)を listen し、発見ファイル(<Project>/Saved/operations.<pid>.json)を出す。
             //     終了時はコンテナの DisposeAsync が host を破棄してファイルを消す。
@@ -196,7 +279,7 @@ namespace ZenEditor.App
                         _services.GetRequiredService<IConfigService>().Load<Config.RuntimeSettings>();
                     // exe パスと起動引数の組み立ては RuntimeLaunchConfig が単一の真実
                     // (設定変更後の再起動 Viewport.Restart も同じ経路を通る)。
-                    Viewport.RuntimeLaunchConfig.Apply(viewport, runtimeSettings);
+                    Viewport.RuntimeLaunchConfig.Apply(viewport, runtimeSettings, _channel);
                 }
                 catch (Exception ex)
                 {
@@ -206,6 +289,7 @@ namespace ZenEditor.App
 
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             {
+                await Stage(6, "Opening workspace");
                 // 6. シェル ViewModel 構築（ドック/ビューポートを含む）
                 var mainViewModel = _services.GetRequiredService<MainWindowViewModel>();
                 mainViewModel.EnsureUntitledLevel(); // 初回起動 = 名称未設定の空レベル(Save で名前を付けて保存)
@@ -278,10 +362,7 @@ namespace ZenEditor.App
                 // (kill-on-close Job)も道連れに落ちない=exe が終了しないバグになる)。終了時に残る
                 // プレビュー窓は Avalonia が自動で閉じる。
                 desktop.ShutdownMode = Avalonia.Controls.ShutdownMode.OnMainWindowClose;
-                desktop.Exit += OnExit;
             }
-
-            base.OnFrameworkInitializationCompleted();
         }
 
         // ランタイムのログレベル。C++ zen::LogLevel と C# LogLevel は値が一致しているので素直にキャストする

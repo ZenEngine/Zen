@@ -22,6 +22,7 @@ namespace zen
 	class RenderGraph;
 	class RenderView;
 	class ShaderLibrary;
+	class StaticMeshRenderResource;
 
 	/** Part 1 つの記述(binder が ResEffect から詰める。Span の中身は Acquire / Rebuild の間だけ有効であればよい)。 */
 	struct EffectPartDesc final
@@ -39,25 +40,50 @@ namespace zen
 		uint32_t displaySize{ 0xFFFFFFFFu };
 		uint32_t displayRotation{ 0xFFFFFFFFu };
 		uint32_t displayVelocity{ 0xFFFFFFFFu };
-		uint32_t facing{ 0 };
-		float softFadeDistance{ 0.25f }; // m。0 = しない
-		// SubUV フリップブック(1×1 = しない)。コマ番号は表示属性 SubUVIndex(displaySubUV)。
-		uint32_t subUVColumns{ 1 };
-		uint32_t subUVRows{ 1 };
-		uint32_t displaySubUV{ 0xFFFFFFFFu };
-		// マテリアル(binder が解決して入れる。無効 = 組み込みの丸いスプライト)。解決が遅れたら SetPartMaterial で後から入れる。
-		rhi::PipelineHandle materialPipeline{};
-		uint32_t materialParamOffset{ 0 };
+		uint32_t displaySubUV{ 0xFFFFFFFFu }; // float(フリップブックのコマ番号。Renderer に格子があるときだけ)
+		// Ribbon Renderer の並べ替えが読む保存属性 SoA の先頭(無ければ 0xFFFFFFFF)。
+		uint32_t storedUniqueId{ 0xFFFFFFFFu };
+		uint32_t storedRibbonId{ 0xFFFFFFFFu };
 		// 別 Effect の参照から展開した Part の置き場所(EffectSystem.md §1-1)。直接の Part は単位変換・salt 0・先頭 0。
 		Matrix44f placement{ Matrix44f::Identity }; // Part の変換 = インスタンスの変換 × これ
 		uint32_t seedSalt{ 0 };                     // 0 以外ならインスタンスの seed に混ぜる
 		uint32_t inputBase{ 0 };                    // この Part が読む Input ブロックの先頭(バイト)
 	};
 
+	/**
+	* Renderer 1 つ = Part の粒(表示 SoA)を読んで描く方法(EffectSystem.md §3-2)。並び = 描画順。
+	* Part が粒とシミュレーションを持ち、Renderer は読むだけ(何個あっても粒の数・更新処理は増えない)。
+	*/
+	struct EffectRendererDesc final
+	{
+		uint32_t part{ 0 }; // EffectDesc::parts の番号
+		uint32_t kind{ 0 }; // 0 = Sprite / 1 = Mesh / 2 = Ribbon
+		uint32_t lit{ 0 };  // 1 = ライティングを受ける(粒の色 = 反射率)
+		float uvTiles{ 1.0f }; // Ribbon: 帯 1 本あたりのテクスチャの繰り返し数
+		uint32_t facing{ 0 }; // 0 = カメラ正対 / 1 = 速度方向
+		float softFadeDistance{ 0.25f }; // m。0 = しない
+		// SubUV フリップブック(1×1 = しない)。コマ番号は Part の表示属性 SubUVIndex(displaySubUV)。
+		uint32_t subUVColumns{ 1 };
+		uint32_t subUVRows{ 1 };
+		float sizeScale{ 1.0f }; // 表示属性 Size に掛ける(Mesh は Size.x × これ = 一様スケール)
+		// マテリアル(binder が解決して入れる。無効 = 組み込み)。解決が遅れたら SetRendererMaterial で後から入れる。
+		// kind に合う PSO(Sprite = ParticleSprite / Mesh = ParticleMesh)を binder が選んで渡す。
+		rhi::PipelineHandle materialPipeline{};
+		uint32_t materialParamOffset{ 0 };
+		// Mesh Renderer(kind = 1): indexed draw 引数の枠(Part 内 0..3)と、binder が SetRendererMesh で入れるメッシュの GPU 実体。
+		uint32_t drawSlot{ 0 };
+		uint32_t meshVertexSrv{ 0xFFFFFFFFu };
+		rhi::GpuVirtualAddress meshIndexBuffer{ 0 };
+		uint64_t meshIndexBytes{ 0 };
+		rhi::IndexFormat meshIndexFormat{ rhi::IndexFormat::Uint32 };
+		uint32_t meshIndexCount{ 0 }; // 0 = メッシュ未解決 = 描かない
+	};
+
 	/** Effect の記述(cook 産物の中身。Renderer は Res* を知らない)。 */
 	struct EffectDesc final
 	{
 		Span<const EffectPartDesc> parts{};
+		Span<const EffectRendererDesc> renderers{}; // 並び = 描画順。part が範囲外のものは無視する
 		uint32_t inputBlockBytes{ 16 };
 		Span<const std::byte> inputDefaults{}; // Input 領域の初期内容(inputBlockBytes 以下。参照の Input ブロックを含む)
 		Vector3f boundsMin{ -1.0f, -1.0f, -1.0f };
@@ -106,6 +132,28 @@ namespace zen
 		std::vector<EffectChannelStats> channels{};
 	};
 
+	/**
+	* 粒のスナップショット(属性スプレッドシート用。EffectSystem.md §6)。Part ごとに GPU のバッファをそのまま読み戻す
+	* (属性の配置は cook が決めたもので Renderer は知らない。読み解くのはエディタ)。
+	*/
+	struct EffectPartSnapshot final
+	{
+		uint32_t capacity{ 0 };
+		uint32_t alive{ 0 };
+		std::vector<uint32_t> slots{};      // 表示順 i の粒が保存属性 SoA のどこにいるか(alive 個)
+		std::vector<std::byte> particles{}; // 保存属性 SoA(Birth + State。粒 slots[i] の属性)
+		std::vector<std::byte> display{};   // 表示 SoA(i 番目 = 表示順 i の粒)
+	};
+
+	/** インスタンス 1 つのスナップショット。step / time は読み戻した時点のシミュレーション。 */
+	struct EffectSnapshot final
+	{
+		uint64_t instance{ 0 };
+		uint32_t step{ 0 };
+		float time{ 0.0f };
+		std::vector<EffectPartSnapshot> parts{};
+	};
+
 	struct EffectEntry;
 	using EffectHandle = dod::slot_map_key64<std::unique_ptr<EffectEntry>>;
 
@@ -134,10 +182,22 @@ namespace zen
 		/** Input 領域の 16B スロット 1 つを書く(offset は cook が決めた位置)。 */
 		void SetInput(EffectHandle handle, uint32_t offset, const float (&value)[4]);
 		/**
-		* Part をマテリアルで描く(ParticleSprite PSO + パラメータブロック)。無効 PSO で組み込みスプライトへ戻す。
-		* シミュレーションは作り直さない(マテリアルの解決が資産のロードより遅れても再生は続く)。
+		* Renderer をマテリアルで描く(ParticleSprite PSO + パラメータブロック)。無効 PSO で組み込みスプライトへ戻す。
+		* シミュレーションは作り直さない(マテリアルの解決が資産のロードより遅れても再生は続く)。rendererIndex = EffectDesc::renderers の番号。
 		*/
-		void SetPartMaterial(EffectHandle handle, uint32_t partIndex, rhi::PipelineHandle pipeline, uint32_t paramOffset);
+		void SetRendererMaterial(EffectHandle handle, uint32_t rendererIndex, rhi::PipelineHandle pipeline, uint32_t paramOffset);
+
+		/**
+		* Mesh Renderer のメッシュ(GPU 実体)を入れる(nullptr = 外す = 描かない)。全サブメッシュを 1 draw で描く
+		* (マテリアルは Renderer の 1 つ)。シミュレーションは作り直さない。
+		*/
+		void SetRendererMesh(EffectHandle handle, uint32_t rendererIndex, const StaticMeshRenderResource* mesh);
+
+		/**
+		* 描かない Part(index = EffectDesc::parts の番号。1 = 隠す。このフィーチャの全インスタンス)。プレビューの Hide / Solo 用 =
+		* 保存されない作業状態で、シミュレーションと Channel への出力は続く。空 = 全部描く。
+		*/
+		void SetHiddenParts(Span<const uint8_t> hidden);
 
 		/** マテリアルのパラメータバッファ(粒をマテリアルで描くときの b0)。RenderScene が結ぶ。 */
 		void SetMaterialSystem(const MaterialSystem* materials) noexcept { _materials = materials; }
@@ -168,10 +228,27 @@ namespace zen
 		void SetStatsEnabled(bool enabled) noexcept { _statsEnabled = enabled; }
 		void CollectStats(std::vector<EffectStats>& out) const;
 
+		/**
+		* シミュレーションを止める(このフィーチャの全インスタンス。描画は最後の状態のまま続く)。プレビューの一時停止用 =
+		* 止めている間は時刻も乱数のフレーム番号も進まないので、再開すると続きから同じように動く。
+		*/
+		void SetSimulationPaused(bool paused) noexcept { _paused = paused; }
+		[[nodiscard]] bool IsSimulationPaused() const noexcept { return _paused; }
+
+		/**
+		* 次のフレームで全インスタンスの粒(リスト・保存属性・表示)を読み戻す(属性スプレッドシート用)。
+		* 結果は MaxFramesInFlight フレーム後に TakeSnapshots で取り出せる。止めている間も読み戻せる。
+		*/
+		void RequestSnapshot() noexcept { _snapshotRequested = true; }
+		void TakeSnapshots(std::vector<EffectSnapshot>& out);
+
 	private:
 		void CreateGpu(EffectEntry& entry, const EffectDesc& desc);
 		void DestroyGpu(EffectEntry& entry);
 		void PollStats(EffectEntry& entry, uint64_t frameIndex);
+		void PollSnapshot(EffectEntry& entry, uint64_t frameIndex);
+		/** スナップショットの読み戻しバッファを用意する(Part の配置が変われば作り直す)。大きすぎれば false。 */
+		[[nodiscard]] bool EnsureSnapshotBuffer(EffectEntry& entry);
 
 		rhi::Device& _device;
 		const MaterialSystem* _materials{ nullptr };
@@ -182,6 +259,10 @@ namespace zen
 		rhi::PipelineHandle _finalizePipeline{};
 		rhi::PipelineHandle _channelBeginPipeline{};
 		rhi::PipelineHandle _spritePipeline{};
+		rhi::PipelineHandle _meshPipeline{}; // 組み込みの Mesh Renderer(Material が無いとき)
+		rhi::PipelineHandle _ribbonPipeline{}; // 組み込みの Ribbon Renderer
+		rhi::PipelineHandle _ribbonSortPipeline{}; // 帯ごとの出生順に並べる(Part に Ribbon があるとき)
+		std::vector<uint8_t> _hiddenParts{};
 		dod::slot_map<std::unique_ptr<EffectEntry>> _entries{};
 		uint64_t _simulatedFrame{ 0 };  // frameIndex + 1(0 = 未実施)
 		double _lastTimeSeconds{ -1.0 };
@@ -194,5 +275,7 @@ namespace zen
 		};
 		std::vector<ViewExposure> _viewExposures{};
 		bool _statsEnabled{ false };
+		bool _paused{ false };
+		bool _snapshotRequested{ false };
 	};
 }

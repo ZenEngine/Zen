@@ -129,6 +129,8 @@ namespace zen::test
 				{ { 1, ViewMode::ObjectId } },
 				{ { 1, ViewMode::TexelDensity } },
 				{ { 1, ViewMode::ShaderComplexity } },
+				// 地形 WorldData 熱図(38)。地形が無いシーンでは Lit のまま(サンプラ無効)= 宣言違反 0 で通ること。
+				{ { 1, ViewMode::TerrainWorldData } },
 				// 同一フレームで「ライティング内訳(Main)」と「アセット同定(DebugView)」を混ぜる
 				// = 分岐の混在で PrepareScene が 1 回のままであることも見る。
 				{ { 1, ViewMode::LightingOnly }, { 2, ViewMode::ShaderComplexity } },

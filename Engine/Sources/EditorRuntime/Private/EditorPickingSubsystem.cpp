@@ -6,7 +6,7 @@
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(Register/Send の型キー)
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
-#include <ZnEditorRuntime/SplineEditSubsystem.h>
+#include <ZnEditorRuntime/ComponentEditVisualizerSubsystem.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnEngine/ViewportClientList.h>
 #include <ZnRenderer/RenderSystem.h>
@@ -37,14 +37,14 @@ namespace zen
 	{
 		builder.Required<EditorLinkSubsystem>(); // 結果送信先
 		builder.Required<SceneSyncSubsystem>();  // native → エディタ id の越境変換
-		builder.Optional<SplineEditSubsystem>(); // クリック/Delete をスプラインのハンドルへ先に渡す
+		builder.Optional<ComponentEditVisualizerSubsystem>(); // クリック/Delete をコンポーネント編集のハンドルへ先に渡す
 	}
 
 	void EditorPickingSubsystem::Initialize(EditorSubsystemCollection& collection)
 	{
 		_link = &collection.GetRequired<EditorLinkSubsystem>();
 		_sceneSync = &collection.GetRequired<SceneSyncSubsystem>();
-		_splineEdit = collection.Get<SplineEditSubsystem>();
+		_componentEdit = collection.Get<ComponentEditVisualizerSubsystem>();
 
 		_pickTick.BindLambda([this](const TickInfo& info) { BridgePicking(info); });
 		_pickTick.SetGroup(TickGroup::PreRender);
@@ -55,7 +55,7 @@ namespace zen
 	void EditorPickingSubsystem::Deinitialize()
 	{
 		_tickScheduler.Unregister(_pickTick);
-		_splineEdit = nullptr;
+		_componentEdit = nullptr;
 		_sceneSync = nullptr;
 		_link = nullptr;
 	}
@@ -88,8 +88,8 @@ namespace zen
 					commandId = u8"Viewport.ToggleEditorIcons"; // G キー(表示状態の真実はエディタ側)
 					break;
 				case IViewportClient::PendingEditorCommand::DeleteSelection:
-					// スプラインの点を選んでいる間は点を消す(エンティティは消さない)。
-					if (_splineEdit != nullptr && _splineEdit->DeleteSelectedPoint())
+					// コンポーネントの一部(スプラインの点など)を編集中なら、まずその visualizer へ(受けたらエンティティは消さない)。
+					if (_componentEdit != nullptr && _componentEdit->HandleKey(Key::Delete))
 					{
 						break;
 					}
@@ -150,11 +150,11 @@ namespace zen
 			const uint64_t pickViewport{ static_cast<uint64_t>(client.Viewport()) };
 			if (client.TryConsumePendingPick(pickX, pickY, pickModifiers))
 			{
-				if (_splineEdit != nullptr
-					&& _splineEdit->HandleClick(client, static_cast<float>(pickX), static_cast<float>(pickY), pickModifiers))
+				if (_componentEdit != nullptr
+					&& _componentEdit->HandleClick(client, static_cast<float>(pickX), static_cast<float>(pickY), pickModifiers))
 				{
-					// スプラインのハンドルに当たった(選択 / Ctrl で点の追加)= エンティティのピックはしない。
-					ZEN_LOG(LogEditorPicking, Info, u8"[Pick] スプラインのハンドル ({X}, {Y})", pickX, pickY);
+					// コンポーネント編集のハンドルに当たった = エンティティのピックはしない。
+					ZEN_LOG(LogEditorPicking, Info, u8"[Pick] コンポーネント編集のハンドル ({X}, {Y})", pickX, pickY);
 				}
 				else
 				{

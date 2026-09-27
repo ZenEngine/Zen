@@ -15,6 +15,7 @@
 #include <ZnEngine/Gameplay/PlayerStart.h>
 #include <ZnEngine/Gameplay/WorldGameSettings.h>
 #include <ZnEngine/Gameplay/WorldGameplayGate.h>
+#include <ZnEngine/Gameplay/WorldGameClock.h>
 #include <ZnEngine/Input/WorldInputAttachment.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
@@ -158,8 +159,13 @@ namespace zen::test
 			{
 			}
 
-			[[nodiscard]] bool Initialize(const bool withStarts = true)
+			[[nodiscard]] bool Initialize(const bool withStarts = true, const bool withClock = false)
 			{
+				if (withClock)
+				{
+					// デバッグ用 Pause/Step のゲーム時計(Docs/Design/PlayPause.md)。Tick が BeginFrame / EndSimulation を回す。
+					world.Subsystems().Register<WorldGameClock>();
+				}
 				if (!host.Initialize(ScriptHostDesc{}))
 				{
 					return false;
@@ -255,9 +261,20 @@ namespace zen::test
 
 			void Tick()
 			{
+				WorldGameClock* const clock{ FindGameClock(world) };
+				if (clock != nullptr)
+				{
+					clock->BeginFrame(1.0f / 60.0f);
+				}
 				scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 1.0f / 60.0f, .frameNumber = ++frame });
+				if (clock != nullptr)
+				{
+					clock->EndSimulation();
+				}
 				world.FlushPendingDestroys();
 			}
+
+			[[nodiscard]] WorldGameClock& Clock() { return *FindGameClock(world); }
 
 			[[nodiscard]] bool TickUntil(const std::string_view name, const int maxFrames = 30)
 			{
@@ -507,6 +524,94 @@ namespace zen::test
 		ASSERT_TRUE(stage.TickUntil("simulate-started")); // 失敗はエラーログだけで Body なしのまま始める
 		EXPECT_TRUE(Has(stage.world, "body:no"));
 		EXPECT_TRUE(stage.GameplayOpen());
+		stage.ExpectNoFailures();
+	}
+
+	// デバッグ用 Pause の予約(Docs/Design/PlayPause.md §5): 準備中に出した Pause は準備完了の瞬間に効く。
+	// そのフレームでは OnSimulate の開始・Update が走らず、Step した最初のフレームで本来の順序どおりに走る。
+	TEST(ScriptGameStartupTest, ReservedPauseStopsAtReadyAndStepResumes)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize(/*withStarts*/ true, /*withClock*/ true))
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		stage.AddExperience(kExperienceGuid, "", false);
+		stage.Settings().projectExperience = kExperienceGuid;
+		stage.Settings().projectDefaultRules = String{ u8"ZenManaged.SelfTest.ProbeRules" };
+
+		(void)stage.world.CreateEntity("hold-startup");
+		stage.AttachProbe();
+		stage.Tick();
+		stage.Clock().SetPauseRequested(true);
+		EXPECT_TRUE(stage.Clock().IsPauseReserved()); // 準備中 = 予約(止めない)
+
+		stage.Remove("hold-startup");
+		for (int i = 0; i < 20; ++i)
+		{
+			stage.Tick();
+		}
+		EXPECT_TRUE(stage.GameplayOpen());               // 準備は完了した
+		EXPECT_TRUE(stage.Clock().IsPauseEffective());   // その瞬間に止まった
+		EXPECT_FALSE(Has(stage.world, "simulate-started")) << "準備完了の瞬間に OnSimulate が始まった";
+		EXPECT_FALSE(Has(stage.world, "update-ran")) << "止まったフレームで Update が走った";
+
+		stage.Clock().RequestSteps(1);
+		stage.Tick();
+		EXPECT_TRUE(Has(stage.world, "simulate-started")); // 保留した OnSimulate が Step のフレームで始まる
+		EXPECT_TRUE(Has(stage.world, "update-ran"));       // 同じフレームの Update も走る
+		EXPECT_TRUE(Has(stage.world, "body:yes"));
+		stage.ExpectNoFailures();
+	}
+
+	// Pause 中は ZnTask の継続(WaitUntil の条件を含む)を再開しない。World の切り替え中に出した Pause は予約になり、
+	// 切り替えが終わった瞬間に効く(待っていた呼び出し元の続きは Step まで保留)。
+	TEST(ScriptGameStartupTest, PauseHoldsContinuationsAndWorldSwitchCompletesIntoPause)
+	{
+		StartupStage stage{};
+		if (!stage.Initialize(/*withStarts*/ true, /*withClock*/ true))
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+		}
+		stage.AddExperience(kExperienceGuid, "", false);
+		stage.Settings().projectExperience = kExperienceGuid;
+		stage.Settings().projectDefaultRules = String{ u8"ZenManaged.SelfTest.ProbeRules" };
+		stage.AttachProbe();
+		ASSERT_TRUE(stage.TickUntil("update-ran"));
+
+		// 止まっている間は、条件が満たされても WaitUntil は再開しない。
+		stage.Clock().SetPauseRequested(true);
+		stage.Tick();
+		(void)stage.world.CreateEntity("switch-world");
+		for (int i = 0; i < 10; ++i)
+		{
+			stage.Tick();
+		}
+		EXPECT_EQ(FindAllByName(stage.world, "StartupBody").size(), 1u) << "Pause 中に World の切り替えが始まった";
+		EXPECT_FALSE(Has(stage.world, "world-switched"));
+
+		// 解除 → 切り替えが始まる(門が閉じる)。準備(ProbeRules.OnPrepareAsync)は "hold-startup" が消えるまで待つ
+		// (無いと条件が既に満たされていて、解除したフレームの中で切り替えが最後まで終わる)。
+		// 切り替え中に Pause を出す = 予約。準備が終わった瞬間に止まる。
+		(void)stage.world.CreateEntity("hold-startup");
+		stage.Clock().SetPauseRequested(false);
+		stage.Tick();
+		EXPECT_FALSE(stage.GameplayOpen()); // 切り替えの準備中
+		stage.Clock().SetPauseRequested(true);
+		EXPECT_TRUE(stage.Clock().IsPauseReserved());
+		stage.Remove("hold-startup");
+		for (int i = 0; i < 20; ++i)
+		{
+			stage.Tick();
+		}
+		EXPECT_TRUE(stage.GameplayOpen());
+		EXPECT_TRUE(stage.Clock().IsPauseEffective());
+		EXPECT_EQ(FindAllByName(stage.world, "StartupBody").size(), 2u); // 新しい World の初回スポーンは済んだ
+		EXPECT_FALSE(Has(stage.world, "world-switched")) << "準備完了の瞬間に呼び出し元の続きが走った";
+
+		stage.Clock().RequestSteps(1);
+		stage.Tick();
+		EXPECT_TRUE(Has(stage.world, "world-switched"));
 		stage.ExpectNoFailures();
 	}
 

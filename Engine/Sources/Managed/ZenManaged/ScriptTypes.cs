@@ -21,6 +21,7 @@ public enum ResourceKind : uint
     ResCurveVector = 0xF1B499CCu,         // "Zen.CurveVector"。Evaluate(秒) → Vector3
     ResCurveLinearColor = 0x37743675u,    // "Zen.CurveLinearColor"。Evaluate(秒) → Color(線形 RGBA)
     ResScriptData = 0x38D92787u,          // "Zen.ScriptData"。ScriptDataRef<T>.Load() → C# のインスタンス
+    ResMaterialParameterCollection = 0x249AA1D4u, // "Zen.MaterialParameterCollection"。SetScalar/SetVector で値を書く
 }
 
 /// <summary>

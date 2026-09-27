@@ -23,11 +23,15 @@ namespace zen
 	/** インスタンスの所属レイヤ(ビットマスク)。フィルタは AND で判定する。意味付けは呼び出し側(結線層)が決める。 */
 	inline constexpr uint32_t kPhysicsQueryLayerAll{ 0xFFFFFFFFu };
 
-	/** クエリのフィルタ。layerMask に含まれるレイヤのインスタンスだけを対象にし、excludeUserIds は無条件に除外する。 */
+	/**
+	* クエリのフィルタ。layerMask に含まれるレイヤのインスタンスだけを対象にし、excludeUserIds は無条件に除外する。
+	* channels = 衝突チャネル(CollisionChannels.md。既定 = 全インスタンス)。
+	*/
 	struct PhysicsQueryFilter final
 	{
 		uint32_t layerMask{ kPhysicsQueryLayerAll };
 		Span<const uint64_t> excludeUserIds{};
+		PhysicsQueryChannelFilter channels{};
 	};
 
 	/** レイ/スイープの最近傍ヒット。 */
@@ -38,6 +42,7 @@ namespace zen
 		Vector3f position{ 0.0f, 0.0f, 0.0f }; // ワールド空間の接触点
 		Vector3f normal{ 0.0f, 1.0f, 0.0f };   // 当たった面のワールド法線(単位)
 		float fraction{ 1.0f };               // 移動量に対する割合 [0,1]。位置 = start + fraction * direction * maxDistance
+		uint8_t objectChannel{ 0 };           // 当たったインスタンスの種別チャネル
 	};
 
 	/**
@@ -49,8 +54,11 @@ namespace zen
 	*  - 形状は <see cref="PhysicsWorld"/> の共有形状登録簿(PhysicsShapeId。Collision.md D6)を参照する。
 	*    インスタンスは形状の参照を保持するので、登録簿から DestroyShape されても生き続ける。
 	*  - 交差は Jolt の形状単位クエリ(TransformedShape)で行い、ボディ生成・ブロードフェーズ登録を経ない。
-	*  - 広域判定は現状「インスタンス配列の AABB 線形走査」。1 万インスタンスで数百 µs 級(1 フレーム 1〜数回の
-	*    編集操作向け)。ゲームプレイの高頻度クエリに使う段階で AABB 木へ置き換える(API は不変)。
+	*  - 広域判定は 4 分木(子 4 つの AABB を SoA で持ち、Jolt の RayAABox4 / AABox4VsBox で 4 箱同時に判定。
+	*    Jolt の StaticCompoundShape/QuadTree と同じ構成)。Add は次のクエリで組み直し(遅延)、SetTransform は
+	*    葉と祖先を広げる refit(広げた回数が生存数を超えたら組み直し)、Remove は葉の無効化だけ。
+	*    Jolt の木クラスをそのまま被せない理由: QuadTree はボディ前提、StaticCompoundShape は SubShapeID 32bit を
+	*    地形セクタ(17bit)+インスタンス数で使い切る。
 	*
 	* スレッド: 単一スレッド前提(Add/Set/Remove と Cast を並行させない)。
 	*/
@@ -69,12 +77,15 @@ namespace zen
 		* 未知の shape なら無効 id。
 		*/
 		[[nodiscard]] PhysicsQueryInstanceId Add(PhysicsShapeId shape, const Vector3f& position,
-			const Quaternion& rotation, const Vector3f& scale, uint64_t userId, uint32_t layers = 1u);
+			const Quaternion& rotation, const Vector3f& scale, uint64_t userId, uint32_t layers = 1u,
+			const PhysicsCollisionProfile& profile = {});
 		/** 姿勢を更新する(AABB 再計算)。未知の id は false。 */
 		bool SetTransform(PhysicsQueryInstanceId id, const Vector3f& position, const Quaternion& rotation,
 			const Vector3f& scale);
 		/** レイヤを更新する。未知の id は false。 */
 		bool SetLayers(PhysicsQueryInstanceId id, uint32_t layers);
+		/** 衝突プロファイルを更新する。未知の id は false。 */
+		bool SetProfile(PhysicsQueryInstanceId id, const PhysicsCollisionProfile& profile);
 		void Remove(PhysicsQueryInstanceId id);
 		void Clear();
 		[[nodiscard]] uint32_t InstanceCount() const noexcept;

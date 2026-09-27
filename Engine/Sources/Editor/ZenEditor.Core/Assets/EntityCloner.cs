@@ -30,6 +30,7 @@ namespace ZenEditor.Core.Assets
             {
                 Id = allocateEntityId(),
                 TypeLabel = source.TypeLabel,
+                FolderPath = source.FolderPath,
             };
             foreach (ComponentInstance component in source.Components)
             {

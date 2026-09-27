@@ -20,6 +20,7 @@ namespace ZenEditor.Operations
             Affinity = attribute.Affinity;
             Timeout = attribute.TimeoutSeconds > 0 ? TimeSpan.FromSeconds(attribute.TimeoutSeconds) : System.Threading.Timeout.InfiniteTimeSpan;
             Capabilities = attribute.Capabilities;
+            EditorOwnsWrites = attribute.EditorOwnsWrites;
             RequestType = requestType;
             ResponseType = responseType;
             HandlerType = typeof(IOperationHandler<,>).MakeGenericType(requestType, responseType);
@@ -32,6 +33,8 @@ namespace ZenEditor.Operations
         public ThreadAffinity Affinity { get; }
         public TimeSpan Timeout { get; }
         public IReadOnlyList<string> Capabilities { get; }
+        /// <summary>エディタが生きていれば書き込みをエディタへ委譲する(AgentOperations.md §8.4)。</summary>
+        public bool EditorOwnsWrites { get; }
         public Type RequestType { get; }
         public Type ResponseType { get; }
 
@@ -82,8 +85,32 @@ namespace ZenEditor.Operations
             _byName.Add(descriptor.Name, descriptor);
         }
 
+        private static readonly Dictionary<string, string> _groupDescriptions = new(StringComparer.Ordinal);
+
+        /// <summary>group の説明([assembly: OperationGroup])。無ければ空。</summary>
+        public static string DescribeGroup(string group)
+        {
+            lock (_groupDescriptions)
+            {
+                return _groupDescriptions.TryGetValue(group, out string? description) ? description : string.Empty;
+            }
+        }
+
+        /// <summary>アセンブリの [OperationGroup] を集める(AddFrom が呼ぶ。テストは直接呼んでよい)。</summary>
+        public static void CollectGroups(Assembly assembly)
+        {
+            lock (_groupDescriptions)
+            {
+                foreach (OperationGroupAttribute attribute in assembly.GetCustomAttributes<OperationGroupAttribute>())
+                {
+                    _groupDescriptions[attribute.Group] = attribute.Description;
+                }
+            }
+        }
+
         public void AddFrom(Assembly assembly)
         {
+            CollectGroups(assembly);
             Type[] types;
             try
             {

@@ -320,6 +320,25 @@ namespace ZenEditor.Tests
             Assert.Equal(1, rebuilds);
         }
 
+        /// <summary>
+        /// 外からの「読み直して」(RefreshValues は値が同じ行にも全部配る)でメッシュが変わっていなければ作り直さない。
+        /// ギズモのドラッグは Transform の Live を 30Hz で配るので、ここで作り直すと詳細パネル全体の再構築が毎回走り、
+        /// UI スレッドが詰まって値が数秒遅れで追いつく + 非常に重い、になっていた。
+        /// </summary>
+        [Fact]
+        public void ExternalNotifyWithTheSameMesh_DoesNotRebuild()
+        {
+            int rebuilds = 0;
+            var (rows, _, _) = Build(() => rebuilds++, new[] { "Body", "Glass" });
+
+            for (int i = 0; i < 30; i++)
+            {
+                MeshHandle(rows).NotifyExternalChanged(); // 他のコンポーネント(Transform 等)の値の変化で届く読み直し
+            }
+
+            Assert.Equal(0, rebuilds);
+        }
+
         [Fact]
         public void EditingAMaterialSlot_DoesNotRebuildTheLayout()
         {

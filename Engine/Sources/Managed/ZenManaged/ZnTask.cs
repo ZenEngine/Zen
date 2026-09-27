@@ -276,7 +276,7 @@ internal sealed class ZnTaskPromise<T>
         _continuation = null;
         if (continuation != null)
         {
-            continuation();
+            ZnTaskScheduler.InvokeOrDeferContinuation(continuation); // デバッグ Pause 中は次の進めるフレームへ
         }
         else if (status == Status.Faulted)
         {
@@ -458,7 +458,7 @@ internal sealed class ZnTaskPromise
         _continuation = null;
         if (continuation != null)
         {
-            continuation();
+            ZnTaskScheduler.InvokeOrDeferContinuation(continuation); // デバッグ Pause 中は次の進めるフレームへ
         }
         else if (status == Status.Faulted)
         {
@@ -676,6 +676,9 @@ internal static class ZnTaskScheduler
         public string OwnerName = "";
         public ulong StartFrame;
         public bool Done;
+        // デバッグ Pause 中に完了した async の続き(RegisterDeferredContinuation)。キャンセル(Play 停止)では
+        // 続きを実行せずに捨てる: 続きは完了済みの結果を読んで通常どおり進んでしまい、停止中にゲームのコードが走るため。
+        public bool DropOnCancel;
     }
 
     private static readonly Stack<Node> NodePool = new();
@@ -716,7 +719,27 @@ internal static class ZnTaskScheduler
         node.OwnerName = CurrentOwnerName;
         node.StartFrame = ZTime.FrameNumber;
         node.Done = false;
+        node.DropOnCancel = false;
         return node;
+    }
+
+    /// <summary>
+    /// async の完了で待ち手を再開する入口(ZnTaskPromise.Complete)。デバッグ Pause でゲームを止めている間は、
+    /// その場で呼ばずに Update 位相の保留へ積み、次の進めるフレームで再開する(PlayPause.md §3.1 最終行・§5)。
+    /// </summary>
+    internal static void InvokeOrDeferContinuation(Action continuation)
+    {
+        if (!ScriptHost.Halted)
+        {
+            continuation();
+            return;
+        }
+        Node node = RentNode();
+        node.Kind = NodeKind.Signal;
+        node.Phase = ZnTaskPhase.Update;
+        node.Continuation = continuation;
+        node.DropOnCancel = true;
+        PendingByPhase[(int)ZnTaskPhase.Update].Add(node);
     }
 
     private static void RecycleNode(Node node)
@@ -764,6 +787,10 @@ internal static class ZnTaskScheduler
             return;
         }
         node.Done = true;
+        if (canceled && node.DropOnCancel)
+        {
+            return; // Pause 中に完了した async の続きは、停止では実行しない(Node.DropOnCancel)
+        }
         object? previousOwner = CurrentOwner;
         string previousOwnerName = CurrentOwnerName;
         CurrentOwner = node.Owner;
@@ -805,8 +832,25 @@ internal static class ZnTaskScheduler
         // ポンプ中の新規登録(再 await)は pending へ入り、次のポンプまで走らない(「次の◯◯」契約)。
         Processing.AddRange(pending);
         pending.Clear();
-        foreach (Node node in Processing)
+        for (int index = 0; index < Processing.Count; ++index)
         {
+            if (ScriptHost.Halted)
+            {
+                // デバッグ Pause: 直前に再開した継続が準備完了の瞬間を作った(PlayPause.md §5)。まだ処理していない
+                // 継続は実行せず、順序を保ったまま保留の先頭へ戻す(次の進めるフレームで同じ順に再開する)。
+                List<Node> remaining = Processing.GetRange(index, Processing.Count - index);
+                remaining.RemoveAll(static n => n.Done);
+                pending.InsertRange(0, remaining);
+                foreach (Node done in Processing.GetRange(index, Processing.Count - index))
+                {
+                    if (done.Done)
+                    {
+                        RecycleNode(done);
+                    }
+                }
+                break;
+            }
+            Node node = Processing[index];
             if (node.Done)
             {
                 RecycleNode(node); // ポンプ中の detach キャンセル等で処理済み

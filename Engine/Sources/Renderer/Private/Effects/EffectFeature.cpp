@@ -18,6 +18,7 @@
 #include <Passes/EffectSimulation.CsEffectSpawn.g.h>
 #include <Passes/EffectSprite.VsEffectSprite.g.h>
 #include <ZnRenderer/MaterialSystem.h> // BufferSrvIndex(粒をマテリアルで描くときの b0)
+#include <ZnRenderer/StaticMeshRenderResource.h> // Mesh Renderer のメッシュ
 
 #include <algorithm>
 #include <cmath>
@@ -32,11 +33,18 @@ namespace zen
 
 		// EffectSimulation.slang の骨格と一致させる定数。
 		constexpr uint32_t kGroupSize{ 64 };
-		constexpr uint32_t kArgsWords{ 16 };
+		constexpr uint32_t kArgsWords{ 52 }; // 4 語 × 4 + Mesh Renderer の indexed draw 8 語 × 4 枠 + Ribbon の draw 4 語
+		constexpr uint64_t kArgsRibbonDrawOffset{ 48ull * 4ull };
+		constexpr uint32_t kRendererKindRibbon{ 2 };
+		constexpr uint64_t kRibbonHeaderBytes{ 16 };
+		constexpr uint64_t kRibbonEntryBytes{ 16 };
 		constexpr uint64_t kArgsUpdateOffset{ 0 };
 		constexpr uint64_t kArgsInitOffset{ 4 * 4 };
 		constexpr uint64_t kArgsEvaluateOffset{ 8 * 4 };
 		constexpr uint64_t kArgsDrawOffset{ 12 * 4 };
+		constexpr uint32_t kMaxMeshDraws{ 4 };
+		[[nodiscard]] constexpr uint64_t ArgsMeshDrawOffset(const uint32_t slot) { return (16ull + slot * 8ull) * 4ull; }
+		constexpr uint32_t kRendererKindMesh{ 1 };
 		constexpr uint32_t kNoTexture{ 0xFFFFFFFFu };
 
 		// 描画(半透明パス)が読む状態。シミュレーションの最後にこの状態へ揃え、グラフ終端の状態にもする。
@@ -54,6 +62,8 @@ namespace zen
 
 		constexpr uint32_t kStatsListHeaderBytes{ 64 * 4 };
 		constexpr uint32_t kStatsChannelHeaderBytes{ 16 };
+		constexpr uint32_t kListHeaderWords{ 64 };                        // EffectSimulation.slang EFFECT_LIST_HEADER_WORDS
+		constexpr uint64_t kSnapshotMaxBytes{ 256ull * 1024ull * 1024ull }; // これを超える Effect は読み戻さない
 
 		[[nodiscard]] uint32_t Align16(uint32_t value) { return (value + 15u) & ~15u; }
 
@@ -93,8 +103,11 @@ namespace zen
 		rhi::BufferHandle lists{};
 		rhi::BufferHandle args{};
 		rhi::BufferHandle params{};
+		rhi::BufferHandle ribbon{}; // Ribbon Renderer の並び(Part に Ribbon があるときだけ)
 		uint32_t paramsSrv{ rhi::InvalidBindlessIndex };
 		uint32_t displaySrv{ rhi::InvalidBindlessIndex };
+		uint32_t ribbonSrv{ rhi::InvalidBindlessIndex };
+		rhi::PipelineAccess ribbonAccess{ rhi::PipelineAccess::Undefined };
 		rhi::PipelineHandle update{};
 		rhi::PipelineHandle init{};
 		rhi::PipelineHandle evaluate{};
@@ -108,6 +121,7 @@ namespace zen
 	struct EffectEntry final
 	{
 		std::vector<EffectPartGpu> parts{};
+		std::vector<EffectRendererDesc> renderers{}; // 並び = 描画順(part は範囲内のものだけ持つ)
 		rhi::BufferHandle inputs{};
 		uint32_t inputsSrv{ rhi::InvalidBindlessIndex };
 		uint32_t inputBlockBytes{ 16 };
@@ -137,6 +151,30 @@ namespace zen
 		StatsSlot statsSlots[rhi::MaxFramesInFlight]{};
 		EffectStats latestStats{};
 		bool hasLatestStats{ false };
+
+		// スナップショット(属性スプレッドシート)。読み戻しバッファ内: Part ごとに [リスト][保存属性][表示](各 16B 境界)。
+		struct SnapshotPartRange final
+		{
+			uint64_t lists{ 0 };
+			uint64_t listBytes{ 0 };
+			uint64_t particles{ 0 };
+			uint64_t particleBytes{ 0 };
+			uint64_t display{ 0 };
+			uint64_t displayBytes{ 0 };
+		};
+		struct SnapshotSlot final
+		{
+			bool armed{ false };
+			uint64_t frameIndex{ 0 };
+			uint32_t step{ 0 };
+			float time{ 0.0f };
+			uint32_t aliveParity{ 0 }; // 読み戻した時点の alive 列(表示の並び = この列の並び)
+		};
+		rhi::BufferHandle snapshotReadback{};
+		std::vector<SnapshotPartRange> snapshotParts{};
+		SnapshotSlot snapshotSlot{};
+		EffectSnapshot latestSnapshot{};
+		bool hasSnapshot{ false };
 		// Channel(全 Channel × 二重バッファ。Effect の全 Part が共有する。EffectSystem.md §4)
 		rhi::BufferHandle channels{};
 		rhi::PipelineAccess channelsAccess{ rhi::PipelineAccess::Undefined };
@@ -161,6 +199,7 @@ namespace zen
 		_spawnPipeline = makeCompute("CsEffectSpawn", u8"EffectSpawnPipeline");
 		_finalizePipeline = makeCompute("CsEffectFinalize", u8"EffectFinalizePipeline");
 		_channelBeginPipeline = makeCompute("CsEffectChannelBegin", u8"EffectChannelBeginPipeline");
+		_ribbonSortPipeline = makeCompute("CsEffectRibbonSort", u8"EffectRibbonSortPipeline");
 
 		// 半透明パス(SceneColorHdr + read-only reverse-Z 深度)と同じ構成。premultiplied(TranslucencyPass.md §8)。
 		rhi::GraphicsPipelineDesc desc{};
@@ -183,6 +222,20 @@ namespace zen
 		desc.blend[0].alphaOp = rhi::BlendOp::Add;
 		desc.debugName = u8"EffectSpritePipeline";
 		_spritePipeline = psoCache.GetOrCreate(desc);
+
+		// 組み込みの Mesh Renderer(同じステートで cull Back。頂点はメッシュの頂点 pull)。
+		desc.vertexShader = shaders.GetBytecode("Passes.EffectMesh", "VsEffectMesh");
+		desc.pixelShader = shaders.GetBytecode("Passes.EffectMesh", "PsEffectMesh");
+		desc.raster.cullMode = rhi::CullMode::Back;
+		desc.debugName = u8"EffectMeshPipeline";
+		_meshPipeline = psoCache.GetOrCreate(desc);
+
+		// 組み込みの Ribbon Renderer(板はカメラを向く = cull None)。
+		desc.vertexShader = shaders.GetBytecode("Passes.EffectRibbon", "VsEffectRibbon");
+		desc.pixelShader = shaders.GetBytecode("Passes.EffectRibbon", "PsEffectRibbon");
+		desc.raster.cullMode = rhi::CullMode::None;
+		desc.debugName = u8"EffectRibbonPipeline";
+		_ribbonPipeline = psoCache.GetOrCreate(desc);
 	}
 
 	EffectFeature::~EffectFeature()
@@ -220,10 +273,20 @@ namespace zen
 			entry.channels = CreateRawBuffer(_device, regionBytes * 2ull * desc.channelCount, kRw | rhi::BufferUsage::CopySrc,
 				u8"EffectChannels");
 		}
+		// Ribbon Renderer のある Part は並びのバッファを持つ。
+		std::vector<uint8_t> ribbonParts(desc.parts.size(), 0);
+		for (const EffectRendererDesc& renderer : desc.renderers)
+		{
+			if (renderer.kind == kRendererKindRibbon && renderer.part < ribbonParts.size())
+			{
+				ribbonParts[renderer.part] = 1;
+			}
+		}
 		entry.parts.clear();
 		entry.parts.reserve(desc.parts.size());
-		for (const EffectPartDesc& partDesc : desc.parts)
+		for (size_t partIndex = 0; partIndex < desc.parts.size(); ++partIndex)
 		{
+			const EffectPartDesc& partDesc{ desc.parts[partIndex] };
 			EffectPartGpu part{};
 			part.layout = partDesc;
 			part.layout.params = {};
@@ -231,7 +294,7 @@ namespace zen
 			part.layout.initKernel = {};
 			part.layout.evaluateKernel = {};
 
-			part.particles = CreateRawBuffer(_device, partDesc.particleBufferBytes, kRw, u8"EffectParticles");
+			part.particles = CreateRawBuffer(_device, partDesc.particleBufferBytes, kRw | rhi::BufferUsage::CopySrc, u8"EffectParticles");
 			part.display = CreateRawBuffer(_device, partDesc.displayBufferBytes, kRw | rhi::BufferUsage::CopySrc, u8"EffectDisplay");
 			part.displaySrv = _device.GetSrvIndex(part.display);
 			part.lists = CreateRawBuffer(_device, partDesc.listBufferBytes, kRw | rhi::BufferUsage::CopySrc, u8"EffectLists");
@@ -240,6 +303,11 @@ namespace zen
 				rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, u8"EffectParams");
 			part.paramsSrv = _device.GetSrvIndex(part.params);
 			_uploads.UploadBuffer(part.params, 0, partDesc.params);
+			if (ribbonParts[partIndex] != 0)
+			{
+				part.ribbon = CreateRawBuffer(_device, kRibbonHeaderBytes + static_cast<uint64_t>(partDesc.capacity) * kRibbonEntryBytes, kRw, u8"EffectRibbon");
+				part.ribbonSrv = _device.GetSrvIndex(part.ribbon);
+			}
 
 			auto makeCompute = [&](Span<const std::byte> bytes, const char8_t* name)
 			{
@@ -252,6 +320,15 @@ namespace zen
 			part.init = makeCompute(partDesc.initKernel, u8"EffectInitPipeline");
 			part.evaluate = makeCompute(partDesc.evaluateKernel, u8"EffectEvaluatePipeline");
 			entry.parts.push_back(part);
+		}
+		entry.renderers.clear();
+		entry.renderers.reserve(desc.renderers.size());
+		for (const EffectRendererDesc& renderer : desc.renderers)
+		{
+			if (renderer.part < entry.parts.size())
+			{
+				entry.renderers.push_back(renderer);
+			}
 		}
 		// 統計スロットの配置(読み戻しバッファは統計が有効になったときに作る)。
 		entry.statsPartOffsets.clear();
@@ -269,6 +346,9 @@ namespace zen
 			slot = {};
 		}
 		entry.hasLatestStats = false;
+		entry.snapshotParts.clear();
+		entry.snapshotSlot = {};
+		entry.hasSnapshot = false;
 
 		entry.needsReset = true;
 		entry.simulated = false;
@@ -295,8 +375,10 @@ namespace zen
 			destroy(part.lists);
 			destroy(part.args);
 			destroy(part.params);
+			destroy(part.ribbon);
 		}
 		entry.parts.clear();
+		entry.renderers.clear();
 		destroy(entry.inputs);
 		destroy(entry.channels);
 		if (entry.statsReadback.IsValid())
@@ -304,6 +386,47 @@ namespace zen
 			_device.DestroyBuffer(entry.statsReadback);
 			entry.statsReadback = {};
 		}
+		if (entry.snapshotReadback.IsValid())
+		{
+			_device.DestroyBuffer(entry.snapshotReadback);
+			entry.snapshotReadback = {};
+		}
+	}
+
+	bool EffectFeature::EnsureSnapshotBuffer(EffectEntry& entry)
+	{
+		if (entry.snapshotReadback.IsValid())
+		{
+			return true;
+		}
+		entry.snapshotParts.clear();
+		uint64_t bytes{ 0 };
+		auto place = [&](const rhi::BufferHandle buffer, uint64_t& offset, uint64_t& size)
+		{
+			offset = bytes;
+			size = _device.GetBufferDesc(buffer).sizeInBytes;
+			bytes = (bytes + size + 15ull) & ~15ull;
+		};
+		for (const EffectPartGpu& part : entry.parts)
+		{
+			EffectEntry::SnapshotPartRange range{};
+			place(part.lists, range.lists, range.listBytes);
+			place(part.particles, range.particles, range.particleBytes);
+			place(part.display, range.display, range.displayBytes);
+			entry.snapshotParts.push_back(range);
+		}
+		if (bytes == 0 || bytes > kSnapshotMaxBytes)
+		{
+			entry.snapshotParts.clear();
+			return false;
+		}
+		rhi::BufferDesc desc{};
+		desc.sizeInBytes = bytes;
+		desc.usage = rhi::BufferUsage::CopyDst;
+		desc.memory = rhi::MemoryAccess::Readback;
+		desc.debugName = u8"EffectSnapshotReadback";
+		entry.snapshotReadback = _device.CreateBuffer(desc);
+		return entry.snapshotReadback.IsValid();
 	}
 
 	EffectHandle EffectFeature::Acquire(const EffectDesc& desc, const EffectInstanceState& state)
@@ -327,17 +450,50 @@ namespace zen
 		CreateGpu(**entry, desc);
 	}
 
-	void EffectFeature::SetPartMaterial(const EffectHandle handle, const uint32_t partIndex,
+	void EffectFeature::SetRendererMaterial(const EffectHandle handle, const uint32_t rendererIndex,
 		const rhi::PipelineHandle pipeline, const uint32_t paramOffset)
 	{
 		std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) };
-		if (entry == nullptr || !*entry || partIndex >= (*entry)->parts.size())
+		if (entry == nullptr || !*entry || rendererIndex >= (*entry)->renderers.size())
 		{
 			return;
 		}
-		EffectPartDesc& layout{ (*entry)->parts[partIndex].layout };
-		layout.materialPipeline = pipeline;
-		layout.materialParamOffset = paramOffset;
+		EffectRendererDesc& renderer{ (*entry)->renderers[rendererIndex] };
+		renderer.materialPipeline = pipeline;
+		renderer.materialParamOffset = paramOffset;
+	}
+
+	void EffectFeature::SetRendererMesh(const EffectHandle handle, const uint32_t rendererIndex, const StaticMeshRenderResource* mesh)
+	{
+		std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) };
+		if (entry == nullptr || !*entry || rendererIndex >= (*entry)->renderers.size())
+		{
+			return;
+		}
+		EffectRendererDesc& renderer{ (*entry)->renderers[rendererIndex] };
+		if (mesh == nullptr || !mesh->IsValid())
+		{
+			renderer.meshVertexSrv = rhi::InvalidBindlessIndex;
+			renderer.meshIndexBuffer = 0;
+			renderer.meshIndexBytes = 0;
+			renderer.meshIndexCount = 0;
+			return;
+		}
+		uint32_t indexCount{ 0 };
+		for (const SubMesh& subMesh : mesh->SubMeshes())
+		{
+			indexCount = (std::max)(indexCount, subMesh.firstIndex + subMesh.indexCount); // 全サブメッシュを 1 draw で(連続前提)
+		}
+		renderer.meshVertexSrv = _device.GetSrvIndex(mesh->VertexBuffer());
+		renderer.meshIndexBuffer = _device.GetGpuAddress(mesh->IndexBuffer());
+		renderer.meshIndexBytes = mesh->IndexSizeInBytes();
+		renderer.meshIndexFormat = mesh->GetIndexFormat();
+		renderer.meshIndexCount = indexCount;
+	}
+
+	void EffectFeature::SetHiddenParts(const Span<const uint8_t> hidden)
+	{
+		_hiddenParts.assign(hidden.begin(), hidden.end());
 	}
 
 	void EffectFeature::UpdateState(const EffectHandle handle, const EffectInstanceState& state)
@@ -385,6 +541,9 @@ namespace zen
 			return;
 		}
 		_simulatedFrame = frameIndex + 1;
+		const bool paused{ _paused };
+		const bool snapshotWanted{ _snapshotRequested };
+		bool snapshotTaken{ false };
 
 		// 経過時間(view の時刻の差。巻き戻り・大きな飛びは 0..0.1 秒に丸める)。
 		const double now{ view.TimeSecondsPrecise() };
@@ -394,8 +553,11 @@ namespace zen
 		{
 			dt = fixedDt;
 		}
-		_lastTimeSeconds = now;
-		++_frameCounter;
+		_lastTimeSeconds = now; // 止めている間も更新する(再開した最初のフレームに止めていた時間を足さない)
+		if (!paused)
+		{
+			++_frameCounter;
+		}
 
 		const Matrix44f viewProj{ view.ViewProj() };
 		const Matrix44f invViewProj{ viewProj.InverseFast() };
@@ -410,6 +572,67 @@ namespace zen
 			}
 			EffectEntry& entry{ *entryPtr };
 			PollStats(entry, frameIndex);
+			PollSnapshot(entry, frameIndex);
+
+			// スナップショット: リスト・保存属性・表示をそのまま読み戻しバッファへ(属性の意味はエディタが cook のレイアウトで読む)。
+			const bool takeSnapshot{ snapshotWanted && entry.simulated && !entry.snapshotSlot.armed && EnsureSnapshotBuffer(entry) };
+			auto addSnapshotCopy = [&](const size_t partIndexForCopy, const RGBufferHandle lists, const RGBufferHandle particles,
+				const RGBufferHandle display)
+			{
+				struct SnapshotCopyData
+				{
+					RGBufferReadAccess lists{};
+					RGBufferReadAccess particles{};
+					RGBufferReadAccess display{};
+				};
+				graph.AddComputePass<SnapshotCopyData>(u8"EffectSnapshotCopy",
+					[&](ComputePassBuilder& builder, SnapshotCopyData& d)
+					{
+						d.lists = builder.Read(lists, rhi::PipelineAccess::CopySrc);
+						d.particles = builder.Read(particles, rhi::PipelineAccess::CopySrc);
+						d.display = builder.Read(display, rhi::PipelineAccess::CopySrc);
+						builder.SideEffect(); // 出力(読み戻しバッファ)はグラフ外
+					},
+					[readback = entry.snapshotReadback, range = entry.snapshotParts[partIndexForCopy]](
+						const RenderGraphRegistry& r, const SnapshotCopyData& d, rhi::CommandContext& ctx)
+					{
+						ctx.CopyBuffer(readback, range.lists, r.GetBuffer(d.lists), 0, range.listBytes);
+						ctx.CopyBuffer(readback, range.particles, r.GetBuffer(d.particles), 0, range.particleBytes);
+						ctx.CopyBuffer(readback, range.display, r.GetBuffer(d.display), 0, range.displayBytes);
+					});
+			};
+			auto armSnapshot = [&](const uint32_t aliveParity)
+			{
+				EffectEntry::SnapshotSlot& slot{ entry.snapshotSlot };
+				slot.armed = true;
+				slot.frameIndex = frameIndex;
+				slot.step = entry.step;
+				slot.time = entry.time;
+				slot.aliveParity = aliveParity;
+				snapshotTaken = true;
+			};
+
+			if (paused)
+			{
+				// 止めている: シミュレーションを積まない(描画は最後の状態のまま)。読み戻しだけは行う。
+				// 状態は前のグラフの最終状態のまま(current = final)。alive 列 = 最後のシミュレーションが詰めた列 = step & 1。
+				if (takeSnapshot)
+				{
+					for (size_t p = 0; p < entry.parts.size(); ++p)
+					{
+						const EffectPartGpu& part{ entry.parts[p] };
+						const RGBufferHandle particles{ graph.ImportBuffer(u8"EffectParticles", part.particles,
+							_device.GetBufferDesc(part.particles), part.particlesAccess, part.particlesAccess) };
+						const RGBufferHandle display{ graph.ImportBuffer(u8"EffectDisplay", part.display,
+							_device.GetBufferDesc(part.display), part.displayAccess, part.displayAccess) };
+						const RGBufferHandle lists{ graph.ImportBuffer(u8"EffectLists", part.lists,
+							_device.GetBufferDesc(part.lists), part.listsAccess, part.listsAccess) };
+						addSnapshotCopy(p, lists, particles, display);
+					}
+					armSnapshot(entry.step & 1u);
+				}
+				continue;
+			}
 			const bool recordStats{ _statsEnabled };
 			if (recordStats && !entry.statsReadback.IsValid())
 			{
@@ -491,6 +714,22 @@ namespace zen
 				base.parity = entry.step & 1u;
 				base.seed = PartSeed(entry.state.seed, part.layout.seedSalt);
 				base.inputBase = part.layout.inputBase;
+				base.ribbonBuffer = kNoTexture; // execute 時に UAV index を詰める(Ribbon が無ければ無効のまま)
+				base.storedUniqueIdOffset = part.layout.storedUniqueId;
+				base.storedRibbonIdOffset = part.layout.storedRibbonId;
+				// Mesh Renderer の indexed draw の枠(Finalize が alive と組にして引数を書く)。
+				uint32_t meshCounts[kMaxMeshDraws]{};
+				for (const EffectRendererDesc& renderer : entry.renderers)
+				{
+					if (renderer.part == partIndex && renderer.kind == kRendererKindMesh && renderer.drawSlot < kMaxMeshDraws)
+					{
+						meshCounts[renderer.drawSlot] = renderer.meshIndexCount;
+					}
+				}
+				base.meshDrawIndexCount0 = meshCounts[0];
+				base.meshDrawIndexCount1 = meshCounts[1];
+				base.meshDrawIndexCount2 = meshCounts[2];
+				base.meshDrawIndexCount3 = meshCounts[3];
 				base.depthWidth = depthWidth;
 				base.depthHeight = depthHeight;
 				base.spawnEnabled = entry.state.playing ? 1u : 0u;
@@ -509,6 +748,7 @@ namespace zen
 					RGBufferReadAccess argsIndirect{};
 					RGTextureSRV depth{};
 					RGBufferWriteAccess channels{};
+					RGBufferWriteAccess ribbon{};
 				};
 				rhi::Device* device{ &_device };
 				// bindless index は execute 時にしか確定しないので、ここで詰める。
@@ -521,6 +761,7 @@ namespace zen
 					if (d.argsUav.IsValid()) { c.argsBuffer = registry.GetUavIndex(d.argsUav); }
 					if (withDepth && d.depth.IsValid()) { c.depthTexture = registry.GetSrvIndex(d.depth); }
 					if (d.channels.IsValid()) { c.channelBuffer = registry.GetUavIndex(d.channels); }
+					if (d.ribbon.IsValid()) { c.ribbonBuffer = registry.GetUavIndex(d.ribbon); }
 					return c;
 				};
 
@@ -614,6 +855,34 @@ namespace zen
 				// 6. Evaluate(indirect): 表示値を詰めた順に書く
 				addIndirect(u8"EffectEvaluate", part.evaluate, kArgsEvaluateOffset, false, true, false); // Evaluate は emit できない
 
+				// 6'. Ribbon Renderer: 帯ごとの出生順に並べ、draw の引数を書く(1 グループ)。
+				RGBufferHandle ribbon{};
+				if (part.ribbon.IsValid())
+				{
+					ribbon = graph.ImportBuffer(u8"EffectRibbon", part.ribbon, _device.GetBufferDesc(part.ribbon), part.ribbonAccess, kDisplayDrawAccess);
+					part.ribbonAccess = kDisplayDrawAccess;
+					graph.AddComputePass<SimData>(u8"EffectRibbonSort",
+						[&](ComputePassBuilder& builder, SimData& d)
+						{
+							d.lists = builder.ReadWrite(lists, kSimulationAccess);
+							d.particles = builder.ReadWrite(particles, kSimulationAccess);
+							d.argsUav = builder.ReadWrite(args, kSimulationAccess);
+							d.ribbon = builder.ReadWrite(ribbon, kSimulationAccess);
+							builder.SideEffect();
+						},
+						[device, pipeline = _ribbonSortPipeline, fill](const RenderGraphRegistry& r, const SimData& d, rhi::CommandContext& ctx)
+						{
+							ctx.SetPipeline(pipeline);
+							UploadPassConstants(*device, ctx, fill(r, d, false));
+							ctx.Dispatch(1, 1, 1);
+						});
+				}
+
+				if (takeSnapshot)
+				{
+					addSnapshotCopy(partIndex, lists, particles, display);
+				}
+
 				// 統計: list ヘッダと表示位置を読み戻しバッファへ(描画用の遷移より前 = 最終状態を崩さない)。
 				if (recordStats && entry.statsReadback.IsValid())
 				{
@@ -649,12 +918,17 @@ namespace zen
 				{
 					RGBufferReadAccess args{};
 					RGBufferReadAccess display{};
+					RGBufferReadAccess ribbon{};
 				};
 				graph.AddComputePass<DrawPrepData>(u8"EffectDrawPrep",
 					[&](ComputePassBuilder& builder, DrawPrepData& d)
 					{
 						d.args = builder.Read(args, kArgsDrawAccess);
 						d.display = builder.Read(display, kDisplayDrawAccess);
+						if (ribbon.IsValid())
+						{
+							d.ribbon = builder.Read(ribbon, kDisplayDrawAccess);
+						}
 						builder.SideEffect();
 					},
 					[](const RenderGraphRegistry&, const DrawPrepData&, rhi::CommandContext&) {});
@@ -694,11 +968,19 @@ namespace zen
 				slot.time = entry.time;
 			}
 
+			if (takeSnapshot)
+			{
+				armSnapshot(1u - (entry.step & 1u)); // このフレームのシミュレーションが詰めた列(step は下で進める)
+			}
 			entry.prevLocalToWorld = entry.state.localToWorld;
 			entry.hasPrev = true;
 			entry.needsReset = false;
 			entry.simulated = true;
 			++entry.step;
+		}
+		if (snapshotTaken)
+		{
+			_snapshotRequested = false; // 読み戻せるインスタンスが無い間(ロード待ち)は次のフレームへ持ち越す
 		}
 	}
 
@@ -785,6 +1067,65 @@ namespace zen
 		entry.hasLatestStats = true;
 	}
 
+	void EffectFeature::PollSnapshot(EffectEntry& entry, const uint64_t frameIndex)
+	{
+		EffectEntry::SnapshotSlot& slot{ entry.snapshotSlot };
+		if (!slot.armed || frameIndex < slot.frameIndex + rhi::MaxFramesInFlight)
+		{
+			return;
+		}
+		slot.armed = false;
+		const void* mapped{ entry.snapshotReadback.IsValid() ? _device.GetMappedAddress(entry.snapshotReadback) : nullptr };
+		if (mapped == nullptr || entry.snapshotParts.size() != entry.parts.size())
+		{
+			return;
+		}
+		const std::byte* base{ static_cast<const std::byte*>(mapped) };
+		auto word = [](const std::byte* p, const uint64_t index) { uint32_t v{ 0 }; std::memcpy(&v, p + index * 4u, 4); return v; };
+
+		EffectSnapshot snapshot{};
+		snapshot.instance = entry.serial;
+		snapshot.step = slot.step;
+		snapshot.time = slot.time;
+		for (size_t p = 0; p < entry.parts.size(); ++p)
+		{
+			const EffectEntry::SnapshotPartRange& range{ entry.snapshotParts[p] };
+			const uint32_t capacity{ entry.parts[p].layout.capacity };
+			const std::byte* lists{ base + range.lists };
+			EffectPartSnapshot ps{};
+			ps.capacity = capacity;
+			// alive ×2 の列まで読めるときだけ(リストの寸法は cook の値。足りなければ空にする)。
+			if ((static_cast<uint64_t>(kListHeaderWords) + 2ull * capacity) * 4ull <= range.listBytes)
+			{
+				ps.alive = (std::min)(word(lists, slot.aliveParity), capacity);
+				ps.slots.resize(ps.alive);
+				const uint64_t first{ kListHeaderWords + static_cast<uint64_t>(slot.aliveParity) * capacity };
+				for (uint32_t i = 0; i < ps.alive; ++i)
+				{
+					ps.slots[i] = word(lists, first + i);
+				}
+			}
+			ps.particles.assign(base + range.particles, base + range.particles + range.particleBytes);
+			ps.display.assign(base + range.display, base + range.display + range.displayBytes);
+			snapshot.parts.push_back(std::move(ps));
+		}
+		entry.latestSnapshot = std::move(snapshot);
+		entry.hasSnapshot = true;
+	}
+
+	void EffectFeature::TakeSnapshots(std::vector<EffectSnapshot>& out)
+	{
+		for (std::unique_ptr<EffectEntry>& entry : _entries)
+		{
+			if (entry && entry->hasSnapshot)
+			{
+				out.push_back(std::move(entry->latestSnapshot));
+				entry->latestSnapshot = {};
+				entry->hasSnapshot = false;
+			}
+		}
+	}
+
 	void EffectFeature::CollectStats(std::vector<EffectStats>& out) const
 	{
 		for (const std::unique_ptr<EffectEntry>& entry : _entries)
@@ -838,12 +1179,28 @@ namespace zen
 			const Vector4f centerView{ view.WorldToView() * centerWorld };
 			const float viewDepth{ -centerView.GetZ() }; // RH: 前方 = -Z
 
-			for (const EffectPartGpu& part : entry.parts)
+			// Renderer ごとに 1 draw(同じ Part の粒を何通りにも描く)。同じ深度なので ID の昇順 = Renderer の並び順に描く。
+			for (const EffectRendererDesc& renderer : entry.renderers)
 			{
-				const uint32_t id{ 0x80000000u | (stableId++ & 0x7FFFFFFFu) }; // メッシュの ID 帯と重ねない
+				const uint32_t id{ 0x80000000u | (stableId++ & 0x7FFFFFFFu) }; // メッシュの ID 帯と重ねない(隠しても番号は進める)
+				if (renderer.part < _hiddenParts.size() && _hiddenParts[renderer.part] != 0)
+				{
+					continue; // プレビューの Hide / Solo(シミュレーションは続いている)
+				}
+				const bool isMesh{ renderer.kind == kRendererKindMesh };
+				const bool isRibbon{ renderer.kind == kRendererKindRibbon };
+				if (isMesh && (renderer.meshIndexCount == 0 || renderer.drawSlot >= kMaxMeshDraws))
+				{
+					continue; // メッシュ未解決
+				}
+				const EffectPartGpu& part{ entry.parts[renderer.part] };
+				if (isRibbon && !part.ribbon.IsValid())
+				{
+					continue;
+				}
 				// マテリアルがあり、粒用 PSO と共有パラメータバッファが揃っていればマテリアルで描く(無ければ組み込み)。
 				const uint32_t materialBufferSrv{ _materials != nullptr ? _materials->BufferSrvIndex() : rhi::InvalidBindlessIndex };
-				const bool useMaterial{ part.layout.materialPipeline.IsValid() && materialBufferSrv != rhi::InvalidBindlessIndex };
+				const bool useMaterial{ renderer.materialPipeline.IsValid() && materialBufferSrv != rhi::InvalidBindlessIndex };
 				SpritePushConstants push{};
 				push.gDisplayBuffer = part.displaySrv;
 				push.gPositionOffset = part.layout.displayPosition;
@@ -851,20 +1208,38 @@ namespace zen
 				push.gSizeOffset = part.layout.displaySize;
 				push.gRotationOffset = part.layout.displayRotation;
 				push.gVelocityOffset = part.layout.displayVelocity;
-				push.gFacing = part.layout.facing;
+				push.gFacing = renderer.facing;
 				push.gVelocityStretch = kVelocityStretch;
 				push.gExposureState = exposure.stateSrv;
 				push.gManualExposure = exposure.manual;
-				push.gSoftFadeDistance = GCVarEffectSoftFade.Get() != 0 ? part.layout.softFadeDistance : 0.0f;
+				push.gSoftFadeDistance = GCVarEffectSoftFade.Get() != 0 ? renderer.softFadeDistance : 0.0f;
 				push.gMaterialBufferIndex = useMaterial ? materialBufferSrv : 0u;
-				push.gMaterialParamOffset = useMaterial ? part.layout.materialParamOffset : 0u;
+				push.gMaterialParamOffset = useMaterial ? renderer.materialParamOffset : 0u;
 				push.gTimeSeconds = view.TimeSeconds();
 				push.gSubUVOffset = part.layout.displaySubUV;
-				push.gSubUVColumns = (std::max)(part.layout.subUVColumns, 1u);
-				push.gSubUVRows = (std::max)(part.layout.subUVRows, 1u);
-				DrawPacket packet{ DrawPacket::CreateDrawIndirect(StringId{ useMaterial ? u8"EffectSpriteMaterial" : u8"EffectSprite" },
-					useMaterial ? part.layout.materialPipeline : _spritePipeline,
-					part.args, kArgsDrawOffset, 1, MakeTranslucentSortKey(viewDepth, id)) };
+				push.gSubUVColumns = (std::max)(renderer.subUVColumns, 1u);
+				push.gSubUVRows = (std::max)(renderer.subUVRows, 1u);
+				push.gSizeScale = renderer.sizeScale;
+				push.gMeshVertexBuffer = isMesh ? renderer.meshVertexSrv : 0u;
+				push.gMeshVertexOffsetBytes = 0u;
+				push.gLit = renderer.lit;
+				push.gRibbonBuffer = isRibbon ? part.ribbonSrv : 0u;
+				push.gRibbonUvTiles = renderer.uvTiles;
+				const uint64_t sortKey{ MakeTranslucentSortKey(viewDepth, id) };
+				DrawPacket packet{ isMesh
+					? DrawPacket::CreateDrawIndexedIndirect(StringId{ useMaterial ? u8"EffectMeshMaterial" : u8"EffectMesh" },
+						useMaterial ? renderer.materialPipeline : _meshPipeline, part.args, ArgsMeshDrawOffset(renderer.drawSlot), 1, sortKey)
+					: isRibbon
+					? DrawPacket::CreateDrawIndirect(StringId{ useMaterial ? u8"EffectRibbonMaterial" : u8"EffectRibbon" },
+						useMaterial ? renderer.materialPipeline : _ribbonPipeline, part.args, kArgsRibbonDrawOffset, 1, sortKey)
+					: DrawPacket::CreateDrawIndirect(StringId{ useMaterial ? u8"EffectSpriteMaterial" : u8"EffectSprite" },
+						useMaterial ? renderer.materialPipeline : _spritePipeline, part.args, kArgsDrawOffset, 1, sortKey) };
+				if (isMesh)
+				{
+					packet.state.indexBuffer = renderer.meshIndexBuffer;
+					packet.state.indexBufferSizeInBytes = renderer.meshIndexBytes;
+					packet.state.indexFormat = renderer.meshIndexFormat;
+				}
 				packet.state.viewConstants = view.ViewConstants();
 				packet.SetPushConstants(push);
 				view.AddDrawPacket(DrawListTags::Translucent, std::move(packet));

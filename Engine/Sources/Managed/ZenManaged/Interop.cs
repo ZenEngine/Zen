@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 29; // v29: 起動構成の層ごとの指定(継承/指定/構成なし)と SetGameplayOpen
+    public const int Version = 34; // v34: simulation tick(FrameContext.Tick)+ GetGameSeed / CollectEntities / GetEntityStableKey / GetSpawnSerial
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -28,7 +28,13 @@ internal unsafe struct FrameContext
     // アクション入力(native InputSystem のスナップショット。未接続=count 0)。
     // ポインタは Update 呼び出しの間だけ有効=Input.BeginFrame が即コピーする。
     public int ActionCount;
-    public uint Padding0;
+    // v30: デバッグ Pause/Step(Docs/Design/PlayPause.md)。Advancing = このフレームでゲームを進めるか
+    // (0 = 止まったフレーム)。PauseRequested = Pause 要求(予約を含む。門が開いた瞬間に止める判定 §5 に使う)。
+    public byte Advancing;
+    public byte PauseRequested;
+    public ushort Padding0;
+    // v34: 完了した simulation tick 数(Docs/Design/GameVerificationLoop.md §3)。進めるフレームの Update 中は tick+1 番目を進めている。
+    public ulong Tick;
     public ScriptActionState* Actions;
 }
 
@@ -135,6 +141,39 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<int, ulong*, float*, float*, int*, int, int> CollectPlayerStarts;
     // v29: active world のゲーム用シミュレーションの門(GameFramework.md §4)。(open 0/1)
     public delegate* unmanaged<int, void> SetGameplayOpen;
+    // v31: Material Parameter Collection(Docs/Design/MaterialParameterCollection.md)。名前で値を読み書き。
+    // 戻り 1 = 成功 / 0 = 未ロード(要求済み)/ -1 = パラメータ名が無い。
+    public delegate* unmanaged<ulong, ulong, byte*, float, int> MaterialCollectionSetScalar;                      // (low, high, nameUtf8, value)
+    public delegate* unmanaged<ulong, ulong, byte*, float, float, float, float, int> MaterialCollectionSetVector; // (low, high, nameUtf8, x, y, z, w)
+    public delegate* unmanaged<ulong, ulong, byte*, float*, int> MaterialCollectionGet;                          // (low, high, nameUtf8, out[4])
+    // v32: 物理クエリ(Docs/Design/CollisionChannels.md のフィルタ)。outHit = float[7](位置 xyz / 法線 xyz / fraction)、
+    // outEntity = 結線元 Entity(不明 0)、outObjectChannel = 相手の種別。戻り 1 ヒット / 0 ミス / -1 物理(クエリ層)なし。
+    public delegate* unmanaged<float*, float*, float, int, uint, float*, ulong*, int*, int> PhysicsCastRay;                     // (origin, dir, maxDist, traceChannel, objectMask, outHit, outEntity, outChannel)
+    public delegate* unmanaged<float*, float*, float, uint, int, uint, float*, ulong*, int*, int> QueryCastRay;                 // (origin, dir, maxDist, layerMask, traceChannel, objectMask, outHit, outEntity, outChannel)
+    public delegate* unmanaged<float*, float*, float*, float*, float, uint, int, uint, float*, ulong*, int*, int> QueryCastBox; // (halfExtents, pos, rot xyzw, dir, maxDist, layerMask, traceChannel, objectMask, outHit, outEntity, outChannel)
+    // v33: Dynamic Material Instance(Docs/Design/DynamicMaterialInstance.md)。戻り値の意味は C++ ScriptNativeApi のコメント。
+    public delegate* unmanaged<ulong, ulong, ulong*, ulong*, int> MaterialDynamicCreate;                       // (parentLow, parentHigh, outLow, outHigh)
+    public delegate* unmanaged<ulong, ulong, ulong*, ulong*, int> MaterialDynamicGetParent;                    // (low, high, outLow, outHigh)
+    public delegate* unmanaged<ulong, ulong, byte*, float, int> MaterialDynamicSetScalar;                      // (low, high, nameUtf8, value)
+    public delegate* unmanaged<ulong, ulong, byte*, float, float, float, float, int> MaterialDynamicSetVector; // (low, high, nameUtf8, r, g, b, a)
+    public delegate* unmanaged<ulong, ulong, byte*, ulong, ulong, int> MaterialDynamicSetTexture;             // (low, high, nameUtf8, texLow, texHigh)
+    public delegate* unmanaged<ulong, ulong, byte*, float*, int> MaterialDynamicGetScalar;                     // (low, high, nameUtf8, out)
+    public delegate* unmanaged<ulong, ulong, byte*, float*, int> MaterialDynamicGetVector;                     // (low, high, nameUtf8, out[4])
+    public delegate* unmanaged<ulong, ulong, byte*, ulong*, ulong*, int> MaterialDynamicGetTexture;           // (low, high, nameUtf8, outLow, outHigh)
+    public delegate* unmanaged<ulong, ulong, int> MaterialDynamicClear;                                       // (low, high)
+    public delegate* unmanaged<ulong, ulong, ulong, ulong, int> MaterialDynamicCopy;                          // (dstLow, dstHigh, srcLow, srcHigh)
+    public delegate* unmanaged<ulong, ulong, ulong, ulong, ulong, ulong, float, int> MaterialDynamicInterpolate; // (dst, a, b, alpha)
+    public delegate* unmanaged<ulong, ulong, int, ulong, ulong, int> MeshSetMaterial;                         // (entity, serial, index, low, high)
+    public delegate* unmanaged<ulong, ulong, int, ulong*, ulong*, int> MeshGetMaterial;                       // (entity, serial, index, outLow, outHigh)
+    public delegate* unmanaged<ulong, ulong, int> MeshGetNumMaterials;                                        // (entity, serial)
+    // v34: 検証ループ(Docs/Design/GameVerificationLoop.md)。
+    public delegate* unmanaged<ulong> GetGameSeed;                              // active world の起動構成の seed(無ければ 0)
+    public delegate* unmanaged<ulong*, int, int> CollectEntities;               // (out, capacity) → 実個数
+    public delegate* unmanaged<ulong, byte*, ulong*, int> GetEntityStableKey;   // (entity, outKind 0=Spawned/1=Level, outValue) → 1 あり / 0 無し
+    public delegate* unmanaged<ulong> GetSpawnSerial;                           // 実行時生成の通し番号の現在値
+    public delegate* unmanaged<int, byte*, float, float, float, uint, uint, int, int> InputInject; // (player, nameUtf8, x, y, z, delayTicks, holdTicks, pressedEvent) → 1 注入 / 0 無い
+    public delegate* unmanaged<ulong, int, byte*, byte*, void> RuntimeOperationReply; // (requestId, ok, resultJsonUtf8, errorUtf8)
+    public delegate* unmanaged<ulong, byte*, int, int> GetEntityName;           // (entity, outUtf8, capacity) → バイト数(-1 = 無い)
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -178,6 +217,8 @@ internal unsafe struct ManagedApiTable
     // attach バッチ(v20): begin〜end の間に取り付いたスクリプトのライフサイクルを end でまとめて呼ぶ。
     public delegate* unmanaged<void> BeginAttachBatch;
     public delegate* unmanaged<void> EndAttachBatch;
+    // v34: ランタイム operation(GameVerificationLoop.md §7.1)。(requestId, nameUtf8, paramsJsonUtf8) → 1 受け付けた / 0 無い名前。
+    public delegate* unmanaged<ulong, byte*, byte*, int> RuntimeOperation;
 }
 
 /// <summary>native 関数表の保持と、managed から使いやすい形のラッパ。</summary>

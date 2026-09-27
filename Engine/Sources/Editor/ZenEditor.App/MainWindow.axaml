@@ -4,6 +4,7 @@
         xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
         xmlns:views="clr-namespace:ZenEditor.App.Views"
         xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+        xmlns:assetTools="clr-namespace:ZenEditor.AssetTools;assembly=ZenEditor.AssetTools"
              xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
         x:Class="ZenEditor.App.MainWindow"
         x:DataType="vm:MainWindowViewModel"
@@ -26,6 +27,13 @@
         <Style Selector="Button.playToggle.playing">
             <Setter Property="Foreground" Value="#E5705A" />
         </Style>
+        <!-- Pause 中はアクセント色、予約中(準備完了で止まる)は注意色で示す。 -->
+        <Style Selector="Button.pauseToggle.paused">
+            <Setter Property="Foreground" Value="#5AA9E6" />
+        </Style>
+        <Style Selector="Button.pauseToggle.reserved">
+            <Setter Property="Foreground" Value="#E5C07B" />
+        </Style>
         <!-- ランタイム接続状態のドット -->
         <Style Selector="Ellipse.statusDot">
             <Setter Property="Fill" Value="#6A7177" />
@@ -45,11 +53,11 @@
                            ToolTip.Tip="{Binding ProjectTooltip}" VerticalAlignment="Center" />
             </zui:EditorTitleBar.RightContent>
         </zui:EditorTitleBar>
-        <!-- ステータスバー(下端): 長時間処理(インポート/cook=Slangコンパイル・BC圧縮)の進捗。
-             処理が無いときは非表示(IsBusy=false)。 -->
-        <Border DockPanel.Dock="Bottom" Height="26" Background="#1A1D1F"
-                BorderBrush="#0F1113" BorderThickness="0,1,0,0"
-                IsVisible="{Binding StatusBar.IsBusy}">
+        <!-- ステータスバー(下端・常設): 長時間処理(インポート/cook=Slangコンパイル・BC圧縮)の進捗。
+             常に同じ高さで出しておく = 処理の始まり・終わりでレイアウトがずれない。暇なときは「準備完了」だけ。
+             cook は裏で進む処理なのでモーダルにはしない(待たせずに編集を続けられる)。 -->
+        <Border x:Name="StatusBarHost" DockPanel.Dock="Bottom" Height="26" Background="#1A1D1F"
+                BorderBrush="#0F1113" BorderThickness="0,1,0,0">
             <Grid ColumnDefinitions="Auto,*,Auto,160" Margin="10,0">
                 <TextBlock Grid.Column="0" Text="{Binding StatusBar.Title}" FontSize="11"
                            FontWeight="SemiBold" Foreground="#C7CDD2" VerticalAlignment="Center" />
@@ -63,6 +71,7 @@
                                Foreground="#6B7278" VerticalAlignment="Center" />
                 </StackPanel>
                 <ProgressBar Grid.Column="3" Height="6" Margin="10,0,0,0" VerticalAlignment="Center"
+                             IsVisible="{Binding StatusBar.IsBusy}"
                              Minimum="0" Maximum="{Binding StatusBar.Total}"
                              Value="{Binding StatusBar.Current}"
                              IsIndeterminate="{Binding StatusBar.IsIndeterminate}" />
@@ -72,6 +81,7 @@
              アセットエディタのタブ窓とタブを相互にドラッグで行き来できる(EditorTabHostPanel が共通実装)。 -->
         <!-- ShowMenuRow=False: アクティブタブのメニューは行を増やさず、タイトルバーのメニューを差し替えて出す。 -->
         <zui:EditorTabHostPanel x:Name="EditorTabs" PermanentTabTitle="{Binding LevelTabTitle}"
+                                PermanentTabIcon="{x:Static assetTools:AssetTypeIcons.Level}"
                                 PermanentTabIsDirty="{Binding IsLevelDirty}" ShowMenuRow="False">
             <zui:EditorTabHostPanel.PermanentContent>
                 <DockPanel>
@@ -92,21 +102,69 @@
                                     FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
                                     ToolTip.Tip="Redo (Ctrl+Y)" Command="{Binding RedoCommand}" />
                         </StackPanel>
-                        <!-- 中央: Play/Stop 兼用の 1 ボタン。実行中(IsPlaying)はグリフ ■・色を停止色に切り替える。 -->
+                        <!-- 中央: Play/Stop 兼用の 1 ボタン(PIE 専用)。実行中(IsPlaying)はグリフ ■・色を停止色に切り替える。
+                             横の ▾ = たまに使う起動方法(Standalone Game・将来の Launch On <実機>)。起動したものは接続時に
+                             名乗って右端の操作対象に自動で入る(起動と操作対象は別の操作。Docs/Design/RuntimeTargets.md §9)。 -->
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center"
                                     VerticalAlignment="Center" Spacing="4">
                             <Button Classes="shelf playToggle" Classes.playing="{Binding IsPlaying}"
                                     Content="{Binding PlayStopGlyph}"
                                     ToolTip.Tip="{Binding PlayStopTooltip}"
                                     Command="{Binding TogglePlayCommand}" />
+                            <!-- 中身なし = DropDownButton 自身の ▾ だけを出す(メニューを開くボタンの規約)。 -->
+                            <DropDownButton Classes="shelf" MinWidth="20" Padding="2,0"
+                                            ToolTip.Tip="ほかの起動方法">
+                                <DropDownButton.Flyout>
+                                    <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                        <MenuItem Header="Standalone Game で起動"
+                                                  Command="{Binding LaunchStandaloneCommand}"
+                                                  ToolTip.Tip="保存済みのレベルを cook して、別ウィンドウのゲームとして起動します(押すたびに 1 つ増えます)。起動したゲームは操作対象に自動で選ばれます。" />
+                                    </MenuFlyout>
+                                </DropDownButton.Flyout>
+                            </DropDownButton>
+                            <!-- デバッグ用 Pause / Step(Docs/Design/PlayPause.md §10)。操作対象が実行中のときだけ押せる(宛先=操作対象)。
+                                 押下状態 = Pause 要求あり。予約中(準備完了で止まる)は別の色。 -->
+                            <!-- 押下の見た目はクラスで出す(状態の真実はランタイム。ToggleButton は自分で値を書き換えるので使わない)。 -->
+                            <Button Classes="shelf pauseToggle" Classes.paused="{Binding IsPauseEffective}"
+                                    Classes.reserved="{Binding IsPauseReserved}"
+                                    Content="&#xE769;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                                    ToolTip.Tip="{Binding PauseTooltip}"
+                                    Command="{Binding TogglePauseCommand}" />
+                            <Button Classes="shelf" Content="&#xE893;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                                    ToolTip.Tip="1 フレーム進める (F10。Pause していなければ Pause してから進める)"
+                                    Command="{Binding StepCommand}" />
                         </StackPanel>
-                        <!-- 右: ランタイム接続状態 -->
+                        <!-- 右: 操作対象(今どのランタイムを操作しているか)。コンソール・スクリーンショット・Pause/Step の宛先。
+                             先頭の「Editor」は編集ビューポート(既定)。シーン同期はこの選択に関係なく常に Editor へ流れる。
+                             編集ビューポート以外のランタイムがあるときだけ出す(普段は従来の接続状態表示)。
+                             自分が起動したゲームは接続時に自動で選ばれる。落ちても別の候補へは切り替えない(○ のまま残る)。 -->
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                                     VerticalAlignment="Center" Margin="6,0" Spacing="6">
-                            <Ellipse Width="9" Height="9" Classes="statusDot"
-                                     Classes.connected="{Binding IsRuntimeConnected}" />
-                            <TextBlock Text="{Binding RuntimeStatusText}" FontSize="11"
-                                       Foreground="#9AA1A7" VerticalAlignment="Center" />
+                            <TextBlock Text="操作対象" FontSize="11" Foreground="#9AA1A7" VerticalAlignment="Center"
+                                       IsVisible="{Binding ShowTargetSelector}" />
+                            <ComboBox MinWidth="150" Height="26" MinHeight="0" FontSize="11" Padding="8,0"
+                                      IsVisible="{Binding ShowTargetSelector}"
+                                      ItemsSource="{Binding RuntimeTargets}"
+                                      SelectedItem="{Binding SelectedRuntimeTarget}"
+                                      VerticalAlignment="Center" VerticalContentAlignment="Center"
+                                      ToolTip.Tip="操作対象: コンソール・スクリーンショット・Pause/Step の宛先">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:RuntimeTargetItem">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding Detail}">
+                                            <Ellipse Width="8" Height="8" Classes="statusDot"
+                                                     Classes.connected="{Binding IsConnected}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <!-- 普段(編集ビューポートだけ)は従来の接続状態表示。 -->
+                            <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding !ShowTargetSelector}">
+                                <Ellipse Width="9" Height="9" Classes="statusDot"
+                                         Classes.connected="{Binding IsRuntimeConnected}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding RuntimeStatusText}" FontSize="11"
+                                           Foreground="#9AA1A7" VerticalAlignment="Center" />
+                            </StackPanel>
                         </StackPanel>
                     </Grid>
                 </Border>

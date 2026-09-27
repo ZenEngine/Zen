@@ -469,23 +469,86 @@ BuildKey = Hash(
    → RegistryMeta/索引の入力。
 4. resolve→cook 連鎖は in-progress セットで循環検出(検出 = エラー、無限再帰させない)。
 
-### 派生キャッシュの枠(BuildKey → ContentHash・[Marcelis])
+### 派生キャッシュ(記録 / 実体 / 共有段の 3 層・決定 2026-09-27)
 
-決定性(原則 7)+ BuildKey が揃うと、cooked は**内容アドレス可能**になる:
+決定性(原則 7)+ BuildKey が揃うと、cooked は**内容アドレス可能**になる。構造は
+UE Zen Server・Guerrilla GlobalStore・SOL-AVES(Phoenix Cache)が独立に到達した同じ三層に揃える:
 
 ```
-manifest: BuildKey → product ContentHash
-cache   : ContentHash → bytes(まずローカルディスク 1 段)
+記録(KVS) : StaticKey(primary) → 候補 ArtefactRecord[]
+              ArtefactRecord = { 依存の種類+状態+ハッシュ(auxiliary), 結果種別,
+                                 product ContentHash, ログ ContentHash, priority }
+実体(CAS) : ContentHash → bytes(product 本体・bulk チャンク・cook ログ。すべて不変)
+表(Manifest): AssetId → product ContentHash(ランタイム/スタンドアロン向け。§7)
 ```
 
-- cook 前に BuildKey でキャッシュ照会 → ヒットなら cook をスキップ(**ブランチ切替の再 cook が消える**)。
-- Guerrilla の GlobalStore(in-memory KV サーバ・"load anything"・共有ビルド・分散ベイク)は
-  この構造の共有段で、**キー設計さえ正しければ後付けできる**。v2 ではローカル 1 段のみ実装し、
-  共有段は非目標(§9)のまま枠だけ確保する。
+- 照会は「StaticKey で候補を引く → 各候補の auxiliary(記録した依存の現在値)を照合 →
+  一致した候補の ContentHash で CAS から実体化」。**現状の「前回マニフェスト 1 候補」方式を
+  N 候補へ一般化**したもの(ブランチの行き来・include 集合の揺れでヒットする)。
+- **不在も入力**: 依存エントリは `種類(パス / AssetId) × 状態(Present(hash) / Missing)` を持つ。
+  照合時のみ `Unknown`(アクセス拒否等で観測できず)があり、Unknown は再利用不可かつ
+  Missing として保存しない。BuildKey は種類と状態を含めて一意に符号化する。
+- **失敗も記録**: 決定的失敗(構文エラー等)は依存照合付きで記録(priority 0)。未解決参照は
+  参照が現れたら無効化(Missing の記録で自動)。タイムアウト/キャンセル/一時 I/O は記録しない。
+- **GC は到達可能性**: 保持する記録 → product → bulk → ログ を mark し、未到達の実体を sweep。
+  記録の期限切れは記録側の保持方針だけに適用し、実体を時刻で消さない(SOL-AVES が数か月の
+  改修で学んだ教訓)。公開順序は「実体を保存 → 揃ったことを確認 → 記録を原子的に公開」。
+  GC は cook が走っていない明示操作(単一書き手)として実装し、リースや猶予窓は並行化が
+  要求するまで持たない。pin(この版を保持する約束)は記録の保持方針であって物理ストアの分離
+  ではなく、バックアップの代わりにもならない。
+
+#### 共有段(決定・2026-09-27: 非目標から目標へ)
+
+AAA 規模の実運用(SOL-AVES: 27.5h → 8min、UE DDC、Guerrilla GS)は共有段が本体であり、
+**後付け可能な形にするだけでなく実装する**。ただし実装順は「ローカル 3 層 → 共有段」で、
+共有段は**ローカルだけで実装確認できる**ことを要件にする。
+
+```
+L1 メモリ            (プロセス内。既存 _cooked)
+L2 ローカルディスク   Intermediate/DerivedCache(記録)+ Cooked/cas(実体)
+L3 共有              ICacheStore 経由。read-through / write-through
+```
+
+- **ICacheStore(記録と実体の 2 面)**: `FindRecords(primaryKey)` / `PutRecord` /
+  `HasBlob(hash)` / `GetBlob` / `PutBlob`。バックエンドは差し替え可能:
+  1. **DirectoryCacheStore**(最初に実装): 任意のディレクトリ(ローカル・NAS・共有フォルダ)を
+     共有段として使う。**ローカル検証はこれで行う**: 同一マシンで別 Intermediate を持つ 2 つの
+     ワークスペースが同じディレクトリを指し、A で cook → B は cook せずヒット、を
+     単体テストと CLI(`zen cook --shared-cache <dir>`)の両方で固定する。
+  2. HTTP ストア(後段): 講演の Phoenix Cache / UE Zen Server 相当。DirectoryCacheStore と
+     同じテストを通すことを合格条件にする。
+- **鍵の機械横断性が前提**: StaticKey は既に内容ハッシュのみ(絶対パス無し)だが、
+  **依存エントリの Path は現状 `Path.GetFullPath` の絶対パス**で、これが BuildKey に入る
+  = 機械ごとに別鍵になる。依存エントリ拡張(上記)の時点でパスを**マウント相対の仮想パス**
+  (IContentMount のルート名 + 相対)へ変え、エンジンルート配下(ZnShaders 等)は
+  `engine:` 接頭で表す。これを守るテスト:「ワークスペースを別ドライブへ複製しても
+  BuildKey が同一」。
+- **遅延取得**: 記録がヒットしたら ContentHash だけを L2 の記録へ写し、実体は resolve が
+  要求した時に L3 から取る(SOL-AVES の「ビルド完了(仮)」)。ランタイム Manifest(§7)が
+  ContentHash で参照する設計なので追加の機構は不要。
+- **信頼境界**: 共有段の実体は「ハッシュが一致する」ことしか保証しない。書き手の認証と
+  記録の出どころ(署名付き manifest 等)は HTTP ストア導入時に決める。ハッシュ関数は
+  現状 xxHash128(AssetHash.Version=1)。信頼できない相手と共有する段階で BLAKE3 へ
+  切り替える(Version を上げれば全鍵が無効化される設計。両言語同時切替+golden 必須)。
+- **CI との接続**: CI の cook が L3 へ write-through するだけで、開発機のコンパイラ実行は
+  「CI が見ていない変更分」に限られる(講演の運用形)。
 - 依存の鮮度判定はファイル stat/ハッシュ再計算ではなく**索引(§8)を引く**
-  ([Marcelis]: ファイルを開く行為自体が 1.2μs+NTFS ロックで、400 万ファイル規模では
-  依存チェックが索引参照になっていることが cook 速度の本体)。M6 までは現行の
-  hash 照合で可・索引導入時に切替。
+  ([Marcelis]: 400 万ファイル規模では依存チェックが索引参照になっていることが cook 速度の
+  本体)。当面は現行の hash 照合で可・索引導入時に切替。
+
+#### 実装順(2026-09-27 合意)
+
+1. 照合ロジックの一本化(App の DepsStillMatch を Core の CookManifest へ)。
+2. 依存エントリ拡張: 種類(パス/AssetId)+ 状態(Present/Missing)+ 仮想パス化。BuildKey 符号化と
+   manifest 形式版を更新(旧 manifest は stale 扱い)。テスト: 不在のまま=再 cook しない /
+   追加=再 cook / 再起動跨ぎ / 削除検知 / アクセス拒否=Unknown で Missing に落ちない /
+   別ドライブ複製で BuildKey 同一。
+3. 記録と実体の分離: DerivedCache の記録が product コピーではなく ContentHash を指し、
+   実体は Cooked/cas に一本化(C++ の sibling cas/ 相対解決は不変)。到達可能性 GC(明示操作)。
+4. N 候補照合 + 失敗記録(結果種別を AssetCookResult に追加)+ cook ログを実体として保存。
+5. ランタイム Manifest(AssetId → ContentHash)を cook closure が出力。`--level` は manifest 1 つで起動。
+6. ICacheStore + DirectoryCacheStore(共有段のローカル検証)。
+7. HTTP ストア・認証・BLAKE3 切替(共有相手が信頼境界の外に出る時)。
 
 ---
 
@@ -556,9 +619,9 @@ hot reload の世代 swap・依存閉包の合流・Evict/再取得は全て Res
 
 ## 9. 非目標(明示)
 
-- **共有 KV ストア(GlobalStore 相当)/ VFS** — Guerrilla の三位一体(Indexer+GS+VFS)は
-  400 人×500GB のチーム規模が要求したもの。ソロ開発では**ローカル派生キャッシュ(§6)まで**。
-  決定性 + BuildKey + ContentHash の 3 点が守られている限り、共有段は純増設で後付けできる。
+- **VFS(ProjFS 等の仮想ファイルシステム)/ Detours 型 I/O フック** — Zen の cooker は
+  in-process で OpenSource を通すため不要。**共有 KV ストアは 2026-09-27 に非目標から
+  目標へ移した(§6 共有段)** — ローカルで検証可能な DirectoryCacheStore から始める。
 - **pack/チャンクコンテナ(IoStore 相当)** — 出荷物が存在してから。product が chunk 分割済みなら後付け可能。
 - **独自 DDL(.zschema 言語)** — 既存 reflection の生成強化で同じ場所に着く。
 - **path の canonical 化 / assets-as-entities / stringly-typed** — 採らない(先行事例の失敗)。

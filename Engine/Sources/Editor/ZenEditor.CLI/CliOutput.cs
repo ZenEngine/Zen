@@ -71,7 +71,9 @@ namespace ZenEditor.CLI
                 kind = outcome.Error.Kind,
                 message = outcome.Error.Message,
                 type = outcome.Error.Type,
+                hint = outcome.Error.Hint,
             },
+            change = (outcome.Result as IHasChange)?.Change,
             diagnostics = outcome.Diagnostics.Select(d => new { level = d.Level, message = d.Message }).ToArray(),
         };
 

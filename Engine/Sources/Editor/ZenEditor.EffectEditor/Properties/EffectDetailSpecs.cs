@@ -37,7 +37,7 @@ namespace ZenEditor.EffectEditor.Properties
         {
             public const string Root = "Effect.Root";
             public const string Part = "Effect.Part";
-            public const string Look = "Effect.Look";
+            public const string Renderer = "Effect.Renderer";
             public const string Spawner = "Effect.Spawner";
             public const string Reference = "Effect.Reference";
             public const string Module = "Effect.Module";
@@ -83,18 +83,48 @@ namespace ZenEditor.EffectEditor.Properties
                     shape = string.Empty;
                     break;
 
-                case EffectLookDetails look:
-                    classId = ClassIds.Look;
-                    title = "Look";
-                    AddEnum<EffectSpriteFacing>(fields, target, "facing", "Facing", "Look", () => look.Facing, v => look.Facing = v);
-                    AddFloat(fields, target, "softFade", "Soft fade (m)", "Look", () => look.SoftFade, v => look.SoftFade = v,
-                        min: 0, uiMax: 2, tip: "Fade near surfaces behind the sprite (0 = off)");
-                    AddInt(fields, target, "subUVColumns", "SubUV columns", "Flipbook", () => (long)look.SubUVColumns,
-                        v => look.SubUVColumns = v, min: 1, max: 64, tip: "Flipbook grid of the material's texture (1 × 1 = off)");
-                    AddInt(fields, target, "subUVRows", "SubUV rows", "Flipbook", () => (long)look.SubUVRows,
-                        v => look.SubUVRows = v, min: 1, max: 64);
-                    shape = string.Empty;
+                case EffectRendererDetails renderer:
+                {
+                    classId = ClassIds.Renderer;
+                    bool mesh = renderer.Kind == EffectRendererKind.Mesh;
+                    bool ribbon = renderer.Kind == EffectRendererKind.Ribbon;
+                    title = mesh ? "Mesh" : ribbon ? "Ribbon" : "Sprite";
+                    string category = title;
+                    AddBool(fields, target, "enabled", "Enabled", category, () => renderer.Enabled, v => renderer.Enabled = v);
+                    AddBool(fields, target, "lit", "Lit", category, () => renderer.Lit, v => renderer.Lit = v,
+                        tip: "Light the particles: the particle color becomes albedo (sun with shadows, sky, local lights). Off = the color is shown as is");
+                    if (ribbon)
+                    {
+                        AddFloat(fields, target, "sizeScale", "Width scale", category, () => renderer.SizeScale, v => renderer.SizeScale = v,
+                            min: 0, uiMax: 4, tip: "Ribbon width = particle Size.x × this");
+                        AddFloat(fields, target, "uvTiles", "UV tiles", category, () => renderer.UvTiles, v => renderer.UvTiles = v,
+                            min: 0, uiMax: 16, tip: "Texture repeats along one ribbon (u). Particles with the same RibbonId form one ribbon, in birth order");
+                    }
+                    else if (mesh)
+                    {
+                        AddEnum<EffectMeshOrientation>(fields, target, "orientation", "Orientation", category, () => renderer.Orientation,
+                            v => renderer.Orientation = v);
+                        AddFloat(fields, target, "sizeScale", "Size scale", category, () => renderer.SizeScale, v => renderer.SizeScale = v,
+                            min: 0, uiMax: 4, tip: "Uniform scale of the mesh = particle Size.x × this");
+                    }
+                    else
+                    {
+                        AddEnum<EffectSpriteFacing>(fields, target, "facing", "Facing", category, () => renderer.Facing, v => renderer.Facing = v);
+                        AddFloat(fields, target, "sizeScale", "Size scale", category, () => renderer.SizeScale, v => renderer.SizeScale = v,
+                            min: 0, uiMax: 4, tip: "Multiplies the particle size for this renderer (e.g. a large soft glow around a small core)");
+                    }
+                    AddFloat(fields, target, "softFade", "Soft fade (m)", category, () => renderer.SoftFade, v => renderer.SoftFade = v,
+                        min: 0, uiMax: 2, tip: "Fade near surfaces behind the particle (0 = off)");
+                    if (!mesh)
+                    {
+                        AddInt(fields, target, "subUVColumns", "SubUV columns", "Flipbook", () => (long)renderer.SubUVColumns,
+                            v => renderer.SubUVColumns = v, min: 1, max: 64, tip: "Flipbook grid of the material's texture (1 × 1 = off)");
+                        AddInt(fields, target, "subUVRows", "SubUV rows", "Flipbook", () => (long)renderer.SubUVRows,
+                            v => renderer.SubUVRows = v, min: 1, max: 64);
+                    }
+                    shape = title;
                     break;
+                }
 
                 case EffectSpawnerDetails spawner:
                     classId = ClassIds.Spawner;
@@ -140,12 +170,12 @@ namespace ZenEditor.EffectEditor.Properties
                 case EffectModuleDetails module:
                     classId = ClassIds.Module;
                     title = module.ModuleId;
-                    AddReadOnly(fields, target, "module", "Module", "Module", module.ModuleId);
-                    AddReadOnly(fields, target, "file", "File", "Module", module.FilePath ?? "(not found in the library)");
-                    AddReadOnly(fields, target, "reads", "Reads", "Attributes", module.Reads);
-                    AddReadOnly(fields, target, "writes", "Writes", "Attributes", module.Writes);
-                    AddReadOnly(fields, target, "parameters", "Parameters", "Module",
-                        $"{module.ParamCount} — edit them in the stack (expand the module row)");
+                    // パラメータはスタックの行の中で編集する。ここは他に見る場所が無い「どの属性を読み書きするか」だけ
+                    // (id・ファイルはスタックの名前のツールチップ)。
+                    AddReadOnly(fields, target, "reads", "Reads", "Attributes", module.Reads,
+                        tip: "Attributes this module reads (written by an earlier module or at birth)");
+                    AddReadOnly(fields, target, "writes", "Writes", "Attributes", module.Writes,
+                        tip: "Attributes this module writes (later modules and the look read them)");
                     shape = string.Empty;
                     break;
 
@@ -198,16 +228,17 @@ namespace ZenEditor.EffectEditor.Properties
             target.Slots[name] = new PropertyValueSlot(() => new ScalarValue(get()), v => set((v as ScalarValue)?.AsString() ?? string.Empty));
         }
 
-        private static void AddReadOnly(List<Property> fields, EffectDetailTarget target, string name, string display, string category, string value)
+        private static void AddReadOnly(List<Property> fields, EffectDetailTarget target, string name, string display, string category, string value,
+            string? tip = null)
         {
-            fields.Add(Describe(name, display, category, new ZnTypeRef { Kind = TypeKind.String }, readOnly: true));
+            fields.Add(Describe(name, display, category, new ZnTypeRef { Kind = TypeKind.String }, Meta(tip: tip), readOnly: true));
             target.Slots[name] = new PropertyValueSlot(() => new ScalarValue(value), _ => { });
         }
 
         private static void AddBool(List<Property> fields, EffectDetailTarget target, string name, string display, string category,
-            Func<bool> get, Action<bool> set)
+            Func<bool> get, Action<bool> set, string? tip = null)
         {
-            fields.Add(Describe(name, display, category, new ZnTypeRef { Kind = TypeKind.Bool }));
+            fields.Add(Describe(name, display, category, new ZnTypeRef { Kind = TypeKind.Bool }, Meta(tip: tip)));
             target.Slots[name] = new PropertyValueSlot(() => new ScalarValue(get()), v => set((v as ScalarValue)?.AsBool() ?? false));
         }
 

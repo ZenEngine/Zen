@@ -15,6 +15,8 @@ namespace ZenEditor.Core.Assets
         [ZnProperty] public List<EntityRecord> Children { get; set; } = new();
         /// <summary>永続の可視フラグ(<see cref="Entity.Visible"/>)。旧ファイルは省略 = true。</summary>
         [ZnProperty] public bool Visible { get; set; } = true;
+        /// <summary>アウトライナーのフォルダ(<see cref="Entity.FolderPath"/>)。旧ファイルは省略 = フォルダ無し。</summary>
+        [ZnProperty] public string FolderPath { get; set; } = string.Empty;
     }
 
     /// <summary>コンポーネント 1 個の永続形。Fields は <see cref="StructValueTaggedCodec"/> の ZTBS
@@ -56,7 +58,10 @@ namespace ZenEditor.Core.Assets
 
         private static EntityRecord CaptureEntity(Entity entity, TypeRegistry schema)
         {
-            var record = new EntityRecord { Id = entity.Id.Value, Name = entity.Name, Visible = entity.Visible };
+            var record = new EntityRecord
+            {
+                Id = entity.Id.Value, Name = entity.Name, Visible = entity.Visible, FolderPath = entity.FolderPath,
+            };
             foreach (ComponentInstance component in entity.Components)
             {
                 if (component.DerivedFrom != null)
@@ -128,7 +133,12 @@ namespace ZenEditor.Core.Assets
 
         private static Entity HydrateEntity(EntityRecord record, EntityFactory factory, List<ComponentInstance> synthesized)
         {
-            var entity = new Entity(record.Name) { Id = new EntityId(record.Id), Visible = record.Visible };
+            var entity = new Entity(record.Name)
+            {
+                Id = new EntityId(record.Id),
+                Visible = record.Visible,
+                FolderPath = EntityFolderPath.Normalize(record.FolderPath),
+            };
             bool legacyCollision = false;
             foreach (ComponentRecord componentRecord in record.Components)
             {

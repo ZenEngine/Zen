@@ -16,6 +16,8 @@
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/RayTracingScene.h>
+#include <ZnRenderer/TerrainFeature.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/RenderView.h>
@@ -26,6 +28,12 @@
 
 namespace zen
 {
+	namespace
+	{
+		static CVarInt GCVarTerrainWorldDataView(u8"r.Terrain.WorldDataView", 10,
+			u8"表示モード Terrain WorldData(38)で重ねる WorldData 層のスロット: 0 Height 1 Slope 2 Curvature 3 MaterialId 4 Flow 5 Occlusion 6 DistWater 7 DistRoad 8 DistObject 9 Occupancy 10-13 Paint0..3 14 BiomeId 15 BiomeWeight");
+	}
+
 	void DebugViewNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		// Exposure(AfterPostProcess+150。Main/DebugView 共通)の後 = 露出を掛けて表示するモードが同じ成果を読む。
@@ -90,6 +98,12 @@ namespace zen
 			const float nearPlane{ viewToClipM[14] };
 
 			DebugViewInputs inputs{};
+			// 地形 WorldData ビュー(38): 最初の地形の層を r.Terrain.WorldDataView のスロットで表示する。
+			if (scene != nullptr && debugViewValue == static_cast<int32_t>(DebugViewMode::TerrainWorldData))
+			{
+				inputs.terrainWorldData = scene->GetTerrainFeature().FirstWorldData();
+				inputs.terrainWorldDataSlot = static_cast<uint32_t>(std::clamp(GCVarTerrainWorldDataView.Get(), 0, 15));
+			}
 			inputs.albedo = gbuffer.baseColor;
 			inputs.normal = gbuffer.normal;
 			inputs.rm = gbuffer.rm;

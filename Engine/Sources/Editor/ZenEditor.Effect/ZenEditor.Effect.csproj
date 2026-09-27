@@ -18,6 +18,8 @@
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
+    <!-- Mesh Renderer の参照先(StaticMeshAsset)。 -->
+    <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
   </ItemGroup>
 
   <ItemGroup>

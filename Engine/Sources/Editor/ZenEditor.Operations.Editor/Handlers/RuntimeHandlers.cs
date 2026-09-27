@@ -13,20 +13,56 @@ namespace ZenEditor.Operations.Editor.Handlers
     /// <summary>
     /// ランタイムへの要求/応答相関(requestId)。EditorLink は 1 型 1 ハンドラなので、応答 Reader の購読は
     /// このシングルトンが 1 回だけ行い、pending を requestId で解決する。切断時は pending を全部失敗させる。
+    /// 宛先は操作対象(シェルフで選んだランタイム。Docs/Design/RuntimeTargets.md §8)。応答は全ターゲットから受ける
+    /// (requestId はこのエディタ内で一意なので取り違えない)。
     /// </summary>
     public sealed class RuntimeRequestBridge : IDisposable
     {
         private readonly RuntimeChannel _channel;
         private readonly ConcurrentDictionary<ulong, TaskCompletionSource<ConsoleCommandResultMsgReader>> _console = new();
         private readonly ConcurrentDictionary<ulong, TaskCompletionSource<ViewportCaptureReadyMsgReader>> _captures = new();
+        private readonly ConcurrentDictionary<ulong, TaskCompletionSource<RuntimeOperationResult>> _operations = new();
         private long _nextId;
 
         public RuntimeRequestBridge(RuntimeChannel channel)
         {
             _channel = channel;
-            _channel.On<ConsoleCommandResultMsgReader>(m => Complete(_console, m.RequestId, m));
-            _channel.On<ViewportCaptureReadyMsgReader>(m => Complete(_captures, m.RequestId, m));
+            _channel.OnTarget<ConsoleCommandResultMsgReader>((_, m) => Complete(_console, m.RequestId, m));
+            _channel.OnTarget<ViewportCaptureReadyMsgReader>((_, m) => Complete(_captures, m.RequestId, m));
+            _channel.OnTarget<RuntimeOperationResultMsgReader>((_, m) =>
+                Complete(_operations, m.RequestId, new RuntimeOperationResult(m.Ok != 0, m.ResultJson, m.Error)));
         }
+
+        /// <summary>
+        /// operation をランタイムへ委譲し、応答(ok / result JSON / error)を待つ(Docs/Design/GameVerificationLoop.md §7.1)。
+        /// ランタイムはフレーム先頭で要求を取り出し、tick を待つものは完了したフレームの終わりで返す。
+        /// </summary>
+        public async Task<RuntimeOperationResult> ExecuteRuntimeOperationAsync(string name, string paramsJson, CancellationToken ct)
+        {
+            ulong id = NextRequestId();
+            var tcs = new TaskCompletionSource<RuntimeOperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _operations[id] = tcs;
+            try
+            {
+                await _channel.SendRuntimeOperationAsync(_channel.OperationTarget, id, name, paramsJson).ConfigureAwait(false);
+                using CancellationTokenRegistration reg = ct.Register(() => tcs.TrySetCanceled(ct));
+                return await tcs.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                _operations.TryRemove(id, out _);
+            }
+        }
+
+        /// <summary>コンソール/メインビューポートのキャプチャの宛先(操作対象。無ければ null = 未接続)。</summary>
+        public RuntimeTarget? OperationTarget => _channel.OperationTarget;
+
+        /// <summary>
+        /// キャプチャの宛先。シーンペイン(sessionId != 0)とアセットプレビュー窓は編集ビューポートにしか無いので固定、
+        /// メインビューポートは操作対象。
+        /// </summary>
+        public RuntimeTarget? CaptureTarget(ulong sessionId, bool assetPreview) =>
+            assetPreview || sessionId != 0 ? _channel.EditorViewportTarget : _channel.OperationTarget;
 
         public ulong NextRequestId() => (ulong)Interlocked.Increment(ref _nextId);
 
@@ -37,7 +73,7 @@ namespace ZenEditor.Operations.Editor.Handlers
             _console[id] = tcs;
             try
             {
-                await _channel.SendConsoleCommandAsync(line, id).ConfigureAwait(false);
+                await _channel.SendConsoleCommandAsync(_channel.OperationTarget, line, id).ConfigureAwait(false);
                 using CancellationTokenRegistration reg = ct.Register(() => tcs.TrySetCanceled(ct));
                 return await tcs.Task.ConfigureAwait(false);
             }
@@ -55,7 +91,8 @@ namespace ZenEditor.Operations.Editor.Handlers
             _captures[id] = tcs;
             try
             {
-                await _channel.SendCaptureViewportAsync(id, sessionId, maxWidth, maxHeight, assetPreview).ConfigureAwait(false);
+                await _channel.SendCaptureViewportAsync(CaptureTarget(sessionId, assetPreview), id, sessionId, maxWidth,
+                    maxHeight, assetPreview).ConfigureAwait(false);
                 using CancellationTokenRegistration reg = ct.Register(() => tcs.TrySetCanceled(ct));
                 return await tcs.Task.ConfigureAwait(false);
             }
@@ -75,20 +112,27 @@ namespace ZenEditor.Operations.Editor.Handlers
 
         public void Dispose()
         {
-            _channel.Off<ConsoleCommandResultMsgReader>();
-            _channel.Off<ViewportCaptureReadyMsgReader>();
+            _channel.OffTarget<ConsoleCommandResultMsgReader>();
+            _channel.OffTarget<ViewportCaptureReadyMsgReader>();
+            _channel.OffTarget<RuntimeOperationResultMsgReader>();
         }
     }
 
+    /// <summary>ランタイムへ委譲した operation の応答(RuntimeOperationResultMsg)。</summary>
+    public sealed record RuntimeOperationResult(bool Ok, string ResultJson, string Error);
+
     /// <summary><c>console.exec</c> — requestId 相関でランタイムの結果文字列を返す(ログ差分に頼らない)。</summary>
-    internal sealed class ConsoleExecHandler(RuntimeRequestBridge bridge, Core.Services.IRuntimeProcessProvider runtime)
+    internal sealed class ConsoleExecHandler(RuntimeRequestBridge bridge)
         : IOperationHandler<ConsoleExecRequest, ConsoleExecResponse>
     {
         public async Task<ConsoleExecResponse> HandleAsync(ConsoleExecRequest request, OperationContext context)
         {
-            if (runtime.RuntimeProcessId == null)
+            if (bridge.OperationTarget is not { IsConnected: true })
             {
-                throw new OperationException("The runtime is not running (no embedded viewport).", OperationExitCode.EditorNotConnected);
+                throw new OperationException(bridge.OperationTarget == null
+                    ? "The runtime is not running (no embedded viewport)."
+                    : $"The selected runtime target '{bridge.OperationTarget.DisplayName}' is disconnected.",
+                    OperationExitCode.EditorNotConnected);
             }
             if (string.IsNullOrWhiteSpace(request.Line))
             {
@@ -100,14 +144,20 @@ namespace ZenEditor.Operations.Editor.Handlers
     }
 
     /// <summary><c>viewport.screenshot</c> — ランタイムで PNG 化された絵を受け取り、ファイルへ保存して返す。</summary>
-    internal sealed class ViewportScreenshotHandler(RuntimeRequestBridge bridge, Core.Services.IRuntimeProcessProvider runtime)
+    internal sealed class ViewportScreenshotHandler(RuntimeRequestBridge bridge)
         : IOperationHandler<ViewportScreenshotRequest, ViewportScreenshotResponse>
     {
         public async Task<ViewportScreenshotResponse> HandleAsync(ViewportScreenshotRequest request, OperationContext context)
         {
-            if (runtime.RuntimeProcessId == null)
+            bool previewRequested = request.Preview is not null;
+            RuntimeTarget? target = bridge.CaptureTarget(previewRequested ? (ulong)request.Preview!.Value : (ulong)request.View,
+                previewRequested);
+            if (target is not { IsConnected: true })
             {
-                throw new OperationException("The runtime is not running (no embedded viewport).", OperationExitCode.EditorNotConnected);
+                throw new OperationException(target == null
+                    ? "The runtime is not running (no embedded viewport)."
+                    : $"The selected runtime target '{target.DisplayName}' is disconnected.",
+                    OperationExitCode.EditorNotConnected);
             }
             uint maxW = (uint)Math.Clamp(request.MaxWidth, 64, 1920);
             uint maxH = (uint)Math.Clamp(request.MaxHeight, 64, 1080);

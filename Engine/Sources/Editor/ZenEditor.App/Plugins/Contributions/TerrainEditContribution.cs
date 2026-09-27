@@ -187,6 +187,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 _toolState.MoveLayerToRequested += (id, index) => Dispatcher.UIThread.Post(() => MoveLayerTo(id, index));
                 _toolState.LayerEdited += layer => Dispatcher.UIThread.Post(() => OnLayerEditedInDetails(layer));
                 _toolState.ErosionBakeRequested += options => Dispatcher.UIThread.Post(() => BakeErosion(options));
+                _toolState.TerrainAssetChanged += terrain => Dispatcher.UIThread.Post(() => NotifyTerrainChanged(terrain));
             }
             _channel.On<ZenEditor.Generated.Cpp.TerrainEditSectorDeltaMsgReader>(msg =>
             {
@@ -644,6 +645,27 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             _terrain = terrain;
             RefreshTarget();
+        }
+
+        /// <summary>
+        /// 地形アセットがブラシ以外の経路(レベルの TerrainSplineComponent の同期 = §13.2)で変わった。ブラシモードで
+        /// なくても表示へ反映するため、未アタッチなら今の地形をアタッチしてからライブ cook を予約する。別の地形を
+        /// 編集中なら何もしない(その地形は保存 → 再 cook で反映)。
+        /// </summary>
+        internal void NotifyTerrainChanged(TerrainAsset terrain)
+        {
+            if (_terrain == null)
+            {
+                AttachTerrain(terrain); // RefreshTarget が指紋の基準を「変更後」で取るので、ここで明示的に予約する
+                RequestLiveCook("地形スプラインの変更");
+                return;
+            }
+            if (!ReferenceEquals(_terrain, terrain))
+            {
+                _log.Log(LogLevel.Info, "別の地形を編集中のため、地形スプラインの変更は保存 → 再 cook で反映されます", "TerrainEdit");
+                return;
+            }
+            CheckLiveSignature();
         }
 
         /// <summary>テスト用: base 補正の範囲(セクタ数)を与える(実機では SessionBegan が与える)。</summary>
@@ -1152,6 +1174,26 @@ namespace ZenEditor.App.Plugins.Contributions
             });
             PublishLayers(target);
             CheckLiveSignature();
+            if (brush.Target == FoliageBrushContribution.Target)
+            {
+                return; // 植生ブラシ(§13.9)の書けるか/表示は FoliageBrushContribution が持つ
+            }
+            if (brush.Target != 0)
+            {
+                // WorldData ペイント(§13.5): 層に束縛しない。書ける = ハイトマップがある(bulk は塗るときに確保)。
+                bool paintable = _terrain.SourceWidth > 0 && _terrain.SourceHeight > 0;
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { CanWrite = paintable });
+                string paintText = paintable
+                    ? $"塗る: {_terrain.WorldDataPaintName(brush.Target - 1)}"
+                    : "塗る: 地形にハイトマップがありません";
+                _viewport.SetTerrainBrushTarget(new ViewportService.TerrainBrushTargetInfo(paintText, paintable, false));
+                if (paintText != _lastTargetText)
+                {
+                    _lastTargetText = paintText;
+                    _log.Log(LogLevel.Info, $"地形ブラシ: {paintText}", "TerrainEdit");
+                }
+                return;
+            }
             string text = TerrainBrushTargeting.Describe(target);
             _viewport.SetTerrainBrushTarget(new ViewportService.TerrainBrushTargetInfo(
                 text, target.CanWrite, target.Reason == TerrainBrushBlockReason.NoPaintLayer));
@@ -1190,7 +1232,12 @@ namespace ZenEditor.App.Plugins.Contributions
             string name = _registry != null && _registry.TryGetAsset(_terrain.AssetId, out AssetRecord record)
                 ? System.IO.Path.GetFileNameWithoutExtension(record.Path)
                 : _terrain.AssetId.ToString();
-            _toolState.Publish(name, rows, target.Layer);
+            var paintNames = new string[TerrainAsset.WorldDataPaintCount];
+            for (int k = 0; k < paintNames.Length; k++)
+            {
+                paintNames[k] = _terrain.WorldDataPaintName(k);
+            }
+            _toolState.Publish(name, rows, target.Layer, paintNames);
         }
 
         /// <summary>「Paint 層を追加」: 地形に Paint 層を足して書き込み先に選ぶ(保存で確定)。</summary>
@@ -1257,6 +1304,31 @@ namespace ZenEditor.App.Plugins.Contributions
                 Category = "Terrain",
                 ExternallyInvocable = true,
                 Execute = _ => _viewport.SetTerrainBrushEnabled(!_viewport.TerrainBrush.Enabled),
+            });
+            // 塗る(WorldData ペイント。§13.5)。引数なし = 属性 0(Density)。パネルの ComboBox で属性を変えられる。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.PaintTool",
+                Title = "Terrain Paint Tool (WorldData)",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                Execute = _ =>
+                {
+                    byte target = _viewport.TerrainBrush.Target != 0 ? _viewport.TerrainBrush.Target : (byte)1;
+                    _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = target });
+                },
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Terrain.NextPaintAttribute",
+                Title = "Terrain Paint Tool: Next Attribute",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                Execute = _ =>
+                {
+                    byte next = (byte)(_viewport.TerrainBrush.Target % TerrainAsset.WorldDataPaintCount + 1);
+                    _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = next });
+                },
             });
             // [ / ](ビューポート内はランタイムが転送)= 半径を 1 段(×1.25)小さく / 大きく。
             _commands.Register(new CommandDescriptor

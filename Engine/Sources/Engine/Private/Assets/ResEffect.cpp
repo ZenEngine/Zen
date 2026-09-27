@@ -34,11 +34,21 @@ namespace zen
 		Span<const uint8_t> bytes{};
 		Span<const uint8_t> inputInitial{};
 		Span<const EffectProductInputCopy> inputCopies{};
+		Span<const EffectProductRenderer> renderers{};
 		if (!ResolveInto(*view, root.parts, parts) || !ResolveInto(*view, root.inputs, inputs)
 			|| !ResolveInto(*view, root.bytes, bytes) || !ResolveInto(*view, root.inputInitial, inputInitial)
-			|| !ResolveInto(*view, root.inputCopies, inputCopies))
+			|| !ResolveInto(*view, root.inputCopies, inputCopies) || !ResolveInto(*view, root.renderers, renderers))
 		{
 			return false;
+		}
+		for (const EffectProductRenderer& renderer : renderers)
+		{
+			if (renderer.part >= parts.size())
+			{
+				ZEN_LOG(LogEffectAsset, Error, u8"Effect '{Path}': Renderer が無い Part {Index} を指しています(再 cook が必要)",
+					ctx.path, renderer.part);
+				return false;
+			}
 		}
 
 		std::vector<std::array<std::vector<std::byte>, static_cast<size_t>(PartKernel::Count)>> partKernels(parts.size());
@@ -84,6 +94,7 @@ namespace zen
 		_bytes = bytes;
 		_inputInitial = inputInitial;
 		_inputCopies = inputCopies;
+		_renderers = renderers;
 		_partKernels = std::move(partKernels);
 		return true;
 	}

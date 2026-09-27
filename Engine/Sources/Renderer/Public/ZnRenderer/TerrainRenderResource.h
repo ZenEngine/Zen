@@ -261,6 +261,13 @@ namespace zen
 		/** WorldData 参照(全ノード常駐。origin は resource 座標)。テーブル未生成なら IsValid()=false。 */
 		[[nodiscard]] const TerrainWorldDataGpu& WorldData() const noexcept { return _worldData; }
 
+		/**
+		* WorldData の u8 追加層(スロット 4..15)1 ノードぶん(257²)を上書きする(エディタの WorldData ペイント。
+		* ProceduralLandscape.md §13.5)。層のテクスチャが無ければ作り、行テーブルの SRV を書き換える(次フレームから
+		* サンプラ/地表合成/実行時生成が読む)。nodeIndex / slot が範囲外・data が短い = false。
+		*/
+		bool UploadWorldDataLayer(rhi::Device& device, GpuUploadManager& uploads, uint32_t nodeIndex, uint32_t slot, Span<const uint8_t> data);
+
 	private:
 		uint64_t _serial{ 0 };
 		std::vector<TerrainNodeRenderResource> _nodes{};

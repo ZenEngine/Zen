@@ -18,7 +18,10 @@
         </TreeView.Styles>
         <TreeView.ItemTemplate>
             <TreeDataTemplate DataType="vm:TreeItem" ItemsSource="{Binding Children}">
-                <TextBlock Text="{Binding NameText}" />
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Image Source="{Binding Icon}" Width="16" Height="16" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding NameText}" VerticalAlignment="Center" />
+                </StackPanel>
             </TreeDataTemplate>
         </TreeView.ItemTemplate>
     </TreeView>

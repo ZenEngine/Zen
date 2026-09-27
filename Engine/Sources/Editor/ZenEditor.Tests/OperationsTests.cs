@@ -15,6 +15,8 @@ using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
 using ZenEditor.Operations.Hosting;
 
+[assembly: OperationGroup("test", "test operations")]
+
 namespace ZenEditor.Tests
 {
     /// <summary>
@@ -117,16 +119,85 @@ namespace ZenEditor.Tests
             }
         }
 
-        [Operation("test.gated", Capabilities = new[] { "eval" })]
+        [Operation("test.gated", Description = "gated", Capabilities = new[] { "eval" })]
         public sealed record GatedRequest : IOperationRequest<EchoResponse>;
+
+        [Operation("test.hinted", Description = "fails with a hint", ReadOnly = false)]
+        public sealed record HintedRequest : IOperationRequest<EchoResponse>;
+
+        internal sealed class HintedHandler : IOperationHandler<HintedRequest, EchoResponse>
+        {
+            public Task<EchoResponse> HandleAsync(HintedRequest request, OperationContext context)
+                => throw new OperationException("nope") { Hint = "try test.echo instead" };
+        }
 
         private static (OperationInvoker Invoker, OperationCatalog Catalog) Host(params string[] capabilities)
         {
             var services = new ServiceCollection();
             services.AddOperationHandler<EchoRequest, EchoResponse, EchoHandler>();
+            services.AddOperationHandler<HintedRequest, EchoResponse, HintedHandler>();
             ServiceProvider provider = services.BuildServiceProvider();
             OperationCatalog catalog = OperationCatalog.From(typeof(OperationsTests).Assembly);
             return (new OperationInvoker(provider, new HashSet<string>(capabilities)), catalog);
+        }
+
+        //--- AgentOperations.md: hint / policy / group ---
+
+        [Fact]
+        public async Task Invoker_OperationException_CarriesHint_IntoEnvelopeAndJsonRpc()
+        {
+            (OperationInvoker invoker, OperationCatalog catalog) = Host();
+            catalog.TryGet("test.hinted", out OperationDescriptor hinted);
+            OperationOutcome outcome = await invoker.InvokeAsync(hinted, new HintedRequest());
+            Assert.False(outcome.Ok);
+            Assert.Equal("try test.echo instead", outcome.Error!.Hint);
+
+            JsonNode envelope = JsonSerializer.SerializeToNode(CliOutput.Envelope(outcome), OperationSchema.Json)!;
+            Assert.Equal("try test.echo instead", envelope["error"]!["hint"]!.GetValue<string>());
+
+            JsonObject rpc = ZenEditor.Operations.JsonRpc.JsonRpcCodec.FromOutcome(1, outcome);
+            OperationOutcome back = ZenEditor.Operations.JsonRpc.JsonRpcCodec.ToOutcome(hinted, rpc);
+            Assert.Equal("try test.echo instead", back.Error!.Hint);
+        }
+
+        [Fact]
+        public async Task Invoker_Policy_DeniesBeforeHandler_SameForEveryEntrance()
+        {
+            var services = new ServiceCollection();
+            services.AddOperationHandler<EchoRequest, EchoResponse, EchoHandler>();
+            ServiceProvider provider = services.BuildServiceProvider();
+            OperationCatalog catalog = OperationCatalog.From(typeof(OperationsTests).Assembly);
+            catalog.TryGet("test.echo", out OperationDescriptor echo);
+            catalog.TryGet("test.hinted", out OperationDescriptor hinted);
+
+            var byName = new OperationInvoker(provider, policy: new OperationPolicy().Deny("test.echo"));
+            OperationOutcome denied = await byName.InvokeAsync(echo, new EchoRequest());
+            Assert.Equal(OperationErrorKind.PolicyDenied, denied.Error!.Kind);
+            Assert.Equal(OperationExitCode.PolicyDenied, denied.ExitCode);
+            Assert.NotNull(denied.Error.Hint);
+            Assert.Equal(ZenEditor.Operations.JsonRpc.JsonRpcError.PolicyDenied,
+                ZenEditor.Operations.JsonRpc.JsonRpcError.FromKind(OperationErrorKind.PolicyDenied));
+
+            var byGroup = new OperationInvoker(provider, policy: new OperationPolicy().Deny("test"));
+            Assert.Equal(OperationErrorKind.PolicyDenied, (await byGroup.InvokeAsync(echo, new EchoRequest())).Error!.Kind);
+
+            var readOnly = new OperationInvoker(provider, policy: new OperationPolicy { ReadOnly = true });
+            Assert.True((await readOnly.InvokeAsync(echo, new EchoRequest())).Ok); // ReadOnly=true の op は通る
+            Assert.Equal(OperationErrorKind.PolicyDenied, (await readOnly.InvokeAsync(hinted, new HintedRequest())).Error!.Kind);
+        }
+
+        [Fact]
+        public void Catalog_GroupDescription_ComesFromAssemblyAttribute()
+        {
+            OperationCatalog.CollectGroups(typeof(OperationsTests).Assembly);
+            Assert.Equal("test operations", OperationCatalog.DescribeGroup("test"));
+            Assert.Equal(string.Empty, OperationCatalog.DescribeGroup("no-such-group"));
+            OperationCatalog.CollectGroups(typeof(OperationAttribute).Assembly);
+            Assert.NotEqual(string.Empty, OperationCatalog.DescribeGroup("game"));
+            JsonObject described = ZenEditor.Operations.JsonRpc.JsonRpcCodec.DescribeOperation(
+                OperationDescriptor.FromRequestType(typeof(EchoRequest))!);
+            Assert.Equal("test", described["group"]!.GetValue<string>());
+            Assert.Equal("test operations", described["groupDescription"]!.GetValue<string>());
         }
 
         [Fact]

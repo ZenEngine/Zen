@@ -319,6 +319,22 @@ public sealed class CharacterControllerComponent : Component
         get { Native.GetField(this, 3286163584u, out float v); return v; }
         set => Native.SetField(this, 3286163584u, in value);
     }
+
+    // _collisionPreset(String)は未対応のため非公開(String/配列/未知 struct)。
+
+    /// <summary>_objectChannel(fieldId=0x9933ACBC)。不在/型不一致は get=既定値・set=無視。</summary>
+    public byte ObjectChannel
+    {
+        get { Native.GetField(this, 2570300604u, out byte v); return v; }
+        set => Native.SetField(this, 2570300604u, in value);
+    }
+
+    /// <summary>_collisionResponses(fieldId=0x985B37A6)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ulong CollisionResponses
+    {
+        get { Native.GetField(this, 2556114854u, out ulong v); return v; }
+        set => Native.SetField(this, 2556114854u, in value);
+    }
 }
 
 /// <summary>C++ ColliderComponent のラッパー(Entity.GetComponent&lt;ColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
@@ -343,6 +359,22 @@ public class ColliderComponent : Component
     {
         get { Native.GetField(this, 3959630708u, out byte v); return v != 0; }
         set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 3959630708u, in b); }
+    }
+
+    // _collisionPreset(String)は未対応のため非公開(String/配列/未知 struct)。
+
+    /// <summary>_objectChannel(fieldId=0x9933ACBC)。不在/型不一致は get=既定値・set=無視。</summary>
+    public byte ObjectChannel
+    {
+        get { Native.GetField(this, 2570300604u, out byte v); return v; }
+        set => Native.SetField(this, 2570300604u, in value);
+    }
+
+    /// <summary>_collisionResponses(fieldId=0x985B37A6)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ulong CollisionResponses
+    {
+        get { Native.GetField(this, 2556114854u, out ulong v); return v; }
+        set => Native.SetField(this, 2556114854u, in value);
     }
 }
 
@@ -1681,6 +1713,122 @@ public sealed class SpotLightComponent : LightComponent
     }
 }
 
+/// <summary>C++ SpringArmComponent のラッパー(Entity.GetComponent&lt;SpringArmComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed class SpringArmComponent : Component
+{
+    public static uint TypeId => 332501381u;
+    public static string TypeName => "SpringArmComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public SpringArmComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private SpringArmComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_targetArmLength(fieldId=0xEC4385DF)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float TargetArmLength
+    {
+        get { Native.GetField(this, 3963848159u, out float v); return v; }
+        set => Native.SetField(this, 3963848159u, in value);
+    }
+
+    /// <summary>_socketOffset(fieldId=0x78F6B494)。不在/型不一致は get=既定値・set=無視。</summary>
+    public System.Numerics.Vector3 SocketOffset
+    {
+        get { Native.GetField(this, 2029434004u, out System.Numerics.Vector3 v); return v; }
+        set => Native.SetField(this, 2029434004u, in value);
+    }
+
+    /// <summary>_targetOffset(fieldId=0x7664B4A4)。不在/型不一致は get=既定値・set=無視。</summary>
+    public System.Numerics.Vector3 TargetOffset
+    {
+        get { Native.GetField(this, 1986311332u, out System.Numerics.Vector3 v); return v; }
+        set => Native.SetField(this, 1986311332u, in value);
+    }
+
+    /// <summary>_doCollisionTest(fieldId=0x4223FA25)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool DoCollisionTest
+    {
+        get { Native.GetField(this, 1109654053u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1109654053u, in b); }
+    }
+
+    /// <summary>_probeSize(fieldId=0x5F40F681)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float ProbeSize
+    {
+        get { Native.GetField(this, 1598092929u, out float v); return v; }
+        set => Native.SetField(this, 1598092929u, in value);
+    }
+
+    /// <summary>_probeChannel(fieldId=0xD1115DBB)。不在/型不一致は get=既定値・set=無視。</summary>
+    public byte ProbeChannel
+    {
+        get { Native.GetField(this, 3507576251u, out byte v); return v; }
+        set => Native.SetField(this, 3507576251u, in value);
+    }
+
+    /// <summary>_enableCameraLag(fieldId=0x556C149E)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool EnableCameraLag
+    {
+        get { Native.GetField(this, 1433146526u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1433146526u, in b); }
+    }
+
+    /// <summary>_cameraLagSpeed(fieldId=0x34A279CE)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CameraLagSpeed
+    {
+        get { Native.GetField(this, 883063246u, out float v); return v; }
+        set => Native.SetField(this, 883063246u, in value);
+    }
+
+    /// <summary>_cameraLagMaxDistance(fieldId=0x85DC0BF4)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CameraLagMaxDistance
+    {
+        get { Native.GetField(this, 2245790708u, out float v); return v; }
+        set => Native.SetField(this, 2245790708u, in value);
+    }
+
+    /// <summary>_enableCameraRotationLag(fieldId=0x45CF8E7C)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool EnableCameraRotationLag
+    {
+        get { Native.GetField(this, 1171230332u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1171230332u, in b); }
+    }
+
+    /// <summary>_cameraRotationLagSpeed(fieldId=0x897257A0)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float CameraRotationLagSpeed
+    {
+        get { Native.GetField(this, 2305972128u, out float v); return v; }
+        set => Native.SetField(this, 2305972128u, in value);
+    }
+
+    /// <summary>_inheritPitch(fieldId=0x70809C81)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool InheritPitch
+    {
+        get { Native.GetField(this, 1887476865u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1887476865u, in b); }
+    }
+
+    /// <summary>_inheritYaw(fieldId=0x5C757B78)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool InheritYaw
+    {
+        get { Native.GetField(this, 1551203192u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1551203192u, in b); }
+    }
+
+    /// <summary>_inheritRoll(fieldId=0x62D0E32E)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool InheritRoll
+    {
+        get { Native.GetField(this, 1657856814u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 1657856814u, in b); }
+    }
+}
+
 /// <summary>C++ StaticMeshComponent のラッパー(Entity.GetComponent&lt;StaticMeshComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public sealed class StaticMeshComponent : MeshComponent
@@ -1738,6 +1886,22 @@ public sealed class TerrainComponent : Component
     {
         get { Native.GetField(this, 1124154288u, out float v); return v; }
         set => Native.SetField(this, 1124154288u, in value);
+    }
+
+    // _collisionPreset(String)は未対応のため非公開(String/配列/未知 struct)。
+
+    /// <summary>_objectChannel(fieldId=0x9933ACBC)。不在/型不一致は get=既定値・set=無視。</summary>
+    public byte ObjectChannel
+    {
+        get { Native.GetField(this, 2570300604u, out byte v); return v; }
+        set => Native.SetField(this, 2570300604u, in value);
+    }
+
+    /// <summary>_collisionResponses(fieldId=0x985B37A6)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ulong CollisionResponses
+    {
+        get { Native.GetField(this, 2556114854u, out ulong v); return v; }
+        set => Native.SetField(this, 2556114854u, in value);
     }
 }
 
@@ -2317,6 +2481,7 @@ internal static class NativeComponentBootstrap
         NativeComponentRegistry.Register(typeof(SphereColliderComponent), SphereColliderComponent.TypeId, SphereColliderComponent.TypeName, static e => new SphereColliderComponent(e));
         NativeComponentRegistry.Register(typeof(SplineComponent), SplineComponent.TypeId, SplineComponent.TypeName, static e => new SplineComponent(e));
         NativeComponentRegistry.Register(typeof(SpotLightComponent), SpotLightComponent.TypeId, SpotLightComponent.TypeName, static e => new SpotLightComponent(e));
+        NativeComponentRegistry.Register(typeof(SpringArmComponent), SpringArmComponent.TypeId, SpringArmComponent.TypeName, static e => new SpringArmComponent(e));
         NativeComponentRegistry.Register(typeof(StaticMeshComponent), StaticMeshComponent.TypeId, StaticMeshComponent.TypeName, static e => new StaticMeshComponent(e));
         NativeComponentRegistry.Register(typeof(TerrainComponent), TerrainComponent.TypeId, TerrainComponent.TypeName, static e => new TerrainComponent(e));
         NativeComponentRegistry.Register(typeof(TransformComponent), TransformComponent.TypeId, TransformComponent.TypeName, static e => new TransformComponent(e));

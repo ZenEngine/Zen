@@ -78,9 +78,29 @@ namespace ZenEditor.Effect
         LinearColor = 1,
     }
 
-    public enum EffectLookKind : byte
+    /// <summary>粒の描き方(EffectSystem.md §3-2)。Ribbon は後続。</summary>
+    public enum EffectRendererKind : byte
     {
         Sprite = 0,
+
+        /// <summary>粒ごとにメッシュを 1 つ置く(破片・弾など)。1 Part あたり有効なもの 4 つまで。</summary>
+        Mesh = 1,
+
+        /// <summary>帯(トレイル・ビーム)。粒を RibbonId ごとに出生順で結ぶ。Part の粒は 2048 まで。</summary>
+        Ribbon = 2,
+    }
+
+    /// <summary>Mesh Renderer の向き。回転(SpriteRotation)は前方向まわりのロール。</summary>
+    public enum EffectMeshOrientation : byte
+    {
+        /// <summary>メッシュの +Y を速度方向へ(弾・破片)。速度が無ければワールド +Y。</summary>
+        Velocity = 0,
+
+        /// <summary>ワールド軸のまま(+Y まわりに回転)。</summary>
+        World = 1,
+
+        /// <summary>メッシュの +Z をカメラへ(板状のメッシュをビルボードに)。</summary>
+        Camera = 2,
     }
 
     public enum EffectSpriteFacing : byte
@@ -170,9 +190,17 @@ namespace ZenEditor.Effect
         public EffectSpawner Clone() => (EffectSpawner)MemberwiseClone();
     }
 
-    public sealed class EffectLook
+    /// <summary>
+    /// Part の粒を描く方法 1 つ(EffectSystem.md §3-2)。Part が粒の生成とシミュレーションを持ち、Renderer はその粒(表示 SoA)を
+    /// 読んで描くだけ = 同じ Part に何個付けても粒の数・更新処理は増えない。Part の並び順 = 描画順(半透明の前後)。
+    /// </summary>
+    public sealed class EffectRenderer
     {
-        [ZnProperty] public EffectLookKind Kind { get; set; } = EffectLookKind.Sprite;
+        [ZnProperty] public Guid Id { get; set; } = Guid.NewGuid();
+        [ZnProperty] public EffectRendererKind Kind { get; set; } = EffectRendererKind.Sprite;
+
+        /// <summary>無効 = 描かない(シミュレーションと Channel への出力は続く)。</summary>
+        [ZnProperty] public bool Enabled { get; set; } = true;
 
         /// <summary>
         /// 粒を描くマテリアル(Translucent / Additive。EffectSystem.md §3-2)。無効 = 組み込みの丸いスプライト。
@@ -188,10 +216,28 @@ namespace ZenEditor.Effect
         [ZnProperty] public int SubUVColumns { get; set; } = 1;
         [ZnProperty] public int SubUVRows { get; set; } = 1;
 
-        public EffectLook Clone() => (EffectLook)MemberwiseClone();
+        /// <summary>粒のサイズに掛ける倍率(表示属性 Size × これ。同じ粒を小さな芯と大きな光芒で描くなど。Mesh は Size.x × これ = 一様スケール)。</summary>
+        [ZnProperty] public float SizeScale { get; set; } = 1f;
+
+        /// <summary>Mesh Renderer が置くメッシュ(Hard 参照 = Effect と一緒にロード)。無効 = 描かない。マテリアルは Material(全サブメッシュ共通)。</summary>
+        [ZnProperty] public HardAssetId<ZenEditor.Core.Assets.StaticMeshAsset> Mesh { get; set; }
+
+        /// <summary>Mesh Renderer の向き。</summary>
+        [ZnProperty] public EffectMeshOrientation Orientation { get; set; }
+
+        /// <summary>
+        /// ライティングを受ける(EffectSystem.md §3-2)。粒の色を反射率(0..1)として太陽(影・雲影)+ スカイ + ローカルライトで照らす。
+        /// 無効 = 色は表示基準(露出で割り戻す = 光源に依らず見たままの明るさ)。
+        /// </summary>
+        [ZnProperty] public bool Lit { get; set; }
+
+        /// <summary>Ribbon Renderer: 帯 1 本あたりのテクスチャの繰り返し数(u)。</summary>
+        [ZnProperty] public float RibbonUvTiles { get; set; } = 1f;
+
+        public EffectRenderer Clone() => (EffectRenderer)MemberwiseClone();
     }
 
-    /// <summary>粒の集団 1 つ(EffectSystem.md §1)。Spawn / Behavior / Look の 3 欄。</summary>
+    /// <summary>粒の集団 1 つ(EffectSystem.md §1)。Spawn / Behavior / Renderers(Look 欄)の 3 欄。</summary>
     public sealed class EffectPart
     {
         public const int DefaultCapacity = 1024;
@@ -205,14 +251,20 @@ namespace ZenEditor.Effect
         [ZnProperty] public int Capacity { get; set; } = DefaultCapacity;
         [ZnProperty] public List<EffectSpawner> Spawn { get; set; } = new();
         [ZnProperty] public List<EffectModuleInstance> Behavior { get; set; } = new();
-        [ZnProperty] public EffectLook Look { get; set; } = new();
+
+        /// <summary>描き方(1 つ以上。並び = 描画順)。最後の 1 つは消せない(描かないなら無効にする)。</summary>
+        [ZnProperty] public List<EffectRenderer> Renderers { get; set; } = new() { new EffectRenderer() };
+
+        /// <summary>旧形式(Renderer が 1 つだった時代の Look)。読むだけ = <see cref="EffectAsset.EnsureShape"/> が Renderers へ移す。</summary>
+        [ZnProperty(LegacyReadOnly = true)] public EffectRenderer? Look { get; set; }
 
         public EffectPart Clone()
         {
             var clone = (EffectPart)MemberwiseClone();
             clone.Spawn = Spawn.ConvertAll(s => s.Clone());
             clone.Behavior = Behavior.ConvertAll(m => m.Clone());
-            clone.Look = Look.Clone();
+            clone.Renderers = Renderers.ConvertAll(r => r.Clone());
+            clone.Look = null;
             return clone;
         }
     }
@@ -351,7 +403,18 @@ namespace ZenEditor.Effect
             {
                 part.Spawn ??= new List<EffectSpawner>();
                 part.Behavior ??= new List<EffectModuleInstance>();
-                part.Look ??= new EffectLook();
+                part.Renderers ??= new List<EffectRenderer>();
+                if (part.Look != null)
+                {
+                    // 旧形式: Look 1 つ → Renderer 1 つ(既定の Sprite を置き換える)。
+                    part.Renderers.Clear();
+                    part.Renderers.Add(part.Look);
+                    part.Look = null;
+                }
+                if (part.Renderers.Count == 0)
+                {
+                    part.Renderers.Add(new EffectRenderer());
+                }
                 foreach (EffectSpawner spawner in part.Spawn)
                 {
                     spawner.Channel ??= string.Empty;

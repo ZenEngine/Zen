@@ -50,7 +50,7 @@ AAA 規模(10 万配置・専用サーバ・ストリーミング・ロック式
 | component | `StaticMeshComponent::_collisionEnabled`(既定 true)。`TerrainComponent` にも同名フラグ | `StaticMeshComponent.h` |
 | 結線 | 優先順: CharacterController → `ColliderComponent` 派生(**1 個目のみ**)→ Terrain → StaticMesh(flag)。**凸包があれば凸包、無く UseComplexAsSimple ならトライメッシュ**。未ロードは pending で `Step` 冒頭再試行 | `WorldPhysicsAttachment.cpp` |
 | 形状 | エンティティごとに Jolt 形状を構築(共有キャッシュ未実装と明記)。複数ハル = `StaticCompoundShape` | `PhysicsWorld.cpp` |
-| レイヤ | `ObjectLayers::{NonMoving, Moving}` の 2 値固定 | `PhysicsWorldImpl.h` |
+| レイヤ | ~~`ObjectLayers::{NonMoving, Moving}` の 2 値固定~~ → 運動クラス 3 種 + 衝突プロファイル slot(**CollisionChannels.md**。2026-09-27) | `PhysicsWorldImpl.h` |
 | 可視化 | `viz.MeshCollision` / `preview.collision` = `DrawStaticMeshCollision`(アセット直読) | `CollisionDebugDraw.h` |
 | 配置 | `MeshSceneSpawner` / `ImportIntoLevelContribution` が Transform + StaticMesh の 2 コンポーネントを生成 | `ZenEditor.Mesh` |
 | Entity | `InplaceVector<unique_ptr<EntityComponent>, 2>`(背景 = ちょうど 2 個で inline) | `Entity.h` |
@@ -258,7 +258,11 @@ D7 を守ったまま「編集中に真下の床は何か」に答える層。�
     壁で止まらず床に当たる=床スナップ/配置向け。
   - `CastBox`: 形状スイープ(開始時重なりは fraction 0)。
   - フィルタ = レイヤマスク(AND)+ userId 除外リスト。
-  - 広域判定は現状 AABB 線形走査(1 万インスタンスで数百 µs。編集操作向け)。高頻度化時に AABB 木へ(API 不変)。
+  - 広域判定は 4 分木(2026-09-27。子 4 つの AABB を SoA で持ち、Jolt の `RayAABox4`/`AABox4VsBox` で 4 箱同時判定。
+    Jolt の StaticCompoundShape/QuadTree と同じ構成を `PhysicsQueryScene` 内に自前で持つ)。Add = 次のクエリで
+    組み直し(遅延)、SetTransform = 葉と祖先を広げる refit(広げた回数 > 生存数で組み直し)、Remove = 葉の無効化。
+    Jolt の木をそのまま被せない理由: `QuadTree` はボディ(BodyManager)前提、`StaticCompoundShape` は SubShapeID
+    32bit を地形セクタ(257 サンプル=17bit)+インスタンス数(1 万=14bit)で使い切り、変更のたびに全再構築になる。
 - `WorldQueryAttachment`(PhysicsIntegration・WorldSubsystem): World のコリジョン源(ColliderComponent 派生/
   TerrainComponent/StaticMeshComponent 内包)をクエリシーンへ写す。`WorldPhysicsAttachment` の形状登録簿を共有し
   (Required 依存・登録順は physics の後=先に死ぬ)、メッシュは専用 `PhysicsShapeCache` で参照カウント、
@@ -270,7 +274,7 @@ D7 を守ったまま「編集中に真下の床は何か」に答える層。�
     メッシュはスケールをインスタンス側で持つので姿勢更新だけで追従する。
 - 利用者: End キーの床スナップ(`SceneSyncSubsystem::SnapSelectionToFloor`。対象の上端から真下へ 9 本のレイ、
   選択とその子孫を除外)。クエリ層が無い(ヘッドレス)場合だけ AABB 近似へ退避する。
-- 据え置き: AABB 木/差分更新(World 変更リスト)/描画専用コンテンツ(衝突を持たない植生等)向けの GPU 見下ろし
+- 据え置き: 差分更新(World 変更リスト)/描画専用コンテンツ(衝突を持たない植生等)向けの GPU 見下ろし
   深度パス/ゲームプレイ側の静的レイキャストをこの層へ統一すること。
 
 ### 3-9. インスタンス配置(将来・`InstancedMeshComponent`)
@@ -384,8 +388,9 @@ S1〜S2 はランタイム側で閉じ、挙動が変わらない。S3 で初め
 
 ## 6. 後回し(意図的に含めない)
 
-- 物理マテリアル・レイヤ・マスク(`ColliderComponent` 基底に置く。全形状共通の設計が要るため本書の外。
-  `_queryOnly` だけは D12 のため先行して基底へ)。
+- 物理マテリアル(`ColliderComponent` 基底に置く。全形状共通の設計が要るため本書の外)。
+  ~~レイヤ・マスク~~ → **衝突チャネル**として実装済(`CollisionChannels.md`。2026-09-27。`_collisionPreset` / `_objectChannel` /
+  `_collisionResponses` を `ColliderComponent` 基底・CharacterController・Terrain に)。`_queryOnly` は D12 のまま。
 - 衝突イベントの受け口(コライダーに持たせるかスクリプトで購読するか。`GameplayScriptingModel.md` 側で決める)。
 - ~~編集中の物理レイキャスト用の軽量ワールド~~ → §3-8-a のボディ無しクエリ層として実装済(2026-09-13)。
 - 独立した形状アセット型(D10)。

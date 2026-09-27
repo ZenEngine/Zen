@@ -46,6 +46,42 @@
             <Setter Property="Padding" Value="0" />
         </Style>
     </UserControl.Styles>
+    <UserControl.Resources>
+        <!-- リスト表示の行 = 共有の AssetRow(詳細パネルのアセットピッカーと同じ見た目)。画像と名前(検索ハイライト・
+             F2 のその場編集)はタイルと同じ部品を差し込む。切り替えはコードビハインド(TileView はパネルを
+             コンストラクタで直に持つので、スタイルでは差し替えられない)。 -->
+        <DataTemplate x:Key="ListItemTemplate" DataType="vm:AssetViewItem">
+            <at:AssetRow Margin="6,1" Subtitle="{Binding RowSubtitle}"
+                         IconSize="{Binding $parent[views:AssetView].DataContext.RowIconSize}"
+                         ToolTip.Tip="{Binding Tooltip}" ToolTip.ShowDelay="600">
+                <at:AssetRow.Icon>
+                    <at:AssetThumbnail ImageSize="{Binding $parent[views:AssetView].DataContext.RowIconSize}" TypeBarHeight="2"
+                                       Source="{Binding Thumbnail}"
+                                       Glyph="{Binding Glyph}"
+                                       FallbackIcon="{Binding FallbackIcon}"
+                                       TypeColor="{Binding TypeColor}"
+                                       ShowTypeBar="False"
+                                       IsDirty="{Binding IsDirty}" />
+                </at:AssetRow.Icon>
+                <at:AssetRow.Title>
+                    <Panel>
+                        <c:HighlightTextBlock Text="{Binding DisplayName}"
+                                   SearchText="{Binding $parent[views:ContentBrowser].DataContext.SearchText}"
+                                   TextTrimming="CharacterEllipsis"
+                                   IsVisible="{Binding !IsEditing}" />
+                        <c:InlineEditTextBox Text="{Binding EditingName, Mode=TwoWay}"
+                                 ForbiddenCharacters="{x:Static assets:AssetNaming.ForbiddenCharacters}"
+                                 IsVisible="{Binding IsEditing}"
+                                 Classes.error="{Binding HasError}"
+                                 Padding="2,0"
+                                 MinHeight="0"
+                                 Committed="OnRenameCommitted"
+                                 Cancelled="OnRenameCancelled" />
+                    </Panel>
+                </at:AssetRow.Title>
+            </at:AssetRow>
+        </DataTemplate>
+    </UserControl.Resources>
     <Grid RowDefinitions="*,Auto" DragDrop.AllowDrop="True">
         <!-- 仮想化タイルビュー(可視分だけ実体化)。寸法はテンプレートに合わせて調整可。 -->
         <ctrl:TileView Grid.Row="0"
@@ -54,7 +90,7 @@
                  SelectedItems="{Binding SelectedItems}"
                  SelectionMode="Multiple"
                  AutoScrollToSelectedItem="False"
-                 ItemWidth="96" ItemHeight="160"
+                 ItemWidth="{Binding TileWidth}" ItemHeight="{Binding TileHeight}"
                  DoubleTapped="OnItemDoubleTapped"
                  ui:InputScope.Name="ContentBrowser"
                  ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu"
@@ -81,11 +117,12 @@
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top">
                         <!-- 画像(VM が遅延ロード・弱参照で管理する Thumbnail を Source で渡す)+ 型識別バー + 未保存バッジ。
                              合成は AssetThumbnail(詳細パネルの参照欄・ピッカーと同じウィジェット)。フォルダはバー無し。 -->
-                        <at:AssetThumbnail ImageSize="80"
+                        <at:AssetThumbnail ImageSize="{Binding $parent[views:AssetView].DataContext.TileImageSize}"
                                            Source="{Binding Thumbnail}"
                                            Glyph="{Binding Glyph}"
+                                           FallbackIcon="{Binding FallbackIcon}"
                                            TypeColor="{Binding TypeColor}"
-                                           ShowTypeBar="{Binding ShowTypeColor}"
+                                           ShowTypeBar="False"
                                            IsDirty="{Binding IsDirty}" />
                         <Panel>
                             <!-- 通常時は表示のみ。F2 でインライン編集に切り替わる。検索語に一致した文字をハイライトする。 -->

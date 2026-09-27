@@ -116,8 +116,8 @@
                             Command="{Binding SelectToolCommand}" CommandParameter="select"
                             ToolTip.Tip="選択(ブラシ OFF)。ビューポートの LMB は通常のクリック選択に戻る">
                         <StackPanel Spacing="3">
-                            <PathIcon Width="14" Height="14" HorizontalAlignment="Center"
-                                      Data="M3,1 L3,17 L7,13.2 L9.6,19 L12.2,17.9 L9.6,12.3 L14.5,12.3 Z" />
+                            <ctl:TerrainToolIcon Kind="Select" Width="20" Height="20" HorizontalAlignment="Center"
+                                                 Foreground="{Binding $parent[Button].Foreground}" />
                             <TextBlock Text="選択" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
@@ -125,7 +125,8 @@
                             Command="{Binding SelectToolCommand}" CommandParameter="0"
                             ToolTip.Tip="盛る。LMB ドラッグで持ち上げる(Shift を押しながらで削る)">
                         <StackPanel Spacing="3">
-                            <TextBlock Classes="glyph" Text="&#xE74A;" FontSize="16" />
+                            <ctl:TerrainToolIcon Kind="Raise" Width="20" Height="20" HorizontalAlignment="Center"
+                                                 Foreground="{Binding $parent[Button].Foreground}" />
                             <TextBlock Text="盛る" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
@@ -133,7 +134,8 @@
                             Command="{Binding SelectToolCommand}" CommandParameter="1"
                             ToolTip.Tip="削る。LMB ドラッグで掘り下げる(Shift を押しながらで盛る)">
                         <StackPanel Spacing="3">
-                            <TextBlock Classes="glyph" Text="&#xE74B;" FontSize="16" />
+                            <ctl:TerrainToolIcon Kind="Lower" Width="20" Height="20" HorizontalAlignment="Center"
+                                                 Foreground="{Binding $parent[Button].Foreground}" />
                             <TextBlock Text="削る" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
@@ -141,7 +143,8 @@
                             Command="{Binding SelectToolCommand}" CommandParameter="2"
                             ToolTip.Tip="均す。ドラッグを始めた地点の高さ(または目標高さ)へ寄せる">
                         <StackPanel Spacing="3">
-                            <TextBlock Classes="glyph" Text="&#xE738;" FontSize="16" />
+                            <ctl:TerrainToolIcon Kind="Flatten" Width="20" Height="20" HorizontalAlignment="Center"
+                                                 Foreground="{Binding $parent[Button].Foreground}" />
                             <TextBlock Text="均す" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
@@ -149,7 +152,8 @@
                             Command="{Binding SelectToolCommand}" CommandParameter="3"
                             ToolTip.Tip="滑らか。周りの平均の高さへ寄せて凹凸をならす(強さ = 寄せる割合)">
                         <StackPanel Spacing="3">
-                            <TextBlock Text="≈" FontSize="18" HorizontalAlignment="Center" Margin="0,-3,0,-2" />
+                            <ctl:TerrainToolIcon Kind="Smooth" Width="20" Height="20" HorizontalAlignment="Center"
+                                                 Foreground="{Binding $parent[Button].Foreground}" />
                             <TextBlock Text="滑らか" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
@@ -157,11 +161,46 @@
                             Command="{Binding SelectToolCommand}" CommandParameter="4"
                             ToolTip.Tip="消す。編集中のレイヤーで描いた起伏を消して、下のレイヤーの形に戻す(強さ = 1 回で消す割合)">
                         <StackPanel Spacing="3">
-                            <TextBlock Classes="glyph" Text="&#xE75C;" FontSize="16" />
+                            <ctl:TerrainToolIcon Kind="Erase" Width="20" Height="20" HorizontalAlignment="Center"
+                                                 Foreground="{Binding $parent[Button].Foreground}" />
                             <TextBlock Text="消す" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
+                    <Button Classes="tool" Classes.active="{Binding IsToolPaint}" Margin="0,0,4,4"
+                            Command="{Binding SelectToolCommand}" CommandParameter="paint"
+                            ToolTip.Tip="塗る。WorldData のペイント属性(木の密度など)を LMB ドラッグで足す(Shift で引く)。配置グラフの WorldData(Paint0..3) が読む">
+                        <StackPanel Spacing="3">
+                            <ctl:TerrainToolIcon Kind="Paint" Width="20" Height="20" HorizontalAlignment="Center"
+                                                 Foreground="{Binding $parent[Button].Foreground}" />
+                            <TextBlock Text="塗る" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="tool" Classes.active="{Binding IsToolFoliage}" Margin="0,0,4,4"
+                            Command="{Binding SelectToolCommand}" CommandParameter="foliage"
+                            ToolTip.Tip="植生。選択中の Foliage Painted コンポーネントへ個体を置く(強さ = 密度 個/100m²。Shift で消す)。地表の高さに接地">
+                        <StackPanel Spacing="3">
+                            <ctl:TerrainToolIcon Kind="Foliage" Width="20" Height="20" HorizontalAlignment="Center"
+                                                 Foreground="{Binding $parent[Button].Foreground}" />
+                            <TextBlock Text="植生" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </WrapPanel>
+                <!-- 塗る属性(WorldData Paint0..3。名前は地形アセットの Paint Attribute Names) -->
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="8,2,8,2" IsVisible="{Binding IsToolPaint}">
+                    <TextBlock Text="属性" Classes="dim" VerticalAlignment="Center" />
+                    <ComboBox MinWidth="140" ItemsSource="{Binding PaintAttributes}" SelectedIndex="{Binding SelectedPaintAttribute, Mode=TwoWay}"
+                              ToolTip.Tip="塗る WorldData ペイント層。配置グラフの WorldData(Paint0..3) と同じ添字" />
+                    <CheckBox Content="塗りを表示" IsChecked="{Binding ShowPaintOverlay, Mode=TwoWay}"
+                              ToolTip.Tip="塗った値を熱図(青 0 → 赤 1)で地形に重ねる(表示モード Terrain › WorldData Heatmap)。オフで Lit に戻す" />
+                </StackPanel>
+                <!-- スプライン(道・川): 地形の中央に「地形に沿う」スプライン Entity を置いて選ぶ。形はビューポートのハンドルで -->
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="8,2,8,2">
+                    <TextBlock Text="スプライン" Classes="dim" VerticalAlignment="Center" />
+                    <Button Content="道を追加" Command="{Binding AddRoadSplineCommand}"
+                            ToolTip.Tip="地形に沿う道(TerrainSplineComponent: Road)を地形の中央に置く。点はビューポートのハンドルで動かす(Ctrl+クリックで追加)" />
+                    <Button Content="川を追加" Command="{Binding AddRiverSplineCommand}"
+                            ToolTip.Tip="地形から掘る川(TerrainSplineComponent: River)を地形の中央に置く。深さ・幅は詳細パネル" />
+                </StackPanel>
                 <TextBlock Text="[ / ] で半径、Shift+ドラッグで盛る ⇄ 削る。カメラは Alt / RMB / MMB" Classes="dim"
                            TextWrapping="Wrap" FontSize="11" Margin="8,0,8,4" />
                 <!-- ブラシ設定(既存の詳細パネル。カテゴリ「ブラシ」。ツールの状態なので Undo なし) -->

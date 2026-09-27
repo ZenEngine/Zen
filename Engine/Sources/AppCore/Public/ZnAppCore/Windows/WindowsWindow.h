@@ -27,6 +27,10 @@ namespace zen
 
         void GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const override;
         [[nodiscard]] float GetDpiScale() const override;
+        [[nodiscard]] float GetPenPressure() const override { return _penActive ? _penPressure : 1.0f; }
+        [[nodiscard]] bool IsPenActive() const override { return _penActive; }
+        /** WM_POINTER*(WindowsApplication)から: ペンの接触中は圧を、離れた/ペン以外なら active=false。 */
+        void SetPenState(bool active, float pressure) noexcept { _penActive = active; _penPressure = pressure; }
         void SetCursorShape(CursorShape shape) override;
         void SetImeCompositionPosition(float x, float y, float height) override;
         void SetTitle(StringView title) override;
@@ -41,6 +45,8 @@ namespace zen
         WindowsWindow() = default;
 
         HWND _windowHandle{};      ///< ウィンドウハンドル
+        bool _penActive{ false };  ///< 最後のポインタ入力がペン(接触中)
+        float _penPressure{ 1.0f }; ///< ペンの筆圧 0..1(WM_POINTER の pressure / 1024)
 		double _scaleFactor{ 1.0 };    ///< DPIスケーリングファクター
         HCURSOR _currentCursor{ ::LoadCursorW(nullptr, IDC_ARROW) }; ///< クライアント領域の現在のカーソル
         CursorShape _currentShape{ CursorShape::Arrow };            ///< 適用済みの形状(変化時のみ::SetCursor)

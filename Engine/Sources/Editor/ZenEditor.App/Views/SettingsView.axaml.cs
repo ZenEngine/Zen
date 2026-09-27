@@ -20,7 +20,11 @@ namespace ZenEditor.App.Views
     /// </summary>
     public partial class SettingsView : UserControl
     {
-        private const string TabDedupeKey = "Settings";
+        /// <summary>置き場ごとに 1 つ(エディタ設定とゲーム設定は別のウィンドウ)。</summary>
+        private static string TabDedupeKeyOf(ZenEditor.Settings.SettingsScope scope) => "Settings." + scope;
+
+        private static string TitleOf(ZenEditor.Settings.SettingsScope scope) =>
+            scope == ZenEditor.Settings.SettingsScope.Game ? "Game Settings" : "Editor Settings";
 
         // ページごとの DetailPanel ビュー。切替時に作り直さず使い回す(スクロール位置等を保つ)。
         private readonly List<Control> _pageViews = new();
@@ -38,23 +42,24 @@ namespace ZenEditor.App.Views
         /// <param name="restartEditor">
         /// エディタ本体の再起動(<c>RestartScope.RuntimeAndEditor</c> の設定用)。null = ボタンを出さない。
         /// </param>
-        public static void Open(IReadOnlyList<Type> pageTypes, IConfigService config,
+        public static void Open(ZenEditor.Settings.SettingsScope scope, IReadOnlyList<Type> pageTypes, IConfigService config,
             IUndoRedo? undo, IClipboardService? clipboard, ZenEditor.DetailPanel.IPropertyEditorRegistry editors,
             Action? restartRuntime = null, Action? restartEditor = null, ZenEditor.Reflection.TypeRegistry? typeReferences = null)
         {
+            string tabDedupeKey = TabDedupeKeyOf(scope);
             // メニュー項目クリック直後はメニューが閉じて元の窓が再アクティブ化されるため、
             // 次サイクルで開かないと背面に回ってしまう。
             Dispatcher.UIThread.Post(() =>
             {
-                if (EditorTabWindow.TryActivateExisting(TabDedupeKey))
+                if (EditorTabWindow.TryActivateExisting(tabDedupeKey))
                 {
                     return;
                 }
                 var view = new SettingsView();
                 var vm = new SettingsWindowViewModel(
-                    pageTypes, config, undo, clipboard, editors, restartRuntime, restartEditor, typeReferences);
+                    pageTypes, config, undo, clipboard, editors, restartRuntime, restartEditor, typeReferences, TitleOf(scope));
                 view.Attach(vm);
-                EditorTabWindow.Open(view, vm, TabDedupeKey);
+                EditorTabWindow.Open(view, vm, tabDedupeKey);
             }, DispatcherPriority.Background);
         }
 

@@ -241,6 +241,11 @@ namespace ZenEditor.App.ViewModels
                     // 画素あたりのラスタ回数(HW 経路の PS カウンタ。1=暗緑 → 8+=赤)。
                     new ViewModeNode("Overdraw", 20),
                 }),
+                new ViewModeNode("Terrain", new ViewModeNode[]
+                {
+                    // 地形 WorldData 層の熱図(r.Terrain.WorldDataView のスロット。Terrain パネル「塗りを表示」が切り替える)。
+                    new ViewModeNode("WorldData Heatmap", 38),
+                }),
             }));
             return roots;
         }

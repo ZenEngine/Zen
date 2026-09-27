@@ -26,14 +26,43 @@ namespace ZenEditor.ScriptData.Cook
             Path.Combine(cookedDirectory, AssetId.ToString() + AssetFile.Extension);
 
         /// <summary>産物のバイト列(ヘッダ + payload)。依存 = 既定の Experience(Hard)。</summary>
-        public static byte[] Build(GameProjectSettings settings, out IReadOnlyList<AssetId> dependencies)
+        public static byte[] Build(GameProjectSettings settings, out IReadOnlyList<AssetId> dependencies) =>
+            Build(settings, null, out dependencies);
+
+        /// <summary>
+        /// 衝突チャネル設定(Config/Collision.toml。Docs/Design/CollisionChannels.md)込み。null = 衝突設定なし
+        /// (product の表は空。ランタイムは既定 = チャネル 0・全 Block で結線する)。
+        /// </summary>
+        public static byte[] Build(GameProjectSettings settings, CollisionProjectSettings? collision, out IReadOnlyList<AssetId> dependencies)
         {
             AssetId experience = settings.DefaultExperience.Value;
-            byte[] payload = new ProjectSettingsProductWriter
+            var writer = new ProjectSettingsProductWriter
             {
                 DefaultExperience = experience,
                 DefaultGameRules = settings.DefaultGameRules,
-            }.Build();
+            };
+            if (collision != null)
+            {
+                foreach (CollisionChannelInfo channel in collision.ToChannelInfos())
+                {
+                    writer.CollisionChannels.Add(new ProjectSettingsCollisionChannelData
+                    {
+                        Name = channel.Name,
+                        Bit = channel.Bit,
+                        DefaultResponse = channel.DefaultResponse,
+                    });
+                }
+                foreach (CollisionPresetInfo preset in collision.ToPresetInfos())
+                {
+                    writer.CollisionPresets.Add(new ProjectSettingsCollisionPresetData
+                    {
+                        Name = preset.Name,
+                        ObjectChannel = preset.ObjectChannel,
+                        Responses = preset.Responses,
+                    });
+                }
+            }
+            byte[] payload = writer.Build();
             var header = new AssetFileHeader
             {
                 AssetId = AssetId,
@@ -52,11 +81,11 @@ namespace ZenEditor.ScriptData.Cook
         }
 
         /// <summary>cooked ディレクトリへ書く。戻り値 = 書いたファイル。</summary>
-        public static string Write(GameProjectSettings settings, string cookedDirectory)
+        public static string Write(GameProjectSettings settings, string cookedDirectory, CollisionProjectSettings? collision = null)
         {
             Directory.CreateDirectory(cookedDirectory);
             string path = OutputPath(cookedDirectory);
-            File.WriteAllBytes(path, Build(settings, out _));
+            File.WriteAllBytes(path, Build(settings, collision, out _));
             return path;
         }
     }

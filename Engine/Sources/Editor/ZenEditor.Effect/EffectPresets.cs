@@ -27,7 +27,7 @@ namespace ZenEditor.Effect
                 Module("Zen.ColorOverLife", Ramp("color", (0f, new Vector4(1f, 1f, 1f, 1f)), (1f, new Vector4(1f, 0.3f, 0.1f, 0f)))),
                 Module("Zen.SizeOverLife", Ramp("scale", (0f, new Vector4(1f)), (1f, new Vector4(0.5f)))),
             });
-            part.Look.Facing = EffectSpriteFacing.Velocity;
+            part.Renderers[0].Facing = EffectSpriteFacing.Velocity;
             EffectAsset effect = Effect(part);
             // effect.simulate の実測(4 秒・原点)に余白を足した値。
             effect.BoundsMin = new Vector3(-3f, -1.5f, -3f);
@@ -105,7 +105,7 @@ namespace ZenEditor.Effect
                 Module("Zen.Integrate"),
                 Module("Zen.ColorOverLife", Ramp("color", (0f, new Vector4(1f, 1f, 1f, 1f)), (1f, new Vector4(1f, 0.3f, 0.1f, 0f)))),
             });
-            sparks.Look.Facing = EffectSpriteFacing.Velocity;
+            sparks.Renderers[0].Facing = EffectSpriteFacing.Velocity;
 
             EffectAsset effect = Effect(part);
             effect.Parts.Add(sparks);

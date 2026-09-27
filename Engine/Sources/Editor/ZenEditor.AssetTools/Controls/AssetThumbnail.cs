@@ -29,6 +29,7 @@ namespace ZenEditor.AssetTools.Controls
         public const string PartRoot = "PART_Root";
         public const string PartImage = "PART_Image";
         public const string PartGlyph = "PART_Glyph";
+        public const string PartFallbackIcon = "PART_FallbackIcon";
         public const string PartTypeBar = "PART_TypeBar";
         public const string PartDirtyBadge = "PART_DirtyBadge";
 
@@ -75,6 +76,16 @@ namespace ZenEditor.AssetTools.Controls
         /// <summary>サムネが無いときのグリフ(既定 📄。フォルダは 📁 等をホストが与える)。</summary>
         public static readonly StyledProperty<string> GlyphProperty =
             AvaloniaProperty.Register<AssetThumbnail, string>(nameof(Glyph), "\U0001F4C4");
+
+        /// <summary>サムネイルが無い場合に表示するベクターアイコン。未指定なら従来のグリフ。</summary>
+        public static readonly StyledProperty<IImage?> FallbackIconProperty =
+            AvaloniaProperty.Register<AssetThumbnail, IImage?>(nameof(FallbackIcon));
+
+        public static readonly DirectProperty<AssetThumbnail, bool> HasFallbackIconProperty =
+            AvaloniaProperty.RegisterDirect<AssetThumbnail, bool>(nameof(HasFallbackIcon), o => o.HasFallbackIcon);
+
+        public static readonly DirectProperty<AssetThumbnail, bool> ShowsGlyphProperty =
+            AvaloniaProperty.RegisterDirect<AssetThumbnail, bool>(nameof(ShowsGlyph), o => o.ShowsGlyph);
 
         /// <summary>画像の一辺(正方形)。コントロールの高さ = ImageSize + TypeBarHeight + 1。</summary>
         public static readonly StyledProperty<double> ImageSizeProperty =
@@ -133,6 +144,9 @@ namespace ZenEditor.AssetTools.Controls
         public bool IsDirty { get => GetValue(IsDirtyProperty); set => SetValue(IsDirtyProperty, value); }
         public bool ShowDirtyBadge { get => GetValue(ShowDirtyBadgeProperty); set => SetValue(ShowDirtyBadgeProperty, value); }
         public string Glyph { get => GetValue(GlyphProperty); set => SetValue(GlyphProperty, value); }
+        public IImage? FallbackIcon { get => GetValue(FallbackIconProperty); set => SetValue(FallbackIconProperty, value); }
+        public bool HasFallbackIcon => FallbackIcon != null;
+        public bool ShowsGlyph => !HasThumbnail && !HasFallbackIcon;
         public double ImageSize { get => GetValue(ImageSizeProperty); set => SetValue(ImageSizeProperty, value); }
         public Stretch Stretch { get => GetValue(StretchProperty); set => SetValue(StretchProperty, value); }
 
@@ -157,6 +171,11 @@ namespace ZenEditor.AssetTools.Controls
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
             base.OnPropertyChanged(change);
+            if (change.Property == FallbackIconProperty)
+            {
+                RaisePropertyChanged(HasFallbackIconProperty, change.OldValue != null, HasFallbackIcon);
+                RaisePropertyChanged(ShowsGlyphProperty, !HasThumbnail && change.OldValue == null, ShowsGlyph);
+            }
             if (change.Property == AssetIdProperty || change.Property == SourceProperty)
             {
                 Reload();
@@ -297,10 +316,12 @@ namespace ZenEditor.AssetTools.Controls
         {
             Bitmap? oldImage = _displayed;
             bool oldHas = _hasThumbnail;
+            bool oldGlyph = ShowsGlyph;
             _displayed = bitmap;
             _hasThumbnail = bitmap != null;
             RaisePropertyChanged(DisplayedImageProperty, oldImage, bitmap);
             RaisePropertyChanged(HasThumbnailProperty, oldHas, _hasThumbnail);
+            RaisePropertyChanged(ShowsGlyphProperty, oldGlyph, ShowsGlyph);
             PseudoClasses.Set(":has-thumbnail", _hasThumbnail);
         }
 

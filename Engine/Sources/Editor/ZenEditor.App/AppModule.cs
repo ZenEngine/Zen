@@ -84,6 +84,14 @@ namespace ZenEditor.App
             services.AddSingleton<Details.MeshMaterialSlotCache>();
             services.AddSingleton<DetailPanel.Customization.IDetailCustomizationRegistration,
                 Details.MeshComponentDetailsRegistration>();
+            // 衝突チャネル(Docs/Design/CollisionChannels.md): プリセット/種別/応答表を UE の Collision 節の形で見せる。
+            // Collider 派生・キャラクター・地形の 3 系統(同じ 3 プロパティを持つ)。
+            services.AddSingleton<DetailPanel.Customization.IDetailCustomizationRegistration,
+                Details.ColliderCollisionDetailsRegistration>();
+            services.AddSingleton<DetailPanel.Customization.IDetailCustomizationRegistration,
+                Details.CharacterCollisionDetailsRegistration>();
+            services.AddSingleton<DetailPanel.Customization.IDetailCustomizationRegistration,
+                Details.TerrainCollisionDetailsRegistration>();
             // アウトライナーは Core の SceneOutlinerDataSource(ISceneService 駆動)を使う。
 
             // 設定(TOML)。User 層が書き込み先、Engine/Project 層は読み取り専用の下位層(あれば上書き元)。
@@ -117,7 +125,9 @@ namespace ZenEditor.App
             services.AddSingleton<ViewportService>();
             // ランタイム PID の提供(VS デバッガアタッチ等)を具象非依存の seam として公開する。
             services.AddSingleton<Core.Services.IRuntimeProcessProvider>(sp => sp.GetRequiredService<ViewportService>());
-            services.AddSingleton<PlayModeService>(); // シェルフ ▶/■ のスクリプト play/edit(接続時の edit 落とし含む)            // ランタイムプレビュー基盤(AssetPreviewService)は ZenEditor.RuntimePreview モジュールが自己登録。
+            services.AddSingleton<PlayModeService>(); // シェルフ ▶/■ のスクリプト play/edit(接続時の edit 落とし含む)
+            services.AddSingleton<StandaloneLaunchService>(); // 起動設定 Standalone Game(cook → 別ウィンドウで起動)
+            // ランタイムプレビュー基盤(AssetPreviewService)は ZenEditor.RuntimePreview モジュールが自己登録。
             // App はランタイムプロセスの起動口(IRuntimeHost)だけを提供する(実体 = ViewportService)。
             services.AddSingleton<ZenEditor.RuntimePreview.IRuntimeHost>(
                 sp => sp.GetRequiredService<ViewportService>());

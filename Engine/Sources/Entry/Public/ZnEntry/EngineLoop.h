@@ -38,7 +38,7 @@ namespace zen
 	class EngineLoop final
 	{
 	public:
-		EngineLoop() = default;
+		EngineLoop();  // メンバの unique_ptr が前方宣言型を持つため .cpp で定義する(inline だと完全型の無い TU で落ちる)
 		~EngineLoop();
 
 		/**
@@ -73,6 +73,27 @@ namespace zen
 		*/
 		void SetStopRequestHandler(InplaceFunction<void()> handler) { _onStopRequested = std::move(handler); }
 
+		/**
+		* デバッグ用 Pause/Step の状態(Docs/Design/PlayPause.md §10)。状態の真実はランタイム(GameWorld の時計)で、
+		* 変化したときに <see cref="SetPlayStateNotifier"/> の届け先へ渡す(エディタのボタン表示用)。
+		*/
+		struct PlayStateInfo final
+		{
+			bool playing{ false };
+			bool pauseRequested{ false };
+			bool pauseEffective{ false }; // false かつ pauseRequested = 予約(準備完了で止まる)
+			bool operator==(const PlayStateInfo&) const = default;
+		};
+		/** Pause/Step の状態が変わったときの届け先(合成ルートがエディタ連携へ結ぶ。未設定なら何もしない)。 */
+		void SetPlayStateNotifier(InplaceFunction<void(const PlayStateInfo&)> notifier) { _onPlayStateChanged = std::move(notifier); }
+		/**
+		* Pause / Resume / Step の要求(コンソール play.pause 等と同じ pending 経路 = 次のフレーム先頭で時計へ反映)。
+		* 検証ループの game.pause / game.resume / game.step(Docs/Design/GameVerificationLoop.md §2)が使う。
+		*/
+		void RequestPause();
+		void RequestResume();
+		void RequestSteps(uint32_t count);
+
 		//--- 合成ルート(Launcher)向けのサービス参照。エディタ連携等の追加機能はこれらを使って
 		//    TickScheduler / サブシステムへ外から結線する(EngineLoop は個別機能を知らない)。
 		//    _tickScheduler/World 以外は PreInit 後に有効(前に呼ぶと assert)。 ---
@@ -84,6 +105,7 @@ namespace zen
 		[[nodiscard]] World* GetGameWorld() noexcept { return _worldContext.Game(); } // 編集中は nullptr
 		[[nodiscard]] World& GetActiveWorld() noexcept { return _worldContext.Active(); }
 		[[nodiscard]] ResourceManager& GetResourceManager();
+		[[nodiscard]] ScriptHost* GetScriptHost() noexcept { return _scriptHost.get(); } // null = スクリプト無し運転
 		// 描画結線は World の添付から引く: GetWorldRenderAttachment(GetEditorWorld()).Binding()
 		// (ZnRenderIntegration/WorldRenderAttachment.h。「World が描画添付を持つ前提」を呼び出し側に明示する)
 		[[nodiscard]] RenderSystem& GetRenderSystem();
@@ -134,6 +156,10 @@ namespace zen
 		std::unique_ptr<GameViewportClient> _gameViewportClient{};
 		bool _gameViewPossessed{ false };           // メインビューポートの所有者が実行側か
 		InplaceFunction<void()> _onStopRequested{}; // 実行側 client の Stop 要求(Escape)→ policy へ
+		InplaceFunction<void(const PlayStateInfo&)> _onPlayStateChanged{}; // Pause/Step の状態通知
+		PlayStateInfo _lastPlayState{};             // 最後に通知した状態(変化時だけ通知する)
+		void ApplyPauseCommands();                  // console の play.pause/resume/step を GameWorld の時計へ反映
+		void NotifyPlayStateIfChanged();
 		std::unique_ptr<UiSystem> _uiSystem{};              // ゲームUI(UiRoot 所有。binding flush→layout→paint を PreRender 後に駆動)
 		std::shared_ptr<UiWindow> _mainWindow{};            // メインウィンドウ(UIビューポートサイズの取得元)
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動

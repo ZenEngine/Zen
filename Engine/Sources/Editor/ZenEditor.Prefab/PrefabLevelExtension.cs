@@ -244,6 +244,7 @@ namespace ZenEditor.Prefab
                 PrefabMergeResult result = Merge(document, instance, state);
                 foreach (Entity root in result.Roots)
                 {
+                    root.FolderPath = EntityFolderPath.Normalize(instance.FolderPath);
                     Insert(document, root, instance.Parent, instance.Index);
                 }
             }
@@ -387,6 +388,7 @@ namespace ZenEditor.Prefab
                 Index = instance.Index,
                 ParentEntityId = instance.ParentEntityId,
                 ParentTargetPath = instance.ParentTargetPath,
+                FolderPath = instance.FolderPath,
             };
 
             // 配置(親/位置)は現状から取り直す(Outliner で動かされていても追従する)。
@@ -396,6 +398,7 @@ namespace ZenEditor.Prefab
                 captured.ParentEntityId = anchor.Kind == AnchorKind.Persisted ? anchor.PersistedEntityId : 0;
                 captured.ParentTargetPath = anchor.Kind == AnchorKind.Target ? anchor.Target.Path : string.Empty;
                 captured.Index = index;
+                captured.FolderPath = liveRoots[0].FolderPath;
             }
 
             // コンポーネントのキーは所有 Entity を含まないので、所有 Entity は木(派生マーカ)から引く。

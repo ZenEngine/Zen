@@ -75,6 +75,23 @@ namespace zen
 	};
 
 	/**
+	* Material Parameter Collection の参照 1 本(Docs/Design/MaterialParameterCollection.md)。
+	* パラメータブロックの u32 欄(offsetInBlock)へ、ブリッジ層が「コレクションバッファの bindless SRV +
+	* レジスタ index」(ZnRenderer/MaterialCollectionBuffer.h のパック)を焼き込む。コレクションは Hard import。
+	* parameterName でコレクション内のパラメータを引く(コレクション側で名前が消えていれば未解決 = 0 で描く)。
+	*/
+	ZNSTRUCT(Product)
+	struct MaterialProductCollectionRef final
+	{
+		ZNPROPERTY(Field = 1)
+		uint32_t offsetInBlock{ 0 };
+		ZNPROPERTY(Field = 2)
+		Guid collection{};
+		ZNPROPERTY(Field = 3)
+		ProductStringRef parameterName{};
+	};
+
+	/**
 	* ブレンドモード(wire は u8)。Masked のマスク評価はテンプレート側(alphaTestPasses)で行う:
 	* G-Buffer/シャドウ PS は discard、VisBuffer 経路はマスクラスタ PS が discard(リゾルブは
 	* 可視性確定済みのため評価しない)。ランタイムはこの値で「マスク付きか」を知る。
@@ -194,6 +211,10 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 15)
 		uint32_t particleShaderChunk{ 0xFFFFFFFFu };
+
+		/** パラメータブロック内の Material Parameter Collection 参照表(無し = 空)。 */
+		ZNPROPERTY(Field = 16)
+		ProductSpan<MaterialProductCollectionRef> collections{};
 	};
 
 	inline constexpr uint8_t kMaterialProductFlagTwoSided{ 0x1 };

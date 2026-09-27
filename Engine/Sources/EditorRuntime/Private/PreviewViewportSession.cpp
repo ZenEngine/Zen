@@ -437,11 +437,15 @@ namespace zen
 		_state->effectController->ShowEffect(effectGuid, requestId);
 	}
 
-	void PreviewViewportSession::SetEffectPreviewState(const uint32_t restartSeq, const bool loop, const bool floor,
-		const bool move)
+	void PreviewViewportSession::SetEffectPreviewState(const EffectPreviewState& state)
 	{
 		EnsureState();
-		_state->effectController->SetState(restartSeq, loop, floor, move);
+		_state->effectController->SetState(state);
+	}
+
+	bool PreviewViewportSession::ConsumeEffectSnapshot(EffectPreviewSnapshotInfo& outInfo)
+	{
+		return _state != nullptr && _state->effectController != nullptr && _state->effectController->ConsumeSnapshot(outInfo);
 	}
 
 	bool PreviewViewportSession::ConsumeEffectStats(EffectPreviewStatsInfo& outInfo)

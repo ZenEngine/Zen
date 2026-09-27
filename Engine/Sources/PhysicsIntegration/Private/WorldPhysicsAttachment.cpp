@@ -1,7 +1,9 @@
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include "ColliderShapeDesc.h" // collider → PhysicsShapeDesc(ボディ無しクエリと共有)
+#include "CollisionProfileResolve.h" // プリセット名 → 衝突プロファイル(CollisionChannels.md)
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Gameplay/WorldGameplayGate.h> // IsGameplayOpen(ゲーム用シミュレーションの門)
+#include <ZnEngine/Gameplay/WorldGameClock.h>    // WorldDeltaSeconds(ワールド時間。デバッグ Pause/Step)
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Components/ColliderComponent.h>
@@ -53,9 +55,11 @@ namespace zen
 			_fixedTick.BindLambda([this](const TickInfo& info)
 				{
 					// ゲーム用シミュレーションの門(GameSession の起動中・起動失敗)が閉じていれば進めない。
+					// 進める量はワールド時間の delta(デバッグ Pause の止まったフレームは 0 = 繰り越し時間も増えない。
+					// Step のフレームは Step 幅。Docs/Design/PlayPause.md §8)。時計の無い World は実時間の dt。
 					if (_playing && IsGameplayOpen(_world))
 					{
-						Step(info.deltaSeconds);
+						Step(WorldDeltaSeconds(_world, info.deltaSeconds));
 					}
 					else
 					{
@@ -118,6 +122,8 @@ namespace zen
 			desc.maxSlopeDegrees = controller->GetMaxSlopeDegrees();
 			desc.massKg = controller->GetMassKg();
 			desc.position = world.translation;
+			desc.profile = ResolveCollisionProfile(_world, controller->CollisionPreset(), controller->ObjectChannel(),
+				controller->CollisionResponses());
 			CharacterBinding binding{};
 			binding.character = std::make_unique<PhysicsCharacter>(_physics, desc);
 			_characters.emplace(static_cast<uint64_t>(id), std::move(binding));
@@ -134,6 +140,42 @@ namespace zen
 		}
 		(void)TryBindTerrain(entity, id);
 		(void)TryBindPlacedInstances(entity, id); // 地形と同じ entity に載る想定(併存可)
+	}
+
+	EntityHandle WorldPhysicsAttachment::FindEntityByBody(const PhysicsBodyId body) const noexcept
+	{
+		if (!body.IsValid())
+		{
+			return EntityHandle{};
+		}
+		for (const auto& [raw, binding] : _bindings)
+		{
+			if (binding.body == body || binding.queryBody == body)
+			{
+				return EntityHandle{ raw };
+			}
+		}
+		for (const auto& [raw, bodies] : _terrainBodies)
+		{
+			for (const PhysicsBodyId sector : bodies)
+			{
+				if (sector == body)
+				{
+					return EntityHandle{ raw };
+				}
+			}
+		}
+		for (const auto& [raw, placed] : _placedBodies)
+		{
+			for (const PhysicsBodyId instance : placed.bodies)
+			{
+				if (instance == body)
+				{
+					return EntityHandle{ raw };
+				}
+			}
+		}
+		return EntityHandle{};
 	}
 
 	bool WorldPhysicsAttachment::TryBindColliders(Entity& entity, EntityHandle id)
@@ -163,6 +205,10 @@ namespace zen
 		std::vector<PhysicsCompoundPart> query{};
 		std::vector<PhysicsShapeKey> keys{}; // この結線で取った共有形状の参照(成功なら binding へ、失敗/pending なら返す)
 		bool pending{ false };
+		// 衝突プロファイルはボディ単位(Jolt の ObjectLayer)。同じボディに入る collider 群は**最初の部品**の設定に従う
+		// (UE も 1 プリミティブ = 1 プロファイル。部品ごとに分けたければ queryOnly か別エンティティ)。
+		std::optional<PhysicsCollisionProfile> solidProfile{};
+		std::optional<PhysicsCollisionProfile> queryProfile{};
 		ForEachCollider(entity, [&](const ColliderComponent& collider)
 		{
 			if (pending)
@@ -170,6 +216,12 @@ namespace zen
 				return;
 			}
 			std::vector<PhysicsCompoundPart>& parts{ collider.IsQueryOnly() ? query : solid };
+			std::optional<PhysicsCollisionProfile>& profile{ collider.IsQueryOnly() ? queryProfile : solidProfile };
+			if (!profile)
+			{
+				profile = ResolveCollisionProfile(_world, collider.CollisionPreset(), collider.ObjectChannel(),
+					collider.CollisionResponses());
+			}
 			if (const MeshColliderComponent* meshCollider{ Cast<const MeshColliderComponent>(&collider) })
 			{
 				const TResourcePtr<ResStaticMesh>* source{ ResolveMeshColliderSource(entity, *meshCollider) };
@@ -258,6 +310,7 @@ namespace zen
 			desc.position = world.translation;
 			desc.rotation = world.rotation;
 			desc.sensor = false;
+			desc.profile = solidProfile.value_or(PhysicsCollisionProfile{});
 			binding.body = _physics.CreateBody(Span<const PhysicsCompoundPart>{ solid.data(), solid.size() }, desc);
 		}
 		if (!query.empty())
@@ -271,6 +324,7 @@ namespace zen
 			queryDesc.position = world.translation;
 			queryDesc.rotation = world.rotation;
 			queryDesc.sensor = true;
+			queryDesc.profile = queryProfile.value_or(PhysicsCollisionProfile{});
 			binding.queryBody = _physics.CreateBody(Span<const PhysicsCompoundPart>{ query.data(), query.size() }, queryDesc);
 		}
 		if (!binding.body.IsValid() && !binding.queryBody.IsValid())
@@ -337,6 +391,8 @@ namespace zen
 			desc.shape.heightScale = Vector3f{ product.sampleSpacing, 1.0f, product.sampleSpacing };
 			desc.motionType = PhysicsMotionType::Static;
 			desc.position = world.translation; // MVP: 平行移動のみ(回転/スケールは無視)
+			desc.profile = ResolveCollisionProfile(_world, terrainComponent->CollisionPreset(),
+				terrainComponent->ObjectChannel(), terrainComponent->CollisionResponses());
 			desc.rotation = Quaternion::Identity;
 			const PhysicsBodyId body{ _physics.CreateBody(desc) };
 			if (body.IsValid())
@@ -411,6 +467,8 @@ namespace zen
 		desc.shape.heightScale = Vector3f{ product.sampleSpacing, 1.0f, product.sampleSpacing };
 		desc.motionType = PhysicsMotionType::Static;
 		desc.position = world.translation;
+		desc.profile = ResolveCollisionProfile(_world, terrainComponent->CollisionPreset(),
+			terrainComponent->ObjectChannel(), terrainComponent->CollisionResponses());
 		desc.rotation = Quaternion::Identity;
 		// 枠が無効(初回結線で生成失敗)でも、ここで新規に作る。
 		PhysicsBodyId& slot{ found->second[sectorOrdinal] };

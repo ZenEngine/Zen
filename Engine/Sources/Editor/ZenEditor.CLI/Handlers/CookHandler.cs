@@ -79,8 +79,10 @@ namespace ZenEditor.CLI.Handlers
             var config = new ZenEditor.Settings.ConfigService(
                 Path.Combine(EditorPaths.SavedDir, "UserEditor.toml"), projectConfigDir: EditorPaths.ConfigDir);
             ZenEditor.ScriptData.GameProjectSettings settings = config.Load<ZenEditor.ScriptData.GameProjectSettings>();
-            string path = ZenEditor.ScriptData.Cook.ProjectSettingsCook.Write(settings, cookedDirectory);
-            context.Info($"project settings: experience={settings.DefaultExperience.Value} rules='{settings.DefaultGameRules}' -> {path}");
+            ZenEditor.ScriptData.CollisionProjectSettings collision = config.Load<ZenEditor.ScriptData.CollisionProjectSettings>();
+            string path = ZenEditor.ScriptData.Cook.ProjectSettingsCook.Write(settings, cookedDirectory, collision);
+            context.Info($"project settings: experience={settings.DefaultExperience.Value} rules='{settings.DefaultGameRules}' "
+                + $"collision channels={collision.Channels.Count} presets={collision.Presets.Count} -> {path}");
             return path;
         }
 

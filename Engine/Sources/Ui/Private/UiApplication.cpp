@@ -37,6 +37,11 @@ namespace zen
 		// F9 = スクリーンショット(開発機能)。全体ショートカットなので編集/Play/スタンドアロンのどれでも効く。
 		_instance->_inputRouter->Shortcuts().Bind(
 			InputChord{ Key::F9, KeyModifier::None }, u8"TakeScreenShot");
+		// Pause = デバッグ用の一時停止/解除(Docs/Design/PlayPause.md §10)。Play 中だけ効く(edit 中は無視される)。
+		_instance->_inputRouter->Shortcuts().Bind(
+			InputChord{ Key::Pause, KeyModifier::None }, u8"play.togglepause");
+		_instance->_inputRouter->Shortcuts().Bind(
+			InputChord{ Key::F10, KeyModifier::None }, u8"play.step");
 #endif
 	}
 

@@ -75,6 +75,12 @@ namespace zen
 
 		/** 既定マテリアル(32B GpuMaterial = DefaultMaterialParams)を登録する糖衣。返り値はバイトオフセット。 */
 		[[nodiscard]] uint32_t Register(const GpuMaterial& record);
+		/**
+		* 登録済みブロックを**その場で**書き換える(Dynamic Material Instance の値更新。DynamicMaterialInstance.md)。
+		* CPU 正本 `_blob` を上書きし、次の Flush が [書き換え位置, 末尾) をコピーする(append-only の追記分と統合)。
+		* 同一キューでは前フレームの読みより後にコピーが並ぶので in-place で安全。範囲外は無視(false)。
+		*/
+		bool UpdateBlock(uint32_t offset, Span<const std::byte> block);
 
 		/**
 		* 追記分(成長時は全量)を DEFAULT ヒープバッファへコピーするパスを graph へ積む。
@@ -118,6 +124,7 @@ namespace zen
 		mutable rhi::PipelineAccess _bufferAccess{ rhi::PipelineAccess::Undefined }; // graph import 用の現在アクセス(TrackedHandle が更新)
 		size_t _capacityBytes{ 0 };        // 確保済み容量(bytes)。within なら追記分コピーのみ
 		size_t _uploadedBytes{ 0 };        // Flush 済みバイト数(= 次回コピーの開始オフセット)
+		size_t _dirtyBegin{ SIZE_MAX };    // UpdateBlock で書き換えた最小オフセット(SIZE_MAX = なし)。Flush でここから末尾までコピー
 		Staging _staging[rhi::MaxFramesInFlight]{};
 		uint32_t _stagingCursor{ 0 };
 		uint32_t _fallbackParamOffset{ 0 }; // 既定マテリアル(未セット時は先頭ブロック)

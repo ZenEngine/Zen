@@ -22,6 +22,8 @@
 #include <ZnEngine/Input/WorldInputAttachment.h> // per-world: PlayerInputComponent → コンテキスト積み降ろし
 #include <ZnEngine/Gameplay/WorldGameSettings.h>
 #include <ZnEngine/Gameplay/WorldGameplayGate.h>
+#include <ZnEngine/Gameplay/WorldGameClock.h> // ゲーム時計(デバッグ用 Pause/Step。Docs/Design/PlayPause.md)
+#include <chrono> // DeriveSeedFromClock
 #include <ZnUiCore/Widgets/UiOverlay.h>      // 既定 UI コンテンツ(viewport スロットの器)
 #include <ZnUiCore/Widgets/UiViewportSlot.h> // シーン viewport の合成先スロット(矩形の真実=UI layout)
 #include <ZnAppCore/Window.h> // PlatformBaseWindow::GetClientSize(UIビューポートサイズ)
@@ -55,6 +57,7 @@
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h> // RegisterEngineComponentRenderBinders
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnPhysicsIntegration/WorldQueryAttachment.h>
+#include <ZnCamera/WorldSpringArmAttachment.h> // per-world: SpringArm(ブーム + probe + ラグ)の駆動
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
@@ -80,6 +83,13 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEngineLoop, Info, All);
+
+		// 未指定の seed を実時間から決める(0 にならないよう最下位ビットを立てる。Docs/Design/GameVerificationLoop.md §6.2)。
+		[[nodiscard]] uint64_t DeriveSeedFromClock()
+		{
+			const auto now{ std::chrono::system_clock::now().time_since_epoch() };
+			return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()) | 1u;
+		}
 
 		// ---- カメラ再現コンソールコマンド(比較/A-B 用。参照リファレンスと同じ視点を固定して撮る) ----
 		// 現在の EngineLoop が注入した viewport client。camera.set/get はこれを介して姿勢を読み書きする。
@@ -163,6 +173,60 @@ namespace zen
 				g_possessRequest = args.size() >= 1
 					? (ParseFloatOr(args[0], 1.0f) != 0.0f ? PossessRequest::Eject : PossessRequest::Possess)
 					: PossessRequest::Toggle;
+			}
+		};
+
+		// ---- デバッグ用 Pause/Step(Docs/Design/PlayPause.md §10)。受け付けだけ行い、反映は次のフレーム先頭
+		//      (EngineLoop::Tick の ApplyPauseCommands = 時計の BeginFrame の直前)。Play 中の GameWorld にだけ効く。 ----
+		enum class PauseCommand : uint8_t { None, Pause, Resume, Toggle };
+		PauseCommand g_pauseCommand{ PauseCommand::None };
+		uint32_t g_stepRequests{ 0 };
+		// 編集中に受けた Pause 要求(game.reset = 「Pause 予約 → Play」)。次の Play の最初のフレーム先頭で時計へ写す
+		// (Play 中の play.pause と違い、edit 中の要求を捨てない。GameVerificationLoop.md §2.2)。
+		bool g_pauseOnNextPlay{ false };
+		// Step 幅の設定は Play をまたいで保つ(Play ごとに作り直す時計へ毎フレーム写す)。
+		WorldGameClock::StepMode g_stepMode{ WorldGameClock::StepMode::FixedStep };
+
+		zen::ConsoleCommand g_cmdPlayPause{
+			u8"play.pause",
+			u8"実行中のゲームを一時停止する(デバッグ用。準備中なら準備完了で止まる予約になる)",
+			[](Span<const StringView>) { g_pauseCommand = PauseCommand::Pause; }
+		};
+		zen::ConsoleCommand g_cmdPlayResume{
+			u8"play.resume",
+			u8"一時停止を解除する",
+			[](Span<const StringView>) { g_pauseCommand = PauseCommand::Resume; }
+		};
+		zen::ConsoleCommand g_cmdPlayTogglePause{
+			u8"play.togglepause",
+			u8"一時停止/解除を切り替える(Pause キー)",
+			[](Span<const StringView>) { g_pauseCommand = PauseCommand::Toggle; }
+		};
+		// play.step [n] — n フレーム進める(1 フレームに 1 つずつ消費)。Pause していなければ Pause してから進める。
+		zen::ConsoleCommand g_cmdPlayStep{
+			u8"play.step",
+			u8"一時停止中のゲームを n フレーム進める(既定 1)。 play.step [n]",
+			[](Span<const StringView> args)
+			{
+				const float count{ args.size() >= 1 ? ParseFloatOr(args[0], 1.0f) : 1.0f };
+				g_stepRequests += count >= 1.0f ? static_cast<uint32_t>(count) : 1u;
+			}
+		};
+		// play.stepmode fixed|last — Step 幅: 物理の固定刻み(既定)/ 最後の通常実行フレームの dt(PlayPause.md §8)。
+		zen::ConsoleCommand g_cmdPlayStepMode{
+			u8"play.stepmode",
+			u8"Step 幅を切り替える。 play.stepmode fixed|last(fixed = 物理の固定刻み / last = 最後の通常実行フレームの dt)",
+			[](Span<const StringView> args)
+			{
+				if (args.empty())
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[play.stepmode] 引数が必要です: fixed | last");
+					return;
+				}
+				g_stepMode = args[0] == StringView{ u8"last" }
+					? WorldGameClock::StepMode::LastNormalDelta : WorldGameClock::StepMode::FixedStep;
+				ZEN_LOG(LogEngineLoop, Info, u8"[play.stepmode] {Mode}",
+					g_stepMode == WorldGameClock::StepMode::LastNormalDelta ? u8"last" : u8"fixed");
 			}
 		};
 
@@ -682,6 +746,7 @@ namespace zen
 	}
 
 
+	EngineLoop::EngineLoop() = default;
 	EngineLoop::~EngineLoop() = default;
 
 	void EngineLoop::SetViewportClient(std::unique_ptr<IViewportClient> client)
@@ -699,6 +764,9 @@ namespace zen
 		// ボディ無しの空間クエリ(床スナップ/配置/静的レイ)。物理の形状登録簿を共有するので physics の後に登録
 		// (破棄は逆順=query が先に死ぬ)。編集操作は結果を即座に使うのでメッシュ形状は同期構築(tasks=null)。
 		world.Subsystems().Register<WorldQueryAttachment>(nullptr);
+		// スプリングアーム(Docs/Design/SpringArm.md): Update 位相 priority 200 = 物理の書き戻しの後・カメラ Director の前。
+		// 衝突 probe は同じ World の WorldPhysicsAttachment を引く(登録順は physics の後)。
+		world.Subsystems().Register<WorldSpringArmAttachment>(&_tickScheduler);
 		world.Subsystems().Register<WorldAnimationAttachment>(&_tickScheduler, *_resourceManager);
 		// 入力: play 開始で PlayerInputComponent の InputMappingContext をローカルプレイヤーへ積む(Docs/Design/Input.md)。
 		world.Subsystems().Register<WorldInputAttachment>(_playerInputs.get(), _resourceManager.get());
@@ -763,7 +831,18 @@ namespace zen
 			[this](World& world)
 			{
 				RegisterWorldSubsystems(world);
+				// ゲーム時計は GameWorld だけが持つ(EditorWorld は実時間。Docs/Design/GameTime.md §1)。
+				world.Subsystems().Register<WorldGameClock>();
 				InitializeWorldSubsystems(world);
+				if (WorldGameClock* const clock{ FindGameClock(world) })
+				{
+					// Step 幅の正本 = 物理の固定刻み。時刻の基準 = 今の編集用ワールドの時刻(描画の時刻が巻き戻らない)。
+					if (const WorldPhysicsAttachment* const physics{ world.Subsystems().Get<WorldPhysicsAttachment>() })
+					{
+						clock->SetFixedStep(physics->GetSettings().fixedDeltaSeconds, physics->GetSettings().maxStepsPerFrame);
+					}
+					clock->SetStartTime(_timeSeconds);
+				}
 			}, &componentRemap) };
 		// 起動構成(Experience / GameRules の既定)は Entity ではないので複製に乗らない。ここで写す(C# の GameSession が
 		// Play 開始時に game world から読む。Docs/Design/GameFramework.md §3)。
@@ -772,6 +851,12 @@ namespace zen
 			if (WorldGameSettings* const to{ gameWorld.Subsystems().Get<WorldGameSettings>() })
 			{
 				to->CopyFrom(*from);
+				if (to->seed == 0)
+				{
+					// 未指定なら実時間から決める(毎回違う)。再現したいときはログの値を --seed / game.reset に渡す。
+					to->seed = DeriveSeedFromClock();
+				}
+				ZEN_LOG(LogEngineLoop, Info, u8"[play] seed = {Seed}", to->seed);
 			}
 		}
 		gameWorld.Subsystems().BeginPlay();
@@ -802,6 +887,87 @@ namespace zen
 		g_consoleGameWorld = &gameWorld;
 		PossessGameView(true);
 		ZEN_LOG(LogEngineLoop, Info, u8"[play] GameWorld を生成して実行モードへ遷移");
+	}
+
+	void EngineLoop::RequestPause()
+	{
+		if (_worldContext.IsPlaying())
+		{
+			g_pauseCommand = PauseCommand::Pause;
+		}
+		else
+		{
+			g_pauseOnNextPlay = true;
+		}
+	}
+
+	void EngineLoop::RequestResume()
+	{
+		g_pauseCommand = PauseCommand::Resume;
+	}
+
+	void EngineLoop::RequestSteps(const uint32_t count)
+	{
+		g_stepRequests += count;
+	}
+
+	void EngineLoop::ApplyPauseCommands()
+	{
+		WorldGameClock* const clock{ _worldContext.IsPlaying() ? FindGameClock(*_worldContext.Game()) : nullptr };
+		if (clock == nullptr)
+		{
+			// Play 中だけ効く(edit 中の要求は捨てる = 次の Play が勝手に止まらない)。
+			g_pauseCommand = PauseCommand::None;
+			g_stepRequests = 0;
+			return;
+		}
+		clock->SetStepMode(g_stepMode);
+		if (g_pauseOnNextPlay)
+		{
+			g_pauseOnNextPlay = false;
+			clock->SetPauseRequested(true); // 門が閉じていれば予約、開いていれば実効(PlayPause.md §5)
+		}
+		switch (g_pauseCommand)
+		{
+		case PauseCommand::Pause: clock->SetPauseRequested(true); break;
+		case PauseCommand::Resume: clock->SetPauseRequested(false); break;
+		case PauseCommand::Toggle: clock->SetPauseRequested(!clock->IsPauseRequested()); break;
+		case PauseCommand::None: break;
+		}
+		g_pauseCommand = PauseCommand::None;
+		if (g_stepRequests > 0)
+		{
+			clock->RequestSteps(g_stepRequests);
+			g_stepRequests = 0;
+		}
+	}
+
+	void EngineLoop::NotifyPlayStateIfChanged()
+	{
+		PlayStateInfo state{};
+		if (const WorldGameClock* const clock{
+			_worldContext.IsPlaying() ? FindGameClock(*_worldContext.Game()) : nullptr })
+		{
+			state.playing = true;
+			state.pauseRequested = clock->IsPauseRequested();
+			state.pauseEffective = clock->IsPauseEffective();
+		}
+		else
+		{
+			state.playing = _worldContext.IsPlaying();
+		}
+		if (state == _lastPlayState)
+		{
+			return;
+		}
+		_lastPlayState = state;
+		ZEN_LOG(LogEngineLoop, Info, u8"[play] 状態: playing={Playing} pause={Pause}{Reserved}",
+			static_cast<int32_t>(state.playing), static_cast<int32_t>(state.pauseEffective),
+			(state.pauseRequested && !state.pauseEffective) ? u8"(予約中)" : u8"");
+		if (_onPlayStateChanged)
+		{
+			_onPlayStateChanged(state);
+		}
 	}
 
 	void EngineLoop::ExitPlay()
@@ -1031,6 +1197,8 @@ namespace zen
 				{
 					settings->projectExperience = project->DefaultExperience();
 					settings->projectDefaultRules = String{ StringView{ project->DefaultGameRules().data(), project->DefaultGameRules().size() } };
+					settings->collisionChannels = project->CollisionChannels();
+					settings->collisionPresets = project->CollisionPresets();
 				}
 			}
 		}
@@ -1055,6 +1223,16 @@ namespace zen
 					settings->launchChoice = ExperienceChoice::Use;
 					settings->launchExperience = guid.value_or(Guid{});
 				}
+			}
+		}
+
+		// ゲームプレイ用乱数の種(Docs/Design/GameVerificationLoop.md §6.2)。--seed=N。未指定(0)は Play 開始時に実時間から決める。
+		if (const std::optional<StringView> seedText{ CommandLine::Get().GetOptionValue(u8"seed") })
+		{
+			if (WorldGameSettings* const settings{ _worldContext.Editor().Subsystems().Get<WorldGameSettings>() })
+			{
+				const String text{ *seedText };
+				settings->seed = std::strtoull(reinterpret_cast<const char*>(text.GetData()), nullptr, 10);
 			}
 		}
 
@@ -1169,6 +1347,19 @@ namespace zen
 						}
 					}
 					return written;
+				},
+				this);
+			// C# PlayTestContext.Inject / input.inject → そのプレイヤーの InputSystem::Inject(GameVerificationLoop.md §4)。
+			_scriptHost->SetInputInjectHandler(
+				[](void* user, const int32_t playerIndex, const char* nameUtf8, const float x, const float y, const float z,
+					const uint32_t delayTicks, const uint32_t holdTicks, const int32_t pressedEvent) -> int32_t
+				{
+					auto* const loop{ static_cast<EngineLoop*>(user) };
+					input::PlayerInput* const player{ loop->GetPlayerInput(playerIndex) };
+					return player != nullptr
+							&& player->System().Inject(StringView{ reinterpret_cast<const char8_t*>(nameUtf8) },
+								input::InputActionValue{ x, y, z }, delayTicks, holdTicks, pressedEvent != 0)
+						? 1 : 0;
 				},
 				this);
 			// C# Input.SetContextActive(name|asset, active, player) → そのプレイヤーの InputMappingSet。
@@ -1340,6 +1531,22 @@ namespace zen
 		// 同フレームで届く。
 		_tickScheduler.Tick(TickGroup::FrameBegin, tickInfo);
 
+		// デバッグ用 Pause/Step(Docs/Design/PlayPause.md §2): コマンドを反映してから、このフレームを進めるかと
+		// Step の消費を確定する(FrameBegin で play が始まった場合も、このフレームから時計が働く)。
+		// ExitPlay(Update 中の Stop 要求)で時計ごと消え得るので、ポインタは使うたびに引き直す。
+		const auto gameClock = [this]() -> WorldGameClock*
+		{
+			return _worldContext.IsPlaying() ? FindGameClock(*_worldContext.Game()) : nullptr;
+		};
+		ApplyPauseCommands();
+		if (WorldGameClock* const clock{ gameClock() })
+		{
+			clock->BeginFrame(deltaSeconds);
+		}
+		// 止まったフレームでは、ゲーム用の入力評価とゲーム UI の入力配送を行わない(PlayPause.md §9)。
+		// 押した瞬間の判定に使う前回状態が「最後に進めたフレーム」のまま残り、Step で差が出る。
+		const bool gameAdvancing{ !_worldContext.IsPlaying() || IsGameAdvancing(*_worldContext.Game()) };
+
 		// アクション入力の評価(パッドポーリング→アクション状態更新)。フレームで 1 回だけ。
 		// UI 配送(nav アクション消費)とカメラ更新(_clientList.Update)より前に置く。
 		{
@@ -1353,24 +1560,30 @@ namespace zen
 					pads[deviceIndex].connected = connected && pads[deviceIndex].connected;
 				}
 			}
-			if (_playerInputs)
+			if (_playerInputs && gameAdvancing)
 			{
+				// Step のフレームは Step 幅で評価する(長押しの経過時間は進めた分だけ進む)。
+				const float inputDelta{ _worldContext.IsPlaying()
+					? UiDeltaSeconds(*_worldContext.Game(), deltaSeconds) : deltaSeconds };
 				_playerInputs->ForEach([&](input::PlayerInput& player)
 				{
-					player.Tick(deltaSeconds, _keyboardMouseBridge.get(), Span<const input::GamepadState>{ pads, std::size(pads) });
+					player.Tick(inputDelta, _keyboardMouseBridge.get(), Span<const input::GamepadState>{ pads, std::size(pads) });
 				});
 			}
 			if (_keyboardMouseBridge)
 			{
-				_keyboardMouseBridge->EndFrame(); // 全プレイヤーへ配り終えたので変化/量をクリア(押下状態は保持)
+				// 全プレイヤーへ配り終えたので変化/量をクリア(押下状態は保持)。止まったフレームも毎フレーム捨てる
+				// (Pause 中のマウス移動量を貯めると、再開した瞬間にゲームのカメラが飛ぶ)。
+				_keyboardMouseBridge->EndFrame();
 			}
 		}
 
 		// ゲームUIの入力配送(キュー放流+ジェスチャ時間前進)。Update 位相より前=クリック等の
-		// UI状態変化がゲームロジックから同フレームで見える。
-		if (_uiSystem)
+		// UI状態変化がゲームロジックから同フレームで見える。時間は UI 時間(止まったフレームは配送しない)。
+		if (_uiSystem && gameAdvancing)
 		{
-			_uiSystem->DispatchInput(deltaSeconds);
+			_uiSystem->DispatchInput(_worldContext.IsPlaying()
+				? UiDeltaSeconds(*_worldContext.Game(), deltaSeconds) : deltaSeconds);
 		}
 
 		// client(CameraState)を更新する。RenderView は描画時に ViewportContext がサイズ確定後に生成する。
@@ -1435,6 +1648,18 @@ namespace zen
 		// PIE(GameWorld を描いている viewport)では無視する。判定は play 状態のグローバルではなく
 		// **その viewport が GameWorld のシーンを描いているか**で行う — プレビュー/サムネイル窓は play 中も
 		// 自分のシーンを描くので、グローバル判定だと巻き込んでしまう。フラグ自体は消さない(Stop で戻る)。
+		//
+		// **時刻はそのビューが映しているシーンの時計**(Docs/Design/PlayPause.md §7.2): GameWorld のシーンは
+		// ゲーム時計の環境時計(デバッグ Pause で止まる・Play 開始時点の時刻から続く)、それ以外(編集用ワールド・
+		// プレビュー)は実時間。同じシーンを映すビューは全て同じ時刻になるので、シーン単位の時間の消費者
+		// (エフェクト・海)とビュー単位の消費者(雲)が食い違わない。
+		// 先にこのフレームで進んだ分を時計へ積む(準備完了の瞬間に止まったフレームは積まない)。
+		const WorldGameClock* const clockForRender{ gameClock() };
+		if (WorldGameClock* const clock{ gameClock() })
+		{
+			clock->EndSimulation();
+		}
+		NotifyPlayStateIfChanged();
 		const RenderScene* playScene{ nullptr };
 		if (_worldContext.IsPlaying())
 		{
@@ -1447,7 +1672,9 @@ namespace zen
 		for (ViewportContext& context : _viewports)
 		{
 			context.SetFrameCount(renderFrameIndex);
-			context.SetTimeSeconds(_timeSeconds);
+			const bool showsGame{ playScene != nullptr && context.Scene() == playScene };
+			context.SetTimeSeconds(showsGame && clockForRender != nullptr
+				? clockForRender->EnvironmentTimeSeconds() : _timeSeconds);
 			context.Settings().applyShowFlags =
 				!(playScene != nullptr && context.Scene() == playScene);
 		}
@@ -1703,7 +1930,9 @@ namespace zen
 				platformWindow->GetClientSize(uiWidth, uiHeight);
 				uiDpiScale = platformWindow->GetDpiScale();
 			}
-			_uiSystem->Update(deltaSeconds, uiWidth, uiHeight, uiDpiScale);
+			// ゲーム UI のアニメは UI 時間(デバッグ Pause で止まる。レイアウトは止まっていても毎フレーム行う)。
+			_uiSystem->Update(_worldContext.IsPlaying() ? UiDeltaSeconds(*_worldContext.Game(), deltaSeconds) : deltaSeconds,
+				uiWidth, uiHeight, uiDpiScale);
 			// GameUi パスはレイアウト・入力と同一のコンテンツスケールで論理px→物理pxへ射影する。
 			if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
 			{

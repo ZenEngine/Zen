@@ -4,6 +4,7 @@
 #include <ZnEngine/Assets/Products/MaterialProduct.h> // wire 宣言をそのまま公開する(ミラー型を作らない)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Strings/String.h>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -34,6 +35,42 @@ namespace zen
 		/** 生のパラメータブロックから資産を作る(palette/procedural 等・ファイル無し)。既定シェーダで描かれる。 */
 		[[nodiscard]] ZNENGINE_API static ResMaterial FromParamBlock(const Guid& guid, Span<const std::byte> block);
 
+		/**
+		* **Dynamic Material Instance**(UE の UMaterialInstanceDynamic 相当。Docs/Design/DynamicMaterialInstance.md)を作る。
+		* 親(cook 済み ResMaterial。Ready であること)のパラメータブロックと表をコピーし、DXIL は親のものを参照する
+		* (PSO は SourceHash で共有 = 個体が増えても PSO は増えない)。親は TResourcePtr で生かす。
+		* 値は SetScalarParameterValue 等で書き換え、世代(DynamicGeneration)が進む。描画側(MaterialBindingCache)が
+		* 世代差分を見て登録済みブロックをその場で更新する。ResourceManager::AddProcedural で所有登録して使う。
+		*/
+		[[nodiscard]] ZNENGINE_API static ResMaterial CreateDynamicInstance(const ResMaterial* parent, const Guid& guid);
+
+		//--- Dynamic Material Instance の API(UE の UMaterialInstanceDynamic と同名)。動的でない資産では全て false。
+		//    名前はパラメータ表の name(表示名)。同一性は parameterId だが、UE と同じく名前で引く口を主にする。 ---
+		[[nodiscard]] bool IsDynamicInstance() const noexcept { return _dynamicParent.IsValid(); }
+		/** 親(cook 済み ResMaterial。ピン済み)。動的でなければ nullptr。 */
+		[[nodiscard]] const ResMaterial* DynamicParent() const noexcept
+		{
+			return static_cast<const ResMaterial*>(_dynamicParent.Get());
+		}
+		/** 親の identity(Guid)。動的でなければ無効。 */
+		[[nodiscard]] const Guid& DynamicParentId() const noexcept { return _dynamicParent.GetResourceId(); }
+		/** 値の世代(Set / Clear / Copy / Interpolate で進む)。 */
+		[[nodiscard]] uint32_t DynamicGeneration() const noexcept { return _dynamicGeneration; }
+		ZNENGINE_API bool SetScalarParameterValue(StringView name, float value) noexcept;
+		ZNENGINE_API bool SetVectorParameterValue(StringView name, const float* rgba) noexcept;
+		ZNENGINE_API bool SetTextureParameterValue(StringView name, const Guid& texture) noexcept;
+		[[nodiscard]] ZNENGINE_API bool GetScalarParameterValue(StringView name, float& outValue) const noexcept;
+		[[nodiscard]] ZNENGINE_API bool GetVectorParameterValue(StringView name, float* outRgba) const noexcept;
+		[[nodiscard]] ZNENGINE_API bool GetTextureParameterValue(StringView name, Guid& outTexture) const noexcept;
+		/** 全ての上書きを捨てて親の値へ戻す。 */
+		ZNENGINE_API bool ClearParameterValues() noexcept;
+		/** 同じ親(SourceHash とブロック長が一致)の別インスタンスの値を写す。 */
+		ZNENGINE_API bool CopyParameterOverrides(const ResMaterial& other) noexcept;
+		/** a と b の全パラメータ(スカラ/ベクトル)を alpha で補間して自分へ書く(テクスチャは alpha<0.5 で a、以上で b)。 */
+		ZNENGINE_API bool InterpolateParameters(const ResMaterial& a, const ResMaterial& b, float alpha) noexcept;
+		/** i 番目のテクスチャ参照の実効 Guid(上書きがあればそれ、無ければ product の texture)。 */
+		[[nodiscard]] ZNENGINE_API Guid EffectiveTexture(size_t index) const noexcept;
+
 
 		/** cooked product(`MaterialProduct` blob + bulk)から立ち上げる(Open → 全参照検証 → bulk 束縛)。 */
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
@@ -56,7 +93,10 @@ namespace zen
 			drop(_particleShader);
 			_bulkEvicted = true;
 		}
-		[[nodiscard]] bool HasBulkResident() const override { return !_bulkEvicted; }
+		[[nodiscard]] bool HasBulkResident() const override
+		{
+			return _dynamicParent.IsValid() ? DynamicParent()->HasBulkResident() : !_bulkEvicted;
+		}
 		void AdoptBulk(Resource& fresh) override
 		{
 			// EnsureCpuBulk が decode した同 id の新インスタンスから DXIL だけ引き取る(メタ/表は不変)。
@@ -84,9 +124,10 @@ namespace zen
 		[[nodiscard]] bool HasForwardPixelShader() const noexcept { return _hasForwardShader; }
 		[[nodiscard]] bool HasParticlePixelShader() const noexcept { return _hasParticleShader; }
 
-		/** 生成 PS の DXIL(空なら既定マテリアルで描く)。 */
+		/** 生成 PS の DXIL(空なら既定マテリアルで描く)。動的インスタンスは親のバイト列。 */
 		[[nodiscard]] Span<const std::byte> PixelShader() const
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->PixelShader(); }
 			return Span<const std::byte>{ _pixelShader.data(), _pixelShader.size() };
 		}
 
@@ -96,6 +137,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ResolveShader() const
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->ResolveShader(); }
 			return Span<const std::byte>{ _resolveShader.data(), _resolveShader.size() };
 		}
 
@@ -105,6 +147,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ShadowPixelShader() const
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->ShadowPixelShader(); }
 			return Span<const std::byte>{ _shadowShader.data(), _shadowShader.size() };
 		}
 
@@ -114,6 +157,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ShadowDistancePixelShader() const
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->ShadowDistancePixelShader(); }
 			return Span<const std::byte>{ _shadowDistanceShader.data(), _shadowDistanceShader.size() };
 		}
 
@@ -123,6 +167,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> VisBufferMaskPixelShader() const
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->VisBufferMaskPixelShader(); }
 			return Span<const std::byte>{ _visBufferMaskShader.data(), _visBufferMaskShader.size() };
 		}
 
@@ -133,6 +178,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> VertexShader() const
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->VertexShader(); }
 			return Span<const std::byte>{ _vertexShader.data(), _vertexShader.size() };
 		}
 
@@ -146,6 +192,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ForwardPixelShader() const
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->ForwardPixelShader(); }
 			return Span<const std::byte>{ _forwardShader.data(), _forwardShader.size() };
 		}
 
@@ -155,6 +202,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ParticlePixelShader() const
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->ParticlePixelShader(); }
 			return Span<const std::byte>{ _particleShader.data(), _particleShader.size() };
 		}
 
@@ -193,6 +241,11 @@ namespace zen
 		* blob 内 view。`offsetInBlock + componentCount * 4 <= ParamBlock().size()` は検証済み。
 		*/
 		[[nodiscard]] Span<const MaterialProductParameter> Parameters() const noexcept { return _parameters; }
+		/**
+		* Material Parameter Collection の参照表(MaterialParameterCollection.md)。blob 内 view。
+		* `offsetInBlock + 4 <= ParamBlock().size()` と parameterName の参照は検証済み。
+		*/
+		[[nodiscard]] Span<const MaterialProductCollectionRef> Collections() const noexcept { return _collections; }
 
 		/**
 		* ブレンドモード。Masked のときは生成 PS に discard(opacityMask &lt; clip)が焼き込み済みで、
@@ -217,6 +270,7 @@ namespace zen
 		*/
 		[[nodiscard]] std::u8string_view Name(const ProductStringRef& name) const noexcept
 		{
+			if (_dynamicParent.IsValid()) { return DynamicParent()->Name(name); } // 表は親の blob 内 view
 			return std::u8string_view{
 				reinterpret_cast<const char8_t*>(ProductBytes().data() + name.offset), name.length };
 		}
@@ -233,6 +287,7 @@ namespace zen
 		std::vector<std::byte> _paramBlock{};    // bulk チャンク
 		Span<const MaterialProductTexture> _textures{};     // product blob 内 view(検証済み)
 		Span<const MaterialProductParameter> _parameters{}; // product blob 内 view(検証済み)
+		Span<const MaterialProductCollectionRef> _collections{}; // product blob 内 view(検証済み。無し = 空)
 		std::string_view _sourceHash{};                     // product blob 内 view
 		MaterialBlendMode _blendMode{ MaterialBlendMode::Opaque };
 		float _opacityMaskClipValue{ 0.3333f };
@@ -248,5 +303,13 @@ namespace zen
 		bool _hasVertexShader{ false };
 		bool _hasForwardShader{ false };
 		bool _hasParticleShader{ false };
+		// Dynamic Material Instance(DynamicMaterialInstance.md): 親(表/DXIL の持ち主・生かす)、テクスチャ上書き
+		// (Textures() と同じ並び。無効 Guid = 親の texture)、値の世代。
+		ResourcePin _dynamicParent{}; // 同型の参照なので TResourcePtr<ResMaterial>(完全型要求)は使えない
+		std::vector<Guid> _textureOverrides{};
+		uint32_t _dynamicGeneration{ 1 };
+
+		[[nodiscard]] const MaterialProductParameter* FindParameter(StringView name) const noexcept;
+		[[nodiscard]] const MaterialProductTexture* FindTexture(StringView name, size_t& outIndex) const noexcept;
 	};
 }

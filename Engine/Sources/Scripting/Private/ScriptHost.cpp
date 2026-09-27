@@ -11,13 +11,21 @@
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnScripting/ScriptHost.h>
 #include <ZnEngine/Assets/ResPrefab.h>
-#include <ZnEngine/Assets/ResCurve.h> // curveEvaluate(v26)
+#include <ZnEngine/Assets/ResCurve.h>
+#include <ZnEngine/Assets/ResMaterialParameterCollection.h> // v31: materialCollection* // curveEvaluate(v26)
+#include <ZnEngine/Assets/ResMaterial.h>      // v33: materialDynamic*(Dynamic Material Instance)
+#include <ZnEngine/Assets/ResStaticMesh.h>    // v33: meshGetMaterial(既定マテリアル)
+#include <ZnEngine/Assets/ResSkinnedMesh.h>   // v33: 同上
+#include <ZnEngine/Components/MeshComponent.h>        // v33: mesh*Material*
+#include <ZnEngine/Components/StaticMeshComponent.h>  // v33
+#include <ZnEngine/Components/SkinnedMeshComponent.h> // v33
 #include <ZnEngine/Assets/ResScriptData.h> // scriptDataGetInfo / scriptDataCopy(v27)
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/EffectComponent.h> // effectSetInput(v25)
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
+#include <ZnPhysicsIntegration/WorldQueryAttachment.h> // v32: ボディ無しの空間クエリ(queryCastRay / queryCastBox)
 #include <ZnEngine/Camera/WorldCameraAttachment.h> // カメラ(CameraDirector)native api
 #include <ZnEngine/Entity/ComponentFieldAccess.h>
 #include <ZnEngine/Entity/Entity.h>
@@ -27,6 +35,7 @@
 #include <ZnEngine/Gameplay/PlayerStart.h> // プレイヤー開始地点の検索(native api)
 #include <ZnEngine/Gameplay/WorldGameSettings.h> // 起動構成(native api v28)
 #include <ZnEngine/Gameplay/WorldGameplayGate.h> // ゲーム用シミュレーションの門(native api v29)
+#include <ZnEngine/Gameplay/WorldGameClock.h>    // ゲーム時計(FrameContext v30: デバッグ Pause/Step)
 #include <ZnEngine/Input/WorldInputAttachment.h> // Possess の入力結線(native api v24)
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
@@ -48,6 +57,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -66,7 +76,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 29 }; // v29: 起動構成の層ごとの指定(継承/指定/構成なし)と setGameplayOpen
+		constexpr int32_t kScriptInteropVersion{ 34 }; // v34: simulation tick(FrameContext.tick)+ getGameSeed / collectEntities / getEntityStableKey(GameVerificationLoop.md)
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -86,10 +96,18 @@ namespace zen
 			// アクション入力(InputSystem のスナップショット。未接続=count 0)。ポインタは
 			// update 呼び出しの間だけ有効(managed 側は BeginFrame でコピーする契約)。
 			int32_t actionCount;
-			uint32_t padding0;
+			// v30: デバッグ Pause/Step(Docs/Design/PlayPause.md)。advancing = このフレームでゲームを進めるか
+			// (0 = 止まったフレーム。managed は止める入口を呼ばない)。pauseRequested = Pause 要求(予約を含む)。
+			// 門が開いた瞬間に予約を実効へ切り替える判定(§5)に使う。
+			uint8_t advancing;
+			uint8_t pauseRequested;
+			uint16_t padding0;
+			// v34: 完了した simulation tick 数(WorldGameClock::Tick。Docs/Design/GameVerificationLoop.md §3)。
+			// 進めるフレームの Update 中は「いま tick+1 番目を進めている」。時計の無い World は 0。
+			uint64_t tick;
 			const ScriptHost::ScriptActionState* actions;
 		};
-		static_assert(sizeof(ScriptFrameContext) == 80);
+		static_assert(sizeof(ScriptFrameContext) == 88);
 
 		struct ScriptNativeApi final
 		{
@@ -210,6 +228,62 @@ namespace zen
 			//--- v29: active world のゲーム用シミュレーションの門(WorldGameplayGate。GameFramework.md §4)を開閉する。
 			//    GameSession が起動中は閉じ、準備完了で開く。門の無い World では何もしない。 ---
 			void (*setGameplayOpen)(int32_t open);
+			//--- v31: Material Parameter Collection(Docs/Design/MaterialParameterCollection.md)。名前で値を読み書きする。
+			//    戻り 1 = 成功 / 0 = 資産が未ロード(読み込みを要求済み)/ -1 = パラメータ名が無い。値は次フレームの描画から効く。 ---
+			int32_t (*materialCollectionSetScalar)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float value);
+			int32_t (*materialCollectionSetVector)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float x, float y, float z, float w);
+			int32_t (*materialCollectionGet)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float* outXyzw);
+			//--- v32: 物理クエリ(Docs/Design/CollisionChannels.md §0 のフィルタ)。全てゲームスレッド。
+			//    outHit = float[7](位置 xyz / 法線 xyz / fraction)、outEntity = 当たったボディの結線元 Entity(不明 = 0)、
+			//    outObjectChannel = 相手の種別チャネル。戻り 1 = ヒット / 0 = ミス / -1 = 物理(クエリ層)が World に無い。
+			//    physicsCastRay: シミュレーションのボディ(WorldPhysicsAttachment)へのレイ。
+			//    queryCastRay / queryCastBox: ボディ無しのクエリ層(WorldQueryAttachment。layerMask = 表示 1 / 非表示 2)。 ---
+			int32_t (*physicsCastRay)(const float* originXyz, const float* directionXyz, float maxDistance,
+				int32_t traceChannel, uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel);
+			int32_t (*queryCastRay)(const float* originXyz, const float* directionXyz, float maxDistance, uint32_t layerMask,
+				int32_t traceChannel, uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel);
+			int32_t (*queryCastBox)(const float* halfExtentsXyz, const float* positionXyz, const float* rotationXyzw,
+				const float* directionXyz, float maxDistance, uint32_t layerMask, int32_t traceChannel, uint32_t objectTypeMask,
+				float* outHit, uint64_t* outEntity, int32_t* outObjectChannel);
+			//--- v33: Dynamic Material Instance(Docs/Design/DynamicMaterialInstance.md。UE の UMaterialInstanceDynamic と同じ API 面)。
+			//    materialDynamicCreate: 親(cook 済み ResMaterial。Ready であること)から動的インスタンスを作り合成 Guid を返す。
+			//      戻り 1 = 成功 / 0 = 親が未ロード(読み込みを要求済み) / -1 = 親 Guid が無効。
+			//    materialDynamicSet*/Get*: 戻り 1 = 成功 / 0 = インスタンスが無い / -1 = パラメータ名が無い(Set* は動的でない資産も -1)。
+			//    materialDynamicGetParent: 戻り 1 = 動的インスタンス(out に親)/ 0 = 無い / -1 = 動的でない。
+			//    materialDynamicCopy / Interpolate: 戻り 1 = 成功 / 0 = どれかが無い / -1 = 親(グラフ構造)が違う。
+			//    mesh*: MeshComponent の slot 上書き(UE の UPrimitiveComponent::SetMaterial/GetMaterial/GetNumMaterials)。
+			//      componentSerial = 個体(0 = その Entity の最初の MeshComponent)。meshGetMaterial は上書きが無ければメッシュの既定
+			//      マテリアル(ロード済みなら)。戻り 1 = あり / 0 = 無し / -1 = MeshComponent が無い。meshGetNumMaterials は個数(-1 = 無い)。 ---
+			int32_t (*materialDynamicCreate)(uint64_t parentLow, uint64_t parentHigh, uint64_t* outLow, uint64_t* outHigh);
+			int32_t (*materialDynamicGetParent)(uint64_t guidLow, uint64_t guidHigh, uint64_t* outLow, uint64_t* outHigh);
+			int32_t (*materialDynamicSetScalar)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float value);
+			int32_t (*materialDynamicSetVector)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float r, float g, float b, float a);
+			int32_t (*materialDynamicSetTexture)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, uint64_t textureLow, uint64_t textureHigh);
+			int32_t (*materialDynamicGetScalar)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float* outValue);
+			int32_t (*materialDynamicGetVector)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float* outRgba);
+			int32_t (*materialDynamicGetTexture)(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, uint64_t* outLow, uint64_t* outHigh);
+			int32_t (*materialDynamicClear)(uint64_t guidLow, uint64_t guidHigh);
+			int32_t (*materialDynamicCopy)(uint64_t dstLow, uint64_t dstHigh, uint64_t srcLow, uint64_t srcHigh);
+			int32_t (*materialDynamicInterpolate)(uint64_t dstLow, uint64_t dstHigh, uint64_t aLow, uint64_t aHigh, uint64_t bLow, uint64_t bHigh, float alpha);
+			int32_t (*meshSetMaterial)(uint64_t entityId, uint64_t componentSerial, int32_t index, uint64_t guidLow, uint64_t guidHigh);
+			int32_t (*meshGetMaterial)(uint64_t entityId, uint64_t componentSerial, int32_t index, uint64_t* outLow, uint64_t* outHigh);
+			int32_t (*meshGetNumMaterials)(uint64_t entityId, uint64_t componentSerial);
+			//--- v34: 検証ループ(Docs/Design/GameVerificationLoop.md)。
+			//    getGameSeed: active world の起動構成の seed(WorldGameSettings::seed。無ければ 0)。
+			//    collectEntities: active world の全 Entity のハンドルを書き出す(戻り = 実個数。capacity 超過分は書かない)。
+			//    getEntityStableKey: 安定キー(outKind 0 = Spawned / 1 = Level、outValue)。戻り 1 = あり / 0 = Entity が無い。
+			//    getSpawnSerial: World の実行時生成の通し番号の現在値(ハッシュ対象)。 ---
+			uint64_t (*getGameSeed)();
+			int32_t (*collectEntities)(uint64_t* outEntities, int32_t capacity);
+			int32_t (*getEntityStableKey)(uint64_t entityId, uint8_t* outKind, uint64_t* outValue);
+			uint64_t (*getSpawnSerial)();
+			//    inputInject: アクション状態の注入(§4)。戻り 1 = 注入 / 0 = プレイヤーかアクションが無い。
+			//    runtimeOperationReply: C# のランタイム operation ハンドラの応答(requestId 相関。ok=0 のとき errorUtf8)。
+			int32_t (*inputInject)(int32_t playerIndex, const char* nameUtf8, float x, float y, float z, uint32_t delayTicks,
+				uint32_t holdTicks, int32_t pressedEvent);
+			void (*runtimeOperationReply)(uint64_t requestId, int32_t ok, const char* resultJsonUtf8, const char* errorUtf8);
+			//    getEntityName: Entity の名前(UTF-8。戻り = バイト数。capacity 未満なら書く。Entity が無い = -1)。
+			int32_t (*getEntityName)(uint64_t entityId, uint8_t* outUtf8, int32_t capacity);
 		};
 
 		struct ScriptManagedApi final
@@ -251,6 +325,8 @@ namespace zen
 			// (OnAddedToWorld / OnEnable)は end でまとめて呼ぶ = 初期化コードに「相手がまだ居ない途中の状態」を見せない。入れ子可。
 			void (*beginAttachBatch)();
 			void (*endAttachBatch)();
+			// v34: ランタイム operation(GameVerificationLoop.md §7.1)。戻り 1 = 受け付けた(応答は runtimeOperationReply)/ 0 = 無い名前。
+			int32_t (*runtimeOperation)(uint64_t requestId, const char* nameUtf8, const char* paramsJsonUtf8);
 		};
 
 		using ScriptBootFn = int32_t (*)(const ScriptNativeApi* nativeApi, ScriptManagedApi* outManagedApi);
@@ -277,6 +353,11 @@ namespace zen
 		void* inputContextUser{ nullptr };
 		ScriptHost::ScriptInputContextByIdFn inputContextByIdFn{ nullptr };
 		void* inputContextByIdUser{ nullptr };
+		// 検証ループ(v34): 入力注入の届け先と、C# のランタイム operation の応答の届け先(合成ルートが結線)。
+		ScriptHost::ScriptInputInjectFn inputInjectFn{ nullptr };
+		void* inputInjectUser{ nullptr };
+		ScriptHost::RuntimeOperationReplyFn runtimeOperationReplyFn{ nullptr };
+		void* runtimeOperationReplyUser{ nullptr };
 		HMODULE hostfxrModule{ nullptr };
 		hostfxr_handle hostContext{ nullptr };
 		hostfxr_close_fn hostfxrClose{ nullptr };
@@ -551,6 +632,342 @@ namespace zen
 				return EvaluateCachedCurve(*impl, id, entry.color, seconds, out, count);
 			}
 			return -1;
+		}
+
+		//--- Material Parameter Collection(native api。MaterialParameterCollection.md)。 ---
+		// 資産は ResourceManager から Guid で引く。未ロードなら要求を積んで 0(次フレーム以降に再試行してもらう)。
+		// 書き込みは Res の値(CPU 正本)へ = 描画側(MaterialCollectionResidency)が世代差分を次フレームで GPU へ写す。
+		// TResourcePtr は const 参照なので書き手だけ const_cast(地形編集 TerrainBrushSubsystem と同じ割り切り)。
+		[[nodiscard]] ResMaterialParameterCollection* ResolveMaterialCollection(uint64_t guidLow, uint64_t guidHigh, int32_t& outStatus)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const Guid guid{ guidLow, guidHigh };
+			outStatus = 0;
+			if (impl == nullptr || impl->resources == nullptr || !guid.IsValid())
+			{
+				return nullptr;
+			}
+			const ResourceId id{ guid };
+			const TResourcePtr<ResMaterialParameterCollection> collection{ impl->resources->TryGet<ResMaterialParameterCollection>(id) };
+			if (!collection || !collection->IsLoaded())
+			{
+				impl->resources->RequestRoots(Span<const ResourceId>{ &id, 1 }); // 冪等。完了は次回の呼び出しで観測
+				return nullptr;
+			}
+			outStatus = 1;
+			return const_cast<ResMaterialParameterCollection*>(collection.Get());
+		}
+
+		int32_t NativeMaterialCollectionSetScalar(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float value)
+		{
+			int32_t status{ 0 };
+			ResMaterialParameterCollection* collection{ ResolveMaterialCollection(guidLow, guidHigh, status) };
+			if (collection == nullptr || nameUtf8 == nullptr)
+			{
+				return status;
+			}
+			return collection->SetScalar(AsUtf8(nameUtf8), value) ? 1 : -1;
+		}
+
+		int32_t NativeMaterialCollectionSetVector(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float x, float y, float z, float w)
+		{
+			int32_t status{ 0 };
+			ResMaterialParameterCollection* collection{ ResolveMaterialCollection(guidLow, guidHigh, status) };
+			if (collection == nullptr || nameUtf8 == nullptr)
+			{
+				return status;
+			}
+			return collection->SetVector(AsUtf8(nameUtf8), x, y, z, w) ? 1 : -1;
+		}
+
+		int32_t NativeMaterialCollectionGet(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float* outXyzw)
+		{
+			int32_t status{ 0 };
+			const ResMaterialParameterCollection* collection{ ResolveMaterialCollection(guidLow, guidHigh, status) };
+			if (collection == nullptr || nameUtf8 == nullptr || outXyzw == nullptr)
+			{
+				return status;
+			}
+			return collection->GetValue(AsUtf8(nameUtf8), outXyzw) ? 1 : -1;
+		}
+
+		//--- Dynamic Material Instance(native api。DynamicMaterialInstance.md)。 ---
+		// インスタンスは ResourceManager に procedural 登録した ResMaterial(合成 Guid・行は Ready)。値の書き手は
+		// Res の CPU 正本 = 描画側(MaterialBindingCache::SyncDynamicMaterials)が世代差分を次フレームで GPU へ写す。
+		// TResourcePtr は const 参照なので書き手だけ const_cast(Material Parameter Collection と同じ割り切り)。
+		[[nodiscard]] ResMaterial* ResolveMaterialForWrite(uint64_t guidLow, uint64_t guidHigh)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const Guid guid{ guidLow, guidHigh };
+			if (impl == nullptr || impl->resources == nullptr || !guid.IsValid())
+			{
+				return nullptr;
+			}
+			const TResourcePtr<ResMaterial> material{ impl->resources->TryGet<ResMaterial>(ResourceId{ guid }) };
+			return const_cast<ResMaterial*>(material.Get());
+		}
+
+		int32_t NativeMaterialDynamicCreate(uint64_t parentLow, uint64_t parentHigh, uint64_t* outLow, uint64_t* outHigh)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const Guid parentGuid{ parentLow, parentHigh };
+			if (impl == nullptr || impl->resources == nullptr || outLow == nullptr || outHigh == nullptr || !parentGuid.IsValid())
+			{
+				return -1;
+			}
+			const ResourceId parentId{ parentGuid };
+			const TResourcePtr<ResMaterial> parent{ impl->resources->TryGet<ResMaterial>(parentId) };
+			if (!parent)
+			{
+				impl->resources->RequestRoots(Span<const ResourceId>{ &parentId, 1 }); // 冪等。次フレームに再試行してもらう
+				return 0;
+			}
+			const TResourcePtr<ResMaterial> instance{
+				impl->resources->AddProcedural<ResMaterial>(ResMaterial::CreateDynamicInstance(parent.Get(), Guid::Generate())) };
+			*outLow = instance.GetResourceId().low;
+			*outHigh = instance.GetResourceId().high;
+			return 1;
+		}
+
+		int32_t NativeMaterialDynamicGetParent(uint64_t guidLow, uint64_t guidHigh, uint64_t* outLow, uint64_t* outHigh)
+		{
+			const ResMaterial* material{ ResolveMaterialForWrite(guidLow, guidHigh) };
+			if (material == nullptr || outLow == nullptr || outHigh == nullptr)
+			{
+				return 0;
+			}
+			if (!material->IsDynamicInstance())
+			{
+				return -1;
+			}
+			*outLow = material->DynamicParentId().low;
+			*outHigh = material->DynamicParentId().high;
+			return 1;
+		}
+
+		int32_t NativeMaterialDynamicSetScalar(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float value)
+		{
+			ResMaterial* material{ ResolveMaterialForWrite(guidLow, guidHigh) };
+			if (material == nullptr || nameUtf8 == nullptr)
+			{
+				return 0;
+			}
+			return material->SetScalarParameterValue(AsUtf8(nameUtf8), value) ? 1 : -1;
+		}
+
+		int32_t NativeMaterialDynamicSetVector(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float r, float g, float b, float a)
+		{
+			ResMaterial* material{ ResolveMaterialForWrite(guidLow, guidHigh) };
+			if (material == nullptr || nameUtf8 == nullptr)
+			{
+				return 0;
+			}
+			const float rgba[4]{ r, g, b, a };
+			return material->SetVectorParameterValue(AsUtf8(nameUtf8), rgba) ? 1 : -1;
+		}
+
+		int32_t NativeMaterialDynamicSetTexture(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, uint64_t textureLow, uint64_t textureHigh)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			ResMaterial* material{ ResolveMaterialForWrite(guidLow, guidHigh) };
+			if (impl == nullptr || material == nullptr || nameUtf8 == nullptr)
+			{
+				return 0;
+			}
+			const Guid texture{ textureLow, textureHigh };
+			if (!material->SetTextureParameterValue(AsUtf8(nameUtf8), texture))
+			{
+				return -1;
+			}
+			if (texture.IsValid())
+			{
+				// 上書きテクスチャは親の Hard import に含まれないので、ここで読み込みを要求する(結線側は Ready 後の世代同期で焼く)。
+				const ResourceId textureId{ texture };
+				impl->resources->RequestRoots(Span<const ResourceId>{ &textureId, 1 });
+			}
+			return 1;
+		}
+
+		int32_t NativeMaterialDynamicGetScalar(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float* outValue)
+		{
+			const ResMaterial* material{ ResolveMaterialForWrite(guidLow, guidHigh) };
+			if (material == nullptr || nameUtf8 == nullptr || outValue == nullptr)
+			{
+				return 0;
+			}
+			return material->GetScalarParameterValue(AsUtf8(nameUtf8), *outValue) ? 1 : -1;
+		}
+
+		int32_t NativeMaterialDynamicGetVector(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, float* outRgba)
+		{
+			const ResMaterial* material{ ResolveMaterialForWrite(guidLow, guidHigh) };
+			if (material == nullptr || nameUtf8 == nullptr || outRgba == nullptr)
+			{
+				return 0;
+			}
+			return material->GetVectorParameterValue(AsUtf8(nameUtf8), outRgba) ? 1 : -1;
+		}
+
+		int32_t NativeMaterialDynamicGetTexture(uint64_t guidLow, uint64_t guidHigh, const char* nameUtf8, uint64_t* outLow, uint64_t* outHigh)
+		{
+			const ResMaterial* material{ ResolveMaterialForWrite(guidLow, guidHigh) };
+			if (material == nullptr || nameUtf8 == nullptr || outLow == nullptr || outHigh == nullptr)
+			{
+				return 0;
+			}
+			Guid texture{};
+			if (!material->GetTextureParameterValue(AsUtf8(nameUtf8), texture))
+			{
+				return -1;
+			}
+			*outLow = texture.low;
+			*outHigh = texture.high;
+			return 1;
+		}
+
+		int32_t NativeMaterialDynamicClear(uint64_t guidLow, uint64_t guidHigh)
+		{
+			ResMaterial* material{ ResolveMaterialForWrite(guidLow, guidHigh) };
+			if (material == nullptr)
+			{
+				return 0;
+			}
+			return material->ClearParameterValues() ? 1 : -1;
+		}
+
+		int32_t NativeMaterialDynamicCopy(uint64_t dstLow, uint64_t dstHigh, uint64_t srcLow, uint64_t srcHigh)
+		{
+			ResMaterial* dst{ ResolveMaterialForWrite(dstLow, dstHigh) };
+			const ResMaterial* src{ ResolveMaterialForWrite(srcLow, srcHigh) };
+			if (dst == nullptr || src == nullptr)
+			{
+				return 0;
+			}
+			return dst->CopyParameterOverrides(*src) ? 1 : -1;
+		}
+
+		int32_t NativeMaterialDynamicInterpolate(uint64_t dstLow, uint64_t dstHigh, uint64_t aLow, uint64_t aHigh, uint64_t bLow, uint64_t bHigh, float alpha)
+		{
+			ResMaterial* dst{ ResolveMaterialForWrite(dstLow, dstHigh) };
+			const ResMaterial* a{ ResolveMaterialForWrite(aLow, aHigh) };
+			const ResMaterial* b{ ResolveMaterialForWrite(bLow, bHigh) };
+			if (dst == nullptr || a == nullptr || b == nullptr)
+			{
+				return 0;
+			}
+			return dst->InterpolateParameters(*a, *b, alpha) ? 1 : -1;
+		}
+
+		//--- MeshComponent の slot マテリアル(native api)。個体は serial(0 = その Entity の最初の MeshComponent。多相一致)。 ---
+		[[nodiscard]] MeshComponent* FindMeshComponent(uint64_t entityId, uint64_t componentSerial)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			Entity* const entity{ impl != nullptr ? impl->activeWorld->GetEntity(EntityHandle{ entityId }) : nullptr };
+			if (entity == nullptr)
+			{
+				return nullptr;
+			}
+			MeshComponent* found{ nullptr };
+			entity->ForEachComponent([&found, componentSerial](EntityComponent& component)
+				{
+					if (found != nullptr || (componentSerial != 0 && component.GetComponentHandle().serial != componentSerial))
+					{
+						return;
+					}
+					found = Cast<MeshComponent>(&component);
+				});
+			return found;
+		}
+
+		/** メッシュ資産の既定マテリアル表(ロード済みのときだけ。StaticMesh/SkinnedMesh の両方に同じ口が無いので型で分ける)。 */
+		[[nodiscard]] const std::vector<ResourceId>* MeshDefaultMaterials(const MeshComponent& mesh)
+		{
+			if (const auto* staticMesh{ Cast<StaticMeshComponent>(&mesh) }; staticMesh != nullptr && staticMesh->Mesh().Get() != nullptr)
+			{
+				return &staticMesh->Mesh()->DefaultMaterials();
+			}
+			if (const auto* skinned{ Cast<SkinnedMeshComponent>(&mesh) }; skinned != nullptr && skinned->Mesh().Get() != nullptr)
+			{
+				return &skinned->Mesh()->DefaultMaterials();
+			}
+			return nullptr;
+		}
+
+		int32_t NativeMeshSetMaterial(uint64_t entityId, uint64_t componentSerial, int32_t index, uint64_t guidLow, uint64_t guidHigh)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			MeshComponent* const mesh{ FindMeshComponent(entityId, componentSerial) };
+			if (impl == nullptr || mesh == nullptr)
+			{
+				return -1;
+			}
+			if (index < 0 || index >= 256)
+			{
+				return 0;
+			}
+			TArray<TResourcePtr<ResMaterial>>& overrides{ mesh->OverrideMaterials() };
+			while (static_cast<int32_t>(overrides.Num()) <= index)
+			{
+				overrides.Add(TResourcePtr<ResMaterial>{});
+			}
+			const Guid guid{ guidLow, guidHigh };
+			// ロード済み(動的インスタンスは常に Ready)なら typed ピンで持つ = 個体が生きている間は資産も生きる。未ロードなら id だけ。
+			const TResourcePtr<ResMaterial> pinned{ impl->resources != nullptr && guid.IsValid()
+				? impl->resources->TryGet<ResMaterial>(ResourceId{ guid }) : TResourcePtr<ResMaterial>{} };
+			overrides[index] = pinned ? pinned : TResourcePtr<ResMaterial>{ guid };
+			mesh->MarkChanged();
+			if (impl->onEntityMutated)
+			{
+				impl->onEntityMutated(EntityHandle{ entityId });
+			}
+			return 1;
+		}
+
+		int32_t NativeMeshGetMaterial(uint64_t entityId, uint64_t componentSerial, int32_t index, uint64_t* outLow, uint64_t* outHigh)
+		{
+			const MeshComponent* const mesh{ FindMeshComponent(entityId, componentSerial) };
+			if (mesh == nullptr || outLow == nullptr || outHigh == nullptr)
+			{
+				return -1;
+			}
+			if (index < 0)
+			{
+				return 0;
+			}
+			const TArray<TResourcePtr<ResMaterial>>& overrides{ mesh->OverrideMaterials() };
+			Guid guid{};
+			if (static_cast<size_t>(index) < overrides.Num())
+			{
+				guid = overrides[index].GetResourceId();
+			}
+			if (!guid.IsValid())
+			{
+				const std::vector<ResourceId>* defaults{ MeshDefaultMaterials(*mesh) };
+				if (defaults != nullptr && static_cast<size_t>(index) < defaults->size())
+				{
+					guid = (*defaults)[index].value;
+				}
+			}
+			if (!guid.IsValid())
+			{
+				return 0;
+			}
+			*outLow = guid.low;
+			*outHigh = guid.high;
+			return 1;
+		}
+
+		int32_t NativeMeshGetNumMaterials(uint64_t entityId, uint64_t componentSerial)
+		{
+			const MeshComponent* const mesh{ FindMeshComponent(entityId, componentSerial) };
+			if (mesh == nullptr)
+			{
+				return -1;
+			}
+			const std::vector<ResourceId>* defaults{ MeshDefaultMaterials(*mesh) };
+			const size_t defaultCount{ defaults != nullptr ? defaults->size() : 0 };
+			const size_t overrideCount{ mesh->OverrideMaterials().Num() };
+			return static_cast<int32_t>(defaultCount > overrideCount ? defaultCount : overrideCount);
 		}
 
 		//--- World 操作(native api)。全てゲームスレッド(managed の Update/ライフサイクル中から呼ばれる)---
@@ -955,6 +1372,99 @@ namespace zen
 			return static_cast<int32_t>(rules.size());
 		}
 
+		//--- 検証ループ(v34。Docs/Design/GameVerificationLoop.md) ---
+
+		uint64_t NativeGetGameSeed()
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const WorldGameSettings* const settings{
+				impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldGameSettings>() : nullptr };
+			return settings != nullptr ? settings->seed : 0u;
+		}
+
+		int32_t NativeCollectEntities(uint64_t* outEntities, const int32_t capacity)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr)
+			{
+				return 0;
+			}
+			int32_t count{ 0 };
+			// 走査順は slot_map の格納順(決定的だが安定キー順ではない)。並び順は managed 側が安定キーで揃える(§5.1)。
+			for (const Entity& entity : impl->activeWorld->Entities())
+			{
+				if (outEntities != nullptr && count < capacity)
+				{
+					outEntities[count] = entity.GetId().raw;
+				}
+				++count;
+			}
+			return count;
+		}
+
+		int32_t NativeGetEntityStableKey(const uint64_t entityId, uint8_t* outKind, uint64_t* outValue)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const Entity* const entity{ impl != nullptr ? impl->activeWorld->GetEntity(EntityHandle{ entityId }) : nullptr };
+			if (entity == nullptr)
+			{
+				return 0;
+			}
+			if (outKind != nullptr)
+			{
+				*outKind = static_cast<uint8_t>(entity->GetStableKeyKind());
+			}
+			if (outValue != nullptr)
+			{
+				*outValue = entity->GetStableKeyValue();
+			}
+			return 1;
+		}
+
+		uint64_t NativeGetSpawnSerial()
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr ? impl->activeWorld->SpawnSerial() : 0u;
+		}
+
+		int32_t NativeInputInject(const int32_t playerIndex, const char* nameUtf8, const float x, const float y, const float z,
+			const uint32_t delayTicks, const uint32_t holdTicks, const int32_t pressedEvent)
+		{
+			ScriptHost::Impl* const impl{ g_scriptHostImpl };
+			if (impl == nullptr || impl->inputInjectFn == nullptr || nameUtf8 == nullptr)
+			{
+				return 0;
+			}
+			return impl->inputInjectFn(impl->inputInjectUser, playerIndex, nameUtf8, x, y, z, delayTicks, holdTicks, pressedEvent);
+		}
+
+		int32_t NativeGetEntityName(const uint64_t entityId, uint8_t* outUtf8, const int32_t capacity)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			const Entity* const entity{ impl != nullptr ? impl->activeWorld->GetEntity(EntityHandle{ entityId }) : nullptr };
+			if (entity == nullptr)
+			{
+				return -1;
+			}
+			const std::string& name{ entity->GetName() };
+			if (outUtf8 != nullptr && static_cast<size_t>(capacity) >= name.size() && !name.empty())
+			{
+				std::memcpy(outUtf8, name.data(), name.size());
+			}
+			return static_cast<int32_t>(name.size());
+		}
+
+		void NativeRuntimeOperationReply(const uint64_t requestId, const int32_t ok, const char* resultJsonUtf8, const char* errorUtf8)
+		{
+			ScriptHost::Impl* const impl{ g_scriptHostImpl };
+			if (impl == nullptr || impl->runtimeOperationReplyFn == nullptr)
+			{
+				return;
+			}
+			impl->runtimeOperationReplyFn(impl->runtimeOperationReplyUser, requestId, ok,
+				resultJsonUtf8 != nullptr ? resultJsonUtf8 : "{}", errorUtf8 != nullptr ? errorUtf8 : "");
+		}
+
 		void NativeSetGameplayOpen(const int32_t open)
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
@@ -1223,6 +1733,103 @@ namespace zen
 		{
 			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
 			return physics != nullptr && physics->RequestCharacterJump(EntityHandle{ entityId }, jumpSpeed) ? 1 : 0;
+		}
+
+		//--- 物理クエリ(native api。v32)。 ---
+
+		void WriteQueryHit(float* outHit, const Vector3f& position, const Vector3f& normal, const float fraction) noexcept
+		{
+			if (outHit == nullptr)
+			{
+				return;
+			}
+			outHit[0] = position.GetX(); outHit[1] = position.GetY(); outHit[2] = position.GetZ();
+			outHit[3] = normal.GetX(); outHit[4] = normal.GetY(); outHit[5] = normal.GetZ();
+			outHit[6] = fraction;
+		}
+
+		[[nodiscard]] PhysicsQueryChannelFilter MakeChannelFilter(const int32_t traceChannel, const uint32_t objectTypeMask) noexcept
+		{
+			PhysicsQueryChannelFilter filter{};
+			filter.traceChannel = traceChannel;
+			filter.objectTypeMask = objectTypeMask;
+			return filter;
+		}
+
+		int32_t NativePhysicsCastRay(const float* originXyz, const float* directionXyz, const float maxDistance,
+			const int32_t traceChannel, const uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			if (physics == nullptr || originXyz == nullptr || directionXyz == nullptr)
+			{
+				return -1;
+			}
+			PhysicsRayHit hit{};
+			if (!physics->Physics().CastRay(Vector3f{ originXyz[0], originXyz[1], originXyz[2] },
+				Vector3f{ directionXyz[0], directionXyz[1], directionXyz[2] }, maxDistance,
+				MakeChannelFilter(traceChannel, objectTypeMask), hit))
+			{
+				return 0;
+			}
+			WriteQueryHit(outHit, hit.position, hit.normal, hit.fraction);
+			if (outEntity != nullptr) { *outEntity = static_cast<uint64_t>(physics->FindEntityByBody(hit.body)); }
+			if (outObjectChannel != nullptr) { *outObjectChannel = hit.objectChannel; }
+			return 1;
+		}
+
+		[[nodiscard]] WorldQueryAttachment* GetQueryAttachment()
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldQueryAttachment>() : nullptr;
+		}
+
+		int32_t NativeQueryCastRay(const float* originXyz, const float* directionXyz, const float maxDistance, const uint32_t layerMask,
+			const int32_t traceChannel, const uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel)
+		{
+			WorldQueryAttachment* const query{ GetQueryAttachment() };
+			if (query == nullptr || originXyz == nullptr || directionXyz == nullptr)
+			{
+				return -1;
+			}
+			PhysicsQueryFilter filter{};
+			filter.layerMask = layerMask;
+			filter.channels = MakeChannelFilter(traceChannel, objectTypeMask);
+			PhysicsQueryHit hit{};
+			if (!query->CastRay(Vector3f{ originXyz[0], originXyz[1], originXyz[2] },
+				Vector3f{ directionXyz[0], directionXyz[1], directionXyz[2] }, maxDistance, filter, hit))
+			{
+				return 0;
+			}
+			WriteQueryHit(outHit, hit.position, hit.normal, hit.fraction);
+			if (outEntity != nullptr) { *outEntity = hit.userId; } // WorldQueryAttachment の userId = Entity raw
+			if (outObjectChannel != nullptr) { *outObjectChannel = hit.objectChannel; }
+			return 1;
+		}
+
+		int32_t NativeQueryCastBox(const float* halfExtentsXyz, const float* positionXyz, const float* rotationXyzw,
+			const float* directionXyz, const float maxDistance, const uint32_t layerMask, const int32_t traceChannel,
+			const uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel)
+		{
+			WorldQueryAttachment* const query{ GetQueryAttachment() };
+			if (query == nullptr || halfExtentsXyz == nullptr || positionXyz == nullptr || rotationXyzw == nullptr || directionXyz == nullptr)
+			{
+				return -1;
+			}
+			PhysicsQueryFilter filter{};
+			filter.layerMask = layerMask;
+			filter.channels = MakeChannelFilter(traceChannel, objectTypeMask);
+			PhysicsQueryHit hit{};
+			if (!query->CastBox(Vector3f{ halfExtentsXyz[0], halfExtentsXyz[1], halfExtentsXyz[2] },
+				Vector3f{ positionXyz[0], positionXyz[1], positionXyz[2] },
+				Quaternion{ rotationXyzw[0], rotationXyzw[1], rotationXyzw[2], rotationXyzw[3] },
+				Vector3f{ directionXyz[0], directionXyz[1], directionXyz[2] }, maxDistance, filter, hit))
+			{
+				return 0;
+			}
+			WriteQueryHit(outHit, hit.position, hit.normal, hit.fraction);
+			if (outEntity != nullptr) { *outEntity = hit.userId; }
+			if (outObjectChannel != nullptr) { *outObjectChannel = hit.objectChannel; }
+			return 1;
 		}
 
 		//--- カメラ(native api)。実体は active world の WorldCameraAttachment(View ごとの CameraDirector)---
@@ -1738,6 +2345,33 @@ namespace zen
 		_impl->nativeApi.getGameSettings = &NativeGetGameSettings;
 		_impl->nativeApi.collectPlayerStarts = &NativeCollectPlayerStarts;
 		_impl->nativeApi.setGameplayOpen = &NativeSetGameplayOpen;
+		_impl->nativeApi.materialCollectionSetScalar = &NativeMaterialCollectionSetScalar;
+		_impl->nativeApi.materialCollectionSetVector = &NativeMaterialCollectionSetVector;
+		_impl->nativeApi.materialCollectionGet = &NativeMaterialCollectionGet;
+		_impl->nativeApi.physicsCastRay = &NativePhysicsCastRay;
+		_impl->nativeApi.queryCastRay = &NativeQueryCastRay;
+		_impl->nativeApi.queryCastBox = &NativeQueryCastBox;
+		_impl->nativeApi.materialDynamicCreate = &NativeMaterialDynamicCreate;
+		_impl->nativeApi.materialDynamicGetParent = &NativeMaterialDynamicGetParent;
+		_impl->nativeApi.materialDynamicSetScalar = &NativeMaterialDynamicSetScalar;
+		_impl->nativeApi.materialDynamicSetVector = &NativeMaterialDynamicSetVector;
+		_impl->nativeApi.materialDynamicSetTexture = &NativeMaterialDynamicSetTexture;
+		_impl->nativeApi.materialDynamicGetScalar = &NativeMaterialDynamicGetScalar;
+		_impl->nativeApi.materialDynamicGetVector = &NativeMaterialDynamicGetVector;
+		_impl->nativeApi.materialDynamicGetTexture = &NativeMaterialDynamicGetTexture;
+		_impl->nativeApi.materialDynamicClear = &NativeMaterialDynamicClear;
+		_impl->nativeApi.materialDynamicCopy = &NativeMaterialDynamicCopy;
+		_impl->nativeApi.materialDynamicInterpolate = &NativeMaterialDynamicInterpolate;
+		_impl->nativeApi.meshSetMaterial = &NativeMeshSetMaterial;
+		_impl->nativeApi.meshGetMaterial = &NativeMeshGetMaterial;
+		_impl->nativeApi.meshGetNumMaterials = &NativeMeshGetNumMaterials;
+		_impl->nativeApi.getGameSeed = &NativeGetGameSeed;
+		_impl->nativeApi.collectEntities = &NativeCollectEntities;
+		_impl->nativeApi.getEntityStableKey = &NativeGetEntityStableKey;
+		_impl->nativeApi.getSpawnSerial = &NativeGetSpawnSerial;
+		_impl->nativeApi.inputInject = &NativeInputInject;
+		_impl->nativeApi.runtimeOperationReply = &NativeRuntimeOperationReply;
+		_impl->nativeApi.getEntityName = &NativeGetEntityName;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1
@@ -1773,11 +2407,20 @@ namespace zen
 		//      スクリプトのディスパッチ・入力読み・fixed step は managed 内で完結する。 ----
 		_impl->updateTick.BindLambda([impl = _impl.get()](const TickInfo& info)
 			{
-				impl->totalSeconds += info.deltaSeconds;
+				// 時間はアクティブな World の時計から取る(GameWorld = ワールド時間。デバッグ Pause の止まったフレームは 0。
+				// 時計の無い EditorWorld は実時間)。「進めるか」と Pause 要求も渡し、止める入口の判定は managed 側が
+				// 行う(Docs/Design/PlayPause.md §3.1)。準備完了の瞬間に止める判定(§5)にも Pause 要求が要る。
+				const World* const world{ impl->activeWorld };
+				const WorldGameClock* const clock{ world != nullptr ? FindGameClock(*world) : nullptr };
+				const float deltaSeconds{ world != nullptr ? WorldDeltaSeconds(*world, info.deltaSeconds) : info.deltaSeconds };
+				impl->totalSeconds += deltaSeconds;
 				ScriptFrameContext context{};
-				context.deltaSeconds = info.deltaSeconds;
+				context.deltaSeconds = deltaSeconds;
 				context.totalSeconds = impl->totalSeconds;
 				context.frameNumber = info.frameNumber;
+				context.advancing = (world == nullptr || IsGameAdvancing(*world)) ? 1u : 0u;
+				context.pauseRequested = (clock != nullptr && clock->IsPauseRequested()) ? 1u : 0u;
+				context.tick = clock != nullptr ? clock->Tick() : 0u;
 				g_scriptInputState.Snapshot(context);
 				if (impl->actionSnapshotFn != nullptr)
 				{
@@ -1795,7 +2438,9 @@ namespace zen
 
 		_impl->lateUpdateTick.BindLambda([impl = _impl.get()](const TickInfo& info)
 			{
-				impl->managed.lateUpdate(info.deltaSeconds);
+				// 止めるかどうかは managed 側(Update で確定した停止状態)が判定する。dt はワールド時間。
+				const World* const world{ impl->activeWorld };
+				impl->managed.lateUpdate(world != nullptr ? WorldDeltaSeconds(*world, info.deltaSeconds) : info.deltaSeconds);
 			});
 		_impl->lateUpdateTick.SetGroup(TickGroup::PreRender);
 		_impl->lateUpdateTick.SetDebugName(u8"Script.LateUpdate");
@@ -1822,6 +2467,55 @@ namespace zen
 		{
 			_impl->inputContextFn = fn;
 			_impl->inputContextUser = user;
+		}
+	}
+
+	void ScriptHost::SetInputInjectHandler(const ScriptInputInjectFn fn, void* user)
+	{
+		if (_impl != nullptr)
+		{
+			_impl->inputInjectFn = fn;
+			_impl->inputInjectUser = user;
+		}
+	}
+
+	int32_t ScriptHost::InvokeRuntimeOperation(const uint64_t requestId, const char8_t* nameUtf8, const char8_t* paramsJsonUtf8)
+	{
+		if (_impl == nullptr || !_impl->running || _impl->managed.runtimeOperation == nullptr || nameUtf8 == nullptr)
+		{
+			return -1;
+		}
+		// 同期点の tick を params に注入する(`_tick`)。managed の ZTime.Tick は Update 中に写した「進行中の tick − 1」のままなので、
+		// EndSimulation の後(operation の同期点)に呼ばれるここで完了 tick を渡し、game.state / game.hash がその値を返す
+		// (Docs/Design/GameVerificationLoop.md §2.1・§3)。時計の無い World は 0。
+		const World* const world{ _impl->activeWorld };
+		const WorldGameClock* const clock{ world != nullptr ? FindGameClock(*world) : nullptr };
+		char prefix[48];
+		const int prefixLength{ std::snprintf(prefix, sizeof(prefix), "{\"_tick\":%llu",
+			static_cast<unsigned long long>(clock != nullptr ? clock->Tick() : 0u)) };
+		std::string params{ prefix, static_cast<size_t>(prefixLength) };
+		const std::string_view original{ reinterpret_cast<const char*>(paramsJsonUtf8 != nullptr ? paramsJsonUtf8 : u8"{}") };
+		const size_t open{ original.find('{') };
+		const size_t close{ original.rfind('}') };
+		if (open != std::string_view::npos && close != std::string_view::npos && close > open)
+		{
+			const std::string_view inner{ original.substr(open + 1, close - open - 1) };
+			if (inner.find_first_not_of(" \t\r\n") != std::string_view::npos)
+			{
+				params += ',';
+				params += inner;
+			}
+		}
+		params += '}';
+		return _impl->managed.runtimeOperation(requestId, reinterpret_cast<const char*>(nameUtf8), params.c_str());
+	}
+
+	void ScriptHost::SetRuntimeOperationReplyHandler(const RuntimeOperationReplyFn fn, void* user)
+	{
+		if (_impl != nullptr)
+		{
+			_impl->runtimeOperationReplyFn = fn;
+			_impl->runtimeOperationReplyUser = user;
 		}
 	}
 

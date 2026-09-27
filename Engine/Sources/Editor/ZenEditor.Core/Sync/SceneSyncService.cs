@@ -118,7 +118,9 @@ namespace ZenEditor.Core.Sync
                 }
             }
             _bridge.Send(new GameSettingsMsg(NextStamp(ChangeOrigin.Editor), level.Experience, level.ReferencedExperience,
-                project, _gameSettings?.ProjectDefaultRules ?? string.Empty));
+                project, _gameSettings?.ProjectDefaultRules ?? string.Empty,
+                _gameSettings?.CollisionChannels ?? Array.Empty<CollisionChannelInfo>(),
+                _gameSettings?.CollisionPresets ?? Array.Empty<CollisionPresetInfo>()));
         }
 
         /// <summary>

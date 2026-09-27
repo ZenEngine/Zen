@@ -76,10 +76,27 @@ namespace zen
 			{
 				entity->_world = this;
 				entity->_id = id;
+				// 安定キーの既定 = 実行時生成の通し番号(Docs/Design/GameVerificationLoop.md §5.1)。
+				// レベル由来の個体は流し込む側が SetStableKey で Level に差し替える。
+				entity->_stableKind = Entity::StableKeyKind::Spawned;
+				entity->_stableValue = ++_spawnSerial;
 			}
 			_roots.push_back(id);
 			return id;
 		}
+
+		/** 安定キーを差し替える(レベル読み込み / 複製が呼ぶ。実行時生成の個体は既定のまま)。 */
+		void SetStableKey(EntityHandle id, Entity::StableKeyKind kind, uint64_t value)
+		{
+			if (Entity* entity{ GetEntity(id) })
+			{
+				entity->_stableKind = kind;
+				entity->_stableValue = value;
+			}
+		}
+
+		/** 実行時生成の通し番号の現在値(次に生成する個体は +1)。スナップショットのハッシュ対象。 */
+		[[nodiscard]] uint64_t SpawnSerial() const noexcept { return _spawnSerial; }
 
 		/** 名前付きでルート Entity を生成する。 */
 		EntityHandle CreateEntity(std::string name)
@@ -446,6 +463,7 @@ namespace zen
 
 		EntityRegistry _entities{};
 		std::vector<EntityHandle> _roots{};
+		uint64_t _spawnSerial{ 0 };               // 安定キー(Spawned)の通し番号。再利用しない
 		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=初回マークが必ず積まれる)
 		std::vector<EntityHandle> _changedEntities{}; // 今フレームの変更 Entity(消費者が TakeChangedEntities で引き取る)
 		std::vector<EntityHandle> _subtreeChangedEntities{}; // うち子孫まで再導出が要るもの(_changedEntities の部分集合)

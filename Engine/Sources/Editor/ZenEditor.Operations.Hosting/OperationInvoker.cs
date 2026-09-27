@@ -22,18 +22,28 @@ namespace ZenEditor.Operations.Hosting
         private readonly IServiceProvider _services;
         private readonly IReadOnlySet<string> _capabilities;
         private readonly IUiThreadInvoker? _ui;
+        private readonly IOperationPolicy _policy;
 
-        public OperationInvoker(IServiceProvider services, IReadOnlySet<string>? capabilities = null, IUiThreadInvoker? ui = null)
+        public OperationInvoker(IServiceProvider services, IReadOnlySet<string>? capabilities = null, IUiThreadInvoker? ui = null,
+            IOperationPolicy? policy = null)
         {
             _services = services;
             _capabilities = capabilities ?? new HashSet<string>();
             _ui = ui ?? services.GetService<IUiThreadInvoker>();
+            // 実行方針(AgentOperations.md §8)。全入口がこの 1 点を通る = CLI / JSON-RPC / MCP / eval / script で同じ判定。
+            _policy = policy ?? services.GetService<IOperationPolicy>() ?? OperationPolicy.AllowAll;
         }
+
+        public IOperationPolicy Policy => _policy;
 
         public IReadOnlySet<string> Capabilities => _capabilities;
 
         public async Task<OperationOutcome> InvokeAsync(OperationDescriptor descriptor, object request, CancellationToken external = default)
         {
+            if (_policy.Check(descriptor) is { } denied)
+            {
+                return OperationOutcome.Failure(descriptor, denied);
+            }
             foreach (string capability in descriptor.Capabilities)
             {
                 if (!_capabilities.Contains(capability))

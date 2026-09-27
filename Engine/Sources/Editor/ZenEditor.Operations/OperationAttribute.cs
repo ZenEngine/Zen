@@ -50,6 +50,12 @@ namespace ZenEditor.Operations
 
         /// <summary>実行に必要な capability(例 "eval")。ホストが有効化していなければ拒否される。</summary>
         public string[] Capabilities { get; set; } = Array.Empty<string>();
+
+        /// <summary>
+        /// 書き込みの所有者はエディタ(AgentOperations.md §8.4)。Target=Headless でも、同じプロジェクトでエディタが生きていれば
+        /// CLI/MCP はエディタへ委譲する(Undo・dirty・再読込がエディタの経路に乗る)。エディタが無いときだけ headless で直接書く。
+        /// </summary>
+        public bool EditorOwnsWrites { get; set; }
     }
 
     /// <summary>CLI の位置引数として束縛するプロパティ。JSON-RPC/MCP ではプロパティ名で受ける。</summary>

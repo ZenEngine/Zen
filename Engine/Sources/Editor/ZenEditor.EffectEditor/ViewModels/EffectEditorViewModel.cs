@@ -62,6 +62,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             _assets = assets;
             _editors = editors;
             _detailCustomizations = detailCustomizations;
+            Visibility.Changed += OnVisibilityChanged;
             _log = log;
             Registry = registry;
             Types = types;
@@ -81,6 +82,10 @@ namespace ZenEditor.EffectEditor.ViewModels
         public IAssetRegistry? Registry { get; }
         public IAssetTypeRegistry? Types { get; }
         public IThumbnailService? Thumbnails { get; }
+
+        /// <summary>Mesh Renderer に置けるメッシュの候補(StaticMesh)。</summary>
+        public Func<AssetRecord, bool> MeshFilter { get; } = record =>
+            record.TypeId == AssetTypeId.Of(typeof(ZenEditor.Core.Assets.StaticMeshAsset));
 
         /// <summary>粒に貼れるマテリアルの候補(Material / Material Instance。ブレンドモードは cook 時とランタイムが確かめる)。</summary>
         public Func<AssetRecord, bool> MaterialFilter { get; } = record =>
@@ -169,7 +174,39 @@ namespace ZenEditor.EffectEditor.ViewModels
         [ObservableProperty]
         public partial EffectPreviewViewModel? Preview { get; set; }
 
-        partial void OnPreviewChanged(EffectPreviewViewModel? value) => Analyze();
+        partial void OnPreviewChanged(EffectPreviewViewModel? oldValue, EffectPreviewViewModel? newValue)
+        {
+            if (oldValue != null)
+            {
+                oldValue.SnapshotReceived -= Particles.Apply;
+            }
+            if (newValue != null)
+            {
+                newValue.SnapshotReceived += Particles.Apply;
+            }
+            Analyze();
+        }
+
+        /// <summary>属性スプレッドシート(プレビューの粒の表。プレビューの下に出す)。</summary>
+        public EffectParticleSheetViewModel Particles { get; } = new();
+
+        /// <summary>プレビューの Hide / Solo(保存されない作業状態。描画だけを絞る)。</summary>
+        public EffectPreviewVisibility Visibility { get; } = new();
+
+        /// <summary>cook 産物の Part 番号 → 持ち主の鍵(自分の Part の Id / 参照の Id)。軽い検査のたびに更新(Hide / Solo の印を作る)。</summary>
+        public IReadOnlyList<Guid> PartOwners { get; private set; } = Array.Empty<Guid>();
+
+        private void OnVisibilityChanged()
+        {
+            foreach (EffectStackNode node in Stack)
+            {
+                switch (node)
+                {
+                    case EffectPartNode p: p.NotifyVisibilityChanged(); break;
+                    case EffectReferenceNode r: r.NotifyVisibilityChanged(); break;
+                }
+            }
+        }
 
         /// <summary>テキスト(TOML)タブの中身。編集してから Apply で取り込む(Undo 1 件)。</summary>
         [ObservableProperty]
@@ -257,8 +294,12 @@ namespace ZenEditor.EffectEditor.ViewModels
             foreach (EffectPart part in a.Parts)
             {
                 // 同一性も含める: Undo / テキスト適用は中身をクローンへ差し替える = 行が古いオブジェクトを掴まないよう作り直す。
-                sb.Append(RuntimeHelpers.GetHashCode(part)).Append(part.Id).Append(part.Name).Append(part.Enabled).Append(part.Capacity)
-                    .Append(part.Look.Facing).Append('[');
+                sb.Append(RuntimeHelpers.GetHashCode(part)).Append(part.Id).Append(part.Name).Append(part.Enabled).Append(part.Capacity).Append('[');
+                foreach (EffectRenderer r in part.Renderers)
+                {
+                    sb.Append(RuntimeHelpers.GetHashCode(r)).Append(r.Id).Append(r.Kind).Append(r.Facing).Append(r.Material.Value).Append(',');
+                }
+                sb.Append('|');
                 foreach (EffectSpawner s in part.Spawn)
                 {
                     sb.Append(s.Id).Append(s.Enabled).Append(s.Kind).Append(s.Rate).Append(s.Count).Append(s.Time).Append(s.Interval)
@@ -315,7 +356,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 {
                     continue; // 絞り込み中は該当するモジュールのある Part だけ
                 }
-                var header = new EffectPartNode(Document, part, i) { IsExpanded = !expanded.TryGetValue(part.Id, out bool e) || e };
+                var header = new EffectPartNode(Document, part, i, Visibility) { IsExpanded = !expanded.TryGetValue(part.Id, out bool e) || e };
                 nodes.Add(header);
                 if (!header.IsExpanded)
                 {
@@ -347,8 +388,8 @@ namespace ZenEditor.EffectEditor.ViewModels
                 }
                 if (!filtering)
                 {
-                    nodes.Add(new EffectLaneNode(Document, part, EffectLane.Look, 1));
-                    nodes.Add(new EffectLookNode(Document, part));
+                    nodes.Add(new EffectLaneNode(Document, part, EffectLane.Look, part.Renderers.Count));
+                    nodes.AddRange(part.Renderers.Select(r => new EffectRendererNode(Document, part, r)));
                 }
             }
             // 参照(EffectSystem.md §1-1)は cook の並びと同じく Part の後ろ。
@@ -356,7 +397,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             {
                 string target = !reference.Effect.IsValid ? "(no effect)"
                     : Document.ResolveReference(reference)?.Name ?? "(missing)";
-                nodes.Add(new EffectReferenceNode(Document, reference, target));
+                nodes.Add(new EffectReferenceNode(Document, reference, target, Visibility));
             }
 
             Stack.Clear();
@@ -416,7 +457,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 EffectPartNode p => new EffectPartDetails(Document, p.Part.Id),
                 EffectSpawnerNode s => new EffectSpawnerDetails(Document, s.Part.Id, s.Spawner.Id),
                 EffectModuleNode m => new EffectModuleDetails(Document, m.Part.Id, m.Instance.Id),
-                EffectLookNode l => new EffectLookDetails(Document, l.Part.Id),
+                EffectRendererNode l => new EffectRendererDetails(Document, l.Part.Id, l.Renderer.Id),
                 EffectLaneNode lane => new EffectPartDetails(Document, lane.Part.Id),
                 EffectReferenceNode r => new EffectReferenceDetails(Document, Fields!, r.Reference.Id),
                 _ => null,
@@ -497,6 +538,11 @@ namespace ZenEditor.EffectEditor.ViewModels
             }
             EffectCompileResult result = Document.AnalyzeResult(AssetTitle);
             ShowDiagnostics(result.Diagnostics, shaders: false);
+            if (!result.HasErrors)
+            {
+                Particles.SetLayout(result.Parts.Select(p => p.DisplayName).ToList(), result.Parts.Select(p => p.Plan).ToList());
+                PartOwners = result.Parts.Select(p => p.Placement?.Reference.Id ?? p.Plan.Part.Id).ToList();
+            }
             if (Preview != null && !result.HasErrors)
             {
                 Preview.SetLayout(
@@ -664,6 +710,16 @@ namespace ZenEditor.EffectEditor.ViewModels
             SelectedNode = Stack.OfType<EffectModuleNode>().FirstOrDefault(n => n.Instance.Id == instance.Id);
         }
 
+        public void AddRenderer(EffectLaneNode lane, EffectRendererKind kind)
+        {
+            if (Document == null)
+            {
+                return;
+            }
+            EffectRenderer renderer = Document.AddRenderer(lane.Part.Id, kind);
+            SelectedNode = Stack.OfType<EffectRendererNode>().FirstOrDefault(n => n.Renderer.Id == renderer.Id);
+        }
+
         public void AddSpawner(EffectLaneNode lane, EffectSpawnerKind kind)
         {
             if (Document == null)
@@ -688,6 +744,7 @@ namespace ZenEditor.EffectEditor.ViewModels
                 case EffectPartNode p: Document.RemovePart(p.Part.Id); break;
                 case EffectSpawnerNode s: Document.RemoveSpawner(s.Part.Id, s.Spawner.Id); break;
                 case EffectModuleNode m: Document.RemoveModule(m.Part.Id, m.Instance.Id); break;
+                case EffectRendererNode k: Document.RemoveRenderer(k.Part.Id, k.Renderer.Id); break; // 最後の 1 つは残る
                 case EffectReferenceNode r: Document.RemoveReference(r.Reference.Id); break;
                 default: return;
             }
@@ -724,6 +781,9 @@ namespace ZenEditor.EffectEditor.ViewModels
                     break;
                 case EffectModuleNode m:
                     Document.MoveModuleWithinStage(m.Part.Id, m.Instance.Id, delta);
+                    break;
+                case EffectRendererNode k:
+                    Document.MoveRenderer(k.Part.Id, k.Renderer.Id, delta); // 並び = 描画順
                     break;
             }
         }

@@ -130,6 +130,13 @@ namespace ZenEditor.EffectEditor.Views
         /// <summary>プレビューの埋め込み先(ランタイムのプレビューセッションの窓)。</summary>
         public ExternalHwndHost? ViewportHost => PreviewHost;
 
+        /// <summary>属性スプレッドシートの高さ(上端のつまみ。見た目だけの状態なので VM には持たない)。</summary>
+        private void OnParticleSheetResize(object? sender, Avalonia.Input.VectorEventArgs e)
+        {
+            double max = Math.Max(120.0, (ParticleSheet.Parent as Control)?.Bounds.Height * 0.8 ?? 600.0);
+            ParticleSheet.Height = Math.Clamp(ParticleSheet.Height - e.Vector.Y, 100.0, max);
+        }
+
         /// <summary>プレビュー領域の文字(null = 消す。ランタイムが映っている間は消す)。</summary>
         public void SetPreviewPlaceholder(string? text)
         {
@@ -168,6 +175,24 @@ namespace ZenEditor.EffectEditor.Views
                     EffectSpawnerKind captured = kind;
                     var item = new MenuItem { Header = SpawnerLabel(kind) };
                     item.Click += (_, _) => vm.AddSpawner(lane, captured);
+                    flyout.Items.Add(item);
+                }
+            }
+            else if (lane.Lane == EffectLane.Look)
+            {
+                foreach (EffectRendererKind kind in Enum.GetValues<EffectRendererKind>())
+                {
+                    EffectRendererKind captured = kind;
+                    var item = new MenuItem
+                    {
+                        Header = kind switch
+                        {
+                            EffectRendererKind.Mesh => "Mesh (a mesh at every particle)",
+                            EffectRendererKind.Ribbon => "Ribbon (particles joined into a trail)",
+                            _ => "Sprite",
+                        },
+                    };
+                    item.Click += (_, _) => vm.AddRenderer(lane, captured);
                     flyout.Items.Add(item);
                 }
             }

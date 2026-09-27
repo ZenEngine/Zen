@@ -491,10 +491,9 @@ namespace zen
 		gpu.direction[2] = params.direction[2] * inv;
 		gpu.speed = params.speed;
 		gpu.time = params.time;
-		gpu.prevTime = _wind.Count() > 0 ? _lastWindTime : params.time;
+		gpu.prevTime = params.prevTime;
 		gpu.gust = params.gust;
 		gpu.strength = params.strength;
-		_lastWindTime = params.time;
 		_wind.Set(0, gpu);
 	}
 

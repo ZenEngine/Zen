@@ -3,7 +3,8 @@
                     xmlns:at="clr-namespace:ZenEditor.AssetTools.Controls">
     <!--
       AssetThumbnail の既定テーマ(コントロールが自分でロードする)。
-      上: 正方形の画像(無ければグリフ)+ 右上の未保存バッジ。下: 型識別バー(型色が無ければ出さない)。
+      上: 正方形の画像(無ければベクターアイコン、未指定ならグリフ)+ 右上の未保存バッジ。
+      下: 任意の型識別バー(型色が無ければ出さない)。
       画像と型色は別持ちで、ここで合成する(UE の SAssetThumbnail と同じ)。派生値は $parent で結線する。
     -->
     <ControlTheme x:Key="{x:Type at:AssetThumbnail}" TargetType="at:AssetThumbnail">
@@ -16,12 +17,21 @@
                            Width="{TemplateBinding ImageSize}"
                            Height="{TemplateBinding ImageSize}"
                            ClipToBounds="True">
-                        <TextBlock Name="PART_Glyph"
-                                   Text="{TemplateBinding Glyph}"
-                                   FontSize="{Binding $parent[at:AssetThumbnail].GlyphFontSize}"
-                                   HorizontalAlignment="Center"
-                                   VerticalAlignment="Center"
-                                   IsVisible="{Binding !$parent[at:AssetThumbnail].HasThumbnail}" />
+                        <Panel IsVisible="{Binding !$parent[at:AssetThumbnail].HasThumbnail}">
+                            <Image Name="PART_FallbackIcon"
+                                   Source="{TemplateBinding FallbackIcon}"
+                                   Width="{Binding $parent[at:AssetThumbnail].GlyphFontSize}"
+                                   Height="{Binding $parent[at:AssetThumbnail].GlyphFontSize}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   Stretch="Uniform"
+                                   IsVisible="{Binding $parent[at:AssetThumbnail].HasFallbackIcon}" />
+                            <TextBlock Name="PART_Glyph"
+                                       Text="{TemplateBinding Glyph}"
+                                       FontSize="{Binding $parent[at:AssetThumbnail].GlyphFontSize}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       IsVisible="{Binding $parent[at:AssetThumbnail].ShowsGlyph}" />
+                        </Panel>
                         <Image Name="PART_Image"
                                Source="{Binding $parent[at:AssetThumbnail].DisplayedImage}"
                                Stretch="{TemplateBinding Stretch}"

@@ -237,6 +237,43 @@ namespace zen
 		return resource;
 	}
 
+	bool TerrainRenderResource::UploadWorldDataLayer(rhi::Device& device, GpuUploadManager& uploads,
+		const uint32_t nodeIndex, const uint32_t slot, const Span<const uint8_t> data)
+	{
+		constexpr size_t kSamples{ static_cast<size_t>(kTerrainRenderSamplesPerNode) * kTerrainRenderSamplesPerNode };
+		if (nodeIndex >= _nodes.size() || slot < kTerrainRenderWorldDataExtraFirstSlot || slot >= kTerrainRenderWorldDataSlotCount
+			|| data.size() < kSamples || !_worldDataTable.IsValid())
+		{
+			return false;
+		}
+		const uint32_t k{ slot - kTerrainRenderWorldDataExtraFirstSlot };
+		TerrainNodeRenderResource& node{ _nodes[nodeIndex] };
+		const Span<const std::byte> bytes{ reinterpret_cast<const std::byte*>(data.data()), kSamples };
+		if (!node.worldDataExtra[k].IsValid())
+		{
+			// 層が無かった(cooked に chunk が無い)= 作って行テーブルへ登録する。
+			const TextureRenderResource tex{ TextureRenderResource::Create(device, uploads,
+				kTerrainRenderSamplesPerNode, kTerrainRenderSamplesPerNode, rhi::TextureFormat::R8_Unorm,
+				bytes, false, u8"TerrainWorldDataLayer", 1, kTerrainNodeTextureUsage) };
+			node.worldDataExtra[k] = tex.Texture();
+			node.worldDataExtraSrv[k] = tex.SrvIndex();
+			TerrainWorldDataRowGpu row{};
+			row.srv[0] = node.heightSrv;
+			row.srv[1] = node.slopeSrv;
+			row.srv[2] = node.curvatureSrv;
+			row.srv[3] = node.materialIdSrv;
+			for (uint32_t e = 0; e < kTerrainRenderWorldDataExtraCount; ++e)
+			{
+				row.srv[kTerrainRenderWorldDataExtraFirstSlot + e] = node.worldDataExtraSrv[e];
+			}
+			uploads.UploadBuffer(_worldDataTable, static_cast<uint64_t>(nodeIndex) * sizeof(TerrainWorldDataRowGpu),
+				Span<const std::byte>{ reinterpret_cast<const std::byte*>(&row), sizeof(row) });
+			return true;
+		}
+		uploads.UploadTexture(node.worldDataExtra[k], 0, 0, bytes);
+		return true;
+	}
+
 	void TerrainRenderResource::Destroy(rhi::Device& device)
 	{
 		for (TerrainNodeRenderResource& node : _nodes)

@@ -108,6 +108,25 @@ namespace ZenEditor.Effect.Compile
                 });
             }
 
+            // ---- Renderer(EffectSystem.md §3-2)----
+            List<EffectRenderer> meshRenderers = part.Renderers.Where(r => r.Enabled && r.Kind == EffectRendererKind.Mesh).ToList();
+            if (meshRenderers.Count > EffectLayoutConstants.MaxMeshRenderersPerPart)
+            {
+                diagnostics.Add(new EffectDiagnostic(EffectDiagnosticSeverity.Error,
+                    $"Part '{part.Name}': Mesh Renderer は 1 つの Part に {EffectLayoutConstants.MaxMeshRenderersPerPart} つまでです({meshRenderers.Count} つ)。",
+                    Part: partId, Code: "ZFX0011", Hint: "使わないものを無効にするか、Part を分けてください。"));
+            }
+            foreach (EffectRenderer renderer in meshRenderers.Where(r => !r.Mesh.IsValid))
+            {
+                diagnostics.Add(EffectDiagnostic.Warning($"Part '{part.Name}': Mesh Renderer にメッシュがありません(何も描きません)。", part: partId));
+            }
+            if (part.Renderers.Any(r => r.Enabled && r.Kind == EffectRendererKind.Ribbon) && capacity > EffectLayoutConstants.MaxRibbonCapacity)
+            {
+                diagnostics.Add(new EffectDiagnostic(EffectDiagnosticSeverity.Error,
+                    $"Part '{part.Name}': Ribbon Renderer のある Part の粒は {EffectLayoutConstants.MaxRibbonCapacity} までです(capacity = {capacity})。",
+                    Part: partId, Code: "ZFX0012", Hint: "capacity を減らすか、帯を別の Part にしてください(並べ替えを 1 グループで行うため)。"));
+            }
+
             // ---- 属性 ----
             Dictionary<string, EffectAttributeDef> defs = CollectDefinitions(library, modules, partId, diagnostics);
             List<EffectAttributePlan> attributes = ClassifyAttributes(part, modules, defs, inputs, capturedInputs, partId, diagnostics);
@@ -136,7 +155,7 @@ namespace ZenEditor.Effect.Compile
                 particleBytes = Align16(particleBytes + a.ElementSize * capacity);
             }
             int displayBytes = 0;
-            foreach (string name in EffectStandardAttributes.RendererAttributes(part.Look))
+            foreach (string name in EffectStandardAttributes.RendererAttributes(part))
             {
                 EffectAttributePlan a = attributes.First(x => x.Name == name);
                 a.DisplayOffset = displayBytes;
@@ -484,7 +503,7 @@ namespace ZenEditor.Effect.Compile
             }
 
             IEnumerable<string> names = EffectStandardAttributes.AlwaysStored
-                .Concat(EffectStandardAttributes.RendererAttributes(part.Look))
+                .Concat(EffectStandardAttributes.RendererAttributes(part))
                 .Concat(used);
             var ordered = new List<string>();
             foreach (EffectAttributeDef def in EffectStandardAttributes.All)

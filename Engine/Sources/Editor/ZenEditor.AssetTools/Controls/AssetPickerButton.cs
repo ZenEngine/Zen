@@ -49,7 +49,9 @@ namespace ZenEditor.AssetTools.Controls
             AvaloniaProperty.RegisterDirect<AssetPickerButton, bool>(
                 nameof(ShowValueThumbnail), o => o.ShowValueThumbnail, (o, v) => o.ShowValueThumbnail = v);
 
-        private const double ListThumbSize = 24; // ピッカー候補のサムネ寸法
+        // 候補の一覧 = コンテンツブラウザのリスト表示と同じ行(AssetRow: サムネ + 名前 + 型 · 場所)。
+        private const double PopupWidth = 380;
+        private const double ListMaxHeight = 380;
 
         // 派生型は既定でスタイルキーが自分自身になり Button テーマが当たらない(無地のボタンになる)。
         protected override Type StyleKeyOverride => typeof(Button);
@@ -67,6 +69,9 @@ namespace ZenEditor.AssetTools.Controls
         private readonly AssetListView _list; // 候補 = 共有アセット一覧(行表示)
         private readonly Flyout _flyout;
         private readonly List<AssetRecord> _items = new();
+        private readonly TextBlock _count; // 候補数(検索の絞り込み結果)
+        private bool _populating;          // 一覧の差し替え・今の値の表示中(選択の変化を確定にしない)
+        private bool _keyboardNavigating;  // 矢印キーでの移動中(確定しない)
 
         public AssetPickerButton()
         {
@@ -114,33 +119,61 @@ namespace ZenEditor.AssetTools.Controls
             _search = new TextBox
             {
                 Watermark = "検索…",
-                MinWidth = 220,
                 Margin = new Thickness(0, 0, 0, 4),
             };
             ZenEditor.UI.SearchBox.SetIsClearable(_search, true);
             _list = new AssetListView
             {
                 ViewMode = AssetListViewMode.Rows,
-                RowImageSize = ListThumbSize,
-                ShowPathInRows = false, // 狭いフライアウトではパスはツールチップで
-                MaxHeight = 260,
-                MinWidth = 220,
+                RowImageSize = AssetRow.DefaultIconSize,
+                ShowPathInRows = true,
+                MaxHeight = ListMaxHeight,
             };
-            var flyoutContent = new StackPanel { Margin = new Thickness(6) };
+            _count = new TextBlock { FontSize = 11, Opacity = 0.6, Margin = new Thickness(2, 4, 0, 0) };
+            var flyoutContent = new StackPanel { Margin = new Thickness(6), Width = PopupWidth };
             flyoutContent.Children.Add(_search);
             flyoutContent.Children.Add(_list);
+            flyoutContent.Children.Add(_count);
             _flyout = new Flyout { Content = flyoutContent };
             Flyout = _flyout;
 
             _search.TextChanged += (_, _) => Populate(_search.Text ?? string.Empty);
+            // 確定 = クリック(選択の変化)/ Enter / ダブルクリック。矢印キーでの移動と、開いたときに今の値を
+            // 選んで見せる分は確定しない(候補を見て回れる)。
+            _list.AddHandler(KeyDownEvent, (_, e) =>
+            {
+                _keyboardNavigating = e.Key is Avalonia.Input.Key.Up or Avalonia.Input.Key.Down
+                    or Avalonia.Input.Key.PageUp or Avalonia.Input.Key.PageDown
+                    or Avalonia.Input.Key.Home or Avalonia.Input.Key.End;
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
             _list.SelectionChanged += (_, _) =>
             {
-                if (_list.SelectedItem is not AssetListItem selected)
+                bool navigating = _keyboardNavigating || _populating;
+                _keyboardNavigating = false;
+                if (!navigating && _list.SelectedItem is AssetListItem selected)
                 {
-                    return;
+                    Commit(selected);
                 }
-                SelectedId = selected.Id; // プレースホルダ "(None)" = Empty = クリア
-                _flyout.Hide();
+            };
+            _list.ItemActivated += (_, e) => Commit(e.Item);
+            // 検索欄: ↓ で一覧へ、Enter で選択中(無ければ最初の候補)を確定。
+            _search.KeyDown += (_, e) =>
+            {
+                if (e.Key == Avalonia.Input.Key.Down)
+                {
+                    _list.Focus();
+                    e.Handled = true;
+                }
+                else if (e.Key == Avalonia.Input.Key.Enter)
+                {
+                    AssetListItem? target = _list.SelectedItem as AssetListItem
+                        ?? (_list.ItemsSource as IList<AssetListItem>)?.FirstOrDefault(i => !i.IsPlaceholder);
+                    if (target != null)
+                    {
+                        Commit(target);
+                    }
+                    e.Handled = true;
+                }
             };
             // 開くたびに候補を取り直す(インポート等で増減するため)。Registry 無し = 候補ゼロ。
             Click += (_, _) =>
@@ -240,6 +273,12 @@ namespace ZenEditor.AssetTools.Controls
         /// <summary>ボタン面の表示名(None / アセット名 / 未解決なら Guid)。テスト・診断用。</summary>
         public string DisplayText => _label.Text ?? string.Empty;
 
+        private void Commit(AssetListItem item)
+        {
+            SelectedId = item.Id; // プレースホルダ "(None)" = Empty = クリア
+            _flyout.Hide();
+        }
+
         private void Populate(string filterText)
         {
             IEnumerable<AssetRecord> q = _items;
@@ -249,8 +288,25 @@ namespace ZenEditor.AssetTools.Controls
             }
             var display = new List<AssetListItem> { AssetListItem.Placeholder("(None)") }; // 先頭はクリア。
             display.AddRange(q.Select(r => AssetListItem.FromRecord(r, _types)));
-            _list.SelectedItem = null;
-            _list.ItemsSource = display;
+            _populating = true;
+            try
+            {
+                _list.SelectedItem = null;
+                _list.ItemsSource = display;
+                // 今の値を選んで見せる(確定はしない)。一覧の中ほどでもスクロールして見える位置へ。
+                AssetListItem? current = display.FirstOrDefault(i => i.Id == _selectedId);
+                if (current != null)
+                {
+                    _list.SelectedItem = current;
+                    _list.ScrollIntoView(current);
+                }
+            }
+            finally
+            {
+                _populating = false;
+            }
+            int count = display.Count - 1;
+            _count.Text = string.IsNullOrWhiteSpace(filterText) ? $"{count} 件" : $"{count} 件(絞り込み)";
         }
 
         private void RefreshLabel()

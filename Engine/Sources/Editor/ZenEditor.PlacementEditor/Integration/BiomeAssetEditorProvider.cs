@@ -45,7 +45,9 @@ namespace ZenEditor.PlacementEditor.Integration
             string title = string.IsNullOrWhiteSpace(virtualPath) ? "Biome" : Path.GetFileNameWithoutExtension(virtualPath);
             var vm = new BiomeEditorViewModel(biome, undo, assets, editors, clipboard) { TabTitle = title };
             var view = new BiomeEditorView { DataContext = vm };
-            return EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            tab.Icon = AssetTypeIcons.ResolveOptional(AssetTypeId.Of(typeof(BiomeAsset)));
+            return tab;
         }
     }
 }

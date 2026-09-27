@@ -90,6 +90,7 @@ namespace zen
 		const EntityHandle nativeId{ _world.CreateEntity(std::move(name)) };
 		_toNative[id] = nativeId;
 		_toEditor[Raw(nativeId)] = id;
+		_world.SetStableKey(nativeId, Entity::StableKeyKind::Level, id); // 安定キー = エディタのセッション id(scene.dump の Id と同じ)
 
 		if (parent != 0)
 		{

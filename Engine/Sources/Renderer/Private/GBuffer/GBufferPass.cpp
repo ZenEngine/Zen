@@ -8,7 +8,7 @@ namespace zen
 	GBufferOutput AddGBufferPass(
 		RenderGraph& graph, uint32_t width, uint32_t height, Span<const DrawPacket> packets)
 	{
-		// G-Buffer 3 枚: baseColor / 法線(octahedral RG16F) / roughness・metallic(RG8)。
+		// G-Buffer 3 枚: baseColor / 法線(octahedral RG16F) / roughness・metallic・clearCoat・clearCoatRoughness(RGBA8)。
 		const auto makeGBuffer = [&](const char8_t* name, rhi::TextureFormat format) -> RGTextureHandle
 		{
 			rhi::TextureDesc desc{};

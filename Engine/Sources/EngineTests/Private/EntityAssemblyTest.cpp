@@ -2,6 +2,8 @@
 
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEngine/Components/SplineComponent.h>
+#include <ZnAsset/FieldTaggedReader.h>
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -247,4 +249,71 @@ TEST(EntityAssemblyTest, ScriptIndividualsAreAnchors_SameTypeCanBeAttachedTwice)
 	// 個体を指定して外す: 残りはそのまま。
 	EXPECT_TRUE(DetachComponent(entity, second->GetComponentHandle()));
 	EXPECT_EQ(anchorCount(), 2);
+}
+
+// 書き戻し(ランタイム → エディタ)の document: WriteNamedFieldDocument の出力は、読み手(ApplyNamedFieldDocument)で
+// 別の個体へ適用すると同じ値になる(配列の struct・enum・bool・継承チェーン込み)。wire は C# と同じ名前キーの ZTFS v2。
+TEST(EntityAssemblyTest, WrittenDocumentRoundTripsThroughTheReader)
+{
+	SplineComponent source{};
+	SplinePoint point{};
+	point.position = Vector3f{ 1.0f, 2.0f, 3.0f };
+	point.arriveTangent = Vector3f{ -1.0f, 0.5f, 0.0f };
+	point.leaveTangent = Vector3f{ 0.0f, 0.0f, 7.0f };
+	point.type = SplinePointType::CurveBreak;
+	source.AddPoint(point);
+	source.SetClosedLoop(true);
+
+	const std::vector<std::byte> document{ WriteNamedFieldDocument(source, SplineComponent::StaticTypeInfo()) };
+	const std::optional<FieldTaggedValue> root{ ParseFieldTagged(Span<const std::byte>{ document.data(), document.size() }) };
+	ASSERT_TRUE(root.has_value());
+	const FieldTaggedValue* points{ root->Field(u8"_points") };
+	ASSERT_NE(points, nullptr);
+	EXPECT_EQ(points->Wire(), FieldWire::Array);
+	EXPECT_EQ(points->Items().size(), 3u);
+
+	ResourceManager resources{};
+	SplineComponent target{};
+	target.ClearPoints();
+	ASSERT_TRUE(ApplyNamedFieldDocument(target, SplineComponent::StaticTypeInfo(),
+		Span<const std::byte>{ document.data(), document.size() }, resources));
+	ASSERT_EQ(target.NumPoints(), 3u);
+	EXPECT_TRUE(target.IsClosedLoop());
+	const SplinePoint& read{ target.Point(2) };
+	EXPECT_EQ(read.type, SplinePointType::CurveBreak);
+	EXPECT_FLOAT_EQ(read.position.GetY(), 2.0f);
+	EXPECT_FLOAT_EQ(read.arriveTangent.GetX(), -1.0f);
+	EXPECT_FLOAT_EQ(read.leaveTangent.GetZ(), 7.0f);
+	EXPECT_FLOAT_EQ(target.Point(1).position.GetX(), 4.0f); // 既定の 2 点目もそのまま
+	EXPECT_NEAR(target.GetLength(), source.GetLength(), 1.0e-5f);
+
+	// 他の型(float・継承した基底のフィールド)も同じ経路。
+	PointLightComponent light{};
+	light.SetIntensity(123.0f);
+	const std::vector<std::byte> lightDocument{ WriteNamedFieldDocument(light, PointLightComponent::StaticTypeInfo()) };
+	PointLightComponent lightTarget{};
+	ASSERT_TRUE(ApplyNamedFieldDocument(lightTarget, PointLightComponent::StaticTypeInfo(),
+		Span<const std::byte>{ lightDocument.data(), lightDocument.size() }, resources));
+	EXPECT_FLOAT_EQ(lightTarget.GetIntensity(), 123.0f);
+}
+
+// ---- 言語境界の golden(C# ZenEditor.Tests/ComponentFieldsGoldenTests.cs の GoldenHex と同一) ----
+// ランタイム → エディタの書き戻し document(WriteNamedFieldDocument)は、C# StructValueTaggedCodec が同じ値を書いた
+// バイト列と一致する。割れたら wire が変わった = 両言語を同時に直すこと。
+TEST(EntityAssemblyTest, WrittenDocumentMatchesCSharpGolden)
+{
+	constexpr const char* kGoldenHex{
+		"5A54465302000B5F636C6F7365644C6F6F70010101075F706F696E7473088D02020783010D61727269766554616E67656E74071B025F78040400000000025F79040400000000025F7A0404000000000C6C6561766554616E67656E74071B025F78040400000000025F79040400000000025F7A04040000000008706F736974696F6E071B025F78040400000000025F79040400000000025F7A04040000000004747970650201000783010D61727269766554616E67656E74071B025F78040400008040025F79040400000000025F7A0404000000000C6C6561766554616E67656E74071B025F78040400008040025F79040400000000025F7A04040000000008706F736974696F6E071B025F78040400008040025F79040400000000025F7A0404000000000474797065020106" };
+	SplineComponent spline{}; // 既定の 2 点(+X へ 4m)
+	spline.SetPointType(1, SplinePointType::Linear);
+	spline.SetClosedLoop(true);
+	const std::vector<std::byte> document{ WriteNamedFieldDocument(spline, SplineComponent::StaticTypeInfo()) };
+	std::string hex{};
+	constexpr char kDigits[]{ "0123456789ABCDEF" };
+	for (const std::byte b : document)
+	{
+		hex.push_back(kDigits[static_cast<uint8_t>(b) >> 4]);
+		hex.push_back(kDigits[static_cast<uint8_t>(b) & 0xF]);
+	}
+	EXPECT_EQ(hex, std::string{ kGoldenHex });
 }

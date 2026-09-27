@@ -365,7 +365,7 @@ namespace zen
 
 		//------------------------------------------------------------------
 		// Spline: 曲線そのもの(区間ごとに等分した折れ線)。制御点と接線のハンドルは画面一定サイズが要るので
-		// カメラを知るエディタ側(SplineEditSubsystem)が描く。
+		// カメラを知るエディタ側(EditorRuntime の編集 visualizer = SplineEditVisualizer)が描く。
 		//------------------------------------------------------------------
 		static CVarInt GCVarVizSpline(u8"viz.Spline", 1,
 			u8"スプラインの曲線を表示(viz.Mode でゲート): 0=Off 1=On");
@@ -380,7 +380,8 @@ namespace zen
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
 			{
-				const SplineCurve& curve{ static_cast<const SplineComponent&>(component).Curve() };
+				const auto& spline{ static_cast<const SplineComponent&>(component) };
+				const SplineCurve& curve{ spline.Curve() };
 				const uint32_t segments{ curve.NumSegments() };
 				if (segments == 0)
 				{
@@ -403,6 +404,48 @@ namespace zen
 						DebugDraw::Line(previous, current, color);
 						previous = current;
 					}
+				}
+
+				// 選択中だけ: 向きの手がかり(線 1 本では始点側も上下も分からない)。等間隔(弧長)に
+				//  - 進行方向の「>」(始点 → 終点)
+				//  - 上方向のひげ(緑 = ギズモの Y と同じ)。GetRotationAtKey(Local・既定の up)の +Y = API が返す回転そのもの。
+				// 長さはスプラインの長さに対する割合(Engine 層はカメラを知らないので画面一定にはしない)。
+				if (!selected)
+				{
+					return;
+				}
+				const float length{ curve.Length() };
+				if (length < 1.0e-4f)
+				{
+					return;
+				}
+				constexpr float kMarkSpacing{ 2.0f }; // 目安の間隔(m)
+				const float wanted{ std::round(length / kMarkSpacing) };
+				const uint32_t marks{ wanted < 4.0f ? 4u : (wanted > 48.0f ? 48u : static_cast<uint32_t>(wanted)) };
+				const float spacing{ length / static_cast<float>(marks) };
+				const float size{ spacing * 0.3f };
+				const LinearColor upColor{ 0.35f, 1.0f, 0.35f, 1.0f };
+				for (uint32_t i{ 0 }; i <= marks; ++i)
+				{
+					// ひげは点の位置(両端を含む)、矢印は間の中点。
+					const float key{ curve.KeyAtDistance(spacing * static_cast<float>(i)) };
+					const Vector3f position{ curve.Position(key) };
+					const Quaternion frame{ spline.GetRotationAtKey(key) };
+					DebugDraw::Line(toWorld(position),
+						toWorld(position + frame.RotateVector(Vector3f{ 0.0f, 1.0f, 0.0f }) * size), upColor);
+					if (i == marks)
+					{
+						break;
+					}
+					const float midKey{ curve.KeyAtDistance(spacing * (static_cast<float>(i) + 0.5f)) };
+					const Vector3f mid{ curve.Position(midKey) };
+					const Quaternion midFrame{ spline.GetRotationAtKey(midKey) };
+					const Vector3f forward{ midFrame.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
+					const Vector3f right{ midFrame.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }) };
+					const Vector3f tip{ mid + forward * (size * 0.5f) };
+					const Vector3f back{ tip - forward * (size * 0.8f) };
+					DebugDraw::Line(toWorld(tip), toWorld(back + right * (size * 0.5f)), color);
+					DebugDraw::Line(toWorld(tip), toWorld(back - right * (size * 0.5f)), color);
 				}
 			}
 		};

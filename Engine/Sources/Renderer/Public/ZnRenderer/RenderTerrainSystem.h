@@ -3,6 +3,7 @@
 #include <ZnRenderer/RenderAssetKey.h>
 #include <ZnRenderer/TerrainRenderResource.h>
 #include <ZnRhi/RhiFwd.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Functional/InplaceFunction.h>
 #include <memory>
 #include <unordered_map>
@@ -46,6 +47,11 @@ namespace zen
 		void RemoveRetireListener(uint32_t token);
 
 		[[nodiscard]] size_t Count() const noexcept { return _terrains.size(); }
+		/**
+		* 常駐中の実体 1 ノードの WorldData u8 層を上書きする(TerrainRenderResource::UploadWorldDataLayer)。
+		* resource はこのシステムが所有する実体(Resolve/Find の戻り値)。所有外・retire 済みは false。
+		*/
+		bool UploadWorldDataLayer(const TerrainRenderResource& resource, uint32_t nodeIndex, uint32_t slot, Span<const uint8_t> data);
 
 	private:
 		rhi::Device& _device;

@@ -35,6 +35,7 @@ namespace zen
 {
 	class IRenderFeature;
 	class MaterialSystem;
+	class MaterialCollectionBuffer;
 	class MaterialShaderCache;
 	class GiProbeVolume;
 	class MeshletScene;
@@ -121,6 +122,8 @@ namespace zen
 
 		/** 共有マテリアルバッファ(RenderSystem 所有・非所有参照)。結線層が scene 経由で内部解決するための口。 */
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
+		/** Material Parameter Collection の値バッファ(RenderSystem 所有・全シーン共有)。結線層が参照を焼き込む/値を書く口。 */
+		[[nodiscard]] MaterialCollectionBuffer& GetMaterialCollectionBuffer() const noexcept { return _materialCollections; }
 
 		/**
 		* ボリューメトリック雲をこのシーンで描くか(既定 true。global CVar r.VolumetricClouds、
@@ -284,6 +287,7 @@ namespace zen
 		std::vector<OwnedFeature> _ownedFeatures{};          // 拡張 feature の所有(登録順に破棄=逆順)
 		RenderSystem& _system;                    // 非所有(登録/解除の相手。scene より長寿)
 		MaterialSystem& _materials;              // 非所有(RenderSystem が所有)
+		MaterialCollectionBuffer& _materialCollections; // 非所有(RenderSystem が所有・全シーン共有)
 		MaterialShaderCache& _materialShaders;    // 非所有(RenderSystem が所有)
 		SamplerCache& _samplers;                  // 非所有(RenderSystem が所有)
 	};

@@ -5,6 +5,7 @@
 #include <ZnEngine/Assets/ResCurve.h>
 #include <ZnEngine/Assets/ResInputMappingContext.h>
 #include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResMaterialParameterCollection.h>
 #include <ZnEngine/Assets/ResPlacedInstances.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResProjectSettings.h>
@@ -25,6 +26,7 @@ namespace zen
 	void RegisterEngineResourceTypes(ResourceManager& resources)
 	{
 		resources.RegisterResourceType<ResMaterial>();
+		resources.RegisterResourceType<ResMaterialParameterCollection>();
 		resources.RegisterResourceType<ResTexture>();
 		resources.RegisterResourceType<ResTextureCube>();
 		resources.RegisterResourceType<ResStaticMesh>();

@@ -33,6 +33,17 @@ namespace ZenEditor.Material
 
             _types.RegisterType(new AssetTypeDescriptor
             {
+                Type = typeof(MaterialParameterCollectionAsset),
+                DisplayName = "Material Parameter Collection",
+                AccentColor = "#7FBF3F",
+                Factory = new MaterialParameterCollectionFactory(),
+                Cooker = new MaterialParameterCollectionCooker(_types),
+                // ランタイム(ResMaterialParameterCollection)は cook 出力(ZPRB)だけを読む。
+                RuntimeUsesCookedOutput = true,
+            });
+
+            _types.RegisterType(new AssetTypeDescriptor
+            {
                 Type = typeof(MaterialInstanceAsset),
                 DisplayName = "Material Instance",
                 AccentColor = "#2E8F50",

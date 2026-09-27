@@ -39,9 +39,9 @@ namespace ZenEditor.AssetTools.Controls
         public static readonly StyledProperty<double> TileImageSizeProperty =
             AvaloniaProperty.Register<AssetListView, double>(nameof(TileImageSize), 80);
 
-        /// <summary>行表示の画像サイズ(px)。</summary>
+        /// <summary>行表示の画像サイズ(px。既定 = 共有の行 <see cref="AssetRow"/> の標準)。</summary>
         public static readonly StyledProperty<double> RowImageSizeProperty =
-            AvaloniaProperty.Register<AssetListView, double>(nameof(RowImageSize), 24);
+            AvaloniaProperty.Register<AssetListView, double>(nameof(RowImageSize), AssetRow.DefaultIconSize);
 
         public static readonly StyledProperty<IThumbnailService?> ThumbnailsProperty =
             AvaloniaProperty.Register<AssetListView, IThumbnailService?>(nameof(Thumbnails));
@@ -52,7 +52,7 @@ namespace ZenEditor.AssetTools.Controls
         public static readonly StyledProperty<IAssetTypeRegistry?> TypesProperty =
             AvaloniaProperty.Register<AssetListView, IAssetTypeRegistry?>(nameof(Types));
 
-        /// <summary>行表示でパス列を出すか(既定 true。ピッカーのような狭い場所は false)。</summary>
+        /// <summary>行表示で 2 行目(型 · 場所)を出すか(既定 true)。</summary>
         public static readonly StyledProperty<bool> ShowPathInRowsProperty =
             AvaloniaProperty.Register<AssetListView, bool>(nameof(ShowPathInRows), true);
 
@@ -218,39 +218,25 @@ namespace ZenEditor.AssetTools.Controls
                 return card;
             });
 
-        /// <summary>行 = 小サムネ + 名前(+ 薄字でパス)。ピッカー候補と同じ文法。</summary>
-        private IDataTemplate BuildRowTemplate(double image, bool showPath) =>
+        /// <summary>行 = 共有の行表示 <see cref="AssetRow"/>(コンテンツブラウザのリスト表示と同じ見た目)。</summary>
+        private IDataTemplate BuildRowTemplate(double image, bool showSubtitle) =>
             new FuncDataTemplate<AssetListItem>((_, _) =>
             {
                 var thumb = NewThumbnail(image, 2);
                 thumb.Stretch = Stretch.UniformToFill;
-                thumb.Margin = new Thickness(0, 0, 6, 0);
-                thumb.VerticalAlignment = VerticalAlignment.Center;
 
-                var name = new TextBlock
-                {
-                    VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                };
+                var name = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
                 name.Bind(TextBlock.TextProperty, new Avalonia.Data.Binding(nameof(AssetListItem.Name)));
 
-                var row = new DockPanel { LastChildFill = true };
-                row.Children.Add(thumb);
-                DockPanel.SetDock(thumb, Dock.Left);
-                if (showPath)
+                var row = new AssetRow { Title = name };
+                row.Bind(AssetRow.IconProperty, new Avalonia.Data.Binding(nameof(AssetListItem.HasIcon))
                 {
-                    var path = new TextBlock
-                    {
-                        VerticalAlignment = VerticalAlignment.Center,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        Opacity = 0.55,
-                        Margin = new Thickness(12, 0, 0, 0),
-                    };
-                    path.Bind(TextBlock.TextProperty, new Avalonia.Data.Binding(nameof(AssetListItem.DisplayPath)));
-                    DockPanel.SetDock(path, Dock.Right);
-                    row.Children.Add(path);
+                    Converter = new Avalonia.Data.Converters.FuncValueConverter<bool, object?>(has => has ? thumb : null),
+                });
+                if (showSubtitle)
+                {
+                    row.Bind(AssetRow.SubtitleProperty, new Avalonia.Data.Binding(nameof(AssetListItem.RowSubtitle)));
                 }
-                row.Children.Add(name);
                 row.Bind(ToolTip.TipProperty, new Avalonia.Data.Binding(nameof(AssetListItem.Tooltip)));
                 return row;
             });

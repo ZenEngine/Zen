@@ -9,7 +9,9 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Strings/String.h>
+#include <ZnCore/Strings/StringParse.h>
 #include <ZnNet/TcpStream.h>
 #include <ZnRhi/GpuCapture.h>
 #include <ZnUi/UiRenderer.h> // スクリーンショット完了フック(SetScreenshotNotifier)
@@ -22,6 +24,12 @@
 #include <mutex>
 #include <string_view>
 #include <thread>
+
+#if defined(_WIN32)
+#include <process.h> // _getpid
+#else
+#include <unistd.h> // getpid
+#endif
 #include <utility>
 
 namespace zen
@@ -30,8 +38,10 @@ namespace zen
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEditorLink, Info, All);
 
-		// エディタ(C# RuntimeChannel)の listen ポート。ランタイムが connect する。
-		constexpr uint16_t kEditorLinkPort{ 51234 };
+		// エディタ(C# RuntimeChannel)の listen ポートは固定しない。エディタが OS 任せで bind した番号を
+		// 起動引数 --editorlink=<port> で渡す(Docs/Design/RuntimeTargets.md §4)。固定ポートだと
+		// エディタを 2 つ起動したとき、2 つ目のランタイムが 1 つ目のエディタへ繋がって混線する。
+		constexpr StringView kEditorLinkOption{ u8"editorlink" };
 
 		// type スロット = typeKey(ProductTraits<T>::kTypeKey。中央 enum は廃止=EditorLinkMessages.h 参照)。
 		constexpr int32_t MaxFrameBytes{ 16 * 1024 * 1024 };
@@ -158,6 +168,56 @@ namespace zen
 		constexpr size_t IncomingQueueCapacity{ 4096 };
 	}
 
+	namespace
+	{
+		[[nodiscard]] uint32_t CurrentProcessId() noexcept
+		{
+#if defined(_WIN32)
+			return static_cast<uint32_t>(_getpid());
+#else
+			return static_cast<uint32_t>(getpid());
+#endif
+		}
+
+		// 用途(TargetHelloMsg::purpose): 0=不明 1=編集ビューポート 2=ゲーム実行。--purpose= が無ければ
+		// --embedded → 編集ビューポート、--level → ゲーム実行と推定する。
+		[[nodiscard]] uint8_t ResolvePurpose()
+		{
+			const CommandLine& commandLine{ CommandLine::Get() };
+			const StringView purposeText{ commandLine.GetOptionValue(u8"purpose").value_or(StringView{}) };
+			if (purposeText.Equals(StringView{ u8"editor" }) || (purposeText.IsEmpty() && commandLine.HasOption(u8"embedded")))
+			{
+				return 1;
+			}
+			if (purposeText.Equals(StringView{ u8"game" }) || (purposeText.IsEmpty() && commandLine.HasOption(u8"level")))
+			{
+				return 2;
+			}
+			return 0;
+		}
+
+		// 接続直後に送る身元。値は起動引数の写し(起動元のエディタが付ける。手動起動なら空)。
+		[[nodiscard]] std::vector<std::byte> BuildTargetHelloPayload()
+		{
+			const CommandLine& commandLine{ CommandLine::Get() };
+			const auto option{ [&commandLine](StringView name) -> StringView
+				{
+					return commandLine.GetOptionValue(name).value_or(StringView{});
+				} };
+			// プロセスごとの識別子(起動のたびに新しい)。
+			static const String instanceId{ Guid::Generate().ToString() };
+
+			ProductBlobBuilder<TargetHelloMsg> builder{};
+			builder.Root().runtimeInstanceId = builder.AppendString(AsU8(instanceId.ToView()));
+			builder.Root().launchId = builder.AppendString(AsU8(option(u8"launch")));
+			builder.Root().purpose = ResolvePurpose();
+			builder.Root().instanceName = builder.AppendString(AsU8(option(u8"instance-name")));
+			builder.Root().processId = CurrentProcessId();
+			builder.Root().projectDir = builder.AppendString(AsU8(option(u8"project")));
+			return builder.Finish();
+		}
+	}
+
 	// 接続の実体(TCP ストリーム・受信/送信スレッド・キュー)。EditorLinkSubsystem の pimpl で、
 	// 公開ヘッダへ Net/スレッド系の依存を漏らさないためだけに分かれている(外部 API は subsystem)。
 	class EditorLinkImpl final
@@ -177,8 +237,17 @@ namespace zen
 				return false;
 			}
 
-			// ハンドシェイクは TCP 接続そのもの(旧 Hello メッセージは削除)。最初の送信=カタログが
-			// 送信路の生存確認を兼ねる。
+			// 最初の 1 通 = 身元(TargetHello)。エディタはこれで「自分が起動した編集ビューポート用か、
+			// 操作対象の候補か」を見分ける(Docs/Design/RuntimeTargets.md §5)。
+			const std::vector<std::byte> hello{ BuildTargetHelloPayload() };
+			if (!SendFrame(_stream, ProductTraits<TargetHelloMsg>::kTypeKey,
+				Span<const std::byte>{ hello.data(), hello.size() }))
+			{
+				ZEN_LOG(LogEditorLink, Warning, u8"エディタへ身元(TargetHello)を送信できませんでした。");
+				_stream.Close();
+				return false;
+			}
+
 			// 接続時にサポート中の CVar/コマンド一覧を1回送る(エディタのコンソール補完用)。
 			// static 自己登録は起動時に済んでいるので、この時点で全登録が揃っている。
 			const std::vector<std::byte> catalog{ BuildConsoleCatalogPayload() };
@@ -482,11 +551,26 @@ namespace zen
 	void EditorLinkSubsystem::Initialize([[maybe_unused]] EditorSubsystemCollection& collection)
 	{
 		_impl = std::make_unique<EditorLinkImpl>();
-		// --noeditorlink: エディタ起動中でも接続しない(スタンドアロン検証用。接続すると
-		// シーン同期/設定が流れ込み、独立した再現・計測にならないため明示的に切れる口を用意)。
-		if (!CommandLine::Get().HasOption(u8"noeditorlink"))
+		// 接続先は起動元のエディタが --editorlink=<port> で指定したときだけ。指定なし(手動起動の
+		// スタンドアロン等)は繋がない —— 「たまたま同じポートで待っていたエディタ」へ繋ぐと混線する。
+		// --noeditorlink は指定があっても切る明示の口(スタンドアロン検証・計測用)。
+		const CommandLine& commandLine{ CommandLine::Get() };
+		const std::optional<StringView> linkPort{ commandLine.GetOptionValue(kEditorLinkOption) };
+		if (commandLine.HasOption(u8"noeditorlink") || !linkPort.has_value())
 		{
-			(void)_impl->Start(kEditorLinkPort); // 失敗してもランタイムは継続(ベストエフォート)
+			ZEN_LOG(LogEditorLink, Info, u8"エディタへは接続しません(--editorlink 未指定、または --noeditorlink)。");
+		}
+		else
+		{
+			uint16_t port{ 0 };
+			if (!TryParse(*linkPort, port) || port == 0)
+			{
+				ZEN_LOG(LogEditorLink, Error, u8"--editorlink の値が不正です: {Value}", *linkPort);
+			}
+			else
+			{
+				(void)_impl->Start(port); // 失敗してもランタイムは継続(ベストエフォート)
+			}
 		}
 
 		// 以降のログをエディタへ転送する(Output Log にランタイムのログが出る)。ファイル出力
@@ -516,6 +600,11 @@ namespace zen
 	bool EditorLinkSubsystem::IsConnected() const noexcept
 	{
 		return _impl != nullptr && _impl->IsConnected();
+	}
+
+	bool EditorLinkSubsystem::ReceivesSceneFromEditor() const noexcept
+	{
+		return ResolvePurpose() == 1;
 	}
 
 	bool EditorLinkSubsystem::TryDequeue(EditorRuntimeMessage& outMessage)

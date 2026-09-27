@@ -47,6 +47,14 @@ namespace zen
         /** このウィンドウが乗るモニタのDPIスケール(96dpi=1.0、150%=1.5)。 */
         [[nodiscard]] virtual float GetDpiScale() const = 0;
 
+        /**
+        * ペン(ペンタブレット)の筆圧 0..1。最後のポインタがペンでなければ 1(マウスは常に全圧 = 従来どおり)。
+        * Windows は WM_POINTER* から読む(WindowsWindow)。他プラットフォームは既定 1。
+        */
+        [[nodiscard]] virtual float GetPenPressure() const { return 1.0f; }
+        /** 最後のポインタ入力がペンだったか(筆圧の表示/切替の判断用)。 */
+        [[nodiscard]] virtual bool IsPenActive() const { return false; }
+
         /** クライアント領域のカーソル形状を設定する(WM_SETCURSOR等で再適用される)。 */
         virtual void SetCursorShape(CursorShape shape) = 0;
 

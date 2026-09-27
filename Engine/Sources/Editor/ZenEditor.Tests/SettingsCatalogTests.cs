@@ -42,6 +42,44 @@ namespace ZenEditor.Tests
             Assert.DoesNotContain(typeof(SavedButHidden), found);
         }
 
+        // プロジェクト単位で UI に出る設定(= ゲーム設定の置き場)。
+        [SettingsFile(SettingsFileType.PerProject)]
+        public sealed class ProjectPage : ISettingsUIProvider
+        {
+            public string SettingsTitle => "Project Page";
+            public int Z { get; set; }
+        }
+
+        /// <summary>
+        /// 置き場の振り分けは保存先の種類で決まる: プロジェクト単位 = ゲーム設定、個人・エディタ単位 = エディタ設定。
+        /// 実際のページも確かめる(ゲームの設定がエディタ設定に紛れ込まない・逆も)。
+        /// </summary>
+        [Fact]
+        public void Scope_SplitsEditorAndGameSettings_BySaveLocation()
+        {
+            Assert.Equal(SettingsScope.Editor, SettingsCatalog.ScopeOf(typeof(ShownPage)));
+            Assert.Equal(SettingsScope.Game, SettingsCatalog.ScopeOf(typeof(ProjectPage)));
+            var editorPages = SettingsCatalog.Discover(SettingsScope.Editor, typeof(SettingsCatalogTests).Assembly);
+            var gamePages = SettingsCatalog.Discover(SettingsScope.Game, typeof(SettingsCatalogTests).Assembly);
+            Assert.Contains(typeof(ShownPage), editorPages);
+            Assert.DoesNotContain(typeof(ProjectPage), editorPages);
+            Assert.Contains(typeof(ProjectPage), gamePages);
+            Assert.DoesNotContain(typeof(ShownPage), gamePages);
+
+            System.Reflection.Assembly[] real =
+            {
+                typeof(ZenEditor.App.Config.EditorGeneralConfig).Assembly,
+                typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly,
+            };
+            var realEditor = SettingsCatalog.Discover(SettingsScope.Editor, real);
+            var realGame = SettingsCatalog.Discover(SettingsScope.Game, real);
+            Assert.Contains(typeof(ZenEditor.App.Config.EditorGeneralConfig), realEditor);
+            Assert.Contains(typeof(ZenEditor.App.Config.RuntimeSettings), realEditor); // 埋め込みランタイムの起動 = エディタ側の設定
+            Assert.DoesNotContain(typeof(ZenEditor.ScriptData.GameProjectSettings), realEditor);
+            Assert.Contains(typeof(ZenEditor.ScriptData.GameProjectSettings), realGame);
+            Assert.DoesNotContain(typeof(ZenEditor.App.Config.EditorGeneralConfig), realGame);
+        }
+
         [Fact]
         public void SettingsFileTypeOf_ReadsAttribute_DefaultsPerUser()
         {

@@ -1,9 +1,11 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
+#include <ZnEngine/Gameplay/WorldGameSettings.h> // CollisionChannelDefinition / CollisionPresetDefinition
 #include <ZnCore/Misc/Guid.h>
 
 #include <string_view>
+#include <vector>
 
 namespace zen
 {
@@ -24,9 +26,14 @@ namespace zen
 
 		[[nodiscard]] const Guid& DefaultExperience() const noexcept { return _defaultExperience; }
 		[[nodiscard]] std::u8string_view DefaultGameRules() const noexcept { return _defaultGameRules; }
+		/** 衝突チャネル/プリセット(Docs/Design/CollisionChannels.md)。 */
+		[[nodiscard]] const std::vector<CollisionChannelDefinition>& CollisionChannels() const noexcept { return _collisionChannels; }
+		[[nodiscard]] const std::vector<CollisionPresetDefinition>& CollisionPresets() const noexcept { return _collisionPresets; }
 
 	private:
 		Guid _defaultExperience{};
 		std::u8string_view _defaultGameRules{};
+		std::vector<CollisionChannelDefinition> _collisionChannels{};
+		std::vector<CollisionPresetDefinition> _collisionPresets{};
 	};
 }

@@ -8,13 +8,17 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnEditorRuntime/AssetPlacementSubsystem.h>
 #include <ZnEditorRuntime/TerrainBrushSubsystem.h>
-#include <ZnEditorRuntime/SplineEditSubsystem.h>
+#include <ZnEditorRuntime/ComponentEditVisualizerSubsystem.h>
 #include <ZnEditorRuntime/AssetThumbnailSubsystem.h>
 #include <ZnEditorRuntime/ViewportCaptureSubsystem.h>
 #include <ZnEditorRuntime/EditorEngine.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/EditorLinkMessages.h>                // PlayStateMsg(Pause/Step の状態通知)
+#include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(Send の型キー)
 #include <ZnEditorRuntime/EditorPickingSubsystem.h>
 #include <ZnEditorRuntime/PlaySessionSubsystem.h>
+#include <ZnEditorRuntime/RuntimeOperationSubsystem.h> // エディタからの operation の委譲(GameVerificationLoop.md §7.1)
+#include "GameControlOperations.h"                      // game.reset / step / pause / resume + C# へ転送
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
 #include <ZnEditorRuntime/SceneViewportSubsystem.h>
@@ -22,6 +26,7 @@
 #include <ZnFileSystem/FileLogSink.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -78,9 +83,10 @@ namespace zen
 		editorEngine.RegisterSubsystem<SceneSyncSubsystem>(
 			engineLoop.GetEditorWorld(), engineLoop.GetResourceManager(),
 			renderBinding, engineLoop.GetTickScheduler());
-		// スプラインの点/接線のハンドル(選択中の SplineComponent)。クリックと Delete は Picking が先にここへ渡し、
-		// ギズモは SceneSync の差し替え口で点を動かす。書き戻しは SplinePointsChangedMsg(エディタが Undo 1 件)。
-		editorEngine.RegisterSubsystem<SplineEditSubsystem>(
+		// コンポーネント編集 visualizer の枠組み(UE の FComponentVisualizerManager 相当)。型ごとの中身は
+		// ComponentEditVisualizerRegistry(標準 = Spline。プラグインは StartupModule で登録)。クリックと Delete は Picking が
+		// 先にここへ渡し、ギズモは SceneSync の差し替え口。書き戻しは ComponentFieldsChangedMsg(エディタが Undo 1 件)。
+		editorEngine.RegisterSubsystem<ComponentEditVisualizerSubsystem>(
 			engineLoop.GetEditorWorld(), engineLoop.GetViewports(), engineLoop.GetClientList(),
 			engineLoop.GetTickScheduler());
 		editorEngine.RegisterSubsystem<EditorPickingSubsystem>(
@@ -123,6 +129,8 @@ namespace zen
 		// play/stop(実行/編集モード)の統括(policy)。機構(GameWorld 生成/複製/破棄)は EngineLoop 側。
 		// UE UEditorEngine PIE / O3DE GameEntityContext 相当の locus。
 		editorEngine.RegisterSubsystem<PlaySessionSubsystem>(engineLoop.GetTickScheduler());
+		// エディタから委譲された operation の受け口(名前 → ハンドラ。中身は下で合成ルートが登録する)。
+		editorEngine.RegisterSubsystem<RuntimeOperationSubsystem>();
 		(void)editorEngine.InitializeSubsystems();
 
 		// play セッションの機構を結線する(EditorRuntime→Entry の逆依存を作らないため合成ルートが結ぶ)。
@@ -134,11 +142,34 @@ namespace zen
 			// 実行側 client(GameViewportClient)の Stop 要求(Escape)は policy(ここ)の pending 経路へ戻す
 			// (EngineLoop::ExitPlay を直接叩くと PlaySession の状態と食い違う)。
 			engineLoop.SetStopRequestHandler([play] { play->RequestStop(); });
+			// デバッグ用 Pause/Step の状態をエディタへ知らせる(ボタンの表示。真実はランタイムの時計)。
+			if (EditorLinkSubsystem* const link{ editorEngine.GetSubsystem<EditorLinkSubsystem>() })
+			{
+				engineLoop.SetPlayStateNotifier([link](const EngineLoop::PlayStateInfo& state)
+					{
+						link->Send<PlayStateMsg>([&state](ProductBlobBuilder<PlayStateMsg>& builder)
+							{
+								builder.Root().playing = state.playing ? 1 : 0;
+								builder.Root().pauseRequested = state.pauseRequested ? 1 : 0;
+								builder.Root().pauseEffective = state.pauseEffective ? 1 : 0;
+							});
+					});
+			}
 			// --play: 起動直後に実行モードへ入る(スタンドアロン `--level=... --play` でゲームとして起動)。
 			// 既定は編集モードのまま=camera.set/screenshot 等の自由カメラ運用を壊さない。
 			if (CommandLine::Get().HasOption(u8"play"))
 			{
 				play->RequestPlay();
+			}
+		}
+		// 検証ループの実行の境界(game.reset / step / pause / resume + C# の game.state / playtest.run …)。
+		std::unique_ptr<GameControlOperations> gameControl{};
+		if (PlaySessionSubsystem* play{ editorEngine.GetSubsystem<PlaySessionSubsystem>() })
+		{
+			if (RuntimeOperationSubsystem* operations{ editorEngine.GetSubsystem<RuntimeOperationSubsystem>() })
+			{
+				gameControl = std::make_unique<GameControlOperations>(
+					engineLoop, *play, *operations, engineLoop.GetScriptHost(), engineLoop.GetTickScheduler());
 			}
 		}
 
@@ -147,6 +178,7 @@ namespace zen
 			engineLoop.Tick();
 		}
 
+		gameControl.reset();                    // サブシステムより先に外す(tick 解除・ScriptHost の応答先を戻す)
 		editorEngine.DeinitializeSubsystems();  // tick 解除 → applier 破棄 → フック解除 → 切断(逆順 Deinit)
 		engineLoop.Shutdown();
 		moduleManager.UnloadModule(u8"Project");

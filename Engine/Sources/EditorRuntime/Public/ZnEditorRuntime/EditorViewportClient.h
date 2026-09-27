@@ -49,6 +49,7 @@ namespace zen
 		void RequestSnapSelectionToFloor() override { _hasPendingSnapToFloor = true; }
 		void SetToolCapture(bool capture) override;
 		[[nodiscard]] bool GetToolPointer(float& outX, float& outY, bool& outDragging) const override;
+		[[nodiscard]] float GetToolPressure() const override { return _toolPressure; }
 		[[nodiscard]] bool IsToolInvertHeld() const override { return _fast; } // _fast = Shift 押下
 		[[nodiscard]] bool TryConsumePendingSnapSelectionToFloor() override;
 		void FocusOn(const Vector3f& center, float distance) override;
@@ -114,6 +115,7 @@ namespace zen
 		bool _gizmoDragging{ false }; // 素の LMB をギズモが捕捉中(カメラへ渡さない)
 		bool _toolCapture{ false };   // ツール(地形ブラシ)が素の LMB を捕捉する
 		bool _toolDragging{ false };  // ツール捕捉中の LMB ドラッグ中
+		float _toolPressure{ 1.0f };  // ツール捕捉中のポインタの筆圧(ペン。マウスは 1)
 		bool _lmbDown{ false };
 		bool _mmbDown{ false };
 		bool _rmbDown{ false };

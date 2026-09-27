@@ -18,6 +18,8 @@
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
     <!-- [Min]/[Max] 等の Config 属性。 -->
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <!-- 地形スプラインの同期(SplineCurveEval / ワールド TRS)。 -->
+    <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
   </ItemGroup>
 
   <ItemGroup>

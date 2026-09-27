@@ -159,6 +159,59 @@ namespace zen
 	};
 
 	/**
+	* **型を落とした**ピン(AddRef/Release で参照先を生かす RAII)。`TResourcePtr<T>` は T が完全型であることを
+	* 要求する(ResourceType 制約)ため、**自分と同じ型の Resource を参照するメンバ**(例: Dynamic Material Instance が
+	* 親 ResMaterial を持つ)では使えない。そのための最小の口。型付きで見せるのは持ち主の責務(static_cast)。
+	* 非直列化(wire は id の Guid のみ)。コピー/移動は参照カウントを正しく運ぶ。
+	*/
+	class ResourcePin final
+	{
+	public:
+		ResourcePin() = default;
+		explicit ResourcePin(const Resource* ptr) noexcept
+			: _id{ ptr != nullptr ? ptr->SourceGuid() : Guid{} }, _ptr{ ptr }
+		{
+			if (_ptr != nullptr) { _ptr->AddRef(); }
+		}
+		ResourcePin(const ResourcePin& other) noexcept : _id{ other._id }, _ptr{ other._ptr }
+		{
+			if (_ptr != nullptr) { _ptr->AddRef(); }
+		}
+		ResourcePin(ResourcePin&& other) noexcept : _id{ other._id }, _ptr{ other._ptr } { other._ptr = nullptr; }
+		ResourcePin& operator=(const ResourcePin& other) noexcept
+		{
+			if (other._ptr != nullptr) { other._ptr->AddRef(); }
+			if (_ptr != nullptr) { _ptr->Release(); }
+			_id = other._id;
+			_ptr = other._ptr;
+			return *this;
+		}
+		ResourcePin& operator=(ResourcePin&& other) noexcept
+		{
+			if (this != &other)
+			{
+				if (_ptr != nullptr) { _ptr->Release(); }
+				_id = other._id;
+				_ptr = other._ptr;
+				other._ptr = nullptr;
+			}
+			return *this;
+		}
+		~ResourcePin()
+		{
+			if (_ptr != nullptr) { _ptr->Release(); }
+		}
+
+		[[nodiscard]] const Guid& GetResourceId() const noexcept { return _id; }
+		[[nodiscard]] const Resource* Get() const noexcept { return _ptr; }
+		[[nodiscard]] bool IsValid() const noexcept { return _ptr != nullptr; }
+
+	private:
+		Guid _id{};
+		const Resource* _ptr{ nullptr };
+	};
+
+	/**
 	* `Resource` 派生かつ wire 型 ID を持つ具象 Resource 型。`Load<T>`/`Add<T>`/`TResourcePtr<T>` の制約。
 	* `ZN_ASSET_TYPE` を書き忘れた型はここで弾かれる(型 ID の宣言は**必須**)。
 	*/

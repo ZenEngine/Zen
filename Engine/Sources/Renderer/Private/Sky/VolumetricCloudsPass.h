@@ -181,6 +181,7 @@ namespace zen
 		RGTextureHandle _ndfBHandle[2]{};
 		bool _ndfImported[2]{ false, false };
 		float _prevTimeSeconds{ -1.0f };
+		uint32_t _prevTemporalEpoch{ 0 }; // 前回の履歴世代(変わったら時刻の差を取らない)
 		uint64_t _prevFrameIndex{ ~0ull };
 		float _frameDtSeconds{ 0.0f };
 		float _evolutionTime{ 0.0f };

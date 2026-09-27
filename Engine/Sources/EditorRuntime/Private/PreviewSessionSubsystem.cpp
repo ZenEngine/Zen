@@ -186,13 +186,14 @@ namespace zen
 
 		zen::ConsoleCommand g_cmdPreviewEffectState{
 			u8"preview.effectstate",
-			u8"Effect プレビューの状態(session 0)。 preview.effectstate <restartSeq> <loop 0|1> <floor 0|1> [move 0|1]",
+			u8"Effect プレビューの状態(session 0)。 preview.effectstate <restartSeq> <loop 0|1> <floor 0|1> [move 0|1] [paused 0|1] [hiddenPartsBits]",
 			[](Span<const StringView> args)
 			{
 				int32_t seq{ 0 };
 				int32_t loop{ 1 };
 				int32_t floor{ 1 };
 				int32_t move{ 0 };
+				int32_t paused{ 0 };
 				if (args.size() < 3 || !ParseI32(args[0], seq) || !ParseI32(args[1], loop) || !ParseI32(args[2], floor))
 				{
 					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.effectstate] 引数不足。 preview.effectstate <restartSeq> <loop> <floor> [move]");
@@ -202,9 +203,40 @@ namespace zen
 				{
 					(void)ParseI32(args[3], move);
 				}
+				if (args.size() >= 5)
+				{
+					(void)ParseI32(args[4], paused);
+				}
+				int32_t hiddenBits{ 0 };
+				if (args.size() >= 6)
+				{
+					(void)ParseI32(args[5], hiddenBits); // bit i = Part i を隠す(スタンドアロン検証用)
+				}
 				if (g_activePreviewSubsystem != nullptr)
 				{
-					g_activePreviewSubsystem->RequestEffectState(0, static_cast<uint32_t>(seq), loop != 0, floor != 0, move != 0);
+					EffectPreviewState state{};
+					state.restartSeq = static_cast<uint32_t>(seq);
+					state.loop = loop != 0;
+					state.floor = floor != 0;
+					state.move = move != 0;
+					state.paused = paused != 0;
+					for (int32_t bit = 0; bit < 32 && (hiddenBits >> bit) != 0; ++bit)
+					{
+						state.hiddenParts.push_back(static_cast<uint8_t>((hiddenBits >> bit) & 1));
+					}
+					g_activePreviewSubsystem->RequestEffectState(0, state);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEffectSnapshot{
+			u8"preview.effectsnapshot",
+			u8"Effect プレビューの粒を読み戻して要約をログへ出す(session 0。スタンドアロン検証用。エディタには IPC で届く)",
+			[](Span<const StringView>)
+			{
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestEffectSnapshot(0);
 				}
 			}
 		};
@@ -540,11 +572,18 @@ namespace zen
 					.hash = msg.selectedJointPathHash });
 			});
 		messages.Register<SetEffectPreviewStateMsg>(
-			[this](const SetEffectPreviewStateMsg& msg, const ProductView<SetEffectPreviewStateMsg>&)
+			[this](const SetEffectPreviewStateMsg& msg, const ProductView<SetEffectPreviewStateMsg>& view)
 			{
-				_ops.push_back(PendingOp{ .kind = OpKind::EffectState, .sessionId = msg.sessionId,
-					.value = msg.loop != 0 ? 1 : 0, .value2 = msg.floor != 0 ? 1 : 0, .seq = msg.restartSeq,
-					.hash = msg.move != 0 ? 1u : 0u });
+				EffectPreviewState state{};
+				state.restartSeq = msg.restartSeq;
+				state.loop = msg.loop != 0;
+				state.floor = msg.floor != 0;
+				state.move = msg.move != 0;
+				state.paused = msg.paused != 0;
+				state.snapshotSeq = msg.snapshotSeq;
+				const Span<const uint8_t> hidden{ view.ResolveOr(msg.hiddenParts) };
+				state.hiddenParts.assign(hidden.begin(), hidden.end());
+				RequestEffectState(msg.sessionId, state);
 			});
 		messages.Register<SetUiLayoutPreviewStateMsg>(
 			[this](const SetUiLayoutPreviewStateMsg& msg, const ProductView<SetUiLayoutPreviewStateMsg>& view)
@@ -743,11 +782,29 @@ namespace zen
 		_ops.push_back(PendingOp{ .kind = OpKind::EffectFile, .path = String{ absolutePath } });
 	}
 
-	void PreviewSessionSubsystem::RequestEffectState(const uint64_t sessionId, const uint32_t restartSeq,
-		const bool loop, const bool floor, const bool move)
+	void PreviewSessionSubsystem::RequestEffectState(const uint64_t sessionId, const EffectPreviewState& state)
 	{
-		_ops.push_back(PendingOp{ .kind = OpKind::EffectState, .sessionId = sessionId,
-			.value = loop ? 1 : 0, .value2 = floor ? 1 : 0, .seq = restartSeq, .hash = move ? 1u : 0u });
+		_ops.push_back(PendingOp{ .kind = OpKind::EffectState, .sessionId = sessionId, .requestId = state.snapshotSeq,
+			.value = state.loop ? 1 : 0, .value2 = state.floor ? 1 : 0, .seq = state.restartSeq,
+			.hash = (state.move ? 1u : 0u) | (state.paused ? 2u : 0u), .flags = state.hiddenParts });
+	}
+
+	void PreviewSessionSubsystem::RequestEffectSnapshot(const uint64_t sessionId)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EffectSnapshot, .sessionId = sessionId });
+	}
+
+	EffectPreviewState PreviewSessionSubsystem::ToEffectState(const PendingOp& op)
+	{
+		EffectPreviewState state{};
+		state.restartSeq = op.seq;
+		state.loop = op.value != 0;
+		state.floor = op.value2 != 0;
+		state.move = (op.hash & 1u) != 0;
+		state.paused = (op.hash & 2u) != 0;
+		state.snapshotSeq = static_cast<uint32_t>(op.requestId);
+		state.hiddenParts = op.flags;
+		return state;
 	}
 
 	void PreviewSessionSubsystem::RequestScreenshot(const uint64_t sessionId, const StringView fileName)
@@ -831,6 +888,7 @@ namespace zen
 	void PreviewSessionSubsystem::ReleaseSession(const uint64_t sessionId)
 	{
 		_deferredEffectState.erase(sessionId);
+		_lastEffectState.erase(sessionId);
 		_deferredUiLayoutState.erase(sessionId);
 		const auto it{ _active.find(sessionId) };
 		if (it == _active.end())
@@ -964,7 +1022,8 @@ namespace zen
 						if (const auto deferred{ _deferredEffectState.find(op.sessionId) }; deferred != _deferredEffectState.end())
 						{
 							const PendingOp& state{ deferred->second };
-							session.SetEffectPreviewState(state.seq, state.value != 0, state.value2 != 0, state.hash != 0);
+							session.SetEffectPreviewState(ToEffectState(state));
+							_lastEffectState[op.sessionId] = state;
 							_deferredEffectState.erase(deferred);
 						}
 					}
@@ -1105,12 +1164,29 @@ namespace zen
 			{
 				if (PreviewViewportSession* session{ Find(op.sessionId) })
 				{
-					session->SetEffectPreviewState(op.seq, op.value != 0, op.value2 != 0, op.hash != 0);
+					session->SetEffectPreviewState(ToEffectState(op));
+					_lastEffectState[op.sessionId] = op;
 				}
 				else
 				{
 					_deferredEffectState[op.sessionId] = op; // セッションができたら適用(Open の case)
 				}
+				break;
+			}
+			case OpKind::EffectSnapshot:
+			{
+				PreviewViewportSession* session{ Find(op.sessionId) };
+				if (session == nullptr)
+				{
+					break;
+				}
+				PendingOp& last{ _lastEffectState[op.sessionId] }; // 未送信なら既定の状態(kind 以外は既定値 = loop/floor は下で立てる)
+				if (last.kind != OpKind::EffectState)
+				{
+					last = PendingOp{ .kind = OpKind::EffectState, .sessionId = op.sessionId, .value = 1, .value2 = 1 };
+				}
+				++last.requestId;
+				session->SetEffectPreviewState(ToEffectState(last));
 				break;
 			}
 			case OpKind::UiLayoutState:
@@ -1136,6 +1212,29 @@ namespace zen
 		for (const std::unique_ptr<PreviewViewportSession>& session : _sessionPool)
 		{
 			session->UpdateAndDraw(deltaSeconds);
+		}
+
+		// Effect プレビューの粒のスナップショット(要求に応えて 1 回)。要約は常にログへ(スタンドアロン検証の手がかり)。
+		for (const auto& [sessionId, session] : _active)
+		{
+			EffectPreviewSnapshotInfo snapshot{};
+			if (!session->ConsumeEffectSnapshot(snapshot))
+			{
+				continue;
+			}
+			for (size_t i = 0; i < snapshot.snapshot.parts.size(); ++i)
+			{
+				const EffectPartSnapshot& p{ snapshot.snapshot.parts[i] };
+				uint32_t firstSlot{ p.slots.empty() ? 0xFFFFFFFFu : p.slots[0] };
+				ZEN_LOG(LogPreviewSession, Info,
+					u8"[preview.effectsnapshot] seq={Seq} step={Step} t={Time} part={Part} alive={Alive}/{Capacity} particleBytes={PB} displayBytes={DB} firstSlot={Slot}",
+					snapshot.snapshotSeq, snapshot.snapshot.step, snapshot.snapshot.time, static_cast<uint32_t>(i), p.alive, p.capacity,
+					static_cast<uint32_t>(p.particles.size()), static_cast<uint32_t>(p.display.size()), firstSlot);
+			}
+			if (_link != nullptr)
+			{
+				SendEffectSnapshot(sessionId, snapshot);
+			}
 		}
 
 		// Effect プレビューの指標(約 4 回 / 秒)。スタンドアロン(送り先なし)でも preview.effectstats でログへ出せる。
@@ -1300,6 +1399,50 @@ namespace zen
 					}
 					root.markers = builder.Append(Span<const AnimPreviewMarker>{ markers.data(), markers.size() });
 				}
+			});
+	}
+
+	void PreviewSessionSubsystem::SendEffectSnapshot(const uint64_t sessionId, const EffectPreviewSnapshotInfo& info)
+	{
+		// 1 フレームの上限(EditorLink の MaxFrameBytes = 16MB)に収める: 入らない Part は寸法と alive だけ(omitted)。
+		constexpr uint64_t kBudgetBytes{ 12ull * 1024ull * 1024ull };
+		std::vector<EffectPreviewSnapshotPart> parts{};
+		std::vector<uint32_t> slots{};
+		std::vector<uint8_t> bytes{};
+		for (const EffectPartSnapshot& p : info.snapshot.parts)
+		{
+			EffectPreviewSnapshotPart out{};
+			out.capacity = p.capacity;
+			out.alive = p.alive;
+			out.particleBytes = static_cast<uint32_t>(p.particles.size());
+			out.displayBytes = static_cast<uint32_t>(p.display.size());
+			const uint64_t need{ p.particles.size() + p.display.size() + p.slots.size() * 4ull };
+			if (bytes.size() + slots.size() * 4ull + need > kBudgetBytes)
+			{
+				out.omitted = 1;
+				parts.push_back(out);
+				continue;
+			}
+			out.slotOffset = static_cast<uint32_t>(slots.size());
+			slots.insert(slots.end(), p.slots.begin(), p.slots.end());
+			out.particleOffset = static_cast<uint32_t>(bytes.size());
+			const auto* particles{ reinterpret_cast<const uint8_t*>(p.particles.data()) };
+			bytes.insert(bytes.end(), particles, particles + p.particles.size());
+			out.displayOffset = static_cast<uint32_t>(bytes.size());
+			const auto* display{ reinterpret_cast<const uint8_t*>(p.display.data()) };
+			bytes.insert(bytes.end(), display, display + p.display.size());
+			parts.push_back(out);
+		}
+		_link->Send<EffectPreviewSnapshotMsg>([&](ProductBlobBuilder<EffectPreviewSnapshotMsg>& builder)
+			{
+				EffectPreviewSnapshotMsg& root{ builder.Root() };
+				root.sessionId = sessionId;
+				root.snapshotSeq = info.snapshotSeq;
+				root.step = info.snapshot.step;
+				root.time = info.snapshot.time;
+				root.parts = builder.Append(Span<const EffectPreviewSnapshotPart>{ parts.data(), parts.size() });
+				root.slots = builder.Append(Span<const uint32_t>{ slots.data(), slots.size() });
+				root.bytes = builder.Append(Span<const uint8_t>{ bytes.data(), bytes.size() });
 			});
 	}
 

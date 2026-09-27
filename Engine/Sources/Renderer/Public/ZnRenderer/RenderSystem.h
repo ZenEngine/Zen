@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/MaterialCollectionBuffer.h>
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/RenderPipeline.h>
@@ -48,6 +49,8 @@ namespace zen
 		[[nodiscard]] const ShaderLibrary& GetShaderLibrary() const noexcept { return _shaders; }
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() noexcept { return _materials; }
 		[[nodiscard]] const MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
+		/** Material Parameter Collection の値バッファ(全シーン共有・固定容量。MaterialParameterCollection.md)。 */
+		[[nodiscard]] MaterialCollectionBuffer& GetMaterialCollectionBuffer() noexcept { return _materialCollections; }
 		/** 動的サンプラの共有キャッシュ(マテリアルのテクスチャ参照へ詰めるサンプラ index の供給元)。 */
 		[[nodiscard]] SamplerCache& GetSamplerCache() noexcept { return _samplers; }
 		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() noexcept { return _materialShaders; }
@@ -191,6 +194,7 @@ namespace zen
 		RenderMeshSystem _renderMeshes;      // メッシュ GPU 実体+BLAS の所有者(全シーン共有・Guid+世代キー)
 		ShaderLibrary _shaders;
 		MaterialSystem _materials;
+		MaterialCollectionBuffer _materialCollections; // Material Parameter Collection の値(固定容量・SRV 安定)
 		RenderTerrainSystem _renderTerrains; // 地形 GPU 実体の所有者(全シーン共有。ノード param を _materials へ登録)
 		MaterialShaderCache _materialShaders;
 		PsoCache _psoCache; // パス PSO の共有キャッシュ(pipeline 群より先に生成・後に破棄)

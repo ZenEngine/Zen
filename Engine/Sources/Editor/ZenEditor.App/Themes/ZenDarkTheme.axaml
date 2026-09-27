@@ -54,8 +54,17 @@
             <!-- ダイアログ窓(ZenDialogWindow)の枠をアプリのパレットへ合わせる。 -->
             <SolidColorBrush x:Key="ZenControlsWindowBrush" Color="{StaticResource ZenBgWindowColor}" />
             <SolidColorBrush x:Key="ZenControlsTitleBarBrush" Color="#1A1D1F" />
-            <!-- メニュー(メニューバーのドロップダウン・右クリック・ドロップダウン・サブメニュー)の配色を 1 つにする。
-                 Fluent の既定(#2B2B2B・真っ白の文字)のままだとメニューバー側だけ Zen の配色から外れていた。 -->
+            <!-- ===== 基準(1 か所) =====
+                 文字サイズと文字色は Fluent が各部品の既定値として引くリソースで決める。Window の Setter だけだと
+                 窓の外に出るポップアップ(右クリック・フライアウト・コンボボックスの一覧・サブメニュー)へ届かず、
+                 Fluent 既定(14 / 真っ白)に戻っていた。部品ごとの上書きではなくここを直す。
+                 揃っていることは ZenEditor.UITests/ThemeConsistencyTests が表示先ごとに確かめる。 -->
+            <x:Double x:Key="ControlContentThemeFontSize">12</x:Double>
+            <SolidColorBrush x:Key="SystemControlForegroundBaseHighBrush" Color="{StaticResource ZenTextColor}" />
+            <SolidColorBrush x:Key="ComboBoxItemForeground" Color="{StaticResource ZenTextColor}" />
+            <SolidColorBrush x:Key="ComboBoxForeground" Color="{StaticResource ZenTextColor}" />
+            <SolidColorBrush x:Key="TextControlForeground" Color="{StaticResource ZenTextColor}" />
+            <!-- メニュー(メニューバーのドロップダウン・右クリック・ドロップダウン・サブメニュー)の配色。 -->
             <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="{StaticResource ZenBgHeaderColor}" />
             <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="{StaticResource ZenBorderDarkColor}" />
             <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="{StaticResource ZenTextColor}" />
@@ -190,13 +199,41 @@
         <Setter Property="Background" Value="{StaticResource ZenSelectionBrush}" />
     </Style>
 
-    <!-- ===== Flyout / ContextMenu ===== -->
-    <!-- 右クリック・ドロップダウンのメニューは窓の外のポップアップ = Window の FontSize(12)が届かず Fluent 既定の 14 に
-         なっていた(メニューバーのドロップダウンだけ 12)。全メニューを 12 に揃える(サブメニューは親から継承)。 -->
-    <Style Selector="ContextMenu, MenuFlyoutPresenter">
-        <Setter Property="FontSize" Value="12" />
+    <!-- チェック付きメニュー項目(ToggleType=CheckBox)の印 = CheckBox と同じ見た目(Theme Gallery と同じ)。
+         色・枠・角丸・大きさは CheckBox のテーマと**同じリソース**から引く(値を書き写さない = 1 か所)。
+         本物の CheckBox を置く案は、メニュー項目の内側で Fluent が別の見た目を当てて描画されなかった(0 サイズ)ので採らない。
+         Fluent の既定はチェック時のレ点だけ = 外れていると何も出ず、切り替えられる項目だと分からない。
+         ラジオ(:radio)は従来の●のまま。 -->
+    <Style Selector="MenuItem:toggle /template/ ContentControl#PART_ToggleIconPresenter">
+        <Setter Property="IsVisible" Value="True" />
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <!-- 大きさは CheckBox を 82% に縮めた後と同じ(箱 20px → 16px・レ点 11px → 9px。上の CheckBox のスタイル)。
+                     印の枠は 16px なので縮小ではなく最終寸法で描く(縮小だと枠で先に 16px へ詰められて 14px になる)。 -->
+                <Border Classes="menuCheck" Width="16" Height="16"
+                        CornerRadius="{DynamicResource ControlCornerRadius}"
+                        BorderThickness="{DynamicResource CheckBoxBorderThemeThickness}"
+                        Background="{DynamicResource CheckBoxCheckBackgroundFillUnchecked}"
+                        BorderBrush="{DynamicResource CheckBoxCheckBackgroundStrokeUnchecked}">
+                    <!-- 位置も CheckBox と同じ(箱の左上から 3,5px・整数位置 = 半端な位置でにじまない)。 -->
+                    <Path Classes="menuCheckGlyph" Width="9" Height="7" Stretch="Uniform" Margin="3,5,0,0"
+                          HorizontalAlignment="Left" VerticalAlignment="Top"
+                          Data="M1507 31L438 1101L-119 543L-29 453L438 919L1417 -59L1507 31Z"
+                          Fill="{DynamicResource CheckBoxCheckGlyphForegroundChecked}"
+                          IsVisible="{Binding $parent[MenuItem].IsChecked}" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
     </Style>
+    <Style Selector="MenuItem:toggle:checked /template/ ContentControl#PART_ToggleIconPresenter /template/ Border.menuCheck">
+        <Setter Property="Background" Value="{DynamicResource CheckBoxCheckBackgroundFillChecked}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource CheckBoxCheckBackgroundStrokeChecked}" />
+    </Style>
+
+    <!-- ===== Flyout / ContextMenu ===== -->
     <Style Selector="FlyoutPresenter, MenuFlyoutPresenter, ContextMenu">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
         <Setter Property="Background" Value="{StaticResource ZenBgHeaderBrush}" />
         <Setter Property="BorderBrush" Value="{StaticResource ZenBorderDarkBrush}" />
         <Setter Property="BorderThickness" Value="1" />
@@ -654,6 +691,22 @@
         <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
     <Style Selector="Button.shelf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#3A4046" />
+    </Style>
+    <!-- メニューを開くシェルフのボタン = DropDownButton(▾ が付く。表示モードのドロップダウンと同じ印)。
+         寸法・背景・hover はシェルフのボタンと同じ。メニューを開くボタンは素の Button + Flyout にしない(▾ が出ない)。 -->
+    <Style Selector="DropDownButton.shelf">
+        <Setter Property="Height" Value="26" />
+        <Setter Property="MinWidth" Value="32" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Background" Value="#2A2F34" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="8,0,6,0" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="DropDownButton.shelf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="#3A4046" />
     </Style>
     <!-- トグル版シェルフ(4 分割・ローカル軸などの ON/OFF)。寸法・背景・hover は Button.shelf と同一、

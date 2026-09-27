@@ -1,6 +1,7 @@
 #include <ZnPhysicsIntegration/WorldQueryAttachment.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include "ColliderShapeDesc.h"
+#include "CollisionProfileResolve.h" // プリセット名 → 衝突プロファイル(CollisionChannels.md)
 
 #include <ZnEngine/Assets/MeshCollisionView.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
@@ -63,16 +64,21 @@ namespace zen
 		* 優先順は WorldPhysicsAttachment::BindEntity と同じ(明示 collider → 地形 → メッシュ内包)。
 		* キャラクターコントローラは静的ジオメトリではないので対象外。
 		*/
-		[[nodiscard]] bool ComputeSignature(Entity& entity, const WorldTransform& world, uint64_t& outSignature)
+		[[nodiscard]] bool ComputeSignature(const World& owner, Entity& entity, const WorldTransform& world, uint64_t& outSignature)
 		{
 			SignatureHasher hash{};
 			// 1. 明示 collider を**全部**畳む(Collision.md §3-5: 複数 collider = 1 エンティティの形状群)。
-			//    MeshCollider は形状ソース(アセット世代)とモード、プリミティブは寸法。
+			//    MeshCollider は形状ソース(アセット世代)とモード、プリミティブは寸法。衝突プロファイル(解決後)も畳む
+			//    = プリセット/チャネル/応答の変更、プロジェクト設定の到着で作り直される。
 			bool anyCollider{ false };
 			ForEachCollider(entity, [&](const ColliderComponent& collider)
 			{
 				anyCollider = true;
 				hash.U64(collider.IsQueryOnly() ? 11u : 10u);
+				const PhysicsCollisionProfile profile{ ResolveCollisionProfile(owner, collider.CollisionPreset(),
+					collider.ObjectChannel(), collider.CollisionResponses()) };
+				hash.U64(profile.objectChannel);
+				hash.U64(profile.responses);
 				if (const MeshColliderComponent* meshCollider{ Cast<const MeshColliderComponent>(&collider) })
 				{
 					const TResourcePtr<ResStaticMesh>* source{ ResolveMeshColliderSource(entity, *meshCollider) };
@@ -103,6 +109,10 @@ namespace zen
 			}
 			if (const TerrainComponent* terrain{ entity.FindComponentByType<TerrainComponent>() })
 			{
+				const PhysicsCollisionProfile profile{ ResolveCollisionProfile(owner, terrain->CollisionPreset(),
+					terrain->ObjectChannel(), terrain->CollisionResponses()) };
+				hash.U64(profile.objectChannel);
+				hash.U64(profile.responses);
 				if (!terrain->IsCollisionEnabled() || !terrain->Terrain().GetResourceId().IsValid())
 				{
 					return false;
@@ -215,6 +225,8 @@ namespace zen
 		ForEachCollider(entity, [&](const ColliderComponent& collider)
 		{
 			anyCollider = true;
+			const PhysicsCollisionProfile profile{ ResolveCollisionProfile(_world, collider.CollisionPreset(),
+				collider.ObjectChannel(), collider.CollisionResponses()) };
 			if (const MeshColliderComponent* meshCollider{ Cast<const MeshColliderComponent>(&collider) })
 			{
 				const TResourcePtr<ResStaticMesh>* source{ ResolveMeshColliderSource(entity, *meshCollider) };
@@ -257,7 +269,7 @@ namespace zen
 				}
 				binding.shapeKeys.push_back(key);
 				binding.instances.push_back(_scene->Add(acquired.shape, world.translation, world.rotation,
-					AbsScale(world.scale), raw, layers));
+					AbsScale(world.scale), raw, layers, profile));
 				return;
 			}
 			PhysicsShapeDesc desc{};
@@ -272,7 +284,7 @@ namespace zen
 			}
 			binding.ownedShapes.push_back(shape);
 			binding.instances.push_back(_scene->Add(shape, world.translation, world.rotation,
-				Vector3f{ 1.0f, 1.0f, 1.0f }, raw, layers));
+				Vector3f{ 1.0f, 1.0f, 1.0f }, raw, layers, profile));
 		});
 		if (anyCollider)
 		{
@@ -291,6 +303,8 @@ namespace zen
 		// 2. 地形(HeightField。セクタ = 1 形状。WorldPhysicsAttachment::TryBindTerrain と同じ切り方)。
 		if (const TerrainComponent* terrainComponent{ entity.FindComponentByType<TerrainComponent>() })
 		{
+			const PhysicsCollisionProfile terrainProfile{ ResolveCollisionProfile(_world, terrainComponent->CollisionPreset(),
+				terrainComponent->ObjectChannel(), terrainComponent->CollisionResponses()) };
 			const ResTerrain* terrain{ terrainComponent->Terrain().Get() };
 			if (terrain == nullptr || !terrain->IsLoaded())
 			{
@@ -337,7 +351,7 @@ namespace zen
 				binding.ownedShapes.push_back(shape);
 				// 平行移動のみ(回転/スケールは無視。ボディ結線と同じ MVP 制約)。
 				binding.instances.push_back(_scene->Add(shape, world.translation, Quaternion::Identity,
-					Vector3f{ 1.0f, 1.0f, 1.0f }, raw, layers));
+					Vector3f{ 1.0f, 1.0f, 1.0f }, raw, layers, terrainProfile));
 			}
 			if (binding.instances.empty())
 			{
@@ -369,7 +383,7 @@ namespace zen
 			const uint64_t raw{ static_cast<uint64_t>(id) };
 			const WorldTransform world{ ComputeWorldTransform(_world, id) };
 			uint64_t signature{ 0 };
-			if (!ComputeSignature(entity, world, signature))
+			if (!ComputeSignature(_world, entity, world, signature))
 			{
 				continue; // 形状源なし(既存 binding は走査後に外れる)
 			}

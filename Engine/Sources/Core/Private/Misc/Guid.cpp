@@ -1,18 +1,15 @@
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Math/RandomStream.h>
 #include <cstdio>
-#include <random>
 
 namespace zen
 {
 	Guid Guid::Generate()
 	{
-		// プラットフォーム非依存のversion 4 (ランダム) GUID。
-		// random_deviceはWindowsではOSのCSPRNGに繋がる。
-		static thread_local std::mt19937_64 s_engine{ std::random_device{}() };
-
+		// プラットフォーム非依存のversion 4 (ランダム) GUID。種は OS のエントロピー(Random::Entropy64・再現不要)。
 		Guid guid{};
-		guid.low = s_engine();
-		guid.high = s_engine();
+		guid.low = Random::Entropy64();
+		guid.high = Random::Entropy64();
 
 		// version(4)とvariant(10xx)ビットを規格どおりに設定する。
 		guid.high = (guid.high & 0xFFFFFFFFFFFF0FFFull) | 0x0000000000004000ull;

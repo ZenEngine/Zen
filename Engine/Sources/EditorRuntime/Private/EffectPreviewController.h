@@ -2,6 +2,7 @@
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnRenderer/EffectFeature.h> // EffectSnapshot
 #include <cstdint>
 #include <vector>
 
@@ -38,6 +39,25 @@ namespace zen
 		std::vector<Channel> channels{};
 	};
 
+	/** エディタから届く Effect プレビューの状態(SetEffectPreviewStateMsg の中身。宣言的全量)。 */
+	struct EffectPreviewState final
+	{
+		uint32_t restartSeq{ 0 };
+		bool loop{ true };
+		bool floor{ true };
+		bool move{ false };
+		bool paused{ false };
+		uint32_t snapshotSeq{ 0 }; // 変わったら粒を読み戻す
+		std::vector<uint8_t> hiddenParts{}; // 描かない Part(Hide / Solo。空 = 全部描く)
+	};
+
+	/** 粒のスナップショット 1 回分(EffectPreviewSnapshotMsg の中身)。 */
+	struct EffectPreviewSnapshotInfo final
+	{
+		uint32_t snapshotSeq{ 0 };
+		EffectSnapshot snapshot{};
+	};
+
 	/**
 	* Effect プレビューのアセット固有コントローラ(MaterialPreviewController と同格。EffectSystem.md §6)。
 	* 汎用 PreviewScene の上に「原点の Effect 1 つ + 足元の床(任意)」を置き、EffectFeature の統計を読み戻して
@@ -64,14 +84,20 @@ namespace zen
 		/** 再 cook 後: 新しい世代で最初から流し直す(カメラは動かさない)。 */
 		void Refresh();
 
-		/** エディタの状態(宣言的全量)。restartSeq が変わったら流し直す。move = 発生源を円で動かす。 */
-		void SetState(uint32_t restartSeq, bool loop, bool floor, bool move);
+		/**
+		* エディタの状態(宣言的全量)。restartSeq が変わったら流し直す。move = 発生源を円で動かす。
+		* paused = シミュレーションを止める。snapshotSeq が変わったら粒を読み戻す(ConsumeSnapshot で取り出す)。
+		*/
+		void SetState(const EffectPreviewState& state);
 
 		/** 毎フレーム(描画発行前): ロード完了 → 初回フレーミング、統計の集計、loop の流し直し。 */
 		void Update(IViewportClient* client, float deltaSeconds);
 
 		/** 送る指標(約 4 回 / 秒で 1 回だけ true)。 */
 		[[nodiscard]] bool ConsumeStats(EffectPreviewStatsInfo& out);
+
+		/** 読み戻しが届いた粒のスナップショット(要求 1 回につき 1 回だけ true)。 */
+		[[nodiscard]] bool ConsumeSnapshot(EffectPreviewSnapshotInfo& out);
 
 		/** 表示物を片付ける(窓プールの再利用で別型を表示する前)。 */
 		void Hide();
@@ -82,6 +108,7 @@ namespace zen
 		void UpdateFloor();
 		[[nodiscard]] Guid EnsureFloor();
 		void CollectStats(float deltaSeconds);
+		void CollectSnapshot();
 		void UpdateMotion(float deltaSeconds);
 		void RefitCamera(IViewportClient* client);
 
@@ -99,6 +126,11 @@ namespace zen
 		bool _loop{ true };
 		bool _floor{ true };
 		bool _move{ false };
+		bool _paused{ false };
+		uint32_t _snapshotSeq{ 0 };
+		uint32_t _snapshotWanted{ 0 };  // 読み戻しを待っている要求(0 = 無し)
+		EffectPreviewSnapshotInfo _snapshot{};
+		bool _snapshotPending{ false };
 		float _moveAngle{ 0.0f };
 		bool _refitPending{ false }; // 開いて 1 秒後に 1 回、実測の広がりへカメラを寄せ直す
 		bool _floorReady{ false };

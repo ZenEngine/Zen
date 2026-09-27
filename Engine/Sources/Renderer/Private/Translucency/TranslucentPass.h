@@ -4,11 +4,36 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Math/Vector3.h>
+#include "../Pipeline/PipelineCommon.h"        // ShadowOutput / LocalShadowOutput / ShadowLightingParams
+#include "../Lighting/ClusteredLightCulling.h" // ClusteredLightGrid
+#include "../Sky/VolumetricCloudsPass.h"       // CloudShadowMapOutput
 
 namespace zen
 {
 	class RenderGraph;
 	class RenderView;
+	class PointLightFeature;
+	class SpotLightFeature;
+	class DirectionalLightFeature;
+
+	/**
+	* 半透明パスがライティングを受ける粒(EffectSystem.md §3-2 Renderer.Lit)へ渡す照明資源(遅延ライティング / 水 / 霧と同じ)。
+	* 無いもの(プレビュー等)は無効 index のまま = シェーダ側はその項を落とす。
+	*/
+	struct TranslucentLightingInputs final
+	{
+		ShadowOutput sun{};
+		LocalShadowOutput local{};
+		CloudShadowMapOutput cloudShadow{};
+		ClusteredLightGrid clusterGrid{};
+		const PointLightFeature* pointLights{ nullptr };
+		const SpotLightFeature* spotLights{ nullptr };
+		const DirectionalLightFeature* directionalLights{ nullptr };
+		uint32_t skyIrradianceShSrv{ rhi::InvalidBindlessIndex };
+		Vector3f sunTransmittance{ 1.0f, 1.0f, 1.0f };
+		ShadowLightingParams shadowParams{};
+	};
 
 	/**
 	* HDR シーンカラー(SceneColorHdr)のフォーマット単一定義。RenderPipeline のターゲット生成と
@@ -37,7 +62,7 @@ namespace zen
 		* コピー CS → このパスの遷移がグラフ内で張られる。packet 側は bindless の安定 SRV で読む)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-			RGTextureHandle sceneDepth, RenderView& view, Span<const DrawPacket> packets,
+			RGTextureHandle sceneDepth, RenderView& view, Span<const DrawPacket> packets, const TranslucentLightingInputs& lighting,
 			RGTextureHandle oceanCopyColor = {}, RGTextureHandle oceanCopyDepth = {});
 
 	private:

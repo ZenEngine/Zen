@@ -122,12 +122,8 @@ namespace ZenEditor.Effect.Cook
             };
             // Part のマテリアルを Hard で宣言する(ランタイムの汎用ローダが Effect と一緒にロードし、エディタの
             // cook-on-resolve もこの行から依存のパス登録を送る)。参照から展開した Part のマテリアルも含む。
-            header.Imports.AddRange(result.Parts
-                .Select(p => p.Plan.Part)
-                .Where(p => p.Look.Material.IsValid)
-                .Select(p => p.Look.Material.Value)
-                .Distinct()
-                .Select(id => new AssetImport(id, AssetRefKind.Hard)));
+            // マテリアルとメッシュ(Mesh Renderer)を Hard で宣言する。
+            header.Imports.AddRange(HardImports(result).Select(id => new AssetImport(id, AssetRefKind.Hard)));
             string? directory = Path.GetDirectoryName(outputPath);
             if (!string.IsNullOrEmpty(directory))
             {
@@ -136,6 +132,18 @@ namespace ZenEditor.Effect.Cook
             File.WriteAllBytes(outputPath, AssetFile.ToBytes(header, writer.Build(), bulk, directory ?? string.Empty));
             return result;
         }
+
+        /// <summary>
+        /// 産物が Hard 参照する資産(有効な Renderer のマテリアルとメッシュ。参照から展開した Part の分も)。ImportMap と、
+        /// ライブプレビューの依存のパス登録(ランタイムは未登録の Hard 依存があると Effect ごと使えない)が使う。
+        /// </summary>
+        public static IReadOnlyList<AssetId> HardImports(EffectCompileResult result) => result.Parts
+            .SelectMany(p => p.Plan.Part.Renderers)
+            .Where(r => r.Enabled)
+            .SelectMany(r => new[] { r.Material.Value, r.Kind == EffectRendererKind.Mesh ? r.Mesh.Value : default })
+            .Where(id => id.IsValid)
+            .Distinct()
+            .ToList();
 
         /// <summary>コンパイル結果 → product writer と bulk 列(ファイル I/O なし。テストが共有する)。</summary>
         public static EffectProductWriter Build(EffectAsset asset, EffectCompileResult result, List<AssetFile.BulkChunkData> bulk)
@@ -151,8 +159,9 @@ namespace ZenEditor.Effect.Cook
                 BoundsMax = result.BoundsMax,
             };
 
-            foreach (EffectPartCompileResult part in result.Parts)
+            for (int partIndex = 0; partIndex < result.Parts.Count; partIndex++)
             {
+                EffectPartCompileResult part = result.Parts[partIndex];
                 EffectPartPlan plan = part.Plan;
                 EffectReferencePlacement? placement = part.Placement;
                 ZenEditor.Mathematics.Matrix44f local = placement?.LocalToParent ?? ZenEditor.Mathematics.Matrix44f.Identity;
@@ -161,6 +170,8 @@ namespace ZenEditor.Effect.Cook
                 uint Kernel(string entry) => part.Kernels.TryGetValue(entry, out byte[]? dxil) ? AddChunk(dxil) : NoChunk;
                 uint Display(string name) =>
                     plan.FindAttribute(name) is { IsDisplayed: true } a ? (uint)a.DisplayOffset : NoOffset;
+                uint Stored(string name) =>
+                    plan.FindAttribute(name) is { IsStored: true } a ? (uint)a.StoredOffset : NoOffset;
 
                 w.Parts.Add(new EffectProductPartData
                 {
@@ -187,14 +198,33 @@ namespace ZenEditor.Effect.Cook
                     DisplaySize = Display(EffectStandardAttributes.Size),
                     DisplayRotation = Display(EffectStandardAttributes.SpriteRotation),
                     DisplayVelocity = Display(EffectStandardAttributes.Velocity),
-                    LookKind = (uint)plan.Part.Look.Kind,
-                    Facing = (uint)plan.Part.Look.Facing,
-                    Material = plan.Part.Look.Material.Value,
-                    SubUVColumns = (uint)Math.Max(1, plan.Part.Look.SubUVColumns),
-                    SubUVRows = (uint)Math.Max(1, plan.Part.Look.SubUVRows),
                     DisplaySubUV = Display(EffectStandardAttributes.SubUVIndex),
-                    SoftFadeDistance = Math.Max(plan.Part.Look.SoftFade, 0f),
+                    // Ribbon Renderer の並べ替えが読む保存属性(UniqueId は常に保存。RibbonId は書く module があるときだけ)。
+                    StoredUniqueId = Stored(EffectStandardAttributes.UniqueId),
+                    StoredRibbonId = Stored(EffectStandardAttributes.RibbonId),
                 });
+                // Renderer(EffectSystem.md §3-2): 有効なものだけ、Part の並び順 = 描画順。part = この product 内の Part 番号。
+                // Mesh Renderer は Part 内で indexed draw の引数の枠(drawSlot)を順に使う(上限は解析が確かめる)。
+                uint meshSlot = 0;
+                foreach (EffectRenderer renderer in plan.Part.Renderers.Where(r => r.Enabled))
+                {
+                    bool isMesh = renderer.Kind == EffectRendererKind.Mesh;
+                    w.Renderers.Add(new EffectProductRendererData
+                    {
+                        Part = (uint)partIndex,
+                        Kind = (uint)renderer.Kind,
+                        Facing = isMesh ? (uint)renderer.Orientation : (uint)renderer.Facing,
+                        Material = renderer.Material.Value,
+                        Mesh = isMesh ? renderer.Mesh.Value : default,
+                        DrawSlot = isMesh ? meshSlot++ : 0u,
+                        SoftFadeDistance = Math.Max(renderer.SoftFade, 0f),
+                        SubUVColumns = (uint)Math.Max(1, renderer.SubUVColumns),
+                        SubUVRows = (uint)Math.Max(1, renderer.SubUVRows),
+                        SizeScale = Math.Max(renderer.SizeScale, 0f),
+                        Lit = renderer.Lit ? 1u : 0u,
+                        UvTiles = renderer.Kind == EffectRendererKind.Ribbon ? Math.Max(renderer.RibbonUvTiles, 0f) : 1f,
+                    });
+                }
             }
 
             // ゲームへ公開する Input は親の分だけ(参照先の Input は親の Input か定数で結び付ける。EffectSystem.md §1-1)。

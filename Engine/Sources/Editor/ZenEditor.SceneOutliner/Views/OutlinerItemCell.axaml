@@ -16,7 +16,14 @@
             <Setter Property="FontStyle" Value="Italic" />
         </Style>
     </UserControl.Styles>
-    <Panel>
+    <DockPanel>
+        <!-- フォルダ行のアイコン(Docs/Design/OutlinerFolders.md)。 -->
+        <Path DockPanel.Dock="Left"
+              IsVisible="{Binding IsFolder}"
+              Width="14" Height="11" Margin="0,0,5,0" VerticalAlignment="Center" Stretch="Uniform"
+              Fill="#D8B45A"
+              Data="M0,1 L0,11 L14,11 L14,2.5 L6.5,2.5 L5,1 Z" />
+        <Panel>
         <!-- 通常表示: 検索語ハイライト付き。編集中(IsEditing)は隠す。
              検索語はグリッドの DataContext(VM)の SearchText を祖先バインドで読む。 -->
         <ui:HighlightTextBlock VerticalAlignment="Center"
@@ -32,5 +39,6 @@
                               Padding="2,0" MinHeight="0" VerticalAlignment="Center"
                               IsVisible="{Binding IsEditing}"
                               Text="{Binding EditingName, Mode=TwoWay}" />
-    </Panel>
+        </Panel>
+    </DockPanel>
 </UserControl>

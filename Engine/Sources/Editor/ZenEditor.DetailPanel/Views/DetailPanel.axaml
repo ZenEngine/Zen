@@ -89,10 +89,12 @@
                  Text="{Binding SearchText}" IsVisible="{Binding IsSearchVisible}" />
 
       <Grid>
+        <!-- スクロールバーは内容に重ねない(右端のボタンがバーの下に入らない。Unity / UE の詳細パネルと同じ)。 -->
         <ListBox Name="RowList" ItemsSource="{Binding Rows}" Background="Transparent"
                  SelectedItem="{Binding SelectedRow, Mode=TwoWay}"
                  DragDrop.AllowDrop="True"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 ui:ScrollBarSpace.Reserve="True">
             <ListBox.Styles>
                 <Style Selector="ListBoxItem">
                     <Setter Property="Padding" Value="0" />
@@ -116,6 +118,11 @@
                                 <MenuItem Header="すべて折りたたむ" IsVisible="{Binding IsExpandable}"
                                           Command="{Binding $parent[ListBox].DataContext.CollapseSubtreeCommand}"
                                           CommandParameter="{Binding}" />
+                                <!-- コンポーネント見出し(削除など。見出しの ⋮ もこのメニューを開く = 中身は 1 か所) -->
+                                <ui:MenuSectionHeader Title="コンポーネント" IsVisible="{Binding CanRemoveComponent}" />
+                                <MenuItem Header="削除" IsVisible="{Binding CanRemoveComponent}"
+                                          Command="{Binding $parent[ListBox].DataContext.RemoveComponentCommand}"
+                                          CommandParameter="{Binding Component}" />
                                 <!-- 値の行(非展開プロパティ) -->
                                 <ui:MenuSectionHeader Title="編集" IsVisible="{Binding ShowValueMenu}" />
                                 <MenuItem Header="コピー" IsVisible="{Binding ShowValueMenu}"
@@ -130,7 +137,8 @@
                             </ContextMenu>
                         </Panel.ContextMenu>
                         <!-- コンポーネント見出し(エンティティ選択時。Unity のコンポーネント区切り相当)。
-                             カテゴリより一段濃く・太字にして境界を強調し、右端に削除(✕)を出す。 -->
+                             カテゴリより一段濃く・太字にして境界を強調し、右端に ⋮(この行の右クリックと同じメニュー。削除はその中)。
+                             削除は常設の ✕ にしない = 誤って押しにくい一段奥(Unity / UE と同じ)。 -->
                         <Border IsVisible="{Binding IsComponentHeader}" Classes="groupHeader">
                             <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                                 <ToggleButton Grid.Column="0" Classes="chevron"
@@ -145,11 +153,10 @@
                                         ToolTip.Tip="Prefab に含まれない、このインスタンスで追加されたコンポーネント">
                                     <TextBlock Text="+ Added" FontSize="11" Foreground="#DFF5E3" />
                                 </Border>
-                                <Button Grid.Column="3" Classes="rowbtn" Content="&#x2715;"
+                                <Button Grid.Column="3" Classes="rowbtn" Content="&#x22EE;"
                                         IsVisible="{Binding CanRemoveComponent}"
-                                        Command="{Binding $parent[ListBox].DataContext.RemoveComponentCommand}"
-                                        CommandParameter="{Binding Component}"
-                                        ToolTip.Tip="Remove Component" />
+                                        Click="OnComponentMenuClick"
+                                        ToolTip.Tip="コンポーネントのメニュー(削除など。右クリックと同じ)" />
                             </Grid>
                         </Border>
 

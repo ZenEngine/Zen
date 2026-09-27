@@ -6,6 +6,7 @@
 #include <ZnEngine/Assets/Products/EffectProduct.h>
 #include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
 #include <ZnEngine/Assets/Products/LevelProduct.h>
+#include <ZnEngine/Assets/Products/MaterialParameterCollectionProduct.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Assets/Products/PrefabProduct.h>
 #include <ZnEngine/Assets/Products/ProjectSettingsProduct.h>
@@ -35,8 +36,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::EffectProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x2FA53680u };
-		static constexpr uint32_t kSize{ 80u };
+		static constexpr uint32_t kVersion{ 0x68B01E58u };
+		static constexpr uint32_t kSize{ 88u };
 		static constexpr uint32_t kTypeKey{ 0x487417E2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::EffectProductInput> final
@@ -53,9 +54,15 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::EffectProductPart> final
 	{
-		static constexpr uint32_t kVersion{ 0x53579328u };
-		static constexpr uint32_t kSize{ 168u };
+		static constexpr uint32_t kVersion{ 0xE0CBA47Au };
+		static constexpr uint32_t kSize{ 144u };
 		static constexpr uint32_t kTypeKey{ 0x46CF8E63u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::EffectProductRenderer> final
+	{
+		static constexpr uint32_t kVersion{ 0x4BF3A0A3u };
+		static constexpr uint32_t kSize{ 80u };
+		static constexpr uint32_t kTypeKey{ 0xD20B0631u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::InputMappingContextProduct> final
 	{
@@ -93,11 +100,29 @@ namespace zen
 		static constexpr uint32_t kSize{ 32u };
 		static constexpr uint32_t kTypeKey{ 0x1D9D101Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::MaterialParameterCollectionEntry> final
+	{
+		static constexpr uint32_t kVersion{ 0x87444ED9u };
+		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kTypeKey{ 0x6053626Au }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::MaterialParameterCollectionProduct> final
+	{
+		static constexpr uint32_t kVersion{ 0x1CFF6225u };
+		static constexpr uint32_t kSize{ 16u };
+		static constexpr uint32_t kTypeKey{ 0x17838B41u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::MaterialProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x4FA4BDA9u };
-		static constexpr uint32_t kSize{ 72u };
+		static constexpr uint32_t kVersion{ 0x52118245u };
+		static constexpr uint32_t kSize{ 80u };
 		static constexpr uint32_t kTypeKey{ 0xA63551E2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::MaterialProductCollectionRef> final
+	{
+		static constexpr uint32_t kVersion{ 0xCC5CBE32u };
+		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kTypeKey{ 0xD829C69Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::MaterialProductParameter> final
 	{
@@ -117,10 +142,22 @@ namespace zen
 		static constexpr uint32_t kSize{ 8u };
 		static constexpr uint32_t kTypeKey{ 0x8A324C5Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::ProjectSettingsCollisionChannel> final
+	{
+		static constexpr uint32_t kVersion{ 0xF356DACDu };
+		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0xFB508DBDu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::ProjectSettingsCollisionPreset> final
+	{
+		static constexpr uint32_t kVersion{ 0x9EC02E57u };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0x90D93EA1u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::ProjectSettingsProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x77B75A5Du };
-		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kVersion{ 0xCFC12DDFu };
+		static constexpr uint32_t kSize{ 40u };
 		static constexpr uint32_t kTypeKey{ 0xB6ABBAB9u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::ScriptDataProduct> final

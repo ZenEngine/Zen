@@ -81,6 +81,19 @@ namespace zen
 		std::erase_if(_retireListeners, [token](const ListenerEntry& entry) { return entry.token == token; });
 	}
 
+	bool RenderTerrainSystem::UploadWorldDataLayer(const TerrainRenderResource& resource, const uint32_t nodeIndex,
+		const uint32_t slot, const Span<const uint8_t> data)
+	{
+		for (auto& [key, owned] : _terrains)
+		{
+			if (owned.get() == &resource)
+			{
+				return owned->UploadWorldDataLayer(_device, _uploads, nodeIndex, slot, data);
+			}
+		}
+		return false; // 所有外(retire 済み・別システム)
+	}
+
 	void RenderTerrainSystem::DrainRetired()
 	{
 		for (std::unique_ptr<TerrainRenderResource>& retired : _retired)

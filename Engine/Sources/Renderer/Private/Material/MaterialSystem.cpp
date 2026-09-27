@@ -1,6 +1,7 @@
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <algorithm>
 #include <cstring>
 
 namespace zen
@@ -30,6 +31,17 @@ namespace zen
 		const uint32_t offset{ static_cast<uint32_t>(_blob.size()) };
 		_blob.insert(_blob.end(), block.begin(), block.end());
 		return offset;
+	}
+
+	bool MaterialSystem::UpdateBlock(const uint32_t offset, const Span<const std::byte> block)
+	{
+		if (block.empty() || static_cast<size_t>(offset) + block.size() > _blob.size())
+		{
+			return false;
+		}
+		std::memcpy(_blob.data() + offset, block.data(), block.size());
+		_dirtyBegin = (std::min)(_dirtyBegin, static_cast<size_t>(offset));
+		return true;
 	}
 
 	uint32_t MaterialSystem::Register(const GpuMaterial& record)
@@ -70,8 +82,9 @@ namespace zen
 			fullUpload = true;
 		}
 
-		// append-only なので差分 = 前回 Flush 以降の追記分。成長時のみ全量。
-		const size_t dstOffset{ fullUpload ? 0 : _uploadedBytes };
+		// 差分 = 前回 Flush 以降の追記分 + in-place 書き換え(UpdateBlock)の最小位置から末尾まで。成長時のみ全量。
+		const size_t dstOffset{ fullUpload ? 0 : (std::min)(_uploadedBytes, _dirtyBegin) };
+		_dirtyBegin = SIZE_MAX;
 		const size_t bytes{ _blob.size() - dstOffset };
 		if (bytes == 0)
 		{

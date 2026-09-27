@@ -102,6 +102,41 @@ namespace ZenEditor.DetailPanel.Views
             flyout.ShowAt(button);
         }
 
+        /// <summary>
+        /// コンポーネント見出しの ⋮: この行の右クリックメニューをボタンの下に開く(メニューの中身は XAML の 1 か所)。
+        /// </summary>
+        private void OnComponentMenuClick(object? sender, RoutedEventArgs e)
+        {
+            if (sender is not Control button)
+            {
+                return;
+            }
+            // 行全体(右クリック対象)の Panel = ContextMenu を持つ最寄りの祖先。
+            Control? host = button;
+            while (host != null && host.ContextMenu == null)
+            {
+                host = host.GetVisualParent() as Control;
+            }
+            if (host?.ContextMenu is not { } menu)
+            {
+                return;
+            }
+            // 右クリック(ポインタ位置に出す)の設定は閉じたら戻す(⋮ の配置を残すと次の右クリックもボタンの下に出る)。
+            PlacementMode placement = menu.Placement;
+            Control? target = menu.PlacementTarget;
+            void Restore(object? _, RoutedEventArgs __)
+            {
+                menu.Closed -= Restore;
+                menu.Placement = placement;
+                menu.PlacementTarget = target;
+            }
+            menu.Closed += Restore;
+            menu.Placement = PlacementMode.BottomEdgeAlignedRight;
+            menu.PlacementTarget = button; // 出す位置 = ⋮ の下(開くのはメニューを持つ行 = 右クリックと同じメニュー)
+            menu.Open(host);
+            e.Handled = true;
+        }
+
         private void OnAddClick(object? sender, RoutedEventArgs e) => RowOf(sender)?.AddAction?.Invoke();
 
         private void OnClearClick(object? sender, RoutedEventArgs e) => RowOf(sender)?.ClearAction?.Invoke();

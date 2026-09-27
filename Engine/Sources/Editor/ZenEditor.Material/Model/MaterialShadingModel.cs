@@ -25,5 +25,13 @@ namespace ZenEditor.Material.Model
         /// 両面描画は別プロパティ(TwoSided。product フラグ = ソース不変)。
         /// </summary>
         Foliage = 2,
+
+        /// <summary>
+        /// クリアコート(車の塗装・ニス・カーボン)。下地の GGX + 拡散の上に F0 = 0.04 の透明な誘電体層の
+        /// 2 つ目の GGX ローブを重ね、下地を (1 - Fc) で減衰する(Docs/Design/ClearCoat.md)。
+        /// 印は G-Buffer0 alpha(192/255)、量/粗さは G-Buffer2 の b/a(Shaders: ZnShaders/Shading/ClearCoat.slang)。
+        /// 生成ソースに evalClearCoat のオーバーライドが入る(Default のソースは従来とバイト同一)。Opaque/Masked でだけ有効。
+        /// </summary>
+        ClearCoat = 3,
     }
 }

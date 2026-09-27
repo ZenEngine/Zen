@@ -18,7 +18,9 @@ float4 PsEffectSprite(EffectParticleVsOut input) : SV_Target
     const float r2 = dot(input.corner, input.corner);
     const float mask = saturate(1.0 - r2);
     const float alpha = saturate(input.color.a) * mask * mask * EffectSoftFade(input);
-    // v0 の色は表示基準(露出で割り戻す)。ライティングを受ける粒(EffectSystem.md §8-1)が入ったら、
-    // その経路はシーンの放射輝度で書く。
-    return float4(EffectDisplayToScene(input.color.rgb) * alpha, alpha); // premultiplied
+    // Lit = 粒の色をアルベドとして照らす(シーンの放射輝度)。unlit = 表示基準(露出で割り戻す)。
+    const float3 color = gLit != 0u
+        ? EffectLitRadiance(input, EffectSpriteSphereNormal(input), input.color.rgb)
+        : EffectDisplayToScene(input.color.rgb);
+    return float4(color * alpha, alpha); // premultiplied
 }

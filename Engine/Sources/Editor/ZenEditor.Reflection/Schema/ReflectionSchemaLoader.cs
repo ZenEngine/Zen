@@ -283,6 +283,7 @@ namespace ZenEditor.Reflection.Schema
             TypeKind.Float => new ScalarValue(d.TryGetSingle(out float fv) ? fv : 0f),
             TypeKind.Double => new ScalarValue(d.TryGetDouble(out double dv) ? dv : 0d),
             TypeKind.Enum => new EnumValue(d.TryGetInt64(out long e) ? e : 0L),
+            TypeKind.String or TypeKind.Name => new ScalarValue(d.ValueKind == JsonValueKind.String ? d.GetString() ?? string.Empty : string.Empty),
             TypeKind.Struct => BuildStructDefault(d, type.StructId?.Value, records),
             TypeKind.Array when type.Element is { } element => BuildArrayDefault(d, element, records),
             _ => new ScalarValue(null),

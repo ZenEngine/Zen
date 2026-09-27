@@ -28,6 +28,7 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Strings/StringParse.h>
 #include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/MathUtility.h> // Math::Pi / TwoPi(植生ブラシの乱数配置)
 
 #include <algorithm>
 #include <cmath>
@@ -126,6 +127,8 @@ namespace zen
 				_tool.canWrite = msg.canWrite != 0;
 				_tool.flattenFromStart = msg.flattenFromStart != 0;
 				_tool.layerId = msg.layerId;
+				_tool.target = msg.target;
+				_tool.penPressure = msg.penPressure;
 				_tool.params.mode = static_cast<TerrainBrushMode>((std::min)(static_cast<uint32_t>(msg.mode), static_cast<uint32_t>(TerrainBrushMode::Count) - 1u));
 				// IPC の値は信用しない: 非有限は捨てて直前の値を保つ、有限は安全な範囲へ丸める
 				// (巨大半径はスタンプ数/影響セクタの走査が爆発し、NaN は GPU/物理へ伝播する)。
@@ -156,7 +159,16 @@ namespace zen
 				_client.SetToolCapture(_tool.enabled);
 				if (!_tool.enabled && wasEnabled)
 				{
-					FinishStroke();
+					if (_paintStroke) FinishPaintStroke(); else FinishStroke();
+				}
+			});
+		messages.Register<TerrainWorldDataUploadMsg>(
+			[this](const TerrainWorldDataUploadMsg& msg, const ProductView<TerrainWorldDataUploadMsg>& view)
+			{
+				const std::optional<Span<const uint8_t>> bytes{ view.TryResolve(msg.data) };
+				if (bytes)
+				{
+					UploadWorldData(msg.terrainGuid, msg.slot, msg.lod, msg.gridX, msg.gridZ, *bytes);
 				}
 			});
 		messages.Register<TerrainEditUploadDeltaMsg>(
@@ -249,6 +261,7 @@ namespace zen
 		{
 			EditorMessageDispatcher& messages{ _link->Messages() };
 			messages.Unregister<TerrainBrushToolMsg>();
+			messages.Unregister<TerrainWorldDataUploadMsg>();
 			messages.Unregister<TerrainEditUploadDeltaMsg>();
 			messages.Unregister<TerrainEditBaseAdjustMsg>();
 			messages.Unregister<TerrainErosionBakeMsg>();
@@ -780,6 +793,14 @@ namespace zen
 				// 押した時点で書けるかを決め、離すまで変えない(途中で書けるようになっても途中から彫り始めない)。
 				_strokeBlocked = !CanStartStroke();
 				_strokeInvert = _client.IsToolInvertHeld();
+				// WorldData ペイント(§13.5): 押した時点の target/ブラシ値で 1 ストローク。彫らずにスタンプをエディタへ返す。
+				_paintStroke = _tool.target != 0 && !_strokeBlocked;
+				if (_paintStroke)
+				{
+					++_strokeId;
+					_paintTarget = _tool.target;
+					_paintParams = _tool.params;
+				}
 				// 均すの目標(地形ローカル): 開始地点の地表 / 指定のワールド Y。合成(base + α·u·d)は地形ローカルの高さ。
 				_strokeTargetLocal = (_tool.flattenFromStart && haveHit ? hit.GetY() : _tool.params.targetHeight)
 					- _terrainTranslation.GetY();
@@ -794,9 +815,11 @@ namespace zen
 				// スタンプ間隔 = 半径の 1/4(連続ストロークの密度。最初のスタンプは必ず置く)。
 				const float spacing{ (std::max)(_tool.params.radius * 0.25f, 0.05f) };
 				_frameStamps.clear();
+				// 筆圧(ペンタブレット): 有効なら 0..1 をスタンプに載せる(GPU/CPU の式は k = w × pressure)。マウスは 1。
+				const float pressure{ _tool.penPressure != 0 ? std::clamp(_client.GetToolPressure(), 0.0f, 1.0f) : 1.0f };
 				if (!_haveLastStamp)
 				{
-					_frameStamps.push_back(TerrainBrushStamp{ hit.GetX(), hit.GetZ(), 1.0f });
+					_frameStamps.push_back(TerrainBrushStamp{ hit.GetX(), hit.GetZ(), pressure });
 					_lastStamp = hit;
 					_haveLastStamp = true;
 					ZEN_LOG(LogTerrainBrush, Info, u8"ストローク開始: pointer=({PX}, {PY}) hit=({X}, {Y}, {Z})", px, py, hit.GetX(), hit.GetY(), hit.GetZ());
@@ -809,14 +832,18 @@ namespace zen
 					for (uint32_t i = 1; i <= count; ++i)
 					{
 						const float t{ static_cast<float>(i) / static_cast<float>(count) };
-						_frameStamps.push_back(TerrainBrushStamp{ _lastStamp.GetX() + dx * t, _lastStamp.GetZ() + dz * t, 1.0f });
+						_frameStamps.push_back(TerrainBrushStamp{ _lastStamp.GetX() + dx * t, _lastStamp.GetZ() + dz * t, pressure });
 					}
 					if (count > 0)
 					{
 						_lastStamp = Vector3f{ _frameStamps.back().x, hit.GetY(), _frameStamps.back().z };
 					}
 				}
-				if (!_frameStamps.empty())
+				if (!_frameStamps.empty() && _paintStroke)
+				{
+					SendPaintStamps(0);
+				}
+				else if (!_frameStamps.empty())
 				{
 					// 層の換算(Flatten の目標高さ → 差分)はセッションの層の値で行う(張り直し保留中にツール側が変わっていても)。
 					TerrainBrushParams params{ _tool.params };
@@ -834,13 +861,16 @@ namespace zen
 					_renderBinding.Scene().GetTerrainEditSession().ApplyStroke(params,
 						Span<const TerrainBrushStamp>{ _frameStamps.data(), _frameStamps.size() }, _terrainTranslation);
 				}
-				TrackStrokeHeights();
+				if (!_paintStroke)
+				{
+					TrackStrokeHeights();
+				}
 			}
 			_wasDragging = true;
 		}
 		else if (_wasDragging)
 		{
-			FinishStroke();
+			if (_paintStroke) FinishPaintStroke(); else FinishStroke();
 		}
 		if (haveHit)
 		{
@@ -888,7 +918,164 @@ namespace zen
 
 	bool TerrainBrushSubsystem::CanStartStroke() const noexcept
 	{
+		if (_tool.target != 0)
+		{
+			// WorldData ペイントは層に束縛しない(書けるかはエディタが canWrite で決める。交点計算にセッションの sampler が要る)。
+			return _tool.canWrite && _sessionActive;
+		}
 		return _tool.canWrite && _sessionActive && _sessionLayerId.IsValid() && SessionMatchesTool();
+	}
+
+	void TerrainBrushSubsystem::SendPaintStamps(const uint32_t phase)
+	{
+		if (_link == nullptr)
+		{
+			return;
+		}
+		if (_paintTarget == kTerrainBrushTargetFoliage)
+		{
+			SendFoliageBrush(phase);
+			return;
+		}
+		std::vector<float> packed{};
+		if (phase == 0)
+		{
+			packed.reserve(_frameStamps.size() * 3);
+			for (const TerrainBrushStamp& stamp : _frameStamps)
+			{
+				packed.push_back(stamp.x);
+				packed.push_back(stamp.z);
+				packed.push_back(stamp.pressure);
+			}
+		}
+		_link->Send<TerrainBrushStampsMsg>([&](ProductBlobBuilder<TerrainBrushStampsMsg>& builder)
+		{
+			builder.Root().terrainGuid = _terrainGuid;
+			builder.Root().strokeId = _strokeId;
+			builder.Root().target = _paintTarget;
+			builder.Root().phase = phase;
+			builder.Root().invert = _strokeInvert ? 1u : 0u;
+			builder.Root().radius = _paintParams.radius;
+			builder.Root().hardness = _paintParams.hardness;
+			builder.Root().strength = _paintParams.strength;
+			builder.Root().translationX = _terrainTranslation.GetX();
+			builder.Root().translationY = _terrainTranslation.GetY();
+			builder.Root().translationZ = _terrainTranslation.GetZ();
+			builder.Root().stamps = builder.Append(Span<const uint8_t>{
+				reinterpret_cast<const uint8_t*>(packed.data()), packed.size() * sizeof(float) });
+		});
+	}
+
+	void TerrainBrushSubsystem::SendFoliageBrush(const uint32_t phase)
+	{
+		std::vector<float> packed{};
+		const bool erase{ _strokeInvert };
+		if (phase == 0)
+		{
+			if (erase)
+			{
+				packed.reserve(_frameStamps.size() * 2);
+				for (const TerrainBrushStamp& stamp : _frameStamps)
+				{
+					packed.push_back(stamp.x);
+					packed.push_back(stamp.z);
+				}
+			}
+			else if (_sampler != nullptr && _sampler->IsValid())
+			{
+				// 密度 = 強さ(個 / 100 m²)。スタンプ円の面積ぶん、決定的な乱数(ストローク id + スタンプ位置 + 番号のハッシュ)で
+				// 一様分布(r = R√u)。高さは地形の CPU 高さ(物理と同じ場)。地形の外は捨てる。
+				const float radius{ _paintParams.radius };
+				const float area{ Math::Pi * radius * radius };
+				const uint32_t count{ (std::min)(64u, static_cast<uint32_t>(std::lround(_paintParams.strength * area / 100.0f))) };
+				packed.reserve(_frameStamps.size() * count * 5);
+				uint32_t stampIndex{ 0 };
+				for (const TerrainBrushStamp& stamp : _frameStamps)
+				{
+					for (uint32_t i = 0; i < (std::max)(count, 1u); ++i)
+					{
+						uint32_t h{ _strokeId * 0x9E3779B9u ^ (stampIndex * 0x85EBCA6Bu) ^ (i * 0xC2B2AE35u) };
+						const auto next{ [&h]() { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16; return static_cast<float>(h & 0x00FFFFFFu) / 16777216.0f; } };
+						const float u1{ next() }, u2{ next() }, u3{ next() }, u4{ next() };
+						// 内側(硬さ)は一様、その外は確率を落として縁をぼかす(ブラシの重みと同じ形)。
+						const float r{ radius * std::sqrt(u1) };
+						// BrushApply.h の w(d²) と同じ式(EditorRuntime は TerrainCook の lib をリンクしないのでここに写す)。
+						const float inner{ radius * std::clamp(_paintParams.hardness, 0.0f, 0.999f) };
+						const float d2{ r * r }, i2{ inner * inner }, r2{ radius * radius };
+						float w{ 1.0f };
+						if (d2 >= r2) { w = 0.0f; }
+						else if (d2 > i2) { const float t{ (d2 - i2) / (r2 - i2) }; w = 1.0f - t * t * (3.0f - 2.0f * t); }
+						if (next() > w) continue;
+						const float theta{ Math::TwoPi * u2 };
+						const float x{ stamp.x + std::cos(theta) * r }, z{ stamp.z + std::sin(theta) * r };
+						float y{};
+						if (!_sampler->Height(x, z, y)) continue;
+						packed.push_back(x); packed.push_back(y); packed.push_back(z);
+						packed.push_back(Math::TwoPi * u3);
+						packed.push_back(0.8f + 0.4f * u4);
+					}
+					++stampIndex;
+				}
+			}
+		}
+		_link->Send<FoliageBrushMsg>([&](ProductBlobBuilder<FoliageBrushMsg>& builder)
+		{
+			builder.Root().strokeId = _strokeId;
+			builder.Root().phase = phase;
+			builder.Root().erase = erase ? 1u : 0u;
+			builder.Root().radius = _paintParams.radius;
+			builder.Root().data = builder.Append(Span<const uint8_t>{
+				reinterpret_cast<const uint8_t*>(packed.data()), packed.size() * sizeof(float) });
+		});
+	}
+
+	void TerrainBrushSubsystem::FinishPaintStroke()
+	{
+		_wasDragging = false;
+		_haveLastStamp = false;
+		_strokeBlocked = false;
+		_blockedLogged = false;
+		if (_paintStroke)
+		{
+			SendPaintStamps(1);
+			ZEN_LOG(LogTerrainBrush, Info, u8"WorldData ペイントのストローク {Id} 終了(target={Target})", _strokeId, _paintTarget);
+		}
+		_paintStroke = false;
+	}
+
+	void TerrainBrushSubsystem::UploadWorldData(const Guid& terrainGuid, const uint32_t slot, const uint32_t lod,
+		const uint32_t gridX, const uint32_t gridZ, const Span<const uint8_t> data)
+	{
+		for (Entity& entity : _world.Entities())
+		{
+			const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
+			if (component == nullptr || component->Terrain().GetResourceId() != terrainGuid)
+			{
+				continue;
+			}
+			const ResTerrain* terrain{ component->Terrain().Get() };
+			if (terrain == nullptr || !terrain->IsLoaded())
+			{
+				continue;
+			}
+			const TerrainRenderResource* resource{ _renderBinding.Bridge().ResolveTerrain(*terrain) };
+			if (resource == nullptr)
+			{
+				continue;
+			}
+			const uint32_t nodeIndex{ resource->NodeAt(lod, static_cast<int32_t>(gridX), static_cast<int32_t>(gridZ)) };
+			if (nodeIndex == kTerrainRenderInvalidNode)
+			{
+				ZEN_LOG(LogTerrainBrush, Warning, u8"WorldData 上書き: ノードが無い lod={Lod} grid=({GX}, {GZ})", lod, gridX, gridZ);
+				return;
+			}
+			if (!_renderBinding.Bridge().UploadTerrainWorldData(*resource, nodeIndex, slot, data))
+			{
+				ZEN_LOG(LogTerrainBrush, Warning, u8"WorldData 上書きに失敗: slot={Slot} lod={Lod} grid=({GX}, {GZ})", slot, lod, gridX, gridZ);
+			}
+			return;
+		}
+		ZEN_LOG(LogTerrainBrush, Warning, u8"WorldData 上書き: 対象の地形が World に無い(slot={Slot})", slot);
 	}
 
 	void TerrainBrushSubsystem::DrawBrushRing(const Vector3f& center, const bool painting, const bool writable) const

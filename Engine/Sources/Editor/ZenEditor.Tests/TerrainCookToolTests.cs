@@ -317,6 +317,117 @@ namespace ZenEditor.Tests
             Assert.True(occlusion[128 * side + 192] > occlusion[128 * side + 32], "road cut should be more occluded than the open slope");
         }
 
+        /// <summary>
+        /// スプラインの層束縛(ProceduralLandscape.md §13.2): LayerId で束縛したスプラインはその Splines 層にだけ描かれる。
+        /// 層 A(表示)の道は平らに、非表示の層 B に束縛した道は描かれない(束縛を無視すると A にも描かれて平らになる)。
+        /// 束縛なしのスプラインは従来どおり全 Splines 層に描かれる。
+        /// </summary>
+        [Fact]
+        public void Cook_WithLayerBoundSplines_DrawsEachSplineOnlyOnItsLayer()
+        {
+            string? exe = FindTool("Zen-TerrainCooker.exe");
+            if (exe == null)
+            {
+                return;
+            }
+            const int side = 257;
+            byte[] raw = new byte[side * side * 2];
+            for (int z = 0; z < side; z++)
+            {
+                for (int x = 0; x < side; x++)
+                {
+                    double v = 0.25 + 0.5 * x / 256.0; // 25 + 50 × x / 256
+                    ushort u = (ushort)Math.Clamp((int)Math.Round(v * 65535.0), 0, 65535);
+                    int i = (z * side + x) * 2;
+                    raw[i] = (byte)(u & 0xFF);
+                    raw[i + 1] = (byte)(u >> 8);
+                }
+            }
+            var types = new AssetTypeRegistry();
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(TerrainAsset), DisplayName = "Terrain" });
+            var asset = new TerrainAsset
+            {
+                SourceFormat = TerrainSourceFormat.R16, SourceWidth = side, SourceHeight = side, HeightScale = 100.0f, SourceFile = new AssetBulkData(raw),
+            };
+            TerrainEditLayer a = asset.AddGeneratedLayer(TerrainEditLayerKind.Splines, "A")!;
+            TerrainEditLayer b = asset.AddGeneratedLayer(TerrainEditLayerKind.Splines, "B")!;
+            b.Visible = false;
+            TerrainSpline Road(float x, float height, Guid layer)
+            {
+                var road = new TerrainSpline { Kind = TerrainSplineKind.Road, LayerId = layer, Tag = "spline:1/1" };
+                road.Points.Add(new TerrainSplinePoint { X = x, Z = -4.0f, HalfWidth = 4.0f, Height = height, Shoulder = 2.0f });
+                road.Points.Add(new TerrainSplinePoint { X = x, Z = 132.0f, HalfWidth = 4.0f, Height = height, Shoulder = 2.0f });
+                return road;
+            }
+            asset.Splines.Add(Road(96.0f, 40.0f, a.Id));   // 層 A(表示)→ 平ら
+            asset.Splines.Add(Road(32.0f, 60.0f, b.Id));   // 層 B(非表示)→ 描かれない
+            asset.Splines.Add(Road(64.0f, 45.0f, Guid.Empty)); // 束縛なし → 全 Splines 層(A で平らになる)
+
+            AssetId id = AssetId.New();
+            File.WriteAllBytes(_src, new AssetSerializer(types).Write(asset, id, editorMetadata: null));
+            Assert.Equal(0, RunTool(exe, "--in", _src, "--out", _cooked));
+            Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
+            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[header.BulkChunks.Count - 1]);
+            Assert.Equal(side * side * 4, physics.Length);
+            float HeightAt(int x, int z) => BitConverter.ToSingle(physics, (z * side + x) * 4);
+            Assert.Equal(40.0f, HeightAt(192, 128), 1);  // A の道(x = 96 m = テクセル 192)
+            Assert.Equal(45.0f, HeightAt(128, 128), 1);  // 束縛なしの道(x = 64 m)
+            Assert.InRange(HeightAt(64, 128), 37.4f, 37.6f); // B の道(x = 32 m)は描かれない = 斜面のまま 25 + 50 × 64/256 = 37.5
+        }
+
+        /// <summary>
+        /// 地形に沿うスプライン(§13.8): FollowTerrain の点の Height はオフセットで、cooker がその場所の高さを足す。
+        /// 斜面(25 + 50 x/256)に X 方向の川(depth −2)を通すと、中心線は斜面の高さ − 2 で斜面に沿い(横に均すだけ)、帯の外は不変。
+        /// </summary>
+        [Fact]
+        public void Cook_WithFollowTerrainSpline_CarvesRelativeToLocalHeight()
+        {
+            string? exe = FindTool("Zen-TerrainCooker.exe");
+            if (exe == null)
+            {
+                return;
+            }
+            const int side = 257;
+            byte[] raw = new byte[side * side * 2];
+            for (int z = 0; z < side; z++)
+            {
+                for (int x = 0; x < side; x++)
+                {
+                    double v = 0.25 + 0.5 * x / 256.0;
+                    ushort u = (ushort)Math.Clamp((int)Math.Round(v * 65535.0), 0, 65535);
+                    int i = (z * side + x) * 2;
+                    raw[i] = (byte)(u & 0xFF);
+                    raw[i + 1] = (byte)(u >> 8);
+                }
+            }
+            var types = new AssetTypeRegistry();
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(TerrainAsset), DisplayName = "Terrain" });
+            var asset = new TerrainAsset
+            {
+                SourceFormat = TerrainSourceFormat.R16, SourceWidth = side, SourceHeight = side, HeightScale = 100.0f, SourceFile = new AssetBulkData(raw),
+            };
+            TerrainEditLayer layer = asset.AddGeneratedLayer(TerrainEditLayerKind.Splines, "River")!;
+            var river = new TerrainSpline { Kind = TerrainSplineKind.Water, Blend = TerrainPatchBlend.Min, FollowTerrain = true, LayerId = layer.Id };
+            for (int k = 0; k <= 8; k++)
+            {
+                river.Points.Add(new TerrainSplinePoint { X = k * 16.0f, Z = 64.0f, HalfWidth = 3.0f, Height = -2.0f, Shoulder = 2.0f, EmbankmentDrop = 2.0f });
+            }
+            asset.Splines.Add(river);
+
+            AssetId id = AssetId.New();
+            File.WriteAllBytes(_src, new AssetSerializer(types).Write(asset, id, editorMetadata: null));
+            Assert.Equal(0, RunTool(exe, "--in", _src, "--out", _cooked));
+            Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
+            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[header.BulkChunks.Count - 1]);
+            float HeightAt(int x, int z) => BitConverter.ToSingle(physics, (z * side + x) * 4);
+            // 中心線(z = 64 m = テクセル 128): 斜面の高さ − 2 = 25 + 50 x/256 − 2。
+            Assert.Equal(25.0f + 50.0f * 64 / 256 - 2.0f, HeightAt(64, 128), 1);
+            Assert.Equal(25.0f + 50.0f * 192 / 256 - 2.0f, HeightAt(192, 128), 1);
+            // 帯の外(z = 64 ± 10 m)は不変。
+            Assert.InRange(HeightAt(128, 128 + 20), 49.9f, 50.1f);
+            Assert.InRange(HeightAt(128, 128 - 20), 49.9f, 50.1f);
+        }
+
         /// <summary>8bit グレー PNG(フィルタ 0・単一 IDAT・CRC あり)。</summary>
         private static byte[] MakeGray8Png(byte[] gray, int width, int height)
         {

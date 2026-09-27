@@ -13,7 +13,7 @@ namespace zen
 	class ViewportClientList;
 	class EditorLinkSubsystem;
 	class SceneSyncSubsystem;
-	class SplineEditSubsystem;
+	class ComponentEditVisualizerSubsystem;
 
 	/**
 	* GPU ピッキングの橋渡しサブシステム。ビューポートクリック → ピック要求の発行、完了した結果の
@@ -44,7 +44,7 @@ namespace zen
 		TickScheduler& _tickScheduler;
 		EditorLinkSubsystem* _link{ nullptr };      // Initialize で解決(Required 依存=初期化済み保証)
 		SceneSyncSubsystem* _sceneSync{ nullptr };  // 同上(id の越境変換)
-		SplineEditSubsystem* _splineEdit{ nullptr }; // Optional(クリック/Delete をスプラインのハンドルへ先に渡す)
+		ComponentEditVisualizerSubsystem* _componentEdit{ nullptr }; // Optional(クリック/Delete をコンポーネント編集のハンドルへ先に渡す)
 		uint8_t _pendingPickModifiers{ 0 }; // 直近のピック要求の修飾キー(結果送信時に添える)
 		TickFunction _pickTick{};
 	};

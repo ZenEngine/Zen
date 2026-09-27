@@ -112,6 +112,11 @@ namespace zen
 		void AddPasses(RenderGraph& graph, uint64_t frameIndex);
 
 		[[nodiscard]] bool IsEmpty() const noexcept { return _instances.empty(); }
+		/**
+		* 最初の地形の WorldData 参照(origin は配置 transform の平行移動込み = ワールド)。無ければ IsValid()=false。
+		* デバッグビュー(WorldData 熱図)などシーンに 1 枚を仮定する読み手向け。
+		*/
+		[[nodiscard]] TerrainWorldDataGpu FirstWorldData() const;
 		[[nodiscard]] const TerrainInstance* GetInstance(TerrainHandle handle) const { return _instances.get(handle); }
 		[[nodiscard]] uint32_t ActiveNodeCount() const noexcept { return _activeNodeCount; }
 

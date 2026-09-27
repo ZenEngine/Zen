@@ -58,13 +58,23 @@ namespace ZenEditor.App.Details
             {
                 // slot 行は「構築時のメッシュ」から組む。メッシュを差し替えたら(ユーザー編集・Undo/外部変更
                 // とも)旧メッシュの slot 名/既定を映し続けるので、作り直して新メッシュに追従させる。
-                // Set は全対象へ書いた後に 1 回だけ通知するので、再構築は差し替え 1 回につき 1 回。
-                meshHandle.Changed += builder.RequestRebuild;
-                meshHandle.ExternalChanged += builder.RequestRebuild;
+                // **値が変わったときだけ**: ExternalChanged は「外で何か変わったので読み直して」の合図で、値が同じでも来る
+                // (RefreshValues は全行へ配る)。無条件に作り直すと、ギズモのドラッグ(Transform の Live が 30Hz)のたびに
+                // 詳細パネル全体を組み直して UI スレッドが詰まり、値が数秒遅れて追いつく + 非常に重い、になっていた。
+                string? builtMesh = meshHandle.GetString();
+                void RebuildIfMeshChanged()
+                {
+                    if (meshHandle.GetString() != builtMesh)
+                    {
+                        builder.RequestRebuild();
+                    }
+                }
+                meshHandle.Changed += RebuildIfMeshChanged;
+                meshHandle.ExternalChanged += RebuildIfMeshChanged;
                 builder.OwnDisposable(new Unsubscriber(() =>
                 {
-                    meshHandle.Changed -= builder.RequestRebuild;
-                    meshHandle.ExternalChanged -= builder.RequestRebuild;
+                    meshHandle.Changed -= RebuildIfMeshChanged;
+                    meshHandle.ExternalChanged -= RebuildIfMeshChanged;
                 }));
             }
             if (!AssetId.TryParse(meshHandle?.GetString(), out AssetId mesh) || !mesh.IsValid)

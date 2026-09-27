@@ -193,6 +193,13 @@ namespace zen
 					arguments.indirectCountOffset);
 				break;
 			case DrawPacketType::DrawIndexedIndirect:
+				if (state.indexBuffer != 0 && state.indexBufferSizeInBytes != 0)
+				{
+					commandContext.SetIndexBuffer(
+						state.indexBuffer,
+						state.indexBufferSizeInBytes,
+						state.indexFormat);
+				}
 				commandContext.DrawIndexedIndirect(
 					arguments.indirectArgsBuffer,
 					arguments.indirectArgsOffset,

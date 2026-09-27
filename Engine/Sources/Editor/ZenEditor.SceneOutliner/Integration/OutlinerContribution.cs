@@ -48,6 +48,16 @@ namespace ZenEditor.SceneOutliner.Integration
                 Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.SelectAll(),
             });
 
+            // フォルダ(エディタ専用の整理。Docs/Design/OutlinerFolders.md)。削除は Outliner.Delete が解散として扱う。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Outliner.NewFolder",
+                Title = "New Folder",
+                Category = "Outliner",
+                CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CanCreateFolder ?? false,
+                Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CreateFolder(),
+            });
+
             _keymap.Add(new KeyBinding
             {
                 Chord = new KeyChord(ModKeys.None, "F2"),
@@ -108,6 +118,8 @@ namespace ZenEditor.SceneOutliner.Integration
             _menus.Menu(MenuIds.OutlinerContextMenu).Section("Edit").Title("Edit")
                 .Add("Outliner.Rename")
                 .Add("Outliner.Delete");
+            _menus.Menu(MenuIds.OutlinerContextMenu).Section("Folder").Title("Folder")
+                .Add("Outliner.NewFolder");
             _menus.Menu(MenuIds.OutlinerContextMenu).Section("Visibility").Title("Visibility")
                 .Add("Outliner.HideSelected")
                 .Add("Outliner.IsolateSelected")

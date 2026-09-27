@@ -42,6 +42,32 @@ public sealed class ScriptRegistrationGenerator : IIncrementalGenerator
                     Location.None, e.Message));
             }
         });
+
+        // System.Random の使用を警告する(Docs/Design/Random.md §5-4・GameVerificationLoop.md §6.2)。
+        // ゲームコードは再現できる ZnRandom を使う。テストアセンブリ(名前が Tests で終わる)は対象外。
+        IncrementalValuesProvider<Location> systemRandomUses = context.SyntaxProvider.CreateSyntaxProvider(
+            static (node, _) => node is ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax or MemberAccessExpressionSyntax,
+            static (syntaxContext, cancellationToken) =>
+            {
+                ITypeSymbol? type = syntaxContext.Node switch
+                {
+                    BaseObjectCreationExpressionSyntax creation => syntaxContext.SemanticModel.GetTypeInfo(creation, cancellationToken).Type,
+                    MemberAccessExpressionSyntax access => syntaxContext.SemanticModel.GetSymbolInfo(access, cancellationToken).Symbol?.ContainingType,
+                    _ => null,
+                };
+                return type is { Name: "Random", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } }
+                    ? syntaxContext.Node.GetLocation()
+                    : null;
+            }).Where(static location => location != null)!;
+        context.RegisterSourceOutput(systemRandomUses.Combine(context.CompilationProvider), static (productionContext, pair) =>
+        {
+            (Location location, Compilation compilation) = pair;
+            if (compilation.AssemblyName?.EndsWith("Tests", System.StringComparison.Ordinal) == true)
+            {
+                return;
+            }
+            productionContext.ReportDiagnostic(Diagnostic.Create(Emitter.SystemRandomUsage, location));
+        });
     }
 }
 
@@ -547,6 +573,12 @@ internal static class Emitter
         }
         return false;
     }
+
+    /// <summary>System.Random の使用(生成器の入口から参照するので Rules の外に置く)。</summary>
+    public static readonly DiagnosticDescriptor SystemRandomUsage = new(
+        "ZENSG008", "ゲームコードで System.Random は使えません",
+        "System.Random は再現できません。ZnRandom(Gameplay/Visual の根から Derive)を使ってください(Docs/Design/Random.md)",
+        "ZenManaged", DiagnosticSeverity.Warning, true);
 
     private static class Rules
     {

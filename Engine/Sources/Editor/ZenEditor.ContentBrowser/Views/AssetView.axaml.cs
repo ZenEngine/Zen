@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
@@ -29,6 +30,11 @@ namespace ZenEditor.ContentBrowser.Views
             InitializeComponent();
             // VM の「アイテムへスクロール」要求をグリッド(TileView)へ橋渡しする。DataContext 差し替えにも追従。
             DataContextChanged += (_, _) => HookScrollRequest();
+            // 表示形式(タイル / リスト)。タイルのパネル・テンプレートは XAML の既定をそのまま覚えておく。
+            // (このビューは XAML を自前で読むので名前付きフィールドは埋まらない = FindControl で引く。)
+            ZenEditor.Controls.TileView tiles = TilesView;
+            _tilePanel = tiles.ItemsPanel;
+            _tileTemplate = tiles.ItemTemplate;
             AddHandler(DragDrop.DragOverEvent, OnDragOver);
             AddHandler(DragDrop.DragLeaveEvent, OnDragLeave);
             AddHandler(DragDrop.DropEvent, OnDrop);
@@ -120,14 +126,48 @@ namespace ZenEditor.ContentBrowser.Views
             if (_hookedVm != null)
             {
                 _hookedVm.ScrollToItemRequested -= OnScrollToItem;
+                _hookedVm.PropertyChanged -= OnVmPropertyChanged;
                 _hookedVm = null;
             }
             if (DataContext is AssetViewModel vm)
             {
                 vm.ScrollToItemRequested += OnScrollToItem;
+                vm.PropertyChanged += OnVmPropertyChanged;
                 _hookedVm = vm;
             }
+            ApplyViewMode();
         }
+
+        private readonly ITemplate<Panel?>? _tilePanel;
+        private readonly Avalonia.Controls.Templates.IDataTemplate? _tileTemplate;
+        private bool _showingList;
+
+        private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(AssetViewModel.IsListView))
+            {
+                ApplyViewMode();
+            }
+        }
+
+        /// <summary>タイル = 既定の仮想化タイルパネル / リスト = 縦の仮想化パネル + 共有の行(AssetRow)。</summary>
+        private void ApplyViewMode()
+        {
+            bool list = _hookedVm?.IsListView == true;
+            if (list == _showingList)
+            {
+                return;
+            }
+            _showingList = list;
+            ZenEditor.Controls.TileView tiles = TilesView;
+            tiles.Classes.Set("list", list);
+            tiles.ItemsPanel = list
+                ? new FuncTemplate<Panel?>(() => new VirtualizingStackPanel())
+                : _tilePanel!;
+            tiles.ItemTemplate = list ? (Avalonia.Controls.Templates.IDataTemplate)Resources["ListItemTemplate"]! : _tileTemplate;
+        }
+
+        private ZenEditor.Controls.TileView TilesView => this.FindControl<ZenEditor.Controls.TileView>("Tiles")!;
 
         private void OnScrollToItem(AssetViewItem item)
         {

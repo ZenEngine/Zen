@@ -18,7 +18,11 @@ namespace ZenEditor.Effect.Text
     /// channels = ["Impacts"]
     /// [[inputs]] name = "Strength"  type = "float"  default = [1.0]  display = "linear_color"(float3 / float4 を色見本 + 強さで編集。省略 = 数値)
     /// [[parts]]  id = "…"  name = "Sparks"  capacity = 512
-    ///   [parts.look]  facing = "velocity"  soft_fade = 0.25  material = "<AssetId>"(省略 = 既定のスプライト)  subuv = [4, 4](列, 行)
+    ///   [[parts.renderers]]  id = "…"  kind = "sprite"  enabled = true  facing = "velocity"  soft_fade = 0.25  size_scale = 1.0
+    ///                        material = "<AssetId>"(省略 = 既定のスプライト)  subuv = [4, 4](列, 行)
+    ///                        kind = "mesh"  mesh = "<AssetId>"  orientation = "velocity" | "world" | "camera"(Mesh Renderer)
+    ///                        kind = "ribbon"  uv_tiles = 1.0(Ribbon Renderer)  lit = true(どの kind でも。ライティングを受ける)
+    ///                        (1 つ以上。並び = 描画順。旧形式 [parts.look] は 1 つの renderer として読む)
     ///   [[parts.spawn]]  kind = "burst"  count = 60  time = 0.0  interval = 0.5
     ///   [[parts.behavior]]  module = "Zen.Lifetime"
     ///     [parts.behavior.params]
@@ -84,21 +88,7 @@ namespace ZenEditor.Effect.Text
                     ["name"] = part.Name,
                     ["enabled"] = part.Enabled,
                     ["capacity"] = (long)part.Capacity,
-                    ["look"] = new TomlTable
-                    {
-                        ["kind"] = "sprite",
-                        ["facing"] = part.Look.Facing == EffectSpriteFacing.Velocity ? "velocity" : "camera",
-                        ["soft_fade"] = D(part.Look.SoftFade),
-                    },
                 };
-                if (part.Look.Material.IsValid)
-                {
-                    ((TomlTable)p["look"])["material"] = part.Look.Material.Value.ToString();
-                }
-                if (part.Look.SubUVColumns > 1 || part.Look.SubUVRows > 1)
-                {
-                    ((TomlTable)p["look"])["subuv"] = new TomlArray { (long)part.Look.SubUVColumns, (long)part.Look.SubUVRows };
-                }
                 var spawn = new TomlTableArray();
                 foreach (EffectSpawner s in part.Spawn)
                 {
@@ -140,6 +130,54 @@ namespace ZenEditor.Effect.Text
                     behavior.Add(t);
                 }
                 p["behavior"] = behavior;
+                var renderers = new TomlTableArray();
+                foreach (EffectRenderer r in part.Renderers)
+                {
+                    var t = new TomlTable
+                    {
+                        ["id"] = r.Id.ToString(),
+                        ["kind"] = r.Kind switch { EffectRendererKind.Mesh => "mesh", EffectRendererKind.Ribbon => "ribbon", _ => "sprite" },
+                        ["enabled"] = r.Enabled,
+                    };
+                    if (r.Lit)
+                    {
+                        t["lit"] = true;
+                    }
+                    if (r.Kind == EffectRendererKind.Ribbon)
+                    {
+                        if (r.RibbonUvTiles != 1f)
+                        {
+                            t["uv_tiles"] = D(r.RibbonUvTiles);
+                        }
+                    }
+                    else if (r.Kind == EffectRendererKind.Mesh)
+                    {
+                        if (r.Mesh.IsValid)
+                        {
+                            t["mesh"] = r.Mesh.Value.ToString();
+                        }
+                        t["orientation"] = OrientationName(r.Orientation);
+                    }
+                    else
+                    {
+                        t["facing"] = r.Facing == EffectSpriteFacing.Velocity ? "velocity" : "camera";
+                    }
+                    t["soft_fade"] = D(r.SoftFade);
+                    if (r.SizeScale != 1f)
+                    {
+                        t["size_scale"] = D(r.SizeScale);
+                    }
+                    if (r.Material.IsValid)
+                    {
+                        t["material"] = r.Material.Value.ToString();
+                    }
+                    if (r.SubUVColumns > 1 || r.SubUVRows > 1)
+                    {
+                        t["subuv"] = new TomlArray { (long)r.SubUVColumns, (long)r.SubUVRows };
+                    }
+                    renderers.Add(t);
+                }
+                p["renderers"] = renderers;
                 parts.Add(p);
             }
             root["parts"] = parts;
@@ -241,28 +279,23 @@ namespace ZenEditor.Effect.Text
                         Enabled = Bool(t, "enabled", true),
                         Capacity = (int)Long(t, "capacity", EffectPart.DefaultCapacity),
                     };
-                    if (t.TryGetValue("look", out object? lk) && lk is TomlTable look)
+                    if (t.TryGetValue("renderers", out object? rendererTables))
                     {
-                        string facing = Str(look, "facing", "camera");
-                        part.Look.Facing = facing == "velocity" ? EffectSpriteFacing.Velocity : EffectSpriteFacing.Camera;
-                        part.Look.SoftFade = (float)Double(look, "soft_fade", part.Look.SoftFade);
-                        if (look.TryGetValue("subuv", out object? subUv) && subUv is TomlArray grid && grid.Count == 2)
+                        part.Renderers.Clear();
+                        foreach (TomlTable r in Tables(rendererTables))
                         {
-                            part.Look.SubUVColumns = Math.Max(1, (int)Convert.ToInt64(grid[0], CultureInfo.InvariantCulture));
-                            part.Look.SubUVRows = Math.Max(1, (int)Convert.ToInt64(grid[1], CultureInfo.InvariantCulture));
+                            part.Renderers.Add(ReadRenderer(r, part, diagnostics));
                         }
-                        string material = Str(look, "material", string.Empty);
-                        if (material.Length > 0)
-                        {
-                            if (AssetId.TryParse(material, out AssetId id))
-                            {
-                                part.Look.Material = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Material.MaterialAsset>(id);
-                            }
-                            else
-                            {
-                                diagnostics.Add(EffectDiagnostic.Error($"Part '{part.Name}': look.material '{material}' は AssetId ではありません。", part: part.Id));
-                            }
-                        }
+                    }
+                    else if (t.TryGetValue("look", out object? lk) && lk is TomlTable look)
+                    {
+                        part.Renderers.Clear(); // 旧形式(Renderer が 1 つだった時代)
+                        part.Renderers.Add(ReadRenderer(look, part, diagnostics));
+                    }
+                    if (part.Renderers.Count == 0)
+                    {
+                        diagnostics.Add(EffectDiagnostic.Error($"Part '{part.Name}': renderers が空です(1 つ以上。描かないなら enabled = false)。", part: part.Id));
+                        part.Renderers.Add(new EffectRenderer());
                     }
                     if (t.TryGetValue("spawn", out object? sp))
                     {
@@ -581,6 +614,71 @@ namespace ZenEditor.Effect.Text
 
         private static double Double(TomlTable t, string key, double fallback) =>
             t.TryGetValue(key, out object? o) && o is long or double ? Convert.ToDouble(o, CultureInfo.InvariantCulture) : fallback;
+
+        private static EffectRenderer ReadRenderer(TomlTable r, EffectPart part, List<EffectDiagnostic> diagnostics)
+        {
+            var renderer = new EffectRenderer { Id = GuidOr(r, "id"), Enabled = Bool(r, "enabled", true) };
+            string kind = Str(r, "kind", "sprite");
+            switch (kind)
+            {
+                case "sprite": break;
+                case "mesh": renderer.Kind = EffectRendererKind.Mesh; break;
+                case "ribbon": renderer.Kind = EffectRendererKind.Ribbon; break;
+                default:
+                    diagnostics.Add(EffectDiagnostic.Error($"Part '{part.Name}': renderers の kind '{kind}' は使えません(sprite / mesh / ribbon)。", part: part.Id));
+                    break;
+            }
+            renderer.Lit = Bool(r, "lit", false);
+            renderer.RibbonUvTiles = (float)Double(r, "uv_tiles", renderer.RibbonUvTiles);
+            string facing = Str(r, "facing", "camera");
+            renderer.Facing = facing == "velocity" ? EffectSpriteFacing.Velocity : EffectSpriteFacing.Camera;
+            string orientation = Str(r, "orientation", "velocity");
+            renderer.Orientation = orientation switch
+            {
+                "world" => EffectMeshOrientation.World,
+                "camera" => EffectMeshOrientation.Camera,
+                _ => EffectMeshOrientation.Velocity,
+            };
+            string mesh = Str(r, "mesh", string.Empty);
+            if (mesh.Length > 0)
+            {
+                if (AssetId.TryParse(mesh, out AssetId meshId))
+                {
+                    renderer.Mesh = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Core.Assets.StaticMeshAsset>(meshId);
+                }
+                else
+                {
+                    diagnostics.Add(EffectDiagnostic.Error($"Part '{part.Name}': renderers.mesh '{mesh}' は AssetId ではありません。", part: part.Id));
+                }
+            }
+            renderer.SoftFade = (float)Double(r, "soft_fade", renderer.SoftFade);
+            renderer.SizeScale = (float)Double(r, "size_scale", renderer.SizeScale);
+            if (r.TryGetValue("subuv", out object? subUv) && subUv is TomlArray grid && grid.Count == 2)
+            {
+                renderer.SubUVColumns = Math.Max(1, (int)Convert.ToInt64(grid[0], CultureInfo.InvariantCulture));
+                renderer.SubUVRows = Math.Max(1, (int)Convert.ToInt64(grid[1], CultureInfo.InvariantCulture));
+            }
+            string material = Str(r, "material", string.Empty);
+            if (material.Length > 0)
+            {
+                if (AssetId.TryParse(material, out AssetId id))
+                {
+                    renderer.Material = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Material.MaterialAsset>(id);
+                }
+                else
+                {
+                    diagnostics.Add(EffectDiagnostic.Error($"Part '{part.Name}': renderers.material '{material}' は AssetId ではありません。", part: part.Id));
+                }
+            }
+            return renderer;
+        }
+
+        private static string OrientationName(EffectMeshOrientation orientation) => orientation switch
+        {
+            EffectMeshOrientation.World => "world",
+            EffectMeshOrientation.Camera => "camera",
+            _ => "velocity",
+        };
 
         private static Guid GuidOr(TomlTable t, string key) =>
             t.TryGetValue(key, out object? o) && Guid.TryParse(o?.ToString(), out Guid g) ? g : Guid.NewGuid();

@@ -90,6 +90,86 @@ namespace zen
 	/** HeightField の「衝突なし」サンプル値(Jolt HeightFieldShapeConstants::cNoCollisionValue と同値 = FLT_MAX)。 */
 	inline constexpr float kHeightFieldNoCollision{ 3.402823466e+38F };
 
+	//--- 衝突チャネル(Docs/Design/CollisionChannels.md)。 ---
+	// ボディは「自分の種別 = 1 チャネル」と「32 チャネルそれぞれへの応答(Ignore/Overlap/Block)」を持つ。
+	// 2 体の関係は双方の応答の弱い方(Ignore < Overlap < Block)で決まる: 両方 Block = 押し返す /
+	// どちらかが Ignore = 対を作らない / それ以外 = 触れるが押し返さない(Overlap。接触は検出される)。
+	// チャネル番号の意味付け(名前・既定応答・プリセット)はプロジェクト設定側で、この層は番号しか見ない。
+	inline constexpr uint32_t kPhysicsCollisionChannelCount{ 32 };
+
+	enum class PhysicsCollisionResponse : uint8_t
+	{
+		Ignore = 0,  // 対を作らない(レイにも当たらない)
+		Overlap = 1, // 検出はするが押し返さない
+		Block = 2,   // 押し返す(レイに当たる)
+	};
+
+	/** ボディの衝突プロファイル(種別チャネル + 32 チャネル × 2bit の応答表)。既定 = チャネル 0・全 Block。 */
+	struct PhysicsCollisionProfile final
+	{
+		static constexpr uint64_t kAllIgnore{ 0x0000000000000000ull };
+		static constexpr uint64_t kAllOverlap{ 0x5555555555555555ull };
+		static constexpr uint64_t kAllBlock{ 0xAAAAAAAAAAAAAAAAull };
+
+		uint8_t objectChannel{ 0 };
+		uint64_t responses{ kAllBlock }; // チャネル c の応答 = bits [2c, 2c+1](3 は Block として読む)
+
+		[[nodiscard]] PhysicsCollisionResponse GetResponse(uint32_t channel) const noexcept
+		{
+			if (channel >= kPhysicsCollisionChannelCount)
+			{
+				return PhysicsCollisionResponse::Block;
+			}
+			const uint64_t bits{ (responses >> (channel * 2u)) & 3ull };
+			return bits >= 2ull ? PhysicsCollisionResponse::Block : static_cast<PhysicsCollisionResponse>(bits);
+		}
+
+		void SetResponse(uint32_t channel, PhysicsCollisionResponse response) noexcept
+		{
+			if (channel >= kPhysicsCollisionChannelCount)
+			{
+				return;
+			}
+			const uint32_t shift{ channel * 2u };
+			responses = (responses & ~(3ull << shift)) | (static_cast<uint64_t>(response) << shift);
+		}
+
+		[[nodiscard]] bool operator==(const PhysicsCollisionProfile&) const noexcept = default;
+	};
+
+	/** 2 体の関係(双方の応答の弱い方)。 */
+	[[nodiscard]] inline PhysicsCollisionResponse CombineCollisionResponses(
+		const PhysicsCollisionProfile& a, const PhysicsCollisionProfile& b) noexcept
+	{
+		const PhysicsCollisionResponse ab{ a.GetResponse(b.objectChannel) };
+		const PhysicsCollisionResponse ba{ b.GetResponse(a.objectChannel) };
+		return ab < ba ? ab : ba;
+	}
+
+	/**
+	* クエリ(レイ/スイープ)側のチャネルフィルタ。
+	*  - traceChannel ≥ 0: クエリ自身をそのチャネルの物として扱い、相手の応答が Block のボディだけに当たる(UE の ByChannel)。
+	*  - objectTypeMask: 相手の種別チャネルのビットが立っているボディだけを対象にする(UE の ByObjectType)。
+	* 両方を指定すると AND。既定(traceChannel = -1・mask 全立て)= 全ボディに当たる(従来どおり)。
+	*/
+	struct PhysicsQueryChannelFilter final
+	{
+		int32_t traceChannel{ -1 };
+		uint32_t objectTypeMask{ 0xFFFFFFFFu };
+	};
+
+	[[nodiscard]] inline bool PhysicsProfileAcceptsQuery(const PhysicsCollisionProfile& profile,
+		const PhysicsQueryChannelFilter& filter) noexcept
+	{
+		if (profile.objectChannel < kPhysicsCollisionChannelCount
+			&& (filter.objectTypeMask & (1u << profile.objectChannel)) == 0u)
+		{
+			return false;
+		}
+		return filter.traceChannel < 0
+			|| profile.GetResponse(static_cast<uint32_t>(filter.traceChannel)) == PhysicsCollisionResponse::Block;
+	}
+
 	/** 剛体の生成記述。 */
 	struct PhysicsBodyDesc final
 	{
@@ -108,6 +188,8 @@ namespace zen
 		* (Static/他の Query とは対を作らない。Moving とだけ検出)。押し返さないので床/壁には使わない。
 		*/
 		bool sensor{ false };
+		/** 衝突プロファイル(種別チャネル + 応答表。Docs/Design/CollisionChannels.md)。既定 = チャネル 0・全 Block。 */
+		PhysicsCollisionProfile profile{};
 	};
 
 	/**
@@ -131,5 +213,6 @@ namespace zen
 		Vector3f position{ 0.0f, 0.0f, 0.0f }; // ワールド空間のヒット位置
 		Vector3f normal{ 0.0f, 1.0f, 0.0f };   // ヒット面のワールド法線
 		float fraction{ 1.0f };                // origin→end 上のヒット位置(0..1)
+		uint8_t objectChannel{ 0 };            // 当たったボディの種別チャネル
 	};
 }

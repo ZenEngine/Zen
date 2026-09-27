@@ -147,7 +147,7 @@ AddTemporalPasses (TAA + Bloom)
 
 ## 6. VFX との接続(EffectSystem.md 側)
 
-VfxFeature は Translucent リストへ **DrawIndirect packet + `ResourceUse[]`** を提出する
+EffectFeature は Translucent リストへ **DrawIndirect packet + `ResourceUse[]`** を提出する
 (alive カウント参照の非インデックス描画)。DrawPacket が運ぶのは生の `rhi::BufferHandle`
 だけなので、**RenderGraph 依存は packet 付帯の ResourceUse 宣言(§4)が担う** — これが無いと
 同一グラフ内の GPU sim パスがカリングされ得る/UAV→IndirectArgs/SRV のバリアが張られない
@@ -155,6 +155,10 @@ VfxFeature は Translucent リストへ **DrawIndirect packet + `ResourceUse[]`*
 最低限の宣言 = **IndirectArgs**(引数バッファ)+ **SrvNonPixel**(VS の alive/属性 pull)+
 PS が読むなら **SrvPixel**。sortKey はエミッタ bounds の view 深度。
 パスは VFX を知らず、全 packet の use を機械的に宣言するだけ — これが「専用に矮小化しない」の具体形。
+
+**実装(2026-09-23・EffectSystem.md §7)**: `ResourceUse[]` はまだ作っていない。EffectFeature はシミュレーションの最後に
+「描画で読む状態(IndirectArgs / SrvNonPixel)へ遷移させるだけのパス」を置き、import の final 状態も同じにしている
+(以後グラフ内で誰も触らない = 半透明パスは宣言なしで正しい状態を読める)。同じ要請の 2 例目が出たら `ResourceUse[]` に一般化する。
 
 ## 7. フェーズ
 
@@ -173,8 +177,8 @@ PS が読むなら **SrvPixel**。sortKey はエミッタ bounds の view 深度
   **残**: ResourceUse 宣言経路(VFX 合流時=T1 へ)/半透明 picking 専用 PSO/実機目視。
   実機確認 = マテリアルエディタで Translucent/Additive の球を Bistro に置き、
   奥→手前ソート・雲/スカイとの前後関係・TAA 下の安定性・クリック選択を目視。
-- **T1**: **read-only depth + SceneDepth SRV 同時バインドの実機回帰テスト(先頭)** →
-  ソフトフェード供給。VfxFeature 接続(EffectSystem M0 と合流)。
+- **T1**: **read-only depth + SceneDepth SRV 同時バインド → ソフトフェード供給(2026-09-23 実装。エフェクトのスプライトで実機確認)**。
+  パス定数 b2 = `TranslucentPassConstants`(シーン深度 SRV・解像度)。EffectFeature 接続(EffectSystem E1 と合流)。
 - **T2**: Forward+ lit(クラスタ/IBL/CSM の SRV 公開+lit テンプレート)。
 - **T3**: 需要が実証されたら: 屈折用シーンカラーコピー / responsive AA / 半透明シャドウ opt-in。
 

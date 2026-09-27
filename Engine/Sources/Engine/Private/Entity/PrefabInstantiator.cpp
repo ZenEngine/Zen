@@ -49,7 +49,8 @@ namespace zen
 			ResourceManager& resources,
 			const Span<const std::byte> cooked,
 			const EntityHandle parent,
-			const WorldTransform* rootTransform);
+			const WorldTransform* rootTransform,
+			bool levelStableKeys);
 	}
 
 	PrefabSpawnResult SpawnPrefab(
@@ -59,12 +60,13 @@ namespace zen
 		const EntityHandle parent,
 		const WorldTransform& transform)
 	{
-		return SpawnCookedEntities(world, resources, prefab.CookedEntities(), parent, &transform);
+		return SpawnCookedEntities(world, resources, prefab.CookedEntities(), parent, &transform, false);
 	}
 
 	PrefabSpawnResult SpawnLevel(World& world, ResourceManager& resources, const ResPrefab& level)
 	{
-		return SpawnCookedEntities(world, resources, level.CookedEntities(), EntityHandle{}, nullptr);
+		// レベル由来の個体は cooked の local id を安定キーにする(GameVerificationLoop.md §5.1。Prefab の実行時生成は通し番号のまま)。
+		return SpawnCookedEntities(world, resources, level.CookedEntities(), EntityHandle{}, nullptr, true);
 	}
 
 	namespace
@@ -74,7 +76,8 @@ namespace zen
 		ResourceManager& resources,
 		const Span<const std::byte> cooked,
 		const EntityHandle parent,
-		const WorldTransform* rootTransform)
+		const WorldTransform* rootTransform,
+		const bool levelStableKeys)
 	{
 		PrefabSpawnResult result{};
 
@@ -148,6 +151,10 @@ namespace zen
 			const EntityHandle id{ world.CreateEntity(std::string{ reinterpret_cast<const char*>(name.GetData()), name.Len() }) };
 			(void)world.SetParent(id, nativeParent, index);
 			world.SetVisible(id, visible != 0); // 永続の可視フラグ(EditorHidden は cooked に存在しない)
+			if (levelStableKeys)
+			{
+				world.SetStableKey(id, Entity::StableKeyKind::Level, localId);
+			}
 			localToNative.emplace(localId, id);
 			refs.RegisterEntity(localId, id);
 			result.entities.push_back(id);

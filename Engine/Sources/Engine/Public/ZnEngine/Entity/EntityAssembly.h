@@ -5,6 +5,7 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Containers/StringView.h>
 #include <cstddef>
+#include <vector>
 
 namespace zen
 {
@@ -70,6 +71,16 @@ namespace zen
 	ZNENGINE_API bool ApplyNamedFieldDocument(
 		EntityComponent& component, const TypeInfo& type, Span<const std::byte> document, ResourceManager& resources,
 		ObjectRefTranslator* refs = nullptr);
+
+	/**
+	* コンポーネントの値を ZTFS v2(名前キー)の完全 document に書き出す(<see cref="ApplyNamedFieldDocument"/> の逆)。
+	* 継承チェーンの全フィールドを 1 レコードに名前 ordinal 昇順で並べる(C# StructValueTaggedCodec と同じ wire)。
+	* 用途 = ランタイム → エディタの値の書き戻し(ビューポートでの編集。受け手は同じ codec で復号する)。
+	*
+	* 書かないもの(受け手は今の値のまま残す): オブジェクト参照(EntityHandle / ComponentHandle。実行時ハンドルを
+	* 受け手の id へ戻す対応表をここは持たない)、Transient、無効な ResourceRef(単独なら省略・配列要素は Null)、未対応の種類。
+	*/
+	[[nodiscard]] ZNENGINE_API std::vector<std::byte> WriteNamedFieldDocument(const EntityComponent& component, const TypeInfo& type);
 
 	/**
 	* オブジェクト参照の id → 実行時ハンドルの引き当て(その場で答えを返す版。`ObjectRefTranslator` はアドレスを控えて

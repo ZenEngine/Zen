@@ -6,6 +6,7 @@ using Avalonia.Data;
 using Avalonia.Layout;
 using ZenEditor.AssetTools.Controls;
 using ZenEditor.DetailPanel.Customization;
+using ZenEditor.Effect;
 using ZenEditor.EffectEditor.Properties;
 using ZenEditor.EffectEditor.ViewModels;
 using ZenEditor.Reflection;
@@ -37,11 +38,22 @@ namespace ZenEditor.EffectEditor.Views
                     case EffectRootDetails root:
                         Root(builder, root);
                         break;
-                    case EffectLookDetails look:
-                        builder.EditCategory("Look").AddCustomRow("material").SortOrder(-1).NameText("Material")
-                            .ValueContent(Picker(target.Editor, look, nameof(EffectLookDetails.MaterialId), target.Editor.MaterialFilter,
-                                "Translucent / Additive material. Read the particle color with the Particle Color node. None = built-in round sprite"));
+                    case EffectRendererDetails renderer:
+                    {
+                        bool mesh = renderer.Kind == EffectRendererKind.Mesh;
+                        IDetailCategoryBuilder category = builder.EditCategory(renderer.Header);
+                        if (mesh)
+                        {
+                            category.AddCustomRow("mesh").SortOrder(-2).NameText("Mesh")
+                                .ValueContent(Picker(target.Editor, renderer, nameof(EffectRendererDetails.MeshId), target.Editor.MeshFilter,
+                                    "Static mesh placed at every particle (all submeshes, one material). None = draws nothing"));
+                        }
+                        category.AddCustomRow("material").SortOrder(-1).NameText("Material")
+                            .ValueContent(Picker(target.Editor, renderer, nameof(EffectRendererDetails.MaterialId), target.Editor.MaterialFilter,
+                                mesh ? "Translucent / Additive material for the mesh. None = built-in flat particle color"
+                                     : "Translucent / Additive material. Read the particle color with the Particle Color node. None = built-in round sprite"));
                         break;
+                    }
                     case EffectSpawnerDetails spawner when spawner.IsFromChannel:
                         builder.EditCategory("Spawner").AddCustomRow("channel").NameText("Channel")
                             .ValueContent(Combo(spawner.ChannelChoices, spawner, nameof(EffectSpawnerDetails.Channel)));

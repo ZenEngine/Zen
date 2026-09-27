@@ -65,7 +65,8 @@ namespace ZenEditor.App
                     break;
                 case GameSettingsMsg m:
                     _ = _channel.SendSceneGameSettingsAsync(
-                        (byte)m.LevelChoice, m.LevelExperience, m.ProjectExperience, m.ProjectDefaultRules);
+                        (byte)m.LevelChoice, m.LevelExperience, m.ProjectExperience, m.ProjectDefaultRules,
+                        m.CollisionChannels, m.CollisionPresets);
                     break;
                 default:
                     throw new NotSupportedException($"Unknown sync message: {message.GetType().Name}");

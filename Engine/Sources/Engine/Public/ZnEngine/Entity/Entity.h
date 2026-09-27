@@ -39,6 +39,19 @@ namespace zen
 		// カメラ解決や world transform 合成など、走査中に id が要るシステム用の読み取り口。
 		[[nodiscard]] EntityHandle GetId() const noexcept { return _id; }
 
+		// ----- 安定キー(Docs/Design/GameVerificationLoop.md §5.1)-----
+		// 実行をまたいで同じ個体を指す観測用のキー。EntityHandle(保存禁止・セッション内でしか意味を持たない)とは別。
+		//  - Level   : レベル由来。値 = エディタのセッション id(PIE / SceneSync)または cooked の local id(スタンドアロン)。
+		//  - Spawned : 実行時生成。値 = World ごとの生成の通し番号(決定的な実行なら同じ番号が付く)。
+		// 書き手は World(CreateEntity で Spawned を採番)と、レベルを流し込む側(SetStableKey で Level に差し替える)。
+		enum class StableKeyKind : uint8_t
+		{
+			Spawned = 0,
+			Level = 1,
+		};
+		[[nodiscard]] StableKeyKind GetStableKeyKind() const noexcept { return _stableKind; }
+		[[nodiscard]] uint64_t GetStableKeyValue() const noexcept { return _stableValue; }
+
 		// ----- 可視性(Docs/Design/EntityVisibility.md)-----
 		// 2 つの入力と 1 つの導出値。**setter は World にだけある**(階層導出と変更通知が World の責務。SetParent と同じ規約):
 		//  - Visible       : 永続(レベル/Prefab に保存・cook・C# から読み書き・Cutscene が書く)。既定 true
@@ -134,6 +147,8 @@ namespace zen
 		std::vector<EntityHandle> _children{};
 		World* _world{ nullptr };            // 所属 World(CreateEntity で焼き込み。単体構築は null=通知なし)
 		EntityHandle _id{};                      // 自分の安定 ID(component 追加/削除の通知に使う)
+		StableKeyKind _stableKind{ StableKeyKind::Spawned }; // 安定キー(World が採番 / レベル読み込みが差し替え)
+		uint64_t _stableValue{ 0 };
 
 		// 所有(フラット)。inline 容量 4 = Transform + Mesh + Collider(+ RigidBody)までヒープ無し(Collision.md D8)。
 		InplaceVector<std::unique_ptr<EntityComponent>, 4> _components{};

@@ -76,6 +76,7 @@ namespace ZenEditor.PrefabEditor.Integration
             // dedupeKey = アセット id(新規=無効 id なら重複可のまま)。二重オープンは通常
             // AssetEditorService の集中ガードが止めるが、直接オープン経路(アウトライナ等)にも効かせる。
             EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
+            tab.Icon = AssetTypeIcons.ResolveOptional(PrefabAssetTypeId);
 
             // ビューポート: ランタイムのプレビューセッションを埋め込む(cooked Prefab のインスタンス化表示)。
             // サービス未登録(ヘッドレステスト等)や id 無効ならプレースホルダのまま=エディタ機能は生きる。

@@ -192,6 +192,22 @@ namespace ZenEditor.Tests
             Assert.True(reopened.Index.TryGetEntity(root.Id, out _));
         }
 
+        // 派生個体はレベル側に保存されないので、配置ルートのアウトライナーのフォルダは配置レコードが運ぶ
+        // (Docs/Design/OutlinerFolders.md)。
+        [Fact]
+        public void RoundTrip_KeepsInstanceRootFolder()
+        {
+            var fixture = new Fixture();
+            (EntityDocument doc, LevelAsset level, PrefabLevelExtension ext) = fixture.NewLevel();
+            ext.Instantiate(doc, fixture.PrefabId, EntityId.None, 0);
+            doc.ApplyLocalChange(new SetEntityFolder(DerivedRoot(level).Id, "Props/Crates"));
+
+            (_, LevelAsset loaded, _) = fixture.RoundTrip(doc, level);
+
+            Assert.Equal("Props/Crates", DerivedRoot(loaded).FolderPath);
+            Assert.Contains("Props/Crates", EntityFolders.All(loaded));
+        }
+
         [Fact]
         public void RoundTrip_RestoresStructuralOverrides()
         {

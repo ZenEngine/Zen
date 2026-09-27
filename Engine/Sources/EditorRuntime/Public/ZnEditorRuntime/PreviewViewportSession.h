@@ -18,6 +18,8 @@ namespace zen
 	struct AnimPreviewDocumentInfo;
 	struct AnimPreviewTimeInfo;
 	struct EffectPreviewStatsInfo;
+	struct EffectPreviewState;
+	struct EffectPreviewSnapshotInfo;
 	struct UiLayoutPreviewEvent;
 
 	/**
@@ -81,10 +83,13 @@ namespace zen
 		void ShowEffect(const Guid& effectGuid, uint64_t requestId);
 
 		/** Effect プレビューの状態(宣言的全量。SetEffectPreviewStateMsg の適用先)。 */
-		void SetEffectPreviewState(uint32_t restartSeq, bool loop, bool floor, bool move);
+		void SetEffectPreviewState(const EffectPreviewState& state);
 
 		/** Effect プレビューの指標(約 4 回 / 秒で 1 回だけ true。ZPRB 化と送信は subsystem の責務)。 */
 		[[nodiscard]] bool ConsumeEffectStats(EffectPreviewStatsInfo& outInfo);
+
+		/** Effect プレビューの粒のスナップショット(要求 1 回につき 1 回だけ true。送信は subsystem の責務)。 */
+		[[nodiscard]] bool ConsumeEffectSnapshot(EffectPreviewSnapshotInfo& outInfo);
 
 		/**
 		* UI レイアウト(Zen.UiLayout)のライブプレビュー。窓に UiSystem の面を付け、SetUiLayoutPreviewState で

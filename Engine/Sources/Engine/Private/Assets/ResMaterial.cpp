@@ -2,11 +2,225 @@
 #include <ZnEngine/Engine.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
+#include <cstring>
 #include <optional>
 #include <utility>
 
 namespace zen
 {
+	ResMaterial ResMaterial::CreateDynamicInstance(const ResMaterial* parent, const Guid& guid)
+	{
+		ResMaterial instance{};
+		instance.SetSourceGuid(guid);
+		const ResMaterial* source{ parent };
+		if (source == nullptr)
+		{
+			return instance; // 親未ロード(呼び側が Ready を確かめる契約)。空の動的インスタンス = 既定材質で描かれる
+		}
+		// 親が動的インスタンスなら、その親(cook 済み)を根にする(UE も MID の親に MID を許すが表は同じ)。
+		const ResMaterial* root{ source->IsDynamicInstance() ? source->DynamicParent() : source };
+		instance._dynamicParent = source->IsDynamicInstance() ? source->_dynamicParent : ResourcePin{ parent };
+		instance._paramBlock = source->_paramBlock;             // 値は元(親 or 元インスタンス)の現在値から
+		instance._textureOverrides = source->_textureOverrides;
+		if (instance._textureOverrides.size() != root->_textures.size())
+		{
+			instance._textureOverrides.assign(root->_textures.size(), Guid{});
+		}
+		instance._textures = root->_textures;                    // 親の blob 内 view(親を生かすので有効)
+		instance._parameters = root->_parameters;
+		instance._collections = root->_collections;
+		instance._sourceHash = root->_sourceHash;
+		instance._blendMode = root->_blendMode;
+		instance._opacityMaskClipValue = root->_opacityMaskClipValue;
+		instance._twoSided = root->_twoSided;
+		instance._hasPixelShader = root->_hasPixelShader;
+		instance._hasResolveShader = root->_hasResolveShader;
+		instance._hasShadowShader = root->_hasShadowShader;
+		instance._hasShadowDistanceShader = root->_hasShadowDistanceShader;
+		instance._hasVisBufferMaskShader = root->_hasVisBufferMaskShader;
+		instance._hasVertexShader = root->_hasVertexShader;
+		instance._hasForwardShader = root->_hasForwardShader;
+		instance._hasParticleShader = root->_hasParticleShader;
+		instance._fromProduct = false; // DXIL を持たない = evict 対象外(親の常駐に従う)
+		return instance;
+	}
+
+	namespace
+	{
+		[[nodiscard]] bool NameEquals(const std::u8string_view a, const StringView b) noexcept
+		{
+			return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
+		}
+	}
+
+	const MaterialProductParameter* ResMaterial::FindParameter(const StringView name) const noexcept
+	{
+		for (const MaterialProductParameter& parameter : _parameters)
+		{
+			if (NameEquals(Name(parameter.name), name))
+			{
+				return &parameter;
+			}
+		}
+		return nullptr;
+	}
+
+	const MaterialProductTexture* ResMaterial::FindTexture(const StringView name, size_t& outIndex) const noexcept
+	{
+		for (size_t i{ 0 }; i < _textures.size(); ++i)
+		{
+			if (NameEquals(Name(_textures[i].name), name))
+			{
+				outIndex = i;
+				return &_textures[i];
+			}
+		}
+		return nullptr;
+	}
+
+	bool ResMaterial::SetScalarParameterValue(const StringView name, const float value) noexcept
+	{
+		const MaterialProductParameter* parameter{ IsDynamicInstance() ? FindParameter(name) : nullptr };
+		if (parameter == nullptr)
+		{
+			return false;
+		}
+		std::memcpy(_paramBlock.data() + parameter->offsetInBlock, &value, sizeof(float)); // 先頭成分(UE のスカラも x)
+		++_dynamicGeneration;
+		return true;
+	}
+
+	bool ResMaterial::SetVectorParameterValue(const StringView name, const float* rgba) noexcept
+	{
+		const MaterialProductParameter* parameter{ IsDynamicInstance() && rgba != nullptr ? FindParameter(name) : nullptr };
+		if (parameter == nullptr)
+		{
+			return false;
+		}
+		// 使用成分だけ書く(Float1 の表へ色を書けば r だけ = UE と同じ寛容さ)。
+		std::memcpy(_paramBlock.data() + parameter->offsetInBlock, rgba, parameter->componentCount * sizeof(float));
+		++_dynamicGeneration;
+		return true;
+	}
+
+	bool ResMaterial::SetTextureParameterValue(const StringView name, const Guid& texture) noexcept
+	{
+		size_t index{ 0 };
+		if (!IsDynamicInstance() || FindTexture(name, index) == nullptr)
+		{
+			return false;
+		}
+		_textureOverrides[index] = texture;
+		++_dynamicGeneration;
+		return true;
+	}
+
+	bool ResMaterial::GetScalarParameterValue(const StringView name, float& outValue) const noexcept
+	{
+		const MaterialProductParameter* parameter{ FindParameter(name) };
+		if (parameter == nullptr)
+		{
+			return false;
+		}
+		std::memcpy(&outValue, _paramBlock.data() + parameter->offsetInBlock, sizeof(float));
+		return true;
+	}
+
+	bool ResMaterial::GetVectorParameterValue(const StringView name, float* outRgba) const noexcept
+	{
+		const MaterialProductParameter* parameter{ outRgba != nullptr ? FindParameter(name) : nullptr };
+		if (parameter == nullptr)
+		{
+			return false;
+		}
+		outRgba[0] = outRgba[1] = outRgba[2] = 0.0f;
+		outRgba[3] = 1.0f;
+		std::memcpy(outRgba, _paramBlock.data() + parameter->offsetInBlock, parameter->componentCount * sizeof(float));
+		return true;
+	}
+
+	bool ResMaterial::GetTextureParameterValue(const StringView name, Guid& outTexture) const noexcept
+	{
+		size_t index{ 0 };
+		const MaterialProductTexture* texture{ FindTexture(name, index) };
+		if (texture == nullptr)
+		{
+			return false;
+		}
+		outTexture = EffectiveTexture(index);
+		return true;
+	}
+
+	bool ResMaterial::ClearParameterValues() noexcept
+	{
+		if (!IsDynamicInstance())
+		{
+			return false;
+		}
+		_paramBlock = DynamicParent()->_paramBlock;
+		_textureOverrides.assign(_textures.size(), Guid{});
+		++_dynamicGeneration;
+		return true;
+	}
+
+	bool ResMaterial::CopyParameterOverrides(const ResMaterial& other) noexcept
+	{
+		if (!IsDynamicInstance() || other._sourceHash != _sourceHash || other._paramBlock.size() != _paramBlock.size())
+		{
+			return false; // 別のグラフ構造(表が違う)は写せない
+		}
+		_paramBlock = other._paramBlock;
+		if (other._textureOverrides.size() == _textureOverrides.size())
+		{
+			_textureOverrides = other._textureOverrides;
+		}
+		++_dynamicGeneration;
+		return true;
+	}
+
+	bool ResMaterial::InterpolateParameters(const ResMaterial& a, const ResMaterial& b, const float alpha) noexcept
+	{
+		if (!IsDynamicInstance() || a._sourceHash != _sourceHash || b._sourceHash != _sourceHash
+			|| a._paramBlock.size() != _paramBlock.size() || b._paramBlock.size() != _paramBlock.size())
+		{
+			return false;
+		}
+		const float t{ alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha) };
+		for (const MaterialProductParameter& parameter : _parameters)
+		{
+			for (uint32_t c{ 0 }; c < parameter.componentCount; ++c)
+			{
+				const size_t at{ parameter.offsetInBlock + static_cast<size_t>(c) * sizeof(float) };
+				float va{}, vb{};
+				std::memcpy(&va, a._paramBlock.data() + at, sizeof(float));
+				std::memcpy(&vb, b._paramBlock.data() + at, sizeof(float));
+				const float v{ va + (vb - va) * t };
+				std::memcpy(_paramBlock.data() + at, &v, sizeof(float));
+			}
+		}
+		// テクスチャは補間できないので近い側を取る(UE も同じ扱い)。
+		const std::vector<Guid>& source{ t < 0.5f ? a._textureOverrides : b._textureOverrides };
+		if (source.size() == _textureOverrides.size())
+		{
+			_textureOverrides = source;
+		}
+		++_dynamicGeneration;
+		return true;
+	}
+
+	Guid ResMaterial::EffectiveTexture(const size_t index) const noexcept
+	{
+		if (index >= _textures.size())
+		{
+			return Guid{};
+		}
+		if (index < _textureOverrides.size() && _textureOverrides[index].IsValid())
+		{
+			return _textureOverrides[index];
+		}
+		return _textures[index].texture;
+	}
+
 	ResMaterial ResMaterial::FromParamBlock(const Guid& guid, Span<const std::byte> block)
 	{
 		ResMaterial asset{};
@@ -31,7 +245,8 @@ namespace zen
 		const std::optional<std::u8string_view> sourceHash{ view->TryResolve(product.sourceHash) };
 		const std::optional<Span<const MaterialProductTexture>> textures{ view->TryResolve(product.textures) };
 		const std::optional<Span<const MaterialProductParameter>> parameters{ view->TryResolve(product.parameters) };
-		if (!sourceHash || !textures || !parameters)
+		const std::optional<Span<const MaterialProductCollectionRef>> collections{ view->TryResolve(product.collections) };
+		if (!sourceHash || !textures || !parameters || !collections)
 		{
 			return false; // 破損参照は fail-loud(空として続行しない)
 		}
@@ -135,10 +350,20 @@ namespace zen
 			}
 		}
 
+		// Material Parameter Collection 参照表も同様(ブリッジ層が無検査で焼き込めるように)。
+		for (const MaterialProductCollectionRef& collection : *collections)
+		{
+			if (collection.offsetInBlock + sizeof(uint32_t) > _paramBlock.size() || !view->TryResolve(collection.parameterName))
+			{
+				return false;
+			}
+		}
+
 		// blob を保持してから view を張る(以後 _textures/_parameters/_sourceHash は自分の blob 内を指す)。
 		AdoptProduct(std::move(ctx.payload));
 		_textures = *textures;
 		_parameters = *parameters;
+		_collections = *collections;
 		_sourceHash = std::string_view{ reinterpret_cast<const char*>(sourceHash->data()), sourceHash->size() };
 		// _blendMode はロード先頭のモード別契約で確定済み(chunk 検証がモードに依存するため)。
 		_opacityMaskClipValue = product.opacityMaskClipValue;

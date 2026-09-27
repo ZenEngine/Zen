@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using ZenEditor.App.Config;
 using ZenEditor.Core;
+using ZenEditor.Ipc;
 
 namespace ZenEditor.App.Viewport
 {
@@ -19,8 +20,17 @@ namespace ZenEditor.App.Viewport
         /// 起動引数を組み立てる(ユーザー設定 + エディタが必ず付ける分)。
         /// パスは引用しない —— ランタイムの CommandLine は引用符を剥がさないため(空白入りパスは非対応)。
         /// </summary>
+        /// <param name="editorLinkPort">
+        /// エディタの <c>RuntimeChannel</c> が実際に bind したポート。0(listen 失敗)なら <c>--editorlink</c> を付けない
+        /// = ランタイムはどのエディタにも繋がない(別エディタへの混線より、繋がらない方が安全)。
+        /// </param>
+        /// <param name="launchId">
+        /// この起動の LaunchId(<see cref="RuntimeChannel.RegisterEditorViewportLaunch"/>)。ランタイムは接続直後の身元
+        /// (TargetHello)でこれを名乗り、エディタは一致した接続だけを編集ビューポート(シーン同期等の固定の接続先)にする。
+        /// </param>
         public static string BuildArguments(
-            RuntimeSettings settings, bool hasProject, string projectDir, string scriptsDir, string gameAssemblyFile)
+            RuntimeSettings settings, int editorLinkPort, string launchId, bool hasProject, string projectDir, string scriptsDir,
+            string gameAssemblyFile)
         {
             string arguments = settings.RuntimeArguments;
 
@@ -40,6 +50,13 @@ namespace ZenEditor.App.Viewport
             // 埋め込みビューポート起動の印。ランタイムは窓を画面外に生成し、SetParent される前に
             // トップレベルとして一瞬既定位置に現れる「フラッシュ」を防ぐ(発見・埋め込みは可視で成立)。
             arguments = $"{arguments} --embedded";
+
+            // 接続先エディタ(ポートは起動ごとに OS 任せ。ランタイムは指定が無ければ繋がない)。
+            // 設定変更後の再起動でも同じポートを渡す(チャネルはエディタの寿命で 1 つ)。
+            if (editorLinkPort > 0)
+            {
+                arguments = $"{arguments} --editorlink={editorLinkPort} --launch={launchId} --purpose=editor";
+            }
 
             // プロジェクトルートをランタイムへ渡す(ランタイムが SetProjectDirectory → 出力が
             // {Project}/Saved に揃う。RenderGraph ダンプ/スクショの保存先がエディタと一致)。
@@ -65,18 +82,18 @@ namespace ZenEditor.App.Viewport
             || arguments.Contains("--trace", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>現在のエディタのパス構成で <see cref="BuildArguments"/> を呼ぶ。</summary>
-        public static string BuildArguments(RuntimeSettings settings) => BuildArguments(
-            settings, EditorPaths.HasProject, EditorPaths.ProjectDir,
+        public static string BuildArguments(RuntimeSettings settings, int editorLinkPort, string launchId) => BuildArguments(
+            settings, editorLinkPort, launchId, EditorPaths.HasProject, EditorPaths.ProjectDir,
             EditorPaths.ProjectScriptsDir, EditorPaths.ProjectGameAssemblyFile);
 
         /// <summary>
         /// 設定をビューポートへ反映する(次の起動から効く)。exe が解決できなければ例外
         /// (誤設定を黙って握りつぶさない。呼び出し側がログ/トーストにする)。
         /// </summary>
-        public static void Apply(ViewportService viewport, RuntimeSettings settings)
+        public static void Apply(ViewportService viewport, RuntimeSettings settings, RuntimeChannel channel)
         {
             viewport.ExePath = RuntimeLocator.ResolveRuntimeExe(settings);
-            viewport.Arguments = BuildArguments(settings);
+            viewport.Arguments = BuildArguments(settings, channel.BoundPort, channel.RegisterEditorViewportLaunch());
         }
     }
 }

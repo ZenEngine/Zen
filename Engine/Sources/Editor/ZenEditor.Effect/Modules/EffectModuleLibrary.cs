@@ -83,6 +83,25 @@ namespace ZenEditor.Effect.Modules
             return module;
         }
 
+        /// <summary>
+        /// 画面に出すモジュールのファイル名。エンジンのあるフォルダ(Engine の親)の下なら相対(<c>Engine/Content/Effects/Modules/…</c>)、
+        /// それ以外はファイル名だけ(フルパスは長く、置き場所の違う人の間で意味が無い)。
+        /// </summary>
+        public static string DisplayPath(string file)
+        {
+            string? modules = FindEngineModulesDirectory();
+            string? root = modules != null ? Directory.GetParent(modules)?.Parent?.Parent?.Parent?.FullName : null;
+            if (root != null)
+            {
+                string relative = Path.GetRelativePath(root, file);
+                if (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative))
+                {
+                    return relative.Replace('\\', '/');
+                }
+            }
+            return Path.GetFileName(file);
+        }
+
         public static string? FindEngineModulesDirectory()
         {
             foreach (string start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

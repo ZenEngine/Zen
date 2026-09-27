@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:views="clr-namespace:ZenEditor.ContentBrowser.Views"
              xmlns:vm="clr-namespace:ZenEditor.ContentBrowser.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              x:Class="ZenEditor.ContentBrowser.Views.ContentBrowser"
              PointerPressed="OnPointerPressed">
     <Grid ColumnDefinitions="220,Auto,*">
@@ -75,17 +76,44 @@
                 </Border>
             </DockPanel>
 
-            <!-- 型フィルタ(popup) + 検索 -->
+            <!-- 型フィルタ(popup) + 検索 + 表示形式(タイル / リスト) -->
             <DockPanel Grid.Row="1" Margin="4,0,4,4">
-                <Button DockPanel.Dock="Left" Content="Filter" Padding="10,4" Margin="0,0,4,0"
+                <!-- 表示オプション(UE の View Options と同じ置き場): 表示形式とサムネイルの大きさ。選んだ設定は保存される。 -->
+                <DropDownButton x:Name="ViewOptionsButton" DockPanel.Dock="Right" Content="表示" Padding="10,4" Margin="4,0,0,0"
+                                VerticalAlignment="Center" ToolTip.Tip="表示形式(タイル / リスト)とサムネイルの大きさ">
+                    <DropDownButton.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                            <ui:MenuSectionHeader Title="表示形式" />
+                            <MenuItem Header="タイル" ToggleType="Radio" GroupName="cbView"
+                                      IsChecked="{Binding !AssetViewModel.IsListView, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.ShowTilesCommand}" />
+                            <MenuItem Header="リスト" ToggleType="Radio" GroupName="cbView"
+                                      IsChecked="{Binding AssetViewModel.IsListView, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.ShowListCommand}" />
+                            <ui:MenuSectionHeader Title="サムネイルの大きさ" />
+                            <MenuItem Header="小" ToggleType="Radio" GroupName="cbSize"
+                                      IsChecked="{Binding AssetViewModel.IsSmallThumbnails, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.SetThumbnailSizeCommand}" CommandParameter="{x:Static vm:AssetThumbnailSize.Small}" />
+                            <MenuItem Header="中" ToggleType="Radio" GroupName="cbSize"
+                                      IsChecked="{Binding AssetViewModel.IsMediumThumbnails, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.SetThumbnailSizeCommand}" CommandParameter="{x:Static vm:AssetThumbnailSize.Medium}" />
+                            <MenuItem Header="大" ToggleType="Radio" GroupName="cbSize"
+                                      IsChecked="{Binding AssetViewModel.IsLargeThumbnails, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.SetThumbnailSizeCommand}" CommandParameter="{x:Static vm:AssetThumbnailSize.Large}" />
+                            <MenuItem Header="特大" ToggleType="Radio" GroupName="cbSize"
+                                      IsChecked="{Binding AssetViewModel.IsHugeThumbnails, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.SetThumbnailSizeCommand}" CommandParameter="{x:Static vm:AssetThumbnailSize.Huge}" />
+                        </MenuFlyout>
+                    </DropDownButton.Flyout>
+                </DropDownButton>
+                <DropDownButton DockPanel.Dock="Left" Content="Filter" Padding="10,4" Margin="0,0,4,0"
                         VerticalAlignment="Center" VerticalContentAlignment="Center"
-                        HorizontalContentAlignment="Center"
                         ToolTip.Tip="Filter by asset type">
-                    <Button.Flyout>
+                    <DropDownButton.Flyout>
                         <!-- 内容は Opening でコードビハインドが SearchPalette(チェックモード)を組んで差し込む。 -->
                         <Flyout Placement="Bottom" Opening="OnFilterFlyoutOpening" />
-                    </Button.Flyout>
-                </Button>
+                    </DropDownButton.Flyout>
+                </DropDownButton>
                 <TextBox Classes="search" VerticalAlignment="Center" Watermark="Search assets…" Text="{Binding SearchText}" />
             </DockPanel>
 

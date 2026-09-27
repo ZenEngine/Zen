@@ -29,6 +29,9 @@ namespace ZenEditor.Material.Cook
         /// <summary>テクスチャ参照表。</summary>
         public required List<ZenEditor.Generated.Cpp.MaterialProductTextureData> Textures { get; init; }
 
+        /// <summary>Material Parameter Collection の参照表(MaterialParameterCollection.md)。</summary>
+        public required List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> Collections { get; init; }
+
         /// <summary>
         /// G-Buffer 直描き PS。**Opaque/Masked のときだけ**非 null(半透明はモード別ロード契約で
         /// G-Buffer 系 chunk 自体が不在 = ランタイム ResMaterial は forward だけを必須検証する)。
@@ -137,7 +140,8 @@ namespace ZenEditor.Material.Cook
             byte[] paramBlock = BuildParamBlock(
                 compiled,
                 out List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
-                out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures);
+                out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures,
+                out List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> collections);
 
             // ---- SingleLayerWater: 水テンプレート PS だけを焼く(product 上は forward chunk =
             //      ランタイムのロード契約は半透明と同じ forward-only。WPO 非対応 = 頂点変位はエンジン FFT)。
@@ -156,6 +160,7 @@ namespace ZenEditor.Material.Cook
                     ParamBlock = paramBlock,
                     Parameters = parameters,
                     Textures = textures,
+                    Collections = collections,
                     PixelShader = null,
                     ResolveShader = null,
                     ForwardShader = waterDxil,
@@ -209,6 +214,7 @@ namespace ZenEditor.Material.Cook
                     ParamBlock = paramBlock,
                     Parameters = parameters,
                     Textures = textures,
+                    Collections = collections,
                     PixelShader = null,
                     ResolveShader = null,
                     ForwardShader = forwardDxil,
@@ -287,6 +293,7 @@ namespace ZenEditor.Material.Cook
                 ParamBlock = paramBlock,
                 Parameters = parameters,
                 Textures = textures,
+                Collections = collections,
                 PixelShader = dxil,
                 ResolveShader = resolveDxil,
                 ForwardShader = null,
@@ -342,6 +349,8 @@ namespace ZenEditor.Material.Cook
             };
             product.Textures.AddRange(textures);
             product.Parameters.AddRange(bake.Parameters);
+            // Material Parameter Collection の参照表(コレクション資産は Hard import = 呼び側の imports に含める)。
+            product.Collections.AddRange(bake.Collections);
             byte[] payload = product.Build();
 
             var header = new AssetFileHeader
@@ -356,6 +365,7 @@ namespace ZenEditor.Material.Cook
             // 参照テクスチャをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが
             // これを見て被参照アセットを自動ロードする(ResourceManager::LoadResource)。
             header.Imports.AddRange(imports
+                .Concat(bake.Collections.Select(c => c.Collection))
                 .Where(id => id.IsValid)
                 .Distinct()
                 .Select(id => new AssetImport(id, AssetRefKind.Hard)));
@@ -440,10 +450,12 @@ namespace ZenEditor.Material.Cook
         private static byte[] BuildParamBlock(
             SlangCompileResult compiled,
             out List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
-            out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures)
+            out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures,
+            out List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> collections)
         {
             parameters = new List<ZenEditor.Generated.Cpp.MaterialProductParameterData>();
             textures = new List<ZenEditor.Generated.Cpp.MaterialProductTextureData>();
+            collections = new List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData>();
 
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
@@ -477,6 +489,18 @@ namespace ZenEditor.Material.Cook
                     AddressOverride = (byte)binding.SamplerOverride,
                 });
                 writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
+            }
+            // Material Parameter Collection の参照欄(宣言順 = パラメータ → テクスチャ → コレクション)。
+            // ランタイム(MaterialBindingCache)が「コレクションバッファ SRV + レジスタ index」を書く。invalid = 0 で読む。
+            foreach (MaterialCollectionBinding binding in compiled.Collections)
+            {
+                collections.Add(new ZenEditor.Generated.Cpp.MaterialProductCollectionRefData
+                {
+                    OffsetInBlock = (uint)stream.Position,
+                    Collection = binding.Collection,
+                    ParameterName = binding.ParameterName,
+                });
+                writer.Write(0xFFFFFFFFu);
             }
             if (stream.Length == 0)
             {

@@ -111,11 +111,14 @@
                                     <Grid ColumnDefinitions="*,Auto">
                                         <!-- 見出し+未保存印は左寄せの内側 Grid にまとめる。左寄せなので * 列は見出しの幅に縮み、
                                              * は見出しの真横に付く。幅が足りないときだけ * 列が詰まって見出しが省略される(印は残る)。 -->
-                                        <Grid Grid.Column="0" ColumnDefinitions="*,Auto" HorizontalAlignment="Left">
-                                            <TextBlock Grid.Column="0" Classes="tabTitle" Text="{Binding Title}"
+                                        <Grid Grid.Column="0" ColumnDefinitions="Auto,*,Auto" HorizontalAlignment="Left">
+                                            <Image Grid.Column="0" Name="PART_TabIcon" Source="{Binding Icon}"
+                                                   Width="16" Height="16" Margin="0,0,6,0" Stretch="Uniform"
+                                                   VerticalAlignment="Center" IsVisible="{Binding HasIcon}" />
+                                            <TextBlock Grid.Column="1" Classes="tabTitle" Text="{Binding Title}"
                                                        FontSize="12" VerticalAlignment="Center"
                                                        TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Grid.Column="1" Classes="tabDirty" Text="*" Name="PART_DirtyMark"
+                                            <TextBlock Grid.Column="2" Classes="tabDirty" Text="*" Name="PART_DirtyMark"
                                                        FontSize="12" VerticalAlignment="Center" Margin="2,0,6,0"
                                                        IsVisible="{Binding IsDirty}" ToolTip.Tip="未保存の編集があります" />
                                         </Grid>

@@ -542,6 +542,11 @@ namespace zen
 			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
 		}
 
+		// Material Parameter Collection の値(スクリプトの書き換え)を GPU 側の正本へ写す(コピーは CollectNode の Flush)。
+		_bridge.SyncMaterialParameterCollections();
+		// Dynamic Material Instance の値(スクリプトの Set*ParameterValue)も同じ流儀で登録済みブロックへ写す。
+		_bridge.SyncDynamicMaterials();
+
 		RenderFrameContext frame{};
 		frame.frameIndex = frameIndex;
 		frame.animation = animation;

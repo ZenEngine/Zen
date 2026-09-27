@@ -1,3 +1,4 @@
+using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -26,10 +27,14 @@ namespace ZenEditor.Ipc
 
     /// <summary>
     /// エディタ⇔ランタイムの生 TCP チャネル(全二重・長さ前置きフレーム)。gRPC を置き換える最小実装。
-    /// エディタが listen、ランタイム(Zen-Entry.exe)が connect。1 接続で双方向に流す。
+    /// エディタが listen、ランタイム(Zen-Entry.exe)が connect。**接続は複数**あり得る(接続 1 本 = 1 <see cref="RuntimeTarget"/>。
+    /// 最初の 1 通 TargetHello で身元を確定する)。既存の <see cref="On{T}"/> / SendXxx / <see cref="RuntimeConnected"/> は
+    /// **編集ビューポート(固定の接続先)**が宛先。操作対象(ユーザーが選ぶ)向けは RuntimeChannel.Targets.cs。
+    /// ポートは固定しない(既定 0 = OS 任せ)。起動するランタイムへ <see cref="BoundPort"/> を
+    /// <c>--editorlink=&lt;port&gt;</c> で渡す(Docs/Design/RuntimeTargets.md §4。固定ポートは複数エディタで混線する)。
     /// フレーム: <c>[int32 payloadLen][int32 msgType][payload]</c>(リトルエンディアン)。
     /// 本文は ZPRB blob(C++ EditorLinkMessages.h が単一真実。生成 Writer/Reader を使い手書き
-    /// エンコード/デコードはしない)。例外: Hello=素の UTF-8、SceneSync=専用 op ストリーム。
+    /// エンコード/デコードはしない)。
     /// ランタイム未接続でも例外で落ちないよう全てベストエフォート。
     /// </summary>
     public sealed partial class RuntimeChannel : IAsyncDisposable
@@ -37,7 +42,7 @@ namespace ZenEditor.Ipc
         // メッセージ種別の中央 enum は**廃止**: フレームの type スロットは typeKey(ZNSTRUCT 完全修飾名の
         // FNV-1a。生成 Writer/Reader の TypeKey 定数=C++ ProductTraits<T>::kTypeKey と同値)。
         // 中央採番も予約キーも無いので、プラグイン/新モジュールはメッセージ struct を宣言して
-        // ハンドラを足すだけでよい(ハンドシェイク=TCP 接続そのもの)。
+        // ハンドラを足すだけでよい(最初の 1 通だけは身元 TargetHello と決まっている)。
 
         /// <summary>
         /// ギズモ操作の段階(C++ <c>GizmoTransformPhase</c> と一致)。
@@ -61,17 +66,20 @@ namespace ZenEditor.Ipc
         /// <summary>フレーム上限違反(受信=切断、送信=拒否)の通知。ログ用。</summary>
         public event Action<string>? FrameRejected;
 
-        /// <summary>listen ポート。0 で OS 任せ(テスト用。実際の値は <see cref="BoundPort"/>)。</summary>
-        public int Port { get; init; } = 51234;
+        /// <summary>listen ポート。既定 0 = OS 任せ(実際の値は <see cref="BoundPort"/>)。</summary>
+        public int Port { get; init; }
 
         /// <summary>実際に bind されたポート(0 なら未起動)。</summary>
         public int BoundPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
 
-        /// <summary>ランタイムが接続したとき(accept スレッドで呼ばれる。<see cref="ConnectionEpoch"/> は発火前に進んでいる)。</summary>
+        /// <summary>
+        /// 編集ビューポートのランタイムが接続したとき(身元確認後・受信スレッドで呼ばれる。<see cref="ConnectionEpoch"/> は
+        /// 発火前に進んでいる)。他のターゲットの接続は <c>TargetsChanged</c>。
+        /// </summary>
         public event Action? RuntimeConnected;
 
         /// <summary>
-        /// 接続エポック(accept ごとに 1 増える。0 = 一度も接続していない)。ランタイム側の採番(ストローク id 等)は
+        /// 接続エポック(編集ビューポートの接続ごとに 1 増える。0 = 一度も接続していない)。ランタイム側の採番(ストローク id 等)は
         /// 再接続で 1 からやり直すので、受け手はこれを鍵に混ぜて前の接続の残りと区別する。
         /// </summary>
         public long ConnectionEpoch => Interlocked.Read(ref _connectionEpoch);
@@ -90,24 +98,32 @@ namespace ZenEditor.Ipc
         // <see cref="On{T}"/> を直接呼ぶ — C++ 側 Messages().Register<T> と対称。record への詰め替えは無い。
 
         private TcpListener? _listener;
-        private NetworkStream? _stream;
         private readonly CancellationTokenSource _cts = new();
-        private readonly SemaphoreSlim _writeLock = new(1, 1);
 
-        /// <summary>listen を開始する(ベストエフォート。失敗してもエディタは継続)。</summary>
-        public void Start()
+        /// <summary>
+        /// listen を開始する。失敗してもエディタは継続するが、**黙らない**: false を返し理由を
+        /// <see cref="StartError"/> に残す(呼び出し側がエラー表示する。ランタイムには --editorlink を渡さない)。
+        /// </summary>
+        public bool Start()
         {
             try
             {
                 _listener = new TcpListener(IPAddress.Loopback, Port);
                 _listener.Start();
+                StartError = null;
                 _ = AcceptLoopAsync(_cts.Token);
+                return true;
             }
-            catch
+            catch (Exception ex)
             {
                 _listener = null;
+                StartError = ex.Message;
+                return false;
             }
         }
+
+        /// <summary>直近の <see cref="Start"/> が失敗した理由(成功/未実行なら null)。</summary>
+        public string? StartError { get; private set; }
 
         private async Task AcceptLoopAsync(CancellationToken ct)
         {
@@ -123,54 +139,8 @@ namespace ZenEditor.Ipc
                     break; // listener 停止 / キャンセル。
                 }
 
-                _stream = client.GetStream();
-                long epoch = Interlocked.Increment(ref _connectionEpoch);
-                RuntimeConnected?.Invoke();
-                _ = ReadLoopAsync(client, _stream, epoch, ct);
-            }
-        }
-
-        private async Task ReadLoopAsync(TcpClient client, NetworkStream stream, long epoch, CancellationToken ct)
-        {
-            var header = new byte[8];
-            try
-            {
-                while (!ct.IsCancellationRequested)
-                {
-                    await stream.ReadExactlyAsync(header, ct);
-                    int length = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0, 4));
-                    int type = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4, 4));
-                    if (length < 0 || length > MaxFrameBytes)
-                    {
-                        // 不正長は切断(無検証で配列確保すると巨大長で OOM、負数で例外)。
-                        FrameRejected?.Invoke($"inbound frame length {length} out of range");
-                        break;
-                    }
-
-                    byte[] payload = length > 0 ? new byte[length] : Array.Empty<byte>();
-                    if (length > 0)
-                    {
-                        await stream.ReadExactlyAsync(payload, ct);
-                    }
-                    // Dispatch は同期(ハンドラはこのスレッドで走る)なので、その間だけエポックを立てる。
-                    t_dispatchEpoch = epoch;
-                    try
-                    {
-                        Dispatch(unchecked((uint)type), payload);
-                    }
-                    finally
-                    {
-                        t_dispatchEpoch = 0;
-                    }
-                }
-            }
-            catch
-            {
-                // 切断 / キャンセル。
-            }
-            finally
-            {
-                client.Dispose();
+                // 接続ごとに独立した受信ループ(身元確認 → 配送)。RuntimeChannel.Targets.cs。
+                _ = RunSessionAsync(client, ct);
             }
         }
 
@@ -200,15 +170,6 @@ namespace ZenEditor.Ipc
 
         /// <summary>型 <typeparamref name="T"/> のハンドラを外す。</summary>
         public void Off<T>() where T : IZenIpcMessage<T> => _handlers.TryRemove(T.TypeKey, out _);
-
-        private void Dispatch(uint typeKey, byte[] payload)
-        {
-            // 受け手がいなければ無視(送り手が新しい = このエディタが知らないメッセージ)。
-            if (_handlers.TryGetValue(typeKey, out Action<byte[]>? handler))
-            {
-                handler(payload);
-            }
-        }
 
         //--- シーン同期 op(旧 SceneSync ストリームを型付きメッセージへ統合。1 op = 1 フレーム)---
         // 順序は TCP + ランタイム受信キューが保証する。編集側の ChangeStamp は wire に載せない
@@ -292,14 +253,38 @@ namespace ZenEditor.Ipc
         /// 起動構成(レベル設定・プロジェクト設定の既定の Experience と既定の GameRules。全状態。Docs/Design/GameFramework.md §3)。
         /// </summary>
         public Task SendSceneGameSettingsAsync(
-            byte levelChoice, AssetId levelExperience, AssetId projectExperience, string projectDefaultRules) =>
-            SendAsync(SceneGameSettingsMsgWriter.TypeKey, new SceneGameSettingsMsgWriter
+            byte levelChoice, AssetId levelExperience, AssetId projectExperience, string projectDefaultRules,
+            IReadOnlyList<CollisionChannelInfo>? collisionChannels = null,
+            IReadOnlyList<CollisionPresetInfo>? collisionPresets = null)
+        {
+            var writer = new SceneGameSettingsMsgWriter
             {
                 LevelExperienceChoice = levelChoice,
                 LevelExperience = levelExperience,
                 ProjectExperience = projectExperience,
                 ProjectDefaultRules = projectDefaultRules,
-            }.Build());
+            };
+            // 衝突チャネル/プリセット(Docs/Design/CollisionChannels.md。全状態を毎回送る)。
+            foreach (CollisionChannelInfo channel in collisionChannels ?? Array.Empty<CollisionChannelInfo>())
+            {
+                writer.CollisionChannels.Add(new SceneCollisionChannelEntryData
+                {
+                    Name = channel.Name,
+                    Bit = channel.Bit,
+                    DefaultResponse = channel.DefaultResponse,
+                });
+            }
+            foreach (CollisionPresetInfo preset in collisionPresets ?? Array.Empty<CollisionPresetInfo>())
+            {
+                writer.CollisionPresets.Add(new SceneCollisionPresetEntryData
+                {
+                    Name = preset.Name,
+                    ObjectChannel = preset.ObjectChannel,
+                    Responses = preset.Responses,
+                });
+            }
+            return SendAsync(SceneGameSettingsMsgWriter.TypeKey, writer.Build());
+        }
 
         /// <summary>アセットパス登録(Guid → cooked 絶対パス。ホットリロードの再解決も起こす)。</summary>
         public Task SendSceneRegisterAssetPathAsync(AssetId asset, string absolutePath) =>
@@ -419,11 +404,14 @@ namespace ZenEditor.Ipc
         /// canWrite = その層に書けるか(false の間ランタイムはストロークを始めない)。
         /// </summary>
         public Task SendTerrainBrushToolAsync(bool enabled, byte mode, bool canWrite, AssetId layerId, float radius, float hardness,
-            float strength, float targetHeight, float heightAlpha, float heightUnit, bool flattenFromStart = true) =>
+            float strength, float targetHeight, float heightAlpha, float heightUnit, bool flattenFromStart = true, byte target = 0,
+            bool penPressure = false) =>
             SendAsync(TerrainBrushToolMsgWriter.TypeKey, new TerrainBrushToolMsgWriter
             {
                 Enabled = (byte)(enabled ? 1 : 0),
                 Mode = mode,
+                Target = target,
+                PenPressure = (byte)(penPressure ? 1 : 0),
                 CanWrite = (byte)(canWrite ? 1 : 0),
                 FlattenFromStart = (byte)(flattenFromStart ? 1 : 0),
                 LayerId = layerId,
@@ -434,6 +422,24 @@ namespace ZenEditor.Ipc
                 HeightAlpha = heightAlpha,
                 HeightUnit = heightUnit,
             }.Build());
+
+        /// <summary>
+        /// WorldData の u8 層 1 ノードぶん(257²)をランタイムの GPU 常駐テクスチャへ上書きする(WorldData ペイント。
+        /// ProceduralLandscape.md §13.5)。slot = 4..15(10..13 = Paint0..3)。
+        /// </summary>
+        public Task SendTerrainWorldDataUploadAsync(AssetId terrainId, uint slot, uint lod, uint gridX, uint gridZ, byte[] data)
+        {
+            var writer = new TerrainWorldDataUploadMsgWriter
+            {
+                TerrainGuid = terrainId,
+                Slot = slot,
+                Lod = lod,
+                GridX = gridX,
+                GridZ = gridZ,
+            };
+            writer.Data.AddRange(data);
+            return SendAsync(TerrainWorldDataUploadMsgWriter.TypeKey, writer.Build());
+        }
 
         /// <summary>
         /// 地形 Paint 層のセクタ差分(int16 LE 257²)を上書きする(Undo/Redo・復元)。sessionId = 直近の
@@ -582,16 +588,27 @@ namespace ZenEditor.Ipc
         /// <summary>
         /// Effect プレビューの状態(宣言的全量)。restartSeq を進めると最初から流し直す。loop = 粒が全部消えたら流し直す。
         /// floor = 足元に床を置く(深度衝突・ソフトフェードの確認用)。move = 発生源を円で動かす(移動距離で生む spawner の確認用)。
+        /// paused = シミュレーションを止める。snapshotSeq を進めると粒を読み戻して EffectPreviewSnapshotMsg で返す(属性スプレッドシート)。
         /// </summary>
-        public Task SendSetEffectPreviewStateAsync(ulong sessionId, uint restartSeq, bool loop, bool floor, bool move) =>
-            SendAsync(SetEffectPreviewStateMsgWriter.TypeKey, new SetEffectPreviewStateMsgWriter
+        public Task SendSetEffectPreviewStateAsync(ulong sessionId, uint restartSeq, bool loop, bool floor, bool move,
+            bool paused = false, uint snapshotSeq = 0, byte[]? hiddenParts = null)
+        {
+            var writer = new SetEffectPreviewStateMsgWriter
             {
                 SessionId = sessionId,
                 RestartSeq = restartSeq,
                 Loop = loop ? (byte)1 : (byte)0,
                 Floor = floor ? (byte)1 : (byte)0,
                 Move = move ? (byte)1 : (byte)0,
-            }.Build());
+                Paused = paused ? (byte)1 : (byte)0,
+                SnapshotSeq = snapshotSeq,
+            };
+            if (hiddenParts != null)
+            {
+                writer.HiddenParts.AddRange(hiddenParts); // 1 = 隠す(Hide / Solo)。空 = 全部描く
+            }
+            return SendAsync(SetEffectPreviewStateMsgWriter.TypeKey, writer.Build());
+        }
 
         /// <summary>
         /// UI レイアウトのライブプレビューの状態(宣言的全量)。markup = オーサリング JSON(同じなら作り直さない)、
@@ -616,70 +633,16 @@ namespace ZenEditor.Ipc
             return SendAsync(SetSelectionMsgWriter.TypeKey, writer.Build());
         }
 
-        private Task SendAsync(uint typeKey, byte[] payload)
-        {
-            // 破棄後(終了処理中の遅れた送信)は完了済みタスクを返す(破棄済みロックで ObjectDisposedException にしない)。
-            if (_disposed || _stream == null)
-            {
-                return Task.CompletedTask;
-            }
-            return SendCoreAsync(typeKey, payload);
-        }
-
-        private async Task SendCoreAsync(uint typeKey, byte[] payload)
-        {
-            NetworkStream? stream = _stream;
-            if (stream == null)
-            {
-                return;
-            }
-            if (payload.Length > MaxFrameBytes)
-            {
-                FrameRejected?.Invoke($"outbound frame 0x{typeKey:X8} rejected: {payload.Length} bytes exceeds {MaxFrameBytes}");
-                return;
-            }
-
-            var frame = new byte[8 + payload.Length];
-            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), payload.Length);
-            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4, 4), unchecked((int)typeKey));
-            payload.CopyTo(frame.AsSpan(8));
-
-            bool acquired = false;
-            try
-            {
-                await _writeLock.WaitAsync();
-                acquired = true;
-                await stream.WriteAsync(frame);
-                await stream.FlushAsync();
-            }
-            catch
-            {
-                // 切断 / 送信中の破棄。
-            }
-            finally
-            {
-                if (acquired)
-                {
-                    try
-                    {
-                        _writeLock.Release();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // 送信中に DisposeAsync が走った。
-                    }
-                }
-            }
-        }
+        /// <summary>編集ビューポートへ送る(既存の SendXxx の宛先)。未接続なら何もしない。</summary>
+        private Task SendAsync(uint typeKey, byte[] payload) => SendToAsync(EditorViewportTarget, typeKey, payload);
 
         public async ValueTask DisposeAsync()
         {
             _disposed = true;
             try { _cts.Cancel(); } catch { /* ignore */ }
             _listener?.Stop();
-            _stream?.Dispose();
+            CloseAllTargets();
             _cts.Dispose();
-            _writeLock.Dispose();
             await Task.CompletedTask;
         }
     }

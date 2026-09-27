@@ -24,6 +24,9 @@ namespace zen
 	struct TerrainComposedReadback;
 	class World;
 
+	/** TerrainBrushToolMsg::target の値: 5 = 植生インスタンスブラシ(§13.9)。1..4 = WorldData Paint0..3、0 = 高さ。 */
+	inline constexpr uint8_t kTerrainBrushTargetFoliage{ 5 };
+
 	/**
 	* 地形ブラシのランタイム側(ProceduralLandscape.md §3.3 L1-c)。
 	* - エディタの TerrainBrushToolMsg(宣言的全量)で有効化。有効な間は担当ビューポートの素の LMB ドラッグを
@@ -65,6 +68,10 @@ namespace zen
 			bool flattenFromStart{ true }; // 均す = ストローク開始地点の高さへ
 			Guid layerId{};
 			TerrainBrushParams params{};
+			/** 0 = 高さ(GPU で彫る)/ 1..4 = WorldData Paint0..3(スタンプをエディタへ返す。§13.5)。 */
+			uint8_t target{ 0 };
+			/** 1 = ペンの筆圧をスタンプの pressure に載せる(強さ×筆圧)。0 = 常に 1。 */
+			uint8_t penPressure{ 0 };
 		};
 		[[nodiscard]] bool EnsureSession();  // 地形を見つけてセッションを開始(済みなら true)
 		void EndSession();
@@ -74,6 +81,14 @@ namespace zen
 		* writePhysics=false = 地形の GPU 実体が差し替わった後(物理高さは新しい実体の物なので書かない)。
 		*/
 		void FinishStroke(bool writePhysics = true);
+		/** WorldData ペイント(target ≠ 0)のスタンプ列を送る(phase 0 = 今フレームぶん / 1 = ストローク終了)。 */
+		void SendPaintStamps(uint32_t phase);
+		/** 植生ブラシ(target = 5): 置く = 個体を生成して送る / 消す = スタンプを送る(§13.9)。 */
+		void SendFoliageBrush(uint32_t phase);
+		/** WorldData ペイントのストローク終了(phase 1 を送って状態を戻す。GPU の読み戻し/物理更新は無い)。 */
+		void FinishPaintStroke();
+		/** TerrainWorldDataUploadMsg: 地形 guid の常駐実体の 1 ノードへ u8 層を上書きする。 */
+		void UploadWorldData(const Guid& terrainGuid, uint32_t slot, uint32_t lod, uint32_t gridX, uint32_t gridZ, Span<const uint8_t> data);
 		/**
 		* ドラッグ中: 触ったセクタの合成高さを非同期で読み戻し、届いた分を CPU 高さ(当たりのレイマーチが読む物理高さの配列)
 		* へ書く = カーソルの当たりと円の中心が盛った面に追従する。Body の作り直しはしない(確定は FinishStroke)。
@@ -134,6 +149,9 @@ namespace zen
 		Vector3f _terrainTranslation{ 0.0f, 0.0f, 0.0f };
 		Vector3f _lastStamp{ 0.0f, 0.0f, 0.0f };
 		uint32_t _strokeId{ 0 };
+		bool _paintStroke{ false };             // WorldData ペイントのストローク中(target ≠ 0 で押した)
+		uint32_t _paintTarget{ 0 };             // 押した時点の target(離すまで変えない)
+		TerrainBrushParams _paintParams{};      // 押した時点のブラシ値
 		std::unique_ptr<TerrainHeightSampler> _sampler{}; // 交点計算用(物理高さ = ストローク終了ごとに合成結果で更新)
 		std::vector<TerrainBrushStamp> _frameStamps{};
 		std::vector<TerrainComposedReadback> _asyncHeights{}; // TrackStrokeHeights の受け皿(毎フレーム使い回す)

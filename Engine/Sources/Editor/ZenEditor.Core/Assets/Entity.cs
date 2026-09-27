@@ -27,6 +27,13 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         public bool Visible { get; set; } = true;
 
+        /// <summary>
+        /// アウトライナーのフォルダ(Docs/Design/OutlinerFolders.md)。<c>/</c> 区切りのパス、空 = フォルダ無し。
+        /// **エディタ専用の整理**: transform の親子にも、ランタイム/cook にも影響しない。状態(ロック/非表示等)も持たない。
+        /// 意味を持つのはルート(親無し)のエンティティだけ(子は親の下に出る)。編集は <c>SetEntityFolder</c>(Undo 可)経由。
+        /// </summary>
+        public string FolderPath { get; set; } = string.Empty;
+
         /// <summary>「Type」列に出す種別ラベル(例: コンポーネント/クラス名)。空なら既定推定。</summary>
         public string TypeLabel { get; set; } = string.Empty;
 

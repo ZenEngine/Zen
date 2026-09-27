@@ -73,32 +73,8 @@ namespace zen
 		ZNPROPERTY(Field = 15)
 		uint32_t displayVelocity{ kEffectNoOffset }; // float3(速度方向に伸ばすときだけ)
 
-		/** 見た目: 0 = Sprite。facing: 0 = カメラ正対 / 1 = 速度方向。 */
+		/** フリップブックのコマ番号(Renderer に SubUV の格子があるときだけ表示 SoA に載る)。 */
 		ZNPROPERTY(Field = 16)
-		uint32_t lookKind{ 0 };
-
-		ZNPROPERTY(Field = 17)
-		uint32_t facing{ 0 };
-
-		/**
-		* マテリアル(AssetId の Guid。無効 = 組み込みの丸いスプライト)。Translucent/Additive のマテリアルの粒用 PS
-		* (MaterialProduct::particleShaderChunk)で描く。粒の色はマテリアルグラフの Particle Color ノードで読む。
-		*/
-		ZNPROPERTY(Field = 18)
-		Guid material{};
-
-		/** ソフトフェードの距離(m)。0 = しない。 */
-		ZNPROPERTY(Field = 19)
-		float softFadeDistance{ 0.25f };
-
-		/** SubUV フリップブックの列数・行数(1×1 = しない)。コマ番号は表示属性 SubUVIndex(displaySubUV)。 */
-		ZNPROPERTY(Field = 20)
-		uint32_t subUVColumns{ 1 };
-
-		ZNPROPERTY(Field = 21)
-		uint32_t subUVRows{ 1 };
-
-		ZNPROPERTY(Field = 22)
 		uint32_t displaySubUV{ kEffectNoOffset }; // float(SubUVIndex)
 
 		/**
@@ -108,23 +84,88 @@ namespace zen
 		* - placement*: 親 Effect ローカルへの変換の列(軸 X / Y / Z = 回転 × スケール、位置)。cook が計算した行列をそのまま運ぶ。
 		*   Part の変換 = インスタンスの変換 × Matrix44f::FromColumns(配置)。
 		*/
-		ZNPROPERTY(Field = 23)
+		ZNPROPERTY(Field = 17)
 		uint32_t seedSalt{ 0 };
 
-		ZNPROPERTY(Field = 24)
+		ZNPROPERTY(Field = 18)
 		uint32_t inputBase{ 0 };
 
-		ZNPROPERTY(Field = 25)
+		ZNPROPERTY(Field = 19)
 		Vector3f placementAxisX{ 1.0f, 0.0f, 0.0f };
 
-		ZNPROPERTY(Field = 26)
+		ZNPROPERTY(Field = 20)
 		Vector3f placementAxisY{ 0.0f, 1.0f, 0.0f };
 
-		ZNPROPERTY(Field = 27)
+		ZNPROPERTY(Field = 21)
 		Vector3f placementAxisZ{ 0.0f, 0.0f, 1.0f };
 
-		ZNPROPERTY(Field = 28)
+		ZNPROPERTY(Field = 22)
 		Vector3f placementPosition{};
+
+		/** Ribbon Renderer の並べ替えが読む保存属性 SoA の先頭(UniqueId は常にある。RibbonId は書く module があるときだけ)。 */
+		ZNPROPERTY(Field = 23)
+		uint32_t storedUniqueId{ kEffectNoOffset };
+
+		ZNPROPERTY(Field = 24)
+		uint32_t storedRibbonId{ kEffectNoOffset };
+	};
+
+	/**
+	* Renderer 1 つ = Part の粒(表示 SoA)を読んで描く方法(EffectSystem.md §3-2)。Part が粒の生成とシミュレーションを持ち、
+	* Renderer は読むだけ(同じ Part に何個あっても粒の数・更新処理は増えない)。並び = 描画順(半透明の前後)。
+	* 無効な Renderer は cook が落とす。
+	*/
+	ZNSTRUCT(Product)
+	struct EffectProductRenderer final
+	{
+		/** 読む Part(EffectProduct::parts の番号)。 */
+		ZNPROPERTY(Field = 1)
+		uint32_t part{ 0 };
+
+		/** 見た目: 0 = Sprite。facing: 0 = カメラ正対 / 1 = 速度方向。 */
+		ZNPROPERTY(Field = 2)
+		uint32_t kind{ 0 };
+
+		ZNPROPERTY(Field = 3)
+		uint32_t facing{ 0 };
+
+		/**
+		* マテリアル(AssetId の Guid。無効 = 組み込みの丸いスプライト)。Translucent/Additive のマテリアルの粒用 PS
+		* (MaterialProduct::particleShaderChunk)で描く。粒の色はマテリアルグラフの Particle Color ノードで読む。
+		*/
+		ZNPROPERTY(Field = 4)
+		Guid material{};
+
+		/** ソフトフェードの距離(m)。0 = しない。 */
+		ZNPROPERTY(Field = 5)
+		float softFadeDistance{ 0.25f };
+
+		/** SubUV フリップブックの列数・行数(1×1 = しない)。コマ番号は Part の表示属性 SubUVIndex(displaySubUV)。 */
+		ZNPROPERTY(Field = 6)
+		uint32_t subUVColumns{ 1 };
+
+		ZNPROPERTY(Field = 7)
+		uint32_t subUVRows{ 1 };
+
+		/** 粒のサイズに掛ける倍率(表示属性 Size × これ)。 */
+		ZNPROPERTY(Field = 8)
+		float sizeScale{ 1.0f };
+
+		/** Mesh Renderer(kind = 1)が置くメッシュ(AssetId の Guid。無効 = 描かない)。facing は向き(0 速度 / 1 ワールド / 2 カメラ)。 */
+		ZNPROPERTY(Field = 9)
+		Guid mesh{};
+
+		/** Mesh Renderer の indexed draw 引数の枠(Part 内で 0..3。cook が振る。EffectSimulation.slang EFFECT_ARGS_MESH_DRAW)。 */
+		ZNPROPERTY(Field = 10)
+		uint32_t drawSlot{ 0 };
+
+		/** 1 = ライティングを受ける(粒の色 = 反射率。太陽 + スカイ + ローカルライト)。 */
+		ZNPROPERTY(Field = 11)
+		uint32_t lit{ 0 };
+
+		/** Ribbon Renderer(kind = 2): 帯 1 本あたりのテクスチャの繰り返し数(u)。 */
+		ZNPROPERTY(Field = 12)
+		float uvTiles{ 1.0f };
 	};
 
 	/** 親の Input の 16B スロットを、参照の Input ブロックへ写す 1 件(EffectSystem.md §1-1)。 */
@@ -207,5 +248,9 @@ namespace zen
 		/** 親の Input を書いたら一緒に書く参照の Input スロット(型は cook で同じと確認済み)。 */
 		ZNPROPERTY(Field = 11)
 		ProductSpan<EffectProductInputCopy> inputCopies{};
+
+		/** 描き方(EffectSystem.md §3-2)。並び = 描画順。参照から展開した Part の Renderer も含む。 */
+		ZNPROPERTY(Field = 12)
+		ProductSpan<EffectProductRenderer> renderers{};
 	};
 }

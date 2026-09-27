@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace ZenEditor.Core.Sync
 {
@@ -13,6 +14,12 @@ namespace ZenEditor.Core.Sync
 
         /// <summary>プロジェクトの既定の GameRules(C# の型の正典名。空 = エンジン標準)。</summary>
         string ProjectDefaultRules { get; }
+
+        /// <summary>衝突チャネル(Config/Collision.toml。空 = 設定なし)。</summary>
+        IReadOnlyList<CollisionChannelInfo> CollisionChannels { get; }
+
+        /// <summary>衝突プリセット。</summary>
+        IReadOnlyList<CollisionPresetInfo> CollisionPresets { get; }
 
         /// <summary>設定が変わった(保存された)とき。</summary>
         event Action? Changed;

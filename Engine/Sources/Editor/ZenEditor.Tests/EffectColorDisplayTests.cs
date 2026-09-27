@@ -28,7 +28,7 @@ namespace ZenEditor.Tests
             EffectModuleParam after = Parse("[Param] [LinearColor] float4 tint = float4(4.0, 2.0, 1.0, 1.0);", diagnostics)!.Params.Single();
             EffectModuleParam before = Parse("[LinearColor] [Param] float3 tint;", diagnostics)!.Params.Single();
             EffectModuleParam plain = Parse("[Param] float4 tint;", diagnostics)!.Params.Single();
-            Assert.Empty(diagnostics.Where(d => d.Severity == EffectDiagnosticSeverity.Error));
+            Assert.DoesNotContain(diagnostics, d => d.Severity == EffectDiagnosticSeverity.Error);
             Assert.Equal(EffectValueDisplay.LinearColor, after.Display);
             Assert.Equal(new Vector4(4f, 2f, 1f, 1f), after.Default);
             Assert.Equal(EffectValueDisplay.LinearColor, before.Display);

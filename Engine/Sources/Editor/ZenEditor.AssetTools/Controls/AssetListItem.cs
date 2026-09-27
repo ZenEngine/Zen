@@ -49,6 +49,19 @@ namespace ZenEditor.AssetTools.Controls
         /// <summary>サムネが無いときのフォールバックグリフ。</summary>
         public string Glyph => "📄";
 
+        /// <summary>置き場所のフォルダ(表示パスの親。例: /Game/Hoge)。プレースホルダは空。</summary>
+        public string Location
+        {
+            get
+            {
+                int slash = DisplayPath.LastIndexOf('/');
+                return slash > 0 ? DisplayPath.Substring(0, slash) : string.Empty;
+            }
+        }
+
+        /// <summary>行表示の 2 行目(型 · 場所。<see cref="AssetRow.FormatSubtitle"/> の書式)。</summary>
+        public string RowSubtitle => IsPlaceholder ? string.Empty : AssetRow.FormatSubtitle(TypeName, Location);
+
         /// <summary>ツールチップ(パス + 型)。プレースホルダは null(出さない)。</summary>
         public string? Tooltip => IsPlaceholder ? null
             : TypeName != null ? $"{DisplayPath}\n{TypeName}" : DisplayPath;

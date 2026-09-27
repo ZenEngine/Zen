@@ -69,6 +69,8 @@ namespace ZenEditor.Operations
         public const int EditorNotConnected = 3;
         public const int EvalException = 4;
         public const int Timeout = 5;
+        /// <summary>実行方針(IOperationPolicy)で拒否された(AgentOperations.md §8)。</summary>
+        public const int PolicyDenied = 6;
     }
 
     /// <summary>operation の失敗。メッセージは利用者向け、<see cref="ExitCode"/> は CLI の終了コード。</summary>
@@ -81,5 +83,8 @@ namespace ZenEditor.Operations
         }
 
         public int ExitCode { get; }
+
+        /// <summary>次に何を試すか(AgentOperations.md §1。AI が自己修正するための 1 文。無ければ null)。</summary>
+        public string? Hint { get; init; }
     }
 }

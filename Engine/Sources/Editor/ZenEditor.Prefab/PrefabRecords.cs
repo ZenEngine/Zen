@@ -61,6 +61,13 @@ namespace ZenEditor.Prefab
         [ZnProperty]
         public int Index { get; set; }
 
+        /// <summary>
+        /// 配置ルートのアウトライナーのフォルダ(<see cref="Core.Assets.Entity.FolderPath"/>)。派生個体はレベル側に保存されない
+        /// ので、配置の置き場所の一部としてここで持つ。旧ファイルは省略 = フォルダ無し。
+        /// </summary>
+        [ZnProperty]
+        public string FolderPath { get; set; } = string.Empty;
+
         /// <summary>値の上書き(葉の単位)。</summary>
         [ZnProperty]
         public List<PropertyOverrideRecord> Properties { get; set; } = new();

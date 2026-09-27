@@ -1,5 +1,6 @@
 using System.Collections;
 using Avalonia.Controls;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace ZenEditor.UI
@@ -15,6 +16,13 @@ namespace ZenEditor.UI
         /// <summary>タブ見出し(アセット名等)。ホスト窓のタイトルにも反映される。</summary>
         [ObservableProperty]
         public partial string Title { get; set; } = string.Empty;
+
+        /// <summary>見出しの先頭に表示するアイコン。未指定なら余白も確保しない。</summary>
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(HasIcon))]
+        public partial IImage? Icon { get; set; }
+
+        public bool HasIcon => Icon != null;
 
         /// <summary>
         /// このタブがアクティブな間、ホストのメニューバーに出す項目

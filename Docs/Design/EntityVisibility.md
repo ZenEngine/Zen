@@ -15,7 +15,7 @@
 | C# モデル/永続 | `Entity.Visible` / `EntityRecord.Visible`(省略=true)/ `SetEntityVisible`(Kind=VisibilityChanged, Undo 可) |
 | C# 一時非表示 | `IEntityVisibilityService`(Core 契約+既定実装。document 外=Dirty/Undo/保存なし。シーン切替で破棄。階層合成の導出もここ)。SceneSyncService が購読して送信、スナップショットでも送る |
 | Outliner | セルは状態を持たず行 VM にバインド(`IsHiddenInHierarchy`/`IsHiddenByAncestor`/`IsPersistentlyHidden`/`ToggleVisibilityCommand`)。H=Hide Selected / Ctrl+H=Show All / 右クリック Isolate。永続非表示は名前斜体 |
-| Details | Entity ヘッダに「Visible」チェック(永続。Undo 可) |
+| Details | Entity ヘッダに「Visible in Game」チェック(永続。Undo 可) |
 | C# スクリプト | `Entity.Visible { get; set; }` / `Entity.IsVisibleInHierarchy`(interop v16) |
 | Mock | `SceneComponent.bVisible` 撤去 |
 
@@ -67,7 +67,7 @@ World が導出:
 ```
 
 - **目アイコン = EditorHidden**(UE の一時非表示 / Unity の SceneVisibility と同じ扱い)。
-- **Details パネルの「Visible」チェック = Visible**(永続)。
+- **Details パネルの「Visible in Game」チェック = Visible**(永続。ラベルは Outliner の目=一時非表示と区別するためゲーム可視だと明示する)。
 - 目アイコンは **`!VisibleInHierarchy` を表示**(親が隠れていれば子も閉じ目・薄色)。クリックは自分の EditorHidden だけを反転(UE/Unity 同様)。
 - コンポーネント単位の可視性(メッシュだけ隠してライトは残す)は**今回スコープ外**。将来やるなら `EntityComponent::_enabled` を足し、§4 の漏斗の 2 行目に `component.IsEnabled()` を足すだけで全型に効く(feature 側は依然無改造)。
 
@@ -132,7 +132,7 @@ if (!entity.IsVisibleInHierarchy()) { RemoveEntity(id); /* 子は下の再帰で
 - `SceneChanges.cs`: `SetEntityVisible : ISceneChange`(RenameEntity 同型。Kind は新設 `VisibilityChanged`)。`SceneSyncService` の Msg 変換と `RuntimeSceneSyncBridge` の送信を追加。
 - Prefab: `Visible` は通常フィールドとして差分保存に乗る(DerivedFrom の疎な差分の 1 項目)。
 - **EditorHidden は EntityDocument に入れない**(Undo 履歴を汚さない・Dirty にしない)。`ISceneVisibilityService`(Core 契約、App 実装)に `HashSet<EntityId>` を **レベル(document)単位**で持つ。レベル閉じで破棄。IPC は同じ `SceneSetVisibilityMsg` を送る。将来 Unity 同様に Saved/ へ保存するなら service 内で閉じる。
-- Details パネル: Entity ヘッダ部に「Visible」チェック(永続)。Mock スキーマの `bVisible` は撤去。
+- Details パネル: Entity ヘッダ部に「Visible in Game」チェック(永続)。Mock スキーマの `bVisible` は撤去。
 
 ### 5-2. Outliner
 

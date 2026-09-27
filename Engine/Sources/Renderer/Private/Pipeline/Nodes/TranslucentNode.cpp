@@ -14,6 +14,9 @@ namespace zen
 	{
 		builder.Phase(RenderPhase::BeforeTransparents, 20)
 			.Requires<DrawListsProduct>().Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Optional<PathTracerStateProduct>()
+			// ライティングを受ける粒(Renderer.Lit)の照明資源(無ければ無効 index のまま = 太陽 / 影 / ライトの項が落ちる)。
+			.Optional<ShadowMapsProduct>().Optional<LightInputsProduct>().Optional<ClusterGridProduct>().Optional<CloudShadowProduct>()
+			.Optional<SunTransmittanceProduct>()
 			.Modifies<SceneColorProduct>();
 	}
 
@@ -40,7 +43,23 @@ namespace zen
 		{
 			return;
 		}
-		ctx.Write<SceneColorProduct>(_translucentPass->AddPass(ctx.graph, sceneColorIn, sceneDepthIn, ctx.view, drawLists.translucent));
+		const ShadowMapsProduct::Type shadowMaps{ OptionalProduct<ShadowMapsProduct>(ctx) };
+		const LightInputsProduct::Type lightInputs{ OptionalProduct<LightInputsProduct>(ctx) };
+		TranslucentLightingInputs lighting{};
+		lighting.sun = shadowMaps.sun;
+		lighting.local = shadowMaps.local;
+		lighting.cloudShadow = OptionalProduct<CloudShadowProduct>(ctx);
+		lighting.clusterGrid = OptionalProduct<ClusterGridProduct>(ctx);
+		lighting.pointLights = lightInputs.pointLights;
+		lighting.spotLights = lightInputs.spotLights;
+		lighting.directionalLights = lightInputs.directionalLights;
+		lighting.skyIrradianceShSrv = lightInputs.skyIrradianceShSrv;
+		lighting.sunTransmittance = OptionalProduct<SunTransmittanceProduct>(ctx).camera;
+		if (shadowMaps.csmRenderer != nullptr && shadowMaps.localRenderer != nullptr)
+		{
+			lighting.shadowParams = MakeShadowLightingParams(*shadowMaps.csmRenderer, *shadowMaps.localRenderer, 0u);
+		}
+		ctx.Write<SceneColorProduct>(_translucentPass->AddPass(ctx.graph, sceneColorIn, sceneDepthIn, ctx.view, drawLists.translucent, lighting));
 	}
 
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using ZenEditor.Mathematics;
 
 namespace ZenEditor.Effect.Compile
@@ -46,6 +47,7 @@ namespace ZenEditor.Effect.Compile
         public const string UniqueId = "UniqueId";
         public const string Mass = "Mass";
         public const string SubUVIndex = "SubUVIndex";
+        public const string RibbonId = "RibbonId";
 
         /// <summary>骨格(EffectSimulation.slang)が読み書きするので、常に保存する属性。</summary>
         public static readonly IReadOnlyList<string> AlwaysStored = new[] { UniqueId, BirthTime, Age, Lifetime };
@@ -64,6 +66,7 @@ namespace ZenEditor.Effect.Compile
             new(SpriteRotation, EffectValueType.Float, default, Description: "スプライトの回転(ラジアン)"),
             new(Mass, EffectValueType.Float, new Vector4(1f, 0f, 0f, 0f), Description: "質量(kg)"),
             new(SubUVIndex, EffectValueType.Float, default, Description: "フリップブックのコマ(小数は補間)"),
+            new(RibbonId, EffectValueType.Uint, default, Description: "帯の番号(Ribbon Renderer。同じ番号の粒を出生順に結ぶ。無ければ全部 1 本)"),
         };
 
         private static readonly Dictionary<string, EffectAttributeDef> ByName = BuildIndex();
@@ -80,15 +83,21 @@ namespace ZenEditor.Effect.Compile
             return map;
         }
 
-        /// <summary>Look が表示値として読む属性(表示バッファに詰める順)。</summary>
-        public static IReadOnlyList<string> RendererAttributes(EffectLook look)
+        /// <summary>
+        /// Part の Renderer が表示値として読む属性(表示バッファに詰める順)。複数の Renderer の要求の和 = Evaluate は 1 回だけ書き、
+        /// 各 Renderer はその中から自分の分を読む(Renderer を足しても更新処理は増えない)。無効な Renderer は数えない。
+        /// Position / Color / Size / SpriteRotation は常に(統計の読み戻しと組み込みスプライトが使う)。
+        /// </summary>
+        public static IReadOnlyList<string> RendererAttributes(EffectPart part)
         {
             var list = new List<string> { Position, Color, Size, SpriteRotation };
-            if (look.Kind == EffectLookKind.Sprite && look.Facing == EffectSpriteFacing.Velocity)
+            List<EffectRenderer> active = part.Renderers.Where(r => r.Enabled).ToList();
+            if (active.Any(r => r.Kind == EffectRendererKind.Sprite ? r.Facing == EffectSpriteFacing.Velocity
+                : r.Orientation == EffectMeshOrientation.Velocity))
             {
                 list.Add(Velocity);
             }
-            if (look.SubUVColumns * look.SubUVRows > 1)
+            if (active.Any(r => r.Kind == EffectRendererKind.Sprite && r.SubUVColumns * r.SubUVRows > 1))
             {
                 list.Add(SubUVIndex); // フリップブックのコマ(書くモジュールが無ければ 0 = 最初のコマ)
             }

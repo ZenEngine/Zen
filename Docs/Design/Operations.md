@@ -8,6 +8,10 @@ Zen では GUI も含めて **すべての入口が同じ operation 表を見る
 
 ## 0. 原則
 
+> エージェント(AI)向けの上位方針と拡張 API(応答 envelope の拡張・トランザクション・dryRun・差分観測・`ops.script`・実行方針・来歴・
+> 証拠の束)は [AgentOperations.md](AgentOperations.md)。ランタイム側の境界(`game.*` / `input.*` / `playtest.*`)は
+> [GameVerificationLoop.md](GameVerificationLoop.md)。本書は入口・宣言・トランスポートの正典のまま。
+
 - **単一定義**: operation は `ZenEditor.Operations` の request/response record + `[Operation]` 属性で 1 回だけ宣言する。
   CLI の引数束縛・JSON Schema・MCP ツール定義はそこから導出し、手書きの対応表を持たない。
 - **契約とハンドラの分離**: 契約(record)は依存ゼロのアセンブリに置き、ハンドラ `IOperationHandler<TReq,TRes>` は
@@ -150,6 +154,10 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
   (キュー 4、同時 1、timeout 300 フレーム)→ `ViewportCaptureReadyMsg{requestId, ok, width, height, png, error}`。
   PNG は 8MiB 上限、寸法は 1920x1080 上限(整数倍ボックス縮小)。`--view N`: 0=メイン、1..3=シーンペイン
   (`SceneViewportSubsystem::FindViewport(sessionId)`。未オープンは失敗)。`viewport.list` で一覧、`viewport.split --on|--off` で分割。
+  これは**ツール/検証用**(PNG をエディタへ返す・縮小あり)。開発中の撮影はランタイムのコンソールコマンド
+  `TakeScreenShot [name]`(Retail 以外。F9 はランタイムの全体ショートカット=編集/Play/スタンドアロン共通)で、
+  原寸・UI 込みの合成結果をランタイム自身が `Saved/ScreenShots` へ書き、完了を `NotificationMsg` でエディタへ通知する
+  (トースト+「開く」)。エディタのツールバーのカメラボタン / F9(`Viewport.Screenshot`)はこのコマンドを送るだけ。
   ランタイム側の capture は **窓に描かれた viewport を再描画しない**(UiRenderer の draw item ループで描画済み sceneColor から
   readback する)。capture pass は `RenderGraphBuilder::ReadWrite(srv, CopySrc)` で新しい版を切る: 同じ版を Composite が SRV で
   読むと RG の readUnion で 1 遷移に合成され、COPY_SOURCE アクセス × SHADER_RESOURCE レイアウトの不整合でデバイスロストする

@@ -212,6 +212,89 @@ namespace zen::input
 				}
 			}
 		}
+
+		ApplyInjections(); // 注入はバインド評価の後(デバイス由来の値を上書き)
+	}
+
+	bool InputSystem::Inject(const StringView actionName, const InputActionValue value, const uint32_t delayTicks,
+		const uint32_t holdTicks, const bool pressedEvent)
+	{
+		if (FindAction(actionName) == nullptr)
+		{
+			return false;
+		}
+		_injections.push_back(Injection{
+			.nameHash = HashActionName(actionName),
+			.value = value,
+			.delayTicks = delayTicks,
+			.holdTicks = holdTicks == 0 ? 1u : holdTicks,
+			.pressedEvent = pressedEvent,
+			.started = false,
+		});
+		return true;
+	}
+
+	void InputSystem::ClearInjections()
+	{
+		_injections.clear();
+	}
+
+	void InputSystem::ApplyInjections()
+	{
+		if (_injections.empty())
+		{
+			return;
+		}
+		// 同じアクションの重なる注入は後勝ち(順に上書きする)。期限切れは Completed を 1 回出してから消える。
+		for (Injection& injection : _injections)
+		{
+			if (injection.delayTicks > 0)
+			{
+				--injection.delayTicks;
+				continue;
+			}
+			RuntimeAction* action{ nullptr };
+			for (RuntimeAction& candidate : _actions)
+			{
+				if (candidate.nameHash == injection.nameHash)
+				{
+					action = &candidate;
+					break;
+				}
+			}
+			if (action == nullptr)
+			{
+				injection.holdTicks = 0;
+				continue;
+			}
+			if (injection.holdTicks > 0)
+			{
+				action->state.value = injection.value;
+				action->state.active = IsActuated(injection.value, 0.0f);
+				if (!injection.started)
+				{
+					injection.started = true;
+					action->state.event = injection.pressedEvent ? InputTriggerEvent::Triggered : InputTriggerEvent::Started;
+				}
+				else
+				{
+					action->state.event = InputTriggerEvent::Ongoing;
+				}
+				--injection.holdTicks;
+			}
+			else
+			{
+				action->state.value = {};
+				action->state.active = false;
+				action->state.event = InputTriggerEvent::Completed;
+			}
+		}
+		std::erase_if(_injections, [](const Injection& injection)
+			{
+				return injection.delayTicks == 0 && injection.holdTicks == 0 && injection.started;
+			});
+		// アクションが無かった注入(holdTicks を 0 にした未開始のもの)も捨てる
+		std::erase_if(_injections, [](const Injection& injection) { return injection.holdTicks == 0 && !injection.started; });
 	}
 
 	const InputActionState* InputSystem::FindActionState(const StringView actionName) const

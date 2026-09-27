@@ -57,6 +57,7 @@ namespace zen
 		, _epoch{ NextSceneEpoch() }
 		, _system{ system }
 		, _materials{ system.GetMaterialSystem() }
+		, _materialCollections{ system.GetMaterialCollectionBuffer() }
 		, _materialShaders{ system.GetMaterialShaderCache() }
 		, _samplers{ system.GetSamplerCache() }
 	{

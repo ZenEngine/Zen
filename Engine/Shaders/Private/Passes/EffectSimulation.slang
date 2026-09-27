@@ -30,6 +30,14 @@ void CsEffectFinalize()
     EffectFinalizeMain();
 }
 
+// Ribbon Renderer の並べ替え(1 グループ。Part に Ribbon があるときだけ)。
+[numthreads(1024, 1, 1)]
+[shader("compute")]
+void CsEffectRibbonSort(uint3 id : SV_GroupThreadID)
+{
+    EffectRibbonSortMain(id.x);
+}
+
 // Channel の書く側を空にする(Channel ごとに 1 スレッド。Part のパスより前に Effect ごとに 1 回)。
 [numthreads(64, 1, 1)]
 [shader("compute")]

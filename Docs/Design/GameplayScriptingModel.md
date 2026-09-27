@@ -153,6 +153,10 @@ public sealed partial class Door : Component
 ```
 
 - **登録 = `[Component]` 明示 opt-in**(継承だけでは登録されない。generator が警告 ZENSG002)。
+- **エディタの追加メニューも別途 opt-in = `[Component, AddComponentMenu("Scripts/Door")]`**(2026-09-22)。`[Component]` は
+  「ランタイムに登録する」、`[AddComponentMenu]` は「エディタの追加メニューに出す」で役割が別(内部用・基底は登録だけして出さない)。
+  C++ の `ZNCLASS(AddComponentMenu = "…")` と対称で、schema の `addComponentMenu` を SchemaExport / SourceGen が同じ形で出す。
+  New C# Script のテンプレートは `Scripts/<名前>` を付ける。詳細は EntityReference.md「追加メニューは opt-in」。
 - **descriptor(`ComponentDescriptor`)が単一の継ぎ目**: Create/Apply(ZTBS)/schema/Updates を
   `ZenManaged.SourceGen` が `ComponentRegistration` へ静的に焼く(reflection-free・NativeAOT 布石)。
 - **`[Update(UpdatePhase.Update|FixedStep|PreRender)]`**: managed pump の 3 位相へ登録制ディスパッチ

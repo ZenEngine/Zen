@@ -44,6 +44,7 @@ static const uint kDebugViewMaterialId = 29;       // マテリアル同一性(p
 static const uint kDebugViewObjectId = 30;         // インスタンス同一性(pickingId)のハッシュ色
 static const uint kDebugViewTexelDensity = 31;     // テクセル密度(1px あたりのテクセル数)
 static const uint kDebugViewShaderComplexity = 32; // マテリアル PS のコスト熱図(cook 済み DXIL 長)
+static const uint kDebugViewTerrainWorldData = 33;  // 地形 WorldData 層の熱図オーバーレイ(Lit に重ねる)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -51,7 +52,7 @@ struct DebugViewPassConstants
     uint mode;            // kDebugView*(0 = None はパス自体が積まれない)
     uint albedoIndex;     // G-Buffer0(RGBA8 albedo)の SRV
     uint normalIndex;     // G-Buffer1(RG16F oct 法線)の SRV
-    uint rmIndex;         // G-Buffer2(RG8 roughness/metallic)の SRV
+    uint rmIndex;         // G-Buffer2(RGBA8 roughness/metallic/clearCoat/clearCoatRoughness)の SRV
     uint depthIndex;      // 深度(R32_Float, reverse-Z)の SRV
     uint ssaoIndex;       // SSAO AO term(R8_Uint, 255=遮蔽なし)の SRV
     uint sceneColorIndex; // HDR シーンカラー(RGBA16F)の SRV
@@ -122,6 +123,20 @@ struct DebugViewPassConstants
     // bit24 = パラメータブロックが既定レイアウト)。CB のスカラー配列は 16B ストライドへ膨らむので
     // uint4×8 で宣言し [i>>2][i&3] で引く(32 バケット = masked 分類と同じ上限の契約)。
     uint4 bucketMaterialInfo[8];
+
+    // ---- 地形 WorldData ビュー(33)。TerrainWorldDataParams(48B)を平坦に運ぶ(C++ TerrainWorldDataGpu と同じ並び)----
+    uint terrainTableSrv;        // 無効(0xFFFFFFFF)= 地形なし
+    uint terrainSectorsX;
+    uint terrainSectorsZ;
+    uint terrainLodCount;
+    float terrainOriginX;
+    float terrainOriginZ;
+    float terrainSectorSize;
+    float terrainSampleSpacing;
+    float terrainHeightOffset;
+    float terrainHeightScale;
+    uint terrainNodeCount;
+    uint terrainSlot;            // 表示する層スロット(kTerrainWorldDataSlot*)
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
@@ -136,6 +151,8 @@ import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(AmbientSh モ�
 import ZnShaders.PostProcess.ExposureState; // ResolveExposure(Tonemap と同じ自動露出の解決)
 import ZnShaders.Shading.Subsurface;       // ShadingModel: 肌 SSS の alpha 枡
 import ZnShaders.Shading.Foliage;          // ShadingModel: 植生の alpha 枡
+import ZnShaders.Shading.ClearCoat;        // ShadingModel: クリアコートの alpha 印(量は G-Buffer2 b)
+import ZnShaders.Terrain.WorldData;        // TerrainWorldData: 地形 WorldData 層のサンプラ
 
 // LinearClamp(静的サンプラ s2)。VolumetricFog の froxel(3D)を引くのに使う。
 SamplerState gDebugLinearClamp : register(s2);
@@ -540,7 +557,8 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     {
         // G-Buffer0 alpha の枡(Foliage.slang の符号化)をそのまま色分けする。ライティングの分岐が
         // 「どの画素で」効いているかが一目で分かる(肌の SSS が意図せず全身に載っている等)。
-        //   灰 = 既定(alpha = 1.0) / 赤 = 肌 SSS(明度 = 厚み) / 緑 = 植生(明度 = 透過量) / 暗 = 背景
+        //   灰 = 既定(alpha = 1.0) / 赤 = 肌 SSS(明度 = 厚み) / 緑 = 植生(明度 = 透過量) /
+        //   青 = クリアコート(明度 = コート量。G-Buffer2 b) / 暗 = 背景
         const float smDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
         if (smDepth <= 0.0)
         {
@@ -555,6 +573,11 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         else if (IsSubsurfacePixel(alpha))
         {
             color = float3(0.95, 0.25, 0.30) * (0.35 + 0.65 * saturate(DecodeSubsurfaceThickness(alpha)));
+        }
+        else if (IsClearCoatPixel(alpha))
+        {
+            const float coat = SampleFloatTexture(gDebugViewConstants.rmIndex, pixel).z;
+            color = float3(0.20, 0.45, 0.95) * (0.35 + 0.65 * saturate(coat));
         }
         else
         {
@@ -576,6 +599,53 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         const float4 hp = mul(gDebugViewConstants.invViewProj, float4(ndc, wpDepth, 1.0));
         const float3 worldPos = hp.xyz / hp.w;
         color = frac(worldPos); // 1m グリッド(R=X G=Y B=Z)
+        break;
+    }
+    case kDebugViewTerrainWorldData:
+    {
+        // 地形 WorldData 層の熱図(Decima の Debug Paint / UE のレイヤー可視化に相当。ProceduralLandscape.md §13.7)。
+        // 深度 → ワールド XZ → WorldData サンプラ(地表合成・配置と同じ整数テクセル)。地形の外・層なしは Lit のまま。
+        // 熱図 = 0 は地形が透ける暗青 → 青 → 緑 → 黄 → 赤(1)。Lit(露出後)に値に応じた重みで重ねる。
+        float3 lit = float3(0.02, 0.02, 0.03);
+        if (gDebugViewConstants.sceneColorIndex != 0xFFFFFFFF)
+        {
+            lit = saturate(SampleFloatTexture(gDebugViewConstants.sceneColorIndex, pixel).rgb * DebugViewExposure());
+        }
+        const float wdDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        color = LinearToSrgb(lit);
+        if (wdDepth <= 0.0 || gDebugViewConstants.terrainTableSrv == 0xFFFFFFFF)
+        {
+            break;
+        }
+        const float2 ndc = input.uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+        const float4 hp = mul(gDebugViewConstants.invViewProj, float4(ndc, wdDepth, 1.0));
+        const float3 worldPos = hp.xyz / hp.w;
+        TerrainWorldDataParams p;
+        p.tableSrv = gDebugViewConstants.terrainTableSrv;
+        p.sectorsX = gDebugViewConstants.terrainSectorsX;
+        p.sectorsZ = gDebugViewConstants.terrainSectorsZ;
+        p.lodCount = gDebugViewConstants.terrainLodCount;
+        p.originX = gDebugViewConstants.terrainOriginX;
+        p.originZ = gDebugViewConstants.terrainOriginZ;
+        p.sectorSizeMeters = gDebugViewConstants.terrainSectorSize;
+        p.sampleSpacing = gDebugViewConstants.terrainSampleSpacing;
+        p.heightOffset = gDebugViewConstants.terrainHeightOffset;
+        p.heightScale = gDebugViewConstants.terrainHeightScale;
+        p.nodeCount = gDebugViewConstants.terrainNodeCount;
+        p._pad = 0;
+        float v;
+        if (!SampleTerrainWorldDataUnorm(p, gDebugViewConstants.terrainSlot, worldPos.xz, 0, v))
+        {
+            break;
+        }
+        const float t = saturate(v);
+        float3 heat;
+        if (t < 0.25)      heat = lerp(float3(0.05, 0.05, 0.4), float3(0.0, 0.4, 1.0), t / 0.25);
+        else if (t < 0.5)  heat = lerp(float3(0.0, 0.4, 1.0), float3(0.0, 0.9, 0.2), (t - 0.25) / 0.25);
+        else if (t < 0.75) heat = lerp(float3(0.0, 0.9, 0.2), float3(1.0, 0.9, 0.0), (t - 0.5) / 0.25);
+        else               heat = lerp(float3(1.0, 0.9, 0.0), float3(1.0, 0.1, 0.0), (t - 0.75) / 0.25);
+        const float weight = lerp(0.15, 0.75, t); // 0 に近い所は地形が透けて見える
+        color = LinearToSrgb(lerp(lit, heat, weight));
         break;
     }
     case kDebugViewVelocity:

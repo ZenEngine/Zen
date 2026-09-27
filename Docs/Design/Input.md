@@ -33,7 +33,7 @@
 | `InputMappingContextProduct` | Engine/Assets/Products | product 宣言(ZNSTRUCT(Product, CsWriter))。actions/bindings/modifiers/triggers の平坦配列+索引範囲 |
 | `ResInputMappingContext` | Engine | 'INMC' の Resource(純データ)。product → `InputSettings`(contexts=1)。control 不正はロード失敗(fail-loud) |
 | `PlayerInputComponent` | Engine | `{ playerIndex, contexts: TArray<TResourcePtr<ResInputMappingContext>> }`。反射で DetailPanel 編集 |
-| `WorldInputAttachment` | Engine(per-world) | BeginPlay で World の PlayerInputComponent を走査し、registry の該当プレイヤーへ `AddContext(既定=true)`+積む。EndPlay で `RemoveContext`。未ロード参照は警告して飛ばす |
+| `WorldInputAttachment` | Engine(per-world) | エンティティ単位の結線 `BindEntity`/`UnbindEntity`((プレイヤー, コンテキスト)ごとの参照数)。BeginPlay で World の PlayerInputComponent を走査して全部結線、play 中は Possess(GameFramework.md §4)が Body ごとに結線/解除、EndPlay で全部降ろす。未ロード参照は警告して飛ばす |
 | `EngineLoop` | Entry | registry の所有者(0=メインビューポート=キーボード/マウス+物理パッド 0)。物理デバイスはフレームに 1 回採り、各プレイヤーが自分の割り当て分を流し込んで評価。`PossessGameView(true)` でプレイヤー 0 の `ActivateDefaults`、`false` で `DeactivateAll` |
 | `ScriptHost::SetInputContextHandler` / `SetInputContextByIdHandler` | Scripting | C# `Input.SetContextActive` の届け先(名前/アセット id。Scripting は Input 非依存のまま関数ポインタで結線) |
 | `ZenEditor.Input` | Editor(C#) | `InputActionAsset` / `InputMappingContextAsset`(反射 DetailPanel で編集)、`InputMappingContextCooker`(Include 依存で InputAction を開き畳む。RuntimeUsesCookedOutput=true)、`zen migrate-input`(旧 Input.json → アセット) |
@@ -87,7 +87,7 @@ Input.SetContextActive(MenuContext, true);              // ResourceIdRef<InputMa
 - リバインド UI / キー表示(グリフ)/ コントロールスキーム切替。
 - カーソルロック/非表示(HAL 未追加)。マウス旋回は `LookEnable`(右ボタン)でゲート。
 - アセット変更の反映: コンテキストは play 開始時に積み直す(play 中のホットリロードは未対応)。
-- play 中に生成されたエンティティの PlayerInputComponent は対象外(v1。必要なら WorldObserver で追従)。
+- play 中に生成されたエンティティの PlayerInputComponent は自動では積まない。積むのは Possess(C# `GameSession.Possess` → `BindEntity`)。2026-09-23 に v1 の「対象外」を解消。
 - 型付きコントロールピッカー(列挙から選ぶ UI)は未。今は文字列を書く。
 - 検証: InputTests 15 / EngineTests(WorldInputAttachmentTest・InputMappingContextCookedTest=Sandbox の cooked を実読)/
   ZenEditor.Tests InputAssetTests 3 / ScriptingTests 26(interop v19)/ standalone `--play` exit 0。

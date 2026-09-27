@@ -227,6 +227,7 @@ namespace ZenEditor.Effect.Editing
             copy.Name = UniquePartName(source.Name);
             copy.Spawn.ForEach(s => s.Id = Guid.NewGuid());
             copy.Behavior.ForEach(m => m.Id = Guid.NewGuid());
+            copy.Renderers.ForEach(r => r.Id = Guid.NewGuid());
             Mutate("Duplicate part", () => Asset.Parts.Insert(Asset.Parts.IndexOf(source) + 1, copy));
             return copy;
         }
@@ -266,10 +267,48 @@ namespace ZenEditor.Effect.Editing
             Mutate("Set capacity", () => part.Capacity = Math.Clamp(capacity, 1, EffectPart.MaxCapacity));
         }
 
-        public void EditLook(Guid id, Action<EffectLook> edit)
+        // ---- Renderers(Look 欄。1 つ以上・並び = 描画順)----
+
+        public EffectRenderer? FindRenderer(Guid partId, Guid rendererId) =>
+            FindPart(partId)?.Renderers.FirstOrDefault(r => r.Id == rendererId);
+
+        public EffectRenderer AddRenderer(Guid partId, EffectRendererKind kind)
         {
-            EffectPart part = PartOf(id);
-            Mutate("Edit look", () => edit(part.Look));
+            EffectPart part = PartOf(partId);
+            var renderer = new EffectRenderer { Kind = kind };
+            Mutate("Add renderer", () => part.Renderers.Add(renderer));
+            return renderer;
+        }
+
+        /// <summary>最後の 1 つは消せない(描かないなら無効にする)= 何もしない。</summary>
+        public void RemoveRenderer(Guid partId, Guid rendererId)
+        {
+            EffectPart part = PartOf(partId);
+            if (part.Renderers.Count <= 1 || part.Renderers.All(r => r.Id != rendererId))
+            {
+                return;
+            }
+            Mutate("Remove renderer", () => part.Renderers.RemoveAll(r => r.Id == rendererId));
+        }
+
+        public void EditRenderer(Guid partId, Guid rendererId, Action<EffectRenderer> edit)
+        {
+            EffectRenderer renderer = PartOf(partId).Renderers.FirstOrDefault(r => r.Id == rendererId)
+                ?? throw new ArgumentException($"renderer {rendererId} がありません。", nameof(rendererId));
+            Mutate("Edit renderer", () => edit(renderer));
+        }
+
+        /// <summary>1 つ上 / 下へ(<paramref name="delta"/> = -1 / +1 = 描画順が変わる)。端なら何もしない。</summary>
+        public void MoveRenderer(Guid partId, Guid rendererId, int delta)
+        {
+            EffectPart part = PartOf(partId);
+            EffectRenderer renderer = part.Renderers.First(r => r.Id == rendererId);
+            int target = part.Renderers.IndexOf(renderer) + delta;
+            if (target < 0 || target >= part.Renderers.Count)
+            {
+                return;
+            }
+            Mutate("Move renderer", () => MoveWithin(part.Renderers, renderer, target));
         }
 
         private string UniquePartName(string name)

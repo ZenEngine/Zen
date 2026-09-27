@@ -40,6 +40,11 @@ namespace ZenEditor.App.Viewport
         public float Hardness { get; set; } = 0.5f;
 
         [Category(CategoryName)]
+        [DisplayName("筆圧で強さ")]
+        [Description("ペンタブレットの筆圧を強さに掛ける(盛る/削る/塗る)。マウスは常に全圧。オフで筆圧を無視")]
+        public bool PenPressure { get; set; } = true;
+
+        [Category(CategoryName)]
         [DisplayName("開始点に均す")]
         [Description("オン = ドラッグを始めた地点の地表の高さへ均す(UE / Decima と同じ)。オフ = 目標高さへ均す")]
         public bool FlattenFromStart { get; set; } = true;
@@ -56,6 +61,7 @@ namespace ZenEditor.App.Viewport
             Hardness = state.Hardness;
             TargetHeight = state.TargetHeight;
             FlattenFromStart = state.FlattenFromStart;
+            PenPressure = state.PenPressure;
         }
 
         public ViewportService.TerrainBrushState ApplyTo(ViewportService.TerrainBrushState state) => state with
@@ -65,6 +71,7 @@ namespace ZenEditor.App.Viewport
             Hardness = System.Math.Clamp(Hardness, 0.0f, 1.0f),
             TargetHeight = TargetHeight,
             FlattenFromStart = FlattenFromStart,
+            PenPressure = PenPressure,
         };
     }
 

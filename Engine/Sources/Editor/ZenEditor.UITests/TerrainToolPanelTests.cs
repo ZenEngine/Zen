@@ -309,8 +309,10 @@ namespace ZenEditor.UITests
             window.UpdateLayout();
 
             List<Button> tiles = view.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("tool")).ToList();
-            Assert.Equal(6, tiles.Count); // 選択 / 盛る / 削る / 均す / 滑らか / 消す
+            Assert.Equal(8, tiles.Count); // 選択 / 盛る / 削る / 均す / 滑らか / 消す / 塗る(§13.5)/ 植生(§13.9)
             Assert.Contains(tiles, t => t.Classes.Contains("active")); // 初期 = 選択(ブラシ OFF)
+            Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "塗る");
+            Assert.False(panel.IsToolPaint);
             Assert.True(view.GetVisualDescendants().OfType<ZenEditor.DetailPanel.Views.DetailPanel>().Count() >= 2); // レイヤー / ブラシ(侵食は閉じた Expander の中)
             Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Sculpt");
         }

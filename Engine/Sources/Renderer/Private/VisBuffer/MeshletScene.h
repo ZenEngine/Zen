@@ -79,6 +79,8 @@ namespace zen
 		float direction[3]{ 1.0f, 0.0f, 0.0f };
 		float speed{ 1.0f };
 		float time{ 0.0f };
+		/** このビューの履歴画像を描いたときの time(動きベクトルの前フレームの形。呼び出し側がビューごとに持つ)。 */
+		float prevTime{ 0.0f };
 		float gust{ 0.5f };
 		float strength{ 1.0f };
 	};
@@ -111,8 +113,9 @@ namespace zen
 			, _wind{ device, u8"MeshletSceneFoliageWind" } {}
 
 		/**
-		* 植生の風を今フレームの値に更新する(Update/FlushUploads より前に、フレーム 1 回)。prevTime は
-		* 前回呼び出しの time(velocity が前フレームの変位を同じ式で再評価するため)。
+		* 植生の風を今フレームの値に更新する(Update/FlushUploads より前に、描画するビューごと)。prevTime は
+		* 呼び出し側(CollectNode)が渡す「そのビューの履歴を描いたときの time」(velocity が前フレームの変位を
+		* 同じ式で再評価するため。シーンで 1 つの「前回呼び出し」では複数ビュー・描画の飛びで履歴と食い違う)。
 		*/
 		void SetFoliageWind(const FoliageWindParams& params);
 		/** 風レコード(32B)の raw SRV(0xFFFFFFFF = 未設定 = シェーダは無風)。Srv() は毎フレーム pull する規約。 */
@@ -325,7 +328,6 @@ namespace zen
 		TGpuSceneArray<FoliageWindGpu> _wind; // 1 レコード(植生の風)
 		Vector3f _impostorCameraPos{ 0.0f, 0.0f, 0.0f }; // インポスタのビルボード基準(メインカメラ)
 		uint32_t _impostorViewsPerAxis{ 0 };
-		float _lastWindTime{ 0.0f };
 
 		std::unordered_map<uint64_t, uint32_t> _handleToSlot{}; // MeshHandle(raw) → 永続スロット
 		std::vector<SlotMeta> _slotMeta{};

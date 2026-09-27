@@ -27,7 +27,7 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
-    <Style Selector="Button.tool.wide">
+    <Style Selector="Button.tool.wide, DropDownButton.tool.wide">
       <Setter Property="Width" Value="NaN" />
       <Setter Property="Padding" Value="8,0" />
       <Setter Property="FontFamily" Value="{x:Static FontFamily.Default}" />
@@ -66,14 +66,15 @@
                          RangeStart="{Binding PlaybackStartTicks}"
                          RangeEnd="{Binding PlaybackEndTicks}" />
         <TextBlock Classes="timecode" Text="{Binding CurrentTimeText}" Margin="6,0,10,0" />
-        <Button x:Name="AddTrackButton" Classes="tool wide" Content="+ Track" ToolTip.Tip="Add binding / track">
-          <Button.Flyout>
+        <DropDownButton x:Name="AddTrackButton" Classes="tool wide" Content="+ Track" Height="24" MinHeight="0"
+                        ToolTip.Tip="Add binding / track">
+          <DropDownButton.Flyout>
             <MenuFlyout>
               <MenuItem Header="Binding from Selected Entities" Command="{Binding AddBindingFromSelectionCommand}" />
               <MenuItem Header="Sequence Events Track" Command="{Binding AddSequenceEventsCommand}" />
             </MenuFlyout>
-          </Button.Flyout>
-        </Button>
+          </DropDownButton.Flyout>
+        </DropDownButton>
         <at:AssetPickerButton x:Name="SpawnablePicker" MinWidth="0" Width="110" Height="24" ShowValueThumbnail="False"
                               ToolTip.Tip="Add a Prefab as a spawnable binding" />
         <Button Classes="tool" Content="&#xE74D;" Command="{Binding RemoveSelectedRowsCommand}" ToolTip.Tip="Remove selected rows" />

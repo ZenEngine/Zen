@@ -23,6 +23,17 @@ namespace ZenEditor.EffectEditor.Integration
         public uint Restarts { get; internal set; }
         public IReadOnlyList<EffectPartStatsSample> Parts { get; internal set; } = System.Array.Empty<EffectPartStatsSample>();
         public IReadOnlyList<EffectChannelStatsSample> Channels { get; internal set; } = System.Array.Empty<EffectChannelStatsSample>();
+
+        /// <summary>粒のスナップショットを受け取った回数と最新(属性スプレッドシート)。</summary>
+        public int SnapshotsReceived { get; internal set; }
+        public ZenEditor.Effect.Inspect.EffectParticleSnapshot? LastSnapshot { get; internal set; }
+        public bool Paused { get; internal set; }
+
+        /// <summary>粒を読み戻す(引数 = 止める / 再開する / null = そのまま)。セッションが結ぶ(Operations が呼ぶ)。</summary>
+        internal System.Action<bool?>? RequestCapture { get; set; }
+
+        /// <summary>今の Part の並びと配置(軽い検査の解析結果。粒を読むのに使う)。セッションが結ぶ。</summary>
+        internal System.Func<(IReadOnlyList<string> Names, IReadOnlyList<ZenEditor.Effect.Compile.EffectPartPlan> Plans)>? Layout { get; set; }
     }
 
     /// <summary>開いている Effect のプレビューの状態の置き場(AssetId ごと)。UI スレッドで読み書きする。</summary>

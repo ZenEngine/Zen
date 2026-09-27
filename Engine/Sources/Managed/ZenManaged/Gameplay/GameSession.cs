@@ -392,8 +392,31 @@ public sealed class GameSession
             return;
         }
         State = GameSessionState.Ready;
-        SetGameplayOpen(true);         // 物理・アニメーションの時間を進め始める
-        ScriptHost.OnGameplayReady(); // 保留していた OnSimulate を始める
+        SetGameplayOpen(true);         // 物理・アニメーションの時間を進め始める(Pause 予約があればここで止まる)
+        ScriptHost.OnGameplayReady(); // 保留していた OnSimulate を始める(止まったら始めずに保留)
+        if (ScriptHost.Halted)
+        {
+            _readyPending = true; // Ready の購読者(ユーザーコード)も次の進めるフレームまで保留(PlayPause.md §5)
+            return;
+        }
+        InvokeReady();
+    }
+
+    // 準備完了の瞬間に止めたため発火を保留した Ready(次の進めるフレームで ScriptHost が発火させる)。
+    private bool _readyPending;
+
+    /// <summary>保留していた Ready を発火する(止まっていないフレームで ScriptHost が呼ぶ)。</summary>
+    internal static void FireDeferredReady()
+    {
+        if (_current is { _readyPending: true } session)
+        {
+            session._readyPending = false;
+            session.InvokeReady();
+        }
+    }
+
+    private void InvokeReady()
+    {
         try
         {
             Ready?.Invoke();
@@ -418,6 +441,11 @@ public sealed class GameSession
         if (Native.Api.SetGameplayOpen != null)
         {
             Native.Api.SetGameplayOpen(open ? 1 : 0);
+        }
+        if (open)
+        {
+            // 準備完了の瞬間(起動 / World の切り替え)。Pause 予約があれば、このフレームの残りを止める。
+            ScriptHost.HaltIfPauseRequested();
         }
     }
 

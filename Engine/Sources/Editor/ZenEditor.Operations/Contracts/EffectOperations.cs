@@ -209,6 +209,57 @@ namespace ZenEditor.Operations.Contracts
         public string AssetPath { get; init; } = string.Empty;
     }
 
+    /// <summary>
+    /// <c>zen effect particles &lt;assetPath&gt; [--part N] [--rows N] [--pause|--resume]</c> — 開いている Effect エディタのプレビューの粒を
+    /// 読み戻して表で返す(属性スプレッドシートと同じ中身。列 = 属性の成分、行 = 生きている粒)。<c>--pause</c> で止めてから読む
+    /// (止めた瞬間の粒)、<c>--resume</c> で再開してから読む。どちらも無ければ今の状態のまま、その瞬間の粒。
+    /// </summary>
+    [Operation("effect.particles", Description = "Capture the live particles of an Effect open in the running editor and return their attributes as a table",
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 20)]
+    public sealed record EffectParticlesRequest : IOperationRequest<EffectParticlesResponse>
+    {
+        [Argument(Description = "Virtual path of the Effect asset (must be open in the editor)")]
+        public string AssetPath { get; init; } = string.Empty;
+
+        [Option("part", Description = "Part index (as listed by effect.preview-status; referenced parts come after the effect's own)")]
+        public int Part { get; init; }
+
+        [Option("rows", Description = "Maximum rows to return (default 20)")]
+        public int Rows { get; init; } = 20;
+
+        [Option("pause", Description = "Pause the preview simulation, then capture")]
+        public bool Pause { get; init; }
+
+        [Option("resume", Description = "Resume the preview simulation, then capture")]
+        public bool Resume { get; init; }
+    }
+
+    public sealed record EffectParticlesResponse(
+        string AssetPath, string PartName, uint Step, float Time, uint Alive, uint Capacity, int NanRows, bool Paused, string? Problem,
+        string[] Columns, string[][] Rows) : IHasSummary
+    {
+        public string Summary
+        {
+            get
+            {
+                var text = new System.Text.StringBuilder();
+                text.Append($"{AssetPath} [{PartName}] t={Time:0.000}s step {Step}: {Alive}/{Capacity} alive, {NanRows} with NaN{(Paused ? " (paused)" : string.Empty)}");
+                if (Problem != null)
+                {
+                    text.Append(" — ").Append(Problem);
+                    return text.ToString();
+                }
+                text.AppendLine();
+                text.AppendLine(string.Join("\t", Columns));
+                foreach (string[] row in Rows)
+                {
+                    text.AppendLine(string.Join("\t", row));
+                }
+                return text.ToString().TrimEnd();
+            }
+        }
+    }
+
     public sealed record EffectPreviewPartInfo(uint Capacity, uint Alive, uint SpawnedPerSecond, uint MaxAlive, uint NanCount, bool OutOfBounds);
 
     public sealed record EffectPreviewChannelInfo(uint Written, uint Overflow, uint DroppedByGeneration);

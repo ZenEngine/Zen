@@ -29,6 +29,8 @@
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
     <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />
     <ProjectReference Include="..\ZenEditor.Operations.Hosting\ZenEditor.Operations.Hosting.csproj" />
+    <!-- 属性スプレッドシート(粒 × 属性の表)は TreeDataGrid(PropertyMatrix / DataTable と同じローカル MIT 版)。 -->
+    <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
   </ItemGroup>
 
   <ItemGroup>

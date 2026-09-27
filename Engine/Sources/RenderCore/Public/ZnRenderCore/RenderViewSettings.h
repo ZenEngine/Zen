@@ -37,7 +37,7 @@ namespace zen
 		RasterClass,         // 19: SW/HW ラスタ帰属(hybrid の slotClass。非 hybrid は全 HW 色)
 		Overdraw,            // 20: 画素あたりのラスタ回数(HW 経路の PS カウンタ。SW/masked は非計上)
 		// ---- シェーディング/ライティングの内訳(G-Buffer と各段の中間結果をそのまま見る) ----
-		ShadingModel,        // 21: G-Buffer0 alpha のシェーディングモデル(灰=既定 赤=肌SSS 緑=植生)
+		ShadingModel,        // 21: G-Buffer0 alpha のシェーディングモデル(灰=既定 赤=肌SSS 緑=植生 青=クリアコート)
 		WorldPosition,       // 22: 深度から復元したワールド座標(1m グリッドの色帯。スケール/原点ずれの確認)
 		Velocity,            // 23: 速度バッファ(色相=向き・明度=大きさ。TAA/モーションブラーの入力)
 		LightComplexity,     // 24: クラスタあたりのローカルライト件数ヒートマップ(0=暗 → 上限=赤)
@@ -57,6 +57,8 @@ namespace zen
 		ObjectId,            // 35: インスタンス同一性(ピッキング ID)のハッシュ色
 		TexelDensity,        // 36: テクセル密度(1px あたりのテクセル数。緑=1:1・赤=不足・青=過剰)
 		ShaderComplexity,    // 37: マテリアル PS のコスト熱図(cook 済み DXIL 長。緑=軽 → 赤=重)
+		// ---- 地形(ProceduralLandscape.md §13.7) ----
+		TerrainWorldData,    // 38: 地形 WorldData 層(r.Terrain.WorldDataView のスロット。既定 = Paint0)を Lit の上に熱図で重ねる
 
 		Count
 	};

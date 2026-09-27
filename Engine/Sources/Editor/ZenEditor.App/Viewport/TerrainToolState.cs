@@ -33,6 +33,9 @@ namespace ZenEditor.App.Viewport
         public IReadOnlyList<TerrainLayerInfo> Layers { get; private set; } = Array.Empty<TerrainLayerInfo>();
         public string ErosionStatus { get; private set; } = string.Empty;
 
+        /// <summary>WorldData ペイント層 0..3 の表示名(Terrain パネルの「塗る」属性)。</summary>
+        public IReadOnlyList<string> PaintAttributeNames { get; private set; } = Array.Empty<string>();
+
         /// <summary>編集中のレイヤーの実体(詳細パネルの編集対象。無ければ null)。</summary>
         public TerrainEditLayer? TargetLayer { get; private set; }
 
@@ -42,15 +45,19 @@ namespace ZenEditor.App.Viewport
         /// <summary>パネルで層が選ばれたとき(TerrainEditContribution が検証してブラシ状態へ写す)。</summary>
         public event Action<AssetId>? SelectLayerRequested;
 
-        public void Publish(string terrainName, IReadOnlyList<TerrainLayerInfo> layers, TerrainEditLayer? targetLayer = null)
+        public void Publish(string terrainName, IReadOnlyList<TerrainLayerInfo> layers, TerrainEditLayer? targetLayer = null,
+            IReadOnlyList<string>? paintAttributeNames = null)
         {
-            if (TerrainName == terrainName && Layers.SequenceEqual(layers) && ReferenceEquals(TargetLayer, targetLayer))
+            paintAttributeNames ??= PaintAttributeNames;
+            if (TerrainName == terrainName && Layers.SequenceEqual(layers) && ReferenceEquals(TargetLayer, targetLayer)
+                && PaintAttributeNames.SequenceEqual(paintAttributeNames))
             {
                 return;
             }
             TerrainName = terrainName;
             Layers = layers;
             TargetLayer = targetLayer;
+            PaintAttributeNames = paintAttributeNames;
             Changed?.Invoke();
         }
 
@@ -80,6 +87,14 @@ namespace ZenEditor.App.Viewport
         public event Action<AssetId, TerrainLayerOp, float>? LayerOpRequested;
 
         public void RequestLayerOp(AssetId id, TerrainLayerOp op, float value = 0.0f) => LayerOpRequested?.Invoke(id, op, value);
+
+        /// <summary>
+        /// 地形アセットがブラシ以外の経路(レベルの TerrainSplineComponent の同期・WorldData ペイント = §13)で変わった。
+        /// TerrainEditContribution が受けてライブ cook を予約する(未アタッチなら今の地形をアタッチする)。
+        /// </summary>
+        public event Action<TerrainAsset>? TerrainAssetChanged;
+
+        public void NotifyTerrainAssetChanged(TerrainAsset terrain) => TerrainAssetChanged?.Invoke(terrain);
 
         /// <summary>層の名前変更の要求(行のその場編集 / F2 / 右クリック「Rename」の確定)。</summary>
         public event Action<AssetId, string>? RenameLayerRequested;

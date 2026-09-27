@@ -79,15 +79,39 @@ namespace ZenEditor.EffectEditor.ViewModels
     /// <summary>Part の見出し行(有効 / 名前 / 容量)。</summary>
     public sealed partial class EffectPartNode : EffectStackNode
     {
-        public EffectPartNode(EffectDocument document, EffectPart part, int index) : base(document)
+        private readonly EffectPreviewVisibility? _visibility;
+
+        public EffectPartNode(EffectDocument document, EffectPart part, int index, EffectPreviewVisibility? visibility = null) : base(document)
         {
             Part = part;
             Index = index;
+            _visibility = visibility;
         }
 
         public EffectPart Part { get; }
 
         public int Index { get; }
+
+        /// <summary>プレビューで隠す(保存されない。シミュレーションは続く)。</summary>
+        public bool IsHidden
+        {
+            get => _visibility?.IsHidden(Part.Id) ?? false;
+            set => _visibility?.SetHidden(Part.Id, value);
+        }
+
+        /// <summary>プレビューでこれだけ描く。</summary>
+        public bool IsSolo
+        {
+            get => _visibility?.IsSolo(Part.Id) ?? false;
+            set => _visibility?.SetSolo(Part.Id, value);
+        }
+
+        /// <summary>Hide / Solo が変わった(他の行の操作でも変わる)。</summary>
+        public void NotifyVisibilityChanged()
+        {
+            OnPropertyChanged(nameof(IsHidden));
+            OnPropertyChanged(nameof(IsSolo));
+        }
 
         public override string Key => $"part:{Part.Id}";
 
@@ -114,8 +138,12 @@ namespace ZenEditor.EffectEditor.ViewModels
     /// <summary>別 Effect の参照の行(EffectSystem.md §1-1。有効 / 名前 / 参照先)。</summary>
     public sealed class EffectReferenceNode : EffectStackNode
     {
-        public EffectReferenceNode(EffectDocument document, EffectReference reference, string target) : base(document)
+        private readonly EffectPreviewVisibility? _visibility;
+
+        public EffectReferenceNode(EffectDocument document, EffectReference reference, string target, EffectPreviewVisibility? visibility = null)
+            : base(document)
         {
+            _visibility = visibility;
             Reference = reference;
             Target = target;
         }
@@ -126,6 +154,25 @@ namespace ZenEditor.EffectEditor.ViewModels
         public string Target { get; }
 
         public override string Key => $"reference:{Reference.Id}";
+
+        /// <summary>プレビューで隠す(この参照から展開した Part 全部。保存されない)。</summary>
+        public bool IsHidden
+        {
+            get => _visibility?.IsHidden(Reference.Id) ?? false;
+            set => _visibility?.SetHidden(Reference.Id, value);
+        }
+
+        public bool IsSolo
+        {
+            get => _visibility?.IsSolo(Reference.Id) ?? false;
+            set => _visibility?.SetSolo(Reference.Id, value);
+        }
+
+        public void NotifyVisibilityChanged()
+        {
+            OnPropertyChanged(nameof(IsHidden));
+            OnPropertyChanged(nameof(IsSolo));
+        }
 
         public override string Title => Reference.Name;
 
@@ -179,11 +226,11 @@ namespace ZenEditor.EffectEditor.ViewModels
             EffectLane.Init => "Runs once when a particle is born (Init modules)",
             EffectLane.Update => "Runs every frame and changes the particle's state (Update modules)",
             EffectLane.Evaluate => "Computes display values from the state; never fed back (Evaluate modules)",
-            EffectLane.Look => "How particles are drawn",
+            EffectLane.Look => "How the particles are drawn (one or more renderers; top draws first)",
             _ => "Modules that could not be found in the library",
         };
 
-        public bool CanAdd => Lane is EffectLane.Spawn or EffectLane.Init or EffectLane.Update or EffectLane.Evaluate;
+        public bool CanAdd => Lane is EffectLane.Spawn or EffectLane.Init or EffectLane.Update or EffectLane.Evaluate or EffectLane.Look;
 
         public EffectStage? Stage => Lane switch
         {
@@ -294,6 +341,11 @@ namespace ZenEditor.EffectEditor.ViewModels
         /// <summary>メニューのパスの最後(「Forces/Gravity」なら Gravity)。見つからないモジュールは id のまま。</summary>
         public override string Title => Source == null ? Instance.Module : Source.Menu.Split('/').Last();
 
+        /// <summary>名前のツールチップ: モジュールの id とファイル(どのソースか知りたいときだけ見る情報なので詳細パネルには出さない)。</summary>
+        public string Tip => Source == null
+            ? $"{Instance.Module} (not found in the library)"
+            : $"{Instance.Module}\n{ZenEditor.Effect.Modules.EffectModuleLibrary.DisplayPath(Source.FilePath)}";
+
         /// <summary>上書きしているパラメータの数(行の右に薄く出す)。</summary>
         public string Summary => Instance.Params.Count == 0 ? string.Empty : $"{Instance.Params.Count} set";
 
@@ -310,16 +362,58 @@ namespace ZenEditor.EffectEditor.ViewModels
         }
     }
 
-    /// <summary>Look の行(表示の仕方)。</summary>
-    public sealed class EffectLookNode : EffectStackNode
+    /// <summary>Renderer の行(Look 欄。Part の粒を描く方法 1 つ。並び = 描画順)。</summary>
+    public sealed class EffectRendererNode : EffectStackNode
     {
-        public EffectLookNode(EffectDocument document, EffectPart part) : base(document) => Part = part;
+        public EffectRendererNode(EffectDocument document, EffectPart part, EffectRenderer renderer) : base(document)
+        {
+            Part = part;
+            Renderer = renderer;
+        }
 
         public EffectPart Part { get; }
 
-        public override string Key => $"look:{Part.Id}";
+        public EffectRenderer Renderer { get; }
 
-        public override string Title => Part.Look.Facing == EffectSpriteFacing.Velocity ? "Sprite (velocity aligned)" : "Sprite (camera facing)";
+        public override string Key => $"renderer:{Renderer.Id}";
+
+        public override string Title
+        {
+            get
+            {
+                string material = Renderer.Material.IsValid ? ", material" : string.Empty;
+                string lit = Renderer.Lit ? ", lit" : string.Empty;
+                if (Renderer.Kind == EffectRendererKind.Ribbon)
+                {
+                    return $"Ribbon (trail{material}{lit})";
+                }
+                if (Renderer.Kind == EffectRendererKind.Mesh)
+                {
+                    string orientation = Renderer.Orientation switch
+                    {
+                        EffectMeshOrientation.World => "world axes",
+                        EffectMeshOrientation.Camera => "camera facing",
+                        _ => "velocity aligned",
+                    };
+                    return Renderer.Mesh.IsValid ? $"Mesh ({orientation}{material}{lit})" : "Mesh (no mesh)";
+                }
+                string facing = Renderer.Facing == EffectSpriteFacing.Velocity ? "velocity aligned" : "camera facing";
+                return $"Sprite ({facing}{material}{lit})";
+            }
+        }
+
+        /// <summary>無効 = 描かない(シミュレーションは続く)。</summary>
+        public bool IsEnabled
+        {
+            get => Renderer.Enabled;
+            set
+            {
+                if (value != Renderer.Enabled)
+                {
+                    Document.EditRenderer(Part.Id, Renderer.Id, r => r.Enabled = value);
+                }
+            }
+        }
     }
 
     internal static class EffectStackNodeExtensions
@@ -330,7 +424,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             EffectLaneNode l => l.Part.Id,
             EffectSpawnerNode s => s.Part.Id,
             EffectModuleNode m => m.Part.Id,
-            EffectLookNode k => k.Part.Id,
+            EffectRendererNode k => k.Part.Id,
             _ => null,
         };
     }

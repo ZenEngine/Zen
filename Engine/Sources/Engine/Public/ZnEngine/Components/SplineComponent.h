@@ -29,7 +29,7 @@ namespace zen
 	* - 書き込みは C++ の setter / reflection(エディタ同期・C#)のどちらでもよい。どちらも MarkChanged を通るので、
 	*   評価用の曲線は「変更マークの tick + 点列の中身」で古さを判定して組み直す(setter は即座に捨てる)。
 	*
-	* エディタでは選択中にビューポートで点と接線のハンドルを掴んで動かせる(EditorRuntime の SplineEditSubsystem)。
+	* エディタでは選択中にビューポートで点と接線のハンドルを掴んで動かせる(EditorRuntime の編集 visualizer = SplineEditVisualizer。枠組みは ComponentEditVisualizer.h)。
 	*/
 	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Misc/Spline")
 	class ZNENGINE_API SplineComponent : public EntityComponent

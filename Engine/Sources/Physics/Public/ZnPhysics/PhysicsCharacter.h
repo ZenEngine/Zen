@@ -25,6 +25,8 @@ namespace zen
 		float massKg{ 70.0f };           // Dynamic 剛体を押すときの見かけ質量
 		float maxPushForceN{ 500.0f };   // Dynamic 剛体を押せる最大力
 		Vector3f position{ 0.0f, 0.0f, 0.0f };
+		/** 衝突プロファイル(CollisionChannels.md)。相手との関係が Block のボディだけを壁/床として解く。既定 = チャネル 0・全 Block。 */
+		PhysicsCollisionProfile profile{};
 	};
 
 	/**

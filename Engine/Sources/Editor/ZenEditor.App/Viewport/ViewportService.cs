@@ -161,6 +161,10 @@ namespace ZenEditor.App.Viewport
         /// バッファ可視化 Depth/SSAO/Hi-Z 等も同じ enum に統合済み)をランタイムへ送る。
         /// プレビュー窓/サムネイルには波及しない(それぞれ per-view 設定を持つ)。未接続なら何もしない。
         /// </summary>
+        /// <summary>表示モード Terrain WorldData(38)で重ねる層スロット(r.Terrain.WorldDataView。10..13 = Paint0..3)。</summary>
+        public void SetTerrainWorldDataView(int slot) =>
+            _ = Channel?.SendConsoleCommandAsync($"r.Terrain.WorldDataView {System.Math.Clamp(slot, 0, 15)}");
+
         public void SetViewMode(int viewMode)
         {
             _ = Channel?.SendConsoleCommandAsync($"viewport.viewmode {viewMode}");
@@ -681,9 +685,13 @@ namespace ZenEditor.App.Viewport
         /// 地形ブラシの宣言的状態(ランタイムへ全量送る)。LayerId = 書き込み先の編集層(TerrainEditLayer.Id。空 = なし)。
         /// CanWrite/HeightAlpha/HeightUnit はその層から TerrainEditContribution が写す(ランタイムはセッションをこれに束縛する)。
         /// </summary>
+        /// <summary>
+        /// 地形ブラシの宣言的状態(ランタイムへ全量送る)。Target = 0 は高さ(Paint 層を GPU で彫る)、1..4 = WorldData Paint0..3
+        /// (ランタイムがスタンプを返し、エディタが CPU で塗る = ProceduralLandscape.md §13.5)。
+        /// </summary>
         public sealed record TerrainBrushState(
             bool Enabled, byte Mode, AssetId LayerId, bool CanWrite, float Radius, float Hardness, float Strength,
-            float TargetHeight, float HeightAlpha, float HeightUnit, bool FlattenFromStart = true);
+            float TargetHeight, float HeightAlpha, float HeightUnit, bool FlattenFromStart = true, byte Target = 0, bool PenPressure = true);
 
         public TerrainBrushState TerrainBrush { get; private set; } =
             new(false, 0, AssetId.Empty, false, 8.0f, 0.5f, 0.5f, 0.0f, 1.0f, 0.01f);
@@ -729,8 +737,18 @@ namespace ZenEditor.App.Viewport
         {
             TerrainBrushState b = TerrainBrush;
             _ = Channel?.SendTerrainBrushToolAsync(b.Enabled, b.Mode, b.CanWrite, b.LayerId, b.Radius, b.Hardness, b.Strength,
-                b.TargetHeight, b.HeightAlpha, b.HeightUnit, b.FlattenFromStart);
+                b.TargetHeight, b.HeightAlpha, b.HeightUnit, b.FlattenFromStart, b.Target, b.PenPressure);
         }
+
+        /// <summary>WorldData の u8 層 1 ノードぶんをランタイムの表示へ写す(WorldData ペイント。§13.5)。</summary>
+        public void UploadTerrainWorldData(AssetId terrainId, uint slot, uint lod, uint gridX, uint gridZ, byte[] data)
+        {
+            TerrainWorldDataUploaded?.Invoke(terrainId, slot, lod, gridX, gridZ);
+            _ = Channel?.SendTerrainWorldDataUploadAsync(terrainId, slot, lod, gridX, gridZ, data);
+        }
+
+        /// <summary>テスト用: 送った WorldData 上書きの記録(null = 記録しない)。</summary>
+        internal System.Action<AssetId, uint, uint, uint, uint>? TerrainWorldDataUploaded { get; set; }
 
         /// <summary>
         /// 地形 Paint 層のセクタ差分をランタイムへ上書き送信する(Undo/Redo・復元)。sessionId = 直近の編集セッション開始通知の値

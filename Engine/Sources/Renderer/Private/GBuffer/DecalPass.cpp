@@ -59,6 +59,9 @@ namespace zen
 			boxDesc.blend[target].dstAlpha = rhi::BlendFactor::One; // RT の alpha は温存(baseColor.a=1 契約)
 			boxDesc.blend[target].alphaOp = rhi::BlendOp::Add;
 		}
+		// G-Buffer2 は RG(roughness/metallic)だけ書く。b/a(クリアコートの量/粗さ)はデカールで触らない
+		// (a はブレンド係数として PS が出すだけ)。
+		boxDesc.blend[2].writeMask = 0x3;
 
 		// 外グループ: frontface + 深度テスト GreaterEqual(reverse-Z)。シーン面が箱全体より手前
 		// (=完全遮蔽)のピクセルは early-Z で棄却される。深度は read-only(書かない)。

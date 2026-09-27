@@ -201,6 +201,28 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public List<AssetBulkData> WorldDataPaint { get; set; } = new();
 
+        /// <summary>
+        /// ペイント層 0..3 の名前(Terrain パネルの「塗る」属性の表示名。配置グラフの WorldData(Paint0..3) と同じ添字。
+        /// ProceduralLandscape.md §13.5)。空 = 既定名(<see cref="DefaultWorldDataPaintNames"/>)。
+        /// </summary>
+        [DisplayName("Paint Attribute Names")]
+        [Description("WorldData ペイント層 0..3 の名前(配置グラフの WorldData(Paint0..3) と同じ添字)")]
+        [ZnProperty]
+        public List<string> WorldDataPaintNames { get; set; } = new();
+
+        /// <summary>ペイント層の既定名(§4.1 の Density / Wear / Variation / Custom)。</summary>
+        public static readonly string[] DefaultWorldDataPaintNames = { "Density", "Wear", "Variation", "Custom" };
+
+        /// <summary>ペイント層 <paramref name="index"/> の表示名(未設定は既定名)。</summary>
+        public string WorldDataPaintName(int index)
+        {
+            if (index >= 0 && index < WorldDataPaintNames.Count && !string.IsNullOrWhiteSpace(WorldDataPaintNames[index]))
+            {
+                return WorldDataPaintNames[index];
+            }
+            return index >= 0 && index < DefaultWorldDataPaintNames.Length ? DefaultWorldDataPaintNames[index] : $"Paint{index}";
+        }
+
         /// <summary>バイオーム ID(u8 行優先)。</summary>
         [Browsable(false)]
         [ZnProperty]

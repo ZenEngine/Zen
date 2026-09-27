@@ -1,6 +1,7 @@
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Tick/TickScheduler.h>
+#include <ZnEngine/Gameplay/WorldGameClock.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/RigidBodyComponent.h>
@@ -450,6 +451,65 @@ namespace zen
 		tick(60);
 		EXPECT_FLOAT_EQ(boxY(), atStop); // 停止後: 止まる
 
+		world.Subsystems().Deinitialize();
+	}
+
+	// デバッグ用 Pause/Step(Docs/Design/PlayPause.md §8): Pause 中は固定ステップも繰り越し時間も進まない。
+	// Step 幅 = 固定刻み・ワールド倍率 1 なら、繰り越し時間が残っていても Step 1 回で固定ステップがちょうど 1 回。
+	TEST(WorldPhysicsAttachmentTest, DebugPauseHoldsAndStepAdvancesExactlyOneFixedStep)
+	{
+		World world{};
+		TickScheduler scheduler{};
+		world.Subsystems().Register<WorldPhysicsAttachment>(&scheduler);
+		world.Subsystems().Register<WorldGameClock>();
+		(void)world.Subsystems().Initialize();
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		WorldGameClock& clock{ *FindGameClock(world) };
+		const float fixedDelta{ physics.GetSettings().fixedDeltaSeconds };
+		clock.SetFixedStep(fixedDelta, physics.GetSettings().maxStepsPerFrame);
+		uint32_t steps{ 0 };
+		physics.SetPreStepCallback([&steps](float) { ++steps; });
+
+		const EntityHandle box{ SpawnBoxEntity(world, Vector3f{ 0.0f, 3.0f, 0.0f }, Vector3f{ 0.5f, 0.5f, 0.5f }, true) };
+		const auto boxY = [&] { return world.GetEntity(box)->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetY(); };
+		uint64_t frame{ 0 };
+		const auto tick = [&](const float realDelta)
+		{
+			clock.BeginFrame(realDelta);
+			scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = realDelta, .frameNumber = ++frame });
+			clock.EndSimulation();
+		};
+
+		world.Subsystems().BeginPlay();
+		for (int i = 0; i < 10; ++i)
+		{
+			tick(fixedDelta * 0.7f); // 繰り越し時間が 0 と固定刻みの間に残るように進める
+		}
+		ASSERT_GT(physics.Accumulator(), 0.0f);
+		ASSERT_LT(physics.Accumulator(), fixedDelta);
+
+		clock.SetPauseRequested(true);
+		const uint32_t stepsAtPause{ steps };
+		const float yAtPause{ boxY() };
+		const float accumulatorAtPause{ physics.Accumulator() };
+		for (int i = 0; i < 30; ++i)
+		{
+			tick(0.05f);
+		}
+		EXPECT_EQ(steps, stepsAtPause);
+		EXPECT_FLOAT_EQ(boxY(), yAtPause);
+		EXPECT_FLOAT_EQ(physics.Accumulator(), accumulatorAtPause);
+
+		clock.RequestSteps(1);
+		tick(0.5f); // ボタンを押す間隔(実時間)は物理に入らない
+		EXPECT_EQ(steps, stepsAtPause + 1u);
+		EXPECT_NEAR(physics.Accumulator(), accumulatorAtPause, 1e-6f); // 繰り越し時間はそのまま
+		EXPECT_LT(boxY(), yAtPause);
+
+		tick(0.05f);
+		EXPECT_EQ(steps, stepsAtPause + 1u); // Step は 1 フレームだけ
+
+		world.Subsystems().EndPlay();
 		world.Subsystems().Deinitialize();
 	}
 }

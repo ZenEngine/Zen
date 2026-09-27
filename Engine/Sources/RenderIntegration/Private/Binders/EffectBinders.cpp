@@ -5,6 +5,8 @@
 #include <ZnEngine/Components/EffectComponent.h>
 #include <ZnEngine/Assets/ResEffect.h>
 #include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResStaticMesh.h> // Mesh Renderer のメッシュ
+#include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h> // ResolveMaterial(粒をマテリアルで描く)
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnCore/Reflection/Cast.h>
@@ -79,8 +81,9 @@ namespace zen
 				if (binding.instance == EffectHandle{} || binding.builtFrom != resource)
 				{
 					std::vector<EffectPartDesc> parts{};
+					std::vector<EffectRendererDesc> renderers{};
 					std::vector<std::byte> inputs{};
-					const EffectDesc desc{ BuildDesc(*resource, parts, inputs) };
+					const EffectDesc desc{ BuildDesc(*resource, parts, renderers, inputs) };
 					if (binding.instance == EffectHandle{})
 					{
 						binding.instance = _feature.Acquire(desc, instance);
@@ -94,9 +97,11 @@ namespace zen
 					}
 					binding.builtFrom = resource;
 					binding.inputsDirty = true; // 作り直した Input 領域は既定値に戻っている
-					// 作り直した Part は組み込みスプライトから始まる = マテリアルを入れ直す。
-					binding.materialIds.assign(resource->Parts().size(), Guid{});
-					binding.materialsBuilt.assign(resource->Parts().size(), nullptr);
+					// 作り直した Renderer は組み込みスプライトから始まる = マテリアルを入れ直す。
+					binding.materialIds.assign(resource->Renderers().size(), Guid{});
+					binding.materialsBuilt.assign(resource->Renderers().size(), nullptr);
+					binding.meshIds.assign(resource->Renderers().size(), Guid{});
+					binding.meshesBuilt.assign(resource->Renderers().size(), nullptr);
 				}
 				else
 				{
@@ -104,6 +109,7 @@ namespace zen
 				}
 
 				ResolveMaterials(*resource, binding);
+				ResolveMeshes(*resource, binding);
 
 				// Input の上書き(変わったときだけ。GPU 実体を作り直したら全部入れ直す)。
 				if (binding.appliedInputVersion != component.GetInputVersion() || binding.inputsDirty)
@@ -142,11 +148,13 @@ namespace zen
 					{
 					case RenderAssetChange::Kind::Ready:
 						affected = (change.typeId == ResEffect::kTypeId && binding.unresolved && binding.effectId == change.id)
-							|| (change.typeId == ResMaterial::kTypeId && binding.materialsPending && UsesMaterial(binding, change.id));
+							|| (change.typeId == ResMaterial::kTypeId && binding.materialsPending && UsesMaterial(binding, change.id))
+							|| (change.typeId == ResStaticMesh::kTypeId && binding.meshesPending && UsesMesh(binding, change.id));
 						break;
 					case RenderAssetChange::Kind::Reloaded:
 						affected = (change.typeId == ResEffect::kTypeId && binding.effectId == change.id)
-							|| (change.typeId == ResMaterial::kTypeId && UsesMaterial(binding, change.id));
+							|| (change.typeId == ResMaterial::kTypeId && UsesMaterial(binding, change.id))
+							|| (change.typeId == ResStaticMesh::kTypeId && UsesMesh(binding, change.id));
 						break;
 					case RenderAssetChange::Kind::PathRegistered:
 						affected = binding.unresolved;
@@ -169,10 +177,14 @@ namespace zen
 				bool unresolved{ false };
 				uint32_t appliedInputVersion{ 0 };
 				bool inputsDirty{ true };
-				// Part ごとのマテリアル(EffectSystem.md §3-2)。materialsBuilt = PSO を入れたときの資産(差し替わったら入れ直す)。
+				// Renderer ごとのマテリアル(EffectSystem.md §3-2)。materialsBuilt = PSO を入れたときの資産(差し替わったら入れ直す)。
 				std::vector<Guid> materialIds{};
 				std::vector<const ResMaterial*> materialsBuilt{};
 				bool materialsPending{ false }; // 未ロードのマテリアルがある(Ready で再同期)
+				// Mesh Renderer のメッシュ(Renderer ごと)。meshesBuilt = 入れたときの GPU 実体(差し替わったら入れ直す)。
+				std::vector<Guid> meshIds{};
+				std::vector<const StaticMeshRenderResource*> meshesBuilt{};
+				bool meshesPending{ false };
 			};
 
 			[[nodiscard]] static bool UsesMaterial(const State& binding, const Guid& id)
@@ -180,20 +192,56 @@ namespace zen
 				return std::find(binding.materialIds.begin(), binding.materialIds.end(), id) != binding.materialIds.end();
 			}
 
+			[[nodiscard]] static bool UsesMesh(const State& binding, const Guid& id)
+			{
+				return std::find(binding.meshIds.begin(), binding.meshIds.end(), id) != binding.meshIds.end();
+			}
+
+			/** Mesh Renderer のメッシュを解決して GPU 実体を入れる(未ロードは Ready で入れ直す。無効な参照は描かない)。 */
+			void ResolveMeshes(const ResEffect& effect, State& binding)
+			{
+				const Span<const EffectProductRenderer> renderers{ effect.Renderers() };
+				binding.meshIds.resize(renderers.size());
+				binding.meshesBuilt.resize(renderers.size(), nullptr);
+				binding.meshesPending = false;
+				for (uint32_t i = 0; i < renderers.size(); ++i)
+				{
+					const Guid id{ renderers[i].kind == 1u ? renderers[i].mesh : Guid{} };
+					binding.meshIds[i] = id;
+					if (!id.IsValid())
+					{
+						continue;
+					}
+					const TResourcePtr<ResStaticMesh> mesh{ _context.resources.TryGet<ResStaticMesh>(ResourceId{ id }) };
+					const StaticMeshRenderResource* resource{ mesh ? _context.bridge.ResolveMesh(*mesh) : nullptr };
+					if (resource == nullptr)
+					{
+						binding.meshesPending = true;
+						continue;
+					}
+					if (binding.meshesBuilt[i] == resource)
+					{
+						continue;
+					}
+					_feature.SetRendererMesh(binding.instance, i, resource);
+					binding.meshesBuilt[i] = resource;
+				}
+			}
+
 			/**
-			* Part の Look.Material を解決して粒用 PSO を入れる(シミュレーションは作り直さない)。
+			* Renderer のマテリアルを解決して粒用 PSO を入れる(シミュレーションは作り直さない)。
 			* 未ロードは組み込みスプライトのまま描き、Ready で入れ直す。粒用 PS を持たないマテリアル(Opaque / 旧 cooked)も
 			* 組み込みスプライトのまま(PSO が無効)。マテリアルのロードは資産の Hard 参照(cook の ImportMap)が起こす。
 			*/
 			void ResolveMaterials(const ResEffect& effect, State& binding)
 			{
-				const Span<const EffectProductPart> parts{ effect.Parts() };
-				binding.materialIds.resize(parts.size());
-				binding.materialsBuilt.resize(parts.size(), nullptr);
+				const Span<const EffectProductRenderer> renderers{ effect.Renderers() };
+				binding.materialIds.resize(renderers.size());
+				binding.materialsBuilt.resize(renderers.size(), nullptr);
 				binding.materialsPending = false;
-				for (uint32_t i = 0; i < parts.size(); ++i)
+				for (uint32_t i = 0; i < renderers.size(); ++i)
 				{
-					const Guid id{ parts[i].material };
+					const Guid id{ renderers[i].material };
 					binding.materialIds[i] = id;
 					if (!id.IsValid())
 					{
@@ -210,12 +258,14 @@ namespace zen
 						continue;
 					}
 					const MeshMaterialBinding resolved{ _context.bridge.ResolveMaterial(*material) };
-					_feature.SetPartMaterial(binding.instance, i, resolved.particlePipeline, resolved.paramOffset);
+					const rhi::PipelineHandle pipeline{ renderers[i].kind == 1u ? resolved.particleMeshPipeline
+						: renderers[i].kind == 2u ? resolved.particleRibbonPipeline : resolved.particlePipeline };
+					_feature.SetRendererMaterial(binding.instance, i, pipeline, resolved.paramOffset);
 					binding.materialsBuilt[i] = material.Get();
-					if (!resolved.particlePipeline.IsValid())
+					if (!pipeline.IsValid())
 					{
 						ZEN_LOG(LogRenderSceneBinder, Warning,
-							u8"Effect の Part {Part} のマテリアルは粒を描けません(Translucent / Additive で再 cook が必要)。組み込みスプライトで描きます: {Guid}",
+							u8"Effect の Renderer {Renderer} のマテリアルは粒を描けません(Translucent / Additive で再 cook が必要)。組み込みスプライトで描きます: {Guid}",
 							i, id.ToString().c_str());
 					}
 				}
@@ -318,8 +368,9 @@ namespace zen
 				binding.builtFrom = nullptr;
 			}
 
-			/** ResEffect → EffectDesc(parts / inputs は呼び出し側が持つ一時領域。Acquire / Rebuild の間だけ有効)。 */
-			static EffectDesc BuildDesc(const ResEffect& effect, std::vector<EffectPartDesc>& parts, std::vector<std::byte>& inputs)
+			/** ResEffect → EffectDesc(parts / renderers / inputs は呼び出し側が持つ一時領域。Acquire / Rebuild の間だけ有効)。 */
+			static EffectDesc BuildDesc(const ResEffect& effect, std::vector<EffectPartDesc>& parts,
+				std::vector<EffectRendererDesc>& renderers, std::vector<std::byte>& inputs)
 			{
 				const Span<const EffectProductPart> productParts{ effect.Parts() };
 				parts.clear();
@@ -341,17 +392,31 @@ namespace zen
 					desc.displaySize = p.displaySize;
 					desc.displayRotation = p.displayRotation;
 					desc.displayVelocity = p.displayVelocity;
-					desc.facing = p.facing;
-					desc.softFadeDistance = p.softFadeDistance;
-					desc.subUVColumns = p.subUVColumns;
-					desc.subUVRows = p.subUVRows;
 					desc.displaySubUV = p.displaySubUV;
+					desc.storedUniqueId = p.storedUniqueId;
+					desc.storedRibbonId = p.storedRibbonId;
 					desc.seedSalt = p.seedSalt;
 					desc.inputBase = p.inputBase;
 					const auto column = [](const Vector3f& v, float w) { return Vector4f{ v.GetX(), v.GetY(), v.GetZ(), w }; };
 					desc.placement = Matrix44f::FromColumns(column(p.placementAxisX, 0.0f), column(p.placementAxisY, 0.0f),
 						column(p.placementAxisZ, 0.0f), column(p.placementPosition, 1.0f));
 					parts.push_back(desc);
+				}
+				renderers.clear();
+				for (const EffectProductRenderer& r : effect.Renderers())
+				{
+					EffectRendererDesc desc{};
+					desc.part = r.part;
+					desc.kind = r.kind;
+					desc.facing = r.facing;
+					desc.softFadeDistance = r.softFadeDistance;
+					desc.subUVColumns = r.subUVColumns;
+					desc.subUVRows = r.subUVRows;
+					desc.sizeScale = r.sizeScale;
+					desc.drawSlot = r.drawSlot;
+					desc.lit = r.lit;
+					desc.uvTiles = r.uvTiles;
+					renderers.push_back(desc);
 				}
 
 				// Input 領域の初期内容は cook が領域全体(親の Input の既定値 + 参照の Input ブロック)として書いたもの。
@@ -364,6 +429,7 @@ namespace zen
 
 				EffectDesc desc{};
 				desc.parts = Span<const EffectPartDesc>{ parts.data(), parts.size() };
+				desc.renderers = Span<const EffectRendererDesc>{ renderers.data(), renderers.size() };
 				desc.inputBlockBytes = effect.InputBlockBytes();
 				desc.inputDefaults = Span<const std::byte>{ inputs.data(), inputs.size() };
 				desc.boundsMin = effect.BoundsMin();

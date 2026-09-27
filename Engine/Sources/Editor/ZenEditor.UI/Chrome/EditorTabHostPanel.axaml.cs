@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.VisualTree;
 
 namespace ZenEditor.UI
@@ -31,6 +32,9 @@ namespace ZenEditor.UI
         /// <summary>常設タブの見出し。</summary>
         public static readonly StyledProperty<string> PermanentTabTitleProperty =
             AvaloniaProperty.Register<EditorTabHostPanel, string>(nameof(PermanentTabTitle), "Level");
+
+        public static readonly StyledProperty<IImage?> PermanentTabIconProperty =
+            AvaloniaProperty.Register<EditorTabHostPanel, IImage?>(nameof(PermanentTabIcon));
 
         /// <summary>常設タブの未保存状態(見出し横の「*」)。</summary>
         public static readonly StyledProperty<bool> PermanentTabIsDirtyProperty =
@@ -69,6 +73,12 @@ namespace ZenEditor.UI
         {
             get => GetValue(PermanentTabIsDirtyProperty);
             set => SetValue(PermanentTabIsDirtyProperty, value);
+        }
+
+        public IImage? PermanentTabIcon
+        {
+            get => GetValue(PermanentTabIconProperty);
+            set => SetValue(PermanentTabIconProperty, value);
         }
 
         public Control? TrailingContent
@@ -132,7 +142,8 @@ namespace ZenEditor.UI
             {
                 RefreshChrome();
             }
-            else if ((change.Property == PermanentTabTitleProperty || change.Property == PermanentTabIsDirtyProperty)
+            else if ((change.Property == PermanentTabTitleProperty || change.Property == PermanentTabIsDirtyProperty
+                || change.Property == PermanentTabIconProperty)
                 && _permanentTabCreated)
             {
                 // 常設タブの見出し/未保存印はホスト側の状態(アクティブなレベル名・dirty)に追従する。
@@ -141,6 +152,7 @@ namespace ZenEditor.UI
                     if (tab.IsPermanent)
                     {
                         tab.Title = PermanentTabTitle;
+                        tab.Icon = PermanentTabIcon;
                         tab.IsDirty = PermanentTabIsDirty;
                     }
                 }
@@ -152,6 +164,7 @@ namespace ZenEditor.UI
                 AddTab(new EditorTab
                 {
                     Title = PermanentTabTitle,
+                    Icon = PermanentTabIcon,
                     IsDirty = PermanentTabIsDirty,
                     Content = permanent,
                     IsPermanent = true,

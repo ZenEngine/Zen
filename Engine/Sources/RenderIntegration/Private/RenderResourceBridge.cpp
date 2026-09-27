@@ -11,6 +11,7 @@
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include "MaterialBindingCache.h"
+#include "MaterialCollectionResidency.h"
 #include "TextureResidency.h"
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
@@ -28,8 +29,10 @@ namespace zen
 		, _renderMeshes{ renderMeshes }
 		, _renderTerrains{ renderTerrains }
 		, _textures{ std::make_unique<TextureResidency>(renderTextures) }
+		, _collections{ std::make_unique<MaterialCollectionResidency>(scene.GetMaterialCollectionBuffer()) }
 		, _materials{ std::make_unique<MaterialBindingCache>(
-			resources, *_textures, scene.GetMaterialSystem(), scene.GetMaterialShaderCache(), scene.GetSamplerCache()) }
+			resources, *_textures, scene.GetMaterialSystem(), scene.GetMaterialShaderCache(), scene.GetSamplerCache(),
+			*_collections, scene.GetMaterialCollectionBuffer()) }
 	{
 		_terrainRetireToken = _renderTerrains.AddRetireListener(
 			[this](const TerrainRenderResource& terrain) { ReleaseTerrainHolders(terrain); });
@@ -200,6 +203,12 @@ namespace zen
 		return _renderTerrains.Resolve(key, view);
 	}
 
+	bool RenderResourceBridge::UploadTerrainWorldData(const TerrainRenderResource& resource, const uint32_t nodeIndex,
+		const uint32_t slot, const Span<const uint8_t> data)
+	{
+		return _renderTerrains.UploadWorldDataLayer(resource, nodeIndex, slot, data);
+	}
+
 	bool RenderResourceBridge::InvalidateTerrain(const Guid& guid)
 	{
 		return _renderTerrains.Invalidate(guid);
@@ -234,6 +243,16 @@ namespace zen
 	void RenderResourceBridge::CollectMaterialSamplerChanges(std::vector<Guid>& outInvalidated)
 	{
 		_materials->CollectSamplerSettingsChanges(outInvalidated);
+	}
+
+	void RenderResourceBridge::SyncMaterialParameterCollections()
+	{
+		_collections->Sync();
+	}
+
+	void RenderResourceBridge::SyncDynamicMaterials()
+	{
+		_materials->SyncDynamicMaterials();
 	}
 
 	void RenderResourceBridge::InvalidateTexture(const Guid& guid)

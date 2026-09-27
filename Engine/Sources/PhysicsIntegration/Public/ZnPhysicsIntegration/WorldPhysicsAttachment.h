@@ -73,6 +73,10 @@ namespace zen
 
 		[[nodiscard]] PhysicsWorld& Physics() noexcept { return _physics; }
 		[[nodiscard]] const PhysicsWorld& Physics() const noexcept { return _physics; }
+		/** 固定刻みの正本(ゲーム時計の Step 幅もここから読む。Docs/Design/PlayPause.md §8)。 */
+		[[nodiscard]] const Settings& GetSettings() const noexcept { return _settings; }
+		/** 繰り越し時間(テスト用の読み口。フレーム末で常に 0 ≤ 値 < 固定刻み)。 */
+		[[nodiscard]] float Accumulator() const noexcept { return _accumulator; }
 		/** メッシュ形状の共有キャッシュ(統計/テスト用の読み口)。 */
 		[[nodiscard]] const PhysicsShapeCache& ShapeCache() const noexcept { return _shapes; }
 		/** 形状のワーカー構築に使う TaskSystem(null = 同期構築)。合成ルートが注入する。 */
@@ -135,6 +139,12 @@ namespace zen
 
 		/** キャラクターの接地状態(未結線 = false)。 */
 		bool TryGetCharacterGroundState(EntityHandle id, PhysicsGroundState& outState) const;
+
+		/**
+		* 剛体 → 結線元の Entity(レイキャストのヒットをゲームプレイへ返す口。CollisionChannels.md)。
+		* collider の solid/query ボディ・地形セクタ・焼き込み配置の Body を引く。未知(キャラクター/手動生成)は無効ハンドル。
+		*/
+		[[nodiscard]] EntityHandle FindEntityByBody(PhysicsBodyId body) const noexcept;
 
 		/** 結線済み剛体数(テスト/統計用。キャラクターは含まない)。 */
 		[[nodiscard]] size_t BindingCount() const noexcept { return _bindings.size(); }

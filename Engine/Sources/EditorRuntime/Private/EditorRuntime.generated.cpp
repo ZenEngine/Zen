@@ -4,15 +4,16 @@
 #include <cstddef> // offsetof(product レイアウト検証)
 #include <ZnEditorRuntime/AssetPlacementSubsystem.h>
 #include <ZnEditorRuntime/AssetThumbnailSubsystem.h>
+#include <ZnEditorRuntime/ComponentEditVisualizerSubsystem.h>
 #include <ZnEditorRuntime/EditorLinkMessages.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorPickingSubsystem.h>
 #include <ZnEditorRuntime/EditorSubsystem.h>
 #include <ZnEditorRuntime/PlaySessionSubsystem.h>
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
+#include <ZnEditorRuntime/RuntimeOperationSubsystem.h>
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
 #include <ZnEditorRuntime/SceneViewportSubsystem.h>
-#include <ZnEditorRuntime/SplineEditSubsystem.h>
 #include <ZnEditorRuntime/TerrainBrushSubsystem.h>
 #include <ZnEditorRuntime/ViewportCaptureSubsystem.h>
 #include <ZnCore/Math/Vector3.h>
@@ -34,6 +35,13 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(AssetThumbnailSubsystem)
 	ZEN_REFLECT_SUPER(EditorSubsystem)
 ZEN_END_REFLECT(AssetThumbnailSubsystem)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(ComponentEditVisualizerSubsystem)
+	ZEN_REFLECT_SUPER(EditorSubsystem)
+ZEN_END_REFLECT(ComponentEditVisualizerSubsystem)
 }
 
 static_assert(sizeof(::zen::ConsoleCommandMsg) == 16, "product layout drift: ConsoleCommandMsg");
@@ -168,14 +176,16 @@ static_assert(alignof(::zen::AnimPreviewJointPickedMsg) == 8, "product layout dr
 static_assert(offsetof(::zen::AnimPreviewJointPickedMsg, sessionId) == 0, "product layout drift: AnimPreviewJointPickedMsg.sessionId");
 static_assert(offsetof(::zen::AnimPreviewJointPickedMsg, jointPathHash) == 8, "product layout drift: AnimPreviewJointPickedMsg.jointPathHash");
 
-static_assert(sizeof(::zen::SetEffectPreviewStateMsg) == 16, "product layout drift: SetEffectPreviewStateMsg");
+static_assert(sizeof(::zen::SetEffectPreviewStateMsg) == 32, "product layout drift: SetEffectPreviewStateMsg");
 static_assert(alignof(::zen::SetEffectPreviewStateMsg) == 8, "product layout drift: SetEffectPreviewStateMsg");
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, sessionId) == 0, "product layout drift: SetEffectPreviewStateMsg.sessionId");
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, restartSeq) == 8, "product layout drift: SetEffectPreviewStateMsg.restartSeq");
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, loop) == 12, "product layout drift: SetEffectPreviewStateMsg.loop");
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, floor) == 13, "product layout drift: SetEffectPreviewStateMsg.floor");
 static_assert(offsetof(::zen::SetEffectPreviewStateMsg, move) == 14, "product layout drift: SetEffectPreviewStateMsg.move");
-static_assert(offsetof(::zen::SetEffectPreviewStateMsg, _reserved) == 15, "product layout drift: SetEffectPreviewStateMsg._reserved");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, paused) == 15, "product layout drift: SetEffectPreviewStateMsg.paused");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, snapshotSeq) == 16, "product layout drift: SetEffectPreviewStateMsg.snapshotSeq");
+static_assert(offsetof(::zen::SetEffectPreviewStateMsg, hiddenParts) == 20, "product layout drift: SetEffectPreviewStateMsg.hiddenParts");
 
 static_assert(sizeof(::zen::SetUiLayoutPreviewStateMsg) == 32, "product layout drift: SetUiLayoutPreviewStateMsg");
 static_assert(alignof(::zen::SetUiLayoutPreviewStateMsg) == 8, "product layout drift: SetUiLayoutPreviewStateMsg");
@@ -223,16 +233,54 @@ static_assert(offsetof(::zen::EffectPreviewStatsMsg, restarts) == 12, "product l
 static_assert(offsetof(::zen::EffectPreviewStatsMsg, parts) == 16, "product layout drift: EffectPreviewStatsMsg.parts");
 static_assert(offsetof(::zen::EffectPreviewStatsMsg, channels) == 24, "product layout drift: EffectPreviewStatsMsg.channels");
 
+static_assert(sizeof(::zen::EffectPreviewSnapshotPart) == 32, "product layout drift: EffectPreviewSnapshotPart");
+static_assert(alignof(::zen::EffectPreviewSnapshotPart) == 4, "product layout drift: EffectPreviewSnapshotPart");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, capacity) == 0, "product layout drift: EffectPreviewSnapshotPart.capacity");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, alive) == 4, "product layout drift: EffectPreviewSnapshotPart.alive");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, slotOffset) == 8, "product layout drift: EffectPreviewSnapshotPart.slotOffset");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, particleOffset) == 12, "product layout drift: EffectPreviewSnapshotPart.particleOffset");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, particleBytes) == 16, "product layout drift: EffectPreviewSnapshotPart.particleBytes");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, displayOffset) == 20, "product layout drift: EffectPreviewSnapshotPart.displayOffset");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, displayBytes) == 24, "product layout drift: EffectPreviewSnapshotPart.displayBytes");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, omitted) == 28, "product layout drift: EffectPreviewSnapshotPart.omitted");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, _reserved0) == 29, "product layout drift: EffectPreviewSnapshotPart._reserved0");
+static_assert(offsetof(::zen::EffectPreviewSnapshotPart, _reserved1) == 30, "product layout drift: EffectPreviewSnapshotPart._reserved1");
+
+static_assert(sizeof(::zen::EffectPreviewSnapshotMsg) == 48, "product layout drift: EffectPreviewSnapshotMsg");
+static_assert(alignof(::zen::EffectPreviewSnapshotMsg) == 8, "product layout drift: EffectPreviewSnapshotMsg");
+static_assert(offsetof(::zen::EffectPreviewSnapshotMsg, sessionId) == 0, "product layout drift: EffectPreviewSnapshotMsg.sessionId");
+static_assert(offsetof(::zen::EffectPreviewSnapshotMsg, snapshotSeq) == 8, "product layout drift: EffectPreviewSnapshotMsg.snapshotSeq");
+static_assert(offsetof(::zen::EffectPreviewSnapshotMsg, step) == 12, "product layout drift: EffectPreviewSnapshotMsg.step");
+static_assert(offsetof(::zen::EffectPreviewSnapshotMsg, time) == 16, "product layout drift: EffectPreviewSnapshotMsg.time");
+static_assert(offsetof(::zen::EffectPreviewSnapshotMsg, _reserved) == 20, "product layout drift: EffectPreviewSnapshotMsg._reserved");
+static_assert(offsetof(::zen::EffectPreviewSnapshotMsg, parts) == 24, "product layout drift: EffectPreviewSnapshotMsg.parts");
+static_assert(offsetof(::zen::EffectPreviewSnapshotMsg, slots) == 32, "product layout drift: EffectPreviewSnapshotMsg.slots");
+static_assert(offsetof(::zen::EffectPreviewSnapshotMsg, bytes) == 40, "product layout drift: EffectPreviewSnapshotMsg.bytes");
+
 static_assert(sizeof(::zen::SceneBeginLoadMsg) == 16, "product layout drift: SceneBeginLoadMsg");
 static_assert(alignof(::zen::SceneBeginLoadMsg) == 8, "product layout drift: SceneBeginLoadMsg");
 static_assert(offsetof(::zen::SceneBeginLoadMsg, level) == 0, "product layout drift: SceneBeginLoadMsg.level");
 
-static_assert(sizeof(::zen::SceneGameSettingsMsg) == 48, "product layout drift: SceneGameSettingsMsg");
+static_assert(sizeof(::zen::SceneCollisionChannelEntry) == 12, "product layout drift: SceneCollisionChannelEntry");
+static_assert(alignof(::zen::SceneCollisionChannelEntry) == 4, "product layout drift: SceneCollisionChannelEntry");
+static_assert(offsetof(::zen::SceneCollisionChannelEntry, name) == 0, "product layout drift: SceneCollisionChannelEntry.name");
+static_assert(offsetof(::zen::SceneCollisionChannelEntry, bit) == 8, "product layout drift: SceneCollisionChannelEntry.bit");
+static_assert(offsetof(::zen::SceneCollisionChannelEntry, defaultResponse) == 9, "product layout drift: SceneCollisionChannelEntry.defaultResponse");
+
+static_assert(sizeof(::zen::SceneCollisionPresetEntry) == 24, "product layout drift: SceneCollisionPresetEntry");
+static_assert(alignof(::zen::SceneCollisionPresetEntry) == 8, "product layout drift: SceneCollisionPresetEntry");
+static_assert(offsetof(::zen::SceneCollisionPresetEntry, name) == 0, "product layout drift: SceneCollisionPresetEntry.name");
+static_assert(offsetof(::zen::SceneCollisionPresetEntry, responses) == 8, "product layout drift: SceneCollisionPresetEntry.responses");
+static_assert(offsetof(::zen::SceneCollisionPresetEntry, objectChannel) == 16, "product layout drift: SceneCollisionPresetEntry.objectChannel");
+
+static_assert(sizeof(::zen::SceneGameSettingsMsg) == 64, "product layout drift: SceneGameSettingsMsg");
 static_assert(alignof(::zen::SceneGameSettingsMsg) == 8, "product layout drift: SceneGameSettingsMsg");
 static_assert(offsetof(::zen::SceneGameSettingsMsg, levelExperience) == 0, "product layout drift: SceneGameSettingsMsg.levelExperience");
 static_assert(offsetof(::zen::SceneGameSettingsMsg, projectExperience) == 16, "product layout drift: SceneGameSettingsMsg.projectExperience");
 static_assert(offsetof(::zen::SceneGameSettingsMsg, projectDefaultRules) == 32, "product layout drift: SceneGameSettingsMsg.projectDefaultRules");
 static_assert(offsetof(::zen::SceneGameSettingsMsg, levelExperienceChoice) == 40, "product layout drift: SceneGameSettingsMsg.levelExperienceChoice");
+static_assert(offsetof(::zen::SceneGameSettingsMsg, collisionChannels) == 44, "product layout drift: SceneGameSettingsMsg.collisionChannels");
+static_assert(offsetof(::zen::SceneGameSettingsMsg, collisionPresets) == 52, "product layout drift: SceneGameSettingsMsg.collisionPresets");
 
 static_assert(sizeof(::zen::SceneEndLoadMsg) == 1, "product layout drift: SceneEndLoadMsg");
 static_assert(alignof(::zen::SceneEndLoadMsg) == 1, "product layout drift: SceneEndLoadMsg");
@@ -303,11 +351,30 @@ static_assert(sizeof(::zen::CameraSpeedChangedMsg) == 1, "product layout drift: 
 static_assert(alignof(::zen::CameraSpeedChangedMsg) == 1, "product layout drift: CameraSpeedChangedMsg");
 static_assert(offsetof(::zen::CameraSpeedChangedMsg, level) == 0, "product layout drift: CameraSpeedChangedMsg.level");
 
+static_assert(sizeof(::zen::PlayStateMsg) == 3, "product layout drift: PlayStateMsg");
+static_assert(alignof(::zen::PlayStateMsg) == 1, "product layout drift: PlayStateMsg");
+static_assert(offsetof(::zen::PlayStateMsg, playing) == 0, "product layout drift: PlayStateMsg.playing");
+static_assert(offsetof(::zen::PlayStateMsg, pauseRequested) == 1, "product layout drift: PlayStateMsg.pauseRequested");
+static_assert(offsetof(::zen::PlayStateMsg, pauseEffective) == 2, "product layout drift: PlayStateMsg.pauseEffective");
+
 static_assert(sizeof(::zen::ConsoleCommandResultMsg) == 24, "product layout drift: ConsoleCommandResultMsg");
 static_assert(alignof(::zen::ConsoleCommandResultMsg) == 8, "product layout drift: ConsoleCommandResultMsg");
 static_assert(offsetof(::zen::ConsoleCommandResultMsg, requestId) == 0, "product layout drift: ConsoleCommandResultMsg.requestId");
 static_assert(offsetof(::zen::ConsoleCommandResultMsg, ok) == 8, "product layout drift: ConsoleCommandResultMsg.ok");
 static_assert(offsetof(::zen::ConsoleCommandResultMsg, text) == 12, "product layout drift: ConsoleCommandResultMsg.text");
+
+static_assert(sizeof(::zen::RuntimeOperationMsg) == 24, "product layout drift: RuntimeOperationMsg");
+static_assert(alignof(::zen::RuntimeOperationMsg) == 8, "product layout drift: RuntimeOperationMsg");
+static_assert(offsetof(::zen::RuntimeOperationMsg, requestId) == 0, "product layout drift: RuntimeOperationMsg.requestId");
+static_assert(offsetof(::zen::RuntimeOperationMsg, name) == 8, "product layout drift: RuntimeOperationMsg.name");
+static_assert(offsetof(::zen::RuntimeOperationMsg, paramsJson) == 16, "product layout drift: RuntimeOperationMsg.paramsJson");
+
+static_assert(sizeof(::zen::RuntimeOperationResultMsg) == 32, "product layout drift: RuntimeOperationResultMsg");
+static_assert(alignof(::zen::RuntimeOperationResultMsg) == 8, "product layout drift: RuntimeOperationResultMsg");
+static_assert(offsetof(::zen::RuntimeOperationResultMsg, requestId) == 0, "product layout drift: RuntimeOperationResultMsg.requestId");
+static_assert(offsetof(::zen::RuntimeOperationResultMsg, ok) == 8, "product layout drift: RuntimeOperationResultMsg.ok");
+static_assert(offsetof(::zen::RuntimeOperationResultMsg, resultJson) == 12, "product layout drift: RuntimeOperationResultMsg.resultJson");
+static_assert(offsetof(::zen::RuntimeOperationResultMsg, error) == 20, "product layout drift: RuntimeOperationResultMsg.error");
 
 static_assert(sizeof(::zen::ViewportCaptureReadyMsg) == 40, "product layout drift: ViewportCaptureReadyMsg");
 static_assert(alignof(::zen::ViewportCaptureReadyMsg) == 8, "product layout drift: ViewportCaptureReadyMsg");
@@ -335,6 +402,15 @@ static_assert(offsetof(::zen::ConsoleCatalogEntry, value) == 20, "product layout
 static_assert(sizeof(::zen::ConsoleCatalogMsg) == 8, "product layout drift: ConsoleCatalogMsg");
 static_assert(alignof(::zen::ConsoleCatalogMsg) == 4, "product layout drift: ConsoleCatalogMsg");
 static_assert(offsetof(::zen::ConsoleCatalogMsg, entries) == 0, "product layout drift: ConsoleCatalogMsg.entries");
+
+static_assert(sizeof(::zen::TargetHelloMsg) == 40, "product layout drift: TargetHelloMsg");
+static_assert(alignof(::zen::TargetHelloMsg) == 4, "product layout drift: TargetHelloMsg");
+static_assert(offsetof(::zen::TargetHelloMsg, runtimeInstanceId) == 0, "product layout drift: TargetHelloMsg.runtimeInstanceId");
+static_assert(offsetof(::zen::TargetHelloMsg, launchId) == 8, "product layout drift: TargetHelloMsg.launchId");
+static_assert(offsetof(::zen::TargetHelloMsg, purpose) == 16, "product layout drift: TargetHelloMsg.purpose");
+static_assert(offsetof(::zen::TargetHelloMsg, instanceName) == 20, "product layout drift: TargetHelloMsg.instanceName");
+static_assert(offsetof(::zen::TargetHelloMsg, processId) == 28, "product layout drift: TargetHelloMsg.processId");
+static_assert(offsetof(::zen::TargetHelloMsg, projectDir) == 32, "product layout drift: TargetHelloMsg.projectDir");
 
 static_assert(sizeof(::zen::NotificationMsg) == 28, "product layout drift: NotificationMsg");
 static_assert(alignof(::zen::NotificationMsg) == 4, "product layout drift: NotificationMsg");
@@ -378,30 +454,15 @@ static_assert(offsetof(::zen::TransformChangedMsg, qz) == 32, "product layout dr
 static_assert(offsetof(::zen::TransformChangedMsg, qw) == 36, "product layout drift: TransformChangedMsg.qw");
 static_assert(offsetof(::zen::TransformChangedMsg, scale) == 40, "product layout drift: TransformChangedMsg.scale");
 
-static_assert(sizeof(::zen::SplinePointWire) == 40, "product layout drift: SplinePointWire");
-static_assert(alignof(::zen::SplinePointWire) == 4, "product layout drift: SplinePointWire");
-static_assert(offsetof(::zen::SplinePointWire, positionX) == 0, "product layout drift: SplinePointWire.positionX");
-static_assert(offsetof(::zen::SplinePointWire, positionY) == 4, "product layout drift: SplinePointWire.positionY");
-static_assert(offsetof(::zen::SplinePointWire, positionZ) == 8, "product layout drift: SplinePointWire.positionZ");
-static_assert(offsetof(::zen::SplinePointWire, arriveX) == 12, "product layout drift: SplinePointWire.arriveX");
-static_assert(offsetof(::zen::SplinePointWire, arriveY) == 16, "product layout drift: SplinePointWire.arriveY");
-static_assert(offsetof(::zen::SplinePointWire, arriveZ) == 20, "product layout drift: SplinePointWire.arriveZ");
-static_assert(offsetof(::zen::SplinePointWire, leaveX) == 24, "product layout drift: SplinePointWire.leaveX");
-static_assert(offsetof(::zen::SplinePointWire, leaveY) == 28, "product layout drift: SplinePointWire.leaveY");
-static_assert(offsetof(::zen::SplinePointWire, leaveZ) == 32, "product layout drift: SplinePointWire.leaveZ");
-static_assert(offsetof(::zen::SplinePointWire, type) == 36, "product layout drift: SplinePointWire.type");
-static_assert(offsetof(::zen::SplinePointWire, _reserved0) == 37, "product layout drift: SplinePointWire._reserved0");
-static_assert(offsetof(::zen::SplinePointWire, _reserved1) == 38, "product layout drift: SplinePointWire._reserved1");
-
-static_assert(sizeof(::zen::SplinePointsChangedMsg) == 32, "product layout drift: SplinePointsChangedMsg");
-static_assert(alignof(::zen::SplinePointsChangedMsg) == 8, "product layout drift: SplinePointsChangedMsg");
-static_assert(offsetof(::zen::SplinePointsChangedMsg, entityId) == 0, "product layout drift: SplinePointsChangedMsg.entityId");
-static_assert(offsetof(::zen::SplinePointsChangedMsg, componentId) == 8, "product layout drift: SplinePointsChangedMsg.componentId");
-static_assert(offsetof(::zen::SplinePointsChangedMsg, phase) == 16, "product layout drift: SplinePointsChangedMsg.phase");
-static_assert(offsetof(::zen::SplinePointsChangedMsg, _reserved0) == 17, "product layout drift: SplinePointsChangedMsg._reserved0");
-static_assert(offsetof(::zen::SplinePointsChangedMsg, _reserved1) == 18, "product layout drift: SplinePointsChangedMsg._reserved1");
-static_assert(offsetof(::zen::SplinePointsChangedMsg, _reserved2) == 20, "product layout drift: SplinePointsChangedMsg._reserved2");
-static_assert(offsetof(::zen::SplinePointsChangedMsg, points) == 24, "product layout drift: SplinePointsChangedMsg.points");
+static_assert(sizeof(::zen::ComponentFieldsChangedMsg) == 32, "product layout drift: ComponentFieldsChangedMsg");
+static_assert(alignof(::zen::ComponentFieldsChangedMsg) == 8, "product layout drift: ComponentFieldsChangedMsg");
+static_assert(offsetof(::zen::ComponentFieldsChangedMsg, entityId) == 0, "product layout drift: ComponentFieldsChangedMsg.entityId");
+static_assert(offsetof(::zen::ComponentFieldsChangedMsg, componentId) == 8, "product layout drift: ComponentFieldsChangedMsg.componentId");
+static_assert(offsetof(::zen::ComponentFieldsChangedMsg, phase) == 16, "product layout drift: ComponentFieldsChangedMsg.phase");
+static_assert(offsetof(::zen::ComponentFieldsChangedMsg, _reserved0) == 17, "product layout drift: ComponentFieldsChangedMsg._reserved0");
+static_assert(offsetof(::zen::ComponentFieldsChangedMsg, _reserved1) == 18, "product layout drift: ComponentFieldsChangedMsg._reserved1");
+static_assert(offsetof(::zen::ComponentFieldsChangedMsg, _reserved2) == 20, "product layout drift: ComponentFieldsChangedMsg._reserved2");
+static_assert(offsetof(::zen::ComponentFieldsChangedMsg, fields) == 24, "product layout drift: ComponentFieldsChangedMsg.fields");
 
 static_assert(sizeof(::zen::EditorCommandMsg) == 8, "product layout drift: EditorCommandMsg");
 static_assert(alignof(::zen::EditorCommandMsg) == 4, "product layout drift: EditorCommandMsg");
@@ -438,7 +499,7 @@ static_assert(alignof(::zen::SceneViewportReadyMsg) == 8, "product layout drift:
 static_assert(offsetof(::zen::SceneViewportReadyMsg, sessionId) == 0, "product layout drift: SceneViewportReadyMsg.sessionId");
 static_assert(offsetof(::zen::SceneViewportReadyMsg, hwnd) == 8, "product layout drift: SceneViewportReadyMsg.hwnd");
 
-static_assert(sizeof(::zen::TerrainBrushToolMsg) == 48, "product layout drift: TerrainBrushToolMsg");
+static_assert(sizeof(::zen::TerrainBrushToolMsg) == 56, "product layout drift: TerrainBrushToolMsg");
 static_assert(alignof(::zen::TerrainBrushToolMsg) == 8, "product layout drift: TerrainBrushToolMsg");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, enabled) == 0, "product layout drift: TerrainBrushToolMsg.enabled");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, mode) == 1, "product layout drift: TerrainBrushToolMsg.mode");
@@ -451,6 +512,40 @@ static_assert(offsetof(::zen::TerrainBrushToolMsg, targetHeight) == 16, "product
 static_assert(offsetof(::zen::TerrainBrushToolMsg, heightAlpha) == 20, "product layout drift: TerrainBrushToolMsg.heightAlpha");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, heightUnit) == 24, "product layout drift: TerrainBrushToolMsg.heightUnit");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, layerId) == 32, "product layout drift: TerrainBrushToolMsg.layerId");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, target) == 48, "product layout drift: TerrainBrushToolMsg.target");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, penPressure) == 49, "product layout drift: TerrainBrushToolMsg.penPressure");
+
+static_assert(sizeof(::zen::TerrainBrushStampsMsg) == 64, "product layout drift: TerrainBrushStampsMsg");
+static_assert(alignof(::zen::TerrainBrushStampsMsg) == 8, "product layout drift: TerrainBrushStampsMsg");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, terrainGuid) == 0, "product layout drift: TerrainBrushStampsMsg.terrainGuid");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, strokeId) == 16, "product layout drift: TerrainBrushStampsMsg.strokeId");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, target) == 20, "product layout drift: TerrainBrushStampsMsg.target");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, phase) == 24, "product layout drift: TerrainBrushStampsMsg.phase");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, invert) == 28, "product layout drift: TerrainBrushStampsMsg.invert");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, radius) == 32, "product layout drift: TerrainBrushStampsMsg.radius");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, hardness) == 36, "product layout drift: TerrainBrushStampsMsg.hardness");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, strength) == 40, "product layout drift: TerrainBrushStampsMsg.strength");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, stamps) == 44, "product layout drift: TerrainBrushStampsMsg.stamps");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, translationX) == 52, "product layout drift: TerrainBrushStampsMsg.translationX");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, translationY) == 56, "product layout drift: TerrainBrushStampsMsg.translationY");
+static_assert(offsetof(::zen::TerrainBrushStampsMsg, translationZ) == 60, "product layout drift: TerrainBrushStampsMsg.translationZ");
+
+static_assert(sizeof(::zen::FoliageBrushMsg) == 24, "product layout drift: FoliageBrushMsg");
+static_assert(alignof(::zen::FoliageBrushMsg) == 4, "product layout drift: FoliageBrushMsg");
+static_assert(offsetof(::zen::FoliageBrushMsg, strokeId) == 0, "product layout drift: FoliageBrushMsg.strokeId");
+static_assert(offsetof(::zen::FoliageBrushMsg, phase) == 4, "product layout drift: FoliageBrushMsg.phase");
+static_assert(offsetof(::zen::FoliageBrushMsg, erase) == 8, "product layout drift: FoliageBrushMsg.erase");
+static_assert(offsetof(::zen::FoliageBrushMsg, radius) == 12, "product layout drift: FoliageBrushMsg.radius");
+static_assert(offsetof(::zen::FoliageBrushMsg, data) == 16, "product layout drift: FoliageBrushMsg.data");
+
+static_assert(sizeof(::zen::TerrainWorldDataUploadMsg) == 40, "product layout drift: TerrainWorldDataUploadMsg");
+static_assert(alignof(::zen::TerrainWorldDataUploadMsg) == 8, "product layout drift: TerrainWorldDataUploadMsg");
+static_assert(offsetof(::zen::TerrainWorldDataUploadMsg, terrainGuid) == 0, "product layout drift: TerrainWorldDataUploadMsg.terrainGuid");
+static_assert(offsetof(::zen::TerrainWorldDataUploadMsg, slot) == 16, "product layout drift: TerrainWorldDataUploadMsg.slot");
+static_assert(offsetof(::zen::TerrainWorldDataUploadMsg, lod) == 20, "product layout drift: TerrainWorldDataUploadMsg.lod");
+static_assert(offsetof(::zen::TerrainWorldDataUploadMsg, gridX) == 24, "product layout drift: TerrainWorldDataUploadMsg.gridX");
+static_assert(offsetof(::zen::TerrainWorldDataUploadMsg, gridZ) == 28, "product layout drift: TerrainWorldDataUploadMsg.gridZ");
+static_assert(offsetof(::zen::TerrainWorldDataUploadMsg, data) == 32, "product layout drift: TerrainWorldDataUploadMsg.data");
 
 static_assert(sizeof(::zen::TerrainEditUploadDeltaMsg) == 48, "product layout drift: TerrainEditUploadDeltaMsg");
 static_assert(alignof(::zen::TerrainEditUploadDeltaMsg) == 8, "product layout drift: TerrainEditUploadDeltaMsg");
@@ -563,6 +658,13 @@ ZEN_END_REFLECT(PreviewSessionSubsystem)
 
 namespace zen
 {
+ZEN_BEGIN_REFLECT_CLASS(RuntimeOperationSubsystem)
+	ZEN_REFLECT_SUPER(EditorSubsystem)
+ZEN_END_REFLECT(RuntimeOperationSubsystem)
+}
+
+namespace zen
+{
 ZEN_BEGIN_REFLECT_CLASS(SceneSyncSubsystem)
 	ZEN_REFLECT_SUPER(EditorSubsystem)
 ZEN_END_REFLECT(SceneSyncSubsystem)
@@ -573,13 +675,6 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(SceneViewportSubsystem)
 	ZEN_REFLECT_SUPER(EditorSubsystem)
 ZEN_END_REFLECT(SceneViewportSubsystem)
-}
-
-namespace zen
-{
-ZEN_BEGIN_REFLECT_CLASS(SplineEditSubsystem)
-	ZEN_REFLECT_SUPER(EditorSubsystem)
-ZEN_END_REFLECT(SplineEditSubsystem)
 }
 
 namespace zen

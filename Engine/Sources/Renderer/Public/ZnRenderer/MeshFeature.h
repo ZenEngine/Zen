@@ -57,6 +57,10 @@ namespace zen
 		* 無効 = 粒はこのマテリアルで描けない(エフェクトが組み込みスプライトへ倒す)。
 		*/
 		rhi::PipelineHandle particlePipeline{};
+		/** エフェクトの粒のメッシュの PSO(MaterialVertexPath::ParticleMesh)。particlePipeline と同じ条件で有効。 */
+		rhi::PipelineHandle particleMeshPipeline{};
+		/** エフェクトの粒の帯の PSO(MaterialVertexPath::ParticleRibbon)。particlePipeline と同じ条件で有効。 */
+		rhi::PipelineHandle particleRibbonPipeline{};
 		/**
 		* Masked マテリアルか(product の blendMode)。メッシュレット/VisBuffer 経路の除外判定
 		* (MeshletPathSupported)と ShadowDistance リスト提出の判定に使う。PSO の有無と独立

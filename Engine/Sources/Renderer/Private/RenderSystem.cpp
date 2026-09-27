@@ -81,6 +81,7 @@ namespace zen
 		, _renderMeshes{ *_device, _uploads }
 		, _shaders{}
 		, _materials{ *_device }
+		, _materialCollections{ *_device }
 		, _renderTerrains{ *_device, _uploads, _materials }
 		, _materialShaders{ *_device, _shaders }
 		, _psoCache{ *_device }

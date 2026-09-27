@@ -548,6 +548,24 @@ namespace zen
 		}
 	}
 
+	TerrainWorldDataGpu TerrainFeature::FirstWorldData() const
+	{
+		for (const TerrainInstance& instance : _instances)
+		{
+			if (instance.terrain != nullptr && instance.terrain->WorldData().IsValid())
+			{
+				TerrainWorldDataGpu wd{ instance.terrain->WorldData() };
+				// origin は resource 座標(entity の平行移動を含まない)。配置ぶんを足してワールドにする(TerrainEditSession と同じ)。
+				const Vector4f t{ instance.transform.GetColumn(3) };
+				wd.originX += t.GetX();
+				wd.originZ += t.GetZ();
+				wd.heightOffset += t.GetY();
+				return wd;
+			}
+		}
+		return TerrainWorldDataGpu{};
+	}
+
 	void TerrainFeature::MarkNodeDirty(const TerrainRenderResource& terrain, const uint32_t nodeIndex)
 	{
 		for (TerrainInstance& instance : _instances)

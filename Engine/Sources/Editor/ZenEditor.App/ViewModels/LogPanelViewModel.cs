@@ -253,8 +253,11 @@ namespace ZenEditor.App.ViewModels
             {
                 return;
             }
-            _log.Log(LogLevel.Info, $"> {command}", "LogConsole", "Editor"); // エコーバック
-            _ = _channel.SendConsoleCommandAsync(command);
+            // 宛先 = 操作対象(シェルフで選んだランタイム。既定は編集ビューポート)。
+            RuntimeTarget? target = _channel.OperationTarget;
+            string prefix = target == null || target.IsEditorViewport ? string.Empty : $"[{target.DisplayName}] ";
+            _log.Log(LogLevel.Info, $"> {prefix}{command}", "LogConsole", "Editor"); // エコーバック
+            _ = _channel.SendConsoleCommandAsync(target, command);
 
             // 履歴へ追加(直前と同一なら重複させない)。
             if (_history.Count == 0 || _history[^1] != command)

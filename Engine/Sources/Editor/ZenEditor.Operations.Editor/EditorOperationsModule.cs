@@ -27,6 +27,17 @@ namespace ZenEditor.Operations.Editor
             services.AddSingleton<RuntimeRequestBridge>();
             services.AddOperationHandler<ConsoleExecRequest, ConsoleExecResponse, ConsoleExecHandler>();
             services.AddOperationHandler<ViewportScreenshotRequest, ViewportScreenshotResponse, ViewportScreenshotHandler>();
+            // 検証ループ(Docs/Design/GameVerificationLoop.md §2): ランタイムの RuntimeOperationSubsystem へ委譲。
+            services.AddOperationHandler<GameResetRequest, GameResetResponse, GameResetHandler>();
+            services.AddOperationHandler<GameStepRequest, GameStepResponse, GameStepHandler>();
+            services.AddOperationHandler<GamePauseRequest, GamePlayStateResponse, GamePauseHandler>();
+            services.AddOperationHandler<GameResumeRequest, GamePlayStateResponse, GameResumeHandler>();
+            services.AddOperationHandler<GameStateRequest, GameStateResponse, GameStateHandler>();
+            services.AddOperationHandler<GameHashRequest, GameHashResponse, GameHashHandler>();
+            services.AddOperationHandler<InputInjectRequest, InputInjectResponse, InputInjectHandler>();
+            services.AddOperationHandler<PlaytestListRequest, PlaytestListResponse, PlaytestListHandler>();
+            services.AddOperationHandler<PlaytestRunRequest, PlaytestRunResponse, PlaytestRunHandler>();
+            services.AddOperationHandler<PlaytestCancelRequest, PlaytestCancelResponse, PlaytestCancelHandler>();
         }
     }
 

@@ -131,6 +131,7 @@ namespace ZenEditor.App.AssetEditors
             };
 
             EditorTab tab = EditorTabWindow.Open(root, document, terrain.AssetId.IsValid ? (object)terrain.AssetId : null);
+            tab.Icon = ZenEditor.AssetTools.AssetTypeIcons.ResolveOptional(AssetTypeId.Of(typeof(TerrainAsset)));
             tab.Closed += () => assetManager.DirtyChanged -= onDirtyChanged;
         }
 

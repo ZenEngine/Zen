@@ -47,6 +47,9 @@ namespace ZenEditor.ContentBrowser.ViewModels
 
         public ContentItem Item { get; }
         public string NameText => Item.DisplayName;
+        public Avalonia.Media.IImage? Icon => IsPlaceholder ? null
+            : Item.Kind == ContentItemKind.VirtualFolder ? ZenEditor.AssetTools.AssetTypeIcons.Favorites
+            : IsExpanded ? ZenEditor.AssetTools.AssetTypeIcons.FolderOpen : ZenEditor.AssetTools.AssetTypeIcons.Folder;
         public string Path => Item.Path;
         public TreeItem? Parent { get; }
 
@@ -55,6 +58,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         public ObservableCollection<TreeItem> Children { get; } = new();
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(Icon))]
         public partial bool IsExpanded { get; set; }
 
         partial void OnIsExpandedChanged(bool value)

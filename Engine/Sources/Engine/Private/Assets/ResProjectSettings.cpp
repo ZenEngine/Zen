@@ -23,6 +23,21 @@ namespace zen
 		}
 		_defaultExperience = view->Root().defaultExperience;
 		_defaultGameRules = rules;
+		// 衝突チャネル/プリセット(名前は所有コピー = product 世代に依らず持てる)。
+		_collisionChannels.clear();
+		for (const ProjectSettingsCollisionChannel& channel : view->ResolveOr(view->Root().collisionChannels))
+		{
+			const std::u8string_view name{ view->ResolveOr(channel.name) };
+			_collisionChannels.push_back(CollisionChannelDefinition{
+				channel.bit, String{ StringView{ name.data(), name.size() } }, channel.defaultResponse });
+		}
+		_collisionPresets.clear();
+		for (const ProjectSettingsCollisionPreset& preset : view->ResolveOr(view->Root().collisionPresets))
+		{
+			const std::u8string_view name{ view->ResolveOr(preset.name) };
+			_collisionPresets.push_back(CollisionPresetDefinition{
+				String{ StringView{ name.data(), name.size() } }, preset.objectChannel, preset.responses });
+		}
 		AdoptProduct(std::move(ctx.payload)); // view の裏付け(文字列は blob 内を指す)
 		return true;
 	}

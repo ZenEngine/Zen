@@ -225,6 +225,27 @@ namespace ZenEditor.Material.Compiler
     }
 
     /// <summary>
+    /// Material Parameter Collection の値(結果は常に Float4 = レジスタ 1 本)。参照(<see cref="Collection"/> +
+    /// <see cref="ParameterName"/>)は <c>GeneratedMaterialParams</c> の <c>uint</c> 欄(コレクションバッファの SRV + レジスタ index
+    /// のパック)へ落ち、シェーダには焼かない。同じ(コレクション, 名前)は 1 欄へ集約。
+    /// </summary>
+    public sealed class CollectionParamExpr : MaterialExpr
+    {
+        public CollectionParamExpr(AssetId collection, string parameterName)
+        {
+            Collection = collection;
+            ParameterName = parameterName;
+            Type = MaterialValueType.Float4;
+        }
+
+        /// <summary>参照するコレクション資産(cook の Hard import)。</summary>
+        public AssetId Collection { get; }
+
+        /// <summary>コレクション内のパラメータ名(ランタイムがレジスタへ解決する)。</summary>
+        public string ParameterName { get; }
+    }
+
+    /// <summary>
     /// ユーザ記述の Slang コード(Custom ノード)。コンパイラが自由関数
     /// (<c>customN(&lt;params&gt;) { &lt;code&gt; }</c>)として生成ソースへ埋め込み、呼び出しに落とす。
     /// コードはソースへそのまま焼かれる = 編集すると SourceHash が変わる(定数ノードと同じ扱い)。

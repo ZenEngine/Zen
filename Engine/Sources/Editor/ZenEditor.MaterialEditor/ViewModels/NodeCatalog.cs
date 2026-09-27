@@ -43,6 +43,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
             new NodeCatalogEntry("Vector4", () => new Vector4Node()),
             new NodeCatalogEntry("Scalar Parameter", () => new ScalarParameterNode()),
             new NodeCatalogEntry("Vector Parameter", () => new VectorParameterNode()),
+            new NodeCatalogEntry("Collection Parameter", () => new CollectionParameterNode()),
             new NodeCatalogEntry("Texture Coordinate", () => new TextureCoordinateNode()),
             new NodeCatalogEntry("Time", () => new TimeNode()),
             new NodeCatalogEntry("Water Info", () => new WaterInfoNode()),

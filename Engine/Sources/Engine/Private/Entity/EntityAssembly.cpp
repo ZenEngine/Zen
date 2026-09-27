@@ -2,6 +2,7 @@
 #include <ZnEngine/Entity/EntityAssembly.h>
 
 #include <ZnAsset/FieldTaggedReader.h>
+#include <ZnAsset/FieldTaggedWriter.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/Cast.h>
@@ -13,6 +14,7 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 
+#include <algorithm>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -104,6 +106,14 @@ namespace zen
 				// little-endian 前提: int64 の下位バイトをフィールド幅ぶんコピー(符号付きも同値)。
 				const int64_t v{ value.AsInt() };
 				std::memcpy(dst, &v, GetReflectedKindSize(type.kind));
+				break;
+			}
+			case ReflectedKind::Enum:
+			{
+				// wire は VarIntSigned(C# の Enum)。基底型の幅だけ書く(little-endian = 下位バイト)。
+				const ReflectedKind underlying{ type.structType != nullptr ? type.structType->GetUnderlyingKind() : ReflectedKind::Int32 };
+				const int64_t v{ value.AsInt() };
+				std::memcpy(dst, &v, GetReflectedKindSize(underlying));
 				break;
 			}
 			case ReflectedKind::Struct:
@@ -230,6 +240,160 @@ namespace zen
 			return existing;
 		}
 		return entity.CreateComponent(&type);
+	}
+
+	namespace
+	{
+		bool EncodeTaggedValue(const std::byte* src, const ReflectedTypeDesc& type, const ReflectedField* vectorField,
+			FieldWire& outWire, FieldTaggedWriter& out);
+
+		// 1 レコード(struct / コンポーネント)を書く。継承チェーンの全フィールドを名前 ordinal 昇順で。
+		void EncodeTaggedRecord(const void* object, const TypeInfo& type, FieldTaggedWriter& out)
+		{
+			std::vector<const ReflectedField*> fields{};
+			for (const TypeInfo* t{ &type }; t != nullptr; t = t->GetSuper())
+			{
+				for (const ReflectedField& field : t->GetFields())
+				{
+					if (!field.IsTransient())
+					{
+						fields.push_back(&field);
+					}
+				}
+			}
+			std::sort(fields.begin(), fields.end(), [](const ReflectedField* a, const ReflectedField* b)
+				{
+					return std::u8string_view{ a->name } < std::u8string_view{ b->name };
+				});
+			for (const ReflectedField* field : fields)
+			{
+				FieldTaggedWriter value{};
+				FieldWire wire{ FieldWire::Null };
+				const std::byte* src{ static_cast<const std::byte*>(object) + field->offset };
+				if (EncodeTaggedValue(src, field->type, field, wire, value))
+				{
+					out.WriteField(std::u8string_view{ field->name }, wire, value.Bytes());
+				}
+			}
+		}
+
+		// 値 1 個(ApplyTaggedValue の逆)。書けない種類は false(フィールドごと省略 / 配列要素は Null)。
+		// vectorField = 配列フィールド自身(要素数と要素のアドレスを引く口)。配列要素・struct の中では null。
+		bool EncodeTaggedValue(const std::byte* src, const ReflectedTypeDesc& type, const ReflectedField* vectorField,
+			FieldWire& outWire, FieldTaggedWriter& out)
+		{
+			switch (type.kind)
+			{
+			case ReflectedKind::Bool:
+				out.WriteBool(ReadReflectedBool(src, type)); // ビットフィールドは自分のビットだけ読む
+				outWire = FieldWire::Bool;
+				return true;
+			case ReflectedKind::Float:
+			{
+				float v{ 0.0f };
+				std::memcpy(&v, src, sizeof(v));
+				out.WriteFixed32(v);
+				outWire = FieldWire::Fixed32;
+				return true;
+			}
+			case ReflectedKind::Double:
+			{
+				double v{ 0.0 };
+				std::memcpy(&v, src, sizeof(v));
+				out.WriteFixed64(v);
+				outWire = FieldWire::Fixed64;
+				return true;
+			}
+			case ReflectedKind::Int8: case ReflectedKind::Int16: case ReflectedKind::Int32: case ReflectedKind::Int64:
+			case ReflectedKind::UInt8: case ReflectedKind::UInt16: case ReflectedKind::UInt32: case ReflectedKind::UInt64:
+			case ReflectedKind::Enum:
+			{
+				// C# の Int / Enum はどちらも VarIntSigned(zigzag)。符号は元の幅で拡張する。
+				const ReflectedKind kind{ type.kind == ReflectedKind::Enum
+					? (type.structType != nullptr ? type.structType->GetUnderlyingKind() : ReflectedKind::Int32)
+					: type.kind };
+				int64_t v{ 0 };
+				switch (kind)
+				{
+				case ReflectedKind::Int8: { int8_t x; std::memcpy(&x, src, 1); v = x; break; }
+				case ReflectedKind::Int16: { int16_t x; std::memcpy(&x, src, 2); v = x; break; }
+				case ReflectedKind::Int32: { int32_t x; std::memcpy(&x, src, 4); v = x; break; }
+				case ReflectedKind::Int64: { std::memcpy(&v, src, 8); break; }
+				case ReflectedKind::UInt8: { uint8_t x; std::memcpy(&x, src, 1); v = x; break; }
+				case ReflectedKind::UInt16: { uint16_t x; std::memcpy(&x, src, 2); v = x; break; }
+				case ReflectedKind::UInt32: { uint32_t x; std::memcpy(&x, src, 4); v = x; break; }
+				case ReflectedKind::UInt64: { std::memcpy(&v, src, 8); break; }
+				default: return false;
+				}
+				out.WriteZigZag(v);
+				outWire = FieldWire::VarIntSigned;
+				return true;
+			}
+			case ReflectedKind::String:
+			{
+				const String& text{ *reinterpret_cast<const String*>(src) };
+				out.WriteBytes(reinterpret_cast<const std::byte*>(text.GetData()), text.size() * sizeof(*text.GetData()));
+				outWire = FieldWire::String;
+				return true;
+			}
+			case ReflectedKind::ResourceRef:
+			{
+				// TResourcePtr の先頭 16B = Guid(identity)。無効な参照は書かない(C# の書き手と同じ)。
+				Guid id{};
+				std::memcpy(&id, src, sizeof(id));
+				if (!id.IsValid())
+				{
+					return false;
+				}
+				out.WriteUInt64(id.low);
+				out.WriteUInt64(id.high);
+				outWire = FieldWire::AssetRef;
+				return true;
+			}
+			case ReflectedKind::Struct:
+				if (type.structType == nullptr)
+				{
+					return false;
+				}
+				EncodeTaggedRecord(src, *type.structType, out);
+				outWire = FieldWire::Struct;
+				return true;
+			case ReflectedKind::Vector:
+			{
+				if (vectorField == nullptr || vectorField->vectorSizeFn == nullptr || vectorField->vectorDataFn == nullptr)
+				{
+					return false;
+				}
+				const size_t count{ vectorField->vectorSizeFn(src) };
+				// vectorDataFn は非 const だが、ここでは読むだけ。
+				const auto* elements{ static_cast<const std::byte*>(vectorField->vectorDataFn(const_cast<std::byte*>(src))) };
+				out.WriteArrayCount(count);
+				for (size_t i{ 0 }; i < count; ++i)
+				{
+					FieldTaggedWriter item{};
+					FieldWire itemWire{ FieldWire::Null };
+					if (!EncodeTaggedValue(elements + i * vectorField->elementSize, vectorField->element, nullptr, itemWire, item))
+					{
+						itemWire = FieldWire::Null; // 位置が意味を持つので、書けない要素も Null で場所を保つ
+						item = FieldTaggedWriter{};
+					}
+					out.WriteArrayItem(itemWire, item.Bytes());
+				}
+				outWire = FieldWire::Array;
+				return true;
+			}
+			default:
+				return false; // EntityRef / ComponentRef / Map 等(受け手は今の値のまま)
+			}
+		}
+	}
+
+	std::vector<std::byte> WriteNamedFieldDocument(const EntityComponent& component, const TypeInfo& type)
+	{
+		FieldTaggedWriter out{};
+		out.WriteHeader();
+		EncodeTaggedRecord(&component, type, out);
+		return out.TakeBytes();
 	}
 
 	bool ApplyNamedFieldDocument(

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using Xunit;
 using ZenEditor.Core.Assets;
@@ -343,6 +344,171 @@ namespace ZenEditor.Tests
             Assert.Contains("return saturate(0.5", compiled.Source); // ピン既定 0.5
             Assert.DoesNotContain("evalFoliageTranslucency", defaultSource);
             Assert.Equal(defaultSource, compiler.Compile(new MaterialGraph()).Source);
+        }
+
+        [Fact]
+        public void OutputNode_ClearCoatPins_UsableOnlyWhenClearCoatAndGBufferMode()
+        {
+            var output = new MaterialOutputNode();
+            Assert.False(output.IsInputUsable(output.ClearCoat)); // 既定 Default
+            Assert.False(output.IsInputUsable(output.ClearCoatRoughness));
+
+            output.ShadingModel = MaterialShadingModel.ClearCoat;
+            Assert.True(output.IsInputUsable(output.ClearCoat));
+            Assert.True(output.IsInputUsable(output.ClearCoatRoughness));
+            output.BlendMode = MaterialBlendMode.Masked;
+            Assert.True(output.IsInputUsable(output.ClearCoat));
+            output.BlendMode = MaterialBlendMode.Translucent;
+            Assert.False(output.IsInputUsable(output.ClearCoat)); // 半透明は G-Buffer を経由しない
+            Assert.False(output.IsInputUsable(output.ClearCoatRoughness));
+        }
+
+        [Fact]
+        public void ClearCoatGraph_GeneratedSource_OverridesClearCoatAndKeepsDefaultUnchanged()
+        {
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            var defaultSource = compiler.Compile(new MaterialGraph()).Source;
+
+            var graph = new MaterialGraph();
+            graph.Output.ShadingModel = MaterialShadingModel.ClearCoat;
+            var compiled = compiler.Compile(graph);
+
+            Assert.False(compiled.HasErrors);
+            Assert.Equal(MaterialShadingModel.ClearCoat, compiled.ShadingModel);
+            Assert.Contains("public override float2 evalClearCoat(SurfaceContext ctx, GeneratedMaterialParams params)", compiled.Source);
+            Assert.Contains("return float2(saturate(1.0", compiled.Source); // ピン既定: 量 1.0 / 粗さ 0.1
+            Assert.DoesNotContain("evalClearCoat", defaultSource);
+            Assert.Equal(defaultSource, compiler.Compile(new MaterialGraph()).Source);
+        }
+
+        [Fact]
+        public void Cook_ClearCoatGraph_CompilesBothGBufferTemplates()
+        {
+            // Clear Coat: 量/粗さの定数を接続し、生成された evalClearCoat の override がラスタ(G-Buffer PS)と
+            // VisBuffer リゾルブの両テンプレートで実際に DXIL まで通ることを確認する(ソース文字列の検査だけでは
+            // IMaterial の既定実装との型不一致を拾えない)。
+            var graph = new MaterialGraph();
+            graph.Output.ShadingModel = MaterialShadingModel.ClearCoat;
+            var coat = new ConstantNode { Value = 0.8f };
+            var coatRoughness = new ConstantNode { Value = 0.2f };
+            graph.Add(coat);
+            graph.Add(coatRoughness);
+            graph.Connect(coat.Outputs[0], graph.Output.ClearCoat);
+            graph.Connect(coatRoughness.Outputs[0], graph.Output.ClearCoatRoughness);
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+            foreach (int chunk in new[] { (int)cooked.PixelShaderChunk, (int)cooked.ResolveShaderChunk })
+            {
+                byte[] dxil = ReadBulk(header, chunk);
+                Assert.True(dxil.Length > 64);
+                Assert.Equal((byte)'D', dxil[0]);
+                Assert.Equal((byte)'X', dxil[1]);
+            }
+        }
+
+        // ===== Material Parameter Collection(Docs/Design/MaterialParameterCollection.md) =====
+
+        [Fact]
+        public void CollectionParameterNode_GeneratesUintFieldAndLoadCall_AndReportsBinding()
+        {
+            var collectionId = new AssetId(0xC011EC7100000001ul, 0x0000000000000002ul);
+            var graph = new MaterialGraph();
+            var node = new CollectionParameterNode
+            {
+                Collection = new HardAssetId<MaterialParameterCollectionAsset>(collectionId),
+                ParameterName = "Wetness",
+            };
+            graph.Add(node);
+            graph.Connect(node.Outputs[2], graph.Output.Roughness); // R(x 成分 = スカラ)
+
+            var compiled = new ZenEditor.Material.Compiler.SlangMaterialCompiler().Compile(graph);
+            Assert.False(compiled.HasErrors);
+            Assert.Contains("    public uint c0;", compiled.Source);
+            Assert.Contains("loadCollectionParameter(params.c0)", compiled.Source);
+            Assert.DoesNotContain("Wetness", compiled.Source); // 名前はソースに出ない(SourceHash 不変)
+            var binding = Assert.Single(compiled.Collections);
+            Assert.Equal("c0", binding.Field);
+            Assert.Equal(collectionId, binding.Collection);
+            Assert.Equal("Wetness", binding.ParameterName);
+
+            // 同じ(コレクション, 名前)の 2 個目は同じ欄へ集約される。
+            var second = new CollectionParameterNode
+            {
+                Collection = new HardAssetId<MaterialParameterCollectionAsset>(collectionId),
+                ParameterName = "Wetness",
+            };
+            graph.Add(second);
+            graph.Connect(second.Outputs[2], graph.Output.Metallic);
+            compiled = new ZenEditor.Material.Compiler.SlangMaterialCompiler().Compile(graph);
+            Assert.Single(compiled.Collections);
+        }
+
+        [Fact]
+        public void Cook_CollectionParameterGraph_DeclaresHardImportAndCompiles()
+        {
+            var collectionId = new AssetId(0xC011EC7100000001ul, 0x0000000000000002ul);
+            var graph = new MaterialGraph();
+            var node = new CollectionParameterNode
+            {
+                Collection = new HardAssetId<MaterialParameterCollectionAsset>(collectionId),
+                ParameterName = "TeamColor",
+            };
+            graph.Add(node);
+            graph.Connect(node.Outputs[1], graph.Output.BaseColor); // RGB
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+            // 生成 PS は両テンプレートで DXIL まで通る(loadCollectionParameter が ZenMaterial.slang に居る)。
+            foreach (int chunk in new[] { (int)cooked.PixelShaderChunk, (int)cooked.ResolveShaderChunk })
+            {
+                byte[] dxil = ReadBulk(header, chunk);
+                Assert.True(dxil.Length > 64);
+            }
+            // コレクションは Hard import(閉包に入る = ランタイムの汎用ローダが先に読む)。
+            AssetImport import = Assert.Single(header.Imports, i => i.Id == collectionId);
+            Assert.Equal(AssetRefKind.Hard, import.Kind);
+            // パラメータブロックは参照欄 4B(0xFFFFFFFF = 未解決)だけ。
+            byte[] paramBlock = ReadBulk(header, (int)cooked.ParamBlockChunk);
+            Assert.Equal(4, paramBlock.Length);
+            Assert.Equal(0xFFFFFFFFu, BitConverter.ToUInt32(paramBlock, 0));
+        }
+
+        [Fact]
+        public void MaterialParameterCollectionCooker_LaysOutOneRegisterPerParameter()
+        {
+            var asset = new MaterialParameterCollectionAsset();
+            asset.ScalarParameters.Add(new CollectionScalarParameter { Name = "Wetness", DefaultValue = 0.25f });
+            asset.ScalarParameters.Add(new CollectionScalarParameter { Name = "Wind", DefaultValue = 2.0f, ParameterId = Guid.Parse("11111111-2222-3333-4444-555555555555") });
+            asset.VectorParameters.Add(new CollectionVectorParameter { Name = "TeamColor", DefaultValue = new ZenEditor.Mathematics.Vector4(1, 0.5f, 0, 1) });
+            asset.VectorParameters.Add(new CollectionVectorParameter { Name = "Wetness" }); // 重複名 → 捨てて警告
+
+            var warnings = new List<string>();
+            var writer = ZenEditor.Material.MaterialParameterCollectionCooker.Build(asset, warnings);
+            Assert.Single(warnings);
+            Assert.Equal(3, writer.Parameters.Count);
+            Assert.Equal(12, writer.Defaults.Count); // 3 レジスタ × float4
+            Assert.Equal("Wetness", writer.Parameters[0].Name);
+            Assert.Equal(0u, writer.Parameters[0].RegisterIndex);
+            Assert.Equal(1u, writer.Parameters[0].ComponentCount);
+            Assert.Equal(0.25f, writer.Defaults[0]);
+            Assert.Equal("Wind", writer.Parameters[1].Name);
+            Assert.Equal(1u, writer.Parameters[1].RegisterIndex);
+            Assert.Equal(AssetId.FromGuid(Guid.Parse("11111111-2222-3333-4444-555555555555")), writer.Parameters[1].ParameterId);
+            Assert.Equal("TeamColor", writer.Parameters[2].Name);
+            Assert.Equal(2u, writer.Parameters[2].RegisterIndex);
+            Assert.Equal(4u, writer.Parameters[2].ComponentCount);
+            Assert.Equal(new[] { 1.0f, 0.5f, 0.0f, 1.0f }, writer.Defaults.GetRange(8, 4));
+            // 未採番のスカラは名前から決定的に採番される(再 cook で揺れない)。
+            Assert.True(writer.Parameters[0].ParameterId.IsValid);
+            var again = ZenEditor.Material.MaterialParameterCollectionCooker.Build(asset, new List<string>());
+            Assert.Equal(writer.Parameters[0].ParameterId, again.Parameters[0].ParameterId);
+            // golden(C++ EngineTests の MaterialParameterCollectionProductTest が同じバイト列を読む)。
+            try
+            {
+                System.IO.File.WriteAllText(
+                    System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ZenMaterialParameterCollectionGolden.actual.hex"),
+                    Convert.ToHexString(writer.Build()));
+            }
+            catch (System.IO.IOException) { }
         }
 
         [Fact]
