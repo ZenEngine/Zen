@@ -69,6 +69,11 @@ namespace
 		std::vector<zen::TerrainSplinePoint> points{};
 		zen::TerrainSplineDesc desc{};
 		CookSplineKind kind{ CookSplineKind::Generic };
+		/** 描く先の Splines 層(EditLayers[i].Id)。hasLayer=false = 全ての Splines 層(旧データ互換)。§13.2 */
+		bool hasLayer{ false };
+		std::byte layerId[16]{};
+		/** true = 点の height はオフセット。層を生成するときにその場所の高さ(下位層の合成)を足す(§13.8 地形に沿う)。 */
+		bool followTerrain{ false };
 	};
 
 	/** 名前付き bulk を読む(無い / 短い = nullptr)。読んだバイト列は storage が所有する。 */
@@ -290,9 +295,20 @@ int main(int argc, char** argv)
 			CookSpline s{};
 			if (item.TryGetInt(u8"Kind", i64)) s.kind = static_cast<CookSplineKind>(i64);
 			if (item.TryGetBool(u8"Closed", b1)) s.desc.closed = b1;
+			if (item.TryGetBool(u8"FollowTerrain", b1)) s.followTerrain = b1;
 			if (item.TryGetInt(u8"Blend", i64)) s.desc.blend = static_cast<zen::TerrainPatchBlend>(i64);
 			if (item.TryGetInt(u8"Priority", i64)) s.desc.priority = static_cast<int32_t>(i64);
 			if (item.TryGetInt(u8"MaterialId", i64)) s.desc.materialId = static_cast<uint8_t>(std::clamp<int64_t>(i64, 0, 255));
+			if (const zen::FieldTaggedValue* lid{ item.Field(u8"LayerId") })
+			{
+				std::byte g[16]{};
+				if (lid->TryGetGuidBytes(g))
+				{
+					bool any{ false };
+					for (const std::byte b : g) any = any || (b != std::byte{ 0 });
+					if (any) { s.hasLayer = true; std::memcpy(s.layerId, g, 16); }
+				}
+			}
 			if (const zen::FieldTaggedValue* pts{ item.Field(u8"Points") })
 			{
 				for (const zen::FieldTaggedValue& pt : pts->Items())
@@ -386,7 +402,51 @@ int main(int argc, char** argv)
 				{
 					const bool isPatches{ kind == static_cast<uint32_t>(zen::TerrainEditLayerKind::Patches) };
 					const zen::Span<const zen::TerrainPatchDesc> ps{ isPatches ? patches.data() : nullptr, isPatches ? patches.size() : 0 };
-					const zen::Span<const zen::TerrainSplineDesc> ss{ isPatches ? nullptr : splineDescs.data(), isPatches ? 0 : splineDescs.size() };
+					// Splines 層: LayerId で束縛されたスプラインはその層だけに、束縛なしは全 Splines 層に描く(§13.2)。
+					std::vector<zen::TerrainSplineDesc> layerSplines{};
+					std::vector<std::vector<zen::TerrainSplinePoint>> followPoints{}; // 地形に沿うスプラインの解決済み点列(この層の合成前の高さ)
+					if (!isPatches)
+					{
+						std::byte layerGuid[16]{};
+						const zen::FieldTaggedValue* idField{ item.Field(u8"Id") };
+						const bool hasId{ idField != nullptr && idField->TryGetGuidBytes(layerGuid) };
+						// その場所の高さ(バイリニア。穴は近傍の有効値、全部穴なら 0)。
+						const auto baseHeightAt{ [&](const float x, const float z) -> float {
+							const float cx{ std::clamp(x, 0.0f, static_cast<float>(width - 1)) };
+							const float cz{ std::clamp(z, 0.0f, static_cast<float>(height - 1)) };
+							const uint32_t x0{ static_cast<uint32_t>(cx) }, z0{ static_cast<uint32_t>(cz) };
+							const uint32_t x1{ (std::min)(x0 + 1u, width - 1u) }, z1{ (std::min)(z0 + 1u, height - 1u) };
+							const float tx{ cx - static_cast<float>(x0) }, tz{ cz - static_cast<float>(z0) };
+							const float samples[4]{ heights[z0 * width + x0], heights[z0 * width + x1], heights[z1 * width + x0], heights[z1 * width + x1] };
+							const float weights[4]{ (1.0f - tx) * (1.0f - tz), tx * (1.0f - tz), (1.0f - tx) * tz, tx * tz };
+							float sum{ 0.0f }, weightSum{ 0.0f };
+							for (int k = 0; k < 4; ++k)
+							{
+								if (samples[k] < FLT_MAX) { sum += samples[k] * weights[k]; weightSum += weights[k]; }
+							}
+							return weightSum > 0.0f ? sum / weightSum : 0.0f;
+						} };
+						followPoints.reserve(splines.size());
+						for (const CookSpline& s : splines)
+						{
+							if (s.hasLayer && !(hasId && std::memcmp(s.layerId, layerGuid, 16) == 0)) continue;
+							if (!s.followTerrain)
+							{
+								layerSplines.push_back(s.desc);
+								continue;
+							}
+							std::vector<zen::TerrainSplinePoint> resolved{ s.points };
+							for (zen::TerrainSplinePoint& q : resolved)
+							{
+								q.height += baseHeightAt(q.x, q.z);
+							}
+							followPoints.push_back(std::move(resolved));
+							zen::TerrainSplineDesc desc{ s.desc };
+							desc.points = zen::Span<const zen::TerrainSplinePoint>{ followPoints.back().data(), followPoints.back().size() };
+							layerSplines.push_back(desc);
+						}
+					}
+					const zen::Span<const zen::TerrainSplineDesc> ss{ isPatches ? nullptr : layerSplines.data(), isPatches ? 0 : layerSplines.size() };
 					const bool hasMaterial{ isPatches ? anyPatchMaterial : anySplineMaterial };
 					genDelta.assign(texels, 0);
 					if (hasMaterial) { genIds.assign(texels, 0); genWeights.assign(texels, 0); }

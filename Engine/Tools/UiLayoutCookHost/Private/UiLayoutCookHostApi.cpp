@@ -10,10 +10,12 @@
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <ZnUiCore/Serialization/UiLayoutSerializer.h>
+#include <ZnUiCore/Serialization/UiWidgetCatalog.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -88,5 +90,29 @@ extern "C"
 			return 4;
 		}
 		return 0;
+	}
+
+	/**
+	* 登録済みウィジェットの作法(パレット・子の数・子の配置パラメータ)を UTF-8 JSON で返す
+	* (形式は UiWidgetCatalog.h)。エディタのパレットと配置判定はこれだけを見る。
+	*
+	* 戻り値 = JSON のバイト数(終端 NUL を含まない)。buffer が null / capacity が足りなければ書かずに
+	* 必要量だけ返す(呼び出し側は capacity = 戻り値 + 1 で呼び直す)。失敗時は -1。
+	*/
+	__declspec(dllexport) int ZenDescribeUiWidgets(char* buffer, int capacity)
+	{
+		const zen::String json{ zen::ui::UiWidgetCatalog::DescribeToJson() };
+		if (json.IsEmpty())
+		{
+			return -1;
+		}
+		const zen::StringView view{ json.ToView() };
+		const int length{ static_cast<int>(view.size()) };
+		if (buffer != nullptr && capacity > length)
+		{
+			std::memcpy(buffer, view.data(), static_cast<size_t>(length));
+			buffer[length] = '\0';
+		}
+		return length;
 	}
 }

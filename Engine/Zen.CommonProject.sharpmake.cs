@@ -387,6 +387,10 @@ namespace Zen
             {
                 conf.Defines.Add("ZEN_PROFILE_BACKEND_TRACY");
                 conf.Defines.Add("TRACY_ENABLE");
+                // GUI が接続している間だけ計測する。無いと接続待ちの間ずっと全イベントをメモリに溜め、
+                // エディタのランタイムを数十分つけっぱなしにすると数十 GB に達する(2026-09-26 に 36GB まで増えた)。
+                // 代わりに接続前(起動直後)の計測は取れない = 起動時を測るときだけ一時的に外す。
+                conf.Defines.Add("TRACY_ON_DEMAND");
                 conf.IncludePaths.Add(Path.Combine(Globals.RootDirectory, @"Thirdparty\tracy\public"));
             }
         }
