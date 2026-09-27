@@ -372,6 +372,12 @@ namespace zen
 		static constexpr uint32_t kSize{ 40u };
 		static constexpr uint32_t kTypeKey{ 0x40D79C5Au }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::TerrainBrushMaskMsg> final
+	{
+		static constexpr uint32_t kVersion{ 0x5355C443u };
+		static constexpr uint32_t kSize{ 16u };
+		static constexpr uint32_t kTypeKey{ 0xAE739F3Eu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::TerrainBrushStampsMsg> final
 	{
 		static constexpr uint32_t kVersion{ 0x216D4D5Cu };
@@ -380,8 +386,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::TerrainBrushToolMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0x0E1269EFu };
-		static constexpr uint32_t kSize{ 56u };
+		static constexpr uint32_t kVersion{ 0xF94E718Cu };
+		static constexpr uint32_t kSize{ 72u };
 		static constexpr uint32_t kTypeKey{ 0x435B33D0u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::TerrainEditBaseAdjustMsg> final

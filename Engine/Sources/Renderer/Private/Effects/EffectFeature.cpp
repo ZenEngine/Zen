@@ -16,6 +16,8 @@
 #include "../Translucency/TranslucentSortKey.h"
 
 #include <Passes/EffectSimulation.CsEffectSpawn.g.h>
+#include <Passes/EffectLighting.CsEffectLightParticles.g.h> // gEffectLightingCB(粒ごとの照明)
+#include "../Translucency/TranslucentPass.h" // TranslucentLightingInputs / 照明資源の宣言と充填
 #include <Passes/EffectSprite.VsEffectSprite.g.h>
 #include <ZnRenderer/MaterialSystem.h> // BufferSrvIndex(粒をマテリアルで描くときの b0)
 #include <ZnRenderer/StaticMeshRenderResource.h> // Mesh Renderer のメッシュ
@@ -200,6 +202,12 @@ namespace zen
 		_finalizePipeline = makeCompute("CsEffectFinalize", u8"EffectFinalizePipeline");
 		_channelBeginPipeline = makeCompute("CsEffectChannelBegin", u8"EffectChannelBeginPipeline");
 		_ribbonSortPipeline = makeCompute("CsEffectRibbonSort", u8"EffectRibbonSortPipeline");
+		{
+			rhi::ComputePipelineDesc lightDesc{};
+			lightDesc.computeShader = shaders.GetBytecode("Passes.EffectLighting", "CsEffectLightParticles");
+			lightDesc.debugName = u8"EffectLightParticlesPipeline";
+			_lightPipeline = psoCache.GetOrCreate(lightDesc);
+		}
 
 		// 半透明パス(SceneColorHdr + read-only reverse-Z 深度)と同じ構成。premultiplied(TranslucencyPass.md §8)。
 		rhi::GraphicsPipelineDesc desc{};
@@ -534,7 +542,7 @@ namespace zen
 	}
 
 	void EffectFeature::AddSimulationPasses(RenderGraph& graph, const RenderView& view, const RGTextureHandle sceneDepth,
-		const uint64_t frameIndex)
+		const uint64_t frameIndex, const TranslucentLightingInputs* lighting)
 	{
 		if (_simulatedFrame == frameIndex + 1 || _entries.size() == 0)
 		{
@@ -854,6 +862,55 @@ namespace zen
 
 				// 6. Evaluate(indirect): 表示値を詰めた順に書く
 				addIndirect(u8"EffectEvaluate", part.evaluate, kArgsEvaluateOffset, false, true, false); // Evaluate は emit できない
+
+				// 6''. 粒ごとの照明(Lighting = PerParticle の Renderer があるとき): 表示属性 LitColor = Color × 放射照度。
+				//      Evaluate の引数(alive のグループ数)で indirect に回す。照明資源が無ければ何もしない(LitColor は Evaluate の既定 = 白のまま)。
+				const bool lightParticles{ part.layout.displayLitColor != 0xFFFFFFFFu && lighting != nullptr
+					&& std::any_of(entry.renderers.begin(), entry.renderers.end(),
+						[&](const EffectRendererDesc& r) { return r.part == partIndex && r.lit == 1u; }) };
+				if (lightParticles)
+				{
+					struct LightData
+					{
+						RGBufferReadAccess argsIndirect{};
+						RGBufferReadAccess lists{};
+						RGBufferWriteAccess display{};
+						TranslucentLightingReads lighting{};
+					};
+					const TranslucentLightingInputs& inputs{ *lighting };
+					generated::targets::windows_dx12::gEffectLightingCB lightBase{};
+					lightBase.viewProj = viewProj;
+					const Vector4f cameraColumn{ view.WorldToView().InverseFast().GetColumn(3) }; // カメラのワールド位置
+					lightBase.cameraWorldPos = Vector3f{ cameraColumn.GetX(), cameraColumn.GetY(), cameraColumn.GetZ() };
+					lightBase.parity = 1u - (entry.step & 1u);
+					lightBase.positionOffset = part.layout.displayPosition;
+					lightBase.colorOffset = part.layout.displayColor;
+					lightBase.litColorOffset = part.layout.displayLitColor;
+					lightBase.width = depthWidth;
+					lightBase.height = depthHeight;
+					graph.AddComputePass<LightData>(u8"EffectLightParticles",
+						[&](ComputePassBuilder& builder, LightData& d)
+						{
+							d.argsIndirect = builder.Read(args, rhi::PipelineAccess::IndirectArgs);
+							d.lists = builder.Read(lists, rhi::PipelineAccess::SrvCompute);
+							d.display = builder.ReadWrite(display, kSimulationAccess);
+							DeclareTranslucentLightingReads(builder, graph, inputs, rhi::PipelineAccess::SrvCompute, d.lighting);
+							builder.SideEffect();
+						},
+						[device, pipeline = _lightPipeline, lightBase, inputs](const RenderGraphRegistry& r, const LightData& d, rhi::CommandContext& ctx)
+						{
+							generated::targets::windows_dx12::gEffectLightingCB c{ lightBase };
+							generated::targets::windows_dx12::gLightingConstantsCB light{};
+							FillTranslucentLightingConstants(light, inputs, d.lighting, r);
+							static_assert(sizeof(c.lighting) == sizeof(light), "LightingPassConstants のネストと遅延ミラーのレイアウトが一致すること");
+							std::memcpy(&c.lighting, &light, sizeof(light));
+							c.displayBuffer = r.GetUavIndex(d.display);
+							c.listBuffer = r.GetSrvIndex(d.lists);
+							ctx.SetPipeline(pipeline);
+							UploadPassConstants(*device, ctx, c);
+							ctx.DispatchIndirect(r.GetBuffer(d.argsIndirect), kArgsEvaluateOffset);
+						});
+				}
 
 				// 6'. Ribbon Renderer: 帯ごとの出生順に並べ、draw の引数を書く(1 グループ)。
 				RGBufferHandle ribbon{};
@@ -1204,7 +1261,9 @@ namespace zen
 				SpritePushConstants push{};
 				push.gDisplayBuffer = part.displaySrv;
 				push.gPositionOffset = part.layout.displayPosition;
-				push.gColorOffset = part.layout.displayColor;
+				// 粒ごとの照明 = 照明済みの LitColor を色として描く(無ければ unlit と同じ Color)。
+				const bool perParticle{ renderer.lit == 1u && part.layout.displayLitColor != 0xFFFFFFFFu };
+				push.gColorOffset = perParticle ? part.layout.displayLitColor : part.layout.displayColor;
 				push.gSizeOffset = part.layout.displaySize;
 				push.gRotationOffset = part.layout.displayRotation;
 				push.gVelocityOffset = part.layout.displayVelocity;
@@ -1222,7 +1281,7 @@ namespace zen
 				push.gSizeScale = renderer.sizeScale;
 				push.gMeshVertexBuffer = isMesh ? renderer.meshVertexSrv : 0u;
 				push.gMeshVertexOffsetBytes = 0u;
-				push.gLit = renderer.lit;
+				push.gLit = perParticle ? 1u : renderer.lit == 2u ? 2u : 0u;
 				push.gRibbonBuffer = isRibbon ? part.ribbonSrv : 0u;
 				push.gRibbonUvTiles = renderer.uvTiles;
 				const uint64_t sortKey{ MakeTranslucentSortKey(viewDepth, id) };

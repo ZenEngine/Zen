@@ -40,7 +40,10 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, ComponentFieldsSyncContribution>(); // ビューポートでのコンポーネント編集の書き戻し(ランタイム → エディタ・型を問わない)
             services.AddSingleton<IModuleContribution, TerrainEditContribution>();       // 地形ブラシの差分書き戻し(ランタイム → TerrainAsset)+ Undo
             services.AddSingleton<IModuleContribution, TerrainLayerCommandsContribution>(); // Terrain パネルのレイヤー行: 右クリック / F2 / Delete
-            services.AddSingleton<IModuleContribution, TerrainSplineSyncContribution>();   // レベルの TerrainSplineComponent → TerrainAsset.Splines(道・川。ライブ cook)
+            services.AddSingleton<TerrainSplineSyncContribution>();                          // terrain.spline op(App/Operations)も同じ実体を使う
+            services.AddSingleton<IModuleContribution>(sp => sp.GetRequiredService<TerrainSplineSyncContribution>()); // レベルの TerrainSplineComponent → TerrainAsset.Splines(道・川。セクタ差分 / ライブ cook)
+            services.AddSingleton<TerrainPatchSyncContribution>();                           // terrain.volume op も同じ実体
+            services.AddSingleton<IModuleContribution>(sp => sp.GetRequiredService<TerrainPatchSyncContribution>()); // レベルの TerrainPatchComponent(地形ボリューム)→ TerrainAsset.Patches(§13.15)
             services.AddSingleton<IModuleContribution, TerrainPaintContribution>();        // WorldData ペイント(スタンプ → CPU で塗る → GPU へ写す)+ Undo
             services.AddSingleton<IModuleContribution, FoliageBrushContribution>();        // 植生インスタンスブラシ(置く/消す → FoliagePaintedComponent)
             services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>(); // detail → document

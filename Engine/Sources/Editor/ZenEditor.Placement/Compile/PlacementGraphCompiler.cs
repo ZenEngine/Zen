@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ZenEditor.Placement.Model;
 using ZenEditor.Placement.Reference;
+using ZenEditor.Terrain;
 
 namespace ZenEditor.Placement.Compile
 {
@@ -18,8 +19,10 @@ namespace ZenEditor.Placement.Compile
     /// </summary>
     public static class PlacementGraphCompiler
     {
-        public static PlacementProgram Compile(PlacementGraphAsset graph)
+        /// <param name="attributes">名前付き属性の解決に使う表(null = プロジェクトの <see cref="TerrainAttributes.Current"/>)。</param>
+        public static PlacementProgram Compile(PlacementGraphAsset graph, TerrainAttributeTable? attributes = null)
         {
+            TerrainAttributeTable table = attributes ?? TerrainAttributes.Current;
             PlacementGraphNode? output = null;
             foreach (PlacementGraphNode node in graph.Nodes)
             {
@@ -66,7 +69,7 @@ namespace ZenEditor.Placement.Compile
                 }
                 byte dst = Allocate(free);
                 register[node.Id] = dst;
-                program.Instructions.Add(Emit(node, dst, src, program));
+                program.Instructions.Add(Emit(node, dst, src, program, table));
             }
             return program;
         }
@@ -114,8 +117,18 @@ namespace ZenEditor.Placement.Compile
             throw new PlacementGraphCompileException($"Graph needs more than {PlacementProgram.RegisterCount} registers.");
         }
 
-        private static byte LayerParam(PlacementGraphNode node)
+        private static byte LayerParam(PlacementGraphNode node, TerrainAttributeTable table)
         {
+            if (!string.IsNullOrEmpty(node.Attribute))
+            {
+                // 名前付き属性(§13.11)= 属性表でペイントスロットへ解決(Vector2 は Parameters[1] = 成分)。
+                int component = (int)Math.Round(node.Param(1));
+                if (!table.TryResolveLayer(node.Attribute, component, out int resolved))
+                {
+                    throw new PlacementGraphCompileException($"Node {node.Id} ({node.Kind}) attribute \"{node.Attribute}\" is not in the project's attribute table.");
+                }
+                return (byte)resolved;
+            }
             int layer = (int)Math.Round(node.Param(0));
             if (layer < 0 || layer >= PlacementViabilityReference.LayerCount)
             {
@@ -124,14 +137,14 @@ namespace ZenEditor.Placement.Compile
             return (byte)layer;
         }
 
-        private static PlacementInstruction Emit(PlacementGraphNode node, byte dst, ReadOnlySpan<byte> src, PlacementProgram program)
+        private static PlacementInstruction Emit(PlacementGraphNode node, byte dst, ReadOnlySpan<byte> src, PlacementProgram program, TerrainAttributeTable table)
         {
             int F(int index, float fallback = 0.0f) => PlacementQuantize.ToFixed(node.Param(index, fallback));
             switch (node.Kind)
             {
                 case PlacementNodeKind.WorldData:
                 case PlacementNodeKind.Distance:
-                    return new PlacementInstruction(PlacementOpCode.WorldData, Dst: dst, Layer: LayerParam(node));
+                    return new PlacementInstruction(PlacementOpCode.WorldData, Dst: dst, Layer: LayerParam(node, table));
                 case PlacementNodeKind.Range:
                     return new PlacementInstruction(PlacementOpCode.Range, Dst: dst, A: src[0], P0: F(0), P1: F(1), P2: F(2));
                 case PlacementNodeKind.Curve:

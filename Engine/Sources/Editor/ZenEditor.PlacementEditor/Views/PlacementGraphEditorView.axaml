@@ -128,8 +128,9 @@
                                                     <TextBlock Grid.Column="0" Text="{Binding Label}" Foreground="#B0B7BE" FontSize="12" VerticalAlignment="Center" />
                                                     <c:NumericBox Grid.Column="1" Value="{Binding Value, Mode=TwoWay}" Increment="0.01" FormatString="0.###"
                                                                   IsVisible="{Binding IsNumber}" />
-                                                    <ComboBox Grid.Column="1" ItemsSource="{Binding LayerChoices}" SelectedItem="{Binding Layer, Mode=TwoWay}"
-                                                              HorizontalAlignment="Stretch" IsVisible="{Binding IsLayer}" />
+                                                    <ComboBox Grid.Column="1" ItemsSource="{Binding LayerChoices}" SelectedItem="{Binding SelectedLayerChoice, Mode=TwoWay}"
+                                                              HorizontalAlignment="Stretch" IsVisible="{Binding IsLayer}"
+                                                              ToolTip.Tip="派生層、またはプロジェクトの名前付き属性(Terrain パネル「属性」で定義。cook のたびに名前からスロットへ解決)" />
                                                 </Grid>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>

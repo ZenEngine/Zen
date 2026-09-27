@@ -587,6 +587,20 @@ void CsFoliageScatterGen(uint3 dispatchThreadId : SV_DispatchThreadID)
             }
             return;
         }
+        // 傾斜に沿う向き(ProceduralLandscape.md §13.9): 地形の法線へ alignToNormal で寄せる(位置は保存値のまま)。
+        if (gScatter.alignToNormal > 0.0 && gScatter.useHeight != 0)
+        {
+            const TerrainWorldDataParams wdPainted = ScatterWorldData();
+            float terrainY;
+            float3 normal;
+            if (SampleTerrainWorldDataHeightNormal(wdPainted, position.xz, 0u, terrainY, normal))
+            {
+                float3 axisX, axisY, axisZ;
+                AlignedAxes(normal, asfloat(a.w), saturate(gScatter.alignToNormal), axisX, axisY, axisZ);
+                StoreMeshOrImpostorColumns(instances, prev, cell, position, axisX, axisY, axisZ, scaleSrc, fade);
+                return;
+            }
+        }
         StoreMeshOrImpostor(instances, prev, cell, position, asfloat(a.w), scaleSrc, fade);
         return;
     }

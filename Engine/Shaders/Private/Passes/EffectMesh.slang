@@ -21,6 +21,6 @@ float4 PsEffectMesh(EffectParticleVsOut input) : SV_Target
     const float3 n = normalize(input.normalWS);
     const float shade = 0.6 + 0.4 * saturate(n.y * 0.5 + 0.5);
     const float alpha = saturate(input.color.a) * EffectSoftFade(input);
-    const float3 color = gLit != 0u ? EffectLitRadiance(input, n, input.color.rgb) : EffectDisplayToScene(input.color.rgb) * shade;
+    const float3 color = gLit == 0u ? EffectDisplayToScene(input.color.rgb) * shade : EffectParticleRadiance(input, n);
     return float4(color * alpha, alpha); // premultiplied
 }

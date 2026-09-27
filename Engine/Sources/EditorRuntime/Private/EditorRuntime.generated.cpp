@@ -499,7 +499,7 @@ static_assert(alignof(::zen::SceneViewportReadyMsg) == 8, "product layout drift:
 static_assert(offsetof(::zen::SceneViewportReadyMsg, sessionId) == 0, "product layout drift: SceneViewportReadyMsg.sessionId");
 static_assert(offsetof(::zen::SceneViewportReadyMsg, hwnd) == 8, "product layout drift: SceneViewportReadyMsg.hwnd");
 
-static_assert(sizeof(::zen::TerrainBrushToolMsg) == 56, "product layout drift: TerrainBrushToolMsg");
+static_assert(sizeof(::zen::TerrainBrushToolMsg) == 72, "product layout drift: TerrainBrushToolMsg");
 static_assert(alignof(::zen::TerrainBrushToolMsg) == 8, "product layout drift: TerrainBrushToolMsg");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, enabled) == 0, "product layout drift: TerrainBrushToolMsg.enabled");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, mode) == 1, "product layout drift: TerrainBrushToolMsg.mode");
@@ -514,6 +514,18 @@ static_assert(offsetof(::zen::TerrainBrushToolMsg, heightUnit) == 24, "product l
 static_assert(offsetof(::zen::TerrainBrushToolMsg, layerId) == 32, "product layout drift: TerrainBrushToolMsg.layerId");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, target) == 48, "product layout drift: TerrainBrushToolMsg.target");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, penPressure) == 49, "product layout drift: TerrainBrushToolMsg.penPressure");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, liveSession) == 50, "product layout drift: TerrainBrushToolMsg.liveSession");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, falloff) == 51, "product layout drift: TerrainBrushToolMsg.falloff");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, buildup) == 52, "product layout drift: TerrainBrushToolMsg.buildup");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, shape) == 56, "product layout drift: TerrainBrushToolMsg.shape");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, maskRotation) == 60, "product layout drift: TerrainBrushToolMsg.maskRotation");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, patternScale) == 64, "product layout drift: TerrainBrushToolMsg.patternScale");
+
+static_assert(sizeof(::zen::TerrainBrushMaskMsg) == 16, "product layout drift: TerrainBrushMaskMsg");
+static_assert(alignof(::zen::TerrainBrushMaskMsg) == 4, "product layout drift: TerrainBrushMaskMsg");
+static_assert(offsetof(::zen::TerrainBrushMaskMsg, width) == 0, "product layout drift: TerrainBrushMaskMsg.width");
+static_assert(offsetof(::zen::TerrainBrushMaskMsg, height) == 4, "product layout drift: TerrainBrushMaskMsg.height");
+static_assert(offsetof(::zen::TerrainBrushMaskMsg, data) == 8, "product layout drift: TerrainBrushMaskMsg.data");
 
 static_assert(sizeof(::zen::TerrainBrushStampsMsg) == 64, "product layout drift: TerrainBrushStampsMsg");
 static_assert(alignof(::zen::TerrainBrushStampsMsg) == 8, "product layout drift: TerrainBrushStampsMsg");

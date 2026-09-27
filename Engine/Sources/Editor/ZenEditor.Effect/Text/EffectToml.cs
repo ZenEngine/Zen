@@ -21,7 +21,8 @@ namespace ZenEditor.Effect.Text
     ///   [[parts.renderers]]  id = "…"  kind = "sprite"  enabled = true  facing = "velocity"  soft_fade = 0.25  size_scale = 1.0
     ///                        material = "<AssetId>"(省略 = 既定のスプライト)  subuv = [4, 4](列, 行)
     ///                        kind = "mesh"  mesh = "<AssetId>"  orientation = "velocity" | "world" | "camera"(Mesh Renderer)
-    ///                        kind = "ribbon"  uv_tiles = 1.0(Ribbon Renderer)  lit = true(どの kind でも。ライティングを受ける)
+    ///                        kind = "ribbon"  uv_tiles = 1.0(Ribbon Renderer)
+    ///                        lighting = "per_particle" | "per_pixel"(どの kind でも。省略 = unlit)
     ///                        (1 つ以上。並び = 描画順。旧形式 [parts.look] は 1 つの renderer として読む)
     ///   [[parts.spawn]]  kind = "burst"  count = 60  time = 0.0  interval = 0.5
     ///   [[parts.behavior]]  module = "Zen.Lifetime"
@@ -139,9 +140,9 @@ namespace ZenEditor.Effect.Text
                         ["kind"] = r.Kind switch { EffectRendererKind.Mesh => "mesh", EffectRendererKind.Ribbon => "ribbon", _ => "sprite" },
                         ["enabled"] = r.Enabled,
                     };
-                    if (r.Lit)
+                    if (r.Lighting != EffectLightingMode.Unlit)
                     {
-                        t["lit"] = true;
+                        t["lighting"] = r.Lighting == EffectLightingMode.PerParticle ? "per_particle" : "per_pixel";
                     }
                     if (r.Kind == EffectRendererKind.Ribbon)
                     {
@@ -628,7 +629,12 @@ namespace ZenEditor.Effect.Text
                     diagnostics.Add(EffectDiagnostic.Error($"Part '{part.Name}': renderers の kind '{kind}' は使えません(sprite / mesh / ribbon)。", part: part.Id));
                     break;
             }
-            renderer.Lit = Bool(r, "lit", false);
+            renderer.Lighting = Str(r, "lighting", Bool(r, "lit", false) ? "per_pixel" : "unlit") switch
+            {
+                "per_particle" => EffectLightingMode.PerParticle,
+                "per_pixel" => EffectLightingMode.PerPixel,
+                _ => EffectLightingMode.Unlit,
+            };
             renderer.RibbonUvTiles = (float)Double(r, "uv_tiles", renderer.RibbonUvTiles);
             string facing = Str(r, "facing", "camera");
             renderer.Facing = facing == "velocity" ? EffectSpriteFacing.Velocity : EffectSpriteFacing.Camera;

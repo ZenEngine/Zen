@@ -32,6 +32,10 @@ namespace zen
 		, _ocean{ std::make_unique<OceanFeature>(
 			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
 			system.GetMaterialShaderCache(), system.GetMaterialSystem(), *_meshFeature) }
+		, _river{ std::make_unique<RiverFeature>(
+			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
+			system.GetMaterialShaderCache(), system.GetMaterialSystem(), *_meshFeature) }
+		, _splineMesh{ std::make_unique<SplineMeshFeature>(system.GetDevice(), system.GetUploads(), *_meshFeature) }
 		, _foliage{ std::make_unique<FoliageFeature>(
 			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache(),
 			&system.GetMaterialShaderCache(), &system.GetMaterialSystem()) }
@@ -77,6 +81,8 @@ namespace zen
 		RegisterFeature(FeatureKey<SkinningFeature>(), _skinning.get());
 		RegisterFeature(FeatureKey<TerrainFeature>(), _terrain.get());
 		RegisterFeature(FeatureKey<OceanFeature>(), _ocean.get());
+		RegisterFeature(FeatureKey<RiverFeature>(), _river.get());
+		RegisterFeature(FeatureKey<SplineMeshFeature>(), _splineMesh.get());
 		RegisterFeature(FeatureKey<PointLightFeature>(), _pointLights.get());
 		RegisterFeature(FeatureKey<SpotLightFeature>(), _spotLights.get());
 		RegisterFeature(FeatureKey<DirectionalLightFeature>(), _directionalLights.get());

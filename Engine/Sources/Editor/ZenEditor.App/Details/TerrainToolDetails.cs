@@ -5,6 +5,7 @@ using ZenEditor.Core.Assets;
 using ZenEditor.DetailPanel.Customization;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Terrain;
 
 namespace ZenEditor.App.Details
 {
@@ -14,17 +15,21 @@ namespace ZenEditor.App.Details
     /// 表示条件の属性は使わず、パネル専用の customization で決める(ブラシの種類はパネル外の状態 = 種類が変わったら
     /// パネル側が Refresh してここを走らせ直す)。
     /// </summary>
-    internal sealed class TerrainBrushDetailsRegistration(System.Func<bool> isFlatten, TerrainBrushSettings settings) : IDetailCustomizationRegistration
+    /// <summary>ブラシ設定の出し分けに要る「道具の状態」(パネル外の状態 = 変わったらパネルが Refresh する)。</summary>
+    internal readonly record struct TerrainBrushToolContext(bool IsFlatten, bool IsRaiseOrLower, bool IsPaint);
+
+    internal sealed class TerrainBrushDetailsRegistration(System.Func<TerrainBrushToolContext> context, TerrainBrushSettings settings) : IDetailCustomizationRegistration
     {
         public TypeId ClassId => ConfigReflector.TypeIdOf(typeof(TerrainBrushSettings));
 
-        public IDetailCustomization Create() => new Customization(isFlatten, settings);
+        public IDetailCustomization Create() => new Customization(context, settings);
 
-        private sealed class Customization(System.Func<bool> isFlatten, TerrainBrushSettings settings) : IDetailCustomization
+        private sealed class Customization(System.Func<TerrainBrushToolContext> context, TerrainBrushSettings settings) : IDetailCustomization
         {
             public void CustomizeDetails(IDetailLayoutBuilder builder)
             {
-                if (!isFlatten())
+                TerrainBrushToolContext tool = context();
+                if (!tool.IsFlatten)
                 {
                     builder.HideProperty(nameof(TerrainBrushSettings.FlattenFromStart));
                     builder.HideProperty(nameof(TerrainBrushSettings.TargetHeight));
@@ -32,6 +37,26 @@ namespace ZenEditor.App.Details
                 else if (settings.FlattenFromStart)
                 {
                     builder.HideProperty(nameof(TerrainBrushSettings.TargetHeight));
+                }
+                // §13.13 選択肢の出し分け: 蓄積上限 = 盛る/削るだけ、塗り方・塗りの上限・塗る値 = 塗るだけ、マスク = 形が Alpha/Pattern だけ。
+                if (!tool.IsRaiseOrLower)
+                {
+                    builder.HideProperty(nameof(TerrainBrushSettings.Buildup));
+                }
+                if (!tool.IsPaint)
+                {
+                    builder.HideProperty(nameof(TerrainBrushSettings.PaintBlend));
+                    builder.HideProperty(nameof(TerrainBrushSettings.PaintBuildup));
+                    builder.HideProperty(nameof(TerrainBrushSettings.PaintValue));
+                }
+                if (settings.Shape == TerrainBrushShape.Circle)
+                {
+                    builder.HideProperty(nameof(TerrainBrushSettings.MaskPath));
+                    builder.HideProperty(nameof(TerrainBrushSettings.MaskRotation));
+                }
+                if (settings.Shape != TerrainBrushShape.Pattern)
+                {
+                    builder.HideProperty(nameof(TerrainBrushSettings.PatternScale));
                 }
             }
         }

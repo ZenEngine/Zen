@@ -55,6 +55,18 @@ public struct EffectDispatchConstants
     public uint channelClearAll;    // 1 = 両方の領域を空にする(初回・作り直し直後)
     public uint inputBase;          // この Part が読む Input ブロックの先頭(参照から展開した Part。EffectSystem.md §1-1)
     public uint pad2;
+
+    // Mesh Renderer の indexed draw の引数(枠 0..3)に書くインデックス数(0 = 枠は使わない)。Finalize が alive と組にする。
+    public uint meshDrawIndexCount0;
+    public uint meshDrawIndexCount1;
+    public uint meshDrawIndexCount2;
+    public uint meshDrawIndexCount3;
+
+    // Ribbon Renderer(EffectRibbonSortMain): 並びを書く RW バッファ(無ければ 0xFFFFFFFF)と、保存属性 SoA の UniqueId / RibbonId の先頭。
+    public uint ribbonBuffer;
+    public uint storedUniqueIdOffset;
+    public uint storedRibbonIdOffset; // 0xFFFFFFFF = RibbonId 無し(全部 1 本の帯)
+    public uint pad3;
 };
 
 // Pass 定数(b2。b0 は 36 dword までの root constants、b1 は View 定数 — ShaderConstantSlot.h)。
@@ -82,7 +94,20 @@ public static const uint EFFECT_ARGS_UPDATE = 0;   // dispatch x,y,z
 public static const uint EFFECT_ARGS_INIT = 4;     // dispatch x,y,z
 public static const uint EFFECT_ARGS_EVALUATE = 8; // dispatch x,y,z
 public static const uint EFFECT_ARGS_DRAW = 12;    // vertexCountPerInstance, instanceCount, startVertex, startInstance
-public static const uint EFFECT_ARGS_WORDS = 16;
+// Mesh Renderer の indexed draw(枠 i = EFFECT_ARGS_MESH_DRAW + i × 8): indexCountPerInstance, instanceCount, startIndex,
+// baseVertex, startInstance(5 語。枠は 32B 境界)。枠は 1 Part あたり 4 つ(cook が drawSlot を振る)。
+public static const uint EFFECT_ARGS_MESH_DRAW = 16;
+public static const uint EFFECT_ARGS_MESH_DRAW_STRIDE = 8;
+public static const uint EFFECT_MAX_MESH_DRAWS = 4;
+// Ribbon Renderer の draw(6 頂点 × 区間数。EffectRibbonSortMain が書く)。
+public static const uint EFFECT_ARGS_RIBBON_DRAW = 48;
+public static const uint EFFECT_ARGS_WORDS = 52;
+
+// リボンの並び(EffectSprite.slang の EFFECT_RIBBON_* と一致)。1 Part の粒は 2048 まで(1 グループで並べ替える)。
+public static const uint EFFECT_RIBBON_MAX = 2048;
+public static const uint EFFECT_RIBBON_SORT_THREADS = 1024;
+public static const uint EFFECT_RIBBON_HEADER_BYTES = 16;
+public static const uint EFFECT_RIBBON_ENTRY_BYTES = 16;
 
 public static const uint EFFECT_GROUP_SIZE = 64;
 
@@ -490,6 +515,88 @@ public void EffectChannelBeginMain(uint thread)
     }
 }
 
+groupshared uint64_t gRibbonKeys[EFFECT_RIBBON_MAX];
+groupshared uint gRibbonIndex[EFFECT_RIBBON_MAX];
+
+/**
+* Ribbon Renderer の並べ替え(Evaluate の後・1 グループ 1024 スレッド)。生きている粒を(RibbonId, UniqueId)= 帯ごとの出生順に
+* 並べ(bitonic)、ribbonBuffer に uint4(表示番号, 次が同じ帯か, 帯の中の番号, 帯の粒数)を書き、draw の引数 = 6 頂点 ×
+* (alive - 1) 区間を書く(別の帯へまたぐ区間は頂点シェーダが退化させる)。
+*/
+public void EffectRibbonSortMain(uint thread)
+{
+    if (gEffect.ribbonBuffer == 0xFFFFFFFFu)
+    {
+        return;
+    }
+    RWByteAddressBuffer particles = EffectParticles();
+    const uint parity = 1u - gEffect.parity; // Finalize 後の alive 列
+    const uint alive = min(min(EffectAliveCount(parity), gEffect.capacity), EFFECT_RIBBON_MAX);
+    for (uint i = thread; i < EFFECT_RIBBON_MAX; i += EFFECT_RIBBON_SORT_THREADS)
+    {
+        uint64_t key = ~uint64_t(0);
+        if (i < alive)
+        {
+            const uint slot = EffectAliveIndex(parity, i);
+            const uint uniqueId = particles.Load(gEffect.storedUniqueIdOffset + slot * 4u);
+            const uint ribbonId = gEffect.storedRibbonIdOffset != 0xFFFFFFFFu ? particles.Load(gEffect.storedRibbonIdOffset + slot * 4u) : 0u;
+            key = (uint64_t(ribbonId) << 32) | uint64_t(uniqueId);
+        }
+        gRibbonKeys[i] = key;
+        gRibbonIndex[i] = i;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint k = 2u; k <= EFFECT_RIBBON_MAX; k <<= 1u)
+    {
+        for (uint j = k >> 1u; j > 0u; j >>= 1u)
+        {
+            for (uint i = thread; i < EFFECT_RIBBON_MAX; i += EFFECT_RIBBON_SORT_THREADS)
+            {
+                const uint ixj = i ^ j;
+                if (ixj > i)
+                {
+                    const bool ascending = (i & k) == 0u;
+                    const uint64_t a = gRibbonKeys[i];
+                    const uint64_t b = gRibbonKeys[ixj];
+                    if ((a > b) == ascending)
+                    {
+                        gRibbonKeys[i] = b;
+                        gRibbonKeys[ixj] = a;
+                        const uint t = gRibbonIndex[i];
+                        gRibbonIndex[i] = gRibbonIndex[ixj];
+                        gRibbonIndex[ixj] = t;
+                    }
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+    // 帯ごとの番号と粒数(直列。最大 2048)。
+    if (thread == 0u)
+    {
+        RWByteAddressBuffer ribbon = (DescriptorHandle<RWByteAddressBuffer>)gEffect.ribbonBuffer;
+        uint start = 0u;
+        for (uint s = 0u; s < alive; ++s)
+        {
+            const uint ribbonId = uint(gRibbonKeys[s] >> 32);
+            const bool last = (s + 1u >= alive) || (uint(gRibbonKeys[s + 1u] >> 32) != ribbonId);
+            if (last)
+            {
+                const uint count = s - start + 1u;
+                for (uint t = start; t <= s; ++t)
+                {
+                    ribbon.Store4(EFFECT_RIBBON_HEADER_BYTES + t * EFFECT_RIBBON_ENTRY_BYTES,
+                        uint4(gRibbonIndex[t], t < s ? 1u : 0u, t - start, count));
+                }
+                start = s + 1u;
+            }
+        }
+        const uint segments = alive > 1u ? alive - 1u : 0u;
+        ribbon.Store4(0u, uint4(segments, alive, 0u, 0u));
+        EffectArgs().Store4(EFFECT_ARGS_RIBBON_DRAW * 4u, uint4(6u, segments, 0u, 0u));
+    }
+}
+
 // Init 後(1 スレッド): 生まれたフレームのうちに寿命が尽きた粒を dead へ返し、次 alive 列の数から Evaluate / Draw の引数を書く。
 public void EffectFinalizeMain()
 {
@@ -502,4 +609,12 @@ public void EffectFinalizeMain()
     const uint alive = EffectLists().Load(AliveCountWord(1u - gEffect.parity) * 4u);
     WriteDispatchArgs(EFFECT_ARGS_EVALUATE, alive);
     EffectArgs().Store4(EFFECT_ARGS_DRAW * 4u, uint4(6u, alive, 0u, 0u));
+    // Mesh Renderer の indexed draw(使わない枠は indexCount 0 = 何も描かない)。
+    const uint counts[EFFECT_MAX_MESH_DRAWS] = { gEffect.meshDrawIndexCount0, gEffect.meshDrawIndexCount1, gEffect.meshDrawIndexCount2, gEffect.meshDrawIndexCount3 };
+    for (uint slot = 0u; slot < EFFECT_MAX_MESH_DRAWS; ++slot)
+    {
+        const uint word = EFFECT_ARGS_MESH_DRAW + slot * EFFECT_ARGS_MESH_DRAW_STRIDE;
+        EffectArgs().Store4(word * 4u, uint4(counts[slot], counts[slot] != 0u ? alive : 0u, 0u, 0u));
+        EffectArgs().Store(word * 4u + 16u, 0u);
+    }
 }

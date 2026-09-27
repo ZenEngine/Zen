@@ -36,7 +36,7 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::EffectProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x68B01E58u };
+		static constexpr uint32_t kVersion{ 0x1613C366u };
 		static constexpr uint32_t kSize{ 88u };
 		static constexpr uint32_t kTypeKey{ 0x487417E2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
@@ -54,7 +54,7 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::EffectProductPart> final
 	{
-		static constexpr uint32_t kVersion{ 0xE0CBA47Au };
+		static constexpr uint32_t kVersion{ 0x2C236120u };
 		static constexpr uint32_t kSize{ 144u };
 		static constexpr uint32_t kTypeKey{ 0x46CF8E63u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};

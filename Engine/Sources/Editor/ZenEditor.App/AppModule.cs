@@ -33,6 +33,22 @@ namespace ZenEditor.App
                 .AddOperationHandler<ZenEditor.Operations.Contracts.ViewportListRequest, ZenEditor.Operations.Contracts.ViewportListResponse, Operations.ViewportListHandler>(services);
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.ViewportSplitRequest, ZenEditor.Operations.Contracts.ViewportSplitResponse, Operations.ViewportSplitHandler>(services);
+            // runtime.launch(StandaloneLaunchService は App 所有 = ハンドラは App に置く)。
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.RuntimeLaunchRequest, ZenEditor.Operations.Contracts.RuntimeLaunchResponse, Operations.RuntimeLaunchHandler>(services);
+            // 地形 op 群(ProceduralLandscape.md §13.12): 書きはエディタが所有(EditorOwnsWrites)= headless 契約のエディタ側実装 + terrain.spline(Editor)。
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainAttributesRequest, ZenEditor.Operations.Contracts.TerrainAttributesResponse, Operations.TerrainAttributesEditorHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainPaintRequest, ZenEditor.Operations.Contracts.TerrainPaintResponse, Operations.TerrainPaintEditorHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainLayersRequest, ZenEditor.Operations.Contracts.TerrainLayersResponse, Operations.TerrainLayersEditorHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainSplineRequest, ZenEditor.Operations.Contracts.TerrainSplineResponse, Operations.TerrainSplineHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainVolumeRequest, ZenEditor.Operations.Contracts.TerrainVolumeResponse, Operations.TerrainVolumeHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.FoliageLayerRequest, ZenEditor.Operations.Contracts.FoliageLayerResponse, Operations.FoliageLayerHandler>(services);
             // assets.open(IAssetEditorService は UI 層 = ハンドラは App に置く)。
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.AssetsOpenRequest, ZenEditor.Operations.Contracts.AssetsOpenResponse, Operations.AssetOpenHandler>(services);

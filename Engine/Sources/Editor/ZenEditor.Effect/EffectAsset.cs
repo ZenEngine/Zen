@@ -90,6 +90,18 @@ namespace ZenEditor.Effect
         Ribbon = 2,
     }
 
+    /// <summary>粒のライティング(EffectSystem.md §3-2)。</summary>
+    public enum EffectLightingMode : byte
+    {
+        Unlit = 0,
+
+        /// <summary>粒ごと: 粒の中心 1 点の照明を表示属性 LitColor に焼く(粒数分のコスト。重なりの多い煙向け)。</summary>
+        PerParticle = 1,
+
+        /// <summary>画素ごと: 面の法線(Sprite は球の法線)で照らす(Mesh・大きな粒向け。重なると重い)。</summary>
+        PerPixel = 2,
+    }
+
     /// <summary>Mesh Renderer の向き。回転(SpriteRotation)は前方向まわりのロール。</summary>
     public enum EffectMeshOrientation : byte
     {
@@ -226,10 +238,11 @@ namespace ZenEditor.Effect
         [ZnProperty] public EffectMeshOrientation Orientation { get; set; }
 
         /// <summary>
-        /// ライティングを受ける(EffectSystem.md §3-2)。粒の色を反射率(0..1)として太陽(影・雲影)+ スカイ + ローカルライトで照らす。
-        /// 無効 = 色は表示基準(露出で割り戻す = 光源に依らず見たままの明るさ)。
+        /// ライティング(EffectSystem.md §3-2)。Unlit = 色は表示基準(露出で割り戻す = 光源に依らず見たままの明るさ)。
+        /// PerParticle = 粒の中心 1 点で照らして色に焼く(軽い。煙の既定)。PerPixel = 画素ごとに照らす(Mesh や大きな粒)。
+        /// どちらも粒の色を反射率(0..1)として太陽(影・雲影)+ スカイ + ローカルライトの拡散で照らす。
         /// </summary>
-        [ZnProperty] public bool Lit { get; set; }
+        [ZnProperty] public EffectLightingMode Lighting { get; set; }
 
         /// <summary>Ribbon Renderer: 帯 1 本あたりのテクスチャの繰り返し数(u)。</summary>
         [ZnProperty] public float RibbonUvTiles { get; set; } = 1f;

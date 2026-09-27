@@ -2,6 +2,8 @@
 
 #include <ZnCore/Logging/Log.h>
 #include <ZnEngine/Components/SplineComponent.h>
+#include <ZnEngine/Components/TerrainSplineComponent.h>
+#include <ZnEngine/Components/FoliagePaintedComponent.h>
 #include <ZnRenderCore/DebugDraw.h>
 
 #include <cmath>
@@ -60,6 +62,11 @@ namespace zen
 			const auto divide{ [](const float v, const float s) { return (s > 1.0e-8f || s < -1.0e-8f) ? v / s : v; } };
 			return Vector3f{ divide(unrotated.GetX(), world.scale.GetX()), divide(unrotated.GetY(), world.scale.GetY()),
 				divide(unrotated.GetZ(), world.scale.GetZ()) };
+		}
+
+		[[nodiscard]] Vector3f ToLocalPoint(const WorldTransform& world, const Vector3f& value)
+		{
+			return ToLocalVector(world, value - world.translation);
 		}
 
 		class SplineEditVisualizer final : public IComponentEditVisualizer
@@ -153,6 +160,30 @@ namespace zen
 				}
 				}
 				return ComponentVisualizerReply::Unhandled;
+			}
+
+			/**
+			* 当たりの無い場所への Ctrl+クリック = そこへ点を足す(Spline.md §5「クリックで描く」)。物理クエリ層の当たり(地形 / メッシュの表面)
+			* に置く。点を選んでいればその次へ、選んでいなければ末尾へ(= 末尾の点を選んで地形を Ctrl+クリックしていくと道が延びる)。
+			*/
+			ComponentVisualizerReply HandleWorldClick(EntityComponent& component, const WorldTransform& world,
+				const ComponentVisualizerWorldClick& click) override
+			{
+				if (!click.ctrl || !click.hasHit)
+				{
+					return ComponentVisualizerReply::Unhandled;
+				}
+				auto& spline{ static_cast<SplineComponent&>(component) };
+				const uint32_t count{ spline.NumPoints() };
+				const uint32_t insertAt{ (_selected && _point < count) ? _point + 1 : count };
+				SplinePoint point{};
+				point.position = ToLocalPoint(world, click.hitPosition);
+				point.type = SplinePointType::Auto;
+				spline.InsertPoint(insertAt, point);
+				Select(insertAt, ProxyKind::Point);
+				ZEN_LOG(LogSplineEdit, Info, u8"[Spline] クリックで点を追加: index={Index} world=({X}, {Y}, {Z})", insertAt,
+					click.hitPosition.GetX(), click.hitPosition.GetY(), click.hitPosition.GetZ());
+				return ComponentVisualizerReply::Modified;
 			}
 
 			bool GetWidgetTransform(const EntityComponent& component, const WorldTransform& world,
@@ -293,6 +324,9 @@ namespace zen
 		};
 	}
 
+	std::unique_ptr<IComponentEditVisualizer> CreateTerrainSplineEditVisualizer(); // Visualizers/TerrainSplineEditVisualizer.cpp
+	std::unique_ptr<IComponentEditVisualizer> CreateFoliagePaintedEditVisualizer(); // Visualizers/FoliagePaintedEditVisualizer.cpp
+
 	void RegisterEngineComponentEditVisualizers()
 	{
 		// プラグインが先に(StartupModule で)同じ型を登録していたら、そちらを残す(標準は上書きしない)。
@@ -300,6 +334,14 @@ namespace zen
 		if (registry.Find(SplineComponent::StaticTypeInfo()) == nullptr)
 		{
 			registry.Register(std::make_unique<SplineEditVisualizer>());
+		}
+		if (registry.Find(TerrainSplineComponent::StaticTypeInfo()) == nullptr)
+		{
+			registry.Register(CreateTerrainSplineEditVisualizer()); // 点ごとの幅のハンドル(§13.14)
+		}
+		if (registry.Find(FoliagePaintedComponent::StaticTypeInfo()) == nullptr)
+		{
+			registry.Register(CreateFoliagePaintedEditVisualizer()); // ペイント植生の個体を選ぶ/動かす/消す/置く(§13.9)
 		}
 	}
 }

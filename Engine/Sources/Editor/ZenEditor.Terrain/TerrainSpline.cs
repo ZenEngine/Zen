@@ -35,6 +35,8 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>法肩の外縁での高さ変化(m。負 = 下がる)。</summary>
         [ZnProperty] public float EmbankmentDrop { get; set; }
+
+        public TerrainSplinePoint Clone() => (TerrainSplinePoint)MemberwiseClone();
     }
 
     /// <summary>
@@ -81,5 +83,28 @@ namespace ZenEditor.Core.Assets
         /// <summary>レベルの TerrainSplineComponent から生成された要素か(<see cref="Tag"/> から判定)。</summary>
         public bool IsComponentGenerated =>
             Tag != null && Tag.StartsWith(ComponentTagPrefix, StringComparison.Ordinal);
+
+        /// <summary>深いコピー(点列も複製)。ライブ反映の「ランタイムが今表示している生成物」の控えに使う(§13.10)。</summary>
+        public TerrainSpline Clone()
+        {
+            var copy = (TerrainSpline)MemberwiseClone();
+            copy.Points = new List<TerrainSplinePoint>(Points.Count);
+            foreach (TerrainSplinePoint p in Points)
+            {
+                copy.Points.Add(p.Clone());
+            }
+            return copy;
+        }
+
+        /// <summary>リストの深いコピー。</summary>
+        public static List<TerrainSpline> CloneList(IEnumerable<TerrainSpline> splines)
+        {
+            var list = new List<TerrainSpline>();
+            foreach (TerrainSpline s in splines)
+            {
+                list.Add(s.Clone());
+            }
+            return list;
+        }
     }
 }

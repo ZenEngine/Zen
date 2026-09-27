@@ -26,6 +26,9 @@ namespace Zen
             conf.AddPrivateDependency<TextureCookerProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);
+            conf.AddPrivateDependency<TerrainCookHostProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
             conf.AddPrivateDependency<TerrainCookerProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);

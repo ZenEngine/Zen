@@ -17,13 +17,15 @@ namespace ZenEditor.Operations.Eval
         private readonly StringBuilder _output = new();
         private readonly ISelectionService _selection;
 
-        public EditorApi(ILogService log, IAssetRegistry assets, ISceneService scenes, ISelectionService selection, ICommandRegistry commands)
+        public EditorApi(ILogService log, IAssetRegistry assets, ISceneService scenes, ISelectionService selection, ICommandRegistry commands,
+            IServiceProvider? services = null)
         {
             Log = log;
             Assets = assets;
             Scenes = scenes;
             _selection = selection;
             Commands = commands;
+            Services = services;
         }
 
         /// <summary>globals のメンバーは直接参照できるが、明示的に <c>Api.X</c> と書けるよう自己参照も出す。</summary>
@@ -33,6 +35,11 @@ namespace ZenEditor.Operations.Eval
         public IAssetRegistry Assets { get; }
         public ISceneService Scenes { get; }
         public ICommandRegistry Commands { get; }
+        /// <summary>
+        /// エディタの DI コンテナ(null = テスト等で無い)。スクリプトから登録済みサービス(例: ViewportService)を
+        /// <c>Api.Services.GetService(typeof(T))</c> で引く。View / private をリフレクションで掘らずに済む正規の入口。
+        /// </summary>
+        public IServiceProvider? Services { get; }
 
         /// <summary>現在の選択(読み取り)。</summary>
         public IReadOnlyList<object> Selection => _selection.Selection;

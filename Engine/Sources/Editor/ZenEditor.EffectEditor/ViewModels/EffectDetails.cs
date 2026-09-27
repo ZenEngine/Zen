@@ -355,8 +355,8 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         [ObservableProperty] public partial EffectMeshOrientation Orientation { get; set; }
 
-        /// <summary>ライティングを受ける(粒の色 = 反射率)。</summary>
-        [ObservableProperty] public partial bool Lit { get; set; }
+        /// <summary>ライティング(Unlit / 粒ごと / 画素ごと)。</summary>
+        [ObservableProperty] public partial EffectLightingMode Lighting { get; set; }
 
         /// <summary>Ribbon: 帯 1 本あたりのテクスチャの繰り返し数。</summary>
         [ObservableProperty] public partial double UvTiles { get; set; }
@@ -388,7 +388,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             Facing = renderer.Facing;
             Orientation = renderer.Orientation;
             MeshId = renderer.Mesh.Value;
-            Lit = renderer.Lit;
+            Lighting = renderer.Lighting;
             UvTiles = renderer.RibbonUvTiles;
             SoftFade = renderer.SoftFade;
             SizeScale = renderer.SizeScale;
@@ -422,7 +422,7 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         partial void OnOrientationChanged(EffectMeshOrientation value) => Edit(r => r.Orientation = value);
 
-        partial void OnLitChanged(bool value) => Edit(r => r.Lit = value);
+        partial void OnLightingChanged(EffectLightingMode value) => Edit(r => r.Lighting = value);
 
         partial void OnUvTilesChanged(double value) => Edit(r => r.RibbonUvTiles = (float)Math.Max(0.0, value));
 

@@ -51,6 +51,13 @@ namespace ZenEditor.Placement.Model
         [ZnProperty] public List<float> CurvePoints { get; set; } = new();
         /// <summary>入力ピン → 供給ノード id。</summary>
         [ZnProperty] public List<PlacementGraphLink> Inputs { get; set; } = new();
+        /// <summary>
+        /// WorldData ノードが読む**名前付き属性**(ProceduralLandscape.md §13.11。プロジェクトの属性表 = TerrainAttributes)。
+        /// 空 = Parameters[0] の層 index をそのまま読む(派生層 Height/Slope/... と旧データ)。名前は cook / 表示のたびに
+        /// 属性表でスロットへ解決する(表を並べ替えてもグラフは追従。無い名前はコンパイルエラー)。
+        /// Vector2 属性の成分は Parameters[1](0 = x / 1 = y)。
+        /// </summary>
+        [ZnProperty] public string Attribute { get; set; } = string.Empty;
         [Browsable(false)] [ZnProperty] public double EditorX { get; set; }
         [Browsable(false)] [ZnProperty] public double EditorY { get; set; }
 

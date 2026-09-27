@@ -436,6 +436,19 @@ namespace zen
 				desc.impostorDistance = component.ImpostorDistance();
 				desc.impostorFadeWidth = component.ImpostorFadeWidth();
 				desc.maxInstances = 0; // 上限なし(保存された列をそのまま)
+				// 傾斜に沿う向き(§13.9): 地形の WorldData(法線)を参照で渡す。地形が無ければ +Y のまま。
+				desc.alignToNormal = std::clamp(component.AlignToSlope(), 0.0f, 1.0f);
+				binding.terrainId = Guid{};
+				binding.usesTerrain = desc.alignToNormal > 0.0f;
+				if (binding.usesTerrain)
+				{
+					Vector3f terrainTranslation{ 0.0f, 0.0f, 0.0f };
+					const ResTerrain* terrain{ FindTerrain(binding.terrainId, terrainTranslation) };
+					if (terrain == nullptr || !BindWorldData(*terrain, terrainTranslation, desc))
+					{
+						binding.unresolved = true; // 地形が後から来たら Ready で再同期
+					}
+				}
 				const TArray<float>& data{ component.InstanceData() };
 				const int32_t count{ component.InstanceCount() };
 				desc.instanceData.reserve(static_cast<size_t>(count) * 5u);

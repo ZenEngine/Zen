@@ -9,7 +9,7 @@ namespace zen
 	namespace
 	{
 		// 読み側の全アクセス(MaterialSystem と同じ: G-Buffer/シャドウ PS / VisBuffer リゾルブ / パストレーサ CS)。
-		constexpr rhi::PipelineAccess kSteadyAccess{
+		constexpr rhi::PipelineAccess kCollectionSteadyAccess{
 			rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::SrvNonPixel | rhi::PipelineAccess::SrvPixel };
 		constexpr size_t kRegisterBytes{ 16 };
 		constexpr size_t kCapacityBytes{ static_cast<size_t>(kMaterialCollectionMaxRegisters) * kRegisterBytes };
@@ -116,7 +116,7 @@ namespace zen
 		graph.AddComputePass<PublishPassData>(u8"MaterialCollectionUploadPublish",
 			[&](ComputePassBuilder& builder, PublishPassData& data)
 			{
-				data.src = builder.Read(dst, kSteadyAccess);
+				data.src = builder.Read(dst, kCollectionSteadyAccess);
 				builder.SideEffect();
 			},
 			[](const RenderGraphRegistry&, const PublishPassData&, rhi::CommandContext&) {});
@@ -137,8 +137,8 @@ namespace zen
 		{
 			_trackedGraphId = graph.Id();
 			_trackedHandle = graph.ImportBuffer(u8"MaterialCollectionBuffer", _buffer, _device.GetBufferDesc(_buffer),
-				_bufferAccess, kSteadyAccess);
-			_bufferAccess = kSteadyAccess;
+				_bufferAccess, kCollectionSteadyAccess);
+			_bufferAccess = kCollectionSteadyAccess;
 		}
 		return _trackedHandle;
 	}

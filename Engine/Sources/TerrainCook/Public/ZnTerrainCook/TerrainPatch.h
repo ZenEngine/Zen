@@ -44,6 +44,8 @@ namespace zen
 	};
 
 	inline constexpr uint8_t kTerrainPatchNoMaterial{ 0xFF };
+	/** 属性ペイント無し(TerrainPatchDesc::paintSlot)。 */
+	inline constexpr uint8_t kTerrainPatchNoPaint{ 0xFF };
 
 	/** パッチ 1 個(寸法はテクセル単位、高さは m)。 */
 	struct TerrainPatchDesc final
@@ -64,6 +66,10 @@ namespace zen
 		const float* sourceHeights{ nullptr }; // 任意: sourceW×sourceH の高さテクスチャ(m)。heightValue に加算
 		uint32_t sourceW{ 0 };
 		uint32_t sourceH{ 0 };
+		// ---- 属性ペイント(ProceduralLandscape.md §13.15 地形ボリューム)----
+		uint8_t paintSlot{ kTerrainPatchNoPaint }; // WorldData Paint スロット 0..3(0xFF = 塗らない)
+		uint8_t paintValue{ 0 };                   // 0..255
+		TerrainPatchBlend paintBlend{ TerrainPatchBlend::Alpha }; // Alpha = 値へ被覆率で寄せる / Additive = 値×被覆率を足す / Min・Max = 片方向
 	};
 
 	/** スプライン制御点(位置/幅/法肩はテクセル単位、高さ/落ち込みは m)。 */
@@ -111,4 +117,11 @@ namespace zen
 
 	/** スプライン占有マスク(halfWidth 以内 = 1、他 0)。Road/Water 距離場の種。 */
 	void RasterizeSplineMask(uint32_t width, uint32_t height, Span<const TerrainSplineDesc> splines, uint8_t* outOccupancy);
+
+	/**
+	* パッチの属性ペイント(§13.15)。paintSlot == slot のパッチを priority 昇順に、被覆率 w(TerrainPatchWeight)で field(u8 width×height)へ
+	* 塗る: Alpha = v + (value − v)·w / Additive = v + value·w / Max = max(v, Alpha) / Min = min(v, Alpha)。+0.5 で丸め。
+	* 決定的(全実装が同じ float 式・同じ順)。cook と live diff が同じ関数を呼ぶ。
+	*/
+	void RasterizeTerrainPatchPaint(uint32_t width, uint32_t height, Span<const TerrainPatchDesc> patches, uint8_t slot, uint8_t* field);
 }

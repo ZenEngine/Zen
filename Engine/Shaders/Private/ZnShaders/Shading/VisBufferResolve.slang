@@ -22,6 +22,7 @@ import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Core.Normal;
 import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
 import ZnShaders.Shading.Foliage;    // 植生モデルの符号化(同じ alpha の別帯)
+import ZnShaders.Shading.ClearCoat;  // クリアコートの符号化(alpha の印 + G-Buffer2 b/a)
 import ZnShaders.Shading.SpecularAa; // 幾何スペキュラ AA(未解像の法線分散 → 粗さ)
 import ZnShaders.Scene.MeshVertex; // 頂点フォーマットの単一デコード(全経路共有)
 import ZnShaders.Scene.MeshletGpuScene;
@@ -338,12 +339,14 @@ public GBufferOut VisBufferResolvePixelStage<M : IMaterial>(VisBufferResolveVsOu
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut output;
-    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量)。
+    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量 / 192/255 = クリアコート)。
+    const float2 clearCoat = material.evalClearCoat(ctx, params);
     output.baseColor = float4(surface.baseColor, EncodeShadingModelGBufferAlpha(
-        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params)));
+        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params), clearCoat.x));
     output.normal = OctEncode(normalize(surface.normalWS));
     // 幾何スペキュラ AA(ラスタ経路の MeshMaterialPixelStage と同一の量・同一の式)。
-    output.rm = float2(FilterRoughnessGeometric(surface.roughness, normalDdxWS, normalDdyWS,
-        gResolveSpecularAaStrength), surface.metallic);
+    // b/a = クリアコートの量/粗さ(非コートは 0/0。ラスタ経路の MeshMaterialPixelStage と同一)。
+    output.rm = EncodeGBufferRoughnessMetallic(FilterRoughnessGeometric(surface.roughness, normalDdxWS, normalDdyWS,
+        gResolveSpecularAaStrength), surface.metallic, clearCoat);
     return output;
 }

@@ -202,6 +202,7 @@ namespace ZenEditor.Effect.Cook
                     // Ribbon Renderer の並べ替えが読む保存属性(UniqueId は常に保存。RibbonId は書く module があるときだけ)。
                     StoredUniqueId = Stored(EffectStandardAttributes.UniqueId),
                     StoredRibbonId = Stored(EffectStandardAttributes.RibbonId),
+                    DisplayLitColor = Display(EffectStandardAttributes.LitColor),
                 });
                 // Renderer(EffectSystem.md §3-2): 有効なものだけ、Part の並び順 = 描画順。part = この product 内の Part 番号。
                 // Mesh Renderer は Part 内で indexed draw の引数の枠(drawSlot)を順に使う(上限は解析が確かめる)。
@@ -221,7 +222,7 @@ namespace ZenEditor.Effect.Cook
                         SubUVColumns = (uint)Math.Max(1, renderer.SubUVColumns),
                         SubUVRows = (uint)Math.Max(1, renderer.SubUVRows),
                         SizeScale = Math.Max(renderer.SizeScale, 0f),
-                        Lit = renderer.Lit ? 1u : 0u,
+                        Lit = (uint)renderer.Lighting,
                         UvTiles = renderer.Kind == EffectRendererKind.Ribbon ? Math.Max(renderer.RibbonUvTiles, 0f) : 1f,
                     });
                 }

@@ -205,6 +205,15 @@
                            TextWrapping="Wrap" FontSize="11" Margin="8,0,8,4" />
                 <!-- ブラシ設定(既存の詳細パネル。カテゴリ「ブラシ」。ツールの状態なので Undo なし) -->
                 <dp:DetailPanel DataContext="{Binding BrushDetails}" />
+                <!-- 名前付き属性(プロジェクト共通の表 = Config/TerrainAttributes.json。配置グラフはこの名前で参照する。§13.11) -->
+                <Expander Header="属性(プロジェクト共通)" IsExpanded="False" Margin="8,2,8,2"
+                          ToolTip.Tip="WorldData のペイントスロット 0..3 に名前と型(Weight / Id / Vector2)を付ける。配置グラフの WorldData ノードとブラシはこの名前で引く。編集は即保存">
+                    <StackPanel>
+                        <TextBlock Text="{Binding AttributeError}" Foreground="#E07070" TextWrapping="Wrap" FontSize="11"
+                                   IsVisible="{Binding AttributeError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        <dp:DetailPanel DataContext="{Binding AttributeDetails}" />
+                    </StackPanel>
+                </Expander>
             </StackPanel>
 
             <!-- ===== レイヤー(行は上ほど後に適用)。見出しの + ↑ ↓ ゴミ箱は編集中のレイヤーに効く ===== -->

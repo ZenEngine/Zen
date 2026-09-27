@@ -50,6 +50,7 @@ namespace Zen
             conf.AddPrivateDependency<StbProject>(target);
             // MaterialPreviewController がプレビュー球を手続き生成して .znasset 化する(RenderMeshData/WriteMeshAssetFile)。
             conf.AddPrivateDependency<MeshCookProject>(target);
+            conf.AddPrivateDependency<TerrainCookProject>(target); // ブラシの重み/マスク(BrushApply.h)を植生ブラシが CPU で使う(§13.13)
         }
     }
 }

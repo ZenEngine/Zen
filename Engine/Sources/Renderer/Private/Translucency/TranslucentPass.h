@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h> // DeclareTranslucentLightingReads(テンプレート)が graph.CreateSRV を使う = 完全型が要る(unity の並び順に依存しない)
 #include <ZnCore/Containers/Span.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -12,6 +13,7 @@
 namespace zen
 {
 	class RenderGraph;
+	class RenderGraphRegistry;
 	class RenderView;
 	class PointLightFeature;
 	class SpotLightFeature;
@@ -34,6 +36,62 @@ namespace zen
 		Vector3f sunTransmittance{ 1.0f, 1.0f, 1.0f };
 		ShadowLightingParams shadowParams{};
 	};
+
+	/** パスが宣言した照明資源の読み(RenderGraph の Read。半透明パスとエフェクトの粒ごとの照明が同じ形で持つ)。 */
+	struct TranslucentLightingReads final
+	{
+		RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
+		RGBufferReadAccess shadowFit{};
+		RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
+		RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
+		RGTextureSRV cloudShadow{};
+		RGBufferReadAccess clusterLightCount{};
+		RGBufferReadAccess clusterLightIndices{};
+	};
+
+	/** 照明資源の Read を宣言する(ラスタ / コンピュートのどちらの builder でも)。 */
+	template <typename Builder>
+	void DeclareTranslucentLightingReads(Builder& builder, RenderGraph& graph, const TranslucentLightingInputs& lighting,
+		const rhi::PipelineAccess access, TranslucentLightingReads& reads)
+	{
+		for (uint32_t i{ 0 }; i < lighting.sun.count; ++i)
+		{
+			reads.shadowMaps[i] = builder.Read(graph.CreateSRV(lighting.sun.maps[i]), access);
+		}
+		if (lighting.sun.fitBuffer.IsValid())
+		{
+			reads.shadowFit = builder.Read(lighting.sun.fitBuffer, access);
+		}
+		for (uint32_t i{ 0 }; i < lighting.local.spotCount; ++i)
+		{
+			reads.spotShadowMaps[i] = builder.Read(graph.CreateSRV(lighting.local.spotMaps[i]), access);
+		}
+		if (lighting.local.pointEnabled)
+		{
+			for (uint32_t i{ 0 }; i < LocalShadowOutput::kPointFaces; ++i)
+			{
+				reads.pointShadowMaps[i] = builder.Read(graph.CreateSRV(lighting.local.pointMaps[i]), access);
+			}
+		}
+		if (lighting.cloudShadow.valid)
+		{
+			reads.cloudShadow = builder.Read(graph.CreateSRV(lighting.cloudShadow.map), access);
+		}
+		if (lighting.clusterGrid.valid)
+		{
+			reads.clusterLightCount = builder.Read(lighting.clusterGrid.lightCountBuffer, access);
+			reads.clusterLightIndices = builder.Read(lighting.clusterGrid.lightIndicesBuffer, access);
+		}
+	}
+
+	/** 遅延ライティングの定数ミラーを照明資源から充填する(実行時。registry で Read を SRV index に解決)。 */
+	void FillTranslucentLightingConstants(generated::targets::windows_dx12::gLightingConstantsCB& light,
+		const TranslucentLightingInputs& lighting, const TranslucentLightingReads& reads, const RenderGraphRegistry& registry);
+
+	struct RenderFrame;
+
+	/** パイプラインの product から照明資源を集める(TranslucentNode / EffectNode。無いものは無効のまま)。 */
+	[[nodiscard]] TranslucentLightingInputs GatherTranslucentLightingInputs(const RenderFrame& ctx);
 
 	/**
 	* HDR シーンカラー(SceneColorHdr)のフォーマット単一定義。RenderPipeline のターゲット生成と

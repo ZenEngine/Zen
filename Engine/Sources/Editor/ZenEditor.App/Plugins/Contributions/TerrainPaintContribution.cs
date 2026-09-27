@@ -17,6 +17,8 @@ namespace ZenEditor.App.Plugins.Contributions
     /// スタンプを返し(TerrainBrushStampsMsg)、ここが**CPU で** <see cref="TerrainAsset.WorldDataPaint"/>[k] へ塗る(正本 =
     /// エディタの bulk。cook がそのまま product へ積む)。塗った分は触ったノード(LOD0 のセクタ + 祖先)を
     /// TerrainWorldDataUploadMsg で GPU 常駐テクスチャへ写す = 実行時生成(BiomeComponent)の viability や地表合成がすぐ読む。
+    /// 属性の型(§13.11 <see cref="TerrainAttributes.Current"/>)でブラシの意味が変わる: Weight = 足す/引く、Id = 値を置く、
+    /// Vector2 = ストロークの向き(スロット 2 つ)。
     /// ストローク終了で bulk を差し替え・dirty・Undo 1 段(前後のセクタ矩形)・ライブ cook(<see cref="TerrainToolState.NotifyTerrainAssetChanged"/>)。
     /// </summary>
     internal sealed class TerrainPaintContribution : IModuleContribution
@@ -34,19 +36,37 @@ namespace ZenEditor.App.Plugins.Contributions
         internal sealed record StampBatch(AssetId Terrain, uint StrokeId, int Slot, uint Phase, bool Subtract,
             float Radius, float Hardness, float Strength, float TranslationX, float TranslationZ, TerrainPaintStamp[] Stamps);
 
-        /// <summary>Undo 1 段 = 1 ストロークで触ったセクタ矩形の前後。</summary>
-        private sealed record SectorEdit(int X0, int Z0, int Cols, int Rows, byte[] Before, byte[] After);
+        /// <summary>Undo 1 段 = 1 ストロークで触ったセクタ矩形の前後(Slot = ペイントスロット。Vector2 は 2 スロットぶん)。</summary>
+        private sealed record SectorEdit(int Slot, int X0, int Z0, int Cols, int Rows, byte[] Before, byte[] After);
 
         private sealed class Stroke
         {
             public AssetId Terrain;
             public uint StrokeId;
+            /// <summary>先頭のペイントスロット(Vector2 は Slot と Slot + 1)。</summary>
             public int Slot;
+            public TerrainAttributeKind Kind = TerrainAttributeKind.Weight;
+            public int Value = 255;
             public TerrainAsset Asset = null!;
-            public byte[] Field = Array.Empty<byte>();
+            /// <summary>Fields[0] = Slot の場、Fields[1] = Slot + 1(Vector2 のときだけ)。</summary>
+            public byte[][] Fields = Array.Empty<byte[]>();
+            /// <summary>ストローク開始時の場(蓄積上限 §13.13 の基準)。Fields と同じ並び。</summary>
+            public byte[][] Start = Array.Empty<byte[]>();
+            /// <summary>押した時点のブラシの選択肢(§13.13。ストローク中に変えても使わない)。</summary>
+            public TerrainBrushFalloff Falloff = TerrainBrushFalloff.Smooth;
+            public TerrainPaintBlend Blend = TerrainPaintBlend.Add;
+            public float Buildup;
+            public TerrainBrushShape Shape = TerrainBrushShape.Circle;
+            public TerrainBrushMaskImage? Mask;
+            public float MaskRotation; // ラジアン
+            public float PatternScale = 16.0f;
             public int Width, Height;
-            public readonly Dictionary<int, byte[]> Before = new(); // sector → 前の矩形(cols×rows)
+            /// <summary>[場の番号][sector] → 前の矩形(cols×rows)。</summary>
+            public Dictionary<int, byte[]>[] Before = Array.Empty<Dictionary<int, byte[]>>();
             public readonly HashSet<int> Touched = new();
+            /// <summary>Vector2: 向きの基準になる直前のスタンプ(バッチをまたぐ)。</summary>
+            public TerrainPaintStamp? Previous;
+            public int FieldCount => Fields.Length;
         }
 
         private readonly Queue<StampBatch> _queue = new();
@@ -147,13 +167,45 @@ namespace ZenEditor.App.Plugins.Contributions
                     _log.Log(LogLevel.Warning, "地形にハイトマップが無いので WorldData ペイントは塗れません", "TerrainPaint");
                     return;
                 }
-                byte[] existing = asset.EnsureWorldDataPaint(batch.Slot).Load();
-                byte[] field = existing.Length == width * height ? (byte[])existing.Clone() : new byte[width * height];
-                if (existing.Length != 0 && existing.Length != width * height)
+                // 属性の型(§13.11)。スロットに属性が無ければ Weight として塗る。Vector2 は 2 スロット(範囲外なら Weight に落とす)。
+                TerrainAttribute? attribute = TerrainAttributes.Current.AttributeOfSlot(batch.Slot);
+                TerrainAttributeKind kind = attribute?.Kind ?? TerrainAttributeKind.Weight;
+                int baseSlot = attribute?.Slot ?? batch.Slot;
+                int fieldCount = kind == TerrainAttributeKind.Vector2 && baseSlot + 1 < TerrainAsset.WorldDataPaintCount ? 2 : 1;
+                if (fieldCount == 1 && kind == TerrainAttributeKind.Vector2)
                 {
-                    _log.Log(LogLevel.Warning, $"ペイント層 {batch.Slot} のサイズ {existing.Length} B がソース {width}x{height} と合わないので 0 から塗ります", "TerrainPaint");
+                    kind = TerrainAttributeKind.Weight;
                 }
-                _stroke = new Stroke { Terrain = batch.Terrain, StrokeId = batch.StrokeId, Slot = batch.Slot, Asset = asset, Field = field, Width = width, Height = height };
+                var fields = new byte[fieldCount][];
+                var before = new Dictionary<int, byte[]>[fieldCount];
+                for (int f = 0; f < fieldCount; f++)
+                {
+                    byte[] existing = asset.EnsureWorldDataPaint(baseSlot + f).Load();
+                    fields[f] = existing.Length == width * height ? (byte[])existing.Clone() : new byte[width * height];
+                    if (existing.Length != 0 && existing.Length != width * height)
+                    {
+                        _log.Log(LogLevel.Warning, $"ペイント層 {baseSlot + f} のサイズ {existing.Length} B がソース {width}x{height} と合わないので 0 から塗ります", "TerrainPaint");
+                    }
+                    if (existing.Length == 0 && attribute != null && attribute.Default != 0)
+                    {
+                        Array.Fill(fields[f], (byte)Math.Clamp(attribute.Default, 0, 255)); // 未確保の層は属性の既定値から
+                    }
+                    before[f] = new Dictionary<int, byte[]>();
+                }
+                var start = new byte[fieldCount][];
+                for (int f = 0; f < fieldCount; f++)
+                {
+                    start[f] = (byte[])fields[f].Clone();
+                }
+                ViewportService.TerrainBrushState state = _viewport.TerrainBrush;
+                _stroke = new Stroke
+                {
+                    Terrain = batch.Terrain, StrokeId = batch.StrokeId, Slot = batch.Slot, Kind = kind,
+                    Value = state.PaintValue, Asset = asset, Fields = fields, Start = start, Before = before, Width = width, Height = height,
+                    Falloff = state.Falloff, Blend = state.PaintBlend, Buildup = state.PaintBuildup, Shape = state.Shape,
+                    Mask = state.Shape != TerrainBrushShape.Circle ? _viewport.TerrainBrushMask : null,
+                    MaskRotation = state.MaskRotation * (MathF.PI / 180.0f), PatternScale = state.PatternScale,
+                };
             }
             Stroke stroke = _stroke;
             if (batch.Phase != 0)
@@ -164,23 +216,45 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             float originX = batch.TranslationX + stroke.Asset.OriginX;
             float originZ = batch.TranslationZ + stroke.Asset.OriginZ;
-            var brush = new TerrainPaintBrushParams(batch.Radius, batch.Hardness, batch.Strength, batch.Subtract);
-            // 触る前の矩形を控える(このストロークで初めて触るセクタだけ)。
+            var brush = new TerrainPaintBrushParams(batch.Radius, batch.Hardness, batch.Strength, batch.Subtract, stroke.Kind, stroke.Value,
+                stroke.Falloff, stroke.Blend, stroke.Buildup, stroke.Shape, stroke.Mask, stroke.MaskRotation, stroke.PatternScale);
             int sectorsX = TerrainPaintBrush.SectorsFor(stroke.Width);
-            var probe = new byte[stroke.Field.Length];
-            Buffer.BlockCopy(stroke.Field, 0, probe, 0, probe.Length);
-            HashSet<int> touched = TerrainPaintBrush.Apply(probe, stroke.Width, stroke.Height, originX, originZ, TerrainPaintBrush.SampleSpacing, brush, batch.Stamps);
+            // 触る前の矩形を控える(このストロークで初めて触るセクタだけ)= 場の複製に塗ってから差し替える。
+            var probes = new byte[stroke.FieldCount][];
+            for (int f = 0; f < stroke.FieldCount; f++)
+            {
+                probes[f] = (byte[])stroke.Fields[f].Clone();
+            }
+            HashSet<int> touched;
+            if (stroke.Kind == TerrainAttributeKind.Vector2)
+            {
+                TerrainPaintStamp? previous = stroke.Previous;
+                touched = TerrainPaintBrush.ApplyVector2(probes[0], probes[1], stroke.Width, stroke.Height, originX, originZ,
+                    TerrainPaintBrush.SampleSpacing, brush, batch.Stamps, ref previous);
+                stroke.Previous = previous;
+            }
+            else
+            {
+                touched = TerrainPaintBrush.Apply(probes[0], stroke.Width, stroke.Height, originX, originZ, TerrainPaintBrush.SampleSpacing, brush, batch.Stamps,
+                    stroke.Start.Length > 0 ? stroke.Start[0] : null);
+            }
             foreach (int s in touched)
             {
-                if (!stroke.Before.ContainsKey(s))
+                int sx = s % sectorsX, sz = s / sectorsX;
+                for (int f = 0; f < stroke.FieldCount; f++)
                 {
-                    int sx = s % sectorsX, sz = s / sectorsX;
-                    stroke.Before[s] = CopyRect(stroke.Field, stroke.Width, stroke.Height, sx, sz);
+                    if (!stroke.Before[f].ContainsKey(s))
+                    {
+                        stroke.Before[f][s] = CopyRect(stroke.Fields[f], stroke.Width, stroke.Height, sx, sz);
+                    }
                 }
                 stroke.Touched.Add(s);
             }
-            stroke.Field = probe;
-            UploadNodes(stroke.Terrain, stroke.Slot, stroke.Field, stroke.Width, stroke.Height, touched, sectorsX);
+            for (int f = 0; f < stroke.FieldCount; f++)
+            {
+                stroke.Fields[f] = probes[f];
+                UploadNodes(stroke.Terrain, stroke.Slot + f, stroke.Fields[f], stroke.Width, stroke.Height, touched, sectorsX);
+            }
         }
 
         /// <summary>ストローク終了: bulk を差し替え・dirty・Undo 1 段・ライブ cook。</summary>
@@ -191,36 +265,42 @@ namespace ZenEditor.App.Plugins.Contributions
                 return;
             }
             TerrainAsset asset = stroke.Asset;
-            int width = stroke.Width, height = stroke.Height, slot = stroke.Slot;
+            int width = stroke.Width, height = stroke.Height;
             int sectorsX = TerrainPaintBrush.SectorsFor(width);
             var edits = new List<SectorEdit>();
-            foreach ((int s, byte[] before) in stroke.Before)
+            for (int f = 0; f < stroke.FieldCount; f++)
             {
-                int sx = s % sectorsX, sz = s / sectorsX;
-                byte[] after = CopyRect(stroke.Field, width, height, sx, sz);
-                if (!SameBytes(before, after))
+                foreach ((int s, byte[] before) in stroke.Before[f])
                 {
-                    RectOf(width, height, sx, sz, out int x0, out int z0, out int cols, out int rows);
-                    edits.Add(new SectorEdit(x0, z0, cols, rows, before, after));
+                    int sx = s % sectorsX, sz = s / sectorsX;
+                    byte[] after = CopyRect(stroke.Fields[f], width, height, sx, sz);
+                    if (!SameBytes(before, after))
+                    {
+                        RectOf(width, height, sx, sz, out int x0, out int z0, out int cols, out int rows);
+                        edits.Add(new SectorEdit(stroke.Slot + f, x0, z0, cols, rows, before, after));
+                    }
                 }
             }
             if (edits.Count == 0)
             {
                 return;
             }
-            asset.WorldDataPaint[slot] = new AssetBulkData(stroke.Field);
+            for (int f = 0; f < stroke.FieldCount; f++)
+            {
+                asset.WorldDataPaint[stroke.Slot + f] = new AssetBulkData(stroke.Fields[f]);
+            }
             _assets.MarkDirty(asset.AssetId);
             _toolState?.NotifyTerrainAssetChanged(asset);
             AssetId terrainId = stroke.Terrain;
             SectorEdit[] group = edits.ToArray();
             _undo.Push("Terrain Paint",
-                undo: () => Restore(terrainId, asset, slot, group, useBefore: true),
-                redo: () => Restore(terrainId, asset, slot, group, useBefore: false));
-            _log.Log(LogLevel.Info, $"WorldData ペイント \"{asset.WorldDataPaintName(slot)}\": {edits.Count} セクタを塗りました(保存で確定)", "TerrainPaint");
+                undo: () => Restore(terrainId, asset, group, useBefore: true),
+                redo: () => Restore(terrainId, asset, group, useBefore: false));
+            _log.Log(LogLevel.Info, $"WorldData ペイント \"{TerrainAsset.WorldDataPaintName(stroke.Slot)}\"({stroke.Kind}): {edits.Count} セクタを塗りました(保存で確定)", "TerrainPaint");
         }
 
         /// <summary>Undo/Redo: 矩形を戻して bulk を差し替え、触ったノードを表示へ写す。履歴の中で呼ばれるので例外を出さない。</summary>
-        private void Restore(AssetId terrainId, TerrainAsset asset, int slot, SectorEdit[] group, bool useBefore)
+        private void Restore(AssetId terrainId, TerrainAsset asset, SectorEdit[] group, bool useBefore)
         {
             try
             {
@@ -229,18 +309,27 @@ namespace ZenEditor.App.Plugins.Contributions
                 {
                     return;
                 }
-                byte[] existing = asset.EnsureWorldDataPaint(slot).Load();
-                byte[] field = existing.Length == width * height ? (byte[])existing.Clone() : new byte[width * height];
-                var touched = new HashSet<int>();
                 int sectorsX = TerrainPaintBrush.SectorsFor(width);
+                var fields = new Dictionary<int, byte[]>();
+                var touched = new Dictionary<int, HashSet<int>>();
                 foreach (SectorEdit e in group)
                 {
+                    if (!fields.TryGetValue(e.Slot, out byte[]? field))
+                    {
+                        byte[] existing = asset.EnsureWorldDataPaint(e.Slot).Load();
+                        field = existing.Length == width * height ? (byte[])existing.Clone() : new byte[width * height];
+                        fields[e.Slot] = field;
+                        touched[e.Slot] = new HashSet<int>();
+                    }
                     WriteRect(field, width, e.X0, e.Z0, e.Cols, e.Rows, useBefore ? e.Before : e.After);
-                    touched.Add((e.Z0 / SectorQuads) * sectorsX + e.X0 / SectorQuads);
+                    touched[e.Slot].Add((e.Z0 / SectorQuads) * sectorsX + e.X0 / SectorQuads);
                 }
-                asset.WorldDataPaint[slot] = new AssetBulkData(field);
+                foreach ((int slot, byte[] field) in fields)
+                {
+                    asset.WorldDataPaint[slot] = new AssetBulkData(field);
+                    UploadNodes(terrainId, slot, field, width, height, touched[slot], sectorsX);
+                }
                 _assets.MarkDirty(asset.AssetId);
-                UploadNodes(terrainId, slot, field, width, height, touched, sectorsX);
                 _toolState?.NotifyTerrainAssetChanged(asset);
             }
             catch (Exception e)
@@ -254,7 +343,7 @@ namespace ZenEditor.App.Plugins.Contributions
             foreach ((int lod, int gx, int gz) in TerrainPaintBrush.AffectedNodes(touched, sectorsX, TerrainPaintBrush.LodCount))
             {
                 byte[] node = TerrainPaintBrush.BuildNodeTexture(field, width, height, lod, gx, gz);
-                _viewport.UploadTerrainWorldData(terrainId, (uint)(10 + slot), (uint)lod, (uint)gx, (uint)gz, node);
+                _viewport.UploadTerrainWorldData(terrainId, (uint)(TerrainAttributeTable.GpuSlotBase + slot), (uint)lod, (uint)gx, (uint)gz, node);
             }
         }
 

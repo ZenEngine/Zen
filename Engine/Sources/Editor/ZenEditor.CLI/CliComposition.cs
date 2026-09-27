@@ -50,11 +50,16 @@ namespace ZenEditor.CLI
 
             // headless operation のハンドラ(契約は ZenEditor.Operations.Contracts、実装はここ)。
             services.AddOperationHandler<CookRequest, CookResponse, CookHandler>();
+            services.AddOperationHandler<RuntimeRunRequest, RuntimeRunResponse, RuntimeRunHandler>(); // エディタ無しの起動→撮影→終了
             services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
             services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();
             services.AddOperationHandler<MigrateAnimationSourcesRequest, MigrateAnimationSourcesResponse, MigrateAnimationSourcesHandler>();
             services.AddOperationHandler<MigrateInputRequest, MigrateInputResponse, MigrateInputHandler>();
             services.AddOperationHandler<TerrainImportHeightmapRequest, TerrainImportHeightmapResponse, TerrainImportHeightmapHandler>();
+            services.AddOperationHandler<TerrainAttributesRequest, TerrainAttributesResponse, TerrainAttributesHandler>(); // 地形 op 群(ProceduralLandscape.md §13.12)
+            services.AddOperationHandler<TerrainPaintRequest, TerrainPaintResponse, TerrainPaintHandler>();
+            services.AddOperationHandler<TerrainLayersRequest, TerrainLayersResponse, TerrainLayersHandler>();
+            services.AddOperationHandler<TerrainSampleRequest, TerrainSampleResponse, TerrainSampleHandler>();
             services.AddOperationHandler<EffectCompileRequest, EffectCompileResponse, EffectCompileHandler>();
             services.AddOperationHandler<EffectPresetRequest, EffectPresetResponse, EffectPresetHandler>();
             services.AddOperationHandler<EffectSimulateRequest, EffectSimulateResponse, EffectSimulateHandler>();

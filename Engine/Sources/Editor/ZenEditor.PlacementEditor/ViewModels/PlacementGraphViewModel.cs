@@ -363,6 +363,14 @@ namespace ZenEditor.PlacementEditor.ViewModels
                 redo: () => { node.RestoreParameter(index, after); AfterEdit(); });
         }
 
+        private void OnAttributeEdited(PlacementNodeViewModel node, string before, string after)
+        {
+            AfterEdit();
+            _undo?.Push("Edit Node Attribute",
+                undo: () => { node.RestoreAttribute(before); AfterEdit(); },
+                redo: () => { node.RestoreAttribute(after); AfterEdit(); });
+        }
+
         private void OnCurveEdited(PlacementNodeViewModel node, List<float> before, List<float> after)
         {
             AfterEdit();
@@ -414,6 +422,7 @@ namespace ZenEditor.PlacementEditor.ViewModels
         {
             var vm = new PlacementNodeViewModel(node);
             vm.ParameterEdited += OnParameterEdited;
+            vm.AttributeEdited += OnAttributeEdited;
             vm.CurveEdited += OnCurveEdited;
             _nodeMap[node.Id] = vm;
             Nodes.Add(vm);

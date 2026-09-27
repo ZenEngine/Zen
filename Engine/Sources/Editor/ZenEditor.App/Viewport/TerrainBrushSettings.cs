@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using ZenEditor.Core.Assets;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Terrain;
 
 namespace ZenEditor.App.Viewport
 {
@@ -54,6 +55,65 @@ namespace ZenEditor.App.Viewport
         [Description("均すブラシが寄せる高さ(ワールド Y)。「開始地点の高さに均す」がオフのときだけ使う")]
         public float TargetHeight { get; set; }
 
+        [Category(CategoryName)]
+        [DisplayName("フォールオフ")]
+        [Description("内周から外周への重みの落ち方。Smooth = なだらか(既定)/ Linear = 直線 / Spherical = 丸い山(縁が急)/ Tip = 尖り(縁がなだらか)")]
+        public TerrainBrushFalloff Falloff { get; set; } = TerrainBrushFalloff.Smooth;
+
+        [Category(CategoryName)]
+        [DisplayName("蓄積上限 (m)")]
+        [Description("盛る / 削るで、1 ストロークの間に同じ場所を動かせる高さの上限(ストローク開始時から ± この値)。重ね塗りしても盛り上がり続けない。0 = 無制限")]
+        [Min(0)]
+        [Max(100)]
+        [UIMin(0)]
+        [UIMax(10)]
+        public float Buildup { get; set; }
+
+        [Category(CategoryName)]
+        [DisplayName("形")]
+        [Description("Circle = 円 / Alpha = 円にマスク画像を掛ける(画像の中心 = カーソル、辺 = 直径)/ Pattern = マスク画像をワールドに敷き詰めて掛ける(岩肌の模様など)")]
+        public TerrainBrushShape Shape { get; set; } = TerrainBrushShape.Circle;
+
+        [Category(CategoryName)]
+        [DisplayName("マスク画像")]
+        [Description("グレースケール PNG(白 = 効く、黒 = 効かない)。形が Alpha / Pattern のときに使う")]
+        [FilePath(Extensions = "png", Title = "ブラシのマスク画像")]
+        public string MaskPath { get; set; } = string.Empty;
+
+        [Category(CategoryName)]
+        [DisplayName("マスクの回転 (°)")]
+        [Min(-360)]
+        [Max(360)]
+        public float MaskRotation { get; set; }
+
+        [Category(CategoryName)]
+        [DisplayName("模様の周期 (m)")]
+        [Description("Pattern のとき、マスク画像 1 枚をワールドの何 m に敷き詰めるか")]
+        [Min(0.1)]
+        [Max(4096)]
+        [UIMin(1)]
+        [UIMax(256)]
+        public float PatternScale { get; set; } = 16.0f;
+
+        [Category(CategoryName)]
+        [DisplayName("塗り方")]
+        [Description("Weight 属性の塗り方。Add = 足す(Shift で引く)/ Set = 「塗る値」へ寄せる / Max = 「塗る値」より低いところだけ上げる / Min = 高いところだけ下げる")]
+        public TerrainPaintBlend PaintBlend { get; set; } = TerrainPaintBlend.Add;
+
+        [Category(CategoryName)]
+        [DisplayName("塗りの蓄積上限")]
+        [Description("1 ストロークの間に同じ場所の値を動かせる上限(0..1 = 0..255 に対応)。0 = 無制限")]
+        [Min(0)]
+        [Max(1)]
+        public float PaintBuildup { get; set; }
+
+        [Category(CategoryName)]
+        [DisplayName("塗る値")]
+        [Description("Id の属性に置くカテゴリ番号(0..255)。Weight の属性では Set / Max / Min の目標値。Shift で 0 に戻す")]
+        [Min(0)]
+        [Max(255)]
+        public int PaintValue { get; set; } = 255;
+
         public void CopyFrom(ViewportService.TerrainBrushState state)
         {
             Radius = state.Radius;
@@ -62,6 +122,15 @@ namespace ZenEditor.App.Viewport
             TargetHeight = state.TargetHeight;
             FlattenFromStart = state.FlattenFromStart;
             PenPressure = state.PenPressure;
+            PaintValue = state.PaintValue;
+            Falloff = state.Falloff;
+            Buildup = state.Buildup;
+            Shape = state.Shape;
+            MaskPath = state.MaskPath;
+            MaskRotation = state.MaskRotation;
+            PatternScale = state.PatternScale;
+            PaintBlend = state.PaintBlend;
+            PaintBuildup = state.PaintBuildup;
         }
 
         public ViewportService.TerrainBrushState ApplyTo(ViewportService.TerrainBrushState state) => state with
@@ -72,6 +141,15 @@ namespace ZenEditor.App.Viewport
             TargetHeight = TargetHeight,
             FlattenFromStart = FlattenFromStart,
             PenPressure = PenPressure,
+            PaintValue = System.Math.Clamp(PaintValue, 0, 255),
+            Falloff = Falloff,
+            Buildup = System.Math.Clamp(Buildup, 0.0f, 100.0f),
+            Shape = Shape,
+            MaskPath = MaskPath ?? string.Empty,
+            MaskRotation = System.Math.Clamp(MaskRotation, -360.0f, 360.0f),
+            PatternScale = System.Math.Clamp(PatternScale, 0.1f, 4096.0f),
+            PaintBlend = PaintBlend,
+            PaintBuildup = System.Math.Clamp(PaintBuildup, 0.0f, 1.0f),
         };
     }
 

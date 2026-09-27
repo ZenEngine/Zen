@@ -731,7 +731,9 @@ namespace ZenEditor.Tests
             string afterPatchVisible = TerrainLiveCook.ComputeCookOnlySignature(terrain);
             Assert.NotEqual(baseline, afterPatchVisible);
 
-            terrain.Patches.Add(new TerrainPatch()); // 生成物の中身
+            terrain.Patches.Add(new TerrainPatch()); // 材質なしの生成物(高さ/属性)= セクタ差分が写す → 指紋は変わらない(§13.15)
+            Assert.Equal(afterPatchVisible, TerrainLiveCook.ComputeCookOnlySignature(terrain));
+            terrain.Patches.Add(new TerrainPatch { MaterialId = 3 }); // マテリアル ID を持つ生成物 = ID ラスタ(cook 専用)
             string afterPatchAdd = TerrainLiveCook.ComputeCookOnlySignature(terrain);
             Assert.NotEqual(afterPatchVisible, afterPatchAdd);
 

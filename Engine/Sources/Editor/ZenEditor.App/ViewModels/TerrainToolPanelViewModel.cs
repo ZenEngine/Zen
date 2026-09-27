@@ -14,6 +14,7 @@ using ZenEditor.DetailPanel.Customization;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Ipc;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Terrain;
 using ZenEditor.UI;
 using ZenEditor.UndoRedo;
 
@@ -130,7 +131,63 @@ namespace ZenEditor.App.ViewModels
         private TerrainEditLayer? _shownLayer;
         private string? _shownLayerName; // 詳細の見出しに出しているレイヤー名(変わったら組み直す)
         private bool _applyingBrushFromDetails;
-        private bool _lastFlatten;
+        private TerrainBrushToolContext _lastBrushContext;
+
+        /// <summary>ブラシ設定の出し分けに要る道具の状態(§13.13)。</summary>
+        private TerrainBrushToolContext BrushToolContext() => new(IsToolFlatten, IsToolRaise || IsToolLower, IsToolPaint);
+
+        /// <summary>マスク画像(PNG)の読み込み結果(空 = 正常 / 無し)。</summary>
+        [ObservableProperty]
+        private string _brushMaskStatus = string.Empty;
+
+        /// <summary>
+        /// マスク画像を読み込んで <see cref="ViewportService.SetTerrainBrushMask"/> へ(§13.13)。グレースケール = R チャンネル。
+        /// 大きい画像は最近傍で 256² 以下へ落とす(ランタイムの上限 1024²・IPC の量)。失敗はマスク無し + 状態の文言。
+        /// </summary>
+        private void LoadBrushMask(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                _viewport.SetTerrainBrushMask(null);
+                BrushMaskStatus = string.Empty;
+                return;
+            }
+            try
+            {
+                if (!System.IO.File.Exists(path))
+                {
+                    _viewport.SetTerrainBrushMask(null);
+                    BrushMaskStatus = "マスク画像が見つかりません";
+                    return;
+                }
+                if (!ZenEditor.Image.PngDecoder.TryDecode(System.IO.File.ReadAllBytes(path), out ZenEditor.Image.DecodedImage? image) || image == null)
+                {
+                    _viewport.SetTerrainBrushMask(null);
+                    BrushMaskStatus = "PNG として読めません";
+                    return;
+                }
+                byte[] rgba = image.ToRgba8();
+                const int maxSide = 256;
+                int w = Math.Min(image.Width, maxSide), h = Math.Min(image.Height, maxSide);
+                var gray = new byte[w * h];
+                for (int y = 0; y < h; y++)
+                {
+                    int sy = (int)((long)y * image.Height / h);
+                    for (int x = 0; x < w; x++)
+                    {
+                        int sx = (int)((long)x * image.Width / w);
+                        gray[y * w + x] = rgba[(sy * image.Width + sx) * 4];
+                    }
+                }
+                _viewport.SetTerrainBrushMask(new TerrainBrushMaskImage(gray, w, h));
+                BrushMaskStatus = $"マスク {image.Width}x{image.Height}" + (w != image.Width || h != image.Height ? $" → {w}x{h}" : string.Empty);
+            }
+            catch (Exception e)
+            {
+                _viewport.SetTerrainBrushMask(null);
+                BrushMaskStatus = $"マスク画像の読み込みに失敗: {e.Message}";
+            }
+        }
 
         public TerrainToolPanelViewModel(ViewportService viewport, TerrainToolState state, ICommandRegistry commands,
             IUndoRedo undo, IClipboardService? clipboard = null, IPropertyEditorRegistry? editors = null)
@@ -143,12 +200,12 @@ namespace ZenEditor.App.ViewModels
             ConfigSchema brushSchema = ConfigReflector.BuildSchema(typeof(TerrainBrushSettings));
             BrushDetails = new DetailPanelViewModel(null, brushSchema.Registry, new SelectionService(), clipboard, editors: editors,
                 customizations: new DetailCustomizationRegistry(brushSchema.Registry,
-                    new IDetailCustomizationRegistration[] { new TerrainBrushDetailsRegistration(() => IsToolFlatten, _brushSettings) }))
+                    new IDetailCustomizationRegistration[] { new TerrainBrushDetailsRegistration(BrushToolContext, _brushSettings) }))
             {
                 IsSearchVisible = false, // 数行しかない(Terrain パネルに 2 つ並ぶので検索欄は出さない)
             };
             _brushSettings.CopyFrom(_viewport.TerrainBrush);
-            _lastFlatten = IsToolFlatten;
+            _lastBrushContext = BrushToolContext();
             BrushDetails.SetObject(brushSchema.Root, new NativeTarget(_brushSettings));
             BrushDetails.ValueChanged += OnBrushDetailsChanged;
 
@@ -172,6 +229,17 @@ namespace ZenEditor.App.ViewModels
             };
             ErosionDetails.SetObject(erosionSchema.Root, new NativeTarget(_erosionSettings));
 
+            // 名前付き属性(§13.11)= プロジェクトの属性表(Undo なし。編集のたびに保存 = 配置グラフ / ブラシがすぐ名前で引ける)。
+            ConfigSchema attributeSchema = ConfigReflector.BuildSchema(typeof(TerrainAttributeTableProperties));
+            AttributeDetails = new DetailPanelViewModel(null, attributeSchema.Registry, new SelectionService(), clipboard, editors: editors)
+            {
+                IsSearchVisible = false,
+            };
+            _attributeProperties.CopyFrom(TerrainAttributes.Current);
+            AttributeDetails.SetObject(attributeSchema.Root, new NativeTarget(_attributeProperties));
+            AttributeDetails.ValueChanged += OnAttributeDetailsChanged;
+            TerrainAttributes.Changed += OnAttributesChangedAnyThread;
+
             _viewport.TerrainBrushChanged += OnBrushChangedAnyThread;
             _viewport.TerrainBrushTargetChanged += OnTargetChangedAnyThread;
             _state.Changed += OnStateChangedAnyThread;
@@ -181,6 +249,12 @@ namespace ZenEditor.App.ViewModels
         public DetailPanelViewModel BrushDetails { get; }
         public DetailPanelViewModel LayerDetails { get; }
         public DetailPanelViewModel ErosionDetails { get; }
+        /// <summary>プロジェクトの名前付き属性の表(§13.11)。</summary>
+        public DetailPanelViewModel AttributeDetails { get; }
+        private readonly TerrainAttributeTableProperties _attributeProperties = new();
+        private bool _applyingAttributes;
+        /// <summary>属性表の保存で検証に落ちたときの案内(空 = 正常)。</summary>
+        [ObservableProperty] public partial string AttributeError { get; set; } = string.Empty;
         public ObservableCollection<TerrainLayerRowViewModel> Layers { get; } = new();
 
         public string TerrainName => string.IsNullOrEmpty(_state.TerrainName) ? "地形なし(道具を選ぶと World 内の最初の地形を掴む)" : _state.TerrainName;
@@ -204,7 +278,7 @@ namespace ZenEditor.App.ViewModels
         public bool IsToolFoliage => _viewport.TerrainBrush.Enabled
             && _viewport.TerrainBrush.Target == ZenEditor.App.Plugins.Contributions.FoliageBrushContribution.Target;
 
-        /// <summary>WorldData ペイント層 0..3 の名前(地形の TerrainAsset.WorldDataPaintNames)。</summary>
+        /// <summary>塗る属性の表示名(プロジェクトの属性表 = <see cref="TerrainAttributes.Current"/> の並び。§13.11)。</summary>
         public ObservableCollection<string> PaintAttributes { get; } = new();
 
         private int _selectedPaintAttribute;
@@ -224,7 +298,7 @@ namespace ZenEditor.App.ViewModels
                 OnPropertyChanged();
                 if (value)
                 {
-                    _viewport.SetTerrainWorldDataView(10 + _selectedPaintAttribute);
+                    _viewport.SetTerrainWorldDataView(TerrainAttributeTable.GpuSlotBase + TerrainAttributeChoices.SlotOfIndex(TerrainAttributes.Current, _selectedPaintAttribute));
                     _viewport.SetViewMode(38);
                 }
                 else
@@ -234,29 +308,34 @@ namespace ZenEditor.App.ViewModels
             }
         }
 
-        /// <summary>塗る属性(0..3)。塗るツール中に変えると書き込み先(Target)も変わる。</summary>
+        /// <summary>塗る属性(属性表の添字)。塗るツール中に変えると書き込み先(Target = 先頭スロット + 1)も変わる。</summary>
         public int SelectedPaintAttribute
         {
             get => _selectedPaintAttribute;
             set
             {
-                value = Math.Clamp(value, 0, TerrainAsset.WorldDataPaintCount - 1);
+                value = Math.Clamp(value, 0, Math.Max(0, PaintAttributes.Count - 1));
                 if (_selectedPaintAttribute == value)
                 {
                     return;
                 }
                 _selectedPaintAttribute = value;
                 OnPropertyChanged();
+                int slot = TerrainAttributeChoices.SlotOfIndex(TerrainAttributes.Current, value);
                 if (IsToolPaint)
                 {
-                    _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Target = (byte)(value + 1) });
+                    _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Target = (byte)(slot + 1) });
                 }
                 if (_showPaintOverlay)
                 {
-                    _viewport.SetTerrainWorldDataView(10 + value); // 熱図も選んだ属性に追従
+                    _viewport.SetTerrainWorldDataView(TerrainAttributeTable.GpuSlotBase + slot); // 熱図も選んだ属性に追従
                 }
             }
         }
+
+        /// <summary>塗る属性の型(Id のときだけ「塗る値」が意味を持つ)。</summary>
+        public TerrainAttributeKind SelectedPaintKind =>
+            TerrainAttributeChoices.AttributeOfIndex(TerrainAttributes.Current, _selectedPaintAttribute)?.Kind ?? TerrainAttributeKind.Weight;
 
         /// <summary>CommandParameter = "select" / "0" 盛る / "1" 削る / "2" 均す / "3" 滑らか / "4" 消す / "paint" 塗る(WorldData)。</summary>
         [RelayCommand]
@@ -269,7 +348,8 @@ namespace ZenEditor.App.ViewModels
             }
             if (tool == "paint")
             {
-                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = (byte)(SelectedPaintAttribute + 1) });
+                int slot = TerrainAttributeChoices.SlotOfIndex(TerrainAttributes.Current, SelectedPaintAttribute);
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = (byte)(slot + 1) });
                 return;
             }
             if (tool == "foliage")
@@ -358,19 +438,26 @@ namespace ZenEditor.App.ViewModels
 
         private void OnBrushDetailsChanged()
         {
-            bool fromStartChanged = _brushSettings.FlattenFromStart != _viewport.TerrainBrush.FlattenFromStart;
+            ViewportService.TerrainBrushState previous = _viewport.TerrainBrush;
+            bool fromStartChanged = _brushSettings.FlattenFromStart != previous.FlattenFromStart;
+            bool shapeChanged = _brushSettings.Shape != previous.Shape;
+            bool maskChanged = !string.Equals(_brushSettings.MaskPath ?? string.Empty, previous.MaskPath, StringComparison.Ordinal);
             _applyingBrushFromDetails = true;
             try
             {
-                _viewport.SetTerrainBrush(_brushSettings.ApplyTo(_viewport.TerrainBrush));
+                _viewport.SetTerrainBrush(_brushSettings.ApplyTo(previous));
             }
             finally
             {
                 _applyingBrushFromDetails = false;
             }
-            if (fromStartChanged)
+            if (maskChanged)
             {
-                // 目標高さの出し分けが変わる(編集イベントの中で行を作り直さないよう後で)。
+                LoadBrushMask(_brushSettings.MaskPath);
+            }
+            if (fromStartChanged || shapeChanged)
+            {
+                // 目標高さ / マスクの出し分けが変わる(編集イベントの中で行を作り直さないよう後で)。
                 Dispatcher.UIThread.Post(BrushDetails.Refresh);
             }
         }
@@ -384,6 +471,41 @@ namespace ZenEditor.App.ViewModels
         }
 
         private void OnBrushChangedAnyThread() => Dispatcher.UIThread.Post(OnBrushChanged);
+        private void OnAttributesChangedAnyThread() => Dispatcher.UIThread.Post(() =>
+        {
+            if (_applyingAttributes)
+            {
+                return;
+            }
+            _attributeProperties.CopyFrom(TerrainAttributes.Current);
+            AttributeDetails.Refresh();
+        });
+
+        /// <summary>属性表の編集 → 検証して保存(通らなければ案内を出して保存しない = 表示中の値はそのまま直せる)。</summary>
+        private void OnAttributeDetailsChanged()
+        {
+            TerrainAttributeTable table = _attributeProperties.ToTable();
+            List<string> errors = table.Validate();
+            if (errors.Count > 0)
+            {
+                AttributeError = string.Join(" / ", errors);
+                return;
+            }
+            AttributeError = string.Empty;
+            _applyingAttributes = true;
+            try
+            {
+                TerrainAttributes.Save(table);
+            }
+            catch (Exception e)
+            {
+                AttributeError = e.Message;
+            }
+            finally
+            {
+                _applyingAttributes = false;
+            }
+        }
         private void OnTargetChangedAnyThread() => Dispatcher.UIThread.Post(OnTargetChanged);
         private void OnStateChangedAnyThread() => Dispatcher.UIThread.Post(OnStateChanged);
 
@@ -397,20 +519,26 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(IsToolErase));
             OnPropertyChanged(nameof(IsToolPaint));
             OnPropertyChanged(nameof(IsToolFoliage));
-            if (IsToolPaint && _viewport.TerrainBrush.Target - 1 != _selectedPaintAttribute)
+            if (IsToolPaint)
             {
-                _selectedPaintAttribute = _viewport.TerrainBrush.Target - 1; // 外(コマンド等)からの変更を写す
-                OnPropertyChanged(nameof(SelectedPaintAttribute));
+                int index = TerrainAttributeChoices.IndexOfSlot(TerrainAttributes.Current, _viewport.TerrainBrush.Target - 1);
+                if (index >= 0 && index != _selectedPaintAttribute)
+                {
+                    _selectedPaintAttribute = index; // 外(コマンド等)からの変更を写す
+                    OnPropertyChanged(nameof(SelectedPaintAttribute));
+                    OnPropertyChanged(nameof(SelectedPaintKind));
+                }
             }
             if (!_applyingBrushFromDetails)
             {
                 _brushSettings.CopyFrom(_viewport.TerrainBrush); // ショートカット([ ])など外からの変更を写す
                 BrushDetails.RefreshValues();
             }
-            if (IsToolFlatten != _lastFlatten)
+            TerrainBrushToolContext context = BrushToolContext();
+            if (context != _lastBrushContext)
             {
-                _lastFlatten = IsToolFlatten;
-                BrushDetails.Refresh(); // 目標高さの出し分け(customization)を走らせ直す
+                _lastBrushContext = context;
+                BrushDetails.Refresh(); // 目標高さ / 蓄積上限 / 塗り方の出し分け(customization)を走らせ直す
             }
         }
 
@@ -492,6 +620,7 @@ namespace ZenEditor.App.ViewModels
         public void Dispose()
         {
             _viewport.TerrainBrushChanged -= OnBrushChangedAnyThread;
+            TerrainAttributes.Changed -= OnAttributesChangedAnyThread;
             _viewport.TerrainBrushTargetChanged -= OnTargetChangedAnyThread;
             _state.Changed -= OnStateChangedAnyThread;
             BrushDetails.Dispose();

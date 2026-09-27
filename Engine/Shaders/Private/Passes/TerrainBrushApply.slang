@@ -36,11 +36,27 @@ struct TerrainBrushApplyConstants
     uint neighborSrv8;
     uint smoothRadius;   // Smooth の平均の半径(サンプル数。CPU TerrainBrushSmoothRadiusFor = 1..8)
 
+    // §13.13 ブラシの選択肢(CPU 正本 BrushApply.h と同式)。
+    uint falloff;        // 0 Smooth / 1 Linear / 2 Spherical / 3 Tip
+    uint shape;          // 0 Circle / 1 Alpha(マスク = 直径の正方形)/ 2 Pattern(ワールド XZ に patternScale 周期で敷き詰め)
+    uint maskSrv;        // Texture2D<float> R8_UNORM(shape ≠ 0 のとき。0xFFFFFFFF = 無し = 重み 1)
+    uint strokeStartUav; // RWTexture2D<int> R16_SINT 257²(蓄積上限の基準 = ストローク開始時の差分)
+
+    uint snapshotStart;  // 1 = このディスパッチの先頭で delta を strokeStart へ写す(ストロークで初めて触るセクタ)
+    float maskCos;       // マスク回転 cos / sin
+    float maskSin;
+    float patternInvScale;
+
+    float buildup;       // 蓄積上限(m。0 = 無制限。Raise/Lower のみ)
+    uint maskWidth;
+    uint maskHeight;
+    uint pad0;
+
     float4 stamps[32];   // xy = ワールド XZ / z = 筆圧 / w = 未使用
 };
 ConstantBuffer<TerrainBrushApplyConstants> gBrush : register(b2);
 
-float BrushWeightSq(float distanceSq, float radius, float hardness)
+float BrushWeightSq(float distanceSq, float radius, float hardness, uint falloff)
 {
     if (radius <= 0.0) return 0.0;
     precise float radiusSq = radius * radius;
@@ -48,10 +64,68 @@ float BrushWeightSq(float distanceSq, float radius, float hardness)
     precise float innerR = radius * clamp(hardness, 0.0, 0.999);
     precise float innerSq = innerR * innerR;
     if (distanceSq <= innerSq) return 1.0;
-    precise float t = (distanceSq - innerSq) / (radiusSq - innerSq);
+    precise float t = (distanceSq - innerSq) / (radiusSq - innerSq); // 距離² の正規化(0 = 内周、1 = 外周)
+    if (falloff == 1u)
+    {
+        precise float s = sqrt(t);
+        return 1.0 - s;
+    }
+    if (falloff == 2u)
+    {
+        return sqrt(1.0 - t);
+    }
+    if (falloff == 3u)
+    {
+        precise float s = sqrt(t);
+        precise float q = 1.0 - s;
+        return 1.0 - sqrt(1.0 - q * q);
+    }
     precise float s = t * t * (3.0 - 2.0 * t);
     precise float w = 1.0 - s;
     return w;
+}
+
+// マスクの手動バイリニア(CPU TerrainBrushMaskSample と同じ手順。サンプラーを使わない = 決定的)。
+float MaskSample(float u, float v)
+{
+    Texture2D<float> mask = (DescriptorHandle<Texture2D<float>>)gBrush.maskSrv;
+    precise float fx = clamp(u, 0.0, 1.0) * float(gBrush.maskWidth - 1u);
+    precise float fy = clamp(v, 0.0, 1.0) * float(gBrush.maskHeight - 1u);
+    int x0 = int(fx);
+    int y0 = int(fy);
+    int x1 = min(x0 + 1, int(gBrush.maskWidth) - 1);
+    int y1 = min(y0 + 1, int(gBrush.maskHeight) - 1);
+    precise float tx = fx - float(x0);
+    precise float ty = fy - float(y0);
+    // R8_UNORM の Load = u8 / 255(CPU も同じ換算)。
+    precise float a = mask.Load(int3(x0, y0, 0));
+    precise float b = mask.Load(int3(x1, y0, 0));
+    precise float c = mask.Load(int3(x0, y1, 0));
+    precise float d = mask.Load(int3(x1, y1, 0));
+    precise float top = a + (b - a) * tx;
+    precise float bottom = c + (d - c) * tx;
+    return top + (bottom - top) * ty;
+}
+
+// 形の重み(CPU TerrainBrushMaskWeight)。dx/dz = テクセル − スタンプ、x/z = テクセルのワールド XZ。
+float MaskWeight(float dx, float dz, float x, float z)
+{
+    if (gBrush.shape == 0u || gBrush.maskSrv == 0xFFFFFFFFu || gBrush.maskWidth == 0u || gBrush.maskHeight == 0u) return 1.0;
+    precise float c = gBrush.maskCos;
+    precise float s = gBrush.maskSin;
+    if (gBrush.shape == 1u)
+    {
+        if (gBrush.radius <= 0.0) return 0.0;
+        precise float lx = dx * c + dz * s;
+        precise float lz = dz * c - dx * s;
+        precise float u = lx / (2.0 * gBrush.radius) + 0.5;
+        precise float v = lz / (2.0 * gBrush.radius) + 0.5;
+        if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) return 0.0;
+        return MaskSample(u, v);
+    }
+    precise float px = (x * c + z * s) * gBrush.patternInvScale;
+    precise float pz = (z * c - x * s) * gBrush.patternInvScale;
+    return MaskSample(px - floor(px), pz - floor(pz));
 }
 
 static const uint kInvalidSrv = 0xFFFFFFFFu;
@@ -136,6 +210,21 @@ void CsTerrainBrushApply(uint3 dtid : SV_DispatchThreadID)
     precise float rate = clamp(gBrush.strength, 0.0, 1.0); // Smooth / Erase の寄せる割合
     precise float startDelta = float(delta[dtid.xy]);
     precise float d = startDelta;
+    // 蓄積上限(Raise/Lower): 基準 = ストローク開始時の差分(初めて触るセクタはここで写す)。
+    const bool limit = gBrush.buildup > 0.0 && (gBrush.mode == 0u || gBrush.mode == 1u);
+    precise float strokeStart = startDelta;
+    if (gBrush.strokeStartUav != kInvalidSrv)
+    {
+        RWTexture2D<int> start = (DescriptorHandle<RWTexture2D<int>>)gBrush.strokeStartUav;
+        if (gBrush.snapshotStart != 0u)
+        {
+            start[dtid.xy] = int(startDelta);
+        }
+        else if (limit)
+        {
+            strokeStart = float(start[dtid.xy]);
+        }
+    }
     float smoothMean = 0.0;
     bool smoothValid = false;
     if (gBrush.mode == 3u)
@@ -151,8 +240,13 @@ void CsTerrainBrushApply(uint3 dtid : SV_DispatchThreadID)
         precise float dx = x - stamp.x;
         precise float dz = z - stamp.y;
         precise float distSq = dx * dx + dz * dz;
-        precise float w = BrushWeightSq(distSq, gBrush.radius, gBrush.hardness);
+        precise float w = BrushWeightSq(distSq, gBrush.radius, gBrush.hardness, gBrush.falloff);
         if (w <= 0.0) continue;
+        if (gBrush.shape != 0u)
+        {
+            w = w * MaskWeight(dx, dz, x, z);
+            if (w <= 0.0) continue;
+        }
         precise float k = w * stamp.z;
         if (gBrush.mode == 0u)
         {
@@ -185,6 +279,11 @@ void CsTerrainBrushApply(uint3 dtid : SV_DispatchThreadID)
             precise float kr = k * rate;
             d = d - d * kr;
         }
+    }
+    if (limit && d != startDelta)
+    {
+        precise float limitUnits = gBrush.buildup * invUnit;
+        d = clamp(d, strokeStart - limitUnits, strokeStart + limitUnits);
     }
     if (d != startDelta)
     {

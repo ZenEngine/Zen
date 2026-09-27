@@ -45,6 +45,7 @@
 #include <ZnEngine/Components/SpotLightComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Components/TerrainComponent.h>
+#include <ZnEngine/Components/TerrainPatchComponent.h>
 #include <ZnEngine/Components/TerrainSplineComponent.h>
 #include <ZnEngine/Components/VolumetricCloudComponent.h>
 #include <ZnEngine/Components/VolumetricFogComponent.h>
@@ -112,6 +113,7 @@ static_assert(offsetof(::zen::EffectProductPart, placementAxisZ) == 108, "produc
 static_assert(offsetof(::zen::EffectProductPart, placementPosition) == 120, "product layout drift: EffectProductPart.placementPosition");
 static_assert(offsetof(::zen::EffectProductPart, storedUniqueId) == 132, "product layout drift: EffectProductPart.storedUniqueId");
 static_assert(offsetof(::zen::EffectProductPart, storedRibbonId) == 136, "product layout drift: EffectProductPart.storedRibbonId");
+static_assert(offsetof(::zen::EffectProductPart, displayLitColor) == 140, "product layout drift: EffectProductPart.displayLitColor");
 
 static_assert(sizeof(::zen::EffectProductRenderer) == 80, "product layout drift: EffectProductRenderer");
 static_assert(alignof(::zen::EffectProductRenderer) == 8, "product layout drift: EffectProductRenderer");
@@ -578,6 +580,8 @@ ZEN_BEGIN_REFLECT_CLASS(FoliagePaintedComponent)
 	ZEN_REFLECT_FIELD_SETTER(_impostorDistance, SetImpostorDistance)
 	ZEN_REFLECT_FIELD(_impostorFadeWidth)
 	ZEN_REFLECT_FIELD_SETTER(_impostorFadeWidth, SetImpostorFadeWidth)
+	ZEN_REFLECT_FIELD(_alignToSlope)
+	ZEN_REFLECT_FIELD_SETTER(_alignToSlope, SetAlignToSlope)
 ZEN_END_REFLECT(FoliagePaintedComponent)
 }
 
@@ -970,6 +974,53 @@ ZEN_BEGIN_REFLECT_CLASS(TerrainComponent)
 ZEN_END_REFLECT(TerrainComponent)
 }
 
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::TerrainVolumeShape, TerrainVolumeShape)
+	ZEN_REFLECT_ENUM_VALUE(Ellipse)
+	ZEN_REFLECT_ENUM_VALUE(RoundedRect)
+ZEN_END_REFLECT_ENUM(::zen::TerrainVolumeShape)
+
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::TerrainVolumeBlend, TerrainVolumeBlend)
+	ZEN_REFLECT_ENUM_VALUE(Alpha)
+	ZEN_REFLECT_ENUM_VALUE(Additive)
+	ZEN_REFLECT_ENUM_VALUE(Min)
+	ZEN_REFLECT_ENUM_VALUE(Max)
+ZEN_END_REFLECT_ENUM(::zen::TerrainVolumeBlend)
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(TerrainPatchComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Landscape/Terrain Volume")
+	ZEN_REFLECT_FIELD(_shape)
+	ZEN_REFLECT_FIELD_SETTER(_shape, SetShape)
+	ZEN_REFLECT_FIELD(_halfSizeX)
+	ZEN_REFLECT_FIELD_SETTER(_halfSizeX, SetHalfSizeX)
+	ZEN_REFLECT_FIELD(_halfSizeZ)
+	ZEN_REFLECT_FIELD_SETTER(_halfSizeZ, SetHalfSizeZ)
+	ZEN_REFLECT_FIELD(_cornerRadius)
+	ZEN_REFLECT_FIELD_SETTER(_cornerRadius, SetCornerRadius)
+	ZEN_REFLECT_FIELD(_falloff)
+	ZEN_REFLECT_FIELD_SETTER(_falloff, SetFalloff)
+	ZEN_REFLECT_FIELD(_priority)
+	ZEN_REFLECT_FIELD_SETTER(_priority, SetPriority)
+	ZEN_REFLECT_FIELD(_affectHeight)
+	ZEN_REFLECT_FIELD(_heightBlend)
+	ZEN_REFLECT_FIELD_SETTER(_heightBlend, SetHeightBlend)
+	ZEN_REFLECT_FIELD(_heightOffset)
+	ZEN_REFLECT_FIELD_SETTER(_heightOffset, SetHeightOffset)
+	ZEN_REFLECT_FIELD(_materialId)
+	ZEN_REFLECT_FIELD_SETTER(_materialId, SetMaterialId)
+	ZEN_REFLECT_FIELD(_weightScale)
+	ZEN_REFLECT_FIELD_SETTER(_weightScale, SetWeightScale)
+	ZEN_REFLECT_FIELD(_paintAttribute)
+	ZEN_REFLECT_FIELD_SETTER(_paintAttribute, SetPaintAttribute)
+	ZEN_REFLECT_FIELD(_paintValue)
+	ZEN_REFLECT_FIELD_SETTER(_paintValue, SetPaintValue)
+	ZEN_REFLECT_FIELD(_paintBlend)
+	ZEN_REFLECT_FIELD_SETTER(_paintBlend, SetPaintBlend)
+ZEN_END_REFLECT(TerrainPatchComponent)
+}
+
 ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::TerrainSplineKind, TerrainSplineKind)
 	ZEN_REFLECT_ENUM_VALUE(Generic)
 	ZEN_REFLECT_ENUM_VALUE(Road)
@@ -1013,6 +1064,24 @@ ZEN_BEGIN_REFLECT_CLASS(TerrainSplineComponent)
 	ZEN_REFLECT_FIELD_SETTER(_sampleSpacing, SetSampleSpacing)
 	ZEN_REFLECT_FIELD(_followTerrain)
 	ZEN_REFLECT_FIELD(_pointWidthScale)
+	ZEN_REFLECT_FIELD(_roadMesh)
+	ZEN_REFLECT_FIELD(_roadMaterial)
+	ZEN_REFLECT_FIELD(_roadMeshLift)
+	ZEN_REFLECT_FIELD(_roadUvTile)
+	ZEN_REFLECT_FIELD(_waterSurface)
+	ZEN_REFLECT_FIELD(_surfaceDrop)
+	ZEN_REFLECT_FIELD(_flowSpeed)
+	ZEN_REFLECT_FIELD(_waterColorR)
+	ZEN_REFLECT_FIELD(_waterColorG)
+	ZEN_REFLECT_FIELD(_waterColorB)
+	ZEN_REFLECT_FIELD(_waterRoughness)
+	ZEN_REFLECT_FIELD(_absorptionR)
+	ZEN_REFLECT_FIELD(_absorptionG)
+	ZEN_REFLECT_FIELD(_absorptionB)
+	ZEN_REFLECT_FIELD(_rippleScale)
+	ZEN_REFLECT_FIELD(_rippleStrength)
+	ZEN_REFLECT_FIELD(_foamBankWidth)
+	ZEN_REFLECT_FIELD(_foamStrength)
 ZEN_END_REFLECT(TerrainSplineComponent)
 }
 

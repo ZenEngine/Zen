@@ -32,6 +32,29 @@ namespace zen
 			MarkChanged();
 		}
 		void ClearInstances() { _instanceData.Reset(); MarkChanged(); }
+		/** 個体 index を書き換える(ビューポート編集 §13.9。範囲外は無視)。 */
+		void WriteInstance(int32_t index, float x, float y, float z, float yawRadians, float scale)
+		{
+			if (index < 0 || index >= InstanceCount()) return;
+			_instanceData[index * 5] = x; _instanceData[index * 5 + 1] = y; _instanceData[index * 5 + 2] = z;
+			_instanceData[index * 5 + 3] = yawRadians; _instanceData[index * 5 + 4] = scale;
+			MarkChanged();
+		}
+		/** 個体 index を消す(末尾を詰める)。 */
+		void EraseInstance(int32_t index)
+		{
+			const int32_t count{ InstanceCount() };
+			if (index < 0 || index >= count) return;
+			for (int32_t k = 0; k < 5; ++k)
+			{
+				_instanceData[index * 5 + k] = _instanceData[(count - 1) * 5 + k];
+			}
+			_instanceData.Resize(static_cast<int32_t>((count - 1) * 5));
+			MarkChanged();
+		}
+		/** 傾斜に沿う向き(0 = 常に +Y、1 = 地形の法線。§13.9)。 */
+		[[nodiscard]] float AlignToSlope() const noexcept { return _alignToSlope; }
+		void SetAlignToSlope(float value) noexcept { _alignToSlope = value; MarkChanged(); }
 
 		[[nodiscard]] float CullDistance() const noexcept { return _cullDistance; }
 		void SetCullDistance(float value) noexcept { _cullDistance = value; MarkChanged(); }
@@ -57,5 +80,7 @@ namespace zen
 		// 八面体インポスタ(M6): この距離(m)より遠い個体はビルボードで描く(0 = 使わない)。±FadeWidth/2 で補完ディザ。
 		ZNPROPERTY() float _impostorDistance{ 0.0f };
 		ZNPROPERTY() float _impostorFadeWidth{ 10.0f };
+		/** 傾斜に沿う向き(0..1。GPU が地形の法線へ nlerp。0 = +Y 固定)。 */
+		ZNPROPERTY() float _alignToSlope{ 0.0f };
 	};
 }

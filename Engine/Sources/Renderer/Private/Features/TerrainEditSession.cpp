@@ -83,9 +83,52 @@ namespace zen
 	TerrainEditSession::~TerrainEditSession()
 	{
 		DestroySectors();
+		DestroyMask();
 		if (_slopeThresholds.IsValid())
 		{
 			_device.DestroyBuffer(_slopeThresholds);
+		}
+	}
+
+	void TerrainEditSession::DestroyMask()
+	{
+		if (_maskTexture.IsValid())
+		{
+			_uploads.CancelPendingTexture(_maskTexture);
+			_device.DestroyTexture(_maskTexture);
+			_maskTexture = {};
+		}
+		_maskSrv = kInvalid;
+		_maskWidth = _maskHeight = 0;
+	}
+
+	void TerrainEditSession::SetBrushMask(const Span<const uint8_t> data, const uint32_t width, const uint32_t height)
+	{
+		RenderSceneWriteGate::NoteWrite(u8"TerrainEditSession::SetBrushMask");
+		DestroyMask();
+		if (data.empty() || width == 0 || height == 0 || data.size() < static_cast<size_t>(width) * height)
+		{
+			return;
+		}
+		rhi::TextureCreateDesc desc{};
+		desc.width = width;
+		desc.height = height;
+		desc.format = rhi::TextureFormat::R8_Unorm;
+		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+		desc.debugName = u8"TerrainBrushMask";
+		_maskTexture = _device.CreateTexture(desc);
+		_maskSrv = _device.GetSrvIndex(_maskTexture);
+		_maskWidth = width;
+		_maskHeight = height;
+		_uploads.UploadTexture(_maskTexture, 0, 0, Span<const std::byte>{
+			reinterpret_cast<const std::byte*>(data.data()), static_cast<size_t>(width) * height });
+	}
+
+	void TerrainEditSession::BeginStroke()
+	{
+		for (Sector& sector : _sectors)
+		{
+			sector.strokeSnapshotted = false;
 		}
 	}
 
@@ -96,7 +139,7 @@ namespace zen
 		{
 			// 同フレームで積んだアップロード(Begin / UploadDelta / SetInitialDelta)が Flush 前に残っていると、
 			// Flush が破棄済みハンドルへコピーする。破棄の前に未 Flush の要求を落とす。
-			for (const rhi::TextureHandle texture : { sector.base, sector.delta, sector.composed })
+			for (const rhi::TextureHandle texture : { sector.base, sector.delta, sector.composed, sector.strokeStart })
 			{
 				if (texture.IsValid())
 				{
@@ -148,6 +191,8 @@ namespace zen
 				u8"TerrainEditDelta");
 			sector.composed = CreateSectorTexture(_device, rhi::TextureFormat::R32_Float,
 				rhi::TextureUsage::ShaderResource | rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::CopySource, u8"TerrainEditComposed");
+			sector.strokeStart = CreateSectorTexture(_device, rhi::TextureFormat::R16_Sint,
+				rhi::TextureUsage::ShaderResource | rhi::TextureUsage::UnorderedAccess, u8"TerrainEditStrokeStart");
 			sector.baseSrv = _device.GetSrvIndex(sector.base);
 			sector.deltaSrv = _device.GetSrvIndex(sector.delta);
 			sector.composedSrv = _device.GetSrvIndex(sector.composed);
@@ -350,6 +395,7 @@ namespace zen
 					}
 				}
 		}
+		stroke.snapshot.reserve(stroke.sectors.size());
 		for (const uint32_t s : stroke.sectors)
 		{
 			MarkSectorDirty(s % _sectorsX, s / _sectorsX);
@@ -357,6 +403,10 @@ namespace zen
 			{
 				_touchedSectors.push_back(s);
 			}
+			// 蓄積上限の基準: ストロークで初めて触るセクタは、このディスパッチの先頭で差分を strokeStart へ写す。
+			Sector& sector{ _sectors[s] };
+			stroke.snapshot.push_back(sector.strokeSnapshotted ? 0u : 1u);
+			sector.strokeSnapshotted = true;
 		}
 		_pendingStrokes.push_back(std::move(stroke));
 	}
@@ -396,12 +446,26 @@ namespace zen
 		const float sectorSize{ _terrain->SectorSizeMeters() };
 		for (const PendingStroke& stroke : _pendingStrokes)
 		{
-			for (const uint32_t s : stroke.sectors)
+			for (size_t sectorOrdinal = 0; sectorOrdinal < stroke.sectors.size(); ++sectorOrdinal)
 			{
+				const uint32_t s{ stroke.sectors[sectorOrdinal] };
 				Sector& sector{ _sectors[s] };
 				const uint32_t sx{ s % _sectorsX }, sz{ s / _sectorsX };
 				gen::gBrushCB constants{};
 				constants.baseSrv = sector.baseSrv;
+				// §13.13 選択肢: フォールオフ・形(マスク)・蓄積上限。
+				constants.falloff = static_cast<uint32_t>(stroke.params.falloff);
+				const bool useMask{ stroke.params.shape != TerrainBrushShape::Circle && _maskTexture.IsValid() };
+				constants.shape = useMask ? static_cast<uint32_t>(stroke.params.shape) : 0u;
+				constants.maskSrv = useMask ? _maskSrv : kInvalid;
+				constants.maskWidth = useMask ? _maskWidth : 0u;
+				constants.maskHeight = useMask ? _maskHeight : 0u;
+				constants.maskCos = std::cos(stroke.params.maskRotation);
+				constants.maskSin = std::sin(stroke.params.maskRotation);
+				constants.patternInvScale = stroke.params.patternScale > 0.0f ? 1.0f / stroke.params.patternScale : 0.0f;
+				constants.buildup = (std::max)(stroke.params.buildup, 0.0f);
+				constants.snapshotStart = sectorOrdinal < stroke.snapshot.size() ? stroke.snapshot[sectorOrdinal] : 0u;
+				constants.strokeStartUav = kInvalid; // 記録時に UAV index を入れる
 				constants.mode = static_cast<uint32_t>(stroke.params.mode);
 				constants.stampCount = static_cast<uint32_t>(stroke.stamps.size());
 				constants.sectorOriginX = _terrain->Origin().GetX() + stroke.translation.GetX() + static_cast<float>(sx) * sectorSize;
@@ -460,12 +524,28 @@ namespace zen
 						rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
 					deltaHandles.emplace(s, delta);
 				}
-				struct BrushData final { RGTextureUAV delta{}; RGTextureSRV composed[9]{}; };
+				// strokeStart(蓄積上限の基準)。初回書き込み前は Undefined から import する(composed と同じ扱い)。
+				const RGTextureHandle strokeStart{ graph.ImportTexture(u8"TerrainEditStrokeStart", sector.strokeStart,
+					_device.GetTextureDesc(sector.strokeStart),
+					sector.strokeStartInitialized ? rhi::PipelineAccess::UavCompute : rhi::PipelineAccess::Undefined,
+					rhi::PipelineAccess::UavCompute) };
+				if (!sector.strokeStartInitialized)
+				{
+					graph.AddPostExecute([this, s, texture = sector.strokeStart](const RenderGraph&)
+						{
+							if (s < _sectors.size() && _sectors[s].strokeStart == texture)
+							{
+								_sectors[s].strokeStartInitialized = true;
+							}
+						});
+				}
+				struct BrushData final { RGTextureUAV delta{}; RGTextureUAV strokeStart{}; RGTextureSRV composed[9]{}; };
 				const rhi::PipelineHandle pipeline{ _brushPipeline };
 				(void)graph.AddComputePass<BrushData>(u8"TerrainBrushApply",
 					[&](ComputePassBuilder& builder, BrushData& data)
 					{
 						data.delta = builder.Write(graph.CreateUAV(delta));
+						data.strokeStart = builder.Write(graph.CreateUAV(strokeStart));
 						// bindless で読む composed も宣言する(同じグラフの後段の合成が書く = 読み → 書きの順序/バリアを確定)。
 						for (uint32_t k = 0; k < 9; ++k)
 						{
@@ -478,6 +558,7 @@ namespace zen
 					[device, pipeline, constants](const RenderGraphRegistry& registry, const BrushData& data, rhi::CommandContext& ctx) mutable
 					{
 						constants.deltaUav = registry.GetUavIndex(data.delta);
+						constants.strokeStartUav = registry.GetUavIndex(data.strokeStart);
 						ctx.SetPipeline(pipeline);
 						UploadPassConstants(*device, ctx, constants);
 						ctx.Dispatch((kN + 7) / 8, (kN + 7) / 8, 1);

@@ -108,6 +108,10 @@ namespace zen
 
 		ZNPROPERTY(Field = 24)
 		uint32_t storedRibbonId{ kEffectNoOffset };
+
+		/** 粒ごとの照明(Renderer.lit = 1)が書く表示属性 LitColor(float4)。無ければ kEffectNoOffset。 */
+		ZNPROPERTY(Field = 25)
+		uint32_t displayLitColor{ kEffectNoOffset };
 	};
 
 	/**
@@ -159,7 +163,7 @@ namespace zen
 		ZNPROPERTY(Field = 10)
 		uint32_t drawSlot{ 0 };
 
-		/** 1 = ライティングを受ける(粒の色 = 反射率。太陽 + スカイ + ローカルライト)。 */
+		/** 照明: 0 = unlit / 1 = 粒ごと(表示属性 LitColor を描く)/ 2 = 画素ごと(粒の色 = 反射率を画素で照らす)。 */
 		ZNPROPERTY(Field = 11)
 		uint32_t lit{ 0 };
 

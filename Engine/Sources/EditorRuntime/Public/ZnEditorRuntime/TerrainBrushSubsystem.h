@@ -72,6 +72,8 @@ namespace zen
 			uint8_t target{ 0 };
 			/** 1 = ペンの筆圧をスタンプの pressure に載せる(強さ×筆圧)。0 = 常に 1。 */
 			uint8_t penPressure{ 0 };
+			/** 1 = ブラシ OFF でも編集セッションを張る(セクタ差分ライブ反映の宛先。§13.10)。 */
+			bool liveSession{ false };
 		};
 		[[nodiscard]] bool EnsureSession();  // 地形を見つけてセッションを開始(済みなら true)
 		void EndSession();
@@ -81,6 +83,8 @@ namespace zen
 		* writePhysics=false = 地形の GPU 実体が差し替わった後(物理高さは新しい実体の物なので書かない)。
 		*/
 		void FinishStroke(bool writePhysics = true);
+		/** 物理高さが変わった(ストローク / base 補正 / 侵食)ことを川の水面(TerrainSplineComponent River)へ伝える(River.md §2-2)。 */
+		void NotifyRiversTerrainChanged();
 		/** WorldData ペイント(target ≠ 0)のスタンプ列を送る(phase 0 = 今フレームぶん / 1 = ストローク終了)。 */
 		void SendPaintStamps(uint32_t phase);
 		/** 植生ブラシ(target = 5): 置く = 個体を生成して送る / 消す = スタンプを送る(§13.9)。 */
@@ -139,6 +143,7 @@ namespace zen
 		float _strokeTargetLocal{ 0.0f };    // 均すの目標(地形ローカルの高さ。押した時点で決める)        // 押した時点で書けなかった(離すまでスタンプしない。途中で書けるようになっても始めない)
 		bool _blockedLogged{ false };        // 書けない旨のログをドラッグ 1 回につき 1 回に抑える
 		uint32_t _pendingReadbackFrames{ 0 }; // UploadDelta 後の読み戻し待ち(フレーム数)
+		uint32_t _liveSessionRetryFrames{ 0 }; // liveSession でセッションが張れないとき(地形未ロード等)の再試行間隔
 		EntityHandle _terrainEntity{};
 		Guid _terrainGuid{};
 		uint64_t _sessionTerrainSerial{ 0 }; // 編集セッションが掴んでいる GPU 実体の Serial
@@ -155,6 +160,9 @@ namespace zen
 		std::unique_ptr<TerrainHeightSampler> _sampler{}; // 交点計算用(物理高さ = ストローク終了ごとに合成結果で更新)
 		std::vector<TerrainBrushStamp> _frameStamps{};
 		std::vector<TerrainComposedReadback> _asyncHeights{}; // TrackStrokeHeights の受け皿(毎フレーム使い回す)
+		std::vector<uint8_t> _maskBytes{};   // ブラシのマスク画像(§13.13。TerrainBrushMaskMsg。植生ブラシの受け入れ確率に使う)
+		uint32_t _maskWidth{ 0 };
+		uint32_t _maskHeight{ 0 };
 
 		// ---- 侵食ベイク(ProceduralLandscape.md §9 L7)----
 		TerrainErosionParams _erosionParams{};

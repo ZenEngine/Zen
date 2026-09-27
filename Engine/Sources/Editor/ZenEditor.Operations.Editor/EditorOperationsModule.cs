@@ -26,6 +26,9 @@ namespace ZenEditor.Operations.Editor
             // ランタイム委譲(requestId 相関)。
             services.AddSingleton<RuntimeRequestBridge>();
             services.AddOperationHandler<ConsoleExecRequest, ConsoleExecResponse, ConsoleExecHandler>();
+            // 操作対象の一覧/選択(RuntimeTargets.md §8。シェルフの選択と同じ状態)。起動(runtime.launch)は App 側。
+            services.AddOperationHandler<RuntimeTargetsRequest, RuntimeTargetsResponse, RuntimeTargetsHandler>();
+            services.AddOperationHandler<RuntimeSelectRequest, RuntimeSelectResponse, RuntimeSelectHandler>();
             services.AddOperationHandler<ViewportScreenshotRequest, ViewportScreenshotResponse, ViewportScreenshotHandler>();
             // 検証ループ(Docs/Design/GameVerificationLoop.md §2): ランタイムの RuntimeOperationSubsystem へ委譲。
             services.AddOperationHandler<GameResetRequest, GameResetResponse, GameResetHandler>();

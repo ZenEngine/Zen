@@ -163,6 +163,19 @@ namespace zen
 			}
 		};
 
+		// app.quit — 次のフレーム先頭でループを終了する(自動化/エージェント用。--exit-frame の対話版)。
+		// 受け付けだけ行い、EngineLoop::Tick が消費して _exitRequested を立てる(コマンド実行中に破棄を始めない)。
+		bool g_quitRequested{ false };
+		zen::ConsoleCommand g_cmdAppQuit{
+			u8"app.quit",
+			u8"ランタイムを終了する(次フレームで停止。console.exec / --exec-at から呼べる)",
+			[](Span<const StringView>)
+			{
+				g_quitRequested = true;
+				ZEN_LOG(LogEngineLoop, Info, u8"[app.quit] 終了を要求しました");
+			}
+		};
+
 		// play.eject [0|1] — 実行中にメインビューポートの所有者を切り替える。1=eject(編集側の自由カメラ+
 		// 編集操作へ返す。実行は続く)、0=possess(実行側=ゲームカメラ+ゲーム入力へ戻す)。省略でトグル。
 		zen::ConsoleCommand g_cmdPlayEject{
@@ -1706,46 +1719,57 @@ namespace zen
 			lastSpinTime = _timeSeconds;
 		}
 
-		// 自動化: --exec="cmd1;cmd2" を最初のフレームで実行する(CI/スモーク用の起動時コンソール)。
-		// --exec2="..." は --exec2-frame=N(既定 100)のフレームで実行する(カメラ移動後のテンポラル検証など、
-		// 「状態が出来上がった後に何かする」用)。
-		const auto executeConsoleLines = [](const StringView exec)
+		// 自動化: --exec-at=<frame>:<line;line…>(複数指定可)。指定フレームの先頭でコンソール行を実行する
+		// (CI/スモーク/エージェントの runtime.run 用。1 フレーム目の初期化も、状態が出来上がった後の操作も同じ形)。
+		// 実行結果(「不明なコマンド/変数: …」を含む)は必ずログへ出す — 捨てると失敗が無音になり、
+		// 存在しないコマンドを投げても分からない(2026-09-27 に実際に踏んだ)。
 		{
-			const char8_t* execData{ exec.data() };
-			const size_t execSize{ exec.size() };
-			size_t begin{ 0 };
-			while (begin < execSize)
+			const CommandLine& commandLine{ CommandLine::Get() };
+			const size_t numExecAt{ commandLine.GetNumOptionValues(u8"exec-at") };
+			for (size_t index{ 0 }; index < numExecAt; ++index)
 			{
-				size_t end{ begin };
-				while (end < execSize && execData[end] != u8';')
+				const std::optional<StringView> value{ commandLine.GetOptionValue(u8"exec-at", index) };
+				if (!value)
 				{
-					++end;
+					continue;
 				}
-				if (end > begin)
+				const char8_t* data{ value->data() };
+				const size_t size{ value->size() };
+				size_t colon{ 0 };
+				while (colon < size && data[colon] != u8':')
 				{
-					ConsoleRegistry::Get().Execute(StringView{ execData + begin, end - begin });
+					++colon;
 				}
-				begin = end + 1;
-			}
-		};
-		if (_frameCount == 1)
-		{
-			if (const std::optional<StringView> exec{ CommandLine::Get().GetOptionValue(u8"exec") })
-			{
-				executeConsoleLines(*exec);
-			}
-		}
-		if (const std::optional<StringView> exec2{ CommandLine::Get().GetOptionValue(u8"exec2") })
-		{
-			uint64_t exec2Frame{ 100 };
-			if (const std::optional<StringView> frameText{ CommandLine::Get().GetOptionValue(u8"exec2-frame") })
-			{
-				const String text{ *frameText };
-				exec2Frame = std::strtoull(reinterpret_cast<const char*>(text.GetData()), nullptr, 10);
-			}
-			if (_frameCount == exec2Frame)
-			{
-				executeConsoleLines(*exec2);
+				const String frameText{ StringView{ data, colon } };
+				const uint64_t frame{ std::strtoull(reinterpret_cast<const char*>(frameText.GetData()), nullptr, 10) };
+				if (colon >= size || frame == 0)
+				{
+					if (_frameCount == 1)
+					{
+						ZEN_LOG(LogEngineLoop, Warning, u8"[--exec-at] 形式は <frame>:<line;line…>(frame は 1 以上): {Value}", *value);
+					}
+					continue;
+				}
+				if (_frameCount != frame)
+				{
+					continue;
+				}
+				size_t begin{ colon + 1 };
+				while (begin < size)
+				{
+					size_t lineEnd{ begin };
+					while (lineEnd < size && data[lineEnd] != u8';')
+					{
+						++lineEnd;
+					}
+					if (lineEnd > begin)
+					{
+						const StringView line{ data + begin, lineEnd - begin };
+						const String result{ ConsoleRegistry::Get().Execute(line) };
+						ZEN_LOG(LogEngineLoop, Info, u8"[--exec-at {Frame}] {Line} -> {Result}", frame, line, result);
+					}
+					begin = lineEnd + 1;
+				}
 			}
 		}
 
@@ -1758,7 +1782,7 @@ namespace zen
 				renderer->RequestScreenshot(_screenshotName);
 			}
 		}
-		if (_exitFrame != 0 && _frameCount >= _exitFrame)
+		if ((_exitFrame != 0 && _frameCount >= _exitFrame) || g_quitRequested)
 		{
 			_exitRequested = true;
 		}

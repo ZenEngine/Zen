@@ -67,7 +67,8 @@ namespace ZenEditor.Terrain
         public const string RoadLayerName = "Road";
         public const string RiverLayerName = "River";
         public const string GenericLayerName = "Spline";
-        private const float SampleSpacingMeters = 0.5f;
+        /// <summary>LOD0 のサンプル間隔(m)。C++ の kTerrainSampleSpacingMeters(TerrainProduct.h)と同値。</summary>
+        public const float SampleSpacingMeters = 0.5f;
 
         /// <summary>
         /// <paramref name="terrain"/> の生成物スプラインを <paramref name="sources"/> から作り直す。
@@ -403,7 +404,7 @@ namespace ZenEditor.Terrain
             };
         }
 
-        private static bool TryReadLocal(Entity entity, out TerrainEntityTransform local)
+        internal static bool TryReadLocal(Entity entity, out TerrainEntityTransform local)
         {
             foreach (ComponentInstance component in entity.Components)
             {
@@ -422,7 +423,7 @@ namespace ZenEditor.Terrain
             return false;
         }
 
-        private static Vector3 ReadVector3(PropertyValue? value, Vector3 fallback)
+        internal static Vector3 ReadVector3(PropertyValue? value, Vector3 fallback)
         {
             if (value is not StructValue sv)
             {
@@ -431,7 +432,7 @@ namespace ZenEditor.Terrain
             return new Vector3(ReadFloat(sv.Field("_x"), fallback.X), ReadFloat(sv.Field("_y"), fallback.Y), ReadFloat(sv.Field("_z"), fallback.Z));
         }
 
-        private static Quaternion ReadQuaternion(PropertyValue? value)
+        internal static Quaternion ReadQuaternion(PropertyValue? value)
         {
             if (value is not StructValue sv)
             {
@@ -441,10 +442,10 @@ namespace ZenEditor.Terrain
             return q.Length() > 1e-6f ? q.Normalized() : Quaternion.Identity;
         }
 
-        private static float ReadFloat(PropertyValue? value, float fallback) =>
+        internal static float ReadFloat(PropertyValue? value, float fallback) =>
             value is ScalarValue s && s.Boxed != null ? (float)s.AsDouble() : fallback;
 
-        private static IReadOnlyList<float> ReadFloats(PropertyValue? value)
+        internal static IReadOnlyList<float> ReadFloats(PropertyValue? value)
         {
             if (value is not ArrayValue array)
             {
@@ -458,14 +459,14 @@ namespace ZenEditor.Terrain
             return result;
         }
 
-        private static long ReadInt(PropertyValue? value, long fallback) => value switch
+        internal static long ReadInt(PropertyValue? value, long fallback) => value switch
         {
             EnumValue e => e.Underlying,
             ScalarValue s when s.Boxed != null => s.AsInt(),
             _ => fallback,
         };
 
-        private static bool ReadBool(PropertyValue? value, bool fallback) =>
+        internal static bool ReadBool(PropertyValue? value, bool fallback) =>
             value is ScalarValue s && s.Boxed is bool b ? b : fallback;
     }
 }

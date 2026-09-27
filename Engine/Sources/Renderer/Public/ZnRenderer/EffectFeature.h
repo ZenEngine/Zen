@@ -23,6 +23,7 @@ namespace zen
 	class RenderView;
 	class ShaderLibrary;
 	class StaticMeshRenderResource;
+	struct TranslucentLightingInputs; // 粒ごとの照明の資源(Private/Translucency/TranslucentPass.h)
 
 	/** Part 1 つの記述(binder が ResEffect から詰める。Span の中身は Acquire / Rebuild の間だけ有効であればよい)。 */
 	struct EffectPartDesc final
@@ -44,6 +45,7 @@ namespace zen
 		// Ribbon Renderer の並べ替えが読む保存属性 SoA の先頭(無ければ 0xFFFFFFFF)。
 		uint32_t storedUniqueId{ 0xFFFFFFFFu };
 		uint32_t storedRibbonId{ 0xFFFFFFFFu };
+		uint32_t displayLitColor{ 0xFFFFFFFFu }; // float4(粒ごとの照明が書く。Lighting = PerParticle の Renderer があるときだけ)
 		// 別 Effect の参照から展開した Part の置き場所(EffectSystem.md §1-1)。直接の Part は単位変換・salt 0・先頭 0。
 		Matrix44f placement{ Matrix44f::Identity }; // Part の変換 = インスタンスの変換 × これ
 		uint32_t seedSalt{ 0 };                     // 0 以外ならインスタンスの seed に混ぜる
@@ -58,7 +60,7 @@ namespace zen
 	{
 		uint32_t part{ 0 }; // EffectDesc::parts の番号
 		uint32_t kind{ 0 }; // 0 = Sprite / 1 = Mesh / 2 = Ribbon
-		uint32_t lit{ 0 };  // 1 = ライティングを受ける(粒の色 = 反射率)
+		uint32_t lit{ 0 };  // 0 = unlit / 1 = 粒ごと(LitColor を描く)/ 2 = 画素ごと(粒の色 = 反射率)
 		float uvTiles{ 1.0f }; // Ribbon: 帯 1 本あたりのテクスチャの繰り返し数
 		uint32_t facing{ 0 }; // 0 = カメラ正対 / 1 = 速度方向
 		float softFadeDistance{ 0.25f }; // m。0 = しない
@@ -209,7 +211,8 @@ namespace zen
 		* シミュレーションを積む。device のフレーム番号で 1 フレーム 1 回に絞る(view が増えても 1 回)。
 		* sceneDepth は深度衝突用(無効ハンドルなら衝突しない)。
 		*/
-		void AddSimulationPasses(RenderGraph& graph, const RenderView& view, RGTextureHandle sceneDepth, uint64_t frameIndex);
+		void AddSimulationPasses(RenderGraph& graph, const RenderView& view, RGTextureHandle sceneDepth, uint64_t frameIndex,
+			const TranslucentLightingInputs* lighting = nullptr);
 
 		/**
 		* view の露出の取得元(自動露出の常駐状態バッファ SRV と Manual 値)。スプライトの色は表示基準なので露出で割り戻す。
@@ -262,6 +265,7 @@ namespace zen
 		rhi::PipelineHandle _meshPipeline{}; // 組み込みの Mesh Renderer(Material が無いとき)
 		rhi::PipelineHandle _ribbonPipeline{}; // 組み込みの Ribbon Renderer
 		rhi::PipelineHandle _ribbonSortPipeline{}; // 帯ごとの出生順に並べる(Part に Ribbon があるとき)
+		rhi::PipelineHandle _lightPipeline{}; // 粒ごとの照明(LitColor を書く)
 		std::vector<uint8_t> _hiddenParts{};
 		dod::slot_map<std::unique_ptr<EffectEntry>> _entries{};
 		uint64_t _simulatedFrame{ 0 };  // frameIndex + 1(0 = 未実施)

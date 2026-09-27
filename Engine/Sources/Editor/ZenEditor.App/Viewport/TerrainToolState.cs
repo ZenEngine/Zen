@@ -90,11 +90,19 @@ namespace ZenEditor.App.Viewport
 
         /// <summary>
         /// 地形アセットがブラシ以外の経路(レベルの TerrainSplineComponent の同期・WorldData ペイント = §13)で変わった。
-        /// TerrainEditContribution が受けてライブ cook を予約する(未アタッチなら今の地形をアタッチする)。
+        /// TerrainEditContribution が受けて表示へ写す(未アタッチなら今の地形をアタッチする)。
+        /// previousSplines = 変更前の生成物スプライン(深いコピー。スプライン同期だけが渡す)。渡されたときは
+        /// セクタ差分ライブ反映(§13.10)が使える。null = それ以外の変更(ライブ cook の指紋で判断)。
         /// </summary>
-        public event Action<TerrainAsset>? TerrainAssetChanged;
+        public event Action<TerrainAsset, IReadOnlyList<TerrainSpline>?, IReadOnlyList<TerrainPatch>?>? TerrainAssetChanged;
 
-        public void NotifyTerrainAssetChanged(TerrainAsset terrain) => TerrainAssetChanged?.Invoke(terrain);
+        /// <summary>
+        /// 地形アセットの中身が変わった。previousSplines / previousPatches = ランタイムが表示している生成物(セクタ差分 §13.10 の「旧」。
+        /// null = 不明 → ライブ cook)。片方だけ渡す = もう片方は変わっていない(今の中身が旧)。
+        /// </summary>
+        public void NotifyTerrainAssetChanged(TerrainAsset terrain, IReadOnlyList<TerrainSpline>? previousSplines = null,
+            IReadOnlyList<TerrainPatch>? previousPatches = null) =>
+            TerrainAssetChanged?.Invoke(terrain, previousSplines, previousPatches);
 
         /// <summary>層の名前変更の要求(行のその場編集 / F2 / 右クリック「Rename」の確定)。</summary>
         public event Action<AssetId, string>? RenameLayerRequested;

@@ -43,22 +43,7 @@ namespace zen
 		{
 			return;
 		}
-		const ShadowMapsProduct::Type shadowMaps{ OptionalProduct<ShadowMapsProduct>(ctx) };
-		const LightInputsProduct::Type lightInputs{ OptionalProduct<LightInputsProduct>(ctx) };
-		TranslucentLightingInputs lighting{};
-		lighting.sun = shadowMaps.sun;
-		lighting.local = shadowMaps.local;
-		lighting.cloudShadow = OptionalProduct<CloudShadowProduct>(ctx);
-		lighting.clusterGrid = OptionalProduct<ClusterGridProduct>(ctx);
-		lighting.pointLights = lightInputs.pointLights;
-		lighting.spotLights = lightInputs.spotLights;
-		lighting.directionalLights = lightInputs.directionalLights;
-		lighting.skyIrradianceShSrv = lightInputs.skyIrradianceShSrv;
-		lighting.sunTransmittance = OptionalProduct<SunTransmittanceProduct>(ctx).camera;
-		if (shadowMaps.csmRenderer != nullptr && shadowMaps.localRenderer != nullptr)
-		{
-			lighting.shadowParams = MakeShadowLightingParams(*shadowMaps.csmRenderer, *shadowMaps.localRenderer, 0u);
-		}
+		const TranslucentLightingInputs lighting{ GatherTranslucentLightingInputs(ctx) };
 		ctx.Write<SceneColorProduct>(_translucentPass->AddPass(ctx.graph, sceneColorIn, sceneDepthIn, ctx.view, drawLists.translucent, lighting));
 	}
 

@@ -12,8 +12,9 @@ import ZnShaders.Scene.PerView;
 
 public float4 EffectParticleMaterialPixelStage<M : IMaterial>(EffectParticleVsOut input, bool additive)
 {
-    // 粒の色は表示基準 → シーンの値へ(Particle Color ノードの契約)。不透明度はそのまま。
-    SetParticleColor(float4(EffectDisplayToScene(input.color.rgb), input.color.a));
+    // 粒の色 → Particle Color ノードの値: unlit = 表示基準からシーンの値へ、粒ごと = 照明済みの色そのまま、画素ごと = 反射率のまま
+    // (下でライティングを掛ける)。
+    SetParticleColor(gLit == 0u ? float4(EffectDisplayToScene(input.color.rgb), input.color.a) : input.color);
 
     DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
     ByteAddressBuffer paramsBuffer = paramsHandle;
@@ -35,6 +36,10 @@ public float4 EffectParticleMaterialPixelStage<M : IMaterial>(EffectParticleVsOu
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     const float opacity = saturate(surface.alpha) * EffectSoftFade(input);
-    const float3 color = (surface.baseColor + surface.emissive) * opacity; // premultiplied 契約
+    // 画素ごと: baseColor をアルベドとして照らす(スプライトは球の法線 = corner が 0 の Mesh / Ribbon は面の法線)。emissive はそのまま。
+    const float3 base = gLit == 2u
+        ? EffectLitRadiance(input, dot(input.corner, input.corner) > 0.0 ? EffectSpriteSphereNormal(input) : ctx.normalWS, surface.baseColor)
+        : surface.baseColor;
+    const float3 color = (base + surface.emissive) * opacity; // premultiplied 契約
     return float4(color, additive ? 0.0 : opacity);
 }

@@ -115,17 +115,19 @@ namespace ZenEditor.CLI.Handlers
         private AssetCookResult CookOne(IAssetCooker cooker, string sourcePath, string outputPath, OperationContext context)
             => CookOne(cooker, sourcePath, outputPath, context.Info);
 
+        /// <summary>依存鍵 ⇔ 実パス(エディタの cook-on-resolve と同じ locator = 同じ鍵・同じ鮮度判定)。</summary>
+        private CookDependencyLocator MakeLocator() => CookDependencyLocator.FromEditorPaths(mount, registry);
+
         private AssetCookResult CookOne(IAssetCooker cooker, string sourcePath, string outputPath, Action<string> log)
         {
+            CookDependencyLocator locator = MakeLocator();
             var cookContext = new AssetCookContext
             {
                 AssetFilePath = sourcePath,
                 OutputPath = outputPath,
                 Options = cooker.CreateDefaultOptions(),
-                DependencyPathResolver = depId =>
-                    registry.TryGetAsset(depId, out AssetRecord depRecord)
-                    && mount.TryResolve(depRecord.Path, out string depReal) && !string.IsNullOrEmpty(depReal)
-                        ? Path.GetFullPath(depReal) : null,
+                DependencyPathResolver = locator.ResolveAsset,
+                Locator = locator,
             };
             // staticKey は cook の**前**に確定する入力だけで決まる(cook 後に取ると、cook 中のソース書き換えを
             // 「新鮮」と記録してしまう)。
@@ -203,7 +205,7 @@ namespace ZenEditor.CLI.Handlers
                         // 鮮度はマニフェスト照合(staticKey = ソース内容+cooker+product レイアウト版、+記録済み依存)。
                         // ファイル時刻は見ない: コピー/チェックアウトで時刻が揃うと旧形式の cooked が「最新」に化け、
                         // ランタイムが version 不一致で読めないまま closure が素通りする(2026-09-20 の T_Sine)。
-                        if (CookManifest.IsProductFresh(outFile, StaticKeyFor(depDescriptor.Cooker, sourceReal)))
+                        if (CookManifest.IsProductFresh(outFile, StaticKeyFor(depDescriptor.Cooker, sourceReal), MakeLocator()))
                         {
                             skipped++;
                             next.Add(outFile); // 既存産物の import も辿る

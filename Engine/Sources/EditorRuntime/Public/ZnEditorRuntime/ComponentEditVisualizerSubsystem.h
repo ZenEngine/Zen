@@ -85,6 +85,8 @@ namespace zen
 		[[nodiscard]] EntityComponent* ResolveEdited() const;
 		[[nodiscard]] bool IsEntitySelected(uint64_t entityRaw) const;
 		[[nodiscard]] bool MakeView(ViewportId viewport, GizmoFrameView& outView) const;
+		/** 当たりの無いクリック(編集中 + Ctrl のときだけ visualizer の HandleWorldClick へ。物理クエリ層でワールド位置を求める)。 */
+		[[nodiscard]] bool HandleWorldClick(const GizmoFrameView& view, float x, float y, uint8_t modifiers);
 
 		[[nodiscard]] bool OwnsGizmo() const;
 		void FollowGizmo(TransformGizmo& gizmo);

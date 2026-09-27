@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using Avalonia.Threading;
@@ -5,6 +6,7 @@ using ZenEditor.Controls;
 using ZenEditor.UI;
 using ZenEditor.Core.Services;
 using ZenEditor.Ipc;
+using ZenEditor.Terrain;
 
 namespace ZenEditor.App.Viewport
 {
@@ -689,9 +691,34 @@ namespace ZenEditor.App.Viewport
         /// 地形ブラシの宣言的状態(ランタイムへ全量送る)。Target = 0 は高さ(Paint 層を GPU で彫る)、1..4 = WorldData Paint0..3
         /// (ランタイムがスタンプを返し、エディタが CPU で塗る = ProceduralLandscape.md §13.5)。
         /// </summary>
+        /// <summary>
+        /// 地形ブラシの宣言的状態(ランタイムへ全量送る)。§13.13 の選択肢: Falloff = <see cref="TerrainBrushFalloff"/>、Buildup = 蓄積上限(m。0 = 無制限)、
+        /// Shape = <see cref="TerrainBrushShape"/>、MaskPath = マスク画像(PNG。復号した画像は <see cref="TerrainBrushMask"/>)、MaskRotation = 度、
+        /// PatternScale = m、PaintBlend = <see cref="TerrainPaintBlend"/>(WorldData ペイント)、PaintBuildup = 塗りの蓄積上限(0..1。0 = 無制限)。
+        /// </summary>
         public sealed record TerrainBrushState(
             bool Enabled, byte Mode, AssetId LayerId, bool CanWrite, float Radius, float Hardness, float Strength,
-            float TargetHeight, float HeightAlpha, float HeightUnit, bool FlattenFromStart = true, byte Target = 0, bool PenPressure = true);
+            float TargetHeight, float HeightAlpha, float HeightUnit, bool FlattenFromStart = true, byte Target = 0, bool PenPressure = true,
+            bool LiveSession = false, int PaintValue = 255,
+            TerrainBrushFalloff Falloff = TerrainBrushFalloff.Smooth, float Buildup = 0.0f, TerrainBrushShape Shape = TerrainBrushShape.Circle,
+            string MaskPath = "", float MaskRotation = 0.0f, float PatternScale = 16.0f,
+            TerrainPaintBlend PaintBlend = TerrainPaintBlend.Add, float PaintBuildup = 0.0f);
+
+        /// <summary>ブラシのマスク画像(復号済み u8。形が Alpha/Pattern のとき CPU ペイントとランタイムが使う)。null = 無し。</summary>
+        public TerrainBrushMaskImage? TerrainBrushMask { get; private set; }
+
+        /// <summary>マスク画像を差し替えてランタイムへ送る(null = 消す)。</summary>
+        public void SetTerrainBrushMask(TerrainBrushMaskImage? mask)
+        {
+            TerrainBrushMask = mask;
+            PushTerrainBrushMask();
+        }
+
+        private void PushTerrainBrushMask()
+        {
+            TerrainBrushMaskImage? mask = TerrainBrushMask;
+            _ = Channel?.SendTerrainBrushMaskAsync(mask?.Width ?? 0, mask?.Height ?? 0, mask?.Data ?? System.Array.Empty<byte>());
+        }
 
         public TerrainBrushState TerrainBrush { get; private set; } =
             new(false, 0, AssetId.Empty, false, 8.0f, 0.5f, 0.5f, 0.0f, 1.0f, 0.01f);
@@ -732,12 +759,23 @@ namespace ZenEditor.App.Viewport
 
         public void SetTerrainBrushEnabled(bool enabled) => SetTerrainBrush(TerrainBrush with { Enabled = enabled });
 
+        /// <summary>
+        /// ブラシが OFF でもランタイムに編集セッションを張らせる(セクタ差分ライブ反映 §13.10 の宛先)。
+        /// 地形をアタッチしている間 true。
+        /// </summary>
+        public void SetTerrainLiveSession(bool liveSession) => SetTerrainBrush(TerrainBrush with { LiveSession = liveSession });
+
         /// <summary>保持している地形ブラシ状態を全量で送る(再接続時)。</summary>
         public void PushTerrainBrush()
         {
             TerrainBrushState b = TerrainBrush;
             _ = Channel?.SendTerrainBrushToolAsync(b.Enabled, b.Mode, b.CanWrite, b.LayerId, b.Radius, b.Hardness, b.Strength,
-                b.TargetHeight, b.HeightAlpha, b.HeightUnit, b.FlattenFromStart, b.Target, b.PenPressure);
+                b.TargetHeight, b.HeightAlpha, b.HeightUnit, b.FlattenFromStart, b.Target, b.PenPressure, b.LiveSession,
+                (byte)b.Falloff, b.Buildup, (byte)b.Shape, b.MaskRotation * (MathF.PI / 180.0f), b.PatternScale);
+            if (TerrainBrushMask != null)
+            {
+                PushTerrainBrushMask(); // 再接続でもマスクを持たせる
+            }
         }
 
         /// <summary>WorldData の u8 層 1 ノードぶんをランタイムの表示へ写す(WorldData ペイント。§13.5)。</summary>

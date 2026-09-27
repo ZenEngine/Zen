@@ -12,6 +12,9 @@ using ZenEditor.Settings;
 
 namespace ZenEditor.App.Viewport
 {
+    /// <summary>起動したスタンドアロンの身元(runtime.launch が接続待ちに使う)。</summary>
+    public sealed record StandaloneLaunchResult(string Slot, int Pid, string LaunchId, string LevelPath);
+
     /// <summary>
     /// 起動設定「Standalone Game」: 保存済みのアクティブなレベルを、エディタ外の別ウィンドウのランタイムで実行する
     /// (Docs/Design/RuntimeTargets.md §4・§9)。
@@ -53,30 +56,40 @@ namespace ZenEditor.App.Viewport
         /// <summary><see cref="IsBusy"/> が変わった。UI スレッド以外からも届く。</summary>
         public event Action? BusyChanged;
 
-        /// <summary>アクティブなレベルを cook してスタンドアロンで起動する。失敗はトースト+Output Log。</summary>
-        public async Task LaunchAsync()
+        /// <summary>直近の失敗理由(<see cref="LaunchAsync"/> が null を返したとき。operation がエラー文に使う)。</summary>
+        public string? LastError { get; private set; }
+
+        /// <summary>
+        /// レベルを cook してスタンドアロンで起動する。<paramref name="levelOverride"/> 省略時はアクティブなレベル。
+        /// 失敗はトースト+Output Log(+<see cref="LastError"/>)で null。成功なら身元を返す。
+        /// </summary>
+        public async Task<StandaloneLaunchResult?> LaunchAsync(AssetId? levelOverride = null)
         {
             if (_busy)
             {
-                return;
+                LastError = "Standalone Game は cook / 起動中です。";
+                return null;
             }
+            LastError = null;
 
-            AssetId level = _scene.ActiveSceneId;
+            AssetId level = levelOverride ?? _scene.ActiveSceneId;
             if (!level.IsValid || !_registry.TryGetAsset(level, out AssetRecord record))
             {
-                Fail("レベルが保存されていません。保存してから Standalone Game を起動してください。");
-                return;
+                Fail(levelOverride == null
+                    ? "レベルが保存されていません。保存してから Standalone Game を起動してください。"
+                    : $"レベルが見つかりません: {level}");
+                return null;
             }
             if (_channel.BoundPort == 0)
             {
                 Fail("ランタイムとの接続を待ち受けていないため起動できません(Output Log 参照)。");
-                return;
+                return null;
             }
             string? zenExe = ResolveZenCli();
             if (zenExe == null)
             {
                 Fail("zen.exe(ZenEditor.CLI)が見つかりません。ZenEditor.CLI をビルドしてください。");
-                return;
+                return null;
             }
             string runtimeExe;
             try
@@ -86,9 +99,9 @@ namespace ZenEditor.App.Viewport
             catch (Exception ex)
             {
                 Fail(ex.Message);
-                return;
+                return null;
             }
-            if (_scene.ActiveDocument?.IsDirty == true)
+            if (levelOverride == null && _scene.ActiveDocument?.IsDirty == true)
             {
                 _toasts.Show("未保存の変更は反映されません(保存済みの内容で起動します)。", ToastSeverity.Warning);
             }
@@ -101,7 +114,7 @@ namespace ZenEditor.App.Viewport
                 if (!await CookClosureAsync(zenExe, levelPath))
                 {
                     Fail("レベルの cook に失敗しました(Output Log 参照)。");
-                    return;
+                    return null;
                 }
 
                 string slot = NextSlotName();
@@ -121,14 +134,16 @@ namespace ZenEditor.App.Viewport
                 if (process == null)
                 {
                     Fail("ランタイムを起動できませんでした。");
-                    return;
+                    return null;
                 }
                 _log.Log(LogLevel.Info, $"Standalone Game を起動しました: {slot} (pid {process.Id}) {arguments}",
                     "LogRuntime", "Editor");
+                return new StandaloneLaunchResult(slot, process.Id, launchId, levelPath);
             }
             catch (Exception ex)
             {
                 Fail($"Standalone Game を起動できませんでした: {ex.Message}");
+                return null;
             }
             finally
             {
@@ -224,6 +239,7 @@ namespace ZenEditor.App.Viewport
 
         private void Fail(string message)
         {
+            LastError = message;
             _log.Log(LogLevel.Error, message, "LogRuntime", "Editor");
             _toasts.Show(message, ToastSeverity.Error);
         }

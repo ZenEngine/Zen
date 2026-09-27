@@ -408,6 +408,167 @@ namespace
 		_session->End();
 	}
 
+	// §13.13 ブラシの選択肢: フォールオフ(Linear)+ 形(Alpha マスク・回転)+ 蓄積上限(同じストロークの 2 ディスパッチにまたがる基準)が
+	// CPU 参照(BrushApply.h)と一致し、上限がストロークごとにリセットされる。
+	TEST_F(TerrainEditGpuTest, BrushOptionsMatchCpuReference)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+		std::vector<float> lod0{};
+		for (size_t n = 0; n < base.nodes.nodes.size(); ++n)
+		{
+			if (base.nodes.nodes[n].lod != 0) continue;
+			lod0.insert(lod0.end(), base.nodes.nodeHeights[n].begin(), base.nodes.nodeHeights[n].end());
+		}
+		const float heightAlpha{ 0.8f }, heightUnit{ 0.01f };
+		ASSERT_TRUE(_session->Begin(*_resource, Span<const float>{ lod0.data(), lod0.size() }, heightAlpha, heightUnit));
+		RunEditPasses();
+
+		// マスク 16×16: 左は 0、右は 255 から縦に減る勾配(回転で向きが変わる = 回転の式も比べる)。
+		constexpr uint32_t kMask{ 16 };
+		std::vector<uint8_t> maskBytes(kMask * kMask);
+		for (uint32_t y = 0; y < kMask; ++y)
+			for (uint32_t x = 0; x < kMask; ++x)
+				maskBytes[y * kMask + x] = x < kMask / 2 ? 0u : static_cast<uint8_t>(255u - y * 12u);
+		_session->SetBrushMask(Span<const uint8_t>{ maskBytes.data(), maskBytes.size() }, kMask, kMask);
+		ASSERT_TRUE(_session->HasBrushMask());
+		const TerrainBrushMask mask{ maskBytes.data(), kMask, kMask };
+
+		const Vector3f translation{ 5.0f, 2.0f, -3.0f };
+		TerrainBrushParams params{};
+		params.mode = TerrainBrushMode::Raise;
+		params.heightAlpha = heightAlpha;
+		params.heightUnit = heightUnit;
+		params.radius = 9.5f;
+		params.hardness = 0.35f;
+		params.strength = 0.7f;
+		params.falloff = TerrainBrushFalloff::Linear;
+		params.shape = TerrainBrushShape::Alpha;
+		params.maskRotation = 0.6f;
+		params.buildup = 0.25f; // m = 25 delta 単位
+		const uint32_t limitUnits{ static_cast<uint32_t>(std::lround(params.buildup / heightUnit)) };
+
+		const auto makeStamps = [&](float offset)
+		{
+			std::vector<TerrainBrushStamp> stamps{};
+			for (int i = 0; i < 12; ++i)
+			{
+				stamps.push_back(TerrainBrushStamp{ translation.GetX() + 118.0f + offset + i * 1.7f, translation.GetZ() + 120.0f + i * 0.9f, 0.5f + 0.04f * i });
+			}
+			return stamps;
+		};
+		const auto nodeOf = [&](uint32_t sx, uint32_t sz)
+		{
+			for (size_t n = 0; n < base.nodes.nodes.size(); ++n)
+				if (base.nodes.nodes[n].lod == 0 && base.nodes.nodes[n].gridX == static_cast<int32_t>(sx) && base.nodes.nodes[n].gridZ == static_cast<int32_t>(sz)) return n;
+			return SIZE_MAX;
+		};
+		const auto applyCpu = [&](std::vector<std::vector<int16_t>>& cpuDelta, const std::vector<std::vector<int16_t>>& start, const std::vector<TerrainBrushStamp>& stamps)
+		{
+			for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+				for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+				{
+					const float ox{ translation.GetX() + sx * kSectorSize }, oz{ translation.GetZ() + sz * kSectorSize };
+					bool overlaps{ false };
+					for (const TerrainBrushStamp& st : stamps)
+					{
+						overlaps |= st.x + params.radius >= ox && st.x - params.radius <= ox + kSectorSize
+							&& st.z + params.radius >= oz && st.z - params.radius <= oz + kSectorSize;
+					}
+					if (!overlaps) continue;
+					const size_t node{ nodeOf(sx, sz) };
+					ASSERT_NE(node, SIZE_MAX);
+					ApplyTerrainBrushToSector(params, Span<const TerrainBrushStamp>{ stamps.data(), stamps.size() }, ox, oz, kSpacing,
+						base.nodes.nodeHeights[node].data(), cpuDelta[sz * kSectorsX + sx].data(), nullptr, &mask, start[sz * kSectorsX + sx].data());
+				}
+		};
+		const auto compare = [&](const std::vector<std::vector<int16_t>>& cpuDelta, const char* label, size_t& outNonZero, int32_t& outMaxAbs)
+		{
+			size_t mismatch{ 0 }, nonZero{ 0 };
+			int32_t maxAbs{ 0 };
+			for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+				for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+				{
+					std::vector<int16_t> gpu{};
+					ASSERT_TRUE(_session->ReadbackDelta(sx, sz, gpu));
+					const std::vector<int16_t>& cpu{ cpuDelta[sz * kSectorsX + sx] };
+					for (size_t i = 0; i < gpu.size(); ++i)
+					{
+						if (gpu[i] != cpu[i])
+						{
+							EXPECT_LE(std::abs(static_cast<int>(gpu[i]) - static_cast<int>(cpu[i])), 1) << label << " sector " << sx << "," << sz << " texel " << i;
+						}
+						mismatch += gpu[i] != cpu[i];
+						nonZero += cpu[i] != 0;
+						maxAbs = (std::max)(maxAbs, std::abs(static_cast<int32_t>(gpu[i])));
+					}
+				}
+			std::printf("[terrain-brush-options] %s nonZero=%zu mismatches=%zu maxAbs=%d\n", label, nonZero, mismatch, maxAbs);
+			EXPECT_LE(mismatch, nonZero / 1000u + 1u) << label;
+			outNonZero = nonZero;
+			outMaxAbs = maxAbs;
+		};
+
+		// ストローク 1 = 2 ディスパッチ(同じ場所を 2 回)。上限の基準はストローク開始時(0)なので |delta| ≤ 25(+丸め 1)。
+		std::vector<std::vector<int16_t>> cpuDelta(static_cast<size_t>(kSectorsX) * kSectorsZ, std::vector<int16_t>(kN * kN, 0));
+		std::vector<std::vector<int16_t>> strokeStart{ cpuDelta };
+		_session->BeginStroke();
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			const std::vector<TerrainBrushStamp> stamps{ makeStamps(pass * 0.4f) };
+			_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ stamps.data(), stamps.size() }, translation);
+			RunEditPasses();
+			applyCpu(cpuDelta, strokeStart, stamps);
+		}
+		size_t nonZero1{ 0 };
+		int32_t maxAbs1{ 0 };
+		compare(cpuDelta, "stroke1", nonZero1, maxAbs1);
+		EXPECT_GT(nonZero1, 500u);
+		EXPECT_LE(maxAbs1, static_cast<int32_t>(limitUnits) + 1);
+		EXPECT_GE(maxAbs1, static_cast<int32_t>(limitUnits) - 1); // 上限に当たっている(強さ 0.7 m × 2 ディスパッチ ≫ 0.25 m)
+
+		// マスクの左半分 = 0: 回転後にマスクの左側へ写るテクセルは動かない(CPU と同じ判定なので一致検査で担保。ここでは非ゼロが円の一部に限られることを見る)。
+		size_t insideRadius{ 0 };
+		{
+			const std::vector<TerrainBrushStamp> stamps{ makeStamps(0.0f) };
+			for (uint32_t sz = 0; sz < kSectorsZ; ++sz)
+				for (uint32_t sx = 0; sx < kSectorsX; ++sx)
+					for (uint32_t j = 0; j < kN; ++j)
+						for (uint32_t i = 0; i < kN; ++i)
+						{
+							const float x{ translation.GetX() + sx * kSectorSize + i * kSpacing }, z{ translation.GetZ() + sz * kSectorSize + j * kSpacing };
+							bool inside{ false };
+							for (const TerrainBrushStamp& st : stamps)
+							{
+								const float dx{ x - st.x }, dz{ z - st.z };
+								inside |= dx * dx + dz * dz < params.radius * params.radius;
+							}
+							insideRadius += inside;
+						}
+		}
+		EXPECT_LT(nonZero1, insideRadius * 9 / 10) << "mask should zero part of the stroke (12 stamps overlap, so the union hides most of the left halves)";
+
+		// ストローク 2 = 上限がリセットされ、さらに ±25 動ける(基準 = ストローク 1 の結果)。
+		strokeStart = cpuDelta;
+		_session->BeginStroke();
+		{
+			const std::vector<TerrainBrushStamp> stamps{ makeStamps(0.0f) };
+			_session->ApplyStroke(params, Span<const TerrainBrushStamp>{ stamps.data(), stamps.size() }, translation);
+			RunEditPasses();
+			applyCpu(cpuDelta, strokeStart, stamps);
+		}
+		size_t nonZero2{ 0 };
+		int32_t maxAbs2{ 0 };
+		compare(cpuDelta, "stroke2", nonZero2, maxAbs2);
+		EXPECT_GE(maxAbs2, static_cast<int32_t>(limitUnits) * 2 - 2);
+		EXPECT_LE(maxAbs2, static_cast<int32_t>(limitUnits) * 2 + 2);
+		_session->SetBrushMask(Span<const uint8_t>{}, 0, 0);
+		EXPECT_FALSE(_session->HasBrushMask());
+		_session->End();
+	}
+
 	// Smooth(周囲 5×5 の合成高さの平均へ寄せる・隣のセクタを読む)と Erase(差分を 0 へ寄せる・0 方向の切り捨て)が
 	// CPU 参照(BrushApply.h)と一致する。入力 = GPU の読み戻し(差分 / composed)= ブラシの式だけを比べる。
 	TEST_F(TerrainEditGpuTest, SmoothAndEraseMatchCpuReference)

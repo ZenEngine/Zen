@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ZenEditor.Core.Serialization;
 
 namespace ZenEditor.Core.Assets
@@ -41,6 +42,9 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         public const string PlacementTagPrefix = "placement:";
 
+        /// <summary>レベルの TerrainPatchComponent(地形ボリューム §13.15)から生成された要素の <see cref="Tag"/> 接頭辞。</summary>
+        public const string ComponentTagPrefix = "patch:";
+
         [ZnProperty] public TerrainPatchShape Shape { get; set; } = TerrainPatchShape.Circle;
 
         [ZnProperty] public float CenterX { get; set; }
@@ -75,8 +79,32 @@ namespace ZenEditor.Core.Assets
         /// <summary>任意の目印。手続き配置の生成分は <see cref="PlacementTagPrefix"/> で始まる。</summary>
         [ZnProperty] public string Tag { get; set; } = string.Empty;
 
+        // ---- 属性ペイント(ProceduralLandscape.md §13.15 地形ボリューム)----
+        /// <summary>塗る WorldData Paint スロット(0..3)。-1 = 塗らない。</summary>
+        [ZnProperty] public int PaintSlot { get; set; } = -1;
+        /// <summary>塗る値(0..255)。</summary>
+        [ZnProperty] public int PaintValue { get; set; }
+        /// <summary>塗り方(Alpha = 値へ被覆率で寄せる / Additive = 足す / Min・Max = 片方向)。</summary>
+        [ZnProperty] public TerrainPatchBlend PaintBlend { get; set; } = TerrainPatchBlend.Alpha;
+
         /// <summary>手続き配置のベイクが生成したパッチか(<see cref="Tag"/> から判定)。</summary>
         public bool IsPlacementGenerated =>
             Tag != null && Tag.StartsWith(PlacementTagPrefix, StringComparison.Ordinal);
+
+        /// <summary>レベルの TerrainPatchComponent 由来か。</summary>
+        public bool IsComponentGenerated =>
+            Tag != null && Tag.StartsWith(ComponentTagPrefix, StringComparison.Ordinal);
+
+        public TerrainPatch Clone() => (TerrainPatch)MemberwiseClone();
+
+        public static List<TerrainPatch> CloneList(IReadOnlyList<TerrainPatch> patches)
+        {
+            var list = new List<TerrainPatch>(patches.Count);
+            foreach (TerrainPatch p in patches)
+            {
+                list.Add(p.Clone());
+            }
+            return list;
+        }
     }
 }

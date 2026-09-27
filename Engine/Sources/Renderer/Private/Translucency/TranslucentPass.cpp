@@ -9,6 +9,8 @@
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
+#include "../Pipeline/InternalProducts.h"
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <algorithm>
 #include <cstring>
 
@@ -23,6 +25,99 @@ namespace zen
 		// Renderer モジュールのタグ payout(static init。提出側/消費側はこの const で合流する)。
 		const DrawListTag Translucent{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"translucent" }) };
 		const DrawListTag Water{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"water" }) };
+	}
+
+
+	void FillTranslucentLightingConstants(generated::targets::windows_dx12::gLightingConstantsCB& light,
+		const TranslucentLightingInputs& lighting, const TranslucentLightingReads& reads, const RenderGraphRegistry& registry)
+	{
+		// G-Buffer / IBL / GI は forward の拡散照明では使わない = 無効 index。
+	light.baseColorIndex = rhi::InvalidBindlessIndex;
+	light.normalIndex = rhi::InvalidBindlessIndex;
+	light.rmIndex = rhi::InvalidBindlessIndex;
+	light.depthIndex = rhi::InvalidBindlessIndex;
+	light.ssaoIndex = rhi::InvalidBindlessIndex;
+	light.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;
+	light.skyIrradianceShIndex = lighting.skyIrradianceShSrv;
+	light.prefilteredEnvIndex = rhi::InvalidBindlessIndex;
+	light.envBrdfLutIndex = rhi::InvalidBindlessIndex;
+	light.reflectionProbeBufferIndex = rhi::InvalidBindlessIndex;
+	light.clusterProbeCountIndex = rhi::InvalidBindlessIndex;
+	light.clusterProbeIndicesIndex = rhi::InvalidBindlessIndex;
+	light.ssrReflectionIndex = rhi::InvalidBindlessIndex;
+	light.probeIndexGridIndex = rhi::InvalidBindlessIndex;
+	light.probeBrickMetaIndex = rhi::InvalidBindlessIndex;
+	light.probePoolIndex = rhi::InvalidBindlessIndex;
+	light.directionalLightBufferIndex = lighting.directionalLights != nullptr ? lighting.directionalLights->BufferSrv() : rhi::InvalidBindlessIndex;
+	light.directionalLightCount = lighting.directionalLights != nullptr ? lighting.directionalLights->LightCount() : 0u;
+	light.sunTransmittance = lighting.sunTransmittance;
+	light.pointLightBufferIndex = lighting.pointLights != nullptr ? lighting.pointLights->BufferSrv() : rhi::InvalidBindlessIndex;
+	light.pointLightCount = lighting.pointLights != nullptr ? lighting.pointLights->LightCount() : 0u;
+	light.spotLightBufferIndex = lighting.spotLights != nullptr ? lighting.spotLights->BufferSrv() : rhi::InvalidBindlessIndex;
+	light.spotLightCount = lighting.spotLights != nullptr ? lighting.spotLights->LightCount() : 0u;
+	light.cloudShadowMapIndex = rhi::InvalidBindlessIndex;
+	if (lighting.cloudShadow.valid && reads.cloudShadow.IsValid())
+	{
+		light.cloudShadowMapIndex = registry.GetSrvIndex(reads.cloudShadow);
+		light.cloudShadowCenterWs = lighting.cloudShadow.centerWs;
+		light.cloudShadowAxisU = lighting.cloudShadow.axisU;
+		light.cloudShadowAxisV = lighting.cloudShadow.axisV;
+		light.cloudShadowInvExtentWs = 1.0f / (std::max)(lighting.cloudShadow.extentWs, 1.0e-3f);
+	}
+	if (lighting.clusterGrid.valid)
+	{
+		light.useClusters = 1u;
+		light.clusterLightCountIndex = registry.GetSrvIndex(reads.clusterLightCount);
+		light.clusterLightIndicesIndex = registry.GetSrvIndex(reads.clusterLightIndices);
+		light.maxLightsPerCluster = lighting.clusterGrid.maxLightsPerCluster;
+		light.clusterGridX = lighting.clusterGrid.gridX;
+		light.clusterGridY = lighting.clusterGrid.gridY;
+		light.clusterGridZ = lighting.clusterGrid.gridZ;
+		light.clusterTileSizePx = lighting.clusterGrid.tileSizePx;
+		light.clusterScreenWidth = lighting.clusterGrid.screenWidth;
+		light.clusterScreenHeight = lighting.clusterGrid.screenHeight;
+		light.clusterZNear = lighting.clusterGrid.zNear;
+		light.clusterZFar = lighting.clusterGrid.zFar;
+	}
+	ShadowLightingSrvs shadowSrvs{};
+	for (uint32_t i{ 0 }; i < lighting.sun.count; ++i)
+	{
+		shadowSrvs.cascades[i] = registry.GetSrvIndex(reads.shadowMaps[i]);
+	}
+	shadowSrvs.fit = reads.shadowFit.IsValid() ? registry.GetSrvIndex(reads.shadowFit) : rhi::InvalidBindlessIndex;
+	for (uint32_t i{ 0 }; i < lighting.local.spotCount; ++i)
+	{
+		shadowSrvs.spots[i] = registry.GetSrvIndex(reads.spotShadowMaps[i]);
+	}
+	if (lighting.local.pointEnabled)
+	{
+		for (uint32_t i{ 0 }; i < LocalShadowOutput::kPointFaces; ++i)
+		{
+			shadowSrvs.points[i] = registry.GetSrvIndex(reads.pointShadowMaps[i]);
+		}
+	}
+	FillShadowLightingConstants(light, lighting.sun, lighting.local, shadowSrvs, lighting.shadowParams);
+	}
+
+	TranslucentLightingInputs GatherTranslucentLightingInputs(const RenderFrame& ctx)
+	{
+		const ShadowMapsProduct::Type shadowMaps{ OptionalProduct<ShadowMapsProduct>(ctx) };
+		const LightInputsProduct::Type lightInputs{ OptionalProduct<LightInputsProduct>(ctx) };
+		TranslucentLightingInputs lighting{};
+		lighting.sun = shadowMaps.sun;
+		lighting.local = shadowMaps.local;
+		lighting.cloudShadow = OptionalProduct<CloudShadowProduct>(ctx);
+		lighting.clusterGrid = OptionalProduct<ClusterGridProduct>(ctx);
+		lighting.pointLights = lightInputs.pointLights;
+		lighting.spotLights = lightInputs.spotLights;
+		lighting.directionalLights = lightInputs.directionalLights;
+		lighting.skyIrradianceShSrv = lightInputs.skyIrradianceShSrv;
+		lighting.sunTransmittance = OptionalProduct<SunTransmittanceProduct>(ctx).camera;
+		if (shadowMaps.csmRenderer != nullptr && shadowMaps.localRenderer != nullptr)
+		{
+			lighting.shadowParams = MakeShadowLightingParams(*shadowMaps.csmRenderer, *shadowMaps.localRenderer, 0u);
+		}
+		return lighting;
 	}
 
 	RGTextureHandle TranslucentPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
@@ -40,19 +135,9 @@ namespace zen
 			RGTextureHandle output{};
 			RGTextureSRV depth{};
 			Span<const DrawPacket> packets{};
-			// ライティングを受ける粒(Renderer.Lit)が読む照明資源(遅延 / 水 / 霧と同じ宣言)。
-			RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
-			RGBufferReadAccess shadowFit{};
-			RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
-			RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
-			RGTextureSRV cloudShadow{};
-			RGBufferReadAccess clusterLightCount{};
-			RGBufferReadAccess clusterLightIndices{};
+			// ライティングを受ける粒 / lit の半透明メッシュが読む照明資源(遅延 / 水 / 霧と同じ宣言)。
+			TranslucentLightingReads lighting{};
 		};
-		const ShadowOutput& sunShadow{ lighting.sun };
-		const LocalShadowOutput& localShadow{ lighting.local };
-		const CloudShadowMapOutput& cloudShadow{ lighting.cloudShadow };
-		const ClusteredLightGrid& clusterGrid{ lighting.clusterGrid };
 		const TranslucentPassData& pass{ graph.AddRasterPass<TranslucentPassData>(
 			u8"Translucent",
 			[&](RasterPassBuilder& builder, TranslucentPassData& passData)
@@ -74,34 +159,7 @@ namespace zen
 				{
 					(void)builder.Read(graph.CreateSRV(oceanCopyDepth), rhi::PipelineAccess::SrvPixel);
 				}
-				for (uint32_t i{ 0 }; i < sunShadow.count; ++i)
-				{
-					passData.shadowMaps[i] = builder.Read(graph.CreateSRV(sunShadow.maps[i]), rhi::PipelineAccess::SrvPixel);
-				}
-				if (sunShadow.fitBuffer.IsValid())
-				{
-					passData.shadowFit = builder.Read(sunShadow.fitBuffer, rhi::PipelineAccess::SrvPixel);
-				}
-				for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
-				{
-					passData.spotShadowMaps[i] = builder.Read(graph.CreateSRV(localShadow.spotMaps[i]), rhi::PipelineAccess::SrvPixel);
-				}
-				if (localShadow.pointEnabled)
-				{
-					for (uint32_t i{ 0 }; i < LocalShadowOutput::kPointFaces; ++i)
-					{
-						passData.pointShadowMaps[i] = builder.Read(graph.CreateSRV(localShadow.pointMaps[i]), rhi::PipelineAccess::SrvPixel);
-					}
-				}
-				if (cloudShadow.valid)
-				{
-					passData.cloudShadow = builder.Read(graph.CreateSRV(cloudShadow.map), rhi::PipelineAccess::SrvPixel);
-				}
-				if (clusterGrid.valid)
-				{
-					passData.clusterLightCount = builder.Read(clusterGrid.lightCountBuffer, rhi::PipelineAccess::SrvPixel);
-					passData.clusterLightIndices = builder.Read(clusterGrid.lightIndicesBuffer, rhi::PipelineAccess::SrvPixel);
-				}
+				DeclareTranslucentLightingReads(builder, graph, lighting, rhi::PipelineAccess::SrvPixel, passData.lighting);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
 			[device = &_device, width = view.Width(), height = view.Height(), lighting](
@@ -111,73 +169,9 @@ namespace zen
 				constants.sceneDepthSrv = registry.GetSrvIndex(passData.depth);
 				constants.width = width;
 				constants.height = height;
-				// 照明(b2 のネスト。遅延 / 水 / 霧と同じ充填。G-Buffer / IBL / GI は粒では使わない = 無効 index)。
+				// 照明(b2 のネスト。遅延 / 水 / 霧と同じ充填)。
 				generated::targets::windows_dx12::gLightingConstantsCB light{};
-				light.baseColorIndex = rhi::InvalidBindlessIndex;
-				light.normalIndex = rhi::InvalidBindlessIndex;
-				light.rmIndex = rhi::InvalidBindlessIndex;
-				light.depthIndex = rhi::InvalidBindlessIndex;
-				light.ssaoIndex = rhi::InvalidBindlessIndex;
-				light.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;
-				light.skyIrradianceShIndex = lighting.skyIrradianceShSrv;
-				light.prefilteredEnvIndex = rhi::InvalidBindlessIndex;
-				light.envBrdfLutIndex = rhi::InvalidBindlessIndex;
-				light.reflectionProbeBufferIndex = rhi::InvalidBindlessIndex;
-				light.clusterProbeCountIndex = rhi::InvalidBindlessIndex;
-				light.clusterProbeIndicesIndex = rhi::InvalidBindlessIndex;
-				light.ssrReflectionIndex = rhi::InvalidBindlessIndex;
-				light.probeIndexGridIndex = rhi::InvalidBindlessIndex;
-				light.probeBrickMetaIndex = rhi::InvalidBindlessIndex;
-				light.probePoolIndex = rhi::InvalidBindlessIndex;
-				light.directionalLightBufferIndex = lighting.directionalLights != nullptr ? lighting.directionalLights->BufferSrv() : rhi::InvalidBindlessIndex;
-				light.directionalLightCount = lighting.directionalLights != nullptr ? lighting.directionalLights->LightCount() : 0u;
-				light.sunTransmittance = lighting.sunTransmittance;
-				light.pointLightBufferIndex = lighting.pointLights != nullptr ? lighting.pointLights->BufferSrv() : rhi::InvalidBindlessIndex;
-				light.pointLightCount = lighting.pointLights != nullptr ? lighting.pointLights->LightCount() : 0u;
-				light.spotLightBufferIndex = lighting.spotLights != nullptr ? lighting.spotLights->BufferSrv() : rhi::InvalidBindlessIndex;
-				light.spotLightCount = lighting.spotLights != nullptr ? lighting.spotLights->LightCount() : 0u;
-				light.cloudShadowMapIndex = rhi::InvalidBindlessIndex;
-				if (lighting.cloudShadow.valid && passData.cloudShadow.IsValid())
-				{
-					light.cloudShadowMapIndex = registry.GetSrvIndex(passData.cloudShadow);
-					light.cloudShadowCenterWs = lighting.cloudShadow.centerWs;
-					light.cloudShadowAxisU = lighting.cloudShadow.axisU;
-					light.cloudShadowAxisV = lighting.cloudShadow.axisV;
-					light.cloudShadowInvExtentWs = 1.0f / (std::max)(lighting.cloudShadow.extentWs, 1.0e-3f);
-				}
-				if (lighting.clusterGrid.valid)
-				{
-					light.useClusters = 1u;
-					light.clusterLightCountIndex = registry.GetSrvIndex(passData.clusterLightCount);
-					light.clusterLightIndicesIndex = registry.GetSrvIndex(passData.clusterLightIndices);
-					light.maxLightsPerCluster = lighting.clusterGrid.maxLightsPerCluster;
-					light.clusterGridX = lighting.clusterGrid.gridX;
-					light.clusterGridY = lighting.clusterGrid.gridY;
-					light.clusterGridZ = lighting.clusterGrid.gridZ;
-					light.clusterTileSizePx = lighting.clusterGrid.tileSizePx;
-					light.clusterScreenWidth = lighting.clusterGrid.screenWidth;
-					light.clusterScreenHeight = lighting.clusterGrid.screenHeight;
-					light.clusterZNear = lighting.clusterGrid.zNear;
-					light.clusterZFar = lighting.clusterGrid.zFar;
-				}
-				ShadowLightingSrvs shadowSrvs{};
-				for (uint32_t i{ 0 }; i < lighting.sun.count; ++i)
-				{
-					shadowSrvs.cascades[i] = registry.GetSrvIndex(passData.shadowMaps[i]);
-				}
-				shadowSrvs.fit = passData.shadowFit.IsValid() ? registry.GetSrvIndex(passData.shadowFit) : rhi::InvalidBindlessIndex;
-				for (uint32_t i{ 0 }; i < lighting.local.spotCount; ++i)
-				{
-					shadowSrvs.spots[i] = registry.GetSrvIndex(passData.spotShadowMaps[i]);
-				}
-				if (lighting.local.pointEnabled)
-				{
-					for (uint32_t i{ 0 }; i < LocalShadowOutput::kPointFaces; ++i)
-					{
-						shadowSrvs.points[i] = registry.GetSrvIndex(passData.pointShadowMaps[i]);
-					}
-				}
-				FillShadowLightingConstants(light, lighting.sun, lighting.local, shadowSrvs, lighting.shadowParams);
+				FillTranslucentLightingConstants(light, lighting, passData.lighting, registry);
 				static_assert(sizeof(constants.lighting) == sizeof(light), "LightingPassConstants のネストと遅延ミラーのレイアウトが一致すること");
 				std::memcpy(&constants.lighting, &light, sizeof(light));
 				UploadPassConstants(*device, commandContext, constants);

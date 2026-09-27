@@ -91,8 +91,7 @@ namespace ZenEditor.EffectEditor.Properties
                     title = mesh ? "Mesh" : ribbon ? "Ribbon" : "Sprite";
                     string category = title;
                     AddBool(fields, target, "enabled", "Enabled", category, () => renderer.Enabled, v => renderer.Enabled = v);
-                    AddBool(fields, target, "lit", "Lit", category, () => renderer.Lit, v => renderer.Lit = v,
-                        tip: "Light the particles: the particle color becomes albedo (sun with shadows, sky, local lights). Off = the color is shown as is");
+                    AddEnum<EffectLightingMode>(fields, target, "lighting", "Lighting", category, () => renderer.Lighting, v => renderer.Lighting = v);
                     if (ribbon)
                     {
                         AddFloat(fields, target, "sizeScale", "Width scale", category, () => renderer.SizeScale, v => renderer.SizeScale = v,

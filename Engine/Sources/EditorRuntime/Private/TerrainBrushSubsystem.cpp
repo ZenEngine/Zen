@@ -8,6 +8,8 @@
 #include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/TerrainComponent.h>
+#include <ZnEngine/Components/TerrainSplineComponent.h>
+#include <ZnCore/Reflection/Cast.h> // 川の水面(River.md): 物理高さが変わったら帯を作り直させる
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
@@ -129,6 +131,7 @@ namespace zen
 				_tool.layerId = msg.layerId;
 				_tool.target = msg.target;
 				_tool.penPressure = msg.penPressure;
+				_tool.liveSession = msg.liveSession != 0;
 				_tool.params.mode = static_cast<TerrainBrushMode>((std::min)(static_cast<uint32_t>(msg.mode), static_cast<uint32_t>(TerrainBrushMode::Count) - 1u));
 				// IPC の値は信用しない: 非有限は捨てて直前の値を保つ、有限は安全な範囲へ丸める
 				// (巨大半径はスタンプ数/影響セクタの走査が爆発し、NaN は GPU/物理へ伝播する)。
@@ -155,6 +158,12 @@ namespace zen
 					_tool.params.heightAlpha = msg.heightAlpha;
 				}
 				_tool.params.heightUnit = (std::isfinite(msg.heightUnit) && msg.heightUnit > 0.0f) ? msg.heightUnit : kTerrainEditLayerDefaultHeightUnit;
+				// §13.13 選択肢(範囲外は既定へ)。
+				_tool.params.falloff = static_cast<TerrainBrushFalloff>((std::min)(static_cast<uint32_t>(msg.falloff), static_cast<uint32_t>(TerrainBrushFalloff::Count) - 1u));
+				_tool.params.shape = static_cast<TerrainBrushShape>((std::min)(static_cast<uint32_t>(msg.shape), static_cast<uint32_t>(TerrainBrushShape::Count) - 1u));
+				_tool.params.buildup = std::isfinite(msg.buildup) ? std::clamp(msg.buildup, 0.0f, kMaxBrushMagnitude) : 0.0f;
+				_tool.params.maskRotation = std::isfinite(msg.maskRotation) ? msg.maskRotation : 0.0f;
+				_tool.params.patternScale = (std::isfinite(msg.patternScale) && msg.patternScale > 0.0f) ? (std::min)(msg.patternScale, kMaxBrushRadius * 4.0f) : 16.0f;
 				// 層/alpha/単位の変更はここでは適用しない(Update が、ドラッグ・読み戻し待ちが無いときにセッションを張り直す)。
 				_client.SetToolCapture(_tool.enabled);
 				if (!_tool.enabled && wasEnabled)
@@ -170,6 +179,29 @@ namespace zen
 				{
 					UploadWorldData(msg.terrainGuid, msg.slot, msg.lod, msg.gridX, msg.gridZ, *bytes);
 				}
+			});
+		messages.Register<TerrainBrushMaskMsg>(
+			[this](const TerrainBrushMaskMsg& msg, const ProductView<TerrainBrushMaskMsg>& view)
+			{
+				// マスク画像(§13.13)。CPU 側の写し = 植生ブラシの受け入れ確率、GPU 側 = 編集セッション(セッションをまたいで保持)。
+				const std::optional<Span<const uint8_t>> bytes{ view.TryResolve(msg.data) };
+				constexpr uint32_t kMaxMaskSide{ 1024 };
+				const bool valid{ bytes && msg.width > 0 && msg.height > 0 && msg.width <= kMaxMaskSide && msg.height <= kMaxMaskSide
+					&& bytes->size() >= static_cast<size_t>(msg.width) * msg.height };
+				if (valid)
+				{
+					_maskBytes.assign(bytes->begin(), bytes->begin() + static_cast<size_t>(msg.width) * msg.height);
+					_maskWidth = msg.width;
+					_maskHeight = msg.height;
+				}
+				else
+				{
+					_maskBytes.clear();
+					_maskWidth = _maskHeight = 0;
+				}
+				_renderBinding.Scene().GetTerrainEditSession().SetBrushMask(
+					Span<const uint8_t>{ _maskBytes.data(), _maskBytes.size() }, _maskWidth, _maskHeight);
+				ZEN_LOG(LogTerrainBrush, Info, u8"ブラシのマスク: {W}x{H}", _maskWidth, _maskHeight);
 			});
 		messages.Register<TerrainEditUploadDeltaMsg>(
 			[this](const TerrainEditUploadDeltaMsg& msg, const ProductView<TerrainEditUploadDeltaMsg>& view)
@@ -710,6 +742,7 @@ namespace zen
 		_erosionTerrainSerial = 0;
 		ZEN_LOG(LogTerrainBrush, Info, u8"侵食ベイク {Id} 完了: {Count} セクタを送信・物理 {Rebuilt} セクタ再構築", _erosionId, sectorCount, rebuilt);
 		SendErosionStatus(2u, 1.0f);
+		NotifyRiversTerrainChanged();
 		// (3) 表示: 編集セッションを侵食後の物理高さで張り直し、全セクタを再合成する(ノード高さ → 頂点/地表/WorldData)。
 		// エディタは SessionBegan を受けて Paint 層の差分を initial で返す = base := 侵食後 − Paint 差分(二重適用なし)。
 		EndSession();
@@ -739,6 +772,19 @@ namespace zen
 		if (!_tool.enabled)
 		{
 			ClearBrushPreview();
+			// ブラシ OFF でも、エディタが地形をアタッチしている間はセッションを張っておく(§13.10: 地形スプラインの
+			// 変更は base 補正で届く = 宛先セッションが要る)。張れないとき(地形未ロード)は少し置いて再試行。
+			if (_tool.liveSession && !_erosionActive && !_sessionActive)
+			{
+				if (_liveSessionRetryFrames > 0)
+				{
+					--_liveSessionRetryFrames;
+				}
+				else if (!EnsureSession())
+				{
+					_liveSessionRetryFrames = 30;
+				}
+			}
 			return;
 		}
 		if (_erosionActive)
@@ -800,6 +846,11 @@ namespace zen
 					++_strokeId;
 					_paintTarget = _tool.target;
 					_paintParams = _tool.params;
+				}
+				else if (_sessionActive && !_strokeBlocked)
+				{
+					// 蓄積上限の基準(ストローク開始時の差分)を取り直す(§13.13)。
+					_renderBinding.Scene().GetTerrainEditSession().BeginStroke();
 				}
 				// 均すの目標(地形ローカル): 開始地点の地表 / 指定のワールド Y。合成(base + α·u·d)は地形ローカルの高さ。
 				_strokeTargetLocal = (_tool.flattenFromStart && haveHit ? hit.GetY() : _tool.params.targetHeight)
@@ -997,17 +1048,18 @@ namespace zen
 						uint32_t h{ _strokeId * 0x9E3779B9u ^ (stampIndex * 0x85EBCA6Bu) ^ (i * 0xC2B2AE35u) };
 						const auto next{ [&h]() { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16; return static_cast<float>(h & 0x00FFFFFFu) / 16777216.0f; } };
 						const float u1{ next() }, u2{ next() }, u3{ next() }, u4{ next() };
-						// 内側(硬さ)は一様、その外は確率を落として縁をぼかす(ブラシの重みと同じ形)。
+						// 内側(硬さ)は一様、その外は確率を落として縁をぼかす(ブラシの重み = BrushApply.h の w(d²)・フォールオフ・マスク(§13.13)と同じ形)。
 						const float r{ radius * std::sqrt(u1) };
-						// BrushApply.h の w(d²) と同じ式(EditorRuntime は TerrainCook の lib をリンクしないのでここに写す)。
-						const float inner{ radius * std::clamp(_paintParams.hardness, 0.0f, 0.999f) };
-						const float d2{ r * r }, i2{ inner * inner }, r2{ radius * radius };
-						float w{ 1.0f };
-						if (d2 >= r2) { w = 0.0f; }
-						else if (d2 > i2) { const float t{ (d2 - i2) / (r2 - i2) }; w = 1.0f - t * t * (3.0f - 2.0f * t); }
-						if (next() > w) continue;
 						const float theta{ Math::TwoPi * u2 };
 						const float x{ stamp.x + std::cos(theta) * r }, z{ stamp.z + std::sin(theta) * r };
+						float w{ TerrainBrushWeightSq(r * r, radius, _paintParams.hardness, _paintParams.falloff) };
+						if (w > 0.0f && _paintParams.shape != TerrainBrushShape::Circle)
+						{
+							const TerrainBrushMask mask{ _maskBytes.data(), _maskWidth, _maskHeight };
+							w = w * TerrainBrushMaskWeight(mask, _paintParams.shape, _paintParams.maskRotation, _paintParams.patternScale,
+								radius, x - stamp.x, z - stamp.z, x, z);
+						}
+						if (next() > w) continue;
 						float y{};
 						if (!_sampler->Height(x, z, y)) continue;
 						packed.push_back(x); packed.push_back(y); packed.push_back(z);
@@ -1174,8 +1226,9 @@ namespace zen
 		for (const uint32_t s : touched)
 		{
 			const uint32_t sx{ s % session.SectorsX() }, sz{ s / session.SectorsX() };
-			// (1) エディタへ差分(保存/Undo の正本)。
-			if (_link != nullptr && session.ReadbackDelta(sx, sz, delta))
+			// (1) エディタへ差分(保存/Undo の正本)。書き込み先なしのセッション(layerId 空 = ライブ反映専用)は
+			//     delta が常に 0 なので送らない(エディタ側で「層が見つからない」警告になるだけ)。
+			if (_link != nullptr && _sessionLayerId.IsValid() && session.ReadbackDelta(sx, sz, delta))
 			{
 				const uint32_t sectorsX{ session.SectorsX() }, sectorsZ{ session.SectorsZ() };
 				_link->Send<TerrainEditSectorDeltaMsg>([&](ProductBlobBuilder<TerrainEditSectorDeltaMsg>& builder)
@@ -1212,6 +1265,29 @@ namespace zen
 		}
 		session.ClearTouched();
 		ZEN_LOG(LogTerrainBrush, Info, u8"ストローク {Id}: {Count} セクタを更新", _strokeId, static_cast<uint32_t>(touched.size()));
+		if (writePhysics)
+		{
+			NotifyRiversTerrainChanged();
+		}
+	}
+
+	void TerrainBrushSubsystem::NotifyRiversTerrainChanged()
+	{
+		// 川の水面(River.md §2-2)は物理高さ(川底)から帯を作る = 高さが変わったら binder に作り直させる。
+		for (Entity& entity : _world.Entities())
+		{
+			entity.ForEachComponent([](EntityComponent& component)
+			{
+				if (TerrainSplineComponent* terrainSpline{ Cast<TerrainSplineComponent>(&component) })
+				{
+					// 川の水面(River.md §2-2)と道路メッシュ(§13.14)= どちらも物理高さから帯を作る。
+					if (terrainSpline->Kind() == TerrainSplineKind::River || terrainSpline->Kind() == TerrainSplineKind::Road)
+					{
+						terrainSpline->NotifyTerrainHeightsChanged();
+					}
+				}
+			});
+		}
 	}
 
 	void TerrainBrushSubsystem::UploadDelta(const Guid& layerId, const uint32_t sectorX, const uint32_t sectorZ, const Span<const uint8_t> bytes, const bool initial)

@@ -9,6 +9,7 @@ import ZnShaders.Scene.PerView;
 import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Shading.Subsurface;
 import ZnShaders.Shading.Foliage; // 葉の透過(ポイント/スポット)
+import ZnShaders.Shading.ClearCoat; // クリアコートの 2 つ目の鏡面ローブ + 下地の減衰
 import ZnShaders.Core.Sampling; // InterleavedGradientNoise(正典)
 
 // パス定数(b2)。C++ は生成ミラー(DeferredLighting.*.g.h の gLightingConstantsCB)を充填して
@@ -18,7 +19,7 @@ public struct LightingPassConstants
     // SceneTextures(スクリーンスペース入力のインデックス束)
     public uint baseColorIndex;              // G-Buffer0 SRV(RGBA8 albedo)
     public uint normalIndex;                 // G-Buffer1 SRV(RG16F oct 法線)
-    public uint rmIndex;                     // G-Buffer2 SRV(RG8 roughness/metallic)
+    public uint rmIndex;                     // G-Buffer2 SRV(RGBA8 roughness/metallic/clearCoat/clearCoatRoughness)
     public uint depthIndex;                  // 深度 SRV(R32_Float, reverse-Z)
     public uint ssaoIndex;                   // XeGTAO AO term SRV(R8_Uint、可視率 × 255)
 
@@ -547,10 +548,13 @@ public float ComputePointShadow(LightingPassConstants c, SamplerState linearClam
 // 球面積光源(sourceRadius > 0)は specDir = 代表点方向 / specWiden = 半径/(2·距離) を渡す(既定 = 点光源)。
 // energyCompensation = GGX 多重散乱の補償乗数(Brdf.slang SpecularEnergyCompensation)。
 // 呼び出し側が split-sum LUT から 1 画素 1 回だけ求めて渡す。既定 1 = 補償なし(従来挙動)。
+// clearCoat / clearCoatAlpha: クリアコート(ClearCoat.slang)。量 > 0 なら F0 = 0.04 のコートローブを重ね、
+// 下地(拡散 + 鏡面)を (1 - Fc) で減衰する(コートで反射した光は下地に届かない)。0 = 従来どおり。
 public float3 AccumulateDirectLight(float3 N, float3 viewDir, float3 lightDir, float nDotV, float3 diffuseColor, float3 f0,
     float alpha, float alpha1, float lobeMix, float3 radiance, inout float3 sssIrradiance,
     float3 specDir = float3(0.0, 0.0, 0.0), float specWiden = 0.0,
-    float3 energyCompensation = float3(1.0, 1.0, 1.0))
+    float3 energyCompensation = float3(1.0, 1.0, 1.0),
+    float clearCoat = 0.0, float clearCoatAlpha = 0.0)
 {
     const float3 lSpec = specWiden > 0.0 ? specDir : lightDir;
     float3 diffuseWhite;
@@ -563,8 +567,16 @@ public float3 AccumulateDirectLight(float3 N, float3 viewDir, float3 lightDir, f
         EvaluateDirectBrdfSplitArea(N, viewDir, lightDir, lSpec, specWiden, nDotV, float3(1.0, 1.0, 1.0), f0, alpha1, diffuseUnused, specular1);
         specular = lerp(specular, specular1, lobeMix);
     }
+    // クリアコート: コートローブ(面積光源のエネルギー正規化は下地と同じ式)+ 下地の減衰。
+    float coatSpecular = 0.0;
+    float baseAttenuation = 1.0;
+    if (clearCoat > 0.0)
+    {
+        coatSpecular = ClearCoatSpecularDirect(N, viewDir, lSpec, nDotV, clearCoat, clearCoatAlpha, baseAttenuation)
+            * SphereLightEnergy(clearCoatAlpha, specWiden);
+    }
     sssIrradiance += diffuseWhite * radiance;
-    return (diffuseWhite * diffuseColor + specular * energyCompensation) * radiance;
+    return ((diffuseWhite * diffuseColor + specular * energyCompensation) * baseAttenuation + coatSpecular) * radiance;
 }
 
 // 肌の透過(背面光。耳・鼻・指の逆光)。radiance は影を掛けない放射輝度(厚みが遮蔽の表現そのもの)。
@@ -591,7 +603,8 @@ public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp,
     float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
     bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
     float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0),
-    float3 energyCompensation = float3(1.0, 1.0, 1.0))
+    float3 energyCompensation = float3(1.0, 1.0, 1.0),
+    float clearCoat = 0.0, float clearCoatAlpha = 0.0)
 {
     const GpuPointLight light = LoadPointLight(c.pointLightBufferIndex, lightIndex);
     const float3 toLight = light.position - worldPos;
@@ -609,7 +622,7 @@ public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp,
     float specWiden;
     const float3 specDir = SphereLightSpecularDir(N, viewDir, toLight, dist, light.sourceRadius, specWiden);
     return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-        unshadowed * shadow, sssIrradiance, specDir, specWiden, energyCompensation)
+        unshadowed * shadow, sssIrradiance, specDir, specWiden, energyCompensation, clearCoat, clearCoatAlpha)
         + FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, foliageBaseColor, unshadowed * shadow);
 }
 
@@ -618,7 +631,8 @@ public float3 ShadeSpotLight(LightingPassConstants c, SamplerState linearClamp, 
     float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
     bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
     float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0),
-    float3 energyCompensation = float3(1.0, 1.0, 1.0))
+    float3 energyCompensation = float3(1.0, 1.0, 1.0),
+    float clearCoat = 0.0, float clearCoatAlpha = 0.0)
 {
     const GpuSpotLight light = LoadSpotLight(c.spotLightBufferIndex, lightIndex);
     const float3 toLight = light.position - worldPos;
@@ -640,7 +654,7 @@ public float3 ShadeSpotLight(LightingPassConstants c, SamplerState linearClamp, 
     float specWiden;
     const float3 specDir = SphereLightSpecularDir(N, viewDir, toLight, dist, light.sourceRadius, specWiden);
     return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-        unshadowed * shadow, sssIrradiance, specDir, specWiden, energyCompensation)
+        unshadowed * shadow, sssIrradiance, specDir, specWiden, energyCompensation, clearCoat, clearCoatAlpha)
         + FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, foliageBaseColor, unshadowed * shadow);
 }
 

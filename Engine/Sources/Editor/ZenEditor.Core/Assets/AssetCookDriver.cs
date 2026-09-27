@@ -37,11 +37,27 @@ namespace ZenEditor.Core.Assets
         {
             AssetCookResult result = cooker switch
             {
-                IInProcessAssetCooker inProc => inProc.Cook(context),
+                IInProcessAssetCooker inProc => CookInProcess(inProc, context),
                 IExternalAssetCooker external => RunExternal(external.BuildCommand(context), context.OutputPath, log),
                 _ => AssetCookResult.Fail($"Cooker '{cooker.GetType().Name}' implements neither in-process nor external."),
             };
             return result.Success ? PublishEnvelope(context, result, log) : result;
+        }
+
+        /// <summary>
+        /// in-process cooker の例外は失敗結果に畳む(外部ツール経路と同じ契約)。依存の観測失敗(アクセス拒否等)は
+        /// ここで失敗になり、マニフェストも派生キャッシュ記録も書かれない = 嘘の Missing/成功が残らない。
+        /// </summary>
+        private static AssetCookResult CookInProcess(IInProcessAssetCooker cooker, AssetCookContext context)
+        {
+            try
+            {
+                return cooker.Cook(context);
+            }
+            catch (Exception ex)
+            {
+                return AssetCookResult.Fail($"Cooker '{cooker.GetType().Name}' threw {ex.GetType().Name}: {ex.Message}");
+            }
         }
 
         /// <summary>

@@ -28,6 +28,7 @@ namespace ZenEditor.EffectEditor.Properties
             Struct("LinearColor", ColorFields),
             Enum<EffectSpriteFacing>(),
             Enum<EffectMeshOrientation>(),
+            Enum<EffectLightingMode>(),
             Enum<EffectSpawnerKind>(),
         });
 

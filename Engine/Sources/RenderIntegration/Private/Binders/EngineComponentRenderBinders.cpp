@@ -14,6 +14,7 @@
 #include <ZnEngine/Components/OceanComponent.h>
 #include <ZnEngine/Components/FoliageScatterComponent.h>
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
+#include <ZnEngine/Components/TerrainSplineComponent.h>
 #include <ZnEngine/Components/PlacedInstancesComponent.h>
 #include <ZnEngine/Components/BiomeComponent.h>
 #include <ZnEngine/Components/PostProcessVolume.h>
@@ -37,6 +38,7 @@ namespace zen
 		registry.Register(EffectComponent::StaticTypeInfo(), &CreateEffectRenderBinder); // GPU パーティクル(EffectSystem.md §7)
 		registry.Register(TerrainComponent::StaticTypeInfo(), &CreateTerrainRenderBinder);
 		registry.Register(OceanComponent::StaticTypeInfo(), &CreateOceanRenderBinder);
+		registry.Register(TerrainSplineComponent::StaticTypeInfo(), &CreateRiverRenderBinder); // 川の水面(TerrainSplineComponent River。River.md)
 		registry.Register(FoliageScatterComponent::StaticTypeInfo(), &CreateFoliageScatterRenderBinder); // 植生散布(Foliage.md M7)
 		registry.Register(FoliagePaintedComponent::StaticTypeInfo(), &CreateFoliagePaintedRenderBinder); // ペイント植生(同経路)
 		registry.Register(PlacedInstancesComponent::StaticTypeInfo(), &CreatePlacedInstancesRenderBinder); // 焼き込み配置(ProceduralLandscape.md §6.6。同経路の 16B レコードモード)

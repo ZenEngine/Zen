@@ -8,6 +8,7 @@
 #include "../../Shadow/CascadedShadowRenderer.h"
 #include "../../Shadow/LocalShadowRenderer.h"
 #include <ZnRenderer/OceanFeature.h>
+#include <ZnRenderer/RiverFeature.h>
 #include <ZnCore/Math/Frustum.h>
 #include <Passes/OceanSceneCopy.CsOceanSceneCopy.g.h>
 
@@ -90,6 +91,8 @@ namespace zen
 		}
 		// 海洋: Terrain と同じ位置・同じフレームグローバル契約(FFT → 全ノード頂点生成)。
 		OceanFeature& ocean{ scene->GetOceanFeature() };
+		RiverFeature& river{ scene->GetRiverFeature() };
+		const bool riverActive{ GCVarRiver.Get() != 0 && !river.IsEmpty() };
 		ocean.SetDebugView(static_cast<uint32_t>((std::max)(GCVarOceanDebugView.Get(), 0)));
 		// 計測用の表面評価の無効化(r.Ocean.ProfileDisable の 256 以上 = OceanShading.slang kOceanSurfaceProfile*)。
 		ocean.SetSurfaceProfileFlags((static_cast<uint32_t>((std::max)(GCVarOceanProfileDisable.Get(), 0)) >> 8) & 0xFu);
@@ -99,12 +102,13 @@ namespace zen
 		// 半透明 forward(M2)⇔ 不透明 VisBuffer の切替(変化点で全ノード再取得)。
 		ocean.SetTranslucentEnabled(GCVarOceanForward.Get() != 0);
 		ocean.SetSkirtEnabled(GCVarOceanSkirt.Get() != 0);
-		if (GCVarOcean.Get() != 0)
+		// 川(River.md): 海と同じ forward 入力 + シーンコピー。海が無くても川だけで作る。
+		const bool oceanForward{ GCVarOcean.Get() != 0 && ocean.TranslucentEnabled() && !ocean.IsEmpty() };
+		if (oceanForward || riverActive)
 		{
 			// forward の外部入力(不透明シーンコピー/太陽/スカイ IBL)。全て永続 SRV = packet の
 			// 定数確定(このあとの AddPasses のヘッダ upload)後も有効。コピーの内容は
 			// AddTranslucentPass 直前の CS が同フレーム内で書く。
-			if (ocean.TranslucentEnabled() && !ocean.IsEmpty())
 			{
 				EnsureOceanSceneCopy(view.Width(), view.Height());
 				OceanForwardInputs inputs{};
@@ -137,8 +141,19 @@ namespace zen
 				inputs.sunTransmittance[0] = sunTransmittance.sea.GetX();
 				inputs.sunTransmittance[1] = sunTransmittance.sea.GetY();
 				inputs.sunTransmittance[2] = sunTransmittance.sea.GetZ();
-				ocean.SetForwardInputs(inputs);
+				if (oceanForward)
+				{
+					ocean.SetForwardInputs(inputs);
+				}
+				if (riverActive)
+				{
+					river.SetForwardInputs(inputs);
+					river.UploadParams(); // グラフごと(ペインで forward 入力が違う)
+				}
 			}
+		}
+		if (GCVarOcean.Get() != 0)
+		{
 			// cut を駆動するカメラはパースペクティブ view のみ(エディタの軸ペイン=正射影は hint を
 			// 更新しない。sticky なので ortho ペインが先に描かれるフレームでも前回のメインカメラで
 			// cut → 頂点生成の対が同じグラフ内で保たれる)。判定は GridPass と同じ m[11]==0。
@@ -185,8 +200,9 @@ namespace zen
 		// ---- 海洋 forward の不透明シーンコピー(屈折の背景 + 水厚)。パスの直前に CS で永続テクスチャへ。 ----
 		RGTextureHandle oceanCopyColor{};
 		RGTextureHandle oceanCopyDepth{};
-		if (ctx.scene != nullptr && GCVarOcean.Get() != 0 && _oceanSceneColorCopy.IsValid()
-			&& !ctx.scene->GetOceanFeature().IsEmpty())
+		const bool riverActive{ ctx.scene != nullptr && GCVarRiver.Get() != 0 && !ctx.scene->GetRiverFeature().IsEmpty() };
+		if (ctx.scene != nullptr && _oceanSceneColorCopy.IsValid()
+			&& ((GCVarOcean.Get() != 0 && !ctx.scene->GetOceanFeature().IsEmpty()) || riverActive))
 		{
 			constexpr rhi::PipelineAccess kCopySteady{ rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::SrvPixel };
 			const rhi::PipelineAccess current{ _oceanCopyWritten ? kCopySteady : rhi::PipelineAccess::Undefined };

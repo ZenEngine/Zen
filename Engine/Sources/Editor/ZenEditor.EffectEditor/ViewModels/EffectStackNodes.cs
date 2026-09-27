@@ -382,7 +382,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             get
             {
                 string material = Renderer.Material.IsValid ? ", material" : string.Empty;
-                string lit = Renderer.Lit ? ", lit" : string.Empty;
+                string lit = Renderer.Lighting != EffectLightingMode.Unlit ? ", lit" : string.Empty;
                 if (Renderer.Kind == EffectRendererKind.Ribbon)
                 {
                     return $"Ribbon (trail{material}{lit})";

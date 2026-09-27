@@ -97,6 +97,17 @@ namespace zen
 		* 1 回の呼び出しは 32 スタンプまで(超過分は無視 = 呼び側が分割する)。
 		*/
 		void ApplyStroke(const TerrainBrushParams& params, Span<const TerrainBrushStamp> stamps, const Vector3f& terrainTranslation);
+		/**
+		* ストロークの開始(押した瞬間。ProceduralLandscape.md §13.13 蓄積上限)。以後の ApplyStroke で初めて触るセクタは
+		* ブラシ CS の先頭で差分を strokeStart(セクタごとの R16_SINT)へ写し、buildup > 0 の Raise/Lower はそこから ±buildup に収める。
+		*/
+		void BeginStroke();
+		/**
+		* ブラシのマスク画像(u8 グレースケール。§13.13 形 = Alpha/Pattern)。セッションをまたいで保持する(Begin/End で消えない)。
+		* 空 = マスク無し(形が Alpha/Pattern でも重み 1)。
+		*/
+		void SetBrushMask(Span<const uint8_t> data, uint32_t width, uint32_t height);
+		[[nodiscard]] bool HasBrushMask() const noexcept { return _maskTexture.IsValid(); }
 		/** ストローク開始以降に触ったセクタ(保存/物理更新の対象)。ClearTouched で消す。 */
 		[[nodiscard]] Span<const uint32_t> TouchedSectors() const noexcept { return Span<const uint32_t>{ _touchedSectors.data(), _touchedSectors.size() }; }
 		void ClearTouched() { _touchedSectors.clear(); }
@@ -150,11 +161,14 @@ namespace zen
 			rhi::TextureHandle base{};
 			rhi::TextureHandle delta{};
 			rhi::TextureHandle composed{};
+			rhi::TextureHandle strokeStart{}; // ストローク開始時の差分(蓄積上限の基準。§13.13)
 			uint32_t baseSrv{ 0xFFFFFFFFu };
 			uint32_t deltaSrv{ 0xFFFFFFFFu };
 			uint32_t composedSrv{ 0xFFFFFFFFu };
 			bool composedInitialized{ false }; // 合成を含むグラフが実行済み(import の現在状態 = SrvPixel。初回 Undefined)
+			bool strokeStartInitialized{ false }; // strokeStart に書いたグラフが実行済み(同上)
 			bool deltaUploaded{ false };
+			bool strokeSnapshotted{ false };    // 今のストロークで strokeStart へ写す要求を積んだ
 		};
 		struct PendingStroke final
 		{
@@ -162,6 +176,7 @@ namespace zen
 			std::vector<TerrainBrushStamp> stamps{};
 			Vector3f translation{ 0.0f, 0.0f, 0.0f };
 			std::vector<uint32_t> sectors{};
+			std::vector<uint8_t> snapshot{}; // sectors と同じ並び: 1 = このディスパッチで strokeStart を写す
 		};
 		void AddBrushPasses(RenderGraph& graph, std::unordered_map<uint32_t, RGTextureHandle>& deltaHandles,
 			std::unordered_map<uint32_t, RGTextureHandle>& composedHandles);
@@ -216,5 +231,10 @@ namespace zen
 		std::vector<float> _base{};        // lod0 − α·u·D0(SetInitialDelta で確定。全セクタ連結)
 		std::vector<float> _baseAdjust{};  // AdjustBase の累積(全セクタ連結)。GPU の base = _base + _baseAdjust
 		void UploadBase(size_t sectorOrdinal);
+		rhi::TextureHandle _maskTexture{};  // ブラシのマスク(R8_UNORM。セッションをまたいで保持)
+		uint32_t _maskSrv{ 0xFFFFFFFFu };
+		uint32_t _maskWidth{ 0 };
+		uint32_t _maskHeight{ 0 };
+		void DestroyMask();
 	};
 }

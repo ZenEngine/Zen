@@ -15,6 +15,7 @@ namespace zen
 {
 	class EntityComponent;
 	class TypeInfo;
+	class World;
 
 	/**
 	* 描画中に visualizer が積む**当たり**(UE のヒットプロキシ相当)。id の意味は visualizer が決める
@@ -40,13 +41,15 @@ namespace zen
 	{
 	public:
 		ComponentVisualizerDrawContext(const GizmoFrameView& view, float dpiScale,
-			std::vector<ComponentVisualizerHitProxy>& proxies) noexcept
-			: _view{ view }, _dpiScale{ dpiScale }, _proxies{ proxies }
+			std::vector<ComponentVisualizerHitProxy>& proxies, World& world) noexcept
+			: _view{ view }, _dpiScale{ dpiScale }, _proxies{ proxies }, _world{ world }
 		{
 		}
 
 		/** 描画の基準にするビュー(フォーカス中のペイン)。 */
 		[[nodiscard]] const GizmoFrameView& View() const noexcept { return _view; }
+		/** 対象の World(同じ Entity の別コンポーネント = RequireComponent の相手を引くため)。 */
+		[[nodiscard]] World& GetWorld() const noexcept { return _world; }
 		[[nodiscard]] float DpiScale() const noexcept { return _dpiScale; }
 		/** 画面上 pixels(DPI 倍率込み)が、world の位置で占めるワールド長。画面一定サイズのハンドルに使う。 */
 		[[nodiscard]] float PixelsToWorld(const Vector3f& world, float pixels) const noexcept
@@ -67,6 +70,7 @@ namespace zen
 		const GizmoFrameView& _view;
 		float _dpiScale{ 1.0f };
 		std::vector<ComponentVisualizerHitProxy>& _proxies;
+		World& _world;
 	};
 
 	/** 当たったクリック。 */
@@ -77,6 +81,22 @@ namespace zen
 		float segmentT{ 0.0f };
 		/** 当たった位置(ワールド。Segment は線分上の最寄り点)。 */
 		Vector3f worldPosition{};
+		bool ctrl{ false };
+		bool shift{ false };
+	};
+
+	/**
+	* 当たりの**無い**場所へのクリック(編集中の個体があり Ctrl を押しているときだけ枠組みが渡す。UE の「Add Spline Point Here」に
+	* 当たる = スプラインを地形へクリックで描く)。ray = カーソルのワールドレイ、hasHit = 物理クエリ層(表示中の形状・地形)に当たった、
+	* hitPosition/hitNormal = その点。
+	*/
+	struct ComponentVisualizerWorldClick final
+	{
+		Vector3f rayOrigin{};
+		Vector3f rayDirection{ 0.0f, 0.0f, -1.0f };
+		bool hasHit{ false };
+		Vector3f hitPosition{};
+		Vector3f hitNormal{ 0.0f, 1.0f, 0.0f };
 		bool ctrl{ false };
 		bool shift{ false };
 	};
@@ -143,6 +163,19 @@ namespace zen
 		/** ギズモのドラッグ中、毎フレーム。値を変えたら true。 */
 		virtual bool HandleInputDelta(EntityComponent& component, const WorldTransform& world,
 			const ComponentVisualizerDelta& delta) = 0;
+
+		/**
+		* 編集中の個体があるときの、当たりの無い場所への Ctrl+クリック(ComponentVisualizerWorldClick)。Modified = 値を変えた(書き戻す)。
+		* Unhandled = 編集を終えて通常のピックへ。既定 = Unhandled。
+		*/
+		virtual ComponentVisualizerReply HandleWorldClick(EntityComponent& component, const WorldTransform& world,
+			const ComponentVisualizerWorldClick& click)
+		{
+			(void)component;
+			(void)world;
+			(void)click;
+			return ComponentVisualizerReply::Unhandled;
+		}
 
 		/** 編集中に押されたキー(今は Delete)。Unhandled なら通常の処理(Delete = エンティティの削除)へ。 */
 		virtual ComponentVisualizerReply HandleKey(EntityComponent& component, const WorldTransform& world, Key key)

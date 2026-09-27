@@ -87,7 +87,7 @@ namespace ZenEditor.CLI.Handlers
             {
                 psi.ArgumentList.Add($"--level={request.Level}");
             }
-            psi.ArgumentList.Add($"--exec={exec}");
+            psi.ArgumentList.Add($"--exec-at=1:{exec}");
             psi.ArgumentList.Add($"--exit-frame={request.Frames + 8}");
             context.Info($"Running {Path.GetFileName(runtime)} for {request.Frames} frames (dt={dt}s)…");
 

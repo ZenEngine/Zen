@@ -11,15 +11,71 @@ namespace zen
 {
 	float TerrainBrushWeightSq(const float distanceSq, const float radius, const float hardness) noexcept
 	{
+		return TerrainBrushWeightSq(distanceSq, radius, hardness, TerrainBrushFalloff::Smooth);
+	}
+
+	float TerrainBrushWeightSq(const float distanceSq, const float radius, const float hardness, const TerrainBrushFalloff falloff) noexcept
+	{
 		if (radius <= 0.0f) return 0.0f;
 		const float radiusSq{ radius * radius };
 		if (distanceSq >= radiusSq) return 0.0f;
 		const float innerR{ radius * std::clamp(hardness, 0.0f, 0.999f) };
 		const float innerSq{ innerR * innerR };
 		if (distanceSq <= innerSq) return 1.0f;
-		const float t{ (distanceSq - innerSq) / (radiusSq - innerSq) };
-		const float s{ t * t * (3.0f - 2.0f * t) }; // smoothstep(0,1,t)
-		return 1.0f - s;
+		const float t{ (distanceSq - innerSq) / (radiusSq - innerSq) }; // 距離² の正規化(0 = 内周、1 = 外周)
+		switch (falloff)
+		{
+		case TerrainBrushFalloff::Linear:
+		{
+			const float s{ std::sqrt(t) };
+			return 1.0f - s;
+		}
+		case TerrainBrushFalloff::Spherical:
+			return std::sqrt(1.0f - t);
+		case TerrainBrushFalloff::Tip:
+		{
+			const float s{ std::sqrt(t) };
+			const float q{ 1.0f - s };
+			return 1.0f - std::sqrt(1.0f - q * q);
+		}
+		default:
+		{
+			const float s{ t * t * (3.0f - 2.0f * t) }; // smoothstep(0,1,t)
+			return 1.0f - s;
+		}
+		}
+	}
+
+	float TerrainBrushMaskSample(const TerrainBrushMask& mask, const float u, const float v) noexcept
+	{
+		if (!mask.IsValid()) return 1.0f;
+		const float fx{ std::clamp(u, 0.0f, 1.0f) * static_cast<float>(mask.width - 1) };
+		const float fy{ std::clamp(v, 0.0f, 1.0f) * static_cast<float>(mask.height - 1) };
+		const int32_t x0{ static_cast<int32_t>(fx) }, y0{ static_cast<int32_t>(fy) };
+		const int32_t x1{ (std::min)(x0 + 1, static_cast<int32_t>(mask.width) - 1) }, y1{ (std::min)(y0 + 1, static_cast<int32_t>(mask.height) - 1) };
+		const float tx{ fx - static_cast<float>(x0) }, ty{ fy - static_cast<float>(y0) };
+		const auto at{ [&](int32_t x, int32_t y) { return static_cast<float>(mask.data[static_cast<size_t>(y) * mask.width + static_cast<size_t>(x)]) * (1.0f / 255.0f); } };
+		const float top{ at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx };
+		const float bottom{ at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx };
+		return top + (bottom - top) * ty;
+	}
+
+	float TerrainBrushMaskWeight(const TerrainBrushMask& mask, const TerrainBrushShape shape, const float rotation, const float patternScale,
+		const float radius, const float dx, const float dz, const float x, const float z) noexcept
+	{
+		if (shape == TerrainBrushShape::Circle || !mask.IsValid()) return 1.0f;
+		const float c{ std::cos(rotation) }, s{ std::sin(rotation) };
+		if (shape == TerrainBrushShape::Alpha)
+		{
+			if (radius <= 0.0f) return 0.0f;
+			const float lx{ dx * c + dz * s }, lz{ dz * c - dx * s };
+			const float u{ lx / (2.0f * radius) + 0.5f }, v{ lz / (2.0f * radius) + 0.5f };
+			if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0.0f;
+			return TerrainBrushMaskSample(mask, u, v);
+		}
+		const float inv{ patternScale > 0.0f ? 1.0f / patternScale : 0.0f };
+		const float px{ (x * c + z * s) * inv }, pz{ (z * c - x * s) * inv };
+		return TerrainBrushMaskSample(mask, px - std::floor(px), pz - std::floor(pz));
 	}
 
 	int32_t TerrainBrushSmoothRadiusFor(const float brushRadius, const float spacing) noexcept
@@ -78,7 +134,8 @@ namespace zen
 	void ApplyTerrainBrushToSector(
 		const TerrainBrushParams& params, const Span<const TerrainBrushStamp> stamps,
 		const float sectorOriginX, const float sectorOriginZ, const float spacing,
-		const float* baseHeights, int16_t* delta, const float* const* composedNeighborhood)
+		const float* baseHeights, int16_t* delta, const float* const* composedNeighborhood,
+		const TerrainBrushMask* mask, const int16_t* strokeStartDelta)
 	{
 		constexpr uint32_t n{ kTerrainSamplesPerNode };
 		if (stamps.empty() || delta == nullptr || spacing <= 0.0f) return;
@@ -87,6 +144,12 @@ namespace zen
 		const float invUnit{ params.heightUnit != 0.0f ? 1.0f / params.heightUnit : 0.0f };
 		const float rate{ std::clamp(params.strength, 0.0f, 1.0f) }; // Smooth / Erase の寄せる割合
 		const int32_t smoothRadius{ TerrainBrushSmoothRadiusFor(params.radius, spacing) };
+		const TerrainBrushMask noMask{};
+		const TerrainBrushMask& maskRef{ mask != nullptr ? *mask : noMask };
+		const bool useMask{ params.shape != TerrainBrushShape::Circle && maskRef.IsValid() };
+		// 蓄積上限(Raise/Lower のみ): ストローク開始時の差分 ± buildup(delta 単位)。
+		const bool limit{ params.buildup > 0.0f && (params.mode == TerrainBrushMode::Raise || params.mode == TerrainBrushMode::Lower) };
+		const float limitUnits{ params.buildup * invUnit };
 		for (uint32_t j = 0; j < n; ++j)
 		{
 			const float z{ sectorOriginZ + static_cast<float>(j) * spacing };
@@ -110,8 +173,13 @@ namespace zen
 					const float dx{ x - stamp.x };
 					const float dz{ z - stamp.z };
 					const float distSq{ dx * dx + dz * dz };
-					const float w{ TerrainBrushWeightSq(distSq, params.radius, params.hardness) };
+					float w{ TerrainBrushWeightSq(distSq, params.radius, params.hardness, params.falloff) };
 					if (w <= 0.0f) continue;
+					if (useMask)
+					{
+						w = w * TerrainBrushMaskWeight(maskRef, params.shape, params.maskRotation, params.patternScale, params.radius, dx, dz, x, z);
+						if (w <= 0.0f) continue;
+					}
 					const float k{ w * stamp.pressure };
 					switch (params.mode)
 					{
@@ -137,6 +205,11 @@ namespace zen
 					case TerrainBrushMode::Erase: d = d - d * (k * rate); break;
 					default: break;
 					}
+				}
+				if (limit && d != startDelta)
+				{
+					const float start{ strokeStartDelta != nullptr ? static_cast<float>(strokeStartDelta[index]) : startDelta };
+					d = std::clamp(d, start - limitUnits, start + limitUnits);
 				}
 				if (d != startDelta)
 				{

@@ -15,8 +15,10 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
+#include <ZnPhysicsIntegration/WorldQueryAttachment.h> // 当たりの無いクリックのワールド位置(物理クエリ層)
 
 #include <cmath>
+#include <cstring>
 
 namespace zen
 {
@@ -298,7 +300,7 @@ namespace zen
 					worldComputed = true;
 				}
 				std::vector<ComponentVisualizerHitProxy> proxies{};
-				ComponentVisualizerDrawContext context{ view, dpi, proxies };
+				ComponentVisualizerDrawContext context{ view, dpi, proxies, _world };
 				{
 					const DebugDrawCategoryScope category{ visualizer->Category() };
 					visualizer->Draw(component, world, &component == edited, context);
@@ -375,8 +377,8 @@ namespace zen
 
 		if (best == nullptr)
 		{
-			EndEditing(); // 外れた = 編集を終えて通常のピックへ
-			return false;
+			// 当たり無し。編集中の個体があって Ctrl なら「その場所へ」(HandleWorldClick = スプラインの点をクリックで足す等)。
+			return HandleWorldClick(view, x, y, modifiers);
 		}
 
 		EntityComponent* component{ best->component.Resolve(_world) };
@@ -400,6 +402,77 @@ namespace zen
 		const std::vector<std::byte> before{ WriteNamedFieldDocument(*component, component->GetTypeInfo()) };
 		SetEdited(entity, handle, visualizer); // HandleClick の前に: 前の個体の EndEditing が新しいサブ選択を消さないように
 		const ComponentVisualizerReply reply{ visualizer->HandleClick(*component, world, click) };
+		switch (reply)
+		{
+		case ComponentVisualizerReply::Unhandled:
+			EndEditing();
+			return false;
+		case ComponentVisualizerReply::Modified:
+			Send(*component, static_cast<uint8_t>(GizmoTransformPhase::Begin), &before);
+			Send(*component, static_cast<uint8_t>(GizmoTransformPhase::Commit));
+			return true;
+		case ComponentVisualizerReply::Handled:
+			return true;
+		}
+		return true;
+	}
+
+	bool ComponentEditVisualizerSubsystem::HandleWorldClick(const GizmoFrameView& view, const float x, const float y, const uint8_t modifiers)
+	{
+		const bool ctrl{ (modifiers & 0x1) != 0 };
+		EntityComponent* component{ ctrl ? ResolveEdited() : nullptr };
+		if (component == nullptr || _dragging)
+		{
+			EndEditing(); // 外れた = 編集を終えて通常のピックへ
+			return false;
+		}
+		ComponentVisualizerWorldClick click{};
+		click.ctrl = ctrl;
+		click.shift = (modifiers & 0x2) != 0;
+		// カーソルのワールドレイ(TAA ジッタ前の viewProj。TerrainBrushSubsystem と同形)。
+		{
+			const float ndcX{ (x / (std::max)(view.viewportWidth, 1.0f)) * 2.0f - 1.0f };
+			const float ndcY{ 1.0f - (y / (std::max)(view.viewportHeight, 1.0f)) * 2.0f };
+			float m[16];
+			std::memcpy(m, &view.invViewProj, sizeof(m));
+			const float hx{ m[0] * ndcX + m[4] * ndcY + m[8] + m[12] };
+			const float hy{ m[1] * ndcX + m[5] * ndcY + m[9] + m[13] };
+			const float hz{ m[2] * ndcX + m[6] * ndcY + m[10] + m[14] };
+			const float hw{ m[3] * ndcX + m[7] * ndcY + m[11] + m[15] };
+			const float invW{ (std::abs(hw) > 1.0e-12f) ? (1.0f / hw) : 0.0f };
+			const Vector3f nearWorld{ hx * invW, hy * invW, hz * invW };
+			if (view.orthographic)
+			{
+				const Vector3f offset{ nearWorld - view.cameraPos };
+				click.rayOrigin = view.cameraPos + offset - view.cameraForward * Vector3f::Dot(offset, view.cameraForward);
+				click.rayDirection = view.cameraForward;
+			}
+			else
+			{
+				click.rayOrigin = view.cameraPos;
+				const Vector3f dir{ nearWorld - view.cameraPos };
+				const float length{ dir.Length() };
+				click.rayDirection = length > 1.0e-8f ? dir * (1.0f / length) : view.cameraForward;
+			}
+		}
+		// 物理クエリ層(表示中の形状 + 地形)へ落とす。無ければ当たり無しのまま visualizer に渡す(レイだけで決める実装もあり得る)。
+		if (WorldQueryAttachment* query{ _world.Subsystems().Get<WorldQueryAttachment>() })
+		{
+			query->Refresh();
+			PhysicsQueryFilter filter{};
+			filter.layerMask = WorldQueryAttachment::kLayerVisible;
+			PhysicsQueryHit hit{};
+			constexpr float kMaxDistance{ 100000.0f };
+			if (query->CastRay(click.rayOrigin, click.rayDirection, kMaxDistance, filter, hit))
+			{
+				click.hasHit = true;
+				click.hitPosition = hit.position;
+				click.hitNormal = hit.normal;
+			}
+		}
+		const WorldTransform world{ ComputeWorldTransform(_world, EntityHandle{ _editedEntity }) };
+		const std::vector<std::byte> before{ WriteNamedFieldDocument(*component, component->GetTypeInfo()) };
+		const ComponentVisualizerReply reply{ _editedVisualizer->HandleWorldClick(*component, world, click) };
 		switch (reply)
 		{
 		case ComponentVisualizerReply::Unhandled:

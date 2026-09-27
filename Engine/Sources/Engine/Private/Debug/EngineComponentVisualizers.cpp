@@ -11,6 +11,7 @@
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Components/PlayerStartComponent.h>
 #include <ZnEngine/Components/SplineComponent.h>
+#include <ZnEngine/Components/TerrainPatchComponent.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Debug/CollisionDebugDraw.h>
 #include <ZnEngine/Entity/World.h> // MeshCollider の形状ソース解決(同エンティティの StaticMesh)
@@ -129,6 +130,81 @@ namespace zen
 				const Vector3f direction{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
 				DebugDraw::Arrow(transform.translation,
 					transform.translation + direction * (extents.GetZ() * 1.25f), outer);
+			}
+		};
+
+		//------------------------------------------------------------------
+		// 地形ボリューム(TerrainPatchComponent。ProceduralLandscape.md §13.15): 足跡(楕円 / 角丸矩形)の外縁と減衰帯の内縁を
+		// Entity の高さに描く(cook の TerrainPatchWeight と同じ形。高さは足跡なので使わない)。
+		//------------------------------------------------------------------
+		static CVarInt GCVarVizTerrainVolume(u8"viz.TerrainVolume", 1,
+			u8"地形ボリュームの足跡を表示: 0=Off 1=On");
+
+		class TerrainPatchVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return TerrainPatchComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizTerrainVolume.Get() != 0; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::SplineGizmo; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform, const bool selected) const override
+			{
+				const auto& patch{ static_cast<const TerrainPatchComponent&>(component) };
+				const LinearColor outer{ Emphasize(kSplineColor, selected) };
+				const LinearColor inner{ outer.GetR() * 0.5f, outer.GetG() * 0.5f, outer.GetB() * 0.5f, 1.0f };
+				const float hx{ (std::max)(patch.HalfSizeX() * std::abs(transform.scale.GetX()), 0.01f) };
+				const float hz{ (std::max)(patch.HalfSizeZ() * std::abs(transform.scale.GetZ()), 0.01f) };
+				const float falloff{ (std::clamp)(patch.Falloff(), 0.0f, 1.0f) };
+				const Vector3f axisX{ transform.rotation.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }) };
+				const Vector3f axisZ{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
+				const auto outline{ [&](const float scaleFactor, const LinearColor& color)
+				{
+					constexpr uint32_t kSteps{ 48 };
+					Vector3f previous{};
+					for (uint32_t i = 0; i <= kSteps; ++i)
+					{
+						const float t{ static_cast<float>(i) / static_cast<float>(kSteps) * 6.28318530718f };
+						float lx{ std::cos(t) }, lz{ std::sin(t) };
+						if (patch.Shape() == TerrainVolumeShape::RoundedRect)
+						{
+							// 角丸矩形: 単位正方形の輪郭を角半径で丸める(cook の SDF と同じ寸法規則)。
+							const float minHalf{ (std::min)(hx, hz) };
+							const float r{ (std::clamp)(patch.CornerRadius(), 0.0f, minHalf) };
+							const float sx{ lx >= 0.0f ? 1.0f : -1.0f }, sz{ lz >= 0.0f ? 1.0f : -1.0f };
+							const float ax{ std::abs(lx) }, az{ std::abs(lz) };
+							const float m{ (std::max)(ax, az) };
+							const float px{ ax / m }, pz{ az / m }; // 正方形の輪郭上
+							const float cx{ (hx - r) / hx }, cz{ (hz - r) / hz };
+							// 角: 円弧(半径 r)。辺: そのまま。
+							const float ex{ px * hx }, ez{ pz * hz };
+							float ox{ ex }, oz{ ez };
+							if (ex > hx - r && ez > hz - r)
+							{
+								const float ang{ std::atan2(ez - (hz - r), ex - (hx - r)) };
+								ox = (hx - r) + std::cos(ang) * r;
+								oz = (hz - r) + std::sin(ang) * r;
+							}
+							lx = sx * ox / hx;
+							lz = sz * oz / hz;
+							(void)cx; (void)cz;
+						}
+						const Vector3f point{ transform.translation + axisX * (lx * hx * scaleFactor) + axisZ * (lz * hz * scaleFactor) };
+						if (i > 0)
+						{
+							DebugDraw::Line(previous, point, color, 0.0f, /*depthTest*/ false); // Entity の Y は地形の下/上どちらにもなる = 埋まっても見える
+						}
+						previous = point;
+					}
+				} };
+				outline(1.0f, outer);
+				if (falloff > 0.0f && falloff < 1.0f)
+				{
+					outline(1.0f - falloff, inner);
+				}
+				// 中心の十字(選択の目印)。
+				const float cross{ (std::min)(hx, hz) * 0.15f };
+				DebugDraw::Line(transform.translation - axisX * cross, transform.translation + axisX * cross, outer, 0.0f, false);
+				DebugDraw::Line(transform.translation - axisZ * cross, transform.translation + axisZ * cross, outer, 0.0f, false);
 			}
 		};
 
@@ -456,6 +532,7 @@ namespace zen
 		WorldDebugVisualizer& registry{ WorldDebugVisualizer::Get() };
 		registry.Register(std::make_unique<ReflectionProbeVisualizer>());
 		registry.Register(std::make_unique<DecalVisualizer>());
+		registry.Register(std::make_unique<TerrainPatchVisualizer>());
 		registry.Register(std::make_unique<PointLightVisualizer>());
 		registry.Register(std::make_unique<SpotLightVisualizer>());
 		registry.Register(std::make_unique<BoxColliderVisualizer>());

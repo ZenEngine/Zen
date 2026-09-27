@@ -16,8 +16,6 @@ float4 PsEffectRibbon(EffectParticleVsOut input) : SV_Target
 {
     const float across = saturate(1.0 - input.corner.y * input.corner.y); // 縁に向かって薄く
     const float alpha = saturate(input.color.a) * across * EffectSoftFade(input);
-    const float3 color = gLit != 0u
-        ? EffectLitRadiance(input, normalize(input.normalWS), input.color.rgb)
-        : EffectDisplayToScene(input.color.rgb);
+    const float3 color = EffectParticleRadiance(input, normalize(input.normalWS));
     return float4(color * alpha, alpha); // premultiplied
 }

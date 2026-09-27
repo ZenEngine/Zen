@@ -50,6 +50,27 @@ namespace ZenEditor.Core.Assets
                             sb.Append(b == null ? 0 : RuntimeHelpers.GetHashCode(b)).Append(',');
                         }
                         break;
+                    case List<TerrainSpline> splines:
+                        // スプラインの形(点列/幅/種類/層/地形に沿う)はセクタ差分ライブ反映(§13.10)が表示へ写す = 指紋に入れない。
+                        // マテリアル ID を持つスプラインだけは ID ラスタ(cook 専用)に効くので、その形も含めて指紋に入れる。
+                        foreach (TerrainSpline s in splines)
+                        {
+                            if (s.MaterialId != 255)
+                            {
+                                sb.Append(s.MaterialId).Append(':').Append(ToJson(s)).Append(';');
+                            }
+                        }
+                        break;
+                    case List<TerrainPatch> patches:
+                        // パッチ(地形ボリューム §13.15)の足跡/高さ/属性ペイントもセクタ差分が写す = 指紋に入れない。マテリアル ID を持つものだけ形ごと入れる。
+                        foreach (TerrainPatch patch in patches)
+                        {
+                            if (patch.MaterialId != 255)
+                            {
+                                sb.Append(patch.MaterialId).Append(':').Append(ToJson(patch)).Append(';');
+                            }
+                        }
+                        break;
                     case List<TerrainEditLayer> layers:
                         foreach (TerrainEditLayer l in layers)
                         {

@@ -712,13 +712,14 @@ namespace ZenEditor.Material.Cook
         private static string ComposeForwardShaderSource(SlangCompileResult compiled, bool additive)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("import ZnShaders.Shading.Material;");
+            // lit の forward 段(半透明パス定数の照明で baseColor を拡散照明。TranslucencyPass.md)。
+            sb.AppendLine("import ZnShaders.Shading.ForwardTranslucent;");
             sb.Append(compiled.Source);
             sb.AppendLine();
             sb.AppendLine("[shader(\"pixel\")]");
             sb.AppendLine($"float4 {ForwardEntryPoint}(MeshVsOut input) : SV_Target0");
             sb.AppendLine("{");
-            sb.AppendLine($"    return MeshMaterialForwardPixelStage<{compiled.MaterialTypeName}>(input, {(additive ? "true" : "false")});");
+            sb.AppendLine($"    return MeshMaterialForwardLitPixelStage<{compiled.MaterialTypeName}>(input, {(additive ? "true" : "false")});");
             sb.AppendLine("}");
             return sb.ToString();
         }

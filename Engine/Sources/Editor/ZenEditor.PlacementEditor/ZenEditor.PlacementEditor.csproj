@@ -25,6 +25,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Placement\ZenEditor.Placement.csproj" />
+    <!-- 名前付き属性(TerrainAttributes)を層の選択肢に出す(§13.11)。 -->
+    <ProjectReference Include="..\ZenEditor.Terrain\ZenEditor.Terrain.csproj" />
     <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
     <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />

@@ -32,10 +32,20 @@ namespace ZenEditor.Core.Assets
         /// <summary>AssetId → ソース .znasset 実パスの解決(ドライバ注入。<see cref="OpenDependencySource"/> 用)。</summary>
         public Func<AssetId, string?>? DependencyPathResolver { get; init; }
 
+        /// <summary>
+        /// 依存パス → 機械横断の鍵(仮想パス)。未指定は <see cref="CookDependencyLocator.Unrooted"/>(abs: 鍵。
+        /// 単体テスト/ヘッドレス用)。マニフェストを書く経路(App/CLI)は必ず与える — 絶対パスが BuildKey に
+        /// 混ざると別ドライブ/別マシンで別鍵になり、共有キャッシュ段が成立しない。
+        /// </summary>
+        public CookDependencyLocator? Locator { get; init; }
+
         private readonly List<CookSourceDependency> _sourceDependencies = new();
         private readonly HashSet<AssetId> _consumedSourceIds = new();
 
-        /// <summary>cook 中に開かれた(=内容が出力へ影響する)ソース依存。ドライバがマニフェストへ書く。</summary>
+        /// <summary>
+        /// cook 中に開かれた/開こうとした(=内容または不在が出力へ影響する)ソース依存。ドライバがマニフェストへ書く。
+        /// **不在(Missing)も記録される** — 「無かったものが現れた」を次回の鮮度判定で検知するため。
+        /// </summary>
         public IReadOnlyList<CookSourceDependency> SourceDependencies => _sourceDependencies;
 
         /// <summary>
@@ -48,40 +58,79 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>
         /// 焼き込みソースを読む(読み+SourceDependency 記録)。ネストデータや include 等、
-        /// **中身が出力へ入る**ファイルは必ずここを通すこと。
+        /// **中身が出力へ入る**ファイルは必ずここを通すこと。無ければ Missing を記録して FileNotFoundException。
+        /// 任意ファイル(あれば使う)は <see cref="TryOpenSource"/>。
         /// </summary>
         public byte[] OpenSource(string absolutePath)
         {
-            byte[] bytes = File.ReadAllBytes(absolutePath);
-            RecordDependency(absolutePath);
-            return bytes;
+            return TryOpenSource(absolutePath, out byte[] bytes)
+                ? bytes
+                : throw new FileNotFoundException("焼き込みソースが見つかりません(不在として記録済み)", absolutePath);
+        }
+
+        /// <summary>
+        /// 焼き込みソースを読む(任意ファイル版)。存在しなければ **Missing を記録**して false —
+        /// 後からファイルが現れたとき再 cook される。アクセス拒否/一時 I/O 障害は観測失敗なので
+        /// 記録せず例外のまま通す(cook が失敗し、嘘の記録は残らない)。
+        /// </summary>
+        public bool TryOpenSource(string absolutePath, out byte[] bytes)
+        {
+            string full = Path.GetFullPath(absolutePath);
+            string key = EffectiveLocator.ToPortableKey(full);
+            try
+            {
+                bytes = File.ReadAllBytes(full);
+            }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+            {
+                bytes = Array.Empty<byte>();
+                RecordDependency(new CookSourceDependency(
+                    CookDependencyKind.Path, key, CookDependencyState.Missing, string.Empty, full));
+                return false;
+            }
+            RecordDependency(new CookSourceDependency(
+                CookDependencyKind.Path, key, CookDependencyState.Present, AssetHash.OfBytesHex(bytes), full));
+            return true;
         }
 
         /// <summary>
         /// 焼き込み対象の他アセットのソースパスを解決する(解決+SourceDependency 記録)。
         /// 読み自体は呼び手のチャネル(serializer/専用 loader)でよい — 記録が目的。
-        /// 未解決(未登録 id)は null(cooker がエラーにするか既定で続行するかを決める)。
+        /// 未解決(未登録 id / マウント外 / ファイル無し)は **Missing として記録**して null
+        /// (cooker がエラーにするか既定で続行するかを決める。後から登録されれば再 cook される)。
+        /// 観測できない(アクセス拒否等)は記録せず IOException。
         /// </summary>
         public string? OpenDependencySource(AssetId id)
         {
             string? path = DependencyPathResolver?.Invoke(id);
-            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            string? full = string.IsNullOrEmpty(path) ? null : Path.GetFullPath(path);
+            switch (CookDependencyLocator.Observe(full, out string hash))
             {
-                RecordDependency(path);
-                _consumedSourceIds.Add(id);
-                return path;
+                case CookDependencyObservation.Present:
+                    RecordDependency(new CookSourceDependency(
+                        CookDependencyKind.Asset, id.ToString(), CookDependencyState.Present, hash, full!));
+                    _consumedSourceIds.Add(id);
+                    return full;
+                case CookDependencyObservation.Missing:
+                    RecordDependency(new CookSourceDependency(
+                        CookDependencyKind.Asset, id.ToString(), CookDependencyState.Missing, string.Empty, full ?? string.Empty));
+                    return null;
+                default:
+                    throw new IOException($"依存アセット {id} ({full}) を観測できません(アクセス拒否/一時 I/O 障害)。記録せず cook を失敗させます。");
             }
-            return null;
         }
 
-        private void RecordDependency(string absolutePath)
+        private CookDependencyLocator EffectiveLocator => Locator ?? CookDependencyLocator.Unrooted;
+
+        private void RecordDependency(CookSourceDependency dependency)
         {
-            string full = Path.GetFullPath(absolutePath);
-            if (_sourceDependencies.Any(d => string.Equals(d.Path, full, StringComparison.OrdinalIgnoreCase)))
+            // 同じ (種類, 鍵) は最初の観測を採る(同一 cook 内で状態が揺れる = レースだが、鮮度判定は次回に必ず拾う)。
+            if (_sourceDependencies.Any(d => d.Kind == dependency.Kind
+                && string.Equals(d.Key, dependency.Key, StringComparison.OrdinalIgnoreCase)))
             {
                 return;
             }
-            _sourceDependencies.Add(new CookSourceDependency(full, CookManifest.HashFileHex(full)));
+            _sourceDependencies.Add(dependency);
         }
     }
 

@@ -48,6 +48,7 @@ namespace ZenEditor.Effect.Compile
         public const string Mass = "Mass";
         public const string SubUVIndex = "SubUVIndex";
         public const string RibbonId = "RibbonId";
+        public const string LitColor = "LitColor";
 
         /// <summary>骨格(EffectSimulation.slang)が読み書きするので、常に保存する属性。</summary>
         public static readonly IReadOnlyList<string> AlwaysStored = new[] { UniqueId, BirthTime, Age, Lifetime };
@@ -67,6 +68,8 @@ namespace ZenEditor.Effect.Compile
             new(Mass, EffectValueType.Float, new Vector4(1f, 0f, 0f, 0f), Description: "質量(kg)"),
             new(SubUVIndex, EffectValueType.Float, default, Description: "フリップブックのコマ(小数は補間)"),
             new(RibbonId, EffectValueType.Uint, default, Description: "帯の番号(Ribbon Renderer。同じ番号の粒を出生順に結ぶ。無ければ全部 1 本)"),
+            new(LitColor, EffectValueType.Float4, new Vector4(1f, 1f, 1f, 1f), FrameworkManaged: true,
+                Description: "粒ごとの照明の結果(Color × 放射照度。ランタイムの照明カーネルが書く)"),
         };
 
         private static readonly Dictionary<string, EffectAttributeDef> ByName = BuildIndex();
@@ -100,6 +103,10 @@ namespace ZenEditor.Effect.Compile
             if (active.Any(r => r.Kind == EffectRendererKind.Sprite && r.SubUVColumns * r.SubUVRows > 1))
             {
                 list.Add(SubUVIndex); // フリップブックのコマ(書くモジュールが無ければ 0 = 最初のコマ)
+            }
+            if (active.Any(r => r.Lighting == EffectLightingMode.PerParticle))
+            {
+                list.Add(LitColor); // 粒ごとの照明の書き先(ランタイムの照明カーネル)
             }
             return list;
         }

@@ -24,6 +24,9 @@ ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
 
 // LinearClamp(s2)は ZenMaterial の gLinearClamp(単一宣言)を使う。
 
+/** b0 の時刻(cbuffer メンバはモジュール外から不可視なので口を出す。川の表面評価 = RiverWater が読む)。 */
+public float WaterTimeSeconds();
+
 // b0: ルート 32bit 定数(Material.slang の MeshPushConstants と同一レイアウト。cbuffer メンバは
 // モジュール外から不可視のため自前宣言。C++ は同じ gMeshPushConstantsCB ミラーで充填)。
 cbuffer MeshPushConstants : register(b0)
@@ -38,6 +41,11 @@ cbuffer MeshPushConstants : register(b0)
     uint _materialFlagsUnused;   // Material.slang の gMaterialFlags(水は片面固定で読まない)
     float gSpecularAaStrength;   // 幾何スペキュラ AA の強度(MeshFeature が全 packet に充填。0 = 無効)
 };
+
+public float WaterTimeSeconds()
+{
+    return gTimeSeconds;
+}
 
 /** 水パスの VS 出力 = MeshVsOut + velocity 用の clip 位置(現在は un-jitter 済み、前フレームは prevViewProj)。 */
 public struct OceanWaterVsOut
@@ -556,6 +564,15 @@ float OceanTraceScreenSpaceReflection(OceanShadingHeader header, float3 origin, 
 public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
     OceanSurfaceSample surface, WaterShadingInputs w)
 {
+    return ShadeOceanWater(header, input, surface, w, float2(header.windDirX, header.windDirZ));
+}
+
+/**
+* anisoDirXZ = 太陽の異方性 GGX の接線方向(XZ)。海 = 風向(ヘッダ)、川 = 流向(頂点。River.md §2-4)。
+*/
+public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
+    OceanSurfaceSample surface, WaterShadingInputs w, float2 anisoDirXZ)
+{
     const float coverage = saturate(surface.coverage * w.foamMask);
     const float3 scatterColor = w.scatterColor * w.scatterIntensity;
     // foam は水面に乗る拡散層なので法線を平らへ寄せる(不透明フォールバック OceanResolve と同じ)。
@@ -736,7 +753,7 @@ public float4 ShadeOceanWater(OceanShadingHeader header, OceanWaterVsOut input,
         // 幾何スペキュラ AA の α² は両軸へ(OceanEffectiveAlphaAniso は軸ごとに 2σ² を足すので半分を渡す)。
         float2 alphaAniso = OceanEffectiveAlphaAniso(foamRoughnessLerp, surface.slopeVarianceAniso + 0.5 * specularAaAlpha2);
         alphaAniso = max(alphaAniso, 1e-3);
-        float3 windT = float3(header.windDirX, 0.0, header.windDirZ);
+        float3 windT = float3(anisoDirXZ.x, 0.0, anisoDirXZ.y);
         windT -= N * dot(N, windT);
         const float windLen = length(windT);
         const float3 T = windLen > 1e-4 ? windT / windLen : normalize(cross(N, float3(0.0, 0.0, 1.0)));

@@ -158,29 +158,14 @@ namespace ZenEditor.App
             {
                 _cooked.TryGetValue(id, out entry);
             }
+            // 依存照合は Core の 1 本(CookManifest.DependenciesStillMatch)。CLI の closure と同じ判定。
             return entry != null && entry.StaticKey == staticKey
-                && File.Exists(entry.OutputPath) && DepsStillMatch(entry.SourceDeps);
+                && File.Exists(entry.OutputPath)
+                && CookManifest.DependenciesStillMatch(entry.SourceDeps, MakeLocator());
         }
 
-        /// <summary>記録済み依存の内容が現在も一致するか(変化/消失 = 再 cook)。</summary>
-        private static bool DepsStillMatch(IReadOnlyList<CookManifest.CookDependencyEntry> deps)
-        {
-            foreach (CookManifest.CookDependencyEntry dep in deps)
-            {
-                try
-                {
-                    if (!string.Equals(CookManifest.HashFileHex(dep.Path), dep.Hash, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return false;
-                    }
-                }
-                catch (IOException)
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
+        /// <summary>依存鍵 ⇔ 実パスの往復(EditorPaths は起動後に変わり得るので呼ぶたびに作る。軽量)。</summary>
+        private CookDependencyLocator MakeLocator() => CookDependencyLocator.FromEditorPaths(_mount, _registry);
 
         /// <summary>
         /// cook 本体(per-id ロック内)。鮮度確認(マニフェスト)→ 派生キャッシュ照会 →
@@ -209,20 +194,23 @@ namespace ZenEditor.App
 
             // ディスク鮮度: マニフェストの staticKey+依存ハッシュが一致すれば再 cook しない
             // (エディタ再起動を跨いで有効。BC7/Slang の初回 cook は数十秒規模)。
+            CookDependencyLocator locator = MakeLocator();
             CookManifest? manifest = CookManifest.TryLoad(manifestPath);
             if (manifest != null && manifest.StaticKey == staticKey && File.Exists(outputPath)
-                && manifest.DependenciesStillMatch()
+                && manifest.DependenciesStillMatch(locator)
                 && AssetFile.TryReadHeader(outputPath, out AssetFileHeader cookedHeader)
                 && AssetFile.BulkChunksResolvable(outputPath, cookedHeader)) // cas/ 欠落は stale(再 cook が復元)
             {
                 return Adopt(outputPath, cookedHeader, manifest, out absolutePath, out dependencies);
             }
 
-            // 派生キャッシュ照会(AssetSystemV2 §6): 完全 BuildKey = 静的部+依存の現在ハッシュ。
+            // 派生キャッシュ照会(AssetSystemV2 §6): 完全 BuildKey = 静的部+依存の現在の状態/ハッシュ。
             // 依存集合は前回マニフェストの記録を候補にする(無ければ「依存なし」を候補=texture 等はこれで当たる)。
-            // 集合が変わっていればキーが未知になり自然に外れる(誤ヒットしない)。
-            string candidateKey = ComputeCandidateBuildKey(staticKey, manifest);
-            if (DerivedDataCache.TryRestore(candidateKey, outputPath, out CookManifest? restored)
+            // 集合が変わっていればキーが未知になり自然に外れる(誤ヒットしない)。観測できない依存があれば照会しない。
+            if (CookManifest.TryComputeCurrentBuildKey(
+                    staticKey, manifest?.Dependencies ?? new List<CookManifest.CookDependencyEntry>(), locator,
+                    out string candidateKey)
+                && DerivedDataCache.TryRestore(candidateKey, outputPath, out CookManifest? restored)
                 && restored != null
                 && AssetFile.TryReadHeader(outputPath, out AssetFileHeader restoredHeader)
                 && restoredHeader.AssetId == id
@@ -241,11 +229,9 @@ namespace ZenEditor.App
                 AssetFilePath = sourcePath,
                 OutputPath = tempPath,
                 Options = options,
-                // 依存の自動記録: cooker が OpenDependencySource(id) した瞬間に SourceDependency になる。
-                DependencyPathResolver = depId =>
-                    _registry.TryGetAsset(depId, out AssetRecord depRecord)
-                    && _mount.TryResolve(depRecord.Path, out string depReal) && !string.IsNullOrEmpty(depReal)
-                        ? Path.GetFullPath(depReal) : null,
+                // 依存の自動記録: cooker が OpenDependencySource(id) した瞬間に SourceDependency になる(不在も)。
+                DependencyPathResolver = locator.ResolveAsset,
+                Locator = locator,
             };
             // cook の進捗/警告は外部ツールの stdout/stderr を Output Log へ流す(Source="Cook")。
             _log.Log(LogLevel.Info, $"Cooking {record.Path}...", "LogCook", "Editor");
@@ -307,32 +293,6 @@ namespace ZenEditor.App
             absolutePath = outputPath;
             dependencies = deps;
             return true;
-        }
-
-        /// <summary>派生キャッシュ照会用の候補 BuildKey(前回マニフェストの依存集合 × 現在の内容ハッシュ)。</summary>
-        private static string ComputeCandidateBuildKey(string staticKey, CookManifest? previous)
-        {
-            var current = new List<CookManifest.CookDependencyEntry>();
-            if (previous != null)
-            {
-                foreach (CookManifest.CookDependencyEntry dep in previous.Dependencies)
-                {
-                    try
-                    {
-                        current.Add(new CookManifest.CookDependencyEntry
-                        {
-                            Path = dep.Path,
-                            Hash = CookManifest.HashFileHex(dep.Path),
-                        });
-                    }
-                    catch (IOException)
-                    {
-                        // 消えた依存 = その組合せのビルドは存在しない → キーには「読めない」印を混ぜて外す
-                        current.Add(new CookManifest.CookDependencyEntry { Path = dep.Path, Hash = "missing" });
-                    }
-                }
-            }
-            return CookManifest.ComputeBuildKey(staticKey, current);
         }
 
         /// <summary>

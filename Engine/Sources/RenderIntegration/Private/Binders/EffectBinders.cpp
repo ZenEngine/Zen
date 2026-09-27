@@ -395,6 +395,7 @@ namespace zen
 					desc.displaySubUV = p.displaySubUV;
 					desc.storedUniqueId = p.storedUniqueId;
 					desc.storedRibbonId = p.storedRibbonId;
+					desc.displayLitColor = p.displayLitColor;
 					desc.seedSalt = p.seedSalt;
 					desc.inputBase = p.inputBase;
 					const auto column = [](const Vector3f& v, float w) { return Vector4f{ v.GetX(), v.GetY(), v.GetZ(), w }; };

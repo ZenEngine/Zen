@@ -864,6 +864,35 @@ namespace zen
 		ZNPROPERTY(Field = 14) uint8_t target{ 0 };
 		/** 1 = ペンタブレットの筆圧をスタンプに載せる(強さ × 筆圧。WM_POINTER)。0 = 筆圧を無視(常に 1)。 */
 		ZNPROPERTY(Field = 15) uint8_t penPressure{ 0 };
+		/**
+		* 1 = ブラシが OFF でも編集セッションを張っておく(ProceduralLandscape.md §13.10 セクタ差分ライブ反映)。
+		* エディタは地形スプラインの変更を TerrainEditBaseAdjustMsg(セッション宛て)で表示へ写すので、
+		* 地形をアタッチしている間はセッションが要る。0 = 従来(ブラシ ON のときだけ張る)。
+		*/
+		ZNPROPERTY(Field = 16) uint8_t liveSession{ 0 };
+		// ---- §13.13 ブラシの選択肢(CPU 正本 BrushApply.h の TerrainBrushParams と 1:1)----
+		/** フォールオフ: 0 Smooth / 1 Linear / 2 Spherical / 3 Tip(TerrainBrushFalloff)。 */
+		ZNPROPERTY(Field = 17) uint8_t falloff{ 0 };
+		/** 蓄積上限(m)。> 0 なら 盛る/削る はストローク開始時の差分から ±buildup まで。0 = 無制限。 */
+		ZNPROPERTY(Field = 18) float buildup{ 0.0f };
+		/** 形: 0 Circle / 1 Alpha(マスク画像 = TerrainBrushMaskMsg)/ 2 Pattern(マスクをワールド XZ に敷き詰め)。 */
+		ZNPROPERTY(Field = 19) uint8_t shape{ 0 };
+		/** マスクの回転(ラジアン)。 */
+		ZNPROPERTY(Field = 20) float maskRotation{ 0.0f };
+		/** Pattern の周期(m)。 */
+		ZNPROPERTY(Field = 21) float patternScale{ 16.0f };
+	};
+
+	/**
+	* エディタ → ランタイム: ブラシのマスク画像(§13.13 形 = Alpha/Pattern)。u8 グレースケール(行優先・width×height)。
+	* data 空 = マスク無し。ツール状態とは別に送る(画像は大きい・変更が稀)。再接続時はエディタが再送する。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct TerrainBrushMaskMsg final
+	{
+		ZNPROPERTY(Field = 1) uint32_t width{ 0 };
+		ZNPROPERTY(Field = 2) uint32_t height{ 0 };
+		ZNPROPERTY(Field = 3) ProductSpan<uint8_t> data{};
 	};
 
 	/**

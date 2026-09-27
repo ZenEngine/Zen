@@ -405,13 +405,15 @@ namespace ZenEditor.Ipc
         /// </summary>
         public Task SendTerrainBrushToolAsync(bool enabled, byte mode, bool canWrite, AssetId layerId, float radius, float hardness,
             float strength, float targetHeight, float heightAlpha, float heightUnit, bool flattenFromStart = true, byte target = 0,
-            bool penPressure = false) =>
+            bool penPressure = false, bool liveSession = false,
+            byte falloff = 0, float buildup = 0.0f, byte shape = 0, float maskRotationRadians = 0.0f, float patternScale = 16.0f) =>
             SendAsync(TerrainBrushToolMsgWriter.TypeKey, new TerrainBrushToolMsgWriter
             {
                 Enabled = (byte)(enabled ? 1 : 0),
                 Mode = mode,
                 Target = target,
                 PenPressure = (byte)(penPressure ? 1 : 0),
+                LiveSession = (byte)(liveSession ? 1 : 0),
                 CanWrite = (byte)(canWrite ? 1 : 0),
                 FlattenFromStart = (byte)(flattenFromStart ? 1 : 0),
                 LayerId = layerId,
@@ -421,7 +423,24 @@ namespace ZenEditor.Ipc
                 TargetHeight = targetHeight,
                 HeightAlpha = heightAlpha,
                 HeightUnit = heightUnit,
+                Falloff = falloff,
+                Buildup = buildup,
+                Shape = shape,
+                MaskRotation = maskRotationRadians,
+                PatternScale = patternScale,
             }.Build());
+
+        /// <summary>ブラシのマスク画像(u8 グレースケール width×height。§13.13 形 = Alpha/Pattern)。空 = マスク無し。</summary>
+        public Task SendTerrainBrushMaskAsync(int width, int height, byte[] data)
+        {
+            var writer = new TerrainBrushMaskMsgWriter
+            {
+                Width = (uint)Math.Max(0, width),
+                Height = (uint)Math.Max(0, height),
+            };
+            writer.Data.AddRange(data);
+            return SendAsync(TerrainBrushMaskMsgWriter.TypeKey, writer.Build());
+        }
 
         /// <summary>
         /// WorldData の u8 層 1 ノードぶん(257²)をランタイムの GPU 常駐テクスチャへ上書きする(WorldData ペイント。

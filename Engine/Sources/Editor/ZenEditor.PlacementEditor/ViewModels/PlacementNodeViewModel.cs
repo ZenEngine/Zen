@@ -9,6 +9,7 @@ using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Placement.Model;
 using ZenEditor.Placement.Reference;
+using ZenEditor.Terrain;
 
 namespace ZenEditor.PlacementEditor.ViewModels
 {
@@ -66,8 +67,37 @@ namespace ZenEditor.PlacementEditor.ViewModels
         public bool IsLayer { get; }
         public bool IsNumber => !IsLayer;
 
-        public IReadOnlyList<PlacementWorldDataLayer> LayerChoices { get; } =
-            Enum.GetValues<PlacementWorldDataLayer>().Where(l => l != PlacementWorldDataLayer.None).ToArray();
+        /// <summary>
+        /// 層の選択肢 = 派生層(Height..Occupancy / BiomeId / BiomeWeight)+ プロジェクトの名前付き属性(§13.11。Paint0..3 の代わり。
+        /// Vector2 は .x / .y の 2 つ)。属性はモデルに**名前**で入り(Attribute)、cook のたびに表でスロットへ解決する。
+        /// </summary>
+        public IReadOnlyList<PlacementLayerChoice> LayerChoices { get; } = PlacementLayerChoice.Build(TerrainAttributes.Current);
+
+        /// <summary>選ばれている層(属性名があれば属性、無ければ Parameters[0] の層 index)。</summary>
+        public PlacementLayerChoice? SelectedLayerChoice
+        {
+            get
+            {
+                string attribute = _owner.Model.Attribute;
+                if (!string.IsNullOrEmpty(attribute))
+                {
+                    int component = (int)Math.Round(_owner.Model.Param(1));
+                    return LayerChoices.FirstOrDefault(c => c.Attribute == attribute && c.Component == component)
+                        ?? new PlacementLayerChoice(attribute + "(属性表に無い)", (int)Math.Round(_owner.Model.Param(_index)), attribute, component);
+                }
+                int layer = (int)Math.Round(_owner.Model.Param(_index));
+                return LayerChoices.FirstOrDefault(c => string.IsNullOrEmpty(c.Attribute) && c.Layer == layer)
+                    ?? LayerChoices.FirstOrDefault(c => c.Layer == layer);
+            }
+            set
+            {
+                if (value == null) return;
+                _owner.SetLayerChoice(_index, value);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(Value));
+                OnPropertyChanged(nameof(Layer));
+            }
+        }
 
         public double Value
         {
@@ -86,6 +116,7 @@ namespace ZenEditor.PlacementEditor.ViewModels
         {
             OnPropertyChanged(nameof(Value));
             OnPropertyChanged(nameof(Layer));
+            OnPropertyChanged(nameof(SelectedLayerChoice));
         }
 
         public PlacementWorldDataLayer Layer
@@ -171,6 +202,34 @@ namespace ZenEditor.PlacementEditor.ViewModels
             float before = Model.Parameters[index];
             Model.Parameters[index] = value;
             ParameterEdited?.Invoke(this, index, before, value);
+        }
+
+        /// <summary>属性名の編集(Undo 用)。引数 = (before, after)。</summary>
+        public event Action<PlacementNodeViewModel, string, string>? AttributeEdited;
+
+        /// <summary>
+        /// 層の選択肢を書く: 属性名(空 = 派生層)+ 成分(Parameters[1])+ 解決済みの層 index(Parameters[0]。旧読み手 / 表示の fallback)。
+        /// </summary>
+        internal void SetLayerChoice(int index, PlacementLayerChoice choice)
+        {
+            string before = Model.Attribute;
+            if (before != choice.Attribute)
+            {
+                Model.Attribute = choice.Attribute;
+                AttributeEdited?.Invoke(this, before, choice.Attribute);
+            }
+            if (!string.IsNullOrEmpty(choice.Attribute))
+            {
+                SetParameter(1, choice.Component);
+            }
+            SetParameter(index, choice.Layer);
+        }
+
+        /// <summary>Undo/Redo からの属性名の書き戻し。</summary>
+        internal void RestoreAttribute(string attribute)
+        {
+            Model.Attribute = attribute;
+            RefreshParameters();
         }
 
         /// <summary>Undo/Redo からの書き戻し(イベントを出さず表示だけ更新)。</summary>

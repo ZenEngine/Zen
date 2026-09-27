@@ -17,6 +17,7 @@ import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Normal;
 import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
 import ZnShaders.Shading.Foliage;    // 植生モデルの符号化(同じ alpha の別帯)
+import ZnShaders.Shading.ClearCoat;  // クリアコートの符号化(alpha の印 + G-Buffer2 b/a)
 import ZnShaders.Shading.SpecularAa; // 幾何スペキュラ AA(未解像の法線分散 → 粗さ)
 // インターポラント署名(MeshVsOut)/G-Buffer 出力(GBufferOut)は純型モジュールへ分離し再公開する
 // (別頂点経路の VS が b0 衝突なしで同一署名を生成できるように)。
@@ -134,16 +135,18 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool is
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut o;
-    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量)。
+    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量 / 192/255 = クリアコート)。
+    const float2 clearCoat = material.evalClearCoat(ctx, params);
     o.baseColor = float4(surface.baseColor, EncodeShadingModelGBufferAlpha(
-        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params)));
+        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params), clearCoat.x));
     o.normal = OctEncode(normalize(surface.normalWS));
     // 幾何スペキュラ AA: 三角形内で法線がこのピクセル幅ぶん振れる量を粗さへ畳む。ラスタ経路の
     // quad はヘルパーレーンも同じプリミティブなので、暗黙 ddx/ddy がそのまま正しい微分になる。
     // 入力は**補間頂点法線**(ctx.normalWS)= VisBuffer リゾルブが解析的に出せるのと同じ量にして
     // 両経路の見た目を一致させる(法線マップ由来の分散は cook 側の mip フィルタで別途扱う)。
-    o.rm = float2(FilterRoughnessGeometric(surface.roughness, ddx(ctx.normalWS), ddy(ctx.normalWS),
-        gSpecularAaStrength), surface.metallic);
+    // b/a = クリアコートの量/粗さ(非コートは 0/0)。
+    o.rm = EncodeGBufferRoughnessMetallic(FilterRoughnessGeometric(surface.roughness, ddx(ctx.normalWS), ddy(ctx.normalWS),
+        gSpecularAaStrength), surface.metallic, clearCoat);
     return o;
 }
 
@@ -224,6 +227,29 @@ public float MeshMaterialShadowDistancePixelStage<M : IMaterial>(MeshVsOut input
 // normal は lit 化 = forward+ の共有純関数切り出しまで未使用)。additive は「alpha を 0 で出す」
 // だけの差で、ブレンドステートは共通 = PSO は 1 本(TranslucencyPass.md §3)。
 // アルファテストは行わない(Opacity Mask は Masked 専用。半透明の抜きは opacity 0 で表現する)。
+/** メッシュの画素の表面評価(forward 段の共通部。b0 のパラメータ位置と時刻はこのモジュールが持つ)。 */
+public MaterialSurface MeshMaterialSurface<M : IMaterial>(MeshVsOut input)
+{
+    DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
+    ByteAddressBuffer paramsBuffer = paramsHandle;
+    M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
+
+    SurfaceContext ctx;
+    ctx.positionWS = input.positionWS;
+    ctx.normalWS = normalize(input.normalWS);
+    ctx.uv0 = input.uv0;
+    ctx.viewDirWS = normalize(gViewParams.cameraWorldPos - input.positionWS);
+    ctx.uv0Ddx = ddx(input.uv0);
+    ctx.uv0Ddy = ddy(input.uv0);
+    ctx.positionDdxWS = ddx(input.positionWS);
+    ctx.positionDdyWS = ddy(input.positionWS);
+    ctx.time = gTimeSeconds;
+    ctx.tangentWS = input.tangentWS;
+
+    M material;
+    return material.evalSurface(ctx, params);
+}
+
 public float4 MeshMaterialForwardPixelStage<M : IMaterial>(MeshVsOut input, bool additive)
 {
     DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;

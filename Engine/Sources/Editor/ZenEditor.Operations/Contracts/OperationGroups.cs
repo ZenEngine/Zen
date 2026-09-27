@@ -13,6 +13,7 @@ using ZenEditor.Operations;
 [assembly: OperationGroup("editor", "Editor process lifetime and status (start, stop, status, eval)")]
 [assembly: OperationGroup("command", "Invoke editor commands that are marked externally invocable")]
 [assembly: OperationGroup("console", "Execute runtime console commands and cvars")]
+[assembly: OperationGroup("runtime", "Game runtimes: list/select the operation target, launch a standalone game from the editor, or run one headless (no editor) and get a screenshot + log tail")]
 [assembly: OperationGroup("log", "Read the editor/runtime log")]
-[assembly: OperationGroup("terrain", "Terrain import tools")]
+[assembly: OperationGroup("terrain", "Terrain: import heightmaps, named/typed attribute layers (paint from images or constants), edit layers, create road/river splines in the open level, and sample composed heights + attributes to verify results")]
 [assembly: OperationGroup("placement", "Procedural placement: bake, override and heatmaps")]

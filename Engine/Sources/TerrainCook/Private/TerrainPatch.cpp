@@ -203,6 +203,47 @@ namespace zen
 		}
 	}
 
+	void RasterizeTerrainPatchPaint(const uint32_t width, const uint32_t height, const Span<const TerrainPatchDesc> patches,
+		const uint8_t slot, uint8_t* field)
+	{
+		if (field == nullptr || width == 0 || height == 0)
+		{
+			return;
+		}
+		for (const size_t i : SortedByPriority(patches))
+		{
+			const TerrainPatchDesc& patch{ patches[i] };
+			if (patch.paintSlot != slot)
+			{
+				continue;
+			}
+			const TerrainWorldDataRect b{ TerrainPatchBounds(patch, width, height) };
+			const float value{ static_cast<float>(patch.paintValue) };
+			for (uint32_t z = b.z0; z < b.z1; ++z)
+			{
+				for (uint32_t x = b.x0; x < b.x1; ++x)
+				{
+					const float w{ TerrainPatchWeight(patch, static_cast<float>(x), static_cast<float>(z)) };
+					if (w <= 0.0f)
+					{
+						continue;
+					}
+					uint8_t& cell{ field[static_cast<size_t>(z) * width + x] };
+					const float v{ static_cast<float>(cell) };
+					float next{ v };
+					switch (patch.paintBlend)
+					{
+					case TerrainPatchBlend::Additive: next = v + value * w; break;
+					case TerrainPatchBlend::Min: next = (std::min)(v, v + (value - v) * w); break;
+					case TerrainPatchBlend::Max: next = (std::max)(v, v + (value - v) * w); break;
+					default: next = v + (value - v) * w; break;
+					}
+					cell = static_cast<uint8_t>(std::clamp(next + 0.5f, 0.0f, 255.0f));
+				}
+			}
+		}
+	}
+
 	float TerrainPatchWeight(const TerrainPatchDesc& patch, const float x, const float z) noexcept
 	{
 		if (!(patch.halfSizeX > 0.0f) || !(patch.halfSizeZ > 0.0f))

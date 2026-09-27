@@ -8,6 +8,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/ViewportHistory.h> // ctx.state.autoExposure(常駐の露出状態)
 #include <ZnRenderer/EffectFeature.h>
+#include "../../Translucency/TranslucentPass.h" // TranslucentLightingInputs / GatherTranslucentLightingInputs
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderCore/RenderView.h>
@@ -17,7 +18,10 @@ namespace zen
 {
 	void EffectNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		builder.Phase(RenderPhase::BeforeTransparents, 15).Requires<SceneDepthProduct>(); // Water(10)の後・Translucent(20)の前
+		builder.Phase(RenderPhase::BeforeTransparents, 15).Requires<SceneDepthProduct>() // Water(10)の後・Translucent(20)の前
+			// 粒ごとの照明(Renderer.Lighting = PerParticle)の照明資源(無ければ無効 index のまま)。
+			.Optional<ShadowMapsProduct>().Optional<LightInputsProduct>().Optional<ClusterGridProduct>().Optional<CloudShadowProduct>()
+			.Optional<SunTransmittanceProduct>();
 	}
 
 	EffectNode::EffectNode(const RenderPipelineBuildContext& context)
@@ -36,7 +40,8 @@ namespace zen
 			return;
 		}
 		EffectFeature& effects{ ctx.scene->GetEffectFeature() };
-		effects.AddSimulationPasses(ctx.graph, ctx.view, ctx.Read<SceneDepthProduct>(), ctx.frameIndex);
+		const TranslucentLightingInputs lighting{ GatherTranslucentLightingInputs(ctx) };
+		effects.AddSimulationPasses(ctx.graph, ctx.view, ctx.Read<SceneDepthProduct>(), ctx.frameIndex, &lighting);
 
 		// スプライトの色は表示基準 = 露出で割り戻す。自動露出は後段の Exposure ノードが進めるので、ここでは常駐の
 		// 状態バッファの SRV を渡すだけ(= 1 フレーム前の値。DebugSpheres と同じ)。Manual view はその設定値。

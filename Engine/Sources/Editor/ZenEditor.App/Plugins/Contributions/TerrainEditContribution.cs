@@ -8,6 +8,7 @@ using ZenEditor.App.Viewport;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
+using ZenEditor.Terrain;
 using ZenEditor.Ipc;
 using ZenEditor.UI;
 using ZenEditor.UndoRedo;
@@ -66,6 +67,16 @@ namespace ZenEditor.App.Plugins.Contributions
         private bool _liveReloadPending;
         /** 再接続後、保存済みの cook を表示しているが中身は未保存 = 最初のセッションでライブ cook する。 */
         private bool _liveNeededOnSession;
+        // ---- セクタ差分ライブ反映(§13.10): 生成物スプラインの変更を全体 cook なしで表示へ写す ----
+        /** ランタイムが今表示している生成物スプライン(深いコピー)。null = 不明(次のスプライン変更は全体ライブ cook)。 */
+        private List<TerrainSpline>? _liveSplines;
+        private List<TerrainPatch>? _livePatches; // ランタイムが表示しているパッチ(地形ボリューム §13.15。_liveSplines と同じ寿命)
+        private bool _diffRunning;
+        /** 走行中 / セッション待ちの間に次の変更が来た(終わったら・セッションが始まったらもう 1 回)。 */
+        private bool _diffQueued;
+        private int _diffCounter;
+        /** テスト用: セクタ差分の適用結果(送ったセクタ数・層数)を観測する。 */
+        internal event Action<int, int>? LiveDiffApplied;
         /** 直近に見たブラシの有効状態(OFF → ON で Terrain パネルを前に出す)。 */
         private bool _brushWasEnabled;
         /**
@@ -179,6 +190,14 @@ namespace ZenEditor.App.Plugins.Contributions
                 }
             });
             _viewport.TerrainBrushChanged += () => Dispatcher.UIThread.Post(OnBrushChanged);
+            // 属性表(§13.11)が変わったら「塗る」の名前と型を写し直す。
+            TerrainAttributes.Changed += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (_terrain != null)
+                {
+                    RefreshTarget();
+                }
+            });
             if (_toolState != null)
             {
                 _toolState.SelectLayerRequested += id => Dispatcher.UIThread.Post(() => SelectLayer(id));
@@ -187,7 +206,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 _toolState.MoveLayerToRequested += (id, index) => Dispatcher.UIThread.Post(() => MoveLayerTo(id, index));
                 _toolState.LayerEdited += layer => Dispatcher.UIThread.Post(() => OnLayerEditedInDetails(layer));
                 _toolState.ErosionBakeRequested += options => Dispatcher.UIThread.Post(() => BakeErosion(options));
-                _toolState.TerrainAssetChanged += terrain => Dispatcher.UIThread.Post(() => NotifyTerrainChanged(terrain));
+                _toolState.TerrainAssetChanged += (terrain, previous, previousPatches) => Dispatcher.UIThread.Post(() => NotifyTerrainChanged(terrain, previous, previousPatches));
             }
             _channel.On<ZenEditor.Generated.Cpp.TerrainEditSectorDeltaMsgReader>(msg =>
             {
@@ -600,6 +619,10 @@ namespace ZenEditor.App.Plugins.Contributions
                 RequestLiveCook("未保存の変更を再接続したランタイムへ反映");
             }
             SendInitialDeltas(terrain, sessionId, layerId, sectorsX, sectorsZ);
+            if (_diffQueued)
+            {
+                RequestLiveDiff(); // セッション待ちだった生成物の変更(§13.10)
+            }
         }
 
         /// <summary>編集セッションの開始通知(セッション id と、セッションが束縛した層)を受ける。</summary>
@@ -644,28 +667,202 @@ namespace ZenEditor.App.Plugins.Contributions
                 }
             }
             _terrain = terrain;
+            // 地形をアタッチしている間はブラシ OFF でも編集セッションを張らせる(セクタ差分ライブ反映の宛先 §13.10)。
+            _viewport.SetTerrainLiveSession(true);
             RefreshTarget();
         }
 
         /// <summary>
-        /// 地形アセットがブラシ以外の経路(レベルの TerrainSplineComponent の同期 = §13.2)で変わった。ブラシモードで
-        /// なくても表示へ反映するため、未アタッチなら今の地形をアタッチしてからライブ cook を予約する。別の地形を
-        /// 編集中なら何もしない(その地形は保存 → 再 cook で反映)。
+        /// 地形アセットがブラシ以外の経路(レベルの TerrainSplineComponent の同期 = §13.2 / WorldData ペイント = §13.5)で変わった。
+        /// ブラシモードでなくても表示へ反映するため、未アタッチなら今の地形をアタッチする。別の地形を編集中なら何もしない
+        /// (その地形は保存 → 再 cook で反映)。
+        /// <paramref name="previousSplines"/> が来た(= スプライン同期)ときは、cook 専用の指紋が変わっていなければ
+        /// セクタ差分(§13.10)で表示へ写す。それ以外はライブ cook の指紋で判断する。
         /// </summary>
-        internal void NotifyTerrainChanged(TerrainAsset terrain)
+        internal void NotifyTerrainChanged(TerrainAsset terrain, IReadOnlyList<TerrainSpline>? previousSplines = null,
+            IReadOnlyList<TerrainPatch>? previousPatches = null)
         {
+            // 生成物の「旧」: 片方だけ来たら、もう片方は変わっていない(今の中身がランタイムの表示)。
+            bool generated = previousSplines != null || previousPatches != null;
+            if (generated)
+            {
+                previousSplines ??= TerrainSpline.CloneList(terrain.Splines);
+                previousPatches ??= TerrainPatch.CloneList(terrain.Patches);
+            }
             if (_terrain == null)
             {
-                AttachTerrain(terrain); // RefreshTarget が指紋の基準を「変更後」で取るので、ここで明示的に予約する
-                RequestLiveCook("地形スプラインの変更");
-                return;
+                AttachTerrain(terrain); // RefreshTarget が指紋の基準を「変更後」で取る
+                if (!generated)
+                {
+                    RequestLiveCook("地形の変更");
+                    return;
+                }
+                // ランタイムが表示しているのは変更前(= 保存済みの cook)の生成物。
+                _liveSplines = new List<TerrainSpline>(previousSplines!);
+                _livePatches = new List<TerrainPatch>(previousPatches!);
             }
-            if (!ReferenceEquals(_terrain, terrain))
+            else if (!ReferenceEquals(_terrain, terrain))
             {
-                _log.Log(LogLevel.Info, "別の地形を編集中のため、地形スプラインの変更は保存 → 再 cook で反映されます", "TerrainEdit");
+                _log.Log(LogLevel.Info, "別の地形を編集中のため、地形の変更は保存 → 再 cook で反映されます", "TerrainEdit");
                 return;
             }
-            CheckLiveSignature();
+            else if (generated && _liveSplines == null)
+            {
+                _liveSplines = new List<TerrainSpline>(previousSplines!);
+                _livePatches = new List<TerrainPatch>(previousPatches!);
+            }
+            else if (generated && _livePatches == null)
+            {
+                _livePatches = new List<TerrainPatch>(previousPatches!);
+            }
+            if (CheckLiveSignature())
+            {
+                return; // 全体ライブ cook が最新を焼く(完了時に _liveSplines を揃える)
+            }
+            if (generated)
+            {
+                RequestLiveDiff();
+            }
+        }
+
+        /// <summary>
+        /// 生成物スプラインの変更をセクタ差分で表示へ写す(§13.10)。全体ライブ cook が走行中 / 予約済みならそちらに任せる
+        /// (完了時に最新の中身を焼く)。セッションが無ければ張らせて待つ(BeginSessionAsync が拾う)。
+        /// </summary>
+        private void RequestLiveDiff()
+        {
+            if (_terrain == null || _serializer == null)
+            {
+                return;
+            }
+            if (_liveCooking || _liveDirty)
+            {
+                RequestLiveCook("生成物の変更(全体ライブ cook の実行中)");
+                return;
+            }
+            if (_liveSplines == null)
+            {
+                RequestLiveCook("生成物の変更(表示中の生成物が不明)");
+                return;
+            }
+            _viewport.SetTerrainLiveSession(true);
+            if (_sessionId == 0 || _sessionSectorsX <= 0 || _sessionSectorsZ <= 0 || _diffRunning)
+            {
+                _diffQueued = true;
+                return;
+            }
+            _ = RunLiveDiffAsync();
+        }
+
+        /**
+         * 「旧 = ランタイムが表示している生成物 / 新 = 今の中身」を cook と同じ合成コード(Zen-TerrainCookHost.dll)で合成して
+         * 差を取り、高さが変わったセクタを TerrainEditBaseAdjustMsg、Road/Water 距離場の変わったノードを TerrainWorldDataUploadMsg
+         * で表示へ写す。物理/CPU 高さは base 補正の読み戻し(ランタイム)が追従させる。同時に 1 つ、終わった後に変更があればもう 1 回。
+         */
+        private async Task RunLiveDiffAsync()
+        {
+            if (_diffRunning || _terrain == null || _serializer == null)
+            {
+                return;
+            }
+            _diffRunning = true;
+            try
+            {
+                do
+                {
+                    _diffQueued = false;
+                    TerrainAsset terrain = _terrain;
+                    List<TerrainSpline>? previous = _liveSplines;
+                    if (previous == null)
+                    {
+                        RequestLiveCook("生成物の変更(表示中の生成物が不明)");
+                        return;
+                    }
+                    List<TerrainPatch> previousPatches = _livePatches ?? TerrainPatch.CloneList(terrain.Patches);
+                    List<TerrainSpline> current = TerrainSpline.CloneList(terrain.Splines);
+                    List<TerrainPatch> currentPatches = TerrainPatch.CloneList(terrain.Patches);
+                    byte[] oldBytes = TerrainLiveDiff.Snapshot(terrain, previous, previousPatches, _serializer); // UI スレッド
+                    byte[] newBytes = TerrainLiveDiff.Snapshot(terrain, null, null, _serializer);
+                    string directory = Path.Combine(ZenEditor.Core.EditorPaths.IntermediateDir, "TerrainLive", terrain.AssetId.ToString());
+                    int n = ++_diffCounter;
+                    var started = System.Diagnostics.Stopwatch.StartNew();
+                    TerrainLiveDiffResult result = await Task.Run(() =>
+                    {
+                        Directory.CreateDirectory(directory);
+                        string oldPath = Path.Combine(directory, $"diff{n}.old.source.znasset");
+                        string newPath = Path.Combine(directory, $"diff{n}.new.source.znasset");
+                        try
+                        {
+                            File.WriteAllBytes(oldPath, oldBytes);
+                            File.WriteAllBytes(newPath, newBytes);
+                            return TerrainLiveDiff.Run(oldPath, newPath);
+                        }
+                        finally
+                        {
+                            try { File.Delete(oldPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                            try { File.Delete(newPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                        }
+                    });
+                    if (!ReferenceEquals(_terrain, terrain))
+                    {
+                        return;
+                    }
+                    foreach (string line in result.Log)
+                    {
+                        _log.Log(LogLevel.Debug, line, "LogCook");
+                    }
+                    if (!result.Success)
+                    {
+                        _log.Log(LogLevel.Info, $"生成物の変更はセクタ差分で出せないので全体ライブ cook します({(result.NeedsFullCook ? "寸法の変更" : "code " + result.ExitCode)})", "TerrainEdit");
+                        _liveSplines = null;
+                        _livePatches = null;
+                        RequestLiveCook("生成物の変更(差分不可)");
+                        return;
+                    }
+                    if (_sessionId == 0 || _sessionSectorsX <= 0 || _sessionSectorsZ <= 0)
+                    {
+                        _diffQueued = true; // セッションが閉じた(張り直しは物理高さから base を作るので、差分は次のセッションで当てる)
+                        return;
+                    }
+                    int sectorsX = _sessionSectorsX, sectorsZ = _sessionSectorsZ;
+                    foreach (TerrainLiveSectorOffsets sector in result.Sectors)
+                    {
+                        if (sector.SectorX < sectorsX && sector.SectorZ < sectorsZ)
+                        {
+                            _viewport.AdjustTerrainBase(_sessionId, (uint)sector.SectorX, (uint)sector.SectorZ, sector.Offsets);
+                        }
+                    }
+                    int nodes = 0;
+                    foreach (TerrainLiveFieldUpdate field in result.Fields)
+                    {
+                        List<int> touched = field.TouchedSectors(sectorsX, sectorsZ);
+                        foreach ((int lod, int gx, int gz) in TerrainPaintBrush.AffectedNodes(touched, sectorsX, TerrainPaintBrush.LodCount))
+                        {
+                            byte[] node = TerrainPaintBrush.BuildNodeTexture(field.Field, field.Width, field.Height, lod, gx, gz);
+                            _viewport.UploadTerrainWorldData(terrain.AssetId, (uint)field.Slot, (uint)lod, (uint)gx, (uint)gz, node);
+                            nodes++;
+                        }
+                    }
+                    _liveSplines = current;
+                    _livePatches = currentPatches;
+                    _log.Log(LogLevel.Info,
+                        $"地形の生成物(スプライン / ボリューム)の変更をセクタ差分で反映しました({result.Sectors.Count} セクタ・層 {result.Fields.Count} 枚 {nodes} ノード・{started.ElapsedMilliseconds} ms)",
+                        "TerrainEdit");
+                    LiveDiffApplied?.Invoke(result.Sectors.Count, result.Fields.Count);
+                }
+                while (_diffQueued && _terrain != null && _sessionId != 0);
+            }
+            catch (Exception e)
+            {
+                _log.Log(LogLevel.Warning, $"生成物のセクタ差分に失敗しました(全体ライブ cook で反映します): {e.Message}", "TerrainEdit");
+                _liveSplines = null;
+                _livePatches = null;
+                RequestLiveCook("生成物の変更(差分失敗)");
+            }
+            finally
+            {
+                _diffRunning = false;
+            }
         }
 
         /// <summary>テスト用: base 補正の範囲(セクタ数)を与える(実機では SessionBegan が与える)。</summary>
@@ -748,24 +945,29 @@ namespace ZenEditor.App.Plugins.Contributions
             }
         }
 
-        /** 「足し算で出せない部分」の指紋を見て、変わっていればライブ cook を予約する。最初の 1 回は基準にするだけ。 */
-        private void CheckLiveSignature()
+        /**
+         * 「足し算 / セクタ差分で出せない部分」の指紋を見て、変わっていればライブ cook を予約する(戻り値 true)。
+         * 最初の 1 回は基準にするだけ(false)。
+         */
+        private bool CheckLiveSignature()
         {
             if (_terrain == null)
             {
-                return;
+                return false;
             }
             string signature = TerrainLiveCook.ComputeCookOnlySignature(_terrain);
             if (_liveSignature == null)
             {
                 _liveSignature = signature; // ランタイムが今表示している状態(= 保存済みの cook か、直前のライブ cook)
-                return;
+                return false;
             }
             if (signature != _liveSignature)
             {
                 _liveSignature = signature;
                 RequestLiveCook("生成物 / 順序 / マテリアル / 地形の設定の変更");
+                return true;
             }
+            return false;
         }
 
         /** ライブ cook を予約する(待ち時間の間に続いた編集はまとめて 1 回)。 */
@@ -780,6 +982,7 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 return; // シリアライザ無し(テスト等)= 予約だけ観測
             }
+            _log.Log(LogLevel.Debug, $"ライブ cook を予約: {reason}", "TerrainEdit");
             _liveDirty = true;
             _liveGeneration++;
             if (_liveDebounceTimer == null)
@@ -818,6 +1021,8 @@ namespace ZenEditor.App.Plugins.Contributions
                     TerrainAsset terrain = _terrain;
                     long generation = _liveGeneration;
                     byte[] snapshot = TerrainLiveCook.Snapshot(terrain, _serializer); // UI スレッド
+                    List<TerrainSpline> splinesAtSnapshot = TerrainSpline.CloneList(terrain.Splines); // 焼き上がりが表示する生成物(§13.10)
+                    List<TerrainPatch> patchesAtSnapshot = TerrainPatch.CloneList(terrain.Patches);
                     var scales = new Dictionary<Guid, float>();
                     foreach (TerrainEditLayer layer in terrain.EditLayers)
                     {
@@ -839,6 +1044,8 @@ namespace ZenEditor.App.Plugins.Contributions
                     }
                     _liveSnapshotScales = scales;
                     _liveReloadPending = true;
+                    _liveSplines = splinesAtSnapshot;
+                    _livePatches = patchesAtSnapshot;
                     await _channel.SendSceneRegisterAssetPathAsync(terrain.AssetId, output);
                     TerrainLiveCook.DeleteOldOutputs(directory, output);
                     _log.Log(LogLevel.Info, $"地形の変更を保存せずに反映しました(ライブ cook {started.ElapsedMilliseconds} ms)", "TerrainEdit");
@@ -869,6 +1076,8 @@ namespace ZenEditor.App.Plugins.Contributions
             _liveSnapshotScales = scales;
             _liveReloadPending = true;
             _liveSignature = TerrainLiveCook.ComputeCookOnlySignature(_terrain);
+            _liveSplines = TerrainSpline.CloneList(_terrain.Splines); // 保存済みの cook が表示する生成物
+            _livePatches = TerrainPatch.CloneList(_terrain.Patches);
             _liveDirty = false; // 予約中のライブ cook は不要(保存済みの cook が同じ中身を出す)
             _liveGeneration++;
             _liveDebounceTimer?.Stop();
@@ -1183,8 +1392,9 @@ namespace ZenEditor.App.Plugins.Contributions
                 // WorldData ペイント(§13.5): 層に束縛しない。書ける = ハイトマップがある(bulk は塗るときに確保)。
                 bool paintable = _terrain.SourceWidth > 0 && _terrain.SourceHeight > 0;
                 _viewport.SetTerrainBrush(_viewport.TerrainBrush with { CanWrite = paintable });
+                TerrainAttribute? paintAttribute = TerrainAttributes.Current.AttributeOfSlot(brush.Target - 1);
                 string paintText = paintable
-                    ? $"塗る: {_terrain.WorldDataPaintName(brush.Target - 1)}"
+                    ? $"塗る: {TerrainAsset.WorldDataPaintName(brush.Target - 1)}" + (paintAttribute != null ? $" ({paintAttribute.Kind})" : string.Empty)
                     : "塗る: 地形にハイトマップがありません";
                 _viewport.SetTerrainBrushTarget(new ViewportService.TerrainBrushTargetInfo(paintText, paintable, false));
                 if (paintText != _lastTargetText)
@@ -1232,12 +1442,7 @@ namespace ZenEditor.App.Plugins.Contributions
             string name = _registry != null && _registry.TryGetAsset(_terrain.AssetId, out AssetRecord record)
                 ? System.IO.Path.GetFileNameWithoutExtension(record.Path)
                 : _terrain.AssetId.ToString();
-            var paintNames = new string[TerrainAsset.WorldDataPaintCount];
-            for (int k = 0; k < paintNames.Length; k++)
-            {
-                paintNames[k] = _terrain.WorldDataPaintName(k);
-            }
-            _toolState.Publish(name, rows, target.Layer, paintNames);
+            _toolState.Publish(name, rows, target.Layer, TerrainAttributeChoices.DisplayNames(TerrainAttributes.Current));
         }
 
         /// <summary>「Paint 層を追加」: 地形に Paint 層を足して書き込み先に選ぶ(保存で確定)。</summary>
@@ -1320,14 +1525,24 @@ namespace ZenEditor.App.Plugins.Contributions
             });
             _commands.Register(new CommandDescriptor
             {
+                Id = "Terrain.FoliageTool",
+                Title = "Terrain Foliage Brush",
+                Category = "Terrain",
+                ExternallyInvocable = true,
+                Execute = _ => _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = FoliageBrushContribution.Target }),
+            });
+            _commands.Register(new CommandDescriptor
+            {
                 Id = "Terrain.NextPaintAttribute",
                 Title = "Terrain Paint Tool: Next Attribute",
                 Category = "Terrain",
                 ExternallyInvocable = true,
                 Execute = _ =>
                 {
-                    byte next = (byte)(_viewport.TerrainBrush.Target % TerrainAsset.WorldDataPaintCount + 1);
-                    _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = next });
+                    // 属性表(§13.11)の並びで次へ(Vector2 は 2 スロットでも 1 つ)。
+                    int index = TerrainAttributeChoices.IndexOfSlot(TerrainAttributes.Current, _viewport.TerrainBrush.Target - 1);
+                    int slot = TerrainAttributeChoices.SlotOfIndex(TerrainAttributes.Current, index + 1);
+                    _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = (byte)(slot + 1) });
                 },
             });
             // [ / ](ビューポート内はランタイムが転送)= 半径を 1 段(×1.25)小さく / 大きく。

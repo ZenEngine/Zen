@@ -32,6 +32,24 @@ Texture2D<float4> materialTexture2D(uint packedRef)
     return handle;
 }
 
+// Material Parameter Collection の参照欄(ZnRenderer/MaterialCollectionBuffer.h のパック: 下位 20bit = コレクション
+// バッファの bindless raw SRV index / 上位 12bit = float4 レジスタ index)。生成マテリアルの Collection Parameter
+// ノードはここへ落ちる。未解決(0xFFFFFFFF = コレクション未ロード/パラメータ名不明)は 0 を返す
+// (テクスチャと違い黙って範囲外を読まない = 値の欠落は「0」として決定的)。
+static const uint kMaterialCollectionSrvMask = 0x000FFFFFu;
+static const uint kMaterialCollectionRegisterShift = 20u;
+
+public float4 loadCollectionParameter(uint packedRef)
+{
+    if (packedRef == 0xFFFFFFFFu)
+    {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)(packedRef & kMaterialCollectionSrvMask);
+    ByteAddressBuffer registers = handle;
+    return registers.Load<float4>((packedRef >> kMaterialCollectionRegisterShift) * 16u);
+}
+
 // bindless SRV index を Texture2D として解決し、パックされたサンプラでサンプルする。
 // 生成マテリアルの Texture Sample ノードのうち **UV をグラフで加工したもの**はここへ落ちる
 // (暗黙のスクリーン微分。ラスタ経路では正確・VisBuffer リゾルブでは三角形境界の近似=既知の残課題。
@@ -230,6 +248,16 @@ public interface IMaterial
     float evalFoliageTranslucency(SurfaceContext ctx, ParameterType params)
     {
         return -1.0;
+    }
+
+    // クリアコートシェーディングモデル(Docs/Design/ClearCoat.md)。x < 0 = 非対応。
+    // x = コートの量 0..1(被覆・マスク)/ y = コートの粗さ 0..1(下地の Roughness とは独立)。
+    // 消費テンプレートは G-Buffer0 alpha = 192/255 の印と G-Buffer2 の b/a へ符号化し(ZnShaders.Shading.ClearCoat)、
+    // ライティングが F0 = 0.04 の 2 つ目の GGX ローブを重ね、下地を (1 - Fc) で減衰する。
+    // Shading Model = Clear Coat の生成マテリアルだけが上書きする。
+    float2 evalClearCoat(SurfaceContext ctx, ParameterType params)
+    {
+        return float2(-1.0, 0.0);
     }
 
     MaterialSurface evalSurface(SurfaceContext ctx, ParameterType params);

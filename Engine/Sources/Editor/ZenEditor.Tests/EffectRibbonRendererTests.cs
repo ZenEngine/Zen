@@ -19,7 +19,7 @@ namespace ZenEditor.Tests
     {
         private static readonly EffectModuleLibrary Library = EffectModuleLibrary.Load();
 
-        private static EffectRenderer Ribbon() => new() { Kind = EffectRendererKind.Ribbon, SizeScale = 0.5f, RibbonUvTiles = 4f, Lit = true };
+        private static EffectRenderer Ribbon() => new() { Kind = EffectRendererKind.Ribbon, SizeScale = 0.5f, RibbonUvTiles = 4f, Lighting = EffectLightingMode.PerPixel };
 
         [Fact]
         public void RibbonPart_MustFitOneSortGroup()
@@ -46,7 +46,7 @@ namespace ZenEditor.Tests
                 return;
             }
             EffectAsset asset = EffectPresets.MovingSmoke();
-            asset.Parts[0].Renderers[0].Lit = true;
+            asset.Parts[0].Renderers[0].Lighting = EffectLightingMode.PerParticle;
             asset.Parts[0].Renderers.Add(Ribbon());
             string output = Path.Combine(Path.GetTempPath(), "ZenEffectRibbonTest", "ribbon.cooked.znasset");
             EffectCompileResult? result = EffectCooker.CookToFile(
@@ -55,7 +55,9 @@ namespace ZenEditor.Tests
             Assert.False(result!.HasErrors, string.Join("\n", result.Diagnostics));
 
             var writer = EffectCooker.Build(asset, result, new List<AssetFile.BulkChunkData>());
-            Assert.Equal(1u, writer.Renderers[0].Lit);
+            Assert.Equal(1u, writer.Renderers[0].Lit); // PerParticle
+            Assert.Equal(2u, writer.Renderers[1].Lit); // PerPixel
+            Assert.Equal((uint)result.Parts[0].Plan.FindAttribute(EffectStandardAttributes.LitColor)!.DisplayOffset, writer.Parts[0].DisplayLitColor);
             Assert.Equal(2u, writer.Renderers[1].Kind);
             Assert.Equal(4f, writer.Renderers[1].UvTiles);
             Assert.Equal(0.5f, writer.Renderers[1].SizeScale);
@@ -68,19 +70,20 @@ namespace ZenEditor.Tests
         public void Toml_RoundTripsRibbonAndLit()
         {
             EffectAsset asset = EffectPresets.MovingSmoke();
-            asset.Parts[0].Renderers[0].Lit = true;
+            asset.Parts[0].Renderers[0].Lighting = EffectLightingMode.PerParticle;
             asset.Parts[0].Renderers.Add(Ribbon());
             string text = EffectToml.Write(asset, Library);
             Assert.Contains("kind = \"ribbon\"", text);
-            Assert.Contains("lit = true", text);
+            Assert.Contains("lighting = \"per_particle\"", text);
+            Assert.Contains("lighting = \"per_pixel\"", text);
             Assert.Contains("uv_tiles = 4.0", text);
             var diagnostics = new List<EffectDiagnostic>();
             EffectAsset? read = EffectToml.Read(text, diagnostics);
             Assert.True(read != null, string.Join("\n", diagnostics));
-            Assert.True(read!.Parts[0].Renderers[0].Lit);
+            Assert.Equal(EffectLightingMode.PerParticle, read!.Parts[0].Renderers[0].Lighting);
             EffectRenderer ribbon = read.Parts[0].Renderers[1];
             Assert.Equal(EffectRendererKind.Ribbon, ribbon.Kind);
-            Assert.True(ribbon.Lit);
+            Assert.Equal(EffectLightingMode.PerPixel, ribbon.Lighting);
             Assert.Equal(4f, ribbon.RibbonUvTiles);
             Assert.Equal(text, EffectToml.Write(read, Library));
         }

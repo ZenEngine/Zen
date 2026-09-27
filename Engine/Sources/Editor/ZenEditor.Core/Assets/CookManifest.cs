@@ -4,23 +4,23 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>cook が実際に開いたソース依存 1 件(パス+内容ハッシュ = <see cref="AssetHash"/>)。</summary>
-    public readonly record struct CookSourceDependency(string Path, string Hash);
-
     /// <summary>
     /// cook マニフェスト(AssetSystemV2 §6 実行規律 3)。cooked の隣に `.cookmanifest` として保存する。
     /// - <b>staticKey</b>: cook 前に確定する入力(コンテナ版数/SchemaVersion/builder+stamp/設定/profile/ソース hash)
-    /// - <b>dependencies</b>: cook 中に**実際に開かれた**ソース依存(自動記録。BakedSources の手動申告は廃止)
+    /// - <b>dependencies</b>: cook 中に**実際に開かれた/開こうとした**ソース依存(自動記録。BakedSources の手動申告は廃止)。
+    ///   種類(パス/Asset)× 状態(Present/Missing)。鍵は機械横断(<see cref="CookDependencyLocator"/>)。
     /// - <b>productHash</b>: 成果物の内容ハッシュ(派生キャッシュのキー逆引き・索引(N6)の入力)
-    /// 鮮度 = staticKey 一致 ∧ 依存の現在ハッシュが記録と一致。
+    /// 鮮度 = staticKey 一致 ∧ 依存の現在の状態+ハッシュが記録と一致(観測できない依存 = Unknown = 不一致)。
+    /// 形式版を上げると旧マニフェストは読めない = stale 扱い(旧形式が Present で通ることはない)。
     /// </summary>
     public sealed class CookManifest
     {
         public const string Extension = ".cookmanifest";
-        private const int FormatVersion = 1;
+        private const int FormatVersion = 2; // v2: 依存に Kind/Key/State(不在の記録+仮想パス鍵)
 
         public int Version { get; set; } = FormatVersion;
         public string StaticKey { get; set; } = string.Empty;
@@ -30,8 +30,20 @@ namespace ZenEditor.Core.Assets
 
         public sealed class CookDependencyEntry
         {
-            public string Path { get; set; } = string.Empty;
+            [JsonConverter(typeof(JsonStringEnumConverter))]
+            public CookDependencyKind Kind { get; set; }
+
+            /// <summary>機械横断の鍵(パス依存 = 仮想パス、Asset 依存 = AssetId 文字列)。</summary>
+            public string Key { get; set; } = string.Empty;
+
+            [JsonConverter(typeof(JsonStringEnumConverter))]
+            public CookDependencyState State { get; set; }
+
+            /// <summary>Present のときの内容ハッシュ。Missing は空。</summary>
             public string Hash { get; set; } = string.Empty;
+
+            /// <summary>cook 時に解決した絶対パス(診断用。鍵にも照合にも使わない)。</summary>
+            public string Path { get; set; } = string.Empty;
         }
 
         public static CookManifest Create(
@@ -40,8 +52,11 @@ namespace ZenEditor.Core.Assets
         {
             StaticKey = staticKey,
             Dependencies = dependencies
-                .Select(d => new CookDependencyEntry { Path = d.Path, Hash = d.Hash })
-                .OrderBy(d => d.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(d => new CookDependencyEntry
+                {
+                    Kind = d.Kind, Key = d.Key, State = d.State, Hash = d.Hash, Path = d.Path,
+                })
+                .OrderBy(d => d.Kind).ThenBy(d => d.Key, StringComparer.OrdinalIgnoreCase)
                 .ToList(),
             ProductHash = productHash,
             Warnings = warnings.ToList(),
@@ -70,37 +85,97 @@ namespace ZenEditor.Core.Assets
                 new JsonSerializerOptions { WriteIndented = true }));
         }
 
-        /// <summary>記録した依存が現在も同じ内容か(1 つでも変化/消失で false=再 cook)。</summary>
-        public bool DependenciesStillMatch()
+        /// <summary>記録した依存が現在も同じ状態・内容か(1 つでも変化/消失/出現/観測不能で false=再 cook)。</summary>
+        public bool DependenciesStillMatch(CookDependencyLocator locator) => DependenciesStillMatch(Dependencies, locator);
+
+        /// <summary>
+        /// 記録済み依存列の照合(エディタの cook-on-resolve と CLI の closure が**この 1 本**を使う。
+        /// 複製を作らない = 片方だけ三状態化されて判定がずれる事故を防ぐ)。
+        /// Present→変化/消失、Missing→出現、いずれの依存も観測できない(Unknown)なら false。
+        /// </summary>
+        public static bool DependenciesStillMatch(IEnumerable<CookDependencyEntry> dependencies, CookDependencyLocator locator)
         {
-            foreach (CookDependencyEntry dependency in Dependencies)
+            foreach (CookDependencyEntry dependency in dependencies)
             {
-                try
+                CookDependencyObservation observed = ObserveCurrent(dependency, locator, out string hash);
+                bool same = observed switch
                 {
-                    if (!string.Equals(HashFileHex(dependency.Path), dependency.Hash, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return false;
-                    }
-                }
-                catch (IOException)
+                    CookDependencyObservation.Present => dependency.State == CookDependencyState.Present
+                        && string.Equals(hash, dependency.Hash, StringComparison.OrdinalIgnoreCase),
+                    CookDependencyObservation.Missing => dependency.State == CookDependencyState.Missing,
+                    _ => false, // Unknown = 観測失敗 = 再利用不可(Missing ではない)
+                };
+                if (!same)
                 {
-                    return false; // 読めない = 変化扱い(安全側)
+                    return false;
                 }
             }
             return true;
         }
 
         /// <summary>
-        /// 完全 BuildKey = Hash(staticKey + 依存のパス:ハッシュ列)。派生キャッシュ(BuildKey→ContentHash)のキー。
-        /// 依存が 1 つでも違えば別ビルド(決定性が前提=同キー同バイト列)。
+        /// 前回記録した依存集合を現在の状態で観測し直し、派生キャッシュ照会用の候補 BuildKey を作る。
+        /// 1 つでも観測できない(Unknown)なら候補は作れない(false)。集合が変わっていればキーが未知になり
+        /// 自然に外れる(誤ヒットしない)。
+        /// </summary>
+        public static bool TryComputeCurrentBuildKey(
+            string staticKey, IEnumerable<CookDependencyEntry> previous, CookDependencyLocator locator, out string buildKey)
+        {
+            buildKey = string.Empty;
+            var current = new List<CookDependencyEntry>();
+            foreach (CookDependencyEntry dependency in previous)
+            {
+                CookDependencyObservation observed = ObserveCurrent(dependency, locator, out string hash);
+                if (observed == CookDependencyObservation.Unknown)
+                {
+                    return false;
+                }
+                current.Add(new CookDependencyEntry
+                {
+                    Kind = dependency.Kind,
+                    Key = dependency.Key,
+                    State = observed == CookDependencyObservation.Present
+                        ? CookDependencyState.Present : CookDependencyState.Missing,
+                    Hash = hash,
+                    Path = dependency.Path,
+                });
+            }
+            buildKey = ComputeBuildKey(staticKey, current);
+            return true;
+        }
+
+        private static CookDependencyObservation ObserveCurrent(
+            CookDependencyEntry dependency, CookDependencyLocator locator, out string hash)
+        {
+            string? absolute = dependency.Kind == CookDependencyKind.Asset
+                ? (AssetId.TryParse(dependency.Key, out AssetId id) ? locator.ResolveAsset(id) : null)
+                : locator.ToAbsolutePath(dependency.Key);
+            if (absolute == null && dependency.Kind == CookDependencyKind.Path)
+            {
+                // 鍵をこの機械で解決できない(ルート未構成)= 観測失敗。不在と断定しない。
+                hash = string.Empty;
+                return CookDependencyObservation.Unknown;
+            }
+            return CookDependencyLocator.Observe(absolute, out hash);
+        }
+
+        /// <summary>
+        /// 完全 BuildKey = Hash(staticKey + 依存の 種類/鍵/状態/ハッシュ 列)。派生キャッシュ(BuildKey→ContentHash)のキー。
+        /// 依存が 1 つでも違えば別ビルド(決定性が前提=同キー同バイト列)。鍵は機械横断の仮想パス
+        /// (絶対パスを混ぜない = 別ドライブ/別マシンで同じ鍵)。区切りは US(0x1F)+LF で一意に符号化する。
         /// </summary>
         public static string ComputeBuildKey(string staticKey, IEnumerable<CookDependencyEntry> dependencies)
         {
+            const char unit = '\u001F';
             var builder = new StringBuilder(staticKey);
             foreach (CookDependencyEntry dependency in dependencies
-                .OrderBy(d => d.Path, StringComparer.OrdinalIgnoreCase))
+                .OrderBy(d => d.Kind).ThenBy(d => d.Key, StringComparer.OrdinalIgnoreCase))
             {
-                builder.Append('\n').Append(dependency.Path.ToLowerInvariant()).Append(':').Append(dependency.Hash);
+                builder.Append('\n')
+                    .Append(dependency.Kind == CookDependencyKind.Asset ? "asset" : "path").Append(unit)
+                    .Append(dependency.Key.ToLowerInvariant()).Append(unit)
+                    .Append(dependency.State == CookDependencyState.Missing ? "missing" : "present").Append(unit)
+                    .Append(dependency.Hash.ToUpperInvariant());
             }
             return AssetHash.OfStringHex(builder.ToString());
         }
@@ -166,7 +241,7 @@ namespace ZenEditor.Core.Assets
         /// 内容一致 ∧ 封筒が読める ∧ bulk(cas/)が解決できる。**ファイル時刻は見ない**(コピー/チェックアウトで
         /// 揃うと旧形式の cooked が「最新」に化ける)。マニフェスト無し = 鮮度不明 = stale(安全側)。
         /// </summary>
-        public static bool IsProductFresh(string outputPath, string staticKey)
+        public static bool IsProductFresh(string outputPath, string staticKey, CookDependencyLocator locator)
         {
             if (!File.Exists(outputPath))
             {
@@ -174,7 +249,7 @@ namespace ZenEditor.Core.Assets
             }
             CookManifest? manifest = TryLoad(outputPath + Extension);
             return manifest != null && manifest.StaticKey == staticKey
-                && manifest.DependenciesStillMatch()
+                && manifest.DependenciesStillMatch(locator)
                 && AssetFile.TryReadHeader(outputPath, out AssetFileHeader header)
                 && AssetFile.BulkChunksResolvable(outputPath, header);
         }

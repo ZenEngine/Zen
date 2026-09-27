@@ -20,6 +20,7 @@ namespace ZenEditor.Tests
     public class AssetPathResolverTests : IDisposable
     {
         private readonly string _root;
+        private readonly List<string> _extraRoots = new();
 
         public AssetPathResolverTests()
         {
@@ -35,6 +36,10 @@ namespace ZenEditor.Tests
         public void Dispose()
         {
             try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+            foreach (string extra in _extraRoots)
+            {
+                try { Directory.Delete(extra, recursive: true); } catch (IOException) { }
+            }
         }
 
         //--- fakes ---------------------------------------------------------------------------
@@ -108,6 +113,36 @@ namespace ZenEditor.Tests
         }
 
         //--- 構成ヘルパ ----------------------------------------------------------------------
+
+        private sealed record Rig(
+            AssetPathResolver Resolver, FakeRegistry Registry, FakeMount Mount, HookCooker Cooker, AssetId Id, string FinalPath);
+
+        /// <summary>登録済みソース(<paramref name="root"/>/source.znasset)に対する resolver 一式(セッション開始の模擬)。</summary>
+        private static Rig MakeRig(string root, AssetId id, bool writeSource)
+        {
+            var types = new AssetTypeRegistry();
+            var cooker = new HookCooker(types) { CurrentId = id };
+            var registry = new FakeRegistry();
+            var mount = new FakeMount();
+            AssetTypeId wireId = AssetTypeId.Of(typeof(CookedTestAsset));
+            string sourcePath = Path.Combine(root, "source.znasset");
+            if (writeSource)
+            {
+                File.WriteAllText(sourcePath, "dummy-source");
+            }
+            registry.Records[id] = new AssetRecord("/Game/Test", id, wireId);
+            mount.Map["/Game/Test"] = sourcePath;
+            types.RegisterType(new AssetTypeDescriptor
+            {
+                Type = typeof(CookedTestAsset),
+                DisplayName = "CookedTest",
+                Cooker = new DirectCooker { Inner = cooker },
+                RuntimeUsesCookedOutput = true,
+            });
+            var resolver = new AssetPathResolver(registry, mount, types, new LogService());
+            string finalPath = Path.GetFullPath(Path.Combine(EditorPaths.IntermediateDir, "Cooked", id + ".znasset"));
+            return new Rig(resolver, registry, mount, cooker, id, finalPath);
+        }
 
         private (AssetPathResolver Resolver, FakeRegistry Registry, HookCooker Cooker, AssetId Id, string FinalPath)
             MakeResolver()
@@ -290,6 +325,178 @@ namespace ZenEditor.Tests
             var resolver = new AssetPathResolver(registry, mount, types, new LogService());
             string finalPath = Path.GetFullPath(Path.Combine(EditorPaths.IntermediateDir, "Cooked", id + ".znasset"));
             return (resolver, registry, cooker, id, finalPath);
+        }
+
+        //--- 不在依存の記録(AssetSystemV2 §6「不在も入力」・実装順 2) ------------------------------
+
+        private static readonly AssetId s_depId = new(0xAAAA, 0xBBBB);
+
+        [Fact]
+        public void Resolve_MissingAssetDependency_NoRecookWhileAbsent_RecookWhenItAppears()
+        {
+            var id = new AssetId(0x1111, 0x2222);
+            Rig rig = MakeRig(_root, id, writeSource: true);
+            rig.Cooker.OnCook = ctx =>
+            {
+                _ = ctx.OpenDependencySource(s_depId); // 未登録 → null(不在として記録される)
+                return HookCooker.WriteValidTo(ctx, id);
+            };
+
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(1, rig.Cooker.CookCount);
+
+            // 1) 不在のまま → 再 cook しない
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(1, rig.Cooker.CookCount);
+            CookManifest? manifest = CookManifest.TryLoad(rig.FinalPath + CookManifest.Extension);
+            Assert.NotNull(manifest);
+            CookManifest.CookDependencyEntry missing = Assert.Single(manifest!.Dependencies);
+            Assert.Equal(CookDependencyKind.Asset, missing.Kind);
+            Assert.Equal(CookDependencyState.Missing, missing.State);
+            Assert.Equal(s_depId.ToString(), missing.Key);
+
+            // 2) 参照先が登録された → 「無かったものが現れた」= stale → 再 cook
+            string depPath = Path.Combine(_root, "dep.znasset");
+            File.WriteAllText(depPath, "dep-v1");
+            rig.Registry.Records[s_depId] = new AssetRecord("/Game/Dep", s_depId, AssetTypeId.Of(typeof(CookedTestAsset)));
+            rig.Mount.Map["/Game/Dep"] = depPath;
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(2, rig.Cooker.CookCount);
+            manifest = CookManifest.TryLoad(rig.FinalPath + CookManifest.Extension);
+            CookManifest.CookDependencyEntry present = Assert.Single(manifest!.Dependencies);
+            Assert.Equal(CookDependencyState.Present, present.State);
+            Assert.Equal(CookManifest.HashFileHex(depPath), present.Hash);
+
+            // 4) 存在していた依存が消えた → stale。ただし「不在で焼いた」1) の成果物が派生キャッシュにあり、
+            //    候補 BuildKey(状態=Missing)が一致するので cook せずそれを復元する(不在も入力=同じ入力なら同じ出力)。
+            rig.Registry.Records.Remove(s_depId);
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(2, rig.Cooker.CookCount);
+            manifest = CookManifest.TryLoad(rig.FinalPath + CookManifest.Extension);
+            Assert.Equal(CookDependencyState.Missing, Assert.Single(manifest!.Dependencies).State);
+
+            // 派生キャッシュを空にすれば本当に再 cook される(stale 判定そのものの確認)
+            Directory.Delete(DerivedDataCache.Root, recursive: true);
+            rig.Registry.Records[s_depId] = new AssetRecord("/Game/Dep", s_depId, AssetTypeId.Of(typeof(CookedTestAsset)));
+            File.WriteAllText(depPath, "dep-v2");
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(3, rig.Cooker.CookCount);
+        }
+
+        [Fact]
+        public void Resolve_MissingPathDependency_DetectedAcrossRestart()
+        {
+            var id = new AssetId(0x1111, 0x2222);
+            string optional = Path.Combine(_root, "optional.inc");
+            Func<AssetCookContext, AssetCookResult> cook = ctx =>
+            {
+                _ = ctx.TryOpenSource(optional, out _); // あれば使う任意ファイル(無ければ Missing 記録)
+                return HookCooker.WriteValidTo(ctx, id);
+            };
+
+            Rig first = MakeRig(_root, id, writeSource: true);
+            first.Cooker.OnCook = cook;
+            Assert.True(first.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(1, first.Cooker.CookCount);
+
+            // 3a) 再起動(新 resolver・メモリキャッシュ無し)・不在のまま → マニフェスト照合で再 cook しない
+            Rig restarted = MakeRig(_root, id, writeSource: false);
+            restarted.Cooker.OnCook = cook;
+            Assert.True(restarted.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(0, restarted.Cooker.CookCount);
+
+            // 3b) エディタ停止中にファイルが追加された(= 起動イベントは来ない)→ 再起動後の照合だけで検知
+            File.WriteAllText(optional, "now-present");
+            Rig afterAdd = MakeRig(_root, id, writeSource: false);
+            afterAdd.Cooker.OnCook = cook;
+            Assert.True(afterAdd.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(1, afterAdd.Cooker.CookCount);
+
+            // 記録の鍵は絶対パスではなく機械横断の仮想パス(project:/…)
+            CookManifest? manifest = CookManifest.TryLoad(afterAdd.FinalPath + CookManifest.Extension);
+            CookManifest.CookDependencyEntry entry = Assert.Single(manifest!.Dependencies);
+            Assert.Equal("project:/optional.inc", entry.Key);
+            Assert.Equal(CookDependencyState.Present, entry.State);
+        }
+
+        [Fact]
+        public void Resolve_UnobservableDependency_IsUnknown_NotRecordedAsMissing()
+        {
+            var id = new AssetId(0x1111, 0x2222);
+            string nested = Path.Combine(_root, "nested.bin");
+            File.WriteAllText(nested, "nested-v1");
+            Rig rig = MakeRig(_root, id, writeSource: true);
+            rig.Cooker.OnCook = ctx =>
+            {
+                _ = ctx.OpenSource(nested);
+                return HookCooker.WriteValidTo(ctx, id);
+            };
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(1, rig.Cooker.CookCount);
+            string manifestPath = rig.FinalPath + CookManifest.Extension;
+            string manifestBefore = File.ReadAllText(manifestPath);
+
+            // 5) 依存を「開けない」状態にする(同名ディレクトリ = FileStream が UnauthorizedAccessException)。
+            //    観測失敗 = Unknown: 再利用しない(cook は試みる)が、Missing とは記録しない。
+            File.Delete(nested);
+            Directory.CreateDirectory(nested);
+            Assert.False(rig.Resolver.TryResolve(id, out _, out _)); // cooker が読めず失敗 → 未解決
+            Assert.Equal(2, rig.Cooker.CookCount);
+            Assert.Equal(manifestBefore, File.ReadAllText(manifestPath)); // 記録は一切書き換わっていない
+
+            // 拒否が解消(同じ内容で復元)→ 元の記録で新鮮と判定され、再 cook しない
+            Directory.Delete(nested);
+            File.WriteAllText(nested, "nested-v1");
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(2, rig.Cooker.CookCount);
+        }
+
+        [Fact]
+        public void BuildKey_IsIdenticalAfterWorkspaceRelocation_DerivedCacheHits()
+        {
+            var id = new AssetId(0x1111, 0x2222);
+            string nested = Path.Combine(_root, "Sub", "nested.bin");
+            Directory.CreateDirectory(Path.GetDirectoryName(nested)!);
+            File.WriteAllText(nested, "nested-v1");
+            Rig rig = MakeRig(_root, id, writeSource: true);
+            rig.Cooker.OnCook = ctx =>
+            {
+                _ = ctx.OpenSource(Path.Combine(EditorPaths.ProjectDir, "Sub", "nested.bin"));
+                return HookCooker.WriteValidTo(ctx, id);
+            };
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            CookManifest manifestA = CookManifest.TryLoad(rig.FinalPath + CookManifest.Extension)!;
+            string keyA = CookManifest.ComputeBuildKey(manifestA.StaticKey, manifestA.Dependencies);
+            Assert.DoesNotContain(_root.ToLowerInvariant(), keyA.ToLowerInvariant());
+            Assert.All(manifestA.Dependencies, d => Assert.StartsWith("project:/", d.Key));
+
+            // ワークスペース丸ごと別の場所へ(別ドライブ/別マシンの模擬)。cooked 本体だけ消して復元経路を通す。
+            string rootB = Path.Combine(Path.GetTempPath(), "zen-resolver-B-" + Guid.NewGuid().ToString("N"));
+            _extraRoots.Add(rootB);
+            CopyDirectory(_root, rootB);
+            EditorPaths.ConfigureForProject(rootB, Path.Combine(rootB, "Test.znproj"));
+            Rig rigB = MakeRig(rootB, id, writeSource: false);
+            rigB.Cooker.OnCook = rig.Cooker.OnCook;
+            File.Delete(rigB.FinalPath);
+
+            Assert.True(rigB.Resolver.TryResolve(id, out string pathB, out _));
+            Assert.Equal(0, rigB.Cooker.CookCount); // 鍵が同一なので派生キャッシュから復元(cook しない)
+            Assert.StartsWith(rootB, pathB, StringComparison.OrdinalIgnoreCase);
+            CookManifest manifestB = CookManifest.TryLoad(pathB + CookManifest.Extension)!;
+            Assert.Equal(keyA, CookManifest.ComputeBuildKey(manifestB.StaticKey, manifestB.Dependencies));
+        }
+
+        private static void CopyDirectory(string from, string to)
+        {
+            Directory.CreateDirectory(to);
+            foreach (string file in Directory.GetFiles(from))
+            {
+                File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
+            }
+            foreach (string dir in Directory.GetDirectories(from))
+            {
+                CopyDirectory(dir, Path.Combine(to, Path.GetFileName(dir)));
+            }
         }
 
         [Fact]
