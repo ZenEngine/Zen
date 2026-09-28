@@ -4,7 +4,8 @@ namespace Zen
 {
     // Intel XeSS 超解像のプラグインモジュール(RenderPipeline ノード "XeSS.Upscaler" + Recipe カスタマイザ + r.XeSS CVar)。
     // Windows(D3D12)専用。Profile/Retail は静的 lib(同じ exe にリンク)、Debug は DLL(モジュラー)。
-    // Entry が ConfigureWin64 でリンクし、Launcher が ModuleManager::LoadModule(u8"XessUpscaler") で起動する。
+    // プラグイン XeSS(../../XeSS.zplugin)の Runtime モジュール: Entry へのリンクと起動時の LoadModule は
+    // PluginCatalog が .zplugin から決める(手書きの参照は置かない)。
     // 既定はオフ(r.XeSS=0)。有効化は `r.XeSS 1`(r.AA 3 = External を含意)。
     [Sharpmake.Generate]
     public class XessUpscalerProject : CommonProject
@@ -21,7 +22,7 @@ namespace Zen
         {
             base.ConfigureAll(conf, target);
 
-            conf.SolutionFolder = "Plugins";
+            conf.SolutionFolder = "Plugins/XeSS";
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 

@@ -12,6 +12,9 @@ namespace Zen
             Name = "Entry";
         }
 
+        // 合成ルート: 採用したプラグインや Editor / Cook のモジュールを知ってよい。
+        public override ModuleRole Role => ModuleRole.App;
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);
@@ -50,6 +53,8 @@ namespace Zen
             conf.AddPrivateDependency<ProjectProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);
+            // 有効なプラグインの Game モジュール(解決結果が真実)。Launcher は生成ヘッダの一覧を LoadModule する。
+            PluginCatalog.LinkEnabledGameModules(conf, target);
 
             // Tracy クライアント実体は Core.dll に同居・export 済み([[cpu-profiling]])。
             // 計装側が参照する tracy::* は Core 経由(TRACY_IMPORTS + Core.dll)で解決されるため、
@@ -60,10 +65,6 @@ namespace Zen
         {
             base.ConfigureWin64(conf, target);
             conf.Options.Add(Options.Vc.Linker.SubSystem.Windows);
-
-            // XeSS 超解像プラグイン(Windows/D3D12 専用)。Launcher が ModuleManager::LoadModule(u8"XessUpscaler") で起動する。
-            // 既定はオフ(r.XeSS=0)なのでリンクするだけでは何も変わらない。
-            conf.AddPrivateDependency<XessUpscalerProject>(target);
 
             // 静的自己登録(CVar/ConsoleCommand/TypeRegistry)の whole-archive はここでは書かない:
             // CommonProject.PostLink() が「EXE がリンクするファーストパーティ static lib は常に whole-archive」

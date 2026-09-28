@@ -37,7 +37,9 @@ namespace zen
 		Paint3 = 13,
 		BiomeId = 14,
 		BiomeWeight = 15,
-		Count = 16,
+		Relief = 16,      // u8(128 中心)
+		SunExposure = 17, // u8
+		Count = 18,
 	};
 	inline constexpr uint32_t kTerrainWorldDataSlotCount{ static_cast<uint32_t>(TerrainWorldDataSlot::Count) };
 
@@ -60,6 +62,8 @@ namespace zen
 		case TerrainWorldDataSlot::Paint3: out = TerrainWorldDataLayer::Paint3; return true;
 		case TerrainWorldDataSlot::BiomeId: out = TerrainWorldDataLayer::BiomeId; return true;
 		case TerrainWorldDataSlot::BiomeWeight: out = TerrainWorldDataLayer::BiomeWeight; return true;
+		case TerrainWorldDataSlot::Relief: out = TerrainWorldDataLayer::Relief; return true;
+		case TerrainWorldDataSlot::SunExposure: out = TerrainWorldDataLayer::SunExposure; return true;
 		default: return false;
 		}
 	}

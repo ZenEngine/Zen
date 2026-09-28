@@ -232,6 +232,12 @@ internal static unsafe class Native
 
     public static void Log(int level, string message)
     {
+        if (Api.Log == null)
+        {
+            // ホスト無し(managed 単体テスト)。ネイティブのログが無いので標準エラーへ。
+            Console.Error.WriteLine(message);
+            return;
+        }
         int byteCount = Encoding.UTF8.GetByteCount(message);
         Span<byte> buffer = byteCount <= 512 ? stackalloc byte[byteCount + 1] : new byte[byteCount + 1];
         Encoding.UTF8.GetBytes(message, buffer);

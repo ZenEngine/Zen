@@ -48,6 +48,31 @@ namespace Zen
         // null(既定)= 非モジュール(Exe/テスト/Thirdparty)で、常に既定の出力のまま。
         protected virtual string ModuleApiName => null;
 
+        /**
+         * <summary>
+         * モジュールの役割(依存してよい先を決める。Zen.Architecture.sharpmake.cs / Docs/Design/Plugins.md §4)。
+         * 既定: Thirdparty = External、Tools/ と Shaders/ = Tool、名前が *Tests = Test、それ以外 = Game(最も厳しい)。
+         * Integration / Editor / Cook / App は各 .sharpmake.cs が override して宣言する。
+         * </summary>
+         */
+        public virtual ModuleRole Role
+        {
+            get
+            {
+                string path = SharpmakeCsPath.Replace('\\', '/') + "/";
+                if (path.IndexOf("/Thirdparty/", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return ModuleRole.External;
+                }
+                if (path.IndexOf("/Tools/", StringComparison.OrdinalIgnoreCase) >= 0
+                    || path.IndexOf("/Shaders/", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return ModuleRole.Tool;
+                }
+                return Name.EndsWith("Tests", StringComparison.Ordinal) ? ModuleRole.Test : ModuleRole.Game;
+            }
+        }
+
         protected static string HostToolsTargetPath => Path.Combine(Globals.OutputDirectory, "tools");
 
         protected static void UseHostToolsTargetPath(Configuration conf)
@@ -342,7 +367,7 @@ namespace Zen
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (Configuration dependency in conf.ResolvedDependencies)
                 {
-                    // 対象=自作モジュール(Sources 配下の CommonProject 派生)のみ。Thirdparty(Tracy/GoogleTest/
+                    // 対象=自作モジュール(Sources / Plugins 配下の CommonProject 派生)のみ。Thirdparty(Tracy/GoogleTest/
                     // ImGui 等)はアンカーを持たない。[Export] 系(Slang/NetHost)は Output=None で自然に外れる。
                     if (dependency.Output == Configuration.OutputType.Lib
                         && dependency.Project is CommonProject

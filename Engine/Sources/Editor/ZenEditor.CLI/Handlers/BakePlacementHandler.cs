@@ -32,9 +32,9 @@ namespace ZenEditor.CLI.Handlers
             var options = new PlacementBakeOptions
             {
                 LevelPath = request.LevelPath,
-                Biomes = string.IsNullOrWhiteSpace(request.Biomes)
+                VegetationSets = string.IsNullOrWhiteSpace(request.VegetationSets)
                     ? Array.Empty<string>()
-                    : request.Biomes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                    : request.VegetationSets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
                 Terrain = request.Terrain,
                 Out = request.Out,
                 Full = request.Full,

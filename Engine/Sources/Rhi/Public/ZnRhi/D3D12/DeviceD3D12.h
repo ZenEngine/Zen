@@ -225,6 +225,13 @@ namespace zen::rhi
 		[[nodiscard]] bool QueryLocalVideoMemory(uint64_t& outBudgetBytes, uint64_t& outUsageBytes) const;
 
 		/**
+		* 今フレームのビデオメモリ状況(BeginFrame で 1 回確定した値)。予算に反応する側(内部解像度の自動制限など)は
+		* これを読む。OS の予算変更通知(RegisterVideoMemoryBudgetChangeNotificationEvent)を受けたフレームは
+		* DXGI を直接照会した最新値になり、budgetChangeCount が進む。
+		*/
+		[[nodiscard]] const VideoMemoryStatus& GetVideoMemoryStatus() const noexcept { return _videoMemoryStatus; }
+
+		/**
 		* GPU メモリ統計(D3D12MA のヒープタイプ別 確保量/ブロック量/アロケーション数 + 予算 + トランジェントリング)を
 		* LogRhiMemory へ Info で出力する。予算超過の警告時に自動で呼ばれるほか、任意のタイミングで呼んでよい
 		* (CalculateStatistics は全ブロックを走査するので毎フレームは避ける)。
@@ -242,8 +249,12 @@ namespace zen::rhi
 		// ヒープとPlacedリソース(メモリエイリアシング用)
 		//------------------------------------------------------------------
 
-		/** GPUオンリーのヒープを作成する。全リソースタイプを配置可能(ResourceHeapTier2前提)。 */
-		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, const char8_t* debugName = nullptr);
+		/**
+		* GPUオンリーのヒープを作成する。全リソースタイプを配置可能(ResourceHeapTier2前提)。
+		* 用途フラグの無いヒープなので OS は中身を知らない。RT/UAV を置くなら priority = High を渡すこと。
+		*/
+		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, ResidencyPriority priority = ResidencyPriority::Normal,
+			const char8_t* debugName = nullptr);
 		void DestroyHeap(HeapHandle handle);
 
 		[[nodiscard]] MemoryRequirements GetTextureMemoryRequirements(const TextureDesc& desc) const;
@@ -513,6 +524,11 @@ namespace zen::rhi
 		* (Allocation は Allocator より先に解放されなければならない)。
 		*/
 		TRefCountPtr<D3D12MA::Allocator> _allocator{};
+		/**
+		* RT/DSV/UAV テクスチャ用の常駐優先度 High のプール(既定プールには優先度を指定できないため分ける)。
+		* スロット/遅延解放より前・アロケータより後に宣言する = 中の Allocation より後、アロケータより先に破棄される。
+		*/
+		TRefCountPtr<D3D12MA::Pool> _gpuWrittenTexturePool{};
 
 		std::unique_ptr<CommandQueueD3D12> _queues[static_cast<uint8_t>(CommandQueueType::Count)];
 
@@ -545,8 +561,16 @@ namespace zen::rhi
 
 		// ビデオメモリ予算監視(BeginFrame で照会し、超過時に警告)。
 		void CheckVideoMemoryBudget();
+		/**
+		* 大きい確保(LargeAllocationWarnBytes 以上)で予算を超えるなら、名前付きで警告する(何が溢れさせたかの特定用)。
+		* countedInUsage = 確保済みで使用量に含まれている(D3D12MA 経由)。false = これから作る生ヒープ。
+		*/
+		void WarnIfAllocationExceedsBudget(uint64_t sizeInBytes, const char8_t* debugName, bool countedInUsage);
 		bool _videoMemoryOverBudget{ false };   // 直近の予算超過状態(遷移検出用)
 		uint64_t _lastVideoMemoryWarnFrame{ 0 }; // 直近に警告したフレーム(スパム抑止の間引き用)
+		VideoMemoryStatus _videoMemoryStatus{}; // BeginFrame で確定した今フレームの値
+		HANDLE _budgetChangeEvent{ nullptr };   // OS の予算変更通知(自動リセットイベント)
+		DWORD _budgetChangeCookie{ 0 };         // 通知の登録解除用
 
 		// フレームリング。
 		uint64_t _frameCount{ 0 };

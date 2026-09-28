@@ -11,6 +11,9 @@ namespace Zen
             Name = "Mesh";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。MeshDescriptor(オーサリング側のメッシュ)。
+        public override ModuleRole Role => ModuleRole.Cook;
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);

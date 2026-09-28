@@ -14,6 +14,9 @@ namespace zen
 	* テクスチャ: GPUヒープをOffsetAllocatorで時分割し、Placedリソースとして配置する。
 	*   フレーム内で寿命が重ならないリソースは同じメモリにエイリアスされる。
 	*   Placedテクスチャ自体は(ヒープ, オフセット, Desc)でキャッシュされ、定常状態では生成コストゼロ。
+	*   ヒープは RT/UAV の置き場なので常駐優先度 High で作る(VRAM 不足時に退避されにくくする)。
+	*   割り当てが FramesUntilHeapRelease フレーム続けて無いヒープは破棄する(リサイズ等で増えたヒープが残り続けて
+	*   VRAM 予算を圧迫しないように)。破棄したヒープの index は空きスロットとして次の新規ヒープが再利用する。
 	*
 	* バッファ: Descマッチの単純なプール(エイリアシング対象外)。
 	*/
@@ -77,14 +80,17 @@ namespace zen
 		[[nodiscard]] AcquiredBuffer AcquireBuffer(const rhi::BufferDesc& desc, const char8_t* name);
 		void ReleaseBuffer(rhi::BufferHandle handle, rhi::PipelineAccess lastAccess);
 
-		/** フレーム終わりに呼ぶ。キャッシュのエージングとアクセス履歴の繰り越しを行う。 */
+		/** フレーム終わりに呼ぶ。キャッシュのエージング・アクセス履歴の繰り越し・使われないヒープの破棄を行う。 */
 		void EndFrame();
 
 		//------------------------------------------------------------------
 		// デバッグ・可視化(RenderGraphDebugWindow のヒープレイアウト表示用)
 		//------------------------------------------------------------------
 
+		/** ヒープのスロット数(破棄済みの空きスロットを含む。空きスロットのサイズは 0)。 */
 		[[nodiscard]] uint32_t DebugHeapCount() const noexcept { return static_cast<uint32_t>(_heaps.size()); }
+		/** 生存しているヒープの数。 */
+		[[nodiscard]] uint32_t DebugLiveHeapCount() const noexcept;
 		[[nodiscard]] uint64_t DebugHeapSizeInBytes(uint32_t heapIndex) const noexcept
 		{
 			return heapIndex < _heaps.size()
@@ -97,6 +103,10 @@ namespace zen
 		static constexpr uint64_t PageSizeInBytes{ 64 * 1024 }; // D3D12のPlacedアライメント単位。
 		static constexpr uint32_t DefaultHeapPages{ 2048 };     // 128MB
 		static constexpr uint32_t FramesUntilEviction{ 16 };
+	public:
+		/** 割り当ての無いフレームがこれだけ続いたヒープを破棄する(Placed テクスチャの破棄より長く取る)。 */
+		static constexpr uint32_t FramesUntilHeapRelease{ 64 };
+	private:
 
 		struct TransientHeap final
 		{
@@ -109,6 +119,14 @@ namespace zen
 			rhi::PipelineAccess lastFrameAccessUnion{ rhi::PipelineAccess::Undefined };
 			/** 今グラフ内でこのヒープを解放した最後のバッチ([0]=Graphics, [1]=Compute。0xFFFF = なし)。 */
 			uint16_t releaseBatch[2]{ 0xFFFF, 0xFFFF };
+			/** 未解放の割り当て数。 */
+			uint32_t liveAllocations{ 0 };
+			/** 割り当ての無いフレームが続いた数(FramesUntilHeapRelease で破棄)。 */
+			uint32_t idleFrames{ 0 };
+			/** 今フレームに割り当てがあったか。 */
+			bool usedThisFrame{ false };
+
+			[[nodiscard]] bool IsLive() const noexcept { return heap.IsValid(); }
 		};
 
 		struct TextureAllocation final

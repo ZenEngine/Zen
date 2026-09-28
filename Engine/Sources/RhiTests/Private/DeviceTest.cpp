@@ -30,6 +30,62 @@ namespace zen::test
 		Device().DestroyTexture(texture);
 	}
 
+	// 常駐優先度 High のヒープ・GPU が書くテクスチャ(High プール経由)が作れて、Placed 配置もできること。
+	TEST_F(RhiTest, ResidencyPriorityHeapAndGpuWrittenTextures)
+	{
+		const rhi::HeapHandle heap{ Device().CreateHeap(4ull * 1024 * 1024, rhi::ResidencyPriority::High, u8"DeviceTest.HighHeap") };
+		ASSERT_TRUE(heap.IsValid());
+
+		rhi::TextureCreateDesc desc{};
+		desc.width = 64;
+		desc.height = 64;
+		desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+		desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		desc.debugName = u8"DeviceTest.PlacedOnHighHeap";
+		const rhi::TextureHandle placed{ Device().CreateTexture(desc, heap, 0) };
+		ASSERT_TRUE(placed.IsValid());
+
+		// RT / UAV / DSV / 読み取り専用(既定プール)の各経路。
+		const rhi::TextureUsage usages[]
+		{
+			rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource,
+			rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource,
+			rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination,
+		};
+		for (const rhi::TextureUsage usage : usages)
+		{
+			desc.usage = usage;
+			desc.debugName = u8"DeviceTest.PooledTexture";
+			const rhi::TextureHandle texture{ Device().CreateTexture(desc) };
+			ASSERT_TRUE(texture.IsValid());
+			EXPECT_NE(Device().GetD3D12Resource(texture), nullptr);
+			Device().DestroyTexture(texture);
+		}
+
+		rhi::TextureCreateDesc depthDesc{};
+		depthDesc.width = 64;
+		depthDesc.height = 64;
+		depthDesc.format = rhi::TextureFormat::D32_Float;
+		depthDesc.usage = rhi::TextureUsage::DepthStencil;
+		depthDesc.debugName = u8"DeviceTest.PooledDepth";
+		const rhi::TextureHandle depth{ Device().CreateTexture(depthDesc) };
+		ASSERT_TRUE(depth.IsValid());
+		Device().DestroyTexture(depth);
+
+		Device().DestroyTexture(placed);
+		Device().DestroyHeap(heap);
+	}
+
+	// BeginFrame 後はビデオメモリ状況(OS 予算・使用量)が確定している。
+	TEST_F(RhiTest, VideoMemoryStatusKnownAfterBeginFrame)
+	{
+		Device().BeginFrame();
+		const rhi::VideoMemoryStatus& status{ Device().GetVideoMemoryStatus() };
+		EXPECT_TRUE(status.IsKnown());
+		EXPECT_GT(status.usageBytes, 0u);
+		Device().EndFrame();
+	}
+
 	// DeferUntilRetired: 投入済み GPU 作業の完了後(WaitIdle 内)に呼ばれ、登録直後には呼ばれない。
 	TEST_F(RhiTest, DeferUntilRetiredRunsAfterGpuCompletion)
 	{

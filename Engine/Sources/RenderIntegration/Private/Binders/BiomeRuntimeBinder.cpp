@@ -277,6 +277,7 @@ namespace zen
 						desc.sizeByViabilityMin = static_cast<float>(species.sizeByViabilityMin) * kFixedToFloat;
 						desc.sizeByViabilityMax = static_cast<float>(species.sizeByViabilityMax) * kFixedToFloat;
 						desc.biomeId = layer.biomeId;
+						desc.biomeSlot = layer.biomeLayer; // PlacementWorldDataLayer と GPU 行は同じ番号
 						desc.useOccupancy = true;
 						desc.cullDistance = component.CullDistance();
 						desc.fadeWidth = component.FadeWidth();

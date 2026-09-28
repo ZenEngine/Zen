@@ -105,6 +105,8 @@
 | Curvature | cook 派生(ラプラシアン、符号付き) | R8 | 0.5 m | 局所(ハロ 1) | 稜線/谷 |
 | Flow | cook 派生(D8 累積 → log) | R8 | 4 m | **大域**(全体再計算) | 水路・湿地 |
 | Occlusion / Illumination | cook 派生(方向スキャン AO / 太陽方位 1 方向。走査距離 `scanRange` = 層定数) | R8 | 2 m | 有限(ハロ = scanRange) | 苔・陰地植生 |
+| Relief(§13.19) | cook 派生(高さ − 半径 `ReliefRadius` の正方窓の平均。累積和。128 中心 ±`ReliefRange`) | R8 | 0.5 m | 有限(ハロ = radius) | 尾根・丘の上 / 谷・窪地(坂の向きに無関係) |
+| SunExposure(§13.19) | cook 派生(1 日の太陽の弧 `SunSamples` 個 × max(0, n·L) × 日向。水平線走査 `SunScanRange`) | R8 | 2 m | 有限(ハロ = scanRange + 1) | 日向・日陰の植生、雪 / 乾燥の偏り |
 | Wind | cook 派生(地形勾配からの風向近似)or ペイント | RG8 | 2 m | 局所(ハロ 1)/ペイント | 風下の植生傾き・種選択 |
 | Distance: Water / Road | 派生(スプライン層・海面高度から **R 打ち切り厳密 EDT**) | R8(m の対数) | 1 m | 有限(ハロ = R) | 岸辺・道端 |
 | Distance: Object(占有マスク) | 焼き込み配置の**最終集合**から生成(§6.3 手順 6)。**Runtime tier 専用の入力** | R8 距離 + R8 占有 | 1 m | 有限(ハロ = R) | 草の排他(地表近似) |
@@ -150,9 +152,16 @@
 
 ## 5. バイオームと配置レイヤー(recipe)
 
-### 5.1 バイオーム定義 `BiomeAsset`('BIOM')
-- `{ name, priority, blendRange(m), blendNoise, layers[]: PlacementLayer, colorRamp(tint), windProfile(Trees/Plants/Grasses/Special), surfaceOverrides(層 ID の置換: 落葉層など) }`。
-- 領域指定は 3 通り: **ボリューム**(Entity の箱/凸)・**スプライン**(閉曲線)・**ペイント**(WorldData Biome 層)。cook で Biome 層(ID + 重み)に焼く。重なりは priority、境界は blendRange + ノイズで局所ブレンド(重みは viability に乗る)。
+### 5.1 バイオーム(空間の意味)と植生セット(何が生えるか)— 2026-09-28 分離(§13.18)
+- **バイオーム** = 空間の意味(森・湿地・草原…)。**プロジェクトのバイオーム表**(`Config/Biomes.json`、`ZenEditor.Terrain.TerrainBiomes`)が
+  `{ Attribute(格納する Id 属性), Biomes[]: { Name, Id 1..254, Color, Description } }` を持つ。値は WorldData の u8 に ID で塗る(0 = どのバイオームでもない)。
+  格納 = 属性表の **Id 属性**(例 Ecotope = Paint1)= ブラシ・ボリューム・`terrain.paint --biome` がそのまま使える。空 = 専用 BiomeId 層(塗る道具なし)。
+- **植生セット** `VegetationSetAsset`(型の正典名は保存互換で "Zen.Biome" のまま。ランタイムの `ResBiome` / `BiomeComponent` も据え置き)
+  = `{ name, biome(名前。空 = どこでも), colorRamp(tint), windProfile, layers[]: PlacementLayer }`。同じバイオームに複数のセットを重ねられる。
+- 解決 = cook / 焼きで名前 → 格納層 + ID(`TerrainBiomeTable.Resolve`)→ recipe のレイヤーごとの `biomeId` + `biomeLayer`(v2)。
+  焼き(`BiomeAllows`)と実行時生成(`FoliageScatterGen`)が**最近傍テクセルの一致**で判定(ID は補間しない)。
+  指定があるのに格納層が無い = 値 0 = 置かない(「塗る前は全域に生える」を作らない)。無い名前 = cook / 焼きのエラー(黙って「どこでも」にしない)。
+- 未: 重なりの priority・境界の blendRange + ノイズ(旧 BiomeAsset の欄は読んでいなかった = 削除)・BiomeWeight 層の書き手・スプライン / ボリュームを「バイオーム領域」として持つ専用 UI(今はボリュームの `--biome` / 塗り)。
 
 ### 5.2 配置レイヤー `PlacementLayer`
 ```
@@ -262,7 +271,7 @@ PlacementLayer{
 | 機能 | 内容 |
 |---|---|
 | 地形モード | ツールバー: Sculpt / Paint(層 ID)/ WorldData Paint / Biome Paint / Splines / Patches。編集レイヤーパネル(順序・可視・ロック・alpha)。 |
-| バイオームエディタ | BiomeAsset のレイヤー表(種・viability プリセット or グラフ・footprint・予算・essential)。viability ヒートマップ(GPU バックエンド)を真上地図へ重ねる。 |
+| 植生セットエディタ(旧バイオームエディタ) | VegetationSetAsset のバイオーム(表から選ぶ)+ レイヤー表(種・viability プリセット or グラフ・footprint・予算・essential)。viability ヒートマップ(GPU バックエンド)を真上地図へ重ねる。 |
 | 配置グラフエディタ | Nodify(マテリアルと共有基盤)。プレビュー = 選択セクタの viability 画像。 |
 | 焼き | 「Bake Placement」(dirty セクタ + 依存)/ CLI。進捗はセクタ地図に着色。焼き個体の選択・削除・移動・固定 → 台帳。Pin が予算を超える場合は拒否して理由を表示。 |
 | バジェット | セクタごとの個体数/型数/三角形数/固定個体数を真上地図に着色。上限超過は保存時警告。 |
@@ -635,7 +644,7 @@ PlacementLayer{
   「塗る: Ecotope (Id)」→ ドラッグ = 熱図で縁の硬い一様な帯(値 255)。「Flow」→ +X ドラッグ = Flow.x(slot 12)が帯全体で ~255、
   Flow.y(slot 13)は 128 付近(地表の当たりの揺れで ±の斑 → 向きの基準を半径の 1/4 以上の移動に変更)。
 - **残**: 4 スロットの上限(product / GPU 16 行のうち Paint 4 枚。8 枚化は product 世代更新)・`PlacementLayerDefinition.DensityLayer` の
-  名前参照・属性表の編集 UI の実機目視(DetailPanel の配列行)・Id 属性の凡例(番号 → 色)・BiomeAsset の領域指定を Id 属性で書く。
+  名前参照・属性表の編集 UI の実機目視(DetailPanel の配列行)・Id 属性の凡例(番号 → 色)。~~BiomeAsset の領域指定を Id 属性で書く~~ = §13.18 で実装(バイオーム表の格納属性)。
 
 ### 13.12 地形の操作(op)= MCP / CLI から地形を作って確かめる(2026-09-27 実装)
 AgentOperations.md の判断軸(AI が作業を完了し、自分で確かめられる)で、地形の代表作業「属性を塗る → 層を整える → 道/川を引く → 結果を読む」を
@@ -806,8 +815,67 @@ WorldData ペイント = `ZenEditor.Terrain/TerrainPaintBrush.cs`(同じ重み�
   3. **描画の 1 範囲 = 1 compute パス / フレーム**: (型, セクタ) ごとの範囲にしたので、範囲数 = 型数 × セクタ数。広いワールドではまとめる仕組み(複数セクタを 1 パスで)が要る。World Partition の常駐と一緒に扱う。
   4. ~~描画の余分な全セクタ取り直し~~ **修正済(2026-09-28)**: 原因 = 採用時に適用した描画の準備が、準備の後に引き直されたマテリアルの結線(パラメータ位置 / シェーダコスト)より古かった。描画の型の結線が古いまま残り、次の同期(塗り = 地形の再登録で同じ entity が再同期される)で「型が変わった」と見えて全 16 セクタを取り直していた(1 回約 10 ms)。対処 = 採用時に型を解決し直して準備の署名と比べ、違えば準備を捨てて今の結線で差分を作り直す(`PreparedTypesStillCurrent`)。あわせて解決済みスロットを型の署名に入れた。実機: 塗りでの描画の取り直し 16 セクタ → 0、起動直後の採用も 16 セクタ × 2 → 空の差分(0.09 ms)。塗り → 木(変更 4 セクタ・削除 12 → 1 セクタ)も従来どおり。
 
+### 13.18 バイオームと植生セットの分離(2026-09-28 実装・実機確認済)
+**問題**: `BiomeAsset` が「空間の意味」(priority / blend = 領域の性質)と「何が生えるか」(レイヤー = 中身)を 1 つに持ち、生える場所は
+レイヤーごとの数値 `BiomeId`(255 = どこでも)で WorldData の BiomeId 層と比べていた。その層を書くエディタの道具は無く(ブラシ / ボリューム /
+`terrain.paint` は Paint0..3 の属性だけ)、領域の欄(priority / blendRange / blendNoise)はどこからも読まれていなかった = バイオームは実質死んでいた。
+
+**構造**(§5.1):
+- バイオーム表(`Config/Biomes.json`)= 名前 + ID + 色 + 格納属性。植生セットは `Biome` に名前を書くだけ。
+- recipe v2(`PlacementRecipe.h`): exclusionGroup の後ろの pad の先頭 u8 を `biomeLayer`(格納層)にした。native は v1 も読む(= BiomeId 層固定)。
+  層ハッシュは既定(BiomeId 層)のとき従来どおり = 既存の焼き結果 / 入力ハッシュは変わらない(`PlacementDeterminism` の golden そのまま)。
+- 焼き(`PlacementBake.cpp BiomeAllows`)と GPU 実行時(`FoliageScatterGen.slang` の `gScatter.biomeSlot` = 旧 pad)が格納層を読む。
+- cook の stamp にバイオーム表 + 属性表のハッシュを含めた(設定はアセットでない = 依存記録に乗らない。表を変えると植生セットが再 cook)。
+- 名前の変更(エディタ側): `BiomeAsset` → `VegetationSetAsset`・エディタ / cooker / provider / 地図の選択(`VegetationSets`)・表示名 "Vegetation Set"。
+  保存に乗る名前は据え置き: 型の正典名 "Zen.Biome"・`<product>.bake.json` のキー "Biomes"・C++ `ResBiome` / `BiomeComponent`(追加メニューは
+  "Landscape/Vegetation Set (Runtime)" に変更)。旧 `PlacementLayerDefinition.BiomeId` / `Priority` / `BlendRange` / `BlendNoise` は読み飛ばし(再保存で消える)。
+- 操作: `terrain.biomes`(一覧 / `--attribute` / `--add --id --color --description` / `--remove` / `--set json`)・`terrain.paint <T> <attr> --biome <name>`・
+  `terrain.volume --biome <name>`・`bake-placement --sets`(旧 `--biome`)・`placement.heatmap --set`(旧 `--biome`)。
+- UI: 植生セットエディタの上に「Biome」ドロップダウン(表の名前 + 「どこでも」。表に無い名前は「未定義」で残す)。Terrain パネルの塗るモードで、
+  選んだ属性がバイオームの格納属性ならブラシの「塗る値」を**バイオーム名で選ぶ**行が出る(選ぶと塗る値 = ID)。
+- テスト: PlacementCookTests `BiomeFilterReadsConfiguredLayer` / `BiomeFilterWithoutLayerPlacesNothing` / `PlacementRecipe.RoundTrip…`(v2 と v1 互換・範囲外の層を拒否)、
+  ZenEditor.Tests `BiomeTableTests`(解決・検証)/ `TerrainOperationsTests.Biomes_EditTable_AndPaintByName` / `PlacementReferenceTests`(recipe v2 のバイト配置)。
+- **実機**(Sandbox `PL_TerrainBaseline` / `B_Trees`): `terrain.biomes --attribute Ecotope --add Forest` → B_Trees の Biome = Forest で保存 →
+  `terrain paint T_Saddle Ecotope --biome Forest --rect 192,192,320,320 --no-save` → ライブ焼き = 16 セクタ焼き直し・**16 個体**(塗った四角の中だけ。
+  物理 959 → 16 Body・描画 4 セクタ)→ 別の場所を塗る = 1 セクタ・21 個体。植生セットエディタのドロップダウン(「Forest (ID 1 · 森)」)と
+  Terrain パネルのバイオーム行(Forest を選ぶ → 塗る値 1)を目視。確認後はサンプルを元に戻した(Biomes.json は削除)。
+- 残: 重なりの priority / 境界ブレンド(BiomeWeight 層の書き手)・Id 属性の凡例(熱図をバイオーム色で)・実行時層(BiomeComponent)のバイオーム制限の実機目視。
+
+### 13.19 地形解析層 Relief / SunExposure(2026-09-29 実装・実機確認済)= Frostbite GDC 2023 の Topology Analysis
+**背景**: Frostbite の地形手続きツールの「地形解析」(Slope / Height / Curvature / Relief / Sun Exposure / AO)のうち、Zen に無かった 2 つ。
+どちらも「塗らなくても地形から決まる」層で、植生の条件(尾根に松・谷にシダ・日向に草・日陰に苔)にすぐ効く。
+
+**層**(WorldData スロット 16 / 17 = 末尾に追加。既存の番号は動かさない):
+- **Relief** = その点の高さ − 半径 `ReliefRadius`(既定 32 m)の正方窓の平均(穴は数えない)。u8 = 128 + round(clamp(差 / `ReliefRange`, −1, 1) × 127)
+  (既定 ±8 m で飽和)。累積和で O(1)/テクセル・0.5 m のまま計算。一様な斜面は 128(= Slope とは別の情報)。
+- **SunExposure** = 日の出〜日の入りを `SunSamples`(既定 8)等分した太陽で平均した max(0, n·L) × 日向(0..1)。太陽の方位 = 正午の方位 `SunNoonAzimuth`
+  (度。+X = 0、+Z へ回る。既定 −90 = −Z 側)+ 時角、仰角 = `SunNoonElevation`(既定 60°)× cos(時角)。日向は Occlusion と同じ水平線走査
+  (`ComputeTerrainHorizonTan`・走査 `SunScanRange` 既定 64 m・軟帯 0.05)。2 m 格子で計算 → 0.5 m へ最近傍(Occlusion と同じ規則)。
+- 純関数 = `TerrainCook/TopographyBuild.h`(Build / Update。差分更新 == 全体計算のバイト一致)。パラメータ = `TerrainAsset` の 6 項目(既定は cook ホストと一致)。
+
+**配線**(16 → 18 スロット):
+- product `TerrainNodeRecord` Field 23 / 24 = `reliefChunk` / `sunExposureChunk`(product 版が変わる = 地形は再 cook)。
+- `TerrainWorldDataLayer`(cook)14 / 15、`TerrainWorldDataSlot`(Engine)・`PlacementWorldDataLayer`(C++ / C#)16 / 17。
+  C# の `PlacementWorldDataLayer.None` は 16 → 18(既定値なので保存されない = 既存アセットに影響なし)。
+- GPU 行 `TerrainWorldDataRowGpu` 64B → 72B(18 列)。`WorldData.slang` の行ストライドとスロット定数。デバッグ表示(表示モード 38 + `r.Terrain.WorldDataView 16 / 17`)。
+- 配置: 焼き(`PlacementBakeHost` の層 → chunk)・配置グラフの WorldData ノードの層の選択肢(列挙から自動)。
+- **GPU の viability(実行時層)の層の対応表を恒等にした**: 旧 `PlacementWorldDataLayerToSlot` は 0..3(Height / Slope / Curvature / MaterialId)だけを写し、
+  Flow / Occlusion / Distance* / Occupancy / Paint0..3 / BiomeId / BiomeWeight は常に「層なし」だった(= 実行時層がそれらを読めなかった)。今は全 18 層を読む。
+- ライブ差分(スプライン / ボリュームの変更)は高さが変わったセクタの外接矩形 + ハロで Relief / SunExposure を再送する(距離場と同じく全体場を渡す =
+  エディタが祖先ノードを作り直せるように)。ブラシの GPU セッション中は Occlusion と同じく未更新(保存 / 全体ライブ cook で反映)。
+
+**直した cook キャッシュの穴**: 地形の cooker のスタンプが exe(`Zen-TerrainCooker.exe` = DLL の薄いラッパ)のものだったので、DLL だけ作り直すと
+「ソースがバイナリより新しい → exe のバイナリハッシュへフォールバック」でキーが変わらず、共有キャッシュから旧レイアウトの product を掴んでいた(実機で発覚:
+product の decode 失敗)。スタンプを実装 DLL(`Zen-TerrainCookHost.dll`)のものにした(`TerrainCooker.CacheStamp`)。
+
+**テスト**: TerrainCookTests `Topography.*` 6 件(量子化・丘は正 / 窪地は負 / 斜面は 128・日向の斜面 > 平面 > 背を向けた斜面・壁の影・差分 == 全体)。
+ZenEditor.Tests `TerrainCookToolTests`(chunk 数 + 道路の切り通しの Relief < 128 / パッチ頂上 > 128)。
+**実機**(Sandbox `PL_TerrainBaseline`・表示モード 38): Relief = 尾根の頂が赤(周りより高い)・尾根の麓が青・平地が中立。SunExposure = 太陽(−Z)に背を向けた急斜面が暗く、
+開けた平地が明るい。地形の再 cook で 23 ノード × 12 chunk + 物理 = 277 chunk。
+**残**: 植生条件のプリセット(プリセットは傾斜 × 高度 × 密度だけ = Relief / SunExposure はグラフで使う)・ブラシ中のライブ更新・太陽の向きを太陽 / 空の設定と連動。
+
 ### 13.4 残(次の段)
-1. **川の水面**: 実装済(2026-09-27・**Docs/Design/River.md** が真実)= `RiverFeature`(スプラインの帯メッシュ = `TerrainSplineComponent` River + `SplineComponent` + 地形の物理高さ)を水パスの Water packet として描き、海と同じ `ShadeOceanWater` に川専用の表面(流向 2 位相の手続きさざ波・岸/急流の泡・流向の異方性 GGX)を差し込む。残(River.md §6)= SLW マテリアルの差し込み・Flow 属性(§13.11)との合成・DistanceWater の泡・しぶき。
+1. **川の水面**: 実装済(2026-09-27・**Docs/Design/River.md** が真実)= `RiverFeature`(スプラインの帯メッシュ = `TerrainSplineComponent` River + `SplineComponent` + 地形の物理高さ)を水パスの Water packet として描き、海と同じ `ShadeOceanWater` に川専用の表面(流向 2 位相の手続きさざ波・岸/急流の泡・流向の異方性 GGX)を差し込む。流れと泡は LBM-SWE + 格子泡の焼き込み(River.md §7。2026-09-29)。残(River.md §6)= SLW マテリアルの差し込み・Flow 属性(§13.11)を焼きの入力に・DistanceWater の泡・しぶき。
 2. **Water_Flow 層**(流向 RG8 = WorldData の新スロット。今は 16 スロット固定)→ 水シェーダ / 配置(流れの向きへ倒す草)。
 3. WorldData ペイントブラシは v0 実装済(§13.5)。属性の名前と型は §13.11、ブラシの形/フォールオフ/蓄積上限/塗り方は §13.13 で実装済(ヒートマップは §13.7)。
 4. スプライン沿い配置(viability の `ParentDistance` 相当に「スプラインからの距離」= DistanceRoad / DistanceWater で今も「道端」「岸辺」は書ける)。道路メッシュ・クリックで描く・幅のハンドルは §13.14 で実装済(点ごとの幅とパネルからの追加は §13.8)。

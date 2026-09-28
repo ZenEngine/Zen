@@ -127,6 +127,24 @@ namespace zen::test
 			graph.Execute();
 			device->WaitIdle();
 
+			// 流れの焼き(TaskSystem なし = 同期)→ UploadParams がテクスチャにして params へ SRV を載せる → グラフが回る。
+			RiverFlowDomain domain{ PlanRiverFlowDomain(Span<const RiverRibbonSample>{ samples.data(), samples.size() },
+				RiverFeature::FlowBakeSettings(), 1.0f) };
+			ASSERT_FALSE(domain.Empty());
+			river.SetRibbon(handle, Span<const RiverRibbonSample>{ samples.data(), samples.size() }, std::move(domain));
+			river.SetDebugView(1);
+			river.UploadParams();
+			EXPECT_TRUE(river.HasFlowTexture(handle));
+			{
+				uploads.Flush();
+				RenderGraph flowGraph{ *device, pool };
+				materials.Flush(flowGraph);
+				uploads.Flush();
+				flowGraph.Compile();
+				flowGraph.Execute();
+				device->WaitIdle();
+			}
+
 			// 帯の差し替え(同じ内容 = 触らない / 違う内容 = 作り直す)。
 			river.SetRibbon(handle, Span<const RiverRibbonSample>{ samples.data(), samples.size() });
 			const std::vector<RiverRibbonSample> longer{ StraightRiver(24, 1.0f, 2.5f) };

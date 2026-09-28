@@ -62,7 +62,20 @@ public static class ScriptHost
         public long StatTicks;
         public long StatMaxTicks;
         public int StatCalls;
-        public long StatTaskTicks; // ZnTask 継続の再開時間(このスクリプトが owner の分)
+        public long StatTaskTicks; // ZnTask 継続の再開時間(このスクリプトのスコープの分)
+
+        /// <summary>このスクリプトの ZnTask の寿命(Docs/Design/ZnTask.md §2 の ComponentScope)。detach で Cancel、リロードで Abort。</summary>
+        public TaskScope? Scope;
+
+        /// <summary>生きているスコープを返す(止まっていれば作り直す = プレイ停止の後の次のプレイ)。</summary>
+        public TaskScope EnsureScope()
+        {
+            if (Scope == null || Scope.IsStopping)
+            {
+                Scope = TaskScope.Root.CreateChild(TypeName, this);
+            }
+            return Scope;
+        }
     }
 
     // 型表は ComponentDescriptor(生成コードが正・reflection はフォールバック)。ランタイムパスから
@@ -179,9 +192,10 @@ public static class ScriptHost
 
             _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
             ZnTaskScheduler.ProfileZones = _profileZones;
-            ZnTaskScheduler.ResumeProfiler = static (owner, ticks) =>
+            ZnTaskScheduler.SimulationThreadId = Environment.CurrentManagedThreadId;
+            ZnTaskScheduler.ResumeProfiler = static (tag, ticks) =>
             {
-                if (owner is ScriptRecord record)
+                if (tag is ScriptRecord record)
                 {
                     record.StatTaskTicks += ticks;
                 }
@@ -268,6 +282,7 @@ public static class ScriptHost
             }
             Halted = false;
             _reloadDeferredLogged = false;
+            ZnClock.Game.Advance(context->DeltaSeconds); // ZnTask の Delay・状態機械の滞在時間の時計(double で積算)
             ZTime.DeltaSeconds = context->DeltaSeconds;
             ZTime.TotalSeconds = context->TotalSeconds;
             ZTime.FrameNumber = context->FrameNumber;
@@ -290,7 +305,7 @@ public static class ScriptHost
 
             // ZnTask の継続再開(NextFrame/Delay/WaitUntil)。契約=「次フレーム Update 先頭・
             // スクリプトディスパッチ前・play 中のみ」。途中で止まったら残りは保留へ戻る(ZnTaskScheduler.Pump)。
-            ZnTaskScheduler.Pump(ZnTaskPhase.Update, context->DeltaSeconds);
+            ZnTaskScheduler.Pump(ZnTaskPhase.Update);
             if (Halted) { return; }
 
             // 固定ステップ。ネイティブのシミュレーション位相(物理)が繋がっている世界では、そちらの
@@ -357,7 +372,7 @@ public static class ScriptHost
 
     private static void RunFixedStep(float deltaSeconds, ulong frameNumber)
     {
-        ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep, deltaSeconds); // NextFixedStep=各ステップ冒頭
+        ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep); // NextFixedStep=各ステップ冒頭
         DispatchPhase(
             UpdatePhase.FixedStep,
             new TickContext { DeltaSeconds = deltaSeconds, FrameNumber = frameNumber },
@@ -371,7 +386,7 @@ public static class ScriptHost
         {
             if (_playing && !Halted) // 止まったフレーム・準備完了の瞬間に止めたフレームは LateUpdate も止める
             {
-                ZnTaskScheduler.Pump(ZnTaskPhase.PreRender, deltaSeconds); // NextPreRender=ディスパッチ前
+                ZnTaskScheduler.Pump(ZnTaskPhase.PreRender); // NextPreRender=ディスパッチ前
                 DispatchPhase(
                     UpdatePhase.PreRender,
                     new TickContext { DeltaSeconds = deltaSeconds, FrameNumber = ZTime.FrameNumber },
@@ -401,8 +416,8 @@ public static class ScriptHost
 
     /// <summary>
     /// play スコープの async ライフサイクル(OnSimulate)を起動する。呼び出し元が ambient owner
-    /// (ZnTaskScheduler.CurrentOwner = record)を設定済みであること — body 内の await はその owner を
-    /// 継承し、detach の CancelOwner / play 停止の CancelAll で自動キャンセルされる。
+    /// (TaskScope.CurrentRaw = record.EnsureScope())を設定済みであること — body の ZnTask はそのスコープに属し、
+    /// detach の Cancel / play 停止の CancelAll で自動キャンセルされる。
     /// </summary>
     private static void StartSimulate(ScriptRecord record, Component instance)
     {
@@ -440,6 +455,7 @@ public static class ScriptHost
             if (play)
             {
                 _playSession++; // 新しい play セッション(前セッションの ComponentLifetime は失効)
+                ZnClock.Game.Reset();
                 // ゲームプレイ用乱数の根を起動構成の seed から作り直す(GameVerificationLoop.md §6.2。GameSession より前=GameRules から引ける)。
                 unsafe
                 {
@@ -462,8 +478,7 @@ public static class ScriptHost
                 }
                 try
                 {
-                    ZnTaskScheduler.CurrentOwner = record;
-                    ZnTaskScheduler.CurrentOwnerName = record.TypeName;
+                    TaskScope.CurrentRaw = record.EnsureScope();
                     if (play)
                     {
                         record.Instance.OnEnable();
@@ -480,8 +495,7 @@ public static class ScriptHost
                 }
                 finally
                 {
-                    ZnTaskScheduler.CurrentOwner = null;
-                    ZnTaskScheduler.CurrentOwnerName = "";
+                    TaskScope.CurrentRaw = null;
                 }
             }
             if (!play)
@@ -1085,18 +1099,15 @@ public static class ScriptHost
             {
                 continue;
             }
-            object? previousOwner = ZnTaskScheduler.CurrentOwner;
-            string previousOwnerName = ZnTaskScheduler.CurrentOwnerName;
+            TaskScope? previousScope = TaskScope.CurrentRaw;
             try
             {
-                ZnTaskScheduler.CurrentOwner = record;
-                ZnTaskScheduler.CurrentOwnerName = record.TypeName;
+                TaskScope.CurrentRaw = record.EnsureScope();
                 StartSimulate(record, instance);
             }
             finally
             {
-                ZnTaskScheduler.CurrentOwner = previousOwner;
-                ZnTaskScheduler.CurrentOwnerName = previousOwnerName;
+                TaskScope.CurrentRaw = previousScope;
             }
         }
     }
@@ -1197,8 +1208,7 @@ public static class ScriptHost
         {
             // [RequireComponent<T>] の解決(OnAddedToWorld の前=ライフサイクルから見て要求が先に存在する)。
             ResolveRequiredComponents(instance.Entity, descriptor);
-            ZnTaskScheduler.CurrentOwner = record;
-            ZnTaskScheduler.CurrentOwnerName = record.TypeName;
+            TaskScope.CurrentRaw = record.EnsureScope();
             instance.OnAddedToWorld();
             if (_playing)
             {
@@ -1231,8 +1241,7 @@ public static class ScriptHost
         }
         finally
         {
-            ZnTaskScheduler.CurrentOwner = null;
-            ZnTaskScheduler.CurrentOwnerName = "";
+            TaskScope.CurrentRaw = null;
         }
     }
 
@@ -1335,15 +1344,14 @@ public static class ScriptHost
         }
     }
 
-    private static void SafeDetach(ScriptRecord record)
+    private static void SafeDetach(ScriptRecord record, bool abortTasks = false)
     {
         _pendingSimulate.Remove(record);
         try
         {
             if (record.Instance != null && !record.PendingStart)
             {
-                ZnTaskScheduler.CurrentOwner = record;
-                ZnTaskScheduler.CurrentOwnerName = record.TypeName;
+                TaskScope.CurrentRaw = record.EnsureScope();
                 if (_playing)
                 {
                     record.Instance.OnDisable(); // play 中の取り外しは disable → remove の順(Unity 同等)
@@ -1354,8 +1362,7 @@ public static class ScriptHost
         catch (Exception e) { Native.LogError($"Script detach threw ({record.TypeName}): {e}"); }
         finally
         {
-            ZnTaskScheduler.CurrentOwner = null;
-            ZnTaskScheduler.CurrentOwnerName = "";
+            TaskScope.CurrentRaw = null;
         }
         if (record.Instance != null)
         {
@@ -1375,9 +1382,20 @@ public static class ScriptHost
                 }
             }
         }
-        // このスクリプトが待たせている ZnTask を全キャンセル(await 地点へ OCE=finally が走る)。
-        // ホットリロードの ALC unload を妨げる継続参照もここで確実に手放す。
-        ZnTaskScheduler.CancelOwner(record);
+        // このスクリプトのスコープを止める(ALC unload を妨げる継続参照もここで確実に手放す。Docs/Design/ZnTask.md §4.4)。
+        // 取り外し = Cancel(await 地点へ OCE = finally が走る)。ホットリロード = Abort(旧 ALC の finally を走らせない)。
+        if (record.Scope is { } scope)
+        {
+            record.Scope = null;
+            if (abortTasks)
+            {
+                scope.Abort();
+            }
+            else
+            {
+                scope.Cancel();
+            }
+        }
     }
 
     /// <summary>スクリプトが途中で attach/detach しても安全なスナップショット(呼び出し順は登録順)。低頻度パス用。</summary>
@@ -1423,8 +1441,7 @@ public static class ScriptHost
             long startTicks = Stopwatch.GetTimestamp();
             try
             {
-                ZnTaskScheduler.CurrentOwner = record;
-                ZnTaskScheduler.CurrentOwnerName = record.TypeName;
+                TaskScope.CurrentRaw = record.EnsureScope();
                 entry.Invoke(record.Instance, context);
             }
             catch (Exception e)
@@ -1447,8 +1464,7 @@ public static class ScriptHost
                 }
             }
         }
-        ZnTaskScheduler.CurrentOwner = null;
-        ZnTaskScheduler.CurrentOwnerName = "";
+        TaskScope.CurrentRaw = null;
         _tickScratch.Clear(); // 参照を掴み続けない(ホットリロード時の ALC unload を妨げない)
     }
 
@@ -1579,6 +1595,41 @@ public static class ScriptHost
     }
 
     /// <summary>候補 ALC を作って新アセンブリをロードする(型登録はまだ行わない)。</summary>
+    /// <summary>
+    /// エンジンの管理モジュールの目録(Docs/Design/StateMachine.md §1.3)。ゲームが参照していても、ZenManaged と同じ
+    /// ホスト側の ALC に 1 回だけ読む(ホットリロードで読み直さない・型 identity を保つ・受け口に登録した参照で
+    /// ゲームの ALC の unload を妨げない)。名前の前方一致のような暗黙の規則にしない。Plugins.md 段階 4 で .zplugin の目録に移す。
+    /// </summary>
+    private static readonly string[] EngineManagedModules = ["Zen.StateMachine"];
+
+    private static readonly Dictionary<string, Assembly> _engineModules = new(StringComparer.Ordinal);
+
+    private static Assembly? ResolveEngineModule(string assemblyName)
+    {
+        if (Array.IndexOf(EngineManagedModules, assemblyName) < 0)
+        {
+            return null;
+        }
+        lock (_engineModules)
+        {
+            if (_engineModules.TryGetValue(assemblyName, out Assembly? loaded))
+            {
+                return loaded;
+            }
+            Assembly host = typeof(ScriptHost).Assembly;
+            string path = Path.Combine(Path.GetDirectoryName(host.Location) ?? "", assemblyName + ".dll");
+            if (!File.Exists(path))
+            {
+                Native.LogError($"エンジンの管理モジュール {assemblyName} が見つかりません: {path}");
+                return null;
+            }
+            AssemblyLoadContext hostContext = AssemblyLoadContext.GetLoadContext(host) ?? AssemblyLoadContext.Default;
+            loaded = hostContext.LoadFromAssemblyPath(path);
+            _engineModules[assemblyName] = loaded;
+            return loaded;
+        }
+    }
+
     private static AssemblyLoadContext? LoadGameAssemblyIntoCandidateContext(out Assembly? loaded)
     {
         loaded = null;
@@ -1608,6 +1659,10 @@ public static class ScriptHost
             if (name.Name == "ZenManaged")
             {
                 return typeof(ScriptHost).Assembly;
+            }
+            if (name.Name != null && ResolveEngineModule(name.Name) is { } engineModule)
+            {
+                return engineModule; // エンジンの管理モジュールはエンジン常駐(ゲームの collectible ALC に入れない)
             }
             string? dependencyPath = resolver?.ResolveAssemblyToPath(name);
             if (dependencyPath == null && name.Name != null)
@@ -1646,7 +1701,7 @@ public static class ScriptHost
                 {
                     if (record.Instance != null && _gameTypes.ContainsKey(record.TypeName))
                     {
-                        SafeDetach(record);
+                        SafeDetach(record, abortTasks: true);
                     }
                 }
             }

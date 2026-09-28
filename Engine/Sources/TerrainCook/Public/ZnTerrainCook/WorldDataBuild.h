@@ -18,7 +18,7 @@ namespace zen
 {
 	/**
 	* product に置く u8 の WorldData 層(TerrainNodeRecord の *Chunk と 1:1。並びは Engine の TerrainWorldDataSlot から
-	* Height/MaterialId を除いたもの)。Slope/Curvature = 本ヘッダの純関数、Flow = FlowBuild.h、Occlusion = OcclusionBuild.h、
+	* Height/MaterialId を除いたもの)。Slope/Curvature = 本ヘッダの純関数、Flow = FlowBuild.h、Occlusion = OcclusionBuild.h、Relief / SunExposure = TopographyBuild.h、
 	* Distance* = DistanceField.h、Occupancy/Paint/Biome = 入力 bulk をそのまま(cooker が持ち上げてスライス)。
 	*/
 	enum class TerrainWorldDataLayer : uint32_t
@@ -37,7 +37,9 @@ namespace zen
 		Paint3 = 11,
 		BiomeId = 12,
 		BiomeWeight = 13,
-		Count = 14,
+		Relief = 14,      // 起伏 = 高さ − 半径内の平均(TopographyBuild.h。128 中心)
+		SunExposure = 15, // 日当たり 0..1(TopographyBuild.h。1 日の太陽の弧の直達光平均)
+		Count = 16,
 	};
 	inline constexpr uint32_t kTerrainWorldDataLayerCount{ static_cast<uint32_t>(TerrainWorldDataLayer::Count) };
 	/** BuildTerrainWorldDataField / BuildTerrainWorldDataNodes が埋める高さ由来の局所層(Slope, Curvature)の個数。 */

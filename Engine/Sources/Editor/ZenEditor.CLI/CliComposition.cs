@@ -24,7 +24,7 @@ namespace ZenEditor.CLI
     internal static class CliComposition
     {
         public static ServiceProvider Build(
-            IReadOnlyList<PathPair> roots, IReadOnlyList<Assembly> pluginAssemblies)
+            IReadOnlyList<PathPair> roots, IReadOnlyList<IModule> pluginModules)
         {
             var services = new ServiceCollection();
 
@@ -32,8 +32,8 @@ namespace ZenEditor.CLI
             ModuleManager.RegisterAll(services, DataModules.Create());
             // コンテンツドメイン(Material/Texture/Mesh/UiLayout 等)を [Module(Runtime)] 走査で自己登録。
             ModuleManager.RegisterAll(services, ModuleDiscovery.Discover(ModuleKind.Runtime));
-            // project-scoped で有効化したプラグインの IModule。
-            ModuleManager.RegisterAll(services, PluginLoader.CollectModules(pluginAssemblies));
+            // 有効なプラグインの IModule(解決結果に従って読んだもの。Program → PluginLoading)。
+            ModuleManager.RegisterAll(services, pluginModules);
 
             services.AddSingleton<IContentMount>(new ContentMount(roots));
 
@@ -57,6 +57,7 @@ namespace ZenEditor.CLI
             services.AddOperationHandler<MigrateInputRequest, MigrateInputResponse, MigrateInputHandler>();
             services.AddOperationHandler<TerrainImportHeightmapRequest, TerrainImportHeightmapResponse, TerrainImportHeightmapHandler>();
             services.AddOperationHandler<TerrainAttributesRequest, TerrainAttributesResponse, TerrainAttributesHandler>(); // 地形 op 群(ProceduralLandscape.md §13.12)
+            services.AddOperationHandler<TerrainBiomesRequest, TerrainBiomesResponse, TerrainBiomesHandler>(); // バイオーム表(§5.1)
             services.AddOperationHandler<TerrainPaintRequest, TerrainPaintResponse, TerrainPaintHandler>();
             services.AddOperationHandler<TerrainLayersRequest, TerrainLayersResponse, TerrainLayersHandler>();
             services.AddOperationHandler<TerrainSampleRequest, TerrainSampleResponse, TerrainSampleHandler>();

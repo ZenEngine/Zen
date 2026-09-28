@@ -47,7 +47,10 @@ namespace zen
 		}
 		for (const TransientHeap& heap : _heaps)
 		{
-			_device.DestroyHeap(heap.heap);
+			if (heap.IsLive())
+			{
+				_device.DestroyHeap(heap.heap);
+			}
 		}
 		for (const BufferEntry& entry : _buffers)
 		{
@@ -70,6 +73,10 @@ namespace zen
 		OffsetAllocator::Allocation allocation{};
 		for (uint16_t i{ 0 }; i < _heaps.size(); ++i)
 		{
+			if (!_heaps[i].IsLive())
+			{
+				continue;
+			}
 			allocation = _heaps[i].allocator->allocate(NarrowCast<uint32_t>(numPages));
 			if (allocation.offset != OffsetAllocator::Allocation::NO_SPACE)
 			{
@@ -80,22 +87,32 @@ namespace zen
 
 		if (heapIndex == 0xFFFF)
 		{
-			// 既存ヒープに空きがないので新しいヒープを作る。
+			// 既存ヒープに空きがないので新しいヒープを作る(破棄済みスロットがあれば再利用 = index を増やし続けない)。
+			// 中身は RT/UAV なので常駐優先度 High(VRAM 不足時に退避されると全パスが PCIe 越しの読み書きになる)。
 			const uint32_t heapPages{ (std::max)(DefaultHeapPages, NarrowCast<uint32_t>(numPages)) };
-			const rhi::HeapHandle heap{ _device.CreateHeap(static_cast<uint64_t>(heapPages) * PageSizeInBytes, u8"RenderGraphTransientHeap") };
+			const rhi::HeapHandle heap{ _device.CreateHeap(static_cast<uint64_t>(heapPages) * PageSizeInBytes,
+				rhi::ResidencyPriority::High, u8"RenderGraphTransientHeap") };
 			ZEN_ASSERT(heap.IsValid());
 
-			TransientHeap& newHeap{ _heaps.emplace_back() };
+			const auto freeSlot{ std::find_if(_heaps.begin(), _heaps.end(), [](const TransientHeap& h) { return !h.IsLive(); }) };
+			heapIndex = NarrowCast<uint16_t>(freeSlot != _heaps.end() ? freeSlot - _heaps.begin() : _heaps.size());
+			if (freeSlot == _heaps.end())
+			{
+				_heaps.emplace_back();
+			}
+			TransientHeap& newHeap{ _heaps[heapIndex] };
+			newHeap = TransientHeap{}; // アクセス履歴も白紙(新しいメモリなので先行アクセスは無い)
 			newHeap.heap = heap;
 			newHeap.allocator = std::make_unique<OffsetAllocator::Allocator>(heapPages);
 			newHeap.sizeInPages = heapPages;
 
-			heapIndex = NarrowCast<uint16_t>(_heaps.size() - 1);
 			allocation = newHeap.allocator->allocate(NarrowCast<uint32_t>(numPages));
 			ZEN_ASSERT(allocation.offset != OffsetAllocator::Allocation::NO_SPACE);
 		}
 
 		TransientHeap& heap{ _heaps[heapIndex] };
+		++heap.liveAllocations;
+		heap.usedThisFrame = true;
 		const uint64_t offsetInBytes{ AlignUp(static_cast<uint64_t>(allocation.offset) * PageSizeInBytes, requirements.alignment) };
 
 		// 割り当てIDを発行する。
@@ -174,6 +191,8 @@ namespace zen
 
 		TransientHeap& heap{ _heaps[textureAllocation.heapIndex] };
 		heap.allocator->free(textureAllocation.allocation);
+		ZEN_ASSERT(heap.liveAllocations > 0);
+		--heap.liveAllocations;
 		heap.frameAccessUnion |= accessUnion;
 		if (releaseBatchIndex != 0xFFFF)
 		{
@@ -263,6 +282,43 @@ namespace zen
 				_device.DestroyBuffer(entry.handle);
 				return true;
 			});
+
+		// 割り当ての無いフレームが続いたヒープを破棄する(RHI 側で GPU 完了まで遅延解放される)。
+		// 例: 窓を大きな解像度へリサイズ → 新ヒープが増える → 戻しても残り続けて VRAM 予算を圧迫する、を防ぐ。
+		for (uint16_t heapIndex{ 0 }; heapIndex < _heaps.size(); ++heapIndex)
+		{
+			TransientHeap& heap{ _heaps[heapIndex] };
+			if (!heap.IsLive())
+			{
+				continue;
+			}
+			const bool used{ heap.usedThisFrame || heap.liveAllocations > 0 };
+			heap.usedThisFrame = false;
+			heap.idleFrames = used ? 0 : heap.idleFrames + 1;
+			if (heap.idleFrames < FramesUntilHeapRelease)
+			{
+				continue;
+			}
+
+			// このヒープ上の Placed テクスチャ(通常は FramesUntilEviction で既に消えている)を先に破棄する。
+			std::erase_if(_placedTextures, [this, heapIndex](const PlacedTextureEntry& entry)
+				{
+					if (entry.heapIndex != heapIndex)
+					{
+						return false;
+					}
+					_device.DestroyTexture(entry.handle);
+					return true;
+				});
+			_device.DestroyHeap(heap.heap);
+			heap = TransientHeap{};
+		}
+	}
+
+	uint32_t RenderGraphResourcePool::DebugLiveHeapCount() const noexcept
+	{
+		return static_cast<uint32_t>(std::count_if(_heaps.begin(), _heaps.end(),
+			[](const TransientHeap& heap) { return heap.IsLive(); }));
 	}
 
 	uint32_t RenderGraphResourcePool::DebugInUseBufferCount() const noexcept

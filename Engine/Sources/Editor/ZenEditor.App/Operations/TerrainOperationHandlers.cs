@@ -105,6 +105,35 @@ namespace ZenEditor.App.Operations
         }
     }
 
+    /// <summary><c>terrain.biomes</c>: プロジェクトのバイオーム表の一覧 / 編集(ProceduralLandscape.md §5.1)。</summary>
+    internal sealed class TerrainBiomesEditorHandler : IOperationHandler<TerrainBiomesRequest, TerrainBiomesResponse>
+    {
+        public Task<TerrainBiomesResponse> HandleAsync(TerrainBiomesRequest request, OperationContext context)
+        {
+            bool changed;
+            TerrainBiomeTable table;
+            try
+            {
+                changed = TerrainOps.EditBiomes(request.Set, request.Add, request.Id, request.Color, request.Description, request.Remove, request.Attribute, out table);
+                if (changed)
+                {
+                    TerrainBiomes.Save(table);
+                }
+            }
+            catch (InvalidOperationException e)
+            {
+                throw new OperationException(e.Message, OperationExitCode.InvalidArguments) { Hint = "terrain.attributes lists the Id attributes that can store biomes." };
+            }
+            int layer = table.TryResolveStorage(TerrainAttributes.Current, out int resolved) ? resolved : -1;
+            var dtos = new List<TerrainBiomeDto>();
+            foreach (BiomeDefinition b in table.Biomes)
+            {
+                dtos.Add(new TerrainBiomeDto(b.Name, b.Id, b.Color, b.Description));
+            }
+            return Task.FromResult(new TerrainBiomesResponse(table.Attribute, layer, dtos, TerrainBiomes.FilePath, changed));
+        }
+    }
+
     internal sealed class TerrainPaintEditorHandler(IContentMount mount, IAssetManager assets, TerrainToolState? toolState = null)
         : IOperationHandler<TerrainPaintRequest, TerrainPaintResponse>
     {
@@ -116,8 +145,9 @@ namespace ZenEditor.App.Operations
             try
             {
                 int component = string.Equals(request.Component, "y", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                double? value = TerrainOps.ResolvePaintValue(request.Attribute, request.Value, request.Biome);
                 result = TerrainOps.Paint(asset, TerrainAttributes.Current, request.Attribute, component, gray, w, h,
-                    request.Value.HasValue ? (float)request.Value.Value : null, request.Mode, request.Rect, request.FlipY);
+                    value.HasValue ? (float)value.Value : null, request.Mode, request.Rect, request.FlipY);
             }
             catch (InvalidOperationException e)
             {
@@ -260,6 +290,18 @@ namespace ZenEditor.App.Operations
                 halfZ = h[1];
             }
             string attribute = request.Attribute?.Trim() ?? string.Empty;
+            double paintValue = request.Value;
+            if (!string.IsNullOrWhiteSpace(request.Biome))
+            {
+                try
+                {
+                    (attribute, paintValue) = TerrainOps.BiomePaintTarget(request.Biome.Trim());
+                }
+                catch (InvalidOperationException e)
+                {
+                    throw new OperationException(e.Message, OperationExitCode.InvalidArguments) { Hint = "terrain.biomes lists the biome names." };
+                }
+            }
             int slot = -1;
             if (attribute.Length > 0 && !TerrainAttributes.Current.TryResolveSlot(attribute, 0, out slot))
             {
@@ -281,7 +323,7 @@ namespace ZenEditor.App.Operations
                 HeightOffset = (float)request.HeightOffset,
                 MaterialId = Math.Clamp(request.MaterialId, 0, 255),
                 PaintAttribute = attribute,
-                PaintValue = (int)Math.Round(Math.Clamp(request.Value, 0.0, 1.0) * 255.0),
+                PaintValue = (int)Math.Round(Math.Clamp(paintValue, 0.0, 1.0) * 255.0),
                 PaintBlend = ParseBlend(request.PaintBlend, "paint-blend"),
             };
             TerrainPatchSyncContribution.CreatedVolume? created = await volumes.AddVolumeAsync(options).ConfigureAwait(true);

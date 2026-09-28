@@ -142,12 +142,19 @@ namespace zen
 			{
 				return true;
 			}
-			const PlacementWorldDataLayerView& idLayer{ input.worldData->layers[static_cast<uint32_t>(PlacementWorldDataLayer::BiomeId)] };
-			if (idLayer.data != nullptr && layer.biomeId != 0xFF && idLayer.texelsPerSector != 0)
+			if (layer.biomeId != 0xFF && layer.biomeLayer < kPlacementWorldDataLayerCount)
 			{
+				// バイオーム指定あり: 格納層(既定 BiomeId / 表が指す Id 属性)の最近傍テクセルが一致する場所だけ(ID は補間しない)。
+				// 層が無い = 値 0(どのバイオームでもない)= 置かない(「まだ塗っていないので全域に生える」を作らない)。
+				const PlacementWorldDataLayer idKind{ static_cast<PlacementWorldDataLayer>(layer.biomeLayer) };
+				const PlacementWorldDataLayerView& idLayer{ input.worldData->layers[layer.biomeLayer] };
+				if (idLayer.data == nullptr || idLayer.texelsPerSector == 0)
+				{
+					return false;
+				}
 				const Fixed texelM{ FixedDiv(kPlacementSectorFixed, FixedFromInt(static_cast<int32_t>(idLayer.texelsPerSector))) };
 				uint32_t id{ 0 };
-				if (PlacementLoadTexel(*input.worldData, PlacementWorldDataLayer::BiomeId, FixedRound(FixedDiv(x, texelM)), FixedRound(FixedDiv(z, texelM)), id) && id != layer.biomeId)
+				if (!PlacementLoadTexel(*input.worldData, idKind, FixedRound(FixedDiv(x, texelM)), FixedRound(FixedDiv(z, texelM)), id) || id != layer.biomeId)
 				{
 					return false;
 				}
@@ -655,6 +662,10 @@ namespace zen
 			h = PlacementHashCombine(h, (static_cast<uint64_t>(l.exclusionGroup) << 32) | static_cast<uint32_t>(l.priority));
 			h = PlacementHashCombine(h, static_cast<uint32_t>(l.priorityRadius));
 			h = PlacementHashCombine(h, l.biomeId);
+			if (l.biomeLayer != static_cast<uint8_t>(PlacementWorldDataLayer::BiomeId))
+			{
+				h = PlacementHashCombine(h, 0x42494F4Dull ^ l.biomeLayer); // 既定(BiomeId 層)のときは混ぜない = 既存の入力ハッシュ / 焼き結果を保つ
+			}
 			for (const PlacementSpeciesDesc& s : l.species)
 			{
 				h = PlacementHashCombine(h, PlacementHashCombine(s.meshGuid.low, s.meshGuid.high));

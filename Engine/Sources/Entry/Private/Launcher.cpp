@@ -25,6 +25,8 @@
 #include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnFileSystem/FileLogSink.h>
 
+#include <ZenEnabledPlugins.generated.h> // 有効なプラグインの Game モジュール一覧(PluginCatalog が生成)
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -67,9 +69,13 @@ namespace zen
 		{
 			return 1;
 		}
-		// 描画プラグイン(任意): XeSS 超解像。ノード/Recipe カスタマイザを登録簿へ載せるだけ(既定 r.XeSS=0 = 不使用)。
-		// 無くても起動は続く(標準 TAA のまま)。
-		(void)moduleManager.LoadModule(u8"XessUpscaler");
+		// 有効なプラグインの Game モジュール(一覧は生成時に解決結果から確定。Docs/Design/Plugins.md §5)。
+		// プラグインは本体の差し込み口(登録簿等)へ自分を載せるだけなので、読めなくても起動は続ける
+		// (失敗は ModuleManager が警告する)。
+		for (const generated::EnabledPluginModule& plugin : generated::kEnabledGamePluginModules)
+		{
+			(void)moduleManager.LoadModule(plugin.module);
+		}
 
 		engineLoop.PreInit();
 

@@ -39,7 +39,9 @@ namespace zen
 		Paint3 = 13,
 		BiomeId = 14,       // u8
 		BiomeWeight = 15,   // u8
-		Count = 16,
+		Relief = 16,        // u8(128 中心 = 周りの平均と同じ高さ)
+		SunExposure = 17,   // u8(0..1)
+		Count = 18,
 	};
 	inline constexpr uint32_t kPlacementWorldDataLayerCount{ static_cast<uint32_t>(PlacementWorldDataLayer::Count) };
 
@@ -159,7 +161,13 @@ namespace zen
 		uint16_t exclusionGroup{ 0 };     // 0 = 全体と排他
 		Fixed priorityRadius{ 0 };
 		int32_t priority{ 0 };
-		uint8_t biomeId{ 0xFF };          // 0xFF = どのバイオームでも(BiomeId 層があるとき一致するテクセルだけ)
+		/**
+		* 生える場所のバイオーム(ProceduralLandscape.md §5.1)。biomeLayer の WorldData 層(u8)が biomeId と一致するテクセルだけ。
+		* 0xFF = どのバイオームでも(制約なし)。層が無い = 値 0(どのバイオームでもない)= 指定があれば置かない。
+		* biomeLayer = バイオームを格納する層(既定 = 専用の BiomeId 層。プロジェクトのバイオーム表が Id 属性 = Paint0..3 を指せばその層)。
+		*/
+		uint8_t biomeId{ 0xFF };
+		uint8_t biomeLayer{ static_cast<uint8_t>(PlacementWorldDataLayer::BiomeId) };
 		std::vector<PlacementSpeciesDesc> species{};
 		PlacementViabilityProgram viability{};
 		PlacementRulesDesc rules{};

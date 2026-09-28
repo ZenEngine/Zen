@@ -7,7 +7,7 @@ using ZenEditor.WorldPartition.Model;
 namespace ZenEditor.WorldPartition.Scene
 {
     /// <summary>地図のツールバーで選べるバイオーム(ヒートマップのレイヤー選択と焼きの対象)。</summary>
-    public sealed record MapBiomeChoice(AssetId BiomeId, string Path, IReadOnlyList<string> LayerNames)
+    public sealed record MapVegetationSetChoice(AssetId SetId, string Path, IReadOnlyList<string> LayerNames)
     {
         public string DisplayName => System.IO.Path.GetFileNameWithoutExtension(Path);
     }
@@ -22,7 +22,7 @@ namespace ZenEditor.WorldPartition.Scene
     public interface IPlacementMapSource
     {
         /// <summary>プロジェクトの Biome アセット(パス順)。</summary>
-        IReadOnlyList<MapBiomeChoice> ListBiomes();
+        IReadOnlyList<MapVegetationSetChoice> ListVegetationSets();
 
         /// <summary>
         /// レベルの地形上で、バイオームのレイヤーの viability を評価した画像(§8 ヒートマップ)。レベル/地形は保存済みのものを読み、

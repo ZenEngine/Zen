@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Plugins;
 using ZenEditor.Operations;
 using ZenEditor.Operations.Hosting;
 
@@ -72,12 +73,12 @@ namespace ZenEditor.CLI
             // シリアライズ層の劣化警告(未知フィールド破棄・未知コンポーネント skip 等)は stderr。
             ZenEditor.Core.Serialization.SerializationDiagnostics.Warn = Console.Error.WriteLine;
 
-            // project-scoped でプラグインをロード(.znproj の EnabledPlugins × 探索ディレクトリ)。再起動運用。
-            IReadOnlyList<Assembly> pluginAssemblies = project.EnabledPlugins.Count > 0
-                ? PluginLoader.LoadEnabled(project.EnabledPlugins, EditorPaths.PluginSearchDirs)
-                : Array.Empty<Assembly>();
+            // 有効なプラグインの Editor モジュール(解決結果が正本。Docs/Design/Plugins.md §5)。ヘッドレスなので Runtime kind だけ。
+            // 選択とビルドの食い違い・無効な依存は警告する(CLI はエージェントも使うので聞かない。直し方を出す)。
+            IReadOnlyList<PluginModuleLoadResult> plugins = PluginLoading.LoadForCli(project);
+            IReadOnlyList<Assembly> pluginAssemblies = plugins.Where(static p => p.Assembly != null).Select(static p => p.Assembly!).ToArray();
 
-            using ServiceProvider provider = CliComposition.Build(roots, pluginAssemblies);
+            using ServiceProvider provider = CliComposition.Build(roots, plugins.SelectMany(static p => p.Modules).ToArray());
 
             // operation 表 = 契約アセンブリ + プラグイン。生成 binding も同じアセンブリ群から集める。
             Assembly[] operationAssemblies = new[] { typeof(OperationAttribute).Assembly }.Concat(pluginAssemblies).ToArray();

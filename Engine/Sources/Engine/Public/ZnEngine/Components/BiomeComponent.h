@@ -7,13 +7,15 @@
 namespace zen
 {
 	/**
-	* バイオームの実行時生成(Docs/Design/ProceduralLandscape.md §7 Runtime tier = 草・落葉・小石・フィラー)。
-	* 参照する BiomeAsset の Runtime tier レイヤーを、World 内の地形(最初の TerrainComponent)の WorldData に対して
+	* 植生セットの実行時生成(Docs/Design/ProceduralLandscape.md §5.1 / §7 Runtime tier = 草・落葉・小石・フィラー)。
+	* 型名 BiomeComponent / ResBiome は保存互換のため据え置き(中身は植生セット = エディタの VegetationSetAsset。
+	* 「バイオーム」= 空間の意味はプロジェクトのバイオーム表で、植生セットがどのバイオームに生えるかを名前で指す)。
+	* 参照する植生セットの Runtime tier レイヤーを、World 内の地形(最初の TerrainComponent)の WorldData に対して
 	* カメラ周辺(GenerationRadius)で GPU 生成する(結線層 BiomeRuntimeRenderBinder → FoliageFeature の viability モード。
 	* 1 レイヤー × 1 種 = 1 範囲。CPU に個体は無い)。Baked tier の層は zen bake-placement の入力で、ここでは無視する。
 	* 焼き個体との排他は WorldData の Occupancy 層(焼きが書く)を viability に掛ける近似(§7)。
 	*/
-	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Landscape/Biome")
+	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Landscape/Vegetation Set (Runtime)")
 	class ZNENGINE_API BiomeComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

@@ -72,7 +72,10 @@ namespace zen
 		temporalRequest.frameIndex = input.frameCount;
 		temporalRequest.outputWidth = width;
 		temporalRequest.outputHeight = height;
-		temporalRequest.requestedRenderScale = std::clamp(GCVarRenderScale.Get(), 0.25f, 1.0f);
+		// ビデオメモリ予算超過時は RenderSystem が上限を下げる(r.RenderScale.VramLimit)。アップスケーラが
+		// 品質段階から自前の比を返す構成ではそちらが優先される(既に内部解像度が低い)。
+		temporalRequest.requestedRenderScale = std::clamp(
+			(std::min)(GCVarRenderScale.Get(), system.VideoMemoryRenderScaleLimitValue()), 0.25f, 1.0f);
 		const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(input.settings, temporalRequest) };
 
 		// 内部(レンダー)解像度: viewport(出力)サイズ × 比。置き換え表示の分岐は等倍(アップスケーラを通らない)。

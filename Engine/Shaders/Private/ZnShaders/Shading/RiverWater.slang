@@ -1,13 +1,16 @@
-// 川の水面(Docs/Design/River.md §2-4): 海と同じ ShadeOceanWater に、川専用の表面評価を差し込む。
-//  - 流向は頂点(tangent.xz)。流向マップ 2 位相で世界 XZ を移流し、手続きさざ波法線(方向つき正弦 + 値ノイズ勾配)を
-//    2 枚評価してブレンド(Vlachos 2010 型。リセットが見えない)。テクスチャ資産に依存しない。
-//  - 泡 = 岸(帯の縁)+ 急流。移流する値ノイズで千切って coverage へ(海と同じ拡散層合成)。
+// 川の水面(Docs/Design/River.md §2-4・§7): 海と同じ ShadeOceanWater に、川専用の表面評価を差し込む。
+//  - 流れ = 焼いた流れ(LBM-SWE。帯の座標のテクスチャ・帯の向き基準)。焼けていない所は頂点の流向(tangent.xz)× 流速。
+//    流向マップ 2 位相で世界 XZ を移流し、手続きさざ波法線(方向つき正弦 + 値ノイズ勾配)を 2 枚評価してブレンド
+//    (Vlachos 2010 型。リセットが見えない)。テクスチャ資産に依存しない。
+//  - 泡 = 焼いた泡(格子泡: 流速の勾配 + 水面の勾配を移流・拡散)+ 急流。焼けていない所は岸(帯の縁)。
+//    移流する値ノイズで千切って coverage へ(海と同じ拡散層合成)。
 //  - 遠景はさざ波の強さを距離で落とし、落とした分を傾き分散へ(海の未解像傾き分散と同じ口)。
 module "ZnShaders.Shading.RiverWater";
 __exported import ZnShaders.Shading.WaterMaterial; // ShadeOceanWater / OceanWaterVsOut / ヘッダ・スロット読み
 import ZnShaders.Scene.PerView;                    // gViewParams(カメラ位置 = 遠景のさざ波フェード)
+import ZnShaders.Scene.ZenMaterial;                // gLinearClamp(s2。単一宣言)
 
-/** 川 1 本のパラメータ(64B。C++ RiverParamsGpu と 1:1。params バッファの kOceanHeaderBytes + slot × 64)。 */
+/** 川 1 本のパラメータ(80B。C++ RiverParamsGpu と 1:1。params バッファの kOceanHeaderBytes + slot × 80)。 */
 public struct RiverParams
 {
     public float scatterR;
@@ -25,10 +28,14 @@ public struct RiverParams
     public float refractionStrength;
     public float sssStrength;
     public float rapidsSpeed;     // この流速以上で全面に泡(m/s)
-    public float _pad;
+    public uint flowSrv;          // 焼いた流れ(RGBA32F。無効 = 0xFFFFFFFF = 解析の流れ)
+    public float flowUScale;      // テクスチャ u = across × flowUScale + 0.5
+    public float flowVScale;      // テクスチャ v = 中心線の距離 × flowVScale + flowVBias
+    public float flowVBias;
+    public uint debugView;        // r.River.DebugView
 };
 
-public static const uint kRiverParamsBytes = 64;
+public static const uint kRiverParamsBytes = 80;
 public static const uint kRiverSlotMagic = 0x52564952u; // 'RIVR'(リトルエンディアン)。海の 'OCEA' と区別する
 
 public RiverParams LoadRiverParams(uint paramsSrv, uint slot)
@@ -96,16 +103,76 @@ float RiverFoamNoise(float2 p)
     return saturate(0.65 * n0 + 0.35 * n1);
 }
 
+/** その点の流れ(焼いた流れ + 焼けていない分は中心線方向の一様流)。 */
+public struct RiverFlowSample
+{
+    public float2 velocity;  // ワールド XZ(m/s)
+    public float2 direction; // 単位流向(遅い所は中心線の向き)
+    public float speed;      // m/s
+    public float2 local;     // 帯の向き基準(along, across。平均流速 = 1)
+    public float foam;       // 焼いた泡(乗算済み = 焼けていなければ 0)
+    public float coverage;   // 焼きの被覆(0 = 解析の流れ)
+};
+
 /**
-* 川の表面評価 → 海と同じ OceanSurfaceSample。
-* input.tangentWS.xz = 流向(頂点補間)、input.uv0.x = across(−1..1)、input.uv0.y = 中心線からの距離(m)。
+* input.tangentWS.xz = 中心線の向き(頂点補間)、input.uv0.x = across(−1..1)、input.uv0.y = 中心線の距離(m)。
+* テクスチャは被覆 A で乗算済み = 双一次で焼けていない縁と混ざっても「焼けていない分 = 中心線方向に 1」へ戻せる。
+*/
+public RiverFlowSample SampleRiverFlow(RiverParams rp, OceanWaterVsOut input)
+{
+    float2 tangent = input.tangentWS.xz;
+    const float tangentLen = length(tangent);
+    tangent = tangentLen > 1.0e-4 ? tangent / tangentLen : float2(1.0, 0.0);
+    const float2 right = float2(tangent.y, -tangent.x); // C++ BuildRibbon の right = (flow.z, −flow.x)
+
+    float4 baked = 0.0;
+    if (rp.flowSrv != 0xFFFFFFFFu)
+    {
+        Texture2D<float4> flowTexture = (DescriptorHandle<Texture2D<float4>>)rp.flowSrv;
+        const float2 uv = float2(input.uv0.x * rp.flowUScale + 0.5, input.uv0.y * rp.flowVScale + rp.flowVBias);
+        baked = flowTexture.SampleLevel(gLinearClamp, uv, 0.0);
+    }
+    RiverFlowSample flow;
+    flow.coverage = saturate(baked.a);
+    flow.local = baked.rg + float2(1.0 - flow.coverage, 0.0);
+    flow.foam = saturate(baked.b);
+    flow.velocity = (flow.local.x * tangent + flow.local.y * right) * rp.flowSpeed;
+    flow.speed = length(flow.velocity);
+    flow.direction = flow.speed > 1.0e-3 ? flow.velocity / flow.speed : tangent * (rp.flowSpeed < 0.0 ? -1.0 : 1.0);
+    return flow;
+}
+
+/** 泡の元(0..): 焼いた泡 + 焼けていない所の岸の帯 + 急流。 */
+public float RiverFoamSource(RiverParams rp, OceanWaterVsOut input, RiverFlowSample flow)
+{
+    const float acrossAbs = saturate(abs(input.uv0.x));
+    const float bank = smoothstep(1.0 - max(rp.foamBankWidth, 1.0e-3), 1.0, acrossAbs);
+    const float rapids = smoothstep(rp.rapidsSpeed, rp.rapidsSpeed * 1.6, flow.speed);
+    return rp.foamStrength * (flow.foam * 1.2 + (1.0 - flow.coverage) * bank * 1.2 + rapids * 0.6);
+}
+
+/** r.River.DebugView(1 流れ: R = along / G = 0.5 + across / B = 逆流、2 泡の元、3 焼きの被覆)。 */
+public float3 RiverDebugColor(RiverParams rp, OceanWaterVsOut input, RiverFlowSample flow)
+{
+    if (rp.debugView == 1)
+    {
+        return float3(saturate(flow.local.x * 0.5), saturate(0.5 + flow.local.y), saturate(-flow.local.x));
+    }
+    if (rp.debugView == 2)
+    {
+        return saturate(RiverFoamSource(rp, input, flow)).xxx;
+    }
+    return float3(flow.coverage, flow.coverage, 1.0 - flow.coverage) * 0.8;
+}
+
+/**
+* 川の表面評価 → 海と同じ OceanSurfaceSample。flow = SampleRiverFlow。
 * outFlowDir = 正規化した流向(異方性 GGX の接線へ)。
 */
-public OceanSurfaceSample EvaluateRiverSurface(RiverParams rp, OceanWaterVsOut input, float timeSeconds, out float2 outFlowDir)
+public OceanSurfaceSample EvaluateRiverSurface(RiverParams rp, OceanWaterVsOut input, RiverFlowSample flowSample, float timeSeconds,
+    out float2 outFlowDir)
 {
-    float2 flow = input.tangentWS.xz;
-    const float flowLen = length(flow);
-    flow = flowLen > 1.0e-4 ? flow / flowLen : float2(1.0, 0.0);
+    const float2 flow = flowSample.direction;
     outFlowDir = flow;
 
     // ---- 流向マップ 2 位相(周期 cycle 秒。位相差 0.5。各層は自分のリセット時に重み 0)----
@@ -115,8 +182,8 @@ public OceanSurfaceSample EvaluateRiverSurface(RiverParams rp, OceanWaterVsOut i
     const float w1 = abs(2.0 * phase0 - 1.0);
     const float w0 = 1.0 - w1;
     const float2 p = input.positionWS.xz;
-    const float2 p0 = p - flow * (rp.flowSpeed * phase0 * cycle);
-    const float2 p1 = p - flow * (rp.flowSpeed * phase1 * cycle);
+    const float2 p0 = p - flowSample.velocity * (phase0 * cycle);
+    const float2 p1 = p - flowSample.velocity * (phase1 * cycle);
 
     // ---- 遠景でさざ波を落とす(手続き法線は mip を持たない = エイリアスの代わりに傾き分散へ回す)----
     const float dist = length(gViewParams.cameraWorldPos - input.positionWS);
@@ -126,12 +193,9 @@ public OceanSurfaceSample EvaluateRiverSurface(RiverParams rp, OceanWaterVsOut i
     const float2 g = (RiverRippleGradient(p0, flow, scale) * w0 + RiverRippleGradient(p1, flow, scale) * w1) * strength;
     const float3 N = normalize(float3(-g.x, 1.0, -g.y));
 
-    // ---- 泡: 岸(帯の縁)+ 急流。移流する値ノイズで千切る ----
-    const float acrossAbs = saturate(abs(input.uv0.x));
-    const float bank = smoothstep(1.0 - max(rp.foamBankWidth, 1.0e-3), 1.0, acrossAbs);
-    const float rapids = smoothstep(rp.rapidsSpeed, rp.rapidsSpeed * 1.6, rp.flowSpeed);
+    // ---- 泡: 焼いた泡(焼けていない所は岸の帯)+ 急流。移流する値ノイズで千切る ----
     const float noise = RiverFoamNoise(p0 * 0.8) * w0 + RiverFoamNoise(p1 * 0.8) * w1;
-    const float foamRaw = saturate(rp.foamStrength * (bank * 1.2 + rapids * 0.6));
+    const float foamRaw = saturate(RiverFoamSource(rp, input, flowSample));
     // しきい値溶解: 泡が濃いほどノイズの低い所まで残る(縁がレース状に千切れる)。
     const float coverage = saturate((foamRaw - (1.0 - noise) * 0.9) * 2.5) * fade;
 

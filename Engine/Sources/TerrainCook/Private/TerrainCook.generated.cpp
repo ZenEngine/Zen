@@ -4,7 +4,7 @@
 #include <cstddef> // offsetof(product レイアウト検証)
 #include <ZnTerrainCook/TerrainProduct.h>
 
-static_assert(sizeof(::zen::TerrainNodeRecord) == 88, "product layout drift: TerrainNodeRecord");
+static_assert(sizeof(::zen::TerrainNodeRecord) == 96, "product layout drift: TerrainNodeRecord");
 static_assert(alignof(::zen::TerrainNodeRecord) == 4, "product layout drift: TerrainNodeRecord");
 static_assert(offsetof(::zen::TerrainNodeRecord, lod) == 0, "product layout drift: TerrainNodeRecord.lod");
 static_assert(offsetof(::zen::TerrainNodeRecord, gridX) == 4, "product layout drift: TerrainNodeRecord.gridX");
@@ -28,6 +28,8 @@ static_assert(offsetof(::zen::TerrainNodeRecord, paint2Chunk) == 72, "product la
 static_assert(offsetof(::zen::TerrainNodeRecord, paint3Chunk) == 76, "product layout drift: TerrainNodeRecord.paint3Chunk");
 static_assert(offsetof(::zen::TerrainNodeRecord, biomeIdChunk) == 80, "product layout drift: TerrainNodeRecord.biomeIdChunk");
 static_assert(offsetof(::zen::TerrainNodeRecord, biomeWeightChunk) == 84, "product layout drift: TerrainNodeRecord.biomeWeightChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, reliefChunk) == 88, "product layout drift: TerrainNodeRecord.reliefChunk");
+static_assert(offsetof(::zen::TerrainNodeRecord, sunExposureChunk) == 92, "product layout drift: TerrainNodeRecord.sunExposureChunk");
 
 static_assert(sizeof(::zen::TerrainLayerRecord) == 80, "product layout drift: TerrainLayerRecord");
 static_assert(alignof(::zen::TerrainLayerRecord) == 8, "product layout drift: TerrainLayerRecord");

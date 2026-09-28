@@ -11,15 +11,19 @@ using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Placement.Model;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Terrain;
 using ZenEditor.UI;
 using ZenEditor.UndoRedo;
 
 namespace ZenEditor.PlacementEditor.ViewModels
 {
+    /// <summary>バイオームの選択肢(<see cref="Name"/> = 植生セットに保存する名前。空 = どこでも)。</summary>
+    public sealed record BiomeChoice(string Name, string Display);
+
     /// <summary>レイヤー表の 1 行(<see cref="PlacementLayerDefinition"/> の表示用スナップショット。編集後は <see cref="Refresh"/>)。</summary>
-    public sealed partial class BiomeLayerItem : ObservableObject
+    public sealed partial class VegetationLayerItem : ObservableObject
     {
-        public BiomeLayerItem(PlacementLayerDefinition layer)
+        public VegetationLayerItem(PlacementLayerDefinition layer)
         {
             Layer = layer;
             Refresh();
@@ -51,18 +55,18 @@ namespace ZenEditor.PlacementEditor.ViewModels
     }
 
     /// <summary>「子レイヤー」チェックリストの 1 行(選択レイヤーの <c>Children</c> に含めるか)。</summary>
-    public sealed partial class BiomeChildToggle : ObservableObject
+    public sealed partial class VegetationChildToggle : ObservableObject
     {
-        private readonly Action<BiomeChildToggle, bool> _apply;
+        private readonly Action<VegetationChildToggle, bool> _apply;
 
-        public BiomeChildToggle(BiomeLayerItem target, bool isChild, Action<BiomeChildToggle, bool> apply)
+        public VegetationChildToggle(VegetationLayerItem target, bool isChild, Action<VegetationChildToggle, bool> apply)
         {
             Target = target;
             _apply = apply;
             _isChild = isChild;
         }
 
-        public BiomeLayerItem Target { get; }
+        public VegetationLayerItem Target { get; }
         public string Name => Target.Name;
 
         private bool _isChild;
@@ -83,21 +87,21 @@ namespace ZenEditor.PlacementEditor.ViewModels
     }
 
     /// <summary>
-    /// バイオームエディタの VM(Docs/Design/ProceduralLandscape.md §8「バイオームエディタ」)。
+    /// 植生セットエディタの VM(Docs/Design/ProceduralLandscape.md §5.1 / §8。旧「バイオームエディタ」)。
     /// 左 = レイヤー表(追加/削除/複製/並べ替え)、右 = 選択レイヤーの詳細(reflection DetailPanel。種・プリセット/グラフ・規則・予算)
-    /// + 子レイヤーのチェックリスト、上 = バイオーム自体のフィールド。モデル(<see cref="BiomeAsset"/>)が単一の真実で、
+    /// + 子レイヤーのチェックリスト、上 = バイオーム自体のフィールド。モデル(<see cref="VegetationSetAsset"/>)が単一の真実で、
     /// リスト操作は Undo へ前後を積み、AssetManager の dirty を明示する(List は INPC を飛ばさない)。
     /// </summary>
-    public sealed partial class BiomeEditorViewModel : ObservableObject, IEditorTabDocument
+    public sealed partial class VegetationSetEditorViewModel : ObservableObject, IEditorTabDocument
     {
-        private readonly BiomeAsset _biome;
+        private readonly VegetationSetAsset _biome;
         private readonly IUndoRedo? _undo;
         private readonly IAssetManager? _assets;
         private readonly IPropertyEditorRegistry? _editors;
         private readonly IClipboardService? _clipboard;
         private bool _syncingChildren;
 
-        public BiomeEditorViewModel(BiomeAsset biome, IUndoRedo? undo, IAssetManager? assets, IPropertyEditorRegistry? editors,
+        public VegetationSetEditorViewModel(VegetationSetAsset biome, IUndoRedo? undo, IAssetManager? assets, IPropertyEditorRegistry? editors,
             IClipboardService? clipboard = null)
         {
             _biome = biome;
@@ -108,7 +112,7 @@ namespace ZenEditor.PlacementEditor.ViewModels
 
             foreach (PlacementLayerDefinition layer in biome.Layers)
             {
-                Layers.Add(new BiomeLayerItem(layer));
+                Layers.Add(new VegetationLayerItem(layer));
             }
             if (_assets != null && biome.AssetId.IsValid)
             {
@@ -116,21 +120,69 @@ namespace ZenEditor.PlacementEditor.ViewModels
                 _assets.DirtyChanged += OnAssetDirtyChanged;
             }
             SelectedLayer = Layers.FirstOrDefault();
+            RebuildBiomeChoices();
+            TerrainBiomes.Changed += OnBiomeTableChanged;
         }
 
-        public BiomeAsset Biome => _biome;
+        public VegetationSetAsset Set => _biome;
+
+        // ---- 生えるバイオーム(プロジェクトのバイオーム表から名前で選ぶ)----
+
+        /// <summary>選択肢 = 「どこでも」+ 表の名前(表に無い名前が保存されていれば「未定義」として残す = 黙って消さない)。</summary>
+        public ObservableCollection<BiomeChoice> BiomeChoices { get; } = new();
+
+        private void OnBiomeTableChanged() => Avalonia.Threading.Dispatcher.UIThread.Post(RebuildBiomeChoices);
+
+        private void RebuildBiomeChoices()
+        {
+            BiomeChoices.Clear();
+            BiomeChoices.Add(new BiomeChoice(string.Empty, "(どこでも)"));
+            TerrainBiomeTable table = TerrainBiomes.Current;
+            foreach (BiomeDefinition b in table.Biomes)
+            {
+                BiomeChoices.Add(new BiomeChoice(b.Name, string.IsNullOrEmpty(b.Description) ? $"{b.Name}  (ID {b.Id})" : $"{b.Name}  (ID {b.Id} · {b.Description})"));
+            }
+            if (!string.IsNullOrEmpty(_biome.Biome) && table.Find(_biome.Biome) == null)
+            {
+                BiomeChoices.Add(new BiomeChoice(_biome.Biome, $"{_biome.Biome}  (未定義: バイオーム表に無い = 焼き / cook はエラー)"));
+            }
+            OnPropertyChanged(nameof(SelectedBiome));
+        }
+
+        /// <summary>選択中のバイオーム(Undo 1 段)。</summary>
+        public BiomeChoice? SelectedBiome
+        {
+            get => BiomeChoices.FirstOrDefault(c => string.Equals(c.Name, _biome.Biome, StringComparison.Ordinal));
+            set
+            {
+                if (value == null || string.Equals(value.Name, _biome.Biome, StringComparison.Ordinal))
+                {
+                    return;
+                }
+                string before = _biome.Biome;
+                string after = value.Name;
+                void Set(string name)
+                {
+                    _biome.Biome = name;
+                    MarkEdited();
+                    OnPropertyChanged(nameof(SelectedBiome));
+                }
+                Set(after);
+                _undo?.Push("Set Vegetation Set Biome", undo: () => Set(before), redo: () => Set(after));
+            }
+        }
         public AssetId AssetId => _biome.AssetId;
         public IUndoRedo? Undo => _undo;
 
-        public ObservableCollection<BiomeLayerItem> Layers { get; } = new();
-        public ObservableCollection<BiomeChildToggle> ChildCandidates { get; } = new();
+        public ObservableCollection<VegetationLayerItem> Layers { get; } = new();
+        public ObservableCollection<VegetationChildToggle> ChildCandidates { get; } = new();
 
         [ObservableProperty]
         [NotifyCanExecuteChangedFor(nameof(RemoveLayerCommand), nameof(DuplicateLayerCommand), nameof(MoveLayerUpCommand), nameof(MoveLayerDownCommand))]
-        public partial BiomeLayerItem? SelectedLayer { get; set; }
+        public partial VegetationLayerItem? SelectedLayer { get; set; }
 
         [ObservableProperty] public partial bool IsDirty { get; set; }
-        [ObservableProperty] public partial string TabTitle { get; set; } = "Biome";
+        [ObservableProperty] public partial string TabTitle { get; set; } = "Vegetation Set";
         [ObservableProperty] public partial string StatusText { get; set; } = string.Empty;
 
         public bool HasSelection => SelectedLayer != null;
@@ -147,6 +199,7 @@ namespace ZenEditor.PlacementEditor.ViewModels
             {
                 _assets.DirtyChanged -= OnAssetDirtyChanged;
             }
+            TerrainBiomes.Changed -= OnBiomeTableChanged;
         }
 
         private void OnAssetDirtyChanged(AssetDirtyChanged change)
@@ -183,22 +236,22 @@ namespace ZenEditor.PlacementEditor.ViewModels
 
         private DetailPanelViewModel? _biomeDetails;
         private DetailPanelViewModel? _layerDetails;
-        private BiomeLayerItem? _layerDetailsFor;
+        private VegetationLayerItem? _layerDetailsFor;
 
-        /// <summary>バイオーム自体のフィールド(Layers を除く)。</summary>
-        public DetailPanelViewModel? BiomeDetails
+        /// <summary>植生セット自体のフィールド(Layers と Biome を除く。Biome はバイオーム表から選ぶ <see cref="BiomeChoices"/>)。</summary>
+        public DetailPanelViewModel? SetDetails
         {
             get
             {
                 if (_biomeDetails == null && _editors != null)
                 {
-                    ConfigSchema schema = ConfigReflector.BuildSchema(typeof(BiomeAsset));
+                    ConfigSchema schema = ConfigReflector.BuildSchema(typeof(VegetationSetAsset));
                     var root = new ZnClass
                     {
                         Id = schema.Root.Id,
                         Name = schema.Root.Name,
                         BaseId = schema.Root.BaseId,
-                        Fields = schema.Root.Fields.Where(f => f.Name != nameof(BiomeAsset.Layers)).ToList(),
+                        Fields = schema.Root.Fields.Where(f => f.Name != nameof(VegetationSetAsset.Layers) && f.Name != nameof(VegetationSetAsset.Biome)).ToList(),
                     };
                     _biomeDetails = new DetailPanelViewModel(_undo, schema.Registry, new SelectionService(), _clipboard, editors: _editors);
                     _biomeDetails.SetObject(root, new NativeTarget(_biome));
@@ -233,7 +286,7 @@ namespace ZenEditor.PlacementEditor.ViewModels
             }
         }
 
-        partial void OnSelectedLayerChanged(BiomeLayerItem? value)
+        partial void OnSelectedLayerChanged(VegetationLayerItem? value)
         {
             OnPropertyChanged(nameof(LayerDetails));
             OnPropertyChanged(nameof(HasSelection));
@@ -252,14 +305,14 @@ namespace ZenEditor.PlacementEditor.ViewModels
                 {
                     return;
                 }
-                foreach (BiomeLayerItem item in Layers)
+                foreach (VegetationLayerItem item in Layers)
                 {
                     if (ReferenceEquals(item, SelectedLayer))
                     {
                         continue;
                     }
                     bool isChild = SelectedLayer.Layer.Children.Contains(item.Layer.LayerGuid);
-                    ChildCandidates.Add(new BiomeChildToggle(item, isChild, ApplyChildToggle));
+                    ChildCandidates.Add(new VegetationChildToggle(item, isChild, ApplyChildToggle));
                 }
             }
             finally
@@ -268,7 +321,7 @@ namespace ZenEditor.PlacementEditor.ViewModels
             }
         }
 
-        private void ApplyChildToggle(BiomeChildToggle toggle, bool isChild)
+        private void ApplyChildToggle(VegetationChildToggle toggle, bool isChild)
         {
             if (_syncingChildren || SelectedLayer == null)
             {
@@ -358,7 +411,7 @@ namespace ZenEditor.PlacementEditor.ViewModels
         private void InsertAt(int index, PlacementLayerDefinition layer)
         {
             _biome.Layers.Insert(index, layer);
-            Layers.Insert(index, new BiomeLayerItem(layer));
+            Layers.Insert(index, new VegetationLayerItem(layer));
             MarkEdited();
             RebuildChildCandidates();
         }
@@ -407,7 +460,6 @@ namespace ZenEditor.PlacementEditor.ViewModels
                 ExclusionGroup = src.ExclusionGroup,
                 PriorityRadius = src.PriorityRadius,
                 Priority = src.Priority,
-                BiomeId = src.BiomeId,
                 Graph = src.Graph,
                 ChildCount = src.ChildCount,
                 ChildOffsetMax = src.ChildOffsetMax,

@@ -13,6 +13,9 @@ namespace Zen
             Name = "TextureCook";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。
+        public override ModuleRole Role => ModuleRole.Cook;
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);

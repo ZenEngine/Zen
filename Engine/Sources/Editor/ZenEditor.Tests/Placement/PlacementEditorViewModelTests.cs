@@ -27,9 +27,9 @@ namespace ZenEditor.Tests.Placement
         [Fact]
         public void BiomeEditor_AddLayer_WritesTheAsset_AndUndoRemovesIt()
         {
-            var biome = new BiomeAsset();
+            var biome = new VegetationSetAsset();
             var undo = new UndoRedoHistory();
-            var vm = new BiomeEditorViewModel(biome, undo, null, null);
+            var vm = new VegetationSetEditorViewModel(biome, undo, null, null);
             Assert.Empty(vm.Layers);
 
             vm.AddLayerCommand.Execute(null);

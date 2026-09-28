@@ -3,6 +3,7 @@
              xmlns:dp="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:ctl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
              x:Class="ZenEditor.App.Views.TerrainToolPanelView">
     <!-- 地形ツール(ProceduralLandscape.md §8.2 (g))。詳細パネルと同じ「見出し(コンポーネント)→ カテゴリ」の構成で、
          Decima / UE と同じ順に並べる: モード(形 / 塗り / 配置 = 何に書くか)→ 書き込み先の一覧(レイヤー / 属性 / Foliage Painted。
@@ -128,7 +129,7 @@
                 </Button>
                 <Button Grid.Column="1" Classes="mode" Classes.active="{Binding IsModePaint}" Margin="1,0,1,0"
                         Command="{Binding SelectModeCommand}" CommandParameter="paint"
-                        ToolTip.Tip="塗り: 地形の形は変えず、属性(木の密度など)の値の地図を描く。配置グラフ / バイオームがこの値で木や草を出す">
+                        ToolTip.Tip="塗り: 地形の形は変えず、属性(木の密度など)の値の地図を描く。配置グラフ / 植生セットがこの値で木や草を出す">
                     <TextBlock Text="塗り" HorizontalAlignment="Center" />
                 </Button>
                 <Button Grid.Column="2" Classes="mode" Classes.active="{Binding IsModePlace}" Margin="2,0,0,0"
@@ -396,6 +397,19 @@
                     </Button>
                 </WrapPanel>
                 <TextBlock Text="{Binding ToolHint}" Classes="dim" TextWrapping="Wrap" FontSize="11" Margin="8,0,8,4" />
+                <!-- バイオームを塗る(§5.1): 属性がバイオーム表の格納属性のとき、「塗る値」を名前で選ぶ(= ID)。 -->
+                <DockPanel Margin="8,0,8,6" IsVisible="{Binding IsPaintingBiomes}">
+                    <TextBlock Text="バイオーム" Width="90" VerticalAlignment="Center"
+                               ToolTip.Tip="塗るバイオーム(プロジェクトのバイオーム表 = Config/Biomes.json)。植生セットは生えるバイオームを名前で指す" />
+                    <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding PaintBiomes}"
+                              SelectedItem="{Binding SelectedPaintBiome, Mode=TwoWay}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:TerrainPaintBiomeChoice">
+                                <TextBlock Text="{Binding Display}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </DockPanel>
                 <!-- ブラシ設定(既存の詳細パネル。カテゴリ「ブラシ設定」。ツールの状態なので Undo なし) -->
                 <dp:DetailPanel DataContext="{Binding BrushDetails}" />
             </StackPanel>

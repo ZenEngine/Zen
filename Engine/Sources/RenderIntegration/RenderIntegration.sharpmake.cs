@@ -14,6 +14,9 @@ namespace Zen
             Name = "RenderIntegration";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。World と Renderer を結ぶ。
+        public override ModuleRole Role => ModuleRole.Integration;
+
         // 公開シンボル(RenderSceneBinder/RenderViewport)を持つので DLL 化(Debug)。Profile/Retail は Lib(モノリシック)。
         protected override string ModuleApiName => "RENDERINTEGRATION";
 

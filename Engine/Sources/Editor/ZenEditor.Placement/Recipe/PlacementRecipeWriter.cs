@@ -2,7 +2,7 @@
 //
 // レイアウト(すべて little-endian。列挙した以外のアラインメント/パディングは無い):
 //   magic u32 = 'PLRC'(0x43524C50)
-//   version u32 = 1
+//   version u32 = 2(v2 = exclusionGroup の後ろの pad の先頭 u8 が biomeLayer。native は v1 も読む)
 //   layerCount u32
 //   per layer:
 //     layerGuid    16 B = low u64 LE, high u64 LE(= native zen::Guid { low, high }。C# Guid → AssetId と同じ写像:
@@ -10,7 +10,7 @@
 //     latticeVersion u32
 //     tier u8, essential u8, footprintLog2 u8, biomeId u8
 //     density i32(Q16.16)
-//     exclusionGroup u16, pad u16 = 0
+//     exclusionGroup u16, biomeLayer u8(バイオームの格納層 = PlacementWorldDataLayer。14 = BiomeId / 10..13 = Id 属性), pad u8 = 0
 //     priorityRadius i32(Q16.16), priority i32
 //     speciesCount u32
 //     per species(40 B):
@@ -40,6 +40,7 @@ using ZenEditor.Primitives;
 using ZenEditor.Placement.Compile;
 using ZenEditor.Placement.Model;
 using ZenEditor.Placement.Reference;
+using ZenEditor.Terrain;
 
 namespace ZenEditor.Placement.Recipe
 {
@@ -67,15 +68,30 @@ namespace ZenEditor.Placement.Recipe
     public static class PlacementRecipeWriter
     {
         public const uint Magic = 0x43524C50u; // 'PLRC'
-        public const uint Version = 1;
+        public const uint Version = 2;
         public const uint UnlimitedPerSector = 0xFFFFFFFFu;
 
         /// <summary>
         /// <paramref name="layers"/> の順が recipe の layer index。子参照(LayerGuid)は同じ列の中で解決する(見つからなければ例外)。
         /// <paramref name="resolveGraph"/> = グラフ参照の解決(null を返すとプリセットへフォールバック)。
+        /// <paramref name="biome"/> = 植生セットのバイオーム(<see cref="TerrainBiomeTable.Resolve"/> 済み。null = どこでも)を全レイヤーへ。
         /// </summary>
-        public static byte[] Write(IReadOnlyList<PlacementLayerDefinition> layers, Func<AssetId, PlacementGraphAsset?>? resolveGraph)
+        public static byte[] Write(IReadOnlyList<PlacementLayerDefinition> layers, Func<AssetId, PlacementGraphAsset?>? resolveGraph,
+            BiomeBinding? biome = null)
         {
+            var bindings = new BiomeBinding[layers.Count];
+            Array.Fill(bindings, biome ?? BiomeBinding.Any);
+            return Write(layers, resolveGraph, bindings);
+        }
+
+        /// <summary>複数の植生セットを連結した列(焼き)用: レイヤーごとのバイオーム(<paramref name="biomes"/>[i] = layers[i] のセットのもの)。</summary>
+        public static byte[] Write(IReadOnlyList<PlacementLayerDefinition> layers, Func<AssetId, PlacementGraphAsset?>? resolveGraph,
+            IReadOnlyList<BiomeBinding> biomes)
+        {
+            if (biomes.Count != layers.Count)
+            {
+                throw new ArgumentException($"biome bindings ({biomes.Count}) must match layers ({layers.Count}).", nameof(biomes));
+            }
             var indexOf = new Dictionary<Guid, int>();
             for (int i = 0; i < layers.Count; i++)
             {
@@ -86,9 +102,9 @@ namespace ZenEditor.Placement.Recipe
             w.Write(Magic);
             w.Write(Version);
             w.Write((uint)layers.Count);
-            foreach (PlacementLayerDefinition layer in layers)
+            for (int i = 0; i < layers.Count; i++)
             {
-                WriteLayer(w, layer, indexOf, ResolveProgram(layer, resolveGraph));
+                WriteLayer(w, layers[i], indexOf, ResolveProgram(layers[i], resolveGraph), biomes[i]);
             }
             w.Flush();
             return stream.ToArray();
@@ -115,17 +131,29 @@ namespace ZenEditor.Placement.Recipe
             w.Write(high);
         }
 
-        private static void WriteLayer(BinaryWriter w, PlacementLayerDefinition layer, Dictionary<Guid, int> indexOf, PlacementProgram program)
+        private static void WriteLayer(BinaryWriter w, PlacementLayerDefinition layer, Dictionary<Guid, int> indexOf, PlacementProgram program,
+            BiomeBinding biome)
         {
+            // 格納層は u8 の層だけ(専用 BiomeId か Id 属性 = Paint0..3)。ID は 1..254、255 = 指定なし。
+            bool paintLayer = biome.Layer >= (int)PlacementWorldDataLayer.Paint0 && biome.Layer <= (int)PlacementWorldDataLayer.Paint3;
+            if (biome.Layer != (int)PlacementWorldDataLayer.BiomeId && !paintLayer)
+            {
+                throw new InvalidOperationException($"Biome storage layer {biome.Layer} is not BiomeId or Paint0..3.");
+            }
+            if (biome.Id < 1 || biome.Id > 255)
+            {
+                throw new InvalidOperationException($"Biome id {biome.Id} is out of range 1..255.");
+            }
             WriteGuid(w, layer.LayerGuid);
             w.Write((uint)layer.LatticeVersion);
             w.Write((byte)layer.Tier);
             w.Write((byte)(layer.Essential ? 1 : 0));
             w.Write(PlacementQuantize.ToU8(layer.FootprintLog2));
-            w.Write(PlacementQuantize.ToU8(layer.BiomeId));
+            w.Write((byte)biome.Id);
             w.Write(PlacementQuantize.ToFixed(layer.Density));
             w.Write(PlacementQuantize.ToU16(layer.ExclusionGroup));
-            w.Write((ushort)0);
+            w.Write((byte)biome.Layer);
+            w.Write((byte)0);
             w.Write(PlacementQuantize.ToFixed(layer.PriorityRadius));
             w.Write(layer.Priority);
 

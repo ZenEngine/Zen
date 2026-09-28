@@ -28,10 +28,10 @@ namespace zen
 	/**
 	* WorldData 行のスロット数(ZnShaders.Terrain.WorldData の kTerrainWorldDataSlot* / Engine の TerrainWorldDataSlot と同値)。
 	* 0 = Height / 1 = Slope / 2 = Curvature / 3 = MaterialId / 4 = Flow / 5 = Occlusion / 6 = DistanceWater / 7 = DistanceRoad /
-	* 8 = DistanceObject / 9 = Occupancy / 10..13 = Paint0..3 / 14 = BiomeId / 15 = BiomeWeight。
+	* 8 = DistanceObject / 9 = Occupancy / 10..13 = Paint0..3 / 14 = BiomeId / 15 = BiomeWeight / 16 = Relief / 17 = SunExposure。
 	* スロット 4.. は「追加層」として TerrainNodeDesc::worldDataExtra[slot − 4] で受ける(全て R8_Unorm 257²)。
 	*/
-	inline constexpr uint32_t kTerrainRenderWorldDataSlotCount{ 16 };
+	inline constexpr uint32_t kTerrainRenderWorldDataSlotCount{ 18 };
 	inline constexpr uint32_t kTerrainRenderWorldDataExtraFirstSlot{ 4 };
 	inline constexpr uint32_t kTerrainRenderWorldDataExtraCount{ kTerrainRenderWorldDataSlotCount - kTerrainRenderWorldDataExtraFirstSlot };
 
@@ -48,22 +48,23 @@ namespace zen
 		Span<const uint8_t> materialIds{};               // 257² u8(空 = 全 0)
 		Span<const uint8_t> slope{};                     // WorldData Slope(u8 = 度/90×255。空 = 旧 cooked)
 		Span<const uint8_t> curvature{};                 // WorldData Curvature(u8 128 中心。空 = 旧 cooked)
-		/** WorldData の追加層(スロット 4..15 = index + kTerrainRenderWorldDataExtraFirstSlot。u8 257²。空 = 層なし)。 */
+		/** WorldData の追加層(スロット 4..17 = index + kTerrainRenderWorldDataExtraFirstSlot。u8 257²。空 = 層なし)。 */
 		Span<const uint8_t> worldDataExtra[kTerrainRenderWorldDataExtraCount]{};
 	};
 
 	/**
-	* WorldData テーブルの 1 行(64B。ノード index = 行。ZnShaders.Terrain.WorldData の行レイアウトと 1:1)。
+	* WorldData テーブルの 1 行(72B = 18 スロット × 4B。ノード index = 行。ZnShaders.Terrain.WorldData の行レイアウトと 1:1)。
 	* 列 = 層スロット(kTerrainRenderWorldDataSlotCount の並び)。無効 = 0xFFFFFFFF(サンプラは層なしを返す)。
 	*/
 	struct TerrainWorldDataRowGpu final
 	{
 		uint32_t srv[kTerrainRenderWorldDataSlotCount]{
 			0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
-			0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+			0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+			0xFFFFFFFFu, 0xFFFFFFFFu };
 	};
-	static_assert(sizeof(TerrainWorldDataRowGpu) == 64);
-	inline constexpr uint32_t kTerrainWorldDataRowStride{ 64 };
+	static_assert(sizeof(TerrainWorldDataRowGpu) == 72);
+	inline constexpr uint32_t kTerrainWorldDataRowStride{ 72 };
 	static_assert(kTerrainWorldDataRowStride == kTerrainRenderWorldDataSlotCount * sizeof(uint32_t));
 
 	/**

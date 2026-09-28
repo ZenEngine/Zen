@@ -68,7 +68,7 @@ namespace ZenEditor.Tests
         public void Catalog_ExposesTerrainOperations()
         {
             OperationCatalog catalog = OperationCatalog.From(typeof(OperationAttribute).Assembly);
-            foreach (string name in new[] { "terrain.attributes", "terrain.paint", "terrain.layers", "terrain.sample", "terrain.spline", "terrain.volume", "foliage.layer" })
+            foreach (string name in new[] { "terrain.attributes", "terrain.biomes", "terrain.paint", "terrain.layers", "terrain.sample", "terrain.spline", "terrain.volume", "foliage.layer" })
             {
                 Assert.True(catalog.TryGet(name, out _), name);
             }
@@ -108,6 +108,39 @@ namespace ZenEditor.Tests
             OperationException ex = await Assert.ThrowsAsync<OperationException>(() =>
                 handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Nope", Value = 1.0 }, _context));
             Assert.Contains("attribute", ex.Message);
+        }
+
+        // バイオーム表(§5.1): 名前付きの空間の意味を Id 属性に ID で塗る。植生セットは名前で指す。
+        [Fact]
+        public async Task Biomes_EditTable_AndPaintByName()
+        {
+            TerrainBiomes.Override(new TerrainBiomeTable());
+            var biomes = new TerrainBiomesHandler();
+            TerrainBiomesResponse set = await biomes.HandleAsync(new TerrainBiomesRequest { Attribute = "Ecotope", Add = "Forest", Color = "#3E7A3A" }, _context);
+            Assert.True(set.Changed);
+            Assert.Equal(11, set.StorageLayer); // Ecotope = slot 1 = Paint1 = GPU 行 11
+            Assert.Equal(1, Assert.Single(set.Biomes).Id); // 空いている最小 ID
+            TerrainBiomesResponse wet = await biomes.HandleAsync(new TerrainBiomesRequest { Add = "Wetland", Id = 7 }, _context);
+            Assert.Equal(2, wet.Biomes.Count);
+            Assert.Equal(new BiomeBinding(11, 7), TerrainBiomes.Current.Resolve("Wetland", TerrainAttributes.Current));
+            Assert.Equal(BiomeBinding.Any, TerrainBiomes.Current.Resolve("", TerrainAttributes.Current));
+
+            // 検証: ID の重複 / Weight 型の属性には入れない / 無い名前の削除
+            await Assert.ThrowsAsync<OperationException>(() => biomes.HandleAsync(new TerrainBiomesRequest { Add = "Meadow", Id = 7 }, _context));
+            await Assert.ThrowsAsync<OperationException>(() => biomes.HandleAsync(new TerrainBiomesRequest { Attribute = "Density" }, _context));
+            await Assert.ThrowsAsync<OperationException>(() => biomes.HandleAsync(new TerrainBiomesRequest { Remove = "Nope" }, _context));
+            Assert.Equal(2, TerrainBiomes.Current.Biomes.Count); // 失敗した編集は表を変えない
+
+            // 塗り: --biome = その ID を格納属性へ(値の指定は不要)。格納属性以外を指したらエラー。
+            var paint = new TerrainPaintHandler(_mount, _serializer);
+            await paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Biome = "Wetland", Rect = "0,0,64,64" }, _context);
+            byte[] ids = Reload().WorldDataPaint[1].Load();
+            Assert.Equal(7, ids[10 * Side + 10]);
+            Assert.Equal(0, ids[100 * Side + 100]);
+            await Assert.ThrowsAsync<OperationException>(() =>
+                paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Biome = "Wetland" }, _context));
+            await Assert.ThrowsAsync<OperationException>(() =>
+                paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Biome = "Nope" }, _context));
         }
 
         [Fact]
@@ -243,6 +276,7 @@ namespace ZenEditor.Tests
         public void Dispose()
         {
             TerrainAttributes.Override(null);
+            TerrainBiomes.Override(null);
             try { Directory.Delete(_dir, recursive: true); } catch { }
         }
     }

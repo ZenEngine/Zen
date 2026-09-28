@@ -16,6 +16,7 @@
 #include <ZnTerrainCook/TerrainPatch.h>
 #include <ZnTerrainCook/FlowBuild.h>
 #include <ZnTerrainCook/OcclusionBuild.h>
+#include <ZnTerrainCook/TopographyBuild.h>
 #include <ZnTerrainCook/DistanceField.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/FieldTaggedReader.h>
@@ -105,6 +106,10 @@ namespace
 	*/
 	constexpr uint32_t kGpuSlotDistanceWater{ 6 };
 	constexpr uint32_t kGpuSlotDistanceRoad{ 7 };
+	constexpr uint32_t kGpuSlotRelief{ 16 };
+	constexpr uint32_t kGpuSlotSunExposure{ 17 };
+	/** SunExposure の計算格子(2 m = 0.5 m × 4。Occlusion と同じ)。 */
+	constexpr uint32_t kSunExposureFactor{ 4 };
 
 	/** 名前付き bulk を読む(無い / 短い = nullptr)。読んだバイト列は storage が所有する。 */
 	[[nodiscard]] const std::byte* ReadNamedBulk(
@@ -140,6 +145,13 @@ namespace
 		float occlusionScanRange{ 32.0f };
 		float roadDistanceRange{ 64.0f };
 		float waterDistanceRange{ 64.0f };
+		// 地形解析層(§13.19。C# TerrainAsset の既定と一致)。
+		float reliefRadius{ 32.0f };
+		float reliefRange{ 8.0f };
+		float sunNoonAzimuthDeg{ -90.0f };
+		float sunNoonElevationDeg{ 60.0f };
+		uint32_t sunSamples{ 8 };
+		float sunScanRange{ 64.0f };
 		std::vector<zen::TerrainLayerRecord> layers{};
 		/** 実高さ(m。穴 = FLT_MAX)。 */
 		std::vector<float> heights{};
@@ -205,6 +217,12 @@ namespace
 		if (root.TryGetFloat(u8"OcclusionScanRange", f32)) src.occlusionScanRange = f32;
 		if (root.TryGetFloat(u8"RoadDistanceRange", f32)) src.roadDistanceRange = f32;
 		if (root.TryGetFloat(u8"WaterDistanceRange", f32)) src.waterDistanceRange = f32;
+		if (root.TryGetFloat(u8"ReliefRadius", f32)) src.reliefRadius = f32;
+		if (root.TryGetFloat(u8"ReliefRange", f32)) src.reliefRange = f32;
+		if (root.TryGetFloat(u8"SunNoonAzimuth", f32)) src.sunNoonAzimuthDeg = f32;
+		if (root.TryGetFloat(u8"SunNoonElevation", f32)) src.sunNoonElevationDeg = f32;
+		if (root.TryGetInt(u8"SunSamples", i64)) src.sunSamples = static_cast<uint32_t>(std::clamp<int64_t>(i64, 1, 64));
+		if (root.TryGetFloat(u8"SunScanRange", f32)) src.sunScanRange = f32;
 
 		if (const zen::FieldTaggedValue* arr{ root.Field(u8"Layers") })
 		{
@@ -588,6 +606,42 @@ namespace
 		return true;
 	}
 
+	[[nodiscard]] zen::TerrainReliefParams ReliefParamsOf(const TerrainSource& src) noexcept
+	{
+		zen::TerrainReliefParams p{};
+		p.radiusMeters = src.reliefRadius;
+		p.rangeMeters = src.reliefRange;
+		return p;
+	}
+
+	[[nodiscard]] zen::TerrainSunExposureParams SunParamsOf(const TerrainSource& src) noexcept
+	{
+		zen::TerrainSunExposureParams p{};
+		p.noonAzimuthRadians = zen::Math::DegreesToRadians(src.sunNoonAzimuthDeg);
+		p.noonElevationRadians = zen::Math::DegreesToRadians(std::clamp(src.sunNoonElevationDeg, 0.0f, 90.0f));
+		p.sampleCount = src.sunSamples;
+		p.scanRangeMeters = src.sunScanRange;
+		return p;
+	}
+
+	/** Relief の全体場(0.5 m・u8)。cook とライブ差分が同じ関数を通る。 */
+	void BuildReliefField(const TerrainSource& src, const std::vector<float>& heights, std::vector<uint8_t>& out)
+	{
+		out.resize(src.Texels());
+		zen::BuildTerrainRelief(heights.data(), src.width, src.height, kSpacing, ReliefParamsOf(src), out.data());
+	}
+
+	/** SunExposure の全体場(2 m で計算 → 0.5 m へ最近傍で持ち上げ = Occlusion と同じ規則)。 */
+	void BuildSunExposureField(const TerrainSource& src, const std::vector<float>& heights, std::vector<uint8_t>& out)
+	{
+		std::vector<float> coarse{};
+		uint32_t cw{ 0 }, ch{ 0 };
+		zen::DownsampleHeightField(heights.data(), src.width, src.height, kSunExposureFactor, coarse, cw, ch);
+		std::vector<uint8_t> sun(static_cast<size_t>(cw) * ch);
+		zen::BuildTerrainSunExposure(coarse.data(), cw, ch, kSpacing * static_cast<float>(kSunExposureFactor), SunParamsOf(src), sun.data());
+		zen::UpsampleNearest(sun.data(), cw, ch, kSunExposureFactor, src.width, src.height, out);
+	}
+
 	[[nodiscard]] int CookTerrainImpl(const std::string& inPath, const std::string& outPath, const LogSink& log)
 	{
 		TerrainSource src{};
@@ -640,6 +694,9 @@ namespace
 			zen::BuildTerrainOcclusion(coarse.data(), cw, ch, kSpacing * static_cast<float>(kOcclusionFactor), params, occ.data());
 			zen::UpsampleNearest(occ.data(), cw, ch, kOcclusionFactor, width, height, fieldOf(zen::TerrainWorldDataLayer::Occlusion));
 		}
+		// Relief(有限範囲・0.5 m・累積和)/ SunExposure(有限範囲・2 m)。§13.19
+		BuildReliefField(src, heights, fieldOf(zen::TerrainWorldDataLayer::Relief));
+		BuildSunExposureField(src, heights, fieldOf(zen::TerrainWorldDataLayer::SunExposure));
 		// Distance: Road(道路スプラインの占有 → R 打ち切り厳密 EDT・Log)。
 		{
 			std::vector<uint8_t> mask{};
@@ -947,6 +1004,50 @@ namespace
 					}
 				}
 			}
+		}
+
+		// ---- 地形解析層(§13.19): 高さが変わったセクタの外接矩形 + ハロ。エディタは触ったノード(と祖先)を全体場から作り直すので、
+		//      場は全体を新しい高さで計算して渡す(距離場と同じ)。Relief は累積和で安い・SunExposure は 2 m 格子。----
+		if (changedSectors > 0)
+		{
+			uint32_t sx0{ newSrc.sectorsX }, sz0{ newSrc.sectorsZ }, sx1{ 0 }, sz1{ 0 };
+			for (uint32_t sz = 0; sz < newSrc.sectorsZ; ++sz)
+			{
+				for (uint32_t sx = 0; sx < newSrc.sectorsX; ++sx)
+				{
+					bool any{ false };
+					for (uint32_t r = 0; r < zen::kTerrainSamplesPerNode && !any; ++r)
+					{
+						const uint32_t z{ (std::min)(sz * kQuads + r, height - 1) };
+						for (uint32_t c = 0; c < zen::kTerrainSamplesPerNode; ++c)
+						{
+							const size_t i{ static_cast<size_t>(z) * width + (std::min)(sx * kQuads + c, width - 1) };
+							if (oldStack.heights[i] != newStack.heights[i]) { any = true; break; }
+						}
+					}
+					if (!any) continue;
+					sx0 = (std::min)(sx0, sx); sz0 = (std::min)(sz0, sz);
+					sx1 = (std::max)(sx1, sx + 1); sz1 = (std::max)(sz1, sz + 1);
+				}
+			}
+			const zen::TerrainWorldDataRect changed{ sx0 * kQuads, sz0 * kQuads, (std::min)(sx1 * kQuads + 1, width), (std::min)(sz1 * kQuads + 1, height) };
+			const auto emit{ [&](uint32_t slot, const std::vector<uint8_t>& field, uint32_t halo) {
+				zen::TerrainWorldDataRect r{};
+				r.x0 = changed.x0 > halo ? changed.x0 - halo : 0;
+				r.z0 = changed.z0 > halo ? changed.z0 - halo : 0;
+				r.x1 = (std::min)(changed.x1 + halo, width);
+				r.z1 = (std::min)(changed.z1 + halo, height);
+				log.Write(0, "terraincook: live diff slot %u rect [%u,%u)x[%u,%u)", slot, r.x0, r.x1, r.z0, r.z1);
+				if (onField != nullptr)
+				{
+					onField(user, slot, width, height, field.data(), r.x0, r.z0, r.x1, r.z1);
+				}
+			} };
+			std::vector<uint8_t> relief{}, sun{};
+			BuildReliefField(newSrc, newStack.heights, relief);
+			emit(kGpuSlotRelief, relief, zen::TerrainReliefHaloTexels(kSpacing, ReliefParamsOf(newSrc)));
+			BuildSunExposureField(newSrc, newStack.heights, sun);
+			emit(kGpuSlotSunExposure, sun, (zen::TerrainSunExposureHaloTexels(kSpacing * static_cast<float>(kSunExposureFactor), SunParamsOf(newSrc)) + 1) * kSunExposureFactor);
 		}
 
 		// ---- 距離場(有限範囲 R): 種マスクの差から新しい全体場 + 変わった矩形 ----

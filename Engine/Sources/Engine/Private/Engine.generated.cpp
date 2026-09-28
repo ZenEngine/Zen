@@ -425,7 +425,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(BiomeComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
-	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Landscape/Biome")
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Landscape/Vegetation Set (Runtime)")
 	ZEN_REFLECT_FIELD(_biome)
 	ZEN_REFLECT_FIELD_SETTER(_biome, SetBiome)
 	ZEN_REFLECT_FIELD(_generationRadius)

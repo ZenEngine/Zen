@@ -5,6 +5,7 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RiverFeature.h>
+#include <ZnRenderer/RiverFlowBake.h>
 #include <ZnRenderer/SplineMeshFeature.h>
 #include <ZnEngine/Components/TerrainSplineComponent.h>
 #include <ZnEngine/Components/SplineComponent.h>
@@ -84,6 +85,7 @@ namespace zen
 				if (river)
 				{
 					std::vector<RiverRibbonSample> samples{ BuildSamples(component, *spline, sampler) };
+					RiverFlowDomain flowDomain{ BuildFlowDomain(component, samples, sampler) };
 					const RiverSettings settings{ MakeSettings(component) };
 					ZEN_LOG(LogRenderSceneBinder, Info, u8"River: sections={Count} terrain={Terrain} sampler={Sampler} y0={Y0} translation=({TX}, {TY}, {TZ})",
 						static_cast<uint32_t>(samples.size()), terrain != nullptr ? 1 : 0, sampler != nullptr ? 1 : 0,
@@ -91,12 +93,13 @@ namespace zen
 						terrainTranslation.GetX(), terrainTranslation.GetY(), terrainTranslation.GetZ());
 					if (_feature.GetInstance(binding.river) == nullptr)
 					{
-						binding.river = _feature.Acquire(settings, Span<const RiverRibbonSample>{ samples.data(), samples.size() }, binding.pickingId);
+						binding.river = _feature.Acquire(settings, Span<const RiverRibbonSample>{ samples.data(), samples.size() }, binding.pickingId,
+							std::move(flowDomain));
 					}
 					else
 					{
 						_feature.SetSettings(binding.river, settings);
-						_feature.SetRibbon(binding.river, Span<const RiverRibbonSample>{ samples.data(), samples.size() });
+						_feature.SetRibbon(binding.river, Span<const RiverRibbonSample>{ samples.data(), samples.size() }, std::move(flowDomain));
 					}
 				}
 				else if (_feature.GetInstance(binding.river) != nullptr)
@@ -317,6 +320,37 @@ namespace zen
 					samples.push_back(sample);
 				}
 				return samples;
+			}
+
+			/**
+			* 流れの焼きの入力(River.md §7)。帯の格子を張り、各セルの川底 = 地形の物理高さ(岸の斜面・盛った岩が
+			* 固体になる)。地形が無い / 範囲外のセルは NaN = 焼きが中心の水深(depth − surfaceDrop)で埋める。
+			*/
+			[[nodiscard]] static RiverFlowDomain BuildFlowDomain(const TerrainSplineComponent& component,
+				const std::vector<RiverRibbonSample>& samples, const TerrainHeightSampler* sampler)
+			{
+				const float depth{ (std::max)(component.Depth(), 0.0f) };
+				const float drop{ std::clamp(component.SurfaceDrop(), 0.0f, depth) };
+				RiverFlowDomain domain{ PlanRiverFlowDomain(Span<const RiverRibbonSample>{ samples.data(), samples.size() },
+					RiverFeature::FlowBakeSettings(), depth - drop) };
+				if (sampler == nullptr)
+				{
+					return domain;
+				}
+				for (uint32_t i = 0; i < domain.CellCount(); ++i)
+				{
+					if (std::isnan(domain.surface[i]))
+					{
+						continue;
+					}
+					float x{}, z{}, bed{};
+					domain.CellCenter(i, x, z);
+					if (sampler->Height(x, z, bed))
+					{
+						domain.bed[i] = bed;
+					}
+				}
+				return domain;
 			}
 
 			/**

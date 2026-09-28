@@ -24,7 +24,9 @@ namespace ZenEditor.Placement.Reference
         Paint3 = 13,
         BiomeId = 14,       // u8
         BiomeWeight = 15,   // u8
-        None = 16,          // native Count
+        Relief = 16,        // u8(128 中心 = 周りの平均と同じ高さ)
+        SunExposure = 17,   // u8(日当たり 0..1)
+        None = 18,          // native Count(既定値なので保存されない = 番号を動かしても既存アセットに影響しない)
     }
 
     /// <summary>viability 式(§5.3)の命令。レジスタ機械(Fixed × 16)。</summary>

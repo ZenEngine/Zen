@@ -2,7 +2,7 @@
 
   <!--
     Procedural placement のエディタ UI(Docs/Design/ProceduralLandscape.md §8):
-    - バイオームエディタ(BiomeAsset 'BIOM'): レイヤー表 + 選択レイヤーの詳細(reflection DetailPanel)+ 子レイヤーのチェックリスト。
+    - バイオームエディタ(VegetationSetAsset 'BIOM'): レイヤー表 + 選択レイヤーの詳細(reflection DetailPanel)+ 子レイヤーのチェックリスト。
     - 配置グラフエディタ(PlacementGraphAsset 'PLCG'): Nodify のノードグラフ + パラメータ側パネル + PlacementGraphCompiler の診断。
     本体エディタへは IAssetEditorProvider で統合する(MaterialEditor と同じ構成。モデルは ZenEditor.Placement = UI 非依存)。
   -->

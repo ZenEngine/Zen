@@ -30,7 +30,6 @@ namespace Zen
             if (target.Platform == Platform.win64)
             {
                 conf.AddProject<ShaderAssetsProject>(target);
-                conf.AddProject<XessUpscalerProject>(target); // XeSS 超解像プラグイン(Entry がリンク)
 
                 // cook/import ツール群(Binaries/tools へ配備。Debug 単一構成)。メイン sln に含めることで
                 // 「エンジンのフォーマット変更 → ツール配備漏れ → cook 失敗でアセット非表示」の
@@ -69,6 +68,9 @@ namespace Zen
             conf.AddProject<ScriptingTestsProject>(target);
             conf.AddProject<ShadingTestsProject>(target);
             conf.AddProject<UiCoreTestsProject>(target);
+
+            // 有効なプラグインのモジュール(解決結果 = .zplugin + プロジェクトの選択。Docs/Design/Plugins.md §3)。
+            PluginCatalog.AddToSolution(conf, target);
         }
     }
 }

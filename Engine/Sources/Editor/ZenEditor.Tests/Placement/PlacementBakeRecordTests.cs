@@ -23,11 +23,11 @@ namespace ZenEditor.Tests.Placement
                 string product = Path.Combine(dir, "PL_Test_Placement.znasset");
                 Assert.Null(PlacementBakeRecord.Load(product)); // 記録なし
 
-                new PlacementBakeRecord { Biomes = { "/Game/B_Trees.znasset", "/Game/B_Rocks.znasset" }, Seed = 7, Terrain = "/Game/T.znasset" }.Write(product);
+                new PlacementBakeRecord { VegetationSets = { "/Game/B_Trees.znasset", "/Game/B_Rocks.znasset" }, Seed = 7, Terrain = "/Game/T.znasset" }.Write(product);
                 Assert.Equal(product + ".bake.json", PlacementBakeRecord.PathFor(product));
                 PlacementBakeRecord? back = PlacementBakeRecord.Load(product);
                 Assert.NotNull(back);
-                Assert.Equal(new[] { "/Game/B_Trees.znasset", "/Game/B_Rocks.znasset" }, back!.Biomes);
+                Assert.Equal(new[] { "/Game/B_Trees.znasset", "/Game/B_Rocks.znasset" }, back!.VegetationSets);
                 Assert.Equal(7, back.Seed);
                 Assert.Equal("/Game/T.znasset", back.Terrain);
 

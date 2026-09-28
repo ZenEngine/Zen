@@ -94,6 +94,8 @@ namespace zen
 		RiverFeature& river{ scene->GetRiverFeature() };
 		const bool riverActive{ GCVarRiver.Get() != 0 && !river.IsEmpty() };
 		ocean.SetDebugView(static_cast<uint32_t>((std::max)(GCVarOceanDebugView.Get(), 0)));
+		river.SetFlowBakeEnabled(GCVarRiverFlowBake.Get() != 0);
+		river.SetDebugView(static_cast<uint32_t>((std::max)(GCVarRiverDebugView.Get(), 0)));
 		// 計測用の表面評価の無効化(r.Ocean.ProfileDisable の 256 以上 = OceanShading.slang kOceanSurfaceProfile*)。
 		ocean.SetSurfaceProfileFlags((static_cast<uint32_t>((std::max)(GCVarOceanProfileDisable.Get(), 0)) >> 8) & 0xFu);
 		ocean.SetResolutionOverride(static_cast<uint32_t>((std::max)(GCVarOceanResolution.Get(), 0)));

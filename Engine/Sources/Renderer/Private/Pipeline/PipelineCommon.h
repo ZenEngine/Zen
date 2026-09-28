@@ -59,6 +59,8 @@ namespace zen
 	extern CVarInt GCVarMotionBlurDebugView;
 	extern CVarInt GCVarOcean;
 	extern CVarInt GCVarRiver;
+	extern CVarInt GCVarRiverFlowBake;
+	extern CVarInt GCVarRiverDebugView;
 	extern CVarInt GCVarOceanResolution;
 	extern CVarInt GCVarOceanDebugView;
 	extern CVarInt GCVarOceanForward;

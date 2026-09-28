@@ -36,6 +36,13 @@ namespace zen::rhi
 	{
 		constexpr uint8_t NumQueues{ static_cast<uint8_t>(CommandQueueType::Count) };
 		constexpr uint64_t TransientChunkSize{ 16 * 1024 * 1024 };
+		/** これ以上の確保で予算を超えたら名前付きで警告する(大きい連続ブロックほど VidMM が VRAM に置けず退避が長引く)。 */
+		constexpr uint64_t LargeAllocationWarnBytes{ 32ull * 1024 * 1024 };
+
+		[[nodiscard]] constexpr D3D12_RESIDENCY_PRIORITY ToD3D12ResidencyPriority(const ResidencyPriority priority) noexcept
+		{
+			return priority == ResidencyPriority::High ? D3D12_RESIDENCY_PRIORITY_HIGH : D3D12_RESIDENCY_PRIORITY_NORMAL;
+		}
 
 		/**
 		* D3D12MA 経由でリソースを確保する(旧 CreateCommittedResource3 経路の共通化)。
@@ -43,6 +50,7 @@ namespace zen::rhi
 		* (1 リソース = 1 ヒープだった committed に比べ、生成コストと 64KB 粒度の無駄が減る)。
 		* 成功時は allocation と resource の両方を受け取る。両方の参照を手放して初めてメモリが解放される
 		* (遅延解放エントリには両方を積むこと)。
+		* pool = カスタムプール(null = heapType の既定プール。指定時のヒープタイプはプール側の値)。
 		*/
 		[[nodiscard]] HRESULT AllocateResource(
 			D3D12MA::Allocator& allocator,
@@ -52,12 +60,14 @@ namespace zen::rhi
 			const D3D12_CLEAR_VALUE* clearValue,
 			const char8_t* debugName,
 			TRefCountPtr<D3D12MA::Allocation>& outAllocation,
-			TRefCountPtr<ID3D12Resource>& outResource)
+			TRefCountPtr<ID3D12Resource>& outResource,
+			D3D12MA::Pool* pool = nullptr)
 		{
 			D3D12MA::ALLOCATION_DESC allocationDesc{};
 			allocationDesc.Flags = D3D12MA::ALLOCATION_FLAG_NONE;
 			allocationDesc.HeapType = heapType;
 			allocationDesc.ExtraHeapFlags = D3D12_HEAP_FLAG_NONE;
+			allocationDesc.CustomPool = pool;
 
 			outAllocation = nullptr;
 			outResource = nullptr;
@@ -471,6 +481,13 @@ namespace zen::rhi
 		{
 			allocator.ReleaseAll();
 		}
+
+		if (_budgetChangeEvent != nullptr)
+		{
+			_adapter->UnregisterVideoMemoryBudgetChangeNotification(_budgetChangeCookie);
+			::CloseHandle(_budgetChangeEvent);
+			_budgetChangeEvent = nullptr;
+		}
 	}
 
 	void DeviceD3D12::AssertResourceOwnerThread() const
@@ -528,6 +545,31 @@ namespace zen::rhi
 			{
 				return ResultCode::Failure;
 			}
+
+			// GPU が毎フレーム書く RT/DSV/UAV テクスチャのプール。既定プールと同じ置き方(DEFAULT・Tier2 で全種類混在・
+			// 非ゼロ初期化・MSAA は専用ヒープ)で、常駐優先度だけ High にする。既定プールのヒープは用途フラグが無いので
+			// OS からは中身が見えず Normal 扱い = VRAM 不足時に読み取り専用のテクスチャと同列に退避される。
+			D3D12MA::POOL_DESC poolDesc{};
+			poolDesc.Flags = D3D12MA::POOL_FLAG_MSAA_TEXTURES_ALWAYS_COMMITTED;
+			poolDesc.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
+			poolDesc.HeapFlags = D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
+			poolDesc.BlockSize = 0; // 既定(64MB)
+			poolDesc.ResidencyPriority = D3D12_RESIDENCY_PRIORITY_HIGH;
+			if (FAILED(_allocator->CreatePool(&poolDesc, _gpuWrittenTexturePool.GetInitAddress())))
+			{
+				return ResultCode::Failure;
+			}
+			_gpuWrittenTexturePool->SetName(L"GpuWrittenTextures");
+		}
+
+		// OS の予算変更通知(他アプリの VRAM 使用・フォアグラウンド切り替えで予算が変わる)。
+		// 失敗しても致命ではない(D3D12MA の周期照会で追従する)。
+		_budgetChangeEvent = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		if (_budgetChangeEvent != nullptr
+			&& FAILED(_adapter->RegisterVideoMemoryBudgetChangeNotificationEvent(_budgetChangeEvent, &_budgetChangeCookie)))
+		{
+			::CloseHandle(_budgetChangeEvent);
+			_budgetChangeEvent = nullptr;
 		}
 
 		// DXR Tier 1.1(インライン RayQuery)。機能フロアには含めない(非対応 GPU でもレイトレ以外は動く)。
@@ -823,10 +865,32 @@ namespace zen::rhi
 	{
 		uint64_t budget{ 0 };
 		uint64_t usage{ 0 };
-		if (!QueryLocalVideoMemory(budget, usage) || budget == 0)
+		bool known{ false };
+
+		// OS の予算変更通知が来ていれば DXGI を直接照会する(D3D12MA のキャッシュは周期更新なので数フレーム遅れうる)。
+		if (_budgetChangeEvent != nullptr && ::WaitForSingleObject(_budgetChangeEvent, 0) == WAIT_OBJECT_0)
+		{
+			DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+			if (SUCCEEDED(_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget != 0)
+			{
+				constexpr uint64_t kMB{ 1024ull * 1024ull };
+				if (_videoMemoryStatus.budgetBytes != 0 && info.Budget != _videoMemoryStatus.budgetBytes)
+				{
+					ZEN_LOG(LogRhiMemory, Info, u8"ビデオメモリ予算が変わりました: {Old} MB → {New} MB(使用 {Used} MB)",
+						_videoMemoryStatus.budgetBytes / kMB, info.Budget / kMB, info.CurrentUsage / kMB);
+				}
+				budget = info.Budget;
+				usage = info.CurrentUsage;
+				known = true;
+			}
+			++_videoMemoryStatus.budgetChangeCount;
+		}
+		if (!known && (!QueryLocalVideoMemory(budget, usage) || budget == 0))
 		{
 			return;
 		}
+		_videoMemoryStatus.budgetBytes = budget;
+		_videoMemoryStatus.usageBytes = usage;
 
 		const bool overBudget{ usage > budget };
 		// 超過へ遷移した瞬間と、超過継続中は約 120 フレームごとに警告する(毎フレームのスパムを避ける)。
@@ -850,6 +914,32 @@ namespace zen::rhi
 			ZEN_LOG(LogRhiMemory, Info, u8"ビデオメモリが予算内に復帰しました。");
 		}
 		_videoMemoryOverBudget = overBudget;
+	}
+
+	void DeviceD3D12::WarnIfAllocationExceedsBudget(const uint64_t sizeInBytes, const char8_t* debugName, const bool countedInUsage)
+	{
+		if (sizeInBytes < LargeAllocationWarnBytes)
+		{
+			return;
+		}
+		uint64_t budget{ 0 };
+		uint64_t usage{ 0 };
+		if (!QueryLocalVideoMemory(budget, usage) || budget == 0)
+		{
+			return;
+		}
+		// D3D12MA の使用量は「最後の DXGI 照会値 + それ以降に D3D12MA が確保したブロック」なので、
+		// D3D12MA 経由の確保は既に含まれている。生ヒープはこれから作るので足して見積もる。
+		const uint64_t usageAfter{ countedInUsage ? usage : usage + sizeInBytes };
+		if (usageAfter <= budget)
+		{
+			return;
+		}
+		constexpr uint64_t kMB{ 1024ull * 1024ull };
+		ZEN_LOG(LogRhiMemory, Warning,
+			u8"大きい GPU メモリ確保でビデオメモリ予算を超えます: '{Name}' {Size} MB → 使用 {Used} MB / 予算 {Budget} MB。"
+			u8"OS が VRAM 内に置き場所を探せず退避(PCIe 越しのアクセス)になりうる",
+			debugName != nullptr ? debugName : u8"(無名)", sizeInBytes / kMB, usageAfter / kMB, budget / kMB);
 	}
 
 	void DeviceD3D12::LogVideoMemoryStatistics() const
@@ -1057,8 +1147,13 @@ namespace zen::rhi
 		D3D12_CLEAR_VALUE clearValue{};
 		const D3D12_CLEAR_VALUE* clearValuePtr{ ToD3D12ClearValue(desc, clearValue) ? &clearValue : nullptr };
 
-		// MSAA は ALLOCATOR_FLAG_MSAA_TEXTURES_ALWAYS_COMMITTED により D3D12MA が専用ヒープにする。
+		// MSAA は ALLOCATOR_FLAG_MSAA_TEXTURES_ALWAYS_COMMITTED(プールは POOL_FLAG_ の同名)で D3D12MA が専用ヒープにする。
+		// GPU が書くテクスチャ(RT/DSV/UAV)は常駐優先度 High のプールへ(退避されると毎フレーム PCIe 越しの読み書きになる)。
+		const bool gpuWritten{ EnumContainsFlags(desc.usage, TextureUsage::RenderTarget)
+			|| EnumContainsFlags(desc.usage, TextureUsage::DepthStencil)
+			|| EnumContainsFlags(desc.usage, TextureUsage::UnorderedAccess) };
 		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		const char8_t* const debugName{ desc.debugName ? utf8DebugName.Get() : nullptr };
 		TRefCountPtr<D3D12MA::Allocation> allocation{};
 		TRefCountPtr<ID3D12Resource> resource{};
 		const HRESULT hr{ AllocateResource(
@@ -1067,13 +1162,15 @@ namespace zen::rhi
 			resourceDesc,
 			D3D12_BARRIER_LAYOUT_UNDEFINED,
 			clearValuePtr,
-			desc.debugName ? utf8DebugName.Get() : nullptr,
+			debugName,
 			allocation,
-			resource) };
+			resource,
+			gpuWritten ? _gpuWrittenTexturePool.Get() : nullptr) };
 		if (FAILED(hr))
 		{
 			return TextureHandle{};
 		}
+		WarnIfAllocationExceedsBudget(allocation->GetSize(), debugName, /*countedInUsage*/ true);
 
 		const TextureHandle handle{ RegisterTexture(std::move(resource), desc) };
 		_textures.Get(handle).allocation = std::move(allocation);
@@ -1111,8 +1208,10 @@ namespace zen::rhi
 		return RegisterTexture(std::move(resource), desc);
 	}
 
-	HeapHandle DeviceD3D12::CreateHeap(uint64_t sizeInBytes, const char8_t* debugName)
+	HeapHandle DeviceD3D12::CreateHeap(uint64_t sizeInBytes, const ResidencyPriority priority, const char8_t* debugName)
 	{
+		WarnIfAllocationExceedsBudget(sizeInBytes, debugName, /*countedInUsage*/ false);
+
 		const D3D12_HEAP_DESC heapDesc
 		{
 			.SizeInBytes = sizeInBytes,
@@ -1128,6 +1227,15 @@ namespace zen::rhi
 		}
 		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(debugName) };
 		d3d12::SetDebugObjectName(heap.Get(), debugName ? utf8DebugName.Get() : nullptr);
+
+		// 作成時の既定は NORMAL なので、それ以外のときだけ設定する。
+		if (priority != ResidencyPriority::Normal)
+		{
+			ID3D12Pageable* const pageable{ heap.Get() };
+			const D3D12_RESIDENCY_PRIORITY d3d12Priority{ ToD3D12ResidencyPriority(priority) };
+			[[maybe_unused]] const HRESULT priorityHr{ _device->SetResidencyPriority(1, &pageable, &d3d12Priority) };
+			ZEN_ASSERT(SUCCEEDED(priorityHr));
+		}
 
 		const HeapHandle handle{ _heaps.Allocate() };
 		HeapSlotD3D12& slot{ _heaps.Get(handle) };
@@ -1799,6 +1907,10 @@ namespace zen::rhi
 		if (FAILED(hr))
 		{
 			return BufferHandle{};
+		}
+		if (heapType == D3D12_HEAP_TYPE_DEFAULT)
+		{
+			WarnIfAllocationExceedsBudget(allocation->GetSize(), desc.debugName ? utf8DebugName.Get() : nullptr, /*countedInUsage*/ true);
 		}
 
 		const BufferHandle handle{ _buffers.Allocate() };

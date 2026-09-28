@@ -4,8 +4,8 @@
              xmlns:uish="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
              xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
-             x:Class="ZenEditor.PlacementEditor.Views.BiomeEditorView"
-             x:DataType="vm:BiomeEditorViewModel"
+             x:Class="ZenEditor.PlacementEditor.Views.VegetationSetEditorView"
+             x:DataType="vm:VegetationSetEditorViewModel"
              Background="#1E2123">
     <UserControl.KeyBindings>
         <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
@@ -32,11 +32,23 @@
                                SaveCommand="{Binding SaveCommand}"
                                TargetAsset="{Binding AssetId}" />
 
-        <!-- 上: バイオーム自体のフィールド(Layers 以外)。 -->
-        <Border DockPanel.Dock="Top" Height="170" BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+        <!-- 上: 植生セット自体のフィールド。生えるバイオームはプロジェクトのバイオーム表から選ぶ(名前参照)。 -->
+        <Border DockPanel.Dock="Top" Height="210" BorderBrush="#0F1113" BorderThickness="0,0,0,1">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Top" Classes="head" Text="Biome" Margin="8,6,8,2" />
-                <ContentControl Content="{Binding BiomeDetails}">
+                <TextBlock DockPanel.Dock="Top" Classes="head" Text="Vegetation Set" Margin="8,6,8,2" />
+                <DockPanel DockPanel.Dock="Top" Margin="8,2,8,4">
+                    <TextBlock Text="Biome" Width="120" VerticalAlignment="Center"
+                               ToolTip.Tip="このセットが生えるバイオーム(プロジェクトのバイオーム表。Config/Biomes.json)。どこでも = 制約なし" />
+                    <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding BiomeChoices}"
+                              SelectedItem="{Binding SelectedBiome, Mode=TwoWay}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:BiomeChoice">
+                                <TextBlock Text="{Binding Display}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </DockPanel>
+                <ContentControl Content="{Binding SetDetails}">
                     <ContentControl.ContentTemplate>
                         <DataTemplate DataType="dpvm:DetailPanelViewModel">
                             <dpv:DetailPanel />
@@ -69,7 +81,7 @@
                 </Border>
                 <ListBox ItemsSource="{Binding Layers}" SelectedItem="{Binding SelectedLayer, Mode=TwoWay}" Background="#1A1D20">
                     <ListBox.ItemTemplate>
-                        <DataTemplate DataType="vm:BiomeLayerItem">
+                        <DataTemplate DataType="vm:VegetationLayerItem">
                             <StackPanel Spacing="1">
                                 <TextBlock Text="{Binding Name}" Foreground="#E6E6E6" FontSize="12" />
                                 <TextBlock Classes="dim" Text="{Binding Summary}" TextWrapping="Wrap" />
@@ -85,13 +97,13 @@
             <DockPanel Grid.Column="2" IsVisible="{Binding HasSelection}">
                 <Border DockPanel.Dock="Bottom" MaxHeight="180" Padding="8,6" BorderBrush="#0F1113" BorderThickness="0,1,0,0">
                     <DockPanel>
-                        <TextBlock DockPanel.Dock="Top" Classes="head" Text="Children (same biome)" Margin="0,0,0,4" />
+                        <TextBlock DockPanel.Dock="Top" Classes="head" Text="Children (same set)" Margin="0,0,0,4" />
                         <TextBlock DockPanel.Dock="Top" Classes="dim" Margin="0,0,0,4"
                                    Text="親 1 個あたり Child Count 回試行し、Child Offset Max(m)以内に相対配置する。" TextWrapping="Wrap" />
                         <ScrollViewer>
                             <ItemsControl ItemsSource="{Binding ChildCandidates}">
                                 <ItemsControl.ItemTemplate>
-                                    <DataTemplate DataType="vm:BiomeChildToggle">
+                                    <DataTemplate DataType="vm:VegetationChildToggle">
                                         <CheckBox Content="{Binding Name}" IsChecked="{Binding IsChild, Mode=TwoWay}" FontSize="12" />
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>

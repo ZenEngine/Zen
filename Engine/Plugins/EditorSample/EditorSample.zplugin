@@ -1,0 +1,10 @@
+{
+  "formatVersion": 2,
+  "name": "EditorSample",
+  "description": "エディタ拡張のサンプル(Tools メニュー・アウトライナーの右クリック・Sample Text アセット型)。",
+  "defaultEnabled": true,
+  "platforms": [ "win64" ],
+  "modules": [
+    { "name": "ZenEditor.SamplePlugin", "target": "Editor" }
+  ]
+}

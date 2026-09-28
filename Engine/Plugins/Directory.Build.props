@@ -1,0 +1,20 @@
+<Project>
+  <!--
+    プラグインのエディタ用モジュール(C#)の共通設定(Docs/Design/Plugins.md §2)。
+    規約: Plugins/<Plugin>/Editor/<Module>/<Module>.csproj → Plugins/<Plugin>/Binaries/Editor/<Module>.dll。
+    エディタ(App / zen CLI)は解決結果(Engine/Intermediate/Plugins/ResolvedPlugins.json)で有効なプラグインの
+    モジュールだけをこの場所から読む。エディタ本体に同梱される型(Core / UI / Ipc …)は参照だけして出力しない
+    (Private=false / ExcludeAssets=runtime)ので、型の同一性はエディタ本体と共有される。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <ZenEditorSourceDir>$(MSBuildThisFileDirectory)..\Sources\Editor\</ZenEditorSourceDir>
+    <OutputPath>$(MSBuildProjectDirectory)\..\..\Binaries\Editor\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+</Project>

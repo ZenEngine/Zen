@@ -53,9 +53,9 @@
                 <TextBlock DockPanel.Dock="Right" Classes="dim" Text="{Binding PlacementStatus}" VerticalAlignment="Center" MaxWidth="420"
                            TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding PlacementStatus}" />
                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock Classes="toolbar-label" Text="Biome" />
-                    <ComboBox Width="150" ItemsSource="{Binding Biomes}" SelectedItem="{Binding SelectedBiome, Mode=TwoWay}"
-                              ToolTip.Tip="ヒートマップ・焼きの対象バイオーム">
+                    <TextBlock Classes="toolbar-label" Text="Vegetation Set" />
+                    <ComboBox Width="150" ItemsSource="{Binding VegetationSets}" SelectedItem="{Binding SelectedVegetationSet, Mode=TwoWay}"
+                              ToolTip.Tip="ヒートマップ・焼きの対象の植生セット(生える場所はセットのバイオーム)">
                         <ComboBox.ItemTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding DisplayName}" />

@@ -27,7 +27,7 @@ namespace ZenEditor.Placement.Heatmap
         /// 評価して raw を <c>Intermediate/Placement/</c> に書き、<paramref name="pngPath"/> があれば PNG も書く。
         /// 失敗は <see cref="InvalidOperationException"/>(理由付き)。
         /// </summary>
-        public static PlacementHeatmapResult Run(BiomeAsset biome, int layerIndex, string terrainCookedPath, uint texelsPerSector,
+        public static PlacementHeatmapResult Run(VegetationSetAsset biome, int layerIndex, string terrainCookedPath, uint texelsPerSector,
             Func<AssetId, PlacementGraphAsset?>? resolveGraph, string? pngPath)
         {
             if (!NativePlacementBake.IsAvailable(out string? nativeError))
@@ -36,10 +36,20 @@ namespace ZenEditor.Placement.Heatmap
             }
             if (layerIndex < 0 || layerIndex >= biome.Layers.Count)
             {
-                throw new InvalidOperationException($"layer {layerIndex} is out of range (biome has {biome.Layers.Count} layers).");
+                throw new InvalidOperationException($"layer {layerIndex} is out of range (the vegetation set has {biome.Layers.Count} layers).");
             }
-            // レシピはバイオーム全体(index = レイヤー index のまま)。子レイヤー index 参照が壊れない。
-            byte[] recipe = PlacementRecipeWriter.Write(biome.Layers, resolveGraph);
+            // レシピは植生セット全体(index = レイヤー index のまま)。子レイヤー index 参照が壊れない。
+            // ヒートマップ = viability の診断なので、バイオーム名が解決できなくても止めない(どこでも扱い)。
+            ZenEditor.Terrain.BiomeBinding binding;
+            try
+            {
+                binding = ZenEditor.Terrain.TerrainBiomes.Current.Resolve(biome.Biome, ZenEditor.Terrain.TerrainAttributes.Current);
+            }
+            catch (InvalidOperationException)
+            {
+                binding = ZenEditor.Terrain.BiomeBinding.Any;
+            }
+            byte[] recipe = PlacementRecipeWriter.Write(biome.Layers, resolveGraph, binding);
             string tempDir = Path.Combine(EditorPaths.HasProject ? EditorPaths.IntermediateDir : Path.GetTempPath(), "Placement");
             Directory.CreateDirectory(tempDir);
             string stem = (biome.AssetId.IsValid ? biome.AssetId.ToString() : "biome") + "_L" + layerIndex;

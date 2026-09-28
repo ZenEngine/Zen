@@ -122,7 +122,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 return null; // 一度も焼いていない
             }
             PlacementBakeRecord? record = PlacementBakeRecord.Load(productReal);
-            if (record == null || record.Biomes.Count == 0)
+            if (record == null || record.VegetationSets.Count == 0)
             {
                 if (logMissing && _missingRecordLogged != productReal)
                 {
@@ -198,7 +198,7 @@ namespace ZenEditor.App.Plugins.Contributions
                                 return runner.RunLive(new PlacementLiveBakeOptions
                                 {
                                     LevelPath = target.LevelPath,
-                                    Biomes = target.Record.Biomes,
+                                    VegetationSets = target.Record.VegetationSets,
                                     Seed = target.Record.Seed,
                                     TerrainCookedPath = terrainCooked,
                                     PreviousProductPath = previous,
@@ -250,14 +250,14 @@ namespace ZenEditor.App.Plugins.Contributions
                     return;
                 }
                 var biomeIds = new List<AssetId>();
-                foreach (string path in target.Record.Biomes)
+                foreach (string path in target.Record.VegetationSets)
                 {
                     if (_registry.TryGetAsset(path, out AssetRecord biome))
                     {
                         biomeIds.Add(biome.AssetId);
                     }
                 }
-                if (biomeIds.Count != target.Record.Biomes.Count)
+                if (biomeIds.Count != target.Record.VegetationSets.Count)
                 {
                     _log.Log(LogLevel.Warning, "焼き込み配置の確定: 記録のバイオームが見つからないので焼きません(Bake Placement で焼き直してください)", "Placement");
                     return;

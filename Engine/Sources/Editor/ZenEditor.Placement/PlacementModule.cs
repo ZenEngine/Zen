@@ -7,7 +7,7 @@ using ZenEditor.Placement.Model;
 namespace ZenEditor.Placement
 {
     /// <summary>
-    /// Procedural placement ドメイン(型 'BIOM' = <see cref="BiomeAsset"/>、'PLCG' = <see cref="PlacementGraphAsset"/>、
+    /// Procedural placement ドメイン(型 'BIOM' = <see cref="VegetationSetAsset"/>、'PLCG' = <see cref="PlacementGraphAsset"/>、
     /// レベル拡張 = 台帳)を基盤へ自己登録するモジュール。UI 非依存(CLI の焼きからも走査される)。
     /// </summary>
     [Module(ModuleKind.Runtime)]
@@ -36,11 +36,11 @@ namespace ZenEditor.Placement
         {
             _types.RegisterType(new AssetTypeDescriptor
             {
-                Type = typeof(BiomeAsset),
-                DisplayName = "Biome",
+                Type = typeof(VegetationSetAsset),
+                DisplayName = "Vegetation Set",
                 AccentColor = "#7FB069",
-                Factory = new BiomeFactory(), // "New Asset → Biome"
-                Cooker = new Recipe.BiomeCooker(_types), // 'PLRC' レシピを product に(ランタイム = Runtime tier の GPU 生成)
+                Factory = new VegetationSetFactory(), // "New Asset → Vegetation Set"
+                Cooker = new Recipe.VegetationSetCooker(_types), // 'PLRC' レシピを product に(ランタイム = Runtime tier の GPU 生成)
                 RuntimeUsesCookedOutput = true,
             });
             _types.RegisterType(new AssetTypeDescriptor
@@ -53,12 +53,12 @@ namespace ZenEditor.Placement
         }
     }
 
-    /// <summary>"New Asset → Biome"。空のバイオーム(レイヤーなし)。</summary>
-    public sealed class BiomeFactory : IAssetFactory
+    /// <summary>"New Asset → Vegetation Set"。空の植生セット(レイヤーなし・どこでも)。</summary>
+    public sealed class VegetationSetFactory : IAssetFactory
     {
         public object? CreateDefaultOptions() => null;
 
-        public Asset Create(object? options) => new BiomeAsset();
+        public Asset Create(object? options) => new VegetationSetAsset();
     }
 
     /// <summary>"New Asset → Placement Graph"。Output ノードだけの空グラフ。</summary>

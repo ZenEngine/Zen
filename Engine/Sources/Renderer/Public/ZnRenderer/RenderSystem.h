@@ -10,6 +10,7 @@
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderTerrainSystem.h>
 #include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/VideoMemoryRenderScaleLimit.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/SamplerCache.h>
 #include <ZnRhi/RhiFwd.h>
@@ -148,6 +149,12 @@ namespace zen
 		/** BeginRenderFrame と EndRenderFrame の間か(描画を 1 度も発行しなかった tick の後始末判定用)。 */
 		[[nodiscard]] bool IsInRenderFrame() const noexcept { return _inRenderFrame; }
 
+		/**
+		* ビデオメモリ予算から決まる内部解像度比の上限(1 = 制限なし。BeginRenderFrame で更新)。
+		* 結線層は r.RenderScale をこれでクランプする(r.RenderScale.VramLimit / r.RenderScale.VramLimitMin)。
+		*/
+		[[nodiscard]] float VideoMemoryRenderScaleLimitValue() const noexcept { return _videoMemoryRenderScaleLimit.Limit(); }
+
 		/** 今の(開いていなければ次に開く)描画フレームの番号。EndRenderFrame で進む。 */
 		[[nodiscard]] uint64_t RenderFrameIndex() const noexcept { return _renderFrameIndex; }
 
@@ -214,6 +221,7 @@ namespace zen
 		std::vector<PickResult> _pickResults;   // 描画側が BeginRenderFrame で積み、ゲーム側が取り出す
 		uint64_t _renderFrameIndex{ 0 };
 		bool _inRenderFrame{ false };
+		VideoMemoryRenderScaleLimit _videoMemoryRenderScaleLimit{};
 		std::vector<RenderScene*> _scenes; // 生存中の RenderScene(非所有。scene の ctor/dtor が登録/解除)
 		std::unordered_map<uint64_t, std::unique_ptr<ViewportHistory>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> _viewportPipelines; // 最後に宣言 = 最初に破棄

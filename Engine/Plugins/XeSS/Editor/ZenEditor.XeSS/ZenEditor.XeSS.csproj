@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- XeSS プラグインのエディタ側。共通設定(出力先・動的ロード)は Engine/Plugins/Directory.Build.props。 -->
+
+  <ItemGroup>
+    <ProjectReference Include="$(ZenEditorSourceDir)ZenEditor.UI\ZenEditor.UI.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+    <ProjectReference Include="$(ZenEditorSourceDir)ZenEditor.Core\ZenEditor.Core.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+    <!-- ランタイム(Game プロセス)へはコンソールコマンドの契約(r.XeSS)だけで話す。 -->
+    <ProjectReference Include="$(ZenEditorSourceDir)ZenEditor.Ipc\ZenEditor.Ipc.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+</Project>

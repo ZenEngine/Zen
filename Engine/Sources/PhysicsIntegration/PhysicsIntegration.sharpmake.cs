@@ -13,6 +13,9 @@ namespace Zen
             Name = "PhysicsIntegration";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。World と Physics を結ぶ。
+        public override ModuleRole Role => ModuleRole.Integration;
+
         protected override string ModuleApiName => "PHYSICSINTEGRATION";
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)

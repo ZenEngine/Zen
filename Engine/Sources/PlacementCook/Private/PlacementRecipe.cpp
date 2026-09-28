@@ -61,7 +61,13 @@ namespace zen
 	{
 		out.clear();
 		Reader r{ bytes };
-		if (r.Get<uint32_t>() != kPlacementRecipeMagic || r.Get<uint32_t>() != kPlacementRecipeVersion)
+		if (r.Get<uint32_t>() != kPlacementRecipeMagic)
+		{
+			return false;
+		}
+		// v1 = バイオームは専用の BiomeId 層に固定(biomeLayer の欄が無い。pad u16)。v2 = pad の先頭 u8 が biomeLayer。
+		const uint32_t version{ r.Get<uint32_t>() };
+		if (version != 1 && version != kPlacementRecipeVersion)
 		{
 			return false;
 		}
@@ -83,7 +89,19 @@ namespace zen
 			l.biomeId = r.Get<uint8_t>();
 			l.density = r.Get<int32_t>();
 			l.exclusionGroup = r.Get<uint16_t>();
-			r.Skip(2);
+			if (version >= 2)
+			{
+				l.biomeLayer = r.Get<uint8_t>();
+				r.Skip(1);
+				if (l.biomeLayer >= kPlacementWorldDataLayerCount)
+				{
+					return false;
+				}
+			}
+			else
+			{
+				r.Skip(2);
+			}
 			l.priorityRadius = r.Get<int32_t>();
 			l.priority = r.Get<int32_t>();
 			const uint32_t speciesCount{ r.Get<uint32_t>() };
@@ -188,7 +206,8 @@ namespace zen
 			w.Put(l.biomeId);
 			w.Put(l.density);
 			w.Put(l.exclusionGroup);
-			w.Pad(2);
+			w.Put(l.biomeLayer);
+			w.Pad(1);
 			w.Put(l.priorityRadius);
 			w.Put(l.priority);
 			w.Put(static_cast<uint32_t>(l.species.size()));

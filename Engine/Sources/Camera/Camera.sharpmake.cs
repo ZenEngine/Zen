@@ -15,6 +15,9 @@ namespace Zen
             Name = "Camera";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。World と PhysicsIntegration の上に立つ(SpringArm の衝突)。
+        public override ModuleRole Role => ModuleRole.Integration;
+
         protected override string ModuleApiName => "CAMERA";
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)

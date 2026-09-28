@@ -122,6 +122,7 @@ namespace zen
 		float sizeByViabilityMin{ 1.0f };
 		float sizeByViabilityMax{ 1.0f };
 		uint32_t biomeId{ 0xFFu };          // 0xFF = どのバイオームでも
+		uint32_t biomeSlot{ 14u };          // バイオームを格納する WorldData 行(14 = BiomeId。表が Id 属性を指せば 10..13)
 		bool useOccupancy{ true };          // Occupancy 層(焼き個体)がある場所には置かない
 	};
 

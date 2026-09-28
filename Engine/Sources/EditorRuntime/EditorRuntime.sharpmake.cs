@@ -13,6 +13,9 @@ namespace Zen
             Name = "EditorRuntime";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。エディタ連携(ランタイムのプロセスに載るがエディタ専用)。
+        public override ModuleRole Role => ModuleRole.Editor;
+
         // 公開シンボル(EditorViewportClient)を持つので DLL 化(Debug)。Profile/Retail は Lib(モノリシック)。
         protected override string ModuleApiName => "EDITORRUNTIME";
 

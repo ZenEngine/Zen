@@ -199,6 +199,8 @@ namespace zen
 		case TerrainWorldDataLayer::Paint3: return node.paint3Chunk;
 		case TerrainWorldDataLayer::BiomeId: return node.biomeIdChunk;
 		case TerrainWorldDataLayer::BiomeWeight: return node.biomeWeightChunk;
+		case TerrainWorldDataLayer::Relief: return node.reliefChunk;
+		case TerrainWorldDataLayer::SunExposure: return node.sunExposureChunk;
 		default: return kTerrainInvalidChunk;
 		}
 	}
@@ -221,6 +223,8 @@ namespace zen
 		case TerrainWorldDataLayer::Paint3: node.paint3Chunk = chunk; break;
 		case TerrainWorldDataLayer::BiomeId: node.biomeIdChunk = chunk; break;
 		case TerrainWorldDataLayer::BiomeWeight: node.biomeWeightChunk = chunk; break;
+		case TerrainWorldDataLayer::Relief: node.reliefChunk = chunk; break;
+		case TerrainWorldDataLayer::SunExposure: node.sunExposureChunk = chunk; break;
 		default: break;
 		}
 	}

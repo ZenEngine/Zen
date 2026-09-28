@@ -191,6 +191,43 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public float WaterDistanceRange { get; set; } = 64.0f;
 
+        //--- 地形解析層 Relief / SunExposure(§13.19)。既定値は TerrainCookHost と一致 -------------
+
+        /// <summary>Relief(起伏 = 高さ − 周りの平均)で比べる範囲の半径(m)。大きいほど大きな地形(山・谷)を見る。</summary>
+        [DisplayName("Relief Radius")]
+        [Description("起伏(周りより高いか低いか)を比べる範囲の半径(m)。大きいほど大きな地形を見る")]
+        [ZnProperty]
+        public float ReliefRadius { get; set; } = 32.0f;
+
+        /// <summary>Relief の量子化の幅(m)。この高さの差で最大 / 最小に飽和する。</summary>
+        [DisplayName("Relief Range")]
+        [Description("起伏の値が最大 / 最小になる高さの差(m)。0.5 = 周りの平均と同じ高さ")]
+        [ZnProperty]
+        public float ReliefRange { get; set; } = 8.0f;
+
+        /// <summary>SunExposure(日当たり)の正午の太陽の方位(度。+X = 0、+Z へ正回転)。</summary>
+        [DisplayName("Sun Noon Azimuth")]
+        [Description("日当たりの計算で使う正午の太陽の方位(度。+X = 0、+Z へ回る)。既定 −90 = 太陽は −Z 側")]
+        [ZnProperty]
+        public float SunNoonAzimuth { get; set; } = -90.0f;
+
+        /// <summary>SunExposure の正午の太陽の仰角(度)。低いほど斜面の向きの差と影が強く出る。</summary>
+        [DisplayName("Sun Noon Elevation")]
+        [Description("正午の太陽の高さ(度)。低いほど斜面の向きと日陰の差が大きく出る")]
+        [ZnProperty]
+        public float SunNoonElevation { get; set; } = 60.0f;
+
+        /// <summary>日の出〜日の入りを何個の太陽で平均するか。</summary>
+        [DisplayName("Sun Samples")]
+        [ZnProperty]
+        public int SunSamples { get; set; } = 8;
+
+        /// <summary>日陰を探す距離(m)。</summary>
+        [DisplayName("Sun Scan Range")]
+        [Description("日陰を作る地形を探す距離(m)")]
+        [ZnProperty]
+        public float SunScanRange { get; set; } = 64.0f;
+
         //--- WorldData のペイント層 / バイオーム / 配置の占有(§3 L6・L7)-----------------------
 
         /// <summary>ペイント層の枚数(product の paint0..3 に対応)。</summary>

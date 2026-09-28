@@ -13,6 +13,9 @@ namespace Zen
             Name = "Scripting";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。World・物理と CoreCLR を結ぶ。
+        public override ModuleRole Role => ModuleRole.Integration;
+
         protected override string ModuleApiName => "SCRIPTING";
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)

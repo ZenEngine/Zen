@@ -40,6 +40,8 @@ namespace ZenEditor.App
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainAttributesRequest, ZenEditor.Operations.Contracts.TerrainAttributesResponse, Operations.TerrainAttributesEditorHandler>(services);
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainBiomesRequest, ZenEditor.Operations.Contracts.TerrainBiomesResponse, Operations.TerrainBiomesEditorHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainPaintRequest, ZenEditor.Operations.Contracts.TerrainPaintResponse, Operations.TerrainPaintEditorHandler>(services);
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainLayersRequest, ZenEditor.Operations.Contracts.TerrainLayersResponse, Operations.TerrainLayersEditorHandler>(services);

@@ -5,6 +5,8 @@ using System.Linq;
 
 [module: Sharpmake.Include("Zen.*.sharpmake.cs")]
 [module: Sharpmake.Include("Sources/*/*.sharpmake.cs")]
+// プラグイン(Plugins/<Name>/<Native|Tests>/<Module>/)。目録と解決は Zen.Plugins.sharpmake.cs。
+[module: Sharpmake.Include("Plugins/*/*/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Tools/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Thirdparty/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Thirdparty/*/*/*.sharpmake.cs")]
@@ -25,6 +27,15 @@ namespace Zen
     public class Arguments
     {
         public bool DisableUnity = false;
+
+        // プラグインの選択を読むプロジェクト(.znproj の [Plugins] 表)。未指定なら各プラグインの defaultEnabled。
+        public string ProjectFile = null;
+
+        [CommandLine.Option("project", @"/project('Samples/Sandbox/Sandbox.znproj')")]
+        public void SetProjectFile(string projectFile)
+        {
+            ProjectFile = projectFile;
+        }
 
         [CommandLine.Option("disableunity", @"/disableunity")]
         public void DisableUnityBuild()
@@ -84,6 +95,10 @@ namespace Zen
             ConfigureRootDirectory();
             ConfigureAutoCleanup();
 
+            // プラグインの定義(.zplugin)+ プロジェクトの選択 → 解決結果(Intermediate/Plugins/ResolvedPlugins.json)と
+            // 起動一覧の生成ヘッダ。不正ならここで生成を止める(Docs/Design/Plugins.md §3)。
+            PluginCatalog.Initialize(Arguments.ProjectFile);
+
             string shaderCompilerExePath = Util.PathGetAbsolute(Globals.RootDirectory, @"binaries\tools");
             Globals.ShaderCompilerInstallPath = Path.Combine(shaderCompilerExePath, "slangc.exe");
 
@@ -101,6 +116,9 @@ namespace Zen
             // ホストツール(cook/import)のソース閉包マニフェスト(<ツール>.stamp.json)を binaries/tools へ
             // 出力する。エディタの EngineTools.ToolSourceStamp が cook キャッシュキーに使う。
             arguments.Builder.EventPostSolutionLink += ToolStampManifest.Generate;
+
+            // モジュール依存の規則(役割ごとの一般ルール + Zen 固有の禁止経路 + プラグイン)。違反は生成エラー。
+            arguments.Builder.EventPostSolutionLink += ArchitectureValidator.Validate;
 
             arguments.Generate<ZenSolution>();
             arguments.Generate<ZenToolsSolution>();

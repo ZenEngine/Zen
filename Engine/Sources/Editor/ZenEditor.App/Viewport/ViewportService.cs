@@ -165,7 +165,7 @@ namespace ZenEditor.App.Viewport
         /// </summary>
         /// <summary>表示モード Terrain WorldData(38)で重ねる層スロット(r.Terrain.WorldDataView。10..13 = Paint0..3)。</summary>
         public void SetTerrainWorldDataView(int slot) =>
-            _ = Channel?.SendConsoleCommandAsync($"r.Terrain.WorldDataView {System.Math.Clamp(slot, 0, 15)}");
+            _ = Channel?.SendConsoleCommandAsync($"r.Terrain.WorldDataView {System.Math.Clamp(slot, 0, 17)}");
 
         public void SetViewMode(int viewMode)
         {

@@ -76,6 +76,54 @@ namespace ZenEditor.Operations.Contracts
         }
     }
 
+    // ---- バイオーム表(ProceduralLandscape.md §5.1)----
+
+    /// <summary><c>zen terrain.biomes [--attribute &lt;Id 属性&gt;] [--add &lt;name&gt; --id n --color #RRGGBB --description text] [--remove &lt;name&gt;] [--set '&lt;json&gt;']</c></summary>
+    [Operation("terrain.biomes", Description = "List or edit the project's biome table: biome = spatial meaning (Forest / Wetland …) painted as an id into an Id attribute. Vegetation sets refer to a biome by name and grow only where it is painted — Docs/Design/ProceduralLandscape.md §5.1",
+        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 30, EditorOwnsWrites = true)]
+    public sealed record TerrainBiomesRequest : IOperationRequest<TerrainBiomesResponse>
+    {
+        [Option("set", Description = "Replace the whole table with this JSON: {\"Attribute\":\"Ecotope\",\"Biomes\":[{\"Name\":\"Forest\",\"Id\":1,\"Color\":\"#3E7A3A\"}, ...]}")]
+        public string? Set { get; init; }
+
+        [Option("attribute", Description = "Id attribute (terrain.attributes) that stores the biome id. Empty string = the dedicated BiomeId layer (no paint tools)")]
+        public string? Attribute { get; init; }
+
+        [Option("add", Description = "Add (or update) one biome by name; combine with --id / --color / --description (a new biome gets the lowest free id)")]
+        public string? Add { get; init; }
+
+        [Option("id", Description = "Biome id 1..254 (0 = no biome, 255 = reserved)")]
+        public int? Id { get; init; }
+
+        [Option("color", Description = "Legend / heat-map color #RRGGBB")]
+        public string? Color { get; init; }
+
+        [Option("description", Description = "Free text")]
+        public string? Description { get; init; }
+
+        [Option("remove", Description = "Remove one biome by name")]
+        public string? Remove { get; init; }
+    }
+
+    public sealed record TerrainBiomeDto(string Name, int Id, string Color, string Description);
+
+    public sealed record TerrainBiomesResponse(string Attribute, int StorageLayer, IReadOnlyList<TerrainBiomeDto> Biomes, string? File, bool Changed) : IHasSummary
+    {
+        public string Summary
+        {
+            get
+            {
+                string storage = Attribute.Length > 0 ? $"attribute \"{Attribute}\" (layer {StorageLayer})" : $"dedicated BiomeId layer ({StorageLayer})";
+                var lines = new List<string> { $"{Biomes.Count} biome(s) stored in {storage}{(Changed ? " (saved)" : string.Empty)}{(File != null ? " — " + File : string.Empty)}" };
+                foreach (TerrainBiomeDto b in Biomes)
+                {
+                    lines.Add($"  {b.Name}: id {b.Id} {b.Color}{(b.Description.Length > 0 ? " — " + b.Description : string.Empty)}");
+                }
+                return string.Join(System.Environment.NewLine, lines);
+            }
+        }
+    }
+
     /// <summary><c>zen terrain.paint &lt;terrainAsset&gt; &lt;attribute&gt; (--image mask.png | --value 0..1) [--mode set|add|sub|max|min] [--rect x0,z0,x1,z1]</c></summary>
     [Operation("terrain.paint", Description = "Write a named terrain attribute (WorldData paint layer) from a grayscale image and/or a constant, over the whole terrain or a texel rectangle. Mode set/add/sub/max/min. The image is stretched to the terrain source grid (0.5 m texels) — ProceduralLandscape.md §13.12",
         Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 120, EditorOwnsWrites = true)]
@@ -92,6 +140,9 @@ namespace ZenEditor.Operations.Contracts
 
         [Option("value", Description = "Constant 0..1 (255 = 1.0) when no image; multiplier when an image is given")]
         public double? Value { get; init; }
+
+        [Option("biome", Description = "Paint this biome (terrain.biomes name): the value becomes its id. The attribute argument must be the biome table's storage attribute")]
+        public string? Biome { get; init; }
 
         [Option("mode", Description = "set (default) / add / sub / max / min")]
         public string Mode { get; init; } = "set";
@@ -282,6 +333,9 @@ namespace ZenEditor.Operations.Contracts
 
         [Option("value", Description = "Attribute value 0..1 (default 0)")]
         public double Value { get; init; }
+
+        [Option("biome", Description = "Paint this biome (terrain.biomes name) instead of --attribute/--value: its id into the biome table's storage attribute")]
+        public string? Biome { get; init; }
 
         [Option("paint-blend", Description = "set (default) / add / max / min")]
         public string PaintBlend { get; init; } = "set";

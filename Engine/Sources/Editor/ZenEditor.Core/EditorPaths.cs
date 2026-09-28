@@ -19,7 +19,6 @@ namespace ZenEditor.Core
     {
         // レイアウトを定義する固定の名前(プロジェクト/エンジン直下の相対)。
         public const string ContentFolder = "Assets";
-        public const string PluginsFolder = "Plugins";
         public const string SavedFolder = "Saved";
         public const string ConfigFolder = "Config";
         public const string IntermediateFolder = "Intermediate";
@@ -66,18 +65,12 @@ namespace ZenEditor.Core
 
         // ===== エンジン相対(インストール同梱) =====
 
-        /// <summary>エンジン同梱プラグインのディレクトリ(EngineDir/Plugins)。</summary>
-        public static string EnginePluginsDir => PathHelper.Combine(_engineDir, PluginsFolder);
-
         // ===== プロジェクト相対 =====
         // 書込み系(Saved/Config)はプロジェクト未ロード時にエンジン直下へフォールバックして安全に解決する。
         private static string WritableBase => HasProject ? _projectDir : _engineDir;
 
         /// <summary>プロジェクトのコンテンツ実フォルダ(ProjectDir/Assets)。プロジェクト無しは空。</summary>
         public static string ProjectContentDir => HasProject ? PathHelper.Combine(_projectDir, ContentFolder) : string.Empty;
-
-        /// <summary>プロジェクト固有プラグインのディレクトリ(ProjectDir/Plugins)。プロジェクト無しは空。</summary>
-        public static string ProjectPluginsDir => HasProject ? PathHelper.Combine(_projectDir, PluginsFolder) : string.Empty;
 
         /// <summary>書き出し/ユーザ状態の保存先(Project/Saved。未ロードは Engine/Saved)。</summary>
         public static string SavedDir => PathHelper.Combine(WritableBase, SavedFolder);
@@ -106,19 +99,6 @@ namespace ZenEditor.Core
         public static string ProjectGameAssemblyFile => HasProject
             ? PathHelper.Combine(PathHelper.Combine(PathHelper.Combine(_projectDir, "Binaries"), "Managed"), "Game.dll")
             : string.Empty;
-
-        /// <summary>プラグイン探索ルート: エンジン同梱 → プロジェクト固有(あれば)の順。</summary>
-        public static IEnumerable<string> PluginSearchDirs
-        {
-            get
-            {
-                yield return EnginePluginsDir;
-                if (HasProject)
-                {
-                    yield return ProjectPluginsDir;
-                }
-            }
-        }
 
         /// <summary>Saved 配下のサブディレクトリ(Cooked / CookDebug 等)のパス。書込み側がディレクトリを作る。</summary>
         public static string SavedSubDir(string name) => PathHelper.Combine(SavedDir, name);

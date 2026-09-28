@@ -293,11 +293,16 @@ public static class GameStateSnapshot
 
     private static float Canonical(float v) => v == 0.0f ? 0.0f : v; // -0 → 0
 
+    internal static void WriteMemberValue(Utf8JsonWriter writer, string name, object? value) => WriteValue(writer, name, value);
+
+    internal static string FormatValueForHash(object? value) => FormatForHash(value);
+
     private static void WriteValue(Utf8JsonWriter writer, string name, object? value)
     {
         switch (value)
         {
             case null: writer.WriteNull(name); break;
+            case ISimStateValue custom: custom.WriteSimStateJson(writer, name); break;
             case bool b: writer.WriteBoolean(name, b); break;
             case float f: writer.WriteNumber(name, Canonical(f)); break;
             case double d: writer.WriteNumber(name, d == 0.0 ? 0.0 : d); break;
@@ -330,6 +335,7 @@ public static class GameStateSnapshot
     private static string FormatForHash(object? value) => value switch
     {
         null => "null",
+        ISimStateValue custom => custom.FormatSimStateForHash(),
         float f => BitConverter.SingleToUInt32Bits(Canonical(f)).ToString("x8", CultureInfo.InvariantCulture),
         double d => BitConverter.DoubleToUInt64Bits(d == 0.0 ? 0.0 : d).ToString("x16", CultureInfo.InvariantCulture),
         Vector2 v => FormatForHash(v.X) + FormatForHash(v.Y),

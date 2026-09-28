@@ -100,8 +100,7 @@ namespace ZenEditor.Placement.Model
         [ZnProperty] public int ExclusionGroup { get; set; }
         [ZnProperty] public float PriorityRadius { get; set; }
         [ZnProperty] public int Priority { get; set; }
-        /// <summary>255 = どのバイオームでも(u8)。</summary>
-        [ZnProperty] public int BiomeId { get; set; } = 255;
+        // 生えるバイオームはレイヤーでなく植生セット(VegetationSetAsset.Biome = 名前)が持つ。旧 BiomeId(数値)は読み飛ばし。
 
         [ZnProperty] public List<PlacementSpeciesDefinition> Species { get; set; } = new();
 

@@ -29,7 +29,7 @@ namespace ZenEditor.PlacementEditor.Integration
 
         public void Contribute()
         {
-            _editors.RegisterProvider(new BiomeAssetEditorProvider(_assets, _undo, _propertyEditors, _clipboard));
+            _editors.RegisterProvider(new VegetationSetEditorProvider(_assets, _undo, _propertyEditors, _clipboard));
             _editors.RegisterProvider(new PlacementGraphAssetEditorProvider(_assets, _undo));
         }
     }

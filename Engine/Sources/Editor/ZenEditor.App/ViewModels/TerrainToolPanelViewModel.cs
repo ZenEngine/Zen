@@ -293,6 +293,8 @@ namespace ZenEditor.App.ViewModels
             AttributeDetails.SetObject(attributeSchema.Root, new NativeTarget(_attributeProperties));
             AttributeDetails.ValueChanged += OnAttributeDetailsChanged;
             TerrainAttributes.Changed += OnAttributesChangedAnyThread;
+            TerrainBiomes.Changed += OnBiomesChangedAnyThread;
+            RebuildPaintBiomes();
 
             _viewport.TerrainBrushChanged += OnBrushChangedAnyThread;
             _viewport.TerrainBrushTargetChanged += OnTargetChangedAnyThread;
@@ -392,6 +394,7 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(IsModeShape));
             OnPropertyChanged(nameof(IsModePaint));
             OnPropertyChanged(nameof(IsModePlace));
+            RefreshPaintBiome();
             // 塗りは値が見えないと効いているか分からない = 入ったら熱図を出し、自動で出した分は出るときに戻す(Decima の Debug Paint)。
             if (next == TerrainToolMode.Paint && !ShowPaintOverlay)
             {
@@ -441,6 +444,70 @@ namespace ZenEditor.App.ViewModels
             {
                 PaintTargets[i].IsTarget = i == _selectedPaintAttribute;
             }
+            RefreshPaintBiome();
+        }
+
+        // ---- バイオームを塗る(§5.1): 選んだ属性がバイオーム表の格納属性なら、「塗る値」をバイオーム名で選ぶ ----
+
+        /// <summary>バイオーム表の並び(名前 + ID)。塗る値 = ID。</summary>
+        public ObservableCollection<TerrainPaintBiomeChoice> PaintBiomes { get; } = new();
+
+        /// <summary>塗るモードで、選んだ属性がバイオームの格納属性(= 塗る値がバイオーム ID)。</summary>
+        public bool IsPaintingBiomes
+        {
+            get
+            {
+                TerrainBiomeTable table = TerrainBiomes.Current;
+                if (!IsModePaint || string.IsNullOrWhiteSpace(table.Attribute) || table.Biomes.Count == 0)
+                {
+                    return false;
+                }
+                TerrainAttribute? attribute = TerrainAttributeChoices.AttributeOfIndex(TerrainAttributes.Current, _selectedPaintAttribute);
+                return attribute != null && string.Equals(attribute.Name, table.Attribute, StringComparison.Ordinal);
+            }
+        }
+
+        /// <summary>塗るバイオーム(= ブラシの「塗る値」)。表に無い値なら null。</summary>
+        public TerrainPaintBiomeChoice? SelectedPaintBiome
+        {
+            get
+            {
+                int value = _viewport.TerrainBrush.PaintValue;
+                foreach (TerrainPaintBiomeChoice choice in PaintBiomes)
+                {
+                    if (choice.Id == value)
+                    {
+                        return choice;
+                    }
+                }
+                return null;
+            }
+            set
+            {
+                if (value == null || value.Id == _viewport.TerrainBrush.PaintValue)
+                {
+                    return;
+                }
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { PaintValue = value.Id }); // ブラシ設定の「塗る値」も追従する(TerrainBrushChanged)
+            }
+        }
+
+        private void OnBiomesChangedAnyThread() => Dispatcher.UIThread.Post(RebuildPaintBiomes);
+
+        private void RebuildPaintBiomes()
+        {
+            PaintBiomes.Clear();
+            foreach (BiomeDefinition b in TerrainBiomes.Current.Biomes)
+            {
+                PaintBiomes.Add(new TerrainPaintBiomeChoice(b.Name, b.Id, $"{b.Name}  (ID {b.Id})"));
+            }
+            RefreshPaintBiome();
+        }
+
+        private void RefreshPaintBiome()
+        {
+            OnPropertyChanged(nameof(IsPaintingBiomes));
+            OnPropertyChanged(nameof(SelectedPaintBiome));
         }
 
         private const string FoliagePaintedTypeName = "FoliagePaintedComponent";
@@ -759,6 +826,7 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(IsToolPlace));
             OnPropertyChanged(nameof(IsToolPlaceErase));
             OnPropertyChanged(nameof(ToolHint));
+            OnPropertyChanged(nameof(SelectedPaintBiome)); // 「塗る値」(= バイオーム ID)が詳細パネル側で変わった場合も
             if (_viewport.TerrainBrush.Enabled)
             {
                 // 外(ツールバー / コマンド / ショートカット)から道具が変わってもモードを追従させる。
@@ -868,6 +936,7 @@ namespace ZenEditor.App.ViewModels
         {
             _viewport.TerrainBrushChanged -= OnBrushChangedAnyThread;
             TerrainAttributes.Changed -= OnAttributesChangedAnyThread;
+            TerrainBiomes.Changed -= OnBiomesChangedAnyThread;
             _viewport.TerrainBrushTargetChanged -= OnTargetChangedAnyThread;
             _state.Changed -= OnStateChangedAnyThread;
             if (_scene != null)
@@ -884,4 +953,7 @@ namespace ZenEditor.App.ViewModels
             ErosionDetails.Dispose();
         }
     }
+
+    /// <summary>塗るバイオームの選択肢(名前 + ID = ブラシの「塗る値」)。</summary>
+    public sealed record TerrainPaintBiomeChoice(string Name, int Id, string Display);
 }

@@ -503,6 +503,33 @@ namespace zen::rhi
 	};
 
 	/**
+	* 常駐優先度(VRAM が足りないとき、OS のビデオメモリマネージャがどれを先にシステムメモリへ退避するかのヒント)。
+	* 退避されたメモリを GPU は PCIe 越しに読み書きするので、毎フレーム GPU が書く RT/UAV ほど被害が大きい。
+	* D3D12 は用途フラグの無いヒープ(ResourceHeapTier2 で全種類を置くヒープ)の中身を知らず Normal 扱いにするため、
+	* RT/UAV を置くメモリは明示的に High にする。
+	*/
+	enum class ResidencyPriority : uint8_t
+	{
+		Normal,
+		High,
+	};
+
+	/** ローカル(専用)ビデオメモリの状況(Device::GetVideoMemoryStatus。BeginFrame ごとに更新)。 */
+	struct VideoMemoryStatus final
+	{
+		/** OS が割り当てた予算[bytes]。他プロセスの使用に応じて OS が動的に変える(物理 VRAM 量ではない)。0 = 不明。 */
+		uint64_t budgetBytes{ 0 };
+		/** このプロセスの使用量[bytes]。 */
+		uint64_t usageBytes{ 0 };
+		/** OS から予算変更の通知を受けた回数(前回値と比べて変化を検出する)。 */
+		uint32_t budgetChangeCount{ 0 };
+
+		[[nodiscard]] bool IsKnown() const noexcept { return budgetBytes != 0; }
+		/** 使用量が予算を超えている = OS がこのプロセスのメモリを退避し始める状態。 */
+		[[nodiscard]] bool IsOverBudget() const noexcept { return budgetBytes != 0 && usageBytes > budgetBytes; }
+	};
+
+	/**
 	* メモリのアクセスクラス。
 	* UMA(コンソール)ではUploadがそのままGPUメモリになり、NUMA(PC)ではシステムメモリ上のアップロードヒープになる。
 	*/

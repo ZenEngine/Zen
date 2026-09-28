@@ -265,6 +265,112 @@ namespace ZenEditor.Terrain
         }
 
         /// <summary>
+        /// プロジェクトのバイオーム表(§5.1)を編集する。set = 表全体の JSON / add = 名前で追加・更新(id / color / description)/
+        /// remove = 削除 / attribute = 格納する Id 属性(空文字 = 専用 BiomeId 層)。変更があれば属性表に対して検証する(保存は呼び側)。
+        /// </summary>
+        public static bool EditBiomes(string? set, string? add, int? id, string? color, string? description, string? remove, string? attribute,
+            out TerrainBiomeTable table)
+        {
+            table = TerrainBiomes.Current.Clone();
+            bool changed = false;
+            if (!string.IsNullOrWhiteSpace(set))
+            {
+                try
+                {
+                    table = System.Text.Json.JsonSerializer.Deserialize<TerrainBiomeTable>(set)
+                        ?? throw new InvalidOperationException("--set is empty");
+                }
+                catch (System.Text.Json.JsonException e)
+                {
+                    throw new InvalidOperationException("--set is not valid JSON for the biome table (example: {\"Attribute\":\"Ecotope\",\"Biomes\":[{\"Name\":\"Forest\",\"Id\":1}]}): " + e.Message);
+                }
+                changed = true;
+            }
+            if (attribute != null)
+            {
+                table.Attribute = attribute.Trim();
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(add))
+            {
+                BiomeDefinition? existing = table.Find(add);
+                if (existing == null)
+                {
+                    existing = new BiomeDefinition { Name = add, Id = NextFreeBiomeId(table) };
+                    table.Biomes.Add(existing);
+                }
+                if (id != null) existing.Id = id.Value;
+                if (color != null) existing.Color = color;
+                if (description != null) existing.Description = description;
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(remove))
+            {
+                if (table.Biomes.RemoveAll(b => string.Equals(b.Name, remove, StringComparison.Ordinal)) == 0)
+                {
+                    throw new InvalidOperationException($"biome \"{remove}\" not found");
+                }
+                changed = true;
+            }
+            if (changed)
+            {
+                List<string> errors = table.Validate(TerrainAttributes.Current);
+                if (errors.Count > 0)
+                {
+                    throw new InvalidOperationException("biome table invalid: " + string.Join("; ", errors)
+                        + " (ids are 1..254 and unique; the storage attribute must be an Id attribute in terrain.attributes)");
+                }
+            }
+            return changed;
+        }
+
+        private static int NextFreeBiomeId(TerrainBiomeTable table)
+        {
+            for (int candidate = TerrainBiomeTable.MinId; candidate <= TerrainBiomeTable.MaxId; candidate++)
+            {
+                if (table.FindById(candidate) == null)
+                {
+                    return candidate;
+                }
+            }
+            return TerrainBiomeTable.MaxId;
+        }
+
+        /// <summary>
+        /// 「このバイオームを塗る」= (格納する属性名, 値 0..1)。塗りの op / ボリュームがバイオーム名で書けるように。
+        /// 格納が専用 BiomeId 層(属性なし)の場合は塗る道具が無いので例外(表の格納属性を Id 属性にする案内)。
+        /// </summary>
+        public static (string Attribute, double Value) BiomePaintTarget(string biomeName)
+        {
+            TerrainBiomeTable table = TerrainBiomes.Current;
+            BiomeDefinition biome = table.Find(biomeName)
+                ?? throw new InvalidOperationException($"biome \"{biomeName}\" is not in the project's biome table (terrain.biomes)");
+            if (string.IsNullOrWhiteSpace(table.Attribute))
+            {
+                throw new InvalidOperationException("the biome table has no storage attribute; set one with terrain.biomes --attribute <Id attribute> (the dedicated BiomeId layer has no paint tools)");
+            }
+            return (table.Attribute, biome.Id / 255.0);
+        }
+
+        /// <summary>
+        /// 塗り op の値の解決: <paramref name="biome"/> が指定されれば、その ID を値にする(属性は表の格納属性と一致していなければ例外)。
+        /// 無指定ならそのまま。
+        /// </summary>
+        public static double? ResolvePaintValue(string attribute, double? value, string? biome)
+        {
+            if (string.IsNullOrWhiteSpace(biome))
+            {
+                return value;
+            }
+            (string storage, double id) = BiomePaintTarget(biome);
+            if (!string.Equals(storage, attribute, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"--biome paints the biome table's storage attribute \"{storage}\", not \"{attribute}\"");
+            }
+            return id;
+        }
+
+        /// <summary>
         /// cook 済み product(物理 chunk = 末尾 bulk)の高さと、アセットの属性値を座標列(ワールド m)で読む。
         /// translation = 地形 Entity の平行移動。範囲外は Height null。
         /// </summary>

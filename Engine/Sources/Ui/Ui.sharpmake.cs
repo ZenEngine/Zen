@@ -10,6 +10,9 @@ namespace Zen
             Name = "Ui";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。UiCore と Renderer / RenderIntegration を結ぶ。
+        public override ModuleRole Role => ModuleRole.Integration;
+
         // Debug=DLL / 非Debug=モノリシックLib。
         protected override string ModuleApiName => "UI";
 

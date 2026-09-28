@@ -51,8 +51,10 @@ public sealed class GameSession
     private readonly List<Participant> _lostScratch = new();
     private readonly List<Entity> _lostBodies = new();
     private int _nextParticipantId = 1;
-    // World スコープの ZnTask の owner(GameRules の呼び出し中に発行された継続は World の終了でキャンセルされる)。
-    private object _worldOwner = new();
+    // ZnTask の寿命(Docs/Design/ZnTask.md §2)。セッションの起動の待ちは _sessionTasks(Play 停止でキャンセル)、
+    // GameRules の呼び出し中に起動したタスクは _worldTasks(World の終了でキャンセル)に属する。
+    private TaskScope _sessionTasks = TaskScope.Root.CreateChild("GameSession");
+    private TaskScope _worldTasks = TaskScope.Root.CreateChild("World");
 
     private GameSession(int playSession)
     {
@@ -150,18 +152,9 @@ public sealed class GameSession
             Fail($"Experience が「指定」ですが資産が空です({settings.ExperienceSource})");
             return;
         }
-        object? previousOwner = ZnTaskScheduler.CurrentOwner;
-        string previousOwnerName = ZnTaskScheduler.CurrentOwnerName;
-        ZnTaskScheduler.CurrentOwner = this; // 起動の待ち(ロード)は Play 停止でキャンセルされる
-        ZnTaskScheduler.CurrentOwnerName = "GameSession";
-        try
+        using (_sessionTasks.Activate()) // 起動の待ち(ロード)は Play 停止でキャンセルされる
         {
             StartupAsync(settings).Forget();
-        }
-        finally
-        {
-            ZnTaskScheduler.CurrentOwner = previousOwner;
-            ZnTaskScheduler.CurrentOwnerName = previousOwnerName;
         }
     }
 
@@ -197,8 +190,8 @@ public sealed class GameSession
             return false;
         }
         GameRules rules = Rules!;
-        object? previousOwner = ZnTaskScheduler.CurrentOwner;
-        ZnTaskScheduler.CurrentOwner = _worldOwner; // 準備の待ちは World の終了でもキャンセルされる
+        TaskScope? previousScope = TaskScope.CurrentRaw;
+        TaskScope.CurrentRaw = _worldTasks; // 準備の待ちは World の終了でもキャンセルされる
         ZnTask prepare;
         try
         {
@@ -211,7 +204,7 @@ public sealed class GameSession
         }
         finally
         {
-            ZnTaskScheduler.CurrentOwner = previousOwner;
+            TaskScope.CurrentRaw = previousScope;
         }
         try
         {
@@ -335,10 +328,8 @@ public sealed class GameSession
     /// <summary>GameRules.OnParticipantReadyAsync を World の ZnTask owner の下で呼ぶ(例外は失敗の結果にする)。</summary>
     private async ZnTask<ParticipantStart> StartParticipantAsync(GameRules rules, Participant participant)
     {
-        object? previousOwner = ZnTaskScheduler.CurrentOwner;
-        string previousOwnerName = ZnTaskScheduler.CurrentOwnerName;
-        ZnTaskScheduler.CurrentOwner = _worldOwner;
-        ZnTaskScheduler.CurrentOwnerName = rules.GetType().Name;
+        TaskScope? previousScope = TaskScope.CurrentRaw;
+        TaskScope.CurrentRaw = _worldTasks;
         ZnTask<ParticipantStart> pending;
         try
         {
@@ -350,8 +341,7 @@ public sealed class GameSession
         }
         finally
         {
-            ZnTaskScheduler.CurrentOwner = previousOwner;
-            ZnTaskScheduler.CurrentOwnerName = previousOwnerName;
+            TaskScope.CurrentRaw = previousScope;
         }
         try
         {
@@ -374,14 +364,14 @@ public sealed class GameSession
         {
             InvokeRules(static r => r.OnEnd(), "OnEnd");
         }
-        ZnTaskScheduler.CancelOwner(_worldOwner);
+        _worldTasks.Cancel();
         WorldScope.Dispose(); // 操作権(入力の結線)はここで外れる
         foreach (Participant participant in _participants)
         {
             participant.Possession = null;
         }
         Rules = null;
-        _worldOwner = new object();
+        _worldTasks = TaskScope.Root.CreateChild("World");
         WorldScope = Scope.CreateChild("World");
     }
 
@@ -456,10 +446,8 @@ public sealed class GameSession
         {
             return false;
         }
-        object? previousOwner = ZnTaskScheduler.CurrentOwner;
-        string previousOwnerName = ZnTaskScheduler.CurrentOwnerName;
-        ZnTaskScheduler.CurrentOwner = _worldOwner;
-        ZnTaskScheduler.CurrentOwnerName = rules.GetType().Name;
+        TaskScope? previousScope = TaskScope.CurrentRaw;
+        TaskScope.CurrentRaw = _worldTasks;
         try
         {
             call(rules);
@@ -472,8 +460,7 @@ public sealed class GameSession
         }
         finally
         {
-            ZnTaskScheduler.CurrentOwner = previousOwner;
-            ZnTaskScheduler.CurrentOwnerName = previousOwnerName;
+            TaskScope.CurrentRaw = previousScope;
         }
     }
 

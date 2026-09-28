@@ -124,7 +124,7 @@ struct FoliageScatterGenConstants
     float terrainOriginX;     // entity 平行移動込みの地形原点(viability の x,z = 地形原点基準 m)
 
     float terrainOriginZ;
-    uint _padV0;
+    uint biomeSlot;           // バイオームを格納する WorldData 行(既定 14 = BiomeId。表が Id 属性を指せば 10..13)
     uint _padV1;
     uint _padV2;
 
@@ -463,11 +463,11 @@ void RuntimeTierCell(RWByteAddressBuffer instances, RWByteAddressBuffer prev, ui
         StoreZeroCell(instances, prev, cell);
         return;
     }
-    // バイオーム ID / 占有(u8 層。無い層は Sample が false = 制約なし)
+    // バイオーム(u8 層の ID 一致。焼きと同じく、指定があるのに層が無い = どのバイオームでもない = 置かない)/ 占有(無い層 = 制約なし)
     if (gScatter.biomeId != 0xFFu)
     {
         float id;
-        if (SampleTerrainWorldDataUnorm(wd, kTerrainWorldDataSlotBiomeId, float2(x, z), 0u, id) && uint(id * 255.0 + 0.5) != gScatter.biomeId)
+        if (!SampleTerrainWorldDataUnorm(wd, gScatter.biomeSlot, float2(x, z), 0u, id) || uint(id * 255.0 + 0.5) != gScatter.biomeId)
         {
             StoreZeroCell(instances, prev, cell);
             return;

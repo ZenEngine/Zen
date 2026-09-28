@@ -37,7 +37,11 @@ public sealed class PlayTestContext
     {
         Name = name;
         StartTick = ZTime.Tick;
+        StartFaultCount = SimulationFaults.Count;
     }
+
+    /// <summary>開始時点のシミュレーション異常の報告数(実行中の報告は失敗として結果に載る)。</summary>
+    internal long StartFaultCount { get; }
 
     public string Name { get; }
     public ulong StartTick { get; }
@@ -111,7 +115,7 @@ internal static class PlayTestRunner
 {
     private sealed record Entry(string Name, string? Description, MethodInfo Method);
 
-    private static readonly object _owner = new();
+    private static TaskScope? _scope; // 実行中のシナリオの ZnTask の寿命
     private static string? _running; // 実行中のシナリオ名(同時に 1 本。§9.1)
 
     /// <summary>実行中のシナリオ名(無ければ null)。</summary>
@@ -124,7 +128,7 @@ internal static class PlayTestRunner
         {
             return false;
         }
-        ZnTaskScheduler.CancelOwner(_owner);
+        _scope?.Cancel();
         return true;
     }
 
@@ -205,8 +209,9 @@ internal static class PlayTestRunner
         }
         var context = new PlayTestContext(name);
         _running = name;
-        ZnTaskScheduler.CurrentOwner = _owner;
-        ZnTaskScheduler.CurrentOwnerName = "PlayTest:" + name;
+        _scope = TaskScope.Root.CreateChild("PlayTest:" + name);
+        TaskScope? previousScope = TaskScope.CurrentRaw;
+        TaskScope.CurrentRaw = _scope;
         try
         {
             RunAsync(entry, context, onDone).Forget();
@@ -219,8 +224,7 @@ internal static class PlayTestRunner
         }
         finally
         {
-            ZnTaskScheduler.CurrentOwner = null;
-            ZnTaskScheduler.CurrentOwnerName = "";
+            TaskScope.CurrentRaw = previousScope;
         }
         return true;
     }
@@ -249,6 +253,12 @@ internal static class PlayTestRunner
         finally
         {
             _running = null;
+            _scope = null;
+        }
+        // 実行中に報告されたシミュレーションの異常(状態機械の Faulted など)は失敗にする(回復していても取り消さない)。
+        foreach (SimulationFaults.Fault fault in SimulationFaults.Since(context.StartFaultCount))
+        {
+            context.Fail($"simulation fault at tick {fault.Tick}: {fault.Subject}: {fault.Detail}");
         }
         onDone(exception == null && context.Failures.Count == 0, ResultJson(context, exception, cancelled));
     }

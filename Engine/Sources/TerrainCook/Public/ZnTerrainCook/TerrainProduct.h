@@ -68,6 +68,8 @@ namespace zen
 		ZNPROPERTY(Field = 20) uint32_t paint3Chunk{ kTerrainInvalidChunk };
 		ZNPROPERTY(Field = 21) uint32_t biomeIdChunk{ kTerrainInvalidChunk };        // バイオーム ID
 		ZNPROPERTY(Field = 22) uint32_t biomeWeightChunk{ kTerrainInvalidChunk };    // バイオーム重み
+		ZNPROPERTY(Field = 23) uint32_t reliefChunk{ kTerrainInvalidChunk };         // 起伏(高さ − 半径内平均。128 中心。0.5 m 計算)
+		ZNPROPERTY(Field = 24) uint32_t sunExposureChunk{ kTerrainInvalidChunk };    // 日当たり(太陽の弧の直達光平均。2 m 計算)
 	};
 
 	/** 地表マテリアル層(≤16)。テクスチャは Texture2D アセット Guid(bridge が bindless index 化)。 */

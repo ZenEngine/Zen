@@ -9,6 +9,7 @@ using ZenEditor.Core.Serialization;
 using ZenEditor.Placement.Heatmap;
 using ZenEditor.Placement.Ledger;
 using ZenEditor.Placement.Model;
+using ZenEditor.Terrain;
 using ZenEditor.Primitives;
 using ZenEditor.Reflection;
 
@@ -80,8 +81,8 @@ namespace ZenEditor.Placement.Recipe
     {
         /// <summary>レベルの仮想パス。</summary>
         public string LevelPath { get; init; } = string.Empty;
-        /// <summary>レイヤーを焼くバイオーム(仮想パス、順番どおりに連結)。</summary>
-        public IReadOnlyList<string> Biomes { get; init; } = Array.Empty<string>();
+        /// <summary>レイヤーを焼く植生セット(仮想パス、順番どおりに連結)。</summary>
+        public IReadOnlyList<string> VegetationSets { get; init; } = Array.Empty<string>();
         /// <summary>地形の仮想パス(null = レベルの最初の TerrainComponent)。</summary>
         public string? Terrain { get; init; }
         /// <summary>出力の仮想パス(null = &lt;level folder&gt;/&lt;LevelName&gt;_Placement.znasset)。</summary>
@@ -105,8 +106,9 @@ namespace ZenEditor.Placement.Recipe
         public const string Suffix = ".bake.json";
         private static readonly System.Text.Json.JsonSerializerOptions Json = new() { WriteIndented = true };
 
-        /// <summary>焼いたバイオーム(仮想パス)。</summary>
-        public List<string> Biomes { get; init; } = new();
+        /// <summary>焼いた植生セット(仮想パス)。JSON のキーは旧名 "Biomes" のまま(既存の記録を読む)。</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("Biomes")]
+        public List<string> VegetationSets { get; init; } = new();
         public int Seed { get; init; } = 1;
         /// <summary>地形(仮想パス。null = レベルの最初の TerrainComponent)。</summary>
         public string? Terrain { get; init; }
@@ -139,7 +141,7 @@ namespace ZenEditor.Placement.Recipe
     public sealed record PlacementLiveBakeOptions
     {
         public string LevelPath { get; init; } = string.Empty;
-        public IReadOnlyList<string> Biomes { get; init; } = Array.Empty<string>();
+        public IReadOnlyList<string> VegetationSets { get; init; } = Array.Empty<string>();
         public int Seed { get; init; } = 1;
         /// <summary>メモリ上の地形を cook した runtime 地形(実パス)。</summary>
         public string TerrainCookedPath { get; init; } = string.Empty;
@@ -219,7 +221,7 @@ namespace ZenEditor.Placement.Recipe
             string terrainCooked = PlacementTerrainCook.CookToIntermediate(_types, _registry, _mount, terrainRecord, terrainReal, info);
 
             // ---- レシピ(バイオームのレイヤー列)+ 台帳(レベル拡張ブロブ)----
-            (List<PlacementLayerDefinition> layers, byte[] recipe) = BuildRecipe(options.Biomes, info);
+            (List<PlacementLayerDefinition> layers, byte[] recipe) = BuildRecipe(options.VegetationSets, info);
             byte[]? ledger = BuildLedger(level, info);
 
             // ---- 出力(既存があれば AssetId を引き継ぐ = レベルの参照が壊れない。差分再焼きの前回結果にもなる)----
@@ -260,7 +262,7 @@ namespace ZenEditor.Placement.Recipe
             }
             File.Move(tempOut, outReal, overwrite: true);
             // 焼き設定の記録(エディタの自動焼き直しが同じ組で焼く)。
-            new PlacementBakeRecord { Biomes = options.Biomes.ToList(), Seed = options.Seed, Terrain = options.Terrain }.Write(outReal);
+            new PlacementBakeRecord { VegetationSets = options.VegetationSets.ToList(), Seed = options.Seed, Terrain = options.Terrain }.Write(outReal);
             if (options.Region is { } r && previous != null)
             {
                 info($"region bake: sectors {r} ({bakedSectors} sectors baked incl. phase-B dependents)");
@@ -304,7 +306,7 @@ namespace ZenEditor.Placement.Recipe
             {
                 throw new InvalidOperationException($"Level asset not found: {options.LevelPath}");
             }
-            (List<PlacementLayerDefinition> layers, byte[] recipe) = BuildRecipe(options.Biomes, info);
+            (List<PlacementLayerDefinition> layers, byte[] recipe) = BuildRecipe(options.VegetationSets, info);
             byte[]? ledger = BuildLedger(level, info);
             string tempDir = Path.GetDirectoryName(options.OutputPath) ?? Path.Combine(EditorPaths.IntermediateDir, "PlacementLive");
             Directory.CreateDirectory(tempDir);
@@ -338,28 +340,36 @@ namespace ZenEditor.Placement.Recipe
             }
         }
 
-        private (List<PlacementLayerDefinition> Layers, byte[] Recipe) BuildRecipe(IReadOnlyList<string> biomes, Action<string> info)
+        private (List<PlacementLayerDefinition> Layers, byte[] Recipe) BuildRecipe(IReadOnlyList<string> sets, Action<string> info)
         {
-            if (biomes.Count == 0)
+            if (sets.Count == 0)
             {
-                throw new InvalidOperationException("--biome <virtualPath[,…]> is required (Biome assets whose layers are baked).");
+                throw new InvalidOperationException("--sets <virtualPath[,…]> is required (vegetation sets whose layers are baked).");
             }
             var layers = new List<PlacementLayerDefinition>();
-            for (int b = 0; b < biomes.Count; b++)
+            var biomes = new List<BiomeBinding>();
+            for (int b = 0; b < sets.Count; b++)
             {
-                string biomePath = biomes[b];
-                if (!_mount.TryResolve(biomePath, out string biomeReal) || !File.Exists(biomeReal) || _serializer.Read(biomeReal) is not BiomeAsset biome)
+                string setPath = sets[b];
+                if (!_mount.TryResolve(setPath, out string setReal) || !File.Exists(setReal) || _serializer.Read(setReal) is not VegetationSetAsset set)
                 {
-                    throw new InvalidOperationException($"Biome asset not found: {biomePath}");
+                    throw new InvalidOperationException($"Vegetation set not found: {setPath}");
                 }
-                layers.AddRange(biome.Layers);
-                info($"biome[{b}] {biomePath}: {biome.Layers.Count} layers");
+                // セットのバイオーム名 → 格納層 + ID(無い名前は例外 = 焼きを止める。黙って「どこでも」にしない)。
+                BiomeBinding biome = TerrainBiomes.Current.Resolve(set.Biome, TerrainAttributes.Current);
+                layers.AddRange(set.Layers);
+                for (int i = 0; i < set.Layers.Count; i++)
+                {
+                    biomes.Add(biome);
+                }
+                string where = biome.IsAny ? "anywhere" : $"biome \"{set.Biome}\" (layer {biome.Layer}, id {biome.Id})";
+                info($"set[{b}] {setPath}: {set.Layers.Count} layers, {where}");
             }
             if (layers.Count == 0)
             {
-                throw new InvalidOperationException("The biome assets contain no placement layers.");
+                throw new InvalidOperationException("The vegetation sets contain no placement layers.");
             }
-            return (layers, PlacementRecipeWriter.Write(layers, ResolveGraph));
+            return (layers, PlacementRecipeWriter.Write(layers, ResolveGraph, biomes));
         }
 
         private static byte[]? BuildLedger(EntityAsset level, Action<string> info)

@@ -8,8 +8,8 @@ using Tomlyn.Model;
 namespace ZenEditor.Core
 {
     /// <summary>
-    /// プロジェクトファイル(<c>*.znproj</c>, TOML)の<b>シリアライズ DTO</b>。中身は版数のみ
-    /// (<see cref="FileVersion"/> / <see cref="EngineVersion"/>)。
+    /// プロジェクトファイル(<c>*.znproj</c>, TOML)の<b>シリアライズ DTO</b>。中身は版数
+    /// (<see cref="FileVersion"/> / <see cref="EngineVersion"/>)とプラグインの選択(<see cref="Plugins"/>)。
     /// ディレクトリ・レイアウト(Content/Plugins/Saved/Config)は派生情報なのでここには持たず、
     /// <see cref="EditorPaths"/> が .znproj の場所を起点に決める。
     /// </summary>
@@ -21,8 +21,12 @@ namespace ZenEditor.Core
         /// <summary>対象エンジン版(TOML <c>EngineVersion</c>)。</summary>
         public string EngineVersion { get; init; } = string.Empty;
 
-        /// <summary>有効なプラグイン id 一覧(TOML <c>EnabledPlugins = ["a","b"]</c>)。project-scoped ロードに使う。</summary>
-        public IReadOnlyList<string> EnabledPlugins { get; init; } = Array.Empty<string>();
+        /// <summary>
+        /// プラグインの選択(TOML の <c>[Plugins]</c> 表: <c>XeSS = true</c> / <c>DLSS = false</c>)。書かれていないプラグインは
+        /// その .zplugin の defaultEnabled。解決の正本はビルドが書く ResolvedPlugins.json(Docs/Design/Plugins.md §3)で、
+        /// エディタはこの選択と解決結果を比べて食い違いを知らせる。値が bool でない行は無視する。
+        /// </summary>
+        public IReadOnlyDictionary<string, bool> Plugins { get; init; } = new Dictionary<string, bool>();
 
         /// <summary>表示名 = .znproj のファイル名(拡張子なし)。ファイルが無い/読めないときは <see cref="UntitledName"/>。</summary>
         public string Name { get; init; } = UntitledName;
@@ -56,7 +60,7 @@ namespace ZenEditor.Core
             {
                 FileVersion = GetInt(model, "FileVersion"),
                 EngineVersion = GetString(model, "EngineVersion") ?? string.Empty,
-                EnabledPlugins = GetStringArray(model, "EnabledPlugins"),
+                Plugins = GetBoolTable(model, "Plugins"),
                 Name = NameOf(path),
                 FilePath = path,
             };
@@ -75,9 +79,20 @@ namespace ZenEditor.Core
         private static string? GetString(TomlTable model, string key) =>
             model.TryGetValue(key, out object? v) && v is string s ? s : null;
 
-        private static IReadOnlyList<string> GetStringArray(TomlTable model, string key) =>
-            model.TryGetValue(key, out object? v) && v is TomlArray arr
-                ? arr.OfType<string>().ToArray()
-                : Array.Empty<string>();
+        private static IReadOnlyDictionary<string, bool> GetBoolTable(TomlTable model, string key)
+        {
+            var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+            if (model.TryGetValue(key, out object? v) && v is TomlTable table)
+            {
+                foreach (KeyValuePair<string, object> pair in table)
+                {
+                    if (pair.Value is bool enabled)
+                    {
+                        result[pair.Key] = enabled;
+                    }
+                }
+            }
+            return result;
+        }
     }
 }

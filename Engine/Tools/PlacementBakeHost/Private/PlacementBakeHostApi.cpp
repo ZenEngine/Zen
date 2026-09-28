@@ -88,6 +88,8 @@ namespace
 		case PlacementWorldDataLayer::Paint3: return TerrainNodeWorldDataChunk(node, TerrainWorldDataLayer::Paint3);
 		case PlacementWorldDataLayer::BiomeId: return TerrainNodeWorldDataChunk(node, TerrainWorldDataLayer::BiomeId);
 		case PlacementWorldDataLayer::BiomeWeight: return TerrainNodeWorldDataChunk(node, TerrainWorldDataLayer::BiomeWeight);
+		case PlacementWorldDataLayer::Relief: return TerrainNodeWorldDataChunk(node, TerrainWorldDataLayer::Relief);
+		case PlacementWorldDataLayer::SunExposure: return TerrainNodeWorldDataChunk(node, TerrainWorldDataLayer::SunExposure);
 		default: return kTerrainInvalidChunk;
 		}
 	}

@@ -1,20 +1,20 @@
 namespace ZenEditor.Operations.Contracts
 {
     /// <summary>
-    /// <c>zen bake-placement &lt;levelPath&gt; --biome &lt;biome.znasset[,…]&gt; [--terrain &lt;terrain.znasset&gt;] [--out &lt;path&gt;] [--full] [--seed N]</c> —
-    /// 焼き込み配置(Docs/Design/ProceduralLandscape.md §6)。レベルの地形(cooked WorldData)+ バイオームのレイヤー定義 + レベルの台帳から
+    /// <c>zen bake-placement &lt;levelPath&gt; --sets &lt;set.znasset[,…]&gt; [--terrain &lt;terrain.znasset&gt;] [--out &lt;path&gt;] [--full] [--seed N]</c> —
+    /// 焼き込み配置(Docs/Design/ProceduralLandscape.md §6)。レベルの地形(cooked WorldData)+ 植生セットのレイヤー定義(生えるバイオーム = プロジェクトのバイオーム表)+ レベルの台帳から
     /// 'PLCD' product を焼く。差分再焼き(前回の出力が同じ場所にあれば dirty セクタ + 依存だけ)。<c>--full</c> で全体再焼き。
     /// 出力はレベルと同じフォルダの <c>&lt;LevelName&gt;_Placement.znasset</c>(既定)。地形 entity に PlacedInstancesComponent を付けて参照する。
     /// </summary>
-    [Operation("bake-placement", Description = "Bake procedural placement (PlacedInstanceStream) for a level from its terrain and biome layer definitions",
+    [Operation("bake-placement", Description = "Bake procedural placement (PlacedInstanceStream) for a level from its terrain and vegetation-set layer definitions",
         Target = OperationTarget.Headless, TimeoutSeconds = 1800)]
     public sealed record BakePlacementRequest : IOperationRequest<BakePlacementResponse>
     {
         [Argument(Description = "Virtual path of the level asset")]
         public string LevelPath { get; init; } = string.Empty;
 
-        [Option("biome", Description = "Comma separated virtual paths of Biome assets whose layers are baked (in order)")]
-        public string? Biomes { get; init; }
+        [Option("sets", Description = "Comma separated virtual paths of vegetation sets whose layers are baked (in order). Each set grows only in its biome (project biome table)")]
+        public string? VegetationSets { get; init; }
 
         [Option("terrain", Description = "Virtual path of the Terrain asset (default: the first TerrainComponent in the level)")]
         public string? Terrain { get; init; }
@@ -124,22 +124,22 @@ namespace ZenEditor.Operations.Contracts
     }
 
     /// <summary>
-    /// <c>zen placement.heatmap &lt;levelPath&gt; --biome &lt;biome.znasset&gt; --layer &lt;index&gt; [--terrain &lt;terrain.znasset&gt;] [--texels-per-sector N] --out &lt;png&gt;</c> —
-    /// バイオームの 1 レイヤーの viability を、レベルの地形(cooked WorldData)上で粗い格子(既定 1 セクタ = 32 テクセル = 4 m)に評価し
+    /// <c>zen placement.heatmap &lt;levelPath&gt; --set &lt;set.znasset&gt; --layer &lt;index&gt; [--terrain &lt;terrain.znasset&gt;] [--texels-per-sector N] --out &lt;png&gt;</c> —
+    /// 植生セットの 1 レイヤーの viability を、レベルの地形(cooked WorldData)上で粗い格子(既定 1 セクタ = 32 テクセル = 4 m)に評価し
     /// PNG(固定カラーランプ)に書く(§8「バイオームエディタ」のヒートマップ)。評価は焼きと同じ PlacementCook の決定実装。
     /// 隣に <c>&lt;out&gt;.raw</c>(u32 w, u32 h, u16[w×h])も残す。
     /// </summary>
-    [Operation("placement.heatmap", Description = "Evaluate a biome layer's viability over the level terrain and write a heat-map PNG",
+    [Operation("placement.heatmap", Description = "Evaluate a vegetation-set layer's viability over the level terrain and write a heat-map PNG",
         Target = OperationTarget.Headless, TimeoutSeconds = 600)]
     public sealed record PlacementHeatmapRequest : IOperationRequest<PlacementHeatmapResponse>
     {
         [Argument(Description = "Virtual path of the level asset")]
         public string LevelPath { get; init; } = string.Empty;
 
-        [Option("biome", Description = "Virtual path of the Biome asset")]
-        public string? Biome { get; init; }
+        [Option("set", Description = "Virtual path of the vegetation set")]
+        public string? VegetationSet { get; init; }
 
-        [Option("layer", Description = "Layer index inside the biome (default 0)")]
+        [Option("layer", Description = "Layer index inside the vegetation set (default 0)")]
         public int Layer { get; init; }
 
         [Option("terrain", Description = "Virtual path of the Terrain asset (default: the first TerrainComponent in the level)")]
@@ -152,9 +152,9 @@ namespace ZenEditor.Operations.Contracts
         public string? Out { get; init; }
     }
 
-    public sealed record PlacementHeatmapResponse(string LevelPath, string Biome, int Layer, string OutputPng, string OutputRaw,
+    public sealed record PlacementHeatmapResponse(string LevelPath, string VegetationSet, int Layer, string OutputPng, string OutputRaw,
         int Width, int Height, float OriginX, float OriginZ, int SectorsX, int SectorsZ) : IHasSummary
     {
-        public string Summary => $"Viability heat map for {Biome}[{Layer}] on {LevelPath}: {Width}x{Height} -> {OutputPng}";
+        public string Summary => $"Viability heat map for {VegetationSet}[{Layer}] on {LevelPath}: {Width}x{Height} -> {OutputPng}";
     }
 }

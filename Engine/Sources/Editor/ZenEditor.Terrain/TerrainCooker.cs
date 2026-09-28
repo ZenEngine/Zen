@@ -13,7 +13,14 @@ namespace ZenEditor.Core.Assets
 
         public Type AssetType => typeof(TerrainAsset);
 
-        public string CacheStamp => EngineTools.ToolSourceStamp(ToolName);
+        /// <summary>cook の実装 = Zen-TerrainCookHost.dll(exe は薄いラッパ)。</summary>
+        private const string ImplementationName = "Zen-TerrainCookHost.dll";
+
+        /// <summary>
+        /// キャッシュのスタンプは**実装 DLL** のもの。exe のスタンプだと、DLL だけ作り直したとき(exe は再リンクされない)に
+        /// ソースがバイナリより新しい → exe のバイナリハッシュへフォールバック → キーが変わらず旧 cook を掴む(2026-09-29 に発生)。
+        /// </summary>
+        public string CacheStamp => EngineTools.ToolSourceStamp(ImplementationName);
 
         public object? CreateDefaultOptions() => null;
 

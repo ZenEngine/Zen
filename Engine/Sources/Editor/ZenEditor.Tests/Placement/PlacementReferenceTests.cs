@@ -308,7 +308,7 @@ namespace ZenEditor.Tests.Placement
             var layer = new PlacementLayerDefinition
             {
                 LayerGuid = guid, Name = name, LatticeVersion = 2, Tier = PlacementTier.Baked, Essential = true,
-                FootprintLog2 = 4, Density = 4.0f, ExclusionGroup = 3, PriorityRadius = 6.0f, Priority = -2, BiomeId = 7,
+                FootprintLog2 = 4, Density = 4.0f, ExclusionGroup = 3, PriorityRadius = 6.0f, Priority = -2,
                 Preset = SamplePreset(), ChildCount = 3, ChildOffsetMax = 4.0f, RootPatchRadius = 1.5f, RootPatchHeight = 0.25f,
             };
             layer.Species.Add(new PlacementSpeciesDefinition
@@ -340,13 +340,14 @@ namespace ZenEditor.Tests.Placement
             child.Budget.MaxPerSector = 0; // 無制限
             child.Preset.DensityLayer = PlacementWorldDataLayer.None;
 
-            byte[] bytes = PlacementRecipeWriter.Write(new[] { parent, child }, resolveGraph: null);
+            // 植生セットのバイオーム = 表が Id 属性(Paint1 = 層 11)を指し、ID 7(セット単位 = 全レイヤー同じ)。
+            byte[] bytes = PlacementRecipeWriter.Write(new[] { parent, child }, resolveGraph: null, new ZenEditor.Terrain.BiomeBinding(11, 7));
             // 12 + Σ(108 + 40 × species + 4 × children + 24 × instr + 4 × curvePoints)
             Assert.Equal(12 + (108 + 40 + 4 + 24 * 9) + (108 + 0 + 0 + 24 * 7), bytes.Length);
 
             using var r = new BinaryReader(new MemoryStream(bytes));
             Assert.Equal(0x43524C50u, r.ReadUInt32()); // 'PLRC'
-            Assert.Equal(1u, r.ReadUInt32());
+            Assert.Equal(2u, r.ReadUInt32());                          // version 2(biomeLayer)
             Assert.Equal(2u, r.ReadUInt32());
 
             // layer 0
@@ -358,7 +359,8 @@ namespace ZenEditor.Tests.Placement
             Assert.Equal((byte)7, r.ReadByte());                       // biomeId
             Assert.Equal(F(4.0f), r.ReadInt32());                      // density
             Assert.Equal((ushort)3, r.ReadUInt16());                   // exclusionGroup
-            Assert.Equal((ushort)0, r.ReadUInt16());                   // pad
+            Assert.Equal((byte)11, r.ReadByte());                      // biomeLayer = Paint1
+            Assert.Equal((byte)0, r.ReadByte());                       // pad
             Assert.Equal(F(6.0f), r.ReadInt32());                      // priorityRadius
             Assert.Equal(-2, r.ReadInt32());                           // priority
             Assert.Equal(1u, r.ReadUInt32());                          // speciesCount
@@ -516,14 +518,14 @@ namespace ZenEditor.Tests.Placement
         // ---- アセットの直列化(ネストしたリスト・Guid 列・型付き参照)----
 
         [Fact]
-        public void BiomeAsset_SerializesThroughZtfs()
+        public void VegetationSetAsset_SerializesThroughZtfs()
         {
             var types = new AssetTypeRegistry();
-            types.RegisterType(new AssetTypeDescriptor { Type = typeof(BiomeAsset), DisplayName = "Biome" });
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(VegetationSetAsset), DisplayName = "Vegetation Set" });
             types.RegisterType(new AssetTypeDescriptor { Type = typeof(PlacementGraphAsset), DisplayName = "Placement Graph" });
             var serializer = new AssetSerializer(types);
             var childGuid = Guid.NewGuid();
-            var biome = new BiomeAsset { Name = "Forest", Priority = 3, BlendRange = 12.0f, WindProfile = BiomeWindProfile.Plants };
+            var biome = new VegetationSetAsset { Name = "Forest Trees", Biome = "Forest", WindProfile = VegetationWindProfile.Plants };
             PlacementLayerDefinition parent = TreeLayer("Trees", Guid.NewGuid());
             parent.Children.Add(childGuid);
             parent.Graph = new HardAssetId<PlacementGraphAsset>(new AssetId(5, 6));
@@ -534,10 +536,11 @@ namespace ZenEditor.Tests.Placement
             try
             {
                 File.WriteAllBytes(path, serializer.Write(biome, AssetId.New(), editorMetadata: null));
-                var loaded = serializer.Read(path) as BiomeAsset;
+                var loaded = serializer.Read(path) as VegetationSetAsset;
                 Assert.NotNull(loaded);
-                Assert.Equal("Forest", loaded!.Name);
-                Assert.Equal(BiomeWindProfile.Plants, loaded.WindProfile);
+                Assert.Equal("Forest Trees", loaded!.Name);
+                Assert.Equal("Forest", loaded.Biome);
+                Assert.Equal(VegetationWindProfile.Plants, loaded.WindProfile);
                 Assert.Equal(2, loaded.Layers.Count);
                 Assert.Equal(parent.LayerGuid, loaded.Layers[0].LayerGuid);
                 Assert.Equal(childGuid, Assert.Single(loaded.Layers[0].Children));

@@ -4,25 +4,37 @@ using System.IO;
 using ZenEditor.Core.Assets;
 using ZenEditor.Placement.Model;
 using ZenEditor.Primitives;
+using ZenEditor.Terrain;
 
 namespace ZenEditor.Placement.Recipe
 {
     /// <summary>
-    /// BiomeAsset の cook(in-proc): レイヤー定義(グラフはコンパイル済み命令列へ)を 'PLRC' レシピにして product 封筒へ包む。
+    /// VegetationSetAsset の cook(in-proc): レイヤー定義(グラフはコンパイル済み命令列へ)を 'PLRC' レシピにして product 封筒へ包む。
     /// ランタイム(ResBiome)はレシピをそのまま読み、Runtime tier の層を GPU 生成する(Docs/Design/ProceduralLandscape.md §7)。
     /// 種のメッシュは Hard import に入れる(ロード時の fan-out が閉包へ含める = 結線層は TryGet で観測するだけでよい)。
     /// グラフ参照は cook 時に畳むので依存パスとして解決し(<see cref="AssetCookContext.DependencyPathResolver"/>)、product には出ない。
+    /// バイオーム名(<see cref="VegetationSetAsset.Biome"/>)はプロジェクトのバイオーム表で格納層 + ID に解決する(無い名前 = cook 失敗)。
     /// </summary>
-    public sealed class BiomeCooker : AssetCooker<BiomeAsset>
+    public sealed class VegetationSetCooker : AssetCooker<VegetationSetAsset>
     {
         private readonly AssetSerializer _serializer;
 
-        public BiomeCooker(IAssetTypeRegistry types) : base(types) => _serializer = new AssetSerializer(types);
+        public VegetationSetCooker(IAssetTypeRegistry types) : base(types) => _serializer = new AssetSerializer(types);
 
-        /// <summary>レシピ形式が変わったら上げる(全バイオームが再 cook される)。</summary>
-        public override string CacheStamp => "biome-recipe-v" + PlacementRecipeWriter.Version;
+        /// <summary>
+        /// レシピ形式 + cook が読むプロジェクト設定(バイオーム表 / 属性表 = 名前 → 層・ID の解決)。設定が変われば全セットが再 cook される
+        /// (設定はアセットではないので依存記録に乗らない = stamp に入れる)。
+        /// </summary>
+        public override string CacheStamp => "vegetation-set-recipe-v" + PlacementRecipeWriter.Version + "-" + ProjectSettingsStamp();
 
-        public override AssetCookResult Cook(BiomeAsset asset, AssetCookContext context)
+        public static string ProjectSettingsStamp()
+        {
+            string text = TerrainBiomes.Serialize(TerrainBiomes.Current) + "|" + TerrainAttributes.Serialize(TerrainAttributes.Current);
+            byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text));
+            return Convert.ToHexString(hash, 0, 8);
+        }
+
+        public override AssetCookResult Cook(VegetationSetAsset asset, AssetCookContext context)
         {
             if (!AssetFile.TryReadHeader(context.AssetFilePath, out AssetFileHeader source))
             {
@@ -31,11 +43,12 @@ namespace ZenEditor.Placement.Recipe
             byte[] recipe;
             try
             {
-                recipe = PlacementRecipeWriter.Write(asset.Layers, id => ResolveGraph(id, context));
+                BiomeBinding biome = TerrainBiomes.Current.Resolve(asset.Biome, TerrainAttributes.Current);
+                recipe = PlacementRecipeWriter.Write(asset.Layers, id => ResolveGraph(id, context), biome);
             }
             catch (Exception e) when (e is InvalidOperationException or ArgumentException or KeyNotFoundException)
             {
-                return AssetCookResult.Fail("Biome recipe: " + e.Message);
+                return AssetCookResult.Fail("Vegetation set recipe: " + e.Message);
             }
             var header = new AssetFileHeader
             {

@@ -7,13 +7,53 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Tasks/TaskSystem.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
 
 namespace zen
 {
+	/** 流れの焼き 1 回分(ワーカーが結果を書き、done を立てる。feature が消えてもジョブは自分の入力を持つので安全)。 */
+	struct RiverFlowBakeJob final
+	{
+		RiverFlowDomain domain{};
+		std::vector<RiverRibbonSample> samples{};
+		std::atomic<bool> cancel{ false };
+		std::atomic<bool> done{ false };
+		RiverFlowTexture texture{};
+		uint32_t steps{ 0 };
+		uint32_t fluidCells{ 0 };
+		bool unstable{ false };
+		float meanFoam{ 0.0f }, shearActive{ 0.0f }, steepActive{ 0.0f }, maxShear{ 0.0f }, maxSteep{ 0.0f };
+		double milliseconds{ 0.0 };
+		TaskHandle task{};
+
+		void Run()
+		{
+			const auto start{ std::chrono::steady_clock::now() };
+			const RiverFlowBakeSettings& settings{ RiverFeature::FlowBakeSettings() };
+			const RiverFlowField field{ SolveRiverFlow(domain, settings, &cancel) };
+			if (!field.cancelled && !field.Empty())
+			{
+				texture = ResampleRiverFlow(domain, field, Span<const RiverRibbonSample>{ samples.data(), samples.size() }, settings);
+			}
+			steps = field.steps;
+			fluidCells = field.fluidCells;
+			unstable = field.unstable;
+			meanFoam = field.meanFoam;
+			shearActive = field.shearActive;
+			steepActive = field.steepActive;
+			maxShear = field.maxShear;
+			maxSteep = field.maxSteep;
+			milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			done.store(true, std::memory_order_release);
+		}
+	};
+
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRiver, Info, All);
@@ -173,7 +213,9 @@ namespace zen
 	{
 		for (RiverInstance& instance : _instances)
 		{
+			CancelFlowBake(instance);
 			ReleaseMesh(instance);
+			ReleaseFlowTexture(instance);
 		}
 		if (_paramsBuffer.IsValid())
 		{
@@ -194,7 +236,14 @@ namespace zen
 		return 0xFFFFFFFFu;
 	}
 
-	RiverHandle RiverFeature::Acquire(const RiverSettings& settings, const Span<const RiverRibbonSample> samples, const uint32_t pickingId)
+	const RiverFlowBakeSettings& RiverFeature::FlowBakeSettings() noexcept
+	{
+		static const RiverFlowBakeSettings settings{};
+		return settings;
+	}
+
+	RiverHandle RiverFeature::Acquire(const RiverSettings& settings, const Span<const RiverRibbonSample> samples, const uint32_t pickingId,
+		RiverFlowDomain flowDomain)
 	{
 		const uint32_t slot{ AcquireSlot() };
 		if (slot == 0xFFFFFFFFu)
@@ -211,6 +260,7 @@ namespace zen
 		if (RiverInstance* stored{ _instances.get(handle) })
 		{
 			RebuildMesh(*stored);
+			RequestFlowBake(*stored, std::move(flowDomain));
 		}
 		return handle;
 	}
@@ -223,15 +273,20 @@ namespace zen
 		}
 	}
 
-	void RiverFeature::SetRibbon(const RiverHandle handle, const Span<const RiverRibbonSample> samples)
+	void RiverFeature::SetRibbon(const RiverHandle handle, const Span<const RiverRibbonSample> samples, RiverFlowDomain flowDomain)
 	{
 		RiverInstance* instance{ _instances.get(handle) };
-		if (instance == nullptr || SameSamples(instance->samples, samples))
+		if (instance == nullptr)
 		{
 			return;
 		}
-		instance->samples.assign(samples.begin(), samples.end());
-		RebuildMesh(*instance);
+		if (!SameSamples(instance->samples, samples))
+		{
+			instance->samples.assign(samples.begin(), samples.end());
+			RebuildMesh(*instance);
+		}
+		// 帯が同じでも川底(岩を盛った等)が変われば焼き直す。指紋が同じなら何もしない。
+		RequestFlowBake(*instance, std::move(flowDomain));
 	}
 
 	void RiverFeature::SetSelected(const RiverHandle handle, const bool selected)
@@ -247,7 +302,9 @@ namespace zen
 	{
 		if (RiverInstance* instance{ _instances.get(handle) })
 		{
+			CancelFlowBake(*instance);
 			ReleaseMesh(*instance);
+			ReleaseFlowTexture(*instance);
 			if (instance->slot < kMaxRivers)
 			{
 				_slotUsed[instance->slot] = false;
@@ -292,12 +349,119 @@ namespace zen
 		_meshFeature.SetSelected(instance.mesh, instance.selected);
 	}
 
+	void RiverFeature::RequestFlowBake(RiverInstance& instance, RiverFlowDomain&& domain)
+	{
+		if (domain.Empty())
+		{
+			return; // 入力なし = 今の流れ(あれば)のまま
+		}
+		const uint64_t hash{ domain.Hash() };
+		if (hash == instance.flowHash)
+		{
+			return;
+		}
+		CancelFlowBake(instance); // 古い入力の焼きは捨てる(走っていれば 32 ステップ以内に抜ける)
+		instance.flowHash = hash;
+		auto job{ std::make_shared<RiverFlowBakeJob>() };
+		job->domain = std::move(domain);
+		job->samples = instance.samples;
+		instance.bake = job;
+		if (_tasks != nullptr)
+		{
+			job->task = _tasks->Launch(TaskDesc{ .name = u8"RiverFlowBake" }, [job]() { job->Run(); });
+		}
+		else
+		{
+			job->Run();
+		}
+	}
+
+	void RiverFeature::CancelFlowBake(RiverInstance& instance)
+	{
+		if (instance.bake)
+		{
+			instance.bake->cancel.store(true, std::memory_order_relaxed);
+			instance.bake.reset();
+		}
+		instance.flowHash = 0;
+	}
+
+	void RiverFeature::ReleaseFlowTexture(RiverInstance& instance)
+	{
+		if (instance.flowTexture.IsValid())
+		{
+			_uploads.CancelPendingTexture(instance.flowTexture);
+			_device.DestroyTexture(instance.flowTexture);
+		}
+		instance.flowTexture = {};
+		instance.flowSrv = 0xFFFFFFFFu;
+	}
+
+	void RiverFeature::PumpFlowBakes()
+	{
+		for (RiverInstance& instance : _instances)
+		{
+			if (!instance.bake || !instance.bake->done.load(std::memory_order_acquire))
+			{
+				continue;
+			}
+			const std::shared_ptr<RiverFlowBakeJob> job{ std::move(instance.bake) };
+			instance.bake.reset();
+			const RiverFlowTexture& texture{ job->texture };
+			ZEN_LOG(LogRiver, Info, u8"River flow bake: {Cells} cells x {Steps} steps -> {Columns}x{Rows} ({Ms} ms) unstable={Unstable}"
+				u8" foam mean={Foam} shear>min={Shear} (max {MaxShear}/m) steep>min={Steep} (max {MaxSteep})",
+				job->fluidCells, job->steps, texture.columns, texture.rows, static_cast<uint32_t>(job->milliseconds), job->unstable ? 1 : 0,
+				job->meanFoam, job->shearActive, job->maxShear, job->steepActive, job->maxSteep);
+			if (texture.Empty())
+			{
+				continue; // 流体セルなし = 解析の流れのまま
+			}
+			ReleaseFlowTexture(instance);
+			rhi::TextureCreateDesc desc{};
+			desc.width = texture.columns;
+			desc.height = texture.rows;
+			desc.format = rhi::TextureFormat::R32G32B32A32_Float;
+			desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+			desc.debugName = u8"RiverFlow";
+			instance.flowTexture = _device.CreateTexture(desc);
+			if (!instance.flowTexture.IsValid())
+			{
+				continue;
+			}
+			instance.flowSrv = _device.GetSrvIndex(instance.flowTexture);
+			instance.flowUScale = texture.uScale;
+			instance.flowVScale = texture.vScale;
+			instance.flowVBias = texture.vBias;
+			_uploads.UploadTexture(instance.flowTexture, 0, 0, Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(texture.texels.data()), texture.texels.size() * sizeof(float) });
+		}
+	}
+
+	void RiverFeature::WaitForFlowBakes()
+	{
+		for (RiverInstance& instance : _instances)
+		{
+			if (instance.bake && instance.bake->task.IsValid())
+			{
+				instance.bake->task.Wait();
+			}
+		}
+		PumpFlowBakes();
+	}
+
+	bool RiverFeature::HasFlowTexture(const RiverHandle handle) const
+	{
+		const RiverInstance* instance{ _instances.get(handle) };
+		return instance != nullptr && instance->flowSrv != 0xFFFFFFFFu;
+	}
+
 	void RiverFeature::UploadParams()
 	{
 		if (_instances.empty())
 		{
 			return;
 		}
+		PumpFlowBakes();
 		std::byte bytes[kParamsBufferBytes]{};
 		OceanParamsHeaderGpu header{};
 		// FFT の SRV は無効(川は SampleOceanSurface を呼ばない)。forward 入力は海と同じ。
@@ -364,6 +528,11 @@ namespace zen
 			params.refractionStrength = s.refractionStrength;
 			params.sssStrength = s.sssStrength;
 			params.rapidsSpeed = s.rapidsSpeed;
+			params.flowSrv = _flowBakeEnabled ? instance.flowSrv : 0xFFFFFFFFu;
+			params.flowUScale = instance.flowUScale;
+			params.flowVScale = instance.flowVScale;
+			params.flowVBias = instance.flowVBias;
+			params.debugView = _debugView;
 			std::memcpy(bytes + sizeof(OceanParamsHeaderGpu) + static_cast<size_t>(instance.slot) * sizeof(RiverParamsGpu), &params, sizeof(params));
 		}
 		_uploads.UploadBuffer(_paramsBuffer, 0, Span<const std::byte>{ bytes, sizeof(bytes) });

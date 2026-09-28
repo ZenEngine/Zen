@@ -18,6 +18,9 @@ namespace Zen
             Name = "Testing";
         }
 
+        // 役割(Docs/Design/Plugins.md §4)。テスト共有 PCH。
+        public override ModuleRole Role => ModuleRole.Test;
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);

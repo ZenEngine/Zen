@@ -45,6 +45,9 @@ namespace zen::rhi
 		/** 現在のフレーム番号(DeviceD3D12 と同じ契約)。 */
 		[[nodiscard]] uint64_t FrameCount() const noexcept { return _frameCount; }
 
+		/** ビデオメモリ状況(DeviceD3D12 と同じ契約。Null は常に不明 = 予算に反応する側は何もしない)。 */
+		[[nodiscard]] const VideoMemoryStatus& GetVideoMemoryStatus() const noexcept { return _videoMemoryStatus; }
+
 		//------------------------------------------------------------------
 		// リソース
 		//------------------------------------------------------------------
@@ -53,7 +56,8 @@ namespace zen::rhi
 		[[nodiscard]] TextureHandle CreateTexture(const TextureCreateDesc& desc, HeapHandle heap, uint64_t offsetInBytes);
 		void DestroyTexture(TextureHandle handle);
 
-		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, const char8_t* debugName = nullptr);
+		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, ResidencyPriority priority = ResidencyPriority::Normal,
+			const char8_t* debugName = nullptr);
 		void DestroyHeap(HeapHandle handle);
 
 		[[nodiscard]] MemoryRequirements GetTextureMemoryRequirements(const TextureDesc& desc) const;
@@ -207,6 +211,7 @@ namespace zen::rhi
 		std::vector<void*> _transientAllocations[MaxFramesInFlight];
 		uint32_t _frameRingIndex{ 0 };
 		uint64_t _frameCount{ 0 };
+		VideoMemoryStatus _videoMemoryStatus{};
 		uint64_t _nextDummyGpuAddress{ 0x1'0000 };
 
 		GpuProfilerBackend _gpuProfilerBackend{ GpuProfilerBackend::None };

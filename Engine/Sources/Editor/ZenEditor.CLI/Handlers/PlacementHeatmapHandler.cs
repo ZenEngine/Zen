@@ -37,9 +37,9 @@ namespace ZenEditor.CLI.Handlers
             {
                 throw new OperationException($"Not a level asset: {request.LevelPath}");
             }
-            if (string.IsNullOrWhiteSpace(request.Biome))
+            if (string.IsNullOrWhiteSpace(request.VegetationSet))
             {
-                throw new OperationException("--biome <virtualPath> is required.");
+                throw new OperationException("--set <virtualPath> is required.");
             }
             if (string.IsNullOrWhiteSpace(request.Out))
             {
@@ -65,14 +65,14 @@ namespace ZenEditor.CLI.Handlers
                 throw new OperationException(e.Message);
             }
 
-            // ---- バイオーム ----
-            if (!mount.TryResolve(request.Biome, out string biomeReal) || !File.Exists(biomeReal) || serializer.Read(biomeReal) is not BiomeAsset biome)
+            // ---- 植生セット ----
+            if (!mount.TryResolve(request.VegetationSet, out string biomeReal) || !File.Exists(biomeReal) || serializer.Read(biomeReal) is not VegetationSetAsset biome)
             {
-                throw new OperationException($"Biome asset not found: {request.Biome}");
+                throw new OperationException($"Vegetation set not found: {request.VegetationSet}");
             }
             if (request.Layer < 0 || request.Layer >= biome.Layers.Count)
             {
-                throw new OperationException($"--layer {request.Layer} is out of range (biome has {biome.Layers.Count} layers).");
+                throw new OperationException($"--layer {request.Layer} is out of range (the vegetation set has {biome.Layers.Count} layers).");
             }
 
             uint texelsPerSector = (uint)Math.Clamp(request.TexelsPerSector ?? (int)PlacementHeatmap.DefaultTexelsPerSector, 1, 256);
@@ -86,7 +86,7 @@ namespace ZenEditor.CLI.Handlers
             {
                 throw new OperationException(e.Message);
             }
-            return Task.FromResult(new PlacementHeatmapResponse(request.LevelPath, request.Biome, request.Layer, outPng, result.RawPath,
+            return Task.FromResult(new PlacementHeatmapResponse(request.LevelPath, request.VegetationSet, request.Layer, outPng, result.RawPath,
                 result.Width, result.Height, result.OriginX, result.OriginZ, result.SectorsX, result.SectorsZ));
         }
 

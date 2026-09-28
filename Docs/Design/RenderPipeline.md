@@ -438,9 +438,10 @@ RenderPipelineNodeRegistry::Get().Register(FilmTonemapNode::kNodeId, &MakeFilmTo
   `Engine/Thirdparty/XeSS` へ展開し、`XeSS.sharpmake.cs`(XeSSProject)が inc/・libxess.lib・libxess.dll コピー・`ZEN_WITH_XESS=1` を
   供給する。単一パッケージの再取得は `ZenDependencies.exe install ZenDeps.json --platform Windows --package XeSS`。
   xessGetVersion は SDK 番号ではなく libxess の番号(SDK 3.0.2 同梱 = 2.0.2)。
-- **モジュール** `Engine/Sources/XessUpscaler`(XessUpscalerProject。Win64 専用。Debug=DLL / 他=静的 lib。Renderer に public 依存・
-  XeSS SDK に private 依存 = Renderer 本体は SDK を知らない)。Entry が ConfigureWin64 でリンクし、Launcher が
-  `ModuleManager::LoadModule(u8"XessUpscaler")` で起動する(無くても起動は続く)。公開 API は `ZnXessUpscaler/XessUpscaler.h`
+- **モジュール** プラグイン `Engine/Plugins/XeSS`(`XeSS.zplugin`)の Runtime モジュール `Native/XessUpscaler`(XessUpscalerProject。
+  Win64 専用。Debug=DLL / 他=静的 lib。Renderer に public 依存・XeSS SDK に private 依存 = Renderer 本体は SDK を知らない)。
+  Entry へのリンクと起動時の `ModuleManager::LoadModule` は解決結果(.zplugin + プロジェクトの選択)から PluginCatalog が決める(Plugins.md §3・§5。無くても起動は続く)。
+  テストは `Zen-XeSSTests.exe`(`Plugins/XeSS/Tests/XeSSTests`)。公開 API は `ZnXessUpscaler/XessUpscaler.h`
   (RegisterXessUpscaler / UnregisterXessUpscaler / IsXessSdkAvailable / QueryXessSdkVersion / DidXessUpscaleLastRender)。
 - **ノード** `XeSS.Upscaler`(AfterPostProcess・Main): 入力 = ポスト後 HDR(内部解像度)+ SceneDepth + Velocity(UpscalerVelocityPass で密な
   ピクセル MV へ)。出力 = 出力解像度の HDR(UAV)。SceneColor を差し替え UpscaledColor を Produces = Output はリサンプルしない。

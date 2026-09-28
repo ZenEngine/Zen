@@ -49,21 +49,21 @@ namespace ZenEditor.PlacementEditor.Integration
 
         private TypeRegistry? Schema => _services.GetService(typeof(TypeRegistry)) as TypeRegistry;
 
-        public IReadOnlyList<MapBiomeChoice> ListBiomes()
+        public IReadOnlyList<MapVegetationSetChoice> ListVegetationSets()
         {
-            var choices = new List<MapBiomeChoice>();
+            var choices = new List<MapVegetationSetChoice>();
             foreach (AssetRecord record in _registry.Enumerate())
             {
-                if (!_types.TryGetTypeByWireId(record.TypeId, out Type? type) || type != typeof(BiomeAsset))
+                if (!_types.TryGetTypeByWireId(record.TypeId, out Type? type) || type != typeof(VegetationSetAsset))
                 {
                     continue;
                 }
                 IReadOnlyList<string> layers = Array.Empty<string>();
-                if (_mount.TryResolve(record.Path, out string real) && File.Exists(real) && _serializer.Read(real) is BiomeAsset biome)
+                if (_mount.TryResolve(record.Path, out string real) && File.Exists(real) && _serializer.Read(real) is VegetationSetAsset biome)
                 {
                     layers = biome.Layers.Select((l, i) => $"{i}: {l.Name} ({l.Tier})").ToList();
                 }
-                choices.Add(new MapBiomeChoice(record.AssetId, record.Path, layers));
+                choices.Add(new MapVegetationSetChoice(record.AssetId, record.Path, layers));
             }
             choices.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
             return choices;
@@ -72,12 +72,12 @@ namespace ZenEditor.PlacementEditor.Integration
         public async Task<MapImageOverlay> BuildHeatmapAsync(AssetId levelId, AssetId biomeId, int layerIndex, CancellationToken cancellation)
         {
             // 編集中のバイオーム(未保存の変更も見る)。
-            AssetHandle<BiomeAsset> handle = await _assets.LoadAssetAsync<BiomeAsset>(biomeId, cancellation);
+            AssetHandle<VegetationSetAsset> handle = await _assets.LoadAssetAsync<VegetationSetAsset>(biomeId, cancellation);
             cancellation.ThrowIfCancellationRequested();
-            BiomeAsset biome = _assets.Get(handle);
+            VegetationSetAsset biome = _assets.Get(handle);
             if (layerIndex < 0 || layerIndex >= biome.Layers.Count)
             {
-                throw new InvalidOperationException($"Layer {layerIndex} is out of range (biome has {biome.Layers.Count} layers).");
+                throw new InvalidOperationException($"Layer {layerIndex} is out of range (the vegetation set has {biome.Layers.Count} layers).");
             }
             string layerName = biome.Layers[layerIndex].Name;
             string title = $"{Path.GetFileNameWithoutExtension(PathOf(biomeId))} / {layerName}";
@@ -86,7 +86,7 @@ namespace ZenEditor.PlacementEditor.Integration
             byte[] biomeSnapshot = tagged.SerializeRuntime(biome);
             return await Task.Run(() =>
             {
-                var biomeCopy = (BiomeAsset)tagged.DeserializeRuntime(biomeSnapshot, typeof(BiomeAsset));
+                var biomeCopy = (VegetationSetAsset)tagged.DeserializeRuntime(biomeSnapshot, typeof(VegetationSetAsset));
                 string terrainCooked = CookLevelTerrain(levelId);
                 cancellation.ThrowIfCancellationRequested();
                 PlacementHeatmapResult result = PlacementHeatmapRunner.Run(biomeCopy, layerIndex, terrainCooked, PlacementHeatmap.DefaultTexelsPerSector,
@@ -128,7 +128,7 @@ namespace ZenEditor.PlacementEditor.Integration
             {
                 if (_assets.IsDirty(biomeIds[i]))
                 {
-                    return Refused($"the biome {biomePaths[i]} has unsaved changes. Save it first (the bake reads saved assets).");
+                    return Refused($"the vegetation set {biomePaths[i]} has unsaved changes. Save it first (the bake reads saved assets).");
                 }
             }
             (bool terrainFound, AssetRecord terrainRecord) = await Task.Run(() => FindSavedLevelTerrain(levelId), cancellation);
@@ -186,7 +186,7 @@ namespace ZenEditor.PlacementEditor.Integration
                     PlacementBakeOutcome outcome = runner.Run(new PlacementBakeOptions
                     {
                         LevelPath = levelPath,
-                        Biomes = biomePaths,
+                        VegetationSets = biomePaths,
                         Full = force,
                         Region = region,
                         NoWriteTerrain = noWriteTerrain,

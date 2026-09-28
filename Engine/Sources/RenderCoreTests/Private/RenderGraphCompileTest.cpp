@@ -606,4 +606,51 @@ namespace zen::test
 		}
 		EXPECT_EQ(Pool().DebugInUseBufferCount(), 0u);
 	}
+
+	// 割り当ての無いフレームが FramesUntilHeapRelease 続いたヒープは破棄され、空いたスロットは次の新規ヒープが再利用する。
+	// 割り当てが生きている間は何フレーム経っても破棄しない。
+	TEST_F(RenderGraphTest, PoolReleasesIdleHeapsAndReusesSlot)
+	{
+		constexpr uint32_t releaseFrames{ RenderGraphResourcePool::FramesUntilHeapRelease };
+
+		// 生きている割り当てがあるヒープは残る。
+		const RenderGraphResourcePool::TransientTexture held{ Pool().AcquireTexture(ColorDesc(), u8"PoolHeapHeld") };
+		ASSERT_TRUE(held.handle.IsValid());
+		EXPECT_EQ(Pool().DebugLiveHeapCount(), 1u);
+		for (uint32_t frame{ 0 }; frame < releaseFrames + 4; ++frame)
+		{
+			Pool().EndFrame();
+		}
+		EXPECT_EQ(Pool().DebugLiveHeapCount(), 1u) << "割り当てが生きているヒープを破棄した";
+
+		// 解放後、releaseFrames - 1 フレームまでは残り、releaseFrames フレーム目で破棄される。
+		Pool().ReleaseTexture(held.allocationId, rhi::PipelineAccess::Rtv);
+		for (uint32_t frame{ 0 }; frame + 1 < releaseFrames; ++frame)
+		{
+			Pool().EndFrame();
+		}
+		EXPECT_EQ(Pool().DebugLiveHeapCount(), 1u);
+		Pool().EndFrame();
+		EXPECT_EQ(Pool().DebugLiveHeapCount(), 0u);
+		EXPECT_EQ(Pool().DebugHeapCount(), 1u) << "破棄したヒープのスロットは空きとして残る";
+		EXPECT_EQ(Pool().DebugHeapSizeInBytes(0), 0u);
+
+		// 新しいヒープは空きスロット(index 0)を再利用し、先行アクセスの無い白紙のメモリとして渡される。
+		const RenderGraphResourcePool::TransientTexture again{ Pool().AcquireTexture(ColorDesc(), u8"PoolHeapAgain") };
+		ASSERT_TRUE(again.handle.IsValid());
+		EXPECT_EQ(again.heapIndex, 0u);
+		EXPECT_EQ(again.aliasingBefore, rhi::PipelineAccess::Undefined);
+		EXPECT_EQ(Pool().DebugLiveHeapCount(), 1u);
+		EXPECT_EQ(Pool().DebugHeapCount(), 1u);
+		Pool().ReleaseTexture(again.allocationId, rhi::PipelineAccess::Rtv);
+
+		// 使い続けている(毎フレーム取得・解放する)ヒープは破棄しない。
+		for (uint32_t frame{ 0 }; frame < releaseFrames + 4; ++frame)
+		{
+			const RenderGraphResourcePool::TransientTexture perFrame{ Pool().AcquireTexture(ColorDesc(), u8"PoolHeapPerFrame") };
+			Pool().ReleaseTexture(perFrame.allocationId, rhi::PipelineAccess::Rtv);
+			Pool().EndFrame();
+		}
+		EXPECT_EQ(Pool().DebugLiveHeapCount(), 1u);
+	}
 }

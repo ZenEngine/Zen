@@ -18,6 +18,12 @@ namespace ZenEditor.Core.Assets
         /// <summary>binaries/tools の絶対パス(見つからなければ null)。</summary>
         public static string? ToolsDir { get; } = Resolve();
 
+        /// <summary>
+        /// エンジンのルート(<c>Engine/</c> = binaries/tools の 2 つ上。見つからなければ null)。プラグインの解決結果
+        /// (Intermediate/Plugins/ResolvedPlugins.json)とプラグインのフォルダ(Plugins/)はここから引く。
+        /// </summary>
+        public static string? EngineRootDir => ToolsDir is { } tools ? Directory.GetParent(tools)?.Parent?.FullName : null;
+
         /// <summary>tools 配下のファイルの絶対パス(存在すれば返す。無ければ null)。</summary>
         public static string? ResolveTool(string fileName)
         {

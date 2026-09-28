@@ -10,6 +10,7 @@
 #include "../../VisBuffer/MeshletScene.h"
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
+#include <ZnRenderer/TerrainRenderResource.h> // kTerrainRenderWorldDataSlotCount
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -31,7 +32,7 @@ namespace zen
 	namespace
 	{
 		static CVarInt GCVarTerrainWorldDataView(u8"r.Terrain.WorldDataView", 10,
-			u8"表示モード Terrain WorldData(38)で重ねる WorldData 層のスロット: 0 Height 1 Slope 2 Curvature 3 MaterialId 4 Flow 5 Occlusion 6 DistWater 7 DistRoad 8 DistObject 9 Occupancy 10-13 Paint0..3 14 BiomeId 15 BiomeWeight");
+			u8"表示モード Terrain WorldData(38)で重ねる WorldData 層のスロット: 0 Height 1 Slope 2 Curvature 3 MaterialId 4 Flow 5 Occlusion 6 DistWater 7 DistRoad 8 DistObject 9 Occupancy 10-13 Paint0..3 14 BiomeId 15 BiomeWeight 16 Relief 17 SunExposure");
 	}
 
 	void DebugViewNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
@@ -100,7 +101,7 @@ namespace zen
 			if (scene != nullptr && debugViewValue == static_cast<int32_t>(DebugViewMode::TerrainWorldData))
 			{
 				inputs.terrainWorldData = scene->GetTerrainFeature().FirstWorldData();
-				inputs.terrainWorldDataSlot = static_cast<uint32_t>(std::clamp(GCVarTerrainWorldDataView.Get(), 0, 15));
+				inputs.terrainWorldDataSlot = static_cast<uint32_t>(std::clamp(GCVarTerrainWorldDataView.Get(), 0, static_cast<int32_t>(kTerrainRenderWorldDataSlotCount) - 1));
 			}
 			inputs.albedo = gbuffer.baseColor;
 			inputs.normal = gbuffer.normal;

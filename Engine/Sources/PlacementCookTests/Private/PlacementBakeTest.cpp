@@ -268,6 +268,46 @@ TEST(PlacementBake, BiomeFilterAndSpeciesWeights)
 	EXPECT_LT(ratio, 0.95f);
 }
 
+// バイオームの格納層はプロジェクトのバイオーム表が決める(Id 属性 = Paint0..3)。専用 BiomeId 層と同じ最近傍の一致判定。
+TEST(PlacementBake, BiomeFilterReadsConfiguredLayer)
+{
+	TestWorld world{};
+	world.Build(2, 1, [](float, float) { return 30.0f; });
+	world.SetPaint0([](float x, float) { return static_cast<uint8_t>(x < 128.0f ? 1 : 2); }); // 属性(Id)にバイオームを塗った
+	std::vector<PlacementLayerDesc> layers{ MakeTreeLayer(1, 3.0f) };
+	layers[0].biomeId = 2;
+	layers[0].biomeLayer = static_cast<uint8_t>(PlacementWorldDataLayer::Paint0);
+	PlacementBakeInput input{};
+	input.worldData = &world.view;
+	input.layers = Span<const PlacementLayerDesc>{ layers.data(), layers.size() };
+	input.seed = 5;
+	const PlacementBakeResult r{ BakePlacementFull(input) };
+	for (const PlacedInstanceResult& i : r.sectors[0].instances)
+	{
+		EXPECT_GE(FF(i.x), 127.0f);
+	}
+	EXPECT_GT(r.sectors[1].instances.size(), 20u);
+}
+
+// バイオーム指定があるのに格納層が無い(まだ塗っていない)= どこにも置かない。「塗る前は全域に生える」を作らない。
+TEST(PlacementBake, BiomeFilterWithoutLayerPlacesNothing)
+{
+	TestWorld world{};
+	world.Build(2, 1, [](float, float) { return 30.0f; });
+	std::vector<PlacementLayerDesc> layers{ MakeTreeLayer(1, 3.0f) };
+	layers[0].biomeId = 2;
+	PlacementBakeInput input{};
+	input.worldData = &world.view;
+	input.layers = Span<const PlacementLayerDesc>{ layers.data(), layers.size() };
+	input.seed = 5;
+	const PlacementBakeResult none{ BakePlacementFull(input) };
+	EXPECT_TRUE(none.sectors[0].instances.empty());
+	EXPECT_TRUE(none.sectors[1].instances.empty());
+	layers[0].biomeId = 0xFF; // 指定なし = 制約なし
+	const PlacementBakeResult any{ BakePlacementFull(input) };
+	EXPECT_GT(any.sectors[0].instances.size() + any.sectors[1].instances.size(), 20u);
+}
+
 TEST(PlacementBake, ProductRoundTripAndOccupancy)
 {
 	TestWorld world{};

@@ -18,6 +18,11 @@ namespace zen
 
 	namespace
 	{
+		CVarBool GCVarRenderScaleVramLimit(u8"r.RenderScale.VramLimit", true,
+			u8"ビデオメモリ予算を超えたら内部解像度の上限を自動で下げる(空きができたら戻す)。0 = 無効");
+		CVarFloat GCVarRenderScaleVramLimitMin(u8"r.RenderScale.VramLimitMin", 0.5f,
+			u8"r.RenderScale.VramLimit で下げる内部解像度比の下限(0.25..1)");
+
 		// renderpipeline.dump の対象(最初に生成された RenderSystem = アプリのもの。テストの多重生成では最初のだけ)。
 		RenderSystem* g_consoleRenderSystem{ nullptr };
 
@@ -123,6 +128,12 @@ namespace zen
 		_inRenderFrame = true;
 		_device->BeginFrame();       // transient リング前進 + MaxFramesInFlight 前のフェンス待ち + 遅延解放
 		_uploads.RetireCompleted();  // フェンス完了済みアップロードページの回収
+
+		// ビデオメモリ予算に応じた内部解像度の上限(Device::BeginFrame が今フレームの予算/使用量を確定した直後)。
+		_videoMemoryRenderScaleLimit.Update(_device->GetVideoMemoryStatus(), _renderFrameIndex,
+			VideoMemoryRenderScaleLimit::Settings{
+				.enabled = GCVarRenderScaleVramLimit.Get(),
+				.minScale = GCVarRenderScaleVramLimitMin.Get() });
 
 		// 完了したピック結果の回収。Device::BeginFrame が MaxFramesInFlight 前のフレームの完了を待った直後なので、
 		// そのフレームの readback はここで読める(= ゲーム側は同じ tick の PreRender で結果を受け取れる)。

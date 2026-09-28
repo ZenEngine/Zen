@@ -2,7 +2,7 @@
 // 配置(散布 CS)・地表合成・ゲームプレイ系のデバッグ表示が、同じ関数で「ワールド XZ → ノード → テクセル」を引く。
 // ノード index は TerrainProduct.h の採番規約(粗→細、LOD 内は z 優先)から算術で決める = 索引テーブル不要。
 // 値は cook が量子化した整数(R16/R8 UNORM)をそのまま読む(配置の入力を浮動小数の中間値にしない)。
-// C++ 側の対 = ZnRenderer/TerrainRenderResource.h TerrainWorldDataGpu / TerrainWorldDataRowGpu(48B / 64B = 16 スロット × SRV)。
+// C++ 側の対 = ZnRenderer/TerrainRenderResource.h TerrainWorldDataGpu / TerrainWorldDataRowGpu(48B / 72B = 18 スロット × SRV)。
 // CPU 参照 = ZnEngine/Terrain/TerrainWorldData.h(同じ双一次・同じ境界規則)。
 module "ZnShaders.Terrain.WorldData";
 
@@ -23,8 +23,8 @@ public struct TerrainWorldDataParams
     public uint _pad;
 };
 
-public static const uint kTerrainWorldDataRowStride = 64; // 16 スロット × 4B(C++ kTerrainWorldDataRowStride と同値)
-public static const uint kTerrainWorldDataSlotCount = 16;
+public static const uint kTerrainWorldDataRowStride = 72; // 18 スロット × 4B(C++ kTerrainWorldDataRowStride と同値)
+public static const uint kTerrainWorldDataSlotCount = 18;
 public static const uint kTerrainWorldDataSamplesPerNode = 257;
 public static const uint kTerrainWorldDataQuadsPerNode = 256;
 public static const uint kTerrainWorldDataInvalidSrv = 0xFFFFFFFFu;
@@ -48,6 +48,8 @@ public static const uint kTerrainWorldDataSlotPaint2 = 12;
 public static const uint kTerrainWorldDataSlotPaint3 = 13;
 public static const uint kTerrainWorldDataSlotBiomeId = 14;       // R8_Unorm(ID / 255)
 public static const uint kTerrainWorldDataSlotBiomeWeight = 15;
+public static const uint kTerrainWorldDataSlotRelief = 16;        // R8_Unorm(128/255 中心・±127/255 = ±ReliefRange m)
+public static const uint kTerrainWorldDataSlotSunExposure = 17;   // R8_Unorm(0..1)
 
 public uint TerrainWorldDataGridWidth(TerrainWorldDataParams p, uint lod)
 {

@@ -621,6 +621,7 @@ namespace zen
 		scatter.desc.sizeByViabilityMin = desc.sizeByViabilityMin;
 		scatter.desc.sizeByViabilityMax = desc.sizeByViabilityMax;
 		scatter.desc.biomeId = desc.biomeId;
+		scatter.desc.biomeSlot = desc.biomeSlot;
 		scatter.desc.useOccupancy = desc.useOccupancy;
 		scatter.cellsPerSide = layout.grid.cellsPerSide;
 		scatter.firstCellX = layout.grid.firstCellX;
@@ -965,6 +966,7 @@ namespace zen
 			constants.sizeByViabilityMin = scatter.desc.sizeByViabilityMin;
 			constants.sizeByViabilityMax = scatter.desc.sizeByViabilityMax;
 			constants.biomeId = scatter.desc.biomeId;
+			constants.biomeSlot = scatter.desc.biomeSlot;
 			constants.useOccupancy = scatter.desc.useOccupancy ? 1u : 0u;
 			constants.terrainOriginX = scatter.desc.worldData.originX;
 			constants.terrainOriginZ = scatter.desc.worldData.originZ;

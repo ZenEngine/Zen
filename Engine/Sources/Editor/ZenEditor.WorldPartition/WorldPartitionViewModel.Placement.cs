@@ -18,7 +18,7 @@ namespace ZenEditor.WorldPartition
     public sealed partial class WorldPartitionViewModel
     {
         private IPlacementMapSource? _placement;
-        private MapBiomeChoice? _selectedBiome;
+        private MapVegetationSetChoice? _selectedVegetationSet;
         private int _selectedLayerIndex = -1;
         private string _placementStatus = string.Empty;
         private bool _placementBusy;
@@ -29,16 +29,16 @@ namespace ZenEditor.WorldPartition
 
         public bool IsPlacementAvailable => _placement != null;
 
-        public ObservableCollection<MapBiomeChoice> Biomes { get; } = new();
+        public ObservableCollection<MapVegetationSetChoice> VegetationSets { get; } = new();
 
         public ObservableCollection<string> Layers { get; } = new();
 
-        public MapBiomeChoice? SelectedBiome
+        public MapVegetationSetChoice? SelectedVegetationSet
         {
-            get => _selectedBiome;
+            get => _selectedVegetationSet;
             set
             {
-                if (SetProperty(ref _selectedBiome, value))
+                if (SetProperty(ref _selectedVegetationSet, value))
                 {
                     Layers.Clear();
                     if (value != null)
@@ -101,7 +101,7 @@ namespace ZenEditor.WorldPartition
         {
             _placement = placement;
             ShowHeatmapCommand = new AsyncRelayCommand(ShowHeatmapAsync,
-                () => _placement != null && _document != null && !IsPlacementBusy && SelectedBiome != null && SelectedLayerIndex >= 0);
+                () => _placement != null && _document != null && !IsPlacementBusy && SelectedVegetationSet != null && SelectedLayerIndex >= 0);
             ShowBudgetCommand = new AsyncRelayCommand(ShowBudgetAsync, () => _placement != null && _document != null && !IsPlacementBusy);
             ClearOverlayCommand = new RelayCommand(() =>
             {
@@ -109,9 +109,9 @@ namespace ZenEditor.WorldPartition
                 PlacementStatus = string.Empty;
             });
             BakeAllCommand = new AsyncRelayCommand(() => BakeAsync(selectionOnly: false),
-                () => _placement != null && _document != null && !IsPlacementBusy && SelectedBiome != null);
+                () => _placement != null && _document != null && !IsPlacementBusy && SelectedVegetationSet != null);
             BakeSelectionCommand = new AsyncRelayCommand(() => BakeAsync(selectionOnly: true),
-                () => _placement != null && _document != null && !IsPlacementBusy && SelectedBiome != null && Map.SelectedCells != null);
+                () => _placement != null && _document != null && !IsPlacementBusy && SelectedVegetationSet != null && Map.SelectedCells != null);
             Map.SelectedCellsChanged += NotifyPlacementCommands;
             OnPropertyChanged(nameof(IsPlacementAvailable));
         }
@@ -124,25 +124,25 @@ namespace ZenEditor.WorldPartition
             }
             _placementCancel?.Cancel();
             Map.ClearOverlays();
-            AssetId previous = SelectedBiome?.BiomeId ?? default;
-            Biomes.Clear();
+            AssetId previous = SelectedVegetationSet?.SetId ?? default;
+            VegetationSets.Clear();
             try
             {
-                foreach (MapBiomeChoice choice in _placement.ListBiomes())
+                foreach (MapVegetationSetChoice choice in _placement.ListVegetationSets())
                 {
-                    Biomes.Add(choice);
+                    VegetationSets.Add(choice);
                 }
             }
             catch (Exception e)
             {
-                PlacementStatus = "Biome list failed: " + e.Message;
+                PlacementStatus = "Vegetation set list failed: " + e.Message;
             }
-            MapBiomeChoice? keep = null;
-            foreach (MapBiomeChoice choice in Biomes)
+            MapVegetationSetChoice? keep = null;
+            foreach (MapVegetationSetChoice choice in VegetationSets)
             {
-                if (choice.BiomeId == previous) keep = choice;
+                if (choice.SetId == previous) keep = choice;
             }
-            SelectedBiome = keep ?? (Biomes.Count > 0 ? Biomes[0] : null);
+            SelectedVegetationSet = keep ?? (VegetationSets.Count > 0 ? VegetationSets[0] : null);
             NotifyPlacementCommands();
         }
 
@@ -160,14 +160,14 @@ namespace ZenEditor.WorldPartition
 
         private async Task ShowHeatmapAsync()
         {
-            if (_placement == null || SelectedBiome is not { } biome || SelectedLayerIndex < 0)
+            if (_placement == null || SelectedVegetationSet is not { } biome || SelectedLayerIndex < 0)
             {
                 return;
             }
             string layer = SelectedLayerIndex < Layers.Count ? Layers[SelectedLayerIndex] : SelectedLayerIndex.ToString(CultureInfo.InvariantCulture);
             await RunPlacementAsync($"Evaluating heat map ({biome.DisplayName} / {layer})…", async token =>
             {
-                MapImageOverlay overlay = await _placement.BuildHeatmapAsync(_levelId, biome.BiomeId, SelectedLayerIndex, token);
+                MapImageOverlay overlay = await _placement.BuildHeatmapAsync(_levelId, biome.SetId, SelectedLayerIndex, token);
                 token.ThrowIfCancellationRequested(); // キャンセル済み(レベル切り替え後)の結果は地図へ載せない
                 bool first = Map.ImageOverlay == null && Map.SectorOverlay == null;
                 Map.SetImageOverlay(overlay);
@@ -207,7 +207,7 @@ namespace ZenEditor.WorldPartition
 
         private async Task BakeAsync(bool selectionOnly)
         {
-            if (_placement == null || SelectedBiome is not { } biome)
+            if (_placement == null || SelectedVegetationSet is not { } biome)
             {
                 return;
             }
@@ -220,7 +220,7 @@ namespace ZenEditor.WorldPartition
                 }
                 region = Map.Grid.WorldBounds(cells);
             }
-            var biomes = new List<AssetId> { biome.BiomeId };
+            var biomes = new List<AssetId> { biome.SetId };
             bool force = ForceBake;
             await RunPlacementAsync(selectionOnly ? "Baking selected sectors…" : "Baking placement…", async token =>
             {

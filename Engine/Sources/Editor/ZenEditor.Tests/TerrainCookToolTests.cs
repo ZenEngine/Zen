@@ -67,15 +67,15 @@ namespace ZenEditor.Tests
             Assert.Equal(id, header.AssetId);
             Assert.Equal(AssetTypeId.Hash("Zen.Terrain"), header.AssetTypeId); // 'TRRN'(kTerrainAssetTypeId)
             // 2×2 セクタ・5 段 = LOD0:4 + LOD1:1 + LOD2:1 + LOD3:1 + LOD4:1 = 8 ノード
-            // → ノードごとに 高さ + WorldData(Slope, Curvature, Flow, Occlusion = 高さだけから常に派生)の 5 bulk = 40
+            // → ノードごとに 高さ + WorldData(Slope, Curvature, Flow, Occlusion, Relief, SunExposure = 高さだけから常に派生)の 7 bulk = 56
             //   + 物理 1(ProceduralLandscape.md §4 L0/L6/L7。距離場/ペイント/バイオームは入力が無いので chunk なし)。
-            Assert.Equal(41, header.BulkChunks.Count);
+            Assert.Equal(57, header.BulkChunks.Count);
             Assert.Equal(257 * 257 * 2, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[0]).Length);
-            for (int k = 1; k <= 4; k++)
+            for (int k = 1; k <= 6; k++)
             {
                 Assert.Equal(257 * 257, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[k]).Length);
             }
-            Assert.Equal(4 * 257 * 257 * 4, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[40]).Length);
+            Assert.Equal(4 * 257 * 257 * 4, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[56]).Length);
 
             byte[] payload = AssetFile.ReadPayload(_cooked, header);
             Assert.Equal(0x42525A50u, BitConverter.ToUInt32(payload, 0)); // 'ZPRB'
@@ -133,11 +133,11 @@ namespace ZenEditor.Tests
             int solidIndex = 10 * side + 10;
             Assert.Equal(float.MaxValue, BitConverter.ToSingle(physics, holeIndex * 4));
             Assert.Equal(25.0f, BitConverter.ToSingle(physics, solidIndex * 4), 1);
-            // 描画用の高さ(ノード 4 = LOD0 の [24])は穴でも周囲と同じ有限値。
-            byte[] nodeHeights = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[24]);
+            // 描画用の高さ(ノード 4 = LOD0 の [32] = 4 × 8(高さ + ID + 6 層))は穴でも周囲と同じ有限値。
+            byte[] nodeHeights = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[32]);
             Assert.Equal(BitConverter.ToUInt16(nodeHeights, solidIndex * 2), BitConverter.ToUInt16(nodeHeights, holeIndex * 2));
-            // ノード 4 の ID([25])は穴 = 255。
-            byte[] nodeIds = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[25]);
+            // ノード 4 の ID([33])は穴 = 255。
+            byte[] nodeIds = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[33]);
             Assert.Equal(255, nodeIds[holeIndex]);
         }
 
@@ -203,9 +203,9 @@ namespace ZenEditor.Tests
             int exit = RunTool(exe, "--in", _src, "--out", _cooked);
             Assert.Equal(0, exit);
             Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
-            // 1 セクタ・5 段 = 5 ノード × (高さ + ID + Slope + Curvature + Flow + Occlusion) = 30 + 物理 1。
-            Assert.Equal(31, header.BulkChunks.Count);
-            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[30]);
+            // 1 セクタ・5 段 = 5 ノード × (高さ + ID + Slope + Curvature + Flow + Occlusion + Relief + SunExposure) = 40 + 物理 1。
+            Assert.Equal(41, header.BulkChunks.Count);
+            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[40]);
             Assert.Equal(side * side * 4, physics.Length);
             float centerHeight = BitConverter.ToSingle(physics, center * 4);
             float cornerHeight = BitConverter.ToSingle(physics, 0);
@@ -281,11 +281,11 @@ namespace ZenEditor.Tests
             int exit = RunTool(exe, "--in", _src, "--out", _cooked);
             Assert.Equal(0, exit);
             Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
-            // 5 ノード × (高さ + ID + Slope + Curvature + Flow + Occlusion + DistanceRoad) = 35 + 物理 1。
-            Assert.Equal(36, header.BulkChunks.Count);
-            const int perNode = 7;
+            // 5 ノード × (高さ + ID + Slope + Curvature + Flow + Occlusion + DistanceRoad + Relief + SunExposure) = 45 + 物理 1。
+            Assert.Equal(46, header.BulkChunks.Count);
+            const int perNode = 9;
             const int lod0 = 4; // record は粗→細(LOD4..LOD1 が 1 個ずつ、LOD0 が最後)
-            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[35]);
+            byte[] physics = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[45]);
             Assert.Equal(side * side * 4, physics.Length);
             float HeightAt(int x, int z) => BitConverter.ToSingle(physics, (z * side + x) * 4);
             // 道路の下は平ら(半幅 4 m = 8 テクセル以内はどこでも 40 m)。
@@ -315,6 +315,12 @@ namespace ZenEditor.Tests
             // Occlusion: 道路の切り通し(斜面を 40 m へ削った側)は遮蔽が正、平坦部より大きい。
             byte[] occlusion = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 5]);
             Assert.True(occlusion[128 * side + 192] > occlusion[128 * side + 32], "road cut should be more occluded than the open slope");
+            // Relief(§13.19): 60 m のパッチの中心は周りより高い(128 超)、道路の切り通し(40 m へ削った溝)は周りより低い(128 未満)。
+            byte[] relief = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 7]);
+            Assert.True(relief[64 * side + 64] > 128, $"patch top relief={relief[64 * side + 64]}");
+            Assert.True(relief[128 * side + 192] < 128, $"road cut relief={relief[128 * side + 192]}");
+            // SunExposure(§13.19): 全テクセル 257² u8(値の妥当性は TerrainCookTests Topography.* が固定)。
+            Assert.Equal(side * side, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 8]).Length);
         }
 
         /// <summary>

@@ -808,6 +808,7 @@ namespace zen
 		// DrawPacket 収集の並列化(チャンク分割)に使う TaskSystem を注入する(null なら逐次のまま)。
 		WorldRenderAttachment& render{ world.Subsystems().GetRequired<WorldRenderAttachment>() };
 		render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());
+		render.Scene().GetRiverFeature().SetTaskSystem(_taskSystem.get()); // 川の流れの焼き(LBM)をワーカーへ(River.md §7)
 		render.Binding().Bridge().SetTaskSystem(_taskSystem.get()); // 地形の世代切り替え: bulk 読みをワーカーへ(ResourceGenerationSwap.md §2.2)
 		// Dynamic 剛体の transform 書き戻しは TransformComponent::SetLocalTransform(MarkChanged 内蔵)を
 		// 通るため、描画への push 結線(旧 SetEntityMovedCallback → SyncEntity)は不要になった。

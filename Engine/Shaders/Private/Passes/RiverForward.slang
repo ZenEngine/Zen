@@ -23,8 +23,14 @@ OceanWaterPsOut PsRiverForward(OceanWaterVsOut input)
     }
     const OceanShadingHeader header = LoadOceanHeader(slotParams.paramsSrv);
     const RiverParams rp = LoadRiverParams(slotParams.paramsSrv, slotParams.slot);
+    const RiverFlowSample flow = SampleRiverFlow(rp, input);
+    if (rp.debugView != 0)
+    {
+        result.color = float4(RiverDebugColor(rp, input, flow), 1.0);
+        return result;
+    }
     float2 flowDir;
-    const OceanSurfaceSample surface = EvaluateRiverSurface(rp, input, WaterTimeSeconds(), flowDir);
+    const OceanSurfaceSample surface = EvaluateRiverSurface(rp, input, flow, WaterTimeSeconds(), flowDir);
     const WaterShadingInputs w = RiverShadingInputs(rp, surface.normalWS);
     result.color = ShadeOceanWater(header, input, surface, w, flowDir);
     return result;

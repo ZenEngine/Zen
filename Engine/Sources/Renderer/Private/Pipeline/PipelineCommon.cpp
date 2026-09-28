@@ -72,6 +72,8 @@ namespace zen
 	CVarInt GCVarMotionBlurDebugView(u8"r.MotionBlur.DebugView", 0, u8"モーションブラーデバッグ: 0=通常 1=速度(RG=|v| B=タイル最大)");
 	CVarInt GCVarOcean(u8"r.Ocean", 1, u8"FFT 海洋: 0=Off(cut を空にする) 1=On");
 	CVarInt GCVarRiver(u8"r.River", 1, u8"川の水面(TerrainSplineComponent River の帯メッシュ。River.md): 0=描かない 1=On");
+	CVarInt GCVarRiverFlowBake(u8"r.River.FlowBake", 1, u8"川の焼いた流れ(LBM-SWE + 格子泡。River.md §7)を使う: 0=解析の流れ(比較用) 1=On");
+	CVarInt GCVarRiverDebugView(u8"r.River.DebugView", 0, u8"川のデバッグ表示: 0=通常 1=流れ(R=along G=across B=速さ) 2=泡の元 3=焼きの被覆");
 	CVarInt GCVarOceanResolution(u8"r.Ocean.Resolution", 0, u8"FFT 解像度の上書き(0=コンポーネント値 / 128 / 256 / 512)");
 	CVarInt GCVarOceanDebugView(u8"r.Ocean.DebugView", 0, u8"海洋デバッグ表示: 0=通常 1=変位 2=foam");
 	CVarInt GCVarOceanForward(u8"r.Ocean.Forward", 1,

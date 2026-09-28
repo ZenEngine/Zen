@@ -84,7 +84,7 @@ namespace zen::rhi
 		return handle;
 	}
 
-	HeapHandle DeviceNull::CreateHeap(uint64_t sizeInBytes, const char8_t* /*debugName*/)
+	HeapHandle DeviceNull::CreateHeap(uint64_t sizeInBytes, ResidencyPriority /*priority*/, const char8_t* /*debugName*/)
 	{
 		const HeapHandle handle{ _heaps.Allocate() };
 		_heaps.Get(handle).sizeInBytes = sizeInBytes;

@@ -37,6 +37,7 @@ TEST(PlacementRecipe, RoundTripPreservesLayersAndHash)
 	layers[0].budget.maxPerSector = 12;
 	layers[0].budget.qualityTier = 1;
 	layers[0].biomeId = 3;
+	layers[0].biomeLayer = static_cast<uint8_t>(PlacementWorldDataLayer::Paint1); // バイオーム表が Id 属性を指す場合
 	layers[0].rules.collision = PlacementCollision::Static;
 	layers[0].rules.yaw = PlacementYawMode::Slope;
 	layers[1].essential = true;
@@ -59,6 +60,27 @@ TEST(PlacementRecipe, RoundTripPreservesLayersAndHash)
 	EXPECT_EQ(read[0].childCount, 3u);
 	EXPECT_EQ(read[1].viability.curvePoints.size(), 4u);
 	EXPECT_EQ(read[1].viability.instrs.front().op, PlacementOpCode::Curve);
+	EXPECT_EQ(read[0].biomeId, 3u);
+	EXPECT_EQ(read[0].biomeLayer, static_cast<uint8_t>(PlacementWorldDataLayer::Paint1));
+	EXPECT_EQ(read[1].biomeLayer, static_cast<uint8_t>(PlacementWorldDataLayer::BiomeId));
+	// v1(biomeLayer の欄が無い = pad)も読める: バイオームは専用の BiomeId 層に固定。
+	{
+		std::vector<std::byte> v1{ bytes };
+		const uint32_t one{ 1 };
+		std::memcpy(v1.data() + 4, &one, sizeof(one));
+		std::vector<PlacementLayerDesc> old{};
+		ASSERT_TRUE(ReadPlacementRecipe(Span<const std::byte>{ v1.data(), v1.size() }, old));
+		EXPECT_EQ(old[0].biomeId, 3u);
+		EXPECT_EQ(old[0].biomeLayer, static_cast<uint8_t>(PlacementWorldDataLayer::BiomeId));
+	}
+	// 範囲外の層 = 壊れた入力(offset 42 = magic/version/count 12 + guid 16 + lattice 4 + tier..biomeId 4 + density 4 + exclusion 2)
+	{
+		std::vector<std::byte> bad{ bytes };
+		ASSERT_EQ(static_cast<uint8_t>(bad[42]), static_cast<uint8_t>(PlacementWorldDataLayer::Paint1));
+		bad[42] = std::byte{ 200 };
+		std::vector<PlacementLayerDesc> rejected{};
+		EXPECT_FALSE(ReadPlacementRecipe(Span<const std::byte>{ bad.data(), bad.size() }, rejected));
+	}
 	// 壊れた入力
 	std::vector<std::byte> truncated(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(bytes.size() / 2));
 	EXPECT_FALSE(ReadPlacementRecipe(Span<const std::byte>{ truncated.data(), truncated.size() }, read));

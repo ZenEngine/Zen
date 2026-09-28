@@ -143,24 +143,17 @@ public PlacementInstrGpu LoadPlacementInstr(ByteAddressBuffer instrs, uint index
 }
 
 // ---- WorldData 層 → TerrainWorldDataRowGpu の列 ----
-public static const uint kPlacementWorldDataLayerCount = 16;
+public static const uint kPlacementWorldDataLayerCount = 18;
 public static const uint kPlacementWorldDataSlotNone = 0xFFFFFFFFu;
 
 /**
 * PlacementWorldDataLayer(PlacementTypes.h §4.1 の並び)→ 行スロット。ここが唯一の対応表。
-* TODO(ProceduralLandscape.md §4.1): Flow / Occlusion / Distance* / Occupancy / Paint0..3 / BiomeId / BiomeWeight は
-* ランタイム(TerrainWorldDataRowGpu)がまだ持たない = 層なし(0)。行を拡張したらここに列を足す。
+* 並びは同値(行 = TerrainWorldDataRowGpu の全 18 列: Height..BiomeWeight / Relief / SunExposure)。層が無ければ SRV 無効 = 層なし。
+* (旧: 0..3 だけを写し、Flow / Occlusion / Distance* / Paint / Biome は常に層なしだった = 実行時層がそれらを読めなかった。)
 */
 public uint PlacementWorldDataLayerToSlot(uint layer)
 {
-    switch (layer)
-    {
-    case 0: return kTerrainWorldDataSlotHeight;     // Height(u16)
-    case 1: return kTerrainWorldDataSlotSlope;      // Slope(u8)
-    case 2: return kTerrainWorldDataSlotCurvature;  // Curvature(u8)
-    case 3: return kTerrainWorldDataSlotMaterialId; // MaterialId(u8)
-    default: return kPlacementWorldDataSlotNone;
-    }
+    return layer < kPlacementWorldDataLayerCount ? layer : kPlacementWorldDataSlotNone;
 }
 
 /** 評価入力(PlacementViabilityContext と 1:1。座標は地形原点基準 m の Q16.16)。 */
