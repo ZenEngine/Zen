@@ -23,6 +23,7 @@ namespace ZenEditor.Effect.Text
     ///                        kind = "mesh"  mesh = "<AssetId>"  orientation = "velocity" | "world" | "camera"(Mesh Renderer)
     ///                        kind = "ribbon"  uv_tiles = 1.0(Ribbon Renderer)
     ///                        lighting = "per_particle" | "per_pixel"(どの kind でも。省略 = unlit)
+    ///                        sort = false(奥行きソートしない。省略 = する。Sprite / Mesh)
     ///                        (1 つ以上。並び = 描画順。旧形式 [parts.look] は 1 つの renderer として読む)
     ///   [[parts.spawn]]  kind = "burst"  count = 60  time = 0.0  interval = 0.5
     ///   [[parts.behavior]]  module = "Zen.Lifetime"
@@ -140,6 +141,10 @@ namespace ZenEditor.Effect.Text
                         ["kind"] = r.Kind switch { EffectRendererKind.Mesh => "mesh", EffectRendererKind.Ribbon => "ribbon", _ => "sprite" },
                         ["enabled"] = r.Enabled,
                     };
+                    if (!r.SortByDepth && r.Kind != EffectRendererKind.Ribbon)
+                    {
+                        t["sort"] = false;
+                    }
                     if (r.Lighting != EffectLightingMode.Unlit)
                     {
                         t["lighting"] = r.Lighting == EffectLightingMode.PerParticle ? "per_particle" : "per_pixel";
@@ -636,6 +641,7 @@ namespace ZenEditor.Effect.Text
                 _ => EffectLightingMode.Unlit,
             };
             renderer.RibbonUvTiles = (float)Double(r, "uv_tiles", renderer.RibbonUvTiles);
+            renderer.SortByDepth = Bool(r, "sort", true);
             string facing = Str(r, "facing", "camera");
             renderer.Facing = facing == "velocity" ? EffectSpriteFacing.Velocity : EffectSpriteFacing.Camera;
             string orientation = Str(r, "orientation", "velocity");

@@ -30,7 +30,9 @@ namespace zen
 {
 	void ShadowNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		builder.Phase(RenderPhase::BeforeShadows, 0)
+		// G-Buffer 直後(Decal/SSAO より前)。シャドウは G-Buffer の深度しか読まないので、G-Buffer の色を待つ
+		// Decal/SSAO より先に積める = VisBuffer リゾルブ(r.VisBuffer.ResolveAsync)がこのラスタと重なる。
+		builder.Phase(RenderPhase::AfterGBuffer, 0)
 			.Requires<DrawListsProduct>().Requires<GBufferProduct>().ModifiesIfPresent<MeshletShadowContextProduct>()
 			.Produces<ShadowMapsProduct>();
 	}

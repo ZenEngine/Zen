@@ -3,6 +3,7 @@
 #include <ZnEditorRuntime/EditorSubsystem.h>
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Tick/TickScheduler.h>
+#include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h> // 地形の世代切り替え: 編集中は採用を待たせる(従属消費者)
 #include <ZnEngine/ViewportContext.h> // ViewportContextRegistry / ViewportId
 #include <ZnTerrainCook/BrushApply.h>  // TerrainBrushParams / TerrainBrushStamp
 #include <ZnTerrainCook/Erosion.h>      // TerrainErosionParams(侵食ベイクの要求)
@@ -47,7 +48,7 @@ namespace zen
 	* 張り直す)、無ければ World 内の最初の TerrainComponent。cooked/ResTerrain は変えない。
 	*/
 	ZNCLASS()
-	class ZNEDITORRUNTIME_API TerrainBrushSubsystem final : public EditorSubsystem
+	class ZNEDITORRUNTIME_API TerrainBrushSubsystem final : public EditorSubsystem, public ITerrainGenerationConsumer
 	{
 		ZEN_REFLECT_BODY()
 	public:
@@ -60,11 +61,20 @@ namespace zen
 		void Initialize(EditorSubsystemCollection& collection) override;
 		void Deinitialize() override;
 
+		//--- 地形の世代切り替えの従属消費者(ResourceGenerationSwap.md §2.5 暫定条件): 準備するものは無い(Ready)。
+		//    ストローク中 / 読み戻し待ち / ペイント中 / 侵食ベイク中は採用を待たせる(確定してアイドルになってから採用)。
+		[[nodiscard]] TerrainGenerationPrepareState PrepareTerrainGeneration(EntityHandle, const ResTerrain&) override
+		{
+			return TerrainGenerationPrepareState::Ready;
+		}
+		[[nodiscard]] bool CanAdoptTerrainGeneration(EntityHandle id) const override;
+
 	private:
 		struct Tool final
 		{
 			bool enabled{ false };
 			bool canWrite{ false };
+			bool invert{ false };          // 反転(Shift と排他的論理和。パネルの「消す」道具)
 			bool flattenFromStart{ true }; // 均す = ストローク開始地点の高さへ
 			Guid layerId{};
 			TerrainBrushParams params{};
@@ -176,5 +186,6 @@ namespace zen
 		Guid _erosionTerrainGuid{};
 		uint64_t _erosionTerrainSerial{ 0 };
 		bool _erosionBlockLogged{ false };  // ベイク中にブラシ/Undo 上書きを無視した旨のログを 1 ベイク 1 回に抑える
+		WorldTerrainGenerationAdoption* _adoption{ nullptr }; // 非所有(World の採用判断。無ければ null)
 	};
 }

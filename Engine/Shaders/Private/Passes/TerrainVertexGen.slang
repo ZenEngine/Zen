@@ -87,8 +87,9 @@ static const uint kMorphMaxEntries = 16;      // 2^4(段数 ≤ 4)
 
 float FetchHeight(uint srv, int x, int z)
 {
-    Texture2D<float> tex = (DescriptorHandle<Texture2D<float>>)srv;
-    return gTerrainVertexGen.heightOffset + tex.Load(int3(x, z, 0)) * gTerrainVertexGen.heightScale;
+    // ノードの高さ = 層の Texture2DArray の 1 スライスビュー(slice 0 を Load。TerrainNodeRenderResource の注記)
+    Texture2DArray<float> tex = (DescriptorHandle<Texture2DArray<float>>)srv;
+    return gTerrainVertexGen.heightOffset + tex.Load(int4(x, z, 0, 0)) * gTerrainVertexGen.heightScale;
 }
 
 // 高さの読み。有効範囲 [0, validX]×[0, validZ] の外は同 LOD の隣ノードから読む(境界列共有なので
@@ -249,8 +250,8 @@ bool IsHoleVertex(int x, int z)
         return false;
     }
     const int last = int(gTerrainVertexGen.samplesPerNode) - 1;
-    Texture2D<float> tex = (DescriptorHandle<Texture2D<float>>)gTerrainVertexGen.materialIdSrv;
-    const float v = tex.Load(int3(clamp(x, 0, last), clamp(z, 0, last), 0));
+    Texture2DArray<float> tex = (DescriptorHandle<Texture2DArray<float>>)gTerrainVertexGen.materialIdSrv;
+    const float v = tex.Load(int4(clamp(x, 0, last), clamp(z, 0, last), 0, 0));
     return uint(v * 255.0 + 0.5) == kHoleMaterialId;
 }
 

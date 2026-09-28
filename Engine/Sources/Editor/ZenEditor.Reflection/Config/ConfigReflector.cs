@@ -159,6 +159,11 @@ namespace ZenEditor.Reflection.Config
             {
                 meta["RequiresRestart"] = restart.Scope == RestartScope.RuntimeAndEditor ? "RuntimeAndEditor" : "Runtime";
             }
+            // [TitleProperty]: struct 配列の要素見出しに使うフィールド(詳細パネルが [i] の代わりに [i] 値 を出す)。
+            if (m.GetCustomAttribute<TitlePropertyAttribute>() is { } title && !string.IsNullOrEmpty(title.FieldName))
+            {
+                meta["TitleProperty"] = title.FieldName;
+            }
             // [FilePath]: string をパス編集子(テキスト + 選択ボタン)で出す。
             if (m.GetCustomAttribute<FilePathAttribute>() is { } filePath)
             {

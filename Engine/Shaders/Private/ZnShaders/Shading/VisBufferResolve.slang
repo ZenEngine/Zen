@@ -1,23 +1,34 @@
 module "ZnShaders.Shading.VisBufferResolve";
 
-// VisBuffer のマテリアルリゾルブ共通処理。VisBuffer(R32_UINT: visibleSlot<<7 | triangleIndex)を
+// VisBuffer のマテリアルリゾルブ共通処理(**コンピュート**)。VisBuffer(R32_UINT: visibleSlot<<7 | triangleIndex)を
 // デコードして三角形を再フェッチし、透視補正バリセントリックでインターポラントを復元、
-// IMaterial.evalSurface を評価して G-Buffer へパックする(MeshMaterialPixelStage の VisBuffer 版)。
+// IMaterial.evalSurface を評価して G-Buffer(UAV)へパックする(MeshMaterialPixelStage の VisBuffer 版)。
+//
+// **画素圧縮 + シェーダ毎 DispatchIndirect**: エンジンの分類 CS(Passes/VisBufferResolveBin.slang)が
+// 128×128px タイル単位で「同じバケット(= 同じリゾルブシェーダ)の 2×2 quad」を詰めたリストを作り、
+// バケットごとに 1 回の DispatchIndirect でこのステージを走らせる。1 グループ = 64 レーン = 16 quad が
+// 同じシェーダの画素で満杯になる(タイルを跨いで詰めるので端数は各バケットの末尾 1 グループだけ)。
+// **詰める単位が画素でなく quad** なのは暗黙微分のため: グラフで加工した UV の Sample() は HW の
+// quad 微分に頼る(ノードの解析的微分は未実装)。SM 6.6 のコンピュート微分は 1D グループで連続 4 レーン =
+// 2×2 quad(0=左上 1=右上 2=左下 3=右下)なので、quad ごと詰めればラスタ PS と同じ規則で微分が取れる。
+// quad 内で別バケットの画素のレーンは HW の helper 画素と同じく「同じ quad のメンバーの三角形を自分の画素
+// 位置へ外挿して」評価し、書き込まない。
 //
 // 消費者は 2 種(Material.slang と同じ構図):
-//  - エンジン組み込み(Passes/VisBufferResolve.slang): DefaultMaterial のエントリを定義
-//  - エディタの MaterialCooker(後続): GeneratedMaterial を差し込んだ resolve PS を cook する
+//  - エンジン組み込み(Passes/VisBufferResolve.slang ほか): 既定/地形/海/インポスタのエントリを定義
+//  - エディタの MaterialCooker: GeneratedMaterial を差し込んだ resolve CS を cook する
 //
 // テクスチャのミップ選択は **バリセントリックの解析的微分 + SampleGrad**(SurfaceContext の
 // uv0Ddx/Ddy 等をこのモジュールが充填し、素の uv0 でサンプルするマテリアルは境界破綻なし)。
 // グラフで加工した UV のサンプルは暗黙微分のまま(既知の残課題 = ノード微分か SampleLevel 強制)。
 //
 // **このモジュールが読むバッファの形式は「凍結された契約」**: MaterialCooker は生成マテリアルごとに
-// この関数を差し込んだ resolve PS を **cook 時に DXIL 化して .znasset へ焼き込む**。cook のキャッシュキーは
-// マテリアル資産のハッシュ + IAssetCooker.CacheStamp であり、**エンジン側シェーダのソースは含まれない**。
-// したがって可視リスト/インスタンスレコードのレイアウトを変えると、cook 済みマテリアルは古い規約のまま
+// この関数を差し込んだ resolve PS を **cook 時に DXIL 化して .znasset へ焼き込む**。可視リスト/インスタンス
+// レコード/スロットレコード(bucketWord)のレイアウトを変えると、古い cook 済みマテリアルは古い規約のまま
 // 読み続け、**形状は正しいのに法線/UV だけ壊れる**(実際に踏んだ。範囲外インスタンスを読んで GPU クラッシュも)。
-// 変更する場合は MaterialCooker の CacheStamp を必ず上げて全マテリアルを再 cook させること。
+// MaterialCooker の CacheStamp は ZnShaders/ 配下の内容ハッシュを含む(手動版号は廃止)ので、このモジュールか
+// import 先を変えれば全マテリアルが再 cook される。**Passes/ 側だけの変更は stamp に入らない**ので、
+// cook 済み DXIL が読む契約は必ず ZnShaders/ のモジュールに置くこと。
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Core.Normal;
 import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
@@ -30,6 +41,8 @@ import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プロ�
 import ZnShaders.Scene.FoliageImpostor; // 八面体インポスタの頂点フック(位置と UV をラスタと同じ規則で復元) // kMeshletInstanceFlag*(鏡映フラグ)
 // 透視補正バリセントリック(near またぎ耐性・CPU 単体テスト済み)は別モジュールへ分離。
 import ZnShaders.Shading.VisBufferBarycentric;
+// 分類 CS と共有する契約(quad コマンド / グループ寸法 / スロット参照)。cbuffer を持たない別モジュール。
+__exported import ZnShaders.Shading.VisBufferResolveQuad;
 __exported import ZnShaders.Shading.MaterialInterpolants;
 
 // パス定数(b2)。C++ は生成ミラー(Passes/VisBufferResolve.*.g.h)を充填する。
@@ -44,110 +57,25 @@ cbuffer VisBufferResolveConstants : register(b2)
     uint gMaterialBufferSrv;     // 共有マテリアルパラメータバッファ(raw SRV)
     uint gOutputWidth;
     uint gOutputHeight;
-    uint gResolveBucketIndex;    // この draw が担当するバケット(他バケットの画素は discard)
-    // タイル分類マスク(uint/8x8pxタイル。bit b = バケット b の画素がタイル内に存在。bit31 = バケット31以上)。
-    // 分類 CS が UAV で書き、タイルクアッド VS が SRV で読んで不要タイルを NaN で殺す。PS は読まない
-    // (画素単位の担当判定は FetchResolveSlotRecord の早期棄却が担う)= cook 済み PS 互換。
-    uint gTileMaskIndex;
+    uint gResolveBucketIndex;    // この dispatch が担当するバケット(= このシェーダ。バケット毎 DispatchIndirect の定数)
+    uint gResolveQuadListSrv;    // raw: uint/quad コマンド(VisBufferResolveQuadCommand。バケット順・タイル順に詰めたもの)
     float gResolveTime;          // 経過時間 秒(SurfaceContext.time)
-    uint gResolveTwoSided;       // 1 = このバケットは TwoSided(裏面画素で法線を視線側へ反転。バケット毎 draw の定数)
+    uint gResolveTwoSided;       // 1 = このバケットは TwoSided(裏面画素で法線を視線側へ反転。バケット毎の定数)
     uint gResolveWindSrv;        // 植生の風(FoliageWindGpu raw SRV。0xFFFFFFFF = 無し)。位置復元にラスタと同じ変位を掛ける
     uint gResolveImpostorViewsPerAxis; // インポスタのアトラス分割(0 = 無し)
     float gResolveSpecularAaStrength;  // 幾何スペキュラ AA の強度(0 = 無効)。ラスタ経路の
                                        // MeshPushConstants.gSpecularAaStrength と同じ値を入れる
+    uint gResolveBucketInfoSrv;  // raw: uint2/バケット {quad リスト内の先頭, quad 数}(分類 CS が書く)
+    uint gGBufferBaseColorUav;   // RWTexture2D<float4>(GBufferOut.baseColor)
+    uint gGBufferNormalUav;      // RWTexture2D<float2>(GBufferOut.normal)
+    uint gGBufferRmUav;          // RWTexture2D<float4>(GBufferOut.rm)
     // cbuffer の総サイズは 16B の倍数に保つ(生成ミラーの sizeof と Slang レイアウトの
-    // static_assert が一致しなくなる)。float3 は 16B 境界へ寄るのでスカラ 3 本で埋める。
+    // static_assert が一致しなくなる)。
     float _pad0;
     float _pad1;
     float _pad2;
 };
 
-public struct VisBufferResolveVsOut
-{
-    public float4 position : SV_Position;
-};
-
-/** フルスクリーン三角形(3 頂点・バッファ無し)。 */
-public VisBufferResolveVsOut VisBufferResolveVertexStage(uint vertexId)
-{
-    VisBufferResolveVsOut output;
-    const float2 uv = float2((vertexId << 1) & 2, vertexId & 2);
-    output.position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    return output;
-}
-
-// タイル = 8x8 ピクセル。分類 CS のグループ(8x8 スレッド)と 1:1。
-public static const uint kResolveTileSizePixels = 8;
-
-/**
-* **タイルクアッド VS**: 1 インスタンス = 1 タイル(8x8px)のクアッド(6 頂点 = 2 三角形)。
-* タイルマスク(分類 CS が生成)に自バケットのビットが無ければ **NaN 位置でラスタライザに棄却させる**。
-* ビットがあるタイルだけ PS が走る = マテリアル数スケーリングの本体。出力署名は旧フルスクリーン VS と
-* 同一(SV_Position のみ)= cook 済み resolve PS と互換。
-* 出典: REAC 2025 Capcom p34-35(分類マスク+NaN quad kill)/ Nanite の material tiles と同思想。
-*/
-public VisBufferResolveVsOut VisBufferResolveTileVertexStage(uint vertexId, uint instanceId)
-{
-    const uint tilesX = (gOutputWidth + kResolveTileSizePixels - 1) / kResolveTileSizePixels;
-    const uint2 tile = uint2(instanceId % tilesX, instanceId / tilesX);
-
-    ByteAddressBuffer tileMask = (DescriptorHandle<ByteAddressBuffer>)gTileMaskIndex;
-    const uint bits = tileMask.Load(instanceId * 4);
-    const uint bucketBit = 1u << min(gResolveBucketIndex, 31u);
-
-    VisBufferResolveVsOut output;
-    if ((bits & bucketBit) == 0)
-    {
-        const float nan = asfloat(0x7FC00000u); // quiet NaN(0.0/0.0 はコンパイル時定数畳み込みで弾かれ得る)
-        output.position = float4(nan, nan, 0.0, 1.0); // NaN 位置の三角形はラスタライザが棄却する
-        return output;
-    }
-
-    // クアッドの角(0..5 = 2 三角形)。ピクセル矩形 → NDC(Y 反転)。端タイルの画面外はみ出しはクリップ任せ。
-    const float2 unit = float2(
-        (vertexId == 1 || vertexId == 3 || vertexId == 4) ? 1.0 : 0.0,
-        (vertexId == 2 || vertexId == 4 || vertexId == 5) ? 1.0 : 0.0);
-    const float2 pixel = (float2(tile) + unit) * float(kResolveTileSizePixels);
-    const float2 uv = pixel / float2(gOutputWidth, gOutputHeight);
-    output.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
-    return output;
-}
-
-// 分類 CS のグループ集約(1 グループ = 1 タイル)。
-groupshared uint gTileBucketBits;
-
-/**
-* **タイル分類**: 各画素の payload からバケットを引き、「このタイルに存在するバケットの集合」を
-* 1 uint のビットマスクで書く(bit b = バケット b、bit31 = バケット 31 以上の代表 = 保守的に共有)。
-* タイルの書き手は自グループのみ = グローバルアトミック不要・決定的。
-*/
-public void VisBufferClassifyStage(uint3 groupId, uint3 gtid, uint3 dtid)
-{
-    if (gtid.x == 0 && gtid.y == 0)
-    {
-        gTileBucketBits = 0;
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    if (dtid.x < gOutputWidth && dtid.y < gOutputHeight)
-    {
-        Texture2D<uint> visBuffer = (DescriptorHandle<Texture2D<uint>>)gVisBufferSrv;
-        const uint payload = visBuffer.Load(int3(int2(dtid.xy), 0));
-        if (payload != 0)
-        {
-            const uint bucket = FetchResolveSlotRecord(payload - 1).y;
-            InterlockedOr(gTileBucketBits, 1u << min(bucket, 31u));
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    if (gtid.x == 0 && gtid.y == 0)
-    {
-        const uint tilesX = (gOutputWidth + kResolveTileSizePixels - 1) / kResolveTileSizePixels;
-        RWByteAddressBuffer tileMask = (DescriptorHandle<RWByteAddressBuffer>)gTileMaskIndex;
-        tileMask.Store((groupId.y * tilesX + groupId.x) * 4, gTileBucketBits);
-    }
-}
 
 /** 3 頂点ぶんの復元済みアトリビュート(幾何のみ。マテリアル参照は FetchResolveSlotRecord が別途引く)。 */
 struct ResolvedTriangle
@@ -161,30 +89,10 @@ struct ResolvedTriangle
     float4 tangentWS[3];
 };
 
-/**
-* payload → スロットレコード {パラメータブロック offset, バケット index} の**最小ロード**(~5 ロード)。
-* バケット早期棄却用: 頂点フェッチ(32B×3)+ワールド/クリップ変換(×3)より先にこれだけで担当判定し、
-* 他バケットの画素は即 discard する。バケット数ぶんフルスクリーン draw が走るため、ここの軽さが
-* マテリアル数スケーリングの要(出典: REAC 2025 Capcom p33-35 = 分類で PS 実行範囲を絞る同思想)。
-*/
+/** リゾルブ cbuffer の SRV で引く版。 */
 public uint2 FetchResolveSlotRecord(uint payload)
 {
-    const uint slot = payload >> 7;
-
-    ByteAddressBuffer visibleList = (DescriptorHandle<ByteAddressBuffer>)gVisibleListSrv;
-    const uint2 visible = visibleList.Load2(slot * 8); // {instanceIndex, meshletIndex}
-
-    ByteAddressBuffer instances = (DescriptorHandle<ByteAddressBuffer>)gResolveInstancesSrv;
-    const uint instanceBase = visible.x * 128;
-    const uint meshletBufferSrv = instances.Load(instanceBase + 100); // misc0.y
-    const uint slotTableOffset = instances.Load(instanceBase + 124);  // misc1.w
-
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)meshletBufferSrv;
-    const uint counts = meshletData.Load(visible.y * 32 + 28); // header.w = vertexCount | triCount<<8 | slot<<16
-    const uint materialSlot = counts >> 16;
-
-    ByteAddressBuffer slots = (DescriptorHandle<ByteAddressBuffer>)gSlotsSrv;
-    return slots.Load2((slotTableOffset + materialSlot) * 8); // {paramOffset, bucketIndex}
+    return FetchResolveSlotRecordFrom(gVisibleListSrv, gResolveInstancesSrv, gSlotsSrv, payload);
 }
 
 ResolvedTriangle FetchTriangle(uint payload)
@@ -251,30 +159,16 @@ ResolvedTriangle FetchTriangle(uint payload)
     return result;
 }
 
-/** ピクセルステージ共通処理(VisBuffer デコード → evalSurface → G-Buffer パック)。無効画素は discard。 */
-public GBufferOut VisBufferResolvePixelStage<M : IMaterial>(VisBufferResolveVsOut input)
+/**
+* 1 画素の評価(VisBuffer デコード → evalSurface → G-Buffer パック)。pixelCenter = 画素中心(x+0.5, y+0.5)。
+* payload は 0 始まり(クリア値 0 を除いた後)。helper レーンは別画素の payload(同じ quad のメンバーの三角形)を渡す。
+*/
+GBufferOut VisBufferResolveEvaluate<M : IMaterial>(float2 pixelCenter, uint payload, uint2 slotRecord)
 {
-    const uint2 pixel = uint2(input.position.xy);
-    Texture2D<uint> visBuffer = (DescriptorHandle<Texture2D<uint>>)gVisBufferSrv;
-    uint payload = visBuffer.Load(int3(pixel, 0));
-    if (payload == 0)
-    {
-        discard; // クリア値 = 無効画素
-    }
-    payload -= 1;
-
-    // **バケット早期棄却**: 頂点フェッチ(32B×3+変換×6)より先に、最小ロードで担当判定する。
-    // バケット数ぶん draw が走るため、他バケット画素のコストはここで頭打ちになる。
-    const uint2 slotRecord = FetchResolveSlotRecord(payload); // {paramOffset, bucketIndex}
-    if (slotRecord.y != gResolveBucketIndex)
-    {
-        discard; // 他バケット(別マテリアル PSO)の画素。担当 draw が書く
-    }
-
     const ResolvedTriangle triangle = FetchTriangle(payload);
     const float2 ndc = float2(
-        input.position.x / float(gOutputWidth) * 2.0 - 1.0,
-        1.0 - input.position.y / float(gOutputHeight) * 2.0);
+        pixelCenter.x / float(gOutputWidth) * 2.0 - 1.0,
+        1.0 - pixelCenter.y / float(gOutputHeight) * 2.0);
     const float3 bary = PerspectiveBarycentrics(triangle.clip[0], triangle.clip[1], triangle.clip[2], ndc);
 
     // **解析的スクリーン微分**: 同一三角形のバリセントリックを ±1px の ndc で再評価した差分。
@@ -345,8 +239,49 @@ public GBufferOut VisBufferResolvePixelStage<M : IMaterial>(VisBufferResolveVsOu
         material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params), clearCoat.x));
     output.normal = OctEncode(normalize(surface.normalWS));
     // 幾何スペキュラ AA(ラスタ経路の MeshMaterialPixelStage と同一の量・同一の式)。
-    // b/a = クリアコートの量/粗さ(非コートは 0/0。ラスタ経路の MeshMaterialPixelStage と同一)。
+    // b/a = クリアコートの量/粗さ(非コートは 0/0)。コートの粗さにも同じ AA(ラスタ経路の MeshMaterialPixelStage と同一)。
     output.rm = EncodeGBufferRoughnessMetallic(FilterRoughnessGeometric(surface.roughness, normalDdxWS, normalDdyWS,
-        gResolveSpecularAaStrength), surface.metallic, clearCoat);
+        gResolveSpecularAaStrength), surface.metallic,
+        FilterClearCoatGeometric(clearCoat, normalDdxWS, normalDdyWS, gResolveSpecularAaStrength));
     return output;
+}
+
+/**
+* **コンピュートリゾルブのステージ**(numthreads(kVisBufferResolveGroupSize, 1, 1)。1 グループ = 16 quad)。
+* groupIndex = バケット内のグループ番号(DispatchIndirect の SV_GroupID.x)/ laneIndex = SV_GroupThreadID.x。
+* 担当バケットの quad リスト(分類 CS が詰めたもの)を読み、quad 内のメンバー画素だけ G-Buffer へ書く。
+*/
+public void VisBufferResolveComputeStage<M : IMaterial>(uint groupIndex, uint laneIndex)
+{
+    ByteAddressBuffer bucketInfo = (DescriptorHandle<ByteAddressBuffer>)gResolveBucketInfoSrv;
+    const uint2 info = bucketInfo.Load2(gResolveBucketIndex * 8); // {先頭, quad 数}
+    const uint quadIndex = groupIndex * kVisBufferResolveQuadsPerGroup + (laneIndex >> 2);
+    if (quadIndex >= info.y)
+    {
+        return; // quad 単位で一様(4 レーンそろって抜ける = 残る quad の微分は壊れない)
+    }
+    ByteAddressBuffer quadList = (DescriptorHandle<ByteAddressBuffer>)gResolveQuadListSrv;
+    const uint command = quadList.Load((info.x + quadIndex) * 4);
+    const uint2 quad = VisBufferResolveQuadPosition(command);
+    const uint coverage = VisBufferResolveQuadCoverage(command);
+    const uint index = laneIndex & 3u;
+    const uint2 pixel = quad * 2 + VisBufferResolveQuadPixelOffset(index);
+    const bool member = ((coverage >> index) & 1u) != 0;
+
+    // helper レーン(quad 内の別バケット/背景/画面外の画素)は、同じ quad の最初のメンバーの三角形を自分の
+    // 画素位置へ外挿して評価する(HW の helper 画素と同じ = 微分が同じ三角形の値から取れる)。書き込みはしない。
+    const uint2 sourcePixel = member ? pixel : quad * 2 + VisBufferResolveQuadPixelOffset(firstbitlow(coverage));
+    Texture2D<uint> visBuffer = (DescriptorHandle<Texture2D<uint>>)gVisBufferSrv;
+    const uint payload = visBuffer.Load(int3(int2(sourcePixel), 0)) - 1; // メンバーは非 0(分類 CS の契約)
+    const uint2 slotRecord = FetchResolveSlotRecord(payload);
+    const GBufferOut output = VisBufferResolveEvaluate<M>(float2(pixel) + 0.5, payload, slotRecord);
+    if (member)
+    {
+        RWTexture2D<float4> baseColor = (DescriptorHandle<RWTexture2D<float4>>)gGBufferBaseColorUav;
+        RWTexture2D<float2> normal = (DescriptorHandle<RWTexture2D<float2>>)gGBufferNormalUav;
+        RWTexture2D<float4> rm = (DescriptorHandle<RWTexture2D<float4>>)gGBufferRmUav;
+        baseColor[pixel] = output.baseColor;
+        normal[pixel] = output.normal;
+        rm[pixel] = output.rm;
+    }
 }

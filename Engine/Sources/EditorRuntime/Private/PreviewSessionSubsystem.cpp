@@ -1226,6 +1226,28 @@ namespace zen
 			{
 				const EffectPartSnapshot& p{ snapshot.snapshot.parts[i] };
 				uint32_t firstSlot{ p.slots.empty() ? 0xFFFFFFFFu : p.slots[0] };
+				// 奥行きソートの検査(並べている Part だけ): 鍵(= ~奥行き)が非減少 = 遠い順、表示番号が 0..alive-1 の置換。
+				if (!p.sortedKeys.empty())
+				{
+					uint32_t inversions{ 0 };
+					for (size_t k = 1; k < p.sortedKeys.size(); ++k)
+					{
+						inversions += p.sortedKeys[k - 1] > p.sortedKeys[k] ? 1u : 0u;
+					}
+					std::vector<uint8_t> seen(p.alive, 0);
+					uint32_t badIndices{ 0 };
+					for (const uint32_t index : p.sortedIndices)
+					{
+						if (index >= p.alive || seen[index] != 0)
+						{
+							++badIndices;
+							continue;
+						}
+						seen[index] = 1;
+					}
+					ZEN_LOG(LogPreviewSession, Info, u8"[preview.effectsnapshot] part={Part} sorted={Count} inversions={Inv} badIndices={Bad}",
+						static_cast<uint32_t>(i), static_cast<uint32_t>(p.sortedKeys.size()), inversions, badIndices);
+				}
 				ZEN_LOG(LogPreviewSession, Info,
 					u8"[preview.effectsnapshot] seq={Seq} step={Step} t={Time} part={Part} alive={Alive}/{Capacity} particleBytes={PB} displayBytes={DB} firstSlot={Slot}",
 					snapshot.snapshotSeq, snapshot.snapshot.step, snapshot.snapshot.time, static_cast<uint32_t>(i), p.alive, p.capacity,

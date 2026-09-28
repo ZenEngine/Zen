@@ -5,6 +5,8 @@
 
 #include <DirectXMath.h>
 
+#include <limits>
+
 namespace
 {
 	using zen::tests::ExpectVector3Near;
@@ -76,6 +78,31 @@ namespace
 		EXPECT_TRUE(zen::Vector3f(1.0e-5f, -1.0e-5f, 0.0f).IsNearlyZero());
 		EXPECT_FALSE(zen::Vector3f(0.0f, 0.0f, 1.1e-4f).IsNearlyZero());
 		EXPECT_TRUE(zen::Vector3f(0.2f, -0.2f, 0.0f).IsNearlyZero(0.2f));
+	}
+
+	TEST(Vector3fTest, NormalizedOrAndTryNormalizedFallBackOnZeroAndNonFinite)
+	{
+		const zen::Vector3f value{ 2.0f, -3.0f, 6.0f };
+		const zen::Vector3f fallback{ 0.0f, 1.0f, 0.0f };
+		ExpectVector3Near(value.NormalizedOr(fallback), value.NormalizedUnsafe());
+		EXPECT_TRUE(value.NormalizedOr(fallback).IsNormalized());
+		ASSERT_TRUE(value.TryNormalized().has_value());
+		ExpectVector3Near(*value.TryNormalized(), value.NormalizedUnsafe());
+
+		// ゼロ長は fallback(黙ってゼロにしない)。
+		EXPECT_EQ(zen::Vector3f::Zero.NormalizedOr(fallback), fallback);
+		EXPECT_FALSE(zen::Vector3f::Zero.TryNormalized().has_value());
+
+		// NaN / inf も fallback。
+		const float nan{ std::numeric_limits<float>::quiet_NaN() };
+		const float inf{ std::numeric_limits<float>::infinity() };
+		EXPECT_EQ(zen::Vector3f(nan, 0.0f, 0.0f).NormalizedOr(fallback), fallback);
+		EXPECT_EQ(zen::Vector3f(inf, 0.0f, 0.0f).NormalizedOr(fallback), fallback);
+
+		EXPECT_TRUE(zen::Vector3f(1.0f, 0.0f, 0.0f).IsNormalized());
+		EXPECT_FALSE(zen::Vector3f(1.0f, 1.0f, 0.0f).IsNormalized());
+		EXPECT_FALSE(zen::Vector3f::Zero.IsNormalized());
+		EXPECT_TRUE(zen::Vector3f(1.01f, 0.0f, 0.0f).IsNormalized(0.05f));
 	}
 
 	TEST(Vector3fTest, VectorOperationsUseCorrectOrientationAndComponents)

@@ -1,4 +1,5 @@
 #include <ZnEngine/Spline/SplineCurve.h>
+#include <ZnCore/Math/MathUtility.h>
 
 #include <algorithm>
 #include <cmath>
@@ -8,11 +9,6 @@ namespace zen
 	namespace
 	{
 		constexpr float kInvSamples{ 1.0f / static_cast<float>(SplineCurve::kSamplesPerSegment) };
-
-		[[nodiscard]] float Clamp01(const float value) noexcept
-		{
-			return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
-		}
 
 		/** 区間の形が Hermite か(Linear / Constant 以外)。 */
 		[[nodiscard]] bool IsCurved(const SplinePointType type) noexcept
@@ -106,7 +102,7 @@ namespace zen
 		{
 			return SegmentRef{ segments - 1, 1.0f }; // 終端(key = MaxInputKey)は最後の区間の t = 1
 		}
-		return SegmentRef{ index, Clamp01(clamped - static_cast<float>(index)) };
+		return SegmentRef{ index, Math::Saturate(clamped - static_cast<float>(index)) };
 	}
 
 	Vector3f SplineCurve::SegmentPosition(const uint32_t segment, const float t) const noexcept
@@ -322,7 +318,7 @@ namespace zen
 
 		const float center{ static_cast<float>(bestSample) * kInvSamples };
 		float bestT{ 0.0f };
-		float best{ refine(bestSegment, Clamp01(center - kInvSamples), Clamp01(center + kInvSamples), bestT) };
+		float best{ refine(bestSegment, Math::Saturate(center - kInvSamples), Math::Saturate(center + kInvSamples), bestT) };
 		float bestKey{ static_cast<float>(bestSegment) + bestT };
 
 		// サンプルが区間の端なら、隣の区間の側も見る(端の点は 2 区間で共有される)。

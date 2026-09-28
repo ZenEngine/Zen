@@ -37,6 +37,26 @@ public struct AnimPlayRequest
     public AnimPlayRequest() => Rate = 1.0f;
 }
 
+/// <summary>
+/// ブレンドスペースの再生要求(Docs/Design/AnimBlendSpace.md §5)。ハンドル・Priority・フェードの意味はクリップの
+/// <see cref="AnimPlayRequest"/> と同じ。Parameter は軸の値の初期値(以後は <see cref="Animation.SetBlendParameter"/>)。
+/// </summary>
+public struct AnimBlendSpacePlayRequest
+{
+    public ResAnimBlendSpace BlendSpace;
+    public float Parameter;
+    public bool Loop;
+    public float Rate;
+    public float Fade;      // クロスフェード秒(0=即切替)
+    public int Priority;
+
+    public AnimBlendSpacePlayRequest()
+    {
+        Loop = true;
+        Rate = 1.0f;
+    }
+}
+
 /// <summary>再生状態(C++ AnimPlaybackStatus のミラー。stale ハンドルは Playing=false の既定値)。</summary>
 public readonly struct AnimPlaybackStatus
 {
@@ -84,6 +104,34 @@ public static class Animation
         ulong raw = Native.Api.AnimPlay(entity.Id, request.Clip.Low, request.Clip.High,
             request.Loop ? 1 : 0, request.Rate, request.Fade, request.Priority, request.StartTime);
         return new AnimPlaybackHandle { Raw = raw };
+    }
+
+    /// <summary>
+    /// ブレンドスペースの再生(ハンドル即返し・適用は次の Gather)。資産とサンプルのクリップが揃うまでは現行の再生を続ける。
+    /// クリップの <see cref="Play"/> と同じハンドルで、Stop / SetRate / Priority / フェード(snapshot 経由)も共通。
+    /// <see cref="AnimPlaybackStatus.Time"/> は位相(1 周 = 1.0)になる。
+    /// </summary>
+    public static unsafe AnimPlaybackHandle PlayBlendSpace(Entity entity, in AnimBlendSpacePlayRequest request)
+    {
+        if (Native.Api.AnimPlayBlendSpace == null || !request.BlendSpace.IsValid)
+        {
+            return default;
+        }
+        ulong raw = Native.Api.AnimPlayBlendSpace(entity.Id, request.BlendSpace.Low, request.BlendSpace.High,
+            request.Parameter, request.Loop ? 1 : 0, request.Rate, request.Fade, request.Priority);
+        return new AnimPlaybackHandle { Raw = raw };
+    }
+
+    /// <summary>
+    /// ブレンドスペースの軸の値(目標値)を更新する。資産に追従の時定数があれば評価で滑らかに近づく。
+    /// stale・クリップ再生のハンドルは no-op。毎フレーム呼んでよい(境界横断 1 回・native は値を置くだけ)。
+    /// </summary>
+    public static unsafe void SetBlendParameter(AnimPlaybackHandle handle, float value)
+    {
+        if (Native.Api.AnimSetBlendParameter != null && handle.IsValid)
+        {
+            Native.Api.AnimSetBlendParameter(handle.Raw, value);
+        }
     }
 
     /// <summary>停止(fadeOut>0 は既定クリップ/バインドポーズへのクロスフェード)。stale は no-op。</summary>

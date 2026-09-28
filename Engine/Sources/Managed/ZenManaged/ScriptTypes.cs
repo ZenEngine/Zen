@@ -15,6 +15,7 @@ public enum ResourceKind : uint
     ResMaterial = 0x1435A64Du,            // "Zen.Material"
     ResPrefab = 0x211FBB06u,              // "Zen.Prefab"。World.SpawnPrefab に渡す
     ResAnimClip = 0x35475427u,            // "Zen.AnimClip"。Animation.Play に渡す
+    ResAnimBlendSpace = 0xC63395EAu,      // "Zen.AnimBlendSpace"。Animation.PlayBlendSpace に渡す
     ResInputMappingContext = 0x3C0622A1u, // "Zen.InputMappingContext"。Input.SetContextActive に渡す
     ResEffect = 0xEE949D8Du,              // "Zen.Effect"。Effect.Spawn に渡す
     ResCurveFloat = 0x81F267DBu,          // "Zen.CurveFloat"。Evaluate(秒) → float
@@ -193,6 +194,20 @@ public readonly struct ResAnimClip(ulong low, ulong high) : IResourceRef<ResAnim
     public ulong High { get; } = high;
     public bool IsValid => Low != 0 || High != 0;
     public ResourceId<ResAnimClip> Id => new(Low, High);
+}
+
+/// <summary>
+/// ブレンドスペース資産(Docs/Design/AnimBlendSpace.md)。フィールドにそのまま置くと hard 参照になり、スクリプト個体が付いた
+/// 時点でエンジンが資産(とサンプルのクリップ = その Hard の依存)をロードしてピンする。再生は <see cref="Animation.PlayBlendSpace"/>。
+/// </summary>
+public readonly struct ResAnimBlendSpace(ulong low, ulong high) : IResourceRef<ResAnimBlendSpace>
+{
+    public static ResourceKind Kind => ResourceKind.ResAnimBlendSpace;
+    public static ResAnimBlendSpace FromIds(ulong l, ulong h) => new(l, h);
+    public ulong Low { get; } = low;
+    public ulong High { get; } = high;
+    public bool IsValid => Low != 0 || High != 0;
+    public ResourceId<ResAnimBlendSpace> Id => new(Low, High);
 }
 
 public readonly struct ResEffect(ulong low, ulong high) : IResourceRef<ResEffect>

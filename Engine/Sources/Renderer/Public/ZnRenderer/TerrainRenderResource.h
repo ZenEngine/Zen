@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnMeshCook/RenderMesh.h> // RenderMeshData(共有トポロジの事前構築 = ワーカーで作れる CPU データ)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
@@ -120,6 +121,18 @@ namespace zen
 		uint32_t rootCount{ 0 };
 		Span<const TerrainNodeDesc> nodes{};   // 粗→細(ルート先頭)
 		Span<const TerrainLayerDesc> layers{}; // ≤16
+		/**
+		* 共有トポロジ(LOD 段ごと・lodCount 個)の事前構築(TerrainRenderResource::BuildTopology)。空なら Create が作る。
+		* 頂点/インデックス列の生成は Debug で ~90 ms(5 段)かかる純 CPU 処理なので、世代切り替えの準備ではワーカーで作って渡す
+		* (ResourceGenerationSwap.md §2.2)。
+		*/
+		Span<const RenderMeshData> topology{};
+		/**
+		* 共有トポロジの **GPU 実体**(RenderTerrainSystem が {sampleSpacing, heightOffset, heightScale, lodCount} で所有・
+		* 参照カウント)。lodCount 個あれば Create はトポロジを作らず非所有で参照する(世代切り替えで同じ内容を GPU 化し直さない
+		* = ResourceGenerationSwap.md §3-6)。空なら Create が自前で作って所有する(テスト / 所有者無し)。
+		*/
+		Span<const StaticMeshRenderResource> sharedTopology{};
 	};
 
 	/** GPU 側の層テーブル要素(48B。TerrainResolve.slang の TerrainLayerGpu と 1:1)。 */
@@ -179,15 +192,25 @@ namespace zen
 	static_assert(sizeof(TerrainSurfaceRowGpu) == 16);
 	inline constexpr uint32_t kTerrainSurfaceRowStride{ 16 };
 
-	/** ノード 1 個ぶんの GPU 実体(テクスチャは全ノード常駐。頂点バッファは TerrainFeature が cut に応じて生成)。 */
+	/**
+	* ノード 1 個ぶんの GPU 実体(テクスチャは全ノード常駐。頂点バッファは TerrainFeature が cut に応じて生成)。
+	*
+	* **テクスチャ = 層(スロット)ごとの Texture2DArray の 1 スライス**(ProceduralLandscape.md §4.4 / ResourceGenerationSwap.md §0.3)。
+	* 配列の実体は resource が所有し(LayerTexture(slot))、ここにあるハンドルは **その配列の非所有の別名**(無効 = そのノードに
+	* その層が無い)。`*Srv` は「その 1 スライスだけを見る Texture2DArray ビュー」(firstSlice = slice, sliceCount = 1)なので、
+	* シェーダは Texture2DArray<float> として slice 0 を Load する(行テーブルの SRV も同じ)。
+	* ノードを 1 枚ずつ D3D12 リソースにしないのは、生成コスト(世代切り替え)と、後段のストリーミング(スライス = 常駐枠。
+	* 退避/常駐は slice の付け替え = 読み手は行テーブルの SRV 差し替えだけで気づかない)のため。
+	*/
 	struct TerrainNodeRenderResource final
 	{
-		rhi::TextureHandle height{};          // R16_Unorm 257²
+		rhi::TextureHandle height{};          // R16_Unorm 257²(= LayerTexture(0) の別名。非所有)
 		rhi::TextureHandle materialId{};      // R8_Unorm 257²(無効 = 無し)
 		rhi::TextureHandle slope{};           // R8_Unorm 257²(WorldData。無効 = 旧 cooked)
 		rhi::TextureHandle curvature{};       // R8_Unorm 257²
 		/** WorldData 追加層(スロット 4..15。無効 = 層なし。編集セッションは触らない = 再 cook が正本)。 */
 		rhi::TextureHandle worldDataExtra[kTerrainRenderWorldDataExtraCount]{};
+		uint32_t slice{ 0xFFFFFFFFu };        // 全層共通のスライス(今は = ノード index。ストリーミングで常駐枠になる)
 		uint32_t heightSrv{ 0xFFFFFFFFu };
 		uint32_t materialIdSrv{ 0xFFFFFFFFu };
 		uint32_t slopeSrv{ 0xFFFFFFFFu };
@@ -223,6 +246,11 @@ namespace zen
 
 		[[nodiscard]] static std::unique_ptr<TerrainRenderResource> Create(
 			rhi::Device& device, GpuUploadManager& uploads, MaterialSystem& materials, const TerrainRenderView& view);
+		/**
+		* 共有トポロジ(LOD 段ごと)を CPU で作る(純関数・スレッド自由)。Create の view.topology に渡すと GPU 化だけになる。
+		* パラメータは Create と同じ(sampleSpacing / heightOffset / heightScale / lodCount)。
+		*/
+		[[nodiscard]] static std::vector<RenderMeshData> BuildTopology(float sampleSpacing, float heightOffset, float heightScale, uint32_t lodCount);
 
 		/**
 		* 生成ごとに一意な通し番号(1 始まり)。GPU 実体を掴む側(編集セッション・侵食ベイク)が「同じ実体か」を
@@ -251,8 +279,21 @@ namespace zen
 		[[nodiscard]] uint32_t ChildIndex(uint32_t nodeIndex, uint32_t dx, uint32_t dz) const noexcept;
 		/** (lod, gx, gz) → node index(格子外 = invalid)。 */
 		[[nodiscard]] uint32_t NodeAt(uint32_t lod, int32_t gx, int32_t gz) const noexcept;
-		/** LOD 段の共有トポロジ mesh(meshlet 球は xz 正確・y はこの地形の全高範囲)。 */
-		[[nodiscard]] const StaticMeshRenderResource& Topology(uint32_t lod) const noexcept { return _topology[lod]; }
+		/** LOD 段の共有トポロジ mesh(meshlet 球は xz 正確・y はこの地形の全高範囲)。所有 / 非所有(RenderTerrainSystem 共有)どちらも同じ口。 */
+		[[nodiscard]] const StaticMeshRenderResource& Topology(uint32_t lod) const noexcept
+		{
+			return _sharedTopology.empty() ? _topology[lod] : _sharedTopology[lod];
+		}
+		[[nodiscard]] bool OwnsTopology() const noexcept { return _sharedTopology.empty(); }
+		/**
+		* 層(WorldData スロット 0..15: 0 高さ R16 / 1 傾斜 / 2 曲率 / 3 マテリアル ID / 4.. 追加層)の Texture2DArray
+		* (スライス = ノード)。無効 = その層は無い。ノードの 1 スライスを読む/書くときは `TerrainNodeRenderResource::slice` で
+		* サブリソースを指定する(RenderGraph の Slice ビュー / CopyTextureToBuffer の arraySlice / UploadTexture の slice)。
+		*/
+		[[nodiscard]] rhi::TextureHandle LayerTexture(uint32_t slot) const noexcept
+		{
+			return slot < kTerrainRenderWorldDataSlotCount ? _layerArrays[slot] : rhi::TextureHandle{};
+		}
 		[[nodiscard]] uint32_t LayerTableSrv() const noexcept { return _layerTableSrv; }
 		[[nodiscard]] uint32_t LayerCount() const noexcept { return _layerCount; }
 		/** 地表テーブル(ノード数 × 16B raw。行の書き込みは TerrainFeature が GpuUploadManager 経由で行う)。 */
@@ -272,7 +313,9 @@ namespace zen
 		uint64_t _serial{ 0 };
 		std::vector<TerrainNodeRenderResource> _nodes{};
 		std::vector<uint32_t> _nodeIndexByLod[16]{}; // (lod)[gz*gridW+gx] → node index
-		std::vector<StaticMeshRenderResource> _topology{};
+		rhi::TextureHandle _layerArrays[kTerrainRenderWorldDataSlotCount]{}; // 層ごとの Texture2DArray(所有。ノード = スライス)
+		std::vector<StaticMeshRenderResource> _topology{};         // 所有(view.sharedTopology が空のとき)
+		Span<const StaticMeshRenderResource> _sharedTopology{};   // 非所有(RenderTerrainSystem の共有トポロジ。寿命は所有者が保証)
 		rhi::BufferHandle _layerTable{};
 		uint32_t _layerTableSrv{ 0xFFFFFFFFu };
 		rhi::BufferHandle _surfaceTable{};

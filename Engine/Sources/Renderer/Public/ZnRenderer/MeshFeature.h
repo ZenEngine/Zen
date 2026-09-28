@@ -70,7 +70,7 @@ namespace zen
 		/**
 		* 両面マテリアルか(product flags bit0。Foliage.md M1)。raster 系 PSO(pipeline/mirroredPipeline/
 		* visBufferMaskPipeline)は cull None で作られ、VisBuffer 経路は両面バケット(MeshletScene::
-		* TwoSidedBucketMask)の別 dispatch(cull None)が描く。リゾルブ/PS は裏面で法線を視線側へ反転する。
+		* TwoSided フラグ)の別 dispatch(cull None)が描く。リゾルブ/PS は裏面で法線を視線側へ反転する。
 		*/
 		bool twoSided{ false };
 		/**

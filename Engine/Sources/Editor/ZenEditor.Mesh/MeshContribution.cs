@@ -54,6 +54,17 @@ namespace ZenEditor.Mesh
                 RuntimeUsesCookedOutput = true,
             });
 
+            _types.RegisterType(new AssetTypeDescriptor
+            {
+                Type = typeof(AnimBlendSpaceAsset),
+                DisplayName = "Anim Blend Space",
+                AccentColor = "#E07A55",
+                // 座標付きのクリップの集合(Docs/Design/AnimBlendSpace.md)。factory 付き = "New Asset" に出る。
+                Factory = new AnimBlendSpaceFactory(),
+                Cooker = new AnimBlendSpaceCooker(_types),
+                RuntimeUsesCookedOutput = true,
+            });
+
             // FBX import は Static/Skinned/Skeleton/Anim を per-node に出す(このドメインが所有)。
             _importers.RegisterImporter(new FbxMeshImporter());
 

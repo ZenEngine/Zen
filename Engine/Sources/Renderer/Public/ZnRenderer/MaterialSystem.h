@@ -136,8 +136,8 @@ namespace zen
 	* 共有マテリアルバッファの読みをパスへ宣言し、シェーダへ渡す SRV index を返す。
 	* 宣言するアクセスは常に定常読みマスク(SrvCompute|SrvNonPixel|SrvPixel = import の finalAccess と同じ)。
 	* 読み手ごとに部分集合を宣言すると RenderGraph が「宣言どおりの状態」へ毎フレーム遷移して
-	* Srv→Srv のグローバルバリアが往復で出るため、マスクは固定にする(グラフィックスキュー限定。
-	* async compute で読む場合は SrvPixel が非互換なので別途 compute 用マスクを切る)。
+	* Srv→Srv のグローバルバリアが往復で出るため、マスクは固定にする。例外 = async compute のパス
+	* (builder.IsAsyncCompute())は SrvPixel/SrvNonPixel が非互換なので SrvCompute だけを宣言する。
 	* ref が無効(バッファ未生成)なら宣言せず InvalidBindlessIndex を返す。
 	*/
 	ZNRENDERER_API uint32_t DeclareMaterialBufferRead(RenderGraphBuilder& builder, const MaterialBufferRef& ref);

@@ -111,18 +111,27 @@ public uint TerrainWorldDataSrv(TerrainWorldDataParams p, uint nodeIndex, uint s
     return table.Load(nodeIndex * kTerrainWorldDataRowStride + slot * 4u);
 }
 
+/**
+* ノード層の 1 テクセル。ノード層は層ごとの Texture2DArray(ノード = スライス)で、行テーブルの SRV は
+* 「そのノードの 1 スライスだけを見るビュー」なので、ビュー内 slice 0 を Load する(C++ TerrainNodeRenderResource の注記)。
+*/
+public float TerrainWorldDataLoad(uint srv, int x, int z)
+{
+    Texture2DArray<float> tex = (DescriptorHandle<Texture2DArray<float>>)srv;
+    return tex.Load(int4(x, z, 0, 0));
+}
+
 /** ノード内テクセル座標で UNORM 層を双一次補間(Load ベース = サンプラ不要・決定的な 4 点)。 */
 public float TerrainWorldDataBilinear(uint srv, float2 texel)
 {
-    Texture2D<float> tex = (DescriptorHandle<Texture2D<float>>)srv;
     const uint i0 = min(uint(texel.x), kTerrainWorldDataQuadsPerNode - 1u);
     const uint j0 = min(uint(texel.y), kTerrainWorldDataQuadsPerNode - 1u);
     const float tx = saturate(texel.x - float(i0));
     const float tz = saturate(texel.y - float(j0));
-    const float v00 = tex.Load(int3(i0, j0, 0));
-    const float v10 = tex.Load(int3(i0 + 1u, j0, 0));
-    const float v01 = tex.Load(int3(i0, j0 + 1u, 0));
-    const float v11 = tex.Load(int3(i0 + 1u, j0 + 1u, 0));
+    const float v00 = TerrainWorldDataLoad(srv, int(i0), int(j0));
+    const float v10 = TerrainWorldDataLoad(srv, int(i0 + 1u), int(j0));
+    const float v01 = TerrainWorldDataLoad(srv, int(i0), int(j0 + 1u));
+    const float v11 = TerrainWorldDataLoad(srv, int(i0 + 1u), int(j0 + 1u));
     return lerp(lerp(v00, v10, tx), lerp(v01, v11, tx), tz);
 }
 

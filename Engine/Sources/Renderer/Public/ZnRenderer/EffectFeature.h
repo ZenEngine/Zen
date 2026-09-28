@@ -62,6 +62,7 @@ namespace zen
 		uint32_t kind{ 0 }; // 0 = Sprite / 1 = Mesh / 2 = Ribbon
 		uint32_t lit{ 0 };  // 0 = unlit / 1 = 粒ごと(LitColor を描く)/ 2 = 画素ごと(粒の色 = 反射率)
 		float uvTiles{ 1.0f }; // Ribbon: 帯 1 本あたりのテクスチャの繰り返し数
+		uint32_t sortByDepth{ 1 }; // 1 = 粒を奥行きで遠い順に描く(Part に 1 つでもあれば Part の粒を並べる)
 		uint32_t facing{ 0 }; // 0 = カメラ正対 / 1 = 速度方向
 		float softFadeDistance{ 0.25f }; // m。0 = しない
 		// SubUV フリップブック(1×1 = しない)。コマ番号は Part の表示属性 SubUVIndex(displaySubUV)。
@@ -145,6 +146,9 @@ namespace zen
 		std::vector<uint32_t> slots{};      // 表示順 i の粒が保存属性 SoA のどこにいるか(alive 個)
 		std::vector<std::byte> particles{}; // 保存属性 SoA(Birth + State。粒 slots[i] の属性)
 		std::vector<std::byte> display{};   // 表示 SoA(i 番目 = 表示順 i の粒)
+		// 奥行きソートの結果(Part が並べているときだけ。先頭 alive 個)。描く順 k の粒 = 表示順 sortedIndices[k]、鍵 = ~奥行き。
+		std::vector<uint32_t> sortedKeys{};
+		std::vector<uint32_t> sortedIndices{};
 	};
 
 	/** インスタンス 1 つのスナップショット。step / time は読み戻した時点のシミュレーション。 */
@@ -266,6 +270,9 @@ namespace zen
 		rhi::PipelineHandle _ribbonPipeline{}; // 組み込みの Ribbon Renderer
 		rhi::PipelineHandle _ribbonSortPipeline{}; // 帯ごとの出生順に並べる(Part に Ribbon があるとき)
 		rhi::PipelineHandle _lightPipeline{}; // 粒ごとの照明(LitColor を書く)
+		rhi::PipelineHandle _sortKeysPipeline{};   // 奥行きソート: 鍵
+		rhi::PipelineHandle _sortLocalPipeline{};  // 奥行きソート: ブロック内(groupshared)
+		rhi::PipelineHandle _sortGlobalPipeline{}; // 奥行きソート: 大域の段
 		std::vector<uint8_t> _hiddenParts{};
 		dod::slot_map<std::unique_ptr<EffectEntry>> _entries{};
 		uint64_t _simulatedFrame{ 0 };  // frameIndex + 1(0 = 未実施)

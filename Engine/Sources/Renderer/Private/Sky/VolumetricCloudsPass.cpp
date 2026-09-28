@@ -355,13 +355,11 @@ namespace zen
 		static_assert(sizeof(Matrix44f) == 4 * sizeof(Vector4f));
 		std::memcpy(&clouds.skyInvViewProjCol0, &skyInvViewProj, sizeof(Matrix44f));
 
-		const Matrix44f worldFromView{ view.WorldToView().InverseFast() };
-		float worldFromViewM[16];
-		std::memcpy(worldFromViewM, &worldFromView, sizeof(worldFromViewM));
+		const Vector3f cameraPosWs{ view.CameraPosition() };
 		clouds.cameraPosKm = Vector3f{
-			worldFromViewM[12] * km,
-			-worldFromViewM[14] * km,
-			worldFromViewM[13] * km + skyParams.bottomRadiusKm };
+			cameraPosWs.GetX() * km,
+			-cameraPosWs.GetZ() * km,
+			cameraPosWs.GetY() * km + skyParams.bottomRadiusKm };
 		clouds.bottomRadiusKm = skyParams.bottomRadiusKm;
 
 		float sunWorld[3]{ skyParams.sunDirection[0], skyParams.sunDirection[1], skyParams.sunDirection[2] };
@@ -381,8 +379,8 @@ namespace zen
 		}
 		out.sunDirectionWs = NormalizeCloudSunDirection(Vector3f{ sunWorld[0], sunWorld[1], sunWorld[2] });
 		clouds.sunDirection = Vector3f{ out.sunDirectionWs.GetX(), -out.sunDirectionWs.GetZ(), out.sunDirectionWs.GetY() };
-		out.cameraPosWs = Vector3f{ worldFromViewM[12], worldFromViewM[13], worldFromViewM[14] };
-		out.cameraForwardWs = Vector3f{ worldFromViewM[8], worldFromViewM[9], worldFromViewM[10] }.NormalizedUnsafe(); // view の Z 軸(符号は問わない: 前後比較のみ)
+		out.cameraPosWs = cameraPosWs;
+		out.cameraForwardWs = CameraBackFromWorldToView(view.WorldToView()).NormalizedUnsafe(); // view の Z 軸(符号は問わない: 前後比較のみ)
 		clouds.sunIlluminance = Vector3f{ sunIlluminance[0], sunIlluminance[1], sunIlluminance[2] };
 
 		clouds.layerMinKm = s.layerMinKm;
@@ -1018,9 +1016,7 @@ namespace zen
 			}
 			if (slot == nullptr) { slot = &_prevCameras[0]; }
 			const Vector3f forwardWs{ fc.cameraForwardWs };
-			float projM[16];
-			std::memcpy(projM, &view.ViewToClip(), sizeof(projM));
-			const float projScaleY{ projM[5] }; // 1/tan(fovY/2)。FOV 変更(ズーム/シネマティック)もカット扱い
+			const float projScaleY{ view.ProjectionScaleY() }; // 1/tan(fovY/2)。FOV 変更(ズーム/シネマティック)もカット扱い
 			if (slot->valid && slot->key == static_cast<const void*>(&viewHistory))
 			{
 				const float jumpWorld{ (fc.cameraPosWs - slot->positionWs).Length() };

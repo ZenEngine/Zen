@@ -29,6 +29,67 @@ namespace ZenEditor.UITests
         private static DetailRow Row(DetailPanelViewModel details, string header) =>
             details.Rows.First(r => r.Header == header && r.Handle != null);
 
+        /// <summary>
+        /// モード(形 / 塗り / 配置)= 何に書くか。道具はモードに従い、「消す」系は反転(Invert)。モードを変えるとそのモードの
+        /// 基本の道具へ移り、高さの道具は反転を戻す。塗りの書き込み先 = 属性の行(押すと選ぶ)。
+        /// </summary>
+        [AvaloniaFact]
+        public void Modes_SelectToolsAndTargets_LikeDecimaOrder()
+        {
+            var viewport = new ViewportService();
+            using var panel = new TerrainToolPanelViewModel(viewport, new TerrainToolState(), new CommandRegistry(), new UndoRedoHistory());
+            Assert.True(panel.IsModeShape);
+            Assert.True(panel.IsToolSelect);
+
+            // ブラシ OFF でモードだけ変えても道具は選択のまま(書き込み先の一覧だけ切り替わる)。
+            panel.SelectModeCommand.Execute("paint");
+            Assert.True(panel.IsModePaint);
+            Assert.False(viewport.TerrainBrush.Enabled);
+            Assert.True(panel.ShowPaintOverlay); // 塗りモードは熱図を自動でオン
+
+            // 塗り: 消す = 反転。
+            panel.SelectToolCommand.Execute("paint-erase");
+            panel.OnBrushChanged();
+            Assert.True(panel.IsToolPaintErase);
+            Assert.True(viewport.TerrainBrush.Invert);
+            Assert.NotEqual((byte)0, viewport.TerrainBrush.Target);
+
+            // ブラシ ON でモードを形へ → 盛る・反転は戻る。熱図は自動で出した分を戻す。
+            panel.SelectModeCommand.Execute("shape");
+            panel.OnBrushChanged();
+            Assert.True(panel.IsModeShape);
+            Assert.True(panel.IsToolRaise);
+            Assert.False(viewport.TerrainBrush.Invert);
+            Assert.False(panel.ShowPaintOverlay);
+
+            // 配置: 置く / 消す。
+            panel.SelectModeCommand.Execute("place");
+            panel.OnBrushChanged();
+            Assert.True(panel.IsModePlace);
+            Assert.True(panel.IsToolPlace);
+            panel.SelectToolCommand.Execute("foliage-erase");
+            panel.OnBrushChanged();
+            Assert.True(panel.IsToolPlaceErase);
+            Assert.True(viewport.TerrainBrush.Invert);
+
+            // 外(ツールバー等)から高さの道具に戻るとモードも追従する。
+            viewport.SetTerrainBrush(viewport.TerrainBrush with { Target = 0, Mode = 3, Invert = false });
+            panel.OnBrushChanged();
+            Assert.True(panel.IsModeShape);
+            Assert.True(panel.IsToolSmooth);
+
+            // 塗りの書き込み先 = 属性の行。行を押すと選んだ属性になり、行の選択表示も移る。
+            Assert.Equal(ZenEditor.Terrain.TerrainAttributeChoices.Choices(ZenEditor.Terrain.TerrainAttributes.Current).Count, panel.PaintTargets.Count);
+            if (panel.PaintTargets.Count >= 2)
+            {
+                panel.PaintTargets[1].SelectCommand.Execute(null);
+                Assert.Equal(1, panel.SelectedPaintAttribute);
+                Assert.True(panel.PaintTargets[1].IsTarget);
+                Assert.False(panel.PaintTargets[0].IsTarget);
+            }
+            Assert.False(panel.HasPlaceTargets); // シーン無し = 配置の書き込み先なし(案内文を出す)
+        }
+
         [AvaloniaFact]
         public void BrushDetails_ShowsTargetHeightOnlyForFlatten_AndWritesBrushState()
         {
@@ -308,10 +369,18 @@ namespace ZenEditor.UITests
             window.Show();
             window.UpdateLayout();
 
-            List<Button> tiles = view.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("tool")).ToList();
-            Assert.Equal(8, tiles.Count); // 選択 / 盛る / 削る / 均す / 滑らか / 消す / 塗る(§13.5)/ 植生(§13.9)
+            // 道具はモードの分だけ見える(既定 = 形: 選択 / 盛る / 削る / 均す / 滑らか / 消す)。塗り・配置の道具は隠れている。
+            List<Button> tiles = view.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("tool") && b.IsEffectivelyVisible).ToList();
+            Assert.Equal(6, tiles.Count);
             Assert.Contains(tiles, t => t.Classes.Contains("active")); // 初期 = 選択(ブラシ OFF)
-            Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "塗る");
+            Assert.Equal(3, view.GetVisualDescendants().OfType<Button>().Count(b => b.Classes.Contains("mode"))); // 形 / 塗り / 配置
+            panel.SelectModeCommand.Execute("paint");
+            window.UpdateLayout();
+            List<Button> paintTiles = view.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("tool") && b.IsEffectivelyVisible).ToList();
+            Assert.Equal(3, paintTiles.Count); // 選択 / 塗る / 消す
+            Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "塗る" && t.IsEffectivelyVisible);
+            panel.SelectModeCommand.Execute("shape");
+            window.UpdateLayout();
             Assert.False(panel.IsToolPaint);
             Assert.True(view.GetVisualDescendants().OfType<ZenEditor.DetailPanel.Views.DetailPanel>().Count() >= 2); // レイヤー / ブラシ(侵食は閉じた Expander の中)
             Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Sculpt");

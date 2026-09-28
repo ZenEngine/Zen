@@ -1,4 +1,5 @@
 #include <ZnRenderCore/DebugDraw.h>
+#include <ZnRenderCore/RenderView.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -80,18 +81,10 @@ namespace zen
 	void DebugDrawQueue::Frustum(const Matrix44f& invViewProj, const LinearColor& color,
 		float duration, bool depthTest)
 	{
-		float m[16];
-		std::memcpy(m, &invViewProj, sizeof(m));
-
-		// clip 空間の点 (x,y,z,1) を world へ(列ベクトル規約: result = M * v)。/w で射影を戻す。
-		const auto unproject = [&m](float x, float y, float z) -> Vector3f
+		// clip 空間の点 (x,y,z,1) を world へ(/w で射影を戻す)。
+		const auto unproject = [&invViewProj](float x, float y, float z) -> Vector3f
 		{
-			const float rx{ m[0] * x + m[4] * y + m[8] * z + m[12] };
-			const float ry{ m[1] * x + m[5] * y + m[9] * z + m[13] };
-			const float rz{ m[2] * x + m[6] * y + m[10] * z + m[14] };
-			const float rw{ m[3] * x + m[7] * y + m[11] * z + m[15] };
-			const float invW{ (rw != 0.0f) ? (1.0f / rw) : 0.0f };
-			return Vector3f{ rx * invW, ry * invW, rz * invW };
+			return UnprojectClip(invViewProj, x, y, z);
 		};
 
 		// reverse-Z: near=1, far=0(無限遠)。far は小さな値でクランプして有限化する。

@@ -169,9 +169,29 @@ public uint MeshletTriangleCount(uint4 header) { return (header.w >> 8) & 0xFF; 
 public uint MeshletMaterialSlot(uint4 header) { return header.w >> 16; }
 
 /**
-* スロットテーブル(8B/要素 {paramOffset, bucketIndex}・C++ MeshletScene::SlotGpu と 1:1)の読み。
-* bucketIndex はリゾルブ/マスクラスタ共用のマテリアルバケット(0xFFFFFFFF = 未使用番兵)。
+* スロットテーブル(8B/要素 {paramOffset, bucketWord}・C++ MeshletScene::SlotGpu と 1:1)の読み。
+* bucketWord(C++ MeshletScene::PackSlotBucketWord と対で変更すること):
+*   bit 0..23 = リゾルブ/マスクラスタ共用のマテリアルバケット index
+*   bit 24    = masked / bit 25 = TwoSided(バケットの性質をスロットに焼く = バケット数に上限なし)
+*   全体 0xFFFFFFFF = 未使用番兵
 */
+public static const uint kMeshletSlotBucketIndexMask = 0x00FFFFFFu;
+public static const uint kMeshletSlotBucketMasked = 1u << 24;
+public static const uint kMeshletSlotBucketTwoSided = 1u << 25;
+public static const uint kMeshletSlotBucketUnused = 0xFFFFFFFFu;
+
+/** バケット語 → バケット index(番兵は 0xFFFFFF = どのバケットとも一致しない)。 */
+public uint MeshletSlotBucket(uint bucketWord)
+{
+    return bucketWord & kMeshletSlotBucketIndexMask;
+}
+
+/** バケット語のフラグ判定(番兵は全ビットが立って見えるので先に除く)。 */
+public bool MeshletSlotBucketHasFlag(uint bucketWord, uint flag)
+{
+    return bucketWord != kMeshletSlotBucketUnused && (bucketWord & flag) != 0;
+}
+
 public uint2 LoadMeshletSlotRecord(uint slotsSrv, uint slotTableOffset, uint materialSlot)
 {
     ByteAddressBuffer slots = (DescriptorHandle<ByteAddressBuffer>)slotsSrv;
@@ -179,23 +199,31 @@ public uint2 LoadMeshletSlotRecord(uint slotsSrv, uint slotTableOffset, uint mat
 }
 
 /**
-* このメッシュレットのマテリアルバケットが masked 集合(bit b = バケット b が masked)に入るか。
-* バケットは 32 未満の契約(タイル分類 CS の 32bit マスクと同じ制約)。
+* このメッシュレットのマテリアルスロットのバケット語に flag が立っているか(masked / TwoSided 共用)。
+* sceneHasFlag = シーンにそのフラグのバケットが 1 つでもあるか(0 ならスロットを読まずに false =
+* コンテンツが無い限り追加コストは無い)。
 */
-public bool MeshletSlotIsMasked(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint maskedBucketMask)
+public bool MeshletSlotHasBucketFlag(
+    uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint sceneHasFlag, uint flag)
 {
-    return MeshletSlotInBucketMask(slotsSrv, instance, header, maskedBucketMask);
-}
-
-/** このメッシュレットのマテリアルバケットが bucketMask(bit b = バケット b)に入るか(masked / twoSided 共用)。 */
-public bool MeshletSlotInBucketMask(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint bucketMask)
-{
-    if (bucketMask == 0)
+    if (sceneHasFlag == 0)
     {
         return false;
     }
-    const uint bucket = LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)).y;
-    return bucket < 32 && (bucketMask & (1u << bucket)) != 0;
+    const uint bucketWord = LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)).y;
+    return MeshletSlotBucketHasFlag(bucketWord, flag);
+}
+
+/** masked スロットか(opaque ラスタはスキップ・SW/hybrid は HW へ強制)。 */
+public bool MeshletSlotIsMasked(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint sceneHasMasked)
+{
+    return MeshletSlotHasBucketFlag(slotsSrv, instance, header, sceneHasMasked, kMeshletSlotBucketMasked);
+}
+
+/** TwoSided スロットか(Foliage.md M1。HW は cull None の別 dispatch・SW は背面を巻き順反転)。 */
+public bool MeshletSlotIsTwoSided(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint sceneHasTwoSided)
+{
+    return MeshletSlotHasBucketFlag(slotsSrv, instance, header, sceneHasTwoSided, kMeshletSlotBucketTwoSided);
 }
 
 /** meshlet ローカル三角形(u8 × 3 パック)のデコード。mirrored は巻き順反転の補正(i1↔i2 入替)。 */

@@ -29,9 +29,12 @@ UE の `FComponentVisualizer` + `FComponentVisualizerManager` に当たる仕組
 | `GetWidgetTransform(component, world, out)` | `GetWidgetLocation` / `GetCustomInputCoordinateSystem` | ギズモを置く姿勢。false = エンティティのギズモに戻る |
 | `HandleInputDelta(component, world, delta)` | `HandleInputDelta` | ギズモ 1 フレームぶんの差分(移動量・回転差・倍率) |
 | `HandleKey(component, world, key)` | `HandleInputKey` | 編集中のキー(今は Delete) |
+| `HandleWorldClick(component, world, click)` | (右クリック「Add ... Here」の代わり) | 編集中 + Ctrl で当たりの無い場所をクリック。枠組みがカーソルのレイと物理クエリ層の当たり(位置・法線)を渡す。既定 = Unhandled(編集を終えて通常のピックへ) |
 | `EndEditing()` | `EndEditing` | 編集対象から外れた = サブ選択を捨てる |
 
 - 当たり(ヒットプロキシ)はワールド空間の点 / 線分 + 画面上の半径(px)。判定はクリックされたペインの視点で行う(4 分割のどこでも効く)。
+- `Draw` の文脈は World を持つ(`GetWorld()`)= RequireComponent の相手(TerrainSpline → Spline)を同じ Entity から引ける。
+  標準の 2 つ目 = `TerrainSplineEditVisualizer`(点ごとの幅のハンドル。ProceduralLandscape.md §13.14)。
   点は線分より優先。id の意味は visualizer が決める。
 - 戻り値 `ComponentVisualizerReply`: `Unhandled`(通常の処理へ)/ `Handled`(受けた・値は不変)/ `Modified`(値を変えた → 枠組みが書き戻す)。
 - 同時に編集できるのは 1 個体(UE と同じ)。visualizer のインスタンスは型ごとに 1 つで、サブ選択は実装が持つ。

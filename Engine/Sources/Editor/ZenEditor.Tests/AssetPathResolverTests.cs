@@ -499,6 +499,57 @@ namespace ZenEditor.Tests
             }
         }
 
+        //--- キャッシュ監査(2026-09-27)の P1 回帰 ------------------------------------------------
+
+        [Fact]
+        public void DerivedCache_CorruptBlob_DoesNotClobberExistingProduct_AndIsDiscarded()
+        {
+            var id = new AssetId(0x1111, 0x2222);
+            Rig rig = MakeRig(_root, id, writeSource: true);
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(1, rig.Cooker.CookCount);
+            CookManifest manifest = CookManifest.TryLoad(rig.FinalPath + CookManifest.Extension)!;
+            string blob = AssetCas.ResolvePathByHex(rig.FinalPath, manifest.ProductHash);
+            Assert.True(File.Exists(blob));
+
+            // 実体を破損させ、記録だけ消して「鮮度不明 → 派生キャッシュ照会」の経路へ落とす。
+            File.WriteAllBytes(blob, new byte[] { 0xDE, 0xAD, 0xBE, 0xEF });
+            File.Delete(rig.FinalPath + CookManifest.Extension);
+            bool finalWasValidDuringCook = false;
+            rig.Cooker.OnCook = ctx =>
+            {
+                // cooker が走る時点で最終パスは旧成果物のまま(壊れた復元で上書きされていない)
+                finalWasValidDuringCook = AssetFile.TryReadHeader(rig.FinalPath, out AssetFileHeader h) && h.AssetId == id;
+                return HookCooker.WriteValidTo(ctx, id);
+            };
+
+            Rig restarted = MakeRig(_root, id, writeSource: false);
+            restarted.Cooker.OnCook = rig.Cooker.OnCook;
+            Assert.True(restarted.Resolver.TryResolve(id, out string path, out _));
+            Assert.Equal(1, restarted.Cooker.CookCount); // 復元は失敗 → cook
+            Assert.True(finalWasValidDuringCook);
+            Assert.True(AssetFile.TryReadHeader(path, out AssetFileHeader after) && after.AssetId == id);
+            // 壊れた実体は捨てられ、cook が正しい内容で再保存している
+            Assert.True(File.Exists(blob));
+            Assert.Equal(CookManifest.HashFileHex(path), CookManifest.HashFileHex(blob));
+        }
+
+        [Fact]
+        public void MemoryEntry_DetectsReplacedProduct_AndRestoresFromRecord()
+        {
+            var id = new AssetId(0x1111, 0x2222);
+            Rig rig = MakeRig(_root, id, writeSource: true);
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            byte[] original = File.ReadAllBytes(rig.FinalPath);
+
+            // 別の書き手(CLI 等)が product を差し替えた(記録はそのまま)。
+            File.WriteAllBytes(rig.FinalPath, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 });
+            Assert.True(rig.Resolver.TryResolve(id, out string path, out _));
+            // メモリ項目は差し替えを検知 → 記録の ProductHash と不一致 → 派生キャッシュの実体から復元(cook は不要)
+            Assert.Equal(1, rig.Cooker.CookCount);
+            Assert.Equal(original, File.ReadAllBytes(path));
+        }
+
         [Fact]
         public void Resolve_ReentrantSameId_FailsAsCycle()
         {

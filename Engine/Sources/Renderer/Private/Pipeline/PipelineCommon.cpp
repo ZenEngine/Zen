@@ -134,12 +134,9 @@ namespace zen
 		return EffectiveAaMode(view.Settings());
 	}
 
-	/** 正射影ビューか(m[11]==0。GridPass/スカイ/雲と同じ判定)。 */
 	bool IsOrthographicView(const RenderView& view)
 	{
-		float m[16];
-		std::memcpy(m, &view.ViewToClip(), sizeof(m));
-		return m[11] == 0.0f;
+		return view.IsOrthographic();
 	}
 
 

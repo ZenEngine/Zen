@@ -702,7 +702,7 @@ namespace ZenEditor.App.Viewport
             bool LiveSession = false, int PaintValue = 255,
             TerrainBrushFalloff Falloff = TerrainBrushFalloff.Smooth, float Buildup = 0.0f, TerrainBrushShape Shape = TerrainBrushShape.Circle,
             string MaskPath = "", float MaskRotation = 0.0f, float PatternScale = 16.0f,
-            TerrainPaintBlend PaintBlend = TerrainPaintBlend.Add, float PaintBuildup = 0.0f);
+            TerrainPaintBlend PaintBlend = TerrainPaintBlend.Add, float PaintBuildup = 0.0f, bool Invert = false);
 
         /// <summary>ブラシのマスク画像(復号済み u8。形が Alpha/Pattern のとき CPU ペイントとランタイムが使う)。null = 無し。</summary>
         public TerrainBrushMaskImage? TerrainBrushMask { get; private set; }
@@ -771,7 +771,7 @@ namespace ZenEditor.App.Viewport
             TerrainBrushState b = TerrainBrush;
             _ = Channel?.SendTerrainBrushToolAsync(b.Enabled, b.Mode, b.CanWrite, b.LayerId, b.Radius, b.Hardness, b.Strength,
                 b.TargetHeight, b.HeightAlpha, b.HeightUnit, b.FlattenFromStart, b.Target, b.PenPressure, b.LiveSession,
-                (byte)b.Falloff, b.Buildup, (byte)b.Shape, b.MaskRotation * (MathF.PI / 180.0f), b.PatternScale);
+                (byte)b.Falloff, b.Buildup, (byte)b.Shape, b.MaskRotation * (MathF.PI / 180.0f), b.PatternScale, b.Invert);
             if (TerrainBrushMask != null)
             {
                 PushTerrainBrushMask(); // 再接続でもマスクを持たせる

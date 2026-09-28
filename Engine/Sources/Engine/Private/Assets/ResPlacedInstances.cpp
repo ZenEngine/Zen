@@ -1,4 +1,6 @@
 #include <ZnEngine/Assets/ResPlacedInstances.h>
+#include <ZnEngine/Assets/PlacedSectorDiff.h> // PlacedTypeBit
+#include <ZnCore/Math/Hash.h>
 #include <ZnPlacementCook/PlacementCook.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
@@ -66,6 +68,34 @@ namespace zen
 			std::memcpy(instances.data() + first, bytes.data(), needed);
 		}
 
+		// 差分反映の同一性(§13.17.1): セクタごとの結果ハッシュと型集合。ローダスレッドで計算する = 反映側(ゲームスレッド)は
+		// セクタ表を比べるだけで済む(個体を読み直さない)。
+		std::vector<uint64_t> sectorHashes(sectors->size(), 0);
+		std::vector<uint64_t> sectorTypeMasks(sectors->size(), 0);
+		for (size_t s = 0; s < sectors->size(); ++s)
+		{
+			const PlacementSectorRecord& sector{ (*sectors)[s] };
+			uint64_t hash{ Hash::Combine64(static_cast<uint64_t>(static_cast<uint32_t>(sector.sectorX)), static_cast<uint32_t>(sector.sectorZ)) };
+			uint32_t minY{}, rangeY{};
+			std::memcpy(&minY, &sector.minY, sizeof(minY));
+			std::memcpy(&rangeY, &sector.rangeY, sizeof(rangeY));
+			hash = Hash::Combine64(hash, (static_cast<uint64_t>(minY) << 32) | rangeY);
+			hash = Hash::Combine64(hash, sector.instanceCount);
+			uint64_t mask{ 0 };
+			const size_t first{ sectorFirst[s] };
+			for (uint32_t i = 0; i < sector.instanceCount; ++i)
+			{
+				const PlacedInstanceProduct& inst{ instances[first + i] };
+				uint64_t words[2]{};
+				static_assert(sizeof(PlacedInstanceProduct) == sizeof(words));
+				std::memcpy(words, &inst, sizeof(words));
+				hash = Hash::Combine64(Hash::Combine64(hash, words[0]), words[1]);
+				mask |= PlacedTypeBit(inst.type);
+			}
+			sectorHashes[s] = hash;
+			sectorTypeMasks[s] = mask;
+		}
+
 		AdoptProduct(std::move(ctx.payload));
 		const std::optional<ProductView<PlacementProduct>> owned{ ProductView<PlacementProduct>::Open(ProductBytes()) };
 		if (!owned)
@@ -77,6 +107,8 @@ namespace zen
 		_sectors = *owned->TryResolve(owned->Root().sectors);
 		_instances = std::move(instances);
 		_sectorFirstInstance = std::move(sectorFirst);
+		_sectorHashes = std::move(sectorHashes);
+		_sectorTypeMasks = std::move(sectorTypeMasks);
 		_bulkChunks = ctx.header.bulkChunks;
 		_path = ctx.path;
 		return true;

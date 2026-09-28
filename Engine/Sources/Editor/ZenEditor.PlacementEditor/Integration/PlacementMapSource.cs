@@ -114,13 +114,13 @@ namespace ZenEditor.PlacementEditor.Integration
         }
 
         public async Task<PlacementMapBakeResult> BakeAsync(AssetId levelId, IReadOnlyList<AssetId> biomeIds, (double X0, double Z0, double X1, double Z1)? worldRegion,
-            bool force, CancellationToken cancellation)
+            bool force, CancellationToken cancellation, bool allowUnsavedLevel = false)
         {
             string levelPath = PathOf(levelId);
             var biomePaths = biomeIds.Select(PathOf).ToList();
 
             // ---- 未保存の入力は焼かない(焼きはディスク上の保存済みアセットを読み、地形アセットへ書き戻す)----
-            if (_assets.IsDirty(levelId))
+            if (!allowUnsavedLevel && _assets.IsDirty(levelId))
             {
                 return Refused($"the level {levelPath} has unsaved changes. Save it first (the bake reads saved assets).");
             }

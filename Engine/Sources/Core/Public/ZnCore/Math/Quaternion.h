@@ -5,7 +5,9 @@
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/SimdVector.h>
+#include <ZnCore/AssertionMacros.h>
 #include <cmath>
+#include <optional>
 
 namespace zen
 {
@@ -48,6 +50,27 @@ namespace zen
 		float GetW() const noexcept;
 
 		[[nodiscard]] Quaternion Conjugated() const noexcept;
+
+		[[nodiscard]] float LengthSquared() const noexcept;
+		[[nodiscard]] float Length() const noexcept;
+
+		/**
+		* 正規化した四元数。0 除算のチェックを行わない。
+		* @pre 長さが 0 より大きい。
+		*/
+		[[nodiscard]] Quaternion NormalizedUnsafe() const noexcept;
+
+		/**
+		* 正規化した四元数。長さがゼロ・非有限(NaN/inf)なら fallback。
+		* 失敗時に黙って Identity を返す API は置かない。既定は呼び手が明示する: NormalizedOr(Quaternion::Identity)。
+		*/
+		[[nodiscard]] Quaternion NormalizedOr(const Quaternion& fallback) const noexcept;
+
+		/** 正規化した四元数。長さがゼロ・非有限なら std::nullopt。 */
+		[[nodiscard]] std::optional<Quaternion> TryNormalized() const noexcept;
+
+		/** 長さの二乗が 1 ± tolerance に収まるか(assert・テスト用)。 */
+		[[nodiscard]] bool IsNormalized(float tolerance = Math::NormalizedTolerance) const noexcept;
 
 		[[nodiscard]] Vector3f RotateVector(const Vector3f& v) const noexcept;
 
@@ -148,6 +171,45 @@ namespace zen
 	ZEN_FORCEINLINE Quaternion Quaternion::Conjugated() const noexcept
 	{
 		return { -_x, -_y, -_z, _w };
+	}
+
+	ZEN_FORCEINLINE float Quaternion::LengthSquared() const noexcept
+	{
+		return Dot(*this);
+	}
+
+	ZEN_FORCEINLINE float Quaternion::Length() const noexcept
+	{
+		return std::sqrt(LengthSquared());
+	}
+
+	ZEN_FORCEINLINE Quaternion Quaternion::NormalizedUnsafe() const noexcept
+	{
+		const float invLength{ 1.0f / Length() };
+		ZEN_ASSERT(!Math::IsNearlyZero(invLength));
+		return { _x * invLength, _y * invLength, _z * invLength, _w * invLength };
+	}
+
+	ZEN_FORCEINLINE std::optional<Quaternion> Quaternion::TryNormalized() const noexcept
+	{
+		// glam と同じ判定: 1/length が有限かつ正のときだけ成功(長さ 0 → inf、NaN → NaN で弾かれる)。
+		const float invLength{ 1.0f / Length() };
+		if (!(std::isfinite(invLength) && invLength > 0.0f))
+		{
+			return std::nullopt;
+		}
+		return Quaternion{ _x * invLength, _y * invLength, _z * invLength, _w * invLength };
+	}
+
+	ZEN_FORCEINLINE Quaternion Quaternion::NormalizedOr(const Quaternion& fallback) const noexcept
+	{
+		const std::optional<Quaternion> normalized{ TryNormalized() };
+		return normalized.has_value() ? *normalized : fallback;
+	}
+
+	ZEN_FORCEINLINE bool Quaternion::IsNormalized(const float tolerance) const noexcept
+	{
+		return Math::Abs(LengthSquared() - 1.0f) <= tolerance;
 	}
 
 	ZEN_FORCEINLINE float Quaternion::Dot(const Quaternion& other) const noexcept

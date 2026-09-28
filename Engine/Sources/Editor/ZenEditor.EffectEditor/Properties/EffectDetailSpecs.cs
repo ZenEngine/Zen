@@ -92,6 +92,11 @@ namespace ZenEditor.EffectEditor.Properties
                     string category = title;
                     AddBool(fields, target, "enabled", "Enabled", category, () => renderer.Enabled, v => renderer.Enabled = v);
                     AddEnum<EffectLightingMode>(fields, target, "lighting", "Lighting", category, () => renderer.Lighting, v => renderer.Lighting = v);
+                    if (!ribbon)
+                    {
+                        AddBool(fields, target, "sortByDepth", "Sort by depth", category, () => renderer.SortByDepth, v => renderer.SortByDepth = v,
+                            tip: "Draw the particles back to front (correct alpha blending). Additive-only renderers can turn this off to save GPU time");
+                    }
                     if (ribbon)
                     {
                         AddFloat(fields, target, "sizeScale", "Width scale", category, () => renderer.SizeScale, v => renderer.SizeScale = v,

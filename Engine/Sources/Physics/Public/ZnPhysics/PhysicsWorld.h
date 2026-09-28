@@ -92,6 +92,17 @@ namespace zen
 		/** 剛体をワールドから外して破棄する(無効 id は no-op)。 */
 		void DestroyBody(PhysicsBodyId body);
 
+		//--- 世代切り替え用の一括操作(ResourceGenerationSwap.md §2.2: 準備 = 公開しない Body の作成 / 公開と除去は 1 つの境界で一括)---
+		/**
+		* 共有形状から剛体を作るが**ワールドへは追加しない**(当たらない・Step に乗らない = 準備)。PublishBodies で一括追加する。
+		* 失敗(maxBodies 超過等)= 無効 id。採用しなかった場合は DestroyBodies(published=false)で破棄する。
+		*/
+		[[nodiscard]] PhysicsBodyId CreateBodyUnpublished(PhysicsShapeId shape, const Vector3f& scale, const PhysicsBodyDesc& desc);
+		/** 未公開の剛体をまとめてワールドへ追加する(ブロードフェーズの更新は 1 回。無効 id は飛ばす)。 */
+		void PublishBodies(Span<const PhysicsBodyId> bodies);
+		/** 剛体をまとめて破棄する。published = ワールドに追加済み(先に一括で外す)。無効 id は飛ばす。 */
+		void DestroyBodies(Span<const PhysicsBodyId> bodies, bool published);
+
 		/** transform を直接設定する(テレポート/kinematic 追従。Dynamic に毎フレーム呼ばない)。 */
 		void SetBodyTransform(PhysicsBodyId body, const Vector3f& position, const Quaternion& rotation);
 

@@ -128,7 +128,7 @@ namespace zen
 		ZNPROPERTY(Field = 3)
 		uint32_t pixelShaderChunk{ 0 };
 
-		/** VisBuffer マテリアルリゾルブ用 PS DXIL の bulk チャンク。 */
+		/** VisBuffer マテリアルリゾルブ用 CS DXIL(VisBufferResolveComputeStage。バケット毎 DispatchIndirect)の bulk チャンク。 */
 		ZNPROPERTY(Field = 4)
 		uint32_t resolveShaderChunk{ 0 };
 

@@ -1,5 +1,5 @@
 // **地形の VisBuffer マテリアルリゾルブ**(エンジン組み込み。1 バケット)。
-// 幾何は共通テンプレート(VisBufferResolvePixelStage)が復元し、ここは地表マテリアル =
+// 幾何は共通テンプレート(VisBufferResolveComputeStage)が復元し、ここは地表マテリアル =
 // ノード別の**地表合成テクスチャ**(TerrainSurfaceComposite.md。合成 CS が 514² × 3 面へ事前評価済み)を
 // 読むだけ。param block(不変・全インスタンス共有)には地表テーブルの SRV とこのノードの行 index があり、
 // 行(TerrainSurfaceRowGpu 16B)に 3 面の bindless SRV が入る(cut の出入りで TerrainFeature が書く)。
@@ -86,8 +86,9 @@ struct TerrainMaterial : IMaterial
     }
 };
 
-[shader("pixel")]
-GBufferOut PsTerrainResolve(VisBufferResolveVsOut input)
+[numthreads(64, 1, 1)] // = kVisBufferResolveGroupSize(16 quad)
+[shader("compute")]
+void CsTerrainResolve(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
-    return VisBufferResolvePixelStage<TerrainMaterial>(input);
+    VisBufferResolveComputeStage<TerrainMaterial>(groupId.x, groupThreadId.x);
 }

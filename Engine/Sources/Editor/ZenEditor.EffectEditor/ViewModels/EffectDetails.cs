@@ -361,6 +361,9 @@ namespace ZenEditor.EffectEditor.ViewModels
         /// <summary>Ribbon: 帯 1 本あたりのテクスチャの繰り返し数。</summary>
         [ObservableProperty] public partial double UvTiles { get; set; }
 
+        /// <summary>粒を奥行きで遠い順に描く(Sprite / Mesh)。</summary>
+        [ObservableProperty] public partial bool SortByDepth { get; set; }
+
         [ObservableProperty] public partial bool Enabled { get; set; }
         [ObservableProperty] public partial EffectSpriteFacing Facing { get; set; }
         [ObservableProperty] public partial double SoftFade { get; set; }
@@ -390,6 +393,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             MeshId = renderer.Mesh.Value;
             Lighting = renderer.Lighting;
             UvTiles = renderer.RibbonUvTiles;
+            SortByDepth = renderer.SortByDepth;
             SoftFade = renderer.SoftFade;
             SizeScale = renderer.SizeScale;
             MaterialId = renderer.Material.Value;
@@ -425,6 +429,8 @@ namespace ZenEditor.EffectEditor.ViewModels
         partial void OnLightingChanged(EffectLightingMode value) => Edit(r => r.Lighting = value);
 
         partial void OnUvTilesChanged(double value) => Edit(r => r.RibbonUvTiles = (float)Math.Max(0.0, value));
+
+        partial void OnSortByDepthChanged(bool value) => Edit(r => r.SortByDepth = value);
 
         partial void OnMeshIdChanged(AssetId value) =>
             Edit(r => r.Mesh = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Core.Assets.StaticMeshAsset>(value));

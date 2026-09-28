@@ -163,9 +163,10 @@ namespace zen
 		_bridge.InvalidateTexture(guid);
 		(void)_bridge.InvalidateMesh(guid);
 		(void)_bridge.InvalidateSkinnedMesh(guid);
-		// 地形も全世代 retire(保持者は bridge のリスナーが retire 前に外す = EndFrame の破棄後に生ポインタは残らない)。
-		// これが無いと reload のたびに旧 TerrainRenderResource が VRAM に残り続ける。
-		(void)_bridge.InvalidateTerrain(guid);
+		// 地形は「置き換え予定」にするだけ(ResourceGenerationSwap.md §2.6): 旧世代は保持者(インスタンス / 編集セッション /
+		// 植生の結線)が新世代へ付け替えるまで描画・編集に使い続け、保持 0 になった世代からフレーム末に退役する。
+		// 即時 retire(旧 InvalidateTerrain)は新世代の Ready まで地形が消える = ちらつきの原因だった(2026-09-27)。
+		(void)_bridge.SupersedeTerrain(guid);
 
 		// detach された Resource ごとに Reloaded を配り(結線の引き直し)、最後に PathRegistered
 		// (attach 時に解決できなかった参照の再試行。wire 順は path→attach だが、別コンポーネントの

@@ -127,12 +127,12 @@ namespace zen
 				// 正射影(エディタ軸ペイン)は SV_Position.z が線形 reverse-Z = near/depth では復元できない。
 				// OrthographicReverseRh: m[10] = 1/(far-near), m[14] = far/(far-near)(ShadowCascadeFit と同式)。
 				{
-					float m[16];
-					std::memcpy(m, &view.ViewToClip(), sizeof(m));
-					if (m[11] == 0.0f && m[10] != 0.0f)
+					const Matrix44f& p{ view.ViewToClip() };
+					const float invRange{ p.GetColumn(2).GetZ() };
+					if (view.IsOrthographic() && invRange != 0.0f)
 					{
-						const float range{ 1.0f / m[10] };
-						inputs.orthoFar = m[14] * range;
+						const float range{ 1.0f / invRange };
+						inputs.orthoFar = p.GetColumn(3).GetZ() * range;
 						inputs.orthoRange = range;
 					}
 				}
@@ -157,14 +157,11 @@ namespace zen
 			// cut を駆動するカメラはパースペクティブ view のみ(エディタの軸ペイン=正射影は hint を
 			// 更新しない。sticky なので ortho ペインが先に描かれるフレームでも前回のメインカメラで
 			// cut → 頂点生成の対が同じグラフ内で保たれる)。判定は GridPass と同じ m[11]==0。
-			float viewToClipM[16];
-			std::memcpy(viewToClipM, &view.ViewToClip(), sizeof(viewToClipM));
-			const bool orthographic{ viewToClipM[11] == 0.0f };
-			if (!orthographic)
+			if (!view.IsOrthographic())
 			{
-				ocean.SetCameraHint(CameraPositionFromWorldToView(view.WorldToView()));
+				ocean.SetCameraHint(view.CameraPosition());
 				// メッシュの画面密度: 高さ/2 × m11(= 1/tan(fovY/2))= 1 rad あたりではなく「tan 1 あたりの px」。内部解像度で測る。
-				ocean.SetScreenDensity(0.5f * static_cast<float>(view.Height()) * viewToClipM[5],
+				ocean.SetScreenDensity(0.5f * static_cast<float>(view.Height()) * view.ProjectionScaleY(),
 					GCVarOceanMeshPixelsPerQuad.Get());
 			}
 			// 頂点生成の視錐台カリング(全 view の union。正射影ペインも登録 = そのペインに映るノードは生成される)。

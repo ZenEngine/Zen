@@ -164,6 +164,28 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
   (`--gpuvalidation` + `<Saved>/D3D12DebugMessages.txt` で特定)。
 - `IHasImage.ImageBytes` は JSON に載らないため、JSON-RPC 越しの MCP は `ImagePath`(同一マシン)から読んで image content にする。
 
+## 6d. ランタイムの起動・宛先・エディタ無しの一括実行(`runtime.*`・2026-09-27)
+
+ランタイム向け operation(`console.exec` / `viewport.screenshot` / `game.*` / `playtest.*`)の宛先は**操作対象**
+(RuntimeTargets.md §8。シェルフの選択と同じ 1 つの状態 = `RuntimeChannel.ActiveTarget`)。呼び出しごとの `--target` は
+**持たない**(UI とエージェントで宛先が食い違わない・「勝手に宛先を変えない」を守る)。
+
+| op | 役割 |
+|---|---|
+| `runtime.targets` | 接続中のランタイム(編集ビューポート+ゲーム)と操作対象。`*` が宛先 |
+| `runtime.select <name|pid|session|instanceId|editor>` | 操作対象を選ぶ。複数一致は候補列挙で失敗 |
+| `runtime.launch [--level path] [--wait] [--timeout-seconds]` | Standalone Game を cook→起動(シェルフと同じサービス)。LaunchId で名乗る接続を待ち、自動で操作対象になる |
+| `runtime.run <level> [--frames N] [--screenshot-frame N] [--at "frame:line;line" …]` | **Headless**: エディタ無しで cook→Zen-Entry 起動→撮影→終了。スクリーンショット・ログ末尾(警告/エラー)・終了コードを返す(MCP は画像も)。撮影フレーム既定 = frames-10、ただし `--at` の app.quit がそれより早ければ quit と同じフレーム |
+
+- ランタイムのコンソールに `app.quit`(次フレームで終了)を追加。`console exec app.quit` / `--exec-at=140:app.quit` で止められる。
+- ランタイムの起動時コンソールは `--exec-at=<frame>:<line;line…>`(複数指定可)の 1 種類。旧 `--exec`(1 フレーム目)と
+  `--exec2`/`--exec2-frame` は削除(「2 個目」に意味がなく 3 個目で破綻する)。実行結果(「不明なコマンド/変数: …」含む)は
+  必ず LogEngineLoop へ出す(2026-09-27 まで戻り値を捨てていて、存在しないコマンドが無音だった)。
+  これはランタイムの起動引数であってエージェントの入口ではない: エディタ無し(`runtime.run`)では EditorLink が無く
+  実行中に `console.exec` を送れないため、runtime.run が内部で組み立てる。エディタありは MCP の `console_exec` を使う。
+- 典型のエージェント手順: `runtime launch` → `viewport screenshot` / `console exec …` / `game …` → `console exec app.quit`。
+  エディタを立てたくない/CI は `runtime run` 1 発。
+
 ## 7. テスト
 
 各 operation は 3 層で検証する:
@@ -181,4 +203,8 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - [x] Step 5: `command.list` / `command.invoke`(`ExternallyInvocable` 限定: File.SaveLevel / File.SaveAll / Scripts.Build)+ `console.exec`(`ConsoleCommandMsg.requestId` → `ConsoleCommandResultMsg`)
 - [x] Step 6b: ペイン screenshot(`--view 1..3`)+ `viewport.list` / `viewport.split`、MCP `tools/list_changed` + プラグイン op の動的ツール化
 - [x] Step 6: `viewport.screenshot`(`CaptureViewportMsg` → `ViewportCaptureSubsystem`(メイン viewport のみ)→ CPU ダウンスケール ≤1920x1080 → stb PNG ≤8MiB → `ViewportCaptureReadyMsg`)
+- [x] 2026-09-27: `runtime.targets` / `runtime.select` / `runtime.launch`(Editor)+ `runtime.run`(Headless)+ ランタイム `app.quit`(§6d)。
+  実機: `zen editor start` → `runtime launch --level /Game/Sponza/PL_Sponza` → `viewport screenshot`(Standalone から取れる)→ `console exec app.quit` → `runtime select editor` → `editor stop`、および `zen runtime run /Game/Sponza/PL_Sponza.znasset --at 140:app.quit`。
 - [x] Step 7: `editor.eval`(`ZenEditor.Operations.Eval`、Roslyn Scripting、セッション別スレッド、`--allow-eval` 必須、dead セッションは同名再生成不可)
+- [x] 2026-09-27: 地形 op 群 `terrain.attributes` / `terrain.paint` / `terrain.layers` / `terrain.sample`(headless。書きは EditorOwnsWrites でエディタへ委譲)+ `terrain.spline`(Editor)。真実 = ProceduralLandscape.md §13.12。
+- [x] 2026-09-27: `editor.eval` の `Api.Services`(IServiceProvider)= 登録済みサービスを `Api.Services.GetService(typeof(T))` で引く正規の入口(View / private をリフレクションで掘らないための口。例: `ViewportService.SetTerrainBrush`)。

@@ -223,6 +223,7 @@ namespace ZenEditor.Effect.Cook
                         SubUVRows = (uint)Math.Max(1, renderer.SubUVRows),
                         SizeScale = Math.Max(renderer.SizeScale, 0f),
                         Lit = (uint)renderer.Lighting,
+                        SortByDepth = renderer.SortByDepth && renderer.Kind != EffectRendererKind.Ribbon ? 1u : 0u,
                         UvTiles = renderer.Kind == EffectRendererKind.Ribbon ? Math.Max(renderer.RibbonUvTiles, 0f) : 1f,
                     });
                 }

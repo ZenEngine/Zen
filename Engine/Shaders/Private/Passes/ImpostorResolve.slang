@@ -57,8 +57,9 @@ uint PsImpostorMask(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive
     return VisBufferMaskPixelStage<ImpostorMaterial>(vertex, primitive);
 }
 
-[shader("pixel")]
-GBufferOut PsImpostorResolve(VisBufferResolveVsOut input)
+[numthreads(64, 1, 1)] // = kVisBufferResolveGroupSize(16 quad)
+[shader("compute")]
+void CsImpostorResolve(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
-    return VisBufferResolvePixelStage<ImpostorMaterial>(input);
+    VisBufferResolveComputeStage<ImpostorMaterial>(groupId.x, groupThreadId.x);
 }

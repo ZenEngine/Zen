@@ -13,7 +13,7 @@ namespace zen
 {
 	void DecalNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		builder.Phase(RenderPhase::AfterGBuffer, 0).Requires<GBufferProduct>().Modifies<GBufferProduct>();
+		builder.Phase(RenderPhase::AfterGBuffer, 10).Requires<GBufferProduct>().Modifies<GBufferProduct>(); // Shadow(0)の後
 	}
 
 	DecalNode::DecalNode(const RenderPipelineBuildContext& context)

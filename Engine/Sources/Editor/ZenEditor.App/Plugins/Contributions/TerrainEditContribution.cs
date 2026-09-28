@@ -469,7 +469,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 _log.Log(LogLevel.Info, $"ストローク {strokeId}: 層 \"{layerObject.Name}\" は開始後に書けない状態になりましたが、開始時点の編集として書き戻します", "TerrainEdit");
             }
             terrain.EditLayerHeightDeltas[layer] = new AssetBulkData(field);
-            _assets.MarkDirty(terrain.AssetId);
+            MarkTerrainDirty(terrain.AssetId);
             if (TerrainLiveCook.HasVisibleGeneratedLayerAbove(terrain, layer))
             {
                 RequestLiveCook("生成物レイヤーの下を編集"); // 生成物は下の合成結果から作られる = 足し算では出せない
@@ -524,7 +524,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     WriteRect(field, width, e.X0, e.Z0, e.Cols, e.Rows, useBefore ? e.Before : e.After);
                 }
                 terrain.EditLayerHeightDeltas[layer] = new AssetBulkData(field);
-                _assets.MarkDirty(terrain.AssetId);
+                MarkTerrainDirty(terrain.AssetId);
                 if (TerrainLiveCook.HasVisibleGeneratedLayerAbove(terrain, layer))
                 {
                     RequestLiveCook("生成物レイヤーの下の Undo/Redo");
@@ -679,6 +679,13 @@ namespace ZenEditor.App.Plugins.Contributions
         /// <paramref name="previousSplines"/> が来た(= スプライン同期)ときは、cook 専用の指紋が変わっていなければ
         /// セクタ差分(§13.10)で表示へ写す。それ以外はライブ cook の指紋で判断する。
         /// </summary>
+        /// <summary>地形を dirty にして「中身が変わった」を知らせる(焼き込み配置のライブ焼き直し等の派生物が追従する)。</summary>
+        private void MarkTerrainDirty(AssetId terrainId)
+        {
+            _assets.MarkDirty(terrainId);
+            _toolState?.NotifyTerrainContentChanged(terrainId);
+        }
+
         internal void NotifyTerrainChanged(TerrainAsset terrain, IReadOnlyList<TerrainSpline>? previousSplines = null,
             IReadOnlyList<TerrainPatch>? previousPatches = null)
         {
@@ -1127,7 +1134,7 @@ namespace ZenEditor.App.Plugins.Contributions
             void Apply(T v)
             {
                 set(v);
-                _assets.MarkDirty(terrain.AssetId);
+                MarkTerrainDirty(terrain.AssetId);
                 RefreshTarget();
             }
             Apply(after);
@@ -1158,7 +1165,7 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 return;
             }
-            _assets.MarkDirty(_terrain.AssetId);
+            MarkTerrainDirty(_terrain.AssetId);
             RefreshTarget();
         }
 
@@ -1181,7 +1188,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 _appliedScale.Remove(layer.Id);
                 _deletedLayerIds.Add(layer.Id);
                 removed = terrain.TakeEditLayer(index);
-                _assets.MarkDirty(terrain.AssetId);
+                MarkTerrainDirty(terrain.AssetId);
                 RefreshTarget();
             }
             void Restore()
@@ -1195,7 +1202,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 float scale = EffectiveScale(layer);
                 SendLayerContribution(terrain, terrain.EditLayers.IndexOf(layer), scale, layer.Name);
                 _appliedScale[layer.Id] = scale;
-                _assets.MarkDirty(terrain.AssetId);
+                MarkTerrainDirty(terrain.AssetId);
                 RefreshTarget();
             }
             Remove();
@@ -1278,7 +1285,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 MoveItem(terrain.EditLayerHeightDeltas, a, b);
                 MoveItem(terrain.EditLayerMaterialIds, a, b);
                 MoveItem(terrain.EditLayerMaterialWeights, a, b);
-                _assets.MarkDirty(terrain.AssetId);
+                MarkTerrainDirty(terrain.AssetId);
                 RefreshTarget();
             }
             Move(from, to);
@@ -1463,7 +1470,7 @@ namespace ZenEditor.App.Plugins.Contributions
             TerrainAsset.RemovedEditLayer added = new(terrain.EditLayers.Count - 1, layer, null, null, null);
             void Select(AssetId id)
             {
-                _assets.MarkDirty(terrain.AssetId);
+                MarkTerrainDirty(terrain.AssetId);
                 _viewport.SetTerrainBrush(_viewport.TerrainBrush with { LayerId = id });
                 RefreshTarget();
             }

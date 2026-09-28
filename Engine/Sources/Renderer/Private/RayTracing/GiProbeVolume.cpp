@@ -537,13 +537,10 @@ namespace zen
 		}
 		_debugSkipLogged = false;
 
-		// カメラ基底(viewToWorld の列)。ビルボードと可視半球法線に使う。
-		const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
-		float m[16];
-		std::memcpy(m, &viewToWorld, sizeof(m));
-		const Vector3f cameraRight{ m[0], m[1], m[2] };
-		const Vector3f cameraUp{ m[4], m[5], m[6] };
-		const Vector3f cameraBack{ m[8], m[9], m[10] }; // +Z 列 = 視線の逆
+		// カメラ基底。ビルボードと可視半球法線に使う。
+		const Vector3f cameraRight{ view.CameraRight() };
+		const Vector3f cameraUp{ view.CameraUp() };
+		const Vector3f cameraBack{ CameraBackFromWorldToView(view.WorldToView()) }; // ビュー +Z = 視線の逆
 
 		shadergen::gGiProbeDebugCB constants{};
 		constants.brickMetaIndex = _frameBrickMetaSrv;

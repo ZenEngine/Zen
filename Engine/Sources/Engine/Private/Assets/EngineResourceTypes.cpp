@@ -1,5 +1,6 @@
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Assets/ResAnimBlendSpace.h>
 #include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResBiome.h>
 #include <ZnEngine/Assets/ResCurve.h>
@@ -33,6 +34,7 @@ namespace zen
 		resources.RegisterResourceType<ResSkinnedMesh>();
 		resources.RegisterResourceType<ResSkeleton>();
 		resources.RegisterResourceType<ResAnimClip>();
+		resources.RegisterResourceType<ResAnimBlendSpace>();
 		resources.RegisterResourceType<ResUiLayout>();
 		resources.RegisterResourceType<ResPrefab>();
 		resources.RegisterResourceType<ResLevel>();

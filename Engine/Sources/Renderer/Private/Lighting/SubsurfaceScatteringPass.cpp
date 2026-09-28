@@ -107,16 +107,14 @@ namespace zen
 
 		// 射影から深度線形化と tanHalfFov を取る(SSAOPass::UpdateGtaoConstants と同じ規約。
 		// 無限遠 reverse-Z: viewZ = mul / (add - depth) = near / depth)。
-		float proj[16];
-		static_assert(sizeof(proj) == sizeof(Matrix44f));
-		std::memcpy(proj, &view.ViewToClip(), sizeof(proj));
-		const float depthLinearizeMul{ -proj[3 * 4 + 2] };
-		float depthLinearizeAdd{ proj[2 * 4 + 2] };
+		const Matrix44f& proj{ view.ViewToClip() };
+		const float depthLinearizeMul{ -proj.GetColumn(3).GetZ() };
+		float depthLinearizeAdd{ proj.GetColumn(2).GetZ() };
 		if (depthLinearizeMul * depthLinearizeAdd < 0.0f)
 		{
 			depthLinearizeAdd = -depthLinearizeAdd;
 		}
-		const Vector2f tanHalfFov{ 1.0f / proj[0 * 4 + 0], 1.0f / proj[1 * 4 + 1] };
+		const Vector2f tanHalfFov{ 1.0f / ProjectionScaleX(proj), 1.0f / ProjectionScaleY(proj) };
 		const SubsurfaceProfile profile{ CurrentProfile() };
 		const uint32_t sampleCount{ static_cast<uint32_t>(std::clamp(GCVarSssSamples.Get(), 1, 128)) };
 		const float maxRadiusU{ std::clamp(GCVarSssMaxRadiusU.Get(), 0.5f, 0.995f) };

@@ -92,10 +92,8 @@ namespace zen
 		const int32_t debugViewValue{ DebugViewValueFromViewMode(view.Settings().viewMode) };
 		if (debugViewValue > static_cast<int32_t>(DebugViewMode::None) && debugViewValue < static_cast<int32_t>(DebugViewMode::Count))
 		{
-			// 深度線形化用の near は射影行列(PerspectiveInfiniteReverseRh)の列3 z 成分(列優先: 要素14)。
-			float viewToClipM[16];
-			std::memcpy(viewToClipM, &view.ViewToClip(), sizeof(viewToClipM));
-			const float nearPlane{ viewToClipM[14] };
+			// 深度線形化用の near は射影行列(PerspectiveInfiniteReverseRh)の列3 z 成分。
+			const float nearPlane{ view.ViewToClip().GetColumn(3).GetZ() };
 
 			DebugViewInputs inputs{};
 			// 地形 WorldData ビュー(38): 最初の地形の層を r.Terrain.WorldDataView のスロットで表示する。

@@ -40,6 +40,18 @@ namespace zen
 		constexpr uint32_t kRendererKindRibbon{ 2 };
 		constexpr uint64_t kRibbonHeaderBytes{ 16 };
 		constexpr uint64_t kRibbonEntryBytes{ 16 };
+		// 奥行きソート(EffectSimulation.slang EFFECT_SORT_*)。uint2(鍵, 表示番号)× 2 の冪(≥ ブロック)。
+		constexpr uint32_t kSortBlock{ 2048 };
+		constexpr uint32_t kSortKeysGroup{ 256 };
+		[[nodiscard]] uint32_t SortCount(const uint32_t capacity)
+		{
+			uint32_t n{ kSortBlock };
+			while (n < capacity)
+			{
+				n <<= 1u;
+			}
+			return n;
+		}
 		constexpr uint64_t kArgsUpdateOffset{ 0 };
 		constexpr uint64_t kArgsInitOffset{ 4 * 4 };
 		constexpr uint64_t kArgsEvaluateOffset{ 8 * 4 };
@@ -106,6 +118,10 @@ namespace zen
 		rhi::BufferHandle args{};
 		rhi::BufferHandle params{};
 		rhi::BufferHandle ribbon{}; // Ribbon Renderer の並び(Part に Ribbon があるときだけ)
+		rhi::BufferHandle sort{};   // 奥行きソート(Part に奥行きソートの Renderer があるときだけ)
+		uint32_t sortCount{ 0 };
+		uint32_t sortSrv{ rhi::InvalidBindlessIndex };
+		rhi::PipelineAccess sortAccess{ rhi::PipelineAccess::Undefined };
 		uint32_t paramsSrv{ rhi::InvalidBindlessIndex };
 		uint32_t displaySrv{ rhi::InvalidBindlessIndex };
 		uint32_t ribbonSrv{ rhi::InvalidBindlessIndex };
@@ -163,6 +179,8 @@ namespace zen
 			uint64_t particleBytes{ 0 };
 			uint64_t display{ 0 };
 			uint64_t displayBytes{ 0 };
+			uint64_t sort{ 0 };
+			uint64_t sortBytes{ 0 }; // 0 = Part が並べていない
 		};
 		struct SnapshotSlot final
 		{
@@ -202,6 +220,9 @@ namespace zen
 		_finalizePipeline = makeCompute("CsEffectFinalize", u8"EffectFinalizePipeline");
 		_channelBeginPipeline = makeCompute("CsEffectChannelBegin", u8"EffectChannelBeginPipeline");
 		_ribbonSortPipeline = makeCompute("CsEffectRibbonSort", u8"EffectRibbonSortPipeline");
+		_sortKeysPipeline = makeCompute("CsEffectSortKeys", u8"EffectSortKeysPipeline");
+		_sortLocalPipeline = makeCompute("CsEffectSortLocal", u8"EffectSortLocalPipeline");
+		_sortGlobalPipeline = makeCompute("CsEffectSortGlobal", u8"EffectSortGlobalPipeline");
 		{
 			rhi::ComputePipelineDesc lightDesc{};
 			lightDesc.computeShader = shaders.GetBytecode("Passes.EffectLighting", "CsEffectLightParticles");
@@ -283,11 +304,20 @@ namespace zen
 		}
 		// Ribbon Renderer のある Part は並びのバッファを持つ。
 		std::vector<uint8_t> ribbonParts(desc.parts.size(), 0);
+		std::vector<uint8_t> sortParts(desc.parts.size(), 0);
 		for (const EffectRendererDesc& renderer : desc.renderers)
 		{
-			if (renderer.kind == kRendererKindRibbon && renderer.part < ribbonParts.size())
+			if (renderer.part >= ribbonParts.size())
+			{
+				continue;
+			}
+			if (renderer.kind == kRendererKindRibbon)
 			{
 				ribbonParts[renderer.part] = 1;
+			}
+			else if (renderer.sortByDepth != 0)
+			{
+				sortParts[renderer.part] = 1; // Sprite / Mesh の粒を遠い順に(Ribbon は帯の順)
 			}
 		}
 		entry.parts.clear();
@@ -311,6 +341,12 @@ namespace zen
 				rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, u8"EffectParams");
 			part.paramsSrv = _device.GetSrvIndex(part.params);
 			_uploads.UploadBuffer(part.params, 0, partDesc.params);
+			if (sortParts[partIndex] != 0)
+			{
+				part.sortCount = SortCount(partDesc.capacity);
+				part.sort = CreateRawBuffer(_device, static_cast<uint64_t>(part.sortCount) * 8ull, kRw | rhi::BufferUsage::CopySrc, u8"EffectSort");
+				part.sortSrv = _device.GetSrvIndex(part.sort);
+			}
 			if (ribbonParts[partIndex] != 0)
 			{
 				part.ribbon = CreateRawBuffer(_device, kRibbonHeaderBytes + static_cast<uint64_t>(partDesc.capacity) * kRibbonEntryBytes, kRw, u8"EffectRibbon");
@@ -384,6 +420,7 @@ namespace zen
 			destroy(part.args);
 			destroy(part.params);
 			destroy(part.ribbon);
+			destroy(part.sort);
 		}
 		entry.parts.clear();
 		entry.renderers.clear();
@@ -421,6 +458,10 @@ namespace zen
 			place(part.lists, range.lists, range.listBytes);
 			place(part.particles, range.particles, range.particleBytes);
 			place(part.display, range.display, range.displayBytes);
+			if (part.sort.IsValid())
+			{
+				place(part.sort, range.sort, range.sortBytes);
+			}
 			entry.snapshotParts.push_back(range);
 		}
 		if (bytes == 0 || bytes > kSnapshotMaxBytes)
@@ -585,13 +626,14 @@ namespace zen
 			// スナップショット: リスト・保存属性・表示をそのまま読み戻しバッファへ(属性の意味はエディタが cook のレイアウトで読む)。
 			const bool takeSnapshot{ snapshotWanted && entry.simulated && !entry.snapshotSlot.armed && EnsureSnapshotBuffer(entry) };
 			auto addSnapshotCopy = [&](const size_t partIndexForCopy, const RGBufferHandle lists, const RGBufferHandle particles,
-				const RGBufferHandle display)
+				const RGBufferHandle display, const RGBufferHandle sort)
 			{
 				struct SnapshotCopyData
 				{
 					RGBufferReadAccess lists{};
 					RGBufferReadAccess particles{};
 					RGBufferReadAccess display{};
+					RGBufferReadAccess sort{};
 				};
 				graph.AddComputePass<SnapshotCopyData>(u8"EffectSnapshotCopy",
 					[&](ComputePassBuilder& builder, SnapshotCopyData& d)
@@ -599,6 +641,10 @@ namespace zen
 						d.lists = builder.Read(lists, rhi::PipelineAccess::CopySrc);
 						d.particles = builder.Read(particles, rhi::PipelineAccess::CopySrc);
 						d.display = builder.Read(display, rhi::PipelineAccess::CopySrc);
+						if (sort.IsValid())
+						{
+							d.sort = builder.Read(sort, rhi::PipelineAccess::CopySrc);
+						}
 						builder.SideEffect(); // 出力(読み戻しバッファ)はグラフ外
 					},
 					[readback = entry.snapshotReadback, range = entry.snapshotParts[partIndexForCopy]](
@@ -607,6 +653,10 @@ namespace zen
 						ctx.CopyBuffer(readback, range.lists, r.GetBuffer(d.lists), 0, range.listBytes);
 						ctx.CopyBuffer(readback, range.particles, r.GetBuffer(d.particles), 0, range.particleBytes);
 						ctx.CopyBuffer(readback, range.display, r.GetBuffer(d.display), 0, range.displayBytes);
+						if (d.sort.IsValid() && range.sortBytes != 0)
+						{
+							ctx.CopyBuffer(readback, range.sort, r.GetBuffer(d.sort), 0, range.sortBytes);
+						}
 					});
 			};
 			auto armSnapshot = [&](const uint32_t aliveParity)
@@ -635,7 +685,10 @@ namespace zen
 							_device.GetBufferDesc(part.display), part.displayAccess, part.displayAccess) };
 						const RGBufferHandle lists{ graph.ImportBuffer(u8"EffectLists", part.lists,
 							_device.GetBufferDesc(part.lists), part.listsAccess, part.listsAccess) };
-						addSnapshotCopy(p, lists, particles, display);
+						const RGBufferHandle sort{ part.sort.IsValid() && part.sortAccess != rhi::PipelineAccess::Undefined
+							? graph.ImportBuffer(u8"EffectSort", part.sort, _device.GetBufferDesc(part.sort), part.sortAccess, part.sortAccess)
+							: RGBufferHandle{} };
+						addSnapshotCopy(p, lists, particles, display, sort);
 					}
 					armSnapshot(entry.step & 1u);
 				}
@@ -725,6 +778,9 @@ namespace zen
 				base.ribbonBuffer = kNoTexture; // execute 時に UAV index を詰める(Ribbon が無ければ無効のまま)
 				base.storedUniqueIdOffset = part.layout.storedUniqueId;
 				base.storedRibbonIdOffset = part.layout.storedRibbonId;
+				base.sortBuffer = kNoTexture; // execute 時に UAV index を詰める
+				base.sortCount = part.sortCount;
+				base.sortPositionOffset = part.layout.displayPosition;
 				// Mesh Renderer の indexed draw の枠(Finalize が alive と組にして引数を書く)。
 				uint32_t meshCounts[kMaxMeshDraws]{};
 				for (const EffectRendererDesc& renderer : entry.renderers)
@@ -757,6 +813,7 @@ namespace zen
 					RGTextureSRV depth{};
 					RGBufferWriteAccess channels{};
 					RGBufferWriteAccess ribbon{};
+					RGBufferWriteAccess sort{};
 				};
 				rhi::Device* device{ &_device };
 				// bindless index は execute 時にしか確定しないので、ここで詰める。
@@ -770,6 +827,7 @@ namespace zen
 					if (withDepth && d.depth.IsValid()) { c.depthTexture = registry.GetSrvIndex(d.depth); }
 					if (d.channels.IsValid()) { c.channelBuffer = registry.GetUavIndex(d.channels); }
 					if (d.ribbon.IsValid()) { c.ribbonBuffer = registry.GetUavIndex(d.ribbon); }
+					if (d.sort.IsValid()) { c.sortBuffer = registry.GetUavIndex(d.sort); }
 					return c;
 				};
 
@@ -863,6 +921,50 @@ namespace zen
 				// 6. Evaluate(indirect): 表示値を詰めた順に書く
 				addIndirect(u8"EffectEvaluate", part.evaluate, kArgsEvaluateOffset, false, true, false); // Evaluate は emit できない
 
+				// 6c. 奥行きソート(Part に奥行きソートの Renderer があるとき): 表示順の粒を視線方向の奥行きで遠い順に並べた
+				//       uint2(鍵, 表示番号)を作る。bitonic = 鍵 → ブロック内の完全ソート → 大域の段(比較距離 ≥ 2048 は大域パス、
+				//       それ未満はブロック内でまとめる)。段数は容量で決まる(1024 粒 = 2 パス / 65536 粒 = 26 パス)。
+				RGBufferHandle sortBuffer{};
+				if (part.sort.IsValid() && part.layout.displayPosition != 0xFFFFFFFFu)
+				{
+					sortBuffer = graph.ImportBuffer(u8"EffectSort", part.sort, _device.GetBufferDesc(part.sort), part.sortAccess, kDisplayDrawAccess);
+					part.sortAccess = kDisplayDrawAccess;
+					const uint32_t count{ part.sortCount };
+					auto addSortPass = [&](const char8_t* name, rhi::PipelineHandle pipeline, uint32_t k, uint32_t j, uint32_t groups, bool readsDisplay)
+					{
+						graph.AddComputePass<SimData>(name,
+							[&](ComputePassBuilder& builder, SimData& d)
+							{
+								if (readsDisplay)
+								{
+									d.lists = builder.ReadWrite(lists, kSimulationAccess);
+									d.display = builder.ReadWrite(display, kSimulationAccess);
+								}
+								d.sort = builder.ReadWrite(sortBuffer, kSimulationAccess);
+								builder.SideEffect();
+							},
+							[device, pipeline, fill, k, j, groups](const RenderGraphRegistry& r, const SimData& d, rhi::CommandContext& ctx)
+							{
+								EffectConstants c{ fill(r, d, false) };
+								c.sortK = k;
+								c.sortJ = j;
+								ctx.SetPipeline(pipeline);
+								UploadPassConstants(*device, ctx, c);
+								ctx.Dispatch(groups, 1, 1);
+							});
+					};
+					addSortPass(u8"EffectSortKeys", _sortKeysPipeline, 0u, 0u, count / kSortKeysGroup, true);
+					addSortPass(u8"EffectSortLocal", _sortLocalPipeline, 0u, 0u, count / kSortBlock, false);
+					for (uint32_t k = kSortBlock * 2u; k <= count; k <<= 1u)
+					{
+						for (uint32_t j = k >> 1u; j >= kSortBlock; j >>= 1u)
+						{
+							addSortPass(u8"EffectSortGlobal", _sortGlobalPipeline, k, j, count / kSortKeysGroup, false);
+						}
+						addSortPass(u8"EffectSortMerge", _sortLocalPipeline, k, 0u, count / kSortBlock, false);
+					}
+				}
+
 				// 6''. 粒ごとの照明(Lighting = PerParticle の Renderer があるとき): 表示属性 LitColor = Color × 放射照度。
 				//      Evaluate の引数(alive のグループ数)で indirect に回す。照明資源が無ければ何もしない(LitColor は Evaluate の既定 = 白のまま)。
 				const bool lightParticles{ part.layout.displayLitColor != 0xFFFFFFFFu && lighting != nullptr
@@ -937,7 +1039,7 @@ namespace zen
 
 				if (takeSnapshot)
 				{
-					addSnapshotCopy(partIndex, lists, particles, display);
+					addSnapshotCopy(partIndex, lists, particles, display, sortBuffer);
 				}
 
 				// 統計: list ヘッダと表示位置を読み戻しバッファへ(描画用の遷移より前 = 最終状態を崩さない)。
@@ -976,6 +1078,7 @@ namespace zen
 					RGBufferReadAccess args{};
 					RGBufferReadAccess display{};
 					RGBufferReadAccess ribbon{};
+					RGBufferReadAccess sort{};
 				};
 				graph.AddComputePass<DrawPrepData>(u8"EffectDrawPrep",
 					[&](ComputePassBuilder& builder, DrawPrepData& d)
@@ -985,6 +1088,10 @@ namespace zen
 						if (ribbon.IsValid())
 						{
 							d.ribbon = builder.Read(ribbon, kDisplayDrawAccess);
+						}
+						if (sortBuffer.IsValid())
+						{
+							d.sort = builder.Read(sortBuffer, kDisplayDrawAccess);
 						}
 						builder.SideEffect();
 					},
@@ -1164,6 +1271,16 @@ namespace zen
 			}
 			ps.particles.assign(base + range.particles, base + range.particles + range.particleBytes);
 			ps.display.assign(base + range.display, base + range.display + range.displayBytes);
+			if (range.sortBytes >= static_cast<uint64_t>(ps.alive) * 8ull)
+			{
+				ps.sortedKeys.resize(ps.alive);
+				ps.sortedIndices.resize(ps.alive);
+				for (uint32_t k = 0; k < ps.alive; ++k)
+				{
+					ps.sortedKeys[k] = word(base + range.sort, k * 2ull);
+					ps.sortedIndices[k] = word(base + range.sort, k * 2ull + 1ull);
+				}
+			}
 			snapshot.parts.push_back(std::move(ps));
 		}
 		entry.latestSnapshot = std::move(snapshot);
@@ -1283,6 +1400,8 @@ namespace zen
 				push.gMeshVertexOffsetBytes = 0u;
 				push.gLit = perParticle ? 1u : renderer.lit == 2u ? 2u : 0u;
 				push.gRibbonBuffer = isRibbon ? part.ribbonSrv : 0u;
+				// 奥行きソート: Sprite / Mesh で、この Renderer が並べる指定で、Part が並びを持つとき(Ribbon は帯の順)。
+				push.gSortBuffer = !isRibbon && renderer.sortByDepth != 0 && part.sort.IsValid() && entry.simulated ? part.sortSrv : kNoTexture;
 				push.gRibbonUvTiles = renderer.uvTiles;
 				const uint64_t sortKey{ MakeTranslucentSortKey(viewDepth, id) };
 				DrawPacket packet{ isMesh

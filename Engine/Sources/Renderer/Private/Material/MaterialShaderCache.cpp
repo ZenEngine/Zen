@@ -5,13 +5,17 @@
 #include <ZnCore/Containers/StringView.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnCore/Containers/InlineString.h>
+#include <cstring>
 #include <utility>
 
 namespace zen
 {
 	namespace
 	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMaterialShaderCache, Info, All);
+
 		/** 頂点経路 → 共有 VS エントリ(package, entry)。経路を足すときはここに 1 行足す。 */
 		struct VertexEntry final
 		{
@@ -22,8 +26,6 @@ namespace zen
 		{
 			switch (path)
 			{
-			case MaterialVertexPath::VisBufferResolve:
-				return VertexEntry{ "Passes.VisBufferResolve", "VsVisBufferResolve" };
 			case MaterialVertexPath::WaterForward: // 水専用 VS(前フレーム頂点から velocity)
 				return VertexEntry{ "Passes.OceanForward", "VsOceanWater" };
 			case MaterialVertexPath::ParticleSprite: // エフェクトの粒(表示 SoA から板を展開)
@@ -40,6 +42,46 @@ namespace zen
 				return VertexEntry{ "Passes.MeshGBuffer", "VsMeshGBufferMaterial" };
 			}
 		}
+
+		/**
+		* DXIL コンテナ(DXBC 形式)の 'DXIL' パートからシェーダ種別を読む(0=Pixel … 5=Compute。読めない = 0xFFFFFFFF)。
+		* コンテナ: "DXBC" + digest 16B + version 4B + size 4B + partCount 4B + partOffsets[]。パート: fourCC 4B + size 4B +
+		* データ(DXIL の先頭 uint32 = ProgramVersion。上位 16bit がシェーダ種別)。
+		*/
+		[[nodiscard]] uint32_t MaterialDxilShaderKind(const Span<const std::byte> bytecode) noexcept
+		{
+			const auto readU32 = [&](const size_t offset) -> uint32_t
+			{
+				uint32_t value{ 0 };
+				std::memcpy(&value, bytecode.data() + offset, sizeof(value));
+				return value;
+			};
+			constexpr size_t kHeaderBytes{ 32 };
+			if (bytecode.size() < kHeaderBytes || std::memcmp(bytecode.data(), "DXBC", 4) != 0)
+			{
+				return 0xFFFFFFFFu;
+			}
+			const uint32_t partCount{ readU32(28) };
+			for (uint32_t part = 0; part < partCount; ++part)
+			{
+				const size_t tableOffset{ kHeaderBytes + size_t{ part } * 4 };
+				if (tableOffset + 4 > bytecode.size())
+				{
+					break;
+				}
+				const size_t partOffset{ readU32(tableOffset) };
+				if (partOffset + 12 > bytecode.size())
+				{
+					continue;
+				}
+				if (std::memcmp(bytecode.data() + partOffset, "DXIL", 4) == 0)
+				{
+					return readU32(partOffset + 8) >> 16;
+				}
+			}
+			return 0xFFFFFFFFu;
+		}
+		constexpr uint32_t kDxilShaderKindCompute{ 5 };
 	}
 
 	MaterialShaderCache::MaterialShaderCache(rhi::Device& device, ShaderLibrary& shaders)
@@ -52,7 +94,7 @@ namespace zen
 			shaders.GetBytecode("Passes.MeshGBuffer", "PsMeshGBufferDefault"), u8"MeshGBufferDefaultPipeline");
 		_defaultPipelines[static_cast<size_t>(MaterialVertexPath::VisBufferResolve)] = CreateGBufferPipeline(
 			MaterialVertexPath::VisBufferResolve,
-			shaders.GetBytecode("Passes.VisBufferResolve", "PsVisBufferResolveDefault"),
+			shaders.GetBytecode("Passes.VisBufferResolve", "CsVisBufferResolveDefault"),
 			u8"VisBufferResolveDefaultPipeline");
 		// 半透明 forward の既定 = マゼンタ 50%(premultiplied)。cook 産 forward PS の欠落/生成失敗でも
 		// 「見えるが明らかに壊れている」で描画は止めない(既定不透明 PBR へ落とすと不透明化して紛れるため専用)。
@@ -115,6 +157,20 @@ namespace zen
 		{
 			return DefaultPipeline(path, mirrored);
 		}
+		// リゾルブはコンピュート(2026-09 以前の cook は同じチャンクにピクセルシェーダを焼いていた)。種別が違う =
+		// 再 cook 前の古い成果物: 既定へ倒すと別マテリアルの見た目になるので**無効**を返す(呼び出し側は
+		// resolvePipeline 無効 = メッシュレット経路に乗せずレガシー描画で正しく描く)。
+		if (path == MaterialVertexPath::VisBufferResolve && MaterialDxilShaderKind(psBytecode) != kDxilShaderKindCompute)
+		{
+			if (!_warnedStaleResolve)
+			{
+				_warnedStaleResolve = true;
+				ZEN_LOG(LogMaterialShaderCache, Warning,
+					u8"[MaterialShaderCache] VisBuffer リゾルブのシェーダがコンピュートではありません(古い cook)。"
+					u8"再 cook されるまで該当マテリアルはレガシー描画で描きます");
+			}
+			return rhi::PipelineHandle{};
+		}
 
 		// PSO は同一ソース(=同一グラフ構造)のマテリアル間で共有されるため、デバッグ名は特定の
 		// マテリアル名ではなくソースハッシュ(先頭16桁)で識別する。PIX/RenderDoc のキャプチャから
@@ -137,6 +193,15 @@ namespace zen
 		Span<const std::byte> psBytecode, const char8_t* debugName, Span<const std::byte> vsBytecode,
 		bool mirrored, bool twoSided) const
 	{
+		if (path == MaterialVertexPath::VisBufferResolve)
+		{
+			// VisBuffer マテリアルリゾルブ: **コンピュート PSO**(バイトコード = VisBufferResolveComputeStage<M> の CS)。
+			// 分類 CS が詰めた quad リストをバケット毎 DispatchIndirect で回し、G-Buffer へ UAV で書く(VisBufferResolvePass)。
+			rhi::ComputePipelineDesc computeDesc{};
+			computeDesc.computeShader = psBytecode;
+			computeDesc.debugName = debugName;
+			return _device.CreateComputePipeline(computeDesc);
+		}
 		if (path == MaterialVertexPath::VisBufferMask)
 		{
 			// VisBuffer マスクラスタ: **メッシュ PSO**(MS = エンジン共有の masked 変種、PS = cook 産
@@ -239,14 +304,6 @@ namespace zen
 			desc.debugName = debugName;
 			return _device.CreateGraphicsPipeline(desc);
 		}
-		if (path == MaterialVertexPath::VisBufferResolve)
-		{
-			// フルスクリーンのマテリアルリゾルブ: 可視性は VisBuffer ラスタで確定済み(深度不使用)。
-			desc.raster.cullMode = rhi::CullMode::None;
-			desc.depthStencil.depthTestEnable = false;
-			desc.depthStencil.depthWriteEnable = false;
-		}
-		else
 		{
 			// 両面(Foliage.md M1)は cull None(PS が SV_IsFrontFace + gMaterialFlags で裏面の法線を反転)。
 			desc.raster.cullMode = twoSided ? rhi::CullMode::None : rhi::CullMode::Back;
@@ -259,10 +316,7 @@ namespace zen
 		desc.colorFormats[0] = kGBufferBaseColorFormat;        // baseColor
 		desc.colorFormats[1] = kGBufferNormalFormat;           // 法線(octahedral)
 		desc.colorFormats[2] = kGBufferRoughnessMetallicFormat; // roughness, metallic
-		if (path != MaterialVertexPath::VisBufferResolve)
-		{
-			desc.depthFormat = kGBufferDepthFormat;
-		}
+		desc.depthFormat = kGBufferDepthFormat;
 		desc.debugName = debugName;
 		return _device.CreateGraphicsPipeline(desc);
 	}

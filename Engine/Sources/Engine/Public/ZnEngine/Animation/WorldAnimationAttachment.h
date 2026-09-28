@@ -68,6 +68,15 @@ namespace zen
 		/** 再生レート変更(stale は no-op)。 */
 		void SetRate(AnimPlaybackHandle handle, float rate);
 
+		/**
+		* ブレンドスペースのパラメータ(目標値)を更新する(stale・クリップ再生のハンドルは no-op)。
+		* 資産の追従の時定数があれば、評価で滑らかに近づく(Docs/Design/AnimBlendSpace.md §4)。
+		*/
+		void SetBlendParameter(AnimPlaybackHandle handle, float value);
+
+		/** 評価中の全エンティティの再生の内訳をログへ出す(コンソール anim.dump。AnimBlendSpace.md §7)。 */
+		void DumpDebug() const;
+
 		/** ハンドルが生きているか(停止・置換・entity 破棄で false)。 */
 		[[nodiscard]] bool IsPlaying(AnimPlaybackHandle handle) const;
 
@@ -116,6 +125,8 @@ namespace zen
 		{
 			AnimPlaybackKey key{ AnimPlaybackKey::invalid() };
 			TResourcePtr<ResAnimClip> clip{ nullptr };
+			TResourcePtr<ResAnimBlendSpace> blendSpace{ nullptr }; // 再生源がブレンドスペース(clip と排他)
+			float blendParameter{ 0.0f };
 			AnimPlaySettings settings{};
 			int32_t priority{ 0 };
 			bool started{ false }; // Gather が PlaybackState へ適用済みか(clip 解決待ちの間 false)
@@ -135,6 +146,8 @@ namespace zen
 			TResourcePtr<ResSkeleton> skeleton{ nullptr };
 			PlaybackState playback{};      // 進行状態(時間・フェード・remap キャッシュ)=純データ
 			TResourcePtr<ResAnimClip> boundClip{ nullptr }; // playback が指すクリップの所有(寿命保証)
+			TResourcePtr<ResAnimBlendSpace> boundBlendSpace{ nullptr };      // 再生中のブレンドスペース
+			std::vector<TResourcePtr<ResAnimClip>> boundBlendClips{};       // そのサンプルのクリップの所有(寿命保証)
 			AnimEvalOutput eval{};         // 評価出力バッファ(pose の正本。フレーム間で再利用)
 			ActionState action{};
 			float defaultClipTime{ 0.0f }; // 既定クリップ再生時刻の退避(アクション中も保持し復帰時に再開)
@@ -154,6 +167,12 @@ namespace zen
 
 		/** アクションのハンドルを無効化して外す(置換・Stop・entity 破棄の共通経路)。 */
 		void ReleaseAction(PoseState& state);
+
+		/**
+		* ブレンドスペースのアクションを始められるか調べ、始められるなら playback へ適用する(資産と全サンプルのクリップが
+		* 解決済みのとき)。解決待ちなら false(現行再生を維持 = 遅延適用)。
+		*/
+		[[nodiscard]] bool TryStartBlendAction(PoseState& state);
 
 		[[nodiscard]] const PoseState* FindState(uint64_t entityRaw) const;
 

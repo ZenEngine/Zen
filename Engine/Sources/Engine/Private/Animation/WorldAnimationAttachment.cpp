@@ -8,11 +8,40 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnCore/Reflection/Cast.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Strings/String.h>
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 
 namespace zen
 {
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogAnimation, Info, All);
+
+		// anim.dump が辿る、生きている添付(ゲームスレッドだけが触る。World ごとに 1 つ)。
+		std::vector<const WorldAnimationAttachment*> g_liveAttachments{};
+
+		zen::ConsoleCommand g_cmdAnimDump{
+			u8"anim.dump",
+			u8"評価中の全エンティティの再生の内訳(再生源・ブレンドのパラメータと重み・位相・フェード)をログへ出す",
+			[](Span<const StringView>)
+			{
+				if (g_liveAttachments.empty())
+				{
+					ZEN_LOG(LogAnimation, Info, u8"[anim.dump] アニメーションの添付がありません");
+				}
+				for (const WorldAnimationAttachment* attachment : g_liveAttachments)
+				{
+					attachment->DumpDebug();
+				}
+			}
+		};
+	}
+
 	// WorldSubsystem の型キー(手書き登録=フィールドなし。WorldPhysicsAttachment と同じ流儀)。
 	ZEN_BEGIN_REFLECT_CLASS(WorldAnimationAttachment)
 	ZEN_END_REFLECT(WorldAnimationAttachment)
@@ -24,6 +53,7 @@ namespace zen
 		, _resources{ resources }
 	{
 		_world.AddObserver(*this);
+		g_liveAttachments.push_back(this);
 		if (tickScheduler != nullptr)
 		{
 			// PreRender = ゲームプレイ(Update)の結果を同フレームのポーズへ反映し、描画同期
@@ -43,6 +73,7 @@ namespace zen
 	WorldAnimationAttachment::~WorldAnimationAttachment()
 	{
 		_world.RemoveObserver(*this); // tick は TickFunction の RAII が解除する
+		g_liveAttachments.erase(std::remove(g_liveAttachments.begin(), g_liveAttachments.end(), this), g_liveAttachments.end());
 	}
 
 	void WorldAnimationAttachment::BindEntity(const EntityHandle id, Entity& entity)
@@ -87,7 +118,9 @@ namespace zen
 	AnimPlaybackHandle WorldAnimationAttachment::Play(const EntityHandle id, const AnimPlayRequest& request)
 	{
 		const auto it{ _states.find(id.raw) };
-		if (it == _states.end() || !request.clip.GetResourceId().IsValid())
+		const bool hasClip{ request.clip.GetResourceId().IsValid() };
+		const bool hasBlendSpace{ request.blendSpace.GetResourceId().IsValid() };
+		if (it == _states.end() || hasClip == hasBlendSpace) // 再生源はどちらか一方
 		{
 			return AnimPlaybackHandle{};
 		}
@@ -101,6 +134,8 @@ namespace zen
 		const AnimPlaybackHandle handle{ _handles.Register(id.raw) };
 		state.action.key = handle.key;
 		state.action.clip = request.clip;
+		state.action.blendSpace = request.blendSpace;
+		state.action.blendParameter = request.blendParameter;
 		state.action.settings = AnimPlaySettings{ .loop = request.loop, .rate = request.rate,
 			.fade = request.fade, .startTime = request.startTime };
 		state.action.priority = request.priority;
@@ -142,6 +177,104 @@ namespace zen
 		if (state.action.started && state.source == PoseSource::Action)
 		{
 			state.playback.SetRate(rate);
+		}
+	}
+
+	void WorldAnimationAttachment::SetBlendParameter(const AnimPlaybackHandle handle, const float value)
+	{
+		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
+		if (entityRaw == nullptr)
+		{
+			return;
+		}
+		const auto it{ _states.find(*entityRaw) };
+		if (it == _states.end() || !(it->second.action.key == handle.key)
+			|| !it->second.action.blendSpace.GetResourceId().IsValid())
+		{
+			return;
+		}
+		PoseState& state{ it->second };
+		state.action.blendParameter = value;
+		if (state.action.started && state.source == PoseSource::Action)
+		{
+			state.playback.SetBlendParameter(value);
+		}
+	}
+
+	bool WorldAnimationAttachment::TryStartBlendAction(PoseState& state)
+	{
+		ActionState& action{ state.action };
+		if (!action.blendSpace)
+		{
+			// ロード要求はしない(ブレンドスペースは C# 側の hard 参照がピン済み。クリップはその Hard の依存)。
+			TResourcePtr<ResAnimBlendSpace> fresh{ _resources.TryGet<ResAnimBlendSpace>(ResourceId{ action.blendSpace.GetResourceId() }) };
+			if (!fresh)
+			{
+				return false;
+			}
+			action.blendSpace = std::move(fresh);
+		}
+		const Span<const AnimBlendSpaceSample> samples{ action.blendSpace->Samples() };
+		std::vector<TResourcePtr<ResAnimClip>> clips{};
+		std::vector<AnimBlendSampleInput> inputs{};
+		clips.reserve(samples.size());
+		inputs.reserve(samples.size());
+		for (const AnimBlendSpaceSample& sample : samples)
+		{
+			TResourcePtr<ResAnimClip> clip{ _resources.TryGet<ResAnimClip>(ResourceId{ sample.clip }) };
+			if (!clip || clip->Clip() == nullptr)
+			{
+				return false; // 全サンプルが揃うまで始めない(途中のサンプルだけ bind ポーズで混ざらないように)
+			}
+			inputs.push_back(AnimBlendSampleInput{ .clip = clip->Clip(), .position = sample.position, .rate = sample.rate });
+			clips.push_back(std::move(clip));
+		}
+		const ResAnimBlendSpace& asset{ *action.blendSpace };
+		const AnimBlendSettings blend{
+			.parameter = action.blendParameter,
+			.parameterSmoothing = asset.ParameterSmoothing(),
+			.scaleRateToMatchSpeed = asset.ScaleRateToMatchSpeed(),
+			.rateScaleMin = asset.RateScaleMin(),
+			.rateScaleMax = asset.RateScaleMax(),
+		};
+		state.playback.PlayBlend(Span<const AnimBlendSampleInput>{ inputs.data(), inputs.size() }, blend, action.settings);
+		state.boundClip = TResourcePtr<ResAnimClip>{ nullptr };
+		state.boundBlendSpace = action.blendSpace;
+		state.boundBlendClips = std::move(clips); // playback の生ポインタの寿命保証
+		return true;
+	}
+
+	void WorldAnimationAttachment::DumpDebug() const
+	{
+		for (const auto& [entityRaw, state] : _states)
+		{
+			const Entity* const entity{ _world.GetEntity(EntityHandle{ entityRaw }) };
+			const std::string name{ entity != nullptr ? std::string{ entity->GetName() } : std::string{ "?" } };
+			const char8_t* source{ state.source == PoseSource::Action ? u8"Action"
+				: state.source == PoseSource::Default ? u8"Default" : u8"None" };
+			const PlaybackState& playback{ state.playback };
+			if (playback.IsBlend())
+			{
+				const AnimBlendDebugInfo& debug{ playback.BlendDebug() };
+				const Span<const AnimBlendSampleInput> samples{ playback.BlendSamples() };
+				const float lowerPos{ samples.empty() ? 0.0f : samples[debug.weights.lower].position };
+				const float upperPos{ samples.empty() ? 0.0f : samples[debug.weights.upper].position };
+				ZEN_LOG(LogAnimation, Info,
+					u8"[anim.dump] {Entity}: {Source} BlendSpace samples={Count} target={Target} smoothed={Smoothed} "
+					u8"lower@{Lower}={LowerWeight} upper@{Upper}={UpperWeight} phase={Phase} rateScale={RateScale} "
+					u8"cycle={Cycle}s fading={Fading}",
+					name.c_str(), source, static_cast<uint32_t>(samples.size()), debug.targetParameter, debug.smoothedParameter,
+					lowerPos, debug.weights.lower == debug.weights.upper ? 1.0f : 1.0f - debug.weights.upperWeight,
+					upperPos, debug.weights.upperWeight, playback.Time(), debug.rateScale, debug.cycleSeconds,
+					playback.IsFading() ? 1u : 0u);
+			}
+			else
+			{
+				ZEN_LOG(LogAnimation, Info,
+					u8"[anim.dump] {Entity}: {Source} Clip={HasClip} time={Time} rate={Rate} loop={Loop} fading={Fading}",
+					name.c_str(), source, playback.Clip() != nullptr ? 1u : 0u, playback.Time(), playback.Rate(),
+					playback.Loop() ? 1u : 0u, playback.IsFading() ? 1u : 0u);
+			}
 		}
 	}
 
@@ -267,7 +400,22 @@ namespace zen
 					state.action.clip = std::move(freshClip);
 				}
 			}
-			if (!state.action.started && state.action.clip && state.action.clip->Clip() != nullptr)
+			if (!state.action.started && state.action.blendSpace.GetResourceId().IsValid())
+			{
+				// ブレンドスペース: 資産と全サンプルのクリップが揃ったら始める(揃うまで現行再生を維持)。
+				const bool wasDefault{ state.source == PoseSource::Default };
+				const float defaultTime{ state.playback.Time() };
+				if (TryStartBlendAction(state))
+				{
+					if (wasDefault)
+					{
+						state.defaultClipTime = defaultTime; // 既定クリップの時刻を退避(復帰時に再開)
+					}
+					state.source = PoseSource::Action;
+					state.action.started = true;
+				}
+			}
+			else if (!state.action.started && state.action.clip && state.action.clip->Clip() != nullptr)
 			{
 				if (state.source == PoseSource::Default)
 				{
@@ -275,6 +423,8 @@ namespace zen
 				}
 				state.playback.Play(state.action.clip->Clip(), state.action.settings);
 				state.boundClip = state.action.clip; // 所有を差し替え(playback の生ポインタの寿命保証)
+				state.boundBlendSpace = TResourcePtr<ResAnimBlendSpace>{ nullptr };
+				state.boundBlendClips.clear();
 				state.source = PoseSource::Action;
 				state.action.started = true;
 			}
@@ -313,6 +463,8 @@ namespace zen
 					state.playback.Play(clipData, AnimPlaySettings{ .loop = anim->Loop(), .rate = anim->Rate(),
 						.fade = state.pendingFade, .startTime = state.defaultClipTime });
 					state.boundClip = clip;
+					state.boundBlendSpace = TResourcePtr<ResAnimBlendSpace>{ nullptr };
+					state.boundBlendClips.clear();
 					state.source = PoseSource::Default;
 					state.pendingFade = 0.0f;
 				}
@@ -327,6 +479,8 @@ namespace zen
 			{
 				state.playback.Stop(state.pendingFade); // クリップ無し=bind ポーズへ(snapshot はコピー済み)
 				state.boundClip = TResourcePtr<ResAnimClip>{ nullptr };
+				state.boundBlendSpace = TResourcePtr<ResAnimBlendSpace>{ nullptr };
+				state.boundBlendClips.clear();
 				state.source = PoseSource::None;
 				state.pendingFade = 0.0f;
 			}

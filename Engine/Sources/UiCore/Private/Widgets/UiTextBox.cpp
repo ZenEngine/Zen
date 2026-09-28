@@ -3,6 +3,7 @@
 #include <ZnUiCore/Text/UiTextGeometry.h>
 #include <ZnUiCore/UiRoot.h>
 #include <ZnUiCore/Widgets/UiTextBox.h>
+#include <ZnCore/Math/MathUtility.h>
 
 #include <cmath>
 
@@ -15,11 +16,6 @@ namespace zen::ui
 		constexpr float kMultiClickDistance{ 4.0f };
 		constexpr float kDefaultWidth{ 200.0f };
 		constexpr float kMultiLineRows{ 4.0f };
-
-		[[nodiscard]] float Clamp(const float value, const float low, const float high) noexcept
-		{
-			return value < low ? low : (value > high ? high : value);
-		}
 	}
 
 	UiTextBox::UiTextBox()
@@ -199,7 +195,7 @@ namespace zen::ui
 				scroll.SetX(caret.Left());
 			}
 			const float maxX{ contentWidth + 1.0f - inner.Width() };
-			scroll.SetX(Clamp(scroll.GetX(), 0.0f, maxX > 0.0f ? maxX : 0.0f));
+			scroll.SetX(Math::Clamp(scroll.GetX(), 0.0f, maxX > 0.0f ? maxX : 0.0f));
 			scroll.SetY(0.0f);
 		}
 		else
@@ -213,7 +209,7 @@ namespace zen::ui
 				scroll.SetY(caret.Top());
 			}
 			const float maxY{ contentHeight - inner.Height() };
-			scroll.SetY(Clamp(scroll.GetY(), 0.0f, maxY > 0.0f ? maxY : 0.0f));
+			scroll.SetY(Math::Clamp(scroll.GetY(), 0.0f, maxY > 0.0f ? maxY : 0.0f));
 			scroll.SetX(0.0f);
 		}
 		if (scroll != _scroll)

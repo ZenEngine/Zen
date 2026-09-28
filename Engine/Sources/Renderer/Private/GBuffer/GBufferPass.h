@@ -18,5 +18,11 @@ namespace zen
 	* VisBuffer 経路で「リゾルブ済み G-Buffer の上にレガシー(非メッシュレット)描画を合成」するために使う。
 	* packets が空なら no-op。
 	*/
-	void AddGBufferDrawPass(RenderGraph& graph, const GBufferOutput& targets, Span<const DrawPacket> packets);
+	/**
+	* 既存の G-Buffer ターゲットへレガシー(非メッシュレット)packet を描く(深度は Load・depth test Greater)。
+	* clearTargets = MRT をクリアしてから描く(VisBuffer 経路でリゾルブより先に描くとき。背景/メッシュレット画素は
+	* リゾルブが書く)/ false = 既存内容へ追記合成。
+	*/
+	void AddGBufferDrawPass(RenderGraph& graph, const GBufferOutput& targets, Span<const DrawPacket> packets,
+		bool clearTargets = false);
 }

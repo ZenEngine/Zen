@@ -14,6 +14,8 @@ namespace zen
 	namespace Math
 	{
 		inline constexpr float KindaSmallNumber{ 1e-4f };
+		/** IsNormalized の既定許容(長さ² の 1 からのずれ)。glam の is_normalized と同じ 2e-4。 */
+		inline constexpr float NormalizedTolerance{ 2e-4f };
 		inline constexpr float Pi{ std::numbers::pi_v<float> };
 		inline constexpr float HalfPi{ Pi * 0.5f };
 		inline constexpr float TwoPi{ Pi * 2.0f };
@@ -32,6 +34,17 @@ namespace zen
 		};
 
 		[[nodiscard]] ZEN_FORCEINLINE float Abs(float x) noexcept { return std::abs(x); }
+
+		/** [low, high] へ収める(low > high の場合の動作は未定義。NaN は NaN のまま)。 */
+		template <typename T>
+		[[nodiscard]] ZEN_FORCEINLINE constexpr T Clamp(const T value, const T low, const T high) noexcept
+		{
+			return value < low ? low : (value > high ? high : value);
+		}
+		/** [0, 1] へ収める。 */
+		[[nodiscard]] ZEN_FORCEINLINE constexpr float Saturate(const float value) noexcept { return Clamp(value, 0.0f, 1.0f); }
+		/** a + (b - a)·t(t は範囲外も可 = 外挿。t=0 で a に厳密一致)。 */
+		[[nodiscard]] ZEN_FORCEINLINE constexpr float Lerp(const float a, const float b, const float t) noexcept { return a + (b - a) * t; }
 
 		[[nodiscard]] ZEN_FORCEINLINE float Sin(float x) { return std::sin(x); }
 		[[nodiscard]] ZEN_FORCEINLINE float Cos(float x) { return std::cos(x); }

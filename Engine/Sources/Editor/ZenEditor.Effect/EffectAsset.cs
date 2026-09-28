@@ -247,6 +247,12 @@ namespace ZenEditor.Effect
         /// <summary>Ribbon Renderer: 帯 1 本あたりのテクスチャの繰り返し数(u)。</summary>
         [ZnProperty] public float RibbonUvTiles { get; set; } = 1f;
 
+        /// <summary>
+        /// 粒を奥行きで遠い順に描く(アルファブレンドの前後を正す。Sprite / Mesh)。加算合成だけの Renderer は順序が見た目に
+        /// 効かないので切ってよい(ソートの GPU 時間が浮く)。Ribbon は帯の順で描くので使わない。
+        /// </summary>
+        [ZnProperty] public bool SortByDepth { get; set; } = true;
+
         public EffectRenderer Clone() => (EffectRenderer)MemberwiseClone();
     }
 

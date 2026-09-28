@@ -31,15 +31,14 @@ namespace zen
 		void UpdateGtaoConstants(SsaoPassConstants& consts, uint32_t viewportWidth, uint32_t viewportHeight,
 			const SsaoSettings& settings, const Matrix44f& worldToView, const Matrix44f& viewToClip)
 		{
-			float view[16];
-			static_assert(sizeof(view) == sizeof(Matrix44f));
-			std::memcpy(view, &worldToView, sizeof(view));
-			consts.viewRotCol0 = Vector4f{ view[0], view[1], view[2], 0.0f };
-			consts.viewRotCol1 = Vector4f{ view[4], view[5], view[6], 0.0f };
-			consts.viewRotCol2 = Vector4f{ view[8], view[9], view[10], 0.0f };
-
-			float proj[16];
-			std::memcpy(proj, &viewToClip, sizeof(proj));
+			const auto rotationColumn = [&worldToView](const int32_t i) noexcept
+			{
+				const Vector4f c{ worldToView.GetColumn(i) };
+				return Vector4f{ c.GetX(), c.GetY(), c.GetZ(), 0.0f };
+			};
+			consts.viewRotCol0 = rotationColumn(0);
+			consts.viewRotCol1 = rotationColumn(1);
+			consts.viewRotCol2 = rotationColumn(2);
 
 			const float pixelSizeX{ 1.0f / static_cast<float>(viewportWidth) };
 			const float pixelSizeY{ 1.0f / static_cast<float>(viewportHeight) };
@@ -49,16 +48,16 @@ namespace zen
 
 			// 深度線形化: depthLinearizeMul = (far * near) / (far - near), depthLinearizeAdd = far / (far - near)。
 			// 無限遠 reverse-Z では mul = -near, add = 0。
-			const float depthLinearizeMul{ -proj[3 * 4 + 2] };
-			float depthLinearizeAdd{ proj[2 * 4 + 2] };
+			const float depthLinearizeMul{ -viewToClip.GetColumn(3).GetZ() };
+			float depthLinearizeAdd{ viewToClip.GetColumn(2).GetZ() };
 			if (depthLinearizeMul * depthLinearizeAdd < 0.0f)
 			{
 				depthLinearizeAdd = -depthLinearizeAdd;
 			}
 			consts.gtao.DepthUnpackConsts = Vector2f{ depthLinearizeMul, depthLinearizeAdd };
 
-			const float tanHalfFovY{ 1.0f / proj[1 * 4 + 1] };
-			const float tanHalfFovX{ 1.0f / proj[0 * 4 + 0] };
+			const float tanHalfFovY{ 1.0f / ProjectionScaleY(viewToClip) };
+			const float tanHalfFovX{ 1.0f / ProjectionScaleX(viewToClip) };
 			consts.gtao.CameraTanHalfFOV = Vector2f{ tanHalfFovX, tanHalfFovY };
 
 			const float ndcToViewMulX{ tanHalfFovX * 2.0f };

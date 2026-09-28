@@ -55,6 +55,8 @@ namespace ZenEditor.Tests
             Assert.False(result!.HasErrors, string.Join("\n", result.Diagnostics));
 
             var writer = EffectCooker.Build(asset, result, new List<AssetFile.BulkChunkData>());
+            Assert.Equal(1u, writer.Renderers[0].SortByDepth); // Sprite は既定で奥行きソート
+            Assert.Equal(0u, writer.Renderers[1].SortByDepth); // Ribbon は帯の順(ソートしない)
             Assert.Equal(1u, writer.Renderers[0].Lit); // PerParticle
             Assert.Equal(2u, writer.Renderers[1].Lit); // PerPixel
             Assert.Equal((uint)result.Parts[0].Plan.FindAttribute(EffectStandardAttributes.LitColor)!.DisplayOffset, writer.Parts[0].DisplayLitColor);
@@ -84,6 +86,15 @@ namespace ZenEditor.Tests
             EffectRenderer ribbon = read.Parts[0].Renderers[1];
             Assert.Equal(EffectRendererKind.Ribbon, ribbon.Kind);
             Assert.Equal(EffectLightingMode.PerPixel, ribbon.Lighting);
+            Assert.DoesNotContain("sort = ", text); // 既定(ソートする)は書かない
+
+            // 奥行きソートを切った Sprite は sort = false として往復する。
+            EffectAsset copy = EffectToml.Read(text, diagnostics)!;
+            copy.Parts[0].Renderers[0].SortByDepth = false;
+            string unsorted = EffectToml.Write(copy, Library);
+            Assert.Contains("sort = false", unsorted);
+            EffectAsset? again = EffectToml.Read(unsorted, diagnostics);
+            Assert.False(again!.Parts[0].Renderers[0].SortByDepth);
             Assert.Equal(4f, ribbon.RibbonUvTiles);
             Assert.Equal(text, EffectToml.Write(read, Library));
         }

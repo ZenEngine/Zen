@@ -967,6 +967,14 @@ namespace zen
 
 			const uint16_t batchIndex{ pass._batchIndex };
 			const bool isComputeQueue{ _batches[batchIndex].queue == rhi::CommandQueueType::Compute };
+			// 読みの遷移先 = 同じ版の読み手の和集合(1 遷移にまとめる)。ただし compute キューの読み手は和集合のうち
+			// compute キューで扱える部分だけ(readOnly DSV / SrvPixel 等を含む和集合のレイアウトは direct キュー専用に
+			// なり得る = compute キューから読むと不正)。後続のグラフィックスの読み手は和集合全体へ遷移し直す
+			// (compute バッチ後なのでクロスキュー待機が張られる)。
+			const auto readTargetForQueue = [isComputeQueue](const rhi::PipelineAccess readUnion, const rhi::PipelineAccess declared)
+			{
+				return isComputeQueue ? (rhi::ComputeQueueCompatibleSubset(readUnion) | declared) : readUnion;
+			};
 			if (!isComputeQueue)
 			{
 				lastGraphicsBatch = batchIndex;
@@ -1094,7 +1102,7 @@ namespace zen
 							access.versionWatermark,
 							[&](uint16_t version, uint16_t, uint16_t)
 							{
-								target = record.versions[version].readUnion;
+								target = readTargetForQueue(record.versions[version].readUnion, access.access);
 							});
 					}
 					emitTextureTransition(record, record.subAccess[0], target,
@@ -1120,7 +1128,7 @@ namespace zen
 					ForEachCoveringSubresource(record.versions, mip, 1, slice, 1, access.versionWatermark,
 						[&](uint16_t version, uint16_t, uint16_t)
 						{
-							target = record.versions[version].readUnion;
+							target = readTargetForQueue(record.versions[version].readUnion, access.access);
 						});
 					return target;
 				};
@@ -1273,12 +1281,13 @@ namespace zen
 				else
 				{
 					const VersionInfo& version{ record.versions[access.version] };
-					if (record.state.currentAccess != version.readUnion)
+					const rhi::PipelineAccess target{ readTargetForQueue(version.readUnion, access.access) };
+					if (record.state.currentAccess != target)
 					{
-						emitBufferTransition(record.state.currentAccess, version.readUnion, crossQueue, record.state.lastBatchIndex);
-						record.state.currentAccess = version.readUnion;
+						emitBufferTransition(record.state.currentAccess, target, crossQueue, record.state.lastBatchIndex);
+						record.state.currentAccess = target;
 					}
-					record.state.accessUnion |= version.readUnion;
+					record.state.accessUnion |= target;
 				}
 
 				record.state.lastTouchPassIndex = passIndex;

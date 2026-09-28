@@ -6,6 +6,11 @@
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
+#include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h> // 地形の世代切り替え: 形状の準備(消費者)
+#include <ZnEngine/Assets/WorldPlacedGenerationAdoption.h>   // 焼き込み配置の世代切り替え: 変わったセクタの Body の準備(消費者)
+#include <ZnEngine/Assets/ResPlacedInstances.h>              // TResourcePtr<ResPlacedInstances>(準備中の新世代をピンする)
+#include <ZnEngine/Assets/ResTerrain.h> // TResourcePtr<ResTerrain>(準備ジョブが新世代をピンする)
+#include <memory>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnCore/Reflection/TypeInfo.h> // ZEN_REFLECT_BODY(WorldSubsystem の型キー=TypeInfo)
 
@@ -20,6 +25,7 @@ namespace zen
 	class World;
 	class ResourceManager;
 	class ResPlacedInstances;
+	class PlacedInstancesComponent;
 
 	/**
 	* World に添付する**物理アスペクト一式**(WorldRenderAttachment と同形。合成ルートが添付する)。
@@ -49,7 +55,8 @@ namespace zen
 	* ボディ側 ScaledShape)。TaskSystem を注入するとワーカー構築になり、構築中のエンティティは pending
 	* に積まれて Step() 冒頭の Poll で結線される。
 	*/
-	class ZNPHYSICSINTEGRATION_API WorldPhysicsAttachment final : public WorldSubsystem, public WorldObserver
+	class ZNPHYSICSINTEGRATION_API WorldPhysicsAttachment final : public WorldSubsystem, public WorldObserver, public ITerrainGenerationConsumer,
+		public IPlacedGenerationConsumer
 	{
 		ZEN_REFLECT_BODY() // WorldSubsystem の型キー(フィールド登録なし=識別のみ)
 
@@ -80,7 +87,7 @@ namespace zen
 		/** メッシュ形状の共有キャッシュ(統計/テスト用の読み口)。 */
 		[[nodiscard]] const PhysicsShapeCache& ShapeCache() const noexcept { return _shapes; }
 		/** 形状のワーカー構築に使う TaskSystem(null = 同期構築)。合成ルートが注入する。 */
-		void SetTaskSystem(TaskSystem* tasks) noexcept { _shapes.SetTaskSystem(tasks); }
+		void SetTaskSystem(TaskSystem* tasks) noexcept { _tasks = tasks; _shapes.SetTaskSystem(tasks); }
 		/**
 		* 焼き込み配置(PlacedInstancesComponent)の衝突体が型メッシュを Guid で引くための ResourceManager(null = 配置の衝突なし)。
 		* 合成ルートが注入する。TResourcePtr の遅延解決と同じく「ロードは起こさない」(binder が要求したものを観測するだけ)。
@@ -88,6 +95,18 @@ namespace zen
 		void SetResourceManager(ResourceManager* resources) noexcept { _resources = resources; }
 		/** 結線済みの焼き込み配置ボディ数(テスト/統計用)。 */
 		[[nodiscard]] size_t PlacedBodyCount() const noexcept;
+		/** 焼き込み配置の直近の反映(CommitPlacedDelta)の量(テスト / 計測用。§13.17.1)。 */
+		struct PlacedCommitStats final
+		{
+			uint32_t commits{ 0 };        // 反映の回数(累計)
+			uint32_t changedSectors{ 0 }; // 直近: 作り直したセクタ数
+			uint32_t removedSectors{ 0 }; // 直近: 外したセクタ数
+			uint32_t retiredBodies{ 0 };  // 直近: 除去した Body 数
+			uint32_t publishedBodies{ 0 };// 直近: 公開した Body 数
+		};
+		[[nodiscard]] const PlacedCommitStats& GetPlacedCommitStats() const noexcept { return _placedCommitStats; }
+		/** entity の焼き込み配置が今結線している product の世代(未結線 = 0)。 */
+		[[nodiscard]] uint32_t PlacedBoundGeneration(EntityHandle id) const noexcept;
 
 		/**
 		* 地形セクタの HeightField Body を作り直す(地形編集セッションが ResTerrain::MutablePhysicsHeights を
@@ -229,8 +248,22 @@ namespace zen
 		/** 地形セクタ Body 群を外す(未結線は no-op)。 */
 		void UnbindTerrain(uint64_t entityRaw);
 
+		//--- 地形の世代切り替え(ResourceGenerationSwap.md §2.2): 準備 = 全セクタの HeightField 形状構築(ワールドに触れない・
+		//    失敗し得る)。公開(Body の登録 + 旧 Body の除去)は採用後の ValidateTerrainResources → TryBindTerrain が
+		//    準備済みの形状で 1 つの物理ステップ境界に一括して行う(≒0.1 ms)。
+		[[nodiscard]] TerrainGenerationPrepareState PrepareTerrainGeneration(EntityHandle id, const ResTerrain& next) override;
+		void DiscardTerrainGeneration(EntityHandle id) override;
+		/** 採用判断サブシステム(World にあれば)へ消費者登録する(初回の poll で 1 回)。 */
+		void EnsureAdoptionRegistered();
+
 		/** 焼き込み配置の Body 群・共有形状参照・pending を外す(未結線は no-op)。 */
 		void UnbindPlacedInstances(uint64_t entityRaw);
+
+		//--- 焼き込み配置の差分反映(ProceduralLandscape.md §13.17.1): Body はセクタごとに持ち、product が変わったら
+		//    **変わったセクタだけ** Body を公開せずに作り(準備)、採用時に旧 Body の一括除去 + 新 Body の一括公開を 1 回で行う。
+		//    同一性 = セクタの結果ハッシュ × 型の署名(メッシュの資産 ID と世代・当たりのハッシュ・種類)× 平行移動。
+		[[nodiscard]] GenerationPrepareState PreparePlacedGeneration(EntityHandle id, const ResPlacedInstances& next) override;
+		void DiscardPlacedGeneration(EntityHandle id) override;
 
 		/** 形状の構築完了登録 + pending 結線の再試行(シミュレーションの有無に関わらず毎 tick 進める)。 */
 		void PollBindings();
@@ -249,22 +282,76 @@ namespace zen
 			uint32_t generation{ 0 };
 		};
 		std::unordered_map<uint64_t, TerrainBindingSource> _terrainBoundSources{}; // entity → 結線した地形リソース
-		struct PlacedBinding final
+		/** ワーカーで走る形状構築(PhysicsWorld::CookShape は純関数)。pin が新世代を生かす(bulk は読むだけ)。 */
+		struct TerrainPrepareJob final
+		{
+			TResourcePtr<ResTerrain> pin{};
+			std::vector<PhysicsCookedShape> shapes{}; // LOD0 セクタ採番順(構築失敗は IsValid()==false のまま枠を残す)
+			std::vector<Vector3f> offsets{};          // セクタ原点(heightOffset。Body 位置の計算用)
+			bool allValid{ false };
+			double cookMs{ 0.0 };
+		};
+		struct PreparedTerrain final
+		{
+			const ResTerrain* terrain{ nullptr }; // 準備した新世代(同一性の比較だけに使う)
+			uint32_t generation{ 0 };
+			std::shared_ptr<TerrainPrepareJob> job{};
+			TaskHandle task{};      // ワーカー構築(同期構築なら無効)
+			bool complete{ false }; // 構築が終わった(job の中身を読んでよい)
+		};
+		std::unordered_map<uint64_t, PreparedTerrain> _preparedTerrains{}; // entity → 採用待ちの新世代の形状(_physics より後に破棄)
+		TaskSystem* _tasks{ nullptr }; // 非所有(null = 同期構築)
+		WorldTerrainGenerationAdoption* _adoption{ nullptr }; // 非所有(World の採用判断サブシステム。無ければ null)
+		bool _adoptionChecked{ false };
+		/** セクタ 1 つの Body 群と、それを作った時の署名(= 同じなら作り直さない)。 */
+		struct PlacedSectorBodies final
 		{
 			std::vector<PhysicsBodyId> bodies{};
+			uint64_t signature{ 0 };
+		};
+		struct PlacedBinding final
+		{
+			std::unordered_map<uint64_t, PlacedSectorBodies> sectors{}; // PlacedSectorKey → Body 群(当たる個体の無いセクタは持たない)
 			std::vector<PhysicsShapeKey> shapeKeys{};
-			// 結線に使った product の実体(比較専用。逆参照しない)と世代。再ロードで差し替わったら結線し直す。
+			std::vector<uint64_t> typeSignatures{}; // 型ごとの署名(0 = 当てない型)
+			// 結線に使った product の実体(比較専用。逆参照しない)と世代。
 			const ResPlacedInstances* product{ nullptr };
 			uint32_t generation{ 0 };
+			uint64_t salt{ 0 }; // 平行移動など全セクタに効く値
 		};
-		std::unordered_map<uint64_t, PlacedBinding> _placedBodies{}; // EntityHandle raw → 焼き込み配置の Body 群
+		/** 準備済みの差分(変わったセクタの**未公開** Body)。採用で CommitPlacedDelta が一括で公開する。 */
+		struct PlacedDelta final
+		{
+			TResourcePtr<ResPlacedInstances> next{}; // 準備した新世代(ピン)
+			uint32_t generation{ 0 };
+			const ResPlacedInstances* baseProduct{ nullptr }; // 差分の基準にした結線(Commit 時に変わっていたら作り直す)
+			uint32_t baseGeneration{ 0 };
+			std::unordered_map<uint64_t, PlacedSectorBodies> built{}; // 変わったセクタ → 未公開 Body
+			std::vector<uint64_t> removed{};                          // 無くなったセクタ
+			std::unordered_map<uint64_t, uint64_t> signatures{};      // 新世代の全セクタの署名
+			std::vector<PhysicsShapeKey> shapeKeys{};
+			std::vector<uint64_t> typeSignatures{};
+			uint64_t salt{ 0 };
+			GenerationPrepareState state{ GenerationPrepareState::Preparing };
+		};
+		/** next への差分を準備する(基準 = 今の結線。無ければ全セクタ)。形状が構築中なら Preparing(旧 Body はそのまま)。 */
+		[[nodiscard]] GenerationPrepareState BuildPlacedDelta(Entity& entity, EntityHandle id, const TResourcePtr<ResPlacedInstances>& next, PlacedDelta& out);
+		/** 準備済みの差分を採用する: 旧 Body(変わった / 無くなったセクタ)を一括除去 → 新 Body を一括公開。 */
+		void CommitPlacedDelta(uint64_t entityRaw, PlacedDelta&& delta);
+		/** 準備を捨てる(未公開 Body の破棄 + 形状参照の解放)。 */
+		void DiscardPlacedDelta(PlacedDelta& delta);
+		/** 結線が今従うべき product(採用判断があれば component の世代 = 採用済み。無ければ正本)。 */
+		[[nodiscard]] TResourcePtr<ResPlacedInstances> PlacedProductToFollow(const PlacedInstancesComponent& component) const;
+		std::unordered_map<uint64_t, PlacedBinding> _placedBodies{}; // EntityHandle raw → 焼き込み配置の Body 群(セクタ単位)
+		std::unordered_map<uint64_t, PlacedDelta> _placedPrepared{}; // EntityHandle raw → 採用待ちの差分
+		WorldPlacedGenerationAdoption* _placedAdoption{ nullptr };   // 非所有(無ければ null = 正本へ自分で切り替える)
+		PlacedCommitStats _placedCommitStats{};
 		ResourceManager* _resources{ nullptr };
 		std::unordered_map<uint64_t, CharacterBinding> _characters{}; // EntityHandle raw → 仮想キャラクター
 		std::unordered_set<uint64_t> _pendingMeshBindings{};          // メッシュロード/形状構築待ちの結線
 		std::unordered_map<uint64_t, std::vector<PhysicsShapeKey>> _pendingShapeKeys{}; // 形状構築待ちで参照を握っている key 群
 		std::unordered_set<uint64_t> _pendingTerrainBindings{};       // ResTerrain ロード待ちの地形結線
 		std::unordered_set<uint64_t> _pendingPlacedBindings{};        // product/型メッシュ/形状待ちの配置結線
-		std::unordered_map<uint64_t, std::vector<PhysicsShapeKey>> _pendingPlacedShapeKeys{}; // 配置の構築待ちで握っている key 群
 		uint32_t _placedRetryCountdown{ 0 };                           // 0 = 次の poll で配置 pending を再試行
 		PhysicsShapeCache _shapes{ _physics, nullptr };                // _physics より後に宣言(先に破棄)
 		bool _playing{ false };                                        // BeginPlay〜EndPlay(tick 駆動の Step ゲート)

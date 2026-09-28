@@ -881,6 +881,8 @@ namespace zen
 		ZNPROPERTY(Field = 20) float maskRotation{ 0.0f };
 		/** Pattern の周期(m)。 */
 		ZNPROPERTY(Field = 21) float patternScale{ 16.0f };
+		/** 1 = 反転(盛る ⇄ 削る / 塗る → 引く / 植生 置く → 消す)。押下中の Shift と排他的論理和で効く(パネルの「消す」道具 = 反転 ON)。 */
+		ZNPROPERTY(Field = 22) uint8_t invert{ 0 };
 	};
 
 	/**

@@ -110,7 +110,7 @@ struct DebugViewPassConstants
 
     float clusterZFar;
     // ---- アセット同定ビュー(29-32)----
-    uint slotsIndex;            // スロットテーブル(8B {paramOffset, bucketIndex})の raw SRV。無効 = 情報なし
+    uint slotsIndex;            // スロットテーブル(8B {paramOffset, bucketWord})の raw SRV。無効 = 情報なし
     uint bucketCount;           // bucketMaterialInfo の有効長(0 = 情報なし = 全バケット 0 扱い)
     uint texelDensityReference; // TexelDensity: 参照テクスチャの辺長(px。実寸が読めないマテリアルの代用)
 
@@ -121,7 +121,7 @@ struct DebugViewPassConstants
 
     // バケット別マテリアル情報(C++ MeshletScene::PackBucketMaterialInfo。bit0..23 = PS DXIL dword 数 /
     // bit24 = パラメータブロックが既定レイアウト)。CB のスカラー配列は 16B ストライドへ膨らむので
-    // uint4×8 で宣言し [i>>2][i&3] で引く(32 バケット = masked 分類と同じ上限の契約)。
+    // uint4×8 で宣言し [i>>2][i&3] で引く(先頭 32 バケットだけ。デバッグ表示専用の制限で、描画の正しさには関与しない)。
     uint4 bucketMaterialInfo[8];
 
     // ---- 地形 WorldData ビュー(33)。TerrainWorldDataParams(48B)を平坦に運ぶ(C++ TerrainWorldDataGpu と同じ並び)----
@@ -844,7 +844,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         const uint2 slotRecord = LoadMeshletSlotRecord(
             gDebugViewConstants.slotsIndex, instance.slotTableOffset, MeshletMaterialSlot(header));
         const uint paramOffset = slotRecord.x;
-        const uint bucket = slotRecord.y;
+        const uint bucket = MeshletSlotBucket(slotRecord.y);
 
         if (gDebugViewConstants.mode == kDebugViewMaterialId)
         {

@@ -88,8 +88,9 @@ void CsTerrainWorldDataGen(uint3 dtid : SV_DispatchThreadID)
     precise float hzp = LoadHeightAt(x, z + 1, vzp);
     const bool hole = hxm >= kHoleHeight || hxp >= kHoleHeight || hzm >= kHoleHeight || hzp >= kHoleHeight;
 
-    RWTexture2D<float> slopeOut = (DescriptorHandle<RWTexture2D<float>>)gWorldDataGen.slopeUav;
-    RWTexture2D<float> curvOut = (DescriptorHandle<RWTexture2D<float>>)gWorldDataGen.curvatureUav;
+    // ノード層 = Texture2DArray の 1 スライスビュー(view 内 slice 0)
+    RWTexture2DArray<float> slopeOut = (DescriptorHandle<RWTexture2DArray<float>>)gWorldDataGen.slopeUav;
+    RWTexture2DArray<float> curvOut = (DescriptorHandle<RWTexture2DArray<float>>)gWorldDataGen.curvatureUav;
 
     // ---- Slope: CPU ComputeTerrainSlopeGradientSq と同じ式(境界 = 片側差分: 有効なサンプル数で割る)----
     uint slopeQ = 0;
@@ -102,7 +103,7 @@ void CsTerrainWorldDataGen(uint3 dtid : SV_DispatchThreadID)
         precise float g2 = dx * dx + dz * dz;
         slopeQ = QuantizeSlopeGradientSq(g2);
     }
-    slopeOut[dtid.xy] = float(slopeQ) / 255.0;
+    slopeOut[uint3(dtid.xy, 0)] = float(slopeQ) / 255.0;
 
     // ---- Curvature: CPU ComputeTerrainCurvature と同じ式(縁 = 線形外挿)----
     uint curvQ = 128;
@@ -118,5 +119,5 @@ void CsTerrainWorldDataGen(uint3 dtid : SV_DispatchThreadID)
         precise float qf = t * 127.0 + (t >= 0.0 ? 0.5 : -0.5);
         curvQ = uint(int(128) + int(qf));
     }
-    curvOut[dtid.xy] = float(curvQ) / 255.0;
+    curvOut[uint3(dtid.xy, 0)] = float(curvQ) / 255.0;
 }

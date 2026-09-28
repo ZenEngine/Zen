@@ -96,6 +96,63 @@ namespace ZenEditor.Placement.Recipe
     }
 
     /// <summary>焼きの結果。</summary>
+    /// <summary>
+    /// 焼き設定の記録(焼き product の隣の <c>&lt;product&gt;.bake.json</c>)。どのバイオームで焼いたかは今まで焼くたびの引数にしか無く、
+    /// エディタの自動焼き直し(地形を編集したら焼き直す)が同じ組で焼けなかった。焼くたびに書き、自動焼き直しはこれを読む。
+    /// </summary>
+    public sealed record PlacementBakeRecord
+    {
+        public const string Suffix = ".bake.json";
+        private static readonly System.Text.Json.JsonSerializerOptions Json = new() { WriteIndented = true };
+
+        /// <summary>焼いたバイオーム(仮想パス)。</summary>
+        public List<string> Biomes { get; init; } = new();
+        public int Seed { get; init; } = 1;
+        /// <summary>地形(仮想パス。null = レベルの最初の TerrainComponent)。</summary>
+        public string? Terrain { get; init; }
+
+        public static string PathFor(string productReal) => productReal + Suffix;
+
+        public void Write(string productReal) =>
+            File.WriteAllText(PathFor(productReal), System.Text.Json.JsonSerializer.Serialize(this, Json));
+
+        /// <summary>記録を読む(無い / 壊れている = null)。</summary>
+        public static PlacementBakeRecord? Load(string productReal)
+        {
+            try
+            {
+                string path = PathFor(productReal);
+                return File.Exists(path) ? System.Text.Json.JsonSerializer.Deserialize<PlacementBakeRecord>(File.ReadAllText(path)) : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// エディタの**ライブ焼き**(保存していない地形の編集を焼いてランタイムへ見せる)の入力。コンテンツは書かない:
+    /// 地形 = 呼び側がメモリ上の中身から cook した runtime 地形・出力 = Intermediate の一時 product・副作用(占有 / 根元パッチ)の
+    /// 書き戻しなし(保存時の本焼きが行う = §10 の循環を編集中に回さない)。
+    /// </summary>
+    public sealed record PlacementLiveBakeOptions
+    {
+        public string LevelPath { get; init; } = string.Empty;
+        public IReadOnlyList<string> Biomes { get; init; } = Array.Empty<string>();
+        public int Seed { get; init; } = 1;
+        /// <summary>メモリ上の地形を cook した runtime 地形(実パス)。</summary>
+        public string TerrainCookedPath { get; init; } = string.Empty;
+        /// <summary>前回の product(実パス。差分焼きの基準 = 直前のライブ焼きか、保存済みの product)。null = 全セクタ。</summary>
+        public string? PreviousProductPath { get; init; }
+        /// <summary>出力(実パス)。</summary>
+        public string OutputPath { get; init; } = string.Empty;
+        /// <summary>出力 product の AssetId(= 保存済み product と同じ = ランタイムの参照がそのまま差し替わる)。</summary>
+        public AssetId ProductId { get; init; }
+    }
+
+    public sealed record PlacementLiveBakeOutcome(string OutputPath, uint BakedSectors, uint Instances, int LayerCount);
+
     public sealed record PlacementBakeOutcome(string LevelPath, string OutputFile, string TerrainCooked, int LayerCount, uint BakedSectors,
         uint Instances, bool TerrainWritten, int RootPatches, string? BudgetPath, IReadOnlyList<PlacementBudgetOverflow> OverBudget);
 
@@ -161,36 +218,9 @@ namespace ZenEditor.Placement.Recipe
             }
             string terrainCooked = PlacementTerrainCook.CookToIntermediate(_types, _registry, _mount, terrainRecord, terrainReal, info);
 
-            // ---- レシピ(バイオームのレイヤー列)----
-            if (options.Biomes.Count == 0)
-            {
-                throw new InvalidOperationException("--biome <virtualPath[,…]> is required (Biome assets whose layers are baked).");
-            }
-            var layers = new List<PlacementLayerDefinition>();
-            for (int b = 0; b < options.Biomes.Count; b++)
-            {
-                string biomePath = options.Biomes[b];
-                if (!_mount.TryResolve(biomePath, out string biomeReal) || !File.Exists(biomeReal) || _serializer.Read(biomeReal) is not BiomeAsset biome)
-                {
-                    throw new InvalidOperationException($"Biome asset not found: {biomePath}");
-                }
-                layers.AddRange(biome.Layers);
-                info($"biome[{b}] {biomePath}: {biome.Layers.Count} layers");
-            }
-            if (layers.Count == 0)
-            {
-                throw new InvalidOperationException("The biome assets contain no placement layers.");
-            }
-            byte[] recipe = PlacementRecipeWriter.Write(layers, ResolveGraph);
-
-            // ---- 台帳(レベル拡張ブロブ)----
-            byte[]? ledger = null;
-            DocumentExtensionRecord? ledgerRecord = level.Extensions.FirstOrDefault(e => e.Kind == PlacementOverridesLevelExtension.ExtensionKind);
-            if (ledgerRecord != null && PlacementOverridesLevelExtension.Decode(ledgerRecord.Data) is { } decoded && decoded.Entries.Count > 0)
-            {
-                ledger = PlacementOverridesLevelExtension.ToBinary(decoded.Entries);
-                info($"ledger: {decoded.Entries.Count} entries");
-            }
+            // ---- レシピ(バイオームのレイヤー列)+ 台帳(レベル拡張ブロブ)----
+            (List<PlacementLayerDefinition> layers, byte[] recipe) = BuildRecipe(options.Biomes, info);
+            byte[]? ledger = BuildLedger(level, info);
 
             // ---- 出力(既存があれば AssetId を引き継ぐ = レベルの参照が壊れない。差分再焼きの前回結果にもなる)----
             string outVirtual = options.Out ?? DefaultOutputPath(options.LevelPath);
@@ -229,6 +259,8 @@ namespace ZenEditor.Placement.Recipe
                 throw new InvalidOperationException("Placement bake failed: " + NativePlacementBake.DescribeCode(code));
             }
             File.Move(tempOut, outReal, overwrite: true);
+            // 焼き設定の記録(エディタの自動焼き直しが同じ組で焼く)。
+            new PlacementBakeRecord { Biomes = options.Biomes.ToList(), Seed = options.Seed, Terrain = options.Terrain }.Write(outReal);
             if (options.Region is { } r && previous != null)
             {
                 info($"region bake: sectors {r} ({bakedSectors} sectors baked incl. phase-B dependents)");
@@ -255,6 +287,107 @@ namespace ZenEditor.Placement.Recipe
             }
             return new PlacementBakeOutcome(options.LevelPath, outReal, terrainCooked, layers.Count, bakedSectors, instances,
                 terrainWritten, rootPatchCount, budgetPath, overBudget);
+        }
+
+        /// <summary>
+        /// ライブ焼き(<see cref="PlacementLiveBakeOptions"/>)。前回 product があれば差分再焼き(入力が変わったセクタ + 相 B 近傍だけ)。
+        /// レベルは台帳(置き換え / 削除 / 固定)を読むためだけに**保存済み**を読む。バイオームも保存済みを読む(編集中のバイオームは保存で効く)。
+        /// </summary>
+        public PlacementLiveBakeOutcome RunLive(PlacementLiveBakeOptions options, Action<string> info)
+        {
+            if (!NativePlacementBake.IsAvailable(out string? nativeError))
+            {
+                throw new InvalidOperationException(nativeError);
+            }
+            if (!_mount.TryResolve(options.LevelPath, out string levelReal) || string.IsNullOrEmpty(levelReal) || !File.Exists(levelReal)
+                || _serializer.Read(levelReal) is not EntityAsset level)
+            {
+                throw new InvalidOperationException($"Level asset not found: {options.LevelPath}");
+            }
+            (List<PlacementLayerDefinition> layers, byte[] recipe) = BuildRecipe(options.Biomes, info);
+            byte[]? ledger = BuildLedger(level, info);
+            string tempDir = Path.GetDirectoryName(options.OutputPath) ?? Path.Combine(EditorPaths.IntermediateDir, "PlacementLive");
+            Directory.CreateDirectory(tempDir);
+            string stem = Path.GetFileNameWithoutExtension(options.OutputPath);
+            string recipePath = Path.Combine(tempDir, stem + ".plrc");
+            string ledgerPath = Path.Combine(tempDir, stem + ".plov");
+            File.WriteAllBytes(recipePath, recipe);
+            if (ledger != null)
+            {
+                File.WriteAllBytes(ledgerPath, ledger);
+            }
+            string? previous = options.PreviousProductPath != null && File.Exists(options.PreviousProductPath) ? options.PreviousProductPath : null;
+            string tempOut = options.OutputPath + ".baking";
+            try
+            {
+                int code = NativePlacementBake.ZenBakePlacement(recipePath, options.TerrainCookedPath, ledger != null ? ledgerPath : null, previous,
+                    tempOut, null, NativePlacementBake.GuidBytes(options.ProductId), (uint)options.Seed, previous == null ? 1 : 0,
+                    out uint bakedSectors, out uint instances, null, 0, 0, -1, -1);
+                if (code != 0)
+                {
+                    throw new InvalidOperationException("Placement bake failed: " + NativePlacementBake.DescribeCode(code));
+                }
+                File.Move(tempOut, options.OutputPath, overwrite: true);
+                return new PlacementLiveBakeOutcome(options.OutputPath, bakedSectors, instances, layers.Count);
+            }
+            finally
+            {
+                TryDelete(recipePath);
+                TryDelete(ledgerPath);
+                TryDelete(tempOut);
+            }
+        }
+
+        private (List<PlacementLayerDefinition> Layers, byte[] Recipe) BuildRecipe(IReadOnlyList<string> biomes, Action<string> info)
+        {
+            if (biomes.Count == 0)
+            {
+                throw new InvalidOperationException("--biome <virtualPath[,…]> is required (Biome assets whose layers are baked).");
+            }
+            var layers = new List<PlacementLayerDefinition>();
+            for (int b = 0; b < biomes.Count; b++)
+            {
+                string biomePath = biomes[b];
+                if (!_mount.TryResolve(biomePath, out string biomeReal) || !File.Exists(biomeReal) || _serializer.Read(biomeReal) is not BiomeAsset biome)
+                {
+                    throw new InvalidOperationException($"Biome asset not found: {biomePath}");
+                }
+                layers.AddRange(biome.Layers);
+                info($"biome[{b}] {biomePath}: {biome.Layers.Count} layers");
+            }
+            if (layers.Count == 0)
+            {
+                throw new InvalidOperationException("The biome assets contain no placement layers.");
+            }
+            return (layers, PlacementRecipeWriter.Write(layers, ResolveGraph));
+        }
+
+        private static byte[]? BuildLedger(EntityAsset level, Action<string> info)
+        {
+            DocumentExtensionRecord? ledgerRecord = level.Extensions.FirstOrDefault(e => e.Kind == PlacementOverridesLevelExtension.ExtensionKind);
+            if (ledgerRecord != null && PlacementOverridesLevelExtension.Decode(ledgerRecord.Data) is { } decoded && decoded.Entries.Count > 0)
+            {
+                info($"ledger: {decoded.Entries.Count} entries");
+                return PlacementOverridesLevelExtension.ToBinary(decoded.Entries);
+            }
+            return null;
+        }
+
+        private static void TryDelete(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
         }
 
         /// <summary>

@@ -28,6 +28,7 @@ import ZnShaders.Core.Math;
 import ZnShaders.Shading.Brdf;
 import ZnShaders.Shading.Subsurface;
 import ZnShaders.Shading.Foliage;
+import ZnShaders.Shading.SpecularAa;
 
 // ---- G-Buffer0 alpha 符号化(8bit UNORM・sRGB なし = 中間値は生じない)----
 public static const float kClearCoatAlpha = 192.0 / 255.0;
@@ -46,6 +47,16 @@ public float EncodeShadingModelGBufferAlpha(float subsurfaceThickness, float fol
         return kClearCoatAlpha;
     }
     return EncodeShadingModelGBufferAlpha(subsurfaceThickness, foliageTranslucency);
+}
+
+// ---- 幾何スペキュラ AA(SpecularAa.slang)をコートの粗さにも掛ける ----
+// コートは粗さがごく小さいのが普通(塗装・ニス)= スペキュラのちらつきが最も出やすい層なので、下地と同じ
+// 法線の微分で粗さを広げる(コート面の法線は補間頂点法線 = 下地の AA と同じ入力)。x(量)はそのまま。
+// 非コート(x < 0)は EncodeGBufferRoughnessMetallic が b/a を 0 にするので、ここでは区別しない
+// (既定の生成マテリアルは x が定数 -1 = 呼び出し側で畳まれる)。
+public float2 FilterClearCoatGeometric(float2 clearCoat, float3 normalDdx, float3 normalDdy, float strength)
+{
+    return float2(clearCoat.x, FilterRoughnessGeometric(clearCoat.y, normalDdx, normalDdy, strength));
 }
 
 // ---- G-Buffer2(RGBA8)符号化: r = roughness / g = metallic / b = clearCoat / a = clearCoatRoughness ----

@@ -520,6 +520,7 @@ static_assert(offsetof(::zen::TerrainBrushToolMsg, buildup) == 52, "product layo
 static_assert(offsetof(::zen::TerrainBrushToolMsg, shape) == 56, "product layout drift: TerrainBrushToolMsg.shape");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, maskRotation) == 60, "product layout drift: TerrainBrushToolMsg.maskRotation");
 static_assert(offsetof(::zen::TerrainBrushToolMsg, patternScale) == 64, "product layout drift: TerrainBrushToolMsg.patternScale");
+static_assert(offsetof(::zen::TerrainBrushToolMsg, invert) == 68, "product layout drift: TerrainBrushToolMsg.invert");
 
 static_assert(sizeof(::zen::TerrainBrushMaskMsg) == 16, "product layout drift: TerrainBrushMaskMsg");
 static_assert(alignof(::zen::TerrainBrushMaskMsg) == 4, "product layout drift: TerrainBrushMaskMsg");

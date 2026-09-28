@@ -62,36 +62,13 @@ namespace zen
 			}
 		};
 
-		// カーソル UV → 近平面点 / ワールドレイ(AssetPlacementSubsystem と同形。TAA ジッタ前の viewProj)。
-		Vector3f NearWorldFromUv(const Matrix44f& invViewProj, float u, float v)
-		{
-			const float ndcX{ u * 2.0f - 1.0f };
-			const float ndcY{ 1.0f - v * 2.0f };
-			float m[16];
-			std::memcpy(m, &invViewProj, sizeof(m));
-			const float hx{ m[0] * ndcX + m[4] * ndcY + m[8] + m[12] };
-			const float hy{ m[1] * ndcX + m[5] * ndcY + m[9] + m[13] };
-			const float hz{ m[2] * ndcX + m[6] * ndcY + m[10] + m[14] };
-			const float hw{ m[3] * ndcX + m[7] * ndcY + m[11] + m[15] };
-			const float invW{ (std::abs(hw) > 1.0e-12f) ? (1.0f / hw) : 0.0f };
-			return Vector3f{ hx * invW, hy * invW, hz * invW };
-		}
-
+		// カーソル UV → ワールドレイ(TAA ジッタ前の viewProj。ViewRayFromUv)。
 		void RayFromUv(const Matrix44f& invViewProj, const CameraState& camera, float u, float v, Vector3f& outOrigin, Vector3f& outDir)
 		{
-			const Vector3f nearWorld{ NearWorldFromUv(invViewProj, u, v) };
-			if (camera.projection == CameraProjection::Orthographic)
-			{
-				const Vector3f forward{ camera.Forward() };
-				const Vector3f offset{ nearWorld - camera.position };
-				outOrigin = camera.position + offset - forward * Vector3f::Dot(offset, forward);
-				outDir = forward;
-				return;
-			}
-			outOrigin = camera.position;
-			const Vector3f dir{ nearWorld - camera.position };
-			const float length{ dir.Length() };
-			outDir = (length > 1.0e-8f) ? dir * (1.0f / length) : Vector3f{ 0.0f, 0.0f, -1.0f };
+			const ViewRay ray{ ViewRayFromUv(invViewProj, camera.position, camera.Forward(),
+				camera.projection == CameraProjection::Orthographic, u, v) };
+			outOrigin = ray.origin;
+			outDir = ray.direction;
 		}
 	}
 
@@ -116,10 +93,25 @@ namespace zen
 		builder.Required<SceneSyncSubsystem>(); // 選択中の地形を対象にする
 	}
 
+	bool TerrainBrushSubsystem::CanAdoptTerrainGeneration(const EntityHandle id) const
+	{
+		if (!_sessionActive || _terrainEntity != id)
+		{
+			return _erosionEntity != id || !_erosionActive;
+		}
+		// ストローク中(ドラッグ)/ UploadDelta 後の読み戻し待ち / WorldData ペイント中 / 侵食ベイク中 = 未確定の編集がある。
+		return !_wasDragging && _pendingReadbackFrames == 0 && !_paintStroke && !(_erosionActive && _erosionEntity == id);
+	}
+
 	void TerrainBrushSubsystem::Initialize(EditorSubsystemCollection& collection)
 	{
 		_link = &collection.GetRequired<EditorLinkSubsystem>();
 		_sceneSync = &collection.GetRequired<SceneSyncSubsystem>();
+		_adoption = _world.Subsystems().Get<WorldTerrainGenerationAdoption>();
+		if (_adoption != nullptr)
+		{
+			_adoption->RegisterConsumer(*this);
+		}
 		EditorMessageDispatcher& messages{ _link->Messages() };
 		messages.Register<TerrainBrushToolMsg>(
 			[this](const TerrainBrushToolMsg& msg, const ProductView<TerrainBrushToolMsg>&)
@@ -127,6 +119,7 @@ namespace zen
 				const bool wasEnabled{ _tool.enabled };
 				_tool.enabled = msg.enabled != 0;
 				_tool.canWrite = msg.canWrite != 0;
+				_tool.invert = msg.invert != 0;
 				_tool.flattenFromStart = msg.flattenFromStart != 0;
 				_tool.layerId = msg.layerId;
 				_tool.target = msg.target;
@@ -282,6 +275,11 @@ namespace zen
 	void TerrainBrushSubsystem::Deinitialize()
 	{
 		_tickScheduler.Unregister(_updateTick);
+		if (_adoption != nullptr)
+		{
+			_adoption->UnregisterConsumer(*this);
+			_adoption = nullptr;
+		}
 		if (_erosionActive)
 		{
 			_renderBinding.Scene().GetTerrainErosionBake().End();
@@ -336,13 +334,14 @@ namespace zen
 			{
 				continue;
 			}
-			const TerrainRenderResource* resource{ _renderBinding.Bridge().ResolveTerrain(*terrain) };
+			// 参照だけ(生成しない): GPU 実体は地形 binder の Sync が現行世代で作る。まだ無い / 旧世代 = 次のフレームで張る。
+			const TerrainRenderResource* resource{ _renderBinding.Bridge().FindTerrain(*terrain) };
 			if (resource == nullptr)
 			{
 				continue;
 			}
 			const Span<const float> heights{ terrain->PhysicsHeights() };
-			if (!session.Begin(*resource, heights, _tool.params.heightAlpha, _tool.params.heightUnit))
+			if (!session.Begin(_renderBinding.Bridge().HoldTerrain(*resource), heights, _tool.params.heightAlpha, _tool.params.heightUnit))
 			{
 				return false;
 			}
@@ -400,7 +399,7 @@ namespace zen
 		{
 			return 0;
 		}
-		const TerrainRenderResource* resource{ _renderBinding.Bridge().ResolveTerrain(*terrain) };
+		const TerrainRenderResource* resource{ _renderBinding.Bridge().FindTerrain(*terrain) };
 		return resource != nullptr ? resource->Serial() : 0;
 	}
 
@@ -604,7 +603,7 @@ namespace zen
 				{
 					continue;
 				}
-				const TerrainRenderResource* resource{ _renderBinding.Bridge().ResolveTerrain(*terrain) };
+				const TerrainRenderResource* resource{ _renderBinding.Bridge().FindTerrain(*terrain) };
 				if (resource == nullptr)
 				{
 					continue;
@@ -612,7 +611,7 @@ namespace zen
 				_erosionEntity = entity.GetId();
 				_erosionTerrainGuid = component->Terrain().GetResourceId();
 				_erosionTerrainSerial = resource->Serial();
-				started = bake.Begin(*resource, terrain->PhysicsHeights(), _erosionParams, _erosionHeightUnit);
+				started = bake.Begin(_renderBinding.Bridge().HoldTerrain(*resource), terrain->PhysicsHeights(), _erosionParams, _erosionHeightUnit);
 				break;
 			}
 			if (!started)
@@ -838,7 +837,8 @@ namespace zen
 			{
 				// 押した時点で書けるかを決め、離すまで変えない(途中で書けるようになっても途中から彫り始めない)。
 				_strokeBlocked = !CanStartStroke();
-				_strokeInvert = _client.IsToolInvertHeld();
+				// 反転 = 押下中の Shift XOR ブラシの「反転」(パネルの「消す」道具)。押した時点で決めて離すまで変えない。
+				_strokeInvert = _client.IsToolInvertHeld() != _tool.invert;
 				// WorldData ペイント(§13.5): 押した時点の target/ブラシ値で 1 ストローク。彫らずにスタンプをエディタへ返す。
 				_paintStroke = _tool.target != 0 && !_strokeBlocked;
 				if (_paintStroke)
@@ -954,7 +954,7 @@ namespace zen
 		Entity* entity{ _world.GetEntity(entityId) };
 		const TerrainComponent* component{ entity != nullptr ? entity->FindComponentByType<TerrainComponent>() : nullptr };
 		const ResTerrain* terrain{ component != nullptr ? component->Terrain().Get() : nullptr };
-		return terrain != nullptr && terrain->IsLoaded() && _renderBinding.Bridge().ResolveTerrain(*terrain) != nullptr;
+		return terrain != nullptr && terrain->IsLoaded() && _renderBinding.Bridge().FindTerrain(*terrain) != nullptr;
 	}
 
 	bool TerrainBrushSubsystem::SessionMatchesTool() const noexcept
@@ -1110,7 +1110,7 @@ namespace zen
 			{
 				continue;
 			}
-			const TerrainRenderResource* resource{ _renderBinding.Bridge().ResolveTerrain(*terrain) };
+			const TerrainRenderResource* resource{ _renderBinding.Bridge().FindTerrain(*terrain) };
 			if (resource == nullptr)
 			{
 				continue;

@@ -4,6 +4,7 @@
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/TerrainCut.h>
 #include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRenderer/TerrainGenerationRef.h>
 #include <ZnRenderer/TerrainSurfaceComposeRef.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -49,6 +50,7 @@ namespace zen
 	struct TerrainInstance final
 	{
 		const TerrainRenderResource* terrain{ nullptr }; // 非所有(RenderTerrainSystem が所有)
+		TerrainGenerationRef hold{};                     // 使っている世代の保持(ResourceGenerationSwap.md §2.6。空 = 所有者管理)
 		Matrix44f transform{ Matrix44f::Identity };      // 地形原点の配置(MVP: 平行移動のみ想定)
 		uint32_t pickingId{ 0 };
 		float lodDistanceScale{ 1.0f };
@@ -92,7 +94,14 @@ namespace zen
 		TerrainFeature(const TerrainFeature&) = delete;
 		TerrainFeature& operator=(const TerrainFeature&) = delete;
 
+		/** 保持なしで取得(テスト / 実体の寿命を呼び側が管理する場合)。 */
 		[[nodiscard]] TerrainHandle Acquire(const TerrainRenderResource& terrain, const Matrix44f& transform,
+			uint32_t pickingId, float lodDistanceScale);
+		/**
+		* 世代を保持して取得(通常経路 = binder)。hold が空なら無効 handle。インスタンスが生きている間その世代は
+		* 破棄されない(Release / ReleaseAllFor で手放す)。
+		*/
+		[[nodiscard]] TerrainHandle Acquire(TerrainGenerationRef hold, const Matrix44f& transform,
 			uint32_t pickingId, float lodDistanceScale);
 		void SetTransform(TerrainHandle handle, const Matrix44f& transform);
 		void SetLodDistanceScale(TerrainHandle handle, float scale);

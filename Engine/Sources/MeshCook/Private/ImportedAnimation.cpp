@@ -1,6 +1,7 @@
 #include <ZnMeshCook/ImportedAnimation.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Math/Quaternion.h>
 
 #include <cmath>
 #include <cstring>
@@ -89,30 +90,14 @@ namespace zen
 			return ReadAssetBulkChunk(path, header->bulkChunks[0], outBlob);
 		}
 
-		//--- 素の float quat ヘルパ(ヨー分解用。列ベクトル規約: R(AnimQMul(a,b)) = R(a)·R(b))。
-		//    Fbx2Asset の抽出コードと同じ式(移設)= 旧ツール出力とビット一致の抽出結果になる。---
-		struct AnimQuat final { float x, y, z, w; };
-
-		[[nodiscard]] AnimQuat AnimQMul(const AnimQuat& a, const AnimQuat& b) noexcept
+		//--- 焼いた float 配列 ⇔ Quaternion(ヨー分解用。列ベクトル規約: R(a·b) = R(a)·R(b))---
+		[[nodiscard]] Quaternion AnimLoadQuat(const float* p) noexcept { return Quaternion{ p[0], p[1], p[2], p[3] }; }
+		void AnimStoreQuat(float* p, const Quaternion& q) noexcept { p[0] = q.GetX(); p[1] = q.GetY(); p[2] = q.GetZ(); p[3] = q.GetW(); }
+		/** q のヨー成分(Y 軸まわり)だけを取り出して正規化。退化(x/z 純回転で y=w=0)は Identity。 */
+		[[nodiscard]] Quaternion AnimYawOf(const Quaternion& q) noexcept
 		{
-			return AnimQuat{
-				a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-				a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-				a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-				a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
+			return Quaternion{ 0.0f, q.GetY(), 0.0f, q.GetW() }.NormalizedOr(Quaternion::Identity);
 		}
-		[[nodiscard]] AnimQuat AnimQConjugate(const AnimQuat& q) noexcept { return AnimQuat{ -q.x, -q.y, -q.z, q.w }; }
-		[[nodiscard]] AnimQuat AnimQNormalize(const AnimQuat& q) noexcept
-		{
-			const float length{ std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w) };
-			if (length < 1e-8f)
-			{
-				return AnimQuat{ 0.0f, 0.0f, 0.0f, 1.0f };
-			}
-			return AnimQuat{ q.x / length, q.y / length, q.z / length, q.w / length };
-		}
-		[[nodiscard]] AnimQuat AnimLoadQuat(const float* p) noexcept { return AnimQuat{ p[0], p[1], p[2], p[3] }; }
-		void AnimStoreQuat(float* p, const AnimQuat& q) noexcept { p[0] = q.x; p[1] = q.y; p[2] = q.z; p[3] = q.w; }
 	}
 
 	//==================================================================
@@ -284,8 +269,7 @@ namespace zen
 		const size_t sample0{ static_cast<size_t>(rootJoint) };
 		const float baseX{ clip.translations[sample0 * 3 + 0] };
 		const float baseZ{ clip.translations[sample0 * 3 + 2] };
-		const AnimQuat q0{ AnimLoadQuat(clip.rotations.data() + sample0 * 4) };
-		const AnimQuat yaw0{ AnimQNormalize(AnimQuat{ 0.0f, q0.y, 0.0f, q0.w }) };
+		const Quaternion yaw0{ AnimYawOf(AnimLoadQuat(clip.rotations.data() + sample0 * 4)) };
 		for (uint32_t frame = 0; frame < clip.frameCount; ++frame)
 		{
 			const size_t sample{ static_cast<size_t>(frame) * jointCount + rootJoint };
@@ -293,10 +277,9 @@ namespace zen
 			const float dz{ clip.translations[sample * 3 + 2] - baseZ };
 			const float horizontal{ std::sqrt(dx * dx + dz * dz) };
 			maxHorizontal = horizontal > maxHorizontal ? horizontal : maxHorizontal;
-			const AnimQuat q{ AnimLoadQuat(clip.rotations.data() + sample * 4) };
-			const AnimQuat yaw{ AnimQNormalize(AnimQuat{ 0.0f, q.y, 0.0f, q.w }) };
-			const AnimQuat deltaYaw{ AnimQMul(AnimQConjugate(yaw0), yaw) };
-			maxYawDeviation = std::abs(deltaYaw.y) > maxYawDeviation ? std::abs(deltaYaw.y) : maxYawDeviation;
+			const Quaternion yaw{ AnimYawOf(AnimLoadQuat(clip.rotations.data() + sample * 4)) };
+			const Quaternion deltaYaw{ yaw0.Conjugated() * yaw };
+			maxYawDeviation = std::abs(deltaYaw.GetY()) > maxYawDeviation ? std::abs(deltaYaw.GetY()) : maxYawDeviation;
 		}
 		if (!(maxHorizontal > 0.01f || maxYawDeviation > 0.005f))
 		{
@@ -306,15 +289,15 @@ namespace zen
 		for (uint32_t frame = 0; frame < clip.frameCount; ++frame)
 		{
 			const size_t sample{ static_cast<size_t>(frame) * jointCount + rootJoint };
-			const AnimQuat q{ AnimLoadQuat(clip.rotations.data() + sample * 4) };
-			const AnimQuat yaw{ AnimQNormalize(AnimQuat{ 0.0f, q.y, 0.0f, q.w }) };
-			const AnimQuat rest{ AnimQMul(AnimQConjugate(yaw), q) }; // q = yaw · rest
+			const Quaternion q{ AnimLoadQuat(clip.rotations.data() + sample * 4) };
+			const Quaternion yaw{ AnimYawOf(q) };
+			const Quaternion rest{ yaw.Conjugated() * q }; // q = yaw · rest
 
 			AnimRootMotionKey& key{ clip.rootMotion[frame] };
 			key.translationX = clip.translations[sample * 3 + 0];
 			key.translationY = 0.0f;
 			key.translationZ = clip.translations[sample * 3 + 2];
-			key.rotationX = yaw.x; key.rotationY = yaw.y; key.rotationZ = yaw.z; key.rotationW = yaw.w;
+			key.rotationX = yaw.GetX(); key.rotationY = yaw.GetY(); key.rotationZ = yaw.GetZ(); key.rotationW = yaw.GetW();
 
 			// ポーズ側からは水平移動+ヨーを除去(in-place)。
 			clip.translations[sample * 3 + 0] = 0.0f;
@@ -380,9 +363,9 @@ namespace zen
 				const AnimRootMotionKey& key{ cooked.rootMotion[frame] };
 				out.translations[sample * 3 + 0] = key.translationX;
 				out.translations[sample * 3 + 2] = key.translationZ;
-				const AnimQuat yaw{ key.rotationX, key.rotationY, key.rotationZ, key.rotationW };
-				const AnimQuat rest{ AnimLoadQuat(out.rotations.data() + sample * 4) };
-				AnimStoreQuat(out.rotations.data() + sample * 4, AnimQMul(yaw, rest));
+				const Quaternion yaw{ key.rotationX, key.rotationY, key.rotationZ, key.rotationW };
+				const Quaternion rest{ AnimLoadQuat(out.rotations.data() + sample * 4) };
+				AnimStoreQuat(out.rotations.data() + sample * 4, yaw * rest);
 			}
 		}
 		return out;

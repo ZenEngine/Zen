@@ -237,8 +237,8 @@ public uint LoadTerrainMaterialId(uint selfSrv, uint negXSrv, uint posXSrv, uint
     {
         return 0; // ID マップ無し = 層 0
     }
-    Texture2D<float> idMap = (DescriptorHandle<Texture2D<float>>)srv;
-    return uint(round(idMap.Load(int3(clamp(x, 0, last), clamp(z, 0, last), 0)) * 255.0));
+    Texture2DArray<float> idMap = (DescriptorHandle<Texture2DArray<float>>)srv; // ノード層 = Texture2DArray の 1 スライスビュー
+    return uint(round(idMap.Load(int4(clamp(x, 0, last), clamp(z, 0, last), 0, 0)) * 255.0));
 }
 
 /**

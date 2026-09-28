@@ -36,6 +36,29 @@ namespace zen
 	{
 	}
 
+	namespace
+	{
+		/** 永続 LUT(透過率 / 多重散乱)の定常状態。書いたグラフも読むだけのグラフも、終わりにここへ戻す。 */
+		constexpr rhi::PipelineAccess kStaticLutSteadyAccess{ rhi::PipelineAccess::SrvCompute };
+
+		/**
+		* 透過率 LUT と多重散乱 LUT の入力 = 定数からビュー・カメラ・太陽・画面に依存する欄を 0 にしたバイト列。
+		* 2 つの LUT のシェーダ(SkyTransmittanceLut / SkyMultiScatteringLut)はこれ以外を読まない
+		* (多重散乱 LUT は太陽天頂角を LUT の軸として全方向ぶん積分し、照度 1 で作る)。
+		* 定数に欄が増えたときは、既定で key に入る(= 作り直しが増える側に倒れる。取りこぼして古い LUT を使う側には倒れない)。
+		*/
+		[[nodiscard]] shadergen::SkyAtmosphereConstants StaticLutKeyOf(const shadergen::SkyAtmosphereConstants& atmosphere) noexcept
+		{
+			shadergen::SkyAtmosphereConstants key{ atmosphere };
+			std::memset(&key.skyInvViewProjCol0, 0, sizeof(Matrix44f)); // 列 0..3 は連続(AddPasses の static_assert と同じ前提)
+			key.cameraPosKm = Vector3f{ 0.0f, 0.0f, 0.0f };
+			key.sunDirection = Vector3f{ 0.0f, 0.0f, 0.0f };
+			key.sunIlluminance = Vector3f{ 0.0f, 0.0f, 0.0f };
+			key.screenResolution = Vector2f{ 0.0f, 0.0f };
+			return key;
+		}
+	}
+
 	SkyAtmosphereRenderer::Output SkyAtmosphereRenderer::AddPasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
 		const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view,
 		const RGTextureHandle sceneColor, const RGTextureHandle sceneDepth)
@@ -64,14 +87,12 @@ namespace zen
 		// (計測: 位相平均 136〜147、r.AA 0 で消失)。
 		const Matrix44f skyInvViewProjUnjittered{ skyFromWorld * view.UnjitteredViewProj().InverseFast() };
 
-		// カメラ位置は view 行列の逆の平行移動列(列優先: 要素 12..14)から取り、スカイ空間へ変換する。
-		const Matrix44f worldFromView{ view.WorldToView().InverseFast() };
-		float worldFromViewM[16];
-		std::memcpy(worldFromViewM, &worldFromView, sizeof(worldFromViewM));
+		// カメラ位置をスカイ空間(km・Y/Z 入替)へ変換する。
+		const Vector3f cameraPosWs{ view.CameraPosition() };
 		atmosphere.cameraPosKm = Vector3f{
-			worldFromViewM[12] * km,
-			-worldFromViewM[14] * km,
-			worldFromViewM[13] * km + params.bottomRadiusKm };
+			cameraPosWs.GetX() * km,
+			-cameraPosWs.GetZ() * km,
+			cameraPosWs.GetY() * km + params.bottomRadiusKm };
 
 		// 太陽方向とイルミナンス。既定はシーン先頭の DirectionalLight に連動する(方向 = 進行方向の逆、
 		// イルミナンス = 色 × 強度)。シーンライティングと空が1つのノブで整合する。
@@ -133,7 +154,20 @@ namespace zen
 			static_cast<float>(SkyAtmosphereFeature::kSkyViewLutHeight) };
 		atmosphere.multiScatteringLutRes = static_cast<float>(SkyAtmosphereFeature::kMultiScatteringLutRes);
 
-		// ---- LUT(トランジェント・毎フレーム再生成)。すべて RGBA16F、CS 書き込み → 後段で SRV。 ----
+		// ---- ビュー非依存の LUT(透過率 / 多重散乱)= シーンの永続テクスチャ。大気の組成が変わったときだけ積む
+		//      (全ビュー・全フレームで共有)。「積んだ」の確定はグラフの実行後(AddPostExecute + WasWritten)=
+		//      Compile だけで捨てられたグラフ・カリングされたパスの分は、次のビュー / フレームが積み直す。 ----
+		sky.EnsureStaticLutTextures();
+		const shadergen::SkyAtmosphereConstants staticLutKey{ StaticLutKeyOf(atmosphere) };
+		const Span<const std::byte> staticLutKeyBytes{ reinterpret_cast<const std::byte*>(&staticLutKey), sizeof(staticLutKey) };
+		const bool rebuildStaticLuts{ !sky.StaticLutsUpToDate(staticLutKeyBytes) };
+		const rhi::PipelineAccess staticLutCurrent{ sky.StaticLutsInitialized() ? kStaticLutSteadyAccess : rhi::PipelineAccess::Undefined };
+		const RGTextureHandle transmittanceLut{ graph.ImportTexture(u8"SkyTransmittanceLut", sky.TransmittanceLutTexture(),
+			_device.GetTextureDesc(sky.TransmittanceLutTexture()), staticLutCurrent, kStaticLutSteadyAccess) };
+		const RGTextureHandle multiScatteringLut{ graph.ImportTexture(u8"SkyMultiScatteringLut", sky.MultiScatteringLutTexture(),
+			_device.GetTextureDesc(sky.MultiScatteringLutTexture()), staticLutCurrent, kStaticLutSteadyAccess) };
+
+		// ---- ビュー依存の LUT(トランジェント・ビューごと・毎フレーム)。RGBA16F、CS 書き込み → 後段で SRV。 ----
 		const auto makeLut = [&](const char8_t* name, uint32_t width, uint32_t height) -> RGTextureHandle
 		{
 			rhi::TextureDesc desc{};
@@ -143,10 +177,6 @@ namespace zen
 			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 			return graph.CreateTexture(name, desc);
 		};
-		const RGTextureHandle transmittanceLut{ makeLut(u8"SkyTransmittanceLut",
-			SkyAtmosphereFeature::kTransmittanceLutWidth, SkyAtmosphereFeature::kTransmittanceLutHeight) };
-		const RGTextureHandle multiScatteringLut{ makeLut(u8"SkyMultiScatteringLut",
-			SkyAtmosphereFeature::kMultiScatteringLutRes, SkyAtmosphereFeature::kMultiScatteringLutRes) };
 		const RGTextureHandle skyViewLut{ makeLut(u8"SkyViewLut",
 			SkyAtmosphereFeature::kSkyViewLutWidth, SkyAtmosphereFeature::kSkyViewLutHeight) };
 
@@ -166,49 +196,62 @@ namespace zen
 			RGTextureSRV multiScattering{};
 		};
 
-		// ---- 透過率 LUT(8x8 スレッドグループ)。 ----
-		(void)graph.AddComputePass<SkyLutPassData>(
-			u8"SkyTransmittanceLut",
-			[&](ComputePassBuilder& builder, SkyLutPassData& passData)
-			{
-				passData.output = builder.Write(graph.CreateUAV(transmittanceLut));
-			},
-			[device = &_device, pipeline = sky.TransmittanceLutPipeline(), atmosphere](
-				const RenderGraphRegistry& registry, const SkyLutPassData& passData, rhi::CommandContext& commandContext)
-			{
-				// パス定数(b2)。SkyTransmittanceLut.slang の SkyTransmittanceLutPassConstants の生成ミラー。
-				shadergen::gSkyTransmittanceConstantsCB constants{};
-				constants.atmosphere = atmosphere;
-				constants.outputUavIndex = registry.GetUavIndex(passData.output);
-				commandContext.SetPipeline(pipeline);
-				UploadPassConstants(*device, commandContext, constants);
-				commandContext.Dispatch(
-					(SkyAtmosphereFeature::kTransmittanceLutWidth + 7) / 8,
-					(SkyAtmosphereFeature::kTransmittanceLutHeight + 7) / 8, 1);
-			});
+		if (rebuildStaticLuts)
+		{
+			// ---- 透過率 LUT(8x8 スレッドグループ)。 ----
+			(void)graph.AddComputePass<SkyLutPassData>(
+				u8"SkyTransmittanceLut",
+				[&](ComputePassBuilder& builder, SkyLutPassData& passData)
+				{
+					passData.output = builder.Write(graph.CreateUAV(transmittanceLut));
+				},
+				[device = &_device, pipeline = sky.TransmittanceLutPipeline(), atmosphere](
+					const RenderGraphRegistry& registry, const SkyLutPassData& passData, rhi::CommandContext& commandContext)
+				{
+					// パス定数(b2)。SkyTransmittanceLut.slang の SkyTransmittanceLutPassConstants の生成ミラー。
+					shadergen::gSkyTransmittanceConstantsCB constants{};
+					constants.atmosphere = atmosphere;
+					constants.outputUavIndex = registry.GetUavIndex(passData.output);
+					commandContext.SetPipeline(pipeline);
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.Dispatch(
+						(SkyAtmosphereFeature::kTransmittanceLutWidth + 7) / 8,
+						(SkyAtmosphereFeature::kTransmittanceLutHeight + 7) / 8, 1);
+				});
 
-		// ---- 多重散乱 LUT(1 テクセル = 1 グループ、Z 64 方向を groupshared で合算)。 ----
-		(void)graph.AddComputePass<SkyLutPassData>(
-			u8"SkyMultiScatteringLut",
-			[&](ComputePassBuilder& builder, SkyLutPassData& passData)
-			{
-				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
-				passData.output = builder.Write(graph.CreateUAV(multiScatteringLut));
-			},
-			[device = &_device, pipeline = sky.MultiScatteringLutPipeline(), atmosphere](
-				const RenderGraphRegistry& registry, const SkyLutPassData& passData, rhi::CommandContext& commandContext)
-			{
-				// パス定数(b2)。SkyMultiScatteringLut.slang の SkyMultiScatteringLutPassConstants の生成ミラー。
-				shadergen::gSkyMultiScatteringConstantsCB constants{};
-				constants.atmosphere = atmosphere;
-				constants.transmittanceLutIndex = registry.GetSrvIndex(passData.transmittance);
-				constants.outputUavIndex = registry.GetUavIndex(passData.output);
-				commandContext.SetPipeline(pipeline);
-				UploadPassConstants(*device, commandContext, constants);
-				commandContext.Dispatch(
-					SkyAtmosphereFeature::kMultiScatteringLutRes,
-					SkyAtmosphereFeature::kMultiScatteringLutRes, 1);
-			});
+			// ---- 多重散乱 LUT(1 テクセル = 1 グループ、Z 64 方向を groupshared で合算)。 ----
+			(void)graph.AddComputePass<SkyLutPassData>(
+				u8"SkyMultiScatteringLut",
+				[&](ComputePassBuilder& builder, SkyLutPassData& passData)
+				{
+					passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
+					passData.output = builder.Write(graph.CreateUAV(multiScatteringLut));
+				},
+				[device = &_device, pipeline = sky.MultiScatteringLutPipeline(), atmosphere](
+					const RenderGraphRegistry& registry, const SkyLutPassData& passData, rhi::CommandContext& commandContext)
+				{
+					// パス定数(b2)。SkyMultiScatteringLut.slang の SkyMultiScatteringLutPassConstants の生成ミラー。
+					shadergen::gSkyMultiScatteringConstantsCB constants{};
+					constants.atmosphere = atmosphere;
+					constants.transmittanceLutIndex = registry.GetSrvIndex(passData.transmittance);
+					constants.outputUavIndex = registry.GetUavIndex(passData.output);
+					commandContext.SetPipeline(pipeline);
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.Dispatch(
+						SkyAtmosphereFeature::kMultiScatteringLutRes,
+						SkyAtmosphereFeature::kMultiScatteringLutRes, 1);
+				});
+
+			// 実行されて両方が書かれたときだけ確定する(書いた内容 = この key。以後のビュー / フレームは読むだけ)。
+			const uint64_t generation{ sky.BeginStaticLutBuild(staticLutKeyBytes) };
+			graph.AddPostExecute([skyFeature = &sky, generation, transmittanceLut, multiScatteringLut](const RenderGraph& executed)
+				{
+					if (executed.WasWritten(transmittanceLut) && executed.WasWritten(multiScatteringLut))
+					{
+						skyFeature->CommitStaticLuts(generation);
+					}
+				});
+		}
 
 		// ---- SkyView LUT(8x8 スレッドグループ)。 ----
 		(void)graph.AddComputePass<SkyLutPassData>(

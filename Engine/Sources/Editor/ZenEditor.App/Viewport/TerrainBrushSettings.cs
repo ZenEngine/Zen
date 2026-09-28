@@ -41,6 +41,11 @@ namespace ZenEditor.App.Viewport
         public float Hardness { get; set; } = 0.5f;
 
         [Category(CategoryName)]
+        [DisplayName("反転")]
+        [Description("逆向きに効かせる(盛る ⇄ 削る / 塗る → 引く / 置く → 消す)。Shift を押しながらドラッグしても一時的に反転する。「消す」道具はこれがオン")]
+        public bool Invert { get; set; }
+
+        [Category(CategoryName)]
         [DisplayName("筆圧で強さ")]
         [Description("ペンタブレットの筆圧を強さに掛ける(盛る/削る/塗る)。マウスは常に全圧。オフで筆圧を無視")]
         public bool PenPressure { get; set; } = true;
@@ -122,6 +127,7 @@ namespace ZenEditor.App.Viewport
             TargetHeight = state.TargetHeight;
             FlattenFromStart = state.FlattenFromStart;
             PenPressure = state.PenPressure;
+            Invert = state.Invert;
             PaintValue = state.PaintValue;
             Falloff = state.Falloff;
             Buildup = state.Buildup;
@@ -141,6 +147,7 @@ namespace ZenEditor.App.Viewport
             TargetHeight = TargetHeight,
             FlattenFromStart = FlattenFromStart,
             PenPressure = PenPressure,
+            Invert = Invert,
             PaintValue = System.Math.Clamp(PaintValue, 0, 255),
             Falloff = Falloff,
             Buildup = System.Math.Clamp(Buildup, 0.0f, 100.0f),

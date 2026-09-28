@@ -85,6 +85,21 @@ namespace ZenEditor.Core.Assets
                 new JsonSerializerOptions { WriteIndented = true }));
         }
 
+        /// <summary>temp へ書いてから atomic rename(途中終了で半端な記録が残らない)。</summary>
+        public void SaveAtomic(string manifestPath)
+        {
+            string temp = manifestPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                Save(temp);
+                File.Move(temp, manifestPath, overwrite: true);
+            }
+            finally
+            {
+                AtomicAssetPublisher.TryDelete(temp);
+            }
+        }
+
         /// <summary>記録した依存が現在も同じ状態・内容か(1 つでも変化/消失/出現/観測不能で false=再 cook)。</summary>
         public bool DependenciesStillMatch(CookDependencyLocator locator) => DependenciesStillMatch(Dependencies, locator);
 
@@ -243,82 +258,140 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         public static bool IsProductFresh(string outputPath, string staticKey, CookDependencyLocator locator)
         {
-            if (!File.Exists(outputPath))
+            CookManifest? manifest = TryLoad(outputPath + Extension);
+            return manifest != null && IsProductFresh(outputPath, staticKey, locator, manifest);
+        }
+
+        /// <summary>
+        /// 読み込み済みの記録で鮮度判定する。**記録の ProductHash とディスクの product の一致**まで見る =
+        /// 記録と product が別世代(CLI が上書き・記録保存前に停止・破損)なら stale。
+        /// </summary>
+        public static bool IsProductFresh(string outputPath, string staticKey, CookDependencyLocator locator, CookManifest manifest)
+        {
+            if (!File.Exists(outputPath) || manifest.StaticKey != staticKey || !manifest.DependenciesStillMatch(locator))
             {
                 return false;
             }
-            CookManifest? manifest = TryLoad(outputPath + Extension);
-            return manifest != null && manifest.StaticKey == staticKey
-                && manifest.DependenciesStillMatch(locator)
+            return ProductMatchesRecord(outputPath, manifest)
                 && AssetFile.TryReadHeader(outputPath, out AssetFileHeader header)
                 && AssetFile.BulkChunksResolvable(outputPath, header);
+        }
+
+        /// <summary>ディスクの product が記録(ProductHash)と同じ世代か。読めない/ハッシュ不一致は false。</summary>
+        public static bool ProductMatchesRecord(string outputPath, CookManifest manifest)
+        {
+            if (string.IsNullOrEmpty(manifest.ProductHash))
+            {
+                return false;
+            }
+            try
+            {
+                return string.Equals(HashFileHex(outputPath), manifest.ProductHash, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
     }
 
     /// <summary>
-    /// ローカル派生キャッシュ(AssetSystemV2 §6・[Marcelis]): BuildKey → 成果物バイト列+マニフェスト。
-    /// 決定性(原則 7)+ BuildKey により cooked は内容アドレス可能 — cook 前にキーで照会し、
-    /// ヒットなら cook をスキップする(ブランチ切替/キャッシュ破棄後の再 cook が消える)。
-    /// v2 ではローカルディスク 1 段のみ(共有 KV ストアは非目標 §9。キーが正しければ純増設可)。
+    /// ローカル派生キャッシュ(AssetSystemV2 §6): **記録(BuildKey → .cookmanifest)と実体(ProductHash → CAS blob)の 2 層**。
+    /// 記録は <c>Intermediate/DerivedCache/&lt;xx&gt;/&lt;BuildKey&gt;.cookmanifest</c>、実体は product と同じディレクトリの
+    /// <c>cas/&lt;ProductHash&gt;.bin</c>(bulk チャンクと同じストア = 実体置き場は 1 つ)。同じ product を生む複数の BuildKey は
+    /// 実体を共有する(記録だけ増える)。
+    ///
+    /// 復元は**検証してから公開**: 実体を temp へ取り出し、ハッシュ・封筒・identity・bulk を確認した後に atomic rename。
+    /// 壊れた実体は削除して「無いもの」として扱う(次の cook が再保存する)。壊れた項目が旧成果物を壊すことはない。
+    /// 共有段(ICacheStore)はこの 2 面(記録/実体)をそのままリモートに写す形で後付けする。
     /// </summary>
     public static class DerivedDataCache
     {
-        /// <summary>キャッシュルート(プロジェクトの Intermediate 配下)。</summary>
+        /// <summary>記録のルート(プロジェクトの Intermediate 配下)。</summary>
         public static string Root => Path.Combine(EditorPaths.IntermediateDir, "DerivedCache");
 
-        private static string EntryPath(string buildKey) =>
-            Path.Combine(Root, buildKey[..2], buildKey + ".bin");
+        private static string RecordPath(string buildKey) =>
+            Path.Combine(Root, buildKey[..2], buildKey + CookManifest.Extension);
 
-        /// <summary>ヒットなら成果物を temp へ複製して atomic publish し、マニフェストも復元する。</summary>
-        public static bool TryRestore(string buildKey, string outputPath, out CookManifest? manifest)
+        /// <summary>
+        /// 記録がヒットし、実体が検証を通れば <paramref name="outputPath"/> へ atomic publish して記録も置く。
+        /// 検証(内容ハッシュ・封筒・<paramref name="expectedId"/>・bulk 解決)に落ちた実体は捨てる。
+        /// </summary>
+        public static bool TryRestore(string buildKey, string outputPath, AssetId expectedId, CookDependencyLocator locator,
+            out CookManifest? manifest)
         {
-            manifest = null;
-            string entry = EntryPath(buildKey);
-            string entryManifest = entry + CookManifest.Extension;
-            if (!File.Exists(entry) || !File.Exists(entryManifest))
+            manifest = CookManifest.TryLoad(RecordPath(buildKey));
+            if (manifest == null || string.IsNullOrEmpty(manifest.ProductHash))
             {
+                manifest = null;
                 return false;
             }
-            manifest = CookManifest.TryLoad(entryManifest);
-            if (manifest == null)
+            string blob = AssetCas.ResolvePathByHex(outputPath, manifest.ProductHash);
+            if (!File.Exists(blob))
             {
+                manifest = null;
                 return false;
             }
             string temp = AtomicAssetPublisher.MakeTempPath(outputPath);
             try
             {
-                File.Copy(entry, temp, overwrite: true);
+                File.Copy(blob, temp, overwrite: true);
+                if (!string.Equals(CookManifest.HashFileHex(temp), manifest.ProductHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    AtomicAssetPublisher.TryDelete(temp);
+                    AtomicAssetPublisher.TryDelete(blob); // 名前と内容が食い違う実体 = 破損。捨てて再 cook に再保存させる
+                    manifest = null;
+                    return false;
+                }
+                if (!AssetFile.TryReadHeader(temp, out AssetFileHeader header) || header.AssetId != expectedId
+                    || !AssetFile.BulkChunksResolvable(temp, header))
+                {
+                    AtomicAssetPublisher.TryDelete(temp);
+                    manifest = null;
+                    return false;
+                }
             }
-            catch (IOException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 AtomicAssetPublisher.TryDelete(temp);
+                manifest = null;
                 return false;
             }
             if (!AtomicAssetPublisher.TryPublish(temp, outputPath, out _))
             {
+                manifest = null;
                 return false;
             }
-            manifest.Save(outputPath + CookManifest.Extension);
+            try
+            {
+                manifest.SaveAtomic(outputPath + CookManifest.Extension);
+            }
+            catch (IOException)
+            {
+                // 記録が置けなくても product は正しい。次回は ProductHash 不一致→復元し直しになるだけ。
+            }
+            _ = locator; // 依存の照合は候補 BuildKey の計算側で済んでいる(鍵に現在の状態が入っている)
             return true;
         }
 
-        /// <summary>cook 成果物をキャッシュへ格納する(失敗しても cook 自体は成立=ベストエフォート)。</summary>
+        /// <summary>実体(product バイト列)を CAS へ、記録を BuildKey で置く(失敗しても cook 自体は成立=ベストエフォート)。</summary>
         public static void Store(string buildKey, string outputPath, CookManifest manifest)
         {
             try
             {
-                string entry = EntryPath(buildKey);
-                Directory.CreateDirectory(Path.GetDirectoryName(entry)!);
-                string temp = entry + ".storing";
-                File.Copy(outputPath, temp, overwrite: true);
-                if (AtomicAssetPublisher.TryPublish(temp, entry, out _))
+                string assetDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath))!;
+                string storedHex = AssetCas.StoreFile(assetDirectory, outputPath);
+                if (!string.Equals(storedHex, manifest.ProductHash, StringComparison.OrdinalIgnoreCase))
                 {
-                    manifest.Save(entry + CookManifest.Extension);
+                    return; // 公開後に product が差し替わった(別の書き手)。この記録は真実ではないので置かない。
                 }
+                string record = RecordPath(buildKey);
+                Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+                manifest.SaveAtomic(record);
             }
-            catch (IOException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // キャッシュはあくまで高速化(正しさは manifest+再 cook が担う)
+                // キャッシュはあくまで高速化(正しさは記録+再 cook が担う)
             }
         }
     }

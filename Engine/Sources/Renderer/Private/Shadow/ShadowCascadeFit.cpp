@@ -53,44 +53,43 @@ namespace zen
 
 	bool BuildCascadeFitParams(const RenderView& mainView, const Vector3f& lightDirection, CascadeFitParams& outParams)
 	{
-		// ---- カメラの基底(world→view の逆行列から right/up/forward と位置を取り出す)。 ----
-		float v[16];
-		const Matrix44f viewToWorld{ mainView.WorldToView().InverseFast() };
-		std::memcpy(v, &viewToWorld, sizeof(v));
-		outParams.cameraPosition = Vector3f{ v[12], v[13], v[14] };
-		outParams.cameraRight = Vector3f{ v[0], v[1], v[2] };
-		outParams.cameraUp = Vector3f{ v[4], v[5], v[6] };
-		outParams.cameraForward = Vector3f{ -v[8], -v[9], -v[10] };
+		// ---- カメラの基底(world→view から right/up/forward と位置を取り出す)。 ----
+		outParams.cameraPosition = mainView.CameraPosition();
+		outParams.cameraRight = mainView.CameraRight();
+		outParams.cameraUp = mainView.CameraUp();
+		outParams.cameraForward = mainView.CameraForward();
 
 		// ---- 射影パラメータ(tanHalf は view→clip の対角から)。near は RenderView のアクセサを優先。 ----
-		float p[16];
-		std::memcpy(p, &mainView.ViewToClip(), sizeof(p));
-		if (p[0] == 0.0f || p[5] == 0.0f)
+		const Matrix44f& p{ mainView.ViewToClip() };
+		const float scaleX{ ProjectionScaleX(p) };
+		const float scaleY{ ProjectionScaleY(p) };
+		if (scaleX == 0.0f || scaleY == 0.0f)
 		{
 			return false; // 射影未設定
 		}
 		outParams.lightDirection = lightDirection;
-		if (p[11] == 0.0f)
+		if (IsOrthographicProjection(p))
 		{
-			// 正射影(OrthographicReverseRh): m[0]=1/halfW, m[5]=1/halfH, m[10]=1/(far-near), m[14]=far/(far-near)。
-			if (p[10] == 0.0f)
+			// 正射影(OrthographicReverseRh): 列2.z = 1/(far-near)、列3.z = far/(far-near)。
+			const float invRange{ p.GetColumn(2).GetZ() };
+			if (invRange == 0.0f)
 			{
 				return false;
 			}
-			const float range{ 1.0f / p[10] };
+			const float range{ 1.0f / invRange };
 			outParams.orthographic = true;
-			outParams.orthoHalfWidth = 1.0f / p[0];
-			outParams.orthoHalfHeight = 1.0f / p[5];
-			outParams.orthoFar = p[14] * range;
+			outParams.orthoHalfWidth = 1.0f / scaleX;
+			outParams.orthoHalfHeight = 1.0f / scaleY;
+			outParams.orthoFar = p.GetColumn(3).GetZ() * range;
 			outParams.orthoNear = outParams.orthoFar - range;
 			outParams.nearPlane = 1.0f; // 未使用(FitCascades の入力検証を通すためのダミー)
 			return range > 0.0f;
 		}
-		outParams.tanHalfFovX = 1.0f / p[0];
-		outParams.tanHalfFovY = 1.0f / p[5];
+		outParams.tanHalfFovX = 1.0f / scaleX;
+		outParams.tanHalfFovY = 1.0f / scaleY;
 		// PerspectiveInfiniteReverseRh では列3 の z 成分 = near。アクセサ値が未設定(<=0)ならこれへフォールバック。
 		const float accessorNear{ mainView.NearPlane() };
-		outParams.nearPlane = (accessorNear > 0.0f) ? accessorNear : p[14];
+		outParams.nearPlane = (accessorNear > 0.0f) ? accessorNear : p.GetColumn(3).GetZ();
 		return outParams.nearPlane > 0.0f;
 	}
 

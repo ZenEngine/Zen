@@ -3,6 +3,7 @@
 #include <ZnEngine/Animation/AnimSampling.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResAnimClip.h>
+#include <ZnEngine/Assets/ResAnimBlendSpace.h>
 #include <ZnCore/Containers/SlotMap.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Vector3.h>
@@ -53,12 +54,15 @@ namespace zen
 	*/
 	struct AnimPlayRequest final
 	{
+		/** 再生源はクリップかブレンドスペースのどちらか一方(Docs/Design/AnimBlendSpace.md §5)。 */
 		TResourcePtr<ResAnimClip> clip{ nullptr };
+		TResourcePtr<ResAnimBlendSpace> blendSpace{ nullptr };
+		float blendParameter{ 0.0f }; // ブレンドスペースのパラメータの初期値
 		bool loop{ false };
 		float rate{ 1.0f };
 		float fade{ 0.0f };      // クロスフェード秒(0=即切替)
 		int32_t priority{ 0 };
-		float startTime{ 0.0f }; // クリップ秒(再生開始オフセット)
+		float startTime{ 0.0f }; // クリップ秒(再生開始オフセット)。ブレンドスペースでは位相(1 周 = 1.0)
 	};
 
 	/** GetStatus の戻り(最小。完了通知・残り時間等は需要が出た時点で足す)。 */
@@ -141,6 +145,51 @@ namespace zen
 		float prevTime, float currentTime, float duration, bool loop, bool inclusiveEnd,
 		float weight, std::vector<AnimEventRecord>& outEvents);
 
+	/**
+	* ブレンドスペースのサンプル 1 件(Gather が資産とクリップを解決して作る。クリップは非所有 = 寿命は Gather 側の
+	* TResourcePtr が保証)。samples は position 昇順・同位置なし(資産のロードが検証済み)。
+	*/
+	struct AnimBlendSampleInput final
+	{
+		const AnimClipData* clip{ nullptr };
+		float position{ 0.0f };
+		float rate{ 1.0f };
+	};
+
+	/** ブレンドスペースの評価設定(資産の値 + 再生要求のパラメータ。AnimBlendSpace.md §4)。 */
+	struct AnimBlendSettings final
+	{
+		float parameter{ 0.0f };           // 目標値(以後は SetBlendParameter で更新)
+		float parameterSmoothing{ 0.0f };  // 追従の時定数(秒。0 = 即時)
+		bool scaleRateToMatchSpeed{ false };
+		float rateScaleMin{ 0.5f };
+		float rateScaleMax{ 2.0f };
+	};
+
+	/** 1D の重み。lower と upper を upperWeight で混ぜる(lower == upper なら単独 = 重み 1)。 */
+	struct AnimBlendWeights1D final
+	{
+		uint32_t lower{ 0 };
+		uint32_t upper{ 0 };
+		float upperWeight{ 0.0f };
+	};
+
+	/**
+	* 1D の重み = **純関数**(AnimBlendSpace.md §4): parameter をサンプルの両端でクランプし、挟む 2 点の間で線形。
+	* サンプル 1 つなら lower = upper = 0。samples は空でないこと(position 昇順・同位置なし)。
+	*/
+	[[nodiscard]] ZNENGINE_API AnimBlendWeights1D ComputeBlendWeights1D(Span<const AnimBlendSampleInput> samples, float parameter);
+
+	/** 直近の評価でのブレンドの内訳(デバッグ表示用。AnimBlendSpace.md §7)。 */
+	struct AnimBlendDebugInfo final
+	{
+		AnimBlendWeights1D weights{};
+		float targetParameter{ 0.0f };
+		float smoothedParameter{ 0.0f };
+		float rateScale{ 1.0f };
+		float cycleSeconds{ 0.0f }; // 重みで混ぜた 1 周の長さ(rate 込み)
+	};
+
 	/** PlaybackState への再生指示(Gather が AnimPlayRequest から作る。クリップは解決済み前提)。 */
 	struct AnimPlaySettings final
 	{
@@ -167,14 +216,33 @@ namespace zen
 		*/
 		void Play(const AnimClipData* clip, const AnimPlaySettings& settings);
 
+		/**
+		* ブレンドスペースの再生(AnimBlendSpace.md §4)。samples はコピーする(クリップは非所有)。時間は位相
+		* (1 周 = 1.0。settings.startTime が初期位相)で、全サンプルがこの位相に揃って進む。クロスフェードの規則は
+		* クリップの Play と同じ(直前の混合結果の snapshot → ブレンド)。samples が空なら bind ポーズへの遷移。
+		*/
+		void PlayBlend(Span<const AnimBlendSampleInput> samples, const AnimBlendSettings& blend, const AnimPlaySettings& settings);
+
+		/** ブレンドスペースのパラメータの目標値(クリップ再生中は no-op)。 */
+		void SetBlendParameter(const float value) noexcept { _blendTarget = value; }
+
 		/** 停止=bind ポーズへのフェード(fadeOut=0 は即時)。 */
 		void Stop(const float fadeOut) { Play(nullptr, AnimPlaySettings{ .fade = fadeOut }); }
 
 		void SetRate(const float rate) noexcept { _rate = rate; }
 		void SetLoop(const bool loop) noexcept { _loop = loop; }
 
+		/** クリップ再生中のクリップ(ブレンド中・停止中は null)。 */
 		[[nodiscard]] const AnimClipData* Clip() const noexcept { return _clip; }
-		[[nodiscard]] bool IsPlaying() const noexcept { return _clip != nullptr; }
+		[[nodiscard]] bool IsPlaying() const noexcept { return _clip != nullptr || _isBlend; }
+		[[nodiscard]] bool IsBlend() const noexcept { return _isBlend; }
+		[[nodiscard]] float BlendParameter() const noexcept { return _blendTarget; }
+		[[nodiscard]] const AnimBlendDebugInfo& BlendDebug() const noexcept { return _blendDebug; }
+		[[nodiscard]] Span<const AnimBlendSampleInput> BlendSamples() const noexcept
+		{
+			return Span<const AnimBlendSampleInput>{ _blendSamples.data(), _blendSamples.size() };
+		}
+		/** クリップ秒(ブレンド中は位相 = 1 周 1.0)。 */
 		[[nodiscard]] float Time() const noexcept { return _time; }
 		[[nodiscard]] float Rate() const noexcept { return _rate; }
 		[[nodiscard]] bool Loop() const noexcept { return _loop; }
@@ -182,6 +250,9 @@ namespace zen
 
 	private:
 		friend ZNENGINE_API void EvaluateAnimation(const AnimEvalInput& input, AnimEvalOutput& output);
+
+		/** 再生源の切り替え共通部: フェード指定があれば直前の混合結果を snapshot する(§2-5)。 */
+		void BeginTransition(float fade);
 
 		const AnimClipData* _clip{ nullptr }; // 非所有(所有=Gather 側の TResourcePtr)
 		float _time{ 0.0f };                  // クリップ秒(loop は Sample 側で折り返し=単調増加のまま)
@@ -203,6 +274,18 @@ namespace zen
 		std::vector<int32_t> _remap{};
 		const AnimClipData* _remapClip{ nullptr };
 		const SkeletonData* _remapSkeleton{ nullptr };
+
+		// ブレンドスペース(_isBlend の間。_time は位相)
+		bool _isBlend{ false };
+		std::vector<AnimBlendSampleInput> _blendSamples{};
+		AnimBlendSettings _blend{};
+		float _blendTarget{ 0.0f };
+		float _blendSmoothed{ 0.0f };
+		bool _blendSmoothedValid{ false };
+		AnimBlendDebugInfo _blendDebug{};
+		AnimPose _blendScratch{};                       // 2 つ目のサンプルの一時ポーズ(フレーム間で再利用)
+		std::vector<std::vector<int32_t>> _blendRemaps{}; // サンプルごとの remap(skeleton が変わったら再構築)
+		const SkeletonData* _blendRemapSkeleton{ nullptr };
 	};
 
 	/**

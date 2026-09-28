@@ -47,7 +47,12 @@ namespace ZenEditor.App.Plugins.Contributions
             // "Terrain" 型は取り込みバー(Import Heightmap…)+ Details の編集タブ。
             _editors.RegisterProvider(new TerrainAssetEditorProvider(_assets, _undo, _clipboard, _propertyEditors));
             // "MaterialParameterCollection" 型はスカラ/ベクトルの表を Details で編集するタブ。
-            _editors.RegisterProvider(new MaterialParameterCollectionEditorProvider(_assets, _undo, _clipboard, _propertyEditors));
+            // Material Parameter Collection(Docs/Design/MaterialParameterCollection.md): スカラ/ベクトルの表を詳細パネルで編集。
+            _editors.RegisterProvider(new DetailsAssetEditorProvider<ZenEditor.Material.MaterialParameterCollectionAsset>(
+                "Collection", _assets, _undo, _clipboard, _propertyEditors));
+            // ブレンドスペース(Docs/Design/AnimBlendSpace.md §6): 軸とサンプルの列を詳細パネルで編集(v1)。
+            _editors.RegisterProvider(new DetailsAssetEditorProvider<ZenEditor.Mesh.AnimBlendSpaceAsset>(
+                "Blend Space", _assets, _undo, _clipboard, _propertyEditors));
             // "Level" 型はダブルクリックで編集ウィンドウでなくシーンを開く。
             _editors.RegisterProvider(new LevelEditorProvider(_scene));
             // "StaticMesh" 型は 3D ビューアタブ(ランタイムの第 2 窓を埋め込み)。

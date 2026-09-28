@@ -117,14 +117,12 @@ namespace zen
 
 				MeshletCullViewParams cullView{};
 				BuildMeshletFrustumPlanes(unjitteredViewProj, cullView.frustumPlanes);
-				cullView.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
+				cullView.cameraPos = view.CameraPosition();
 				// 投影誤差換算: 誤差[world] × (0.5·画面高·projScaleY) / 距離 = 誤差[px]。
-				// 正射影(m[11]=0)は距離不変で 0.5·画面高/halfHeight = px/world がそのまま係数(orthoLod)。
-				float viewToClip[16];
-				std::memcpy(viewToClip, &unjitteredClip, sizeof(viewToClip));
-				cullView.lodScale = 0.5f * static_cast<float>(height) * viewToClip[5]; // m11(カラムメジャー)
-				cullView.orthoLod = viewToClip[11] == 0.0f;
-				cullView.viewForward = CameraForwardFromWorldToView(view.WorldToView());
+				// 正射影は距離不変で 0.5·画面高/halfHeight = px/world がそのまま係数(orthoLod)。
+				cullView.lodScale = 0.5f * static_cast<float>(height) * ProjectionScaleY(unjitteredClip);
+				cullView.orthoLod = IsOrthographicProjection(unjitteredClip);
+				cullView.viewForward = view.CameraForward();
 				cullView.lodPixelThreshold = GCVarVisBufferLodError.Get();
 				cullView.occlusionMinHzbTexels = static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
 				cullView.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
@@ -206,12 +204,14 @@ namespace zen
 				MeshletCullOutputs cullOutputs{};
 				VisBufferOutput visBuffer{};
 				bool historyHzbWritten{ false };  // 二相 = 履歴 cur へ Hi-Z を書き済み
-				bool legacyComposited{ false };   // インターリーブ順 = リゾルブ+レガシー合成済み
-				// **インターリーブ順(MPH p51 の Main→Std→GenHZB→Fix)**: 相1リゾルブ→レガシー描画→
-				// (相1+レガシー深度)から Hi-Z →相2、の順にする。レガシー(スキンメッシュ/masked 除外分)が
-				// 相2のオクルーダに入る = キャラの後ろの復活クラスタを無駄に描かない。相2は payload を
-				// クリアしてから追記し、専用の追記リゾルブが相2勝ち画素だけ再評価する(= レガシー画素を
-				// 踏まない。MPH の PatchVIS ステンシルの代わりにクリア+2回目リゾルブで実現)。
+				bool legacyComposited{ false };   // インターリーブ順 = レガシーを相1 直後に描き済み(リゾルブは相2 の後)
+				RGTextureHandle interleavedPreLegacyDepth{}; // インターリーブ順: レガシー描画前の深度(レガシー無し = 無効)
+				RGTextureHandle interleavedPhase2Payload{};  // インターリーブ順: 相2 専用 payload(相2 なし = 無効)
+				// **インターリーブ順(MPH p51 の Main→Std→GenHZB→Fix)**: 相1ラスタ→レガシー描画→
+				// (相1+レガシー深度)から Hi-Z →相2→リゾルブ(1 回)、の順にする。レガシー(スキンメッシュ/masked
+				// 除外分)が相2のオクルーダに入る = キャラの後ろの復活クラスタを無駄に描かない。相2は専用 payload へ
+				// 描いて本体へ合流し、リゾルブは「レガシー描画前の深度と違う かつ 相2 payload が無い」画素(= レガシーが
+				// 勝った画素)を除いて全画素を 1 回で評価する(MPH の PatchVIS ステンシルの代わり)。
 				// Meshlet/PipelineAttribution 可視化はフル payload が要る(相2クリアで消える)ので従来順へ落とす。
 				const bool interleaved{ twoPhase
 					&& view.Settings().viewMode != ViewMode::Meshlet
@@ -225,11 +225,17 @@ namespace zen
 					visBuffer = rasterize(cullOutputs, view.ViewProj()); // 相1 raster(Clear_Store・保持)
 					if (interleaved && cullOutputs.capacity > 0)
 					{
-						// 相1リゾルブ(G-Buffer MRT 生成)→ レガシー追記合成(深度テストで手前勝ち)。
-						gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
-							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-							materialBuffer, view.TimeSeconds());
-						AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
+						// レガシー(非メッシュレット)を相1 ラスタ直後に描く(深度テストで手前勝ち。相2 のオクルーダに入る)。
+						// リゾルブは相2 の後に 1 回だけ(下)= リゾルブの後ろにグラフィックスの G-Buffer 書き込みが残らない。
+						// クリアはレガシー描画の Clear_Store が兼ねる(レガシー無しならここでクリア)。
+						gbuffer = _visBufferResolvePass->CreateTargets(graph, width, height, visBuffer,
+							/*clear*/ gbufferPackets.empty());
+						if (!gbufferPackets.empty())
+						{
+							interleavedPreLegacyDepth = _visBufferResolvePass->AddCaptureDepthPass(
+								graph, width, height, visBuffer.depth);
+							AddGBufferDrawPass(graph, gbuffer, gbufferPackets, /*clearTargets*/ true);
+						}
 						legacyComposited = true;
 					}
 					// 今フレーム Hi-Z(hzb1)を**履歴 cur へ直接**書く(SPD は毎フレームこの 1 本に統合)。
@@ -261,13 +267,8 @@ namespace zen
 						meshletVelocityDraw.deferredArgs = deferredOut.meshDispatchArgs; // velocity も復活分を描く
 						if (legacyComposited)
 						{
-							// 相2の追記リゾルブ: 相2 専用 payload(相2 が勝った画素だけ非 0)を読み、その画素だけ
-							// G-Buffer を上書き(Load_Store)。相1 の stale payload でレガシー画素を踏まない。
-							VisBufferOutput phase2Only{ visBuffer };
-							phase2Only.visBuffer = phase2Payload;
-							_visBufferResolvePass->AddAppendPass(graph, width, height,
-								*meshletScene, cullOutputs, phase2Only, view.ViewProj(), cullView.cameraPos,
-								materialBuffer, view.TimeSeconds(), gbuffer);
+							// リゾルブのレガシー判定用: 相2 がレガシーの手前で勝った画素は深度が変わってもリゾルブ対象。
+							interleavedPhase2Payload = phase2Payload;
 						}
 					}
 				}
@@ -291,13 +292,42 @@ namespace zen
 					meshletVelocityDraw.meshDispatchArgs = cullOutputs.meshDispatchArgs;
 					meshletVelocityDraw.counters = cullOutputs.counters;
 					meshletVelocityDraw.capacity = cullOutputs.capacity;
-					if (!legacyComposited)
+					if (legacyComposited)
 					{
-						gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
+						// インターリーブ順: レガシーは相1 直後に描き済み。本体 VisBuffer は相1 + 相2 の合流済み。
+						// レガシー判定のマスクは async の外(深度を読むのはグラフィックスキューだけ)。
+						const RGTextureHandle legacyMask{ interleavedPreLegacyDepth.IsValid()
+							? _visBufferResolvePass->AddLegacyMaskPass(graph, width, height, visBuffer.depth,
+								interleavedPreLegacyDepth, interleavedPhase2Payload)
+							: RGTextureHandle{} };
+						const RenderGraph::AsyncComputeScope asyncScope{ graph, VisBufferResolveAsyncEnabled() };
+						_visBufferResolvePass->AddResolvePasses(graph, width, height,
 							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-							materialBuffer, view.TimeSeconds());
-						// レガシー(非メッシュレット)残を同じターゲットへ通常 depth test で追記合成。
-						AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
+							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask);
+					}
+					else
+					{
+						// **レガシー(非メッシュレット)描画をリゾルブより先に**置く: リゾルブの後ろにグラフィックスの
+						// G-Buffer 書き込みが残らない = リゾルブを async compute にするとシャドウのラスタと重なる。
+						// レガシーが勝った画素はリゾルブが除外する(ラスタ直後の深度と現在の深度の厳密比較)。
+						// クリアはレガシー描画の Clear_Store が兼ねる(レガシー無しならここでクリア)。
+						gbuffer = _visBufferResolvePass->CreateTargets(graph, width, height, visBuffer,
+							/*clear*/ gbufferPackets.empty());
+						RGTextureHandle legacyMask{};
+						if (!gbufferPackets.empty())
+						{
+							const RGTextureHandle captured{ _visBufferResolvePass->AddCaptureDepthPass(
+								graph, width, height, visBuffer.depth) };
+							AddGBufferDrawPass(graph, gbuffer, gbufferPackets, /*clearTargets*/ true);
+							// レガシー判定のマスクは async の外(深度を読むのはグラフィックスキューだけ)。
+							legacyMask = _visBufferResolvePass->AddLegacyMaskPass(graph, width, height, visBuffer.depth, captured);
+						}
+						// r.VisBuffer.ResolveAsync: 分類 + バケット毎 dispatch を compute キューへ。重ねる相手(シャドウ)は
+						// この後に宣言される(ShadowNode は AfterGBuffer 先頭。Decal/SSAO は G-Buffer を待つので後ろ)。
+						const RenderGraph::AsyncComputeScope asyncScope{ graph, VisBufferResolveAsyncEnabled() };
+						_visBufferResolvePass->AddResolvePasses(graph, width, height,
+							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
+							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask);
 					}
 					// 今フレームの最終深度(メッシュレット + レガシー)から Hi-Z を生成し履歴 cur へ書く。
 					// 次フレームの相1 がこれを prev として引く。オクルーダにレガシーも含める。

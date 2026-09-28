@@ -48,6 +48,31 @@ namespace ZenEditor.Core.Assets
             return Path.Combine(directory, DirectoryName, FileNameOf(hash));
         }
 
+        /// <summary>32 桁 hex(<see cref="AssetHash"/> の表現)から CAS ファイルパスを解決する(product 実体の置き場)。</summary>
+        public static string ResolvePathByHex(string assetFilePath, string hashHex)
+        {
+            string directory = Path.GetDirectoryName(assetFilePath) ?? string.Empty;
+            return Path.Combine(directory, DirectoryName, hashHex.ToUpperInvariant() + ".bin");
+        }
+
+        /// <summary>
+        /// ファイルを実体としてストアへ入れ、内容ハッシュ(32 桁 hex)を返す。既存の同名 blob が**サイズ違い**なら破損とみなして
+        /// 置き換える(内容アドレスは「名前 = 内容」を保証しないので、取り込み境界で最低限の完全性を見る)。
+        /// </summary>
+        public static string StoreFile(string assetDirectory, string filePath)
+        {
+            byte[] bytes = File.ReadAllBytes(filePath);
+            string hex = AssetHash.OfBytesHex(bytes);
+            string storeDirectory = Path.Combine(assetDirectory, DirectoryName);
+            string finalPath = Path.Combine(storeDirectory, hex + ".bin");
+            if (File.Exists(finalPath) && new FileInfo(finalPath).Length == bytes.LongLength)
+            {
+                return hex;
+            }
+            WriteBlob(storeDirectory, finalPath, bytes, overwrite: File.Exists(finalPath));
+            return hex;
+        }
+
         /// <summary>
         /// バイト列をストアへ書く(write-if-absent・temp+rename の原子的公開)。既存なら I/O なし。
         /// <paramref name="assetDirectory"/> = product ファイルの置き場(その下に cas/ を作る)。
@@ -59,16 +84,27 @@ namespace ZenEditor.Core.Assets
             string finalPath = Path.Combine(storeDirectory, FileNameOf(hash));
             if (File.Exists(finalPath))
             {
-                return hash; // 内容アドレスなので存在 = 同一内容(衝突は xxh128 相当の確率で無視)
+                if (new FileInfo(finalPath).Length == bytes.LongLength)
+                {
+                    return hash; // 内容アドレスなので存在+同サイズ = 同一内容とみなす(衝突は xxh128 相当の確率で無視)
+                }
+                WriteBlob(storeDirectory, finalPath, bytes, overwrite: true); // サイズ違い = 破損。置き換えて修復する
+                return hash;
             }
+            WriteBlob(storeDirectory, finalPath, bytes, overwrite: false);
+            return hash;
+        }
+
+        private static void WriteBlob(string storeDirectory, string finalPath, byte[] bytes, bool overwrite)
+        {
             Directory.CreateDirectory(storeDirectory);
             string tempPath = finalPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 File.WriteAllBytes(tempPath, bytes);
-                File.Move(tempPath, finalPath, overwrite: false);
+                File.Move(tempPath, finalPath, overwrite);
             }
-            catch (IOException) when (File.Exists(finalPath))
+            catch (IOException) when (!overwrite && File.Exists(finalPath))
             {
                 // 並行書き込みの敗者(先着が公開済み)。内容は同一なので成功扱い。
             }
@@ -76,7 +112,6 @@ namespace ZenEditor.Core.Assets
             {
                 try { if (File.Exists(tempPath)) { File.Delete(tempPath); } } catch { /* best effort */ }
             }
-            return hash;
         }
     }
 }

@@ -4,6 +4,7 @@
 #include <ZnRhi/Rhi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace zen
 {
@@ -140,6 +141,58 @@ namespace zen
 
 	SkyAtmosphereFeature::~SkyAtmosphereFeature()
 	{
+		if (_multiScatteringLut.IsValid()) { _device.DestroyTexture(_multiScatteringLut); }
+		if (_transmittanceLut.IsValid()) { _device.DestroyTexture(_transmittanceLut); }
+	}
+
+	void SkyAtmosphereFeature::EnsureStaticLutTextures() const
+	{
+		const auto create{ [&](const uint32_t width, const uint32_t height, const char8_t* name)
+		{
+			rhi::TextureCreateDesc desc{};
+			desc.width = width;
+			desc.height = height;
+			desc.format = rhi::TextureFormat::R16G16B16A16_Float;
+			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			desc.debugName = name;
+			return _device.CreateTexture(desc);
+		} };
+		if (!_transmittanceLut.IsValid())
+		{
+			_transmittanceLut = create(kTransmittanceLutWidth, kTransmittanceLutHeight, u8"SkyTransmittanceLut");
+		}
+		if (!_multiScatteringLut.IsValid())
+		{
+			_multiScatteringLut = create(kMultiScatteringLutRes, kMultiScatteringLutRes, u8"SkyMultiScatteringLut");
+		}
+	}
+
+	bool SkyAtmosphereFeature::StaticLutsUpToDate(const Span<const std::byte> key) const noexcept
+	{
+		return _staticLutsInitialized && _staticLutKey.size() == key.size()
+			&& std::memcmp(_staticLutKey.data(), key.data(), key.size()) == 0;
+	}
+
+	uint64_t SkyAtmosphereFeature::BeginStaticLutBuild(const Span<const std::byte> key) const
+	{
+		_pendingStaticLutKey.assign(key.begin(), key.end());
+		return ++_pendingStaticLutGeneration;
+	}
+
+	void SkyAtmosphereFeature::CommitStaticLuts(const uint64_t generation) const noexcept
+	{
+		// 書き込みは実行された = テクスチャは定常状態(最終アクセス SrvCompute)にある。内容が最新の要求と一致するのは、
+		// この構築が最後に積まれたものであるときだけ(後から別の key で積まれていれば、その実行を待つ)。
+		_staticLutsInitialized = true;
+		++_staticLutBuildCount;
+		if (generation == _pendingStaticLutGeneration)
+		{
+			_staticLutKey = _pendingStaticLutKey;
+		}
+		else
+		{
+			_staticLutKey.clear();
+		}
 	}
 
 	void SkyAtmosphereFeature::SetParameters(const SkyAtmosphereParams& params) noexcept

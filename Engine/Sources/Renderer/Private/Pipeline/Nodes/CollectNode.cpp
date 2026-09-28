@@ -9,6 +9,7 @@
 #include "SkyNode.h"
 
 #include "../../VisBuffer/MeshletScene.h"
+#include "../../VisBuffer/VisBufferResolvePass.h" // VisBufferResolveAsyncEnabled
 #include <ZnRenderer/FoliageFeature.h> // kFoliageImpostorViewsPerAxis
 #include <ZnRenderer/MaterialCollectionBuffer.h> // Material Parameter Collection の値バッファ Flush
 #include "../../VisBuffer/MeshletCullPass.h"
@@ -210,7 +211,9 @@ namespace zen
 			meshletShadowContext.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
 			meshletShadowContext.occlusionEnabled = GCVarShadowMeshletOcclusion.Get() == 1;
 			meshletShadowContext.occlusionReproject = GCVarShadowMeshletOcclusion.Get() == 2;
-			meshletShadowContext.asyncCompute = GCVarShadowMeshletAsync.Get() != 0;
+			// VisBuffer リゾルブを async にしたときはシャドウのカリングをグラフィックスへ戻す(compute キューは宣言順に
+			// 直列 = リゾルブの後ろに並んだカリングをシャドウのラスタが待ち、重なりが消える)。
+			meshletShadowContext.asyncCompute = GCVarShadowMeshletAsync.Get() != 0 && !VisBufferResolveAsyncEnabled();
 			meshletShadowContext.occlusionMinHzbTexels =
 				static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
 			meshletShadowProduct.valid = true;

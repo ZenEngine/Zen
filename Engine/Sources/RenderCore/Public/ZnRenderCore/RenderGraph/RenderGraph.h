@@ -545,6 +545,9 @@ namespace zen
 		/** 出力が消費されなくてもパスをカリングさせない。 */
 		void SideEffect() { _pass._hasSideEffect = true; }
 
+		/** このパスが compute キュー(async)へ積まれるか。宣言できるアクセスが IsComputeQueueCompatible に限られる。 */
+		[[nodiscard]] bool IsAsyncCompute() const noexcept { return _pass._asyncCompute; }
+
 	protected:
 		void ValidateAccess([[maybe_unused]] rhi::PipelineAccess access) const
 		{

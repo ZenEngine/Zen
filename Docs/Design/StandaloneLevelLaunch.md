@@ -7,7 +7,7 @@
 ## 使い方
 
 ```
-Zen-Entry.exe --project=E:\Zen\Samples\Sandbox --level=/Game/Sponza/PL_Sponza [--exec="..." --screenshot-frame=N ...]
+Zen-Entry.exe --project=E:\Zen\Samples\Sandbox --level=/Game/Sponza/PL_Sponza [--exec-at="1:..." --screenshot-frame=N ...]
 ```
 
 - `--level` は仮想パス(`/Game/...`。先頭の `/Game` と `.znasset` は省略可)か、エディタ/cooked ファイル名と同じ
@@ -46,7 +46,7 @@ Zen-Entry.exe --project=E:\Zen\Samples\Sandbox --level=/Game/Sponza/PL_Sponza [-
 - レベル内の未解決参照(削除済みアセット)は cook 時に `[closure] unresolved import` として出る。古い cooked が残って
   いれば decode 失敗の警告が出るが、レベル自体は SelfOnly で実体化される。
 - `zen cook` の `--project` は `.znproj` ファイルを渡す(ディレクトリは不可)。仮想パスは `.znasset` 付きで渡す。
-- 既定は編集モード(自由カメラ=`--exec="camera.set x y z yaw pitch"`)。`--exec2="..." --exec2-frame=N` で N フレーム目にもコンソールを実行できる(カメラ移動後のテンポラル検証用)。
+- 既定は編集モード(自由カメラ=`--exec-at="1:camera.set x y z yaw pitch"`)。`--exec-at=<frame>:<line;line…>` は複数指定でき、N フレーム目(状態が出来上がった後)のコンソール実行にも同じ形を使う(旧 `--exec`/`--exec2`/`--exec2-frame` は 2026-09-27 に削除)。結果は LogEngineLoop に出る。
 - **`--play` で起動直後に実行モードへ入る**(GameWorld 複製+BeginPlay+スクリプト play)。実行モード中はメイン
   ビューポートの所有者が編集側 client(EditorViewportClient)から実行側 client(GameViewportClient)へ交代する
   =視点はアクティブ CameraComponent(無ければ交代時点の視点を維持)、入力は全消費(ピック/削除/自由カメラ/

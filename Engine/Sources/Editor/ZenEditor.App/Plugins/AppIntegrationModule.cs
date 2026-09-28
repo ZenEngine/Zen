@@ -45,6 +45,7 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<TerrainPatchSyncContribution>();                           // terrain.volume op も同じ実体
             services.AddSingleton<IModuleContribution>(sp => sp.GetRequiredService<TerrainPatchSyncContribution>()); // レベルの TerrainPatchComponent(地形ボリューム)→ TerrainAsset.Patches(§13.15)
             services.AddSingleton<IModuleContribution, TerrainPaintContribution>();        // WorldData ペイント(スタンプ → CPU で塗る → GPU へ写す)+ Undo
+            services.AddSingleton<IModuleContribution, PlacementLiveBakeContribution>();   // 焼き込み配置を地形の編集に追従(ライブ差分焼き + 保存で確定。§13.17)
             services.AddSingleton<IModuleContribution, FoliageBrushContribution>();        // 植生インスタンスブラシ(置く/消す → FoliagePaintedComponent)
             services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>(); // detail → document
             services.AddSingleton<IModuleContribution, EntityContribution>();

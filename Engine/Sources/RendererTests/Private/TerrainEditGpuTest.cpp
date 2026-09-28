@@ -1,4 +1,6 @@
 #include <ZnRenderer/TerrainEditSession.h>
+#include <ZnRenderer/RenderTerrainSystem.h>
+#include <ZnCore/Misc/Guid.h>
 #include <ZnRenderer/TerrainFeature.h>
 #include <ZnRenderer/TerrainRenderResource.h>
 #include <ZnRenderer/MaterialShaderCache.h>
@@ -152,7 +154,7 @@ namespace
 			_device->WaitCpu(sync);
 		}
 
-		std::vector<uint8_t> ReadbackTexture(const rhi::TextureHandle texture, const uint32_t bytesPerPixel)
+		std::vector<uint8_t> ReadbackTexture(const rhi::TextureHandle texture, const uint32_t bytesPerPixel, const uint32_t slice = 0)
 		{
 			const rhi::TextureDesc& desc{ _device->GetTextureDesc(texture) };
 			const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, 0) };
@@ -173,9 +175,9 @@ namespace
 						data.src = builder.Read(graph.CreateSRV(src), rhi::PipelineAccess::CopySrc);
 						(void)builder.Write(dst, rhi::PipelineAccess::CopyDst);
 					},
-					[readback, src](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+					[readback, src, slice](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
 					{
-						ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(src), 0, 0);
+						ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(src), 0, slice);
 					});
 				graph.Compile();
 				const rhi::SyncPoint sync{ graph.Execute() };
@@ -200,13 +202,13 @@ namespace
 			size_t heightMismatch{ 0 }, slopeMismatch{ 0 }, curvMismatch{ 0 };
 			for (size_t n = 0; n < nodes.size(); ++n)
 			{
-				const std::vector<uint8_t> h{ ReadbackTexture(nodes[n].height, 2) };
+				const std::vector<uint8_t> h{ ReadbackTexture(nodes[n].height, 2, nodes[n].slice) }; // 層の配列の 1 スライス
 				std::vector<uint16_t> hu(kN * kN);
 				std::memcpy(hu.data(), h.data(), hu.size() * 2);
 				for (size_t i = 0; i < hu.size(); ++i) heightMismatch += hu[i] != ref.heightsU16[n][i];
-				const std::vector<uint8_t> s{ ReadbackTexture(nodes[n].slope, 1) };
+				const std::vector<uint8_t> s{ ReadbackTexture(nodes[n].slope, 1, nodes[n].slice) };
 				for (size_t i = 0; i < s.size(); ++i) slopeMismatch += s[i] != ref.worldData.layers[0][n][i];
-				const std::vector<uint8_t> c{ ReadbackTexture(nodes[n].curvature, 1) };
+				const std::vector<uint8_t> c{ ReadbackTexture(nodes[n].curvature, 1, nodes[n].slice) };
 				for (size_t i = 0; i < c.size(); ++i) curvMismatch += c[i] != ref.worldData.layers[1][n][i];
 			}
 			std::printf("[terrain-edit] %s: nodes=%zu height mismatches=%zu slope=%zu curvature=%zu\n",
@@ -567,6 +569,182 @@ namespace
 		_session->SetBrushMask(Span<const uint8_t>{}, 0, 0);
 		EXPECT_FALSE(_session->HasBrushMask());
 		_session->End();
+	}
+
+	// RenderTerrainSystem: Invalidate で退役した世代は Resolve しても再生成されない(旧 ResTerrain を握った参照者が復活させない)。
+	// 新しい世代は生成できる。Find は生成しない。
+	TEST_F(TerrainEditGpuTest, RetiredGenerationIsNeverResolvedAgain)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base); // _descs を作るため(view の中身)
+		TerrainRenderView view{};
+		view.sampleSpacing = kSpacing;
+		view.heightOffset = kQuantOffset;
+		view.heightScale = kQuantScale;
+		view.sectorsX = kSectorsX; view.sectorsZ = kSectorsZ;
+		view.lodCount = kLodCount; view.rootCount = 1;
+		view.nodes = Span<const TerrainNodeDesc>{ _descs.data(), _descs.size() };
+
+		RenderTerrainSystem system{ *_device, *_uploads, *_materials };
+		const Guid id{ Guid::Generate() };
+		const RenderAssetKey gen1{ id, 1 };
+		EXPECT_EQ(system.Find(gen1), nullptr); // Find は生成しない
+		const TerrainRenderResource* first{ system.Resolve(gen1, view) };
+		ASSERT_NE(first, nullptr);
+		EXPECT_EQ(system.Find(gen1), first);
+		EXPECT_EQ(system.Count(), 1u);
+
+		EXPECT_TRUE(system.Invalidate(id));
+		EXPECT_EQ(system.Count(), 0u);
+		EXPECT_TRUE(system.IsSupersededGeneration(gen1));
+		EXPECT_EQ(system.Resolve(gen1, view), nullptr); // 退役した世代は復活しない
+		EXPECT_EQ(system.Count(), 0u);
+
+		const RenderAssetKey gen2{ id, 2 };
+		EXPECT_FALSE(system.IsSupersededGeneration(gen2));
+		const TerrainRenderResource* second{ system.Resolve(gen2, view) };
+		ASSERT_NE(second, nullptr);
+		EXPECT_EQ(system.Count(), 1u);
+		_uploads->Flush();
+		_device->WaitIdle();
+		system.DrainRetired();
+		EXPECT_TRUE(system.Invalidate(id));
+		_uploads->Flush();
+		_device->WaitIdle();
+		system.DrainRetired();
+		system.DrainRetired();
+	}
+
+	// Supersede(reload)は退役ではない: 保持されている旧世代は Find 可・破棄されない。保持 0 になった世代を DrainRetired が
+	// 退役させ(リスナー通知)、その次の DrainRetired で実破棄する。Supersede 後は旧世代の再生成だけが禁止される。
+	// (ResourceGenerationSwap.md §2.6 = 保持そのものを根拠にする)
+	TEST_F(TerrainEditGpuTest, SupersededGenerationLivesWhileHeld)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+		TerrainRenderView view{};
+		view.sampleSpacing = kSpacing;
+		view.heightOffset = kQuantOffset;
+		view.heightScale = kQuantScale;
+		view.sectorsX = kSectorsX; view.sectorsZ = kSectorsZ;
+		view.lodCount = kLodCount; view.rootCount = 1;
+		view.nodes = Span<const TerrainNodeDesc>{ _descs.data(), _descs.size() };
+
+		RenderTerrainSystem system{ *_device, *_uploads, *_materials };
+		const Guid id{ Guid::Generate() };
+		const RenderAssetKey gen1{ id, 1 };
+		const RenderAssetKey gen2{ id, 2 };
+		const TerrainRenderResource* first{ system.Resolve(gen1, view) };
+		ASSERT_NE(first, nullptr);
+		uint32_t retired{ 0 };
+		const uint32_t token{ system.AddRetireListener([&retired](const TerrainRenderResource&) { ++retired; }) };
+
+		// 保持(インスタンス相当)。コピーで +1、破棄で −1。
+		TerrainGenerationRef holdA{ system.Hold(*first) };
+		EXPECT_TRUE(static_cast<bool>(holdA));
+		EXPECT_EQ(system.HoldCount(*first), 1u);
+		{
+			const TerrainGenerationRef holdB{ holdA };
+			EXPECT_EQ(system.HoldCount(*first), 2u);
+		}
+		EXPECT_EQ(system.HoldCount(*first), 1u);
+
+		// reload = Supersede: 旧世代は Find 可・Resolve は既存を返す・退役しない。再生成だけ禁止。
+		EXPECT_TRUE(system.Supersede(id));
+		EXPECT_TRUE(system.IsSupersededGeneration(gen1));
+		EXPECT_FALSE(system.IsSupersededGeneration(gen2));
+		EXPECT_EQ(system.Find(gen1), first);
+		EXPECT_EQ(system.Resolve(gen1, view), first);
+		system.DrainRetired();
+		EXPECT_EQ(system.Count(), 1u);
+		EXPECT_EQ(retired, 0u);
+		EXPECT_EQ(system.Find(gen1), first); // 保持中は生きている
+
+		// 新世代は生成できる(旧世代と共存)。
+		const TerrainRenderResource* second{ system.Resolve(gen2, view) };
+		ASSERT_NE(second, nullptr);
+		EXPECT_EQ(system.Count(), 2u);
+		TerrainGenerationRef holdNew{ system.Hold(*second) };
+
+		// 保持を手放す → 次の DrainRetired で退役(リスナー通知・Find 不可)→ その次で実破棄。
+		holdA.Reset();
+		EXPECT_EQ(system.HoldCount(*first), 0u);
+		EXPECT_EQ(system.Count(), 2u);
+		system.DrainRetired();
+		EXPECT_EQ(retired, 1u);
+		EXPECT_EQ(system.Count(), 1u);
+		EXPECT_EQ(system.Find(gen1), nullptr);
+		EXPECT_EQ(system.Resolve(gen1, view), nullptr); // 退役後も復活しない
+		EXPECT_EQ(system.Find(gen2), second);          // 新世代は保持中 = 影響なし
+		_uploads->Flush();
+		_device->WaitIdle();
+		system.DrainRetired(); // 実破棄
+
+		// 所有外(退役済み)の Hold は空。
+		holdNew.Reset();
+		system.RemoveRetireListener(token);
+		EXPECT_TRUE(system.Supersede(id));
+		system.DrainRetired();
+		EXPECT_EQ(system.Count(), 0u);
+		_uploads->Flush();
+		_device->WaitIdle();
+		system.DrainRetired();
+	}
+
+	// 共有トポロジ(§3-6): 同じ寸法の世代は 1 つの GPU 実体を参照する(生成は 1 回)。最後の世代の実破棄で共有も消える。
+	TEST_F(TerrainEditGpuTest, SharedTopologyIsCreatedOncePerKey)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+		TerrainRenderView view{};
+		view.sampleSpacing = kSpacing;
+		view.heightOffset = kQuantOffset;
+		view.heightScale = kQuantScale;
+		view.sectorsX = kSectorsX; view.sectorsZ = kSectorsZ;
+		view.lodCount = kLodCount; view.rootCount = 1;
+		view.nodes = Span<const TerrainNodeDesc>{ _descs.data(), _descs.size() };
+
+		RenderTerrainSystem system{ *_device, *_uploads, *_materials };
+		const Guid id{ Guid::Generate() };
+		const RenderTerrainSystem::TopologyKey key{ kSpacing, kQuantOffset, kQuantScale, kLodCount };
+		EXPECT_FALSE(system.HasSharedTopology(key));
+		const TerrainRenderResource* first{ system.Resolve(RenderAssetKey{ id, 1 }, view) };
+		ASSERT_NE(first, nullptr);
+		EXPECT_TRUE(system.HasSharedTopology(key));
+		EXPECT_EQ(system.SharedTopologyCount(), 1u);
+		EXPECT_FALSE(first->OwnsTopology());
+		const TerrainRenderResource* second{ system.Resolve(RenderAssetKey{ id, 2 }, view) };
+		ASSERT_NE(second, nullptr);
+		EXPECT_EQ(system.SharedTopologyCount(), 1u); // 2 世代で 1 実体
+		EXPECT_EQ(&first->Topology(0), &second->Topology(0));
+
+		// 寸法が違えば別の実体。
+		TerrainRenderView other{ view };
+		other.heightScale = kQuantScale * 2.0f;
+		const Guid thirdId{ Guid::Generate() };
+		const TerrainRenderResource* third{ system.Resolve(RenderAssetKey{ thirdId, 1 }, other) };
+		ASSERT_NE(third, nullptr);
+		EXPECT_EQ(system.SharedTopologyCount(), 2u);
+		EXPECT_NE(&first->Topology(0), &third->Topology(0));
+
+		// 全世代の実破棄で共有も消える(Invalidate → 2 段の DrainRetired)。
+		EXPECT_TRUE(system.Invalidate(id));
+		_uploads->Flush();
+		_device->WaitIdle();
+		system.DrainRetired();
+		EXPECT_EQ(system.SharedTopologyCount(), 1u); // id の 2 世代が消えた = そのキーは参照 0
+		EXPECT_FALSE(system.HasSharedTopology(key));
+		EXPECT_TRUE(system.Invalidate(thirdId));
+		_uploads->Flush();
+		_device->WaitIdle();
+		system.DrainRetired();
+		EXPECT_EQ(system.SharedTopologyCount(), 0u);
 	}
 
 	// Smooth(周囲 5×5 の合成高さの平均へ寄せる・隣のセクタを読む)と Erase(差分を 0 へ寄せる・0 方向の切り捨て)が

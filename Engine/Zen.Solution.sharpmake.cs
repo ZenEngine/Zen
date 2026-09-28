@@ -42,6 +42,7 @@ namespace Zen
                     conf.AddProject<Gltf2AssetProject>(target);
                     conf.AddProject<TextureCookHostProject>(target);
                     conf.AddProject<TextureCookerProject>(target);
+                    conf.AddProject<TerrainCookHostProject>(target);
                     conf.AddProject<TerrainCookerProject>(target);
                     conf.AddProject<PlacementBakeHostProject>(target);
                     conf.AddProject<MeshCookHostProject>(target);

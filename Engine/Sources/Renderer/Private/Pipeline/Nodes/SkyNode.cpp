@@ -63,9 +63,7 @@ namespace zen
 		// のため積まない = DCC 同様の無地背景。IBL(ライティングへの寄与)は ResolveLightingInputs
 		// 側で解決済みなので陰影には影響しない。判定は viewToClip の w 行(列優先 m[11])。
 		{
-			float viewToClipM[16];
-			std::memcpy(viewToClipM, &view.ViewToClip(), sizeof(viewToClipM));
-			if (viewToClipM[11] == 0.0f)
+			if (view.IsOrthographic())
 			{
 				ctx.Write<SkyLutsProduct>(skyLuts);
 				return;

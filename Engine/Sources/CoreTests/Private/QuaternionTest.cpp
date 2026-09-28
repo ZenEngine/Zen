@@ -8,6 +8,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cmath>
+#include <limits>
 
 namespace
 {
@@ -37,6 +39,35 @@ namespace
 		EXPECT_EQ(zen::Quaternion::Identity * value, value);
 		EXPECT_NE(value, value.Conjugated());
 		EXPECT_FALSE(value != value);
+	}
+
+	TEST(QuaternionTest, LengthAndNormalizationFallBackOnZeroAndNonFinite)
+	{
+		const zen::Quaternion value{ 1.0f, -2.0f, 3.0f, -4.0f }; // 長さ² = 30
+		EXPECT_FLOAT_EQ(value.LengthSquared(), 30.0f);
+		EXPECT_FLOAT_EQ(value.Length(), std::sqrt(30.0f));
+		EXPECT_FALSE(value.IsNormalized());
+		EXPECT_TRUE(value.NormalizedUnsafe().IsNormalized());
+		EXPECT_TRUE(zen::Quaternion::Identity.IsNormalized());
+
+		const zen::Quaternion fallback{ zen::Quaternion::FromRotationY(0.5f) };
+		const zen::Quaternion normalized{ value.NormalizedOr(fallback) };
+		const float inv{ 1.0f / std::sqrt(30.0f) };
+		EXPECT_NEAR(normalized.GetX(), 1.0f * inv, 1.0e-6f);
+		EXPECT_NEAR(normalized.GetY(), -2.0f * inv, 1.0e-6f);
+		EXPECT_NEAR(normalized.GetZ(), 3.0f * inv, 1.0e-6f);
+		EXPECT_NEAR(normalized.GetW(), -4.0f * inv, 1.0e-6f);
+		ASSERT_TRUE(value.TryNormalized().has_value());
+		EXPECT_EQ(*value.TryNormalized(), normalized);
+
+		// ゼロ長・NaN・inf は fallback(黙って Identity にしない)。
+		const zen::Quaternion zero{ 0.0f, 0.0f, 0.0f, 0.0f };
+		EXPECT_EQ(zero.NormalizedOr(fallback), fallback);
+		EXPECT_FALSE(zero.TryNormalized().has_value());
+		const float nan{ std::numeric_limits<float>::quiet_NaN() };
+		const float inf{ std::numeric_limits<float>::infinity() };
+		EXPECT_EQ(zen::Quaternion(nan, 0.0f, 0.0f, 1.0f).NormalizedOr(fallback), fallback);
+		EXPECT_EQ(zen::Quaternion(0.0f, inf, 0.0f, 1.0f).NormalizedOr(fallback), fallback);
 	}
 
 	TEST(QuaternionTest, AxisRotationsRotateVectorsWithRightHandedSigns)

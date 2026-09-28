@@ -122,14 +122,11 @@ namespace zen
 		const int32_t lightingSpheresMode{ GCVarDebugLightingSpheres.Get() };
 		if (!pathTracerActive && lightingSpheresMode != 0 && scene != nullptr && skyLightReady)
 		{
-			// カメラ基底(viewToWorld の列)。translation=col3、右/上=col0/col1、前方=-col2(RH: forward=-Z)。
-			const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
-			float m[16];
-			std::memcpy(m, &viewToWorld, sizeof(m));
-			const Vector3f camPos{ m[12], m[13], m[14] };
-			const Vector3f camRight{ m[0], m[1], m[2] };
-			const Vector3f camUp{ m[4], m[5], m[6] };
-			const Vector3f camForward{ -m[8], -m[9], -m[10] };
+			// カメラ基底(RH: forward=-Z)。
+			const Vector3f camPos{ view.CameraPosition() };
+			const Vector3f camRight{ view.CameraRight() };
+			const Vector3f camUp{ view.CameraUp() };
+			const Vector3f camForward{ view.CameraForward() };
 
 			// 球 1 個の記述(ワールド中心 + シェーディング種別)。execute ラムダ捕捉のため trivially-destructible に保つ
 			// (RenderGraph の制約)ので std::array 固定長で運ぶ。

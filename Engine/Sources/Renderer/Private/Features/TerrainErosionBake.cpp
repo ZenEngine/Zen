@@ -207,9 +207,26 @@ namespace zen
 		return true;
 	}
 
+	bool TerrainErosionBake::Begin(TerrainGenerationRef hold, const Span<const float> lod0Heights,
+		const TerrainErosionParams& params, const float heightUnit)
+	{
+		if (!hold)
+		{
+			return false;
+		}
+		const TerrainRenderResource& terrain{ *hold.Get() };
+		if (!Begin(terrain, lod0Heights, params, heightUnit))
+		{
+			return false;
+		}
+		_hold = std::move(hold);
+		return true;
+	}
+
 	void TerrainErosionBake::End()
 	{
 		DestroyTextures();
+		_hold.Reset();
 	}
 
 	TerrainErosionBake::DropletBatchPlan TerrainErosionBake::PlanBatch(const uint32_t width, const uint32_t height,

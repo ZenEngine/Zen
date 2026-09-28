@@ -386,7 +386,7 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::TerrainBrushToolMsg> final
 	{
-		static constexpr uint32_t kVersion{ 0xF94E718Cu };
+		static constexpr uint32_t kVersion{ 0xB27C9639u };
 		static constexpr uint32_t kSize{ 72u };
 		static constexpr uint32_t kTypeKey{ 0x435B33D0u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};

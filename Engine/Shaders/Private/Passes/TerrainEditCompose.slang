@@ -35,7 +35,7 @@ void CsTerrainEditCompose(uint3 dtid : SV_DispatchThreadID)
     }
     Texture2D<float> baseTex = (DescriptorHandle<Texture2D<float>>)gEditCompose.baseSrv;
     RWTexture2D<float> composed = (DescriptorHandle<RWTexture2D<float>>)gEditCompose.composedUav;
-    RWTexture2D<float> heightOut = (DescriptorHandle<RWTexture2D<float>>)gEditCompose.heightUav;
+    RWTexture2DArray<float> heightOut = (DescriptorHandle<RWTexture2DArray<float>>)gEditCompose.heightUav; // ノード層の 1 スライスビュー
 
     const int3 p = int3(dtid.xy, 0);
     precise float h = baseTex.Load(p);
@@ -56,5 +56,5 @@ void CsTerrainEditCompose(uint3 dtid : SV_DispatchThreadID)
     // CPU: uint16(t × 65535 + 0.5)(切り捨て)。HLSL round は偶数丸めなので使わない。
     precise float qf = t * 65535.0 + 0.5;
     const uint q = uint(qf);
-    heightOut[dtid.xy] = float(q) / 65535.0;
+    heightOut[uint3(dtid.xy, 0)] = float(q) / 65535.0;
 }

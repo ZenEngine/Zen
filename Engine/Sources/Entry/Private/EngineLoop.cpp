@@ -56,6 +56,8 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h> // RegisterEngineComponentRenderBinders
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
+#include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h> // 地形の世代切り替えの採用判断(描画+物理 Ready)
+#include <ZnEngine/Assets/WorldPlacedGenerationAdoption.h>   // 焼き込み配置の世代切り替えの採用判断(変わったセクタ一式の描画+物理 Ready)
 #include <ZnPhysicsIntegration/WorldQueryAttachment.h>
 #include <ZnCamera/WorldSpringArmAttachment.h> // per-world: SpringArm(ブーム + probe + ラグ)の駆動
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
@@ -772,6 +774,10 @@ namespace zen
 	{
 		// 標準 per-world セット。**render を最初に Register**(破棄は登録の逆順=render が最後に死ぬ。
 		// physics/anim/script の書き戻しが参照する binding が生存する)。
+		// 地形の世代切り替えの採用判断(ResourceGenerationSwap.md)だけはさらに前 = 消費者(描画 binder / 物理)の
+		// Unregister が生きている本体へ届く(FrameBegin 位相で描画・物理より前に判断する)。
+		world.Subsystems().Register<WorldTerrainGenerationAdoption>(&_tickScheduler, *_resourceManager);
+		world.Subsystems().Register<WorldPlacedGenerationAdoption>(&_tickScheduler, *_resourceManager);
 		world.Subsystems().Register<WorldRenderAttachment>(*_renderSystem, *_resourceManager);
 		world.Subsystems().Register<WorldPhysicsAttachment>(&_tickScheduler);
 		// ボディ無しの空間クエリ(床スナップ/配置/静的レイ)。物理の形状登録簿を共有するので physics の後に登録
@@ -802,6 +808,7 @@ namespace zen
 		// DrawPacket 収集の並列化(チャンク分割)に使う TaskSystem を注入する(null なら逐次のまま)。
 		WorldRenderAttachment& render{ world.Subsystems().GetRequired<WorldRenderAttachment>() };
 		render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());
+		render.Binding().Bridge().SetTaskSystem(_taskSystem.get()); // 地形の世代切り替え: bulk 読みをワーカーへ(ResourceGenerationSwap.md §2.2)
 		// Dynamic 剛体の transform 書き戻しは TransformComponent::SetLocalTransform(MarkChanged 内蔵)を
 		// 通るため、描画への push 結線(旧 SetEntityMovedCallback → SyncEntity)は不要になった。
 		// binder の PreRender flush(Tick 内)が変更リストを消費して同期する。

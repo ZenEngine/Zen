@@ -15,6 +15,7 @@ New-Item -ItemType Directory -Force $genDir | Out-Null
 # (ファイル, エントリ, ステージ, 変数名)
 $entries = @(
     @{ File = 'BrdfEnergy.slang'; Entry = 'CsBrdfEnergy'; Stage = 'compute'; Var = 'g_CsBrdfEnergy' }
+    @{ File = 'SpecularAa.slang'; Entry = 'CsSpecularAa'; Stage = 'compute'; Var = 'g_CsSpecularAa' }
 )
 
 $header = "// このファイルはCompileShaders.ps1によって自動生成されています。手で編集しないでください。`r`n#pragma once`r`n#include <cstdint>`r`n`r`nnamespace zen::test::shaders`r`n{`r`n"

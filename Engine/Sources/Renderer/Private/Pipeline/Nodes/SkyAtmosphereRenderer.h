@@ -33,6 +33,7 @@ namespace zen
 		/**
 		* sceneColor へスカイを合成した新ハンドルと LUT を返す。directionalLights は太陽方向の連動用
 		* (null 可。useDirectionalLightAsSun 時に先頭ライトを使う)。
+		* 透過率 LUT と多重散乱 LUT は sky が持つ永続テクスチャ(ビュー非依存)で、大気の組成が変わったときだけ積む。
 		*/
 		[[nodiscard]] Output AddPasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
 			const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view,

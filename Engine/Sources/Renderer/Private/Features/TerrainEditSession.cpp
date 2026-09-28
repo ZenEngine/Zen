@@ -206,11 +206,28 @@ namespace zen
 		return true;
 	}
 
+	bool TerrainEditSession::Begin(TerrainGenerationRef hold, const Span<const float> lod0Heights,
+		const float heightAlpha, const float heightUnit)
+	{
+		if (!hold)
+		{
+			return false;
+		}
+		const TerrainRenderResource& terrain{ *hold.Get() };
+		if (!Begin(terrain, lod0Heights, heightAlpha, heightUnit))
+		{
+			return false;
+		}
+		_hold = std::move(hold);
+		return true;
+	}
+
 	void TerrainEditSession::End()
 	{
 		RenderSceneWriteGate::NoteWrite(u8"TerrainEditSession::End");
 		_brushPreview.enabled = false;
 		DestroySectors();
+		_hold.Reset();
 	}
 
 	void TerrainEditSession::SetBrushPreview(const TerrainBrushPreview& preview)
@@ -606,19 +623,26 @@ namespace zen
 		worldDataSet.erase(std::unique(worldDataSet.begin(), worldDataSet.end()), worldDataSet.end());
 		_dirtySectors.clear();
 
-		// ---- グラフ内の import(同じテクスチャは 1 回だけ)----
-		std::unordered_map<uint32_t, RGTextureHandle> heightHandles{};    // node → height
+		// ---- グラフ内の import(同じテクスチャは 1 回だけ)。ノードの層テクスチャは層ごとの Texture2DArray(ノード = スライス)
+		//      なので、import は配列 1 回・読み書きは Slice ビュー(RG はサブリソース単位で状態を追う = 子スライス読み + 親スライス書きも可)。
+		std::unordered_map<uint32_t, RGTextureHandle> heightHandles{};    // texture handle → import(層の配列)
 		std::unordered_map<uint32_t, RGTextureHandle> slopeHandles{};
 		std::unordered_map<uint32_t, RGTextureHandle> curvHandles{};
-		const auto importNodeTexture{ [&](std::unordered_map<uint32_t, RGTextureHandle>& map, uint32_t nodeIndex,
+		const auto importKeyed{ [&](std::unordered_map<uint32_t, RGTextureHandle>& map, uint32_t key,
 			rhi::TextureHandle texture, const char8_t* name) -> RGTextureHandle {
-			const auto found{ map.find(nodeIndex) };
+			const auto found{ map.find(key) };
 			if (found != map.end()) return found->second;
 			const RGTextureHandle h{ graph.ImportTexture(name, texture, _device.GetTextureDesc(texture),
 				rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
-			map.emplace(nodeIndex, h);
+			map.emplace(key, h);
 			return h;
 		} };
+		// ノード層の配列 = テクスチャで 1 回(ノードが違っても同じ配列)。delta(セクタごとの 2D)は AddBrushPasses と同じセクタ鍵。
+		const auto importNodeTexture{ [&](std::unordered_map<uint32_t, RGTextureHandle>& map, uint32_t /*nodeIndex*/,
+			rhi::TextureHandle texture, const char8_t* name) -> RGTextureHandle {
+			return importKeyed(map, texture.index, texture, name);
+		} };
+		const auto sliceOf{ [&](uint32_t nodeIndex) { return RGTextureSubresourceRange::Slice(static_cast<uint16_t>(nodes[nodeIndex].slice)); } };
 		const auto lod0Node{ [&](uint32_t s) -> uint32_t {
 			return terrain.NodeAt(0, static_cast<int32_t>(s % _sectorsX), static_cast<int32_t>(s / _sectorsX));
 		} };
@@ -642,12 +666,12 @@ namespace zen
 			struct ComposeData final { RGTextureUAV composed{}; RGTextureUAV height{}; RGTextureSRV delta{}; };
 			const rhi::PipelineHandle pipeline{ _composePipeline };
 			// delta は同じグラフ内でブラシ CS が書く可能性がある = 読みを宣言して順序/バリアを確定(import は 1 回)。
-			const RGTextureHandle deltaHandle{ importNodeTexture(deltaHandles, s, sector.delta, u8"TerrainEditDelta") };
+			const RGTextureHandle deltaHandle{ importKeyed(deltaHandles, s, sector.delta, u8"TerrainEditDelta") };
 			(void)graph.AddComputePass<ComposeData>(u8"TerrainEditCompose",
 				[&](ComputePassBuilder& builder, ComposeData& data)
 				{
 					data.composed = builder.Write(graph.CreateUAV(composed));
-					data.height = builder.Write(graph.CreateUAV(height));
+					data.height = builder.Write(graph.CreateUAV(height, sliceOf(nodeIndex)));
 					data.delta = builder.Read(graph.CreateSRV(deltaHandle), rhi::PipelineAccess::SrvCompute);
 				},
 				[device, pipeline, constants](const RenderGraphRegistry& registry, const ComposeData& data, rhi::CommandContext& ctx) mutable
@@ -704,8 +728,8 @@ namespace zen
 					{
 						if (ns[k] != kInvalid) data.neighbours[k] = builder.Read(graph.CreateSRV(neighbourHandles[k]), rhi::PipelineAccess::SrvCompute);
 					}
-					data.slope = builder.Write(graph.CreateUAV(slope));
-					data.curvature = builder.Write(graph.CreateUAV(curvature));
+					data.slope = builder.Write(graph.CreateUAV(slope, sliceOf(nodeIndex)));
+					data.curvature = builder.Write(graph.CreateUAV(curvature, sliceOf(nodeIndex)));
 				},
 				[device, pipeline, constants](const RenderGraphRegistry& registry, const WorldDataData& data, rhi::CommandContext& ctx) mutable
 				{
@@ -764,9 +788,9 @@ namespace zen
 						{
 							for (uint32_t k = 0; k < 4; ++k)
 							{
-								if (has[k]) data.children[k] = builder.Read(graph.CreateSRV(childHandles[k]), rhi::PipelineAccess::SrvCompute);
+								if (has[k]) data.children[k] = builder.Read(graph.CreateSRV(childHandles[k], sliceOf(children[k])), rhi::PipelineAccess::SrvCompute);
 							}
-							data.dst = builder.Write(graph.CreateUAV(dst));
+							data.dst = builder.Write(graph.CreateUAV(dst, sliceOf(parent)));
 						},
 						[device, pipeline, constants](const RenderGraphRegistry& registry, const DownData& data, rhi::CommandContext& ctx) mutable
 						{
@@ -805,7 +829,7 @@ namespace zen
 		(void)graph.Execute(); // CPU 待ちは不要(キューの FIFO が後続の view グラフより先の完了を保証する)
 	}
 
-	TerrainEditSession::TextureReadback TerrainEditSession::IssueTextureReadback(const rhi::TextureHandle texture)
+	TerrainEditSession::TextureReadback TerrainEditSession::IssueTextureReadback(const rhi::TextureHandle texture, const uint32_t slice)
 	{
 		// 未 Flush の初回アップロード(base/delta)が残っていると、SrvPixel での import が実体(Undefined)と食い違う。
 		// Flush は自前のコンテキストで記録・提出するだけなので、ここで先に流してよい(読み戻しより先に完了する)。
@@ -840,9 +864,9 @@ namespace zen
 				data.src = builder.Read(graph.CreateSRV(src), rhi::PipelineAccess::CopySrc);
 				(void)builder.Write(dst, rhi::PipelineAccess::CopyDst);
 			},
-			[readback, src](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+			[readback, src, slice](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
 			{
-				ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(src), 0, 0);
+				ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(src), 0, slice);
 			});
 		graph.Compile();
 		result.sync = graph.Execute();

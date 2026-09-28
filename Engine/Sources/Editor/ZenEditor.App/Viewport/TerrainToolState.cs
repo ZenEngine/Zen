@@ -101,8 +101,19 @@ namespace ZenEditor.App.Viewport
         /// null = 不明 → ライブ cook)。片方だけ渡す = もう片方は変わっていない(今の中身が旧)。
         /// </summary>
         public void NotifyTerrainAssetChanged(TerrainAsset terrain, IReadOnlyList<TerrainSpline>? previousSplines = null,
-            IReadOnlyList<TerrainPatch>? previousPatches = null) =>
+            IReadOnlyList<TerrainPatch>? previousPatches = null)
+        {
             TerrainAssetChanged?.Invoke(terrain, previousSplines, previousPatches);
+            TerrainContentChanged?.Invoke(terrain.AssetId);
+        }
+
+        /// <summary>
+        /// 地形アセットの中身が変わった(高さのストローク / Undo / 層の操作 / 塗り / 生成物 / 設定。**どれでも**)。読み手 = 中身に従う派生物
+        /// (焼き込み配置のライブ焼き直し等)。ランタイムの表示の更新(ライブ cook / セクタ差分)は <see cref="TerrainAssetChanged"/> と各経路が別に行う。
+        /// </summary>
+        public event Action<AssetId>? TerrainContentChanged;
+
+        public void NotifyTerrainContentChanged(AssetId terrainId) => TerrainContentChanged?.Invoke(terrainId);
 
         /// <summary>層の名前変更の要求(行のその場編集 / F2 / 右クリック「Rename」の確定)。</summary>
         public event Action<AssetId, string>? RenameLayerRequested;

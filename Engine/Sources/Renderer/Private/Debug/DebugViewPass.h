@@ -123,8 +123,8 @@ namespace zen
 		uint32_t meshletSlotsSrv{ 0xFFFFFFFFu }; // スロットテーブル(8B {paramOffset, bucketIndex})の raw SRV
 		/**
 		* バケット別のマテリアル情報(ShaderComplexity / TexelDensity が引く)。index = slotTable の
-		* bucketIndex。バケット数は実運用で一桁・masked 分類と同じ 32 上限の契約なので定数へ直接載せる
-		* (専用 GPU バッファを持たない)。値は MeshletScene::BucketMaterialInfo と同形式:
+		* バケット index。デバッグビュー専用なので先頭 32 バケットだけ定数へ直接載せる(専用 GPU バッファを
+		* 持たない。33 個目以降のバケットは情報なし = 0 扱いで表示される。描画の正しさには関与しない)。値は MeshletScene::BucketMaterialInfo と同形式:
 		*   bit 0..23 = cook 済み PS DXIL の dword 数(0 = エンジン組み込み/既定マテリアル)
 		*   bit 24    = パラメータブロックが既定レイアウト(GpuMaterial 32B)= アルベド index を読める
 		*/

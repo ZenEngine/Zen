@@ -81,10 +81,7 @@ namespace zen
 		// カメラレイ復元(RT モード)。Meshlet モードは VS 再現用に viewProj そのものも要る。
 		const Matrix44f viewProj{ view.ViewProj() };
 		const Matrix44f invViewProj{ viewProj.InverseFast() };
-		float viewToWorldM[16];
-		const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
-		std::memcpy(viewToWorldM, &viewToWorld, sizeof(viewToWorldM));
-		const Vector3f cameraPos{ viewToWorldM[12], viewToWorldM[13], viewToWorldM[14] };
+		const Vector3f cameraPos{ view.CameraPosition() };
 
 		rhi::TextureDesc ldrDesc{};
 		ldrDesc.width = width;

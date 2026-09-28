@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRenderer/TerrainGenerationRef.h>
 #include <ZnTerrainCook/BrushApply.h> // TerrainBrushParams / TerrainBrushStamp(純関数の型。cook と共有)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -67,6 +68,9 @@ namespace zen
 		* (= product の物理 chunk)。heightAlpha/heightUnit = Paint 層のパラメータ。
 		*/
 		[[nodiscard]] bool Begin(const TerrainRenderResource& terrain, Span<const float> lod0Heights,
+			float heightAlpha, float heightUnit);
+		/** 世代を保持して開始(通常経路)。セッションが生きている間その世代は破棄されない(ResourceGenerationSwap.md §2.6)。 */
+		[[nodiscard]] bool Begin(TerrainGenerationRef hold, Span<const float> lod0Heights,
 			float heightAlpha, float heightUnit);
 		void End();
 		[[nodiscard]] bool IsActive() const noexcept { return _terrain != nullptr; }
@@ -194,7 +198,8 @@ namespace zen
 			uint32_t rowPitch{ 0 };
 			rhi::SyncPoint sync{};
 		};
-		[[nodiscard]] TextureReadback IssueTextureReadback(rhi::TextureHandle texture);
+		/** slice = 配列テクスチャ(ノード層)の 1 スライス。セッションの 2D テクスチャは 0。 */
+		[[nodiscard]] TextureReadback IssueTextureReadback(rhi::TextureHandle texture, uint32_t slice = 0);
 		/** 完了済みの readback バッファを詰めて取り出し、バッファを解放する。 */
 		[[nodiscard]] std::vector<std::byte> TakeTextureReadback(const TextureReadback& readback, uint32_t bytesPerPixel);
 		struct AsyncComposedReadback final
@@ -220,6 +225,7 @@ namespace zen
 		rhi::BufferHandle _slopeThresholds{};
 		uint32_t _slopeThresholdsSrv{ 0xFFFFFFFFu };
 		const TerrainRenderResource* _terrain{ nullptr };
+		TerrainGenerationRef _hold{}; // 使っている世代の保持(空 = 所有者管理)
 		std::vector<Sector> _sectors{};
 		std::vector<uint32_t> _dirtySectors{}; // sz * sectorsX + sx
 		uint32_t _sectorsX{ 0 };

@@ -231,7 +231,7 @@ namespace zen
 				shaders.GetBytecode("Passes.ImpostorResolve", "PsImpostorMask"), MaterialVertexPath::VisBufferMask,
 				Span<const std::byte>{}, false, true);
 			_impostorResolvePipeline = _materialShaders->GetOrCreate("zen-impostor-resolve",
-				shaders.GetBytecode("Passes.ImpostorResolve", "PsImpostorResolve"), MaterialVertexPath::VisBufferResolve);
+				shaders.GetBytecode("Passes.ImpostorResolve", "CsImpostorResolve"), MaterialVertexPath::VisBufferResolve);
 			_impostorLegacyPipeline = _materialShaders->DefaultPipeline(MaterialVertexPath::Standard);
 			_quad = StaticMeshRenderResource::Create(_device, _uploads, MakeImpostorQuadMesh(), u8"FoliageImpostorQuad");
 		}

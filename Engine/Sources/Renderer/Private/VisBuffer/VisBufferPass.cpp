@@ -23,25 +23,27 @@ namespace zen
 			uint32_t bucketIndex{ 0 };
 		};
 
-		/** scene の masked バケット集合を graph フレーム配列へ写す(execute ラムダのキャプチャを小さく保つ)。 */
-		[[nodiscard]] Span<const MaskedBucketDispatch> CollectMaskedBuckets(
-			RenderGraph& graph, const MeshletScene& scene, const uint32_t maskedBucketMask)
+		/**
+		* scene の masked バケット集合を graph フレーム配列へ写す(execute ラムダのキャプチャを小さく保つ)。
+		* 全バケットを走査する(バケット数に上限は無い。無効 PSO = opaque / 参照 0 の死にバケット)。
+		*/
+		[[nodiscard]] Span<const MaskedBucketDispatch> CollectMaskedBuckets(RenderGraph& graph, const MeshletScene& scene)
 		{
-			if (maskedBucketMask == 0)
+			if (!scene.HasMaskedBuckets())
 			{
 				return {};
 			}
 			const Span<const rhi::PipelineHandle> pipelines{ scene.MaskedRasterBuckets() };
 			uint32_t count{ 0 };
-			for (uint32_t bucket = 0; bucket < 32; ++bucket)
+			for (const rhi::PipelineHandle& pipeline : pipelines)
 			{
-				count += (maskedBucketMask >> bucket) & 1u;
+				count += pipeline.IsValid() ? 1u : 0u;
 			}
 			const Span<MaskedBucketDispatch> dispatches{ graph.AllocateFrameArray<MaskedBucketDispatch>(count) };
 			uint32_t written{ 0 };
-			for (uint32_t bucket = 0; bucket < 32; ++bucket)
+			for (uint32_t bucket = 0; bucket < pipelines.size(); ++bucket)
 			{
-				if ((maskedBucketMask >> bucket) & 1u)
+				if (pipelines[bucket].IsValid())
 				{
 					dispatches[written++] = MaskedBucketDispatch{ pipelines[bucket], bucket };
 				}
@@ -152,9 +154,8 @@ namespace zen
 			RGBufferWriteAccess overdraw{};
 		};
 		const bool hybrid{ useHybridClass && cull.slotClass.IsValid() };
-		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
-		const Span<const MaskedBucketDispatch> maskedBuckets{
-			CollectMaskedBuckets(graph, scene, maskedBucketMask) };
+		const uint32_t hasMaskedBuckets{ scene.HasMaskedBuckets() ? 1u : 0u };
+		const Span<const MaskedBucketDispatch> maskedBuckets{ CollectMaskedBuckets(graph, scene) };
 		graph.AddRasterPass<VisBufferPassData>(u8"VisBufferRaster",
 			[&](RasterPassBuilder& builder, VisBufferPassData& data)
 			{
@@ -170,8 +171,8 @@ namespace zen
 			},
 			[device = &_device, pipeline = _pipeline, pipelineTwoSided = _pipelineTwoSided,
 				instancesSrv = scene.InstancesSrv(), viewProj,
-				capacity = cull.capacity, slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets,
-				twoSidedBucketMask = scene.TwoSidedBucketMask(), windSrv = scene.FoliageWindSrv(),
+				capacity = cull.capacity, slotsSrv = scene.SlotsSrv(), hasMaskedBuckets, maskedBuckets,
+				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(),
 				impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
 				materialBufferSrv, timeSeconds, width](
 				const RenderGraphRegistry& registry, const VisBufferPassData& data, rhi::CommandContext& ctx)
@@ -189,8 +190,8 @@ namespace zen
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
 				// Masked スロットは opaque uber PSO では描かない(下のバケット毎 dispatch が描く)。
 				constants.slotsSrv = slotsSrv;
-				constants.maskedBucketMask = maskedBucketMask;
-				constants.twoSidedBucketMask = twoSidedBucketMask;
+				constants.hasMaskedBuckets = hasMaskedBuckets;
+				constants.hasTwoSidedBuckets = hasTwoSidedBuckets;
 				constants.windSrv = windSrv;
 				constants.cameraPos = impostorCameraPos;
 				constants.impostorViewsPerAxis = impostorViews;
@@ -200,7 +201,7 @@ namespace zen
 				// **1 コマンド**。グループ数(2D タイル化)はカリングのスキャンが書く。1 グループ = 1 スロット。
 				ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
 				// TwoSided バケット: cull None の PSO で同一 args を再 dispatch(片面スロットは MS が縮退)。
-				if (twoSidedBucketMask != 0)
+				if (hasTwoSidedBuckets != 0)
 				{
 					constants.twoSidedPass = 1u;
 					ctx.SetPipeline(pipelineTwoSided);
@@ -248,9 +249,8 @@ namespace zen
 			RGBufferReadAccess meshDispatchArgs{};
 			RGBufferWriteAccess overdraw{};
 		};
-		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
-		const Span<const MaskedBucketDispatch> maskedBuckets{
-			CollectMaskedBuckets(graph, scene, maskedBucketMask) };
+		const uint32_t hasMaskedBuckets{ scene.HasMaskedBuckets() ? 1u : 0u };
+		const Span<const MaskedBucketDispatch> maskedBuckets{ CollectMaskedBuckets(graph, scene) };
 		graph.AddRasterPass<VisBufferAppendData>(u8"VisBufferRasterAppend",
 			[&](RasterPassBuilder& builder, VisBufferAppendData& data)
 			{
@@ -275,8 +275,8 @@ namespace zen
 			},
 			[device = &_device, pipeline = _pipeline, pipelineTwoSided = _pipelineTwoSided,
 				instancesSrv = scene.InstancesSrv(), viewProj, capacity,
-				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds,
-				twoSidedBucketMask = scene.TwoSidedBucketMask(), windSrv = scene.FoliageWindSrv(), impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
+				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets, maskedBuckets, materialBufferSrv, timeSeconds,
+				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(), impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
 				width = target.overdrawWidth](
 				const RenderGraphRegistry& registry, const VisBufferAppendData& data, rhi::CommandContext& ctx)
 			{
@@ -291,8 +291,8 @@ namespace zen
 				constants.slotBaseFromCounters = 1u; // slot = counters[byte8] + flatGroup(追記領域を描く)
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
 				constants.slotsSrv = slotsSrv;
-				constants.maskedBucketMask = maskedBucketMask;
-				constants.twoSidedBucketMask = twoSidedBucketMask;
+				constants.hasMaskedBuckets = hasMaskedBuckets;
+				constants.hasTwoSidedBuckets = hasTwoSidedBuckets;
 				constants.windSrv = windSrv;
 				constants.cameraPos = impostorCameraPos;
 				constants.impostorViewsPerAxis = impostorViews;
@@ -300,7 +300,7 @@ namespace zen
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
-				if (twoSidedBucketMask != 0)
+				if (hasTwoSidedBuckets != 0)
 				{
 					constants.twoSidedPass = 1u;
 					ctx.SetPipeline(pipelineTwoSided);
@@ -357,13 +357,12 @@ namespace zen
 		const float timeSeconds)
 	{
 		const uint32_t materialBufferSrv{ materials.srvIndex };
-		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
-		if (maskedBucketMask == 0)
+		if (!scene.HasMaskedBuckets())
 		{
 			return; // masked バケット無し = パス自体を積まない(全 SW モードの通常ケース)
 		}
-		const Span<const MaskedBucketDispatch> maskedBuckets{
-			CollectMaskedBuckets(graph, scene, maskedBucketMask) };
+		const uint32_t hasMaskedBuckets{ 1u };
+		const Span<const MaskedBucketDispatch> maskedBuckets{ CollectMaskedBuckets(graph, scene) };
 		struct VisBufferMaskedData
 		{
 			RGBufferReadAccess visibleList{};
@@ -381,7 +380,7 @@ namespace zen
 				data.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 			},
 			[device = &_device, instancesSrv = scene.InstancesSrv(), viewProj, capacity = cull.capacity,
-				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds,
+				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets, maskedBuckets, materialBufferSrv, timeSeconds,
 				windSrv = scene.FoliageWindSrv(), impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const VisBufferMaskedData& data, rhi::CommandContext& ctx)
 			{
@@ -395,7 +394,7 @@ namespace zen
 				constants.instancesSrv = instancesSrv;
 				constants.visibleMeshletCapacity = capacity;
 				constants.slotsSrv = slotsSrv;
-				constants.maskedBucketMask = maskedBucketMask;
+				constants.hasMaskedBuckets = hasMaskedBuckets;
 				constants.materialBufferSrv = materialBufferSrv;
 				for (const MaskedBucketDispatch& masked : maskedBuckets)
 				{

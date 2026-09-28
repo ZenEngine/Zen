@@ -93,7 +93,7 @@ namespace zen::aces2
 				static_cast<float>(B * inv), static_cast<float>((a * i - c * g) * inv), static_cast<float>(-(a * f - c * d) * inv),
 				static_cast<float>(C * inv), static_cast<float>(-(a * h - b * g) * inv), static_cast<float>((a * e - b * d) * inv) };
 		}
-		float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+		using Math::Lerp;
 		f3 Lerp3(const f3& a, const f3& b, float t) { return { Lerp(a[0], b[0], t), Lerp(a[1], b[1], t), Lerp(a[2], b[2], t) }; }
 		f3 Scale3(float s, const f3& v) { return { s * v[0], s * v[1], s * v[2] }; }
 

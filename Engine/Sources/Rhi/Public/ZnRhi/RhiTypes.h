@@ -467,17 +467,28 @@ namespace zen::rhi
 	* 非同期コンピュートのパスはこれを満たすアクセスしか宣言できない
 	* (Rtv/Dsv/SrvPixel等への遷移はグラフィックスキュー側で行う必要がある)。
 	*/
+	inline constexpr uint32_t kComputeQueueCompatibleAccessMask
+	{
+		static_cast<uint32_t>(PipelineAccess::SrvCompute)
+		| static_cast<uint32_t>(PipelineAccess::UavCompute)
+		| static_cast<uint32_t>(PipelineAccess::CopySrc)
+		| static_cast<uint32_t>(PipelineAccess::CopyDst)
+		| static_cast<uint32_t>(PipelineAccess::IndirectArgs)
+	};
+
 	[[nodiscard]] constexpr bool IsComputeQueueCompatible(PipelineAccess access) noexcept
 	{
-		constexpr uint32_t computeCompatibleMask
-		{
-			static_cast<uint32_t>(PipelineAccess::SrvCompute)
-			| static_cast<uint32_t>(PipelineAccess::UavCompute)
-			| static_cast<uint32_t>(PipelineAccess::CopySrc)
-			| static_cast<uint32_t>(PipelineAccess::CopyDst)
-			| static_cast<uint32_t>(PipelineAccess::IndirectArgs)
-		};
-		return (static_cast<uint32_t>(access) & ~computeCompatibleMask) == 0;
+		return (static_cast<uint32_t>(access) & ~kComputeQueueCompatibleAccessMask) == 0;
+	}
+
+	/**
+	* access のうちコンピュートキューで扱える部分(読みの和集合からコンピュートキューの読み手の遷移先を作る)。
+	* 例: readOnly DSV + SRV の和集合は D3D12 で DIRECT_QUEUE_GENERIC_READ(direct キュー専用)になるので、
+	* compute キューの読み手はそのうち SrvCompute だけへ遷移する。
+	*/
+	[[nodiscard]] constexpr PipelineAccess ComputeQueueCompatibleSubset(PipelineAccess access) noexcept
+	{
+		return static_cast<PipelineAccess>(static_cast<uint32_t>(access) & kComputeQueueCompatibleAccessMask);
 	}
 
 	//----------------------------------------------------------------------

@@ -1,15 +1,9 @@
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Widgets/UiSlider.h>
+#include <ZnCore/Math/MathUtility.h>
 
 namespace zen::ui
 {
-	namespace
-	{
-		[[nodiscard]] float Clamp01(const float value) noexcept
-		{
-			return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
-		}
-	}
 
 	UiSlider::UiSlider()
 	{
@@ -20,7 +14,7 @@ namespace zen::ui
 
 	void UiSlider::SetValue(const float value)
 	{
-		const float clamped{ Clamp01(value) };
+		const float clamped{ Math::Saturate(value) };
 		if (_value == clamped)
 		{
 			return;
@@ -31,7 +25,7 @@ namespace zen::ui
 
 	void UiSlider::SetValueInteractive(const float value)
 	{
-		const float clamped{ Clamp01(value) };
+		const float clamped{ Math::Saturate(value) };
 		if (_value == clamped)
 		{
 			return;

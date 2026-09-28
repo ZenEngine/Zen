@@ -76,7 +76,8 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 34 }; // v34: simulation tick(FrameContext.tick)+ getGameSeed / collectEntities / getEntityStableKey(GameVerificationLoop.md)
+		constexpr int32_t kScriptInteropVersion{ 35 }; // v35: ブレンドスペースの再生(animPlayBlendSpace / animSetBlendParameter。AnimBlendSpace.md §5)
+		// v34: simulation tick(FrameContext.tick)+ getGameSeed / collectEntities / getEntityStableKey(GameVerificationLoop.md)
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -284,6 +285,11 @@ namespace zen
 			void (*runtimeOperationReply)(uint64_t requestId, int32_t ok, const char* resultJsonUtf8, const char* errorUtf8);
 			//    getEntityName: Entity の名前(UTF-8。戻り = バイト数。capacity 未満なら書く。Entity が無い = -1)。
 			int32_t (*getEntityName)(uint64_t entityId, uint8_t* outUtf8, int32_t capacity);
+			//--- v35: ブレンドスペース(Docs/Design/AnimBlendSpace.md §5)。animPlay と同じハンドル・priority・フェードの契約。
+			//    再生源の資産は ResourceId(guid)で渡し、資産とサンプルのクリップの解決は Gather 側(揃うまで現行再生を維持)。 ---
+			uint64_t (*animPlayBlendSpace)(uint64_t entityId, uint64_t blendSpaceGuidLow, uint64_t blendSpaceGuidHigh,
+				float parameter, int32_t loop, float rate, float fade, int32_t priority);
+			void (*animSetBlendParameter)(uint64_t handleRaw, float value);
 		};
 
 		struct ScriptManagedApi final
@@ -1635,6 +1641,32 @@ namespace zen
 			return static_cast<uint64_t>(animation->Play(EntityHandle{ entityId }, request).key);
 		}
 
+		uint64_t NativeAnimPlayBlendSpace(uint64_t entityId, uint64_t blendSpaceGuidLow, uint64_t blendSpaceGuidHigh,
+			float parameter, int32_t loop, float rate, float fade, int32_t priority)
+		{
+			WorldAnimationAttachment* const animation{ GetAnimationAttachment() };
+			if (animation == nullptr)
+			{
+				return 0;
+			}
+			AnimPlayRequest request{};
+			request.blendSpace = TResourcePtr<ResAnimBlendSpace>{ Guid{ blendSpaceGuidLow, blendSpaceGuidHigh } }; // 未解決参照(Gather が解決)
+			request.blendParameter = parameter;
+			request.loop = loop != 0;
+			request.rate = rate;
+			request.fade = fade;
+			request.priority = priority;
+			return static_cast<uint64_t>(animation->Play(EntityHandle{ entityId }, request).key);
+		}
+
+		void NativeAnimSetBlendParameter(uint64_t handleRaw, float value)
+		{
+			if (WorldAnimationAttachment* const animation{ GetAnimationAttachment() })
+			{
+				animation->SetBlendParameter(AnimPlaybackHandle{ AnimPlaybackKey{ handleRaw } }, value);
+			}
+		}
+
 		void NativeAnimStop(uint64_t handleRaw, float fadeOutSeconds)
 		{
 			if (WorldAnimationAttachment* const animation{ GetAnimationAttachment() })
@@ -2372,6 +2404,8 @@ namespace zen
 		_impl->nativeApi.inputInject = &NativeInputInject;
 		_impl->nativeApi.runtimeOperationReply = &NativeRuntimeOperationReply;
 		_impl->nativeApi.getEntityName = &NativeGetEntityName;
+		_impl->nativeApi.animPlayBlendSpace = &NativeAnimPlayBlendSpace;
+		_impl->nativeApi.animSetBlendParameter = &NativeAnimSetBlendParameter;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1

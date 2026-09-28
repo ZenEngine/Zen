@@ -196,8 +196,8 @@ namespace zen
 			},
 			[device = &_device, pipeline = _rasterPipeline, instancesSrv = scene.InstancesSrv(),
 				width, height, viewProj, capacity = cull.capacity,
-				slotsSrv = scene.SlotsSrv(), maskedBucketMask = scene.MaskedBucketMask(),
-				twoSidedBucketMask = scene.TwoSidedBucketMask(), windSrv = scene.FoliageWindSrv(),
+				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u,
+				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(),
 				impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
 			{
@@ -213,8 +213,8 @@ namespace zen
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
 				// Masked スロットは SW では描かない(HW のマスクラスタが AddMaskedPass で追記する)。
 				constants.slotsSrv = slotsSrv;
-				constants.maskedBucketMask = maskedBucketMask;
-				constants.twoSidedBucketMask = twoSidedBucketMask; // 背面三角形を巻き順反転で描く
+				constants.hasMaskedBuckets = hasMaskedBuckets;
+				constants.hasTwoSidedBuckets = hasTwoSidedBuckets; // 背面三角形を巻き順反転で描く
 				constants.windSrv = windSrv;
 				constants.cameraPos = impostorCameraPos;
 				constants.impostorViewsPerAxis = impostorViews;

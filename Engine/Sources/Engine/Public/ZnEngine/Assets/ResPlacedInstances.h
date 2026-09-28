@@ -42,12 +42,27 @@ namespace zen
 		[[nodiscard]] ZNENGINE_API bool ReadSectorIds(uint32_t sectorIndex, std::vector<PlacedInstanceIdProduct>& out) const;
 		/** 全セクタの個体総数。 */
 		[[nodiscard]] ZNENGINE_API uint32_t TotalInstanceCount() const noexcept;
+		/**
+		* セクタの**結果ハッシュ**(セクタ表の値 + 個体列の中身。ロード時にローダスレッドで計算)。差分反映(ProceduralLandscape.md §13.17.1)の
+		* 同一性 = 入力ハッシュではなく結果(台帳・型の参照先の差し替えで結果だけ変わる場合も拾う)。範囲外 = 0。
+		*/
+		[[nodiscard]] uint64_t SectorResultHash(const uint32_t sectorIndex) const noexcept
+		{
+			return sectorIndex < _sectorHashes.size() ? _sectorHashes[sectorIndex] : 0;
+		}
+		/** セクタに現れる型の集合(PlacedTypeBit。型 ≥ 63 は bit 63)。範囲外 = 0。 */
+		[[nodiscard]] uint64_t SectorTypeMask(const uint32_t sectorIndex) const noexcept
+		{
+			return sectorIndex < _sectorTypeMasks.size() ? _sectorTypeMasks[sectorIndex] : 0;
+		}
 
 	private:
 		const PlacementProduct* _root{ nullptr };
 		Span<const PlacementTypeRecord> _types{};
 		Span<const PlacementSectorRecord> _sectors{};
 		std::vector<PlacedInstanceProduct> _instances{}; // 全セクタの個体(セクタ順に連結)
+		std::vector<uint64_t> _sectorHashes{};           // セクタの結果ハッシュ(ロード時)
+		std::vector<uint64_t> _sectorTypeMasks{};        // セクタに現れる型の集合(ロード時)
 		std::vector<size_t> _sectorFirstInstance{};      // セクタ → _instances の先頭
 		std::vector<BulkChunkRef> _bulkChunks{};
 		std::u8string _path{};

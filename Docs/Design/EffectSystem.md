@@ -319,16 +319,34 @@ RenderGraph 上のパス列(1 つの Effect の compute を 1 本の連鎖とし
       `VsEffectRibbon` は区間 = instance で隣り合う 2 粒を結び、別の帯へまたぐ区間は退化させる。
     - 制約: **Ribbon のある Part の capacity は 2048 まで**(ZFX0012。1 グループで並べ替える)。並べ替えが読む保存属性の位置は product
       の `storedUniqueId` / `storedRibbonId`。マテリアルは `MaterialVertexPath::ParticleRibbon`(cull None)。
-  - **ライティングを受ける粒(2026-09-27・Renderer.Lit)**: どの Kind でも `Lit` を立てると、粒の色を**反射率**として
-    太陽(CSM + 雲影)+ スカイ SH + ローカルライト(クラスタ。影なし)の拡散(wrap 付き Lambert / π)で照らし、シーンの放射輝度で書く。
-    鏡面は持たない。Sprite は「球の法線」(板の中心が手前へ膨らむ)、Mesh は面の法線、Ribbon はカメラ向き。マテリアルの粒用 PS でも
-    同じ(baseColor をアルベドに。emissive はそのまま。Particle Color ノードには反射率が入る)。
+  - **ライティングを受ける粒(2026-09-27・Renderer.Lighting)**: どの Kind でも `Lighting` = **PerParticle / PerPixel** を選ぶと、粒の色を
+    **反射率**として太陽(CSM + 雲影)+ スカイ SH + ローカルライト(クラスタ。影なし)の拡散(wrap 付き Lambert / π)で照らし、シーンの
+    放射輝度で書く(共通関数 `ZnShaders.Shading.ForwardLighting` の `ForwardDiffuseIrradiance`)。鏡面は持たない。
+    - **PerParticle(煙の既定に推奨)**: Evaluate の後の固定カーネル `CsEffectLightParticles` が粒の中心 1 点で照明を計算し、表示属性
+      **LitColor**(= Color × 放射照度。Part に PerParticle の Renderer があるときだけ表示 SoA に載る)へ書く。描画は LitColor を
+      シーンの放射輝度としてそのまま使う(`gLit = 1`)。法線はカメラ向き。画面外の粒はクラスタを引かず全灯を回す。粒数分のコスト。
+      資源は EffectNode が `GatherTranslucentLightingInputs` で集め、`EffectFeature::AddSimulationPasses` に渡す。
+    - **PerPixel**: 画素ごと(`gLit = 2`)。Sprite は「球の法線」(板の中心が手前へ膨らむ)、Mesh は面の法線、Ribbon はカメラ向き。
+      重なりの多い粒では重い。マテリアルの粒用 PS でも同じ(baseColor をアルベドに。emissive はそのまま。Particle Color ノードには
+      unlit = 表示基準の色 / PerParticle = 照明済みの色 / PerPixel = 反射率が入る)。
     - 資源: 半透明パス定数(b2)に遅延ライティングと同じ `LightingPassConstants` を**ネスト**(水・霧と同じ形)。`TranslucentNode` が
       ShadowMaps / LightInputs / ClusterGrid / CloudShadow / SunTransmittance を Optional で読み、`TranslucentLightingInputs` で
       `TranslucentPass` に渡す(無ければ無効 index = その項が落ちる)。unlit の粒は従来どおり表示基準(露出で割り戻す)。
-    - 注意: 半透明メッシュの forward PS は今も unlit(粒だけが照らされる)。ライティングは画素ごと = 煙の重なりが多いと重い
-      (計測して粒ごとに落とすかは §3-3)。
-  - **後続**: Mesh の 3 成分スケール、Ribbon の親子追従(§4 の注記)、粒ごとのライティング(粗いが軽い)。
+    - **半透明メッシュも lit(2026-09-27)**: マテリアル cook の forward PS は `MeshMaterialForwardLitPixelStage`
+      (`ZnShaders.Shading.ForwardTranslucent`)= 同じ拡散照明で baseColor を照らす(emissive はそのまま。鏡面 / 屈折は後続)。
+      テンプレートは cook のスタンプに入るので、開いた資産は自動で再 cook される。既定の forward PS(マゼンタ)は unlit のまま。
+  - **粒の奥行きソート(2026-09-27)**: Renderer の `SortByDepth`(既定 on。Sprite / Mesh。TOML は切るときだけ `sort = false`。
+    加算合成だけの Renderer は切ってよい)。Part に 1 つでもあれば、Evaluate の後に表示順の粒を **視線方向の奥行きで遠い順** に並べた
+    `uint2(鍵, 表示番号)` を Part の sort バッファに作り、描画は instance id → 表示番号を引く(`EffectDrawIndex`)。**表示 SoA は並べ替えない**
+    (属性スプレッドシート・Ribbon・粒ごとの照明は表示順のまま)。
+    - GPU bitonic: 鍵 = `~asuint(clip w)`(死んでいる枠は最大値 = 末尾)→ 2048 要素のブロック内を groupshared で完全ソート →
+      比較距離 ≥ 2048 の段だけ大域パス、それ未満はブロック内でまとめる。要素数 = capacity を 2 の冪に切り上げ(最小 2048)。
+      パス数 = 1024 粒 2 本 / 8192 粒 7 本 / 65536 粒 26 本。
+    - 並べる基準は **シミュレーションしたビュー**(1 フレーム 1 回)。複数ビューで同じ Effect を見ると 2 つ目以降は基準がずれる。
+      Pause 中は並べ直さない(カメラを回すと前後が古いまま)。
+    - 検証: スナップショットに並びも読み戻し、`[preview.effectsnapshot] … sorted=N inversions=0 badIndices=0`(鍵が非減少 +
+      表示番号が 0..alive-1 の置換)をログへ出す。実機: 8192 容量 4820 粒(大域の段あり)・1024 容量 138 粒でどちらも 0。
+  - **後続**: Mesh の 3 成分スケール、Ribbon の親子追従(§4 の注記)、Effect をまたぐ前後(Effect 単位の bounds 中心で並ぶだけ)。
 - **組み込みの丸いスプライト**(Renderer に Material が無いとき): `Passes/EffectSprite.slang` の PsEffectSprite。向き = カメラ正対 /
   速度方向、色・サイズ・回転は表示値から、露出で割り戻し、ソフトフェード。
 - **マテリアル(2026-09-24 実装)**: Renderer.Material(Translucent / Additive。`HardAssetId<MaterialAsset>` = Effect と一緒にロード)。

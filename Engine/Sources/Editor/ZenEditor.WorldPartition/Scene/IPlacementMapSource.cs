@@ -36,8 +36,10 @@ namespace ZenEditor.WorldPartition.Scene
         /// <summary>
         /// 焼く(保存済みのレベル/バイオーム/地形を読む)。worldRegion = ワールド矩形(m)を覆うセクタだけの領域焼き(null = 全体の差分再焼き)。
         /// force = 入力が変わっていなくても領域内(領域なしなら全体)を焼き直す。
+        /// allowUnsavedLevel = レベルが未保存でも焼く(レベルから読むのは台帳だけ = 保存済みの台帳を使う)。地形の保存で確定する自動焼きが使う
+        /// (Entity を触っただけで地形の確定が止まらないように)。地図の Bake は既定どおり未保存を断る。
         /// </summary>
         Task<PlacementMapBakeResult> BakeAsync(AssetId levelId, IReadOnlyList<AssetId> biomeIds, (double X0, double Z0, double X1, double Z1)? worldRegion,
-            bool force, CancellationToken cancellation);
+            bool force, CancellationToken cancellation, bool allowUnsavedLevel = false);
     }
 }

@@ -30,6 +30,28 @@ void CsEffectFinalize()
     EffectFinalizeMain();
 }
 
+// 粒の奥行きソート(Part に奥行きソートの Renderer があるときだけ)。鍵 → ブロック内 → 大域の段 …
+[numthreads(256, 1, 1)]
+[shader("compute")]
+void CsEffectSortKeys(uint3 id : SV_DispatchThreadID)
+{
+    EffectSortKeysMain(id.x);
+}
+
+[numthreads(1024, 1, 1)]
+[shader("compute")]
+void CsEffectSortLocal(uint3 thread : SV_GroupThreadID, uint3 group : SV_GroupID)
+{
+    EffectSortLocalMain(thread.x, group.x);
+}
+
+[numthreads(256, 1, 1)]
+[shader("compute")]
+void CsEffectSortGlobal(uint3 id : SV_DispatchThreadID)
+{
+    EffectSortGlobalMain(id.x);
+}
+
 // Ribbon Renderer の並べ替え(1 グループ。Part に Ribbon があるときだけ)。
 [numthreads(1024, 1, 1)]
 [shader("compute")]

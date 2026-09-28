@@ -48,6 +48,7 @@ namespace zen
 			bool selected{ false };
 			bool assetsChanged{ false }; // 参照アセットの変化で再同期に入った(その場更新をせず全構築する)
 			TArray<TResourcePtr<ResMaterial>> noOverrides{};
+			TerrainGenerationRef terrainHold{}; // WorldData テーブルを CS 定数へ写した世代の保持(ResourceGenerationSwap.md §2.6)
 		};
 
 		/**
@@ -181,9 +182,11 @@ namespace zen
 				if (terrain == nullptr || terrainResource == nullptr || !terrainResource->WorldData().IsValid())
 				{
 					releasePrevious();
+					binding.terrainHold.Reset();
 					binding.unresolved = true;
 					return ComponentSyncResult::Tracked;
 				}
+				binding.terrainHold = _context.bridge.HoldTerrain(*terrainResource);
 				if (binding.pickingId == 0)
 				{
 					binding.pickingId = _context.picking.Allocate(state.entityRaw);

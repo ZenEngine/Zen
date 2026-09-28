@@ -108,7 +108,7 @@
 | Wind | cook 派生(地形勾配からの風向近似)or ペイント | RG8 | 2 m | 局所(ハロ 1)/ペイント | 風下の植生傾き・種選択 |
 | Distance: Water / Road | 派生(スプライン層・海面高度から **R 打ち切り厳密 EDT**) | R8(m の対数) | 1 m | 有限(ハロ = R) | 岸辺・道端 |
 | Distance: Object(占有マスク) | 焼き込み配置の**最終集合**から生成(§6.3 手順 6)。**Runtime tier 専用の入力** | R8 距離 + R8 占有 | 1 m | 有限(ハロ = R) | 草の排他(地表近似) |
-| Paint[N] | ブラシ(Paint 層に所属)。既定 4(Density / Wear / Variation / Custom) | R8 | 1 m | 局所(ハロ 0) | 意図の直接指定 |
+| Paint[N] = **名前付き属性**(§13.11) | ブラシ。プロジェクトの属性表 `Config/TerrainAttributes.json` が 4 スロットに名前と型(Weight / Id / Vector2 = 2 スロット)を付ける。既定 Density / Wear / Variation / Custom | R8 × 4 | 0.5 m | 局所(ハロ 0) | 意図の直接指定(配置グラフは名前で参照) |
 | Biome | ブラシ(Set)+ バイオームボリューム/スプラインの焼き | R8 ID + R8 重み | 1 m | 局所(ハロ = blendRange) | 種集合・色・風プロファイル |
 | MaterialID(+重み) | 編集レイヤー合成(既存) | R8 | 0.5 m | 局所(ハロ 0) | 層に応じた植生 |
 
@@ -135,6 +135,12 @@
 - テスト: 各層で「ランダム編集 → 差分更新」と「全体再計算」を比較しバイト一致(`WorldDataIncrementalTest`)。局所 EDT と全体 EDT も同テストで固定。
 
 ### 4.4 常駐と論理 mip
+**GPU 常駐の形(2026-09-27 実装)**: `TerrainRenderResource` は層(WorldData スロット 0..15)ごとに **Texture2DArray(257² × ノード数。スライス = ノード)** を 1 本持つ(`LayerTexture(slot)`)。
+ノードの `TerrainNodeRenderResource::slice` が全層共通のスライス、`*Srv` はその 1 スライスだけを見る Texture2DArray ビュー = 行テーブル(`TerrainWorldDataRowGpu`)の契約は不変で、
+読み手(`WorldData.slang` の `TerrainWorldDataLoad`・頂点生成・地表合成・viability)は `Texture2DArray<float>` として view 内 slice 0 を Load する。編集セッションは配列を 1 回 import して
+`RGTextureSubresourceRange::Slice(node.slice)` で読み書きする(RG はサブリソース単位で状態を追う)。読み戻し/upload は `arraySlice = node.slice`。
+理由 = 世代切り替えの生成コスト(368 リソース → ≤16。ResourceGenerationSwap.md §0.4)と、後段のストリーミング(常駐/退避 = スライスの付け替え。読み手は行テーブルの SRV 差し替えだけで気づかない)。
+今は全ノード常駐で slice = ノード index。ストリーミング時は配列を RenderTerrainSystem のプール(容量 = 予算)にし、スライス割り当て + 行テーブル書き換えを常駐マネージャが行う(読み手・編集セッションは変更なし)。
 - **論理 mip**: 配置レイヤー(焼き・実行時とも)が読む各層の mip は cook 定数(footprint から決める)。常駐状況で変えない。
 - 実行時(Runtime tier)は、タイルの生成に必要な層 × 論理 mip が常駐していない場合、**そのタイルの生成を保留し既存結果を維持**する(粗 mip での代替生成はしない = カメラ往復で個体が入れ替わらないため)。常駐マネージャは生成半径内の論理 mip を最優先で常駐させる。
 - **表示用**(地表合成・デバッグ表示)は粗 mip 代替を許す。配置用と表示用は常駐要求の種別を分ける。
@@ -335,6 +341,13 @@ PlacementLayer{
 **段階 2 の実装(2026-09-26)**:
 - (e) base 補正: IPC `TerrainEditBaseAdjustMsg{ sessionId, sectorX, sectorZ, offsets: float32 257² }`。ランタイム `TerrainEditSession::AdjustBase` は CPU に `_base`(= lod0 − α·u·D0。SetInitialDelta で確定)と `_baseAdjust`(補正の累積)を分けて持ち、GPU の base = 両者の和(穴は穴のまま)= initial の再適用で補正が消えず二重にも引かれない。dirty + touched → 1 フレーム置いて物理/CPU 高さへ読み戻し。宛先はいまのセッションだけ(sessionId 0 / 別セッション / 侵食ベイク中は捨てる)。エディタ `TerrainEditContribution.RestoreGroup`: セッションの層 = 従来どおり差分の上書き、それ以外(別の Paint 層・侵食層)で**表示中**の層 = `TerrainBaseAdjust.BuildSectorOffsets`(α·u·(後 − 前)、矩形外は edge clamp)を送る、非表示の層 = アセットだけ。→ L7 行の「侵食層の Undo/Redo は保存 → 再 cook で表示」制限も解消。
 - (g) Terrain パネル: `TerrainToolPanelView` / `TerrainToolPanelViewModel`(Details の隣のタブ `TerrainTool`。Window ▸ Terrain。ブラシを OFF → ON にすると `Window.Panel.TerrainTool` で前に出る)。節 = 対象(地形名・ブラシのトグル)/ 書き込み先(層の一覧を合成順に。可視・ロックのアイコン・α・種類・書けない理由、Paint 層の行クリックで選択、生成層は押せない)+「+ Paint 層」「ロック切替」/ ブラシ(Raise/Lower/Flatten)/ ブラシ設定(半径・強さ・硬さ・目標高さ)/ 生成・ベイク(侵食ベイク・出力先・進捗)。表示状態は `Viewport/TerrainToolState`(書き手 = TerrainEditContribution の `PublishLayers`、選択要求 = `SelectLayerRequested` → `SelectLayer`)。ツールバーはトグル + 書き込み先 + 「+ Paint 層」だけに減らした。
+- (g') **構成の組み替え(2026-09-28・ユーザー指摘「Decima と比べてわかりにくい」+ Decima のスクリーンショット)**: Decima / UE と同じく「何に書くか → その一覧 → そのための道具 → 設定」の順にした。
+  - 上部に **モード**(形 / 塗り / 配置 = `TerrainToolMode`。`SelectModeCommand`)。ブラシ ON 中はブラシの Target からモードが決まる(ツールバー等の外部変更にも追従)。ブラシ ON でモードを変えるとそのモードの基本の道具へ移る。
+  - 書き込み先の一覧(節)がモードごとに入れ替わる: 形 = レイヤー(従来の行 + 「生成物: 道を追加 / 川を追加」+ 選択中のレイヤー)/ 塗り = 属性(`PaintTargets`。行 = 名前 + 型・スロット。押すと書き込み先)+「塗った値を表示(熱図)」/ 配置 = Foliage Painted を持つ Entity(`PlaceTargets`。押す = 選択 = 書き込み先。無ければ案内文)。
+  - ブラシの道具はモードの分だけ: 形 = 選択 / 盛る / 削る / 均す / 滑らか / 消す、塗り = 選択 / 塗る / 消す、配置 = 選択 / 置く / 消す。**「消す」(塗り・配置)= ブラシの反転**(`TerrainBrushState.Invert` → `TerrainBrushToolMsg.invert` Field 22。ランタイムは押下時の Shift と排他的論理和 = Decima / UE の Inverse Value)。ブラシ設定に「反転」。道具の下に 1 行説明(`ToolHint`)、ショートカットはブラシ見出しのツールチップ。
+  - 塗りモードに入ると熱図を自動でオン(自動で付けた分は出るときに戻す = Decima の Debug Paint)。
+  - モード固有の節: 形 = 生成・ベイク / 塗り = 属性の定義(プロジェクト共通)。
+  - テスト: UITests `TerrainToolPanelTests.Modes_SelectToolsAndTargets_LikeDecimaOrder`・`View_Mounts_...`(見えるタイル数 = 形 6 / 塗り 3)。実機: 3 モードの画面・塗る → 消すで Density 255 → 0(メモリ上のアセット)。
 - テスト: RendererTests `TerrainEditGpuTest.BaseAdjustForOtherLayerMatchesCookCompose`(cook(base + A_old + B) で開始・B に束縛・A の変化を補正 → cook(base + A_new + B) との差 最大 3.8e-6 m、initial 再適用後も一致)。C# `TerrainBrushTargetTests` に 5 本(別層 Undo/Redo で ∓α·u·Δ を送る・非表示層/セッション層は送らない・edge clamp・パネルへの層一覧と選択・DockFactory に Terrain タブ)。
 - **実機確認(2026-09-26)**: ブラシ ON で Terrain パネルが前に出る → Sculpt に彫る → パネルの「+ Paint 層」をクリック(Sculpt 2 が選択され張り直し)→ Sculpt 2 に彫る → パネルの Sculpt 行をクリック(張り直し)→ Undo(= セッション外の Sculpt 2 のストローク)で**表示から尾根が消え** `terrain.probe` 36.32 → 33.42 m(物理 == CPU)→ Redo で 36.323242 m に戻る → Save All → 再 cook(編集層 2)→ ランタイム再起動後も 36.323242 / 29.208496 m のまま。検証用アセットは確認後に元へ戻した。
 **段階 3 の実装(2026-09-26)**: 層の可視・ロック・alpha・並べ替えの操作。
@@ -450,7 +463,7 @@ PlacementLayer{
 
 ---
 
-## 13. 地形フィーチャー: 道・川・木(2026-09-27 起草・13.1〜13.3・13.5 実装済・実機確認済)
+## 13. 地形フィーチャー: 道・川・木(2026-09-27 起草・13.1〜13.3・13.5・13.7〜13.10 実装済・実機確認済。13.6 は実機未)
 
 ### 13.0 参照(概念のみ)と対応表
 - **Decima(HFW / Death Stranding)**: 高さレイヤースタック(Base / Macro / Bake / Snow / River / Road / Refinement / Scratch)。Road Layer / River Layer は**スプライン駆動の生成層**。ペイントデータ層 = Placement_* / Ecotope / Variance_* / Topo_Roads / Water_Flow・Water_Vorticity。ブラシ = Sculpt / Flatten / Smooth / PaintEraser、Pencil / Regular / Flow。
@@ -482,6 +495,21 @@ PlacementLayer{
 - 制限: 地形アセットを複数レベルで共有すると、開いていないレベル由来の生成物は消える(v0。Tag にレベル id を含めるのが次)。
 
 ### 13.3 検証(実装済)
+- **実機 2 回目(2026-09-27 夕・同レベル・zen CLI = MCP と同じ Operations 層)**:
+  - 熱図(§13.7): `Terrain.PaintTool` → ドラッグ → `viewport.viewmode 38` + `r.Terrain.WorldDataView 10` = 塗った帯が赤〜緑の熱図で Lit に重なる。
+    `r.Terrain.WorldDataView 7` で道の DistanceRoad(帯 = 距離 0 が暗、Log で外へ落ちる)を真上から確認。
+  - 道(§13.8): `Terrain.AddRoadSpline` → 地形中央 (256, 256) に X 方向 ±24 m の 2 点。ライブ cook 1.9 s(edit layers 2 = 1 generated / 1 splines・
+    worlddata mask 0x01cf → 0x01ef)。`terrain.probe`: z = 253..259 が 34.108 で平ら(半幅 3 m)、x = 230..280 は 48.2 → 40.4 → 34.1 → 31.0 → 30.2
+    = 中心線が地形に沿う(FollowTerrain)。z = 250/262 は帯の外(33.8 / 35.6)。
+  - 川(§13.8): `Terrain.AddRiverSpline` → Z 方向 ±24 m。道と重ねたままでは Min が道(平ら)より下へ掘れず変化なし(意図どおり)。
+    Entity を (200, 200) へ移動(eval で `_translation` を書き換え)→ ライブ cook 3.1 s(3 層 / 2 splines / mask 0x01ff)→ 中心線沿い z = 190..210 が
+    **全点ちょうど −1.000**(depth 1・地形に沿う)。横断 x = 198/200 = 37.96(川底)、202 以降は元の斜面(Min = 低い側を採る)。
+  - 植生ブラシ(§13.9): eval で FoliagePaintedComponent の Entity(`_mesh` = アセット id 文字列)を作り `Terrain.FoliageTool` → ドラッグで
+    **41 個**(`_instanceData` 205 float)→ Shift ドラッグで **28 個** → Undo 41 → Undo 0 → Redo 41。描画はメッシュの cook が通るもので確認
+    (Sandbox の Bistro FBX 群は旧形式で cook 失敗 = 描けない。`siEoZ_LOD0_TIER2_000` に差し替えて個体が地表に並ぶのを目視)。
+  - 筆圧(§13.6): タブレットが無いので未。
+  - 直したもの: パネルの「道/川を追加」の中央計算が 0.25 を直書きしていた → `TerrainSplineSync.SampleSpacingMeters`(0.5)/2 に。
+  - 見つけた別件: cook-on-resolve に失敗するメッシュ(旧形式 FBX)は同期のたびに再試行してログが溢れる(失敗の記憶が無い)。
 - **実機(2026-09-27・Sandbox `PL_TerrainBaseline` = T_Saddle 1025²・4×4 セクタ)**: eval で Road(Y=33・半幅 4・法肩 3)と River(Y=40・depth 2・半幅 5)の Entity(Transform + Spline + TerrainSpline)を作る → 同期「地形スプライン 2 本を写しました」→ ライブ cook(edit layers 3 = 2 generated / 2 splines・15.5 s。1025² は cook が重い)→ GPU 実体と Jolt を再結線 → `terrain.probe`: 道の中心 (64,140) 40.25 → **33.00**、川の中心 (148,170) → **38.00**(= 40 − 2)、帯の外 (64,128)/(192,128)/(128,192) は不変。スクリーンショットで平らな道と川底の溝を目視。
 - **実機(WorldData ペイント)**: `Terrain.PaintTool` → マウスドラッグ → ランタイム「WorldData ペイントのストローク 1 終了(target=1)」→ エディタ「WorldData ペイント "Density": 2 セクタを塗りました」→ Undo/Redo True・警告なし → 次のライブ cook の worlddata mask が 0x00ff → 0x01ff(paint0 が product に載った)。
 - C# `SplineCurveEvalTests`(2 点 Auto = 等速直線・Catmull-Rom・Linear / Constant・閉曲線・折れ線化)/ `TerrainSplineSyncTests`(座標変換・River の換算と Min・生成物の差し替えと手置き保持・無変更 false・範囲外除外と既存層再利用・塗るだけ・文書読み)/ `TerrainCookToolTests.Cook_WithLayerBoundSplines_DrawsEachSplineOnlyOnItsLayer`(層 A の道だけ平ら・非表示層 B の道は描かれない・束縛なしは全層)。
@@ -494,7 +522,7 @@ PlacementLayer{
 - **残**: 値のヒートマップ表示(ビューモード。今は生成結果 = 草木の出方で見る)、属性の型(ID / ベクトル)と値域の定義、ブラシ形状の追加(Pencil / Flow)、`WorldDataPaintNames` の詳細パネル編集(今はアセットの詳細で直編集)。
 - テスト: C# `TerrainPaintBrushTests`(重み・足す/引く/飽和・境界共有セクタ・LOD0 スライス / LOD1 間引き / 場外 0・祖先列挙)。
 
-### 13.6 ペンタブレットの筆圧(2026-09-27 実装・実機未)
+### 13.6 ペンタブレットの筆圧(2026-09-27 実装・実機未 = タブレット無し)
 - Windows 窓(`WindowsApplication` WndProc)が `WM_POINTERDOWN/UPDATE/UP/LEAVE` で `GetPointerType` = PT_PEN のとき `GetPointerPenInfo` の
   `pressure / 1024` を `WindowsWindow::SetPenState` に保存し、既定処理へ流す(マウスメッセージの合成はそのまま = 入力経路を変えない)。
   `PlatformBaseWindow::GetPenPressure()`(ペン以外 = 1)/ `IsPenActive()`。
@@ -503,7 +531,7 @@ PlacementLayer{
   `k = w × pressure`)と WorldData ペイント(`TerrainPaintBrush`)は元から筆圧を掛ける式なので下流は不変。
 - 未: 傾き・筆圧で半径・筆圧カーブ。ペンの hover(非接触)は pressure 0 = スタンプしても効かない(押してから描く)。
 
-### 13.7 塗った値の可視化 = WorldData 熱図ビュー(2026-09-27 実装・実機未)= Decima「Debug Paint」/ UE レイヤー可視化
+### 13.7 塗った値の可視化 = WorldData 熱図ビュー(2026-09-27 実装・実機確認済)= Decima「Debug Paint」/ UE レイヤー可視化
 - 表示モード `ViewMode::TerrainWorldData`(38。メニュー Terrain › WorldData Heatmap)= `DebugViewMode::TerrainWorldData`(33)。
   `DebugView.slang` が深度 → ワールド XZ → `SampleTerrainWorldDataUnorm`(地表合成・配置と同じサンプラ・LOD0)で層の値を取り、
   Lit(露出後)に熱図(暗青 0 → 青 → 緑 → 黄 → 赤 1。値が小さいほど地形が透ける)を重ねる。地形の外・層なし・地形なしは Lit のまま。
@@ -512,7 +540,7 @@ PlacementLayer{
 - 地形の参照は `TerrainFeature::FirstWorldData()`(最初の地形。配置の平行移動込み)。CB は `TerrainWorldDataParams` を平坦に運ぶ(48B + slot)。
 - テスト: `RenderPipelineBranchTest` に 38 のフレーム(地形なしで宣言違反 0)。未: 実機目視・凡例(値スケール)の表示・複数地形。
 
-### 13.8 点ごとの幅・地形に沿う・パネルから追加(2026-09-27 実装・実機未)
+### 13.8 点ごとの幅・地形に沿う・パネルから追加(2026-09-27 実装・実機確認済)
 - **点ごとの幅** `TerrainSplineComponent._pointWidthScale`(TArray<float>。index = SplineComponent の点、無い点は 1)。同期が入力キーで線形補間し
   `HalfWidth × 倍率` を折れ線の各点に書く(UE の制御点幅・Decima の川ノード幅と同形)。詳細パネルの配列で編集。
 - **地形に沿う** `_followTerrain`(既定 true)→ `TerrainSpline.FollowTerrain`。点の Height はオフセット(道 0 / 川 −depth)で、cooker が
@@ -525,7 +553,7 @@ PlacementLayer{
   `TerrainCookToolTests.Cook_WithFollowTerrainSpline_CarvesRelativeToLocalHeight`(斜面に沿う川 = 中心線が 斜面 − 2・帯の外は不変)。
 - 未: クリック位置に置く(runtime のヒットをエディタへ返す経路)・ハンドルでの幅編集(今は数値)。
 
-### 13.9 植生インスタンスブラシ(置く / 消す。2026-09-27 実装・実機未)= UE Foliage Mode・Decima の手動配置
+### 13.9 植生インスタンスブラシ(置く / 消す。2026-09-27 実装・実機確認済)= UE Foliage Mode・Decima の手動配置
 - 対象 = 選択中の Entity の `FoliagePaintedComponent`(無ければレベル内の最初)。`_instanceData` = {x, y, z, yaw, scale} × N(ワールド)。
 - ブラシ target = 5(Terrain パネル「植生」)。**置く** = ランタイム(`TerrainBrushSubsystem::SendFoliageBrush`)が各スタンプの円内に決定的な
   乱数(ストローク id・スタンプ番号・個体番号のハッシュ)で個体を生成(一様 r = R√u、縁は重み w(d²) で確率を落とす、密度 = 強さ 個/100 m²、
@@ -534,11 +562,252 @@ PlacementLayer{
 - エディタ `FoliageBrushContribution` = 3 相(ギズモ / コンポーネント編集 visualizer と同じ): Begin(最初のスタンプで対象の値を控える)/
   Live(毎フレーム作業列へ反映 → `ApplyRemoteChange`(Undo なし・dirty なし)+ `SceneSyncService.ResyncEntityComponents` でランタイムへ再送
   = **ドラッグ中に見える**)/ Commit(離したら控えへ戻して `ApplyLocalChange` = 1 ストローク 1 Undo)。書ける条件 = 対象がある(無ければ円が赤 + 案内)。
-- テスト: C# `FoliageInstanceEditTests`(端数切り捨て・半径内だけ消す)。未: 対象の作成導線
-  (メッシュ選択つき「植生レイヤーを追加」)・傾斜に沿う向き・個体の選択/移動・実機目視。
+- テスト: C# `FoliageInstanceEditTests`(端数切り捨て・半径内だけ消す)。
+- **残りの仕上げ(2026-09-27 実装・実機済)**:
+  - **作成導線** = op `foliage.layer <mesh> [--name] [--align-to-slope 0..1] [--cull-distance]`(Editor): Transform + FoliagePainted の Entity を作って選ぶ
+    (メッシュは型を確認 = Prefab 等を指すと個体が描かれない事故を止める)。その後はブラシ(target 5)か Ctrl+クリックで置く。
+  - **傾斜に沿う向き** = `FoliagePaintedComponent._alignToSlope`(0..1)。binder が地形の WorldData を参照で渡し、`FoliageScatterGen.slang` の
+    ペイントモードが法線へ `AlignedAxes` で寄せる(保存値は {x,y,z,yaw,scale} のまま = データ形式は変えない)。
+  - **個体の選択 / 移動 / 消去 / 追加** = `FoliagePaintedEditVisualizer`(ComponentEditVisualizer.md の 3 つ目の標準。カメラから 80 m 以内・2048 個まで
+    ハンドル)。クリックで選ぶ → ギズモ(移動 = xyz、回転 = yaw、拡縮 = 一様)→ `WriteInstance`。Delete = `EraseInstance`(末尾詰め)。
+    Ctrl+当たりの無いクリック = `HandleWorldClick` で物理の当たりに 1 個置く(選んだ個体の yaw/scale を引き継ぐ)。書き戻しは汎用の
+    `ComponentFieldsChangedMsg`(= 3 相・Undo 1 件)。
+  - 実機(PL_TerrainBaseline): `foliage.layer /Game/Huge_Icelandic_Lava_Cliff_siEoZ_Mid/siEoZ_LOD0_TIER2_000.znasset --align-to-slope 1` → ブラシ 1 ストロークで 56 / 105 個・
+    ハンドルをクリック → Ctrl+クリックで 57 個目(`[Foliage] クリックで個体を追加: index=56`)→ ギズモの Z 矢印で z 404.96 → 408.66 が document に届く。
+    罠: ルート直下の同名 `/Game/siEoZ_LOD0_TIER2_000.znasset` は Static Mesh ではない(何も描かれない)= op に型確認を足した。
+  - 未: **差分送信**(Live のたびに `_instanceData` 全量を再送 = 数万個で重い → 変わった範囲だけ送る IPC)・複数選択・傾斜の実機目視(平地で確認したのみ)。
+
+### 13.10 セクタ差分ライブ反映(2026-09-27 実装)= 生成物レイヤーの変更を全体 cook なしで表示へ
+**問題**: 地形スプライン(道・川)を動かすたびに §8.2 (i) の全体ライブ cook(1025² で 1〜3 s・4k² なら数十秒)+ product 差し替え
+(GPU 実体・物理の作り直し)が走り、ギズモの Live 追従に耐えない。§4.3 の契約(局所 / 有限範囲 / 大域)どおり、変わったセクタだけを更新する。
+
+**構造**(cook のロジックを複製しない = 結果は保存 → 再 cook とバイト一致):
+- **Zen-TerrainCookHost.dll**(`Engine/Tools/TerrainCookHost`。TextureCookHost と同型の C ABI): 旧 `Zen-TerrainCooker.exe` の本体
+  (ソース読み → 編集層スタックの合成 → WorldData → product)を移設。exe は薄皮(`ZenCookTerrain`)。
+  `ZenTerrainLiveDiff(oldPath, newPath, onSector, onField)` = **生成物スプラインだけが違う 2 つのソース**を同じ合成コードで合成し、
+  (a) 高さが変わったセクタの差(新 − 旧。float32 257²・穴は 0)、(b) Road / Water 距離場の新しい全体場 + 変わった矩形
+  (種マスクの差の AABB をハロ ceil(R / spacing) で広げたもの。片方に層が無い = 全体)を返す。
+- **エディタ**(`TerrainLiveDiff.cs` + `TerrainEditContribution`): スプライン同期は変更前の `Splines` の深いコピーを
+  `TerrainToolState.NotifyTerrainAssetChanged(terrain, previous)` で渡す。契約は「旧 = ランタイムが今表示している生成物(`_liveSplines`)」で、
+  全体ライブ cook の完了・保存・初回アタッチ(previous)で揃える。差分は `TerrainLiveDiff.Snapshot`(旧 = 今の中身の Splines だけ差し替えて
+  ZNAS 化。Paint 層の bulk は両側同じ = 差に出ない)→ 一時ファイル → DLL → 高さは **TerrainEditBaseAdjustMsg**(§8.2 (e) と同じ
+  base 補正 = GPU が dirty セクタを再合成・Slope/Curvature 再計算・祖先間引き・物理/CPU 高さは読み戻しで追従)、距離場は
+  **TerrainWorldDataUploadMsg**(§13.5 のペイントと同じノード上書き。触れるセクタ + 祖先ノード)。
+- **セッション**: base 補正の宛先は編集セッションなので、地形をアタッチしている間はブラシ OFF でも張らせる
+  (`TerrainBrushToolMsg.liveSession` = Field 16 → `TerrainBrushSubsystem::Update` が `EnsureSession`。張れなければ 30 フレーム置いて再試行)。
+  書き込み先なしのセッション(layerId 空)は `FinishStroke` で差分を返さない(常に 0)。
+- **指紋の分担**: `TerrainLiveCook.ComputeCookOnlySignature` はスプラインの形(点列/幅/種類/層/地形に沿う)を含めない(差分が写す)。
+  マテリアル ID を持つスプラインだけは ID ラスタが cook 専用なので形も指紋に入れる = 変えれば全体ライブ cook。
+  全体ライブ cook が走行中 / 予約済み・表示中の生成物が不明・寸法が違う(code 6)・失敗 → 全体ライブ cook へ倒す(自己回復)。
+- **残る全体 cook 依存**: Occlusion / Flow(大域・粗解像度)・生成物の MaterialID/重み・パッチ(Patches 層)は差分に入れていない
+  (保存 → 再 cook か、指紋が拾う変更で全体ライブ cook)。§4.3 の Flow 非同期粗計算は未実装。距離場は全体場を作り直して
+  変わったノードだけ送る(O(N) だが 1025² で数 ms。8k² は矩形返しに変える)。
+- **テスト**: `TerrainLiveDiffTests`(DLL の差分 = 同じ 2 ソースを `ZenCookTerrain` で焼いた product の物理高さの差とバイト一致・
+  触っていないセクタは返らない・DistanceRoad の場のノードが product の 257² chunk のどれかと一致・無変更は空)。DLL 無しは skip。
+- **実機(2026-09-27・PL_TerrainBaseline 1025²)**: `Terrain.AddRiverSpline` → ライブ cook なしで「セクタ差分で反映しました(4 セクタ・
+  距離場 1 層 23 ノード)」→ `terrain.probe` (256,240) 31.994 → 30.994(= −depth 1)。Entity を (200,200) へ移動 → 「4 セクタ・13 ノード
+  (DistanceWater 矩形 [266,647)×[218,695))」→ 旧位置は元の値へ戻り(31.326 / 31.994)、新位置は全体 cook のときと同じ値
+  (37.95752 / 37.955566 = 前回の全体ライブ cook と一致)。時間は Debug 未最適化の TerrainCook lib で 2.4 / 3.8 s
+  → lib を Debug でも MaximizeSpeed に(TextureCook と同じ)= **788 / 738 ms**(同じ操作・同期の debounce 250 ms の外側)。残る主因は「全体場を 2 回合成 + 全体 EDT」なので、
+  次は変わった矩形(スプラインの AABB + ハロ)だけ合成する(§4.3 の局所契約。`ComposeTerrainEditLayersRect` / `RasterizeTerrainPatchLayerRect`)。
+
+### 13.11 名前付き・型付きデータ層(2026-09-27 実装・実機確認済)= Decima の Placement_* / Water_Flow・UE のレイヤー情報
+**問題**: ペイント層は Paint0..3 という添字で、名前はアセットごとの表示名だけだった。配置グラフは添字(PlacementWorldDataLayer.Paint0..3)で
+読み、型(重み / カテゴリ / 方向)の区別が無い = 「Water_Flow を塗る」「エコトープ ID を置く」が書けない。
+
+**構造**:
+- **属性表 = プロジェクトで 1 つ**(`ZenEditor.Terrain/TerrainAttributes.cs`。`<Project>/Config/TerrainAttributes.json`。無ければ既定 4 枚 =
+  従来と互換)。`TerrainAttribute { Name, Kind(Weight / Id / Vector2), Slot(0..3), Default, Description }`。Vector2 は Slot と Slot+1 を占める。
+  検証 = 名前の一意・スロットの範囲と重なり(`Validate`)。読み手は `TerrainAttributes.Current`(cook の CLI も同じファイルを読む)。
+  UE のレイヤー情報 / Decima のデータ層定義が全体で共有されるのと同じで、地形ごとに名前を持たせない(配置グラフが名前で参照するため)。
+  旧 `TerrainAsset.WorldDataPaintNames` は廃止(読み飛ばし)。
+- **型 = ブラシの意味**(`TerrainPaintBrush`): Weight = 足す / 引く(従来)。Id = 重み × 筆圧 ≥ 0.5 のテクセルに「塗る値」(ブラシ設定
+  `PaintValue`)を置く・Shift で 0(混ざらない・縁は硬さ)。Vector2 = ストロークの向き(半径の 1/4 以上動いたスタンプ間)を
+  RG8(128 中心)へ strength × 重みで寄せる・Shift で 128(向き無し)。`TerrainPaintContribution` は Vector2 で 2 スロットを同時に
+  塗り・Undo 1 段にまとめる。未確保の層は属性の Default で初期化。
+- **配置グラフは名前で参照**: `PlacementGraphNode.Attribute`(名前。空 = 従来の層 index)+ Parameters[1] = Vector2 の成分。
+  `PlacementGraphCompiler.Compile(graph, table?)` が cook のたびに表でスロットへ解決(無い名前はコンパイルエラー = 黙って Paint0 に落とさない)。
+  wire(PLRC / GPU)はスロット番号のまま = ランタイムは名前を知らない。ノードの層コンボ(`PlacementLayerChoice`)= 派生層 + 属性
+  (Paint0..3 は出さない。Vector2 は .x / .y)。
+- **パネル**: 「属性」コンボ = 表の並び(`TerrainAttributeChoices`。Vector2 は 1 項目)。「属性(プロジェクト共通)」の Expander に表を
+  詳細パネルで出し、編集のたび検証 → 保存(通らなければ赤字の案内)。熱図は先頭スロット。
+- **実機(2026-09-27・Sandbox に Density / Ecotope(Id) / Flow(Vector2 slot 2-3) の表を置いて)**: `Terrain.NextPaintAttribute` →
+  「塗る: Ecotope (Id)」→ ドラッグ = 熱図で縁の硬い一様な帯(値 255)。「Flow」→ +X ドラッグ = Flow.x(slot 12)が帯全体で ~255、
+  Flow.y(slot 13)は 128 付近(地表の当たりの揺れで ±の斑 → 向きの基準を半径の 1/4 以上の移動に変更)。
+- **残**: 4 スロットの上限(product / GPU 16 行のうち Paint 4 枚。8 枚化は product 世代更新)・`PlacementLayerDefinition.DensityLayer` の
+  名前参照・属性表の編集 UI の実機目視(DetailPanel の配列行)・Id 属性の凡例(番号 → 色)・BiomeAsset の領域指定を Id 属性で書く。
+
+### 13.12 地形の操作(op)= MCP / CLI から地形を作って確かめる(2026-09-27 実装)
+AgentOperations.md の判断軸(AI が作業を完了し、自分で確かめられる)で、地形の代表作業「属性を塗る → 層を整える → 道/川を引く → 結果を読む」を
+op だけで通す。契約は `ZenEditor.Operations/Contracts/TerrainOperations.cs`、headless 実装は `ZenEditor.CLI/Handlers/TerrainOpsHandlers.cs`、
+エディタ側は `ZenEditor.App/Operations/TerrainOperationHandlers.cs`(書きは `EditorOwnsWrites` = エディタが生きていれば委譲されて
+同じ実体を変える)。純ロジックは `ZenEditor.Terrain/TerrainOps.cs`(両側で共有)。
+
+| op | 何をするか | 実行先 |
+|---|---|---|
+| `terrain.attributes` | 属性表(§13.11)の一覧 / `--set <json>` / `--add <name> --kind --slot --default` / `--remove`。検証に落ちれば保存しない | headless(エディタ委譲) |
+| `terrain.paint <asset> <attr>` | `--image <png>`(グレースケールを地形格子へ最近傍で引き伸ばし)と/または `--value 0..1`、`--mode set/add/sub/max/min`、`--rect x0,z0,x1,z1`、Vector2 は `--component x/y`。エディタ側は保存 + ライブ cook(表示へ) | headless(エディタ委譲) |
+| `terrain.layers <asset>` | 層の一覧(合成順・生成層込み)/ `--set <name|id> --visible --locked --alpha --unit --weight-alpha --rename` / `--add-paint` / `--remove` | headless(エディタ委譲) |
+| `terrain.sample <asset> "x,z;..."` | in-proc cook(Zen-TerrainCookHost.dll)して合成済み高さ(ワールド Y。`--translation`)と全属性の値を返す = **自己確認**。読むのは保存済みファイル(エディタの未保存の変更は含まない = 先に保存する) | headless |
+| `terrain.spline road|river|generic` | 開いているレベルに Transform + Spline + TerrainSpline の Entity を作る(`--points "x,y,z;..."`・`--half-width/--depth/--bank-height/--shoulder/--follow-terrain/--width-scales/--material-id/--closed`)。同期 → セクタ差分で即反映。川は水面(River.md)も出る | Editor(UI スレッド) |
+
+- 既存: `terrain.import-heightmap`(取り込み)・`bake-placement` / `placement.heatmap` / `placement.override`(配置)。MCP では `terrain_paint` 等。
+- 「確かめる」の道具: `terrain.sample`(高さ・属性)・`viewport.screenshot` + `console.exec viewport.viewmode 38`(熱図)・`console.exec terrain.probe x z`(物理 vs CPU 高さ)。
+- テスト: `TerrainOperationsTests`(契約の登録・定数/画像/矩形/mode/Vector2 の塗り・層の追加/設定/削除・属性表の検証・sample の高さ+属性。DLL 無しは skip)。
+- 実機(2026-09-27・PL_TerrainBaseline / T_Saddle・zen CLI 経由): `terrain.sample` = 4 点の高さ+属性(範囲外は outside)・`terrain.layers` headless 1 層 / エディタ委譲では生成層 River 込み 2 層・
+  `terrain.spline river --points "150,0,120;…" --half-width 4 --depth 1.5` → Entity 4 が作られ 8 s 以内に彫り+水面が出る(probe(190,160) y=28.55)・
+  `terrain.paint … Density --value 0.5 --rect 400,400,700,700` はエディタへ委譲されて保存(90000 texel)→ 直後の `terrain.sample 250,250` が Density=128 を返す(往復確認)。
+  罠: Git Bash から `/Game/...` を渡すと `C:/Program Files/Git/Game/...` に化ける(`MSYS_NO_PATHCONV=1` か PowerShell)。
+- 残: `biome.*`(BiomeAsset の層/種/viability を名前で編集)・`terrain.spline --entity` で既存の点列を更新・`terrain.paint --expression`(式)・
+  Undo 連携(エディタ側の書きは Undo に積まない = `assets.set` と同じ段階 1)・`dryRun` / `change` の before-after(AgentOperations §2〜3)。
+
+### 13.13 ブラシの選択肢 = フォールオフ / 蓄積上限 / 形(マスク)/ 塗り方(2026-09-27 実装)
+ロードマップ旧 6「ブラシの選択肢」。**CPU 正本 = `TerrainCook/BrushApply.h`(`TerrainBrushParams` に追加)、GPU = `Passes/TerrainBrushApply.slang`(同式・同順)、
+WorldData ペイント = `ZenEditor.Terrain/TerrainPaintBrush.cs`(同じ重み関数を C# に写す)、植生ブラシ = ランタイムが同じ重みを受け入れ確率に使う**
+(EditorRuntime が TerrainCook の lib を持つようになった = 以前の「式の写し」は廃止)。IPC = `TerrainBrushToolMsg` Field 17..21 + `TerrainBrushMaskMsg`。
+
+| 選択肢 | 意味 | 効く道具 |
+|---|---|---|
+| **フォールオフ** `falloff` | 内周(r·h)〜外周 r の重みの落ち方。s = 正規化した距離。Smooth = 1 − smoothstep(s²)(従来・既定)/ Linear = 1 − s / Spherical = √(1 − s²)(丸い山・縁が急)/ Tip = 1 − √(1 − (1 − s)²)(尖り) | 全部(高さ・塗り・植生) |
+| **蓄積上限** `buildup`(m)| 盛る/削るで、**ストローク開始時の差分から ± buildup** までしか動かない(同じ場所を往復しても盛り上がり続けない = UE の Clay/Buildup、Photoshop の不透明度に相当)。0 = 無制限。基準はセッションのセクタごとの `strokeStart`(R16_SINT)= ストロークで初めて触るディスパッチの先頭で delta を写す(`TerrainEditSession::BeginStroke` が押した瞬間にリセット) | 盛る / 削る |
+| **形** `shape` + マスク | Circle = 円 / **Alpha** = 円の重み × マスク画像(u8。中心 = スタンプ・辺 = 直径・`maskRotation` で回転。外は 0)/ **Pattern** = マスクをワールド XZ に `patternScale`(m)周期で敷き詰めて掛ける(スタンプ位置に依らない = 岩肌・ひび割れの模様)。サンプリングは**手動バイリニア**(サンプラー無し = CPU/GPU 同手順)。マスクは PNG(グレースケール = R)をエディタが復号し、256² 以下へ最近傍で落として `TerrainBrushMaskMsg` で送る(ランタイム上限 1024²・セッションをまたいで保持・再接続で再送) | 全部 |
+| **塗り方** `PaintBlend` | Weight 属性の塗り方(CPU ペイントだけ・IPC 不要 = 押した時点のエディタ状態を使う): Add = 足す(Shift = 引く)/ Set = 「塗る値」へ strength·w·p で寄せる / Max = Set のうち上がる方向だけ / Min = 下がる方向だけ。**塗りの蓄積上限** `PaintBuildup`(0..1)= ストローク開始時の値 ± 上限·255 に収める | 塗る(Weight) |
+
+- 出し分け(`Details/TerrainToolDetails.cs`): 蓄積上限 = 盛る/削るだけ・塗り方/塗りの上限/塗る値 = 塗るだけ・マスク画像/回転 = 形 ≠ Circle・模様の周期 = Pattern。道具の状態(`TerrainBrushToolContext`)が変わったらパネルが `Refresh`。
+- 決定性: フォールオフに sqrt が入る(Linear/Spherical/Tip)が、ブラシは元々 GPU が正本で CPU 参照とは丸め境界の 1 LSB を許容する契約(§9 L1-c)なので変えない。Smooth は従来と同式のまま(既定の結果は不変)。
+- テスト: RendererTests `TerrainEditGpuTest.BrushOptionsMatchCpuReference`(Linear + Alpha マスク回転 + 蓄積上限が CPU 参照と一致・上限に当たる・ストロークでリセット・マスクが円の一部を 0 にする)/ C# `TerrainPaintBrushTests`(フォールオフの順序・Alpha マスクと回転・Pattern の周期・Set/Max/Min・蓄積上限)。
+- 実機(2026-09-27・PL_TerrainBaseline / T_Saddle・zen CLI + `editor.eval` で `ViewportService.SetTerrainBrush/SetTerrainBrushMask` を直接叩いてマウス注入):
+  蓄積上限 0.8 m・強さ 1.5 m/スタンプの長いストローク → 開始点の高さ +0.801 m(上限どおり・無制限なら数 m)。
+  星形マスク(128²・5 葉)+ Linear・半径 24 m・強さ 6 m の 1 スタンプ → 中心 +6.00 m、葉の方向 18 m で +1.68 m(Linear の式どおり)、葉の間(36°)は +0.00 m(= マスク 0)。
+  Pattern(周期 6 m・回転 0.5 rad)のストローク → 敷き詰めた星形の突起が並ぶ(目視)。
+  塗る: Density へ Set 200 + 塗りの上限 0.3 + 星形マスク(回転 0.8 rad)→ 星の内側は一様に 76(= 0.3·255)・外は 0(熱図で回転した星が見える)。
+- 残: マスク画像のプレビュー(今は文言だけ)・ブラシ円をマスクの形で描く(今は円)・マスクの「ストロークの向きへ回す」・Flatten/Smooth への蓄積上限。
+
+### 13.14 スプラインの仕上げ = クリックで描く / 幅のハンドル / 道路メッシュ(2026-09-27 実装)
+ロードマップ旧 7。地形スプライン(道・川)を「パネルの追加ボタン + 詳細の数値」だけでなく、ビューポートで UE の Landscape Spline のように扱えるようにする。
+
+| 機能 | 何をするか | どこ |
+|---|---|---|
+| **クリックで描く** | 点を選んでいる間の、当たりの無い場所への Ctrl+クリック → 枠組みがカーソルのレイを物理クエリ層(`WorldQueryAttachment`・表示中の形状 + 地形)へ落とし、その点へ Auto の点を足す(選んだ点の次 / 末尾)。`IComponentEditVisualizer::HandleWorldClick`(ComponentEditVisualizer.md §2)を足し、`SplineEditVisualizer` が実装 | EditorRuntime `ComponentEditVisualizerSubsystem::HandleWorldClick` / `SplineEditVisualizer` |
+| **幅のハンドル** | `TerrainSplineEditVisualizer`(新規・TerrainSplineComponent 用の 2 つ目の標準 visualizer)。各点の断面の左右(半幅 × 点の幅倍率)に箱 + 線(道 = 橙 / 川 = 水色)。掴んでギズモを幅方向(X 軸 = 断面の右)へ引くと `_pointWidthScale[i]` が変わる(`SetPointWidthScaleAt` = 配列が短ければ点数まで 1 で埋める。`Set<名前>` 1 引数は HeaderTool の setter 規約に当たるので別名)。書き戻しは枠組みの `ComponentFieldsChangedMsg` → エディタの同期(§13.8 `WidthScaleAt`)→ セクタ差分で地形へ | EditorRuntime `Visualizers/TerrainSplineEditVisualizer.cpp` |
+| **道路メッシュ** | `SplineMeshFeature`(Renderer・新規)= スプライン沿いの不透明の帯メッシュ(断面 9 頂点・**頂点ごとの高さ**・差分から法線・uv = (幅 0..1, 弧長 / `_roadUvTile`))を MeshFeature の通常インスタンスとして積む(G-Buffer / 影 / ピッキングは普通のメッシュ)。TerrainSplineComponent(Road)の `_roadMesh` / `_roadMaterial`(TResourcePtr<ResMaterial>。未設定 = 結線層の fallback)/ `_roadMeshLift`(0.05 m)/ `_roadUvTile`(4 m)。binder は川と同じ `RiverBinder.cpp`(TerrainSplineComponent の binder は型につき 1 つ)で、路面の各頂点の高さ = 地形の物理高さ + lift(道路層で均された面に沿う)。地形の高さが変わったら川と同じく `NotifyTerrainHeightsChanged`(ブラシ / 差分 / 侵食)で作り直す。マテリアルの Ready / Reloaded で再同期 | Renderer `SplineMeshFeature.h/.cpp`・RenderIntegration `RiverBinder.cpp` |
+
+- テスト: RendererTests `SplineMeshRibbon.FollowsPerVertexHeightsWithTiltedNormalsAndTiledUv`(頂点ごとの高さ・法線の傾き・uv・巻き)/ `SplineMeshFeatureGpu.AcquireReplaceAndReleaseRunWithoutValidationErrors`。
+- 実機(2026-09-27・PL_TerrainBaseline / T_Saddle・`terrain.spline road` で作った道 + `editor.eval`(`ViewportService.SetGizmoMode` / `ISelectionService`)+ マウス注入。
+  スクリーンショットの色でハンドル位置を拾う = scratchpad `png_find.py`):
+  道路メッシュ = op 直後に `Road mesh: sections=88 sampler=1 material=0`(fallback マテリアルの市松)の帯が地形に沿って出る(スクショ road_mesh.png)。
+  クリックで描く = 末尾の点のハンドルをクリック → 地形を Ctrl+クリック → ランタイム `[Spline] クリックで点を追加: index=3 world=(400.1, 23.4, 149.9)`(物理の当たり)→
+  エディタの document の `_points` が 3 → 4(`ComponentFieldsChangedMsg` Begin/Commit)→ 道路メッシュも延びる。
+  幅のハンドル = 末尾の右ハンドルをクリック → ギズモ(World 空間 = 軸は世界。Local なら X = 幅方向)を引く → `_pointWidthScale` = [1, 1, 1.677] が document に届き、帯の端が広がる(Live 30Hz)。
+  罠(自動化側): `RuntimeChannel.On<T>` は**型ごとに 1 ハンドラ**(後勝ち)= eval から `On` を呼ぶと本来の受け手(ComponentFieldsSyncContribution)が外れる。
+  eval で UI スレッドの完了を `GetResult()` で待つとエディタが固まる(セッションは UI 側)。
+- 残: 道路メッシュの断面形状(縁石 / 路肩の別マテリアル・複数 slot)・スプライン沿いのメッシュ配置(フェンス等 = SplineMeshFeature の再利用 or 配置入力語彙 §13.15)・幅ハンドルのドラッグ中のライブ反映は既存の 30Hz Live 経路・川の幅ハンドルは水面幅(法肩を含まない)。
+
+### 13.15 配置の入力語彙 = 地形ボリューム(2026-09-27 実装)/ スプライン沿い配置・メッシュ表面・点群取り込み(計画)
+ロードマップ旧 8。配置グラフ(§5.3)の入力は WorldData の属性(名前付き §13.11)なので、「配置の入力語彙を増やす」= **属性を書く手段を増やす**こと
+(UE PCG の Volume / Spline Sampler / Surface Sampler、Decima の Placement Volume に相当)。
+
+**地形ボリューム `TerrainPatchComponent`(実装済)** = Entity の Transform で地形の上に置く足跡(楕円 / 角丸矩形・半サイズ・減衰帯・priority)。
+| 効果 | 欄 | 焼く先 |
+|---|---|---|
+| 属性ペイント | `_paintAttribute`(名前)/ `_paintValue` 0..255 / `_paintBlend` Set・Add・Min・Max | WorldData Paint スロット(`TerrainPatch.PaintSlot`)。cook = `RasterizeTerrainPatchPaint`(bulk の上に足跡の被覆率で塗る。bulk が無ければ 0 から) |
+| 高さ | `_affectHeight` + `_heightBlend`(目標 = Entity の Y / Additive = `_heightOffset`) | 既存の Patches 層(`TerrainPatch.HeightValue/Blend`)。層 "Volumes"(Kind = Patches)を同期が自動で足す |
+| マテリアル | `_materialId`(255 = 変えない)/ `_weightScale` | 既存の Patches 層のマテリアル ID |
+
+- 経路: レベルの TerrainPatchComponent → `TerrainPatchSyncContribution`(App。スプライン同期と同じ 250 ms デバウンス)→ `TerrainPatchSync.Apply`(Terrain。Tag = "patch:<entity>/<component>"・名前 → スロットは `TerrainAttributes.Current`)→ `TerrainAsset.Patches` → `TerrainToolState.NotifyTerrainAssetChanged(terrain, splines, previousPatches)` → セクタ差分(§13.10。`ZenTerrainLiveDiff` が **属性ペイントの旧新も比べて GPU スロット 10..13 の変わった矩形を返す**)/ ライブ cook。
+- 見た目: Engine の `TerrainPatchVisualizer`(`viz.TerrainVolume`。足跡の外縁 + 減衰帯の内縁 + 中心の十字)。ギズモは Entity の Transform(移動・Y 回転・XZ スケール = 半サイズ)。
+- op: `terrain.volume --center x,y,z --half-size 16,16 [--shape ellipse|rect] [--attribute Density --value 0 --paint-blend set|add|max|min] [--height --height-blend set|add|min|max --height-offset] [--material-id] [--rotation] [--falloff] [--priority] [--name]`(Editor)。
+- 使い方の例: 「この範囲に木を生やさない」= `--attribute Density --value 0`(Set)。「湖の周りを草地に」= `--attribute Ecotope --value <id/255>`。「広場を平らに」= `--height --center x,<目標高さ>,z`。
+- テスト: TerrainCookTests `TerrainPatchPaint.*`(Alpha の中 / 減衰帯 / 外・Additive・Min/Max・priority・スロット違い / 塗らないパッチ)/ C# `TerrainPatchSyncTests`(TRS の換算・属性名 → スロット・Patches 層の自動追加・手置きの温存・無変更 = false・Clone)。
+- 実機(2026-09-27・PL_TerrainBaseline / T_Saddle・zen CLI): `terrain.volume --center 256,0,256 --half-size 30,30 --attribute Density --value 1` → 熱図(viewmode 38)に減衰帯つきの円盤・高さは不変(probe 34.108 のまま)。
+  `--center 150,60,380 --half-size 20,20 --shape rect --height` → probe(150,380) 17.53 → 60.00 m(Set)、足跡の輪郭(橙)が出る。
+  2 個目 `--attribute Ecotope --value 0.5 --rotation 30` → `live diff paint slot 11 rect [681,840)x[310,491)`・「0 セクタ・層 1 枚 6 ノード・113 ms」= セクタ差分の速い経路。
+  直した罠: cook 専用の指紋がスプライン/パッチ**ごとに**マテリアル ID を積んでいた = 材質なしの生成物を足すだけで全体ライブ cook に落ちていた → マテリアル ID を持つものだけ入れる(`CookOnlySignatureIgnoresDiffablePatchChanges`)。
+  `RequestLiveCook` の理由を Debug ログに出すようにした(「ライブ cook を予約: …」)。
+
+**計画(未実装)**
+- **スプライン沿い配置**(フェンス・街灯・防護柵 = UE Spline Mesh / PCG Spline Sampler): `SplineInstancerComponent`(メッシュ・間隔・オフセット・接線に向ける・乱れ)→ binder が SplineComponent の弧長で個体列を作り FoliageFeature(FoliagePainted と同じ経路)へ。焼かない(ランタイム生成 = 軽い)。
+- **メッシュ表面の散布**(崖の上の草・屋根の苔 = PCG Surface Sampler): `MeshSurfaceScatterComponent`(対象 StaticMesh・種メッシュ・密度・法線条件)。三角形面積で重みづけした決定的サンプリング(整数ハッシュ)。cook 時に ResStaticMesh の CPU 頂点が要る(product に位置ストリームを残す)。
+- **点群の取り込み**(Houdini / 外部ツール): `placement.import-points <level> --csv <file> --mesh <asset>`(列 = x,y,z[,yaw,scale])→ FoliagePaintedComponent の Entity(既存のペイント植生と同じ保存形 = 台帳/描画/衝突がそのまま効く)。Houdini 側は CSV/JSON を出すだけ。
+- 属性の逆流(配置 → 属性: 木の根元の Wear など)は §6.3 の副作用(rootPatch)で既存。
+
+### 13.16 基盤の残(2026-09-27 時点の棚卸し・計画)
+ロードマップ旧「基盤」。どれも大きいので、ここでは「何が無くて、何から着手するか」だけ固定する。
+
+| 項目 | 今 | 次の一手 |
+|---|---|---|
+| **ストリーミング** | 地形は全ノード常駐(§9 L1-b「ノードテクスチャ常駐」。**2026-09-27: 層ごとの Texture2DArray(ノード = スライス)へ移行済 = §4.4**)、焼き込み配置は**全セクタ常駐**(§6.6 のセル連動は計画のまま・未実装。`PlacedInstancesBinder.cpp` の注記どおり。2026-09-28 訂正: 以前ここに「§6.6 = 実装済」と誤記していた)、テクスチャは全ミップ常駐 | (1) 地形ノードテクスチャをセクタ単位で常駐/退避(配列をプール化してスライスを常駐枠にする。WorldData の R16 高さは残す = 物理/配置の真実、地表合成のマテリアル層だけ退避)。(2) テクスチャのミップストリーミング(Megascans 4K〜8K を入れると必須。MegascansIntegration.md §3 の決めていないこと)。(3) 予算 = §6.6 の品質 tier と同じ表で |
+| **ハッシュ対象**(差分再焼きの dirty 判定 §6.1) | `PlacementIncrementalTest` で「ランダム編集列 = 全体再焼きとバイト一致」。dirty の入力 = WorldData 層 × mip・バイオーム・レイヤー定義・台帳・8 近傍(相 B) | 名前付き属性(§13.11)と地形ボリューム(§13.15)が書く Paint スロットを **配置グラフが参照している層だけ** dirty 対象に入れる(今は Paint0..3 全部 = 触っていない属性の変更でも再焼き)。`PlacementGraphCompiler` が使用層の集合を出しているので、それを `bake-placement` の dirty 判定へ渡す |
+| **AgentOperations 段階 1** | 地形/植生 op 群(§13.12・§13.15・§13.9)は Description・hint・`assets.find` 誘導・型確認まで。`terrain.sample` = 自己確認。`editor.eval` の `Api.Services` | 残 = `dryRun`(何が変わるかを返す)・`change` の before-after(paint / volume の触れたテクセル数はある)・失敗時の `fixit`。順序は AgentOperations.md §11 のまま(段階 1 の「代表作業 1 本」は ScriptData → playtest。地形側は §13.12 の「属性を塗る → 層を整える → 道/川を引く → 読む」が通っている) |
+| **Megascans** | 手で取り込んだ 1 アセット(岩)で植生ブラシまで確認 | **Docs/Design/MegascansIntegration.md**(取り込みの契約・出力・実装の段・op)|
+| **再ロードのヒッチ / ちらつき**(2026-09-27 計測)| 1 回の再ロードで GPU 実体生成 191 ms(Extract)+ コリジョン結線 314 ms(Sim)。退役世代の復活による二重生成は修正済み(`RenderTerrainSystem::IsRetiredGeneration` / `RenderResourceBridge::FindTerrain`) | **Docs/Design/ResourceGenerationSwap.md**(準備 → 旧世代継続 → フレーム境界で切り替え → 遅延破棄の契約。未実装)|
+
+### 13.17 焼き込み配置をエディタの編集に追従させる(2026-09-28 実装)
+ユーザー指摘「塗っても木がでない」→ 設計の評価で「焼き込み配置がエディタで入力の変化に追従しない(焼き直しは CLI / 地図の Bake を明示的に叩いたときだけ)」を最大の欠けとした。
+地形のライブ cook(§8.2 (i))/ セクタ差分(§13.10)と同じ作りで閉じた。
+
+- **焼き設定の記録**: 焼くたびに product の隣へ `<product>.bake.json`(`PlacementBakeRecord`: Biomes / Seed / Terrain)を書く。今までバイオームの組は焼くたびの引数にしか無く、自動焼き直しが同じ組で焼けなかった。記録の無い product(一度も焼いていない / 導入前の焼き)は自動では焼かない = 一度 Bake Placement で焼くと以後は自動(案内をログに 1 回)。
+- **地形の中身が変わった通知**: `TerrainToolState.TerrainContentChanged(AssetId)`。塗り / 生成物(`NotifyTerrainAssetChanged` の中で出す)と、高さのストローク / Undo / 層の操作(`TerrainEditContribution.MarkTerrainDirty`)の両方から出る。
+- **ライブ焼き(未保存)**: `PlacementLiveBakeContribution`。通知から 600 ms 待って、メモリ上の地形をスナップショット → cook(`TerrainLiveCook`)→ `PlacementBakeRunner.RunLive`(前回結果 = 直前のライブ焼き / 無ければコンテンツの product との**差分焼き**)→ `Intermediate/PlacementLive/<level>/liveN.znasset` → `SendSceneRegisterAssetPathAsync(productId, live)` でランタイムが差し替え(当たり判定も付け直し)。コンテンツは書かない・副作用(占有 / 根元パッチ)の書き戻しもしない(§10 の循環を編集中に回さない)。同時に 1 本・走行中の変更は終わった後にもう 1 回。レベル(台帳)とバイオームは保存済みを読む。
+- **保存で確定**: 地形の保存(`IAssetManager.Saved`)→ `IPlacementMapSource.BakeAsync(..., allowUnsavedLevel: true)`(地図の Bake と同じ本焼き = コンテンツの product + 副作用の書き戻し)→ `NotifyExternalOverwrite(productId)` でランタイムがコンテンツの product を読み直す。レベルが未保存でも確定する(レベルから読むのは台帳だけ = 保存済みの台帳)。本焼きの書き戻しで来る地形の保存通知は無視(二重に焼かない)。
+- 実測(Debug・PL_TerrainBaseline・B_Trees 2 層・956 個体): 地形ボリューム(+25 m の台地)を置く → 2 秒後に 6 セクタを焼き直し(1.1 s・バックグラウンド)→ 台地の縁の木が消える。消すと同じ 6 セクタで元の 959 個体に戻る(決定的)。保存 → 本焼き 16 セクタ・959 個体・占有を書き戻し。ランタイムの当たり判定の付け直し ≈ 40 ms(956 Body・Debug のログ時刻差 = フレーム停止時間ではない。§13.17.1)。
+- テスト: `ZenEditor.Tests` `PlacementBakeRecordTests`(記録の往復・壊れた記録は null・通知が両経路で出る)。
+- **塗り → 木**は、これに加えて**配置レイヤーが塗りの属性を読んでいること**が要る(B_Trees は 2 層とも密度ペイント層 = なし・グラフなし = 塗っても変わらない)。読み手の可視化 / 名前参照への統一は設計評価の 2・3(未着手)。
+- 残: 実行時(Runtime tier)のレイヤーは従来どおり BiomeComponent がその場で読む(焼きは関係しない)。
+
+#### 13.17.1 反映側の問題と進め方(2026-09-28 レビュー反映)
+> 状態: (1)〜(3) は §13.17.2 で実装済。World Partition 連動の常駐・退避は未完(別管理)。下は実装前の分析として残す。
+
+焼く側は差分(変わったセクタだけ)になったが、**読み込み・反映・破棄**は全体のまま。オープンワールド対応として完成とするには、この 3 つもセクタ単位にする。
+- **事実(コードで確認)**:
+  - 物理: product の世代が変わると `ValidatePlacedProducts` → `UnbindPlacedInstances`(全 Body を外す)→ `TryBindPlacedInstances`(全 Body を作る)。形状の準備待ち / 失敗の間は当たり判定が無い。
+  - 描画: `PlacedInstancesRenderBinder::Sync` は正本が再ロード待ちだと「旧世代は描かない = 範囲を返して Ready を待つ」= **旧配置が消える時間がある**。Ready 後は全セクタのレコードを集め直して全範囲を再アップロード。
+  - ロードも全セクタ(World Partition 連動のセクタ常駐は未実装 = §6.6 は計画。ゲーム実行中の読み込みもこの経路 = 実行時の負荷から除外できない)。
+  - product はすでにセクタ単位(`PlacementSectorRecord`: チャンク + `inputHashLow/High`)。問題の中心は「読み手が全体を一括更新すること」。
+- **数字の扱い**: §13.17 の「≈ 40 ms」は Debug のログ時刻差(物理の結線だけ)で、フレーム停止時間ではない。描画の収集・アップロードは未計測。「数百万個体で秒単位」も推定で実測ではない。
+- **契約(計測に関係なく直す)**: 新しい世代の準備が整うまで**旧配置(描画 + 当たり判定)を保持**する。準備待ち・失敗で途切れさせない(ResourceGenerationSwap.md §2 と同じ。採用単位 = 描画 + 物理)。
+- **差分の判定**: 入力ハッシュだけでは足りない(台帳・型の参照先 = メッシュ / マテリアルの差し替え・型テーブルの並びで結果が変わる)。読み手は**結果**の同一性で比べる(セクタのレコード列 + 型テーブルの参照先。焼きが結果ハッシュを書くか、ロード時に計算する)。
+- **進め方**: (1) 計測を足す(物理の除去 / 生成 / 登録、描画の収集 / アップロード、フレーム全体 = `stats.FramePhases`)→ (2) 描画・物理をセクタ単位で保持(セクタごとの範囲 / Body 群)し、旧配置を保持したまま差し替える → (3) 変わったセクタだけを準備して同期点で採用。GPU 操作は何でもワーカーへ移せるわけではなく、Body の公開 / 除去もただではない = **同期点の実測と予算は最後まで要る**。
+
+#### 13.17.2 セクタ単位の保持・差分準備・世代切り替え(2026-09-28 実装)
+§13.17.1 の (1)〜(3) を実装した。**World Partition 連動のセクタ常駐・退避は今回の範囲外 = 未完**(ロードは今も全セクタ。下の「未完」)。
+- **同一性**: `ResPlacedInstances` がロード時(ローダースレッド)にセクタごとの**結果ハッシュ**(セクタ座標・高さ範囲・個体数・16 B 個体列)と**型マスク**(そのセクタに現れる型)を計算する。セクタの署名 = 結果ハッシュ × salt × 現れる型の署名(`PlacedSectorDiff.h`・純関数)。型の署名は消費者ごと:
+  - 物理 = メッシュの資産 ID + **世代** + 当たりのハッシュ + 形状の種類。
+  - 描画 = メッシュの資産 ID + **世代** + GPU 実体 + マテリアルの資産 ID と**世代** + 解決済みスロット(PSO / パラメータ位置。資産の世代が同じでも cook 完了で変わる)。
+  - 同じ資産 ID のまま読み直されたメッシュ / マテリアルは、その型を含むセクタだけが変わる。焼きの入力ハッシュは使わない。
+- **保持**: 物理 = セクタごとの Body 群、描画 = (型, セクタ) ごとの `FoliageFeature` 範囲。
+- **準備と採用**: `WorldPlacedGenerationAdoption`(World サブシステム・FrameBegin priority 110)が、component の世代と正本を比べ、新世代を消費者(描画 binder・物理)に準備させる。
+  - 物理の準備 = 変わったセクタの Body を**公開せずに**作る(`PhysicsWorld::CreateBodyUnpublished`)。
+  - 描画の準備 = 型の解決(GPU 実体・マテリアル)。
+  - 全員 Ready で `component.SetPlaced(新世代)` = 採用。各消費者は自分の同期点で準備済みの差分だけ差し替える。物理は旧 Body の一括除去 + 新 Body の一括公開(`DestroyBodies` / `PublishBodies`)。
+  - 準備中は旧配置(描画 + 当たり)のまま。連続した焼き直しは最新へ集約(古い準備は破棄 = 古い結果へ戻らない)。失敗(Body を作れない等)は採用しない = 旧配置を保持し、同じ世代は再試行しない。
+  - 採用判断の無い World(テスト / ヘッドレス)では、物理も描画も正本へ差分で進む。
+- **罠(実機で発覚・修正済)**: 準備のやり直しで形状の参照を先に返すと、非同期構築中 / 直後の形状が参照 0 で破棄されて再構築の空回りになり、永久に Preparing になっていた。新しい参照を取ってから旧い参照を返す。同期構築のテストでは出ないので、非同期構築のテストを足した。
+- **テスト**:
+  - EngineTests `PlacedSectorDiffTest`(署名は現れる型だけを混ぜる・差分)。
+  - PhysicsTests `PlacedSectorReloadTest`:
+    - 総セクタ 4 → 64 でも 1 セクタ変更の作り直し Body は同じ 8 個。
+    - 中身が同じ新世代は作り直し 0。
+    - 同じ ID のメッシュ読み直しで該当セクタを作り直す。
+    - 準備中は旧のまま・連続は最新へ集約・失敗は旧を保持。
+    - 非同期構築でも採用まで進む。
+    - Body 上限で作れない = 旧を保持し再試行しない。
+- **実測**(Debug・PL_TerrainBaseline 16 セクタ・+25 m の台地ボリューム・ログの計測値。フレーム停止時間そのものではない):
+
+| 焼き | 変更 | 物理(旧 → 新) | 描画(旧 → 新) |
+|---|---|---|---|
+| x1(956〜959 個体) | 16 セクタ焼き直し・結果が変わったのは 4 セクタ | 除去 1.9 + 作成・登録 4.0 ms(全 Body)→ 0.46 ms(221 除去・218 公開) | 全 16 セクタ 1.0 ms 前後の収集 + 再アップロード → 4 セクタ 2.4〜3.2 ms |
+| 連続編集(置く → 焼き中に消す) | 4 セクタ → 4 セクタ | 0.45 ms → 0.48 ms、最終 959 Body = 元と同じ | 4 セクタずつ、最終 221 レコード = 元と同じ |
+| x16(10803 個体) | 4 セクタ | Body 上限(4096)で新世代の Body を作れず**採用しない**(旧配置を保持) | 同左(採用されないので旧のまま) |
+
+- **未完 / 別管理**:
+  1. **World Partition 連動のセクタ常駐・退避**(§6.6 は計画)。今回の差分反映とは別の課題として管理する。ロード・常駐は今も全セクタ。
+  2. **物理の Body 上限**: `PhysicsWorldDesc::maxBodies = 4096`。焼き込み配置の当たりは上限で打ち切られる(x16 は 10803 個体中 4080 Body)。世代切り替えは旧と新が同時に存在するので、上限の余裕が無いと差分でも入れ替えられない(x16 は採用されない)。上限の設計(静的な配置の当たりを別の器にする / 上限を設定可能にする)は未着手。
+  3. **描画の 1 範囲 = 1 compute パス / フレーム**: (型, セクタ) ごとの範囲にしたので、範囲数 = 型数 × セクタ数。広いワールドではまとめる仕組み(複数セクタを 1 パスで)が要る。World Partition の常駐と一緒に扱う。
+  4. ~~描画の余分な全セクタ取り直し~~ **修正済(2026-09-28)**: 原因 = 採用時に適用した描画の準備が、準備の後に引き直されたマテリアルの結線(パラメータ位置 / シェーダコスト)より古かった。描画の型の結線が古いまま残り、次の同期(塗り = 地形の再登録で同じ entity が再同期される)で「型が変わった」と見えて全 16 セクタを取り直していた(1 回約 10 ms)。対処 = 採用時に型を解決し直して準備の署名と比べ、違えば準備を捨てて今の結線で差分を作り直す(`PreparedTypesStillCurrent`)。あわせて解決済みスロットを型の署名に入れた。実機: 塗りでの描画の取り直し 16 セクタ → 0、起動直後の採用も 16 セクタ × 2 → 空の差分(0.09 ms)。塗り → 木(変更 4 セクタ・削除 12 → 1 セクタ)も従来どおり。
 
 ### 13.4 残(次の段)
-1. **川の水面**: 通常メッシュに SingleLayerWater を貼ると生成 PS(OceanWaterPixelStage)がスロット magic 不一致でマゼンタを返す(海専用のパラメータ束)。RiverFeature(スプラインに沿う帯メッシュ + 海と同じ水シェーディングを流向 / 平坦法線で)か、水マテリアルの汎用化が要る。編集側の帯メッシュ生成は `MeshGeometryBuilder`(C#)で作れる。
+1. **川の水面**: 実装済(2026-09-27・**Docs/Design/River.md** が真実)= `RiverFeature`(スプラインの帯メッシュ = `TerrainSplineComponent` River + `SplineComponent` + 地形の物理高さ)を水パスの Water packet として描き、海と同じ `ShadeOceanWater` に川専用の表面(流向 2 位相の手続きさざ波・岸/急流の泡・流向の異方性 GGX)を差し込む。残(River.md §6)= SLW マテリアルの差し込み・Flow 属性(§13.11)との合成・DistanceWater の泡・しぶき。
 2. **Water_Flow 層**(流向 RG8 = WorldData の新スロット。今は 16 スロット固定)→ 水シェーダ / 配置(流れの向きへ倒す草)。
-3. WorldData ペイントブラシは v0 実装済(§13.5)。残 = 属性の型・ブラシ形状(ヒートマップは §13.7)。
-4. スプライン沿い配置(viability の `ParentDistance` 相当に「スプラインからの距離」= DistanceRoad / DistanceWater で今も「道端」「岸辺」は書ける)、道路メッシュ(Spline mesh)。点ごとの幅とパネルからの追加は §13.8 で実装済。
+3. WorldData ペイントブラシは v0 実装済(§13.5)。属性の名前と型は §13.11、ブラシの形/フォールオフ/蓄積上限/塗り方は §13.13 で実装済(ヒートマップは §13.7)。
+4. スプライン沿い配置(viability の `ParentDistance` 相当に「スプラインからの距離」= DistanceRoad / DistanceWater で今も「道端」「岸辺」は書ける)。道路メッシュ・クリックで描く・幅のハンドルは §13.14 で実装済(点ごとの幅とパネルからの追加は §13.8)。

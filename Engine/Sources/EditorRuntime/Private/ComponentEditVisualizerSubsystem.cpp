@@ -429,31 +429,12 @@ namespace zen
 		ComponentVisualizerWorldClick click{};
 		click.ctrl = ctrl;
 		click.shift = (modifiers & 0x2) != 0;
-		// カーソルのワールドレイ(TAA ジッタ前の viewProj。TerrainBrushSubsystem と同形)。
+		// カーソルのワールドレイ(TAA ジッタ前の viewProj。TransformGizmo / TerrainBrush と同じ ViewRayFromViewport)。
 		{
-			const float ndcX{ (x / (std::max)(view.viewportWidth, 1.0f)) * 2.0f - 1.0f };
-			const float ndcY{ 1.0f - (y / (std::max)(view.viewportHeight, 1.0f)) * 2.0f };
-			float m[16];
-			std::memcpy(m, &view.invViewProj, sizeof(m));
-			const float hx{ m[0] * ndcX + m[4] * ndcY + m[8] + m[12] };
-			const float hy{ m[1] * ndcX + m[5] * ndcY + m[9] + m[13] };
-			const float hz{ m[2] * ndcX + m[6] * ndcY + m[10] + m[14] };
-			const float hw{ m[3] * ndcX + m[7] * ndcY + m[11] + m[15] };
-			const float invW{ (std::abs(hw) > 1.0e-12f) ? (1.0f / hw) : 0.0f };
-			const Vector3f nearWorld{ hx * invW, hy * invW, hz * invW };
-			if (view.orthographic)
-			{
-				const Vector3f offset{ nearWorld - view.cameraPos };
-				click.rayOrigin = view.cameraPos + offset - view.cameraForward * Vector3f::Dot(offset, view.cameraForward);
-				click.rayDirection = view.cameraForward;
-			}
-			else
-			{
-				click.rayOrigin = view.cameraPos;
-				const Vector3f dir{ nearWorld - view.cameraPos };
-				const float length{ dir.Length() };
-				click.rayDirection = length > 1.0e-8f ? dir * (1.0f / length) : view.cameraForward;
-			}
+			const ViewRay ray{ ViewRayFromViewport(view.invViewProj, view.cameraPos, view.cameraForward,
+				view.orthographic, x, y, view.viewportWidth, view.viewportHeight) };
+			click.rayOrigin = ray.origin;
+			click.rayDirection = ray.direction;
 		}
 		// 物理クエリ層(表示中の形状 + 地形)へ落とす。無ければ当たり無しのまま visualizer に渡す(レイだけで決める実装もあり得る)。
 		if (WorldQueryAttachment* query{ _world.Subsystems().Get<WorldQueryAttachment>() })

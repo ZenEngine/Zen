@@ -48,7 +48,20 @@ public cbuffer EffectSpritePushConstants : register(b0)
     // ---- Ribbon Renderer(Passes/EffectRibbon.slang)----
     public uint gRibbonBuffer;   // リボンの並び(EffectRibbonSortMain が書く。ヘッダ 16B + 粒ごと 16B)
     public float gRibbonUvTiles; // 帯 1 本あたりのテクスチャの繰り返し数(u)
+    // ---- 奥行きソート(EffectSortKeysMain ほか。uint2(鍵, 表示番号)。EFFECT_NO_OFFSET = 並べない = instance id が表示番号)----
+    public uint gSortBuffer;
 };
+
+/** 描く順番 → 表示 SoA の番号(奥行きソート済みなら遠い順)。 */
+public uint EffectDrawIndex(uint drawInstance)
+{
+    if (gSortBuffer == EFFECT_NO_OFFSET)
+    {
+        return drawInstance;
+    }
+    ByteAddressBuffer sort = (DescriptorHandle<ByteAddressBuffer>)gSortBuffer;
+    return sort.Load(drawInstance * 8u + 4u);
+}
 
 // リボンの並びのレイアウト(EffectSimulation.slang の EffectRibbonSortMain と一致)。
 public static const uint EFFECT_RIBBON_HEADER_BYTES = 16; // [0] = 区間の数(alive - 1)、[1] = 並べた数
@@ -70,9 +83,10 @@ public struct EffectParticleVsOut
 
 float3 LoadFloat3(ByteAddressBuffer b, uint base, uint i) { return asfloat(b.Load3(base + i * 12u)); }
 
-/** 粒 instanceId の板の頂点 vertexId(0..5)。 */
-public EffectParticleVsOut EffectSpriteVertex(uint vertexId, uint instanceId)
+/** 描く順番 drawInstance の粒の板の頂点 vertexId(0..5)。 */
+public EffectParticleVsOut EffectSpriteVertex(uint vertexId, uint drawInstance)
 {
+    const uint instanceId = EffectDrawIndex(drawInstance);
     ByteAddressBuffer display = (DescriptorHandle<ByteAddressBuffer>)gDisplayBuffer;
     const float3 center = LoadFloat3(display, gPositionOffset, instanceId);
     const float4 color = asfloat(display.Load4(gColorOffset + instanceId * 16u));
@@ -145,8 +159,9 @@ public EffectParticleVsOut EffectSpriteVertex(uint vertexId, uint instanceId)
 *   1 = ワールド: 軸のまま。回転はワールド +Y まわり
 *   2 = カメラ: メッシュの +Z をカメラへ(板状のメッシュをビルボードに)。回転は視線まわり
 */
-public EffectParticleVsOut EffectMeshVertex(uint vertexId, uint instanceId)
+public EffectParticleVsOut EffectMeshVertex(uint vertexId, uint drawInstance)
 {
+    const uint instanceId = EffectDrawIndex(drawInstance);
     ByteAddressBuffer display = (DescriptorHandle<ByteAddressBuffer>)gDisplayBuffer;
     const float3 center = LoadFloat3(display, gPositionOffset, instanceId);
     const float4 color = asfloat(display.Load4(gColorOffset + instanceId * 16u));

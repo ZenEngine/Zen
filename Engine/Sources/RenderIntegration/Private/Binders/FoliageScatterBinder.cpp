@@ -42,6 +42,7 @@ namespace zen
 			Guid densityId{};
 			std::vector<Guid> materialIds{};
 			TArray<TResourcePtr<ResMaterial>> noOverrides{}; // ResolveSlotMaterials の非 const 引数(上書きなし)
+			TerrainGenerationRef terrainHold{}; // WorldData テーブルを CS 定数へ写した世代の保持(ResourceGenerationSwap.md §2.6)
 		};
 
 		/**
@@ -224,13 +225,16 @@ namespace zen
 			* bridge から引き、entity の平行移動を origin/heightOffset に足して CS へ渡す。R32F の焼き込みは廃止。
 			* 未解決(GPU 実体がまだ無い)なら false。
 			*/
-			[[nodiscard]] bool BindWorldData(const ResTerrain& terrain, const Vector3f& terrainTranslation, FoliageScatterDesc& desc)
+			[[nodiscard]] bool BindWorldData(const ResTerrain& terrain, const Vector3f& terrainTranslation, FoliageScatterDesc& desc,
+				TerrainGenerationRef& outHold)
 			{
 				const TerrainRenderResource* resource{ _context.bridge.ResolveTerrain(terrain) };
 				if (resource == nullptr || !resource->WorldData().IsValid())
 				{
+					outHold.Reset();
 					return false;
 				}
+				outHold = _context.bridge.HoldTerrain(*resource);
 				desc.worldData = resource->WorldData();
 				desc.worldData.originX += terrainTranslation.GetX();
 				desc.worldData.originZ += terrainTranslation.GetZ();
@@ -374,7 +378,7 @@ namespace zen
 				{
 					Vector3f terrainTranslation{ 0.0f, 0.0f, 0.0f };
 					const ResTerrain* terrain{ FindTerrain(binding.terrainId, terrainTranslation) };
-					if (terrain == nullptr || !BindWorldData(*terrain, terrainTranslation, desc))
+					if (terrain == nullptr || !BindWorldData(*terrain, terrainTranslation, desc, binding.terrainHold))
 					{
 						binding.unresolved = true; // 地形が後から来たら Ready で再同期して接地し直す
 					}
@@ -444,7 +448,7 @@ namespace zen
 				{
 					Vector3f terrainTranslation{ 0.0f, 0.0f, 0.0f };
 					const ResTerrain* terrain{ FindTerrain(binding.terrainId, terrainTranslation) };
-					if (terrain == nullptr || !BindWorldData(*terrain, terrainTranslation, desc))
+					if (terrain == nullptr || !BindWorldData(*terrain, terrainTranslation, desc, binding.terrainHold))
 					{
 						binding.unresolved = true; // 地形が後から来たら Ready で再同期
 					}

@@ -38,30 +38,6 @@ namespace zen
 {
 	namespace
 	{
-		//--- 素の float quat/vec ヘルパ(ポーズ合成・ヨー分解用。列ベクトル規約: R(QMul(a,b)) = R(a)·R(b))---
-		struct Quat final { float x, y, z, w; };
-		struct Vec3 final { float x, y, z; };
-
-		[[nodiscard]] Quat QMul(const Quat& a, const Quat& b) noexcept
-		{
-			return Quat{
-				a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-				a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-				a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-				a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
-		}
-		[[nodiscard]] Vec3 QRotate(const Quat& q, const Vec3& v) noexcept
-		{
-			// v' = v + 2·cross(q.xyz, cross(q.xyz, v) + w·v)
-			const Vec3 u{ q.x, q.y, q.z };
-			const Vec3 c1{ u.y * v.z - u.z * v.y + q.w * v.x,
-				u.z * v.x - u.x * v.z + q.w * v.y,
-				u.x * v.y - u.y * v.x + q.w * v.z };
-			return Vec3{ v.x + 2.0f * (u.y * c1.z - u.z * c1.y),
-				v.y + 2.0f * (u.z * c1.x - u.x * c1.z),
-				v.z + 2.0f * (u.x * c1.y - u.y * c1.x) };
-		}
-
 		/**
 		* ufbx_matrix(列ベクトル規約 v' = M·v、cols[i] = 基底)→ 列ベクトル規約の row-major 3x4。
 		* out の row i = (cols[0][i], cols[1][i], cols[2][i], cols[3][i]·translationScale)。
@@ -152,8 +128,8 @@ namespace zen
 		/** ポーズ合成のグローバル状態(uniform scale 前提)。 */
 		struct PoseGlobals final
 		{
-			std::vector<Vec3> translation;
-			std::vector<Quat> rotation;
+			std::vector<Vector3f> translation;
+			std::vector<Quaternion> rotation;
 			std::vector<float> scale;
 		};
 
@@ -167,22 +143,21 @@ namespace zen
 			globals.scale.resize(jointCount);
 			for (size_t j = 0; j < jointCount; ++j)
 			{
-				Quat localRotation{};
-				Vec3 localTranslation{};
+				Quaternion localRotation{ Quaternion::Identity };
+				Vector3f localTranslation{ Vector3f::Zero };
 				float localScale{ 1.0f };
 				if (rotations4 != nullptr)
 				{
-					localRotation = Quat{ rotations4[j * 4 + 0], rotations4[j * 4 + 1],
+					localRotation = Quaternion{ rotations4[j * 4 + 0], rotations4[j * 4 + 1],
 						rotations4[j * 4 + 2], rotations4[j * 4 + 3] };
-					localTranslation = Vec3{ translations3[j * 3 + 0], translations3[j * 3 + 1], translations3[j * 3 + 2] };
+					localTranslation = Vector3f{ translations3[j * 3 + 0], translations3[j * 3 + 1], translations3[j * 3 + 2] };
 					localScale = scales1[j];
 				}
 				else
 				{
 					const SkeletonJointData& joint{ skeleton.joints[j] };
-					localRotation = Quat{ joint.bindRotation.GetX(), joint.bindRotation.GetY(),
-						joint.bindRotation.GetZ(), joint.bindRotation.GetW() };
-					localTranslation = Vec3{ joint.bindTranslation.GetX(), joint.bindTranslation.GetY(), joint.bindTranslation.GetZ() };
+					localRotation = joint.bindRotation;
+					localTranslation = joint.bindTranslation;
 					localScale = (joint.bindScale.GetX() + joint.bindScale.GetY() + joint.bindScale.GetZ()) / 3.0f;
 				}
 
@@ -195,12 +170,10 @@ namespace zen
 				}
 				else
 				{
-					const Vec3 scaled{ localTranslation.x * globals.scale[parent],
-						localTranslation.y * globals.scale[parent], localTranslation.z * globals.scale[parent] };
-					const Vec3 rotated{ QRotate(globals.rotation[parent], scaled) };
-					globals.translation[j] = Vec3{ globals.translation[parent].x + rotated.x,
-						globals.translation[parent].y + rotated.y, globals.translation[parent].z + rotated.z };
-					globals.rotation[j] = QMul(globals.rotation[parent], localRotation);
+					// 列ベクトル規約: R(parent · local) = R(parent)·R(local)。
+					globals.translation[j] = globals.translation[parent]
+						+ globals.rotation[parent].RotateVector(localTranslation * globals.scale[parent]);
+					globals.rotation[j] = globals.rotation[parent] * localRotation;
 					globals.scale[j] = globals.scale[parent] * localScale;
 				}
 			}
@@ -707,14 +680,14 @@ namespace zen
 			for (size_t skinIndex = 0; skinIndex < skinJointToSkeleton.size(); ++skinIndex)
 			{
 				const size_t j{ static_cast<size_t>(skinJointToSkeleton[skinIndex]) };
-				const Vec3 p{ pose.translation[j] };
+				const Vector3f& p{ pose.translation[j] };
 				const float r{ jointBounds[skinIndex] * (pose.scale[j] > 1.0f ? pose.scale[j] : 1.0f) };
-				minX = p.x - r < minX ? p.x - r : minX;
-				minY = p.y - r < minY ? p.y - r : minY;
-				minZ = p.z - r < minZ ? p.z - r : minZ;
-				maxX = p.x + r > maxX ? p.x + r : maxX;
-				maxY = p.y + r > maxY ? p.y + r : maxY;
-				maxZ = p.z + r > maxZ ? p.z + r : maxZ;
+				minX = p.GetX() - r < minX ? p.GetX() - r : minX;
+				minY = p.GetY() - r < minY ? p.GetY() - r : minY;
+				minZ = p.GetZ() - r < minZ ? p.GetZ() - r : minZ;
+				maxX = p.GetX() + r > maxX ? p.GetX() + r : maxX;
+				maxY = p.GetY() + r > maxY ? p.GetY() + r : maxY;
+				maxZ = p.GetZ() + r > maxZ ? p.GetZ() + r : maxZ;
 			}
 		} };
 

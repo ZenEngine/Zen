@@ -461,13 +461,37 @@ BuildKey = Hash(
   BuildKey とマニフェストへ自動で入る。`BakedSources()` の手動申告は廃止(P7)。
 - Material の shader 依存は OpenSource が slang include 解決を通ることで**実依存だけ**になる(P8)。
 
-### 実行規律(P5/P10)
+### 実行規律(P5/P10)— 唯一の手順 = `CookService`(Core・2026-09-27 実装)
 
-1. 同一 AssetId の cook は**ジョブ単位で直列化**(per-GUID ロック)。
-2. 出力は「一時ファイルへ書く → header/hash 検証 → **atomic rename**」。失敗時は旧成果物を維持。
-3. 公開後に cook マニフェスト(BuildKey・依存一覧・**product の ContentHash**・診断)を隣接保存
-   → RegistryMeta/索引の入力。
-4. resolve→cook 連鎖は in-progress セットで循環検出(検出 = エラー、無限再帰させない)。
+エディタの cook-on-resolve(AssetPathResolver)と CLI(cook / closure)は **同じ `CookService.EnsureCooked`** を呼ぶ。
+片方だけ temp を使わない・片方だけ検証が薄い、という差は構造的に存在しない(監査 2026-09-27 の設計指摘 3)。
+
+1. **排他は出力ファイル単位・プロセス横断**(名前付き Mutex)。エディタと CLI が同じ Intermediate/Cooked を共有しても
+   同じ出力へ同時に書かない。エディタ内の per-AssetId ロックと循環ガード(同一スレッド再入 = エラー)はその上に重なる。
+2. **鮮度 = 記録・product・入力の三者一致**: 記録(.cookmanifest)の staticKey 一致 ∧ 依存の状態/ハッシュ一致 ∧
+   **記録の ProductHash とディスクの product が一致** ∧ 封筒可読 ∧ bulk 解決可。「ファイルがある」ことを正しさの根拠に
+   しない(product だけ別世代 = CLI の上書き・途中終了・破損 = stale。設計指摘 2)。エディタのメモリ項目は公開時の
+   product のサイズ+更新時刻を持ち、差し替えを検知したら記録との照合へ落とす。
+3. **復元は検証してから公開**: 派生キャッシュの実体は temp へ取り出し、内容ハッシュ・封筒・identity・bulk を確認した
+   後に atomic rename。壊れた実体は削除して「無いもの」として扱う(壊れた項目が旧成果物を壊すことはない)。
+4. **cooker は temp へ書く** → 検証(封筒・identity・bulk)→ product を atomic rename → 記録を atomic 保存 →
+   記録と実体を派生キャッシュへ。記録が product を指す(ProductHash)ので、記録の保存前に止まっても次回の照会が
+   不整合として stale にする。
+5. **CAS の完全性は境界で見る**: 取り込み(Store)は同名 blob のサイズ違いを破損として置き換え、復元は内容ハッシュを
+   再検証する。毎読み取りの全検証はしない。
+6. Material の CacheStamp はプロセス寿命で固定しない(シェーダソース+コンパイラの stat 署名が変わったら内容ハッシュを
+   取り直す = エディタ常駐中の .slang 編集で再 cook される)。**再 cook の判定と中間生成物(DXIL)キャッシュの再利用判定は別**
+   (UE の cook dependency と DDC key の関係と同じ): MaterialBake のシェーダキャッシュは L1(メモリ)/L2(ディスク)とも
+   キーに CacheStamp を含める = Include 依存(シェーダ)の変更が中間キャッシュまで届く。片方だけでは旧 DXIL が焼かれる。
+   **規約**: cooker 内部の中間キャッシュの鍵には、**その中間生成物に影響する入力・依存・設定・ツール実装の識別情報を
+   すべて**含める。外側の再 cook 判定(BuildKey)だけに依存しない。CacheStamp を含めるだけでは不十分 — 例えば設定アセット B の
+   値から中間データを作る cooker は、B の現在値も鍵に入れないと「B 変更 → 再 cook → 中間キャッシュが旧結果」が再発する。
+   Material では生成ソース(グラフ由来)+ エントリ + stamp(シェーダ群+コンパイラ)がその全部に当たる。P8 で依存追跡を
+   細かくしてもこの条件は維持する。
+7. **既知の残課題(設計指摘 1)**: 記録する入力と cooker が消費する入力は同一バイト列とは限らない(`src:` はハッシュ後に
+   cooker が読み直す・OpenDependencySource はパスを返す)。cook 中の同一ファイル編集で「別の内容から作った成果物が
+   正しい鍵で永続化される」窓が残る。TryOpenSource(読んだバイト列をハッシュ)が先例で、主ソースと依存も「読んだ
+   バイト列を渡す」形へ寄せるのが解。共有段を開く前に閉じる。
 
 ### 派生キャッシュ(記録 / 実体 / 共有段の 3 層・決定 2026-09-27)
 
@@ -538,13 +562,23 @@ L3 共有              ICacheStore 経由。read-through / write-through
 
 #### 実装順(2026-09-27 合意)
 
-1. 照合ロジックの一本化(App の DepsStillMatch を Core の CookManifest へ)。
-2. 依存エントリ拡張: 種類(パス/AssetId)+ 状態(Present/Missing)+ 仮想パス化。BuildKey 符号化と
-   manifest 形式版を更新(旧 manifest は stale 扱い)。テスト: 不在のまま=再 cook しない /
-   追加=再 cook / 再起動跨ぎ / 削除検知 / アクセス拒否=Unknown で Missing に落ちない /
-   別ドライブ複製で BuildKey 同一。
-3. 記録と実体の分離: DerivedCache の記録が product コピーではなく ContentHash を指し、
-   実体は Cooked/cas に一本化(C++ の sibling cas/ 相対解決は不変)。到達可能性 GC(明示操作)。
+1. **実装済(2026-09-27)** 照合ロジックの一本化 — `CookManifest.DependenciesStillMatch(entries, locator)`
+   (Core)を App の cook-on-resolve と CLI の closure が共用。App 側の複製は削除。
+2. **実装済(2026-09-27)** 依存エントリ拡張 — `CookDependency.cs`(Kind Path/Asset × State
+   Present/Missing、照合時のみ Unknown)+ `CookDependencyLocator`(鍵 = `/Game/…` → `project:/…` →
+   `engine:/…` → `abs:` の順。Observe は FileNotFound/DirectoryNotFound だけを Missing、拒否/その他
+   I/O は Unknown。File.Exists は権限エラーを false に潰すので使わない)。`AssetCookContext.TryOpenSource` /
+   `OpenSource` / `OpenDependencySource` が不在を記録し、観測失敗は記録せず例外(ドライバが in-process
+   例外を失敗結果へ畳む=マニフェストも派生キャッシュ記録も書かれない)。manifest FormatVersion=2
+   (v1 は TryLoad が null = stale)。BuildKey は `kind␟key␟state␟hash` を LF 区切りで符号化。
+   テスト: CookDependencyTests(7)+ AssetPathResolverTests(不在→出現→消失→派生キャッシュ復元 /
+   再起動跨ぎ / Unknown は記録を壊さず解消後に再利用 / ワークスペース複製で BuildKey 同一かつ
+   派生キャッシュ命中)。ZenEditor.Tests 1515/1515 緑。
+   **副作用**: 既存の .cookmanifest は全て v1 = 次回 resolve/closure で全 cooked が再 cook される(1 回きり)。
+3. **記録/実体分離+共通手順 実装済(2026-09-27)**: `CookService`(照会→派生キャッシュ→temp cook→検証→公開→記録)を
+   App/CLI が共用。DerivedCache は記録(`<xx>/<BuildKey>.cookmanifest`)だけを持ち、実体は Cooked/cas の
+   `<ProductHash>.bin`(bulk と同じストア)。復元は検証後に公開。CAS の取り込み境界で完全性(サイズ)を見る。
+   旧形式(`<key>.bin` コピー)は到達不能=削除して可。**残**: 到達可能性 GC(明示操作)・設計指摘 1(消費バイト列の記録)。
 4. N 候補照合 + 失敗記録(結果種別を AssetCookResult に追加)+ cook ログを実体として保存。
 5. ランタイム Manifest(AssetId → ContentHash)を cook closure が出力。`--level` は manifest 1 つで起動。
 6. ICacheStore + DirectoryCacheStore(共有段のローカル検証)。

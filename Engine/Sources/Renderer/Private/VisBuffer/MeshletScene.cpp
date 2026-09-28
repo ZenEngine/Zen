@@ -288,9 +288,7 @@ namespace zen
 			hasMasked = hasMasked || binding.masked;
 			_slots.Set(slotTableOffset + i, SlotGpu{
 				.paramOffset = binding.paramOffset,
-				.bucketIndex = AcquireBucket(binding.resolvePipeline,
-					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided,
-					PackBucketMaterialInfo(binding.shaderCostDwords, binding.rtDefaultMaterialLayout)),
+				.bucketWord = AcquireSlotBucketWord(binding),
 			});
 		}
 
@@ -359,8 +357,8 @@ namespace zen
 				const uint32_t tableIndex{ first.slotTableOffset + i };
 				if (tableIndex < _slots.Count())
 				{
-					ReleaseBucket(_slots.At(tableIndex).bucketIndex);
-					_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketIndex = 0xFFFFFFFFu });
+					ReleaseBucket(SlotBucketIndex(_slots.At(tableIndex).bucketWord));
+					_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketWord = kSlotBucketUnused });
 				}
 			}
 			_freeSlotTableRanges.push_back(SlotTableRange{ first.slotTableOffset, first.slotTableCount });
@@ -564,13 +562,13 @@ namespace zen
 	void MeshletScene::WriteSlotTable(const SlotMeta& meta, const MeshInstance& instance)
 	{
 		// 旧エントリのバケット参照を戻してから新エントリで取り直す(in-place 更新。
-		// 未初期化/解放済み領域は番兵 bucketIndex=0xFFFFFFFF を ReleaseBucket が無視する)。
+		// 未初期化/解放済み領域は番兵 bucketWord=0xFFFFFFFF を ReleaseBucket が無視する)。
 		for (uint32_t i = 0; i < meta.slotTableCount; ++i)
 		{
 			const uint32_t tableIndex{ meta.slotTableOffset + i };
 			if (tableIndex < _slots.Count())
 			{
-				ReleaseBucket(_slots.At(tableIndex).bucketIndex);
+				ReleaseBucket(SlotBucketIndex(_slots.At(tableIndex).bucketWord));
 			}
 		}
 		for (uint32_t i = 0; i < meta.slotTableCount; ++i)
@@ -580,9 +578,7 @@ namespace zen
 				: instance.slotMaterials.front() };
 			_slots.Set(meta.slotTableOffset + i, SlotGpu{
 				.paramOffset = binding.paramOffset,
-				.bucketIndex = AcquireBucket(binding.resolvePipeline,
-					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided,
-					PackBucketMaterialInfo(binding.shaderCostDwords, binding.rtDefaultMaterialLayout)),
+				.bucketWord = AcquireSlotBucketWord(binding),
 			});
 		}
 	}
@@ -591,16 +587,16 @@ namespace zen
 	{
 		SlotMeta& meta{ _slotMeta[slot] };
 		ZEN_CHECK(meta.live);
-		// バケット参照を戻す(スロットテーブルの CPU ミラーから旧 bucketIndex を引く)。
+		// バケット参照を戻す(スロットテーブルの CPU ミラーから旧バケット index を引く)。
 		for (uint32_t i = 0; i < meta.slotTableCount; ++i)
 		{
 			const uint32_t tableIndex{ meta.slotTableOffset + i };
 			if (tableIndex < _slots.Count())
 			{
-				ReleaseBucket(_slots.At(tableIndex).bucketIndex);
-				// 未使用エントリは bucketIndex を**番兵(0xFFFFFFFF)**にする。ゼロだと「bucket 0 への実参照」と
+				ReleaseBucket(SlotBucketIndex(_slots.At(tableIndex).bucketWord));
+				// 未使用エントリはバケット語を**番兵(0xFFFFFFFF)**にする。ゼロだと「bucket 0 への実参照」と
 				// 区別できず、範囲再利用時の参照巻き戻しが bucket 0 を誤って減算する(ReleaseBucket は範囲外を無視)。
-				_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketIndex = 0xFFFFFFFFu });
+				_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketWord = kSlotBucketUnused });
 			}
 		}
 		_freeSlotTableRanges.push_back(SlotTableRange{ meta.slotTableOffset, meta.slotTableCount });
@@ -679,11 +675,20 @@ namespace zen
 		return static_cast<uint32_t>(_resolveBuckets.size() - 1);
 	}
 
+	uint32_t MeshletScene::AcquireSlotBucketWord(const MeshMaterialBinding& binding)
+	{
+		const bool masked{ binding.masked && binding.visBufferMaskPipeline.IsValid() };
+		const uint32_t bucket{ AcquireBucket(binding.resolvePipeline,
+			masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided,
+			PackBucketMaterialInfo(binding.shaderCostDwords, binding.rtDefaultMaterialLayout)) };
+		return PackSlotBucketWord(bucket, masked, binding.twoSided);
+	}
+
 	void MeshletScene::ReleaseBucket(const uint32_t index)
 	{
 		if (index >= _bucketRefCounts.size() || _bucketRefCounts[index] == 0)
 		{
-			return; // ゼロ埋めスロットテーブル(bucketIndex=0 で ref 済みでない)の保険
+			return; // ゼロ埋めスロットテーブル(bucketWord=0 で ref 済みでない)の保険
 		}
 		if (--_bucketRefCounts[index] == 0)
 		{

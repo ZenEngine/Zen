@@ -5,6 +5,8 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderer/RenderTerrainSystem.h>
 #include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Hal/PlatformInstant.h> // 準備(bulk 読み / 生成)の計測(ResourceGenerationSwap.md §0)
 #include <vector>
 #include <ZnEngine/Assets/ResMaterial.h> // SourceGuid(Resolve のキー)
 #include <ZnEngine/Assets/ResStaticMesh.h>
@@ -103,66 +105,99 @@ namespace zen
 		return _textures->EnsureCube(texture);
 	}
 
-	const TerrainRenderResource* RenderResourceBridge::ResolveTerrain(const ResTerrain& terrain)
+	const TerrainRenderResource* RenderResourceBridge::FindTerrain(const ResTerrain& terrain) const noexcept
 	{
 		if (!terrain.IsLoaded())
 		{
 			return nullptr;
 		}
-		const RenderAssetKey key{ terrain.SourceGuid(), terrain.Generation() };
-		if (const TerrainRenderResource* existing{ _renderTerrains.Find(key) })
+		return _renderTerrains.Find(RenderAssetKey{ terrain.SourceGuid(), terrain.Generation() });
+	}
+
+	/** 地形 bulk 読みのジョブ(ワーカーで走る。ResTerrain の ReadNode* はファイル読みだけで状態を持たない = スレッド自由)。 */
+	struct RenderResourceBridge::TerrainPrepareJob final
+	{
+		TResourcePtr<ResTerrain> pin{}; // 新世代を生かす(準備中に旧世代へ差し戻されても読みは安全に終わる)
+		RenderAssetKey key{};
+		std::vector<std::vector<uint16_t>> heights{};
+		std::vector<std::vector<uint8_t>> materials{};
+		std::vector<std::vector<uint8_t>> slopes{};
+		std::vector<std::vector<uint8_t>> curvatures{};
+		std::vector<std::vector<uint8_t>> extras[kTerrainRenderWorldDataExtraCount]{}; // 追加層(スロット 4..15)
+		std::vector<TerrainNodeDesc> nodes{};
+		std::vector<RenderMeshData> topology{}; // 共有トポロジ(LOD 段ごと)= 純 CPU。ワーカーで作る(共有実体が常駐済みなら省く)
+		bool buildTopology{ true };
+		double readMs{ 0.0 };
+
+		/** 全ノードの bulk を読んで node desc に詰める(GPU には触れない)。 */
+		void Read()
 		{
-			return existing;
-		}
-		// ノード bulk(高さ u16 / マテリアル ID u8)を全ノードぶん読み、view に詰めて 1 回で GPU 化する。
-		// (MVP: 全ノード常駐。ストリーミングは M4)
-		const TerrainProduct& product{ *terrain.Product() };
-		const Span<const TerrainNodeRecord> records{ terrain.Nodes() };
-		std::vector<std::vector<uint16_t>> heights(records.size());
-		std::vector<std::vector<uint8_t>> materials(records.size());
-		std::vector<std::vector<uint8_t>> slopes(records.size());
-		std::vector<std::vector<uint8_t>> curvatures(records.size());
-		// 追加層(スロット 4..15)。cook 層 = スロットから TerrainWorldDataLayerForSlot で引く。
-		std::vector<std::vector<uint8_t>> extras[kTerrainRenderWorldDataExtraCount]{};
-		for (auto& e : extras) e.resize(records.size());
-		std::vector<TerrainNodeDesc> nodes(records.size());
-		for (size_t i = 0; i < records.size(); ++i)
-		{
-			const TerrainNodeRecord& record{ records[i] };
-			TerrainNodeDesc& node{ nodes[i] };
-			node.lod = record.lod;
-			node.gridX = record.gridX;
-			node.gridZ = record.gridZ;
-			node.minHeight = record.minHeight;
-			node.maxHeight = record.maxHeight;
-			node.childBase = record.childBase;
-			if (terrain.ReadNodeHeights(static_cast<uint32_t>(i), heights[i]))
+			const PlatformInstant start{ PlatformInstant::Now() };
+			const ResTerrain& terrain{ *pin };
+			const Span<const TerrainNodeRecord> records{ terrain.Nodes() };
+			heights.assign(records.size(), {});
+			materials.assign(records.size(), {});
+			slopes.assign(records.size(), {});
+			curvatures.assign(records.size(), {});
+			for (auto& e : extras) e.assign(records.size(), {});
+			nodes.assign(records.size(), TerrainNodeDesc{});
+			for (size_t i = 0; i < records.size(); ++i)
 			{
-				node.heights = Span<const uint16_t>{ heights[i].data(), heights[i].size() };
-			}
-			if (terrain.ReadNodeMaterialIds(static_cast<uint32_t>(i), materials[i]))
-			{
-				node.materialIds = Span<const uint8_t>{ materials[i].data(), materials[i].size() };
-			}
-			if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), TerrainWorldDataLayer::Slope, slopes[i]))
-			{
-				node.slope = Span<const uint8_t>{ slopes[i].data(), slopes[i].size() };
-			}
-			if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), TerrainWorldDataLayer::Curvature, curvatures[i]))
-			{
-				node.curvature = Span<const uint8_t>{ curvatures[i].data(), curvatures[i].size() };
-			}
-			for (uint32_t k = 0; k < kTerrainRenderWorldDataExtraCount; ++k)
-			{
-				TerrainWorldDataLayer layer{};
-				if (!TerrainWorldDataLayerForSlot(static_cast<TerrainWorldDataSlot>(kTerrainRenderWorldDataExtraFirstSlot + k), layer)) continue;
-				if (!terrain.HasWorldDataLayer(layer)) continue;
-				if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), layer, extras[k][i]))
+				const TerrainNodeRecord& record{ records[i] };
+				TerrainNodeDesc& node{ nodes[i] };
+				node.lod = record.lod;
+				node.gridX = record.gridX;
+				node.gridZ = record.gridZ;
+				node.minHeight = record.minHeight;
+				node.maxHeight = record.maxHeight;
+				node.childBase = record.childBase;
+				if (terrain.ReadNodeHeights(static_cast<uint32_t>(i), heights[i]))
 				{
-					node.worldDataExtra[k] = Span<const uint8_t>{ extras[k][i].data(), extras[k][i].size() };
+					node.heights = Span<const uint16_t>{ heights[i].data(), heights[i].size() };
+				}
+				if (terrain.ReadNodeMaterialIds(static_cast<uint32_t>(i), materials[i]))
+				{
+					node.materialIds = Span<const uint8_t>{ materials[i].data(), materials[i].size() };
+				}
+				if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), TerrainWorldDataLayer::Slope, slopes[i]))
+				{
+					node.slope = Span<const uint8_t>{ slopes[i].data(), slopes[i].size() };
+				}
+				if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), TerrainWorldDataLayer::Curvature, curvatures[i]))
+				{
+					node.curvature = Span<const uint8_t>{ curvatures[i].data(), curvatures[i].size() };
+				}
+				for (uint32_t k = 0; k < kTerrainRenderWorldDataExtraCount; ++k)
+				{
+					TerrainWorldDataLayer layer{};
+					if (!TerrainWorldDataLayerForSlot(static_cast<TerrainWorldDataSlot>(kTerrainRenderWorldDataExtraFirstSlot + k), layer)) continue;
+					if (!terrain.HasWorldDataLayer(layer)) continue;
+					if (terrain.ReadNodeWorldData(static_cast<uint32_t>(i), layer, extras[k][i]))
+					{
+						node.worldDataExtra[k] = Span<const uint8_t>{ extras[k][i].data(), extras[k][i].size() };
+					}
 				}
 			}
+			if (buildTopology)
+			{
+				const TerrainProduct& product{ *terrain.Product() };
+				topology = TerrainRenderResource::BuildTopology(product.sampleSpacing, product.heightOffset, product.heightScale, product.lodCount);
+			}
+			readMs = start.ElapsedAsSeconds() * 1000.0;
 		}
+	};
+
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderResourceBridge, Info, All);
+	}
+
+	const TerrainRenderResource* RenderResourceBridge::CreateTerrainFromJob(TerrainPrepareJob& job)
+	{
+		// メインスレッド: 層テクスチャの解決(常駐)+ view を組んで GPU 実体を作る(テクスチャ生成 + upload の enqueue)。
+		const ResTerrain& terrain{ *job.pin };
+		const TerrainProduct& product{ *terrain.Product() };
+		const PlatformInstant start{ PlatformInstant::Now() };
 		std::vector<TerrainLayerDesc> layers{};
 		for (const TerrainLayerRecord& record : terrain.Layers())
 		{
@@ -198,15 +233,121 @@ namespace zen
 		view.sectorsZ = product.sectorsZ;
 		view.lodCount = product.lodCount;
 		view.rootCount = product.rootCount;
-		view.nodes = Span<const TerrainNodeDesc>{ nodes.data(), nodes.size() };
+		view.nodes = Span<const TerrainNodeDesc>{ job.nodes.data(), job.nodes.size() };
 		view.layers = Span<const TerrainLayerDesc>{ layers.data(), layers.size() };
-		return _renderTerrains.Resolve(key, view);
+		view.topology = Span<const RenderMeshData>{ job.topology.data(), job.topology.size() };
+		const TerrainRenderResource* result{ _renderTerrains.Resolve(job.key, view) };
+		ZEN_LOG(LogRenderResourceBridge, Info, u8"地形 GPU 実体を用意: generation={Gen} nodes={Nodes} bulk 読み={ReadMs}ms 生成={CreateMs}ms 成功={Ok}",
+			job.key.generation, static_cast<uint32_t>(job.nodes.size()), job.readMs, start.ElapsedAsSeconds() * 1000.0, result != nullptr);
+		return result;
+	}
+
+	const TerrainRenderResource* RenderResourceBridge::ResolveTerrain(const ResTerrain& terrain)
+	{
+		if (!terrain.IsLoaded())
+		{
+			return nullptr;
+		}
+		const RenderAssetKey key{ terrain.SourceGuid(), terrain.Generation() };
+		if (const TerrainRenderResource* existing{ _renderTerrains.Find(key) })
+		{
+			return existing;
+		}
+		if (_renderTerrains.IsSupersededGeneration(key))
+		{
+			return nullptr; // 置き換え済みの世代(bulk を読む前に止める。RenderTerrainSystem::Resolve も拒否する)
+		}
+		// 同期経路(初回ロード / 採用判断の無い World / 植生・バイオームの結線)。準備中のジョブがあればそれを待たずに
+		// 読み直す(MVP: 全ノード常駐。ストリーミングは M4)。
+		TerrainPrepareJob job{};
+		job.pin = TResourcePtr<ResTerrain>{ &terrain };
+		job.key = key;
+		job.Read();
+		return CreateTerrainFromJob(job);
+	}
+
+	RenderResourceBridge::TerrainPrepareResult RenderResourceBridge::PrepareTerrain(const ResTerrain& terrain)
+	{
+		if (!terrain.IsLoaded())
+		{
+			return TerrainPrepareResult::Preparing;
+		}
+		const RenderAssetKey key{ terrain.SourceGuid(), terrain.Generation() };
+		if (_renderTerrains.Find(key) != nullptr)
+		{
+			_pendingTerrains.erase(key);
+			return TerrainPrepareResult::Ready;
+		}
+		if (_renderTerrains.IsSupersededGeneration(key))
+		{
+			_pendingTerrains.erase(key);
+			return TerrainPrepareResult::Failed;
+		}
+		if (const auto it{ _pendingTerrains.find(key) }; it != _pendingTerrains.end())
+		{
+			PendingTerrainPrepare& pending{ it->second };
+			if (!(pending.task.IsValid() && pending.task.IsComplete()))
+			{
+				return TerrainPrepareResult::Preparing;
+			}
+			std::shared_ptr<TerrainPrepareJob> job{ std::move(pending.job) };
+			_pendingTerrains.erase(it);
+			return CreateTerrainFromJob(*job) != nullptr ? TerrainPrepareResult::Ready : TerrainPrepareResult::Failed;
+		}
+		// 同時準備の上限(§2.2/§3-7)= 同じ資産は 1 本。走っている古い世代のジョブが終わるまで新しい世代は待つ
+		// (終わった古いジョブは次の呼び出しで捨てられる = 最新に集約)。
+		for (auto it{ _pendingTerrains.begin() }; it != _pendingTerrains.end();)
+		{
+			if (it->first.id != key.id)
+			{
+				++it;
+				continue;
+			}
+			if (!(it->second.task.IsValid() && it->second.task.IsComplete()))
+			{
+				return TerrainPrepareResult::Preparing; // 古い世代の bulk 読みが走行中
+			}
+			it = _pendingTerrains.erase(it); // 古い世代の完了済みジョブ(採用されない)を捨てる
+		}
+		auto job{ std::make_shared<TerrainPrepareJob>() };
+		job->pin = TResourcePtr<ResTerrain>{ &terrain };
+		job->key = key;
+		{
+			const TerrainProduct& product{ *terrain.Product() };
+			job->buildTopology = !_renderTerrains.HasSharedTopology(
+				RenderTerrainSystem::TopologyKey{ product.sampleSpacing, product.heightOffset, product.heightScale, product.lodCount });
+		}
+		if (_tasks != nullptr)
+		{
+			PendingTerrainPrepare pending{};
+			pending.job = job;
+			pending.task = _tasks->Launch(TaskDesc{ .name = u8"TerrainBulkRead" }, [job]() { job->Read(); });
+			_pendingTerrains.emplace(key, std::move(pending));
+			return TerrainPrepareResult::Preparing;
+		}
+		job->Read(); // 同期(TaskSystem 無し)
+		return CreateTerrainFromJob(*job) != nullptr ? TerrainPrepareResult::Ready : TerrainPrepareResult::Failed;
+	}
+
+	void RenderResourceBridge::DiscardTerrainPrepare(const ResTerrain& terrain)
+	{
+		_pendingTerrains.erase(RenderAssetKey{ terrain.SourceGuid(), terrain.Generation() });
 	}
 
 	bool RenderResourceBridge::UploadTerrainWorldData(const TerrainRenderResource& resource, const uint32_t nodeIndex,
 		const uint32_t slot, const Span<const uint8_t> data)
 	{
 		return _renderTerrains.UploadWorldDataLayer(resource, nodeIndex, slot, data);
+	}
+
+	TerrainGenerationRef RenderResourceBridge::HoldTerrain(const TerrainRenderResource& resource)
+	{
+		return _renderTerrains.Hold(resource);
+	}
+
+	bool RenderResourceBridge::SupersedeTerrain(const Guid& guid)
+	{
+		return _renderTerrains.Supersede(guid);
 	}
 
 	bool RenderResourceBridge::InvalidateTerrain(const Guid& guid)

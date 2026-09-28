@@ -149,11 +149,11 @@ Private/Pipeline/
 | 0 | Collect | (能力: Picking は任意。選択/アイコン収集の有無は Desc.editorOverlays) | DrawLists, SunTransmittance(**ViewPrepare**・地形 LOD もここ), MeshletShadowContext。PrepareScene = マテリアル flush + スキニング | All |
 | 10 | Wireframe | DrawLists | FinalColor | Wireframe |
 | 100 | GBuffer | DrawLists | GBuffer, MeshletCull | Main+Debug |
-| 200 | Decal | GBuffer | modifies GBuffer | |
-| 300 | Shadow | DrawLists, GBuffer | ShadowMaps / modifiesIfPresent MeshletShadowContext | |
+| 200+0 | Shadow | DrawLists, GBuffer(深度だけ読む) | ShadowMaps / modifiesIfPresent MeshletShadowContext(**G-Buffer 直後** = VisBuffer リゾルブの async と重なる位置。2026-09-28) | |
+| 200+10 | Decal | GBuffer | modifies GBuffer | |
 | 310 | CloudShadow | — | CloudShadow | |
 | 400 | Environment | GBuffer, ShadowMaps, SunTransmittance, After(Shadow) | (SkyLight/プローブ焼き。ベイク状態は前フレームのオブジェクト参照) | |
-| 200+50 | Ssao | GBuffer(Decal の後) | Ssao(**Shadow の前**に置く = r.SSAO.Async でシャドウラスタと重ねられる位置。2026-09-22) | |
+| 200+50 | Ssao | GBuffer(Decal の後) | Ssao(2026-09-22 は Shadow の前 = r.SSAO.Async でシャドウと重ねる位置だったが、2026-09-28 に Shadow が G-Buffer 直後へ移り、重なる相手は Environment 以降になった。r.SSAO.Async は既定 Off) | |
 | 510 | Ssr | GBuffer | Ssr | |
 | 520 | Picking | DrawLists, GBuffer, MeshletCull | 能力 PickingServices | |
 | 530 | LightInputs | After(Environment) | LightInputs | |
@@ -241,10 +241,48 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
   重ねたいグラフィックス作業より**前に宣言**することが条件)。`r.SSAO.Async`(SSAO の 3 パス。Ssao ノードを AfterGBuffer+50 = Shadow の前へ移動)、
   `r.Bloom.Async`(ピラミッドを DOF 前の HDR から先に積み、合成は DOF/MB 後。`BloomPass::AddPyramidPasses / AddCompositePass` に分割)。
 - 正しさ: `AsyncComputePipelineTest`(D3D12 デバッグレイヤ Full・on/off 交互・宣言違反 0・検証メッセージ 0)。
+  2026-09-28 修正: Debug で失敗していた(SSAO async の `SsaoPrefilterDepths` が、readOnly DSV を含む深度の読み合併 =
+  DIRECT_QUEUE_GENERIC_READ のまま compute キューで読んでいた)。RenderGraph は compute キューの読み手を和集合の compute 互換部分
+  (`rhi::ComputeQueueCompatibleSubset`)へだけ遷移させ、後続のグラフィックスの読み手が和集合全体へ遷移し直す
+  (`RenderGraphTest.AsyncComputeReadOfDepthExcludesDirectOnlyReadAccess`)。
 - **実測**(`AsyncComputeBenchmark`、Sponza cooked 1080p、SSAO High + 影 + DOF 強制 + MB + SSR + TAA、4 構成を交互 4 ラウンド、
   GPU 壁時計中央値 n=96): 全 off 3.045ms / SSAO async 3.152 / Bloom async 3.133 / 両方 3.251ms。**どちらも悪化**。
   3ms 級のフレームではキュー跨ぎの固定費(フェンス・別サブミット・handoff バリア)が重なりの利得を上回る。UE が PC で async を既定 Off に
   している判断と同じ結果。よって**既定 Off**、機構と計測は残す。重いシーン(影 2ms 級・SSAO 1ms 級)や別 GPU で再測定して得が出たら On。
+
+### 2-1-g. VisBuffer コンピュートリゾルブ(画素圧縮 + シェーダ毎 DispatchIndirect + async。2026-09-28)
+
+- **旧**: 8x8px タイル分類(存在バケットのビットマスク)+ バケット数ぶんのタイルクアッド draw + PS の他バケット discard。
+  混在タイルでは他バケットの画素ぶん PS が空回りし、バケット 32 以降はマスクの bit31 を共有していた。
+- **現**: `VisBufferResolvePass`(C++)+ `Passes/VisBufferResolveBin.slang`(分類)+ `ZnShaders/Shading/VisBufferResolve.slang`
+  (評価。cook 済みマテリアルが焼く)+ `ZnShaders/Shading/VisBufferResolveQuad.slang`(両者の契約)。
+  1. 分類(1 スレッド = 1 quad): quad 内の画素を(バケット, カバレッジ)に分け、**128×128px タイル**ごとの (バケット, タイル) カウンタから
+     順位を取る(wave 内の同じバケットは 1 回のアトミックに束ねる)。G-Buffer には触らない(背景 = RTV クリア済み。
+     RT 兼 UAV の資源を最初に UAV で書くと inbox D3D12 のデバッグ層が ERROR 1422 を出すため、初期化はクリアかレガシー描画)。
+  2. タイル方向 → バケット方向の排他プレフィックス → バケットごとの {先頭, quad 数} と **DispatchIndirect 引数**。
+  3. quad コマンド(quad 座標 14+14bit + カバレッジ 4bit)を「バケット → タイル → 順位」へ散布。
+  4. バケット(= リゾルブ CS)ごとに 1 回の `DispatchIndirect`。1 グループ = 64 レーン = 16 quad が同じシェーダで満杯
+     (タイルを跨いで詰めるので端数はバケット末尾の 1 グループだけ)。
+- **詰める単位が画素でなく 2×2 quad** なのは暗黙微分のため。グラフで加工した UV の `Sample()` は quad 微分に頼る(ノードの解析的微分は未実装)。
+  SM 6.6 のコンピュート微分は 1D グループの連続 4 レーン = 2×2 quad なので、quad ごと詰めればラスタ PS と同じ規則になる。quad 内で別バケットの画素のレーンは
+  HW の helper 画素と同じく、同じ quad のメンバーの三角形を自分の画素位置へ外挿して評価し、書かない。uv0 直結のサンプルと幾何スペキュラ AA は従来どおり解析的微分。
+- **レガシー描画(非メッシュレット)はリゾルブより前**(G-Buffer をクリアして描く)。リゾルブの後ろにグラフィックスの G-Buffer 書き込みが残らないようにして、
+  リゾルブを async compute にできるようにする。レガシーが勝った画素は、ラスタ直後に写した深度と現在の深度の**厳密比較**で除く
+  (Greater テスト = 同値は負け)。比較はグラフィックスキューの `VisBufferResolveMarkLegacy` がマスクへ焼き、分類以降(async 可)は
+  深度を読まない: 深度の読み合併に readOnly DSV が入ると D3D12 レイアウトが DIRECT_QUEUE_GENERIC_READ(direct キュー専用)になり、
+  compute キューから読むと GPU-based validation に落ちるため(後に RenderGraph 側でも compute キューの読みを互換部分へ絞る修正をした = §2-1-f。
+  マスク化はそのまま = 分類以降が深度を触らない方が遷移も少ない)。二相オクルージョンのインターリーブ順では相2 の後にリゾルブを 1 回だけ走らせ
+  (旧: 相1 リゾルブ + 相2 追記リゾルブの 2 回)、深度が変わっていても相2 専用 payload がある画素はリゾルブ対象にする。
+- **`r.VisBuffer.ResolveAsync`**(既定 0): 分類 + リゾルブを compute キューへ。重ねる相手はシャドウのラスタで、そのため Shadow ノードを
+  G-Buffer 直後(Decal/SSAO の前)に置く。compute キューは宣言順に直列なので、On のときはシャドウの meshlet カリング
+  (`r.Shadow.Meshlet.Async`)をグラフィックスへ戻す。
+- cook: リゾルブチャンク(`resolveShaderChunk`)の中身は CS(`CsMaterialResolve`)。ZnShaders の内容ハッシュが CacheStamp に入るので自動で再 cook される。
+  再 cook 前の古い成果物(PS)は `MaterialShaderCache` が DXIL のシェーダ種別を見て無効を返し、レガシー描画に倒す(既定マテリアルの見た目に化けない)。
+- 正しさ: `MeshletVisBufferTest.ComputeResolveBinsMixedQuadsAcrossTiles`(301×203・quad 内のバケット境界・async でも同一)/
+  `ComputeResolveSkipsLegacyAndBackgroundPixels`(レガシー除外 / 相2 payload / 背景不変・async)/ `ResolvePipelineRejectsStalePixelShaderCook`。
+- **実測**(`AsyncComputeBenchmark.VisBufferResolveAsyncOnOffInterleaved`、Sponza cooked 1080p・リゾルブ 24 バケット・交互 4 ラウンド・中央値 n=96、3 回):
+  async off 3.32〜3.39ms / on 3.15〜3.16ms(**−0.16〜−0.24ms**)。内訳は VisBufferResolve 0.56ms + 分類(Count)0.07ms、シャドウカスケード計 ~0.4ms。
+  SSAO/Bloom の async(悪化)と違い得が出たが、既定は計測環境を増やすまで Off のまま。旧 PS リゾルブとの直接比較は未計測。
 
 ### 2-1-e. ノード登録の定型(2026-09-22)
 
@@ -263,7 +301,8 @@ bindless index で直読みするため、**graph に読みを宣言しないと
 - 自前でパスを積む読み手(VisBuffer ラスタ/masked/追記・リゾルブ・パストレーサ・植生インポスタベイク)は
   `MaterialBufferRef`(= `GraphRef(graph)`)を受け取り、setup で `DeclareMaterialBufferRead(builder, ref)` を呼ぶ。
   宣言マスクは常に定常読み(SrvCompute|SrvNonPixel|SrvPixel)。部分集合を宣言すると RenderGraph が readUnion へ
-  厳密に遷移して Srv→Srv バリアが毎フレーム往復するため固定にしている(async compute で読むなら別マスクが要る)。
+  厳密に遷移して Srv→Srv バリアが毎フレーム往復するため固定にしている。例外 = async compute のパス
+  (`RenderGraphBuilder::IsAsyncCompute()`)は SrvCompute だけを宣言する(定常マスクの SrvPixel はコンピュートキュー非互換)。
 - draw list 経由の読み手(DrawPacket に index を焼き込み、G-Buffer/影/速度/ピッキング/半透明/水/ワイヤ等の多数ノードが
   実行)は個別宣言が現実的でないため、`Flush` が copy 直後に順序づけ専用パス **`MaterialUploadPublish`**
   (Read(定常マスク) + SideEffect・record 空)を積み、同一キュー上で後続の全パスより前に遷移を確定させる。

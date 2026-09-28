@@ -2,6 +2,7 @@
 // 再生成: ZenHeaderTool <SourcesRoot>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstddef> // offsetof(product レイアウト検証)
+#include <ZnEngine/Assets/Products/AnimBlendSpaceProduct.h>
 #include <ZnEngine/Assets/Products/CurveProduct.h>
 #include <ZnEngine/Assets/Products/EffectProduct.h>
 #include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
@@ -13,6 +14,7 @@
 #include <ZnEngine/Assets/Products/ScriptDataProduct.h>
 #include <ZnEngine/Assets/Products/SequenceProduct.h>
 #include <ZnEngine/Assets/Products/UiLayoutProduct.h>
+#include <ZnEngine/Assets/WorldPlacedGenerationAdoption.h>
 #include <ZnEngine/Components/AnimationComponent.h>
 #include <ZnEngine/Components/BiomeComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
@@ -55,12 +57,28 @@
 #include <ZnEngine/Entity/WorldSubsystem.h>
 #include <ZnEngine/Spline/SplinePoint.h>
 #include <ZnEngine/Subsystems/EngineSubsystem.h>
+#include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h>
 #include <ZnCore/Math/Vector3.h>
 #include <type_traits>
 
 static_assert(sizeof(::zen::Vector3f) == 12, "Vector3f は wire 公認型: レイアウト変更不可");
 static_assert(alignof(::zen::Vector3f) == 4, "Vector3f は wire 公認型: レイアウト変更不可");
 static_assert(std::is_trivially_copyable_v<::zen::Vector3f>, "Vector3f は wire 公認型: トリビアル必須");
+
+static_assert(sizeof(::zen::AnimBlendSpaceSample) == 24, "product layout drift: AnimBlendSpaceSample");
+static_assert(alignof(::zen::AnimBlendSpaceSample) == 8, "product layout drift: AnimBlendSpaceSample");
+static_assert(offsetof(::zen::AnimBlendSpaceSample, clip) == 0, "product layout drift: AnimBlendSpaceSample.clip");
+static_assert(offsetof(::zen::AnimBlendSpaceSample, position) == 16, "product layout drift: AnimBlendSpaceSample.position");
+static_assert(offsetof(::zen::AnimBlendSpaceSample, rate) == 20, "product layout drift: AnimBlendSpaceSample.rate");
+
+static_assert(sizeof(::zen::AnimBlendSpaceProduct) == 28, "product layout drift: AnimBlendSpaceProduct");
+static_assert(alignof(::zen::AnimBlendSpaceProduct) == 4, "product layout drift: AnimBlendSpaceProduct");
+static_assert(offsetof(::zen::AnimBlendSpaceProduct, dimensions) == 0, "product layout drift: AnimBlendSpaceProduct.dimensions");
+static_assert(offsetof(::zen::AnimBlendSpaceProduct, parameterSmoothing) == 4, "product layout drift: AnimBlendSpaceProduct.parameterSmoothing");
+static_assert(offsetof(::zen::AnimBlendSpaceProduct, flags) == 8, "product layout drift: AnimBlendSpaceProduct.flags");
+static_assert(offsetof(::zen::AnimBlendSpaceProduct, rateScaleMin) == 12, "product layout drift: AnimBlendSpaceProduct.rateScaleMin");
+static_assert(offsetof(::zen::AnimBlendSpaceProduct, rateScaleMax) == 16, "product layout drift: AnimBlendSpaceProduct.rateScaleMax");
+static_assert(offsetof(::zen::AnimBlendSpaceProduct, samples) == 20, "product layout drift: AnimBlendSpaceProduct.samples");
 
 static_assert(sizeof(::zen::CurveProductKey) == 32, "product layout drift: CurveProductKey");
 static_assert(alignof(::zen::CurveProductKey) == 8, "product layout drift: CurveProductKey");
@@ -129,6 +147,7 @@ static_assert(offsetof(::zen::EffectProductRenderer, mesh) == 48, "product layou
 static_assert(offsetof(::zen::EffectProductRenderer, drawSlot) == 64, "product layout drift: EffectProductRenderer.drawSlot");
 static_assert(offsetof(::zen::EffectProductRenderer, lit) == 68, "product layout drift: EffectProductRenderer.lit");
 static_assert(offsetof(::zen::EffectProductRenderer, uvTiles) == 72, "product layout drift: EffectProductRenderer.uvTiles");
+static_assert(offsetof(::zen::EffectProductRenderer, sortByDepth) == 76, "product layout drift: EffectProductRenderer.sortByDepth");
 
 static_assert(sizeof(::zen::EffectProductInputCopy) == 8, "product layout drift: EffectProductInputCopy");
 static_assert(alignof(::zen::EffectProductInputCopy) == 4, "product layout drift: EffectProductInputCopy");
@@ -378,6 +397,13 @@ static_assert(offsetof(::zen::SequenceProduct, writeTargets) == 88, "product lay
 static_assert(sizeof(::zen::UiLayoutProduct) == 8, "product layout drift: UiLayoutProduct");
 static_assert(alignof(::zen::UiLayoutProduct) == 4, "product layout drift: UiLayoutProduct");
 static_assert(offsetof(::zen::UiLayoutProduct, markup) == 0, "product layout drift: UiLayoutProduct.markup");
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(WorldPlacedGenerationAdoption)
+	ZEN_REFLECT_SUPER(WorldSubsystem)
+ZEN_END_REFLECT(WorldPlacedGenerationAdoption)
+}
 
 namespace zen
 {
@@ -1282,4 +1308,11 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(EngineSubsystem)
 ZEN_END_REFLECT(EngineSubsystem)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(WorldTerrainGenerationAdoption)
+	ZEN_REFLECT_SUPER(WorldSubsystem)
+ZEN_END_REFLECT(WorldTerrainGenerationAdoption)
 }

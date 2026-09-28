@@ -7,10 +7,14 @@
 #include <ZnRenderer/OceanFeature.h>
 #include <ZnEngine/Components/TerrainComponent.h>
 #include <ZnEngine/Components/OceanComponent.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h> // 地形の世代切り替え: GPU 実体の準備(消費者)
+#include <ZnRenderer/RenderSceneWriteGate.h>                  // 準備(GPU 実体生成)を同期窓として数える
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnCore/Reflection/Cast.h>
+#include <ZnCore/Hal/PlatformInstant.h> // GPU 実体生成 / インスタンス差し替えの計測(ResourceGenerationSwap.md §0)
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -20,7 +24,7 @@ namespace zen
 {
 	namespace
 	{
-		class TerrainRenderBinder final : public IComponentRenderBinder
+		class TerrainRenderBinder final : public IComponentRenderBinder, public ITerrainGenerationConsumer
 		{
 		public:
 			explicit TerrainRenderBinder(const RenderBindContext& context)
@@ -29,7 +33,36 @@ namespace zen
 			{
 			}
 
-			~TerrainRenderBinder() override { ReleaseAll(); }
+			~TerrainRenderBinder() override
+			{
+				if (_adoption != nullptr)
+				{
+					_adoption->UnregisterConsumer(*this); // 採用判断サブシステムは描画添付より先に Register = 後に破棄される
+				}
+				ReleaseAll();
+			}
+
+			//--- 地形の世代切り替え(ResourceGenerationSwap.md §2.2): 準備 = 新世代の GPU 実体(bulk 読み + upload)。
+			//    公開(インスタンス差し替え)は採用後の Sync が行う(component の世代に従う)。
+			[[nodiscard]] TerrainGenerationPrepareState PrepareTerrainGeneration(EntityHandle, const ResTerrain& next) override
+			{
+				if (!next.IsLoaded())
+				{
+					return TerrainGenerationPrepareState::Preparing;
+				}
+				const RenderSceneSyncWindowScope window{}; // GPU 実体の生成 + upload の enqueue = ゲーム側の同期窓として数える
+				switch (_context.bridge.PrepareTerrain(next)) // bulk 読みはワーカー・生成はここ(メイン)
+				{
+				case RenderResourceBridge::TerrainPrepareResult::Ready: return TerrainGenerationPrepareState::Ready;
+				case RenderResourceBridge::TerrainPrepareResult::Failed: return TerrainGenerationPrepareState::Failed;
+				default: return TerrainGenerationPrepareState::Preparing;
+				}
+			}
+			void DiscardTerrainGeneration(EntityHandle) override
+			{
+				// 準備中のジョブは entity ではなく資産キーで持つ。採用されなかった世代は次の Supersede/Find で自然に落ちる
+				// (ジョブは資産をピンしているので走り切っても安全)。
+			}
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override
 			{
@@ -41,28 +74,40 @@ namespace zen
 				TerrainComponent& component{ *Cast<TerrainComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 
-				// 参照 Guid → Resource(mesh と同じ staleness 規則: 常に正本を引き、差し替わっていれば書き戻す)。
+				EnsureAdoptionRegistered();
+				// 参照 Guid → Resource。初回(component の参照が未ロード)は正本を引いて書き戻す(mesh と同じ staleness 規則)。
+				// ロード済みの参照が reload で差し替わる場合は **WorldTerrainGenerationAdoption が採用**(描画+物理 Ready)
+				// してから component.SetTerrain する = ここでは component の世代に従うだけ(旧世代は保持で生きている §2.6)。
+				// 採用判断が無い World(プレビュー等)は従来どおりここで切り替える。
 				TResourcePtr<ResTerrain> terrain{ component.Terrain() };
 				if (!terrain.GetResourceId().IsValid())
 				{
 					Release(component.GetComponentHandle());
 					return ComponentSyncResult::NotTracked;
 				}
-				TResourcePtr<ResTerrain> fresh{
-					_context.resources.TryGet<ResTerrain>(ResourceId{ terrain.GetResourceId() }, LoadPolicy::SelfOnly) };
-				if (fresh && fresh.Get() != terrain.Get())
+				const bool currentLoaded{ terrain && terrain->IsLoaded() };
+				if (!currentLoaded || _adoption == nullptr)
 				{
-					terrain = std::move(fresh);
-					component.SetTerrain(terrain);
-					ZEN_LOG(LogRenderSceneBinder, Info, u8"Terrain を解決しました: guid={Guid} nodes={Nodes}",
-						terrain.GetResourceId().ToString().GetData(), static_cast<uint32_t>(terrain->Nodes().size()));
+					TResourcePtr<ResTerrain> fresh{
+						_context.resources.TryGet<ResTerrain>(ResourceId{ terrain.GetResourceId() }, LoadPolicy::SelfOnly) };
+					if (fresh && fresh.Get() != terrain.Get())
+					{
+						terrain = std::move(fresh);
+						component.SetTerrain(terrain);
+						ZEN_LOG(LogRenderSceneBinder, Info, u8"Terrain を解決しました: guid={Guid} nodes={Nodes}",
+							terrain.GetResourceId().ToString().GetData(), static_cast<uint32_t>(terrain->Nodes().size()));
+					}
 				}
 
 				State& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
 				binding.terrainId = terrain.GetResourceId();
 
+				// 生成(bulk 読み + GPU 実体)と切り替え(インスタンス差し替え)を分けて時間を取る(ResourceGenerationSwap.md §0)。
+				const bool creating{ terrain && _context.bridge.FindTerrain(*terrain) == nullptr };
+				const PlatformInstant resolveStart{ PlatformInstant::Now() };
 				const TerrainRenderResource* resource{ terrain ? _context.bridge.ResolveTerrain(*terrain) : nullptr };
+				const double resolveMs{ resolveStart.ElapsedAsSeconds() * 1000.0 };
 				if (resource == nullptr)
 				{
 					// 未ロード/GPU 生成失敗: 未解決マークで Ready 通知を待つ(手持ちがあれば keep-old)。
@@ -75,6 +120,7 @@ namespace zen
 				if (current == nullptr || current->terrain != resource)
 				{
 					// 新規 or 資産差し替え(reload): インスタンスを作り直す(ノード群は feature が cut で積む)。
+					const PlatformInstant swapStart{ PlatformInstant::Now() };
 					if (current != nullptr)
 					{
 						_feature.Release(binding.terrain);
@@ -83,7 +129,9 @@ namespace zen
 					{
 						binding.pickingId = _context.picking.Allocate(state.entityRaw);
 					}
-					binding.terrain = _feature.Acquire(*resource, state.transform, binding.pickingId, component.LodDistanceScale());
+					binding.terrain = _feature.Acquire(_context.bridge.HoldTerrain(*resource), state.transform, binding.pickingId, component.LodDistanceScale());
+					ZEN_LOG(LogRenderSceneBinder, Info, u8"Terrain インスタンスを差し替え: guid={Guid} 生成={ResolveMs}ms(生成あり={Created}) 差し替え={SwapMs}ms",
+						terrain.GetResourceId().ToString().GetData(), resolveMs, creating, swapStart.ElapsedAsSeconds() * 1000.0);
 				}
 				else
 				{
@@ -165,9 +213,25 @@ namespace zen
 				_context.picking.Free(binding.pickingId);
 			}
 
+			void EnsureAdoptionRegistered()
+			{
+				if (_adoptionChecked)
+				{
+					return;
+				}
+				_adoptionChecked = true;
+				_adoption = _context.world.Subsystems().Get<WorldTerrainGenerationAdoption>();
+				if (_adoption != nullptr)
+				{
+					_adoption->RegisterConsumer(*this);
+				}
+			}
+
 			const RenderBindContext& _context;
 			TerrainFeature& _feature;
 			std::unordered_map<uint64_t, State> _bindings{};
+			WorldTerrainGenerationAdoption* _adoption{ nullptr }; // 非所有(World の採用判断。無ければ null = 従来どおり)
+			bool _adoptionChecked{ false };
 		};
 
 		class OceanRenderBinder final : public IComponentRenderBinder

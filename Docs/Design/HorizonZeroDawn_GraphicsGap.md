@@ -92,9 +92,9 @@ Zen は **ライティング基盤(deferred/clustered/CSM+SDSM/プローブ/SSR/
 
 | HFW の手法 | Zen 現状 | 判定 |
 |---|---|---|
-| 32bit VisBuffer(micro batch 16bit + prim + instance)→ 分類 → 128×128 ルーズタイル + wave 単位コマンド → シェーダ別 1 DispatchIndirect | meshlet VisBuffer + `VisBufferResolve`(マテリアルバケット別 count buffer)。分類粒度は違うが同系統 | ◎ |
+| 32bit VisBuffer(micro batch 16bit + prim + instance)→ 分類 → 128×128 ルーズタイル + wave 単位コマンド → シェーダ別 1 DispatchIndirect | 2026-09-28 にコンピュートリゾルブ化: 128×128px タイル単位で同じバケットの **2×2 quad** を詰め、バケット毎 1 DispatchIndirect(64 レーン = 16 quad が満杯)。画素でなく quad 単位なのは加工 UV の暗黙微分を保つため(RenderPipeline.md §2-1-g)。頂点は依然として画素ごとに 3 頂点変換(リングバッファ無し) | ○ |
 | 頂点をリングバッファへ別 compute パイプで変換(アニメ植生対応) | スキニングは compute で事前変換(`Skinning.slang`)。WPO は meshlet 経路と両立(memory: Masked+WPO 済) | ◎ |
-| async compute でシャドウ描画の隙間に植生シェーディング | RenderGraph は単一キュー | ✕ |
+| async compute でシャドウ描画の隙間に植生シェーディング | RenderGraph は async compute 対応(`AsyncComputeScope`)。`r.VisBuffer.ResolveAsync` でリゾルブ全体をシャドウのラスタと重ねる(Sponza 1080p で −0.16〜0.24ms。既定 Off) | ○ |
 | **VRS(2×2 等)で植生を可変レート**シェーディング | 無し | ✕ |
 
 ## 3. 実装優先度(提案)

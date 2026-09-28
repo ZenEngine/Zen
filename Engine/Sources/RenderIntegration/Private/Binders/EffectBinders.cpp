@@ -417,6 +417,7 @@ namespace zen
 					desc.drawSlot = r.drawSlot;
 					desc.lit = r.lit;
 					desc.uvTiles = r.uvTiles;
+					desc.sortByDepth = r.sortByDepth;
 					renderers.push_back(desc);
 				}
 

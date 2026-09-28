@@ -15,6 +15,113 @@
 
 namespace zen
 {
+	//--- ビュー行列ユーティリティ(列優先・列ベクトル規約 v' = M·v。生 float[16] へ memcpy して添字で読まない)---
+
+	/** world→view(剛体)からカメラのワールド位置を復元する(pos = -Rᵀ·t。列 0..2 = R の列、列 3 = t)。 */
+	[[nodiscard]] inline Vector3f CameraPositionFromWorldToView(const Matrix44f& worldToView) noexcept
+	{
+		const Vector4f t{ worldToView.GetColumn(3) };
+		const auto dotWithTranslation = [&t](const Vector4f& column) noexcept
+		{
+			return column.GetX() * t.GetX() + column.GetY() * t.GetY() + column.GetZ() * t.GetZ();
+		};
+		return Vector3f{
+			-dotWithTranslation(worldToView.GetColumn(0)),
+			-dotWithTranslation(worldToView.GetColumn(1)),
+			-dotWithTranslation(worldToView.GetColumn(2)) };
+	}
+	/** world→view(剛体)からカメラの右方向(ワールド。= R の行 0 = viewToWorld の列 0)。 */
+	[[nodiscard]] inline Vector3f CameraRightFromWorldToView(const Matrix44f& worldToView) noexcept
+	{
+		return Vector3f{ worldToView.GetColumn(0).GetX(), worldToView.GetColumn(1).GetX(), worldToView.GetColumn(2).GetX() };
+	}
+	/** world→view(剛体)からカメラの上方向(ワールド。= R の行 1)。 */
+	[[nodiscard]] inline Vector3f CameraUpFromWorldToView(const Matrix44f& worldToView) noexcept
+	{
+		return Vector3f{ worldToView.GetColumn(0).GetY(), worldToView.GetColumn(1).GetY(), worldToView.GetColumn(2).GetY() };
+	}
+	/** world→view(剛体)からビュー +Z 軸のワールド表現(= R の行 2)。右手系の視線はこの逆。 */
+	[[nodiscard]] inline Vector3f CameraBackFromWorldToView(const Matrix44f& worldToView) noexcept
+	{
+		return Vector3f{ worldToView.GetColumn(0).GetZ(), worldToView.GetColumn(1).GetZ(), worldToView.GetColumn(2).GetZ() };
+	}
+	/** world→view(剛体)からカメラの視線方向(ワールド・正規化。右手系 = ビュー -Z)。 */
+	[[nodiscard]] inline Vector3f CameraForwardFromWorldToView(const Matrix44f& worldToView) noexcept
+	{
+		return -CameraBackFromWorldToView(worldToView);
+	}
+
+	/** view→clip が正射影か(列 2 の w == 0 = w 行が -z と結合しない)。 */
+	[[nodiscard]] inline bool IsOrthographicProjection(const Matrix44f& viewToClip) noexcept
+	{
+		return viewToClip.GetColumn(2).GetW() == 0.0f;
+	}
+	/** 射影の x スケール(列 0 の x。透視 = cot(fovX/2) / 正射影 = 1/halfWidth)。 */
+	[[nodiscard]] inline float ProjectionScaleX(const Matrix44f& viewToClip) noexcept { return viewToClip.GetColumn(0).GetX(); }
+	/** 射影の y スケール(列 1 の y。透視 = cot(fovY/2) / 正射影 = 1/halfHeight)。画面一定サイズ換算用。 */
+	[[nodiscard]] inline float ProjectionScaleY(const Matrix44f& viewToClip) noexcept { return viewToClip.GetColumn(1).GetY(); }
+
+	/** clip 空間の点 (x,y,z,1) をワールドへ戻す(/w)。w が 0 に近ければゼロを返す(NaN を出さない)。 */
+	[[nodiscard]] inline Vector3f UnprojectClip(const Matrix44f& invViewProj, const float x, const float y, const float z) noexcept
+	{
+		const Vector4f h{ invViewProj * Vector4f{ x, y, z, 1.0f } };
+		const float invW{ (Math::Abs(h.GetW()) > 1.0e-12f) ? (1.0f / h.GetW()) : 0.0f };
+		return Vector3f{ h.GetX() * invW, h.GetY() * invW, h.GetZ() * invW };
+	}
+
+	/** ワールド点 → ビューポート px(y 下向き)。カメラ背後(w<=0)は false。 */
+	[[nodiscard]] inline bool ProjectToViewport(const Matrix44f& viewProj, const Vector3f& world,
+		const float viewportWidth, const float viewportHeight, float& outX, float& outY) noexcept
+	{
+		const Vector4f clip{ viewProj * Vector4f{ world.GetX(), world.GetY(), world.GetZ(), 1.0f } };
+		if (clip.GetW() <= 1.0e-6f)
+		{
+			return false;
+		}
+		const float invW{ 1.0f / clip.GetW() };
+		outX = (clip.GetX() * invW * 0.5f + 0.5f) * viewportWidth;
+		outY = (0.5f - clip.GetY() * invW * 0.5f) * viewportHeight;
+		return true;
+	}
+
+	struct ViewRay final
+	{
+		Vector3f origin{};
+		Vector3f direction{ 0.0f, 0.0f, -1.0f };
+	};
+
+	/**
+	* NDC(x,y ∈ [-1,1]、y 上向き)→ ワールドレイ。reverse-Z の近平面(z=1)を逆投影する(Grid.slang と同じ NaN 回避)。
+	* 透視: 原点 = カメラ位置・方向 = カメラ→近平面点(退化時は cameraForward)。
+	* 正射影: 原点 = 近平面点から視軸成分を落としたカメラ平面上の点(近平面はカメラ背後へ大きく張り出しており、
+	* そのまま原点にすると fp32 が量子化される。平行レイなので交差結果は不変)・方向 = cameraForward。
+	*/
+	[[nodiscard]] inline ViewRay ViewRayFromNdc(const Matrix44f& invViewProj, const Vector3f& cameraPos,
+		const Vector3f& cameraForward, const bool orthographic, const float ndcX, const float ndcY) noexcept
+	{
+		const Vector3f nearWorld{ UnprojectClip(invViewProj, ndcX, ndcY, 1.0f) };
+		if (orthographic)
+		{
+			const Vector3f offset{ nearWorld - cameraPos };
+			return ViewRay{ cameraPos + offset - cameraForward * Vector3f::Dot(offset, cameraForward), cameraForward };
+		}
+		return ViewRay{ cameraPos, (nearWorld - cameraPos).NormalizedOr(cameraForward) };
+	}
+	/** UV(左上原点 [0,1])→ ワールドレイ。 */
+	[[nodiscard]] inline ViewRay ViewRayFromUv(const Matrix44f& invViewProj, const Vector3f& cameraPos,
+		const Vector3f& cameraForward, const bool orthographic, const float u, const float v) noexcept
+	{
+		return ViewRayFromNdc(invViewProj, cameraPos, cameraForward, orthographic, u * 2.0f - 1.0f, 1.0f - v * 2.0f);
+	}
+	/** ビューポート px(左上原点)→ ワールドレイ。 */
+	[[nodiscard]] inline ViewRay ViewRayFromViewport(const Matrix44f& invViewProj, const Vector3f& cameraPos,
+		const Vector3f& cameraForward, const bool orthographic, const float px, const float py,
+		const float viewportWidth, const float viewportHeight) noexcept
+	{
+		return ViewRayFromUv(invViewProj, cameraPos, cameraForward, orthographic,
+			px / (viewportWidth > 0.0f ? viewportWidth : 1.0f), py / (viewportHeight > 0.0f ? viewportHeight : 1.0f));
+	}
+
 	class PostProcessSnapshot; // ZnRenderer/PostProcess/PostProcessSnapshot.h(Renderer。RenderCore は指すだけ)
 	struct RenderViewDesc final
 	{
@@ -84,6 +191,17 @@ namespace zen
 		}
 		[[nodiscard]] const Matrix44f& WorldToView() const noexcept { return _worldToView; }
 		[[nodiscard]] const Matrix44f& ViewToClip() const noexcept { return _viewToClip; }
+
+		//--- 行列から派生するカメラ量(生 float へ memcpy して添字で読まない)。worldToView は剛体前提。
+		[[nodiscard]] Vector3f CameraPosition() const noexcept { return CameraPositionFromWorldToView(_worldToView); }
+		[[nodiscard]] Vector3f CameraRight() const noexcept { return CameraRightFromWorldToView(_worldToView); }
+		[[nodiscard]] Vector3f CameraUp() const noexcept { return CameraUpFromWorldToView(_worldToView); }
+		/** 視線(ワールド・正規化。右手系 = ビュー -Z)。 */
+		[[nodiscard]] Vector3f CameraForward() const noexcept { return CameraForwardFromWorldToView(_worldToView); }
+		/** 正射影ビューか(viewToClip の w 行が -z と結合しない)。 */
+		[[nodiscard]] bool IsOrthographic() const noexcept { return IsOrthographicProjection(_viewToClip); }
+		/** 射影の y スケール(透視 = cot(fovY/2) / 正射影 = 1/halfHeight)。画面一定サイズ換算・FOV 変化検出用。 */
+		[[nodiscard]] float ProjectionScaleY() const noexcept { return zen::ProjectionScaleY(_viewToClip); }
 		/** 合成 world→clip 行列(GPU の PerView CBV / シェーダ viewProj に供給する値)。 */
 		[[nodiscard]] const Matrix44f& ViewProj() const noexcept { return _worldToClip; }
 

@@ -19,7 +19,7 @@ namespace zen
 	enum class MaterialVertexPath : uint8_t
 	{
 		Standard = 0,     // VsMeshGBufferMaterial(draw 毎 push 定数の頂点 pull)
-		VisBufferResolve, // VsVisBufferResolve(フルスクリーン)。PS は VisBufferResolvePixelStage<M> の cook 産
+		VisBufferResolve, // **コンピュート PSO**(VS なし)。バイトコードは VisBufferResolveComputeStage<M> の CS(cook 産/エンジン組み込み)
 		// シャドウ depth(Masked 用)。VS は Standard と共用(b1 = ライト viewProj の差し替え規約)、
 		// PS は MeshMaterialShadowPixelStage<M> の cook 産(マスク評価+discard のみ)。
 		// ステートは共通シャドウ PSO(ShadowDepth.slang 消費側)と一致させる:
@@ -150,5 +150,6 @@ namespace zen
 		// のみ有効、他は無効のまま(DefaultPipeline が base へフォールバック)。
 		rhi::PipelineHandle _defaultMirroredPipelines[static_cast<size_t>(MaterialVertexPath::Count)]{};
 		std::unordered_map<PipelineKey, rhi::PipelineHandle, PipelineKeyHash> _pipelines{};
+		bool _warnedStaleResolve{ false }; // 古い cook(リゾルブがピクセルシェーダ)の警告は 1 回だけ
 	};
 }

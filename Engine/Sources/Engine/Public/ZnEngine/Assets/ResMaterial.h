@@ -132,7 +132,7 @@ namespace zen
 		}
 
 		/**
-		* VisBuffer マテリアルリゾルブ用の生成 PS DXIL(VisBufferResolvePixelStage&lt;GeneratedMaterial&gt;)。
+		* VisBuffer マテリアルリゾルブ用の生成 CS DXIL(VisBufferResolveComputeStage&lt;GeneratedMaterial&gt;)。
 		* 空 = 旧 cook(v2 以前)。その場合このマテリアルのメッシュは VisBuffer 経路に乗らずレガシー描画。
 		*/
 		[[nodiscard]] Span<const std::byte> ResolveShader() const

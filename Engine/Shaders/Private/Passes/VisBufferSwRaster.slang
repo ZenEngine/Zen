@@ -36,10 +36,10 @@ struct VisBufferSwRasterConstants
     uint visibleMeshletCapacity; // タイル化 dispatch の端数グループ判定(slot >= capacity = 空回り)
 
     float3 cameraPos;       // カメラ(インポスタのビルボード正対。Foliage.md M6)
-    uint slotsSrv;          // スロットテーブル(8B {paramOffset, bucketIndex})。masked スキップ用
+    uint slotsSrv;          // スロットテーブル(8B {paramOffset, bucketWord})。masked スキップ用
 
-    uint maskedBucketMask;  // bit b = バケット b は masked(SW では描かない = HW のマスク評価 PS が描く)
-    uint twoSidedBucketMask; // bit b = バケット b は TwoSided(背面三角形も巻き順を反転して描く)
+    uint hasMaskedBuckets;  // 1 = masked バケットがある(masked スロットは SW では描かない = HW のマスク評価 PS が描く)
+    uint hasTwoSidedBuckets; // 1 = TwoSided バケットがある(TwoSided スロットは背面三角形も巻き順を反転して描く)
     uint windSrv;           // 植生の風(FoliageWindGpu raw SRV。0xFFFFFFFF = 無し)
     uint impostorViewsPerAxis; // インポスタのアトラス分割(0 = 無し)
 };
@@ -100,12 +100,12 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     // Masked スロットは SW では描かない(マスク評価はラスタ PS の契約 = CS では discard 不可)。
     // 全 SW モードでも masked だけは HW のバケット毎 dispatch が描く(hybrid はカリングの分類が
     // 既に HW へ倒しているので二重には来ない)。
-    if (MeshletSlotIsMasked(gSwRaster.slotsSrv, instance, header, gSwRaster.maskedBucketMask))
+    if (MeshletSlotIsMasked(gSwRaster.slotsSrv, instance, header, gSwRaster.hasMaskedBuckets))
     {
         return;
     }
     // TwoSided(Foliage.md M1): 背面三角形も描く(HW 側は cull None の別 dispatch)。
-    const bool twoSided = MeshletSlotInBucketMask(gSwRaster.slotsSrv, instance, header, gSwRaster.twoSidedBucketMask);
+    const bool twoSided = MeshletSlotIsTwoSided(gSwRaster.slotsSrv, instance, header, gSwRaster.hasTwoSidedBuckets);
     // 距離フェード(GPU 生成の植生): 画素ごとにディザで捨てる(HW の PS discard と同じ IGN 規則)。
     const uint fadeByte = FoliageFadeByte(instance.flags);
     const uint vertexCount = MeshletVertexCount(header);

@@ -66,10 +66,10 @@ namespace zen
 		* (グループ数 = 復活数)+ slotBase = counters[byte8](= n1)で描く。
 		* 深度テスト(Greater)で相1 の手前/奥が正しく合成される(= 各クラスタ 1 回描き)。
 		* Masked バケットも同構造で追記される。
-		* separatePayload=true(インターリーブ順: 相1リゾルブ→レガシー→相2)は、相2 を **専用のクリア済み
+		* separatePayload=true(インターリーブ順: 相1→レガシー→相2→リゾルブ)は、相2 を **専用のクリア済み
 		* payload テクスチャ**へ描き(深度は本体へ Load_Store)、その後 CsMergePayload で非 0 画素だけ本体
-		* VisBuffer へ合流させる。戻り値 = その相2 専用 payload(追記リゾルブはこれを読む = 相1 の stale
-		* payload を再評価してレガシー画素を踏まない。MPH p51 の PatchVIS 相当)。本体 VisBuffer は
+		* VisBuffer へ合流させる。戻り値 = その相2 専用 payload(リゾルブの分類がこれを読む = 深度が変わった画素の
+		* うち相2 が勝った画素はレガシーではない。MPH p51 の PatchVIS 相当)。本体 VisBuffer は
 		* 相1+相2 の最終状態を保つので、ピッキング / デバッグビュー等の後段契約はそのまま。
 		* false なら本体へ Load_Store で直接追記し、無効ハンドルを返す。
 		*/

@@ -34,9 +34,11 @@ namespace ZenEditor.App
         // タイムスタンプは使わない(コピー/チェックアウトで嘘をつく)。
         // RequiresCook(UI スレッド)と TryResolve(バックグラウンド解決。SceneSyncService が複数アセットを
         // 同時に呼ぶ)の両方から触るためロック保護。同一 id の cook は _cookLocks で直列化、異なる id は並列。
+        // ProductLength/ProductWriteTimeUtc = 公開時の product の姿。差し替え(CLI の上書き・破損・削除)を
+        // ハッシュ計算なしで検知する(変わっていれば CookService へ落として記録との照合をやり直す)。
         private sealed record CookedEntry(
             string OutputPath, IReadOnlyList<AssetId> Dependencies, string StaticKey,
-            IReadOnlyList<CookManifest.CookDependencyEntry> SourceDeps);
+            IReadOnlyList<CookManifest.CookDependencyEntry> SourceDeps, long ProductLength, long ProductWriteTimeUtcTicks);
         private readonly Dictionary<AssetId, CookedEntry> _cooked = new();
         private readonly HashSet<AssetTypeId> _warnedSourceRegisteredTypes = new(); // §5 違反警告の型ごと dedupe
         private readonly object _gate = new();
@@ -66,12 +68,15 @@ namespace ZenEditor.App
         // BuildKey の静的部(staticKey)は CookManifest.BuildStaticKey(Core)。CLI の cook と同じ関数を使う =
         // 同じ Intermediate/Cooked を共有しても、互いの成果物を stale と見なして焼き直し合わない。
 
+        private readonly CookService _cookService;
+
         public AssetPathResolver(IAssetRegistry registry, IContentMount mount, IAssetTypeRegistry types, ILogService log)
         {
             _registry = registry;
             _mount = mount;
             _types = types;
             _log = log;
+            _cookService = new CookService(MakeLocator);
         }
 
         public bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
@@ -159,17 +164,31 @@ namespace ZenEditor.App
                 _cooked.TryGetValue(id, out entry);
             }
             // 依存照合は Core の 1 本(CookManifest.DependenciesStillMatch)。CLI の closure と同じ判定。
+            // product の差し替え/破損は公開時のサイズ+更新時刻との比較で検知(変わっていれば CookService で記録と照合し直す)。
             return entry != null && entry.StaticKey == staticKey
-                && File.Exists(entry.OutputPath)
+                && ProductUnchanged(entry)
                 && CookManifest.DependenciesStillMatch(entry.SourceDeps, MakeLocator());
+        }
+
+        private static bool ProductUnchanged(CookedEntry entry)
+        {
+            var info = new FileInfo(entry.OutputPath);
+            return info.Exists && info.Length == entry.ProductLength && info.LastWriteTimeUtc.Ticks == entry.ProductWriteTimeUtcTicks;
+        }
+
+        private static CookedEntry MakeEntry(string outputPath, IReadOnlyList<AssetId> deps, CookManifest manifest)
+        {
+            var info = new FileInfo(outputPath);
+            return new CookedEntry(outputPath, deps, manifest.StaticKey, manifest.Dependencies,
+                info.Exists ? info.Length : -1, info.Exists ? info.LastWriteTimeUtc.Ticks : 0);
         }
 
         /// <summary>依存鍵 ⇔ 実パスの往復(EditorPaths は起動後に変わり得るので呼ぶたびに作る。軽量)。</summary>
         private CookDependencyLocator MakeLocator() => CookDependencyLocator.FromEditorPaths(_mount, _registry);
 
         /// <summary>
-        /// cook 本体(per-id ロック内)。鮮度確認(マニフェスト)→ 派生キャッシュ照会 →
-        /// temp へ焼き → 検証 → atomic publish → マニフェスト保存+派生キャッシュ格納。
+        /// cook 本体(per-id ロック内)。手順は Core の <see cref="CookService"/>(照会 → 派生キャッシュ → temp へ cook →
+        /// 検証 → atomic 公開 → 記録)。CLI の cook/closure と同じ 1 本 = ここに独自の鮮度判定や公開は置かない。
         /// </summary>
         private bool CookAndPublishLocked(
             AssetId id, AssetRecord record, string sourcePath, AssetTypeDescriptor descriptor,
@@ -188,110 +207,27 @@ namespace ZenEditor.App
             }
 
             string outDir = Path.Combine(EditorPaths.IntermediateDir, "Cooked");
-            Directory.CreateDirectory(outDir);
             string outputPath = Path.GetFullPath(Path.Combine(outDir, id.ToString() + ".znasset"));
-            string manifestPath = outputPath + CookManifest.Extension;
 
-            // ディスク鮮度: マニフェストの staticKey+依存ハッシュが一致すれば再 cook しない
-            // (エディタ再起動を跨いで有効。BC7/Slang の初回 cook は数十秒規模)。
-            CookDependencyLocator locator = MakeLocator();
-            CookManifest? manifest = CookManifest.TryLoad(manifestPath);
-            if (manifest != null && manifest.StaticKey == staticKey && File.Exists(outputPath)
-                && manifest.DependenciesStillMatch(locator)
-                && AssetFile.TryReadHeader(outputPath, out AssetFileHeader cookedHeader)
-                && AssetFile.BulkChunksResolvable(outputPath, cookedHeader)) // cas/ 欠落は stale(再 cook が復元)
+            _log.Log(LogLevel.Info, $"Resolving cooked {record.Path}...", "LogCook", "Editor");
+            CookServiceResult result = _cookService.EnsureCooked(id, sourcePath, descriptor.Cooker!, options, outputPath,
+                line => _log.Log(LogLevel.Info, line, "LogCook", "Editor"));
+            if (!result.Success || result.Manifest == null)
             {
-                return Adopt(outputPath, cookedHeader, manifest, out absolutePath, out dependencies);
-            }
-
-            // 派生キャッシュ照会(AssetSystemV2 §6): 完全 BuildKey = 静的部+依存の現在の状態/ハッシュ。
-            // 依存集合は前回マニフェストの記録を候補にする(無ければ「依存なし」を候補=texture 等はこれで当たる)。
-            // 集合が変わっていればキーが未知になり自然に外れる(誤ヒットしない)。観測できない依存があれば照会しない。
-            if (CookManifest.TryComputeCurrentBuildKey(
-                    staticKey, manifest?.Dependencies ?? new List<CookManifest.CookDependencyEntry>(), locator,
-                    out string candidateKey)
-                && DerivedDataCache.TryRestore(candidateKey, outputPath, out CookManifest? restored)
-                && restored != null
-                && AssetFile.TryReadHeader(outputPath, out AssetFileHeader restoredHeader)
-                && restoredHeader.AssetId == id
-                && AssetFile.BulkChunksResolvable(outputPath, restoredHeader)) // 復元 product の CAS 参照も検証
-            {
-                _log.Log(LogLevel.Info,
-                    $"Derived cache hit for {record.Path} (cook skipped)", "LogCook", "Editor");
-                return Adopt(outputPath, restoredHeader, restored, out absolutePath, out dependencies);
-            }
-
-            // cooker には temp へ書かせる(最終パスへの直書き禁止 = 半端な cooked をランタイムが
-            // 読む窓を作らない)。成功+検証後に atomic rename で公開し、失敗時は旧成果物が残る。
-            string tempPath = AtomicAssetPublisher.MakeTempPath(outputPath);
-            var context = new AssetCookContext
-            {
-                AssetFilePath = sourcePath,
-                OutputPath = tempPath,
-                Options = options,
-                // 依存の自動記録: cooker が OpenDependencySource(id) した瞬間に SourceDependency になる(不在も)。
-                DependencyPathResolver = locator.ResolveAsset,
-                Locator = locator,
-            };
-            // cook の進捗/警告は外部ツールの stdout/stderr を Output Log へ流す(Source="Cook")。
-            _log.Log(LogLevel.Info, $"Cooking {record.Path}...", "LogCook", "Editor");
-            AssetCookResult result = AssetCookDriver.Cook(
-                descriptor.Cooker!, context, line => _log.Log(LogLevel.Info, line, "LogCook", "Editor"));
-            if (!result.Success)
-            {
-                AtomicAssetPublisher.TryDelete(tempPath);
                 _log.Log(LogLevel.Error,
                     $"cook-on-resolve failed for {record.Path}: {string.Join("; ", result.Errors)}", "LogCook", "Editor");
                 return false; // 未解決扱い(RegisterAssetPath を送らない。dedupe に汚染されない)
             }
-
-            // 公開前検証: cooked の envelope が読めて identity が一致すること(壊れた出力を公開しない)。
-            if (!AssetFile.TryReadHeader(tempPath, out AssetFileHeader publishedHeader)
-                || publishedHeader.AssetId != id)
+            if (result.Reuse == CookReuse.Cooked)
             {
-                AtomicAssetPublisher.TryDelete(tempPath);
-                _log.Log(LogLevel.Error,
-                    $"cook-on-resolve produced invalid output for {record.Path} (unreadable header or id mismatch)",
-                    "LogCook", "Editor");
-                return false;
+                _log.Log(LogLevel.Info, $"Cooked {record.Path}", "LogCook", "Editor");
             }
-
-            if (!AtomicAssetPublisher.TryPublish(tempPath, outputPath, out string? publishError))
-            {
-                _log.Log(LogLevel.Error,
-                    $"cook-on-resolve publish failed for {record.Path}: {publishError}", "LogCook", "Editor");
-                return false;
-            }
-
-            // マニフェスト保存(鮮度の真実)+ 派生キャッシュ格納(BuildKey → 成果物。ベストエフォート)。
-            var published = CookManifest.Create(
-                staticKey, context.SourceDependencies,
-                CookManifest.HashFileHex(outputPath), result.Warnings);
-            try { published.Save(manifestPath); } catch (IOException) { }
-            DerivedDataCache.Store(
-                CookManifest.ComputeBuildKey(staticKey, published.Dependencies), outputPath, published);
-
             lock (_gate)
             {
-                _cooked[id] = new CookedEntry(outputPath, result.Dependencies, staticKey, published.Dependencies);
+                _cooked[id] = MakeEntry(outputPath, result.RuntimeDependencies, result.Manifest);
             }
             absolutePath = outputPath;
-            dependencies = result.Dependencies;
-            return true;
-        }
-
-        /// <summary>ディスク上の cooked+マニフェストを採用する(メモリキャッシュ登録+依存 id 復元)。</summary>
-        private bool Adopt(string outputPath, AssetFileHeader header, CookManifest manifest,
-            out string absolutePath, out IReadOnlyList<AssetId> dependencies)
-        {
-            // SceneSync 用の依存 id リストは cooked コンテナの ImportMap 宣言から復元する。
-            var deps = (IReadOnlyList<AssetId>)header.Imports.Select(i => i.Id).ToArray();
-            lock (_gate)
-            {
-                _cooked[header.AssetId] = new CookedEntry(outputPath, deps, manifest.StaticKey, manifest.Dependencies);
-            }
-            absolutePath = outputPath;
-            dependencies = deps;
+            dependencies = result.RuntimeDependencies;
             return true;
         }
 

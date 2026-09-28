@@ -109,7 +109,7 @@
 | シーン同期 / ギズモ / ピッキング / 選択 / 地形編集 | **編集ビューポートの Session に固定** |
 | コンソール / CVar / スクリーンショット / GPU キャプチャ / stats | **操作対象**(1 つ) |
 | ログ | 全 Session を受け、ターゲット列で絞り込み(既定=操作対象+編集ビューポート) |
-| Operations(CLI/MCP) | `--target <名前|RuntimeInstanceId|pid>`。候補が 1 つならそれ、複数なら**選ばずにエラー**で候補を列挙 |
+| Operations(CLI/MCP) | 操作対象(上と同じ 1 つの状態)。`runtime.select <名前|RuntimeInstanceId|pid|session>` で選ぶ(複数一致は**選ばずにエラー**で候補を列挙)。呼び出しごとの `--target` は持たない = UI とエージェントで宛先が食い違わない(決定 2026-09-27。Operations.md §6d) |
 
 移行: 既存の `On<T>` ハンドラはまず「編集ビューポートの固定 Session」にだけ結ぶ。ターゲットを意識する機能(コンソール/キャプチャ)から順に
 Session を受け取る形へ移す。
@@ -144,7 +144,7 @@ Session を受け取る形へ移す。
 |---|---|---|
 | 0 | 固定ポート廃止(エディタ port 0 + `--editorlink=<port>`)・ランタイムは指定時のみ接続・listen 失敗の表示 | **実装済(2026-09-26)** |
 | 1 | `TargetHello`・LaunchId 照合・接続ごとの Session 化・送受信の宛先(§8) | **実装済(2026-09-26)**。残: スキーマハッシュ/Build ID/ProjectId/WorkspaceId・同一インスタンスへの自動再接続 |
-| 2 | ▶ ▾ の起動方法・操作対象の UI・Standalone Game 起動・ログの出どころ表示・Operations を操作対象へ | **実装済(2026-09-27・実機確認済)**。残: ログの絞り込み UI・Operations `--target` |
+| 2 | ▶ ▾ の起動方法・操作対象の UI・Standalone Game 起動・ログの出どころ表示・Operations を操作対象へ | **実装済(2026-09-27・実機確認済)**。Operations からの選択/起動 = `runtime.targets` / `runtime.select` / `runtime.launch`(同日・実機確認済)。残: ログの絞り込み UI |
 | 3 | 後から接続: host:port 手入力 | 未着手 |
 | 4 | 同一 PC 発見ファイル・LAN 告知+認証・プラットフォームプロバイダ・管理パネル | 未着手 |
 | 別件 | 同一 WorkspaceId のエディタ重複起動の拒否 | 未着手 |

@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderView.h> // CameraPositionFromWorldToView 等(ビュー行列ユーティリティ)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
@@ -33,11 +34,6 @@ namespace zen
 	* far 側は落としてよい(受光面より奥のキャスターは遮蔽に寄与しない)。
 	*/
 	ZNRENDERER_API void BuildMeshletShadowFrustumPlanes(const Matrix44f& viewProj, float outPlanes[6][4]);
-
-	/** world→view(剛体)からカメラのワールド位置を復元する(pos = -Rᵀ·t)。 */
-	[[nodiscard]] ZNRENDERER_API Vector3f CameraPositionFromWorldToView(const Matrix44f& worldToView);
-	/** worldToView(剛体)からカメラの視線方向(ワールド・正規化。右手系 = ビュー -Z)を取り出す。 */
-	[[nodiscard]] ZNRENDERER_API Vector3f CameraForwardFromWorldToView(const Matrix44f& worldToView);
 
 	/**
 	* グループ数を 2D にタイル化して Dispatch する(D3D12 の各次元 65535 上限対策。x = 最大 4096・y = 残り)。

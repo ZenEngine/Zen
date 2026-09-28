@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/FrameGate.h>
 #include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRenderer/TerrainGenerationRef.h>
 #include <ZnTerrainCook/Erosion.h> // TerrainErosionParams(CPU 参照と同じパラメータ型。純関数の型のみ)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -71,6 +72,9 @@ namespace zen
 		*/
 		[[nodiscard]] bool Begin(const TerrainRenderResource& terrain, Span<const float> lod0Heights,
 			const TerrainErosionParams& params, float heightUnit);
+		/** 世代を保持して開始(通常経路)。ベイクが生きている間その世代は破棄されない(ResourceGenerationSwap.md §2.6)。 */
+		[[nodiscard]] bool Begin(TerrainGenerationRef hold, Span<const float> lod0Heights,
+			const TerrainErosionParams& params, float heightUnit);
 		void End();
 		[[nodiscard]] bool IsActive() const noexcept { return _state.phase != Phase::Idle; }
 		[[nodiscard]] bool IsComplete() const noexcept { return _state.phase == Phase::Complete; }
@@ -125,6 +129,7 @@ namespace zen
 		rhi::PipelineHandle _toDeltaPipeline{};
 
 		const TerrainRenderResource* _terrain{ nullptr };
+		TerrainGenerationRef _hold{}; // 使っている世代の保持(空 = 所有者管理)
 		TerrainErosionParams _params{};
 		float _heightUnit{ 0.01f };
 		uint32_t _sectorsX{ 0 };

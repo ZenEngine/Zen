@@ -35,9 +35,9 @@ struct VisBufferRasterConstants
     uint visibleMeshletCapacity; // タイル化 dispatch の端数グループ判定(slot >= capacity = 空回り)
 
     // ---- Masked(アルファテスト)統合 ----
-    uint slotsSrv;           // スロットテーブル(8B {paramOffset, bucketIndex})
+    uint slotsSrv;           // スロットテーブル(8B {paramOffset, bucketWord})
     uint materialBufferSrv;  // 共有マテリアルパラメータバッファ(masked PS の params 引き先)
-    uint maskedBucketMask;   // bit b = バケット b は masked(0 = masked 無し。opaque 経路の追加コストもゼロ)
+    uint hasMaskedBuckets;   // 1 = シーンに masked バケットがある(0 = スロットを読まない。opaque 経路の追加コストもゼロ)
     uint maskedRasterBucket; // MsVisBufferRasterMasked が描く対象バケット(バケット毎 dispatch)
     float timeSeconds;       // 経過時間 秒(masked PS の SurfaceContext.time へ primitive 経由で転写)
     uint overdrawWidth;      // Overdraw: カウンタの行ストライド(画素)
@@ -47,7 +47,7 @@ struct VisBufferRasterConstants
     uint mergeWidth;         // CsMergePayload: 画素インデックス→(x,y) の行幅
     uint mergePixelCount;    // CsMergePayload: 要素数(w×h)
     // ---- TwoSided(両面)統合(Foliage.md M1)----
-    uint twoSidedBucketMask; // bit b = バケット b は TwoSided(opaque 経路は cull None の別 dispatch が描く)
+    uint hasTwoSidedBuckets; // 1 = シーンに TwoSided バケットがある(opaque 経路は cull None の別 dispatch が描く)
     uint twoSidedPass;       // 1 = この dispatch は TwoSided バケット**だけ**を描く(PSO = cull None)/ 0 = それ以外
     uint windSrv;            // 植生の風(FoliageWindGpu 32B raw SRV。0xFFFFFFFF = 無し)
     uint impostorViewsPerAxis; // インポスタのアトラス分割(N×N。0 = インポスタ無し)
@@ -111,13 +111,13 @@ void MsVisBufferRaster(
     const bool skipSmall = gVisBufferRaster.useSlotClass != 0 && !empty
         && MeshletSlotIsSw(gVisBufferRaster.slotClassSrv, slot);
     // Masked スロットは opaque uber PSO では描かない(MsVisBufferRasterMasked のバケット毎 dispatch が描く)。
-    // maskedBucketMask == 0(masked 無し)なら分岐ごと消えるのでコンテンツが無い限り追加コストは無い。
+    // hasMaskedBuckets == 0(masked 無し)ならスロットを読まないのでコンテンツが無い限り追加コストは無い。
     const bool skipMasked = !empty
-        && MeshletSlotIsMasked(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.maskedBucketMask);
+        && MeshletSlotIsMasked(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.hasMaskedBuckets);
     // TwoSided スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
-    // twoSidedBucketMask == 0(両面無し)なら twoSided は常に false で、twoSidedPass=0 の通常 dispatch は従来どおり。
+    // hasTwoSidedBuckets == 0(両面無し)なら twoSided は常に false で、twoSidedPass=0 の通常 dispatch は従来どおり。
     const bool twoSided = !empty
-        && MeshletSlotInBucketMask(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.twoSidedBucketMask);
+        && MeshletSlotIsTwoSided(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.hasTwoSidedBuckets);
     const bool skipTwoSided = !empty && (twoSided != (gVisBufferRaster.twoSidedPass != 0));
     const uint vertexCount = (empty || skipSmall || skipMasked || skipTwoSided) ? 0 : MeshletVertexCount(header);
     const uint triangleCount = (empty || skipSmall || skipMasked || skipTwoSided) ? 0 : MeshletTriangleCount(header);
@@ -253,7 +253,8 @@ void MsVisBufferRasterMasked(
     // 分類対象外(常に HW)なので slotClass は見ない。
     const uint2 slotRecord = empty ? uint2(0, 0xFFFFFFFF)
         : LoadMeshletSlotRecord(gVisBufferRaster.slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header));
-    const bool mismatch = empty || (slotRecord.y != gVisBufferRaster.maskedRasterBucket);
+    const bool mismatch = empty || slotRecord.y == kMeshletSlotBucketUnused
+        || (MeshletSlotBucket(slotRecord.y) != gVisBufferRaster.maskedRasterBucket);
     const uint vertexCount = mismatch ? 0 : MeshletVertexCount(header);
     const uint triangleCount = mismatch ? 0 : MeshletTriangleCount(header);
 

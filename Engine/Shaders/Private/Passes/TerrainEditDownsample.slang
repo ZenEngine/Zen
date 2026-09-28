@@ -48,12 +48,13 @@ void CsTerrainEditDownsample(uint3 dtid : SV_DispatchThreadID)
     const uint lx = 2u * i - cx * quads;
     const uint lz = 2u * j - cz * quads;
     const uint srv = ResolveQuadrant(cz * 2u + cx);
-    RWTexture2D<float> dst = (DescriptorHandle<RWTexture2D<float>>)gDownsample.dstUav;
+    // ノード層 = Texture2DArray の 1 スライスビュー(親も子も view 内 slice 0)
+    RWTexture2DArray<float> dst = (DescriptorHandle<RWTexture2DArray<float>>)gDownsample.dstUav;
     float v = 0.0;
     if (srv != kInvalidSrv)
     {
-        Texture2D<float> child = (DescriptorHandle<Texture2D<float>>)srv;
-        v = child.Load(int3(lx, lz, 0));
+        Texture2DArray<float> child = (DescriptorHandle<Texture2DArray<float>>)srv;
+        v = child.Load(int4(lx, lz, 0, 0));
     }
-    dst[uint2(i, j)] = v;
+    dst[uint3(i, j, 0)] = v;
 }

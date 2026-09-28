@@ -303,7 +303,7 @@ namespace ZenEditor.DetailPanel
                 Key = key,
                 IsExpandable = expandable,
                 IsExpanded = expandable, // 展開 struct も配列も既定展開(UE/Unity 同形: 後から開く手間を省く)
-                Editor = editor,
+                Editor = editor ?? ElementTitle(handle),
             };
 
             // どのプロパティも「元の値へ戻す」を持てる。元の値と異なるときだけ Reset を見せる。
@@ -448,6 +448,30 @@ namespace ZenEditor.DetailPanel
             };
             button.Classes.Add("rowbtn");
             return button;
+        }
+        /// <summary>
+        /// 配列要素(struct)のタイトル(親配列のメタ TitleProperty = [TitleProperty])を値の列に薄く出す。
+        /// 名前列は番号 [i] のまま = 名前列の幅で切れない(UE の TitleProperty と同じ配置)。
+        /// </summary>
+        private static Control? ElementTitle(PropertyHandle handle)
+        {
+            if (handle.Desc.GetMeta(PropertyHandle.ElementTitleMeta) is not { Length: > 0 } title)
+            {
+                return null;
+            }
+            var text = new TextBlock
+            {
+                Text = title,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis,
+                IsHitTestVisible = false,
+            };
+            text.Classes.Add("dim");
+            if (Avalonia.Application.Current?.TryFindResource("ZenTextDimBrush", out object? brush) == true && brush is Avalonia.Media.IBrush dim)
+            {
+                text.Foreground = dim;
+            }
+            return text;
         }
     }
 }

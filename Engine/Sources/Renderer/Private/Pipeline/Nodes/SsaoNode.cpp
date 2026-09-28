@@ -22,10 +22,10 @@ namespace zen
 {
 	void SsaoNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		// AfterGBuffer+50 = Decal(GBuffer を Modifies)の後・**Shadow(ラスタ)の前**。RenderGraph のバッチは宣言順で切れるので、
-		// ここで compute キューへ積むと SSAO の compute バッチが CSM/ローカルシャドウのラスタ(グラフィックスキュー)と重なる
-		// (UE がコンソールで SSAO を Shadow Depth と重ねているのと同じ窓)。消費者(Lighting)の手前で自動 SyncPoint。
-		// 旧: BeforeLighting+0(Shadow の後)= async にしても重なる相手が無かった。
+		// AfterGBuffer+50 = Shadow(+0)・Decal(+10。GBuffer を Modifies)の後。r.SSAO.Async で compute キューへ積むと、
+		// 後続のグラフィックス作業(Environment 以降)と重なる。消費者(Lighting)の手前で自動 SyncPoint。
+		// 2026-09-28: Shadow を G-Buffer 直後へ移した(VisBuffer リゾルブの async をシャドウのラスタと重ねるため)ので、
+		// SSAO の async はシャドウとは重ならなくなった(どちらも既定 Off。RenderPipeline.md §2-1-f / §2-1-g)。
 		builder.Phase(RenderPhase::AfterGBuffer, 50).Requires<GBufferProduct>().Produces<SsaoProduct>();
 	}
 

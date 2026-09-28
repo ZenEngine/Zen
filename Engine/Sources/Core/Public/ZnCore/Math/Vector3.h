@@ -4,6 +4,8 @@
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/AssertionMacros.h>
+#include <cmath>
+#include <optional>
 
 namespace zen
 {
@@ -90,6 +92,24 @@ namespace zen
         * @pre ベクトルの長さが0より大きくなければいけません。
         */
         [[nodiscard]] Vector3f NormalizedUnsafe() const noexcept;
+
+        /**
+        * @brief 正規化したベクトルを返します。長さがゼロ・非有限(NaN/inf)なら fallback を返します。
+        *
+        * 失敗時に黙ってゼロを返す API は置かない(ゼロベクトルが下流へ流れて発見が遅れる)。
+        * 既定値は呼び手が明示する: NormalizedOr(Vector3f::Zero) / NormalizedOr(cameraForward)。
+        */
+        [[nodiscard]] Vector3f NormalizedOr(const Vector3f& fallback) const noexcept;
+
+        /**
+        * @brief 正規化したベクトルを返します。長さがゼロ・非有限なら std::nullopt。
+        */
+        [[nodiscard]] std::optional<Vector3f> TryNormalized() const noexcept;
+
+        /**
+        * @brief 長さの二乗が 1 ± tolerance に収まるか(assert・テスト用)。
+        */
+        [[nodiscard]] bool IsNormalized(float tolerance = Math::NormalizedTolerance) const noexcept;
 
 
         [[nodiscard]] bool IsNearlyZero(float absoluteTolerance = Math::KindaSmallNumber) const noexcept;
@@ -350,6 +370,28 @@ namespace zen
         const float invLength{ 1.0f / Length() };
         ZEN_ASSERT(!Math::IsNearlyZero(invLength));
         return *this * invLength;
+    }
+
+    ZEN_FORCEINLINE std::optional<Vector3f> Vector3f::TryNormalized() const noexcept
+    {
+        // glam と同じ判定: 1/length が有限かつ正のときだけ成功(長さ 0 → inf、NaN → NaN で弾かれる)。
+        const float invLength{ 1.0f / Length() };
+        if (!(std::isfinite(invLength) && invLength > 0.0f))
+        {
+            return std::nullopt;
+        }
+        return *this * invLength;
+    }
+
+    ZEN_FORCEINLINE Vector3f Vector3f::NormalizedOr(const Vector3f& fallback) const noexcept
+    {
+        const std::optional<Vector3f> normalized{ TryNormalized() };
+        return normalized.has_value() ? *normalized : fallback;
+    }
+
+    ZEN_FORCEINLINE bool Vector3f::IsNormalized(const float tolerance) const noexcept
+    {
+        return Math::Abs(LengthSquared() - 1.0f) <= tolerance;
     }
 
     ZEN_FORCEINLINE bool Vector3f::IsNearlyZero(const float absoluteTolerance) const noexcept

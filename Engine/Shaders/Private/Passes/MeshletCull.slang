@@ -79,14 +79,15 @@ struct MeshletCullConstants
     // Masked(アルファテスト)統合:
     uint excludeFlagsMask;   // このビットが立つインスタンスを不可視扱い(シャドウビューが hasMasked を除外し
                              // レガシーシャドウ提出に委ねる。メインビューは 0)
-    uint slotsSrv;           // スロットテーブル(8B {paramOffset, bucketIndex})。masked 分類用
-    uint maskedBucketMask;   // bit b = バケット b は masked(SW/hybrid 分類で常に HW へ強制)
+    uint slotsSrv;           // スロットテーブル(8B {paramOffset, bucketWord})。masked 分類用
+    uint hasMaskedBuckets;   // 1 = masked バケットがある(masked スロットは SW/hybrid 分類で常に HW へ強制)
 
     // 平行投影(orthoLod=1)の視線方向(正規化・ワールド)。透視では cameraPos→中心が視線だが、平行投影は
     // 全クラスタで一定なのでコーンカリングはこれを使う(cameraPos ベースだと画面端で向きが狂い、パンで
     // クラスタが出入りする)。
     float3 viewForward;
-    float pad0;
+    // 1 = TwoSided バケットがある(TwoSided スロットは backface cone で落とさない = 裏から見ても描く)。
+    uint hasTwoSidedBuckets;
 
     float4x4 prevViewProj;   // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
 };
@@ -604,21 +605,23 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             {
                 const float3 axisLocal = float3(axisX, axisY, axisZ) / 127.0;
                 const float3 axisWorld = normalize(TransformDirection(instance, axisLocal));
+                bool backfacing;
                 if (gMeshletCull.orthoLod != 0)
                 {
                     // 平行投影: 視線は全クラスタで一定(meshoptimizer の ortho 形 dot(view, axis) >= cutoff)。
-                    if (dot(gMeshletCull.viewForward, axisWorld) >= float(cutoff) / 127.0)
-                    {
-                        return;
-                    }
+                    backfacing = dot(gMeshletCull.viewForward, axisWorld) >= float(cutoff) / 127.0;
                 }
                 else
                 {
                     const float3 toCenter = centerWorld - gMeshletCull.cameraPos;
-                    if (dot(toCenter, axisWorld) >= (float(cutoff) / 127.0) * length(toCenter) + radiusWorld)
-                    {
-                        return;
-                    }
+                    backfacing = dot(toCenter, axisWorld) >= (float(cutoff) / 127.0) * length(toCenter) + radiusWorld;
+                }
+                // TwoSided スロット(Foliage.md M1)は裏向きでも描く(ラスタは cull None の別 dispatch)。
+                // 判定は裏向きのクラスタだけ = スロットの追加ロードは裏向き かつ TwoSided がシーンにあるときだけ。
+                if (backfacing && !MeshletSlotIsTwoSided(
+                        gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasTwoSidedBuckets))
+                {
+                    return;
                 }
             }
         }
@@ -649,7 +652,7 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 const float projectedRadius = radiusWorld * ResolveLodScale() / distance;
                 // Masked スロットは常に HW(マスク評価はラスタ PS で行う契約。SW/CS では discard 不可)。
                 const bool masked = MeshletSlotIsMasked(
-                    gMeshletCull.slotsSrv, instance, header, gMeshletCull.maskedBucketMask);
+                    gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasMaskedBuckets);
                 RWByteAddressBuffer slotClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.slotClassUav;
                 slotClass.Store(slot * 4, (!masked && projectedRadius < gMeshletCull.swPixelThreshold) ? 1u : 0u);
             }

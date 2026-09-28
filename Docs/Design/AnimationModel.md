@@ -23,8 +23,9 @@
 1. **ロジック=C#、ポーズ評価=エンジン**。AnimBP 型のロジック持ちアニメアセットは作らない。
    理由は Zen 自身の原則(gameplay-scripting-model: engine=契約/C#=ロジック)であり、
    他製品の動向予測を根拠にしない。
-2. **アセット語彙は最小**: AnimClip(+クリップに載る ClipMarker)+ Skeleton(既存)。
-   Montage/Composite/BlendSpace/グラフのアセット化・Retargeter は需要の実証まで作らない。
+2. **アセット語彙は最小**: AnimClip(+クリップに載る ClipMarker)+ Skeleton(既存)+
+   **AnimBlendSpace**(2026-09-27 追加。`AnimBlendSpace.md`)。資産はデータ(座標付きのサンプルの集合)に限り、
+   ロジックを持たせない。Montage/Composite/グラフのアセット化・Retargeter は需要の実証まで作らない。
 3. **C# へ公開するのは Controller/Service 契約**(Component のミューテーションではない):
    ```
    AnimPlaybackHandle Play(Entity entity, in AnimPlayRequest request);
@@ -138,7 +139,7 @@
 ## 5. 非目標(明示)
 
 - AnimBP 型グラフアセット/ステートマシンのアセット化(実証まで)
-- Montage/Composite/BlendSpace の個別アセット型
+- Montage/Composite の個別アセット型(BlendSpace は `AnimBlendSpace.md` で資産化した)
 - Retargeter(必要時は独立対応表として。Skeleton に互換義務を持たせない)
 - モーションマッチング
 - 先回りの SoA/TaskSystem 並列化(計測が要求してから。§2-4 の位相分離が前提整備)

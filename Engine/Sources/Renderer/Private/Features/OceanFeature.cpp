@@ -85,7 +85,7 @@ namespace zen
 		desc.debugName = u8"OceanVertexGenPipeline";
 		_vertexGenPipeline = psoCache.GetOrCreate(desc);
 		_resolvePipeline = _materialShaders.GetOrCreate("zen-ocean-resolve",
-			shaders.GetBytecode("Passes.OceanResolve", "PsOceanResolve"), MaterialVertexPath::VisBufferResolve);
+			shaders.GetBytecode("Passes.OceanResolve", "CsOceanResolve"), MaterialVertexPath::VisBufferResolve);
 		_forwardPipeline = _materialShaders.GetOrCreate("zen-ocean-forward",
 			shaders.GetBytecode("Passes.OceanForward", "PsOceanForward"), MaterialVertexPath::WaterForward);
 		_legacyPipeline = _materialShaders.DefaultPipeline(MaterialVertexPath::Standard);

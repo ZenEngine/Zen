@@ -10,7 +10,8 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 34; // v34: simulation tick(FrameContext.Tick)+ GetGameSeed / CollectEntities / GetEntityStableKey / GetSpawnSerial
+    public const int Version = 35; // v35: ブレンドスペース(AnimPlayBlendSpace / AnimSetBlendParameter)。
+    // v34: v34: simulation tick(FrameContext.Tick)+ GetGameSeed / CollectEntities / GetEntityStableKey / GetSpawnSerial
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -174,6 +175,9 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<int, byte*, float, float, float, uint, uint, int, int> InputInject; // (player, nameUtf8, x, y, z, delayTicks, holdTicks, pressedEvent) → 1 注入 / 0 無い
     public delegate* unmanaged<ulong, int, byte*, byte*, void> RuntimeOperationReply; // (requestId, ok, resultJsonUtf8, errorUtf8)
     public delegate* unmanaged<ulong, byte*, int, int> GetEntityName;           // (entity, outUtf8, capacity) → バイト数(-1 = 無い)
+    // v35: ブレンドスペース(Docs/Design/AnimBlendSpace.md §5)。
+    public delegate* unmanaged<ulong, ulong, ulong, float, int, float, float, int, ulong> AnimPlayBlendSpace; // (entity, low, high, parameter, loop, rate, fade, priority) → handle
+    public delegate* unmanaged<ulong, float, void> AnimSetBlendParameter;                                     // (handle, value)
 }
 
 [StructLayout(LayoutKind.Sequential)]

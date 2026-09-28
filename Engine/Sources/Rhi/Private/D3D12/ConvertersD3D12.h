@@ -263,7 +263,8 @@ namespace zen::rhi::d3d12
 			// 読み取り専用 depth を SRV と同時に読む(readOnly DSV + シェーダ読み)。
 			// DEPTH_STENCIL_READ は depth 専用・GENERIC_READ は SRV/コピー専用で、両方を許すのは
 			// DIRECT_QUEUE_GENERIC_READ(direct キュー限定の全読み取りレイアウト)のみ。
-			// depth に触るパスは全て direct キュー(非 async)なので成立する。
+			// compute キューの読み手は RenderGraph が和集合の compute 互換部分(SrvCompute)へ遷移させるので、
+			// このレイアウトは direct キューでしか使われない(RenderGraph::Compile の readTargetForQueue)。
 			if (has(PipelineAccess::SrvCompute) || has(PipelineAccess::SrvPixel) || has(PipelineAccess::SrvNonPixel))
 			{
 				return D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ;

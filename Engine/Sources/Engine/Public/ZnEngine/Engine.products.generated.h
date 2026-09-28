@@ -2,6 +2,7 @@
 // 再生成: ZenHeaderTool <SourcesRoot>
 #pragma once
 #include <ZnAsset/ProductBlob.h>
+#include <ZnEngine/Assets/Products/AnimBlendSpaceProduct.h>
 #include <ZnEngine/Assets/Products/CurveProduct.h>
 #include <ZnEngine/Assets/Products/EffectProduct.h>
 #include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
@@ -16,6 +17,18 @@
 
 namespace zen
 {
+	template<> struct ProductTraits<::zen::AnimBlendSpaceProduct> final
+	{
+		static constexpr uint32_t kVersion{ 0xDA0A77B0u };
+		static constexpr uint32_t kSize{ 28u };
+		static constexpr uint32_t kTypeKey{ 0x25D25FAFu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::AnimBlendSpaceSample> final
+	{
+		static constexpr uint32_t kVersion{ 0x4C9E0AAEu };
+		static constexpr uint32_t kSize{ 24u };
+		static constexpr uint32_t kTypeKey{ 0x93959B62u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::CurveProduct> final
 	{
 		static constexpr uint32_t kVersion{ 0x9BD75F1Cu };
@@ -36,7 +49,7 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::EffectProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x1613C366u };
+		static constexpr uint32_t kVersion{ 0x097A8F5Du };
 		static constexpr uint32_t kSize{ 88u };
 		static constexpr uint32_t kTypeKey{ 0x487417E2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
@@ -60,7 +73,7 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::EffectProductRenderer> final
 	{
-		static constexpr uint32_t kVersion{ 0x4BF3A0A3u };
+		static constexpr uint32_t kVersion{ 0xD3822C6Cu };
 		static constexpr uint32_t kSize{ 80u };
 		static constexpr uint32_t kTypeKey{ 0xD20B0631u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};

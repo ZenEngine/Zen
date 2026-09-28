@@ -34,41 +34,14 @@ namespace zen
 {
 	namespace
 	{
-		// カーソル UV [0,1] → 近平面(reverse-Z: z=1)のワールド点を逆投影する
-		// (TransformGizmo.cpp / Grid.slang と同じ NaN 回避)。
-		Vector3f NearWorldFromUv(const Matrix44f& invViewProj, float u, float v)
-		{
-			const float ndcX{ u * 2.0f - 1.0f };
-			const float ndcY{ 1.0f - v * 2.0f };
-			float m[16];
-			std::memcpy(m, &invViewProj, sizeof(m));
-			const float hx{ m[0] * ndcX + m[4] * ndcY + m[8] + m[12] };
-			const float hy{ m[1] * ndcX + m[5] * ndcY + m[9] + m[13] };
-			const float hz{ m[2] * ndcX + m[6] * ndcY + m[10] + m[14] };
-			const float hw{ m[3] * ndcX + m[7] * ndcY + m[11] + m[15] };
-			const float invW{ (std::abs(hw) > 1.0e-12f) ? (1.0f / hw) : 0.0f };
-			return Vector3f{ hx * invW, hy * invW, hz * invW };
-		}
-
-		// カーソル UV → ワールドレイ。透視は原点=カメラ・方向=カメラ→近平面点。正射影はレイが平行で、
-		// 近平面はカメラ背後へ張り出している(RenderViewBuilder)ため、近平面点の視軸成分を落として
-		// カメラ平面上の点を原点にする(TransformGizmo::PointerRay と同形)。
+		// カーソル UV → ワールドレイ(ViewRayFromUv。TransformGizmo::PointerRay / TerrainBrush と同じ経路)。
 		void PlacementRayFromUv(const Matrix44f& invViewProj, const CameraState& camera,
 			float u, float v, Vector3f& outOrigin, Vector3f& outDir)
 		{
-			const Vector3f nearWorld{ NearWorldFromUv(invViewProj, u, v) };
-			if (camera.projection == CameraProjection::Orthographic)
-			{
-				const Vector3f forward{ camera.Forward() };
-				const Vector3f offset{ nearWorld - camera.position };
-				outOrigin = camera.position + offset - forward * Vector3f::Dot(offset, forward);
-				outDir = forward;
-				return;
-			}
-			outOrigin = camera.position;
-			const Vector3f dir{ nearWorld - camera.position };
-			const float length{ dir.Length() };
-			outDir = (length > 1.0e-8f) ? dir * (1.0f / length) : Vector3f{ 0.0f, 0.0f, -1.0f };
+			const ViewRay ray{ ViewRayFromUv(invViewProj, camera.position, camera.Forward(),
+				camera.projection == CameraProjection::Orthographic, u, v) };
+			outOrigin = ray.origin;
+			outDir = ray.direction;
 		}
 
 		// レイと接地平面(Y=0)の交差。前方(t>0)のみ true。

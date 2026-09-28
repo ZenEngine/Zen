@@ -144,9 +144,11 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool is
     // quad はヘルパーレーンも同じプリミティブなので、暗黙 ddx/ddy がそのまま正しい微分になる。
     // 入力は**補間頂点法線**(ctx.normalWS)= VisBuffer リゾルブが解析的に出せるのと同じ量にして
     // 両経路の見た目を一致させる(法線マップ由来の分散は cook 側の mip フィルタで別途扱う)。
-    // b/a = クリアコートの量/粗さ(非コートは 0/0)。
-    o.rm = EncodeGBufferRoughnessMetallic(FilterRoughnessGeometric(surface.roughness, ddx(ctx.normalWS), ddy(ctx.normalWS),
-        gSpecularAaStrength), surface.metallic, clearCoat);
+    // b/a = クリアコートの量/粗さ(非コートは 0/0)。コートの粗さにも同じ AA を掛ける(最もちらつきやすい層)。
+    const float3 normalDdx = ddx(ctx.normalWS);
+    const float3 normalDdy = ddy(ctx.normalWS);
+    o.rm = EncodeGBufferRoughnessMetallic(FilterRoughnessGeometric(surface.roughness, normalDdx, normalDdy,
+        gSpecularAaStrength), surface.metallic, FilterClearCoatGeometric(clearCoat, normalDdx, normalDdy, gSpecularAaStrength));
     return o;
 }
 

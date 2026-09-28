@@ -406,9 +406,11 @@ namespace ZenEditor.Ipc
         public Task SendTerrainBrushToolAsync(bool enabled, byte mode, bool canWrite, AssetId layerId, float radius, float hardness,
             float strength, float targetHeight, float heightAlpha, float heightUnit, bool flattenFromStart = true, byte target = 0,
             bool penPressure = false, bool liveSession = false,
-            byte falloff = 0, float buildup = 0.0f, byte shape = 0, float maskRotationRadians = 0.0f, float patternScale = 16.0f) =>
+            byte falloff = 0, float buildup = 0.0f, byte shape = 0, float maskRotationRadians = 0.0f, float patternScale = 16.0f,
+            bool invert = false) =>
             SendAsync(TerrainBrushToolMsgWriter.TypeKey, new TerrainBrushToolMsgWriter
             {
+                Invert = (byte)(invert ? 1 : 0),
                 Enabled = (byte)(enabled ? 1 : 0),
                 Mode = mode,
                 Target = target,

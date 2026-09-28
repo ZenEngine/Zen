@@ -369,9 +369,9 @@ namespace zen
 
 	namespace
 	{
-	/** 形状からボディを 1 個作る共通経路(レイヤ/Sensor/質量/Static 限定の判定はここ 1 箇所)。 */
+	/** 形状からボディを 1 個作る共通経路(レイヤ/Sensor/質量/Static 限定の判定はここ 1 箇所)。publish=false = 追加しない(準備)。 */
 	[[nodiscard]] PhysicsBodyId AddBodyWithShape(JPH::PhysicsSystem& system, physics_impl::CollisionProfileTable& profiles,
-		JPH::RefConst<JPH::Shape> shape, bool staticOnlyShape, const PhysicsBodyDesc& desc)
+		JPH::RefConst<JPH::Shape> shape, bool staticOnlyShape, const PhysicsBodyDesc& desc, const bool publish = true)
 	{
 		if (shape == nullptr)
 		{
@@ -400,8 +400,15 @@ namespace zen
 			settings.mMassPropertiesOverride.mMass = desc.massKg;
 		}
 		JPH::BodyInterface& bodies{ system.GetBodyInterface() };
-		const JPH::BodyID id{ bodies.CreateAndAddBody(settings,
-			desc.activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate) };
+		JPH::BodyID id{};
+		if (publish)
+		{
+			id = bodies.CreateAndAddBody(settings, desc.activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+		}
+		else if (const JPH::Body* body{ bodies.CreateBody(settings) })
+		{
+			id = body->GetID();
+		}
 		if (id.IsInvalid())
 		{
 			ZEN_LOG(LogPhysics, Error, u8"剛体の生成に失敗(maxBodies 超過の可能性)");
@@ -423,6 +430,63 @@ namespace zen
 		// (共有形状は寸法焼き込みをしない=スケールは常にここで掛かる)。
 		return AddBodyWithShape(_impl->system, _impl->profiles, ApplyScale(shared.shape, scale),
 			shared.type == PhysicsShapeType::Mesh || shared.type == PhysicsShapeType::HeightField, desc);
+	}
+
+	PhysicsBodyId PhysicsWorld::CreateBodyUnpublished(PhysicsShapeId shapeId, const Vector3f& scale, const PhysicsBodyDesc& desc)
+	{
+		const auto it{ _impl->shapes.find(shapeId.value) };
+		if (!shapeId.IsValid() || it == _impl->shapes.end())
+		{
+			return PhysicsBodyId{};
+		}
+		const Impl::SharedShape& shared{ it->second };
+		return AddBodyWithShape(_impl->system, _impl->profiles, ApplyScale(shared.shape, scale),
+			shared.type == PhysicsShapeType::Mesh || shared.type == PhysicsShapeType::HeightField, desc, false);
+	}
+
+	void PhysicsWorld::PublishBodies(const Span<const PhysicsBodyId> bodies)
+	{
+		std::vector<JPH::BodyID> ids{};
+		ids.reserve(bodies.size());
+		for (const PhysicsBodyId body : bodies)
+		{
+			if (body.IsValid())
+			{
+				ids.push_back(FromId(body));
+			}
+		}
+		if (ids.empty())
+		{
+			return;
+		}
+		JPH::BodyInterface& bodyInterface{ _impl->system.GetBodyInterface() };
+		const int count{ static_cast<int>(ids.size()) };
+		JPH::BodyInterface::AddState state{ bodyInterface.AddBodiesPrepare(ids.data(), count) };
+		bodyInterface.AddBodiesFinalize(ids.data(), count, state, JPH::EActivation::DontActivate);
+	}
+
+	void PhysicsWorld::DestroyBodies(const Span<const PhysicsBodyId> bodies, const bool published)
+	{
+		std::vector<JPH::BodyID> ids{};
+		ids.reserve(bodies.size());
+		for (const PhysicsBodyId body : bodies)
+		{
+			if (body.IsValid())
+			{
+				ids.push_back(FromId(body));
+			}
+		}
+		if (ids.empty())
+		{
+			return;
+		}
+		JPH::BodyInterface& bodyInterface{ _impl->system.GetBodyInterface() };
+		const int count{ static_cast<int>(ids.size()) };
+		if (published)
+		{
+			bodyInterface.RemoveBodies(ids.data(), count);
+		}
+		bodyInterface.DestroyBodies(ids.data(), count);
 	}
 
 	PhysicsBodyId PhysicsWorld::CreateBody(Span<const PhysicsCompoundPart> parts, const PhysicsBodyDesc& desc)

@@ -10,6 +10,7 @@
 #include <ZnRhi/Rhi.h>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <algorithm>
 
 #include <ZnCore/Strings/String.h>
 #include <ZnJson/JsonDocument.h>
@@ -133,6 +134,7 @@ namespace zen::test
 		{
 			String scope{};
 			String batch{};
+			String pass{}; // scope == "pass" のときの所属パス id(P0..)
 			std::vector<TextureBarrierDump> textures{};
 		};
 
@@ -232,6 +234,7 @@ namespace zen::test
 				BarrierDump parsed{
 					.scope = ReadString(barrier, u8"scope"),
 					.batch = barrier.HasMember(u8"batch") ? ReadString(barrier, u8"batch") : String{},
+					.pass = barrier.HasMember(u8"pass") ? ReadString(barrier, u8"pass") : String{},
 				};
 
 				const JsonValue textures{ barrier.Find(u8"textures") };
@@ -430,6 +433,104 @@ namespace zen::test
 		ASSERT_EQ(handoff->textures.size(), 1);
 		EXPECT_EQ(handoff->textures[0].before, u8"Rtv");
 		EXPECT_EQ(handoff->textures[0].after, u8"SrvCompute");
+	}
+
+	// 同じ版の深度を「async compute の SRV 読み」と「グラフィックスの readOnly DSV」が読む場合: 和集合
+	// (SrvCompute|DsvRead)の D3D12 レイアウトは DIRECT_QUEUE_GENERIC_READ(direct キュー専用)なので、compute キューの
+	// 読み手は和集合のうち compute 互換部分(SrvCompute)へだけ遷移し、後続のグラフィックスの読み手が和集合全体へ
+	// 遷移し直す(旧: compute キューが direct 専用レイアウトのまま読み、GPU-based validation で落ちた = SSAO async)。
+	TEST_F(RenderGraphTest, AsyncComputeReadOfDepthExcludesDirectOnlyReadAccess)
+	{
+		RenderGraph graph{ Device(), Pool() };
+		rhi::TextureDesc depthDesc{};
+		depthDesc.width = 64;
+		depthDesc.height = 64;
+		depthDesc.format = rhi::TextureFormat::D32_Float;
+		depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+		RGTextureHandle depth{ graph.ImportTexture(u8"SharedDepth", ImportedTextureHandle(60), depthDesc,
+			rhi::PipelineAccess::Undefined, rhi::PipelineAccess::Undefined) };
+		RGTextureHandle color{ graph.ImportTexture(u8"SharedColor", ImportedTextureHandle(61), ColorDesc(),
+			rhi::PipelineAccess::Undefined, rhi::PipelineAccess::Undefined) };
+		const RGBufferHandle output{ graph.ImportBuffer(u8"ComputeOutput", ImportedBufferHandle(62), BufferDesc(),
+			rhi::PipelineAccess::Undefined, rhi::PipelineAccess::UavCompute) };
+
+		graph.AddRasterPass<int>(u8"DepthWrite",
+			[&](RasterPassBuilder& builder, int& data)
+			{
+				data = 1;
+				depth = builder.UseDepthTarget(graph.CreateDSV(depth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
+			},
+			[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});
+		graph.AddAsyncComputePass<int>(u8"ComputeReadDepth",
+			[&](ComputePassBuilder& builder, int& data)
+			{
+				data = 2;
+				(void)builder.Read(graph.CreateSRV(depth));
+				(void)builder.Write(output, rhi::PipelineAccess::UavCompute);
+			},
+			[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});
+		graph.AddRasterPass<int>(u8"ReadOnlyDepthTest",
+			[&](RasterPassBuilder& builder, int& data)
+			{
+				data = 3;
+				color = builder.UseColorTarget(graph.CreateRTV(color), rhi::RenderTargetAction::Clear_Store);
+				(void)builder.UseDepthTarget(graph.CreateDSV(depth), rhi::DepthStencilTargetAction::Load_Store, 0.0f,
+					/*readOnly*/ true);
+			},
+			[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});
+
+		graph.Compile();
+		const GraphDump dump{ ParseGraphDump(Export(graph, u8"async_depth_read_subset.json")) };
+
+		// バッチ: 書き(graphics) → async 読み(compute) → readOnly DSV(graphics)。
+		const PassDump* const writePass{ FindPass(dump, u8"DepthWrite") };
+		const PassDump* const computePass{ FindPass(dump, u8"ComputeReadDepth") };
+		const PassDump* const dsvPass{ FindPass(dump, u8"ReadOnlyDepthTest") };
+		ASSERT_NE(writePass, nullptr);
+		ASSERT_NE(computePass, nullptr);
+		ASSERT_NE(dsvPass, nullptr);
+		EXPECT_EQ(writePass->queue, u8"Graphics");
+		EXPECT_EQ(computePass->queue, u8"Compute");
+		EXPECT_EQ(dsvPass->queue, u8"Graphics");
+		ASSERT_NE(writePass->batch, computePass->batch);
+		ASSERT_NE(computePass->batch, dsvPass->batch);
+
+		// 同期 1: compute の読みは、DsvWrite → SrvCompute のハンドオフ遷移(書きのバッチ末尾)の完了を待つ。
+		const BatchDump* const computeBatch{ FindBatch(dump, computePass->batch) };
+		ASSERT_NE(computeBatch, nullptr);
+		EXPECT_NE(std::find(computeBatch->waitsOn.begin(), computeBatch->waitsOn.end(), writePass->batch), computeBatch->waitsOn.end())
+			<< "compute バッチがハンドオフ元のグラフィックスバッチを待たない";
+		// 同期 2: グラフィックス側で和集合(direct 専用レイアウト)へ戻す遷移は、compute の読みの完了を待ってから。
+		const BatchDump* const dsvBatch{ FindBatch(dump, dsvPass->batch) };
+		ASSERT_NE(dsvBatch, nullptr);
+		EXPECT_NE(std::find(dsvBatch->waitsOn.begin(), dsvBatch->waitsOn.end(), computePass->batch), dsvBatch->waitsOn.end())
+			<< "compute が読んでいる間にグラフィックスがレイアウトを変え得る(待機なし)";
+
+		const BarrierDump* const handoff{ FindBarrier(dump, u8"handoff", writePass->batch) };
+		ASSERT_NE(handoff, nullptr);
+		bool depthToCompute{ false };
+		for (const TextureBarrierDump& barrier : handoff->textures)
+		{
+			depthToCompute = depthToCompute || (barrier.before == u8"DsvWrite" && barrier.after == u8"SrvCompute");
+			EXPECT_NE(barrier.after, u8"SrvCompute|DsvRead") << "compute キューの読みが direct 専用の和集合へ遷移している";
+		}
+		EXPECT_TRUE(depthToCompute) << "compute キューの読み手は SrvCompute だけへ遷移する";
+
+		// 遷移位置: 戻しの遷移は readOnly DSV を使うグラフィックスのパス自身に付く(compute キュー側で direct 専用
+		// レイアウトへ遷移しない)。
+		bool backToUnion{ false };
+		for (const BarrierDump& barrier : dump.barriers)
+		{
+			if (barrier.scope != u8"pass" || barrier.pass != dsvPass->id)
+			{
+				continue;
+			}
+			for (const TextureBarrierDump& texture : barrier.textures)
+			{
+				backToUnion = backToUnion || (texture.before == u8"SrvCompute" && texture.after == u8"SrvCompute|DsvRead");
+			}
+		}
+		EXPECT_TRUE(backToUnion) << "後続のグラフィックスの読み手が和集合へ遷移し直す";
 	}
 
 	// **エイリアスのクロスキュー同期**: async compute が最後に使ったトランジェント A のメモリを、

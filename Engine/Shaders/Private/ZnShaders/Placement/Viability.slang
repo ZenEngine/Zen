@@ -191,10 +191,9 @@ uint PlacementLoadGlobalTexel(TerrainWorldDataParams p, uint slot, uint tx, uint
     {
         return 0u;
     }
-    Texture2D<float> tex = (DescriptorHandle<Texture2D<float>>)srv;
     const uint i = tx - gx * kTerrainWorldDataQuadsPerNode;
     const uint j = tz - gz * kTerrainWorldDataQuadsPerNode;
-    const float v = tex.Load(int3(int(i), int(j), 0));
+    const float v = TerrainWorldDataLoad(srv, int(i), int(j)); // ノード層 = Texture2DArray の 1 スライスビュー
     return uint(v * float(maxValue) + 0.5);
 }
 

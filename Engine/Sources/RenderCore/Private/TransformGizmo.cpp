@@ -14,64 +14,20 @@ namespace zen
 		constexpr float kCenterPickPx{ TransformGizmo::kCenterRadius * TransformGizmo::kScreenSizePx + 2.0f };
 		constexpr float kMinFadeForPick{ 0.35f }; // フェードアウト中のハンドルは掴めない
 
-		// 列優先 Matrix44f × (x,y,z,w) の手動乗算(結果 w も返す)。
-		struct Homogeneous final
-		{
-			float x, y, z, w;
-		};
-
-		Homogeneous MultiplyPoint(const Matrix44f& matrix, float x, float y, float z, float w)
-		{
-			float m[16];
-			std::memcpy(m, &matrix, sizeof(m));
-			return Homogeneous{
-				m[0] * x + m[4] * y + m[8] * z + m[12] * w,
-				m[1] * x + m[5] * y + m[9] * z + m[13] * w,
-				m[2] * x + m[6] * y + m[10] * z + m[14] * w,
-				m[3] * x + m[7] * y + m[11] * z + m[15] * w,
-			};
-		}
-
 		// world → viewport px。カメラ背後(w<=0)は false。
 		bool WorldToScreen(const GizmoFrameView& view, const Vector3f& p, float& outX, float& outY)
 		{
-			const Homogeneous clip{ MultiplyPoint(view.viewProj, p.GetX(), p.GetY(), p.GetZ(), 1.0f) };
-			if (clip.w <= 1.0e-6f)
-			{
-				return false;
-			}
-			const float invW{ 1.0f / clip.w };
-			outX = (clip.x * invW * 0.5f + 0.5f) * view.viewportWidth;
-			outY = (0.5f - clip.y * invW * 0.5f) * view.viewportHeight;
-			return true;
+			return ProjectToViewport(view.viewProj, p, view.viewportWidth, view.viewportHeight, outX, outY);
 		}
 
-		// マウス px → ワールドレイ。reverse-Z の近平面(z=1)を逆投影する(Grid.slang と同じ NaN 回避)。
-		// 透視: 原点 = カメラ位置・方向 = カメラ→近平面点。正射影: 原点 = 近平面点(画素ごとに異なる)・
-		// 方向 = 視線(全画素で平行)。正射影でカメラ位置を原点にすると画面端ほどレイが斜めに走り、
-		// ハンドルの当たりとドラッグ拘束が滑る。
+		// マウス px → ワールドレイ(ViewRayFromViewport。正射影でカメラ位置を原点にすると画面端ほど
+		// レイが斜めに走り、ハンドルの当たりとドラッグ拘束が滑る)。
 		void PointerRay(const GizmoFrameView& view, float px, float py, Vector3f& outOrigin, Vector3f& outDir)
 		{
-			const float ndcX{ (px / view.viewportWidth) * 2.0f - 1.0f };
-			const float ndcY{ 1.0f - (py / view.viewportHeight) * 2.0f };
-			const Homogeneous nearH{ MultiplyPoint(view.invViewProj, ndcX, ndcY, 1.0f, 1.0f) };
-			const float invW{ (std::abs(nearH.w) > 1.0e-12f) ? (1.0f / nearH.w) : 0.0f };
-			const Vector3f nearWorld{ nearH.x * invW, nearH.y * invW, nearH.z * invW };
-			if (view.orthographic)
-			{
-				// 正射影の near はカメラ背後へ大きく張り出している(RenderViewBuilder)ため、near 平面点を
-				// そのまま原点にすると視軸方向の巨大な座標で fp32 が量子化される。視軸成分を落として
-				// カメラ平面上の点を原点にする(平行レイなので交差結果は不変)。
-				const Vector3f offset{ nearWorld - view.cameraPos };
-				outOrigin = view.cameraPos + offset
-					- view.cameraForward * Vector3f::Dot(offset, view.cameraForward);
-				outDir = view.cameraForward;
-				return;
-			}
-			outOrigin = view.cameraPos;
-			const Vector3f dir{ nearWorld - view.cameraPos };
-			const float length{ dir.Length() };
-			outDir = (length > 1.0e-8f) ? dir * (1.0f / length) : view.cameraForward;
+			const ViewRay ray{ ViewRayFromViewport(view.invViewProj, view.cameraPos, view.cameraForward,
+				view.orthographic, px, py, view.viewportWidth, view.viewportHeight) };
+			outOrigin = ray.origin;
+			outDir = ray.direction;
 		}
 
 		// 2D の点と線分の距離。
@@ -130,11 +86,6 @@ namespace zen
 			return true;
 		}
 
-		float Saturate(float v)
-		{
-			return (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
-		}
-
 		// 軸まわり angle ラジアンの回転(q = { axis·sin(θ/2), cos(θ/2) })。axis は正規化済み前提。
 		Quaternion QuaternionFromAxisAngle(const Vector3f& axis, float angle)
 		{
@@ -189,15 +140,10 @@ namespace zen
 		frameView.invViewProj = view.UnjitteredViewProj().InverseFast();
 		frameView.viewportWidth = static_cast<float>(view.OutputWidth());  // ヒット判定は出力解像度(マウス座標系)
 		frameView.viewportHeight = static_cast<float>(view.OutputHeight());
-		float m[16];
-		const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
-		std::memcpy(m, &viewToWorld, sizeof(m));
-		frameView.cameraPos = Vector3f{ m[12], m[13], m[14] };
-		// 視線 = viewToWorld の列 2(ビュー +Z のワールド表現)の反転(右手系)。
-		frameView.cameraForward = Vector3f{ -m[8], -m[9], -m[10] }.NormalizedUnsafe();
-		std::memcpy(m, &view.ViewToClip(), sizeof(m));
-		frameView.projScaleY = m[5]; // 列優先の m[1][1] = cot(fovY/2)(正射影は 1/halfHeight)
-		frameView.orthographic = m[11] == 0.0f; // w 行が -z と結合しない = 正射影(GridPass と同じ判定)
+		frameView.cameraPos = view.CameraPosition();
+		frameView.cameraForward = view.CameraForward().NormalizedUnsafe();
+		frameView.projScaleY = view.ProjectionScaleY();
+		frameView.orthographic = view.IsOrthographic();
 		return frameView;
 	}
 
@@ -254,8 +200,8 @@ namespace zen
 			const Vector3f unit{ (i == 0) ? 1.0f : 0.0f, (i == 1) ? 1.0f : 0.0f, (i == 2) ? 1.0f : 0.0f };
 			_axes[i] = localAxes ? _rotation.RotateVector(unit) : unit;
 			const float parallel{ std::abs(Vector3f::Dot(_axes[i], viewDir)) };
-			_axisFade[i] = Saturate((0.995f - parallel) / 0.025f);      // |dot|>0.97 で消え始める
-			_planeFade[i] = Saturate((parallel - 0.08f) / 0.12f);       // 平面/リング(法線=軸)は edge-on で消す
+			_axisFade[i] = Math::Saturate((0.995f - parallel) / 0.025f);      // |dot|>0.97 で消え始める
+			_planeFade[i] = Math::Saturate((parallel - 0.08f) / 0.12f);       // 平面/リング(法線=軸)は edge-on で消す
 		}
 
 		if (!_pointerValid)

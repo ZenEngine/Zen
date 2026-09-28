@@ -3,8 +3,11 @@
 #include <ZnRenderer/GpuSkyAtmosphere.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Vector3.h>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace zen
 {
@@ -17,7 +20,11 @@ namespace zen
 	* スカイ用 PSO 群(LUT 生成 CS ×4 + レイマーチ VS/PS)を所有する。
 	* draw packet は出さないので IRenderFeature ではない(RenderPipeline が LUT パス群と
 	* フルスクリーンパスを積む際にパラメータと PSO を pull する)。
-	* LUT テクスチャ自体は毎フレーム RenderGraph のトランジェントとして生成する(ここでは持たない)。
+	*
+	* LUT のうち**透過率 LUT と多重散乱 LUT は大気の組成だけで決まる**(ビュー・カメラ・太陽の向きに依存しない)ので、
+	* このシーンの永続テクスチャとして持ち、組成が変わったときだけ作り直す(全ビュー・全フレームで共有 = 同じ計算を
+	* 二重にしない)。スカイビュー LUT と空気遠近 LUT はビュー依存なので、ビューごとのトランジェントのまま。
+	* 作り直しの判定と「作れた」の確定は SkyAtmosphereRenderer が行う(確定はグラフの実行後。下の StaticLut* 群)。
 	*/
 	class ZNRENDERER_API SkyAtmosphereFeature final
 	{
@@ -64,6 +71,35 @@ namespace zen
 		[[nodiscard]] rhi::PipelineHandle AerialPerspectiveLutPipeline() const noexcept { return _aerialPerspectiveLutPipeline; }
 		[[nodiscard]] rhi::PipelineHandle RayMarchingPipeline() const noexcept { return _rayMarchingPipeline; }
 
+		//--- ビュー非依存の LUT(透過率 / 多重散乱)の永続テクスチャと作り直しの判定。描画中(シーンは const)に更新する
+		//    キャッシュなので mutable(パラメータ・IsActive など観測できる状態は変えない)---
+
+		/** 永続テクスチャを(まだ無ければ)作る。スカイを描くシーンだけが確保する。 */
+		void EnsureStaticLutTextures() const;
+		[[nodiscard]] rhi::TextureHandle TransmittanceLutTexture() const noexcept { return _transmittanceLut; }
+		[[nodiscard]] rhi::TextureHandle MultiScatteringLutTexture() const noexcept { return _multiScatteringLut; }
+
+		/** 一度でも書き終えたか(= 永続テクスチャが定常状態 SrvCompute にある。未なら import 時の現状態は Undefined)。 */
+		[[nodiscard]] bool StaticLutsInitialized() const noexcept { return _staticLutsInitialized; }
+
+		/**
+		* key(LUT の入力 = ビュー・太陽に依存する欄を除いた定数のバイト列)の LUT が書き終わっているか。
+		* 大気の組成・LUT 解像度・積分設定のどれかが変われば key が変わる。
+		*/
+		[[nodiscard]] bool StaticLutsUpToDate(Span<const std::byte> key) const noexcept;
+
+		/**
+		* key の LUT を積んだことを記録し、世代番号を返す。グラフの実行後(書き込みが実際に行われたとき)に
+		* <see cref="CommitStaticLuts"/> へその世代番号を渡す。実行されずに捨てられたグラフの分は確定しない。
+		*/
+		[[nodiscard]] uint64_t BeginStaticLutBuild(Span<const std::byte> key) const;
+
+		/** 世代 generation の構築が実行された(最新の Begin の世代のときだけ key を確定する)。 */
+		void CommitStaticLuts(uint64_t generation) const noexcept;
+
+		/** 確定した構築の回数(テスト・計測用)。 */
+		[[nodiscard]] uint64_t StaticLutBuildCount() const noexcept { return _staticLutBuildCount; }
+
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _transmittanceLutPipeline{};
@@ -73,5 +109,13 @@ namespace zen
 		rhi::PipelineHandle _rayMarchingPipeline{};
 		SkyAtmosphereParams _params{};
 		bool _active{ false };
+
+		mutable rhi::TextureHandle _transmittanceLut{};
+		mutable rhi::TextureHandle _multiScatteringLut{};
+		mutable std::vector<std::byte> _staticLutKey{};        // 確定済みの LUT の入力(空 = まだ無い)
+		mutable std::vector<std::byte> _pendingStaticLutKey{}; // 積んだが未確定の入力
+		mutable uint64_t _pendingStaticLutGeneration{ 0 };
+		mutable uint64_t _staticLutBuildCount{ 0 };
+		mutable bool _staticLutsInitialized{ false };
 	};
 }

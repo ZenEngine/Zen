@@ -78,32 +78,6 @@ namespace zen
 		outPlanes[4][3] = 1.0e30f;
 	}
 
-	Vector3f CameraPositionFromWorldToView(const Matrix44f& worldToView)
-	{
-		// v_view = R·v_world + t(剛体)より camera = -Rᵀ·t。
-		// 列 0..2 が R の列、列 3 が t。Rᵀ·t は「R の各列と t の内積」。
-		const Vector4f translation{ worldToView.GetColumn(3) };
-		const auto dotWithTranslation = [&translation](const Vector4f& column) noexcept
-		{
-			return column.GetX() * translation.GetX()
-				+ column.GetY() * translation.GetY()
-				+ column.GetZ() * translation.GetZ();
-		};
-		return Vector3f{
-			-dotWithTranslation(worldToView.GetColumn(0)),
-			-dotWithTranslation(worldToView.GetColumn(1)),
-			-dotWithTranslation(worldToView.GetColumn(2)) };
-	}
-
-	Vector3f CameraForwardFromWorldToView(const Matrix44f& worldToView)
-	{
-		// R の行 2(= 各列の z 成分)がビュー +Z 軸のワールド表現。右手系の視線は -Z。
-		return Vector3f{
-			-worldToView.GetColumn(0).GetZ(),
-			-worldToView.GetColumn(1).GetZ(),
-			-worldToView.GetColumn(2).GetZ() };
-	}
-
 	MeshletCullPass::MeshletCullPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
@@ -231,10 +205,11 @@ namespace zen
 		base.lodPixelThreshold = view.lodPixelThreshold;
 		base.swPixelThreshold = hybridClassify ? view.swPixelThreshold : 0.0f;
 		// Masked 統合: 除外フラグ(シャドウビュー = hasMasked 除外)と、SW/hybrid 分類の HW 強制用の
-		// スロットテーブル/バケット集合。masked が無ければ mask=0 で全分岐が消える。
+		// スロットテーブル。masked が無ければ hasMaskedBuckets=0 でスロットを読まない。
 		base.excludeFlagsMask = view.excludeFlagsMask;
 		base.slotsSrv = scene.SlotsSrv();
-		base.maskedBucketMask = scene.MaskedBucketMask();
+		base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
+		base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u; // TwoSided スロットはコーンで落とさない
 		base.orthoLod = view.orthoLod ? 1u : 0u;             // シャドウカスケード/正射影ビュー = 距離不変 LOD
 		base.viewForward = view.viewForward;                  // 平行投影のコーンカリング視線
 		base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u; // シャドウ = コーン無効(片面キャスター)
@@ -592,7 +567,8 @@ namespace zen
 			base.lodPixelThreshold = view.lodPixelThreshold;
 			base.excludeFlagsMask = view.excludeFlagsMask;
 			base.slotsSrv = scene.SlotsSrv();
-			base.maskedBucketMask = scene.MaskedBucketMask();
+			base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
+			base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u;
 			base.orthoLod = view.orthoLod ? 1u : 0u;
 			base.viewForward = view.viewForward;
 			base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u;

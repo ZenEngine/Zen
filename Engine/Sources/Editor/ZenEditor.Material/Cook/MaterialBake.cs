@@ -93,8 +93,9 @@ namespace ZenEditor.Material.Cook
         // MeshMaterial.slang(テンプレート)へ差し込む PS エントリ。C++ MaterialShaderCache が PSO 化する。
         public const string PixelEntryPoint = "PsMaterial";
 
-        // VisBuffer マテリアルリゾルブのエントリ(VisBufferResolve テンプレートへ同じ GeneratedMaterial を差し込む)。
-        public const string ResolveEntryPoint = "PsMaterialResolve";
+        // VisBuffer マテリアルリゾルブのエントリ(VisBufferResolve テンプレートへ同じ GeneratedMaterial を差し込む。
+        // **コンピュート**: エンジンの分類 CS が詰めた quad リストをバケット毎 DispatchIndirect で回す)。
+        public const string ResolveEntryPoint = "CsMaterialResolve";
 
         // シャドウ depth 用エントリ(Masked のみ。MeshMaterialShadowPixelStage = マスク評価+discard)。
         public const string ShadowEntryPoint = "PsMaterialShadow";
@@ -119,7 +120,9 @@ namespace ZenEditor.Material.Cook
 
         // 生成ソース+エントリ → DXIL のメモ。同じ親から作られたインスタンスを複数焼くとき、
         // 生成ソースは全て同一(パラメータ値はソースに焼かれない)なので slangc 起動が 1 回で済む。
-        private static readonly ConcurrentDictionary<(string Source, string Entry), byte[]> ShaderCache = new();
+        // L1(プロセス内)。キーに SharedCacheStamp(シェーダモジュール+コンパイラの内容)を含める = ZnShaders を編集して
+        // stamp が変わったら旧 DXIL を返さない(Include 依存の変更をシェーダキャッシュ全層へ反映する。2026-09-27 監査)。
+        private static readonly ConcurrentDictionary<(string Stamp, string Source, string Entry), byte[]> ShaderCache = new();
 
         /// <summary>グラフを焼く。失敗時は <paramref name="errors"/> にエラーを詰めて false。</summary>
         public static bool TryBake(
@@ -239,7 +242,7 @@ namespace ZenEditor.Material.Cook
             byte[]? resolveDxil = CompileCached(ComposeResolveShaderSource(compiled), ResolveEntryPoint, out string resolveLog);
             if (resolveDxil == null)
             {
-                errors = new[] { $"Material resolve PS のコンパイルに失敗: {resolveLog}" };
+                errors = new[] { $"Material resolve CS のコンパイルに失敗: {resolveLog}" };
                 return false;
             }
             // シャドウ depth / VisBuffer マスクラスタ用 PS は Masked のときだけ焼く
@@ -532,8 +535,23 @@ namespace ZenEditor.Material.Cook
         }
 
         private static byte[]? CompileCached(string source, string entryPoint, out string log)
+            => CompileCached(source, entryPoint, MaterialCooker.SharedCacheStamp, out log);
+
+        /// <summary>
+        /// テスト/ツール用の継ぎ目: 生成済み compile 結果のピクセルシェーダを、指定 stamp のキャッシュ鍵で取得する。
+        /// (「L1 を温めてから stamp だけ変えて旧 DXIL が返らない」を直接検証するため。)
+        /// </summary>
+        public static byte[]? CompilePixelShaderCached(SlangCompileResult compiled, string stamp, out string log)
+            => CompileCached(ComposePixelShaderSource(compiled), PixelEntryPoint, stamp, out log);
+
+        /// <summary>
+        /// 中間キャッシュ(DXIL)の鍵 = この中間生成物に影響する入力すべて: 生成ソース(グラフ由来)+ エントリ +
+        /// stamp(シェーダモジュール群+コンパイラ+cook 実装)。外側の再 cook 判定(BuildKey)に依存しない —
+        /// 外側が再 cook を要求しても内側が古い結果を返せば意味がない(2026-09-27 監査)。L1/L2 とも同じ鍵。
+        /// </summary>
+        private static byte[]? CompileCached(string source, string entryPoint, string stamp, out string log)
         {
-            if (ShaderCache.TryGetValue((source, entryPoint), out byte[]? cached))
+            if (ShaderCache.TryGetValue((stamp, source, entryPoint), out byte[]? cached))
             {
                 log = string.Empty;
                 return cached;
@@ -542,13 +560,13 @@ namespace ZenEditor.Material.Cook
             // 「コンパイラ/ZnShaders 内容(SharedCacheStamp)+ エントリ + 生成ソース」の内容アドレス。
             // プロセスを跨いでも(エディタ再起動・親編集での全インスタンス再 cook でも)
             // 実 slangc 起動は distinct なソースの数だけ = cook コストがインスタンス数に比例しない。
-            string? diskPath = DiskCachePath(source, entryPoint);
+            string? diskPath = DiskCachePath(source, entryPoint, stamp);
             if (diskPath != null && File.Exists(diskPath))
             {
                 try
                 {
                     byte[] fromDisk = File.ReadAllBytes(diskPath);
-                    ShaderCache[(source, entryPoint)] = fromDisk;
+                    ShaderCache[(stamp, source, entryPoint)] = fromDisk;
                     log = string.Empty;
                     return fromDisk;
                 }
@@ -560,7 +578,7 @@ namespace ZenEditor.Material.Cook
             byte[]? dxil = new MaterialPixelShaderCompiler().Compile(source, entryPoint, out log);
             if (dxil != null)
             {
-                ShaderCache[(source, entryPoint)] = dxil;
+                ShaderCache[(stamp, source, entryPoint)] = dxil;
                 if (diskPath != null)
                 {
                     WriteDiskCache(diskPath, dxil);
@@ -573,14 +591,13 @@ namespace ZenEditor.Material.Cook
         /// ディスクキャッシュのパス(2 文字シャーディング。DerivedDataCache と同じ規約)。
         /// EditorPaths 未構成(単体テスト等)や SharedCacheStamp 不明はキャッシュ無効(null)。
         /// </summary>
-        private static string? DiskCachePath(string source, string entryPoint)
+        private static string? DiskCachePath(string source, string entryPoint, string stamp)
         {
             // EditorPaths 未構成(ヘッドレス単体テスト等)は相対パスへ漏らさずメモリキャッシュのみにする。
             if (string.IsNullOrEmpty(ZenEditor.Core.EditorPaths.EngineDir) && !ZenEditor.Core.EditorPaths.HasProject)
             {
                 return null;
             }
-            string stamp = MaterialCooker.SharedCacheStamp;
             if (stamp == "unavailable")
             {
                 return null; // コンパイラ環境が特定できない = キーが立たない
@@ -763,8 +780,9 @@ namespace ZenEditor.Material.Cook
         }
 
         /// <summary>
-        /// 同じ生成マテリアルを VisBufferResolve テンプレートへ差し込んだリゾルブ PS ソースを組み立てる
-        /// (VisBuffer をデコードしてインターポラントを復元し、同一の evalSurface で G-Buffer を書く)。
+        /// 同じ生成マテリアルを VisBufferResolve テンプレートへ差し込んだリゾルブ CS ソースを組み立てる
+        /// (VisBuffer をデコードしてインターポラントを復元し、同一の evalSurface で G-Buffer を UAV で書く)。
+        /// numthreads はテンプレートの kVisBufferResolveGroupSize(64 = 16 quad。コンピュート微分の 1D quad 配置)と一致させる。
         /// </summary>
         private static string ComposeResolveShaderSource(SlangCompileResult compiled)
         {
@@ -772,10 +790,11 @@ namespace ZenEditor.Material.Cook
             sb.AppendLine("import ZnShaders.Shading.VisBufferResolve;");
             sb.Append(compiled.Source);
             sb.AppendLine();
-            sb.AppendLine("[shader(\"pixel\")]");
-            sb.AppendLine($"GBufferOut {ResolveEntryPoint}(VisBufferResolveVsOut input)");
+            sb.AppendLine("[numthreads(64, 1, 1)]");
+            sb.AppendLine("[shader(\"compute\")]");
+            sb.AppendLine($"void {ResolveEntryPoint}(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)");
             sb.AppendLine("{");
-            sb.AppendLine($"    return VisBufferResolvePixelStage<{compiled.MaterialTypeName}>(input);");
+            sb.AppendLine($"    VisBufferResolveComputeStage<{compiled.MaterialTypeName}>(groupId.x, groupThreadId.x);");
             sb.AppendLine("}");
             return sb.ToString();
         }

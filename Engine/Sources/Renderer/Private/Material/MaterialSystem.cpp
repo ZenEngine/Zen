@@ -169,7 +169,8 @@ namespace zen
 		{
 			return rhi::InvalidBindlessIndex;
 		}
-		(void)builder.Read(ref.handle, kSteadyAccess);
+		// async compute のパスはコンピュートキュー互換のアクセスしか宣言できない(定常マスクの SrvPixel が非互換)。
+		(void)builder.Read(ref.handle, builder.IsAsyncCompute() ? rhi::PipelineAccess::SrvCompute : kSteadyAccess);
 		return ref.srvIndex;
 	}
 }

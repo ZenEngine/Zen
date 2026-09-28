@@ -58,7 +58,7 @@ namespace zen
 		// 地形 resolve PS(エンジン組み込み)。MaterialShaderCache のキー空間に固定ハッシュで登録する
 		// (同一 PSO はバケットへ dedupe される=1 バケット消費)。
 		_resolvePipeline = _materialShaders.GetOrCreate("zen-terrain-resolve",
-			shaders.GetBytecode("Passes.TerrainResolve", "PsTerrainResolve"), MaterialVertexPath::VisBufferResolve);
+			shaders.GetBytecode("Passes.TerrainResolve", "CsTerrainResolve"), MaterialVertexPath::VisBufferResolve);
 		// レガシー G-Buffer 経路の PSO(MeshletPathSupported が pipeline の有効性を要求する)。VisBuffer 無効時は
 		// 共有トポロジのダミー頂点(全部 0)が退化三角形として描かれる=何も出ない。
 		_legacyPipeline = _materialShaders.DefaultPipeline(MaterialVertexPath::Standard);
@@ -117,6 +117,21 @@ namespace zen
 		}
 		BuildTerrainCutGrid(MakeCutParams(instance), instance.cutGrid);
 		return _instances.emplace(std::move(instance));
+	}
+
+	TerrainHandle TerrainFeature::Acquire(TerrainGenerationRef hold, const Matrix44f& transform,
+		const uint32_t pickingId, const float lodDistanceScale)
+	{
+		if (!hold)
+		{
+			return TerrainHandle{};
+		}
+		const TerrainHandle handle{ Acquire(*hold.Get(), transform, pickingId, lodDistanceScale) };
+		if (TerrainInstance* instance{ _instances.get(handle) })
+		{
+			instance->hold = std::move(hold);
+		}
+		return handle;
 	}
 
 	void TerrainFeature::SetTransform(const TerrainHandle handle, const Matrix44f& transform)
@@ -192,6 +207,7 @@ namespace zen
 			instance.cutNodes.clear();
 			instance.cutGrid = TerrainCutGrid{};
 			instance.terrain = nullptr;
+			instance.hold.Reset();
 		}
 	}
 

@@ -61,7 +61,8 @@ namespace zen
 		return GBufferOutput{ pass.baseColor, pass.normal, pass.rm, pass.depth };
 	}
 
-	void AddGBufferDrawPass(RenderGraph& graph, const GBufferOutput& targets, Span<const DrawPacket> packets)
+	void AddGBufferDrawPass(RenderGraph& graph, const GBufferOutput& targets, Span<const DrawPacket> packets,
+		const bool clearTargets)
 	{
 		if (packets.empty())
 		{
@@ -75,11 +76,13 @@ namespace zen
 			u8"GBufferLegacy",
 			[&](RasterPassBuilder& builder, GBufferDrawPassData& passData)
 			{
-				// 既存ターゲットへの追記(Load): VisBuffer リゾルブ済みの G-Buffer に、非メッシュレットの
-				// レガシー描画を通常の depth test で上書き合成する。
-				builder.UseColorTarget(graph.CreateRTV(targets.baseColor), rhi::RenderTargetAction::Load_Store);
-				builder.UseColorTarget(graph.CreateRTV(targets.normal), rhi::RenderTargetAction::Load_Store);
-				builder.UseColorTarget(graph.CreateRTV(targets.rm), rhi::RenderTargetAction::Load_Store);
+				// 既存ターゲットへの追記(Load)またはクリア: 非メッシュレットのレガシー描画を VisBuffer の深度に対する
+				// 通常の depth test で合成する(リゾルブの前に描く場合はクリア = リゾルブが残りの画素を書く)。
+				const rhi::RenderTargetAction action{ clearTargets
+					? rhi::RenderTargetAction::Clear_Store : rhi::RenderTargetAction::Load_Store };
+				builder.UseColorTarget(graph.CreateRTV(targets.baseColor), action);
+				builder.UseColorTarget(graph.CreateRTV(targets.normal), action);
+				builder.UseColorTarget(graph.CreateRTV(targets.rm), action);
 				builder.UseDepthTarget(graph.CreateDSV(targets.depth), rhi::DepthStencilTargetAction::Load_Store, 0.0f);
 				passData.packets = packets;
 			},

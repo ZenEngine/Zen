@@ -18,14 +18,19 @@ namespace zen
 	struct MeshletCullOutputs;
 	struct VisBufferOutput;
 
+	/** r.VisBuffer.ResolveAsync: コンピュートリゾルブ(分類 + バケット毎 dispatch)を async compute キューで回すか。 */
+	[[nodiscard]] ZNRENDERER_API bool VisBufferResolveAsyncEnabled();
+
 	/**
-	* VisBuffer のマテリアルリゾルブ: VisBuffer をデコードし、三角形再フェッチ+透視補正バリセントリックで
-	* インターポラントを復元、マテリアルを評価して G-Buffer MRT へ書く。
+	* VisBuffer のマテリアルリゾルブ(**コンピュート**): VisBuffer をデコードし、三角形再フェッチ+透視補正
+	* バリセントリックでインターポラントを復元、マテリアルを評価して G-Buffer へ UAV で書く。
 	*
-	* **マテリアル実行の範囲限定**: 分類 CS が 8x8px タイルごとの「存在バケット」ビットマスクを書き、
-	* バケットごとの draw はタイルクアッドの DrawInstanced(VS がマスクを読み、不要タイルを NaN で棄却)。
-	* PS 側もバケット早期棄却(最小ロード)を持つ = タイル内のバケット混在は画素単位で解決する。
-	* 出典: REAC 2025 Capcom p33-35(シェーダ分類マスク+NaN quad kill)/ Nanite の material tiles と同思想。
+	* **画素圧縮 + シェーダ毎 DispatchIndirect**: 分類 CS(Passes/VisBufferResolveBin.slang)が 128×128px タイル
+	* 単位で同じバケット(= 同じリゾルブシェーダ)の 2×2 quad を詰めたリストと、バケットごとの DispatchIndirect
+	* 引数を作る。リゾルブはバケットごとに 1 回の DispatchIndirect(1 グループ = 64 レーン = 16 quad が満杯)。
+	* quad 単位なのは暗黙微分(グラフで加工した UV の Sample)を SM 6.6 のコンピュート微分で保つため
+	* (VisBufferResolve.slang 冒頭)。旧来の「8x8 タイルクアッド × バケット数の draw + PS の discard」は
+	* 混在タイルで他バケットの画素ぶん PS が空回りしていた。
 	*
 	* 出力は AddGBufferPass と同じ GBufferOutput 契約(深度は VisBuffer ラスタのものを通す)なので、
 	* SSAO/ライティング以降は無変更で動く。
@@ -39,31 +44,59 @@ namespace zen
 		VisBufferResolvePass(const VisBufferResolvePass&) = delete;
 		VisBufferResolvePass& operator=(const VisBufferResolvePass&) = delete;
 
+		/**
+		* リゾルブの書き先 G-Buffer(RT | SRV | UAV。深度は VisBuffer ラスタのもの)を作る。clear = RTV で 0 クリアするパスを積む
+		* (背景 = リゾルブが書かない画素の値。レガシー描画が先に Clear_Store で描くなら false)。リゾルブは UAV で覆われた画素だけ書く。
+		* 初期化を RTV クリアにするのは、RT 兼 UAV の資源を最初に UAV で書くと旧デバッグ層(inbox D3D12)が ERROR 1422 を出すため。
+		*/
+		[[nodiscard]] GBufferOutput CreateTargets(RenderGraph& graph, uint32_t width, uint32_t height,
+			const VisBufferOutput& visBuffer, bool clear = true) const;
+
+		/**
+		* レガシー描画(非メッシュレットの G-Buffer ラスタ)の**前**の深度を写す。レガシー描画(と二相の相2)の後に
+		* AddLegacyMaskPass がこれと現在の深度を比べ、レガシーが勝った画素のマスクへ書き換える(= レガシー描画を
+		* リゾルブより先に置ける = リゾルブの後ろにグラフィックスの G-Buffer 書き込みが残らず、async compute で
+		* シャドウと重ねられる)。
+		*/
+		[[nodiscard]] RGTextureHandle AddCaptureDepthPass(RenderGraph& graph, uint32_t width, uint32_t height,
+			RGTextureHandle depth) const;
+
+		/**
+		* レガシー描画(と二相の相2)の後: captured(AddCaptureDepthPass の結果)と現在の深度を比べ、レガシーが勝った画素の
+		* マスクへ in-place で書き換えて返す。phase2Payload = 二相の相2 専用 payload(相2 がレガシーの手前で勝った画素は
+		* 深度が変わってもリゾルブ対象。無効 = 相2 なし)。**async スコープの外で呼ぶ**こと: 深度の読み合併は
+		* readOnly DSV を含むと direct キュー専用レイアウトになり、compute キューからは読めない。
+		*/
+		[[nodiscard]] RGTextureHandle AddLegacyMaskPass(RenderGraph& graph, uint32_t width, uint32_t height,
+			RGTextureHandle depth, RGTextureHandle captured, RGTextureHandle phase2Payload = {}) const;
+
+		/**
+		* 分類 + バケット毎のリゾルブ dispatch を target へ積む(リゾルブ対象の画素だけ書く = 背景とレガシー画素は触らない)。
+		* legacyMask = AddLegacyMaskPass の結果(無効 = レガシー描画なし)。visBuffer は最終状態(相1 + 相2 合流済み)。
+		* async compute にするかは呼び出し側の RenderGraph::AsyncComputeScope が決める(このパスのアクセスは全て
+		* コンピュートキュー互換 = 深度は読まない)。
+		*/
+		void AddResolvePasses(
+			RenderGraph& graph, uint32_t width, uint32_t height,
+			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
+			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
+			float timeSeconds, const GBufferOutput& target, RGTextureHandle legacyMask);
+
+		/** CreateTargets(クリア)+ AddResolvePasses(レガシー無し)。 */
 		[[nodiscard]] GBufferOutput AddPass(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
 			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 			float timeSeconds = 0.0f);
 
-		/**
-		* インターリーブ順(相1リゾルブ→レガシー→相2)の相2リゾルブ: 既存 G-Buffer(target)へ
-		* **Load_Store で追記**する。visBuffer は相2 直前に payload クリア済み(AddAppendPass の
-		* clearPayload)前提 = payload が残る画素は相2 で深度勝ちした画素だけなので、上書きが正しい。
-		*/
-		void AddAppendPass(
-			RenderGraph& graph, uint32_t width, uint32_t height,
-			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
-			float timeSeconds, const GBufferOutput& target);
-
 	private:
-		GBufferOutput AddPassInternal(
-			RenderGraph& graph, uint32_t width, uint32_t height,
-			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
-			float timeSeconds, const GBufferOutput* appendTarget);
-
 		rhi::Device& _device;
-		rhi::PipelineHandle _classifyPipeline{}; // CsVisBufferClassify(タイル×バケットのビットマスク生成)
+		rhi::PipelineHandle _clearPipeline{};        // CsResolveBinClear
+		rhi::PipelineHandle _captureDepthPipeline{}; // CsResolveBinCaptureDepth
+		rhi::PipelineHandle _markLegacyPipeline{};   // CsResolveBinMarkLegacy
+		rhi::PipelineHandle _countPipeline{};        // CsResolveBinCount
+		rhi::PipelineHandle _scanTilesPipeline{};    // CsResolveBinScanTiles
+		rhi::PipelineHandle _scanBucketsPipeline{};  // CsResolveBinScanBuckets
+		rhi::PipelineHandle _scatterPipeline{};      // CsResolveBinScatter
 	};
 }

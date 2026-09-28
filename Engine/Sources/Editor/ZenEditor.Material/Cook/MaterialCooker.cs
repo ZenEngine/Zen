@@ -29,12 +29,65 @@ namespace ZenEditor.Material.Cook
         // CacheStamp = 変換閉包の Tool Manifest ハッシュ(ComputeCacheStamp)。手動版号は無い —
         // v1〜v12 時代の手動 bump とその上げ忘れ事故(旧 DXIL とのデータ契約ズレで法線/UV 破綻・
         // GPU クラッシュ等)の履歴と教訓は AssetSystemV2_SerializationReview.md 追記(2026-07-31)を参照。
-        public override string CacheStamp => s_cacheStamp.Value;
+        public override string CacheStamp => SharedCacheStamp;
 
         /// <summary>インスタンス cooker が自分の版へ合成するための共有スタンプ(親の焼き工程の版)。</summary>
-        internal static string SharedCacheStamp => s_cacheStamp.Value;
+        internal static string SharedCacheStamp => GetCacheStamp();
 
-        private static readonly Lazy<string> s_cacheStamp = new(ComputeCacheStamp);
+        /// <summary>テスト用の継ぎ目: 中間キャッシュ(DXIL)を指定 stamp の鍵で引く(MaterialBake は internal)。</summary>
+        public static byte[]? CompilePixelShaderCached(ZenEditor.Material.Compiler.SlangCompileResult compiled, string stamp, out string log)
+            => MaterialBake.CompilePixelShaderCached(compiled, stamp, out log);
+
+        // スタンプはプロセス寿命で固定しない: エディタ常駐中に ZnShaders/*.slang を編集しても再 cook されない事故を防ぐ
+        // (2026-09-27 監査)。シェーダソース+コンパイラの「署名」(パス/サイズ/更新時刻)が変わったときだけ内容を読み直す。
+        private static readonly object s_stampGate = new();
+        private static string? s_stampSignature;
+        private static string? s_stamp;
+
+        private static string GetCacheStamp()
+        {
+            string signature = ComputeShaderSourceSignature(SlangValidator.FindShaderSourceDirectory(), SlangValidator.FindShaderCompiler());
+            lock (s_stampGate)
+            {
+                if (s_stamp != null && s_stampSignature == signature)
+                {
+                    return s_stamp;
+                }
+            }
+            string stamp = ComputeCacheStamp();
+            lock (s_stampGate)
+            {
+                s_stampSignature = signature;
+                s_stamp = stamp;
+                return stamp;
+            }
+        }
+
+        /// <summary>
+        /// シェーダモジュール群+コンパイラの署名(相対パス・サイズ・更新時刻)。内容は読まない(stat だけ)ので毎 cook 呼べる。
+        /// 変われば <see cref="ComputeCacheStamp"/>(内容ハッシュ)を取り直す。
+        /// </summary>
+        public static string ComputeShaderSourceSignature(string? shaderSourceDirectory, string? compilerPath)
+        {
+            var hash = AssetHash.CreateIncremental();
+            string? modulesDirectory = shaderSourceDirectory != null ? Path.Combine(shaderSourceDirectory, "ZnShaders") : null;
+            if (modulesDirectory != null && Directory.Exists(modulesDirectory))
+            {
+                foreach (string file in Directory.EnumerateFiles(modulesDirectory, "*.slang", SearchOption.AllDirectories)
+                    .OrderBy(f => Path.GetRelativePath(modulesDirectory, f), StringComparer.Ordinal))
+                {
+                    var info = new FileInfo(file);
+                    hash.Append(Encoding.UTF8.GetBytes(
+                        $"{Path.GetRelativePath(modulesDirectory, file).Replace('\\', '/')}|{info.Length}|{info.LastWriteTimeUtc.Ticks}\n"));
+                }
+            }
+            if (compilerPath != null && File.Exists(compilerPath))
+            {
+                var tool = new FileInfo(compilerPath);
+                hash.Append(Encoding.UTF8.GetBytes($"tool|{tool.Length}|{tool.LastWriteTimeUtc.Ticks}\n"));
+            }
+            return hash.ToHex();
+        }
 
         private static string ComputeCacheStamp()
         {

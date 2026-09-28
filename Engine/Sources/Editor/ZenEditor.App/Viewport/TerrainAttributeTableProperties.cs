@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.ComponentModel;
+using ZenEditor.Reflection.Config;
 using ZenEditor.Terrain;
 
 namespace ZenEditor.App.Viewport
@@ -10,10 +11,12 @@ namespace ZenEditor.App.Viewport
     /// </summary>
     public sealed class TerrainAttributeTableProperties
     {
-        public const string CategoryName = "属性";
+        // 節の見出しが「属性(プロジェクト共通)」なので、カテゴリ / 配列名で「属性」を繰り返さない。
+        public const string CategoryName = "ペイントスロット 0..3";
 
         [Category(CategoryName)]
-        [DisplayName("属性")]
+        [DisplayName("一覧")]
+        [TitleProperty(nameof(TerrainAttribute.Name))] // 要素見出し = [i] 名前
         [Description("名前 / 型(Weight = 重み, Id = カテゴリ, Vector2 = 方向 2 スロット)/ スロット 0..3 / 既定値。名前は一意、スロットは重ならないこと")]
         public List<TerrainAttribute> Attributes { get; set; } = new();
 

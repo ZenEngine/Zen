@@ -177,13 +177,12 @@ namespace zen
 		// 2D 配置はヒットテスト(viewport client)と共有の純関数が単一の真実。
 		// ワールド軸のビュー空間像 = WorldToView 回転部の列 i(列優先格納)。
 		// カメラは右手系 -Z 前方なので、ビュー空間 z > 0 が「手前(視点側)」。
-		float m[16];
-		std::memcpy(m, &view.WorldToView(), sizeof(m));
-		const Vector3f axisView[3]{
-			Vector3f{ m[0], m[1], m[2] },
-			Vector3f{ m[4], m[5], m[6] },
-			Vector3f{ m[8], m[9], m[10] },
+		const auto columnXyz = [&view](const int32_t i) noexcept
+		{
+			const Vector4f c{ view.WorldToView().GetColumn(i) };
+			return Vector3f{ c.GetX(), c.GetY(), c.GetZ() };
 		};
+		const Vector3f axisView[3]{ columnXyz(0), columnXyz(1), columnXyz(2) };
 		const ViewAxesLayout layout{ ComputeViewAxesLayout(axisView, width, height) };
 		if (!layout.valid)
 		{

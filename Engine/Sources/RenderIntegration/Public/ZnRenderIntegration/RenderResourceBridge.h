@@ -1,6 +1,10 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding(結線レコード)
+#include <ZnRenderer/TerrainGenerationRef.h> // 地形世代の保持ハンドル(HoldTerrain)
+#include <ZnRenderer/RenderAssetKey.h>        // 準備中の地形ジョブのキー
+#include <ZnCore/Tasks/TaskSystem.h>          // TaskHandle(地形 bulk 読みのワーカージョブ)
+#include <unordered_map>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Containers/Span.h>
@@ -73,6 +77,29 @@ namespace zen
 		*/
 		[[nodiscard]] const TerrainRenderResource* ResolveTerrain(const ResTerrain& terrain);
 		/**
+		* 地形 GPU 実体の **非同期の準備**(ResourceGenerationSwap.md §2.2)。bulk 読み(全ノードの高さ/ID/WorldData)を
+		* ワーカーで行い、完了後の呼び出しでメインスレッドが GPU 実体を作る(テクスチャ生成 + upload の enqueue = RHI は
+		* メインスレッドから)。冪等(毎フレーム呼んでよい)。常駐済み = Ready。置き換え済みの世代 / 生成失敗 = Failed。
+		* TaskSystem が無ければ同期(ResolveTerrain と同じ)。
+		*/
+		enum class TerrainPrepareResult : uint8_t { Preparing, Ready, Failed };
+		[[nodiscard]] TerrainPrepareResult PrepareTerrain(const ResTerrain& terrain);
+		/** 準備中/準備済みのジョブを捨てる(採用されなかった世代)。走っているワーカーは安全に終わる(ジョブが資産をピンする)。 */
+		void DiscardTerrainPrepare(const ResTerrain& terrain);
+		/** bulk 読みのワーカー(null = 同期)。EngineLoop が注入する。 */
+		void SetTaskSystem(TaskSystem* tasks) noexcept { _tasks = tasks; }
+		/**
+		* 常駐中の地形 GPU 実体を **参照するだけ**(無ければ nullptr。生成も bulk 読みもしない)。世代の確認・状態の問い合わせ・
+		* 「binder がもう解決したか」の判定はこちら。ResolveTerrain(生成)は資産を所有する binder の Sync だけが呼ぶ。
+		*/
+		[[nodiscard]] const TerrainRenderResource* FindTerrain(const ResTerrain& terrain) const noexcept;
+		/**
+		* 地形 GPU 実体を保持する(ResourceGenerationSwap.md §2.6)。resource は Resolve/Find の戻り値。保持している間
+		* その世代は破棄されない。使う側(TerrainFeature インスタンス / 編集セッション / 植生の結線)は生ポインタでなく
+		* これを持つ。所有外なら空。
+		*/
+		[[nodiscard]] TerrainGenerationRef HoldTerrain(const TerrainRenderResource& resource);
+		/**
 		* 常駐中の地形実体 1 ノードの WorldData u8 層(スロット 4..15)を上書きする(エディタの WorldData ペイント。
 		* ProceduralLandscape.md §13.5)。resource = ResolveTerrain の戻り値。所有外は false。
 		*/
@@ -91,9 +118,14 @@ namespace zen
 		bool InvalidateMesh(const Guid& guid);
 		bool InvalidateSkinnedMesh(const Guid& guid);
 		/**
-		* 地形の全世代 retire。retire 直前に(全シーンの bridge が登録した)リスナーが保持者を手放す:
-		* TerrainFeature::ReleaseAllFor / 編集セッション・侵食ベイクの End。旧実体は描画フレーム末尾
-		* (RenderSystem::EndRenderFrame)で破棄される。
+		* 地形の reload: 常駐中の全世代を「置き換え予定」にする(RenderTerrainSystem::Supersede)。旧世代は保持者が
+		* 新世代へ付け替えるまで描画・編集に使え、保持 0 になった世代から描画フレーム末尾(RenderSystem::EndRenderFrame)で
+		* 退役 → 翌フレーム末に破棄。true = 常駐世代があった。
+		*/
+		bool SupersedeTerrain(const Guid& guid);
+		/**
+		* 地形の全世代を **強制** retire(保持数を見ない)。retire 直前に(全シーンの bridge が登録した)リスナーが保持者を
+		* 手放す: TerrainFeature::ReleaseAllFor / 編集セッション・侵食ベイクの End。reload は SupersedeTerrain を使う。
 		*/
 		bool InvalidateTerrain(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
@@ -121,6 +153,9 @@ namespace zen
 	private:
 		/** retire される地形実体をこのシーンの保持者から外す(RenderTerrainSystem のリスナー)。 */
 		void ReleaseTerrainHolders(const TerrainRenderResource& terrain);
+		struct TerrainPrepareJob;
+		/** 読み終えたジョブから GPU 実体を作る(メインスレッド: 層テクスチャ解決 + Resolve)。 */
+		[[nodiscard]] const TerrainRenderResource* CreateTerrainFromJob(TerrainPrepareJob& job);
 
 		ResourceManager& _resources;          // メッシュ解決のキー/データ引き(Res* の identity+view)
 		RenderScene& _scene;                  // 非所有(地形実体の保持者を retire 前に外すため)
@@ -131,5 +166,12 @@ namespace zen
 		std::unique_ptr<MaterialCollectionResidency> _collections; // _materials より先に宣言(結線キャッシュが参照する)
 		std::unique_ptr<MaterialBindingCache> _materials;
 		uint32_t _terrainRetireToken{ 0 };    // RenderTerrainSystem の retire リスナー(ctor 登録・dtor 解除)
+		struct PendingTerrainPrepare final
+		{
+			std::shared_ptr<TerrainPrepareJob> job{};
+			TaskHandle task{};
+		};
+		std::unordered_map<RenderAssetKey, PendingTerrainPrepare, RenderAssetKeyHash> _pendingTerrains{}; // key → 準備中
+		TaskSystem* _tasks{ nullptr };        // 非所有(null = 同期)
 	};
 }

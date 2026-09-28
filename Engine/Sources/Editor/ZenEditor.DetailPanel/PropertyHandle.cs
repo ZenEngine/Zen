@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using ZenEditor.UndoRedo;
 using ZenEditor.Reflection;
 
@@ -199,9 +200,25 @@ namespace ZenEditor.DetailPanel
                     // 配列の要素編集は単一対象のときだけ(複数対象では展開しない)。
                     if (_slots.Length == 1 && AsArray() is { } av && Desc.Type.Element is { } elem)
                     {
+                        // 要素見出し(メタ TitleProperty = 要素 struct のフィールド名。UE の TitleProperty と同じ役割)。
+                        Property? titleField = null;
+                        if (Desc.GetMeta("TitleProperty") is { Length: > 0 } titleName
+                            && elem.Kind == TypeKind.Struct && elem.StructId is { } esid && Registry.FindStruct(esid) is { } est)
+                        {
+                            titleField = est.Fields.FirstOrDefault(f => f.Name == titleName);
+                        }
                         for (int i = 0; i < av.Items.Count; i++)
                         {
-                            var desc = new Property { Name = $"[{i}]", Type = elem };
+                            // 見出しは名前列に番号 [i]、タイトルは値の列(空いている)に出す(UE と同じ配置。名前列で切れない)。
+                            string? title = titleField != null ? TitleText(_slots[0].Element(i).Child(titleField).Get()) : null;
+                            var desc = new Property
+                            {
+                                Name = $"[{i}]",
+                                Type = elem,
+                                Meta = string.IsNullOrEmpty(title)
+                                    ? new Dictionary<string, string>()
+                                    : new Dictionary<string, string> { [ElementTitleMeta] = title },
+                            };
                             yield return new PropertyHandle(Registry, desc,
                                 new[] { _slots[0].Element(i) }, _undo, _refresh, this);
                         }
@@ -209,5 +226,16 @@ namespace ZenEditor.DetailPanel
                     break;
             }
         }
+
+        /// <summary>配列要素の <see cref="Property.Meta"/> キー: 要素のタイトル(親配列のメタ TitleProperty が指すフィールドの値)。</summary>
+        public const string ElementTitleMeta = "ElementTitle";
+
+        /// <summary>要素見出しに出す値(文字列 / 数値 / 列挙の生値)。空・未知 = null。</summary>
+        private static string? TitleText(PropertyValue? value) => value switch
+        {
+            ScalarValue s when s.Boxed is string str => str.Length > 0 ? str : null,
+            ScalarValue s when s.Boxed != null => s.ToString(),
+            _ => null,
+        };
     }
 }

@@ -191,11 +191,10 @@ namespace zen
 
 		/**
 		* バケット別のマテリアル情報(ShaderComplexity / TexelDensity デバッグビュー専用。描画は読まない)。
-		* index = スロットテーブルの bucketIndex。パックは:
+		* index = スロットテーブルのバケット index(SlotBucketIndex)。パックは:
 		*   bit 0..23 = cook 済み G-Buffer PS の DXIL dword 数(0 = エンジン組み込み/既定マテリアル)
 		*   bit 24    = パラメータブロックが既定レイアウト(GpuMaterial 32B)= アルベド index を読める
-		* バケット数は実運用で一桁(masked 分類と同じ 32 上限の契約)なので、専用 GPU バッファを持たず
-		* DebugViewPass のパス定数へそのまま載せる。
+		* 専用 GPU バッファを持たず DebugViewPass のパス定数へ先頭 32 バケット分だけ載せる(デバッグ表示専用の制限)。
 		*/
 		[[nodiscard]] Span<const uint32_t> BucketMaterialInfo() const noexcept
 		{
@@ -220,40 +219,58 @@ namespace zen
 		}
 
 		/**
-		* bit b = バケット b は masked。opaque ラスタの masked スキップ / SW・hybrid 分類の HW 強制に使う。
-		* バケット >= 32 は表現できない(タイル分類 CS と同じ 32 バケット制約。超過分は opaque 扱いで
-		* solid 描画に縮退 = クラッシュはしないが正しくない。実運用のマテリアルバケット数は一桁)。
+		* スロットテーブルのバケット語(SlotGpu::bucketWord。シェーダ MeshletGpuScene.slang の
+		* MeshletSlotBucket / MeshletSlotIsMasked / MeshletSlotIsTwoSided と対で変更すること):
+		*   bit 0..23 = バケット index(0xFFFFFF = 未使用)
+		*   bit 24    = masked(opaque ラスタはスキップし、バケット毎のマスク評価 PS が描く。SW/hybrid は HW へ強制)
+		*   bit 25    = TwoSided(opaque ラスタは cull None の別 dispatch が描く。SW は背面を巻き順反転で描く)
+		* フラグはバケットの性質だがスロット側に焼く = ラスタ/カリングは既に読んでいるスロットレコード 1 回で
+		* 判定でき、バケット数に上限が無い(かつての 32bit バケットマスクはバケット 32 以降を黙って opaque/片面に落とした)。
+		* 全体 0xFFFFFFFF = 未使用番兵(フラグも立って見えるので判定側は必ず番兵を先に除く)。
 		*/
-		[[nodiscard]] uint32_t MaskedBucketMask() const noexcept
+		static constexpr uint32_t kSlotBucketIndexMask{ 0x00FFFFFFu };
+		static constexpr uint32_t kSlotBucketMasked{ 1u << 24 };
+		static constexpr uint32_t kSlotBucketTwoSided{ 1u << 25 };
+		static constexpr uint32_t kSlotBucketUnused{ 0xFFFFFFFFu };
+
+		[[nodiscard]] static constexpr uint32_t PackSlotBucketWord(
+			const uint32_t bucket, const bool masked, const bool twoSided) noexcept
 		{
-			uint32_t mask{ 0 };
-			const size_t count{ (std::min)(_maskedRasterBuckets.size(), size_t{ 32 }) };
-			for (size_t i = 0; i < count; ++i)
+			return (bucket & kSlotBucketIndexMask) | (masked ? kSlotBucketMasked : 0u) | (twoSided ? kSlotBucketTwoSided : 0u);
+		}
+		[[nodiscard]] static constexpr uint32_t SlotBucketIndex(const uint32_t word) noexcept
+		{
+			return word & kSlotBucketIndexMask;
+		}
+
+		/** 生存バケットに masked が 1 つでもあるか(false なら opaque 経路は masked 判定ごと省く = 追加コストゼロ)。 */
+		[[nodiscard]] bool HasMaskedBuckets() const noexcept
+		{
+			for (size_t i = 0; i < _maskedRasterBuckets.size(); ++i)
 			{
 				if (_bucketRefCounts[i] > 0 && _maskedRasterBuckets[i].IsValid())
 				{
-					mask |= 1u << i;
+					return true;
 				}
 			}
-			return mask;
+			return false;
 		}
-		/**
-		* bit b = バケット b は TwoSided(Foliage.md M1)。opaque ラスタは片面 dispatch(cull Back)でこれらを
-		* スキップし、cull None の別 dispatch で描く。SW ラスタは背面三角形を巻き順反転で描く。
-		* リゾルブはバケット毎 draw の定数(gResolveTwoSided)で裏面の法線を反転する。32 バケット制約は masked と同じ。
-		*/
-		[[nodiscard]] uint32_t TwoSidedBucketMask() const noexcept
+		/** 生存バケットに TwoSided が 1 つでもあるか(Foliage.md M1。false なら cull None の別 dispatch を出さない)。 */
+		[[nodiscard]] bool HasTwoSidedBuckets() const noexcept
 		{
-			uint32_t mask{ 0 };
-			const size_t count{ (std::min)(_twoSidedBuckets.size(), size_t{ 32 }) };
-			for (size_t i = 0; i < count; ++i)
+			for (size_t i = 0; i < _twoSidedBuckets.size(); ++i)
 			{
 				if (_bucketRefCounts[i] > 0 && _twoSidedBuckets[i] != 0)
 				{
-					mask |= 1u << i;
+					return true;
 				}
 			}
-			return mask;
+			return false;
+		}
+		/** バケット bucket は TwoSided か(リゾルブのバケット毎定数 gResolveTwoSided)。範囲外 = false。 */
+		[[nodiscard]] bool IsTwoSidedBucket(const uint32_t bucket) const noexcept
+		{
+			return bucket < _twoSidedBuckets.size() && _bucketRefCounts[bucket] > 0 && _twoSidedBuckets[bucket] != 0;
 		}
 		/**
 		* 可視リスト/args の容量上限(カリング系の一時バッファは capacity × 数バイトをビュー毎に確保する)。
@@ -269,11 +286,11 @@ namespace zen
 		}
 
 	private:
-		/** スロットテーブル 1 要素(8B・シェーダの raw ロードと 1:1)。 */
+		/** スロットテーブル 1 要素(8B・シェーダの raw ロードと 1:1)。bucketWord は PackSlotBucketWord。 */
 		struct SlotGpu final
 		{
 			uint32_t paramOffset{ 0 };
-			uint32_t bucketIndex{ 0 };
+			uint32_t bucketWord{ 0 };
 		};
 		static_assert(sizeof(SlotGpu) == 8);
 
@@ -320,6 +337,8 @@ namespace zen
 		[[nodiscard]] uint32_t AcquireBucket(rhi::PipelineHandle pipeline, rhi::PipelineHandle maskedRasterPipeline,
 			bool twoSided, uint32_t materialInfo);
 		void ReleaseBucket(uint32_t index);
+		/** binding のバケットを取り(参照 +1)、スロットテーブルへ書くバケット語(index + masked/TwoSided)を返す。 */
+		[[nodiscard]] uint32_t AcquireSlotBucketWord(const MeshMaterialBinding& binding);
 
 		rhi::Device& _device;
 		TGpuSceneArray<MeshletInstanceGpu> _instances;

@@ -51,9 +51,7 @@ namespace zen
 	{
 		// 正射影ビュー判定: viewToClip の w 行が -z 結合しない(列優先 m[11] == 0)= 正射影。
 		// シェーダはこのとき per-pixel 原点+平行レイでグリッドを復元する(Top ビュー等)。
-		float viewToClipM[16];
-		std::memcpy(viewToClipM, &view.ViewToClip(), sizeof(viewToClipM));
-		const bool orthographic{ viewToClipM[11] == 0.0f };
+		const bool orthographic{ view.IsOrthographic() };
 
 		struct GridPassData
 		{

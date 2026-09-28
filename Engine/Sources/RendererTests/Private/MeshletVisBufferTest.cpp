@@ -168,6 +168,153 @@ namespace zen::test
 				return binding;
 			}
 
+			/**
+			* 互いに別のリゾルブ PSO(= 別バケット)を持つ既定マテリアルの結線を count 個作る
+			* (バケット index を押し上げてバケット数の上限を突く用。PSO はキャッシュが所有)。
+			*/
+			[[nodiscard]] std::vector<MeshMaterialBinding> MakeDistinctBucketBindings(const uint32_t count)
+			{
+				std::vector<MeshMaterialBinding> bindings{};
+				const Span<const std::byte> resolvePs{
+					_shaders->GetBytecode("Passes.VisBufferResolve", "CsVisBufferResolveDefault") };
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					MeshMaterialBinding binding{ MakeDefaultBinding() };
+					const std::string key{ "bucket-padding-" + std::to_string(i) };
+					binding.resolvePipeline = _materialShaders->GetOrCreate(key, resolvePs, MaterialVertexPath::VisBufferResolve);
+					bindings.push_back(binding);
+				}
+				return bindings;
+			}
+
+			/**
+			* 1 メッシュレットのクアッド(_resource)を binding で描いた 64×64 VisBuffer の payload を返す。
+			* paddingBuckets > 0 なら先に別バケットのクアッドを画面外(x=+50)へ置き、binding のバケット index を
+			* paddingBuckets 以上へ押し出す。cameraPos はカリング(backface cone)の視点。
+			*/
+			[[nodiscard]] std::vector<uint32_t> RenderQuadPayloads(const MeshMaterialBinding& binding,
+				const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t paddingBuckets,
+				const uint32_t materialParamsSrv = 0xFFFFFFFFu)
+			{
+				constexpr uint32_t kSize{ 64 };
+				MeshFeature meshes{ *_device };
+				std::vector<MeshHandle> handles{};
+				const Matrix44f offscreen{ Matrix44f::FromScaleRotationTranslation(
+					Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 50.0f, 0.0f, 0.0f }) };
+				for (const MeshMaterialBinding& padding : MakeDistinctBucketBindings(paddingBuckets))
+				{
+					handles.push_back(meshes.AcquireMesh(_resource, { padding }, offscreen));
+				}
+				handles.push_back(meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity));
+				MeshletScene scene{ *_device };
+				scene.Update(meshes);
+				EXPECT_EQ(scene.InstanceCount(), paddingBuckets + 1);
+				EXPECT_GE(scene.ResolveBuckets().size(), size_t{ paddingBuckets } + 1) << "binding のバケットは padding の後ろ";
+
+				MeshletCullViewParams view{};
+				for (float(&plane)[4] : view.frustumPlanes)
+				{
+					plane[3] = 1.0f;
+				}
+				view.cameraPos = cameraPos;
+
+				MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+				VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+				RenderGraph graph{ *_device, *_pool };
+				const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+				const VisBufferOutput vis{ visBuffer.AddPass(graph, kSize, kSize, scene, outputs, viewProj,
+					false, MaterialBufferRef{ .srvIndex = materialParamsSrv }) };
+
+				// VisBuffer(R32_UINT・row pitch 256B)を readback(Write 宣言でコピーパスを root 化)。
+				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kSize * 256,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+					.debugName = u8"QuadPayloadReadback" }) };
+				const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"QuadPayloadReadback", readback,
+					rhi::BufferDesc{ .sizeInBytes = kSize * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct CopyPassData
+				{
+					RGTextureSRV vis{};
+				};
+				graph.AddComputePass<CopyPassData>(u8"QuadPayloadCopy",
+					[&](ComputePassBuilder& builder, CopyPassData& data)
+					{
+						data.vis = builder.Read(graph.CreateSRV(vis.visBuffer), rhi::PipelineAccess::CopySrc);
+						(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[readback, texture = vis.visBuffer](
+						const RenderGraphRegistry& registry, const CopyPassData&, rhi::CommandContext& ctx)
+					{
+						ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(texture), 0, 0);
+					});
+				graph.Compile();
+				const rhi::SyncPoint syncPoint{ graph.Execute() };
+				_device->WaitCpu(syncPoint);
+
+				std::vector<uint32_t> payloads(size_t{ kSize } * kSize);
+				const uint8_t* rows{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+				for (uint32_t y = 0; y < kSize; ++y)
+				{
+					std::memcpy(payloads.data() + size_t{ y } * kSize, rows + size_t{ y } * 256, kSize * sizeof(uint32_t));
+				}
+				for (const MeshHandle& handle : handles)
+				{
+					meshes.ReleaseMesh(handle);
+				}
+				_device->DestroyBuffer(readback);
+				return payloads;
+			}
+
+			/**
+			* Masked(アルファテスト)の VisBuffer 統合: masked スロットは opaque uber PSO では描かれず、
+			* バケット毎の masked dispatch(エンジン MS `MsVisBufferRasterMasked` + マスク評価 PS)が
+			* uv.x >= 0.5 の画素を discard して描く(テスト材 = PsVisBufferRasterMaskedTest。cook 非依存)。
+			* クアッド UV は x = pos.x + 0.5([0,1])。X ミラー viewProj で uv.x=0 側が画面右に写る:
+			* 右半分(uv.x < 0.5)= payload あり / 左半分(uv.x >= 0.5)= discard = payload 0。
+			* 「左半分が 0」は同時に「opaque uber が masked スロットを描いていない」ことの検証でもある
+			* (opaque が描くとマスク無視の payload が入る)。paddingBuckets = masked バケットの index を押し出す数。
+			*/
+			void ExpectMaskedRasterDiscards(const uint32_t paddingBuckets)
+			{
+				RenderMeshData meshData{ MakeQuadMesh() };
+				for (StaticMeshVertex& v : meshData.vertices)
+				{
+					v.uv[0] = v.position[0] + 0.5f;
+					v.uv[1] = v.position[1] + 0.5f;
+				}
+				BuildMeshlets(meshData);
+				ASSERT_EQ(meshData.meshlets.size(), 1u);
+				_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferMaskedQuad");
+				_uploads->Flush();
+
+				// X ミラー(実カメラと同じスクリーン巻き方向 = back cull 契約)。
+				const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+					Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.0f }) };
+
+				MeshMaterialBinding binding{ MakeDefaultBinding() };
+				binding.masked = true;
+				binding.visBufferMaskPipeline = _materialShaders->GetOrCreate(
+					"visbuffer-masked-test",
+					_shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterMaskedTest"),
+					MaterialVertexPath::VisBufferMask);
+				ASSERT_TRUE(binding.visBufferMaskPipeline.IsValid());
+
+				// マスク PS の params 引き先(テスト材は読まないが Load は走る。ゼロ 16B で十分)。
+				const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = 16,
+					.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+					.debugName = u8"MaskedTestParams" }) };
+				std::memset(_device->GetMappedAddress(materialParams), 0, 16);
+
+				const std::vector<uint32_t> payloads{ RenderQuadPayloads(binding, viewProj,
+					Vector3f{ 0.0f, 0.0f, -2.0f }, paddingBuckets, _device->GetSrvIndex(materialParams)) };
+				_device->DestroyBuffer(materialParams);
+				// px40 → ndc 0.25 → pos.x=-0.25 → uv.x=0.25 < 0.5 = 描かれる。
+				EXPECT_NE(payloads[32 * 64 + 40], 0u) << "uv.x < 0.5 側はマスクラスタが描く";
+				// px24 → ndc -0.25 → pos.x=0.25 → uv.x=0.75 >= 0.5 = discard(opaque uber も描いていない)。
+				EXPECT_EQ(payloads[32 * 64 + 24], 0u) << "uv.x >= 0.5 側は discard される";
+				EXPECT_EQ(payloads[2 * 64 + 2], 0u) << "背景はクリア値のまま";
+			}
+
 			std::unique_ptr<rhi::Device> _device{};
 			std::unique_ptr<RenderGraphResourcePool> _pool{};
 			std::unique_ptr<ShaderLibrary> _shaders{};
@@ -325,112 +472,52 @@ namespace zen::test
 		_device->DestroyBuffer(readback);
 	}
 
-	/**
-	* Masked(アルファテスト)の VisBuffer 統合: masked スロットは opaque uber PSO では描かれず、
-	* バケット毎の masked dispatch(エンジン MS `MsVisBufferRasterMasked` + マスク評価 PS)が
-	* uv.x >= 0.5 の画素を discard して描く(テスト材 = PsVisBufferRasterMaskedTest。cook 非依存)。
-	* クアッド UV は x = pos.x + 0.5([0,1])。X ミラー viewProj で uv.x=0 側が画面右に写る:
-	* 右半分(uv.x < 0.5)= payload あり / 左半分(uv.x >= 0.5)= discard = payload 0。
-	* 「左半分が 0」は同時に「opaque uber が masked スロットを描いていない」ことの検証でもある
-	* (opaque が描くとマスク無視の payload が入る)。
-	*/
+	/** Masked(アルファテスト)の VisBuffer 統合(内容は ExpectMaskedRasterDiscards)。バケット 0。 */
 	TEST_F(MeshletVisBufferTest, MaskedRasterDiscardsMaskedTexels)
 	{
+		ExpectMaskedRasterDiscards(/*paddingBuckets*/ 0);
+	}
+
+	/**
+	* バケット数に上限が無いことの回帰網: masked マテリアルのバケットを 40 番台へ押し出しても
+	* opaque uber は描かず、マスク評価 dispatch が discard する(かつては 32bit バケットマスクで
+	* バケット 32 以降が黙って opaque 扱い = マスク無視で全面が描かれた)。
+	*/
+	TEST_F(MeshletVisBufferTest, MaskedRasterBeyond32Buckets)
+	{
+		ExpectMaskedRasterDiscards(/*paddingBuckets*/ 40);
+	}
+
+	/**
+	* TwoSided(Foliage.md M1)の VisBuffer 統合: 裏から見たクアッドを片面では描かず(対照)、TwoSided では描く。
+	* カメラはクアッドの裏(+Z 側)で、viewProj は恒等(= 画面上の巻き順も裏)。backface cone カリングと
+	* ラスタの cull Back の両方を通る = 「cone が TwoSided クラスタを落とさない」と「cull None の別 dispatch が描く」
+	* を同時に主張する。バケット 0 と 40 番台(かつての 32bit バケットマスクの外)の両方で確かめる。
+	*/
+	TEST_F(MeshletVisBufferTest, TwoSidedRastersBackFaces)
+	{
 		RenderMeshData meshData{ MakeQuadMesh() };
-		for (StaticMeshVertex& v : meshData.vertices)
-		{
-			v.uv[0] = v.position[0] + 0.5f;
-			v.uv[1] = v.position[1] + 0.5f;
-		}
 		BuildMeshlets(meshData);
 		ASSERT_EQ(meshData.meshlets.size(), 1u);
-		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferMaskedQuad");
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferTwoSidedQuad");
 		_uploads->Flush();
 
-		const Matrix44f model{ Matrix44f::Identity };
-		// X ミラー(実カメラと同じスクリーン巻き方向 = back cull 契約)。
-		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.0f }) };
-
-		MeshMaterialBinding binding{ MakeDefaultBinding() };
-		binding.masked = true;
-		binding.visBufferMaskPipeline = _materialShaders->GetOrCreate(
-			"visbuffer-masked-test",
-			_shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterMaskedTest"),
-			MaterialVertexPath::VisBufferMask);
-		ASSERT_TRUE(binding.visBufferMaskPipeline.IsValid());
-
-		MeshFeature meshes{ *_device };
-		const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, model) };
-		MeshletScene scene{ *_device };
-		scene.Update(meshes);
-		ASSERT_EQ(scene.InstanceCount(), 1u) << "masked でもメッシュレット経路に乗る(gate 緩和)";
-		ASSERT_NE(scene.MaskedBucketMask(), 0u) << "masked バケットが登録される";
-
-		MeshletCullViewParams view{};
-		for (float(&plane)[4] : view.frustumPlanes)
+		for (const uint32_t padding : { 0u, 40u })
 		{
-			plane[3] = 1.0f;
+			SCOPED_TRACE(padding);
+			const std::vector<uint32_t> hidden{ RenderQuadPayloads(MakeDefaultBinding(), Matrix44f::Identity,
+				Vector3f{ 0.0f, 0.0f, 2.0f }, padding) };
+			ASSERT_FALSE(hidden.empty());
+			EXPECT_EQ(hidden[32 * 64 + 32], 0u) << "片面は裏から見ると描かれない(対照 = テストの前提)";
+
+			MeshMaterialBinding twoSided{ MakeDefaultBinding() };
+			twoSided.twoSided = true;
+			const std::vector<uint32_t> shown{ RenderQuadPayloads(twoSided, Matrix44f::Identity,
+				Vector3f{ 0.0f, 0.0f, 2.0f }, padding) };
+			ASSERT_FALSE(shown.empty());
+			EXPECT_NE(shown[32 * 64 + 32], 0u) << "TwoSided は裏から見ても描かれる";
+			EXPECT_EQ(shown[2 * 64 + 2], 0u) << "背景はクリア値のまま";
 		}
-		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
-
-		// マスク PS の params 引き先(テスト材は読まないが Load は走る。ゼロ 16B で十分)。
-		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
-			.debugName = u8"MaskedTestParams" }) };
-		std::memset(_device->GetMappedAddress(materialParams), 0, 16);
-
-		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
-		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
-		RenderGraph graph{ *_device, *_pool };
-		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
-		ASSERT_EQ(outputs.capacity, 1u);
-		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj,
-			false, MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
-
-		// VisBuffer(R32_UINT・row pitch 256B)を readback(Write 宣言でコピーパスを root 化)。
-		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
-			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
-			.debugName = u8"MaskedVisReadback" }) };
-		const RGBufferHandle pixelReadbackHandle{ graph.ImportBuffer(u8"MaskedVisReadback", pixelReadback,
-			rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
-			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-		struct MaskedCopyPassData
-		{
-			RGTextureSRV vis{};
-		};
-		graph.AddComputePass<MaskedCopyPassData>(u8"MaskedVisCopy",
-			[&](ComputePassBuilder& builder, MaskedCopyPassData& data)
-			{
-				data.vis = builder.Read(graph.CreateSRV(vis.visBuffer), rhi::PipelineAccess::CopySrc);
-				(void)builder.Write(pixelReadbackHandle, rhi::PipelineAccess::CopyDst);
-			},
-			[pixelReadback, texture = vis.visBuffer](
-				const RenderGraphRegistry& registry, const MaskedCopyPassData&, rhi::CommandContext& ctx)
-			{
-				ctx.CopyTextureToBuffer(pixelReadback, 0, registry.GetTexture(texture), 0, 0);
-			});
-
-		graph.Compile();
-		const rhi::SyncPoint syncPoint{ graph.Execute() };
-		_device->WaitCpu(syncPoint);
-
-		const uint8_t* rows{ static_cast<const uint8_t*>(_device->GetMappedAddress(pixelReadback)) };
-		const auto payloadAt{ [&](const uint32_t x, const uint32_t y)
-		{
-			uint32_t value{};
-			std::memcpy(&value, rows + y * 256 + x * 4, sizeof(value));
-			return value;
-		} };
-		// px40 → ndc 0.25 → pos.x=-0.25 → uv.x=0.25 < 0.5 = 描かれる。
-		EXPECT_NE(payloadAt(40, 32), 0u) << "uv.x < 0.5 側はマスクラスタが描く";
-		// px24 → ndc -0.25 → pos.x=0.25 → uv.x=0.75 >= 0.5 = discard(opaque uber も描いていない)。
-		EXPECT_EQ(payloadAt(24, 32), 0u) << "uv.x >= 0.5 側は discard される";
-		EXPECT_EQ(payloadAt(2, 2), 0u) << "背景はクリア値のまま";
-
-		meshes.ReleaseMesh(handle);
-		_device->DestroyBuffer(pixelReadback);
-		_device->DestroyBuffer(materialParams);
 	}
 
 	/**
@@ -2937,6 +3024,312 @@ namespace zen::test
 		meshes.ReleaseMesh(handle);
 		_device->DestroyBuffer(pixelReadback);
 		_device->DestroyBuffer(countReadback);
+		_device->DestroyBuffer(materialParams);
+	}
+
+	/**
+	* **コンピュートリゾルブの画素圧縮**(128px タイル × 2×2 quad × バケット毎 DispatchIndirect)の回帰網。
+	* 301×203(タイル 3×2 の端数あり・奇数寸法 = 端の quad が画面外にはみ出す)に 2 マテリアル(別バケット)を
+	* 並べ、境界を quad の内側(画素 166 | 167)に置く = 1 つの quad が 2 バケットに分かれる。全画素が自分の
+	* マテリアル色で 1 回ずつ書かれることを主張する(詰め漏れ = 未書き込み、散布ずれ = 他画素の色)。
+	* async compute(r.VisBuffer.ResolveAsync と同じ AsyncComputeScope)でも同じ結果になること。
+	*/
+	TEST_F(MeshletVisBufferTest, ComputeResolveBinsMixedQuadsAcrossTiles)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ComputeResolveQuad");
+		_uploads->Flush();
+
+		constexpr uint32_t kWidth{ 301 };
+		constexpr uint32_t kHeight{ 203 };
+		constexpr float kBoundaryNdc{ 0.11f }; // 画素 166(ndc 0.1063)= A / 167(0.1130)= B = quad 83 の内側
+		// X ミラー(実カメラと同じスクリーン巻き方向 = back cull 契約)。NDC x = -world x。
+		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+		// A: 全画面(depth 0.5)/ B: NDC x >= 0.11 の側(world x ∈ [-1.2, -0.11]・depth 0.7 = 手前で勝つ)。
+		const Matrix44f transformA{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 2.4f, 2.4f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+		const float widthB{ 1.2f - kBoundaryNdc };
+		const Matrix44f transformB{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ widthB, 2.4f, 1.0f }, Quaternion::Identity, Vector3f{ -1.2f + widthB * 0.5f, 0.0f, 0.2f }) };
+
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial) * 2,
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"ComputeResolveMaterials" }) };
+		GpuMaterial materials[2]{};
+		materials[0].baseColor[0] = 1.0f; // A = 赤(既定値 0.8 灰が残らないよう全成分を明示)
+		materials[0].baseColor[1] = 0.0f;
+		materials[0].baseColor[2] = 0.0f;
+		materials[1].baseColor[0] = 0.0f; // B = 緑
+		materials[1].baseColor[1] = 1.0f;
+		materials[1].baseColor[2] = 0.0f;
+		std::memcpy(_device->GetMappedAddress(materialParams), materials, sizeof(materials));
+
+		MeshMaterialBinding bindingA{ MakeDefaultBinding() };
+		MeshMaterialBinding bindingB{ MakeDistinctBucketBindings(1).front() }; // 別のリゾルブ PSO = 別バケット
+		bindingB.paramOffset = sizeof(GpuMaterial);
+		MeshFeature meshes{ *_device };
+		const MeshHandle handleA{ meshes.AcquireMesh(_resource, { bindingA }, transformA) };
+		const MeshHandle handleB{ meshes.AcquireMesh(_resource, { bindingB }, transformB) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.ResolveBuckets().size(), 2u);
+
+		const uint32_t rowPitch{ (kWidth * 4 + 255) / 256 * 256 };
+		const auto render = [&](const bool async) -> std::vector<uint8_t>
+		{
+			MeshletCullViewParams view{};
+			for (float(&plane)[4] : view.frustumPlanes)
+			{
+				plane[3] = 1.0f;
+			}
+			view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			const VisBufferOutput vis{ visBuffer.AddPass(graph, kWidth, kHeight, scene, outputs, viewProj) };
+			GBufferOutput gbuffer{};
+			{
+				const RenderGraph::AsyncComputeScope asyncScope{ graph, async };
+				gbuffer = resolve.AddPass(graph, kWidth, kHeight, scene, outputs, vis, viewProj, view.cameraPos,
+					MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) });
+			}
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = uint64_t{ rowPitch } * kHeight,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"ComputeResolveReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ComputeResolveReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = uint64_t{ rowPitch } * kHeight, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyPassData
+			{
+				RGTextureSRV baseColor{};
+			};
+			graph.AddComputePass<CopyPassData>(u8"ComputeResolveCopy",
+				[&](ComputePassBuilder& builder, CopyPassData& data)
+				{
+					data.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, texture = gbuffer.baseColor](
+					const RenderGraphRegistry& registry, const CopyPassData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(texture), 0, 0);
+				});
+			graph.Compile();
+			const rhi::SyncPoint syncPoint{ graph.Execute() };
+			_device->WaitCpu(syncPoint);
+			const uint8_t* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			std::vector<uint8_t> pixels(bytes, bytes + size_t{ rowPitch } * kHeight);
+			_device->DestroyBuffer(readback);
+			return pixels;
+		};
+
+		const std::vector<uint8_t> graphicsQueue{ render(false) };
+		uint32_t wrong{ 0 };
+		uint32_t firstWrongX{ 0 };
+		uint32_t firstWrongY{ 0 };
+		for (uint32_t y = 0; y < kHeight; ++y)
+		{
+			for (uint32_t x = 0; x < kWidth; ++x)
+			{
+				const float ndcX{ (static_cast<float>(x) + 0.5f) / static_cast<float>(kWidth) * 2.0f - 1.0f };
+				const bool expectB{ ndcX >= kBoundaryNdc };
+				const uint8_t* pixel{ graphicsQueue.data() + size_t{ y } * rowPitch + size_t{ x } * 4 }; // BGRA
+				const bool ok{ expectB ? (pixel[1] == 255 && pixel[2] == 0) : (pixel[2] == 255 && pixel[1] == 0) };
+				if (!ok && wrong++ == 0)
+				{
+					firstWrongX = x;
+					firstWrongY = y;
+				}
+			}
+		}
+		const uint8_t* firstWrong{ graphicsQueue.data() + size_t{ firstWrongY } * rowPitch + size_t{ firstWrongX } * 4 };
+		EXPECT_EQ(wrong, 0u) << "最初の不一致画素 (" << firstWrongX << ", " << firstWrongY << ") BGRA = "
+			<< int{ firstWrong[0] } << "," << int{ firstWrong[1] } << "," << int{ firstWrong[2] } << "," << int{ firstWrong[3] };
+		const uint8_t* mixedA{ graphicsQueue.data() + size_t{ 100 } * rowPitch + 166 * 4 };
+		const uint8_t* mixedB{ graphicsQueue.data() + size_t{ 100 } * rowPitch + 167 * 4 };
+		EXPECT_EQ(mixedA[2], 255u) << "quad 83 の左画素 = A";
+		EXPECT_EQ(mixedB[1], 255u) << "quad 83 の右画素 = B";
+
+		const std::vector<uint8_t> asyncQueue{ render(true) };
+		EXPECT_TRUE(asyncQueue == graphicsQueue) << "async compute でも同じ G-Buffer";
+
+		meshes.ReleaseMesh(handleA);
+		meshes.ReleaseMesh(handleB);
+		_device->DestroyBuffer(materialParams);
+	}
+
+	/**
+	* リゾルブ PSO はコンピュート。再 cook 前の古い成果物(リゾルブチャンクにピクセルシェーダ)は**無効**を返す
+	* (既定マテリアルへ倒すと別マテリアルの見た目になる。無効 = メッシュレット経路に乗せずレガシー描画で正しく描く)。
+	*/
+	TEST_F(MeshletVisBufferTest, ResolvePipelineRejectsStalePixelShaderCook)
+	{
+		(void)MakeDefaultBinding(); // _materialShaders を作る
+		const rhi::PipelineHandle compute{ _materialShaders->GetOrCreate("resolve-compute-test",
+			_shaders->GetBytecode("Passes.VisBufferResolve", "CsVisBufferResolveDefault"), MaterialVertexPath::VisBufferResolve) };
+		EXPECT_TRUE(compute.IsValid()) << "コンピュートのリゾルブは PSO になる";
+		const rhi::PipelineHandle stale{ _materialShaders->GetOrCreate("resolve-stale-pixel-test",
+			_shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterMaskedTest"), MaterialVertexPath::VisBufferResolve) };
+		EXPECT_FALSE(stale.IsValid()) << "ピクセルシェーダの古い cook は無効(既定マテリアルへ倒さない)";
+	}
+
+	/**
+	* レガシー描画(非メッシュレット)を**リゾルブより前**に置く契約: ラスタ直後に写した深度と現在の深度が違う画素
+	* (= レガシーが Greater テストで勝った画素)と背景(payload 0)はリゾルブが触らない(クリア値/レガシーの値のまま)。
+	* ここではレガシーの深度勝ちを「写した深度 = クリア値 0 の別テクスチャ」で模す(クアッドの画素は深度が 0 と違う
+	* = レガシー扱い)。G-Buffer は番兵色(青)でクリアしておき、クアッドの画素が青のまま残ることを見る。
+	*/
+	TEST_F(MeshletVisBufferTest, ComputeResolveSkipsLegacyAndBackgroundPixels)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ComputeResolveLegacyQuad");
+		_uploads->Flush();
+		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial),
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"ComputeResolveLegacyMaterial" }) };
+		GpuMaterial redMaterial{};
+		redMaterial.baseColor[0] = 1.0f;
+		redMaterial.baseColor[1] = 0.0f;
+		redMaterial.baseColor[2] = 0.0f;
+		std::memcpy(_device->GetMappedAddress(materialParams), &redMaterial, sizeof(redMaterial));
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0f;
+		}
+		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		// 相2 なし = レガシー判定は深度の差だけ / 相2 あり(全画面の相2 payload)= 深度が変わっても相2 の画素はリゾルブ対象。
+		for (const bool withPhase2 : { false, true })
+		{
+			SCOPED_TRACE(withPhase2 ? "phase2" : "no phase2");
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+
+			// 番兵色(青)でクリアした G-Buffer(= レガシー描画がクリア + 自分の画素を書いた後の状態の代わり)。
+			const auto makeTarget = [&](const char8_t* name, const rhi::TextureFormat format)
+			{
+				rhi::TextureDesc desc{};
+				desc.width = 64;
+				desc.height = 64;
+				desc.format = format;
+				desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource
+					| rhi::TextureUsage::UnorderedAccess;
+				return graph.CreateTexture(name, desc);
+			};
+			GBufferOutput gbuffer{};
+			gbuffer.depth = vis.depth;
+			gbuffer.baseColor = makeTarget(u8"LegacyTestBaseColor", kGBufferBaseColorFormat);
+			gbuffer.normal = makeTarget(u8"LegacyTestNormal", kGBufferNormalFormat);
+			gbuffer.rm = makeTarget(u8"LegacyTestRm", kGBufferRoughnessMetallicFormat);
+			// 「ラスタ直後の深度」の代わりに、クリア値 0 の深度を写す(クアッドの画素は現在の深度と違う = レガシー扱い)。
+			rhi::TextureDesc depthDesc{};
+			depthDesc.width = 64;
+			depthDesc.height = 64;
+			depthDesc.format = kGBufferDepthFormat;
+			depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+			const RGTextureHandle emptyDepth{ graph.CreateTexture(u8"LegacyTestEmptyDepth", depthDesc) };
+			RGTextureHandle phase2Payload{};
+			if (withPhase2)
+			{
+				rhi::TextureDesc payloadDesc{};
+				payloadDesc.width = 64;
+				payloadDesc.height = 64;
+				payloadDesc.format = kVisBufferFormat;
+				payloadDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+				phase2Payload = graph.CreateTexture(u8"LegacyTestPhase2Payload", payloadDesc);
+			}
+			struct ClearPassData
+			{
+				uint32_t unused{ 0 };
+			};
+			graph.AddRasterPass<ClearPassData>(u8"LegacyTestClear",
+				[&](RasterPassBuilder& builder, ClearPassData&)
+				{
+					const LinearColor sentinel{ 0.0f, 0.0f, 1.0f, 1.0f }; // 青
+					builder.UseColorTarget(graph.CreateRTV(gbuffer.baseColor), rhi::RenderTargetAction::Clear_Store, sentinel);
+					builder.UseColorTarget(graph.CreateRTV(gbuffer.normal), rhi::RenderTargetAction::Clear_Store, sentinel);
+					builder.UseColorTarget(graph.CreateRTV(gbuffer.rm), rhi::RenderTargetAction::Clear_Store, sentinel);
+					builder.UseDepthTarget(graph.CreateDSV(emptyDepth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
+					if (phase2Payload.IsValid())
+					{
+						builder.UseColorTarget(graph.CreateRTV(phase2Payload), rhi::RenderTargetAction::Clear_Store,
+							LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f }); // R32_UINT のクリア = 1(非 0 = 相2 の画素)
+					}
+				},
+				[](const RenderGraphRegistry&, const ClearPassData&, rhi::CommandContext&) {});
+			const RGTextureHandle captured{ resolve.AddCaptureDepthPass(graph, 64, 64, emptyDepth) };
+			const RGTextureHandle legacyMask{ resolve.AddLegacyMaskPass(graph, 64, 64, vis.depth, captured, phase2Payload) };
+			// 分類以降は async compute(r.VisBuffer.ResolveAsync と同じ)= 深度を読まないことの確認も兼ねる。
+			const RenderGraph::AsyncComputeScope asyncScope{ graph, true };
+			resolve.AddResolvePasses(graph, 64, 64, scene, outputs, vis, viewProj, view.cameraPos,
+				MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }, 0.0f, gbuffer, legacyMask);
+
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"LegacyTestReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"LegacyTestReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyPassData
+			{
+				RGTextureSRV baseColor{};
+			};
+			graph.AddComputePass<CopyPassData>(u8"LegacyTestCopy",
+				[&](ComputePassBuilder& builder, CopyPassData& data)
+				{
+					data.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, texture = gbuffer.baseColor](
+					const RenderGraphRegistry& registry, const CopyPassData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(texture), 0, 0);
+				});
+			graph.Compile();
+			const rhi::SyncPoint syncPoint{ graph.Execute() };
+			_device->WaitCpu(syncPoint);
+
+			const uint8_t* pixels{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			const uint8_t* center{ pixels + 32 * 256 + 32 * 4 }; // BGRA
+			if (!withPhase2)
+			{
+				EXPECT_EQ(center[0], 255u) << "レガシーが勝った画素はリゾルブが触らない(番兵の青のまま) BGRA = "
+					<< int{ center[0] } << "," << int{ center[1] } << "," << int{ center[2] } << "," << int{ center[3] };
+				EXPECT_EQ(center[2], 0u) << "リゾルブの赤で上書きされていない";
+			}
+			else
+			{
+				// 深度は変わっているが相2 の payload がある = 相2 がレガシーの手前で勝った画素 → リゾルブが書く。
+				EXPECT_EQ(center[2], 255u) << "相2 が勝った画素はリゾルブ対象(赤) BGRA = "
+					<< int{ center[0] } << "," << int{ center[1] } << "," << int{ center[2] } << "," << int{ center[3] };
+				EXPECT_EQ(center[0], 0u);
+			}
+			const uint8_t* corner{ pixels + 2 * 256 + 2 * 4 };
+			EXPECT_EQ(corner[0], 255u) << "背景(payload 0)はリゾルブが触らない(番兵の青のまま)";
+			EXPECT_EQ(corner[2], 0u);
+			_device->DestroyBuffer(readback);
+		}
+
+		meshes.ReleaseMesh(handle);
 		_device->DestroyBuffer(materialParams);
 	}
 

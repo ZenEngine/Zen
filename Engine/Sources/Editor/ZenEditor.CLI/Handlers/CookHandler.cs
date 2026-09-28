@@ -45,10 +45,14 @@ namespace ZenEditor.CLI.Handlers
                 ? Path.Combine(outDir, header.AssetId.ToString() + AssetFile.Extension)
                 : Path.Combine(outDir, Path.GetFileNameWithoutExtension(real) + ".cooked");
 
-            AssetCookResult cook = CookOne(cooker, real, outFile, context);
+            CookServiceResult cook = CookOne(header.AssetId, cooker, real, outFile, context.Info);
             if (!cook.Success)
             {
                 throw new OperationException("Cook failed: " + string.Join("; ", cook.Errors));
+            }
+            if (cook.Reuse != CookReuse.Cooked)
+            {
+                context.Info($"[cook] {virtualPath}: up to date ({cook.Reuse})");
             }
 
             var closureRoots = new List<string> { outFile };
@@ -112,49 +116,20 @@ namespace ZenEditor.CLI.Handlers
             return descriptor.Cooker;
         }
 
-        private AssetCookResult CookOne(IAssetCooker cooker, string sourcePath, string outputPath, OperationContext context)
-            => CookOne(cooker, sourcePath, outputPath, context.Info);
-
         /// <summary>依存鍵 ⇔ 実パス(エディタの cook-on-resolve と同じ locator = 同じ鍵・同じ鮮度判定)。</summary>
         private CookDependencyLocator MakeLocator() => CookDependencyLocator.FromEditorPaths(mount, registry);
 
-        private AssetCookResult CookOne(IAssetCooker cooker, string sourcePath, string outputPath, Action<string> log)
-        {
-            CookDependencyLocator locator = MakeLocator();
-            var cookContext = new AssetCookContext
-            {
-                AssetFilePath = sourcePath,
-                OutputPath = outputPath,
-                Options = cooker.CreateDefaultOptions(),
-                DependencyPathResolver = locator.ResolveAsset,
-                Locator = locator,
-            };
-            // staticKey は cook の**前**に確定する入力だけで決まる(cook 後に取ると、cook 中のソース書き換えを
-            // 「新鮮」と記録してしまう)。
-            string staticKey = StaticKeyFor(cooker, sourcePath);
-            AssetCookResult result = AssetCookDriver.Cook(cooker, cookContext, log);
-            if (result.Success && File.Exists(outputPath))
-            {
-                // 鮮度の真実 = マニフェスト(エディタの cook-on-resolve と同じ形式・同じキー)。これを書かないと
-                // 次の closure 判定もエディタも、この成果物の鮮度を知る手段が無い(古いマニフェストが残ると逆に誤判定する)。
-                try
-                {
-                    CookManifest.Create(staticKey, cookContext.SourceDependencies,
-                        CookManifest.HashFileHex(outputPath), result.Warnings).Save(outputPath + CookManifest.Extension);
-                }
-                catch (IOException e)
-                {
-                    log($"[cook] manifest save failed for {outputPath}: {e.Message}");
-                }
-            }
-            return result;
-        }
+        private CookService? _cookService;
 
-        private static string StaticKeyFor(IAssetCooker cooker, string sourcePath)
+        /// <summary>
+        /// cook の手順は Core の <see cref="CookService"/>(エディタの cook-on-resolve と同じ 1 本): 記録の照合 → 派生キャッシュ →
+        /// temp へ cook → 検証 → atomic 公開 → 記録。CLI が最終パスへ直接書くことはない。同じ出力へのエディタとの同時書き込みは
+        /// プロセス横断のロックで直列化される。
+        /// </summary>
+        private CookServiceResult CookOne(AssetId id, IAssetCooker cooker, string sourcePath, string outputPath, Action<string> log)
         {
-            uint sourceSchemaVersion = AssetFile.TryReadHeader(sourcePath, out AssetFileHeader sourceHeader)
-                ? sourceHeader.SchemaVersion : 0u;
-            return CookManifest.BuildStaticKey(cooker, sourcePath, cooker.CreateDefaultOptions(), sourceSchemaVersion);
+            _cookService ??= new CookService(MakeLocator);
+            return _cookService.EnsureCooked(id, sourcePath, cooker, cooker.CreateDefaultOptions(), outputPath, log);
         }
 
         /// <summary>
@@ -174,7 +149,7 @@ namespace ZenEditor.CLI.Handlers
             while (wave.Count > 0)
             {
                 // 1) この波の産物が参照する未訪問の依存を集める(直列。visited は単一スレッドで更新する)。
-                var jobs = new List<(IAssetCooker Cooker, string Source, string Output, string Path)>();
+                var jobs = new List<(AssetId Id, IAssetCooker Cooker, string Source, string Output, string Path)>();
                 var next = new List<string>();
                 foreach (string productPath in wave)
                 {
@@ -202,39 +177,44 @@ namespace ZenEditor.CLI.Handlers
                             continue; // source=runtime 兼用の型(mesh 等)は cook 不要。スタンドアロンは source を読む
                         }
                         string outFile = Path.Combine(outDir, import.Id.ToString() + AssetFile.Extension);
-                        // 鮮度はマニフェスト照合(staticKey = ソース内容+cooker+product レイアウト版、+記録済み依存)。
-                        // ファイル時刻は見ない: コピー/チェックアウトで時刻が揃うと旧形式の cooked が「最新」に化け、
-                        // ランタイムが version 不一致で読めないまま closure が素通りする(2026-09-20 の T_Sine)。
-                        if (CookManifest.IsProductFresh(outFile, StaticKeyFor(depDescriptor.Cooker, sourceReal), MakeLocator()))
-                        {
-                            skipped++;
-                            next.Add(outFile); // 既存産物の import も辿る
-                            continue;
-                        }
-                        jobs.Add((depDescriptor.Cooker, sourceReal, outFile, record.Path));
+                        // 鮮度判定は CookService の中(記録の照合 = ソース内容+cooker+product レイアウト版+記録済み依存
+                        // +記録と product の一致)。ファイル時刻は見ない: コピー/チェックアウトで時刻が揃うと旧形式の
+                        // cooked が「最新」に化け、ランタイムが読めないまま closure が素通りする(2026-09-20 の T_Sine)。
+                        jobs.Add((import.Id, depDescriptor.Cooker, sourceReal, outFile, record.Path));
                     }
                 }
 
-                // 2) 波の中を並列に焼く。失敗は最初の 1 件で全体を止める(従来どおり例外)。
+                // 2) 波の中を並列に解決する(新鮮なら何もしない/派生キャッシュ/cook)。失敗は最初の 1 件で全体を止める。
                 if (jobs.Count > 0)
                 {
                     var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                    int waveCooked = 0;
+                    int waveSkipped = 0;
                     System.Threading.Tasks.Parallel.ForEach(
                         jobs,
                         new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
                         job =>
                         {
-                            AssetCookResult result = CookOne(job.Cooker, job.Source, job.Output, Info);
+                            CookServiceResult result = CookOne(job.Id, job.Cooker, job.Source, job.Output, Info);
                             if (!result.Success)
                             {
                                 failures.Enqueue($"Cook failed for {job.Path}: " + string.Join("; ", result.Errors));
+                            }
+                            else if (result.Reuse == CookReuse.Cooked)
+                            {
+                                System.Threading.Interlocked.Increment(ref waveCooked);
+                            }
+                            else
+                            {
+                                System.Threading.Interlocked.Increment(ref waveSkipped);
                             }
                         });
                     if (failures.TryDequeue(out string? firstFailure))
                     {
                         throw new OperationException(firstFailure);
                     }
-                    cooked += jobs.Count;
+                    cooked += waveCooked;
+                    skipped += waveSkipped;
                     foreach (var job in jobs)
                     {
                         next.Add(job.Output);

@@ -14,6 +14,7 @@ using ZenEditor.DetailPanel.Customization;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Ipc;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Reflection.Entities;
 using ZenEditor.Terrain;
 using ZenEditor.UI;
 using ZenEditor.UndoRedo;
@@ -120,11 +121,52 @@ namespace ZenEditor.App.ViewModels
     /// customization(<see cref="TerrainBrushDetailsRegistration"/> / <see cref="TerrainLayerDetailsRegistration"/>)。
     /// 状態の真実はブラシ = <see cref="ViewportService.TerrainBrush"/>、レイヤーと進捗 = <see cref="TerrainToolState"/>。
     /// </summary>
+    /// <summary>
+    /// パネルのモード(書き込み先の種類)。Decima / UE と同じく「何に書くか」を先に選び、道具はその種類のものだけ出す。
+    /// 形 = 高さのレイヤー / 塗り = WorldData の属性 / 配置 = Foliage Painted の個体。
+    /// </summary>
+    public enum TerrainToolMode
+    {
+        Shape,
+        Paint,
+        Place,
+    }
+
+    /// <summary>書き込み先の 1 行(塗り = 属性 / 配置 = Foliage Painted の Entity)。行の見た目はレイヤー行と同じ(アウトライナーの塗り)。</summary>
+    public sealed partial class TerrainTargetRowViewModel : ObservableObject
+    {
+        private readonly Action _select;
+
+        public TerrainTargetRowViewModel(string name, string detail, string tip, bool isTarget, Action select)
+        {
+            Name = name;
+            Detail = detail;
+            Tip = tip;
+            _isTarget = isTarget;
+            _select = select;
+        }
+
+        public string Name { get; }
+        /// <summary>名前の右の薄い補足(型 / スロットなど)。</summary>
+        public string Detail { get; }
+        public string Tip { get; }
+
+        [ObservableProperty]
+        private bool _isTarget;
+
+        [RelayCommand]
+        private void Select() => _select();
+    }
+
     public sealed partial class TerrainToolPanelViewModel : ObservableObject, IDisposable
     {
         private readonly ViewportService _viewport;
         private readonly TerrainToolState _state;
         private readonly ICommandRegistry _commands;
+        private readonly ISceneService? _scene;
+        private readonly ISelectionService? _selection;
+        private TerrainToolMode _mode = TerrainToolMode.Shape;
+        private bool _overlayAutoOn; // 塗りモードに入ったとき自動で熱図をオンにした(出るときに戻す)
         private readonly TerrainBrushSettings _brushSettings = new();
         private readonly TerrainErosionSettings _erosionSettings = new();
         private readonly ConfigSchema _layerSchema;
@@ -190,11 +232,23 @@ namespace ZenEditor.App.ViewModels
         }
 
         public TerrainToolPanelViewModel(ViewportService viewport, TerrainToolState state, ICommandRegistry commands,
-            IUndoRedo undo, IClipboardService? clipboard = null, IPropertyEditorRegistry? editors = null)
+            IUndoRedo undo, IClipboardService? clipboard = null, IPropertyEditorRegistry? editors = null,
+            ISceneService? scene = null, ISelectionService? selection = null)
         {
             _viewport = viewport;
             _state = state;
             _commands = commands;
+            _scene = scene;
+            _selection = selection;
+            if (_scene != null)
+            {
+                _scene.Edited += OnSceneEditedAnyThread;
+                _scene.ActiveSceneChanged += OnPlaceTargetsChangedAnyThread;
+            }
+            if (_selection != null)
+            {
+                _selection.Changed += OnSelectionChangedAnyThread;
+            }
 
             // ブラシ設定 = ツールの状態(Undo に積まない)。
             ConfigSchema brushSchema = ConfigReflector.BuildSchema(typeof(TerrainBrushSettings));
@@ -244,6 +298,8 @@ namespace ZenEditor.App.ViewModels
             _viewport.TerrainBrushTargetChanged += OnTargetChangedAnyThread;
             _state.Changed += OnStateChangedAnyThread;
             OnStateChanged();
+            RebuildPaintTargets();
+            RebuildPlaceTargets();
         }
 
         public DetailPanelViewModel BrushDetails { get; }
@@ -271,12 +327,178 @@ namespace ZenEditor.App.ViewModels
         public bool IsToolFlatten => IsHeightTool && _viewport.TerrainBrush.Mode == 2;
         public bool IsToolSmooth => IsHeightTool && _viewport.TerrainBrush.Mode == 3;
         public bool IsToolErase => IsHeightTool && _viewport.TerrainBrush.Mode == 4;
-        /// <summary>塗る = WorldData ペイント(§13.5)。属性は <see cref="SelectedPaintAttribute"/>。</summary>
+        /// <summary>塗る = WorldData ペイント(§13.5)。属性は <see cref="SelectedPaintAttribute"/>。反転 = 引く。</summary>
         public bool IsToolPaint => _viewport.TerrainBrush.Enabled && _viewport.TerrainBrush.Target != 0
             && _viewport.TerrainBrush.Target != ZenEditor.App.Plugins.Contributions.FoliageBrushContribution.Target;
-        /// <summary>植生 = インスタンスブラシ(§13.9。置く / Shift で消す)。対象は選択中の Foliage Painted。</summary>
+        /// <summary>植生 = インスタンスブラシ(§13.9。置く / 反転 = 消す)。対象は選択中の Foliage Painted。</summary>
         public bool IsToolFoliage => _viewport.TerrainBrush.Enabled
             && _viewport.TerrainBrush.Target == ZenEditor.App.Plugins.Contributions.FoliageBrushContribution.Target;
+        public bool IsToolPaintAdd => IsToolPaint && !_viewport.TerrainBrush.Invert;
+        public bool IsToolPaintErase => IsToolPaint && _viewport.TerrainBrush.Invert;
+        public bool IsToolPlace => IsToolFoliage && !_viewport.TerrainBrush.Invert;
+        public bool IsToolPlaceErase => IsToolFoliage && _viewport.TerrainBrush.Invert;
+
+        // ---- モード(書き込み先の種類。ブラシ ON 中はブラシの Target から決まる)----
+        public TerrainToolMode Mode => _mode;
+        public bool IsModeShape => _mode == TerrainToolMode.Shape;
+        public bool IsModePaint => _mode == TerrainToolMode.Paint;
+        public bool IsModePlace => _mode == TerrainToolMode.Place;
+
+        /// <summary>選んでいる道具の 1 行説明(道具の下に出す。ショートカットはツールチップ)。</summary>
+        public string ToolHint =>
+            IsToolSelect ? "選択: ビューポートの LMB は通常のクリック選択。道具を選ぶとブラシになる"
+            : IsToolRaise ? "盛る: なぞった所を持ち上げる(Shift で削る)"
+            : IsToolLower ? "削る: なぞった所を下げる(Shift で盛る)"
+            : IsToolFlatten ? "均す: 押した地点の高さへ平らにする"
+            : IsToolSmooth ? "滑らか: 周りの平均へ寄せて凹凸をならす"
+            : IsToolErase ? "消す: 選んだレイヤーで描いた起伏を消して、下のレイヤーの形に戻す"
+            : IsToolPaintAdd ? "塗る: 選んだ属性の値を足す(熱図で確認。Shift で引く)"
+            : IsToolPaintErase ? "消す: 選んだ属性の値を引く(Shift で足す)"
+            : IsToolPlace ? "置く: 選んだ Foliage Painted に個体を置く(強さ = 密度 個/100m²。Shift で消す)"
+            : IsToolPlaceErase ? "消す: 円の中の個体を消す(Shift で置く)"
+            : string.Empty;
+
+        /// <summary>モードの切り替え(書き込み先の種類)。ブラシ ON 中はそのモードの基本の道具へ移る。</summary>
+        [RelayCommand]
+        private void SelectMode(string? mode)
+        {
+            TerrainToolMode next = mode switch
+            {
+                "paint" => TerrainToolMode.Paint,
+                "place" => TerrainToolMode.Place,
+                _ => TerrainToolMode.Shape,
+            };
+            if (_viewport.TerrainBrush.Enabled)
+            {
+                SelectTool(next switch
+                {
+                    TerrainToolMode.Paint => "paint",
+                    TerrainToolMode.Place => "foliage",
+                    _ => "0",
+                });
+            }
+            SetMode(next);
+        }
+
+        private void SetMode(TerrainToolMode next)
+        {
+            if (_mode == next)
+            {
+                return;
+            }
+            TerrainToolMode previous = _mode;
+            _mode = next;
+            OnPropertyChanged(nameof(Mode));
+            OnPropertyChanged(nameof(IsModeShape));
+            OnPropertyChanged(nameof(IsModePaint));
+            OnPropertyChanged(nameof(IsModePlace));
+            // 塗りは値が見えないと効いているか分からない = 入ったら熱図を出し、自動で出した分は出るときに戻す(Decima の Debug Paint)。
+            if (next == TerrainToolMode.Paint && !ShowPaintOverlay)
+            {
+                ShowPaintOverlay = true;
+                _overlayAutoOn = true;
+            }
+            else if (previous == TerrainToolMode.Paint && _overlayAutoOn)
+            {
+                _overlayAutoOn = false;
+                ShowPaintOverlay = false;
+            }
+            if (next == TerrainToolMode.Place)
+            {
+                RebuildPlaceTargets();
+            }
+        }
+
+        // ---- 書き込み先の一覧(塗り = 属性 / 配置 = Foliage Painted)----
+        public ObservableCollection<TerrainTargetRowViewModel> PaintTargets { get; } = new();
+        public ObservableCollection<TerrainTargetRowViewModel> PlaceTargets { get; } = new();
+        public bool HasPlaceTargets => PlaceTargets.Count > 0;
+
+        private void RebuildPaintTargets()
+        {
+            List<TerrainAttribute> choices = TerrainAttributeChoices.Choices(TerrainAttributes.Current);
+            PaintTargets.Clear();
+            for (int i = 0; i < choices.Count; i++)
+            {
+                TerrainAttribute a = choices[i];
+                int index = i;
+                string slots = a.Kind == TerrainAttributeKind.Vector2 ? $"スロット {a.Slot}-{a.Slot + 1}" : $"スロット {a.Slot}";
+                string kind = a.Kind switch
+                {
+                    TerrainAttributeKind.Id => "Id(カテゴリ)",
+                    TerrainAttributeKind.Vector2 => "Vector2(向き)",
+                    _ => "Weight(重み)",
+                };
+                PaintTargets.Add(new TerrainTargetRowViewModel(a.Name, $"{kind} ・ {slots}",
+                    string.IsNullOrEmpty(a.Description) ? a.Name : a.Description, index == _selectedPaintAttribute,
+                    () => SelectedPaintAttribute = index));
+            }
+        }
+
+        private void RefreshPaintTargetSelection()
+        {
+            for (int i = 0; i < PaintTargets.Count; i++)
+            {
+                PaintTargets[i].IsTarget = i == _selectedPaintAttribute;
+            }
+        }
+
+        private const string FoliagePaintedTypeName = "FoliagePaintedComponent";
+
+        /// <summary>Foliage Painted を持つ Entity の一覧。書き込み先 = 選択中のもの(無ければ最初。植生ブラシの規則と同じ)。</summary>
+        private void RebuildPlaceTargets()
+        {
+            PlaceTargets.Clear();
+            if (_scene?.ActiveDocument is not { } document)
+            {
+                OnPropertyChanged(nameof(HasPlaceTargets));
+                return;
+            }
+            var entities = new List<Entity>();
+            foreach (Entity entity in document.Index.Entities)
+            {
+                foreach (ComponentInstance component in entity.Components)
+                {
+                    if (string.Equals(component.Type.Name, FoliagePaintedTypeName, StringComparison.Ordinal))
+                    {
+                        entities.Add(entity);
+                        break;
+                    }
+                }
+            }
+            Entity? target = null;
+            if (_selection != null)
+            {
+                foreach (object payload in _selection.Selection)
+                {
+                    if (payload is Entity selected && entities.Contains(selected))
+                    {
+                        target = selected;
+                        break;
+                    }
+                }
+            }
+            target ??= entities.Count > 0 ? entities[0] : null;
+            foreach (Entity entity in entities)
+            {
+                Entity captured = entity;
+                PlaceTargets.Add(new TerrainTargetRowViewModel(
+                    string.IsNullOrEmpty(entity.Name) ? "(無名)" : entity.Name, "Foliage Painted",
+                    "この Entity の Foliage Painted に個体を置く(行を押すと選択 = 書き込み先)", ReferenceEquals(entity, target),
+                    () => _selection?.SetSelection(new object[] { captured }, this)));
+            }
+            OnPropertyChanged(nameof(HasPlaceTargets));
+        }
+
+        private void OnSceneEditedAnyThread(SceneChangeBatch _) => OnPlaceTargetsChangedAnyThread();
+        private void OnSelectionChangedAnyThread(object? _) => OnPlaceTargetsChangedAnyThread();
+        private void OnPlaceTargetsChangedAnyThread() => Dispatcher.UIThread.Post(() =>
+        {
+            if (_mode == TerrainToolMode.Place)
+            {
+                RebuildPlaceTargets(); // 配置モードの間だけ追う(シーン編集のたびに走らせない)
+            }
+        });
 
         /// <summary>塗る属性の表示名(プロジェクトの属性表 = <see cref="TerrainAttributes.Current"/> の並び。§13.11)。</summary>
         public ObservableCollection<string> PaintAttributes { get; } = new();
@@ -314,13 +536,16 @@ namespace ZenEditor.App.ViewModels
             get => _selectedPaintAttribute;
             set
             {
-                value = Math.Clamp(value, 0, Math.Max(0, PaintAttributes.Count - 1));
+                // 範囲 = プロジェクトの属性表(書き込み先の行と同じ真実。地形が未アタッチでも選べる)。
+                int count = Math.Max(PaintAttributes.Count, TerrainAttributeChoices.Choices(TerrainAttributes.Current).Count);
+                value = Math.Clamp(value, 0, Math.Max(0, count - 1));
                 if (_selectedPaintAttribute == value)
                 {
                     return;
                 }
                 _selectedPaintAttribute = value;
                 OnPropertyChanged();
+                RefreshPaintTargetSelection();
                 int slot = TerrainAttributeChoices.SlotOfIndex(TerrainAttributes.Current, value);
                 if (IsToolPaint)
                 {
@@ -337,7 +562,10 @@ namespace ZenEditor.App.ViewModels
         public TerrainAttributeKind SelectedPaintKind =>
             TerrainAttributeChoices.AttributeOfIndex(TerrainAttributes.Current, _selectedPaintAttribute)?.Kind ?? TerrainAttributeKind.Weight;
 
-        /// <summary>CommandParameter = "select" / "0" 盛る / "1" 削る / "2" 均す / "3" 滑らか / "4" 消す / "paint" 塗る(WorldData)。</summary>
+        /// <summary>
+        /// CommandParameter = "select" / "0" 盛る / "1" 削る / "2" 均す / "3" 滑らか / "4" 消す(高さ)/ "paint" 塗る / "paint-erase" 消す(引く)/
+        /// "foliage" 置く / "foliage-erase" 消す。「消す」系は反転(Invert)= Shift と同じ向き。高さの道具は反転を戻す。
+        /// </summary>
         [RelayCommand]
         private void SelectTool(string? tool)
         {
@@ -346,20 +574,26 @@ namespace ZenEditor.App.ViewModels
                 _viewport.SetTerrainBrushEnabled(false);
                 return;
             }
-            if (tool == "paint")
+            if (tool is "paint" or "paint-erase")
             {
                 int slot = TerrainAttributeChoices.SlotOfIndex(TerrainAttributes.Current, SelectedPaintAttribute);
-                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = (byte)(slot + 1) });
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = (byte)(slot + 1), Invert = tool == "paint-erase" });
+                SetMode(TerrainToolMode.Paint);
                 return;
             }
-            if (tool == "foliage")
+            if (tool is "foliage" or "foliage-erase")
             {
-                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = ZenEditor.App.Plugins.Contributions.FoliageBrushContribution.Target });
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with
+                {
+                    Enabled = true, Target = ZenEditor.App.Plugins.Contributions.FoliageBrushContribution.Target, Invert = tool == "foliage-erase",
+                });
+                SetMode(TerrainToolMode.Place);
                 return;
             }
             if (byte.TryParse(tool, out byte mode))
             {
-                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Mode = mode, Target = 0 });
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Mode = mode, Target = 0, Invert = false });
+                SetMode(TerrainToolMode.Shape);
             }
         }
 
@@ -479,6 +713,7 @@ namespace ZenEditor.App.ViewModels
             }
             _attributeProperties.CopyFrom(TerrainAttributes.Current);
             AttributeDetails.Refresh();
+            RebuildPaintTargets();
         });
 
         /// <summary>属性表の編集 → 検証して保存(通らなければ案内を出して保存しない = 表示中の値はそのまま直せる)。</summary>
@@ -519,12 +754,23 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(IsToolErase));
             OnPropertyChanged(nameof(IsToolPaint));
             OnPropertyChanged(nameof(IsToolFoliage));
+            OnPropertyChanged(nameof(IsToolPaintAdd));
+            OnPropertyChanged(nameof(IsToolPaintErase));
+            OnPropertyChanged(nameof(IsToolPlace));
+            OnPropertyChanged(nameof(IsToolPlaceErase));
+            OnPropertyChanged(nameof(ToolHint));
+            if (_viewport.TerrainBrush.Enabled)
+            {
+                // 外(ツールバー / コマンド / ショートカット)から道具が変わってもモードを追従させる。
+                SetMode(IsToolFoliage ? TerrainToolMode.Place : IsToolPaint ? TerrainToolMode.Paint : TerrainToolMode.Shape);
+            }
             if (IsToolPaint)
             {
                 int index = TerrainAttributeChoices.IndexOfSlot(TerrainAttributes.Current, _viewport.TerrainBrush.Target - 1);
                 if (index >= 0 && index != _selectedPaintAttribute)
                 {
                     _selectedPaintAttribute = index; // 外(コマンド等)からの変更を写す
+                    RefreshPaintTargetSelection();
                     OnPropertyChanged(nameof(SelectedPaintAttribute));
                     OnPropertyChanged(nameof(SelectedPaintKind));
                 }
@@ -612,6 +858,7 @@ namespace ZenEditor.App.ViewModels
                     _selectedPaintAttribute = Math.Clamp(keep, 0, PaintAttributes.Count - 1);
                     OnPropertyChanged(nameof(SelectedPaintAttribute)); // ComboBox が空の並びで選択を落とすので再通知
                 }
+                RebuildPaintTargets();
             }
             OnPropertyChanged(nameof(TerrainName));
             OnPropertyChanged(nameof(ErosionStatus));
@@ -623,6 +870,15 @@ namespace ZenEditor.App.ViewModels
             TerrainAttributes.Changed -= OnAttributesChangedAnyThread;
             _viewport.TerrainBrushTargetChanged -= OnTargetChangedAnyThread;
             _state.Changed -= OnStateChangedAnyThread;
+            if (_scene != null)
+            {
+                _scene.Edited -= OnSceneEditedAnyThread;
+                _scene.ActiveSceneChanged -= OnPlaceTargetsChangedAnyThread;
+            }
+            if (_selection != null)
+            {
+                _selection.Changed -= OnSelectionChangedAnyThread;
+            }
             BrushDetails.Dispose();
             LayerDetails.Dispose();
             ErosionDetails.Dispose();

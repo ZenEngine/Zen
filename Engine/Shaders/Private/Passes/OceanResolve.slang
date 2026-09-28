@@ -1,6 +1,6 @@
 // **海洋の VisBuffer マテリアルリゾルブ**(不透明フォールバック = r.Ocean.Forward 0 のとき。
 // 既定は半透明 forward(OceanForward.slang)で、こちらは VisBuffer 経路の G-Buffer 書き)。
-// 幾何は共通テンプレート(VisBufferResolvePixelStage)が復元し、表面評価(3 カスケード合成法線 +
+// 幾何は共通テンプレート(VisBufferResolveComputeStage)が復元し、表面評価(3 カスケード合成法線 +
 // foam + 未解像傾き分散)は ZnShaders.Shading.OceanShading を forward と共有する。
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Shading.VisBufferResolve;
@@ -67,8 +67,9 @@ struct OceanMaterial : IMaterial
     }
 };
 
-[shader("pixel")]
-GBufferOut PsOceanResolve(VisBufferResolveVsOut input)
+[numthreads(64, 1, 1)] // = kVisBufferResolveGroupSize(16 quad)
+[shader("compute")]
+void CsOceanResolve(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
-    return VisBufferResolvePixelStage<OceanMaterial>(input);
+    VisBufferResolveComputeStage<OceanMaterial>(groupId.x, groupThreadId.x);
 }

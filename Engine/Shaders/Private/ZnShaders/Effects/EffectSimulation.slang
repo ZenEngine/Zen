@@ -67,6 +67,16 @@ public struct EffectDispatchConstants
     public uint storedUniqueIdOffset;
     public uint storedRibbonIdOffset; // 0xFFFFFFFF = RibbonId 無し(全部 1 本の帯)
     public uint pad3;
+
+    // 奥行きソート(EffectSortKeysMain / EffectSortLocalMain / EffectSortGlobalMain)。sortBuffer = uint2(鍵, 表示番号)× sortCount。
+    public uint sortBuffer;
+    public uint sortCount;          // 2 の冪(≥ EFFECT_SORT_BLOCK。capacity を切り上げた数)
+    public uint sortK;              // bitonic の段(0 = ブロック内の完全ソート)
+    public uint sortJ;              // bitonic の比較距離(大域パス)
+    public uint sortPositionOffset; // 表示属性 Position の先頭(鍵 = 視線方向の奥行き)
+    public uint pad4;
+    public uint pad5;
+    public uint pad6;
 };
 
 // Pass 定数(b2。b0 は 36 dword までの root constants、b1 は View 定数 — ShaderConstantSlot.h)。
@@ -102,6 +112,11 @@ public static const uint EFFECT_MAX_MESH_DRAWS = 4;
 // Ribbon Renderer の draw(6 頂点 × 区間数。EffectRibbonSortMain が書く)。
 public static const uint EFFECT_ARGS_RIBBON_DRAW = 48;
 public static const uint EFFECT_ARGS_WORDS = 52;
+
+// 奥行きソート: 1 グループが groupshared で並べるブロックの大きさ(スレッド数 × 2)。
+public static const uint EFFECT_SORT_BLOCK = 2048;
+public static const uint EFFECT_SORT_THREADS = 1024;
+public static const uint EFFECT_SORT_KEY_PAD = 0xFFFFFFFFu; // 死んでいる枠(並びの末尾へ)
 
 // リボンの並び(EffectSprite.slang の EFFECT_RIBBON_* と一致)。1 Part の粒は 2048 まで(1 グループで並べ替える)。
 public static const uint EFFECT_RIBBON_MAX = 2048;
@@ -512,6 +527,101 @@ public void EffectChannelBeginMain(uint thread)
     {
         const uint read = zfxChannelRegion(thread, 1u - gEffect.channelWriteParity, gEffect.channelCapacity);
         channels.Store4(read, uint4(0u, 0u, 0u, 0u));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 粒の奥行きソート(EffectSystem.md §3-2)。Evaluate の後に、表示順の粒を視線方向の奥行きで遠い順に並べた
+// uint2(鍵, 表示番号)を sortBuffer に作る。描画は instance id → 表示番号を引く(表示 SoA は並べ替えない = 属性スプレッドシートや
+// Ribbon は表示順のまま)。bitonic ソート: ブロック(2048)内は groupshared、ブロックを越える比較距離だけ大域パス。
+// ---------------------------------------------------------------------------------------------
+
+public RWByteAddressBuffer EffectSortBuffer() { return (DescriptorHandle<RWByteAddressBuffer>)gEffect.sortBuffer; }
+
+/** 鍵を作る(sortCount スレッド)。鍵 = ~奥行き(非負 float のビットは単調 = 反転で遠い順)。死んでいる枠は最大値 = 末尾。 */
+public void EffectSortKeysMain(uint i)
+{
+    if (i >= gEffect.sortCount)
+    {
+        return;
+    }
+    const uint alive = min(EffectAliveCount(1u - gEffect.parity), gEffect.capacity); // Finalize 後の alive 列
+    uint key = EFFECT_SORT_KEY_PAD;
+    if (i < alive)
+    {
+        const float3 position = asfloat(EffectDisplay().Load3(gEffect.sortPositionOffset + i * 12u));
+        const float depth = max(mul(gEffect.viewProj, float4(position, 1.0)).w, 0.0); // clip w = 視線方向の距離
+        key = min(~asuint(depth), EFFECT_SORT_KEY_PAD - 1u); // 生きている粒は死んでいる枠より必ず前
+    }
+    EffectSortBuffer().Store2(i * 8u, uint2(key, i));
+}
+
+groupshared uint2 gSortPairs[EFFECT_SORT_BLOCK];
+
+void EffectSortCompareExchangeShared(uint local, uint partner, uint globalIndex, uint k)
+{
+    const bool ascending = (globalIndex & k) == 0u;
+    const uint2 a = gSortPairs[local];
+    const uint2 b = gSortPairs[partner];
+    if ((a.x > b.x) == ascending)
+    {
+        gSortPairs[local] = b;
+        gSortPairs[partner] = a;
+    }
+}
+
+/**
+* ブロック内の段(1 グループ = 2048 要素)。sortK = 0: ブロックを完全に並べる(k = 2..2048。方向は大域の番号で交互 = 後の大域の段へつながる)。
+* sortK > 2048: 大域の段 k のうち比較距離 1024..1 をまとめて行う。
+*/
+public void EffectSortLocalMain(uint thread, uint group)
+{
+    RWByteAddressBuffer sort = EffectSortBuffer();
+    const uint blockBase = group * EFFECT_SORT_BLOCK;
+    for (uint i = thread; i < EFFECT_SORT_BLOCK; i += EFFECT_SORT_THREADS)
+    {
+        gSortPairs[i] = sort.Load2((blockBase + i) * 8u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const uint kBegin = gEffect.sortK == 0u ? 2u : gEffect.sortK;
+    const uint kEnd = gEffect.sortK == 0u ? EFFECT_SORT_BLOCK : gEffect.sortK;
+    for (uint k = kBegin; k <= kEnd; k <<= 1u)
+    {
+        for (uint j = min(k >> 1u, EFFECT_SORT_BLOCK >> 1u); j > 0u; j >>= 1u)
+        {
+            for (uint i = thread; i < EFFECT_SORT_BLOCK; i += EFFECT_SORT_THREADS)
+            {
+                const uint partner = i ^ j;
+                if (partner > i)
+                {
+                    EffectSortCompareExchangeShared(i, partner, blockBase + i, k);
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+    for (uint i = thread; i < EFFECT_SORT_BLOCK; i += EFFECT_SORT_THREADS)
+    {
+        sort.Store2((blockBase + i) * 8u, gSortPairs[i]);
+    }
+}
+
+/** 大域の段(比較距離 sortJ ≥ 2048。sortCount スレッド)。 */
+public void EffectSortGlobalMain(uint i)
+{
+    const uint partner = i ^ gEffect.sortJ;
+    if (i >= gEffect.sortCount || partner <= i)
+    {
+        return;
+    }
+    RWByteAddressBuffer sort = EffectSortBuffer();
+    const uint2 a = sort.Load2(i * 8u);
+    const uint2 b = sort.Load2(partner * 8u);
+    const bool ascending = (i & gEffect.sortK) == 0u;
+    if ((a.x > b.x) == ascending)
+    {
+        sort.Store2(i * 8u, b);
+        sort.Store2(partner * 8u, a);
     }
 }
 
