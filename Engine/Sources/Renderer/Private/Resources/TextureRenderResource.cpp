@@ -27,6 +27,11 @@ namespace zen
 		}
 	}
 
+	size_t TextureMipByteSize(const rhi::TextureFormat format, const uint32_t width, const uint32_t height) noexcept
+	{
+		return MipByteSize(format, width, height);
+	}
+
 	TextureRenderResource TextureRenderResource::Create(
 		rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
 		Span<const std::byte> pixels, bool srgb, const char8_t* debugName, uint32_t mipCount, const rhi::TextureUsage extraUsage)

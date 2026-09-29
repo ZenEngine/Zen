@@ -21,6 +21,7 @@ namespace Zen
             conf.AddPublicDependency<CoreProject>(target);
             conf.AddPublicDependency<FileSystemProject>(target);
             conf.AddPublicDependency<IoProject>(target);
+            conf.AddPrivateDependency<XxHashProject>(target);
         }
     }
 }

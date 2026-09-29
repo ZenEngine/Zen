@@ -175,6 +175,55 @@ namespace zen::rhi
 	* get_texture_format_info(): 「フォーマット → ブロック寸法/バイト数/深度・ステンシル有無」を
 	* constexpr 表で返す設計を、Zen の TextureFormat 列挙に合わせて再構成したもの。
 	*/
+	/** 形式名(ログ・診断用。列挙子名そのまま)。 */
+	[[nodiscard]] constexpr const char8_t* GetTextureFormatName(const TextureFormat format) noexcept
+	{
+		switch (format)
+		{
+		case TextureFormat::Undefined: return u8"Undefined";
+		case TextureFormat::R8_Unorm: return u8"R8_Unorm";
+		case TextureFormat::R8_Uint: return u8"R8_Uint";
+		case TextureFormat::R8_Sint: return u8"R8_Sint";
+		case TextureFormat::R16_Uint: return u8"R16_Uint";
+		case TextureFormat::R16_Sint: return u8"R16_Sint";
+		case TextureFormat::R16_Float: return u8"R16_Float";
+		case TextureFormat::R8G8_Unorm: return u8"R8G8_Unorm";
+		case TextureFormat::R8G8_Uint: return u8"R8G8_Uint";
+		case TextureFormat::R32_Uint: return u8"R32_Uint";
+		case TextureFormat::R32_Sint: return u8"R32_Sint";
+		case TextureFormat::R32_Float: return u8"R32_Float";
+		case TextureFormat::R16G16_Uint: return u8"R16G16_Uint";
+		case TextureFormat::R16G16_Sint: return u8"R16G16_Sint";
+		case TextureFormat::R16G16_Float: return u8"R16G16_Float";
+		case TextureFormat::R8G8B8A8_Unorm: return u8"R8G8B8A8_Unorm";
+		case TextureFormat::R8G8B8A8_Uint: return u8"R8G8B8A8_Uint";
+		case TextureFormat::R8G8B8A8_Snorm: return u8"R8G8B8A8_Snorm";
+		case TextureFormat::B8G8R8A8_Unorm: return u8"B8G8R8A8_Unorm";
+		case TextureFormat::R9G9B9E5_Ufloat: return u8"R9G9B9E5_Ufloat";
+		case TextureFormat::R10G10B10A2_Unorm: return u8"R10G10B10A2_Unorm";
+		case TextureFormat::R11G11B10_Float: return u8"R11G11B10_Float";
+		case TextureFormat::R16G16B16A16_Float: return u8"R16G16B16A16_Float";
+		case TextureFormat::R32G32_Uint: return u8"R32G32_Uint";
+		case TextureFormat::R32G32_Float: return u8"R32G32_Float";
+		case TextureFormat::R32G32B32A32_Float: return u8"R32G32B32A32_Float";
+		case TextureFormat::D16_Unorm: return u8"D16_Unorm";
+		case TextureFormat::D32_Float: return u8"D32_Float";
+		case TextureFormat::D32_Float_S8_Uint: return u8"D32_Float_S8_Uint";
+		case TextureFormat::Bc1Rgba_Unorm: return u8"Bc1Rgba_Unorm";
+		case TextureFormat::Bc2Rgba_Unorm: return u8"Bc2Rgba_Unorm";
+		case TextureFormat::Bc3Rgba_Unorm: return u8"Bc3Rgba_Unorm";
+		case TextureFormat::Bc4R_Unorm: return u8"Bc4R_Unorm";
+		case TextureFormat::Bc5Rg_Unorm: return u8"Bc5Rg_Unorm";
+		case TextureFormat::Bc6HRgb_Float: return u8"Bc6HRgb_Float";
+		case TextureFormat::Bc7Rgba_Unorm: return u8"Bc7Rgba_Unorm";
+		case TextureFormat::Bc6HRgb_Ufloat: return u8"Bc6HRgb_Ufloat";
+		case TextureFormat::R32G32B32A32_Uint: return u8"R32G32B32A32_Uint";
+		case TextureFormat::R16_Unorm: return u8"R16_Unorm";
+		case TextureFormat::Count: break;
+		}
+		return u8"?";
+	}
+
 	struct TextureFormatInfo final
 	{
 		uint8_t blockWidth{ 1 };
@@ -514,6 +563,70 @@ namespace zen::rhi
 		High,
 	};
 
+	//----------------------------------------------------------------------
+	// 予約(タイル)テクスチャ — テクスチャストリーミング用
+	//----------------------------------------------------------------------
+
+	/**
+	* bindless リソースヒープの先頭に予約する既知の SRV 番号(シェーダが定数で参照する全体共通のバッファ用)。
+	* 値はシェーダ側の定数と一致させる(ZnShaders/Scene/ZenMaterial.slang の kWellKnownSrv*)。
+	* 起動時に 1 回 Device::BindWellKnownBufferSrv で結び、以後差し替えない(GPU が読んでいる間に書き換えない)。
+	* 結ぶ前は null SRV(読み出しは 0)。
+	*/
+	/** bindless ヒープの容量(全バックエンド共通の契約。SRV index はこの範囲に収まる。上限は Tier3 の 1M)。 */
+	inline constexpr uint32_t BindlessResourceCapacity = 64 * 1024;
+	inline constexpr uint32_t BindlessSamplerCapacity = 256;
+
+	enum class WellKnownSrv : uint32_t
+	{
+		TextureMinMip = 0, // テクスチャストリーミングの常駐下限 mip 表(bindless SRV index ごとに 1 バイト)
+		Count
+	};
+	inline constexpr uint32_t WellKnownSrvSlotCount = 4; // 予約する番号の数(Count 以上。空きは将来用)
+	static_assert(static_cast<uint32_t>(WellKnownSrv::Count) <= WellKnownSrvSlotCount);
+
+	/** 予約テクスチャのタイル 1 枚の大きさ(D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES)。 */
+	inline constexpr uint64_t ReservedTileSizeInBytes = 64 * 1024;
+	inline constexpr uint32_t MaxReservedTextureMips = 16;
+
+	/**
+	* 予約テクスチャのタイル構成(Device::GetReservedTextureTiling)。
+	* mip 0..numStandardMips-1 は mip 単位でマップでき、それより小さい末尾の mip(mip tail)は 1 単位でしかマップできない。
+	*/
+	struct ReservedTextureTiling final
+	{
+		uint32_t tileWidthTexels{ 0 };  // タイル 1 枚の texel 寸法(形式で決まる。BC1 は 512x256、BC7 は 256x256)
+		uint32_t tileHeightTexels{ 0 };
+		uint8_t numStandardMips{ 0 };
+		uint8_t numPackedMips{ 0 };
+		uint32_t packedTileCount{ 0 };  // mip tail のタイル数(numPackedMips = 0 なら 0)
+		uint32_t mipWidthInTiles[MaxReservedTextureMips]{};
+		uint32_t mipHeightInTiles[MaxReservedTextureMips]{};
+
+		[[nodiscard]] uint32_t MipTileCount(const uint32_t mip) const noexcept
+		{
+			return mip < numStandardMips ? mipWidthInTiles[mip] * mipHeightInTiles[mip] : 0u;
+		}
+		/** mip tail の先頭 mip(= numStandardMips)。 */
+		[[nodiscard]] uint32_t FirstPackedMip() const noexcept { return numStandardMips; }
+	};
+
+	/**
+	* 予約テクスチャのマップ更新 1 件(Device::UpdateReservedTextureMappings)。
+	* 対象は mip 1 枚(または mip tail)の中のタイル列 [firstTile, firstTile + tileCount)(タイルは行優先の線形順)で、
+	* ヒープ内の連続範囲 [heapTileOffset, heapTileOffset + tileCount) へ割り当てる。1 枚の mip を複数のヒープ/範囲に
+	* 分けて置ける(空きの断片を埋める)。tileCount = 0 は firstTile から残り全部。heap が無効ならアンマップ。
+	*/
+	struct ReservedTileMapping final
+	{
+		uint8_t mip{ 0 };             // 対象 mip(packedMipTail なら無視)
+		bool packedMipTail{ false };
+		HeapHandle heap{};            // 無効 = アンマップ(以後その領域の読み出しは 0)
+		uint32_t heapTileOffset{ 0 };
+		uint32_t firstTile{ 0 };      // mip 内の先頭タイル(線形 index)
+		uint32_t tileCount{ 0 };      // 0 = 残り全部
+	};
+
 	/** ローカル(専用)ビデオメモリの状況(Device::GetVideoMemoryStatus。BeginFrame ごとに更新)。 */
 	struct VideoMemoryStatus final
 	{
@@ -623,6 +736,16 @@ namespace zen::rhi
 		DepthStencil = 0x20,
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(TextureUsage)
+
+	/**
+	* GPU が書くテクスチャか(RT / 深度 / UAV)。常駐優先度 High のプールに置く対象で、ストリーミングの対象外。
+	* 用途別の内訳(VideoMemoryCategory)もこの判定で分ける。
+	*/
+	[[nodiscard]] constexpr bool IsGpuWrittenTextureUsage(const TextureUsage usage) noexcept
+	{
+		return (static_cast<uint32_t>(usage)
+			& static_cast<uint32_t>(TextureUsage::RenderTarget | TextureUsage::DepthStencil | TextureUsage::UnorderedAccess)) != 0;
+	}
 
 	enum class TextureDimension : uint8_t
 	{

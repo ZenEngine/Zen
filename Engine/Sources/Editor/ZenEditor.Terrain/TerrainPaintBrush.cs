@@ -29,19 +29,6 @@ namespace ZenEditor.Terrain
         Pattern = 2,
     }
 
-    /// <summary>Weight 属性の塗り方(§13.13)。</summary>
-    public enum TerrainPaintBlend
-    {
-        /// <summary>v += strength·255·w·p(Subtract で引く)。</summary>
-        Add = 0,
-        /// <summary>v += (Value − v)·strength·w·p(Subtract は 0 へ)。</summary>
-        Set = 1,
-        /// <summary>Set のうち上がる方向だけ。</summary>
-        Max = 2,
-        /// <summary>Set のうち下がる方向だけ。</summary>
-        Min = 3,
-    }
-
     /// <summary>ブラシのマスク画像(u8 グレースケール、行優先)。</summary>
     public sealed record TerrainBrushMaskImage(byte[] Data, int Width, int Height)
     {
@@ -49,14 +36,13 @@ namespace ZenEditor.Terrain
     }
 
     /// <summary>
-    /// WorldData ペイントのブラシ値(押した時点の値。ストローク中は変えない)。Kind = 属性の型(§13.11)。
-    /// Weight: Blend(足す / 寄せる / 上げるだけ / 下げるだけ。Subtract = 逆向き / 0 へ)。Id: Value を置く / Subtract で 0 に戻す(硬い縁 = 重み × 筆圧 ≥ 0.5)。
-    /// Vector2: ストロークの向き(前のスタンプ → このスタンプ)を RG8(x, y = 128 中心)へ Strength × 重みで寄せる。
-    /// §13.13: Falloff / Shape + Mask(+ MaskRotation ラジアン・PatternScale m)は重みに掛かる。Buildup(0..1、0 = 無制限)= ストローク開始値 ± Buildup·255 に収める(Weight のみ)。
+    /// Field の手描きのブラシ値(押した時点の値。ストローク中は変えない)。Kind = Field の型(§13.11)。
+    /// 塗る = Value へ上書き(Subtract = 0 へ上書き = 消す)。Id = 硬い縁(重み × 筆圧 ≥ 0.5)。Vector2 = ストロークの向き(128 中心)。
+    /// §13.13: Falloff / Shape + Mask(+ MaskRotation ラジアン・PatternScale m)は重みに掛かる。Buildup(0..1、0 = 無制限)= 強さをストローク開始 + Buildup に収める。
     /// </summary>
     public sealed record TerrainPaintBrushParams(float Radius, float Hardness, float Strength, bool Subtract,
         TerrainAttributeKind Kind = TerrainAttributeKind.Weight, int Value = 255,
-        TerrainBrushFalloff Falloff = TerrainBrushFalloff.Smooth, TerrainPaintBlend Blend = TerrainPaintBlend.Add, float Buildup = 0.0f,
+        TerrainBrushFalloff Falloff = TerrainBrushFalloff.Smooth, float Buildup = 0.0f,
         TerrainBrushShape Shape = TerrainBrushShape.Circle, TerrainBrushMaskImage? Mask = null, float MaskRotation = 0.0f, float PatternScale = 16.0f);
 
     /// <summary>
@@ -171,35 +157,66 @@ namespace ZenEditor.Terrain
         }
 
         /// <summary>
-        /// スタンプ列を <paramref name="field"/>(width × height の u8)へ適用する。座標: テクセル (x, z) のワールド XZ =
-        /// origin + (x, z) × spacing。戻り値 = 触ったセクタ(sz × sectorsX + sx。境界サンプルを共有する隣も含む)。
+        /// Field の手描きの行へのストローク(Docs/Design/TerrainFields.md §3.3)。行は 目標 T(成分ごとの面)+ 強さ S を持ち、
+        /// 評価は 結果 = 下 × (1 − S) + T × S。スタンプ 1 回 = 強さ k = strength × 重み × 筆圧 の上書きを行の上へ重ねる
+        /// (プリマルチプライドの over 合成 = 下の値に依らず 1 組の (T, S) に畳める):
+        ///   塗る(値 v): S2 = S + (1 − S)·k、T2 = (T·S·(1 − k) + v·k) / S2
+        ///   修正を消す: S2 = S·(1 − k)(T はそのまま = 下の結果が戻る)
+        /// 「岩を消す」= 値 0 で塗る(下が変わっても 0 のまま)。Id = 重み × 筆圧 ≥ 0.5 で (v, 255) / 修正を消す = S 0。
+        /// Vector2 = ストロークの向き(128 + 127 × 単位ベクトル)を値として成分ごとに同じ式(向きが取れないスタンプは塗らない)。
+        /// 蓄積上限 Buildup(0..1、0 = 無制限)= 強さを ストローク開始の強さ + Buildup に収める(塗る側のみ)。
+        /// 戻り値 = 触ったセクタ(sz × sectorsX + sx。境界サンプルを共有する隣も含む)。
         /// </summary>
-        public static HashSet<int> Apply(byte[] field, int width, int height, float originX, float originZ, float spacing,
-            TerrainPaintBrushParams brush, IReadOnlyList<TerrainPaintStamp> stamps) =>
-            Apply(field, width, height, originX, originZ, spacing, brush, stamps, null);
-
-        /// <summary>
-        /// <paramref name="strokeStart"/> = ストローク開始時の場(蓄積上限 Buildup の基準。null = この呼び出しの前の値)。
-        /// </summary>
-        public static HashSet<int> Apply(byte[] field, int width, int height, float originX, float originZ, float spacing,
-            TerrainPaintBrushParams brush, IReadOnlyList<TerrainPaintStamp> stamps, byte[]? strokeStart)
+        public static HashSet<int> ApplyToPaintRow(byte[] target, byte[] strength, int components, int width, int height,
+            float originX, float originZ, float spacing, TerrainPaintBrushParams brush, bool restore,
+            IReadOnlyList<TerrainPaintStamp> stamps, byte[]? strokeStartStrength, ref TerrainPaintStamp? previous)
         {
             var touched = new HashSet<int>();
-            if (field.Length != width * height || width <= 0 || height <= 0 || brush.Radius <= 0.0f)
+            int texels = width * height;
+            if (texels <= 0 || strength.Length != texels || target.Length != texels * components || brush.Radius <= 0.0f)
             {
                 return touched;
             }
             int sectorsX = Math.Max(1, (width - 1 + SectorQuads - 1) / SectorQuads);
-            float strength = Math.Clamp(brush.Strength, 0.0f, 1.0f);
-            float delta = strength * 255.0f * (brush.Subtract ? -1.0f : 1.0f);
-            float target = brush.Subtract ? 0.0f : Math.Clamp(brush.Value, 0, 255);
+            float strengthScale = Math.Clamp(brush.Strength, 0.0f, 1.0f);
             bool idKind = brush.Kind == TerrainAttributeKind.Id;
-            byte idValue = (byte)Math.Clamp(brush.Subtract ? 0 : brush.Value, 0, 255);
-            bool limit = brush.Buildup > 0.0f && !idKind;
-            float limitUnits = brush.Buildup * 255.0f;
-            byte[]? start = strokeStart != null && strokeStart.Length == field.Length ? strokeStart : null;
+            bool vectorKind = brush.Kind == TerrainAttributeKind.Vector2 && components == 2;
+            float value = brush.Subtract ? 0.0f : Math.Clamp(brush.Value, 0, 255) / 255.0f;
+            bool limit = brush.Buildup > 0.0f && !idKind && !restore;
+            byte[]? start = strokeStartStrength != null && strokeStartStrength.Length == texels ? strokeStartStrength : null;
+            Span<float> values = stackalloc float[2];
             foreach (TerrainPaintStamp stamp in stamps)
             {
+                values[0] = value;
+                values[1] = value;
+                if (vectorKind)
+                {
+                    float dirX = 0.0f, dirZ = 0.0f;
+                    bool haveDirection = false;
+                    if (previous is { } prev)
+                    {
+                        dirX = stamp.X - prev.X;
+                        dirZ = stamp.Z - prev.Z;
+                        float len = MathF.Sqrt(dirX * dirX + dirZ * dirZ);
+                        // 向きは半径の 1/4 以上動いたスタンプ間で取る(地表の当たりの揺れで向きが暴れないように)。
+                        if (len >= MathF.Max(1.0e-4f, brush.Radius * 0.25f))
+                        {
+                            dirX /= len;
+                            dirZ /= len;
+                            haveDirection = true;
+                        }
+                    }
+                    if (haveDirection || previous == null)
+                    {
+                        previous = stamp;
+                    }
+                    if (!haveDirection && !brush.Subtract && !restore)
+                    {
+                        continue;
+                    }
+                    values[0] = brush.Subtract ? 128.0f / 255.0f : (128.0f + 127.0f * dirX) / 255.0f;
+                    values[1] = brush.Subtract ? 128.0f / 255.0f : (128.0f + 127.0f * dirZ) / 255.0f;
+                }
                 float cx = (stamp.X - originX) / spacing;
                 float cz = (stamp.Z - originZ) / spacing;
                 float rTex = brush.Radius / spacing;
@@ -225,40 +242,49 @@ namespace ZenEditor.Terrain
                         int i = z * width + x;
                         if (idKind)
                         {
-                            // カテゴリ ID は混ざらない: 重み × 筆圧が 0.5 以上のテクセルにそのまま置く(縁は硬さで決まる)。
+                            // カテゴリ ID は混ざらない: 重み × 筆圧が 0.5 以上のテクセルだけ、置く(強さ 255)/ 修正を消す(強さ 0)。
                             if (w * pressure >= 0.5f)
                             {
-                                field[i] = idValue;
+                                if (restore)
+                                {
+                                    strength[i] = 0;
+                                }
+                                else
+                                {
+                                    target[i] = (byte)Math.Clamp(brush.Subtract ? 0 : brush.Value, 0, 255);
+                                    strength[i] = 255;
+                                }
                             }
                             continue;
                         }
-                        float k = w * pressure;
-                        float current = field[i];
-                        float v;
-                        switch (brush.Blend)
+                        float k = strengthScale * w * pressure;
+                        float s = strength[i] / 255.0f;
+                        if (restore)
                         {
-                            case TerrainPaintBlend.Set:
-                                v = current + (target - current) * strength * k;
-                                break;
-                            case TerrainPaintBlend.Max:
-                                v = MathF.Max(current, current + (target - current) * strength * k);
-                                break;
-                            case TerrainPaintBlend.Min:
-                                v = MathF.Min(current, current + (target - current) * strength * k);
-                                break;
-                            default:
-                                v = current + delta * k;
-                                break;
+                            strength[i] = (byte)Math.Clamp((int)MathF.Round(s * (1.0f - k) * 255.0f), 0, 255);
+                            continue;
                         }
+                        float s2 = s + (1.0f - s) * k;
                         if (limit)
                         {
-                            float s = start != null ? start[i] : current;
-                            v = Math.Clamp(v, s - limitUnits, s + limitUnits);
+                            float s0 = (start != null ? start[i] : strength[i]) / 255.0f;
+                            s2 = MathF.Min(s2, MathF.Min(1.0f, s0 + brush.Buildup));
+                            k = s2 >= 1.0f ? 1.0f : (s2 - s) / MathF.Max(1.0e-6f, 1.0f - s); // 収めた強さに合う k
+                            if (k <= 0.0f)
+                            {
+                                continue;
+                            }
                         }
-                        field[i] = (byte)Math.Clamp((int)MathF.Round(v), 0, 255);
+                        for (int c = 0; c < components; c++)
+                        {
+                            float t = target[c * texels + i] / 255.0f;
+                            float v = vectorKind ? values[c] : value;
+                            float t2 = s2 > 0.0f ? (t * s * (1.0f - k) + v * k) / s2 : v;
+                            target[c * texels + i] = (byte)Math.Clamp((int)MathF.Round(t2 * 255.0f), 0, 255);
+                        }
+                        strength[i] = (byte)Math.Clamp((int)MathF.Round(s2 * 255.0f), 0, 255);
                     }
                 }
-                // 触ったセクタ: テクセル x はセクタ x/256(境界 x = 256k は両セクタが持つ)。
                 int sx0 = x0 / SectorQuads, sx1 = x1 / SectorQuads, sz0 = z0 / SectorQuads, sz1 = z1 / SectorQuads;
                 if (x0 % SectorQuads == 0 && x0 > 0) sx0--;
                 if (z0 % SectorQuads == 0 && z0 > 0) sz0--;
@@ -274,91 +300,23 @@ namespace ZenEditor.Terrain
         }
 
         /// <summary>
-        /// 方向(Vector2)属性のスタンプ列を 2 つの場(x, y = RG8。128 = 0)へ塗る。向きは前のスタンプ → このスタンプ(<paramref name="previous"/> は
-        /// ストロークをまたいで呼び側が持つ。最初のスタンプ / 動いていないスタンプは向きが無いので塗らない)。値は
-        /// v' = v + (目標 − v) × strength × w × 筆圧(目標 = 128 + 127 × 単位ベクトル)。Subtract = 目標を 128(向き無し)にする。
-        /// 向きの基準は「半径の 1/4 以上動いた」スタンプ間で更新する(地表の当たりの揺れを吸収)。
-        /// 戻り値 = 触ったセクタ。
+        /// 表示用の結果 = 下 × (1 − S) + T × S(C++ FieldStack.h ComposeTerrainFieldOverwrite と同じ整数式。Id は S ≥ 128 で置換)。
+        /// below / target / result = 成分ごとの面(texels × components)。
         /// </summary>
-        public static HashSet<int> ApplyVector2(byte[] fieldX, byte[] fieldY, int width, int height, float originX, float originZ, float spacing,
-            TerrainPaintBrushParams brush, IReadOnlyList<TerrainPaintStamp> stamps, ref TerrainPaintStamp? previous)
+        public static void ComposePaintRow(byte[] below, byte[] target, byte[] strength, int components, bool idKind, byte[] result)
         {
-            var touched = new HashSet<int>();
-            if (fieldX.Length != width * height || fieldY.Length != width * height || width <= 0 || height <= 0 || brush.Radius <= 0.0f)
+            int texels = strength.Length;
+            for (int c = 0; c < components; c++)
             {
-                return touched;
-            }
-            int sectorsX = Math.Max(1, (width - 1 + SectorQuads - 1) / SectorQuads);
-            float strength = Math.Clamp(brush.Strength, 0.0f, 1.0f);
-            foreach (TerrainPaintStamp stamp in stamps)
-            {
-                float dirX = 0.0f, dirZ = 0.0f;
-                bool haveDirection = false;
-                if (previous is { } prev)
+                int o = c * texels;
+                for (int i = 0; i < texels; i++)
                 {
-                    dirX = stamp.X - prev.X;
-                    dirZ = stamp.Z - prev.Z;
-                    float len = MathF.Sqrt(dirX * dirX + dirZ * dirZ);
-                    // 向きは半径の 1/4 以上動いたスタンプ間で取る(地表の当たりの揺れで向きが暴れないように。小さい移動は前の基準のまま)。
-                    if (len >= MathF.Max(1.0e-4f, brush.Radius * 0.25f))
-                    {
-                        dirX /= len;
-                        dirZ /= len;
-                        haveDirection = true;
-                    }
-                }
-                if (haveDirection || previous == null)
-                {
-                    previous = stamp; // 動いたときだけ向きの基準を進める(同じ場所の連打で向きを失わない)
-                }
-                if (!haveDirection && !brush.Subtract)
-                {
-                    continue;
-                }
-                float targetX = brush.Subtract ? 128.0f : 128.0f + 127.0f * dirX;
-                float targetY = brush.Subtract ? 128.0f : 128.0f + 127.0f * dirZ;
-                float cx = (stamp.X - originX) / spacing;
-                float cz = (stamp.Z - originZ) / spacing;
-                float rTex = brush.Radius / spacing;
-                int x0 = Math.Max(0, (int)MathF.Floor(cx - rTex)), x1 = Math.Min(width - 1, (int)MathF.Ceiling(cx + rTex));
-                int z0 = Math.Max(0, (int)MathF.Floor(cz - rTex)), z1 = Math.Min(height - 1, (int)MathF.Ceiling(cz + rTex));
-                if (x0 > x1 || z0 > z1)
-                {
-                    continue;
-                }
-                float pressure = Math.Clamp(stamp.Pressure, 0.0f, 1.0f);
-                for (int z = z0; z <= z1; z++)
-                {
-                    float dz = (z - cz) * spacing;
-                    float wz = originZ + z * spacing;
-                    for (int x = x0; x <= x1; x++)
-                    {
-                        float dx = (x - cx) * spacing;
-                        float w = StampWeight(brush, dx, dz, originX + x * spacing, wz);
-                        if (w <= 0.0f)
-                        {
-                            continue;
-                        }
-                        int i = z * width + x;
-                        float k = strength * w * pressure;
-                        float vx = fieldX[i] + (targetX - fieldX[i]) * k;
-                        float vy = fieldY[i] + (targetY - fieldY[i]) * k;
-                        fieldX[i] = (byte)Math.Clamp((int)MathF.Round(vx), 0, 255);
-                        fieldY[i] = (byte)Math.Clamp((int)MathF.Round(vy), 0, 255);
-                    }
-                }
-                int sx0 = x0 / SectorQuads, sx1 = x1 / SectorQuads, sz0 = z0 / SectorQuads, sz1 = z1 / SectorQuads;
-                if (x0 % SectorQuads == 0 && x0 > 0) sx0--;
-                if (z0 % SectorQuads == 0 && z0 > 0) sz0--;
-                for (int sz = sz0; sz <= sz1; sz++)
-                {
-                    for (int sx = sx0; sx <= sx1; sx++)
-                    {
-                        touched.Add(sz * sectorsX + sx);
-                    }
+                    int s = strength[i];
+                    result[o + i] = idKind
+                        ? (s >= 128 ? target[o + i] : below[o + i])
+                        : (byte)((below[o + i] * (255 - s) + target[o + i] * s + 127) / 255);
                 }
             }
-            return touched;
         }
 
         /// <summary>

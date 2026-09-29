@@ -747,6 +747,57 @@ namespace
 		EXPECT_EQ(system.SharedTopologyCount(), 0u);
 	}
 
+	// 地形レイヤーのテクスチャ SRV を後から書き換える(テクスチャが表示できる / 全 mip が揃う・世代が替わるたびに結線層が
+	// 引き直す。VideoMemoryBudget.md §8.2)。変わらなければ書かない・範囲外の層は拒む。
+	TEST_F(TerrainEditGpuTest, LayerTexturesCanBeRewrittenAfterCreation)
+	{
+		const std::vector<float> baseField{ MakeField() };
+		CpuReference base{};
+		base.Build(baseField);
+		CreateResource(base);
+		TerrainRenderView view{};
+		view.sampleSpacing = kSpacing;
+		view.heightOffset = kQuantOffset;
+		view.heightScale = kQuantScale;
+		view.sectorsX = kSectorsX; view.sectorsZ = kSectorsZ;
+		view.lodCount = kLodCount; view.rootCount = 1;
+		view.nodes = Span<const TerrainNodeDesc>{ _descs.data(), _descs.size() };
+		TerrainLayerDesc layers[2]{};
+		layers[0].albedoSrv = rhi::InvalidBindlessIndex; // 作成時はまだ表示できない層
+		layers[0].normalSrv = rhi::InvalidBindlessIndex;
+		layers[0].armSrv = rhi::InvalidBindlessIndex;
+		layers[1].albedoSrv = 7;
+		view.layers = Span<const TerrainLayerDesc>{ layers, 2 };
+
+		RenderTerrainSystem system{ *_device, *_uploads, *_materials };
+		const RenderAssetKey key{ Guid::Generate(), 1 };
+		const TerrainRenderResource* resource{ system.Resolve(key, view) };
+		ASSERT_NE(resource, nullptr);
+		uint32_t albedo{ 0 };
+		uint32_t normal{ 0 };
+		uint32_t arm{ 0 };
+		resource->GetLayerTextures(0, albedo, normal, arm);
+		EXPECT_EQ(albedo, rhi::InvalidBindlessIndex);
+
+		EXPECT_TRUE(system.SetLayerTextures(key, 0, 11, 12, 13));
+		resource->GetLayerTextures(0, albedo, normal, arm);
+		EXPECT_EQ(albedo, 11u);
+		EXPECT_EQ(normal, 12u);
+		EXPECT_EQ(arm, 13u);
+		EXPECT_FALSE(system.SetLayerTextures(key, 0, 11, 12, 13)) << "変わっていないのに書き直した";
+		EXPECT_FALSE(system.SetLayerTextures(key, 5, 1, 1, 1)) << "範囲外の層を書いた";
+		EXPECT_FALSE(system.SetLayerTextures(RenderAssetKey{ Guid::Generate(), 1 }, 0, 1, 1, 1)) << "未登録の地形を書いた";
+		resource->GetLayerTextures(1, albedo, normal, arm);
+		EXPECT_EQ(albedo, 7u) << "別の層を書き換えた";
+		_uploads->Flush();
+		_device->WaitIdle();
+		EXPECT_TRUE(system.Invalidate(key.id));
+		_uploads->Flush();
+		_device->WaitIdle();
+		system.DrainRetired();
+		system.DrainRetired();
+	}
+
 	// Smooth(周囲 5×5 の合成高さの平均へ寄せる・隣のセクタを読む)と Erase(差分を 0 へ寄せる・0 方向の切り捨て)が
 	// CPU 参照(BrushApply.h)と一致する。入力 = GPU の読み戻し(差分 / composed)= ブラシの式だけを比べる。
 	TEST_F(TerrainEditGpuTest, SmoothAndEraseMatchCpuReference)

@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstring>
 #include <functional> // std::hash 特殊化(unordered_map キー対応)
+#include <optional>
+#include <string_view>
 
 namespace zen
 {
@@ -28,6 +30,8 @@ namespace zen
 
 		/** "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" 形式。 */
 		[[nodiscard]] String ToString() const;
+		/** ToString の逆(ハイフンの有無・大文字小文字は問わない。16 進 32 桁でなければ nullopt)。 */
+		[[nodiscard]] static std::optional<Guid> TryParse(std::u8string_view text) noexcept;
 
 		/** バイナリシリアライズ(Archive.h / どちらのアーカイブでも使える)。 */
 		template<typename TArchive>

@@ -196,6 +196,44 @@ namespace ZenEditor.App.Operations
         }
     }
 
+    /// <summary><c>terrain.field-rows</c>(エディタ): 開いている地形へ当てて Undo なしで dirty・表示へ反映(TerrainFields.md §3)。</summary>
+    internal sealed class TerrainFieldRowsEditorHandler(IContentMount mount, IAssetManager assets, TerrainToolState? toolState = null)
+        : IOperationHandler<TerrainFieldRowsRequest, TerrainFieldRowsResponse>
+    {
+        public async Task<TerrainFieldRowsResponse> HandleAsync(TerrainFieldRowsRequest request, OperationContext context)
+        {
+            (TerrainAsset asset, AssetId id) = await TerrainEditorOps.LoadAsync(mount, assets, request.AssetPath, context);
+            List<string> changed;
+            try
+            {
+                changed = TerrainFieldRowOps.Apply(asset, TerrainAttributes.Current, new TerrainFieldRowOps.Edit(
+                    request.Attribute, request.AddPaint, request.AddReference, request.Set, request.Visible, request.Locked, request.Rename,
+                    request.InMin, request.InMax, request.OutMin, request.OutMax, request.Remove, request.MoveUp, request.MoveDown));
+            }
+            catch (InvalidOperationException e)
+            {
+                throw new OperationException(e.Message, OperationExitCode.InvalidArguments) { Hint = "Run terrain.field-rows <asset> without options to list the rows and ids." };
+            }
+            bool saved = false;
+            if (changed.Count > 0)
+            {
+                assets.MarkDirty(id);
+                toolState?.NotifyTerrainAssetChanged(asset);
+                if (!request.NoSave)
+                {
+                    await assets.SaveAsync(asset).ConfigureAwait(true);
+                    saved = true;
+                }
+            }
+            var rows = new List<TerrainFieldRowDto>();
+            foreach (TerrainFieldRowOps.RowDto r in TerrainFieldRowOps.List(asset, TerrainAttributes.Current, request.Attribute))
+            {
+                rows.Add(new TerrainFieldRowDto(r.Id, r.Field, r.Kind, r.Name, r.Visible, r.Locked, r.Source, r.InMin, r.InMax, r.OutMin, r.OutMax, r.Order));
+            }
+            return new TerrainFieldRowsResponse(request.AssetPath, rows, changed, saved, "editor");
+        }
+    }
+
     /// <summary><c>foliage.layer</c>: ペイント植生の層(Transform + FoliagePaintedComponent)を作って選ぶ(§13.9 作成導線)。</summary>
     internal sealed class FoliageLayerHandler(IContentMount mount, IAssetManager assets, ISceneService scene, EntityFactory factory, ISelectionService selection)
         : IOperationHandler<FoliageLayerRequest, FoliageLayerResponse>

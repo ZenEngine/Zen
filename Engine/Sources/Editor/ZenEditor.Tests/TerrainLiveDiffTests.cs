@@ -15,6 +15,7 @@ namespace ZenEditor.Tests
     /// 距離場の新しい場が product の DistanceRoad ノード(LOD0)と一致する。触っていないセクタは返らない。
     /// DLL が無い環境(tools 未ビルド)では skip。
     /// </summary>
+    [Collection("TerrainAttributes")] // プロジェクトの属性表(グローバル)を差し替えるテストと直列化
     public sealed class TerrainLiveDiffTests : IDisposable
     {
         private const int Side = 513; // 2×2 セクタ
@@ -126,6 +127,75 @@ namespace ZenEditor.Tests
                 Assert.Contains(productNodes, chunk => chunk.AsSpan().SequenceEqual(node));
             }
             Assert.True(anyRoad, "道の距離場が全部 255(種が無い)");
+        }
+
+        /// <summary>
+        /// Field の追従(Docs/Design/TerrainFields.md §4・§8): 生成物(パッチの丘)で高さが変わると、傾斜を参照する Field も変わり、
+        /// ライブ差分がその新しい場(GPU スロット 10 = Paint0)を返す。触れるセクタの LOD0 ノードは全体 cook の product とバイト一致
+        /// (差分も全体の場から評価する = 変わっていない周囲の入力も読む)。丘の斜面では 0 でない値になる。
+        /// </summary>
+        [Fact]
+        public void LiveDiff_FieldReferencingSlope_FollowsHeightChanges_AndMatchesFullCook()
+        {
+            if (!TerrainLiveDiff.IsAvailable(out _))
+            {
+                return;
+            }
+            var table = new TerrainAttributeTable();
+            table.Attributes.Add(new TerrainAttribute { Name = "Rock", Slot = 0 });
+            table.FixIds();
+            TerrainAttributes.Override(table);
+            try
+            {
+                Guid rock = table.Attributes[0].Id;
+                var serializer = new AssetSerializer(Types());
+                AssetId id = AssetId.New();
+                TerrainAsset oldAsset = MakeAsset(), newAsset = MakeAsset();
+                foreach (TerrainAsset asset in new[] { oldAsset, newAsset })
+                {
+                    asset.InsertFieldRow(-1, new TerrainFieldRow { FieldId = rock, Kind = TerrainFieldRowKind.Reference, Source = TerrainFieldSources.Slope, InMin = 20, InMax = 40 });
+                }
+                TerrainEditLayer patches = newAsset.AddGeneratedLayer(TerrainEditLayerKind.Patches, "Patches")!;
+                oldAsset.AddGeneratedLayer(TerrainEditLayerKind.Patches, "Patches")!.Id = patches.Id;
+                newAsset.Patches.Add(new TerrainPatch
+                {
+                    Shape = TerrainPatchShape.Circle, CenterX = 60.0f, CenterZ = 60.0f, HalfSizeX = 12.0f, HalfSizeZ = 12.0f,
+                    Falloff = 0.5f, Blend = TerrainPatchBlend.Alpha, HeightValue = 60.0f, // 急な丘
+                });
+                string oldSrc = Path.Combine(_dir, "field_old.znasset"), newSrc = Path.Combine(_dir, "field_new.znasset");
+                File.WriteAllBytes(oldSrc, serializer.Write(oldAsset, id, editorMetadata: null));
+                File.WriteAllBytes(newSrc, serializer.Write(newAsset, id, editorMetadata: null));
+                string newCooked = Path.Combine(_dir, "field_new.cooked.znasset");
+                var log = new List<string>();
+                Assert.Equal(0, NativeTerrainCook.Cook(newSrc, newCooked, log)); // 計画 = 今の表から(Override 済み)
+
+                TerrainLiveDiffResult diff = TerrainLiveDiff.Run(oldSrc, newSrc);
+                Assert.True(diff.Success, string.Join("\n", diff.Log));
+                TerrainLiveFieldUpdate? field = diff.Fields.Find(f => f.Slot == 10);
+                Assert.True(field != null, "Field(スロット 10)が返らない: " + string.Join(Environment.NewLine, diff.Log));
+                Assert.True(field!.X1 > field.X0 && field.Z1 > field.Z0);
+                Assert.True(AssetFile.TryReadHeader(newCooked, out AssetFileHeader header));
+                var productNodes = new List<byte[]>();
+                foreach (BulkChunkRef chunk in header.BulkChunks)
+                {
+                    if (chunk.Size == 257UL * 257UL)
+                    {
+                        productNodes.Add(AssetFile.ReadBulkChunk(newCooked, chunk));
+                    }
+                }
+                bool anyRock = false;
+                foreach (int sector in field.TouchedSectors(2, 2))
+                {
+                    byte[] node = TerrainPaintBrush.BuildNodeTexture(field.Field, field.Width, field.Height, 0, sector % 2, sector / 2);
+                    anyRock |= Array.Exists(node, v => v > 0);
+                    Assert.Contains(productNodes, chunk => chunk.AsSpan().SequenceEqual(node));
+                }
+                Assert.True(anyRock, "丘の斜面で傾斜の参照が 0 のまま");
+            }
+            finally
+            {
+                TerrainAttributes.Override(null);
+            }
         }
 
         [Fact]

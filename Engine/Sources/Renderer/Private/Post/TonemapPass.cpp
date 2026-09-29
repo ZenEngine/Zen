@@ -65,7 +65,7 @@ namespace zen
 	}
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure)
+		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade)
 	{
 		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。
 		rhi::TextureDesc ldrDesc{};
@@ -93,7 +93,7 @@ namespace zen
 				}
 				passData.output = builder.UseColorTarget(graph.CreateRTV(tonemappedColor), rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, pipeline = _pipeline, exposure = manualExposure,
+			[device = &_device, pipeline = _pipeline, exposure = manualExposure, screenFade,
 				tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get()),
 				acesParamsIndex = _device.GetSrvIndex(_acesParams)](
 				const RenderGraphRegistry& registry, const TonemapPassData& passData, rhi::CommandContext& commandContext)
@@ -107,6 +107,7 @@ namespace zen
 					: rhi::InvalidBindlessIndex;
 				constants.tonemapOperator = tonemapOperator;
 				constants.acesParamsIndex = acesParamsIndex;
+				constants.screenFade = screenFade;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

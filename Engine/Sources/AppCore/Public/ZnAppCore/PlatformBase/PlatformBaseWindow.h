@@ -11,6 +11,13 @@ namespace zen
     /**
     * @brief ウィンドウ生成時のパラメータ
     */
+    /** 窓の画面モード(ユーザー設定の Display.Mode。Docs/Design/UserSettings.md §5)。排他フルスクリーンはサポートしない。 */
+    enum class WindowDisplayMode : uint8_t
+    {
+        Windowed,   ///< 枠付きの窓(width × height はクライアント領域)
+        Borderless, ///< 枠なしでモニターいっぱい(全画面はこれ)
+    };
+
     struct WindowCreateInfo final
     {
         int32_t width{ 1280 };
@@ -21,6 +28,8 @@ namespace zen
         // トップレベルとして既定位置に現れる「フラッシュ」を防ぐ(発見は可視でよいので画面外で足りる)。
         bool offscreen{ false };
         const char8_t* title{ u8"Untitled" };
+        /** 画面モード。offscreen(埋め込み)のときは無視して Windowed。 */
+        WindowDisplayMode displayMode{ WindowDisplayMode::Windowed };
     };
 
     class IWindowEventListener;
@@ -65,6 +74,9 @@ namespace zen
         virtual void SetImeCompositionPosition(float /*x*/, float /*y*/, float /*height*/) {}
         /** タイトル(UTF-8)。 */
         virtual void SetTitle(StringView /*title*/) {}
+
+        /** 実行中に画面モード・大きさを変える(Windowed のときの width × height はクライアント領域)。できない環境は false。 */
+        virtual bool SetDisplayMode(WindowDisplayMode /*mode*/, int32_t /*width*/, int32_t /*height*/) { return false; }
 
         /** イベントリスナーを登録する(所有しない)。解除はnullptrを渡す。 */
         void SetEventListener(IWindowEventListener* listener) noexcept { _eventListener = listener; }

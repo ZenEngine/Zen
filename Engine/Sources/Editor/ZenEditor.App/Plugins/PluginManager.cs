@@ -1,59 +1,46 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
-using System.Reflection;
-using System.Runtime.Loader;
 using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
+using ZenEditor.Core.Plugins;
 
 namespace ZenEditor.App.Plugins
 {
     /// <summary>
-    /// <c>Plugins/</c> フォルダの DLL から外部モジュール(<see cref="IModule"/>)を探索し、
-    /// DI 構築前に隔離付きで RegisterServices する。本体モジュールは <c>ServiceConfig</c> 側が登録する。
+    /// エディタのプラグイン(Docs/Design/Plugins.md §5): 解決結果(ResolvedPlugins.json)で有効なプラグインの Editor モジュールを
+    /// 読み、DI 構築前に隔離付きで RegisterServices する。本体モジュールは <c>ServiceConfig</c> 側が登録する。
+    /// 読めなかったもの・例外は <see cref="Problems"/> に溜め、DI 構築後に Output Log へ出す(起動途中はまだログが無い)。
     /// </summary>
     internal sealed class PluginManager
     {
         private readonly List<IModule> _modules = new();
+        private readonly List<string> _problems = new();
 
         public IReadOnlyList<IModule> Modules => _modules;
 
-        public void Discover(string pluginsDir)
+        public IReadOnlyList<string> Problems => _problems;
+
+        public void LoadResolved()
         {
-            if (!Directory.Exists(pluginsDir))
+            string? engineRoot = EngineTools.EngineRootDir;
+            if (engineRoot == null)
             {
+                _problems.Add("エンジンのルート(binaries/tools)が見つからないので、プラグインを読みません。");
                 return;
             }
-
-            // 既にロード済み(本体・フレームワーク)の DLL がプラグインフォルダにコピーされていても、
-            // それらの IModule(CoreModule 等)を二重登録しないよう、新規ロードのアセンブリだけ対象にする。
-            var preloaded = new HashSet<Assembly>(AssemblyLoadContext.Default.Assemblies);
-
-            foreach (string dll in Directory.EnumerateFiles(pluginsDir, "*.dll"))
+            if (!ResolvedPlugins.TryLoad(engineRoot, out ResolvedPlugins? resolved, out string? error))
             {
-                try
+                _problems.Add(error!);
+                return;
+            }
+            foreach (PluginModuleLoadResult result in PluginModuleLoader.Load(resolved!, ModuleKind.Runtime, ModuleKind.Editor))
+            {
+                if (result.Error != null)
                 {
-                    // Default コンテキストへロードし、UI/AssetTools 等の型同一性を本体と共有する。
-                    Assembly assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(dll));
-                    if (preloaded.Contains(assembly))
-                    {
-                        continue; // 依存でコピーされた本体/フレームワーク DLL は対象外。
-                    }
-
-                    foreach (Type type in assembly.GetTypes())
-                    {
-                        if (typeof(IModule).IsAssignableFrom(type) && !type.IsAbstract && type.IsClass
-                            && Activator.CreateInstance(type) is IModule module)
-                        {
-                            _modules.Add(module);
-                        }
-                    }
+                    _problems.Add($"プラグイン {result.Plugin} のモジュール {result.Module} を読めません: {result.Error}");
                 }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"[PluginManager] Failed to load '{dll}': {ex.Message}");
-                }
+                _modules.AddRange(result.Modules);
             }
         }
 
@@ -62,8 +49,14 @@ namespace ZenEditor.App.Plugins
             // 外部コードは隔離(throw しても他プラグイン/本体を巻き込まない)。
             foreach (IModule module in _modules)
             {
-                try { module.RegisterServices(services); }
-                catch (Exception ex) { Debug.WriteLine($"[PluginManager] RegisterServices '{module.Name}' failed: {ex.Message}"); }
+                try
+                {
+                    module.RegisterServices(services);
+                }
+                catch (Exception ex)
+                {
+                    _problems.Add($"プラグインのモジュール {module.Name} の RegisterServices が失敗しました: {ex.Message}");
+                }
             }
         }
     }

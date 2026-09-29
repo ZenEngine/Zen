@@ -208,8 +208,10 @@ namespace zen
 				}
 				// アセット同定ビュー(29-32): VisBuffer を読む = ラスタパスがカリングされずに残る。
 				// スロットテーブル/インスタンスは bindless index 直渡し(MeshletScene 所有の永続バッファ)。
+				// TextureStreaming(34)も同じ経路(三角形の UV 密度 + スロットごとの先頭テクスチャ + 常駐下限 mip 表)。
 				if ((mode == DebugViewMode::MaterialId || mode == DebugViewMode::ObjectId
-					|| mode == DebugViewMode::TexelDensity || mode == DebugViewMode::ShaderComplexity)
+					|| mode == DebugViewMode::TexelDensity || mode == DebugViewMode::ShaderComplexity
+					|| mode == DebugViewMode::TextureStreaming)
 					&& inputs.visBuffer.IsValid())
 				{
 					passData.visBuffer = builder.Read(graph.CreateSRV(inputs.visBuffer));
@@ -237,6 +239,7 @@ namespace zen
 				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv,
 				fogVolumeSrv = inputs.fogVolumeSrv, fogMaxDistance = inputs.fogMaxDistance,
 				clusterGrid = inputs.clusterGrid, meshletSlotsSrv = inputs.meshletSlotsSrv,
+				meshletSlotTexturesSrv = inputs.meshletSlotTexturesSrv,
 				bucketInfo = bucketInfoCopy, bucketCount = bucketCountClamped,
 				texelReference = texelReference, terrainWorldData = inputs.terrainWorldData,
 				terrainWorldDataSlot = inputs.terrainWorldDataSlot, width, height](
@@ -294,6 +297,7 @@ namespace zen
 				constants.clusterZFar = clusterGrid.zFar;
 				// ---- アセット同定ビュー(29-32)----
 				constants.slotsIndex = meshletSlotsSrv;
+				constants.slotTexturesIndex = meshletSlotTexturesSrv; // TextureStreaming(34)
 				constants.bucketCount = bucketCount;
 				constants.texelDensityReference = texelReference;
 				constants.materialParamsIndex = passData.materialParamsIndex;

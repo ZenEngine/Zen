@@ -147,6 +147,12 @@ namespace zen
 		// 前フレーム行列(テンポラルリプロジェクション用)。初回/カメラカット(valid=false)は現在値で
 		// 代用し、再投影を恒等にする=ゴーストを出さない。
 		ViewportContext::ViewHistory& history{ context.History() };
+		// カメラカット等でテンポラル履歴が切れた = 新しいショットの見え方。見積もり(1 フレーム遅れ・要求は優先度なし)を
+		// 待たずに先読みの要求を出す(前のショットの先読みは打ち切る。60 フレームで開くので待ち続けない)。
+		if (!history.valid && inputCamera != nullptr && input.scene != nullptr)
+		{
+			system.PrefetchAfterCut(static_cast<uint64_t>(context.Id()), view, input.scene->GetMeshFeature());
+		}
 		perView.prevViewProj = history.valid ? history.prevViewProj : unjitteredViewProj;
 		perView.prevInvViewProj = history.valid ? history.prevInvViewProj : unjitteredInvViewProj;
 		view.SetPrevViewProj(perView.prevViewProj); // GPU オクルージョンも前フレーム Hi-Z を前フレーム行列で引く
@@ -218,6 +224,13 @@ namespace zen
 		// ゲーム側がこの viewport 宛てに積んだ要求(GPU ピック)を、描く直前に描画側が引き取ってパイプラインへ渡す
 		// (ゲーム側は RenderPipeline を直接呼ばない)。
 		system.DispatchViewportRequests(static_cast<uint64_t>(context.Id()), pipeline);
+
+		// テクスチャストリーミングの見積もり(このビューの距離と解像度 → マテリアルのテクスチャへ要求)。
+		// 決定は次の描画フレームの先頭(RenderSystem::BeginRenderFrame)= 1 フレーム遅れ。
+		if (input.scene != nullptr)
+		{
+			system.GetRenderTextureSystem().GetStreamer().AccumulateView(view, input.scene->GetMeshFeature());
+		}
 
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。
 		return pipeline.Render(graph, input.scene, view, viewState);

@@ -46,6 +46,8 @@ namespace ZenEditor.App
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainLayersRequest, ZenEditor.Operations.Contracts.TerrainLayersResponse, Operations.TerrainLayersEditorHandler>(services);
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
+                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainFieldRowsRequest, ZenEditor.Operations.Contracts.TerrainFieldRowsResponse, Operations.TerrainFieldRowsEditorHandler>(services);
+            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainSplineRequest, ZenEditor.Operations.Contracts.TerrainSplineResponse, Operations.TerrainSplineHandler>(services);
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainVolumeRequest, ZenEditor.Operations.Contracts.TerrainVolumeResponse, Operations.TerrainVolumeHandler>(services);

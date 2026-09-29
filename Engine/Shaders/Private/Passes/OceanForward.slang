@@ -7,34 +7,34 @@ import ZnShaders.Shading.WaterMaterial;
 
 // 水パス共有 VS(MaterialVertexPath::WaterForward。cook 産の水 PS もこの VS と組む)。
 [shader("vertex")]
-OceanWaterVsOut VsOceanWater(uint vertexId : SV_VertexID)
+WaterVsOut VsOceanWater(uint vertexId : SV_VertexID)
 {
-    return OceanWaterVertexStage(vertexId);
+    return WaterVertexStage(vertexId);
 }
 
 [shader("pixel")]
-OceanWaterPsOut PsOceanForward(OceanWaterVsOut input)
+WaterPsOut PsOceanForward(WaterVsOut input)
 {
-    OceanWaterPsOut result;
-    result.velocity = OceanWaterVelocity(input);
-    const OceanSlotParams slotParams = LoadOceanSlotParamsFromPush();
+    WaterPsOut result;
+    result.velocity = WaterVelocity(input);
+    const WaterSlotParams slotParams = LoadWaterSlotParamsFromPush();
     if (slotParams.magic != kOceanSlotMagic)
     {
         result.color = float4(0.5, 0.0, 0.5, 1.0); // 水面(OceanComponent)以外に貼られた
         return result;
     }
-    const OceanShadingHeader header = LoadOceanHeader(slotParams.paramsSrv);
+    const WaterShadingHeader header = LoadWaterHeader(slotParams.paramsSrv);
     const uint slot = min(slotParams.slot, max(header.slotCount, 1u) - 1u);
     const OceanSlotInfo node = LoadOceanSlot(slotParams.paramsSrv, slot);
 
     const float2 undisplaced = float2(node.originX, node.originZ) + input.uv0 * node.size;
     const float2 ddxM = ddx(input.uv0) * node.size;
     const float2 ddyM = ddy(input.uv0) * node.size;
-    const OceanSurfaceSample surface = SampleOceanSurface(header, slotParams.paramsSrv, undisplaced, ddxM, ddyM, header.simResolution);
+    const WaterSurfaceSample surface = SampleOceanSurface(header, slotParams.paramsSrv, undisplaced, ddxM, ddyM, header.simResolution);
 
     WaterShadingInputs w;
     w.scatterColor = float3(header.deepColorR, header.deepColorG, header.deepColorB);
-    w.roughness = header.roughness; // foam との lerp と未解像傾き分散の畳み込みは ShadeOceanWater
+    w.roughness = header.roughness; // foam との lerp と未解像傾き分散の畳み込みは ShadeWater
     w.normalWS = surface.normalWS;
     w.emissive = 0.0;
     w.absorption = float3(0.32, 0.09, 0.06); // 1/m(赤から死ぬ)
@@ -45,6 +45,6 @@ OceanWaterPsOut PsOceanForward(OceanWaterVsOut input)
     w.foamMask = 1.0;
     w.specularScale = 1.0;
     w.scatterIntensity = 1.0;
-    result.color = ShadeOceanWater(header, input, surface, w);
+    result.color = ShadeWater(header, input, surface, w);
     return result;
 }

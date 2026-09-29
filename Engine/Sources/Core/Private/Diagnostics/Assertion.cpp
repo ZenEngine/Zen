@@ -2,12 +2,16 @@
 #include <ZnCore/AssertionMacros.h>
 
 #include <ZnCore/Hal/PlatformMisc.h>
+#include <ZnCore/Hal/PlatformStackWalk.h>
 #include <ZnCore/Logging/Log.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <source_location>
 #include <thread>
@@ -36,6 +40,55 @@ namespace zen
 			hash *= 1099511628211ull;
 			hash ^= location.column();
 			return hash == 0 ? 1 : hash;
+		}
+
+		constexpr uint32_t MaxCallstackFrames{ 48 };
+
+		/**
+		 * 取得済みフレームを 1 行 1 フレームの文字列へ解決する(失敗で止まるときだけ呼ぶ。プロセスは健全な前提)。
+		 * 解決できないフレームも module+offset で残す(後から PDB で引けるように)。main 系より外側は出さない。
+		 */
+		void FormatCallstack(void* const* frames, const uint32_t count, char* const buffer, const size_t capacity)
+		{
+			buffer[0] = '\0';
+			if (count == 0)
+			{
+				return;
+			}
+			StackFrameSymbol symbols[MaxCallstackFrames]{};
+			PlatformStackWalk::Symbolize(frames, count, symbols);
+
+			size_t used{ 0 };
+			for (uint32_t index{ 0 }; index < count && used + 1 < capacity; ++index)
+			{
+				const StackFrameSymbol& symbol{ symbols[index] };
+				const char* const module{ symbol.moduleName[0] != '\0' ? symbol.moduleName : "?" };
+				int32_t written{ 0 };
+				if (symbol.function[0] != '\0' && symbol.line != 0)
+				{
+					written = std::snprintf(buffer + used, capacity - used, "  #%02u %s!%s  %s(%u)\n",
+						index, module, symbol.function, symbol.file, symbol.line);
+				}
+				else if (symbol.function[0] != '\0')
+				{
+					written = std::snprintf(buffer + used, capacity - used, "  #%02u %s!%s\n", index, module, symbol.function);
+				}
+				else
+				{
+					written = std::snprintf(buffer + used, capacity - used, "  #%02u %s+0x%llx\n", index, module,
+						static_cast<unsigned long long>(symbol.address - symbol.moduleBase));
+				}
+				if (written <= 0)
+				{
+					break;
+				}
+				used = (std::min)(capacity - 1, used + static_cast<size_t>(written));
+
+				if (std::strcmp(symbol.function, "main") == 0 || std::strcmp(symbol.function, "wWinMain") == 0)
+				{
+					break; // これより外は CRT の起動コードだけ
+				}
+			}
 		}
 
 		[[nodiscard]] bool ShouldReportEnsure(const std::source_location location)
@@ -139,6 +192,13 @@ namespace zen
 			action = handler(failure);
 		}
 
+		// 止まる(Abort/Break)ときだけスタックを出す。Continue(Ensure・テストの捕捉ハンドラ)は従来どおり軽いまま。
+		// skip=1 で ReportAssertionFailure 自身を落とし、#00 を assert を書いた関数にする。
+		// 取得(安価)はここで、解決(PDB 読み込みで遅い)はヘッダを出した後。解決で詰まっても要点は残る。
+		void* frames[MaxCallstackFrames]{};
+		const uint32_t frameCount{
+			action != AssertionAction::Continue ? PlatformStackWalk::Capture(frames, MaxCallstackFrames, 1) : 0u };
+
 		std::fprintf(
 			stderr,
 			"[%s] Expression: %s\nMessage: %s\nLocation: %s(%u) in %s\nThread: %llu\n",
@@ -150,6 +210,14 @@ namespace zen
 			location.function_name(),
 			threadId);
 		std::fflush(stderr);
+
+		char callstack[8192]{};
+		if (frameCount != 0)
+		{
+			FormatCallstack(frames, frameCount, callstack, sizeof(callstack));
+			std::fprintf(stderr, "Callstack:\n%s", callstack);
+			std::fflush(stderr);
+		}
 
 		if (!GIsReportingAssertion)
 		{
@@ -165,6 +233,10 @@ namespace zen
 				location.line(),
 				location.function_name(),
 				threadId);
+			if (callstack[0] != '\0')
+			{
+				ZEN_LOG(LogAssertion, Error, u8"Callstack:\n{Callstack}", static_cast<const char*>(callstack));
+			}
 			Logger::Flush();
 			GIsReportingAssertion = false;
 		}

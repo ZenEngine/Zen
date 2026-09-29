@@ -652,7 +652,7 @@ namespace ZenEditor.Tests
         {
             // アート制御: Water Info(深さ/泡/太陽高度)をグラフで読み、深さで散乱色をグラデーション、
             // Foam Mask / Specular Scale / Scatter Intensity を接続した水マテリアルが実コンパイルできること
-            // (生成 evalWaterExtras と WaterMaterialExtras / GetOceanWaterInfo の整合を保証)。
+            // (生成 evalWaterExtras と WaterMaterialExtras / GetWaterInfo の整合を保証)。
             var graph = new MaterialGraph();
             var info = new WaterInfoNode();
             var shallow = new Vector3Node { X = 0.05f, Y = 0.25f, Z = 0.2f };

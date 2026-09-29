@@ -10,6 +10,10 @@
 #include <ZnEngine/Components/TerrainSplineComponent.h>
 #include <ZnEngine/Components/SplineComponent.h>
 #include <ZnEngine/Components/TerrainComponent.h>
+#include <ZnEngine/Components/ColliderComponent.h>
+#include <ZnEngine/Components/RigidBodyComponent.h>
+#include <ZnPhysicsIntegration/WorldQueryAttachment.h> // 流れの焼きの障害物(岩などのコライダー。River.md §12)
+#include <ZnPhysics/PhysicsQueryScene.h>
 #include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Entity/World.h>
@@ -18,6 +22,7 @@
 #include <ZnCore/Reflection/Cast.h>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -86,11 +91,13 @@ namespace zen
 				{
 					std::vector<RiverRibbonSample> samples{ BuildSamples(component, *spline, sampler) };
 					RiverFlowDomain flowDomain{ BuildFlowDomain(component, samples, sampler) };
+					const uint32_t obstacleCells{ ApplyFlowObstacles(flowDomain, binding) };
 					const RiverSettings settings{ MakeSettings(component) };
-					ZEN_LOG(LogRenderSceneBinder, Info, u8"River: sections={Count} terrain={Terrain} sampler={Sampler} y0={Y0} translation=({TX}, {TY}, {TZ})",
+					ZEN_LOG(LogRenderSceneBinder, Info, u8"River: sections={Count} terrain={Terrain} sampler={Sampler} y0={Y0} translation=({TX}, {TY}, {TZ}) obstacles={Obstacles} obstacleCells={ObstacleCells}",
 						static_cast<uint32_t>(samples.size()), terrain != nullptr ? 1 : 0, sampler != nullptr ? 1 : 0,
 						samples.empty() ? 0.0f : samples[0].position.GetY(),
-						terrainTranslation.GetX(), terrainTranslation.GetY(), terrainTranslation.GetZ());
+						terrainTranslation.GetX(), terrainTranslation.GetY(), terrainTranslation.GetZ(),
+						static_cast<uint32_t>(binding.obstacles.size()), obstacleCells);
 					if (_feature.GetInstance(binding.river) == nullptr)
 					{
 						binding.river = _feature.Acquire(settings, Span<const RiverRibbonSample>{ samples.data(), samples.size() }, binding.pickingId,
@@ -173,6 +180,59 @@ namespace zen
 				_bindings.clear();
 			}
 
+			/**
+			* 岩などの障害物(§12)の変更 / 破棄 → 川を焼き直す。前回の焼きに効いた障害物が動いた / 消えた、または障害物になり得る
+			* entity が川の範囲(+ 余白)に入った / 範囲で動いた。
+			*/
+			void CollectAffectedByEntityChanges(const Span<const uint64_t> changed, const Span<const uint64_t> destroyed,
+				std::vector<uint64_t>& out) override
+			{
+				if (_bindings.empty())
+				{
+					return;
+				}
+				const auto usedBy{ [&](const uint64_t raw)
+				{
+					bool any{ false };
+					for (const auto& [componentHandle, binding] : _bindings)
+					{
+						if (std::binary_search(binding.obstacles.begin(), binding.obstacles.end(), raw))
+						{
+							out.push_back(binding.entityRaw);
+							any = true;
+						}
+					}
+					return any;
+				} };
+				for (const uint64_t raw : destroyed)
+				{
+					(void)usedBy(raw);
+				}
+				for (const uint64_t raw : changed)
+				{
+					if (usedBy(raw))
+					{
+						continue;
+					}
+					const EntityHandle id{ raw };
+					Entity* entity{ _context.world.GetEntity(id) };
+					if (entity == nullptr || !IsFlowObstacle(*entity))
+					{
+						continue;
+					}
+					const Vector3f position{ ComputeWorldTransform(_context.world, id).translation };
+					for (const auto& [componentHandle, binding] : _bindings)
+					{
+						if (binding.hasBounds
+							&& position.GetX() >= binding.boundsMinX - kObstacleMargin && position.GetX() <= binding.boundsMaxX + kObstacleMargin
+							&& position.GetZ() >= binding.boundsMinZ - kObstacleMargin && position.GetZ() <= binding.boundsMaxZ + kObstacleMargin)
+						{
+							out.push_back(binding.entityRaw);
+						}
+					}
+				}
+			}
+
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
 			{
 				for (const auto& [componentHandle, binding] : _bindings)
@@ -229,7 +289,153 @@ namespace zen
 				bool terrainUnresolved{ false };
 				Guid materialId{};            // 道路マテリアル(未設定 = 無効)
 				bool materialUnresolved{ false };
+				// 流れの焼きの範囲(セル中心の XZ)と、前回の焼きで障害物になった entity(raw・昇順)。§12 の焼き直しの判定に使う。
+				bool hasBounds{ false };
+				float boundsMinX{ 0.0f };
+				float boundsMaxX{ 0.0f };
+				float boundsMinZ{ 0.0f };
+				float boundsMaxZ{ 0.0f };
+				std::vector<uint64_t> obstacles{};
 			};
+
+			// 障害物が川の範囲からこれだけ離れていても焼き直す(コライダーの原点は形の中心とは限らない = 大きな岩の端が入る)。
+			static constexpr float kObstacleMargin{ 8.0f };
+			// 障害物のレイを水面のこれだけ上から撃つ(水面から突き出た岩の頂を拾う)。
+			static constexpr float kObstacleCastHeight{ 10.0f };
+
+			/**
+			* 流れの障害物になる entity(§12): コライダーを持ち、地形でなく、動かない(剛体が無い = Static か、剛体が Static)。
+			* 動く物(キャラクターのカプセル・Dynamic / Kinematic の剛体)は障害物にしない = 歩くたびに焼き直さない。
+			*/
+			[[nodiscard]] static bool IsFlowObstacle(Entity& entity)
+			{
+				if (entity.FindComponentByType<TerrainComponent>() != nullptr || entity.FindComponentByType<ColliderComponent>() == nullptr)
+				{
+					return false;
+				}
+				const RigidBodyComponent* body{ entity.FindComponentByType<RigidBodyComponent>() };
+				return body == nullptr || body->GetMotionType() == PhysicsBodyMotion::Static;
+			}
+
+			/**
+			* 岩などの障害物を焼きの川底に入れる(§12。講演の「障害物の後ろの渦」)。セルごとに水面の上から下へレイを撃ち
+			* (ボディ無しの空間クエリ層 = 表示中のコライダー)、障害物の頂が川底より上なら川底をそこまで上げる: 水面より上 =
+			* 乾いたセル(固体 = 壁)、水面下 = 浅瀬(流れが乗り上げる)。地形と動く物はヒットから除いて撃ち直す。
+			* 橋・張り出し(下に水の通る空き)は除く: 川底から上へ撃って水面より上で下面に当たる = 障害物ではない。
+			* 戻り値 = 川底を上げたセル数。binding の範囲と障害物一覧も更新する。
+			*/
+			uint32_t ApplyFlowObstacles(RiverFlowDomain& domain, State& binding)
+			{
+				binding.obstacles.clear();
+				binding.hasBounds = false;
+				float minX{ (std::numeric_limits<float>::max)() };
+				float maxX{ -(std::numeric_limits<float>::max)() };
+				float minZ{ (std::numeric_limits<float>::max)() };
+				float maxZ{ -(std::numeric_limits<float>::max)() };
+				for (uint32_t i = 0; i < domain.CellCount(); ++i)
+				{
+					if (std::isnan(domain.surface[i]))
+					{
+						continue;
+					}
+					float x{}, z{};
+					domain.CellCenter(i, x, z);
+					minX = (std::min)(minX, x);
+					maxX = (std::max)(maxX, x);
+					minZ = (std::min)(minZ, z);
+					maxZ = (std::max)(maxZ, z);
+					binding.hasBounds = true;
+				}
+				if (!binding.hasBounds)
+				{
+					return 0;
+				}
+				binding.boundsMinX = minX;
+				binding.boundsMaxX = maxX;
+				binding.boundsMinZ = minZ;
+				binding.boundsMaxZ = maxZ;
+
+				WorldQueryAttachment* query{ _context.world.Subsystems().Get<WorldQueryAttachment>() };
+				if (query == nullptr)
+				{
+					return 0;
+				}
+				query->Refresh();
+				const PhysicsQueryScene* scene{ query->Scene() };
+				if (scene == nullptr)
+				{
+					return 0;
+				}
+				std::vector<uint64_t> excluded{};                  // 地形・動く物(当たったら足して撃ち直す)
+				std::unordered_map<uint64_t, bool> obstacleOf{};    // entity raw → 障害物か(判定の使い回し)
+				const auto isObstacle{ [&](const uint64_t raw)
+				{
+					const auto [it, inserted]{ obstacleOf.try_emplace(raw, false) };
+					if (inserted)
+					{
+						Entity* entity{ _context.world.GetEntity(EntityHandle{ raw }) };
+						it->second = entity != nullptr && IsFlowObstacle(*entity);
+					}
+					return it->second;
+				} };
+				PhysicsQueryFilter filter{};
+				filter.layerMask = WorldQueryAttachment::kLayerVisible;
+				const Vector3f down{ 0.0f, -1.0f, 0.0f };
+				const Vector3f up{ 0.0f, 1.0f, 0.0f };
+				uint32_t raised{ 0 };
+				for (uint32_t i = 0; i < domain.CellCount(); ++i)
+				{
+					const float surface{ domain.surface[i] };
+					if (std::isnan(surface))
+					{
+						continue;
+					}
+					float x{}, z{};
+					domain.CellCenter(i, x, z);
+					const float floor{ std::isnan(domain.bed[i]) ? surface - domain.fallbackDepth : domain.bed[i] };
+					const float top{ surface + kObstacleCastHeight };
+					PhysicsQueryHit hit{};
+					bool found{ false };
+					for (uint32_t attempt = 0; attempt < 8; ++attempt)
+					{
+						filter.excludeUserIds = Span<const uint64_t>{ excluded.data(), excluded.size() };
+						if (!scene->CastRay(Vector3f{ x, top, z }, down, top - floor + 0.05f, filter, hit))
+						{
+							break;
+						}
+						if (isObstacle(hit.userId))
+						{
+							found = true;
+							break;
+						}
+						excluded.push_back(hit.userId);
+					}
+					if (!found)
+					{
+						continue;
+					}
+					const float obstacleTop{ hit.position.GetY() };
+					if (!(obstacleTop > floor + 0.02f))
+					{
+						continue;
+					}
+					// 下に空き(橋の下面が水面より上)= 水が通る。岩の中から上へ撃つと、凸形状は開始点で当たり、メッシュは裏面を
+					// 拾わない = どちらも「空きなし」になる。
+					PhysicsQueryHit underside{};
+					filter.excludeUserIds = Span<const uint64_t>{ excluded.data(), excluded.size() };
+					if (scene->CastRay(Vector3f{ x, floor + 0.02f, z }, up, obstacleTop - floor, filter, underside)
+						&& underside.position.GetY() > surface)
+					{
+						continue;
+					}
+					domain.bed[i] = (std::min)(obstacleTop, surface + 1.0f);
+					binding.obstacles.push_back(hit.userId);
+					++raised;
+				}
+				std::sort(binding.obstacles.begin(), binding.obstacles.end());
+				binding.obstacles.erase(std::unique(binding.obstacles.begin(), binding.obstacles.end()), binding.obstacles.end());
+				return raised;
+			}
 
 			/** World 内の最初のロード済み TerrainComponent(FoliageScatterBinder と同じ規約)。無ければ null。 */
 			[[nodiscard]] const ResTerrain* FindTerrain(Guid& outTerrainId, Vector3f& outTranslation, bool& outUnresolved)
@@ -277,6 +483,10 @@ namespace zen
 				return at(i0) * (1.0f - t) + at(i0 + 1) * t;
 			}
 
+			static constexpr float kBankWidth{ 1.5f }; // 岸の濡れ帯の幅(水際から外へ。m)
+			static constexpr float kBankInset{ 0.4f }; // 濡れ帯の内縁 = 水際の内側(水面下から始めて継ぎ目を隠す。m)
+			static constexpr float kBankLift{ 0.15f }; // 地形から浮かせる(帯の頂点間・掘り込みの肩で地形に潜って濡れがのこぎり状に欠けない。m)
+
 			/**
 			* 帯の断面列(River.md §2-1)。y = 川底(物理高さ)+ depth − surfaceDrop、幅 = 法肩の斜面と水面の交線。
 			* 地形が無い / 範囲外はスプラインの Y。
@@ -317,6 +527,29 @@ namespace zen
 					sample.flowDir = Vector3f{ direction.GetX(), 0.0f, direction.GetZ() };
 					sample.halfWidth = halfWidth + shoulder * waterOnSlope + 0.1f;
 					sample.distance = d;
+					// 岸の濡れ帯(River.md §10): 水際の kBankInset 内側(水面下)から外へ kBankWidth、地形の物理高さ + kBankLift に沿わせる。
+					if (sampler != nullptr)
+					{
+						float fx{ direction.GetX() }, fz{ direction.GetZ() };
+						const float len{ std::sqrt(fx * fx + fz * fz) };
+						if (len > 1.0e-6f) { fx /= len; fz /= len; } else { fx = 1.0f; fz = 0.0f; }
+						const float rx{ fz }, rz{ -fx };
+						sample.bankInset = kBankInset;
+						sample.bankWidth = kBankWidth;
+						const float inner{ (std::max)(sample.halfWidth - sample.bankInset, 0.0f) };
+						for (uint32_t side = 0; side < 2; ++side)
+						{
+							const float sign{ side == 0 ? -1.0f : 1.0f };
+							for (uint32_t b = 0; b < RiverRibbonSample::kBankVertices; ++b)
+							{
+								const float t{ static_cast<float>(b) / static_cast<float>(RiverRibbonSample::kBankVertices - 1) };
+								const float offset{ inner + (sample.halfWidth + sample.bankWidth - inner) * t };
+								float h{};
+								sample.bankHeights[side][b] = sampler->Height(center.GetX() + rx * sign * offset,
+									center.GetZ() + rz * sign * offset, h) ? h + kBankLift : y;
+							}
+						}
+					}
 					samples.push_back(sample);
 				}
 				return samples;

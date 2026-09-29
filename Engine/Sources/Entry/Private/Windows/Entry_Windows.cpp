@@ -4,6 +4,7 @@
 #include <ZnCore/Containers/Array.h>
 #include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Misc/Unattended.h>
 #include <ZnCore/Strings/StringCast.h>
 #include <Windows.h>
 #include <sal.h>
@@ -47,6 +48,11 @@ int WINAPI wWinMain(
 		zen::Span<const zen::StringView>{ argumentViews.GetData(), argumentViews.size() }))
 	{
 		return 1;
+	}
+	// テスト・CI・自動開発ループ用。モーダル窓を出さず失敗として終わる(Unattended.h)。
+	if (zen::CommandLine::Get().HasOption(u8"unattended"))
+	{
+		zen::EnableUnattendedMode();
 	}
 
 	// 高DPIディスプレイでDWMによるビットマップ拡大(ぼやけ)を避けるため、

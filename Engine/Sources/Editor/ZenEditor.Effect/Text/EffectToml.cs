@@ -138,7 +138,13 @@ namespace ZenEditor.Effect.Text
                     var t = new TomlTable
                     {
                         ["id"] = r.Id.ToString(),
-                        ["kind"] = r.Kind switch { EffectRendererKind.Mesh => "mesh", EffectRendererKind.Ribbon => "ribbon", _ => "sprite" },
+                        ["kind"] = r.Kind switch
+                        {
+                            EffectRendererKind.Mesh => "mesh",
+                            EffectRendererKind.Ribbon => "ribbon",
+                            EffectRendererKind.WaterDisplacement => "water",
+                            _ => "sprite",
+                        },
                         ["enabled"] = r.Enabled,
                     };
                     if (!r.SortByDepth && r.Kind != EffectRendererKind.Ribbon)
@@ -154,6 +160,15 @@ namespace ZenEditor.Effect.Text
                         if (r.RibbonUvTiles != 1f)
                         {
                             t["uv_tiles"] = D(r.RibbonUvTiles);
+                        }
+                    }
+                    else if (r.Kind == EffectRendererKind.WaterDisplacement)
+                    {
+                        t["profile"] = r.WaterProfile == EffectWaterProfile.Ring ? "ring" : "bump";
+                        t["amplitude"] = D(r.WaterAmplitude);
+                        if (r.WaterFoam != 0f)
+                        {
+                            t["foam"] = D(r.WaterFoam);
                         }
                     }
                     else if (r.Kind == EffectRendererKind.Mesh)
@@ -630,8 +645,9 @@ namespace ZenEditor.Effect.Text
                 case "sprite": break;
                 case "mesh": renderer.Kind = EffectRendererKind.Mesh; break;
                 case "ribbon": renderer.Kind = EffectRendererKind.Ribbon; break;
+                case "water": renderer.Kind = EffectRendererKind.WaterDisplacement; break;
                 default:
-                    diagnostics.Add(EffectDiagnostic.Error($"Part '{part.Name}': renderers の kind '{kind}' は使えません(sprite / mesh / ribbon)。", part: part.Id));
+                    diagnostics.Add(EffectDiagnostic.Error($"Part '{part.Name}': renderers の kind '{kind}' は使えません(sprite / mesh / ribbon / water)。", part: part.Id));
                     break;
             }
             renderer.Lighting = Str(r, "lighting", Bool(r, "lit", false) ? "per_pixel" : "unlit") switch
@@ -641,6 +657,9 @@ namespace ZenEditor.Effect.Text
                 _ => EffectLightingMode.Unlit,
             };
             renderer.RibbonUvTiles = (float)Double(r, "uv_tiles", renderer.RibbonUvTiles);
+            renderer.WaterProfile = Str(r, "profile", "bump") == "ring" ? EffectWaterProfile.Ring : EffectWaterProfile.Bump;
+            renderer.WaterAmplitude = (float)Double(r, "amplitude", renderer.WaterAmplitude);
+            renderer.WaterFoam = (float)Double(r, "foam", renderer.WaterFoam);
             renderer.SortByDepth = Bool(r, "sort", true);
             string facing = Str(r, "facing", "camera");
             renderer.Facing = facing == "velocity" ? EffectSpriteFacing.Velocity : EffectSpriteFacing.Camera;

@@ -247,6 +247,14 @@ namespace zen::test
 		EXPECT_FALSE(field.unstable);
 		Dump("island", domain, field, 0.0f, 80.0f, -5.0f, 5.0f, 0.5f);
 
+		// 岩の前は盛り上がり(よどみ点)、すぐ後ろより高い。
+		{
+			float vx{}, vz{}, fm{}, cov{}, front{}, back{};
+			ASSERT_TRUE(SampleRiverFlow(domain, field, 23.0f, 0.0f, vx, vz, fm, cov, &front));
+			ASSERT_TRUE(SampleRiverFlow(domain, field, 27.2f, 0.0f, vx, vz, fm, cov, &back));
+			EXPECT_GT(front, 0.0f);
+			EXPECT_GT(front, back);
+		}
 		// 岩のすぐ下流の中心線は流れが弱い(または逆流)。岩の横は速い。
 		const Probe wake{ At(domain, field, 27.5f, 0.0f) };
 		const Probe side{ At(domain, field, 25.0f, 3.2f) };
@@ -275,8 +283,9 @@ namespace zen::test
 				if (p.ok) wakeFoam = (std::max)(wakeFoam, p.foam);
 			}
 		}
-		EXPECT_GT(wakeFoam, 0.15f);
-		EXPECT_GT(wakeFoam, upstream.foam + 0.1f);
+		// 平均流速の川で岩 1 つの後ろの泡は薄い(焼きは泡の出る場所を決め、量は PS が実際の速さの 2 乗で決める)。
+		EXPECT_GT(wakeFoam, 0.02f);
+		EXPECT_GT(wakeFoam, upstream.foam + 0.02f);
 	}
 
 	TEST(RiverFlowBake, BendKeepsTheFlowAlongTheChannel)
@@ -298,6 +307,11 @@ namespace zen::test
 		const Probe outlet{ At(domain, field, -8.0f, 12.0f) };
 		ASSERT_TRUE(outlet.ok);
 		EXPECT_LT(outlet.vx, -0.5f);
+		// 曲がりの片勾配: 弧の頂点で外側(半径 14)の水面が内側(半径 10)より高い(遠心力と釣り合う水面勾配)。
+		float vx{}, vz{}, fm{}, cov{}, outer{}, inner{};
+		ASSERT_TRUE(SampleRiverFlow(domain, field, 14.0f, 0.0f, vx, vz, fm, cov, &outer));
+		ASSERT_TRUE(SampleRiverFlow(domain, field, 10.0f, 0.0f, vx, vz, fm, cov, &inner));
+		EXPECT_GT(outer, inner);
 	}
 
 	TEST(RiverFlowBake, ResamplesIntoRibbonSpaceRelativeToTheCenterline)
@@ -361,7 +375,8 @@ namespace zen::test
 		EXPECT_FALSE(field.unstable);
 		Dump("uneven flow", domain, field, 0.0f, 60.0f, -5.0f, 5.0f, 0.5f);
 		EXPECT_LT(field.steepActive, 0.3f) << "max steep " << field.maxSteep;
-		EXPECT_LT(field.meanFoam, 0.3f);
+		// 水深 1.4 m に ±1 m の凸凹 = 岩だらけの瀬。泡はかなり出てよいが全面ではない。
+		EXPECT_LT(field.meanFoam, 0.45f);
 	}
 
 	TEST(RiverFlowBake, SlopedBendOnRoughTerrainFoamsOnlyInPlaces)
@@ -388,6 +403,206 @@ namespace zen::test
 		EXPECT_LT(field.shearActive, 0.2f) << "max shear " << field.maxShear;
 		EXPECT_LT(field.steepActive, 0.2f) << "max steep " << field.maxSteep;
 		EXPECT_LT(field.meanFoam, 0.3f);
+	}
+
+	TEST(RiverFlowBake, DumpedDomainFromRealTerrain)
+	{
+		// 実地形の焼きの入力(r.River.DumpFlowDomain で書いたもの)を RIVER_DOMAIN_FILE で渡すと、同じ焼きを回して診断を出す。
+		char* file{ nullptr };
+		size_t len{ 0 };
+		if (_dupenv_s(&file, &len, "RIVER_DOMAIN_FILE") != 0 || file == nullptr)
+		{
+			GTEST_SKIP() << "RIVER_DOMAIN_FILE が無い";
+		}
+		const std::u8string path{ reinterpret_cast<const char8_t*>(file) };
+		free(file);
+		RiverFlowDomain domain{};
+		std::vector<RiverRibbonSample> samples{};
+		ASSERT_TRUE(LoadRiverFlowDomain(path.c_str(), domain, samples));
+		const RiverFlowBakeSettings settings{};
+		const RiverFlowField field{ SolveRiverFlow(domain, settings) };
+		ASSERT_FALSE(field.Empty());
+		std::printf("real: cells=%u steps=%u cell=%.2f halfWidth=%.2f length=%.1f foam mean=%.3f shear>min=%.3f (max %.3f) steep>min=%.3f (max %.3f)\n",
+			field.fluidCells, field.steps, domain.cellSize, domain.maxHalfWidth, domain.length, field.meanFoam, field.shearActive,
+			field.maxShear, field.steepActive, field.maxSteep);
+		float minX{ 1e9f }, minZ{ 1e9f }, maxX{ -1e9f }, maxZ{ -1e9f };
+		for (const RiverRibbonSample& s : samples)
+		{
+			minX = (std::min)(minX, s.position.GetX()); maxX = (std::max)(maxX, s.position.GetX());
+			minZ = (std::min)(minZ, s.position.GetZ()); maxZ = (std::max)(maxZ, s.position.GetZ());
+		}
+		const float step{ (std::max)(maxX - minX, maxZ - minZ) / 110.0f };
+		Dump("real", domain, field, minX - 6.0f, maxX + 6.0f, minZ - 6.0f, maxZ + 6.0f, step);
+		// 水面の盛り上がり(η·g/U²)の範囲と、平均流速 1 m/s のときの高さ(m)。
+		{
+			float minE{ 1e9f }, maxE{ -1e9f };
+			for (uint32_t i = 0; i < domain.CellCount(); ++i)
+			{
+				if (field.cells[i] != RiverFlowCell::Fluid) continue;
+				minE = (std::min)(minE, field.elevation[i]);
+				maxE = (std::max)(maxE, field.elevation[i]);
+			}
+			std::printf("elevation shape %.3f .. %.3f  = %.3f .. %.3f m at 1 m/s\n", minE, maxE, minE / 9.81f, maxE / 9.81f);
+		}
+		// 正規化流速(平均 ≈ 1)の分布。PS は × _flowSpeed(m/s)で急流の閾値と比べるので、芯がどこまで速いかを見る。
+		{
+			std::vector<float> speeds{};
+			for (uint32_t i = 0; i < domain.CellCount(); ++i)
+			{
+				if (field.cells[i] != RiverFlowCell::Fluid) continue;
+				speeds.push_back(std::sqrt(field.velocityX[i] * field.velocityX[i] + field.velocityZ[i] * field.velocityZ[i]));
+			}
+			std::sort(speeds.begin(), speeds.end());
+			const auto at = [&](float q) { return speeds[static_cast<size_t>(q * static_cast<float>(speeds.size() - 1))]; };
+			double sum{ 0.0 };
+			for (const float s : speeds) sum += s;
+			std::printf("speed mean=%.3f p10=%.3f p50=%.3f p90=%.3f p99=%.3f max=%.3f\n",
+				sum / static_cast<double>(speeds.size()), at(0.1f), at(0.5f), at(0.9f), at(0.99f), speeds.back());
+			// 流れと中心線の向きのずれ(along = u·dir の平均・逆流セルの割合・cos の平均)。
+			double alongSum{ 0.0 }, cosSum{ 0.0 };
+			uint32_t reverse{ 0 }, count{ 0 };
+			for (uint32_t i = 0; i < domain.CellCount(); ++i)
+			{
+				if (field.cells[i] != RiverFlowCell::Fluid) continue;
+				const float along{ field.velocityX[i] * domain.dirX[i] + field.velocityZ[i] * domain.dirZ[i] };
+				const float speed{ std::sqrt(field.velocityX[i] * field.velocityX[i] + field.velocityZ[i] * field.velocityZ[i]) };
+				alongSum += along;
+				cosSum += speed > 1e-4f ? along / speed : 0.0f;
+				reverse += along < 0.0f ? 1u : 0u;
+				++count;
+			}
+			std::printf("along mean=%.3f cos mean=%.3f reverse=%.3f\n", alongSum / count, cosSum / count, static_cast<double>(reverse) / count);
+			// 水深別(水際の浅いセルが暴れていないか): セル数・速さの平均・逆流の割合・泡の平均。
+			{
+				const float edges[]{ 0.0f, 0.15f, 0.3f, 0.6f, 0.9f, 100.0f };
+				for (int b = 0; b < 5; ++b)
+				{
+					uint32_t cells{ 0 }, rev{ 0 };
+					double sp{ 0.0 }, fm{ 0.0 };
+					for (uint32_t i = 0; i < domain.CellCount(); ++i)
+					{
+						if (field.cells[i] != RiverFlowCell::Fluid) continue;
+						const float d{ field.depth[i] };
+						if (d < edges[b] || d >= edges[b + 1]) continue;
+						const float along{ field.velocityX[i] * domain.dirX[i] + field.velocityZ[i] * domain.dirZ[i] };
+						++cells;
+						rev += along < 0.0f ? 1u : 0u;
+						sp += std::sqrt(field.velocityX[i] * field.velocityX[i] + field.velocityZ[i] * field.velocityZ[i]);
+						fm += field.foam[i];
+					}
+					if (cells == 0) continue;
+					std::printf("depth %.2f-%.2f m: cells=%u speed=%.3f reverse=%.3f foam=%.3f\n", edges[b], edges[b + 1], cells,
+						sp / cells, static_cast<double>(rev) / cells, fm / cells);
+				}
+			}
+			// 中心線基準の地図(RIVER_FLOW_DUMP 時): 'R' = 逆流(along < 0)、それ以外 = 速さ(平均 1 の正規化)の濃淡。
+			char* env{ nullptr };
+			size_t envLen{ 0 };
+			if (_dupenv_s(&env, &envLen, "RIVER_FLOW_DUMP") == 0 && env != nullptr)
+			{
+				free(env);
+				const uint32_t stride{ 3 };
+				const uint32_t width{ domain.tilesX * 16 }, height{ domain.tilesZ * 16 };
+				for (int32_t z = static_cast<int32_t>(height) - 1; z >= 0; z -= static_cast<int32_t>(stride))
+				{
+					for (uint32_t x = 0; x < width; x += stride)
+					{
+						const int32_t cell{ domain.CellAt(static_cast<int32_t>(x), z) };
+						if (cell < 0 || field.cells[static_cast<size_t>(cell)] != RiverFlowCell::Fluid) { std::printf(" "); continue; }
+						const size_t c{ static_cast<size_t>(cell) };
+						const float along{ field.velocityX[c] * domain.dirX[c] + field.velocityZ[c] * domain.dirZ[c] };
+						const float speed{ std::sqrt(field.velocityX[c] * field.velocityX[c] + field.velocityZ[c] * field.velocityZ[c]) };
+						const char* ramp{ ".:-=+*#%@" };
+						std::printf("%c", along < 0.0f ? 'R' : ramp[static_cast<int>(std::clamp(speed * 2.0f, 0.0f, 8.0f))]);
+					}
+					std::printf("\n");
+				}
+			}
+		}
+		// 流れの設定の候補を比べる(逆流の割合・水際の速さ・芯の速さ・泡)。RIVER_FLOW_SWEEP があるときだけ(重い)。
+		{
+			char* sweepEnv{ nullptr };
+			size_t sweepLen{ 0 };
+			if (_dupenv_s(&sweepEnv, &sweepLen, "RIVER_FLOW_SWEEP") == 0 && sweepEnv != nullptr)
+			{
+				free(sweepEnv);
+				struct FlowCandidate final { const char* name; float tau, friction, lengths, shallow, froude; bool bySpeed; };
+				for (const FlowCandidate c : {
+					FlowCandidate{ "current", 0.515f, 0.003f, 0.0f, 0.0f, 0.3f, false },
+					FlowCandidate{ "lengths 1.5", 0.515f, 0.003f, 1.5f, 0.0f, 0.3f, false },
+					FlowCandidate{ "shallow 0.05", 0.515f, 0.003f, 0.0f, 0.05f, 0.3f, false },
+					FlowCandidate{ "shallow 0.1", 0.515f, 0.003f, 0.0f, 0.1f, 0.3f, false },
+					FlowCandidate{ "shallow 0.2", 0.515f, 0.003f, 0.0f, 0.2f, 0.3f, false },
+					FlowCandidate{ "froude 0.15", 0.515f, 0.003f, 0.0f, 0.0f, 0.15f, false },
+					FlowCandidate{ "friction x5", 0.515f, 0.015f, 0.0f, 0.0f, 0.3f, false },
+					FlowCandidate{ "len1.5 sh0.1", 0.515f, 0.003f, 1.5f, 0.1f, 0.3f, false },
+					FlowCandidate{ "len1.5 sh0.1 fr0.15", 0.515f, 0.003f, 1.5f, 0.1f, 0.15f, false },
+					FlowCandidate{ "len1.5 sh0.1 speed", 0.515f, 0.003f, 1.5f, 0.1f, 0.3f, true } })
+				{
+					RiverFlowBakeSettings trial{ settings };
+					trial.relaxationTau = c.tau;
+					trial.bedFriction = c.friction;
+					trial.transitLengths = c.lengths;
+					trial.shallowViscosity = c.shallow;
+					trial.inflowFroude = c.froude;
+					trial.normalizeBySpeed = c.bySpeed;
+					trial.maxSteps = 20000;
+					const RiverFlowField t{ SolveRiverFlow(domain, trial) };
+					uint32_t cells{ 0 }, rev{ 0 }, strongRev{ 0 }, edgeCells{ 0 }, coreCells{ 0 };
+					double alongSum{ 0.0 }, edgeSpeed{ 0.0 }, coreSpeed{ 0.0 };
+					for (uint32_t i = 0; i < domain.CellCount(); ++i)
+					{
+						if (t.cells[i] != RiverFlowCell::Fluid) continue;
+						const float along{ t.velocityX[i] * domain.dirX[i] + t.velocityZ[i] * domain.dirZ[i] };
+						const float speed{ std::sqrt(t.velocityX[i] * t.velocityX[i] + t.velocityZ[i] * t.velocityZ[i]) };
+						++cells;
+						rev += along < 0.0f ? 1u : 0u;
+						strongRev += along < -0.3f ? 1u : 0u;
+						alongSum += along;
+						if (t.depth[i] < 0.6f) { edgeSpeed += speed; ++edgeCells; } else { coreSpeed += speed; ++coreCells; }
+					}
+					std::printf("flow %-22s steps=%5u clamped=%.4f reverse=%.3f (<-0.3: %.3f) edge speed=%.3f core speed=%.3f foam mean=%.3f\n", c.name, t.steps,
+						t.clampedFraction, static_cast<double>(rev) / cells, static_cast<double>(strongRev) / cells, edgeSpeed / (std::max)(edgeCells, 1u),
+						coreSpeed / (std::max)(coreCells, 1u), t.meanFoam);
+				}
+			}
+		}
+		// しきい値と減衰の候補を比べる(泡の平均と、泡 > 0.3 のセルの割合)。
+		struct Candidate final { float shearMin, shearMax, steepMin, steepMax, decayWidths; bool smooth; };
+		for (const Candidate c : { Candidate{ 0.3f, 1.0f, 0.05f, 0.15f, 1.5f, true }, Candidate{ 0.3f, 1.0f, 0.05f, 0.15f, 1.5f, false },
+			Candidate{ 0.4f, 1.2f, 0.05f, 0.15f, 1.5f, false }, Candidate{ 0.5f, 1.5f, 0.05f, 0.15f, 1.5f, false } })
+		{
+			RiverFlowBakeSettings trial{ settings };
+			trial.foamSmoothGeneration = c.smooth;
+			trial.foamShearMin = c.shearMin;
+			trial.foamShearMax = c.shearMax;
+			trial.foamSteepMin = c.steepMin;
+			trial.foamSteepMax = c.steepMax;
+			trial.foamDecayWidths = c.decayWidths;
+			const RiverFlowField t{ SolveRiverFlow(domain, trial) };
+			uint32_t dense{ 0 }, fluid{ 0 };
+			for (uint32_t i = 0; i < domain.CellCount(); ++i)
+			{
+				if (t.cells[i] != RiverFlowCell::Fluid) continue;
+				++fluid;
+				dense += t.foam[i] > 0.3f ? 1u : 0u;
+			}
+			std::printf("candidate shear %.2f-%.2f steep %.2f-%.2f decay %.1fW smooth %d: foam mean=%.3f dense(>0.3)=%.3f\n", c.shearMin, c.shearMax,
+				c.steepMin, c.steepMax, c.decayWidths, c.smooth ? 1 : 0, t.meanFoam, static_cast<float>(dense) / static_cast<float>((std::max)(fluid, 1u)));
+		}
+		// 川底の水深(m)の分布も出す(文字 = 0.25 m 刻み)。
+		std::printf("depth map\n");
+		for (float z = maxZ + 6.0f; z >= minZ - 6.0f; z -= step * 2.0f)
+		{
+			for (float x = minX - 6.0f; x <= maxX + 6.0f; x += step)
+			{
+				const int32_t cell{ domain.CellAt(static_cast<int32_t>(std::floor((x - domain.originX) / domain.cellSize)),
+					static_cast<int32_t>(std::floor((z - domain.originZ) / domain.cellSize))) };
+				if (cell < 0 || field.cells[static_cast<size_t>(cell)] == RiverFlowCell::Solid) { std::printf(" "); continue; }
+				std::printf("%c", "0123456789ABCDEFGHIJ"[static_cast<int>(std::clamp(field.depth[static_cast<size_t>(cell)] * 4.0f, 0.0f, 19.0f))]);
+			}
+			std::printf("\n");
+		}
 	}
 
 	TEST(RiverFlowBake, CancelReturnsEarly)

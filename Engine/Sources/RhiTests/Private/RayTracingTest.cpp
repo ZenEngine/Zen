@@ -94,6 +94,32 @@ namespace zen::test
 		EXPECT_NEAR(result.committedT, 1.0f, 1.0e-4f);
 		EXPECT_EQ(result.instanceId, 7u);
 
+		// ビルド後に BLAS の scratch を返しても BLAS はそのまま使える(TLAS の再ビルド + RayQuery が同じ結果)。
+		// 再ビルドしない静的メッシュの BLAS はこれで scratch(本体と同程度の VRAM)を持ち続けない。
+		const auto scratchCount = [this]
+			{
+				return Device().CollectVideoMemoryBreakdown().Category(rhi::VideoMemoryCategory::AccelStructScratch).count;
+			};
+		const uint32_t scratchBefore{ scratchCount() };
+		Device().ReleaseAccelStructScratch(blas);
+		Device().ReleaseAccelStructScratch(blas); // 2 回目は何もしない
+		EXPECT_EQ(scratchCount(), scratchBefore - 1);
+
+		std::memset(Device().GetMappedAddress(readback), 0, sizeof(RayQueryResult));
+		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& context)
+			{
+				context.BuildTlas(tlas, zen::Span<const rhi::TlasInstance>{ &instance, 1 });
+				context.Barrier(rhi::PipelineAccess::AccelStructBuild, rhi::PipelineAccess::AccelStructRead);
+				context.SetPipeline(pso);
+				context.SetPushConstants(push);
+				context.Dispatch(1, 1, 1);
+				context.Barrier(rhi::PipelineAccess::UavCompute, rhi::PipelineAccess::CopySrc);
+				context.CopyBuffer(readback, 0, output, 0, 16);
+			});
+		std::memcpy(&result, Device().GetMappedAddress(readback), sizeof(result));
+		EXPECT_EQ(result.hit, 1u) << "scratch を返した BLAS が使えない";
+		EXPECT_EQ(result.instanceId, 7u);
+
 		Device().DestroyPipeline(pso);
 		Device().DestroyBuffer(readback);
 		Device().DestroyBuffer(output);

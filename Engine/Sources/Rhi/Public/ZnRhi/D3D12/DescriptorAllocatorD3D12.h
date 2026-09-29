@@ -62,6 +62,9 @@ namespace zen::rhi
 		[[nodiscard]] uint32_t AllocateIndex();
 		void FreeIndex(uint32_t index);
 
+		/** 先頭 count 個を AllocateIndex の対象から外す(既知の固定番号用。Init 直後・割り当て前に 1 回だけ呼ぶ)。 */
+		void ReserveLeadingIndices(uint32_t count);
+
 		/** 次の AllocateIndex が成功するか(容量の小さいサンプラヒープで、満杯を無効ハンドルとして返すための事前判定)。 */
 		[[nodiscard]] bool HasFreeSlot() const noexcept { return !_freeIndices.empty() || _nextUnusedIndex < _capacity; }
 

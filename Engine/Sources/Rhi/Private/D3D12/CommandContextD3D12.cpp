@@ -295,6 +295,7 @@ namespace zen::rhi
 	{
 		const AccelStructSlotD3D12& slot{ _device.GetAccelStructSlot(handle) };
 		ZEN_EXPECTS(!slot.isTlas && !slot.geometries.empty());
+		ZEN_EXPECTS_MSG(slot.scratchVa != 0, u8"scratch を解放済みの BLAS は再ビルドできない(ReleaseAccelStructScratch)");
 
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;

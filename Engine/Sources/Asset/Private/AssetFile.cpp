@@ -1,7 +1,18 @@
 #include <ZnAsset/AssetFile.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
+#include <xxhash.h>
+#include <cstdio>
 #include <cstring>
+#include <string>
+#include <unordered_map>
+#if defined(_WIN32)
+#include <process.h> // _getpid
+#include <share.h>   // _SH_DENYNO
+#else
+#include <unistd.h>  // getpid
+#endif
+#include <filesystem>
 #include <memory>
 
 // ZNAS v2。レイアウトは C# `ZenEditor.Core/Assets/AssetFile.cs` と完全一致(little-endian・固定幅)。
@@ -33,7 +44,311 @@ namespace zen
 		}
 	}
 
+	namespace
+	{
+		bool SaveAssetFileImpl(const char8_t* path, AssetFileHeader& header, Span<const std::byte> payload,
+			Span<const Span<const std::byte>> bulk, bool presetChunkRefs);
+
+		/** CAS blob のパス(アセットと同ディレクトリの cas/<ハッシュ先頭 16B の hex>.bin。C# AssetCas.ResolvePath と同一)。 */
+		[[nodiscard]] std::u8string ResolveCasPath(const char8_t* assetPath, const BulkChunkRef& chunk)
+		{
+			std::u8string casPath{ assetPath };
+			const size_t slash{ casPath.find_last_of(u8"/\\") };
+			casPath.resize(slash == std::u8string::npos ? 0 : slash + 1);
+			casPath += u8"cas/";
+			static constexpr char8_t kHex[]{ u8"0123456789ABCDEF" };
+			for (int32_t i = 0; i < 16; ++i)
+			{
+				const uint8_t b{ static_cast<uint8_t>(chunk.hash[i]) };
+				casPath += kHex[b >> 4];
+				casPath += kHex[b & 0xF];
+			}
+			casPath += u8".bin";
+			return casPath;
+		}
+	}
+
 	bool SaveAssetFile(const char8_t* path, AssetFileHeader& header, Span<const std::byte> payload, Span<const Span<const std::byte>> bulk)
+	{
+		return SaveAssetFileImpl(path, header, payload, bulk, /*presetChunkRefs*/ false);
+	}
+
+	bool SaveAssetFileWithChunkRefs(const char8_t* path, AssetFileHeader& header, Span<const std::byte> payload)
+	{
+		for (const BulkChunkRef& chunk : header.bulkChunks)
+		{
+			if (chunk.kind != BulkChunkKind::ContentHash)
+			{
+				return false;
+			}
+		}
+		return SaveAssetFileImpl(path, header, payload, {}, /*presetChunkRefs*/ true);
+	}
+
+	bool StoreAssetCasChunk(const char8_t* assetPath, const Span<const std::byte> bytes, BulkChunkRef& outChunk)
+	{
+		// ハッシュ = XXH3 128bit の正準形(ビッグエンディアン 16B)= C# System.IO.Hashing.XxHash128 と同じバイト列。
+		const XXH128_hash_t hash{ XXH3_128bits(bytes.data(), bytes.size()) };
+		XXH128_canonical_t canonical{};
+		XXH128_canonicalFromHash(&canonical, hash);
+		outChunk = BulkChunkRef{};
+		outChunk.kind = BulkChunkKind::ContentHash;
+		outChunk.codec = AssetCodec::None;
+		outChunk.rawSize = static_cast<uint64_t>(bytes.size());
+		std::memcpy(outChunk.hash, canonical.digest, 16);
+		if (bytes.empty())
+		{
+			return true; // 空チャンクは blob を持たない(読み手も rawSize 0 を空として扱う)
+		}
+
+		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+		const std::u8string finalPath{ ResolveCasPath(assetPath, outChunk) };
+		const std::u8string directory{ finalPath.substr(0, finalPath.find_last_of(u8'/')) };
+		if (!files.MakeDirectory(directory.c_str()))
+		{
+			return false;
+		}
+		const auto existingMatches = [&]() -> bool
+			{
+				const std::unique_ptr<IFileHandle> existing{ files.OpenRead(finalPath.c_str()) };
+				return existing && existing->Size() == static_cast<int64_t>(bytes.size());
+			};
+		if (existingMatches())
+		{
+			// 同じ内容 = 同じ名前(内容アドレス)。既存は書き換えず、再利用したことを更新時刻で示す
+			// (CAS の GC は猶予時間より新しい blob を回収しない = product の公開前に消されない)。
+			std::error_code touchError{};
+			std::filesystem::last_write_time(std::filesystem::path{ finalPath }, std::filesystem::file_time_type::clock::now(), touchError);
+			return true;
+		}
+
+		// 一時ファイル → 改名(原子的公開)。一時名は衝突しないよう Guid。
+		const String tempSuffix{ Guid::Generate().ToString() };
+		std::u8string tempPath{ finalPath };
+		tempPath += u8".";
+		tempPath += tempSuffix.c_str();
+		tempPath += u8".tmp";
+		{
+			std::unique_ptr<IFileHandle> temp{ files.OpenWrite(tempPath.c_str()) };
+			if (!temp || !temp->Write(bytes) || !temp->Flush())
+			{
+				temp.reset();
+				std::error_code error{};
+				std::filesystem::remove(std::filesystem::path{ tempPath }, error);
+				return false;
+			}
+		}
+		if (files.RenameFile(tempPath.c_str(), finalPath.c_str()))
+		{
+			return true;
+		}
+		// 並行して同じ内容を公開した書き手がいる/誰かが開いている(置換できない)。同じ大きさがあれば同じ内容。
+		std::error_code error{};
+		std::filesystem::remove(std::filesystem::path{ tempPath }, error);
+		return existingMatches();
+	}
+
+	namespace
+	{
+		/** CAS ディレクトリごとのピン記録(このプロセスの 1 本)。 */
+		struct PinJournal final
+		{
+			std::u8string path{};
+			std::FILE* file{ nullptr };
+			std::unordered_map<std::u8string, uint32_t> counts{}; // blob 名(HEX32)→ ピン数
+		};
+
+		struct PinState final
+		{
+			std::mutex mutex{};
+			std::unordered_map<std::u8string, PinJournal> journals{}; // CAS ディレクトリ → 記録
+
+			~PinState()
+			{
+				for (auto& [directory, journal] : journals)
+				{
+					if (journal.file != nullptr)
+					{
+						std::fclose(journal.file); // 終了時は残骸になる(GC が消す)
+					}
+				}
+			}
+		};
+
+		[[nodiscard]] uint64_t CurrentProcessId() noexcept
+		{
+#if defined(_WIN32)
+			return static_cast<uint64_t>(_getpid());
+#else
+			return static_cast<uint64_t>(getpid());
+#endif
+		}
+
+		PinState& GetPinState()
+		{
+			static PinState state{};
+			return state;
+		}
+
+		/** blob パス → (CAS ディレクトリ, blob 名 HEX32)。形が違えば空。 */
+		[[nodiscard]] std::pair<std::u8string, std::u8string> SplitBlobPath(const std::u8string_view blobPath)
+		{
+			const size_t slash{ blobPath.find_last_of(u8"/\\") };
+			if (slash == std::u8string_view::npos)
+			{
+				return {};
+			}
+			std::u8string name{ blobPath.substr(slash + 1) };
+			if (name.size() < 4 || name.substr(name.size() - 4) != u8".bin")
+			{
+				return {};
+			}
+			name.resize(name.size() - 4);
+			return { std::u8string{ blobPath.substr(0, slash) }, std::move(name) };
+		}
+
+		/** 記録を開く(無ければ作る)。共有 = 読み書き可・削除不可(GC の生存判定)。 */
+		PinJournal& OpenJournal(PinState& state, const std::u8string& directory)
+		{
+			PinJournal& journal{ state.journals[directory] };
+			if (journal.file == nullptr)
+			{
+				const std::u8string pinDirectory{ directory + u8"/.pins" };
+				(void)IFileProvider::GetPhysicalProvider().MakeDirectory(pinDirectory.c_str());
+				journal.path = pinDirectory + u8"/" + std::u8string{ reinterpret_cast<const char8_t*>(std::to_string(CurrentProcessId()).c_str()) }
+					+ u8"-" + std::u8string{ Guid::Generate().ToString().c_str() } + u8".pin";
+#if defined(_WIN32)
+				journal.file = _wfsopen(std::filesystem::path{ journal.path }.wstring().c_str(), L"ab", _SH_DENYNO);
+#else
+				journal.file = std::fopen(reinterpret_cast<const char*>(journal.path.c_str()), "ab");
+#endif
+			}
+			return journal;
+		}
+
+		void AppendJournal(PinJournal& journal, const char sign, const std::u8string& name)
+		{
+			if (journal.file == nullptr)
+			{
+				return;
+			}
+			std::fputc(sign, journal.file);
+			std::fwrite(name.data(), 1, name.size(), journal.file);
+			std::fputc('\n', journal.file);
+			std::fflush(journal.file); // GC が読むのは別プロセス = 即座にディスクへ
+		}
+	}
+
+	void CasPins::Pin(const std::u8string_view blobPath)
+	{
+		const auto [directory, name]{ SplitBlobPath(blobPath) };
+		if (name.empty())
+		{
+			return;
+		}
+		PinState& state{ GetPinState() };
+		const std::scoped_lock lock{ state.mutex };
+		PinJournal& journal{ OpenJournal(state, directory) };
+		if (journal.counts[name]++ == 0)
+		{
+			AppendJournal(journal, '+', name);
+		}
+	}
+
+	void CasPins::Unpin(const std::u8string_view blobPath)
+	{
+		const auto [directory, name]{ SplitBlobPath(blobPath) };
+		if (name.empty())
+		{
+			return;
+		}
+		PinState& state{ GetPinState() };
+		const std::scoped_lock lock{ state.mutex };
+		const auto journal{ state.journals.find(directory) };
+		if (journal == state.journals.end())
+		{
+			return;
+		}
+		const auto count{ journal->second.counts.find(name) };
+		if (count == journal->second.counts.end())
+		{
+			return;
+		}
+		if (--count->second == 0)
+		{
+			journal->second.counts.erase(count);
+			AppendJournal(journal->second, '-', name);
+		}
+	}
+
+	uint32_t CasPins::PinCount(const std::u8string_view blobPath)
+	{
+		const auto [directory, name]{ SplitBlobPath(blobPath) };
+		PinState& state{ GetPinState() };
+		const std::scoped_lock lock{ state.mutex };
+		const auto journal{ state.journals.find(directory) };
+		if (journal == state.journals.end())
+		{
+			return 0;
+		}
+		const auto count{ journal->second.counts.find(name) };
+		return count != journal->second.counts.end() ? count->second : 0u;
+	}
+
+	std::u8string CasPins::JournalPath(const std::u8string_view blobPath)
+	{
+		const auto [directory, name]{ SplitBlobPath(blobPath) };
+		PinState& state{ GetPinState() };
+		const std::scoped_lock lock{ state.mutex };
+		const auto journal{ state.journals.find(directory) };
+		return journal != state.journals.end() ? journal->second.path : std::u8string{};
+	}
+
+	std::shared_ptr<AssetChunkSource> AssetChunkSource::OpenCas(const char8_t* assetPath, const BulkChunkRef& chunk)
+	{
+		if (chunk.kind != BulkChunkKind::ContentHash || chunk.rawSize == 0)
+		{
+			return nullptr;
+		}
+		std::u8string casPath{ ResolveCasPath(assetPath, chunk) };
+		{
+			// 在ることと大きさだけ確かめて閉じる(ハンドルは持ち続けない)。
+			const std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenRead(casPath.c_str()) };
+			if (!file || file->Size() != static_cast<int64_t>(chunk.rawSize))
+			{
+				return nullptr;
+			}
+		}
+		return std::make_shared<AssetChunkSource>(std::move(casPath), chunk);
+	}
+
+	AssetChunkSource::AssetChunkSource(std::u8string blobPath, const BulkChunkRef& chunk)
+		: _blobPath{ std::move(blobPath) }
+		, _chunk{ chunk }
+	{
+		CasPins::Pin(_blobPath);
+	}
+
+	AssetChunkSource::~AssetChunkSource()
+	{
+		CasPins::Unpin(_blobPath);
+	}
+
+	bool AssetChunkSource::Read(std::vector<std::byte>& outBytes) const
+	{
+		const std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenRead(_blobPath.c_str()) };
+		if (!file || file->Size() != static_cast<int64_t>(_chunk.rawSize))
+		{
+			return false; // GC 以外で消された / 壊れた = 明示的な読み込み失敗
+		}
+		outBytes.resize(static_cast<size_t>(_chunk.rawSize));
+		return ReadAt(*file, outBytes.data(), outBytes.size(), 0);
+	}
+
+	namespace
+	{
+	bool SaveAssetFileImpl(const char8_t* path, AssetFileHeader& header, Span<const std::byte> payload,
+		Span<const Span<const std::byte>> bulk, const bool presetChunkRefs)
 	{
 		if (!header.assetGuid.IsValid())
 		{
@@ -44,7 +359,7 @@ namespace zen
 		const size_t exportCount{ header.exports.size() };
 		const size_t versionCount{ header.customVersions.size() };
 		const size_t metaBytes{ header.registryMeta.size() };
-		const size_t bulkCount{ bulk.size() };
+		const size_t bulkCount{ presetChunkRefs ? header.bulkChunks.size() : bulk.size() };
 		const bool hasBulk{ bulkCount > 0 };
 
 		// 出現するセクション(順序: ImportMap → ExportMap → RegistryMeta → CustomVersions → BulkIndex → Payload)。
@@ -65,10 +380,13 @@ namespace zen
 		const uint64_t bulkIndexBytes{ static_cast<uint64_t>(bulkCount) * DiskChunkSize };
 		const uint64_t payloadOffset{ headerSize + importBytes + exportBytes + metaBytes + versionBytes + bulkIndexBytes };
 
-		header.bulkChunks.clear();
-		header.bulkChunks.resize(bulkCount);
 		uint64_t bulkCursor{ payloadOffset + payload.size() };
-		for (size_t i = 0; i < bulkCount; ++i)
+		if (!presetChunkRefs)
+		{
+			header.bulkChunks.clear();
+			header.bulkChunks.resize(bulkCount);
+		}
+		for (size_t i = 0; i < bulk.size(); ++i)
 		{
 			header.bulkChunks[i] = BulkChunkRef{
 				.kind = BulkChunkKind::InlineOffset,
@@ -135,6 +453,7 @@ namespace zen
 				std::memcpy(d, &row.guid, GuidSize);
 				PutU32(d + 16, row.expectedTypeId.value);
 				d[20] = static_cast<std::byte>(row.kind);
+				d[21] = static_cast<std::byte>(row.usage);
 			}
 			if (!file->Write(zen::Span<const std::byte>{ rows.data(), rows.size() })) { return false; }
 		}
@@ -199,7 +518,7 @@ namespace zen
 		{
 			return false;
 		}
-		for (size_t i = 0; i < bulkCount; ++i)
+		for (size_t i = 0; i < bulk.size(); ++i)
 		{
 			if (!bulk[i].empty() && !file->Write(bulk[i]))
 			{
@@ -207,6 +526,7 @@ namespace zen
 			}
 		}
 		return true;
+	}
 	}
 
 	std::optional<AssetFileHeader> ReadAssetFileHeader(const char8_t* path)
@@ -287,6 +607,7 @@ namespace zen
 					std::memcpy(&row.guid, d, GuidSize);
 					row.expectedTypeId = AssetTypeId{ GetU32(d + 16) };
 					row.kind = static_cast<AssetRefKind>(d[20]);
+					row.usage = static_cast<AssetRefUsage>(d[21]);
 				}
 			}
 			else if (tag == static_cast<uint32_t>(AssetSectionTag::ExportMap))
@@ -426,18 +747,7 @@ namespace zen
 			{
 				return true;
 			}
-			std::u8string casPath{ path };
-			const size_t slash{ casPath.find_last_of(u8"/\\") };
-			casPath.resize(slash == std::u8string::npos ? 0 : slash + 1);
-			casPath += u8"cas/";
-			static constexpr char8_t kHex[]{ u8"0123456789ABCDEF" };
-			for (int i = 0; i < 16; ++i)
-			{
-				const uint8_t b{ static_cast<uint8_t>(chunk.hash[i]) };
-				casPath += kHex[b >> 4];
-				casPath += kHex[b & 0xF];
-			}
-			casPath += u8".bin";
+			const std::u8string casPath{ ResolveCasPath(path, chunk) };
 
 			std::unique_ptr<IFileHandle> casFile{ IFileProvider::GetPhysicalProvider().OpenRead(casPath.c_str()) };
 			if (!casFile)

@@ -130,6 +130,14 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public string MaterialIdFileName { get; set; } = string.Empty;
 
+        /// <summary>
+        /// マテリアルのスタックの土台(取り込んだ ID マップ)を合成に入れるか(§13.20)。false = 取り込み無しと同じ(全 0 から)。
+        /// 各編集層のマテリアルの寄与は <see cref="TerrainEditLayer.MaterialVisible"/>。
+        /// </summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public bool MaterialBaseVisible { get; set; } = true;
+
         /// <summary>ハイトマップ取り込み済みか(cook の前提)。</summary>
         [Browsable(false)]
         public bool HasHeightmap => SourceFile != null;
@@ -233,17 +241,30 @@ namespace ZenEditor.Core.Assets
         /// <summary>ペイント層の枚数(product の paint0..3 に対応)。</summary>
         public const int WorldDataPaintCount = 4;
 
-        /// <summary>ペイント層 0..3(u8 行優先)。<see cref="EnsureWorldDataPaint"/> で確保する。</summary>
-        [Browsable(false)]
-        [ZnProperty]
-        public List<AssetBulkData> WorldDataPaint { get; set; } = new();
-
         /// <summary>
-        /// ペイント層 <paramref name="index"/> の表示名。名前と型はプロジェクトの属性表(<see cref="Terrain.TerrainAttributes.Current"/>。
-        /// ProceduralLandscape.md §13.11)が持つ(旧 WorldDataPaintNames はアセットごとの名前だったが、配置グラフが名前で参照するため
-        /// プロジェクトで 1 つに統一した。旧フィールドは読み飛ばされる)。
+        /// ペイントスロット <paramref name="index"/> の表示名(スロットを占める Field の名前)。スロットは Field の格納先で、
+        /// 割り当ては <see cref="Terrain.TerrainFieldPlan"/> が決める(Docs/Design/TerrainFields.md §2)。
         /// </summary>
         public static string WorldDataPaintName(int index) => Terrain.TerrainAttributes.Current.SlotDisplayName(index);
+
+        //--- Field のスタック(Docs/Design/TerrainFields.md §3)-------------------------------------
+        // 行の並びと 2 つの bulk 配列は**同じ添字**(FieldRows[i] ↔ FieldRowTargets[i] / FieldRowStrengths[i])。
+        // 同じ FieldId の行どうしの並び = 合成順(先 = 下)。手描きの行だけが bulk を持つ(他は null)。
+
+        /// <summary>全 Field のスタックの行。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<TerrainFieldRow> FieldRows { get; set; } = new();
+
+        /// <summary>手描きの行の目標値(u8。成分ごとの面を続けて持つ = w×h × 成分数。Vector2 = 2 面)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<AssetBulkData> FieldRowTargets { get; set; } = new();
+
+        /// <summary>手描きの行の強さ(u8 w×h。0 = 描いていない)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<AssetBulkData> FieldRowStrengths { get; set; } = new();
 
         /// <summary>バイオーム ID(u8 行優先)。</summary>
         [Browsable(false)]
@@ -363,14 +384,60 @@ namespace ZenEditor.Core.Assets
             }
         }
 
-        /// <summary>ペイント層 <paramref name="index"/> の bulk を確保して返す(無ければ空で作る)。</summary>
-        public AssetBulkData EnsureWorldDataPaint(int index)
+        /// <summary>Field <paramref name="fieldId"/> の行の添字(下から順)。</summary>
+        public List<int> FieldRowIndices(Guid fieldId)
         {
-            while (WorldDataPaint.Count <= index)
+            var list = new List<int>();
+            for (int i = 0; i < FieldRows.Count; i++)
             {
-                WorldDataPaint.Add(null!);
+                if (FieldRows[i].FieldId == fieldId)
+                {
+                    list.Add(i);
+                }
             }
-            return WorldDataPaint[index] ??= new AssetBulkData(Array.Empty<byte>());
+            return list;
+        }
+
+        /// <summary>行を <paramref name="index"/>(FieldRows の添字。範囲外 = 末尾)へ差し込む。bulk の添字も揃える。</summary>
+        public void InsertFieldRow(int index, TerrainFieldRow row, AssetBulkData? target = null, AssetBulkData? strength = null)
+        {
+            index = index < 0 || index > FieldRows.Count ? FieldRows.Count : index;
+            PadTo(FieldRowTargets, FieldRows.Count);
+            PadTo(FieldRowStrengths, FieldRows.Count);
+            FieldRows.Insert(index, row);
+            FieldRowTargets.Insert(index, target!);
+            FieldRowStrengths.Insert(index, strength!);
+        }
+
+        /// <summary>外した行(行 + 同じ添字の bulk)。<see cref="InsertFieldRow"/> で同じ位置へ戻せる(Undo)。</summary>
+        public sealed record RemovedFieldRow(int Index, TerrainFieldRow Row, AssetBulkData? Target, AssetBulkData? Strength);
+
+        public RemovedFieldRow? TakeFieldRow(int index)
+        {
+            if (index < 0 || index >= FieldRows.Count)
+            {
+                return null;
+            }
+            var removed = new RemovedFieldRow(index, FieldRows[index], ElementOrNull(FieldRowTargets, index), ElementOrNull(FieldRowStrengths, index));
+            FieldRows.RemoveAt(index);
+            RemoveAtIfPresent(FieldRowTargets, index);
+            RemoveAtIfPresent(FieldRowStrengths, index);
+            return removed;
+        }
+
+        public int IndexOfFieldRow(Guid rowId) => FieldRows.FindIndex(r => r.Id == rowId);
+
+        /// <summary>手描きの行の bulk(無ければ null)。</summary>
+        public (AssetBulkData? Target, AssetBulkData? Strength) FieldRowBulks(int index) =>
+            (ElementOrNull(FieldRowTargets, index), ElementOrNull(FieldRowStrengths, index));
+
+        /// <summary>手描きの行の bulk を差し替える(添字は揃えたまま)。</summary>
+        public void SetFieldRowBulks(int index, AssetBulkData? target, AssetBulkData? strength)
+        {
+            PadTo(FieldRowTargets, FieldRows.Count);
+            PadTo(FieldRowStrengths, FieldRows.Count);
+            FieldRowTargets[index] = target!;
+            FieldRowStrengths[index] = strength!;
         }
     }
 }

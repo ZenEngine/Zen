@@ -383,6 +383,12 @@ namespace ZenEditor.EffectEditor.ViewModels
             {
                 string material = Renderer.Material.IsValid ? ", material" : string.Empty;
                 string lit = Renderer.Lighting != EffectLightingMode.Unlit ? ", lit" : string.Empty;
+                if (Renderer.Kind == EffectRendererKind.WaterDisplacement)
+                {
+                    string profile = Renderer.WaterProfile == EffectWaterProfile.Ring ? "ring" : "bump";
+                    string foam = Renderer.WaterFoam != 0f ? $", foam {Renderer.WaterFoam:0.##}" : string.Empty;
+                    return $"Water displacement ({profile}, {Renderer.WaterAmplitude:0.###} m{foam})";
+                }
                 if (Renderer.Kind == EffectRendererKind.Ribbon)
                 {
                     return $"Ribbon (trail{material}{lit})";

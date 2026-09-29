@@ -34,6 +34,7 @@ namespace zen
         void SetCursorShape(CursorShape shape) override;
         void SetImeCompositionPosition(float x, float y, float height) override;
         void SetTitle(StringView title) override;
+        bool SetDisplayMode(WindowDisplayMode mode, int32_t width, int32_t height) override;
 
         /** WM_SETCURSOR(HTCLIENT)で現在のカーソルを再適用する。 */
         void ApplyCurrentCursor() const;
@@ -45,6 +46,7 @@ namespace zen
         WindowsWindow() = default;
 
         HWND _windowHandle{};      ///< ウィンドウハンドル
+        DWORD _windowedStyle{};    ///< Windowed のときのスタイル(ボーダーレスから戻すとき用)
         bool _penActive{ false };  ///< 最後のポインタ入力がペン(接触中)
         float _penPressure{ 1.0f }; ///< ペンの筆圧 0..1(WM_POINTER の pressure / 1024)
 		double _scaleFactor{ 1.0 };    ///< DPIスケーリングファクター

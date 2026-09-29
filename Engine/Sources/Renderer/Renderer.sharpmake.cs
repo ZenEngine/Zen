@@ -35,6 +35,9 @@ namespace Zen
             conf.AddPublicDependency<PlacementCookProject>(target); // 配置 product / viability 命令列(PlacementFeature)
             // EditorIconFeature がアイコン PNG(Engine/Assets/Icons/Editor)を起動時デコードする。
             conf.AddPrivateDependency<ImageProject>(target);
+            // TextureStreamer がタイルヒープの割り当てに OffsetAllocator を直接使う(RenderCore の public 依存は
+            // DLL 境界で切れるので、使う本モジュールが直接宣言する。RenderCore と同じ流儀)。
+            conf.AddPrivateDependency<OffsetAllocatorProject>(target);
 
             // シェーダーコンパイラ生成の .g.h(パス定数ミラー)を使用する。
             AddGeneratedShaderHeaders(conf, target);

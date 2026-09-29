@@ -64,9 +64,13 @@ namespace zen
 		/** 現在の winner(入側)。無効ハンドル = source 無し(fallback 表示中)。 */
 		[[nodiscard]] EntityHandle Current() const noexcept { return _current; }
 
-	private:
-		// entity の Transform(ワールド合成)+CameraComponent から視点を作る。成立しなければ false。
+		/**
+		* entity の Transform(ワールド合成)+CameraComponent から視点を作る(状態は変えない)。成立しなければ false。
+		* 次のショットのカメラの見え方を切り替える前に先読みするのにも使う(IViewPresentation::PrefetchCamera)。
+		*/
 		[[nodiscard]] bool SampleSource(World& world, EntityHandle entity, CameraState& outState) const;
+
+	private:
 		[[nodiscard]] EntityHandle ResolveWinner(World& world) const;
 		void BeginTransition(World& world, EntityHandle winner, const CameraTransitionSpec& spec);
 

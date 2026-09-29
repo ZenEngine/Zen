@@ -188,7 +188,9 @@ namespace zen
 			});
 
 		// C# 側のハンドラへ転送する operation(状態の主役は C#。GameVerificationLoop.md §5・§9)。
-		for (const char8_t* name : { u8"game.state", u8"game.hash", u8"playtest.list", u8"input.inject" })
+		// settings.* はユーザー設定(UserSettings.md §3.4 の 5。Play していなくても使える)。
+		for (const char8_t* name : { u8"game.state", u8"game.hash", u8"playtest.list", u8"input.inject",
+				 u8"settings.describe", u8"settings.get", u8"settings.set", u8"settings.reset" })
 		{
 			_operations.Register(name, [this, name](const uint64_t requestId, const std::u8string_view params)
 				{

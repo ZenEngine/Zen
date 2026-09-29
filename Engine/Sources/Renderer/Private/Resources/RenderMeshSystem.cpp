@@ -141,15 +141,21 @@ namespace zen
 		++_blasTick;
 		for (auto it{ _blas.begin() }; it != _blas.end();)
 		{
-			if (it->second.lastUsedTick + kBlasRetireTicks <= _blasTick)
+			BlasEntry& entry{ it->second };
+			if (entry.lastUsedTick + kBlasRetireTicks <= _blasTick)
 			{
-				if (it->second.handle.IsValid()) { _device.DestroyAccelStruct(it->second.handle); }
+				if (entry.handle.IsValid()) { _device.DestroyAccelStruct(entry.handle); }
 				it = _blas.erase(it);
+				continue;
 			}
-			else
+			// ビルドを記録したフレームが終わった(= その提出が済んだ)BLAS は scratch を返す。GPU 完了までは RHI が遅延する。
+			// 静的メッシュの BLAS は作り直さない(頂点バッファが変われば BLAS ごと作り直す)ので scratch は二度と使わない。
+			if (entry.built && !entry.scratchReleased && entry.handle.IsValid() && entry.builtFrame < _device.FrameCount())
 			{
-				++it;
+				_device.ReleaseAccelStructScratch(entry.handle);
+				entry.scratchReleased = true;
 			}
+			++it;
 		}
 		return _blasTick;
 	}

@@ -155,6 +155,35 @@ namespace zen
 		*/
 		[[nodiscard]] float VideoMemoryRenderScaleLimitValue() const noexcept { return _videoMemoryRenderScaleLimit.Limit(); }
 
+		/** 見え方の先読みの状態(VideoMemoryBudget.md §8.2 段階 5)。Waiting 以外は終端(要求は返してある)。 */
+		enum class ViewPrefetchState : uint8_t
+		{
+			Unknown,   // 無効なチケット / 記録が古くて捨てた
+			Waiting,   // 要求が揃うのを待っている
+			Ready,     // 全て Ready
+			Degraded,  // 待つものは無いが Failed がある(予算・読み出し)= 粗いまま進む
+			TimedOut,  // 上限フレームを過ぎた(待ち続けない)
+			Cancelled, // CancelViewPrefetch / 同じ持ち主の次の先読みで打ち切った
+		};
+
+		/**
+		* 先読み: view(次のショット・カットの後・暗転明けの見え方)から見えるマテリアルのテクスチャの常駐要求を今出し、
+		* 揃うのを待つゲートを作ってチケットを返す(TextureStreamer::PrefetchView + TextureResidencyGate)。描画は止めない
+		* = 待つかどうかは呼び出し側(フェードを保つ・カットを遅らせる)。maxWaitFrames を過ぎたら TimedOut で開く。
+		* 終端になった時点で要求を返す(以後は通常の見積もりの管理)。
+		*/
+		[[nodiscard]] uint32_t PrefetchView(const RenderView& view, const MeshFeature& meshes, uint32_t maxWaitFrames);
+		[[nodiscard]] ViewPrefetchState GetViewPrefetchState(uint32_t ticket) const noexcept;
+		/** 打ち切る(要求を返し Cancelled。終端済み・無効は何もしない)。 */
+		void CancelViewPrefetch(uint32_t ticket);
+		/**
+		* カメラカット(テンポラル履歴の無効化)を検出した viewport の今の見え方を先読みする(ViewportRenderer が呼ぶ)。
+		* 同じ viewport の前の先読みは打ち切る(カットが続いたら古いショットを待たない)。
+		*/
+		void PrefetchAfterCut(uint64_t viewportId, const RenderView& view, const MeshFeature& meshes);
+		/** 直近のカット後の先読み(無ければ 0)。 */
+		[[nodiscard]] uint32_t LastCutPrefetch(uint64_t viewportId) const noexcept;
+
 		/** 今の(開いていなければ次に開く)描画フレームの番号。EndRenderFrame で進む。 */
 		[[nodiscard]] uint64_t RenderFrameIndex() const noexcept { return _renderFrameIndex; }
 
@@ -220,6 +249,17 @@ namespace zen
 		std::vector<PickRequest> _pickRequests; // ゲーム側が積み、描画側が viewport を描く直前に引き取る
 		std::vector<PickResult> _pickResults;   // 描画側が BeginRenderFrame で積み、ゲーム側が取り出す
 		uint64_t _renderFrameIndex{ 0 };
+		struct ViewPrefetch final
+		{
+			TextureResidencyGate gate{};
+			ViewPrefetchState state{ ViewPrefetchState::Waiting };
+			uint64_t settledFrame{ 0 };
+		};
+		std::unordered_map<uint32_t, ViewPrefetch> _viewPrefetches{};
+		std::unordered_map<uint64_t, uint32_t> _cutPrefetchByViewport{};
+		uint32_t _nextViewPrefetchTicket{ 1 };
+		/** 先読みのゲートを進める(BeginRenderFrame)。終端は要求を返し、古い記録は捨てる。 */
+		void PollViewPrefetches();
 		bool _inRenderFrame{ false };
 		VideoMemoryRenderScaleLimit _videoMemoryRenderScaleLimit{};
 		std::vector<RenderScene*> _scenes; // 生存中の RenderScene(非所有。scene の ctor/dtor が登録/解除)

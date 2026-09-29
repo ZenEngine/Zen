@@ -3,6 +3,7 @@
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldClone.h> // EntityHandleRemap(二世界 PIE の写像)
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Containers/StringView.h>
 #include <ZnCore/Functional/InplaceFunction.h>
 #include <memory>
 #include <string>
@@ -28,6 +29,22 @@ namespace zen
 		* (実行後の attach はコンソール `script.debugger` = Debugger.Launch)。
 		*/
 		int32_t waitForDebuggerSeconds{ 0 };
+		/**
+		* ユーザー設定のファイル(Settings.toml。Docs/Design/UserSettings.md §2)。空 = ファイル無し(既定値・メモリだけ)。
+		* managed のブートの直後・ゲームアセンブリの前に読む。
+		*/
+		std::u8string userSettingsPath{};
+		/** ユーザー設定の画面・画質をエンジンへ反映する(スタンドアロンのゲームだけ true。エディタ埋め込み・ヘッドレス・テストは false)。 */
+		bool applyUserSettingsToEngine{ false };
+	};
+
+	/** 起動時の窓の作り方(ユーザー設定から。Docs/Design/UserSettings.md §4)。 */
+	struct ScriptBootSettings final
+	{
+		int32_t windowMode{ 0 }; // 0 = Windowed / 1 = Borderless(排他フルスクリーンは無い)
+		int32_t width{ 1280 };
+		int32_t height{ 720 };
+		int32_t reserved{ 0 };
 	};
 
 	/**
@@ -51,8 +68,24 @@ namespace zen
 		ScriptHost(const ScriptHost&) = delete;
 		ScriptHost& operator=(const ScriptHost&) = delete;
 
-		/** CoreCLR 起動+ZenManaged ブート+(あれば)Game.dll ロード+Update tick 登録。 */
+		/**
+		* CoreCLR 起動+ZenManaged ブート+ユーザー設定の読み込み+(あれば)Game.dll ロード+Update tick 登録。
+		* デバイス(RHI)より前に呼べる(描画・窓に触らない)。Game.dll を後で読むときは gameAssemblyPath を空にして LoadGameAssembly。
+		*/
 		[[nodiscard]] bool Initialize(const ScriptHostDesc& desc);
+
+		/** ゲームアセンブリを読む(起動の段階 2。Initialize で渡さなかったとき)。失敗してもホストは生きる。 */
+		bool LoadGameAssembly(StringView path);
+
+		/** 起動時の窓の作り方をユーザー設定から得る。false = 既定の作り方(反映しない構成・失敗)。 */
+		[[nodiscard]] bool QueryBootSettings(ScriptBootSettings& outSettings) const;
+
+		/** メインの窓を作った(以後の画面の設定の変更は、実行中の窓へ反映する)。 */
+		void NotifyMainWindowCreated();
+
+		/** 実行中の窓の画面モード・大きさを変える口(合成ルートが結線。戻り 1 = 変えた / 0 = できない)。 */
+		using WindowModeFn = int32_t (*)(void* user, int32_t windowMode, int32_t width, int32_t height);
+		void SetWindowModeHandler(WindowModeFn fn, void* user);
 
 		/** managed 側の停止+tick 解除(冪等)。EngineLoop::Shutdown が World 破棄より前に呼ぶ。 */
 		void Shutdown();

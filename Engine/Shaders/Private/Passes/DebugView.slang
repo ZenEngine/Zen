@@ -45,6 +45,7 @@ static const uint kDebugViewObjectId = 30;         // インスタンス同一�
 static const uint kDebugViewTexelDensity = 31;     // テクセル密度(1px あたりのテクセル数)
 static const uint kDebugViewShaderComplexity = 32; // マテリアル PS のコスト熱図(cook 済み DXIL 長)
 static const uint kDebugViewTerrainWorldData = 33;  // 地形 WorldData 層の熱図オーバーレイ(Lit に重ねる)
+static const uint kDebugViewTextureStreaming = 34;  // テクスチャストリーミング: 要る mip と常駐 mip の比較(要 r.VisBuffer 1)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -115,7 +116,7 @@ struct DebugViewPassConstants
     uint texelDensityReference; // TexelDensity: 参照テクスチャの辺長(px。実寸が読めないマテリアルの代用)
 
     uint materialParamsIndex;   // TexelDensity: マテリアルパラメータバッファの raw SRV(実寸読み用)
-    uint assetPad0;
+    uint slotTexturesIndex;     // TextureStreaming: スロットごとの先頭テクスチャ SRV(raw 4B/要素。スロットテーブルと同じ index)
     uint assetPad1;
     uint assetPad2;
 
@@ -143,6 +144,7 @@ ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 import ZnShaders.Core.Color;
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Scene.MeshletGpuScene;  // MPH ビュー: payload → 可視リスト → インスタンス/メッシュレット/三角形の復元
+import ZnShaders.Scene.TextureStreaming; // TextureStreaming ビュー: 常駐下限 mip 表
 import ZnShaders.Core.Normal;           // OctDecode(G-Buffer 法線)
 import ZnShaders.Core.View;             // CameraRayDirection(RT モードのカメラレイ)
 import ZnShaders.Core.FullscreenTriangle;
@@ -232,6 +234,56 @@ float3 DebugMphBackground(bool visBufferAvailable)
 }
 
 // 符号付き対数量を 3 色ランプへ: t<0 = 赤(細かすぎ)/ t=0 = 緑(基準)/ t>0 = 青(粗い)。span = 飽和幅(log2)。
+/**
+* TextureStreaming ビュー(34)の色。スロットのマテリアルの先頭テクスチャ(慣例でアルベド)について、
+* この画素が要る mip(= log2(1px あたりのテクセル数)。三角形の UV 面積 × テクスチャ寸法 / スクリーン面積)と
+* 常駐している最も細かい mip(常駐下限 mip 表)を比べる。分類は Titanfall 2 の mip デバッグ表示と同じ考え方:
+*   緑   = 常駐 mip が要る mip と一致(適正)
+*   黄   = 1 段不足(もう 1 段細かい mip を読めば鮮明になる)/ 橙 = 2 段以上不足
+*   水色 = 常駐が細かすぎる(使わない解像度を抱えている)/ 青 = 2 段以上過剰
+*   赤   = mip 0 まで常駐していても解像度が足りない(テクスチャ自体の解像度不足)
+*   灰   = ストリーミング対象外(全 mip 常駐の通常テクスチャ・固定・テクスチャなし)
+* 要る mip は画素ごとの厳密値、ストリーマの要求はインスタンス単位の見積もり(距離 × 画面解像度。1 フレーム遅れ)
+* なので、見積もりの粗さがそのまま色に出る(近い/遠いの偏りを調べるための表示)。
+*/
+float3 DebugTextureStreamingColor(uint slotTableIndex, float uvArea, float screenArea)
+{
+    if (gDebugViewConstants.slotTexturesIndex == 0xFFFFFFFF)
+    {
+        return float3(0.25, 0.0, 0.25); // スロット→テクスチャの表が無い
+    }
+    ByteAddressBuffer slotTextures = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.slotTexturesIndex;
+    const uint srv = slotTextures.Load(slotTableIndex * 4u);
+    if (srv == 0xFFFFFFFFu)
+    {
+        return float3(0.30, 0.30, 0.30); // テクスチャなし
+    }
+    const uint tableByte = LoadTextureStreamingByte(srv);
+    if ((tableByte & kTextureStreamedFlag) == 0)
+    {
+        return float3(0.45, 0.45, 0.45); // ストリーミング対象外(全 mip 常駐)
+    }
+    const float residentMip = float(tableByte & 0x7Fu);
+
+    Texture2D<float4> texture = (DescriptorHandle<Texture2D<float4>>)srv;
+    uint width, height, mipCount;
+    texture.GetDimensions(0, width, height, mipCount);
+    const float texelsPerPixel = sqrt(uvArea * float(width) * float(height) / screenArea);
+    const float wantedMip = log2(max(texelsPerPixel, 1e-6)); // < 0 = mip 0 でも拡大表示(解像度不足)
+    const float wantedTop = floor(max(wantedMip, 0.0));
+
+    if (wantedMip < 0.0 && residentMip == 0.0)
+    {
+        return float3(0.95, 0.10, 0.10);
+    }
+    const float gap = residentMip - wantedTop; // 正 = 不足 / 負 = 過剰
+    if (gap >= 2.0) { return float3(1.00, 0.50, 0.05); }
+    if (gap >= 1.0) { return float3(0.95, 0.90, 0.15); }
+    if (gap <= -2.0) { return float3(0.15, 0.30, 0.95); }
+    if (gap <= -1.0) { return float3(0.20, 0.85, 0.95); }
+    return float3(0.15, 0.80, 0.25);
+}
+
 float3 DebugLogRamp(float t, float span)
 {
     const float u = clamp(t / span, -1.0, 1.0);
@@ -805,6 +857,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     case kDebugViewObjectId:
     case kDebugViewTexelDensity:
     case kDebugViewShaderComplexity:
+    case kDebugViewTextureStreaming:
     {
         // アセット/マテリアルの同定系(要 r.VisBuffer 1)。payload → 可視リスト → インスタンス →
         // メッシュレットヘッダ → スロットテーブルの経路を 4 モードで共有する。
@@ -909,6 +962,12 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         if (uvArea <= 0.0)
         {
             color = float3(0.45, 0.0, 0.45); // UV が退化(面積 0)= 密度が定義できない
+            break;
+        }
+
+        if (gDebugViewConstants.mode == kDebugViewTextureStreaming)
+        {
+            color = DebugTextureStreamingColor(instance.slotTableOffset + MeshletMaterialSlot(header), uvArea, screenArea);
             break;
         }
         // テクスチャ寸法: 既定マテリアルレイアウト(GpuMaterial 32B)のバケットだけは**実寸**を読む。

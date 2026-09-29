@@ -13,6 +13,9 @@ namespace zen
 		[[nodiscard]] static bool IsDebuggerPresent() noexcept;
 		static void DebugBreak() noexcept;
 
+		// 無人実行(EnableUnattendedMode)用。OS 由来のモーダル窓(ハードエラー・GPF・WER)をプロセス全体で止める。
+		static void SuppressErrorDialogs() noexcept;
+
 		// OS thread id for diagnostics and logging.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept;
 

@@ -60,8 +60,11 @@ namespace ZenEditor.Terrain
         }
 
         /// <summary>
-        /// 属性へ書く。<paramref name="image"/> = 8bit グレースケール(width×height。無ければ <paramref name="value"/> の定数)。
-        /// 画像はソース寸法へ最近傍で引き伸ばす(y は上 = z 小。<paramref name="flipY"/> で反転)。mode = set / add / max / min。
+        /// Field の手描きの行へ書く(Docs/Design/TerrainFields.md §3.3。書き込み先 = 一番上の手描きの行・無ければ作る)。
+        /// <paramref name="image"/> = 8bit グレースケール(width×height。無ければ <paramref name="value"/> の定数)。画像はソース寸法へ最近傍で
+        /// 引き伸ばす(y は上 = z 小。<paramref name="flipY"/> で反転)。
+        /// mode = set(目標 = 値・強さ 100% = 下の結果に依らずその値)/ clear(強さ 0 = 手の修正をやめて下の結果に戻す)。
+        /// Vector2 は <paramref name="component"/> の面に目標を書く(強さは両成分で共有)。
         /// </summary>
         public static PaintResult Paint(TerrainAsset asset, TerrainAttributeTable table, string attribute, int component,
             byte[]? image, int imageWidth, int imageHeight, float? value, string mode, string? rect, bool flipY)
@@ -71,11 +74,22 @@ namespace ZenEditor.Terrain
             {
                 throw new InvalidOperationException("the terrain has no heightmap (import one first: terrain.import-heightmap)");
             }
-            if (!table.TryResolveSlot(attribute, component, out int slot))
+            TerrainAttribute? field = table.Find(attribute);
+            if (field == null || !field.IsValid || !table.TryResolveSlot(attribute, component, out int slot))
             {
                 throw new InvalidOperationException($"attribute \"{attribute}\" is not in the project's attribute table (terrain.attributes)");
             }
-            if (image == null && value == null)
+            TerrainBrushBlockReason blocked = TerrainLayerStacks.PaintBlockReason(asset, field.Id);
+            if (blocked != TerrainBrushBlockReason.None)
+            {
+                throw new InvalidOperationException($"the hand-painted row of \"{attribute}\" is {(blocked == TerrainBrushBlockReason.Locked ? "locked" : "hidden")} (unlock / show it in the Terrain panel first)");
+            }
+            string m = (mode ?? "set").Trim().ToLowerInvariant();
+            if (m is not ("set" or "clear"))
+            {
+                throw new InvalidOperationException($"unknown mode '{mode}' (set = overwrite with the value / clear = go back to the result below)");
+            }
+            if (m == "set" && image == null && value == null)
             {
                 throw new InvalidOperationException("give --image <png> or --value <0..1>");
             }
@@ -93,23 +107,29 @@ namespace ZenEditor.Terrain
             }
             x0 = Math.Clamp(x0, 0, width); x1 = Math.Clamp(x1, 0, width);
             z0 = Math.Clamp(z0, 0, height); z1 = Math.Clamp(z1, 0, height);
-            byte[] existing = asset.EnsureWorldDataPaint(slot).Load();
-            byte[] field = existing.Length == width * height ? (byte[])existing.Clone() : new byte[width * height];
-            if (existing.Length == 0)
-            {
-                TerrainAttribute? a = table.AttributeOfSlot(slot);
-                if (a != null && a.Default != 0)
-                {
-                    Array.Fill(field, (byte)Math.Clamp(a.Default, 0, 255));
-                }
-            }
+            int texels = width * height;
+            int components = field.SlotCount;
+            int plane = (slot - field.Slot) * texels;
+            int index = TerrainLayerStacks.EnsurePaintRow(asset, field.Id, out _);
+            (AssetBulkData? targetBulk, AssetBulkData? strengthBulk) = asset.FieldRowBulks(index);
+            byte[] target = targetBulk?.Load() is { } t && t.Length == texels * components ? (byte[])t.Clone() : new byte[texels * components];
+            byte[] strength = strengthBulk?.Load() is { } st && st.Length == texels ? (byte[])st.Clone() : new byte[texels];
             int constant = value != null ? (int)MathF.Round(Math.Clamp(value.Value, 0.0f, 1.0f) * 255.0f) : 0;
-            string m = (mode ?? "set").Trim().ToLowerInvariant();
             int touched = 0;
             for (int z = z0; z < z1; z++)
             {
                 for (int x = x0; x < x1; x++)
                 {
+                    int i = z * width + x;
+                    if (m == "clear")
+                    {
+                        if (strength[i] != 0)
+                        {
+                            strength[i] = 0;
+                            touched++;
+                        }
+                        continue;
+                    }
                     int src = constant;
                     if (image != null)
                     {
@@ -122,25 +142,23 @@ namespace ZenEditor.Terrain
                             src = (int)MathF.Round(src * Math.Clamp(value.Value, 0.0f, 1.0f)); // 画像 × 定数(倍率)
                         }
                     }
-                    int i = z * width + x;
-                    int before = field[i];
-                    int after = m switch
+                    if (target[plane + i] != src || strength[i] != 255)
                     {
-                        "add" => Math.Clamp(before + src, 0, 255),
-                        "sub" => Math.Clamp(before - src, 0, 255),
-                        "max" => Math.Max(before, src),
-                        "min" => Math.Min(before, src),
-                        "set" => src,
-                        _ => throw new InvalidOperationException($"unknown mode '{mode}' (set / add / sub / max / min)"),
-                    };
-                    if (after != before)
-                    {
-                        field[i] = (byte)after;
+                        if (strength[i] == 0 && components > 1)
+                        {
+                            // 強さは成分で共有 = 初めて描くテクセルの他の成分は既定値から(書かない成分を 0 に固定しない)。
+                            for (int c = 0; c < components; c++)
+                            {
+                                target[c * texels + i] = (byte)Math.Clamp(field.Default, 0, 255);
+                            }
+                        }
+                        target[plane + i] = (byte)src;
+                        strength[i] = 255;
                         touched++;
                     }
                 }
             }
-            asset.WorldDataPaint[slot] = new AssetBulkData(field);
+            asset.SetFieldRowBulks(index, new AssetBulkData(target), new AssetBulkData(strength));
             return new PaintResult(slot, attribute, touched, width, height);
         }
 
@@ -371,12 +389,14 @@ namespace ZenEditor.Terrain
         }
 
         /// <summary>
-        /// cook 済み product(物理 chunk = 末尾 bulk)の高さと、アセットの属性値を座標列(ワールド m)で読む。
+        /// cook 済み product(物理 chunk = 末尾 bulk)の高さと、Field の**評価結果**(cook と同じ値 = 手描き・参照・ボリュームを合成した後)を
+        /// 座標列(ワールド m)で読む。<paramref name="sourcePath"/> = アセットの .znasset(Field の評価に使う)。
         /// translation = 地形 Entity の平行移動。範囲外は Height null。
         /// </summary>
-        public static List<SampleResult> Sample(TerrainAsset asset, TerrainAttributeTable table, string cookedPath,
+        public static List<SampleResult> Sample(TerrainAsset asset, TerrainAttributeTable table, string sourcePath, string cookedPath,
             IReadOnlyList<(float X, float Z)> points, float tx, float ty, float tz)
         {
+            string? plan = TerrainFieldPlan.WriteSideInput(sourcePath, table);
             int width = asset.SourceWidth, height = asset.SourceHeight;
             const float spacing = TerrainSplineSync.SampleSpacingMeters;
             int sectorsX = asset.SectorsX > 0 ? asset.SectorsX : TerrainPaintBrush.SectorsFor(width);
@@ -424,13 +444,13 @@ namespace ZenEditor.Terrain
                     {
                         for (int c = 0; c < a.SlotCount; c++)
                         {
-                            int slot = a.Slot + c;
-                            if (!fields.TryGetValue(slot, out byte[]? field))
+                            if (!fields.TryGetValue(a.Slot, out byte[]? field))
                             {
-                                field = slot < asset.WorldDataPaint.Count && asset.WorldDataPaint[slot] != null ? asset.WorldDataPaint[slot].Load() : Array.Empty<byte>();
-                                fields[slot] = field;
+                                field = plan != null ? TerrainLiveDiff.EvaluateField(sourcePath, plan, a.Slot, -1, new List<string>()) ?? Array.Empty<byte>() : Array.Empty<byte>();
+                                fields[a.Slot] = field;
                             }
-                            int val = field.Length == width * height ? field[iz * width + ix] : (a.Default);
+                            int texel = c * width * height + iz * width + ix;
+                            int val = field.Length == width * height * a.SlotCount ? field[texel] : a.Default; // 計画に無い Field = 既定値
                             attributes[a.Kind == TerrainAttributeKind.Vector2 ? a.Name + (c == 0 ? ".x" : ".y") : a.Name] = val;
                         }
                     }

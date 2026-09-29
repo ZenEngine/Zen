@@ -97,8 +97,17 @@ namespace zen
 		/**
 		* InFlight のうちフェンス完了済みページを Free へ返却する(BeginFrame 相当のタイミングで呼ぶ)。
 		* ページ規格(kPageSizeBytes)超の一時大型ページはプールへ戻さずここで破棄する。
+		* プールのページも、Free のまま kIdleRetiresBeforeRelease 回続いたものは kMinPooledPages 枚を残して破棄する
+		* (ロード時に増えたページが以後ずっと Upload ヒープを占有しないように)。
 		*/
 		void RetireCompleted();
+
+		/** プールに残すページ数の下限と、Free のまま破棄するまでの RetireCompleted 回数(= 描画フレーム数)。 */
+		static constexpr uint32_t kMinPooledPages{ 2 };
+		static constexpr uint32_t kIdleRetiresBeforeRelease{ 120 };
+
+		/** 生存ページ数(診断・テスト用)。 */
+		[[nodiscard]] uint32_t DebugPageCount() const noexcept;
 
 	private:
 		enum class PageState : uint8_t
@@ -117,6 +126,7 @@ namespace zen
 			rhi::SyncPoint lastUse{};
 			PageState state{ PageState::Free };
 			bool pooled{ true }; // false = 規格外の一時大型ページ(Retire 時に破棄)
+			uint32_t idleRetires{ 0 }; // Free のまま続いた RetireCompleted 回数
 		};
 
 		struct PendingCopy final

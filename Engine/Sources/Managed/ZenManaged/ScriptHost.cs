@@ -189,6 +189,9 @@ public static class ScriptHost
             table->BeginAttachBatch = &BeginAttachBatchExport;
             table->EndAttachBatch = &EndAttachBatchExport;
             table->RuntimeOperation = &RuntimeOperationExport;
+            table->ConfigureUserSettings = &ConfigureUserSettingsExport;
+            table->QueryBootSettings = &QueryBootSettingsExport;
+            table->OnMainWindowCreated = &OnMainWindowCreatedExport;
 
             _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
             ZnTaskScheduler.ProfileZones = _profileZones;
@@ -251,6 +254,7 @@ public static class ScriptHost
         try
         {
             PumpUnloadCheck(); // 旧 ALC の回収確認(ユーザーコードなし。リロード直後の数フレームだけ働く)
+            UserSettings.PumpFrame(); // 設定の変更の通知(フレームの頭・スクリプトの Update より前)と遅らせた保存
 
             if (!_playing)
             {
@@ -899,11 +903,58 @@ public static class ScriptHost
         catch (Exception e) { Native.LogError($"ZnTask dump failed: {e}"); }
     }
 
+    // ===== ユーザー設定(Docs/Design/UserSettings.md §4) =====
+
+    [UnmanagedCallersOnly]
+    private static unsafe void ConfigureUserSettingsExport(byte* pathUtf8, int flags)
+    {
+        try
+        {
+            string? path = pathUtf8 == null ? null : Native.FromUtf8(pathUtf8);
+            EngineSettingsAppliers.ApplyToEngine = (flags & 1) != 0;
+            EngineSettingsAppliers.Register();
+            UserSettings.Initialize(string.IsNullOrEmpty(path) ? new InMemorySettingsStorage(null) : new FileSettingsStorage(path));
+            UserSettings.ApplyEngineSettings(); // CVar(反映しない構成では反映役が何もしない)
+            Native.LogInfo(string.IsNullOrEmpty(path) ? "ユーザー設定: ファイル無し(既定値)" : $"ユーザー設定: {path}");
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"ユーザー設定の初期化に失敗しました(既定値で続行): {e}");
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static unsafe int QueryBootSettingsExport(BootSettings* output)
+    {
+        try
+        {
+            if (!EngineSettingsAppliers.ApplyToEngine)
+            {
+                return 0;
+            }
+            DisplaySettings display = UserSettings.Get<DisplaySettings>();
+            output->WindowMode = (int)display.Mode;
+            output->Width = display.Width;
+            output->Height = display.Height;
+            output->Reserved = 0;
+            return 1;
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"起動時の設定の読み取りに失敗しました(既定の窓で続行): {e}");
+            return 0;
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void OnMainWindowCreatedExport() => EngineSettingsAppliers.MarkWindowCreated();
+
     [UnmanagedCallersOnly]
     private static void ShutdownExport()
     {
         try
         {
+            UserSettings.FlushNow(); // 保留中の設定を書き切る
             _watcher?.Dispose();
             _watcher = null;
             GameSession.OnPlayStopping();
@@ -1878,6 +1929,7 @@ public static class ScriptHost
         // unload 前に必ず空にする(組み込み型ぶんは次の参照で安価に再判定される)。
         _hasSimulateCache.Clear();
         ScriptTypes.ClearGame(); // 旧アセンブリの型を掴まない
+        UserSettings.OnAssemblyUnloading(_gameContext); // ゲームの設定の型・購読を外す(値は設定の木に残る)
         ScriptDataLoader.DropCollectible(); // ゲーム側の型の ScriptData インスタンス(次の Load で作り直す)
         GameSession.OnGameAssemblyUnloading(); // 参加者の状態・購読がゲーム型を掴んでいれば捨てる
         // 直前の確認がまだ終わっていないなら、ここで決着を付けてから引き継ぐ。黙って捨てると

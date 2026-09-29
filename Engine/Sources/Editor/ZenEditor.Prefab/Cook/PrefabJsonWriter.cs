@@ -266,11 +266,21 @@ namespace ZenEditor.Prefab.Cook
 
         /// <summary>コンポーネントのアセット参照(配列も辿る)を集める。Imports と cook 依存の宣言に使う。</summary>
         public static IReadOnlyList<AssetId> CollectAssetReferences(
+            IReadOnlyList<Entity> roots, TypeRegistry registry) =>
+            CollectAssetReferenceUsages(roots, registry).Keys.ToList();
+
+        /// <summary>
+        /// コンポーネントのアセット参照(配列も辿る)と、その使われ方(参照したフィールドの宣言。例 ZNPROPERTY(FullMipResidency)
+        /// → <see cref="AssetRefUsage.FullMipResidency"/>)を集める。同じ参照が複数のフィールドから来れば使われ方は OR。
+        /// 順序は最初に見つけた順(ImportMap の決定性)。
+        /// </summary>
+        public static IReadOnlyDictionary<AssetId, AssetRefUsage> CollectAssetReferenceUsages(
             IReadOnlyList<Entity> roots, TypeRegistry registry)
         {
-            var found = new List<AssetId>();
+            var found = new Dictionary<AssetId, AssetRefUsage>();
+            var order = new List<AssetId>();
 
-            void Collect(PropertyValue? value, ZnTypeRef type)
+            void Collect(PropertyValue? value, ZnTypeRef type, AssetRefUsage usage)
             {
                 if (value == null)
                 {
@@ -281,7 +291,15 @@ namespace ZenEditor.Prefab.Cook
                     if (value is ScalarValue scalar
                         && AssetId.TryParse(scalar.AsString(), out AssetId id) && id.IsValid)
                     {
-                        found.Add(id);
+                        if (found.TryGetValue(id, out AssetRefUsage existing))
+                        {
+                            found[id] = existing | usage;
+                        }
+                        else
+                        {
+                            found.Add(id, usage);
+                            order.Add(id);
+                        }
                     }
                     return;
                 }
@@ -290,14 +308,14 @@ namespace ZenEditor.Prefab.Cook
                     case TypeKind.Struct when registry.Resolve(type) is ZnStruct st && value is StructValue sv:
                         foreach (Property field in st.Fields)
                         {
-                            Collect(sv.Field(field.Name), field.Type);
+                            Collect(sv.Field(field.Name), field.Type, UsageOf(field));
                         }
                         break;
 
                     case TypeKind.Array or TypeKind.Set when type.Element is { } element && value is ArrayValue av:
                         foreach (PropertyValue item in av.Items)
                         {
-                            Collect(item, element);
+                            Collect(item, element, usage); // 配列の要素はフィールドの宣言を継ぐ
                         }
                         break;
                 }
@@ -309,7 +327,7 @@ namespace ZenEditor.Prefab.Cook
                 {
                     foreach (Property field in registry.GetAllFields(component.Type))
                     {
-                        Collect(component.Values.Field(field.Name), field.Type);
+                        Collect(component.Values.Field(field.Name), field.Type, UsageOf(field));
                     }
                 }
                 foreach (Entity child in entity.Children)
@@ -322,7 +340,16 @@ namespace ZenEditor.Prefab.Cook
             {
                 Walk(root);
             }
-            return found.Distinct().ToList();
+            var ordered = new Dictionary<AssetId, AssetRefUsage>(order.Count);
+            foreach (AssetId id in order)
+            {
+                ordered.Add(id, found[id]);
+            }
+            return ordered;
         }
+
+        /// <summary>フィールドの宣言から参照の使われ方を決める。</summary>
+        private static AssetRefUsage UsageOf(Property field) =>
+            (field.Flags & PropertyFlags.FullMipResidency) != 0 ? AssetRefUsage.FullMipResidency : AssetRefUsage.None;
     }
 }

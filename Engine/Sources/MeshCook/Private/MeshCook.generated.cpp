@@ -36,7 +36,7 @@ static_assert(offsetof(::zen::StaticMeshMeshletLod, meshletOffset) == 0, "produc
 static_assert(offsetof(::zen::StaticMeshMeshletLod, meshletCount) == 4, "product layout drift: StaticMeshMeshletLod.meshletCount");
 static_assert(offsetof(::zen::StaticMeshMeshletLod, error) == 8, "product layout drift: StaticMeshMeshletLod.error");
 
-static_assert(sizeof(::zen::MeshProduct) == 176, "product layout drift: MeshProduct");
+static_assert(sizeof(::zen::MeshProduct) == 184, "product layout drift: MeshProduct");
 static_assert(alignof(::zen::MeshProduct) == 8, "product layout drift: MeshProduct");
 static_assert(offsetof(::zen::MeshProduct, vertexCount) == 0, "product layout drift: MeshProduct.vertexCount");
 static_assert(offsetof(::zen::MeshProduct, indexCount) == 4, "product layout drift: MeshProduct.indexCount");
@@ -70,6 +70,7 @@ static_assert(offsetof(::zen::MeshProduct, collisionHullPointCount) == 148, "pro
 static_assert(offsetof(::zen::MeshProduct, collisionHullPointChunk) == 152, "product layout drift: MeshProduct.collisionHullPointChunk");
 static_assert(offsetof(::zen::MeshProduct, collisionHash) == 160, "product layout drift: MeshProduct.collisionHash");
 static_assert(offsetof(::zen::MeshProduct, productFlags) == 168, "product layout drift: MeshProduct.productFlags");
+static_assert(offsetof(::zen::MeshProduct, subMeshUvDensity) == 172, "product layout drift: MeshProduct.subMeshUvDensity");
 
 static_assert(sizeof(::zen::SkeletonJointProduct) == 56, "product layout drift: SkeletonJointProduct");
 static_assert(alignof(::zen::SkeletonJointProduct) == 8, "product layout drift: SkeletonJointProduct");

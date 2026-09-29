@@ -25,6 +25,11 @@ namespace zen::detail
 #endif
 		}
 
+		// Generic platforms have no OS-level modal error UI to suppress.
+		static void SuppressErrorDialogs() noexcept
+		{
+		}
+
 		// Stable diagnostic id for the calling thread. Generic platforms use a hashed std::thread::id.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept
 		{

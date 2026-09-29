@@ -95,7 +95,7 @@ internal sealed class ReflectedType
  */
 internal sealed class HeaderParser
 {
-    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable", "NoSetter", "InlineEditConditionToggle" };
+    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable", "NoSetter", "InlineEditConditionToggle", "FullMipResidency" };
 
     private readonly string _filePath;
     private readonly List<Token> _tokens;
@@ -543,6 +543,10 @@ internal sealed class HeaderParser
                 if (attributes.Contains("InlineEditConditionToggle") && typeText != "bool")
                 {
                     throw Error(token, $"InlineEditConditionToggle は bool フィールドにだけ付けられます('{fieldName}' は '{typeText}')");
+                }
+                if (attributes.Contains("FullMipResidency") && !typeText.Contains("TResourcePtr<", StringComparison.Ordinal))
+                {
+                    throw Error(token, $"FullMipResidency はリソース参照(TResourcePtr)にだけ付けられます('{fieldName}' は '{typeText}')");
                 }
                 if (editCondition == fieldName)
                 {

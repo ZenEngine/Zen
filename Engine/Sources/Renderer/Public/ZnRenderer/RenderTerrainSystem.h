@@ -47,6 +47,8 @@ namespace zen
 
 		/** 常駐済みならその実体(生成しない)。参照するだけの利用者(状態確認・世代比較)はこちらを使う。 */
 		[[nodiscard]] const TerrainRenderResource* Find(const RenderAssetKey& key) const noexcept;
+		/** 常駐中の世代の層テクスチャ SRV を書き換える(TerrainRenderResource::SetLayerTextures)。true = 書き換えた。 */
+		bool SetLayerTextures(const RenderAssetKey& key, uint32_t layer, uint32_t albedoSrv, uint32_t normalSrv, uint32_t armSrv);
 
 		/** key の世代が Supersede 済み(= その id で置き換え予定にした最大世代以下)か = 生成禁止。生成側の事前判定用。 */
 		[[nodiscard]] bool IsSupersededGeneration(const RenderAssetKey& key) const noexcept;

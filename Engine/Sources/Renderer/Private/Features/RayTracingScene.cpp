@@ -139,6 +139,7 @@ namespace zen
 			{
 				pendingBlasBuilds.push_back(blasEntry.handle);
 				blasEntry.built = true; // このフレームのパスでビルドされる
+				blasEntry.builtFrame = _device.FrameCount(); // このフレームが終われば scratch を返せる
 			}
 
 			// TLAS インスタンス。InstanceID = シェーディングテーブルの先頭エントリ index。

@@ -35,6 +35,8 @@ namespace Zen
             conf.AddPrivateDependency<CoreProject>(target);
             // ブリッジが RenderMeshData(cooked CPU payload)を RenderMeshSystem へ渡して GPU 化する(.cpp のみ)。
             conf.AddPrivateDependency<MeshCookProject>(target);
+            // 川の流れの焼き(River.md §12)が岩などのコライダーを障害物に読む(ボディ無しの空間クエリ層。.cpp のみ)。
+            conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
 
             // シェーダーコンパイラ生成の .g.h(PerView ミラー)を使用する。
             AddGeneratedShaderHeaders(conf, target);

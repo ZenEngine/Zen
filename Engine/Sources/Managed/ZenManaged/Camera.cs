@@ -1,5 +1,16 @@
 namespace ZenManaged;
 
+/// <summary>見え方の先読みの状態(C++ zen::ViewPrefetchStatus と値一致)。Waiting 以外は終端。</summary>
+public enum CameraPrefetchState
+{
+    Unknown = 0,
+    Waiting,
+    Ready,
+    Degraded,  // 待つものは無いが失敗がある(予算・読み出し)= 粗いまま進む
+    TimedOut,  // 上限を過ぎた
+    Cancelled,
+}
+
 /// <summary>視点切替のブレンド曲線(C++ zen::CameraBlendCurve と値一致)。</summary>
 public enum CameraBlendCurve
 {
@@ -42,6 +53,39 @@ public static class Camera
             return false;
         }
         return Native.Api.CameraClearTarget(view, blendSeconds, (int)curve) != 0;
+    }
+
+    /// <summary>
+    /// 次のショットのカメラ Entity の今の姿勢で、見え方のテクスチャを先読みする(切り替える前に揃える)。戻り値のチケットで
+    /// <see cref="GetPrefetchState"/> を聞き、揃った(か失敗・時間切れ)らカットする。<paramref name="maxWaitSeconds"/> を
+    /// 過ぎると必ず終端になる(待ち続けない)。使わなくなったら <see cref="CancelPrefetch"/>。出せなければ 0。
+    /// </summary>
+    public static unsafe uint PrefetchTarget(Entity entity, float maxWaitSeconds = 2.0f, int view = MainView)
+    {
+        if (Native.Api.CameraPrefetchTarget == null)
+        {
+            return 0;
+        }
+        return Native.Api.CameraPrefetchTarget(view, entity.Id, maxWaitSeconds);
+    }
+
+    /// <summary>先読みの状態(<see cref="CameraPrefetchState.Waiting"/> 以外は終端)。</summary>
+    public static unsafe CameraPrefetchState GetPrefetchState(uint ticket)
+    {
+        if (Native.Api.CameraGetPrefetchState == null)
+        {
+            return CameraPrefetchState.Unknown;
+        }
+        return (CameraPrefetchState)Native.Api.CameraGetPrefetchState(ticket);
+    }
+
+    /// <summary>先読みを打ち切る(要求を返す)。終端済み・無効は何もしない。</summary>
+    public static unsafe void CancelPrefetch(uint ticket)
+    {
+        if (Native.Api.CameraCancelPrefetch != null)
+        {
+            Native.Api.CameraCancelPrefetch(ticket);
+        }
     }
 
     /// <summary>明示の不連続(テレポート等)。進行中のブレンドを捨てて即着地し、テンポラル履歴をリセットする。</summary>

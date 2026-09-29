@@ -99,10 +99,25 @@ namespace ZenEditor.Core.Assets
         public ContentHash Hash { get; init; }
     }
 
-    /// <summary>ImportMap の 1 行(24B)。参照先と、その参照の意味(RefKind)+期待型。</summary>
+    /// <summary>
+    /// 参照の使われ方(ImportMap 行の byte 21。ビットの組)。ランタイムは依存解決の時点でこれを宣言として受け取る。
+    /// C++ <c>zen::AssetRefUsage</c> と同値。
+    /// </summary>
+    [Flags]
+    public enum AssetRefUsage : byte
+    {
+        None = 0,
+        /// <summary>参照先テクスチャの全 mip を GPU で読む(ZNPROPERTY(FullMipResidency))= ロード時点で全 mip の常駐要求を出す。</summary>
+        FullMipResidency = 1 << 0,
+    }
+
+    /// <summary>ImportMap の 1 行(24B)。参照先と、その参照の意味(RefKind)+期待型+使われ方(Usage)。</summary>
     public readonly record struct AssetImport(AssetId Id, AssetTypeId ExpectedTypeId, AssetRefKind Kind)
     {
         public AssetImport(AssetId id, AssetRefKind kind) : this(id, AssetTypeId.None, kind) { }
+
+        /// <summary>参照の使われ方(既定 None = 宣言なし)。</summary>
+        public AssetRefUsage Usage { get; init; }
     }
 
     /// <summary>ExportMap の 1 行(32B)。パッケージ内オブジェクト。dataOffset/Size は Payload セクション内相対。</summary>
@@ -181,7 +196,7 @@ namespace ZenEditor.Core.Assets
         private const int SectionEntrySize = 32;   // sizeof(SectionEntry)
         private const int DiskChunkSize = 48;      // sizeof(DiskChunkRef)
         private const int GuidSize = 16;
-        private const int ImportRowSize = 24;      // { AssetId 16B, expectedTypeId u32, kind u8, pad 3B }
+        private const int ImportRowSize = 24;      // { AssetId 16B, expectedTypeId u32, kind u8, usage u8, pad 2B }
         private const int ExportRowSize = 32;      // { subId, typeId, outerSubId, flags, dataOffset u64, dataSize u64 }
         private const int CustomVersionRowSize = 8; // { systemId u32, version u32 }
         private const int MaxSections = 9;         // ImportMap/ExportMap/RegistryMeta/CustomVersions/BulkIndex/BulkNames/Debug/Thumbnail/Payload
@@ -1030,7 +1045,7 @@ namespace ZenEditor.Core.Assets
                         BinaryPrimitives.ReadUInt64LittleEndian(d),
                         BinaryPrimitives.ReadUInt64LittleEndian(d.Slice(8, 8))),
                     new AssetTypeId(BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(16, 4))),
-                    (AssetRefKind)d[20]));
+                    (AssetRefKind)d[20]) { Usage = (AssetRefUsage)d[21] });
             }
             return true;
         }
@@ -1114,6 +1129,7 @@ namespace ZenEditor.Core.Assets
                 WriteU64(buffer, 8, import.Id.High);
                 WriteU32(buffer, 16, import.ExpectedTypeId.Value);
                 buffer[20] = (byte)import.Kind;
+                buffer[21] = (byte)import.Usage;
                 stream.Write(buffer);
             }
         }

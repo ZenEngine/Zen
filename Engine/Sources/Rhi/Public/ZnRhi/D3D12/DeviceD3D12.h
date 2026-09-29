@@ -3,6 +3,7 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/HandlePool.h>
 #include <ZnRhi/RetireQueue.h>
+#include <ZnRhi/VideoMemoryBreakdown.h>
 #include <ZnRhi/D3D12/DescriptorAllocatorD3D12.h>
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
 #include <ZnCore/AssertionMacros.h>
@@ -31,9 +32,7 @@ namespace zen::rhi
 	class SwapChainD3D12;
 	class DeviceD3D12;
 
-	/** bindlessヒープの容量。必要になったら引き上げる(上限はTier3の1M)。 */
-	inline constexpr uint32_t BindlessResourceCapacity = 64 * 1024;
-	inline constexpr uint32_t BindlessSamplerCapacity = 256;
+	// bindless ヒープの容量(BindlessResourceCapacity / BindlessSamplerCapacity)は RhiTypes.h(全バックエンド共通)。
 
 	/**
 	* 1フレームに書けるGPUタイムスタンプの最大数(パス境界 ×2)。複数ビューポート(4 分割+
@@ -61,6 +60,12 @@ namespace zen::rhi
 		std::vector<std::pair<TextureViewDesc, CpuDescriptor>> rtvViews{};
 		std::vector<std::pair<TextureViewDesc, CpuDescriptor>> dsvViews{};
 		std::vector<std::pair<TextureViewDesc, CpuDescriptor>> readOnlyDsvViews{};
+		/// エイリアス用ヒープ(CreateHeap)上の Placed テクスチャか(用途別内訳で二重計上しないための印)。
+		bool placedOnAliasingHeap{ false };
+		/// 予約(タイル)テクスチャ(CreateReservedTexture)。タイル構成と、今マップしているタイル数。
+		bool reserved{ false };
+		ReservedTextureTiling tiling{};
+		uint32_t mappedTileCount{ 0 };
 	};
 
 	struct BufferSlotD3D12 final
@@ -98,6 +103,7 @@ namespace zen::rhi
 	{
 		TRefCountPtr<ID3D12Heap> heap{};
 		uint64_t sizeInBytes{ 0 };
+		bool tileHeap{ false }; // 予約テクスチャのタイル置き場(CreateTileHeap)。エイリアス用ではない
 	};
 
 	/** 動的サンプラのスロット。bindless サンプラヒープの 1 index を所有する(D3D12 オブジェクトは無い)。 */
@@ -232,11 +238,18 @@ namespace zen::rhi
 		[[nodiscard]] const VideoMemoryStatus& GetVideoMemoryStatus() const noexcept { return _videoMemoryStatus; }
 
 		/**
-		* GPU メモリ統計(D3D12MA のヒープタイプ別 確保量/ブロック量/アロケーション数 + 予算 + トランジェントリング)を
-		* LogRhiMemory へ Info で出力する。予算超過の警告時に自動で呼ばれるほか、任意のタイミングで呼んでよい
-		* (CalculateStatistics は全ブロックを走査するので毎フレームは避ける)。
+		* 用途別の内訳を集める(割当量とヒープ量を分けて。VideoMemoryBreakdown の説明を参照)。
+		* topTextureCount > 0 なら割当量の大きいテクスチャをその件数まで、mip を省いた場合の理論削減量つきで返す。
+		* 全スロットと全ブロックを走査するので毎フレームは避ける。
 		*/
-		void LogVideoMemoryStatistics() const;
+		[[nodiscard]] VideoMemoryBreakdown CollectVideoMemoryBreakdown(uint32_t topTextureCount = 0) const;
+
+		/**
+		* GPU メモリ統計(予算・用途別の割当量・ヒープ量・トランジェントリング、topTextureCount > 0 なら上位テクスチャ)を
+		* LogRhiMemory へ Info で出力する。予算超過の警告時に自動で呼ばれるほか、任意のタイミングで呼んでよい
+		* (コンソール `gpu.memory [N]`)。毎フレームは避ける。
+		*/
+		void LogVideoMemoryStatistics(uint32_t topTextureCount = 0) const;
 
 		//------------------------------------------------------------------
 		// リソース
@@ -256,6 +269,37 @@ namespace zen::rhi
 		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, ResidencyPriority priority = ResidencyPriority::Normal,
 			const char8_t* debugName = nullptr);
 		void DestroyHeap(HeapHandle handle);
+
+		//------------------------------------------------------------------
+		// 予約(タイル)テクスチャ — テクスチャストリーミング用
+		//------------------------------------------------------------------
+
+		/**
+		* 予約テクスチャを作る(仮想アドレスだけ確保し、メモリは UpdateReservedTextureMappings で mip 単位に割り当てる)。
+		* 2D・配列 1・シェーダ読み取り専用(RT/深度/UAV 不可)。SRV の bindless index は生存中ずっと同じ
+		* (mip を足し引きしても変わらない)。作った直後はどの mip もマップされていない(読み出しは 0)。
+		* **同時アクセスのテクスチャ = レイアウトは COMMON 固定**: TextureLayoutBarrier を使わない。コピーは
+		* どのキュー(コピーキューを含む)からでも書け、読み取りもどのキューからでもできる。キュー間の順序はフェンス
+		* (SyncPoint / WaitGpu)で取り、同じキュー内のコピー→読み取りはグローバルバリアで取る。
+		*/
+		[[nodiscard]] TextureHandle CreateReservedTexture(const TextureCreateDesc& desc);
+
+		/**
+		* 既知の固定番号(WellKnownSrv)にバッファの raw SRV を書く。シェーダはその番号を定数で読む。
+		* 起動時に 1 回だけ結び、GPU が読みうる間は差し替えない。buffer の寿命は結んだ側が保証する
+		* (破棄する前に BindWellKnownBufferSrv(slot, {}) で null に戻すこと)。
+		*/
+		void BindWellKnownBufferSrv(WellKnownSrv slot, BufferHandle buffer);
+		/** 予約テクスチャのタイル構成。 */
+		[[nodiscard]] const ReservedTextureTiling& GetReservedTextureTiling(TextureHandle handle) const;
+		/** 予約テクスチャのタイル置き場になるヒープ(sizeInBytes は ReservedTileSizeInBytes の倍数)。 */
+		[[nodiscard]] HeapHandle CreateTileHeap(uint64_t sizeInBytes, const char8_t* debugName = nullptr);
+		/**
+		* マップを更新する(queue の上で、この後に提出するコマンドリストより前に効く)。
+		* マップしたばかりのタイルの中身は未定義なので、読ませる前にコピーで埋めること。
+		* アンマップは、その mip を読みうる GPU 作業が完了してから行うこと(呼び出し側の責務)。
+		*/
+		void UpdateReservedTextureMappings(CommandQueueType queue, TextureHandle texture, Span<const ReservedTileMapping> mappings);
 
 		[[nodiscard]] MemoryRequirements GetTextureMemoryRequirements(const TextureDesc& desc) const;
 
@@ -324,6 +368,14 @@ namespace zen::rhi
 		[[nodiscard]] AccelStructHandle CreateTlas(const TlasDesc& desc);
 
 		void DestroyAccelStruct(AccelStructHandle handle);
+
+		/**
+		* ビルド用 scratch を解放する(GPU 完了まで遅延)。一度ビルドしたら作り直さない BLAS はこれで scratch を返す
+		* (保持したままだと BLAS 本体と同程度の VRAM を使い続ける)。**ビルドを記録したフレームが終わってから**呼ぶこと
+		* (記録前/提出前に呼ぶと、GPU が使う前に解放されうる)。以後の再ビルドは不可(BuildBlas が assert)。
+		* 無効ハンドル・解放済みは何もしない。
+		*/
+		void ReleaseAccelStructScratch(AccelStructHandle handle);
 
 		/** TLAS の bindless SRV(シェーダの RayQuery が RaytracingAccelerationStructure として引く)。 */
 		[[nodiscard]] DescriptorIndex GetSrvIndex(AccelStructHandle handle) const { return _accelStructs.Get(handle).srvIndex; }

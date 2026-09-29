@@ -75,6 +75,20 @@ namespace ZenEditor.App.Plugins.Contributions
         /** 走行中 / セッション待ちの間に次の変更が来た(終わったら・セッションが始まったらもう 1 回)。 */
         private bool _diffQueued;
         private int _diffCounter;
+        /// <summary>ランタイムの Field の表示が対応している中身(ZNAS スナップショット)。Field だけの差分(高さのブラシの後)の「旧」。</summary>
+        private byte[]? _fieldBaseline;
+        private DispatcherTimer? _fieldDiffTimer;
+        private bool _fieldDiffRunning;
+        private bool _fieldDiffQueued;
+        private static readonly TimeSpan FieldDiffDebounce = TimeSpan.FromMilliseconds(250);
+        /// <summary>中身の世代(MarkTerrainDirty ごとに進む)。Field の差分の途中で進んだら結果を捨てる(古い結果を表示へ写さない)。</summary>
+        private long _contentGeneration;
+        // ---- 計測(TerrainPerf): 要求の時刻 → 表示への反映まで ----
+        private long _fieldRequestedAt;
+        private long _liveRequestedAt;
+        private string _liveRequestReason = string.Empty;
+        private TerrainPerf? _liveReloadPerf;
+        private string _liveReloadReason = string.Empty;
         /** テスト用: セクタ差分の適用結果(送ったセクタ数・層数)を観測する。 */
         internal event Action<int, int>? LiveDiffApplied;
         /** 直近に見たブラシの有効状態(OFF → ON で Terrain パネルを前に出す)。 */
@@ -202,6 +216,9 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 _toolState.SelectLayerRequested += id => Dispatcher.UIThread.Post(() => SelectLayer(id));
                 _toolState.LayerOpRequested += (id, op, value) => Dispatcher.UIThread.Post(() => ApplyLayerOp(id, op, value));
+                _toolState.StackToggleRequested += (key, what) => Dispatcher.UIThread.Post(() => ToggleStackRow(key, what));
+                _toolState.FieldRowOpRequested += (op, field, row, source) => Dispatcher.UIThread.Post(() => ApplyFieldRowOp(op, field, row, source));
+                _toolState.FieldRowEdited += row => Dispatcher.UIThread.Post(() => OnFieldRowEdited(row));
                 _toolState.RenameLayerRequested += (id, name) => Dispatcher.UIThread.Post(() => RenameLayer(id, name));
                 _toolState.MoveLayerToRequested += (id, index) => Dispatcher.UIThread.Post(() => MoveLayerTo(id, index));
                 _toolState.LayerEdited += layer => Dispatcher.UIThread.Post(() => OnLayerEditedInDetails(layer));
@@ -611,6 +628,12 @@ namespace ZenEditor.App.Plugins.Contributions
                     _appliedScale[id] = scale;
                 }
                 _liveReloadPending = false;
+                if (_liveReloadPerf != null)
+                {
+                    _liveReloadPerf.Phase("ランタイムの読み込み→セッション");
+                    _liveReloadPerf.Log(_log, "ライブ cook(要求 → 表示)", _liveReloadReason);
+                    _liveReloadPerf = null;
+                }
             }
             AttachTerrain(terrain);
             if (_liveNeededOnSession)
@@ -666,7 +689,11 @@ namespace ZenEditor.App.Plugins.Contributions
                     _appliedScale[layer.Id] = EffectiveScale(layer);
                 }
             }
-            _terrain = terrain;
+            if (!ReferenceEquals(_terrain, terrain))
+            {
+                _terrain = terrain;
+                ResetFieldBaseline(); // ランタイムは今の中身の cook(保存済み / ライブ)を表示している
+            }
             // 地形をアタッチしている間はブラシ OFF でも編集セッションを張らせる(セクタ差分ライブ反映の宛先 §13.10)。
             _viewport.SetTerrainLiveSession(true);
             RefreshTarget();
@@ -684,6 +711,150 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             _assets.MarkDirty(terrainId);
             _toolState?.NotifyTerrainContentChanged(terrainId);
+            _contentGeneration++;
+            ScheduleFieldDiff();
+        }
+
+        /// <summary>高さを参照する Field の行があるか(あれば高さの変更で Field が変わる)。</summary>
+        private static bool HasHeightReferences(TerrainAsset terrain) =>
+            terrain.FieldRows.Exists(r => r.Visible && r.Kind == TerrainFieldRowKind.Reference);
+
+        /// <summary>Field の表示の基準を今の中身にする(ライブ cook / 保存 / アタッチ / 差分の反映の後)。</summary>
+        private void ResetFieldBaseline(byte[]? snapshot = null)
+        {
+            if (_terrain == null || _serializer == null)
+            {
+                return;
+            }
+            _fieldBaseline = snapshot ?? (HasHeightReferences(_terrain) ? TerrainLiveCook.Snapshot(_terrain, _serializer) : null);
+        }
+
+        /**
+         * Field だけの差分を予約する(TerrainFields.md §4)。高さのブラシは GPU 編集セッションが表示と物理へ即反映するが、
+         * 高さを参照する Field(傾斜 → 岩 など)は cook の評価でしか変わらない = ストロークの確定後に「基準 → 今」の Field の差を
+         * Zen-TerrainCookHost.dll で取り、変わったノードだけを TerrainWorldDataUploadMsg で写す(高さは送らない)。
+         */
+        private void ScheduleFieldDiff()
+        {
+            if (_terrain == null || _serializer == null || !HasHeightReferences(_terrain))
+            {
+                return;
+            }
+            if (_fieldRequestedAt == 0)
+            {
+                _fieldRequestedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+            if (_fieldDiffTimer == null)
+            {
+                _fieldDiffTimer = new DispatcherTimer { Interval = FieldDiffDebounce };
+                _fieldDiffTimer.Tick += (_, _) =>
+                {
+                    _fieldDiffTimer!.Stop();
+                    _ = RunFieldDiffAsync();
+                };
+            }
+            _fieldDiffTimer.Stop();
+            _fieldDiffTimer.Start();
+        }
+
+        private async Task RunFieldDiffAsync()
+        {
+            if (_fieldDiffRunning)
+            {
+                _fieldDiffQueued = true;
+                return;
+            }
+            _fieldDiffRunning = true;
+            try
+            {
+                do
+                {
+                    _fieldDiffQueued = false;
+                    TerrainAsset? terrain = _terrain;
+                    if (terrain == null || _serializer == null || _sessionId == 0 || _sessionSectorsX <= 0 || _sessionSectorsZ <= 0)
+                    {
+                        return;
+                    }
+                    var perf = new TerrainPerf(_fieldRequestedAt);
+                    _fieldRequestedAt = 0;
+                    perf.Phase("待ち(まとめ)");
+                    long generation = _contentGeneration;
+                    byte[] current = TerrainLiveCook.Snapshot(terrain, _serializer); // UI スレッド = この時点の一貫した中身
+                    perf.Phase("スナップショット(UI)");
+                    byte[]? baseline = _fieldBaseline;
+                    if (baseline == null)
+                    {
+                        _fieldBaseline = current; // 基準が無い = 比べられない(次の変更から差分)
+                        return;
+                    }
+                    string directory = Path.Combine(ZenEditor.Core.EditorPaths.IntermediateDir, "TerrainLive", terrain.AssetId.ToString());
+                    int n = ++_diffCounter;
+                    var started = System.Diagnostics.Stopwatch.StartNew();
+                    double writeMs = 0.0;
+                    TerrainLiveDiffResult result = await Task.Run(() =>
+                    {
+                        Directory.CreateDirectory(directory);
+                        string oldPath = Path.Combine(directory, $"fields{n}.old.source.znasset");
+                        string newPath = Path.Combine(directory, $"fields{n}.new.source.znasset");
+                        try
+                        {
+                            long w0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                            File.WriteAllBytes(oldPath, baseline);
+                            File.WriteAllBytes(newPath, current);
+                            writeMs = TerrainPerf.Ms(w0, System.Diagnostics.Stopwatch.GetTimestamp());
+                            return TerrainLiveDiff.Run(oldPath, newPath, fieldsOnly: true);
+                        }
+                        finally
+                        {
+                            try { File.Delete(oldPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                            try { File.Delete(newPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                        }
+                    });
+                    perf.Phase(FormattableString.Invariant($"書き出し {writeMs:0.0} + 評価と差分(DLL・裏)"));
+                    if (!ReferenceEquals(_terrain, terrain) || !result.Success)
+                    {
+                        if (!result.Success)
+                        {
+                            RequestLiveCook("Field の追従(差分不可)");
+                        }
+                        return;
+                    }
+                    if (generation != _contentGeneration)
+                    {
+                        // 裏で計算している間に中身が進んだ = この結果は古い。表示へ写さず、基準も進めずにもう一周(最新の中身で取り直す)。
+                        perf.Log(_log, "Field の追従(古い結果を捨てた)");
+                        _fieldDiffQueued = true;
+                        continue;
+                    }
+                    int sectorsX = _sessionSectorsX, sectorsZ = _sessionSectorsZ, nodes = 0;
+                    foreach (TerrainLiveFieldUpdate field in result.Fields)
+                    {
+                        foreach ((int lod, int gx, int gz) in TerrainPaintBrush.AffectedNodes(field.TouchedSectors(sectorsX, sectorsZ), sectorsX, TerrainPaintBrush.LodCount))
+                        {
+                            byte[] node = TerrainPaintBrush.BuildNodeTexture(field.Field, field.Width, field.Height, lod, gx, gz);
+                            _viewport.UploadTerrainWorldData(terrain.AssetId, (uint)field.Slot, (uint)lod, (uint)gx, (uint)gz, node);
+                            nodes++;
+                        }
+                    }
+                    _fieldBaseline = current;
+                    perf.Phase("転送");
+                    perf.Log(_log, "Field の追従", $"層 {result.Fields.Count} 枚・{nodes} ノード");
+                    if (result.Fields.Count > 0)
+                    {
+                        _log.Log(LogLevel.Info, $"高さを参照する Field を追従させました(層 {result.Fields.Count} 枚 {nodes} ノード・{started.ElapsedMilliseconds} ms)", "TerrainEdit");
+                    }
+                }
+                while (_fieldDiffQueued && _terrain != null);
+            }
+            catch (Exception e)
+            {
+                _log.Log(LogLevel.Warning, $"Field の追従に失敗しました(ライブ cook で反映します): {e.Message}", "TerrainEdit");
+                RequestLiveCook("Field の追従(失敗)");
+            }
+            finally
+            {
+                _fieldDiffRunning = false;
+            }
         }
 
         internal void NotifyTerrainChanged(TerrainAsset terrain, IReadOnlyList<TerrainSpline>? previousSplines = null,
@@ -852,6 +1023,10 @@ namespace ZenEditor.App.Plugins.Contributions
                     }
                     _liveSplines = current;
                     _livePatches = currentPatches;
+                    if (_fieldBaseline != null)
+                    {
+                        _fieldBaseline = newBytes; // 差分が Field も写した(生成物の変更で Field が変わる分)
+                    }
                     _log.Log(LogLevel.Info,
                         $"地形の生成物(スプライン / ボリューム)の変更をセクタ差分で反映しました({result.Sectors.Count} セクタ・層 {result.Fields.Count} 枚 {nodes} ノード・{started.ElapsedMilliseconds} ms)",
                         "TerrainEdit");
@@ -990,6 +1165,11 @@ namespace ZenEditor.App.Plugins.Contributions
                 return; // シリアライザ無し(テスト等)= 予約だけ観測
             }
             _log.Log(LogLevel.Debug, $"ライブ cook を予約: {reason}", "TerrainEdit");
+            if (_liveRequestedAt == 0)
+            {
+                _liveRequestedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                _liveRequestReason = reason;
+            }
             _liveDirty = true;
             _liveGeneration++;
             if (_liveDebounceTimer == null)
@@ -1027,7 +1207,10 @@ namespace ZenEditor.App.Plugins.Contributions
                     _liveDirty = false;
                     TerrainAsset terrain = _terrain;
                     long generation = _liveGeneration;
+                    var perf = new TerrainPerf(_liveRequestedAt);
+                    perf.Phase("待ち(まとめ)");
                     byte[] snapshot = TerrainLiveCook.Snapshot(terrain, _serializer); // UI スレッド
+                    perf.Phase("スナップショット(UI)");
                     List<TerrainSpline> splinesAtSnapshot = TerrainSpline.CloneList(terrain.Splines); // 焼き上がりが表示する生成物(§13.10)
                     List<TerrainPatch> patchesAtSnapshot = TerrainPatch.CloneList(terrain.Patches);
                     var scales = new Dictionary<Guid, float>();
@@ -1040,6 +1223,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     var started = System.Diagnostics.Stopwatch.StartNew();
                     AssetCookResult result = await Task.Run(() => TerrainLiveCook.CookSnapshot(snapshot, directory, output,
                         line => _log.Log(LogLevel.Debug, line, "LogCook")));
+                    perf.Phase("cook(裏)");
                     if (!ReferenceEquals(_terrain, terrain) || generation != _liveGeneration)
                     {
                         continue; // 待つ間に中身が進んだ / 地形が変わった(_liveDirty が立っていればもう一周)
@@ -1053,7 +1237,12 @@ namespace ZenEditor.App.Plugins.Contributions
                     _liveReloadPending = true;
                     _liveSplines = splinesAtSnapshot;
                     _livePatches = patchesAtSnapshot;
+                    ResetFieldBaseline(snapshot); // 焼き上がりの Field = このスナップショットの評価
                     await _channel.SendSceneRegisterAssetPathAsync(terrain.AssetId, output);
+                    perf.Phase("送信");
+                    _liveReloadPerf = perf; // ランタイムが読み直して次のセッションを始めたら「反映」
+                    _liveReloadReason = _liveRequestReason;
+                    _liveRequestedAt = 0;
                     TerrainLiveCook.DeleteOldOutputs(directory, output);
                     _log.Log(LogLevel.Info, $"地形の変更を保存せずに反映しました(ライブ cook {started.ElapsedMilliseconds} ms)", "TerrainEdit");
                 }
@@ -1085,6 +1274,7 @@ namespace ZenEditor.App.Plugins.Contributions
             _liveSignature = TerrainLiveCook.ComputeCookOnlySignature(_terrain);
             _liveSplines = TerrainSpline.CloneList(_terrain.Splines); // 保存済みの cook が表示する生成物
             _livePatches = TerrainPatch.CloneList(_terrain.Patches);
+            ResetFieldBaseline();
             _liveDirty = false; // 予約中のライブ cook は不要(保存済みの cook が同じ中身を出す)
             _liveGeneration++;
             _liveDebounceTimer?.Stop();
@@ -1127,6 +1317,82 @@ namespace ZenEditor.App.Plugins.Contributions
                     DeleteLayer(terrain, layer);
                     break;
             }
+        }
+
+        /// <summary>
+        /// 属性 / マテリアルのスタックの行の目 / 錠(§13.20。Undo 1 段)。表示の追従はライブ cook(指紋に入る)。
+        /// 手描きの行の非表示 / ロックは塗るブラシの書き込み可否にも効く(RefreshTarget)。
+        /// </summary>
+        internal void ToggleStackRow(string key, TerrainStackToggle what)
+        {
+            TerrainAsset? terrain = _terrain;
+            if (terrain == null)
+            {
+                return;
+            }
+            (Action Undo, Action Redo, string Label)? change = TerrainLayerStacks.Toggle(terrain, key, what);
+            if (change == null)
+            {
+                return;
+            }
+            void Refresh()
+            {
+                MarkTerrainDirty(terrain.AssetId);
+                RefreshTarget();
+            }
+            Refresh();
+            (Action undo, Action redo, string label) = change.Value;
+            _undo.Push(label, undo: () => { undo(); Refresh(); }, redo: () => { redo(); Refresh(); });
+        }
+
+        /// <summary>Field の行の追加 / 削除 / 並べ替え(TerrainFields.md §3。Undo 1 段・dirty・ライブ cook)。</summary>
+        internal void ApplyFieldRowOp(TerrainFieldRowOp op, Guid fieldId, Guid rowId, string? source)
+        {
+            TerrainAsset? terrain = _terrain;
+            if (terrain == null)
+            {
+                return;
+            }
+            (Action Undo, Action Redo, string Label)? change = op switch
+            {
+                TerrainFieldRowOp.AddPaint => Drop(TerrainLayerStacks.AddRow(terrain,
+                    new TerrainFieldRow { FieldId = fieldId, Kind = TerrainFieldRowKind.Paint, Name = TerrainLayerStacks.DefaultPaintRowName })),
+                TerrainFieldRowOp.AddReference => Drop(TerrainLayerStacks.AddRow(terrain, NewReferenceRow(fieldId, source ?? TerrainFieldSources.Slope))),
+                TerrainFieldRowOp.Delete => TerrainLayerStacks.RemoveRow(terrain, rowId),
+                TerrainFieldRowOp.MoveUp => TerrainLayerStacks.MoveRow(terrain, rowId, +1),
+                TerrainFieldRowOp.MoveDown => TerrainLayerStacks.MoveRow(terrain, rowId, -1),
+                _ => null,
+            };
+            if (change == null)
+            {
+                return;
+            }
+            void Refresh()
+            {
+                MarkTerrainDirty(terrain.AssetId);
+                RefreshTarget();
+            }
+            Refresh();
+            (Action undo, Action redo, string label) = change.Value;
+            _undo.Push(label, undo: () => { undo(); Refresh(); }, redo: () => { redo(); Refresh(); });
+
+            static (Action, Action, string) Drop((Action Undo, Action Redo, string Label, TerrainFieldRow Row) added) => (added.Undo, added.Redo, added.Label);
+        }
+
+        /// <summary>参照の行の既定(傾斜 30〜45° → 0〜1 / 高さ 0〜100 m → 0〜1)。</summary>
+        internal static TerrainFieldRow NewReferenceRow(Guid fieldId, string source) => source == TerrainFieldSources.Height
+            ? new TerrainFieldRow { FieldId = fieldId, Kind = TerrainFieldRowKind.Reference, Source = source, Name = "参照: 高さ", InMin = 0.0f, InMax = 100.0f }
+            : new TerrainFieldRow { FieldId = fieldId, Kind = TerrainFieldRowKind.Reference, Source = TerrainFieldSources.Slope, Name = "参照: 傾斜", InMin = 30.0f, InMax = 45.0f };
+
+        /// <summary>詳細パネルで Field の行の値が変わった(Undo は詳細パネルが積む)。dirty にしてライブ cook へ。</summary>
+        private void OnFieldRowEdited(TerrainFieldRow row)
+        {
+            if (_terrain == null || !_terrain.FieldRows.Contains(row))
+            {
+                return;
+            }
+            MarkTerrainDirty(_terrain.AssetId);
+            RefreshTarget();
         }
 
         private void PushLayerChange<T>(TerrainAsset terrain, string label, T before, T after, Action<T> set)
@@ -1396,13 +1662,17 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             if (brush.Target != 0)
             {
-                // WorldData ペイント(§13.5): 層に束縛しない。書ける = ハイトマップがある(bulk は塗るときに確保)。
-                bool paintable = _terrain.SourceWidth > 0 && _terrain.SourceHeight > 0;
-                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { CanWrite = paintable });
+                // Field の手描き(TerrainFields.md §3.3): 編集層に束縛しない。書き込み先 = その Field の一番上の手描きの行(無ければ塗り始めに作る)。
+                // 書ける = ハイトマップがある かつ 手描きの行が表示中・ロックなし(bulk は塗るときに確保)。
+                bool hasHeightmap = _terrain.SourceWidth > 0 && _terrain.SourceHeight > 0;
                 TerrainAttribute? paintAttribute = TerrainAttributes.Current.AttributeOfSlot(brush.Target - 1);
-                string paintText = paintable
-                    ? $"塗る: {TerrainAsset.WorldDataPaintName(brush.Target - 1)}" + (paintAttribute != null ? $" ({paintAttribute.Kind})" : string.Empty)
-                    : "塗る: 地形にハイトマップがありません";
+                TerrainBrushBlockReason blocked = paintAttribute != null ? TerrainLayerStacks.PaintBlockReason(_terrain, paintAttribute.Id) : TerrainBrushBlockReason.None;
+                bool paintable = hasHeightmap && blocked == TerrainBrushBlockReason.None;
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { CanWrite = paintable });
+                string paintName = $"塗る: {TerrainAsset.WorldDataPaintName(brush.Target - 1)}" + (paintAttribute != null ? $" ({paintAttribute.Kind})" : string.Empty);
+                string paintText = !hasHeightmap ? "塗る: 地形にハイトマップがありません"
+                    : blocked != TerrainBrushBlockReason.None ? $"{paintName}(手描きが{TerrainLayerStacks.DescribePaintBlock(blocked)}・塗れません)"
+                    : paintName;
                 _viewport.SetTerrainBrushTarget(new ViewportService.TerrainBrushTargetInfo(paintText, paintable, false));
                 if (paintText != _lastTargetText)
                 {
@@ -1450,6 +1720,14 @@ namespace ZenEditor.App.Plugins.Contributions
                 ? System.IO.Path.GetFileNameWithoutExtension(record.Path)
                 : _terrain.AssetId.ToString();
             _toolState.Publish(name, rows, target.Layer, TerrainAttributeChoices.DisplayNames(TerrainAttributes.Current));
+            // 属性 / マテリアルのスタック(§13.20)。高さのレイヤー一覧と同じ見せ方。
+            List<TerrainAttribute> attributes = TerrainAttributeChoices.Choices(TerrainAttributes.Current);
+            var attributeStacks = new List<IReadOnlyList<TerrainStackRow>>(attributes.Count);
+            foreach (TerrainAttribute attribute in attributes)
+            {
+                attributeStacks.Add(TerrainLayerStacks.BuildAttributeStack(_terrain, attribute));
+            }
+            _toolState.PublishStacks(attributeStacks, TerrainLayerStacks.BuildMaterialStack(_terrain));
         }
 
         /// <summary>「Paint 層を追加」: 地形に Paint 層を足して書き込み先に選ぶ(保存で確定)。</summary>

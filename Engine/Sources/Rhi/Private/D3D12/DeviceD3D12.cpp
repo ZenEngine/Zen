@@ -10,11 +10,14 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Misc/Unattended.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <cstdio>
 #include <filesystem>
 #include <climits>
 #include <dxgi1_6.h>
 #include <algorithm>
+#include <cstring>
 #include <cstdio>
 #include <vector>
 
@@ -161,14 +164,26 @@ namespace zen::rhi
 					std::fclose(file);
 				}
 			}
+			// 無人実行でデバッガが無いときは SetBreakOnSeverity を張らない(EnableBreakOnD3D12Error)。
+			// 代わりにここで Check 失敗として止める: 呼び出し元の API 上で失敗が確定し、例外を投げないので
+			// SDKLayers 内部のロックを握ったまま巻き戻される(→ 次のデバイス生成で永久待ち)ことがない。
+			if (severity <= D3D12_MESSAGE_SEVERITY_ERROR && IsUnattended() && !PlatformMisc::IsDebuggerPresent())
+			{
+				ReportAssertionFailure(AssertionKind::Check, "D3D12 validation", std::source_location::current(),
+					u8"[D3D12 %s] %s", severityName, description ? description : "");
+			}
 		}
 #endif
 
 		void EnableBreakOnD3D12Error(ID3D12Device* d3d12Device)
 		{
 #if ZEN_BUILD_DEBUG
+			// デバッガ無しの無人実行では break(RaiseException 0x87a)させない。例外が SDKLayers の検証フレームを
+			// 巻き戻すと内部ロックが残り、GoogleTest が捕捉して次テストへ進んだ瞬間にハングするため。
+			// その場合の失敗判定は OnD3D12DebugMessage が行う。
+			const bool breakOnError{ !IsUnattended() || PlatformMisc::IsDebuggerPresent() };
 			TRefCountPtr<ID3D12InfoQueue> infoQueue{};
-			if (SUCCEEDED(d3d12Device->QueryInterface(infoQueue.GetInitAddress())))
+			if (breakOnError && SUCCEEDED(d3d12Device->QueryInterface(infoQueue.GetInitAddress())))
 			{
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, true);
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
@@ -204,7 +219,10 @@ namespace zen::rhi
 			D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
 			if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)))
 				|| options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3
-				|| options.ResourceHeapTier < D3D12_RESOURCE_HEAP_TIER_2) // 1つのヒープに全リソースタイプを配置するため。
+				|| options.ResourceHeapTier < D3D12_RESOURCE_HEAP_TIER_2 // 1つのヒープに全リソースタイプを配置するため。
+				// テクスチャストリーミングの予約テクスチャ: 未マップのタイルの読み出しが 0 と定義され、
+				// Sample の LOD クランプが使える(Tier 1 は未定義)。メッシュシェーダ対応 GPU は全て満たす。
+				|| options.TiledResourcesTier < D3D12_TILED_RESOURCES_TIER_2)
 			{
 				return false;
 			}
@@ -615,6 +633,12 @@ namespace zen::rhi
 		{
 			return ResultCode::Failure;
 		}
+		// 既知の固定番号(WellKnownSrv)を先頭に予約し、結ばれるまでは null の raw SRV(読み出し 0)を置く。
+		_bindlessResources.ReserveLeadingIndices(WellKnownSrvSlotCount);
+		for (uint32_t slot{ 0 }; slot < WellKnownSrvSlotCount; ++slot)
+		{
+			BindWellKnownBufferSrv(static_cast<WellKnownSrv>(slot), BufferHandle{});
+		}
 		_rtvAllocator.Init(_device.Get());
 		_dsvAllocator.Init(_device.Get());
 
@@ -942,51 +966,287 @@ namespace zen::rhi
 			debugName != nullptr ? debugName : u8"(無名)", sizeInBytes / kMB, usageAfter / kMB, budget / kMB);
 	}
 
-	void DeviceD3D12::LogVideoMemoryStatistics() const
+	namespace
+	{
+		/**
+		* テクスチャの最も細かい mip を dropCount 段省いた desc(省けなければ false)。
+		* 2D の配列数と cube の面数は保つ。3D は奥行きも半分にする。ブロック圧縮は最上位寸法をブロックの倍数へ切り上げる
+		* (D3D12 の要件。実際に mip を省いて作るときも同じ丸めになる)。
+		*/
+		[[nodiscard]] bool MakeDroppedMipDesc(const TextureDesc& desc, const uint32_t dropCount, TextureDesc& outDesc)
+		{
+			if (desc.numMipLevels <= dropCount)
+			{
+				return false;
+			}
+			outDesc = desc;
+			const TextureFormatInfo& info{ GetTextureFormatInfo(desc.format) };
+			const auto shrink = [dropCount](const uint32_t extent, const uint32_t block)
+				{
+					const uint32_t reduced{ (std::max)(1u, extent >> dropCount) };
+					return (reduced + block - 1) / block * block;
+				};
+			outDesc.width = shrink(desc.width, info.blockWidth);
+			outDesc.height = shrink(desc.height, info.blockHeight);
+			if (desc.dimension == TextureDimension::Texture3D)
+			{
+				outDesc.depthOrArraySize = static_cast<uint16_t>((std::max)(1u, static_cast<uint32_t>(desc.depthOrArraySize) >> dropCount));
+			}
+			outDesc.numMipLevels = static_cast<uint8_t>(desc.numMipLevels - dropCount);
+			return true;
+		}
+	}
+
+	VideoMemoryBreakdown DeviceD3D12::CollectVideoMemoryBreakdown(const uint32_t topTextureCount) const
+	{
+		VideoMemoryBreakdown result{};
+		result.status = _videoMemoryStatus;
+		// 診断はいつ呼ばれてもよいので、予算/使用量はその場で取り直す(BeginFrame 前でも値が出る)。
+		(void)QueryLocalVideoMemory(result.status.budgetBytes, result.status.usageBytes);
+		const auto add = [&result](const VideoMemoryCategory category, const D3D12MA::Allocation* allocation)
+			{
+				VideoMemoryCategoryStats& stats{ result.categories[static_cast<size_t>(category)] };
+				stats.allocatedBytes += allocation->GetSize();
+				++stats.count;
+			};
+
+		// 理論削減量: 配置要件(GetResourceAllocationInfo2)で測った「元の desc − mip を省いた desc」。
+		// 実割当は 64KB 粒度などで丸まるので、同じ物差し同士の差を取る。
+		const auto saving = [this](const TextureDesc& desc, const uint32_t dropCount) -> uint64_t
+			{
+				TextureDesc dropped{};
+				if (!MakeDroppedMipDesc(desc, dropCount, dropped))
+				{
+					return 0;
+				}
+				const uint64_t full{ GetTextureMemoryRequirements(desc).sizeInBytes };
+				const uint64_t reduced{ GetTextureMemoryRequirements(dropped).sizeInBytes };
+				return (reduced == UINT64_MAX || reduced >= full) ? 0 : full - reduced;
+			};
+
+		std::vector<VideoMemoryTextureEntry> textures{};
+		_textures.ForEachSlot([&](const TextureSlotD3D12& slot)
+			{
+				if (slot.resource == nullptr)
+				{
+					return; // 解放済みスロット
+				}
+				if (slot.reserved)
+				{
+					// 予約テクスチャ: 割当量 = マップ中のタイル。理論削減量は出さない(既に mip 単位で出し入れしている)。
+					VideoMemoryCategoryStats& stats{ result.categories[static_cast<size_t>(VideoMemoryCategory::ReadOnlyTexture)] };
+					stats.allocatedBytes += static_cast<uint64_t>(slot.mappedTileCount) * ReservedTileSizeInBytes;
+					++stats.count;
+					++result.heaps.reservedTextureCount;
+					return;
+				}
+				if (slot.allocation == nullptr)
+				{
+					// エイリアス用ヒープ上の Placed(ヒープ量で数える)か、D3D12MA 外(スワップチェーン等)。割当量には数えない。
+					++(slot.placedOnAliasingHeap ? result.heaps.placedTextureCount : result.heaps.externalTextureCount);
+					return;
+				}
+				const VideoMemoryCategory category{ IsGpuWrittenTextureUsage(slot.desc.usage)
+					? VideoMemoryCategory::GpuWrittenTexture : VideoMemoryCategory::ReadOnlyTexture };
+				add(category, slot.allocation.Get());
+
+				VideoMemoryTextureEntry entry{};
+				entry.category = category;
+				entry.width = slot.desc.width;
+				entry.height = slot.desc.height;
+				entry.depthOrArraySize = slot.desc.depthOrArraySize;
+				entry.dimension = slot.desc.dimension;
+				entry.format = slot.desc.format;
+				entry.numMipLevels = slot.desc.numMipLevels;
+				entry.allocatedBytes = slot.allocation->GetSize();
+				if (category == VideoMemoryCategory::ReadOnlyTexture)
+				{
+					entry.savingDropOneMip = saving(slot.desc, 1);
+					entry.savingDropTwoMips = saving(slot.desc, 2);
+					result.readOnlyTextureSavingDropOneMip += entry.savingDropOneMip;
+					result.readOnlyTextureSavingDropTwoMips += entry.savingDropTwoMips;
+				}
+				if (topTextureCount > 0)
+				{
+					if (const wchar_t* const wideName{ slot.allocation->GetName() })
+					{
+						const TStringCast<char8_t> utf8Name{ StrCast<char8_t>(wideName) };
+						if (utf8Name.IsValid())
+						{
+							entry.name = String{ utf8Name.Get() };
+						}
+					}
+					textures.push_back(std::move(entry));
+				}
+			});
+
+		std::vector<VideoMemoryBufferEntry> buffers{};
+		const auto addBuffer = [&](const VideoMemoryCategory category, const D3D12MA::Allocation* allocation)
+			{
+				add(category, allocation);
+				if (topTextureCount > 0)
+				{
+					VideoMemoryBufferEntry entry{};
+					entry.category = category;
+					entry.allocatedBytes = allocation->GetSize();
+					if (const wchar_t* const wideName{ allocation->GetName() })
+					{
+						const TStringCast<char8_t> utf8Name{ StrCast<char8_t>(wideName) };
+						if (utf8Name.IsValid())
+						{
+							entry.name = String{ utf8Name.Get() };
+						}
+					}
+					buffers.push_back(std::move(entry));
+				}
+			};
+
+		_buffers.ForEachSlot([&](const BufferSlotD3D12& slot)
+			{
+				// トランジェントのチャンクはアロケータ所有(リングとして別に出す)。
+				if (slot.resource == nullptr || slot.allocation == nullptr || slot.transientChunk)
+				{
+					return;
+				}
+				addBuffer(slot.desc.memory == MemoryAccess::GpuOnly ? VideoMemoryCategory::Buffer : VideoMemoryCategory::UploadReadback,
+					slot.allocation.Get());
+			});
+
+		_accelStructs.ForEachSlot([&](const AccelStructSlotD3D12& slot)
+			{
+				if (slot.resultAllocation != nullptr)
+				{
+					addBuffer(VideoMemoryCategory::AccelStructResult, slot.resultAllocation.Get());
+				}
+				if (slot.scratchAllocation != nullptr)
+				{
+					addBuffer(VideoMemoryCategory::AccelStructScratch, slot.scratchAllocation.Get());
+				}
+			});
+
+		// エイリアス用ヒープ(CreateHeap)。
+		_heaps.ForEachSlot([&](const HeapSlotD3D12& slot)
+			{
+				if (slot.heap == nullptr)
+				{
+					return;
+				}
+				if (slot.tileHeap)
+				{
+					result.heaps.tileHeapBytes += slot.sizeInBytes;
+					++result.heaps.tileHeapCount;
+					return;
+				}
+				result.heaps.aliasingHeapBytes += slot.sizeInBytes;
+				++result.heaps.aliasingHeapCount;
+			});
+
+		// ヒープ量(D3D12MA のブロック)。既定プールの値は全体 − カスタムプール。
+		if (_allocator)
+		{
+			D3D12MA::TotalStatistics total{};
+			_allocator->CalculateStatistics(&total);
+			D3D12MA::DetailedStatistics pool{};
+			if (_gpuWrittenTexturePool)
+			{
+				_gpuWrittenTexturePool->CalculateStatistics(&pool);
+			}
+			const D3D12MA::Statistics& defaultHeap{ total.HeapType[0].Stats }; // D3D12_HEAP_TYPE_DEFAULT
+			result.heaps.gpuWrittenPoolBlockBytes = pool.Stats.BlockBytes;
+			result.heaps.gpuWrittenPoolAllocatedBytes = pool.Stats.AllocationBytes;
+			result.heaps.defaultPoolBlockBytes = defaultHeap.BlockBytes - (std::min)(defaultHeap.BlockBytes, pool.Stats.BlockBytes);
+			result.heaps.defaultPoolAllocatedBytes = defaultHeap.AllocationBytes - (std::min)(defaultHeap.AllocationBytes, pool.Stats.AllocationBytes);
+			result.heaps.uploadReadbackBlockBytes = total.HeapType[1].Stats.BlockBytes + total.HeapType[2].Stats.BlockBytes
+				+ total.HeapType[4].Stats.BlockBytes; // UPLOAD + READBACK + GPU_UPLOAD
+		}
+
+		if (topTextureCount > 0)
+		{
+			const size_t keep{ (std::min)(textures.size(), static_cast<size_t>(topTextureCount)) };
+			std::partial_sort(textures.begin(), textures.begin() + static_cast<std::ptrdiff_t>(keep), textures.end(),
+				[](const VideoMemoryTextureEntry& a, const VideoMemoryTextureEntry& b) { return a.allocatedBytes > b.allocatedBytes; });
+			textures.resize(keep);
+			result.topTextures = std::move(textures);
+
+			const size_t keepBuffers{ (std::min)(buffers.size(), static_cast<size_t>(topTextureCount)) };
+			std::partial_sort(buffers.begin(), buffers.begin() + static_cast<std::ptrdiff_t>(keepBuffers), buffers.end(),
+				[](const VideoMemoryBufferEntry& a, const VideoMemoryBufferEntry& b) { return a.allocatedBytes > b.allocatedBytes; });
+			buffers.resize(keepBuffers);
+			result.topBuffers = std::move(buffers);
+		}
+		return result;
+	}
+
+	void DeviceD3D12::LogVideoMemoryStatistics(const uint32_t topTextureCount) const
 	{
 		if (!_allocator)
 		{
 			return;
 		}
-		constexpr uint64_t kMB{ 1024ull * 1024ull };
+		constexpr double kMB{ 1024.0 * 1024.0 };
+		const auto mb = [kMB](const uint64_t bytes) { return static_cast<double>(bytes) / kMB; };
+		const VideoMemoryBreakdown breakdown{ CollectVideoMemoryBreakdown(topTextureCount) };
 
-		// 予算(OS 視点の使用量。スワップチェーン/PSO/ディスクリプタヒープ等、D3D12MA 外の分も含む)。
-		D3D12MA::Budget localBudget{};
-		D3D12MA::Budget nonLocalBudget{};
-		_allocator->GetBudget(&localBudget, &nonLocalBudget);
+		// OS から見た値(スワップチェーン/PSO/ディスクリプタヒープ等、下の内訳に出ない分も含む)。
 		ZEN_LOG(LogRhiMemory, Info,
-			u8"GPU メモリ予算: ローカル 使用 {LocalUsed} MB / 予算 {LocalBudget} MB(うち D3D12MA ブロック {LocalBlock} MB)、"
-			u8"非ローカル 使用 {NonLocalUsed} MB / 予算 {NonLocalBudget} MB(うち D3D12MA ブロック {NonLocalBlock} MB)",
-			localBudget.UsageBytes / kMB, localBudget.BudgetBytes / kMB, localBudget.Stats.BlockBytes / kMB,
-			nonLocalBudget.UsageBytes / kMB, nonLocalBudget.BudgetBytes / kMB, nonLocalBudget.Stats.BlockBytes / kMB);
+			u8"GPU メモリ(OS の値): 使用 {Used:.1f} MB / 予算 {Budget:.1f} MB。以下は確保量で、物理 VRAM への常駐量ではない",
+			mb(breakdown.status.usageBytes), mb(breakdown.status.budgetBytes));
 
-		// ヒープタイプ別の内訳(D3D12MA が確保した分のみ。全ブロック走査なので毎フレームは呼ばない)。
-		D3D12MA::TotalStatistics stats{};
-		_allocator->CalculateStatistics(&stats);
-		static constexpr const char8_t* kHeapTypeNames[]{ u8"DEFAULT", u8"UPLOAD", u8"READBACK", u8"CUSTOM", u8"GPU_UPLOAD" };
-		static_assert(std::size(kHeapTypeNames) == std::size(stats.HeapType));
-		for (size_t heapTypeIndex{ 0 }; heapTypeIndex < std::size(kHeapTypeNames); ++heapTypeIndex)
+		ZEN_LOG(LogRhiMemory, Info, u8"  用途別の割当量(リソースごとの確保サイズ。エイリアス用ヒープ上の Placed は含まない):");
+		for (size_t index{ 0 }; index < static_cast<size_t>(VideoMemoryCategory::Count); ++index)
 		{
-			const D3D12MA::DetailedStatistics& heapStats{ stats.HeapType[heapTypeIndex] };
-			if (heapStats.Stats.BlockCount == 0 && heapStats.Stats.AllocationCount == 0)
-			{
-				continue;
-			}
-			ZEN_LOG(LogRhiMemory, Info,
-				u8"  {HeapType}: 確保 {AllocMB} MB / ブロック {BlockMB} MB、アロケーション {AllocCount} 個 / ブロック {BlockCount} 個、"
-				u8"最大アロケーション {MaxAllocMB} MB、空き範囲 {UnusedCount} 個(最大 {UnusedMaxMB} MB)",
-				kHeapTypeNames[heapTypeIndex],
-				heapStats.Stats.AllocationBytes / kMB, heapStats.Stats.BlockBytes / kMB,
-				heapStats.Stats.AllocationCount, heapStats.Stats.BlockCount,
-				heapStats.AllocationSizeMax / kMB,
-				heapStats.UnusedRangeCount, heapStats.UnusedRangeSizeMax / kMB);
+			const VideoMemoryCategoryStats& stats{ breakdown.categories[index] };
+			ZEN_LOG(LogRhiMemory, Info, u8"    {Category}: {Bytes:.1f} MB({Count} 個)",
+				GetVideoMemoryCategoryName(static_cast<VideoMemoryCategory>(index)), mb(stats.allocatedBytes), stats.count);
 		}
 
-		// トランジェント upload リング(D3D12MA の UPLOAD 内数字の主要部。reset では減らない)。
+		const VideoMemoryHeapStats& heaps{ breakdown.heaps };
+		ZEN_LOG(LogRhiMemory, Info, u8"  ヒープ量(実際に作ったヒープ/ブロック。割当量との差はブロック内の空き):");
+		ZEN_LOG(LogRhiMemory, Info, u8"    既定プール(DEFAULT): ブロック {Block:.1f} MB / 割当 {Alloc:.1f} MB",
+			mb(heaps.defaultPoolBlockBytes), mb(heaps.defaultPoolAllocatedBytes));
+		ZEN_LOG(LogRhiMemory, Info, u8"    RT/深度/UAV プール: ブロック {Block:.1f} MB / 割当 {Alloc:.1f} MB",
+			mb(heaps.gpuWrittenPoolBlockBytes), mb(heaps.gpuWrittenPoolAllocatedBytes));
+		ZEN_LOG(LogRhiMemory, Info, u8"    エイリアス用ヒープ(RenderGraph): {Bytes:.1f} MB({Count} 個。上の Placed は時分割で共有)",
+			mb(heaps.aliasingHeapBytes), heaps.aliasingHeapCount);
+		ZEN_LOG(LogRhiMemory, Info, u8"    タイルヒープ(予約テクスチャ {Textures} 枚): {Bytes:.1f} MB({Count} 個)",
+			heaps.reservedTextureCount, mb(heaps.tileHeapBytes), heaps.tileHeapCount);
+		ZEN_LOG(LogRhiMemory, Info, u8"    Upload/Readback: ブロック {Block:.1f} MB", mb(heaps.uploadReadbackBlockBytes));
+		ZEN_LOG(LogRhiMemory, Info, u8"    エイリアス用ヒープ上の Placed テクスチャ: {Placed} 枚 / D3D12MA 外(スワップチェーン等): {External} 枚(どちらも割当量に数えない)",
+			heaps.placedTextureCount, heaps.externalTextureCount);
+
+		// トランジェント upload リング(Upload/Readback の主要部。reset では減らない)。
 		const TransientAllocatorD3D12::Stats transientStats{ GetTransientStats() };
 		ZEN_LOG(LogRhiMemory, Info,
-			u8"  トランジェントリング: 確保済み {ReservedMB} MB(チャンク {Chunks} 本)、フレーム使用量の最大 {HighWaterMB} MB",
-			transientStats.reservedBytes / kMB, transientStats.chunkCount, transientStats.highWaterBytes / kMB);
+			u8"  トランジェントリング: 確保済み {ReservedMB:.1f} MB(チャンク {Chunks} 本)、フレーム使用量の最大 {HighWaterMB:.1f} MB",
+			mb(transientStats.reservedBytes), transientStats.chunkCount, mb(transientStats.highWaterBytes));
+
+		ZEN_LOG(LogRhiMemory, Info,
+			u8"  読み取り専用テクスチャの最も細かい mip を省いた場合の理論削減量: 1 段 {One:.1f} MB / 2 段 {Two:.1f} MB"
+			u8"(サイズ上の上限。画質上省けるかは要求 mip の集計で判断する)",
+			mb(breakdown.readOnlyTextureSavingDropOneMip), mb(breakdown.readOnlyTextureSavingDropTwoMips));
+
+		if (!breakdown.topTextures.empty())
+		{
+			ZEN_LOG(LogRhiMemory, Info, u8"  割当量の大きいテクスチャ 上位 {Count} 件:", breakdown.topTextures.size());
+			for (const VideoMemoryTextureEntry& entry : breakdown.topTextures)
+			{
+				ZEN_LOG(LogRhiMemory, Info,
+					u8"    {Bytes:.2f} MB  {Name}  {Width}x{Height}x{Depth} {Format} mip {Mips}  [{Category}]  -1段 {One:.2f} MB / -2段 {Two:.2f} MB",
+					mb(entry.allocatedBytes), entry.name.empty() ? String{ u8"(無名)" } : entry.name,
+					entry.width, entry.height, entry.depthOrArraySize, GetTextureFormatName(entry.format), entry.numMipLevels,
+					GetVideoMemoryCategoryName(entry.category), mb(entry.savingDropOneMip), mb(entry.savingDropTwoMips));
+			}
+		}
+		if (!breakdown.topBuffers.empty())
+		{
+			ZEN_LOG(LogRhiMemory, Info, u8"  割当量の大きいバッファ・加速構造 上位 {Count} 件:", breakdown.topBuffers.size());
+			for (const VideoMemoryBufferEntry& entry : breakdown.topBuffers)
+			{
+				ZEN_LOG(LogRhiMemory, Info, u8"    {Bytes:.2f} MB  {Name}  [{Category}]",
+					mb(entry.allocatedBytes), entry.name.empty() ? String{ u8"(無名)" } : entry.name,
+					GetVideoMemoryCategoryName(entry.category));
+			}
+		}
 	}
 
 	void DeviceD3D12::EndFrame()
@@ -1149,9 +1409,7 @@ namespace zen::rhi
 
 		// MSAA は ALLOCATOR_FLAG_MSAA_TEXTURES_ALWAYS_COMMITTED(プールは POOL_FLAG_ の同名)で D3D12MA が専用ヒープにする。
 		// GPU が書くテクスチャ(RT/DSV/UAV)は常駐優先度 High のプールへ(退避されると毎フレーム PCIe 越しの読み書きになる)。
-		const bool gpuWritten{ EnumContainsFlags(desc.usage, TextureUsage::RenderTarget)
-			|| EnumContainsFlags(desc.usage, TextureUsage::DepthStencil)
-			|| EnumContainsFlags(desc.usage, TextureUsage::UnorderedAccess) };
+		const bool gpuWritten{ IsGpuWrittenTextureUsage(desc.usage) };
 		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
 		const char8_t* const debugName{ desc.debugName ? utf8DebugName.Get() : nullptr };
 		TRefCountPtr<D3D12MA::Allocation> allocation{};
@@ -1205,7 +1463,9 @@ namespace zen::rhi
 		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
 		d3d12::SetDebugObjectName(resource.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
 
-		return RegisterTexture(std::move(resource), desc);
+		const TextureHandle handle{ RegisterTexture(std::move(resource), desc) };
+		_textures.Get(handle).placedOnAliasingHeap = true;
+		return handle;
 	}
 
 	HeapHandle DeviceD3D12::CreateHeap(uint64_t sizeInBytes, const ResidencyPriority priority, const char8_t* debugName)
@@ -1249,6 +1509,158 @@ namespace zen::rhi
 		HeapSlotD3D12& slot{ _heaps.Get(handle) };
 		DeferObject(std::move(slot.heap));
 		_heaps.Free(handle);
+	}
+
+	void DeviceD3D12::BindWellKnownBufferSrv(const WellKnownSrv slot, const BufferHandle buffer)
+	{
+		const uint32_t index{ static_cast<uint32_t>(slot) };
+		ZEN_EXPECTS(index < WellKnownSrvSlotCount);
+		ID3D12Resource* resource{ nullptr };
+		uint64_t sizeInBytes{ 4 };
+		if (buffer.IsValid())
+		{
+			const BufferSlotD3D12& bufferSlot{ _buffers.Get(buffer) };
+			resource = bufferSlot.resource.Get();
+			sizeInBytes = bufferSlot.desc.sizeInBytes;
+		}
+		const D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
+		{
+			.Format = DXGI_FORMAT_R32_TYPELESS,
+			.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+			.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+			.Buffer =
+			{
+				.FirstElement = 0,
+				.NumElements = static_cast<UINT>(sizeInBytes / 4),
+				.StructureByteStride = 0,
+				.Flags = D3D12_BUFFER_SRV_FLAG_RAW
+			}
+		};
+		_device->CreateShaderResourceView(resource, &srvDesc, _bindlessResources.GetCpuHandle(index));
+	}
+
+	HeapHandle DeviceD3D12::CreateTileHeap(const uint64_t sizeInBytes, const char8_t* debugName)
+	{
+		ZEN_EXPECTS(sizeInBytes > 0 && sizeInBytes % ReservedTileSizeInBytes == 0);
+		const HeapHandle handle{ CreateHeap(sizeInBytes, ResidencyPriority::Normal, debugName) };
+		if (handle.IsValid())
+		{
+			_heaps.Get(handle).tileHeap = true;
+		}
+		return handle;
+	}
+
+	TextureHandle DeviceD3D12::CreateReservedTexture(const TextureCreateDesc& desc)
+	{
+		AssertResourceOwnerThread();
+		ZEN_EXPECTS(desc.dimension == TextureDimension::Texture2D && desc.depthOrArraySize == 1 && desc.numSamples == 1);
+		ZEN_EXPECTS_MSG(!IsGpuWrittenTextureUsage(desc.usage), u8"予約テクスチャはシェーダ読み取り専用(RT/深度/UAV 不可)");
+		ZEN_EXPECTS(desc.numMipLevels <= MaxReservedTextureMips);
+
+		const D3D12_RESOURCE_DESC1 desc1{ ToD3D12TextureDesc(desc) };
+		D3D12_RESOURCE_DESC resourceDesc{};
+		std::memcpy(&resourceDesc, &desc1, sizeof(resourceDesc)); // DESC1 は DESC の後ろに SamplerFeedbackMipRegion を足した形
+		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE; // 予約リソースの必須レイアウト
+		// 同時アクセス(= レイアウトは COMMON 固定): コピーキューが mip を書く間に描画キューが別の mip を読める。
+		// コピーキューはレイアウト遷移ができないので、COMMON のまま全キューで読み書きする(同期はフェンス)。
+		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+
+		TRefCountPtr<ID3D12Resource> resource{};
+		if (FAILED(_device->CreateReservedResource2(&resourceDesc, D3D12_BARRIER_LAYOUT_COMMON, nullptr, nullptr,
+			0, nullptr, IID_PPV_ARGS(resource.GetInitAddress()))))
+		{
+			return TextureHandle{};
+		}
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		d3d12::SetDebugObjectName(resource.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
+
+		// タイル構成(mip ごとのタイル数・mip tail)。
+		UINT numTiles{ 0 };
+		D3D12_PACKED_MIP_INFO packed{};
+		D3D12_TILE_SHAPE shape{};
+		UINT subresourceCount{ desc.numMipLevels };
+		D3D12_SUBRESOURCE_TILING subresourceTilings[MaxReservedTextureMips]{};
+		_device->GetResourceTiling(resource.Get(), &numTiles, &packed, &shape, &subresourceCount, 0, subresourceTilings);
+
+		ReservedTextureTiling tiling{};
+		tiling.tileWidthTexels = shape.WidthInTexels;
+		tiling.tileHeightTexels = shape.HeightInTexels;
+		tiling.numStandardMips = static_cast<uint8_t>(packed.NumStandardMips);
+		tiling.numPackedMips = static_cast<uint8_t>(packed.NumPackedMips);
+		tiling.packedTileCount = packed.NumPackedMips > 0 ? packed.NumTilesForPackedMips : 0u;
+		for (uint32_t mip{ 0 }; mip < tiling.numStandardMips; ++mip)
+		{
+			tiling.mipWidthInTiles[mip] = subresourceTilings[mip].WidthInTiles;
+			tiling.mipHeightInTiles[mip] = subresourceTilings[mip].HeightInTiles;
+		}
+
+		const TextureHandle handle{ RegisterTexture(std::move(resource), desc) };
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+		slot.reserved = true;
+		slot.tiling = tiling;
+		return handle;
+	}
+
+	const ReservedTextureTiling& DeviceD3D12::GetReservedTextureTiling(const TextureHandle handle) const
+	{
+		const TextureSlotD3D12& slot{ _textures.Get(handle) };
+		ZEN_EXPECTS(slot.reserved);
+		return slot.tiling;
+	}
+
+	void DeviceD3D12::UpdateReservedTextureMappings(const CommandQueueType queue, const TextureHandle texture,
+		const Span<const ReservedTileMapping> mappings)
+	{
+		AssertResourceOwnerThread();
+		TextureSlotD3D12& slot{ _textures.Get(texture) };
+		ZEN_EXPECTS(slot.reserved);
+		ID3D12CommandQueue* const commandQueue{ GetQueue(queue).GetD3D12CommandQueue() };
+
+		for (const ReservedTileMapping& mapping : mappings)
+		{
+			const uint32_t totalTiles{ mapping.packedMipTail ? slot.tiling.packedTileCount : slot.tiling.MipTileCount(mapping.mip) };
+			ZEN_EXPECTS(mapping.firstTile < totalTiles);
+			const uint32_t tileCount{ mapping.tileCount != 0 ? mapping.tileCount : totalTiles - mapping.firstTile };
+			ZEN_EXPECTS(tileCount > 0 && mapping.firstTile + tileCount <= totalTiles);
+
+			// 開始座標: mip 内の線形タイル index → (x, y)。領域は Box なし(NumTiles 枚を行優先で辿る)。
+			// mip tail はタイル座標を持たないので X に通し番号を入れる(D3D12 の規約)。
+			D3D12_TILED_RESOURCE_COORDINATE start{};
+			start.Subresource = mapping.packedMipTail ? slot.tiling.FirstPackedMip() : mapping.mip;
+			if (mapping.packedMipTail)
+			{
+				start.X = mapping.firstTile;
+			}
+			else
+			{
+				const uint32_t widthInTiles{ slot.tiling.mipWidthInTiles[mapping.mip] };
+				start.X = mapping.firstTile % widthInTiles;
+				start.Y = mapping.firstTile / widthInTiles;
+			}
+			D3D12_TILE_REGION_SIZE region{};
+			region.NumTiles = tileCount;
+			region.UseBox = FALSE;
+
+			const UINT rangeTileCount{ tileCount };
+			if (mapping.heap.IsValid())
+			{
+				const HeapSlotD3D12& heapSlot{ _heaps.Get(mapping.heap) };
+				ZEN_EXPECTS(heapSlot.tileHeap);
+				ZEN_EXPECTS(static_cast<uint64_t>(mapping.heapTileOffset + tileCount) * ReservedTileSizeInBytes <= heapSlot.sizeInBytes);
+				const D3D12_TILE_RANGE_FLAGS flags{ D3D12_TILE_RANGE_FLAG_NONE };
+				const UINT heapOffset{ mapping.heapTileOffset };
+				commandQueue->UpdateTileMappings(slot.resource.Get(), 1, &start, &region, heapSlot.heap.Get(),
+					1, &flags, &heapOffset, &rangeTileCount, D3D12_TILE_MAPPING_FLAG_NONE);
+				slot.mappedTileCount += tileCount;
+			}
+			else
+			{
+				const D3D12_TILE_RANGE_FLAGS flags{ D3D12_TILE_RANGE_FLAG_NULL };
+				commandQueue->UpdateTileMappings(slot.resource.Get(), 1, &start, &region, nullptr,
+					1, &flags, nullptr, &rangeTileCount, D3D12_TILE_MAPPING_FLAG_NONE);
+				slot.mappedTileCount -= (std::min)(slot.mappedTileCount, tileCount);
+			}
+		}
 	}
 
 	MemoryRequirements DeviceD3D12::GetTextureMemoryRequirements(const TextureDesc& desc) const
@@ -2404,6 +2816,21 @@ namespace zen::rhi
 		slot.srvIndex = _bindlessResources.AllocateIndex();
 		_device->CreateShaderResourceView(nullptr, &srvDesc, _bindlessResources.GetCpuHandle(slot.srvIndex));
 		return handle;
+	}
+
+	void DeviceD3D12::ReleaseAccelStructScratch(const AccelStructHandle handle)
+	{
+		if (!_accelStructs.IsValid(handle))
+		{
+			return;
+		}
+		AccelStructSlotD3D12& slot{ _accelStructs.Get(handle) };
+		if (slot.scratch == nullptr)
+		{
+			return;
+		}
+		DeferObject(std::move(slot.scratch), std::move(slot.scratchAllocation));
+		slot.scratchVa = 0;
 	}
 
 	void DeviceD3D12::DestroyAccelStruct(AccelStructHandle handle)

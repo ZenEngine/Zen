@@ -132,6 +132,82 @@ namespace ZenEditor.App.ViewModels
         Place,
     }
 
+    /// <summary>
+    /// 属性 / マテリアルのスタックの 1 行(§13.20)。高さのレイヤー行(<see cref="TerrainLayerRowViewModel"/>)と同じ部品
+    /// (目・錠・種類・名前・状態)で出す。操作は <see cref="TerrainToolState.RequestStackToggle"/>(実体 = TerrainEditContribution・Undo 1 段)。
+    /// </summary>
+    public sealed partial class TerrainStackRowViewModel : ObservableObject
+    {
+        private readonly TerrainToolState _state;
+        private readonly Action<TerrainStackRowViewModel>? _select;
+        private TerrainStackRow _row;
+
+        public TerrainStackRowViewModel(TerrainStackRow row, TerrainToolState state, Action<TerrainStackRowViewModel>? select = null)
+        {
+            _row = row;
+            _state = state;
+            _select = select;
+        }
+
+        /// <summary>選んだ行(詳細パネルの対象。ブラシの書き込み先 = <see cref="IsTarget"/> とは別)。</summary>
+        [ObservableProperty]
+        public partial bool IsSelected { get; set; }
+
+        [RelayCommand]
+        private void Select() => _select?.Invoke(this);
+
+        public TerrainStackRow Row
+        {
+            get => _row;
+            set
+            {
+                if (_row == value)
+                {
+                    return;
+                }
+                _row = value;
+                OnPropertyChanged(string.Empty);
+            }
+        }
+
+        public string Name => _row.Name;
+        public string Tip => _row.Tip;
+        public string Status => _row.Status;
+        public bool HasStatus => _row.Status.Length > 0;
+        /// <summary>目の状態(非表示 = 目を閉じる)。</summary>
+        public bool IsHidden => !_row.Visible;
+        /// <summary>合成に効いていない(非表示・中身なし等)= 名前を薄く斜体に(高さのレイヤーの非表示と同じ見た目)。</summary>
+        public bool IsDimmed => !_row.Visible || !_row.Contributes;
+        public bool IsLocked => _row.Locked;
+        public bool CanToggleLock => _row.CanToggleLock;
+        public string LockGlyph => _row.Locked ? "" : "";
+        /// <summary>手描き以外は水色(アウトライナーの派生行・高さの生成物レイヤーと同じ)。</summary>
+        public bool IsGenerated => _row.Kind == TerrainStackRowKind.Generated;
+        /// <summary>手描き = ペン / 生成物 = 歯車 / 取り込み = 取り込みの印。</summary>
+        public string KindGlyph => _row.Kind switch
+        {
+            TerrainStackRowKind.Paint => "",
+            TerrainStackRowKind.Generated => "",
+            _ => "",
+        };
+        public string KindTip => _row.Kind switch
+        {
+            TerrainStackRowKind.Paint => "手描き(ブラシで描く)",
+            TerrainStackRowKind.Generated => "生成物(別の元から作られる。手では描けない)",
+            _ => "取り込み(外部ファイル)",
+        };
+        /// <summary>ブラシの書き込み先の行(選択の塗り)。</summary>
+        public bool IsTarget => _row.IsTarget;
+        /// <summary>書き込み先なのに描けない(行を警告色に)。</summary>
+        public bool IsBlockedTarget => _row.IsTarget && (_row.Locked || !_row.Visible);
+
+        [RelayCommand]
+        private void ToggleVisible() => _state.RequestStackToggle(_row.Key, TerrainStackToggle.Visible);
+
+        [RelayCommand]
+        private void ToggleLock() => _state.RequestStackToggle(_row.Key, TerrainStackToggle.Lock);
+    }
+
     /// <summary>書き込み先の 1 行(塗り = 属性 / 配置 = Foliage Painted の Entity)。行の見た目はレイヤー行と同じ(アウトライナーの塗り)。</summary>
     public sealed partial class TerrainTargetRowViewModel : ObservableObject
     {
@@ -273,6 +349,16 @@ namespace ZenEditor.App.ViewModels
             };
             LayerDetails.ValueChanged += OnLayerDetailsChanged;
 
+            // 選んだ Field の行 = 地形の中身(Undo に積む。TerrainFields.md §3.1)。
+            _fieldRowSchema = ConfigReflector.BuildSchema(typeof(TerrainFieldRowProperties));
+            FieldRowDetails = new DetailPanelViewModel(undo, _fieldRowSchema.Registry, new SelectionService(), clipboard, editors: editors,
+                customizations: new DetailCustomizationRegistry(_fieldRowSchema.Registry,
+                    new IDetailCustomizationRegistration[] { new TerrainFieldRowDetailsRegistration() }))
+            {
+                IsSearchVisible = false,
+            };
+            FieldRowDetails.ValueChanged += OnFieldRowDetailsChanged;
+
             // 侵食のパラメータ = ツールの設定(Undo なし)。「侵食(詳細)」は既定で閉じる(customization なしで見出しの開閉だけ)。
             ConfigSchema erosionSchema = ConfigReflector.BuildSchema(typeof(TerrainErosionSettings));
             ErosionDetails = new DetailPanelViewModel(null, erosionSchema.Registry, new SelectionService(), clipboard, editors: editors,
@@ -307,6 +393,13 @@ namespace ZenEditor.App.ViewModels
         public DetailPanelViewModel BrushDetails { get; }
         public DetailPanelViewModel LayerDetails { get; }
         public DetailPanelViewModel ErosionDetails { get; }
+        /// <summary>選んだ Field の行の詳細(参照元と範囲・名前)。</summary>
+        public DetailPanelViewModel FieldRowDetails { get; }
+        private readonly ConfigSchema _fieldRowSchema;
+        private string? _selectedStackKey;
+        private TerrainFieldRow? _shownFieldRow;
+        private string? _shownFieldRowName;
+        public bool HasSelectedFieldRow => _shownFieldRow != null;
         /// <summary>プロジェクトの名前付き属性の表(§13.11)。</summary>
         public DetailPanelViewModel AttributeDetails { get; }
         private readonly TerrainAttributeTableProperties _attributeProperties = new();
@@ -335,8 +428,10 @@ namespace ZenEditor.App.ViewModels
         /// <summary>植生 = インスタンスブラシ(§13.9。置く / 反転 = 消す)。対象は選択中の Foliage Painted。</summary>
         public bool IsToolFoliage => _viewport.TerrainBrush.Enabled
             && _viewport.TerrainBrush.Target == ZenEditor.App.Plugins.Contributions.FoliageBrushContribution.Target;
-        public bool IsToolPaintAdd => IsToolPaint && !_viewport.TerrainBrush.Invert;
-        public bool IsToolPaintErase => IsToolPaint && _viewport.TerrainBrush.Invert;
+        public bool IsToolPaintAdd => IsToolPaint && !_viewport.TerrainBrush.Invert && !_viewport.TerrainBrush.PaintRestore;
+        public bool IsToolPaintErase => IsToolPaint && _viewport.TerrainBrush.Invert && !_viewport.TerrainBrush.PaintRestore;
+        /// <summary>修正を消す = 手描きの強さを下げて下の結果に戻す(TerrainFields.md §3.3)。</summary>
+        public bool IsToolPaintRestore => IsToolPaint && _viewport.TerrainBrush.PaintRestore;
         public bool IsToolPlace => IsToolFoliage && !_viewport.TerrainBrush.Invert;
         public bool IsToolPlaceErase => IsToolFoliage && _viewport.TerrainBrush.Invert;
 
@@ -354,8 +449,9 @@ namespace ZenEditor.App.ViewModels
             : IsToolFlatten ? "均す: 押した地点の高さへ平らにする"
             : IsToolSmooth ? "滑らか: 周りの平均へ寄せて凹凸をならす"
             : IsToolErase ? "消す: 選んだレイヤーで描いた起伏を消して、下のレイヤーの形に戻す"
-            : IsToolPaintAdd ? "塗る: 選んだ属性の値を足す(熱図で確認。Shift で引く)"
-            : IsToolPaintErase ? "消す: 選んだ属性の値を引く(Shift で足す)"
+            : IsToolPaintAdd ? "塗る: 選んだ属性を「塗る値」で上書きする(熱図で確認。Shift で 0 = 消す)"
+            : IsToolPaintErase ? "消す: 0 で上書きする = ここには出さない(下の生成が変わっても 0 のまま。Shift で塗る)"
+            : IsToolPaintRestore ? "修正を消す: 手で塗った分を取り除いて、下の結果(参照・ボリューム)に戻す"
             : IsToolPlace ? "置く: 選んだ Foliage Painted に個体を置く(強さ = 密度 個/100m²。Shift で消す)"
             : IsToolPlaceErase ? "消す: 円の中の個体を消す(Shift で置く)"
             : string.Empty;
@@ -445,6 +541,172 @@ namespace ZenEditor.App.ViewModels
                 PaintTargets[i].IsTarget = i == _selectedPaintAttribute;
             }
             RefreshPaintBiome();
+            RebuildStacks();
+        }
+
+        // ---- 属性 / マテリアルのスタック(§13.20。高さのレイヤー一覧と同じ行)----
+
+        /// <summary>選んだ属性のスタック(上 = 後に適用: ボリューム → 手描き)。</summary>
+        public ObservableCollection<TerrainStackRowViewModel> AttributeStackRows { get; } = new();
+
+        /// <summary>マテリアルのスタック(上 = 後に適用: 編集層 → 取り込み ID マップ)。</summary>
+        public ObservableCollection<TerrainStackRowViewModel> MaterialStackRows { get; } = new();
+
+        public bool HasAttributeStack => AttributeStackRows.Count > 0;
+        public bool HasMaterialStack => MaterialStackRows.Count > 0;
+
+        /// <summary>属性のスタックの見出し(「レイヤー: 属性名」)。</summary>
+        public string AttributeStackTitle
+        {
+            get
+            {
+                TerrainAttribute? attribute = TerrainAttributeChoices.AttributeOfIndex(TerrainAttributes.Current, _selectedPaintAttribute);
+                return attribute != null ? $"レイヤー: {attribute.Name}" : "レイヤー";
+            }
+        }
+
+        private void RebuildStacks()
+        {
+            IReadOnlyList<IReadOnlyList<TerrainStackRow>> stacks = _state.AttributeStacks;
+            SyncStackRows(AttributeStackRows,
+                _selectedPaintAttribute >= 0 && _selectedPaintAttribute < stacks.Count ? stacks[_selectedPaintAttribute] : Array.Empty<TerrainStackRow>());
+            SyncStackRows(MaterialStackRows, _state.MaterialStack);
+            RefreshStackSelection();
+            OnPropertyChanged(nameof(HasAttributeStack));
+            OnPropertyChanged(nameof(HasMaterialStack));
+            OnPropertyChanged(nameof(AttributeStackTitle));
+        }
+
+        /// <summary>行を押した = 選ぶ(Field の行なら詳細パネルに出す)。</summary>
+        private void SelectStackRow(TerrainStackRowViewModel row)
+        {
+            _selectedStackKey = row.Row.Key;
+            RefreshStackSelection();
+        }
+
+        private void RefreshStackSelection()
+        {
+            TerrainFieldRow? model = null;
+            foreach (TerrainStackRowViewModel r in AttributeStackRows)
+            {
+                r.IsSelected = r.Row.Key == _selectedStackKey;
+                if (r.IsSelected)
+                {
+                    model = r.Row.Model;
+                }
+            }
+            foreach (TerrainStackRowViewModel r in MaterialStackRows)
+            {
+                r.IsSelected = r.Row.Key == _selectedStackKey;
+            }
+            if (!ReferenceEquals(model, _shownFieldRow))
+            {
+                _shownFieldRow = model;
+                _shownFieldRowName = model?.Name;
+                if (model != null)
+                {
+                    FieldRowDetails.SetObject(_fieldRowSchema.Root, new NativeTarget(new TerrainFieldRowProperties(model)));
+                }
+                OnPropertyChanged(nameof(HasSelectedFieldRow));
+            }
+            else if (model != null)
+            {
+                if (model.Name != _shownFieldRowName)
+                {
+                    _shownFieldRowName = model.Name;
+                    FieldRowDetails.Refresh(); // 見出し(行の名前)が変わった
+                }
+                else
+                {
+                    FieldRowDetails.RefreshValues();
+                }
+            }
+        }
+
+        private void OnFieldRowDetailsChanged()
+        {
+            if (_shownFieldRow != null)
+            {
+                _state.NotifyFieldRowEdited(_shownFieldRow);
+            }
+        }
+
+        /// <summary>選んだ Field の行(無ければ null)。削除 / 並べ替えの対象。</summary>
+        private TerrainFieldRow? SelectedFieldRow => _shownFieldRow;
+
+        private Guid SelectedFieldId => TerrainAttributeChoices.AttributeOfIndex(TerrainAttributes.Current, _selectedPaintAttribute)?.Id ?? Guid.Empty;
+
+        /// <summary>行を足す(CommandParameter = "paint" 手描き / "slope" 参照: 傾斜 / "height" 参照: 高さ)。選んだ Field の一番上へ。</summary>
+        [RelayCommand]
+        private void AddFieldRow(string? kind)
+        {
+            Guid field = SelectedFieldId;
+            if (field == Guid.Empty)
+            {
+                return;
+            }
+            switch (kind)
+            {
+                case "slope":
+                    _state.RequestFieldRowOp(TerrainFieldRowOp.AddReference, field, Guid.Empty, TerrainFieldSources.Slope);
+                    break;
+                case "height":
+                    _state.RequestFieldRowOp(TerrainFieldRowOp.AddReference, field, Guid.Empty, TerrainFieldSources.Height);
+                    break;
+                default:
+                    _state.RequestFieldRowOp(TerrainFieldRowOp.AddPaint, field, Guid.Empty);
+                    break;
+            }
+        }
+
+        [RelayCommand]
+        private void DeleteFieldRow()
+        {
+            if (SelectedFieldRow is { } row)
+            {
+                _state.RequestFieldRowOp(TerrainFieldRowOp.Delete, row.FieldId, row.Id);
+            }
+        }
+
+        [RelayCommand]
+        private void MoveFieldRowUp()
+        {
+            if (SelectedFieldRow is { } row)
+            {
+                _state.RequestFieldRowOp(TerrainFieldRowOp.MoveUp, row.FieldId, row.Id);
+            }
+        }
+
+        [RelayCommand]
+        private void MoveFieldRowDown()
+        {
+            if (SelectedFieldRow is { } row)
+            {
+                _state.RequestFieldRowOp(TerrainFieldRowOp.MoveDown, row.FieldId, row.Id);
+            }
+        }
+
+        /// <summary>並び(キー)が同じ間は行を使い回す(目を押すたびに行を作り直さない)。</summary>
+        private void SyncStackRows(ObservableCollection<TerrainStackRowViewModel> target, IReadOnlyList<TerrainStackRow> rows)
+        {
+            bool sameKeys = target.Count == rows.Count;
+            for (int i = 0; sameKeys && i < rows.Count; i++)
+            {
+                sameKeys = target[i].Row.Key == rows[i].Key;
+            }
+            if (sameKeys)
+            {
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    target[i].Row = rows[i];
+                }
+                return;
+            }
+            target.Clear();
+            foreach (TerrainStackRow row in rows)
+            {
+                target.Add(new TerrainStackRowViewModel(row, _state, SelectStackRow));
+            }
         }
 
         // ---- バイオームを塗る(§5.1): 選んだ属性がバイオーム表の格納属性なら、「塗る値」をバイオーム名で選ぶ ----
@@ -641,10 +903,13 @@ namespace ZenEditor.App.ViewModels
                 _viewport.SetTerrainBrushEnabled(false);
                 return;
             }
-            if (tool is "paint" or "paint-erase")
+            if (tool is "paint" or "paint-erase" or "paint-restore")
             {
                 int slot = TerrainAttributeChoices.SlotOfIndex(TerrainAttributes.Current, SelectedPaintAttribute);
-                _viewport.SetTerrainBrush(_viewport.TerrainBrush with { Enabled = true, Target = (byte)(slot + 1), Invert = tool == "paint-erase" });
+                _viewport.SetTerrainBrush(_viewport.TerrainBrush with
+                {
+                    Enabled = true, Target = (byte)(slot + 1), Invert = tool == "paint-erase", PaintRestore = tool == "paint-restore",
+                });
                 SetMode(TerrainToolMode.Paint);
                 return;
             }
@@ -823,6 +1088,7 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(IsToolFoliage));
             OnPropertyChanged(nameof(IsToolPaintAdd));
             OnPropertyChanged(nameof(IsToolPaintErase));
+            OnPropertyChanged(nameof(IsToolPaintRestore));
             OnPropertyChanged(nameof(IsToolPlace));
             OnPropertyChanged(nameof(IsToolPlaceErase));
             OnPropertyChanged(nameof(ToolHint));
@@ -928,6 +1194,7 @@ namespace ZenEditor.App.ViewModels
                 }
                 RebuildPaintTargets();
             }
+            RebuildStacks();
             OnPropertyChanged(nameof(TerrainName));
             OnPropertyChanged(nameof(ErosionStatus));
         }
@@ -950,6 +1217,7 @@ namespace ZenEditor.App.ViewModels
             }
             BrushDetails.Dispose();
             LayerDetails.Dispose();
+            FieldRowDetails.Dispose();
             ErosionDetails.Dispose();
         }
     }

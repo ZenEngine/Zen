@@ -9,6 +9,10 @@ namespace zen
 	{
 	}
 
+	void IComponentRenderBinder::CollectAffectedByEntityChanges(Span<const uint64_t>, Span<const uint64_t>, std::vector<uint64_t>&)
+	{
+	}
+
 	void IComponentRenderBinder::BeginFrame(const RenderFrameContext&)
 	{
 	}

@@ -18,6 +18,7 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/TerrainFeature.h>
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderTextureSystem.h>
 
@@ -97,7 +98,23 @@ namespace zen
 
 	uint32_t RenderResourceBridge::ResolveTexture(const ResTexture& texture)
 	{
-		return _textures->Ensure(texture);
+		// 再ロード中は、新しい世代が使える(全 mip が揃う)まで旧世代で代わりに描く(旧世代は後継が使えて猶予を過ぎるまで
+		// 退役しない。使えるようになった通知で呼び出し側が引き直す)。
+		bool provisional{ false };
+		return _textures->EnsureWithFallback(texture, TextureResidency::MipUse::AllMipsRequired, provisional);
+	}
+
+	void RenderResourceBridge::PrepareDeclaredTexture(const ResTexture& texture, const AssetRefUsage usage)
+	{
+		if (EnumContainsFlags(usage, AssetRefUsage::FullMipResidency))
+		{
+			(void)_textures->Ensure(texture, TextureResidency::MipUse::AllMipsRequired); // 作成 + 全 mip の要求(状態は見ない)
+		}
+	}
+
+	uint64_t RenderResourceBridge::CollectTextureResidencyChangesSince(const uint64_t sinceSequence, std::vector<Guid>& outIds) const
+	{
+		return _textures->CollectResidencyChangesSince(sinceSequence, outIds);
 	}
 
 	uint32_t RenderResourceBridge::ResolveTextureCube(const ResTextureCube& texture)
@@ -199,6 +216,7 @@ namespace zen
 		const TerrainProduct& product{ *terrain.Product() };
 		const PlatformInstant start{ PlatformInstant::Now() };
 		std::vector<TerrainLayerDesc> layers{};
+		std::vector<TerrainLayerTextures> layerTextures{};
 		for (const TerrainLayerRecord& record : terrain.Layers())
 		{
 			TerrainLayerDesc layer{};
@@ -209,18 +227,13 @@ namespace zen
 			layer.coverageHeightStart = record.coverageHeightStart;
 			layer.coverageHeightEnd = record.coverageHeightEnd;
 			layer.coverageStrength = record.coverageStrength;
-			const auto resolve{ [&](const Guid& guid) -> uint32_t {
-				if (!ResourceId{ guid }.IsValid())
-				{
-					return rhi::InvalidBindlessIndex;
-				}
-				const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(ResourceId{ guid }, LoadPolicy::SelfOnly) };
-				return texture ? ResolveTexture(*texture) : rhi::InvalidBindlessIndex;
-			} };
-			layer.albedoSrv = resolve(record.albedo);
-			layer.normalSrv = resolve(record.normal);
-			layer.armSrv = resolve(record.arm);
+			// 準備状態を見るだけ(読み込みの要求は依存解決時 = 地形 product の ImportMap の Soft + FullMipResidency が済ませている)。
+			// まだ使えない層は無効で作り、テクスチャの状態変化(RefreshTerrainLayerTextures)で層テーブルの行だけ書き換える。
+			layer.albedoSrv = ResolveTerrainLayerTexture(record.albedo);
+			layer.normalSrv = ResolveTerrainLayerTexture(record.normal);
+			layer.armSrv = ResolveTerrainLayerTexture(record.arm);
 			layers.push_back(layer);
+			layerTextures.push_back(TerrainLayerTextures{ record.albedo, record.normal, record.arm });
 		}
 		TerrainRenderView view{};
 		view.originX = product.originX;
@@ -237,6 +250,10 @@ namespace zen
 		view.layers = Span<const TerrainLayerDesc>{ layers.data(), layers.size() };
 		view.topology = Span<const RenderMeshData>{ job.topology.data(), job.topology.size() };
 		const TerrainRenderResource* result{ _renderTerrains.Resolve(job.key, view) };
+		if (result != nullptr)
+		{
+			_terrainLayerTextures[job.key] = std::move(layerTextures);
+		}
 		ZEN_LOG(LogRenderResourceBridge, Info, u8"地形 GPU 実体を用意: generation={Gen} nodes={Nodes} bulk 読み={ReadMs}ms 生成={CreateMs}ms 成功={Ok}",
 			job.key.generation, static_cast<uint32_t>(job.nodes.size()), job.readMs, start.ElapsedAsSeconds() * 1000.0, result != nullptr);
 		return result;
@@ -386,6 +403,58 @@ namespace zen
 		_materials->CollectSamplerSettingsChanges(outInvalidated);
 	}
 
+	uint32_t RenderResourceBridge::ResolveTerrainLayerTexture(const Guid& guid)
+	{
+		if (!ResourceId{ guid }.IsValid())
+		{
+			return rhi::InvalidBindlessIndex;
+		}
+		const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(ResourceId{ guid }, LoadPolicy::SelfOnly) };
+		return texture ? ResolveTexture(*texture) : rhi::InvalidBindlessIndex;
+	}
+
+	void RenderResourceBridge::RefreshTerrainLayerTextures(const Guid& textureId)
+	{
+		for (auto it{ _terrainLayerTextures.begin() }; it != _terrainLayerTextures.end();)
+		{
+			if (_renderTerrains.Find(it->first) == nullptr)
+			{
+				it = _terrainLayerTextures.erase(it); // 退役した世代
+				continue;
+			}
+			for (uint32_t layer{ 0 }; layer < it->second.size(); ++layer)
+			{
+				const TerrainLayerTextures& textures{ it->second[layer] };
+				if (textures.albedo != textureId && textures.normal != textureId && textures.arm != textureId)
+				{
+					continue;
+				}
+				if (_renderTerrains.SetLayerTextures(it->first, layer, ResolveTerrainLayerTexture(textures.albedo),
+					ResolveTerrainLayerTexture(textures.normal), ResolveTerrainLayerTexture(textures.arm)))
+				{
+					// 地表合成(ノードごとの合成 Albedo)は層テーブルを合成時に読む = 作り直す(このシーンのインスタンス)。
+					if (const TerrainRenderResource* const terrain{ _renderTerrains.Find(it->first) })
+					{
+						_scene.GetTerrainFeature().MarkSurfacesDirty(*terrain);
+					}
+					ZEN_LOG(LogRenderResourceBridge, Info, u8"地形(世代 {Gen})の層 {Layer} のテクスチャを引き直しました",
+						it->first.generation, layer);
+				}
+			}
+			++it;
+		}
+	}
+
+	void RenderResourceBridge::TakeMaterialsWaitingOnTexture(const Guid& texture, std::vector<Guid>& outMaterials)
+	{
+		_materials->TakeMaterialsWaitingOnTexture(texture, outMaterials);
+	}
+
+	uint32_t RenderResourceBridge::PendingTextureCount() const noexcept
+	{
+		return _textures->PendingTextureCount();
+	}
+
 	void RenderResourceBridge::SyncMaterialParameterCollections()
 	{
 		_collections->Sync();
@@ -398,7 +467,7 @@ namespace zen
 
 	void RenderResourceBridge::InvalidateTexture(const Guid& guid)
 	{
-		_renderTextures.Invalidate(guid);
+		_renderTextures.Supersede(guid); // 新しい世代が表示できるまで旧世代で描く(再ロードで既定値に戻さない)
 	}
 
 }

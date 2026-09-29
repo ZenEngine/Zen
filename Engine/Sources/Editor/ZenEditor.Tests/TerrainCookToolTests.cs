@@ -211,8 +211,8 @@ namespace ZenEditor.Tests
             float cornerHeight = BitConverter.ToSingle(physics, 0);
             Assert.Equal(52.5f, centerHeight, 2); // 50 + 250 × 0.01(非表示層は寄与しない)。R16 ベースの量子化 0.8mm は許容
             Assert.Equal(50.0f, cornerHeight, 2);
-            // ノード 4(LOD0 唯一)= 高さ [24], ID [25]: 中央は層 0 の ID 7、他は ID マップの 3(名前解決が効いている)。
-            byte[] nodeIds = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[25]);
+            // ノード 4(LOD0 唯一)= 高さ [32], ID [33]: 中央は層 0 の ID 7、他は ID マップの 3(名前解決が効いている)。
+            byte[] nodeIds = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[33]);
             Assert.Equal(side * side, nodeIds.Length);
             Assert.Equal(7, nodeIds[center]);
             Assert.Equal(3, nodeIds[0]);
@@ -321,6 +321,118 @@ namespace ZenEditor.Tests
             Assert.True(relief[128 * side + 192] < 128, $"road cut relief={relief[128 * side + 192]}");
             // SunExposure(§13.19): 全テクセル 257² u8(値の妥当性は TerrainCookTests Topography.* が固定)。
             Assert.Equal(side * side, AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 8]).Length);
+        }
+
+        /// <summary>
+        /// Field のスタック(Docs/Design/TerrainFields.md §3)を実 cook で評価する(計画 = 「--fields」の側入力)。
+        /// 地形 = 左半分が平ら(0°)・右半分が 45° の斜面。
+        /// Rock(スロット 0)= 参照(Slope 30〜45° → 0〜1)→ 手描き(斜面の一角を 0 で上書き)= 平地 0・斜面 ≈ 1・消した所 0(下の生成に依らない)。
+        /// Soil(スロット 1)= 手描き(全体 100)を非表示 + 暗黙のボリューム(中央に 255)= 中央 255・他は 0(非表示の行は入らない)。
+        /// マテリアル = 取り込み ID マップ(全 3)を非表示 + 層 "hidden"(中央 ID 7)のマテリアルだけ非表示 + 層 "shown"(200,200 に ID 9)。
+        /// </summary>
+        [Fact]
+        public void Cook_FieldStack_ReferenceHandOverwriteAndHiddenRows()
+        {
+            string? exe = FindTool("Zen-TerrainCooker.exe");
+            if (exe == null)
+            {
+                return;
+            }
+            const int side = 257;
+            byte[] raw = new byte[side * side * 2];
+            for (int z = 0; z < side; z++)
+            {
+                for (int x = 0; x < side; x++)
+                {
+                    double h = 20.0 + Math.Max(0, x - 128) * 0.5; // 右半分は 1 m 進むごとに 1 m 上がる = 45°
+                    ushort u = (ushort)Math.Clamp((int)Math.Round(h / 100.0 * 65535.0), 0, 65535);
+                    raw[(z * side + x) * 2] = (byte)(u & 0xFF);
+                    raw[(z * side + x) * 2 + 1] = (byte)(u >> 8);
+                }
+            }
+            byte[] baseIds = new byte[side * side];
+            Array.Fill(baseIds, (byte)3);
+            var types = new AssetTypeRegistry();
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(TerrainAsset), DisplayName = "Terrain" });
+            var asset = new TerrainAsset
+            {
+                SourceFormat = TerrainSourceFormat.R16,
+                SourceWidth = side,
+                SourceHeight = side,
+                HeightScale = 100.0f,
+                SourceFile = new AssetBulkData(raw),
+                MaterialIdFile = new AssetBulkData(MakeGray8Png(baseIds, side, side)),
+                MaterialBaseVisible = false,
+            };
+            var table = new Terrain.TerrainAttributeTable();
+            table.Attributes.Add(new Terrain.TerrainAttribute { Name = "Rock", Slot = 0 });
+            table.Attributes.Add(new Terrain.TerrainAttribute { Name = "Soil", Slot = 1 });
+            table.FixIds();
+            Guid rock = table.Attributes[0].Id, soil = table.Attributes[1].Id;
+            int texels = side * side;
+            int center = 128 * side + 128, far = 200 * side + 200, flat = 128 * side + 40, steep = 60 * side + 240, erased = 105 * side + 205;
+
+            asset.InsertFieldRow(-1, new TerrainFieldRow { FieldId = rock, Kind = TerrainFieldRowKind.Reference, Source = Terrain.TerrainFieldSources.Slope, InMin = 30, InMax = 45 });
+            int rockPaint = Terrain.TerrainLayerStacks.EnsurePaintRow(asset, rock, out _);
+            byte[] rockStrength = new byte[texels];
+            for (int z = 100; z < 111; z++)
+            {
+                for (int x = 200; x < 211; x++)
+                {
+                    rockStrength[z * side + x] = 255; // 目標 0 = 「ここは岩にしない」
+                }
+            }
+            asset.SetFieldRowBulks(rockPaint, new AssetBulkData(new byte[texels]), new AssetBulkData(rockStrength));
+
+            int soilPaint = Terrain.TerrainLayerStacks.EnsurePaintRow(asset, soil, out _);
+            byte[] soilTarget = new byte[texels], soilStrength = new byte[texels];
+            Array.Fill(soilTarget, (byte)100);
+            Array.Fill(soilStrength, (byte)255);
+            asset.SetFieldRowBulks(soilPaint, new AssetBulkData(soilTarget), new AssetBulkData(soilStrength));
+            asset.FieldRows[soilPaint].Visible = false;
+            asset.Patches.Add(new TerrainPatch
+            {
+                Shape = TerrainPatchShape.Circle, CenterX = 64.0f, CenterZ = 64.0f, HalfSizeX = 8.0f, HalfSizeZ = 8.0f,
+                Falloff = 0.0f, PaintSlot = 1, PaintValue = 255,
+            });
+
+            TerrainEditLayer hidden = asset.AddPaintLayer("hidden")!;
+            byte[] hiddenIds = new byte[texels], hiddenWeights = new byte[texels];
+            hiddenIds[center] = 7; hiddenWeights[center] = 255;
+            asset.EditLayerMaterialIds[0] = new AssetBulkData(hiddenIds);
+            asset.EditLayerMaterialWeights[0] = new AssetBulkData(hiddenWeights);
+            hidden.MaterialVisible = false;
+            asset.AddPaintLayer("shown");
+            byte[] shownIds = new byte[texels], shownWeights = new byte[texels];
+            shownIds[far] = 9; shownWeights[far] = 255;
+            asset.EditLayerMaterialIds[1] = new AssetBulkData(shownIds);
+            asset.EditLayerMaterialWeights[1] = new AssetBulkData(shownWeights);
+
+            File.WriteAllBytes(_src, new AssetSerializer(types).Write(asset, AssetId.New(), editorMetadata: null));
+            string? fields = Terrain.TerrainFieldPlan.WriteSideInput(_src, table);
+            Assert.NotNull(fields);
+            Assert.Equal(0, RunTool(exe, "--in", _src, "--fields", fields!, "--out", _cooked));
+            Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader header));
+            // 5 ノード × (高さ + ID + Slope + Curvature + Flow + Occlusion + Paint0 + Paint1 + Relief + SunExposure) = 50 + 物理 1。
+            Assert.Equal(51, header.BulkChunks.Count);
+            const int perNode = 10;
+            const int lod0 = 4;
+            byte[] rockField = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 6]);
+            Assert.Equal(0, rockField[flat]);                    // 平地 = 0°
+            Assert.InRange(rockField[steep], (byte)245, (byte)255); // 45° の斜面 ≈ 1
+            Assert.Equal(0, rockField[erased]);                  // 手で消した所 = 0(下の生成は ≈ 1)
+            byte[] soilField = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 7]);
+            Assert.Equal(255, soilField[center]); // 暗黙のボリューム
+            Assert.Equal(0, soilField[0]);        // 非表示の手描き(100)は入らない
+            byte[] ids = AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[lod0 * perNode + 1]);
+            Assert.Equal(0, ids[center]); // 層 "hidden" のマテリアルは非表示
+            Assert.Equal(0, ids[0]);      // 取り込み ID マップ(3)は非表示
+            Assert.Equal(9, ids[far]);
+
+            // 計画なし = Field の層を作らない(8 chunk / ノード)。
+            Assert.Equal(0, RunTool(exe, "--in", _src, "--out", _cooked));
+            Assert.True(AssetFile.TryReadHeader(_cooked, out AssetFileHeader bare));
+            Assert.Equal(41, bare.BulkChunks.Count);
         }
 
         /// <summary>

@@ -108,12 +108,78 @@ namespace zen
 		_dynamic.clear(); // 次の Resolve で登録位置が変わる(古い位置は追跡しない)
 	}
 
+	MaterialBindingCache::~MaterialBindingCache()
+	{
+		for (auto& [guid, state] : _bindingStates)
+		{
+			ReleaseHolds(state.heldTextures);
+		}
+		for (auto& [guid, superseded] : _superseded)
+		{
+			ReleaseHolds(superseded.heldTextures);
+		}
+	}
+
+	void MaterialBindingCache::ReleaseHolds(std::vector<RenderAssetKey>& held)
+	{
+		for (const RenderAssetKey& key : held)
+		{
+			_textures.RemoveGenerationHold(key);
+		}
+		held.clear();
+	}
+
 	MeshMaterialBinding MaterialBindingCache::Resolve(const Guid& guid, const ResMaterial& material)
 	{
-		if (const auto it{ _bindings.find(guid) }; it != _bindings.end())
+		// 材質の新しい世代(再ロード)が来た = 今の結線は旧い組へ(完全なら保持)。
+		if (const auto state{ _bindingStates.find(guid) }; state != _bindingStates.end() && state->second.generation != material.Generation())
 		{
-			return it->second;
+			(void)Invalidate(guid);
 		}
+		if (!_bindings.contains(guid))
+		{
+			// 作成中の状態を退避する(動的インスタンスは BuildBinding の中で親を再帰的に Resolve する)。
+			const bool outerIncomplete{ _patchIncomplete };
+			std::vector<RenderAssetKey> outerHeld{ std::move(_patchHeld) };
+			_patchIncomplete = false;
+			_patchHeld = {};
+			(void)BuildBinding(guid, material);
+			BindingState& state{ _bindingStates[guid] };
+			state.generation = material.Generation();
+			state.complete = !_patchIncomplete;
+			state.heldTextures = std::move(_patchHeld);
+			_patchIncomplete = outerIncomplete;
+			_patchHeld = std::move(outerHeld);
+			if (state.complete)
+			{
+				// 新しい組が使える = 旧い組を手放す(旧テクスチャの世代は保持が外れて退役できる)。
+				if (const auto old{ _superseded.find(guid) }; old != _superseded.end())
+				{
+					ReleaseHolds(old->second.heldTextures);
+					_superseded.erase(old);
+					ZEN_LOG(LogMaterialBinding, Info, u8"材質 {Guid} の新しい結線を採用しました(世代 {Generation}。旧い組を手放す)",
+						guid.ToString().GetData(), material.Generation());
+				}
+			}
+			else if (_superseded.contains(guid))
+			{
+				ZEN_LOG(LogMaterialBinding, Info, u8"材質 {Guid} の新しい結線はまだ使えません(テクスチャの表示待ち/失敗)。旧い組で描きます",
+					guid.ToString().GetData());
+			}
+		}
+		// 新しい結線がまだ完全でない(テクスチャの表示待ち・読み込み失敗)間は旧い組を返す。
+		if (!_bindingStates[guid].complete)
+		{
+			if (const auto old{ _superseded.find(guid) }; old != _superseded.end())
+			{
+				return old->second.binding;
+			}
+		}
+		return _bindings.find(guid)->second;
+	}
+
+	MeshMaterialBinding MaterialBindingCache::BuildBinding(const Guid& guid, const ResMaterial& material)
+	{
 
 		// テクスチャ参照 Guid → bindless SRV をパラメータブロックの**コピー**へ焼き込む(ResMaterial の
 		// 生ブロックは不変=Engine は Renderer を知らない)。被参照テクスチャのロードはコンテナの Imports
@@ -277,6 +343,33 @@ namespace zen
 				}
 			}
 		}
+		// テクスチャストリーミングの要求先(見積もりがインスタンスの距離からここへ要求を出す)。
+		// 上限を超えた分は要求が届かず mip tail のままになるので、全 mip 常駐に固定する。
+		{
+			const Span<const MaterialProductTexture> textures{ material.Textures() };
+			for (const MaterialProductTexture& ref : textures)
+			{
+				if (ref.offsetInBlock + sizeof(uint32_t) > block.size())
+				{
+					continue;
+				}
+				uint32_t packed{ rhi::InvalidBindlessIndex };
+				std::memcpy(&packed, block.data() + ref.offsetInBlock, sizeof(packed));
+				if (packed == rhi::InvalidBindlessIndex)
+				{
+					continue;
+				}
+				const uint32_t srv{ UnpackMaterialTextureSrv(packed) };
+				if (binding.streamingTextureCount < MeshMaterialBinding::kMaxStreamingTextures)
+				{
+					binding.streamingTextureSrvs[binding.streamingTextureCount++] = srv;
+				}
+				else
+				{
+					_textures.RequestAllMipsClamped(srv); // クランプは通る = 揃うまで粗いだけ(非同期・予算で受け入れ判定)
+				}
+			}
+		}
 		// 登録は attach/編集時のみ(append-only)。GPU 反映は RenderPipeline がフレーム先頭で積む
 		// MaterialSystem::Flush(追記分だけの CopyBuffer パス)が行う。容量拡張でバッファが再生成
 		// されても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
@@ -306,7 +399,42 @@ namespace zen
 			// (次の世代同期で解決される。C# 側は事前に LoadAsset しておくのが作法)。
 			const ResourceId textureId{ textureGuid };
 			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
-			const uint32_t srv{ texture ? _textures.Ensure(*texture) : rhi::InvalidBindlessIndex };
+			// マテリアルのテクスチャはサンプルが ZenMaterial のクランプを通る = ストリーミング対象にしてよい。
+			// 動的インスタンスの上書きテクスチャは binding の要求先一覧に載らない(ブロックだけ書き換わる)ので対象外
+			// (既にストリーミング中なら RenderTextureSystem が全 mip 常駐に固定する)。
+			bool provisional{ false };
+			RenderAssetKey usedKey{};
+			const uint32_t srv{ texture ? _textures.EnsureWithFallback(*texture, material.IsDynamicInstance()
+				? TextureResidency::MipUse::AllMipsClamped
+				: TextureResidency::MipUse::OnDemand, provisional, &usedKey) : rhi::InvalidBindlessIndex };
+			if (srv == rhi::InvalidBindlessIndex || provisional)
+			{
+				_patchIncomplete = true; // 表示待ち / 旧世代の代用 / 読み込み失敗 = この結線はまだ採用しない
+			}
+			if (srv != rhi::InvalidBindlessIndex)
+			{
+				_textures.AddGenerationHold(usedKey); // 焼き込んだ世代を結線の寿命の間保持する
+				_patchHeld.push_back(usedKey);
+			}
+			if (provisional)
+			{
+				// 再ロード中: 旧世代で描き、新しい世代が表示できたら結線を引き直す(表示待ちと同じ記録)。
+				std::vector<Guid>& waiting{ _materialsWaitingOnTexture[textureGuid] };
+				if (std::find(waiting.begin(), waiting.end(), guid) == waiting.end())
+				{
+					waiting.push_back(guid);
+				}
+			}
+			if (srv == rhi::InvalidBindlessIndex && texture && texture->CanReadMip())
+			{
+				// 表示待ち(ピクセルを非同期に読み込み中)= 既定値で描き、表示できたら結線を引き直す(代替テクスチャの扱い)。
+				std::vector<Guid>& waiting{ _materialsWaitingOnTexture[textureGuid] };
+				if (std::find(waiting.begin(), waiting.end(), guid) == waiting.end())
+				{
+					waiting.push_back(guid);
+				}
+				continue;
+			}
 			if (srv == rhi::InvalidBindlessIndex)
 			{
 				if (!texture && material.IsDynamicInstance() && textureIndex < material.Textures().size()
@@ -399,13 +527,36 @@ namespace zen
 			{
 				const Span<const std::byte> source{ material->ParamBlock() };
 				_dynamicBlockScratch.assign(source.begin(), source.end());
+				_patchIncomplete = false;
+				_patchHeld.clear();
 				PatchBlock(it->first, *material, _dynamicBlockScratch);
+				if (const auto state{ _bindingStates.find(it->first) }; state != _bindingStates.end())
+				{
+					ReleaseHolds(state->second.heldTextures);
+					state->second.heldTextures = std::move(_patchHeld);
+				}
+				else
+				{
+					ReleaseHolds(_patchHeld);
+				}
+				_patchHeld = {};
 				(void)_materials.UpdateBlock(it->second.paramOffset,
 					Span<const std::byte>{ _dynamicBlockScratch.data(), _dynamicBlockScratch.size() });
 				it->second.generation = material->DynamicGeneration();
 			}
 			++it;
 		}
+	}
+
+	void MaterialBindingCache::TakeMaterialsWaitingOnTexture(const Guid& texture, std::vector<Guid>& outMaterials)
+	{
+		const auto it{ _materialsWaitingOnTexture.find(texture) };
+		if (it == _materialsWaitingOnTexture.end())
+		{
+			return;
+		}
+		outMaterials.insert(outMaterials.end(), it->second.begin(), it->second.end());
+		_materialsWaitingOnTexture.erase(it);
 	}
 
 	MeshMaterialBinding MaterialBindingCache::Fallback() const
@@ -424,7 +575,27 @@ namespace zen
 
 	bool MaterialBindingCache::Invalidate(const Guid& guid)
 	{
+		const auto it{ _bindings.find(guid) };
+		if (it == _bindings.end())
+		{
+			return false;
+		}
+		BindingState& state{ _bindingStates[guid] };
+		if (state.complete)
+		{
+			// 使える組 = 次の結線が完全になるまで保持する(それまでの旧い組は置き換える)。
+			SupersededBinding& old{ _superseded[guid] };
+			ReleaseHolds(old.heldTextures);
+			old.binding = it->second;
+			old.heldTextures = std::move(state.heldTextures);
+		}
+		else
+		{
+			ReleaseHolds(state.heldTextures); // 未完成の結線は捨てる(旧い組はそのまま)
+		}
+		_bindingStates.erase(guid);
+		_bindings.erase(it);
 		_dynamic.erase(guid);
-		return _bindings.erase(guid) != 0;
+		return true;
 	}
 }

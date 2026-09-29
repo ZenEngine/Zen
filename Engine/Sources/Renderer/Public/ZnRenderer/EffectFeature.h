@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/WaterShading.h> // WaterDisplacementWindow
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
@@ -59,7 +60,7 @@ namespace zen
 	struct EffectRendererDesc final
 	{
 		uint32_t part{ 0 }; // EffectDesc::parts の番号
-		uint32_t kind{ 0 }; // 0 = Sprite / 1 = Mesh / 2 = Ribbon
+		uint32_t kind{ 0 }; // 0 = Sprite / 1 = Mesh / 2 = Ribbon / 3 = WaterDisplacement(水面変位バッファへ描く。River.md §11)
 		uint32_t lit{ 0 };  // 0 = unlit / 1 = 粒ごと(LitColor を描く)/ 2 = 画素ごと(粒の色 = 反射率)
 		float uvTiles{ 1.0f }; // Ribbon: 帯 1 本あたりのテクスチャの繰り返し数
 		uint32_t sortByDepth{ 1 }; // 1 = 粒を奥行きで遠い順に描く(Part に 1 つでもあれば Part の粒を並べる)
@@ -69,6 +70,7 @@ namespace zen
 		uint32_t subUVColumns{ 1 };
 		uint32_t subUVRows{ 1 };
 		float sizeScale{ 1.0f }; // 表示属性 Size に掛ける(Mesh は Size.x × これ = 一様スケール)
+		float waterFoam{ 0.0f }; // kind = 3: 粒ごとの泡の濃度 φ(× Color.a。負 = 泡を消す)
 		// マテリアル(binder が解決して入れる。無効 = 組み込み)。解決が遅れたら SetRendererMaterial で後から入れる。
 		// kind に合う PSO(Sprite = ParticleSprite / Mesh = ParticleMesh)を binder が選んで渡す。
 		rhi::PipelineHandle materialPipeline{};
@@ -193,6 +195,16 @@ namespace zen
 		*/
 		void SetRendererMaterial(EffectHandle handle, uint32_t rendererIndex, rhi::PipelineHandle pipeline, uint32_t paramOffset);
 
+		/** 水面変位の Renderer(kind = 3)を持つ Effect が 1 つでも描かれているか(River.md §11)。 */
+		[[nodiscard]] bool HasWaterDisplacement() const noexcept;
+		/**
+		* 水面変位パーティクル(kind = 3)を target(R16F・window の世界 XZ)へ加算で描く。target は毎回 0 で消してから描く。
+		* シミュレーションの後(EffectNode)に呼ぶ = 粒は描画用の状態に揃っている。水のシェーダは次のフレームにこれを読む。
+		* facing = 形(0 盛り上がり / 1 輪)、sizeScale = 半径の倍率、uvTiles = 振幅の倍率(m)、waterFoam = 泡の濃度。
+		* target は R16G16F(R = 高さ m / G = 泡の濃度)。
+		*/
+		void AddWaterDisplacementPass(RenderGraph& graph, RGTextureHandle target, const WaterDisplacementWindow& window);
+
 		/**
 		* Mesh Renderer のメッシュ(GPU 実体)を入れる(nullptr = 外す = 描かない)。全サブメッシュを 1 draw で描く
 		* (マテリアルは Renderer の 1 つ)。シミュレーションは作り直さない。
@@ -268,6 +280,7 @@ namespace zen
 		rhi::PipelineHandle _spritePipeline{};
 		rhi::PipelineHandle _meshPipeline{}; // 組み込みの Mesh Renderer(Material が無いとき)
 		rhi::PipelineHandle _ribbonPipeline{}; // 組み込みの Ribbon Renderer
+		rhi::PipelineHandle _waterDisplacementPipeline{}; // 水面変位パーティクル(kind = 3。R16F へ加算)
 		rhi::PipelineHandle _ribbonSortPipeline{}; // 帯ごとの出生順に並べる(Part に Ribbon があるとき)
 		rhi::PipelineHandle _lightPipeline{}; // 粒ごとの照明(LitColor を書く)
 		rhi::PipelineHandle _sortKeysPipeline{};   // 奥行きソート: 鍵

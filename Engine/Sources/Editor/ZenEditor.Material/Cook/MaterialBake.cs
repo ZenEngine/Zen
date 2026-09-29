@@ -770,9 +770,9 @@ namespace ZenEditor.Material.Cook
             sb.AppendLine("import ZnShaders.Shading.WaterMaterial;");
             sb.Append(compiled.Source);
             sb.AppendLine();
-            // 水パスは深度 + velocity を書く(OceanWaterPsOut = SV_Target0 色 / SV_Target1 velocity)。
+            // 水パスは深度 + velocity を書く(WaterPsOut = SV_Target0 色 / SV_Target1 velocity)。
             sb.AppendLine("[shader(\"pixel\")]");
-            sb.AppendLine($"OceanWaterPsOut {WaterEntryPoint}(OceanWaterVsOut input)");
+            sb.AppendLine($"WaterPsOut {WaterEntryPoint}(WaterVsOut input)");
             sb.AppendLine("{");
             sb.AppendLine($"    return OceanWaterPixelStage<{compiled.MaterialTypeName}>(input);");
             sb.AppendLine("}");

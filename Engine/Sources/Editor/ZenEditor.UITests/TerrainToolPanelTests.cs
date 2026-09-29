@@ -353,6 +353,113 @@ namespace ZenEditor.UITests
             Assert.Contains("選択中のレイヤー: Renamed", Headers(panel.LayerDetails));
         }
 
+        /// <summary>
+        /// 属性 / マテリアルのスタック(§13.20): 塗りモードで、選んだ属性の行(ボリューム → 手描き)を高さのレイヤー行と同じ部品
+        /// (目 = ToggleButton.eye・錠・種類・名前)で出す。目を押すと行のキーで要求が出る。生成物の錠は押せない。
+        /// </summary>
+        [AvaloniaFact]
+        public void View_PaintMode_ShowsAttributeStackRows_WithSameRowParts()
+        {
+            var state = new TerrainToolState();
+            using var panel = new TerrainToolPanelViewModel(new ViewportService(), state, new CommandRegistry(), new UndoRedoHistory());
+            var asset = new TerrainAsset();
+            asset.Patches.Add(new TerrainPatch { PaintSlot = 0 });
+            var attribute = new ZenEditor.Terrain.TerrainAttribute { Name = "Density", Slot = 0 };
+            int paintIndex = ZenEditor.Terrain.TerrainLayerStacks.EnsurePaintRow(asset, attribute.Id, out _);
+            TerrainFieldRow paintRowModel = asset.FieldRows[paintIndex];
+            state.PublishStacks(new[] { (IReadOnlyList<ZenEditor.Terrain.TerrainStackRow>)ZenEditor.Terrain.TerrainLayerStacks.BuildAttributeStack(asset, attribute) },
+                ZenEditor.Terrain.TerrainLayerStacks.BuildMaterialStack(asset));
+            panel.OnStateChanged();
+            var requests = new List<(string, ZenEditor.Terrain.TerrainStackToggle)>();
+            state.StackToggleRequested += (key, what) => requests.Add((key, what));
+            var view = new TerrainToolPanelView { DataContext = panel };
+            var window = new Window { Content = view, Width = 480, Height = 900 };
+            window.Show();
+            panel.SelectModeCommand.Execute("paint");
+            window.UpdateLayout();
+
+            Assert.Equal(new[] { "ボリューム", "手描き" }, panel.AttributeStackRows.Select(r => r.Name));
+            Assert.Equal("レイヤー: Density", panel.AttributeStackTitle);
+            Assert.True(panel.AttributeStackRows[0].IsGenerated);
+            Assert.True(panel.AttributeStackRows[1].IsTarget);
+            Assert.Single(panel.MaterialStackRows); // 編集層なし = 取り込み ID マップだけ
+            TextBlock volumes = view.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == "ボリューム" && t.IsEffectivelyVisible);
+            Grid row = volumes.GetVisualAncestors().OfType<Grid>().First(g => g.Classes.Contains("outlinerRow"));
+            Assert.True(row.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>().Single(b => b.Classes.Contains("eye")).IsEffectivelyVisible);
+            Button lockButton = row.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("lock"));
+            Assert.False(lockButton.IsEffectivelyEnabled); // 生成物は常に手で描けない
+            panel.AttributeStackRows[1].ToggleVisibleCommand.Execute(null);
+            Assert.Equal(new[] { (ZenEditor.Terrain.TerrainLayerStacks.RowKey(paintRowModel.Id), ZenEditor.Terrain.TerrainStackToggle.Visible) }, requests);
+
+            // 状態が更新されたら同じ行を使い回して表示を追従(目を押すたびに行を作り直さない)。
+            TerrainStackRowViewModel paintRow = panel.AttributeStackRows[1];
+            paintRowModel.Visible = false;
+            state.PublishStacks(new[] { (IReadOnlyList<ZenEditor.Terrain.TerrainStackRow>)ZenEditor.Terrain.TerrainLayerStacks.BuildAttributeStack(asset, attribute) },
+                ZenEditor.Terrain.TerrainLayerStacks.BuildMaterialStack(asset));
+            panel.OnStateChanged();
+            Assert.Same(paintRow, panel.AttributeStackRows[1]);
+            Assert.True(paintRow.IsHidden);
+            Assert.True(paintRow.IsBlockedTarget);
+        }
+
+        /// <summary>
+        /// Field の行(TerrainFields.md §3): 行を押す = 選ぶ(詳細パネルに参照元と範囲)。+ / ↑ / 消す は選んだ属性・行への要求になる。
+        /// 「修正を消す」道具 = ブラシの PaintRestore。
+        /// </summary>
+        [AvaloniaFact]
+        public void FieldRows_SelectShowsDetails_AndOpsRequestThroughState()
+        {
+            ZenEditor.Terrain.TerrainAttributes.Override(ZenEditor.Terrain.TerrainAttributeTable.CreateDefault());
+            try
+            {
+                var state = new TerrainToolState();
+                var viewport = new ViewportService();
+                using var panel = new TerrainToolPanelViewModel(viewport, state, new CommandRegistry(), new UndoRedoHistory());
+                ZenEditor.Terrain.TerrainAttribute density = ZenEditor.Terrain.TerrainAttributes.Current.Attributes[0];
+                var asset = new TerrainAsset();
+                var reference = new TerrainFieldRow
+                {
+                    FieldId = density.Id, Kind = TerrainFieldRowKind.Reference, Source = ZenEditor.Terrain.TerrainFieldSources.Slope, InMin = 30, InMax = 45, Name = "急斜面",
+                };
+                asset.InsertFieldRow(-1, reference);
+                state.PublishStacks(new[] { (IReadOnlyList<ZenEditor.Terrain.TerrainStackRow>)ZenEditor.Terrain.TerrainLayerStacks.BuildAttributeStack(asset, density) },
+                    ZenEditor.Terrain.TerrainLayerStacks.BuildMaterialStack(asset));
+                panel.OnStateChanged();
+                var ops = new List<(TerrainFieldRowOp Op, Guid Field, Guid Row, string? Source)>();
+                state.FieldRowOpRequested += (op, field, row, source) => ops.Add((op, field, row, source));
+
+                Assert.False(panel.HasSelectedFieldRow);
+                TerrainStackRowViewModel row = Assert.Single(panel.AttributeStackRows);
+                row.SelectCommand.Execute(null);
+                Assert.True(row.IsSelected);
+                Assert.True(panel.HasSelectedFieldRow);
+                Assert.Contains("選択中の行: 急斜面", Headers(panel.FieldRowDetails));
+                Assert.Contains("入力 最大", Headers(panel.FieldRowDetails));
+
+                panel.AddFieldRowCommand.Execute("height");
+                panel.MoveFieldRowUpCommand.Execute(null);
+                panel.DeleteFieldRowCommand.Execute(null);
+                Assert.Equal(new (TerrainFieldRowOp, Guid, Guid, string?)[]
+                {
+                    (TerrainFieldRowOp.AddReference, density.Id, Guid.Empty, ZenEditor.Terrain.TerrainFieldSources.Height),
+                    (TerrainFieldRowOp.MoveUp, density.Id, reference.Id, null),
+                    (TerrainFieldRowOp.Delete, density.Id, reference.Id, null),
+                }, ops);
+
+                panel.SelectToolCommand.Execute("paint-restore");
+                Assert.True(viewport.TerrainBrush.PaintRestore);
+                panel.OnBrushChanged();
+                Assert.True(panel.IsToolPaintRestore);
+                Assert.False(panel.IsToolPaintAdd);
+                panel.SelectToolCommand.Execute("paint");
+                Assert.False(viewport.TerrainBrush.PaintRestore);
+            }
+            finally
+            {
+                ZenEditor.Terrain.TerrainAttributes.Override(null);
+            }
+        }
+
         [AvaloniaFact]
         public void View_Mounts_WithToolTilesLayersAndBothDetailPanels()
         {
@@ -377,7 +484,7 @@ namespace ZenEditor.UITests
             panel.SelectModeCommand.Execute("paint");
             window.UpdateLayout();
             List<Button> paintTiles = view.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("tool") && b.IsEffectivelyVisible).ToList();
-            Assert.Equal(3, paintTiles.Count); // 選択 / 塗る / 消す
+            Assert.Equal(4, paintTiles.Count); // 選択 / 塗る / 消す / 修正を消す
             Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "塗る" && t.IsEffectivelyVisible);
             panel.SelectModeCommand.Execute("shape");
             window.UpdateLayout();

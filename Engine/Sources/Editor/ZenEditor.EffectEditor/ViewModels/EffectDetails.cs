@@ -342,7 +342,13 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         public Guid RendererId => _rendererId;
 
-        public override string Header => Kind switch { EffectRendererKind.Mesh => "Mesh", EffectRendererKind.Ribbon => "Ribbon", _ => "Sprite" };
+        public override string Header => Kind switch
+        {
+            EffectRendererKind.Mesh => "Mesh",
+            EffectRendererKind.Ribbon => "Ribbon",
+            EffectRendererKind.WaterDisplacement => "Water displacement",
+            _ => "Sprite",
+        };
 
         public override bool IsAlive => Renderer != null;
 
@@ -360,6 +366,15 @@ namespace ZenEditor.EffectEditor.ViewModels
 
         /// <summary>Ribbon: 帯 1 本あたりのテクスチャの繰り返し数。</summary>
         [ObservableProperty] public partial double UvTiles { get; set; }
+
+        /// <summary>WaterDisplacement: 粒の形(盛り上がり / 輪)。</summary>
+        [ObservableProperty] public partial EffectWaterProfile WaterProfile { get; set; }
+
+        /// <summary>WaterDisplacement: 振幅(m。粒の高さ = Color.a × これ)。</summary>
+        [ObservableProperty] public partial double WaterAmplitude { get; set; }
+
+        /// <summary>WaterDisplacement: 泡の濃度(Color.a × これ。負 = 泡を消す)。</summary>
+        [ObservableProperty] public partial double WaterFoam { get; set; }
 
         /// <summary>粒を奥行きで遠い順に描く(Sprite / Mesh)。</summary>
         [ObservableProperty] public partial bool SortByDepth { get; set; }
@@ -393,6 +408,9 @@ namespace ZenEditor.EffectEditor.ViewModels
             MeshId = renderer.Mesh.Value;
             Lighting = renderer.Lighting;
             UvTiles = renderer.RibbonUvTiles;
+            WaterProfile = renderer.WaterProfile;
+            WaterAmplitude = renderer.WaterAmplitude;
+            WaterFoam = renderer.WaterFoam;
             SortByDepth = renderer.SortByDepth;
             SoftFade = renderer.SoftFade;
             SizeScale = renderer.SizeScale;
@@ -431,6 +449,12 @@ namespace ZenEditor.EffectEditor.ViewModels
         partial void OnUvTilesChanged(double value) => Edit(r => r.RibbonUvTiles = (float)Math.Max(0.0, value));
 
         partial void OnSortByDepthChanged(bool value) => Edit(r => r.SortByDepth = value);
+
+        partial void OnWaterProfileChanged(EffectWaterProfile value) => Edit(r => r.WaterProfile = value);
+
+        partial void OnWaterAmplitudeChanged(double value) => Edit(r => r.WaterAmplitude = (float)value);
+
+        partial void OnWaterFoamChanged(double value) => Edit(r => r.WaterFoam = (float)value);
 
         partial void OnMeshIdChanged(AssetId value) =>
             Edit(r => r.Mesh = new ZenEditor.Core.Assets.HardAssetId<ZenEditor.Core.Assets.StaticMeshAsset>(value));

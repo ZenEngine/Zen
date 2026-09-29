@@ -41,6 +41,10 @@ namespace ZenEditor.EffectEditor.Views
                     case EffectRendererDetails renderer:
                     {
                         bool mesh = renderer.Kind == EffectRendererKind.Mesh;
+                        if (renderer.Kind == EffectRendererKind.WaterDisplacement)
+                        {
+                            break; // 水面変位バッファへ描く = マテリアルを使わない
+                        }
                         IDetailCategoryBuilder category = builder.EditCategory(renderer.Header);
                         if (mesh)
                         {

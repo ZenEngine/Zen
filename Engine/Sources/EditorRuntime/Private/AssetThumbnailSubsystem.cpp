@@ -574,7 +574,19 @@ namespace zen
 			const bool environmentSettled{ !_stage->defaultEnvironmentCube.IsValid()
 				|| _stage->framesSinceEnvironmentApplied >= kEnvironmentSettleFrames
 				|| _framesInPhase > kEnvironmentWaitTimeoutFrames };
-			if (_framesInPhase >= warmup && environmentSettled)
+			// テクスチャのピクセルは非同期に読む(表示できるまで材質は既定値)= 読み込み中が残っていれば待つ。
+			// GPU 実体は全シーン共有なので、どのシーンの bridge で聞いても同じ。遅延/失敗しても上限で諦めて撮る。
+			bool texturesSettled{ true };
+			for (PreviewScene* scene : _stage->Scenes())
+			{
+				if (scene != nullptr)
+				{
+					texturesSettled = scene->RenderAttachment().Bridge().PendingTextureCount() == 0
+						|| _framesInPhase > kLoadTimeoutFrames;
+					break;
+				}
+			}
+			if (_framesInPhase >= warmup && environmentSettled && texturesSettled)
 			{
 				renderer->RequestViewportCapture(_stage->viewportId);
 				_phase = Phase::CaptureWait;

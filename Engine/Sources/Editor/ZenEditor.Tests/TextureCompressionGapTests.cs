@@ -321,8 +321,15 @@ namespace ZenEditor.Tests
 
         private static byte[] ReadPixelBulk(string cookedPath)
         {
+            // テクスチャ product のピクセルは mip ごとのチャンク(CAS)。全 mip を mip 0 から連結して返す(旧規約の 1 チャンクと同じ並び)。
             Assert.True(AssetFile.TryReadHeader(cookedPath, out AssetFileHeader header));
-            return AssetFile.ReadBulkChunk(cookedPath, Assert.Single(header.BulkChunks));
+            Assert.NotEmpty(header.BulkChunks);
+            using var pixels = new MemoryStream();
+            foreach (BulkChunkRef chunk in header.BulkChunks)
+            {
+                pixels.Write(AssetFile.ReadBulkChunk(cookedPath, chunk));
+            }
+            return pixels.ToArray();
         }
 
         private string TempPath(string tag)

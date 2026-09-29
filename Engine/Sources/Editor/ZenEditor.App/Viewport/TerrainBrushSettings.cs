@@ -101,20 +101,15 @@ namespace ZenEditor.App.Viewport
         public float PatternScale { get; set; } = 16.0f;
 
         [Category(CategoryName)]
-        [DisplayName("塗り方")]
-        [Description("Weight 属性の塗り方。Add = 足す(Shift で引く)/ Set = 「塗る値」へ寄せる / Max = 「塗る値」より低いところだけ上げる / Min = 高いところだけ下げる")]
-        public TerrainPaintBlend PaintBlend { get; set; } = TerrainPaintBlend.Add;
-
-        [Category(CategoryName)]
         [DisplayName("塗りの蓄積上限")]
-        [Description("1 ストロークの間に同じ場所の値を動かせる上限(0..1 = 0..255 に対応)。0 = 無制限")]
+        [Description("1 ストロークの間に同じ場所で強めてよい上書きの強さ(0..1)。重ね塗りしても強くなり続けない。0 = 無制限")]
         [Min(0)]
         [Max(1)]
         public float PaintBuildup { get; set; }
 
         [Category(CategoryName)]
         [DisplayName("塗る値")]
-        [Description("Id の属性に置くカテゴリ番号(0..255)。Weight の属性では Set / Max / Min の目標値。Shift で 0 に戻す")]
+        [Description("塗るで上書きする値(0..255 = 0..1)。Id の属性ではカテゴリ番号。「消す」(Shift)は 0 で上書き")]
         [Min(0)]
         [Max(255)]
         public int PaintValue { get; set; } = 255;
@@ -135,7 +130,6 @@ namespace ZenEditor.App.Viewport
             MaskPath = state.MaskPath;
             MaskRotation = state.MaskRotation;
             PatternScale = state.PatternScale;
-            PaintBlend = state.PaintBlend;
             PaintBuildup = state.PaintBuildup;
         }
 
@@ -155,7 +149,6 @@ namespace ZenEditor.App.Viewport
             MaskPath = MaskPath ?? string.Empty,
             MaskRotation = System.Math.Clamp(MaskRotation, -360.0f, 360.0f),
             PatternScale = System.Math.Clamp(PatternScale, 0.1f, 4096.0f),
-            PaintBlend = PaintBlend,
             PaintBuildup = System.Math.Clamp(PaintBuildup, 0.0f, 1.0f),
         };
     }

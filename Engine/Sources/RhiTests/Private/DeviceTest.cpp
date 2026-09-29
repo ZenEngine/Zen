@@ -76,6 +76,96 @@ namespace zen::test
 		Device().DestroyHeap(heap);
 	}
 
+	// 用途別内訳: 割当量は用途ごとに分かれ、エイリアス用ヒープ上の Placed は割当量に入らずヒープ量で数えられる。
+	// mip を省いた場合の理論削減量は読み取り専用テクスチャだけに付き、1 段 < 2 段 < 全体。
+	TEST_F(RhiTest, VideoMemoryBreakdownSeparatesCategoriesAndAliasingHeaps)
+	{
+		const rhi::VideoMemoryBreakdown before{ Device().CollectVideoMemoryBreakdown() };
+
+		rhi::TextureCreateDesc readOnlyDesc{};
+		readOnlyDesc.width = 1024;
+		readOnlyDesc.height = 1024;
+		readOnlyDesc.format = rhi::TextureFormat::Bc7Rgba_Unorm;
+		readOnlyDesc.numMipLevels = 11;
+		readOnlyDesc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+		readOnlyDesc.debugName = u8"BreakdownTest.ReadOnly";
+		const rhi::TextureHandle readOnly{ Device().CreateTexture(readOnlyDesc) };
+		ASSERT_TRUE(readOnly.IsValid());
+
+		rhi::TextureCreateDesc targetDesc{};
+		targetDesc.width = 512;
+		targetDesc.height = 512;
+		targetDesc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+		targetDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		targetDesc.debugName = u8"BreakdownTest.Target";
+		const rhi::TextureHandle target{ Device().CreateTexture(targetDesc) };
+		ASSERT_TRUE(target.IsValid());
+
+		const rhi::BufferHandle buffer{ Device().CreateBuffer(rhi::BufferDesc{
+			.sizeInBytes = 1024 * 1024, .usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::GpuOnly,
+			.debugName = u8"BreakdownTest.Buffer" }) };
+		ASSERT_TRUE(buffer.IsValid());
+
+		constexpr uint64_t heapSize{ 4ull * 1024 * 1024 };
+		const rhi::HeapHandle heap{ Device().CreateHeap(heapSize, rhi::ResidencyPriority::High, u8"BreakdownTest.Heap") };
+		ASSERT_TRUE(heap.IsValid());
+		targetDesc.debugName = u8"BreakdownTest.Placed";
+		const rhi::TextureHandle placed{ Device().CreateTexture(targetDesc, heap, 0) };
+		ASSERT_TRUE(placed.IsValid());
+
+		const rhi::VideoMemoryBreakdown after{ Device().CollectVideoMemoryBreakdown(64) };
+		using Category = rhi::VideoMemoryCategory;
+		EXPECT_EQ(after.Category(Category::ReadOnlyTexture).count, before.Category(Category::ReadOnlyTexture).count + 1);
+		EXPECT_EQ(after.Category(Category::GpuWrittenTexture).count, before.Category(Category::GpuWrittenTexture).count + 1)
+			<< "Placed テクスチャを割当量に数えた(エイリアス用ヒープと二重計上になる)";
+		EXPECT_GE(after.Category(Category::Buffer).allocatedBytes, before.Category(Category::Buffer).allocatedBytes + 1024 * 1024);
+		EXPECT_EQ(after.heaps.placedTextureCount, before.heaps.placedTextureCount + 1);
+		EXPECT_EQ(after.heaps.aliasingHeapBytes, before.heaps.aliasingHeapBytes + heapSize);
+		EXPECT_GE(after.heaps.gpuWrittenPoolBlockBytes, after.heaps.gpuWrittenPoolAllocatedBytes);
+		EXPECT_GT(after.heaps.gpuWrittenPoolAllocatedBytes, 0u);
+
+		const auto find = [&after](const char8_t* name) -> const rhi::VideoMemoryTextureEntry*
+			{
+				for (const rhi::VideoMemoryTextureEntry& entry : after.topTextures)
+				{
+					if (entry.name == String{ name })
+					{
+						return &entry;
+					}
+				}
+				return nullptr;
+			};
+		const rhi::VideoMemoryTextureEntry* const readOnlyEntry{ find(u8"BreakdownTest.ReadOnly") };
+		ASSERT_NE(readOnlyEntry, nullptr);
+		EXPECT_EQ(readOnlyEntry->category, Category::ReadOnlyTexture);
+		EXPECT_EQ(readOnlyEntry->numMipLevels, 11u);
+		EXPECT_EQ(readOnlyEntry->format, rhi::TextureFormat::Bc7Rgba_Unorm);
+		// 1024^2 の BC7(1 byte/texel)= mip0 が 1 MB。最上位 mip を省けば mip0 の分(全体の約 3/4)が減る。
+		EXPECT_GT(readOnlyEntry->savingDropOneMip, readOnlyEntry->allocatedBytes / 2);
+		EXPECT_LT(readOnlyEntry->savingDropOneMip, readOnlyEntry->allocatedBytes);
+		EXPECT_GT(readOnlyEntry->savingDropTwoMips, readOnlyEntry->savingDropOneMip);
+		EXPECT_GE(after.readOnlyTextureSavingDropOneMip, readOnlyEntry->savingDropOneMip);
+
+		const rhi::VideoMemoryTextureEntry* const targetEntry{ find(u8"BreakdownTest.Target") };
+		ASSERT_NE(targetEntry, nullptr);
+		EXPECT_EQ(targetEntry->category, Category::GpuWrittenTexture);
+		EXPECT_EQ(targetEntry->savingDropOneMip, 0u) << "RT はストリーミング対象外(削減量を付けない)";
+		EXPECT_EQ(find(u8"BreakdownTest.Placed"), nullptr) << "Placed が上位テクスチャ(割当量)に出た";
+
+		for (size_t index{ 1 }; index < after.topTextures.size(); ++index)
+		{
+			EXPECT_GE(after.topTextures[index - 1].allocatedBytes, after.topTextures[index].allocatedBytes);
+		}
+
+		Device().LogVideoMemoryStatistics(8); // 出力経路の通し確認(クラッシュしない)
+
+		Device().DestroyTexture(placed);
+		Device().DestroyHeap(heap);
+		Device().DestroyBuffer(buffer);
+		Device().DestroyTexture(target);
+		Device().DestroyTexture(readOnly);
+	}
+
 	// BeginFrame 後はビデオメモリ状況(OS 予算・使用量)が確定している。
 	TEST_F(RhiTest, VideoMemoryStatusKnownAfterBeginFrame)
 	{

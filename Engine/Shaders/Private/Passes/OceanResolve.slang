@@ -6,11 +6,11 @@ import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Shading.VisBufferResolve;
 import ZnShaders.Shading.OceanShading;
 
-/** スロット別パラメータブロック(32B。C++ OceanSlotParamsGpu と 1:1)。 */
-public struct OceanSlotParams
+/** スロット別パラメータブロック(32B。C++ WaterSlotParamsGpu と 1:1)。 */
+public struct WaterSlotParams
 {
     public uint slot;
-    public uint paramsSrv;   // ByteAddressBuffer(OceanParamsHeaderGpu + OceanSlotGpu[])
+    public uint paramsSrv;   // ByteAddressBuffer(WaterShadingHeaderGpu + OceanSlotGpu[])
     public uint _pad0;
     public uint _pad1;
     public uint _pad2;
@@ -21,14 +21,14 @@ public struct OceanSlotParams
 
 struct OceanMaterial : IMaterial
 {
-    typedef OceanSlotParams ParameterType;
+    typedef WaterSlotParams ParameterType;
 
     static const bool usesVertexStage = false;
     static const bool usesAlphaTest = false;
 
-    MaterialSurface evalSurface(SurfaceContext ctx, OceanSlotParams params)
+    MaterialSurface evalSurface(SurfaceContext ctx, WaterSlotParams params)
     {
-        const OceanShadingHeader header = LoadOceanHeader(params.paramsSrv);
+        const WaterShadingHeader header = LoadWaterHeader(params.paramsSrv);
         const uint slot = min(params.slot, max(header.slotCount, 1u) - 1u);
         const OceanSlotInfo node = LoadOceanSlot(params.paramsSrv, slot);
 
@@ -36,14 +36,14 @@ struct OceanMaterial : IMaterial
         const float2 undisplaced = float2(node.originX, node.originZ) + ctx.uv0 * node.size;
         const float2 ddxM = ctx.uv0Ddx * node.size;
         const float2 ddyM = ctx.uv0Ddy * node.size;
-        const OceanSurfaceSample s = SampleOceanSurface(header, params.paramsSrv, undisplaced, ddxM, ddyM, header.simResolution);
+        const WaterSurfaceSample s = SampleOceanSurface(header, params.paramsSrv, undisplaced, ddxM, ddyM, header.simResolution);
 
         MaterialSurface surface;
         const float3 deep = float3(header.deepColorR, header.deepColorG, header.deepColorB);
         const float3 foamAlbedo = float3(0.86, 0.9, 0.92);
         surface.baseColor = lerp(deep, foamAlbedo, s.coverage);
         surface.normalWS = normalize(lerp(s.normalWS, float3(0.0, 1.0, 0.0), 0.6 * s.coverage));
-        surface.roughness = OceanEffectiveRoughness(lerp(header.roughness, header.foamRoughness, s.coverage), s.slopeVariance);
+        surface.roughness = WaterEffectiveRoughness(lerp(header.roughness, header.foamRoughness, s.coverage), s.slopeVariance);
         surface.metallic = 0.0;
         surface.emissive = 0.0;
         surface.alpha = 1.0;

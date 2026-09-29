@@ -116,18 +116,8 @@
     <Copy SourceFiles="@(_PythonBundle)" DestinationFiles="@(_PythonBundle->'$(OutDir)Python\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 
-  <!-- サンプルプラグインをビルド順序に含める（成果物は参照しない） -->
-  <ItemGroup>
-    <ProjectReference Include="..\Plugins\ZenEditor.SamplePlugin\ZenEditor.SamplePlugin.csproj" Private="false" ReferenceOutputAssembly="false" />
-  </ItemGroup>
-
-  <!-- ビルド後にサンプルプラグインの DLL を Plugins/ 出力へコピー -->
-  <Target Name="CopySamplePlugin" AfterTargets="Build">
-    <ItemGroup>
-      <_SamplePluginDll Include="..\Plugins\ZenEditor.SamplePlugin\bin\$(Configuration)\$(TargetFramework)\ZenEditor.SamplePlugin.dll" />
-    </ItemGroup>
-    <Copy SourceFiles="@(_SamplePluginDll)" DestinationFolder="$(OutDir)Plugins" SkipUnchangedFiles="true" Condition="Exists('%(_SamplePluginDll.Identity)')" />
-  </Target>
+  <!-- プラグインの Editor モジュールは参照しない・コピーしない。ZenEditor.slnx がビルドし(出力 = Engine/Plugins/<Plugin>/Binaries/Editor/)、
+       起動時に解決結果(ResolvedPlugins.json)で有効なものだけを読む(Docs/Design/Plugins.md §5)。 -->
 
   <ItemGroup>
     <Using Include="ZenEditor.Primitives" />

@@ -1,4 +1,5 @@
 #include <ZnCore/Modules/ModuleManager.h>
+#include <ZnCore/Misc/Unattended.h>
 
 #include <gtest/gtest.h>
 
@@ -7,6 +8,8 @@ ZEN_IMPLEMENT_APPLICATION(PlacementCookTests)
 
 int main(int argc, char** argv)
 {
+	// テストは常に無人実行: assert/abort/クラッシュで窓を出さず、失敗として終わる(Unattended.h)。
+	zen::EnableUnattendedMode();
 	::testing::InitGoogleTest(&argc, argv);
 	return RUN_ALL_TESTS();
 }

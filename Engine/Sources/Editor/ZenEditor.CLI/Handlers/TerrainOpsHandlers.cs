@@ -179,6 +179,58 @@ namespace ZenEditor.CLI.Handlers
         }
     }
 
+    /// <summary>terrain.field-rows(Field のスタックの行。TerrainFields.md §3)。</summary>
+    internal sealed class TerrainFieldRowsHandler(IContentMount mount, AssetSerializer serializer) : IOperationHandler<TerrainFieldRowsRequest, TerrainFieldRowsResponse>
+    {
+        public Task<TerrainFieldRowsResponse> HandleAsync(TerrainFieldRowsRequest request, OperationContext context)
+        {
+            (TerrainAsset asset, string real, AssetFileHeader header) = TerrainOpsFiles.Read(mount, serializer, request.AssetPath);
+            List<string> changed = TerrainFieldRowsEdit.Apply(asset, request);
+            bool saved = false;
+            if (changed.Count > 0 && !request.NoSave)
+            {
+                TerrainOpsFiles.Write(serializer, asset, real, header);
+                saved = true;
+            }
+            return Task.FromResult(new TerrainFieldRowsResponse(request.AssetPath, TerrainFieldRowsEdit.List(asset, request.Attribute), changed, saved, "headless"));
+        }
+    }
+
+    /// <summary>terrain.field-rows の編集部(headless / エディタ共通 = TerrainFieldRowOps の例外変換)。</summary>
+    internal static class TerrainFieldRowsEdit
+    {
+        public static List<string> Apply(TerrainAsset asset, TerrainFieldRowsRequest request)
+        {
+            try
+            {
+                return TerrainFieldRowOps.Apply(asset, TerrainAttributes.Current, new TerrainFieldRowOps.Edit(
+                    request.Attribute, request.AddPaint, request.AddReference, request.Set, request.Visible, request.Locked, request.Rename,
+                    request.InMin, request.InMax, request.OutMin, request.OutMax, request.Remove, request.MoveUp, request.MoveDown));
+            }
+            catch (InvalidOperationException e)
+            {
+                throw new OperationException(e.Message, OperationExitCode.InvalidArguments) { Hint = "Run terrain.field-rows <asset> without options to list the rows and ids." };
+            }
+        }
+
+        public static IReadOnlyList<TerrainFieldRowDto> List(TerrainAsset asset, string? attribute)
+        {
+            try
+            {
+                var list = new List<TerrainFieldRowDto>();
+                foreach (TerrainFieldRowOps.RowDto r in TerrainFieldRowOps.List(asset, TerrainAttributes.Current, attribute))
+                {
+                    list.Add(new TerrainFieldRowDto(r.Id, r.Field, r.Kind, r.Name, r.Visible, r.Locked, r.Source, r.InMin, r.InMax, r.OutMin, r.OutMax, r.Order));
+                }
+                return list;
+            }
+            catch (InvalidOperationException e)
+            {
+                throw new OperationException(e.Message, OperationExitCode.InvalidArguments);
+            }
+        }
+    }
+
     /// <summary>terrain.layers の編集部(headless / エディタ共通 = TerrainOps.EditLayers の例外変換)。</summary>
     internal static class TerrainLayersEdit
     {
@@ -235,7 +287,7 @@ namespace ZenEditor.CLI.Handlers
             {
                 throw new OperationException($"terrain cook failed (code {code})") { Hint = "See the diagnostics; the asset may lack a heightmap." };
             }
-            List<TerrainOps.SampleResult> samples = TerrainOps.Sample(asset, TerrainAttributes.Current, cooked, points, tx, ty, tz);
+            List<TerrainOps.SampleResult> samples = TerrainOps.Sample(asset, TerrainAttributes.Current, real, cooked, points, tx, ty, tz);
             var dtos = new List<TerrainSampleDto>();
             foreach (TerrainOps.SampleResult s in samples)
             {

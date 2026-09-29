@@ -81,7 +81,8 @@ namespace zen
 		// 1 コンポーネントの上限本数(GPU 予約スロット数の安全弁。カメラ追従格子ではカメラ近傍の本数)。
 		ZNPROPERTY() int32_t _maxInstances{ 4096 };
 		// 密度マップ(R = 採用確率 0..1。散布正方 [中心±半径]² に貼る。無ければ一様)。
-		ZNPROPERTY() TResourcePtr<ResTexture> _densityMap{ nullptr };
+		// 密度マップは植生の配置シェーダがクランプを通らずに全 mip を読む = 依存解決の時点で全 mip の常駐を求める。
+		ZNPROPERTY(FullMipResidency) TResourcePtr<ResTexture> _densityMap{ nullptr };
 		// カメラからこの距離(m)を超えた個体は置かない(0 = 無制限)。内側 FadeWidth でディザフェード。
 		ZNPROPERTY() float _cullDistance{ 0.0f };
 		ZNPROPERTY() float _fadeWidth{ 10.0f };

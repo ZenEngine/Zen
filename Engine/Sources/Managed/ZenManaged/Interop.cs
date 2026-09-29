@@ -10,7 +10,9 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 35; // v35: ブレンドスペース(AnimPlayBlendSpace / AnimSetBlendParameter)。
+    public const int Version = 37; // v37: 画面フェード + カメラの見え方の先読み(ScreenFadeOut / ScreenFadeIn / ScreenGetFade / CameraPrefetchTarget / CameraGetPrefetchState / CameraCancelPrefetch)。
+    // v36: ユーザー設定(SetCVar / GetCVarSetBy / SetWindowMode・ConfigureUserSettings / QueryBootSettings / OnMainWindowCreated)。
+    // v35: ブレンドスペース(AnimPlayBlendSpace / AnimSetBlendParameter)。
     // v34: v34: simulation tick(FrameContext.Tick)+ GetGameSeed / CollectEntities / GetEntityStableKey / GetSpawnSerial
 }
 
@@ -178,6 +180,27 @@ internal unsafe struct NativeApiTable
     // v35: ブレンドスペース(Docs/Design/AnimBlendSpace.md §5)。
     public delegate* unmanaged<ulong, ulong, ulong, float, int, float, float, int, ulong> AnimPlayBlendSpace; // (entity, low, high, parameter, loop, rate, fade, priority) → handle
     public delegate* unmanaged<ulong, float, void> AnimSetBlendParameter;                                     // (handle, value)
+    // v36: ユーザー設定(Docs/Design/UserSettings.md §4)。
+    public delegate* unmanaged<byte*, byte*, int> SetCVar;          // (nameUtf8, valueUtf8) → 1 設定 / 0 より強い設定元で固定 / -1 無い(設定元 UserSettings)
+    public delegate* unmanaged<byte*, int> GetCVarSetBy;            // (nameUtf8) → 設定元(-1 無い / 0 Constructor / 1 Config / 2 UserSettings / 3 CommandLine / 4 Console)
+    public delegate* unmanaged<int, int, int, int> SetWindowMode;   // (mode 0=Windowed 1=Borderless, width, height) → 1 変えた / 0 できない
+    // v37: 画面フェード(暗転 / 暗転明け)とカメラの見え方の先読み(VideoMemoryBudget.md §8.2 段階 5)。
+    public delegate* unmanaged<int, float, int> ScreenFadeOut;                  // (view, seconds) → 結線あり
+    public delegate* unmanaged<int, float, int, float, int> ScreenFadeIn;       // (view, seconds, waitForTextures, maxWaitSeconds) → 結線あり
+    public delegate* unmanaged<int, float*, int*, int> ScreenGetFade;           // (view, outAlpha, outPhase) → 結線あり
+    public delegate* unmanaged<int, ulong, float, uint> CameraPrefetchTarget;   // (view, entity, maxWaitSeconds) → チケット(0 = 出せない)
+    public delegate* unmanaged<uint, int> CameraGetPrefetchState;               // (ticket) → CameraPrefetchState
+    public delegate* unmanaged<uint, void> CameraCancelPrefetch;                // (ticket)
+}
+
+/// <summary>起動時の窓の作り方(C++ ScriptBootSettings とレイアウト完全一致。v36)。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct BootSettings
+{
+    public int WindowMode; // 0=Windowed 1=Borderless
+    public int Width;
+    public int Height;
+    public int Reserved;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -223,6 +246,11 @@ internal unsafe struct ManagedApiTable
     public delegate* unmanaged<void> EndAttachBatch;
     // v34: ランタイム operation(GameVerificationLoop.md §7.1)。(requestId, nameUtf8, paramsJsonUtf8) → 1 受け付けた / 0 無い名前。
     public delegate* unmanaged<ulong, byte*, byte*, int> RuntimeOperation;
+    // v36: ユーザー設定。ConfigureUserSettings(pathUtf8 or null, flags bit0 = エンジンへ反映)は Boot の直後・ゲームのアセンブリの前に 1 回。
+    // QueryBootSettings は窓を作る前(1 = 設定の値を使う / 0 = 既定の作り方)。OnMainWindowCreated で実行中の窓の変更を許す。
+    public delegate* unmanaged<byte*, int, void> ConfigureUserSettings;
+    public delegate* unmanaged<BootSettings*, int> QueryBootSettings;
+    public delegate* unmanaged<void> OnMainWindowCreated;
 }
 
 /// <summary>native 関数表の保持と、managed から使いやすい形のラッパ。</summary>

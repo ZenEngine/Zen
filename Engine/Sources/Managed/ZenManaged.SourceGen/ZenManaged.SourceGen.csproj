@@ -11,8 +11,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-    <!-- RS2008(リリース追跡ファイル)は社内 generator では運用しない -->
-    <NoWarn>$(NoWarn);RS2008</NoWarn>
+    <!-- RS2008(リリース追跡ファイル)は社内 generator では運用しない。RS1032(英語の文の形の規則)は日本語の文面に合わない -->
+    <NoWarn>$(NoWarn);RS2008;RS1032</NoWarn>
     <OutDir>$(MSBuildThisFileDirectory)..\..\..\binaries\managed\analyzers\</OutDir>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>

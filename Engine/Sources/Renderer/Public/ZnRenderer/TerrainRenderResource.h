@@ -296,6 +296,13 @@ namespace zen
 			return slot < kTerrainRenderWorldDataSlotCount ? _layerArrays[slot] : rhi::TextureHandle{};
 		}
 		[[nodiscard]] uint32_t LayerTableSrv() const noexcept { return _layerTableSrv; }
+		/**
+		* 層のテクスチャ SRV を書き換える(テクスチャが後から表示できるようになった / 世代が替わった)。層テーブルの 1 行だけを
+		* アップロードする。変化が無ければ何もしない。true = 書き換えた。
+		*/
+		bool SetLayerTextures(GpuUploadManager& uploads, uint32_t layer, uint32_t albedoSrv, uint32_t normalSrv, uint32_t armSrv);
+		/** 層の今のテクスチャ SRV(範囲外 = 全て無効)。 */
+		void GetLayerTextures(uint32_t layer, uint32_t& outAlbedoSrv, uint32_t& outNormalSrv, uint32_t& outArmSrv) const noexcept;
 		[[nodiscard]] uint32_t LayerCount() const noexcept { return _layerCount; }
 		/** 地表テーブル(ノード数 × 16B raw。行の書き込みは TerrainFeature が GpuUploadManager 経由で行う)。 */
 		[[nodiscard]] rhi::BufferHandle SurfaceTable() const noexcept { return _surfaceTable; }
@@ -318,6 +325,7 @@ namespace zen
 		std::vector<StaticMeshRenderResource> _topology{};         // 所有(view.sharedTopology が空のとき)
 		Span<const StaticMeshRenderResource> _sharedTopology{};   // 非所有(RenderTerrainSystem の共有トポロジ。寿命は所有者が保証)
 		rhi::BufferHandle _layerTable{};
+		std::vector<TerrainLayerGpu> _layerRows{}; // 層テーブルの CPU 側の写し(SetLayerTextures が 1 行ずつ書き直す)
 		uint32_t _layerTableSrv{ 0xFFFFFFFFu };
 		rhi::BufferHandle _surfaceTable{};
 		uint32_t _surfaceTableSrv{ 0xFFFFFFFFu };

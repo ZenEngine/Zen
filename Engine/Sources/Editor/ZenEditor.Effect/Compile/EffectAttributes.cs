@@ -96,7 +96,7 @@ namespace ZenEditor.Effect.Compile
             var list = new List<string> { Position, Color, Size, SpriteRotation };
             List<EffectRenderer> active = part.Renderers.Where(r => r.Enabled).ToList();
             if (active.Any(r => r.Kind == EffectRendererKind.Sprite ? r.Facing == EffectSpriteFacing.Velocity
-                : r.Orientation == EffectMeshOrientation.Velocity))
+                : r.Kind == EffectRendererKind.Mesh && r.Orientation == EffectMeshOrientation.Velocity))
             {
                 list.Add(Velocity);
             }

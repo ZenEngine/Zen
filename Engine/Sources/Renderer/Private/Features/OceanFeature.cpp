@@ -29,7 +29,7 @@ namespace zen
 
 		constexpr uint64_t kNodeVertexBufferBytes{
 			kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(OceanFeature::kNodeVertexCount) * kPackedMeshVertexStride };
-		constexpr uint64_t kParamsBufferBytes{ sizeof(OceanParamsHeaderGpu) + sizeof(OceanSlotGpu) * OceanFeature::kSlotCapacity };
+		constexpr uint64_t kParamsBufferBytes{ sizeof(WaterShadingHeaderGpu) + sizeof(OceanSlotGpu) * OceanFeature::kSlotCapacity };
 		/** スロットブロックの magic('OCEA')。WaterMaterial.slang の kOceanSlotMagic と一致。 */
 		constexpr uint32_t kOceanSlotMagic{ 0x4145434Fu };
 		/** スカートの頂点生成に渡す LOD(mip が必ず最終段へクランプされる大きな値)。 */
@@ -105,7 +105,7 @@ namespace zen
 		_slotParamOffsets.reserve(kSlotCapacity);
 		for (uint32_t slotIndex{ 0 }; slotIndex < kSlotCapacity; ++slotIndex)
 		{
-			OceanSlotParamsGpu params{};
+			WaterSlotParamsGpu params{};
 			params.slot = slotIndex;
 			params.paramsSrv = _paramsSrv;
 			params.magic = kOceanSlotMagic;
@@ -747,7 +747,7 @@ namespace zen
 	{
 		// 設定 + スロット表(グラフごとに upload。forward PS が bindless で読む。SRV は全て永続)。
 		std::byte bytes[kParamsBufferBytes]{};
-		OceanParamsHeaderGpu header{};
+		WaterShadingHeaderGpu header{};
 		const OceanSimulationSettings& sim{ _simulation->Settings() };
 		header.derivsSrv0 = _simulation->DerivsSrv(0);
 		header.derivsSrv1 = _simulation->DerivsSrv(1);
@@ -829,7 +829,7 @@ namespace zen
 				slot.originX = static_cast<float>(node.key.gridX) * size;
 				slot.originZ = static_cast<float>(node.key.gridZ) * size;
 				slot.size = size;
-				std::memcpy(bytes + sizeof(OceanParamsHeaderGpu) + static_cast<size_t>(node.slot) * sizeof(OceanSlotGpu), &slot, sizeof(slot));
+				std::memcpy(bytes + sizeof(WaterShadingHeaderGpu) + static_cast<size_t>(node.slot) * sizeof(OceanSlotGpu), &slot, sizeof(slot));
 			}
 		}
 		if (_skirtSlot < _slots.size())
@@ -838,7 +838,7 @@ namespace zen
 			slot.originX = _skirtOriginX;
 			slot.originZ = _skirtOriginZ;
 			slot.size = NodeSizeMeters(kLodCount - 1) * kSkirtRootMultiple;
-			std::memcpy(bytes + sizeof(OceanParamsHeaderGpu) + static_cast<size_t>(_skirtSlot) * sizeof(OceanSlotGpu), &slot, sizeof(slot));
+			std::memcpy(bytes + sizeof(WaterShadingHeaderGpu) + static_cast<size_t>(_skirtSlot) * sizeof(OceanSlotGpu), &slot, sizeof(slot));
 		}
 		std::memcpy(bytes, &header, sizeof(header));
 		_uploads.UploadBuffer(_paramsBuffer, 0, Span<const std::byte>{ bytes, sizeof(bytes) });

@@ -165,4 +165,31 @@ namespace ZenEditor.Operations.Contracts
     {
         public string Summary => $"Opened {AssetPath} ({AssetType ?? "unknown type"}, {AssetId}).";
     }
+
+    /// <summary>
+    /// <c>zen cas.gc [--dir &lt;productDir&gt;] [--grace-minutes N] [--dry-run]</c> — CAS の参照されなくなった blob を回収する
+    /// (参照 = 同じディレクトリのアセット・記録が指す実体・生きているプロセスのピン・猶予より新しい blob。AssetCasGarbageCollector)。
+    /// </summary>
+    [Operation("cas.gc", Description = "Delete CAS blobs no longer referenced by assets, cook records or live runtime pins",
+        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+    public sealed record CasGcRequest : IOperationRequest<CasGcResponse>
+    {
+        [Option("dir", Description = "Product directory whose cas/ is collected (default: the project's Intermediate/Cooked)")]
+        public string? Directory { get; init; }
+
+        [Option("grace-minutes", Description = "Keep unreferenced blobs newer than this (default 10)")]
+        public int GraceMinutes { get; init; } = 10;
+
+        [Option("dry-run", Description = "Count only; delete nothing")]
+        public bool DryRun { get; init; }
+    }
+
+    public sealed record CasGcResponse(
+        string Directory, bool DryRun, int Blobs, int Referenced, int Pinned, int KeptRecent, int Deleted, long DeletedBytes,
+        int LivePinJournals, int StalePinsRemoved, int PinsRead) : IHasSummary
+    {
+        public string Summary => $"{(DryRun ? "Would delete" : "Deleted")} {Deleted}/{Blobs} blob(s) ({DeletedBytes / (1024.0 * 1024.0):F1} MB) in {Directory}: "
+            + $"kept {Referenced} referenced, {Pinned} pinned-only by {LivePinJournals} live process journal(s) ({PinsRead} pins read), {KeptRecent} within grace; "
+            + $"{StalePinsRemoved} stale pin journal(s)";
+    }
 }

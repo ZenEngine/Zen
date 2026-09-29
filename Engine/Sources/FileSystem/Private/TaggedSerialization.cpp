@@ -8,7 +8,7 @@
 *   StructBlock := fieldCount:u32, Field[fieldCount]
 *   Field       := fieldId:u32, kind:u8, (kind==Vectorのとき elementKind:u8), payloadSize:u32, payload
 *   payload:
-*     プリミティブ → 生バイト(サイズ = kindのサイズ)
+*     プリミティブ → 生バイト(サイズ = kindのサイズ。Enum は下層整数のサイズ)
 *     String       → バイト列(長さ = payloadSize)
 *     Struct       → StructBlock(再帰)
 *     Vector       → count:u32 + 要素列(プリミティブは一括 / Stringはu32長+バイト列 / StructはStructBlock)
@@ -22,6 +22,19 @@ namespace zen
 		//------------------------------------------------------------------
 		// 書き込み
 		//------------------------------------------------------------------
+
+		/**
+		* プリミティブの payload のバイト数。enum は下層整数として書く(StructuredArchive と同じ扱い)。
+		* enum の kind のサイズは 0 なので、下層を見ないと値が落ちる(cooked の enum が既定値へ戻っていた)。
+		*/
+		[[nodiscard]] uint32_t GetPrimitivePayloadSize(const ReflectedTypeDesc& type) noexcept
+		{
+			if (type.kind == ReflectedKind::Enum)
+			{
+				return type.structType != nullptr ? GetReflectedKindSize(type.structType->GetUnderlyingKind()) : 0;
+			}
+			return GetReflectedKindSize(type.kind);
+		}
 
 		void WriteU32(BinaryWriter& writer, uint32_t value)
 		{
@@ -136,7 +149,7 @@ namespace zen
 					writer.SerializeBytes(&value, sizeof(value));
 					break;
 				}
-				writer.SerializeBytes(fieldAddress, GetReflectedKindSize(field.type.kind));
+				writer.SerializeBytes(fieldAddress, GetPrimitivePayloadSize(field.type));
 				break;
 			}
 		}
@@ -356,7 +369,7 @@ namespace zen
 					}
 					return !reader.HasError();
 				}
-				reader.SerializeBytes(fieldAddress, GetReflectedKindSize(field.type.kind));
+				reader.SerializeBytes(fieldAddress, GetPrimitivePayloadSize(field.type));
 				return !reader.HasError();
 			}
 		}
@@ -387,13 +400,15 @@ namespace zen
 				const ReflectedField* field{ type.FindFieldInHierarchy(fieldId) };
 
 				// 未知のフィールド、型が変わったフィールド、Transient化されたフィールドはスキップ(スキーマ進化)。
+				// enum は下層整数のサイズと一致するときだけ読む(下層の型が変わった・修正前の 0 バイトの enum は既定値のまま)。
 				const bool matches{ field != nullptr
 					&& !field->IsTransient()
 					&& field->type.kind == kind
 					&& (kind != ReflectedKind::Vector || field->element.kind == elementKind)
 					&& (GetReflectedKindSize(kind) == 0 || GetReflectedKindSize(kind) == payloadSize)
 					&& (kind != ReflectedKind::EntityRef || payloadSize == kEntityRefWireSize)
-					&& (kind != ReflectedKind::ComponentRef || payloadSize == kComponentRefWireSize) };
+					&& (kind != ReflectedKind::ComponentRef || payloadSize == kComponentRefWireSize)
+					&& (kind != ReflectedKind::Enum || payloadSize == GetPrimitivePayloadSize(field->type)) };
 				if (!matches)
 				{
 					reader.Skip(payloadSize);

@@ -2,9 +2,15 @@
 #include <ZnCore/Misc/Paths.h>
 
 #include <ZnCore/Hal/PlatformProcess.h>
+#include <ZnCore/Strings/StringCast.h>
 
+#include <cstdlib>
 #include <mutex>
 #include <optional>
+#include <vector>
+#if defined(_WIN32)
+#include <ZnCore/Windows/WindowsWrapper.h> // GetEnvironmentVariableW(%LOCALAPPDATA%)
+#endif
 
 namespace zen::Paths
 {
@@ -119,6 +125,35 @@ namespace zen::Paths
 	Path ProjectSavedDirectory()
 	{
 		return PathOps::Combine(ProjectDirectory(), u8"Saved");
+	}
+
+	Path UserDataDirectory()
+	{
+		const Path projectName{ PathOps::Filename(ProjectDirectory()) };
+#if defined(_WIN32)
+		std::vector<wchar_t> buffer(512);
+		const DWORD length{ ::GetEnvironmentVariableW(L"LOCALAPPDATA", buffer.data(), static_cast<DWORD>(buffer.size())) };
+		if (length > 0 && length < buffer.size())
+		{
+			const TStringCast<char8_t> utf8{ StrCast<char8_t>(std::wstring_view{ buffer.data(), length }) };
+			if (utf8.IsValid())
+			{
+				return PathOps::Combine(PathOps::Combine(PathOps::Normalize(utf8.View()), u8"Zen"), projectName);
+			}
+		}
+#else
+		const char* const dataHome{ std::getenv("XDG_DATA_HOME") };
+		const char* const home{ std::getenv("HOME") };
+		if (dataHome != nullptr && dataHome[0] != '\0')
+		{
+			return PathOps::Combine(PathOps::Combine(Path{ reinterpret_cast<const char8_t*>(dataHome) }, u8"Zen"), projectName);
+		}
+		if (home != nullptr && home[0] != '\0')
+		{
+			return PathOps::Combine(PathOps::Combine(Path{ reinterpret_cast<const char8_t*>(home) }, u8".local/share/Zen"), projectName);
+		}
+#endif
+		return PathOps::Combine(ProjectSavedDirectory(), u8"User");
 	}
 
 	void SetEngineDirectory(PathView directory)

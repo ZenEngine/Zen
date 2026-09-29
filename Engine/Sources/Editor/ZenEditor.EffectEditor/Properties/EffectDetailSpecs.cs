@@ -88,9 +88,23 @@ namespace ZenEditor.EffectEditor.Properties
                     classId = ClassIds.Renderer;
                     bool mesh = renderer.Kind == EffectRendererKind.Mesh;
                     bool ribbon = renderer.Kind == EffectRendererKind.Ribbon;
-                    title = mesh ? "Mesh" : ribbon ? "Ribbon" : "Sprite";
+                    title = renderer.Header;
                     string category = title;
                     AddBool(fields, target, "enabled", "Enabled", category, () => renderer.Enabled, v => renderer.Enabled = v);
+                    if (renderer.Kind == EffectRendererKind.WaterDisplacement)
+                    {
+                        // 水面変位(River.md §11): 画面には描かない = マテリアル・ライティング・ソートは無い。
+                        AddEnum<EffectWaterProfile>(fields, target, "waterProfile", "Profile", category, () => renderer.WaterProfile,
+                            v => renderer.WaterProfile = v); // Bump = 滑らかな丘(航跡)/ Ring = 波頭+内側の谷(Size を時間で広げる = 波紋)
+                        AddFloat(fields, target, "waterAmplitude", "Amplitude (m)", category, () => renderer.WaterAmplitude, v => renderer.WaterAmplitude = v,
+                            uiMax: 0.3, tip: "Height of one particle = Color.a × this (negative = dent). Displaces the water surface near the camera");
+                        AddFloat(fields, target, "waterFoam", "Foam", category, () => renderer.WaterFoam, v => renderer.WaterFoam = v,
+                            uiMax: 1, tip: "Foam added by one particle = Color.a × this (whitecaps on the crest / wake). Negative pushes foam away. 0 = none");
+                        AddFloat(fields, target, "sizeScale", "Radius scale", category, () => renderer.SizeScale, v => renderer.SizeScale = v,
+                            min: 0, uiMax: 4, tip: "Radius = particle Size.x × this / 2");
+                        shape = title;
+                        break;
+                    }
                     AddEnum<EffectLightingMode>(fields, target, "lighting", "Lighting", category, () => renderer.Lighting, v => renderer.Lighting = v);
                     if (!ribbon)
                     {

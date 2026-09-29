@@ -10,7 +10,7 @@ struct TonemapPassConstants
     uint exposureBufferIndex;  // 自動露出状態バッファ(AutoExposure.slang)の SRV。0xFFFFFFFF = マニュアル
     uint tonemapOperator;      // 1=GT(Uchimura) 2=ACES 2.0(r.Tonemap の値そのまま)
     uint acesParamsIndex;      // ACES 2.0 パラメータ raw バッファ(Aces2OutputTransform が生成)の SRV
-    uint pad0;
+    float screenFade;          // 画面フェード(0 = そのまま / 1 = 黒。暗転・暗転明け = RenderViewSettings::screenFade)
     uint pad1;
     uint pad2;
 };
@@ -93,6 +93,7 @@ float4 PsTonemap(FullscreenVsOut input) : SV_Target0
         display = saturate(TonemapGT(hdr)); // GT(Uchimura)フォールバック
     }
     // FinalColor の契約 = LDR・sRGB 符号化・**α 未使用**(後段の FXAA は luma を自前計算する。旧: α に luma を事前計算)。
-    const float3 srgb = LinearToSrgb(display);
+    // 画面フェード(暗転): 表示値を黒へ寄せる(トーンマップ後 = 露出・色に依らず 1 で完全な黒)。
+    const float3 srgb = LinearToSrgb(display) * (1.0 - saturate(gTonemapConstants.screenFade));
     return float4(srgb, 1.0);
 }

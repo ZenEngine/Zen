@@ -19,6 +19,8 @@
 #include <Passes/EffectLighting.CsEffectLightParticles.g.h> // gEffectLightingCB(粒ごとの照明)
 #include "../Translucency/TranslucentPass.h" // TranslucentLightingInputs / 照明資源の宣言と充填
 #include <Passes/EffectSprite.VsEffectSprite.g.h>
+#include <Passes/WaterDisplacement.VsWaterDisplacement.g.h>
+#include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderer/MaterialSystem.h> // BufferSrvIndex(粒をマテリアルで描くときの b0)
 #include <ZnRenderer/StaticMeshRenderResource.h> // Mesh Renderer のメッシュ
 
@@ -59,6 +61,8 @@ namespace zen
 		constexpr uint32_t kMaxMeshDraws{ 4 };
 		[[nodiscard]] constexpr uint64_t ArgsMeshDrawOffset(const uint32_t slot) { return (16ull + slot * 8ull) * 4ull; }
 		constexpr uint32_t kRendererKindMesh{ 1 };
+		constexpr uint32_t kRendererKindWaterDisplacement{ 3 };
+		using WaterDisplacementConstants = generated::targets::windows_dx12::gWaterDisplacementCB;
 		constexpr uint32_t kNoTexture{ 0xFFFFFFFFu };
 
 		// 描画(半透明パス)が読む状態。シミュレーションの最後にこの状態へ揃え、グラフ終端の状態にもする。
@@ -265,6 +269,28 @@ namespace zen
 		desc.raster.cullMode = rhi::CullMode::None;
 		desc.debugName = u8"EffectRibbonPipeline";
 		_ribbonPipeline = psoCache.GetOrCreate(desc);
+
+		// 水面変位パーティクル(River.md §11): R16G16F(高さ・泡)へ加算。深度なし・両面。
+		{
+			rhi::GraphicsPipelineDesc waterDesc{};
+			waterDesc.vertexShader = shaders.GetBytecode("Passes.WaterDisplacement", "VsWaterDisplacement");
+			waterDesc.pixelShader = shaders.GetBytecode("Passes.WaterDisplacement", "PsWaterDisplacement");
+			waterDesc.topology = rhi::PrimitiveTopology::TriangleList;
+			waterDesc.raster.cullMode = rhi::CullMode::None;
+			waterDesc.depthStencil.depthTestEnable = false;
+			waterDesc.depthStencil.depthWriteEnable = false;
+			waterDesc.numColorTargets = 1;
+			waterDesc.colorFormats[0] = rhi::TextureFormat::R16G16_Float;
+			waterDesc.blend[0].blendEnable = true;
+			waterDesc.blend[0].srcColor = rhi::BlendFactor::One;
+			waterDesc.blend[0].dstColor = rhi::BlendFactor::One;
+			waterDesc.blend[0].colorOp = rhi::BlendOp::Add;
+			waterDesc.blend[0].srcAlpha = rhi::BlendFactor::One;
+			waterDesc.blend[0].dstAlpha = rhi::BlendFactor::One;
+			waterDesc.blend[0].alphaOp = rhi::BlendOp::Add;
+			waterDesc.debugName = u8"EffectWaterDisplacementPipeline";
+			_waterDisplacementPipeline = psoCache.GetOrCreate(waterDesc);
+		}
 	}
 
 	EffectFeature::~EffectFeature()
@@ -1325,6 +1351,103 @@ namespace zen
 		_viewExposures.push_back(ViewExposure{ viewId, exposureStateSrv, manualExposure });
 	}
 
+	bool EffectFeature::HasWaterDisplacement() const noexcept
+	{
+		for (const std::unique_ptr<EffectEntry>& entry : _entries)
+		{
+			if (!entry || !entry->simulated)
+			{
+				continue;
+			}
+			for (const EffectRendererDesc& renderer : entry->renderers)
+			{
+				if (renderer.kind == kRendererKindWaterDisplacement)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	void EffectFeature::AddWaterDisplacementPass(RenderGraph& graph, const RGTextureHandle target, const WaterDisplacementWindow& window)
+	{
+		struct Draw final
+		{
+			WaterDisplacementConstants constants;
+			rhi::BufferHandle args;
+		};
+		size_t count{ 0 };
+		for (const std::unique_ptr<EffectEntry>& entry : _entries)
+		{
+			if (!entry || !entry->simulated)
+			{
+				continue;
+			}
+			for (const EffectRendererDesc& renderer : entry->renderers)
+			{
+				count += renderer.kind == kRendererKindWaterDisplacement ? 1u : 0u;
+			}
+		}
+		Span<Draw> draws{ graph.AllocateFrameArray<Draw>(count) };
+		size_t used{ 0 };
+		for (const std::unique_ptr<EffectEntry>& entryPtr : _entries)
+		{
+			if (!entryPtr || !entryPtr->simulated)
+			{
+				continue;
+			}
+			const EffectEntry& entry{ *entryPtr };
+			for (const EffectRendererDesc& renderer : entry.renderers)
+			{
+				if (renderer.kind != kRendererKindWaterDisplacement || renderer.part >= entry.parts.size()
+					|| (renderer.part < _hiddenParts.size() && _hiddenParts[renderer.part] != 0))
+				{
+					continue;
+				}
+				const EffectPartGpu& part{ entry.parts[renderer.part] };
+				Draw& draw{ draws[used++] };
+				draw = Draw{};
+				draw.constants.displayBuffer = part.displaySrv;
+				draw.constants.positionOffset = part.layout.displayPosition;
+				draw.constants.colorOffset = part.layout.displayColor;
+				draw.constants.sizeOffset = part.layout.displaySize;
+				draw.constants.windowOriginX = window.originX;
+				draw.constants.windowOriginZ = window.originZ;
+				draw.constants.windowInvSize = 1.0f / (std::max)(window.sizeMeters, 1.0e-3f);
+				draw.constants.sizeScale = renderer.sizeScale;
+				draw.constants.amplitudeScale = renderer.uvTiles;
+				draw.constants.profile = renderer.facing;
+				draw.constants.foamScale = renderer.waterFoam;
+				draw.args = part.args;
+			}
+		}
+		struct PassData final
+		{
+			RGTextureHandle target{};
+		};
+		(void)graph.AddRasterPass<PassData>(u8"WaterDisplacement",
+			[&](RasterPassBuilder& builder, PassData& data)
+			{
+				data.target = builder.UseColorTarget(graph.CreateRTV(target), rhi::RenderTargetAction::Clear_Store);
+				builder.SideEffect(); // 読み手は次のフレームの水パス(グラフ外)
+			},
+			[device = &_device, pipeline = _waterDisplacementPipeline, draws = Span<const Draw>{ draws.data(), used }](
+				const RenderGraphRegistry&, const PassData&, rhi::CommandContext& commandContext)
+			{
+				if (draws.empty())
+				{
+					return;
+				}
+				commandContext.SetPipeline(pipeline);
+				for (const Draw& draw : draws)
+				{
+					UploadPassConstants(*device, commandContext, draw.constants);
+					commandContext.DrawIndirect(draw.args, kArgsDrawOffset, 1);
+				}
+			});
+	}
+
 	void EffectFeature::CollectDrawPackets(RenderView& view)
 	{
 		if (!view.NeedsDrawList(DrawListTags::Translucent))
@@ -1360,6 +1483,10 @@ namespace zen
 				if (renderer.part < _hiddenParts.size() && _hiddenParts[renderer.part] != 0)
 				{
 					continue; // プレビューの Hide / Solo(シミュレーションは続いている)
+				}
+				if (renderer.kind == kRendererKindWaterDisplacement)
+				{
+					continue; // 水面変位バッファへ描く(AddWaterDisplacementPass)= 画面には描かない
 				}
 				const bool isMesh{ renderer.kind == kRendererKindMesh };
 				const bool isRibbon{ renderer.kind == kRendererKindRibbon };

@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
+#include <ZnAsset/AssetFile.h> // AssetRefUsage(参照の使われ方の宣言)
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding(結線レコード)
 #include <ZnRenderer/TerrainGenerationRef.h> // 地形世代の保持ハンドル(HoldTerrain)
 #include <ZnRenderer/RenderAssetKey.h>        // 準備中の地形ジョブのキー
@@ -67,6 +68,12 @@ namespace zen
 		* 全シーン共有(どのシーンの bridge から呼んでも同じ実体に常駐する)。
 		*/
 		[[nodiscard]] uint32_t ResolveTexture(const ResTexture& texture);
+		/**
+		* 使われ方の宣言(ResourceManager::GetDeclaredUsage)に従って、バインドを待たずに GPU 実体と常駐要求を用意する
+		* (FullMipResidency = 全 mip の常駐要求を結び付ける)。宣言が無ければ何もしない。依存解決の直後(テクスチャが
+		* Ready になった / ロード済みの資産へ宣言が来た)に RenderSceneBinder が呼ぶ。同期の読み込みはしない。
+		*/
+		void PrepareDeclaredTexture(const ResTexture& texture, AssetRefUsage usage);
 
 		/** キューブテクスチャ(環境マップ)版(TextureCube ビュー SRV)。 */
 		[[nodiscard]] uint32_t ResolveTextureCube(const ResTextureCube& texture);
@@ -135,6 +142,15 @@ namespace zen
 		*/
 		void CollectMaterialSamplerChanges(std::vector<Guid>& outInvalidated);
 		/**
+		* テクスチャ textureId の状態が変わった(表示できる / 全 mip が揃った / 新しい世代 / 失敗)= それを層に使う常駐中の地形の
+		* 層テーブルを引き直す(準備状態を見るだけ。読み込みの要求は依存解決時 = 地形 product の ImportMap が済ませている)。
+		*/
+		void RefreshTerrainLayerTextures(const Guid& textureId);
+		/** テクスチャの表示待ちで既定値のまま結線した材質を outMaterials へ移す(MaterialBindingCache::TakeMaterialsWaitingOnTexture)。 */
+		void TakeMaterialsWaitingOnTexture(const Guid& texture, std::vector<Guid>& outMaterials);
+		/** まだ表示できないテクスチャの数(撮影の待ち合わせ用。RenderTextureSystem::PendingTextureCount)。 */
+		[[nodiscard]] uint32_t PendingTextureCount() const noexcept;
+		/**
 		* Material Parameter Collection の値(スクリプトが書き換えた世代)を GPU バッファ側へ写す(フレーム先頭に 1 回。
 		* 呼び側 = RenderSceneBinder::BeginFrame)。GPU コピーは CollectNode::PrepareScene の Flush。
 		*/
@@ -146,6 +162,12 @@ namespace zen
 		void SyncDynamicMaterials();
 		/** 全世代 retire(reload の即時回収。新世代は次の Resolve で常駐する)。 */
 		void InvalidateTexture(const Guid& guid);
+
+		/**
+		* sinceSequence より後に常駐要求の状態が変わった(Ready / Failed)テクスチャ(全 mip が要る利用の待ちが解けた =
+		* 再解決すべき)の identity を outIds へ足し、最新の通し番号を返す。RenderSceneBinder が同期点で読み、参照する結線を引き直す。
+		*/
+		[[nodiscard]] uint64_t CollectTextureResidencyChangesSince(uint64_t sinceSequence, std::vector<Guid>& outIds) const;
 
 		// retire 済み旧 GPU 実体の実破棄は描画側(RenderSystem::EndRenderFrame)が行う。実体の所有者は
 		// RenderSystem 配下のグローバルなので、シーンごとの bridge が駆動する理由は無い。
@@ -172,6 +194,16 @@ namespace zen
 			TaskHandle task{};
 		};
 		std::unordered_map<RenderAssetKey, PendingTerrainPrepare, RenderAssetKeyHash> _pendingTerrains{}; // key → 準備中
+		/** 常駐中の地形世代の層 → テクスチャ(状態変化で層テーブルを引き直す)。 */
+		struct TerrainLayerTextures final
+		{
+			Guid albedo{};
+			Guid normal{};
+			Guid arm{};
+		};
+		std::unordered_map<RenderAssetKey, std::vector<TerrainLayerTextures>, RenderAssetKeyHash> _terrainLayerTextures{};
+		/** 層テクスチャ 1 枚の今の SRV(準備状態を見るだけ。使えなければ Invalid)。 */
+		[[nodiscard]] uint32_t ResolveTerrainLayerTexture(const Guid& guid);
 		TaskSystem* _tasks{ nullptr };        // 非所有(null = 同期)
 	};
 }

@@ -138,6 +138,12 @@ namespace zen
 		* (UE の InlineEditConditionToggle)。bool 以外には付けられない(ZenHeaderTool が検査)。
 		*/
 		InlineEditConditionToggle = 1 << 2,
+		/**
+		* 参照先テクスチャの全 mip を GPU で読む(ストリーミングのクランプを通らない。植生の密度マップ等)。cook が参照の
+		* ImportMap 行へ使われ方(AssetRefUsage::FullMipResidency)として書き、ランタイムは依存解決の時点で全 mip の
+		* 常駐要求を出す(バインドを待たない)。リソース参照(TResourcePtr)にだけ付けられる(ZenHeaderTool が検査)。
+		*/
+		FullMipResidency = 1 << 3,
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(ReflectedFieldFlags)
 
@@ -262,6 +268,11 @@ namespace zen
 		[[nodiscard]] bool IsInlineEditConditionToggle() const noexcept
 		{
 			return EnumContainsFlags(flags, ReflectedFieldFlags::InlineEditConditionToggle);
+		}
+
+		[[nodiscard]] bool IsFullMipResidency() const noexcept
+		{
+			return EnumContainsFlags(flags, ReflectedFieldFlags::FullMipResidency);
 		}
 	};
 
@@ -951,6 +962,7 @@ namespace zen
 * ReflectedTypeDesc::bitMask = バイト内のビット)。
 * 現在の属性: Transient(フィールドのみ)/ Keyable(フィールドのみ。シーケンサーのトラック候補)/
 * InlineEditConditionToggle(bool フィールドのみ。EditCondition に指されたとき値の行へ埋め込むチェックボックスになる)/
+* FullMipResidency(リソース参照のみ。参照先テクスチャの全 mip を GPU で読む = 依存解決時に全 mip の常駐要求を出す)/
 * EditCondition = 同じ型の bool フィールド名(フィールドのみ。エディタの編集可否)/
 * Setter = 関数名・NoSetter(フィールドのみ。setter 規約 `Set`+フィールド名 の明示指定と除外)/
 * RequireComponent = TypeName(ZNCLASS のみ・複数可。

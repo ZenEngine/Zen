@@ -6,6 +6,7 @@
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/Api.h>
 #include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Misc/Unattended.h>
 #include <ZnCore/Strings/String.h>
 
 #include <memory>
@@ -81,6 +82,8 @@ namespace zen
 //             DLL としてビルドされるときだけ(ビルドシステムが ZEN_MODULE_DLL_EXPORTS を定義する)展開し、
 //             static lib のときは何も出さない(EXE 側の ZEN_IMPLEMENT_APPLICATION が持つ)。
 //             ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES() を直接書かないこと(二重定義=LNK2005)。
+//   - 無人実行: CRT もバイナリごとに静的リンクなので、同じ「最終バイナリに 1 回」でそのバイナリの CRT 設定関数を
+//             登録する(EnableUnattendedMode が全バイナリの abort()/_ASSERT 窓を止めるため。Unattended.h)。
 // 使い方:
 //   ZEN_IMPLEMENT_MODULE(zen::MyModule, MyModule)              // <Module>Module.cpp に 1 回
 //   ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, Json)         // 起動フック不要なモジュール
@@ -91,8 +94,10 @@ namespace zen
 //----------------------------------------------------------------------
 #if defined(ZEN_MODULE_DLL_EXPORTS)
 #define ZEN_MODULE_BINARY_MEMORY_OVERRIDES() ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+#define ZEN_MODULE_BINARY_UNATTENDED_HOOK() ZEN_IMPLEMENT_BINARY_UNATTENDED_HOOK()
 #else
 #define ZEN_MODULE_BINARY_MEMORY_OVERRIDES()
+#define ZEN_MODULE_BINARY_UNATTENDED_HOOK()
 #endif
 
 #if ZEN_MONOLITHIC && !defined(ZEN_DYNAMIC_MODULE)
@@ -127,11 +132,13 @@ namespace zen
 
 #define ZEN_IMPLEMENT_MODULE(ImplClass, ModuleName)                                                 \
 	ZEN_MODULE_BINARY_MEMORY_OVERRIDES()                                                               \
+	ZEN_MODULE_BINARY_UNATTENDED_HOOK()                                                                \
 	ZEN_MODULE_REGISTRATION(ImplClass, ModuleName)                                                     \
 	ZEN_MODULE_BOILERPLATE(ModuleName)
 
 #define ZEN_IMPLEMENT_MODULE_BEGIN(ImplClass, ModuleName)                                           \
 	ZEN_MODULE_BINARY_MEMORY_OVERRIDES()                                                               \
+	ZEN_MODULE_BINARY_UNATTENDED_HOOK()                                                                \
 	ZEN_MODULE_REGISTRATION(ImplClass, ModuleName)                                                     \
 	ZEN_MODULE_BOILERPLATE_BEGIN(ModuleName)
 
@@ -140,4 +147,5 @@ namespace zen
 // EXE の Main.cpp に 1 回。EXE は必ず最終バイナリなのでメモリオーバーライドを無条件に持つ。
 #define ZEN_IMPLEMENT_APPLICATION(AppName)                                                          \
 	ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()                                                            \
+	ZEN_IMPLEMENT_BINARY_UNATTENDED_HOOK()                                                             \
 	ZEN_MODULE_BOILERPLATE(AppName)

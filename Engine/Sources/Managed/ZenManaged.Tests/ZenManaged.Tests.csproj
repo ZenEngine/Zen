@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ZenManaged\ZenManaged.csproj" />
+    <!-- テストの設定の型にも変換を生成する(ゲームのアセンブリと同じ構成)。 -->
+    <ProjectReference Include="..\ZenManaged.SourceGen\ZenManaged.SourceGen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

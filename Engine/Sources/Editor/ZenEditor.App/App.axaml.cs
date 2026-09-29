@@ -95,6 +95,10 @@ namespace ZenEditor.App
             ZenProject.TryLoad(projectPath, out ZenProject project); // 版数 DTO(失敗時は既定値)
             // ディレクトリ・レイアウト(エンジン同梱 + .znproj 相対)は static な EditorPaths(UE FPaths 相当)。
             EditorPaths.ConfigureForProject(AppContext.BaseDirectory, projectPath);
+            // プラグインの選択とビルドの突き合わせ(Docs/Design/Plugins.md §3)。ランタイム起動前なので、選択を変えたら
+            // その場で生成とビルドをやり直せる。選択が書き換わりうるので読み直す。
+            await PluginSelectionFlow.RunAsync(splash, projectPath, message => splash.SetStage(1, message), cancellationToken);
+            ZenProject.TryLoad(projectPath, out project);
 
             // 2. モジュール(.csproj)ごとにサービス登録（水平分割）+ マウント表を共有。
             //    仮想⇔実パスのマウント表(IContentMount)は EditorPaths の content root から作る。
@@ -114,14 +118,11 @@ namespace ZenEditor.App
                 serviceCollection.AddSingleton<ZenEditor.Operations.Editor.IEditorLifetime>(operationsBridge);
             }
 
-            // 3. 外部プラグイン探索（Plugins/ フォルダの IModule）→ 隔離付き RegisterServices。
-            //    本体機能(AppIntegrationModule + 各機能モジュール)は上の RegisterModules で登録済み。
+            // 3. 有効なプラグインの Editor モジュール(解決結果 ResolvedPlugins.json が正本。Docs/Design/Plugins.md §5)
+            //    → 隔離付き RegisterServices。本体機能(AppIntegrationModule + 各機能モジュール)は上の RegisterModules で登録済み。
             var pluginManager = new PluginManager();
-            await Stage(3, "Discovering plugins");
-            foreach (string pluginsDir in EditorPaths.PluginSearchDirs) // エンジン同梱 + プロジェクト固有
-            {
-                pluginManager.Discover(pluginsDir);
-            }
+            await Stage(3, "Loading plugins");
+            pluginManager.LoadResolved();
             pluginManager.RegisterAll(serviceCollection);
 
             // 4. DI 構築 + UI 静的アクセサ設定
@@ -183,6 +184,10 @@ namespace ZenEditor.App
             _channel = _services.GetRequiredService<RuntimeChannel>();
             await Stage(5, "Connecting runtime services");
             ILogService log = _services.GetRequiredService<ILogService>();
+            foreach (string problem in pluginManager.Problems)
+            {
+                log.Log(LogLevel.Warning, problem, "LogPlugins", "Editor");
+            }
 
             // シリアライズ層の「静かな劣化」警告(未知フィールド破棄・未知コンポーネント skip 等)を
             // Output Log へ流す(Core は出力先非依存の静的 sink)。

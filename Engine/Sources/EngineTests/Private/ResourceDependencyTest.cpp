@@ -201,4 +201,108 @@ namespace
 		pinned = zen::TResourcePtr<TestResA>{};
 		EXPECT_EQ(TestResA::liveCount, liveBefore - 1);
 	}
+	// 参照の使われ方の宣言(VideoMemoryBudget.md §8.2 段階 4): ImportMap 行の使われ方は、参照元をデコードした時点
+	// (依存の fan-out = 参照先のロードより前)で宣言される。参照先の Ready 通知の時点では宣言済み。
+	TEST_F(ResourceDependencyTest, ImportUsageIsDeclaredBeforeDependencyIsReady)
+	{
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidB{ zen::Guid::Generate() };
+		{
+			zen::AssetFileHeader header{};
+			header.assetGuid = guidA.value;
+			header.assetTypeId = TestResA::kTypeId;
+			header.imports.push_back(zen::AssetImportRow{ .guid = guidB.value, .kind = zen::AssetRefKind::Hard,
+				.usage = zen::AssetRefUsage::FullMipResidency });
+			const std::byte payload[4]{};
+			const std::u8string path{ (_dir / "a.znasset").u8string() };
+			ASSERT_TRUE(zen::SaveAssetFile(path.c_str(), header, zen::Span<const std::byte>{ payload, sizeof(payload) }));
+			const std::optional<zen::AssetFileHeader> reread{ zen::ReadAssetFileHeader(path.c_str()) };
+			ASSERT_TRUE(reread.has_value());
+			ASSERT_EQ(reread->imports.size(), 1u);
+			EXPECT_EQ(reread->imports[0].usage, zen::AssetRefUsage::FullMipResidency) << "ImportMap 行の使われ方が往復しない";
+			_manager.RegisterAssetPath(guidA, path);
+		}
+		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId));
+
+		bool declaredAtReady{ false };
+		const uint32_t token{ _manager.AddReadyListener([&](const zen::ResourceId& id, zen::AssetTypeId)
+			{
+				if (id == guidB)
+				{
+					declaredAtReady = _manager.GetDeclaredUsage(guidB) == zen::AssetRefUsage::FullMipResidency;
+				}
+			}) };
+		EXPECT_EQ(_manager.GetDeclaredUsage(guidB), zen::AssetRefUsage::None);
+		ASSERT_TRUE(_manager.LoadSync<TestResA>(guidA).IsValid());
+		_manager.RemoveReadyListener(token);
+		EXPECT_TRUE(declaredAtReady) << "参照先の Ready より後に宣言された";
+		EXPECT_EQ(_manager.GetDeclaredUsage(guidB), zen::AssetRefUsage::FullMipResidency);
+		std::vector<zen::Guid> declared{};
+		const uint64_t sequence{ _manager.CollectUsageDeclarationsSince(0, declared) };
+		ASSERT_EQ(declared.size(), 1u);
+		EXPECT_EQ(declared[0], guidB.value);
+		// 同じ宣言の繰り返しは記録しない(ビットが増えたときだけ)。
+		_manager.DeclareUsage(guidB, zen::AssetRefUsage::FullMipResidency);
+		std::vector<zen::Guid> none{};
+		EXPECT_EQ(_manager.CollectUsageDeclarationsSince(sequence, none), sequence);
+		EXPECT_TRUE(none.empty());
+	}
+	// 再ロード中の旧世代(VideoMemoryBudget.md §8.2 / 再ロードの組の保持): Reload から新しい世代が Hard 閉包ごと Ready になるまで、
+	// TryGet は Reload 直前の旧世代を返す(消費側が既定値へ落ちない)。Ready で新しい世代に替わり、旧世代は手放される。
+	// 新しい世代が読めなければ旧世代を返し続ける。
+	TEST_F(ResourceDependencyTest, ReloadServesPreviousGenerationUntilNewIsReadyAndOnFailure)
+	{
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const std::u8string pathA{ WriteAsset("a.znasset", guidA.value, TestResA::kTypeId) };
+		_manager.RegisterAssetPath(guidA, pathA);
+		const TestResA* const old{ _manager.LoadSync<TestResA>(guidA).Get() };
+		ASSERT_NE(old, nullptr);
+
+		(void)_manager.Reload(guidA);
+		EXPECT_EQ(_manager.TryGet<TestResA>(guidA).Get(), old) << "再ロード中に旧世代を返さない(既定値へ落ちる)";
+		EXPECT_TRUE(_manager.IsServingPreviousGeneration(guidA));
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidA, 1 })->Wait();
+		const zen::TResourcePtr<TestResA> fresh{ _manager.TryGet<TestResA>(guidA) };
+		ASSERT_TRUE(fresh.IsValid());
+		EXPECT_NE(fresh.Get(), old);
+		EXPECT_FALSE(_manager.IsServingPreviousGeneration(guidA)) << "新しい世代が Ready なのに旧世代を持ち続けた";
+
+		// 新しい世代が読めない(ファイルが消えた): 旧世代(直前の Ready = fresh)を返し続ける。
+		std::error_code error{};
+		std::filesystem::remove(std::filesystem::path{ pathA }, error);
+		(void)_manager.Reload(guidA);
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidA, 1 })->Wait();
+		EXPECT_NE(_manager.GetState(guidA), zen::ResourceState::ReadyWithHardDeps);
+		EXPECT_EQ(_manager.TryGet<TestResA>(guidA).Get(), fresh.Get()) << "読み込みに失敗したら旧世代を維持する";
+		EXPECT_TRUE(_manager.IsServingPreviousGeneration(guidA));
+	}
+	// 使われ方が宣言された Soft 参照(地形レイヤーのテクスチャ等)は、親の fan-out 時に先読みされる。親の Ready は待たせない
+	// (欠けていても親は使える)。
+	TEST_F(ResourceDependencyTest, SoftImportWithUsageIsPrefetchedWithoutBlockingParent)
+	{
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidB{ zen::Guid::Generate() };
+		const zen::ResourceId missing{ zen::Guid::Generate() };
+		{
+			zen::AssetFileHeader header{};
+			header.assetGuid = guidA.value;
+			header.assetTypeId = TestResA::kTypeId;
+			for (const zen::ResourceId& import : { guidB, missing })
+			{
+				header.imports.push_back(zen::AssetImportRow{ .guid = import.value, .kind = zen::AssetRefKind::Soft,
+					.usage = zen::AssetRefUsage::FullMipResidency });
+			}
+			const std::byte payload[4]{};
+			const std::u8string path{ (_dir / "a.znasset").u8string() };
+			ASSERT_TRUE(zen::SaveAssetFile(path.c_str(), header, zen::Span<const std::byte>{ payload, sizeof(payload) }));
+			_manager.RegisterAssetPath(guidA, path);
+		}
+		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId));
+
+		ASSERT_TRUE(_manager.LoadSync<TestResA>(guidA).IsValid()) << "Soft 参照(欠けているものを含む)が親を待たせた/失敗させた";
+		EXPECT_EQ(_manager.GetDeclaredUsage(guidB), zen::AssetRefUsage::FullMipResidency);
+		EXPECT_NE(_manager.GetState(guidB), zen::ResourceState::Unknown) << "宣言付きの Soft 参照を先読みしていない";
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidB, 1 })->Wait();
+		EXPECT_TRUE(_manager.TryGet<TestResB>(guidB).IsValid());
+	}
 }

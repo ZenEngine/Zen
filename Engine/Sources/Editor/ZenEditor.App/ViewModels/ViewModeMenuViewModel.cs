@@ -213,6 +213,9 @@ namespace ZenEditor.App.ViewModels
                     new ViewModeNode("Material ID", 34),
                     // インスタンス同一性(pickingId)のハッシュ色。灰 = ピック対象外。
                     new ViewModeNode("Object ID", 35),
+                    // テクスチャストリーミング: 要る mip と常駐 mip の比較(緑 = 適正・黄/橙 = 不足・水色/青 = 過剰・
+                    // 赤 = mip 0 でも解像度不足・灰 = 対象外)。見るのはマテリアルの先頭テクスチャ(慣例でアルベド)。
+                    new ViewModeNode("Texture Streaming Mip", 39),
                 }),
                 // 数値の健全性と負荷(見た目ではなく「壊れていないか/重くないか」を見る枡)。
                 new ViewModeNode("Diagnostics", new ViewModeNode[]

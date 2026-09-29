@@ -12,6 +12,7 @@
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Profiling/Profiler.h> // FlushChangedEntities の計装(ZEN_PROFILE_ZONE_NAMED)
@@ -127,7 +128,26 @@ namespace zen
 			changes[changeCount++] = RenderAssetChange{ RenderAssetChange::Kind::Reloaded, id, typeId };
 		}
 		changes[changeCount++] = RenderAssetChange{ RenderAssetChange::Kind::Ready, id, typeId };
+		// 依存解決で使われ方が宣言されたテクスチャ(例: 植生の密度マップ = 全 mip)は、結線より先に要求を出す。
+		if (typeId == ResTexture::kTypeId)
+		{
+			PrepareDeclaredTexture(id);
+		}
 		ResyncAffectedEntities(Span<const RenderAssetChange>{ changes, changeCount });
+	}
+
+	void RenderSceneBinder::PrepareDeclaredTexture(const Guid& id)
+	{
+		const ResourceId resourceId{ id };
+		const AssetRefUsage usage{ _resources.GetDeclaredUsage(resourceId) };
+		if (usage == AssetRefUsage::None)
+		{
+			return;
+		}
+		if (const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(resourceId, LoadPolicy::SelfOnly) })
+		{
+			_bridge.PrepareDeclaredTexture(*texture, usage);
+		}
 	}
 
 	void RenderSceneBinder::OnAssetPathRegistered(const Guid& guid)
@@ -175,10 +195,9 @@ namespace zen
 		changes.reserve(reloaded.size() + 1);
 		for (const RenderAssetChange& entry : reloaded)
 		{
-			if (entry.typeId == ResMaterial::kTypeId)
-			{
-				(void)_bridge.InvalidateMaterialBinding(entry.id); // 結線(PSO/パラメータ)を引き直す
-			}
+			// 材質の結線はここでは捨てない: 新しい世代が Hard 閉包ごと Ready になるまで ResourceManager が旧世代を返し、
+			// 結線も旧い組のまま描く(既定のマテリアルへ一時的に落とさない)。新しい世代の Ready で ApplyResourceReady が
+			// 引き直し、新しい結線が完全(テクスチャが表示できる)になるまで MaterialBindingCache が旧い組を返す。
 			changes.push_back(entry);
 		}
 		changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::PathRegistered, guid, AssetTypeId{} });
@@ -222,6 +241,23 @@ namespace zen
 		// 窓外になり得る = ゲートが数える。解放自体は entity の寿命に合わせて即時でなければならない。
 		RemoveEntity(id); // 未登録は no-op(SceneSync 経由の破棄でも二重解放にならない=冪等)
 		ApplyPendingUpdate(); // 解放は寿命に縛られる = 積んだ Remove をその場で流す
+		// 他の entity の結果に効いていた entity(川の障害物の岩など)の破棄 = 影響先を次の同期点で再同期する。
+		const uint64_t destroyedRaw{ static_cast<uint64_t>(id) };
+		std::vector<uint64_t> affected{};
+		for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
+		{
+			if (binder)
+			{
+				binder->CollectAffectedByEntityChanges(Span<const uint64_t>{}, Span<const uint64_t>{ &destroyedRaw, 1 }, affected);
+			}
+		}
+		for (const uint64_t raw : affected)
+		{
+			if (raw != destroyedRaw)
+			{
+				_world.AddChangedEntity(EntityHandle{ raw });
+			}
+		}
 	}
 
 	void RenderSceneBinder::OnEntityReady(EntityHandle id, Entity& /*entity*/)
@@ -244,6 +280,41 @@ namespace zen
 
 	void RenderSceneBinder::ApplyPendingAssetEvents()
 	{
+		// 既にロード済みの資産へ後から使われ方の宣言が来た(別のレベル/プレハブが同じテクスチャを全 mip で参照した)。
+		// まだロードされていない資産は Ready の時点で ApplyResourceReady が拾う。
+		_usageDeclarationScratch.clear();
+		_usageDeclarationSequence = _resources.CollectUsageDeclarationsSince(_usageDeclarationSequence, _usageDeclarationScratch);
+		for (const Guid& id : _usageDeclarationScratch)
+		{
+			PrepareDeclaredTexture(id);
+		}
+
+		// テクスチャの状態が変わった(表示できるようになった / 失敗が確定した / 全 mip の常駐要求が Ready・Failed)
+		// = 待っていた結線を引き直す。表示待ちで既定値のまま結線した材質は結線を捨てて引き直し(Reloaded と同じ)、
+		// テクスチャを直接参照する binder へは Ready と同じ扱いで配る(自分の参照で絞り込む)。まとめて 1 回で再同期する。
+		_fullResidencyScratch.clear();
+		_fullResidencySequence = _bridge.CollectTextureResidencyChangesSince(_fullResidencySequence, _fullResidencyScratch);
+		if (!_fullResidencyScratch.empty())
+		{
+			std::vector<RenderAssetChange>& changes{ _textureChangeScratch };
+			changes.clear();
+			for (const Guid& textureId : _fullResidencyScratch)
+			{
+				_waitingMaterialsScratch.clear();
+				_bridge.TakeMaterialsWaitingOnTexture(textureId, _waitingMaterialsScratch);
+				for (const Guid& materialId : _waitingMaterialsScratch)
+				{
+					if (_bridge.InvalidateMaterialBinding(materialId))
+					{
+						changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, materialId, ResMaterial::kTypeId });
+					}
+				}
+				changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Ready, textureId, ResTexture::kTypeId });
+				_bridge.RefreshTerrainLayerTextures(textureId); // 地形の層テーブル(結線ではなく GPU 実体の行)
+			}
+			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+		}
+
 		if (_pendingAssetEvents.empty())
 		{
 			return;
@@ -303,6 +374,36 @@ namespace zen
 		_changedFlushScratch.erase(
 			std::unique(_changedFlushScratch.begin(), _changedFlushScratch.end()),
 			_changedFlushScratch.end());
+		// 他の entity の変更に依存する binder(川の焼きの障害物など)の影響先を同じ同期点で足す。
+		{
+			std::vector<uint64_t>& changedRaw{ _affectedScratch };
+			changedRaw.clear();
+			for (const EntityHandle id : _changedFlushScratch)
+			{
+				changedRaw.push_back(static_cast<uint64_t>(id));
+			}
+			std::vector<uint64_t> extra{};
+			for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
+			{
+				if (binder)
+				{
+					binder->CollectAffectedByEntityChanges(Span<const uint64_t>{ changedRaw.data(), changedRaw.size() },
+						Span<const uint64_t>{}, extra);
+				}
+			}
+			changedRaw.clear();
+			if (!extra.empty())
+			{
+				for (const uint64_t raw : extra)
+				{
+					_changedFlushScratch.push_back(EntityHandle{ raw });
+				}
+				std::sort(_changedFlushScratch.begin(), _changedFlushScratch.end(), byRaw);
+				_changedFlushScratch.erase(
+					std::unique(_changedFlushScratch.begin(), _changedFlushScratch.end()),
+					_changedFlushScratch.end());
+			}
+		}
 		for (const EntityHandle id : _changedFlushScratch)
 		{
 			// 破棄済み entity はスキップ(破棄の後始末は WorldObserver 経由で完了している)。

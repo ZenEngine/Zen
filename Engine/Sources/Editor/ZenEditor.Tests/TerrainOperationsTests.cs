@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -19,6 +20,7 @@ namespace ZenEditor.Tests
     /// 矩形・mode・Vector2 の成分)/ terrain.layers(一覧・追加・設定・削除)/ terrain.sample(cook して高さと属性を読む。DLL 無しは skip)。
     /// AI が「変えた → 確かめる」を op だけで完結できるかの門。
     /// </summary>
+    [Collection("TerrainAttributes")] // プロジェクトの属性表(グローバル)を差し替えるテストと直列化
     public sealed class TerrainOperationsTests : IDisposable
     {
         private const int Side = 257; // 1 セクタ
@@ -74,40 +76,108 @@ namespace ZenEditor.Tests
             }
             Assert.True(catalog.TryGet("terrain.paint", out OperationDescriptor paint) && paint.EditorOwnsWrites);
             Assert.True(catalog.TryGet("terrain.spline", out OperationDescriptor spline) && spline.Target == OperationTarget.Editor);
+            Assert.True(catalog.TryGet("terrain.field-rows", out OperationDescriptor fieldRows) && !fieldRows.ReadOnly);
+        }
+
+        /// <summary>
+        /// Field の値(手描きの行だけのとき)= 既定値 × (1 − 強さ) + 目標 × 強さ(Docs/Design/TerrainFields.md §3.2)。
+        /// 成分 c の面。行が無ければ既定値。
+        /// </summary>
+        private static byte[] Evaluated(TerrainAsset asset, string attribute, int component = 0)
+        {
+            TerrainAttribute a = TerrainAttributes.Current.Find(attribute)!;
+            int texels = asset.SourceWidth * asset.SourceHeight;
+            var result = new byte[texels];
+            Array.Fill(result, (byte)a.Default);
+            int index = TerrainLayerStacks.PaintRowIndex(asset, a.Id);
+            if (index < 0)
+            {
+                return result;
+            }
+            (AssetBulkData? target, AssetBulkData? strength) = asset.FieldRowBulks(index);
+            byte[] t = target!.Load(), st = strength!.Load();
+            for (int i = 0; i < texels; i++)
+            {
+                result[i] = (byte)((a.Default * (255 - st[i]) + t[component * texels + i] * st[i] + 127) / 255);
+            }
+            return result;
         }
 
         [Fact]
-        public async Task Paint_ConstantAddRectAndVector2Component()
+        public async Task Paint_SetClearRectAndVector2Component()
         {
             var handler = new TerrainPaintHandler(_mount, _serializer);
             TerrainPaintResponse r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 0.5 }, _context);
             Assert.Equal(0, r.Slot);
             Assert.Equal(Side * Side, r.Touched);
             Assert.True(r.Saved);
-            byte[] density = Reload().WorldDataPaint[0].Load();
+            byte[] density = Evaluated(Reload(), "Density");
             Assert.Equal(128, density[0]);
             Assert.Equal(128, density[Side * Side - 1]);
 
-            // add + rect: 矩形の中だけ 128 + 64。
-            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 0.25, Mode = "add", Rect = "10,20,30,40" }, _context);
+            // set + rect: 矩形の中だけ 0.75 で上書き。
+            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 0.75, Rect = "10,20,30,40" }, _context);
             Assert.Equal(20 * 20, r.Touched);
-            density = Reload().WorldDataPaint[0].Load();
-            Assert.Equal(192, density[20 * Side + 10]);
+            density = Evaluated(Reload(), "Density");
+            Assert.Equal(191, density[20 * Side + 10]);
             Assert.Equal(128, density[20 * Side + 9]);
             Assert.Equal(128, density[40 * Side + 10]);
 
-            // Vector2 の y 成分 = slot 3。未確保の層は既定 128 で埋まってから書かれる。
+            // clear = 手の修正をやめる(強さ 0)= 下の結果(ここでは既定値 0)に戻る。
+            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Mode = "clear", Rect = "10,20,30,40" }, _context);
+            Assert.Equal(20 * 20, r.Touched);
+            density = Evaluated(Reload(), "Density");
+            Assert.Equal(0, density[20 * Side + 10]);
+            Assert.Equal(128, density[20 * Side + 9]);
+            Assert.Single(Reload().FieldRows); // 書き込み先は同じ 1 行
+
+            // 旧来の add / max などは無い(手描きは上書き。§3.3)。
+            OperationException mode = await Assert.ThrowsAsync<OperationException>(() =>
+                handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 0.25, Mode = "add" }, _context));
+            Assert.Contains("mode", mode.Message);
+
+            // Vector2 の y 成分 = slot 3。描いていない所は既定 128。
             r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Flow", Component = "y", Value = 1.0, Rect = "0,0,4,4" }, _context);
             Assert.Equal(3, r.Slot);
-            TerrainAsset after = Reload();
-            byte[] flowY = after.WorldDataPaint[3].Load();
+            byte[] flowY = Evaluated(Reload(), "Flow", component: 1);
             Assert.Equal(255, flowY[0]);
             Assert.Equal(128, flowY[10 * Side + 10]);
+            Assert.Equal(128, Evaluated(Reload(), "Flow", component: 0)[0]); // 書かない x 成分は既定値のまま(強さは成分で共有)
 
             // 無い属性はエラー(ヒント付き)。
             OperationException ex = await Assert.ThrowsAsync<OperationException>(() =>
                 handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Nope", Value = 1.0 }, _context));
             Assert.Contains("attribute", ex.Message);
+        }
+
+        /// <summary>terrain.field-rows(TerrainFields.md §3): 参照 / 手描きの行を足し、範囲を変え、並べ替え、消す。Vector2 への参照・無い行はエラー。</summary>
+        [Fact]
+        public async Task FieldRows_AddReferenceSetMoveRemove()
+        {
+            var handler = new TerrainFieldRowsHandler(_mount, _serializer);
+            TerrainFieldRowsResponse r = await handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Density", AddReference = "Slope" }, _context);
+            Assert.True(r.Saved);
+            TerrainFieldRowDto reference = Assert.Single(r.Rows);
+            Assert.Equal(("Density", "Reference", "Slope", 30.0, 45.0), (reference.Field, reference.Kind, reference.Source, reference.InMin, reference.InMax));
+
+            r = await handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Density", AddPaint = true }, _context);
+            Assert.Equal(new[] { "Reference", "Paint" }, r.Rows.Select(x => x.Kind));
+            r = await handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Set = reference.Id, InMin = 20, OutMin = 1, OutMax = 0 }, _context);
+            TerrainFieldRow saved = Reload().FieldRows[0];
+            Assert.Equal((20.0f, 45.0f, 1.0f, 0.0f), (saved.InMin, saved.InMax, saved.OutMin, saved.OutMax));
+
+            r = await handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Density", MoveUp = reference.Id }, _context);
+            Assert.Equal(new[] { "Paint", "Reference" }, r.Rows.Select(x => x.Kind)); // 参照が上 = 後に適用
+            r = await handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Density", Remove = "手描き" }, _context);
+            Assert.Single(r.Rows);
+            Assert.Single(Reload().FieldRows);
+
+            await Assert.ThrowsAsync<OperationException>(() =>
+                handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Flow", AddReference = "Slope" }, _context));
+            await Assert.ThrowsAsync<OperationException>(() =>
+                handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Density", AddReference = "Nope" }, _context));
+            await Assert.ThrowsAsync<OperationException>(() =>
+                handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Remove = "nope" }, _context));
         }
 
         // バイオーム表(§5.1): 名前付きの空間の意味を Id 属性に ID で塗る。植生セットは名前で指す。
@@ -134,7 +204,7 @@ namespace ZenEditor.Tests
             // 塗り: --biome = その ID を格納属性へ(値の指定は不要)。格納属性以外を指したらエラー。
             var paint = new TerrainPaintHandler(_mount, _serializer);
             await paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Biome = "Wetland", Rect = "0,0,64,64" }, _context);
-            byte[] ids = Reload().WorldDataPaint[1].Load();
+            byte[] ids = Evaluated(Reload(), "Ecotope");
             Assert.Equal(7, ids[10 * Side + 10]);
             Assert.Equal(0, ids[100 * Side + 100]);
             await Assert.ThrowsAsync<OperationException>(() =>
@@ -151,9 +221,9 @@ namespace ZenEditor.Tests
             string png = Path.Combine(_dir, "mask.png");
             File.WriteAllBytes(png, MakeGray8Png(gray, 2, 2));
             var handler = new TerrainPaintHandler(_mount, _serializer);
-            TerrainPaintResponse r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Image = png, Mode = "max" }, _context);
+            TerrainPaintResponse r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Image = png }, _context);
             Assert.Equal(1, r.Slot);
-            byte[] ids = Reload().WorldDataPaint[1].Load();
+            byte[] ids = Evaluated(Reload(), "Ecotope");
             Assert.Equal(255, ids[10 * Side + 10]);            // 左上
             Assert.Equal(0, ids[10 * Side + 200]);             // 右上
             Assert.Equal(255, ids[200 * Side + 200]);          // 右下

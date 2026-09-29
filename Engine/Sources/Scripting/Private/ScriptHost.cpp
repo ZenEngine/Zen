@@ -2,6 +2,7 @@
 #include <ZnAppCore/PlatformBase/InputReply.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnCore/Strings/String.h>
+#include <ZnCore/Console/Console.h> // v36: setCVar / getCVarSetBy(ユーザー設定)
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnEngine/Assets/ResourceId.h>
@@ -27,6 +28,7 @@
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnPhysicsIntegration/WorldQueryAttachment.h> // v32: ボディ無しの空間クエリ(queryCastRay / queryCastBox)
 #include <ZnEngine/Camera/WorldCameraAttachment.h> // カメラ(CameraDirector)native api
+#include <ZnEngine/ViewPresentation.h>           // 画面フェード + 見え方の先読み(v37)
 #include <ZnEngine/Entity/ComponentFieldAccess.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/PrefabInstantiator.h>
@@ -76,7 +78,9 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 35 }; // v35: ブレンドスペースの再生(animPlayBlendSpace / animSetBlendParameter。AnimBlendSpace.md §5)
+		constexpr int32_t kScriptInteropVersion{ 37 }; // v37: 画面フェード + カメラの見え方の先読み(screenFade* / cameraPrefetch*。VideoMemoryBudget.md §8.2 段階 5)
+		// v36: ユーザー設定(setCVar / getCVarSetBy / setWindowMode・configureUserSettings / queryBootSettings / onMainWindowCreated。UserSettings.md §4)
+		// v35: ブレンドスペースの再生(animPlayBlendSpace / animSetBlendParameter。AnimBlendSpace.md §5)
 		// v34: simulation tick(FrameContext.tick)+ getGameSeed / collectEntities / getEntityStableKey(GameVerificationLoop.md)
 
 		/**
@@ -290,6 +294,19 @@ namespace zen
 			uint64_t (*animPlayBlendSpace)(uint64_t entityId, uint64_t blendSpaceGuidLow, uint64_t blendSpaceGuidHigh,
 				float parameter, int32_t loop, float rate, float fade, int32_t priority);
 			void (*animSetBlendParameter)(uint64_t handleRaw, float value);
+			//--- v36: ユーザー設定(Docs/Design/UserSettings.md §4)。CVar の設定元は UserSettings(コマンドライン・コンソールより弱い)。 ---
+			int32_t (*setCVar)(const char* nameUtf8, const char* valueUtf8);            // 1 設定 / 0 より強い設定元で固定 / -1 無い
+			int32_t (*getCVarSetBy)(const char* nameUtf8);                              // 設定元(CVarSetBy の値)/ -1 無い
+			int32_t (*setWindowMode)(int32_t windowMode, int32_t width, int32_t height); // 1 変えた / 0 できない
+			//--- v37: 画面フェード(暗転 / 暗転明け)とカメラの見え方の先読み(VideoMemoryBudget.md §8.2 段階 5)。
+			//    view = 0 がメイン。戻り = 結線あり(1)/ 無し(0)。先読みは次のショットのカメラ Entity の今の姿勢で要求を出し、
+			//    チケットで状態を聞く(0=無 1=待 2=揃 3=失敗混在 4=時間切れ 5=打切。maxWaitSeconds で必ず終端 = 待ち続けない)。 ---
+			int32_t (*screenFadeOut)(int32_t view, float seconds);
+			int32_t (*screenFadeIn)(int32_t view, float seconds, int32_t waitForTextures, float maxWaitSeconds);
+			int32_t (*screenGetFade)(int32_t view, float* outAlpha, int32_t* outPhase); // phase = ScreenFade::Phase
+			uint32_t (*cameraPrefetchTarget)(int32_t view, uint64_t entityId, float maxWaitSeconds); // チケット(0 = 出せない)
+			int32_t (*cameraGetPrefetchState)(uint32_t ticket);
+			void (*cameraCancelPrefetch)(uint32_t ticket);
 		};
 
 		struct ScriptManagedApi final
@@ -333,6 +350,10 @@ namespace zen
 			void (*endAttachBatch)();
 			// v34: ランタイム operation(GameVerificationLoop.md §7.1)。戻り 1 = 受け付けた(応答は runtimeOperationReply)/ 0 = 無い名前。
 			int32_t (*runtimeOperation)(uint64_t requestId, const char* nameUtf8, const char* paramsJsonUtf8);
+			// v36: ユーザー設定。configureUserSettings は Boot の直後・ゲームアセンブリの前に 1 回(flags bit0 = エンジンへ反映)。
+			void (*configureUserSettings)(const char* pathUtf8, int32_t flags);
+			int32_t (*queryBootSettings)(ScriptBootSettings* outSettings); // 1 = 設定の値 / 0 = 既定の作り方
+			void (*onMainWindowCreated)();
 		};
 
 		using ScriptBootFn = int32_t (*)(const ScriptNativeApi* nativeApi, ScriptManagedApi* outManagedApi);
@@ -364,6 +385,9 @@ namespace zen
 		void* inputInjectUser{ nullptr };
 		ScriptHost::RuntimeOperationReplyFn runtimeOperationReplyFn{ nullptr };
 		void* runtimeOperationReplyUser{ nullptr };
+		// ユーザー設定(v36): 実行中の窓の画面モードの変更の届け先(合成ルートが結線)。
+		ScriptHost::WindowModeFn windowModeFn{ nullptr };
+		void* windowModeUser{ nullptr };
 		HMODULE hostfxrModule{ nullptr };
 		hostfxr_handle hostContext{ nullptr };
 		hostfxr_close_fn hostfxrClose{ nullptr };
@@ -1659,6 +1683,42 @@ namespace zen
 			return static_cast<uint64_t>(animation->Play(EntityHandle{ entityId }, request).key);
 		}
 
+		// ===== v36: ユーザー設定(Docs/Design/UserSettings.md §4) =====
+
+		int32_t NativeSetCVar(const char* nameUtf8, const char* valueUtf8)
+		{
+			if (nameUtf8 == nullptr || valueUtf8 == nullptr)
+			{
+				return -1;
+			}
+			ICVar* const cvar{ ConsoleRegistry::Get().FindCVar(StringView{ reinterpret_cast<const char8_t*>(nameUtf8) }) };
+			if (cvar == nullptr)
+			{
+				return -1;
+			}
+			return cvar->SetFromString(StringView{ reinterpret_cast<const char8_t*>(valueUtf8) }, CVarSetBy::UserSettings) ? 1 : 0;
+		}
+
+		int32_t NativeGetCVarSetBy(const char* nameUtf8)
+		{
+			if (nameUtf8 == nullptr)
+			{
+				return -1;
+			}
+			const ICVar* const cvar{ ConsoleRegistry::Get().FindCVar(StringView{ reinterpret_cast<const char8_t*>(nameUtf8) }) };
+			return cvar != nullptr ? static_cast<int32_t>(cvar->GetSetBy()) : -1;
+		}
+
+		int32_t NativeSetWindowMode(int32_t windowMode, int32_t width, int32_t height)
+		{
+			ScriptHost::Impl* const impl{ g_scriptHostImpl };
+			if (impl == nullptr || impl->windowModeFn == nullptr)
+			{
+				return 0;
+			}
+			return impl->windowModeFn(impl->windowModeUser, windowMode, width, height);
+		}
+
 		void NativeAnimSetBlendParameter(uint64_t handleRaw, float value)
 		{
 			if (WorldAnimationAttachment* const animation{ GetAnimationAttachment() })
@@ -1911,6 +1971,71 @@ namespace zen
 			}
 			director->Cut();
 			return 1;
+		}
+
+		int32_t NativeScreenFadeOut(const int32_t view, const float seconds)
+		{
+			IViewPresentation* const presentation{ GetViewPresentation() };
+			ScreenFade* const fade{ presentation != nullptr ? presentation->GetScreenFade(view) : nullptr };
+			if (fade == nullptr)
+			{
+				return 0;
+			}
+			fade->FadeOut(seconds);
+			return 1;
+		}
+
+		int32_t NativeScreenFadeIn(const int32_t view, const float seconds, const int32_t waitForTextures, const float maxWaitSeconds)
+		{
+			IViewPresentation* const presentation{ GetViewPresentation() };
+			ScreenFade* const fade{ presentation != nullptr ? presentation->GetScreenFade(view) : nullptr };
+			if (fade == nullptr)
+			{
+				return 0;
+			}
+			fade->FadeIn(seconds, waitForTextures != 0, maxWaitSeconds);
+			return 1;
+		}
+
+		int32_t NativeScreenGetFade(const int32_t view, float* const outAlpha, int32_t* const outPhase)
+		{
+			IViewPresentation* const presentation{ GetViewPresentation() };
+			const ScreenFade* const fade{ presentation != nullptr ? presentation->GetScreenFade(view) : nullptr };
+			if (fade == nullptr)
+			{
+				return 0;
+			}
+			if (outAlpha != nullptr) { *outAlpha = fade->Alpha(); }
+			if (outPhase != nullptr) { *outPhase = static_cast<int32_t>(fade->GetPhase()); }
+			return 1;
+		}
+
+		uint32_t NativeCameraPrefetchTarget(const int32_t view, const uint64_t entityId, const float maxWaitSeconds)
+		{
+			ScriptHost::Impl* const impl{ GetImplOnGameThread() };
+			CameraDirector* const director{ GetCameraDirector(view) };
+			IViewPresentation* const presentation{ GetViewPresentation() };
+			CameraState camera{};
+			if (impl == nullptr || director == nullptr || presentation == nullptr
+				|| !director->SampleSource(*impl->activeWorld, EntityHandle{ entityId }, camera))
+			{
+				return 0;
+			}
+			return presentation->PrefetchCamera(view, camera, maxWaitSeconds);
+		}
+
+		int32_t NativeCameraGetPrefetchState(const uint32_t ticket)
+		{
+			IViewPresentation* const presentation{ GetViewPresentation() };
+			return presentation != nullptr ? static_cast<int32_t>(presentation->GetPrefetchStatus(ticket)) : 0;
+		}
+
+		void NativeCameraCancelPrefetch(const uint32_t ticket)
+		{
+			if (IViewPresentation* const presentation{ GetViewPresentation() })
+			{
+				presentation->CancelPrefetch(ticket);
+			}
 		}
 
 		int32_t NativeCharacterGetGroundState(uint64_t entityId, int32_t* outState)
@@ -2406,6 +2531,15 @@ namespace zen
 		_impl->nativeApi.getEntityName = &NativeGetEntityName;
 		_impl->nativeApi.animPlayBlendSpace = &NativeAnimPlayBlendSpace;
 		_impl->nativeApi.animSetBlendParameter = &NativeAnimSetBlendParameter;
+		_impl->nativeApi.setCVar = &NativeSetCVar;
+		_impl->nativeApi.getCVarSetBy = &NativeGetCVarSetBy;
+		_impl->nativeApi.setWindowMode = &NativeSetWindowMode;
+		_impl->nativeApi.screenFadeOut = &NativeScreenFadeOut;
+		_impl->nativeApi.screenFadeIn = &NativeScreenFadeIn;
+		_impl->nativeApi.screenGetFade = &NativeScreenGetFade;
+		_impl->nativeApi.cameraPrefetchTarget = &NativeCameraPrefetchTarget;
+		_impl->nativeApi.cameraGetPrefetchState = &NativeCameraGetPrefetchState;
+		_impl->nativeApi.cameraCancelPrefetch = &NativeCameraCancelPrefetch;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1
@@ -2419,15 +2553,18 @@ namespace zen
 		}
 		_impl->running = true;
 
+		// ---- ユーザー設定(Docs/Design/UserSettings.md §4)。ゲームアセンブリより前(デバイス・窓の作り方はエンジンの設定だけで決まる)。 ----
+		if (_impl->managed.configureUserSettings != nullptr)
+		{
+			const std::string settingsPath{ reinterpret_cast<const char*>(desc.userSettingsPath.c_str()) };
+			_impl->managed.configureUserSettings(
+				settingsPath.empty() ? nullptr : settingsPath.c_str(), desc.applyUserSettingsToEngine ? 1 : 0);
+		}
+
 		// ---- ゲームアセンブリ(任意)。失敗してもホストは生かす(組み込み型のみで続行)。 ----
 		if (!desc.gameAssemblyPath.empty())
 		{
-			const std::string gamePath{ reinterpret_cast<const char*>(desc.gameAssemblyPath.c_str()) };
-			if (_impl->managed.loadGameAssembly(gamePath.c_str()) == 0)
-			{
-				ZEN_LOG(LogScripting, Warning, u8"ゲームアセンブリのロードに失敗しました: {Path}",
-					StringView{ desc.gameAssemblyPath.c_str() });
-			}
+			(void)LoadGameAssembly(StringView{ desc.gameAssemblyPath.c_str() });
 		}
 
 		// ---- 起動シーケンス(OnAddedToWorld 等)へブレークを張るための attach 待ち(--waitManagedDebugger)。
@@ -2484,6 +2621,47 @@ namespace zen
 		ZEN_LOG(LogScripting, Info, u8"C# スクリプティングホストを起動しました: {Assembly}(attach 先 PID {Pid})",
 			StringView{ assemblyPath.u8string().c_str() }, static_cast<uint32_t>(GetCurrentProcessId()));
 		return true;
+	}
+
+	bool ScriptHost::LoadGameAssembly(const StringView path)
+	{
+		if (_impl == nullptr || !_impl->running || _impl->managed.loadGameAssembly == nullptr || path.IsEmpty())
+		{
+			return false;
+		}
+		const std::string gamePath{ reinterpret_cast<const char*>(path.GetData()), path.Len() };
+		if (_impl->managed.loadGameAssembly(gamePath.c_str()) == 0)
+		{
+			ZEN_LOG(LogScripting, Warning, u8"ゲームアセンブリのロードに失敗しました: {Path}", path);
+			return false;
+		}
+		return true;
+	}
+
+	bool ScriptHost::QueryBootSettings(ScriptBootSettings& outSettings) const
+	{
+		if (_impl == nullptr || !_impl->running || _impl->managed.queryBootSettings == nullptr)
+		{
+			return false;
+		}
+		return _impl->managed.queryBootSettings(&outSettings) != 0;
+	}
+
+	void ScriptHost::NotifyMainWindowCreated()
+	{
+		if (_impl != nullptr && _impl->running && _impl->managed.onMainWindowCreated != nullptr)
+		{
+			_impl->managed.onMainWindowCreated();
+		}
+	}
+
+	void ScriptHost::SetWindowModeHandler(const WindowModeFn fn, void* user)
+	{
+		if (_impl != nullptr)
+		{
+			_impl->windowModeFn = fn;
+			_impl->windowModeUser = user;
+		}
 	}
 
 	void ScriptHost::SetActionSnapshotProvider(const ScriptActionSnapshotFn fn, void* user)

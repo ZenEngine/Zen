@@ -34,7 +34,7 @@ namespace zen
 		* 値は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure);
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f);
 
 	private:
 		rhi::Device& _device;

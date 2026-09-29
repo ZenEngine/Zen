@@ -61,6 +61,7 @@ namespace zen
 	extern CVarInt GCVarRiver;
 	extern CVarInt GCVarRiverFlowBake;
 	extern CVarInt GCVarRiverDebugView;
+	extern CVarInt GCVarRiverProfileDisable;
 	extern CVarInt GCVarOceanResolution;
 	extern CVarInt GCVarOceanDebugView;
 	extern CVarInt GCVarOceanForward;

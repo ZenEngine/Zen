@@ -94,8 +94,18 @@ namespace ZenEditor.Core.Assets
             }
         }
 
-        /// <summary>2 つのソース(.znasset のパス)の差を計算する(バックグラウンド可。同期・再入可能)。</summary>
-        public static TerrainLiveDiffResult Run(string oldPath, string newPath)
+        /// <summary>
+        /// ペイントスロット <paramref name="slot"/> の Field の評価結果(成分ごとの面)。stopRow ≥ 0 = FieldRows の添字 stopRow の行の「下」まで /
+        /// −1 = 全部(cook と同じ値)。DLL が無い / 失敗は null。
+        /// </summary>
+        public static byte[]? EvaluateField(string inPath, string fieldsPath, int slot, int stopRow, List<string> log) =>
+            NativeTerrainCook.IsAvailable(out _) ? NativeTerrainCook.EvaluateField(inPath, fieldsPath, slot, stopRow, log) : null;
+
+        /// <summary>
+        /// 2 つのソース(.znasset のパス)の差を計算する(バックグラウンド可。同期・再入可能)。
+        /// <paramref name="fieldsOnly"/> = Field(スロット 10..13)の差だけ(高さのブラシの後に、高さを参照する Field を追従させる用)。
+        /// </summary>
+        public static TerrainLiveDiffResult Run(string oldPath, string newPath, bool fieldsOnly = false)
         {
             if (!NativeTerrainCook.IsAvailable(out string? error))
             {
@@ -106,7 +116,10 @@ namespace ZenEditor.Core.Assets
             var sectors = new List<TerrainLiveSectorOffsets>();
             var fields = new List<TerrainLiveFieldUpdate>();
             var log = new List<string>();
-            int code = NativeTerrainCook.LiveDiff(oldPath, newPath, sectors, fields, log);
+            // Field の計画は旧・新それぞれのスナップショットから作る(表は今のプロジェクトの表)。
+            TerrainAttributeTable table = TerrainAttributes.Current;
+            int code = NativeTerrainCook.LiveDiff(oldPath, TerrainFieldPlan.WriteSideInput(oldPath, table),
+                newPath, TerrainFieldPlan.WriteSideInput(newPath, table), fieldsOnly, sectors, fields, log);
             var result = new TerrainLiveDiffResult { ExitCode = code };
             result.Sectors.AddRange(sectors);
             result.Fields.AddRange(fields);
@@ -136,13 +149,44 @@ namespace ZenEditor.Core.Assets
 
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         private static extern int ZenCookTerrain(
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string inPath, [MarshalAs(UnmanagedType.LPUTF8Str)] string outPath,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string inPath, [MarshalAs(UnmanagedType.LPUTF8Str)] string? fieldsPath,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string outPath,
             ZenTerrainLogFn? log, IntPtr logUser);
 
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         private static extern int ZenTerrainLiveDiff(
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string oldPath, [MarshalAs(UnmanagedType.LPUTF8Str)] string newPath,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string oldPath, [MarshalAs(UnmanagedType.LPUTF8Str)] string? oldFieldsPath,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string newPath, [MarshalAs(UnmanagedType.LPUTF8Str)] string? newFieldsPath, uint flags,
             ZenTerrainLiveSectorFn? onSector, ZenTerrainLiveFieldFn? onField, ZenTerrainLogFn? log, IntPtr logUser);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int ZenTerrainEvaluateField(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string inPath, [MarshalAs(UnmanagedType.LPUTF8Str)] string fieldsPath, int slot, int stopRow,
+            byte[]? outField, uint outCapacity, out uint outWidth, out uint outHeight, out uint outComponents,
+            ZenTerrainLogFn? log, IntPtr logUser);
+
+        /// <summary>
+        /// ペイントスロット <paramref name="slot"/> の Field の評価結果(成分ごとの面 = width × height × 成分数)。stopRow ≥ 0 = その行の「下」まで /
+        /// −1 = 全部。失敗は null(理由は log)。
+        /// </summary>
+        public static byte[]? EvaluateField(string inPath, string fieldsPath, int slot, int stopRow, List<string> log)
+        {
+            ZenTerrainLogFn logFn = (_, level, line) => log.Add(FormatLog(level, line));
+            int code = ZenTerrainEvaluateField(inPath, fieldsPath, slot, stopRow, null, 0, out uint width, out uint height, out uint components, logFn, IntPtr.Zero);
+            byte[]? result = null;
+            if (code == 8)
+            {
+                var buffer = new byte[checked((int)(width * height * components))];
+                code = ZenTerrainEvaluateField(inPath, fieldsPath, slot, stopRow, buffer, (uint)buffer.Length, out _, out _, out _, logFn, IntPtr.Zero);
+                result = code == 0 ? buffer : null;
+            }
+            if (code != 0)
+            {
+                log.Add($"exit {code}");
+            }
+            GC.KeepAlive(logFn);
+            return result;
+        }
 
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetDllDirectory(string? path);
@@ -165,16 +209,19 @@ namespace ZenEditor.Core.Assets
             return true;
         }
 
-        /// <summary>in-proc の cook(exe と同じ関数。テスト/将来のライブ cook 用)。戻り値 = 終了コード。</summary>
-        public static int Cook(string inPath, string outPath, List<string> log)
+        /// <summary>in-proc の cook(exe と同じ関数)。Field の計画は今のプロジェクトの属性表から作る。戻り値 = 終了コード。</summary>
+        public static int Cook(string inPath, string outPath, List<string> log) =>
+            Cook(inPath, TerrainFieldPlan.WriteSideInput(inPath, TerrainAttributes.Current), outPath, log);
+
+        public static int Cook(string inPath, string? fieldsPath, string outPath, List<string> log)
         {
             ZenTerrainLogFn logFn = (_, level, line) => log.Add(FormatLog(level, line));
-            int code = ZenCookTerrain(inPath, outPath, logFn, IntPtr.Zero);
+            int code = ZenCookTerrain(inPath, fieldsPath, outPath, logFn, IntPtr.Zero);
             GC.KeepAlive(logFn);
             return code;
         }
 
-        public static int LiveDiff(string oldPath, string newPath, List<TerrainLiveSectorOffsets> sectors,
+        public static int LiveDiff(string oldPath, string? oldFieldsPath, string newPath, string? newFieldsPath, bool fieldsOnly, List<TerrainLiveSectorOffsets> sectors,
             List<TerrainLiveFieldUpdate> fields, List<string> log)
         {
             const int samples = TerrainPaintBrush.SectorSamples * TerrainPaintBrush.SectorSamples;
@@ -191,7 +238,7 @@ namespace ZenEditor.Core.Assets
                 Marshal.Copy(field, copy, 0, copy.Length);
                 fields.Add(new TerrainLiveFieldUpdate((int)slot, (int)width, (int)height, copy, (int)x0, (int)z0, (int)x1, (int)z1));
             };
-            int code = ZenTerrainLiveDiff(oldPath, newPath, sectorFn, fieldFn, logFn, IntPtr.Zero);
+            int code = ZenTerrainLiveDiff(oldPath, oldFieldsPath, newPath, newFieldsPath, fieldsOnly ? 1u : 0u, sectorFn, fieldFn, logFn, IntPtr.Zero);
             GC.KeepAlive(logFn);
             GC.KeepAlive(sectorFn);
             GC.KeepAlive(fieldFn);

@@ -28,7 +28,13 @@ namespace zen
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEntityAssembly, Info, All);
 
 		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value,
-			ResourceManager& resources, ObjectRefTranslator* refs);
+			ResourceManager& resources, ObjectRefTranslator* refs, AssetRefUsage usage = AssetRefUsage::None);
+
+		/** フィールドの宣言から参照の使われ方(cook が ImportMap 行へ書くものと同じ)。 */
+		[[nodiscard]] AssetRefUsage UsageOf(const ReflectedField& field) noexcept
+		{
+			return field.IsFullMipResidency() ? AssetRefUsage::FullMipResidency : AssetRefUsage::None;
+		}
 
 		// ZTFS v2(名前キー)のフィールドを reflection(offset)でオブジェクトへ書き込む。型の継承チェーンを辿り、
 		// tagged 側に存在するフィールドだけ適用(欠落=既定のまま・未知=無視。スキーマ進化に強い)。
@@ -57,13 +63,13 @@ namespace zen
 							{
 								if (!items[i].IsNull())
 								{
-									ApplyTaggedValue(elements + i * field.elementSize, field.element, items[i], resources, refs);
+									ApplyTaggedValue(elements + i * field.elementSize, field.element, items[i], resources, refs, UsageOf(field));
 								}
 							}
 						}
 						else
 						{
-							ApplyTaggedValue(dst, field.type, *value, resources, refs);
+							ApplyTaggedValue(dst, field.type, *value, resources, refs, UsageOf(field));
 						}
 					}
 				}
@@ -72,7 +78,7 @@ namespace zen
 
 		// 型記述(ReflectedTypeDesc)に従って値 1 個を書き込む。**フィールド自身と配列要素の両方がこの 1 関数を通る**。
 		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value,
-			ResourceManager& resources, ObjectRefTranslator* refs)
+			ResourceManager& resources, ObjectRefTranslator* refs, const AssetRefUsage usage)
 		{
 			switch (type.kind)
 			{
@@ -142,6 +148,7 @@ namespace zen
 				if (ref.IsValid())
 				{
 					const ResourceId rootId{ ref };
+					resources.DeclareUsage(rootId, usage); // ロード要求より前に宣言(cooked の ImportMap 行と同じ)
 					resources.RequestRoots(Span<const ResourceId>{ &rootId, 1 });
 				}
 				break;

@@ -129,7 +129,7 @@ namespace ZenEditor.Material.Compiler
     }
 
     /// <summary>
-    /// 水情報(<c>GetOceanWaterInfo().&lt;field&gt;</c>)。SingleLayerWater でのみ有効(他モードは compile error)。
+    /// 水情報(<c>GetWaterInfo().&lt;field&gt;</c>)。SingleLayerWater でのみ有効(他モードは compile error)。
     /// 値はエンジンテンプレート(WaterMaterial.slang OceanWaterPixelStage)が evalSurface の前に充填する。
     /// </summary>
     public sealed class WaterInfoExpr : MaterialExpr
@@ -140,7 +140,7 @@ namespace ZenEditor.Material.Compiler
             Type = type;
         }
 
-        /// <summary>OceanWaterInfo のメンバ名(depth / foam / waveHeight / cameraDistance / sunElevation / sunTransmittance / waveNormal / slopeVariance)。</summary>
+        /// <summary>WaterInfo のメンバ名(depth / foam / waveHeight / cameraDistance / sunElevation / sunTransmittance / waveNormal / slopeVariance)。</summary>
         public string Field { get; }
     }
 

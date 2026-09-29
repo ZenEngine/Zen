@@ -5,7 +5,7 @@ namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>
     /// 水情報ノード(SingleLayerWater 専用。出力のみ)。エンジンの水テンプレート(WaterMaterial.slang
-    /// OceanWaterPixelStage)が evalSurface の前に充填する per-pixel 値を <c>GetOceanWaterInfo()</c> から読む。
+    /// OceanWaterPixelStage)が evalSurface の前に充填する per-pixel 値を <c>GetWaterInfo()</c> から読む。
     /// 深さで散乱色/吸収を変える、Foam Mask をテクスチャで削る、太陽高度や透過率で時刻ごとの色を
     /// 調整する、といったアート制御をグラフで組むための入口。他モードで使うと cook が診断を出す。
     /// </summary>

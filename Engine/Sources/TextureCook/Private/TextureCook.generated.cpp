@@ -4,7 +4,7 @@
 #include <cstddef> // offsetof(product レイアウト検証)
 #include <ZnTextureCook/TextureProduct.h>
 
-static_assert(sizeof(::zen::TextureProduct) == 28, "product layout drift: TextureProduct");
+static_assert(sizeof(::zen::TextureProduct) == 32, "product layout drift: TextureProduct");
 static_assert(alignof(::zen::TextureProduct) == 4, "product layout drift: TextureProduct");
 static_assert(offsetof(::zen::TextureProduct, width) == 0, "product layout drift: TextureProduct.width");
 static_assert(offsetof(::zen::TextureProduct, height) == 4, "product layout drift: TextureProduct.height");
@@ -13,6 +13,7 @@ static_assert(offsetof(::zen::TextureProduct, format) == 12, "product layout dri
 static_assert(offsetof(::zen::TextureProduct, srgb) == 16, "product layout drift: TextureProduct.srgb");
 static_assert(offsetof(::zen::TextureProduct, pixelChunk) == 20, "product layout drift: TextureProduct.pixelChunk");
 static_assert(offsetof(::zen::TextureProduct, addressMode) == 24, "product layout drift: TextureProduct.addressMode");
+static_assert(offsetof(::zen::TextureProduct, mipChunkCount) == 28, "product layout drift: TextureProduct.mipChunkCount");
 
 static_assert(sizeof(::zen::TextureCubeProduct) == 16, "product layout drift: TextureCubeProduct");
 static_assert(alignof(::zen::TextureCubeProduct) == 4, "product layout drift: TextureCubeProduct");

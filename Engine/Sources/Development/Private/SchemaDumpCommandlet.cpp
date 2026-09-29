@@ -218,13 +218,14 @@ namespace zen
 				WriteTypeDescAttributes(w, field.type);
 			}
 
-			if (field.IsTransient() || field.IsKeyable() || field.IsInlineEditConditionToggle())
+			if (field.IsTransient() || field.IsKeyable() || field.IsInlineEditConditionToggle() || field.IsFullMipResidency())
 			{
 				w.BeginField(u8"flags");
 				w.BeginArray();
 				if (field.IsTransient()) { w.WriteString(u8"Transient"); }
 				if (field.IsKeyable()) { w.WriteString(u8"Keyable"); }
 				if (field.IsInlineEditConditionToggle()) { w.WriteString(u8"InlineEditConditionToggle"); }
+				if (field.IsFullMipResidency()) { w.WriteString(u8"FullMipResidency"); }
 				w.EndArray();
 				w.EndField();
 			}

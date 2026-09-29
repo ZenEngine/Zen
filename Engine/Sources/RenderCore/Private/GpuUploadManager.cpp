@@ -1,4 +1,5 @@
 #include <ZnRenderCore/GpuUploadManager.h>
+#include <algorithm>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <cstring>
@@ -281,6 +282,31 @@ namespace zen
 
 	void GpuUploadManager::RetireCompleted()
 	{
+		// Free のまま長く使われていないプールページを、下限枚数を残して破棄する(Free ページはどのコピーからも参照されない)。
+		uint32_t pooledPages{ 0 };
+		for (const std::unique_ptr<Page>& page : _pages)
+		{
+			pooledPages += (page != nullptr && page->pooled) ? 1u : 0u;
+		}
+		for (std::unique_ptr<Page>& page : _pages)
+		{
+			if (page == nullptr || !page->pooled)
+			{
+				continue;
+			}
+			if (page->state != PageState::Free)
+			{
+				page->idleRetires = 0;
+				continue;
+			}
+			if (++page->idleRetires >= kIdleRetiresBeforeRelease && pooledPages > kMinPooledPages)
+			{
+				_device.DestroyBuffer(page->buffer); // 最後の使用はフェンス完了済み(Free)なので RHI の遅延解放で足りる
+				page.reset();
+				--pooledPages;
+			}
+		}
+
 		for (std::unique_ptr<Page>& page : _pages)
 		{
 			if (page == nullptr || page->state != PageState::InFlight || !_device.IsSyncPointReached(page->lastUse))
@@ -299,5 +325,11 @@ namespace zen
 				page.reset();
 			}
 		}
+	}
+
+	uint32_t GpuUploadManager::DebugPageCount() const noexcept
+	{
+		return static_cast<uint32_t>(std::count_if(_pages.begin(), _pages.end(),
+			[](const std::unique_ptr<Page>& page) { return page != nullptr; }));
 	}
 }

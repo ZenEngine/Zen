@@ -95,6 +95,21 @@ namespace zen
 		}
 	}
 
+	void TerrainFeature::MarkSurfacesDirty(const TerrainRenderResource& terrain)
+	{
+		for (TerrainInstance& instance : _instances)
+		{
+			if (instance.terrain != &terrain)
+			{
+				continue;
+			}
+			for (TerrainActiveNode& node : instance.active)
+			{
+				node.surfaceDirty = true;
+			}
+		}
+	}
+
 	TerrainHandle TerrainFeature::Acquire(const TerrainRenderResource& terrain, const Matrix44f& transform,
 		const uint32_t pickingId, const float lodDistanceScale)
 	{

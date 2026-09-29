@@ -123,6 +123,15 @@ namespace zen
 		uint32_t shaderCostDwords{ 0 };
 
 		/**
+		* テクスチャストリーミングの要求先: このマテリアルが使うテクスチャの bindless SRV index(ストリーミング対象外も
+		* 含む。TextureStreamer が対象外を無視する)。見積もり(TextureStreamer::AccumulateView)がインスタンスの距離から
+		* ここへ要求を出す。先頭 kMaxStreamingTextures 個まで(超えた分は要求されない = mip tail のまま)。
+		*/
+		static constexpr uint32_t kMaxStreamingTextures{ 8 };
+		uint32_t streamingTextureSrvs[kMaxStreamingTextures]{};
+		uint8_t streamingTextureCount{ 0 };
+
+		/**
 		* 同値比較。結線層(binder)の per-entity 再導出が前回と同じ結果を出したかの判定に使う
 		* (MeshFeature::SetMesh の空回り防止)。全メンバが trivially comparable なので既定実装でよい。
 		*/

@@ -20,6 +20,11 @@ namespace ZenEditor.Reflection
         /// 埋め込まれる(ZNPROPERTY(InlineEditConditionToggle)。UE の InlineEditConditionToggle)。
         /// </summary>
         InlineEditConditionToggle = 1 << 7,
+        /// <summary>
+        /// 参照先テクスチャの全 mip を GPU で読む(ZNPROPERTY(FullMipResidency))。cook が ImportMap 行の使われ方
+        /// (<c>AssetRefUsage.FullMipResidency</c>)として書き、ランタイムは依存解決の時点で全 mip の常駐要求を出す。
+        /// </summary>
+        FullMipResidency = 1 << 8,
     }
 
     /// <summary>

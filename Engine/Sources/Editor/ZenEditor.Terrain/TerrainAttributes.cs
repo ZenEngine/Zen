@@ -25,6 +25,26 @@ namespace ZenEditor.Terrain
     /// <summary>1 つの属性(名前・型・スロット)。Vector2 は Slot と Slot+1 を占める。</summary>
     public sealed class TerrainAttribute
     {
+        private Guid _id;
+
+        /// <summary>
+        /// Field の安定 ID(Docs/Design/TerrainFields.md §2。地形のスタックの行・参照はこれで持つ)。ファイルに無ければ名前から決定的に作り、
+        /// 保存で固定される(以後は名前を変えても変わらない)。
+        /// </summary>
+        [Browsable(false)]
+        public Guid Id
+        {
+            get => _id != Guid.Empty ? _id : NameGuid(Name);
+            set => _id = value;
+        }
+
+        /// <summary>名前から決定的な Guid(ID を持たない表を読んだとき・既定表)。</summary>
+        public static Guid NameGuid(string? name)
+        {
+            byte[] hash = System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes("zen.terrain.field:" + (name ?? string.Empty)));
+            return new Guid(hash);
+        }
+
         [DisplayName("名前")]
         [Description("配置グラフ / ブラシが参照する名前(一意)")]
         public string Name { get; set; } = string.Empty;
@@ -53,6 +73,9 @@ namespace ZenEditor.Terrain
         public bool IsValid => !string.IsNullOrWhiteSpace(Name) && Slot >= 0 && Slot + SlotCount <= TerrainAttributeTable.PaintSlotCount;
 
         public TerrainAttribute Clone() => (TerrainAttribute)MemberwiseClone();
+
+        /// <summary>名前から作った ID を実体化する(読み込み直後。以後の改名で ID が変わらないように)。</summary>
+        public void FixId() => _id = Id;
     }
 
     /// <summary>
@@ -69,7 +92,7 @@ namespace ZenEditor.Terrain
 
         public List<TerrainAttribute> Attributes { get; set; } = new();
 
-        public static TerrainAttributeTable CreateDefault() => new()
+        public static TerrainAttributeTable CreateDefault() => WithFixedIds(new()
         {
             Attributes =
             {
@@ -78,7 +101,26 @@ namespace ZenEditor.Terrain
                 new TerrainAttribute { Name = "Variation", Slot = 2, Description = "種のばらつき(色 / 種選択)" },
                 new TerrainAttribute { Name = "Custom", Slot = 3, Description = "自由用途" },
             },
-        };
+        });
+
+        private static TerrainAttributeTable WithFixedIds(TerrainAttributeTable table)
+        {
+            table.FixIds();
+            return table;
+        }
+
+        /// <summary>ID → 属性(無ければ null)。</summary>
+        public TerrainAttribute? FindById(Guid id)
+        {
+            foreach (TerrainAttribute a in Attributes)
+            {
+                if (a.Id == id)
+                {
+                    return a;
+                }
+            }
+            return null;
+        }
 
         public TerrainAttribute? Find(string? name)
         {
@@ -146,9 +188,14 @@ namespace ZenEditor.Terrain
         {
             var errors = new List<string>();
             var names = new HashSet<string>(StringComparer.Ordinal);
+            var ids = new HashSet<Guid>();
             var owner = new TerrainAttribute?[PaintSlotCount];
             foreach (TerrainAttribute a in Attributes)
             {
+                if (!ids.Add(a.Id))
+                {
+                    errors.Add($"属性 \"{a.Name}\" の ID が他の属性と重複しています");
+                }
                 if (string.IsNullOrWhiteSpace(a.Name))
                 {
                     errors.Add("名前が空の属性があります");
@@ -173,6 +220,15 @@ namespace ZenEditor.Terrain
                 }
             }
             return errors;
+        }
+
+        /// <summary>全属性の ID を実体化する(<see cref="TerrainAttribute.FixId"/>)。</summary>
+        public void FixIds()
+        {
+            foreach (TerrainAttribute a in Attributes)
+            {
+                a.FixId();
+            }
         }
 
         public TerrainAttributeTable Clone()
@@ -281,6 +337,7 @@ namespace ZenEditor.Terrain
                 {
                     return TerrainAttributeTable.CreateDefault();
                 }
+                table.FixIds();
                 return table;
             }
             catch (JsonException)
@@ -295,7 +352,9 @@ namespace ZenEditor.Terrain
         {
             try
             {
-                return JsonSerializer.Deserialize<TerrainAttributeTable>(json, Json);
+                TerrainAttributeTable? table = JsonSerializer.Deserialize<TerrainAttributeTable>(json, Json);
+                table?.FixIds();
+                return table;
             }
             catch (JsonException)
             {

@@ -80,7 +80,7 @@ namespace ZenEditor.Core.Assets
                             {
                                 sb.Append(':').Append(l.Visible).Append(':').Append(l.HeightAlpha).Append(':').Append(l.HeightUnit);
                             }
-                            sb.Append(':').Append(l.WeightAlpha).Append(';'); // マテリアルの効きは全レイヤー(速い経路は高さだけ)
+                            sb.Append(':').Append(l.WeightAlpha).Append(':').Append(l.MaterialVisible).Append(';'); // マテリアルの効きは全レイヤー(速い経路は高さだけ)
                         }
                         break;
                     default:

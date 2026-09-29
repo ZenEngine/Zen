@@ -24,6 +24,21 @@ namespace ZenEditor.Core.Assets
 
         public object? CreateDefaultOptions() => null;
 
+        /// <summary>
+        /// Field の計画(Docs/Design/TerrainFields.md §2)を一時ファイルへ書いてパスを返す(Field の行もボリュームも無ければ null)。
+        /// 属性表は <see cref="AssetCookContext.TryOpenSource"/> で読む = cook の依存に記録され、表を変えると再 cook される。
+        /// </summary>
+        private static string? WriteFieldPlan(AssetCookContext context)
+        {
+            Terrain.TerrainAttributeTable table = Terrain.TerrainAttributeTable.CreateDefault();
+            string? tablePath = Terrain.TerrainAttributes.FilePath;
+            if (tablePath != null && context.TryOpenSource(tablePath, out byte[] tableBytes))
+            {
+                table = Terrain.TerrainAttributes.Deserialize(System.Text.Encoding.UTF8.GetString(tableBytes)) ?? table;
+            }
+            return Terrain.TerrainFieldPlan.WriteSideInput(context.AssetFilePath, table);
+        }
+
         public ExternalCookCommand BuildCommand(AssetCookContext context)
         {
             string exe = EngineTools.ResolveTool(ToolName)
@@ -34,6 +49,12 @@ namespace ZenEditor.Core.Assets
             {
                 "--in", context.AssetFilePath, "--out", context.OutputPath,
             };
+            string? fields = WriteFieldPlan(context);
+            if (fields != null)
+            {
+                arguments.Add("--fields");
+                arguments.Add(fields);
+            }
             return new ExternalCookCommand(
                 exe,
                 arguments,

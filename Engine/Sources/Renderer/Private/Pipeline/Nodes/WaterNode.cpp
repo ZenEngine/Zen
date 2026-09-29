@@ -92,10 +92,12 @@ namespace zen
 		// 海洋: Terrain と同じ位置・同じフレームグローバル契約(FFT → 全ノード頂点生成)。
 		OceanFeature& ocean{ scene->GetOceanFeature() };
 		RiverFeature& river{ scene->GetRiverFeature() };
+		river.SetEnabled(GCVarRiver.Get() != 0); // 0 = 帯メッシュを解放(水パスの描画リストから消える)
 		const bool riverActive{ GCVarRiver.Get() != 0 && !river.IsEmpty() };
 		ocean.SetDebugView(static_cast<uint32_t>((std::max)(GCVarOceanDebugView.Get(), 0)));
 		river.SetFlowBakeEnabled(GCVarRiverFlowBake.Get() != 0);
 		river.SetDebugView(static_cast<uint32_t>((std::max)(GCVarRiverDebugView.Get(), 0)));
+		river.SetProfileFlags(static_cast<uint32_t>((std::max)(GCVarRiverProfileDisable.Get(), 0)));
 		// 計測用の表面評価の無効化(r.Ocean.ProfileDisable の 256 以上 = OceanShading.slang kOceanSurfaceProfile*)。
 		ocean.SetSurfaceProfileFlags((static_cast<uint32_t>((std::max)(GCVarOceanProfileDisable.Get(), 0)) >> 8) & 0xFu);
 		ocean.SetResolutionOverride(static_cast<uint32_t>((std::max)(GCVarOceanResolution.Get(), 0)));
@@ -113,7 +115,7 @@ namespace zen
 			// AddTranslucentPass 直前の CS が同フレーム内で書く。
 			{
 				EnsureOceanSceneCopy(view.Width(), view.Height());
-				OceanForwardInputs inputs{};
+				WaterForwardInputs inputs{};
 				inputs.sceneColorCopySrv = _oceanSceneColorCopySrv;
 				inputs.sceneDepthCopySrv = _oceanSceneDepthCopySrv;
 				const DirectionalLightFeature& dirLights{ scene->GetDirectionalLightFeature() };

@@ -25,6 +25,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- ユーザー設定の TOML(Docs/Design/UserSettings.md)。読み込みの DOM だけを使う(反射による型への変換は使わない)。
+         書き出しは自前(コメントを生成し、既定値と違う値だけを書くため)。 -->
+    <PackageReference Include="Tomlyn" Version="0.17.0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- [Component] 型の登録/適用/schema を静的コード化する source generator(reflection-free 化)。
          ScriptHost が ZenManaged.Generated.ScriptRegistration を直呼びするため必須参照。 -->
     <ProjectReference Include="..\ZenManaged.SourceGen\ZenManaged.SourceGen.csproj"

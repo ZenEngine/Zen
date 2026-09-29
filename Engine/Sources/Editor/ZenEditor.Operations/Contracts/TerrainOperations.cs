@@ -125,7 +125,7 @@ namespace ZenEditor.Operations.Contracts
     }
 
     /// <summary><c>zen terrain.paint &lt;terrainAsset&gt; &lt;attribute&gt; (--image mask.png | --value 0..1) [--mode set|add|sub|max|min] [--rect x0,z0,x1,z1]</c></summary>
-    [Operation("terrain.paint", Description = "Write a named terrain attribute (WorldData paint layer) from a grayscale image and/or a constant, over the whole terrain or a texel rectangle. Mode set/add/sub/max/min. The image is stretched to the terrain source grid (0.5 m texels) — ProceduralLandscape.md §13.12",
+    [Operation("terrain.paint", Description = "Write a terrain field's hand-painted row (the top one; created if missing) from a grayscale image and/or a constant, over the whole terrain or a texel rectangle. Mode set = overwrite with the value (independent of the rows below) / clear = drop the hand edit and go back to the result below. The image is stretched to the terrain source grid (0.5 m texels) — TerrainFields.md §3.3",
         Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 120, EditorOwnsWrites = true)]
     public sealed record TerrainPaintRequest : IOperationRequest<TerrainPaintResponse>
     {
@@ -144,7 +144,7 @@ namespace ZenEditor.Operations.Contracts
         [Option("biome", Description = "Paint this biome (terrain.biomes name): the value becomes its id. The attribute argument must be the biome table's storage attribute")]
         public string? Biome { get; init; }
 
-        [Option("mode", Description = "set (default) / add / sub / max / min")]
+        [Option("mode", Description = "set (default: overwrite with the value) / clear (remove the hand edit = back to the rows below)")]
         public string Mode { get; init; } = "set";
 
         [Option("rect", Description = "Texel rectangle 'x0,z0,x1,z1' (half-open). Default: whole terrain")]
@@ -205,6 +205,80 @@ namespace ZenEditor.Operations.Contracts
     }
 
     public sealed record TerrainLayerDto(string Id, string Name, string Kind, bool Visible, bool Locked, double HeightAlpha, double HeightUnit, double WeightAlpha, int Order);
+
+    [Operation("terrain.field-rows", Description = "List or edit a terrain field's stack rows (hand-painted / reference / volumes; order = composition order): add a hand-painted row or a reference row (Slope / Height mapped by a range), change visibility / lock / name / range, move, or remove — TerrainFields.md §3",
+        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 60, EditorOwnsWrites = true)]
+    public sealed record TerrainFieldRowsRequest : IOperationRequest<TerrainFieldRowsResponse>
+    {
+        [Argument(Description = "Virtual path of the Terrain asset")]
+        public string AssetPath { get; init; } = string.Empty;
+
+        [Option("attribute", Description = "Field (attribute name) to list / add to / look rows up in")]
+        public string? Attribute { get; init; }
+
+        [Option("add-paint", Description = "Add a hand-painted row on top of --attribute")]
+        public bool AddPaint { get; init; }
+
+        [Option("add-reference", Description = "Add a reference row on top of --attribute: Slope (degrees) or Height (m)")]
+        public string? AddReference { get; init; }
+
+        [Option("set", Description = "Row to change (id or name)")]
+        public string? Set { get; init; }
+
+        [Option("visible", Description = "Show (true) / hide (false) the row")]
+        public bool? Visible { get; init; }
+
+        [Option("locked", Description = "Lock (true) / unlock (false) a hand-painted row")]
+        public bool? Locked { get; init; }
+
+        [Option("rename", Description = "New name for the row")]
+        public string? Rename { get; init; }
+
+        [Option("in-min", Description = "Reference: source value mapped to --out-min (degrees / m)")]
+        public double? InMin { get; init; }
+
+        [Option("in-max", Description = "Reference: source value mapped to --out-max")]
+        public double? InMax { get; init; }
+
+        [Option("out-min", Description = "Reference: output at --in-min (0..1)")]
+        public double? OutMin { get; init; }
+
+        [Option("out-max", Description = "Reference: output at --in-max (0..1)")]
+        public double? OutMax { get; init; }
+
+        [Option("move-up", Description = "Move a row up within its field (applied later)")]
+        public string? MoveUp { get; init; }
+
+        [Option("move-down", Description = "Move a row down within its field (applied earlier)")]
+        public string? MoveDown { get; init; }
+
+        [Option("remove", Description = "Remove a row (id or name)")]
+        public string? Remove { get; init; }
+
+        [Option("no-save", Description = "Do not save the asset after the change")]
+        public bool NoSave { get; init; }
+    }
+
+    public sealed record TerrainFieldRowDto(string Id, string Field, string Kind, string Name, bool Visible, bool Locked,
+        string Source, double InMin, double InMax, double OutMin, double OutMax, int Order);
+
+    public sealed record TerrainFieldRowsResponse(string AssetPath, IReadOnlyList<TerrainFieldRowDto> Rows, IReadOnlyList<string> Changed, bool Saved, string Host) : IHasSummary
+    {
+        public string Summary
+        {
+            get
+            {
+                var lines = new List<string> { $"{AssetPath}: {Rows.Count} field row(s){(Changed.Count > 0 ? " — " + string.Join("; ", Changed) + (Saved ? " (saved)" : " (not saved)") : string.Empty)} [{Host}]" };
+                for (int i = Rows.Count - 1; i >= 0; i--)
+                {
+                    TerrainFieldRowDto r = Rows[i];
+                    string range = r.Kind == "Reference" ? $" {r.Source} {r.InMin:0.##}..{r.InMax:0.##} -> {r.OutMin:0.##}..{r.OutMax:0.##}" : string.Empty;
+                    lines.Add($"  [{r.Order}] {r.Field} / {r.Name} ({r.Kind}){range}{(r.Visible ? "" : " hidden")}{(r.Locked ? " locked" : "")} id {r.Id}");
+                }
+                return string.Join(System.Environment.NewLine, lines);
+            }
+        }
+    }
 
     public sealed record TerrainLayersResponse(string AssetPath, IReadOnlyList<TerrainLayerDto> Layers, IReadOnlyList<string> Changed, bool Saved, string Host) : IHasSummary
     {

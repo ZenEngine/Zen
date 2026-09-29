@@ -87,7 +87,8 @@ namespace ZenEditor.Prefab.Cook
                 return AssetCookResult.Fail($"{kindLabel} にエンティティがありません。");
             }
 
-            IReadOnlyList<AssetId> dependencies = PrefabJsonWriter.CollectAssetReferences(merged.Roots, registry);
+            IReadOnlyDictionary<AssetId, AssetRefUsage> referenceUsages = PrefabJsonWriter.CollectAssetReferenceUsages(merged.Roots, registry);
+            IReadOnlyList<AssetId> dependencies = referenceUsages.Keys.ToList();
             // スクリプトコンポーネントも cooked に入る(アンカー + ZTFS v2 blob)。参照アセットは CollectAssetReferences が
             // スクリプトのフィールドも歩くので dependencies/Imports に含まれる(現状は種別に関わらず Hard)。
             string json = PrefabJsonWriter.Write(merged.Roots, dependencies, registry);
@@ -148,7 +149,11 @@ namespace ZenEditor.Prefab.Cook
                 };
                 // ★ 参照アセットをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが
                 //   これを見て被参照アセットを自動ロードし、ホットリロードの逆引き(DetachDependents)も効く。
-                header.Imports.AddRange(dependencies.Select(d => new AssetImport(d, AssetRefKind.Hard)));
+                //   参照の使われ方(ZNPROPERTY(FullMipResidency) 等)も行へ書く = ランタイムは依存解決の時点で要求を出す。
+                header.Imports.AddRange(dependencies.Select(d => new AssetImport(d, AssetRefKind.Hard)
+                {
+                    Usage = referenceUsages.TryGetValue(d, out AssetRefUsage usage) ? usage : AssetRefUsage.None,
+                }));
 
                 string? directory = Path.GetDirectoryName(context.OutputPath);
                 if (!string.IsNullOrEmpty(directory))

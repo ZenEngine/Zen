@@ -118,6 +118,12 @@ namespace zen::rhi
 		return _nextUnusedIndex++;
 	}
 
+	void BindlessHeapD3D12::ReserveLeadingIndices(const uint32_t count)
+	{
+		ZEN_ASSERT(_nextUnusedIndex == 0 && _freeIndices.empty() && count <= _capacity);
+		_nextUnusedIndex = count;
+	}
+
 	void BindlessHeapD3D12::FreeIndex(uint32_t index)
 	{
 		if (index == InvalidBindlessIndex)

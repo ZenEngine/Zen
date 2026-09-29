@@ -133,7 +133,7 @@ static_assert(offsetof(::zen::EffectProductPart, storedUniqueId) == 132, "produc
 static_assert(offsetof(::zen::EffectProductPart, storedRibbonId) == 136, "product layout drift: EffectProductPart.storedRibbonId");
 static_assert(offsetof(::zen::EffectProductPart, displayLitColor) == 140, "product layout drift: EffectProductPart.displayLitColor");
 
-static_assert(sizeof(::zen::EffectProductRenderer) == 80, "product layout drift: EffectProductRenderer");
+static_assert(sizeof(::zen::EffectProductRenderer) == 88, "product layout drift: EffectProductRenderer");
 static_assert(alignof(::zen::EffectProductRenderer) == 8, "product layout drift: EffectProductRenderer");
 static_assert(offsetof(::zen::EffectProductRenderer, part) == 0, "product layout drift: EffectProductRenderer.part");
 static_assert(offsetof(::zen::EffectProductRenderer, kind) == 4, "product layout drift: EffectProductRenderer.kind");
@@ -148,6 +148,7 @@ static_assert(offsetof(::zen::EffectProductRenderer, drawSlot) == 64, "product l
 static_assert(offsetof(::zen::EffectProductRenderer, lit) == 68, "product layout drift: EffectProductRenderer.lit");
 static_assert(offsetof(::zen::EffectProductRenderer, uvTiles) == 72, "product layout drift: EffectProductRenderer.uvTiles");
 static_assert(offsetof(::zen::EffectProductRenderer, sortByDepth) == 76, "product layout drift: EffectProductRenderer.sortByDepth");
+static_assert(offsetof(::zen::EffectProductRenderer, waterFoam) == 80, "product layout drift: EffectProductRenderer.waterFoam");
 
 static_assert(sizeof(::zen::EffectProductInputCopy) == 8, "product layout drift: EffectProductInputCopy");
 static_assert(alignof(::zen::EffectProductInputCopy) == 4, "product layout drift: EffectProductInputCopy");
@@ -639,7 +640,7 @@ ZEN_BEGIN_REFLECT_CLASS(FoliageScatterComponent)
 	ZEN_REFLECT_FIELD_SETTER(_sinkDepth, SetSinkDepth)
 	ZEN_REFLECT_FIELD(_maxInstances)
 	ZEN_REFLECT_FIELD_SETTER(_maxInstances, SetMaxInstances)
-	ZEN_REFLECT_FIELD(_densityMap)
+	ZEN_REFLECT_FIELD_FLAGS(_densityMap, ::zen::ReflectedFieldFlags::FullMipResidency)
 	ZEN_REFLECT_FIELD_SETTER(_densityMap, SetDensityMap)
 	ZEN_REFLECT_FIELD(_cullDistance)
 	ZEN_REFLECT_FIELD_SETTER(_cullDistance, SetCullDistance)

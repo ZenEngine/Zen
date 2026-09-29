@@ -11,6 +11,12 @@ namespace zen
 	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
 
 	/**
+	* 2D テクスチャ 1 mip の密パックバイト数(cooked の連結規約: BC は 4x4 ブロック行、4 未満も 1 ブロック)。
+	* 0 = mip の分割に未対応の形式(呼び出し側は mip0 のみへ縮退する)。
+	*/
+	[[nodiscard]] ZNRENDERER_API size_t TextureMipByteSize(rhi::TextureFormat format, uint32_t width, uint32_t height) noexcept;
+
+	/**
 	* テクスチャの per-asset render resource(GPU テクスチャ + bindless SRV index)。`TextureAsset` が所有。
 	* これ自体は識別子を持たず直列化もされない(直列化形は cooked ピクセル/.znasset)。move-only。
 	* 現状 RGBA8(R8G8B8A8_Unorm)のみ・mip 無し(骨格)。

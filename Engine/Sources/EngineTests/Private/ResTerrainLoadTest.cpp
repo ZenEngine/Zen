@@ -4,11 +4,13 @@
 #include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnTerrainCook/TerrainBuild.h>
 #include <ZnTerrainCook/TerrainProduct.h>
+#include <ZnAsset/AssetFile.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -121,5 +123,30 @@ namespace
 		EXPECT_TRUE(terrain->HasBulkResident());
 		_manager.EvictCpuBulk(guid);
 		EXPECT_FALSE(terrain->HasBulkResident());
+	}
+	// 地形レイヤーの依存テクスチャ(VideoMemoryBudget.md §8.2): cook が ImportMap へ Soft + FullMipResidency で列挙する
+	// (Hard にしない = テクスチャが欠けても地形は使える)。重複・無効な参照は書かない。
+	TEST_F(ResTerrainLoadTest, LayerTexturesAreListedAsSoftImportsWithFullMipUsage)
+	{
+		const zen::Guid albedo{ zen::Guid::Generate() };
+		const zen::Guid normal{ zen::Guid::Generate() };
+		std::vector<zen::TerrainLayerRecord> layers(2);
+		layers[0].albedo = albedo;
+		layers[0].normal = normal;
+		layers[1].albedo = albedo; // 同じテクスチャを別の層でも使う
+		zen::TerrainProductWriteDesc desc{};
+		desc.layers = zen::Span<const zen::TerrainLayerRecord>{ layers.data(), layers.size() };
+		const std::u8string path{ (_dir / "layers.znasset").u8string() };
+		ASSERT_TRUE(zen::WriteTerrainProduct(path.c_str(), zen::Guid::Generate(), desc));
+		const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(path.c_str()) };
+		ASSERT_TRUE(header.has_value());
+		ASSERT_EQ(header->imports.size(), 2u) << "重複 / 無効な参照を書いた";
+		for (const zen::AssetImportRow& row : header->imports)
+		{
+			EXPECT_TRUE(row.guid == albedo || row.guid == normal);
+			EXPECT_EQ(row.kind, zen::AssetRefKind::Soft);
+			EXPECT_EQ(row.usage, zen::AssetRefUsage::FullMipResidency);
+		}
+		EXPECT_TRUE(header->HardImportGuids().empty()) << "Hard にすると欠けたテクスチャで地形ごと使えなくなる";
 	}
 }

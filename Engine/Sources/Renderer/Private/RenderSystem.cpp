@@ -45,6 +45,37 @@ namespace zen
 				g_consoleRenderSystem->DumpViewportPipelines(viewportId);
 			}
 		};
+
+		ConsoleCommand g_cmdGpuMemory{
+			u8"gpu.memory",
+			u8"GPU メモリの内訳(OS の使用量/予算・用途別の割当量・ヒープ量・mip を省いた場合の理論削減量)をログへ出す。"
+			u8"数字は確保量で物理 VRAM の常駐量ではない。 gpu.memory [N](N = 割当量の大きいテクスチャ上位件数。既定 20)",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleRenderSystem == nullptr)
+				{
+					ZEN_LOG(LogRenderSystem, Warning, u8"[gpu.memory] RenderSystem 未初期化");
+					return;
+				}
+				uint32_t topCount{ 20 };
+				if (!args.empty())
+				{
+					const std::string text{ reinterpret_cast<const char*>(args[0].data()), args[0].size() };
+					topCount = static_cast<uint32_t>(std::strtoul(text.c_str(), nullptr, 10));
+				}
+				g_consoleRenderSystem->GetDevice().LogVideoMemoryStatistics(topCount);
+				const TextureStreamer::Stats streaming{ g_consoleRenderSystem->GetRenderTextureSystem().GetStreamer().GetStats() };
+				constexpr double kMB{ 1024.0 * 1024.0 };
+				ZEN_LOG(LogRenderSystem, Info,
+					u8"  テクスチャストリーミング: {Textures} 枚(常駐要求あり {Requested} 枚・要求 {Requests} 件・守るタイル {Committed:.1f} MB)、"
+					u8"常駐タイル {Resident:.1f} MB / タイルヒープ {Heaps:.1f} MB({HeapCount} 個)、"
+					u8"直近フレーム 読み込み {In} mip / 追い出し {Out} mip、解放待ち {Pending}",
+					streaming.streamedTextures, streaming.requestedTextures, streaming.residencyRequests,
+					static_cast<double>(streaming.committedBytes) / kMB, static_cast<double>(streaming.residentBytes) / kMB,
+					static_cast<double>(streaming.tileHeapBytes) / kMB, streaming.tileHeapCount,
+					streaming.mipsStreamedInLastFrame, streaming.mipsDroppedLastFrame, streaming.pendingReleases);
+			}
+		};
 	}
 
 	void RenderSystem::DumpViewportPipelines(const uint64_t viewportId) const
@@ -122,6 +153,86 @@ namespace zen
 		}
 	}
 
+	uint32_t RenderSystem::PrefetchView(const RenderView& view, const MeshFeature& meshes, const uint32_t maxWaitFrames)
+	{
+		std::vector<TextureResidencyRequest> requests{};
+		_renderTextures.GetStreamer().PrefetchView(view, meshes, requests);
+		const uint32_t ticket{ _nextViewPrefetchTicket++ };
+		ViewPrefetch& prefetch{ _viewPrefetches[ticket] };
+		prefetch.gate = TextureResidencyGate{ std::move(requests), maxWaitFrames };
+		return ticket;
+	}
+
+	RenderSystem::ViewPrefetchState RenderSystem::GetViewPrefetchState(const uint32_t ticket) const noexcept
+	{
+		const auto it{ _viewPrefetches.find(ticket) };
+		return it != _viewPrefetches.end() ? it->second.state : ViewPrefetchState::Unknown;
+	}
+
+	void RenderSystem::CancelViewPrefetch(const uint32_t ticket)
+	{
+		const auto it{ _viewPrefetches.find(ticket) };
+		if (it == _viewPrefetches.end() || it->second.state != ViewPrefetchState::Waiting)
+		{
+			return;
+		}
+		ZEN_LOG(LogRenderSystem, Info, u8"[prefetch] チケット {Ticket} を打ち切りました(要求 {Count} 件を返す)",
+			ticket, static_cast<uint32_t>(it->second.gate.Requests().size()));
+		it->second.gate.Release(_renderTextures.GetStreamer());
+		it->second.state = ViewPrefetchState::Cancelled;
+		it->second.settledFrame = _renderFrameIndex;
+	}
+
+	void RenderSystem::PrefetchAfterCut(const uint64_t viewportId, const RenderView& view, const MeshFeature& meshes)
+	{
+		constexpr uint32_t kCutPrefetchMaxFrames{ 60 };
+		if (const auto previous{ _cutPrefetchByViewport.find(viewportId) }; previous != _cutPrefetchByViewport.end())
+		{
+			CancelViewPrefetch(previous->second); // カットが続いた = 古いショットは待たない
+		}
+		_cutPrefetchByViewport[viewportId] = PrefetchView(view, meshes, kCutPrefetchMaxFrames);
+	}
+
+	uint32_t RenderSystem::LastCutPrefetch(const uint64_t viewportId) const noexcept
+	{
+		const auto it{ _cutPrefetchByViewport.find(viewportId) };
+		return it != _cutPrefetchByViewport.end() ? it->second : 0u;
+	}
+
+	void RenderSystem::PollViewPrefetches()
+	{
+		constexpr uint64_t kKeepSettledFrames{ 600 }; // 終端の記録は状態を聞けるよう少し残す
+		for (auto it{ _viewPrefetches.begin() }; it != _viewPrefetches.end();)
+		{
+			ViewPrefetch& prefetch{ it->second };
+			if (prefetch.state == ViewPrefetchState::Waiting)
+			{
+				switch (prefetch.gate.Poll(_renderTextures.GetStreamer()))
+				{
+				case TextureResidencyGate::State::Waiting:  break;
+				case TextureResidencyGate::State::Ready:    prefetch.state = ViewPrefetchState::Ready; break;
+				case TextureResidencyGate::State::Degraded: prefetch.state = ViewPrefetchState::Degraded; break;
+				case TextureResidencyGate::State::TimedOut: prefetch.state = ViewPrefetchState::TimedOut; break;
+				}
+				if (prefetch.state != ViewPrefetchState::Waiting)
+				{
+					const TextureResidencySummary summary{ _renderTextures.GetStreamer().SummarizeResidency(prefetch.gate.Requests()) };
+					ZEN_LOG(LogRenderSystem, Info, u8"[prefetch] チケット {Ticket} 終端 {State}(2=揃/3=失敗混在/4=時間切れ): 要求 {Count} 件 = 揃 {Ready} / 失敗 {Failed} / 待 {Pending}",
+						it->first, static_cast<uint32_t>(prefetch.state), static_cast<uint32_t>(prefetch.gate.Requests().size()),
+						summary.ready, summary.failed, summary.pending);
+					prefetch.gate.Release(_renderTextures.GetStreamer()); // 終端 = 要求を返す(以後は見積もりの管理)
+					prefetch.settledFrame = _renderFrameIndex;
+				}
+			}
+			else if (_renderFrameIndex > prefetch.settledFrame + kKeepSettledFrames)
+			{
+				it = _viewPrefetches.erase(it);
+				continue;
+			}
+			++it;
+		}
+	}
+
 	void RenderSystem::BeginRenderFrame()
 	{
 		ZEN_ASSERT_MSG(!_inRenderFrame, u8"BeginRenderFrame が EndRenderFrame を挟まずに 2 回呼ばれた");
@@ -134,6 +245,11 @@ namespace zen
 			VideoMemoryRenderScaleLimit::Settings{
 				.enabled = GCVarRenderScaleVramLimit.Get(),
 				.minScale = GCVarRenderScaleVramLimitMin.Get() });
+
+		// テクスチャストリーミング: 前フレームの要求(ViewportRenderer の見積もり)から読み込み/追い出しを決める。
+		// 予算超過時は mip を先に落とす(内部解像度の自動制限は 120 フレーム待つので後から効く)。
+		_renderTextures.BeginFrame(); // + 全 mip が揃ったテクスチャの記録(結線層の再解決用)
+		PollViewPrefetches();         // 先読みのゲート(揃った / 失敗 / 時間切れ = 要求を返す)
 
 		// 完了したピック結果の回収。Device::BeginFrame が MaxFramesInFlight 前のフレームの完了を待った直後なので、
 		// そのフレームの readback はここで読める(= ゲーム側は同じ tick の PreRender で結果を受け取れる)。

@@ -753,7 +753,7 @@ namespace ZenEditor.Material.Compiler
                         Error(water.Source, "Water Info ノードは Blend Mode = Single Layer Water のマテリアルでのみ使えます。");
                         return "0.0";
                     }
-                    return $"GetOceanWaterInfo().{water.Field}";
+                    return $"GetWaterInfo().{water.Field}";
                 case ParticleColorExpr particle:
                     // エフェクトの粒用ピクセル段だけが値を詰める(それ以外の段では白 = メッシュに貼っても色は変わらない)。
                     return $"GetParticleInfo().{particle.Field}";

@@ -36,6 +36,13 @@ namespace zen
 			// decode 出力。worker が書き、completed キュー経由でゲームスレッドが読む(mutex が順序を作る)。
 			std::unique_ptr<Resource> decoded{};
 			std::vector<Guid> hardImports{};
+			struct ImportUsage final
+			{
+				Guid guid{};
+				AssetRefUsage usage{ AssetRefUsage::None };
+				AssetRefKind kind{ AssetRefKind::Hard };
+			};
+			std::vector<ImportUsage> importUsages{}; // ImportMap 行の使われ方(宣言のあるものだけ)
 			bool failed{ false };
 			LoadFailure failure{ LoadFailure::None }; // failed=true の理由(ログ用)
 			std::atomic<bool> started{ false }; // GetState の Queued/Loading 区別(観測用のみ)
@@ -115,6 +122,13 @@ namespace zen
 						{
 							item->decoded = std::move(resource);
 							item->hardImports = header->HardImportGuids(); // fan-out は Hard 参照のみ
+							for (const AssetImportRow& row : header->imports)
+							{
+								if (row.usage != AssetRefUsage::None)
+								{
+									item->importUsages.push_back({ .guid = row.guid, .usage = row.usage, .kind = row.kind });
+								}
+							}
 						}
 						else
 						{
@@ -149,6 +163,7 @@ namespace zen
 
 		// 未完了リクエストの waiters(shared_ptr)は行ごと破棄される(Wait 不可は Request 側の契約)。
 		_rows.clear();
+		_previousGenerations.clear(); // 旧世代のピンを外す(下の回収で参照ゼロなら消える)
 
 		// 浮遊(detach 済み)の参照ゼロを先に回収してから畳む。
 		CollectGarbage();
@@ -247,6 +262,45 @@ namespace zen
 		row.typeId = typeId;
 		row.state = ResourceState::PayloadReady;
 		SettleRow(guid, row, ResourceState::ReadyWithHardDeps);
+	}
+
+	void ResourceManager::DeclareUsage(const ResourceId& id, const AssetRefUsage usage)
+	{
+		if (!id.IsValid() || usage == AssetRefUsage::None)
+		{
+			return;
+		}
+		AssetRefUsage& declared{ _declaredUsage[id.value] };
+		if ((declared | usage) == declared)
+		{
+			return;
+		}
+		declared = declared | usage;
+		_usageDeclarationLog.emplace_back(++_usageDeclarationSequence, id.value);
+		constexpr size_t kMaxLog{ 4096 };
+		if (_usageDeclarationLog.size() > kMaxLog)
+		{
+			_usageDeclarationLog.erase(_usageDeclarationLog.begin(),
+				_usageDeclarationLog.end() - static_cast<std::ptrdiff_t>(kMaxLog));
+		}
+	}
+
+	AssetRefUsage ResourceManager::GetDeclaredUsage(const ResourceId& id) const
+	{
+		const auto it{ _declaredUsage.find(id.value) };
+		return it != _declaredUsage.end() ? it->second : AssetRefUsage::None;
+	}
+
+	uint64_t ResourceManager::CollectUsageDeclarationsSince(const uint64_t sinceSequence, std::vector<Guid>& outIds) const
+	{
+		for (const auto& [sequence, guid] : _usageDeclarationLog)
+		{
+			if (sequence > sinceSequence)
+			{
+				outIds.push_back(guid);
+			}
+		}
+		return _usageDeclarationSequence;
 	}
 
 	void ResourceManager::RegisterImports(const Guid& owner, const std::vector<Guid>& imports)
@@ -546,9 +600,10 @@ namespace zen
 			}
 		}
 
-		// ③ Ready 昇格をリスナー(binder の再解決トリガ)へ通知する。
+		// ③ Ready 昇格をリスナー(binder の再解決トリガ)へ通知する。新しい世代が使える = 旧世代を手放す。
 		if (terminal == ResourceState::ReadyWithHardDeps)
 		{
+			_previousGenerations.erase(id);
 			for (const auto& [token, listener] : _readyListeners)
 			{
 				listener(ResourceId{ id }, row.typeId);
@@ -800,6 +855,18 @@ namespace zen
 			const Guid guid{ item->decoded->SourceGuid() };
 			Resource* canonical{ IndexResource(std::move(item->decoded)) };
 			RegisterImports(guid, item->hardImports);
+			// 参照の使われ方を宣言する(参照先のロードより前 = 参照先が Ready になった時点で消費側が要求を出せる)。
+			for (const auto& import : item->importUsages)
+			{
+				const ResourceId importId{ import.guid };
+				DeclareUsage(importId, import.usage);
+				// 使われ方が宣言された Soft 参照(例: 地形レイヤーのテクスチャ)は親の Ready を待たせずに先読みする
+				// (Hard は fan-out が読む。Soft は宣言があるときだけ = 閉包の外で要求だけ出す)。
+				if (import.kind == AssetRefKind::Soft)
+				{
+					RequestRoots(Span<const ResourceId>{ &importId, 1 });
+				}
+			}
 
 			// IndexResource は _rows に触らないが、規約として参照は取り直す。
 			Row& row{ _rows.find(item->guid)->second };
@@ -840,7 +907,10 @@ namespace zen
 		}
 
 		// ① 対象と、それを import する全ロード済み正本を detach する(逆引きは detach で巻き戻る)。
+		//    Ready だった正本は「旧世代」として保持し、新しい世代が Hard 閉包ごと Ready になるまで TryGet が返す
+		//    (再ロード中に消費側が既定値へ落ちない。新しい世代が失敗したら旧世代のまま)。
 		std::vector<ReloadedEntry> entries{};
+		KeepPreviousGeneration(id);
 		if (const auto [detached, typeId]{ DetachCanonical(id) }; detached)
 		{
 			entries.push_back(ReloadedEntry{ assetId, typeId });
@@ -851,6 +921,7 @@ namespace zen
 			const std::vector<Guid> owners{ it->second.begin(), it->second.end() };
 			for (const Guid& owner : owners)
 			{
+				KeepPreviousGeneration(owner);
 				if (const auto [detached, typeId]{ DetachCanonical(owner) }; detached)
 				{
 					entries.push_back(ReloadedEntry{ ResourceId{ owner }, typeId });
@@ -870,6 +941,22 @@ namespace zen
 			}
 		}
 		return entries;
+	}
+
+	void ResourceManager::KeepPreviousGeneration(const Guid& id)
+	{
+		// 既に旧世代を保持している(再ロードの途中でもう一度再ロード)なら、使えると分かっている方を残す。
+		if (_previousGenerations.contains(id))
+		{
+			return;
+		}
+		const auto row{ _rows.find(id) };
+		const auto canonical{ _resources.find(id) };
+		if (row == _rows.end() || row->second.state != ResourceState::ReadyWithHardDeps || canonical == _resources.end())
+		{
+			return;
+		}
+		_previousGenerations.emplace(id, ResourcePin{ canonical->second.get() });
 	}
 
 	void ResourceManager::ResetRowAndQueue(const Guid& id)

@@ -45,7 +45,7 @@ namespace ZenEditor.XeSS
                 Id = EnableCommandId,
                 Title = "XeSS 超解像を有効にする",
                 Category = "Rendering",
-                Execute = _ => { _ = _channel.SendConsoleCommandAsync("r.XeSS 1"); },
+                Execute = context => { _ = _channel.SendConsoleCommandAsync("r.XeSS 1"); },
                 ExternallyInvocable = true,
             });
             _commands.Register(new CommandDescriptor
@@ -53,7 +53,7 @@ namespace ZenEditor.XeSS
                 Id = DisableCommandId,
                 Title = "XeSS 超解像を無効にする",
                 Category = "Rendering",
-                Execute = _ => { _ = _channel.SendConsoleCommandAsync("r.XeSS 0"); },
+                Execute = context => { _ = _channel.SendConsoleCommandAsync("r.XeSS 0"); },
                 ExternallyInvocable = true,
             });
 

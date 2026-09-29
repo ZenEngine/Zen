@@ -21,6 +21,10 @@ namespace zen::Paths
 	/// プロジェクトの Saved(キャプチャ・スクショなどプロジェクト固有の出力)。= ProjectDirectory/Saved。
 	[[nodiscard]] ZNCORE_API Path ProjectSavedDirectory();
 
+	/// ユーザーごとのデータの置き場所(ユーザー設定・セーブ。Docs/Design/UserSettings.md §2・SaveGame.md §7)。
+	/// Windows = %LOCALAPPDATA%/Zen/<プロジェクトのフォルダ名>。取れなければ ProjectSavedDirectory/User。
+	[[nodiscard]] ZNCORE_API Path UserDataDirectory();
+
 	ZNCORE_API void SetEngineDirectory(PathView directory);
 	ZNCORE_API void ResetEngineDirectory();
 

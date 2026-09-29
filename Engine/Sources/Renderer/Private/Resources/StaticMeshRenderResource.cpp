@@ -87,9 +87,12 @@ namespace zen
 		// cooked payload(view)→ GPU リソース。submesh は StaticMeshSubMesh→SubMesh へ変換。
 		std::vector<SubMesh> subMeshes;
 		subMeshes.reserve(data.subMeshes.size());
-		for (const StaticMeshSubMesh& sm : data.subMeshes)
+		for (size_t index{ 0 }; index < data.subMeshes.size(); ++index)
 		{
-			subMeshes.push_back(SubMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot });
+			const StaticMeshSubMesh& sm{ data.subMeshes[index] };
+			// UV 密度は cook 時の並行配列(古い cooked / スキン等で空なら 0 = 不明)。
+			const float uvDensity{ index < data.subMeshUvDensity.size() ? data.subMeshUvDensity[index] : 0.0f };
+			subMeshes.push_back(SubMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot, uvDensity });
 		}
 		// fp32 頂点(32B)を **GPU パックフォーマット(16B + 先頭 32B ヘッダ)**へ量子化
 		// (位置=世界格子 snorm16・法線=oct-snorm16・UV=half。MeshVertexPack.h 参照)。

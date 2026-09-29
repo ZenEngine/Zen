@@ -131,6 +131,8 @@ namespace zen
 
 		/** 全インスタンスの全ノードの地表を再合成する(層テーブル/ID マップの変更時)。 */
 		void MarkAllSurfacesDirty();
+		/** terrain を使うインスタンスの地表を再合成する(層テクスチャが後から使えるようになった / 替わった)。 */
+		void MarkSurfacesDirty(const TerrainRenderResource& terrain);
 		/**
 		* ノードの高さ/ID テクスチャが書き換わった(編集セッション)。cut 中なら頂点再生成 + 地表再合成を予約する。
 		* cut 外のノードは次に cut へ入るとき自然に生成される。

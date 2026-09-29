@@ -48,6 +48,12 @@ namespace ZenEditor.Core.Assets
         /// <summary>マテリアル重みの寄与率(0..1)。</summary>
         [ZnProperty] public float WeightAlpha { get; set; } = 1.0f;
 
+        /// <summary>
+        /// マテリアルのスタックでの表示(§13.20)。false = この層のマテリアルの寄与だけを外す(高さは <see cref="Visible"/> のまま)。
+        /// 層全体を消すのは <see cref="Visible"/>(高さもマテリアルも)。
+        /// </summary>
+        [ZnProperty] public bool MaterialVisible { get; set; } = true;
+
         /// <summary>int16 1 単位 = 何 m か(既定 1 cm = ±327 m)。</summary>
         [ZnProperty] public float HeightUnit { get; set; } = 0.01f;
     }

@@ -53,6 +53,7 @@ namespace ZenEditor.CLI
             services.AddOperationHandler<RuntimeRunRequest, RuntimeRunResponse, RuntimeRunHandler>(); // エディタ無しの起動→撮影→終了
             services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
             services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();
+            services.AddOperationHandler<CasGcRequest, CasGcResponse, CasGcHandler>();
             services.AddOperationHandler<MigrateAnimationSourcesRequest, MigrateAnimationSourcesResponse, MigrateAnimationSourcesHandler>();
             services.AddOperationHandler<MigrateInputRequest, MigrateInputResponse, MigrateInputHandler>();
             services.AddOperationHandler<TerrainImportHeightmapRequest, TerrainImportHeightmapResponse, TerrainImportHeightmapHandler>();
@@ -60,6 +61,7 @@ namespace ZenEditor.CLI
             services.AddOperationHandler<TerrainBiomesRequest, TerrainBiomesResponse, TerrainBiomesHandler>(); // バイオーム表(§5.1)
             services.AddOperationHandler<TerrainPaintRequest, TerrainPaintResponse, TerrainPaintHandler>();
             services.AddOperationHandler<TerrainLayersRequest, TerrainLayersResponse, TerrainLayersHandler>();
+            services.AddOperationHandler<TerrainFieldRowsRequest, TerrainFieldRowsResponse, TerrainFieldRowsHandler>();
             services.AddOperationHandler<TerrainSampleRequest, TerrainSampleResponse, TerrainSampleHandler>();
             services.AddOperationHandler<EffectCompileRequest, EffectCompileResponse, EffectCompileHandler>();
             services.AddOperationHandler<EffectPresetRequest, EffectPresetResponse, EffectPresetHandler>();

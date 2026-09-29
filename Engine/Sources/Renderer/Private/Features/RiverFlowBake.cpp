@@ -4,6 +4,8 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 
@@ -318,6 +320,7 @@ namespace zen
 		field.foamShear.assign(n, 0.0f);
 		field.foamSteep.assign(n, 0.0f);
 		field.depth.assign(n, 0.0f);
+		field.elevation.assign(n, 0.0f);
 		field.cells.assign(n, RiverFlowCell::Solid);
 
 		// ---- セルの分類と静水深(格子単位 = 水深 / セル幅。水平と同じ長さの単位)----
@@ -368,10 +371,14 @@ namespace zen
 		const float froude{ std::clamp(settings.inflowFroude, 0.05f, 0.8f) };
 		const float g{ (uIn / froude) * (uIn / froude) / maxRest };
 		const float tau{ (std::max)(settings.relaxationTau, 0.505f) };
-		const float invTau{ 1.0f / tau };
+		// セルごとの緩和時間: 浅い所ほど粘性を足す(浅水の水際は底面摩擦が効く所なのに、低粘性の LBM では曲がりの内側の浅瀬が
+		// 最も速くなり、その下流に長い逆流帯ができる)。
+		std::vector<float> invTauCell(n, 1.0f / tau);
 		const float cb{ (std::max)(settings.bedFriction, 0.0f) };
 		const float widthCells{ 2.0f * domain.maxHalfWidth / cellSize };
-		const uint32_t steps{ std::clamp(static_cast<uint32_t>(settings.transitWidths * widthCells / uIn), settings.minSteps,
+		const float lengthCells{ domain.length / cellSize };
+		const float transitCells{ (std::max)(settings.transitWidths * widthCells, settings.transitLengths * lengthCells) };
+		const uint32_t steps{ std::clamp(static_cast<uint32_t>(transitCells / uIn), settings.minSteps,
 			(std::max)(settings.maxSteps, settings.minSteps)) };
 		// 後半の時間平均 = 出力の流れと泡の入力(起動時の過渡で立った重力波(スロッシング)は摩擦が小さく減衰しない。
 		// 瞬時値で泡を作ると水路じゅうが「砕け」になる。平均すれば往復する波は消え、曲がりの水面上昇や障害物の
@@ -411,6 +418,13 @@ namespace zen
 		constexpr float kDriveRate{ 0.002f };
 		float drive{ cb * uIn * uIn / maxRest };
 		std::vector<double> sumH(n, 0.0), sumUx(n, 0.0), sumUz(n, 0.0);
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			if (field.cells[i] == RiverFlowCell::Solid) continue;
+			const float shallow{ std::clamp(1.0f - restH[i] / maxRest, 0.0f, 1.0f) };
+			invTauCell[i] = 1.0f / (tau + (std::max)(settings.shallowViscosity, 0.0f) * shallow);
+		}
+		uint64_t clampedCount{ 0 }, clampedSamples{ 0 };
 		uint32_t averaged{ 0 };
 		uint32_t resets{ 0 };
 		float feq[9];
@@ -447,6 +461,7 @@ namespace zen
 				if (field.cells[i] == RiverFlowCell::Solid) continue;
 				const size_t base{ static_cast<size_t>(i) * 9 };
 				equilibrium(h[i], ux[i], uz[i], feq);
+				const float invTau{ invTauCell[i] };
 				const float speed{ std::sqrt(ux[i] * ux[i] + uz[i] * uz[i]) };
 				const float frictionX{ -cb * ux[i] * speed + h[i] * drive * domain.dirX[i] };
 				const float frictionZ{ -cb * uz[i] * speed + h[i] * drive * domain.dirZ[i] };
@@ -519,7 +534,9 @@ namespace zen
 					vx *= limit / speed;
 					vz *= limit / speed;
 					reset = true;
+					clampedCount += step >= averageStart && type == RiverFlowCell::Fluid ? 1u : 0u;
 				}
+				clampedSamples += step >= averageStart && type == RiverFlowCell::Fluid ? 1u : 0u;
 				if (type == RiverFlowCell::Outflow)
 				{
 					hi = restH[i]; // 下流端 = 水深固定・流速は流れのまま
@@ -546,7 +563,7 @@ namespace zen
 			++averaged;
 		}
 		const double invAveraged{ averaged > 0 ? 1.0 / averaged : 1.0 };
-		double alongSum{ 0.0 };
+		double alongSum{ 0.0 }, speedSum{ 0.0 };
 		uint32_t alongCount{ 0 };
 		for (uint32_t i = 0; i < n; ++i)
 		{
@@ -560,16 +577,21 @@ namespace zen
 			if (field.cells[i] == RiverFlowCell::Fluid)
 			{
 				alongSum += static_cast<double>(ux[i] * domain.dirX[i] + uz[i] * domain.dirZ[i]);
+				speedSum += static_cast<double>(std::sqrt(ux[i] * ux[i] + uz[i] * uz[i]));
 				++alongCount;
 			}
 		}
 		// 内部の平均流速(出力と泡の正規化 = 平均 1)。
-		const float meanAlong{ (std::max)(alongCount > 0 ? static_cast<float>(alongSum / alongCount) : uIn, 0.05f * uIn) };
+		// normalizeBySpeed = 流速の大きさの平均(逆流があっても芯が持ち上がらない)。
+		const double meanNormalizer{ settings.normalizeBySpeed ? speedSum : alongSum };
+		const float meanAlong{ (std::max)(alongCount > 0 ? static_cast<float>(meanNormalizer / alongCount) : uIn, 0.05f * uIn) };
+		field.clampedFraction = clampedSamples > 0 ? static_cast<float>(static_cast<double>(clampedCount) / static_cast<double>(clampedSamples)) : 0.0f;
 
 		// 泡の生成だけは平均場を 3×3(流体セルだけ)で 1 回ならした場で測る。低粘性の LBM に残る 2 セル周期の定常な
 		// 格子振動(縞)のせん断で「巻き込み」が水路じゅうに出ないように。出力の流れはならさない(障害物の後ろの
 		// 数セルの逆流が消える)。
 		std::vector<float> sh(h), sx(ux), sz(uz);
+		if (settings.foamSmoothGeneration)
 		{
 			for (uint32_t i = 0; i < n; ++i)
 			{
@@ -620,7 +642,20 @@ namespace zen
 			const float inv{ 1.0f / (2.0f * cellSize * meanAlong) }; // 正規化流速(平均 = 1)/ m
 			const float dUxDx{ (pxX - mxX) * inv }, dUzDx{ (pxZ - mxZ) * inv };
 			const float dUxDz{ (pzX - mzX) * inv }, dUzDz{ (pzZ - mzZ) * inv };
-			const float shear{ std::sqrt(dUxDx * dUxDx + dUzDx * dUzDx + dUxDz * dUxDz + dUzDz * dUzDz) };
+			// 空気の巻き込み = 講演の「面内の速度差」(∂u/∂x, ∂v/∂y)を流れの枠で測る: 流れ方向の加減速 d·(J d) と
+			// 横方向の収束・発散 n·(J n)。せん断(横に速さが変わるだけ = 滑らかな岸)は入れない(実地形では岸の法肩で
+			// せん断が川じゅうに立ち、泡が全面に出た)。障害物の前の衝突・後ろの合流・曲がりの収束が拾える。
+			float dirX{ sx[i] }, dirZ{ sz[i] };
+			const float dirLen{ std::sqrt(dirX * dirX + dirZ * dirZ) };
+			if (dirLen > 1.0e-6f) { dirX /= dirLen; dirZ /= dirLen; } else { dirX = domain.dirX[i]; dirZ = domain.dirZ[i]; }
+			const float normalX{ -dirZ }, normalZ{ dirX };
+			const auto strain{ [&](const float ax, const float az) {
+				// a·(J a)、J_ij = ∂U_i/∂x_j。
+				return ax * (dUxDx * ax + dUxDz * az) + az * (dUzDx * ax + dUzDz * az);
+			} };
+			const float alongStrain{ strain(dirX, dirZ) };
+			const float acrossStrain{ strain(normalX, normalZ) };
+			const float shear{ std::sqrt(alongStrain * alongStrain + acrossStrain * acrossStrain) };
 			// 水面勾配(無次元 = 格子単位の水深差 / セル)。
 			const float gradX{ 0.5f * (eta(nb[0]) - eta(nb[4])) };
 			const float gradZ{ 0.5f * (eta(nb[2]) - eta(nb[6])) };
@@ -702,6 +737,39 @@ namespace zen
 
 		field.steps = steps;
 		field.unstable = resets > field.fluidCells; // 1 セル 1 回を超える初期化 = 設定が破綻している
+		// 水面の盛り上がりから縦断方向の傾向(川幅ごとの平均)を引く = 局所の形だけ残す(曲がりの片勾配・障害物の前後)。
+		// 伸ばした座標の水面は縦断方向にゆっくり傾いたまま残る(駆動力の積分が上下半分の差だけを見る)= 残すと上流ほど高い。
+		std::vector<float> trendAlong{};
+		{
+			const float binLength{ (std::max)(2.0f * domain.maxHalfWidth, 2.0f * cellSize) };
+			const uint32_t bins{ (std::max)(static_cast<uint32_t>(std::ceil(domain.length / binLength)), 1u) };
+			std::vector<double> binSum(bins, 0.0);
+			std::vector<uint32_t> binCount(bins, 0);
+			for (uint32_t i = 0; i < n; ++i)
+			{
+				if (field.cells[i] == RiverFlowCell::Solid) continue;
+				const uint32_t b{ (std::min)(static_cast<uint32_t>((std::max)(domain.along[i], 0.0f) / binLength), bins - 1) };
+				binSum[b] += static_cast<double>(sh[i] - restH[i]);
+				++binCount[b];
+			}
+			std::vector<float> binMean(bins, 0.0f);
+			for (uint32_t b = 0; b < bins; ++b)
+			{
+				binMean[b] = binCount[b] > 0 ? static_cast<float>(binSum[b] / binCount[b]) : (b > 0 ? binMean[b - 1] : 0.0f);
+			}
+			trendAlong.assign(n, 0.0f);
+			for (uint32_t i = 0; i < n; ++i)
+			{
+				if (field.cells[i] == RiverFlowCell::Solid) continue;
+				// ビンの中心どうしを線形補間。
+				const float x{ (std::max)(domain.along[i], 0.0f) / binLength - 0.5f };
+				const int32_t b0{ std::clamp(static_cast<int32_t>(std::floor(x)), 0, static_cast<int32_t>(bins) - 1) };
+				const int32_t b1{ (std::min)(b0 + 1, static_cast<int32_t>(bins) - 1) };
+				const float t{ std::clamp(x - static_cast<float>(b0), 0.0f, 1.0f) };
+				trendAlong[i] = binMean[static_cast<size_t>(b0)] + (binMean[static_cast<size_t>(b1)] - binMean[static_cast<size_t>(b0)]) * t;
+			}
+		}
+
 		double foamSum{ 0.0 };
 		uint32_t shearCount{ 0 }, steepCount{ 0 }, interiorCount{ 0 };
 		for (uint32_t i = 0; i < n; ++i)
@@ -710,6 +778,12 @@ namespace zen
 			field.velocityX[i] = ux[i] / meanAlong;
 			field.velocityZ[i] = uz[i] / meanAlong;
 			field.foam[i] = foam[i];
+			// 水面の盛り上がり(ならした平均場)を η·g/U² へ(格子単位どうしの比 = 無次元。流速を変えても形は同じ)。
+			// 端は水深を固定している = 盛り上がりは 0 へ寄せる(endWeight と同じ半川幅)。
+			const float along{ domain.along[i] };
+			const float endFade{ std::clamp((along - endRamp) / endRamp, 0.0f, 1.0f)
+				* std::clamp((domain.length - along - endRamp) / endRamp, 0.0f, 1.0f) };
+			field.elevation[i] = (sh[i] - restH[i] - trendAlong[i]) * g / (meanAlong * meanAlong) * endFade;
 			if (interior[i] == 0) continue; // 診断は端(境界条件の段差)を除く
 			++interiorCount;
 			foamSum += foam[i];
@@ -725,10 +799,105 @@ namespace zen
 		return field;
 	}
 
+	namespace
+	{
+		constexpr uint32_t kDomainFileMagic{ 0x31444652u }; // 'RFD1'
+
+		template <typename T>
+		void WriteVector(std::ofstream& out, const std::vector<T>& values)
+		{
+			const uint64_t count{ values.size() };
+			out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+			out.write(reinterpret_cast<const char*>(values.data()), static_cast<std::streamsize>(count * sizeof(T)));
+		}
+
+		template <typename T>
+		bool ReadVector(std::ifstream& in, std::vector<T>& values)
+		{
+			uint64_t count{ 0 };
+			in.read(reinterpret_cast<char*>(&count), sizeof(count));
+			if (!in || count > (1ull << 32))
+			{
+				return false;
+			}
+			values.resize(static_cast<size_t>(count));
+			in.read(reinterpret_cast<char*>(values.data()), static_cast<std::streamsize>(count * sizeof(T)));
+			return static_cast<bool>(in);
+		}
+	}
+
+	bool SaveRiverFlowDomain(const char8_t* path, const RiverFlowDomain& domain, const Span<const RiverRibbonSample> samples)
+	{
+		std::ofstream out{ std::filesystem::path{ path }, std::ios::binary };
+		if (!out)
+		{
+			return false;
+		}
+		const uint32_t magic{ kDomainFileMagic };
+		out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+		const float header[6]{ domain.originX, domain.originZ, domain.cellSize, domain.length, domain.maxHalfWidth, domain.fallbackDepth };
+		out.write(reinterpret_cast<const char*>(header), sizeof(header));
+		const uint32_t dims[4]{ domain.cellsX, domain.cellsZ, domain.tilesX, domain.tilesZ };
+		out.write(reinterpret_cast<const char*>(dims), sizeof(dims));
+		WriteVector(out, domain.tileSlot);
+		WriteVector(out, domain.tileCoord);
+		WriteVector(out, domain.surface);
+		WriteVector(out, domain.bed);
+		WriteVector(out, domain.along);
+		WriteVector(out, domain.dirX);
+		WriteVector(out, domain.dirZ);
+		const std::vector<RiverRibbonSample> sampleCopy(samples.begin(), samples.end());
+		WriteVector(out, sampleCopy);
+		return static_cast<bool>(out);
+	}
+
+	bool LoadRiverFlowDomain(const char8_t* path, RiverFlowDomain& outDomain, std::vector<RiverRibbonSample>& outSamples)
+	{
+		std::ifstream in{ std::filesystem::path{ path }, std::ios::binary };
+		if (!in)
+		{
+			return false;
+		}
+		uint32_t magic{ 0 };
+		in.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+		if (!in || magic != kDomainFileMagic)
+		{
+			return false;
+		}
+		float header[6]{};
+		in.read(reinterpret_cast<char*>(header), sizeof(header));
+		uint32_t dims[4]{};
+		in.read(reinterpret_cast<char*>(dims), sizeof(dims));
+		RiverFlowDomain domain{};
+		domain.originX = header[0];
+		domain.originZ = header[1];
+		domain.cellSize = header[2];
+		domain.length = header[3];
+		domain.maxHalfWidth = header[4];
+		domain.fallbackDepth = header[5];
+		domain.cellsX = dims[0];
+		domain.cellsZ = dims[1];
+		domain.tilesX = dims[2];
+		domain.tilesZ = dims[3];
+		const bool ok{ ReadVector(in, domain.tileSlot) && ReadVector(in, domain.tileCoord) && ReadVector(in, domain.surface)
+			&& ReadVector(in, domain.bed) && ReadVector(in, domain.along) && ReadVector(in, domain.dirX) && ReadVector(in, domain.dirZ)
+			&& ReadVector(in, outSamples) };
+		if (!ok)
+		{
+			return false;
+		}
+		outDomain = std::move(domain);
+		return true;
+	}
+
 	bool SampleRiverFlow(const RiverFlowDomain& domain, const RiverFlowField& field, const float x, const float z,
-		float& outVelocityX, float& outVelocityZ, float& outFoam, float& outCoverage)
+		float& outVelocityX, float& outVelocityZ, float& outFoam, float& outCoverage, float* const outElevation)
 	{
 		outVelocityX = outVelocityZ = outFoam = outCoverage = 0.0f;
+		if (outElevation != nullptr)
+		{
+			*outElevation = 0.0f;
+		}
 		if (field.Empty())
 		{
 			return false;
@@ -737,7 +906,7 @@ namespace zen
 		const float gz{ (z - domain.originZ) / domain.cellSize - 0.5f };
 		const int32_t x0{ static_cast<int32_t>(std::floor(gx)) }, z0{ static_cast<int32_t>(std::floor(gz)) };
 		const float tx{ gx - static_cast<float>(x0) }, tz{ gz - static_cast<float>(z0) };
-		float vx{ 0.0f }, vz{ 0.0f }, fm{ 0.0f }, wsum{ 0.0f };
+		float vx{ 0.0f }, vz{ 0.0f }, fm{ 0.0f }, el{ 0.0f }, wsum{ 0.0f };
 		for (int dz = 0; dz < 2; ++dz)
 		{
 			for (int dx = 0; dx < 2; ++dx)
@@ -748,6 +917,7 @@ namespace zen
 				vx += w * field.velocityX[static_cast<size_t>(j)];
 				vz += w * field.velocityZ[static_cast<size_t>(j)];
 				fm += w * field.foam[static_cast<size_t>(j)];
+				el += w * (field.elevation.empty() ? 0.0f : field.elevation[static_cast<size_t>(j)]);
 				wsum += w;
 			}
 		}
@@ -759,6 +929,10 @@ namespace zen
 		outVelocityZ = vz / wsum;
 		outFoam = fm / wsum;
 		outCoverage = (std::min)(wsum, 1.0f);
+		if (outElevation != nullptr)
+		{
+			*outElevation = el / wsum;
+		}
 		return true;
 	}
 
@@ -778,6 +952,7 @@ namespace zen
 		texture.columns = columns;
 		texture.rows = rows;
 		texture.texels.assign(static_cast<size_t>(columns) * rows * 4, 0.0f);
+		texture.elevation.assign(static_cast<size_t>(columns) * rows, 0.0f);
 		texture.uScale = 0.5f * static_cast<float>(columns - 1) / static_cast<float>(columns);
 		texture.vScale = static_cast<float>(rows - 1) / (static_cast<float>(rows) * domain.length);
 		texture.vBias = 0.5f / static_cast<float>(rows);
@@ -803,11 +978,12 @@ namespace zen
 			for (uint32_t a = 0; a < columns; ++a)
 			{
 				const float u{ -1.0f + 2.0f * static_cast<float>(a) / static_cast<float>(columns - 1) };
-				float vx{}, vz{}, fm{}, coverage{};
-				if (!SampleRiverFlow(domain, field, cx + rightX * u * half, cz + rightZ * u * half, vx, vz, fm, coverage))
+				float vx{}, vz{}, fm{}, coverage{}, elevation{};
+				if (!SampleRiverFlow(domain, field, cx + rightX * u * half, cz + rightZ * u * half, vx, vz, fm, coverage, &elevation))
 				{
 					continue;
 				}
+				texture.elevation[static_cast<size_t>(r) * columns + a] = elevation * coverage;
 				float* texel{ &texture.texels[(static_cast<size_t>(r) * columns + a) * 4] };
 				texel[0] = (vx * dirX + vz * dirZ) * coverage;
 				texel[1] = (vx * rightX + vz * rightZ) * coverage;

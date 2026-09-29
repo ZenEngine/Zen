@@ -240,6 +240,7 @@ namespace zen
 		Span<const MeshletCullInfo> meshletCullInfo{};
 		Span<const FoliageVertexData> foliage{}; // 頂点 index 並列(空 = 植生でない)
 		Span<const Guid> defaultMaterials{};
+		Span<const float> subMeshUvDensity{}; // MeshProduct::subMeshUvDensity(空 = 不明)
 		Span<const CollisionHullRange> collisionHulls{};
 		Span<const CollisionHullPoint> collisionHullPoints{};
 		Span<const uint32_t> collisionHullIndices{};
@@ -389,7 +390,22 @@ namespace zen
 		ZNPROPERTY(Field = 36) uint64_t collisionHash{ 0 };
 		/** kMeshProductFlag*(bit0 = 描画データ無し = Server profile の strip)。 */
 		ZNPROPERTY(Field = 37) uint32_t productFlags{ 0 };
+		/**
+		* サブメッシュごとの UV 密度(subMeshes と同じ index。物体空間 1 単位あたりの uv0 の単位数。
+		* ComputeSubMeshUvDensity)。テクスチャストリーミングの見積もりが「画面 1px に何テクセル載るか」を出すのに使う。
+		* 0 = 不明(UV 退化等)。空 = この版より古い/算出しない書き出し(見積もりは近似へフォールバック)。
+		*/
+		ZNPROPERTY(Field = 38) ProductSpan<float> subMeshUvDensity{};
 	};
+
+	/**
+	* サブメッシュごとの UV 密度(物体空間 1 単位あたりの uv0 の単位数)を求める。三角形ごとの
+	* sqrt(UV 面積 / 物体空間の面積) を、面積で重み付けした **10 パーセンタイル(低密度側)**で代表させる。
+	* 見積もりは密度で割る(画面上の UV 1 単位 = 1/密度 物体単位)ので、**密度が低い面ほど細かい mip が要る**。
+	* 低密度側を採るのが細かさ優先の安全側(最小値にしないのは、UV が引き伸ばされた細い三角形 1 枚に全体が
+	* 引っ張られないため)。結果は subMeshes と同じ長さ。面積を持つ三角形が無いサブメッシュは 0。
+	*/
+	[[nodiscard]] std::vector<float> ComputeSubMeshUvDensity(const RenderMeshData& mesh);
 
 	/**
 	* 描画トライメッシュを simple コリジョンとして使う(アセット明示 opt-in。建築・地形向け)。

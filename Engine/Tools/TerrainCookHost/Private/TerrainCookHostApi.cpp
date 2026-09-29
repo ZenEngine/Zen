@@ -18,6 +18,7 @@
 #include <ZnTerrainCook/OcclusionBuild.h>
 #include <ZnTerrainCook/TopographyBuild.h>
 #include <ZnTerrainCook/DistanceField.h>
+#include <ZnTerrainCook/FieldStack.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/FieldTaggedReader.h>
 
@@ -28,6 +29,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <sstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -126,6 +129,26 @@ namespace
 		storage.push_back(std::move(bytes));
 		return storage.back().data();
 	}
+	/** Field のスタックの 1 行(C# TerrainFieldRow。Kind: 0 = 手描き / 1 = 参照 / 2 = ボリューム)。 */
+	struct CookFieldRow final
+	{
+		uint32_t kind{ 0 };
+		bool visible{ true };
+		zen::TerrainFieldReferenceParams reference{};
+		std::string source{}; // 参照元(計画の source 行。組み込みの Field 名)
+	};
+
+	/** 計画の 1 Field(C# TerrainFieldPlan の field 行)。rows = FieldRows の添字(−1 = 暗黙のボリューム)。 */
+	struct CookFieldPlan final
+	{
+		uint8_t slot{ 0 };
+		zen::TerrainFieldKind kind{ zen::TerrainFieldKind::Weight };
+		uint8_t defaultValue{ 0 };
+		std::vector<int32_t> rows{};
+
+		[[nodiscard]] uint32_t SlotCount() const noexcept { return kind == zen::TerrainFieldKind::Vector2 ? 2u : 1u; }
+	};
+
 
 	/**
 	* ソース .znasset を読んだ結果(payload のパラメータ + デコード済み高さ + マテリアル ID + パッチ/スプライン)。
@@ -162,12 +185,18 @@ namespace
 		std::vector<zen::TerrainSplineDesc> splineDescs{}, roadDescs{}, waterDescs{};
 		bool anyPatchMaterial{ false };
 		bool anySplineMaterial{ false };
+		// Field のスタック(Docs/Design/TerrainFields.md §3)。行 = payload の FieldRows(添字 = bulk "FieldRowTargets[iii]" / "FieldRowStrengths[iii]")、
+		// 計画 = C# TerrainFieldPlan の側入力(Field → スロット・型・既定値・行の順・参照元。cook は Field ID を解釈しない)。
+		std::vector<CookFieldRow> fieldRows{};
+		std::vector<CookFieldPlan> fieldPlans{};
 
 		[[nodiscard]] size_t Texels() const noexcept { return static_cast<size_t>(width) * height; }
 	};
 
 	/** ソースを読む。戻り値 = 終了コード(0 成功。旧 exe と同じ番号)。 */
-	[[nodiscard]] int ReadTerrainSource(const std::string& inPath, TerrainSource& src, const LogSink& log)
+	[[nodiscard]] bool ReadFieldPlan(const std::string& fieldsPath, TerrainSource& src, const LogSink& log);
+
+	[[nodiscard]] int ReadTerrainSource(const std::string& inPath, const std::string& fieldsPath, TerrainSource& src, const LogSink& log)
 	{
 		src.path = inPath;
 		const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(AsU8(inPath)) };
@@ -223,6 +252,21 @@ namespace
 		if (root.TryGetFloat(u8"SunNoonElevation", f32)) src.sunNoonElevationDeg = f32;
 		if (root.TryGetInt(u8"SunSamples", i64)) src.sunSamples = static_cast<uint32_t>(std::clamp<int64_t>(i64, 1, 64));
 		if (root.TryGetFloat(u8"SunScanRange", f32)) src.sunScanRange = f32;
+		// Field のスタックの行(TerrainFields.md §3。疎 = 既定値は省略: Kind 0 / Visible true / InMin 0 / InMax 1 / OutMin 0 / OutMax 1)。
+		if (const zen::FieldTaggedValue* arr{ root.Field(u8"FieldRows") })
+		{
+			for (const zen::FieldTaggedValue& item : arr->Items())
+			{
+				CookFieldRow row{};
+				if (item.TryGetInt(u8"Kind", i64)) row.kind = static_cast<uint32_t>(i64);
+				if (item.TryGetBool(u8"Visible", b1)) row.visible = b1;
+				if (item.TryGetFloat(u8"InMin", f32)) row.reference.inMin = f32;
+				if (item.TryGetFloat(u8"InMax", f32)) row.reference.inMax = f32;
+				if (item.TryGetFloat(u8"OutMin", f32)) row.reference.outMin = f32;
+				if (item.TryGetFloat(u8"OutMax", f32)) row.reference.outMax = f32;
+				src.fieldRows.push_back(std::move(row));
+			}
+		}
 
 		if (const zen::FieldTaggedValue* arr{ root.Field(u8"Layers") })
 		{
@@ -294,7 +338,10 @@ namespace
 		if (src.sectorsZ == 0) src.sectorsZ = zen::TerrainSectorsForSamples(height);
 
 		// ---- マテリアル ID(任意。bulk "MaterialIdFile" = PNG。寸法はソースと一致していること)----
-		if (materialChunk != static_cast<size_t>(-1))
+		// MaterialBaseVisible = false(マテリアルのスタックの「取り込み ID マップ」行が非表示。§13.20)= 読まない = 無しと同じ。
+		bool materialBaseVisible{ true };
+		(void)root.TryGetBool(u8"MaterialBaseVisible", materialBaseVisible);
+		if (materialBaseVisible && materialChunk != static_cast<size_t>(-1))
 		{
 			std::vector<std::byte> materialBytes{};
 			if (zen::ReadAssetBulkChunk(AsU8(inPath), src.header.bulkChunks[materialChunk], materialBytes) && !materialBytes.empty())
@@ -409,7 +456,79 @@ namespace
 		src.anySplineMaterial = std::any_of(src.splines.begin(), src.splines.end(),
 			[](const CookSpline& s) { return s.desc.materialId != zen::kTerrainPatchNoMaterial; });
 		(void)texels;
+		if (!fieldsPath.empty() && !ReadFieldPlan(fieldsPath, src, log))
+		{
+			return 2;
+		}
 		return 0;
+	}
+
+	/**
+	* Field の計画(C# TerrainFieldPlan の側入力)を読む。形式: 先頭 "zenfields 1"、
+	* "field <slot> <kind> <default> <row|v>..." / "source <row> <name>"。範囲外の行・スロットは警告して捨てる。
+	*/
+	bool ReadFieldPlan(const std::string& fieldsPath, TerrainSource& src, const LogSink& log)
+	{
+		std::ifstream file{ fieldsPath };
+		if (!file)
+		{
+			log.Write(2, "terraincook: cannot read field plan: %s", fieldsPath.c_str());
+			return false;
+		}
+		std::string line{};
+		if (!std::getline(file, line) || line.rfind("zenfields 1", 0) != 0)
+		{
+			log.Write(2, "terraincook: field plan has no 'zenfields 1' header: %s", fieldsPath.c_str());
+			return false;
+		}
+		while (std::getline(file, line))
+		{
+			std::istringstream in{ line };
+			std::string tag{};
+			in >> tag;
+			if (tag == "field")
+			{
+				int slot{ -1 }, kind{ 0 }, def{ 0 };
+				in >> slot >> kind >> def;
+				CookFieldPlan plan{};
+				plan.kind = static_cast<zen::TerrainFieldKind>(std::clamp(kind, 0, 2));
+				if (slot < 0 || slot + static_cast<int>(plan.SlotCount()) > 4)
+				{
+					log.Write(1, "terraincook: field plan: slot %d out of range (ignored)", slot);
+					continue;
+				}
+				plan.slot = static_cast<uint8_t>(slot);
+				plan.defaultValue = static_cast<uint8_t>(std::clamp(def, 0, 255));
+				std::string token{};
+				while (in >> token)
+				{
+					if (token == "v")
+					{
+						plan.rows.push_back(-1);
+						continue;
+					}
+					const int row{ std::atoi(token.c_str()) };
+					if (row < 0 || row >= static_cast<int>(src.fieldRows.size()))
+					{
+						log.Write(1, "terraincook: field plan: row %d out of range (ignored)", row);
+						continue;
+					}
+					plan.rows.push_back(row);
+				}
+				src.fieldPlans.push_back(std::move(plan));
+			}
+			else if (tag == "source")
+			{
+				int row{ -1 };
+				std::string name{};
+				in >> row >> name;
+				if (row >= 0 && row < static_cast<int>(src.fieldRows.size()))
+				{
+					src.fieldRows[static_cast<size_t>(row)].source = name;
+				}
+			}
+		}
+		return true;
 	}
 
 	/** 編集レイヤースタックの合成結果。ids は空 = ID 出力なし(materialIds はソースの ID か nullptr)。 */
@@ -484,6 +603,8 @@ namespace
 			if (item.TryGetFloat(u8"HeightAlpha", f32)) layer.heightAlpha = f32;
 			if (item.TryGetFloat(u8"WeightAlpha", f32)) layer.weightAlpha = f32;
 			if (item.TryGetFloat(u8"HeightUnit", f32)) layer.heightUnit = f32;
+			// マテリアルのスタックで非表示(§13.20)= この層のマテリアルの寄与だけ外す(高さは残る)。
+			if (item.TryGetBool(u8"MaterialVisible", b1) && !b1) layer.weightAlpha = 0.0f;
 			std::vector<int16_t> genDelta{};
 			std::vector<uint8_t> genIds{}, genWeights{};
 			bulkScratch.clear();
@@ -642,10 +763,107 @@ namespace
 		zen::UpsampleNearest(sun.data(), cw, ch, kSunExposureFactor, src.width, src.height, out);
 	}
 
-	[[nodiscard]] int CookTerrainImpl(const std::string& inPath, const std::string& outPath, const LogSink& log)
+	/** 参照元の値(物理単位)。Slope は u8 から度へ戻したものを遅延で作る。 */
+	struct FieldSources final
+	{
+		const std::vector<float>* heights{ nullptr };
+		const uint8_t* slope{ nullptr };
+		std::vector<float> slopeDegrees{};
+
+		[[nodiscard]] const float* Of(const std::string& name, size_t texels)
+		{
+			if (name == "Height") return heights != nullptr ? heights->data() : nullptr;
+			if (name == "Slope" && slope != nullptr)
+			{
+				if (slopeDegrees.empty())
+				{
+					slopeDegrees.resize(texels);
+					for (size_t i = 0; i < texels; ++i) slopeDegrees[i] = zen::DequantizeTerrainSlope(slope[i]);
+				}
+				return slopeDegrees.data();
+			}
+			return nullptr;
+		}
+	};
+
+	/**
+	* 1 Field の成分 c を評価する(既定値から計画の行を順に。stopRow の行に来たらそこで止める = その行の「下」)。
+	* FieldStack.h が合成の単一真実(TerrainFields.md §3.2)。
+	*/
+	void EvaluateFieldComponent(const TerrainSource& src, const CookFieldPlan& plan, uint32_t c, FieldSources& sources,
+		int32_t stopRow, std::vector<uint8_t>& field)
+	{
+		const uint32_t width{ src.width }, height{ src.height };
+		const size_t texels{ src.Texels() };
+		const uint32_t components{ plan.SlotCount() };
+		const zen::TerrainFieldKind texelKind{ plan.kind == zen::TerrainFieldKind::Vector2 ? zen::TerrainFieldKind::Weight : plan.kind };
+		const zen::Span<const zen::TerrainPatchDesc> patches{ src.patches.data(), src.patches.size() };
+		std::vector<std::vector<std::byte>> storage{};
+		field.assign(texels, plan.defaultValue);
+		for (const int32_t index : plan.rows)
+		{
+			if (index == stopRow && stopRow >= 0) break;
+			if (index < 0)
+			{
+				zen::RasterizeTerrainPatchPaint(width, height, patches, static_cast<uint8_t>(plan.slot + c), field.data()); // 暗黙のボリューム
+				continue;
+			}
+			const CookFieldRow& row{ src.fieldRows[static_cast<size_t>(index)] };
+			if (!row.visible) continue;
+			if (row.kind == 0) // 手描き
+			{
+				char name[64]{};
+				storage.clear();
+				std::snprintf(name, sizeof(name), "FieldRowTargets[%03d]", index);
+				const std::byte* target{ ReadNamedBulk(src.path, src.header, name, texels * components, storage) };
+				std::snprintf(name, sizeof(name), "FieldRowStrengths[%03d]", index);
+				const std::byte* strength{ ReadNamedBulk(src.path, src.header, name, texels, storage) };
+				if (target == nullptr || strength == nullptr) continue;
+				zen::ComposeTerrainFieldPaintRow(texelKind, reinterpret_cast<const uint8_t*>(target) + c * texels,
+					reinterpret_cast<const uint8_t*>(strength), width, height, zen::TerrainWorldDataRect{}, field.data());
+			}
+			else if (row.kind == 1) // 参照
+			{
+				if (const float* source{ sources.Of(row.source, texels) })
+				{
+					zen::ComposeTerrainFieldReferenceRow(texelKind, source, row.reference, width, height, zen::TerrainWorldDataRect{}, field.data());
+				}
+			}
+			else if (row.kind == 2) // ボリューム
+			{
+				zen::RasterizeTerrainPatchPaint(width, height, patches, static_cast<uint8_t>(plan.slot + c), field.data());
+			}
+		}
+	}
+
+	/** 評価済みの Field(ペイントスロット 0..3。空 = 層なし)。 */
+	struct EvaluatedFields final
+	{
+		std::vector<uint8_t> slots[4]{};
+	};
+
+	/**
+	* Field のスタックを計画どおりに全部評価する。heights = 編集層を合成した後の高さ(参照元 Height)、
+	* slope = 同じ高さから作った Slope 層(u8。参照元 Slope は度へ戻して使う)。
+	*/
+	void EvaluateFields(const TerrainSource& src, const std::vector<float>& heights, const uint8_t* slope, EvaluatedFields& out)
+	{
+		FieldSources sources{};
+		sources.heights = &heights;
+		sources.slope = slope;
+		for (const CookFieldPlan& plan : src.fieldPlans)
+		{
+			for (uint32_t c = 0; c < plan.SlotCount(); ++c)
+			{
+				EvaluateFieldComponent(src, plan, c, sources, -1, out.slots[plan.slot + c]);
+			}
+		}
+	}
+
+	[[nodiscard]] int CookTerrainImpl(const std::string& inPath, const std::string& fieldsPath, const std::string& outPath, const LogSink& log)
 	{
 		TerrainSource src{};
-		if (const int code{ ReadTerrainSource(inPath, src, log) }; code != 0)
+		if (const int code{ ReadTerrainSource(inPath, fieldsPath, src, log) }; code != 0)
 		{
 			return code;
 		}
@@ -717,31 +935,22 @@ namespace
 					fieldOf(zen::TerrainWorldDataLayer::DistanceWater).data(), zen::TerrainDistanceEncoding::Log);
 			}
 		}
-		// Paint0..3 / Biome = 入力 bulk をそのまま(ソース解像度 u8。無ければ層なし)。
+		// Paint0..3 = Field のスタックの評価結果(TerrainFields.md §3。計画の無いスロットは層なし)。Biome = 入力 bulk をそのまま。
 		{
+			EvaluatedFields evaluated{};
+			EvaluateFields(src, heights, fieldOf(zen::TerrainWorldDataLayer::Slope).data(), evaluated);
+			const zen::TerrainWorldDataLayer paintLayers[4]{ zen::TerrainWorldDataLayer::Paint0, zen::TerrainWorldDataLayer::Paint1,
+				zen::TerrainWorldDataLayer::Paint2, zen::TerrainWorldDataLayer::Paint3 };
+			for (uint32_t slot = 0; slot < 4; ++slot)
+			{
+				if (!evaluated.slots[slot].empty()) fieldOf(paintLayers[slot]) = std::move(evaluated.slots[slot]);
+			}
 			std::vector<std::vector<std::byte>> storage{};
 			const auto copyField{ [&](const char* name, zen::TerrainWorldDataLayer l) {
 				const std::byte* bytes{ ReadNamedBulk(inPath, src.header, name, texels, storage) };
 				if (bytes == nullptr) return;
 				fieldOf(l).assign(reinterpret_cast<const uint8_t*>(bytes), reinterpret_cast<const uint8_t*>(bytes) + texels);
 			} };
-			copyField("WorldDataPaint[000]", zen::TerrainWorldDataLayer::Paint0);
-			copyField("WorldDataPaint[001]", zen::TerrainWorldDataLayer::Paint1);
-			copyField("WorldDataPaint[002]", zen::TerrainWorldDataLayer::Paint2);
-			copyField("WorldDataPaint[003]", zen::TerrainWorldDataLayer::Paint3);
-			// 地形ボリュームの属性ペイント(§13.15): bulk の上に足跡で塗る(bulk が無ければ 0 から)。
-			{
-				const zen::TerrainWorldDataLayer paintLayers[4]{ zen::TerrainWorldDataLayer::Paint0, zen::TerrainWorldDataLayer::Paint1,
-					zen::TerrainWorldDataLayer::Paint2, zen::TerrainWorldDataLayer::Paint3 };
-				for (uint8_t slot = 0; slot < 4; ++slot)
-				{
-					const bool any{ std::any_of(src.patches.begin(), src.patches.end(), [slot](const zen::TerrainPatchDesc& p) { return p.paintSlot == slot; }) };
-					if (!any) continue;
-					std::vector<uint8_t>& field{ fieldOf(paintLayers[slot]) };
-					if (field.size() != texels) field.assign(texels, 0);
-					zen::RasterizeTerrainPatchPaint(width, height, zen::Span<const zen::TerrainPatchDesc>{ src.patches.data(), src.patches.size() }, slot, field.data());
-				}
-			}
 			copyField("BiomeIds", zen::TerrainWorldDataLayer::BiomeId);
 			copyField("BiomeWeights", zen::TerrainWorldDataLayer::BiomeWeight);
 			// 配置占有(焼き込み配置の最終集合。1 m 格子 = ceil(w/2) × ceil(h/2)、境界共有無しの w/2 × h/2 も可)。
@@ -950,12 +1159,12 @@ namespace
 		}
 	}
 
-	[[nodiscard]] int LiveDiffImpl(const std::string& oldPath, const std::string& newPath,
-		ZenTerrainLiveSectorFn onSector, ZenTerrainLiveFieldFn onField, void* user, const LogSink& log)
+	[[nodiscard]] int LiveDiffImpl(const std::string& oldPath, const std::string& oldFields, const std::string& newPath, const std::string& newFields,
+		bool fieldsOnly, ZenTerrainLiveSectorFn onSector, ZenTerrainLiveFieldFn onField, void* user, const LogSink& log)
 	{
 		TerrainSource oldSrc{}, newSrc{};
-		if (const int code{ ReadTerrainSource(oldPath, oldSrc, log) }; code != 0) return code;
-		if (const int code{ ReadTerrainSource(newPath, newSrc, log) }; code != 0) return code;
+		if (const int code{ ReadTerrainSource(oldPath, oldFields, oldSrc, log) }; code != 0) return code;
+		if (const int code{ ReadTerrainSource(newPath, newFields, newSrc, log) }; code != 0) return code;
 		if (oldSrc.width != newSrc.width || oldSrc.height != newSrc.height
 			|| oldSrc.sectorsX != newSrc.sectorsX || oldSrc.sectorsZ != newSrc.sectorsZ)
 		{
@@ -968,130 +1177,132 @@ namespace
 		ComposeEditLayers(oldSrc, oldStack);
 		ComposeEditLayers(newSrc, newStack);
 
-		// ---- 高さ: セクタ 257²(共有境界・場の外は端の値を複製 = cook のセクタ組み立てと同じ edge clamp)で新 − 旧 ----
-		constexpr uint32_t kQuads{ zen::kTerrainSamplesPerNode - 1 };
-		constexpr size_t kSamples{ static_cast<size_t>(zen::kTerrainSamplesPerNode) * zen::kTerrainSamplesPerNode };
-		std::vector<float> offsets(kSamples);
 		uint32_t changedSectors{ 0 };
-		for (uint32_t sz = 0; sz < newSrc.sectorsZ; ++sz)
+		if (!fieldsOnly)
 		{
-			for (uint32_t sx = 0; sx < newSrc.sectorsX; ++sx)
-			{
-				bool any{ false };
-				for (uint32_t r = 0; r < zen::kTerrainSamplesPerNode; ++r)
-				{
-					const uint32_t z{ (std::min)(sz * kQuads + r, height - 1) };
-					for (uint32_t c = 0; c < zen::kTerrainSamplesPerNode; ++c)
-					{
-						const uint32_t x{ (std::min)(sx * kQuads + c, width - 1) };
-						const size_t i{ static_cast<size_t>(z) * width + x };
-						const float a{ oldStack.heights[i] }, b{ newStack.heights[i] };
-						float d{ 0.0f };
-						if (a < FLT_MAX && b < FLT_MAX)
-						{
-							d = b - a;
-						}
-						offsets[static_cast<size_t>(r) * zen::kTerrainSamplesPerNode + c] = d;
-						any = any || (d != 0.0f);
-					}
-				}
-				if (any)
-				{
-					++changedSectors;
-					if (onSector != nullptr)
-					{
-						onSector(user, sx, sz, offsets.data());
-					}
-				}
-			}
-		}
-
-		// ---- 地形解析層(§13.19): 高さが変わったセクタの外接矩形 + ハロ。エディタは触ったノード(と祖先)を全体場から作り直すので、
-		//      場は全体を新しい高さで計算して渡す(距離場と同じ)。Relief は累積和で安い・SunExposure は 2 m 格子。----
-		if (changedSectors > 0)
-		{
-			uint32_t sx0{ newSrc.sectorsX }, sz0{ newSrc.sectorsZ }, sx1{ 0 }, sz1{ 0 };
+			// ---- 高さ: セクタ 257²(共有境界・場の外は端の値を複製 = cook のセクタ組み立てと同じ edge clamp)で新 − 旧 ----
+			constexpr uint32_t kQuads{ zen::kTerrainSamplesPerNode - 1 };
+			constexpr size_t kSamples{ static_cast<size_t>(zen::kTerrainSamplesPerNode) * zen::kTerrainSamplesPerNode };
+			std::vector<float> offsets(kSamples);
 			for (uint32_t sz = 0; sz < newSrc.sectorsZ; ++sz)
 			{
 				for (uint32_t sx = 0; sx < newSrc.sectorsX; ++sx)
 				{
 					bool any{ false };
-					for (uint32_t r = 0; r < zen::kTerrainSamplesPerNode && !any; ++r)
+					for (uint32_t r = 0; r < zen::kTerrainSamplesPerNode; ++r)
 					{
 						const uint32_t z{ (std::min)(sz * kQuads + r, height - 1) };
 						for (uint32_t c = 0; c < zen::kTerrainSamplesPerNode; ++c)
 						{
-							const size_t i{ static_cast<size_t>(z) * width + (std::min)(sx * kQuads + c, width - 1) };
-							if (oldStack.heights[i] != newStack.heights[i]) { any = true; break; }
+							const uint32_t x{ (std::min)(sx * kQuads + c, width - 1) };
+							const size_t i{ static_cast<size_t>(z) * width + x };
+							const float a{ oldStack.heights[i] }, b{ newStack.heights[i] };
+							float d{ 0.0f };
+							if (a < FLT_MAX && b < FLT_MAX)
+							{
+								d = b - a;
+							}
+							offsets[static_cast<size_t>(r) * zen::kTerrainSamplesPerNode + c] = d;
+							any = any || (d != 0.0f);
 						}
 					}
-					if (!any) continue;
-					sx0 = (std::min)(sx0, sx); sz0 = (std::min)(sz0, sz);
-					sx1 = (std::max)(sx1, sx + 1); sz1 = (std::max)(sz1, sz + 1);
+					if (any)
+					{
+						++changedSectors;
+						if (onSector != nullptr)
+						{
+							onSector(user, sx, sz, offsets.data());
+						}
+					}
 				}
 			}
-			const zen::TerrainWorldDataRect changed{ sx0 * kQuads, sz0 * kQuads, (std::min)(sx1 * kQuads + 1, width), (std::min)(sz1 * kQuads + 1, height) };
-			const auto emit{ [&](uint32_t slot, const std::vector<uint8_t>& field, uint32_t halo) {
-				zen::TerrainWorldDataRect r{};
-				r.x0 = changed.x0 > halo ? changed.x0 - halo : 0;
-				r.z0 = changed.z0 > halo ? changed.z0 - halo : 0;
-				r.x1 = (std::min)(changed.x1 + halo, width);
-				r.z1 = (std::min)(changed.z1 + halo, height);
-				log.Write(0, "terraincook: live diff slot %u rect [%u,%u)x[%u,%u)", slot, r.x0, r.x1, r.z0, r.z1);
-				if (onField != nullptr)
-				{
-					onField(user, slot, width, height, field.data(), r.x0, r.z0, r.x1, r.z1);
-				}
-			} };
-			std::vector<uint8_t> relief{}, sun{};
-			BuildReliefField(newSrc, newStack.heights, relief);
-			emit(kGpuSlotRelief, relief, zen::TerrainReliefHaloTexels(kSpacing, ReliefParamsOf(newSrc)));
-			BuildSunExposureField(newSrc, newStack.heights, sun);
-			emit(kGpuSlotSunExposure, sun, (zen::TerrainSunExposureHaloTexels(kSpacing * static_cast<float>(kSunExposureFactor), SunParamsOf(newSrc)) + 1) * kSunExposureFactor);
-		}
 
-		// ---- 距離場(有限範囲 R): 種マスクの差から新しい全体場 + 変わった矩形 ----
-		{
-			std::vector<uint8_t> maskOld{}, maskNew{};
-			const bool haveOld{ BuildRoadMask(oldSrc, maskOld) };
-			const bool haveNew{ BuildRoadMask(newSrc, maskNew) };
-			EmitDistanceDiff(kGpuSlotDistanceRoad, haveOld, maskOld, haveNew, maskNew,
-				width, height, newSrc.roadDistanceRange, onField, user, log);
+			// ---- 地形解析層(§13.19): 高さが変わったセクタの外接矩形 + ハロ。エディタは触ったノード(と祖先)を全体場から作り直すので、
+			//      場は全体を新しい高さで計算して渡す(距離場と同じ)。Relief は累積和で安い・SunExposure は 2 m 格子。----
+			if (changedSectors > 0)
+			{
+				uint32_t sx0{ newSrc.sectorsX }, sz0{ newSrc.sectorsZ }, sx1{ 0 }, sz1{ 0 };
+				for (uint32_t sz = 0; sz < newSrc.sectorsZ; ++sz)
+				{
+					for (uint32_t sx = 0; sx < newSrc.sectorsX; ++sx)
+					{
+						bool any{ false };
+						for (uint32_t r = 0; r < zen::kTerrainSamplesPerNode && !any; ++r)
+						{
+							const uint32_t z{ (std::min)(sz * kQuads + r, height - 1) };
+							for (uint32_t c = 0; c < zen::kTerrainSamplesPerNode; ++c)
+							{
+								const size_t i{ static_cast<size_t>(z) * width + (std::min)(sx * kQuads + c, width - 1) };
+								if (oldStack.heights[i] != newStack.heights[i]) { any = true; break; }
+							}
+						}
+						if (!any) continue;
+						sx0 = (std::min)(sx0, sx); sz0 = (std::min)(sz0, sz);
+						sx1 = (std::max)(sx1, sx + 1); sz1 = (std::max)(sz1, sz + 1);
+					}
+				}
+				const zen::TerrainWorldDataRect changed{ sx0 * kQuads, sz0 * kQuads, (std::min)(sx1 * kQuads + 1, width), (std::min)(sz1 * kQuads + 1, height) };
+				const auto emit{ [&](uint32_t slot, const std::vector<uint8_t>& field, uint32_t halo) {
+					zen::TerrainWorldDataRect r{};
+					r.x0 = changed.x0 > halo ? changed.x0 - halo : 0;
+					r.z0 = changed.z0 > halo ? changed.z0 - halo : 0;
+					r.x1 = (std::min)(changed.x1 + halo, width);
+					r.z1 = (std::min)(changed.z1 + halo, height);
+					log.Write(0, "terraincook: live diff slot %u rect [%u,%u)x[%u,%u)", slot, r.x0, r.x1, r.z0, r.z1);
+					if (onField != nullptr)
+					{
+						onField(user, slot, width, height, field.data(), r.x0, r.z0, r.x1, r.z1);
+					}
+				} };
+				std::vector<uint8_t> relief{}, sun{};
+				BuildReliefField(newSrc, newStack.heights, relief);
+				emit(kGpuSlotRelief, relief, zen::TerrainReliefHaloTexels(kSpacing, ReliefParamsOf(newSrc)));
+				BuildSunExposureField(newSrc, newStack.heights, sun);
+				emit(kGpuSlotSunExposure, sun, (zen::TerrainSunExposureHaloTexels(kSpacing * static_cast<float>(kSunExposureFactor), SunParamsOf(newSrc)) + 1) * kSunExposureFactor);
+			}
+
+			// ---- 距離場(有限範囲 R): 種マスクの差から新しい全体場 + 変わった矩形 ----
+			{
+				std::vector<uint8_t> maskOld{}, maskNew{};
+				const bool haveOld{ BuildRoadMask(oldSrc, maskOld) };
+				const bool haveNew{ BuildRoadMask(newSrc, maskNew) };
+				EmitDistanceDiff(kGpuSlotDistanceRoad, haveOld, maskOld, haveNew, maskNew,
+					width, height, newSrc.roadDistanceRange, onField, user, log);
+			}
+			{
+				std::vector<uint8_t> maskOld{}, maskNew{};
+				const bool haveOld{ BuildWaterMask(oldSrc, oldStack.heights, maskOld) };
+				const bool haveNew{ BuildWaterMask(newSrc, newStack.heights, maskNew) };
+				EmitDistanceDiff(kGpuSlotDistanceWater, haveOld, maskOld, haveNew, maskNew,
+					width, height, newSrc.waterDistanceRange, onField, user, log);
+			}
 		}
-		{
-			std::vector<uint8_t> maskOld{}, maskNew{};
-			const bool haveOld{ BuildWaterMask(oldSrc, oldStack.heights, maskOld) };
-			const bool haveNew{ BuildWaterMask(newSrc, newStack.heights, maskNew) };
-			EmitDistanceDiff(kGpuSlotDistanceWater, haveOld, maskOld, haveNew, maskNew,
-				width, height, newSrc.waterDistanceRange, onField, user, log);
-		}
-		// ---- 属性ペイント(§13.15 地形ボリューム): bulk + 足跡 の旧新を比べ、変わった矩形を GPU スロット 10..13 へ ----
+		// ---- Field(TerrainFields.md §3): 旧新を全体の場で評価し(= 変わっていない周囲の入力も読む)、変わった矩形を GPU スロット 10..13 へ ----
 		{
 			const size_t texels{ static_cast<size_t>(width) * height };
-			const char* bulkNames[4]{ "WorldDataPaint[000]", "WorldDataPaint[001]", "WorldDataPaint[002]", "WorldDataPaint[003]" };
-			for (uint8_t slot = 0; slot < 4; ++slot)
+			const auto evaluate{ [&](const TerrainSource& s, const ComposedStack& stack, EvaluatedFields& out) {
+				if (s.fieldPlans.empty()) return;
+				std::vector<uint8_t> slope(texels);
+				zen::BuildTerrainWorldDataField(stack.heights.data(), width, height, kSpacing, slope.data(), nullptr);
+				EvaluateFields(s, stack.heights, slope.data(), out);
+			} };
+			EvaluatedFields fieldsOld{}, fieldsNew{};
+			evaluate(oldSrc, oldStack, fieldsOld);
+			evaluate(newSrc, newStack, fieldsNew);
+			for (uint32_t slot = 0; slot < 4; ++slot)
 			{
-				const auto paints{ [slot](const TerrainSource& s) {
-					return std::any_of(s.patches.begin(), s.patches.end(), [slot](const zen::TerrainPatchDesc& p) { return p.paintSlot == slot; }); } };
-				if (!paints(oldSrc) && !paints(newSrc)) continue;
-				const auto build{ [&](const TerrainSource& s) {
-					std::vector<std::vector<std::byte>> storage{};
-					std::vector<uint8_t> field(texels, 0);
-					if (const std::byte* bytes{ ReadNamedBulk(s.path, s.header, bulkNames[slot], texels, storage) })
-					{
-						field.assign(reinterpret_cast<const uint8_t*>(bytes), reinterpret_cast<const uint8_t*>(bytes) + texels);
-					}
-					zen::RasterizeTerrainPatchPaint(width, height, zen::Span<const zen::TerrainPatchDesc>{ s.patches.data(), s.patches.size() }, slot, field.data());
-					return field; } };
-				const std::vector<uint8_t> fieldOld{ build(oldSrc) };
-				const std::vector<uint8_t> fieldNew{ build(newSrc) };
-				const zen::TerrainWorldDataRect dirty{ DiffRect(fieldOld, fieldNew, width, height) };
+				std::vector<uint8_t>& before{ fieldsOld.slots[slot] };
+				std::vector<uint8_t>& after{ fieldsNew.slots[slot] };
+				if (before.empty() && after.empty()) continue;
+				if (before.empty()) before.assign(texels, 0); // 層なし = 0
+				if (after.empty()) after.assign(texels, 0);
+				const zen::TerrainWorldDataRect dirty{ DiffRect(before, after, width, height) };
 				if (dirty.Empty()) continue;
 				const uint32_t gpuSlot{ 10u + slot };
-				log.Write(0, "terraincook: live diff paint slot %u rect [%u,%u)x[%u,%u)", gpuSlot, dirty.x0, dirty.x1, dirty.z0, dirty.z1);
+				log.Write(0, "terraincook: live diff field slot %u rect [%u,%u)x[%u,%u)", gpuSlot, dirty.x0, dirty.x1, dirty.z0, dirty.z1);
 				if (onField != nullptr)
 				{
-					onField(user, gpuSlot, width, height, fieldNew.data(), dirty.x0, dirty.z0, dirty.x1, dirty.z1);
+					onField(user, gpuSlot, width, height, after.data(), dirty.x0, dirty.z0, dirty.x1, dirty.z1);
 				}
 			}
 		}
@@ -1100,11 +1311,63 @@ namespace
 			oldStack.generatedLayerCount, newStack.generatedLayerCount);
 		return 0;
 	}
+	[[nodiscard]] int EvaluateFieldImpl(const std::string& inPath, const std::string& fieldsPath, int32_t slot, int32_t row,
+		uint8_t* outField, uint32_t outCapacity, uint32_t* outWidth, uint32_t* outHeight, uint32_t* outComponents, const LogSink& log)
+	{
+		TerrainSource src{};
+		if (const int code{ ReadTerrainSource(inPath, fieldsPath, src, log) }; code != 0) return code;
+		const CookFieldPlan* plan{ nullptr };
+		for (const CookFieldPlan& p : src.fieldPlans)
+		{
+			if (p.slot == slot) plan = &p;
+		}
+		if (plan == nullptr)
+		{
+			log.Write(1, "terraincook: evaluate field: slot %d is not in the field plan", slot);
+			return 7;
+		}
+		const size_t texels{ src.Texels() };
+		const uint32_t components{ plan->SlotCount() };
+		if (outWidth != nullptr) *outWidth = src.width;
+		if (outHeight != nullptr) *outHeight = src.height;
+		if (outComponents != nullptr) *outComponents = components;
+		if (outField == nullptr || outCapacity < texels * components)
+		{
+			return 8; // 大きさだけ返す(呼び手が確保し直して呼ぶ)
+		}
+		ComposedStack composed{};
+		ComposeEditLayers(src, composed);
+		std::vector<uint8_t> slope(texels);
+		zen::BuildTerrainWorldDataField(composed.heights.data(), src.width, src.height, kSpacing, slope.data(), nullptr);
+		FieldSources sources{};
+		sources.heights = &composed.heights;
+		sources.slope = slope.data();
+		std::vector<uint8_t> field{};
+		for (uint32_t c = 0; c < components; ++c)
+		{
+			EvaluateFieldComponent(src, *plan, c, sources, row, field);
+			std::memcpy(outField + c * texels, field.data(), texels);
+		}
+		return 0;
+	}
 }
 
 extern "C"
 {
-	int ZenCookTerrain(const char* inPath, const char* outPath, ZenTerrainLogFn log, void* logUser)
+	int ZenTerrainEvaluateField(const char* inPath, const char* fieldsPath, int32_t slot, int32_t stopRow,
+		uint8_t* outField, uint32_t outCapacity, uint32_t* outWidth, uint32_t* outHeight, uint32_t* outComponents,
+		ZenTerrainLogFn log, void* logUser)
+	{
+		const LogSink sink{ log, logUser };
+		if (inPath == nullptr || inPath[0] == '\0' || fieldsPath == nullptr || fieldsPath[0] == '\0')
+		{
+			sink.Write(2, "terraincook: invalid arguments (inPath/fieldsPath)");
+			return 1;
+		}
+		return EvaluateFieldImpl(inPath, fieldsPath, slot, stopRow, outField, outCapacity, outWidth, outHeight, outComponents, sink);
+	}
+
+	int ZenCookTerrain(const char* inPath, const char* fieldsPath, const char* outPath, ZenTerrainLogFn log, void* logUser)
 	{
 		const LogSink sink{ log, logUser };
 		if (inPath == nullptr || inPath[0] == '\0' || outPath == nullptr || outPath[0] == '\0')
@@ -1112,10 +1375,10 @@ extern "C"
 			sink.Write(2, "terraincook: invalid arguments (inPath/outPath)");
 			return 1;
 		}
-		return CookTerrainImpl(inPath, outPath, sink);
+		return CookTerrainImpl(inPath, fieldsPath != nullptr ? fieldsPath : "", outPath, sink);
 	}
 
-	int ZenTerrainLiveDiff(const char* oldPath, const char* newPath,
+	int ZenTerrainLiveDiff(const char* oldPath, const char* oldFieldsPath, const char* newPath, const char* newFieldsPath, uint32_t flags,
 		ZenTerrainLiveSectorFn onSector, ZenTerrainLiveFieldFn onField, ZenTerrainLogFn log, void* logUser)
 	{
 		const LogSink sink{ log, logUser };
@@ -1124,6 +1387,7 @@ extern "C"
 			sink.Write(2, "terraincook: invalid arguments (oldPath/newPath)");
 			return 1;
 		}
-		return LiveDiffImpl(oldPath, newPath, onSector, onField, logUser, sink);
+		return LiveDiffImpl(oldPath, oldFieldsPath != nullptr ? oldFieldsPath : "", newPath, newFieldsPath != nullptr ? newFieldsPath : "",
+			(flags & ZEN_TERRAIN_LIVE_DIFF_FIELDS_ONLY) != 0, onSector, onField, logUser, sink);
 	}
 }

@@ -55,6 +55,8 @@ namespace zen
 		ShaderComplexity,    // 32: マテリアル PS のコスト熱図(cook 済み DXIL 長)
 		// ---- 地形 ----
 		TerrainWorldData,    // 33: 地形 WorldData 層の熱図オーバーレイ(深度 → ワールド XZ → WorldData サンプラ。Lit に重ねる)
+		// ---- テクスチャストリーミング ----
+		TextureStreaming,    // 34: 要る mip(三角形の UV 密度)と常駐 mip(常駐下限 mip 表)の比較
 
 		Count
 	};
@@ -66,7 +68,7 @@ namespace zen
 			|| mode == DebugViewMode::TriangleDensity || mode == DebugViewMode::ClusterLod
 			|| mode == DebugViewMode::RasterClass || mode == DebugViewMode::MaterialId
 			|| mode == DebugViewMode::ObjectId || mode == DebugViewMode::TexelDensity
-			|| mode == DebugViewMode::ShaderComplexity;
+			|| mode == DebugViewMode::ShaderComplexity || mode == DebugViewMode::TextureStreaming;
 	}
 
 	/**
@@ -121,6 +123,7 @@ namespace zen
 		float fogMaxDistance{ 0.0f };
 		// ---- アセット同定ビュー(29-32)----
 		uint32_t meshletSlotsSrv{ 0xFFFFFFFFu }; // スロットテーブル(8B {paramOffset, bucketIndex})の raw SRV
+		uint32_t meshletSlotTexturesSrv{ 0xFFFFFFFFu }; // スロットごとの先頭テクスチャ SRV(4B。TextureStreaming ビュー用)
 		/**
 		* バケット別のマテリアル情報(ShaderComplexity / TexelDensity が引く)。index = slotTable の
 		* バケット index。デバッグビュー専用なので先頭 32 バケットだけ定数へ直接載せる(専用 GPU バッファを

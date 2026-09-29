@@ -4,6 +4,7 @@
 #include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResourceLoadRequest.h>
+#include <ZnAsset/AssetFile.h> // AssetRefUsage
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstddef>
@@ -105,22 +106,36 @@ namespace zen
 		*    消費(結線/キャッシュ)すると未解決参照が焼き込まれるため。
 		*  - SelfOnly: 正本(payload)があれば返す(FailedDependency でも自分の decode 成功なら返る)。
 		*    ジオメトリ先行表示など、依存を参照しないことが意図の消費側だけが明示して使う。
+		* **再ロード中**(Reload 〜 新しい世代が Hard 閉包ごと Ready)は、Reload 直前に Ready だった**旧世代**を返す
+		* (新しい世代の読み込みが失敗したらそのまま旧世代を返し続ける)。消費側が既定値へ一時的に落ちない。
 		*/
 		template<ResourceType T>
 		[[nodiscard]] TResourcePtr<T> TryGet(
 			const ResourceId& id, LoadPolicy policy = LoadPolicy::WithHardDependencies) const
 		{
-			if (policy != LoadPolicy::SelfOnly)
+			const Resource* r{ nullptr };
+			const auto row{ _rows.find(id.value) };
+			const bool ready{ row != _rows.end() && row->second.state == ResourceState::ReadyWithHardDeps };
+			if (ready || policy == LoadPolicy::SelfOnly)
 			{
-				const auto row{ _rows.find(id.value) };
-				if (row == _rows.end() || row->second.state != ResourceState::ReadyWithHardDeps)
+				const auto it{ _resources.find(id.value) };
+				r = it != _resources.end() ? it->second.get() : nullptr;
+			}
+			if (!ready && (r == nullptr || policy != LoadPolicy::SelfOnly))
+			{
+				// 新しい世代が(Hard 閉包ごと)使えるまでは旧世代を返す。
+				if (const auto previous{ _previousGenerations.find(id.value) }; previous != _previousGenerations.end())
 				{
-					return {};
+					r = previous->second.Get();
 				}
 			}
-			const auto it{ _resources.find(id.value) };
-			const Resource* r{ it != _resources.end() ? it->second.get() : nullptr };
 			return TResourcePtr<T>{ (r != nullptr && r->TypeId() == T::kTypeId) ? static_cast<const T*>(r) : nullptr };
+		}
+
+		/** 再ロード中で、旧世代を代わりに返している(新しい世代がまだ使えない / 読み込みに失敗した)か。 */
+		[[nodiscard]] bool IsServingPreviousGeneration(const ResourceId& id) const noexcept
+		{
+			return _previousGenerations.contains(id.value);
 		}
 
 		/** Load+Wait+TryGet の糖衣。**ツール/テスト/エディタ専用**(フレーム中の呼び出しはヒッチする)。 */
@@ -160,6 +175,23 @@ namespace zen
 		using ResourceReadyFn = InplaceFunction<void(const ResourceId& id, AssetTypeId typeId)>;
 		[[nodiscard]] ZNENGINE_API uint32_t AddReadyListener(ResourceReadyFn listener);
 		ZNENGINE_API void RemoveReadyListener(uint32_t token);
+
+		//--- 参照の使われ方の宣言(依存解決時)-----------------------------------------------
+
+		/**
+		* 参照の使われ方(AssetRefUsage。例: テクスチャの全 mip を GPU で読む)を宣言する。宣言は資産ごとに OR で累積し、
+		* 以後消えない(同じ資産を別の場所で使っても安全側)。cooked の ImportMap 行に書かれた使われ方は、参照元を
+		* デコードした時点(依存の fan-out = 参照先のロードより前)で自動で宣言される。ライブ World の参照代入
+		* (EntityAssembly)はフィールドの宣言から呼ぶ。ゲームスレッド専用。
+		*/
+		ZNENGINE_API void DeclareUsage(const ResourceId& id, AssetRefUsage usage);
+		/** 宣言済みの使われ方(無ければ None)。 */
+		[[nodiscard]] ZNENGINE_API AssetRefUsage GetDeclaredUsage(const ResourceId& id) const;
+		/**
+		* sinceSequence より後に使われ方が新しく宣言された(ビットが増えた)資産を outIds へ足し、最新の通し番号を返す
+		* (描画の結線層が「既にロード済みの資産へ後から宣言が来た」ときに要求を出すのに使う)。
+		*/
+		[[nodiscard]] ZNENGINE_API uint64_t CollectUsageDeclarationsSince(uint64_t sinceSequence, std::vector<Guid>& outIds) const;
 
 		//--- ホットリロード(1 トランザクション)----------------------------------------------
 
@@ -235,6 +267,8 @@ namespace zen
 
 		/** 行を取得(無ければ Unknown で作成)。 */
 		[[nodiscard]] ZNENGINE_API Row& GetOrCreateRow(const Guid& id);
+		/** Reload 直前に Ready だった正本を旧世代として保持する(TryGet が新しい世代の Ready まで返す)。 */
+		ZNENGINE_API void KeepPreviousGeneration(const Guid& id);
 		/** 行を新世代へリセットして再ロードを積む(Reload/パス後着再試行/依存失敗の連鎖回復)。 */
 		ZNENGINE_API void ResetRowAndQueue(const Guid& id);
 		/** id をローダキューへ積む(冪等)。カタログ未登録は即 FailedSelf。 */
@@ -270,6 +304,11 @@ namespace zen
 		std::unordered_map<Guid, std::unordered_set<Guid>> _dependents{};
 		// ReadyWithHardDeps 昇格リスナー(binder の再解決トリガ)。
 		std::vector<std::pair<uint32_t, ResourceReadyFn>> _readyListeners{};
+		std::unordered_map<Guid, AssetRefUsage> _declaredUsage{};
+		// 再ロード中の旧世代(Reload 直前に Ready だった正本)。新しい世代が ReadyWithHardDeps で手放す。失敗なら保持を続ける。
+		std::unordered_map<Guid, ResourcePin> _previousGenerations{};
+		std::vector<std::pair<uint64_t, Guid>> _usageDeclarationLog{}; // (通し番号, 資産)。古いものから捨てる
+		uint64_t _usageDeclarationSequence{ 0 };
 		uint32_t _nextListenerToken{ 1 };
 		// 生成済み全 Resource(非所有)。破棄時の owner null 化と、drain の削除追跡に使う。
 		std::unordered_set<Resource*> _allLive{};

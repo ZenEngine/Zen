@@ -45,6 +45,8 @@ namespace zen
 	{
 		Constructor = 0,
 		Config,
+		/** ユーザー設定(Settings.toml。Docs/Design/UserSettings.md §5)。プロジェクトの Config より強く、コマンドライン・コンソールより弱い。 */
+		UserSettings,
 		CommandLine,
 		Console,
 	};

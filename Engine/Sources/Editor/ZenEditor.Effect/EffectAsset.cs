@@ -88,6 +88,22 @@ namespace ZenEditor.Effect
 
         /// <summary>帯(トレイル・ビーム)。粒を RibbonId ごとに出生順で結ぶ。Part の粒は 2048 まで。</summary>
         Ribbon = 2,
+
+        /// <summary>
+        /// 水面変位(River.md §11。GDC 2023 Photon Water の displacement particles)。粒を画面ではなく水面変位バッファ(カメラ中心の
+        /// 世界 XZ の窓)へ描き、水面の高さと法線を動かす = 波紋・航跡。半径 = Size.x × SizeScale の半分、振幅 = Color.a × WaterAmplitude(m)。
+        /// </summary>
+        WaterDisplacement = 3,
+    }
+
+    /// <summary>水面変位 Renderer の粒 1 つの形(River.md §11)。</summary>
+    public enum EffectWaterProfile : byte
+    {
+        /// <summary>盛り上がり(中心が高い滑らかな丘。航跡・押しのけた水)。振幅を負にすると窪み。</summary>
+        Bump = 0,
+
+        /// <summary>輪(縁に波頭・内側に谷。Size を時間で大きくすると広がる波紋)。</summary>
+        Ring = 1,
     }
 
     /// <summary>粒のライティング(EffectSystem.md §3-2)。</summary>
@@ -246,6 +262,15 @@ namespace ZenEditor.Effect
 
         /// <summary>Ribbon Renderer: 帯 1 本あたりのテクスチャの繰り返し数(u)。</summary>
         [ZnProperty] public float RibbonUvTiles { get; set; } = 1f;
+
+        /// <summary>WaterDisplacement Renderer: 粒の形。</summary>
+        [ZnProperty] public EffectWaterProfile WaterProfile { get; set; }
+
+        /// <summary>WaterDisplacement Renderer: 振幅(m)。粒の高さ = Color.a × これ(負 = 窪み)。</summary>
+        [ZnProperty] public float WaterAmplitude { get; set; } = 0.05f;
+
+        /// <summary>WaterDisplacement Renderer: 泡の濃度(粒の泡 = Color.a × これ。航跡・波頭の白。負 = 泡を押しのける。0 = 泡なし)。</summary>
+        [ZnProperty] public float WaterFoam { get; set; }
 
         /// <summary>
         /// 粒を奥行きで遠い順に描く(アルファブレンドの前後を正す。Sprite / Mesh)。加算合成だけの Renderer は順序が見た目に

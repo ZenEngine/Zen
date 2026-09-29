@@ -65,6 +65,19 @@ namespace zen::rhi
 			return _slots[handle.index];
 		}
 
+		/**
+		* 全スロットを走査する(診断・統計用)。**解放済みのスロットも既定値のまま渡る**ので、
+		* 呼び出し側がスロットの中身(リソースが null か等)で生存を判定すること。
+		*/
+		template<typename FuncT>
+		void ForEachSlot(FuncT&& func) const
+		{
+			for (const SlotT& slot : _slots)
+			{
+				func(slot);
+			}
+		}
+
 	private:
 		std::vector<SlotT> _slots{};
 		std::vector<uint32_t> _generations{};

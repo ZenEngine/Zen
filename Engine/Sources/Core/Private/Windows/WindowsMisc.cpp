@@ -2,6 +2,7 @@
 #include <ZnCore/Strings/StringCast.h>
 
 #include <Windows.h>
+#include <werapi.h>
 
 #include <algorithm>
 #include <cstring>
@@ -17,6 +18,14 @@ namespace zen
 	void WindowsMisc::DebugBreak() noexcept
 	{
 		__debugbreak();
+	}
+
+	void WindowsMisc::SuppressErrorDialogs() noexcept
+	{
+		// DLL/ドライブ不在のハードエラー窓と、未処理例外の「動作を停止しました」窓を出さない(既存ビットは残す)。
+		::SetErrorMode(::GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+		// __fastfail 等 SetErrorMode を通らない経路でも WER に UI を出させない。
+		::WerSetFlags(WER_FAULT_REPORTING_NO_UI);
 	}
 
 	uint64_t WindowsMisc::CurrentThreadId() noexcept

@@ -5,7 +5,7 @@ module "ZnShaders.Shading.SpecularAa";
 // メッシュで鏡面ハイライトがちらつくのを抑える。TAA に均させるのではなく、ちらつきの原因である
 // 「未解像の法線分散」を粗さとして正しく積分に入れる方針。
 //
-// 海面が既にやっている OceanShading.OceanEffectiveRoughness と考え方は同一で、分散の出どころが
+// 海面が既にやっている OceanShading.WaterEffectiveRoughness と考え方は同一で、分散の出どころが
 // スペクトルカスケードの mip ではなくスクリーン空間微分になっただけ(合流の式 α² += 分散 も同形)。
 //
 // 出典:
@@ -50,7 +50,7 @@ public float FilterRoughnessGeometric(float roughness, float3 normalDdx, float3 
 
 /**
 * GGX の α² へ足すカーネル分散(FilterRoughnessGeometric の中身)。粗さへ畳む前の α² 空間の量なので、別の分散
-* (海面の未解像傾き分散 OceanEffectiveRoughness / 軸別 α の OceanEffectiveAlphaAniso)と足し合わせられる。
+* (海面の未解像傾き分散 WaterEffectiveRoughness / 軸別 α の WaterEffectiveAlphaAniso)と足し合わせられる。
 * strength ≤ 0 は 0(無効)。
 */
 public float GeometricSpecularAaKernelAlpha2(float3 normalDdx, float3 normalDdy, float strength)

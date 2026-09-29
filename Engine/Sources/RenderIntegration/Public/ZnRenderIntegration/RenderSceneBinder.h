@@ -177,6 +177,8 @@ namespace zen
 
 		/** 非同期ロードの Ready(Hard 閉包込み)通知。繰り延べキューへ積むだけ(適用は同期点)。 */
 		void OnResourceReady(const Guid& id, AssetTypeId typeId);
+		/** 使われ方が宣言された資産がロード済みのテクスチャなら、バインドを待たずに GPU 実体と常駐要求を用意する。 */
+		void PrepareDeclaredTexture(const Guid& id);
 
 		/**
 		* 同期点まで繰り延べた資産イベント。通知(PumpLoads / エディタメッセージ)は描画シーンを触らず、
@@ -218,6 +220,14 @@ namespace zen
 		RenderSceneUpdate _pendingUpdate{};
 		RenderObjectIdAllocator _objectIds{};
 		uint64_t _updateSequence{ 0 };
+		// 常駐要求の状態が変わったテクスチャの通し番号(RenderResourceBridge::CollectTextureResidencyChangesSince の読み位置)。
+		uint64_t _fullResidencySequence{ 0 };
+		std::vector<Guid> _fullResidencyScratch{};
+		std::vector<Guid> _waitingMaterialsScratch{};
+		// 参照の使われ方の宣言(ResourceManager::CollectUsageDeclarationsSince の読み位置)。
+		uint64_t _usageDeclarationSequence{ 0 };
+		std::vector<Guid> _usageDeclarationScratch{};
+		std::vector<RenderAssetChange> _textureChangeScratch{};
 		RenderBindContext _context;                 // binder へ渡す共有サービス(binder より先に構築・後に破棄)
 		std::vector<std::unique_ptr<IComponentRenderBinder>> _binders{}; // 登録順(registry の index と一致)
 		uint32_t _registryGeneration{ 0 };          // _binders を生成した registry 世代(後着登録の取り込み用)

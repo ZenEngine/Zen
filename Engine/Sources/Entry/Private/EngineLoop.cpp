@@ -71,6 +71,7 @@
 #include <ZnCore/Strings/StringParse.h> // ParseFloatOr(camera.set 等のコンソール引数パースの正典)
 #include <cstddef>
 #include <cstring>
+#include <ZnEngine/ViewPresentation.h>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -362,6 +363,42 @@ namespace zen
 		// (コンソールからも直接叩ける)。
 		ViewportContextRegistry* g_consoleViewports{ nullptr };
 		ViewportId g_consoleMainViewportId{};
+
+		// asset.reload — 資産の再ロード(エディタの保存 → 再 cook → パス再送と同じ経路 = RenderSceneBinder::OnAssetPathRegistered)。
+		// 開発・検証用: 再ロード中に旧世代で描き続けること、新しい世代が読めないとき旧世代を維持することを実機で確かめる。
+		ResourceManager* g_consoleResources{ nullptr };
+		WorldContext* g_consoleWorldContext{ nullptr };
+		zen::ConsoleCommand g_cmdAssetReload{
+			u8"asset.reload",
+			u8"資産を再ロードする(アクティブな World の描画結線で)。 asset.reload <guid> [新しい絶対パス](パスを渡すと先に登録を差し替える。"
+			u8"存在しないパスで読み込み失敗を起こせる)",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleResources == nullptr || g_consoleWorldContext == nullptr || args.empty())
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[asset.reload] 未初期化か引数不足。 asset.reload <guid> [path]");
+					return;
+				}
+				const std::optional<Guid> guid{ Guid::TryParse(std::u8string_view{ args[0].GetData(), args[0].Len() }) };
+				if (!guid)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[asset.reload] Guid を読めません");
+					return;
+				}
+				if (args.size() >= 2)
+				{
+					g_consoleResources->RegisterAssetPath(ResourceId{ *guid }, std::u8string{ args[1].GetData(), args[1].Len() });
+				}
+				WorldRenderAttachment* render{ g_consoleWorldContext->Active().Subsystems().Get<WorldRenderAttachment>() };
+				if (render == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[asset.reload] アクティブな World に描画結線がありません");
+					return;
+				}
+				render->Binding().OnAssetPathRegistered(*guid);
+				ZEN_LOG(LogEngineLoop, Info, u8"[asset.reload] {Guid}", guid->ToString().GetData());
+			}
+		};
 		zen::ConsoleCommand g_cmdViewportGrid{
 			u8"viewport.grid",
 			u8"床グリッド表示を切替。 viewport.grid [0|1](省略でトグル)",
@@ -513,7 +550,7 @@ namespace zen
 			u8"25=Luminance(EV false color) 26=NumericCheck(NaN/Inf/負) 27=SSR "
 			u8"28=VolumetricFog 29=SssDiffuse "
 			u8"30=LightingOnly 31=DetailLighting 32=DirectOnly 33=IndirectOnly(ライティング内訳) "
-			u8"34=MaterialID 35=ObjectID 36=TexelDensity 37=ShaderComplexity(要 r.VisBuffer 1))。"
+			u8"34=MaterialID 35=ObjectID 36=TexelDensity 37=ShaderComplexity(要 r.VisBuffer 1) 38=TerrainWorldData 39=TextureStreaming(要 r.VisBuffer 1))。"
 			u8" viewport.viewmode <mode>",
 			[](Span<const StringView> args)
 			{
@@ -528,7 +565,7 @@ namespace zen
 					? static_cast<int32_t>(ParseFloatOr(args[0], 0.0f)) : 0 };
 				if (mode < 0 || mode >= static_cast<int32_t>(ViewMode::Count))
 				{
-					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewmode] 引数不正。 viewport.viewmode <0-37>");
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewmode] 引数不正。 viewport.viewmode <0-39>");
 					return;
 				}
 				context->Settings().viewMode = static_cast<ViewMode>(mode);
@@ -760,6 +797,128 @@ namespace zen
 
 	}
 
+
+	/**
+	* IViewPresentation の実装(メイン viewport の画面フェード + 見え方の先読み)。VideoMemoryBudget.md §8.2 段階 5。
+	* 先読みは RenderSystem::PrefetchView(ゲートは上限フレームで必ず終端 = 待ち続けない)。暗転明けは ScreenFade が
+	* テクスチャの待ちを求めたら今のカメラの見え方を先読みし、そのゲートの終端で戻し始める。
+	*/
+	class EngineViewPresentation final : public IViewPresentation
+	{
+	public:
+		EngineViewPresentation(RenderSystem& renderSystem, ViewportContextRegistry& viewports, const ViewportId mainViewport)
+			: _renderSystem{ renderSystem }, _viewports{ viewports }, _mainViewport{ mainViewport }
+		{
+		}
+
+		ScreenFade* GetScreenFade(const int32_t view) override
+		{
+			return view == 0 ? &_fade : nullptr;
+		}
+
+		uint32_t PrefetchCamera(const int32_t view, const CameraState& camera, const float maxWaitSeconds) override
+		{
+			ViewportContext* const context{ view == 0 ? _viewports.get(_mainViewport) : nullptr };
+			if (context == nullptr || context->Scene() == nullptr)
+			{
+				return 0;
+			}
+			const uint32_t width{ context->GetViewport().Width() };
+			const uint32_t height{ context->GetViewport().Height() };
+			if (width == 0 || height == 0)
+			{
+				return 0;
+			}
+			RenderView renderView{ BuildRenderView(camera, width, height) };
+			renderView.SetOutputDimensions(width, height);
+			// 上限は描画フレーム数で持つ(ゲートは描画フレームごとに進む)。60 Hz 換算・最低 1 フレーム。
+			const uint32_t maxFrames{ (std::max)(1u, static_cast<uint32_t>(std::ceil((std::max)(maxWaitSeconds, 0.0f) * 60.0f))) };
+			return _renderSystem.PrefetchView(renderView, context->Scene()->GetMeshFeature(), maxFrames);
+		}
+
+		ViewPrefetchStatus GetPrefetchStatus(const uint32_t ticket) const override
+		{
+			return static_cast<ViewPrefetchStatus>(_renderSystem.GetViewPrefetchState(ticket));
+		}
+
+		void CancelPrefetch(const uint32_t ticket) override
+		{
+			_renderSystem.CancelViewPrefetch(ticket);
+		}
+
+		/** 1 フレーム進める(全 viewport の CaptureView の直前)。フェード量はメイン viewport の設定へ写す。 */
+		void Update(const float deltaSeconds)
+		{
+			ViewportContext* const context{ _viewports.get(_mainViewport) };
+			if (_fade.TakeTextureWaitRequest())
+			{
+				// 暗転明けの見え方(今のカメラ)を先読みする。出せなければ(カメラ・シーン無し)待たない。
+				_fadeTicket = context != nullptr && context->Camera() != nullptr
+					? PrefetchCamera(0, *context->Camera(), _fadeMaxWaitSeconds) : 0u;
+				ZEN_LOG(LogEngineLoop, Info, u8"[screen] 暗転明けの見え方を先読み(チケット {Ticket})", _fadeTicket);
+			}
+			const ViewPrefetchStatus status{ _fadeTicket != 0 ? GetPrefetchStatus(_fadeTicket) : ViewPrefetchStatus::Unknown };
+			const bool settled{ status != ViewPrefetchStatus::Waiting };
+			const ScreenFade::Phase before{ _fade.GetPhase() };
+			_fade.Advance(deltaSeconds, settled);
+			if (before == ScreenFade::Phase::WaitingForTextures && _fade.GetPhase() != ScreenFade::Phase::WaitingForTextures)
+			{
+				ZEN_LOG(LogEngineLoop, Info, u8"[screen] 暗転明け: テクスチャ待ちを終えました(先読み {Status}。0=無/1=待/2=揃/3=失敗混在/4=時間切れ/5=打切)",
+					static_cast<uint32_t>(status));
+				_fadeTicket = 0;
+			}
+			if (context != nullptr)
+			{
+				context->Settings().screenFade = _fade.Alpha();
+			}
+		}
+
+		void SetFadeMaxWaitSeconds(const float seconds) noexcept { _fadeMaxWaitSeconds = seconds; }
+
+	private:
+		RenderSystem& _renderSystem;
+		ViewportContextRegistry& _viewports;
+		ViewportId _mainViewport{};
+		ScreenFade _fade{};
+		uint32_t _fadeTicket{ 0 };
+		float _fadeMaxWaitSeconds{ 3.0f };
+	};
+
+	namespace
+	{
+		EngineViewPresentation* g_consoleViewPresentation{ nullptr };
+
+		// screen.fadeout / screen.fadein — 画面フェード(暗転 / 暗転明け)。開発・検証用(ゲームは C# Screen から)。
+		zen::ConsoleCommand g_cmdScreenFadeOut{
+			u8"screen.fadeout",
+			u8"画面を黒へフェードする。 screen.fadeout [秒=0.5]",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleViewPresentation == nullptr)
+				{
+					return;
+				}
+				g_consoleViewPresentation->GetScreenFade(0)->FadeOut(args.empty() ? 0.5f : ParseFloatOr(args[0], 0.5f));
+			}
+		};
+		zen::ConsoleCommand g_cmdScreenFadeIn{
+			u8"screen.fadein",
+			u8"黒から戻す。 screen.fadein [秒=0.5] [テクスチャを待つ 0|1 = 1] [待ちの上限秒 = 3]"
+			u8"(待つ = 今の見え方のテクスチャが揃う・失敗・時間切れのどれかまで黒を保つ。待ち続けない)",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleViewPresentation == nullptr)
+				{
+					return;
+				}
+				const float seconds{ args.size() >= 1 ? ParseFloatOr(args[0], 0.5f) : 0.5f };
+				const bool wait{ args.size() >= 2 ? ParseFloatOr(args[1], 1.0f) != 0.0f : true };
+				const float maxWait{ args.size() >= 3 ? ParseFloatOr(args[2], 3.0f) : 3.0f };
+				g_consoleViewPresentation->SetFadeMaxWaitSeconds(maxWait);
+				g_consoleViewPresentation->GetScreenFade(0)->FadeIn(seconds, wait, maxWait);
+			}
+		};
+	}
 
 	EngineLoop::EngineLoop() = default;
 	EngineLoop::~EngineLoop() = default;
@@ -1094,6 +1253,53 @@ namespace zen
 		_playerInputs = std::make_unique<input::PlayerInputRegistry>();
 		(void)_playerInputs->Add(input::PlayerInputDesc{ .keyboardMouse = true, .gamepadMask = 0x01 });
 
+		// エディタ/CLI から渡された --project=<dir> をプロジェクトルートに採用する。以後
+		// Paths::ProjectSavedDirectory() が {Project}/Saved を指す(RenderGraph ダンプ等の出力先が
+		// エディタと一致する)。無ければ既定(Engine の親)のまま。引用符なし・空白なしパス前提。
+		// ユーザー設定の置き場所と Game.dll の規約パスが使うので、C# の起動(段階 1)より前に決める。
+		if (const std::optional<StringView> project{ CommandLine::Get().GetOptionValue(u8"project") })
+		{
+			Paths::SetProjectDirectory(*project);
+		}
+
+		// アセットの所有/解決は ResourceManager(EngineLoop 所有・参照を渡す)。device 非依存
+		// (Res* は純 CPU データ。GPU 実体はブリッジが持つ)。型 factory は合成ルートの明示登録。
+		_resourceManager = std::make_unique<ResourceManager>();
+		RegisterEngineResourceTypes(*_resourceManager);
+
+		// C# スクリプティングホストの段階 1(Docs/Design/UserSettings.md §4.1): CoreCLR・ZenManaged・ユーザー設定の読み込みを、
+		// デバイス(RHI)と窓を作る前に行う(デバイスと窓の作り方をユーザー設定から決めるため)。前提 = デバイスより前に要る値は
+		// エンジンが定義する設定だけで完結する。ゲームアセンブリ(Game.dll)はまだ読まない(段階 2)=ゲームのコードはデバイスより前に走らない。
+		// ZenManaged 未ビルド/ランタイム無しなら警告してスクリプト無しで続行する(既存の起動を壊さない)。
+		const bool embedded{ CommandLine::Get().HasOption(u8"embedded") };
+		_scriptHost = std::make_unique<ScriptHost>(_worldContext.Editor(), _tickScheduler);
+		_scriptHost->SetResourceManager(*_resourceManager); // スクリプトのアセット API(AssetRef.Load/GetState)
+		{
+			ScriptHostDesc scriptDesc{};
+			// ユーザー設定(Settings.toml): スタンドアロン = ユーザーごとの置き場所で、画面・画質をエンジンへ反映する。
+			// エディタ埋め込み = プロジェクトの Saved(ゲームの設定だけ。エディタの表示は変えない)。--nousersettings = ファイル無し(既定値)。
+			if (!CommandLine::Get().HasOption(u8"nousersettings"))
+			{
+				const Path settingsPath{ PathOps::Combine(
+					embedded ? Paths::ProjectSavedDirectory() : Paths::UserDataDirectory(), u8"Settings.toml") };
+				scriptDesc.userSettingsPath.assign(settingsPath.GetData(), settingsPath.Len());
+				scriptDesc.applyUserSettingsToEngine = !embedded;
+			}
+			// --waitManagedDebugger[=秒]: 起動直後に managed デバッガの attach を待つ
+			// (起動シーケンスへブレークを張る用。値省略は 60 秒)。
+			if (const std::optional<StringView> waitDebugger{
+					CommandLine::Get().GetOptionValue(u8"waitManagedDebugger") })
+			{
+				int32_t seconds{ 60 };
+				(void)TryParse(*waitDebugger, seconds);
+				scriptDesc.waitForDebuggerSeconds = seconds > 0 ? seconds : 60;
+			}
+			if (!_scriptHost->Initialize(scriptDesc))
+			{
+				_scriptHost.reset(); // スクリプト無し運転(sink 未登録=applier は未知型を従来どおり skip)
+			}
+		}
+
 		// Rhiの初期化を行う。GPUプロファイラのバックエンドは起動引数から決めてDeviceDescで渡す。
 		// 生成は合成ルート(ここ)、所有は RenderSystem(「device 寿命で1個」を所有で構造化)。
 		_renderSystem = std::make_unique<RenderSystem>(rhi::CreateDevice(rhi::DeviceDesc{
@@ -1104,11 +1310,6 @@ namespace zen
 		rhi::Device& device{ _renderSystem->GetDevice() };
 
 		UiApplication::Initialize(std::make_shared<UiRenderer>(&device));
-
-		// アセットの所有/解決は ResourceManager(EngineLoop 所有・参照を渡す)。device 非依存
-		// (Res* は純 CPU データ。GPU 実体はブリッジが持つ)。型 factory は合成ルートの明示登録。
-		_resourceManager = std::make_unique<ResourceManager>();
-		RegisterEngineResourceTypes(*_resourceManager);
 
 		// コンポーネント可視化(配置ギズモ)の標準セットを登録(明示登録。factory と同じ流儀)。
 		RegisterEngineVisualizers(*_resourceManager);
@@ -1124,23 +1325,14 @@ namespace zen
 		// ヘルパ=二重管理を避ける)。生成/初期化は下の InitializeWorldSubsystems(sink 登録の後)。
 		RegisterWorldSubsystems(_worldContext.Editor());
 
-		// エディタ/CLI から渡された --project=<dir> をプロジェクトルートに採用する。以後
-		// Paths::ProjectSavedDirectory() が {Project}/Saved を指す(RenderGraph ダンプ等の出力先が
-		// エディタと一致する)。無ければ既定(Engine の親)のまま。引用符なし・空白なしパス前提。
-		if (const std::optional<StringView> project{ CommandLine::Get().GetOptionValue(u8"project") })
+		// C# スクリプティングホストの段階 2(入力の登録先 = UiApplication ができた後): 入力・結線口の登録と、ゲームアセンブリの読み込み。
+		// ゲームアセンブリは --scripts=<Game.dll の絶対パス>。
+		if (_scriptHost != nullptr)
 		{
-			Paths::SetProjectDirectory(*project);
-		}
-
-		// C# スクリプティングホスト(CoreCLR)。ZenManaged 未ビルド/ランタイム無しなら警告してスクリプト
-		// 無しで続行する(既存の起動を壊さない)。ゲームアセンブリは --scripts=<Game.dll の絶対パス>。
-		_scriptHost = std::make_unique<ScriptHost>(_worldContext.Editor(), _tickScheduler);
-		_scriptHost->SetResourceManager(*_resourceManager); // スクリプトのアセット API(AssetRef.Load/GetState)
-		{
-			ScriptHostDesc scriptDesc{};
+			std::u8string gameAssemblyPath{};
 			if (const std::optional<StringView> scripts{ CommandLine::Get().GetOptionValue(u8"scripts") })
 			{
-				scriptDesc.gameAssemblyPath.assign(scripts->GetData(), scripts->Len());
+				gameAssemblyPath.assign(scripts->GetData(), scripts->Len());
 			}
 			else
 			{
@@ -1150,19 +1342,9 @@ namespace zen
 					PathOps::Combine(PathOps::Combine(Paths::ProjectDirectory(), u8"Binaries"), u8"Managed"), u8"Game.dll") };
 				if (IFileProvider::GetPhysicalProvider().FileExists(candidate))
 				{
-					scriptDesc.gameAssemblyPath.assign(candidate.GetData(), candidate.Len());
+					gameAssemblyPath.assign(candidate.GetData(), candidate.Len());
 				}
 			}
-			// --waitManagedDebugger[=秒]: 起動直後に managed デバッガの attach を待つ
-			// (起動シーケンスへブレークを張る用。値省略は 60 秒)。
-			if (const std::optional<StringView> waitDebugger{
-					CommandLine::Get().GetOptionValue(u8"waitManagedDebugger") })
-			{
-				int32_t seconds{ 60 };
-				(void)TryParse(*waitDebugger, seconds);
-				scriptDesc.waitForDebuggerSeconds = seconds > 0 ? seconds : 60;
-			}
-			if (_scriptHost->Initialize(scriptDesc))
 			{
 				// スクリプト用入力スナップショット(状態記録のみ・イベント非消費・静的寿命)。
 				// 既知の限界: ImGui(コンソール等)が入力をキャプチャ中の key-up は届かない(稀にスタック。
@@ -1178,9 +1360,9 @@ namespace zen
 				// スクリプト型 schema(エディタ統合)は managed 側がゲームアセンブリの(再)ロードごとに
 				// <Project>/Intermediate/Reflection/scripts.schema.json へ自動出力する(エディタが watch)。
 			}
-			else
+			if (!gameAssemblyPath.empty())
 			{
-				_scriptHost.reset(); // スクリプト無し運転(sink 未登録=applier は未知型を従来どおり skip)
+				(void)_scriptHost->LoadGameAssembly(StringView{ gameAssemblyPath.c_str() });
 			}
 		}
 
@@ -1291,7 +1473,12 @@ namespace zen
 		(void)_renderSystem->GetOrCreateViewportPipeline(static_cast<uint64_t>(_mainViewportId));
 		(void)_renderSystem->GetOrCreateViewState(static_cast<uint64_t>(_mainViewportId));
 		g_consoleViewports = &_viewports; // viewport.grid の対象(メインビューポートの per-view 設定)
+		g_consoleResources = _resourceManager.get(); // asset.reload の対象
+		g_consoleWorldContext = &_worldContext;
 		SetEffectConsoleTargets(&_worldContext, _resourceManager.get(), _viewportClient.get()); // effect.spawn の対象
+		_viewPresentation = std::make_unique<EngineViewPresentation>(*_renderSystem, _viewports, _mainViewportId);
+		SetViewPresentation(_viewPresentation.get()); // スクリプト(Screen / Camera.Prefetch*)の口
+		g_consoleViewPresentation = _viewPresentation.get();
 		g_consoleMainViewportId = _mainViewportId;
 
 		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
@@ -1315,7 +1502,29 @@ namespace zen
 		// エディタ埋め込み時(--embedded)は画面外に生成し、SetParent 前のトップレベル・フラッシュを防ぐ。
 		WindowCreateInfo mainWindowInfo{};
 		mainWindowInfo.offscreen = CommandLine::Get().HasOption(u8"embedded");
+		// 画面モードと大きさはユーザー設定から(Docs/Design/UserSettings.md §4。埋め込み時・設定を反映しない構成は既定のまま)。
+		ScriptBootSettings bootSettings{};
+		if (!mainWindowInfo.offscreen && _scriptHost != nullptr && _scriptHost->QueryBootSettings(bootSettings))
+		{
+			mainWindowInfo.width = bootSettings.width;
+			mainWindowInfo.height = bootSettings.height;
+			mainWindowInfo.displayMode = (bootSettings.windowMode == 1 ? WindowDisplayMode::Borderless : WindowDisplayMode::Windowed);
+		}
 		UiApplication::GetInstance()->AddWindow(_mainWindow, mainWindowInfo);
+		if (_scriptHost != nullptr)
+		{
+			// 以後の画面の設定の変更は、実行中の窓へ反映する(ボーダーレス ⇔ 窓・大きさ)。
+			_scriptHost->SetWindowModeHandler(
+				[](void* user, const int32_t windowMode, const int32_t width, const int32_t height) -> int32_t
+				{
+					auto* const self{ static_cast<EngineLoop*>(user) };
+					PlatformBaseWindow* const window{ self->_mainWindow != nullptr ? self->_mainWindow->GetPlatformWindow() : nullptr };
+					return window != nullptr
+						&& window->SetDisplayMode((windowMode == 1 ? WindowDisplayMode::Borderless : WindowDisplayMode::Windowed), width, height) ? 1 : 0;
+				},
+				this);
+			_scriptHost->NotifyMainWindowCreated();
+		}
 
 		// ゲームUI(ZnUiCore)。ctor が入力リスナーを登録するため、viewport client(_clientList)より
 		// 先に生成する(配信順: ImGui → ゲームUI → カメラ。UIがヒットした入力をカメラへ漏らさない)。
@@ -1883,6 +2092,12 @@ namespace zen
 				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView);
 		}
 
+		// 画面フェード(暗転明けはテクスチャの先読みのゲートを待つ)をメイン viewport の設定へ写す(CaptureView の前)。
+		if (_viewPresentation)
+		{
+			_viewPresentation->Update(deltaSeconds);
+		}
+
 		// 全 viewport の描画入力(視点・設定・時刻・scene)を確定する。以後、描画(RenderViewport)はこの
 		// 値コピーだけを読む = client の CameraState / Settings() を描画中に覗かない。全位相の更新
 		// (カメラ LateUpdate・PreRender のプレビュー/サムネイル更新・上の SetFrameCount)より後であること。
@@ -2115,6 +2330,11 @@ namespace zen
 		// per-world サブシステム。**Subsystems().Deinitialize() が初期化の逆順(sink→anim→physics→render)で
 		// 破棄=手書き detach 順を撤廃**。sink は _scriptHost の Impl(C++)をまだ参照するので reset より先。
 		g_consoleViewports = nullptr; // dangling 防止(コマンドは以後「未初期化」扱い)
+		g_consoleResources = nullptr;
+		g_consoleWorldContext = nullptr;
+		g_consoleViewPresentation = nullptr;
+		SetViewPresentation(nullptr);
+		_viewPresentation.reset();
 		SetEffectConsoleTargets(nullptr, nullptr, nullptr);
 		_viewports.reset();        // ViewportContext 群(scene/deferred 参照を断つ)
 		_worldContext.Editor().Subsystems().Deinitialize();

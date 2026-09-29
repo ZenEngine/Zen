@@ -233,4 +233,43 @@ namespace zen::test
 		Uploads().RetireCompleted();
 		Device().DestroyTexture(tex);
 	}
+
+	// ロード時に増えた staging ページは、Free のまま kIdleRetiresBeforeRelease 回続くと下限枚数まで破棄される。
+	TEST_F(RenderGraphCopyTest, UploadManagerReleasesIdlePagesDownToMinimum)
+	{
+		constexpr uint64_t kBytes{ 3ull * 1024 * 1024 }; // 4 MB ページに 1 個ずつしか入らない
+		constexpr int32_t kBufferCount{ 5 };
+		std::vector<rhi::BufferHandle> buffers{};
+		const std::vector<std::byte> data(kBytes, std::byte{ 0x5A });
+		for (int32_t index{ 0 }; index < kBufferCount; ++index)
+		{
+			buffers.push_back(Device().CreateBuffer(rhi::BufferDesc{
+				.sizeInBytes = kBytes, .usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst,
+				.memory = rhi::MemoryAccess::GpuOnly, .debugName = u8"UploadPageTrim" }));
+			Uploads().UploadBuffer(buffers.back(), 0, data);
+		}
+		Uploads().Flush();
+		EXPECT_EQ(Uploads().DebugPageCount(), static_cast<uint32_t>(kBufferCount));
+
+		Device().WaitIdle();
+		Uploads().RetireCompleted(); // InFlight → Free
+		for (uint32_t call{ 0 }; call + 1 < GpuUploadManager::kIdleRetiresBeforeRelease; ++call)
+		{
+			Uploads().RetireCompleted();
+		}
+		EXPECT_EQ(Uploads().DebugPageCount(), static_cast<uint32_t>(kBufferCount)) << "待ち回数の前に破棄した";
+		Uploads().RetireCompleted();
+		EXPECT_EQ(Uploads().DebugPageCount(), GpuUploadManager::kMinPooledPages);
+
+		// 破棄後もアップロードは続けられる(空きスロットを再利用して新しいページを作る)。
+		Uploads().UploadBuffer(buffers.front(), 0, data);
+		Uploads().Flush();
+		Device().WaitIdle();
+		Uploads().RetireCompleted();
+
+		for (const rhi::BufferHandle buffer : buffers)
+		{
+			Device().DestroyBuffer(buffer);
+		}
+	}
 }

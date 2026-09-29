@@ -39,6 +39,13 @@ namespace Zen
             // (個別にコンパイルすると重複定義になる)。
             conf.SourceFilesBuildExcludeRegex.Add(@"[/\\](client|common|libbacktrace)[/\\]");
 
+            // DbgHelp はスレッドセーフでないので、Zen の StackWalk(assert のスタック解決)と同じロックを使わせる。
+            // Tracy は ZenDbgHelpInit/Lock/Unlock(Core: WindowsStackWalk.cpp)を呼ぶ。所有の約束は WindowsStackWalk.h。
+            if (target.Platform == Platform.win64)
+            {
+                conf.Defines.Add("TRACY_DBGHELP_LOCK=ZenDbgHelp");
+            }
+
             // TRACY_ENABLE は Debug構成で全体に定義される(CommonProject.ConfigureDebug)。
             // → Debugではクライアント実体が有効、Release/Retailでは空に潰れる。
 

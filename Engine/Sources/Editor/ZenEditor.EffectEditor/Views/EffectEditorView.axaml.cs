@@ -189,6 +189,7 @@ namespace ZenEditor.EffectEditor.Views
                         {
                             EffectRendererKind.Mesh => "Mesh (a mesh at every particle)",
                             EffectRendererKind.Ribbon => "Ribbon (particles joined into a trail)",
+                            EffectRendererKind.WaterDisplacement => "Water displacement (ripples / wakes on water)",
                             _ => "Sprite",
                         },
                     };

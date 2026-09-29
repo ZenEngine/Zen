@@ -17,6 +17,37 @@ namespace zen
 		return guid;
 	}
 
+	std::optional<Guid> Guid::TryParse(const std::u8string_view text) noexcept
+	{
+		// ToString のレイアウトは high(64bit) → low(64bit) の順に 16 進を並べたもの(ハイフンは区切りだけ)。
+		uint64_t words[2]{};
+		uint32_t digits{ 0 };
+		for (const char8_t c : text)
+		{
+			if (c == u8'-')
+			{
+				continue;
+			}
+			uint32_t value{ 0 };
+			if (c >= u8'0' && c <= u8'9') { value = static_cast<uint32_t>(c - u8'0'); }
+			else if (c >= u8'a' && c <= u8'f') { value = static_cast<uint32_t>(c - u8'a' + 10); }
+			else if (c >= u8'A' && c <= u8'F') { value = static_cast<uint32_t>(c - u8'A' + 10); }
+			else { return std::nullopt; }
+			if (digits >= 32)
+			{
+				return std::nullopt;
+			}
+			uint64_t& word{ words[digits / 16] };
+			word = (word << 4) | value;
+			++digits;
+		}
+		if (digits != 32)
+		{
+			return std::nullopt;
+		}
+		return Guid{ .low = words[1], .high = words[0] };
+	}
+
 	String Guid::ToString() const
 	{
 		// レイアウト: high上位32bit-high次16bit-highバージョン16bit-low上位16bit-low下位48bit

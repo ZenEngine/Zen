@@ -22,6 +22,11 @@ namespace zen
 		uint32_t firstIndex{ 0 };
 		int32_t baseVertex{ 0 };
 		uint32_t materialSlot{ 0 };
+		/**
+		* UV 密度(物体空間 1 単位あたりの uv0 の単位数。cook 時の MeshProduct::subMeshUvDensity)。
+		* テクスチャストリーミングの見積もりが使う。0 = 不明(見積もりはメッシュ全体の大きさで近似する)。
+		*/
+		float uvDensity{ 0.0f };
 	};
 
 	/**

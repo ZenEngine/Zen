@@ -39,6 +39,7 @@ namespace zen
 
 		// ---- トーンマップ(ACES 2.0 / GT + sRGB OETF): HDR → LDR(α 未使用)。露出は ExposureNode の成果(設定は持たない)。
 		//      FXAA は独立ノード(Fxaa)= Tonemap を差し替えても AA は残る。 ----
-		ctx.Write<FinalColorProduct>(_tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, exposure.manualExposure));
+		ctx.Write<FinalColorProduct>(_tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, exposure.manualExposure,
+			ctx.view.Settings().screenFade));
 	}
 }

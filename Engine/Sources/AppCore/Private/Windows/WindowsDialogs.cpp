@@ -1,6 +1,9 @@
 // ネイティブダイアログ(MessageBox / IFileDialog)。同期・モーダル。
+// 無人実行(IsUnattended)では窓を出さず、ログに残して「キャンセル側」の結果を返す(待ち続けて止まらないため)。
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <ZnAppCore/Windows/WindowsApplication.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Unattended.h>
 
 #include <shobjidl.h>
 #include <string>
@@ -13,6 +16,19 @@ namespace zen
 {
 	namespace
 	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogDialogs, Info, All);
+
+		/** 無人実行ならダイアログを出さずにログだけ残して true を返す。 */
+		[[nodiscard]] bool SkipDialogWhenUnattended(const char* const kind, const StringView title)
+		{
+			if (!IsUnattended())
+			{
+				return false;
+			}
+			ZEN_LOG(LogDialogs, Warning, u8"Unattended: skipped {Kind} '{Title}'", kind, title);
+			return true;
+		}
+
 		[[nodiscard]] HWND OwnerHwnd(PlatformBaseWindow* const owner) noexcept
 		{
 			return owner != nullptr ? static_cast<HWND>(owner->GetWindowHandle()) : nullptr;
@@ -107,6 +123,19 @@ namespace zen
 	MessageBoxResult WindowsApplication::ShowMessageBox(PlatformBaseWindow* const owner, const StringView title,
 		const StringView text, const MessageBoxButtons buttons, const MessageBoxIcon icon)
 	{
+		if (IsUnattended())
+		{
+			ZEN_LOG(LogDialogs, Warning, u8"Unattended: skipped MessageBox '{Title}': {Text}", title, text);
+			switch (buttons)
+			{
+			case MessageBoxButtons::Ok: return MessageBoxResult::Ok;
+			case MessageBoxButtons::YesNo: return MessageBoxResult::No;
+			case MessageBoxButtons::OkCancel:
+			case MessageBoxButtons::YesNoCancel: return MessageBoxResult::Cancel;
+			}
+			return MessageBoxResult::Cancel;
+		}
+
 		UINT type{ 0 };
 		switch (buttons)
 		{
@@ -136,6 +165,10 @@ namespace zen
 	bool WindowsApplication::ShowOpenFileDialog(const FileDialogOptions& options, TArray<String>& outPaths)
 	{
 		outPaths.Reset();
+		if (SkipDialogWhenUnattended("OpenFileDialog", options.title))
+		{
+			return false;
+		}
 		IFileOpenDialog* dialog{ nullptr };
 		if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
 		{
@@ -171,6 +204,10 @@ namespace zen
 
 	bool WindowsApplication::ShowSaveFileDialog(const FileDialogOptions& options, String& outPath)
 	{
+		if (SkipDialogWhenUnattended("SaveFileDialog", options.title))
+		{
+			return false;
+		}
 		IFileSaveDialog* dialog{ nullptr };
 		if (FAILED(::CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
 		{
@@ -196,6 +233,10 @@ namespace zen
 
 	bool WindowsApplication::ShowFolderDialog(const FileDialogOptions& options, String& outPath)
 	{
+		if (SkipDialogWhenUnattended("FolderDialog", options.title))
+		{
+			return false;
+		}
 		IFileOpenDialog* dialog{ nullptr };
 		if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
 		{

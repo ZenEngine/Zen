@@ -41,6 +41,11 @@ namespace ZenEditor.Operations.Editor
             services.AddOperationHandler<PlaytestListRequest, PlaytestListResponse, PlaytestListHandler>();
             services.AddOperationHandler<PlaytestRunRequest, PlaytestRunResponse, PlaytestRunHandler>();
             services.AddOperationHandler<PlaytestCancelRequest, PlaytestCancelResponse, PlaytestCancelHandler>();
+            // ユーザー設定(Docs/Design/UserSettings.md §3.4 の 5): ランタイムの C# 側へ委譲。
+            services.AddOperationHandler<SettingsDescribeRequest, SettingsJsonResponse, SettingsDescribeHandler>();
+            services.AddOperationHandler<SettingsGetRequest, SettingsJsonResponse, SettingsGetHandler>();
+            services.AddOperationHandler<SettingsSetRequest, SettingsJsonResponse, SettingsSetHandler>();
+            services.AddOperationHandler<SettingsResetRequest, SettingsJsonResponse, SettingsResetHandler>();
         }
     }
 

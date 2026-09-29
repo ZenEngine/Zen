@@ -17,11 +17,12 @@ public sealed class ComponentAttribute : Attribute
 /// 付いていない <c>[Component]</c> は登録はされるがメニューには出ない(基底・内部用・RequireComponent の自動追加専用)。
 /// </summary>
 /// <summary>
-/// 型の旧名(Docs/Design/ScriptData.md §3)。改名したスクリプト型に付けると、保存済みの旧名(スクリプトのアンカー・
-/// 型参照・ScriptData アセットの型名)が新しい型へ読み替えられる。改名と同じ変更で付けること(書き忘れると参照が切れる)。
+/// 旧名(Docs/Design/ScriptData.md §3・UserSettings.md §3.1)。改名したスクリプト型に付けると、保存済みの旧名(スクリプトのアンカー・
+/// 型参照・ScriptData アセットの型名)が新しい型へ読み替えられる。ユーザー設定の型(旧い完全名 → 旧いセクション名)と、
+/// ユーザー設定のプロパティ(旧いキー名)にも付けられる。改名と同じ変更で付けること(書き忘れると参照・値が切れる)。
 /// 複数可。旧名で見つかったものは再保存で新名に置き換わる。
 /// </summary>
-[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Property, Inherited = false, AllowMultiple = true)]
 public sealed class FormerNameAttribute : Attribute
 {
     public FormerNameAttribute(string name)

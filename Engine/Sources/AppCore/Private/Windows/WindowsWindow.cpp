@@ -23,8 +23,24 @@ namespace zen
             style |= WS_SIZEBOX | WS_MAXIMIZEBOX;
         }
 
-        style |= WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_SYSMENU;
+        // WS_CAPTION を明示する(無くても Windows はトップレベルの窓にタイトルバーを付けるが、枠の計算
+        // (AdjustWindowRect)に入らず、タイトルバーの分だけクライアント領域が指定より小さくなる)。
+        style |= WS_CAPTION | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_SYSMENU;
         exStyle |= WS_EX_ACCEPTFILES;
+        _windowedStyle = style;
+        // ボーダーレス = 枠なしで主モニターいっぱい(排他フルスクリーンは持たない)。埋め込み(offscreen)は常に Windowed。
+        const bool borderless{ !createInfo.offscreen && createInfo.displayMode == WindowDisplayMode::Borderless };
+        RECT monitorRect{};
+        if (borderless)
+        {
+            MONITORINFO monitorInfo{ .cbSize = sizeof(MONITORINFO) };
+            const HMONITOR monitor{ ::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY) };
+            if (::GetMonitorInfoW(monitor, &monitorInfo) != FALSE)
+            {
+                monitorRect = monitorInfo.rcMonitor;
+                style = WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+            }
+        }
 
         RECT windowRect
         {
@@ -34,17 +50,24 @@ namespace zen
             .bottom = createInfo.height
         };
 
-        // クライアント領域からウィンドウ領域の設定を計算する。
-        ::AdjustWindowRect(&windowRect, style, false);
+        // クライアント領域からウィンドウ領域の設定を計算する。枠の太さは DPI で変わるので、DPI を考慮して計算する
+        // (96 DPI の計算のままだと、150% の画面ではタイトルバーの分だけクライアント領域が小さくなる)。
+        ::AdjustWindowRectExForDpi(&windowRect, style, FALSE, exStyle, ::GetDpiForSystem());
         windowWidth = windowRect.right - windowRect.left;
         windowHeight = windowRect.bottom - windowRect.top;
+        if ((style & WS_POPUP) != 0)
+        {
+            windowWidth = monitorRect.right - monitorRect.left;
+            windowHeight = monitorRect.bottom - monitorRect.top;
+        }
 
         const TStringCast<wchar_t> title{ StrCast<wchar_t>(createInfo.title) };
 
         // 埋め込み時は画面外に生成する(トップレベルで一瞬既定位置に出てから SetParent される
         // フラッシュを防ぐ)。画面外でも可視なので MainWindowHandle での発見・埋め込みは成立する。
-        const int32_t posX{ createInfo.offscreen ? -32000 : static_cast<int32_t>(CW_USEDEFAULT) };
-        const int32_t posY{ createInfo.offscreen ? -32000 : static_cast<int32_t>(CW_USEDEFAULT) };
+        const bool popup{ (style & WS_POPUP) != 0 };
+        const int32_t posX{ createInfo.offscreen ? -32000 : popup ? monitorRect.left : static_cast<int32_t>(CW_USEDEFAULT) };
+        const int32_t posY{ createInfo.offscreen ? -32000 : popup ? monitorRect.top : static_cast<int32_t>(CW_USEDEFAULT) };
 
         const HWND windowHandle{ CreateWindowExW(
             exStyle,
@@ -71,6 +94,42 @@ namespace zen
         ::SetWindowLongPtrW(_windowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
         return true;
+    }
+
+    bool WindowsWindow::SetDisplayMode(const WindowDisplayMode mode, const int32_t width, const int32_t height)
+    {
+        if (_windowHandle == nullptr || ::GetParent(_windowHandle) != nullptr)
+        {
+            return false; // 埋め込まれた窓(エディタのビューポート)は変えない
+        }
+        const DWORD visible{ static_cast<DWORD>(::GetWindowLongPtrW(_windowHandle, GWL_STYLE)) & WS_VISIBLE };
+        if (mode == WindowDisplayMode::Windowed)
+        {
+            const DWORD style{ _windowedStyle | visible };
+            ::SetWindowLongPtrW(_windowHandle, GWL_STYLE, static_cast<LONG_PTR>(style));
+            RECT rect{ .left = 0, .top = 0, .right = width, .bottom = height };
+            const DWORD exStyle{ static_cast<DWORD>(::GetWindowLongPtrW(_windowHandle, GWL_EXSTYLE)) };
+            ::AdjustWindowRectExForDpi(&rect, style, FALSE, exStyle, ::GetDpiForWindow(_windowHandle));
+            MONITORINFO monitorInfo{ .cbSize = sizeof(MONITORINFO) };
+            ::GetMonitorInfoW(::MonitorFromWindow(_windowHandle, MONITOR_DEFAULTTONEAREST), &monitorInfo);
+            const int32_t windowWidth{ rect.right - rect.left };
+            const int32_t windowHeight{ rect.bottom - rect.top };
+            const RECT& work{ monitorInfo.rcWork };
+            const int32_t x{ work.left + ((work.right - work.left) - windowWidth) / 2 };
+            const int32_t y{ work.top + ((work.bottom - work.top) - windowHeight) / 2 };
+            return ::SetWindowPos(_windowHandle, HWND_NOTOPMOST, x, y, windowWidth, windowHeight,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE) != FALSE;
+        }
+        MONITORINFO monitorInfo{ .cbSize = sizeof(MONITORINFO) };
+        if (::GetMonitorInfoW(::MonitorFromWindow(_windowHandle, MONITOR_DEFAULTTONEAREST), &monitorInfo) == FALSE)
+        {
+            return false;
+        }
+        const DWORD style{ WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | visible };
+        ::SetWindowLongPtrW(_windowHandle, GWL_STYLE, static_cast<LONG_PTR>(style));
+        const RECT& full{ monitorInfo.rcMonitor };
+        return ::SetWindowPos(_windowHandle, HWND_TOP, full.left, full.top, full.right - full.left, full.bottom - full.top,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE) != FALSE;
     }
 
     void WindowsWindow::Show()

@@ -59,6 +59,8 @@ namespace zen
 		ShaderComplexity,    // 37: マテリアル PS のコスト熱図(cook 済み DXIL 長。緑=軽 → 赤=重)
 		// ---- 地形(ProceduralLandscape.md §13.7) ----
 		TerrainWorldData,    // 38: 地形 WorldData 層(r.Terrain.WorldDataView のスロット。既定 = Paint0)を Lit の上に熱図で重ねる
+		// ---- テクスチャストリーミング(VideoMemoryBudget.md §8)----
+		TextureStreaming,    // 39: 画素が要る mip と常駐 mip の比較(緑 = 適正 / 黄・橙 = 不足 / 水色 = 過剰 / 赤 = 最高解像度でも不足 / 灰 = 対象外)
 
 		Count
 	};
@@ -170,6 +172,11 @@ namespace zen
 	struct RenderViewSettings final
 	{
 		ViewMode viewMode{ ViewMode::Lit };
+		/**
+		* 画面フェード(0 = そのまま / 1 = 黒)。トーンマップの出力に掛かる(暗転・暗転明け)。書き手はフレーム駆動側の
+		* ScreenFade(暗転明けはテクスチャの先読みのゲートが開くまで黒を保てる。上限つき = 待ち続けない)。
+		*/
+		float screenFade{ 0.0f };
 		/**
 		* 描画機能のショーフラグ(既定 = 全部 ON)。各ノードは「グローバル CVar AND ここ」で判定する
 		* (<see cref="IsShown"/>)。サムネイル/プレビュー viewport が個別に軽くしたいときもここを落とす。

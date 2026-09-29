@@ -12,6 +12,15 @@ namespace zen
 {
 	namespace
 	{
+		/** スロットのデバッグ用テクスチャ(マテリアルの先頭テクスチャ = 慣例でアルベド。無ければ 0xFFFFFFFF)。 */
+		[[nodiscard]] uint32_t SlotDebugTexture(const MeshMaterialBinding& binding) noexcept
+		{
+			return binding.streamingTextureCount > 0 ? binding.streamingTextureSrvs[0] : 0xFFFFFFFFu;
+		}
+	}
+
+	namespace
+	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMeshletScene, Info, All);
 
 		// 列(基底ベクトル)の長さの最小/最大。最大値が球半径の保守的なワールド換算になる。
@@ -290,6 +299,7 @@ namespace zen
 				.paramOffset = binding.paramOffset,
 				.bucketWord = AcquireSlotBucketWord(binding),
 			});
+			_slotTextures.Set(slotTableOffset + i, SlotDebugTexture(binding));
 		}
 
 		// 連続スロットは空きブロック表から first-fit で取る(無ければ末尾追記)。CPU の個別スロットと同じ配列・同じ台帳
@@ -359,6 +369,7 @@ namespace zen
 				{
 					ReleaseBucket(SlotBucketIndex(_slots.At(tableIndex).bucketWord));
 					_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketWord = kSlotBucketUnused });
+					_slotTextures.Set(tableIndex, 0xFFFFFFFFu);
 				}
 			}
 			_freeSlotTableRanges.push_back(SlotTableRange{ first.slotTableOffset, first.slotTableCount });
@@ -475,6 +486,7 @@ namespace zen
 		_instances.Flush(graph);
 		_prevTransforms.Flush(graph);
 		_slots.Flush(graph);
+		_slotTextures.Flush(graph);
 		_wind.Flush(graph);
 	}
 
@@ -580,6 +592,7 @@ namespace zen
 				.paramOffset = binding.paramOffset,
 				.bucketWord = AcquireSlotBucketWord(binding),
 			});
+			_slotTextures.Set(meta.slotTableOffset + i, SlotDebugTexture(binding));
 		}
 	}
 
@@ -597,6 +610,7 @@ namespace zen
 				// 未使用エントリはバケット語を**番兵(0xFFFFFFFF)**にする。ゼロだと「bucket 0 への実参照」と
 				// 区別できず、範囲再利用時の参照巻き戻しが bucket 0 を誤って減算する(ReleaseBucket は範囲外を無視)。
 				_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketWord = kSlotBucketUnused });
+					_slotTextures.Set(tableIndex, 0xFFFFFFFFu);
 			}
 		}
 		_freeSlotTableRanges.push_back(SlotTableRange{ meta.slotTableOffset, meta.slotTableCount });

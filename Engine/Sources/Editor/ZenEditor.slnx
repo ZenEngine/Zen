@@ -1,6 +1,9 @@
 <Solution>
+  <!-- プラグインの Editor モジュール(Engine/Plugins/<Plugin>/Editor/<Module>/。Docs/Design/Plugins.md §2)。
+       全部ビルドし、読むかどうかはエディタが解決結果(ResolvedPlugins.json)で決める。 -->
   <Folder Name="/Plugins/">
-    <Project Path="Plugins/ZenEditor.SamplePlugin/ZenEditor.SamplePlugin.csproj" />
+    <Project Path="../../Plugins/EditorSample/Editor/ZenEditor.SamplePlugin/ZenEditor.SamplePlugin.csproj" />
+    <Project Path="../../Plugins/XeSS/Editor/ZenEditor.XeSS/ZenEditor.XeSS.csproj" />
   </Folder>
   <Folder Name="/Thirdparty/">
     <!-- ローカルの MIT 版 TreeDataGrid 11.1.0(NuGet の 11.3+ は商用ライセンス必須のため) -->

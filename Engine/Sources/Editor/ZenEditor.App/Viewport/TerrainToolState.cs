@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ZenEditor.Core.Assets;
+using ZenEditor.Terrain;
 
 namespace ZenEditor.App.Viewport
 {
@@ -9,6 +10,17 @@ namespace ZenEditor.App.Viewport
     public sealed record TerrainLayerInfo(
         AssetId Id, string Name, TerrainEditLayerKind Kind, bool Visible, bool Locked, float HeightAlpha,
         bool IsTarget, bool Selectable, string Status);
+
+    /// <summary>Field の行の操作(TerrainFields.md §3)。</summary>
+    public enum TerrainFieldRowOp : byte
+    {
+        AddPaint,
+        AddReference,
+        Delete,
+        /** 1 つ上へ(= 後に適用)。 */
+        MoveUp,
+        MoveDown,
+    }
 
     /// <summary>Terrain パネルからの層の操作(段階 3。実体は TerrainEditContribution・Undo 1 段ずつ)。</summary>
     public enum TerrainLayerOp : byte
@@ -60,6 +72,49 @@ namespace ZenEditor.App.Viewport
             PaintAttributeNames = paintAttributeNames;
             Changed?.Invoke();
         }
+
+        /// <summary>
+        /// 属性のスタック(§13.20)。添字 = <see cref="TerrainAttributeChoices.Choices"/> の並び(塗りモードの属性の行と同じ)。行は上ほど後に適用。
+        /// </summary>
+        public IReadOnlyList<IReadOnlyList<TerrainStackRow>> AttributeStacks { get; private set; } = Array.Empty<IReadOnlyList<TerrainStackRow>>();
+
+        /// <summary>マテリアルのスタック(§13.20。編集層の逆順 → 取り込み ID マップ)。</summary>
+        public IReadOnlyList<TerrainStackRow> MaterialStack { get; private set; } = Array.Empty<TerrainStackRow>();
+
+        public void PublishStacks(IReadOnlyList<IReadOnlyList<TerrainStackRow>> attributeStacks, IReadOnlyList<TerrainStackRow> materialStack)
+        {
+            bool same = MaterialStack.SequenceEqual(materialStack) && AttributeStacks.Count == attributeStacks.Count;
+            for (int i = 0; same && i < attributeStacks.Count; i++)
+            {
+                same = AttributeStacks[i].SequenceEqual(attributeStacks[i]);
+            }
+            if (same)
+            {
+                return;
+            }
+            AttributeStacks = attributeStacks;
+            MaterialStack = materialStack;
+            Changed?.Invoke();
+        }
+
+        /// <summary>スタックの行の目 / 錠の要求(key = <see cref="TerrainStackRow.Key"/>。実体は TerrainEditContribution・Undo 1 段)。</summary>
+        public event Action<string, TerrainStackToggle>? StackToggleRequested;
+
+        public void RequestStackToggle(string key, TerrainStackToggle what) => StackToggleRequested?.Invoke(key, what);
+
+        /// <summary>
+        /// Field の行の追加 / 削除 / 並べ替えの要求(TerrainFields.md §3。実体は TerrainEditContribution・Undo 1 段)。
+        /// Add*: fieldId の Field の一番上へ(source = 参照元)。Delete / Move*: rowId の行。
+        /// </summary>
+        public event Action<TerrainFieldRowOp, Guid, Guid, string?>? FieldRowOpRequested;
+
+        public void RequestFieldRowOp(TerrainFieldRowOp op, Guid fieldId, Guid rowId, string? source = null) =>
+            FieldRowOpRequested?.Invoke(op, fieldId, rowId, source);
+
+        /// <summary>詳細パネルで Field の行の値が変わった(Undo は詳細パネルが積む。TerrainEditContribution が dirty 化とライブ cook)。</summary>
+        public event Action<TerrainFieldRow>? FieldRowEdited;
+
+        public void NotifyFieldRowEdited(TerrainFieldRow row) => FieldRowEdited?.Invoke(row);
 
         /// <summary>詳細パネルでレイヤーの値が変わった(TerrainEditContribution が dirty 化と表示への追従をする)。</summary>
         public event Action<TerrainEditLayer>? LayerEdited;

@@ -1,6 +1,7 @@
 module "ZnShaders.Scene.ZenMaterial";
 
 import ZnShaders.Core.Normal; // UnpackNormalMap(BC5 対応の z 再構成を 1 箇所に集約)
+import ZnShaders.Scene.TextureStreaming; // 常駐下限 mip 表(サンプルのクランプ)
 
 // bindless サンプル用の静的サンプラ(RhiTests/Shaders/Sampling.slang と同じヒープスロット規約)。
 // GlobalRootSignature の静的サンプラの**単一宣言**。本モジュールを import する側は再宣言せずこれを使う
@@ -32,6 +33,13 @@ Texture2D<float4> materialTexture2D(uint packedRef)
     return handle;
 }
 
+// テクスチャストリーミング: 常駐している最も細かい mip でサンプルをクランプする(未マップの mip = 読み出し 0 を
+// サンプラに選ばせない)。表は ZnShaders.Scene.TextureStreaming(ストリーミング対象外は 0 = クランプなし)。
+public float materialTextureMinMip(uint packedRef)
+{
+    return LoadTextureMinMip(packedRef & kMaterialTextureSrvMask);
+}
+
 // Material Parameter Collection の参照欄(ZnRenderer/MaterialCollectionBuffer.h のパック: 下位 20bit = コレクション
 // バッファの bindless raw SRV index / 上位 12bit = float4 レジスタ index)。生成マテリアルの Collection Parameter
 // ノードはここへ落ちる。未解決(0xFFFFFFFF = コレクション未ロード/パラメータ名不明)は 0 を返す
@@ -56,7 +64,7 @@ public float4 loadCollectionParameter(uint packedRef)
 // 加工 UV の厳密化はノードの解析的微分か SampleLevel 強制が要る — REAC 2025 Capcom スライド 35 と同じ tier 分け)。
 public float4 sampleBindless2D(uint index, float2 uv)
 {
-    return materialTexture2D(index).Sample(materialSampler(index), uv);
+    return materialTexture2D(index).Sample(materialSampler(index), uv, int2(0, 0), materialTextureMinMip(index));
 }
 
 // **任意 UV + 明示勾配で SampleGrad する版**。UV を positionWS 等から作るマテリアル(地形のワールド XZ
@@ -64,13 +72,13 @@ public float4 sampleBindless2D(uint index, float2 uv)
 // VisBuffer リゾルブの三角形境界で隣三角形の復元値が混ざりミップ選択が破綻する)。
 public float4 sampleBindless2DGrad(uint index, float2 uv, float2 uvDdx, float2 uvDdy)
 {
-    return materialTexture2D(index).SampleGrad(materialSampler(index), uv, uvDdx, uvDdy);
+    return materialTexture2D(index).SampleGrad(materialSampler(index), uv, uvDdx, uvDdy, int2(0, 0), materialTextureMinMip(index));
 }
 
 // **任意 mip を明示する SampleLevel 版**。スクリーン微分の無いコンピュート(地形の地表合成)向け。
 public float4 sampleBindless2DLevel(uint index, float2 uv, float level)
 {
-    return materialTexture2D(index).SampleLevel(materialSampler(index), uv, level);
+    return materialTexture2D(index).SampleLevel(materialSampler(index), uv, max(level, materialTextureMinMip(index)));
 }
 
 public struct VertexContext
@@ -85,7 +93,7 @@ public struct VertexContext
 // 生成マテリアルの evalVertex 内の Texture Sample ノードは全てここへ落ちる(mip 0 固定)。
 public float4 sampleBindless2DLevel0(uint index, float2 uv)
 {
-    return materialTexture2D(index).SampleLevel(materialSampler(index), uv, 0.0);
+    return materialTexture2D(index).SampleLevel(materialSampler(index), uv, materialTextureMinMip(index));
 }
 
 public struct SurfaceContext
@@ -119,7 +127,8 @@ public struct SurfaceContext
 // VisBuffer リゾルブでも三角形境界でミップ選択が破綻しない。
 public float4 sampleBindless2D(SurfaceContext ctx, uint index)
 {
-    return materialTexture2D(index).SampleGrad(materialSampler(index), ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
+    return materialTexture2D(index).SampleGrad(materialSampler(index), ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy, int2(0, 0),
+        materialTextureMinMip(index));
 }
 
 public struct VertexResult

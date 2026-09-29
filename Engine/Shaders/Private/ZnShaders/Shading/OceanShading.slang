@@ -1,86 +1,16 @@
-// 海洋シェーディングの共有モジュール(Docs/Design/Ocean.md §2)。
+// 海洋シェーディングのモジュール(Docs/Design/Ocean.md §2)。
 // OceanResolve(不透明フォールバック = VisBuffer リゾルブ)と OceanForward(半透明 forward)が
-// ヘッダ/スロット表のレイアウトと表面評価(3 カスケード合成法線 + foam + 未解像傾き分散)を共有する。
-// レイアウトは C++ ZnRenderer/OceanFeature.h の OceanParamsHeaderGpu / OceanSlotGpu と 1:1。
+// ノードのスロット表と FFT の表面評価(3 カスケード合成法線 + foam + 未解像傾き分散)を共有する。
+// params ヘッダ・表面サンプル・実効粗さは水(海・川)共有 = ZnShaders.Shading.WaterShading。
+// スロット表のレイアウトは C++ ZnRenderer/OceanFeature.h の OceanSlotGpu と 1:1。
 module "ZnShaders.Shading.OceanShading";
 
 // GlobalRootSignature の静的サンプラ(s3 = LinearWrap トリリニア)。モジュール内専用。
 import ZnShaders.Scene.ZenMaterial; // gLinearWrap(s3。静的サンプラの単一宣言)
 import ZnShaders.Core.Sampling;     // PcgHash(泡ディテールノイズの正典 hash)
 import ZnShaders.Shading.OceanFoamModel; // OceanFoamSource(蓄積 CS と同じ発生式)
+__exported import ZnShaders.Shading.WaterShading; // 水の共有 params ヘッダ・表面サンプル・実効粗さ
 
-/** 設定ヘッダ(320B)。毎フレーム(グラフごとに)upload の OceanParams raw バッファ先頭。 */
-public struct OceanShadingHeader
-{
-    public uint derivsSrv0;         // (∂h/∂x·A, ∂h/∂z·A, ∂Dx/∂x·λ, ∂Dz/∂z·λ)×3 カスケード
-    public uint derivsSrv1;
-    public uint derivsSrv2;
-    public uint foamSrv;            // R16F 移流蓄積 coverage(ワールド固定クリップマップ。トロイダル = uv は world/coverage)
-    public uint displacementSrv0;   // (Dx·λ, h·A, Dz·λ, ∂Dx/∂z·λ)×3
-    public uint displacementSrv1;
-    public uint displacementSrv2;
-    public uint debugView;          // 下位 16bit = 表示(0 通常 / 1 変位 / 2 foam / 3 roughness·SSR 重み·傾き分散)。
-                                    // 上位 = 計測用の表面評価の無効化(kOceanSurfaceProfile*。r.Ocean.ProfileDisable >> 8)
-    public float invPatch0;
-    public float invPatch1;
-    public float invPatch2;
-    public float patch0;
-    public float deepColorR;
-    public float deepColorG;
-    public float deepColorB;
-    public float roughness;
-    public float foamRoughness;
-    public float simResolution;     // N(テクセル/パッチ。読んだ mip の復元に使う)
-    public uint slotCount;
-    public float oceanY;            // 海面高度(ワールド)
-    // ---- forward(半透明)用。invalid(0xFFFFFFFF)は各機能をフォールバックさせる ----
-    public uint sceneColorCopySrv;  // 不透明シーンカラーのコピー(屈折の背景 + SSR の色)
-    public uint sceneDepthCopySrv;  // 不透明深度のコピー(reverse-Z。水厚の算出 + SSR の交差)
-    public uint dirLightBufferSrv;  // GpuDirectionalLight 配列(先頭 = 太陽)
-    public uint dirLightCount;
-    public uint skyShSrv;           // スカイ放射照度 SH9(float4×9 raw)
-    public uint prefilteredEnvSrv;  // GGX プリフィルタ済みキューブ
-    public uint envBrdfLutSrv;      // split-sum 第 2 項 LUT
-    public uint prefilteredMipCount;
-    public float cameraNear;        // reverse-Z 深度 → ビュー深度(viewZ = near/depth)
-    public float refractionStrength;
-    public float absorptionScale;
-    public float sssStrength;
-    public uint materialParamOffset; // SingleLayerWater マテリアルのパラメータブロック(0xFFFFFFFF = 組み込み既定)
-    public float sunTransmittanceR;  // 太陽方向の大気透過率(CPU 積分。大気なし = 1)
-    public float sunTransmittanceG;
-    public float sunTransmittanceB;
-    // ---- foam クリップマップ(ワールド固定窓。窓外は合成 Jacobian の瞬時値へフォールバック)----
-    public float foamOriginX;       // 窓の (-x,-z) 角(ワールド。テクセル整列)
-    public float foamOriginZ;
-    public float foamCoverage;      // 窓の辺長(m)
-    public float foamInvCoverage;
-    public float foamThreshold;     // J < thr で発生(瞬時値フォールバック用。sim と同値)
-    public float foamSoftness;
-    public float foamInvHeightBound; // crest 重みの正規化(sim と同値)
-    public uint foamValid;          // 0 = 履歴なし(窓外扱い = 瞬時値のみ)
-    // ---- 正射影ビュー(エディタ軸ペイン)の線形 reverse-Z 復元: viewZ = orthoFar - depth·orthoRange。
-    //      orthoRange ≤ 0 = 透視(viewZ = near/depth)。SSR は正射影では無効 ----
-    public float orthoFar;
-    public float orthoRange;
-    public uint fogVolumeSrv;       // Volumetric Fog の積分済みボリューム(永続 3D。0xFFFFFFFF = なし)
-    public float fogMaxDistance;
-    // ---- カスケード 3(うねり。L0×4.73)+ 風向(異方性 roughness の接線枝)----
-    public uint derivsSrv3;
-    public uint displacementSrv3;
-    public float invPatch3;
-    public float windDirX;
-    public float windDirZ;
-    public float simResolution3;    // カスケード 3(うねり)の N(= N/4)
-    public float foamSharpen;       // 泡の発生式の指数(蓄積 CS と同値。OceanSimulation::kFoamSharpen)
-    public float foamCrestBias;     // 泡の crest 重みの下駄(蓄積 CS と同値。OceanSimulation::kFoamCrestBias)
-    // ---- 未解像傾き分散表(カスケード c の mip m で失われる ∂h の分散。A² 込み)。index = c*10 + m。
-    //      along = 風向の枝 / across = 直交 ----
-    public float4 slopeResidualAlong[10];
-    public float4 slopeResidualAcross[10];
-};
-
-public static const uint kOceanHeaderBytes = 544;
 public static const uint kOceanSlotBytes = 16;
 public static const uint kOceanSlopeTableMips = 10;
 public static const float kOceanFoamResolution = 1024.0; // OceanSimulation::kFoamResolution と一致
@@ -92,7 +22,7 @@ public static const uint kOceanSurfaceProfileCascade0Only = 4u;     // カスケ
 public static const uint kOceanSurfaceProfileNoSlopeResidual = 8u;  // 未解像傾き分散の表引き
 
 /** header.debugView の表示モード(下位 16bit)。 */
-public uint OceanDebugMode(OceanShadingHeader header)
+public uint OceanDebugMode(WaterShadingHeader header)
 {
     return header.debugView & 0xFFFFu;
 }
@@ -106,30 +36,11 @@ public struct OceanSlotInfo
     public float _pad;
 };
 
-public OceanShadingHeader LoadOceanHeader(uint paramsSrv)
-{
-    ByteAddressBuffer buffer = (DescriptorHandle<ByteAddressBuffer>)paramsSrv;
-    return buffer.Load<OceanShadingHeader>(0);
-}
-
 public OceanSlotInfo LoadOceanSlot(uint paramsSrv, uint slot)
 {
     ByteAddressBuffer buffer = (DescriptorHandle<ByteAddressBuffer>)paramsSrv;
-    return buffer.Load<OceanSlotInfo>(kOceanHeaderBytes + slot * kOceanSlotBytes);
+    return buffer.Load<OceanSlotInfo>(kWaterHeaderBytes + slot * kOceanSlotBytes);
 }
-
-/** 表面評価の結果。 */
-public struct OceanSurfaceSample
-{
-    public float3 normalWS;    // 3 カスケード合成の解析法線(choppiness 込み)
-    public float coverage;     // 整形済み foam(輪郭侵食 + pow)
-    public float rawFoam;      // 蓄積テクスチャ or 瞬時値の生値(デバッグ表示用)
-    public float bubble;       // 微細カスケードの圧縮パターン(泡ディテール)
-    public float submerged;    // 水面直下の気泡層(泡の縁・消えかけの筋。散乱色を白く濁らせる 0..1)
-    public float slopeVariance; // 読んだ mip で失われた ∂h の分散(全カスケード・両軸合算)。IBL の roughness へ畳む
-    public float2 slopeVarianceAniso; // (風向の枝 along, 直交 across)。太陽鏡面の異方性 GGX へ
-    public float3 displacementSum; // デバッグ表示用(Σ Dx, Σ h, Σ Dz)
-};
 
 // ---- 泡ディテール用 value noise(ワールド XZ 固定。テクスチャ資産なしで泡の縁を千切る)----
 float OceanHash2(float2 cell)
@@ -151,7 +62,7 @@ float OceanValueNoise(float2 p)
 }
 
 // 傾き分散表の線形補間引き(mip は小数。表の外は最終値)。返り値 = (along, across)。
-// 表は **params バッファから必要な 4 語だけ直接 Load** する(C++ OceanParamsHeaderGpu の static_assert と同じオフセット)。
+// 表は **params バッファから必要な 4 語だけ直接 Load** する(C++ WaterShadingHeaderGpu の static_assert と同じオフセット)。
 // ヘッダ構造体(544B)の配列メンバを動的 index で引くと、呼び出しごとに float4×10 ×2 の配列が画素ごとに実体化され、
 // 水面 1 画素の大半を占めていた(2026-09-16 実測: 1080p 全面水面で Water パス 6.76ms → 1.21ms)。
 static const uint kOceanHeaderSlopeAlongOffset = 224;
@@ -183,7 +94,7 @@ float OceanCascadeMip(float2 ddxM, float2 ddyM, float invPatch, float texelsPerP
 * 未変位ワールド XZ で 3 カスケードの derivs/displacement を SampleGrad 合成し、法線と foam を返す。
 * ddxM/ddyM = 未変位ワールド XZ のスクリーン微分(m 単位)。texelsPerPatch = N(シミュレーション解像度)。
 */
-public OceanSurfaceSample SampleOceanSurface(OceanShadingHeader header, uint paramsSrv, float2 undisplaced, float2 ddxM, float2 ddyM,
+public WaterSurfaceSample SampleOceanSurface(WaterShadingHeader header, uint paramsSrv, float2 undisplaced, float2 ddxM, float2 ddyM,
     float texelsPerPatch)
 {
     Texture2D<float4> derivs0 = (DescriptorHandle<Texture2D<float4>>)header.derivsSrv0;
@@ -224,7 +135,7 @@ public OceanSurfaceSample SampleOceanSurface(OceanShadingHeader header, uint par
     const float3 tx = float3(1.0 + dv.z, dv.x, dxz);
     const float3 tz = float3(dxz, dv.y, 1.0 + dv.w);
 
-    OceanSurfaceSample s;
+    WaterSurfaceSample s;
     s.normalWS = normalize(cross(tz, tx));
 
     // ---- 未解像傾き分散(遠景で mip 平均が法線を平坦化したぶん = マイクロファセット roughness へ)----
@@ -310,20 +221,4 @@ public OceanSurfaceSample SampleOceanSurface(OceanShadingHeader header, uint par
     // 水面直下の気泡層: 泡跡・レースの周囲で水を白く濁らせる(白泡が消えた後もぼんやり残る)。
     s.submerged = saturate(covS * 2.0) * (1.0 - s.coverage) * (0.3 + 0.7 * lace);
     return s;
-}
-
-/** GGX roughness に未解像傾き分散を畳む。slopeVariance は ∂h/∂x と ∂h/∂z の分散の**和**(2 軸合計)。
-* Beckmann の α² = 2σ²_axis で、等方近似 σ²_axis = 合計/2 なので α² += 合計。 */
-public float OceanEffectiveRoughness(float roughness, float slopeVariance)
-{
-    const float alpha2 = roughness * roughness * roughness * roughness + slopeVariance;
-    return saturate(sqrt(sqrt(max(alpha2, 1e-8))));
-}
-
-/** 異方性版: 軸ごとの GGX α(風向の枝 along / 直交 across)。α_axis² = α² + 2σ²_axis。
-* 遠景で風向に沿う細波の傾き分散が大きい = 太陽の道が風向に細長く伸びる(実海面の Cox-Munk 異方性)。 */
-public float2 OceanEffectiveAlphaAniso(float roughness, float2 slopeVarianceAniso)
-{
-    const float alpha2 = roughness * roughness * roughness * roughness;
-    return sqrt(max(float2(alpha2, alpha2) + 2.0 * slopeVarianceAniso, 1e-6));
 }

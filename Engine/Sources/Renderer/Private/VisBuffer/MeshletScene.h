@@ -110,6 +110,7 @@ namespace zen
 			, _instances{ device, u8"MeshletSceneInstances" }
 			, _prevTransforms{ device, u8"MeshletScenePrevTransforms" }
 			, _slots{ device, u8"MeshletSceneSlotTable" }
+			, _slotTextures{ device, u8"MeshletSceneSlotTexture" }
 			, _wind{ device, u8"MeshletSceneFoliageWind" } {}
 
 		/**
@@ -166,6 +167,11 @@ namespace zen
 		[[nodiscard]] uint32_t PrevTransformsSrv() const noexcept { return _prevTransforms.Srv(); }
 		/** スロットテーブル(uint2 = {パラメータブロック offset bytes, バケット index})。リゾルブが引く。 */
 		[[nodiscard]] uint32_t SlotsSrv() const noexcept { return _slots.Srv(); }
+		/**
+		* スロットテーブルと同じ index で引く「そのスロットのマテリアルの先頭テクスチャ(慣例でアルベド)の bindless SRV」
+		* (4B/要素。0xFFFFFFFF = テクスチャなし)。テクスチャストリーミングのデバッグ表示専用で、描画は読まない。
+		*/
+		[[nodiscard]] uint32_t SlotTexturesSrv() const noexcept { return _slotTextures.Srv(); }
 
 		/**
 		* 永続バッファの **グラフ追跡ハンドル**(1 グラフ 1 import。GpuSceneArray::TrackedHandle)。
@@ -344,6 +350,7 @@ namespace zen
 		TGpuSceneArray<MeshletInstanceGpu> _instances;
 		TGpuSceneArray<MeshletInstancePrevGpu> _prevTransforms;
 		TGpuSceneArray<SlotGpu> _slots;
+		TGpuSceneArray<uint32_t> _slotTextures; // _slots と同じ index(SlotTexturesSrv)
 		TGpuSceneArray<FoliageWindGpu> _wind; // 1 レコード(植生の風)
 		Vector3f _impostorCameraPos{ 0.0f, 0.0f, 0.0f }; // インポスタのビルボード基準(メインカメラ)
 		uint32_t _impostorViewsPerAxis{ 0 };

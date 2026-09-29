@@ -10,7 +10,9 @@ ZEN_THIRD_PARTY_INCLUDES_START
 #include <mikktspace.h>
 ZEN_THIRD_PARTY_INCLUDES_END
 
+#include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 #include <utility>
@@ -418,6 +420,70 @@ namespace zen
 		return hash;
 	}
 
+	std::vector<float> ComputeSubMeshUvDensity(const RenderMeshData& mesh)
+	{
+		std::vector<float> densities(mesh.subMeshes.size(), 0.0f);
+		struct Sample final
+		{
+			float density{ 0.0f };
+			float area{ 0.0f };
+		};
+		std::vector<Sample> samples{};
+		for (size_t subMeshIndex{ 0 }; subMeshIndex < mesh.subMeshes.size(); ++subMeshIndex)
+		{
+			const StaticMeshSubMesh& subMesh{ mesh.subMeshes[subMeshIndex] };
+			samples.clear();
+			double totalArea{ 0.0 };
+			for (uint32_t triangle{ 0 }; triangle + 2 < subMesh.indexCount; triangle += 3)
+			{
+				const size_t base{ static_cast<size_t>(subMesh.firstIndex) + triangle };
+				if (base + 2 >= mesh.indices.size())
+				{
+					break;
+				}
+				const StaticMeshVertex& v0{ mesh.vertices[mesh.indices[base]] };
+				const StaticMeshVertex& v1{ mesh.vertices[mesh.indices[base + 1]] };
+				const StaticMeshVertex& v2{ mesh.vertices[mesh.indices[base + 2]] };
+				const Vector3f p0{ v0.position[0], v0.position[1], v0.position[2] };
+				const Vector3f e1{ Vector3f{ v1.position[0], v1.position[1], v1.position[2] } - p0 };
+				const Vector3f e2{ Vector3f{ v2.position[0], v2.position[1], v2.position[2] } - p0 };
+				const float worldArea{ 0.5f * Vector3f::Cross(e1, e2).Length() };
+				const float u1{ v1.uv[0] - v0.uv[0] };
+				const float t1{ v1.uv[1] - v0.uv[1] };
+				const float u2{ v2.uv[0] - v0.uv[0] };
+				const float t2{ v2.uv[1] - v0.uv[1] };
+				const float uvArea{ 0.5f * std::abs(u1 * t2 - t1 * u2) };
+				if (!(worldArea > 1.0e-12f) || !(uvArea > 1.0e-14f))
+				{
+					continue; // 退化(面積 0 / UV が潰れている)は密度を持たない
+				}
+				samples.push_back(Sample{ .density = std::sqrt(uvArea / worldArea), .area = worldArea });
+				totalArea += worldArea;
+			}
+			if (samples.empty())
+			{
+				continue;
+			}
+			// 面積で重み付けした 10 パーセンタイル(密度の低い側から面積を積み、全体の 10% に達したところ)。
+			// 見積もりは密度で割る = 低密度の面ほど細かい mip が要る。低密度側を採るのが細かさ優先の安全側。
+			std::sort(samples.begin(), samples.end(), [](const Sample& a, const Sample& b) { return a.density < b.density; });
+			const double threshold{ totalArea * 0.1 };
+			double accumulated{ 0.0 };
+			float density{ samples.back().density };
+			for (const Sample& sample : samples)
+			{
+				accumulated += sample.area;
+				if (accumulated >= threshold)
+				{
+					density = sample.density;
+					break;
+				}
+			}
+			densities[subMeshIndex] = density;
+		}
+		return densities;
+	}
+
 	bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh,
 		const MeshWriteOptions& options)
 	{
@@ -434,6 +500,9 @@ namespace zen
 			product.boundsMax = mesh.boundsMax;
 			product.subMeshes = builder.Append(
 				Span<const StaticMeshSubMesh>{ mesh.subMeshes.data(), mesh.subMeshes.size() });
+			// テクスチャストリーミングの見積もり用(strip = 描画しないので不要)。
+			const std::vector<float> uvDensity{ strip ? std::vector<float>{} : ComputeSubMeshUvDensity(mesh) };
+			product.subMeshUvDensity = builder.Append(Span<const float>{ uvDensity.data(), uvDensity.size() });
 			product.meshletLods = builder.Append(strip
 				? Span<const StaticMeshMeshletLod>{}
 				: Span<const StaticMeshMeshletLod>{ mesh.meshletLods.data(), mesh.meshletLods.size() });
@@ -711,6 +780,7 @@ namespace zen
 			if (!ResolveInto(*blob, product.subMeshes, view.subMeshes)
 				|| !ResolveInto(*blob, product.meshletLods, view.meshletLods)
 				|| !ResolveInto(*blob, product.defaultMaterials, view.defaultMaterials)
+				|| !ResolveInto(*blob, product.subMeshUvDensity, view.subMeshUvDensity)
 				|| !ResolveInto(*blob, product.collisionHulls, view.collisionHulls)
 				|| !ResolveInto(*blob, product.collisionHullIndices, view.collisionHullIndices))
 			{

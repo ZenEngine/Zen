@@ -50,7 +50,11 @@ namespace zen
 		ZNPROPERTY(Field = 5)
 		bool srgb{ false };
 
-		/** ピクセル本体(全 mip 連結)の bulk チャンク。 */
+		/**
+		* ピクセル本体の先頭 bulk チャンク。mip ごとに 1 チャンク: チャンク pixelChunk + i = mip i
+		* (mip 単位でディスクから読めるように。テクスチャストリーミングが要る mip だけを後から読む。
+		* Docs/Design/VideoMemoryBudget.md §8)。チャンク数 = mipCount。
+		*/
 		ZNPROPERTY(Field = 6)
 		uint32_t pixelChunk{ 0 };
 
@@ -61,7 +65,17 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 7)
 		uint8_t addressMode{ 0 };
+
+		/** mip ごとのチャンク数(= mipCount。レイアウトの版上げを兼ねる: 旧形式 = 全 mip 1 チャンクは Open 失敗 → 再 cook)。 */
+		ZNPROPERTY(Field = 8)
+		uint32_t mipChunkCount{ 0 };
 	};
+
+	/**
+	* 2D テクスチャ 1 mip の密パックバイト数(cooked の連結規約: BC は 4x4 ブロック行・4 未満も 1 ブロック)。
+	* 書き手(WriteTextureProduct の mip 分割)と読み手(ResTexture)の共通の物差し。
+	*/
+	[[nodiscard]] size_t TextureProductMipByteSize(TextureProductFormat format, uint32_t width, uint32_t height) noexcept;
 
 	/**
 	* テクスチャ product .znasset を書き出す(native cooker 用)。メタは product blob('ZPRB')、

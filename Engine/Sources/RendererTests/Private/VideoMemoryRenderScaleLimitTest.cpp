@@ -36,7 +36,7 @@ namespace zen::test
 		frame += Limit::LowerCooldownFrames;
 		EXPECT_FLOAT_EQ(limit.Update(Status(7500, 7000), frame, settings), Limit::StepFactor * Limit::StepFactor);
 
-		for (int i{ 0 }; i < 20; ++i)
+		for (int32_t i{ 0 }; i < 20; ++i)
 		{
 			frame += Limit::LowerCooldownFrames;
 			(void)limit.Update(Status(7500, 7000), frame, settings);

@@ -174,6 +174,10 @@ namespace zen
 		/** 1 = 粒を奥行きで遠い順に描く(アルファブレンドの前後を正す。Sprite / Mesh。Ribbon は帯の順で描くので無関係)。 */
 		ZNPROPERTY(Field = 13)
 		uint32_t sortByDepth{ 1 };
+
+		/** 水面変位 Renderer(kind = 3): 粒ごとの泡の濃度 φ(× Color.a)。負 = 泡を消す(River.md §11)。 */
+		ZNPROPERTY(Field = 14)
+		float waterFoam{ 0.0f };
 	};
 
 	/** 親の Input の 16B スロットを、参照の Input ブロックへ写す 1 件(EffectSystem.md §1-1)。 */

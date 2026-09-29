@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using Xunit;
 using ZenEditor.Core.Assets;
@@ -79,6 +81,62 @@ namespace ZenEditor.Tests
             StructValueTaggedCodec.Decode(blob, script.Type, roundTrip, registry);
             Assert.Equal(2.5f, Convert.ToSingle(Assert.IsType<ScalarValue>(roundTrip.Field("Speed")).Boxed));
             Assert.Equal(clip.ToString(), Assert.IsType<ScalarValue>(roundTrip.Field("Clip")).AsString());
+        }
+
+        /// <summary>
+        /// 参照の使われ方(VideoMemoryBudget.md §8.2 段階 4): ZNPROPERTY(FullMipResidency) のフィールドから来た参照は
+        /// FullMipResidency、それ以外は None。同じ参照が両方から来れば OR。ImportMap 行(byte 21)へ書かれて往復する。
+        /// </summary>
+        [Fact]
+        public void ReferenceUsage_FollowsFieldFlagAndRoundTripsThroughImportMap()
+        {
+            var component = new ZnClass { Id = "EntityComponent", Name = "EntityComponent", Fields = Array.Empty<Property>() };
+            var foliage = new ZnClass
+            {
+                Id = "Game.Scatter",
+                Name = "Game.Scatter",
+                BaseId = "EntityComponent",
+                Fields = new[]
+                {
+                    new Property { Name = "Density", Type = ZnTypeRef.ResourceRef(FakeClipTypeId), Flags = PropertyFlags.FullMipResidency },
+                    new Property { Name = "Albedo", Type = ZnTypeRef.ResourceRef(FakeClipTypeId) },
+                    new Property { Name = "Other", Type = ZnTypeRef.ResourceRef(FakeClipTypeId) },
+                },
+            };
+            var registry = new TypeRegistry("test", new ZnType[] { component, foliage });
+            var factory = new EntityFactory(registry);
+            var entity = new Entity("scatter") { Id = new EntityId(1) };
+            ComponentInstance scatter = factory.CreateComponent("Game.Scatter")!;
+            AssetId density = AssetId.New();
+            AssetId albedo = AssetId.New();
+            scatter.Values.Fields["Density"] = new ScalarValue(density.ToString());
+            scatter.Values.Fields["Albedo"] = new ScalarValue(albedo.ToString());
+            scatter.Values.Fields["Other"] = new ScalarValue(density.ToString()); // 同じ参照を宣言なしのフィールドからも
+            entity.AddComponent(scatter);
+
+            IReadOnlyDictionary<AssetId, AssetRefUsage> usages = PrefabJsonWriter.CollectAssetReferenceUsages(new[] { entity }, registry);
+            Assert.Equal(AssetRefUsage.FullMipResidency, usages[density]);
+            Assert.Equal(AssetRefUsage.None, usages[albedo]);
+            Assert.Equal(new[] { density, albedo }, PrefabJsonWriter.CollectAssetReferences(new[] { entity }, registry));
+
+            string path = Path.Combine(Path.GetTempPath(), $"ZenImportUsage_{Guid.NewGuid():N}.znasset");
+            try
+            {
+                var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = FakeClipTypeId, IsProduct = true };
+                header.Imports.Add(new AssetImport(density, AssetRefKind.Hard) { Usage = usages[density] });
+                header.Imports.Add(new AssetImport(albedo, AssetRefKind.Hard));
+                using (FileStream stream = File.Create(path))
+                {
+                    AssetFile.Write(stream, header, new byte[4]);
+                }
+                Assert.True(AssetFile.TryReadHeader(path, out AssetFileHeader read));
+                Assert.Equal(AssetRefUsage.FullMipResidency, read.Imports[0].Usage);
+                Assert.Equal(AssetRefUsage.None, read.Imports[1].Usage);
+            }
+            finally
+            {
+                File.Delete(path);
+            }
         }
     }
 }

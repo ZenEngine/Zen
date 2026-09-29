@@ -2,11 +2,15 @@
 #include <ZnAsset/AssetApi.h>
 #include <ZnAsset/ProductBlob.h> // ProductStorage(payload の所有バイト列)
 #include <ZnFileSystem/Archive.h>
+#include <ZnFileSystem/FileHandle.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Misc/AssetTypeId.h>
+#include <ZnCore/Misc/EnumBitFlags.h>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -65,12 +69,25 @@ namespace zen
 	};
 
 	/** ImportMap の 1 行(24B)。 */
+	/**
+	* 参照の使われ方(ImportMap 行の byte 21。ビットの組)。依存解決(fan-out)の時点でランタイムへ宣言される
+	* (ResourceManager::GetDeclaredUsage)。0 = 宣言なし(従来の行と同じ)。C# AssetRefUsage と同値。
+	*/
+	enum class AssetRefUsage : uint8_t
+	{
+		None = 0,
+		/** 参照先テクスチャの全 mip を GPU で読む(クランプを通らない)= ロード時点で全 mip の常駐要求を出す。 */
+		FullMipResidency = 1 << 0,
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(AssetRefUsage)
+
 	struct AssetImportRow final
 	{
 		Guid guid{};
 		AssetTypeId expectedTypeId{};
 		AssetRefKind kind{ AssetRefKind::Hard };
-		uint8_t pad[3]{};
+		AssetRefUsage usage{ AssetRefUsage::None };
+		uint8_t pad[2]{};
 	};
 	static_assert(sizeof(AssetImportRow) == 24);
 
@@ -202,9 +219,72 @@ namespace zen
 	[[nodiscard]] ZNASSET_API bool ReadAssetPayload(
 		const char8_t* path, const AssetFileHeader& header, ProductStorage& outPayload);
 
-	/** bulk チャンク本体を読む(InlineOffset のみ対応)。 */
+	/** bulk チャンク本体を読む(InlineOffset = ファイル内 / ContentHash = アセットと同ディレクトリの cas/)。 */
 	[[nodiscard]] ZNASSET_API bool ReadAssetBulkChunk(
 		const char8_t* path, const BulkChunkRef& chunk, std::vector<std::byte>& outBytes);
+
+	/**
+	* バイト列を CAS(アセット assetPath と同じディレクトリの cas/<xxHash128>.bin。C# AssetCas と同一規約)へ置き、
+	* ContentHash のチャンク参照を返す。write-if-absent(同じ内容 = 同じ名前は書かない)+ 一時ファイル→改名の原子的公開。
+	* 内容アドレス = 一度公開した blob の中身は変わらない(再 cook は新しい内容を新しい名前へ書く)。
+	*/
+	[[nodiscard]] ZNASSET_API bool StoreAssetCasChunk(const char8_t* assetPath, Span<const std::byte> bytes, BulkChunkRef& outChunk);
+
+	/**
+	* 事前に作ったチャンク参照(StoreAssetCasChunk の ContentHash)をそのまま BulkIndex に書いて保存する
+	* (ファイル内 bulk なし)。header.bulkChunks は ContentHash だけであること。
+	*/
+	[[nodiscard]] ZNASSET_API bool SaveAssetFileWithChunkRefs(const char8_t* path, AssetFileHeader& header, Span<const std::byte> payload);
+
+	/**
+	* CAS blob のピン(このプロセスがまだ使う blob の宣言。GC はピンされた blob を回収しない)。
+	* 記録 = CAS ディレクトリの `.pins/<pid>-<id>.pin`(プロセスごと・CAS ディレクトリごとに 1 本)へ `+<HEX32>\n` / `-<HEX32>\n` を
+	* 追記するジャーナル(HEX32 = blob 名 = ハッシュ先頭 16B の大文字 16 進)。記録ファイルはプロセスの生存中ずっと開いたまま
+	* (読み取り・書き込み共有・**削除は拒む**)= GC は「消せない記録 = 生きたプロセス」を読み、「消せた記録 = 終了したプロセスの残骸」を捨てる。
+	* blob ごとにファイルハンドルを持ち続けない(持つのは記録 1 本だけ)。GC は ZenEditor.Core AssetCasGarbageCollector(同じ規約)。
+	* スレッド安全。Windows 以外では削除拒否が効かない(GC の生存判定が使えない = GC は Windows でのみ回す)。
+	*/
+	class ZNASSET_API CasPins final
+	{
+	public:
+		/** blob(`<dir>/cas/<HEX32>.bin` の絶対パス)をピンする(数える。0→1 で記録へ追記)。 */
+		static void Pin(std::u8string_view blobPath);
+		/** ピンを外す(1→0 で記録へ追記)。 */
+		static void Unpin(std::u8string_view blobPath);
+		/** このプロセスでのピン数(テスト・診断用)。 */
+		[[nodiscard]] static uint32_t PinCount(std::u8string_view blobPath);
+		/** blobPath の CAS ディレクトリに対するこのプロセスの記録ファイル(無ければ空。テスト・診断用)。 */
+		[[nodiscard]] static std::u8string JournalPath(std::u8string_view blobPath);
+	};
+
+	/**
+	* CAS チャンクの読み出し元(不変の blob を**ピンして**持つ。ファイルハンドルは持ち続けない)。
+	*  - 生存中はその blob をピンする(CasPins)= GC が回収しない。所有は共有ポインタ(資産の世代と、非同期の読み込み要求が
+	*    共に持つ = 世代が破棄されても読み込み要求が残る間はピンが残る)。
+	*  - 読み出しのたびに blob を開いて閉じる(内容アドレス = 同じ名前は同じ内容。再 cook は別の名前へ書くので、この世代の内容を読む)。
+	*  - スレッド安全。ファイル内(InlineOffset)のチャンクは対象外。
+	*  - GC 以外の手段で blob を消された場合は守れない(読み出しが失敗する = 明示的な読み込み失敗になる)。
+	*/
+	class ZNASSET_API AssetChunkSource final
+	{
+	public:
+		/** CAS のチャンクを開く(ContentHash でない・無い・大きさ違い = null)。資産ロード(ワーカースレッド)から呼ぶ。 */
+		[[nodiscard]] static std::shared_ptr<AssetChunkSource> OpenCas(const char8_t* assetPath, const BulkChunkRef& chunk);
+
+		AssetChunkSource(std::u8string blobPath, const BulkChunkRef& chunk);
+		~AssetChunkSource();
+		AssetChunkSource(const AssetChunkSource&) = delete;
+		AssetChunkSource& operator=(const AssetChunkSource&) = delete;
+
+		/** blob を読む(宣言サイズと一致しなければ失敗)。 */
+		[[nodiscard]] bool Read(std::vector<std::byte>& outBytes) const;
+		[[nodiscard]] const BulkChunkRef& Chunk() const noexcept { return _chunk; }
+		[[nodiscard]] const std::u8string& BlobPath() const noexcept { return _blobPath; }
+
+	private:
+		std::u8string _blobPath{};
+		BulkChunkRef _chunk{};
+	};
 
 	/**
 	* ヘッダを読み、payload をリーダーとして返す簡易版(タグ付き payload の読み出し用)。

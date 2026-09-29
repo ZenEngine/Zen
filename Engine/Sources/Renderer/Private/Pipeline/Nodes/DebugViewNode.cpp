@@ -177,6 +177,7 @@ namespace zen
 				// アセット同定ビュー(29-32): スロットテーブル(paramOffset / bucketIndex)とバケット別
 				// マテリアル情報。どちらも MeshletScene 所有の永続データで、描画は 1 バイトも読まない。
 				inputs.meshletSlotsSrv = meshletScene->SlotsSrv();
+				inputs.meshletSlotTexturesSrv = meshletScene->SlotTexturesSrv(); // TextureStreaming ビュー(先頭テクスチャ)
 				const Span<const uint32_t> bucketInfo{ meshletScene->BucketMaterialInfo() };
 				inputs.bucketMaterialInfo = bucketInfo.empty() ? nullptr : bucketInfo.data();
 				inputs.bucketCount = static_cast<uint32_t>(bucketInfo.size());

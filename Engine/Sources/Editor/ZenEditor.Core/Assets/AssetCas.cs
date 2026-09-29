@@ -67,6 +67,7 @@ namespace ZenEditor.Core.Assets
             string finalPath = Path.Combine(storeDirectory, hex + ".bin");
             if (File.Exists(finalPath) && new FileInfo(finalPath).Length == bytes.LongLength)
             {
+                Touch(finalPath); // 再利用 = 回収の猶予に入れる(AssetCasGarbageCollector)
                 return hex;
             }
             WriteBlob(storeDirectory, finalPath, bytes, overwrite: File.Exists(finalPath));
@@ -86,6 +87,7 @@ namespace ZenEditor.Core.Assets
             {
                 if (new FileInfo(finalPath).Length == bytes.LongLength)
                 {
+                    Touch(finalPath); // 再利用 = 回収の猶予に入れる(AssetCasGarbageCollector)
                     return hash; // 内容アドレスなので存在+同サイズ = 同一内容とみなす(衝突は xxh128 相当の確率で無視)
                 }
                 WriteBlob(storeDirectory, finalPath, bytes, overwrite: true); // サイズ違い = 破損。置き換えて修復する
@@ -93,6 +95,21 @@ namespace ZenEditor.Core.Assets
             }
             WriteBlob(storeDirectory, finalPath, bytes, overwrite: false);
             return hash;
+        }
+
+        /// <summary>
+        /// 既存 blob を再利用したことを更新時刻で示す(GC は猶予時間より新しい blob を消さない = product の公開前に
+        /// 回収されない)。失敗しても内容は正しい(回収の猶予が効かないだけ)。
+        /// </summary>
+        private static void Touch(string path)
+        {
+            try
+            {
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
         }
 
         private static void WriteBlob(string storeDirectory, string finalPath, byte[] bytes, bool overwrite)

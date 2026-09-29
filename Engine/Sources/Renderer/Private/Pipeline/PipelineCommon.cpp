@@ -73,7 +73,9 @@ namespace zen
 	CVarInt GCVarOcean(u8"r.Ocean", 1, u8"FFT 海洋: 0=Off(cut を空にする) 1=On");
 	CVarInt GCVarRiver(u8"r.River", 1, u8"川の水面(TerrainSplineComponent River の帯メッシュ。River.md): 0=描かない 1=On");
 	CVarInt GCVarRiverFlowBake(u8"r.River.FlowBake", 1, u8"川の焼いた流れ(LBM-SWE + 格子泡。River.md §7)を使う: 0=解析の流れ(比較用) 1=On");
-	CVarInt GCVarRiverDebugView(u8"r.River.DebugView", 0, u8"川のデバッグ表示: 0=通常 1=流れ(R=along G=across B=速さ) 2=泡の元 3=焼きの被覆");
+	CVarInt GCVarRiverProfileDisable(u8"r.River.ProfileDisable", 0,
+		u8"計測用: 川の要素別無効化(ビット和。見た目は壊れる): 1=FBM 波 2=泡テクスチャ 4=頂点変位 8=焼いた流れの参照 16=コースティクス 32=断面の表(落水・白波)");
+	CVarInt GCVarRiverDebugView(u8"r.River.DebugView", 0, u8"川のデバッグ表示: 0=通常 1=流れ(R=along G=across B=逆流) 2=泡の濃度 3=焼きの被覆 4=乱れ(FBM の穏やか↔急流) 5=水面の盛り上がり(赤=上 青=下) 6=変位パーティクルの高さ(赤=上 青=下 緑=泡) 7=断面の表(赤=落水 緑=白波)");
 	CVarInt GCVarOceanResolution(u8"r.Ocean.Resolution", 0, u8"FFT 解像度の上書き(0=コンポーネント値 / 128 / 256 / 512)");
 	CVarInt GCVarOceanDebugView(u8"r.Ocean.DebugView", 0, u8"海洋デバッグ表示: 0=通常 1=変位 2=foam");
 	CVarInt GCVarOceanForward(u8"r.Ocean.Forward", 1,
@@ -299,6 +301,7 @@ namespace zen
 		case ViewMode::TexelDensity:        return static_cast<int32_t>(DebugViewMode::TexelDensity);
 		case ViewMode::ShaderComplexity:    return static_cast<int32_t>(DebugViewMode::ShaderComplexity);
 		case ViewMode::TerrainWorldData:    return static_cast<int32_t>(DebugViewMode::TerrainWorldData);
+		case ViewMode::TextureStreaming:    return static_cast<int32_t>(DebugViewMode::TextureStreaming);
 		// ライティング内訳(30-33)は **通常描画のまま**ライティングパス側で差し替える経路なので、
 		// バッファ可視化は 0(= DebugView 分岐へ入れない)。LightingNode が view の ViewMode を直接読む。
 		default:                            return 0;

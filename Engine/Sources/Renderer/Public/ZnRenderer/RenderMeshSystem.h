@@ -72,7 +72,9 @@ namespace zen
 			rhi::AccelStructHandle handle{};
 			rhi::BufferHandle vertexBuffer{}; // 世代込みハンドルでリソース再利用(ポインタ再割当)を検出する
 			uint64_t lastUsedTick{ 0 };       // 最後に参照された BLAS tick(sweep のマーク)
+			uint64_t builtFrame{ 0 };         // ビルドを記録した Device::FrameCount(scratch 解放の判定用)
 			bool built{ false };
+			bool scratchReleased{ false };    // ビルド後に scratch を返した(静的メッシュは作り直さないので保持しない)
 		};
 
 		/**
@@ -80,6 +82,7 @@ namespace zen
 		* マークする)。同時に、参照が途絶えたエントリ(lastUsedTick が kBlasRetireTicks より古い)を
 		* 破棄する。tick 猶予にするのは複数シーンが同一フレームに収集するため
 		* (per-frame 即時 sweep だとシーン A の sweep がシーン B の BLAS を壊す)。
+		* あわせて、ビルドを記録したフレームが終わった BLAS の scratch を返す(Device::ReleaseAccelStructScratch)。
 		*/
 		[[nodiscard]] uint64_t BeginBlasUpdate();
 

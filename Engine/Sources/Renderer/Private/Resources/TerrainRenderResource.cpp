@@ -126,6 +126,7 @@ namespace zen
 			layerTable.push_back(fallback); // 層 0 = テクスチャ無し(シェーダが定数色)
 		}
 		resource->_layerCount = static_cast<uint32_t>(layerTable.size());
+		resource->_layerRows = layerTable;
 		{
 			rhi::BufferDesc desc{};
 			desc.sizeInBytes = layerTable.size() * sizeof(TerrainLayerGpu);
@@ -387,5 +388,38 @@ namespace zen
 		}
 		const TerrainNodeRenderResource& node{ _nodes[nodeIndex] };
 		return NodeAt(node.lod - 1, node.gridX * 2 + static_cast<int32_t>(dx), node.gridZ * 2 + static_cast<int32_t>(dz));
+	}
+
+	bool TerrainRenderResource::SetLayerTextures(GpuUploadManager& uploads, const uint32_t layer, const uint32_t albedoSrv,
+		const uint32_t normalSrv, const uint32_t armSrv)
+	{
+		if (layer >= _layerRows.size() || !_layerTable.IsValid())
+		{
+			return false;
+		}
+		TerrainLayerGpu& row{ _layerRows[layer] };
+		if (row.albedoSrv == albedoSrv && row.normalSrv == normalSrv && row.armSrv == armSrv)
+		{
+			return false;
+		}
+		row.albedoSrv = albedoSrv;
+		row.normalSrv = normalSrv;
+		row.armSrv = armSrv;
+		uploads.UploadBuffer(_layerTable, static_cast<uint64_t>(layer) * sizeof(TerrainLayerGpu),
+			Span<const std::byte>{ reinterpret_cast<const std::byte*>(&row), sizeof(TerrainLayerGpu) });
+		return true;
+	}
+
+	void TerrainRenderResource::GetLayerTextures(const uint32_t layer, uint32_t& outAlbedoSrv, uint32_t& outNormalSrv,
+		uint32_t& outArmSrv) const noexcept
+	{
+		if (layer >= _layerRows.size())
+		{
+			outAlbedoSrv = outNormalSrv = outArmSrv = 0xFFFFFFFFu;
+			return;
+		}
+		outAlbedoSrv = _layerRows[layer].albedoSrv;
+		outNormalSrv = _layerRows[layer].normalSrv;
+		outArmSrv = _layerRows[layer].armSrv;
 	}
 }

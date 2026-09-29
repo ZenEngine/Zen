@@ -17,4 +17,12 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
   </PropertyGroup>
+  <!-- 参照先はすべてエディタ本体に同梱されている。間接参照(UI → Controls 等)にも効かせるため、既定値として置く
+       (csproj の ProjectReference に個別に書くだけだと、間接参照の DLL が Binaries/Editor へコピーされる)。 -->
+  <ItemDefinitionGroup>
+    <ProjectReference>
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemDefinitionGroup>
 </Project>

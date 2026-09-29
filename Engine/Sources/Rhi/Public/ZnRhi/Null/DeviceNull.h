@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRhi/RhiApi.h>
+#include <ZnRhi/VideoMemoryBreakdown.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/HandlePool.h>
 #include <ZnRhi/RetireQueue.h>
@@ -47,6 +48,9 @@ namespace zen::rhi
 
 		/** ビデオメモリ状況(DeviceD3D12 と同じ契約。Null は常に不明 = 予算に反応する側は何もしない)。 */
 		[[nodiscard]] const VideoMemoryStatus& GetVideoMemoryStatus() const noexcept { return _videoMemoryStatus; }
+		/** 用途別内訳(Null は GPU メモリを持たないので空)。 */
+		[[nodiscard]] VideoMemoryBreakdown CollectVideoMemoryBreakdown(uint32_t /*topTextureCount*/ = 0) const { return VideoMemoryBreakdown{}; }
+		void LogVideoMemoryStatistics(uint32_t /*topTextureCount*/ = 0) const {}
 
 		//------------------------------------------------------------------
 		// リソース
@@ -96,6 +100,13 @@ namespace zen::rhi
 		[[nodiscard]] bool SupportsRayTracing() const noexcept { return false; }
 		[[nodiscard]] bool SupportsInt64Atomics() const noexcept { return false; }
 		[[nodiscard]] AccelStructHandle CreateBlas(const BlasDesc&) { return {}; }
+		// 予約テクスチャ(Null は通常のテクスチャで代用し、マップは何もしない)。
+		[[nodiscard]] TextureHandle CreateReservedTexture(const TextureCreateDesc& desc) { return CreateTexture(desc); }
+		[[nodiscard]] const ReservedTextureTiling& GetReservedTextureTiling(TextureHandle) const { return _nullTiling; }
+		[[nodiscard]] HeapHandle CreateTileHeap(uint64_t sizeInBytes, const char8_t* debugName = nullptr) { return CreateHeap(sizeInBytes, ResidencyPriority::Normal, debugName); }
+		void UpdateReservedTextureMappings(CommandQueueType, TextureHandle, Span<const ReservedTileMapping>) {}
+		void BindWellKnownBufferSrv(WellKnownSrv, BufferHandle) {}
+		void ReleaseAccelStructScratch(AccelStructHandle) {}
 		[[nodiscard]] AccelStructHandle CreateTlas(const TlasDesc&) { return {}; }
 		void DestroyAccelStruct(AccelStructHandle) {}
 		[[nodiscard]] DescriptorIndex GetSrvIndex(AccelStructHandle) const { return InvalidBindlessIndex; }
@@ -212,6 +223,7 @@ namespace zen::rhi
 		uint32_t _frameRingIndex{ 0 };
 		uint64_t _frameCount{ 0 };
 		VideoMemoryStatus _videoMemoryStatus{};
+		ReservedTextureTiling _nullTiling{};
 		uint64_t _nextDummyGpuAddress{ 0x1'0000 };
 
 		GpuProfilerBackend _gpuProfilerBackend{ GpuProfilerBackend::None };

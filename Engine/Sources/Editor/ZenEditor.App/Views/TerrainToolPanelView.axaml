@@ -76,6 +76,15 @@
         <Style Selector="Button.icon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#2F353A" />
         </Style>
+        <!-- メニューを開く見出しのアイコン(DropDownButton = ▾ 付き。メニューの規約)。見た目は Button.icon と揃える。 -->
+        <Style Selector="DropDownButton.icon">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="5,2" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
         <!-- 錠: ロック中だけ明るく(解除中は目の「表示中」と逆で目立たせない = 行がうるさくならない)。 -->
         <Style Selector="Button.lock TextBlock">
             <Setter Property="Foreground" Value="#6A7177" />
@@ -101,6 +110,10 @@
         <Style Selector=":is(Panel).outlinerRow.selected TextBlock.layerNameText">
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
+        <!-- Field のスタック: ブラシの書き込み先の行(一番上の手描き)= 名前を太字(選択の塗りとは別)。 -->
+        <Style Selector=":is(Panel).outlinerRow.target TextBlock.layerNameText">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
         <Style Selector="TextBlock.status">
             <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
             <Setter Property="FontSize" Value="11" />
@@ -110,6 +123,38 @@
             <Setter Property="Foreground" Value="#FF7A6E" />
         </Style>
     </UserControl.Styles>
+
+    <UserControl.Resources>
+        <!-- 属性 / マテリアルのスタックの行(§13.20)。高さのレイヤー行と同じ部品: 目(ToggleButton.eye)・錠・種類・名前・状態。
+             名前: 生成物 = 水色 / 合成に効いていない = 薄い斜体。書き込み先の行 = 選択の塗り(描けなければ警告色)。 -->
+        <DataTemplate x:Key="TerrainStackRowTemplate" x:DataType="vm:TerrainStackRowViewModel">
+            <Grid Classes="outlinerRow" Classes.selected="{Binding IsSelected}" Classes.target="{Binding IsTarget}"
+                  Classes.blocked="{Binding IsBlockedTarget}"
+                  ColumnDefinitions="Auto,Auto,Auto,*" ToolTip.Tip="{Binding Tip}">
+                <ToggleButton Grid.Column="0" Classes="eye" Margin="4,0,0,0"
+                              IsChecked="{Binding IsHidden, Mode=OneWay}"
+                              Command="{Binding ToggleVisibleCommand}"
+                              ToolTip.Tip="表示 / 非表示(非表示の行は合成に入らない。手描きの行は非表示の間は塗れない)" />
+                <Button Grid.Column="1" Classes="icon lock" Classes.locked="{Binding IsLocked}"
+                        IsEnabled="{Binding CanToggleLock}"
+                        Command="{Binding ToggleLockCommand}"
+                        ToolTip.Tip="ロック(ロック中の行には描けない。生成物・取り込みは常に手では描けない)">
+                    <TextBlock Classes="glyph" Text="{Binding LockGlyph}" FontSize="12" />
+                </Button>
+                <TextBlock Grid.Column="2" Classes="glyph dim" Text="{Binding KindGlyph}" FontSize="12" Margin="2,0,0,0"
+                           ToolTip.Tip="{Binding KindTip}" />
+                <Button Grid.Column="3" Classes="layerName" Command="{Binding SelectCommand}" ToolTip.Tip="{Binding Tip}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Classes="layerNameText" Text="{Binding Name}" VerticalAlignment="Center"
+                                   Classes.derived="{Binding IsGenerated}"
+                                   Classes.hidden="{Binding IsDimmed}"
+                                   Classes.persistentHidden="{Binding IsDimmed}" />
+                        <TextBlock Classes="status" Text="{Binding Status}" IsVisible="{Binding HasStatus}" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
 
     <ScrollViewer HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
@@ -263,6 +308,70 @@
                           ToolTip.Tip="選んだ属性の値を熱図(青 0 → 赤 1)で地形に重ねる(表示モード Terrain › WorldData Heatmap)。塗りモードでは自動でオン" />
             </StackPanel>
 
+            <!-- ===== [塗り] 選んだ属性のスタック(§13.20。形のレイヤー一覧と同じ行。上ほど後に適用: ボリューム → 手描き)===== -->
+            <Border Classes="groupHeader" IsVisible="{Binding IsModePaint}"
+                    ToolTip.Tip="選んだ属性の値がどう作られるか(下から順に重なる)。手描き = ブラシの書き込み先 / ボリューム = 地形ボリュームが塗る値">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <ToggleButton x:Name="AttributeStackToggle" Grid.Column="0" Classes="chevron" IsChecked="True" />
+                    <TextBlock Grid.Column="1" Text="{Binding AttributeStackTitle}" Classes="groupHeaderText" />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal">
+                        <DropDownButton Classes="icon" ToolTip.Tip="行を足す(選んだ属性の一番上 = 後に適用)">
+                            <TextBlock Classes="glyph" Text="&#xE710;" FontSize="12" />
+                            <DropDownButton.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuItem Header="手描き" Command="{Binding AddFieldRowCommand}" CommandParameter="paint" />
+                                    <MenuItem Header="参照: 傾斜(急な所ほど 1)" Command="{Binding AddFieldRowCommand}" CommandParameter="slope" />
+                                    <MenuItem Header="参照: 高さ(高い所ほど 1)" Command="{Binding AddFieldRowCommand}" CommandParameter="height" />
+                                </MenuFlyout>
+                            </DropDownButton.Flyout>
+                        </DropDownButton>
+                        <Button Classes="icon" Command="{Binding MoveFieldRowUpCommand}" ToolTip.Tip="選んだ行を 1 つ上へ(後に適用)">
+                            <TextBlock Classes="glyph" Text="&#xE70E;" FontSize="12" />
+                        </Button>
+                        <Button Classes="icon" Command="{Binding MoveFieldRowDownCommand}" ToolTip.Tip="選んだ行を 1 つ下へ(先に適用)">
+                            <TextBlock Classes="glyph" Text="&#xE70D;" FontSize="12" />
+                        </Button>
+                        <Button Classes="icon" Command="{Binding DeleteFieldRowCommand}" ToolTip.Tip="選んだ行を消す(Undo で戻せる)">
+                            <TextBlock Classes="glyph" Text="&#xE74D;" FontSize="12" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <StackPanel>
+                <StackPanel.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="IsModePaint" />
+                        <Binding ElementName="AttributeStackToggle" Path="IsChecked" />
+                    </MultiBinding>
+                </StackPanel.IsVisible>
+                <ItemsControl Classes="outlinerRows" ItemsSource="{Binding AttributeStackRows}"
+                              ItemTemplate="{StaticResource TerrainStackRowTemplate}" />
+                <TextBlock Text="行がありません。塗り始めると手描きの行ができます(+ で傾斜 / 高さの参照も足せます)" Classes="dim" TextWrapping="Wrap" Margin="8,4,8,0"
+                           IsVisible="{Binding !HasAttributeStack}" />
+                <!-- 選んだ行(既存の詳細パネル。参照元と範囲・名前。Undo あり) -->
+                <dp:DetailPanel DataContext="{Binding FieldRowDetails}" Margin="0,4,0,0"
+                                IsVisible="{Binding $parent[UserControl].DataContext.HasSelectedFieldRow}" />
+            </StackPanel>
+
+            <!-- ===== [塗り] マテリアルのスタック(§13.20。形のレイヤーと同じ層を共有: 目 = マテリアルだけ外す / 錠・順序は形と共通)===== -->
+            <Border Classes="groupHeader" IsVisible="{Binding IsModePaint}"
+                    ToolTip.Tip="地表マテリアル ID の作られ方(下から順に重なる)。取り込み ID マップの上に、各レイヤーのマテリアルが重なる。ブラシでは塗れない">
+                <StackPanel Orientation="Horizontal">
+                    <ToggleButton x:Name="MaterialStackToggle" Classes="chevron" IsChecked="False" />
+                    <TextBlock Text="マテリアル" Classes="groupHeaderText" />
+                </StackPanel>
+            </Border>
+            <StackPanel>
+                <StackPanel.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="IsModePaint" />
+                        <Binding ElementName="MaterialStackToggle" Path="IsChecked" />
+                    </MultiBinding>
+                </StackPanel.IsVisible>
+                <ItemsControl Classes="outlinerRows" ItemsSource="{Binding MaterialStackRows}"
+                              ItemTemplate="{StaticResource TerrainStackRowTemplate}" />
+            </StackPanel>
+
             <!-- ===== [配置] 書き込み先 = Foliage Painted を持つ Entity(行を押す = 選択 = 書き込み先)===== -->
             <Border Classes="groupHeader" IsVisible="{Binding IsModePlace}">
                 <StackPanel Orientation="Horizontal">
@@ -361,7 +470,7 @@
                     </Button>
                     <Button Classes="tool" IsVisible="{Binding IsModePaint}" Classes.active="{Binding IsToolPaintAdd}" Margin="0,0,4,4"
                             Command="{Binding SelectToolCommand}" CommandParameter="paint"
-                            ToolTip.Tip="塗る。選んだ属性の値を LMB ドラッグで足す(Shift で引く)。値は熱図で見える">
+                            ToolTip.Tip="塗る。選んだ属性を LMB ドラッグで「塗る値」に上書きする(Shift で消す)。値は熱図で見える">
                         <StackPanel Spacing="3">
                             <ctl:TerrainToolIcon Kind="Paint" Width="20" Height="20" HorizontalAlignment="Center"
                                                  Foreground="{Binding $parent[Button].Foreground}" />
@@ -370,11 +479,20 @@
                     </Button>
                     <Button Classes="tool" IsVisible="{Binding IsModePaint}" Classes.active="{Binding IsToolPaintErase}" Margin="0,0,4,4"
                             Command="{Binding SelectToolCommand}" CommandParameter="paint-erase"
-                            ToolTip.Tip="消す。選んだ属性の値を引く(= 塗るの反転。Shift で足す)">
+                            ToolTip.Tip="消す。0 で上書きする = ここには出さない(下の参照・ボリュームが変わっても 0 のまま。= 塗るの反転)">
                         <StackPanel Spacing="3">
                             <ctl:TerrainToolIcon Kind="Erase" Width="20" Height="20" HorizontalAlignment="Center"
                                                  Foreground="{Binding $parent[Button].Foreground}" />
                             <TextBlock Text="消す" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="tool" IsVisible="{Binding IsModePaint}" Classes.active="{Binding IsToolPaintRestore}" Margin="0,0,4,4"
+                            Command="{Binding SelectToolCommand}" CommandParameter="paint-restore"
+                            ToolTip.Tip="修正を消す。手で塗った分を取り除いて、下の結果(参照・ボリューム)に戻す">
+                        <StackPanel Spacing="3">
+                            <TextBlock Classes="glyph" Text="&#xE7A7;" FontSize="18" Height="20"
+                                       Foreground="{Binding $parent[Button].Foreground}" />
+                            <TextBlock Text="修正を消す" HorizontalAlignment="Center" FontSize="11" />
                         </StackPanel>
                     </Button>
                     <Button Classes="tool" IsVisible="{Binding IsModePlace}" Classes.active="{Binding IsToolPlace}" Margin="0,0,4,4"

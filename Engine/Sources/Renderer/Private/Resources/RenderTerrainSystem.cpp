@@ -201,6 +201,14 @@ namespace zen
 		return it != _terrains.end() ? it->second.resource.get() : nullptr;
 	}
 
+	bool RenderTerrainSystem::SetLayerTextures(const RenderAssetKey& key, const uint32_t layer, const uint32_t albedoSrv,
+		const uint32_t normalSrv, const uint32_t armSrv)
+	{
+		const auto it{ _terrains.find(key) };
+		return it != _terrains.end() && it->second.resource
+			&& it->second.resource->SetLayerTextures(_uploads, layer, albedoSrv, normalSrv, armSrv);
+	}
+
 	TerrainGenerationRef RenderTerrainSystem::Hold(const TerrainRenderResource& resource)
 	{
 		if (!_keyOf.contains(&resource))

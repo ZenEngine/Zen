@@ -147,6 +147,16 @@ internal static class RuntimeOperations
                     }
                     return 1;
                 }
+                case "settings.describe":
+                case "settings.get":
+                case "settings.set":
+                case "settings.reset":
+                {
+                    // ユーザー設定(Docs/Design/UserSettings.md §3.4 の 5)。Play していなくても使える。
+                    (bool ok, string json, string error) = SettingsOperations.Handle(name, root);
+                    Reply(requestId, ok, json, error);
+                    return 1;
+                }
                 default:
                     return 0;
             }

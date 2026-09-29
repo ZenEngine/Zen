@@ -140,6 +140,7 @@ namespace ZenEditor.Effect.Cook
         public static IReadOnlyList<AssetId> HardImports(EffectCompileResult result) => result.Parts
             .SelectMany(p => p.Plan.Part.Renderers)
             .Where(r => r.Enabled)
+            .Where(r => r.Kind != EffectRendererKind.WaterDisplacement) // マテリアルを使わない
             .SelectMany(r => new[] { r.Material.Value, r.Kind == EffectRendererKind.Mesh ? r.Mesh.Value : default })
             .Where(id => id.IsValid)
             .Distinct()
@@ -210,6 +211,23 @@ namespace ZenEditor.Effect.Cook
                 foreach (EffectRenderer renderer in plan.Part.Renderers.Where(r => r.Enabled))
                 {
                     bool isMesh = renderer.Kind == EffectRendererKind.Mesh;
+                    if (renderer.Kind == EffectRendererKind.WaterDisplacement)
+                    {
+                        // 水面変位(River.md §11): 欄を流用する。Facing = 形、UvTiles = 振幅(m)、SizeScale = 半径の倍率(泡は専用欄 WaterFoam)。
+                        // マテリアル・ソート・ライティングは使わない。
+                        w.Renderers.Add(new EffectProductRendererData
+                        {
+                            Part = (uint)partIndex,
+                            Kind = (uint)renderer.Kind,
+                            Facing = (uint)renderer.WaterProfile,
+                            SubUVColumns = 1,
+                            SubUVRows = 1,
+                            SizeScale = Math.Max(renderer.SizeScale, 0f),
+                            UvTiles = renderer.WaterAmplitude,
+                            WaterFoam = renderer.WaterFoam,
+                        });
+                        continue;
+                    }
                     w.Renderers.Add(new EffectProductRendererData
                     {
                         Part = (uint)partIndex,

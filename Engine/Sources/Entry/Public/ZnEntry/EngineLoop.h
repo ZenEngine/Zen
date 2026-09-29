@@ -35,6 +35,8 @@ namespace zen
 		struct PlayerInputDesc;
 	}
 
+	class EngineViewPresentation; // EngineLoop.cpp(IViewPresentation の実装: 画面フェード + 見え方の先読み)
+
 	class EngineLoop final
 	{
 	public:
@@ -163,6 +165,7 @@ namespace zen
 		std::unique_ptr<UiSystem> _uiSystem{};              // ゲームUI(UiRoot 所有。binding flush→layout→paint を PreRender 後に駆動)
 		std::shared_ptr<UiWindow> _mainWindow{};            // メインウィンドウ(UIビューポートサイズの取得元)
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動
+		std::unique_ptr<EngineViewPresentation> _viewPresentation{}; // スクリプト/コンソールから見える見せ方の口
 		ViewportContextRegistry _viewports{};               // ViewportContext のレジストリ(注入=本クラス所有)
 		// EditorWorld(authored)+ GameWorld(play 中のみ)を束ねる。描画アスペクト(scene/bridge/binding)は
 		// WorldRenderAttachment として各 World へ添付。現段階は GameWorld 未生成=Active は常に EditorWorld。

@@ -33,17 +33,21 @@ namespace zen
 		float inflowFroude{ 0.3f };        // 最深部の流入フルード数(重力の格子値を決める)
 		float bedFriction{ 0.003f };       // 底面摩擦 Cb(τb/ρ = Cb u|u|)
 		float transitWidths{ 10.0f };      // 何川幅ぶん流すか(ステップ数 = transitWidths × 幅 / 流入速度)
+		float transitLengths{ 1.5f };      // 川の全長を何回流すか(ステップ数の下限 = transitLengths × 全長 / 流入速度。長い川で下流が過渡のまま平均しない)
+		float shallowViscosity{ 0.1f };    // 浅い所ほど足す緩和時間(τ_i = τ + この値 × (1 − 静水深 / 最深)。水際の非物理な加速と逆流を抑える)
+		bool normalizeBySpeed{ true };    // 出力の正規化 = 流速の大きさの平均(false = 中心線方向の成分の平均。逆流が多いと芯が持ち上がる)
 		uint32_t minSteps{ 400 };
 		uint32_t maxSteps{ 4000 };
 		// 泡(GDC 2023 Photon Water の格子泡)。生成 = clamp(空気の巻き込み) + 重み × clamp(砕け)。
-		float foamShearMin{ 0.6f };        // |∇U|(正規化流速 / m)。岸の定常なせん断(≈ 1/半幅)を少し越えたら出始める
-		float foamShearMax{ 2.0f };
-		float foamSteepMin{ 0.05f };       // 水面勾配(無次元)。曲がりの片勾配(~0.01)や数値の釣り合い誤差(凸凹の川底で ~0.05)は越えない
-		float foamSteepMax{ 0.2f };        // = 障害物の前の盛り上がり・段差の水面だけが砕ける
+		float foamShearMin{ 0.3f };        // 空気の巻き込み = 流れの枠の加減速・横の収束発散(正規化流速 / m。せん断は含まない)。
+		float foamShearMax{ 1.0f };        // 実地形の急な S 字(曲率半径 ≈ 川幅 1.4 倍)で泡の平均 ≈ 0.24(値は RiverFlowBake.DumpedDomain で比較)
+		float foamSteepMin{ 0.05f };       // 水面勾配(無次元)。曲がりの片勾配(~0.01)は越えない。障害物の前の盛り上がり(~0.05)から砕け始める
+		float foamSteepMax{ 0.15f };
 		float foamSteepWeight{ 1.0f };
 		float foamRiseLength{ 2.0f };      // 生成源で泡が 1 − 1/e に達するまでに流れる距離(m)
-		float foamDecayWidths{ 3.0f };     // 泡が流下して 1/e になる距離(川幅の倍数)
+		float foamDecayWidths{ 1.5f };     // 泡が流下して 1/e になる距離(川幅の倍数)
 		float foamDiffusion{ 0.05f };      // 1 ステップの拡散係数(≤ 0.25)
+		bool foamSmoothGeneration{ true }; // 生成を 3×3 でならした平均場で測る(低粘性の 2 セル縞を拾わない)
 		float averageStartFraction{ 0.5f }; // 出力と泡に使う時間平均を始めるステップ(全体の割合)
 		uint32_t textureColumns{ 0 };      // 0 = 格子から自動(8..64)
 	};
@@ -100,6 +104,7 @@ namespace zen
 		std::vector<float> foamShear{};     // 最終ステップの生成の内訳(診断): 空気の巻き込み |∇U|
 		std::vector<float> foamSteep{};     // 同: 水面勾配
 		std::vector<float> depth{};        // 静水深(m。固体は 0)
+		std::vector<float> elevation{};    // 平均水面の盛り上がり η·g/U²(無次元 = 流速に依らない形。実際の高さ = × 流速² / g)
 		std::vector<RiverFlowCell> cells{};
 		uint32_t fluidCells{ 0 };
 		uint32_t steps{ 0 };
@@ -111,6 +116,7 @@ namespace zen
 		float steepActive{ 0.0f };
 		float maxShear{ 0.0f };
 		float maxSteep{ 0.0f };
+		float clampedFraction{ 0.0f };     // 平均区間でフルード数 / 格子音速の上限に当たったセルの割合(1 ステップあたり)
 
 		[[nodiscard]] bool Empty() const noexcept { return fluidCells == 0; }
 	};
@@ -118,6 +124,7 @@ namespace zen
 	/**
 	* 帯の座標のテクスチャ(RGBA32F。幅 = across の列・高さ = 中心線の距離の行)。値は被覆 A で乗算済み:
 	* R = along × A、G = across × A、B = 泡 × A、A = 流体の被覆(0 = 焼けていない = PS は解析の流れへ戻る)。
+	* elevation = 別テクスチャ(R32F・同じ座標)に η·g/U² × A(水面の盛り上がりの形。講演の焼いた Height map)。
 	* 座標: u' = u × uScale + 0.5(u = −1..1)、v' = distance × vScale + vBias。
 	*/
 	struct RiverFlowTexture final
@@ -125,6 +132,7 @@ namespace zen
 		uint32_t columns{ 0 };
 		uint32_t rows{ 0 };
 		std::vector<float> texels{};
+		std::vector<float> elevation{};
 		float uScale{ 0.5f };
 		float vScale{ 0.0f };
 		float vBias{ 0.0f };
@@ -144,7 +152,14 @@ namespace zen
 	[[nodiscard]] ZNRENDERER_API RiverFlowTexture ResampleRiverFlow(const RiverFlowDomain& domain, const RiverFlowField& field,
 		Span<const RiverRibbonSample> samples, const RiverFlowBakeSettings& settings);
 
+	/**
+	* 焼きの入力(格子 + 断面列)をファイルへ保存 / 読み込み(診断用。実地形の入力をテストで再現する。
+	* `r.River.DumpFlowDomain <path>` で次の焼きの入力が書かれる)。形式は版つきの素のバイナリ。
+	*/
+	ZNRENDERER_API bool SaveRiverFlowDomain(const char8_t* path, const RiverFlowDomain& domain, Span<const RiverRibbonSample> samples);
+	ZNRENDERER_API bool LoadRiverFlowDomain(const char8_t* path, RiverFlowDomain& outDomain, std::vector<RiverRibbonSample>& outSamples);
+
 	/** 場をワールド XZ で双一次サンプル(固体セルは重み 0)。流体が無ければ false。テスト・再標本化用。 */
 	[[nodiscard]] ZNRENDERER_API bool SampleRiverFlow(const RiverFlowDomain& domain, const RiverFlowField& field, float x, float z,
-		float& outVelocityX, float& outVelocityZ, float& outFoam, float& outCoverage);
+		float& outVelocityX, float& outVelocityZ, float& outFoam, float& outCoverage, float* outElevation = nullptr);
 }

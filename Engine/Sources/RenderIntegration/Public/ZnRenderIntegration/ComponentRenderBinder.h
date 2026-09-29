@@ -6,6 +6,7 @@
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Containers/Span.h>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -191,6 +192,14 @@ namespace zen
 		* 既定 = 影響なし(アセット参照を持たない型)。
 		*/
 		virtual void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out);
+
+		/**
+		* 他の entity の変更 / 破棄の影響を受ける entity(raw)を out へ追加する(重複可)。自分の component を持たない entity が
+		* 結果に効く型向け(例: 川の流れの焼きは近くの岩のコライダーを障害物に読む)。changed = この同期点で変わった entity
+		* (まだ生きている)、destroyed = 破棄される entity(raw だけ。GetEntity は引かない)。core は changed なら同じ同期点で、
+		* destroyed なら次の同期点で out を再同期する。既定 = 影響なし。頻繁に呼ばれる(毎同期点)ので binding が無ければ即 return。
+		*/
+		virtual void CollectAffectedByEntityChanges(Span<const uint64_t> changed, Span<const uint64_t> destroyed, std::vector<uint64_t>& out);
 
 		/** フレーム開始処理(per-frame の状態確定。既定 = 何もしない)。 */
 		virtual void BeginFrame(const RenderFrameContext& frame);
