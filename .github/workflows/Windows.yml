@@ -51,9 +51,7 @@ jobs:
         run: |
           # Verify.ps1 でテスト exe を 1 本ずつ監視付きで回す(タイムアウト・クラッシュ/ハングの証拠を Saved/Verify へ)。
           # GPU の無いランナーなので -AllowGpuSkip(RHI デバイスが作れない GPU テストは SKIP)。
-          # Asan 構成は ASan ランタイム DLL を要求する。見つかれば PATH に通す(他構成では無害)。
-          $asan = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($asan) { $env:PATH = (Split-Path $asan.FullName) + ";" + $env:PATH }
+          # Asan 構成の ASan ランタイム DLL は Verify.ps1 が vswhere で探して PATH に通す。
           ./Verify.ps1 -SkipRegen -SkipBuild -Config ${{ matrix.configuration }} -AllowGpuSkip
           exit $LASTEXITCODE
 

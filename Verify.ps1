@@ -161,6 +161,18 @@ if (-not $SkipTests -or $SelfTest)
 	# 子プロセス(テスト exe)へ継承される。rhi::CreateDevice が見る(DeviceD3D12.cpp)。
 	# 呼び出し元のセッションに残さないよう、終わったら元の値へ戻す(下の finally)。
 	$previousRequireGpu = $env:ZEN_REQUIRE_GPU
+	$previousPath = $env:PATH
+
+	# ASan 構成のテスト exe は ASan ランタイム DLL を要求する。場所は vswhere で引く
+	# (Visual Studio のエディション・インストール先を決め打ちしない)。PATH も終わったら戻す。
+	if ($Config -eq 'Asan')
+	{
+		$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+		$asanDll = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll' |
+			Select-Object -First 1
+		if (-not $asanDll) { Fail 'ASan ランタイム DLL(clang_rt.asan_dynamic-x86_64.dll)が見つかりません(vswhere)' }
+		$env:PATH = (Split-Path $asanDll) + ';' + $env:PATH
+	}
 	if ($AllowGpuSkip) { Remove-Item Env:ZEN_REQUIRE_GPU -ErrorAction SilentlyContinue } else { $env:ZEN_REQUIRE_GPU = '1' }
 
 	# ハング時の証拠取り(全スレッドのスタック + ミニダンプ)。無ければ証拠無しで落とすだけ。
@@ -214,6 +226,7 @@ if (-not $SkipTests -or $SelfTest)
 		Pop-Location
 		if ($null -eq $previousRequireGpu) { Remove-Item Env:ZEN_REQUIRE_GPU -ErrorAction SilentlyContinue }
 		else { $env:ZEN_REQUIRE_GPU = $previousRequireGpu }
+		$env:PATH = $previousPath
 	}
 }
 
