@@ -175,9 +175,19 @@ if (-not $SkipTests -or $SelfTest)
 	}
 	if ($AllowGpuSkip) { Remove-Item Env:ZEN_REQUIRE_GPU -ErrorAction SilentlyContinue } else { $env:ZEN_REQUIRE_GPU = '1' }
 
-	# ハング時の証拠取り(全スレッドのスタック + ミニダンプ)。無ければ証拠無しで落とすだけ。
-	$cdb = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue |
-		Select-Object -First 1 -ExpandProperty FullName
+	# ハング時の証拠取り(全スレッドのスタック + ミニダンプ)。cdb は PATH、無ければ Windows Kits のインストール先
+	# (レジストリの KitsRoot10。場所を決め打ちしない)から探す。無ければ証拠無しで落とすだけ。
+	$cdb = Get-Command cdb -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+	if (-not $cdb)
+	{
+		$kitsRoot = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10
+		if ($kitsRoot)
+		{
+			$cdb = Get-ChildItem (Join-Path $kitsRoot 'Debuggers\x64\cdb.exe') -ErrorAction SilentlyContinue |
+				Select-Object -First 1 -ExpandProperty FullName
+		}
+	}
+	if (-not $cdb) { Write-Host '[Verify] cdb が見つかりません: ハング時のスタック/ダンプは取れません(Windows SDK の Debugging Tools)' -ForegroundColor Yellow }
 
 	Push-Location $binDir
 	try
