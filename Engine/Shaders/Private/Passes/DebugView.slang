@@ -265,7 +265,8 @@ float3 DebugTextureStreamingColor(uint slotTableIndex, float uvArea, float scree
     }
     const float residentMip = float(tableByte & 0x7Fu);
 
-    Texture2D<float4> texture = (DescriptorHandle<Texture2D<float4>>)srv;
+    // srv は画素のスロットから引いたテクスチャ = wave 内で一様とは限らない(nonuniform 必須。RenderCheck の判定根拠)。
+    Texture2D<float4> texture = nonuniform((DescriptorHandle<Texture2D<float4>>)srv);
     uint width, height, mipCount;
     texture.GetDimensions(0, width, height, mipCount);
     const float texelsPerPixel = sqrt(uvArea * float(width) * float(height) / screenArea);

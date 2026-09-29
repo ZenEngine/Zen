@@ -528,7 +528,7 @@ namespace zen
 		if (_screenshotRequestName.Len() > 0)
 		{
 			std::snprintf(nameBuffer, sizeof(nameBuffer), "%.*s",
-				static_cast<int>(_screenshotRequestName.Len()),
+				static_cast<int32_t>(_screenshotRequestName.Len()),
 				reinterpret_cast<const char*>(_screenshotRequestName.GetData()));
 		}
 		else
@@ -561,7 +561,7 @@ namespace zen
 				}
 			}
 			wroteFile = stbi_write_png(reinterpret_cast<const char*>(outPath.c_str()),
-				static_cast<int>(width), static_cast<int>(height), 4, rgba.data(), static_cast<int>(width * 4u)) != 0;
+				static_cast<int32_t>(width), static_cast<int32_t>(height), 4, rgba.data(), static_cast<int32_t>(width * 4u)) != 0;
 			if (wroteFile)
 			{
 				ZEN_LOG(LogScreenshot, Info, u8"スクリーンショットを保存しました({W}x{H}): {Path}",
