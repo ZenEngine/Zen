@@ -15,6 +15,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -93,12 +94,16 @@ namespace
 	}
 
 	/** テストごとの空ディレクトリ(cas/ を他のテストと共有しない)。 */
+	// 実行ごとに一意なディレクトリ。固定名を remove_all で作り直す形は、直前に書いたファイルを別プロセス(ウイルス対策・
+	// インデクサ・並行実行のテスト)が一瞬開いていると消し損ね、次の書き込みが失敗する間欠失敗になっていた。
 	[[nodiscard]] std::filesystem::path FreshDirectory(const char* name)
 	{
-		const std::filesystem::path directory{ std::filesystem::temp_directory_path() / name };
+		const std::filesystem::path directory{ std::filesystem::temp_directory_path()
+			/ (std::string{ name } + "_" + std::to_string(std::random_device{}())) };
 		std::error_code error{};
 		std::filesystem::remove_all(directory, error);
-		std::filesystem::create_directories(directory);
+		std::filesystem::create_directories(directory, error);
+		EXPECT_FALSE(error) << "一時ディレクトリを作れない: " << directory.string() << " (" << error.message() << ")";
 		return directory;
 	}
 }
