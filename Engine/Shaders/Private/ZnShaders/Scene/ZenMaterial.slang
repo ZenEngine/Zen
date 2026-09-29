@@ -20,17 +20,21 @@ public SamplerState gLinearMirror : register(s7);
 static const uint kMaterialTextureSrvMask = 0x00FFFFFFu;
 static const uint kMaterialTextureSamplerShift = 24u;
 
+// パラメータブロック由来の参照は wave 内で一様とは限らない: VisBuffer リゾルブは同じバケット(= 同じシェーダ)の
+// quad ごとに別のマテリアルインスタンス(= 別テクスチャ)を読み、マスク付きラスタの PS も wave に複数プリミティブが
+// 混ざる。なので参照を解決する 3 関数は常に nonuniform を付ける(一様な値に付けても結果は同じ。付け忘れは未定義動作)。
+
 // パック済みテクスチャ参照からサンプラを引く(SamplerDescriptorHeap の動的 index)。
 SamplerState materialSampler(uint packedRef)
 {
     DescriptorHandle<SamplerState> handle = (DescriptorHandle<SamplerState>)(packedRef >> kMaterialTextureSamplerShift);
-    return handle;
+    return nonuniform(handle);
 }
 
 Texture2D<float4> materialTexture2D(uint packedRef)
 {
     DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)(packedRef & kMaterialTextureSrvMask);
-    return handle;
+    return nonuniform(handle);
 }
 
 // テクスチャストリーミング: 常駐している最も細かい mip でサンプルをクランプする(未マップの mip = 読み出し 0 を
@@ -54,7 +58,7 @@ public float4 loadCollectionParameter(uint packedRef)
         return float4(0.0, 0.0, 0.0, 0.0);
     }
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)(packedRef & kMaterialCollectionSrvMask);
-    ByteAddressBuffer registers = handle;
+    ByteAddressBuffer registers = nonuniform(handle);
     return registers.Load<float4>((packedRef >> kMaterialCollectionRegisterShift) * 16u);
 }
 

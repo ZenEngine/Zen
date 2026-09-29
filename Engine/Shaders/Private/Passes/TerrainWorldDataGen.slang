@@ -53,7 +53,8 @@ float LoadHeightAt(int x, int z, out bool valid)
         if (gWorldDataGen.posZSrv != kInvalidSrv) { srv = gWorldDataGen.posZSrv; z -= last; }
         else { z = last; valid = false; }
     }
-    Texture2D<float> tex = (DescriptorHandle<Texture2D<float>>)srv;
+    // 境界で隣接セクタへ切り替える(スレッドごと)= nonuniform 必須。
+    Texture2D<float> tex = nonuniform((DescriptorHandle<Texture2D<float>>)srv);
     return tex.Load(int3(x, z, 0));
 }
 

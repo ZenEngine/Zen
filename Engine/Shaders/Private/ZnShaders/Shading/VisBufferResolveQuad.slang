@@ -46,7 +46,8 @@ public uint2 FetchResolveSlotRecordFrom(uint visibleListSrv, uint instancesSrv, 
     const uint meshletBufferSrv = instances.Load(instanceBase + 100); // misc0.y
     const uint slotTableOffset = instances.Load(instanceBase + 124);  // misc1.w
 
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)meshletBufferSrv;
+    // meshletBufferSrv は画素ごとのインスタンスから読んだ値 = wave 内で一様でない(nonuniform 必須)。
+    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)meshletBufferSrv);
     const uint counts = meshletData.Load(visible.y * 32 + 28); // header.w = vertexCount | triCount<<8 | slot<<16
     const uint materialSlot = counts >> 16;
 

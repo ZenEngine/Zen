@@ -375,7 +375,8 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     else
     {
         // v2(DAG 無し): 従来の離散 LOD 選択。粗い側から「投影誤差が閾値以下」の最初の段。
-        ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+        // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
+        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
         uint selectedLod = 0;
         if (gMeshletCull.lodPixelThreshold > 0.0)
         {
@@ -542,7 +543,8 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, instanceIndex);
     const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, instanceIndex); // occlusion 用(前フレーム空間)
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
+    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
 
     RWByteAddressBuffer visibleList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
 
@@ -695,7 +697,8 @@ void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
 
     const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, entry.x);
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
+    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
     // 相1(CsMeshletCull)と同じバウンズ契約であること: スキンは cooked meshlet 球が嘘なので
     // インスタンス球(swept)で代用する。相1 と違う球で再判定すると、変形後ジオメトリを含まない
     // 球が「まだ隠れている」と誤判定し、disocclusion フレームでスキンメッシュに穴が開く。

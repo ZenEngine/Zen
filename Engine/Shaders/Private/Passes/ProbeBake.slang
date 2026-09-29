@@ -101,10 +101,11 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
     const uint4 a = table.Load4(entryOffset);      // vertexSrv, vertexOffset, indexSrv, indexOffset
     const uint2 b = table.Load2(entryOffset + 16); // indexIs16bit, albedoSrv
 
+    // ヒットごとのシェードテーブル値 = レーン間で一様でない(nonuniform 必須)。
     DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)a.x;
-    ByteAddressBuffer vertices = vbHandle;
+    ByteAddressBuffer vertices = nonuniform(vbHandle);
     DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)a.z;
-    ByteAddressBuffer indices = ibHandle;
+    ByteAddressBuffer indices = nonuniform(ibHandle);
 
     // 三角形の 3 頂点(32B ストライド: pos3 + normal3 + uv2)。
     const uint i0 = LoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
@@ -141,7 +142,7 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
     if (b.y != 0xFFFFFFFF)
     {
         DescriptorHandle<Texture2D<float4>> albedoHandle = (DescriptorHandle<Texture2D<float4>>)b.y;
-        Texture2D<float4> albedoTex = albedoHandle;
+        Texture2D<float4> albedoTex = nonuniform(albedoHandle);
         albedo = albedoTex.SampleLevel(gBakeLinearWrap, uv, 4.0).rgb;
     }
 

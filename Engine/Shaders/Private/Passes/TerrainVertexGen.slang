@@ -88,7 +88,8 @@ static const uint kMorphMaxEntries = 16;      // 2^4(段数 ≤ 4)
 float FetchHeight(uint srv, int x, int z)
 {
     // ノードの高さ = 層の Texture2DArray の 1 スライスビュー(slice 0 を Load。TerrainNodeRenderResource の注記)
-    Texture2DArray<float> tex = (DescriptorHandle<Texture2DArray<float>>)srv;
+    // 呼び出し側が境界で隣接ノードへ切り替える(スレッドごと)= nonuniform 必須。
+    Texture2DArray<float> tex = nonuniform((DescriptorHandle<Texture2DArray<float>>)srv);
     return gTerrainVertexGen.heightOffset + tex.Load(int4(x, z, 0, 0)) * gTerrainVertexGen.heightScale;
 }
 

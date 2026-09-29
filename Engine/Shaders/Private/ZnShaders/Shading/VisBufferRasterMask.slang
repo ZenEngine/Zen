@@ -43,7 +43,8 @@ public struct VisBufferMaskPrimitive
 */
 public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive)
 {
-    ByteAddressBuffer paramsBuffer = (DescriptorHandle<ByteAddressBuffer>)primitive.materialBufferSrv;
+    // プリミティブ属性 = PS の wave に複数プリミティブ(別インスタンス)が混ざりうる(nonuniform 必須)。
+    ByteAddressBuffer paramsBuffer = nonuniform((DescriptorHandle<ByteAddressBuffer>)primitive.materialBufferSrv);
     M.ParameterType params = paramsBuffer.Load<M.ParameterType>(primitive.paramOffsetBytes);
 
     SurfaceContext ctx;

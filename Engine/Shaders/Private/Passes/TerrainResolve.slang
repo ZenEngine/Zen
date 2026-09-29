@@ -53,7 +53,8 @@ struct TerrainMaterial : IMaterial
         uint4 row = uint4(kInvalidSrv, kInvalidSrv, kInvalidSrv, 0);
         if (params.surfaceTableSrv != kInvalidSrv)
         {
-            ByteAddressBuffer table = (DescriptorHandle<ByteAddressBuffer>)params.surfaceTableSrv;
+            // params は quad ごとのパラメータブロック(リゾルブ)= wave 内で一様とは限らない(nonuniform 必須)。
+            ByteAddressBuffer table = nonuniform((DescriptorHandle<ByteAddressBuffer>)params.surfaceTableSrv);
             row = table.Load4(params.surfaceIndex * kSurfaceRowStride);
         }
         if ((row.w & 1u) == 0 || row.x == kInvalidSrv)

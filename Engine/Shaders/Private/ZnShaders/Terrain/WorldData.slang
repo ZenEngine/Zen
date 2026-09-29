@@ -119,7 +119,8 @@ public uint TerrainWorldDataSrv(TerrainWorldDataParams p, uint nodeIndex, uint s
 */
 public float TerrainWorldDataLoad(uint srv, int x, int z)
 {
-    Texture2DArray<float> tex = (DescriptorHandle<Texture2DArray<float>>)srv;
+    // srv は位置ごとに選んだノードの行(TerrainWorldDataSrv)= スレッド間で一様でない(nonuniform 必須)。
+    Texture2DArray<float> tex = nonuniform((DescriptorHandle<Texture2DArray<float>>)srv);
     return tex.Load(int4(x, z, 0, 0));
 }
 

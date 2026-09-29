@@ -205,7 +205,8 @@ DecalPsOut PsDecal(DecalVsOut input)
     float mask = 1.0;
     if (hasAlbedo)
     {
-        Texture2D<float4> albedoTex = (DescriptorHandle<Texture2D<float4>>)d.albedoSrv;
+        // デカールはインスタンス描画 = PS の wave に複数デカールが混ざる(nonuniform 必須。normal/orm も同じ)。
+        Texture2D<float4> albedoTex = nonuniform((DescriptorHandle<Texture2D<float4>>)d.albedoSrv);
         const float4 albedo = albedoTex.Sample(gDecalLinearClamp, decalUv);
         color = albedo.rgb * d.tint.rgb;
         mask = albedo.a;
@@ -224,7 +225,7 @@ DecalPsOut PsDecal(DecalVsOut input)
     float3 outNormal = sceneNormal;
     if (d.normalSrv != kInvalidIndex)
     {
-        Texture2D<float4> normalTex = (DescriptorHandle<Texture2D<float4>>)d.normalSrv;
+        Texture2D<float4> normalTex = nonuniform((DescriptorHandle<Texture2D<float4>>)d.normalSrv);
         // z は xy から再構成する(UnpackNormalMap)。cook 既定の BC5 は B チャンネルが無く、
         // xyz*2-1 で直接展開すると z=-1(面の内側向き)に化けてデカール法線が反転する。
         const float3 tangentNormal = UnpackNormalMap(normalTex.Sample(gDecalLinearClamp, decalUv).xy);
@@ -239,7 +240,7 @@ DecalPsOut PsDecal(DecalVsOut input)
     float rmAlpha = 0.0;
     if (d.ormSrv != kInvalidIndex)
     {
-        Texture2D<float4> ormTex = (DescriptorHandle<Texture2D<float4>>)d.ormSrv;
+        Texture2D<float4> ormTex = nonuniform((DescriptorHandle<Texture2D<float4>>)d.ormSrv);
         const float4 orm = ormTex.Sample(gDecalLinearClamp, decalUv);
         rm = float2(orm.g, orm.b);
         rmAlpha = alpha;

@@ -150,10 +150,11 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     const uint4 a = table.Load4(entryOffset);      // vbSrv, vbOffset, ibSrv, ibOffset
     const uint4 b = table.Load4(entryOffset + 16); // indexIs16bit, albedoSrv, materialParamOffset, materialFlags
 
+    // ヒットごとのシェードテーブル値 = レーン間で一様でない(nonuniform 必須)。
     DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)a.x;
-    ByteAddressBuffer vertices = vbHandle;
+    ByteAddressBuffer vertices = nonuniform(vbHandle);
     DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)a.z;
-    ByteAddressBuffer indices = ibHandle;
+    ByteAddressBuffer indices = nonuniform(ibHandle);
 
     const uint i0 = LoadTriangleIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
     const uint i1 = LoadTriangleIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
@@ -234,14 +235,14 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
             // 混ぜたままキャストすると不正 descriptor を読むので下位 24bit だけ使う(RT 側は固定サンプラ)。
             const uint albedoTexIndex = albedoTexRef & 0x00FFFFFFu;
             DescriptorHandle<Texture2D<float4>> texHandle = (DescriptorHandle<Texture2D<float4>>)albedoTexIndex;
-            Texture2D<float4> albedoTex = texHandle;
+            Texture2D<float4> albedoTex = nonuniform(texHandle);
             s.albedo *= albedoTex.SampleLevel(gPtLinearWrap, uv, 0.0).rgb;
         }
     }
     else if (b.y != kInvalidIndex)
     {
         DescriptorHandle<Texture2D<float4>> texHandle = (DescriptorHandle<Texture2D<float4>>)b.y;
-        Texture2D<float4> albedoTex = texHandle;
+        Texture2D<float4> albedoTex = nonuniform(texHandle);
         s.albedo = albedoTex.SampleLevel(gPtLinearWrap, uv, 0.0).rgb;
     }
     s.roughness = max(s.roughness, kMinRoughness);

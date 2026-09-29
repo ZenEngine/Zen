@@ -113,12 +113,13 @@ ResolvedTriangle FetchTriangle(uint payload)
     const uint4 misc1 = instances.Load4(instanceBase + 112); // {lodsOff, verticesOff, trianglesOff, slotTableOffset}
     const float4 boundsCenterRadius = asfloat(instances.Load4(instanceBase + 64)); // 植生の風(高さ比・位相)用
 
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)misc0.y;
+    // misc0 は画素ごとのインスタンスから読んだ値 = wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
+    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)misc0.y);
     const uint4 header = meshletData.Load4(visible.y * 32 + 16); // {cone, vertexOffset, triangleOffset, counts}
     const uint packedTriangle = meshletData.Load(misc1.z + (header.z + triangleIndex) * 4);
 
     ResolvedTriangle result;
-    ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)misc0.x;
+    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)misc0.x);
     // 法線変換用の余因子行列(= det·M^-T の 3x3。normalize で det の大きさは消える)。
     // 位置と同じ 3x3 を法線に使うと非一様スケールで法線が歪む(法線は反変)。列のクロス積 3 本で
     // 逆行列なしに作れ、せん断を含む合成変換でも正しい。

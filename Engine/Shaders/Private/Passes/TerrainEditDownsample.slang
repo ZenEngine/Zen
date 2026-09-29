@@ -53,7 +53,8 @@ void CsTerrainEditDownsample(uint3 dtid : SV_DispatchThreadID)
     float v = 0.0;
     if (srv != kInvalidSrv)
     {
-        Texture2DArray<float> child = (DescriptorHandle<Texture2DArray<float>>)srv;
+        // 象限(= 子ノード)はスレッドごとに違う = nonuniform 必須。
+        Texture2DArray<float> child = nonuniform((DescriptorHandle<Texture2DArray<float>>)srv);
         v = child.Load(int4(lx, lz, 0, 0));
     }
     dst[uint3(i, j, 0)] = v;

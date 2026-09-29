@@ -175,7 +175,8 @@ bool SmoothMean(int i, int j, out float mean)
                 li = clamp(i + ox, 0, quads);
                 lj = clamp(j + oz, 0, quads);
             }
-            Texture2D<float> composed = (DescriptorHandle<Texture2D<float>>)srv;
+            // 隣接セクタの選択はスレッドごと(境界付近で wave 内がばらつく)= nonuniform 必須。
+            Texture2D<float> composed = nonuniform((DescriptorHandle<Texture2D<float>>)srv);
             precise float h = composed.Load(int3(li, lj, 0));
             if (h >= 3.0e38)
             {

@@ -105,7 +105,8 @@ float4 SampleLayerTexture(uint srv, float2 uv, float2 uvDdx, float2 uvDdy, float
         return sampleBindless2DGrad(srv, uv, uvDdx, uvDdy);
     }
     // 層テクセル密度(texel/m)× 合成テクセル幅(m)= 合成 1 テクセルあたりの層テクセル数 → log2 が mip。
-    Texture2D<float4> texture = (DescriptorHandle<Texture2D<float4>>)(srv & 0x3FFFFFFFu);
+    // 層はテクセルごと(ID マップ由来)= nonuniform 必須(sampleBindless2DGrad 側は ZenMaterial が付ける)。
+    Texture2D<float4> texture = nonuniform((DescriptorHandle<Texture2D<float4>>)(srv & 0x3FFFFFFFu));
     uint width, height;
     texture.GetDimensions(width, height);
     const float layerTexelsPerCompose = float(max(width, 1u)) * invTiling * composeTexelMeters;
@@ -237,7 +238,8 @@ public uint LoadTerrainMaterialId(uint selfSrv, uint negXSrv, uint posXSrv, uint
     {
         return 0; // ID マップ無し = 層 0
     }
-    Texture2DArray<float> idMap = (DescriptorHandle<Texture2DArray<float>>)srv; // ノード層 = Texture2DArray の 1 スライスビュー
+    // 境界で隣接ノードへ切り替える(スレッドごと)= nonuniform 必須。ノード層 = Texture2DArray の 1 スライスビュー。
+    Texture2DArray<float> idMap = nonuniform((DescriptorHandle<Texture2DArray<float>>)srv);
     return uint(round(idMap.Load(int4(clamp(x, 0, last), clamp(z, 0, last), 0, 0)) * 255.0));
 }
 
