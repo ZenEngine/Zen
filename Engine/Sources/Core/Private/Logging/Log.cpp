@@ -242,7 +242,8 @@ namespace zen
 				{
 					return;
 				}
-				std::fwrite(block.data(), 1, block.size(), stderr);
+				PlatformMisc::WriteToStdErr(
+					std::u8string_view{ reinterpret_cast<const char8_t*>(block.data()), block.size() });
 				if (externalSink != nullptr)
 				{
 					externalSink(block.data(), block.size(), externalContext);
@@ -300,7 +301,7 @@ namespace zen
 			FormatLine(line, length, record);
 			if (length > 0)
 			{
-				std::fwrite(line, 1, length, stderr);
+				PlatformMisc::WriteToStdErr(std::u8string_view{ reinterpret_cast<const char8_t*>(line), length });
 			}
 			return;
 		}

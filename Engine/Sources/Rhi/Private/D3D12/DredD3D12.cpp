@@ -274,7 +274,7 @@ namespace zen::rhi
 		// デバッガ・標準エラー・ファイルへ出力する。
 		// OutputDebugStringWへ渡すためUTF-8レポートをUTF-16へ変換する(A版は内部でACP変換し化けるため)。
 		::OutputDebugStringW(StrCast<wchar_t>(report).Get());
-		std::fputs(AsChar(report.c_str()), stderr);
+		PlatformMisc::WriteToStdErr(std::u8string_view{ report.c_str(), report.Len() }); // コンソールでも化けない
 
 		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
 		const Path savedDirectory{ Paths::SavedDirectory() };

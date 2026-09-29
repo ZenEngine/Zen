@@ -74,6 +74,65 @@ namespace zen
 		return false;
 	}
 
+	void WindowsMisc::WriteToStdErr(const std::u8string_view utf8Text) noexcept
+	{
+		const HANDLE handle{ ::GetStdHandle(STD_ERROR_HANDLE) };
+		if (handle == nullptr || handle == INVALID_HANDLE_VALUE || utf8Text.empty())
+		{
+			return;
+		}
+
+		DWORD consoleMode{ 0 };
+		if (::GetConsoleMode(handle, &consoleMode) == FALSE)
+		{
+			// リダイレクト先(ファイル/パイプ): UTF-8 のまま。
+			size_t offset{ 0 };
+			while (offset < utf8Text.size())
+			{
+				const DWORD length{ static_cast<DWORD>(
+					(std::min)(utf8Text.size() - offset, static_cast<size_t>((std::numeric_limits<DWORD>::max)()))) };
+				DWORD written{ 0 };
+				if (::WriteFile(handle, utf8Text.data() + offset, length, &written, nullptr) == FALSE || written == 0)
+				{
+					return;
+				}
+				offset += written;
+			}
+			return;
+		}
+
+		// 本物のコンソール: UTF-16 で書く。UTF-8 は 1 バイト ≤ 1 UTF-16 単位なので、ChunkBytes バイトずつ
+		// 固定長バッファへ変換できる。文字の途中(継続バイト 10xxxxxx)で切らないよう区切りを手前へ戻す。
+		constexpr size_t ChunkBytes{ 1024 };
+		wchar_t wide[ChunkBytes];
+		const char* const bytes{ reinterpret_cast<const char*>(utf8Text.data()) };
+		size_t offset{ 0 };
+		while (offset < utf8Text.size())
+		{
+			size_t chunk{ (std::min)(utf8Text.size() - offset, ChunkBytes) };
+			if (offset + chunk < utf8Text.size())
+			{
+				size_t boundary{ chunk };
+				while (boundary > 0 && (static_cast<unsigned char>(bytes[offset + boundary]) & 0xC0u) == 0x80u)
+				{
+					--boundary;
+				}
+				if (boundary > 0)
+				{
+					chunk = boundary; // 不正な列(継続バイトだけが続く)なら区切り直さずそのまま進める
+				}
+			}
+			const int32_t wideLength{ ::MultiByteToWideChar(CP_UTF8, 0, bytes + offset, static_cast<int32_t>(chunk),
+				wide, static_cast<int32_t>(ChunkBytes)) };
+			if (wideLength > 0)
+			{
+				DWORD written{ 0 };
+				::WriteConsoleW(handle, wide, static_cast<DWORD>(wideLength), &written, nullptr);
+			}
+			offset += chunk;
+		}
+	}
+
 	void WindowsMisc::LogToDebugger(std::u8string_view utf8Message) noexcept
 	{
 		// OutputDebugStringAは内部でACP→UTF-16変換するため日本語が化けうる。
@@ -84,12 +143,9 @@ namespace zen
 
 	void WindowsMisc::LowLevelOutputDebugString(std::u8string_view message) noexcept
 	{
+		WriteToStdErr(message);
+
 		const char* const text{ reinterpret_cast<const char*>(message.data()) };
-		const DWORD length{
-			static_cast<DWORD>(
-				(std::min)(message.size(), static_cast<size_t>((std::numeric_limits<DWORD>::max)()))) };
-		DWORD written{ 0 };
-		::WriteFile(::GetStdHandle(STD_ERROR_HANDLE), text, length, &written, nullptr);
 
 		char debugText[2048]{};
 		const size_t debugLength{ (std::min)(message.size(), sizeof(debugText) - 1) };

@@ -42,6 +42,12 @@ namespace zen::detail
 			return false;
 		}
 
+		// 端末は UTF-8 前提なのでそのまま書く。
+		static void WriteToStdErr(std::u8string_view utf8Text) noexcept
+		{
+			std::fwrite(utf8Text.data(), 1, utf8Text.size(), stderr);
+		}
+
 		static void LogToDebugger(std::u8string_view utf8Message) noexcept
 		{
 			std::fwrite(utf8Message.data(), 1, utf8Message.size(), stderr);

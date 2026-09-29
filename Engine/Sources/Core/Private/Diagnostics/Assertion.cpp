@@ -199,8 +199,11 @@ namespace zen
 		const uint32_t frameCount{
 			action != AssertionAction::Continue ? PlatformStackWalk::Capture(frames, MaxCallstackFrames, 1) : 0u };
 
-		std::fprintf(
-			stderr,
+		// stderr へは PlatformMisc::WriteToStdErr(コンソールなら UTF-16 で書くので日本語のメッセージが化けない)。
+		char header[4096]{};
+		const int32_t headerLength{ std::snprintf(
+			header,
+			sizeof(header),
 			"[%s] Expression: %s\nMessage: %s\nLocation: %s(%u) in %s\nThread: %llu\n",
 			ToString(kind),
 			failure.expression,
@@ -208,15 +211,19 @@ namespace zen
 			location.file_name(),
 			location.line(),
 			location.function_name(),
-			threadId);
-		std::fflush(stderr);
+			threadId) };
+		if (headerLength > 0)
+		{
+			PlatformMisc::WriteToStdErr(std::u8string_view{ reinterpret_cast<const char8_t*>(header),
+				(std::min)(static_cast<size_t>(headerLength), sizeof(header) - 1) });
+		}
 
 		char callstack[8192]{};
 		if (frameCount != 0)
 		{
 			FormatCallstack(frames, frameCount, callstack, sizeof(callstack));
-			std::fprintf(stderr, "Callstack:\n%s", callstack);
-			std::fflush(stderr);
+			PlatformMisc::WriteToStdErr(u8"Callstack:\n");
+			PlatformMisc::WriteToStdErr(std::u8string_view{ reinterpret_cast<const char8_t*>(callstack) });
 		}
 
 		if (!GIsReportingAssertion)

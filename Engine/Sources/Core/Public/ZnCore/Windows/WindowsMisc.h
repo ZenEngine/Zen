@@ -22,6 +22,11 @@ namespace zen
 		// Pins the calling thread to a CPU selected from workerIndex. Returns false when the OS rejects the mask.
 		[[nodiscard]] static bool SetCurrentThreadAffinity(uint32_t workerIndex, uint32_t workerCount) noexcept;
 
+		// UTF-8 を stderr へ。本物のコンソールなら UTF-16(WriteConsoleW)で書くのでコードページ(日本語環境は 932)に
+		// 依らず化けない。ファイル/パイプへのリダイレクトは UTF-8 のまま(読む側は UTF-8 で読む約束)。
+		// ヒープを使わない(assert・クラッシュ直前の経路からも呼ぶ)。
+		static void WriteToStdErr(std::u8string_view utf8Text) noexcept;
+
 		static void LogToDebugger(std::u8string_view utf8Message) noexcept;
 		static void LowLevelOutputDebugString(std::u8string_view message) noexcept;
 	};
