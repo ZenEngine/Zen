@@ -155,7 +155,8 @@ namespace zen::input
 			uint32_t delayTicks{ 0 };
 			uint32_t holdTicks{ 0 };
 			bool pressedEvent{ false };
-			bool started{ false }; // 最初の Tick を出したか
+			bool started{ false };   // 最初の Tick を出したか
+			bool completed{ false }; // 期限切れの Completed を出したか(出した Tick の最後に消す)
 		};
 		void ApplyInjections();
 

@@ -287,12 +287,11 @@ namespace zen::input
 				action->state.value = {};
 				action->state.active = false;
 				action->state.event = InputTriggerEvent::Completed;
+				injection.completed = true;
 			}
 		}
-		std::erase_if(_injections, [](const Injection& injection)
-			{
-				return injection.delayTicks == 0 && injection.holdTicks == 0 && injection.started;
-			});
+		// 期限切れは Completed を出した Tick の最後に消す(hold を使い切った Tick で消すと Completed が出ない)。
+		std::erase_if(_injections, [](const Injection& injection) { return injection.completed; });
 		// アクションが無かった注入(holdTicks を 0 にした未開始のもの)も捨てる
 		std::erase_if(_injections, [](const Injection& injection) { return injection.holdTicks == 0 && !injection.started; });
 	}
