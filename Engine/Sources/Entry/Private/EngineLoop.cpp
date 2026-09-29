@@ -28,6 +28,8 @@
 #include <ZnUiCore/Widgets/UiViewportSlot.h> // シーン viewport の合成先スロット(矩形の真実=UI layout)
 #include <ZnAppCore/Window.h> // PlatformBaseWindow::GetClientSize(UIビューポートサイズ)
 #include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/RenderTextureSystem.h>
+#include <ZnRenderer/TextureStreamer.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
@@ -1458,6 +1460,14 @@ namespace zen
 		};
 		_screenshotFrame = parseFrameOption(u8"screenshot-frame");
 		_exitFrame = parseFrameOption(u8"exit-frame");
+		//   --screenshot-settle-frames=K [--screenshot-max-wait=F]: N フレーム以降、読み込み中のリソース・表示待ちのテクスチャ・
+		//   mip の読み込み/追い出しが K フレーム続けて 0 になってから撮る(自動検証の撮影を収束後にする)。F フレーム(既定 1800)
+		//   待っても落ち着かなければ撮らずにエラーを出して終える(撮影が無い = 呼び出し側が失敗にできる)。
+		_screenshotSettleFrames = static_cast<uint32_t>(parseFrameOption(u8"screenshot-settle-frames"));
+		if (const uint64_t maxWait{ parseFrameOption(u8"screenshot-max-wait") }; maxWait != 0)
+		{
+			_screenshotMaxWaitFrames = static_cast<uint32_t>(maxWait);
+		}
 		// ピック診断: --pick-frame=N でフレーム N に画面中央へピック要求を注入する(CI/切り分け用。
 		// 入力経路を迂回して RenderPipeline へ直接要求する=GPU チェーン+readback+サブシステム消費の検証)。
 		_pickFrame = parseFrameOption(u8"pick-frame");
@@ -1711,8 +1721,16 @@ namespace zen
 				{
 					entry[eq] = ' ';
 					const String command{ reinterpret_cast<const char8_t*>(entry.c_str()), entry.size() };
-					const String result{ ConsoleRegistry::Get().Execute(command, CVarSetBy::CommandLine) };
-					ZEN_LOG(LogEngineLoop, Info, u8"[cvars] {Result}", result.GetData());
+					const ConsoleRegistry::ExecuteResult result{ ConsoleRegistry::Get().ExecuteWithStatus(command, CVarSetBy::CommandLine) };
+					if (result.succeeded)
+					{
+						ZEN_LOG(LogEngineLoop, Info, u8"[cvars] {Result}", result.message.GetData());
+					}
+					else
+					{
+						// 自動検証で「意図した条件が成立しないまま進む」のを見逃さないよう警告にする(RenderCheck は警告で失敗する)。
+						ZEN_LOG(LogEngineLoop, Warning, u8"[cvars] {Result}", result.message.GetData());
+					}
 				}
 				if (comma == std::string::npos) { break; }
 				start = comma + 1;
@@ -1989,8 +2007,15 @@ namespace zen
 					if (lineEnd > begin)
 					{
 						const StringView line{ data + begin, lineEnd - begin };
-						const String result{ ConsoleRegistry::Get().Execute(line) };
-						ZEN_LOG(LogEngineLoop, Info, u8"[--exec-at {Frame}] {Line} -> {Result}", frame, line, result);
+						const ConsoleRegistry::ExecuteResult result{ ConsoleRegistry::Get().ExecuteWithStatus(line) };
+						if (result.succeeded)
+						{
+							ZEN_LOG(LogEngineLoop, Info, u8"[--exec-at {Frame}] {Line} -> {Result}", frame, line, result.message);
+						}
+						else
+						{
+							ZEN_LOG(LogEngineLoop, Warning, u8"[--exec-at {Frame}] {Line} -> {Result}", frame, line, result.message);
+						}
 					}
 					begin = lineEnd + 1;
 				}
@@ -1998,12 +2023,48 @@ namespace zen
 		}
 
 		// 自動化: 指定フレームでスクリーンショット発行 / 終了(CI・自動チューニング用)。
-		if (_screenshotFrame != 0 && _frameCount == _screenshotFrame)
+		if (_screenshotFrame != 0 && !_screenshotDone && _frameCount >= _screenshotFrame)
 		{
-			if (UiRenderer* renderer{ UiApplication::GetInstance() != nullptr
-				? UiApplication::GetInstance()->GetRenderer() : nullptr })
+			bool shoot{ _screenshotSettleFrames == 0 };
+			if (!shoot)
 			{
-				renderer->RequestScreenshot(_screenshotName);
+				const TextureStreamer::Stats streaming{ _renderSystem->GetRenderTextureSystem().GetStreamer().GetStats() };
+				const uint32_t inFlightLoads{ _resourceManager->CountInFlightLoads() };
+				const uint32_t pendingTextures{ _renderSystem->GetRenderTextureSystem().PendingTextureCount() };
+				const bool quiet{ inFlightLoads == 0 && pendingTextures == 0 && streaming.mipsStreamedInLastFrame == 0
+					&& streaming.mipsDroppedLastFrame == 0 && streaming.pendingTails == 0 };
+				_screenshotQuietFrames = quiet ? _screenshotQuietFrames + 1 : 0;
+				shoot = _screenshotQuietFrames >= _screenshotSettleFrames;
+				if (!shoot && _frameCount >= _screenshotFrame + _screenshotMaxWaitFrames)
+				{
+					ZEN_LOG(LogEngineLoop, Error,
+						u8"[screenshot] {Wait} フレーム待っても落ち着かないので撮らずに終了する(読み込み中 {Loads} / 表示待ちテクスチャ {Pending}"
+						u8" / 直近の mip 読み込み {In} 追い出し {Out} / mip tail 読み込み中 {Tails})",
+						_screenshotMaxWaitFrames, inFlightLoads, pendingTextures, streaming.mipsStreamedInLastFrame,
+						streaming.mipsDroppedLastFrame, streaming.pendingTails);
+					_screenshotDone = true;
+					_exitRequested = true;
+				}
+			}
+			if (shoot)
+			{
+				if (UiRenderer* renderer{ UiApplication::GetInstance() != nullptr
+					? UiApplication::GetInstance()->GetRenderer() : nullptr })
+				{
+					renderer->RequestScreenshot(_screenshotName);
+				}
+				_screenshotDone = true;
+				if (_screenshotSettleFrames != 0)
+				{
+					ZEN_LOG(LogEngineLoop, Info, u8"[screenshot] フレーム {Frame} で撮影(落ち着いてから {Quiet} フレーム)",
+						_frameCount, _screenshotQuietFrames);
+					// 待ち合わせ付きでは --exit-frame は「ここまでしか走らない」上限。撮ったら書き出し(非同期・数フレーム後)を
+					// 待って終える。
+					if (_exitFrame != 0)
+					{
+						_exitFrame = _frameCount + 30;
+					}
+				}
 			}
 		}
 		if ((_exitFrame != 0 && _frameCount >= _exitFrame) || g_quitRequested)

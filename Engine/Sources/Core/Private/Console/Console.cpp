@@ -205,6 +205,11 @@ namespace zen
 
 	String ConsoleRegistry::Execute(StringView commandLine, CVarSetBy setBy)
 	{
+		return ExecuteWithStatus(commandLine, setBy).message;
+	}
+
+	ConsoleRegistry::ExecuteResult ConsoleRegistry::ExecuteWithStatus(StringView commandLine, CVarSetBy setBy)
+	{
 		// 空白でトークン分割。
 		std::vector<StringView> tokens{};
 		size_t i{ 0 };
@@ -220,7 +225,7 @@ namespace zen
 		}
 		if (tokens.empty())
 		{
-			return {};
+			return ExecuteResult{ .message = {}, .succeeded = true };
 		}
 
 		const StringView name{ tokens[0] };
@@ -228,24 +233,21 @@ namespace zen
 
 		if (ICVar* cvar{ FindCVar(name) })
 		{
-			if (args.empty())
+			if (args.empty() || cvar->SetFromString(args[0], setBy))
 			{
-				return String{ cvar->GetName() } + u8" = " + cvar->GetValueString();
+				return ExecuteResult{ .message = String{ cvar->GetName() } + u8" = " + cvar->GetValueString(), .succeeded = true };
 			}
-			if (cvar->SetFromString(args[0], setBy))
-			{
-				return String{ cvar->GetName() } + u8" = " + cvar->GetValueString();
-			}
-			return String{ u8"失敗: '" } + String{ cvar->GetName() } + u8"' に '" + String{ args[0] } + u8"' を設定できません(型不一致/ReadOnly/低優先)";
+			return ExecuteResult{ .message = String{ u8"失敗: '" } + String{ cvar->GetName() } + u8"' に '" + String{ args[0] }
+				+ u8"' を設定できません(型不一致/ReadOnly/低優先)", .succeeded = false };
 		}
 
 		if (ConsoleCommand* command{ FindCommand(name) })
 		{
 			command->Execute(args);
-			return String{ u8"実行: " } + command->GetName();
+			return ExecuteResult{ .message = String{ u8"実行: " } + command->GetName(), .succeeded = true };
 		}
 
-		return String{ u8"不明なコマンド/変数: " } + String{ name };
+		return ExecuteResult{ .message = String{ u8"不明なコマンド/変数: " } + String{ name }, .succeeded = false };
 	}
 
 	// ForEachCVar/ForEachCommandはConsole.hでテンプレート定義(ゼロアロケーション)。

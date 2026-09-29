@@ -186,6 +186,20 @@ namespace zen
 
 	//--- 寿命(v1 検証済み意味論の再実装)---------------------------------------------------
 
+	uint32_t ResourceManager::CountInFlightLoads() const noexcept
+	{
+		uint32_t count{ 0 };
+		for (const auto& [id, row] : _rows)
+		{
+			if (row.state == ResourceState::Queued || row.state == ResourceState::Loading
+				|| row.state == ResourceState::PayloadReady)
+			{
+				++count;
+			}
+		}
+		return count;
+	}
+
 	void ResourceManager::OnZeroRef(const Resource* resource) noexcept
 	{
 		// main thread 前提(ロード/解放とも)。二重積みは _inDeadRow で防ぐ(復活時は drain が旗を戻す)。

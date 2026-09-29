@@ -222,6 +222,15 @@ namespace zen
 		*/
 		String Execute(StringView commandLine, CVarSetBy setBy = CVarSetBy::Console);
 
+		/** Execute の結果に成否を付けたもの。失敗 = 不明な名前・CVar に設定できない(型不一致/ReadOnly/低優先)。 */
+		struct ExecuteResult final
+		{
+			String message{};
+			bool succeeded{ false };
+		};
+		/** Execute と同じ。自動化(--cvars / --exec-at)が失敗を検出するために成否も返す(空行は成功扱い)。 */
+		ExecuteResult ExecuteWithStatus(StringView commandLine, CVarSetBy setBy = CVarSetBy::Console);
+
 		// その場で呼んで捨てる反復コールバックはテンプレートで受ける(所有もアロケーションもなし)。
 		template<class Fn>
 		void ForEachCVar(Fn&& fn) const

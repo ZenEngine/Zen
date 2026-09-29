@@ -138,6 +138,12 @@ namespace zen
 		uint64_t _exitFrame{ 0 };       // 0 = 無効
 		uint64_t _pickFrame{ 0 };       // 0 = 無効(--pick-frame 診断)
 		String _screenshotName{};
+		// --screenshot-settle-frames=K: --screenshot-frame 以降、読み込み・ストリーミングが K フレーム続けて静かになってから撮る
+		// (0 = 従来どおり指定フレームで撮る)。--screenshot-max-wait=F フレームで落ち着かなければ撮らずにエラーで終える。
+		uint32_t _screenshotSettleFrames{ 0 };
+		uint32_t _screenshotMaxWaitFrames{ 1800 };
+		uint32_t _screenshotQuietFrames{ 0 };
+		bool _screenshotDone{ false };
 		bool _exitRequested{ false };
 		// TaskSystem は全サービスより前に宣言する(C++ の逆順破棄で最後に壊れる=Shutdown() の明示 join が
 		// 漏れた場合でも、worker が参照する renderer/world より TaskSystem が長生きする保険)。
