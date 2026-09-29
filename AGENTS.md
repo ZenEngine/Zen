@@ -30,6 +30,9 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   (`GenerateProjectFiles.bat` は末尾の `pause` で非対話だと止まる)。
 - **完了 = ビルドが通り、関係するテストが通り、失敗が残るなら理由を報告できる状態**。テストが落ちたまま「完了」と言わない。
   既存の失敗と自分の変更による失敗を区別して報告する。
+- **描画・ストリーミング・アセット読み込みを変えたら** `.\Verify.ps1 -SkipTests -RenderChecks` も回す(実アセットで撮影して比べる。
+  `Docs/Design/RenderCheck.md`。GPU と cooked のある検証機のみ)。シナリオのしきい値や許可した警告(`allowedWarnings`)を
+  緩めて通すのは禁止(緩める必要があるなら理由を書いてユーザーに確認)。将来の Golden 画像の更新も、差分画像を添えてユーザーの承認を得る。
 - テスト exe は常に無人実行(`EnableUnattendedMode`)。assert/abort/クラッシュで窓を出さず、非ゼロ終了+stderr に診断
   (assert はスタック付き)を残す。窓で止まる・黙って SKIP する経路を作らない。
 

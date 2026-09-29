@@ -1,0 +1,312 @@
+﻿# RenderCheck ランナー(真実 = Docs/Design/RenderCheck.md)。
+# シナリオ(Scenarios/*.json)ごとに Zen-Entry を無人起動して撮影し、撮影どうしを比べる。
+# 結果は Saved/RenderCheck/<日時>/<シナリオ>/(画像・ログ・差分画像・report.json)。
+#
+# 使い方(リポジトリのどこからでも):
+#   Engine\Tools\RenderCheck\Invoke-RenderCheck.ps1                   # 全シナリオ(Debug)
+#   Engine\Tools\RenderCheck\Invoke-RenderCheck.ps1 -Filter streaming # 名前の部分一致
+#   Verify.ps1 -RenderChecks                                          # ビルド・テストの後に回す
+# 結果はシナリオごとの {Test, Result, Seconds} をパイプラインへ出す(Verify.ps1 の結果表に載る)。
+# 終了コード: 0 = 全シナリオ PASS、1 = 失敗・無効あり。
+
+param(
+	[ValidateSet('Debug', 'Profile', 'Retail')]
+	[string]$Config = 'Debug',
+	[string]$Filter = '',
+	[int]$CaptureTimeoutSec = 300,
+	[string]$OutDir = '',
+	# 検証用: Scenarios/ の代わりに指定したシナリオファイルを回す(わざと壊したシナリオで検出力を確かめる等)。
+	[string[]]$ScenarioPath = @()
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$bin = Join-Path $root "Engine\binaries\win64\$($Config.ToLower())"
+$entryExe = Join-Path $bin 'Zen-Entry.exe'
+if (-not (Test-Path $entryExe)) { Write-Host "[RenderCheck] Zen-Entry.exe がありません: $entryExe" -ForegroundColor Red; exit 1 }
+if ($OutDir -eq '') { $OutDir = Join-Path $root ('Saved\RenderCheck\' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+New-Item -ItemType Directory -Force $OutDir | Out-Null
+
+Add-Type -Path (Join-Path $PSScriptRoot 'ImageCompare.cs') -ReferencedAssemblies System.Drawing
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$knownCheckTypes = @('exact', 'differs', 'similar', 'palette')
+
+function ConvertTo-StringArray($value)
+{
+	if ($null -eq $value) { return @() }
+	return @($value | ForEach-Object { [string]$_ })
+}
+
+function Get-OrDefault($value, $default) { if ($null -ne $value) { return $value } else { return $default } }
+
+# 起動前の検証: 版・必須項目・撮影名の参照・検査型。未知・参照切れは黙って無視せず止める。
+function Test-Scenario($scenario)
+{
+	$errors = New-Object System.Collections.Generic.List[string]
+	if ($scenario.version -ne 1) { $errors.Add("version は 1 であること(現在: $($scenario.version))") }
+	foreach ($field in 'name', 'project', 'level', 'frame', 'captures', 'checks')
+	{
+		if ($null -eq $scenario.$field) { $errors.Add("必須項目がありません: $field") }
+	}
+	$captureNames = if ($scenario.captures) { @($scenario.captures.PSObject.Properties | ForEach-Object { $_.Name }) } else { @() }
+	foreach ($check in @($scenario.checks))
+	{
+		if ($knownCheckTypes -notcontains $check.type) { $errors.Add("未知の検査: $($check.type)"); continue }
+		$refs = if ($check.type -eq 'palette') { @($check.image) } else { @($check.a, $check.b) }
+		foreach ($ref in $refs)
+		{
+			if ($captureNames -notcontains $ref) { $errors.Add("検査 $($check.type) が存在しない撮影を参照: $ref") }
+		}
+		switch ($check.type)
+		{
+			'differs' { if ($null -eq $check.minChangedRatio) { $errors.Add('differs には minChangedRatio が要る') } }
+			'similar' { if ($null -eq $check.maxChangedRatio) { $errors.Add('similar には maxChangedRatio が要る') } }
+			'palette'
+			{
+				if ($null -eq $check.classes -or $null -eq $check.limits) { $errors.Add('palette には classes と limits が要る') }
+				foreach ($name in @(ConvertTo-StringArray $check.denominatorClasses))
+				{
+					if ($null -eq $check.classes.$name) { $errors.Add("palette の denominatorClasses に未定義の分類: $name") }
+				}
+			}
+		}
+	}
+	return $errors
+}
+
+# ログの検査: エラーは必ず失敗。警告は scenario.allowedWarnings(pattern + reason)に一致したものだけ許す。
+function Test-CaptureLog([string[]]$paths, $allowedWarnings, $allowedHits)
+{
+	$problems = New-Object System.Collections.Generic.List[string]
+	foreach ($path in $paths)
+	{
+		if (-not (Test-Path $path)) { continue }
+		foreach ($line in [System.IO.File]::ReadAllLines($path, $utf8NoBom))
+		{
+			if ($line -match '\]\[(Error|Fatal)\]') { $problems.Add("ログにエラー: $line"); continue }
+			if ($line -match '\]\[Warning\]')
+			{
+				$allowed = $null
+				foreach ($rule in @($allowedWarnings)) { if ($line -match $rule.pattern) { $allowed = $rule; break } }
+				if ($allowed) { $allowedHits[$allowed.pattern] = [int](Get-OrDefault $allowedHits[$allowed.pattern] 0) + 1 }
+				else { $problems.Add("ログに許可していない警告: $line") }
+			}
+		}
+	}
+	return $problems
+}
+
+# 1 回の撮影。成功したら画像のパスを返し、失敗は例外(理由付き)。
+function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suffix, [string]$scenarioDir, $allowedHits)
+{
+	$projectDir = Join-Path $root $scenario.project
+	$shotsDir = Join-Path $projectDir 'Saved\ScreenShots'
+	$shotName = "rendercheck_$($scenario.name)_$captureName$suffix"
+	$shotPath = Join-Path $shotsDir "$shotName.png"
+	if (Test-Path $shotPath) { Remove-Item -LiteralPath $shotPath -Force } # 古い画像を誤って使わない
+
+	# 撮影側の CVar・コンソール行は共通分の後ろ(同じ CVar なら撮影側が勝つ)。
+	$cvars = @(ConvertTo-StringArray $scenario.cvars) + @(ConvertTo-StringArray $capture.cvars)
+	$setup = @(ConvertTo-StringArray $scenario.setup) + @(ConvertTo-StringArray $capture.setup)
+	foreach ($cvar in $cvars) { if ($cvar -match '[,"]') { throw "CVar に ',' か '`"' は使えません(--cvars の区切り): $cvar" } }
+	foreach ($line in $setup) { if ($line -match '[;"]') { throw "コンソール行に ';' か '`"' は使えません(--exec-at の区切り): $line" } }
+
+	# --screenshot-frame は「このフレーム以降」。読み込み・ストリーミングが settleFrames 続けて静かになってから撮り、
+	# maxWaitFrames で落ち着かなければ Entry がエラーを出して撮らずに終える。--exit-frame はその上限。
+	$frame = [int]$scenario.frame
+	$settle = [int](Get-OrDefault $scenario.settleFrames 30)
+	$maxWait = [int](Get-OrDefault $scenario.maxWaitFrames 1800)
+	$arguments = "--unattended --noeditorlink --project=`"$projectDir`" --level=$($scenario.level)" +
+		" --cvars=$($cvars -join ',')" +
+		$(if ($setup.Count -gt 0) { " --exec-at=`"1:$($setup -join ';')`"" } else { '' }) +
+		" --screenshot-frame=$frame --screenshot-settle-frames=$settle --screenshot-max-wait=$maxWait" +
+		" --screenshot-name=$shotName --exit-frame=$($frame + $maxWait + 60)"
+	$log = Join-Path $scenarioDir "$captureName$suffix.log"
+	[System.IO.File]::WriteAllText("$log.args", $arguments, $utf8NoBom)
+
+	$proc = Start-Process -FilePath $entryExe -ArgumentList $arguments -WorkingDirectory $bin -NoNewWindow -PassThru `
+		-RedirectStandardOutput $log -RedirectStandardError "$log.err"
+	$null = $proc.Handle # 先にハンドルを掴まないと終了後の ExitCode が取れない(Start-Process の既知の罠)
+	if (-not $proc.WaitForExit($CaptureTimeoutSec * 1000))
+	{
+		Start-Process -FilePath taskkill.exe -ArgumentList "/T /F /PID $($proc.Id)" -NoNewWindow -Wait | Out-Null
+		throw "撮影 $captureName$suffix がタイムアウト(${CaptureTimeoutSec}s)。ログ: $log"
+	}
+	$logProblems = Test-CaptureLog @($log, "$log.err") $scenario.allowedWarnings $allowedHits
+	if ($logProblems.Count -gt 0) { throw ("撮影 $captureName$suffix のログ: " + ($logProblems -join ' | ')) }
+	if ($proc.ExitCode -ne 0) { throw "撮影 $captureName$suffix の Zen-Entry が終了コード $($proc.ExitCode)。ログ: $log" }
+	if (-not (Test-Path $shotPath)) { throw "撮影 $captureName$suffix のスクリーンショットがありません($shotPath)。ログ: $log" }
+	$dest = Join-Path $scenarioDir "$captureName$suffix.png"
+	Move-Item -LiteralPath $shotPath -Destination $dest -Force
+	return $dest
+}
+
+function Write-Report($report, [string]$scenarioDir)
+{
+	[System.IO.File]::WriteAllText((Join-Path $scenarioDir 'report.json'), ($report | ConvertTo-Json -Depth 8), $utf8NoBom)
+}
+
+function Invoke-Scenario([string]$path)
+{
+	$scenario = Get-Content $path -Encoding UTF8 -Raw | ConvertFrom-Json
+	$timer = [System.Diagnostics.Stopwatch]::StartNew()
+	$scenarioName = Get-OrDefault $scenario.name ([System.IO.Path]::GetFileNameWithoutExtension($path))
+	$scenarioDir = Join-Path $OutDir $scenarioName
+	New-Item -ItemType Directory -Force $scenarioDir | Out-Null
+	$problems = New-Object System.Collections.Generic.List[string]
+	$allowedHits = @{}
+	$report = [ordered]@{ scenario = $scenarioName; captures = [ordered]@{}; checks = @() }
+	Write-Host "[RenderCheck] $scenarioName" -ForegroundColor Cyan
+
+	foreach ($message in (Test-Scenario $scenario)) { $problems.Add("シナリオ: $message") }
+	# アセットが無い環境は SKIP ではなく失敗(黙って緑にしない)。
+	$projectDir = Join-Path $root $scenario.project
+	if ($problems.Count -eq 0 -and -not (Test-Path $projectDir)) { $problems.Add("プロジェクトがありません: $projectDir") }
+
+	$images = @{}
+	if ($problems.Count -eq 0)
+	{
+		try
+		{
+			foreach ($property in $scenario.captures.PSObject.Properties)
+			{
+				$name = $property.Name
+				$capture = $property.Value
+				Write-Host "  撮影: $name"
+				$images[$name] = [ZenRenderCheck.ImageCompare]::Load((Invoke-Capture $scenario $name $capture '' $scenarioDir $allowedHits))
+				$captureReport = [ordered]@{}
+				if (-not $capture.nonBlackExempt)
+				{
+					$ratio = [ZenRenderCheck.ImageCompare]::NonBlackRatio($images[$name], 16)
+					$captureReport.nonBlackRatio = $ratio
+					$minimum = [double](Get-OrDefault $scenario.minNonBlackRatio 0.2)
+					if ($ratio -lt $minimum)
+					{
+						$problems.Add(("撮影 {0} がほぼ真っ黒(暗くない画素 {1:P2} < {2:P0})。レベル・カメラ・露出を確認" -f $name, $ratio, $minimum))
+					}
+				}
+				# 決定性: 同じ設定で 2 回目を撮って完全一致を確かめる(既定で全撮影。repeat: false で省く)。
+				# 一致しなければ、その実行の比較はすべて無効(比較の失敗を機能のせいにしない)。
+				$repeat = [bool](Get-OrDefault $capture.repeat (Get-OrDefault $scenario.repeatAll $true))
+				if ($repeat)
+				{
+					$again = [ZenRenderCheck.ImageCompare]::Load((Invoke-Capture $scenario $name $capture '_repeat' $scenarioDir $allowedHits))
+					$determinism = [ZenRenderCheck.ImageCompare]::Compare($images[$name], $again, 0)
+					$captureReport.repeatIdentical = $determinism.Identical
+					if (-not $determinism.Identical)
+					{
+						[ZenRenderCheck.ImageCompare]::WriteDiffImage($images[$name], $again, (Join-Path $scenarioDir "diff_${name}_repeat.png"))
+						$report.captures[$name] = $captureReport
+						$report.invalid = "決定性が壊れている($name を 2 回撮って {0:P3} が不一致)" -f $determinism.ChangedRatio
+						Write-Report $report $scenarioDir
+						Write-Host "  無効: $($report.invalid)" -ForegroundColor Red
+						return [pscustomobject]@{ Test = "RenderCheck.$scenarioName"; Result = "INVALID: $($report.invalid)"; Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 1) }
+					}
+				}
+				$report.captures[$name] = $captureReport
+			}
+		}
+		catch { $problems.Add($_.Exception.Message) }
+	}
+
+	if ($problems.Count -eq 0)
+	{
+		foreach ($check in $scenario.checks)
+		{
+			$checkReport = [ordered]@{ type = $check.type; why = $check.why }
+			$passed = $true
+			if ($check.type -eq 'palette')
+			{
+				$checkReport.image = $check.image
+				$classes = New-Object 'System.Collections.Generic.Dictionary[string,int[][]]'
+				foreach ($property in $check.classes.PSObject.Properties)
+				{
+					$colors = @($property.Value | ForEach-Object { ,([int[]]@($_[0], $_[1], $_[2])) })
+					$classes[$property.Name] = [int[][]]$colors
+				}
+				$ratios = [ZenRenderCheck.ImageCompare]::Classify($images[$check.image], $classes, [int](Get-OrDefault $check.tolerance 0))
+				# 分母: denominatorClasses(判定対象の画素)の合計。対象外・未分類が増えても不足率が薄まらない。
+				$denominatorNames = @(ConvertTo-StringArray $check.denominatorClasses)
+				$denominator = 1.0
+				if ($denominatorNames.Count -gt 0)
+				{
+					$denominator = 0.0
+					foreach ($name in $denominatorNames) { $denominator += $ratios[$name] }
+					$checkReport.coverage = [math]::Round($denominator, 6)
+					if ($null -ne $check.minCoverage -and $denominator -lt [double]$check.minCoverage) { $passed = $false }
+				}
+				$checkReport.ratios = [ordered]@{}
+				foreach ($key in $ratios.Keys) { $checkReport.ratios[$key] = [math]::Round($ratios[$key], 6) }
+				$checkReport.relative = [ordered]@{}
+				foreach ($limit in $check.limits.PSObject.Properties)
+				{
+					if (-not $ratios.ContainsKey($limit.Name)) { throw "palette の上下限に未定義の分類: $($limit.Name)" }
+					# 分母付きの分類は判定対象に対する割合で見る(other は常に画像全体に対する割合)。
+					$ratio = if ($limit.Name -ne 'other' -and $denominator -gt 0) { $ratios[$limit.Name] / $denominator } else { $ratios[$limit.Name] }
+					$checkReport.relative[$limit.Name] = [math]::Round($ratio, 6)
+					if ($null -ne $limit.Value.maxRatio -and $ratio -gt [double]$limit.Value.maxRatio) { $passed = $false }
+					if ($null -ne $limit.Value.minRatio -and $ratio -lt [double]$limit.Value.minRatio) { $passed = $false }
+				}
+				$summary = "palette($($check.image)): 対象 {0:P2} / " -f $denominator +
+					(($checkReport.relative.Keys | ForEach-Object { "{0} {1:P3}" -f $_, $checkReport.relative[$_] }) -join ' / ')
+			}
+			else
+			{
+				$checkReport.a = $check.a
+				$checkReport.b = $check.b
+				$c = [ZenRenderCheck.ImageCompare]::Compare($images[$check.a], $images[$check.b], [int](Get-OrDefault $check.threshold 0))
+				$checkReport.changedRatio = $c.ChangedRatio
+				$checkReport.maxDiff = $c.MaxDiff
+				$checkReport.psnr = if ([double]::IsInfinity($c.Psnr)) { 'inf' } else { [math]::Round($c.Psnr, 2) }
+				switch ($check.type)
+				{
+					'exact' { $passed = $c.SameSize -and $c.Identical }
+					'differs' { $passed = $c.ChangedRatio -ge [double]$check.minChangedRatio }
+					'similar'
+					{
+						$passed = $c.SameSize -and $c.ChangedRatio -le [double]$check.maxChangedRatio
+						if ($null -ne $check.minPsnr -and -not [double]::IsInfinity($c.Psnr)) { $passed = $passed -and $c.Psnr -ge [double]$check.minPsnr }
+					}
+				}
+				if (-not $passed -and $check.type -ne 'differs')
+				{
+					[ZenRenderCheck.ImageCompare]::WriteDiffImage($images[$check.a], $images[$check.b], (Join-Path $scenarioDir "diff_$($check.a)_$($check.b).png"))
+				}
+				$summary = "{0}({1}, {2}): 変化 {3:P3} 最大差 {4} PSNR {5}" -f $check.type, $check.a, $check.b, $c.ChangedRatio, $c.MaxDiff, $checkReport.psnr
+			}
+			$checkReport.passed = $passed
+			$report.checks += $checkReport
+			Write-Host ("  {0} {1}" -f $(if ($passed) { 'PASS' } else { 'FAIL' }), $summary) -ForegroundColor $(if ($passed) { 'Green' } else { 'Red' })
+			if (-not $passed) { $problems.Add($summary) }
+		}
+	}
+
+	# 許可した警告は理由と回数を報告に残す(既知の問題が消えたら許可リストから外す)。
+	$report.allowedWarnings = @(@($scenario.allowedWarnings) | Where-Object { $_ } | ForEach-Object {
+			[ordered]@{ pattern = $_.pattern; reason = $_.reason; hits = [int](Get-OrDefault $allowedHits[$_.pattern] 0) } })
+	foreach ($rule in $report.allowedWarnings) { if ($rule.hits -gt 0) { Write-Host "  既知の警告(許可): $($rule.reason) ×$($rule.hits)" -ForegroundColor Yellow } }
+	$report.problems = @($problems)
+	Write-Report $report $scenarioDir
+	foreach ($problem in $problems) { Write-Host "  問題: $problem" -ForegroundColor Red }
+	return [pscustomobject]@{
+		Test    = "RenderCheck.$scenarioName"
+		Result  = if ($problems.Count -eq 0) { 'PASS' } else { 'FAIL' }
+		Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 1)
+	}
+}
+
+$scenarioFiles = if ($ScenarioPath.Count -gt 0) { @($ScenarioPath | ForEach-Object { Get-Item $_ }) }
+	else { @(Get-ChildItem (Join-Path $PSScriptRoot 'Scenarios') -Filter '*.json' | Where-Object { $Filter -eq '' -or $_.BaseName -like "*$Filter*" }) }
+if ($scenarioFiles.Count -eq 0) { Write-Host "[RenderCheck] シナリオがありません(Filter='$Filter')" -ForegroundColor Red; exit 1 }
+
+$allPassed = $true
+foreach ($file in $scenarioFiles)
+{
+	$result = try { Invoke-Scenario $file.FullName }
+	catch { [pscustomobject]@{ Test = "RenderCheck.$($file.BaseName)"; Result = "FAIL: $($_.Exception.Message)"; Seconds = 0 } }
+	if ($result.Result -ne 'PASS') { $allPassed = $false }
+	$result
+}
+Write-Host "[RenderCheck] 出力: $OutDir"
+exit $(if ($allPassed) { 0 } else { 1 })

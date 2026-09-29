@@ -1,0 +1,137 @@
+# RenderCheck — 実アセットの経路で撮った画像を比べる検証
+
+描画機能の「壊れていないか」を、エディタや人の目なしに確かめるための仕組み。実行ファイル(`Zen-Entry`)を
+本番と同じアセット経路(cooked レベル → マテリアル結線 → ストリーミング)で無人起動し、条件を変えて撮った
+スクリーンショットどうしを比べる。最初の使い道はテクスチャストリーミングの検証(§5)。実装済み(2026-09-30)。
+
+## 1. 位置づけ
+
+| 検証 | 何を見るか | 正解 |
+|---|---|---|
+| GoogleTest(RendererTests 等) | パス・部品単体の正しさ | テスト内で組み立てた独立した期待値 |
+| **RenderCheck(これ)** | 本番経路で撮った画像の一致・差 | **同じ実行ファイルで条件だけ変えた別の撮影**(その場で作る)。将来は承認済みの Golden 画像も(§7) |
+
+- 条件間の比較は「整合性」の検証であって、両条件に共通する経路の不具合は見えない。その部分は独立した期待値を持つ
+  単体テストが受け持つ(例: ストリーミングの読み込み・追い出し・表 = `TextureStreamerTest`)。
+- 実アセット(`Samples/Sandbox` の cooked)を使うので、アセットの無い環境(CI)では回さない。検証機(GPU と cooked のある
+  マシン)で `Verify.ps1 -RenderChecks` として回す。要求したのにアセットが無ければ **SKIP ではなく失敗**。
+
+## 2. 決定性と収束(比較の前提)
+
+同じ設定で 2 回撮った画像が画素単位で一致することを 2026-09-30 に Sponza で確認した。条件:
+
+- `app.FixedDeltaSeconds`(固定の時間刻み)。壁時計だと同じフレーム番号でも時刻が違い、水面などが動く
+  (固定なしでは画素の 14.5% が不一致だった)。
+- 時間方向に蓄積する処理を止める: `r.AA=0`、`r.AutoExposure=0`(明るさは `r.AutoExposure.Compensation`)、
+  `r.VolumetricClouds=0`、`r.VolumetricFog=0`、`r.SSR=0`、`r.VisBuffer.Occlusion=0`。
+- 開発用の表示を消す: `stats.FPS=0`、`viewport.icons 0`、`viewport.viewaxes 0`(スクリーンショットは UI 込みの合成結果)。
+- カメラは `camera.set` で固定。
+- **収束を待ってから撮る**: `--screenshot-frame=N --screenshot-settle-frames=K --screenshot-max-wait=F`。N フレーム以降、
+  読み込み中のリソース(`ResourceManager::CountInFlightLoads`)・表示待ちのテクスチャ(`PendingTextureCount`)・直近の mip の
+  読み込み/追い出し・読み込み中の mip tail がすべて 0 の状態が K フレーム続いたら撮る。F フレーム待っても落ち着かなければ
+  Entry がエラーを出して撮らずに終える(= 失敗)。`--exit-frame` はその上限で、撮ったら 30 フレーム後に終わる。
+- **全撮影を既定で 2 回撮って完全一致を確かめる**(`repeat: false` で個別に省ける。感度確認用の撮影など)。一致しなければ
+  そのシナリオは INVALID(比較の失敗を機能のせいにしない)。
+
+## 3. 失敗の拾い方(黙って緑にしない)
+
+| 起きること | 扱い |
+|---|---|
+| シナリオの版違い・必須項目の欠け・存在しない撮影名の参照・未知の検査 | 起動前に失敗 |
+| プロジェクトが無い | 失敗 |
+| `--cvars` の不明な名前・設定できない値、`--exec-at` の不明なコマンド | Entry が警告(`ConsoleRegistry::ExecuteWithStatus`)→ 失敗 |
+| レベルの解決・実体化の失敗 | Entry がエラー → 失敗 |
+| アセットの読み込み失敗(依存の失敗を含む) | ResourceManager が警告 → 失敗 |
+| ログのエラー・Fatal | 必ず失敗 |
+| ログの警告 | **既定で失敗**。シナリオの `allowedWarnings`(正規表現 + 理由)に一致したものだけ許し、理由と回数を報告に残す |
+| タイムアウト・終了コード非 0・スクリーンショットが無い | 失敗(撮影前に古い画像は消す) |
+| 画像がほぼ真っ黒(`minNonBlackRatio`) | 失敗(レベル・カメラ・露出の誤り) |
+
+## 4. 部品とシナリオの形
+
+| 部品 | 場所 | 中身 |
+|---|---|---|
+| ランナー | `Engine/Tools/RenderCheck/Invoke-RenderCheck.ps1` | シナリオを検証し、撮影ごとに `Zen-Entry` を無人起動(タイムアウト付き)。画像・ログ・差分画像・`report.json` を `Saved/RenderCheck/<日時>/<シナリオ>/` へ。`-ScenarioPath` で任意のシナリオを回せる(わざと壊したシナリオで検出力を確かめる) |
+| 比較 | `Engine/Tools/RenderCheck/ImageCompare.cs`(ランナーが読み込む) | 8bit RGBA の PNG どうしの比較(変化した画素の割合・最大差・PSNR)、差分画像、パレットによる分類 |
+| シナリオ | `Engine/Tools/RenderCheck/Scenarios/*.json` | 下の形 |
+| 入口 | `Verify.ps1 -RenderChecks [-RenderCheckFilter <名前>]` | 結果は `RenderCheck.<シナリオ>` の行として結果表に載る |
+
+```json
+{
+  "version": 1,
+  "name": "texture-streaming",
+  "project": "Samples/Sandbox",
+  "level": "/Game/Sponza/PL_Sponza",
+  "frame": 300, "settleFrames": 30, "maxWaitFrames": 1800,
+  "cvars": ["app.FixedDeltaSeconds=0.0166667", "stats.FPS=0", "r.AA=0"],
+  "setup": ["viewport.icons 0", "viewport.viewaxes 0", "camera.set -8 1.6 -2.5 -90 -5"],
+  "allowedWarnings": [{ "pattern": "<正規表現>", "reason": "<既知の理由と、いつ外すか>" }],
+  "captures": {
+    "full":     { "cvars": ["r.Streaming.Enabled=0"] },
+    "forceTop": { "cvars": ["r.Streaming.ForceTopMip=0"] },
+    "coarse":   { "cvars": ["r.Streaming.ForceTopMip=3"], "repeat": false },
+    "mipView":  { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 39"], "nonBlackExempt": true }
+  },
+  "checks": [
+    { "type": "exact",   "a": "full", "b": "forceTop" },
+    { "type": "differs", "a": "full", "b": "coarse", "minChangedRatio": 0.05 },
+    { "type": "palette", "image": "mipView", "tolerance": 3,
+      "classes": { "under": [[242,229,38]], "over": [[38,76,242]], "match": [[38,204,64]] },
+      "denominatorClasses": ["under", "over", "match"], "minCoverage": 0.1,
+      "limits": { "under": { "maxRatio": 0.01 }, "other": { "maxRatio": 0.01 } } }
+  ]
+}
+```
+
+- 撮影の CVar・コンソール行は共通分の**後ろに足す**(同じ CVar なら撮影側が勝つ)。CVar に `,`、コンソール行に `;` `"` は使えない(区切り)。
+- 検査:
+  - `exact`: 全画素一致。
+  - `differs`: 変化した画素(`threshold` 超)の割合 ≥ `minChangedRatio`。**比較の感度の保証**(比べている条件が本当に絵に効く)。
+    同じ条件の組で `exact` や `similar` を置くときは、必ず対になる `differs` を置く。
+  - `similar`: 変化した画素の割合 ≤ `maxChangedRatio`、PSNR ≥ `minPsnr`。
+  - `palette`: 画素を色で分類する。`denominatorClasses` を置くと、上下限はその合計(判定対象の画素)に対する割合で見る
+    (描画対象が欠けて対象外・未分類が増えても率が薄まらない)。`minCoverage` は判定対象の画素の下限、`other`(どの分類にも
+    一致しない画素)は常に画像全体に対する割合。**負例**(わざと悪くした撮影で上下限が破れること)を同じシナリオに置く。
+- 失敗した比較は差分画像(変化量を明るさにした画像)を出す。数値はすべて `report.json` に残す。
+- 形式を変えるときは `version` を上げ、ランナーは知らない版を拒否する。
+
+## 5. テクスチャストリーミングのシナリオ(`texture-streaming.json`)
+
+| 撮影 | 条件 | 役割 |
+|---|---|---|
+| `full` | `r.Streaming.Enabled=0`(全 mip を求めるポリシー) | 基準 |
+| `forceTop` | `r.Streaming.ForceTopMip=0`(全テクスチャに mip 0 を要求) | 条件間の整合性 |
+| `streamed` | 既定(見積もり) | 見積もりで収束した見た目 |
+| `coarse` | `r.Streaming.ForceTopMip=3` | 感度の保証 |
+| `mipView` / `mipViewCoarse` | ビューモード 39(要る mip と常駐 mip の比較)/ それを粗い mip で | 見積もりの精度 / その負例 |
+
+検査と 2026-09-30 の実測:
+1. `exact(full, forceTop)` — 一致(差分 0)。`Enabled=0` と `ForceTopMip=0` は同じ予約テクスチャの経路で目標 mip を 0 にするので、
+   これは**条件間の整合性**(目標 mip の決め方以外が揃っていること)の検証。予算を超える場面では両者は一致しなくてよい
+   (`Enabled=0` は予算超過でも落とさない)ので、シナリオは予算内で撮る(読み込み・追い出しが落ち着くまで待つ = 収束の条件に含む)。
+2. `differs(full, coarse)` — 17.0%(下限 5%)。
+3. `similar(full, streamed)` — 差分 0。Sponza はカメラが巨大メッシュのバウンズ内で mip 0 を要求しがちな過剰側
+   (VideoMemoryBudget.md §8.4)。上限(変化 1%・PSNR 40)は、見積もりの改善で少し粗くなる幅を許す。
+4. `palette(mipView)` — 判定対象(不足・過剰・適正)は画面の 38%、そのうち不足 0.001%(上限 1%)・適正 21%(下限 5%)・未分類 0.06%(上限 1%)。
+   赤(mip 0 でも解像度不足)はテクスチャ自体の解像度の問題で判定対象外。
+5. `palette(mipViewCoarse)` — 不足 78%(下限 20%)= パレット検査が効いている負例。
+
+既知の問題(許可した警告): PL_Sponza がソースの無い StaticMesh 2 つを参照していて、古い cooked が decode できない。
+レベル側の参照の扱いはユーザー判断待ち。解消したら `allowedWarnings` から外す。
+
+検出力の確認(2026-09-30。`-ScenarioPath` でわざと壊したシナリオ): `forceTop` を `ForceTopMip=1` にすると `exact` が失敗
+(変化 7%)/ CVar 名の誤記は Entry の警告で失敗 / 存在しないプロジェクトは失敗。
+
+## 6. 採らないもの
+
+- **他エンジンの出力を正解にする比較**: トーンマップ・露出・シェーディングモデル・時間方向の処理が違うので画素は必ずずれ、
+  合否にならない。見た目合わせの参考(人が並べて見る)に留める。
+- **GoogleTest の中で実アセットを組み立てる**: アセットの読み込み・マテリアル結線は RenderIntegration 層にあり、
+  テストで同じ経路を組み直すと本番と別の経路を確かめることになる。
+
+## 7. 今後
+
+- 承認済み Golden 画像の検査(`golden` 型)。更新は明示の指定かつ人の承認(差分画像を添える)。AI が Golden を撮り直して
+  テストを通すことはしない(AGENTS.md)。
+- 性能の予算(GPU 時間・VRAM)を同じシナリオで測る(交互に回して中央値)。
+- 決定性の条件をコマンドライン 1 個にまとめるかは、シナリオが増えてから決める。

@@ -202,8 +202,8 @@ Runtime Virtual Texture を含む)にも対応する。テクスチャ単位の�
 
 ### 8.2 契約
 
-- **対象**: 予約テクスチャで作れるもの全て(mip が揃い、mip 0 が 1 タイルより大きく、mip tail を持つ。形式・寸法・`r.Streaming.Enabled 0` は
-  ストリーマが断る = 通常テクスチャ)。使われ方はテクスチャではなく**常駐要求**が持つ(下の「常駐要求」)。
+- **対象**: 予約テクスチャで作れるもの全て(mip が揃い、mip 0 が 1 タイルより大きく、mip tail を持つ。形式・寸法で
+  ストリーマが断ったものは通常テクスチャ)。`r.Streaming.Enabled 0` は対象から外すのではなく、同じ経路で全 mip を求めるポリシー(下の段階 5)。使われ方はテクスチャではなく**常駐要求**が持つ(下の「常駐要求」)。
 - **常駐下限 mip 表**: bindless SRV index ごとに 1 バイト。bit 0..6 = 常駐している最も細かい mip、bit 7 = ストリーミング中の印。
   対象外は 0(クランプなし)。
 - **キュー**: 予約テクスチャは**同時アクセス(`ALLOW_SIMULTANEOUS_ACCESS`)= レイアウトは COMMON 固定**。レイアウト遷移をしないので
@@ -229,7 +229,7 @@ Runtime Virtual Texture を含む)にも対応する。テクスチャ単位の�
 - **メタデータとピクセルの分離(再設計 段階 3・2026-09-29)**: CAS の mip を持つ `ResTexture` は**ピクセルを読まない**
   (メタデータ + 取り出し口だけ。`FirstLoadedMip = MipCount`)。初期常駐は **GPU のタイリング**が決める mip tail で、描画側が
   予約テクスチャを作ってから取り出し口で非同期に読む(旧: 64 KB の目安でロード時に読む → 廃止)。ストリーマが引き受けない資産
-  (`r.Streaming.Enabled 0`・1 タイルに収まる小ささ・対象外の形式)は `RenderTextureSystem` が全 mip を非同期に読んでから通常テクスチャで作る
+  (1 タイルに収まる小ささ・対象外の形式)は `RenderTextureSystem` が全 mip を非同期に読んでから通常テクスチャで作る
   (`PendingCreation`)。**同期の読み込みはどこにも無い**(`ITextureMipSource::ReadMipBlocking` は削除)。
   - **表示できるまでは代替**: `Resolve` は表示できる(mip tail / 全 mip を GPU で書き終えた)まで Invalid を返す。マテリアルは既定値で描き
     (`MaterialBindingCache` が「表示待ちのテクスチャ → 材質」を記録)、表示できたら `CollectResidencyChangesSince` の変化で

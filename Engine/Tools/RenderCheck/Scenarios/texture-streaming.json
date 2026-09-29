@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "name": "texture-streaming",
+  "description": "テクスチャストリーミング: 条件間の整合性(全 mip 要求 = 全常駐)・見積もりの影響・不足の割合(Docs/Design/RenderCheck.md §5)",
+  "project": "Samples/Sandbox",
+  "level": "/Game/Sponza/PL_Sponza",
+  "frame": 300,
+  "settleFrames": 30,
+  "maxWaitFrames": 1800,
+  "cvars": [
+    "app.FixedDeltaSeconds=0.0166667",
+    "stats.FPS=0",
+    "r.AA=0",
+    "r.AutoExposure=0",
+    "r.AutoExposure.Compensation=3",
+    "r.VolumetricClouds=0",
+    "r.VolumetricFog=0",
+    "r.SSR=0",
+    "r.VisBuffer.Occlusion=0"
+  ],
+  "setup": [
+    "viewport.icons 0",
+    "viewport.viewaxes 0",
+    "camera.set -8 1.6 -2.5 -90 -5"
+  ],
+  "minNonBlackRatio": 0.2,
+  "allowedWarnings": [
+    { "pattern": "4e0dca2321f22305-224f12687e1efa8e|4db928a95afac268-87401ab2559556bf|49d95dfb9016228b-69d9bbfe9574b587",
+      "reason": "既知の問題(2026-09-30): PL_Sponza がソースの無い StaticMesh 2 つ(21f22305-… / 5afac268-…)を参照していて、古い cooked が decode できない。レベル側の参照をどうするかはユーザー判断待ち。解消したらこの許可を外す" }
+  ],
+  "captures": {
+    "full": { "cvars": ["r.Streaming.Enabled=0"] },
+    "forceTop": { "cvars": ["r.Streaming.ForceTopMip=0"] },
+    "streamed": { "cvars": [] },
+    "coarse": { "cvars": ["r.Streaming.ForceTopMip=3"], "repeat": false },
+    "mipView": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 39"], "nonBlackExempt": true },
+    "mipViewCoarse": { "cvars": ["r.VisBuffer=1", "r.Streaming.ForceTopMip=3"], "setup": ["viewport.viewmode 39"], "nonBlackExempt": true, "repeat": false }
+  },
+  "checks": [
+    { "type": "exact", "a": "full", "b": "forceTop",
+      "why": "条件間の整合性: 全テクスチャに mip 0 を要求して収束させた絵は、全 mip 常駐の絵と画素単位で一致するはず。両条件に共通する経路の不具合はこれでは見えない(TextureStreamerTest の単体テストが独立した期待値で補う)" },
+    { "type": "differs", "a": "full", "b": "coarse", "minChangedRatio": 0.05,
+      "why": "感度の保証: 粗い mip に固定すれば絵が変わる(2026-09-30 実測 18.6%)。変わらなければ比較が効いていない" },
+    { "type": "similar", "a": "full", "b": "streamed", "threshold": 8, "maxChangedRatio": 0.01, "minPsnr": 40,
+      "why": "見積もりで収束した絵は全常駐とほぼ同じ(2026-09-30 実測は差分 0。見積もり改善で少し粗くなる幅を許す)" },
+    { "type": "palette", "image": "mipView", "tolerance": 3,
+      "classes": {
+        "under": [[242, 229, 38], [255, 127, 13]],
+        "over": [[51, 217, 242], [38, 76, 242]],
+        "match": [[38, 204, 64]],
+        "textureTooSmall": [[242, 25, 25]],
+        "notStreamed": [[115, 115, 115], [77, 77, 77]]
+      },
+      "denominatorClasses": ["under", "over", "match"],
+      "minCoverage": 0.1,
+      "limits": { "under": { "maxRatio": 0.01 }, "match": { "minRatio": 0.05 }, "other": { "maxRatio": 0.01 } },
+      "why": "見積もりの精度: ストリーミングで判定できる画素(不足・過剰・適正)のうち不足(黄・橙)は 1% 以下。被覆率と未分類の上限で、描画対象の欠けで不足率が薄まるのを防ぐ" },
+    { "type": "palette", "image": "mipViewCoarse", "tolerance": 3,
+      "classes": {
+        "under": [[242, 229, 38], [255, 127, 13]],
+        "over": [[51, 217, 242], [38, 76, 242]],
+        "match": [[38, 204, 64]]
+      },
+      "denominatorClasses": ["under", "over", "match"],
+      "limits": { "under": { "minRatio": 0.2 } },
+      "why": "感度の保証(負例): 粗い mip に固定すれば不足の画素が増える。増えなければパレット検査が効いていない" }
+  ]
+}

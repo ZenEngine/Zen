@@ -10,6 +10,7 @@
 #   .\Verify.ps1 -TestTimeoutSec 300  # テスト exe ごとのタイムアウト(既定 900 秒)
 #   .\Verify.ps1 -SkipBuild -SelfTest # 無人実行の自己検証(death test + ハング監視の検証)だけ
 #   .\Verify.ps1 -AllowGpuSkip        # GPU の無い環境: デバイスが作れない GPU テストを SKIP のままにする
+#   .\Verify.ps1 -SkipBuild -SkipTests -RenderChecks  # 実アセットで撮影して比べる(Docs/Design/RenderCheck.md。検証機のみ)
 #
 # 各テストの出力・タイムアウト時のスタック/ダンプは Saved\Verify\<日時>\ に残す(自動ループの証拠)。
 #
@@ -29,7 +30,10 @@ param(
 	[switch]$SelfTest,
 	# GPU の無い環境で回すときだけ付ける。既定は ZEN_REQUIRE_GPU=1 で「RHI デバイスが作れない」を失敗にする
 	# (GPU テストはデバイス生成失敗で SKIP するので、配置やドライバが壊れても黙って緑になるのを防ぐ)。
-	[switch]$AllowGpuSkip
+	[switch]$AllowGpuSkip,
+	# 実アセットの経路で撮影して比べる RenderCheck(Engine/Tools/RenderCheck)も回す。cooked の無い環境では失敗になる。
+	[switch]$RenderChecks,
+	[string]$RenderCheckFilter = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -238,6 +242,17 @@ if (-not $SkipTests -or $SelfTest)
 		else { $env:ZEN_REQUIRE_GPU = $previousRequireGpu }
 		$env:PATH = $previousPath
 	}
+}
+
+# ---- 3b) RenderCheck(実アセットで撮影して比べる。-RenderChecks のときだけ)----
+if ($RenderChecks)
+{
+	if ($Config -eq 'Asan') { Fail 'RenderCheck は Asan 構成に対応していません(Debug / Profile / Retail)' }
+	Write-Host '[Verify] RenderCheck...' -ForegroundColor Cyan
+	$renderCheckResults = @(& "$root\Engine\Tools\RenderCheck\Invoke-RenderCheck.ps1" -Config $Config -Filter $RenderCheckFilter |
+		Where-Object { $_ -is [pscustomobject] })
+	if ($renderCheckResults.Count -eq 0) { Fail 'RenderCheck の結果がありません' }
+	$results += $renderCheckResults
 }
 
 # ---- 4) 集計 ----
