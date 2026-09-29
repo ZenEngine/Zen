@@ -621,6 +621,11 @@ namespace zen
 		CVarBool GCVarTaskSingleThreaded{ u8"task.SingleThreaded", false,
 			u8"並列ジョブ(TaskGroup/ParallelFor)を単一スレッドで inline 実行: 0=Off 1=On(デバッグ用)" };
 
+		// 自動検証用: 壁時計の代わりに固定の時間刻みでフレームを進める(> 0 のとき)。同じフレーム番号で撮った画像が
+		// 実行ごとの速さに左右されない(水面・風・雲などの時間で動く表現が同じ時刻になる)。0 = 壁時計(既定)。
+		CVarFloat GCVarFixedDeltaSeconds{ u8"app.FixedDeltaSeconds", 0.0f,
+			u8"固定の時間刻み(秒)。> 0 で壁時計の代わりに使う(自動検証・画像比較用)。0 = 壁時計" };
+
 		// フレーム位相の CPU 時間内訳(ゲームスレッド上の壁時計)。sim/render パイプライン化の利得見積り用:
 		// 重ねられる上限は min(Sim, Render)。N>0 で N フレームごとに平均/最大をログへ出す(全構成で有効)。
 		// Tracy 有効時は同じ値をフレームごとに plot する("Phase * ms")。
@@ -1744,7 +1749,9 @@ namespace zen
 		}
 
 		// フレーム時刻は先頭で 1 回だけ計測し、全位相が同一の dt/frameNumber を共有する。
-		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
+		const float fixedDeltaSeconds{ GCVarFixedDeltaSeconds.Get() };
+		const float deltaSeconds{ fixedDeltaSeconds > 0.0f
+			? fixedDeltaSeconds : static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
 		_lastTickTime = PlatformInstant::Now();
 		_timeSeconds += deltaSeconds;
 		const TickInfo tickInfo{ .deltaSeconds = deltaSeconds, .frameNumber = _frameCount };
