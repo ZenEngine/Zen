@@ -1,6 +1,6 @@
 # プラグイン(エンジン本体と同じ形式の機能単位)
 
-- 状態: 段階 1 実装済(2026-09-28)。段階 2 以降は未着手。
+- 状態: 段階 1 実装済(2026-09-28)・段階 2 実装済(2026-09-29。エディタでの実機の目視は未)。段階 3 以降は未着手。
 - 真実: このファイル。実装 = `Engine/Zen.Plugins.sharpmake.cs`(定義の読み込み・解決・生成)と `Engine/Zen.Architecture.sharpmake.cs`(依存の検査)。試行例 = `Engine/Plugins/XeSS/`。
 
 ## 1. 決定
@@ -29,7 +29,8 @@ Engine/Plugins/<Name>/
 ├ Native/<Module>/        C++ モジュール(<Module>.sharpmake.cs + Public/ + Private/)
 ├ Tests/<Module>/         テスト exe
 ├ Managed/                C# のゲーム API(段階 4)
-├ Editor/                 エディタ(C#)のプロジェクト(段階 2)
+├ Editor/<Module>/        エディタ(C#)のモジュール(<Module>.csproj → Binaries/Editor/<Module>.dll)
+├ Binaries/Editor/        Editor モジュールのビルド出力(.gitignore)
 ├ Shaders/ Content/       シェーダー / コンテンツ(段階 3)
 ```
 
@@ -42,9 +43,10 @@ Engine/Plugins/<Name>/
 | `description` | 説明 |
 | `defaultEnabled` | 省略時 false。プロジェクトが選ばなかったときの既定値 |
 | `platforms` | 対応プラットフォーム(Sharpmake の `Platform` 名) |
-| `modules[]` | `{ "name", "target" }`。target = 読み込むホスト: `Game`(ランタイム = Zen-Entry)/ `Editor`(段階 2)/ `Cook`(段階 5)/ `Test` |
+| `modules[]` | `{ "name", "target" }`。target = 読み込むホスト: `Game`(ランタイム = Zen-Entry)/ `Editor`(エディタのプロセスと zen CLI)/ `Cook`(段階 5)/ `Test` |
 
-- モジュール名 `X` ⇔ Sharpmake のプロジェクト型 `Zen.XProject`。`.sharpmake.cs` は `Plugins/*/*/*/` に置く。
+- Game / Test: モジュール名 `X` ⇔ Sharpmake のプロジェクト型 `Zen.XProject`。`.sharpmake.cs` は `Plugins/*/*/*/` に置く。
+- Editor: モジュール名 `X` ⇔ `Editor/X/X.csproj`(アセンブリ名も X)。共通設定は `Engine/Plugins/Directory.Build.props`(出力 = `Binaries/Editor/`・参照先はすべてエディタ本体同梱なので `Private=false` / `ExcludeAssets=runtime` を既定にし、間接参照の DLL もコピーしない)。`Engine/Sources/Editor/ZenEditor.slnx` の `/Plugins/` に載せて全部ビルドし、読むかどうかは解決結果で決める。
 - `target` と `.sharpmake.cs` の役割(§4)が食い違えば生成エラー(Game ⇔ Game / Integration、Test ⇔ Test …)。
 - `platforms` とプロジェクトの `AddTargets` は揃えること。
 - **プラグイン間の依存は書かない。** モジュール依存から導く(§4)。コードに現れない依存(他プラグインのコンテンツ・シェーダー include・エディタ拡張・importer・ランタイムサービス)が本当に必要になったら、そのとき別の概念として足す。
@@ -66,9 +68,13 @@ Engine/Intermediate/Plugins/ResolvedPlugins.json   ← 正本(enabled / enabledB
 - **有効なモジュールが無効なプラグインを必要としているとき**(依存はモジュール依存から導く):
   - 黙って有効化はしない。**人がいる場所で聞き、答えを `.znproj` の `[Plugins]` に書き残す**(選択を明示的・再現可能に保つ)。
   - 生成(Sharpmake)は対話しない(CI・`Verify.ps1` からも走る)。エラーで止め、書くべき行(`B = true`、または依存元のプラグインを `= false`)を表示する。同じ内容を解決結果の `disabledDependencies`(`requiredBy` / `requiredByModule` / `plugin` / `module`)にも書き出す。
-  - 聞くのはエディタがプロジェクトを開くとき(と `zen` CLI): 「A は B を必要としますが B は無効です — [B を有効にする] [A を無効にする] [キャンセル]」→ `.znproj` を書き換え → 再生成・ビルド・再起動(段階 2)。
+  - 聞くのはエディタがプロジェクトを開くとき(`ZenEditor.App/Plugins/PluginSelectionFlow.cs`。起動のスプラッシュ = ランタイムを起動する前なので exe / DLL を掴んでいない):
+    1. 解決結果と `.znproj` の選択(`defaultEnabled` + `[Plugins]`)が違う → 「生成し直してビルド / このまま続ける」。
+    2. `disabledDependencies` がある → 「B を有効にする / A を無効にする(依存元がプラグインのときだけ)/ キャンセル」。答えは `ProjectPluginSelection` が `[Plugins]` の行だけを書き換えて残す(コメント・他の表はそのまま)。
+    3. `Sharpmake /project(…)` → MSBuild(エディタが起動するランタイムと同じ構成: Debug のエディタ → Debug、Release → Retail)。出力は `Saved/Logs/PluginRebuild.log`。生成が無効な依存で止まれば 2 に戻る(4 周で打ち切り)。
+  - `zen` CLI は対話しない(エージェントも使う)。同じ照合結果を stderr へ警告する(`ResolvedPlugins.CompareWith(...).Describe()`)。
   - ランタイム(Zen-Entry)の起動時には有効化できない(C++ のモジュールはビルド時にリンクが決まる)。出荷物は聞かない。
-- 既存の `EnabledPlugins = [...]`(エディタ CLI のプラグイン DLL を読む配列。`ZenEditor.Core/ZenProject.cs`)は段階 2 で `[Plugins]` に統合する。それまで 2 つが並ぶ。
+- 旧 `EnabledPlugins = [...]`(CLI だけが見ていた配列)は廃止し `[Plugins]` に統合した(2026-09-29)。エディタが exe 隣 / プロジェクトの `Plugins/` の DLL を全部読んでいた探索も廃止した(選択に関係なく読んでいた)。プロジェクト固有のプラグイン(`<Project>/Plugins/`)は未対応。
 - 今のエンジンのバイナリは複数のプロジェクトで共有しているので、`/project` の選択はビルド全体に効く。プロジェクトごとの出荷ビルドは段階 6 でこの仕組みに載せる。
 
 ## 4. 依存の検査
@@ -109,7 +115,7 @@ Engine/Intermediate/Plugins/ResolvedPlugins.json   ← 正本(enabled / enabledB
 | RenderPipeline のノード登録簿 + Recipe カスタマイザ(`IRenderPipelineNode.h`) | あり(XeSS が使用) |
 | 描画結線の binder 登録([[render-binding-registry]]) | あり |
 | コンポーネント編集 visualizer の登録簿 | あり |
-| エディタのモジュール種別(`ZenEditor.Core/Modules/ModuleAttribute.cs`)・CLI の `PluginLoader` | あり。プラグインのフォルダからの探索は無い(段階 2) |
+| エディタのモジュール種別(`ZenEditor.Core/Modules/ModuleAttribute.cs`)+ 解決結果に従う読み込み(`ZenEditor.Core/Plugins/PluginModuleLoader.cs`。App は Runtime + Editor、CLI は Runtime の `IModule` だけ。属性の無い `IModule` は Editor 扱い) | あり(段階 2) |
 | シェーダーの探索根・コンテンツの入口(`/Plugins/<Name>/…`) | 無い(段階 3) |
 | プラグインの C# アセンブリ | 無い(段階 4)。まず「別アセンブリ + 共通の Zen SDK + 起動時に登録」。個別のアンロードや依存の版分離が要るまで AssemblyLoadContext は分けない |
 | cook ホスト DLL をプラグインから足す | 無い(段階 5) |
@@ -138,7 +144,7 @@ Engine/Intermediate/Plugins/ResolvedPlugins.json   ← 正本(enabled / enabledB
    - 有効: Debug 全体ビルド、Profile の Entry / XeSSTests、`Zen-XeSSTests` 3/3、Profile の Entry 起動で XeSS の登録ログ。
    - 無効(`/project` で `XeSS = false`): 解決結果 enabled=false・起動一覧 0 件・Entry のプロジェクト / ソリューションに XeSS 無し、Debug 全体ビルドと Profile の Entry が通る、Entry の依存 DLL と Profile の exe に XeSS 無し(有効時は `r.XeSS` の文字列 2 件 → 無効時 0 件)、起動しても XeSS を読まない(標準 TAA)、`RendererTests` の RenderPipeline* 15 件が通る。XeSS にはシェーダー / コンテンツが無く、パッケージの工程もまだ無いので、それらが出荷物に入らないことは段階 3 / 6 で確認する。
    - 検査: 推移的な禁止経路(Renderer → Development → Engine)と本体 → プラグイン(Engine → XessUpscaler)を一時的に足して生成が止まることを確認。
-2. `Editor` target: `Plugins/<Name>/Editor/*.csproj` をエディタのソリューションと CLI の `PluginLoader` へ載せ、`EnabledPlugins` を `[Plugins]` に統合する(`Sources/Editor/Plugins/` の置き場所を廃止)。プロジェクトを開くときに `disabledDependencies` を読んで有効化を聞く(§3)。XeSS の設定 UI で Editor / Game 両方への配置を確認する。
+2. **`Editor` target。** — 実装済(2026-09-29)。サンプル(`Plugins/EditorSample`・旧 `Sources/Editor/Plugins/ZenEditor.SamplePlugin`)を移し、XeSS に Editor モジュール `ZenEditor.XeSS`(Tools メニューの「XeSS 超解像を有効にする / 無効にする」→ `r.XeSS 1/0` をコンソールコマンドで Game プロセスへ)を足した。確認: ZenEditor.Tests(照合・`.znproj` の書き換え・`[Plugins]` の読み込み)と UITests(依存ダイアログの選択肢)、`zen` CLI の警告(XeSS = false のプロジェクトで食い違いを表示)。**未**: エディタを起動してダイアログとメニューを実機で見ること・ランタイムで `r.XeSS` が切り替わること(確認時はエディタが起動中で App のビルド出力を上書きできなかった)。
 3. `Shaders/`・`Content/`: 探索根と入口。無効時に出荷物へ入らないこと。
 4. `Managed/`: プラグインごとの C# アセンブリ(§6 の最小構成)。
 5. `Cook` target: cook ホスト DLL。cook も解決結果(ResolvedPlugins.json)を読む。

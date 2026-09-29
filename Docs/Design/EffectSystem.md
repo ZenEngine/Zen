@@ -319,6 +319,10 @@ RenderGraph 上のパス列(1 つの Effect の compute を 1 本の連鎖とし
       `VsEffectRibbon` は区間 = instance で隣り合う 2 粒を結び、別の帯へまたぐ区間は退化させる。
     - 制約: **Ribbon のある Part の capacity は 2048 まで**(ZFX0012。1 グループで並べ替える)。並べ替えが読む保存属性の位置は product
       の `storedUniqueId` / `storedRibbonId`。マテリアルは `MaterialVertexPath::ParticleRibbon`(cull None)。
+  - **WaterDisplacement Renderer(2026-09-29)**: Kind = WaterDisplacement(TOML `kind = "water"`・`profile = "bump" | "ring"`・
+    `amplitude` m・`foam`)。粒を画面ではなく水面変位バッファ(カメラ中心の世界 XZ の窓・R16G16F = 高さ・泡)へ加算で描き、川の水面の高さと法線・泡を動かす
+    = 波紋・航跡(GDC 2023 Photon Water の displacement particles)。半径 = Size.x × SizeScale / 2、振幅 = Color.a × amplitude。
+    マテリアル・ソート・ライティングは使わない。詳細 = River.md §11。
   - **ライティングを受ける粒(2026-09-27・Renderer.Lighting)**: どの Kind でも `Lighting` = **PerParticle / PerPixel** を選ぶと、粒の色を
     **反射率**として太陽(CSM + 雲影)+ スカイ SH + ローカルライト(クラスタ。影なし)の拡散(wrap 付き Lambert / π)で照らし、シーンの
     放射輝度で書く(共通関数 `ZnShaders.Shading.ForwardLighting` の `ForwardDiffuseIrradiance`)。鏡面は持たない。

@@ -129,8 +129,8 @@ GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード 
     (uv = ノードローカル XZ の右手系整合)。foam 下の法線は forward も 0.6 だけ平らへ寄せる(resolve と一致)。
     傾き分散 → α² は 2 軸合計をそのまま足す(Beckmann α² = 2σ²_axis = σ²_total)。
 - 未変位座標の復元: 頂点 uv(half2)= **ノードローカル [0,1]²**(世界 XZ を half に入れると 12km で 8m 誤差)。リゾルブは `paramOffset` →
-  **VB スロット別 32B ブロック**(`OceanSlotParamsGpu{slot, paramsSrv}`。スロット生成時に 1 回 `RegisterBlock` = append-only と両立)→
-  **`OceanParams` raw バッファ**(**グラフごとに upload**。`OceanParamsHeaderGpu` 320B + `OceanSlotGpu[kMaxActiveNodes]` 16B)→ `未変位XZ = origin + uv·size`。
+  **VB スロット別 32B ブロック**(`WaterSlotParamsGpu{slot, paramsSrv}`。スロット生成時に 1 回 `RegisterBlock` = append-only と両立)→
+  **`OceanParams` raw バッファ**(**グラフごとに upload**。`WaterShadingHeaderGpu` 320B + `OceanSlotGpu[kMaxActiveNodes]` 16B)→ `未変位XZ = origin + uv·size`。
   FFT/頂点生成はフレーム最初のグラフだけだが、ヘッダはビュー依存値(シーンコピー SRV・near)を含むので各ペインのグラフが
   自分の入力で上書きする(upload は Compile 直前に flush = 先行グラフの描画の後に届く)= **複数ペインが各自のコピーを読む**。
 - Debug: `r.Ocean.DebugView`(0 通常 / 1 変位 / 2 normalFoam / 3 roughness·SSR·傾き分散)はリゾルブ PS 内で baseColor を差し替え(ヘッダ経由)。
@@ -147,8 +147,9 @@ GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード 
 | `OceanForward.slang` | `VsOceanWater` / `PsOceanForward` | **水パス(既定)**: VS = 前フレーム VB から velocity。PS: 屈折(シーンコピー+法線オフセット)/ Beer-Lambert 吸収+インスキャッタ / Fresnel×(**SSR**(深度コピーに 24 歩 + 二分探索 4 回。粗い面と画面端はフェード)or スカイ IBL + 太陽 GGX)/ SSS 近似 / foam。premultiplied・alpha=1 |
 | `OceanSceneCopy.slang` | `CsOceanSceneCopy` | 不透明シーンカラー/深度 → 永続コピー(屈折の背景。Translucent 直前) |
 | `OceanResolve.slang` | `PsOceanResolve` | **不透明フォールバック(r.Ocean.Forward 0)**: VisBuffer リゾルブで G-Buffer 書き(マテリアル非対応) |
-| `ZnShaders/Shading/OceanShading.slang` | (module) | ヘッダ(320B)/スロット表のレイアウト + 表面評価(合成法線/foam クリップマップ or 瞬時 J/未解像傾き分散)を forward/resolve で共有 |
-| `ZnShaders/Shading/WaterMaterial.slang` | (module) | **SingleLayerWater テンプレート**: `ShadeOceanWater`(単層水の骨格)+ `OceanWaterPixelStage<M : IWaterMaterial>`(MaterialCooker が差し込む)。スロット magic('OCEA')不一致 = 診断マゼンタ |
+| `ZnShaders/Shading/WaterShading.slang` | (module) | 水(海・川)共有: params ヘッダ(544B)`WaterShadingHeader`・`WaterSurfaceSample`・実効粗さ(C++ は `ZnRenderer/WaterShading.h`)。2026-09-29 に Ocean* から改名・分離 |
+| `ZnShaders/Shading/OceanShading.slang` | (module) | 海専用: スロット表のレイアウト + FFT の表面評価(合成法線/foam クリップマップ or 瞬時 J/未解像傾き分散)を forward/resolve で共有 |
+| `ZnShaders/Shading/WaterMaterial.slang` | (module) | **SingleLayerWater テンプレート**: `ShadeWater`(単層水の骨格)+ `OceanWaterPixelStage<M : IWaterMaterial>`(MaterialCooker が差し込む)。スロット magic('OCEA')不一致 = 診断マゼンタ |
 
 RenderGraph: 永続テクスチャは毎フレーム `ImportTexture`(初回 Undefined → 以降 定常状態)。h0/spectrum/scratch/velocity は `SrvCompute`、
 displacement/derivs/foam は **`SrvCompute|SrvNonPixel|SrvPixel`**(`OceanSimulation::kOutputSteadyAccess`)。同じグラフ内で後続のリゾルブ PS が
@@ -175,15 +176,15 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
   `OceanComponent.Material`(`TResourcePtr<ResMaterial>`)で割当て、binder が MaterialBindingCache の結線
   (forward PSO + param block offset)を `OceanSettings.waterPipeline / waterMaterialParamOffset` へ流用
   (offset は毎フレームの OceanParams ヘッダ経由で PS へ。PSO 変化 = ノード再取得)。未設定/未 Ready/非水モード =
-  組み込み既定(Passes/OceanForward.slang。ヘッダ既定値で同じ `ShadeOceanWater` を呼ぶ = 二重実装なし)。
+  組み込み既定(Passes/OceanForward.slang。ヘッダ既定値で同じ `ShadeWater` を呼ぶ = 二重実装なし)。
   通常メッシュに水マテリアルを貼った場合はスロット magic 不一致で**診断マゼンタ**(bindless 誤参照へ踏み込まない)。
   マテリアルインスタンス(MATI)の override も通常機構のまま効く(水ピンは普通のパラメータ)。
 - **アート制御(2026-09-03)**:
   - 出力ピン追加(末尾 = 保存済みグラフのピン index 互換): **Foam Mask**(coverage 乗数。テクスチャで泡を削る/足す)/
     **Specular Scale**(Fresnel F0 0.02 の乗数)/ **Scatter Intensity**(散乱色の乗数)。`WaterMaterialExtras` に同名で追加。
-  - **Water Info ノード**(`WaterInfoNode` → `WaterInfoExpr` → `GetOceanWaterInfo().<field>`): Depth(水厚 m)/ Foam(蓄積
+  - **Water Info ノード**(`WaterInfoNode` → `WaterInfoExpr` → `GetWaterInfo().<field>`): Depth(水厚 m)/ Foam(蓄積
     coverage)/ Wave Height(Σh)/ Camera Distance / Sun Elevation / Sun Transmittance / Wave Normal / Slope Variance。
-    値は `OceanWaterPixelStage` が evalSurface の前に `static OceanWaterInfo gOceanWaterInfo` へ充填(生成マテリアルは
+    値は `OceanWaterPixelStage` が evalSurface の前に `static WaterInfo gWaterInfo` へ充填(生成マテリアルは
     同じ翻訳単位で `WaterMaterial` を import するので static global を共有できる。SurfaceContext は汚さない)。
     SingleLayerWater 以外で使うと cook が診断エラー。深さの色グラデーション・時刻(太陽高度/透過率)ごとの色調整・
     泡の削りはこのノードと通常の数学ノードで組む(UE の SingleLayerWater と同じ分業)。
@@ -305,7 +306,7 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
   (海ヘッダは PrepareView upload なので載せられない)。実機目視は未。
 - **済(2026-09-05 沖の見え方)**: 方向分布を周波数依存 + うねり(§1)/ 泡ディテール = ワールド固定 2 オクターブ value noise
   (`OceanShading.slang` `OceanValueNoise`。0.7m/2.9m、足跡 0.5m 超でフェード)で縁を千切る + **水面直下の気泡層** `submerged`
-  (泡の周囲・泡跡で水を白く濁らせる。ShadeOceanWater で拡散層を 35% まで混ぜる)/ **波頭の高さで散乱を変調**(`crest` =
+  (泡の周囲・泡跡で水を白く濁らせる。ShadeWater で拡散層を 35% まで混ぜる)/ **波頭の高さで散乱を変調**(`crest` =
   0.5 + Σh·foamInvHeightBound·1.5。空散乱 ×(0.7+0.6c)・太陽散乱 ×(0.5+c)・SSS ×(0.4+1.2c) = 波頭が透けて谷が暗い)。実機目視は未。
 - **M2 残**: 水中(カメラ没水時のフォグ/裏面。裏面は法線反転の暫定のみ)・RT 反射連携(平面反射 + 当たり先シェーディングの
   共有経路が要る)・泡テクスチャ資産(手続きノイズはあるが、Foam Mask ピンにテクスチャを繋げばグラフ側で模様を足せる)・

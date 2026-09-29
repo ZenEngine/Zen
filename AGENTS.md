@@ -1,0 +1,89 @@
+# Zen — エージェント共通ルール
+
+Claude Code と Codex の両方がこのファイルを読む(Claude Code は `CLAUDE.md` から `@AGENTS.md` で取り込む)。
+ここに書くのは「リポジトリの約束」だけ。個々の機能の設計の真実は `Docs/Design/*.md` にある。
+
+## 0. 応答
+- ユーザー向けの文章(進捗・報告・レビュー結果)は **日本語**。作業が長くなっても英語に切り替えない。
+- コード中のコメントは周囲に合わせる(日本語)。
+
+## 1. リポジトリの地図
+| 場所 | 中身 |
+|---|---|
+| `Engine/Sources/<Module>/` | C++ ランタイム(Core / Rhi / RenderCore / Renderer / Engine / Entry …)。`Public/` と `Private/` |
+| `Engine/Sources/<Module>Tests/` | GoogleTest のテスト exe(`Zen-<Module>Tests.exe`) |
+| `Engine/Sources/Editor/` | エディタ(C# / .NET 10 / Avalonia / MVVM) |
+| `Engine/Shaders/Private/` | Slang。`Passes/` = パスのエントリ、`ZnShaders/` = 共有モジュール(パス同士は import 不可) |
+| `Engine/Plugins/` | プラグイン(`.zplugin`) |
+| `Docs/Design/` | **設計の真実**。挙動を変えるときは該当ドキュメントも更新する |
+| `Samples/` | サンプルプロジェクト |
+
+## 2. ビルドと検証(完了の定義)
+- 一発検証: リポジトリルートで `.\Verify.ps1`(Sharpmake 再生成 → sln ビルド → 全テスト)。
+  - `-SkipRegen` / `-SkipBuild` / `-SkipTests` / `-Filter <exe名の一部>` / `-Config Profile`
+  - `-SelfTest`: 無人実行の自己検証(窓・クラッシュ・ハングで止まらないか)
+  - `-TestTimeoutSec N`: テスト exe ごとの上限(既定 900 秒)。超過はスタック+ミニダンプを残して TIMEOUT
+  - `-AllowGpuSkip`: GPU の無い環境だけ。既定は `ZEN_REQUIRE_GPU=1` で「RHI デバイスが作れない」を失敗にする
+  - 各テストの出力・ハング時の証拠は `Saved\Verify\<日時>\`
+- `.cpp` / `.h` / `.slang` を**新規追加・移動**したら Sharpmake の再生成が必要(`Verify.ps1` は既定で行う)。
+  単体で回すなら `Engine\Binaries\tools\Sharpmake.Application.exe "/sources('Engine/Zen.Main.sharpmake.cs')"`
+  (`GenerateProjectFiles.bat` は末尾の `pause` で非対話だと止まる)。
+- **完了 = ビルドが通り、関係するテストが通り、失敗が残るなら理由を報告できる状態**。テストが落ちたまま「完了」と言わない。
+  既存の失敗と自分の変更による失敗を区別して報告する。
+- テスト exe は常に無人実行(`EnableUnattendedMode`)。assert/abort/クラッシュで窓を出さず、非ゼロ終了+stderr に診断
+  (assert はスタック付き)を残す。窓で止まる・黙って SKIP する経路を作らない。
+
+## 3. C++ の規約
+- **素の `int` を使わない**。`int32_t` / `uint32_t` / `int64_t` などサイズ付き(ループ変数・テストも)。
+- **エンジンランタイムで `std::function` を使わない**(heap)。`InplaceFunction<Sig, Cap>`(`ZnCore/Functional/InplaceFunction.h`)
+  か `TDelegate`。テストの一時引数だけは可。
+- 警告は `/WX`(W4)。サードパーティのヘッダは `ZEN_THIRD_PARTY_INCLUDES_START/END` で囲む。グローバル disable を増やさない。
+- モジュールは `<Module>Module.cpp` に `ZEN_IMPLEMENT_MODULE(...)`、EXE は `Main.cpp` に `ZEN_IMPLEMENT_APPLICATION(...)` を**1 回**。
+  メモリオーバーライド・静的リンクアンカー・無人実行の CRT 設定・D3D12 Agility SDK の宣言がここに乗っている(手書きしない)。
+- 文字列は `char8_t`(`String` / `StringView` = UTF-8)。Win32 API は **W 版**(A 版は日本語が化ける)。
+- stderr への出力は `PlatformMisc::WriteToStdErr`(コンソールでは UTF-16 で書くので CP932 でも化けない)。
+- 時間: 経過時間は `PlatformInstant` + `Duration`、壁時計は `zen::DateTime`。`std::chrono::steady_clock` を使わない。
+- 数学: 円周率・角度変換はローカル定義せず `zen::Math`(`MathUtility.h`)。正規化は `NormalizedUnsafe` / `NormalizedOr(fallback)` /
+  `TryNormalized`。足りない基盤 API は回避策でデータ形式を曲げず、基盤に足してテストを書く。
+- RHI のバリア API はリソース引数を取らない設計(グローバルバリア)。`Texture*`/`Buffer*` 引数を足す提案をしない。
+  Fence/Queue に先回りの防御的 mutex を足さない(Submit/Fence 待ちは単一スレッドの運用)。
+- RenderGraph: 同じ物理テクスチャを 1 つのグラフへ 2 回 `ImportTexture` しない(別リソース扱いになりバリアが出ない)。
+  同じフレームで書いて読むなら同じ RG ハンドルを使う。
+
+## 4. Slang の規約
+- `DescriptorHandle<T>` は既定で wave 内一様とみなされる。**定数バッファ以外から来た index**(バッファから読んだ値・
+  スレッドごとの選択・PS の per-instance/per-primitive 属性・RT のヒット)は参照の直前に **`nonuniform(...)`** を付ける。
+  付け忘れは未定義動作(GPU-based validation の ERROR 1451)。
+- 共有の式は `ZnShaders/` の正典モジュール(`Core.Math` / `Core.Sampling` / `Core.Normal` / `Scene.ZenMaterial` …)に置き、
+  ローカルに再定義しない(`PI` など)。静的サンプラの宣言は `ZenMaterial` の 1 か所だけ。
+
+## 5. エディタ(C#)
+- MVVM を守る。検証・自動操作でも View から VM を掘り出さない(`EditorTabWindow.Find(..).Document` 等は禁止)。
+  正規の入口 = DI のサービス / Operations(CLI・MCP)/ コマンド。VM の振る舞いは UITests で確かめる。
+- `[ObservableProperty]` は partial プロパティで書く(CommunityToolkit.Mvvm 8.4.2)。
+- ツールの数値欄は手書き XAML にせず詳細パネルを流用する。
+
+## 6. 作業の安全
+- **未コミット変更のあるファイルに `git checkout --` / `reset --hard` / `clean` をしない**。先に `git status --porcelain <path>`。
+  自分の編集を戻すときは、編集前に取ったバックアップから、かつ `diff` で自分の変更以外が無いことを確かめてから。
+  並行セッションがあるので「バックアップ = 自分の編集前」とは限らない。
+- バックアップからファイルを戻したら mtime が古くなり MSBuild が再コンパイルしない。戻したら touch してから再ビルド。
+- 一括書き換えスクリプトは全出力を先に計算してから書く(`open('w')` は引数評価より先に truncate する)。
+- PowerShell 5.1 の `Get-Content`/`Set-Content` でソースを書き換えない(CP932 扱いで日本語が壊れる)。
+  Bash のヒアドキュメントに `\` を含むソース断片を通さない(潰れる)。ファイル編集はエディタツールか、ファイルに書いた Python で。
+- エディタ(`ZenEditor.App` と子の `Zen-Entry`)が動いているとビルドが `LNK1104` で落ちる。勝手に終了させず、ユーザーに閉じてもらう。
+- コミットはユーザーに頼まれたときだけ。
+
+## 7. 書き方・判断の約束
+- **確かめてから断定する**。設計書やヘッダのコメントは「こうしたい」であって実装済みの保証ではない。.cpp / 呼び出し側を読む。
+  確認していないことは「未確認」と書く。設計上の選択と原理的な制約を混同しない。
+- 構造を契約(子の数・スロット・カタログ)に格上げする前に、継承で漏れる API と配置が仕様と一致するか確かめる。
+- 実行時に初めて分かるもの(初見 PSO・ロード時の大量生成・予算超過)を増やさない。cook/ビルドで確定・検出できる形を選ぶ。
+- 地形などの見た目の機能は「見た目を先に固定 → 最適化は後」。
+- **引用の禁止**: GPL プロジェクトのソース、Unreal Engine のソースを参照・引用しない。コードのコメントに「〜風」などの
+  製品比較を書かない(機能を直接書く)。論文や設計出典の参照は可。
+
+## 8. レビューの観点(Codex などレビュー役向け)
+- 指摘は「再現条件 → 起きること → 根拠(ファイル:行)」で書く。推測は推測と明記する。
+- 特に見るもの: 上の規約違反 / 未検証の断定 / テストが失敗を検出できるか(わざと壊すと落ちるか)/
+  エラーを握りつぶして黙って成功・SKIP する経路 / スレッド・寿命(DLL アンロード・静的破棄順)/ D3D12 のバリアと nonuniform。

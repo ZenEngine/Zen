@@ -874,8 +874,44 @@ ZenEditor.Tests `TerrainCookToolTests`(chunk 数 + 道路の切り通しの Reli
 開けた平地が明るい。地形の再 cook で 23 ノード × 12 chunk + 物理 = 277 chunk。
 **残**: 植生条件のプリセット(プリセットは傾斜 × 高度 × 密度だけ = Relief / SunExposure はグラフで使う)・ブラシ中のライブ更新・太陽の向きを太陽 / 空の設定と連動。
 
+### 13.20 属性 / マテリアルのスタック(2026-09-29 実装・テスト済・実機未)= 高さと同じ見せ方
+> **後継 = Docs/Design/TerrainFields.md**(2026-09-29 仕様確定)。属性とマテリアルを共通の Field 編集システムへ統合し、この節の「マテリアルのスタック」・固定ペイントスロット・旧 ID 経路は最終形から削除する。属性のスタックの行(目・錠)は Field のスタックの土台になる。
+
+**背景**: Decima / UE / Frostbite の地形 UI は同じ形(モード → 書き込み先の一覧 → ブラシ → 熱図)に収束していて、違いは「スタックの単位」だけ
+(UE = 高さと重みを 1 つのレイヤーに同梱 / Frostbite = ラスタごとに Base・UserInput・Autopaint・フィルタのスタック / Decima = 高さのスタック + データ層)。
+Zen は高さだけがスタック(目・錠・順序・手描き / 生成物)で、属性は「bulk 1 枚 + ボリューム」、マテリアルは編集層に同梱なのに見えなかった。
+新しい UI 部品は足さず、**高さのレイヤー行と同じ部品**(EditorGroups の outlinerRow・目 = ToggleButton.eye・錠・種類の印・名前・状態)で両方を出す。
+
+**属性のスタック**(塗りモード。選んだ属性ごと。上 = 後に適用):
+- 行 = **ボリューム**(生成物 = 水色・歯車。地形ボリュームの属性ペイント = `TerrainPatch.PaintSlot`。錠は押せない)→ **手描き**(ペン。
+  `WorldDataPaint[slot]` = 塗るブラシの書き込み先 = 選択の塗り。描けないと警告色)。
+- 状態 = `TerrainAsset.AttributeLayers`(`TerrainAttributeLayer { Slot, Kind (Paint / Volumes), Visible, Locked }`。**既定から外れた行だけ**持つ疎なリスト)。
+  Vector2 の属性は 2 スロットに同じ値を書く。
+- **順序は固定**: 手描きは絶対値(マスクなし)なので上に置くと下を全部塗りつぶす = 並べ替えに意味が無い。フィルタ / Autopaint を足すときは
+  「生成物」の行として土台の上に並べる(ここで初めて並べ替えが意味を持つ)。
+- 非表示 = cook / ライブ差分の合成に入れない(`TerrainCookHost` が `AttributeLayers` を読む: 手描きを読まない / ボリュームを塗らない。
+  ライブ差分は行の表示が変わったスロットも送る)。手描きの非表示 / ロック = 塗れない: ブラシの CanWrite と文言(`塗る: X(手描きがロック中・塗れません)`)・
+  `TerrainPaintContribution` のストローク開始・`terrain.paint` op が同じ規則(`TerrainLayerStacks.PaintBlockReason`)。
+
+**マテリアルのスタック**(塗りモードの「マテリアル」節。既定で閉じる。ブラシでは塗れない):
+- 行 = 編集層(高さのレイヤー一覧と同じ順・同じ層)→ 最後に **取り込み ID マップ**(`MaterialIdFile`)。
+- 目 = **マテリアルだけ**外す(`TerrainEditLayer.MaterialVisible`。cook は weightAlpha = 0 として合成 = 高さはそのまま。層全体を消すのは層の Visible)。
+  土台の目 = `TerrainAsset.MaterialBaseVisible`(false = 取り込み無しと同じ = 全 0 から)。錠と順序は層そのもの(形の一覧と共通 = UE と同じ単位)。
+- 状態の文言: レイヤー非表示 / マテリアルなし(その層が ID を持たない)/ 重み 0 / 未取り込み(全 0)。
+
+**配線**: 行の組み立てと操作 = `ZenEditor.Terrain/TerrainLayerStacks`(純関数。`BuildAttributeStack` / `BuildMaterialStack` / `Toggle` → Undo / Redo)。
+`TerrainEditContribution.PublishLayers` が `TerrainToolState.PublishStacks` で配り、パネル(`TerrainStackRowViewModel`・共有テンプレート
+`TerrainStackRowTemplate`)は読むだけ。目 / 錠 = `TerrainToolState.RequestStackToggle(key)` → Undo 1 段・dirty・ライブ cook(指紋: `AttributeLayers` /
+`MaterialBaseVisible` / 層の `MaterialVisible`)。
+
+**テスト**: ZenEditor.Tests `TerrainLayerStacksTests`(疎・Vector2 の 2 スロット・Undo・行の並びと状態・マテリアルの目は高さに効かない・保存の往復)、
+`TerrainCookToolTests.Cook_AttributeAndMaterialStacks_HiddenRowsDropOut`(実 cook: 手描きの非表示 → ボリュームだけ・ボリュームの非表示 → 手描きだけ・
+取り込み ID と層のマテリアルの非表示 → 0・高さは残る)、UITests `View_PaintMode_ShowsAttributeStackRows_WithSameRowParts`。
+**残**: 実機の目視(ZenEditor.App が別作業のビルド破損で起動できない時点で実装)・フィルタ / Autopaint の行・手描きを複数枚(UE の層ごとの重み)にするか・
+マテリアルのブラシ。
+
 ### 13.4 残(次の段)
-1. **川の水面**: 実装済(2026-09-27・**Docs/Design/River.md** が真実)= `RiverFeature`(スプラインの帯メッシュ = `TerrainSplineComponent` River + `SplineComponent` + 地形の物理高さ)を水パスの Water packet として描き、海と同じ `ShadeOceanWater` に川専用の表面(流向 2 位相の手続きさざ波・岸/急流の泡・流向の異方性 GGX)を差し込む。流れと泡は LBM-SWE + 格子泡の焼き込み(River.md §7。2026-09-29)。残(River.md §6)= SLW マテリアルの差し込み・Flow 属性(§13.11)を焼きの入力に・DistanceWater の泡・しぶき。
+1. **川の水面**: 実装済(2026-09-27・**Docs/Design/River.md** が真実)= `RiverFeature`(スプラインの帯メッシュ = `TerrainSplineComponent` River + `SplineComponent` + 地形の物理高さ)を水パスの Water packet として描き、海と同じ `ShadeWater` に川専用の表面(流向 2 位相の手続きさざ波・岸/急流の泡・流向の異方性 GGX)を差し込む。流れと泡は LBM-SWE + 格子泡の焼き込み(River.md §7。2026-09-29)。残(River.md §6)= SLW マテリアルの差し込み・Flow 属性(§13.11)を焼きの入力に・DistanceWater の泡・しぶき。
 2. **Water_Flow 層**(流向 RG8 = WorldData の新スロット。今は 16 スロット固定)→ 水シェーダ / 配置(流れの向きへ倒す草)。
 3. WorldData ペイントブラシは v0 実装済(§13.5)。属性の名前と型は §13.11、ブラシの形/フォールオフ/蓄積上限/塗り方は §13.13 で実装済(ヒートマップは §13.7)。
 4. スプライン沿い配置(viability の `ParentDistance` 相当に「スプラインからの距離」= DistanceRoad / DistanceWater で今も「道端」「岸辺」は書ける)。道路メッシュ・クリックで描く・幅のハンドルは §13.14 で実装済(点ごとの幅とパネルからの追加は §13.8)。

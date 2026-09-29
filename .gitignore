@@ -65,6 +65,8 @@ Engine/Thirdparty/meshoptimizer/*
 !Engine/Thirdparty/meshoptimizer/meshoptimizer.sharpmake.cs
 Engine/Thirdparty/xatlas/*
 !Engine/Thirdparty/xatlas/xatlas.sharpmake.cs
+Engine/Thirdparty/recastnavigation/*
+!Engine/Thirdparty/recastnavigation/recastnavigation.sharpmake.cs
 Engine/Thirdparty/freetype/*
 !Engine/Thirdparty/freetype/freetype.sharpmake.cs
 Engine/Thirdparty/harfbuzz/*
@@ -86,3 +88,9 @@ Engine/Thirdparty/XeSS/*
 # AMD FSR SDK / FidelityFX(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
 Engine/Thirdparty/FidelityFX/*
 !Engine/Thirdparty/FidelityFX/FidelityFX.sharpmake.cs
+
+# プラグインの Editor モジュールのビルド出力(Docs/Design/Plugins.md §2)
+Engine/Plugins/*/Binaries/
+output
+*.log
+Samples/Sandbox
