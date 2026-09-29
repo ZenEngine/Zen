@@ -234,7 +234,7 @@ namespace zen
 		ZNENGINE_API void CollectGarbage();
 
 		/**
-		* 読み込みが終わっていない行の数(Queued / Loading / PayloadReady = Hard 依存の合流待ち)。終端(Ready / 失敗)は数えない。
+		* 読み込みが終わっていない行の数(Queued / Loading / PayloadReady = Hard 依存の合流待ち)+ CPU bulk の読み直し中の数。終端(Ready / 失敗)は数えない。
 		* 自動検証が「読み込みが落ち着いてから撮る」ための観測(ゲームスレッド専用。状態遷移と同じスレッド)。
 		*/
 		[[nodiscard]] ZNENGINE_API uint32_t CountInFlightLoads() const noexcept;

@@ -50,6 +50,20 @@ function Test-Scenario($scenario)
 		if ($null -eq $scenario.$field) { $errors.Add("必須項目がありません: $field") }
 	}
 	$captureNames = if ($scenario.captures) { @($scenario.captures.PSObject.Properties | ForEach-Object { $_.Name }) } else { @() }
+	# 空の撮影・検査は「何も確かめずに PASS」になるので拒否する。
+	if ($captureNames.Count -eq 0) { $errors.Add('captures が空') }
+	if (@($scenario.checks).Count -eq 0) { $errors.Add('checks が空') }
+	# 許可する警告: 空・不正な正規表現は全警告に一致しうるので拒否する(理由も必須)。
+	foreach ($rule in @($scenario.allowedWarnings) | Where-Object { $null -ne $_ })
+	{
+		if ([string]::IsNullOrWhiteSpace($rule.pattern)) { $errors.Add('allowedWarnings の pattern が空'); continue }
+		if ([string]::IsNullOrWhiteSpace($rule.reason)) { $errors.Add("allowedWarnings の reason が空: $($rule.pattern)") }
+		try { [void][regex]::new([string]$rule.pattern) } catch { $errors.Add("allowedWarnings の pattern が正規表現として不正: $($rule.pattern)") }
+	}
+	# CVar は "名前=値"(値は空でない)だけ。照会や形式違いは Entry でも警告になるが、起動前に弾く。
+	$allCvars = @(ConvertTo-StringArray $scenario.cvars)
+	foreach ($captureName in $captureNames) { $allCvars += @(ConvertTo-StringArray $scenario.captures.$captureName.cvars) }
+	foreach ($cvar in $allCvars) { if ($cvar -notmatch '^[^=,"\s]+=[^,"]+$') { $errors.Add("CVar の形式が違う(名前=値): $cvar") } }
 	foreach ($check in @($scenario.checks))
 	{
 		if ($knownCheckTypes -notcontains $check.type) { $errors.Add("未知の検査: $($check.type)"); continue }
@@ -139,6 +153,9 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 	if (-not (Test-Path $shotPath)) { throw "撮影 $captureName$suffix のスクリーンショットがありません($shotPath)。ログ: $log" }
 	$dest = Join-Path $scenarioDir "$captureName$suffix.png"
 	Move-Item -LiteralPath $shotPath -Destination $dest -Force
+	# 実際に撮ったフレーム(待ち合わせで --screenshot-frame より後ろになる)を報告に残す。
+	$shotLine = Select-String -Path "$log.err" -Pattern '\[screenshot\] フレーム (\d+) で撮影' -Encoding UTF8 | Select-Object -Last 1
+	$script:lastCaptureFrame = if ($shotLine) { [int]$shotLine.Matches[0].Groups[1].Value } else { $null }
 	return $dest
 }
 
@@ -175,7 +192,7 @@ function Invoke-Scenario([string]$path)
 				$capture = $property.Value
 				Write-Host "  撮影: $name"
 				$images[$name] = [ZenRenderCheck.ImageCompare]::Load((Invoke-Capture $scenario $name $capture '' $scenarioDir $allowedHits))
-				$captureReport = [ordered]@{}
+				$captureReport = [ordered]@{ frame = $script:lastCaptureFrame }
 				if (-not $capture.nonBlackExempt)
 				{
 					$ratio = [ZenRenderCheck.ImageCompare]::NonBlackRatio($images[$name], 16)
@@ -262,7 +279,7 @@ function Invoke-Scenario([string]$path)
 				switch ($check.type)
 				{
 					'exact' { $passed = $c.SameSize -and $c.Identical }
-					'differs' { $passed = $c.ChangedRatio -ge [double]$check.minChangedRatio }
+					'differs' { $passed = $c.SameSize -and $c.ChangedRatio -ge [double]$check.minChangedRatio } # 寸法違いは条件の不成立
 					'similar'
 					{
 						$passed = $c.SameSize -and $c.ChangedRatio -le [double]$check.maxChangedRatio

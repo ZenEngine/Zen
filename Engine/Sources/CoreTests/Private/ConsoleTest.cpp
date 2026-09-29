@@ -128,6 +128,21 @@ namespace
 		EXPECT_EQ(g_priority.Get(), 100);     // 変わらない
 	}
 
+	TEST(ConsoleTest, ExecuteWithStatusReportsFailures)
+	{
+		ConsoleRegistry& console{ ConsoleRegistry::Get() };
+		EXPECT_TRUE(console.ExecuteWithStatus(u8"zentest.int 42").succeeded);
+		EXPECT_TRUE(console.ExecuteWithStatus(u8"zentest.int").succeeded); // 照会
+		EXPECT_FALSE(console.ExecuteWithStatus(u8"zentest.nope 1").succeeded); // 不明な名前
+		EXPECT_FALSE(console.ExecuteWithStatus(u8"zentest.int abc").succeeded); // 型不一致
+		EXPECT_FALSE(console.ExecuteWithStatus(u8"zentest.readonly 1").succeeded);
+		// 優先度で拒否された設定は失敗(値は変わらない)。以前は数値 CVar だけ成功を返していた。
+		g_priority.Set(100, CVarSetBy::Console);
+		EXPECT_FALSE(console.ExecuteWithStatus(u8"zentest.priority 5", CVarSetBy::CommandLine).succeeded);
+		EXPECT_EQ(g_priority.Get(), 100);
+		EXPECT_TRUE(console.ExecuteWithStatus(u8"").succeeded); // 空行は何もしないで成功
+	}
+
 	TEST(ConsoleTest, FindCVarIsCaseInsensitive)
 	{
 		EXPECT_NE(ConsoleRegistry::Get().FindCVar(u8"ZENTEST.INT"), nullptr);

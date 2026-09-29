@@ -1717,7 +1717,14 @@ namespace zen
 				std::string entry{ buffer.substr(start, end - start) };
 				// "name=value" → "name value"(ConsoleRegistry::Execute の書式)へ変換。
 				const size_t eq{ entry.find('=') };
-				if (eq != std::string::npos)
+				const bool wellFormed{ eq != std::string::npos && eq > 0 && eq + 1 < entry.size() };
+				if (!wellFormed && !entry.empty())
+				{
+					// "name=value" 以外(= が無い・名前や値が空)は黙って捨てず警告する(自動検証で条件の不成立を見逃さない)。
+					ZEN_LOG(LogEngineLoop, Warning, u8"[cvars] 形式が違う(name=value): {Entry}",
+						StringView{ reinterpret_cast<const char8_t*>(entry.c_str()), entry.size() });
+				}
+				if (wellFormed)
 				{
 					entry[eq] = ' ';
 					const String command{ reinterpret_cast<const char8_t*>(entry.c_str()), entry.size() };
@@ -1768,8 +1775,12 @@ namespace zen
 
 		// フレーム時刻は先頭で 1 回だけ計測し、全位相が同一の dt/frameNumber を共有する。
 		const float fixedDeltaSeconds{ GCVarFixedDeltaSeconds.Get() };
-		const float deltaSeconds{ fixedDeltaSeconds > 0.0f
-			? fixedDeltaSeconds : static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
+		// 撮影の待ち合わせ中(--screenshot-settle-frames。--screenshot-frame 以降・撮るまで)は時刻を進めない:
+		// 読み込みが落ち着くまでの待ち時間が実行ごとに違っても、撮影時のシミュレーション時刻は同じになる。
+		const bool holdingForScreenshot{ _screenshotSettleFrames != 0 && _screenshotFrame != 0 && !_screenshotDone
+			&& _frameCount >= _screenshotFrame };
+		const float deltaSeconds{ holdingForScreenshot ? 0.0f
+			: fixedDeltaSeconds > 0.0f ? fixedDeltaSeconds : static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
 		_lastTickTime = PlatformInstant::Now();
 		_timeSeconds += deltaSeconds;
 		const TickInfo tickInfo{ .deltaSeconds = deltaSeconds, .frameNumber = _frameCount };
@@ -2031,17 +2042,21 @@ namespace zen
 				const TextureStreamer::Stats streaming{ _renderSystem->GetRenderTextureSystem().GetStreamer().GetStats() };
 				const uint32_t inFlightLoads{ _resourceManager->CountInFlightLoads() };
 				const uint32_t pendingTextures{ _renderSystem->GetRenderTextureSystem().PendingTextureCount() };
+				// 「静か」= 直近で何も起きていない、だけでなく「要求を満たした」(目標 mip = 常駐 mip・転送中なし)まで見る。
+				// I/O 待ち・予算による保留は目標と常駐の不一致として残るので、落ち着かずに上限でエラーになる。
 				const bool quiet{ inFlightLoads == 0 && pendingTextures == 0 && streaming.mipsStreamedInLastFrame == 0
-					&& streaming.mipsDroppedLastFrame == 0 && streaming.pendingTails == 0 };
+					&& streaming.mipsDroppedLastFrame == 0 && streaming.pendingTails == 0
+					&& streaming.unsettledTextures == 0 && streaming.inFlightMips == 0 };
 				_screenshotQuietFrames = quiet ? _screenshotQuietFrames + 1 : 0;
 				shoot = _screenshotQuietFrames >= _screenshotSettleFrames;
 				if (!shoot && _frameCount >= _screenshotFrame + _screenshotMaxWaitFrames)
 				{
 					ZEN_LOG(LogEngineLoop, Error,
 						u8"[screenshot] {Wait} フレーム待っても落ち着かないので撮らずに終了する(読み込み中 {Loads} / 表示待ちテクスチャ {Pending}"
-						u8" / 直近の mip 読み込み {In} 追い出し {Out} / mip tail 読み込み中 {Tails})",
+						u8" / 直近の mip 読み込み {In} 追い出し {Out} / mip tail 読み込み中 {Tails} / 目標と常駐が違うテクスチャ {Unsettled}"
+						u8" / 転送中の mip {InFlight})",
 						_screenshotMaxWaitFrames, inFlightLoads, pendingTextures, streaming.mipsStreamedInLastFrame,
-						streaming.mipsDroppedLastFrame, streaming.pendingTails);
+						streaming.mipsDroppedLastFrame, streaming.pendingTails, streaming.unsettledTextures, streaming.inFlightMips);
 					_screenshotDone = true;
 					_exitRequested = true;
 				}

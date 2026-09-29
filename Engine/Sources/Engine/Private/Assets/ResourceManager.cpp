@@ -197,6 +197,11 @@ namespace zen
 				++count;
 			}
 		}
+		// CPU bulk の読み直し(EnsureCpuBulk。例: 追い出し済みマテリアルの再取得)は行の状態を変えないので別に数える。
+		if (_async)
+		{
+			count += static_cast<uint32_t>(_async->bulkInFlight.size());
+		}
 		return count;
 	}
 

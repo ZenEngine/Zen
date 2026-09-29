@@ -87,6 +87,11 @@ namespace zen
 			}
 		}
 
+		// 低優先の設定は Set が黙って捨てるので、ここで失敗として返す(値は変わらない。成否を見る呼び出し側のため)。
+		if (static_cast<uint8_t>(setBy) < static_cast<uint8_t>(_setBy))
+		{
+			return false;
+		}
 		Set(parsed, setBy);
 		return true;
 	}

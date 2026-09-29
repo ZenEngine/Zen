@@ -764,6 +764,7 @@ namespace zen
 			// 受け入れ済みの常駐要求が守る mip(見積もりより細かければそちら)。読めないと分かった mip は求めない。
 			target = (std::min)(target, entry.requiredTop);
 			target = (std::max)(target, entry.loadableTop);
+			entry.targetTop = target;
 
 			if (target > entry.residentTop)
 			{
@@ -1308,6 +1309,8 @@ namespace zen
 		for (const auto& [srv, entry] : _entries)
 		{
 			stats.pendingTails += (!entry.tailReady && !entry.tailFailed) ? 1u : 0u;
+			stats.unsettledTextures += (entry.tailReady && entry.targetTop != 0xFF && entry.targetTop != entry.residentTop) ? 1u : 0u;
+			stats.inFlightMips += entry.inFlightMip != 0xFF ? 1u : 0u;
 		}
 		stats.committedBytes = _committedBytes;
 		return stats;

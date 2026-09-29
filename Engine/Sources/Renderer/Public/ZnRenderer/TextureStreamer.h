@@ -226,6 +226,10 @@ namespace zen
 			uint32_t mipsDroppedLastFrame{ 0 };
 			uint32_t pendingReleases{ 0 };
 			uint32_t pendingTails{ 0 };        // mip tail を読み込み中(まだ表示できない)
+			// 収束の観測(自動検証が「落ち着いてから撮る」ため): 直近の決定の目標 mip と常駐 mip が違うテクスチャ
+			// (細かくする読み込み待ち = 取り出し口の I/O・転送・予算による保留 / 粗くする追い出し待ち)と、転送中の mip。
+			uint32_t unsettledTextures{ 0 };
+			uint32_t inFlightMips{ 0 };
 		};
 		[[nodiscard]] Stats GetStats() const noexcept;
 
@@ -310,6 +314,7 @@ namespace zen
 			uint8_t requestedTop{ 0xFF }; // 今フレームに集めている要求(0xFF = 要求なし)
 			uint8_t wantedTop{ 0xFF };    // 前フレームの要求(決定に使う)
 			uint32_t coarserFrames{ 0 };  // 要求が常駐より粗い状態が続いたフレーム数(追い出しの遅延)
+			uint8_t targetTop{ 0xFF };    // 直近の決定の目標 mip(0xFF = まだ決めていない = mip tail の表示前。Stats の収束観測用)
 			// 受け入れ済みの常駐要求が守る最も細かい mip(0xFF = 要求なし)。これより粗い mip は落とさない。
 			uint8_t requiredTop{ 0xFF };
 			// 読み込める最も細かい mip(読み出しに失敗した mip より粗い側)。見積もりもこれより細かくは求めない。
