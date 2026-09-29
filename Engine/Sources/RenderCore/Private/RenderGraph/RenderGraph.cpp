@@ -1516,8 +1516,54 @@ namespace zen
 
 		// ---- フェーズ3(単一スレッド): バッチ順に GPU 依存を積み、区間コンテキストを順に Submit する。 ----
 		// waitBatches は常に前方のバッチを指すため、順に Submit すれば依存先の syncPoint は確定済み。
-		rhi::SyncPoint lastGraphicsSync{};
 		uint16_t lastComputeBatch{ InvalidIndex16 };
+		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
+		{
+			if (_batches[batchIndex].queue != rhi::CommandQueueType::Graphics)
+			{
+				lastComputeBatch = batchIndex;
+			}
+		}
+		// 末尾のコンピュートがグラフィックスキューへ合流済みか(いずれかのグラフィックスバッチが待つ)。
+		// コンピュートキューは in-order なので、最後のコンピュートバッチの完了 = 全コンピュートの完了。
+		bool computeJoinedByGraphics{ lastComputeBatch == InvalidIndex16 };
+		for (const Batch& batch : _batches)
+		{
+			if (batch.queue == rhi::CommandQueueType::Graphics
+				&& std::find(batch.waitBatches.begin(), batch.waitBatches.end(), lastComputeBatch) != batch.waitBatches.end())
+			{
+				computeJoinedByGraphics = true;
+			}
+		}
+		const bool needsJoin{ !computeJoinedByGraphics };
+
+		// エピローグ(import の最終状態への復帰 + タイムスタンプ解決)。最後のバッチがグラフィックスでコンピュートも
+		// 合流済みなら、そのバッチ最後のコマンドリスト末尾へ記録する(= バリアだけの独立提出を作らない。
+		// D3D12 警告 1356 NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS の元)。末尾が async compute のグラフは
+		// エピローグがコンピュート完了を待つ必要があり、最後のグラフィックスを待たせると重なりが消えるので、
+		// 従来どおり合流待ち + 独立提出にする。
+		const bool hasEpilogue{ !_epilogueTextureBarriers.empty() || _hasEpilogueGlobalBarrier || _profiler != nullptr };
+		const bool mergeEpilogue{ hasEpilogue && !_batches.empty()
+			&& _batches.back().queue == rhi::CommandQueueType::Graphics && computeJoinedByGraphics };
+		const auto recordEpilogue = [this](rhi::CommandContext& commandContext)
+		{
+			if (!_epilogueTextureBarriers.empty())
+			{
+				commandContext.TextureLayoutBarrier(Span{ _epilogueTextureBarriers.data(), _epilogueTextureBarriers.size() });
+			}
+			if (_hasEpilogueGlobalBarrier)
+			{
+				commandContext.Barrier(_epilogueGlobalBarrier);
+			}
+			if (_profiler)
+			{
+				// このフレームに書かれた全タイムスタンプをReadbackバッファへ解決する。
+				// (コンピュートキューのものもジョイン待ちにより読み取り可能)
+				_device.ResolveTimestamps(commandContext);
+			}
+		};
+
+		rhi::SyncPoint lastGraphicsSync{};
 		size_t segmentCursor{ 0 };
 
 		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
@@ -1539,6 +1585,11 @@ namespace zen
 				contexts.push_back(segments[segmentCursor].context);
 				++segmentCursor;
 			}
+			if (mergeEpilogue && batchIndex + 1u == _batches.size())
+			{
+				ZEN_ASSERT(!contexts.empty()); // 空バッチでも区間は最低 1 つある(フェーズ1)
+				recordEpilogue(*contexts.back());
+			}
 			{
 				ZEN_PROFILE_ZONE_NAMED("Queue::Submit");
 				batch.syncPoint = queue.Submit(Span{ contexts.data(), contexts.size() });
@@ -1548,19 +1599,11 @@ namespace zen
 			{
 				lastGraphicsSync = batch.syncPoint;
 			}
-			else
-			{
-				lastComputeBatch = batchIndex;
-			}
 		}
 
 		rhi::CommandQueue& graphicsQueue{ _device.GetQueue(rhi::CommandQueueType::Graphics) };
-		const bool needsJoin{ lastComputeBatch != InvalidIndex16 };
 
-		// プロファイラ有効時はタイムスタンプの解決のために最終サブミットが常に必要。
-		const bool needsFinalSubmission{ !_epilogueTextureBarriers.empty() || _hasEpilogueGlobalBarrier || _profiler != nullptr };
-
-		if (needsFinalSubmission)
+		if (hasEpilogue && !mergeEpilogue)
 		{
 			// エピローグはグラフィックスキューの最終サブミットとして発行する。
 			// コンピュートバッチがあればここでジョインする(エピローグ対象がコンピュートで使われた場合に必要)。
@@ -1570,20 +1613,7 @@ namespace zen
 			}
 
 			rhi::CommandContext* commandContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
-			if (!_epilogueTextureBarriers.empty())
-			{
-				commandContext->TextureLayoutBarrier(Span{ _epilogueTextureBarriers.data(), _epilogueTextureBarriers.size() });
-			}
-			if (_hasEpilogueGlobalBarrier)
-			{
-				commandContext->Barrier(_epilogueGlobalBarrier);
-			}
-			if (_profiler)
-			{
-				// このフレームに書かれた全タイムスタンプをReadbackバッファへ解決する。
-				// (コンピュートキューのものもジョイン待ちにより読み取り可能)
-				_device.ResolveTimestamps(*commandContext);
-			}
+			recordEpilogue(*commandContext);
 
 			rhi::CommandContext* contexts[]{ commandContext };
 			{
@@ -1604,6 +1634,7 @@ namespace zen
 			rhi::CommandContext* contexts[]{ joinContext };
 			lastGraphicsSync = graphicsQueue.Submit(contexts);
 		}
+		// needsJoin が偽 = コンピュートは既にグラフィックスバッチが待っている(lastGraphicsSync がその完了を含む)。
 
 		ReleaseTransients();
 		_lifecycle = Lifecycle::Executed;

@@ -2,6 +2,12 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
 
+#if defined(_WIN32)
+#include <Windows.h>
+
+#include <string>
+#endif
+
 namespace zen::test
 {
 	// デバイス生成と基本的なリソース生成/破棄が成立すること。
@@ -10,6 +16,28 @@ namespace zen::test
 		// SetUpでデバイスが生成されている(できなければSKIP済み)。
 		SUCCEED();
 	}
+
+#if defined(_WIN32)
+	// 同梱の Agility SDK(exe 隣の .\D3D12\D3D12Core.dll)が読まれていること。D3D12 ローダーは EXE の
+	// D3D12SDKVersion/D3D12SDKPath エクスポートしか見ないので、宣言が DLL 側にあると System32 の inbox 版に
+	// 黙って落ちる(ZEN_IMPLEMENT_APPLICATION が EXE に宣言を持つ理由)。
+	TEST_F(RhiTest, LoadsBundledAgilitySdkNextToExecutable)
+	{
+		const HMODULE core{ ::GetModuleHandleW(L"D3D12Core.dll") };
+		ASSERT_NE(core, nullptr) << "D3D12Core.dll が読み込まれていない";
+
+		wchar_t corePath[MAX_PATH]{};
+		wchar_t exePath[MAX_PATH]{};
+		ASSERT_NE(::GetModuleFileNameW(core, corePath, MAX_PATH), 0u);
+		ASSERT_NE(::GetModuleFileNameW(nullptr, exePath, MAX_PATH), 0u);
+
+		std::wstring expected{ exePath };
+		expected.erase(expected.find_last_of(L'\\') + 1);
+		expected += L"D3D12\\D3D12Core.dll";
+		EXPECT_EQ(::CompareStringOrdinal(corePath, -1, expected.c_str(), -1, TRUE), CSTR_EQUAL)
+			<< "読み込まれた D3D12Core: " << std::wstring{ corePath };
+	}
+#endif
 
 	TEST_F(RhiTest, CreateAndDestroyTexture)
 	{

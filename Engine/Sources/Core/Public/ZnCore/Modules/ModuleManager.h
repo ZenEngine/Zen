@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ZnCore/CoreApi.h>
+#include <ZnCore/Hal/PreprocessorHelper.h>
 #include <ZnCore/Modules/IModule.h>
 #include <ZnCore/Modules/ModuleBoilerplate.h>
 #include <ZnCore/Memory/Memory.h>
@@ -144,8 +145,20 @@ namespace zen
 
 #define ZEN_IMPLEMENT_MODULE_END() ZEN_MODULE_BOILERPLATE_END()
 
+// D3D12 Agility SDK の宣言。D3D12 ローダーは **プロセスの EXE** のエクスポートしか見ない(DLL に置くと無視され
+// inbox の D3D12 になる)ので、EXE 側の ZEN_IMPLEMENT_APPLICATION が持つ。値は AgilitySDK.sharpmake.cs が
+// define で配り、同じ値で .\D3D12\ へ D3D12Core.dll 等をコピーする。D3D12 を使わない EXE に付いても無害。
+#if defined(_WIN32) && defined(ZEN_D3D12_AGILITY_SDK_VERSION) && defined(ZEN_D3D12_AGILITY_SDK_DIR)
+#define ZEN_IMPLEMENT_D3D12_AGILITY_EXPORTS()                                                       \
+	extern "C" { __declspec(dllexport) extern const unsigned int D3D12SDKVersion = ZEN_D3D12_AGILITY_SDK_VERSION; } \
+	extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\" ZEN_STRINGIZE(ZEN_D3D12_AGILITY_SDK_DIR) "\\"; }
+#else
+#define ZEN_IMPLEMENT_D3D12_AGILITY_EXPORTS()
+#endif
+
 // EXE の Main.cpp に 1 回。EXE は必ず最終バイナリなのでメモリオーバーライドを無条件に持つ。
 #define ZEN_IMPLEMENT_APPLICATION(AppName)                                                          \
 	ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()                                                            \
 	ZEN_IMPLEMENT_BINARY_UNATTENDED_HOOK()                                                             \
+	ZEN_IMPLEMENT_D3D12_AGILITY_EXPORTS()                                                              \
 	ZEN_MODULE_BOILERPLATE(AppName)

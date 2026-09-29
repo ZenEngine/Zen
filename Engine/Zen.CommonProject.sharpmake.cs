@@ -249,6 +249,11 @@ namespace Zen
             conf.Defines.Add("ZEN_SIMD_SSE=1");
             conf.Defines.Add("ZEN_SIMD_SSE42=1");
 
+            // Agility SDK の宣言値(D3D12SDKVersion/D3D12SDKPath)。ZEN_IMPLEMENT_APPLICATION が EXE に展開する
+            // (ローダーは EXE のエクスポートしか見ない)。詳細は AgilitySDKProject.SdkVersion。
+            conf.Defines.Add("ZEN_D3D12_AGILITY_SDK_VERSION=" + AgilitySDKProject.SdkVersion);
+            conf.Defines.Add("ZEN_D3D12_AGILITY_SDK_DIR=" + AgilitySDKProject.D3D12SDKPath);
+
             // PIX(USE_PIX + WinPixEventRuntime.lib)を全 win64 モジュールへ一元供給する。
             // PIX の CPU マーカー(PIXBeginEvent 等)は include した各モジュールで実体化されるため、その
             // import lib を各モジュールが直接リンクする必要がある(Export lib は DLL 境界を越えて推移伝播しない

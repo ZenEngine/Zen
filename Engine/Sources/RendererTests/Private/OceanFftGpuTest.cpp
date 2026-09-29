@@ -137,14 +137,27 @@ namespace zen::test
 			}
 
 			/** mip 0 を生バイトで読み戻す(CopySrc レイアウト前提)。 */
-			[[nodiscard]] std::vector<uint8_t> Readback(const rhi::TextureHandle texture, const uint32_t size, const uint32_t bytesPerTexel)
+			/**
+			* mip 0 を読み戻す。current が CopySrc 以外なら、CopySrc への遷移とコピー後の復帰をコピーと同じコマンドリストに
+			* 入れる(遷移だけの独立提出は D3D12 警告 1356 = バリアだけの ExecuteCommandLists になる)。
+			*/
+			[[nodiscard]] std::vector<uint8_t> Readback(const rhi::TextureHandle texture, const uint32_t size, const uint32_t bytesPerTexel,
+				const rhi::PipelineAccess current = rhi::PipelineAccess::CopySrc)
 			{
 				const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, 0) };
 				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = layout.totalBytes,
 					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"OceanTestReadback" }) };
 				SubmitAndWait([&](rhi::CommandContext& context)
 					{
+						if (current != rhi::PipelineAccess::CopySrc)
+						{
+							context.TextureLayoutBarrier({ .texture = texture, .before = current, .after = rhi::PipelineAccess::CopySrc });
+						}
 						context.CopyTextureToBuffer(readback, 0, texture, 0, 0);
+						if (current != rhi::PipelineAccess::CopySrc)
+						{
+							context.TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::CopySrc, .after = current });
+						}
 					});
 				std::vector<uint8_t> bytes(static_cast<size_t>(size) * size * bytesPerTexel);
 				const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
@@ -157,19 +170,10 @@ namespace zen::test
 				return bytes;
 			}
 
-			/** シミュレーション出力(定常 kOutputSteadyAccess)を CopySrc へ遷移して mip 0 を読み戻し、状態を戻す。 */
+			/** シミュレーション出力(定常 kOutputSteadyAccess)の mip 0 を読み戻す(状態は読み戻し後に元へ戻る)。 */
 			[[nodiscard]] std::vector<uint8_t> ReadbackSteady(const rhi::TextureHandle texture, const uint32_t size, const uint32_t bytesPerTexel)
 			{
-				SubmitAndWait([&](rhi::CommandContext& context)
-					{
-						context.TextureLayoutBarrier({ .texture = texture, .before = OceanSimulation::kOutputSteadyAccess, .after = rhi::PipelineAccess::CopySrc });
-					});
-				std::vector<uint8_t> bytes{ Readback(texture, size, bytesPerTexel) };
-				SubmitAndWait([&](rhi::CommandContext& context)
-					{
-						context.TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::CopySrc, .after = OceanSimulation::kOutputSteadyAccess });
-					});
-				return bytes;
+				return Readback(texture, size, bytesPerTexel, OceanSimulation::kOutputSteadyAccess);
 			}
 
 			/** 1 フレームぶんのシミュレーション(FFT → Finalize → foam)を回す。 */

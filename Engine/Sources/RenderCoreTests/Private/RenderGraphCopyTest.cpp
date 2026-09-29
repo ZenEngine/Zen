@@ -76,13 +76,21 @@ namespace zen::test
 				return tex;
 			}
 
-			/** 全域をリードバックして RGBA 配列で返す(CopySrc レイアウト前提)。 */
-			[[nodiscard]] std::vector<uint8_t> Readback(rhi::TextureHandle tex)
+			/**
+			* 全域をリードバックして RGBA 配列で返す。current が CopySrc 以外なら、コピーと同じコマンドリストで
+			* CopySrc へ遷移する(遷移だけの独立提出は D3D12 警告 1356 = バリアだけの ExecuteCommandLists になる)。
+			*/
+			[[nodiscard]] std::vector<uint8_t> Readback(rhi::TextureHandle tex,
+				rhi::PipelineAccess current = rhi::PipelineAccess::CopySrc)
 			{
 				const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(tex, 0) };
 				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = layout.totalBytes,
 					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"CopyTestReadback" }) };
 				rhi::CommandContext* ctx{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+				if (current != rhi::PipelineAccess::CopySrc)
+				{
+					ctx->TextureLayoutBarrier({ .texture = tex, .before = current, .after = rhi::PipelineAccess::CopySrc });
+				}
 				ctx->CopyTextureToBuffer(readback, 0, tex, 0, 0);
 				rhi::CommandContext* contexts[]{ ctx };
 				_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
@@ -215,14 +223,8 @@ namespace zen::test
 			rhi::PipelineAccess::SrvPixel);
 		Uploads().Flush();
 
-		// SrvPixel → CopySrc へ遷移してから読む。
-		{
-			rhi::CommandContext* ctx{ Device().AcquireContext(rhi::CommandQueueType::Graphics) };
-			ctx->TextureLayoutBarrier({ .texture = tex, .before = rhi::PipelineAccess::SrvPixel, .after = rhi::PipelineAccess::CopySrc });
-			rhi::CommandContext* contexts[]{ ctx };
-			Device().WaitCpu(Device().GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
-		}
-		const std::vector<uint8_t> image{ Readback(tex) };
+		// アップロードの最終状態 SrvPixel から読む(CopySrc への遷移は Readback がコピーと同じリストで行う)。
+		const std::vector<uint8_t> image{ Readback(tex, rhi::PipelineAccess::SrvPixel) };
 		ExpectPixel(image, 2, 3, kRed);
 		ExpectPixel(image, 4, 4, kRed);
 		ExpectPixel(image, 1, 3, kBlue);

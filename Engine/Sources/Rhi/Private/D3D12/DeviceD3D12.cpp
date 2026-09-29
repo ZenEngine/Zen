@@ -27,9 +27,8 @@
 
 // tracy::CreateD3D12Context 等は RhiGpuProfiling.h が TracyD3D12.hpp を警告抑制付きで include 済み。
 
-extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = 619; }
-// AgilitySDK.sharpmake.csのAgilitySDKProject.D3D12SDKPathと一致させること。
-extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
+// Agility SDK の宣言(D3D12SDKVersion/D3D12SDKPath)は EXE 側の ZEN_IMPLEMENT_APPLICATION が持つ
+// (ローダーは EXE のエクスポートしか見ない。ModuleManager.h)。
 
 namespace zen::rhi
 {
@@ -187,6 +186,22 @@ namespace zen::rhi
 			{
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, true);
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
+			}
+
+			// 正しさではなく性能ヒントの警告は保存しない(= DrainValidationMessages でテスト失敗にならず、ログも埋めない)。
+			// - 1356 NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS: バリアだけのコマンドリストへの最適化ヒント。
+			//   RenderGraph のエピローグは通常は最後のグラフィックスのコマンドリスト末尾に入る(RenderGraph::Execute)が、
+			//   末尾が async compute のグラフだけは、コンピュート完了を待ってからの独立提出になる(最後のグラフィックスを
+			//   待たせると重なりが消え、コンピュートキューでは描画系レイアウトへ遷移できない)ので、設計上ここで出る。
+			//   テストやツールの「遷移だけの提出」は、この除外に頼らずコピー等と同じリストへ入れること。
+			TRefCountPtr<ID3D12InfoQueue> filterQueue{};
+			if (SUCCEEDED(d3d12Device->QueryInterface(filterQueue.GetInitAddress())))
+			{
+				D3D12_MESSAGE_ID deniedIds[]{ D3D12_MESSAGE_ID_NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS };
+				D3D12_INFO_QUEUE_FILTER filter{};
+				filter.DenyList.NumIDs = static_cast<UINT>(std::size(deniedIds));
+				filter.DenyList.pIDList = deniedIds;
+				filterQueue->AddStorageFilterEntries(&filter);
 			}
 
 			// 警告以上をstderrにも流す(OutputDebugStringはデバッグレイヤー自身が行う)。
@@ -3099,7 +3114,45 @@ namespace zen::rhi
 	// デバイス生成
 	//----------------------------------------------------------------------
 
+	static std::unique_ptr<Device> CreateDeviceD3D12(const DeviceDesc& desc);
+
+	namespace
+	{
+		/**
+		* 環境変数 ZEN_REQUIRE_GPU=1 のとき「デバイスが作れない」を失敗として扱う。
+		* GPU テストは無 GPU 環境(CI)向けにデバイス生成失敗で SKIP するので、GPU のある検証機でも配置やドライバが
+		* 壊れると黙って全部 SKIP = 緑になる。検証機(Verify.ps1 が既定で立てる)ではここで理由付きで止める。
+		*/
+		[[nodiscard]] bool IsGpuRequired() noexcept
+		{
+			wchar_t value[8]{};
+			const DWORD length{ ::GetEnvironmentVariableW(L"ZEN_REQUIRE_GPU", value, static_cast<DWORD>(std::size(value))) };
+			return length == 1 && value[0] == L'1';
+		}
+	}
+
 	std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc)
+	{
+		std::unique_ptr<Device> device{ CreateDeviceD3D12(desc) };
+		if (!device && IsGpuRequired())
+		{
+			// よくある原因は exe 隣の Agility SDK(D3D12\D3D12Core.dll)の欠落: EXE が D3D12SDKVersion を宣言していると
+			// inbox へフォールバックせずデバイス生成が失敗する(ModuleManager.h の ZEN_IMPLEMENT_D3D12_AGILITY_EXPORTS)。
+			wchar_t exePath[MAX_PATH]{};
+			const DWORD exeLength{ ::GetModuleFileNameW(nullptr, exePath, MAX_PATH) };
+			std::wstring agilityPath{ exePath, exeLength };
+			agilityPath.erase(agilityPath.find_last_of(L'\\') + 1);
+			agilityPath += L"D3D12\\D3D12Core.dll";
+			const bool agilityPresent{ ::GetFileAttributesW(agilityPath.c_str()) != INVALID_FILE_ATTRIBUTES };
+			ZEN_CHECK_MSG(device != nullptr,
+				u8"ZEN_REQUIRE_GPU=1 なのに RHI デバイスを作れない(exe 隣の D3D12\\D3D12Core.dll: %s)。"
+				u8"Agility SDK の配置・GPU ドライバ・機能フロア(SM6.6/EnhancedBarriers/MeshShader)を確認すること。",
+				reinterpret_cast<const char*>(agilityPresent ? u8"あり" : u8"なし"));
+		}
+		return device;
+	}
+
+	static std::unique_ptr<Device> CreateDeviceD3D12(const DeviceDesc& desc)
 	{
 		// GPUプロファイラのバックエンドは呼び出し側(EngineLoop)が --attachPIX 等のコマンドラインから決めてdescで渡す。
 		// ここで行うのはPIX固有の起動時検出だけ:
