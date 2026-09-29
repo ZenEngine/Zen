@@ -721,22 +721,29 @@ namespace zen
 			});
 		}
 		_sunGridSliceCursor += sliceCount;
+		bool completedThisFrame{ false };
 		if (_sunGridSliceCursor >= kSunGridResolutionZ)
 		{
 			_sunGridSliceCursor = 0;
 			_sunGridWriteIndex = 1 - write;
 			_sunGridReadValid = true;
+			completedThisFrame = true;
 		}
 		// メイン/影の NDF 読み側(EnsureNdf が完成予定を織り込んで決めた世代)。
 		fc.clouds.ndfAIndex = _ndfASrv[_ndfRead];
 		fc.clouds.ndfBIndex = _ndfBSrv[_ndfRead];
 
-		// 読み出し側(直前に完成したバッファ)。書き込み側とは別テクスチャなので同一グラフ内で安全。
+		// 読み出し側(直前に完成したバッファ)。通常は書き込み側と別テクスチャ。
+		// ただし今フレームで完成した場合は read == write(いま UAV で書いたテクスチャ)。これを別名で import し直すと
+		// グラフ上は別リソースになり UAV→SRV のバリアが出ない(描画が UNORDERED_ACCESS レイアウトのまま SRV で読む =
+		// GPU 検証エラー)。同じ RG ハンドルを使い、書き込みパス→raymarch の依存と遷移をグラフに任せる。
 		if (_sunGridReadValid)
 		{
 			const uint32_t read{ 1 - _sunGridWriteIndex };
-			outReadGrid = graph.ImportTexture(read == 0 ? u8"CloudSunGrid0" : u8"CloudSunGrid1", _sunGrid[read],
-				_device.GetTextureDesc(_sunGrid[read]), rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
+			outReadGrid = completedThisFrame
+				? writeGrid
+				: graph.ImportTexture(read == 0 ? u8"CloudSunGrid0" : u8"CloudSunGrid1", _sunGrid[read],
+					_device.GetTextureDesc(_sunGrid[read]), rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
 			fc.clouds.sunGridIndex = _sunGridSrv[read];
 			fc.clouds.sunGridValid = 1;
 			fc.clouds.sunGridOriginKm = _sunGridOriginKm[read];
