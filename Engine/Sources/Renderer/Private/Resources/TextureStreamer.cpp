@@ -852,6 +852,10 @@ namespace zen
 				break;
 			case StreamInResult::ReadFailed:
 				// 以後この mip より細かくは読まない(見積もりも求めない)。この mip を要る要求は明示的に失敗。
+				// 目標が粗い側へ緩むので、黙っていると「要求を満たした」ように見える(自動検証が見逃す)。必ず警告する。
+				ZEN_LOG(LogTextureStreaming, Warning,
+					u8"テクスチャ(srv {Srv})の mip {Mip} を読めません(取り出し口の失敗か、大きさが cooked の規約と違う)。以後この mip より細かくは読みません",
+					entry.srvIndex, mip);
 				entry.loadableTop = static_cast<uint8_t>(mip + 1);
 				FailRequests(entry, mip, TextureResidencyFailure::ReadFailed);
 				break;

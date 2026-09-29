@@ -60,10 +60,11 @@ function Test-Scenario($scenario)
 		if ([string]::IsNullOrWhiteSpace($rule.reason)) { $errors.Add("allowedWarnings の reason が空: $($rule.pattern)") }
 		try { [void][regex]::new([string]$rule.pattern) } catch { $errors.Add("allowedWarnings の pattern が正規表現として不正: $($rule.pattern)") }
 	}
-	# CVar は "名前=値"(値は空でない)だけ。照会や形式違いは Entry でも警告になるが、起動前に弾く。
+	# CVar は "名前=値"(値は空でない・空白を含まない)だけ。コンソールは空白で区切るので値に空白は入らない。
+	# 空白があると --cvars の引数がそこで切れて後ろの CVar が黙って落ちる。照会や形式違いは Entry でも警告になるが、起動前に弾く。
 	$allCvars = @(ConvertTo-StringArray $scenario.cvars)
 	foreach ($captureName in $captureNames) { $allCvars += @(ConvertTo-StringArray $scenario.captures.$captureName.cvars) }
-	foreach ($cvar in $allCvars) { if ($cvar -notmatch '^[^=,"\s]+=[^,"]+$') { $errors.Add("CVar の形式が違う(名前=値): $cvar") } }
+	foreach ($cvar in $allCvars) { if ($cvar -notmatch '^[^=,"\s]+=[^,"\s]+$') { $errors.Add("CVar の形式が違う(名前=値。空白不可): '$cvar'") } }
 	foreach ($check in @($scenario.checks))
 	{
 		if ($knownCheckTypes -notcontains $check.type) { $errors.Add("未知の検査: $($check.type)"); continue }
@@ -132,7 +133,7 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 	$settle = [int](Get-OrDefault $scenario.settleFrames 30)
 	$maxWait = [int](Get-OrDefault $scenario.maxWaitFrames 1800)
 	$arguments = "--unattended --noeditorlink --project=`"$projectDir`" --level=$($scenario.level)" +
-		" --cvars=$($cvars -join ',')" +
+		" --cvars=`"$($cvars -join ',')`"" +
 		$(if ($setup.Count -gt 0) { " --exec-at=`"1:$($setup -join ';')`"" } else { '' }) +
 		" --screenshot-frame=$frame --screenshot-settle-frames=$settle --screenshot-max-wait=$maxWait" +
 		" --screenshot-name=$shotName --exit-frame=$($frame + $maxWait + 60)"
