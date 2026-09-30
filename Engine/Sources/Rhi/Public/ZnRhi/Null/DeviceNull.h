@@ -122,6 +122,18 @@ namespace zen::rhi
 		[[nodiscard]] DescriptorIndex GetUavIndex(TextureHandle handle, const TextureViewDesc&) const { return _textures.Get(handle).uavIndex; }
 		[[nodiscard]] DescriptorIndex GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
 		[[nodiscard]] DescriptorIndex GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
+		/** 範囲 SRV(Null は GPU を持たないので検証だけして 0 を返す。D3D12 版と同じ制約)。 */
+		[[nodiscard]] DescriptorIndex CreateBufferRangeSrv(BufferHandle handle, uint64_t offsetBytes, uint64_t sizeBytes) const
+		{
+			const uint64_t bufferSize{ _buffers.Get(handle).desc.sizeInBytes };
+			if ((offsetBytes % 16u) != 0 || (sizeBytes % 4u) != 0 || sizeBytes == 0 || sizeBytes / 4u > (1ull << 27)
+				|| offsetBytes + sizeBytes > bufferSize)
+			{
+				return InvalidBindlessIndex;
+			}
+			return 0;
+		}
+		void ReleaseBufferRangeSrv(DescriptorIndex) const {}
 
 		[[nodiscard]] GpuVirtualAddress GetGpuAddress(BufferHandle handle, uint64_t offsetBytes = 0) const { return _buffers.Get(handle).gpuAddress + offsetBytes; }
 		[[nodiscard]] void* GetMappedAddress(BufferHandle handle) const { return _buffers.Get(handle).mappedAddress; }

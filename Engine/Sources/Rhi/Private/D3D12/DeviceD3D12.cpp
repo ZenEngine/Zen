@@ -2384,6 +2384,43 @@ namespace zen::rhi
 		return handle;
 	}
 
+	DescriptorIndex DeviceD3D12::CreateBufferRangeSrv(const BufferHandle handle, const uint64_t offsetBytes, const uint64_t sizeBytes)
+	{
+		AssertResourceOwnerThread();
+		const BufferSlotD3D12& slot{ _buffers.Get(handle) };
+		constexpr uint64_t kMaxRawElements{ 1ull << 27 }; // D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP
+		if (!EnumContainsFlags(slot.desc.usage, BufferUsage::ShaderResource) || (offsetBytes % 16u) != 0 || (sizeBytes % 4u) != 0
+			|| sizeBytes == 0 || sizeBytes / 4u > kMaxRawElements || offsetBytes + sizeBytes > slot.desc.sizeInBytes)
+		{
+			return InvalidBindlessIndex;
+		}
+		const D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
+		{
+			.Format = DXGI_FORMAT_R32_TYPELESS,
+			.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+			.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+			.Buffer =
+			{
+				.FirstElement = offsetBytes / 4u,
+				.NumElements = static_cast<UINT>(sizeBytes / 4u),
+				.StructureByteStride = 0,
+				.Flags = D3D12_BUFFER_SRV_FLAG_RAW
+			}
+		};
+		const DescriptorIndex index{ _bindlessResources.AllocateIndex() };
+		_device->CreateShaderResourceView(slot.resource.Get(), &srvDesc, _bindlessResources.GetCpuHandle(index));
+		return index;
+	}
+
+	void DeviceD3D12::ReleaseBufferRangeSrv(const DescriptorIndex index)
+	{
+		AssertResourceOwnerThread();
+		if (index != InvalidBindlessIndex)
+		{
+			DeferBindlessIndex(index);
+		}
+	}
+
 	void DeviceD3D12::DestroyBuffer(BufferHandle handle)
 	{
 		AssertResourceOwnerThread();

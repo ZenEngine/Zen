@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnAsset/AssetTypeNames.h> // 正典型名 / 導出 ID
+#include <ZnAsset/AssetFile.h>      // BulkChunkRef(ページ本体の CAS チャンク参照)
 #include <ZnAsset/ProductBlob.h>
 #include <ZnMeshCook/CollisionPolicy.h> // CollisionDefaultPolicy / kMeshProductFlag*(Collision.md)
 #include <ZnCore/Math/Vector3.h>
@@ -8,6 +9,7 @@
 #include <ZnMesh/MeshTypes.h> // MeshValidationIssue(cook 入口の診断)
 #include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace zen
@@ -137,6 +139,24 @@ namespace zen
 	[[nodiscard]] MeshletDagMetrics ComputeMeshletDagMetrics(const RenderMeshData& mesh);
 
 	/**
+	* DAG の分割グループ 1 つ(cook 専用。書き出さない。Docs/Design/MeshStreaming.md §3)。
+	* members = まとめて簡約したクラスタ(この段のクラスタ)、generated = 簡約・再クラスタ化してできた 1 段粗いクラスタ
+	* (= members の parent* と generated の lod* は同じ誤差球)。簡約が進まず親を作れなかったグループは記録しない
+	* (その members は根クラスタ = parentError が FLT_MAX)。
+	*/
+	struct MeshletDagGroup final
+	{
+		uint32_t level{ 0 };               // members の段(LOD0 のクラスタをまとめたグループ = 0)
+		std::vector<uint32_t> members{};   // meshlets[] の index
+		std::vector<uint32_t> generated{}; // meshlets[] の index(members の親)
+		float error{ 0.0f };               // generated の lodError(= members の parentError)
+		float center[3]{ 0.0f, 0.0f, 0.0f };
+		float radius{ 0.0f };
+	};
+	/** meshletGroup / meshletChildGroup の「無い」。 */
+	inline constexpr uint32_t kNoMeshletDagGroup{ 0xFFFFFFFFu };
+
+	/**
 	* クラスタ LOD DAG のカル専用データ(48B・meshlets[] と同 index の並列配列)。**凍結契約の
 	* StaticMeshMeshlet(32B) とは別に持つ**ことで、cook 済み resolve DXIL(32B レイアウトを読む)を
 	* 壊さずに DAG 情報を足せる(resolve/raster はこの配列を読まない)。
@@ -172,6 +192,45 @@ namespace zen
 	// GPU セクションへ memcpy 1:1(meshlet バッファの cull-info 区画)。
 	static_assert(sizeof(MeshletCullInfo) == 48);
 
+	//--- メッシュのページストリーミング(Docs/Design/MeshStreaming.md §4)---
+	/** ページの最大バイト数(= ページプールのスロットの大きさ)。 */
+	inline constexpr uint32_t kMeshStreamingPageBytes{ 64u * 1024u };
+	/** 根の予算の既定(根ブロックのクラスタデータ部の上限。ヘッダ・カリング情報は数えない)。 */
+	inline constexpr uint32_t kMeshStreamingDefaultRootBudgetBytes{ 64u * 1024u };
+	/** ページ番号の「無い」(根にある / 子が無い)。MeshletCullInfo の _pad0 / _pad1 に入る。 */
+	inline constexpr uint32_t kMeshStreamingNoPage{ 0xFFFFFFFFu };
+	/** ストリーミングヘッダ(根ブロック内・16 B)の flags: bit0 = ページ化メッシュ。 */
+	inline constexpr uint32_t kMeshStreamingHeaderFlagPaged{ 1u << 0 };
+
+	/** ページ 1 つの表(product の payload に載る)。 */
+	ZNSTRUCT(Product)
+	struct MeshStreamingPage final
+	{
+		ZNPROPERTY(Field = 1) uint32_t dataOffset{ 0 };       // ページ本体(全ページ連結)の中の byte 位置(16 B 境界)
+		ZNPROPERTY(Field = 2) uint32_t dataSize{ 0 };         // byte 数(<= kMeshStreamingPageBytes)
+		ZNPROPERTY(Field = 3) uint32_t firstCluster{ 0 };     // このページのクラスタ(クラスタ番号は連続)
+		ZNPROPERTY(Field = 4) uint32_t clusterCount{ 0 };
+		ZNPROPERTY(Field = 5) uint32_t vertexRefCount{ 0 };   // 頂点参照 u32 の数(ページ先頭から)
+		ZNPROPERTY(Field = 6) uint32_t triangleCount{ 0 };    // 三角形 u32 の数(頂点参照の直後)
+		ZNPROPERTY(Field = 7) uint32_t vertexDataOffset{ 0 }; // ページ先頭から頂点(16 B)の区画までの byte 数(16 B 境界)
+		ZNPROPERTY(Field = 8) uint32_t vertexCount{ 0 };
+		ZNPROPERTY(Field = 9) uint32_t firstDependency{ 0 };  // dependencies の範囲(このページが常駐するのに要る、より粗いページ)
+		ZNPROPERTY(Field = 10) uint32_t dependencyCount{ 0 };
+	};
+
+	/** 根ブロック内の区画の位置(byte。根ブロックの先頭から)。 */
+	ZNSTRUCT(Product)
+	struct MeshStreamingRootLayout final
+	{
+		ZNPROPERTY(Field = 1) uint32_t meshletViewOffset{ 0 };  // クラスタヘッダの先頭(= メッシュレット SRV の先頭。32)
+		ZNPROPERTY(Field = 2) uint32_t lodsOffset{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t cullInfoOffset{ 0 };
+		ZNPROPERTY(Field = 4) uint32_t streamHeaderOffset{ 0 };
+		ZNPROPERTY(Field = 5) uint32_t clusterDataOffset{ 0 };  // 根の集合のクラスタデータ(頂点参照 → 三角形)
+		ZNPROPERTY(Field = 6) uint32_t vertexDataOffset{ 0 };   // 根の集合の頂点(16 B 境界)
+		ZNPROPERTY(Field = 7) uint32_t vertexCount{ 0 };
+	};
+
 	/** ランタイム描画に必要な最小メッシュ(MeshDescriptor を flatten したもの)。 */
 	struct RenderMeshData final
 	{
@@ -192,6 +251,14 @@ namespace zen
 		std::vector<MeshletCullInfo> meshletCullInfo;
 		// 植生頂点ストリーム(vertices と同 index。空 = 植生でない)。BuildMeshlets(aggregateGeometry) が生成。
 		std::vector<FoliageVertexData> foliageVertices;
+		// DAG のグループ構造(**cook 専用**。書き出さない。ページ化の入力 = MeshStreaming.md §4)。BuildMeshlets が生成。
+		// meshletGroup[m] = m が members に居る分割グループ(kNoMeshletDagGroup = 根クラスタ)、
+		// meshletChildGroup[m] = m を generated に持つグループ(kNoMeshletDagGroup = LOD0)。どちらも meshlets と同じ長さ。
+		std::vector<MeshletDagGroup> dagGroups;
+		std::vector<uint32_t> meshletGroup;
+		std::vector<uint32_t> meshletChildGroup;
+		// meshletSubMesh[m] = m を作ったサブメッシュの番号(subMeshes の index。materialSlot は重複しうるので別に持つ)。
+		std::vector<uint32_t> meshletSubMesh;
 
 		// slot 順の既定マテリアル(cook 引数由来=C# StaticMeshAsset.Materials の永続順。index=materialSlot)。
 		std::vector<Guid> defaultMaterials;
@@ -220,6 +287,29 @@ namespace zen
 	* ContentHash ではない(ChunkId=ContentHash が入ったらそちらへ寄せる)。
 	*/
 	[[nodiscard]] uint64_t ComputeCollisionHash(const RenderMeshData& mesh) noexcept;
+
+	/**
+	* ページ化メッシュの view(MeshStreaming.md §4.7)。paged == false なら中身は空。
+	* 根ブロックと代用形状は描画グループ(GPU に置いたら CPU は解放してよい)。ページ本体は読まない(ストリーマが範囲で読む)。
+	*/
+	struct MeshStreamingView final
+	{
+		bool paged{ false };
+		Span<const std::byte> rootBlock{};
+		MeshStreamingRootLayout root{};
+		Span<const MeshStreamingPage> pages{};
+		Span<const uint32_t> dependencies{};
+		Span<const uint32_t> fallbackIndices{};            // 頂点 SRV(根ブロックの先頭)から数えた頂点番号
+		Span<const StaticMeshSubMesh> fallbackRanges{};    // 代用形状の submesh 範囲(subMeshes と同じ番号・並び)
+		uint32_t clusterCount{ 0 };
+		uint32_t rootClusterCount{ 0 };
+		uint32_t fallbackVertexCount{ 0 };
+		uint64_t pageDataSize{ 0 };                        // ページ本体(全ページ連結)の byte 数
+		Vector3f positionBias{ 0.0f, 0.0f, 0.0f };         // 頂点の量子化(根ブロックの頂点ヘッダと同じ値)
+		float positionStep{ 0.0f };
+		uint32_t lod0VertexCount{ 0 };                     // 統計用(元メッシュの頂点数・三角形数)
+		uint32_t lod0TriangleCount{ 0 };
+	};
 
 	/**
 	* RenderMeshData と同形の**非所有 view**。ランタイムのロード経路(LoadedRenderMesh)は
@@ -257,6 +347,8 @@ namespace zen
 		* bounds・subMeshes・既定マテリアル・物理だけ有効。ブリッジは GPU 化しない)。
 		*/
 		bool hasRenderData{ true };
+		/** ページ化メッシュ(paged のとき vertices/indices/meshlet 群は空で、描画は streaming を使う)。 */
+		MeshStreamingView streaming{};
 	};
 
 	/** bulk チャンクの行番号(WriteMeshAssetFile が焼く順。LoadedRenderMesh::bulk の添字と同じ)。 */
@@ -272,11 +364,15 @@ namespace zen
 		inline constexpr uint32_t kComplexIndices{ 7 };
 		inline constexpr uint32_t kFoliage{ 8 };
 		inline constexpr uint32_t kCollisionHullPoints{ 9 };
-		inline constexpr uint32_t kCount{ 10 };
-		/** レンダー CPU グループ(GPU 化後に evict 可)。 */
+		// ページ化メッシュ(MeshStreaming.md §4.7)。根ブロックと代用形状はロード時に読み、ページ本体は読まない。
+		inline constexpr uint32_t kStreamingRoot{ 10 };
+		inline constexpr uint32_t kStreamingFallbackIndices{ 11 };
+		inline constexpr uint32_t kStreamingPages{ 12 };
+		inline constexpr uint32_t kCount{ 13 };
+		/** レンダー CPU グループ(GPU 化後に evict 可)。ページ本体は CPU に載らないので含めない。 */
 		[[nodiscard]] constexpr bool IsRenderChunk(uint32_t index) noexcept
 		{
-			return index <= kMeshletCullInfo || index == kFoliage;
+			return index <= kMeshletCullInfo || index == kFoliage || index == kStreamingRoot || index == kStreamingFallbackIndices;
 		}
 		/** 物理グループ(描画と独立に常駐/解放。Collision.md §3-2)。 */
 		[[nodiscard]] constexpr bool IsPhysicsChunk(uint32_t index) noexcept
@@ -298,6 +394,8 @@ namespace zen
 		ProductStorage payloadBlob;                      // ZPRB(メタ span の実体。所有=view の裏付け)
 		std::array<std::vector<std::byte>, mesh_bulk::kCount> bulk{};
 		RenderMeshView view{};
+		/** ページ本体の CAS チャンク参照(ページ化メッシュのみ。ストリーマの読み出し元 = アセットの path と組で使う)。 */
+		BulkChunkRef pageChunk{};
 		bool renderResident{ false };  // 描画グループが常駐しているか(strip 済み product は常に false)
 		bool physicsResident{ false }; // 物理グループが常駐しているか
 
@@ -396,6 +494,24 @@ namespace zen
 		* 0 = 不明(UV 退化等)。空 = この版より古い/算出しない書き出し(見積もりは近似へフォールバック)。
 		*/
 		ZNPROPERTY(Field = 38) ProductSpan<float> subMeshUvDensity{};
+
+		//--- ページ化メッシュ(productFlags の kMeshProductFlagPaged。MeshStreaming.md §4.7)---
+		// LOD0 の頂点/index/メッシュレット群(Field 1/2/12..21)は 0 で、描画はこれらを使う。bulk は全部 CAS。
+		ZNPROPERTY(Field = 39) ProductSpan<MeshStreamingPage> streamingPages{};
+		ZNPROPERTY(Field = 40) ProductSpan<uint32_t> streamingDependencies{};
+		ZNPROPERTY(Field = 41) ProductSpan<StaticMeshSubMesh> streamingFallbackRanges{};
+		ZNPROPERTY(Field = 42) MeshStreamingRootLayout streamingRoot{};
+		ZNPROPERTY(Field = 43) uint32_t streamingClusterCount{ 0 };
+		ZNPROPERTY(Field = 44) uint32_t streamingRootClusterCount{ 0 };
+		ZNPROPERTY(Field = 45) uint32_t streamingFallbackVertexCount{ 0 };
+		ZNPROPERTY(Field = 46) uint32_t streamingFallbackIndexCount{ 0 };
+		ZNPROPERTY(Field = 47) Vector3f streamingPositionBias{};
+		ZNPROPERTY(Field = 48) float streamingPositionStep{ 0.0f };
+		ZNPROPERTY(Field = 49) uint32_t streamingRootChunk{ 0 };          // BulkIndex 行番号(=10)
+		ZNPROPERTY(Field = 50) uint32_t streamingFallbackIndexChunk{ 0 }; // (=11)
+		ZNPROPERTY(Field = 51) uint32_t streamingPageChunk{ 0 };          // (=12)
+		ZNPROPERTY(Field = 52) uint32_t streamingLod0VertexCount{ 0 };    // 統計用(元メッシュ)
+		ZNPROPERTY(Field = 53) uint32_t streamingLod0TriangleCount{ 0 };
 	};
 
 	/**
@@ -483,6 +599,14 @@ namespace zen
 		* productFlags に kMeshProductFlagNoRenderData を立てる。bounds/subMeshes/既定マテリアル/物理は残す。
 		*/
 		bool stripRenderData{ false };
+		/**
+		* ページ化してよいか(条件を満たすメッシュだけページ化される。MeshStreaming.md §4.1)。
+		* 既定は false: 実行時のストリーミング(S4〜S6)が入るまでは cook がページ化 product を出さない(描けないため)。
+		*/
+		bool enableStreaming{ false };
+		uint32_t streamingRootBudgetBytes{ kMeshStreamingDefaultRootBudgetBytes };
+		/** 失敗の理由(非 null なら書く)。 */
+		std::string* outError{ nullptr };
 	};
 
 	/** RenderMeshData を .znasset へ書く(meta=Payload, 頂点/index=Bulk チャンク)。 */

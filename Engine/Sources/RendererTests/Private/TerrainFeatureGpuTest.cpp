@@ -12,7 +12,7 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Strings/String.h>
-#include "Features/MeshVertexPack.h"
+#include <ZnMeshCook/MeshVertexPack.h>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <array>

@@ -408,6 +408,16 @@ namespace zen::rhi
 		[[nodiscard]] DescriptorIndex GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
 		[[nodiscard]] DescriptorIndex GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
 
+		/**
+		* バッファの**一部範囲**の raw SRV(ByteAddressBuffer)を作り、bindless index を返す。シェーダから見た offset 0 が
+		* バッファの offsetBytes になる(共有プールの中の区画を、単独のバッファと同じ読み方で渡す用。MeshStreaming.md §5.1)。
+		* 制約(D3D12 の raw ビュー): offsetBytes は 16 の倍数、sizeBytes は 4 の倍数で 4 × 2^27 byte 以下、範囲はバッファ内、
+		* バッファは ShaderResource usage。満たさなければ InvalidBindlessIndex(作らない)。
+		* 寿命は呼び出し側が持つ: ReleaseBufferRangeSrv で返す(GPU が読み終えるフェンスの後に再利用される)。バッファより先に返すこと。
+		*/
+		[[nodiscard]] DescriptorIndex CreateBufferRangeSrv(BufferHandle handle, uint64_t offsetBytes, uint64_t sizeBytes);
+		void ReleaseBufferRangeSrv(DescriptorIndex index);
+
 		/** バッファの GPU 仮想アドレス。offsetBytes はバッファ内サブアロケーション(リング/ブロック割り当て)の先頭指定用。 */
 		[[nodiscard]] GpuVirtualAddress GetGpuAddress(BufferHandle handle, uint64_t offsetBytes = 0) const
 		{

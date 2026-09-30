@@ -1,7 +1,7 @@
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/RenderMeshSystem.h>
-#include "MeshVertexPack.h" // kPackedMeshVertexHeaderBytes(量子化頂点バッファのヘッダ)
+#include <ZnMeshCook/MeshVertexPack.h> // kPackedMeshVertexHeaderBytes(量子化頂点バッファのヘッダ)
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>

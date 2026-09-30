@@ -12,7 +12,7 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Quaternion.h>
-#include "MeshVertexPack.h" // ComputeMeshVertexQuantization / WriteMeshVertexHeader
+#include <ZnMeshCook/MeshVertexPack.h> // ComputeMeshVertexQuantization / WriteMeshVertexHeader
 #include "TerrainSurfacePool.h"
 #include <algorithm>
 #include <cmath>

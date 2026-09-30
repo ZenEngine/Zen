@@ -15,7 +15,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cstdint>
 #include <vector>
 
-// クラスタ LOD DAG(Nanite 型)。クラスタ(メッシュレット)をグループ化 → グループ外部境界を固定して
+// クラスタ LOD DAG。クラスタ(メッシュレット)をグループ化 → グループ外部境界を固定して
 // 簡約 → 再クラスタ化、を再帰し、各クラスタに「自分のグループの誤差球」と「親グループの誤差球」を
 // 焼く(並列配列 meshletCullInfo。ランタイムが per-cluster に cut を選ぶ)。
 //
@@ -123,7 +123,7 @@ namespace zen
 			out.reserve(static_cast<size_t>(local.triangle_count) * 3);
 			for (uint32_t t = 0; t < local.triangle_count; ++t)
 			{
-				for (int c = 0; c < 3; ++c)
+				for (uint32_t c = 0; c < 3; ++c)
 				{
 					const unsigned char localVertex{ localTriangles[local.triangle_offset + static_cast<size_t>(t) * 3 + c] };
 					out.push_back(localVertices[local.vertex_offset + localVertex]);
@@ -250,7 +250,7 @@ namespace zen
 		// 重複頂点を同一視する canonical index(呼び出し側がメッシュ毎に 1 回計算)。グルーピングの隣接判定と
 		// 境界ロックの両方に使う: index ベースの隣接だと UV シームで複製された頂点が「共有なし」になり、
 		// 連続サーフェスが DAG 上で分断される(Bevy 0.15/0.16 の教訓 = 位置のみでグルーピング)。
-		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel,
+		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel, const uint32_t memberLevel,
 			const uint32_t materialSlot, const std::vector<unsigned char>& crossSubmeshLock,
 			std::vector<unsigned int>& positionRemap,
 			const float simplifyMaxError, const MeshletBuildOptions& options, bool& outAnyProgress)
@@ -416,6 +416,22 @@ namespace zen
 					info.parentRadius = groupBounds.radius;
 					info.parentError = groupError;
 				}
+				// グループ構造を記録(ページ化の入力。members と generated は同じ面を覆う)。
+				MeshletDagGroup record{};
+				record.level = memberLevel;
+				record.members = childMeshlets;
+				record.generated.reserve(newClusters.size());
+				for (const WorkCluster& cluster : newClusters)
+				{
+					record.generated.push_back(cluster.meshletIndex);
+				}
+				record.error = groupError;
+				record.center[0] = groupCenter[0];
+				record.center[1] = groupCenter[1];
+				record.center[2] = groupCenter[2];
+				record.radius = groupBounds.radius;
+				mesh.dagGroups.push_back(std::move(record));
+
 				nextLevel.insert(nextLevel.end(),
 					std::make_move_iterator(newClusters.begin()), std::make_move_iterator(newClusters.end()));
 				outAnyProgress = true;
@@ -436,6 +452,10 @@ namespace zen
 		mesh.meshletTriangles.clear();
 		mesh.meshletLods.clear();
 		mesh.meshletCullInfo.clear();
+		mesh.dagGroups.clear();
+		mesh.meshletGroup.clear();
+		mesh.meshletChildGroup.clear();
+		mesh.meshletSubMesh.clear();
 		if (mesh.vertices.empty() || mesh.indices.empty() || mesh.subMeshes.empty())
 		{
 			return;
@@ -457,6 +477,7 @@ namespace zen
 		{
 			submeshLevel0[s] = BuildAndEmit(mesh, submeshIndices[s], mesh.subMeshes[s].materialSlot,
 				nullptr, 0.0f, 0.0f);
+			mesh.meshletSubMesh.resize(mesh.meshlets.size(), static_cast<uint32_t>(s));
 		}
 		if (mesh.meshlets.empty())
 		{
@@ -485,12 +506,28 @@ namespace zen
 					break; // グループ化できない = 最粗(root)に到達
 				}
 				bool anyProgress{ false };
-				BuildDagLevel(mesh, currentLevel, mesh.subMeshes[s].materialSlot,
+				BuildDagLevel(mesh, currentLevel, level - 1, mesh.subMeshes[s].materialSlot,
 					crossSubmeshLock, positionRemap, simplifyMaxError, options, anyProgress);
+				mesh.meshletSubMesh.resize(mesh.meshlets.size(), static_cast<uint32_t>(s));
 				if (!anyProgress)
 				{
 					break;
 				}
+			}
+		}
+
+		// クラスタごとのグループ番号(members 側 / generated 側)。
+		mesh.meshletGroup.assign(mesh.meshlets.size(), kNoMeshletDagGroup);
+		mesh.meshletChildGroup.assign(mesh.meshlets.size(), kNoMeshletDagGroup);
+		for (uint32_t g = 0; g < static_cast<uint32_t>(mesh.dagGroups.size()); ++g)
+		{
+			for (const uint32_t member : mesh.dagGroups[g].members)
+			{
+				mesh.meshletGroup[member] = g;
+			}
+			for (const uint32_t generated : mesh.dagGroups[g].generated)
+			{
+				mesh.meshletChildGroup[generated] = g;
 			}
 		}
 
@@ -504,7 +541,7 @@ namespace zen
 			float hi[3]{ mesh.boundsMax.GetX(), mesh.boundsMax.GetY(), mesh.boundsMax.GetZ() };
 			for (const StaticMeshVertex& v : mesh.vertices)
 			{
-				for (int axis = 0; axis < 3; ++axis)
+				for (uint32_t axis = 0; axis < 3; ++axis)
 				{
 					lo[axis] = std::min(lo[axis], v.position[axis]);
 					hi[axis] = std::max(hi[axis], v.position[axis]);

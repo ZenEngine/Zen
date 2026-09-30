@@ -6,9 +6,11 @@
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/AssetTypeNames.h> // AssetTypeIds(正典型名から導出)
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <ZnCore/Modules/ModuleManager.h>
 
 #include <cstdint>
+#include <string>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -156,9 +158,18 @@ extern "C"
 		}
 
 		// cookFlags bit0 = 描画データを出さない(Server profile。Collision.md D3)。
-		const zen::MeshWriteOptions writeOptions{ .stripRenderData = (cookFlags & 0x1u) != 0 };
+		// ページ化(MeshStreaming.md §4)は条件を満たすメッシュだけ。前提が崩れたら書かずに失敗する(理由を stderr へ)。
+		std::string writeError{};
+		zen::MeshWriteOptions writeOptions{};
+		writeOptions.stripRenderData = (cookFlags & 0x1u) != 0;
+		writeOptions.outError = &writeError;
 		if (!zen::WriteMeshAssetFile(out8, guid, mesh, writeOptions))
 		{
+			if (!writeError.empty())
+			{
+				const std::u8string message{ u8"[MeshCookHost] ページ化に失敗: " + std::u8string{ writeError.begin(), writeError.end() } + u8"\n" };
+				zen::PlatformMisc::WriteToStdErr(message);
+			}
 			return 4;
 		}
 		return 0;

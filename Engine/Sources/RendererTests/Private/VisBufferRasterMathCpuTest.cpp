@@ -15,9 +15,10 @@
 
 #include <ZnCore/Math/Matrix44.h>
 
-#include "Features/MeshVertexPack.h" // C++ 側の頂点パック(PackMeshVertex/EncodeOctNormalSnorm16/FloatToHalf)
+#include <ZnMeshCook/MeshVertexPack.h> // C++ 側の頂点パック(PackMeshVertex/EncodeOctNormalSnorm16/FloatToHalf)
 #include <ZnCore/Math/Vector4.h>
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/MeshStreamingLayout.h> // ページ化メッシュの切り口の検査(MeshStreaming.md §5.4)
 
 #include <gtest/gtest.h>
 
@@ -27,6 +28,8 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -378,6 +381,13 @@ void TestDecodeHalf2(uint3 tid : SV_DispatchThreadID)
 {
     float2 uv = float2(f16tof32(gIo[0] & 0xFFFF), f16tof32(gIo[0] >> 16));
     gIo[1] = asuint(uv.x); gIo[2] = asuint(uv.y);
+}
+
+// EvaluateClusterCut: in [0]=selfErrorPx [1]=parentErrorPx [2]=isRoot [3]=threshold [4]=selfResident [5]=childResident。out [6]=結果ビット。
+[shader("compute")] [numthreads(1,1,1)]
+void TestEvaluateClusterCut(uint3 tid : SV_DispatchThreadID)
+{
+    gIo[6] = EvaluateClusterCut(asfloat(gIo[0]), asfloat(gIo[1]), gIo[2] != 0u, asfloat(gIo[3]), gIo[4] != 0u, gIo[5] != 0u);
 }
 
 // DecodeTangentFrame: in [0]=packed(16bit 接線フレーム), [1..3]=デコード済み法線。out [4..7]=tangent xyzw。
@@ -1034,6 +1044,215 @@ void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
 			EXPECT_NEAR(b[1], 0.50f, 2e-3f);
 			EXPECT_NEAR(b[2], 0.45f, 2e-3f);
 			EXPECT_NEAR(b[0] + b[1] + b[2], 1.0f, 1e-4f) << "重心の和が 1 でない";
+		}
+	}
+
+	namespace
+	{
+		// シェーダ側 kClusterCutDraw / kClusterCutRequest と同じビット。
+		constexpr uint32_t kClusterCutDrawBit{ 1u };
+		constexpr uint32_t kClusterCutRequestBit{ 2u };
+
+		uint32_t EvaluateClusterCutCpu(float selfPx, float parentPx, bool isRoot, float threshold, bool selfResident, bool childResident)
+		{
+			std::vector<uint32_t> io(7, 0);
+			io[0] = F2U(selfPx); io[1] = F2U(parentPx); io[2] = isRoot ? 1u : 0u; io[3] = F2U(threshold);
+			io[4] = selfResident ? 1u : 0u; io[5] = childResident ? 1u : 0u;
+			EXPECT_TRUE(SlangCpuKernels::Get().Run("TestEvaluateClusterCut", io)) << SlangCpuKernels::Get().Error();
+			return io[6];
+		}
+
+		// 起伏のある平面グリッド(1 サブメッシュ)。DAG が数段になる密度で使う。
+		RenderMeshData MakeStreamingGrid(const uint32_t cells)
+		{
+			RenderMeshData mesh{};
+			for (uint32_t z = 0; z <= cells; ++z)
+			{
+				for (uint32_t x = 0; x <= cells; ++x)
+				{
+					StaticMeshVertex v{};
+					v.position[0] = static_cast<float>(x);
+					v.position[1] = 2.0f * std::sin(static_cast<float>(x) * 0.5f) * std::cos(static_cast<float>(z) * 0.5f);
+					v.position[2] = static_cast<float>(z);
+					v.normal[1] = 1.0f;
+					mesh.vertices.push_back(v);
+				}
+			}
+			for (uint32_t z = 0; z < cells; ++z)
+			{
+				for (uint32_t x = 0; x < cells; ++x)
+				{
+					const uint32_t i00{ z * (cells + 1) + x }, i10{ i00 + 1 }, i01{ i00 + cells + 1 }, i11{ i01 + 1 };
+					mesh.indices.insert(mesh.indices.end(), { i00, i01, i10, i10, i01, i11 });
+				}
+			}
+			mesh.subMeshes.push_back(StaticMeshSubMesh{ .firstIndex = 0, .indexCount = static_cast<uint32_t>(mesh.indices.size()), .materialSlot = 0 });
+			mesh.boundsMin = Vector3f{ 0.0f, -2.0f, 0.0f };
+			mesh.boundsMax = Vector3f{ static_cast<float>(cells), 2.0f, static_cast<float>(cells) };
+			return mesh;
+		}
+	}
+
+	// 真理値表: 全部常駐なら従来の DAG cut と同じ。子が未常駐なら自分で止める。目標の切り口のクラスタが未常駐なら要求する。
+	TEST_F(MeshletCullMathCpuTest, EvaluateClusterCutFallsBackToResidentCoarserCluster)
+	{
+		const float t{ 1.0f };
+		// 全部常駐: self <= T && parent > T だけ描く。
+		EXPECT_EQ(EvaluateClusterCutCpu(0.5f, 2.0f, false, t, true, true), kClusterCutDrawBit);
+		EXPECT_EQ(EvaluateClusterCutCpu(2.0f, 4.0f, false, t, true, true), 0u);  // 粗すぎる = 子が描く
+		EXPECT_EQ(EvaluateClusterCutCpu(0.2f, 0.5f, false, t, true, true), 0u);  // 親で足りる
+		EXPECT_EQ(EvaluateClusterCutCpu(3.0f, 0.0f, true, t, true, true), 0u);   // 根でも粗すぎれば子が描く
+		// 子が未常駐: 粗すぎても自分で描く(要求は目標の切り口のクラスタが自分で出す)。
+		EXPECT_EQ(EvaluateClusterCutCpu(2.0f, 4.0f, false, t, true, false), kClusterCutDrawBit);
+		EXPECT_EQ(EvaluateClusterCutCpu(3.0f, 0.0f, true, t, true, false), kClusterCutDrawBit);
+		// 十分細かいなら子の常駐に関係なく描き、要求しない。
+		EXPECT_EQ(EvaluateClusterCutCpu(0.5f, 2.0f, false, t, true, false), kClusterCutDrawBit);
+		// 目標の切り口にあるが未常駐: 描かずに要求する(親が代わりに描く)。
+		EXPECT_EQ(EvaluateClusterCutCpu(0.5f, 2.0f, false, t, false, true), kClusterCutRequestBit);
+		EXPECT_EQ(EvaluateClusterCutCpu(0.5f, 0.0f, true, t, false, false), kClusterCutRequestBit);
+		// 目標より細かい・粗いクラスタは未常駐でも要求しない。
+		EXPECT_EQ(EvaluateClusterCutCpu(0.2f, 0.5f, false, t, false, true), 0u);
+		EXPECT_EQ(EvaluateClusterCutCpu(2.0f, 4.0f, false, t, false, false), 0u);
+	}
+
+	// 実際の cook の DAG とページ化で、上向きに閉じた任意の常駐状態・しきい値・視点について、描くクラスタの集合が
+	// DAG の正しい切り口(LOD0 から根へのどの鎖ともちょうど 1 回交わる)になる = 穴も二重描画も無い。
+	TEST_F(MeshletCullMathCpuTest, StreamingCutCoversEveryChainExactlyOnce)
+	{
+		RenderMeshData mesh{ MakeStreamingGrid(96) };
+		BuildMeshlets(mesh);
+		MeshStreamingLayout layout{};
+		MeshStreamingBuildOptions options{};
+		options.rootBudgetBytes = 8u * 1024u;
+		std::string error;
+		ASSERT_TRUE(BuildMeshStreamingLayout(mesh, options, layout, &error)) << error;
+		ASSERT_TRUE(layout.paged);
+		const uint32_t clusterCount{ static_cast<uint32_t>(mesh.meshlets.size()) };
+		const uint32_t pageCount{ static_cast<uint32_t>(layout.pages.size()) };
+		ASSERT_GT(pageCount, 3u);
+
+		// 元の番号でのページ(自分のグループ / 子グループ)。
+		const auto* cull{ reinterpret_cast<const MeshletCullInfo*>(layout.rootBlock.data() + layout.root.cullInfoOffset) };
+		std::vector<uint32_t> selfPage(clusterCount), childPage(clusterCount);
+		for (uint32_t n = 0; n < clusterCount; ++n)
+		{
+			const uint32_t old{ layout.sourceClusterOf[n] };
+			selfPage[old] = F2U(cull[n]._pad0);
+			childPage[old] = F2U(cull[n]._pad1);
+		}
+
+		std::mt19937 rng{ 12345u };
+		const std::array<std::array<float, 3>, 3> cameras{ { { 48.0f, 20.0f, -30.0f }, { 10.0f, 5.0f, 10.0f }, { 200.0f, 80.0f, 48.0f } } };
+		const std::array<float, 3> thresholds{ 0.25f, 1.0f, 8.0f };
+		const float lodScale{ 800.0f };
+		for (uint32_t config = 0; config < 6; ++config)
+		{
+			// 上向きに閉じた常駐: ランダムに選び、後ろのページから依存(前のページ)へ伝播させる。0 = 根だけ / 5 = 全部。
+			std::vector<uint8_t> resident(pageCount, 0);
+			for (uint32_t p = 0; p < pageCount; ++p)
+			{
+				resident[p] = config == 0 ? 0 : (config == 5 ? 1 : static_cast<uint8_t>((rng() % 3) == 0));
+			}
+			for (uint32_t p = pageCount; p-- > 0;)
+			{
+				if (resident[p] == 0)
+				{
+					continue;
+				}
+				const MeshStreamingPage& page{ layout.pages[p] };
+				for (uint32_t d = 0; d < page.dependencyCount; ++d)
+				{
+					resident[layout.dependencies[page.firstDependency + d]] = 1;
+				}
+			}
+			const auto isResident{ [&](const uint32_t page) { return page == kMeshStreamingNoPage || resident[page] != 0; } };
+
+			for (const std::array<float, 3>& camera : cameras)
+			{
+				for (const float threshold : thresholds)
+				{
+					const auto project{ [&](const float center[3], const float radius, const float errorLocal)
+					{
+						const float dx{ center[0] - camera[0] }, dy{ center[1] - camera[1] }, dz{ center[2] - camera[2] };
+						const float distance{ std::max(std::sqrt(dx * dx + dy * dy + dz * dz) - radius, 1e-3f) };
+						return errorLocal * lodScale / distance;
+					} };
+					std::vector<uint8_t> drawn(clusterCount, 0);
+					std::vector<uint8_t> ideal(clusterCount, 0);
+					std::vector<uint8_t> requested(pageCount, 0);
+					for (uint32_t x = 0; x < clusterCount; ++x)
+					{
+						const MeshletCullInfo& info{ mesh.meshletCullInfo[x] };
+						const bool isRoot{ info.parentError > 1e30f };
+						const float selfPx{ project(info.lodCenter, info.lodRadius, info.lodError) };
+						const float parentPx{ isRoot ? 0.0f : project(info.parentCenter, info.parentRadius, info.parentError) };
+						const uint32_t result{ EvaluateClusterCutCpu(selfPx, parentPx, isRoot, threshold,
+							isResident(selfPage[x]), isResident(childPage[x])) };
+						drawn[x] = (result & kClusterCutDrawBit) != 0 ? 1 : 0;
+						ideal[x] = (selfPx <= threshold && (isRoot || parentPx > threshold)) ? 1 : 0;
+						if ((result & kClusterCutRequestBit) != 0)
+						{
+							requested[selfPage[x]] = 1;
+							EXPECT_FALSE(isResident(selfPage[x])) << "常駐しているページを要求した";
+							EXPECT_TRUE(selfPx <= threshold && (isRoot || parentPx > threshold)) << "目標の切り口でないクラスタが要求した";
+						}
+					}
+					// 鎖の交差数の集合(粗い側から DP。generated は members より後に発行されるので逆順で足りる)。
+					std::vector<std::set<uint32_t>> hits(clusterCount);
+					for (uint32_t x = clusterCount; x-- > 0;)
+					{
+						const uint32_t group{ mesh.meshletGroup[x] };
+						if (group == kNoMeshletDagGroup)
+						{
+							hits[x].insert(drawn[x]);
+							continue;
+						}
+						for (const uint32_t parent : mesh.dagGroups[group].generated)
+						{
+							for (const uint32_t h : hits[parent])
+							{
+								hits[x].insert(h + drawn[x]);
+							}
+						}
+					}
+					for (uint32_t x = 0; x < clusterCount; ++x)
+					{
+						if (mesh.meshletChildGroup[x] == kNoMeshletDagGroup)
+						{
+							ASSERT_EQ(hits[x], (std::set<uint32_t>{ 1u }))
+								<< "config " << config << " threshold " << threshold << " LOD0 cluster " << x;
+						}
+					}
+
+					// 1 回の要求で目標に届く: 要求されたページ(+ その依存)を常駐にすると、描く集合が目標の切り口と一致する。
+					std::vector<uint8_t> after{ resident };
+					for (uint32_t p = pageCount; p-- > 0;)
+					{
+						if (requested[p] == 0 && after[p] == 0)
+						{
+							continue;
+						}
+						after[p] = 1;
+						const MeshStreamingPage& page{ layout.pages[p] };
+						for (uint32_t d = 0; d < page.dependencyCount; ++d)
+						{
+							after[layout.dependencies[page.firstDependency + d]] = 1;
+						}
+					}
+					const auto isResidentAfter{ [&](const uint32_t page) { return page == kMeshStreamingNoPage || after[page] != 0; } };
+					for (uint32_t x = 0; x < clusterCount; ++x)
+					{
+						const MeshletCullInfo& info{ mesh.meshletCullInfo[x] };
+						const bool isRoot{ info.parentError > 1e30f };
+						const float selfPx{ project(info.lodCenter, info.lodRadius, info.lodError) };
+						const float parentPx{ isRoot ? 0.0f : project(info.parentCenter, info.parentRadius, info.parentError) };
+						const uint32_t result{ EvaluateClusterCutCpu(selfPx, parentPx, isRoot, threshold,
+							isResidentAfter(selfPage[x]), isResidentAfter(childPage[x])) };
+						ASSERT_EQ((result & kClusterCutDrawBit) != 0 ? 1 : 0, ideal[x]) << "config " << config << " cluster " << x;
+						ASSERT_EQ(result & kClusterCutRequestBit, 0u);
+					}
+				}
+			}
 		}
 	}
 }

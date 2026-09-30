@@ -294,7 +294,8 @@ namespace zen
 
 	namespace
 	{
-		// IEEE 754 binary16(最近接丸め)。Renderer の MeshVertexPack.h とは別モジュールなので cook 側に持つ。
+		// IEEE 754 binary16(最近接丸め)。ZnMeshCook/MeshVertexPack.h の FloatToHalf は切り捨て(頂点 UV の GPU 形式の契約)で
+		// 丸め方が違うので、植生ストリームの half はこちらを使う(書き出し済みの植生データと同じ値を保つ)。
 		[[nodiscard]] uint16_t FloatToHalfCook(float value) noexcept
 		{
 			uint32_t bits;

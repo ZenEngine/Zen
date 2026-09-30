@@ -1,5 +1,7 @@
 #include "TestPaths.h" // FindSandboxCookedDir(exe 相対)
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/MeshCook.products.generated.h> // ProductTraits<MeshProduct>::kVersion(stale の判定)
+#include <ZnAsset/AssetFile.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
@@ -24,21 +26,57 @@ namespace zen::test
 			GTEST_SKIP() << "Cooked ディレクトリなし";
 		}
 
-		int meshCount{ 0 };
-		int meshletMeshCount{ 0 };
+		uint32_t meshCount{ 0 };
+		uint32_t meshletMeshCount{ 0 };
+		uint32_t pagedMeshCount{ 0 };
+		uint32_t staleCount{ 0 };
 		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
 		{
 			if (entry.path().extension() != L".znasset")
 			{
 				continue;
 			}
-			RenderMeshData mesh{};
-			if (!ReadMeshAssetFile(entry.path().u8string().c_str(), mesh))
+			const std::string name{ entry.path().filename().string() };
+			const std::u8string path{ entry.path().u8string() };
+			// 型はヘッダで確かめる(メッシュ以外 = マテリアル/テクスチャは対象外)。メッシュなのに読めないのは失敗
+			// (版が違う = 再 cook 待ちの stale だけは数えて報告する)。
+			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+			if (!header || header->assetTypeId != AssetTypeIds::kStaticMesh)
 			{
-				continue; // メッシュ型でない cooked(マテリアル/テクスチャ)は対象外
+				continue;
+			}
+			if (header->schemaVersion != ProductTraits<MeshProduct>::kVersion)
+			{
+				++staleCount;
+				continue;
+			}
+			LoadedRenderMesh loaded{};
+			if (!ReadMeshAssetFile(path.c_str(), loaded))
+			{
+				ADD_FAILURE() << name << ": 現行の版なのに復号できない(形式の不整合・破損・CAS 欠落)";
+				continue;
 			}
 			++meshCount;
-			const std::string name{ entry.path().filename().string() };
+			if (loaded.view.streaming.paged)
+			{
+				// ページ化メッシュ: 読み手の検証(ReadMeshAssetFile)を通った上で、根のクラスタが根ブロックの中を指すことを確かめる。
+				++pagedMeshCount;
+				const MeshStreamingView& streaming{ loaded.view.streaming };
+				const auto* headers{ reinterpret_cast<const StaticMeshMeshlet*>(streaming.rootBlock.data() + streaming.root.meshletViewOffset) };
+				const uint64_t rootElements{ (streaming.rootBlock.size() - streaming.root.meshletViewOffset) / 4u };
+				for (uint32_t c = 0; c < streaming.rootClusterCount; ++c)
+				{
+					const uint32_t vertexCount{ headers[c].counts & 0xFFu };
+					const uint32_t triCount{ (headers[c].counts >> 8) & 0xFFu };
+					ASSERT_GT(triCount, 0u) << name << " root cluster " << c;
+					ASSERT_LE(uint64_t{ headers[c].vertexOffset } + vertexCount, rootElements) << name << " root cluster " << c;
+					ASSERT_LE(uint64_t{ headers[c].triangleOffset } + triCount, rootElements) << name << " root cluster " << c;
+				}
+				EXPECT_GT(streaming.pages.size(), 0u) << name;
+				continue;
+			}
+			RenderMeshData mesh{};
+			ASSERT_TRUE(ReadMeshAssetFile(path.c_str(), mesh)) << name;
 			if (mesh.meshletLods.empty())
 			{
 				ADD_FAILURE() << name << ": meshlet なし(v1 のまま=再クック漏れ)";
@@ -105,14 +143,14 @@ namespace zen::test
 				}
 			}
 		}
-		std::printf("[audit] cooked meshes=%d (meshlet 付き=%d)\n", meshCount, meshletMeshCount);
+		std::printf("[audit] cooked meshes=%u (meshlet 付き=%u / ページ化=%u / 版違い=%u)\n",
+			meshCount, meshletMeshCount, pagedMeshCount, staleCount);
 		if (meshCount == 0)
 		{
-			// 読めるメッシュが 0 = 頂点レイアウト昇版直後のキャッシュ全 stale(次回エディタ起動の
-			// cook-on-resolve で再生成される正常状態)。cook がメッシュを作れること自体は
-			// MeshletCookTest(合成メッシュ)が担保する。
-			GTEST_SKIP() << "読める cooked メッシュなし(レイアウト昇版直後のキャッシュ stale)";
+			// 現行の版のメッシュが 0 = 版の変更直後でキャッシュが全部 stale(次のエディタ起動の cook-on-resolve で
+			// 再生成される)。読めない現行版のメッシュは上で失敗にしているので、ここは本当に「まだ無い」だけ。
+			GTEST_SKIP() << "現行の版の cooked メッシュなし(版違い " << staleCount << " 件 = 再 cook 待ち)";
 		}
-		EXPECT_GT(meshletMeshCount, 0) << "meshlet 付き cooked メッシュが 1 つも無い";
+		EXPECT_GT(meshletMeshCount + pagedMeshCount, 0u) << "meshlet 付き cooked メッシュが 1 つも無い";
 	}
 }

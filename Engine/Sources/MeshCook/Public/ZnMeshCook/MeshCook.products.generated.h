@@ -39,9 +39,21 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::MeshProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x332708E8u };
-		static constexpr uint32_t kSize{ 184u };
+		static constexpr uint32_t kVersion{ 0x3C5042E4u };
+		static constexpr uint32_t kSize{ 288u };
 		static constexpr uint32_t kTypeKey{ 0xAC4B5A4Eu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::MeshStreamingPage> final
+	{
+		static constexpr uint32_t kVersion{ 0x9D1F674Au };
+		static constexpr uint32_t kSize{ 40u };
+		static constexpr uint32_t kTypeKey{ 0xD04756DAu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::MeshStreamingRootLayout> final
+	{
+		static constexpr uint32_t kVersion{ 0x80D4726Fu };
+		static constexpr uint32_t kSize{ 28u };
+		static constexpr uint32_t kTypeKey{ 0xDF0F7A7Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::SkeletonJointProduct> final
 	{

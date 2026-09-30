@@ -3,7 +3,7 @@
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
-#include "../Features/MeshVertexPack.h" // 16B パックフォーマット(位置=世界格子 snorm16 / 法線 oct-snorm16 / UV half)
+#include <ZnMeshCook/MeshVertexPack.h> // 16B パックフォーマット(位置=世界格子 snorm16 / 法線 oct-snorm16 / UV half)
 #include <algorithm>
 #include <cfloat>
 #include <cstring>

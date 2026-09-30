@@ -86,8 +86,10 @@ namespace zen
 			return false;
 		}
 		// 描画データ無し(Server profile の strip)は正常な product(物理と bounds だけ持つ)。
-		// 描画ありなのに頂点が空なのは破損。
-		if (mesh->view.hasRenderData && mesh->view.vertices.empty())
+		// 描画ありなのに頂点が空なのは破損。ただしページ化メッシュは LOD0 の頂点を持たず、根ブロックが描画データ
+		// (MeshStreaming.md §4.7。整合は ReadMeshAsset が検証済み)。
+		const MeshStreamingView& streaming{ mesh->view.streaming };
+		if (mesh->view.hasRenderData && mesh->view.vertices.empty() && !(streaming.paged && !streaming.rootBlock.empty()))
 		{
 			return false;
 		}
@@ -95,8 +97,9 @@ namespace zen
 		_boundsMax = mesh->view.boundsMax;
 		// 統計キャッシュ: レンダー CPU bulk は GPU 化直後に evict され view の span が空になるため、
 		// カウントはここで確定しておく(プレビューのメッシュ統計オーバーレイ等が読む)。
-		_vertexCount = static_cast<uint32_t>(mesh->view.vertices.size());
-		_indexCount = static_cast<uint32_t>(mesh->view.indices.size());
+		// ページ化メッシュは元メッシュの数を product が持つ(LOD0 の span は無い)。
+		_vertexCount = streaming.paged ? streaming.lod0VertexCount : static_cast<uint32_t>(mesh->view.vertices.size());
+		_indexCount = streaming.paged ? streaming.lod0TriangleCount * 3u : static_cast<uint32_t>(mesh->view.indices.size());
 		_collisionHash = mesh->view.collisionHash;
 
 		// slot 順の既定マテリアル(cook が焼いた永続 Materials 順。index = submesh.materialSlot)。

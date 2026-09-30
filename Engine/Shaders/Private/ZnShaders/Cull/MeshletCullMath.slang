@@ -22,6 +22,29 @@ public float ProjectClusterErrorOrthoPx(float lodScale, float errorWorld)
     return errorWorld * lodScale;
 }
 
+// **ページ化メッシュの切り口**(Docs/Design/MeshStreaming.md §5.4)。常駐していない細部の代わりに、常駐している粗いクラスタで止める。
+//   ideal   = 自分で十分細かい && 親は粗すぎる(= 全部常駐していたら描く切り口。従来の DAG cut)
+//   draw    = 自分のグループが常駐 && 親は粗すぎる && (自分で十分細かい || 子グループが常駐していない)
+//   request = ideal && 自分のグループが常駐していない(= 目標の細かさのページを、途中の段を待たずに直接要求する)
+// 常駐が上向きに閉じている(細かいページは依存する粗いページが揃ってから常駐する)限り、穴も二重描画も出ない:
+// 子グループ C の各クラスタの parentTooCoarse は、C から生成した集合 S(C) の各クラスタの selfOk の否定と同じ値
+// (同じ誤差球・同じ式)。C が未常駐なら C は描かれず、S(C) 全体が C の面をちょうど覆う。
+public static const uint kClusterCutDraw = 1u;
+public static const uint kClusterCutRequest = 2u;
+public uint EvaluateClusterCut(float selfErrorPx, float parentErrorPx, bool isRoot, float threshold,
+    bool selfResident, bool childResident)
+{
+    const bool selfOk = selfErrorPx <= threshold;
+    const bool parentTooCoarse = isRoot || parentErrorPx > threshold;
+    const bool draw = selfResident && parentTooCoarse && (selfOk || !childResident);
+    uint result = draw ? kClusterCutDraw : 0u;
+    if (selfOk && parentTooCoarse && !selfResident)
+    {
+        result |= kClusterCutRequest;
+    }
+    return result;
+}
+
 // 球がフラスタム内(またはまたぎ)か。平面法線は内向き = `dot(n, center) + w >= -radius` で可視側。
 // 1 平面でも外側(< -radius)なら不可視。保守的(またぎは可視扱い)。
 public bool SphereInFrustumPlanes(float4 planes[6], float3 center, float radius)

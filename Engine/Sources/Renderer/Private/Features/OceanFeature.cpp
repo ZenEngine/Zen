@@ -11,7 +11,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Quaternion.h>
-#include "MeshVertexPack.h"
+#include <ZnMeshCook/MeshVertexPack.h>
 #include "../Resources/GridTopology.h"
 #include <algorithm>
 #include <cmath>

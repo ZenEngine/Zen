@@ -7,7 +7,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
-#include "MeshVertexPack.h" // ComputeMeshVertexQuantization / WriteMeshVertexHeader(dst ヘッダ確定)
+#include <ZnMeshCook/MeshVertexPack.h> // ComputeMeshVertexQuantization / WriteMeshVertexHeader(dst ヘッダ確定)
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <algorithm>
 #include <cstring>

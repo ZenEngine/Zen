@@ -86,4 +86,6 @@ namespace zen
 	//--- MeshProduct.productFlags(Collision.md §3-2)---
 	/** 描画データ無し(Server profile の strip)。頂点/index/meshlet/植生の bulk が空で、物理と bounds だけ持つ。 */
 	inline constexpr uint32_t kMeshProductFlagNoRenderData{ 1u << 0 };
+	/** ページ化メッシュ(Docs/Design/MeshStreaming.md)。LOD0 の頂点/index/メッシュレット群は持たず、根ブロック・ページ・代用形状を持つ。 */
+	inline constexpr uint32_t kMeshProductFlagPaged{ 1u << 1 };
 }

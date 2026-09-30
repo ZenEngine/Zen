@@ -1,3 +1,4 @@
+#include <ZnMeshCook/MeshStreamingLayout.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/MeshCook.products.generated.h>
 #include <ZnMesh/MeshDescriptor.h>
@@ -484,12 +485,115 @@ namespace zen
 		return densities;
 	}
 
+	namespace
+	{
+		template <typename T>
+		[[nodiscard]] Span<const std::byte> BytesOf(const std::vector<T>& values) noexcept
+		{
+			return Span<const std::byte>{ reinterpret_cast<const std::byte*>(values.data()), values.size() * sizeof(T) };
+		}
+
+		/**
+		* ページ化メッシュの書き出し(MeshStreaming.md §4.7)。LOD0 の頂点/index/メッシュレット群は持たず、根ブロック・代用形状・
+		* ページ本体を持つ。bulk は全部 CAS(内容アドレス = 再 cook しても読みかけの世代のページは変わらない)。
+		*/
+		[[nodiscard]] bool WritePagedMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh,
+			const MeshStreamingLayout& layout)
+		{
+			ProductBlobBuilder<MeshProduct> builder{};
+			{
+				MeshProduct& product{ builder.Root() };
+				product.vertexStride = static_cast<uint32_t>(sizeof(StaticMeshVertex));
+				product.boundsMin = mesh.boundsMin;
+				product.boundsMax = mesh.boundsMax;
+				product.subMeshes = builder.Append(Span<const StaticMeshSubMesh>{ mesh.subMeshes.data(), mesh.subMeshes.size() });
+				const std::vector<float> uvDensity{ ComputeSubMeshUvDensity(mesh) };
+				product.subMeshUvDensity = builder.Append(Span<const float>{ uvDensity.data(), uvDensity.size() });
+				product.vertexChunk = mesh_bulk::kVertices;
+				product.indexChunk = mesh_bulk::kIndices;
+				product.meshletChunk = mesh_bulk::kMeshlets;
+				product.meshletVertexChunk = mesh_bulk::kMeshletVertices;
+				product.meshletTriangleChunk = mesh_bulk::kMeshletTriangles;
+				product.meshletCullInfoChunk = mesh_bulk::kMeshletCullInfo;
+				product.defaultMaterials = builder.Append(Span<const Guid>{ mesh.defaultMaterials.data(), mesh.defaultMaterials.size() });
+				product.collisionHulls = builder.Append(Span<const CollisionHullRange>{ mesh.collisionHulls.data(), mesh.collisionHulls.size() });
+				product.collisionHullIndices = builder.Append(Span<const uint32_t>{ mesh.collisionHullIndices.data(), mesh.collisionHullIndices.size() });
+				product.collisionFlags = mesh.collisionFlags;
+				product.complexPositionCount = static_cast<uint32_t>(mesh.complexPositions.size());
+				product.complexIndexCount = static_cast<uint32_t>(mesh.complexIndices.size());
+				product.complexPositionChunk = mesh_bulk::kComplexPositions;
+				product.complexIndexChunk = mesh_bulk::kComplexIndices;
+				product.foliageChunk = mesh_bulk::kFoliage;
+				product.collisionDefault = mesh.collisionDefault;
+				product.collisionHullPointCount = static_cast<uint32_t>(mesh.collisionHullPoints.size());
+				product.collisionHullPointChunk = mesh_bulk::kCollisionHullPoints;
+				product.collisionHash = ComputeCollisionHash(mesh);
+				product.productFlags = kMeshProductFlagPaged;
+
+				product.streamingPages = builder.Append(Span<const MeshStreamingPage>{ layout.pages.data(), layout.pages.size() });
+				product.streamingDependencies = builder.Append(Span<const uint32_t>{ layout.dependencies.data(), layout.dependencies.size() });
+				product.streamingFallbackRanges = builder.Append(
+					Span<const StaticMeshSubMesh>{ layout.fallbackRanges.data(), layout.fallbackRanges.size() });
+				product.streamingRoot = layout.root;
+				product.streamingClusterCount = layout.clusterCount;
+				product.streamingRootClusterCount = layout.rootClusterCount;
+				product.streamingFallbackVertexCount = layout.fallbackVertexCount;
+				product.streamingFallbackIndexCount = static_cast<uint32_t>(layout.fallbackIndices.size());
+				product.streamingPositionBias = Vector3f{ layout.positionBias[0], layout.positionBias[1], layout.positionBias[2] };
+				product.streamingPositionStep = layout.positionStep;
+				product.streamingRootChunk = mesh_bulk::kStreamingRoot;
+				product.streamingFallbackIndexChunk = mesh_bulk::kStreamingFallbackIndices;
+				product.streamingPageChunk = mesh_bulk::kStreamingPages;
+				product.streamingLod0VertexCount = static_cast<uint32_t>(mesh.vertices.size());
+				product.streamingLod0TriangleCount = static_cast<uint32_t>(mesh.indices.size() / 3);
+			}
+			const std::vector<std::byte> payloadBytes{ builder.Finish() };
+
+			Span<const std::byte> bulks[mesh_bulk::kCount]{};
+			bulks[mesh_bulk::kComplexPositions] = BytesOf(mesh.complexPositions);
+			bulks[mesh_bulk::kComplexIndices] = BytesOf(mesh.complexIndices);
+			bulks[mesh_bulk::kCollisionHullPoints] = BytesOf(mesh.collisionHullPoints);
+			bulks[mesh_bulk::kStreamingRoot] = BytesOf(layout.rootBlock);
+			bulks[mesh_bulk::kStreamingFallbackIndices] = BytesOf(layout.fallbackIndices);
+			bulks[mesh_bulk::kStreamingPages] = BytesOf(layout.pageData);
+
+			AssetFileHeader header{};
+			header.assetGuid = assetGuid;
+			header.assetTypeId = AssetTypeIds::kStaticMesh;
+			header.schemaVersion = ProductTraits<MeshProduct>::kVersion;
+			header.bulkChunks.resize(mesh_bulk::kCount);
+			for (uint32_t row = 0; row < mesh_bulk::kCount; ++row)
+			{
+				if (!StoreAssetCasChunk(path, bulks[row], header.bulkChunks[row]))
+				{
+					return false;
+				}
+			}
+			return SaveAssetFileWithChunkRefs(path, header, Span<const std::byte>{ payloadBytes.data(), payloadBytes.size() });
+		}
+	}
+
 	bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh,
 		const MeshWriteOptions& options)
 	{
 		// meta payload = product blob('ZPRB' + MeshProduct。AssetSystemV2 §5)。頂点/index/meshlet 本体は bulk。
 		// strip(Server profile): 描画 bulk を空で焼く(bounds/subMeshes/既定マテリアル/物理は残す)。
 		const bool strip{ options.stripRenderData };
+		// ページ化(MeshStreaming.md §4.1。条件に合わなければ従来の形式)。前提が崩れたら書かずに失敗する。
+		if (!strip && options.enableStreaming)
+		{
+			MeshStreamingLayout layout{};
+			MeshStreamingBuildOptions streamingOptions{};
+			streamingOptions.rootBudgetBytes = options.streamingRootBudgetBytes;
+			if (!BuildMeshStreamingLayout(mesh, streamingOptions, layout, options.outError))
+			{
+				return false;
+			}
+			if (layout.paged)
+			{
+				return WritePagedMeshAssetFile(path, assetGuid, mesh, layout);
+			}
+		}
 		ProductBlobBuilder<MeshProduct> builder{};
 		{
 			MeshProduct& product{ builder.Root() };
@@ -598,6 +702,8 @@ namespace zen
 		view.indices = {};
 		view.meshlets = {};
 		view.meshletVertices = {};
+		view.streaming.rootBlock = {};
+		view.streaming.fallbackIndices = {};
 		view.meshletTriangles = {};
 		view.meshletCullInfo = {};
 		view.foliage = {};
@@ -651,6 +757,8 @@ namespace zen
 		view.meshletTriangles = fresh.view.meshletTriangles;
 		view.meshletCullInfo = fresh.view.meshletCullInfo;
 		view.foliage = fresh.view.foliage;
+		view.streaming.rootBlock = fresh.view.streaming.rootBlock;
+		view.streaming.fallbackIndices = fresh.view.streaming.fallbackIndices;
 		renderResident = true;
 		fresh.EvictRenderBulk();
 	}
@@ -755,6 +863,120 @@ namespace zen
 
 	namespace
 	{
+		// ページ化メッシュの読み込みと検証(MeshStreaming.md §4.7)。ページ本体は読まず、チャンク参照だけ持つ。
+		[[nodiscard]] bool OpenPagedMeshPayload(const AssetFileHeader& header, const char8_t* path,
+			const ProductView<MeshProduct>& blob, const MeshProduct& product, LoadedRenderMesh& outMesh)
+		{
+			MeshStreamingView& streaming{ outMesh.view.streaming };
+			if (product.vertexCount != 0 || product.indexCount != 0 || product.meshletCount != 0 || product.foliageVertexCount != 0
+				|| (product.productFlags & kMeshProductFlagNoRenderData) != 0)
+			{
+				return false; // ページ化と LOD0 のデータ・strip は両立しない
+			}
+			if (!ResolveInto(blob, product.streamingPages, streaming.pages)
+				|| !ResolveInto(blob, product.streamingDependencies, streaming.dependencies)
+				|| !ResolveInto(blob, product.streamingFallbackRanges, streaming.fallbackRanges))
+			{
+				return false;
+			}
+			if (product.streamingPageChunk >= header.bulkChunks.size() || product.streamingRootChunk >= header.bulkChunks.size()
+				|| product.streamingFallbackIndexChunk >= header.bulkChunks.size())
+			{
+				return false;
+			}
+			std::vector<std::byte>& rootStorage{ outMesh.bulk[mesh_bulk::kStreamingRoot] };
+			if (!ReadAssetBulkChunk(path, header.bulkChunks[product.streamingRootChunk], rootStorage))
+			{
+				return false;
+			}
+			Span<const uint32_t> fallbackIndices{};
+			if (!ReadBulkSpan(path, header, product.streamingFallbackIndexChunk, product.streamingFallbackIndexCount,
+					outMesh.bulk[mesh_bulk::kStreamingFallbackIndices], fallbackIndices))
+			{
+				return false;
+			}
+
+			const MeshStreamingRootLayout& root{ product.streamingRoot };
+			const uint32_t clusterCount{ product.streamingClusterCount };
+			const uint64_t rootSize{ rootStorage.size() };
+			const bool rootOk{ clusterCount > 0 && product.streamingRootClusterCount <= clusterCount
+				&& root.meshletViewOffset == 32u
+				&& root.lodsOffset == root.meshletViewOffset + uint64_t{ clusterCount } * sizeof(StaticMeshMeshlet)
+				&& root.cullInfoOffset >= root.lodsOffset + sizeof(StaticMeshMeshletLod) && (root.cullInfoOffset % 16u) == 0
+				&& root.streamHeaderOffset == root.cullInfoOffset + uint64_t{ clusterCount } * sizeof(MeshletCullInfo)
+				&& root.clusterDataOffset == root.streamHeaderOffset + 16u
+				&& root.vertexDataOffset >= root.clusterDataOffset && (root.vertexDataOffset % 16u) == 0
+				&& uint64_t{ root.vertexDataOffset } + uint64_t{ root.vertexCount } * 16u == rootSize
+				&& (rootSize % 16u) == 0 };
+			if (!rootOk)
+			{
+				return false;
+			}
+			const uint64_t pageDataSize{ header.bulkChunks[product.streamingPageChunk].rawSize };
+			uint32_t expectedCluster{ product.streamingRootClusterCount };
+			for (size_t p = 0; p < streaming.pages.size(); ++p)
+			{
+				const MeshStreamingPage& page{ streaming.pages[p] };
+				const bool pageOk{ page.dataSize <= kMeshStreamingPageBytes && (page.dataOffset % 16u) == 0
+					&& uint64_t{ page.dataOffset } + page.dataSize <= pageDataSize
+					&& page.firstCluster == expectedCluster && uint64_t{ page.firstCluster } + page.clusterCount <= clusterCount
+					&& page.vertexDataOffset % 16u == 0
+					&& uint64_t{ page.vertexRefCount + page.triangleCount } * 4u <= page.vertexDataOffset
+					&& uint64_t{ page.vertexDataOffset } + uint64_t{ page.vertexCount } * 16u == page.dataSize
+					&& uint64_t{ page.firstDependency } + page.dependencyCount <= streaming.dependencies.size() };
+				if (!pageOk)
+				{
+					return false;
+				}
+				for (uint32_t d = 0; d < page.dependencyCount; ++d)
+				{
+					if (streaming.dependencies[page.firstDependency + d] >= p)
+					{
+						return false; // 依存は前のページだけ(§4.3)
+					}
+				}
+				expectedCluster += page.clusterCount;
+			}
+			if (expectedCluster != clusterCount || streaming.fallbackRanges.size() != outMesh.view.subMeshes.size())
+			{
+				return false;
+			}
+			for (const StaticMeshSubMesh& range : streaming.fallbackRanges)
+			{
+				if (uint64_t{ range.firstIndex } + range.indexCount > fallbackIndices.size())
+				{
+					return false;
+				}
+			}
+			for (const uint32_t index : fallbackIndices)
+			{
+				if (index >= product.streamingFallbackVertexCount)
+				{
+					return false;
+				}
+			}
+			// 代用形状は根ブロックの頂点だけを指す(頂点 SRV = 根ブロックの先頭。番号 = (byte 位置 - 32) / 16)。
+			if (uint64_t{ product.streamingFallbackVertexCount } * 16u + 32u > rootSize)
+			{
+				return false;
+			}
+
+			streaming.paged = true;
+			streaming.rootBlock = Span<const std::byte>{ rootStorage.data(), rootStorage.size() };
+			streaming.root = root;
+			streaming.fallbackIndices = fallbackIndices;
+			streaming.clusterCount = clusterCount;
+			streaming.rootClusterCount = product.streamingRootClusterCount;
+			streaming.fallbackVertexCount = product.streamingFallbackVertexCount;
+			streaming.pageDataSize = pageDataSize;
+			streaming.positionBias = product.streamingPositionBias;
+			streaming.positionStep = product.streamingPositionStep;
+			streaming.lod0VertexCount = product.streamingLod0VertexCount;
+			streaming.lod0TriangleCount = product.streamingLod0TriangleCount;
+			outMesh.pageChunk = header.bulkChunks[product.streamingPageChunk];
+			return true;
+		}
+
 		// 検証と view 構築の一本化(payloadBlob は outMesh が所有済み前提。読み・検証の真実はここ 1 本)。
 		[[nodiscard]] bool OpenMeshPayload(
 			const AssetFileHeader& header, const char8_t* path, LoadedRenderMesh& outMesh)
@@ -792,6 +1014,15 @@ namespace zen
 			view.hasRenderData = (product.productFlags & kMeshProductFlagNoRenderData) == 0;
 			view.hasHullPoints = product.collisionHullPointCount > 0;
 			view.hasComplexCollision = product.complexPositionCount > 0 && product.complexIndexCount > 0;
+
+			// ページ化メッシュ: 根ブロックと代用形状だけ読む(ページ本体は読まない)。整合しない product は破損(fail-loud)。
+			if ((product.productFlags & kMeshProductFlagPaged) != 0)
+			{
+				if (!OpenPagedMeshPayload(header, path, *blob, product, outMesh))
+				{
+					return false;
+				}
+			}
 
 			// 描画グループ(strip 済み product はカウント 0 = 空 span のまま)。
 			if (!ReadBulkSpan(path, header, product.vertexChunk, product.vertexCount, outMesh.bulk[mesh_bulk::kVertices], view.vertices)
