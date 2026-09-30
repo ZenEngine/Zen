@@ -61,5 +61,62 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
 
 - **保存されない**: エディタで Play を止めるとゲーム World ごと消える。エディタ World の Entity に差した個体は上書き欄に合成 Guid が残る(保存すると解決不能の欄になる)。エディタ側で個体を作らない契約。
 - `MeshMaterialBinding.rtAlbedoTextureSrv`(レイトレースのアルベド近似)は Resolve 時の値のまま(テクスチャ差し替えは世代同期で追わない)。
-- 上書きテクスチャは親の Hard 閉包に無いので、差し替え直後のフレームは未解決(欄の役割の既定テクスチャ。MaterialDefaultTextures.md)で描かれ、Ready 後の次の世代同期で焼かれる … ただし世代は変わらないので **Ready 到達だけでは再焼きされない**。当面は C# 側で `LoadAsset` を先に済ませる作法(次: ResourceReady リスナーで dirty を立てる)。
+- 上書きテクスチャは親の Hard 閉包に無い = 差し替え直後は未ロードのことがある。§5 で「テクスチャが使えるようになったら再焼き」を結線層が保証する
+  (旧: 世代が変わらないので Ready 到達だけでは再焼きされず、C# 側で `LoadAsset` を先に済ませる作法に頼っていた)。
 - 破棄 API(`ResourceManager` の procedural 行削除)/ Material Parameter Collection と同じ「PIE 二世界」での個体の写し / ベクトルの `SetVectorParameterValueByInfo` 系(レイヤパラメータ)は未対応。
+
+## 5. テクスチャ待ちの再焼き(2026-09-30 設計・実装済)
+
+### 5.1 問題
+- `SetTextureParameterValue` に未ロードのテクスチャを渡すと、`PatchBlock` は読み込みを要求(`RequestRoots`)して欄に既定テクスチャを書く。
+  再焼きの契機は `DynamicGeneration()` の変化だけなので、テクスチャが後で Ready になっても**既定テクスチャのまま描かれ続ける**。
+  使用中の上書きテクスチャの再ロード・読み込み失敗(欠落表示への切り替え)も同じく拾わない。
+- 作法(先に `LoadAsset`)は守られなかったときに黙って誤った絵になる = 契約として弱い。
+- 通常マテリアル向けの表示待ち(`_materialsWaitingOnTexture` → `InvalidateMaterialBinding` + Reloaded)を個体に当てると、
+  結線を捨てて Resolve し直す = **新しいパラメータブロックの追記**(D2 の「その場書き換え」に反し、差し替えのたびにバッファが育つ)。
+- `rtAlbedoTextureSrv`(RT のアルベド近似)は Resolve 時の値のまま。再焼きで旧テクスチャの保持だけ外すと、RT が退役済みの SRV を
+  引き続き参照しうる(寿命の不整合)。
+
+### 5.2 決定
+1. **個体の再焼きは `SyncDynamicMaterials` に一本化**。契機 = `DynamicGeneration()` の変化 **または** `DynamicEntry::repatchPending`。
+2. **印を立てる契機(テクスチャ Guid 単位)**: ① 資源の Ready(再ロードの新世代を含む。`AddReadyListener`)、② 資源の失敗
+   (新設 `ResourceManager::AddFailedListener`。FailedSelf / FailedDependency への遷移)、③ GPU 常駐状態の変化
+   (`CollectTextureResidencyChangesSince`)。各契機で `MaterialBindingCache::MarkDynamicInstancesUsingTexture(texture)` が
+   追跡中の全個体の `EffectiveTexture(i)` を走査し、一致した個体に印を立てる(**使用中の依存も未解決の待ちも同じ走査で拾う**。
+   個体は少数なので逆引き表は持たない = 表の掃除漏れが起きない)。
+3. **再焼きの後始末**(`SyncDynamicMaterials` 内):
+   - ブロックはその場書き換え(`UpdateBlock`。paramOffset 不変)。
+   - 結線の派生値(`rtAlbedoTextureSrv`・ストリーミング要求先)をブロックから作り直して `_bindings[guid]` を更新する。
+   - 結線の完全性を更新(`_bindingStates[guid].complete`)。未完成 → 完成なら旧い組(`_superseded`)を手放す。
+   - 描画側の写しが変わる場合(派生値が変わった / 旧い組から新しい結線へ切り替わった)は、その材質を使う entity を
+     **同じフレームで**再同期する(`SyncDynamicMaterials` が変更した材質 Guid を返し、`RenderSceneBinder::BeginFrame` が
+     Reloaded として `ResyncAffectedEntities`。サンプラ設定の変更と同じ窓)。結線を捨てないので Resolve はキャッシュをそのまま返す。
+   - 旧テクスチャの保持は、この再同期の後に外す(描画側の写しが旧 SRV を指したまま保持が消える窓を作らない。
+     GPU の in-flight は RHI の遅延破棄が守る)。
+4. **読み込み中と欠落の区別**: 資源が未ロードのとき、`RequestRoots` の**後**に `ResourceManager::GetState` を見る。
+   Queued / Loading / PayloadReady = 読み込み中(中立の既定)、FailedSelf / FailedDependency = 欠落(カラー欄はマゼンタ)。
+   要求前の Unknown では判定しない。
+5. **通常マテリアルは従来どおり**(`_materialsWaitingOnTexture` → Invalidate + Reloaded)。個体はこの表に登録しない
+   (登録すると Invalidate で追記になる)。通常マテリアルでも「資源が未ロード」経路(非 Hard の参照・パス後着)を待ちに登録し、
+   ①②の契機でも表を引き取る(従来は GPU 常駐の変化だけ)。
+6. 作法(先に `LoadAsset`)は不要にする。
+
+### 5.3 保証の範囲外(明記)
+- 個体を登録(`AddProcedural`)した直後の Ready 通知は、同期点で `InvalidateMaterialBinding` として適用される。登録 → 同期点 →
+  結線の順(実運用の順)なら何も起きない。同期点より先に結線すると一度だけ結線を捨てて引き直す(ブロックが 1 つ追記される)。
+- サンプラ設定の変更(`r.Material.MaxAnisotropy`)は全結線を捨てて引き直す = 個体もブロックを追記する(まれな設定変更の割り切り)。
+- 親マテリアルの再ロードに個体は追従しない(個体は作成時の親を `ResourcePin` で保持。表・SourceHash はその世代のまま)。
+
+### 5.4 却下
+- Engine 側(`SetTextureParameterValue`)で同期ロード: ゲームスレッドを止める。
+- 個体も Invalidate + 再 Resolve: ブロックの追記で際限なく育つ(D2 違反)。
+- Ready 到達で `DynamicGeneration` を Engine 側から進める: Engine は描画側の待ち状態を知らない(D3 と逆)。
+- テクスチャ → 個体の逆引き表: 表の掃除(個体の消滅・差し替え)が要り、漏れると再焼きしない。個体数は少なく走査で足りる。
+
+### 5.5 検証
+- RenderIntegrationTests `DynamicMaterialTextureWait.*`(実デバイス):
+  - `OverrideTextureLoadedLaterIsBakedInPlaceWithoutNewGeneration`: 未ロードの上書き → 結線時は読み込み中の灰 → 資源 Ready・GPU 表示可能を経て
+    同じ paramOffset の欄が実 SRV に焼き直される。世代は変わらない。
+  - `MissingOverrideShowsMagentaThenRecoversOnPathRegistration`: パス未登録 → 欠落のマゼンタ → パス登録(失敗行の再試行)で回復。
+  - 故障注入: binder の `MarkDynamicMaterialsUsingTexture` を外すと両方落ちる(2026-09-30 確認)。
+- 通常マテリアルの表示待ちからの引き直しは従来経路(待ちの表)のまま。専用の結合テストは未整備(RenderCheck の実アセット経路で間接的に通る)。

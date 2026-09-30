@@ -219,6 +219,61 @@ namespace zen
 		return _bindings.find(guid)->second;
 	}
 
+	void MaterialBindingCache::ApplyBlockDerivedFields(MeshMaterialBinding& binding, const ResMaterial& material,
+		const Span<const std::byte> block)
+	{
+		// 焼いたブロックから作る結線の派生値(初回の BuildBinding と個体の再焼き = SyncDynamicMaterials で共通)。
+		binding.rtAlbedoTextureSrv = rhi::InvalidBindlessIndex;
+		binding.streamingTextureCount = 0;
+		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
+		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
+		// レイでは実行できないため近似で持つ。未指定・読み込み中・未解決は PatchBlock が書いた既定テクスチャ)。
+		{
+			const Span<const MaterialProductTexture> textures{ material.Textures() };
+			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
+			{
+				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
+				// RT 経路(RayTracingScene)は**素の SRV index**を消費するので、サンプラの
+				// パック bit を剥がす(テクスチャ欄は常に有効な参照 = PatchBlock。旧い経路の invalid はそのまま)。
+				if (binding.rtAlbedoTextureSrv != rhi::InvalidBindlessIndex)
+				{
+					binding.rtAlbedoTextureSrv = UnpackMaterialTextureSrv(binding.rtAlbedoTextureSrv);
+				}
+			}
+		}
+		// テクスチャストリーミングの要求先(見積もりがインスタンスの距離からここへ要求を出す)。
+		// 上限を超えた分は要求が届かず mip tail のままになるので、全 mip 常駐に固定する。
+		{
+			const Span<const MaterialProductTexture> textures{ material.Textures() };
+			for (const MaterialProductTexture& ref : textures)
+			{
+				if (ref.offsetInBlock + sizeof(uint32_t) > block.size())
+				{
+					continue;
+				}
+				uint32_t packed{ rhi::InvalidBindlessIndex };
+				std::memcpy(&packed, block.data() + ref.offsetInBlock, sizeof(packed));
+				if (packed == rhi::InvalidBindlessIndex)
+				{
+					continue;
+				}
+				const uint32_t srv{ UnpackMaterialTextureSrv(packed) };
+				if (IsDefaultTextureSrv(_textures.System(), srv))
+				{
+					continue; // 既定テクスチャ(1x1 常駐)はストリーミングしない
+				}
+				if (binding.streamingTextureCount < MeshMaterialBinding::kMaxStreamingTextures)
+				{
+					binding.streamingTextureSrvs[binding.streamingTextureCount++] = srv;
+				}
+				else
+				{
+					_textures.RequestAllMipsClamped(srv); // クランプは通る = 揃うまで粗いだけ(非同期・予算で受け入れ判定)
+				}
+			}
+		}
+	}
+
 	MeshMaterialBinding MaterialBindingCache::BuildBinding(const Guid& guid, const ResMaterial& material)
 	{
 
@@ -368,53 +423,7 @@ namespace zen
 		// ShaderComplexity デバッグビューの材料。EvictCpuBulk でバイト列を落とす**前**に長さだけ拾う
 		// (PSO 化後は DXIL の CPU コピーを持たない方針なので、ここが唯一の取得点)。
 		binding.shaderCostDwords = static_cast<uint32_t>(material.PixelShader().size() / sizeof(uint32_t));
-		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
-		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
-		// レイでは実行できないため近似で持つ。未指定・読み込み中・未解決は PatchBlock が書いた既定テクスチャ)。
-		{
-			const Span<const MaterialProductTexture> textures{ material.Textures() };
-			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
-			{
-				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
-				// RT 経路(RayTracingScene)は**素の SRV index**を消費するので、サンプラの
-				// パック bit を剥がす(テクスチャ欄は常に有効な参照 = PatchBlock。旧い経路の invalid はそのまま)。
-				if (binding.rtAlbedoTextureSrv != rhi::InvalidBindlessIndex)
-				{
-					binding.rtAlbedoTextureSrv = UnpackMaterialTextureSrv(binding.rtAlbedoTextureSrv);
-				}
-			}
-		}
-		// テクスチャストリーミングの要求先(見積もりがインスタンスの距離からここへ要求を出す)。
-		// 上限を超えた分は要求が届かず mip tail のままになるので、全 mip 常駐に固定する。
-		{
-			const Span<const MaterialProductTexture> textures{ material.Textures() };
-			for (const MaterialProductTexture& ref : textures)
-			{
-				if (ref.offsetInBlock + sizeof(uint32_t) > block.size())
-				{
-					continue;
-				}
-				uint32_t packed{ rhi::InvalidBindlessIndex };
-				std::memcpy(&packed, block.data() + ref.offsetInBlock, sizeof(packed));
-				if (packed == rhi::InvalidBindlessIndex)
-				{
-					continue;
-				}
-				const uint32_t srv{ UnpackMaterialTextureSrv(packed) };
-				if (IsDefaultTextureSrv(_textures.System(), srv))
-				{
-					continue; // 既定テクスチャ(1x1 常駐)はストリーミングしない
-				}
-				if (binding.streamingTextureCount < MeshMaterialBinding::kMaxStreamingTextures)
-				{
-					binding.streamingTextureSrvs[binding.streamingTextureCount++] = srv;
-				}
-				else
-				{
-					_textures.RequestAllMipsClamped(srv); // クランプは通る = 揃うまで粗いだけ(非同期・予算で受け入れ判定)
-				}
-			}
-		}
+		ApplyBlockDerivedFields(binding, material, Span<const std::byte>{ block.data(), block.size() });
 		// 登録は attach/編集時のみ(append-only)。GPU 反映は RenderPipeline がフレーム先頭で積む
 		// MaterialSystem::Flush(追記分だけの CopyBuffer パス)が行う。容量拡張でバッファが再生成
 		// されても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
@@ -465,36 +474,40 @@ namespace zen
 			if (provisional)
 			{
 				// 再ロード中: 旧世代で描き、新しい世代が表示できたら結線を引き直す(表示待ちと同じ記録)。
-				std::vector<Guid>& waiting{ _materialsWaitingOnTexture[textureGuid] };
-				if (std::find(waiting.begin(), waiting.end(), guid) == waiting.end())
-				{
-					waiting.push_back(guid);
-				}
+				RegisterWaitingOnTexture(textureGuid, guid, material);
 			}
 			if (srv == rhi::InvalidBindlessIndex && texture && texture->CanReadMip())
 			{
 				// 表示待ち(ピクセルを非同期に読み込み中)= 既定値で描き、表示できたら結線を引き直す(代替テクスチャの扱い)。
-				std::vector<Guid>& waiting{ _materialsWaitingOnTexture[textureGuid] };
-				if (std::find(waiting.begin(), waiting.end(), guid) == waiting.end())
-				{
-					waiting.push_back(guid);
-				}
+				RegisterWaitingOnTexture(textureGuid, guid, material);
 				// 読み込みが失敗で確定していれば欠落(表示待ちのままではない)。
 				WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, _textures.System().HasFailed(usedKey)));
 				continue;
 			}
 			if (srv == rhi::InvalidBindlessIndex)
 			{
-				if (!texture && material.IsDynamicInstance() && textureIndex < material.Textures().size()
-					&& textureGuid != ref.texture)
+				// 資源が未ロード: 読み込みを要求し(冪等)、要求**後**の状態で「読み込み中」と「欠落」を分ける。
+				// 動的インスタンスの上書き・パス後着の参照はここへ来る。どちらも使えるようになったら引き直す
+				// (通常マテリアル = 待ちの表、個体 = MarkDynamicInstancesUsingTexture。DynamicMaterialInstance.md §5)。
+				bool loading{ false };
+				if (!texture)
 				{
 					_resources.RequestRoots(Span<const ResourceId>{ &textureId, 1 });
+					const ResourceState state{ _resources.GetState(textureId) };
+					loading = state == ResourceState::Queued || state == ResourceState::Loading
+						|| state == ResourceState::PayloadReady;
+					RegisterWaitingOnTexture(textureGuid, guid, material);
 				}
 				if (texture && !texture->HasBulkResident())
 				{
 					// Evict 済みで GPU キャッシュも無い稀ケース(device loss 等): bulk を非同期再取得する
 					// (W4。完了後の再結線は次の invalidation/reload イベント時=まれな復旧経路なので許容)。
 					(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &textureId, 1 });
+				}
+				if (loading)
+				{
+					WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, /*missing*/ false));
+					continue;
 				}
 				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
 				ZEN_LOG(LogMaterialBinding, Warning,
@@ -570,8 +583,52 @@ namespace zen
 
 	}
 
-	void MaterialBindingCache::SyncDynamicMaterials()
+	void MaterialBindingCache::RegisterWaitingOnTexture(const Guid& texture, const Guid& material, const ResMaterial& resource)
 	{
+		// 個体は登録しない: 引き取り側は結線を捨てて Resolve し直す = 個体ではブロックが追記される(D2 違反)。
+		// 個体は MarkDynamicInstancesUsingTexture が使用中のテクスチャを走査して拾う。
+		if (resource.IsDynamicInstance())
+		{
+			return;
+		}
+		std::vector<Guid>& waiting{ _materialsWaitingOnTexture[texture] };
+		if (std::find(waiting.begin(), waiting.end(), material) == waiting.end())
+		{
+			waiting.push_back(material);
+		}
+	}
+
+	void MaterialBindingCache::MarkDynamicInstancesUsingTexture(const Guid& texture)
+	{
+		// 資源の Ready(再ロードの新世代を含む)・失敗・GPU 常駐状態の変化の各契機で呼ばれる。追跡中の個体が
+		// いま使っている(= 実効)テクスチャに一致すれば、次の SyncDynamicMaterials で世代に依らず焼き直す。
+		for (auto& [guid, entry] : _dynamic)
+		{
+			if (entry.repatchPending)
+			{
+				continue;
+			}
+			const TResourcePtr<ResMaterial> material{ _resources.TryGet<ResMaterial>(ResourceId{ guid }) };
+			if (!material)
+			{
+				continue;
+			}
+			const size_t count{ material->Textures().size() };
+			for (size_t index{ 0 }; index < count; ++index)
+			{
+				if (material->EffectiveTexture(index) == texture)
+				{
+					entry.repatchPending = true;
+					break;
+				}
+			}
+		}
+	}
+
+	void MaterialBindingCache::SyncDynamicMaterials(std::vector<Guid>& outChanged)
+	{
+		// 前回の再焼きで外した保持を、ここ(描画側の写しを再同期した後のフレーム)で手放す。
+		ReleaseHolds(_deferredHoldReleases);
 		for (auto it{ _dynamic.begin() }; it != _dynamic.end();)
 		{
 			const TResourcePtr<ResMaterial> material{ _resources.TryGet<ResMaterial>(ResourceId{ it->first }) };
@@ -580,26 +637,65 @@ namespace zen
 				it = _dynamic.erase(it); // 資産が消えた(結線は残るが値はもう変わらない)
 				continue;
 			}
-			if (material->DynamicGeneration() != it->second.generation)
+			if (material->DynamicGeneration() == it->second.generation && !it->second.repatchPending)
 			{
-				const Span<const std::byte> source{ material->ParamBlock() };
-				_dynamicBlockScratch.assign(source.begin(), source.end());
-				_patchIncomplete = false;
-				_patchHeld.clear();
-				PatchBlock(it->first, *material, _dynamicBlockScratch);
-				if (const auto state{ _bindingStates.find(it->first) }; state != _bindingStates.end())
+				++it;
+				continue;
+			}
+			// 値の変化(世代)またはテクスチャが使えるようになった(印)= その場で焼き直す(paramOffset 不変。D2)。
+			const Guid guid{ it->first };
+			const Span<const std::byte> source{ material->ParamBlock() };
+			_dynamicBlockScratch.assign(source.begin(), source.end());
+			_patchIncomplete = false;
+			_patchHeld.clear();
+			PatchBlock(guid, *material, _dynamicBlockScratch);
+			(void)_materials.UpdateBlock(it->second.paramOffset,
+				Span<const std::byte>{ _dynamicBlockScratch.data(), _dynamicBlockScratch.size() });
+			it->second.generation = material->DynamicGeneration();
+			it->second.repatchPending = false;
+
+			// 保持の差し替え。旧い保持はすぐには外さない(描画側の写しが旧 SRV を指したまま保持が消える窓を作らない)。
+			bool changed{ false };
+			if (const auto state{ _bindingStates.find(guid) }; state != _bindingStates.end())
+			{
+				_deferredHoldReleases.insert(_deferredHoldReleases.end(),
+					state->second.heldTextures.begin(), state->second.heldTextures.end());
+				state->second.heldTextures = std::move(_patchHeld);
+				// 旧い組で描いていた(新しい結線が未完成だった)→ 完成した = 旧い組を手放し、entity を新しい結線へ切り替える。
+				const bool wasComplete{ state->second.complete };
+				state->second.complete = !_patchIncomplete;
+				if (!wasComplete && state->second.complete)
 				{
-					ReleaseHolds(state->second.heldTextures);
-					state->second.heldTextures = std::move(_patchHeld);
+					if (const auto old{ _superseded.find(guid) }; old != _superseded.end())
+					{
+						_deferredHoldReleases.insert(_deferredHoldReleases.end(),
+							old->second.heldTextures.begin(), old->second.heldTextures.end());
+						_superseded.erase(old);
+						changed = true;
+					}
 				}
-				else
-				{
-					ReleaseHolds(_patchHeld);
-				}
-				_patchHeld = {};
-				(void)_materials.UpdateBlock(it->second.paramOffset,
+			}
+			else
+			{
+				_deferredHoldReleases.insert(_deferredHoldReleases.end(), _patchHeld.begin(), _patchHeld.end());
+			}
+			_patchHeld = {};
+
+			// 結線の派生値(RT のアルベド近似・ストリーミング要求先)も焼いたブロックから作り直す。変わったら描画側の写しを更新させる。
+			if (const auto binding{ _bindings.find(guid) }; binding != _bindings.end()
+				&& !binding->second.water && !binding->second.translucent)
+			{
+				const MeshMaterialBinding before{ binding->second };
+				ApplyBlockDerivedFields(binding->second, *material,
 					Span<const std::byte>{ _dynamicBlockScratch.data(), _dynamicBlockScratch.size() });
-				it->second.generation = material->DynamicGeneration();
+				changed = changed || before.rtAlbedoTextureSrv != binding->second.rtAlbedoTextureSrv
+					|| before.streamingTextureCount != binding->second.streamingTextureCount
+					|| !std::equal(before.streamingTextureSrvs, before.streamingTextureSrvs + before.streamingTextureCount,
+						binding->second.streamingTextureSrvs);
+			}
+			if (changed)
+			{
+				outChanged.push_back(guid);
 			}
 			++it;
 		}

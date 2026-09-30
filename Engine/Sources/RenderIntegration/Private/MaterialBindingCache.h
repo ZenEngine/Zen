@@ -59,24 +59,38 @@ namespace zen
 		void CollectSamplerSettingsChanges(std::vector<Guid>& outInvalidated);
 
 		/**
-		* テクスチャ texture の表示待ち(非同期の読み込み中)で既定値のまま結線した材質を outMaterials へ移す
-		* (呼び側 = RenderSceneBinder がテクスチャの状態変化で結線を捨てて引き直す)。
+		* テクスチャ texture の待ち(資源の未ロード・GPU の表示待ち・再ロード中の旧世代の代用)で既定値のまま結線した
+		* **通常の**材質を outMaterials へ移す(呼び側 = RenderSceneBinder がテクスチャの Ready・失敗・常駐状態の変化で
+		* 結線を捨てて引き直す)。動的インスタンスは載らない(MarkDynamicInstancesUsingTexture)。
 		*/
 		void TakeMaterialsWaitingOnTexture(const Guid& texture, std::vector<Guid>& outMaterials);
+
+		/**
+		* テクスチャ texture を実効テクスチャに持つ追跡中の動的インスタンスに「焼き直し」の印を立てる(次の SyncDynamicMaterials で
+		* 世代に依らず焼き直す = 結線は捨てない)。契機はテクスチャの Ready(再ロードを含む)・失敗・GPU 常駐状態の変化
+		* (DynamicMaterialInstance.md §5)。
+		*/
+		void MarkDynamicInstancesUsingTexture(const Guid& texture);
 
 		/**
 		* Dynamic Material Instance(DynamicMaterialInstance.md)の値の変化を GPU 側へ写す(フレーム先頭に 1 回)。
 		* Resolve 済みの動的インスタンスごとに ResMaterial::DynamicGeneration を比べ、進んでいればテクスチャ/コレクション
 		* 参照を焼き直したブロックで登録済みの位置を**その場で**更新する(MaterialSystem::UpdateBlock。PSO/結線は不変)。
-		* 資産が消えていれば追跡から外す。
+		* 資産が消えていれば追跡から外す。MarkDynamicInstancesUsingTexture の印が立った個体も世代に依らず焼き直す。
+		* 描画側の写し(結線の派生値 = RT のアルベド近似・ストリーミング要求先、または旧い組 → 新しい結線への切り替え)が
+		* 変わった材質の Guid を outChanged へ足す(呼び側が Reloaded として entity を再同期する。結線は捨てない)。
 		*/
-		void SyncDynamicMaterials();
+		void SyncDynamicMaterials(std::vector<Guid>& outChanged);
 
 		~MaterialBindingCache();
 
 	private:
 		/** パラメータブロックのコピーへテクスチャ SRV / コレクション参照を焼き込む(Resolve と SyncDynamicMaterials の共通部)。 */
 		void PatchBlock(const Guid& guid, const ResMaterial& material, std::vector<std::byte>& block);
+		/** 焼いたブロックから結線の派生値(RT のアルベド近似・ストリーミング要求先)を作る(BuildBinding と個体の再焼きで共通)。 */
+		void ApplyBlockDerivedFields(MeshMaterialBinding& binding, const ResMaterial& material, Span<const std::byte> block);
+		/** 待ちの表へ登録する(通常の材質だけ。個体は走査で拾う)。 */
+		void RegisterWaitingOnTexture(const Guid& texture, const Guid& material, const ResMaterial& resource);
 		/** 結線を作って _bindings へ登録する(旧 Resolve の本体)。 */
 		MeshMaterialBinding BuildBinding(const Guid& guid, const ResMaterial& material);
 
@@ -107,6 +121,7 @@ namespace zen
 		{
 			uint32_t paramOffset{ 0 };
 			uint32_t generation{ 0 };
+			bool repatchPending{ false }; // 使っているテクスチャが使えるようになった(世代に依らず次の同期で焼き直す)
 		};
 
 		ResourceManager& _resources;     // テクスチャ参照 Guid の解決(非所有参照)
@@ -122,6 +137,7 @@ namespace zen
 		std::unordered_map<Guid, std::vector<Guid>> _materialsWaitingOnTexture{}; // テクスチャ Guid → 表示待ちの材質
 		std::unordered_map<Guid, DynamicEntry> _dynamic{};         // 動的インスタンス Guid → 登録位置/世代
 		std::vector<std::byte> _dynamicBlockScratch{};             // SyncDynamicMaterials の作業領域
+		std::vector<RenderAssetKey> _deferredHoldReleases{};       // 再焼きで外した保持(描画側の写しの再同期後 = 次の同期で手放す)
 		uint32_t _samplerSettingsGeneration{ 0 }; // 最後に確認したサンプラ設定の世代(CVar 変更で進む)
 	};
 }

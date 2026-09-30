@@ -26,6 +26,8 @@ namespace Zen
             conf.AddPrivateDependency<CoreProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target); // タグ付き直列化の往復テスト
             conf.AddPrivateDependency<GoogleTestProject>(target);
+            conf.AddPrivateDependency<AssetProject>(target);        // SaveAssetFile(テスト用の cooked を書く)
+            conf.AddPrivateDependency<TextureCookProject>(target);  // WriteTextureProduct
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
 
             // 各 .cpp が独立(匿名名前空間のヘルパー)のため Unity ビルドを無効化する。

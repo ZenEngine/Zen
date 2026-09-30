@@ -177,6 +177,13 @@ namespace zen
 
 		/** 非同期ロードの Ready(Hard 閉包込み)通知。繰り延べキューへ積むだけ(適用は同期点)。 */
 		void OnResourceReady(const Guid& id, AssetTypeId typeId);
+		/** ロード失敗の確定通知。繰り延べキューへ積むだけ(適用は同期点)。 */
+		void OnResourceFailed(const Guid& id, AssetTypeId typeId);
+		/**
+		* テクスチャ(資源または GPU 実体)の状態が変わった: 待っていた通常の材質は結線を捨てて引き直す(Reloaded を outChanges へ)、
+		* それを使う動的インスタンスには焼き直しの印を立てる(DynamicMaterialInstance.md §5)。
+		*/
+		void OnTextureStateChanged(const Guid& textureId, std::vector<RenderAssetChange>& outChanges);
 		/** 使われ方が宣言された資産がロード済みのテクスチャなら、バインドを待たずに GPU 実体と常駐要求を用意する。 */
 		void PrepareDeclaredTexture(const Guid& id);
 
@@ -186,10 +193,10 @@ namespace zen
 		*/
 		struct PendingAssetEvent final
 		{
-			enum class Kind : uint8_t { Ready, PathRegistered };
+			enum class Kind : uint8_t { Ready, Failed, PathRegistered };
 			Kind kind{ Kind::Ready };
 			Guid guid{};
-			AssetTypeId typeId{};                     // Ready のみ
+			AssetTypeId typeId{};                     // Ready / Failed のみ
 			std::vector<RenderAssetChange> reloaded{}; // PathRegistered のみ: Reload が detach した Resource(Kind::Reloaded)
 		};
 
@@ -232,6 +239,7 @@ namespace zen
 		std::vector<std::unique_ptr<IComponentRenderBinder>> _binders{}; // 登録順(registry の index と一致)
 		uint32_t _registryGeneration{ 0 };          // _binders を生成した registry 世代(後着登録の取り込み用)
 		std::unordered_map<const TypeInfo*, IComponentRenderBinder*> _binderByType{}; // 型解決キャッシュ
+		uint32_t _resourceFailedToken{ 0 };         // ResourceManager の失敗リスナー(ctor 登録・dtor 解除)
 		uint32_t _resourceReadyToken{ 0 };          // ResourceManager の Ready リスナー(ctor 登録・dtor 解除)
 
 		/**

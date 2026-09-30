@@ -82,6 +82,16 @@ namespace zen
 		*/
 		bool UpdateBlock(uint32_t offset, Span<const std::byte> block);
 
+		/** CPU 正本の [offset, offset+size) を読む(診断・テスト用。範囲外は空)。 */
+		[[nodiscard]] Span<const std::byte> ReadBlock(uint32_t offset, uint32_t size) const noexcept
+		{
+			if (static_cast<uint64_t>(offset) + size > _blob.size())
+			{
+				return {};
+			}
+			return Span<const std::byte>{ _blob.data() + offset, size };
+		}
+
 		/**
 		* 追記分(成長時は全量)を DEFAULT ヒープバッファへコピーするパスを graph へ積む。
 		* 読みパスより前に呼ぶこと。追記ゼロなら何も積まない。

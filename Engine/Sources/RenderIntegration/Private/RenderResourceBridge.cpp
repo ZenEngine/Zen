@@ -460,9 +460,14 @@ namespace zen
 		_collections->Sync();
 	}
 
-	void RenderResourceBridge::SyncDynamicMaterials()
+	void RenderResourceBridge::SyncDynamicMaterials(std::vector<Guid>& outChanged)
 	{
-		_materials->SyncDynamicMaterials();
+		_materials->SyncDynamicMaterials(outChanged);
+	}
+
+	void RenderResourceBridge::MarkDynamicMaterialsUsingTexture(const Guid& texture)
+	{
+		_materials->MarkDynamicInstancesUsingTexture(texture);
 	}
 
 	void RenderResourceBridge::InvalidateTexture(const Guid& guid)

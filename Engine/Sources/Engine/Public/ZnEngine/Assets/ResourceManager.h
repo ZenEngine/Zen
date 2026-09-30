@@ -176,6 +176,14 @@ namespace zen
 		[[nodiscard]] ZNENGINE_API uint32_t AddReadyListener(ResourceReadyFn listener);
 		ZNENGINE_API void RemoveReadyListener(uint32_t token);
 
+		/**
+		* 行が失敗(FailedSelf / FailedDependency)で確定した時に呼ばれるリスナー(ゲームスレッド。PumpLoads 内、または
+		* RequestRoots の中でカタログ未登録が即確定したとき)。binder が「読み込み中の既定値 → 欠落の既定値」の引き直しに使う。
+		* 失敗後のパス登録で再試行が成功すれば Ready リスナーが呼ばれる。戻り値のトークンで解除(Ready と同じトークン空間)。
+		*/
+		[[nodiscard]] ZNENGINE_API uint32_t AddFailedListener(ResourceReadyFn listener);
+		ZNENGINE_API void RemoveFailedListener(uint32_t token);
+
 		//--- 参照の使われ方の宣言(依存解決時)-----------------------------------------------
 
 		/**
@@ -310,6 +318,8 @@ namespace zen
 		std::unordered_map<Guid, std::unordered_set<Guid>> _dependents{};
 		// ReadyWithHardDeps 昇格リスナー(binder の再解決トリガ)。
 		std::vector<std::pair<uint32_t, ResourceReadyFn>> _readyListeners{};
+		// 失敗確定リスナー(binder の欠落表示への引き直しトリガ)。
+		std::vector<std::pair<uint32_t, ResourceReadyFn>> _failedListeners{};
 		std::unordered_map<Guid, AssetRefUsage> _declaredUsage{};
 		// 再ロード中の旧世代(Reload 直前に Ready だった正本)。新しい世代が ReadyWithHardDeps で手放す。失敗なら保持を続ける。
 		std::unordered_map<Guid, ResourcePin> _previousGenerations{};

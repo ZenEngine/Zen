@@ -146,8 +146,10 @@ namespace zen
 		* 層テーブルを引き直す(準備状態を見るだけ。読み込みの要求は依存解決時 = 地形 product の ImportMap が済ませている)。
 		*/
 		void RefreshTerrainLayerTextures(const Guid& textureId);
-		/** テクスチャの表示待ちで既定値のまま結線した材質を outMaterials へ移す(MaterialBindingCache::TakeMaterialsWaitingOnTexture)。 */
+		/** テクスチャの待ちで既定値のまま結線した通常の材質を outMaterials へ移す(MaterialBindingCache::TakeMaterialsWaitingOnTexture)。 */
 		void TakeMaterialsWaitingOnTexture(const Guid& texture, std::vector<Guid>& outMaterials);
+		/** テクスチャを使う動的インスタンスに焼き直しの印を立てる(MaterialBindingCache::MarkDynamicInstancesUsingTexture)。 */
+		void MarkDynamicMaterialsUsingTexture(const Guid& texture);
 		/** まだ表示できないテクスチャの数(撮影の待ち合わせ用。RenderTextureSystem::PendingTextureCount)。 */
 		[[nodiscard]] uint32_t PendingTextureCount() const noexcept;
 		/**
@@ -158,8 +160,9 @@ namespace zen
 		/**
 		* Dynamic Material Instance(DynamicMaterialInstance.md)の値の変化(世代)を登録済みブロックへ写す
 		* (フレーム先頭に 1 回。呼び側 = RenderSceneBinder::BeginFrame)。GPU コピーは CollectNode の Flush。
+		* 描画側の写しが変わった材質を outChanged へ足す(呼び側が Reloaded として entity を再同期する)。
 		*/
-		void SyncDynamicMaterials();
+		void SyncDynamicMaterials(std::vector<Guid>& outChanged);
 		/** 全世代 retire(reload の即時回収。新世代は次の Resolve で常駐する)。 */
 		void InvalidateTexture(const Guid& guid);
 

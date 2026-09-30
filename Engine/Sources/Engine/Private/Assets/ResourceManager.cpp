@@ -446,6 +446,18 @@ namespace zen
 		std::erase_if(_readyListeners, [token](const auto& entry) { return entry.first == token; });
 	}
 
+	uint32_t ResourceManager::AddFailedListener(ResourceReadyFn listener)
+	{
+		const uint32_t token{ _nextListenerToken++ };
+		_failedListeners.emplace_back(token, std::move(listener));
+		return token;
+	}
+
+	void ResourceManager::RemoveFailedListener(uint32_t token)
+	{
+		std::erase_if(_failedListeners, [token](const auto& entry) { return entry.first == token; });
+	}
+
 	void ResourceManager::QueueLoad(const Guid& id)
 	{
 		Row& row{ GetOrCreateRow(id) };
@@ -616,6 +628,15 @@ namespace zen
 			else
 			{
 				SettleRow(edge.parent, parent, ResourceState::FailedDependency); // 失敗は閉包へ伝播
+			}
+		}
+
+		// ③' 失敗の確定をリスナーへ通知する(読み込み中の既定値で描いていた消費側を欠落の表示へ引き直す)。
+		if (terminal == ResourceState::FailedSelf || terminal == ResourceState::FailedDependency)
+		{
+			for (const auto& [token, listener] : _failedListeners)
+			{
+				listener(ResourceId{ id }, row.typeId);
 			}
 		}
 

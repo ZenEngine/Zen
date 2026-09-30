@@ -46,11 +46,15 @@ namespace zen
 		// 非同期ロードの完了(ReadyWithHardDeps 昇格)で消費側を再解決する(fallback → 完成の遷移)。
 		_resourceReadyToken = _resources.AddReadyListener(
 			[this](const ResourceId& id, AssetTypeId typeId) { OnResourceReady(id.value, typeId); });
+		// ロード失敗の確定で、読み込み中の既定値で描いていた消費側を欠落の表示へ引き直す。
+		_resourceFailedToken = _resources.AddFailedListener(
+			[this](const ResourceId& id, AssetTypeId typeId) { OnResourceFailed(id.value, typeId); });
 	}
 
 	RenderSceneBinder::~RenderSceneBinder()
 	{
 		_resources.RemoveReadyListener(_resourceReadyToken);
+		_resources.RemoveFailedListener(_resourceFailedToken);
 		_world.RemoveObserver(*this);
 		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
 		_binders.clear(); // binder の dtor は ReleaseAll 済み(冪等)
@@ -112,28 +116,54 @@ namespace zen
 		_pendingAssetEvents.push_back(std::move(event));
 	}
 
+	void RenderSceneBinder::OnResourceFailed(const Guid& id, const AssetTypeId typeId)
+	{
+		// RequestRoots の中(カタログ未登録の即確定)からも届く = 結線の途中でも積むだけ(適用は同期点)。
+		PendingAssetEvent event{};
+		event.kind = PendingAssetEvent::Kind::Failed;
+		event.guid = id;
+		event.typeId = typeId;
+		_pendingAssetEvents.push_back(std::move(event));
+	}
+
+	void RenderSceneBinder::OnTextureStateChanged(const Guid& textureId, std::vector<RenderAssetChange>& outChanges)
+	{
+		_waitingMaterialsScratch.clear();
+		_bridge.TakeMaterialsWaitingOnTexture(textureId, _waitingMaterialsScratch);
+		for (const Guid& materialId : _waitingMaterialsScratch)
+		{
+			if (_bridge.InvalidateMaterialBinding(materialId))
+			{
+				outChanges.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, materialId, ResMaterial::kTypeId });
+			}
+		}
+		_bridge.MarkDynamicMaterialsUsingTexture(textureId); // 焼き直しは BeginFrame の SyncDynamicMaterials
+	}
+
 	void RenderSceneBinder::ApplyResourceReady(const Guid& id, const AssetTypeId typeId)
 	{
 		// Hard 閉包込みの Ready なので、ここで再解決すれば参照(material→texture 等)は必ずヒットする。
 		// **通知は資産 1 個ごとに届く**ため、再同期は必ず「その guid を参照する entity」へ絞る
 		// (全再同期は初期ロードで O(資産数×エンティティ数×子孫) のストーム=メインスレッドが固まる)。
 		// 絞り込みは各 binder が自分の binding の参照で判定する(CollectAffectedEntities)。
-		RenderAssetChange changes[2]{};
-		size_t changeCount{ 0 };
+		std::vector<RenderAssetChange>& changes{ _textureChangeScratch };
+		changes.clear();
 		if (typeId == ResMaterial::kTypeId && _bridge.InvalidateMaterialBinding(id))
 		{
 			// 生きた結線(PSO/パラメータ)を retire した = 新世代で引き直す必要がある。通常は Reloaded
 			// (OnAssetPathRegistered)側で既に fallback へ戻っており結線は無いが、結線が残っていた場合も
 			// 参照 entity を漏れなく引き直す(retire 済み offset を使い続けない)。
-			changes[changeCount++] = RenderAssetChange{ RenderAssetChange::Kind::Reloaded, id, typeId };
+			changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, id, typeId });
 		}
-		changes[changeCount++] = RenderAssetChange{ RenderAssetChange::Kind::Ready, id, typeId };
+		changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Ready, id, typeId });
 		// 依存解決で使われ方が宣言されたテクスチャ(例: 植生の密度マップ = 全 mip)は、結線より先に要求を出す。
 		if (typeId == ResTexture::kTypeId)
 		{
 			PrepareDeclaredTexture(id);
+			// 資源が未ロードで既定値のまま結線した材質(上書きテクスチャ・パス後着)を引き直す / 個体に印を立てる。
+			OnTextureStateChanged(id, changes);
 		}
-		ResyncAffectedEntities(Span<const RenderAssetChange>{ changes, changeCount });
+		ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
 	}
 
 	void RenderSceneBinder::PrepareDeclaredTexture(const Guid& id)
@@ -300,15 +330,7 @@ namespace zen
 			changes.clear();
 			for (const Guid& textureId : _fullResidencyScratch)
 			{
-				_waitingMaterialsScratch.clear();
-				_bridge.TakeMaterialsWaitingOnTexture(textureId, _waitingMaterialsScratch);
-				for (const Guid& materialId : _waitingMaterialsScratch)
-				{
-					if (_bridge.InvalidateMaterialBinding(materialId))
-					{
-						changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, materialId, ResMaterial::kTypeId });
-					}
-				}
+				OnTextureStateChanged(textureId, changes);
 				changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Ready, textureId, ResTexture::kTypeId });
 				_bridge.RefreshTerrainLayerTextures(textureId); // 地形の層テーブル(結線ではなく GPU 実体の行)
 			}
@@ -328,6 +350,17 @@ namespace zen
 			if (event.kind == PendingAssetEvent::Kind::Ready)
 			{
 				ApplyResourceReady(event.guid, event.typeId);
+			}
+			else if (event.kind == PendingAssetEvent::Kind::Failed)
+			{
+				// 失敗は型に依らず Guid で引く(カタログ未登録の即失敗は型が分からない)。読み込み中の既定値 → 欠落の既定値。
+				std::vector<RenderAssetChange>& changes{ _textureChangeScratch };
+				changes.clear();
+				OnTextureStateChanged(event.guid, changes);
+				if (!changes.empty())
+				{
+					ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+				}
 			}
 			else
 			{
@@ -646,8 +679,22 @@ namespace zen
 
 		// Material Parameter Collection の値(スクリプトの書き換え)を GPU 側の正本へ写す(コピーは CollectNode の Flush)。
 		_bridge.SyncMaterialParameterCollections();
-		// Dynamic Material Instance の値(スクリプトの Set*ParameterValue)も同じ流儀で登録済みブロックへ写す。
-		_bridge.SyncDynamicMaterials();
+		// Dynamic Material Instance の値(スクリプトの Set*ParameterValue)と、使っているテクスチャが使えるようになった個体
+		// (印)を登録済みブロックへその場で写す。描画側の写しが変わった材質は Reloaded と同じ経路で entity を引き直す
+		// (結線は捨てない = Resolve はキャッシュの新しい値を返す。DynamicMaterialInstance.md §5)。
+		std::vector<Guid>& dynamicChanged{ _invalidatedMaterialsScratch };
+		dynamicChanged.clear();
+		_bridge.SyncDynamicMaterials(dynamicChanged);
+		if (!dynamicChanged.empty())
+		{
+			std::vector<RenderAssetChange> changes;
+			changes.reserve(dynamicChanged.size());
+			for (const Guid& guid : dynamicChanged)
+			{
+				changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, guid, ResMaterial::kTypeId });
+			}
+			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+		}
 
 		RenderFrameContext frame{};
 		frame.frameIndex = frameIndex;
