@@ -34,7 +34,10 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   `Docs/Design/RenderCheck.md`。GPU と cooked のある検証機のみ)。シナリオのしきい値や許可した警告(`allowedWarnings`)を
   緩めて通すのは禁止(緩める必要があるなら理由を書いてユーザーに確認)。将来の Golden 画像の更新も、差分画像を添えてユーザーの承認を得る。
 - テスト exe は常に無人実行(`EnableUnattendedMode`)。assert/abort/クラッシュで窓を出さず、非ゼロ終了+stderr に診断
-  (assert はスタック付き)を残す。窓で止まる・黙って SKIP する経路を作らない。
+  (assert・未処理例外はスタック付き)を残す。窓で止まる・黙って SKIP する経路を作らない。
+  未処理例外は環境変数 `ZEN_CRASH_DUMP_DIR` があればそこへミニダンプも書く(Verify.ps1 は `Saved\Verify\<日時>\<exe名>.crash\`、
+  RenderCheck は撮影ごとに設定)。`__fastfail`(/GS・STL の検査)はフィルタを通らないので終了コード 0xC0000409 だけが残る。
+  詳細は `Docs/Design/UnattendedMode.md`。
 
 ## 3. C++ の規約
 - **素の `int` を使わない**。`int32_t` / `uint32_t` / `int64_t` などサイズ付き(ループ変数・テストも)。

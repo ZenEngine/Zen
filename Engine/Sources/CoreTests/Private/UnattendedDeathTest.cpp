@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -15,7 +16,10 @@
 
 #if defined(_WIN32)
 #include <Windows.h>
+#include <DbgHelp.h>
 #include <crtdbg.h>
+
+#pragma comment(lib, "dbghelp.lib")
 #endif
 
 #if GTEST_HAS_DEATH_TEST && defined(_WIN32)
@@ -49,6 +53,73 @@ namespace
 			*pointer = 1;
 		} };
 		worker.join();
+	}
+
+#pragma warning(push)
+#pragma warning(disable : 4717) // 全経路で再帰(わざとスタックを使い切る)
+	__declspec(noinline) uint64_t Recurse(const uint64_t depth)
+	{
+		volatile uint8_t padding[4096]{};
+		padding[0] = static_cast<uint8_t>(depth);
+		return Recurse(depth + 1) + padding[0];
+	}
+#pragma warning(pop)
+
+	__declspec(noinline) void OverflowStackOnWorkerThread()
+	{
+		std::thread worker{ [] { (void)Recurse(0); } };
+		worker.join();
+	}
+
+	struct DumpException final
+	{
+		bool found{ false };
+		uint32_t code{ 0 };
+		uint32_t threadId{ 0 };
+		uint64_t address{ 0 };
+		uint32_t contextSize{ 0 };
+	};
+
+	[[nodiscard]] DumpException ReadDumpException(const std::filesystem::path& path)
+	{
+		DumpException result{};
+		const HANDLE file{ ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr) };
+		if (file == INVALID_HANDLE_VALUE)
+		{
+			return result;
+		}
+		const HANDLE mapping{ ::CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) };
+		void* const view{ mapping != nullptr ? ::MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) : nullptr };
+		if (view != nullptr)
+		{
+			MINIDUMP_DIRECTORY* directory{ nullptr };
+			void* stream{ nullptr };
+			ULONG size{ 0 };
+			if (::MiniDumpReadDumpStream(view, ExceptionStream, &directory, &stream, &size) != FALSE &&
+				size >= sizeof(MINIDUMP_EXCEPTION_STREAM))
+			{
+				const auto* const exception{ static_cast<const MINIDUMP_EXCEPTION_STREAM*>(stream) };
+				result.found = true;
+				result.code = exception->ExceptionRecord.ExceptionCode;
+				result.threadId = exception->ThreadId;
+				result.address = exception->ExceptionRecord.ExceptionAddress;
+				result.contextSize = exception->ThreadContext.DataSize;
+			}
+			(void)::UnmapViewOfFile(view);
+		}
+		if (mapping != nullptr)
+		{
+			::CloseHandle(mapping);
+		}
+		::CloseHandle(file);
+		return result;
+	}
+
+	__declspec(noinline) void CrashWithDumpDirectory(const std::filesystem::path& directory)
+	{
+		// 子の中だけで変える(親の値 = Verify.ps1 の出力先は触らない)。
+		(void)::SetEnvironmentVariableW(L"ZEN_CRASH_DUMP_DIR", directory.c_str());
+		CrashOnWorkerThread();
 	}
 
 	__declspec(noinline) void ThrowOnWorkerThread()
@@ -92,8 +163,73 @@ TEST_F(UnattendedDeathTest, UnhandledExceptionOnThreadTerminates)
 
 TEST_F(UnattendedDeathTest, AccessViolationOnThreadExitsWithExceptionCode)
 {
+	// 診断: 例外コードと、落ちた所から解決したスタック(ラムダは std::thread の呼び出しへインライン化されうるので、
+	// 1 フレーム目は包んでいる関数の名前で見る)。
 	EXPECT_EXIT(CrashOnWorkerThread(),
-		::testing::ExitedWithCode(static_cast<int32_t>(EXCEPTION_ACCESS_VIOLATION)), "");
+		::testing::ExitedWithCode(static_cast<int32_t>(EXCEPTION_ACCESS_VIOLATION)),
+		"0xC0000005 \\(ACCESS_VIOLATION\\).*\n\\[crash\\] frames: .*\n.*\n?Callstack:\n  #00 .*CrashOnWorkerThread"); // 間にミニダンプの行があってもよい
+}
+
+TEST_F(UnattendedDeathTest, StackOverflowIsReportedFromAnotherThread)
+{
+	// 落ちたスレッドのスタックは尽きているので、報告は事前に作った別スレッドが書く。
+	EXPECT_EXIT(OverflowStackOnWorkerThread(),
+		::testing::ExitedWithCode(static_cast<int32_t>(EXCEPTION_STACK_OVERFLOW)),
+		"STACK_OVERFLOW\\).*\n\\[crash\\] frames: .*\n.*\n?Callstack:\n.*\n?.*Recurse"); // #00 が __chkstk のことがある
+}
+
+TEST_F(UnattendedDeathTest, CrashWritesMiniDumpToRequestedDirectory)
+{
+	// death test の子(threadsafe)はこのテストを最初から別プロセスで走らせるので、出力先は親が決めて環境変数で渡す
+	// (子で pid から作ると親と別のディレクトリになる)。
+	wchar_t inherited[MAX_PATH]{};
+	const DWORD inheritedLength{ ::GetEnvironmentVariableW(L"ZEN_CRASH_DUMP_TEST_DIR", inherited, MAX_PATH) };
+	const bool isParent{ inheritedLength == 0 || inheritedLength >= MAX_PATH };
+	const std::filesystem::path directory{ isParent ? std::filesystem::temp_directory_path() /
+			("ZenCrashDumpTest-" + std::to_string(::GetCurrentProcessId()))
+		: std::filesystem::path{ inherited } };
+	if (isParent)
+	{
+		std::filesystem::remove_all(directory);
+		(void)::SetEnvironmentVariableW(L"ZEN_CRASH_DUMP_TEST_DIR", directory.c_str());
+	}
+	EXPECT_EXIT(CrashWithDumpDirectory(directory),
+		::testing::ExitedWithCode(static_cast<int32_t>(EXCEPTION_ACCESS_VIOLATION)), "\\.dmp\n");
+
+	uint32_t dumpCount{ 0 };
+	std::filesystem::path dumpPath{};
+	std::error_code error{};
+	for (const auto& entry : std::filesystem::directory_iterator{ directory, error })
+	{
+		if (entry.path().extension() == ".dmp" && entry.file_size() > 0)
+		{
+			++dumpCount;
+			dumpPath = entry.path();
+		}
+	}
+	EXPECT_EQ(dumpCount, 1u);
+	if (!dumpPath.empty())
+	{
+		// 中身: 例外ストリーム(例外コード・落ちたスレッド・CONTEXT)が入っていること。デバッガの .ecxr がこれを使う。
+		const DumpException dumped{ ReadDumpException(dumpPath) };
+		EXPECT_TRUE(dumped.found);
+		EXPECT_EQ(dumped.code, static_cast<uint32_t>(EXCEPTION_ACCESS_VIOLATION));
+		EXPECT_NE(dumped.threadId, 0u);
+		EXPECT_NE(dumped.address, 0u);
+		EXPECT_GE(dumped.contextSize, static_cast<uint32_t>(sizeof(CONTEXT)));
+	}
+	std::filesystem::remove_all(directory, error);
+	(void)::SetEnvironmentVariableW(L"ZEN_CRASH_DUMP_TEST_DIR", nullptr);
+}
+
+TEST_F(UnattendedDeathTest, MiniDumpFailureIsReported)
+{
+	// ダンプを要求されて書けないとき、未指定と区別できるよう理由を出す(ここでは親がファイルなのでディレクトリを作れない)。
+	wchar_t exePath[MAX_PATH]{};
+	ASSERT_NE(::GetModuleFileNameW(nullptr, exePath, MAX_PATH), 0u);
+	const std::filesystem::path impossible{ std::filesystem::path{ exePath } / "crash" };
+	EXPECT_EXIT(CrashWithDumpDirectory(impossible),
+		::testing::ExitedWithCode(static_cast<int32_t>(EXCEPTION_ACCESS_VIOLATION)), "\\[crash\\] .*CreateDirectoryW .*\n");
 }
 
 TEST_F(UnattendedDeathTest, CrtInvalidParameterFastFails)

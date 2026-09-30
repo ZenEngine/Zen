@@ -25,7 +25,8 @@ $bin = Join-Path $root "Engine\binaries\win64\$($Config.ToLower())"
 $entryExe = Join-Path $bin 'Zen-Entry.exe'
 if (-not (Test-Path $entryExe)) { Write-Host "[RenderCheck] Zen-Entry.exe がありません: $entryExe" -ForegroundColor Red; exit 1 }
 if ($OutDir -eq '') { $OutDir = Join-Path $root ('Saved\RenderCheck\' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
-New-Item -ItemType Directory -Force $OutDir | Out-Null
+# 絶対パスにしておく(子の Zen-Entry は作業ディレクトリが違うので、相対のままだとダンプ先などが別の場所を指す)。
+$OutDir = (New-Item -ItemType Directory -Force $OutDir).FullName
 
 Add-Type -Path (Join-Path $PSScriptRoot 'ImageCompare.cs') -ReferencedAssemblies System.Drawing
 
@@ -140,13 +141,31 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 	$log = Join-Path $scenarioDir "$captureName$suffix.log"
 	[System.IO.File]::WriteAllText("$log.args", $arguments, $utf8NoBom)
 
-	$proc = Start-Process -FilePath $entryExe -ArgumentList $arguments -WorkingDirectory $bin -NoNewWindow -PassThru `
-		-RedirectStandardOutput $log -RedirectStandardError "$log.err"
+	# 未処理例外のミニダンプ先(Core の無人実行ハンドラが見る)。子へ継承させたら元に戻す。
+	$crashDir = Join-Path $scenarioDir "$captureName$suffix.crash"
+	$previousCrashDumpDir = $env:ZEN_CRASH_DUMP_DIR
+	$env:ZEN_CRASH_DUMP_DIR = $crashDir
+	try
+	{
+		$proc = Start-Process -FilePath $entryExe -ArgumentList $arguments -WorkingDirectory $bin -NoNewWindow -PassThru `
+			-RedirectStandardOutput $log -RedirectStandardError "$log.err"
+	}
+	finally
+	{
+		if ($null -eq $previousCrashDumpDir) { Remove-Item Env:ZEN_CRASH_DUMP_DIR -ErrorAction SilentlyContinue }
+		else { $env:ZEN_CRASH_DUMP_DIR = $previousCrashDumpDir }
+	}
 	$null = $proc.Handle # 先にハンドルを掴まないと終了後の ExitCode が取れない(Start-Process の既知の罠)
 	if (-not $proc.WaitForExit($CaptureTimeoutSec * 1000))
 	{
 		Start-Process -FilePath taskkill.exe -ArgumentList "/T /F /PID $($proc.Id)" -NoNewWindow -Wait | Out-Null
 		throw "撮影 $captureName$suffix がタイムアウト(${CaptureTimeoutSec}s)。ログ: $log"
+	}
+	if ($proc.ExitCode -lt 0 -or $proc.ExitCode -gt 0xFFFF)
+	{
+		$dump = Get-ChildItem -LiteralPath $crashDir -Filter '*.dmp' -ErrorAction SilentlyContinue | Select-Object -First 1
+		throw ('撮影 {0}{1} の Zen-Entry がクラッシュ(0x{2:X8})。スタック: {3}.err{4}' -f $captureName, $suffix, $proc.ExitCode, $log,
+			$(if ($dump) { " ミニダンプ: $($dump.FullName)" } else { '' }))
 	}
 	$logProblems = Test-CaptureLog @($log, "$log.err") $scenario.allowedWarnings $allowedHits
 	if ($logProblems.Count -gt 0) { throw ("撮影 $captureName$suffix のログ: " + ($logProblems -join ' | ')) }

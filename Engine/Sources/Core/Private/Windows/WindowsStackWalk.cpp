@@ -145,6 +145,16 @@ namespace zen
 		}
 		mutex.unlock();
 	}
+
+	bool WindowsStackWalk::TryLockDbgHelp(const uint32_t timeoutMilliseconds) noexcept
+	{
+		return DbgHelpMutex().try_lock_for(std::chrono::milliseconds{ timeoutMilliseconds });
+	}
+
+	void WindowsStackWalk::UnlockDbgHelp() noexcept
+	{
+		DbgHelpMutex().unlock();
+	}
 }
 
 // Tracy の DbgHelp 呼び出しを同じロックへ合流させる口(Tracy.sharpmake.cs: TRACY_DBGHELP_LOCK=ZenDbgHelp)。

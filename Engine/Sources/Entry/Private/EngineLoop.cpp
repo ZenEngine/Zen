@@ -111,6 +111,30 @@ namespace zen
 		float g_cameraSpinPitchRadPerSec{ 0.0f };
 		Vector3f g_cameraMoveWorldPerSec{ 0.0f, 0.0f, 0.0f }; // camera.spin の平行移動(ワールド軸, 単位/s)
 
+#if !ZEN_BUILD_RETAIL
+		// debug.crash <av|abort|check> — わざと落とす(開発用。Retail には無い)。クラッシュ時の診断・ダンプ収集の仕組み
+		// (無人実行のクラッシュハンドラ・ミニダンプ・RenderCheck の失敗報告)を、GoogleTest を通さない実際のプロセスで確かめるため。
+		zen::ConsoleCommand g_cmdDebugCrash{
+			u8"debug.crash",
+			u8"わざと落とす(開発用)。 debug.crash av(アクセス違反)| abort | check(Check 失敗)",
+			[](Span<const StringView> args)
+			{
+				const StringView kind{ args.empty() ? StringView{ u8"av" } : args[0] };
+				ZEN_LOG(LogEngineLoop, Warning, u8"[debug.crash] {Kind} で落とします(開発用コマンド)", kind);
+				Logger::Flush();
+				if (kind == StringView{ u8"abort" })
+				{
+					std::abort();
+				}
+				if (kind == StringView{ u8"check" })
+				{
+					ZEN_CHECK_MSG(false, u8"debug.crash check");
+				}
+				volatile int32_t* const pointer{ nullptr };
+				*pointer = 1;
+			} };
+#endif
+
 		// camera.set x y z [yawDeg pitchDeg] [fovDeg] — 省略した成分は現在値を維持する。
 		zen::ConsoleCommand g_cmdCameraSet{
 			u8"camera.set",

@@ -25,6 +25,10 @@ namespace zen
 
 		/** frames[0..count) を outSymbols[0..count) へ解決する。 */
 		static void Symbolize(const void* const* frames, uint32_t count, StackFrameSymbol* outSymbols) noexcept;
+
+		/** DbgHelp の共通ロックを直接使う口(MiniDumpWriteDump など Symbolize 以外の DbgHelp 呼び出し用)。成功したら UnlockDbgHelp と対で。 */
+		[[nodiscard]] static bool TryLockDbgHelp(uint32_t timeoutMilliseconds) noexcept;
+		static void UnlockDbgHelp() noexcept;
 	};
 
 	using PlatformStackWalk = WindowsStackWalk;

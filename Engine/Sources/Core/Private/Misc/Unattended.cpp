@@ -44,6 +44,11 @@ namespace zen
 		GUnattended.store(true, std::memory_order_release);
 
 		PlatformMisc::SuppressErrorDialogs();
+		// デバッガ接続時は未処理例外でデバッガに止まってほしい(人が見ている)ので入れない。
+		if (!PlatformMisc::IsDebuggerPresent())
+		{
+			PlatformMisc::InstallCrashHandler();
+		}
 		detail::ConfigureBinaryCrtForUnattended(); // Core 自身の CRT(登録の有無に依らず確実に)
 		for (size_t index{ 0 }; index < state.hookCount; ++index)
 		{

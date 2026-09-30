@@ -30,6 +30,11 @@ namespace zen::detail
 		{
 		}
 
+		// Generic platforms leave crashes to the OS default.
+		static void InstallCrashHandler() noexcept
+		{
+		}
+
 		// Stable diagnostic id for the calling thread. Generic platforms use a hashed std::thread::id.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept
 		{

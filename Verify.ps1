@@ -97,6 +97,10 @@ function Invoke-ZenTest([System.IO.FileInfo]$exe, [string]$name, [string]$argume
 	Write-Host "[Verify] $name..." -ForegroundColor Cyan
 	$t = [System.Diagnostics.Stopwatch]::StartNew()
 	$log = Join-Path $runDir "$name.log"
+	# 未処理例外のミニダンプ先(Core の無人実行ハンドラが見る。WindowsCrashHandler.cpp)。exe ごとに分け、
+	# 落ちたときだけ結果に載せる(death test の子が意図的に落ちて書くダンプは PASS なら無視)。
+	$crashDir = Join-Path $runDir "$name.crash"
+	$env:ZEN_CRASH_DUMP_DIR = $crashDir
 	# cmd 経由で stderr を同じファイルへ時系列どおりマージする(PS5.1 は native の stderr を
 	# ErrorRecord 化し、意図的な [Check] 出力のテストでも止まってしまうため直接は受けない)。
 	$proc = Start-Process -FilePath $env:ComSpec -NoNewWindow -PassThru `
@@ -141,6 +145,11 @@ function Invoke-ZenTest([System.IO.FileInfo]$exe, [string]$name, [string]$argume
 		elseif ($code -lt 0 -or $code -gt 0xFFFF) { 'CRASH(0x{0:X8})' -f $code }
 		else { "FAIL($code)" }
 	if ($timedOut) { Write-Host "[Verify] ${name}: タイムアウト。スタック/ダンプ: $runDir" -ForegroundColor Red }
+	$crashDumps = @(Get-ChildItem -LiteralPath $crashDir -Filter '*.dmp' -ErrorAction SilentlyContinue)
+	if ($result -like 'CRASH*' -and $crashDumps.Count -gt 0)
+	{
+		Write-Host "[Verify] ${name}: クラッシュ。ミニダンプ: $($crashDumps[0].FullName)(スタックは $log)" -ForegroundColor Red
+	}
 	[pscustomobject]@{
 		Test       = $name
 		Result     = $result
@@ -166,6 +175,7 @@ if (-not $SkipTests -or $SelfTest)
 	# 呼び出し元のセッションに残さないよう、終わったら元の値へ戻す(下の finally)。
 	$previousRequireGpu = $env:ZEN_REQUIRE_GPU
 	$previousPath = $env:PATH
+	$previousCrashDumpDir = $env:ZEN_CRASH_DUMP_DIR
 
 	# ASan 構成のテスト exe は ASan ランタイム DLL を要求する。場所は vswhere で引く
 	# (Visual Studio のエディション・インストール先を決め打ちしない)。PATH も終わったら戻す。
@@ -241,6 +251,8 @@ if (-not $SkipTests -or $SelfTest)
 		if ($null -eq $previousRequireGpu) { Remove-Item Env:ZEN_REQUIRE_GPU -ErrorAction SilentlyContinue }
 		else { $env:ZEN_REQUIRE_GPU = $previousRequireGpu }
 		$env:PATH = $previousPath
+		if ($null -eq $previousCrashDumpDir) { Remove-Item Env:ZEN_CRASH_DUMP_DIR -ErrorAction SilentlyContinue }
+		else { $env:ZEN_CRASH_DUMP_DIR = $previousCrashDumpDir }
 	}
 }
 
