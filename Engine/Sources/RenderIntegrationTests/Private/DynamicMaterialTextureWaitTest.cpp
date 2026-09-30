@@ -26,7 +26,8 @@
 #include <ZenTesting/TempDirectory.h>
 
 #include <chrono>
-#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -240,14 +241,12 @@ namespace zen::test
 
 		// パスは登録済みだが中身が壊れている = 要求の時点では読み込み中、ロード(非同期の decode)で失敗が確定する。
 		const Guid textureGuid{ 0xD17E, 0x30 };
-		const std::u8string brokenPath{ (h.scratch / "broken.znasset").u8string() };
+		const std::filesystem::path broken{ h.scratch / "broken.znasset" };
 		{
-			std::FILE* file{ nullptr };
-			ASSERT_EQ(fopen_s(&file, reinterpret_cast<const char*>(brokenPath.c_str()), "wb"), 0);
-			const char garbage[]{ "not a znasset" };
-			(void)std::fwrite(garbage, 1, sizeof(garbage), file);
-			std::fclose(file);
+			std::ofstream file{ broken, std::ios::binary }; // path のネイティブ(ワイド)文字列で開く(日本語の一時フォルダでも可)
+			ASSERT_TRUE(static_cast<bool>(file << "not a znasset"));
 		}
+		const std::u8string brokenPath{ broken.u8string() };
 		h.resources.RegisterAssetPath(ResourceId{ textureGuid }, brokenPath);
 		ResMaterial local{ ResMaterial::CreateDynamicInstance(parent.Get(), Guid{ 0xD17E, 0x300 }) };
 		ASSERT_TRUE(local.SetTextureParameterValue(StringView{ u8"Albedo" }, textureGuid));

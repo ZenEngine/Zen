@@ -120,3 +120,6 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
   - `MissingOverrideShowsMagentaThenRecoversOnPathRegistration`: パス未登録 → 欠落のマゼンタ → パス登録(失敗行の再試行)で回復。
   - 故障注入: binder の `MarkDynamicMaterialsUsingTexture` を外すと両方落ちる(2026-09-30 確認)。
 - 通常マテリアルの表示待ちからの引き直しは従来経路(待ちの表)のまま。専用の結合テストは未整備(RenderCheck の実アセット経路で間接的に通る)。
+- **未整備(2026-09-30)**: entity(メッシュ)を結線した状態での「同じフレームの Reloaded 再同期」「旧い組 → 新しい結線への切り替えと
+  保持の解放順」「ストリーミング要求先の更新」「再焼き直後の破棄で旧世代が退役すること」の結合テスト(メッシュ資産を含む足場が要る)。
+  Retail では失敗テストのマゼンタ検査がコンパイル対象外(欠落の既定値が灰になるため)。
