@@ -382,6 +382,7 @@ namespace ZenEditor.Core.Assets
                     {
                         Texture = new HardAssetId<Texture2DAsset>(albedoId),
                         ParameterName = "Albedo",
+                        SamplerKind = TextureSamplerKind.Color,
                         EditorX = 160,
                         EditorY = 160,
                     };
@@ -409,6 +410,7 @@ namespace ZenEditor.Core.Assets
                     {
                         Texture = new HardAssetId<Texture2DAsset>(normalId),
                         ParameterName = "Normal",
+                        SamplerKind = TextureSamplerKind.Normal,
                         EditorX = 160,
                         EditorY = 360,
                     };
@@ -424,6 +426,7 @@ namespace ZenEditor.Core.Assets
                     {
                         Texture = new HardAssetId<Texture2DAsset>(roughnessId),
                         ParameterName = "Roughness",
+                        SamplerKind = TextureSamplerKind.Linear,
                         EditorX = 160,
                         EditorY = 560,
                     };
@@ -438,6 +441,7 @@ namespace ZenEditor.Core.Assets
                     {
                         Texture = new HardAssetId<Texture2DAsset>(metallicId),
                         ParameterName = "Metallic",
+                        SamplerKind = TextureSamplerKind.Linear,
                         EditorX = 160,
                         EditorY = 760,
                     };

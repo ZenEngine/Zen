@@ -6,6 +6,7 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Containers/Span.h>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -150,10 +151,28 @@ namespace zen
 		[[nodiscard]] TextureStreamer& GetStreamer() noexcept { return _streamer; }
 		[[nodiscard]] const TextureStreamer& GetStreamer() const noexcept { return _streamer; }
 
+		/**
+		* 既定テクスチャ(1x1 RGBA8 リニア。構築時に作り、破棄まで常駐)。マテリアルのテクスチャ欄が未指定・読み込み中・
+		* 未解決のあいだ、無効な index の代わりに結線する(シェーダへ 0xFFFFFFFF を渡さない = 範囲外の bindless 参照を作らない)。
+		*  - Gray       : (0.5, 0.5, 0.5, 1)。カラー/リニア欄の読み込み中・未指定
+		*  - FlatNormal : (0.5, 0.5, 1, 1)。法線欄(接空間の +Z。BC5 の xy 復元でも平ら)
+		*  - Magenta    : (1, 0, 1, 1)。カラー欄の欠落(未解決・読み込み失敗)を目立たせる
+		*/
+		enum class DefaultTexture : uint8_t
+		{
+			Gray,
+			FlatNormal,
+			Magenta,
+			Count,
+		};
+		[[nodiscard]] uint32_t GetDefaultTextureSrv(DefaultTexture texture) const noexcept;
+
 	private:
 		rhi::Device& _device;
 		GpuUploadManager& _uploads;
 		TextureStreamer _streamer; // _textures より前に宣言 = 後に破棄(dtor 本体でストリーミング分を返してから)
+		std::array<rhi::TextureHandle, static_cast<size_t>(DefaultTexture::Count)> _defaultTextures{};
+		std::array<uint32_t, static_cast<size_t>(DefaultTexture::Count)> _defaultTextureSrvs{};
 		std::unordered_map<RenderAssetKey, RenderTexture, RenderAssetKeyHash> _textures{};
 		std::vector<RenderTexture> _retired{};
 		/** ストリーミング対象外で、足りない mip を非同期に読んでから通常テクスチャとして作るもの。 */

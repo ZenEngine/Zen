@@ -252,6 +252,7 @@ static_assert(offsetof(::zen::MaterialProductTexture, texture) == 8, "product la
 static_assert(offsetof(::zen::MaterialProductTexture, parameterId) == 24, "product layout drift: MaterialProductTexture.parameterId");
 static_assert(offsetof(::zen::MaterialProductTexture, name) == 40, "product layout drift: MaterialProductTexture.name");
 static_assert(offsetof(::zen::MaterialProductTexture, addressOverride) == 48, "product layout drift: MaterialProductTexture.addressOverride");
+static_assert(offsetof(::zen::MaterialProductTexture, kind) == 49, "product layout drift: MaterialProductTexture.kind");
 
 static_assert(sizeof(::zen::MaterialProductCollectionRef) == 32, "product layout drift: MaterialProductCollectionRef");
 static_assert(alignof(::zen::MaterialProductCollectionRef) == 8, "product layout drift: MaterialProductCollectionRef");

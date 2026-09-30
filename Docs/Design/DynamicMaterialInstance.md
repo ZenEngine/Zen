@@ -61,5 +61,5 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
 
 - **保存されない**: エディタで Play を止めるとゲーム World ごと消える。エディタ World の Entity に差した個体は上書き欄に合成 Guid が残る(保存すると解決不能の欄になる)。エディタ側で個体を作らない契約。
 - `MeshMaterialBinding.rtAlbedoTextureSrv`(レイトレースのアルベド近似)は Resolve 時の値のまま(テクスチャ差し替えは世代同期で追わない)。
-- 上書きテクスチャは親の Hard 閉包に無いので、差し替え直後のフレームは未解決(定数色)で描かれ、Ready 後の次の世代同期で焼かれる … ただし世代は変わらないので **Ready 到達だけでは再焼きされない**。当面は C# 側で `LoadAsset` を先に済ませる作法(次: ResourceReady リスナーで dirty を立てる)。
+- 上書きテクスチャは親の Hard 閉包に無いので、差し替え直後のフレームは未解決(欄の役割の既定テクスチャ。MaterialDefaultTextures.md)で描かれ、Ready 後の次の世代同期で焼かれる … ただし世代は変わらないので **Ready 到達だけでは再焼きされない**。当面は C# 側で `LoadAsset` を先に済ませる作法(次: ResourceReady リスナーで dirty を立てる)。
 - 破棄 API(`ResourceManager` の procedural 行削除)/ Material Parameter Collection と同じ「PIE 二世界」での個体の写し / ベクトルの `SetVectorParameterValueByInfo` 系(レイヤパラメータ)は未対応。

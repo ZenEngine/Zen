@@ -195,13 +195,15 @@ namespace ZenEditor.Material.Compiler
     {
         public TextureSampleExpr(
             Guid id, string name, AssetId texture, MaterialExpr uv,
-            Model.Nodes.TextureSamplerOverride samplerOverride = Model.Nodes.TextureSamplerOverride.Inherit)
+            Model.Nodes.TextureSamplerOverride samplerOverride = Model.Nodes.TextureSamplerOverride.Inherit,
+            Model.Nodes.TextureSamplerKind samplerKind = Model.Nodes.TextureSamplerKind.Auto)
         {
             Id = id;
             Name = name;
             Texture = texture;
             Uv = uv;
             SamplerOverride = samplerOverride;
+            SamplerKind = samplerKind;
             Type = MaterialValueType.Float4;
         }
 
@@ -222,6 +224,9 @@ namespace ZenEditor.Material.Compiler
         /// 同一 Guid の集約では**最初のノード勝ち**(<see cref="SlangMaterialCompiler"/>)。
         /// </summary>
         public Model.Nodes.TextureSamplerOverride SamplerOverride { get; }
+
+        /// <summary>欄の役割(Auto はコンパイラがグラフから決める。集約は最初のノード勝ち)。</summary>
+        public Model.Nodes.TextureSamplerKind SamplerKind { get; }
     }
 
     /// <summary>

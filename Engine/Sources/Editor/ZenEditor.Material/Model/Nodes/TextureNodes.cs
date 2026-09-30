@@ -49,6 +49,20 @@ namespace ZenEditor.Material.Model.Nodes
     }
 
     /// <summary>
+    /// テクスチャ欄の役割。未指定・読み込み中・未解決のあいだランタイムが代わりに結線する既定テクスチャを決める
+    /// (Color = 灰・欠落はマゼンタ / Linear = 灰 / Normal = 平らな法線)。<see cref="Auto"/> はコンパイラが
+    /// グラフから決める(Output.Normal へ届くサンプルは Normal、それ以外は Color)。
+    /// product へは解決済みの <see cref="Compiler.MaterialTextureKind"/> が落ちる。
+    /// </summary>
+    public enum TextureSamplerKind
+    {
+        Auto = 0,
+        Color = 1,
+        Linear = 2,
+        Normal = 3,
+    }
+
+    /// <summary>
     /// bindless テクスチャサンプル。参照(<see cref="Texture"/>)は <c>GeneratedMaterialParams</c> の
     /// <c>uint</c>(bindless SRV index)フィールドへ落ち、値はシェーダに焼かない(ランタイムが解決)。
     /// UV 未接続なら <see cref="TextureCoordinateNode"/> 相当(<c>ctx.uv0</c>)を既定に使う。
@@ -97,6 +111,17 @@ namespace ZenEditor.Material.Model.Nodes
         public partial TextureSamplerOverride SamplerOverride { get; set; } // 既定 = Inherit(enum 0)
 
         /// <summary>
+        /// テクスチャ欄の役割(読み込み中・欠落のときの既定テクスチャを決める)。既定 = Auto(Output.Normal へ届けば
+        /// Normal、それ以外は Color)。値はデータ(product のテクスチャ表)だけを流れ、生成 Slang には現れない。
+        /// 同一 Guid のサンプルは 1 バインディングへ集約されるため、**最初のノード勝ち**(override と同じ)。
+        /// </summary>
+        [ObservableProperty]
+        [DisplayName("Sampler Kind")]
+        [Category("Texture")]
+        [ZnProperty]
+        public partial TextureSamplerKind SamplerKind { get; set; } // 既定 = Auto(enum 0)
+
+        /// <summary>
         /// パラメータの永続的な同一性。既定は未採番(<see cref="Guid.Empty"/>)で、
         /// <see cref="MaterialParameterIds.Normalize"/> がグラフ境界で採番する。
         /// </summary>
@@ -115,7 +140,7 @@ namespace ZenEditor.Material.Model.Nodes
         public override MaterialExpr Lower(IMaterialLowering lowering)
         {
             MaterialExpr uv = lowering.LowerConnectedInput(_uv) ?? new TexCoordExpr { Source = this };
-            return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, uv, SamplerOverride) { Source = this };
+            return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, uv, SamplerOverride, SamplerKind) { Source = this };
         }
 
         // 基底(Float4 サンプル)から各出力ピンをスウィズルで取り出す。RGBA はそのまま共有。

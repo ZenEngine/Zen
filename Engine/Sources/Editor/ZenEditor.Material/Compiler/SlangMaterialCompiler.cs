@@ -30,7 +30,19 @@ namespace ZenEditor.Material.Compiler
     /// </summary>
     public sealed record MaterialTextureBinding(
         Guid Id, string Name, string Field, AssetId Texture,
-        Model.Nodes.TextureSamplerOverride SamplerOverride = Model.Nodes.TextureSamplerOverride.Inherit);
+        Model.Nodes.TextureSamplerOverride SamplerOverride = Model.Nodes.TextureSamplerOverride.Inherit,
+        MaterialTextureKind Kind = MaterialTextureKind.Color);
+
+    /// <summary>
+    /// product のテクスチャ欄の役割(wire 値。C++ <c>MaterialTextureKind</c> / <c>MaterialProductTexture::kind</c> と一致)。
+    /// ランタイムが読み込み中・欠落のあいだ結線する既定テクスチャを決める。
+    /// </summary>
+    public enum MaterialTextureKind : byte
+    {
+        Color = 0,
+        Linear = 1,
+        Normal = 2,
+    }
 
     /// <summary>
     /// Material Parameter Collection の参照 1 欄(<c>GeneratedMaterialParams</c> の <c>uint &lt;Field&gt;</c> = コレクション
@@ -102,6 +114,7 @@ namespace ZenEditor.Material.Compiler
             // 通すと無関係なパラメータが 1 フィールドへ潰れる — 文書境界を経ずに組まれたグラフ
             // (コードから直接組むテスト等)に対する安全網。
             MaterialParameterIds.Normalize(graph.Nodes);
+            CollectNormalTextures(graph);
 
             MaterialExpr baseColor = Coerce(LowerInput(graph.Output.BaseColor), MaterialValueType.Float3, graph.Output);
             MaterialExpr roughness = Coerce(LowerInput(graph.Output.Roughness), MaterialValueType.Float1, graph.Output);
@@ -298,6 +311,7 @@ namespace ZenEditor.Material.Compiler
         // テクスチャバインディング(=GeneratedMaterialParams の uint フィールド)。同一 Guid は 1 フィールドへ集約。
         private readonly List<MaterialTextureBinding> _textures = new();
         private readonly Dictionary<Guid, MaterialTextureBinding> _textureById = new();
+        private readonly HashSet<Guid> _normalTextureIds = new(); // Auto の役割推定: Output.Normal へ届くサンプル
         private readonly List<MaterialCollectionBinding> _collections = new();
         private readonly Dictionary<(AssetId, string), MaterialCollectionBinding> _collectionByKey = new();
 
@@ -825,11 +839,46 @@ namespace ZenEditor.Material.Compiler
                 return existing.Field;
             }
             string field = $"t{_textures.Count}";
-            var binding = new MaterialTextureBinding(t.Id, t.Name, field, t.Texture, t.SamplerOverride);
+            var binding = new MaterialTextureBinding(t.Id, t.Name, field, t.Texture, t.SamplerOverride, ResolveKind(t));
             _textureById[t.Id] = binding;
             _paramSource[t.Id] = t.Source;
             _textures.Add(binding);
             return field;
+        }
+
+        private MaterialTextureKind ResolveKind(TextureSampleExpr t) => t.SamplerKind switch
+        {
+            Model.Nodes.TextureSamplerKind.Color => MaterialTextureKind.Color,
+            Model.Nodes.TextureSamplerKind.Linear => MaterialTextureKind.Linear,
+            Model.Nodes.TextureSamplerKind.Normal => MaterialTextureKind.Normal,
+            _ => _normalTextureIds.Contains(t.Id) ? MaterialTextureKind.Normal : MaterialTextureKind.Color,
+        };
+
+        // Auto の役割推定: Output.Normal から上流へたどって届く Texture Sample を法線欄とする(ノードグラフで判定 =
+        // 式の種類に依らない)。関数ノードの内側は見ない(必要なら明示指定する)。
+        private void CollectNormalTextures(Model.MaterialGraph graph)
+        {
+            _normalTextureIds.Clear();
+            var visited = new HashSet<Model.MaterialNode>();
+            var pending = new Stack<Model.NodePin>();
+            pending.Push(graph.Output.Normal);
+            while (pending.Count > 0)
+            {
+                Model.MaterialConnection? connection = graph.ConnectionTo(pending.Pop());
+                if (connection == null || !visited.Add(connection.From.Owner))
+                {
+                    continue;
+                }
+                Model.MaterialNode node = connection.From.Owner;
+                if (node is Model.Nodes.TextureSampleNode sample)
+                {
+                    _normalTextureIds.Add(sample.ParameterId);
+                }
+                foreach (Model.NodePin input in node.Inputs)
+                {
+                    pending.Push(input);
+                }
+            }
         }
 
         // 同じ(コレクション, パラメータ名)は 1 欄へ集約。フィールド名は接頭辞 c で他と衝突しない。

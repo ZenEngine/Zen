@@ -13,7 +13,8 @@ namespace zen
 	* アドレスモード(override / テクスチャ既定)+ フィルタ(r.Material.MaxAnisotropy)から解決して詰める。
 	* シェーダ側の対(ZnShaders/Scene/ZenMaterial.slang の sampleBindless2D 群、Passes/PathTracer.slang)と
 	* 完全一致させること。素の SRV index(上位 8bit=0)はサンプラ 0 = SamplerCache の既定 LinearWrap へ復号される。
-	* 未解決 0xFFFFFFFF はパックせずそのまま流す(シェーダは呼ぶ前にガードする)。
+	* マテリアルのテクスチャ欄に 0xFFFFFFFF は流さない: 未指定・読み込み中・未解決は MaterialBindingCache が役割
+	* (MaterialProductTexture::kind)に応じた既定テクスチャ(RenderTextureSystem::DefaultTexture)を結線する。
 	*/
 	inline constexpr uint32_t kMaterialTextureSrvBits{ 24 };
 	inline constexpr uint32_t kMaterialTextureSrvMask{ (1u << kMaterialTextureSrvBits) - 1u };

@@ -449,6 +449,47 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void TextureSample_AutoKind_NormalWhenReachingNormalOutput_OtherwiseColor()
+        {
+            // Auto: Output.Normal へ(間に演算があっても)届くサンプルは Normal、それ以外は Color。明示指定は優先。
+            // 役割はデータ(バインディング)だけに乗り、生成ソースには現れない。
+            var graph = new MaterialGraph();
+            var albedo = new TextureSampleNode { ParameterName = "Albedo" };
+            var normal = new TextureSampleNode { ParameterName = "Normal" };
+            var mask = new TextureSampleNode { ParameterName = "Mask", SamplerKind = TextureSamplerKind.Linear };
+            var scale = new MultiplyNode();
+            graph.Add(albedo);
+            graph.Add(normal);
+            graph.Add(mask);
+            graph.Add(scale);
+            graph.Connect(albedo.Outputs.Single(p => p.Name == "RGB"), graph.Output.BaseColor);
+            graph.Connect(normal.Outputs.Single(p => p.Name == "RGB"), scale.Inputs[0]);
+            graph.Connect(scale.Outputs[0], graph.Output.Normal);
+            graph.Connect(mask.Outputs.Single(p => p.Name == "R"), graph.Output.Roughness);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.Equal(MaterialTextureKind.Color, r.Textures.Single(t => t.Name == "Albedo").Kind);
+            Assert.Equal(MaterialTextureKind.Normal, r.Textures.Single(t => t.Name == "Normal").Kind);
+            Assert.Equal(MaterialTextureKind.Linear, r.Textures.Single(t => t.Name == "Mask").Kind);
+        }
+
+        [Fact]
+        public void TextureSample_ExplicitKind_OverridesInference()
+        {
+            // 明示の Color は Output.Normal へ届いても Color のまま(推定より明示が勝つ)。
+            var graph = new MaterialGraph();
+            var tex = new TextureSampleNode { ParameterName = "Detail", SamplerKind = TextureSamplerKind.Color };
+            graph.Add(tex);
+            graph.Connect(tex.Outputs.Single(p => p.Name == "RGB"), graph.Output.Normal);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Equal(MaterialTextureKind.Color, Assert.Single(r.Textures).Kind);
+        }
+
+        [Fact]
         public void TextureSample_SameGuidAggregation_FirstNodeOverrideWins()
         {
             // 同一 Guid は 1 バインディングへ集約 → SamplerOverride は最初に解決されたノード勝ち。

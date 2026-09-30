@@ -4,6 +4,10 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/AssertionMacros.h>
+
+#include <array>
+#include <iterator>
 
 namespace zen
 {
@@ -14,6 +18,34 @@ namespace zen
 		, _uploads{ uploads }
 		, _streamer{ device, uploads }
 	{
+		// 既定テクスチャ(ヘッダ参照)。アップロードは描画前のバッチ Flush で GPU へ届く(最初の描画より前)。
+		struct DefaultTextureSpec final
+		{
+			DefaultTexture id;
+			std::array<uint8_t, 4> rgba;
+			const char8_t* name;
+		};
+		static constexpr DefaultTextureSpec kSpecs[]{
+			{ DefaultTexture::Gray, { 128, 128, 128, 255 }, u8"DefaultTexture.Gray" },
+			{ DefaultTexture::FlatNormal, { 128, 128, 255, 255 }, u8"DefaultTexture.FlatNormal" },
+			{ DefaultTexture::Magenta, { 255, 0, 255, 255 }, u8"DefaultTexture.Magenta" },
+		};
+		static_assert(std::size(kSpecs) == static_cast<size_t>(DefaultTexture::Count));
+		for (const DefaultTextureSpec& spec : kSpecs)
+		{
+			TextureRenderResource resource{ TextureRenderResource::Create(_device, _uploads, 1, 1,
+				rhi::TextureFormat::R8G8B8A8_Unorm,
+				Span<const std::byte>{ reinterpret_cast<const std::byte*>(spec.rgba.data()), spec.rgba.size() },
+				/*srgb*/ false, spec.name) };
+			_defaultTextures[static_cast<size_t>(spec.id)] = resource.Texture();
+			_defaultTextureSrvs[static_cast<size_t>(spec.id)] = resource.SrvIndex();
+		}
+	}
+
+	uint32_t RenderTextureSystem::GetDefaultTextureSrv(const DefaultTexture texture) const noexcept
+	{
+		ZEN_ASSERT(texture < DefaultTexture::Count);
+		return _defaultTextureSrvs[static_cast<size_t>(texture)];
 	}
 
 	RenderTextureSystem::~RenderTextureSystem()
@@ -33,6 +65,13 @@ namespace zen
 			}
 		}
 		_textures.clear();
+		for (const rhi::TextureHandle texture : _defaultTextures)
+		{
+			if (texture.IsValid())
+			{
+				_device.DestroyTexture(texture);
+			}
+		}
 	}
 
 	void RenderTextureSystem::LogChange(const Guid& id)

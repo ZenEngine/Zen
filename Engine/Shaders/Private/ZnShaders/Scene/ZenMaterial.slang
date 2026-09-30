@@ -14,9 +14,9 @@ public SamplerState gLinearMirror : register(s7);
 // のパック(ZnRenderer/MaterialTextureRef.h。MaterialBindingCache が bind 時にアドレスモード+フィルタ設定から
 // SamplerCache の動的サンプラを解決して書く)。生成 Slang にはサンプラが現れない = SourceHash/PSO 不変。
 // 素の SRV index(既定マテリアル経路等)は上位 8bit が 0 = サンプラ 0 に復号され、SamplerCache が index 0 を
-// **常に LinearWrap** にしているので従来挙動のまま。未解決(0xFFFFFFFF)は srv 0xFFFFFF + サンプラ 255 に
-// 復号されるが、従来の 0xFFFFFFFF 直サンプルと同じ「範囲外 index の未定義サンプル」であり挙動クラスは
-// 変わらない(既定マテリアルは呼ぶ前に 0xFFFFFFFF をガード済み。生成マテリアルは従来からガード無し)。
+// **常に LinearWrap** にしているので従来挙動のまま。欄は常に有効な参照: 未指定・読み込み中・未解決は
+// MaterialBindingCache が役割に応じた既定テクスチャ(1x1 の灰 / 平らな法線 / 欠落のマゼンタ)を結線する
+// (0xFFFFFFFF を渡すと範囲外の bindless 参照 = 未定義動作。GPU-based validation の未初期化ディスクリプタ)。
 static const uint kMaterialTextureSrvMask = 0x00FFFFFFu;
 static const uint kMaterialTextureSamplerShift = 24u;
 

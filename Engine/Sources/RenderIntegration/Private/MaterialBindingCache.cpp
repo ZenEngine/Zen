@@ -11,6 +11,7 @@
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/MaterialTextureRef.h>
+#include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderCore/SamplerCache.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
@@ -20,6 +21,52 @@
 
 namespace zen
 {
+	namespace
+	{
+		/**
+		* テクスチャ欄が実テクスチャを持てないときに結線する既定テクスチャ(RenderTextureSystem::DefaultTexture)。
+		* シェーダへ 0xFFFFFFFF(範囲外の bindless index)を渡さない。
+		*  - 読み込み中 / 未指定: 役割の中立値(Color・Linear = 灰、Normal = 平らな法線)
+		*  - 欠落(未解決・読み込み失敗): カラー欄はマゼンタで目立たせる(Retail は中立値)。法線欄は陰影を壊さないよう平ら
+		*/
+		[[nodiscard]] uint32_t DefaultTextureRef(const RenderTextureSystem& textures, const MaterialProductTexture& ref, const bool missing)
+		{
+			using DefaultTexture = RenderTextureSystem::DefaultTexture;
+			DefaultTexture texture{ DefaultTexture::Gray };
+			if (ref.kind == static_cast<uint8_t>(MaterialTextureKind::Normal))
+			{
+				texture = DefaultTexture::FlatNormal;
+			}
+#if !ZEN_BUILD_RETAIL
+			else if (missing && ref.kind == static_cast<uint8_t>(MaterialTextureKind::Color))
+			{
+				texture = DefaultTexture::Magenta;
+			}
+#else
+			(void)missing;
+#endif
+			// サンプラ 0 = SamplerCache の既定 LinearWrap(1x1 なのでアドレスモードは効かない)。
+			return PackMaterialTextureRef(textures.GetDefaultTextureSrv(texture), 0);
+		}
+
+		void WriteTextureRef(std::vector<std::byte>& block, const MaterialProductTexture& ref, const uint32_t packed)
+		{
+			std::memcpy(block.data() + ref.offsetInBlock, &packed, sizeof(packed));
+		}
+
+		[[nodiscard]] bool IsDefaultTextureSrv(const RenderTextureSystem& textures, const uint32_t srv)
+		{
+			for (uint8_t index{ 0 }; index < static_cast<uint8_t>(RenderTextureSystem::DefaultTexture::Count); ++index)
+			{
+				if (textures.GetDefaultTextureSrv(static_cast<RenderTextureSystem::DefaultTexture>(index)) == srv)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMaterialBinding, Info, All);
 
 	namespace
@@ -329,14 +376,14 @@ namespace zen
 		binding.shaderCostDwords = static_cast<uint32_t>(material.PixelShader().size() / sizeof(uint32_t));
 		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
 		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
-		// レイでは実行できないため近似で持つ。参照なし/未解決は invalid=シェーダが定数色で描く)。
+		// レイでは実行できないため近似で持つ。未指定・読み込み中・未解決は PatchBlock が書いた既定テクスチャ)。
 		{
 			const Span<const MaterialProductTexture> textures{ material.Textures() };
 			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
 			{
 				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
 				// RT 経路(RayTracingScene)は**素の SRV index**を消費するので、サンプラの
-				// パック bit を剥がす(未解決 0xFFFFFFFF はパックされていない = そのまま invalid)。
+				// パック bit を剥がす(テクスチャ欄は常に有効な参照 = PatchBlock。旧い経路の invalid はそのまま)。
 				if (binding.rtAlbedoTextureSrv != rhi::InvalidBindlessIndex)
 				{
 					binding.rtAlbedoTextureSrv = UnpackMaterialTextureSrv(binding.rtAlbedoTextureSrv);
@@ -360,6 +407,10 @@ namespace zen
 					continue;
 				}
 				const uint32_t srv{ UnpackMaterialTextureSrv(packed) };
+				if (IsDefaultTextureSrv(_textures.System(), srv))
+				{
+					continue; // 既定テクスチャ(1x1 常駐)はストリーミングしない
+				}
 				if (binding.streamingTextureCount < MeshMaterialBinding::kMaxStreamingTextures)
 				{
 					binding.streamingTextureSrvs[binding.streamingTextureCount++] = srv;
@@ -391,6 +442,7 @@ namespace zen
 			const Guid textureGuid{ material.EffectiveTexture(textureIndex) };
 			if (!textureGuid.IsValid())
 			{
+				WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, /*missing*/ true)); // 未指定 = 欠落扱い
 				continue;
 			}
 			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミス時も要求は
@@ -433,6 +485,7 @@ namespace zen
 				{
 					waiting.push_back(guid);
 				}
+				WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, /*missing*/ false));
 				continue;
 			}
 			if (srv == rhi::InvalidBindlessIndex)
@@ -452,25 +505,34 @@ namespace zen
 				ZEN_LOG(LogMaterialBinding, Warning,
 					u8"テクスチャ未解決: material={MatLow}, texture={TexLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
 					guid.low, textureGuid.low);
-				continue; // invalid のまま=シェーダが定数色で描く
+				WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, /*missing*/ true));
+				continue;
 			}
 			// 実効アドレスモード(override が Inherit ならアセット既定 ResTexture::AddressMode)+ フィルタ設定から
 			// 動的サンプラ(SamplerCache。記述ごとに共有)を解決し、SRV index と一緒に 1 欄へパックする
 			// (MaterialTextureRef.h: 下位 24bit=SRV / 上位 8bit=サンプラ)。解決は bind 時のここ = cook は
 			// テクスチャ asset を開かない(Reference 依存のまま。AssetSystemV2 §6)。サンプラはデータ bit のみを
-			// 流れる = 生成ソース/SourceHash/PSO 不変。invalid SRV は上でスキップ済み = 0xFFFFFFFF はそのまま。
+			// 流れる = 生成ソース/SourceHash/PSO 不変。invalid SRV は上で既定テクスチャを書いて抜けている。
 			const TextureAddress effectiveAddress{ ref.addressOverride != 0
 				? static_cast<TextureAddress>(ref.addressOverride - 1)
 				: texture->AddressMode() };
 			const uint32_t samplerIndex{ _samplers.GetOrCreate(MakeMaterialSamplerDesc(effectiveAddress)) };
 			ZEN_ASSERT(samplerIndex < kMaterialTextureSamplerMax);
-			const uint32_t packed{ PackMaterialTextureRef(srv, samplerIndex) };
-			std::memcpy(block.data() + ref.offsetInBlock, &packed, sizeof(packed));
+			WriteTextureRef(block, ref, PackMaterialTextureRef(srv, samplerIndex));
 			// GPU 化済み = CPU ピクセルは不要(upload は staging へ同期 memcpy 済み=fence 待ち不要)。
 			// GPU 実体はリソース自身が所有し全シーン共有なので、evict は無条件で安全
 			// (再アップロードという概念が無い。identity/ヘッダ/ChunkRef は常駐のまま=EnsureCpuBulk で復元可)。
 			_resources.EvictCpuBulk(textureId);
 		}
+#if !ZEN_BUILD_RETAIL
+		// テクスチャ欄に無効な参照を残さない(シェーダは欄を無検査でサンプルする)。上のどの経路も必ず書く。
+		for (const MaterialProductTexture& ref : textureRefs)
+		{
+			uint32_t packed{ 0 };
+			std::memcpy(&packed, block.data() + ref.offsetInBlock, sizeof(packed));
+			ZEN_ASSERT_MSG(packed != rhi::InvalidBindlessIndex, u8"マテリアルのテクスチャ欄に無効な参照が残った");
+		}
+#endif
 
 		// Material Parameter Collection 参照 → 「コレクションバッファの SRV + レジスタ index」を焼き込む
 		// (MaterialParameterCollection.md。テクスチャと同じ流儀: 生成 Slang は uint 欄を loadCollectionParameter で読む)。

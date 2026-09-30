@@ -490,6 +490,8 @@ namespace ZenEditor.Material.Cook
                     // per-sample のサンプラ override(0=Inherit/1=Wrap/2=Clamp/3=Mirror)。実効値の解決は
                     // ランタイム bind 時(cook はテクスチャ asset を開かない = Reference 依存のまま)。
                     AddressOverride = (byte)binding.SamplerOverride,
+                    // 欄の役割(読み込み中・欠落のときにランタイムが結線する既定テクスチャ)。
+                    Kind = (byte)binding.Kind,
                 });
                 writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
             }

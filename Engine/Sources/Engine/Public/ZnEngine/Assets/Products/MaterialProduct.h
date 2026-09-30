@@ -72,6 +72,23 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 5)
 		uint8_t addressOverride{ 0 };
+
+		/**
+		* テクスチャ欄の役割(MaterialTextureKind: 0=Color / 1=Linear / 2=Normal)。未指定・読み込み中・未解決のあいだ
+		* ランタイムが代わりに結線する既定テクスチャを決める(MaterialBindingCache。Color=灰/欠落はマゼンタ、
+		* Linear=灰、Normal=平らな法線)。cook がグラフから確定する(Texture Sample ノードの明示指定、Auto なら
+		* Output.Normal へ届くものを Normal)。
+		*/
+		ZNPROPERTY(Field = 6)
+		uint8_t kind{ 0 };
+	};
+
+	/** MaterialProductTexture::kind の値(wire)。C# の MaterialTextureKind と一致させる。 */
+	enum class MaterialTextureKind : uint8_t
+	{
+		Color = 0,
+		Linear = 1,
+		Normal = 2,
 	};
 
 	/**

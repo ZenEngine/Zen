@@ -68,6 +68,9 @@ namespace zen
 		/** sinceSequence より後に常駐要求の状態が変わったテクスチャの identity(RenderTextureSystem::CollectResidencyChangesSince)。 */
 		[[nodiscard]] uint64_t CollectResidencyChangesSince(uint64_t sinceSequence, std::vector<Guid>& outIds) const;
 
+		/** 実体(既定テクスチャ RenderTextureSystem::GetDefaultTextureSrv など、常駐化を介さない参照用)。 */
+		[[nodiscard]] const RenderTextureSystem& System() const noexcept { return _textures; }
+
 	private:
 		RenderTextureSystem& _textures;
 		// ストリーミングの mip 読み込みスレッド(最初にストリーミング候補を作るときに起こす)。mip の取り出し口
