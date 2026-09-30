@@ -1317,6 +1317,28 @@ namespace zen
 
 	void RenderGraph::CompileEpilogue()
 	{
+		// 記録先のレーン(ヘッダ参照): 最後に使ったキューがグラフィックス(または未使用)ならグラフィックスの末尾、コンピュートなら
+		// 遷移がコンピュートキューで合法な限りコンピュートの末尾(in-order なので同じキューの以前の使用より後)。
+		const auto laneFor = [this](const uint16_t lastBatch, const rhi::PipelineAccess before, const rhi::PipelineAccess after)
+		{
+			if (lastBatch == InvalidIndex16 || _batches[lastBatch].queue == rhi::CommandQueueType::Graphics)
+			{
+				return EpilogueLane::AfterGraphics;
+			}
+			return rhi::IsComputeQueueCompatible(before) && rhi::IsComputeQueueCompatible(after)
+				? EpilogueLane::AfterCompute : EpilogueLane::AfterAll;
+		};
+		const auto addGlobal = [this](const EpilogueLane lane, const rhi::PipelineAccess before, const rhi::PipelineAccess after)
+		{
+			_epilogueGlobalBarrier.before |= before;
+			_epilogueGlobalBarrier.after |= after;
+			_hasEpilogueGlobalBarrier = true;
+			rhi::GlobalBarrier& global{ _epilogueLaneGlobal[static_cast<size_t>(lane)] };
+			global.before |= before;
+			global.after |= after;
+			_hasEpilogueLaneGlobal[static_cast<size_t>(lane)] = true;
+		};
+
 		// インポートリソースを宣言されたfinalAccessへ遷移させる終端バリア(サブリソース単位の run で発行)。
 		for (TextureRecord& record : _textures)
 		{
@@ -1352,12 +1374,11 @@ namespace zen
 							.after = final,
 							.subresources = range
 						});
+					_epilogueTextureLanes.push_back(laneFor(record.state.lastBatchIndex, before, final));
 				}
 				else if (before != rhi::PipelineAccess::Undefined)
 				{
-					_epilogueGlobalBarrier.before |= before;
-					_epilogueGlobalBarrier.after |= final;
-					_hasEpilogueGlobalBarrier = true;
+					addGlobal(laneFor(record.state.lastBatchIndex, before, final), before, final);
 				}
 			};
 
@@ -1406,9 +1427,8 @@ namespace zen
 			{
 				continue;
 			}
-			_epilogueGlobalBarrier.before |= record.state.currentAccess;
-			_epilogueGlobalBarrier.after |= record.importedFinalAccess;
-			_hasEpilogueGlobalBarrier = true;
+			addGlobal(laneFor(record.state.lastBatchIndex, record.state.currentAccess, record.importedFinalAccess),
+				record.state.currentAccess, record.importedFinalAccess);
 			record.state.currentAccess = record.importedFinalAccess;
 		}
 	}
@@ -1537,14 +1557,50 @@ namespace zen
 		}
 		const bool needsJoin{ !computeJoinedByGraphics };
 
-		// エピローグ(import の最終状態への復帰 + タイムスタンプ解決)。最後のバッチがグラフィックスでコンピュートも
-		// 合流済みなら、そのバッチ最後のコマンドリスト末尾へ記録する(= バリアだけの独立提出を作らない。
-		// D3D12 警告 1356 NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS の元)。末尾が async compute のグラフは
-		// エピローグがコンピュート完了を待つ必要があり、最後のグラフィックスを待たせると重なりが消えるので、
-		// 従来どおり合流待ち + 独立提出にする。
+		// エピローグ(import の最終状態への復帰 + タイムスタンプ解決)。バリアだけの独立提出を作らない
+		// (D3D12 警告 1356 NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS)。
+		//  - 最後のバッチがグラフィックスでコンピュートも合流済み: 全部をそのバッチ最後のコマンドリスト末尾へ。
+		//  - 末尾が async compute(合流していない): 最後のグラフィックスを待たせると重なりが消えるので、リソースを最後に使ったキューで
+		//    振り分ける(CompileEpilogue のレーン)。グラフィックスで最後に使ったもの = 最後のグラフィックスバッチの末尾、
+		//    コンピュートで最後に使ったもの = 最後のコンピュートバッチの末尾。コンピュートキューで遷移できないものと
+		//    タイムスタンプ解決(全キューの完了が要る)だけが合流待ちの独立提出に残る(解決を含むのでバリアだけにはならない)。
+		uint16_t lastGraphicsBatch{ InvalidIndex16 };
+		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
+		{
+			if (_batches[batchIndex].queue == rhi::CommandQueueType::Graphics)
+			{
+				lastGraphicsBatch = batchIndex;
+			}
+		}
+		const auto laneHasBarriers = [this](const EpilogueLane lane)
+		{
+			return _hasEpilogueLaneGlobal[static_cast<size_t>(lane)]
+				|| std::find(_epilogueTextureLanes.begin(), _epilogueTextureLanes.end(), lane) != _epilogueTextureLanes.end();
+		};
 		const bool hasEpilogue{ !_epilogueTextureBarriers.empty() || _hasEpilogueGlobalBarrier || _profiler != nullptr };
 		const bool mergeEpilogue{ hasEpilogue && !_batches.empty()
 			&& _batches.back().queue == rhi::CommandQueueType::Graphics && computeJoinedByGraphics };
+		// 振り分けのとき、グラフィックスのバッチが 1 つも無ければグラフィックスのレーンも合流後へ回す。
+		const bool graphicsLaneDeferred{ !mergeEpilogue && lastGraphicsBatch == InvalidIndex16 };
+		const auto recordLane = [this](rhi::CommandContext& commandContext, const EpilogueLane lane)
+		{
+			std::pmr::vector<rhi::TextureBarrier> barriers{ &_memoryResource };
+			for (size_t index{ 0 }; index < _epilogueTextureBarriers.size(); ++index)
+			{
+				if (_epilogueTextureLanes[index] == lane)
+				{
+					barriers.push_back(_epilogueTextureBarriers[index]);
+				}
+			}
+			if (!barriers.empty())
+			{
+				commandContext.TextureLayoutBarrier(Span{ barriers.data(), barriers.size() });
+			}
+			if (_hasEpilogueLaneGlobal[static_cast<size_t>(lane)])
+			{
+				commandContext.Barrier(_epilogueLaneGlobal[static_cast<size_t>(lane)]);
+			}
+		};
 		const auto recordEpilogue = [this](rhi::CommandContext& commandContext)
 		{
 			if (!_epilogueTextureBarriers.empty())
@@ -1562,6 +1618,10 @@ namespace zen
 				_device.ResolveTimestamps(commandContext);
 			}
 		};
+		// 振り分けのとき合流後に残るもの(コンピュートキューで遷移できないもの・グラフィックスの無いグラフのグラフィックスレーン・解決)。
+		const bool needsJoinedEpilogue{ !mergeEpilogue && hasEpilogue
+			&& (laneHasBarriers(EpilogueLane::AfterAll) || (graphicsLaneDeferred && laneHasBarriers(EpilogueLane::AfterGraphics))
+				|| _profiler != nullptr) };
 
 		rhi::SyncPoint lastGraphicsSync{};
 		size_t segmentCursor{ 0 };
@@ -1590,6 +1650,18 @@ namespace zen
 				ZEN_ASSERT(!contexts.empty()); // 空バッチでも区間は最低 1 つある(フェーズ1)
 				recordEpilogue(*contexts.back());
 			}
+			else if (!mergeEpilogue && hasEpilogue)
+			{
+				ZEN_ASSERT(!contexts.empty());
+				if (batchIndex == lastGraphicsBatch)
+				{
+					recordLane(*contexts.back(), EpilogueLane::AfterGraphics);
+				}
+				if (batchIndex == lastComputeBatch)
+				{
+					recordLane(*contexts.back(), EpilogueLane::AfterCompute);
+				}
+			}
 			{
 				ZEN_PROFILE_ZONE_NAMED("Queue::Submit");
 				batch.syncPoint = queue.Submit(Span{ contexts.data(), contexts.size() });
@@ -1603,17 +1675,24 @@ namespace zen
 
 		rhi::CommandQueue& graphicsQueue{ _device.GetQueue(rhi::CommandQueueType::Graphics) };
 
-		if (hasEpilogue && !mergeEpilogue)
+		if (needsJoinedEpilogue)
 		{
-			// エピローグはグラフィックスキューの最終サブミットとして発行する。
-			// コンピュートバッチがあればここでジョインする(エピローグ対象がコンピュートで使われた場合に必要)。
+			// 合流後に残ったエピローグ(ヘッダの AfterAll + タイムスタンプ解決)をグラフィックスキューの最終サブミットとして発行する。
 			if (needsJoin)
 			{
 				graphicsQueue.WaitGpu(_batches[lastComputeBatch].syncPoint);
 			}
 
 			rhi::CommandContext* commandContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
-			recordEpilogue(*commandContext);
+			recordLane(*commandContext, EpilogueLane::AfterAll);
+			if (graphicsLaneDeferred)
+			{
+				recordLane(*commandContext, EpilogueLane::AfterGraphics);
+			}
+			if (_profiler)
+			{
+				_device.ResolveTimestamps(*commandContext); // 全キューのタイムスタンプ(合流待ちで読み取り可能)
+			}
 
 			rhi::CommandContext* contexts[]{ commandContext };
 			{

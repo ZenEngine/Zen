@@ -125,6 +125,45 @@ namespace zen::test
 	}
 
 	// テクスチャ間の部分領域コピーをグラフのパスとして積む: 赤の (4,4)-(8,8) を青の (1,1) へ。
+	// 末尾が async compute のグラフ(プロファイラなし)でも、エピローグ(import の最終状態への復帰)がバリアだけの独立提出に
+	// ならない = D3D12 警告 1356(NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS)が出ない(TearDown が警告も失敗にする)。
+	// グラフィックスで最後に使った import は最後のグラフィックスバッチの末尾、コンピュートで最後に使った import は
+	// 最後のコンピュートバッチの末尾で復帰する(RenderGraph::Execute)。
+	TEST_F(RenderGraphCopyTest, AsyncComputeTailEpilogueIsNotABarrierOnlySubmit)
+	{
+		const rhi::TextureHandle graphicsSrc{ CreateSolid(kRed, u8"RgEpilogueGraphicsSrc") };
+		const rhi::TextureHandle graphicsDst{ CreateSolid(kBlue, u8"RgEpilogueGraphicsDst") };
+		const rhi::TextureHandle computeSrc{ CreateSolid(kRed, u8"RgEpilogueComputeSrc") };
+		const rhi::TextureHandle computeDst{ CreateSolid(kBlue, u8"RgEpilogueComputeDst") };
+
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const auto import = [&](const char8_t* name, const rhi::TextureHandle texture, const rhi::PipelineAccess final)
+			{
+				return graph.ImportTexture(name, texture, Device().GetTextureDesc(texture), rhi::PipelineAccess::SrvPixel, final);
+			};
+			const RGTextureHandle gSrc{ import(u8"GraphicsSrc", graphicsSrc, rhi::PipelineAccess::SrvPixel) };
+			const RGTextureHandle gDst{ import(u8"GraphicsDst", graphicsDst, rhi::PipelineAccess::SrvPixel) };
+			const RGTextureHandle cSrc{ import(u8"ComputeSrc", computeSrc, rhi::PipelineAccess::SrvCompute) };
+			const RGTextureHandle cDst{ import(u8"ComputeDst", computeDst, rhi::PipelineAccess::SrvCompute) };
+			AddCopyTextureRegionPass(graph, u8"GraphicsCopy", gDst, rhi::TextureCopyRegion{},
+				gSrc, rhi::TextureCopyRegion{ .width = kSize, .height = kSize });
+			{
+				const RenderGraph::AsyncComputeScope async{ graph };
+				AddCopyTextureRegionPass(graph, u8"AsyncCopy", cDst, rhi::TextureCopyRegion{},
+					cSrc, rhi::TextureCopyRegion{ .width = kSize, .height = kSize });
+			}
+			graph.Compile();
+			EXPECT_EQ(graph.ValidationErrorCount(), 0u);
+			Device().WaitCpu(graph.Execute());
+		}
+
+		Device().DestroyTexture(graphicsSrc);
+		Device().DestroyTexture(graphicsDst);
+		Device().DestroyTexture(computeSrc);
+		Device().DestroyTexture(computeDst);
+	}
+
 	// 転送先は部分書き込み(ReadWrite)なので、インポート時の内容(青)が領域外に残る。
 	TEST_F(RenderGraphCopyTest, CopyTextureRegionPassKeepsUntouchedPixels)
 	{

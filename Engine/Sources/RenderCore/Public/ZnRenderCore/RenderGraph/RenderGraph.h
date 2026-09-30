@@ -464,9 +464,22 @@ namespace zen
 		std::pmr::vector<Batch> _batches{ &_memoryResource };
 
 		// インポートリソースをfinalAccessへ戻すための終端バリア。
+		// 記録先(レーン)はリソースを最後に使ったキューで決まる(Execute。末尾が async compute のグラフでバリアだけの独立提出を作らない):
+		//  AfterGraphics = 最後のグラフィックスバッチの末尾 / AfterCompute = 最後のコンピュートバッチの末尾(遷移がコンピュートキューで合法なもの)/
+		//  AfterAll = 全キューの合流後(コンピュートで最後に使い、コンピュートキューでは遷移できないもの)。
+		enum class EpilogueLane : uint8_t
+		{
+			AfterGraphics,
+			AfterCompute,
+			AfterAll,
+			Count,
+		};
 		std::pmr::vector<rhi::TextureBarrier> _epilogueTextureBarriers{ &_memoryResource };
-		rhi::GlobalBarrier _epilogueGlobalBarrier{};
+		std::pmr::vector<EpilogueLane> _epilogueTextureLanes{ &_memoryResource }; // _epilogueTextureBarriers と同じ並び
+		rhi::GlobalBarrier _epilogueGlobalBarrier{};  // 全レーンの和(ダンプ用)
 		bool _hasEpilogueGlobalBarrier{ false };
+		rhi::GlobalBarrier _epilogueLaneGlobal[static_cast<size_t>(EpilogueLane::Count)]{};
+		bool _hasEpilogueLaneGlobal[static_cast<size_t>(EpilogueLane::Count)]{};
 
 		uint32_t _validationErrors{ 0 };
 

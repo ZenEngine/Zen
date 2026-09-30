@@ -188,21 +188,9 @@ namespace zen::rhi
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
 			}
 
-			// 正しさではなく性能ヒントの警告は保存しない(= DrainValidationMessages でテスト失敗にならず、ログも埋めない)。
-			// - 1356 NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS: バリアだけのコマンドリストへの最適化ヒント。
-			//   RenderGraph のエピローグは通常は最後のグラフィックスのコマンドリスト末尾に入る(RenderGraph::Execute)が、
-			//   末尾が async compute のグラフだけは、コンピュート完了を待ってからの独立提出になる(最後のグラフィックスを
-			//   待たせると重なりが消え、コンピュートキューでは描画系レイアウトへ遷移できない)ので、設計上ここで出る。
-			//   テストやツールの「遷移だけの提出」は、この除外に頼らずコピー等と同じリストへ入れること。
-			TRefCountPtr<ID3D12InfoQueue> filterQueue{};
-			if (SUCCEEDED(d3d12Device->QueryInterface(filterQueue.GetInitAddress())))
-			{
-				D3D12_MESSAGE_ID deniedIds[]{ D3D12_MESSAGE_ID_NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS };
-				D3D12_INFO_QUEUE_FILTER filter{};
-				filter.DenyList.NumIDs = static_cast<UINT>(std::size(deniedIds));
-				filter.DenyList.pIDList = deniedIds;
-				filterQueue->AddStorageFilterEntries(&filter);
-			}
+			// 1356 NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS(バリアだけのコマンドリスト)は抑制しない。RenderGraph のエピローグは
+			// リソースを最後に使ったキューの末尾へ入る(末尾が async compute のグラフも含む。RenderGraph::Execute)ので、出たら不具合として扱う。
+			// テストやツールの「遷移だけの提出」はコピー等と同じリストへ入れること。
 
 			// 警告以上をstderrにも流す(OutputDebugStringはデバッグレイヤー自身が行う)。
 			TRefCountPtr<ID3D12InfoQueue1> infoQueue1{};
