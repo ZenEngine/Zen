@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 using namespace zen;
 
@@ -108,8 +109,9 @@ TEST(SkinnedMeshCookTest, SkeletonRoundtripPreservesJointsAndNames)
 		skeleton.joints.push_back(hand);
 	}
 
+	const zen::test::TempDirectory scratch{ "ZenSkinnedCookTest_skeleton" };
 	const std::filesystem::path file{
-		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_skeleton.znasset" };
+		scratch / "ZenSkinnedCookTest_skeleton.znasset" };
 	ASSERT_TRUE(WriteSkeletonAssetFile(file.u8string().c_str(), Guid::Generate(), skeleton));
 
 	SkeletonData loaded{};
@@ -141,8 +143,9 @@ TEST(SkinnedMeshCookTest, SkinnedMeshRoundtripPreservesGeometryAndBinding)
 	ASSERT_FALSE(mesh.base.meshlets.empty());
 	ASSERT_EQ(mesh.weights.size(), mesh.base.vertices.size());
 
+	const zen::test::TempDirectory scratch{ "ZenSkinnedCookTest_mesh" };
 	const std::filesystem::path file{
-		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_mesh.znasset" };
+		scratch / "ZenSkinnedCookTest_mesh.znasset" };
 	ASSERT_TRUE(WriteSkinnedMeshAssetFile(file.u8string().c_str(), Guid::Generate(), mesh));
 
 	SkinnedRenderMeshData loaded{};
@@ -186,8 +189,9 @@ TEST(SkinnedMeshCookTest, SkinnedMeshLodChainRoundtrips)
 		BuildMeshlets(lod.base);
 	}
 
+	const zen::test::TempDirectory scratch{ "ZenSkinnedCookTest_lods" };
 	const std::filesystem::path file{
-		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_lods.znasset" };
+		scratch / "ZenSkinnedCookTest_lods.znasset" };
 	ASSERT_TRUE(WriteSkinnedMeshAssetFile(file.u8string().c_str(), Guid::Generate(), lod0,
 		Span<const SkinnedRenderMeshData>{ lods.data(), lods.size() }));
 
@@ -447,8 +451,9 @@ TEST(SkinnedMeshCookTest, AnimClipRoundtripPreservesTracksAndRootMotion)
 	clip.markers = { AnimClipMarker{ .markerHash = HashJointPath(u8"marker/foot_l"), .time = 0.05f },
 		AnimClipMarker{ .markerHash = HashJointPath(u8"marker/foot_r"), .time = 0.08f } };
 
+	const zen::test::TempDirectory scratch{ "ZenSkinnedCookTest_clip" };
 	const std::filesystem::path file{
-		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_clip.znasset" };
+		scratch / "ZenSkinnedCookTest_clip.znasset" };
 	ASSERT_TRUE(WriteAnimClipAssetFile(file.u8string().c_str(), Guid::Generate(), clip));
 
 	AnimClipData loaded{};

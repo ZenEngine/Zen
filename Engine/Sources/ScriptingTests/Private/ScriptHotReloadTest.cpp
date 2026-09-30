@@ -16,6 +16,7 @@
 #include <fstream>
 #include <memory>
 #include <thread>
+#include <ZenTesting/TempDirectory.h>
 
 // Game アセンブリ(collectible ALC)のロードとホットリロードの実地検証。
 // Sandbox の Game.dll(dotnet build Samples/Sandbox/Scripts)を temp へコピーして使い、
@@ -63,8 +64,8 @@ namespace zen::test
 		}
 
 		// temp へコピー(上書きイベントをテストが自由に起こせるように)。
-		const std::filesystem::path tempDir{ std::filesystem::temp_directory_path() / L"ZenScriptHotReloadTest" };
-		std::filesystem::create_directories(tempDir);
+		const zen::test::TempDirectory scratch{ "ZenScriptHotReloadTest" };
+		const std::filesystem::path tempDir{ scratch.Path() };
 		const std::filesystem::path tempDll{ tempDir / L"Game.dll" };
 		std::filesystem::copy_file(sourceDll, tempDll, std::filesystem::copy_options::overwrite_existing);
 
@@ -75,7 +76,6 @@ namespace zen::test
 		desc.gameAssemblyPath = tempDll.u8string();
 		if (!host.Initialize(desc))
 		{
-			std::filesystem::remove_all(tempDir);
 			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
 		}
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
@@ -144,6 +144,5 @@ namespace zen::test
 			<< "壊れた DLL のあと、正しいビルドで復旧できていない";
 
 		host.Shutdown();
-		std::filesystem::remove_all(tempDir);
 	}
 }

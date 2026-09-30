@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 // 焼き込み配置の差分反映(ProceduralLandscape.md §13.17.1)の物理側。Body はセクタ単位で持ち、product が変わったら
 // **変わったセクタだけ**作り直す。検証する契約:
@@ -131,7 +132,7 @@ namespace zen
 		protected:
 			void SetUp() override
 			{
-				_dir = std::filesystem::temp_directory_path() / ("zen_placed_reload_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
+				_dir = _scratch.Path();
 				std::filesystem::create_directories(_dir);
 				_manager.RegisterResourceType<ResPlacedInstances>();
 				_manager.RegisterResourceType<ResStaticMesh>();
@@ -226,6 +227,7 @@ namespace zen
 				return start.ElapsedAsSeconds() * 1000.0;
 			}
 
+			zen::test::TempDirectory _scratch{ "zen_placed_reload" }; // 実行ごとに一意(random_seed はシャッフル無しだと 0)
 			std::filesystem::path _dir{};
 			TaskSystem* _tasks{ nullptr };
 			ResourceManager _manager{};

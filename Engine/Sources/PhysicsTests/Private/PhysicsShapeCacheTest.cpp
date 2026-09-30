@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <thread>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 // Collision.md S1(物理 bulk の独立 residency / 4 状態 CollisionData / lease / 描画 strip)と
 // S2(形状ハンドル API / PhysicsShapeCache の共有・世代・非同期構築)のヘッドレス検証。
@@ -29,8 +30,9 @@ namespace zen
 		[[nodiscard]] ResStaticMesh* CreateMeshResource(const RenderMeshData& mesh, const Guid& guid,
 			const MeshWriteOptions& options = {})
 		{
+			const zen::test::TempDirectory scratch{ "ZenPhysicsShapeCacheTest" };
 			const std::u8string path{
-				(std::filesystem::temp_directory_path() / L"ZenPhysicsShapeCacheTest.znasset").u8string() };
+				(scratch / "ZenPhysicsShapeCacheTest.znasset").u8string() };
 			if (!WriteMeshAssetFile(path.c_str(), guid, mesh, options))
 			{
 				return nullptr;

@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 using namespace zen;
 
@@ -32,21 +33,14 @@ namespace
 		}
 		return pixels;
 	}
-
-	[[nodiscard]] std::u8string TempPath(const char* name)
-	{
-		// mip は product と同じディレクトリの cas/ に置かれる = テスト専用のディレクトリへ書く。
-		const std::filesystem::path directory{ std::filesystem::temp_directory_path() / "ZenTextureProductMipChunkTest" };
-		std::error_code error{};
-		std::filesystem::create_directories(directory, error);
-		return (directory / name).u8string();
-	}
 }
 
 TEST(TextureProductMipChunk, WritesOneChunkPerMipAndReadsSingleMipBack)
 {
 	const std::vector<std::byte> chain{ MakeChain() };
-	const std::u8string path{ TempPath("ZenTextureProductMipChunkTest.znasset") };
+	// mip は product と同じディレクトリの cas/ に置かれる = テスト専用のディレクトリへ書く(cas/ ごと消える)。
+	const zen::test::TempDirectory scratch{ "ZenTextureProductMipChunkTest" };
+	const std::u8string path{ (scratch / "ZenTextureProductMipChunkTest.znasset").u8string() };
 	const Guid guid{ 0x1234, 0x5678 };
 	ASSERT_TRUE(WriteTextureProduct(path.c_str(), guid, kSize, kSize, kMips, TextureProductFormat::Rgba8Unorm,
 		/*srgb*/ false, /*addressMode*/ 0, Span<const std::byte>{ chain.data(), chain.size() }));
@@ -97,7 +91,9 @@ TEST(TextureProductMipChunk, LargeTextureLoadsMetadataOnly)
 		chain.resize(chain.size() + static_cast<size_t>(size) * size * 4u, static_cast<std::byte>(mip));
 		size = size > 1u ? size / 2u : 1u;
 	}
-	const std::u8string path{ TempPath("ZenTextureProductPartialLoadTest.znasset") };
+	// mip は product と同じディレクトリの cas/ に置かれる = テスト専用のディレクトリへ書く(cas/ ごと消える)。
+	const zen::test::TempDirectory scratch{ "ZenTextureProductPartialLoadTest" };
+	const std::u8string path{ (scratch / "ZenTextureProductPartialLoadTest.znasset").u8string() };
 	ASSERT_TRUE(WriteTextureProduct(path.c_str(), Guid{ 0x2345, 0x6789 }, kLarge, kLarge, kLargeMips, TextureProductFormat::Rgba8Unorm,
 		false, 0, Span<const std::byte>{ chain.data(), chain.size() }));
 

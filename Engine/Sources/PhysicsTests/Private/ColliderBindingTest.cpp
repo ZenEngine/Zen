@@ -10,6 +10,7 @@
 #include <ZnAsset/AssetFile.h>
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <ZenTesting/TempDirectory.h>
 
 // Collision.md S3(結線規則 §3-5)のヘッドレス検証:
 //  - 衝突は明示 ColliderComponent 派生があるときだけ(StaticMesh 単独は当たらない。D4)
@@ -24,8 +25,9 @@ namespace zen
 
 		[[nodiscard]] ResStaticMesh* CreateMeshResource(const RenderMeshData& mesh)
 		{
+			const zen::test::TempDirectory scratch{ "ZenColliderBindingTest" };
 			const std::u8string path{
-				(std::filesystem::temp_directory_path() / L"ZenColliderBindingTest.znasset").u8string() };
+				(scratch / "ZenColliderBindingTest.znasset").u8string() };
 			const Guid guid{ Guid::Generate() };
 			if (!WriteMeshAssetFile(path.c_str(), guid, mesh))
 			{

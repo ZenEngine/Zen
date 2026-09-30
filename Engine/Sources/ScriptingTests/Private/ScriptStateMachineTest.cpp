@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <memory>
 #include <thread>
+#include <ZenTesting/TempDirectory.h>
 
 // エンジンの管理モジュール(Zen.StateMachine)を参照するゲームのスクリプトの実地検証(Docs/Design/StateMachine.md §1.3)。
 // Sandbox の Game.dll の StateMachineSample(待機 Y=0.5 → 0.2 秒後に上昇 Y=1 → タスクで 3 フレーム → 着地 Y=2)を動かし、
@@ -52,8 +53,8 @@ namespace zen::test
 		}
 
 		// temp へコピー(上書きでホットリロードを起こせるように)。
-		const std::filesystem::path tempDir{ std::filesystem::temp_directory_path() / L"ZenScriptStateMachineTest" };
-		std::filesystem::create_directories(tempDir);
+		const zen::test::TempDirectory scratch{ "ZenScriptStateMachineTest" };
+		const std::filesystem::path tempDir{ scratch.Path() };
 		const std::filesystem::path tempDll{ tempDir / L"Game.dll" };
 		std::filesystem::copy_file(sourceDll, tempDll, std::filesystem::copy_options::overwrite_existing);
 
@@ -64,7 +65,6 @@ namespace zen::test
 		desc.gameAssemblyPath = tempDll.u8string();
 		if (!host.Initialize(desc))
 		{
-			std::filesystem::remove_all(tempDir);
 			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
 		}
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
@@ -112,6 +112,5 @@ namespace zen::test
 
 		sink->OnScriptDetached(id, StringView{ u8"Game.StateMachineSample" });
 		host.Shutdown();
-		std::filesystem::remove_all(tempDir);
 	}
 }

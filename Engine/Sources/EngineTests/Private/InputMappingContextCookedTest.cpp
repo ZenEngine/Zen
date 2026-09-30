@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <ZenTesting/RepositoryPaths.h>
 
 namespace
 {
@@ -17,7 +18,13 @@ namespace
 	// C# cooker → 生成 writer → ZPRB → C++ ResInputMappingContext の言語境界を実データで往復させる検証。
 	std::optional<std::filesystem::path> FindCookedInputContext()
 	{
-		const std::filesystem::path root{ L"E:/Zen/Samples/Sandbox/Intermediate/Cooked" };
+		const std::filesystem::path repository{ zen::test::RepositoryRoot() };
+		if (repository.empty())
+		{
+			ADD_FAILURE() << "リポジトリのルート(AGENTS.md)をテスト exe の場所から見つけられない";
+			return std::nullopt;
+		}
+		const std::filesystem::path root{ repository / L"Samples/Sandbox/Intermediate/Cooked" };
 		std::error_code error{};
 		if (!std::filesystem::is_directory(root, error))
 		{

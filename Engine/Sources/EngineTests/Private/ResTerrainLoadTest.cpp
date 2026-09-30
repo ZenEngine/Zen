@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 // cook(純関数 + WriteTerrainProduct)→ ResourceManager::LoadSync<ResTerrain> の往復。
 // product view / childBase 規約 / 遅延 bulk 読み / 物理高さの常駐と Evict を検証する。
@@ -23,7 +24,7 @@ namespace
 	protected:
 		void SetUp() override
 		{
-			_dir = std::filesystem::temp_directory_path() / ("zen_terrain_load_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
+			_dir = _scratch.Path();
 			std::filesystem::create_directories(_dir);
 			_manager.RegisterResourceType<zen::ResTerrain>();
 		}
@@ -33,6 +34,7 @@ namespace
 			std::filesystem::remove_all(_dir, ec);
 		}
 
+		zen::test::TempDirectory _scratch{ "zen_terrain_load" }; // 実行ごとに一意(random_seed はシャッフル無しだと 0)
 		std::filesystem::path _dir{};
 		zen::ResourceManager _manager{};
 	};

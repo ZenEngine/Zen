@@ -25,6 +25,7 @@ namespace Zen
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
+            conf.AddPrivateDependency<TestingProject>(target); // ZenTesting/TempDirectory.h
             // メッシュ内包コリジョンのテスト: cooked メッシュ資産の生成(MeshCook)と封筒読み(Asset)。
             conf.AddPrivateDependency<MeshCookProject>(target);
             conf.AddPrivateDependency<AssetProject>(target);

@@ -13,6 +13,7 @@
 #include <ZnAsset/AssetFile.h>
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <ZenTesting/TempDirectory.h>
 
 // World ⇄ 物理の結線(WorldPhysicsAttachment)のヘッドレス統合テスト。
 // tick scheduler は使わず Step() を直接駆動する。
@@ -51,8 +52,9 @@ namespace zen
 		/** RenderMeshData をテンポラリ .znasset 経由で cooked ResStaticMesh にする(ランタイムと同じ復号経路)。 */
 		[[nodiscard]] ResStaticMesh* CreateMeshResource(const RenderMeshData& mesh)
 		{
+			const zen::test::TempDirectory scratch{ "ZenPhysicsMeshCollisionTest" };
 			const std::u8string path{
-				(std::filesystem::temp_directory_path() / L"ZenPhysicsMeshCollisionTest.znasset").u8string() };
+				(scratch / "ZenPhysicsMeshCollisionTest.znasset").u8string() };
 			const Guid guid{ Guid::Generate() };
 			if (!WriteMeshAssetFile(path.c_str(), guid, mesh))
 			{

@@ -278,6 +278,18 @@ namespace zen
 		{
 			journal->second.counts.erase(count);
 			AppendJournal(journal->second, '-', name);
+			if (journal->second.counts.empty())
+			{
+				// このディレクトリのピンが無くなった = 記録で守るものが無い。閉じて消す(次のピンで新しい記録を開く)。
+				// 開いたままだと、一時的な CAS ディレクトリ(テスト・ツール)ごとにハンドルと消せない残骸が溜まる。
+				if (journal->second.file != nullptr)
+				{
+					std::fclose(journal->second.file);
+				}
+				std::error_code error{};
+				std::filesystem::remove(std::filesystem::path{ journal->second.path }, error);
+				state.journals.erase(journal);
+			}
 		}
 	}
 

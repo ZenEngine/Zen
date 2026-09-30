@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <ZenTesting/RepositoryPaths.h>
 
 // カーブ資産(Docs/Design/CurveAsset.md): 評価器(ZnEngine/Curves/CurveEvaluation.h)と ResCurve* のロード検証。
 // 評価の参照実装は C#(ZenEditor.Controls/Curves/CookedFloatCurve)。言語境界の一致は
@@ -327,7 +328,13 @@ namespace
 {
 	std::optional<std::filesystem::path> FindCookedCurve(AssetTypeId typeId)
 	{
-		const std::filesystem::path root{ L"E:/Zen/Samples/Sandbox/Intermediate/Cooked" };
+		const std::filesystem::path repository{ zen::test::RepositoryRoot() };
+		if (repository.empty())
+		{
+			ADD_FAILURE() << "リポジトリのルート(AGENTS.md)をテスト exe の場所から見つけられない";
+			return std::nullopt;
+		}
+		const std::filesystem::path root{ repository / L"Samples/Sandbox/Intermediate/Cooked" };
 		std::error_code error{};
 		if (!std::filesystem::is_directory(root, error))
 		{

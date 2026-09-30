@@ -23,6 +23,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 // Dynamic Material Instance の C# 境界(interop v33)の実 CoreCLR 往復: C++ が親マテリアル(golden blob。Roughness=0.5 / Tint=(1,0,0))
 // を ResourceManager にロードし、StaticMeshComponent 付きの "mesh" を用意する。DynamicMaterialProbeScript(別 entity=reporter)が
@@ -87,9 +88,8 @@ namespace zen::test
 		{
 			GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
-		const std::filesystem::path dir{ std::filesystem::temp_directory_path()
-			/ ("zen_script_dmi_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed())) };
-		std::filesystem::create_directories(dir);
+		const zen::test::TempDirectory scratch{ "zen_script_dmi" };
+		const std::filesystem::path dir{ scratch.Path() };
 		ResourceManager resources{};
 		resources.RegisterResourceType<ResMaterial>();
 		host.SetResourceManager(resources);

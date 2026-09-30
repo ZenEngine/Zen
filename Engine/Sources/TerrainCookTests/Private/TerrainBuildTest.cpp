@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <gtest/gtest.h>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 namespace
 {
@@ -111,7 +112,8 @@ namespace
 
 	TEST(TerrainProduct, WriteAndOpenRoundTrip)
 	{
-		const std::filesystem::path path{ std::filesystem::temp_directory_path() / "zen_terrain_roundtrip.znasset" };
+		const zen::test::TempDirectory scratch{ "zen_terrain_roundtrip" };
+		const std::filesystem::path path{ scratch / "zen_terrain_roundtrip.znasset" };
 		TerrainNodeRecord nodes[2]{};
 		nodes[0].lod = 1; nodes[0].childBase = 1; nodes[0].heightChunk = 0;
 		nodes[1].lod = 0; nodes[1].heightChunk = 1; nodes[1].minHeight = -1.0f; nodes[1].maxHeight = 2.0f;

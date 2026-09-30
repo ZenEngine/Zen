@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 // 地形リソースの読み直し(保存 → 再 cook / エディタのライブ cook = RegisterAssetPath → Reload)で、
 // 地形の当たり(HeightField Body)が新しい物理高さへ結線し直されること(ProceduralLandscape.md §8.2 (i))。
@@ -76,7 +77,7 @@ namespace zen
 		protected:
 			void SetUp() override
 			{
-				_dir = std::filesystem::temp_directory_path() / ("zen_terrain_reload_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
+				_dir = _scratch.Path();
 				std::filesystem::create_directories(_dir);
 				_manager.RegisterResourceType<ResTerrain>();
 				_world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
@@ -100,6 +101,7 @@ namespace zen
 				return hit.position.GetY();
 			}
 
+			zen::test::TempDirectory _scratch{ "zen_terrain_reload" }; // 実行ごとに一意(random_seed はシャッフル無しだと 0)
 			std::filesystem::path _dir{};
 			ResourceManager _manager{};
 			World _world{};

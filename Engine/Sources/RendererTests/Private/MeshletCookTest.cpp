@@ -14,6 +14,7 @@
 #include <set>
 #include <utility>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 using namespace zen;
 
@@ -284,8 +285,9 @@ TEST(MeshletCookTest, AssetFileStripRenderDataKeepsPhysicsAndPolicy)
 	const uint64_t hash{ ComputeCollisionHash(mesh) };
 	ASSERT_NE(hash, 0u);
 
+	const zen::test::TempDirectory scratch{ "ZenMeshletCookTest_strip" };
 	const std::filesystem::path file{
-		std::filesystem::temp_directory_path() / L"ZenMeshletCookTest_strip.znasset" };
+		scratch / "ZenMeshletCookTest_strip.znasset" };
 	// 通常書き出し: 描画あり + 物理あり。ハッシュ/方針が往復する。
 	ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), mesh));
 	{
@@ -348,8 +350,9 @@ TEST(MeshletCookTest, AssetFileV3RoundTripsMeshletsAndCullInfo)
 		mesh.collisionHullPoints[i] = CollisionHullPoint{ float(i), float(i) * 2.0f, float(i) * 3.0f };
 	}
 
+	const zen::test::TempDirectory scratch{ "ZenMeshletCookTest_v3" };
 	const std::filesystem::path file{
-		std::filesystem::temp_directory_path() / L"ZenMeshletCookTest_v3.znasset" };
+		scratch / "ZenMeshletCookTest_v3.znasset" };
 	ASSERT_TRUE(WriteMeshAssetFile(
 		file.u8string().c_str(), Guid::Generate(), mesh));
 

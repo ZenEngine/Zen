@@ -19,6 +19,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 // 型参照 SubclassOf<T>(ScriptData.md §2)を実 CoreCLR 経由で検証する:
 //  - ZTFS の文字列(型の正典名)がフィールドへ適用され、名前から型を引ける(派生でなければ引けない・抽象は作れない)
@@ -146,7 +147,8 @@ namespace zen::test
 		{
 			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
 		}
-		const std::filesystem::path path{ std::filesystem::temp_directory_path() / "zen-script-schema-subclassof.json" };
+		const zen::test::TempDirectory scratch{ "zen-script-schema-subclassof" };
+		const std::filesystem::path path{ scratch / "zen-script-schema-subclassof.json" };
 		ASSERT_TRUE(host.WriteSchemaJson(path.u8string().c_str()));
 		host.Shutdown();
 

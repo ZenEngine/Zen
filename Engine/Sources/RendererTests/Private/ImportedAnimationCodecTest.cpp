@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 using namespace zen;
 
@@ -170,8 +171,9 @@ TEST(ImportedAnimationCodecTest, ReadsBulkFromSourceAssetFile)
 	// source .znasset(payload は C# ZTFS 相当のダミー・bulk[0] = ZANA)から cook 入力を読む。
 	const ImportedAnimClipData clip{ MakeClip(3) };
 	const std::vector<std::byte> blob{ BuildImportedAnimClip(clip) };
+	const zen::test::TempDirectory scratch{ "ZenImportedAnimationTest_source" };
 	const std::filesystem::path file{
-		std::filesystem::temp_directory_path() / L"ZenImportedAnimationTest_source.znasset" };
+		scratch / "ZenImportedAnimationTest_source.znasset" };
 	AssetFileHeader header{};
 	header.assetGuid = Guid::Generate();
 	header.assetTypeId = AssetTypeIds::kAnimClip;

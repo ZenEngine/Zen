@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 // Dynamic Material Instance(Docs/Design/DynamicMaterialInstance.md): cook 済み ResMaterial(親)から作る実行時個体。
 // 親のパラメータブロック/表/DXIL を見せつつ、値の書き換え(UE の UMaterialInstanceDynamic と同名 API)が
@@ -57,8 +58,7 @@ namespace
 	protected:
 		void SetUp() override
 		{
-			_dir = std::filesystem::temp_directory_path()
-				/ ("zen_dmi_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
+			_dir = _scratch.Path();
 			std::filesystem::create_directories(_dir);
 			_manager.RegisterResourceType<ResMaterial>();
 		}
@@ -103,6 +103,7 @@ namespace
 			return v;
 		}
 
+		zen::test::TempDirectory _scratch{ "zen_dmi" }; // 実行ごとに一意(random_seed はシャッフル無しだと 0)
 		std::filesystem::path _dir{};
 		ResourceManager _manager{};
 	};

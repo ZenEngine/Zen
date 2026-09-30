@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <filesystem>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 namespace zen
 {
@@ -121,8 +122,9 @@ namespace zen
 		// source .znasset(payload 空・bulk[0]=ZMGI)を仮組みする(C# importer の出力と同じ形)。
 		const RenderMeshData cube{ MakeCubeMesh(1.0f) };
 		const std::vector<std::byte> blob{ BuildImportedMeshGeometry(cube) };
+		const zen::test::TempDirectory scratch{ "ZenConvexHullGenTest" };
 		const std::u8string path{
-			(std::filesystem::temp_directory_path() / L"ZenConvexHullGenTest.znasset").u8string() };
+			(scratch / "ZenConvexHullGenTest.znasset").u8string() };
 		AssetFileHeader header{};
 		header.assetGuid = Guid::Generate();
 		header.assetTypeId = AssetTypeIds::kStaticMesh;
@@ -186,8 +188,9 @@ namespace zen
 		}
 		const RenderMeshData cube{ MakeCubeMesh(1.0f) };
 		const std::vector<std::byte> blob{ BuildImportedMeshGeometry(cube) };
+		const zen::test::TempDirectory scratch{ "ZenSingleHullTest" };
 		const std::u8string path{
-			(std::filesystem::temp_directory_path() / L"ZenSingleHullTest.znasset").u8string() };
+			(scratch / "ZenSingleHullTest.znasset").u8string() };
 		AssetFileHeader header{};
 		header.assetGuid = Guid::Generate();
 		header.assetTypeId = AssetTypeIds::kStaticMesh;
@@ -235,8 +238,9 @@ namespace zen
 		plate.boundsMax = Vector3f{ 1.0f, 0.0f, 1.0f };
 
 		const std::vector<std::byte> blob{ BuildImportedMeshGeometry(plate) };
+		const zen::test::TempDirectory scratch{ "ZenConvexHullGenPlate" };
 		const std::u8string path{
-			(std::filesystem::temp_directory_path() / L"ZenConvexHullGenPlate.znasset").u8string() };
+			(scratch / "ZenConvexHullGenPlate.znasset").u8string() };
 		AssetFileHeader header{};
 		header.assetGuid = Guid::Generate();
 		header.assetTypeId = AssetTypeIds::kStaticMesh;

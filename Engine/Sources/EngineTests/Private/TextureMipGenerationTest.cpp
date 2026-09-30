@@ -205,6 +205,9 @@ TEST(TextureMipGeneration, RecookWithSameShapeKeepsOldGenerationReadingOldMips)
 		EXPECT_NE(text.find("-" + name + "\n"), std::string::npos) << text;
 	}
 
+	// このディレクトリのピンが 0 になると記録は閉じて消える(一時的な CAS ディレクトリごとにハンドルを溜めない)。
 	generation2.reset();
+	EXPECT_TRUE(CasPins::JournalPath(blobAPath).empty()) << "ピンが無いのに記録が開いたまま";
+	EXPECT_FALSE(std::filesystem::exists(std::filesystem::path{ journal })) << "ピンが無いのに記録が残っている";
 	std::filesystem::remove_all(directory, error);
 }

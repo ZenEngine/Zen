@@ -341,7 +341,8 @@ Runtime Virtual Texture を含む)にも対応する。テクスチャ単位の�
   検証: `EngineTests` の `TextureMipGeneration.*`(同形状・内容違いの再 cook / 使用中・読み込み要求中のピン / 手放した後の記録)。
 - **CAS の寿命と GC(残件 4・2026-09-29)**: blob ごとにファイルハンドルを持ち続ける方式(旧)をやめ、**寿命を明示**する。
   - ピン: `CasPins::Pin / Unpin`(C++ Asset)。CAS ディレクトリごと・プロセスごとに 1 本の記録 `cas/.pins/<pid>-<id>.pin` へ
-    `+<HEX32>` / `-<HEX32>` を追記する(0↔1 の変化だけ)。記録はプロセスの生存中ずっと開いたまま(読み書き共有・**削除は拒む**)。
+    `+<HEX32>` / `-<HEX32>` を追記する(0↔1 の変化だけ)。記録はそのディレクトリのピンがある間ずっと開いたまま(読み書き共有・**削除は拒む**)。
+    ディレクトリのピンが 0 になったら閉じて消す(次のピンで新しい記録を開く。一時的な CAS ディレクトリごとにハンドルを溜めない)。
     `AssetChunkSource` は生存中その blob をピンし、読むたびに開いて閉じる(持つハンドルは記録 1 本だけ)。
   - GC: `AssetCasGarbageCollector.Collect`(C# ZenEditor.Core)/ CLI `zen cas gc [--dir] [--grace-minutes 10] [--dry-run]`。
     参照 = 同じディレクトリのアセットの ContentHash チャンク + 記録(同じディレクトリと派生キャッシュの `.cookmanifest`)が指す product 実体と

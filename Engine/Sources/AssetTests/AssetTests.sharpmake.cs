@@ -21,6 +21,7 @@ namespace Zen
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<IoProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
+            conf.AddPrivateDependency<TestingProject>(target); // ZenTesting/TempDirectory.h
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }
     }

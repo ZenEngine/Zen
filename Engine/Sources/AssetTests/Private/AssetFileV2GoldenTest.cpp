@@ -8,6 +8,7 @@
 #include <optional>
 #include <system_error>
 #include <vector>
+#include <ZenTesting/TempDirectory.h>
 
 // AssetSystemV2 N2: ZNAS v2 envelope golden fixture(言語境界の交換契約)。
 // バイト列は C# 側テスト(ZenEditor.Tests/AssetFileGoldenTests.cs)の GoldenHex と同一で、
@@ -38,8 +39,9 @@ namespace
 	TEST(AssetFileV2GoldenTest, GoldenEnvelopeFromCSharpParses)
 	{
 		const std::vector<std::byte> bytes{ FromHex(kGoldenHex) };
+		const zen::test::TempDirectory scratch{ "zen-envelope-v2-golden" };
 		const std::filesystem::path path{
-			std::filesystem::temp_directory_path() / "zen-envelope-v2-golden.znasset" };
+			scratch / "zen-envelope-v2-golden.znasset" };
 		{
 			std::FILE* file{};
 			ASSERT_EQ(fopen_s(&file, path.string().c_str(), "wb"), 0);
@@ -98,8 +100,9 @@ namespace
 		header.customVersions.push_back(AssetCustomVersionRow{ 0xC5, 9 });
 		header.registryMeta = FromHex("5A5446530100");
 
+		const zen::test::TempDirectory scratch{ "zen-envelope-v2-roundtrip" };
 		const std::filesystem::path path{
-			std::filesystem::temp_directory_path() / "zen-envelope-v2-roundtrip.znasset" };
+			scratch / "zen-envelope-v2-roundtrip.znasset" };
 		const std::byte payload[3]{ std::byte{ 0xAA }, std::byte{ 0xBB }, std::byte{ 0xCC } };
 		ASSERT_TRUE(SaveAssetFile(path.u8string().c_str(), header,
 			Span<const std::byte>{ payload, 3 }));

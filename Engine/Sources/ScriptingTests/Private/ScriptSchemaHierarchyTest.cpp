@@ -11,6 +11,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <ZenTesting/TempDirectory.h>
 
 // スクリプト型 schema(<Project>/Intermediate/Reflection/scripts.schema.json と同じ出力)が C# の継承関係を運ぶことを
 // 実 CoreCLR 経由で検証する(ScriptData.md §1)。SelfTest の SchemaProbeBase(抽象)→ SchemaProbeDerived を使う。
@@ -73,7 +74,8 @@ namespace zen::test
 			GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
 
-		const std::filesystem::path path{ std::filesystem::temp_directory_path() / "zen-script-schema-hierarchy.json" };
+		const zen::test::TempDirectory scratch{ "zen-script-schema-hierarchy" };
+		const std::filesystem::path path{ scratch / "zen-script-schema-hierarchy.json" };
 		ASSERT_TRUE(host.WriteSchemaJson(path.u8string().c_str()));
 		host.Shutdown();
 
