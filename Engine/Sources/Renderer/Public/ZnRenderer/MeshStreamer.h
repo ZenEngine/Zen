@@ -4,6 +4,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/Span.h>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -67,6 +68,14 @@ namespace zen
 		[[nodiscard]] bool IsValid() const noexcept { return useList.IsValid() && requestList.IsValid(); }
 	};
 
+	/** 読み戻しの 1 件(GPU の使用 / 要求リストと同じ形)。 */
+	struct MeshStreamingFeedbackRecord final
+	{
+		uint32_t streamKey{ 0 };
+		uint32_t page{ 0 };
+		float priority{ 0.0f };
+	};
+
 	struct MeshStreamingStats final
 	{
 		MeshStreamingPolicy::Stats policy{};
@@ -79,6 +88,7 @@ namespace zen
 		uint32_t requestOverflows{ 0 };   // 累計(要求リストのあふれたビュー数)
 		uint32_t lostFeedbacks{ 0 };      // 累計(読み戻しのリングが足りず捨てたビュー数)
 		uint64_t uploadedBytesLastFrame{ 0 };
+		uint64_t pageBudgetLastFrame{ 0 };    // 直近の導入の決定でページに使えた量(= 予算 − そのフレームの根)
 		uint64_t feedbackFramesProcessed{ 0 };
 	};
 
@@ -124,8 +134,21 @@ namespace zen
 		/** 根ブロックをプールへ置いて公開したか(BLAS はこれより後のフレームに構築する)。 */
 		[[nodiscard]] bool IsRootPublished(MeshStreamingHandle handle) const;
 
-		/** 描画フレームの頭(Device::BeginFrame の後): 読み戻しの回収 → 読み込み → 導入 / 追い出しの決定とコピーの準備。 */
+		/**
+		* 描画フレームの頭(Device::BeginFrame の後): 読み戻しの回収 → 読み込み。ページの導入 / 追い出しはこのフレームの
+		* 最初の AddUploadPasses で決める(同期点で登録された根の量をページの予算から引くため = 根の登録より後)。
+		*/
 		void BeginFrame();
+
+		/**
+		* 読み戻し 1 ビュー分を方針へ渡す(GPU の読み戻しとテストの共通の入口)。streamKey の世代が今の登録と違う記録は捨てる。
+		* useOverflowed = 使用リストが容量を超えた(本来起きない)= 使用の印が欠けたので全常駐ページを使ったとみなす。
+		* streamerFrame = そのビューを描いたストリーマのフレーム(収束の判定)。
+		*/
+		void SubmitFeedback(Span<const MeshStreamingFeedbackRecord> used, Span<const MeshStreamingFeedbackRecord> requested,
+			bool useOverflowed, bool requestOverflowed, uint64_t streamerFrame);
+		/** 登録の streamKey(GPU の記録に載る値。テスト・診断用)。無効なら 0。 */
+		[[nodiscard]] uint32_t StreamKeyOf(MeshStreamingHandle handle) const;
 
 		/**
 		* グラフの頭で呼ぶ(カリングより前): 今フレームのコピーを積み(フレームの最初のグラフだけ)、公開パスでバリアを確定する(毎グラフ)。
@@ -234,6 +257,10 @@ namespace zen
 		mutable rhi::PipelineAccess _stampAccess{ rhi::PipelineAccess::Undefined };
 
 		uint64_t _frame{ 0 };            // BeginFrame ごとに +1(要求の印・収束の判定)
+		uint64_t _lastFeedbackBeginFrame{ 0 }; // BeginFeedback を呼んだ最新のフレーム(0 = どのビューも要求を出していない)
+		uint64_t _stagedRootBytes{ 0 };  // 次のコピーに積んだ根ブロック(そのフレームのページ導入の予算から引く)
+		uint64_t _installsDecidedFrame{ 0 }; // 導入を決めたフレーム(1 フレーム 1 回)
+		uint64_t _pageBudgetLastFrame{ 0 };
 		uint64_t _lastInstallFrame{ 0 };
 		uint64_t _lastFeedbackFrame{ 0 }; // 回収した読み戻しのうち最新のストリーマのフレーム
 		uint64_t _uploadedBytesLastFrame{ 0 };

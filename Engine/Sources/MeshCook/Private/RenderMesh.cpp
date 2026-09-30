@@ -1,4 +1,5 @@
 #include <ZnMeshCook/MeshStreamingLayout.h>
+#include <ZnMeshCook/MeshVertexPack.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/MeshCook.products.generated.h>
 #include <ZnMesh/MeshDescriptor.h>
@@ -899,15 +900,9 @@ namespace zen
 			const MeshStreamingRootLayout& root{ product.streamingRoot };
 			const uint32_t clusterCount{ product.streamingClusterCount };
 			const uint64_t rootSize{ rootStorage.size() };
-			const bool rootOk{ clusterCount > 0 && product.streamingRootClusterCount <= clusterCount
-				&& root.meshletViewOffset == 32u
-				&& root.lodsOffset == root.meshletViewOffset + uint64_t{ clusterCount } * sizeof(StaticMeshMeshlet)
-				&& root.cullInfoOffset >= root.lodsOffset + sizeof(StaticMeshMeshletLod) && (root.cullInfoOffset % 16u) == 0
-				&& root.streamHeaderOffset == root.cullInfoOffset + uint64_t{ clusterCount } * sizeof(MeshletCullInfo)
-				&& root.clusterDataOffset == root.streamHeaderOffset + 16u
-				&& root.vertexDataOffset >= root.clusterDataOffset && (root.vertexDataOffset % 16u) == 0
-				&& uint64_t{ root.vertexDataOffset } + uint64_t{ root.vertexCount } * 16u == rootSize
-				&& (rootSize % 16u) == 0 };
+			// 区画の並び・終端は 64 bit で確かめる(壊れた offset の 32 bit 折り返しで範囲外を指したまま通さない)。
+			const bool rootOk{ product.streamingRootClusterCount <= clusterCount
+				&& ValidateMeshStreamingRootLayout(root, clusterCount, rootSize) };
 			if (!rootOk)
 			{
 				return false;
@@ -955,10 +950,90 @@ namespace zen
 					return false;
 				}
 			}
-			// 代用形状は根ブロックの頂点だけを指す(頂点 SRV = 根ブロックの先頭。番号 = (byte 位置 - 32) / 16)。
-			if (uint64_t{ product.streamingFallbackVertexCount } * 16u + 32u > rootSize)
+			// 根ブロックの中身(クラスタヘッダ・カリング情報のページ番号・根のクラスタデータ・代用形状)。サイズが合っていても値が
+			// 範囲外なら GPU が別メッシュの常駐表や別の領域を読むので、ここで全部確かめる(fail-loud)。
+			const uint32_t rootVertexBase{ (root.vertexDataOffset - kPackedMeshVertexHeaderBytes) / kPackedMeshVertexStride };
+			const uint64_t rootVertexEnd{ uint64_t{ rootVertexBase } + root.vertexCount };
+			if (product.streamingFallbackVertexCount > rootVertexEnd || product.streamingFallbackVertexCount < rootVertexBase)
 			{
 				return false;
+			}
+			for (const uint32_t index : fallbackIndices)
+			{
+				if (index < rootVertexBase)
+				{
+					return false; // 代用形状は根の頂点だけを指す(ヘッダやカリング情報を頂点として読ませない)
+				}
+			}
+			const auto* const headers{ reinterpret_cast<const StaticMeshMeshlet*>(rootStorage.data() + root.meshletViewOffset) };
+			const auto* const cullInfos{ reinterpret_cast<const MeshletCullInfo*>(rootStorage.data() + root.cullInfoOffset) };
+			const auto* const viewWords{ reinterpret_cast<const uint32_t*>(rootStorage.data() + root.meshletViewOffset) };
+			const uint32_t dataBegin{ (root.clusterDataOffset - root.meshletViewOffset) / 4u };
+			const uint32_t dataEnd{ (root.vertexDataOffset - root.meshletViewOffset) / 4u };
+			const uint32_t pageCount{ static_cast<uint32_t>(streaming.pages.size()) };
+			uint32_t pageOfCluster{ kMeshStreamingNoPage };
+			uint32_t nextPage{ 0 };
+			for (uint32_t c = 0; c < clusterCount; ++c)
+			{
+				const StaticMeshMeshlet& clusterHeader{ headers[c] };
+				const uint32_t vertexCount{ clusterHeader.counts & 0xFFu };
+				const uint32_t triangleCount{ (clusterHeader.counts >> 8) & 0xFFu };
+				if (vertexCount == 0 || triangleCount == 0 || vertexCount > kMeshletMaxVertices || triangleCount > kMeshletMaxTriangles)
+				{
+					return false;
+				}
+				while (nextPage < pageCount && streaming.pages[nextPage].firstCluster <= c)
+				{
+					pageOfCluster = nextPage++;
+				}
+				uint32_t selfPage;
+				uint32_t childPage;
+				std::memcpy(&selfPage, &cullInfos[c]._pad0, sizeof(selfPage));
+				std::memcpy(&childPage, &cullInfos[c]._pad1, sizeof(childPage));
+				if (childPage != kMeshStreamingNoPage && childPage >= pageCount)
+				{
+					return false;
+				}
+				if (c < product.streamingRootClusterCount)
+				{
+					// 根のクラスタ: 根ブロックのクラスタデータを指し、頂点参照は根の頂点の中。
+					if (selfPage != kMeshStreamingNoPage || clusterHeader.vertexOffset < dataBegin || uint64_t{ clusterHeader.vertexOffset } + vertexCount > dataEnd
+						|| clusterHeader.triangleOffset < dataBegin || uint64_t{ clusterHeader.triangleOffset } + triangleCount > dataEnd)
+					{
+						return false;
+					}
+					for (uint32_t v = 0; v < vertexCount; ++v)
+					{
+						const uint32_t vertex{ viewWords[clusterHeader.vertexOffset + v] };
+						if (vertex < rootVertexBase || vertex >= rootVertexEnd)
+						{
+							return false;
+						}
+					}
+					for (uint32_t t = 0; t < triangleCount; ++t)
+					{
+						const uint32_t packed{ viewWords[clusterHeader.triangleOffset + t] };
+						if ((packed >> 24) != 0 || (packed & 0xFFu) >= vertexCount || ((packed >> 8) & 0xFFu) >= vertexCount
+							|| ((packed >> 16) & 0xFFu) >= vertexCount)
+						{
+							return false;
+						}
+					}
+				}
+				else
+				{
+					// ページのクラスタ: 自分のページ番号と一致し、ヘッダはページ先頭からの相対で区画の中(本体は読み込み時に確かめる)。
+					if (pageOfCluster == kMeshStreamingNoPage || selfPage != pageOfCluster)
+					{
+						return false;
+					}
+					const MeshStreamingPage& page{ streaming.pages[pageOfCluster] };
+					if (uint64_t{ clusterHeader.vertexOffset } + vertexCount > page.vertexRefCount || clusterHeader.triangleOffset < page.vertexRefCount
+						|| uint64_t{ clusterHeader.triangleOffset } + triangleCount > uint64_t{ page.vertexRefCount } + page.triangleCount)
+					{
+						return false;
+					}
+				}
 			}
 
 			streaming.paged = true;

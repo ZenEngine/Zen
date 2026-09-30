@@ -624,6 +624,7 @@ namespace zen
 		ZEN_EXPECTS(HasBeenCompiled());
 
 		out.passes.clear();
+		out.batches.clear();
 		out.textures.clear();
 		out.buffers.clear();
 		out.heaps.clear();
@@ -643,6 +644,11 @@ namespace zen
 			dst.batchIndex = pass->_batchIndex;
 			dst.barrierCount = static_cast<uint32_t>(pass->_compiledTextureBarriers.size())
 				+ (pass->_hasGlobalBarrier ? 1u : 0u);
+			if (pass->_hasGlobalBarrier)
+			{
+				dst.globalBarrierBefore = static_cast<uint32_t>(pass->_compiledGlobalBarrier.before);
+				dst.globalBarrierAfter = static_cast<uint32_t>(pass->_compiledGlobalBarrier.after);
+			}
 			if (pass->_culled)
 			{
 				++out.culledPassCount;
@@ -666,6 +672,15 @@ namespace zen
 				a.write = access.write;
 				a.isBuffer = true;
 			}
+		}
+
+		out.batches.reserve(_batches.size());
+		for (const Batch& batch : _batches)
+		{
+			RenderGraphDebugSnapshot::Batch& dst{ out.batches.emplace_back() };
+			dst.asyncCompute = batch.queue == rhi::CommandQueueType::Compute;
+			dst.passIndices.assign(batch.passIndices.begin(), batch.passIndices.end());
+			dst.waitBatches.assign(batch.waitBatches.begin(), batch.waitBatches.end());
 		}
 
 		out.textures.reserve(_textures.size());

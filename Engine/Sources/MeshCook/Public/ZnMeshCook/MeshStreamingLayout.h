@@ -54,4 +54,18 @@ namespace zen
 	*/
 	[[nodiscard]] bool PatchMeshStreamingPageForSlot(const MeshStreamingPage& page, uint64_t slotOffsetFromBlock,
 		Span<std::byte> pageBytes, Span<StaticMeshMeshlet> pageHeaders);
+
+	/**
+	* 根ブロックの区画の並び(MeshStreaming.md §4.5)が cook の規則どおりで、どの区画も根ブロックの中に収まるか。
+	* 計算は 64 bit(壊れた offset の 32 bit の折り返しで範囲外を指したまま通さない)。読み手はこれを通ってから区画を指す。
+	*/
+	[[nodiscard]] bool ValidateMeshStreamingRootLayout(const MeshStreamingRootLayout& root, uint32_t clusterCount, uint64_t rootSize);
+
+	/**
+	* 読み込んだページ本体(書き換え前)の中身を検証する(fail-loud。壊れたページを GPU に置かない)。
+	* pageHeaders = このページのクラスタヘッダ(cook 時 = ページ先頭からの相対)。頂点参照がページの頂点数の中、
+	* 各クラスタの区画が頂点参照・三角形の区画の中、三角形のクラスタ内の頂点番号がクラスタの頂点数の中であること。
+	*/
+	[[nodiscard]] bool ValidateMeshStreamingPage(const MeshStreamingPage& page, Span<const std::byte> pageBytes,
+		Span<const StaticMeshMeshlet> pageHeaders);
 }

@@ -436,9 +436,13 @@ namespace zen
 
 		std::vector<Install> installs;
 		uint64_t bytes{ 0 };
+		// 空きを待っているページの数。再利用待ちのスロット(追い出し済み・遅延中)はこれらに回るので、その数を超えた分だけ追い出す
+		// (同じ導入のために毎フレーム別のページを追い出し続けない)。
+		uint32_t waitingForSlot{ 0 };
 		const std::vector<std::vector<uint8_t>> protectedPages{ loaded.empty() ? std::vector<std::vector<uint8_t>>{} : BuildProtectedDependencies() };
 		bool progressed{ true };
 		std::vector<uint8_t> done(loaded.size(), 0);
+		std::vector<uint8_t> counted(loaded.size(), 0); // waitingForSlot に数えたか(繰り返しの 2 周目で二重に数えない)
 		// 依存と同じフレームに導入できるよう、進みが無くなるまで繰り返す(ページ数は小さい)。
 		while (progressed)
 		{
@@ -468,6 +472,19 @@ namespace zen
 				}
 				else
 				{
+					if (counted[i] == 0)
+					{
+						counted[i] = 1;
+						++waitingForSlot;
+					}
+					else
+					{
+						continue; // この呼び出しで既に判断した(追い出し済み or 再利用待ちに回る)
+					}
+					if (waitingForSlot <= _pendingSlots.size())
+					{
+						continue; // 再利用待ちのスロットがこのページに回る(追い出しは要らない)
+					}
 					PageRef victim{};
 					if (!FindEvictionCandidate(victim, protectedPages))
 					{

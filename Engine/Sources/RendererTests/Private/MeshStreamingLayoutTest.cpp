@@ -393,3 +393,38 @@ TEST(MeshStreamingLayoutTest, TruncatedRootBlockFailsToLoad)
 	LoadedRenderMesh loaded{};
 	EXPECT_FALSE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
 }
+
+// 根ブロックの区画の検証は 64 bit で行う: 32 bit で足すと折り返して通ってしまう壊れた offset を拒否する。
+TEST(MeshStreamingLayoutTest, RootLayoutValidationRejectsWrappedOffsets)
+{
+	const PagedFixture fixture{ MakePaged(96, 8u * 1024u) };
+	const MeshStreamingLayout& layout{ fixture.layout };
+	ASSERT_TRUE(layout.paged);
+	EXPECT_TRUE(ValidateMeshStreamingRootLayout(layout.root, layout.clusterCount, layout.rootBlock.size()));
+
+	// cullInfo の終端(offset + N*48)が 32 bit で折り返す値。streamHeader = cullInfo + N*48 (mod 2^32) にして 32 bit なら辻褄が合う形。
+	MeshStreamingRootLayout wrapped{ layout.root };
+	wrapped.cullInfoOffset = 0xFFFFFFC0u;
+	wrapped.streamHeaderOffset = static_cast<uint32_t>(uint64_t{ wrapped.cullInfoOffset } + uint64_t{ layout.clusterCount } * sizeof(MeshletCullInfo));
+	wrapped.clusterDataOffset = wrapped.streamHeaderOffset + 16u;
+	EXPECT_FALSE(ValidateMeshStreamingRootLayout(wrapped, layout.clusterCount, layout.rootBlock.size()));
+
+	// 前の不具合そのもの: カリング情報の終端は 64 bit でも一致し、次の streamHeaderOffset + 16 だけが 32 bit で 0 に折り返す形。
+	// (クラスタ 1 個・cullInfo = 0xFFFFFFC0・streamHeader = 0xFFFFFFF0・clusterData = 0・頂点 1 個・根 80 B)
+	MeshStreamingRootLayout headerWrap{};
+	headerWrap.meshletViewOffset = 32u;
+	headerWrap.lodsOffset = 64u;
+	headerWrap.cullInfoOffset = 0xFFFFFFC0u;
+	headerWrap.streamHeaderOffset = 0xFFFFFFF0u;
+	headerWrap.clusterDataOffset = 0u;
+	headerWrap.vertexDataOffset = 64u;
+	headerWrap.vertexCount = 1u;
+	EXPECT_FALSE(ValidateMeshStreamingRootLayout(headerWrap, 1u, 80u)) << "streamHeaderOffset + 16 の 32 bit 折り返しを通した";
+
+	// 頂点の区画の終端が根ブロックより後ろ。
+	MeshStreamingRootLayout tooLong{ layout.root };
+	tooLong.vertexCount += 1;
+	EXPECT_FALSE(ValidateMeshStreamingRootLayout(tooLong, layout.clusterCount, layout.rootBlock.size()));
+	// クラスタ数 0。
+	EXPECT_FALSE(ValidateMeshStreamingRootLayout(layout.root, 0, layout.rootBlock.size()));
+}

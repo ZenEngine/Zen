@@ -32,7 +32,18 @@ namespace zen
 			bool hasSideEffect{ false };
 			uint16_t batchIndex{ 0xFFFF };
 			uint32_t barrierCount{ 0 };   // compile 済みテクスチャバリア数 + グローバルバリア(0/1)
+			// パスの前に出すグローバルバリア(無ければ両方 0)。rhi::PipelineAccess のビット(同期の検査用)。
+			uint32_t globalBarrierBefore{ 0 };
+			uint32_t globalBarrierAfter{ 0 };
 			std::vector<Access> accesses{};
+		};
+
+		/** 実行バッチ(キューごとの連続パス)と、提出前に GPU で待つバッチ(キュー間の待ち = 同期の検査用)。 */
+		struct Batch final
+		{
+			bool asyncCompute{ false };
+			std::vector<uint16_t> passIndices{};
+			std::vector<uint16_t> waitBatches{};
 		};
 
 		struct Texture final
@@ -67,6 +78,7 @@ namespace zen
 		};
 
 		std::vector<Pass> passes{};
+		std::vector<Batch> batches{};
 		std::vector<Texture> textures{};
 		std::vector<Buffer> buffers{};
 		std::vector<Heap> heaps{};

@@ -312,3 +312,22 @@ TEST(MeshStreamingPolicyTest, LostFeedbackCountsAsUseForEveryResidentPage)
 	(void)Step(policy, 51, { PageRef{ id, 1 } }, {}, &evictions);
 	EXPECT_TRUE(evictions.empty()) << "欠けた読み戻しを「使っていない」と読んで追い出した";
 }
+
+// 再利用待ちのスロットは空きを待つページに回る: 1 件の導入のために、遅延の間に別のページを追い出し続けない。
+TEST(MeshStreamingPolicyTest, OneWaitingPageEvictsOnlyOncePerSlotDelay)
+{
+	MeshStreamingPolicy policy{ MakeConfig(3) };
+	const TestMesh mesh{ { {}, {}, {}, {} } }; // 独立した 4 ページ
+	const uint32_t id{ policy.AddMesh(mesh.Desc()) };
+	ASSERT_EQ(Step(policy, 1, { PageRef{ id, 0 }, PageRef{ id, 1 }, PageRef{ id, 2 } }, {}).size(), 3u);
+	uint64_t evictions{ 0 };
+	bool installed{ false };
+	for (uint64_t frame = 40; frame < 60 && !installed; ++frame)
+	{
+		std::vector<MeshStreamingPolicy::Eviction> evicted;
+		installed = !Step(policy, frame, { PageRef{ id, 3 } }, {}, &evicted).empty();
+		evictions += evicted.size();
+	}
+	EXPECT_TRUE(installed);
+	EXPECT_EQ(evictions, 1u) << "1 件の導入のために複数のページを追い出した";
+}

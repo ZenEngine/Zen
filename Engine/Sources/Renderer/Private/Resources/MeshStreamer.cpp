@@ -307,6 +307,8 @@ namespace zen
 		const uint32_t header[4]{ entry.pageTableBase, MakeStreamKey(index, generation), pageCount, kMeshStreamingHeaderFlagPaged };
 		std::memcpy(root.data() + streaming.root.streamHeaderOffset, header, sizeof(header));
 		Stage(0, rootOffset, root.data(), root.size());
+		// 根は登録したフレームに必ず送る(描画・代用形状の前提)。その分はこのフレームのページ導入の予算から引く(MeshStreaming.md §6.2)。
+		_stagedRootBytes += root.size();
 		// このメッシュのページ表の範囲を 0 にする(前の持ち主の常駐・印を引き継がない)。
 		const std::vector<uint32_t> zeros((std::max)(pageCount, 1u), 0u);
 		Stage(1, uint64_t{ entry.pageTableBase } * 4u, zeros.data(), zeros.size() * 4u);
@@ -431,7 +433,54 @@ namespace zen
 			}
 		}
 		PumpLoads();
-		ApplyInstallsAndEvictions();
+		// 導入 / 追い出しは AddUploadPasses で決める(同期点で登録された根の量を引いてからページの予算を決める)。
+	}
+
+	uint32_t MeshStreamer::StreamKeyOf(const MeshStreamingHandle handle) const
+	{
+		const Entry* const entry{ const_cast<MeshStreamer*>(this)->FindEntry(handle) };
+		return entry != nullptr ? MakeStreamKey(handle.index, entry->generation) : 0u;
+	}
+
+	void MeshStreamer::SubmitFeedback(const Span<const MeshStreamingFeedbackRecord> used, const Span<const MeshStreamingFeedbackRecord> requested,
+		const bool useOverflowed, const bool requestOverflowed, const uint64_t streamerFrame)
+	{
+		if (!IsAvailable())
+		{
+			return;
+		}
+		if (useOverflowed)
+		{
+			_policy->OnFeedbackLost(); // 使用リストは本来あふれない(容量 = スロット数)。欠けたら全部使ったとみなす
+		}
+		if (requestOverflowed)
+		{
+			++_requestOverflows;
+		}
+		const auto apply{ [&](const Span<const MeshStreamingFeedbackRecord> records, const bool isUse)
+		{
+			for (const MeshStreamingFeedbackRecord& record : records)
+			{
+				Entry* const entry{ FindEntryByStreamKey(record.streamKey) };
+				if (entry == nullptr || record.page >= entry->pages.size())
+				{
+					continue; // 読み戻しの遅れの間に退役したメッシュ(番号を再利用した別のメッシュの記録も世代で弾く)
+				}
+				const MeshStreamingPolicy::PageRef ref{ entry->policyMesh, record.page };
+				if (isUse)
+				{
+					_policy->OnUsed(ref);
+				}
+				else
+				{
+					_policy->OnRequested(ref, record.priority);
+				}
+			}
+		} };
+		apply(used, true);
+		apply(requested, false);
+		_lastFeedbackFrame = (std::max)(_lastFeedbackFrame, streamerFrame);
+		++_feedbackFramesProcessed;
 	}
 
 	void MeshStreamer::ProcessReadbacks()
@@ -450,49 +499,29 @@ namespace zen
 				_policy->OnFeedbackLost();
 				continue;
 			}
-			const uint64_t useRegion{ kFeedbackHeaderBytes + uint64_t{ slot.useCapacity } * kFeedbackRecordBytes };
-			const auto readList{ [&](const std::byte* region, const uint32_t capacity, const bool isUse)
+			const auto readList{ [](const std::byte* region, const uint32_t capacity, bool& outOverflowed)
 			{
 				uint32_t count;
 				std::memcpy(&count, region, sizeof(count));
-				if (count > capacity)
-				{
-					if (isUse)
-					{
-						_policy->OnFeedbackLost(); // 使用リストは本来あふれない(容量 = スロット数)。欠けたら全部使ったとみなす
-					}
-					else
-					{
-						++_requestOverflows;
-					}
-					count = capacity;
-				}
+				outOverflowed = count > capacity;
+				count = (std::min)(count, capacity);
+				std::vector<MeshStreamingFeedbackRecord> records(count);
 				for (uint32_t i = 0; i < count; ++i)
 				{
-					uint32_t record[3];
-					std::memcpy(record, region + kFeedbackHeaderBytes + uint64_t{ i } * kFeedbackRecordBytes, sizeof(record));
-					Entry* const entry{ FindEntryByStreamKey(record[0]) };
-					if (entry == nullptr || record[1] >= entry->pages.size())
-					{
-						continue; // 読み戻しの遅れの間に退役したメッシュ
-					}
-					const MeshStreamingPolicy::PageRef ref{ entry->policyMesh, record[1] };
-					if (isUse)
-					{
-						_policy->OnUsed(ref);
-					}
-					else
-					{
-						float priority;
-						std::memcpy(&priority, &record[2], sizeof(priority));
-						_policy->OnRequested(ref, priority);
-					}
+					uint32_t raw[3];
+					std::memcpy(raw, region + kFeedbackHeaderBytes + uint64_t{ i } * kFeedbackRecordBytes, sizeof(raw));
+					records[i].streamKey = raw[0];
+					records[i].page = raw[1];
+					std::memcpy(&records[i].priority, &raw[2], sizeof(float));
 				}
+				return records;
 			} };
-			readList(bytes, slot.useCapacity, true);
-			readList(bytes + useRegion, slot.requestCapacity, false);
-			_lastFeedbackFrame = (std::max)(_lastFeedbackFrame, slot.streamerFrame);
-			++_feedbackFramesProcessed;
+			const uint64_t useRegion{ kFeedbackHeaderBytes + uint64_t{ slot.useCapacity } * kFeedbackRecordBytes };
+			bool useOverflowed{ false };
+			bool requestOverflowed{ false };
+			const std::vector<MeshStreamingFeedbackRecord> used{ readList(bytes, slot.useCapacity, useOverflowed) };
+			const std::vector<MeshStreamingFeedbackRecord> requested{ readList(bytes + useRegion, slot.requestCapacity, requestOverflowed) };
+			SubmitFeedback(used, requested, useOverflowed, requestOverflowed, slot.streamerFrame);
 		}
 	}
 
@@ -519,7 +548,11 @@ namespace zen
 					continue;
 				}
 				entry.outstanding[page] = 0;
-				const bool ok{ poll == IMeshPageSource::Poll::Ready && bytes.size() == entry.pages[page].dataSize };
+				// 中身も確かめる(頂点参照・三角形のクラスタ内番号。壊れたページは常駐にしない = 粗いまま描く)。
+				const MeshStreamingPage& pageDesc{ entry.pages[page] };
+				const uint32_t firstHeader{ pageDesc.firstCluster - entry.rootClusterCount };
+				const bool ok{ poll == IMeshPageSource::Poll::Ready && ValidateMeshStreamingPage(pageDesc, bytes,
+					Span<const StaticMeshMeshlet>{ entry.pageHeaders.data() + firstHeader, pageDesc.clusterCount }) };
 				if (!ok)
 				{
 					if (_loadFailures++ < 8)
@@ -563,7 +596,11 @@ namespace zen
 
 	void MeshStreamer::ApplyInstallsAndEvictions()
 	{
-		const uint64_t maxBytes{ uint64_t{ static_cast<uint32_t>((std::max)(GCVarMeshStreamingMaxUploadMB.Get(), 1)) } << 20 };
+		// 1 フレームの転送 = 根ブロック(登録したフレームに必ず送る)+ ページ。根の分を引いた残りでページを導入する
+		// (残りが 0 でも方針は最低 1 件は通す = ロードの山でもページが止まり続けない)。
+		const uint64_t budget{ uint64_t{ static_cast<uint32_t>((std::max)(GCVarMeshStreamingMaxUploadMB.Get(), 1)) } << 20 };
+		const uint64_t maxBytes{ budget > _stagedRootBytes ? budget - _stagedRootBytes : 0u };
+		_pageBudgetLastFrame = maxBytes;
 		std::vector<MeshStreamingPolicy::Eviction> evictions;
 		const std::vector<MeshStreamingPolicy::Install> installs{ _policy->TakeInstalls(maxBytes, evictions) };
 		for (const MeshStreamingPolicy::Eviction& eviction : evictions)
@@ -651,6 +688,12 @@ namespace zen
 			return;
 		}
 		_uploadGraphId = graph.Id();
+		if (_installsDecidedFrame != _frame)
+		{
+			// このフレームの導入 / 追い出し(根の登録 = 同期点の後。BeginFrame の時点ではまだ登録されていない根がある)。
+			_installsDecidedFrame = _frame;
+			ApplyInstallsAndEvictions();
+		}
 		const RGBufferHandle pool{ PoolHandle(graph) };
 		const RGBufferHandle residency{ ResidencyHandle(graph) };
 		const RGBufferHandle stamps{ StampHandle(graph) };
@@ -741,6 +784,7 @@ namespace zen
 			}
 			_staged.clear();
 			_copies.clear();
+			_stagedRootBytes = 0;
 		}
 
 		// 公開パス: プールと常駐表のバリアをここで確定する(宣言しない読み手 = レガシー描画・リゾルブも以後は整合した内容を見る)。
@@ -769,6 +813,7 @@ namespace zen
 		}
 		feedback.useCapacity = _slotCount;
 		feedback.requestCapacity = _config.requestCapacity;
+		_lastFeedbackBeginFrame = _frame;
 		const auto makeList{ [&](const char8_t* name, const uint32_t capacity)
 		{
 			rhi::BufferDesc desc{};
@@ -884,9 +929,13 @@ namespace zen
 		{
 			return false;
 		}
-		if (!FeedbackEnabled())
+		// 要求を出す設定でも、要求を出すビューが最近無い(VisBuffer 無効・ワイヤフレーム = 代用形状だけで描く)なら待つものは無い
+		// (根のコピーが済んでいれば描画は揃っている)。
+		const bool feedbackActive{ FeedbackEnabled() && _lastFeedbackBeginFrame != 0
+			&& _frame <= _lastFeedbackBeginFrame + rhi::MaxFramesInFlight + 1 };
+		if (!feedbackActive)
 		{
-			return true; // 要求を出さない設定 = 待つものが無い
+			return true;
 		}
 		// 最後に導入したフレームより後に描いたフレームの読み戻しを回収している(導入の直後に未収束のまま撮らない)。
 		return _feedbackFramesProcessed > 0 && _lastFeedbackFrame > _lastInstallFrame;
@@ -911,6 +960,7 @@ namespace zen
 		stats.requestOverflows = _requestOverflows;
 		stats.lostFeedbacks = _lostFeedbacks;
 		stats.uploadedBytesLastFrame = _uploadedBytesLastFrame;
+		stats.pageBudgetLastFrame = _pageBudgetLastFrame;
 		stats.feedbackFramesProcessed = _feedbackFramesProcessed;
 		return stats;
 	}

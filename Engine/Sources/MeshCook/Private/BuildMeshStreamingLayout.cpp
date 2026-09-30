@@ -488,4 +488,68 @@ namespace zen
 		}
 		return true;
 	}
+
+	bool ValidateMeshStreamingPage(const MeshStreamingPage& page, const Span<const std::byte> pageBytes,
+		const Span<const StaticMeshMeshlet> pageHeaders)
+	{
+		const uint64_t refAndTriangleBytes{ (uint64_t{ page.vertexRefCount } + page.triangleCount) * sizeof(uint32_t) };
+		if (pageBytes.size() != page.dataSize || pageHeaders.size() != page.clusterCount || refAndTriangleBytes > page.vertexDataOffset
+			|| uint64_t{ page.vertexDataOffset } + uint64_t{ page.vertexCount } * kPackedMeshVertexStride != page.dataSize)
+		{
+			return false;
+		}
+		const auto* const words{ reinterpret_cast<const uint32_t*>(pageBytes.data()) };
+		for (uint32_t i = 0; i < page.vertexRefCount; ++i)
+		{
+			if (words[i] >= page.vertexCount)
+			{
+				return false;
+			}
+		}
+		for (const StaticMeshMeshlet& header : pageHeaders)
+		{
+			const uint32_t vertexCount{ header.counts & 0xFFu };
+			const uint32_t triangleCount{ (header.counts >> 8) & 0xFFu };
+			if (vertexCount == 0 || triangleCount == 0 || vertexCount > kMeshletMaxVertices || triangleCount > kMeshletMaxTriangles
+				|| uint64_t{ header.vertexOffset } + vertexCount > page.vertexRefCount
+				|| header.triangleOffset < page.vertexRefCount
+				|| uint64_t{ header.triangleOffset } + triangleCount > uint64_t{ page.vertexRefCount } + page.triangleCount)
+			{
+				return false;
+			}
+			for (uint32_t t = 0; t < triangleCount; ++t)
+			{
+				const uint32_t packed{ words[header.triangleOffset + t] };
+				if ((packed >> 24) != 0 || (packed & 0xFFu) >= vertexCount || ((packed >> 8) & 0xFFu) >= vertexCount
+					|| ((packed >> 16) & 0xFFu) >= vertexCount)
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	bool ValidateMeshStreamingRootLayout(const MeshStreamingRootLayout& root, const uint32_t clusterCount, const uint64_t rootSize)
+	{
+		const uint64_t viewOffset{ root.meshletViewOffset };
+		const uint64_t lodsOffset{ root.lodsOffset };
+		const uint64_t cullInfoOffset{ root.cullInfoOffset };
+		const uint64_t streamHeaderOffset{ root.streamHeaderOffset };
+		const uint64_t clusterDataOffset{ root.clusterDataOffset };
+		const uint64_t vertexDataOffset{ root.vertexDataOffset };
+		const uint64_t headersEnd{ viewOffset + uint64_t{ clusterCount } * sizeof(StaticMeshMeshlet) };
+		const uint64_t cullInfoEnd{ cullInfoOffset + uint64_t{ clusterCount } * sizeof(MeshletCullInfo) };
+		const uint64_t vertexDataEnd{ vertexDataOffset + uint64_t{ root.vertexCount } * kPackedMeshVertexStride };
+		return clusterCount > 0
+			&& viewOffset == kPackedMeshVertexHeaderBytes
+			&& lodsOffset == headersEnd
+			&& cullInfoOffset >= lodsOffset + sizeof(StaticMeshMeshletLod) && (cullInfoOffset % 16u) == 0
+			&& streamHeaderOffset == cullInfoEnd
+			&& clusterDataOffset == streamHeaderOffset + 16u
+			&& vertexDataOffset >= clusterDataOffset && (vertexDataOffset % 16u) == 0
+			&& vertexDataEnd == rootSize
+			&& (rootSize % 16u) == 0
+			&& rootSize <= 0x7FFFFFFFull;
+	}
 }
