@@ -159,6 +159,7 @@ namespace zen
 		{
 			ReleaseHolds(superseded.heldTextures);
 		}
+		ReleaseHolds(_deferredHoldReleases); // 再焼きで外した保持(次の同期を待たずに破棄される場合)
 	}
 
 	void MaterialBindingCache::ReleaseHolds(std::vector<RenderAssetKey>& held)
@@ -448,15 +449,12 @@ namespace zen
 				WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, /*missing*/ true)); // 未指定 = 欠落扱い
 				continue;
 			}
-			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミス時も要求は
-			// 積まない(テクスチャは material の Hard import=欠落は cook バグとして警告に出す)。
-			// 動的インスタンスの上書きテクスチャは Hard import ではないので、未ロードなら読み込みを要求する
-			// (次の世代同期で解決される。C# 側は事前に LoadAsset しておくのが作法)。
+			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。動的インスタンスの上書き・パス後着の
+			// 参照は未ロードのことがあり、下で読み込みを要求して、使えるようになったら引き直す(DynamicMaterialInstance.md §5)。
 			const ResourceId textureId{ textureGuid };
 			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
 			// マテリアルのテクスチャはサンプルが ZenMaterial のクランプを通る = ストリーミング対象にしてよい。
-			// 動的インスタンスの上書きテクスチャは binding の要求先一覧に載らない(ブロックだけ書き換わる)ので対象外
-			// (既にストリーミング中なら RenderTextureSystem が全 mip 常駐に固定する)。
+			// 動的インスタンスの上書きテクスチャは全 mip の常駐要求を結び付ける(焼き直しのたびに要求先一覧が変わりうるため)。
 			bool provisional{ false };
 			RenderAssetKey usedKey{};
 			const uint32_t srv{ texture ? _textures.EnsureWithFallback(*texture, material.IsDynamicInstance()

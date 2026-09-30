@@ -26,6 +26,7 @@
 #include <ZenTesting/TempDirectory.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -219,7 +220,59 @@ namespace zen::test
 		// 資源の Ready → GPU の表示可能を経て、同じ位置の欄が実テクスチャへ焼き直される。
 		ASSERT_TRUE(h.PumpUntilSlotIs(first, textureGuid)) << "テクスチャが使えるようになっても焼き直されない";
 		EXPECT_EQ(instance->DynamicGeneration(), generation) << "世代を変えずに焼き直すはず";
-		EXPECT_EQ(h.bridge.ResolveMaterial(*instance).paramOffset, first.paramOffset) << "ブロックを追記した(その場書き換えのはず)";
+		const MeshMaterialBinding after{ h.bridge.ResolveMaterial(*instance) };
+		EXPECT_EQ(after.paramOffset, first.paramOffset) << "ブロックを追記した(その場書き換えのはず)";
+		// 結線の派生値(RT のアルベド近似 = 先頭のテクスチャ欄)も焼き直しに追従する(退役しうる旧 SRV を指し続けない)。
+		EXPECT_EQ(after.rtAlbedoTextureSrv, h.TextureSrv(textureGuid));
+	}
+
+	TEST(DynamicMaterialTextureWait, LoadingThenAsyncFailureSwitchesToMissing)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		Harness h{ std::move(device) };
+		h.PumpFrame(); // 初回の同期点(サンプラ設定の初回確認で結線が捨てられるので、結線より先に回す = 実運用と同じ順)
+		const TResourcePtr<ResMaterial> parent{ h.LoadParent(Guid{ 0xD17E, 0x3 }) };
+		ASSERT_TRUE(parent.IsValid());
+
+		// パスは登録済みだが中身が壊れている = 要求の時点では読み込み中、ロード(非同期の decode)で失敗が確定する。
+		const Guid textureGuid{ 0xD17E, 0x30 };
+		const std::u8string brokenPath{ (h.scratch / "broken.znasset").u8string() };
+		{
+			std::FILE* file{ nullptr };
+			ASSERT_EQ(fopen_s(&file, reinterpret_cast<const char*>(brokenPath.c_str()), "wb"), 0);
+			const char garbage[]{ "not a znasset" };
+			(void)std::fwrite(garbage, 1, sizeof(garbage), file);
+			std::fclose(file);
+		}
+		h.resources.RegisterAssetPath(ResourceId{ textureGuid }, brokenPath);
+		ResMaterial local{ ResMaterial::CreateDynamicInstance(parent.Get(), Guid{ 0xD17E, 0x300 }) };
+		ASSERT_TRUE(local.SetTextureParameterValue(StringView{ u8"Albedo" }, textureGuid));
+		const TResourcePtr<ResMaterial> instance{ h.resources.AddProcedural<ResMaterial>(std::move(local)) };
+		h.PumpFrame(); // 個体の登録(procedural の Ready 通知)を同期点で先に適用する = 実運用と同じ順(登録 → 同期点 → 結線)
+		const uint32_t generation{ instance->DynamicGeneration() };
+
+		const MeshMaterialBinding first{ h.bridge.ResolveMaterial(*instance) };
+		EXPECT_EQ(h.SlotSrv(first, kAlbedoOffset), h.DefaultSrv(RenderTextureSystem::DefaultTexture::Gray)) << "要求時点は読み込み中";
+
+#if !defined(ZEN_BUILD_RETAIL)
+		// 失敗の確定(ResourceManager の失敗リスナー)で、世代を変えずに欠落の既定値へ焼き直される。
+		const uint32_t magenta{ h.DefaultSrv(RenderTextureSystem::DefaultTexture::Magenta) };
+		bool switched{ false };
+		for (int32_t attempt{ 0 }; attempt < 2000 && !switched; ++attempt)
+		{
+			h.PumpFrame();
+			switched = h.SlotSrv(first, kAlbedoOffset) == magenta;
+			std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+		}
+		EXPECT_TRUE(switched) << "ロード失敗が確定しても欠落の表示へ切り替わらない(state="
+			<< static_cast<int32_t>(h.resources.GetState(ResourceId{ textureGuid })) << ")";
+#endif
+		EXPECT_EQ(instance->DynamicGeneration(), generation);
+		EXPECT_EQ(h.bridge.ResolveMaterial(*instance).paramOffset, first.paramOffset);
 	}
 
 	TEST(DynamicMaterialTextureWait, MissingOverrideShowsMagentaThenRecoversOnPathRegistration)
