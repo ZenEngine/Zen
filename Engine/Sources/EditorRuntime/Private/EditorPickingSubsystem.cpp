@@ -93,7 +93,7 @@ namespace zen
 					{
 						break;
 					}
-					commandId = u8"Scene.DeleteSelection"; // Delete キー(選択とモデルの真実はエディタ側)
+					commandId = u8"Scene.Delete"; // Delete キー(選択とモデルの真実はエディタ側。C# SceneDeleteContribution の id と一致させる)
 					break;
 				case IViewportClient::PendingEditorCommand::TerrainBrushSmaller: commandId = u8"Terrain.BrushRadiusDown"; break;
 				case IViewportClient::PendingEditorCommand::TerrainBrushLarger: commandId = u8"Terrain.BrushRadiusUp"; break;
