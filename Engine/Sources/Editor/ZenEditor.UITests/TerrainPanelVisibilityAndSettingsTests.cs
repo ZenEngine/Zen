@@ -121,6 +121,46 @@ namespace ZenEditor.UITests
             }
         }
 
+        private static IEnumerable<DetailRow> AllRows(IEnumerable<DetailRow> rows) =>
+            rows.SelectMany(r => new[] { r }.Concat(AllRows(r.Children)));
+
+        [AvaloniaFact]
+        public void TerrainAttributes_AddedInTheDetailPanel_GetDistinctIds_ThatSurviveRename()
+        {
+            var settings = new ZenEditor.Terrain.TerrainAttributeSettings();
+            settings.Attributes.Clear();
+            ConfigSchema schema = ConfigReflector.BuildSchema(typeof(ZenEditor.Terrain.TerrainAttributeSettings));
+            var details = new ZenEditor.DetailPanel.ViewModels.DetailPanelViewModel(null, schema.Registry, new SelectionService(), null,
+                editors: new PropertyEditorRegistry());
+            details.SetObject(schema.Root, new NativeTarget(settings));
+            DetailRow Array() => AllRows(details.Rows).First(r => r.CanAdd);
+
+            // 「要素を追加」を 2 回 → それぞれに名前とスロット(詳細パネルの編集 = 本番と同じ書き戻し)。
+            Array().AddAction!.Invoke();
+            Dispatcher.UIThread.RunJobs();
+            Array().AddAction!.Invoke();
+            Dispatcher.UIThread.RunJobs();
+            void Set(int element, string header, System.Action<ZenEditor.DetailPanel.PropertyHandle> set)
+            {
+                set(AllRows(Array().Children[element].Children).First(r => r.Header == header && r.Handle != null).Handle!);
+                Dispatcher.UIThread.RunJobs();
+            }
+            Set(0, "名前", h => h.SetString("A"));
+            Set(1, "名前", h => h.SetString("B"));
+            Set(1, "スロット", h => h.SetInt(1));
+
+            Assert.Equal(2, settings.Attributes.Count);
+            System.Guid a = settings.Attributes[0].Id, b = settings.Attributes[1].Id;
+            Assert.NotEqual(a, b); // 同じ既定 ID をコピーしない
+            Assert.NotEqual(ZenEditor.Terrain.TerrainAttribute.NameGuid(string.Empty), a);
+            Assert.Empty(new ZenEditor.Terrain.TerrainAttributeTable { Attributes = settings.Attributes }.Validate());
+
+            // 改名しても ID は変わらない。
+            Set(0, "名前", h => h.SetString("C"));
+            Assert.Equal("C", settings.Attributes[0].Name);
+            Assert.Equal(a, settings.Attributes[0].Id);
+        }
+
         [AvaloniaFact]
         public void TerrainAttributes_AreAProjectSettingsPage_InGameSettings()
         {

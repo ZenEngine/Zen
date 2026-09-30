@@ -42,15 +42,23 @@ namespace ZenEditor.Terrain
 
         /// <summary>
         /// <see cref="Id"/> の保存形(プロジェクト設定 = TOML に残すため。Guid は設定の型に無いので文字列)。画面では読み取り専用。
+        /// まだ決まっていない間は空(= 既定値)。空の既定値を持つので、設定画面で要素を足しても既定の ID が写らない
+        /// (最初に名前が付いた時点で <see cref="Name"/> が決める)。
         /// </summary>
         [DisplayName("ID")]
-        [Description("固定の ID(最初の保存で決まり、名前を変えても変わらない。地形のスタックの行はこれで属性を指す)")]
+        [Description("固定の ID(最初に名前を付けたときに決まり、名前を変えても変わらない。地形のスタックの行はこれで属性を指す)")]
         [ReadOnly(true)]
         [JsonIgnore]
         public string IdText
         {
-            get => Id.ToString("D");
-            set => _id = Guid.TryParse(value, out Guid parsed) ? parsed : Guid.Empty;
+            get => _id == Guid.Empty ? string.Empty : _id.ToString("D");
+            set
+            {
+                if (Guid.TryParse(value, out Guid parsed))
+                {
+                    _id = parsed;
+                }
+            }
         }
 
         /// <summary>名前から決定的な Guid(ID を持たない表を読んだとき・既定表)。</summary>
@@ -60,9 +68,23 @@ namespace ZenEditor.Terrain
             return new Guid(hash);
         }
 
+        private string _name = string.Empty;
+
+        /// <summary>名前。ID がまだ決まっていなければ、最初に付いた名前から決める(以後の改名では変えない)。</summary>
         [DisplayName("名前")]
         [Description("配置グラフ / ブラシが参照する名前(一意)")]
-        public string Name { get; set; } = string.Empty;
+        public string Name
+        {
+            get => _name;
+            set
+            {
+                _name = value ?? string.Empty;
+                if (_id == Guid.Empty && !string.IsNullOrWhiteSpace(_name))
+                {
+                    _id = NameGuid(_name);
+                }
+            }
+        }
 
         [DisplayName("型")]
         [Description("Weight = 0..1 の重み / Id = カテゴリ番号 / Vector2 = 方向(2 スロット)")]
