@@ -12,6 +12,7 @@
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/MaterialTextureRef.h>
 #include <ZnRenderer/RenderTextureSystem.h>
+#include <ZnRenderIntegration/MaterialDefaultTextureSelection.h>
 #include <ZnRenderCore/SamplerCache.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
@@ -29,24 +30,17 @@ namespace zen
 		*  - 読み込み中 / 未指定: 役割の中立値(Color・Linear = 灰、Normal = 平らな法線)
 		*  - 欠落(未解決・読み込み失敗): カラー欄はマゼンタで目立たせる(Retail は中立値)。法線欄は陰影を壊さないよう平ら
 		*/
+#if defined(ZEN_BUILD_RETAIL)
+		constexpr bool kRetailBuild{ true };
+#else
+		constexpr bool kRetailBuild{ false };
+#endif
+
 		[[nodiscard]] uint32_t DefaultTextureRef(const RenderTextureSystem& textures, const MaterialProductTexture& ref, const bool missing)
 		{
-			using DefaultTexture = RenderTextureSystem::DefaultTexture;
-			DefaultTexture texture{ DefaultTexture::Gray };
-			if (ref.kind == static_cast<uint8_t>(MaterialTextureKind::Normal))
-			{
-				texture = DefaultTexture::FlatNormal;
-			}
-#if !ZEN_BUILD_RETAIL
-			else if (missing && ref.kind == static_cast<uint8_t>(MaterialTextureKind::Color))
-			{
-				texture = DefaultTexture::Magenta;
-			}
-#else
-			(void)missing;
-#endif
 			// サンプラ 0 = SamplerCache の既定 LinearWrap(1x1 なのでアドレスモードは効かない)。
-			return PackMaterialTextureRef(textures.GetDefaultTextureSrv(texture), 0);
+			return PackMaterialTextureRef(textures.GetDefaultTextureSrv(
+				SelectMaterialDefaultTexture(ref.kind, missing, kRetailBuild)), 0);
 		}
 
 		void WriteTextureRef(std::vector<std::byte>& block, const MaterialProductTexture& ref, const uint32_t packed)
@@ -485,7 +479,8 @@ namespace zen
 				{
 					waiting.push_back(guid);
 				}
-				WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, /*missing*/ false));
+				// 読み込みが失敗で確定していれば欠落(表示待ちのままではない)。
+				WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, _textures.System().HasFailed(usedKey)));
 				continue;
 			}
 			if (srv == rhi::InvalidBindlessIndex)

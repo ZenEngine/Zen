@@ -167,6 +167,9 @@ namespace zen
 		};
 		[[nodiscard]] uint32_t GetDefaultTextureSrv(DefaultTexture texture) const noexcept;
 
+		/** key の読み込みが失敗で確定したか(作成用の mip が読めない / ストリーミングの mip tail が読めない)。再ロードで解ける。 */
+		[[nodiscard]] bool HasFailed(const RenderAssetKey& key) const noexcept;
+
 	private:
 		rhi::Device& _device;
 		GpuUploadManager& _uploads;

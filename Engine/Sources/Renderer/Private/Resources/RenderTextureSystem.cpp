@@ -1,6 +1,7 @@
 #include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/TextureRenderResource.h>
+#include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
@@ -42,6 +43,16 @@ namespace zen
 		}
 	}
 
+	bool RenderTextureSystem::HasFailed(const RenderAssetKey& key) const noexcept
+	{
+		if (_failedKeys.contains(key))
+		{
+			return true;
+		}
+		const auto it{ _textures.find(key) };
+		return it != _textures.end() && it->second.streamed && _streamer.HasFailed(it->second.srvIndex);
+	}
+
 	uint32_t RenderTextureSystem::GetDefaultTextureSrv(const DefaultTexture texture) const noexcept
 	{
 		ZEN_ASSERT(texture < DefaultTexture::Count);
@@ -69,6 +80,7 @@ namespace zen
 		{
 			if (texture.IsValid())
 			{
+				_uploads.CancelPendingTexture(texture); // 一度も描かずに破棄されると転送が未実行のまま残る
 				_device.DestroyTexture(texture);
 			}
 		}

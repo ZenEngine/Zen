@@ -502,6 +502,25 @@ namespace zen
 		_streamer->Release(created.texture);
 	}
 
+	// 既定テクスチャ(マテリアルのテクスチャ欄の代わり。MaterialDefaultTextures.md): 構築時に 3 枚とも作られ、SRV は有効で別々。
+	// 一度も描かずに破棄しても転送要求が残らない(残ると GpuUploadManager の破棄で Expects 失敗 = このテストが落ちる)。
+	TEST_F(TextureStreamerTest, DefaultTexturesExistAndDestroyWithoutDrawing)
+	{
+		GpuUploadManager uploads{ *_device };
+		{
+			RenderTextureSystem textures{ *_device, uploads };
+			const uint32_t gray{ textures.GetDefaultTextureSrv(RenderTextureSystem::DefaultTexture::Gray) };
+			const uint32_t normal{ textures.GetDefaultTextureSrv(RenderTextureSystem::DefaultTexture::FlatNormal) };
+			const uint32_t magenta{ textures.GetDefaultTextureSrv(RenderTextureSystem::DefaultTexture::Magenta) };
+			EXPECT_NE(gray, rhi::InvalidBindlessIndex);
+			EXPECT_NE(normal, rhi::InvalidBindlessIndex);
+			EXPECT_NE(magenta, rhi::InvalidBindlessIndex);
+			EXPECT_NE(gray, normal);
+			EXPECT_NE(gray, magenta);
+			EXPECT_NE(normal, magenta);
+		}
+	}
+
 	// 結線層の流れ(RenderTextureSystem): Resolve は SRV をすぐ返し、全 mip が要る利用は AttachResidency で要求を結び付けて
 	// 状態が Ready になるまで使わない。変化は CollectResidencyChangesSince で届く。Invalidate で要求も返る。
 	TEST_F(TextureStreamerTest, AttachedResidencyReportsChangeAndIsReleasedWithTexture)
