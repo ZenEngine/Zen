@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 #include <thread>
 
 #if defined(_WIN32)
@@ -78,7 +79,11 @@ namespace
 		uint32_t threadId{ 0 };
 		uint64_t address{ 0 };
 		uint32_t contextSize{ 0 };
+		uint64_t contextRip{ 0 };      // 例外ストリームの CONTEXT の命令アドレス(落ちた所 = 例外アドレスのはず)
+		std::wstring threadName{};     // 例外ストリームのスレッド ID をスレッド名の一覧で引いた名前
 	};
+
+	constexpr wchar_t CrashProbeThreadName[]{ L"ZenCrashProbe" };
 
 	[[nodiscard]] DumpException ReadDumpException(const std::filesystem::path& path)
 	{
@@ -104,6 +109,29 @@ namespace
 				result.threadId = exception->ThreadId;
 				result.address = exception->ExceptionRecord.ExceptionAddress;
 				result.contextSize = exception->ThreadContext.DataSize;
+				if (exception->ThreadContext.DataSize >= sizeof(CONTEXT))
+				{
+					CONTEXT context{};
+					std::memcpy(&context, static_cast<const uint8_t*>(view) + exception->ThreadContext.Rva, sizeof(CONTEXT));
+					result.contextRip = context.Rip;
+				}
+				void* namesStream{ nullptr };
+				ULONG namesSize{ 0 };
+				if (::MiniDumpReadDumpStream(view, ThreadNamesStream, &directory, &namesStream, &namesSize) != FALSE &&
+					namesSize >= sizeof(MINIDUMP_THREAD_NAME_LIST))
+				{
+					const auto* const names{ static_cast<const MINIDUMP_THREAD_NAME_LIST*>(namesStream) };
+					for (ULONG index{ 0 }; index < names->NumberOfThreadNames; ++index)
+					{
+						const MINIDUMP_THREAD_NAME& name{ names->ThreadNames[index] };
+						if (name.ThreadId == exception->ThreadId)
+						{
+							const auto* const text{ reinterpret_cast<const MINIDUMP_STRING*>(
+								static_cast<const uint8_t*>(view) + name.RvaOfThreadName) };
+							result.threadName.assign(text->Buffer, text->Length / sizeof(wchar_t));
+						}
+					}
+				}
 			}
 			(void)::UnmapViewOfFile(view);
 		}
@@ -119,7 +147,14 @@ namespace
 	{
 		// 子の中だけで変える(親の値 = Verify.ps1 の出力先は触らない)。
 		(void)::SetEnvironmentVariableW(L"ZEN_CRASH_DUMP_DIR", directory.c_str());
-		CrashOnWorkerThread();
+		// 落ちるスレッドに名前を付け、ダンプの例外スレッドが報告スレッドではなくこれであることを親で確かめる。
+		std::thread worker{ []
+		{
+			(void)::SetThreadDescription(::GetCurrentThread(), CrashProbeThreadName);
+			volatile int32_t* const pointer{ nullptr };
+			*pointer = 1;
+		} };
+		worker.join();
 	}
 
 	__declspec(noinline) void ThrowOnWorkerThread()
@@ -214,9 +249,11 @@ TEST_F(UnattendedDeathTest, CrashWritesMiniDumpToRequestedDirectory)
 		const DumpException dumped{ ReadDumpException(dumpPath) };
 		EXPECT_TRUE(dumped.found);
 		EXPECT_EQ(dumped.code, static_cast<uint32_t>(EXCEPTION_ACCESS_VIOLATION));
-		EXPECT_NE(dumped.threadId, 0u);
 		EXPECT_NE(dumped.address, 0u);
 		EXPECT_GE(dumped.contextSize, static_cast<uint32_t>(sizeof(CONTEXT)));
+		// CONTEXT は落ちた時点のもの(命令アドレス = 例外アドレス)、スレッドは落ちたスレッド(報告スレッドではない)。
+		EXPECT_EQ(dumped.contextRip, dumped.address);
+		EXPECT_EQ(dumped.threadName, std::wstring{ CrashProbeThreadName });
 	}
 	std::filesystem::remove_all(directory, error);
 	(void)::SetEnvironmentVariableW(L"ZEN_CRASH_DUMP_TEST_DIR", nullptr);

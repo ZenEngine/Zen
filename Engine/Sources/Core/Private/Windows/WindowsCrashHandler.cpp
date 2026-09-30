@@ -245,6 +245,13 @@ namespace zen
 			{
 				append(std::snprintf(text + used, capacity - used, "[crash] ミニダンプを書けない: %s\n", failure));
 			}
+			// ダンプの結果も解決(ローダーロック・DbgHelp を待ちうる)の前に出しておく。
+			if (used > 0)
+			{
+				WriteText(text);
+				used = 0;
+				text[0] = '\0';
+			}
 
 			SafeSymbolize(count);
 			append(std::snprintf(text + used, capacity - used, "Callstack:\n"));
