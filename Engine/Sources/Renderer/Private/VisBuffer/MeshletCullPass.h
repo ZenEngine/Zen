@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/MeshStreamer.h> // MeshStreamingFeedback
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderView.h> // CameraPositionFromWorldToView 等(ビュー行列ユーティリティ)
@@ -90,6 +91,9 @@ namespace zen
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
 		RGBufferHandle cascadeFit{};
 		uint32_t cascadeFitOffsetBytes{ 0 };
+		// メッシュのページストリーミングの使用 / 要求リスト(Docs/Design/MeshStreaming.md §7)。有効なビュー(メインビュー)だけ
+		// カリングが書く。無効 = 要求を出さない(影など。常駐しているものだけで描く)。
+		MeshStreamingFeedback streamingFeedback{};
 	};
 
 	/** カリングの出力(後段 = VisBuffer ラスタが消費)。 */

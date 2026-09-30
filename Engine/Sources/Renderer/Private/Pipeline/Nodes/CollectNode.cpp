@@ -1,4 +1,5 @@
 #include "CollectNode.h"
+#include <ZnRenderer/MeshStreamer.h>
 #include <ZnCore/Console/Console.h>
 #include <cmath>
 #include "../PipelineCommon.h"
@@ -160,6 +161,16 @@ namespace zen
 		// (GBuffer/シャドウ/ワイヤフレーム)もスキン済み VB(SetSkinnedFrameState の SRV)を読む。
 		// フレームで最初のグラフだけが実 dispatch し、後続 view/プローブの graph は完成済み SRV を
 		// 読むだけ(SkinningFeature の契約)。
+		// メッシュのページストリーミング: 根ブロック・ページ・常駐表のコピーと公開(Docs/Design/MeshStreaming.md §6.2)。
+		// レガシー描画(代用形状 = VisBuffer 無効・ワイヤフレーム・半透明)も根ブロックを読むので、VisBuffer の有無に関係なく
+		// 全読みパスより前に積む(グラフごとに 1 回)。
+		if (meshletScene != nullptr)
+		{
+			if (MeshStreamer* const meshStreamer{ meshletScene->Streamer() })
+			{
+				meshStreamer->AddUploadPasses(graph);
+			}
+		}
 		// メッシュレット GPU シーンは collect/シャドウより先に更新する(シャドウの meshlet カリングが
 		// InstancesSrv 等を record 時に読むため)。visBufferEnabled のフレームだけ(それ以外はレガシー全描き)。
 		if (visBufferEnabled)

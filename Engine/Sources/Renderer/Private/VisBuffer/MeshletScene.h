@@ -15,6 +15,7 @@
 namespace zen
 {
 	class RenderGraph;
+	class MeshStreamer;
 
 	/**
 	* メッシュレット GPU 駆動のインスタンスレコード(128B・カリング/ラスタシェーダの raw ロードと 1:1)。
@@ -105,8 +106,10 @@ namespace zen
 		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
 		static constexpr const char8_t* kFeatureName{ u8"MeshletScene" };
 
-		explicit MeshletScene(rhi::Device& device)
+		/** streamer = メッシュのページストリーミング(null = ページ化メッシュは根の切り口だけで描く。例: 植生の焼き込み用の小さなシーン)。 */
+		explicit MeshletScene(rhi::Device& device, MeshStreamer* streamer = nullptr)
 			: _device{ device }
+			, _streamer{ streamer }
 			, _instances{ device, u8"MeshletSceneInstances" }
 			, _prevTransforms{ device, u8"MeshletScenePrevTransforms" }
 			, _slots{ device, u8"MeshletSceneSlotTable" }
@@ -137,6 +140,9 @@ namespace zen
 		}
 		[[nodiscard]] const Vector3f& ImpostorCameraPos() const noexcept { return _impostorCameraPos; }
 		[[nodiscard]] uint32_t ImpostorViewsPerAxis() const noexcept { return _impostorViewsPerAxis; }
+
+		/** メッシュのページストリーミング(null 可)。カリングが常駐表・要求の印を、GBuffer が使用 / 要求リストを使う。 */
+		[[nodiscard]] MeshStreamer* Streamer() const noexcept { return _streamer; }
 
 		/** MeshFeature の差分キューを消費して CPU ミラーへ適用する(冪等: 2 回目はキュー空)。 */
 		void Update(const MeshFeature& meshes);
@@ -347,6 +353,7 @@ namespace zen
 		[[nodiscard]] uint32_t AcquireSlotBucketWord(const MeshMaterialBinding& binding);
 
 		rhi::Device& _device;
+		MeshStreamer* _streamer{ nullptr };
 		TGpuSceneArray<MeshletInstanceGpu> _instances;
 		TGpuSceneArray<MeshletInstancePrevGpu> _prevTransforms;
 		TGpuSceneArray<SlotGpu> _slots;

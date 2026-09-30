@@ -30,6 +30,8 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderer/TextureStreamer.h>
+#include <ZnRenderer/MeshStreamer.h>
+#include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
@@ -2072,16 +2074,21 @@ namespace zen
 				const bool quiet{ inFlightLoads == 0 && pendingTextures == 0 && streaming.mipsStreamedInLastFrame == 0
 					&& streaming.mipsDroppedLastFrame == 0 && streaming.pendingTails == 0
 					&& streaming.unsettledTextures == 0 && streaming.inFlightMips == 0 };
-				_screenshotQuietFrames = quiet ? _screenshotQuietFrames + 1 : 0;
+				// メッシュのページストリーミング(Docs/Design/MeshStreaming.md §9): 読み込み・導入待ちが無く、最後の導入より後の
+				// 読み戻しを回収している。
+				const MeshStreamer& meshStreamer{ _renderSystem->GetRenderMeshSystem().Streamer() };
+				const bool meshQuiet{ meshStreamer.IsSettled() };
+				_screenshotQuietFrames = (quiet && meshQuiet) ? _screenshotQuietFrames + 1 : 0;
 				shoot = _screenshotQuietFrames >= _screenshotSettleFrames;
 				if (!shoot && _frameCount >= _screenshotFrame + _screenshotMaxWaitFrames)
 				{
 					ZEN_LOG(LogEngineLoop, Error,
 						u8"[screenshot] {Wait} フレーム待っても落ち着かないので撮らずに終了する(読み込み中 {Loads} / 表示待ちテクスチャ {Pending}"
 						u8" / 直近の mip 読み込み {In} 追い出し {Out} / mip tail 読み込み中 {Tails} / 目標と常駐が違うテクスチャ {Unsettled}"
-						u8" / 転送中の mip {InFlight})",
+						u8" / 転送中の mip {InFlight} / メッシュのページ 読み込み中 {MeshLoading} 待ち {MeshWaiting} 収束 {MeshSettled})",
 						_screenshotMaxWaitFrames, inFlightLoads, pendingTextures, streaming.mipsStreamedInLastFrame,
-						streaming.mipsDroppedLastFrame, streaming.pendingTails, streaming.unsettledTextures, streaming.inFlightMips);
+						streaming.mipsDroppedLastFrame, streaming.pendingTails, streaming.unsettledTextures, streaming.inFlightMips,
+						meshStreamer.GetStats().policy.loading, meshStreamer.GetStats().policy.wantedNotLoaded, meshQuiet ? 1u : 0u);
 					_screenshotDone = true;
 					_exitRequested = true;
 				}

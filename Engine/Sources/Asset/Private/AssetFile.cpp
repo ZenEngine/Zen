@@ -357,6 +357,22 @@ namespace zen
 		return ReadAt(*file, outBytes.data(), outBytes.size(), 0);
 	}
 
+	bool AssetChunkSource::ReadRange(const uint64_t offset, const uint64_t size, std::vector<std::byte>& outBytes) const
+	{
+		outBytes.clear();
+		if (size == 0 || offset > _chunk.rawSize || size > _chunk.rawSize - offset)
+		{
+			return false;
+		}
+		const std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenRead(_blobPath.c_str()) };
+		if (!file || file->Size() != static_cast<int64_t>(_chunk.rawSize))
+		{
+			return false; // GC 以外で消された / 壊れた = 明示的な読み込み失敗
+		}
+		outBytes.resize(static_cast<size_t>(size));
+		return ReadAt(*file, outBytes.data(), outBytes.size(), static_cast<int64_t>(offset));
+	}
+
 	namespace
 	{
 	bool SaveAssetFileImpl(const char8_t* path, AssetFileHeader& header, Span<const std::byte> payload,

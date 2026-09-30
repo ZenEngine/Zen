@@ -14,6 +14,7 @@
 
 namespace zen
 {
+	class TextureMipReader; // RenderIntegration/Private/TextureMipReader.h
 	class MaterialBindingCache;
 	class MaterialCollectionResidency;
 	class RenderMeshSystem;
@@ -188,6 +189,7 @@ namespace zen
 		RenderMeshSystem& _renderMeshes;      // 非所有(RenderSystem が所有・全シーン共有)
 		RenderTerrainSystem& _renderTerrains; // 非所有(同上。地形ノードのテクスチャ/トポロジ/param)
 		std::unique_ptr<TextureResidency> _textures;
+		std::shared_ptr<TextureMipReader> _meshPageReader{}; // ページ化メッシュのページの読み込みスレッド(最初のページ化メッシュで作る)
 		std::unique_ptr<MaterialCollectionResidency> _collections; // _materials より先に宣言(結線キャッシュが参照する)
 		std::unique_ptr<MaterialBindingCache> _materials;
 		uint32_t _terrainRetireToken{ 0 };    // RenderTerrainSystem の retire リスナー(ctor 登録・dtor 解除)

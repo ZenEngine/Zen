@@ -692,6 +692,10 @@ namespace ZenEditor.Core.Assets
                 {
                     continue; // インラインはファイル本体と同居(TryReadHeader が通っていれば十分)
                 }
+                if (chunk.RawSize == 0)
+                {
+                    continue; // 空チャンクは blob を持たない(C++ StoreAssetCasChunk / ReadAssetBulkChunk と同じ約束)
+                }
                 var info = new FileInfo(AssetCas.ResolvePath(path, chunk.Hash));
                 if (!info.Exists || (ulong)info.Length != chunk.RawSize)
                 {
@@ -705,6 +709,10 @@ namespace ZenEditor.Core.Assets
         {
             if (chunk.Kind == BulkChunkKind.ContentHash)
             {
+                if (chunk.RawSize == 0)
+                {
+                    return Array.Empty<byte>(); // 空チャンクは blob を持たない(C++ と同じ約束)
+                }
                 // CAS 参照: product と同ディレクトリの cas/<hash>.bin(AssetCas 規約。C++ 読み手と同一)。
                 string casPath = AssetCas.ResolvePath(path, chunk.Hash);
                 byte[] casBytes = File.ReadAllBytes(casPath);

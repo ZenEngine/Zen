@@ -1,4 +1,7 @@
 #include <ZnRenderer/RenderMeshSystem.h>
+#include <ZnRenderer/MeshStreamer.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
@@ -9,10 +12,44 @@
 
 namespace zen
 {
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderMesh, Info, All);
+
+	namespace
+	{
+		// メッシュのページストリーミングの大きさ(起動時に読む。Docs/Design/MeshStreaming.md §9)。
+		CVarInt GCVarMeshStreamingRootPoolMB(u8"r.MeshStreaming.RootPoolMB", 64,
+			u8"ページ化メッシュの根ブロック(常に常駐)の領域(MB。起動時のみ)。足りないメッシュは登録に失敗して描かれない");
+		CVarInt GCVarMeshStreamingPagePoolMB(u8"r.MeshStreaming.PagePoolMB", 256,
+			u8"ページ化メッシュの細部のページの領域(MB。起動時のみ。根 + ページで 512 MB まで)");
+		CVarInt GCVarMeshStreamingEvictGrace(u8"r.MeshStreaming.EvictGraceFrames", 30,
+			u8"最後に使ってから追い出しを許すまでのフレーム数(起動時のみ)");
+		CVarInt GCVarMeshStreamingWantTimeout(u8"r.MeshStreaming.WantTimeoutFrames", 8,
+			u8"要求がこのフレーム数来なければ読み込み待ちを取り消す(起動時のみ。読み戻しの遅れより長くする)");
+		CVarInt GCVarMeshStreamingRequestCapacity(u8"r.MeshStreaming.RequestCapacity", 16384,
+			u8"ビューごとの要求リストの容量(起動時のみ)");
+
+		[[nodiscard]] MeshStreamer::Config MakeStreamerConfig()
+		{
+			MeshStreamer::Config config{};
+			config.rootPoolBytes = static_cast<uint64_t>((std::max)(GCVarMeshStreamingRootPoolMB.Get(), 1)) << 20;
+			config.pagePoolBytes = static_cast<uint64_t>((std::max)(GCVarMeshStreamingPagePoolMB.Get(), 1)) << 20;
+			config.evictGraceFrames = static_cast<uint32_t>((std::max)(GCVarMeshStreamingEvictGrace.Get(), 0));
+			config.wantTimeoutFrames = static_cast<uint32_t>((std::max)(GCVarMeshStreamingWantTimeout.Get(), 1));
+			config.requestCapacity = static_cast<uint32_t>((std::max)(GCVarMeshStreamingRequestCapacity.Get(), 64));
+			return config;
+		}
+	}
+
 	RenderMeshSystem::RenderMeshSystem(rhi::Device& device, GpuUploadManager& uploads)
 		: _device{ device }
 		, _uploads{ uploads }
+		, _streamer{ std::make_unique<MeshStreamer>(device, MakeStreamerConfig()) }
 	{
+	}
+
+	void RenderMeshSystem::BeginFrame()
+	{
+		_streamer->BeginFrame();
 	}
 
 	RenderMeshSystem::~RenderMeshSystem()
@@ -34,14 +71,34 @@ namespace zen
 			if (mesh) { mesh->Destroy(_device); }
 		}
 		_skinned.clear();
+		_streamer.reset(); // ページ化メッシュの登録を外した後(device より先)
 	}
 
 	const StaticMeshRenderResource* RenderMeshSystem::Resolve(
-		const RenderAssetKey& key, const RenderMeshView& data)
+		const RenderAssetKey& key, const RenderMeshView& data, std::shared_ptr<IMeshPageSource> pageSource)
 	{
 		if (const auto it{ _meshes.find(key) }; it != _meshes.end())
 		{
 			return it->second.get();
+		}
+		if (data.streaming.paged)
+		{
+			if (_failedPaged.contains(key))
+			{
+				return nullptr; // 登録に失敗済み(プール不足等。繰り返しても同じ)
+			}
+			std::string error;
+			auto resource{ std::make_unique<StaticMeshRenderResource>(StaticMeshRenderResource::CreatePaged(
+				_device, _uploads, *_streamer, data, std::move(pageSource), &error, u8"StaticMeshPaged")) };
+			if (!resource->IsValid())
+			{
+				_failedPaged.emplace(key, true);
+				const std::u8string reason{ error.begin(), error.end() };
+				ZEN_LOG(LogRenderMesh, Error, u8"ページ化メッシュを登録できません(描かれません): {Reason}", reason.c_str());
+				return nullptr;
+			}
+			RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderMeshSystem::Resolve(paged)");
+			return _meshes.emplace(key, std::move(resource)).first->second.get();
 		}
 		if (data.vertices.empty())
 		{
@@ -84,6 +141,10 @@ namespace zen
 	bool RenderMeshSystem::Invalidate(const Guid& id)
 	{
 		bool any{ false };
+		for (auto it{ _failedPaged.begin() }; it != _failedPaged.end();)
+		{
+			it = it->first.id == id ? _failedPaged.erase(it) : std::next(it); // 再 cook 後に登録を試し直す
+		}
 		for (auto it{ _meshes.begin() }; it != _meshes.end();)
 		{
 			if (it->first.id == id)

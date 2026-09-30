@@ -1,4 +1,5 @@
 #include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnAsset/AssetFile.h> // AssetChunkSource(ページ本体の CAS blob)
 #include <ZnEngine/Assets/MeshCollisionView.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include "ResMeshCommon.h" // ToDefaultMaterialIds
@@ -22,6 +23,7 @@ namespace zen
 		, _physicsLeases{ other._physicsLeases.load(std::memory_order_relaxed) }
 		, _defaultMaterials{ std::move(other._defaultMaterials) }
 		, _mesh{ std::move(other._mesh) }
+		, _pageChunkSource{ std::move(other._pageChunkSource) }
 	{
 	}
 	ResStaticMesh& ResStaticMesh::operator=(ResStaticMesh&& other) noexcept
@@ -39,6 +41,7 @@ namespace zen
 			_physicsLeases.store(other._physicsLeases.load(std::memory_order_relaxed), std::memory_order_relaxed);
 			_defaultMaterials = std::move(other._defaultMaterials);
 			_mesh = std::move(other._mesh);
+			_pageChunkSource = std::move(other._pageChunkSource);
 		}
 		return *this;
 	}
@@ -95,6 +98,16 @@ namespace zen
 		}
 		_boundsMin = mesh->view.boundsMin;
 		_boundsMax = mesh->view.boundsMax;
+		// ページ化メッシュ: ページ本体の CAS blob をこの世代で開いてピンする(無い・大きさ違いはロード失敗 = fail-loud)。
+		_pageChunkSource.reset();
+		if (streaming.paged)
+		{
+			_pageChunkSource = AssetChunkSource::OpenCas(ctx.path, mesh->pageChunk);
+			if (_pageChunkSource == nullptr)
+			{
+				return false;
+			}
+		}
 		// 統計キャッシュ: レンダー CPU bulk は GPU 化直後に evict され view の span が空になるため、
 		// カウントはここで確定しておく(プレビューのメッシュ統計オーバーレイ等が読む)。
 		// ページ化メッシュは元メッシュの数を product が持つ(LOD0 の span は無い)。
@@ -138,6 +151,7 @@ namespace zen
 		if (!_mesh)
 		{
 			_mesh = std::move(other._mesh);
+			_pageChunkSource = std::move(other._pageChunkSource); // 同じ cook 由来(ページ本体の blob も同じ)
 			_bulkEvicted = !_mesh->renderResident;
 			_physicsEvictPending = false;
 			return;

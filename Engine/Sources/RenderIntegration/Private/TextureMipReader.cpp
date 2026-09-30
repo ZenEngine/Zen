@@ -23,7 +23,19 @@ namespace zen
 						request = std::move(_queue.front());
 						_queue.pop_front();
 					}
-					request->failed = !request->source || !request->source->Read(request->bytes) || request->bytes.empty();
+					if (request->cancelled.load(std::memory_order_acquire))
+					{
+						request->failed = true;
+					}
+					else if (request->rangeSize != 0)
+					{
+						request->failed = !request->source
+							|| !request->source->ReadRange(request->rangeOffset, request->rangeSize, request->bytes);
+					}
+					else
+					{
+						request->failed = !request->source || !request->source->Read(request->bytes) || request->bytes.empty();
+					}
 					request->done.store(true, std::memory_order_release);
 				}
 			});

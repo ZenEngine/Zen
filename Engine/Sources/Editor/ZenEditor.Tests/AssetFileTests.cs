@@ -76,6 +76,35 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void EmptyContentAddressedChunk_NeedsNoBlob()
+        {
+            // 空の CAS チャンクは blob を持たない(C++ StoreAssetCasChunk / ReadAssetBulkChunk と同じ約束。ページ化メッシュの
+            // product は描画の LOD0 行を空の CAS チャンクで持つ)。cas/ に何も無くても解決でき、読むと空。
+            string directory = Path.Combine(Path.GetTempPath(), "ZenCasEmpty_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = new AssetTypeId(1), IsProduct = true };
+                string path = Path.Combine(directory, "empty.znasset");
+                File.WriteAllBytes(path, AssetFile.ToBytes(header, ReadOnlySpan<byte>.Empty,
+                    new[] { new AssetFile.BulkChunkData(Array.Empty<byte>(), ContentAddressed: true) }, directory));
+                string casDirectory = Path.Combine(directory, AssetCas.DirectoryName);
+                if (Directory.Exists(casDirectory))
+                {
+                    Directory.Delete(casDirectory, recursive: true);
+                }
+                Assert.True(AssetFile.TryReadHeader(path, out AssetFileHeader read));
+                Assert.Equal(0ul, read.BulkChunks[0].RawSize);
+                Assert.True(AssetFile.BulkChunksResolvable(path, read));
+                Assert.Empty(AssetFile.ReadBulkChunk(path, read.BulkChunks[0]));
+            }
+            finally
+            {
+                try { Directory.Delete(directory, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
         public void Roundtrip_ScalarsAndImportMap()
         {
             var header = new AssetFileHeader

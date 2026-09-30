@@ -559,7 +559,7 @@ namespace zen
 		{
 			indexCount = (std::max)(indexCount, subMesh.firstIndex + subMesh.indexCount); // 全サブメッシュを 1 draw で(連続前提)
 		}
-		renderer.meshVertexSrv = _device.GetSrvIndex(mesh->VertexBuffer());
+		renderer.meshVertexSrv = mesh->VertexSrv(); // ページ化メッシュは範囲 SRV + 代用形状(MeshStreaming.md §8)
 		renderer.meshIndexBuffer = _device.GetGpuAddress(mesh->IndexBuffer());
 		renderer.meshIndexBytes = mesh->IndexSizeInBytes();
 		renderer.meshIndexFormat = mesh->GetIndexFormat();

@@ -13,6 +13,8 @@
 namespace zen
 {
 	class GpuUploadManager;            // ZnRenderCore/GpuUploadManager.h
+	class MeshStreamer;                // ZnRenderer/MeshStreamer.h
+	class IMeshPageSource;             // ZnRenderer/MeshStreamer.h
 	class SkinnedMeshRenderResource;   // ZnRenderer/SkinnedMeshRenderResource.h
 	class StaticMeshRenderResource;    // ZnRenderer/StaticMeshRenderResource.h
 	struct RenderMeshView;             // ZnMeshCook/RenderMesh.h(cooked payload への非所有 view)
@@ -44,9 +46,16 @@ namespace zen
 		/**
 		* cooked view から GPU 実体を解決する(常駐済みキーは既存を返すだけ)。
 		* データ無し/GPU 生成失敗は nullptr(キャッシュしない=次回再試行)。
+		* ページ化メッシュ(data.streaming.paged)は pageSource(ページ本体の読み出し元)が要る。登録の失敗(プール不足等)は
+		* ログに出して nullptr(同じキーで再試行しても同じなので、失敗したキーは覚えて繰り返さない)。
 		*/
 		[[nodiscard]] const StaticMeshRenderResource* Resolve(
-			const RenderAssetKey& key, const RenderMeshView& data);
+			const RenderAssetKey& key, const RenderMeshView& data, std::shared_ptr<IMeshPageSource> pageSource = nullptr);
+
+		/** メッシュのページストリーミング(Docs/Design/MeshStreaming.md)。描画フレームの頭に BeginFrame を呼ぶ。 */
+		[[nodiscard]] MeshStreamer& Streamer() noexcept { return *_streamer; }
+		[[nodiscard]] const MeshStreamer& Streamer() const noexcept { return *_streamer; }
+		void BeginFrame();
 
 		/** スキンメッシュ版。lods = 離散 LOD(LOD1..。空可。SkinnedMeshLod.md)。 */
 		[[nodiscard]] const SkinnedMeshRenderResource* ResolveSkinned(
@@ -71,6 +80,7 @@ namespace zen
 		{
 			rhi::AccelStructHandle handle{};
 			rhi::BufferHandle vertexBuffer{}; // 世代込みハンドルでリソース再利用(ポインタ再割当)を検出する
+			uint64_t resourceSerial{ 0 };     // 同上(ページ化メッシュは頂点バッファ = 共有プールなのでハンドルでは見分けられない)
 			uint64_t lastUsedTick{ 0 };       // 最後に参照された BLAS tick(sweep のマーク)
 			uint64_t builtFrame{ 0 };         // ビルドを記録した Device::FrameCount(scratch 解放の判定用)
 			bool built{ false };
@@ -106,5 +116,7 @@ namespace zen
 		std::vector<std::unique_ptr<SkinnedMeshRenderResource>> _retiredSkinned{};
 		std::unordered_map<const StaticMeshRenderResource*, BlasEntry> _blas{};
 		uint64_t _blasTick{ 0 };
+		std::unique_ptr<MeshStreamer> _streamer{};
+		std::unordered_map<RenderAssetKey, bool, RenderAssetKeyHash> _failedPaged{}; // 登録に失敗したページ化メッシュ(繰り返さない)
 	};
 }

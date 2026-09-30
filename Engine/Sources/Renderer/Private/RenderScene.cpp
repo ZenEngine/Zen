@@ -56,7 +56,7 @@ namespace zen
 		, _rayTracing{ std::make_unique<RayTracingScene>(system.GetDevice(), system.GetRenderMeshSystem()) }
 		, _giProbeVolume{ std::make_unique<GiProbeVolume>(
 			system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
-		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice()) }
+		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice(), &system.GetRenderMeshSystem().Streamer()) }
 		, _applier{ std::make_unique<RenderSceneApplier>(*this) }
 		, _epoch{ NextSceneEpoch() }
 		, _system{ system }

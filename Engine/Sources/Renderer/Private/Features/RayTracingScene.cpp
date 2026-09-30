@@ -1,6 +1,7 @@
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/RenderMeshSystem.h>
+#include <ZnRenderer/MeshStreamer.h>
 #include <ZnMeshCook/MeshVertexPack.h> // kPackedMeshVertexHeaderBytes(量子化頂点バッファのヘッダ)
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
@@ -83,10 +84,17 @@ namespace zen
 				continue;
 			}
 
-			// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代で検出して作り直す)。
+			// ページ化メッシュは根ブロックを公開したフレームより後にだけ BLAS を作る(MeshStreaming.md §6.2。代用形状の頂点は根ブロックにある)。
+			if (mesh->IsPaged() && !_meshSystem.Streamer().IsRootPublished(mesh->StreamingHandle()))
+			{
+				continue;
+			}
+			// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代と resource の通し番号で検出して作り直す。
+			// ページ化メッシュの頂点バッファは全メッシュ共有のプールなのでハンドルでは見分けられない)。
 			RenderMeshSystem::BlasEntry& blasEntry{ _meshSystem.AccessBlas(*mesh) };
 			blasEntry.lastUsedTick = blasTick; // sweep のマーク(生成失敗エントリも参照中は保持=毎フレーム再生成を試みる)
-			if (blasEntry.handle.IsValid() && !(blasEntry.vertexBuffer == mesh->VertexBuffer()))
+			if (blasEntry.handle.IsValid()
+				&& (!(blasEntry.vertexBuffer == mesh->VertexBuffer()) || blasEntry.resourceSerial != mesh->Serial()))
 			{
 				_device.DestroyAccelStruct(blasEntry.handle);
 				blasEntry = RenderMeshSystem::BlasEntry{};
@@ -99,10 +107,9 @@ namespace zen
 				// 量子化頂点(step>0)はバッファ先頭 32B がヘッダ(bias/step)。BLAS は頂点配列本体を
 				// R16G16B16A16_SNORM で直読みし、復元は TLAS インスタンス変換に合成する(下)。
 				const bool quantized{ mesh->PositionStep() > 0.0f };
-				const uint64_t vertexArrayOffset{ quantized ? kPackedMeshVertexHeaderBytes : 0u };
-				const uint64_t vertexBufferSize{ _device.GetBufferDesc(mesh->VertexBuffer()).sizeInBytes };
-				const uint32_t totalVertexCount{
-					static_cast<uint32_t>((vertexBufferSize - vertexArrayOffset) / vertexStride) };
+				// 頂点配列の先頭 = バッファ内の頂点ヘッダの位置(ページ化メッシュ = プール内の根ブロック)+ ヘッダ。
+				const uint64_t vertexArrayOffset{ mesh->VertexBufferOffsetBytes() + (quantized ? kPackedMeshVertexHeaderBytes : 0u) };
+				const uint32_t totalVertexCount{ mesh->BlasVertexCount() };
 
 				std::vector<rhi::BlasTriangleGeometry> geometries{};
 				geometries.reserve(mesh->SubMeshes().size());
@@ -129,6 +136,7 @@ namespace zen
 				blasDesc.debugName = u8"MeshBlas";
 				blasEntry.handle = _device.CreateBlas(blasDesc);
 				blasEntry.vertexBuffer = mesh->VertexBuffer();
+				blasEntry.resourceSerial = mesh->Serial();
 				blasEntry.built = false;
 				if (!blasEntry.handle.IsValid())
 				{
@@ -172,7 +180,7 @@ namespace zen
 			for (const SubMesh& subMesh : mesh->SubMeshes())
 			{
 				ShadeEntry entry{};
-				entry.vertexBufferSrv = _device.GetSrvIndex(mesh->VertexBuffer());
+				entry.vertexBufferSrv = mesh->VertexSrv();
 				entry.vertexOffsetBytes = static_cast<uint32_t>(subMesh.baseVertex) * mesh->VertexStride();
 				entry.indexBufferSrv = _device.GetSrvIndex(mesh->IndexBuffer());
 				entry.indexOffsetBytes = subMesh.firstIndex * indexSize;

@@ -12,6 +12,7 @@
 
 namespace zen
 {
+	class AssetChunkSource; // ZnAsset/AssetFile.h
 	struct LoadedRenderMesh; // ZnMeshCook/RenderMesh.h(cooked バイト所有+view)
 	struct RenderMeshView;   // ZnMeshCook/RenderMesh.h(cooked payload への非所有 view)
 	struct MeshCollisionQuery; // ZnEngine/Assets/MeshCollisionView.h
@@ -68,6 +69,12 @@ namespace zen
 
 		/** cooked データへの view(未ロード/復号失敗は null)。GPU 化は renderer 側 RenderMeshSystem(ブリッジ経由)が行う。 */
 		ZNENGINE_API [[nodiscard]] const RenderMeshView* MeshData() const noexcept;
+
+		/**
+		* ページ化メッシュのページ本体(CAS blob。Docs/Design/MeshStreaming.md §4.7)。ロード時に開いてピンする(この世代の
+		* ページだけを読む)。ページ化でないメッシュは null。
+		*/
+		[[nodiscard]] const std::shared_ptr<AssetChunkSource>& PageChunkSource() const noexcept { return _pageChunkSource; }
 
 		//--- residency: **描画グループ**(頂点/index/meshlet/植生)と**物理グループ**(凸包点列/complex)を
 		//    別々に常駐/解放する(Collision.md D2)。payload(subMeshes/ハル表/フラグ/既定方針)は常駐。
@@ -130,6 +137,7 @@ namespace zen
 		mutable std::atomic<uint32_t> _physicsLeases{ 0 }; // 物理 bulk のリース数(ワーカーからも増減)
 		std::vector<ResourceId> _defaultMaterials{};
 		std::unique_ptr<LoadedRenderMesh> _mesh{}; // cooked バイト所有+view(GPU 化はブリッジ層)
+		std::shared_ptr<AssetChunkSource> _pageChunkSource{}; // ページ化メッシュのページ本体(null = ページ化でない)
 
 		friend class PhysicsBulkLease;
 		void ReleasePhysicsBulkLease() const noexcept;

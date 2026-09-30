@@ -126,6 +126,14 @@ namespace zen
 				cullView.lodPixelThreshold = GCVarVisBufferLodError.Get();
 				cullView.occlusionMinHzbTexels = static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
 				cullView.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
+				// メッシュのページストリーミング(Docs/Design/MeshStreaming.md §7): メインビューのカリングが使用 / 要求リストを書く。
+				// コピーと公開はリストのクリア・カリングより前(グラフごとに 1 回)。
+				MeshStreamer* const meshStreamer{ meshletScene->Streamer() };
+				if (meshStreamer != nullptr)
+				{
+					meshStreamer->AddUploadPasses(graph);
+					cullView.streamingFeedback = meshStreamer->BeginFeedback(graph);
+				}
 
 				// GPU オクルージョン用の Hi-Z 履歴(前フレーム Hi-Z を今フレームのカリングで引く)。cur は
 				// ラスタ後に必ず書くので、書く前提が立つ(capacity>0)フレームだけ Import する。
@@ -276,6 +284,11 @@ namespace zen
 				{
 					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, cullView);
 					visBuffer = rasterize(cullOutputs, view.ViewProj());
+				}
+				// このビューの全カリングの後: 使用 / 要求リストを読み戻しへ(相2 は要求を出さない)。
+				if (meshStreamer != nullptr)
+				{
+					meshStreamer->EndFeedback(graph, cullView.streamingFeedback);
 				}
 
 				if (cullOutputs.capacity > 0)

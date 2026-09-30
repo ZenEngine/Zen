@@ -357,7 +357,8 @@ namespace zen
 				// r.VisBuffer 0 時のレガシー G-Buffer)で読む(Terrain.md §3 / Ocean.md §0)。
 				const uint32_t vertexBufferSrv{ instance.skinnedVertexSrv != 0
 					? instance.skinnedVertexSrv
-					: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : _device.GetSrvIndex(mesh.VertexBuffer())) };
+					: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : mesh.VertexSrv()) };
+				// ページ化メッシュ(MeshStreaming.md §8): 頂点 SRV はプール上の範囲、index は代用形状(根の切り口)。
 				const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
 				bool anyOpaqueSubMesh{ false }; // 半透明だけのインスタンスは深度を書かない = ID 再ラスタ(深度 EQUAL)が通らない
 				// VisBuffer 経路の view では、メッシュレット経路が描けるインスタンスは GPU 駆動側が描く =

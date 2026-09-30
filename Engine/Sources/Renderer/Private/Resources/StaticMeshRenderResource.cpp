@@ -5,12 +5,22 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnMeshCook/MeshVertexPack.h> // 16B パックフォーマット(位置=世界格子 snorm16 / 法線 oct-snorm16 / UV half)
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cstring>
 #include <vector>
 
 namespace zen
 {
+	namespace
+	{
+		[[nodiscard]] uint64_t NextSerial() noexcept
+		{
+			static std::atomic<uint64_t> counter{ 0 };
+			return ++counter;
+		}
+	}
+
 	Matrix44f StaticMeshRenderResource::PositionDequantTransform() const
 	{
 		// BLAS の snorm デコード(s/32767 ∈ [-1,1])→ ローカル位置(p = bias + s·step)。
@@ -72,6 +82,9 @@ namespace zen
 		mesh._indexBuffer = device.CreateBuffer(indexDesc);
 		uploads.UploadBuffer(mesh._indexBuffer, 0, indexData);
 
+		mesh._vertexSrv = mesh._vertexBuffer.IsValid() ? device.GetSrvIndex(mesh._vertexBuffer) : 0xFFFFFFFFu;
+		mesh._blasVertexCount = vertexStride > 0 ? static_cast<uint32_t>(vertexData.size() / vertexStride) : 0u;
+		mesh._serial = NextSerial();
 		return mesh;
 	}
 
@@ -133,6 +146,7 @@ namespace zen
 		mesh._positionBias = Vector3f{ quant.bias[0], quant.bias[1], quant.bias[2] };
 		mesh._positionStep = quant.step;
 		mesh._hasFoliageWind = hasFoliage;
+		mesh._blasVertexCount = static_cast<uint32_t>(data.vertices.size()); // 頂点ヘッダの後ろ(植生ストリームは含めない)
 
 		// メッシュレット一式(schema v2)。無ければレガシー描画のまま(HasMeshlets()=false)。
 		// [meshlets][lods][meshletVertices][meshletTriangles] を 1 本の raw バッファへ連結する
@@ -178,12 +192,98 @@ namespace zen
 				uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset, Span<const std::byte>{
 					reinterpret_cast<const std::byte*>(data.meshletCullInfo.data()), cullInfoBytes });
 			}
+			mesh._meshletSrv = device.GetSrvIndex(mesh._meshletBuffer);
 		}
+		return mesh;
+	}
+
+	StaticMeshRenderResource StaticMeshRenderResource::CreatePaged(rhi::Device& device, GpuUploadManager& uploads,
+		MeshStreamer& streamer, const RenderMeshView& data, std::shared_ptr<IMeshPageSource> pageSource, std::string* outError,
+		const char8_t* debugName)
+	{
+		StaticMeshRenderResource mesh{};
+		const MeshStreamingView& streaming{ data.streaming };
+		if (!streaming.paged || streaming.fallbackIndices.empty())
+		{
+			if (outError != nullptr)
+			{
+				*outError = "ページ化メッシュの根ブロック・代用形状が無い(CPU の描画データを解放した後に GPU 化しようとした)";
+			}
+			return mesh;
+		}
+		MeshStreamingRegistration registration{};
+		if (!streamer.Register(data, std::move(pageSource), registration, outError))
+		{
+			return mesh;
+		}
+		// 代用形状(根の切り口)の index。頂点番号は頂点 SRV(根ブロックの先頭)から数える = レガシー描画・BLAS の頂点の先頭と同じ。
+		rhi::BufferDesc indexDesc{};
+		indexDesc.sizeInBytes = streaming.fallbackIndices.size() * sizeof(uint32_t);
+		indexDesc.usage = rhi::BufferUsage::Index | rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
+		indexDesc.memory = rhi::MemoryAccess::GpuOnly;
+		indexDesc.debugName = debugName;
+		mesh._indexBuffer = device.CreateBuffer(indexDesc);
+		if (!mesh._indexBuffer.IsValid())
+		{
+			streamer.Unregister(registration.handle);
+			if (outError != nullptr)
+			{
+				*outError = "代用形状の index バッファを作れない";
+			}
+			return mesh;
+		}
+		uploads.UploadBuffer(mesh._indexBuffer, 0, Span<const std::byte>{
+			reinterpret_cast<const std::byte*>(streaming.fallbackIndices.data()), indexDesc.sizeInBytes });
+
+		mesh._streaming = registration.handle;
+		mesh._streamer = &streamer;
+		mesh._vertexBuffer = registration.pool;
+		mesh._meshletBuffer = registration.pool;
+		mesh._vertexSrv = registration.vertexSrv;
+		mesh._meshletSrv = registration.meshletSrv;
+		mesh._vertexBufferOffsetBytes = registration.rootOffsetBytes;
+		mesh._vertexStride = kPackedMeshVertexStride;
+		mesh._indexFormat = rhi::IndexFormat::Uint32;
+		mesh._indexSizeInBytes = static_cast<uint32_t>(indexDesc.sizeInBytes);
+		mesh._blasVertexCount = streaming.fallbackVertexCount;
+		mesh._boundsMin = data.boundsMin;
+		mesh._boundsMax = data.boundsMax;
+		mesh._positionBias = streaming.positionBias;
+		mesh._positionStep = streaming.positionStep;
+		for (size_t index{ 0 }; index < streaming.fallbackRanges.size(); ++index)
+		{
+			const StaticMeshSubMesh& range{ streaming.fallbackRanges[index] };
+			const float uvDensity{ index < data.subMeshUvDensity.size() ? data.subMeshUvDensity[index] : 0.0f };
+			mesh._subMeshes.push_back(SubMesh{ range.indexCount, range.firstIndex, 0, range.materialSlot, uvDensity });
+		}
+		// メッシュレット: シェーダはメッシュレット SRV(根ブロック +32)からの相対で読む(レコードの値 = 根ブロック内の位置 − 32)。
+		const uint32_t viewBase{ streaming.root.meshletViewOffset };
+		mesh._meshletCount = streaming.clusterCount;
+		mesh._meshletLodsOffsetBytes = streaming.root.lodsOffset - viewBase;
+		mesh._meshletVerticesOffsetBytes = 0; // ヘッダの offset はメッシュレット SRV からの絶対位置(4 B 単位)
+		mesh._meshletTrianglesOffsetBytes = 0;
+		mesh._meshletCullInfoOffsetBytes = streaming.root.cullInfoOffset - viewBase;
+		mesh._meshletLods.push_back(MeshletLodRange{ 0, streaming.clusterCount, 0.0f });
+		mesh._serial = NextSerial();
 		return mesh;
 	}
 
 	void StaticMeshRenderResource::Destroy(rhi::Device& device)
 	{
+		if (_streaming.IsValid())
+		{
+			// ページ化メッシュ: プールはストリーマの持ち物(破棄しない)。登録を外し、代用形状の index バッファだけ破棄する。
+			if (_streamer != nullptr)
+			{
+				_streamer->Unregister(_streaming);
+			}
+			if (_indexBuffer.IsValid())
+			{
+				device.DestroyBuffer(_indexBuffer);
+			}
+			*this = StaticMeshRenderResource{};
+			return;
+		}
 		if (_meshletBuffer.IsValid())
 		{
 			device.DestroyBuffer(_meshletBuffer);

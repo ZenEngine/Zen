@@ -249,6 +249,8 @@ namespace zen
 		// テクスチャストリーミング: 前フレームの要求(ViewportRenderer の見積もり)から読み込み/追い出しを決める。
 		// 予算超過時は mip を先に落とす(内部解像度の自動制限は 120 フレーム待つので後から効く)。
 		_renderTextures.BeginFrame(); // + 全 mip が揃ったテクスチャの記録(結線層の再解決用)
+		// メッシュのページストリーミング: 前のフレームの使用・要求の読み戻し → 読み込み → 導入 / 追い出し(コピーは各グラフの頭で積む)。
+		_renderMeshes.BeginFrame();
 		PollViewPrefetches();         // 先読みのゲート(揃った / 失敗 / 時間切れ = 要求を返す)
 
 		// 完了したピック結果の回収。Device::BeginFrame が MaxFramesInFlight 前のフレームの完了を待った直後なので、

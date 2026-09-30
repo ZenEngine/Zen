@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/MeshStreamer.h> // MeshStreamingHandle / IMeshPageSource(ページ化メッシュ)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
@@ -7,6 +8,8 @@
 #include <ZnCore/Math/Vector3.h>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace zen
@@ -74,10 +77,30 @@ namespace zen
 		static StaticMeshRenderResource Create(
 			rhi::Device& device, GpuUploadManager& uploads, const RenderMeshData& data, const char8_t* debugName = u8"StaticMesh");
 
+		/**
+		* ページ化メッシュ(Docs/Design/MeshStreaming.md)から生成する。根ブロックはストリーマのプールへ置き、頂点・メッシュレットは
+		* プール上の範囲 SRV で読む。レガシー描画・BLAS には代用形状(根の切り口)の index バッファを渡す。
+		* 失敗(プール不足など)は無効な resource を返し、outError に理由を書く。
+		*/
+		static StaticMeshRenderResource CreatePaged(rhi::Device& device, GpuUploadManager& uploads, MeshStreamer& streamer,
+			const RenderMeshView& data, std::shared_ptr<IMeshPageSource> pageSource, std::string* outError,
+			const char8_t* debugName = u8"StaticMesh");
+
 		void Destroy(rhi::Device& device);
 
 		[[nodiscard]] bool IsValid() const { return _vertexBuffer.IsValid() && _indexBuffer.IsValid(); }
+		/**
+		* 頂点のバッファ。**ページ化メッシュでは全メッシュが共有するプール**(この中の根ブロックの位置 = VertexBufferOffsetBytes)。
+		* シェーダへ渡す SRV は VertexSrv() を使うこと(バッファから GetSrvIndex で引くと、ページ化メッシュではプール全体の SRV になる)。
+		*/
 		[[nodiscard]] rhi::BufferHandle VertexBuffer() const { return _vertexBuffer; }
+		/** 頂点の SRV(頂点ヘッダが offset 0。ページ化メッシュはプール上の範囲 SRV)。 */
+		[[nodiscard]] uint32_t VertexSrv() const { return _vertexSrv; }
+		/** VertexBuffer 内の頂点ヘッダの位置(通常 0。ページ化メッシュ = プール内の根ブロックの位置)。BLAS の頂点の先頭に足す。 */
+		[[nodiscard]] uint64_t VertexBufferOffsetBytes() const { return _vertexBufferOffsetBytes; }
+		/** BLAS が参照してよい頂点の数(頂点ヘッダの後ろから。ページ化メッシュは代用形状が参照する範囲)。 */
+		[[nodiscard]] uint32_t BlasVertexCount() const { return _blasVertexCount; }
+		/** レガシー描画・BLAS の index(ページ化メッシュは代用形状 = 根の切り口)。 */
 		[[nodiscard]] rhi::BufferHandle IndexBuffer() const { return _indexBuffer; }
 		[[nodiscard]] uint32_t VertexStride() const { return _vertexStride; }
 		[[nodiscard]] uint32_t IndexSizeInBytes() const { return _indexSizeInBytes; }
@@ -111,6 +134,14 @@ namespace zen
 		* シェーダは各セクションの byte offset からロードする(セクション毎のバッファ分割はしない=SRV 1 個で済む)。
 		*/
 		[[nodiscard]] rhi::BufferHandle MeshletBuffer() const { return _meshletBuffer; }
+		/** メッシュレットの SRV(クラスタヘッダが offset 0。ページ化メッシュはプール上の範囲 SRV)。 */
+		[[nodiscard]] uint32_t MeshletSrv() const { return _meshletSrv; }
+
+		/** ページ化メッシュか(インスタンスレコードに kMeshletInstanceFlagPaged を立てる)。 */
+		[[nodiscard]] bool IsPaged() const { return _streaming.IsValid(); }
+		[[nodiscard]] MeshStreamingHandle StreamingHandle() const { return _streaming; }
+		/** 生成ごとに一意の番号(同じアドレスに別の resource が入ったことを BLAS のキャッシュが見分ける)。 */
+		[[nodiscard]] uint64_t Serial() const { return _serial; }
 		[[nodiscard]] uint32_t MeshletCount() const { return _meshletCount; }
 		[[nodiscard]] uint32_t MeshletLodsOffsetBytes() const { return _meshletLodsOffsetBytes; }
 		[[nodiscard]] uint32_t MeshletVerticesOffsetBytes() const { return _meshletVerticesOffsetBytes; }
@@ -130,6 +161,13 @@ namespace zen
 	private:
 		rhi::BufferHandle _vertexBuffer{};
 		rhi::BufferHandle _indexBuffer{};
+		uint32_t _vertexSrv{ 0xFFFFFFFFu };
+		uint32_t _meshletSrv{ 0xFFFFFFFFu };
+		uint64_t _vertexBufferOffsetBytes{ 0 };
+		uint32_t _blasVertexCount{ 0 };
+		uint64_t _serial{ 0 };
+		MeshStreamingHandle _streaming{};
+		MeshStreamer* _streamer{ nullptr }; // ページ化メッシュの登録先(Destroy で外す)。プールは所有しない
 		uint32_t _vertexStride{ 0 };
 		Vector3f _positionBias{ 0.0f, 0.0f, 0.0f };
 		float _positionStep{ 0.0f }; // 0 = 量子化なし(生 fp32)

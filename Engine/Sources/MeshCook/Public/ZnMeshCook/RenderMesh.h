@@ -599,11 +599,8 @@ namespace zen
 		* productFlags に kMeshProductFlagNoRenderData を立てる。bounds/subMeshes/既定マテリアル/物理は残す。
 		*/
 		bool stripRenderData{ false };
-		/**
-		* ページ化してよいか(条件を満たすメッシュだけページ化される。MeshStreaming.md §4.1)。
-		* 既定は false: 実行時のストリーミング(S4〜S6)が入るまでは cook がページ化 product を出さない(描けないため)。
-		*/
-		bool enableStreaming{ false };
+		/** ページ化してよいか(条件を満たすメッシュだけページ化される。MeshStreaming.md §4.1)。 */
+		bool enableStreaming{ true };
 		uint32_t streamingRootBudgetBytes{ kMeshStreamingDefaultRootBudgetBytes };
 		/** 失敗の理由(非 null なら書く)。 */
 		std::string* outError{ nullptr };

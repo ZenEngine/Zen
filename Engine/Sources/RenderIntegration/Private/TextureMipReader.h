@@ -15,7 +15,7 @@
 namespace zen
 {
 	/**
-	* テクスチャストリーミングの mip 読み込みスレッド(cooked テクスチャの mip ごとの bulk チャンクを読む)。
+	* ストリーミングの読み込みスレッド(cooked テクスチャの mip ごとの bulk チャンク / メッシュのページの範囲を読む)。
 	* 描画側の所有スレッドがディスク待ちで止まらないように専用スレッドで読む。資産ロードのワーカー
 	* (ResourceManager)とは独立 = 大きいレベルのロード中でもストリーミングの読み込みが詰まらない。
 	*/
@@ -27,9 +27,13 @@ namespace zen
 			// 読み出し元(開いたままの CAS blob)。要求が持つ = 読み込みが残る間は、資産の世代や取り出し口が先に破棄されても
 			// blob は開いたまま(削除・置換されない)で、その世代の内容を読む。
 			std::shared_ptr<AssetChunkSource> source{};
+			// 範囲読み(メッシュのページ = ページ本体の中の byte 範囲)。rangeSize == 0 = blob 全体。
+			uint64_t rangeOffset{ 0 };
+			uint64_t rangeSize{ 0 };
 			std::vector<std::byte> bytes{}; // 読み込みスレッドが書き、done の後に所有スレッドが読む
 			bool failed{ false };
 			std::atomic<bool> done{ false };
+			std::atomic<bool> cancelled{ false }; // 読む前に取り消されたら読まない(done は立てる)
 		};
 
 		TextureMipReader();

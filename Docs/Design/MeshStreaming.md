@@ -1,6 +1,7 @@
 # メッシュのページストリーミング(クラスタ LOD DAG の部分常駐)
 
-状態: 設計(2026-09-30 起草)。実装は本書の §12 の段階で進める。
+状態: 実装済み(2026-10-01。S1〜S7)。設計は Codex の設計レビュー 5 巡で収束(`Saved/CodexReview/mesh-streaming-design/`)。
+実測(Sponza): ページ化されたメッシュ 29 個。収束したストリーミングは全ページ常駐と同じクラスタを描く(RenderCheck `mesh-streaming`)。
 関連: `WorldPartition.md` §8.2 / §12.2 / §12.3(部分常駐の位置づけと、描画側に埋まった「全体常駐」前提の調査)、
 `VideoMemoryBudget.md`(予算)、`RenderPipeline.md`(VisBuffer)、`ResourceGenerationSwap.md`(世代)。
 
@@ -404,6 +405,18 @@ VRAM 予算(`VideoMemoryBudget.md`)には、プールの大きさを固定の消
 | S5 | カリングの変更(常駐の判定・要求・使用の印)と読み戻し | GPU テスト: 要求が出る・常駐にすると細かくなる |
 | S6 | ストリーマ(導入・依存・追い出し・読み込み・統計・CVar) | 方針の単体テスト(依存の順・追い出しの条件・古い要求の棄却・遮蔽された `P → A` の依存を追い出さない・閉包より小さいプールで「不足」に止まり振動しない・要求があふれても使用中のページを追い出さない)+ GPU 統合テスト |
 | S7 | RenderCheck シナリオ `mesh-streaming`(Sponza: 全部常駐 / 収束後 / プール極小)と収束待ち | 全部常駐 ≈ 収束後、プール極小は違うが穴が無い |
+
+### 12.1 実装の対応(ファイル)
+
+| 段 | 主なファイル |
+|---|---|
+| S1 | `MeshCook/Private/BuildMeshlets.cpp`(グループ構造の記録)、`BuildMeshStreamingLayout.cpp` / `ZnMeshCook/MeshStreamingLayout.h`、`ZnMeshCook/MeshVertexPack.h`(移動) |
+| S2 | `MeshCook/Private/RenderMesh.cpp`(`WritePagedMeshAssetFile` / `OpenPagedMeshPayload`)、`ResStaticMesh.cpp`(ページ本体の CAS blob を開く)、C# `AssetFile.cs`(空の CAS チャンクは blob を持たない) |
+| S3 | `ZnShaders/Cull/MeshletCullMath.slang`(`EvaluateClusterCut`) |
+| S4 | RHI `CreateBufferRangeSrv`、`StaticMeshRenderResource::CreatePaged`(アクセサ `VertexSrv` / `MeshletSrv` / `VertexBufferOffsetBytes` / `BlasVertexCount`)、`RenderMeshSystem` |
+| S5 | `Passes/MeshletCull.slang`、`MeshletCullPass.cpp`、`GBufferNode.cpp` / `CollectNode.cpp`(コピー・フィードバックの位置) |
+| S6 | `MeshStreamingPolicy`(方針)、`MeshStreamer`(GPU 側)、RenderIntegration `MeshPageSource`(`TextureMipReader` の範囲読み) |
+| S7 | `Engine/Tools/RenderCheck/Scenarios/mesh-streaming.json`、`EngineLoop.cpp`(撮影前の収束待ち) |
 
 ## 13. 未決・将来
 

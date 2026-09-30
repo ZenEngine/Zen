@@ -90,6 +90,16 @@ struct MeshletCullConstants
     uint hasTwoSidedBuckets;
 
     float4x4 prevViewProj;   // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
+
+    // メッシュのページストリーミング(Docs/Design/MeshStreaming.md §5)。ページ化メッシュ(kMeshletInstanceFlagPaged)だけが使う。
+    uint pageResidencySrv;    // 常駐表(u32/ページ。0 = 未常駐)。0xFFFFFFFF = ストリーマ無し(ページ化メッシュは根だけで描く)
+    uint pageStampUav;        // 要求の印(u32/ページ = 最後に使用・要求を書いたフレーム)
+    uint useListUav;          // 使用リスト(常駐ページ)。0xFFFFFFFF = このビューは要求を出さない(影など)
+    uint requestListUav;      // 要求リスト(未常駐ページ)
+    uint useListCapacity;
+    uint requestListCapacity;
+    uint streamingFrame;      // 1 以上・単調増加
+    uint streamingPad;
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -99,6 +109,9 @@ struct ClusterCullInfo
 {
     float3 lodCenter; float lodRadius; float lodError;
     float3 parentCenter; float parentRadius; float parentError;
+    // ページ化メッシュだけ(cook が _pad0 / _pad1 に書く): 自分の分割グループのページ / 子グループのページ。
+    // 0xFFFFFFFF = 根ブロックにある(常に常駐)・子が無い。ページ化でないメッシュでは 0(読まない)。
+    uint selfPage; uint childPage;
 };
 ClusterCullInfo LoadClusterCullInfo(ByteAddressBuffer meshletData, uint cullInfoOffsetBytes, uint meshletIndex)
 {
@@ -110,7 +123,72 @@ ClusterCullInfo LoadClusterCullInfo(ByteAddressBuffer meshletData, uint cullInfo
     info.parentCenter = asfloat(meshletData.Load3(base + 20));
     info.parentRadius = asfloat(meshletData.Load(base + 32));
     info.parentError = asfloat(meshletData.Load(base + 36));
+    info.selfPage = meshletData.Load(base + 40);
+    info.childPage = meshletData.Load(base + 44);
     return info;
+}
+
+// ---- メッシュのページストリーミング(Docs/Design/MeshStreaming.md §5)----
+static const uint kStreamingNoPage = 0xFFFFFFFFu;
+
+// 根ブロックのストリーミングヘッダ {pageTableBase, streamKey, pageCount, flags}(カリング情報の直後)。
+uint4 LoadStreamHeader(ByteAddressBuffer meshletData, MeshletInstanceRecord instance)
+{
+    return meshletData.Load4(instance.cullInfoOffsetBytes + instance.totalMeshletCount * kMeshletCullInfoStrideBytes);
+}
+
+// ページが常駐しているか。根(NoPage)は常に常駐。ストリーマが無いシーンでは根以外は未常駐(根の切り口で描く)。
+bool IsPageResident(uint pageTableBase, uint page)
+{
+    if (page == kStreamingNoPage)
+    {
+        return true;
+    }
+    if (gMeshletCull.pageResidencySrv == 0xFFFFFFFFu)
+    {
+        return false;
+    }
+    ByteAddressBuffer residency = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.pageResidencySrv;
+    return residency.Load((pageTableBase + page) * 4) != 0;
+}
+
+// 使用 / 要求を 1 ページ 1 フレーム 1 件だけ書く(要求の印 = 最後に書いたフレーム)。常駐していれば使用リスト、していなければ要求リスト。
+// 使用リストに載るのは常駐ページだけ = 件数 <= スロット数 = 容量(あふれない)。要求リストはあふれた分を捨て、件数だけ残る。
+void EmitStreamingFeedback(uint4 streamHeader, uint page, bool resident, float priority)
+{
+    if (gMeshletCull.useListUav == 0xFFFFFFFFu || page == kStreamingNoPage)
+    {
+        return;
+    }
+    RWByteAddressBuffer stamps = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.pageStampUav;
+    uint previous;
+    stamps.InterlockedMax((streamHeader.x + page) * 4, gMeshletCull.streamingFrame, previous);
+    if (previous >= gMeshletCull.streamingFrame)
+    {
+        return; // このフレームは既に書いた(別のクラスタ・別のビュー)
+    }
+    // 分岐で別々のハンドルを使う(スレッドごとに選んだハンドルは wave 内で一様でなくなる = nonuniform が要る)。
+    // どちらのハンドルも定数バッファの値 = 一様。
+    const uint3 record = uint3(streamHeader.y, page, asuint(priority));
+    uint index;
+    if (resident)
+    {
+        RWByteAddressBuffer list = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.useListUav;
+        list.InterlockedAdd(0, 1u, index);
+        if (index < gMeshletCull.useListCapacity)
+        {
+            list.Store3(16 + index * 12, record);
+        }
+    }
+    else
+    {
+        RWByteAddressBuffer list = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.requestListUav;
+        list.InterlockedAdd(0, 1u, index);
+        if (index < gMeshletCull.requestListCapacity)
+        {
+            list.Store3(16 + index * 12, record);
+        }
+    }
 }
 
 // 誤差球の投影スクリーン誤差(px)。CsInstanceCull の LOD 投影式と同じ(距離は球面まで)。
@@ -356,7 +434,9 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const float radiusPrevWorld = instance.boundsCenterRadius.w * prevXf.maxScale;
     HzbProbe instanceProbe;
     const bool instanceOccluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, instanceProbe);
-    const bool instanceOcclusionCull = instanceOccluded && gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0;
+    // ページ化メッシュはインスタンス単位の遮蔽で落とさない(クラスタ単位の要求は遮蔽の前に出す契約。MeshStreaming.md §5.4)。
+    const bool paged = (instance.flags & kMeshletInstanceFlagPaged) != 0;
+    const bool instanceOcclusionCull = instanceOccluded && gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0 && !paged;
     if (!SphereInFrustum(centerWorld, radiusWorld) || instanceOcclusionCull)
     {
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー(粗い早期棄却)
@@ -367,7 +447,8 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // CsMeshletCull が行う(離散 LOD 選択は無し)。cut 外のクラスタは空きスロットのまま残る。
     uint reserveOffset;
     uint reserveCount;
-    if (instance.cullInfoOffsetBytes != 0 && gMeshletCull.clusterLodEnabled != 0)
+    // ページ化メッシュは LOD0 固定(clusterLodEnabled=0)でも DAG の経路(LOD0 の範囲を丸ごと描くと未常駐のクラスタを読む)。
+    if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0 || paged))
     {
         reserveOffset = 0;
         reserveCount = instance.totalMeshletCount;
@@ -569,16 +650,41 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         // **クラスタ LOD DAG cut**: 自グループは十分細かい(投影誤差 <= T)が親グループは粗すぎる
         // (投影誤差 > T)クラスタだけを描く = DAG を貫く 1 本の切り口。境界は共有グループ球で一致 → 亀裂なし。
         // T=lodPixelThreshold。root(parentError=FLT_MAX)は「親は常に粗すぎる」で自誤差だけで判定される。
-        if (instance.cullInfoOffsetBytes != 0 && gMeshletCull.clusterLodEnabled != 0)
+        const bool paged = (instance.flags & kMeshletInstanceFlagPaged) != 0;
+        if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0 || paged))
         {
             const ClusterCullInfo cull = LoadClusterCullInfo(meshletData, instance.cullInfoOffsetBytes, meshletIndex);
-            const float threshold = max(gMeshletCull.lodPixelThreshold, 0.0);
+            // LOD0 固定(clusterLodEnabled=0)のページ化メッシュはしきい値 0 = 最細を望む(未常駐なら常駐している粗いクラスタで止める)。
+            const float threshold = gMeshletCull.clusterLodEnabled != 0 ? max(gMeshletCull.lodPixelThreshold, 0.0) : 0.0;
             const float selfError = ProjectedClusterError(instance, cull.lodCenter, cull.lodRadius, cull.lodError);
-            const bool parentTooCoarse = (cull.parentError > 1e30) // root = 親無し = 常に粗すぎる
-                || (ProjectedClusterError(instance, cull.parentCenter, cull.parentRadius, cull.parentError) > threshold);
-            if (!(selfError <= threshold && parentTooCoarse))
+            const bool isRoot = cull.parentError > 1e30; // 親無し = 常に粗すぎる
+            const float parentError = isRoot ? 0.0 : ProjectedClusterError(instance, cull.parentCenter, cull.parentRadius, cull.parentError);
+            if (paged)
             {
-                return; // この LOD レベルは cut の外(別レベルのクラスタが描く)
+                // 常駐を考慮した切り口(MeshletCullMath の純関数。CPU テスト済み)。
+                const uint4 streamHeader = LoadStreamHeader(meshletData, instance);
+                const bool selfResident = IsPageResident(streamHeader.x, cull.selfPage);
+                const bool childResident = IsPageResident(streamHeader.x, cull.childPage);
+                const uint cut = EvaluateClusterCut(selfError, parentError, isRoot, threshold, selfResident, childResident);
+                // 要求・使用の印は遮蔽の判定より前に出す(粗い代用が自分の細部を遮蔽して要求が止まるのを避ける。§5.4)。
+                // 目標の切り口にある(未常駐なら要求 / 常駐なら使用)か、実際に描く(使用)クラスタのページ。優先度 = 親の粗さ(px)。
+                const bool ideal = selfError <= threshold && (isRoot || parentError > threshold);
+                if (ideal || (cut & kClusterCutDraw) != 0)
+                {
+                    EmitStreamingFeedback(streamHeader, cull.selfPage, selfResident, isRoot ? selfError : parentError);
+                }
+                if ((cut & kClusterCutDraw) == 0)
+                {
+                    return; // 描かない(未常駐 / 別の段が描く)
+                }
+            }
+            else
+            {
+                const bool parentTooCoarse = isRoot || parentError > threshold;
+                if (!(selfError <= threshold && parentTooCoarse))
+                {
+                    return; // この LOD レベルは cut の外(別レベルのクラスタが描く)
+                }
             }
         }
 

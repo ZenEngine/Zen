@@ -102,6 +102,50 @@ namespace zen
 	{
 	}
 
+	namespace
+	{
+		// メッシュのページストリーミングの定数(Docs/Design/MeshStreaming.md §5)。ストリーマが無ければ常駐表は無効
+		// (ページ化メッシュは根だけで描く)。使用 / 要求リストはビューごとにパスの中で決める(既定 = 出さない)。
+		// 生成構造体はゼロ初期化 = index 0 が有効値なので、無効は明示する。
+		void ApplyStreamingConstants(MeshletCullConstants& base, const MeshletScene& scene)
+		{
+			const MeshStreamer* const streamer{ scene.Streamer() };
+			const bool available{ streamer != nullptr && streamer->IsAvailable() };
+			base.pageResidencySrv = available ? streamer->ResidencySrv() : 0xFFFFFFFFu;
+			base.pageStampUav = available ? streamer->StampUav() : 0xFFFFFFFFu;
+			base.streamingFrame = available ? streamer->FeedbackFrame() : 1u;
+			base.useListUav = 0xFFFFFFFFu;
+			base.requestListUav = 0xFFFFFFFFu;
+			base.useListCapacity = 0;
+			base.requestListCapacity = 0;
+		}
+
+		// プールと常駐表の読み(順序フック。async compute のカリングでもストリーミングのコピー → 読みの待ちを張る)。
+		struct StreamingReads final
+		{
+			RGBufferReadAccess pool{};
+			RGBufferReadAccess residency{};
+		};
+		void DeclareStreamingReads(ComputePassBuilder& builder, RenderGraph& graph, const MeshletScene& scene, StreamingReads& out)
+		{
+			const MeshStreamer* const streamer{ scene.Streamer() };
+			if (streamer == nullptr || !streamer->IsAvailable())
+			{
+				return;
+			}
+			out.pool = builder.Read(streamer->PoolHandle(graph), rhi::PipelineAccess::SrvCompute);
+			out.residency = builder.Read(streamer->ResidencyHandle(graph), rhi::PipelineAccess::SrvCompute);
+		}
+
+		void AddStreamingUploads(RenderGraph& graph, const MeshletScene& scene)
+		{
+			if (MeshStreamer* const streamer{ scene.Streamer() })
+			{
+				streamer->AddUploadPasses(graph); // グラフごとに 1 回(カリングより前)
+			}
+		}
+	}
+
 	MeshletCullOutputs MeshletCullPass::AddPasses(
 		RenderGraph& graph, const MeshletScene& scene, const MeshletCullViewParams& view)
 	{
@@ -114,6 +158,7 @@ namespace zen
 		// RenderPipeline も明示的に呼ぶが、差分ゼロの二重呼びは no-op)。GPU 反映は論理的に
 		// 非破壊(CPU ミラーが正本)なので const 契約の例外として const_cast する。
 		const_cast<MeshletScene&>(scene).FlushUploads(graph);
+		AddStreamingUploads(graph, scene);
 		outputs.capacity = scene.VisibleMeshletCapacity();
 
 
@@ -232,6 +277,9 @@ namespace zen
 		// debug 可視化: occlusion が有効かつ debug 指定のときだけ「カリングせず判定を記録」する。
 		const bool occlusionDebug{ occlusion && view.occlusionDebug };
 		base.occlusionDebug = occlusionDebug ? 1u : 0u;
+		ApplyStreamingConstants(base, scene);
+		const MeshStreamingFeedback streamingFeedback{ view.streamingFeedback };
+		MeshStreamer* const streamer{ scene.Streamer() };
 
 		struct InstanceCullPassData
 		{
@@ -240,10 +288,12 @@ namespace zen
 			RGBufferReadAccess cascadeFit{};
 			RGBufferReadAccess sceneInstances{};  // 順序フック(シェーダは bindless 直読み。async 時の upload→読み edge)
 			RGBufferReadAccess scenePrev{};
+			StreamingReads streaming{};
 		};
 		graph.AddComputePass<InstanceCullPassData>(u8"MeshletInstanceCull",
 			[&](ComputePassBuilder& builder, InstanceCullPassData& data)
 			{
+				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.visibleInstances = builder.Write(outputs.visibleInstances, rhi::PipelineAccess::UavCompute);
@@ -355,10 +405,22 @@ namespace zen
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
 			RGBufferReadAccess scenePrev{};
 			RGBufferReadAccess sceneSlots{};
+			StreamingReads streaming{};
+			RGBufferWriteAccess stamps{};      // 要求の印(使用 / 要求を出すビューだけ)
+			RGBufferWriteAccess useList{};
+			RGBufferWriteAccess requestList{};
 		};
 		graph.AddComputePass<MeshletCullPassData>(u8"MeshletCull",
 			[&](ComputePassBuilder& builder, MeshletCullPassData& data)
 			{
+				DeclareStreamingReads(builder, graph, scene, data.streaming);
+				if (streamingFeedback.IsValid() && streamer != nullptr && streamer->IsAvailable())
+				{
+					data.stamps = builder.ReadWrite(streamer->StampHandle(graph), rhi::PipelineAccess::UavCompute);
+					// 件数をクリア済みのリストへの追記 = ReadWrite(Write だとクリアのパスがカリングされる)。
+					data.useList = builder.ReadWrite(streamingFeedback.useList, rhi::PipelineAccess::UavCompute);
+					data.requestList = builder.ReadWrite(streamingFeedback.requestList, rhi::PipelineAccess::UavCompute);
+				}
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.sceneSlots = builder.Read(scene.SlotsHandle(graph), rhi::PipelineAccess::SrvCompute);
@@ -377,10 +439,18 @@ namespace zen
 					data.occlusionProbe = builder.ReadWrite(outputs.occlusionProbe, rhi::PipelineAccess::UavCompute);
 				}
 			},
-			[device = &_device, pipeline = _meshletCullPipeline, base](
+			[device = &_device, pipeline = _meshletCullPipeline, base,
+				useCapacity = streamingFeedback.useCapacity, requestCapacity = streamingFeedback.requestCapacity](
 				const RenderGraphRegistry& registry, const MeshletCullPassData& data, rhi::CommandContext& ctx)
 			{
 				MeshletCullConstants constants{ base };
+				if (data.useList.IsValid())
+				{
+					constants.useListUav = registry.GetUavIndex(data.useList);
+					constants.requestListUav = registry.GetUavIndex(data.requestList);
+					constants.useListCapacity = useCapacity;
+					constants.requestListCapacity = requestCapacity;
+				}
 				constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances);
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.visibleListUav = registry.GetUavIndex(data.visibleList);
@@ -519,6 +589,7 @@ namespace zen
 			return;
 		}
 		const_cast<MeshletScene&>(scene).FlushUploads(graph); // AddPasses と同じ呼び忘れ防止
+		AddStreamingUploads(graph, scene);
 		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
 		const uint32_t numBlocks{ (capacity + 63) / 64 };
 
@@ -582,6 +653,7 @@ namespace zen
 			base.occlusionMinHzbTexels = view.occlusionMinHzbTexels;
 			base.clusterLodEnabled = view.clusterLodEnabled ? 1u : 0u;
 			base.occlusionEnabled = (view.occlusionEnabled && view.hzb.IsValid()) ? 1u : 0u;
+			ApplyStreamingConstants(base, scene); // 影の一括カリング = 要求は出さない(常駐しているもので描く)
 			bases[v] = base;
 		}
 		const Span<const MeshletCullConstants> baseSpan{ bases.data(), bases.size() };
@@ -594,10 +666,12 @@ namespace zen
 			RGBufferReadAccess cascadeFit[kMaxMultiViews]{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
 			RGBufferReadAccess scenePrev{};
+			StreamingReads streaming{};
 		};
 		graph.AddComputePass<MultiInstanceCullData>(u8"MeshletInstanceCullMulti",
 			[&](ComputePassBuilder& builder, MultiInstanceCullData& data)
 			{
+				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				for (uint32_t v{ 0 }; v < viewCount; ++v)
@@ -705,10 +779,12 @@ namespace zen
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
 			RGBufferReadAccess scenePrev{};
 			RGBufferReadAccess sceneSlots{};
+			StreamingReads streaming{};
 		};
 		graph.AddComputePass<MultiMeshletCullData>(u8"MeshletCullMulti",
 			[&](ComputePassBuilder& builder, MultiMeshletCullData& data)
 			{
+				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.sceneSlots = builder.Read(scene.SlotsHandle(graph), rhi::PipelineAccess::SrvCompute);
@@ -867,6 +943,7 @@ namespace zen
 		base.occlusionOrtho = hzb1View.occlusionOrtho ? 1u : 0u; // シャドウ二相の相2 も ortho 判定
 		base.orthoLod = hzb1View.orthoLod ? 1u : 0u;             // 正射影メインビュー = reverse-Z 平行投影プローブ
 		base.cascadeFitSrv = 0xFFFFFFFFu; // 相2 は occlusion 判定のみ(平面/LOD 不使用。0 は有効 index なので明示)
+		ApplyStreamingConstants(base, scene); // 相2 は要求を出さない(相1 が遮蔽の前に出している)
 
 		struct DeferredCullData
 		{
@@ -874,10 +951,12 @@ namespace zen
 			RGBufferWriteAccess visible2{};
 			RGTextureSRV hzb{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み)
+			StreamingReads streaming{};
 		};
 		graph.AddComputePass<DeferredCullData>(u8"MeshletDeferredCull",
 			[&](ComputePassBuilder& builder, DeferredCullData& data)
 			{
+				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.deferred = builder.Read(phase1.deferredList, rhi::PipelineAccess::SrvCompute);
 				data.visible2 = builder.Write(visibleList2, rhi::PipelineAccess::UavCompute);

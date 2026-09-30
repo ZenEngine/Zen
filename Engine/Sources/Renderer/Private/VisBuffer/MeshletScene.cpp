@@ -90,7 +90,7 @@ namespace zen
 		}
 
 		// インスタンスレコード(128B・凍結契約)の構築。outMoved = bit2(velocity 対象)を立てたか。
-		[[nodiscard]] MeshletInstanceGpu BuildInstanceRecord(rhi::Device& device,
+		[[nodiscard]] MeshletInstanceGpu BuildInstanceRecord(
 			const MeshInstance& instance, const uint32_t slotTableOffset, bool& outMoved)
 		{
 			const StaticMeshRenderResource* mesh{ instance.mesh };
@@ -187,8 +187,13 @@ namespace zen
 			}
 			record.vertexBufferSrv = instance.skinnedVertexSrv != 0
 				? instance.skinnedVertexSrv
-				: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : device.GetSrvIndex(mesh->VertexBuffer()));
-			record.meshletBufferSrv = device.GetSrvIndex(mesh->MeshletBuffer());
+				: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : mesh->VertexSrv());
+			record.meshletBufferSrv = mesh->MeshletSrv();
+			// bit8 = ページ化メッシュ(Docs/Design/MeshStreaming.md §5.3)。カリングが常駐を見て切り口を選び、要求を出す。
+			if (mesh->IsPaged())
+			{
+				record.flags |= 0x100u;
+			}
 			record.lodCount = static_cast<uint32_t>(mesh->MeshletLods().size());
 			record.lodsOffsetBytes = mesh->MeshletLodsOffsetBytes();
 			record.verticesOffsetBytes = mesh->MeshletVerticesOffsetBytes();
@@ -334,8 +339,8 @@ namespace zen
 			extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
 		outTemplate.cullInfoOffsetBytes = mesh.MeshletCullInfoOffsetBytes();
 		outTemplate.totalMeshletCount = mesh.MeshletCount();
-		outTemplate.vertexBufferSrv = _device.GetSrvIndex(mesh.VertexBuffer());
-		outTemplate.meshletBufferSrv = _device.GetSrvIndex(mesh.MeshletBuffer());
+		outTemplate.vertexBufferSrv = mesh.VertexSrv();
+		outTemplate.meshletBufferSrv = mesh.MeshletSrv();
 		outTemplate.lodCount = static_cast<uint32_t>(mesh.MeshletLods().size());
 		outTemplate.lodsOffsetBytes = mesh.MeshletLodsOffsetBytes();
 		outTemplate.verticesOffsetBytes = mesh.MeshletVerticesOffsetBytes();
@@ -343,7 +348,8 @@ namespace zen
 		outTemplate.slotTableOffset = slotTableOffset;
 		outTemplate.pickingId = pickingId;
 		// bit4 = Masked スロットを含む / bit5 = 植生の風(+bit2 = 常に moved)。一様スケール・非鏡映は生成側の契約。
-		outTemplate.baseFlags = (hasMasked ? 0x10u : 0u) | (mesh.HasFoliageWind() ? (0x20u | 0x4u) : 0u);
+		outTemplate.baseFlags = (hasMasked ? 0x10u : 0u) | (mesh.HasFoliageWind() ? (0x20u | 0x4u) : 0u)
+			| (mesh.IsPaged() ? 0x100u : 0u); // bit8 = ページ化メッシュ
 		return range;
 	}
 
@@ -515,7 +521,7 @@ namespace zen
 		const SlotMeta& meta{ _slotMeta[slot] };
 
 		bool moved{ false };
-		const MeshletInstanceGpu record{ BuildInstanceRecord(_device, instance, meta.slotTableOffset, moved) };
+		const MeshletInstanceGpu record{ BuildInstanceRecord(instance, meta.slotTableOffset, moved) };
 		if (moved)
 		{
 			// 立てたスロットを覚えておき、次の Update で self-refresh して消灯する(EndFrame 後は

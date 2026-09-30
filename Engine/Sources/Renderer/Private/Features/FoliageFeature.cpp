@@ -509,8 +509,8 @@ namespace zen
 			return false;
 		}
 		// メッシュの GPU 実体が同一か(同じアドレスに再生成された別実体をレコード共通欄の SRV で弾く)。
-		if (_device.GetSrvIndex(desc.mesh->VertexBuffer()) != scatter.record.vertexBufferSrv
-			|| _device.GetSrvIndex(desc.mesh->MeshletBuffer()) != scatter.record.meshletBufferSrv
+		if (desc.mesh->VertexSrv() != scatter.record.vertexBufferSrv
+			|| desc.mesh->MeshletSrv() != scatter.record.meshletBufferSrv
 			|| desc.mesh->MeshletCount() != scatter.record.totalMeshletCount)
 		{
 			return false;

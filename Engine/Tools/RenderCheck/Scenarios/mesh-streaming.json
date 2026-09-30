@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "name": "mesh-streaming",
+  "description": "メッシュのページストリーミング: 収束した絵 ≈ 全ページ常駐、根だけとは違う(Docs/Design/MeshStreaming.md §12 S7 / RenderCheck.md §6)",
+  "project": "Samples/Sandbox",
+  "level": "/Game/Sponza/PL_Sponza",
+  "frame": 300,
+  "settleFrames": 30,
+  "maxWaitFrames": 1800,
+  "cvars": [
+    "app.FixedDeltaSeconds=0.0166667",
+    "stats.FPS=0",
+    "r.AA=0",
+    "r.AutoExposure=0",
+    "r.AutoExposure.Compensation=3",
+    "r.VolumetricClouds=0",
+    "r.VolumetricFog=0",
+    "r.SSR=0",
+    "r.VisBuffer.Occlusion=0",
+    "r.Streaming.Enabled=0"
+  ],
+  "setup": [
+    "viewport.icons 0",
+    "viewport.viewaxes 0",
+    "camera.set -8 1.6 -2.5 -90 -5"
+  ],
+  "minNonBlackRatio": 0.2,
+  "allowedWarnings": [
+    { "pattern": "4e0dca2321f22305-224f12687e1efa8e|4db928a95afac268-87401ab2559556bf|49d95dfb9016228b-69d9bbfe9574b587",
+      "reason": "既知の問題(2026-09-30): PL_Sponza がソースの無い StaticMesh 2 つ(21f22305-… / 5afac268-…)を参照していて、古い cooked が decode できない。texture-streaming.json と同じ。解消したらこの許可を外す" }
+  ],
+  "captures": {
+    "full": { "cvars": ["r.MeshStreaming.ForceAllResident=1"] },
+    "streamed": { "cvars": [] },
+    "rootOnly": { "cvars": ["r.MeshStreaming=0"], "repeat": false },
+    "clustersFull": { "cvars": ["r.VisBuffer=1", "r.MeshStreaming.ForceAllResident=1"], "setup": ["viewport.viewmode 15"], "nonBlackExempt": true },
+    "clustersStreamed": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 15"], "nonBlackExempt": true },
+    "clustersRoot": { "cvars": ["r.VisBuffer=1", "r.MeshStreaming=0"], "setup": ["viewport.viewmode 15"], "nonBlackExempt": true, "repeat": false }
+  },
+  "checks": [
+    { "type": "differs", "a": "full", "b": "rootOnly", "minChangedRatio": 0.002,
+      "why": "感度の保証: 根だけ(要求を出さない)で描くと絵が変わる(2026-10-01 実測 0.574%。根の予算 64 KB の切り口はこの距離では細かいので差は小さい。下限は実測の約 1/3)。要求の経路が壊れると streamed が rootOnly と同じになり、下の similar が落ちる" },
+    { "type": "differs", "a": "clustersFull", "b": "clustersRoot", "minChangedRatio": 0.001,
+      "why": "感度の保証(クラスタの色分け = ビューモード 15): 根だけで描くとクラスタの切り口が変わる(2026-10-01 実測 0.241%。Sponza は低ポリゴンで根の切り口との差が小さい。下限は実測の約 4 割)" },
+    { "type": "exact", "a": "clustersFull", "b": "clustersStreamed",
+      "why": "収束したストリーミングは全ページ常駐と同じクラスタを描く(目標の切り口に届く = 要求 1 往復で収束する設計。2026-10-01 実測 差分 0)" },
+    { "type": "similar", "a": "full", "b": "streamed", "threshold": 8, "maxChangedRatio": 0.001, "minPsnr": 45,
+      "why": "収束した絵は全ページ常駐とほぼ同じ(2026-10-01 実測 0.005%・PSNR 57)。差が残りうるのは画面外の影の投げ手(影のビューは要求を出さない = MeshStreaming.md §5.4)。上限 0.1% は根だけの絵(0.5〜0.6%)を通さない = 要求の経路が壊れたら落ちる" }
+  ]
+}

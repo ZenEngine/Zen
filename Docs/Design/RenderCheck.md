@@ -142,6 +142,26 @@
 同じグラフの後続パスが UAV レイアウトのまま bindless で読む。
 検出力: `SampleShadowPcf` の nonuniform を外すと ERROR 1451 で失敗することを確認(2026-09-30)。
 
+## 6b. メッシュのページストリーミングのシナリオ(`mesh-streaming.json`)
+
+設計 = `MeshStreaming.md`。テクスチャストリーミングは全撮影で切る(`r.Streaming.Enabled=0`)= メッシュだけの差を見る。
+
+| 撮影 | 条件 | 役割 |
+|---|---|---|
+| `full` / `clustersFull` | `r.MeshStreaming.ForceAllResident=1`(全ページを常駐) | 基準(通常の絵 / クラスタの色分け = ビューモード 15) |
+| `streamed` / `clustersStreamed` | 既定(GPU の要求で収束) | 本題 |
+| `rootOnly` / `clustersRoot` | `r.MeshStreaming=0`(要求を出さない = 根だけ) | 感度の保証 |
+
+検査と 2026-10-01 の実測(Sponza。ページ化されたメッシュ 29 個):
+1. `exact(clustersFull, clustersStreamed)` — 差分 0。収束したストリーミングは全常駐と**同じクラスタ**を描く(要求 1 往復で目標の切り口に届く)。
+2. `similar(full, streamed)` — 変化 0.005%・PSNR 57(上限 0.1%・45)。差は画面外の影の投げ手(影のビューは要求を出さない)。
+3. `differs(full, rootOnly)` — 0.51〜0.57%(下限 0.2%)/ `differs(clustersFull, clustersRoot)` — 0.24%(下限 0.1%)。
+   Sponza は低ポリゴンで、根の予算 64 KB の切り口との差が小さい。
+
+検出力の確認(2026-10-01): `streamed` / `clustersStreamed` に `r.MeshStreaming=0` を足した(= 要求の経路が壊れた)シナリオで
+`exact(clustersFull, clustersStreamed)` が失敗する(変化 0.241%)。通常の絵の `similar` はこの壊れ方を検出しない(0.092% < 0.1%)ので、
+検出はクラスタの色分けの `exact` が担う。
+
 ## 7. 採らないもの
 
 - **他エンジンの出力を正解にする比較**: トーンマップ・露出・シェーディングモデル・時間方向の処理が違うので画素は必ずずれ、

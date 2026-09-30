@@ -279,6 +279,8 @@ namespace zen
 
 		/** blob を読む(宣言サイズと一致しなければ失敗)。 */
 		[[nodiscard]] bool Read(std::vector<std::byte>& outBytes) const;
+		/** blob の一部範囲を読む(メッシュのページ = ページ本体の中の byte 範囲。宣言サイズ・範囲の外は失敗)。 */
+		[[nodiscard]] bool ReadRange(uint64_t offset, uint64_t size, std::vector<std::byte>& outBytes) const;
 		[[nodiscard]] const BulkChunkRef& Chunk() const noexcept { return _chunk; }
 		[[nodiscard]] const std::u8string& BlobPath() const noexcept { return _blobPath; }
 

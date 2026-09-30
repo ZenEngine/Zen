@@ -15,6 +15,7 @@
 #include "MaterialBindingCache.h"
 #include "MaterialCollectionResidency.h"
 #include "TextureResidency.h"
+#include "MeshPageSource.h"
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnRenderer/RenderScene.h>
@@ -73,8 +74,20 @@ namespace zen
 			// (Collision.md D3。物理と bounds だけの product)。
 			return nullptr;
 		}
+		// ページ化メッシュ(Docs/Design/MeshStreaming.md): ページ本体の読み出し元を渡す(この世代の CAS blob を範囲で読む)。
+		std::shared_ptr<IMeshPageSource> pageSource{};
+		if (data->streaming.paged && mesh.PageChunkSource() != nullptr)
+		{
+			if (!_meshPageReader)
+			{
+				_meshPageReader = std::make_shared<TextureMipReader>();
+			}
+			String label{ u8"StaticMesh " };
+			label += mesh.SourceGuid().ToString();
+			pageSource = std::make_shared<CookedMeshPageSource>(_meshPageReader, mesh.PageChunkSource(), std::u8string{ label.c_str() });
+		}
 		const StaticMeshRenderResource* resource{
-			_renderMeshes.Resolve(RenderAssetKey{ mesh.SourceGuid(), mesh.Generation() }, *data) };
+			_renderMeshes.Resolve(RenderAssetKey{ mesh.SourceGuid(), mesh.Generation() }, *data, std::move(pageSource)) };
 		if (resource != nullptr)
 		{
 			// GPU 化済み = レンダー CPU bulk は不要(upload は staging へ同期 memcpy 済み)。
