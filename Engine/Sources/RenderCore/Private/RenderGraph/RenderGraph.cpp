@@ -1582,7 +1582,10 @@ namespace zen
 			&& _batches.back().queue == rhi::CommandQueueType::Graphics && computeJoinedByGraphics };
 		// 振り分けのとき、グラフィックスのバッチが 1 つも無ければグラフィックスのレーンも合流後へ回す。
 		const bool graphicsLaneDeferred{ !mergeEpilogue && lastGraphicsBatch == InvalidIndex16 };
-		const auto recordLane = [this](rhi::CommandContext& commandContext, const EpilogueLane lane)
+		// afterJoin = コンピュートの完了をフェンスで待った後、グラフの最後の提出として記録する(AfterAll)。前の使用(コンピュート)との
+		// 同期はフェンス、次の使用(後のグラフ)とは ExecuteCommandLists の境界が済ませるので、テクスチャはレイアウトだけ移し
+		// (externallySynchronized)、グローバルバリアは要らない。バリアだけの提出でも GPU を待たせない(D3D12 警告 1356 の指示どおり)。
+		const auto recordLane = [this](rhi::CommandContext& commandContext, const EpilogueLane lane, const bool afterJoin)
 		{
 			std::pmr::vector<rhi::TextureBarrier> barriers{ &_memoryResource };
 			for (size_t index{ 0 }; index < _epilogueTextureBarriers.size(); ++index)
@@ -1590,13 +1593,14 @@ namespace zen
 				if (_epilogueTextureLanes[index] == lane)
 				{
 					barriers.push_back(_epilogueTextureBarriers[index]);
+					barriers.back().externallySynchronized = afterJoin;
 				}
 			}
 			if (!barriers.empty())
 			{
 				commandContext.TextureLayoutBarrier(Span{ barriers.data(), barriers.size() });
 			}
-			if (_hasEpilogueLaneGlobal[static_cast<size_t>(lane)])
+			if (_hasEpilogueLaneGlobal[static_cast<size_t>(lane)] && !afterJoin)
 			{
 				commandContext.Barrier(_epilogueLaneGlobal[static_cast<size_t>(lane)]);
 			}
@@ -1655,11 +1659,11 @@ namespace zen
 				ZEN_ASSERT(!contexts.empty());
 				if (batchIndex == lastGraphicsBatch)
 				{
-					recordLane(*contexts.back(), EpilogueLane::AfterGraphics);
+					recordLane(*contexts.back(), EpilogueLane::AfterGraphics, /*afterJoin*/ false);
 				}
 				if (batchIndex == lastComputeBatch)
 				{
-					recordLane(*contexts.back(), EpilogueLane::AfterCompute);
+					recordLane(*contexts.back(), EpilogueLane::AfterCompute, /*afterJoin*/ false);
 				}
 			}
 			{
@@ -1684,10 +1688,11 @@ namespace zen
 			}
 
 			rhi::CommandContext* commandContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
-			recordLane(*commandContext, EpilogueLane::AfterAll);
+			recordLane(*commandContext, EpilogueLane::AfterAll, /*afterJoin*/ needsJoin);
 			if (graphicsLaneDeferred)
 			{
-				recordLane(*commandContext, EpilogueLane::AfterGraphics);
+				// グラフィックスのバッチが無いグラフ = このグラフでは使われていない import の復帰(前のグラフの使用とは同期が要る)。
+				recordLane(*commandContext, EpilogueLane::AfterGraphics, /*afterJoin*/ false);
 			}
 			if (_profiler)
 			{

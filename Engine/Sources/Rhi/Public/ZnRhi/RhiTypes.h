@@ -509,6 +509,13 @@ namespace zen::rhi
 		* 同一メモリを共有していた別リソースの使用後に、このリソースを使い始めるときに指定する。
 		*/
 		bool discard{ false };
+
+		/**
+		* 前後のアクセスとの同期はキューの境界が済ませる(前 = 別キューの完了をフェンスで待った後、後 = 次の使用は
+		* 後の ExecuteCommandLists)。レイアウトだけを before から after へ移す(D3D12: Sync = NONE / Access = NO_ACCESS。
+		* Layout は before → after)。バリアだけの提出でも GPU を待たせない(D3D12 警告 1356 の指示する形)。
+		*/
+		bool externallySynchronized{ false };
 	};
 
 	/**

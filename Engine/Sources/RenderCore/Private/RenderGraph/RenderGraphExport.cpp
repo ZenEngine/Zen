@@ -452,6 +452,25 @@ namespace zen
 			buildBarrierEntry(String{ u8"\"scope\": \"epilogue\"" }, nullptr,
 				&_epilogueTextureBarriers,
 				_hasEpilogueGlobalBarrier ? &_epilogueGlobalBarrier : nullptr);
+			// レーン別(記録先。RenderGraph::Execute: 振り分けのときの置き場所。合流済みのグラフでは全部が最後のグラフィックスへ入る)。
+			constexpr const char8_t* kLaneNames[]{ u8"AfterGraphics", u8"AfterCompute", u8"AfterAll" };
+			for (size_t lane{ 0 }; lane < static_cast<size_t>(EpilogueLane::Count); ++lane)
+			{
+				std::pmr::vector<rhi::TextureBarrier> laneTextures{}; // export は const(グラフのアリーナは使わない)
+				for (size_t index{ 0 }; index < _epilogueTextureBarriers.size(); ++index)
+				{
+					if (static_cast<size_t>(_epilogueTextureLanes[index]) == lane)
+					{
+						laneTextures.push_back(_epilogueTextureBarriers[index]);
+					}
+				}
+				if (laneTextures.empty() && !_hasEpilogueLaneGlobal[lane])
+				{
+					continue;
+				}
+				buildBarrierEntry(String{ u8"\"scope\": \"epilogueLane\", \"lane\": \"" } + kLaneNames[lane] + u8"\"", nullptr,
+					&laneTextures, _hasEpilogueLaneGlobal[lane] ? &_epilogueLaneGlobal[lane] : nullptr);
+			}
 
 			for (size_t i{ 0 }; i < entries.size(); ++i)
 			{

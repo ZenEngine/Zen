@@ -126,15 +126,19 @@ namespace zen::test
 
 	// テクスチャ間の部分領域コピーをグラフのパスとして積む: 赤の (4,4)-(8,8) を青の (1,1) へ。
 	// 末尾が async compute のグラフ(プロファイラなし)でも、エピローグ(import の最終状態への復帰)がバリアだけの独立提出に
-	// ならない = D3D12 警告 1356(NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS)が出ない(TearDown が警告も失敗にする)。
-	// グラフィックスで最後に使った import は最後のグラフィックスバッチの末尾、コンピュートで最後に使った import は
-	// 最後のコンピュートバッチの末尾で復帰する(RenderGraph::Execute)。
-	TEST_F(RenderGraphCopyTest, AsyncComputeTailEpilogueIsNotABarrierOnlySubmit)
+	// ならない / なっても GPU を待たせない = D3D12 警告 1356(NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS)が出ない
+	// (TearDown が警告も失敗にする)。復帰先は RenderGraph::Execute のレーン:
+	//  - グラフィックスで最後に使った import → 最後のグラフィックスバッチの末尾
+	//  - コンピュートで最後に使い、最終状態がコンピュートキューで合法 → 最後のコンピュートバッチの末尾
+	//  - コンピュートで最後に使い、最終状態がピクセル用 → 合流後(フェンス待ちの後 = レイアウトだけ移す)
+	// 復帰を確かめるため、宣言した最終状態から読み戻す(実際のレイアウトが違えば GPU 検証が失敗にする)。内容も比べる。
+	TEST_F(RenderGraphCopyTest, AsyncComputeTailEpilogueRestoresFinalStatesWithoutBarrierOnlySubmit)
 	{
 		const rhi::TextureHandle graphicsSrc{ CreateSolid(kRed, u8"RgEpilogueGraphicsSrc") };
 		const rhi::TextureHandle graphicsDst{ CreateSolid(kBlue, u8"RgEpilogueGraphicsDst") };
-		const rhi::TextureHandle computeSrc{ CreateSolid(kRed, u8"RgEpilogueComputeSrc") };
+		const rhi::TextureHandle computeSrc{ CreateSolid(kGreen, u8"RgEpilogueComputeSrc") };
 		const rhi::TextureHandle computeDst{ CreateSolid(kBlue, u8"RgEpilogueComputeDst") };
+		const rhi::TextureHandle pixelDst{ CreateSolid(kBlue, u8"RgEpiloguePixelDst") };
 
 		{
 			RenderGraph graph{ Device(), Pool() };
@@ -146,22 +150,30 @@ namespace zen::test
 			const RGTextureHandle gDst{ import(u8"GraphicsDst", graphicsDst, rhi::PipelineAccess::SrvPixel) };
 			const RGTextureHandle cSrc{ import(u8"ComputeSrc", computeSrc, rhi::PipelineAccess::SrvCompute) };
 			const RGTextureHandle cDst{ import(u8"ComputeDst", computeDst, rhi::PipelineAccess::SrvCompute) };
-			AddCopyTextureRegionPass(graph, u8"GraphicsCopy", gDst, rhi::TextureCopyRegion{},
-				gSrc, rhi::TextureCopyRegion{ .width = kSize, .height = kSize });
+			const RGTextureHandle pDst{ import(u8"PixelDst", pixelDst, rhi::PipelineAccess::SrvPixel) };
+			const rhi::TextureCopyRegion whole{ .width = kSize, .height = kSize };
+			AddCopyTextureRegionPass(graph, u8"GraphicsCopy", gDst, rhi::TextureCopyRegion{}, gSrc, whole);
 			{
 				const RenderGraph::AsyncComputeScope async{ graph };
-				AddCopyTextureRegionPass(graph, u8"AsyncCopy", cDst, rhi::TextureCopyRegion{},
-					cSrc, rhi::TextureCopyRegion{ .width = kSize, .height = kSize });
+				AddCopyTextureRegionPass(graph, u8"AsyncCopy", cDst, rhi::TextureCopyRegion{}, cSrc, whole);
+				AddCopyTextureRegionPass(graph, u8"AsyncCopyToPixelResource", pDst, rhi::TextureCopyRegion{}, cSrc, whole);
 			}
 			graph.Compile();
 			EXPECT_EQ(graph.ValidationErrorCount(), 0u);
 			Device().WaitCpu(graph.Execute());
 		}
 
+		ExpectPixel(Readback(graphicsDst, rhi::PipelineAccess::SrvPixel), 3, 3, kRed);
+		ExpectPixel(Readback(computeDst, rhi::PipelineAccess::SrvCompute), 3, 3, kGreen);
+		ExpectPixel(Readback(pixelDst, rhi::PipelineAccess::SrvPixel), 3, 3, kGreen);
+		(void)Readback(graphicsSrc, rhi::PipelineAccess::SrvPixel);
+		(void)Readback(computeSrc, rhi::PipelineAccess::SrvCompute);
+
 		Device().DestroyTexture(graphicsSrc);
 		Device().DestroyTexture(graphicsDst);
 		Device().DestroyTexture(computeSrc);
 		Device().DestroyTexture(computeDst);
+		Device().DestroyTexture(pixelDst);
 	}
 
 	// 転送先は部分書き込み(ReadWrite)なので、インポート時の内容(青)が領域外に残る。

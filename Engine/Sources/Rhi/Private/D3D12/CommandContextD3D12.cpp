@@ -432,10 +432,12 @@ namespace zen::rhi
 
 		return D3D12_TEXTURE_BARRIER
 		{
-			.SyncBefore = (splitPhase == SplitBarrierPhase::End) ? D3D12_BARRIER_SYNC_SPLIT : before.sync,
-			.SyncAfter = (splitPhase == SplitBarrierPhase::Begin) ? D3D12_BARRIER_SYNC_SPLIT : after.sync,
-			.AccessBefore = undefinedBefore ? D3D12_BARRIER_ACCESS_NO_ACCESS : before.access,
-			.AccessAfter = after.access,
+			.SyncBefore = (splitPhase == SplitBarrierPhase::End) ? D3D12_BARRIER_SYNC_SPLIT
+				: (barrier.externallySynchronized ? D3D12_BARRIER_SYNC_NONE : before.sync),
+			.SyncAfter = (splitPhase == SplitBarrierPhase::Begin) ? D3D12_BARRIER_SYNC_SPLIT
+				: (barrier.externallySynchronized ? D3D12_BARRIER_SYNC_NONE : after.sync),
+			.AccessBefore = (undefinedBefore || barrier.externallySynchronized) ? D3D12_BARRIER_ACCESS_NO_ACCESS : before.access,
+			.AccessAfter = barrier.externallySynchronized ? D3D12_BARRIER_ACCESS_NO_ACCESS : after.access,
 			.LayoutBefore = undefinedBefore ? D3D12_BARRIER_LAYOUT_UNDEFINED : d3d12::ToTextureLayout(barrier.before),
 			.LayoutAfter = d3d12::ToTextureLayout(barrier.after),
 			.pResource = slot.resource.Get(),
