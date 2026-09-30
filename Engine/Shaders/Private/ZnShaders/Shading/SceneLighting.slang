@@ -239,10 +239,10 @@ static const float2 kShadowPcfTaps[8] = {
     float2(-1.848, -0.765), float2(-0.765, -1.848), float2( 0.765, -1.848), float2( 1.848, -0.765),
 };
 
+// mapIndex は画素ごとに変わる(カスケード選択・クラスタのライトリストのスポット)ので nonuniform で引く。
 public float SampleShadowPcf(uint mapIndex, float2 uv, float receiverDepth, float texelUv)
 {
-    DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)mapIndex;
-    Texture2D<float> shadowMap = handle;
+    Texture2D<float> shadowMap = nonuniform((DescriptorHandle<Texture2D<float>>)mapIndex);
 
     float sum = 2.0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, uv, receiverDepth);
     [unroll]
@@ -326,7 +326,8 @@ public float SampleCascade(LightingPassConstants c, SamplerState linearClamp, ui
     }
     const float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
     {
-        Texture2D<float> shadowMap = (DescriptorHandle<Texture2D<float>>)c.shadowMapIndices[cascade];
+        // cascade は画素ごと(深度による選択・境界のディザ)。
+        Texture2D<float> shadowMap = nonuniform((DescriptorHandle<Texture2D<float>>)c.shadowMapIndices[cascade]);
         const float stored = shadowMap.SampleLevel(linearClamp, uv, 0);
         thicknessWs = max(clipSurface.z - stored, 0.0) / max(length(depthGradient), 1e-6);
     }
@@ -486,7 +487,8 @@ public float ComputeSpotShadow(LightingPassConstants c, SamplerState linearClamp
         const float4 clipSurface = mul(m, float4(worldPos, 1.0)); // w = 光源からの視線距離
         const float nearZ = max(c.spotShadowNearZ, 1e-3);
         const float farZ = max(radius, 0.5);
-        Texture2D<float> shadowMap = (DescriptorHandle<Texture2D<float>>)c.spotShadowMapIndices[lightIndex];
+        // lightIndex はクラスタのライトリストから画素ごとに読んだもの。
+        Texture2D<float> shadowMap = nonuniform((DescriptorHandle<Texture2D<float>>)c.spotShadowMapIndices[lightIndex]);
         const float stored = shadowMap.SampleLevel(linearClamp, uv, 0);
         const float storedW = nearZ * farZ / max(farZ - stored * (farZ - nearZ), 1e-4);
         thicknessWs = max(clipSurface.w - storedW, 0.0);
@@ -529,8 +531,8 @@ public float ComputePointShadow(LightingPassConstants c, SamplerState linearClam
     const float2 ndc = float2(dot(kPointFaceRight[face], d), dot(kPointFaceUp[face], d)) / f;
     const float2 uv = ndc * float2(0.5, -0.5) + 0.5;
 
-    DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)GetPointShadowMapIndex(c, face);
-    Texture2D<float> distanceMap = handle;
+    // face は画素ごとの方向の主軸で決まる(面の境目が wave 内に入る)。
+    Texture2D<float> distanceMap = nonuniform((DescriptorHandle<Texture2D<float>>)GetPointShadowMapIndex(c, face));
     const float stored = distanceMap.SampleLevel(linearClamp, uv, 0); // 正規化距離(クリア=1=遮蔽なし)
     // キャスタ側(LocalShadowRenderer)は range = max(radius, 0.25) で正規化して格納している。
     // 同じ下限クランプを掛けないと radius < 0.25 のライトで分母がずれ、全面誤シャドウになる。
@@ -812,14 +814,14 @@ public void EvaluateAmbientIbl(LightingPassConstants c, SamplerState linearClamp
         {
             continue;
         }
-        DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)probe.prefilteredCubeSrv;
-        TextureCube<float4> prefiltered = cubeHandle;
+        // probe はバッファから読んだレコード(クラスタ経路では画素ごと)。キューブと SH の index は一様でない。
+        TextureCube<float4> prefiltered = nonuniform((DescriptorHandle<TextureCube<float4>>)probe.prefilteredCubeSrv);
         // パララックス補正した方向 + per-probe の mip 数(解像度可変)で引く。
         const float3 correctedDir = ParallaxCorrectReflection(probe, worldPos, reflectionDir);
         const float probeMip = roughness * float(max(probe.mipCount, 1) - 1);
         const float3 probeSpecular = prefiltered.SampleLevel(linearClamp, correctedDir, probeMip).rgb
             * probe.brightness;
-        const float3 probeIrradiance = EvaluateIrradianceSh(probe.shSrv, N) * probe.brightness;
+        const float3 probeIrradiance = EvaluateIrradianceShNonUniform(probe.shSrv, N) * probe.brightness;
         outSpecular = lerp(outSpecular, probeSpecular, weight);
         outIrradiance = lerp(outIrradiance, probeIrradiance, weight * (1.0 - giVolumeWeight));
     }

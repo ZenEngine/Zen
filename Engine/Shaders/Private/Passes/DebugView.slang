@@ -507,10 +507,10 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         }
         const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
         const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
-        ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv); // instance は画素の VisBuffer から
         const uint4 header = LoadMeshletHeader(meshletData, visible.y);
         const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, vis.triangleIndex, false);
-        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv);
         const float2 screenSize = float2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight);
         float2 screen[3];
         [unroll] for (uint k = 0; k < 3; ++k)
@@ -551,7 +551,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             color = float3(0.45, 0.45, 0.45); // DAG 無し(離散 LOD の v2 cook)
             break;
         }
-        ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv); // instance は画素の VisBuffer から
         // MeshletCullInfo(48B): lodCenter(12) lodRadius(4) **lodError(4 @16)** parentCenter/Radius/Error。
         const float lodErrorLocal = asfloat(meshletData.Load(instance.cullInfoOffsetBytes + visible.y * kMeshletCullInfoStrideBytes + 16));
         const float errorWorld = lodErrorLocal * instance.maxScale;
@@ -893,7 +893,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             color = float3(0.25, 0.0, 0.25);
             break;
         }
-        ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv); // instance は画素の VisBuffer から
         const uint4 header = LoadMeshletHeader(meshletData, visible.y);
         const uint2 slotRecord = LoadMeshletSlotRecord(
             gDebugViewConstants.slotsIndex, instance.slotTableOffset, MeshletMaterialSlot(header));
@@ -940,7 +940,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         // テクセル辺長 = sqrt(uvArea × W × H / screenArea) = 1px に載るテクセル数。
         // 1.0(緑)= テクスチャ解像度がぴったり / < 1(青)= 過剰(解像度が無駄)/ > 1(赤)= 不足(ぼやける)。
         const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, vis.triangleIndex, false);
-        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv);
         const float2 screenSize = float2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight);
         float2 screen[3];
         float2 uvs[3];
@@ -985,7 +985,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             const uint albedoSrv = packedRef & 0x00FFFFFFu;
             if (albedoSrv != 0x00FFFFFFu) // 未解決(0xFFFFFFFF)の復号値 = テクスチャ無し
             {
-                Texture2D<float4> albedoTex = (DescriptorHandle<Texture2D<float4>>)albedoSrv;
+                Texture2D<float4> albedoTex = nonuniform((DescriptorHandle<Texture2D<float4>>)albedoSrv); // 画素のスロットレコードから読んだ index
                 uint texW, texH, texMips;
                 albedoTex.GetDimensions(0, texW, texH, texMips);
                 if (texW > 0 && texH > 0)
@@ -1183,10 +1183,9 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
     const uint4 a = table.Load4(entryOffset);
     const uint2 b = table.Load2(entryOffset + 16);
 
-    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)a.x;
-    ByteAddressBuffer vertices = vbHandle;
-    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)a.z;
-    ByteAddressBuffer indices = ibHandle;
+    // a / b はレイのヒット(画素ごと)で引いたシェーディングテーブルの行 = index は一様でない。
+    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)a.x);
+    ByteAddressBuffer indices = nonuniform((DescriptorHandle<ByteAddressBuffer>)a.z);
     const uint primitiveIndex = query.CommittedPrimitiveIndex();
     const uint i0 = DebugLoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
     const uint i1 = DebugLoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
@@ -1222,8 +1221,7 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
     float3 albedo = float3(0.5, 0.5, 0.5);
     if (b.y != 0xFFFFFFFF)
     {
-        DescriptorHandle<Texture2D<float4>> albedoHandle = (DescriptorHandle<Texture2D<float4>>)b.y;
-        Texture2D<float4> albedoTex = albedoHandle;
+        Texture2D<float4> albedoTex = nonuniform((DescriptorHandle<Texture2D<float4>>)b.y);
         albedo = albedoTex.SampleLevel(gDebugLinearWrap, uv, 2.0).rgb;
     }
     const float shade = 0.25 + 0.75 * saturate(dot(n, normalize(float3(0.4, 0.8, 0.3))));

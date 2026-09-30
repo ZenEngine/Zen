@@ -262,11 +262,8 @@ public void EvaluateDirectBrdfSplitArea(float3 n, float3 v, float3 l, float3 lSp
 
 // 放射照度 SH9 の評価(SkyLightCapture.slang の ShBasis と同一基底)。バッファ内の任意オフセット
 // (プローブアトラス: probeIndex×144B)から読む。係数は cosine 畳み込みと 1/π を焼き込み済み。
-public float3 EvaluateIrradianceShAt(uint bufferIndex, uint byteOffset, float3 n)
+public float3 EvaluateIrradianceShBuffer(ByteAddressBuffer sh, uint byteOffset, float3 n)
 {
-    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
-    ByteAddressBuffer sh = handle;
-
     float y[9];
     ShBasis(n, y);
 
@@ -278,9 +275,21 @@ public float3 EvaluateIrradianceShAt(uint bufferIndex, uint byteOffset, float3 n
     return max(irradiance, 0.0); // L2 近似のリンギングで負になり得る
 }
 
+// bufferIndex は wave 内で一様であること(定数バッファ由来)。
+public float3 EvaluateIrradianceShAt(uint bufferIndex, uint byteOffset, float3 n)
+{
+    return EvaluateIrradianceShBuffer((DescriptorHandle<ByteAddressBuffer>)bufferIndex, byteOffset, n);
+}
+
 public float3 EvaluateIrradianceSh(uint bufferIndex, float3 n)
 {
     return EvaluateIrradianceShAt(bufferIndex, 0, n);
+}
+
+// bufferIndex が画素ごとに変わりうる(バッファから読んだ index。例: クラスタの反射プローブ)とき。
+public float3 EvaluateIrradianceShNonUniform(uint bufferIndex, float3 n)
+{
+    return EvaluateIrradianceShBuffer(nonuniform((DescriptorHandle<ByteAddressBuffer>)bufferIndex), 0, n);
 }
 
 /**
