@@ -16,6 +16,7 @@ namespace ZenEditor.ScriptData
     /// 指定しなければ <see cref="DefaultGameRules"/>、それも空ならエンジン標準。
     /// </summary>
     [SettingsFile(SettingsFileType.PerProject, FileName = FileName)]
+    [SettingsUsage(SettingsUsage.Game)] // 配布するゲームの設定 = ProjectSettingsCook が焼く
     public sealed class GameProjectSettings : ISettingsUIProvider, INotifyPropertyChanged
     {
         /// <summary>保存先のファイル名(拡張子なし。Config/Game.toml)。</summary>
@@ -29,7 +30,6 @@ namespace ZenEditor.ScriptData
 
         public string SettingsTitle => "Game";
 
-        public string? SettingsCategory => "Project";
 
         public int SettingsOrder => 30;
 

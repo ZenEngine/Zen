@@ -18,12 +18,29 @@ namespace ZenEditor.App.ViewModels
     /// <summary>設定ウィンドウの1ページ(=<see cref="ISettingsUIProvider"/> 実装1つ)。</summary>
     public sealed class SettingsPageViewModel
     {
-        public SettingsPageViewModel(string title, string section, DetailPanelViewModel detail)
+        public SettingsPageViewModel(string title, string section, DetailPanelViewModel detail,
+            Type? settingsType = null, string? file = null)
         {
             Title = title;
             Section = section;
             Detail = detail;
+            SettingsType = settingsType;
+            File = file ?? string.Empty;
         }
+
+        /// <summary>このページの設定クラス(ページを選んで開くときの鍵)。</summary>
+        public Type? SettingsType { get; }
+
+        /// <summary>保存先のファイル(ヘッダのサブタイトルに出す)。</summary>
+        public string File { get; }
+
+        /// <summary>左ナビで、このページの上に出す見出し(使い道のまとまりの先頭のページだけ。空 = 出さない)。</summary>
+        public string GroupHeader { get; internal set; } = string.Empty;
+
+        public bool HasGroupHeader => GroupHeader.Length > 0;
+
+        /// <summary>ヘッダのサブタイトル(セクション + 保存先)。</summary>
+        public string Subtitle => File.Length > 0 ? $"{Section} — {File}" : Section;
 
         /// <summary>左ナビに出すページ名。</summary>
         public string Title { get; }
@@ -54,7 +71,7 @@ namespace ZenEditor.App.ViewModels
         // ===== タブ契約(IEditorTabDocument)。クローズで最終フラッシュ =====
         public string TabTitle => WindowTitle;
 
-        /// <summary>ウィンドウの見出し(「Editor Settings」/「Game Settings」)。</summary>
+        /// <summary>ウィンドウの見出し(「Editor Preferences」/「Project Settings」)。</summary>
         public string WindowTitle { get; }
         void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Close();
 
@@ -147,7 +164,7 @@ namespace ZenEditor.App.ViewModels
         public SettingsWindowViewModel(IReadOnlyList<Type> pageTypes, IConfigService config,
             IUndoRedo? undo, IClipboardService? clipboard, IPropertyEditorRegistry editors,
             Action? restartRuntime = null, Action? restartEditor = null, TypeRegistry? typeReferences = null,
-            string windowTitle = "Editor Settings")
+            string windowTitle = "Editor Preferences", Type? select = null)
         {
             WindowTitle = windowTitle;
             _restartRuntime = restartRuntime;
@@ -167,7 +184,7 @@ namespace ZenEditor.App.ViewModels
                 vm.SetObject(session.Schema.Root, session.Target);
 
                 string title = (session.Instance as ISettingsUIProvider)?.SettingsTitle ?? session.Schema.Section;
-                pages.Add(new SettingsPageViewModel(title, session.Schema.Section, vm));
+                pages.Add(new SettingsPageViewModel(title, session.Schema.Section, vm, type, config.FileOf(type)));
                 _sessions.Add(session);
 
                 // 変更をコアレスして保存(observable な設定のみ。複数発火を tick で1回に畳む)。
@@ -196,12 +213,63 @@ namespace ZenEditor.App.ViewModels
                 vm.ValueChanged += OnDetailEdited;
                 _detach.Add(() => vm.ValueChanged -= OnDetailEdited);
             }
-            Pages = pages;
-            if (pages.Count > 0)
+            Pages = GroupByUsage(pages);
+            if (Pages.Count > 0)
             {
                 SelectedIndex = 0;
             }
+            if (select != null)
+            {
+                SelectPage(select);
+            }
         }
+
+        /// <summary>
+        /// 共有の設定(Project Settings)は使い道の見出しで分ける: ゲーム → 制作・cook(Docs/Design/EditorSettings.md §3)。
+        /// 個人の設定(Editor Preferences)は見出し無し・並びはそのまま。
+        /// </summary>
+        private static IReadOnlyList<SettingsPageViewModel> GroupByUsage(List<SettingsPageViewModel> pages)
+        {
+            bool shared = pages.Count > 0 && pages.TrueForAll(page => page.SettingsType != null
+                && ConfigService.SettingsFileTypeOf(page.SettingsType) == SettingsFileType.PerProject);
+            if (!shared)
+            {
+                return pages;
+            }
+            static int GroupOf(SettingsPageViewModel page) => SettingsCatalog.UsageOf(page.SettingsType!) == SettingsUsage.Game ? 0 : 1;
+            List<SettingsPageViewModel> ordered = System.Linq.Enumerable.ToList(System.Linq.Enumerable.OrderBy(pages, GroupOf)); // 安定ソート
+            int previous = -1;
+            foreach (SettingsPageViewModel page in ordered)
+            {
+                int group = GroupOf(page);
+                if (group != previous)
+                {
+                    page.GroupHeader = group == 0 ? "ゲーム" : "制作・cook";
+                    previous = group;
+                }
+            }
+            return ordered;
+        }
+
+        /// <summary>この設定クラスのページを選ぶ(無ければ何もしない)。窓が既に開いているときの切り替えにも使う。</summary>
+        public bool SelectPage(Type settingsType)
+        {
+            for (int i = 0; i < Pages.Count; i++)
+            {
+                if (Pages[i].SettingsType == settingsType)
+                {
+                    SelectedIndex = i;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>閉じたか(窓の側が開いている VM を覚えておくときの寿命の判定)。</summary>
+        public bool IsClosed { get; private set; }
+
+        /// <summary>閉じた(タブを閉じた)とき 1 回。窓の側が覚えている VM を捨てる合図。</summary>
+        public event Action? Closed;
 
         /// <summary>変更されたプロパティが <c>[RequiresRestart]</c> 付きなら、必要な再起動範囲を記録する。</summary>
         // 型参照のプロパティを持つページだけ、型の索引を重ねる(設定の型が同じ id なら設定側を優先)。
@@ -247,13 +315,18 @@ namespace ZenEditor.App.ViewModels
         {
             if (value >= 0 && value < Pages.Count)
             {
-                Subtitle = Pages[value].Section;
+                Subtitle = Pages[value].Subtitle;
             }
         }
 
         /// <summary>ウィンドウを閉じるときに呼ぶ: INPC 購読を解除し、全ページを最終フラッシュする。</summary>
         public void Close()
         {
+            if (!IsClosed)
+            {
+                IsClosed = true;
+                Closed?.Invoke();
+            }
             foreach (Action detach in _detach)
             {
                 detach();

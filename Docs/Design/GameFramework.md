@@ -62,7 +62,7 @@ World と Match は一対一とは限らないので、Match は GameSession に
 
 | 設定 | 書く場所 | スタンドアロン(cook 後) | PIE |
 |---|---|---|---|
-| プロジェクト設定(`DefaultExperience` / `DefaultGameRules`) | `<Project>/Config/Game.toml`(Editor Settings の「Game」ページ) | `zen cook --runtime` が毎回 `ProjectSettingsProduct`(アセット型 `Zen.ProjectSettings`・固定の AssetId)を出力し、起動時に読む。参照先は cook の閉包の起点に入る | エディタが送る(`SceneGameSettingsMsg`)。保存時も送り直す |
+| プロジェクト設定(`DefaultExperience` / `DefaultGameRules`) | `<Project>/Config/Game.toml`(Project Settings ›「ゲーム」›「Game」ページ。`[SettingsUsage(Game)]`。EditorSettings.md) | `zen cook --runtime` が毎回 `ProjectSettingsCook.WriteFromConfig`(焼く経路の唯一の入口)で `ProjectSettingsProduct`(アセット型 `Zen.ProjectSettings`・固定の AssetId)を出力し、起動時に読む。参照先は cook の閉包の起点に入る | エディタが送る(`SceneGameSettingsMsg`)。保存時も送り直す |
 | レベル設定(`Experience` = 継承 / 指定 / 構成なし + `DefaultExperience`) | レベルアセットの拡張ブロブ(種類 `"levelsettings"`・ZTFS)。Window > Level Settings で編集 | レベル専用の cook 結果 `LevelProduct { entities, defaultExperience, defaultExperienceChoice }`(`ResLevel` だけが読む。Prefab は変えない。設定を持つ前の `PrefabProduct` も読める)。参照先は Hard の依存 | 同じ `SceneGameSettingsMsg`(シーンの送信時と変更時) |
 
 - 送信は **1 種類のメッセージで全状態**(`SceneGameSettingsMsg { levelExperienceChoice, levelExperience, projectExperience,

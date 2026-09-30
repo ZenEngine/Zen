@@ -77,12 +77,12 @@ namespace ZenEditor.UITests
         public void WindowTitle_NamesTheScope()
         {
             (SettingsWindowViewModel editor, _, _) = NewWindow();
-            Assert.Equal("Editor Settings", editor.WindowTitle);
-            Assert.Equal("Editor Settings", editor.TabTitle);
+            Assert.Equal("Editor Preferences", editor.WindowTitle);
+            Assert.Equal("Editor Preferences", editor.TabTitle);
 
             var game = new SettingsWindowViewModel([typeof(Sample)], new MemoryConfig(), undo: null, clipboard: null,
-                editors: new PropertyEditorRegistry(), windowTitle: "Game Settings");
-            Assert.Equal("Game Settings", game.TabTitle);
+                editors: new PropertyEditorRegistry(), windowTitle: "Project Settings");
+            Assert.Equal("Project Settings", game.TabTitle);
         }
 
         [AvaloniaFact]

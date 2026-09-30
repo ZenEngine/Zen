@@ -82,9 +82,8 @@ namespace ZenEditor.CLI.Handlers
             // 読むのはプロジェクト単位の層だけ(User 層は PerProject の設定に関与しない。ConfigService の規約)。
             var config = new ZenEditor.Settings.ConfigService(
                 Path.Combine(EditorPaths.SavedDir, "UserEditor.toml"), projectConfigDir: EditorPaths.ConfigDir);
-            ZenEditor.ScriptData.GameProjectSettings settings = config.Load<ZenEditor.ScriptData.GameProjectSettings>();
-            ZenEditor.ScriptData.CollisionProjectSettings collision = config.Load<ZenEditor.ScriptData.CollisionProjectSettings>();
-            string path = ZenEditor.ScriptData.Cook.ProjectSettingsCook.Write(settings, cookedDirectory, collision);
+            (string path, ZenEditor.ScriptData.GameProjectSettings settings, ZenEditor.ScriptData.CollisionProjectSettings collision) =
+                ZenEditor.ScriptData.Cook.ProjectSettingsCook.WriteFromConfig(config, cookedDirectory);
             context.Info($"project settings: experience={settings.DefaultExperience.Value} rules='{settings.DefaultGameRules}' "
                 + $"collision channels={collision.Channels.Count} presets={collision.Presets.Count} -> {path}");
             return path;

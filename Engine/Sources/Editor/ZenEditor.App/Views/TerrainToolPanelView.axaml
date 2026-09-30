@@ -532,12 +532,12 @@
                 <dp:DetailPanel DataContext="{Binding BrushDetails}" />
             </StackPanel>
 
-            <!-- 属性の定義(プロジェクト共通の表 = Config/Terrain.toml。§13.11)はゲーム設定のページ「地形の属性」で編集する
+            <!-- 属性の定義(プロジェクト共通の表 = Config/Terrain.toml。§13.11)は Project Settings のページ「地形の属性」で編集する
                  (全地形で共通のプロジェクト設定 = 地形の編集道具の中に置かない)。ここは開く導線だけ。 -->
             <DockPanel Margin="8,0,8,8" IsVisible="{Binding IsModePaint}">
                 <Button DockPanel.Dock="Right" Classes="action" Content="属性の定義…" Command="{Binding OpenAttributeSettingsCommand}"
-                        ToolTip.Tip="ゲーム設定 › 地形の属性 を開く(Config/Terrain.toml。ペイントスロット 0..3 の名前と型。全地形で共通)" />
-                <TextBlock Text="属性の名前と型はプロジェクト共通(ゲーム設定)" Classes="dim" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        ToolTip.Tip="Project Settings › 地形の属性 を開く(Config/Terrain.toml。ペイントスロット 0..3 の名前と型。全地形で共通)" />
+                <TextBlock Text="属性の名前と型はプロジェクト共通(Project Settings)" Classes="dim" TextWrapping="Wrap" VerticalAlignment="Center" />
             </DockPanel>
             <TextBlock Text="{Binding AttributeError}" Foreground="#E07070" TextWrapping="Wrap" FontSize="11" Margin="8,0,8,8">
                 <TextBlock.IsVisible>

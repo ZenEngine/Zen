@@ -20,5 +20,8 @@ namespace ZenEditor.UI
 
         /// <summary>クリップボード(コピー/ペースト系コマンド用)。経路により UI 層が供給する。</summary>
         public IClipboardService? Clipboard { get; init; }
+
+        /// <summary>呼び出し元がコマンドへ渡す引数(例: Project.Settings に「最初に選ぶページの型」)。意味はコマンドごと。</summary>
+        public object? Parameter { get; init; }
     }
 }

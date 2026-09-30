@@ -412,7 +412,8 @@ namespace ZenEditor.App.ViewModels
 
         /// <summary>属性の定義(プロジェクト共通)を編集するゲーム設定を開く。</summary>
         [RelayCommand]
-        private void OpenAttributeSettings() => _commands.TryInvoke("Game.Settings", new CommandContext { Source = this });
+        private void OpenAttributeSettings() =>
+            _commands.TryInvoke("Project.Settings", new CommandContext { Source = this, Parameter = typeof(TerrainAttributeSettings) });
         public ObservableCollection<TerrainLayerRowViewModel> Layers { get; } = new();
 
         public string TerrainName => string.IsNullOrEmpty(_state.TerrainName) ? "地形なし(道具を選ぶと World 内の最初の地形を掴む)" : _state.TerrainName;

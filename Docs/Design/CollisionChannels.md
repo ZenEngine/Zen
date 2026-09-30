@@ -20,7 +20,7 @@
 
 | 層 | 実体 |
 |---|---|
-| 設定(編集) | `ZenEditor.ScriptData/CollisionProjectSettings.cs`(`[SettingsFile(PerProject, FileName="Collision")]`・Preferences の Game 側に「Collision」ページ)。`Channels`(Name/Bit/DefaultResponse)+ `Presets`(Name/ObjectType/DefaultResponse/Responses[])。応答表の詰め方 `PackResponses` = 2bit × 32(C++ と同じ)。 |
+| 設定(編集) | `ZenEditor.ScriptData/CollisionProjectSettings.cs`(`[SettingsFile(PerProject, FileName="Collision")]`・`[SettingsUsage(Game)]`・Project Settings の「ゲーム」の見出しに「Collision」ページ。EditorSettings.md)。`Channels`(Name/Bit/DefaultResponse)+ `Presets`(Name/ObjectType/DefaultResponse/Responses[])。応答表の詰め方 `PackResponses` = 2bit × 32(C++ と同じ)。 |
 | TOML | オブジェクトのリストはテーブル配列(`[[CollisionProjectSettings.Channels]]`)で書き、要素は既定インスタンスとの差分だけ(`TomlConfig`。今回 `TomlTableArray` の読み書きを追加)。 |
 | 読み口 | `IGameSettingsSource.CollisionChannels / CollisionPresets`(`GameSettingsSource` が Game.toml と Collision.toml の両方を読み、どちらの保存でも `Changed`)。wire 形は `ZenEditor.Primitives/CollisionInfo.cs`(Core と Ipc の両方が使う)。 |
 | PIE | `GameSettingsMsg` → `SceneGameSettingsMsg` Field 5/6(`SceneCollisionChannelEntry` / `SceneCollisionPresetEntry` の span)。スナップショットごとに全状態。ランタイム `SceneSyncSubsystem` がエディタ World の `WorldGameSettings` へ書き、Play 開始時に game world へ写る(CopyFrom)。 |

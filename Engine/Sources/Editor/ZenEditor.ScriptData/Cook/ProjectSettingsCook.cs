@@ -81,6 +81,24 @@ namespace ZenEditor.ScriptData.Cook
         }
 
         /// <summary>cooked ディレクトリへ書く。戻り値 = 書いたファイル。</summary>
+        /// <summary>
+        /// このクラスが焼く設定の型(<see cref="WriteFromConfig"/> が読むもの)= <c>[SettingsUsage(Game)]</c> を宣言した型の集合と一致させる
+        /// (Docs/Design/EditorSettings.md §2。テストで突き合わせる)。
+        /// </summary>
+        public static IReadOnlyList<System.Type> BakedTypes { get; } = new[] { typeof(GameProjectSettings), typeof(CollisionProjectSettings) };
+
+        /// <summary>
+        /// プロジェクト設定(ゲーム)を設定サービスから読んで cooked ディレクトリへ焼く = **焼く経路の唯一の入口**(CLI の cook もこれを呼ぶ)。
+        /// 読む型 = <see cref="BakedTypes"/>。戻り値 = 書いたファイルと、読んだ値(ログ用)。
+        /// </summary>
+        public static (string Path, GameProjectSettings Game, CollisionProjectSettings Collision) WriteFromConfig(
+            ZenEditor.Settings.IConfigService config, string cookedDirectory)
+        {
+            GameProjectSettings game = config.Load<GameProjectSettings>();
+            CollisionProjectSettings collision = config.Load<CollisionProjectSettings>();
+            return (Write(game, cookedDirectory, collision), game, collision);
+        }
+
         public static string Write(GameProjectSettings settings, string cookedDirectory, CollisionProjectSettings? collision = null)
         {
             Directory.CreateDirectory(cookedDirectory);

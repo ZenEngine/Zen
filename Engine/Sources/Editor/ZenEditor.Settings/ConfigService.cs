@@ -36,6 +36,9 @@ namespace ZenEditor.Settings
             add { }
             remove { }
         }
+
+        /// <summary>この設定クラスの書き込み先ファイル(設定画面の見出しに出す)。分からなければ null。</summary>
+        string? FileOf(Type type) => null;
     }
 
     /// <summary>
@@ -82,12 +85,15 @@ namespace ZenEditor.Settings
         }
 
         // 既定インスタンス + 各層(下→書き込み先)の上書きで実効値を組む。
+        // 共有の設定(PerProject)は既定層を読まない = C# の既定値 ← Config/<FileName>.toml だけ。cook(CLI)と地形の読み口は
+        // 既定層を渡さないので、エディタだけが既定層の値を使うと実効値が食い違う(Docs/Design/EditorSettings.md §2 軸 A)。
         private object LoadObject(Type type)
         {
             object instance = Activator.CreateInstance(type)!;
             string section = SectionOf(type);
             string target = WritableFileOf(type);
-            foreach (string layer in _baseLayerFiles)
+            bool shared = _projectConfigDir != null && SettingsFileTypeOf(type) == SettingsFileType.PerProject;
+            foreach (string layer in shared ? Array.Empty<string>() : _baseLayerFiles)
             {
                 if (!SamePath(layer, target)) // 書き込み先が下位層にも並んでいたら最上位として 1 回だけ読む
                 {
@@ -122,6 +128,8 @@ namespace ZenEditor.Settings
         /// 設定クラスの書き込み先ファイル。プロジェクト単位の設定はプロジェクトの Config ディレクトリ(与えられていれば)、
         /// それ以外は User 層。
         /// </summary>
+        public string? FileOf(Type type) => WritableFileOf(type);
+
         public string WritableFileOf(Type type)
         {
             if (_projectConfigDir != null && SettingsFileTypeOf(type) == SettingsFileType.PerProject)

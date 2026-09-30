@@ -355,13 +355,13 @@ PlacementLayer{
   - 書き込み先の一覧(節)がモードごとに入れ替わる: 形 = レイヤー(従来の行 + 「生成物: 道を追加 / 川を追加」+ 選択中のレイヤー)/ 塗り = 属性(`PaintTargets`。行 = 名前 + 型・スロット。押すと書き込み先)+「塗った値を表示(熱図)」/ 配置 = Foliage Painted を持つ Entity(`PlaceTargets`。押す = 選択 = 書き込み先。無ければ案内文)。
   - ブラシの道具はモードの分だけ: 形 = 選択 / 盛る / 削る / 均す / 滑らか / 消す、塗り = 選択 / 塗る / 消す、配置 = 選択 / 置く / 消す。**「消す」(塗り・配置)= ブラシの反転**(`TerrainBrushState.Invert` → `TerrainBrushToolMsg.invert` Field 22。ランタイムは押下時の Shift と排他的論理和 = Decima / UE の Inverse Value)。ブラシ設定に「反転」。道具の下に 1 行説明(`ToolHint`)、ショートカットはブラシ見出しのツールチップ。
   - 塗りモードに入ると熱図を自動でオン(自動で付けた分は出るときに戻す = Decima の Debug Paint)。
-  - モード固有の節: 形 = 生成・ベイク / 塗り = 属性の定義を開く導線(定義そのものはゲーム設定。§13.11)。
+  - モード固有の節: 形 = 生成・ベイク / 塗り = 属性の定義を開く導線(定義そのものは Project Settings。§13.11)。
 - (g'') **2026-09-30 ユーザー指摘の手直し**:
-  - 属性の定義(プロジェクト共通の表)はパネルから**ゲーム設定 › 地形の属性**へ移した。表そのものを**普通のプロジェクト設定**にした
+  - 属性の定義(プロジェクト共通の表)はパネルから **Project Settings ›「制作・cook」› 地形の属性**へ移した(`[SettingsUsage(Cook)]`。EditorSettings.md)。表そのものを**普通のプロジェクト設定**にした
     (`TerrainAttributeSettings` = `[SettingsFile(PerProject, FileName = "Terrain")]` + `ISettingsUIProvider` → `Config/Terrain.toml`。
     専用の JSON `Config/TerrainAttributes.json` は廃止・互換の読み込みもしない)。属性の `Id` は `IdText`(読み取り専用の行)として TOML に残る
     = 改名しても変わらない。通らない表は使わず直前の表のまま、理由はパネルに出る(`TerrainAttributes.LoadError`)。
-    ゲーム設定で保存されると `IConfigService.Saved` で窓口(`TerrainAttributes.Current`)が読み直す。パネルは「属性の定義…」ボタンだけ。
+    Project Settings で保存されると `IConfigService.Saved` で窓口(`TerrainAttributes.Current`)が読み直す。パネルは「属性の定義…」ボタンだけ。
   - ブラシのマスクは**テクスチャアセット**(`SoftAssetId<Texture2DAsset>`。ソース画素の R → u8。§13.13)。ファイル選択(PNG)はやめた。
   - **ブラシの道具はパネルが見えている間だけ**: パネルがタブの裏に回る / 閉じる(View が visual tree から外れる)と道具を「選択」へ戻す
     (`TerrainToolPanelViewModel.SetPanelShown`。ドッキングの付け替えで一瞬外れて戻るのは後回しの判定で無視)。戻しても道具は自動では戻らない。
@@ -651,7 +651,7 @@ PlacementLayer{
   `PlacementGraphCompiler.Compile(graph, table?)` が cook のたびに表でスロットへ解決(無い名前はコンパイルエラー = 黙って Paint0 に落とさない)。
   wire(PLRC / GPU)はスロット番号のまま = ランタイムは名前を知らない。ノードの層コンボ(`PlacementLayerChoice`)= 派生層 + 属性
   (Paint0..3 は出さない。Vector2 は .x / .y)。
-- **パネル**: 「属性」コンボ = 表の並び(`TerrainAttributeChoices`。Vector2 は 1 項目)。表の編集は**ゲーム設定 › 地形の属性**
+- **パネル**: 「属性」コンボ = 表の並び(`TerrainAttributeChoices`。Vector2 は 1 項目)。表の編集は **Project Settings › 地形の属性**
   (2026-09-30 にパネルから移した。編集のたび検証 → 保存、通らなければ赤字の案内)。熱図は先頭スロット。
 - **実機(2026-09-27・Sandbox に Density / Ecotope(Id) / Flow(Vector2 slot 2-3) の表を置いて)**: `Terrain.NextPaintAttribute` →
   「塗る: Ecotope (Id)」→ ドラッグ = 熱図で縁の硬い一様な帯(値 255)。「Flow」→ +X ドラッグ = Flow.x(slot 12)が帯全体で ~255、

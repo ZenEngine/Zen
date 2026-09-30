@@ -34,7 +34,7 @@
         <Border DockPanel.Dock="Bottom" Background="{DynamicResource ZenBgToolbarBrush}"
                 BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,1,0,0"
                 Padding="10,6">
-            <TextBlock Text="変更は閉じると UserEditor.toml に保存されます" FontSize="11"
+            <TextBlock Text="変更はすぐに保存されます(保存先 = 上の見出しのファイル)" FontSize="11"
                        Foreground="{DynamicResource ZenTextDimBrush}" VerticalAlignment="Center" />
         </Border>
 
@@ -46,7 +46,12 @@
                  BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,0,1,0">
             <ListBox.ItemTemplate>
                 <DataTemplate>
-                    <TextBlock Text="{Binding Title}" />
+                    <StackPanel>
+                        <!-- 使い道の見出し(Project Settings: ゲーム / 制作・cook)。まとまりの先頭のページにだけ出る。 -->
+                        <TextBlock Text="{Binding GroupHeader}" IsVisible="{Binding HasGroupHeader}" FontSize="11" FontWeight="Bold"
+                                   Foreground="{DynamicResource ZenTextDimBrush}" Margin="0,4,0,2" />
+                        <TextBlock Text="{Binding Title}" />
+                    </StackPanel>
                 </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>

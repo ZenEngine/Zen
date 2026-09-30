@@ -280,10 +280,11 @@ namespace ZenEditor.Terrain
     }
 
     /// <summary>
-    /// 属性表のプロジェクト設定(<c>&lt;Project&gt;/Config/Terrain.toml</c>。ほかのプロジェクト設定と同じ仕組み = ゲーム設定の
-    /// ウィンドウに「地形の属性」のページとして出る)。既定 = <see cref="TerrainAttributeTable.CreateDefault"/>。
+    /// 属性表のプロジェクト設定(<c>&lt;Project&gt;/Config/Terrain.toml</c>。ほかのプロジェクト設定と同じ仕組み = Project Settings の
+    /// 「制作・cook」の見出しに「地形の属性」のページとして出る)。既定 = <see cref="TerrainAttributeTable.CreateDefault"/>。
     /// </summary>
     [SettingsFile(SettingsFileType.PerProject, FileName = FileName)]
+    [SettingsUsage(SettingsUsage.Cook)] // cook が地形の Field の計画に使う(産物が変わる)。ゲームは読まない
     public sealed class TerrainAttributeSettings : ISettingsUIProvider
     {
         public const string FileName = "Terrain";

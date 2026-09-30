@@ -20,11 +20,14 @@ namespace ZenEditor.App.Views
     /// </summary>
     public partial class SettingsView : UserControl
     {
-        /// <summary>置き場ごとに 1 つ(エディタ設定とゲーム設定は別のウィンドウ)。</summary>
+        /// <summary>置き場ごとに 1 つ(Editor Preferences と Project Settings は別のウィンドウ)。</summary>
         private static string TabDedupeKeyOf(ZenEditor.Settings.SettingsScope scope) => "Settings." + scope;
 
-        private static string TitleOf(ZenEditor.Settings.SettingsScope scope) =>
-            scope == ZenEditor.Settings.SettingsScope.Game ? "Game Settings" : "Editor Settings";
+        internal static string TitleOf(ZenEditor.Settings.SettingsScope scope) =>
+            scope == ZenEditor.Settings.SettingsScope.Project ? "Project Settings" : "Editor Preferences";
+
+        // 開いている窓の VM(置き場ごと)。既に開いている窓へ「このページを選んで」を届けるため(閉じたら捨てる)。
+        private static readonly Dictionary<ZenEditor.Settings.SettingsScope, SettingsWindowViewModel> s_open = new();
 
         // ページごとの DetailPanel ビュー。切替時に作り直さず使い回す(スクロール位置等を保つ)。
         private readonly List<Control> _pageViews = new();
@@ -44,7 +47,8 @@ namespace ZenEditor.App.Views
         /// </param>
         public static void Open(ZenEditor.Settings.SettingsScope scope, IReadOnlyList<Type> pageTypes, IConfigService config,
             IUndoRedo? undo, IClipboardService? clipboard, ZenEditor.DetailPanel.IPropertyEditorRegistry editors,
-            Action? restartRuntime = null, Action? restartEditor = null, ZenEditor.Reflection.TypeRegistry? typeReferences = null)
+            Action? restartRuntime = null, Action? restartEditor = null, ZenEditor.Reflection.TypeRegistry? typeReferences = null,
+            Type? select = null)
         {
             string tabDedupeKey = TabDedupeKeyOf(scope);
             // メニュー項目クリック直後はメニューが閉じて元の窓が再アクティブ化されるため、
@@ -53,11 +57,25 @@ namespace ZenEditor.App.Views
             {
                 if (EditorTabWindow.TryActivateExisting(tabDedupeKey))
                 {
+                    // 既に開いている: 前に出したうえで、頼まれたページへ切り替える。
+                    if (select != null && s_open.TryGetValue(scope, out SettingsWindowViewModel? open) && !open.IsClosed)
+                    {
+                        open.SelectPage(select);
+                    }
                     return;
                 }
                 var view = new SettingsView();
                 var vm = new SettingsWindowViewModel(
-                    pageTypes, config, undo, clipboard, editors, restartRuntime, restartEditor, typeReferences, TitleOf(scope));
+                    pageTypes, config, undo, clipboard, editors, restartRuntime, restartEditor, typeReferences, TitleOf(scope), select);
+                s_open[scope] = vm;
+                // 閉じたら覚えておくのをやめる(閉じた VM / View / 編集セッションを静的な表から離す)。自分が覚えられているときだけ消す。
+                vm.Closed += () =>
+                {
+                    if (s_open.TryGetValue(scope, out SettingsWindowViewModel? current) && ReferenceEquals(current, vm))
+                    {
+                        s_open.Remove(scope);
+                    }
+                };
                 view.Attach(vm);
                 EditorTabWindow.Open(view, vm, tabDedupeKey);
             }, DispatcherPriority.Background);

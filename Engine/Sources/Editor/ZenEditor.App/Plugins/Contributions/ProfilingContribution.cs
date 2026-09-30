@@ -101,14 +101,14 @@ namespace ZenEditor.App.Plugins.Contributions
         }
 
         /// <summary>失敗はすべて「exe を指定すれば直る」ので、設定画面への導線を必ず付ける。</summary>
-        private void ShowSettingsError(string message)
+        internal void ShowSettingsError(string message)
         {
             _toasts.Show(new Toast
             {
                 Message = message,
                 Severity = ToastSeverity.Error,
                 LinkText = "設定を開く",
-                OnLinkClick = () => _commands.TryInvoke("Editor.Settings", new CommandContext()),
+                OnLinkClick = () => _commands.TryInvoke("Editor.Preferences", new CommandContext { Parameter = typeof(RuntimeSettings) }),
             });
         }
     }

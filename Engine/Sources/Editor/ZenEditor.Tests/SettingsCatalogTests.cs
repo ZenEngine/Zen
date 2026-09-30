@@ -55,12 +55,12 @@ namespace ZenEditor.Tests
         /// 実際のページも確かめる(ゲームの設定がエディタ設定に紛れ込まない・逆も)。
         /// </summary>
         [Fact]
-        public void Scope_SplitsEditorAndGameSettings_BySaveLocation()
+        public void Scope_SplitsEditorPreferencesAndProjectSettings_BySaveLocation()
         {
             Assert.Equal(SettingsScope.Editor, SettingsCatalog.ScopeOf(typeof(ShownPage)));
-            Assert.Equal(SettingsScope.Game, SettingsCatalog.ScopeOf(typeof(ProjectPage)));
+            Assert.Equal(SettingsScope.Project, SettingsCatalog.ScopeOf(typeof(ProjectPage)));
             var editorPages = SettingsCatalog.Discover(SettingsScope.Editor, typeof(SettingsCatalogTests).Assembly);
-            var gamePages = SettingsCatalog.Discover(SettingsScope.Game, typeof(SettingsCatalogTests).Assembly);
+            var gamePages = SettingsCatalog.Discover(SettingsScope.Project, typeof(SettingsCatalogTests).Assembly);
             Assert.Contains(typeof(ShownPage), editorPages);
             Assert.DoesNotContain(typeof(ProjectPage), editorPages);
             Assert.Contains(typeof(ProjectPage), gamePages);
@@ -72,7 +72,7 @@ namespace ZenEditor.Tests
                 typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly,
             };
             var realEditor = SettingsCatalog.Discover(SettingsScope.Editor, real);
-            var realGame = SettingsCatalog.Discover(SettingsScope.Game, real);
+            var realGame = SettingsCatalog.Discover(SettingsScope.Project, real);
             Assert.Contains(typeof(ZenEditor.App.Config.EditorGeneralConfig), realEditor);
             Assert.Contains(typeof(ZenEditor.App.Config.RuntimeSettings), realEditor); // 埋め込みランタイムの起動 = エディタ側の設定
             Assert.DoesNotContain(typeof(ZenEditor.ScriptData.GameProjectSettings), realEditor);

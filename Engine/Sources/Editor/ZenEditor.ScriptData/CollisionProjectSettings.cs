@@ -69,6 +69,7 @@ namespace ZenEditor.ScriptData
     /// プリセット名(空 = カスタム)+ 種別チャネル + 応答表(32 × 2bit)を持つ。
     /// </summary>
     [SettingsFile(SettingsFileType.PerProject, FileName = FileName)]
+    [SettingsUsage(SettingsUsage.Game)] // 配布するゲームの設定 = ProjectSettingsCook が焼く
     public sealed class CollisionProjectSettings : ISettingsUIProvider
     {
         public const string FileName = "Collision";
@@ -78,7 +79,6 @@ namespace ZenEditor.ScriptData
 
         public string SettingsTitle => "Collision";
 
-        public string? SettingsCategory => "Project";
 
         public int SettingsOrder => 31;
 

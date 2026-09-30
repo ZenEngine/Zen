@@ -135,22 +135,23 @@ namespace ZenEditor.App.Plugins.Contributions
                 ExternallyInvocable = true, // UI 点検を CLI から開けるように(zen command invoke Window.ThemeGallery)
                 Execute = _ => ThemeGalleryView.ShowSingleton(),
             });
-            // 設定は置き場ごとに別のウィンドウ(UE の Editor Preferences / Project Settings と同じ分け方):
-            // エディタ設定 = 個人・エディタ単位の好み / ゲーム設定 = プロジェクト単位(チームで共有・cook とランタイムが読む)。
+            // 設定は共有の範囲ごとに別のウィンドウ(Docs/Design/EditorSettings.md): Editor Preferences = 個人の設定 /
+            // Project Settings = プロジェクトで共有する設定(中は使い道 = ゲーム / 制作・cook の見出しで分かれる)。
             // 振り分けは保存先の種類(SettingsCatalog.ScopeOf)= ページごとに書き分けない。
+            // Parameter に設定クラスの型を渡すと、そのページを選んで開く(開いていれば切り替える)。
             _commands.Register(new CommandDescriptor
             {
-                Id = "Editor.Settings",
-                Title = "Editor Settings…",
+                Id = "Editor.Preferences",
+                Title = "Editor Preferences…",
                 Category = "Edit",
-                Execute = _ => OpenSettings(SettingsScope.Editor),
+                Execute = ctx => OpenSettings(SettingsScope.Editor, ctx.Parameter as Type),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Game.Settings",
-                Title = "Game Settings…",
+                Id = "Project.Settings",
+                Title = "Project Settings…",
                 Category = "Edit",
-                Execute = _ => OpenSettings(SettingsScope.Game),
+                Execute = ctx => OpenSettings(SettingsScope.Project, ctx.Parameter as Type),
             });
             _commands.Register(new CommandDescriptor
             {
@@ -221,8 +222,8 @@ namespace ZenEditor.App.Plugins.Contributions
                 .Add("Undo.Undo")
                 .Add("Undo.Redo")
                 .Section("Settings")
-                    .Add("Editor.Settings")
-                    .Add("Game.Settings");
+                    .Add("Editor.Preferences")
+                    .Add("Project.Settings");
 
             var windowMenu = _menus.Menu("MainMenu/Window").Label("Window");
             var panels = windowMenu.Section("Panels");
@@ -247,19 +248,19 @@ namespace ZenEditor.App.Plugins.Contributions
         /// 設定ウィンドウを開く(置き場ごとに 1 つ)。表示対象は ISettingsUIProvider 実装クラス([SettingsFile] の保存とは独立)。
         /// 全ページを左ナビに並べ、選択したページを PropertyGrid で編集する。
         /// </summary>
-        private void OpenSettings(SettingsScope scope)
+        private void OpenSettings(SettingsScope scope, Type? select = null)
         {
             var pages = SettingsCatalog.Discover(scope,
                 typeof(CoreShellContribution).Assembly,
-                typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly, // ゲーム設定(プロジェクト)
-                typeof(ZenEditor.Terrain.TerrainAttributeSettings).Assembly); // 地形の属性(プロジェクト。Config/Terrain.toml)
+                typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly, // Game / Collision(共有・ゲーム)
+                typeof(ZenEditor.Terrain.TerrainAttributeSettings).Assembly); // 地形の属性(共有・cook。Config/Terrain.toml)
             if (pages.Count > 0)
             {
                 // 再起動は既存コマンド経由(設定の読み直し + 起動引数の組み立ては ViewportContribution 側の単一経路)。
                 SettingsView.Open(scope, pages, _config, _undo, _clipboard, _propertyEditors,
                     () => _commands.TryInvoke("Viewport.Restart", new CommandContext { Source = "settings" }),
                     () => _commands.TryInvoke("Editor.Restart", new CommandContext { Source = "settings" }),
-                    _types);
+                    _types, select);
             }
         }
     }
