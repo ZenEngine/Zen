@@ -55,6 +55,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return ReflectionProbeComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizReflectionProbe.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::ReflectionProbeGizmo; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::SelectedOnly; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -108,6 +109,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return DecalComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizDecal.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::DecalGizmo; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::SelectedOnly; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -145,7 +147,8 @@ namespace zen
 		public:
 			const TypeInfo& TargetType() const override { return TerrainPatchComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizTerrainVolume.Get() != 0; }
-			DebugDrawCategory Category() const override { return DebugDrawCategory::SplineGizmo; }
+			DebugDrawCategory Category() const override { return DebugDrawCategory::TerrainVolumeGizmo; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform, const bool selected) const override
 			{
@@ -191,7 +194,9 @@ namespace zen
 						const Vector3f point{ transform.translation + axisX * (lx * hx * scaleFactor) + axisZ * (lz * hz * scaleFactor) };
 						if (i > 0)
 						{
-							DebugDraw::Line(previous, point, color, 0.0f, /*depthTest*/ false); // Entity の Y は地形の下/上どちらにもなる = 埋まっても見える
+							// 選択中は深度を無視(Entity の Y は地形の下/上どちらにもなる = 埋まっても見える)。
+							// 非選択は深度付き(全個体を出すので、地形越しに透けて画面を埋めない)。
+							DebugDraw::Line(previous, point, color, 0.0f, /*depthTest*/ !selected);
 						}
 						previous = point;
 					}
@@ -203,8 +208,8 @@ namespace zen
 				}
 				// 中心の十字(選択の目印)。
 				const float cross{ (std::min)(hx, hz) * 0.15f };
-				DebugDraw::Line(transform.translation - axisX * cross, transform.translation + axisX * cross, outer, 0.0f, false);
-				DebugDraw::Line(transform.translation - axisZ * cross, transform.translation + axisZ * cross, outer, 0.0f, false);
+				DebugDraw::Line(transform.translation - axisX * cross, transform.translation + axisX * cross, outer, 0.0f, !selected);
+				DebugDraw::Line(transform.translation - axisZ * cross, transform.translation + axisZ * cross, outer, 0.0f, !selected);
 			}
 		};
 
@@ -220,6 +225,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return PointLightComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizLight.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::LightGizmo; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::SelectedOnly; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -240,6 +246,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return SpotLightComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizLight.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::LightGizmo; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::SelectedOnly; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -285,6 +292,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return BoxColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::Collision; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -301,6 +309,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return SphereColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::Collision; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -317,6 +326,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return CapsuleColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::Collision; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -355,6 +365,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return MeshColliderComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizMeshCollision.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::Collision; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -408,6 +419,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return PlayerStartComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizPlayerStart.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::PlayerStartGizmo; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -444,7 +456,7 @@ namespace zen
 		// カメラを知るエディタ側(EditorRuntime の編集 visualizer = SplineEditVisualizer)が描く。
 		//------------------------------------------------------------------
 		static CVarInt GCVarVizSpline(u8"viz.Spline", 1,
-			u8"スプラインの曲線を表示(viz.Mode でゲート): 0=Off 1=On");
+			u8"スプラインの曲線を表示(全個体。向きの印は選択中だけ): 0=Off 1=On");
 
 		class SplineVisualizer final : public IComponentVisualizer
 		{
@@ -452,6 +464,7 @@ namespace zen
 			const TypeInfo& TargetType() const override { return SplineComponent::StaticTypeInfo(); }
 			bool IsEnabled() const override { return GCVarVizSpline.Get() != 0; }
 			DebugDrawCategory Category() const override { return DebugDrawCategory::SplineGizmo; }
+			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
 				const bool selected) const override
@@ -529,7 +542,11 @@ namespace zen
 
 	void RegisterEngineVisualizers(ResourceManager& resources)
 	{
-		WorldDebugVisualizer& registry{ WorldDebugVisualizer::Get() };
+		RegisterEngineVisualizers(WorldDebugVisualizer::Get(), resources);
+	}
+
+	void RegisterEngineVisualizers(WorldDebugVisualizer& registry, ResourceManager& resources)
+	{
 		registry.Register(std::make_unique<ReflectionProbeVisualizer>());
 		registry.Register(std::make_unique<DecalVisualizer>());
 		registry.Register(std::make_unique<TerrainPatchVisualizer>());

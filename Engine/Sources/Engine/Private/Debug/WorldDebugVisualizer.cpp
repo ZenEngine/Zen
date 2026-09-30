@@ -14,9 +14,10 @@
 
 namespace zen
 {
-	// 全体モード。1(選択中のみ)が既定 = 何も選んでいなければ画面はきれいなまま、選べばギズモが出る。
+	// 全体モード。1 が既定 = 各 visualizer の方針(置いた物の印は全個体・範囲は選択中だけ)。
+	// 2 = 方針を無視して全個体(プレイ中の world でも出す = デバッグ用)。
 	static CVarInt GCVarVisualizeMode(u8"viz.Mode", 1,
-		u8"コンポーネント可視化: 0=Off 1=選択中のみ 2=全部(型別トグルは viz.<名前>)");
+		u8"コンポーネント可視化: 0=Off 1=既定(印は全部・範囲は選択中のみ) 2=全部(プレイ中も)(型別トグルは viz.<名前>)");
 
 	WorldDebugVisualizer& WorldDebugVisualizer::Get() noexcept
 	{
@@ -44,25 +45,31 @@ namespace zen
 		}
 	}
 
-	void WorldDebugVisualizer::VisualizeWorld(World& world)
+	void WorldDebugVisualizer::VisualizeWorld(World& world, const ComponentVisualizeContext& context)
 	{
 		const int32_t mode{ GCVarVisualizeMode.Get() };
-		if (mode == 0 || _visualizers.empty())
+		const bool showAll{ mode == 2 };
+		if (mode == 0 || _visualizers.empty() || (!showAll && (context.playWorld || !_editorAttached)))
 		{
 			return;
 		}
 
-		// 有効な visualizer だけ先に絞る(CVar 読みをエンティティループの外へ。スクラッチは
+		// 有効な visualizer だけ先に絞る(CVar 読み・分類の照合をエンティティループの外へ。スクラッチは
 		// メンバ再利用 = フレーム毎のヒープ確保なし)。
 		_activeScratch.clear();
+		bool anyAllInstances{ false };
 		for (const std::unique_ptr<IComponentVisualizer>& visualizer : _visualizers)
 		{
-			if (visualizer->IsEnabled())
+			if (!visualizer->IsEnabled()
+				|| (context.shownCategories & DebugDrawCategoryBit(visualizer->Category())) == 0)
 			{
-				_activeScratch.push_back(visualizer.get());
+				continue;
 			}
+			_activeScratch.push_back(visualizer.get());
+			anyAllInstances = anyAllInstances || showAll
+				|| visualizer->Scope() == ComponentVisualizerScope::AllInstances;
 		}
-		if (_activeScratch.empty())
+		if (_activeScratch.empty() || (!anyAllInstances && _selected.empty()))
 		{
 			return;
 		}
@@ -73,7 +80,7 @@ namespace zen
 			const EntityHandle id{ kv.first };
 			const uint64_t raw{ static_cast<uint64_t>(id) };
 			const bool selected{ _selected.contains(raw) };
-			if (mode == 1 && !selected)
+			if (!anyAllInstances && !selected)
 			{
 				continue;
 			}
@@ -90,6 +97,10 @@ namespace zen
 			{
 				for (const IComponentVisualizer* visualizer : active)
 				{
+					if (!selected && !showAll && visualizer->Scope() == ComponentVisualizerScope::SelectedOnly)
+					{
+						continue;
+					}
 					if (!component.GetTypeInfo().IsChildOf(visualizer->TargetType()))
 					{
 						continue;

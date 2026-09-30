@@ -62,7 +62,8 @@ namespace ZenEditor.Tests
                     SearchPaletteItem item = vm.BuildShowFlagItems().Single(i => i.DisplayName == info.DisplayName);
                     Assert.Equal(category, item.Detail);
                     Assert.True(item.IsCheckable);
-                    Assert.True(item.GetIsChecked!()); // 既定は全部 ON
+                    // 既定はコリジョン以外 ON(全コライダーのワイヤは調べるときに出すもの)。
+                    Assert.Equal(info.Flag != ViewportShowFlags.Collision, item.GetIsChecked!());
                 }
             }
         }
@@ -145,13 +146,16 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void PaneShowFlags_DefaultToAllSoNothingIsSilentlyDisabled()
+        public void PaneShowFlags_DefaultMatchesMainViewportSoNothingIsSilentlyDisabled()
         {
             var service = new ViewportService();
+            // 既定 = コリジョン以外 ON(C++ ShowFlags::Default と同じ)。メインとペインで揃える。
+            Assert.Equal(ViewportShowFlags.All & ~ViewportShowFlags.Collision, ViewportShowFlags.Default);
+            Assert.Equal(ViewportShowFlags.Default, service.ShowFlags);
             foreach (ViewportService.SceneViewportPane pane in service.ScenePanes)
             {
                 // 既定が None だと wire の「0 = 未設定」解釈と噛み合わず、ペインだけ全機能 OFF に見える。
-                Assert.Equal(ViewportShowFlags.All, pane.ShowFlags);
+                Assert.Equal(ViewportShowFlags.Default, pane.ShowFlags);
             }
         }
 
@@ -163,14 +167,16 @@ namespace ZenEditor.Tests
 
             SearchPaletteItem collision = vm.BuildShowFlagItems().Single(i => i.DisplayName == "コリジョン");
             Assert.Equal("コンポーネント可視化", collision.Detail);
-            collision.SetIsChecked!(false);
-            Assert.False(service.IsShown(ViewportShowFlags.Collision));
+            Assert.False(collision.GetIsChecked!()); // 既定 OFF
+            collision.SetIsChecked!(true);
+            Assert.True(service.IsShown(ViewportShowFlags.Collision));
             // 同じグループの他のギズモは巻き込まない(型別に切れること)。
             Assert.True(service.IsShown(ViewportShowFlags.LightGizmos));
             Assert.True(service.IsShown(ViewportShowFlags.ReflectionProbeGizmos));
 
-            collision.SetIsChecked!(true);
-            Assert.True(service.IsShown(ViewportShowFlags.Collision));
+            collision.SetIsChecked!(false);
+            Assert.False(service.IsShown(ViewportShowFlags.Collision));
+            Assert.True(service.IsShown(ViewportShowFlags.LightGizmos));
         }
 
         [Fact]

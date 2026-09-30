@@ -39,10 +39,16 @@ namespace ZenEditor.App.Viewport
         PlayerStartGizmos = 1u << 13,
         /// <summary>スプラインの曲線と制御点・接線のハンドル。</summary>
         SplineGizmos = 1u << 14,
+        /// <summary>地形ボリュームの足跡の輪郭。</summary>
+        TerrainVolumeGizmos = 1u << 15,
 
         All = PostProcessing | Bloom | DepthOfField | MotionBlur | AntiAliasing
             | Ssao | Ssr | VolumetricFog | VolumetricClouds
-            | Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos | SplineGizmos,
+            | Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos | SplineGizmos
+            | TerrainVolumeGizmos,
+
+        /// <summary>新しいビューポートの既定 = コリジョン以外 ON(C++ <c>ShowFlags::Default</c>)。</summary>
+        Default = All & ~Collision,
     }
 
     /// <summary>ショーフラグ 1 件のメニュー定義(表示名 + コンソール名 + ビット)。</summary>
@@ -70,9 +76,9 @@ namespace ZenEditor.App.Viewport
         };
 
         /// <summary>
-        /// 「表示 ▾ ▸ コンポーネント可視化」に出す項目(配置ギズモ)。ランタイム側は
-        /// <c>viz.Mode</c>(0=Off / 1=選択中のみ / 2=全部)との AND なので、ここを立てても
-        /// 既定では**選択中のエンティティ**のぶんだけ出る。
+        /// 「表示 ▾ ▸ コンポーネント可視化」に出す項目(配置ギズモ)。どの個体のぶんを描くかは
+        /// ランタイムの visualizer ごとの方針: 置いた物の印(コリジョン・プレイヤー開始地点・スプライン・
+        /// 地形ボリューム)は全個体、範囲(ライト・プローブ・デカール)は選択中だけ。コリジョンは既定 OFF。
         /// </summary>
         public static readonly ViewportShowFlagInfo[] ComponentGizmos =
         {
@@ -82,6 +88,7 @@ namespace ZenEditor.App.Viewport
             new("デカールの範囲", "decalgizmo", ViewportShowFlags.DecalGizmos),
             new("プレイヤー開始地点", "playerstart", ViewportShowFlags.PlayerStartGizmos),
             new("スプライン", "spline", ViewportShowFlags.SplineGizmos),
+            new("地形ボリューム", "terrainvolume", ViewportShowFlags.TerrainVolumeGizmos),
         };
 
         /// <summary>

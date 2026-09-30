@@ -67,7 +67,13 @@ namespace zen
 		_applier = std::make_unique<SceneSyncWorldApplier>(_world, _resources, &_renderBinding);
 		RegisterMessageHandlers();
 
-		_pumpTick.BindLambda([this](const TickInfo&) { PumpMessages(); });
+		_pumpTick.BindLambda([this](const TickInfo&)
+		{
+			// 配置ギズモ(コンポーネント可視化)はエディタが繋がって編集しているときだけ出す。
+			WorldDebugVisualizer::Get().SetEditorAttached(
+				_link != nullptr && _link->IsConnected() && _link->ReceivesSceneFromEditor());
+			PumpMessages();
+		});
 		_pumpTick.SetGroup(TickGroup::FrameBegin);
 		_pumpTick.SetDebugName(u8"SceneSync.Pump");
 		_tickScheduler.Register(_pumpTick);
@@ -561,7 +567,7 @@ namespace zen
 			raw = _applier->ToNativeRaw(raw);
 		}
 		_renderBinding.SetSelectedEntities(Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
-		// コンポーネント可視化(viz.Mode=選択中のみ)の選択セットも同じ場所で差し替える。
+		// コンポーネント可視化(範囲の表示は選択中だけ)の選択セットも同じ場所で差し替える。
 		WorldDebugVisualizer::Get().SetSelectedEntities(
 			Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
 		ZEN_LOG(LogSceneSync, Info, u8"[Selection] エディタから選択セットを受信: {Count} 件",

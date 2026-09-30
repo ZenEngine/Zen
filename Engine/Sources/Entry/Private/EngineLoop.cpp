@@ -511,13 +511,14 @@ namespace zen
 			{ u8"decalgizmo", ShowFlags::DecalGizmos },
 			{ u8"playerstart", ShowFlags::PlayerStartGizmos },
 			{ u8"spline", ShowFlags::SplineGizmos },
+			{ u8"terrainvolume", ShowFlags::TerrainVolumeGizmos },
 		};
 		zen::ConsoleCommand g_cmdViewportShow{
 			u8"viewport.show",
 			u8"メインビューポートの描画機能を切替(per-view。r.* CVar とは AND)。"
 			u8" viewport.show <name> [0|1](省略でトグル) / viewport.show all [0|1] / 引数なしで一覧。"
 			u8" name = postprocess(bloom/dof/motionblur の親) bloom dof motionblur aa ssao ssr fog clouds"
-			u8" collision lightgizmo probegizmo decalgizmo playerstart spline(コンポーネント可視化。viz.Mode とは AND)",
+			u8" collision lightgizmo probegizmo decalgizmo playerstart spline terrainvolume(コンポーネント可視化。viz.Mode とは AND)",
 			[](Span<const StringView> args)
 			{
 				ViewportContext* context{ g_consoleViewports != nullptr
@@ -2232,7 +2233,24 @@ namespace zen
 				_worldContext.Active().Subsystems().Get<WorldRenderAttachment>() };
 			const DebugDrawChannelScope vizChannel{
 				activeRender != nullptr ? reinterpret_cast<uint64_t>(&activeRender->Scene()) : 0ull };
-			WorldDebugVisualizer::Get().VisualizeWorld(_worldContext.Active());
+			// 表示中の分類 = この world を描くビューのショーフラグの和(どのビューでも隠れている分類は発行しない)。
+			ComponentVisualizeContext vizContext{ .shownCategories = 0u, .playWorld = _worldContext.IsPlaying() };
+			for (const ViewportContext& context : _viewports)
+			{
+				if (activeRender == nullptr || context.Scene() != &activeRender->Scene())
+				{
+					continue;
+				}
+				for (uint32_t category{ 0 }; category < kDebugDrawCategoryCount; ++category)
+				{
+					const ShowFlags flag{ ShowFlagForDebugCategory(static_cast<DebugDrawCategory>(category)) };
+					if (flag == ShowFlags::None || context.Settings().IsShown(flag))
+					{
+						vizContext.shownCategories |= DebugDrawCategoryBit(static_cast<DebugDrawCategory>(category));
+					}
+				}
+			}
+			WorldDebugVisualizer::Get().VisualizeWorld(_worldContext.Active(), vizContext);
 		}
 
 		// ギズモの画面一定サイズ/ピック閾値をモニタDPIへ追従させる(ウィンドウを知るのはここ)。

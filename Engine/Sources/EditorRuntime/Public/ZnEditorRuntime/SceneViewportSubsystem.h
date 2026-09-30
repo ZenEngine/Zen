@@ -59,7 +59,7 @@ namespace zen
 			bool showEditorIcons{ false };
 			bool showViewAxes{ true };
 			uint8_t axisView{ 0 }; // 0=自由透視、1..6=Top/Bottom/Front/Back/Left/Right(正射影・軸固定)
-			ShowFlags showFlags{ ShowFlags::All }; // 描画機能のショーフラグ(ポストプロセス等)
+			ShowFlags showFlags{ ShowFlags::Default }; // 描画機能のショーフラグ(ポストプロセス等)
 		};
 
 		void ProcessRequests();            // FrameBegin: 受信済み ops の適用(Open/Close/Settings)

@@ -197,6 +197,13 @@ namespace zen
 		{
 			_state->window->Hide(); // 非可視=UiApplication の描画ループから外れる(Present しない)
 		}
+		// シーンの結び付けも外す(再表示すれば UpdateAndDraw が毎フレーム張り直す)。残すと、隠れたペインの
+		// ショーフラグが「この world を描くビュー」の和に数えられ、コンポーネント可視化の枝刈りが効かない
+		// (例: コリジョン ON のペインを閉じても全コライダーの線を積み続ける)。
+		if (ViewportContext* context{ _viewports.get(_state->viewportId) })
+		{
+			context->SetScene(nullptr);
+		}
 		if (_state->clientRegistered)
 		{
 			// 休眠: Update/ピック消費/フォーカスの対象から外す(フォーカスはメインへ戻る)。

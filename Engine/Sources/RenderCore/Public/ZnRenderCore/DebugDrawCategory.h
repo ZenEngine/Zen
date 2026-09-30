@@ -26,5 +26,10 @@ namespace zen
 		PlayerStartGizmo,
 		/** スプラインの曲線と制御点・接線のハンドル。 */
 		SplineGizmo,
+		/** 地形ボリューム(TerrainPatchComponent)の足跡の輪郭。 */
+		TerrainVolumeGizmo,
 	};
+
+	/** 分類の数(列挙の走査用。分類を足したら末尾の要素へ合わせる)。 */
+	inline constexpr uint32_t kDebugDrawCategoryCount{ static_cast<uint32_t>(DebugDrawCategory::TerrainVolumeGizmo) + 1 };
 }

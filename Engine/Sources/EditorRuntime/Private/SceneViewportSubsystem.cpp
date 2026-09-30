@@ -59,7 +59,7 @@ namespace zen
 				// showFlags == 0 は未設定(旧エディタ)= 既定の全部 ON。0 を「全部 OFF」と解釈すると
 				// ポストプロセスが黙って全滅するので、ここで既定へ倒すのが唯一の解釈点。
 				const ShowFlags showFlags{ msg.showFlags == 0
-					? ShowFlags::All : static_cast<ShowFlags>(msg.showFlags) };
+					? ShowFlags::Default : static_cast<ShowFlags>(msg.showFlags) };
 				_ops.push_back(Op{ .kind = Op::Kind::Settings, .sessionId = msg.sessionId,
 					.viewMode = msg.viewMode, .showGrid = msg.showGrid != 0,
 					.showEditorIcons = msg.showEditorIcons != 0, .showViewAxes = msg.showViewAxes != 0,

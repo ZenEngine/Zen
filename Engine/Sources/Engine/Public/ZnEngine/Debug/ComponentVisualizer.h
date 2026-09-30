@@ -15,12 +15,50 @@ namespace zen
 	struct WorldTransform;
 
 	/**
+	* visualizer がどの個体を描くか(`viz.Mode`=1 の既定動作での方針)。
+	*  - AllInstances: 選択に関係なく全個体(スプラインの曲線・プレイヤー開始地点・地形ボリュームの足跡・
+	*    ショーフラグで明示的に出したコリジョン)。**置いた物がどこにあるか**を示す印。
+	*  - SelectedOnly: 選択中の個体だけ(ライトの減衰範囲・プローブの影響境界・デカールの投影ボックス)。
+	*    **範囲**の表示で、全個体ぶん出すと画面が埋まる。
+	*/
+	enum class ComponentVisualizerScope : uint8_t
+	{
+		AllInstances,
+		SelectedOnly,
+	};
+
+	/** DebugDrawCategory 1 つぶんのビット(<see cref="ComponentVisualizeContext::shownCategories"/> 用)。 */
+	[[nodiscard]] constexpr uint32_t DebugDrawCategoryBit(const DebugDrawCategory category) noexcept
+	{
+		return 1u << static_cast<uint32_t>(category);
+	}
+
+	/**
+	* 1 フレームの可視化の入力(書き手 = フレーム駆動側)。
+	*/
+	struct ComponentVisualizeContext final
+	{
+		/**
+		* この world を描くビューのどれかで表示中の分類(DebugDrawCategoryBit の和)。どのビューでも
+		* 隠れている分類の visualizer は呼ばない(= 既定で非表示のコリジョンに全コライダーぶんの線を積まない)。
+		* 描く側(DebugDrawPass)もビューごとにショーフラグで絞るので、ここは発行量を減らすための枝刈り。
+		*/
+		uint32_t shownCategories{ ~0u };
+		/**
+		* プレイ中の world(PIE)。配置ギズモは編集の道具なので出さない(`viz.Mode`=2 のときだけ出す)。
+		* エディタの無いスタンドアロン起動は <see cref="WorldDebugVisualizer::SetEditorAttached"/> 側で落とす。
+		*/
+		bool playWorld{ false };
+	};
+
+	/**
 	* コンポーネント 1 型ぶんのデバッグ可視化(配置ギズモ)。component のプロパティと world transform
 	* だけを読み、DebugDraw::* へ線分を発行する(one-shot = 毎フレーム積み直し)。描画側の状態
 	* (GPU リソース等)には依存しない = Engine 層で完結する。
 	*
 	* 型別のトグルは各実装が自前の CVar(`viz.<名前>`)で持つ(<see cref="IsEnabled"/>)。
-	* 全体のモード(Off/選択中のみ/全部)は WorldDebugVisualizer 側の `viz.Mode` が握る。
+	* どの個体を描くか(全個体 / 選択中だけ)は各実装の <see cref="Scope"/>。全体のモード
+	* (Off / 既定 = 各 visualizer の方針 / 全部)は WorldDebugVisualizer 側の `viz.Mode` が握る。
 	*/
 	class ZNENGINE_API IComponentVisualizer
 	{
@@ -40,6 +78,9 @@ namespace zen
 		*/
 		[[nodiscard]] virtual DebugDrawCategory Category() const = 0;
 
+		/** どの個体を描くか(`viz.Mode`=1 のとき効く。2 = 全部は方針を無視して全個体)。 */
+		[[nodiscard]] virtual ComponentVisualizerScope Scope() const = 0;
+
 		virtual void Visualize(const EntityComponent& component, const WorldTransform& transform,
 			bool selected) const = 0;
 	};
@@ -52,7 +93,8 @@ namespace zen
 	* - 駆動: EngineLoop が毎フレーム <see cref="VisualizeWorld"/> を呼ぶ(描画フラッシュより前)。
 	*   発行は visualizer の <see cref="IComponentVisualizer::Category"/> のスコープで囲む
 	*   (= ビューポートのショーフラグで per-view に消せる)。
-	*   World を走査し、`viz.Mode`(0=Off / 1=選択中のみ / 2=全部)と型別トグルで絞って発行する。
+	*   World を走査し、`viz.Mode`(0=Off / 1=各 visualizer の方針(<see cref="IComponentVisualizer::Scope"/>)/
+	*   2=全個体)・型別トグル・表示中の分類(<see cref="ComponentVisualizeContext"/>)で絞って発行する。
 	* - 選択: エディタの選択セット(EntityHandle raw)を <see cref="SetSelectedEntities"/> で受ける
 	*   (SceneSync が binder への通知と同じ場所で push)。
 	*/
@@ -61,6 +103,8 @@ namespace zen
 	public:
 		[[nodiscard]] static WorldDebugVisualizer& Get() noexcept;
 
+		/** テスト用の独立インスタンス(本番はグローバルの <see cref="Get"/> だけを使う)。 */
+		WorldDebugVisualizer() = default;
 		WorldDebugVisualizer(const WorldDebugVisualizer&) = delete;
 		WorldDebugVisualizer& operator=(const WorldDebugVisualizer&) = delete;
 
@@ -69,15 +113,20 @@ namespace zen
 		/** エディタ選択セットの差し替え(raw 0 は無視)。 */
 		void SetSelectedEntities(Span<const uint64_t> entityRaws);
 
-		/** 毎フレーム 1 回(描画フラッシュ前)。viz.Mode=0 は即 return(走査コストなし)。 */
-		void VisualizeWorld(World& world);
+		/**
+		* この world を編集中のエディタが繋がっているか(書き手 = SceneSync。毎フレーム)。false のとき
+		* (スタンドアロン起動・エディタ未接続)は配置ギズモを出さない(`viz.Mode`=2 のときだけ出す)。
+		*/
+		void SetEditorAttached(const bool attached) noexcept { _editorAttached = attached; }
+
+		/** 毎フレーム 1 回(描画フラッシュ前)。viz.Mode=0 / 描く visualizer が無いときは即 return(走査コストなし)。 */
+		void VisualizeWorld(World& world, const ComponentVisualizeContext& context = {});
 
 	private:
-		WorldDebugVisualizer() = default;
-
 		std::vector<std::unique_ptr<IComponentVisualizer>> _visualizers{};
 		std::vector<const IComponentVisualizer*> _activeScratch{}; // VisualizeWorld のフレーム内スクラッチ(再利用)
 		std::unordered_set<uint64_t> _selected{};
+		bool _editorAttached{ false };
 	};
 
 	class ResourceManager;
@@ -88,4 +137,7 @@ namespace zen
 	* アセット実体を要する可視化はここから解決する(描画 binder と同じ規約)。
 	*/
 	ZNENGINE_API void RegisterEngineVisualizers(ResourceManager& resources);
+
+	/** 同上を指定の登録先へ(テストが独立インスタンスで本番の visualizer を検証するため)。 */
+	ZNENGINE_API void RegisterEngineVisualizers(WorldDebugVisualizer& registry, ResourceManager& resources);
 }

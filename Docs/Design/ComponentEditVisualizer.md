@@ -16,7 +16,7 @@ UE の `FComponentVisualizer` + `FComponentVisualizerManager` に当たる仕組
 
 **足すときに触るのは visualizer 1 クラスと登録 1 行だけ**。IPC・エディタ側のコード・Picking・Launcher は触らない。
 
-- 既存の `IComponentVisualizer`(Engine)は「表示だけ」(ゲーム中の `viz.*` でも出る)で、これとは別。編集はエディタのランタイム
+- 既存の `IComponentVisualizer`(Engine)は「表示だけ」(規則は `ComponentVisualizer.md`。ゲーム中は `viz.Mode=2` のときだけ出る)で、これとは別。編集はエディタのランタイム
   (EditorRuntime)にだけある。曲線などの常時の表示は前者、掴むためのハンドルは後者、と分ける。
 
 ## 2. インターフェイス(IComponentEditVisualizer)

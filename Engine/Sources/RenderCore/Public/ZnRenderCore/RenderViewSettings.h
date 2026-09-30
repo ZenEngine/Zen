@@ -109,10 +109,18 @@ namespace zen
 		PlayerStartGizmos = 1u << 13,
 		/** スプラインの曲線と制御点・接線のハンドル。 */
 		SplineGizmos = 1u << 14,
+		/** 地形ボリュームの足跡の輪郭。 */
+		TerrainVolumeGizmos = 1u << 15,
 
 		All = PostProcessing | Bloom | DepthOfField | MotionBlur | AntiAliasing
 			| Ssao | Ssr | VolumetricFog | VolumetricClouds
-			| Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos | SplineGizmos,
+			| Collision | LightGizmos | ReflectionProbeGizmos | DecalGizmos | PlayerStartGizmos | SplineGizmos
+			| TerrainVolumeGizmos,
+		/**
+		* 新しいビューポートの既定。コリジョンだけ落とす(全コライダーのワイヤは調べるときに出すもの)。
+		* 他の配置ギズモは既定で出す(どの個体を描くか = 全個体 / 選択中だけ、は visualizer ごとの方針)。
+		*/
+		Default = All & ~Collision,
 	};
 
 	[[nodiscard]] constexpr ShowFlags operator|(const ShowFlags a, const ShowFlags b) noexcept
@@ -153,6 +161,7 @@ namespace zen
 		case DebugDrawCategory::DecalGizmo: return ShowFlags::DecalGizmos;
 		case DebugDrawCategory::PlayerStartGizmo: return ShowFlags::PlayerStartGizmos;
 		case DebugDrawCategory::SplineGizmo: return ShowFlags::SplineGizmos;
+		case DebugDrawCategory::TerrainVolumeGizmo: return ShowFlags::TerrainVolumeGizmos;
 		case DebugDrawCategory::Default: break;
 		}
 		return ShowFlags::None;
@@ -178,10 +187,10 @@ namespace zen
 		*/
 		float screenFade{ 0.0f };
 		/**
-		* 描画機能のショーフラグ(既定 = 全部 ON)。各ノードは「グローバル CVar AND ここ」で判定する
+		* 描画機能のショーフラグ(既定 = コリジョン以外 ON = <see cref="ShowFlags::Default"/>)。各ノードは「グローバル CVar AND ここ」で判定する
 		* (<see cref="IsShown"/>)。サムネイル/プレビュー viewport が個別に軽くしたいときもここを落とす。
 		*/
-		ShowFlags showFlags{ ShowFlags::All };
+		ShowFlags showFlags{ ShowFlags::Default };
 		/**
 		* <see cref="showFlags"/> を実際に効かせるか。false = **中身を残したまま全機能 ON として扱う**。
 		*

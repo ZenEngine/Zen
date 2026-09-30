@@ -220,7 +220,7 @@ namespace ZenEditor.App.Viewport
         /// グリッドと同じ「UI 用の複製を 1 つ持ち、ランタイムへは常に明示値を送る」流儀。
         /// r.* の CVar とは AND なので、CVar でエンジン全体を切ってある機能はここを立てても出ない。
         /// </summary>
-        public ViewportShowFlags ShowFlags { get; private set; } = ViewportShowFlags.All;
+        public ViewportShowFlags ShowFlags { get; private set; } = ViewportShowFlags.Default;
 
         /// <summary>ショーフラグが変わったとき(メニューのチェック同期用)。</summary>
         public event System.Action? ShowFlagsChanged;
@@ -392,8 +392,8 @@ namespace ZenEditor.App.Viewport
             public bool ShowViewAxes { get; set; } = true;
             /// <summary>軸固定ビュー(0=自由透視、1..6=Top/Bottom/Front/Back/Left/Right=正射影)。</summary>
             public int AxisView { get; set; }
-            /// <summary>描画機能のショーフラグ(per-view。既定 = 全部 ON)。</summary>
-            public ViewportShowFlags ShowFlags { get; set; } = ViewportShowFlags.All;
+            /// <summary>描画機能のショーフラグ(per-view。既定 = コリジョン以外 ON)。</summary>
+            public ViewportShowFlags ShowFlags { get; set; } = ViewportShowFlags.Default;
         }
 
         /// <summary>追加ペイン(右上/左下/右下の 3 枚。sessionId=1..3 固定)。

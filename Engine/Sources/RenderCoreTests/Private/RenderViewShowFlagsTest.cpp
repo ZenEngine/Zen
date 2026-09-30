@@ -11,11 +11,17 @@ namespace zen::test
 {
 	namespace
 	{
-		TEST(RenderViewShowFlags, DefaultsShowEverything)
+		TEST(RenderViewShowFlags, DefaultsShowEverythingButCollision)
 		{
 			const RenderViewSettings settings{};
-			EXPECT_EQ(settings.showFlags, ShowFlags::All);
+			EXPECT_EQ(settings.showFlags, ShowFlags::Default);
+			EXPECT_EQ(ShowFlags::Default, ShowFlags::All & ~ShowFlags::Collision);
 			EXPECT_TRUE(settings.applyShowFlags);
+			// コリジョンのワイヤは調べるときに出すもの = 既定 OFF。他の配置ギズモは ON。
+			EXPECT_FALSE(settings.IsShown(ShowFlags::Collision));
+			EXPECT_TRUE(settings.IsShown(ShowFlags::SplineGizmos));
+			EXPECT_TRUE(settings.IsShown(ShowFlags::LightGizmos));
+			EXPECT_TRUE(settings.IsShown(ShowFlags::TerrainVolumeGizmos));
 			EXPECT_TRUE(settings.IsShown(ShowFlags::PostProcessing));
 			EXPECT_TRUE(settings.IsShown(ShowFlags::Bloom));
 			EXPECT_TRUE(settings.IsShown(ShowFlags::AntiAliasing));
@@ -129,12 +135,22 @@ namespace zen::test
 			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::PlayerStartGizmo),
 				ShowFlags::PlayerStartGizmos);
 			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::SplineGizmo), ShowFlags::SplineGizmos);
+			EXPECT_EQ(ShowFlagForDebugCategory(DebugDrawCategory::TerrainVolumeGizmo), ShowFlags::TerrainVolumeGizmos);
+			// 分類はすべて別のビットへ写る(Default 以外)= スプラインと地形ボリュームが同じスイッチにならない。
+			ShowFlags seen{ ShowFlags::None };
+			for (uint32_t category{ 1 }; category < kDebugDrawCategoryCount; ++category)
+			{
+				const ShowFlags flag{ ShowFlagForDebugCategory(static_cast<DebugDrawCategory>(category)) };
+				EXPECT_NE(flag, ShowFlags::None) << category;
+				EXPECT_FALSE(HasFlag(seen, flag)) << category;
+				seen |= flag;
+			}
 		}
 
 		TEST(RenderViewShowFlags, ComponentGizmosAreIndependentAndIgnoredInPlay)
 		{
 			RenderViewSettings settings{};
-			settings.showFlags &= ~ShowFlags::Collision;
+			settings.showFlags = ShowFlags::All & ~ShowFlags::Collision;
 			EXPECT_FALSE(settings.IsShown(ShowFlags::Collision));
 			// 他のギズモもポストプロセス親も巻き込まない(独立ビット)。
 			EXPECT_TRUE(settings.IsShown(ShowFlags::LightGizmos));
