@@ -137,7 +137,9 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 		" --cvars=`"$($cvars -join ',')`"" +
 		$(if ($setup.Count -gt 0) { " --exec-at=`"1:$($setup -join ';')`"" } else { '' }) +
 		" --screenshot-frame=$frame --screenshot-settle-frames=$settle --screenshot-max-wait=$maxWait" +
-		" --screenshot-name=$shotName --exit-frame=$($frame + $maxWait + 60)"
+		" --screenshot-name=$shotName --exit-frame=$($frame + $maxWait + 60)" +
+		$(if ($scenario.gpuValidation -eq $true) { ' --gpuvalidation' } else { '' }) # D3D12 の ERROR は無人実行で Check 失敗 = 撮影失敗
+	$timeoutSec = [int](Get-OrDefault $scenario.captureTimeoutSec $CaptureTimeoutSec) # GPU-based validation は遅い
 	$log = Join-Path $scenarioDir "$captureName$suffix.log"
 	[System.IO.File]::WriteAllText("$log.args", $arguments, $utf8NoBom)
 
@@ -156,10 +158,10 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 		else { $env:ZEN_CRASH_DUMP_DIR = $previousCrashDumpDir }
 	}
 	$null = $proc.Handle # 先にハンドルを掴まないと終了後の ExitCode が取れない(Start-Process の既知の罠)
-	if (-not $proc.WaitForExit($CaptureTimeoutSec * 1000))
+	if (-not $proc.WaitForExit($timeoutSec * 1000))
 	{
 		Start-Process -FilePath taskkill.exe -ArgumentList "/T /F /PID $($proc.Id)" -NoNewWindow -Wait | Out-Null
-		throw "撮影 $captureName$suffix がタイムアウト(${CaptureTimeoutSec}s)。ログ: $log"
+		throw "撮影 $captureName$suffix がタイムアウト(${timeoutSec}s)。ログ: $log"
 	}
 	if ($proc.ExitCode -lt 0 -or $proc.ExitCode -gt 0xFFFF)
 	{

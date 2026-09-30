@@ -171,9 +171,9 @@ namespace zen
 
 		// ---- 0) 外部キューブ → ソースキューブ(yaw/intensity 焼き込み)。生の放射輝度を直接引く消費者
 		//      (ReflectionProbe の空補完 / gi.bakevolume / パストレーサ)が背景・IBL と一致するように。 ----
+		const RGTextureHandle sourceCube{ graph.ImportTexture(u8"SkyLightSourceCubemap", _sourceCubemap,
+			_device.GetTextureDesc(_sourceCubemap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvCompute) };
 		{
-			const RGTextureHandle sourceCube{ graph.ImportTexture(u8"SkyLightSourceCubemap", _sourceCubemap,
-				_device.GetTextureDesc(_sourceCubemap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvCompute) };
 			struct TransformCopyPassData
 			{
 				RGTextureUAV outputCube{};
@@ -258,6 +258,33 @@ namespace zen
 					commandContext.Dispatch((mipSize + 7) / 8, (mipSize + 7) / 8, 6);
 				});
 		}
+		PublishForBindlessReads(graph, sourceCube, prefiltered, shBuffer);
+	}
+
+	void SkyLightFeature::PublishForBindlessReads(RenderGraph& graph, const RGTextureHandle sourceCube,
+		const RGTextureHandle prefiltered, const RGBufferHandle shBuffer)
+	{
+		// 焼いた結果はライティング・水面・キャプチャ等が**グラフに宣言せず** bindless SRV で読む(同じグラフの後続パスも)。
+		// import の終端状態への復帰はグラフ末尾(エピローグ)なので、そのままだと後続パスが UNORDERED_ACCESS レイアウトの
+		// まま読む(GPU-based validation の ERROR)。焼いた直後に「読むだけ」のパスを置き、ここで SRV へ遷移させる
+		// (同じグラフィックスキューの後続パスはこの遷移より後に実行される)。
+		struct PublishPassData
+		{
+			RGTextureSRV sourceCube{};
+			RGTextureSRV prefiltered{};
+			RGBufferReadAccess sh{};
+		};
+		constexpr rhi::PipelineAccess kExternalRead{ rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvCompute };
+		(void)graph.AddComputePass<PublishPassData>(
+			u8"SkyLightPublish",
+			[&](ComputePassBuilder& builder, PublishPassData& passData)
+			{
+				passData.sourceCube = builder.Read(graph.CreateSRV(sourceCube), kExternalRead);
+				passData.prefiltered = builder.Read(graph.CreateSRV(prefiltered), kExternalRead);
+				passData.sh = builder.Read(shBuffer, kExternalRead);
+				builder.SideEffect();
+			},
+			[](const RenderGraphRegistry&, const PublishPassData&, rhi::CommandContext&) {});
 	}
 
 	void SkyLightFeature::CaptureFromSkyView(RenderGraph& graph, RGTextureHandle skyViewLut,
@@ -360,7 +387,9 @@ namespace zen
 					commandContext.Dispatch((mipSize + 7) / 8, (mipSize + 7) / 8, 6);
 				});
 		}
+		PublishForBindlessReads(graph, sourceCube, prefiltered, shBuffer);
 	}
+
 	uint32_t SkyLightFeature::EnvBrdfLutSrv() const
 	{
 		return _envBrdfLut.IsValid() ? _device.GetSrvIndex(_envBrdfLut) : rhi::InvalidBindlessIndex;

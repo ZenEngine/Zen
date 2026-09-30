@@ -57,9 +57,11 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   同じフレームで書いて読むなら同じ RG ハンドルを使う。
 
 ## 4. Slang の規約
-- `DescriptorHandle<T>` は既定で wave 内一様とみなされる。**定数バッファ以外から来た index**(バッファから読んだ値・
-  スレッドごとの選択・PS の per-instance/per-primitive 属性・RT のヒット)は参照の直前に **`nonuniform(...)`** を付ける。
-  付け忘れは未定義動作(GPU-based validation の ERROR 1451)。
+- `DescriptorHandle<T>` は既定で wave 内一様とみなされる。**wave 内で値が変わりうる index**(画素・スレッドごとに選ぶ値、
+  画素ごとの位置で読んだバッファの値 = クラスタのライト/プローブ一覧・VisBuffer のインスタンス、PS の per-instance/per-primitive 属性、
+  RT のヒット)は参照の直前に **`nonuniform(...)`** を付ける。付け忘れは未定義動作(GPU-based validation の ERROR 1451)。
+  バッファから読んでも読む位置が一様なもの(固定スロット・描画単位のパラメータ・スレッドグループ = 1 メッシュレットの値)は一様。
+  描画を変えたら `.\Verify.ps1 -SkipTests -RenderChecks`(`gpu-validation` シナリオが GBV 付きで本番構成を描く)。
 - 共有の式は `ZnShaders/` の正典モジュール(`Core.Math` / `Core.Sampling` / `Core.Normal` / `Scene.ZenMaterial` …)に置き、
   ローカルに再定義しない(`PI` など)。静的サンプラの宣言は `ZenMaterial` の 1 か所だけ。
 

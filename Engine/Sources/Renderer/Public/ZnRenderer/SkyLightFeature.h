@@ -131,6 +131,10 @@ namespace zen
 		[[nodiscard]] uint32_t PrefilteredCubemapSrv() const;
 
 	private:
+		/** 焼いた結果を、同じグラフの後続パスが宣言なしの bindless で読める状態(SRV)へここで遷移させる。 */
+		void PublishForBindlessReads(RenderGraph& graph, RGTextureHandle sourceCube, RGTextureHandle prefiltered,
+			RGBufferHandle shBuffer);
+
 		rhi::Device& _device;
 
 		rhi::PipelineHandle _envBrdfPipeline{};

@@ -130,14 +130,26 @@
 検出力の確認(2026-09-30。`-ScenarioPath` でわざと壊したシナリオ): `forceTop` を `ForceTopMip=1` にすると `exact` が失敗
 (変化 7%)/ CVar 名の誤記は Entry の警告で失敗 / 存在しないプロジェクトは失敗。
 
-## 6. 採らないもの
+## 6. GPU-based validation のシナリオ(`gpu-validation.json`)
+
+`"gpuValidation": true` で Zen-Entry に `--gpuvalidation` を付ける。無人実行では D3D12 の ERROR が Check 失敗になるので、
+撮影が失敗 = シナリオ失敗。本番の既定構成(雲・フォグ・SSR・AA 等を切らない)と VisBuffer のデバッグビュー
+(テクセル密度・クラスタ LOD = 画素ごとのインスタンスを引く経路)を撮る。GBV は遅いので `captureTimeoutSec` を延ばす。
+比較は「デバッグビューが実際に切り替わった」の確認だけで、本題は撮影の成否。
+
+2026-09-30 にこのシナリオの元になった実行で見つけて直したもの: nonuniform の付け忘れ(シャドウ選択・反射プローブ・DebugView)/
+生成マテリアルが未解決テクスチャ欄の 0xFFFFFFFF を読む(MaterialDefaultTextures.md)/ 毎フレーム焼く SkyLight の IBL を
+同じグラフの後続パスが UAV レイアウトのまま bindless で読む。
+検出力: `SampleShadowPcf` の nonuniform を外すと ERROR 1451 で失敗することを確認(2026-09-30)。
+
+## 7. 採らないもの
 
 - **他エンジンの出力を正解にする比較**: トーンマップ・露出・シェーディングモデル・時間方向の処理が違うので画素は必ずずれ、
   合否にならない。見た目合わせの参考(人が並べて見る)に留める。
 - **GoogleTest の中で実アセットを組み立てる**: アセットの読み込み・マテリアル結線は RenderIntegration 層にあり、
   テストで同じ経路を組み直すと本番と別の経路を確かめることになる。
 
-## 7. 今後
+## 8. 今後
 
 - 承認済み Golden 画像の検査(`golden` 型)。更新は明示の指定かつ人の承認(差分画像を添える)。AI が Golden を撮り直して
   テストを通すことはしない(AGENTS.md)。
