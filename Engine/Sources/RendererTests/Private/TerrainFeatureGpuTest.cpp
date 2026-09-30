@@ -25,9 +25,11 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <ZenTesting/AnalyticHeightmaps.h>
+#include <cstring>
 
 // TerrainFeature を実 GPU で回し、頂点生成 CS の出力(16B パック頂点)を読み戻して
-// 解析ハイトマップ(Blender 出力・E:\analytic_heightmaps。真実 = 同梱 OBJ)と CPU 参照実装(TerrainMorph.h)に突き合わせる。
+// 解析ハイトマップ(式から生成。ZenTesting/AnalyticHeightmaps.h。正解 = 元の OBJ と同じ値)と CPU 参照実装(TerrainMorph.h)に突き合わせる。
 // - 近景(m=0): 位置 = OBJ の高さ、法線 = 高さ場の中央差分。
 // - モーフ帯: 高さ・法線 = TerrainMorph.h の参照実装(CS が規則を正しく鏡写ししていること)。
 namespace zen::test
@@ -39,7 +41,6 @@ namespace zen::test
 		constexpr uint32_t kQ{ kTerrainRenderQuadsPerNode };
 		constexpr float kSpacing{ 0.5f };
 		constexpr float kHeightScale{ 100.0f };
-		const char* const kDataDir{ "E:/analytic_heightmaps" };
 
 		struct Shape final
 		{
@@ -53,32 +54,25 @@ namespace zen::test
 			}
 		};
 
+		zen::test::analytic::Shape ShapeByName(const char* name)
+		{
+			for (const zen::test::analytic::Shape shape : zen::test::analytic::kAllShapes)
+			{
+				if (std::strcmp(zen::test::analytic::ShapeName(shape), name) == 0)
+				{
+					return shape;
+				}
+			}
+			ADD_FAILURE() << "未知の解析形状: " << name;
+			return zen::test::analytic::Shape::Plane;
+		}
+
+		/** 解析形状を式から作る(ZenTesting/AnalyticHeightmaps.h。r16 / 正解 = 元の OBJ と同じ値)。 */
 		bool LoadShape(const char* name, Shape& out)
 		{
-			const std::string base{ std::string{ kDataDir } + "/" + name + "_513" };
-			std::ifstream r16{ base + ".r16", std::ios::binary };
-			if (!r16) return false;
-			out.raw.resize(static_cast<size_t>(kW) * kW);
-			r16.read(reinterpret_cast<char*>(out.raw.data()), static_cast<std::streamsize>(out.raw.size() * 2));
-			if (!r16) return false;
-			std::ifstream obj{ base + ".obj" };
-			if (!obj) return false;
-			out.objHeights.assign(out.raw.size(), std::nanf(""));
-			size_t count{ 0 };
-			std::string line{};
-			while (std::getline(obj, line))
-			{
-				if (line.size() < 2 || line[0] != 'v' || line[1] != ' ') continue;
-				std::istringstream ss{ line.substr(2) };
-				float x{}, y{}, z{};
-				ss >> x >> y >> z;
-				const long col{ std::lround(x / kSpacing) };
-				const long row{ std::lround(z / kSpacing) };
-				if (col < 0 || row < 0 || col >= static_cast<long>(kW) || row >= static_cast<long>(kW)) return false;
-				out.objHeights[static_cast<size_t>(row) * kW + static_cast<size_t>(col)] = y;
-				++count;
-			}
-			return count == out.raw.size();
+			out.raw = zen::test::analytic::GenerateR16(ShapeByName(name));
+			out.objHeights = zen::test::analytic::ReferenceHeights(out.raw);
+			return true;
 		}
 
 		/** 2×2 セクタ・2 段(ルート lod1 + 子 4)の TerrainRenderView 用データ。 */
@@ -132,10 +126,6 @@ namespace zen::test
 		protected:
 			void SetUp() override
 			{
-				if (!std::filesystem::exists(std::string{ kDataDir } + "/saddle_513.r16"))
-				{
-					GTEST_SKIP() << kDataDir << " が無い";
-				}
 				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
@@ -285,7 +275,7 @@ namespace zen::test
 		};
 	}
 
-	TEST_F(TerrainFeatureGpuTest, NearCameraVerticesMatchBlenderReference)
+	TEST_F(TerrainFeatureGpuTest, NearCameraVerticesMatchAnalyticReference)
 	{
 		// 全 4 セクタが LOD0・m=0(scale 2: 分割 256m / モーフ開始 0.6×512=307m > 中心から最遠角 181m)。
 		for (const char* name : { "saddle", "sine", "pyramid", "step", "slope", "plane" })

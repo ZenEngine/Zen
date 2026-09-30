@@ -11,10 +11,12 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
+#include <ZenTesting/AnalyticHeightmaps.h>
+#include <cstring>
 
-// 解析ハイトマップ(Blender 出力・E:\analytic_heightmaps)で Jolt HeightFieldShape の結線
-// (WorldPhysicsAttachment::TryBindTerrain と同じ offset/scale・セクタ分割)を実データ検証する。
-// 真実 = 同梱 OBJ(対角 (x,z)→(x+1,z+1) の三角形補間)。データが無い環境では skip。
+// 解析ハイトマップ(式から生成。ZenTesting/AnalyticHeightmaps.h)で Jolt HeightFieldShape の結線
+// (WorldPhysicsAttachment::TryBindTerrain と同じ offset/scale・セクタ分割)を検証する。
+// 正解 = サンプル / 65535 × 100 の高さを対角 (x,z)→(x+1,z+1) で三角形補間したもの(元の OBJ と同じ値)。
 namespace zen::test
 {
 	namespace
@@ -24,7 +26,6 @@ namespace zen::test
 		constexpr uint32_t kQuads{ 256 };
 		constexpr float kSpacing{ 0.5f };
 		constexpr float kHeightScale{ 100.0f };
-		const char* const kDataDir{ "E:/analytic_heightmaps" };
 		const char* const kShapes[]{ "plane", "slope", "sine", "pyramid", "saddle", "step" };
 
 		struct Shape final
@@ -33,34 +34,26 @@ namespace zen::test
 			std::vector<float> objHeights{}; // OBJ の y
 		};
 
+		zen::test::analytic::Shape ShapeByName(const char* name)
+		{
+			for (const zen::test::analytic::Shape shape : zen::test::analytic::kAllShapes)
+			{
+				if (std::strcmp(zen::test::analytic::ShapeName(shape), name) == 0)
+				{
+					return shape;
+				}
+			}
+			ADD_FAILURE() << "未知の解析形状: " << name;
+			return zen::test::analytic::Shape::Plane;
+		}
+
+		/** 解析形状を式から作る(ZenTesting/AnalyticHeightmaps.h。物理へ渡す高さ / 正解 = 元の OBJ と同じ値)。 */
 		bool LoadShape(const char* name, Shape& out)
 		{
-			const std::string base{ std::string{ kDataDir } + "/" + name + "_513" };
-			std::ifstream r16{ base + ".r16", std::ios::binary };
-			if (!r16) return false;
-			std::vector<uint16_t> raw(static_cast<size_t>(kW) * kW);
-			r16.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size() * 2));
-			if (!r16) return false;
-			out.heights.resize(raw.size());
-			for (size_t i = 0; i < raw.size(); ++i) out.heights[i] = static_cast<float>(raw[i]) / 65535.0f * kHeightScale;
-			std::ifstream obj{ base + ".obj" };
-			if (!obj) return false;
-			out.objHeights.assign(raw.size(), std::nanf(""));
-			size_t count{ 0 };
-			std::string line{};
-			while (std::getline(obj, line))
-			{
-				if (line.size() < 2 || line[0] != 'v' || line[1] != ' ') continue;
-				std::istringstream ss{ line.substr(2) };
-				float x{}, y{}, z{};
-				ss >> x >> y >> z;
-				const long col{ std::lround(x / kSpacing) };
-				const long row{ std::lround(z / kSpacing) };
-				if (col < 0 || row < 0 || col >= static_cast<long>(kW) || row >= static_cast<long>(kW)) return false;
-				out.objHeights[static_cast<size_t>(row) * kW + static_cast<size_t>(col)] = y;
-				++count;
-			}
-			return count == raw.size();
+			const std::vector<uint16_t> samples{ zen::test::analytic::GenerateR16(ShapeByName(name)) };
+			out.heights = zen::test::analytic::ReferenceHeights(samples);
+			out.objHeights = out.heights; // 元の OBJ は r16 / 65535 × 100 を書いたもの = 同じ値
+			return true;
 		}
 
 		/** 対角 (x,z)→(x+1,z+1) の三角形補間(描画トポロジ・Jolt と同じ)。 */
@@ -90,9 +83,8 @@ namespace zen::test
 		}
 	}
 
-	TEST(PhysicsTerrainAnalytic, HeightFieldRaycastMatchesBlenderReference)
+	TEST(PhysicsTerrainAnalytic, HeightFieldRaycastMatchesAnalyticReference)
 	{
-		if (!std::filesystem::exists(std::string{ kDataDir } + "/saddle_513.r16")) GTEST_SKIP() << kDataDir << " が無い";
 		for (const char* name : kShapes)
 		{
 			Shape shape{};

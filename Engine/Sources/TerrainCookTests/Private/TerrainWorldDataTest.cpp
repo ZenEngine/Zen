@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
+#include <ZenTesting/AnalyticHeightmaps.h>
+#include <cstring>
 
 // WorldData 派生層(Slope/Curvature)の cook 純関数(ProceduralLandscape.md §4 L0)。
 // ゲート: 解析値一致 / セクタ境界一致 / 差分更新 == 全体更新(バイト一致)。
@@ -30,27 +32,33 @@ namespace
 		return f;
 	}
 
-	// 解析ハイトマップ(E:\analytic_heightmaps。無ければ skip)。
+	// 解析ハイトマップ(式から生成。ZenTesting/AnalyticHeightmaps.h)。
 	constexpr uint32_t kW{ 513 };
 	constexpr float kHeightScale{ 100.0f };
-	const char* const kDataDir{ "E:/analytic_heightmaps" };
+	zen::test::analytic::Shape ShapeByName(const char* name)
+	{
+		for (const zen::test::analytic::Shape shape : zen::test::analytic::kAllShapes)
+		{
+			if (std::strcmp(zen::test::analytic::ShapeName(shape), name) == 0)
+			{
+				return shape;
+			}
+		}
+		ADD_FAILURE() << "未知の解析形状: " << name;
+		return zen::test::analytic::Shape::Plane;
+	}
 
 	bool LoadR16Field(const char* name, std::vector<float>& out)
 	{
-		const std::string base{ std::string{ kDataDir } + "/" + name + "_513.r16" };
-		std::ifstream r16{ base, std::ios::binary };
-		if (!r16) return false;
-		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(r16)), std::istreambuf_iterator<char>());
-		if (bytes.size() != static_cast<size_t>(kW) * kW * 2) return false;
+		const std::vector<std::byte> bytes{ zen::test::analytic::ToR16Bytes(zen::test::analytic::GenerateR16(ShapeByName(name))) };
 		uint32_t w{}, h{};
 		std::vector<float> normalized{};
-		if (!DecodeTerrainHeightSource(Span<const std::byte>{ reinterpret_cast<const std::byte*>(bytes.data()), bytes.size() },
+		if (!DecodeTerrainHeightSource(Span<const std::byte>{ bytes.data(), bytes.size() },
 			TerrainSourceFormat::R16, kW, kW, w, h, normalized)) return false;
 		out.resize(normalized.size());
 		for (size_t i = 0; i < out.size(); ++i) out[i] = normalized[i] * kHeightScale;
 		return true;
 	}
-	bool HasData() { return std::filesystem::exists(std::string{ kDataDir } + "/saddle_513.r16"); }
 }
 
 TEST(TerrainWorldData, QuantizationRoundTrip)
@@ -223,7 +231,6 @@ TEST(TerrainWorldData, IncrementalUpdateMatchesFullRebuild)
 
 TEST(TerrainWorldData, AnalyticHeightmapsMatchFormulas)
 {
-	if (!HasData()) GTEST_SKIP() << kDataDir << " が無い";
 	// plane: h = 50 → 傾斜 0 / 曲率 0。
 	{
 		std::vector<float> f{};
