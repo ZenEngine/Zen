@@ -188,7 +188,27 @@ namespace ZenEditor.Controls
             }
             _finished = true;
             UnhookOutsidePress();
+            // Enter / Esc で閉じるとき、フォーカスを持ったまま非表示になるとフォーカスは null へ落ちる
+            // (Avalonia は可視でなくなった要素のフォーカスを外すだけで、どこへも戻さない)。すると次のキー
+            // (続けての F2 や矢印)は Window に届き、元のパネルのショートカットが効かない。
+            // 編集を始めた場所(祖先のフォーカス可能な要素 = 一覧のセル等)へ先に戻しておく。
+            if (IsFocused)
+            {
+                FocusNearestFocusableAncestor();
+            }
             RaiseEvent(new RoutedEventArgs(routedEvent));
+        }
+
+        private void FocusNearestFocusableAncestor()
+        {
+            for (Visual? v = this.GetVisualParent(); v != null; v = v.GetVisualParent())
+            {
+                if (v is InputElement { Focusable: true, IsEffectivelyVisible: true, IsEffectivelyEnabled: true } element)
+                {
+                    element.Focus();
+                    return;
+                }
+            }
         }
 
         private void FocusAndSelectAll()

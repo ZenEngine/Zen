@@ -25,9 +25,18 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         public abstract string DisplayName { get; set; }
 
-        /// <summary>現在の表示名をバッファに入れて編集状態に入る。</summary>
+        /// <summary>
+        /// 現在の表示名をバッファに入れて編集状態に入る。既に編集中なら入力中の文字は捨てず、編集欄を出し直す
+        /// (false → true = 編集欄がフォーカスを取り直す。編集欄が行の再利用などでフォーカスを失っていても F2 で戻れる)。
+        /// </summary>
         public void BeginRename()
         {
+            if (IsEditing)
+            {
+                IsEditing = false;
+                IsEditing = true;
+                return;
+            }
             EditingName = DisplayName;
             IsEditing = true;
         }

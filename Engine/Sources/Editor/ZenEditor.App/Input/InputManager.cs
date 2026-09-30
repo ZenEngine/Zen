@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
@@ -22,6 +23,9 @@ namespace ZenEditor.App.Input
         private readonly IContextKeyService _contextKeys;
         private readonly ISelectionService _selection;
         private readonly IClipboardService _clipboard;
+        private readonly Window _window;
+        // 直前にフォーカスを持っていたスコープ(パネル)。フォーカスが null へ落ちた後のキーの宛先(弱参照 = パネルを延命しない)。
+        private WeakReference<Control>? _lastScope;
 
         public InputManager(
             Window window,
@@ -36,6 +40,7 @@ namespace ZenEditor.App.Input
             _contextKeys = contextKeys;
             _selection = selection;
             _clipboard = clipboard;
+            _window = window;
 
             // フォーカスが移るたびに focusedPanel を更新（バブルで拾う）。
             window.AddHandler(InputElement.GotFocusEvent, OnGotFocus, RoutingStrategies.Bubble);
@@ -52,6 +57,27 @@ namespace ZenEditor.App.Input
         {
             string? scope = InputScope.ResolveFrom(e.Source as Visual);
             _contextKeys.Set(InputScope.FocusedPanelKey, scope);
+            Control? scopeControl = InputScope.ResolveControlFrom(e.Source as Visual);
+            _lastScope = scopeControl != null ? new WeakReference<Control>(scopeControl) : null;
+        }
+
+        /// <summary>
+        /// キーの宛先のスコープ。フォーカスが null(フォーカスしていた行が消えた / 編集欄が閉じた等でどこにも無い)なら、
+        /// キーは Window に届いてスコープが解決できない。このとき focusedPanel は直前のパネルのまま(GotFocus が来ない)なので、
+        /// そのパネルのスコープへ届ける(文脈キーと宛先を食い違わせない)。パネルが画面から外れている / 無効なら諦める。
+        /// </summary>
+        private Control? ResolveScope(Visual? source)
+        {
+            if (InputScope.ResolveControlFrom(source) is { } scope)
+            {
+                return scope;
+            }
+            if (_window.FocusManager?.GetFocusedElement() != null
+                || _lastScope == null || !_lastScope.TryGetTarget(out Control? last))
+            {
+                return null;
+            }
+            return last.IsEffectivelyVisible && last.IsEffectivelyEnabled && ReferenceEquals(last.GetVisualRoot(), _window) ? last : null;
         }
 
         private void OnKeyDown(object? sender, KeyEventArgs e)
@@ -72,7 +98,7 @@ namespace ZenEditor.App.Input
 
             // ビュー固有コマンド（Outliner.Rename 等）が対象ビューに届くよう、
             // フォーカススコープの DataContext を Source に載せる（右クリック経路と対称）。
-            Control? scope = InputScope.ResolveControlFrom(e.Source as Visual);
+            Control? scope = ResolveScope(e.Source as Visual);
 
             // 選択はフォーカス中パネルが自前で持つなら（コンテンツブラウザ等）それを使う。
             // 右クリックメニューと同じ ISelectionSource 経路に統一する（無ければモデル選択）。
