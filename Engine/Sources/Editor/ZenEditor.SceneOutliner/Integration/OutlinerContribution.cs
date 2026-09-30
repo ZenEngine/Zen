@@ -48,7 +48,8 @@ namespace ZenEditor.SceneOutliner.Integration
                 Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.SelectAll(),
             });
 
-            // フォルダ(エディタ専用の整理。Docs/Design/OutlinerFolders.md)。削除は Outliner.Delete が解散として扱う。
+            // フォルダ(エディタ専用の整理。Docs/Design/OutlinerFolders.md)。Outliner.Delete はフォルダを中身ごと消す。
+            // 中身を残してフォルダだけを外すのは Outliner.DissolveFolder。
             _commands.Register(new CommandDescriptor
             {
                 Id = "Outliner.NewFolder",
@@ -56,6 +57,22 @@ namespace ZenEditor.SceneOutliner.Integration
                 Category = "Outliner",
                 CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CanCreateFolder ?? false,
                 Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CreateFolder(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Outliner.NewFolderInside",
+                Title = "New Folder Inside",
+                Category = "Outliner",
+                CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CanCreateFolderInside ?? false,
+                Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CreateFolderInside(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Outliner.DissolveFolder",
+                Title = "Dissolve Folder",
+                Category = "Outliner",
+                CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CanDissolveSelectedFolders ?? false,
+                Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.DissolveSelectedFolders(),
             });
 
             _keymap.Add(new KeyBinding
@@ -119,7 +136,9 @@ namespace ZenEditor.SceneOutliner.Integration
                 .Add("Outliner.Rename")
                 .Add("Outliner.Delete");
             _menus.Menu(MenuIds.OutlinerContextMenu).Section("Folder").Title("Folder")
-                .Add("Outliner.NewFolder");
+                .Add("Outliner.NewFolder")
+                .Add("Outliner.NewFolderInside")
+                .Add("Outliner.DissolveFolder");
             _menus.Menu(MenuIds.OutlinerContextMenu).Section("Visibility").Title("Visibility")
                 .Add("Outliner.HideSelected")
                 .Add("Outliner.IsolateSelected")

@@ -115,6 +115,9 @@ namespace ZenEditor.Core.Assets
     /// ルート(明示フォルダ = <see cref="EntityAsset.Folders"/>・中身 = ルートのエンティティ)、それ以外はそのエンティティ
     /// (明示フォルダ = <see cref="Entity.ChildFolders"/>・中身 = その子)。
     /// </summary>
+    /// <summary>フォルダ 1 つ(持ち主 + パス。持ち主 = None ならレベルのルート)。</summary>
+    public readonly record struct FolderRef(EntityId Owner, string Path);
+
     public readonly record struct FolderScope(EntityId Owner, List<string> Explicit, IReadOnlyList<Entity> Members)
     {
         public static FolderScope Of(EntityAsset asset) => new(EntityId.None, asset.Folders, asset.Entities);

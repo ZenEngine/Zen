@@ -120,7 +120,7 @@ namespace ZenEditor.Tests
             Entity child = f.Create("Child", a.Id);
             int before = f.Undo.AppliedCount;
 
-            f.Source.CreateFolder("Props", new[] { a, child });
+            f.Source.CreateFolder(EntityId.None, "Props", new[] { a, child });
 
             Assert.Equal("Props", a.FolderPath);
             Assert.Equal(string.Empty, child.FolderPath); // 子は親の下のまま(transform の親子を変えない)
@@ -143,10 +143,10 @@ namespace ZenEditor.Tests
             var f = new Fixture();
             Entity lamp = f.Create("Lamp", folder: "Lights/Indoor");
             Entity sun = f.Create("Sun", folder: "Lights");
-            f.Source.CreateFolder("Lights/Empty", Array.Empty<Entity>());
-            f.Source.CreateFolder("Fx", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "Lights/Empty", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "Fx", Array.Empty<Entity>());
 
-            f.Source.MoveFolder("Lights", "Fx/Lighting");
+            f.Source.MoveFolder(EntityId.None, "Lights", "Fx/Lighting");
             Assert.Equal("Fx/Lighting/Indoor", lamp.FolderPath);
             Assert.Equal("Fx/Lighting", sun.FolderPath);
             Assert.Contains("Fx/Lighting/Empty", f.Level.Folders);
@@ -160,26 +160,26 @@ namespace ZenEditor.Tests
 
             // 自分の配下へは動かせない(何も起きない)。
             int count = f.Undo.AppliedCount;
-            f.Source.MoveFolder("Lights", "Lights/Indoor/X");
+            f.Source.MoveFolder(EntityId.None, "Lights", "Lights/Indoor/X");
             Assert.Equal(count, f.Undo.AppliedCount);
             Assert.Equal("Lights/Indoor", lamp.FolderPath);
 
             // 既存フォルダへの改名 = 合流。
-            f.Source.MoveFolder("Lights/Indoor", "Fx");
+            f.Source.MoveFolder(EntityId.None, "Lights/Indoor", "Fx");
             Assert.Equal("Fx", lamp.FolderPath);
         }
 
         [Fact]
-        public void DeleteFolders_DissolvesIntoParent_KeepsEntities_OneUndo()
+        public void DissolveFolders_IntoParent_KeepsEntities_OneUndo()
         {
             var f = new Fixture();
             Entity lamp = f.Create("Lamp", folder: "A/B/C");
             Entity b = f.Create("InB", folder: "A/B");
-            f.Source.CreateFolder("A/B/Empty", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "A/B/Empty", Array.Empty<Entity>());
             int before = f.Undo.AppliedCount;
 
             // 親と子を両方選んで消す: B → A へ、A → ルートへ。エンティティは残る。
-            f.Source.DeleteFolders(new[] { "A", "A/B" });
+            f.Source.DissolveFolders(new[] { new FolderRef(EntityId.None, "A"), new FolderRef(EntityId.None, "A/B") });
 
             Assert.Equal(2, f.Level.Entities.Count);
             Assert.Equal("C", lamp.FolderPath);
@@ -202,7 +202,7 @@ namespace ZenEditor.Tests
             Entity other = f.Create("Other");
             int before = f.Undo.AppliedCount;
 
-            f.Source.MoveToFolder(new[] { child }, "Props", rootIndex: 0);
+            f.Source.MoveToFolder(new[] { child }, EntityId.None, "Props", index: 0);
 
             Assert.Equal(new[] { child, parent, other }, f.Level.Entities);
             Assert.Empty(parent.Children);
@@ -256,7 +256,7 @@ namespace ZenEditor.Tests
             f.Create("Floor");
             f.Create("Sun", folder: "lights");
             f.Create("Crate", folder: "Props");
-            f.Source.CreateFolder("Empty", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "Empty", Array.Empty<Entity>());
             SceneOutlinerViewModel vm = NewOutliner(f);
 
             Assert.Equal(new[] { "Empty", "lights", "Props", "Floor" }, LevelRows(vm).Select(row => row.DisplayName));
@@ -297,8 +297,8 @@ namespace ZenEditor.Tests
             var f = new Fixture();
             Entity crate = f.Create("Crate");
             Entity floor = f.Create("Floor");
-            f.Source.CreateFolder("Props", Array.Empty<Entity>());
-            f.Source.CreateFolder("Lights", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "Props", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "Lights", Array.Empty<Entity>());
             SceneOutlinerViewModel vm = NewOutliner(f);
             FolderTreeItem props = Folder(LevelRows(vm), "Props");
             FolderTreeItem lights = Folder(LevelRows(vm), "Lights");
@@ -347,21 +347,22 @@ namespace ZenEditor.Tests
             Assert.False(lights.IsHiddenInHierarchy);
 
             // 空のフォルダは隠れている扱いにしない。
-            f.Source.CreateFolder("Empty", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "Empty", Array.Empty<Entity>());
             vm.Populate();
             Assert.False(Folder(LevelRows(vm), "Empty").IsHiddenInHierarchy);
         }
 
         [Fact]
-        public void DeleteSelected_Folder_DissolvesWithoutDeletingEntities()
+        public void DissolveSelectedFolders_KeepsEntities()
         {
             var f = new Fixture();
             Entity sun = f.Create("Sun", folder: "Lights");
             SceneOutlinerViewModel vm = NewOutliner(f);
             Select(vm, Folder(LevelRows(vm), "Lights"));
             Assert.Single(vm.SelectedItems);
+            Assert.True(vm.CanDissolveSelectedFolders);
 
-            vm.DeleteSelected();
+            vm.DissolveSelectedFolders();
 
             Assert.Single(f.Level.Entities);
             Assert.Equal(string.Empty, sun.FolderPath);
@@ -369,17 +370,216 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void DeleteSelected_Folder_DeletesItsContents_OneUndo()
+        {
+            var f = new Fixture();
+            Entity sun = f.Create("Sun", folder: "Lights");
+            Entity key = f.Create("Key", folder: "Lights/Indoor");
+            Entity keyChild = f.Create("KeyChild", key.Id);
+            Entity other = f.Create("Other");
+            f.Source.CreateFolder(EntityId.None, "Lights/Empty", Array.Empty<Entity>());
+            SceneOutlinerViewModel vm = NewOutliner(f);
+            Select(vm, Folder(LevelRows(vm), "Lights"));
+            int before = f.Undo.AppliedCount;
+
+            vm.DeleteSelected();
+
+            // 中のエンティティ(サブフォルダの中も・子孫も)とフォルダが消え、外は残る。1 操作 = 1 Undo。
+            Assert.Equal(new[] { other }, f.Level.Entities);
+            Assert.Empty(EntityFolders.All(f.Level));
+            Assert.Equal(before + 1, f.Undo.AppliedCount);
+
+            f.Undo.Undo();
+            Assert.Equal(new[] { "Sun", "Key", "Other" }, f.Level.Entities.Select(e => e.Name));
+            Assert.Equal(new[] { keyChild }, key.Children);
+            Assert.Equal("Lights/Indoor", key.FolderPath);
+            Assert.Contains("Lights/Empty", f.Level.Folders);
+        }
+
+        [Fact]
         public void CreateFolder_UnderSelectedFolder_WithUniqueName()
         {
             var f = new Fixture();
-            f.Source.CreateFolder("Props", Array.Empty<Entity>());
-            f.Source.CreateFolder("Props/NewFolder", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "Props", Array.Empty<Entity>());
+            f.Source.CreateFolder(EntityId.None, "Props/NewFolder", Array.Empty<Entity>());
             SceneOutlinerViewModel vm = NewOutliner(f);
             Select(vm, Folder(LevelRows(vm), "Props"));
 
             vm.CreateFolder();
 
             Assert.Contains("Props/NewFolder1", f.Level.Folders);
+        }
+
+        // ===== v2: エンティティの下のフォルダ(持ち主 = エンティティ)=====
+
+        [Fact]
+        public void EntityFolders_GroupChildren_AndRoundTripThroughSave()
+        {
+            var f = new Fixture();
+            Entity house = f.Create("House");
+            Entity door = f.Create("Door", house.Id);
+            Entity window = f.Create("Window", house.Id);
+            f.Source.MoveToFolder(new[] { door }, house.Id, "Parts", index: -1);
+            f.Source.CreateFolder(house.Id, "Empty", Array.Empty<Entity>());
+            Assert.Equal(house.Children, new[] { door, window }); // transform の親子は変わらない
+            Assert.Equal("Parts", door.FolderPath);
+
+            // 行: House の下 = フォルダ(名前順)→ フォルダに入っていない子。同じ名前でもレベルのフォルダとは別物。
+            f.Source.CreateFolder(EntityId.None, "Parts", Array.Empty<Entity>());
+            SceneOutlinerViewModel vm = NewOutliner(f);
+            EntityTreeItemViewModel houseRow = LevelRows(vm).OfType<EntityTreeItemViewModel>().Single();
+            Assert.Equal(new[] { "Empty", "Parts", "Window" }, houseRow.Children.Select(row => row.DisplayName));
+            FolderTreeItem parts = Folder(houseRow.Children, "Parts");
+            Assert.Equal(house.Id, parts.FolderOwner);
+            Assert.Same(door, ((EntityTreeItemViewModel)Assert.Single(parts.Children)).Entity);
+            Assert.NotSame(parts, Folder(LevelRows(vm), "Parts"));
+
+            // 保存 → 読み込み: 子の所属と空フォルダが戻る。
+            f.Level.BindSchema(MockSchemaProvider.Build());
+            f.Doc.Session.PrepareForSave();
+            byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(f.Level);
+            var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
+            LevelPersistence.Hydrate(loaded, new EntityFactory(MockSchemaProvider.Build()));
+            Entity reopenedHouse = loaded.Entities.Single(e => e.Name == "House");
+            Assert.Equal("Parts", reopenedHouse.Children.Single(e => e.Name == "Door").FolderPath);
+            Assert.Equal(new[] { "Empty" }, reopenedHouse.ChildFolders);
+        }
+
+        [Fact]
+        public void CreateFolder_WithChildrenSelected_MakesItUnderTheirParent_AndInsideCommand()
+        {
+            var f = new Fixture();
+            Entity house = f.Create("House");
+            Entity door = f.Create("Door", house.Id);
+            Entity window = f.Create("Window", house.Id);
+            SceneOutlinerViewModel vm = NewOutliner(f);
+            EntityTreeItemViewModel houseRow = LevelRows(vm).OfType<EntityTreeItemViewModel>().Single();
+            Select(vm, houseRow.Children.ToArray());
+
+            vm.CreateFolder();
+
+            // 全部が同じ親の子 = その親の中に作り、選んだものを入れる。
+            string folder = Assert.Single(house.ChildFolders);
+            Assert.Equal(folder, door.FolderPath);
+            Assert.Equal(folder, window.FolderPath);
+            Assert.Empty(f.Level.Folders);
+
+            // 「New Folder Inside」: エンティティ行 1 つを選び、その中に空のフォルダ。
+            vm.Populate();
+            Select(vm, LevelRows(vm).OfType<EntityTreeItemViewModel>().Single());
+            Assert.True(vm.CanCreateFolderInside);
+            vm.CreateFolderInside();
+            Assert.Equal(2, house.ChildFolders.Count);
+        }
+
+        [Fact]
+        public void CreateFolder_Twice_OnAChildMovedIntoAFolder_StaysUnderItsParent()
+        {
+            var f = new Fixture();
+            Entity house = f.Create("House");
+            Entity door = f.Create("Door", house.Id);
+            SceneOutlinerViewModel vm = NewOutliner(f);
+            EntityTreeItemViewModel HouseRow() => LevelRows(vm).OfType<EntityTreeItemViewModel>().Single();
+            Select(vm, HouseRow().Children.OfType<EntityTreeItemViewModel>().Single());
+            vm.CreateFolder();
+            string first = Assert.Single(house.ChildFolders);
+            Assert.Equal(first, door.FolderPath);
+
+            // 表示を更新 → フォルダの中へ移った Door を選んでもう一度(親リンクが消えていると持ち主をレベルと取り違える)。
+            vm.Populate();
+            EntityTreeItemViewModel doorRow = Folder(HouseRow().Children, first).Children.OfType<EntityTreeItemViewModel>().Single();
+            Select(vm, doorRow);
+            vm.CreateFolder();
+
+            Assert.Empty(f.Level.Folders);
+            Assert.Equal(2, house.ChildFolders.Count);
+            Assert.StartsWith(first + "/", door.FolderPath);
+        }
+
+        [Fact]
+        public void Drop_ParentTogetherWithItsFolder_MovesTheParent()
+        {
+            var f = new Fixture();
+            Entity house = f.Create("House");
+            Entity shed = f.Create("Shed");
+            Entity door = f.Create("Door", house.Id);
+            f.Source.MoveToFolder(new[] { door }, house.Id, "Parts", index: -1);
+            SceneOutlinerViewModel vm = NewOutliner(f);
+            EntityTreeItemViewModel houseRow = LevelRows(vm).OfType<EntityTreeItemViewModel>().Single(r => r.Entity == house);
+            EntityTreeItemViewModel shedRow = LevelRows(vm).OfType<EntityTreeItemViewModel>().Single(r => r.Entity == shed);
+            FolderTreeItem parts = Folder(houseRow.Children, "Parts");
+
+            // House と、その中のフォルダ Parts を一緒に選んで Shed の中へ: Parts は House ごと動く(単独の移動として拒否しない)。
+            var dragged = new AbstractSceneOutlinerTreeItem[] { houseRow, parts };
+            Assert.True(vm.CanDrop(dragged, shedRow, TreeDataGridRowDropPosition.Inside));
+            vm.PerformDrop(dragged, shedRow, TreeDataGridRowDropPosition.Inside);
+            Assert.Equal(new[] { house }, shed.Children);
+            Assert.Equal("Parts", door.FolderPath); // House の中のフォルダはそのまま
+        }
+
+        [Fact]
+        public void Reparent_ClearsTheFolder_UndoRestoresIt()
+        {
+            var f = new Fixture();
+            Entity house = f.Create("House");
+            Entity shed = f.Create("Shed");
+            Entity door = f.Create("Door", house.Id);
+            f.Source.MoveToFolder(new[] { door }, house.Id, "Parts", index: -1);
+
+            f.Doc.ApplyLocalChange(new ReparentEntity(door.Id, shed.Id, 0));
+            Assert.Equal(string.Empty, door.FolderPath); // 古い持ち主のパスを持ち込まない
+
+            f.Undo.Undo();
+            Assert.Equal(new[] { door }, house.Children);
+            Assert.Equal("Parts", door.FolderPath);
+        }
+
+        [Fact]
+        public void Drop_EntityIntoAnotherEntitysFolder_Reparents_FolderStaysWithinItsOwner()
+        {
+            var f = new Fixture();
+            Entity house = f.Create("House");
+            Entity crate = f.Create("Crate", folder: "Props");
+            f.Source.CreateFolder(house.Id, "Parts", Array.Empty<Entity>());
+            SceneOutlinerViewModel vm = NewOutliner(f);
+            EntityTreeItemViewModel houseRow = LevelRows(vm).OfType<EntityTreeItemViewModel>().Single(r => r.Entity == house);
+            FolderTreeItem parts = Folder(houseRow.Children, "Parts");
+            FolderTreeItem props = Folder(LevelRows(vm), "Props");
+            EntityTreeItemViewModel crateRow = props.Children.OfType<EntityTreeItemViewModel>().Single();
+
+            // フォルダは持ち主をまたげない。
+            Assert.False(vm.CanDrop(new[] { props }, parts, TreeDataGridRowDropPosition.Inside));
+
+            int before = f.Undo.AppliedCount;
+            vm.PerformDrop(new[] { crateRow }, parts, TreeDataGridRowDropPosition.Inside);
+            Assert.Equal(new[] { crate }, house.Children);        // House の子になり
+            Assert.Equal("Parts", crate.FolderPath);              // House の Parts に入る
+            Assert.Equal(before + 1, f.Undo.AppliedCount);         // 1 ドロップ = 1 Undo
+
+            f.Undo.Undo();
+            Assert.Contains(crate, f.Level.Entities);
+            Assert.Equal("Props", crate.FolderPath);
+        }
+
+        [Fact]
+        public void DeleteSelected_EntityFolder_DeletesItsChildren()
+        {
+            var f = new Fixture();
+            Entity house = f.Create("House");
+            Entity door = f.Create("Door", house.Id);
+            Entity window = f.Create("Window", house.Id);
+            f.Source.MoveToFolder(new[] { door }, house.Id, "Parts", index: -1);
+            SceneOutlinerViewModel vm = NewOutliner(f);
+            EntityTreeItemViewModel houseRow = LevelRows(vm).OfType<EntityTreeItemViewModel>().Single();
+            Select(vm, Folder(houseRow.Children, "Parts"));
+
+            vm.DeleteSelected();
+
+            Assert.Equal(new[] { window }, house.Children);
+            Assert.Empty(house.ChildFolders);
+            f.Undo.Undo();
+            Assert.Equal(new[] { door, window }, house.Children);
+            Assert.Equal("Parts", door.FolderPath);
         }
     }
 }

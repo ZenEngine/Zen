@@ -15,11 +15,18 @@ namespace ZenEditor.SceneOutliner.ViewModels
         private readonly SceneOutlinerViewModel _owner;
         private string _path;
 
-        internal FolderTreeItem(SceneOutlinerViewModel owner, string path)
+        internal FolderTreeItem(SceneOutlinerViewModel owner, EntityId folderOwner, string path)
         {
             _owner = owner;
+            FolderOwner = folderOwner;
             _path = path;
         }
+
+        /// <summary>フォルダの持ち主(None = レベルのルート / それ以外 = そのエンティティの子を整理するフォルダ)。</summary>
+        public EntityId FolderOwner { get; }
+
+        /// <summary>持ち主 + パス(モデルのフォルダの識別)。</summary>
+        public FolderRef Ref => new(FolderOwner, _path);
 
         /// <summary>フォルダのパス(<c>/</c> 区切り)。改名/移動のとき VM が付け替える(ノードを据え置いて展開状態を保つ)。</summary>
         public string Path

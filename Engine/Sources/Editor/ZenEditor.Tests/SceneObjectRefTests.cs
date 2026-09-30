@@ -1096,6 +1096,54 @@ namespace ZenEditor.Tests
             Assert.Empty(level.Entities);
         }
 
+        // ===== フォルダ v2: Prefab の配置の中身(Docs/Design/OutlinerFolders.md §2)=====
+
+        [Fact]
+        public void PlacementContents_Folders_SurviveSave_AndTemplateUpdatesReachUnchangedItems()
+        {
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var source = new FakeSource();
+            var prefabId = new AssetId(1, 0);
+            source.Add(prefabId, MakeTemplate(factory));
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(registry);
+            var prefabs = new PrefabLevelExtension(source, factory);
+            var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { prefabs });
+            Entity root = prefabs.Instantiate(doc, prefabId, EntityId.None, 0)!;
+            Entity door = root.Children[1];
+
+            // 配置の中身を整理: Door を Root の "Parts" へ、Root に空フォルダ "Empty"、インスタンス側で追加した個体も "Parts" へ。
+            doc.ApplyLocalChange(new SetEntityFolder(door.Id, "Parts"));
+            doc.ApplyLocalChange(new AddEntityFolder(root.Id, "Empty"));
+            EntityId addedId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(addedId, root.Id, 2, "Added"));
+            doc.ApplyLocalChange(new SetEntityFolder(addedId, "Parts"));
+
+            // 保存 → 読み込み: 派生個体の所属(項目ごとの上書き)・空フォルダ・追加個体の所属が戻る。
+            doc.Session.PrepareForSave();
+            byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
+            var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
+            LevelPersistence.Hydrate(loaded, factory);
+            var reopenedPrefabs = new PrefabLevelExtension(source, factory);
+            var reopened = new EntityDocument(loaded, new UndoRedoHistory(), new[] { reopenedPrefabs });
+            Entity reopenedRoot = Assert.Single(loaded.Entities);
+            Assert.Equal("Parts", reopenedRoot.Children.Single(e => e.Name == "Door").FolderPath);
+            Assert.Equal("Parts", reopenedRoot.Children.Single(e => e.Name == "Added").FolderPath);
+            Assert.Equal(string.Empty, reopenedRoot.Children.Single(e => e.Name == "Switch").FolderPath);
+            Assert.Equal(new[] { "Empty" }, reopenedRoot.ChildFolders);
+
+            // テンプレート側で Switch と Door をフォルダへ入れて保存 → 伝播: 変えていない Switch には届き、上書きした Door は保つ。
+            PrefabAsset updated = MakeTemplate(factory);
+            updated.Entities[0].Children[0].FolderPath = "Controls";
+            updated.Entities[0].Children[1].FolderPath = "Openings";
+            source.Add(prefabId, updated);
+            reopenedPrefabs.Propagate(reopened, prefabId);
+            Assert.Equal("Controls", reopenedRoot.Children.Single(e => e.Name == "Switch").FolderPath);
+            Assert.Equal("Parts", reopenedRoot.Children.Single(e => e.Name == "Door").FolderPath);
+            Assert.Equal(new[] { "Empty" }, reopenedRoot.ChildFolders);
+        }
+
         private static int CountUndoSteps(UndoRedoHistory undo)
         {
             // 戻せる回数を数える(数えた分はやり直して元へ戻す)。
