@@ -1,6 +1,7 @@
 using ZenEditor.Core.Serialization;
 using System;
 using System.Collections.Generic;
+using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.Core.Assets
 {
@@ -49,5 +50,24 @@ namespace ZenEditor.Core.Assets
         /// グローバル Delete)はすべてそこを通し、個別に DeleteEntity を組み立てない。
         /// </summary>
         IReadOnlyList<ISceneChange>? DeleteChanges(EntityDocument document, Entity entity) => null;
+
+        /// <summary>
+        /// この個体を「複製する」ことの意味を拡張が決めるなら、その結果(1 操作ぶんの変更列 + 複製側のルート)。
+        /// 関与しなければ null(派生でない個体は <see cref="EntityDuplication"/> が木を写す)。例: Prefab の配置ルートは
+        /// 配置の記録を新しいインスタンスとして写して実体化する(派生個体の木だけを写すと保存されない個体ができる)。
+        /// 複製側は <paramref name="parent"/> の <paramref name="index"/> 番目に挿す。変更列はまだ適用しない
+        /// (呼び出し側が他の複製とまとめて 1 Undo で適用する)。呼び出しは <see cref="EntityDocument.DuplicateFor"/>。
+        /// </summary>
+        DuplicatedSubtree? Duplicate(EntityDocument document, Entity entity, EntityId parent, int index) => null;
     }
+
+    /// <summary>
+    /// 拡張が作った複製(<see cref="IEntityDocumentExtension.Duplicate"/>)。<see cref="Pairs"/> / <see cref="ComponentPairs"/> =
+    /// 原本の個体 → 複製側の個体(部分木の全個体。オブジェクト参照の付け替え表を作るのに使う)。コンポーネントは並び順では
+    /// なく拡張が同一性で対にする(再実体化で並びが原本と変わり得る)。
+    /// </summary>
+    public sealed record DuplicatedSubtree(
+        IReadOnlyList<ISceneChange> Changes, Entity Root,
+        IReadOnlyList<(Entity Source, Entity Clone)> Pairs,
+        IReadOnlyList<(ComponentInstance Source, ComponentInstance Clone)> ComponentPairs);
 }

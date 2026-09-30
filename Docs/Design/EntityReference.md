@@ -28,7 +28,7 @@
 | Prefab の伝播は**レベルを dirty にしない**(保存内容 = 参照 + 疎な上書きは不変) | `EntityDocument.ApplyDerivedChanges`(`EntityDocument.cs:281`): Undo に積まない / dirty にしない / Changed は出す。→ 「個体ごとの対応表をレベルに保存する」方式は、テンプレートに要素を 1 つ足すだけで配置先の全レベルの保存内容を変えるので採れない |
 | 派生エンティティのセッション id は**ドキュメントの allocator から採る** | `PrefabLevelExtension.Merge`: `Materialize(instance, document.AllocateEntityId, document.AllocateComponentId, …)`。永続 id と派生 id が同じ番号空間・同じカウンタ |
 | 採番経路は 1 本ではない | `EntityDocument.ScanMax`(現存最大から再開)/ `LevelPersistence.Hydrate` の移行(`MaxComponentId` + 1。`LevelPersistence.cs:103`)/ `NextInstanceId`(`Instances.Max + 1`)/ `EntityCloner`(1 から振り直し)/ cook・diff 用の使い捨て連番 |
-| **未実装**: シーン上の Entity 複製 / コピー&ペースト / 配置済みインスタンスの複製 | `EntityCloner` の利用箇所は Prefab 化の 1 か所のみ |
+| **未実装**: コピー&ペースト(シーン上の複製と配置済みインスタンスの複製は実装済み = §4・下の実装記録) | — |
 
 ## 2. 型
 
@@ -409,9 +409,18 @@ C++:
   - **Prefab 化を修正**(`PrefabConversion`。`EntityToPrefabDropHandler` はアセットの書き出しだけ): 集合の中 → テンプレートの
     スコープ / 集合の外へ → テンプレートでは外し、インスタンスの上書きとして戻す / 集合の外から → インスタンスの中の個体へ
     付け替え。削除・インスタンス化・付け替えは `Undo.BeginScope` で **1 つの Undo 単位**(以前は別々)
-  - **複製を実装**(`EntityDuplication` + コマンド `Scene.DuplicateSelection` = Ctrl+D): 複製側の値だけ付け替え、外への参照は
-    そのまま、外から原本への参照は原本のまま。1 操作 = 1 Undo。**派生個体は複製しない**(所有者はインスタンスの記録。
-    飛ばした数を返してログに出す)
+  - **複製を実装**(`EntityDuplication` + コマンド `Scene.Duplicate` = Ctrl+D): 複製側の値だけ付け替え、外への参照は
+    そのまま、外から原本への参照は原本のまま。1 操作 = 1 Undo(複製側の選択も同じ Undo)。
+  - **配置済み Prefab インスタンスの複製を実装**(2026-09-30。`IEntityDocumentExtension.Duplicate` →
+    `PrefabLevelExtension.Duplicate`): 配置の記録を現状から取り直し(`CaptureInstance`)、新しい InstanceId で写して実体化する。
+    上書きの記録も写す・インスタンス側で追加した個体の永続 id は振り直す・フォルダは原本と同じ。直置きの個体の下にある配置も、
+    配置の中の個体の下に置いた別の配置も一緒に複製する(原本の並び順の位置へ)。参照の付け替えは原本 ↔ 複製の個体の対
+    (派生個体はテンプレート上の宛先、追加した個体は id の振り直し表。**並び順では対にしない** = 伝播で原本のコンポーネントの
+    並びが変わっていても取り違えない)を `SceneObjectRemap` に載せ、`EntityDuplication` が複製側の全個体へまとめて掛ける(一緒に複製した直置きの
+    個体からインスタンスの中への参照も複製側どうしで繋がる)。インスタンスの**中の**個体だけを選んだ場合は見送り、数をログに出す。
+    テスト = `SceneObjectRefTests.Duplicate_PrefabInstanceRoot_*` / `Duplicate_PlainParentCarriesItsPrefabInstance_*`。
+    **未対応**: 複製の時点で宛先がテンプレートから消えている(保持だけされている)上書きの記録の中の参照値は付け替えない
+    (型が引けないので値を読めない)。テンプレートに宛先が戻ると、複製側のその値は原本側の個体を指す
 - テスト: `PrefabInstanceTests` に P1 の 3 件・`SceneObjectRefTests` に Prefab 化 1 件(3 方向 + 保存・再読み込み + Undo 1 回 = V6)と
   複製 2 件。C# 1076 PASS(既知の 10 件失敗は無関係)/ UI 184 PASS
 
@@ -572,8 +581,7 @@ C++:
     物理のコライダーを同じ Entity に複数付けたときの合成(複合形状)は未対応
 
 **未実装(次の段)**:
-(a) **Prefab インスタンスの複製**(拡張側の操作: 記録を新しい InstanceId で写し、上書きの中の参照を付け替える)と、
-コピー&ペースト・Unpack・Apply。付け替えは `SceneObjectRemap` に乗せる。
+(a) コピー&ペースト・Unpack・Apply(Prefab インスタンスの複製は実装済み)。付け替えは `SceneObjectRemap` に乗せる。
 (b) ネストしたインスタンスの中で「インスタンス側に追加した個体」は identity を逆算できない(派生マーカが無い)ので、
 参照先として選べない / cook で引けない。レベル直下のインスタンスへの追加は引ける。
 (c) Prefab エディタの窓は `IEntityDocumentExtension` を載せていない(ネストが展開されない)ので、ネストの中は候補に出ない。

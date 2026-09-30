@@ -31,6 +31,7 @@ namespace ZenEditor.Core.Assets
                 Id = allocateEntityId(),
                 TypeLabel = source.TypeLabel,
                 FolderPath = source.FolderPath,
+                Visible = source.Visible, // 永続の可視フラグ(保存される状態 = 複製も引き継ぐ)
             };
             foreach (ComponentInstance component in source.Components)
             {

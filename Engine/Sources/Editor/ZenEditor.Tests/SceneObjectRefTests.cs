@@ -591,7 +591,121 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Duplicate_SkipsDerivedEntities()
+        public void Duplicate_PrefabInstanceRoot_CopiesThePlacementAsANewInstance()
+        {
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var source = new FakeSource();
+            var prefabId = new AssetId(1, 0);
+            source.Add(prefabId, MakeTemplate(factory));
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(registry);
+            var prefabs = new PrefabLevelExtension(source, factory);
+            var undo = new UndoRedoHistory();
+            var doc = new EntityDocument(level, undo, new[] { prefabs });
+
+            Entity original = prefabs.Instantiate(doc, prefabId, EntityId.None, 0)!;
+            Assert.NotNull(original);
+            doc.ApplyLocalChange(new SetEntityFolder(original.Id, "Props"));
+            // 原本への上書き(保存前の編集): Door を開け、Switch の _anchor(テンプレートでは Door)を**同じインスタンスの** Root へ向ける。
+            Entity originalDoor = original.Children[1];
+            ComponentInstance doorComponent = originalDoor.Components.Single();
+            var openValues = (StructValue)doorComponent.Values.Clone();
+            openValues.Fields["_open"] = new ScalarValue(true);
+            doc.ApplyLocalChange(new SetComponentValuesChange(originalDoor.Id, doorComponent, openValues));
+            ComponentInstance switchComponent = original.Children[0].Components.Single();
+            var anchorValues = (StructValue)switchComponent.Values.Clone();
+            anchorValues.Fields["_anchor"] = new ScalarValue(SceneObjectIdentity.Of(original).ToString());
+            doc.ApplyLocalChange(new SetComponentValuesChange(original.Children[0].Id, switchComponent, anchorValues));
+            // テンプレートと同じ値へ戻した明示の上書き(記録が真実 = 値が同じでも上書きのまま)。
+            var templateOthers = (StructValue)switchComponent.Values.Clone();
+            var changedOthers = (StructValue)switchComponent.Values.Clone();
+            changedOthers.Fields["_others"] = new ArrayValue();
+            doc.ApplyLocalChange(new SetComponentValuesChange(original.Children[0].Id, switchComponent, changedOthers));
+            doc.ApplyLocalChange(new SetComponentValuesChange(original.Children[0].Id, switchComponent, templateOthers));
+            var switchLink = (PrefabLink)switchComponent.DerivedFrom!;
+            // インスタンス側で追加したコンポーネント(Root に Switch をもう 1 つ)。直置きの Lamp が指す。
+            ComponentInstance addedComponent = factory.CreateComponent("SwitchComponent")!;
+            addedComponent.Id = doc.AllocateComponentId();
+            doc.ApplyLocalChange(new AddComponentChange(original.Id, addedComponent));
+            // 直置きの Lamp がインスタンスの Door を指す。Lamp とインスタンスを**一緒に**複製すると、複製側どうしで繋がる。
+            EntityId lampId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(lampId, EntityId.None, 1, "Lamp"));
+            ComponentInstance lampComponent = factory.CreateComponent("SwitchComponent")!;
+            lampComponent.Id = doc.AllocateComponentId();
+            lampComponent.Values.Fields["_door"] = new ScalarValue(SceneObjectIdentity.Of(doorComponent).ToString());
+            var lampTargets = new ArrayValue();
+            lampTargets.Items.Add(new ScalarValue(SceneObjectIdentity.Of(addedComponent).ToString()));
+            lampComponent.Values.Fields["_others"] = lampTargets;
+            doc.ApplyLocalChange(new AddComponentChange(lampId, lampComponent));
+
+            int stepsBefore = CountUndoSteps(undo);
+            EntityDuplication.Result result = EntityDuplication.Duplicate(doc, new[] { original, doc.GetEntity(lampId) }, registry);
+            Assert.Equal(2, result.Duplicates.Count);
+            Entity copy = result.Duplicates[0];
+            Entity lampCopy = result.Duplicates[1];
+            Assert.Equal(0, result.SkippedDerived);
+            Assert.Equal(new[] { "Root", "Root", "Lamp", "Lamp" }, level.Entities.Select(e => e.Name));
+
+            // 新しいインスタンスとして元の直後に並ぶ(記録が 2 つ・InstanceId は別・フォルダは原本と同じ)。
+            Assert.Equal(2, prefabs.Instances(doc).Count);
+            var copyLink = Assert.IsType<PrefabLink>(copy.DerivedFrom);
+            Assert.NotEqual(((PrefabLink)original.DerivedFrom!).InstanceId, copyLink.InstanceId);
+            Assert.Same(copy, level.Entities[1]);
+            Assert.Equal("Props", copy.FolderPath);
+            Assert.Equal(new[] { "Switch", "Door" }, copy.Children.Select(e => e.Name));
+
+            // 上書きは原本の今の状態のまま。参照は複製側の中を指す(テンプレート由来も上書きも)。原本は変わらない。
+            var index = new SceneObjectIndex(doc);
+            Entity copyDoor = copy.Children[1];
+            Assert.True(IsOpen(copyDoor.Components.Single()));
+            ComponentInstance copySwitch = copy.Children[0].Components.Single();
+            Assert.Same(copyDoor.Components.Single(), index.Resolve(SceneObjectRef.Parse(RefOf(copySwitch, "_door"))).Component);
+            Assert.Same(copy, index.Resolve(SceneObjectRef.Parse(RefOf(copySwitch, "_anchor"))).Entity);
+            Assert.Same(original, index.Resolve(SceneObjectRef.Parse(RefOf(switchComponent, "_anchor"))).Entity);
+            // 明示の上書きの記録も写る(値がテンプレートと同じでも)。
+            Assert.True(prefabs.IsOverridden(doc, switchLink, "_others"));
+            Assert.True(prefabs.IsOverridden(doc, (PrefabLink)copySwitch.DerivedFrom!, "_others"));
+            // 追加したコンポーネントは新しい id で複製され、一緒に複製した Lamp の参照は複製側の追加コンポーネントを指す。
+            ComponentInstance copiedAdded = copy.Components.Single(c => c.DerivedFrom == null);
+            Assert.NotEqual(addedComponent.Id, copiedAdded.Id);
+            string copiedLampTarget = ((ScalarValue)((ArrayValue)lampCopy.Components.Single().Values.Field("_others")!).Items[0]).AsString();
+            Assert.Same(copiedAdded, index.Resolve(SceneObjectRef.Parse(copiedLampTarget)).Component);
+            Assert.Same(copyDoor.Components.Single(),
+                index.Resolve(SceneObjectRef.Parse(RefOf(lampCopy.Components.Single(), "_door"))).Component);
+            Assert.Same(doorComponent, index.Resolve(SceneObjectRef.Parse(RefOf(lampComponent, "_door"))).Component);
+
+            // 保存 → 再読み込み: 2 つの配置がそれぞれの上書きを持って戻る。
+            doc.Session.PrepareForSave();
+            byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
+            var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
+            LevelPersistence.Hydrate(loaded, factory);
+            var reopenedPrefabs = new PrefabLevelExtension(source, factory);
+            var reopened = new EntityDocument(loaded, new UndoRedoHistory(), new[] { reopenedPrefabs });
+            Assert.Equal(2, reopenedPrefabs.Instances(reopened).Count);
+            List<Entity> roots = loaded.Entities.Where(e => e.DerivedFrom is PrefabLink).ToList();
+            Assert.Equal(2, roots.Count);
+            var reopenedIndex = new SceneObjectIndex(reopened);
+            foreach (Entity root in roots)
+            {
+                Assert.True(IsOpen(root.Children[1].Components.Single()));
+                Assert.Equal("Props", root.FolderPath);
+                Assert.Same(root,
+                    reopenedIndex.Resolve(SceneObjectRef.Parse(RefOf(root.Children[0].Components.Single(), "_anchor"))).Entity);
+            }
+
+            // 1 操作 = 1 Undo(配置の記録も一緒に戻る)。
+            undo.Undo();
+            Assert.Equal(stepsBefore, CountUndoSteps(undo));
+            Assert.Single(prefabs.Instances(doc));
+            Assert.Equal(new[] { "Root", "Lamp" }, level.Entities.Select(e => e.Name));
+            undo.Redo(); // やり直しで配置の記録も戻る
+            Assert.Equal(2, prefabs.Instances(doc).Count);
+            Assert.Equal(new[] { "Root", "Root", "Lamp", "Lamp" }, level.Entities.Select(e => e.Name));
+        }
+
+        [Fact]
+        public void Duplicate_PlainParentCarriesItsPrefabInstance_AndSkipsPartsOfAnInstance()
         {
             TypeRegistry registry = BuildSchema();
             var factory = new EntityFactory(registry);
@@ -603,22 +717,105 @@ namespace ZenEditor.Tests
             var prefabs = new PrefabLevelExtension(source, factory);
             var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { prefabs });
 
+            // Holder ─ [Before, <インスタンス>, After]
             EntityId holderId = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(holderId, EntityId.None, 0, "Holder"));
-            Entity? instanceRoot = prefabs.Instantiate(doc, prefabId, holderId, 0); // 直置きの個体の下に Prefab インスタンス
+            EntityId beforeId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(beforeId, holderId, 0, "Before"));
+            Entity? instanceRoot = prefabs.Instantiate(doc, prefabId, holderId, 1);
             Assert.NotNull(instanceRoot);
+            EntityId afterId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(afterId, holderId, 2, "After"));
 
-            // インスタンスのルートそのもの: 複製しない(所有者はインスタンスの記録であって木ではない)。
-            EntityDuplication.Result direct = EntityDuplication.Duplicate(doc, new[] { instanceRoot! }, registry);
-            Assert.Empty(direct.Duplicates);
-            Assert.Equal(1, direct.SkippedDerived);
-
-            // 直置きの個体: 自分は複製されるが、下にぶら下がる派生個体は飛ばす(保存されない個体を作らない)。
+            // 直置きの親を複製すると、下の Prefab 配置も新しいインスタンスとして同じ位置に付いてくる。
             EntityDuplication.Result holder = EntityDuplication.Duplicate(doc, new[] { doc.GetEntity(holderId) }, registry);
             Entity copy = Assert.Single(holder.Duplicates);
-            Assert.Empty(copy.Children);
-            Assert.Equal(1, holder.SkippedDerived);
-            Assert.Single(prefabs.Instances(doc)); // インスタンスの記録は増えていない
+            Assert.Equal(0, holder.SkippedDerived);
+            Assert.Equal(new[] { "Before", "Root", "After" }, copy.Children.Select(e => e.Name));
+            Assert.IsType<PrefabLink>(copy.Children[1].DerivedFrom);
+            Assert.Equal(2, prefabs.Instances(doc).Count);
+
+            // 配置の中に置いた**別の配置**も、配置を複製すると一緒に付いてくる(並びも原本どおり)。
+            //   Root ─ [B(別の配置), X(追加), Switch, Door, H(追加) ─ [C(別の配置)]]
+            Entity? placedB = prefabs.Instantiate(doc, prefabId, instanceRoot!.Id, 0);
+            Assert.NotNull(placedB);
+            EntityId xId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(xId, instanceRoot.Id, 1, "X"));
+            EntityId hId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(hId, instanceRoot.Id, 4, "H"));
+            Entity? placedC = prefabs.Instantiate(doc, prefabId, hId, 0);
+            Assert.NotNull(placedC);
+            Assert.Equal(new[] { "Root", "X", "Switch", "Door", "H" }, instanceRoot.Children.Select(e => e.Name));
+            Assert.Equal(4, prefabs.Instances(doc).Count);
+
+            EntityDuplication.Result carried = EntityDuplication.Duplicate(doc, new[] { instanceRoot }, registry);
+            Entity carriedCopy = Assert.Single(carried.Duplicates);
+            Assert.Equal(new[] { "Root", "X", "Switch", "Door", "H" }, carriedCopy.Children.Select(e => e.Name));
+            ulong copyInstance = ((PrefabLink)carriedCopy.DerivedFrom!).InstanceId;
+            var carriedB = Assert.IsType<PrefabLink>(carriedCopy.Children[0].DerivedFrom);
+            Assert.NotEqual(((PrefabLink)placedB!.DerivedFrom!).InstanceId, carriedB.InstanceId);
+            Assert.NotEqual(copyInstance, carriedB.InstanceId);
+            Assert.Null(carriedCopy.Children[1].DerivedFrom); // X は追加個体のまま
+            // H の下の C は**配置として 1 つだけ**(追加個体の木として二重に実体化しない)。
+            Entity carriedC = Assert.Single(carriedCopy.Children[4].Children);
+            var carriedCLink = Assert.IsType<PrefabLink>(carriedC.DerivedFrom);
+            Assert.NotEqual(((PrefabLink)placedC!.DerivedFrom!).InstanceId, carriedCLink.InstanceId);
+            Assert.Equal(new[] { "Switch", "Door" }, carriedC.Children.Select(e => e.Name));
+            Assert.Equal(7, prefabs.Instances(doc).Count);
+
+            // 保存 → 再読み込みでも同じ(H の下の C が二重にならず、並びも保たれる)。
+            doc.Session.PrepareForSave();
+            byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
+            var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
+            LevelPersistence.Hydrate(loaded, factory);
+            _ = new EntityDocument(loaded, new UndoRedoHistory(), new[] { new PrefabLevelExtension(source, factory) });
+            Entity reopenedHolder = loaded.Entities.First(e => e.Name == "Holder"); // 原本(複製は後ろ)
+            Assert.Equal(new[] { "Before", "Root", "Root", "After" }, reopenedHolder.Children.Select(e => e.Name));
+            Entity reopenedRoot = reopenedHolder.Children[1];
+            Assert.Equal(new[] { "Root", "X", "Switch", "Door", "H" }, reopenedRoot.Children.Select(e => e.Name));
+            Entity reopenedC = Assert.Single(reopenedRoot.Children[4].Children);
+            Assert.IsType<PrefabLink>(reopenedC.DerivedFrom);
+
+            // インスタンスの中の個体(配置ルートでない派生個体)は単独では複製できない = 見送り。
+            EntityDuplication.Result part = EntityDuplication.Duplicate(doc, new[] { instanceRoot.Children.Single(e => e.Name == "Door") }, registry);
+            Assert.Empty(part.Duplicates);
+            Assert.Equal(1, part.SkippedDerived);
+            Assert.Equal(7, prefabs.Instances(doc).Count);
+        }
+
+        [Fact]
+        public void Reopen_KeepsSiblingOrder_OfSeveralPlacementsUnderOneParent()
+        {
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var source = new FakeSource();
+            var prefabId = new AssetId(1, 0);
+            source.Add(prefabId, MakeTemplate(factory));
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(registry);
+            var prefabs = new PrefabLevelExtension(source, factory);
+            var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { prefabs });
+
+            // A(配置)の下: 作った順は B → C だが、並びは [C, X(追加), B, Switch, Door]。
+            Entity a = prefabs.Instantiate(doc, prefabId, EntityId.None, 0)!;
+            Entity b = prefabs.Instantiate(doc, prefabId, a.Id, 0)!;
+            Entity c = prefabs.Instantiate(doc, prefabId, a.Id, 0)!;
+            EntityId xId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(xId, a.Id, 1, "X"));
+            ulong bInstance = ((PrefabLink)b.DerivedFrom!).InstanceId;
+            ulong cInstance = ((PrefabLink)c.DerivedFrom!).InstanceId;
+            Assert.Equal(new[] { "Root", "X", "Root", "Switch", "Door" }, a.Children.Select(e => e.Name));
+
+            doc.Session.PrepareForSave();
+            byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
+            var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
+            LevelPersistence.Hydrate(loaded, factory);
+            _ = new EntityDocument(loaded, new UndoRedoHistory(), new[] { new PrefabLevelExtension(source, factory) });
+
+            Entity reopenedA = Assert.Single(loaded.Entities);
+            Assert.Equal(new[] { "Root", "X", "Root", "Switch", "Door" }, reopenedA.Children.Select(e => e.Name));
+            Assert.Equal(cInstance, ((PrefabLink)reopenedA.Children[0].DerivedFrom!).InstanceId);
+            Assert.Equal(bInstance, ((PrefabLink)reopenedA.Children[2].DerivedFrom!).InstanceId);
         }
 
         private static int CountUndoSteps(UndoRedoHistory undo)

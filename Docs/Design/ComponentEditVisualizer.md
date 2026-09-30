@@ -45,7 +45,7 @@ UE の `FComponentVisualizer` + `FComponentVisualizerManager` に当たる仕組
 - **描画**(PreRender): 選択中エンティティの各コンポーネントについて登録簿から visualizer を引き(最も派生側)、`Draw` を呼ぶ。
   チャネル = この World のシーン、分類 = visualizer の `Category`。
 - **クリック**: `EditorPickingSubsystem` が GPU ピックの前に `HandleClick` へ渡す(Optional 依存)。当たりが無い/`Unhandled` = 編集を終えて通常のピック。
-- **キー**: Delete は `HandleKey` へ先に渡し、受けなければエンティティの削除(`Scene.DeleteSelection`)。
+- **キー**: Delete は `HandleKey` へ先に渡し、受けなければエンティティの削除(`Scene.Delete`)。
 - **ギズモ**: 編集中は SceneSync の `IGizmoTargetOverride` で差し替える(`GetWidgetTransform` が true の間)。差分は前フレームの姿勢から計算
   (スケールは毎回 1 から始める)。
 - **書き戻し**(Begin / Live / Commit):

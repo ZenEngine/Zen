@@ -39,6 +39,17 @@ namespace ZenEditor.Core.Assets
             }
         }
 
+        /// <summary>
+        /// 旧 Entity → 新 Entity の対応を 1 件足す(新個体が既にドキュメントの個体として名乗れるとき。派生個体を含む)。
+        /// 新しい側の参照値は <see cref="SceneObjectIdentity"/> そのもの。コンポーネントは対にしない(<see cref="AddComponent"/>)。
+        /// </summary>
+        public void AddEntity(Entity from, Entity to) =>
+            _entities[SceneObjectIdentity.EntityPath(from)] = SceneObjectIdentity.Of(to);
+
+        /// <summary>旧コンポーネント → 新コンポーネントの対応を 1 件足す(対応は呼び出し側が同一性で決める)。</summary>
+        public void AddComponent(ComponentInstance from, ComponentInstance to) =>
+            _components[SceneObjectIdentity.ComponentKey(from)] = SceneObjectIdentity.Of(to);
+
         /// <summary>表に載っている個体を指す参照なら、新個体を指す値を返す。</summary>
         public bool TryMap(SceneObjectRef reference, out SceneObjectRef mapped)
         {

@@ -36,8 +36,8 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             _commands.Register(new CommandDescriptor
             {
-                Id = "Scene.DeleteSelection",
-                Title = "Delete Selection",
+                Id = "Scene.Delete",
+                Title = "Delete",
                 Category = "Scene",
                 CanExecute = _ => SelectedEntities().Count > 0,
                 Execute = _ => Delete(),
@@ -45,7 +45,7 @@ namespace ZenEditor.App.Plugins.Contributions
             _keymap.Add(new KeyBinding
             {
                 Chord = new KeyChord(ModKeys.None, "Delete"),
-                CommandId = "Scene.DeleteSelection",
+                CommandId = "Scene.Delete",
                 // ビューポートに居るとき、またはどのパネルにも属さないとき。
                 // 「不在」だけを条件にしていると、フォーカスが直前のパネルに残ったまま
                 // ビューポートをクリックした場合(埋め込みネイティブ窓は Avalonia の

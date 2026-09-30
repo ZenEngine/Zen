@@ -239,13 +239,52 @@ namespace ZenEditor.Prefab
                 decoded.InstanceIdHighWater, state.Instances.Count == 0 ? 0 : state.Instances.Max(i => i.InstanceId));
             ReserveBlobIds(document, state.Instances);
 
+            // 親が別の配置の中の個体(ターゲット型のアンカー)なら、その配置が先に挿さっている必要がある。記録の順は
+            // 配置の親子と一致するとは限らないので、挿せるものから挿して、進まなくなるまで繰り返す。
+            var pending = new List<(PrefabInstanceRecord Instance, List<Entity> Roots)>();
             foreach (PrefabInstanceRecord instance in state.Instances)
             {
                 PrefabMergeResult result = Merge(document, instance, state);
                 foreach (Entity root in result.Roots)
                 {
                     root.FolderPath = EntityFolderPath.Normalize(instance.FolderPath);
-                    Insert(document, root, instance.Parent, instance.Index);
+                }
+                pending.Add((instance, result.Roots.ToList()));
+            }
+            // 同じ親への配置は同時に挿せるようになる(親が同じ)ので、1 巡ぶんを保存位置の昇順に挿す = 記録の順
+            // (作った順)と兄弟の並びが違っていても、保存前の並びに戻る。
+            while (pending.Count > 0)
+            {
+                var ready = new List<(PrefabInstanceRecord Instance, List<Entity> Roots, IList<Entity> Siblings)>();
+                for (int i = 0; i < pending.Count; i++)
+                {
+                    if (ResolveSiblings(document, pending[i].Instance.Parent) is { } siblings)
+                    {
+                        ready.Add((pending[i].Instance, pending[i].Roots, siblings));
+                        pending.RemoveAt(i--);
+                    }
+                }
+                if (ready.Count == 0)
+                {
+                    break;
+                }
+                foreach ((PrefabInstanceRecord instance, List<Entity> roots, IList<Entity> siblings) in ready.OrderBy(r => r.Instance.Index))
+                {
+                    for (int k = 0; k < roots.Count; k++)
+                    {
+                        siblings.Insert(Math.Clamp(instance.Index + k, 0, siblings.Count), roots[k]); // 複数ルートは並びどおり
+                    }
+                }
+            }
+            foreach ((PrefabInstanceRecord instance, List<Entity> roots) in pending)
+            {
+                // 親が見つからない(消えた / 壊れた記録)= ルートへ置く(個体を失わない)。
+                SerializationDiagnostics.WarnOnce(
+                    $"prefab-anchor:{instance.InstanceId}",
+                    $"Prefab 配置 {instance.InstanceId} の親が見つからないため、ルートに置きました");
+                foreach (Entity root in roots)
+                {
+                    document.Asset.Entities.Insert(Math.Clamp(instance.Index, 0, document.Asset.Entities.Count), root);
                 }
             }
         }
@@ -292,16 +331,31 @@ namespace ZenEditor.Prefab
             return snapshot;
         }
 
+        // 配置の挿し先(兄弟の列)。見つからなければ null(親がまだ挿さっていない / 消えた)。
         // Hydrate 時点では索引が未構築(EntityDocument は seed → 拡張 → 索引の順)なので、木を直接辿る。
-        private static void Insert(EntityDocument document, Entity entity, AnchorRef anchor, int index)
+        private static IList<Entity>? ResolveSiblings(EntityDocument document, AnchorRef anchor) => anchor.Kind switch
         {
-            IList<Entity> siblings = document.Asset.Entities;
-            if (anchor.Kind == AnchorKind.Persisted
-                && FindById(document.Asset.Entities, new EntityId(anchor.PersistedEntityId)) is { } parent)
+            AnchorKind.Persisted => FindById(document.Asset.Entities, new EntityId(anchor.PersistedEntityId))?.Children,
+            AnchorKind.Target => FindByIdentity(document.Asset.Entities, anchor.Target.Path)?.Children,
+            _ => document.Asset.Entities,
+        };
+
+        // 派生個体を identity(インスタンスの連鎖 + 元要素 = PrefabLink の IdentityEntityPath)で引く。
+        private static Entity? FindByIdentity(IEnumerable<Entity> entities, string identityPath)
+        {
+            foreach (Entity entity in entities)
             {
-                siblings = parent.Children;
+                if (entity.DerivedFrom is IDerivedIdentity derived
+                    && string.Equals(derived.IdentityEntityPath, identityPath, StringComparison.Ordinal))
+                {
+                    return entity;
+                }
+                if (FindByIdentity(entity.Children, identityPath) is { } found)
+                {
+                    return found;
+                }
             }
-            siblings.Insert(Math.Clamp(index, 0, siblings.Count), entity);
+            return null;
         }
 
         private static Entity? FindById(IEnumerable<Entity> entities, EntityId id)
@@ -475,18 +529,26 @@ namespace ZenEditor.Prefab
                         Component = CaptureComponent(component),
                     });
                 }
+                // 位置は**このインスタンスの子だけを数えた**並び(別の配置 = 独立したインスタンスは数えない)。実体化(Merge)は
+                // 別の配置が居ない木へ挿し、別の配置は後から自分の記録の位置へ挿さるので、数えると並びがずれる。
+                int ownIndex = 0;
                 for (int i = 0; i < live.Children.Count; i++)
                 {
                     Entity child = live.Children[i];
+                    if (IsOtherPlacement(child, instance.InstanceId))
+                    {
+                        continue;
+                    }
                     if (child.DerivedFrom == null)
                     {
                         captured.AddedEntities.Add(new AddedEntityRecord
                         {
                             ParentPath = target.Path,
-                            Index = i,
+                            Index = ownIndex,
                             Entity = CaptureEntity(child),
                         });
                     }
+                    ownIndex++;
                 }
             }
 
@@ -617,8 +679,10 @@ namespace ZenEditor.Prefab
                 return (AnchorRef.Root(), 0);
             }
             int index = parent.Children.IndexOf(entity);
-            return parent.DerivedFrom is PrefabLink link
-                ? (AnchorRef.ForTarget(link.Target), index)
+            // 派生個体の親は **ドキュメントのスコープからの全経路**(インスタンス id + 元要素)で指す。Target だけ
+            // (インスタンス id 抜き)だと、どの配置の個体か決まらない(cook の MaterializeLevel も全経路で引く)。
+            return parent.DerivedFrom is IDerivedIdentity derived
+                ? (AnchorRef.ForTarget(new TargetRef(derived.IdentityEntityPath)), index)
                 : (AnchorRef.ForPersisted(parentId.Value), index);
         }
 
@@ -629,6 +693,8 @@ namespace ZenEditor.Prefab
             Fields = StructValueTaggedCodec.Encode(component.Type, component.Values, _entities.Registry),
         };
 
+        // インスタンス側で追加した個体を記録へ起こす。その下に置かれた**別の配置**(派生個体)は含めない —— 別の配置は
+        // 自分の記録が運ぶ。含めると、読み込み / 複製で同じ木が「追加個体」としても実体化されて二重になる。
         private EntityRecord CaptureEntity(Entity entity)
         {
             var record = new EntityRecord { Id = entity.Id.Value, Name = entity.Name };
@@ -636,12 +702,16 @@ namespace ZenEditor.Prefab
             {
                 record.Components.Add(CaptureComponent(component));
             }
-            foreach (Entity child in entity.Children)
+            foreach (Entity child in entity.Children.Where(c => c.DerivedFrom == null))
             {
                 record.Children.Add(CaptureEntity(child));
             }
             return record;
         }
+
+        /// <summary>このインスタンスとは別の配置(独立したインスタンス)の個体か。</summary>
+        private static bool IsOtherPlacement(Entity entity, ulong instanceId) =>
+            entity.DerivedFrom is PrefabLink link && link.InstanceId != instanceId;
 
         // ===== 上書きの記録 =====
 
@@ -1141,6 +1211,173 @@ namespace ZenEditor.Prefab
             entity.DerivedFrom is PrefabLink link && IsInstanceRoot(document, entity)
                 ? RemoveInstanceChanges(document, link.InstanceId)
                 : null;
+
+        /// <summary>
+        /// 複製の意味(<see cref="IEntityDocumentExtension.Duplicate"/>): 配置のルートなら、配置の記録を**現状から取り直して**
+        /// 新しい InstanceId で写し、実体化する(<c>Docs/Design/EntityReference.md</c> §4「配置済み Prefab インスタンスの複製」)。
+        /// <list type="bullet">
+        /// <item>上書き・構造の追加/削除は原本の今の状態のまま(保存前の編集も含む)。上書きの記録も写す</item>
+        /// <item>インスタンス側で追加した個体の永続 id は振り直す(原本と衝突させない)</item>
+        /// <item>配置の中の個体の下に**別の配置**を置いていれば、それも一緒に(新しいインスタンスとして)複製する</item>
+        /// <item>フォルダは原本と同じ</item>
+        /// <item>オブジェクト参照の付け替えは呼び出し側(<see cref="EntityDuplication"/>)が <see cref="DuplicatedSubtree.Pairs"/> で行う</item>
+        /// </list>
+        /// ネストの中の個体(外側インスタンスの所有物)や派生でない個体には関与しない(null)。
+        /// </summary>
+        public DuplicatedSubtree? Duplicate(EntityDocument document, Entity entity, EntityId parent, int index)
+        {
+            if (entity.DerivedFrom is not PrefabLink link || !IsInstanceRoot(document, entity))
+            {
+                return null;
+            }
+            DocumentState state = State(document);
+            PrefabInstanceRecord? original = state.Instances.FirstOrDefault(i => i.InstanceId == link.InstanceId);
+            if (original == null)
+            {
+                return null;
+            }
+
+            // 記録を現状から取り直し、ブロブと同じ直列化で深く写す(持ち越しの記録を原本と共有しない)。
+            var carrier = new PrefabExtensionData { FormatVersion = PrefabExtensionData.CurrentFormatVersion };
+            carrier.Instances.Add(CaptureInstance(document, original));
+            PrefabInstanceRecord copy = Decode(new FieldTaggedSerializer().SerializeRuntime(carrier)).Instances.Single();
+            copy.InstanceId = NextInstanceId(state);
+            copy.Index = index;
+            var renumbered = new Renumbering();
+            RenumberAdded(document, copy, renumbered);
+
+            PrefabMergeResult result = Merge(document, copy, state);
+            if (result.Roots.Count == 0)
+            {
+                return null; // 読み込めない / 循環 —— 何も置かない
+            }
+            SeedOverrides(state, copy); // 上書きの記録 = 原本の記録(値がテンプレートと同じでも上書きのまま)
+
+            var pairs = new List<(Entity Source, Entity Clone)>();
+            var componentPairs = new List<(ComponentInstance Source, ComponentInstance Clone)>();
+            Entity root = result.Roots[0];
+            PairSubtrees(link.InstanceId, entity, root, renumbered, pairs, componentPairs);
+
+            var changes = new List<ISceneChange> { new RegisterInstanceChange(this, document, copy) };
+            foreach (Entity clonedRoot in result.Roots)
+            {
+                clonedRoot.FolderPath = entity.FolderPath;
+                EntityDuplication.Flatten(clonedRoot, parent, index, changes);
+            }
+
+            // 配置の中の個体の下に置かれた**別の配置**(独立したインスタンス。この記録には入っていない)も、複製側の対応する
+            // 個体の下の同じ位置へ複製する(原本の並び順の昇順に挿す = 並びが保たれる)。
+            foreach ((Entity from, Entity to) in pairs.ToList())
+            {
+                for (int i = 0; i < from.Children.Count; i++)
+                {
+                    Entity child = from.Children[i];
+                    if (child.DerivedFrom is PrefabLink childLink && childLink.InstanceId != link.InstanceId
+                        && Duplicate(document, child, to.Id, i) is { } nested)
+                    {
+                        changes.AddRange(nested.Changes);
+                        pairs.AddRange(nested.Pairs);
+                        componentPairs.AddRange(nested.ComponentPairs);
+                    }
+                }
+            }
+            return new DuplicatedSubtree(changes, root, pairs, componentPairs);
+        }
+
+        /// <summary>追加個体の id の振り直し表(原本の id → 複製の id)。</summary>
+        private sealed class Renumbering
+        {
+            public Dictionary<ulong, ulong> Entities { get; } = new();
+            public Dictionary<ulong, ulong> Components { get; } = new();
+        }
+
+        /// <summary>インスタンス側で追加した個体(ブロブの中にだけ居る永続 id)の id を新しく採番し直す。</summary>
+        private static void RenumberAdded(EntityDocument document, PrefabInstanceRecord record, Renumbering renumbered)
+        {
+            ulong NewComponentId(ulong old)
+            {
+                ulong id = document.AllocateComponentId().Value;
+                renumbered.Components[old] = id;
+                return id;
+            }
+            void Visit(EntityRecord entity)
+            {
+                ulong id = document.AllocateEntityId().Value;
+                renumbered.Entities[entity.Id] = id;
+                entity.Id = id;
+                foreach (ComponentRecord component in entity.Components)
+                {
+                    component.Id = NewComponentId(component.Id);
+                }
+                foreach (EntityRecord child in entity.Children)
+                {
+                    Visit(child);
+                }
+            }
+            foreach (AddedEntityRecord added in record.AddedEntities)
+            {
+                Visit(added.Entity);
+            }
+            foreach (AddedComponentRecord added in record.AddedComponents)
+            {
+                added.Component.Id = NewComponentId(added.Component.Id);
+            }
+        }
+
+        /// <summary>
+        /// 原本の部分木と複製の部分木を個体ごとに対にする(並び順は使わない = 伝播で原本の並びが変わっていても取り違えない)。
+        /// <list type="bullet">
+        /// <item>派生個体(Entity / コンポーネント)= テンプレート上の宛先(<see cref="PrefabLink.Target"/>)</item>
+        /// <item>インスタンス側で追加した個体 = 振り直し表(原本の id → 複製の id)</item>
+        /// </list>
+        /// 別の配置(<paramref name="instanceId"/> 以外のインスタンス)は対象外(呼び出し側が別に複製する)。
+        /// </summary>
+        private static void PairSubtrees(
+            ulong instanceId, Entity source, Entity clone, Renumbering renumbered,
+            List<(Entity Source, Entity Clone)> pairs, List<(ComponentInstance Source, ComponentInstance Clone)> componentPairs)
+        {
+            pairs.Add((source, clone));
+            foreach (ComponentInstance component in source.Components)
+            {
+                ComponentInstance? match = null;
+                if (component.DerivedFrom is PrefabLink componentLink)
+                {
+                    if (componentLink.InstanceId == instanceId)
+                    {
+                        match = clone.Components.FirstOrDefault(
+                            c => c.DerivedFrom is PrefabLink l && l.Target.Equals(componentLink.Target));
+                    }
+                }
+                else if (renumbered.Components.TryGetValue(component.Id.Value, out ulong newId))
+                {
+                    match = clone.Components.FirstOrDefault(c => c.DerivedFrom == null && c.Id.Value == newId);
+                }
+                if (match != null)
+                {
+                    componentPairs.Add((component, match));
+                }
+            }
+            foreach (Entity child in source.Children)
+            {
+                Entity? match = null;
+                if (child.DerivedFrom is PrefabLink childLink)
+                {
+                    if (childLink.InstanceId == instanceId)
+                    {
+                        match = clone.Children.FirstOrDefault(
+                            c => c.DerivedFrom is PrefabLink l && l.Target.Equals(childLink.Target));
+                    }
+                }
+                else if (renumbered.Entities.TryGetValue(child.Id.Value, out ulong newId))
+                {
+                    match = clone.Children.FirstOrDefault(c => c.DerivedFrom == null && c.Id.Value == newId);
+                }
+                if (match != null)
+                {
+                    PairSubtrees(instanceId, child, match, renumbered, pairs, componentPairs);
+                }
+            }
+        }
 
         // 現存する最大ではなく**採番上限**から振る(同一セッション内でも、消したインスタンスの番号を再利用しない)。
         private static ulong NextInstanceId(DocumentState state)

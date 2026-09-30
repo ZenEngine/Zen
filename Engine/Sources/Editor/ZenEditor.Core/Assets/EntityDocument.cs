@@ -175,6 +175,22 @@ namespace ZenEditor.Core.Assets
             return new ISceneChange[] { new DeleteEntity(entity.Id) };
         }
 
+        /// <summary>
+        /// 拡張が持つ個体(Prefab の配置ルート等)の複製(<see cref="IEntityDocumentExtension.Duplicate"/>)。
+        /// どの拡張も関与しなければ null。変更列は適用しない(<see cref="EntityDuplication"/> がまとめて適用する)。
+        /// </summary>
+        public DuplicatedSubtree? DuplicateFor(Entity entity, EntityId parent, int index)
+        {
+            foreach (IEntityDocumentExtension extension in _extensions)
+            {
+                if (extension.Duplicate(this, entity, parent, index) is { } duplicated)
+                {
+                    return duplicated;
+                }
+            }
+            return null;
+        }
+
         private void HydrateExtensions()
         {
             foreach (IEntityDocumentExtension extension in _extensions)

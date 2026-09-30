@@ -252,7 +252,7 @@ namespace ZenEditor.App.Views
                 // 配置成立 → 作業対象は生成エンティティ(モデル選択)へ移る。フォーカスもここへ移して
                 // focusedPanel をドラッグ元(ContentBrowser)から抜く。残したままだと Delete が
                 // ContentBrowser.Delete に勝たれて(CB 選択は空= CanExecute 偽)握りつぶされ、
-                // グローバルの Scene.DeleteSelection(focusedPanel 空が条件)が効かない。
+                // グローバルの Scene.Delete(focusedPanel 空が条件)が効かない。
                 Focus();
             }
         }
