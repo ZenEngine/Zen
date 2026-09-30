@@ -293,7 +293,10 @@ namespace ZenEditor.Prefab
                     ? previous                       // 再マージ: 同じ TargetRef には同じ id(churn を出さない)
                     : context.AllocateEntityId(),
                 DerivedFrom = new PrefabLink(context.OwnerInstanceId, target),
+                Visible = record.Visible,
+                FolderPath = EntityFolderPath.Normalize(record.FolderPath),
             };
+            entity.ChildFolders.AddRange(record.ChildFolders.Select(EntityFolderPath.Normalize).Where(path => path.Length > 0));
             context.Entities[target] = entity;
             context.Result.EntityIds[target] = entity.Id;
 
@@ -564,7 +567,13 @@ namespace ZenEditor.Prefab
         // 実体化先のドキュメント自身が足したエンティティは派生ではない(DerivedFrom を立てない)。id はブロブに焼かれた値をそのまま使う。
         private Entity HydrateAdded(EntityRecord record, IReadOnlyList<ulong> storedInScope)
         {
-            var entity = new Entity(record.Name) { Id = new EntityId(record.Id) };
+            var entity = new Entity(record.Name)
+            {
+                Id = new EntityId(record.Id),
+                Visible = record.Visible,
+                FolderPath = EntityFolderPath.Normalize(record.FolderPath),
+            };
+            entity.ChildFolders.AddRange(record.ChildFolders.Select(EntityFolderPath.Normalize).Where(path => path.Length > 0));
             foreach (ComponentRecord componentRecord in record.Components)
             {
                 if (_entities.CreateComponent(componentRecord.TypeName) is not { } component)

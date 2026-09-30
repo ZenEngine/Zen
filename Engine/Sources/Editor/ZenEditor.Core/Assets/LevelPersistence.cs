@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -17,6 +18,8 @@ namespace ZenEditor.Core.Assets
         [ZnProperty] public bool Visible { get; set; } = true;
         /// <summary>アウトライナーのフォルダ(<see cref="Entity.FolderPath"/>)。旧ファイルは省略 = フォルダ無し。</summary>
         [ZnProperty] public string FolderPath { get; set; } = string.Empty;
+        /// <summary>子を整理する明示のフォルダ(<see cref="Entity.ChildFolders"/>)。旧ファイルは省略 = 無し。</summary>
+        [ZnProperty] public List<string> ChildFolders { get; set; } = new();
     }
 
     /// <summary>コンポーネント 1 個の永続形。Fields は <see cref="StructValueTaggedCodec"/> の ZTBS
@@ -61,6 +64,7 @@ namespace ZenEditor.Core.Assets
             var record = new EntityRecord
             {
                 Id = entity.Id.Value, Name = entity.Name, Visible = entity.Visible, FolderPath = entity.FolderPath,
+                ChildFolders = entity.ChildFolders.ToList(),
             };
             foreach (ComponentInstance component in entity.Components)
             {
@@ -139,6 +143,7 @@ namespace ZenEditor.Core.Assets
                 Visible = record.Visible,
                 FolderPath = EntityFolderPath.Normalize(record.FolderPath),
             };
+            entity.ChildFolders.AddRange(record.ChildFolders.Select(EntityFolderPath.Normalize).Where(path => path.Length > 0));
             bool legacyCollision = false;
             foreach (ComponentRecord componentRecord in record.Components)
             {

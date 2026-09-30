@@ -302,12 +302,47 @@ namespace ZenEditor.Prefab
             state.EntityIds[instance.InstanceId] = result.EntityIds;
             state.ComponentIds[instance.InstanceId] = result.ComponentIds;
             state.Dependencies[instance.InstanceId] = result.Dependencies;
+            ApplyFolders(instance, result);
 
             // ベースライン(上書き無しのテンプレート)は**マージした瞬間に固定する**。
             // 遅延計算にすると、テンプレートが差し替わった後に基準が作られ、テンプレート側の変更が
             // 「インスタンスの上書き」として diff に焼き付いてしまう(= 更新が届かない)。
             state.Baselines[instance.InstanceId] = BuildBaseline(instance);
             return result;
+        }
+
+        // フォルダ: 配置ルートの所属は配置の記録(テンプレートのルートの所属は持ち込まない)、派生個体は項目ごとの上書き。
+        private static void ApplyFolders(PrefabInstanceRecord instance, PrefabMergeResult result)
+        {
+            foreach (Entity root in result.Roots)
+            {
+                root.FolderPath = EntityFolderPath.Normalize(instance.FolderPath);
+            }
+            if (instance.EntityFolders.Count == 0)
+            {
+                return;
+            }
+            var entities = new Dictionary<TargetRef, Entity>();
+            foreach (Entity root in result.Roots)
+            {
+                CollectDerived(root, entities, new Dictionary<TargetRef, ComponentInstance>());
+            }
+            foreach (EntityFolderOverrideRecord over in instance.EntityFolders)
+            {
+                if (!entities.TryGetValue(new TargetRef(over.Path), out Entity? entity))
+                {
+                    continue; // 宛先がテンプレートから消えた —— 記録は保存で持ち越す(相手が戻れば再び効く)
+                }
+                if (over.HasFolderPath && !result.Roots.Contains(entity))
+                {
+                    entity.FolderPath = EntityFolderPath.Normalize(over.FolderPath);
+                }
+                if (over.HasChildFolders)
+                {
+                    entity.ChildFolders.Clear();
+                    entity.ChildFolders.AddRange(over.ChildFolders.Select(EntityFolderPath.Normalize).Where(path => path.Length > 0));
+                }
+            }
         }
 
         private BaselineSnapshot BuildBaseline(PrefabInstanceRecord instance)
@@ -552,6 +587,30 @@ namespace ZenEditor.Prefab
                 }
             }
 
+            // ⑤ フォルダ(派生個体の所属 / 子の空フォルダ): テンプレートと違う項目だけ(項目ごと = 変えていない項目には更新が届く)。
+            //    配置ルートの所属は captured.FolderPath が持つ。
+            foreach ((TargetRef target, Entity live) in liveEntities)
+            {
+                if (!baselineEntities.TryGetValue(target, out Entity? template))
+                {
+                    continue;
+                }
+                bool isRoot = liveRoots.Contains(live);
+                bool folderDiffers = !isRoot && !string.Equals(live.FolderPath, template.FolderPath, StringComparison.Ordinal);
+                bool childFoldersDiffer = !live.ChildFolders.SequenceEqual(template.ChildFolders, StringComparer.Ordinal);
+                if (folderDiffers || childFoldersDiffer)
+                {
+                    captured.EntityFolders.Add(new EntityFolderOverrideRecord
+                    {
+                        Path = target.Path,
+                        HasFolderPath = folderDiffers,
+                        FolderPath = folderDiffers ? live.FolderPath : string.Empty,
+                        HasChildFolders = childFoldersDiffer,
+                        ChildFolders = childFoldersDiffer ? live.ChildFolders.ToList() : new List<string>(),
+                    });
+                }
+            }
+
             // ④ 宛先が**テンプレートから消えている**構造の記録は、直前の記録をそのまま持ち越す(値の上書きと同じ扱い)。
             // 現状(ドキュメントの木)からは作り直せない —— 宛先が居ないので実体化されておらず、木に現れない。ここで落とすと、
             // テンプレート側で個体を消して戻しただけで、インスタンス側の追加 / 削除が黙って失われる。
@@ -582,6 +641,13 @@ namespace ZenEditor.Prefab
                 if (!baselineComponents.ContainsKey(previous.ToTarget()))
                 {
                     captured.RemovedComponents.Add(previous);
+                }
+            }
+            foreach (EntityFolderOverrideRecord previous in instance.EntityFolders)
+            {
+                if (!baselineEntities.ContainsKey(new TargetRef(previous.Path)))
+                {
+                    captured.EntityFolders.Add(previous);
                 }
             }
 
@@ -697,7 +763,11 @@ namespace ZenEditor.Prefab
         // 自分の記録が運ぶ。含めると、読み込み / 複製で同じ木が「追加個体」としても実体化されて二重になる。
         private EntityRecord CaptureEntity(Entity entity)
         {
-            var record = new EntityRecord { Id = entity.Id.Value, Name = entity.Name };
+            var record = new EntityRecord
+            {
+                Id = entity.Id.Value, Name = entity.Name, Visible = entity.Visible, FolderPath = entity.FolderPath,
+                ChildFolders = entity.ChildFolders.ToList(),
+            };
             foreach (ComponentInstance component in entity.Components)
             {
                 record.Components.Add(CaptureComponent(component));
@@ -1065,6 +1135,23 @@ namespace ZenEditor.Prefab
                 {
                     changes.Add(new RenameEntity(live.Id, node.Name));
                 }
+                // フォルダ(テンプレートの更新 / 上書きの結果)。親を付け替えるとフォルダは外れる(ReparentEntity)ので入れ直す。
+                bool reparented = document.Index.ParentOf(live.Id) != parentId;
+                if (reparented ? node.FolderPath.Length > 0 : !string.Equals(live.FolderPath, node.FolderPath, StringComparison.Ordinal))
+                {
+                    changes.Add(new SetEntityFolder(live.Id, node.FolderPath));
+                }
+                if (!live.ChildFolders.SequenceEqual(node.ChildFolders, StringComparer.Ordinal))
+                {
+                    foreach (string folder in live.ChildFolders.Except(node.ChildFolders, StringComparer.Ordinal).ToList())
+                    {
+                        changes.Add(new RemoveEntityFolder(live.Id, folder));
+                    }
+                    foreach (string folder in node.ChildFolders.Except(live.ChildFolders, StringComparer.Ordinal).ToList())
+                    {
+                        changes.Add(new AddEntityFolder(live.Id, folder));
+                    }
+                }
 
                 foreach (ComponentInstance component in node.Components)
                 {
@@ -1212,8 +1299,19 @@ namespace ZenEditor.Prefab
                 ? RemoveInstanceChanges(document, link.InstanceId)
                 : null;
 
+        /// <summary>一時ドキュメント(クリップボード)を使い終えた: 状態と履歴の購読を捨てる。</summary>
+        public void Release(EntityDocument document)
+        {
+            _states.Remove(document);
+            // 履歴は共有され得る(本体の履歴)。同じ履歴を使うドキュメントが残っていれば購読の記録は残す(消すと二重に購読する)。
+            if (!_states.Keys.Any(other => ReferenceEquals(other.Undo, document.Undo)))
+            {
+                _observedHistories.Remove(document.Undo);
+            }
+        }
+
         /// <summary>
-        /// 複製の意味(<see cref="IEntityDocumentExtension.Duplicate"/>): 配置のルートなら、配置の記録を**現状から取り直して**
+        /// 複製 / コピー&ペーストの意味(<see cref="IEntityDocumentExtension.CopyInto"/>): 配置のルートなら、配置の記録を**現状から取り直して**
         /// 新しい InstanceId で写し、実体化する(<c>Docs/Design/EntityReference.md</c> §4「配置済み Prefab インスタンスの複製」)。
         /// <list type="bullet">
         /// <item>上書き・構造の追加/削除は原本の今の状態のまま(保存前の編集も含む)。上書きの記録も写す</item>
@@ -1224,22 +1322,24 @@ namespace ZenEditor.Prefab
         /// </list>
         /// ネストの中の個体(外側インスタンスの所有物)や派生でない個体には関与しない(null)。
         /// </summary>
-        public DuplicatedSubtree? Duplicate(EntityDocument document, Entity entity, EntityId parent, int index)
+        public DuplicatedSubtree? CopyInto(EntityDocument source, Entity entity, EntityDocument document, EntityId parent, int index)
         {
-            if (entity.DerivedFrom is not PrefabLink link || !IsInstanceRoot(document, entity))
+            if (entity.DerivedFrom is not PrefabLink link || !IsInstanceRoot(source, entity)
+                || !_states.TryGetValue(source, out DocumentState? sourceState))
             {
                 return null;
             }
-            DocumentState state = State(document);
-            PrefabInstanceRecord? original = state.Instances.FirstOrDefault(i => i.InstanceId == link.InstanceId);
+            PrefabInstanceRecord? original = sourceState.Instances.FirstOrDefault(i => i.InstanceId == link.InstanceId);
             if (original == null)
             {
                 return null;
             }
+            DocumentState state = State(document);
 
             // 記録を現状から取り直し、ブロブと同じ直列化で深く写す(持ち越しの記録を原本と共有しない)。
+            // InstanceId と追加個体の id は**写し先の**採番から振る(写し先の番号と衝突させない)。
             var carrier = new PrefabExtensionData { FormatVersion = PrefabExtensionData.CurrentFormatVersion };
-            carrier.Instances.Add(CaptureInstance(document, original));
+            carrier.Instances.Add(CaptureInstance(source, original));
             PrefabInstanceRecord copy = Decode(new FieldTaggedSerializer().SerializeRuntime(carrier)).Instances.Single();
             copy.InstanceId = NextInstanceId(state);
             copy.Index = index;
@@ -1259,11 +1359,60 @@ namespace ZenEditor.Prefab
             PairSubtrees(link.InstanceId, entity, root, renumbered, pairs, componentPairs);
 
             var changes = new List<ISceneChange> { new RegisterInstanceChange(this, document, copy) };
-            foreach (Entity clonedRoot in result.Roots)
+            for (int k = 0; k < result.Roots.Count; k++)
             {
-                clonedRoot.FolderPath = entity.FolderPath;
-                EntityDuplication.Flatten(clonedRoot, parent, index, changes);
+                result.Roots[k].FolderPath = entity.FolderPath;
+                EntityDuplication.Flatten(result.Roots[k], parent, index + k, changes); // 複数ルートは並びどおり
             }
+
+            // 付け替えを掛ける値 = 原本から来た値だけ: 上書きされたパス(値は原本のドキュメントの identity で書かれている)と、
+            // インスタンス側で追加した個体(コンポーネント丸ごと)。テンプレート由来の値は実体化で写し先の番号になっている。
+            var overridePaths = new Dictionary<TargetRef, List<string>>();
+            foreach (PropertyOverrideRecord over in copy.Properties)
+            {
+                if (!overridePaths.TryGetValue(over.Target, out List<string>? paths))
+                {
+                    overridePaths[over.Target] = paths = new List<string>();
+                }
+                paths.Add(over.Field);
+            }
+            // 1 つの値は 1 回だけ変換する: 祖先のパス(配列全体など)も上書きされていれば、子のパス(要素)は祖先の変換に含まれる。
+            // 両方を変換すると、1 回目で写し先の identity になった値を 2 回目に原本の表で引き直し、集合の外と取り違える。
+            foreach (List<string> paths in overridePaths.Values)
+            {
+                List<string> outermost = paths.Distinct(StringComparer.Ordinal)
+                    .Where(path => !paths.Any(other => !string.Equals(other, path, StringComparison.Ordinal)
+                        && FieldPath.IsSameOrInside(path, other)))
+                    .ToList();
+                paths.Clear();
+                paths.AddRange(outermost);
+            }
+            var ownClones = pairs.Select(p => p.Clone).ToList();
+            var rewriters = new List<Action<Func<SceneObjectRef, SceneObjectRef>>>
+            {
+                map =>
+                {
+                    Func<ZnTypeRef, PropertyValue, PropertyValue> transform =
+                        (type, value) => SceneObjectRefs.Map(type, value, _entities.Registry, map);
+                    foreach (Entity clone in ownClones)
+                    {
+                        foreach (ComponentInstance component in clone.Components)
+                        {
+                            if (component.DerivedFrom is not PrefabLink componentLink)
+                            {
+                                SceneObjectRefs.Rewrite(component.Type, component.Values, _entities.Registry, map); // 追加コンポーネント
+                            }
+                            else if (overridePaths.TryGetValue(componentLink.Target, out List<string>? paths))
+                            {
+                                foreach (string path in paths)
+                                {
+                                    FieldPath.TryTransform(_entities.Registry, component.Type, component.Values, path, transform);
+                                }
+                            }
+                        }
+                    }
+                },
+            };
 
             // 配置の中の個体の下に置かれた**別の配置**(独立したインスタンス。この記録には入っていない)も、複製側の対応する
             // 個体の下の同じ位置へ複製する(原本の並び順の昇順に挿す = 並びが保たれる)。
@@ -1273,15 +1422,22 @@ namespace ZenEditor.Prefab
                 {
                     Entity child = from.Children[i];
                     if (child.DerivedFrom is PrefabLink childLink && childLink.InstanceId != link.InstanceId
-                        && Duplicate(document, child, to.Id, i) is { } nested)
+                        && CopyInto(source, child, document, to.Id, i) is { } nested)
                     {
                         changes.AddRange(nested.Changes);
                         pairs.AddRange(nested.Pairs);
                         componentPairs.AddRange(nested.ComponentPairs);
+                        rewriters.Add(nested.RewriteReferences);
                     }
                 }
             }
-            return new DuplicatedSubtree(changes, root, pairs, componentPairs);
+            return new DuplicatedSubtree(changes, root, pairs, componentPairs, map =>
+            {
+                foreach (Action<Func<SceneObjectRef, SceneObjectRef>> rewrite in rewriters)
+                {
+                    rewrite(map);
+                }
+            });
         }
 
         /// <summary>追加個体の id の振り直し表(原本の id → 複製の id)。</summary>

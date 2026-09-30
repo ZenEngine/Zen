@@ -154,6 +154,66 @@ namespace ZenEditor.Prefab
         }
 
         /// <summary>
+        /// パスが指す現在値を <paramref name="transform"/>(葉の型つき)で置き換える。宛先が解決できなければ false。
+        /// 上書きされたパスの値だけに変換を掛けたいとき(写しの参照の付け替え)。
+        /// </summary>
+        public static bool TryTransform(
+            TypeRegistry registry, ZnClass cls, StructValue target, string path, Func<ZnTypeRef, PropertyValue, PropertyValue> transform)
+        {
+            if (!TryGet(registry, cls, target, path, out PropertyValue current, out ZnTypeRef type))
+            {
+                return false;
+            }
+            PropertyValue next = transform(type, current);
+            return ReferenceEquals(next, current) || TryApplyValue(registry, cls, target, path, next);
+        }
+
+        // パスへ値をそのまま代入する(TryApply の JSON を介さない版)。
+        private static bool TryApplyValue(TypeRegistry registry, ZnClass cls, StructValue target, string path, PropertyValue value)
+        {
+            IReadOnlyList<string> tokens = Tokenize(path);
+            if (tokens.Count == 0 || ResolveField(registry.GetAllFields(cls), tokens[0]) is not { } field)
+            {
+                return false;
+            }
+            ZnTypeRef type = field.Type;
+            PropertyValue current = target.Field(field.Name) ?? DefaultOf(registry, field);
+            target.Fields[field.Name] = current;
+            Action<PropertyValue> assign = v => target.Fields[field.Name] = v;
+            for (int i = 1; i < tokens.Count; i++)
+            {
+                string token = tokens[i];
+                if (token.StartsWith('['))
+                {
+                    if (current is not ArrayValue array
+                        || type.Element is not { } element
+                        || !int.TryParse(token.AsSpan(1, token.Length - 2), out int index)
+                        || index < 0 || index >= array.Items.Count)
+                    {
+                        return false;
+                    }
+                    type = element;
+                    assign = v => array.Items[index] = v;
+                    current = array.Items[index];
+                    continue;
+                }
+                if (current is not StructValue structValue
+                    || registry.Resolve(type) is not ZnStruct st
+                    || ResolveField(st.Fields, token) is not { } member)
+                {
+                    return false;
+                }
+                type = member.Type;
+                PropertyValue child = structValue.Field(member.Name) ?? DefaultOf(registry, member);
+                structValue.Fields[member.Name] = child;
+                assign = v => structValue.Fields[member.Name] = v;
+                current = child;
+            }
+            assign(value);
+            return true;
+        }
+
+        /// <summary>
         /// パスが指す現在値を読む(上書きの書き出し用)。宛先が解決できなければ false(配列が縮んだ・型が変わった等)。
         /// 欠けているフィールドはスキーマ既定として読む(<see cref="Diff"/> と同じ規則)。
         /// </summary>

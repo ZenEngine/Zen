@@ -33,6 +33,7 @@ namespace ZenEditor.Core.Assets
                 FolderPath = source.FolderPath,
                 Visible = source.Visible, // 永続の可視フラグ(保存される状態 = 複製も引き継ぐ)
             };
+            clone.ChildFolders.AddRange(source.ChildFolders);
             foreach (ComponentInstance component in source.Components)
             {
                 clone.AddComponent(CloneComponent(component, allocateComponentId()));

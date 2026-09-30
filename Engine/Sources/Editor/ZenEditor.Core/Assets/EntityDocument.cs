@@ -46,6 +46,9 @@ namespace ZenEditor.Core.Assets
         public EntityAsset Asset => _session.Asset;
         public AssetId AssetId => _session.AssetId;
 
+        /// <summary>このドキュメント(開いている間)を表す値。未保存のドキュメント(アセット id なし)どうしを区別する(クリップボードの「同じドキュメントか」)。</summary>
+        public Guid SessionKey { get; } = Guid.NewGuid();
+
         /// <summary>変更世代(編集のたびに +1)。</summary>
         public uint Revision { get; private set; }
 
@@ -176,19 +179,32 @@ namespace ZenEditor.Core.Assets
         }
 
         /// <summary>
-        /// 拡張が持つ個体(Prefab の配置ルート等)の複製(<see cref="IEntityDocumentExtension.Duplicate"/>)。
-        /// どの拡張も関与しなければ null。変更列は適用しない(<see cref="EntityDuplication"/> がまとめて適用する)。
+        /// 拡張が持つ個体(Prefab の配置ルート等)を <paramref name="source"/> からこのドキュメントへ写す
+        /// (<see cref="IEntityDocumentExtension.CopyInto"/>。source = this なら複製)。どの拡張も関与しなければ null。
+        /// 変更列は適用しない(<see cref="EntityDuplication"/> がまとめて適用する)。
         /// </summary>
-        public DuplicatedSubtree? DuplicateFor(Entity entity, EntityId parent, int index)
+        public DuplicatedSubtree? CopyFrom(EntityDocument source, Entity entity, EntityId parent, int index)
         {
             foreach (IEntityDocumentExtension extension in _extensions)
             {
-                if (extension.Duplicate(this, entity, parent, index) is { } duplicated)
+                if (extension.CopyInto(source, entity, this, parent, index) is { } copied)
                 {
-                    return duplicated;
+                    return copied;
                 }
             }
             return null;
+        }
+
+        /// <summary>このドキュメントに載っている拡張(一時ドキュメントを同じ拡張で作るため)。</summary>
+        public IReadOnlyList<IEntityDocumentExtension> Extensions => _extensions;
+
+        /// <summary>一時ドキュメントを使い終えた(拡張が抱えた状態を捨てる)。開いているドキュメントには呼ばない。</summary>
+        public void ReleaseExtensions()
+        {
+            foreach (IEntityDocumentExtension extension in _extensions)
+            {
+                extension.Release(this);
+            }
         }
 
         private void HydrateExtensions()

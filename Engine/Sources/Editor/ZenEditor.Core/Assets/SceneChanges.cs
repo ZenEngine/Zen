@@ -285,6 +285,7 @@ namespace ZenEditor.Core.Assets
         private bool _captured;
         private EntityId _oldParent;
         private int _oldIndex;
+        private string _oldFolder = string.Empty;
 
         public ReparentEntity(EntityId id, EntityId newParent, int newIndex)
         {
@@ -299,14 +300,21 @@ namespace ZenEditor.Core.Assets
 
         public void Apply(EntityDocument doc)
         {
+            Entity entity = doc.GetEntity(_id);
             if (!_captured)
             {
                 _oldParent = doc.Index.ParentOf(_id);
                 _oldIndex = doc.IndexInParent(_id);
+                _oldFolder = entity.FolderPath;
                 _captured = true;
             }
-            Entity entity = doc.GetEntity(_id);
             doc.MoveEntity(entity, _newParent, _newIndex);
+            // フォルダは親(持ち主)の中のパス = 親が変われば外す(古い持ち主のパスを新しい持ち主へ持ち込まない)。
+            // 新しい持ち主のフォルダへ入れるなら、この後に SetEntityFolder を積む。
+            if (_oldParent != _newParent)
+            {
+                entity.FolderPath = string.Empty;
+            }
             entity.Revision++;
         }
 
@@ -314,6 +322,7 @@ namespace ZenEditor.Core.Assets
         {
             Entity entity = doc.GetEntity(_id);
             doc.MoveEntity(entity, _oldParent, _oldIndex);
+            entity.FolderPath = _oldFolder;
             entity.Revision++;
         }
     }

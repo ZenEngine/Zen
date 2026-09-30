@@ -1,6 +1,7 @@
 using ZenEditor.Core.Serialization;
 using System;
 using System.Collections.Generic;
+using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.Core.Assets
@@ -52,22 +53,35 @@ namespace ZenEditor.Core.Assets
         IReadOnlyList<ISceneChange>? DeleteChanges(EntityDocument document, Entity entity) => null;
 
         /// <summary>
-        /// この個体を「複製する」ことの意味を拡張が決めるなら、その結果(1 操作ぶんの変更列 + 複製側のルート)。
+        /// <paramref name="source"/> の個体を <paramref name="target"/> へ写す(複製 / コピー&ペースト)ことの意味を拡張が決めるなら、
+        /// その結果(<paramref name="target"/> へ当てる 1 操作ぶんの変更列 + 写した側のルート)。同じドキュメントなら複製。
         /// 関与しなければ null(派生でない個体は <see cref="EntityDuplication"/> が木を写す)。例: Prefab の配置ルートは
         /// 配置の記録を新しいインスタンスとして写して実体化する(派生個体の木だけを写すと保存されない個体ができる)。
-        /// 複製側は <paramref name="parent"/> の <paramref name="index"/> 番目に挿す。変更列はまだ適用しない
-        /// (呼び出し側が他の複製とまとめて 1 Undo で適用する)。呼び出しは <see cref="EntityDocument.DuplicateFor"/>。
+        /// 写した側は <paramref name="parent"/> の <paramref name="index"/> 番目に挿す。変更列はまだ適用しない
+        /// (呼び出し側が他の個体とまとめて 1 Undo で適用する)。呼び出しは <see cref="EntityDocument.CopyFrom"/>。
+        /// 拡張は **両方のドキュメントに同じインスタンスとして載っている**こと(原本の状態を読むため)。
         /// </summary>
-        DuplicatedSubtree? Duplicate(EntityDocument document, Entity entity, EntityId parent, int index) => null;
+        DuplicatedSubtree? CopyInto(EntityDocument source, Entity entity, EntityDocument target, EntityId parent, int index) => null;
+
+        /// <summary>このドキュメントを使い終えた(一時ドキュメント = クリップボード等)。拡張が抱えた状態を捨てる。</summary>
+        void Release(EntityDocument document)
+        {
+        }
     }
 
     /// <summary>
-    /// 拡張が作った複製(<see cref="IEntityDocumentExtension.Duplicate"/>)。<see cref="Pairs"/> / <see cref="ComponentPairs"/> =
+    /// 拡張が作った複製(<see cref="IEntityDocumentExtension.CopyInto"/>)。<see cref="Pairs"/> / <see cref="ComponentPairs"/> =
     /// 原本の個体 → 複製側の個体(部分木の全個体。オブジェクト参照の付け替え表を作るのに使う)。コンポーネントは並び順では
     /// なく拡張が同一性で対にする(再実体化で並びが原本と変わり得る)。
     /// </summary>
+    /// <para>
+    /// <see cref="RewriteReferences"/> = 写した側の値のうち**原本から来た値**(上書き・インスタンス側で追加した個体)の中の参照へ
+    /// 付け替えを掛ける口。テンプレート由来の値は実体化の時点で写し先の番号になっている(付け替えの対象ではない = 原本の identity と
+    /// 取り違えない)ので、どの値に掛けるかは拡張が決める。
+    /// </para>
     public sealed record DuplicatedSubtree(
         IReadOnlyList<ISceneChange> Changes, Entity Root,
         IReadOnlyList<(Entity Source, Entity Clone)> Pairs,
-        IReadOnlyList<(ComponentInstance Source, ComponentInstance Clone)> ComponentPairs);
+        IReadOnlyList<(ComponentInstance Source, ComponentInstance Clone)> ComponentPairs,
+        Action<Func<SceneObjectRef, SceneObjectRef>> RewriteReferences);
 }

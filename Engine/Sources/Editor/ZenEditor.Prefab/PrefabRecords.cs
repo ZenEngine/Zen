@@ -89,6 +89,13 @@ namespace ZenEditor.Prefab
         public List<TargetPathRecord> RemovedEntities { get; set; } = new();
 
         /// <summary>
+        /// 派生個体のアウトライナーのフォルダ(所属 / 子の空フォルダ)のうち、テンプレートと違うもの(Docs/Design/OutlinerFolders.md §2)。
+        /// 項目ごとに上書きの有無を持つ = 変えていない項目にはテンプレートの更新が届く。旧ファイルは省略 = 上書き無し。
+        /// </summary>
+        [ZnProperty]
+        public List<EntityFolderOverrideRecord> EntityFolders { get; set; } = new();
+
+        /// <summary>
         /// 参照する Prefab の AssetRef 形(<see cref="PrefabLow"/>/<see cref="PrefabHigh"/> の鏡)。
         /// 逆参照索引(<see cref="AssetReferenceScanner"/>)は wire 種別 AssetRef しか参照と見なさないため、
         /// ここを [ZnProperty] にして拡張ブロブ内でも「レベル → Prefab」参照が索引に載るようにする
@@ -160,6 +167,28 @@ namespace ZenEditor.Prefab
 
         [ZnProperty]
         public ComponentRecord Component { get; set; } = new();
+    }
+
+    /// <summary>派生個体 1 つのフォルダの上書き(項目ごと)。</summary>
+    public sealed class EntityFolderOverrideRecord
+    {
+        /// <summary>宛先の派生個体(インスタンスの中身からの相対パス = <see cref="TargetRef.Path"/>)。</summary>
+        [ZnProperty]
+        public string Path { get; set; } = string.Empty;
+
+        /// <summary><see cref="FolderPath"/> を上書きしているか(配置ルートの所属は <see cref="PrefabInstanceRecord.FolderPath"/> が持つ)。</summary>
+        [ZnProperty]
+        public bool HasFolderPath { get; set; }
+
+        [ZnProperty]
+        public string FolderPath { get; set; } = string.Empty;
+
+        /// <summary><see cref="ChildFolders"/> を上書きしているか(集合ごとの置き換え)。</summary>
+        [ZnProperty]
+        public bool HasChildFolders { get; set; }
+
+        [ZnProperty]
+        public List<string> ChildFolders { get; set; } = new();
     }
 
     /// <summary>インスタンス側で追加されたエンティティ(親 + 部分木)。</summary>

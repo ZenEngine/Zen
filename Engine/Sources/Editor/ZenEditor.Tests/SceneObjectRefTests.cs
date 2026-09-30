@@ -5,6 +5,7 @@ using System.Text.Json;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
+using ZenEditor.Core.Sync;
 using ZenEditor.Prefab;
 using ZenEditor.Prefab.Cook;
 using ZenEditor.Reflection;
@@ -27,6 +28,8 @@ namespace ZenEditor.Tests
             private readonly Dictionary<AssetId, PrefabAsset> _prefabs = new();
 
             public void Add(AssetId id, PrefabAsset prefab) => _prefabs[id] = prefab;
+
+            public void Remove(AssetId id) => _prefabs.Remove(id);
 
             public PrefabAsset? Load(AssetId id) => _prefabs.TryGetValue(id, out PrefabAsset? p) ? p : null;
         }
@@ -816,6 +819,281 @@ namespace ZenEditor.Tests
             Assert.Equal(new[] { "Root", "X", "Root", "Switch", "Door" }, reopenedA.Children.Select(e => e.Name));
             Assert.Equal(cInstance, ((PrefabLink)reopenedA.Children[0].DerivedFrom!).InstanceId);
             Assert.Equal(bInstance, ((PrefabLink)reopenedA.Children[2].DerivedFrom!).InstanceId);
+        }
+
+        // ===== コピー&ペースト: EntityReference.md §4 =====
+
+        private sealed class RecordingBridge : ISceneSyncBridge
+        {
+            public List<SceneSyncMessage> Sent { get; } = new();
+#pragma warning disable CS0067
+            public event Action<SceneSyncMessage>? Received;
+#pragma warning restore CS0067
+            public void Send(SceneSyncMessage message) => Sent.Add(message);
+        }
+
+        /// <summary>
+        /// レベル: A(Prefab 配置。Switch._anchor を Root へ上書き・Root に追加コンポーネント)と、直置きの Lamp
+        /// (A の Door と、直置きの Other を指す)と Other。
+        /// </summary>
+        private static (EntityDocument Doc, UndoRedoHistory Undo, LevelAsset Level, PrefabLevelExtension Prefabs, Entity A, Entity Lamp, Entity Other)
+            MakeClipboardScene(TypeRegistry registry, EntityFactory factory, FakeSource source)
+        {
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(registry);
+            var prefabs = new PrefabLevelExtension(source, factory);
+            var undo = new UndoRedoHistory();
+            var doc = new EntityDocument(level, undo, new[] { prefabs });
+            Entity a = prefabs.Instantiate(doc, new AssetId(1, 0), EntityId.None, 0)!;
+            ComponentInstance switchComponent = a.Children[0].Components.Single();
+            var values = (StructValue)switchComponent.Values.Clone();
+            values.Fields["_anchor"] = new ScalarValue(SceneObjectIdentity.Of(a).ToString());
+            doc.ApplyLocalChange(new SetComponentValuesChange(a.Children[0].Id, switchComponent, values));
+            ComponentInstance added = factory.CreateComponent("SwitchComponent")!;
+            added.Id = doc.AllocateComponentId();
+            doc.ApplyLocalChange(new AddComponentChange(a.Id, added));
+
+            EntityId otherId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(otherId, EntityId.None, 1, "Other"));
+            EntityId lampId = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(lampId, EntityId.None, 2, "Lamp"));
+            ComponentInstance lampComponent = factory.CreateComponent("SwitchComponent")!;
+            lampComponent.Id = doc.AllocateComponentId();
+            lampComponent.Values.Fields["_door"] = new ScalarValue(SceneObjectIdentity.Of(a.Children[1].Components.Single()).ToString());
+            lampComponent.Values.Fields["_anchor"] = new ScalarValue(SceneObjectIdentity.Of(doc.GetEntity(otherId)).ToString());
+            doc.ApplyLocalChange(new AddComponentChange(lampId, lampComponent));
+            return (doc, undo, level, prefabs, a, doc.GetEntity(lampId), doc.GetEntity(otherId));
+        }
+
+        private static IEnumerable<ulong> AllIds(IEnumerable<Entity> entities) =>
+            entities.SelectMany(e => new[] { e.Id.Value }.Concat(AllIds(e.Children)));
+
+        [Fact]
+        public void CopyPaste_SameLevel_MakesNewPlacementWithFreshIds_ReachesRuntime_AndIsOneUndo()
+        {
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var source = new FakeSource();
+            source.Add(new AssetId(1, 0), MakeTemplate(factory));
+            (EntityDocument doc, UndoRedoHistory undo, LevelAsset level, PrefabLevelExtension prefabs, Entity a, Entity lamp, Entity other)
+                = MakeClipboardScene(registry, factory, source);
+
+            string? text = EntityClipboard.Copy(doc, new[] { a, lamp }, factory, out int skipped);
+            Assert.NotNull(text);
+            Assert.Equal(0, skipped);
+            Assert.True(EntityClipboard.IsPayload(text));
+            // コピーは原本を変えない(記録も並びも)。
+            Assert.Single(prefabs.Instances(doc));
+            Assert.Equal(new[] { "Root", "Other", "Lamp" }, level.Entities.Select(e => e.Name));
+
+            // コピーの後で原本を消しても、貼るのはコピーした時点の写し。
+            doc.ApplyLocalChanges(doc.DeleteChangesFor(a), "Delete");
+            Assert.Empty(prefabs.Instances(doc));
+
+            var bridge = new RecordingBridge();
+            using var sync = new SceneSyncService(bridge);
+            sync.Attach(doc);
+            bridge.Sent.Clear();
+            HashSet<ulong> idsBefore = AllIds(level.Entities).ToHashSet();
+            int stepsBefore = CountUndoSteps(undo);
+
+            EntityDuplication.Result? result = EntityClipboard.Paste(doc, text!, EntityId.None, level.Entities.Count, factory);
+            Assert.NotNull(result);
+            Assert.Equal(2, result!.Duplicates.Count);
+            Entity pastedA = result.Duplicates[0];
+            Entity pastedLamp = result.Duplicates[1];
+            Assert.Equal(new[] { "Other", "Lamp", "Root", "Lamp" }, level.Entities.Select(e => e.Name));
+
+            // id: 貼った個体は既存と衝突しない新しい id。配置は新しいインスタンス(記録 1 件)。
+            Assert.DoesNotContain(pastedLamp.Id.Value, idsBefore);
+            Assert.Equal(pastedLamp.Id, doc.GetEntity(pastedLamp.Id).Id);
+            PrefabInstanceRecord record = Assert.Single(prefabs.Instances(doc));
+            var pastedLink = Assert.IsType<PrefabLink>(pastedA.DerivedFrom);
+            Assert.Equal(record.InstanceId, pastedLink.InstanceId);
+            Assert.NotEqual(((PrefabLink)a.DerivedFrom!).InstanceId, pastedLink.InstanceId); // 消した番号を再利用しない
+            ComponentInstance pastedAdded = pastedA.Components.Single(c => c.DerivedFrom == null);
+            Assert.NotNull(pastedAdded);
+
+            // 上書きは写しのまま。参照: 集合の中 → 貼った側、集合の外(Other)→ 同じレベルなのでそのまま。
+            var index = new SceneObjectIndex(doc);
+            ComponentInstance pastedSwitch = pastedA.Children[0].Components.Single();
+            Assert.Same(pastedA, index.Resolve(SceneObjectRef.Parse(RefOf(pastedSwitch, "_anchor"))).Entity);
+            ComponentInstance pastedLampComponent = pastedLamp.Components.Single();
+            Assert.Same(pastedA.Children[1].Components.Single(),
+                index.Resolve(SceneObjectRef.Parse(RefOf(pastedLampComponent, "_door"))).Component);
+            Assert.Same(other, index.Resolve(SceneObjectRef.Parse(RefOf(pastedLampComponent, "_anchor"))).Entity);
+
+            // ランタイムへ: 貼った全個体(配置の中身も)が Spawn される。
+            var spawned = bridge.Sent.OfType<SpawnEntity>().Select(m => m.Id).ToHashSet();
+            foreach (ulong id in AllIds(result.Duplicates))
+            {
+                Assert.Contains(new EntityId(id), spawned);
+            }
+
+            // 1 操作 = 1 Undo: 取り消すと記録ごと消え、ランタイムにも Destroy が届く。やり直しで戻る。
+            Assert.Equal(stepsBefore + 1, CountUndoSteps(undo));
+            bridge.Sent.Clear();
+            undo.Undo();
+            Assert.Empty(prefabs.Instances(doc));
+            Assert.Equal(new[] { "Other", "Lamp" }, level.Entities.Select(e => e.Name));
+            Assert.Contains(bridge.Sent.OfType<DestroyEntity>(), m => m.Id == pastedA.Id);
+            undo.Redo();
+            Assert.Single(prefabs.Instances(doc));
+            Assert.Equal(new[] { "Other", "Lamp", "Root", "Lamp" }, level.Entities.Select(e => e.Name));
+
+            // 保存 → 再読み込みで貼った配置が戻る。
+            doc.Session.PrepareForSave();
+            byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
+            var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
+            LevelPersistence.Hydrate(loaded, factory);
+            var reopenedPrefabs = new PrefabLevelExtension(source, factory);
+            _ = new EntityDocument(loaded, new UndoRedoHistory(), new[] { reopenedPrefabs });
+            Entity reopened = loaded.Entities.Single(e => e.DerivedFrom is PrefabLink);
+            Assert.Equal(new[] { "Switch", "Door" }, reopened.Children.Select(e => e.Name));
+            Assert.Single(reopened.Components, c => c.DerivedFrom == null); // 追加コンポーネントも保存される
+        }
+
+        [Fact]
+        public void CopyPaste_IntoAnotherLevel_ClearsOutsideRefs_KeepsInsideRefs()
+        {
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var source = new FakeSource();
+            source.Add(new AssetId(1, 0), MakeTemplate(factory));
+            (EntityDocument doc, _, _, _, Entity a, Entity lamp, _) = MakeClipboardScene(registry, factory, source);
+            string text = EntityClipboard.Copy(doc, new[] { a, lamp }, factory, out _)!;
+
+            // 別のレベル(拡張も別インスタンス)。既に個体と配置がある = 番号が重なりやすい状態。
+            var otherLevel = new LevelAsset { Name = "M" };
+            otherLevel.BindSchema(registry);
+            var otherPrefabs = new PrefabLevelExtension(source, factory);
+            var other = new EntityDocument(otherLevel, new UndoRedoHistory(), new[] { otherPrefabs });
+            Entity existing = otherPrefabs.Instantiate(other, new AssetId(1, 0), EntityId.None, 0)!;
+            EntityId plainId = other.AllocateEntityId();
+            other.ApplyLocalChange(new CreateEntity(plainId, EntityId.None, 1, "Plain"));
+            HashSet<ulong> idsBefore = AllIds(otherLevel.Entities).ToHashSet();
+
+            EntityDuplication.Result result = EntityClipboard.Paste(other, text, EntityId.None, otherLevel.Entities.Count, factory)!;
+            Assert.Equal(2, result.Duplicates.Count);
+            Entity pastedA = result.Duplicates[0];
+            Entity pastedLamp = result.Duplicates[1];
+            Assert.DoesNotContain(pastedLamp.Id.Value, idsBefore);
+            Assert.Equal(2, otherPrefabs.Instances(other).Count);
+            Assert.NotEqual(((PrefabLink)existing.DerivedFrom!).InstanceId, ((PrefabLink)pastedA.DerivedFrom!).InstanceId);
+
+            var index = new SceneObjectIndex(other);
+            ComponentInstance lampComponent = pastedLamp.Components.Single();
+            // 集合の中 → 貼った側の Door(既存の配置の Door ではない)。
+            Assert.Same(pastedA.Children[1].Components.Single(), index.Resolve(SceneObjectRef.Parse(RefOf(lampComponent, "_door"))).Component);
+            // 集合の外(元のレベルの Other)→ 相手が居ないので空。
+            Assert.Equal(string.Empty, RefOf(lampComponent, "_anchor"));
+            Assert.Empty(index.DuplicateKeys);
+        }
+
+        [Fact]
+        public void CopyPaste_OnlyTheSecondPlacement_KeepsTemplateInternalRefsInside()
+        {
+            // InstanceId 2 の配置だけをコピー: 一時ドキュメントでは別の番号になり、テンプレート由来の内部参照
+            // (Switch._door = "#30" / _anchor = "3")は実体化で写し先の番号になる。それを集合の外と取り違えない。
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var source = new FakeSource();
+            source.Add(new AssetId(1, 0), MakeTemplate(factory));
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(registry);
+            var prefabs = new PrefabLevelExtension(source, factory);
+            var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { prefabs });
+            _ = prefabs.Instantiate(doc, new AssetId(1, 0), EntityId.None, 0)!;
+            Entity second = prefabs.Instantiate(doc, new AssetId(1, 0), EntityId.None, 1)!;
+            Assert.Equal(2UL, ((PrefabLink)second.DerivedFrom!).InstanceId);
+            string text = EntityClipboard.Copy(doc, new[] { second }, factory, out _)!;
+
+            void AssertPointsInside(EntityDocument target, Entity pasted)
+            {
+                var index = new SceneObjectIndex(target);
+                ComponentInstance pastedSwitch = pasted.Children[0].Components.Single();
+                Assert.Same(pasted.Children[1].Components.Single(), index.Resolve(SceneObjectRef.Parse(RefOf(pastedSwitch, "_door"))).Component);
+                Assert.Same(pasted.Children[1], index.Resolve(SceneObjectRef.Parse(RefOf(pastedSwitch, "_anchor"))).Entity);
+            }
+
+            Entity pastedHere = Assert.Single(EntityClipboard.Paste(doc, text, EntityId.None, 2, factory)!.Duplicates);
+            AssertPointsInside(doc, pastedHere);
+
+            var otherLevel = new LevelAsset { Name = "M" };
+            otherLevel.BindSchema(registry);
+            var other = new EntityDocument(otherLevel, new UndoRedoHistory(), new[] { new PrefabLevelExtension(source, factory) });
+            Entity pastedThere = Assert.Single(EntityClipboard.Paste(other, text, EntityId.None, 0, factory)!.Duplicates);
+            AssertPointsInside(other, pastedThere);
+        }
+
+        [Fact]
+        public void CopyPaste_ElementAndWholeArrayOverrides_AreRewrittenOnce()
+        {
+            // _others[0] を内部の個体へ変えた後に要素を足す → 上書きは "_others[0]" と "_others" の両方が残る。
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var source = new FakeSource();
+            source.Add(new AssetId(1, 0), MakeTemplate(factory));
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(registry);
+            var prefabs = new PrefabLevelExtension(source, factory);
+            var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { prefabs });
+            _ = prefabs.Instantiate(doc, new AssetId(1, 0), EntityId.None, 0)!;
+            Entity second = prefabs.Instantiate(doc, new AssetId(1, 0), EntityId.None, 1)!;
+            Entity switchEntity = second.Children[0];
+            ComponentInstance switchComponent = switchEntity.Components.Single();
+
+            var elementEdit = (StructValue)switchComponent.Values.Clone();
+            ((ArrayValue)elementEdit.Fields["_others"]).Items[0] = new ScalarValue(SceneObjectIdentity.Of(second.Children[1]).ToString());
+            doc.ApplyLocalChange(new SetComponentValuesChange(switchEntity.Id, switchComponent, elementEdit));
+            var grow = (StructValue)switchComponent.Values.Clone();
+            ((ArrayValue)grow.Fields["_others"]).Items.Add(new ScalarValue(string.Empty));
+            doc.ApplyLocalChange(new SetComponentValuesChange(switchEntity.Id, switchComponent, grow));
+            var link = (PrefabLink)switchComponent.DerivedFrom!;
+            Assert.True(prefabs.IsOverridden(doc, link, "_others[0]"));
+
+            string text = EntityClipboard.Copy(doc, new[] { second }, factory, out _)!;
+            var otherLevel = new LevelAsset { Name = "M" };
+            otherLevel.BindSchema(registry);
+            var other = new EntityDocument(otherLevel, new UndoRedoHistory(), new[] { new PrefabLevelExtension(source, factory) });
+            Entity pasted = Assert.Single(EntityClipboard.Paste(other, text, EntityId.None, 0, factory)!.Duplicates);
+
+            var others = (ArrayValue)pasted.Children[0].Components.Single().Values.Field("_others")!;
+            Assert.Equal(3, others.Items.Count);
+            Assert.Same(pasted.Children[1], new SceneObjectIndex(other).Resolve(SceneObjectRef.Parse(((ScalarValue)others.Items[0]).AsString())).Entity);
+        }
+
+        [Fact]
+        public void Paste_ReportsPlacementsWhosePrefabIsGone()
+        {
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var source = new FakeSource();
+            source.Add(new AssetId(1, 0), MakeTemplate(factory));
+            (EntityDocument doc, _, LevelAsset level, _, Entity a, Entity lamp, _) = MakeClipboardScene(registry, factory, source);
+            string text = EntityClipboard.Copy(doc, new[] { a, lamp }, factory, out _)!;
+
+            source.Remove(new AssetId(1, 0)); // コピーの後で Prefab が消えた
+            EntityDuplication.Result result = EntityClipboard.Paste(doc, text, EntityId.None, level.Entities.Count, factory)!;
+            Entity pasted = Assert.Single(result.Duplicates); // 直置きの Lamp だけ貼れる
+            Assert.Equal("Lamp", pasted.Name);
+            Assert.Equal(1, result.SkippedDerived);          // 欠けた配置を数える(黙って欠けさせない)
+        }
+
+        [Fact]
+        public void Paste_RejectsForeignOrBrokenText()
+        {
+            TypeRegistry registry = BuildSchema();
+            var factory = new EntityFactory(registry);
+            var level = new LevelAsset { Name = "L" };
+            level.BindSchema(registry);
+            var doc = new EntityDocument(level, new UndoRedoHistory());
+            Assert.False(EntityClipboard.IsPayload("hello"));
+            Assert.Null(EntityClipboard.Paste(doc, "hello", EntityId.None, 0, factory));
+            Assert.Null(EntityClipboard.Paste(doc, EntityClipboard.Header + "\nasset:x\n1\n!!!notbase64", EntityId.None, 0, factory));
+            Assert.Null(EntityClipboard.Paste(doc, EntityClipboard.Header + "\nasset:x\n1\nAAAA", EntityId.None, 0, factory));
+            Assert.Null(EntityClipboard.Paste(doc, EntityClipboard.Header + "\nasset:x\nAAAA", EntityId.None, 0, factory)); // 行が足りない
+            Assert.Empty(level.Entities);
         }
 
         private static int CountUndoSteps(UndoRedoHistory undo)

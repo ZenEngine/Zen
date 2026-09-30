@@ -230,7 +230,17 @@ namespace ZenEditor.Core.Services
                     insertAt = index + 1;
                 }
             }
-            changes.AddRange(EntityFolders.MoveEntities(entities, folder));
+            // 親を付け替えた個体はフォルダが外れる(ReparentEntity)ので、元と同じパスでも入れ直す。
+            var reparented = changes.OfType<ReparentEntity>().Select(change => change.Entity).ToHashSet();
+            string normalized = EntityFolderPath.Normalize(folder);
+            foreach (Entity entity in entities)
+            {
+                if (reparented.Contains(entity.Id) ? normalized.Length > 0
+                    : !string.Equals(entity.FolderPath, normalized, StringComparison.Ordinal))
+                {
+                    changes.Add(new SetEntityFolder(entity.Id, normalized));
+                }
+            }
             if (changes.Count > 0)
             {
                 doc.ApplyLocalChanges(changes, "Move to Folder");
