@@ -110,7 +110,7 @@
 | Wind | cook 派生(地形勾配からの風向近似)or ペイント | RG8 | 2 m | 局所(ハロ 1)/ペイント | 風下の植生傾き・種選択 |
 | Distance: Water / Road | 派生(スプライン層・海面高度から **R 打ち切り厳密 EDT**) | R8(m の対数) | 1 m | 有限(ハロ = R) | 岸辺・道端 |
 | Distance: Object(占有マスク) | 焼き込み配置の**最終集合**から生成(§6.3 手順 6)。**Runtime tier 専用の入力** | R8 距離 + R8 占有 | 1 m | 有限(ハロ = R) | 草の排他(地表近似) |
-| Paint[N] = **名前付き属性**(§13.11) | ブラシ。プロジェクトの属性表 `Config/TerrainAttributes.json` が 4 スロットに名前と型(Weight / Id / Vector2 = 2 スロット)を付ける。既定 Density / Wear / Variation / Custom | R8 × 4 | 0.5 m | 局所(ハロ 0) | 意図の直接指定(配置グラフは名前で参照) |
+| Paint[N] = **名前付き属性**(§13.11) | ブラシ。プロジェクトの属性表(プロジェクト設定 `Config/Terrain.toml`)が 4 スロットに名前と型(Weight / Id / Vector2 = 2 スロット)を付ける。既定 Density / Wear / Variation / Custom | R8 × 4 | 0.5 m | 局所(ハロ 0) | 意図の直接指定(配置グラフは名前で参照) |
 | Biome | ブラシ(Set)+ バイオームボリューム/スプラインの焼き | R8 ID + R8 重み | 1 m | 局所(ハロ = blendRange) | 種集合・色・風プロファイル |
 | MaterialID(+重み) | 編集レイヤー合成(既存) | R8 | 0.5 m | 局所(ハロ 0) | 層に応じた植生 |
 
@@ -355,7 +355,20 @@ PlacementLayer{
   - 書き込み先の一覧(節)がモードごとに入れ替わる: 形 = レイヤー(従来の行 + 「生成物: 道を追加 / 川を追加」+ 選択中のレイヤー)/ 塗り = 属性(`PaintTargets`。行 = 名前 + 型・スロット。押すと書き込み先)+「塗った値を表示(熱図)」/ 配置 = Foliage Painted を持つ Entity(`PlaceTargets`。押す = 選択 = 書き込み先。無ければ案内文)。
   - ブラシの道具はモードの分だけ: 形 = 選択 / 盛る / 削る / 均す / 滑らか / 消す、塗り = 選択 / 塗る / 消す、配置 = 選択 / 置く / 消す。**「消す」(塗り・配置)= ブラシの反転**(`TerrainBrushState.Invert` → `TerrainBrushToolMsg.invert` Field 22。ランタイムは押下時の Shift と排他的論理和 = Decima / UE の Inverse Value)。ブラシ設定に「反転」。道具の下に 1 行説明(`ToolHint`)、ショートカットはブラシ見出しのツールチップ。
   - 塗りモードに入ると熱図を自動でオン(自動で付けた分は出るときに戻す = Decima の Debug Paint)。
-  - モード固有の節: 形 = 生成・ベイク / 塗り = 属性の定義(プロジェクト共通)。
+  - モード固有の節: 形 = 生成・ベイク / 塗り = 属性の定義を開く導線(定義そのものはゲーム設定。§13.11)。
+- (g'') **2026-09-30 ユーザー指摘の手直し**:
+  - 属性の定義(プロジェクト共通の表)はパネルから**ゲーム設定 › 地形の属性**へ移した。表そのものを**普通のプロジェクト設定**にした
+    (`TerrainAttributeSettings` = `[SettingsFile(PerProject, FileName = "Terrain")]` + `ISettingsUIProvider` → `Config/Terrain.toml`。
+    専用の JSON `Config/TerrainAttributes.json` は廃止・互換の読み込みもしない)。属性の `Id` は `IdText`(読み取り専用の行)として TOML に残る
+    = 改名しても変わらない。通らない表は使わず直前の表のまま、理由はパネルに出る(`TerrainAttributes.LoadError`)。
+    ゲーム設定で保存されると `IConfigService.Saved` で窓口(`TerrainAttributes.Current`)が読み直す。パネルは「属性の定義…」ボタンだけ。
+  - ブラシのマスクは**テクスチャアセット**(`SoftAssetId<Texture2DAsset>`。ソース画素の R → u8。§13.13)。ファイル選択(PNG)はやめた。
+  - **ブラシの道具はパネルが見えている間だけ**: パネルがタブの裏に回る / 閉じる(View が visual tree から外れる)と道具を「選択」へ戻す
+    (`TerrainToolPanelViewModel.SetPanelShown`。ドッキングの付け替えで一瞬外れて戻るのは後回しの判定で無視)。戻しても道具は自動では戻らない。
+    理由: パネルを隠すと道具の状態・設定が見えないまま、ビューポートのクリックがブラシに取られ続けて選択できなくなっていた。
+    UE のランドスケープモード / Blender のスカルプトはモードが続く間クリックが塗りになるが、どちらもモードが常に画面(ツールバー / ヘッダ)に出ている。
+    Zen ではその表示がパネルにしか無いので、道具をパネルの可視に結び付けた(Unity のテレインの道具がインスペクタに結び付くのと同じ考え方)。
+  - テスト: UITests `TerrainPanelVisibilityAndSettingsTests`、C# `TerrainBrushMaskTests`。
   - テスト: UITests `TerrainToolPanelTests.Modes_SelectToolsAndTargets_LikeDecimaOrder`・`View_Mounts_...`(見えるタイル数 = 形 6 / 塗り 3)。実機: 3 モードの画面・塗る → 消すで Density 255 → 0(メモリ上のアセット)。
 - テスト: RendererTests `TerrainEditGpuTest.BaseAdjustForOtherLayerMatchesCookCompose`(cook(base + A_old + B) で開始・B に束縛・A の変化を補正 → cook(base + A_new + B) との差 最大 3.8e-6 m、initial 再適用後も一致)。C# `TerrainBrushTargetTests` に 5 本(別層 Undo/Redo で ∓α·u·Δ を送る・非表示層/セッション層は送らない・edge clamp・パネルへの層一覧と選択・DockFactory に Terrain タブ)。
 - **実機確認(2026-09-26)**: ブラシ ON で Terrain パネルが前に出る → Sculpt に彫る → パネルの「+ Paint 層」をクリック(Sculpt 2 が選択され張り直し)→ Sculpt 2 に彫る → パネルの Sculpt 行をクリック(張り直し)→ Undo(= セッション外の Sculpt 2 のストローク)で**表示から尾根が消え** `terrain.probe` 36.32 → 33.42 m(物理 == CPU)→ Redo で 36.323242 m に戻る → Save All → 再 cook(編集層 2)→ ランタイム再起動後も 36.323242 / 29.208496 m のまま。検証用アセットは確認後に元へ戻した。
@@ -625,9 +638,9 @@ PlacementLayer{
 読み、型(重み / カテゴリ / 方向)の区別が無い = 「Water_Flow を塗る」「エコトープ ID を置く」が書けない。
 
 **構造**:
-- **属性表 = プロジェクトで 1 つ**(`ZenEditor.Terrain/TerrainAttributes.cs`。`<Project>/Config/TerrainAttributes.json`。無ければ既定 4 枚 =
-  従来と互換)。`TerrainAttribute { Name, Kind(Weight / Id / Vector2), Slot(0..3), Default, Description }`。Vector2 は Slot と Slot+1 を占める。
-  検証 = 名前の一意・スロットの範囲と重なり(`Validate`)。読み手は `TerrainAttributes.Current`(cook の CLI も同じファイルを読む)。
+- **属性表 = プロジェクトで 1 つ**(`ZenEditor.Terrain/TerrainAttributes.cs`。プロジェクト設定 `<Project>/Config/Terrain.toml`
+  = `TerrainAttributeSettings`(2026-09-30 までは専用の `Config/TerrainAttributes.json`)。無ければ既定 4 枚 = 従来と互換)。`TerrainAttribute { Name, Kind(Weight / Id / Vector2), Slot(0..3), Default, Description }`。Vector2 は Slot と Slot+1 を占める。
+  検証 = 名前の一意・スロットの範囲と重なり(`Validate`)。読み手は `TerrainAttributes.Current`(cook の CLI も同じファイルを読む。cook は表のファイルを依存に記録し、通らない表では失敗する)。
   UE のレイヤー情報 / Decima のデータ層定義が全体で共有されるのと同じで、地形ごとに名前を持たせない(配置グラフが名前で参照するため)。
   旧 `TerrainAsset.WorldDataPaintNames` は廃止(読み飛ばし)。
 - **型 = ブラシの意味**(`TerrainPaintBrush`): Weight = 足す / 引く(従来)。Id = 重み × 筆圧 ≥ 0.5 のテクセルに「塗る値」(ブラシ設定
@@ -638,8 +651,8 @@ PlacementLayer{
   `PlacementGraphCompiler.Compile(graph, table?)` が cook のたびに表でスロットへ解決(無い名前はコンパイルエラー = 黙って Paint0 に落とさない)。
   wire(PLRC / GPU)はスロット番号のまま = ランタイムは名前を知らない。ノードの層コンボ(`PlacementLayerChoice`)= 派生層 + 属性
   (Paint0..3 は出さない。Vector2 は .x / .y)。
-- **パネル**: 「属性」コンボ = 表の並び(`TerrainAttributeChoices`。Vector2 は 1 項目)。「属性(プロジェクト共通)」の Expander に表を
-  詳細パネルで出し、編集のたび検証 → 保存(通らなければ赤字の案内)。熱図は先頭スロット。
+- **パネル**: 「属性」コンボ = 表の並び(`TerrainAttributeChoices`。Vector2 は 1 項目)。表の編集は**ゲーム設定 › 地形の属性**
+  (2026-09-30 にパネルから移した。編集のたび検証 → 保存、通らなければ赤字の案内)。熱図は先頭スロット。
 - **実機(2026-09-27・Sandbox に Density / Ecotope(Id) / Flow(Vector2 slot 2-3) の表を置いて)**: `Terrain.NextPaintAttribute` →
   「塗る: Ecotope (Id)」→ ドラッグ = 熱図で縁の硬い一様な帯(値 255)。「Flow」→ +X ドラッグ = Flow.x(slot 12)が帯全体で ~255、
   Flow.y(slot 13)は 128 付近(地表の当たりの揺れで ±の斑 → 向きの基準を半径の 1/4 以上の移動に変更)。
@@ -679,7 +692,7 @@ WorldData ペイント = `ZenEditor.Terrain/TerrainPaintBrush.cs`(同じ重み�
 |---|---|---|
 | **フォールオフ** `falloff` | 内周(r·h)〜外周 r の重みの落ち方。s = 正規化した距離。Smooth = 1 − smoothstep(s²)(従来・既定)/ Linear = 1 − s / Spherical = √(1 − s²)(丸い山・縁が急)/ Tip = 1 − √(1 − (1 − s)²)(尖り) | 全部(高さ・塗り・植生) |
 | **蓄積上限** `buildup`(m)| 盛る/削るで、**ストローク開始時の差分から ± buildup** までしか動かない(同じ場所を往復しても盛り上がり続けない = UE の Clay/Buildup、Photoshop の不透明度に相当)。0 = 無制限。基準はセッションのセクタごとの `strokeStart`(R16_SINT)= ストロークで初めて触るディスパッチの先頭で delta を写す(`TerrainEditSession::BeginStroke` が押した瞬間にリセット) | 盛る / 削る |
-| **形** `shape` + マスク | Circle = 円 / **Alpha** = 円の重み × マスク画像(u8。中心 = スタンプ・辺 = 直径・`maskRotation` で回転。外は 0)/ **Pattern** = マスクをワールド XZ に `patternScale`(m)周期で敷き詰めて掛ける(スタンプ位置に依らない = 岩肌・ひび割れの模様)。サンプリングは**手動バイリニア**(サンプラー無し = CPU/GPU 同手順)。マスクは PNG(グレースケール = R)をエディタが復号し、256² 以下へ最近傍で落として `TerrainBrushMaskMsg` で送る(ランタイム上限 1024²・セッションをまたいで保持・再接続で再送) | 全部 |
+| **形** `shape` + マスク | Circle = 円 / **Alpha** = 円の重み × マスク画像(u8。中心 = スタンプ・辺 = 直径・`maskRotation` で回転。外は 0)/ **Pattern** = マスクをワールド XZ に `patternScale`(m)周期で敷き詰めて掛ける(スタンプ位置に依らない = 岩肌・ひび割れの模様)。サンプリングは**手動バイリニア**(サンプラー無し = CPU/GPU 同手順)。マスクは**テクスチャアセット**(ソース画素の R。2026-09-30 までは PNG のファイル選択)をエディタが読み、256² 以下へ最近傍で落として `TerrainBrushMaskMsg` で送る(ランタイム上限 1024²・セッションをまたいで保持・再接続で再送) | 全部 |
 | **塗り方** `PaintBlend` | Weight 属性の塗り方(CPU ペイントだけ・IPC 不要 = 押した時点のエディタ状態を使う): Add = 足す(Shift = 引く)/ Set = 「塗る値」へ strength·w·p で寄せる / Max = Set のうち上がる方向だけ / Min = 下がる方向だけ。**塗りの蓄積上限** `PaintBuildup`(0..1)= ストローク開始時の値 ± 上限·255 に収める | 塗る(Weight) |
 
 - 出し分け(`Details/TerrainToolDetails.cs`): 蓄積上限 = 盛る/削るだけ・塗り方/塗りの上限/塗る値 = 塗るだけ・マスク画像/回転 = 形 ≠ Circle・模様の周期 = Pattern。道具の状態(`TerrainBrushToolContext`)が変わったらパネルが `Refresh`。

@@ -103,7 +103,7 @@ namespace ZenEditor.CLI.Handlers
             {
                 TerrainAttributes.Save(table);
             }
-            return Task.FromResult(new TerrainAttributesResponse(TerrainOpsFiles.ToDtos(table), TerrainAttributes.FilePath, changed));
+            return Task.FromResult(new TerrainAttributesResponse(TerrainOpsFiles.ToDtos(table), TerrainAttributes.SourceFilePath, changed));
         }
     }
 

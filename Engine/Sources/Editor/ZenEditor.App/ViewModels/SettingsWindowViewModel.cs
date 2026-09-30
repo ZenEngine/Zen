@@ -189,6 +189,12 @@ namespace ZenEditor.App.ViewModels
                     inpc.PropertyChanged += OnSettingChanged;
                     _detach.Add(() => inpc.PropertyChanged -= OnSettingChanged);
                 }
+                // 詳細パネルの編集通知でも保存する: 変更通知を持たない設定や、配列の要素の中の編集(INPC では拾えない)も
+                // 編集のたびに保存される(閉じるまで保存されないと、読み手 = cook・ブラシ等が開いている間ずっと古い値を使う)。
+                // INPC と両方来ても保存は 1 回にまとまる(savePending)。
+                void OnDetailEdited() => OnSettingChanged(null, new PropertyChangedEventArgs(null));
+                vm.ValueChanged += OnDetailEdited;
+                _detach.Add(() => vm.ValueChanged -= OnDetailEdited);
             }
             Pages = pages;
             if (pages.Count > 0)

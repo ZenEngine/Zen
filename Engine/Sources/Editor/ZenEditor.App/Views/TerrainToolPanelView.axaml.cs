@@ -46,6 +46,39 @@ namespace ZenEditor.App.Views
             AvaloniaXamlLoader.Load(this);
         }
 
+        // パネルが画面に出た / 外れた(ドックのタブの切り替えで中身が付け外しされる)を VM へ知らせる。
+        // 外れるときには DataContext が既に外れていることがあるので、知らせる相手は覚えておく。
+        private TerrainToolPanelViewModel? _shownTo;
+
+        protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnAttachedToVisualTree(e);
+            NotifyShown(DataContext as TerrainToolPanelViewModel);
+        }
+
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnDetachedFromVisualTree(e);
+            NotifyShown(null);
+        }
+
+        protected override void OnDataContextChanged(EventArgs e)
+        {
+            base.OnDataContextChanged(e);
+            NotifyShown(this.GetVisualRoot() != null ? DataContext as TerrainToolPanelViewModel : null);
+        }
+
+        private void NotifyShown(TerrainToolPanelViewModel? vm)
+        {
+            if (ReferenceEquals(vm, _shownTo))
+            {
+                return;
+            }
+            _shownTo?.SetPanelShown(false);
+            _shownTo = vm;
+            vm?.SetPanelShown(true);
+        }
+
         private void OnLayerRenameCommitted(object? sender, RoutedEventArgs e) =>
             ((sender as Control)?.DataContext as TerrainLayerRowViewModel)?.CommitRename();
 

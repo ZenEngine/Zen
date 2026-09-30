@@ -33,7 +33,7 @@ Field = ワールド座標から値を読める地図。
 | 単位 | 表示と変換の単位(m・度・0..1) |
 | 由来 | `Authored`(スタックで作る)/ `Derived`(他の Field から決まる: Slope・Relief・SunExposure・距離場・Coverage) |
 
-- 定義はプロジェクトで 1 つの表(旧 `Config/TerrainAttributes.json` を置き換える)。
+- 定義はプロジェクトで 1 つの表(プロジェクト設定 `Config/Terrain.toml` の属性表を置き換える)。
 - 型ごとに許す演算を分ける: Height = 加算、Weight = 補間・ぼかし、Id = 補間しない(置換のみ)、Vector2 = 成分ごとの補間。
 - **物理的な格納先(GPU のスロット・テクスチャ配列の層・形式・解像度)は Field の意味と切り離す**。編集プレビューの準備時と cook が割り当て、product は Field ID → 格納先の表を持つ。保存・Operations・ルールは格納先を知らない。
 - Field ごとに解像度・形式が違ってよい(最初は全部 WorldData 解像度 0.5 m・u8、高さだけ専用)。

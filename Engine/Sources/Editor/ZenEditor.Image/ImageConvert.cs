@@ -73,6 +73,34 @@ namespace ZenEditor.Image
             return rgba;
         }
 
+        /// <summary>
+        /// R チャンネルを値のまま u8(0..255)で取り出す(マスク・重みの読み取り用。表示用の sRGB 変換はしない)。
+        /// 8bit はそのまま、16bit は上位バイト、float は [0,1] にクランプして丸める。グレースケールは灰色の値。
+        /// </summary>
+        public static byte[] RedToUnorm8(byte[] pixels, int width, int height, TextureSourceFormat format)
+        {
+            int count = width * height;
+            int bpp = TextureSourceFormatInfo.BytesPerPixel(format);
+            if (count <= 0 || pixels.Length < (long)count * bpp)
+            {
+                return Array.Empty<byte>();
+            }
+            byte[] red = new byte[count];
+            for (int i = 0; i < count; i++)
+            {
+                int src = i * bpp;
+                red[i] = format switch
+                {
+                    TextureSourceFormat.RGBA8 or TextureSourceFormat.G8 => pixels[src],
+                    TextureSourceFormat.G16 or TextureSourceFormat.RGBA16 => pixels[src + 1], // 上位バイト(リトルエンディアン)
+                    TextureSourceFormat.RGBA16F => UnormToByte((float)BitConverter.UInt16BitsToHalf((ushort)(pixels[src] | (pixels[src + 1] << 8)))),
+                    TextureSourceFormat.RGBA32F => UnormToByte(BitConverter.ToSingle(pixels, src)),
+                    _ => pixels[src],
+                };
+            }
+            return red;
+        }
+
         private static byte UnormToByte(float v)
             => (byte)Math.Clamp((int)MathF.Round(v * 255.0f), 0, 255);
 

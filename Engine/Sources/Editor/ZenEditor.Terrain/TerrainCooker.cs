@@ -31,10 +31,19 @@ namespace ZenEditor.Core.Assets
         private static string? WriteFieldPlan(AssetCookContext context)
         {
             Terrain.TerrainAttributeTable table = Terrain.TerrainAttributeTable.CreateDefault();
-            string? tablePath = Terrain.TerrainAttributes.FilePath;
-            if (tablePath != null && context.TryOpenSource(tablePath, out byte[] tableBytes))
+            if (Terrain.TerrainAttributes.ConfigDir is { } configDir)
             {
-                table = Terrain.TerrainAttributes.Deserialize(System.Text.Encoding.UTF8.GetString(tableBytes)) ?? table;
+                // 元のファイルを読む = cook の依存に記録される(表を変えると再 cook)。中身の解釈は窓口と同じ手順。
+                if (Terrain.TerrainAttributes.SourceFilePath is { } sourcePath)
+                {
+                    _ = context.TryOpenSource(sourcePath, out _);
+                }
+                table = Terrain.TerrainAttributes.Load(configDir, out string error);
+                if (error.Length > 0)
+                {
+                    // 通らない表で黙って別の結果を焼かない(ゲーム設定 › 地形の属性 を直す)。
+                    throw new InvalidDataException($"地形の属性の表が検証に通りません: {error}");
+                }
             }
             return Terrain.TerrainFieldPlan.WriteSideInput(context.AssetFilePath, table);
         }

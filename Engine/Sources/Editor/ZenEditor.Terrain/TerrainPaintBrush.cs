@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Terrain
 {
@@ -32,7 +33,44 @@ namespace ZenEditor.Terrain
     /// <summary>ブラシのマスク画像(u8 グレースケール、行優先)。</summary>
     public sealed record TerrainBrushMaskImage(byte[] Data, int Width, int Height)
     {
+        /// <summary>マスクの一辺の上限(ブラシのスタンプに要る解像度。大きい画像は縮めて持つ)。</summary>
+        public const int MaxSide = 256;
+
         public bool IsValid => Data != null && Width > 0 && Height > 0 && Data.Length >= Width * Height;
+
+        /// <summary>
+        /// テクスチャアセットのソース画素からマスクを作る(R チャンネル = 白が効く。一辺は <see cref="MaxSide"/> まで縮める)。
+        /// 作れなければ null と理由(<paramref name="status"/>)。成功時の status = 表示用の寸法。
+        /// </summary>
+        public static TerrainBrushMaskImage? FromTexture(Texture2DAsset texture, out string status)
+        {
+            if (texture.SourceData is not { Width: > 0, Height: > 0, Pixels: { } pixels } source)
+            {
+                status = "テクスチャにソース画素がありません";
+                return null;
+            }
+            byte[] raw = pixels.Load();
+            if (raw.Length < (long)source.Width * source.Height * ZenEditor.Image.TextureSourceFormatInfo.BytesPerPixel(source.Format))
+            {
+                status = "テクスチャのソース画素が壊れています";
+                return null;
+            }
+            // 値のまま(表示用の sRGB 変換を通さない = float の 0.5 は 128)。
+            byte[] red = ZenEditor.Image.ImageConvert.RedToUnorm8(raw, source.Width, source.Height, source.Format);
+            int w = System.Math.Min(source.Width, MaxSide), h = System.Math.Min(source.Height, MaxSide);
+            var gray = new byte[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                int sy = (int)((long)y * source.Height / h);
+                for (int x = 0; x < w; x++)
+                {
+                    int sx = (int)((long)x * source.Width / w);
+                    gray[y * w + x] = red[sy * source.Width + sx];
+                }
+            }
+            status = $"マスク {source.Width}x{source.Height}" + (w != source.Width || h != source.Height ? $" → {w}x{h}" : string.Empty);
+            return new TerrainBrushMaskImage(gray, w, h);
+        }
     }
 
     /// <summary>

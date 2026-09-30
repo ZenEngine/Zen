@@ -80,10 +80,9 @@ namespace ZenEditor.App.Viewport
         public TerrainBrushShape Shape { get; set; } = TerrainBrushShape.Circle;
 
         [Category(CategoryName)]
-        [DisplayName("マスク画像")]
-        [Description("グレースケール PNG(白 = 効く、黒 = 効かない)。形が Alpha / Pattern のときに使う")]
-        [FilePath(Extensions = "png", Title = "ブラシのマスク画像")]
-        public string MaskPath { get; set; } = string.Empty;
+        [DisplayName("マスク")]
+        [Description("マスクにするテクスチャ(R チャンネル。白 = 効く、黒 = 効かない)。形が Alpha / Pattern のときに使う")]
+        public SoftAssetId<Texture2DAsset> Mask { get; set; }
 
         [Category(CategoryName)]
         [DisplayName("マスクの回転 (°)")]
@@ -127,7 +126,7 @@ namespace ZenEditor.App.Viewport
             Falloff = state.Falloff;
             Buildup = state.Buildup;
             Shape = state.Shape;
-            MaskPath = state.MaskPath;
+            Mask = new SoftAssetId<Texture2DAsset>(state.MaskTexture);
             MaskRotation = state.MaskRotation;
             PatternScale = state.PatternScale;
             PaintBuildup = state.PaintBuildup;
@@ -146,7 +145,7 @@ namespace ZenEditor.App.Viewport
             Falloff = Falloff,
             Buildup = System.Math.Clamp(Buildup, 0.0f, 100.0f),
             Shape = Shape,
-            MaskPath = MaskPath ?? string.Empty,
+            MaskTexture = Mask.Value,
             MaskRotation = System.Math.Clamp(MaskRotation, -360.0f, 360.0f),
             PatternScale = System.Math.Clamp(PatternScale, 0.1f, 4096.0f),
             PaintBuildup = System.Math.Clamp(PaintBuildup, 0.0f, 1.0f),

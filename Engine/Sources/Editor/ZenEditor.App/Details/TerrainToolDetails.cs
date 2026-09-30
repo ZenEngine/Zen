@@ -50,7 +50,7 @@ namespace ZenEditor.App.Details
                 }
                 if (settings.Shape == TerrainBrushShape.Circle)
                 {
-                    builder.HideProperty(nameof(TerrainBrushSettings.MaskPath));
+                    builder.HideProperty(nameof(TerrainBrushSettings.Mask));
                     builder.HideProperty(nameof(TerrainBrushSettings.MaskRotation));
                 }
                 if (settings.Shape != TerrainBrushShape.Pattern)

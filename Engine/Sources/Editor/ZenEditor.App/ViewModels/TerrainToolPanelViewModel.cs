@@ -237,6 +237,7 @@ namespace ZenEditor.App.ViewModels
     public sealed partial class TerrainToolPanelViewModel : ObservableObject, IDisposable
     {
         private readonly ViewportService _viewport;
+        private readonly IAssetManager? _assets;
         private readonly TerrainToolState _state;
         private readonly ICommandRegistry _commands;
         private readonly ISceneService? _scene;
@@ -262,56 +263,69 @@ namespace ZenEditor.App.ViewModels
         /// マスク画像を読み込んで <see cref="ViewportService.SetTerrainBrushMask"/> へ(§13.13)。グレースケール = R チャンネル。
         /// 大きい画像は最近傍で 256² 以下へ落とす(ランタイムの上限 1024²・IPC の量)。失敗はマスク無し + 状態の文言。
         /// </summary>
-        private void LoadBrushMask(string? path)
+        // マスクの読み込みの世代(選び直しが続いたとき、古い読み込みの結果で上書きしない)。
+        private int _maskLoadGeneration;
+
+        /// <summary>マスクのテクスチャアセットを読み、画素からマスクを作ってランタイムへ送る(無効 id = 消す)。</summary>
+        private async void LoadBrushMask(AssetId texture)
         {
-            if (string.IsNullOrWhiteSpace(path))
+            int generation = ++_maskLoadGeneration;
+            // 前のマスクは選び直した時点で外す(読み込み中に描いても、選ぶ前のマスクで塗らない)。
+            _viewport.SetTerrainBrushMask(null);
+            if (!texture.IsValid)
+            {
+                BrushMaskStatus = string.Empty;
+                return;
+            }
+            BrushMaskStatus = "マスクを読み込み中…";
+            if (_assets == null)
             {
                 _viewport.SetTerrainBrushMask(null);
-                BrushMaskStatus = string.Empty;
+                BrushMaskStatus = "アセットを読めません(アセット管理が無い)";
                 return;
             }
             try
             {
-                if (!System.IO.File.Exists(path))
+                AssetHandle<Texture2DAsset> handle = await _assets.LoadAssetAsync<Texture2DAsset>(texture);
+                if (generation != _maskLoadGeneration)
                 {
-                    _viewport.SetTerrainBrushMask(null);
-                    BrushMaskStatus = "マスク画像が見つかりません";
-                    return;
+                    return; // 読んでいる間に選び直された
                 }
-                if (!ZenEditor.Image.PngDecoder.TryDecode(System.IO.File.ReadAllBytes(path), out ZenEditor.Image.DecodedImage? image) || image == null)
-                {
-                    _viewport.SetTerrainBrushMask(null);
-                    BrushMaskStatus = "PNG として読めません";
-                    return;
-                }
-                byte[] rgba = image.ToRgba8();
-                const int maxSide = 256;
-                int w = Math.Min(image.Width, maxSide), h = Math.Min(image.Height, maxSide);
-                var gray = new byte[w * h];
-                for (int y = 0; y < h; y++)
-                {
-                    int sy = (int)((long)y * image.Height / h);
-                    for (int x = 0; x < w; x++)
-                    {
-                        int sx = (int)((long)x * image.Width / w);
-                        gray[y * w + x] = rgba[(sy * image.Width + sx) * 4];
-                    }
-                }
-                _viewport.SetTerrainBrushMask(new TerrainBrushMaskImage(gray, w, h));
-                BrushMaskStatus = $"マスク {image.Width}x{image.Height}" + (w != image.Width || h != image.Height ? $" → {w}x{h}" : string.Empty);
+                string status = "マスクのテクスチャが見つかりません(Texture2D を選んでください)";
+                TerrainBrushMaskImage? mask = _assets.TryGet(handle, out Texture2DAsset loaded)
+                    ? TerrainBrushMaskImage.FromTexture(loaded, out status)
+                    : null;
+                _viewport.SetTerrainBrushMask(mask);
+                BrushMaskStatus = status;
             }
             catch (Exception e)
             {
-                _viewport.SetTerrainBrushMask(null);
-                BrushMaskStatus = $"マスク画像の読み込みに失敗: {e.Message}";
+                if (generation == _maskLoadGeneration)
+                {
+                    _viewport.SetTerrainBrushMask(null);
+                    BrushMaskStatus = $"マスクの読み込みに失敗: {e.Message}";
+                }
             }
         }
 
         public TerrainToolPanelViewModel(ViewportService viewport, TerrainToolState state, ICommandRegistry commands,
             IUndoRedo undo, IClipboardService? clipboard = null, IPropertyEditorRegistry? editors = null,
-            ISceneService? scene = null, ISelectionService? selection = null)
+            ISceneService? scene = null, ISelectionService? selection = null, IAssetManager? assets = null,
+            ZenEditor.Settings.IConfigService? config = null)
         {
             _viewport = viewport;
+            if (config != null)
+            {
+                // 属性の定義はゲーム設定(Config/Terrain.toml)。保存されたら窓口の表を読み直す(読み手 = ブラシ・一覧・cook)。
+                config.Saved += type =>
+                {
+                    if (type == typeof(TerrainAttributeSettings))
+                    {
+                        TerrainAttributes.Reload();
+                    }
+                };
+            }
+            _assets = assets;
             _state = state;
             _commands = commands;
             _scene = scene;
@@ -369,15 +383,8 @@ namespace ZenEditor.App.ViewModels
             };
             ErosionDetails.SetObject(erosionSchema.Root, new NativeTarget(_erosionSettings));
 
-            // 名前付き属性(§13.11)= プロジェクトの属性表(Undo なし。編集のたびに保存 = 配置グラフ / ブラシがすぐ名前で引ける)。
-            ConfigSchema attributeSchema = ConfigReflector.BuildSchema(typeof(TerrainAttributeTableProperties));
-            AttributeDetails = new DetailPanelViewModel(null, attributeSchema.Registry, new SelectionService(), clipboard, editors: editors)
-            {
-                IsSearchVisible = false,
-            };
-            _attributeProperties.CopyFrom(TerrainAttributes.Current);
-            AttributeDetails.SetObject(attributeSchema.Root, new NativeTarget(_attributeProperties));
-            AttributeDetails.ValueChanged += OnAttributeDetailsChanged;
+            // 名前付き属性(§13.11)の定義 = プロジェクトの属性表。編集はゲーム設定 › 地形の属性(TerrainAttributeSettings)。
+            // ここは変更を受けて書き込み先の一覧を作り直し、表が通らなければ理由を出すだけ。
             TerrainAttributes.Changed += OnAttributesChangedAnyThread;
             TerrainBiomes.Changed += OnBiomesChangedAnyThread;
             RebuildPaintBiomes();
@@ -400,12 +407,12 @@ namespace ZenEditor.App.ViewModels
         private TerrainFieldRow? _shownFieldRow;
         private string? _shownFieldRowName;
         public bool HasSelectedFieldRow => _shownFieldRow != null;
-        /// <summary>プロジェクトの名前付き属性の表(§13.11)。</summary>
-        public DetailPanelViewModel AttributeDetails { get; }
-        private readonly TerrainAttributeTableProperties _attributeProperties = new();
-        private bool _applyingAttributes;
-        /// <summary>属性表の保存で検証に落ちたときの案内(空 = 正常)。</summary>
-        [ObservableProperty] public partial string AttributeError { get; set; } = string.Empty;
+        /// <summary>属性の表が検証に通らないときの理由(空 = 正常。通らない表は使われず直前の表のまま)。</summary>
+        public string AttributeError => TerrainAttributes.LoadError;
+
+        /// <summary>属性の定義(プロジェクト共通)を編集するゲーム設定を開く。</summary>
+        [RelayCommand]
+        private void OpenAttributeSettings() => _commands.TryInvoke("Game.Settings", new CommandContext { Source = this });
         public ObservableCollection<TerrainLayerRowViewModel> Layers { get; } = new();
 
         public string TerrainName => string.IsNullOrEmpty(_state.TerrainName) ? "地形なし(道具を選ぶと World 内の最初の地形を掴む)" : _state.TerrainName;
@@ -895,6 +902,30 @@ namespace ZenEditor.App.ViewModels
         /// CommandParameter = "select" / "0" 盛る / "1" 削る / "2" 均す / "3" 滑らか / "4" 消す(高さ)/ "paint" 塗る / "paint-erase" 消す(引く)/
         /// "foliage" 置く / "foliage-erase" 消す。「消す」系は反転(Invert)= Shift と同じ向き。高さの道具は反転を戻す。
         /// </summary>
+        // パネルが画面に出ているか(書き手 = View の visual tree への出入り)。
+        private bool _panelShown;
+
+        /// <summary>
+        /// パネルが画面に出た / 外れた(タブの裏に回った・閉じた)ことを View が知らせる。外れたらブラシの道具を「選択」へ戻す
+        /// (ブラシの道具はパネルが見えている間だけ = 道具の状態と設定が見えないまま、ビューポートのクリックがブラシに取られ続けない)。
+        /// ドッキングの付け替えで一瞬外れて戻る場合があるので、外れた判定は後回しにして、戻っていなければ戻す。
+        /// </summary>
+        public void SetPanelShown(bool shown)
+        {
+            _panelShown = shown;
+            if (shown || !_viewport.TerrainBrush.Enabled)
+            {
+                return;
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_panelShown && _viewport.TerrainBrush.Enabled)
+                {
+                    _viewport.SetTerrainBrushEnabled(false);
+                }
+            }, DispatcherPriority.Background);
+        }
+
         [RelayCommand]
         private void SelectTool(string? tool)
         {
@@ -1007,7 +1038,7 @@ namespace ZenEditor.App.ViewModels
             ViewportService.TerrainBrushState previous = _viewport.TerrainBrush;
             bool fromStartChanged = _brushSettings.FlattenFromStart != previous.FlattenFromStart;
             bool shapeChanged = _brushSettings.Shape != previous.Shape;
-            bool maskChanged = !string.Equals(_brushSettings.MaskPath ?? string.Empty, previous.MaskPath, StringComparison.Ordinal);
+            bool maskChanged = _brushSettings.Mask.Value != previous.MaskTexture;
             _applyingBrushFromDetails = true;
             try
             {
@@ -1019,7 +1050,7 @@ namespace ZenEditor.App.ViewModels
             }
             if (maskChanged)
             {
-                LoadBrushMask(_brushSettings.MaskPath);
+                LoadBrushMask(_brushSettings.Mask.Value);
             }
             if (fromStartChanged || shapeChanged)
             {
@@ -1039,40 +1070,10 @@ namespace ZenEditor.App.ViewModels
         private void OnBrushChangedAnyThread() => Dispatcher.UIThread.Post(OnBrushChanged);
         private void OnAttributesChangedAnyThread() => Dispatcher.UIThread.Post(() =>
         {
-            if (_applyingAttributes)
-            {
-                return;
-            }
-            _attributeProperties.CopyFrom(TerrainAttributes.Current);
-            AttributeDetails.Refresh();
             RebuildPaintTargets();
+            OnPropertyChanged(nameof(AttributeError));
         });
 
-        /// <summary>属性表の編集 → 検証して保存(通らなければ案内を出して保存しない = 表示中の値はそのまま直せる)。</summary>
-        private void OnAttributeDetailsChanged()
-        {
-            TerrainAttributeTable table = _attributeProperties.ToTable();
-            List<string> errors = table.Validate();
-            if (errors.Count > 0)
-            {
-                AttributeError = string.Join(" / ", errors);
-                return;
-            }
-            AttributeError = string.Empty;
-            _applyingAttributes = true;
-            try
-            {
-                TerrainAttributes.Save(table);
-            }
-            catch (Exception e)
-            {
-                AttributeError = e.Message;
-            }
-            finally
-            {
-                _applyingAttributes = false;
-            }
-        }
         private void OnTargetChangedAnyThread() => Dispatcher.UIThread.Post(OnTargetChanged);
         private void OnStateChangedAnyThread() => Dispatcher.UIThread.Post(OnStateChanged);
 

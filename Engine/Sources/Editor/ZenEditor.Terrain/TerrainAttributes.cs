@@ -5,6 +5,8 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ZenEditor.Core;
+using ZenEditor.Reflection.Config;
+using ZenEditor.Settings;
 
 namespace ZenEditor.Terrain
 {
@@ -36,6 +38,19 @@ namespace ZenEditor.Terrain
         {
             get => _id != Guid.Empty ? _id : NameGuid(Name);
             set => _id = value;
+        }
+
+        /// <summary>
+        /// <see cref="Id"/> の保存形(プロジェクト設定 = TOML に残すため。Guid は設定の型に無いので文字列)。画面では読み取り専用。
+        /// </summary>
+        [DisplayName("ID")]
+        [Description("固定の ID(最初の保存で決まり、名前を変えても変わらない。地形のスタックの行はこれで属性を指す)")]
+        [ReadOnly(true)]
+        [JsonIgnore]
+        public string IdText
+        {
+            get => Id.ToString("D");
+            set => _id = Guid.TryParse(value, out Guid parsed) ? parsed : Guid.Empty;
         }
 
         /// <summary>名前から決定的な Guid(ID を持たない表を読んだとき・既定表)。</summary>
@@ -243,13 +258,31 @@ namespace ZenEditor.Terrain
     }
 
     /// <summary>
-    /// プロジェクトの属性表の置き場(<c>&lt;Project&gt;/Config/TerrainAttributes.json</c>)。プロジェクトが無い / ファイルが無い =
-    /// 既定表。編集はエディタの Terrain パネル(§13.11)か操作(op)から <see cref="Save"/> で確定する。
-    /// 読み手(ブラシ・配置グラフの cook・パネル)は <see cref="Current"/> を見る(プロセスで 1 つ。cook の CLI も同じファイルを読む)。
+    /// 属性表のプロジェクト設定(<c>&lt;Project&gt;/Config/Terrain.toml</c>。ほかのプロジェクト設定と同じ仕組み = ゲーム設定の
+    /// ウィンドウに「地形の属性」のページとして出る)。既定 = <see cref="TerrainAttributeTable.CreateDefault"/>。
+    /// </summary>
+    [SettingsFile(SettingsFileType.PerProject, FileName = FileName)]
+    public sealed class TerrainAttributeSettings : ISettingsUIProvider
+    {
+        public const string FileName = "Terrain";
+        public const string CategoryName = "ペイントスロット 0..3";
+
+        public string SettingsTitle => "地形の属性";
+
+        [Category(CategoryName)]
+        [DisplayName("属性")]
+        [TitleProperty(nameof(TerrainAttribute.Name))] // 要素見出し = [i] 名前
+        [Description("全地形で共通。配置グラフの WorldData ノードと塗るブラシはこの名前で引く。名前 / 型(Weight = 重み, Id = カテゴリ, " +
+            "Vector2 = 方向 2 スロット)/ スロット 0..3 / 既定値。名前は一意、スロットは重ならないこと(通らない表は使われず、Terrain パネルに理由が出る)")]
+        public List<TerrainAttribute> Attributes { get; set; } = TerrainAttributeTable.CreateDefault().Attributes;
+    }
+
+    /// <summary>
+    /// プロジェクトの属性表の窓口(読み手 = ブラシ・配置グラフの cook・パネル・CLI。プロセスで 1 つ)。
+    /// 保存先は <see cref="TerrainAttributeSettings"/>(プロジェクト設定の TOML)。プロジェクトが無い / 表が無い = 既定表。
     /// </summary>
     public static class TerrainAttributes
     {
-        public const string FileName = "TerrainAttributes.json";
         private static readonly object Gate = new();
         private static readonly JsonSerializerOptions Json = new()
         {
@@ -258,9 +291,25 @@ namespace ZenEditor.Terrain
         };
         private static TerrainAttributeTable? _current;
         private static string? _loadedFrom;
+        private static string _loadError = string.Empty;
 
         /// <summary>表が差し替わった / 保存された。</summary>
         public static event Action? Changed;
+
+        /// <summary>
+        /// 設定の表が検証に通らなかったときの理由(空 = 正常)。通らない表は使わず、直前の表(初回なら既定表)を使い続ける。
+        /// </summary>
+        public static string LoadError
+        {
+            get
+            {
+                _ = Current;
+                lock (Gate)
+                {
+                    return _loadError;
+                }
+            }
+        }
 
         /// <summary>プロジェクトの属性表(初回アクセスで読む。無ければ既定)。</summary>
         public static TerrainAttributeTable Current
@@ -269,20 +318,26 @@ namespace ZenEditor.Terrain
             {
                 lock (Gate)
                 {
-                    string? path = FilePath;
-                    if (_current == null || !string.Equals(_loadedFrom, path, StringComparison.OrdinalIgnoreCase))
+                    string? configDir = ConfigDir;
+                    if (_current == null || !string.Equals(_loadedFrom, configDir, StringComparison.OrdinalIgnoreCase))
                     {
-                        _current = Load(path);
-                        _loadedFrom = path;
+                        TerrainAttributeTable loaded = Load(configDir, out string error);
+                        _loadError = error;
+                        _current = error.Length == 0 ? loaded : _current ?? TerrainAttributeTable.CreateDefault();
+                        _loadedFrom = configDir;
                     }
                     return _current;
                 }
             }
         }
 
-        /// <summary>プロジェクトの表のパス(プロジェクト無しは null = 既定表のみ)。</summary>
-        public static string? FilePath =>
-            EditorPaths.HasProject ? PathHelper.Combine(PathHelper.Combine(EditorPaths.ProjectDir, "Config"), FileName) : null;
+        /// <summary>表のファイル(<c>Config/Terrain.toml</c>)。cook が依存として記録する / 操作(op)の応答に出す。プロジェクト無しは null。</summary>
+        public static string? SourceFilePath =>
+            ConfigDir is { } configDir ? ConfigService.ProjectFileOf(configDir, typeof(TerrainAttributeSettings)) : null;
+
+        /// <summary>プロジェクトの Config ディレクトリ(プロジェクト無しは null = 既定表のみ)。</summary>
+        public static string? ConfigDir =>
+            EditorPaths.HasProject ? PathHelper.Combine(EditorPaths.ProjectDir, "Config") : null;
 
         /// <summary>表を差し替えて保存する(検証に通らなければ例外)。テストはプロジェクト無しで <see cref="Override"/> を使う。</summary>
         public static void Save(TerrainAttributeTable table)
@@ -292,16 +347,17 @@ namespace ZenEditor.Terrain
             {
                 throw new InvalidOperationException(string.Join("; ", errors));
             }
-            string? path = FilePath;
+            string? configDir = ConfigDir;
             lock (Gate)
             {
-                if (path != null)
+                if (configDir != null)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    File.WriteAllText(path, JsonSerializer.Serialize(table, Json));
+                    table.FixIds();
+                    ConfigFor(configDir).Save(new TerrainAttributeSettings { Attributes = table.Clone().Attributes });
                 }
                 _current = table;
-                _loadedFrom = path;
+                _loadedFrom = configDir;
+                _loadError = string.Empty;
             }
             Changed?.Invoke();
         }
@@ -312,39 +368,50 @@ namespace ZenEditor.Terrain
             lock (Gate)
             {
                 _current = table;
-                _loadedFrom = table != null ? FilePath : null;
-                if (table == null)
-                {
-                    _current = null;
-                }
+                _loadedFrom = table != null ? ConfigDir : null;
+                _loadError = string.Empty;
             }
             Changed?.Invoke();
         }
 
-        /// <summary>ファイルから読み直す。</summary>
-        public static void Reload() => Override(null);
-
-        public static TerrainAttributeTable Load(string? path)
+        /// <summary>
+        /// 設定から読み直す(設定ウィンドウで保存されたとき等)。通らない表なら直前の表を使い続け、<see cref="LoadError"/> に理由。
+        /// </summary>
+        public static void Reload()
         {
-            if (path == null || !File.Exists(path))
+            lock (Gate)
             {
-                return TerrainAttributeTable.CreateDefault();
+                _loadedFrom = "\0reload"; // 次のアクセスで読み直す(直前の表は通らなかったときの控えとして残す)
             }
-            try
-            {
-                TerrainAttributeTable? table = JsonSerializer.Deserialize<TerrainAttributeTable>(File.ReadAllText(path), Json);
-                if (table == null || table.Attributes.Count == 0)
-                {
-                    return TerrainAttributeTable.CreateDefault();
-                }
-                table.FixIds();
-                return table;
-            }
-            catch (JsonException)
-            {
-                return TerrainAttributeTable.CreateDefault();
-            }
+            _ = Current;
+            Changed?.Invoke();
         }
+
+        /// <summary>Config ディレクトリの表を読む(設定の TOML。無ければ既定表)。</summary>
+        public static TerrainAttributeTable Load(string? configDir, out string error)
+        {
+            error = string.Empty;
+            if (configDir == null)
+            {
+                return TerrainAttributeTable.CreateDefault();
+            }
+            var table = new TerrainAttributeTable { Attributes = ConfigFor(configDir).Load<TerrainAttributeSettings>().Attributes };
+            if (table.Attributes.Count == 0)
+            {
+                table = TerrainAttributeTable.CreateDefault();
+            }
+            table.FixIds();
+            List<string> errors = table.Validate();
+            if (errors.Count > 0)
+            {
+                error = string.Join(" / ", errors);
+            }
+            return table;
+        }
+
+        // プロジェクト単位の設定だけを読み書きする設定サービス(ユーザー層は使わない = PerProject は Config の TOML が書き込み先)。
+        private static ConfigService ConfigFor(string configDir) =>
+            new(ConfigService.ProjectFileOf(configDir, typeof(TerrainAttributeSettings)), projectConfigDir: configDir);
 
         public static string Serialize(TerrainAttributeTable table) => JsonSerializer.Serialize(table, Json);
 

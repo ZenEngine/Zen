@@ -101,7 +101,7 @@ namespace ZenEditor.App.Operations
             {
                 TerrainAttributes.Save(table); // Changed → パネル / ブラシ / 配置グラフの選択肢が追従
             }
-            return Task.FromResult(new TerrainAttributesResponse(TerrainEditorOps.ToDtos(table), TerrainAttributes.FilePath, changed));
+            return Task.FromResult(new TerrainAttributesResponse(TerrainEditorOps.ToDtos(table), TerrainAttributes.SourceFilePath, changed));
         }
     }
 

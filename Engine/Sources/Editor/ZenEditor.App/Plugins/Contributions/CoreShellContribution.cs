@@ -251,7 +251,8 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             var pages = SettingsCatalog.Discover(scope,
                 typeof(CoreShellContribution).Assembly,
-                typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly); // ゲーム設定(プロジェクト)
+                typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly, // ゲーム設定(プロジェクト)
+                typeof(ZenEditor.Terrain.TerrainAttributeSettings).Assembly); // 地形の属性(プロジェクト。Config/Terrain.toml)
             if (pages.Count > 0)
             {
                 // 再起動は既存コマンド経由(設定の読み直し + 起動引数の組み立ては ViewportContribution 側の単一経路)。

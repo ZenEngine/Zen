@@ -693,7 +693,7 @@ namespace ZenEditor.App.Viewport
         /// </summary>
         /// <summary>
         /// 地形ブラシの宣言的状態(ランタイムへ全量送る)。§13.13 の選択肢: Falloff = <see cref="TerrainBrushFalloff"/>、Buildup = 蓄積上限(m。0 = 無制限)、
-        /// Shape = <see cref="TerrainBrushShape"/>、MaskPath = マスク画像(PNG。復号した画像は <see cref="TerrainBrushMask"/>)、MaskRotation = 度、
+        /// Shape = <see cref="TerrainBrushShape"/>、MaskTexture = マスクのテクスチャアセット(画素から作ったマスクは <see cref="TerrainBrushMask"/>)、MaskRotation = 度、
         /// PatternScale = m、PaintRestore = Field の手描きの「修正を消す」(強さを下げて下の結果に戻す。TerrainFields.md §3.3)、PaintBuildup = 塗りの蓄積上限(0..1。0 = 無制限)。
         /// </summary>
         public sealed record TerrainBrushState(
@@ -701,7 +701,7 @@ namespace ZenEditor.App.Viewport
             float TargetHeight, float HeightAlpha, float HeightUnit, bool FlattenFromStart = true, byte Target = 0, bool PenPressure = true,
             bool LiveSession = false, int PaintValue = 255,
             TerrainBrushFalloff Falloff = TerrainBrushFalloff.Smooth, float Buildup = 0.0f, TerrainBrushShape Shape = TerrainBrushShape.Circle,
-            string MaskPath = "", float MaskRotation = 0.0f, float PatternScale = 16.0f,
+            AssetId MaskTexture = default, float MaskRotation = 0.0f, float PatternScale = 16.0f,
             bool PaintRestore = false, float PaintBuildup = 0.0f, bool Invert = false);
 
         /// <summary>ブラシのマスク画像(復号済み u8。形が Alpha/Pattern のとき CPU ペイントとランタイムが使う)。null = 無し。</summary>

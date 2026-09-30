@@ -532,26 +532,21 @@
                 <dp:DetailPanel DataContext="{Binding BrushDetails}" />
             </StackPanel>
 
-            <!-- ===== 属性(プロジェクト共通の表 = Config/TerrainAttributes.json。配置グラフと塗るブラシはこの名前で引く。§13.11)=====
-                 節の区切りは他の節と同じコンポーネント見出し(EditorGroups)。プロジェクト設定なので既定で閉じる。 -->
-            <Border Classes="groupHeader" IsVisible="{Binding IsModePaint}"
-                    ToolTip.Tip="WorldData のペイントスロット 0..3 に名前と型(Weight / Id / Vector2)を付ける。配置グラフの WorldData ノードと塗るブラシはこの名前で引く。全地形で共通・編集は即保存">
-                <StackPanel Orientation="Horizontal">
-                    <ToggleButton x:Name="AttributesToggle" Classes="chevron" IsChecked="False" />
-                    <TextBlock Text="属性の定義(プロジェクト共通)" Classes="groupHeaderText" />
-                </StackPanel>
-            </Border>
-            <StackPanel Margin="0,0,0,8">
-            <StackPanel.IsVisible>
-                <MultiBinding Converter="{x:Static BoolConverters.And}">
-                    <Binding Path="IsModePaint" />
-                    <Binding ElementName="AttributesToggle" Path="IsChecked" />
-                </MultiBinding>
-            </StackPanel.IsVisible>
-                <TextBlock Text="{Binding AttributeError}" Foreground="#E07070" TextWrapping="Wrap" FontSize="11" Margin="8,2,8,2"
-                           IsVisible="{Binding AttributeError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                <dp:DetailPanel DataContext="{Binding AttributeDetails}" />
-            </StackPanel>
+            <!-- 属性の定義(プロジェクト共通の表 = Config/Terrain.toml。§13.11)はゲーム設定のページ「地形の属性」で編集する
+                 (全地形で共通のプロジェクト設定 = 地形の編集道具の中に置かない)。ここは開く導線だけ。 -->
+            <DockPanel Margin="8,0,8,8" IsVisible="{Binding IsModePaint}">
+                <Button DockPanel.Dock="Right" Classes="action" Content="属性の定義…" Command="{Binding OpenAttributeSettingsCommand}"
+                        ToolTip.Tip="ゲーム設定 › 地形の属性 を開く(Config/Terrain.toml。ペイントスロット 0..3 の名前と型。全地形で共通)" />
+                <TextBlock Text="属性の名前と型はプロジェクト共通(ゲーム設定)" Classes="dim" TextWrapping="Wrap" VerticalAlignment="Center" />
+            </DockPanel>
+            <TextBlock Text="{Binding AttributeError}" Foreground="#E07070" TextWrapping="Wrap" FontSize="11" Margin="8,0,8,8">
+                <TextBlock.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="IsModePaint" />
+                        <Binding Path="AttributeError" Converter="{x:Static StringConverters.IsNotNullOrEmpty}" />
+                    </MultiBinding>
+                </TextBlock.IsVisible>
+            </TextBlock>
 
             <!-- ===== 生成・ベイク(ドラッグ操作ではないので既定で閉じる) ===== -->
             <Border Classes="groupHeader" IsVisible="{Binding IsModeShape}">
