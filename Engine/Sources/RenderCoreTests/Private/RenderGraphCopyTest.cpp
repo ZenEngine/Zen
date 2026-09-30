@@ -176,6 +176,41 @@ namespace zen::test
 		Device().DestroyTexture(pixelDst);
 	}
 
+	// 末尾が async compute のグラフでも、Execute() が返す SyncPoint はコンピュートの完了を含む(呼び出し側の WaitCpu が
+	// 「グラフ全体の完了」を意味する契約)。追加の提出なしに、待った直後の readback バッファの中身を読む。
+	TEST_F(RenderGraphCopyTest, ExecuteSyncPointCoversAsyncComputeTail)
+	{
+		const rhi::TextureHandle source{ CreateSolid(kGreen, u8"RgSyncPointSrc") };
+		const rhi::TextureUploadLayout layout{ Device().GetTextureUploadLayout(source, 0) };
+		const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = layout.totalBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"RgSyncPointReadback" }) };
+		{
+			RenderGraph graph{ Device(), Pool() };
+			// コンピュートだけのグラフ = グラフィックス専用の状態からの引き渡し先が無いので、初期状態はコンピュートで扱える SRV
+			// (レイアウトは SrvPixel と同じ SHADER_RESOURCE)。
+			const RGTextureHandle rgSource{ graph.ImportTexture(u8"Src", source, Device().GetTextureDesc(source),
+				rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
+			const RGBufferHandle rgReadback{ graph.ImportBuffer(u8"Readback", readback, Device().GetBufferDesc(readback),
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			{
+				const RenderGraph::AsyncComputeScope async{ graph };
+				AddCopyTextureToBufferRegionPass(graph, u8"AsyncReadback", rgReadback, 0, rgSource,
+					rhi::TextureCopyRegion{ .width = kSize, .height = kSize });
+			}
+			graph.Compile();
+			EXPECT_EQ(graph.ValidationErrorCount(), 0u);
+			Device().WaitCpu(graph.Execute()); // ここで待つのはグラフが返した SyncPoint だけ
+		}
+		const uint8_t* mapped{ static_cast<const uint8_t*>(Device().GetMappedAddress(readback)) };
+		ASSERT_NE(mapped, nullptr);
+		const uint8_t* pixel{ mapped + static_cast<size_t>(3) * layout.rowPitchInBytes + 3u * 4u };
+		EXPECT_EQ(pixel[0], kGreen[0]);
+		EXPECT_EQ(pixel[1], kGreen[1]) << "SyncPoint がコンピュートの完了を含まない(コピーが終わる前に読んだ)";
+		EXPECT_EQ(pixel[2], kGreen[2]);
+		Device().DestroyBuffer(readback);
+		Device().DestroyTexture(source);
+	}
+
 	// 転送先は部分書き込み(ReadWrite)なので、インポート時の内容(青)が領域外に残る。
 	TEST_F(RenderGraphCopyTest, CopyTextureRegionPassKeepsUntouchedPixels)
 	{

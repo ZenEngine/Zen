@@ -464,12 +464,18 @@ namespace zen
 						laneTextures.push_back(_epilogueTextureBarriers[index]);
 					}
 				}
-				if (laneTextures.empty() && !_hasEpilogueLaneGlobal[lane])
+				// AfterAll は合流(フェンス待ち)の後に記録する = テクスチャはレイアウトだけ移し(externallySynchronized)、
+				// グローバルバリアは発行しない(Execute と同じ内容を出す)。合流済みのグラフ(最後がグラフィックスで
+				// コンピュートも合流)では全レーンが最後のグラフィックスへ入る — その判定は Execute 時なのでここでは表せない。
+				const bool afterJoin{ lane == static_cast<size_t>(EpilogueLane::AfterAll) };
+				const bool issuesGlobal{ _hasEpilogueLaneGlobal[lane] && !afterJoin };
+				if (laneTextures.empty() && !issuesGlobal)
 				{
 					continue;
 				}
-				buildBarrierEntry(String{ u8"\"scope\": \"epilogueLane\", \"lane\": \"" } + kLaneNames[lane] + u8"\"", nullptr,
-					&laneTextures, _hasEpilogueLaneGlobal[lane] ? &_epilogueLaneGlobal[lane] : nullptr);
+				buildBarrierEntry(String{ u8"\"scope\": \"epilogueLane\", \"lane\": \"" } + kLaneNames[lane] + u8"\""
+					+ (afterJoin ? u8", \"externallySynchronized\": true" : u8""), nullptr,
+					&laneTextures, issuesGlobal ? &_epilogueLaneGlobal[lane] : nullptr);
 			}
 
 			for (size_t i{ 0 }; i < entries.size(); ++i)
