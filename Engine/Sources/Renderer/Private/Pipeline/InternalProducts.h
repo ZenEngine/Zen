@@ -44,6 +44,7 @@ namespace zen
 		{
 			MeshletCullOutputs cull{};              // S2H で counters/args/可視リストの実値を画面へ出す
 			MeshletVelocityDraw velocityDraw{};     // メッシュレット経路の velocity(capacity 0 = 無効)
+			bool swRasterAll{ false };              // 実効の r.VisBuffer.SwRaster == 1(全 SW。SW 非対応 GPU は false)
 		};
 	};
 

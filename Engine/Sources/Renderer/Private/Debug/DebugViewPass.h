@@ -105,7 +105,8 @@ namespace zen
 		RGBufferHandle meshletDispatchArgs{}; // uint3 = D3D12_DISPATCH_MESH_ARGUMENTS(グループ数 = 合計スロット数)
 		RGBufferHandle meshletVisibleList{}; // uint2 {instanceIndex, meshletIndex}
 		RGBufferHandle meshletOccludedFlags{}; // per-slot occluded フラグ(debug 赤塗り。無効 = debug off)
-		RGBufferHandle meshletSlotClass{};     // hybrid の密 slotClass(RasterClass モード。無効 = 非 hybrid = 全 HW)
+		RGBufferHandle meshletSlotClass{};     // hybrid の密 slotClass(RasterClass モード。無効 = 非 hybrid)
+		bool swRasterAll{ false };             // 全 SW ラスタ(r.VisBuffer.SwRaster 1)。RasterClass は masked 以外を SW 色にする
 		RGBufferHandle overdraw{};             // 画素毎ラスタ回数(uint × w×h。Overdraw モード。無効 = 未計上)
 		uint32_t meshletInstancesSrv{ 0xFFFFFFFFu }; // MeshletInstanceGpu 配列(128B)。グラフ外 = bindless index 直渡し
 		// ---- グラフ外リソース(bindless index 直渡し) ----

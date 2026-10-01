@@ -83,7 +83,7 @@ struct DebugViewPassConstants
     // SceneColorHdr / AmbientSh モード: 自動露出状態バッファ(AutoExposure.slang。Tonemap と同じ読み方)の
     // raw SRV。無効(0xFFFFFFFF)= マニュアル露出(exposure)。通常描画と同じ明るさで可視化するため。
     uint exposureBufferIndex;
-    uint pad0;            // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+    uint swRasterAll;     // RasterClass: 1 = r.VisBuffer.SwRaster 1(全 SW。masked スロットだけ HW)
     uint hzbWidth;        // Hzb モード: Hi-Z mip0 の幅(= 描画解像度を 2 冪へ切り上げた半分)
     uint hzbHeight;       // Hzb モード: Hi-Z mip0 の高さ
 
@@ -142,6 +142,7 @@ struct DebugViewPassConstants
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
 import ZnShaders.Core.Color;
+import ZnShaders.Core.Sampling;         // InterleavedGradientNoise(Depth / Hi-Z ビューのディザ)
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Scene.MeshletGpuScene;  // MPH ビュー: payload → 可視リスト → インスタンス/メッシュレット/三角形の復元
 import ZnShaders.Scene.TextureStreaming; // TextureStreaming ビュー: 常駐下限 mip 表
@@ -228,6 +229,17 @@ DebugVisPayload DebugDecodeVisBuffer(int2 pixel)
 }
 
 // 「VisBuffer 経路に入っていない / 未被覆」の共通色(MPH ビューで共用)。
+// view 空間距離 → 対数グレー(~1m で暗灰、kDebugDepthLog2Range = 4 km 付近で白)。出力は 8 bit なので、
+// 1 段の量子化(log2 で 12/255 ≈ 4.7% の距離差)が斜めの面で等高線状の帯(マッハバンド)に見える →
+// 量子化の前に ±0.5 LSB の IGN ディザを足して帯を消す(平均値は変えない)。
+static const float kDebugDepthLog2Range = 12.0;
+float3 DebugDepthGray(float viewDepth, int2 pixel)
+{
+    const float gray = saturate(log2(1.0 + viewDepth) / kDebugDepthLog2Range);
+    const float dither = (InterleavedGradientNoise(float2(pixel)) - 0.5) / 255.0;
+    return saturate(gray + dither).xxx;
+}
+
 float3 DebugMphBackground(bool visBufferAvailable)
 {
     return visBufferAvailable ? float3(0.02, 0.02, 0.03) : float3(0.25, 0.0, 0.25);
@@ -332,7 +344,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     case kDebugViewDepth:
     {
         // reverse-Z(無限遠 far)→ view 空間距離 = near / depth。対数スケールでグレースケール化
-        // (~1m で暗灰、遠方ほど白。depth=0(遠平面)は黒)。
+        // (DebugDepthGray。depth=0(遠平面)は黒)。
         const float depth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
         if (depth <= 0.0)
         {
@@ -340,8 +352,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         }
         else
         {
-            const float viewDepth = gDebugViewConstants.nearPlane / depth;
-            color = saturate(log2(1.0 + viewDepth) / 16.0).xxx;
+            color = DebugDepthGray(gDebugViewConstants.nearPlane / depth, pixel);
         }
         break;
     }
@@ -408,8 +419,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             }
             else
             {
-                const float viewDepth = gDebugViewConstants.nearPlane / depth;
-                color = saturate(log2(1.0 + viewDepth) / 16.0).xxx;
+                color = DebugDepthGray(gDebugViewConstants.nearPlane / depth, pixel);
             }
         }
         break;
@@ -567,8 +577,10 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     }
     case kDebugViewRasterClass:
     {
-        // SW/HW ラスタ帰属(hybrid r.VisBuffer.SwRaster 2 のとき、カリングが 1 回だけ書いた密 slotClass)。
-        // シアン = HW(メッシュシェーダ)/ オレンジ = SW(コンピュート)。非 hybrid は slotClass 無し = 全 HW 色。
+        // SW/HW ラスタ帰属。シアン = HW(メッシュシェーダ)/ オレンジ = SW(コンピュート)。
+        //   r.VisBuffer.SwRaster 0(既定)/ SW 非対応 GPU: 全 HW。
+        //   1(全 SW): masked スロットだけ HW(マスク評価は PS の契約。VisBufferSwRaster.slang と同じ判定)。
+        //   2(hybrid): カリングが 1 回だけ書いた密 slotClass を読む。
         const bool available = gDebugViewConstants.visBufferIndex != 0xFFFFFFFF;
         const DebugVisPayload vis = DebugDecodeVisBuffer(pixel);
         if (!available || !vis.covered)
@@ -576,8 +588,21 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             color = DebugMphBackground(available);
             break;
         }
-        const bool sw = gDebugViewConstants.slotClassIndex != 0xFFFFFFFF
+        bool sw = gDebugViewConstants.slotClassIndex != 0xFFFFFFFF
             && MeshletSlotIsSw(gDebugViewConstants.slotClassIndex, vis.slot);
+        if (gDebugViewConstants.swRasterAll != 0)
+        {
+            sw = true;
+            if (gDebugViewConstants.slotsIndex != 0xFFFFFFFF && gDebugViewConstants.visibleListIndex != 0xFFFFFFFF
+                && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF)
+            {
+                const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
+                const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
+                ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv); // 画素ごとのインスタンス
+                const uint4 header = LoadMeshletHeader(meshletData, visible.y);
+                sw = !MeshletSlotIsMasked(gDebugViewConstants.slotsIndex, instance, header, 1u);
+            }
+        }
         color = sw ? float3(0.95, 0.55, 0.10) : float3(0.10, 0.70, 0.85);
         color *= 0.7 + 0.3 * (float(vis.triangleIndex) / 127.0); // 三角形境界を薄く見せる
         break;

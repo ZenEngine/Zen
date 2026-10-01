@@ -238,7 +238,7 @@ namespace zen
 				shadeTableOffset = inputs.shadeTableOffset, ambientShSrv = inputs.ambientShSrv,
 				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv,
 				fogVolumeSrv = inputs.fogVolumeSrv, fogMaxDistance = inputs.fogMaxDistance,
-				clusterGrid = inputs.clusterGrid, meshletSlotsSrv = inputs.meshletSlotsSrv,
+				clusterGrid = inputs.clusterGrid, meshletSlotsSrv = inputs.meshletSlotsSrv, swRasterAll = inputs.swRasterAll,
 				meshletSlotTexturesSrv = inputs.meshletSlotTexturesSrv,
 				bucketInfo = bucketInfoCopy, bucketCount = bucketCountClamped,
 				texelReference = texelReference, terrainWorldData = inputs.terrainWorldData,
@@ -277,6 +277,7 @@ namespace zen
 				constants.occludedFlagsIndex = passData.occludedFlags.IsValid() ? registry.GetSrvIndex(passData.occludedFlags) : 0xFFFFFFFFu;
 				constants.meshletViewProj = viewProj;
 				constants.slotClassIndex = passData.slotClass.IsValid() ? registry.GetSrvIndex(passData.slotClass) : 0xFFFFFFFFu;
+				constants.swRasterAll = swRasterAll ? 1u : 0u;
 				constants.overdrawIndex = passData.overdraw.IsValid() ? registry.GetSrvIndex(passData.overdraw) : 0xFFFFFFFFu;
 				constants.screenWidth = width;
 				constants.screenHeight = height;

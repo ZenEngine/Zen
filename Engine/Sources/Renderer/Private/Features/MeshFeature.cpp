@@ -360,7 +360,19 @@ namespace zen
 					: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : mesh.VertexSrv()) };
 				// ページ化メッシュ(MeshStreaming.md §8): 頂点 SRV はプール上の範囲、index は代用形状(根の切り口)。
 				const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
-				bool anyOpaqueSubMesh{ false }; // 半透明だけのインスタンスは深度を書かない = ID 再ラスタ(深度 EQUAL)が通らない
+				// 半透明だけのインスタンスは深度を書かない = ID 再ラスタ(深度 EQUAL)が通らない。Picking の判定に使うので、
+				// GBuffer 系のリストを集めない view(ワイヤフレーム = Wireframe+Picking だけ)でも必ず求める。
+				bool anyOpaqueSubMesh{ false };
+				for (const SubMesh& subMesh : mesh.SubMeshes())
+				{
+					const MeshMaterialBinding binding{ (subMesh.materialSlot < instance.slotMaterials.size())
+						? instance.slotMaterials[subMesh.materialSlot] : MeshMaterialBinding{} };
+					if (!binding.translucent && !binding.water)
+					{
+						anyOpaqueSubMesh = true;
+						break;
+					}
+				}
 				// VisBuffer 経路の view では、メッシュレット経路が描けるインスタンスは GPU 駆動側が描く =
 				// GBuffer と Picking の提出をスキップ(shadow/velocity/selection は従来通り)。
 				// Picking もスキップする理由: ID 再ラスタは深度 EQUAL 前提だが、メッシュレット経路の深度は
@@ -423,10 +435,6 @@ namespace zen
 							? instance.slotMaterials[subMesh.materialSlot] : MeshMaterialBinding{} };
 						// ---- 半透明サブメッシュ: Translucent リストへ forward PSO で提出し、
 						//      GBuffer/ShadowDepth へは載せない(影も落とさない。TranslucencyPass.md §3/§5)。
-						if (!binding.translucent && !binding.water)
-						{
-							anyOpaqueSubMesh = true;
-						}
 						// ---- 水面サブメッシュ: Water リストへ WaterForward PSO で提出(深度 + velocity を書く準不透明)。
 						//      前フレーム頂点(ping-pong VB)は push 定数で VS へ。ソートは不要(ノードは重ならない)。
 						if (binding.water)
@@ -545,7 +553,9 @@ namespace zen
 				// ---- Picking: pickingId != 0 のみ(メッシュレット経路は VisBuffer payload 直引きへ)。
 				// 半透明のみのインスタンス(海洋ノード等)は提出しない: 深度を書かないので EQUAL 再ラスタでは
 				// 1 ピクセルも通らず、129 描画 × 8 万頂点が毎ピックで無駄になるだけ(TranslucencyPass.md の残課題)。
-				if (wantPicking && instance.pickingId != 0 && !gbufferByMeshletPath && anyOpaqueSubMesh)
+				// ワイヤフレーム表示は線そのものを ID ラインラスタ+自前深度で当てる(深度 EQUAL を使わない)ので、
+				// 線を描くインスタンスはすべて選べる(PickingNode::AddWireframePickPasses)。
+				if (wantPicking && instance.pickingId != 0 && !gbufferByMeshletPath && (wantWireframe || anyOpaqueSubMesh))
 				{
 					PickingPushConstants push{};
 					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));

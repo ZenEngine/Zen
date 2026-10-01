@@ -174,6 +174,7 @@ namespace zen
 				//   0=HW / 1=全 SW / 2=ハイブリッド(小クラスタ=SW・大クラスタ=HW を投影半径閾値で分類しマージ)。
 				const int swRasterMode{ _visBufferSwRasterPass != nullptr ? GCVarVisBufferSwRaster.Get() : 0 };
 				const bool swRasterAll{ swRasterMode == 1 };
+				meshletCullProduct.swRasterAll = swRasterAll; // RasterClass デバッグビューの色分け
 				const bool hybrid{ swRasterMode == 2 };
 				// ハイブリッド分類はカリング(CsMeshletCull)が slotClass へ1回だけ書き、両ラスタは読むだけ
 				// (HW/SW で式を再計算すると FMA 契約差で閾値ちょうどのクラスタが食い違う=穴/二重描画)。

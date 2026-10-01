@@ -169,7 +169,8 @@ namespace zen
 			inputs.meshletDispatchArgs = meshletCull.meshDispatchArgs;
 			inputs.meshletVisibleList = meshletCull.visibleList;
 			if (GCVarVisBufferOcclusionDebug.Get() != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
-			inputs.meshletSlotClass = meshletCull.slotClass; // hybrid のときだけ有効(非 hybrid = 全 HW 色)
+			inputs.meshletSlotClass = meshletCull.slotClass; // hybrid のときだけ有効
+			inputs.swRasterAll = meshletCullProduct.swRasterAll;
 			inputs.overdraw = gbufferProduct.overdrawBuffer;           // Overdraw モードのときだけラスタが計上している
 			if (meshletScene != nullptr && meshletScene->InstanceCount() > 0)
 			{
