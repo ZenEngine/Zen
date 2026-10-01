@@ -432,24 +432,32 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
         return;
     }
+    // 判定は安い順に並べ、落ちたらそこで抜ける: 視錐台(今フレームの変換だけ)→ 遮蔽(前フレームの変換 + Hi-Z)
+    // → ページ化か(別バッファのストリーミングヘッダ読み。遮蔽で落とすときだけ要る)。
     const float3 centerWorld = TransformPoint(instance, instance.boundsCenterRadius.xyz);
     const float radiusWorld = instance.boundsCenterRadius.w * instance.maxScale;
-    // frustum 外は常にカリング。occlusion は debug/二相(deferred)ではインスタンス単位で落とさない
-    // (下流の meshlet cull で判定/記録/退避する)。二相で落とすと meshlet が deferred に載らず disocclusion 不可。
-    // occlusion は**前フレーム空間**(prev transform × prevViewProj × prev HZB)で判定する(動体対応)。
-    const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, dtid.x);
-    const float3 centerPrevWorld = TransformPointPrev(prevXf, instance.boundsCenterRadius.xyz);
-    const float radiusPrevWorld = instance.boundsCenterRadius.w * prevXf.maxScale;
-    HzbProbe instanceProbe;
-    const bool instanceOccluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, instanceProbe);
-    // ページ化メッシュはインスタンス単位の遮蔽で落とさない(クラスタ単位の要求は遮蔽の前に出す契約。MeshStreaming.md §5.4)。
-    // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須)。
-    const bool paged = IsPagedMesh(nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv), instance);
-    const bool instanceOcclusionCull = instanceOccluded && gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0 && !paged;
-    if (!SphereInFrustum(centerWorld, radiusWorld) || instanceOcclusionCull)
+    if (!SphereInFrustum(centerWorld, radiusWorld))
     {
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー(粗い早期棄却)
         return;
+    }
+    // occlusion は debug/二相(deferred)ではインスタンス単位で落とさない(下流の meshlet cull で判定/記録/退避する)。
+    // 二相で落とすと meshlet が deferred に載らず disocclusion 不可。
+    // occlusion は**前フレーム空間**(prev transform × prevViewProj × prev HZB)で判定する(動体対応)。
+    if (gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0)
+    {
+        const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, dtid.x);
+        const float3 centerPrevWorld = TransformPointPrev(prevXf, instance.boundsCenterRadius.xyz);
+        const float radiusPrevWorld = instance.boundsCenterRadius.w * prevXf.maxScale;
+        HzbProbe instanceProbe;
+        // ページ化メッシュはインスタンス単位の遮蔽で落とさない(クラスタ単位の要求は遮蔽の前に出す契約。MeshStreaming.md §5.4)。
+        // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須)。
+        if (IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, instanceProbe)
+            && !IsPagedMesh(nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv), instance))
+        {
+            visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
+            return;
+        }
     }
 
     // **クラスタ LOD DAG(v3)**: 全クラスタ [0, totalMeshletCount) を予約し、per-cluster cut は
@@ -457,7 +465,9 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     uint reserveOffset;
     uint reserveCount;
     // ページ化メッシュは LOD0 固定(clusterLodEnabled=0)でも DAG の経路(LOD0 の範囲を丸ごと描くと未常駐のクラスタを読む)。
-    if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0 || paged))
+    // ヘッダ読みは clusterLodEnabled=0(切り分け用)のときだけ。
+    if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0
+        || IsPagedMesh(nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv), instance)))
     {
         reserveOffset = 0;
         reserveCount = instance.totalMeshletCount;
