@@ -81,6 +81,7 @@ namespace ZenEditor.Material
                     graph.Output.BlendMode = restored.BlendMode;
                     graph.Output.ShadingModel = restored.ShadingModel;
                     graph.Output.OpacityMaskClipValue = restored.OpacityMaskClipValue;
+                    graph.Output.TwoSided = restored.TwoSided; // 写し漏れると保存で両面が消える(product flags bit0)
                     indexToNode[i] = graph.Output;
                     continue;
                 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
@@ -77,6 +78,8 @@ namespace ZenEditor.Tests
             {
                 Texture = (HardAssetId<Texture2DAsset>)texId,
                 SamplerOverride = TextureSamplerOverride.Clamp,
+                SamplerOverrideV = TextureSamplerOverride.Mirror,
+                SamplerFilter = TextureFilterOverride.Nearest,
             };
             graph.Add(sample);
             graph.Connect(sample.Outputs[1], graph.Output.BaseColor); // [1] = RGB(Float3)
@@ -89,6 +92,9 @@ namespace ZenEditor.Tests
             Assert.Equal(texId.High, cooked.Textures[0].GuidHigh);
             // per-sample override(2=Clamp)が product のテクスチャ表へ載る(実効解決はランタイム bind 時)。
             Assert.Equal((byte)TextureSamplerOverride.Clamp, cooked.Textures[0].AddressOverride);
+            // V 軸(Field 7 @50)とフィルタ(Field 8 @51)も同じ表へ(glTF の wrapS ≠ wrapT / NEAREST)。
+            Assert.Equal((byte)TextureSamplerOverride.Mirror, cooked.Textures[0].AddressOverrideV);
+            Assert.Equal((byte)TextureFilterOverride.Nearest, cooked.Textures[0].FilterOverride);
 
             // ブロックのテクスチャ欄は invalid(0xFFFFFFFF)で焼かれる(解決はランタイム PostLoad)。
             byte[] paramBlock = ReadBulk(header, (int)cooked.ParamBlockChunk);
@@ -403,6 +409,38 @@ namespace ZenEditor.Tests
                 Assert.True(dxil.Length > 64);
                 Assert.Equal((byte)'D', dxil[0]);
                 Assert.Equal((byte)'X', dxil[1]);
+            }
+        }
+
+        [Fact]
+        public void GraphDocument_RoundTripsEveryOutputNodeProperty()
+        {
+            // 出力ノードは MaterialGraph が所有し、文書からは「状態の写し」で戻す = 写し漏れたプロパティは保存で消える
+            // (TwoSided が消えて glTF の doubleSided が効かなかった)。[ZnProperty] を全部既定以外にして往復させる。
+            var graph = new MaterialGraph();
+            graph.Output.BlendMode = MaterialBlendMode.Masked;
+            graph.Output.ShadingModel = MaterialShadingModel.Foliage;
+            graph.Output.OpacityMaskClipValue = 0.75f;
+            graph.Output.TwoSided = true;
+            var defaults = new MaterialOutputNode();
+            // 出力ノード自身が宣言したもの(基底の Id 等はノードの個体情報で、写しの対象ではない)。
+            var properties = typeof(MaterialOutputNode)
+                .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.DeclaredOnly)
+                .Where(p => p.GetCustomAttributes(typeof(ZnPropertyAttribute), inherit: true).Length > 0)
+                .ToList();
+            Assert.NotEmpty(properties);
+            foreach (var property in properties)
+            {
+                Assert.True(!Equals(property.GetValue(graph.Output), property.GetValue(defaults)),
+                    $"{property.Name} を既定以外にしてから往復させること(テストの前提)");
+            }
+
+            MaterialGraph restored = MaterialGraphDocument.FromGraph(graph).ToGraph();
+            foreach (var property in properties)
+            {
+                Assert.True(Equals(property.GetValue(graph.Output), property.GetValue(restored.Output)),
+                    $"{property.Name} が文書の往復で失われた");
             }
         }
 
@@ -868,6 +906,8 @@ namespace ZenEditor.Tests
             public ulong GuidLow;
             public ulong GuidHigh;
             public byte AddressOverride;
+            public byte AddressOverrideV;
+            public byte FilterOverride;
         }
 
         private ParsedMaterial CookGraph(MaterialGraph graph, out AssetFileHeader header)
@@ -931,6 +971,8 @@ namespace ZenEditor.Tests
                     GuidLow = BitConverter.ToUInt64(payload, element + 8),
                     GuidHigh = BitConverter.ToUInt64(payload, element + 16),
                     AddressOverride = payload[element + 48],
+                    AddressOverrideV = payload[element + 50],
+                    FilterOverride = payload[element + 51],
                 });
             }
             return cooked;

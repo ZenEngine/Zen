@@ -35,6 +35,13 @@ struct MeshletShadowRasterConstants
     uint cascadeFitSrv;
     uint cascadeFitOffsetBytes; // このカスケードのブロック先頭(cascade * 256。viewProj = 列 4 本 @ +0)
     uint windSrv;         // 植生の風(FoliageWindGpu raw SRV。0xFFFFFFFF = 無し)。影も同じ変位で描く
+
+    // 片面/両面の振り分け(VisBufferRaster と同じ形)。片面スロット = cull Back の PSO(表面だけが影を落とす)、
+    // 両面スロット = cull None の PSO の別 dispatch(twoSidedPass = 1)。
+    uint slotsSrv;           // スロットテーブル(バケットの TwoSided 印)
+    uint hasTwoSidedBuckets; // 0 = 両面無し(スロットを読まない)
+    uint twoSidedPass;       // 1 = この dispatch は両面スロットだけを描く
+    uint _pad0;
 };
 ConstantBuffer<MeshletShadowRasterConstants> gMeshletShadowRaster : register(b2);
 
@@ -92,8 +99,12 @@ void MsMeshletShadowRaster(
     ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 
-    const uint vertexCount = empty ? 0 : MeshletVertexCount(header);
-    const uint triangleCount = empty ? 0 : MeshletTriangleCount(header);
+    // 両面スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
+    const bool twoSided = !empty
+        && MeshletSlotIsTwoSided(gMeshletShadowRaster.slotsSrv, instance, header, gMeshletShadowRaster.hasTwoSidedBuckets);
+    const bool skip = empty || (twoSided != (gMeshletShadowRaster.twoSidedPass != 0));
+    const uint vertexCount = skip ? 0 : MeshletVertexCount(header);
+    const uint triangleCount = skip ? 0 : MeshletTriangleCount(header);
 
     // SetMeshOutputCounts は 1 グループ 1 回だけ(空きスロットも 0,0 を宣言して通す)。
     SetMeshOutputCounts(vertexCount, triangleCount);
@@ -114,9 +125,11 @@ void MsMeshletShadowRaster(
 
     if (thread < triangleCount)
     {
-        // シャドウは CullMode::None(片面キャスターも拾う)なので、ミラーの巻き順補正は不要。
+        // 片面は cull Back = 巻き順に依存するので、鏡映インスタンスは添字を入れ替えて非鏡映と同じ向きにする
+        // (VisBufferRaster と同じ。PSO は非鏡映の 1 種で済む)。
+        const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
         outTriangles[thread] = LoadMeshletTriangle(
-            meshletData, instance.trianglesOffsetBytes, header, thread, false);
+            meshletData, instance.trianglesOffsetBytes, header, thread, mirrored);
     }
 }
 

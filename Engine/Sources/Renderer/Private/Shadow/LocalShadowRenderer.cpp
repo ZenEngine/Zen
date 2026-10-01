@@ -26,12 +26,11 @@ namespace zen
 	LocalShadowRenderer::LocalShadowRenderer(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
-		// depth-only PSO(スポット)。カリング無し・パンケーキング・slope-scaled バイアス(標準 Z=正)。
+		// depth-only PSO(スポット)。面の扱い 3 種(ShadowDrawSupport.h)・パンケーキング・slope-scaled バイアス(標準 Z=正)。
 		rhi::GraphicsPipelineDesc desc{};
 		desc.vertexShader = shaders.GetBytecode("Passes.ShadowDepth", "VsShadowDepth");
 		desc.pixelShader = shaders.GetBytecode("Passes.ShadowDepth", "PsShadowDepth");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
-		desc.raster.cullMode = rhi::CullMode::None;
 		desc.raster.depthClipEnable = false;
 		desc.raster.depthBias = _settings.depthBias;
 		desc.raster.slopeScaledDepthBias = _settings.slopeScaledDepthBias;
@@ -41,14 +40,13 @@ namespace zen
 		desc.numColorTargets = 0;
 		desc.depthFormat = rhi::TextureFormat::D32_Float;
 		desc.debugName = u8"SpotShadowDepthPipeline";
-		_depthPipeline = psoCache.GetOrCreate(desc);
+		_depthPipelines = CreateShadowPipelineSet(psoCache, desc);
 
 		// ポイントライト距離マップ PSO(R16F 正規化距離 + D32。標準 Z・透視 90°)。
 		rhi::GraphicsPipelineDesc distanceDesc{};
 		distanceDesc.vertexShader = shaders.GetBytecode("Passes.ShadowDistance", "VsShadowDistance");
 		distanceDesc.pixelShader = shaders.GetBytecode("Passes.ShadowDistance", "PsShadowDistance");
 		distanceDesc.topology = rhi::PrimitiveTopology::TriangleList;
-		distanceDesc.raster.cullMode = rhi::CullMode::None;
 		distanceDesc.depthStencil.depthTestEnable = true;
 		distanceDesc.depthStencil.depthWriteEnable = true;
 		distanceDesc.depthStencil.depthCompareOp = rhi::CompareOp::Less;
@@ -56,7 +54,7 @@ namespace zen
 		distanceDesc.colorFormats[0] = rhi::TextureFormat::R16_Float;
 		distanceDesc.depthFormat = rhi::TextureFormat::D32_Float;
 		distanceDesc.debugName = u8"ShadowDistancePipeline";
-		_distancePipeline = psoCache.GetOrCreate(distanceDesc);
+		_distancePipelines = CreateShadowPipelineSet(psoCache, distanceDesc);
 	}
 
 	LocalShadowRenderer::~LocalShadowRenderer()
@@ -168,15 +166,15 @@ namespace zen
 							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull);
 						}
 					},
-					[pipeline = _depthPipeline, viewConstants,
+					[pipelines = _depthPipelines, viewConstants,
 						meshletShadow = meshlet != nullptr ? meshlet->shadowPass : nullptr, viewProj](
 						const RenderGraphRegistry& registry, const SpotPassData& passData, rhi::CommandContext& commandContext)
 					{
-						commandContext.SetPipeline(pipeline);
+						commandContext.SetPipeline(pipelines.Get(ShadowCullVariant::SingleSided));
 						SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstants);
-						// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
-						// 前に共通 PSO へ復帰させる(CSM と同じ規約)。
-						ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);
+						// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet は面の扱いの種類の
+						// 共通 PSO で描く(CSM と同じ規約)。
+						ExecuteShadowPackets(commandContext, pipelines, passData.packets, ShadowPacketMode::HonorMasked);
 						if (meshletShadow != nullptr)
 						{
 							meshletShadow->ExecuteDepth(registry, passData.meshletDraw, commandContext, viewProj);
@@ -261,7 +259,7 @@ namespace zen
 							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull);
 						}
 					},
-					[device = &_device, pipeline = _distancePipeline, viewConstants,
+					[device = &_device, pipelines = _distancePipelines, viewConstants,
 						meshletShadow = meshlet != nullptr ? meshlet->shadowPass : nullptr, viewProj,
 						lightX = position.GetX(), lightY = position.GetY(), lightZ = position.GetZ(), invRange = 1.0f / range](
 						const RenderGraphRegistry& registry, const PointPassData& passData, rhi::CommandContext& commandContext)
@@ -269,15 +267,15 @@ namespace zen
 						localshadowgen::gShadowDistanceCB constants{};
 						constants.lightPosition = Vector3f{ lightX, lightY, lightZ };
 						constants.invRange = invRange;
-						commandContext.SetPipeline(pipeline);
+						commandContext.SetPipeline(pipelines.Get(ShadowCullVariant::SingleSided));
 						SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstants);
 						UploadPassConstants(*device, commandContext, constants);
 						// ShadowDepth リストの Masked packet(depth-only PSO)はターゲット構成が合わないので
 						// スキップし、Masked は専用 ShadowDistance リスト(距離出力+マスク discard の
 						// per-material PSO。無効 = 共通 PSO で不透明縮退)で描く。b1/b2 は root CBV =
 						// PSO 差し替えを跨いで保持される。
-						ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::SkipMasked);
-						ExecuteShadowPackets(commandContext, pipeline, passData.maskedPackets, ShadowPacketMode::HonorMasked);
+						ExecuteShadowPackets(commandContext, pipelines, passData.packets, ShadowPacketMode::SkipMasked);
+						ExecuteShadowPackets(commandContext, pipelines, passData.maskedPackets, ShadowPacketMode::HonorMasked);
 						if (meshletShadow != nullptr)
 						{
 							meshletShadow->ExecuteDistance(registry, passData.meshletDraw, commandContext, viewProj,

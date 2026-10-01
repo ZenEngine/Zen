@@ -63,7 +63,7 @@
                                                            "camera.set 0.0876 0.5378 2.6029 0 0 60"
                                                        ],
                                              "knownGaps":  [
-                                                               "material \u0027M_BoomBox\u0027: テクスチャ BoomBoxWithAxes_normal.png の取り込みに失敗"
+
                                                            ]
                                          },
                      "BoomBoxWithAxes_legacy":  {
@@ -91,8 +91,8 @@
                                                              "camera.set -0.0624 -0.2779 9.6938 0 0 60"
                                                          ],
                                                "knownGaps":  [
-                                                                 "material \u0027material_0\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                 "material \u0027material_0\u0027: MetallicRoughness: Nearest フィルタは未対応 → Linear(段 3)"
+                                                                 "material \u0027material_0\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                 "material \u0027material_0\u0027: MetallicRoughness: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear"
                                                              ]
                                            },
                      "MetalRoughSpheres_legacy":  {
@@ -205,10 +205,10 @@
                                                              "camera.set 0 -0.125 2.2217 0 0 60"
                                                          ],
                                                "knownGaps":  [
-                                                                 "material \u0027material_0\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                 "material \u0027material_0\u0027: MetallicRoughness: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                 "material \u0027material_0\u0027: Normal: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                 "material \u0027material_0\u0027: Occlusion: Nearest フィルタは未対応 → Linear(段 3)"
+                                                                 "material \u0027material_0\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                 "material \u0027material_0\u0027: MetallicRoughness: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                 "material \u0027material_0\u0027: Normal: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                 "material \u0027material_0\u0027: Occlusion: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear"
                                                              ]
                                            },
                      "NormalTangentTest_legacy":  {
@@ -261,7 +261,7 @@
                      "OrientationTest":  {
                                              "level":  "/Game/GltfFeatureTests/PL_OrientationTest",
                                              "setup":  [
-                                                           "camera.set 0 0 15.9486 0 0 60"
+                                                           "camera.set 9.6312 9.6946 13.7548 35 -30 60"
                                                        ],
                                              "knownGaps":  [
 
@@ -273,14 +273,14 @@
                                                                   "r.VisBuffer=0"
                                                               ],
                                                     "setup":  [
-                                                                  "camera.set 0 0 15.9486 0 0 60"
+                                                                  "camera.set 9.6312 9.6946 13.7548 35 -30 60"
                                                               ],
                                                     "repeat":  false
                                                 },
                      "OrientationTest_clusters":  {
                                                       "level":  "/Game/GltfFeatureTests/PL_OrientationTest",
                                                       "setup":  [
-                                                                    "camera.set 0 0 15.9486 0 0 60",
+                                                                    "camera.set 9.6312 9.6946 13.7548 35 -30 60",
                                                                     "viewport.viewmode 15"
                                                                 ],
                                                       "repeat":  false,
@@ -348,21 +348,15 @@
                                                                "camera.set 0 -0.5825 10.1311 0 0 60"
                                                            ],
                                                  "knownGaps":  [
-                                                                   "material \u0027TextureMirrorMaterialT\u0027: BaseColor: U/V で違うラップ(10497/33648)は未対応 → U のラップに統一(段 3)",
-                                                                   "material \u0027TextureMirrorMaterialT\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                   "material \u0027TextureMirrorMaterialS\u0027: BaseColor: U/V で違うラップ(33648/10497)は未対応 → U のラップに統一(段 3)",
-                                                                   "material \u0027TextureMirrorMaterialS\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                   "material \u0027TextureRepeatMaterialT\u0027: BaseColor: U/V で違うラップ(33071/10497)は未対応 → U のラップに統一(段 3)",
-                                                                   "material \u0027TextureRepeatMaterialT\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                   "material \u0027TextureClampMaterialT\u0027: BaseColor: U/V で違うラップ(10497/33071)は未対応 → U のラップに統一(段 3)",
-                                                                   "material \u0027TextureClampMaterialT\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                   "material \u0027TextureRepeatMaterialS\u0027: BaseColor: U/V で違うラップ(10497/33071)は未対応 → U のラップに統一(段 3)",
-                                                                   "material \u0027TextureRepeatMaterialS\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                   "material \u0027TextureClampMaterialS\u0027: BaseColor: U/V で違うラップ(33071/10497)は未対応 → U のラップに統一(段 3)",
-                                                                   "material \u0027TextureClampMaterialS\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                   "material \u0027DoubleSidedMaterial\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                   "material \u0027SingleSidedMaterial\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                   "material \u0027LabelMaterial\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)"
+                                                                   "material \u0027TextureMirrorMaterialT\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureMirrorMaterialS\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureRepeatMaterialT\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureClampMaterialT\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureRepeatMaterialS\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureClampMaterialS\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027DoubleSidedMaterial\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027SingleSidedMaterial\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027LabelMaterial\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear"
                                                                ]
                                              },
                      "TextureSettingsTest_legacy":  {

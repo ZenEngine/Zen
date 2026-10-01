@@ -527,7 +527,9 @@ namespace ZenEditor.Core.Assets
                     return default;
                 }
                 textures[key] = record.AssetId;
-                await ApplyTextureRoleAsync(record.AssetId, compression);
+                // glTF の法線マップは OpenGL 流(+Y = 画像の上)。エンジンの接線空間(+Y = +V = 画像の下)へ cook で合わせる。
+                await ApplyTextureRoleAsync(record.AssetId, compression,
+                    flipGreenChannel: compression == TextureCompression.NormalMap);
                 return record.AssetId;
             }
 
@@ -627,9 +629,9 @@ namespace ZenEditor.Core.Assets
         /// アセット既定は Compression=BaseColor。変更時はソース payload が変わり、cook-on-resolve
         /// (ソースハッシュ判定)が自動で再 cook する(texcook が payload の Compression を読んでフォーマット/sRGB を決める)。
         /// </summary>
-        private async Task ApplyTextureRoleAsync(AssetId id, TextureCompression compression)
+        private async Task ApplyTextureRoleAsync(AssetId id, TextureCompression compression, bool flipGreenChannel = false)
         {
-            if (compression == TextureCompression.BaseColor)
+            if (compression == TextureCompression.BaseColor && !flipGreenChannel)
             {
                 return; // アセット既定のまま(Compression=BaseColor)
             }
@@ -638,9 +640,10 @@ namespace ZenEditor.Core.Assets
             {
                 return;
             }
-            if (tex.Compression != compression)
+            if (tex.Compression != compression || tex.FlipGreenChannel != flipGreenChannel)
             {
                 tex.Compression = compression;
+                tex.FlipGreenChannel = flipGreenChannel;
                 await _manager.SaveAsync(tex);
             }
         }

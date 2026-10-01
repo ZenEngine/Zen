@@ -20,12 +20,12 @@ RenderCheck がこれらのレベルを撮影して描画の回帰を検出す�
 | 係数 × テクスチャ(baseColor・metallic・roughness・normal scale) | ほぼ全部 | ○(Multiply ノード) | ×(テクスチャがあると係数を捨てる・normal scale は警告) |
 | alphaMode MASK + cutoff | AlphaBlendMode, TextureLinearInterpolation | ○(Masked・Opacity Mask・Clip) | ×(警告して不透明) |
 | alphaMode BLEND | AlphaBlendMode, ClearCoat | △ 半透明は **拡散照明のみ**(鏡面・映り込み無し。TranslucencyPass.md) | × |
-| doubleSided | 多数 | ○(TwoSided) | × |
+| doubleSided | 多数 | ○(TwoSided。2026-10-01: 保存で TwoSided が消える不具合・cook 産 PS の裏面法線・鏡映リゾルブを修正) | × |
 | emissive(+ KHR_materials_emissive_strength) | BoomBox, MultiUV, TextureLinearInterpolation, EmissiveStrength, ClearCoat | ○ G-Buffer3(段 3・GBufferEmissiveAoUnlit.md) | × |
 | occlusion テクスチャ | AlphaBlendMode, NormalTangent(Mirror) | ○ Ambient Occlusion ピン・G-Buffer3 a(段 3) | × |
 | KHR_materials_clearcoat | ClearCoat | ○ ShadingModel=ClearCoat(量・粗さ。**専用法線は未実装** ClearCoat.md) | × |
 | KHR_texture_transform | TextureTransform | ○(UV の算術ノード) | × |
-| サンプラ(wrap / filter) | TextureSettings ほか | △ アドレスは Wrap/Clamp/Mirror だが **U/V 共通**・**Nearest 不可** | × |
+| サンプラ(wrap / filter) | TextureSettings ほか | ○ U/V 別のアドレス・Nearest(2026-10-01。Texture Sample の Sampler Override V / Sampler Filter) | × |
 | TEXCOORD_1 | MultiUV | × 頂点に UV1 が無い | ×(警告) |
 | COLOR_0 | VertexColor | × 頂点に色が無い | × |
 | KHR_materials_unlit | Unlit | ○ ShadingModel = Unlit(段 3) | × |
@@ -124,8 +124,12 @@ glTF のサンプルは別モデルでも、同じモデル内の別ディレク
 - BlendMode(MASK → Masked、BLEND → Translucent)/ TwoSided / OpacityMaskClipValue を設定。
 - UV 変換(KHR_texture_transform。glTF の定義 `uv' = T·R·S·uv`、R の向きは仕様の行列どおり): Custom ノード 1 つで TextureSample の UV へ。
   向きは TextureTransformTest の緑 / 赤のマーカーで確かめる。
-- サンプラ: wrapS == wrapT ならそのアドレス(REPEAT=Wrap / CLAMP=Clamp / MIRROR=Mirror)を SamplerOverride に。U/V が違う・Nearest は
-  近い方へ寄せ、既知の差として記録(段 3)。
+- サンプラ: wrapS → SamplerOverride(REPEAT=Wrap / CLAMP=Clamp / MIRROR=Mirror)、wrapT が違えば SamplerOverrideV(同じなら Inherit = U と同じ)、
+  フィルタは mag = NEAREST かつ min = NEAREST_MIPMAP_NEAREST → SamplerFilter = Nearest(mip も最近傍)、min = NEAREST(mip 無し)→ NearestNoMips
+  (Point + maxLod 0)。Nearest と Linear の混在(例: mag LINEAR + min NEAREST_MIPMAP_LINEAR)は表せないので Linear に寄せて既知の差を報告。
+  product のテクスチャ表 Field 7/8(`addressOverrideV` / `filterOverride`)→ bind 時の動的サンプラ。
+- 法線マップ: glTF は OpenGL 流(+Y = 画像の上)、エンジンの接線空間は +Y = +V = 画像の下なので、取り込み時に法線テクスチャの
+  `Texture2DAsset.FlipGreenChannel` を立てる(cook で G を反転。テクスチャビューアの表示も同じく反転)。
 - texCoord 1 は UV0 で代用し既知の差として記録(段 3)。
 
 ## 6. レベルと RenderCheck
@@ -183,6 +187,18 @@ RenderCheck のシナリオ形式を **version 2** に上げる(ランナーは 
 - 既知の差から「不透明のエミッシブ」「occlusionTexture」「KHR_materials_unlit」が消えた。BLEND の差は文言を実態(拡散照明のみ)へ。
 - `gltf-feature-tests` は全 36 検査 PASS(メッシュレット経路とレガシー描画の差は EmissiveStrength 0.000%・UnlitTest 0.000%)。
 - 撮影は `Saved/GltfFeatureTests/01_emissive_ao_unlit/`(段 1 は `00_before/`)。
+
+## 6.6 目視で見つけた不具合の修正(2026-10-01)
+- **両面が効かない**: `MaterialGraphDocument.ToGraph` が出力ノードの TwoSided を写していなかった(保存で消える)。全 [ZnProperty] の往復テストを追加。
+- **レガシー経路の両面の裏面が暗い**: cook 産 G-Buffer PS のエントリが `isFrontFace = true` 固定の版を呼んでいた → `SV_IsFrontFace` を渡し、固定版を削除。
+- **鏡映インスタンスの両面の裏面**: VisBuffer リゾルブの表裏判定に行列式の符号が無かった(GPU テスト `TwoSidedBackFaceNormalFacesCameraInBothWriters`)。
+- **法線マップの向き**(NormalTangent / NormalTangentMirror): 緑チャネル反転(上記 FlipGreenChannel)。
+- **片面の板が影を落とす**(TextureSettings single-sided・NegativeScale back): RenderPipeline.md §2-1-i。
+- **U/V 別のラップ・Nearest**(TextureSettings の t 列): 上記サンプラ。
+- **TextureCoordinateTest の灰色の背面板**: 両面マテリアルだった(両面の修正で表示)。
+- **OrientationTest**: 生成スクリプトのカメラを斜め(方位 35°・仰角 30°)に(`$cameraOrbits`)。
+- 撮影: `Saved/GltfFeatureTests/02_doublesided_normalmap_fixes/`・`03_sampler_shadow_fixes/`。残る差 = 頂点カラー・UV1(VertexColor / MultiUV)、
+  Lit な半透明(鏡面なし)、クリアコート専用法線。
 
 ## 7. 採らないもの
 - Khronos のサンプルビューアの画像(各モデルの `screenshot/`)を合否にすること: 環境光・トーンマップ・露出が違う(RenderCheck.md §7)。

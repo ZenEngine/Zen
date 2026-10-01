@@ -301,6 +301,20 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
     画面端)は合成シーンで再現できていない(Hi-Z を非 2 冪へ戻してもこのテストは落ちない)。
   - シャドウ `r.Shadow.Meshlet.Occlusion.MinHzbTexels`: 既定 32 のまま(シャドウのオクルージョン自体が既定 Off で、閾値 1 は未検証)。
 
+### 2-1-i. 影の面の扱い(2026-10-01)
+- **片面マテリアルは表面だけが影を落とす**(UE / Unity の既定・glTF の doubleSided = false と同じ)。両面マテリアル
+  (`MaterialProduct::flags` bit0 = TwoSided)は裏表とも落とす。以前は全キャスターを cull None で描いていたため、
+  向こうを向いた片面の板(glTF TextureSettingsTest の single-sided・NegativeScaleTest の back)が影を落としていた。
+- 規約は `Renderer/Private/Shadow/ShadowDrawSupport.h` の `ApplyShadowCulling` 1 か所: 片面 = cull Back / 両面 = cull None。
+  **ライト視点の基底は鏡映**(`MakeLightView` に渡す right × up = forward。CSM・スポット・ポイント 6 面 = D3D キューブ規約)なので
+  表の判定は本描画と逆(非鏡映インスタンスは時計回りが表)。ライト基底を右手系へ直すときはここの符号も反転する。
+- レガシー経路: 「洗い済み」packet の `sortKey` = `ShadowCullVariant`(片面 / 片面・鏡映 / 両面)。パス側(CSM・スポット・ポイント距離)は
+  3 種の共通 PSO(`ShadowPipelineSet`)を切り替える。Masked/WPO のマテリアル別シャドウ PSO も (鏡映, 両面) ごとに作る
+  (`MeshMaterialBinding::shadowMirroredPipeline` / `shadowDistanceMirroredPipeline`)。
+- メッシュレット経路: `MeshletShadowRaster` は鏡映インスタンスの添字を入れ替え(本描画と同じ)、片面スロット = cull Back の PSO・
+  両面スロット = cull None の PSO の 2 回 dispatch(`twoSidedPass`。VisBufferPass と同じ形)。
+- 影響: 片面で作られた一枚板(カーテン・旗・葉)は裏側からの光では影を落とさない。必要なら素材を Two Sided にする(UE と同じ運用)。
+
 ### 2-1-e. ノード登録の定型(2026-09-22)
 
 `RenderPipelineNodeRegistry::Register<T>() / RegisterIfAbsent<T>(sealed) / Unregister<T>()` が kNodeId・factory・static Describe を型から取る。

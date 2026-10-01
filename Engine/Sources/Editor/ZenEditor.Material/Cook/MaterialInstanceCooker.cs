@@ -159,6 +159,8 @@ namespace ZenEditor.Material.Cook
                     Name = t.Name,
                     // サンプラ override は親の値をそのまま引き継ぐ(インスタンスは参照 Guid の差し替えのみ)。
                     AddressOverride = t.AddressOverride,
+                    AddressOverrideV = t.AddressOverrideV,
+                    FilterOverride = t.FilterOverride,
                     Kind = t.Kind, // 欄の役割も親のまま(インスタンスは参照 Guid の差し替えのみ)
                 })
                 .ToList();

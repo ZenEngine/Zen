@@ -1,4 +1,5 @@
 #pragma once
+#include "ShadowDrawSupport.h" // ShadowPipelineSet
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnCore/Containers/Span.h>
@@ -70,8 +71,8 @@ namespace zen
 
 	private:
 		rhi::Device& _device;
-		rhi::PipelineHandle _depthPipeline{};    // depth-only(スポット)
-		rhi::PipelineHandle _distancePipeline{}; // 距離マップ(ポイントの 6 面。R16F + D32)
+		ShadowPipelineSet _depthPipelines{};    // depth-only(スポット)。面の扱い 3 種(ShadowDrawSupport.h)
+		ShadowPipelineSet _distancePipelines{}; // 距離マップ(ポイントの 6 面。R16F + D32)。面の扱い 3 種
 		LocalShadowSettings _settings{};
 	};
 }

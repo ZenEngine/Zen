@@ -1,4 +1,5 @@
 #include <ZnCore/Containers/Array.h>
+#include "../Shadow/ShadowDrawSupport.h" // ShadowCullVariant(シャドウ packet の面の扱い)
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/DrawList.h>
 #include <ZnCore/Misc/StringId.h>
@@ -396,7 +397,7 @@ namespace zen
 					// 鏡映(det<0)インスタンスは三角形の巻き順が反転し、Back cull の PSO では裏返って
 					// 描かれる。winding 反転バリアント(mirroredPipeline)へ差し替える(VisBuffer 経路の
 					// i1↔i2 入替・MeshletScene の bit1 フラグと同じ判定)。det(M^T)=det(M) なので
-					// 列/行の解釈に依存しない。シャドウ系は CullMode::None のため差し替え不要。
+					// 列/行の解釈に依存しない。シャドウ系も片面は巻き順に依存する(鏡映版 PSO / 共通 PSO の種類で補正)。
 					float m[16];
 					std::memcpy(m, &instance.transform, sizeof(m));
 					const float transformDet{
@@ -507,12 +508,15 @@ namespace zen
 						if (wantShadow && !shadowByMeshletPath)
 						{
 							// Masked は per-draw の shadowPipeline(マスク discard 入り depth PSO)を載せる。
-							// 無効(Opaque)は従来の「洗い済み」= パス側 set-once の共通 depth PSO で描く
-							// (Execute 後の共通 PSO への復帰はパス側 ExecuteShadowPackets が行う)。
+							// 無効(Opaque)は「洗い済み」= パス側の共通 depth PSO で描く。片面は表面だけが影を落とすので、
+							// 共通 PSO の種類(片面 / 片面・鏡映 / 両面)を sortKey で伝える(ShadowDrawSupport.h)。
+							const ShadowCullVariant shadowCull{ ShadowCullVariantOf(binding.twoSided, mirrored) };
+							const rhi::PipelineHandle shadowPipeline{
+								(mirrored && binding.shadowMirroredPipeline.IsValid()) ? binding.shadowMirroredPipeline : binding.shadowPipeline };
 							DrawPacket packet{ DrawPacket::CreateDrawIndexed(
-								StringId{ u8"MeshShadowDepth" }, binding.shadowPipeline,
+								StringId{ u8"MeshShadowDepth" }, shadowPipeline,
 								indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
-								subMesh.indexCount, 0 /*sortKey*/) };
+								subMesh.indexCount, ShadowPacketSortKey(shadowCull)) };
 							packet.arguments.firstIndex = subMesh.firstIndex;
 							packet.arguments.vertexOffset = subMesh.baseVertex;
 							packet.SetPushConstants(push);
@@ -523,10 +527,13 @@ namespace zen
 							// 距離 PSO(マスク discard / 生成 VS + 距離出力)で描く。PSO 無効=共通 PSO で不透明縮退)。
 							if ((binding.masked || binding.usesVertexStage) && wantShadowDistance)
 							{
+								const rhi::PipelineHandle distancePipeline{
+									(mirrored && binding.shadowDistanceMirroredPipeline.IsValid())
+										? binding.shadowDistanceMirroredPipeline : binding.shadowDistancePipeline };
 								DrawPacket distancePacket{ DrawPacket::CreateDrawIndexed(
-									StringId{ u8"MeshShadowDistanceMasked" }, binding.shadowDistancePipeline,
+									StringId{ u8"MeshShadowDistanceMasked" }, distancePipeline,
 									indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
-									subMesh.indexCount, 0 /*sortKey*/) };
+									subMesh.indexCount, ShadowPacketSortKey(shadowCull)) };
 								distancePacket.arguments.firstIndex = subMesh.firstIndex;
 								distancePacket.arguments.vertexOffset = subMesh.baseVertex;
 								distancePacket.SetPushConstants(push);

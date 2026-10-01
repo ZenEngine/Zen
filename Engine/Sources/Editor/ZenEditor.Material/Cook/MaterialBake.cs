@@ -490,6 +490,8 @@ namespace ZenEditor.Material.Cook
                     // per-sample のサンプラ override(0=Inherit/1=Wrap/2=Clamp/3=Mirror)。実効値の解決は
                     // ランタイム bind 時(cook はテクスチャ asset を開かない = Reference 依存のまま)。
                     AddressOverride = (byte)binding.SamplerOverride,
+                    AddressOverrideV = (byte)binding.SamplerOverrideV, // 0 = U と同じ
+                    FilterOverride = (byte)binding.SamplerFilter,
                     // 欄の役割(読み込み中・欠落のときにランタイムが結線する既定テクスチャ)。
                     Kind = (byte)binding.Kind,
                 });
@@ -639,9 +641,10 @@ namespace ZenEditor.Material.Cook
             sb.Append(compiled.Source); // import ZnShaders.Scene.ZenMaterial; + GeneratedMaterialParams + GeneratedMaterial
             sb.AppendLine();
             sb.AppendLine("[shader(\"pixel\")]");
-            sb.AppendLine($"GBufferOut {PixelEntryPoint}(MeshVsOut input)");
+            // SV_IsFrontFace を渡す: TwoSided(PSO cull None)の裏面で法線を反転するのはこの値(既定 PS と同じ形)。
+            sb.AppendLine($"GBufferOut {PixelEntryPoint}(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)");
             sb.AppendLine("{");
-            sb.AppendLine($"    return MeshMaterialPixelStage<{compiled.MaterialTypeName}>(input);");
+            sb.AppendLine($"    return MeshMaterialPixelStage<{compiled.MaterialTypeName}>(input, isFrontFace);");
             sb.AppendLine("}");
             return sb.ToString();
         }

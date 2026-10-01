@@ -1,4 +1,5 @@
 #include "MeshletShadowPass.h"
+#include "ShadowDrawSupport.h" // ApplyShadowCulling
 #include <ZnRenderer/PsoCache.h>
 #include "../VisBuffer/MeshletCullPass.h"
 #include "../VisBuffer/MeshletScene.h"
@@ -19,11 +20,11 @@ namespace zen
 		: _device{ device }
 	{
 		// depth-only(CSM/スポット)。レガシー ShadowDepthPipeline と**同一のラスタ契約**:
-		// カリング無し(片面キャスターも拾う)・パンケーキング(depthClipEnable=false)・標準 Z(Less)・
-		// バイアスも同値(2.5/32 = ShadowSettings/LocalShadowSettings の既定と一致)。PS 無し。
+		// 面の扱い(片面は表面だけ。鏡映インスタンスは MS が添字を入れ替えるので非鏡映と同じ PSO)・
+		// パンケーキング(depthClipEnable=false)・標準 Z(Less)・バイアスも同値(2.5/32)。PS 無し。
 		rhi::MeshPipelineDesc desc{};
 		desc.meshShader = shaders.GetBytecode("Passes.MeshletShadowRaster", "MsMeshletShadowRaster");
-		desc.raster.cullMode = rhi::CullMode::None;
+		ApplyShadowCulling(desc, ShadowCullVariant::SingleSided);
 		desc.raster.depthClipEnable = false;
 		desc.raster.depthBias = 32;
 		desc.raster.slopeScaledDepthBias = 2.5f;
@@ -34,12 +35,15 @@ namespace zen
 		desc.depthFormat = rhi::TextureFormat::D32_Float;
 		desc.debugName = u8"MeshletShadowDepthPipeline";
 		_depthPipeline = psoCache.GetOrCreate(desc);
+		ApplyShadowCulling(desc, ShadowCullVariant::TwoSided);
+		desc.debugName = u8"MeshletShadowDepthTwoSidedPipeline";
+		_depthTwoSidedPipeline = psoCache.GetOrCreate(desc);
 
 		// ポイント距離マップ(R16F + D32)。レガシー ShadowDistancePipeline と同契約(バイアス無し)。
 		rhi::MeshPipelineDesc distanceDesc{};
 		distanceDesc.meshShader = shaders.GetBytecode("Passes.MeshletShadowRaster", "MsMeshletShadowRaster");
 		distanceDesc.pixelShader = shaders.GetBytecode("Passes.MeshletShadowRaster", "PsMeshletShadowDistance");
-		distanceDesc.raster.cullMode = rhi::CullMode::None;
+		ApplyShadowCulling(distanceDesc, ShadowCullVariant::SingleSided);
 		distanceDesc.depthStencil.depthTestEnable = true;
 		distanceDesc.depthStencil.depthWriteEnable = true;
 		distanceDesc.depthStencil.depthCompareOp = rhi::CompareOp::Less;
@@ -48,6 +52,9 @@ namespace zen
 		distanceDesc.depthFormat = rhi::TextureFormat::D32_Float;
 		distanceDesc.debugName = u8"MeshletShadowDistancePipeline";
 		_distancePipeline = psoCache.GetOrCreate(distanceDesc);
+		ApplyShadowCulling(distanceDesc, ShadowCullVariant::TwoSided);
+		distanceDesc.debugName = u8"MeshletShadowDistanceTwoSidedPipeline";
+		_distanceTwoSidedPipeline = psoCache.GetOrCreate(distanceDesc);
 	}
 
 	MeshletShadowPass::~MeshletShadowPass()
@@ -68,6 +75,8 @@ namespace zen
 		draw.instancesSrv = scene.InstancesSrv();
 		draw.windSrv = scene.FoliageWindSrv();
 		draw.capacity = cull.capacity;
+		draw.slotsSrv = scene.SlotsSrv();
+		draw.hasTwoSidedBuckets = scene.HasTwoSidedBuckets();
 		if (cascadeFit.IsValid()) // 真 SDSM: MS が viewProj をフィットバッファから読む
 		{
 			draw.cascadeFit = builder.Read(cascadeFit, rhi::PipelineAccess::SrvNonPixel);
@@ -79,7 +88,7 @@ namespace zen
 	// 共通経路: draw(宣言済みリソース)から定数を充填して DispatchMeshIndirect 1 コマンド。
 	// グループ数(詰め後の生存クラスタ数・2D タイル)はカリングのスキャンが書く。
 	void MeshletShadowPass::Dispatch(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
-		rhi::CommandContext& ctx, const rhi::PipelineHandle pipeline,
+		rhi::CommandContext& ctx, const rhi::PipelineHandle pipeline, const rhi::PipelineHandle twoSidedPipeline,
 		MeshletShadowRasterConstants& constants) const
 	{
 		if (!draw.visibleList.IsValid() || draw.capacity == 0)
@@ -95,9 +104,20 @@ namespace zen
 		constants.cascadeFitSrv = draw.cascadeFit.IsValid()
 			? registry.GetSrvIndex(draw.cascadeFit) : 0xFFFFFFFFu;
 		constants.cascadeFitOffsetBytes = draw.cascadeFitOffsetBytes;
+		constants.slotsSrv = draw.slotsSrv;
+		constants.hasTwoSidedBuckets = draw.hasTwoSidedBuckets ? 1u : 0u;
+		constants.twoSidedPass = 0u;
 		ctx.SetPipeline(pipeline);
 		UploadPassConstants(_device, ctx, constants);
 		ctx.DispatchMeshIndirect(registry.GetBuffer(draw.meshDispatchArgs), 0);
+		// 両面スロット: cull None の PSO で同一 args を再 dispatch(片面スロットは MS が 0 三角形。VisBufferPass と同じ形)。
+		if (draw.hasTwoSidedBuckets)
+		{
+			constants.twoSidedPass = 1u;
+			ctx.SetPipeline(twoSidedPipeline);
+			UploadPassConstants(_device, ctx, constants);
+			ctx.DispatchMeshIndirect(registry.GetBuffer(draw.meshDispatchArgs), 0);
+		}
 	}
 
 	void MeshletShadowPass::ExecuteDepth(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
@@ -105,7 +125,7 @@ namespace zen
 	{
 		MeshletShadowRasterConstants constants{};
 		constants.viewProj = viewProj;
-		Dispatch(registry, draw, ctx, _depthPipeline, constants);
+		Dispatch(registry, draw, ctx, _depthPipeline, _depthTwoSidedPipeline, constants);
 	}
 
 	void MeshletShadowPass::AddDepthAppendPass(RenderGraph& graph, const MeshletScene& scene,
@@ -128,6 +148,8 @@ namespace zen
 				data.draw.instancesSrv = scene.InstancesSrv();
 				data.draw.windSrv = scene.FoliageWindSrv();
 				data.draw.capacity = phase1.capacity;
+				data.draw.slotsSrv = scene.SlotsSrv();
+				data.draw.hasTwoSidedBuckets = scene.HasTwoSidedBuckets();
 				data.counters = builder.Read(phase1.counters, rhi::PipelineAccess::SrvNonPixel);
 			},
 			[this, viewProj](
@@ -141,7 +163,7 @@ namespace zen
 				constants.viewProj = viewProj;
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.slotBaseFromCounters = 1u; // slot = counters[byte8] + flatGroup(追記領域を描く)
-				Dispatch(registry, data.draw, ctx, _depthPipeline, constants);
+				Dispatch(registry, data.draw, ctx, _depthPipeline, _depthTwoSidedPipeline, constants);
 			});
 	}
 
@@ -153,6 +175,6 @@ namespace zen
 		constants.viewProj = viewProj;
 		constants.lightPosition = lightPosition;
 		constants.invRange = invRange;
-		Dispatch(registry, draw, ctx, _distancePipeline, constants);
+		Dispatch(registry, draw, ctx, _distancePipeline, _distanceTwoSidedPipeline, constants);
 	}
 }

@@ -1,4 +1,5 @@
 #include <ZnRenderer/MaterialShaderCache.h>
+#include "../Shadow/ShadowDrawSupport.h" // ApplyShadowCulling(シャドウ PSO の面の扱い)
 #include "../GBuffer/GBufferPass.h" // G-Buffer MRT フォーマットの単一定義(ターゲットとの不一致防止)
 #include "../VisBuffer/VisBufferPass.h" // kVisBufferFormat(マスクラスタのターゲット契約を opaque と共有)
 #include "../Translucency/TranslucentPass.h" // kSceneColorHdrFormat(半透明 forward のターゲット契約を共有)
@@ -235,7 +236,8 @@ namespace zen
 			// Masked 用シャドウ depth: 共通シャドウ PSO(CascadedShadowRenderer / LocalShadowRenderer /
 			// MeshletShadowPass)と**ステートを一致**させる(バイアス差 = マスク面だけアクネが出るため)。
 			// 値は全消費側でハードコード共有されている慣習値(32 / 2.5)。
-			desc.raster.cullMode = rhi::CullMode::None;      // 片面ジオメトリのキャスターも拾う
+			// 面の扱い(片面は表面だけ・両面は両方・鏡映は巻き順反転)は共通シャドウ PSO と同じ規約(ShadowDrawSupport.h)。
+			ApplyShadowCulling(desc, ShadowCullVariantOf(twoSided, mirrored));
 			desc.raster.depthClipEnable = false;             // パンケーキング
 			desc.raster.depthBias = 32;
 			desc.raster.slopeScaledDepthBias = 2.5f;
@@ -250,8 +252,8 @@ namespace zen
 		if (path == MaterialVertexPath::ShadowDistance)
 		{
 			// Masked 用ポイントライト距離マップ: 共通距離 PSO(LocalShadowRenderer の
-			// ShadowDistancePipeline)とステート一致(バイアス無し・depth clip 有効・R16F+D32)。
-			desc.raster.cullMode = rhi::CullMode::None;
+			// ShadowDistancePipeline)とステート一致(バイアス無し・depth clip 有効・R16F+D32・面の扱い)。
+			ApplyShadowCulling(desc, ShadowCullVariantOf(twoSided, mirrored));
 			desc.depthStencil.depthTestEnable = true;
 			desc.depthStencil.depthWriteEnable = true;
 			desc.depthStencil.depthCompareOp = rhi::CompareOp::Less; // 標準 Z(クリア=1)

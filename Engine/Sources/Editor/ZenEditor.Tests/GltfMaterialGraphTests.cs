@@ -228,7 +228,7 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void TextureTransformAndSamplerAreAppliedAndUnsupportedOnesReported()
+        public void TextureTransformAndSamplerAreAppliedAndTexCoord1Reported()
         {
             var textures = new GltfMaterialGraph.Textures(Albedo: AssetId.New());
             FbxSceneMaterial material = Gltf(m =>
@@ -238,6 +238,7 @@ namespace ZenEditor.Tests
                 {
                     WrapS = FbxSceneTextureInfo.ClampToEdge,
                     WrapT = FbxSceneTextureInfo.MirroredRepeat,
+                    MagFilter = FbxSceneTextureInfo.Nearest,
                     MinFilter = FbxSceneTextureInfo.Nearest,
                     TexCoord = 1,
                     Transform = new FbxSceneTextureTransform { Offset = new[] { 0.5f, 0f }, Rotation = 0.25f, Scale = new[] { 2f, 3f } },
@@ -245,14 +246,64 @@ namespace ZenEditor.Tests
             });
             (MaterialGraph graph, List<string> gaps) = Build(material, textures);
             TextureSampleNode sample = graph.Nodes.OfType<TextureSampleNode>().Single();
-            Assert.Equal(TextureSamplerOverride.Clamp, sample.SamplerOverride); // U に寄せる
+            Assert.Equal(TextureSamplerOverride.Clamp, sample.SamplerOverride);   // U = wrapS
+            Assert.Equal(TextureSamplerOverride.Mirror, sample.SamplerOverrideV); // V = wrapT(U と違うときだけ明示)
+            Assert.Equal(TextureFilterOverride.NearestNoMips, sample.SamplerFilter); // min = NEAREST = mip を使わない
             var uv = Assert.IsType<CustomNode>(Source(graph, sample.Inputs.First(p => p.Name == "UV"))!.Owner);
             Assert.Contains("float2(2, 3)", uv.Code);
             Assert.Contains("0.25", uv.Code);
             Assert.Contains("float2(0.5, 0)", uv.Code);
-            Assert.Contains(gaps, g => g.Contains("U/V"));
-            Assert.Contains(gaps, g => g.Contains("Nearest"));
+            Assert.DoesNotContain(gaps, g => g.Contains("U/V") || g.Contains("Nearest"));
             Assert.Contains(gaps, g => g.Contains("TEXCOORD_1"));
+        }
+
+        [Fact]
+        public void NearestMipmapNearestKeepsMips()
+        {
+            var textures = new GltfMaterialGraph.Textures(Albedo: AssetId.New());
+            (MaterialGraph graph, List<string> gaps) = Build(Gltf(m =>
+            {
+                m.AlbedoTexture = "a.png";
+                m.Textures["albedo"] = new FbxSceneTextureInfo
+                {
+                    MagFilter = FbxSceneTextureInfo.Nearest,
+                    MinFilter = FbxSceneTextureInfo.NearestMipmapNearest,
+                };
+            }), textures);
+            Assert.Equal(TextureFilterOverride.Nearest, graph.Nodes.OfType<TextureSampleNode>().Single().SamplerFilter);
+            Assert.DoesNotContain(gaps, g => g.Contains("フィルタ"));
+        }
+
+        [Fact]
+        public void MixedNearestAndLinearFallsBackToLinearWithAGap()
+        {
+            var textures = new GltfMaterialGraph.Textures(Albedo: AssetId.New());
+            (MaterialGraph graph, List<string> gaps) = Build(Gltf(m =>
+            {
+                m.AlbedoTexture = "a.png";
+                m.Textures["albedo"] = new FbxSceneTextureInfo { MagFilter = 9729, MinFilter = FbxSceneTextureInfo.NearestMipmapLinear };
+            }), textures);
+            Assert.Equal(TextureFilterOverride.Inherit, graph.Nodes.OfType<TextureSampleNode>().Single().SamplerFilter);
+            Assert.Contains(gaps, g => g.Contains("フィルタ"));
+        }
+
+        [Fact]
+        public void SameWrapOnBothAxesLeavesVInherited()
+        {
+            var textures = new GltfMaterialGraph.Textures(Albedo: AssetId.New());
+            (MaterialGraph graph, _) = Build(Gltf(m =>
+            {
+                m.AlbedoTexture = "a.png";
+                m.Textures["albedo"] = new FbxSceneTextureInfo
+                {
+                    WrapS = FbxSceneTextureInfo.ClampToEdge,
+                    WrapT = FbxSceneTextureInfo.ClampToEdge,
+                };
+            }), textures);
+            TextureSampleNode sample = graph.Nodes.OfType<TextureSampleNode>().Single();
+            Assert.Equal(TextureSamplerOverride.Clamp, sample.SamplerOverride);
+            Assert.Equal(TextureSamplerOverride.Inherit, sample.SamplerOverrideV); // = U と同じ
+            Assert.Equal(TextureFilterOverride.Inherit, sample.SamplerFilter);
         }
 
         [Fact]

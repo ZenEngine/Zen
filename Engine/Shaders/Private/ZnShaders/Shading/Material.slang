@@ -99,11 +99,7 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
 // ピクセルステージ共通処理。マテリアル M のパラメータをパラメータバッファから読み、
 // evalSurface の結果を G-Buffer へパックする。
 // MaterialSurface.emissive は G-Buffer3 の rgb へ(GBufferEmissiveAoUnlit.md)。alpha は不透明では未使用(透過パスが消費する)。
-public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
-{
-    return MeshMaterialPixelStage<M>(input, true);
-}
-
+// isFrontFace は必須(SV_IsFrontFace をそのまま渡す)。表固定の版を置くと TwoSided の裏面が反転されない(cook 産 PS で実際に起きた)。
 // isFrontFace = SV_IsFrontFace。TwoSided(gMaterialFlags bit0)のマテリアルは裏面で法線を視線側へ反転する
 // (PSO は cull None)。片面マテリアルは cull Back なので常に表 = 反転なし。
 public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool isFrontFace)

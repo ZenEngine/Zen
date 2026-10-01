@@ -75,6 +75,7 @@ extern "C"
 		uint8_t assetGuid[16];         // 出力ヘッダの guid(low u64 LE, high u64 LE = zen::Guid の memcpy)
 		float compressionQuality;      // BC7 の符号化強度(0 = 最速 .. 1 = 既定の品質)。旧サイズの呼び出し側 = 1
 		uint32_t maxSize;              // 0 = 無制限。それ以外は長辺がこの値以下になるまで半分にしてから焼く
+		uint32_t flipGreenChannel;     // 1 = G を反転(255 - G)してから焼く(OpenGL 流 ⇔ DirectX 流の法線マップ)。LDR 経路のみ・HDR は対象外
 	} ZenTexture2DCookDesc;
 
 	/**

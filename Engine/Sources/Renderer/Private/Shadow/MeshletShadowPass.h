@@ -73,6 +73,9 @@ namespace zen
 		// (cascadeFitOffsetBytes ブロックの列 4 本)から読む。無効 = 従来の viewProj 定数。
 		RGBufferReadAccess cascadeFit{};
 		uint32_t cascadeFitOffsetBytes{ 0 };
+		// 片面/両面の振り分け(片面スロット = cull Back の PSO、両面スロット = cull None の PSO の 2 回 dispatch)。
+		uint32_t slotsSrv{ 0xFFFFFFFFu };
+		bool hasTwoSidedBuckets{ false };
 	};
 
 	/**
@@ -119,11 +122,13 @@ namespace zen
 	private:
 		/** 共通経路: draw の SRV/容量を定数へ充填し DispatchMeshIndirect 1 コマンド(無効 draw は no-op)。 */
 		void Dispatch(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
-			rhi::CommandContext& ctx, rhi::PipelineHandle pipeline,
+			rhi::CommandContext& ctx, rhi::PipelineHandle pipeline, rhi::PipelineHandle twoSidedPipeline,
 			generated::targets::windows_dx12::gMeshletShadowRasterCB& constants) const;
 
 		rhi::Device& _device;
-		rhi::PipelineHandle _depthPipeline{};    // depth-only(PS 無し。CSM/スポット)
-		rhi::PipelineHandle _distancePipeline{}; // R16F 正規化距離 + D32(ポイント 6 面)
+		rhi::PipelineHandle _depthPipeline{};          // 片面スロット(表面だけ。ShadowDrawSupport.h)
+		rhi::PipelineHandle _depthTwoSidedPipeline{};  // 両面スロット(cull None)    // depth-only(PS 無し。CSM/スポット)
+		rhi::PipelineHandle _distancePipeline{};
+		rhi::PipelineHandle _distanceTwoSidedPipeline{}; // R16F 正規化距離 + D32(ポイント 6 面)
 	};
 }

@@ -327,9 +327,12 @@ namespace zen
 		// 解決(Guid → bindless SRV)と焼き込みはブリッジ層の仕事。
 		for (const MaterialProductTexture& texture : *textures)
 		{
-			// addressOverride は 0=Inherit〜3=Mirror の 4 値、kind は 0=Color〜2=Normal の 3 値のみ(範囲外 = 破損 → fail-loud で再 cook)。
+			// addressOverride / addressOverrideV は 0〜3 の 4 値、filterOverride は 0〜3、kind は 0=Color〜2=Normal の 3 値のみ
+			// (範囲外 = 破損 → fail-loud で再 cook)。
 			if (texture.offsetInBlock + sizeof(uint32_t) > _paramBlock.size()
 				|| texture.addressOverride > 3
+				|| texture.addressOverrideV > 3
+				|| texture.filterOverride > 3
 				|| texture.kind > static_cast<uint8_t>(MaterialTextureKind::Normal)
 				|| !view->TryResolve(texture.name))
 			{

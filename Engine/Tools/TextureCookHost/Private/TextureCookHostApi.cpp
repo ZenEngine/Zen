@@ -736,6 +736,19 @@ extern "C"
 		{
 			converted = SourceToRgba8(pixels, width, height, sourceFormat);
 		}
+		// Flip Green Channel: mip 生成・圧縮より前に G を反転する(以降の全 mip・全形式に効く)。
+		if (desc.flipGreenChannel != 0u)
+		{
+			if (converted.empty())
+			{
+				const auto* source{ reinterpret_cast<const uint8_t*>(pixels) };
+				converted.assign(source, source + static_cast<size_t>(width) * height * 4u);
+			}
+			for (size_t i{ 1 }; i < converted.size(); i += 4u)
+			{
+				converted[i] = static_cast<uint8_t>(255u - converted[i]);
+			}
+		}
 		const uint8_t* rgba{ converted.empty() ? reinterpret_cast<const uint8_t*>(pixels) : converted.data() };
 
 		// フォーマット選択: forceRgba8 は明示 override(テスト用)。それ以外は compression で決める:

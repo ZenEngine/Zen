@@ -41,11 +41,15 @@ namespace zen
 		* 無効 = 不透明扱い(従来どおり「洗い済み」packet でパス側 set-once の共通 PSO)。
 		*/
 		rhi::PipelineHandle shadowPipeline{};
+		/** shadowPipeline の鏡映(det<0)インスタンス版(片面は巻き順が逆になるので別 PSO)。両面なら shadowPipeline と同じでよい。 */
+		rhi::PipelineHandle shadowMirroredPipeline{};
 		/**
 		* ポイントライト距離マップの PSO(MaterialVertexPath::ShadowDistance)。Masked / WPO のみ有効。
 		* 無効な距離 packet は共通 PSO で不透明縮退(ExecuteShadowPackets の復帰規約)。
 		*/
 		rhi::PipelineHandle shadowDistancePipeline{};
+		/** shadowDistancePipeline の鏡映インスタンス版。 */
+		rhi::PipelineHandle shadowDistanceMirroredPipeline{};
 		/**
 		* VisBuffer マスクラスタの PSO(MaterialVertexPath::VisBufferMask = エンジン MS + cook 産
 		* マスク評価 PS のメッシュ PSO)。**Masked のみ有効**。無効かつ masked=true は

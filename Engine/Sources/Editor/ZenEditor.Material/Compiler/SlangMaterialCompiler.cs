@@ -31,7 +31,9 @@ namespace ZenEditor.Material.Compiler
     public sealed record MaterialTextureBinding(
         Guid Id, string Name, string Field, AssetId Texture,
         Model.Nodes.TextureSamplerOverride SamplerOverride = Model.Nodes.TextureSamplerOverride.Inherit,
-        MaterialTextureKind Kind = MaterialTextureKind.Color);
+        MaterialTextureKind Kind = MaterialTextureKind.Color,
+        Model.Nodes.TextureSamplerOverride SamplerOverrideV = Model.Nodes.TextureSamplerOverride.Inherit,
+        Model.Nodes.TextureFilterOverride SamplerFilter = Model.Nodes.TextureFilterOverride.Inherit);
 
     /// <summary>
     /// product のテクスチャ欄の役割(wire 値。C++ <c>MaterialTextureKind</c> / <c>MaterialProductTexture::kind</c> と一致)。
@@ -906,7 +908,8 @@ namespace ZenEditor.Material.Compiler
                 return existing.Field;
             }
             string field = $"t{_textures.Count}";
-            var binding = new MaterialTextureBinding(t.Id, t.Name, field, t.Texture, t.SamplerOverride, ResolveKind(t));
+            var binding = new MaterialTextureBinding(t.Id, t.Name, field, t.Texture, t.SamplerOverride, ResolveKind(t),
+                t.SamplerOverrideV, t.SamplerFilter);
             _textureById[t.Id] = binding;
             _paramSource[t.Id] = t.Source;
             _textures.Add(binding);

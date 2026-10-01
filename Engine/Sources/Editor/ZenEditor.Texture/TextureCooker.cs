@@ -75,7 +75,8 @@ namespace ZenEditor.Core.Assets
         TextureCookMipGen MipGen,
         float AlphaCoverageThreshold,
         float CompressionQuality,
-        int MaxTextureSize)
+        int MaxTextureSize,
+        bool FlipGreenChannel)
     {
         public static TextureCookRequest From(Texture2DAsset texture)
         {
@@ -101,7 +102,8 @@ namespace ZenEditor.Core.Assets
                 // BC7 の符号化強度(0 = 最速 .. 1 = 既定の品質)。意味づけ(プリセットへの割り当て)は native 側。
                 (float)Math.Clamp(texture.CompressionQuality, 0.0, 1.0),
                 // 0 = 無制限。それ以外は長辺がこの値以下になるまで縮めてから焼く。
-                Math.Max(0, texture.MaxTextureSize));
+                Math.Max(0, texture.MaxTextureSize),
+                texture.FlipGreenChannel);
         }
     }
 
@@ -157,6 +159,7 @@ namespace ZenEditor.Core.Assets
             public uint Guid3;
             public float CompressionQuality; // 0 = 最速 .. 1 = 既定の品質(BC7)
             public uint MaxSize;             // 0 = 無制限
+            public uint FlipGreenChannel;    // 1 = G を反転してから焼く
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -218,6 +221,7 @@ namespace ZenEditor.Core.Assets
                 Guid3 = (uint)(assetId.High >> 32),
                 CompressionQuality = request.CompressionQuality,
                 MaxSize = (uint)request.MaxTextureSize,
+                FlipGreenChannel = request.FlipGreenChannel ? 1u : 0u,
             };
             // デリゲートは呼び出し中だけ生きていればよい(native は保持しない)。
             ZenTexLogFn sink = (_, _, line) =>

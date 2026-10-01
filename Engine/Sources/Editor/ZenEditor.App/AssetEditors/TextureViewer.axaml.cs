@@ -42,6 +42,16 @@ namespace ZenEditor.App.AssetEditors
             set => SetValue(AddressModeProperty, value);
         }
 
+        /// <summary>アセットの Flip Green Channel(表示も cook と同じく G を反転する)。</summary>
+        public static readonly StyledProperty<bool> FlipGreenChannelProperty =
+            AvaloniaProperty.Register<TextureViewer, bool>(nameof(FlipGreenChannel));
+
+        public bool FlipGreenChannel
+        {
+            get => GetValue(FlipGreenChannelProperty);
+            set => SetValue(FlipGreenChannelProperty, value);
+        }
+
         /// <summary>
         /// 表示する画像(null = 画像なし)。「どの画像を表示しているか」は状態なのでプロパティで持つ
         /// (Image.Source と同形)。差し替え時のビューフィットは Source 変更に対するこのコントロールの
@@ -66,6 +76,10 @@ namespace ZenEditor.App.AssetEditors
             else if (change.Property == AddressModeProperty)
             {
                 ViewModel.AddressMode = change.GetNewValue<ZenEditor.Core.Assets.TextureAddress>();
+            }
+            else if (change.Property == FlipGreenChannelProperty)
+            {
+                ViewModel.FlipGreenChannel = change.GetNewValue<bool>();
             }
             else if (change.Property == SourceProperty)
             {

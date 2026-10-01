@@ -88,6 +88,8 @@ struct ResolvedTriangle
     // MikkTSpace 接線(ワールド)。w = handedness(三角形内で一定 = 溶接が handedness 込みで分割する)。
     // w == 0 = 接線なし(スキンド/UV 無し)。
     float4 tangentWS[3];
+    // 鏡映(det<0)インスタンスなら -1。ワールド座標の巻き順(面法線の向き)が反転しているので、表裏の判定に掛ける。
+    float handednessSign;
 };
 
 /** リゾルブ cbuffer の SRV で引く版。 */
@@ -124,6 +126,7 @@ ResolvedTriangle FetchTriangle(uint payload)
     // 鏡映(det<0)インスタンスの符号(インスタンスフラグ。ラスタ側の巻き順反転 i1↔i2 と対)。
     const float handednessSign =
         ((misc0.w & kMeshletInstanceFlagMirrored) != 0) ? -1.0 : 1.0;
+    result.handednessSign = handednessSign;
     // 法線変換は M^-T(反変。位置と同じ 3x3 だと非一様スケールで歪む)。列のクロス積 3 本で余因子行列(det·M^-T)を
     // 逆行列なしに作り(せん断を含む合成変換でも正しい)、**鏡映では余因子が法線を内側へ向けるので det の符号を掛けて**
     // M^-T の向きに戻す(大きさは normalize で消える。Material.slang の頂点ステージと同じ。GltfFeatureTests.md)。
@@ -196,10 +199,12 @@ GBufferOut VisBufferResolveEvaluate<M : IMaterial>(float2 pixelCenter, uint payl
     ctx.viewDirWS = normalize(gResolveCameraPos - ctx.positionWS);
     // TwoSided: 可視性は両面で確定済み(ラスタが cull None)。裏面画素は幾何法線(三角形の面法線)が視線と逆を
     // 向くので、頂点法線を反転して視線側へ向ける(SV_IsFrontFace 相当をワールド空間で再現)。
+    // 鏡映インスタンスはワールドでの巻き順が逆 = 面法線が裏返るので、行列式の符号を掛けて元の表の向きに戻す
+    // (ラスタ側の mirroredPipeline の巻き順反転と対)。
     if (gResolveTwoSided != 0)
     {
         const float3 faceNormal = cross(triangle.positionWS[1] - triangle.positionWS[0],
-            triangle.positionWS[2] - triangle.positionWS[0]);
+            triangle.positionWS[2] - triangle.positionWS[0]) * triangle.handednessSign;
         if (dot(faceNormal, ctx.viewDirWS) < 0.0)
         {
             ctx.normalWS = -ctx.normalWS;

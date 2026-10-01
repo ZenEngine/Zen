@@ -53,13 +53,19 @@ namespace ZenEditor.Core.Assets
                     return sample;
                 }
                 sample.SamplerOverride = ToSamplerOverride(info.WrapS);
-                if (info.WrapS != info.WrapT)
+                sample.SamplerOverrideV = info.WrapT == info.WrapS
+                    ? TextureSamplerOverride.Inherit // U と同じ
+                    : ToSamplerOverride(info.WrapT);
+                // NEAREST は min/mag(mip 含む)がすべて Nearest のときだけ表せる(Sampler Filter は 3 段を 1 つで切り替える)。
+                // 混在(例: mag LINEAR + min NEAREST_MIPMAP_LINEAR)は Linear に寄せて既知の差にする。
+                if (info.IsAllNearest)
                 {
-                    Gap($"{parameter}: U/V で違うラップ({info.WrapS}/{info.WrapT})は未対応 → U のラップに統一(段 3)");
+                    // min = NEAREST(mip 無し)は mip 0 だけを読む。NEAREST_MIPMAP_NEAREST は mip も最近傍。
+                    sample.SamplerFilter = info.UsesNoMips ? TextureFilterOverride.NearestNoMips : TextureFilterOverride.Nearest;
                 }
-                if (info.UsesNearest)
+                else if (info.UsesNearest)
                 {
-                    Gap($"{parameter}: Nearest フィルタは未対応 → Linear(段 3)");
+                    Gap($"{parameter}: min/mag で違うフィルタ(mag {info.MagFilter} / min {info.MinFilter})は未対応 → Linear");
                 }
                 if (info.EffectiveTexCoord != 0)
                 {

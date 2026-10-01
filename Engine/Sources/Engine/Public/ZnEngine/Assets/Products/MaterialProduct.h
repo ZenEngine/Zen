@@ -81,6 +81,23 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 6)
 		uint8_t kind{ 0 };
+
+		/**
+		* V 軸のアドレスモード override(0 = U と同じ = addressOverride の実効値 / 1=Wrap / 2=Clamp / 3=Mirror)。
+		* glTF の wrapS ≠ wrapT(TextureSettingsTest)を表す。0 = U と同じ(既定 = 従来の U/V 共通)。欄の追加で product の
+		* 版(kVersion)が変わるので、旧版の product は版の不一致で読み込みを拒否され再 cook される(互換読みはしない)。
+		* 解決は addressOverride と同じくランタイムの bind 時。
+		*/
+		ZNPROPERTY(Field = 7)
+		uint8_t addressOverrideV{ 0 };
+
+		/**
+		* フィルタ override(0 = Inherit = Linear + r.Material.MaxAnisotropy / 1 = Linear(異方性なし)/ 2 = Nearest(Point・mip も最近傍)/
+		* 3 = Nearest で mip 0 だけ(glTF の min = NEAREST))。
+		* glTF の NEAREST。値はサンプラ記述へ落ちるだけ = 生成 Slang/SourceHash/PSO は不変。
+		*/
+		ZNPROPERTY(Field = 8)
+		uint8_t filterOverride{ 0 };
 	};
 
 	/** MaterialProductTexture::kind の値(wire)。C# の MaterialTextureKind と一致させる。 */

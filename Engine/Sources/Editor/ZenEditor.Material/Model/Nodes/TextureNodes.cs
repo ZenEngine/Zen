@@ -49,6 +49,19 @@ namespace ZenEditor.Material.Model.Nodes
     }
 
     /// <summary>
+    /// per-sample のフィルタ override(C++ MaterialProductTexture::filterOverride の wire 値と一致)。
+    /// <see cref="Inherit"/> = Linear + プロジェクトの異方性設定。<see cref="Nearest"/> = Point(mip も最近傍。glTF の NEAREST_MIPMAP_NEAREST)。
+    /// <see cref="NearestNoMips"/> = Point かつ mip 0 だけを読む(glTF の min = NEAREST = mip を使わない)。
+    /// </summary>
+    public enum TextureFilterOverride
+    {
+        Inherit = 0,
+        Linear = 1,
+        Nearest = 2,
+        NearestNoMips = 3,
+    }
+
+    /// <summary>
     /// テクスチャ欄の役割。未指定・読み込み中・未解決のあいだランタイムが代わりに結線する既定テクスチャを決める
     /// (Color = 灰・欠落はマゼンタ / Linear = 灰 / Normal = 平らな法線)。<see cref="Auto"/> はコンパイラが
     /// グラフから決める(Output.Normal へ届くサンプルは Normal、それ以外は Color)。
@@ -111,6 +124,23 @@ namespace ZenEditor.Material.Model.Nodes
         public partial TextureSamplerOverride SamplerOverride { get; set; } // 既定 = Inherit(enum 0)
 
         /// <summary>
+        /// V 軸だけのアドレスモード override。<see cref="TextureSamplerOverride.Inherit"/> = U と同じ(<see cref="SamplerOverride"/>
+        /// の実効値)。U/V で違うラップ(glTF の wrapS ≠ wrapT)を表す。集約は最初のノード勝ち(SamplerOverride と同じ)。
+        /// </summary>
+        [ObservableProperty]
+        [DisplayName("Sampler Override V")]
+        [Category("Texture")]
+        [ZnProperty]
+        public partial TextureSamplerOverride SamplerOverrideV { get; set; } // 既定 = Inherit(= U と同じ)
+
+        /// <summary>フィルタ override(Inherit = Linear + 異方性)。データだけを流れる = SourceHash/PSO 不変。最初のノード勝ち。</summary>
+        [ObservableProperty]
+        [DisplayName("Sampler Filter")]
+        [Category("Texture")]
+        [ZnProperty]
+        public partial TextureFilterOverride SamplerFilter { get; set; }
+
+        /// <summary>
         /// テクスチャ欄の役割(読み込み中・欠落のときの既定テクスチャを決める)。既定 = Auto(Output.Normal へ届けば
         /// Normal、それ以外は Color)。値はデータ(product のテクスチャ表)だけを流れ、生成 Slang には現れない。
         /// 同一 Guid のサンプルは 1 バインディングへ集約されるため、**最初のノード勝ち**(override と同じ)。
@@ -140,7 +170,8 @@ namespace ZenEditor.Material.Model.Nodes
         public override MaterialExpr Lower(IMaterialLowering lowering)
         {
             MaterialExpr uv = lowering.LowerConnectedInput(_uv) ?? new TexCoordExpr { Source = this };
-            return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, uv, SamplerOverride, SamplerKind) { Source = this };
+            return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, uv, SamplerOverride, SamplerKind,
+                SamplerOverrideV, SamplerFilter) { Source = this };
         }
 
         // 基底(Float4 サンプル)から各出力ピンをスウィズルで取り出す。RGBA はそのまま共有。

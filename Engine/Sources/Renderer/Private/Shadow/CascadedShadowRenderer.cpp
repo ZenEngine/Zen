@@ -30,13 +30,12 @@ namespace zen
 	CascadedShadowRenderer::CascadedShadowRenderer(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
-		// depth-only PSO。カリング無し(片面ジオメトリのキャスターも拾う)、パンケーキング
+		// depth-only PSO。面の扱いは 3 種(片面は表面だけが影を落とす。ShadowDrawSupport.h)、パンケーキング
 		// (depthClipEnable=false)、slope-scaled バイアスはラスタライザで掛ける(標準 Z なので正)。
 		rhi::GraphicsPipelineDesc desc{};
 		desc.vertexShader = shaders.GetBytecode("Passes.ShadowDepth", "VsShadowDepth");
 		desc.pixelShader = shaders.GetBytecode("Passes.ShadowDepth", "PsShadowDepth");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
-		desc.raster.cullMode = rhi::CullMode::None;
 		desc.raster.depthClipEnable = false;
 		desc.raster.depthBias = _settings.depthBias;
 		desc.raster.slopeScaledDepthBias = _settings.slopeScaledDepthBias;
@@ -46,7 +45,7 @@ namespace zen
 		desc.numColorTargets = 0;
 		desc.depthFormat = rhi::TextureFormat::D32_Float;
 		desc.debugName = u8"ShadowDepthPipeline";
-		_pipeline = psoCache.GetOrCreate(desc);
+		_pipelines = CreateShadowPipelineSet(psoCache, desc);
 
 		// ---- SDSM: 深度 min/max リダクション(CS)と readback リング。 ----
 		const auto makeComputePipeline = [&](const char* entryPoint, const char8_t* debugName)
@@ -466,15 +465,15 @@ namespace zen
 								meshletState.cull, output.fitBuffer, cascade * 256u);
 						}
 					},
-					[pipeline = _pipeline, device = &_device, fitBuffer = _fitBuffer, cascade,
+					[pipelines = _pipelines, device = &_device, fitBuffer = _fitBuffer, cascade,
 						meshletShadow = meshlet != nullptr ? meshlet->shadowPass : nullptr](
 						const RenderGraphRegistry& registry, const GpuFitShadowPassData& passData, rhi::CommandContext& commandContext)
 					{
-						commandContext.SetPipeline(pipeline);
+						commandContext.SetPipeline(pipelines.Get(ShadowCullVariant::SingleSided));
 						SetShaderConstants(commandContext, ShaderConstantSlot::View, device->GetGpuAddress(fitBuffer, cascade * 256ull));
-						// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
-						// 前に共通 PSO へ復帰させる。b1 は root CBV = PSO 差し替えを跨いで保持される。
-						ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);
+						// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet は面の扱いの種類の
+						// 共通 PSO で描く。b1 は root CBV = PSO 差し替えを跨いで保持される。
+						ExecuteShadowPackets(commandContext, pipelines, passData.packets, ShadowPacketMode::HonorMasked);
 						if (meshletShadow != nullptr)
 						{
 							// viewProj 引数は未使用(MS は cascadeFitSrv からフィット行列を読む)。
@@ -631,16 +630,16 @@ namespace zen
 						passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletState.cull);
 					}
 				},
-				[pipeline = _pipeline, cascadeViewConstants,
+				[pipelines = _pipelines, cascadeViewConstants,
 					meshletShadow = meshlet != nullptr ? meshlet->shadowPass : nullptr,
 					cascadeViewProj = output.cascades[cascade].viewProj](
 					const RenderGraphRegistry& registry, const ShadowPassData& passData, rhi::CommandContext& commandContext)
 				{
-					commandContext.SetPipeline(pipeline);                    // depth-only PSO(洗い済み packet 共通)
+					commandContext.SetPipeline(pipelines.Get(ShadowCullVariant::SingleSided)); // depth-only PSO(洗い済み packet 共通)
 					SetShaderConstants(commandContext, ShaderConstantSlot::View, cascadeViewConstants);   // b1 = このカスケードのライト viewProj
-					// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
-					// 前に共通 PSO へ復帰させる。
-					ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);
+					// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet は面の扱いの種類の
+					// 共通 PSO で描く。
+					ExecuteShadowPackets(commandContext, pipelines, passData.packets, ShadowPacketMode::HonorMasked);
 					// メッシュレット GPU 駆動の追記(同一パス内 = Load/Store 往復なし。深度 Less で正しく合成)。
 					if (meshletShadow != nullptr)
 					{

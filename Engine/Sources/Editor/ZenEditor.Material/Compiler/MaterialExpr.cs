@@ -196,7 +196,9 @@ namespace ZenEditor.Material.Compiler
         public TextureSampleExpr(
             Guid id, string name, AssetId texture, MaterialExpr uv,
             Model.Nodes.TextureSamplerOverride samplerOverride = Model.Nodes.TextureSamplerOverride.Inherit,
-            Model.Nodes.TextureSamplerKind samplerKind = Model.Nodes.TextureSamplerKind.Auto)
+            Model.Nodes.TextureSamplerKind samplerKind = Model.Nodes.TextureSamplerKind.Auto,
+            Model.Nodes.TextureSamplerOverride samplerOverrideV = Model.Nodes.TextureSamplerOverride.Inherit,
+            Model.Nodes.TextureFilterOverride samplerFilter = Model.Nodes.TextureFilterOverride.Inherit)
         {
             Id = id;
             Name = name;
@@ -204,6 +206,8 @@ namespace ZenEditor.Material.Compiler
             Uv = uv;
             SamplerOverride = samplerOverride;
             SamplerKind = samplerKind;
+            SamplerOverrideV = samplerOverrideV;
+            SamplerFilter = samplerFilter;
             Type = MaterialValueType.Float4;
         }
 
@@ -227,6 +231,12 @@ namespace ZenEditor.Material.Compiler
 
         /// <summary>欄の役割(Auto はコンパイラがグラフから決める。集約は最初のノード勝ち)。</summary>
         public Model.Nodes.TextureSamplerKind SamplerKind { get; }
+
+        /// <summary>V 軸のアドレス override(Inherit = U と同じ)。集約は最初のノード勝ち。</summary>
+        public Model.Nodes.TextureSamplerOverride SamplerOverrideV { get; }
+
+        /// <summary>フィルタ override(Inherit = Linear + 異方性)。集約は最初のノード勝ち。</summary>
+        public Model.Nodes.TextureFilterOverride SamplerFilter { get; }
     }
 
     /// <summary>

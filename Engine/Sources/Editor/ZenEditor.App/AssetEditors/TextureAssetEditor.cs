@@ -39,6 +39,8 @@ namespace ZenEditor.App.AssetEditors
                 });
             viewer.Bind(TextureViewer.AddressModeProperty,
                 new Avalonia.Data.Binding(nameof(Texture2DAsset.AddressMode)) { Source = texture });
+            viewer.Bind(TextureViewer.FlipGreenChannelProperty,
+                new Avalonia.Data.Binding(nameof(Texture2DAsset.FlipGreenChannel)) { Source = texture });
             // 呼び手所有(AssetSystemV2_BulkApi.md L1): ピクセルはビューアが持ち、bulk 側のキャッシュは
             // ロード前の状態へ戻す(4K テクスチャがアセットに居座らない)。
             bool wasLoaded = source?.Pixels?.IsLoaded ?? false;

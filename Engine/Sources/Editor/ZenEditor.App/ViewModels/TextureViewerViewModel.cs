@@ -87,6 +87,12 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty]
         public partial TextureAddress AddressMode { get; set; } = TextureAddress.Wrap;
 
+        /// <summary>アセットの Flip Green Channel(cook と同じく G を反転して表示する)。</summary>
+        [ObservableProperty]
+        public partial bool FlipGreenChannel { get; set; }
+
+        partial void OnFlipGreenChannelChanged(bool value) => RebuildDisplay();
+
         /// <summary>3×3 タイリング表示(シーム/繰り返しの検査用)。AddressMode の繰り返し規則で並べる。</summary>
         [ObservableProperty]
         public partial bool TilingEnabled { get; set; }
@@ -225,7 +231,7 @@ namespace ZenEditor.App.ViewModels
             int level = Math.Clamp(SelectedMipIndex, 0, MipCount() - 1);
             (int width, int height) = MipSize(level);
             byte[] bgra = ComposeDisplay(EnsureMip(level), width, height,
-                RChannelOn, GChannelOn, BChannelOn, AChannelOn);
+                RChannelOn, GChannelOn, BChannelOn, AChannelOn, FlipGreenChannel);
             Display = new TextureDisplayBuffer(width, height, bgra, _sourceWidth, _sourceHeight);
             UpdateStatus();
         }
@@ -252,7 +258,7 @@ namespace ZenEditor.App.ViewModels
 
         /// <summary>RGBA8 → 表示用 BGRA8 のチャンネル合成(純関数・テスト対象)。</summary>
         internal static byte[] ComposeDisplay(byte[] rgba, int width, int height,
-            bool rOn, bool gOn, bool bOn, bool aOn)
+            bool rOn, bool gOn, bool bOn, bool aOn, bool flipGreen = false)
         {
             int onCount = (rOn ? 1 : 0) + (gOn ? 1 : 0) + (bOn ? 1 : 0) + (aOn ? 1 : 0);
             byte[] dst = new byte[width * height * 4];
@@ -260,6 +266,10 @@ namespace ZenEditor.App.ViewModels
             {
                 int s = i * 4;
                 byte r = rgba[s], g = rgba[s + 1], b = rgba[s + 2], a = rgba[s + 3];
+                if (flipGreen)
+                {
+                    g = (byte)(255 - g); // cook の Flip Green Channel と同じ(mip は反転前の平均 = 反転後の平均と一致)
+                }
                 byte ob, og, or8, oa;
                 if (onCount == 1)
                 {

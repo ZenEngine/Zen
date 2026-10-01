@@ -101,15 +101,31 @@ namespace zen
 			}
 		}
 
-		/** テクスチャ参照 1 欄のサンプラ記述(アドレスモード + 全体フィルタ設定)。 */
-		[[nodiscard]] rhi::SamplerDesc MakeMaterialSamplerDesc(TextureAddress address)
+		/**
+		* テクスチャ参照 1 欄のサンプラ記述(U/V のアドレスモード + フィルタ)。filterOverride は
+		* MaterialProductTexture::filterOverride(0 = Linear + 全体の異方性設定 / 1 = Linear / 2 = Nearest / 3 = Nearest・mip 0 のみ)。
+		*/
+		[[nodiscard]] rhi::SamplerDesc MakeMaterialSamplerDesc(TextureAddress addressU, TextureAddress addressV,
+			uint8_t filterOverride)
 		{
 			rhi::SamplerDesc desc{ SamplerCache::DefaultDesc() };
-			const rhi::SamplerAddressMode mode{ ToSamplerAddress(address) };
-			desc.addressU = mode;
-			desc.addressV = mode;
-			desc.addressW = mode;
-			const int32_t anisotropy{ GCVarMaterialMaxAnisotropy.Get() };
+			desc.addressU = ToSamplerAddress(addressU);
+			desc.addressV = ToSamplerAddress(addressV);
+			desc.addressW = desc.addressU;
+			if (filterOverride == 2u || filterOverride == 3u)
+			{
+				desc.minFilter = rhi::SamplerFilter::Point;
+				desc.magFilter = rhi::SamplerFilter::Point;
+				desc.mipFilter = rhi::SamplerFilter::Point;
+				desc.maxAnisotropy = 1; // 異方性は min/mag/mip の指定を無視するので必ず切る
+				if (filterOverride == 3u)
+				{
+					desc.maxLod = 0.0f; // mip を使わない(常に元画像から最近傍)
+				}
+				desc.debugName = u8"MaterialSampler";
+				return desc;
+			}
+			const int32_t anisotropy{ filterOverride == 1u ? 1 : GCVarMaterialMaxAnisotropy.Get() };
 			desc.maxAnisotropy = static_cast<uint8_t>(anisotropy < 1 ? 1 : (anisotropy > 16 ? 16 : anisotropy));
 			desc.debugName = u8"MaterialSampler";
 			return desc;
@@ -401,14 +417,19 @@ namespace zen
 			|| (binding.usesVertexStage && !binding.masked))
 		{
 			// 生成失敗時は GetOrCreate が DefaultPipeline(ShadowDepth)=無効を返す = 不透明縮退。
+			// 片面マテリアルは表面だけが影を落とす(鏡映インスタンスは巻き順反転の別 PSO)。両面は cull None。
 			binding.shadowPipeline = _shaders.GetOrCreate(material.SourceHash(),
-				material.ShadowPixelShader(), MaterialVertexPath::ShadowDepth, vertexShader);
+				material.ShadowPixelShader(), MaterialVertexPath::ShadowDepth, vertexShader, /*mirrored*/ false, binding.twoSided);
+			binding.shadowMirroredPipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ShadowPixelShader(), MaterialVertexPath::ShadowDepth, vertexShader, /*mirrored*/ true, binding.twoSided);
 		}
 		// ポイントライト距離マップ PSO(Masked または WPO。cook が同条件で距離 PS を焼いている)。
 		if ((binding.masked || binding.usesVertexStage) && material.HasShadowDistancePixelShader())
 		{
 			binding.shadowDistancePipeline = _shaders.GetOrCreate(material.SourceHash(),
-				material.ShadowDistancePixelShader(), MaterialVertexPath::ShadowDistance, vertexShader);
+				material.ShadowDistancePixelShader(), MaterialVertexPath::ShadowDistance, vertexShader, /*mirrored*/ false, binding.twoSided);
+			binding.shadowDistanceMirroredPipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ShadowDistancePixelShader(), MaterialVertexPath::ShadowDistance, vertexShader, /*mirrored*/ true, binding.twoSided);
 		}
 		// Masked の VisBuffer マスクラスタ PSO(エンジン MS + cook 産マスク評価 PS のメッシュ PSO)。
 		// 無効(旧 cook)なら MeshletPathSupported が false へ倒れレガシー描画のまま。
@@ -522,7 +543,12 @@ namespace zen
 			const TextureAddress effectiveAddress{ ref.addressOverride != 0
 				? static_cast<TextureAddress>(ref.addressOverride - 1)
 				: texture->AddressMode() };
-			const uint32_t samplerIndex{ _samplers.GetOrCreate(MakeMaterialSamplerDesc(effectiveAddress)) };
+			// V は 0 = U と同じ(旧 product 互換)。
+			const TextureAddress effectiveAddressV{ ref.addressOverrideV != 0
+				? static_cast<TextureAddress>(ref.addressOverrideV - 1)
+				: effectiveAddress };
+			const uint32_t samplerIndex{ _samplers.GetOrCreate(
+				MakeMaterialSamplerDesc(effectiveAddress, effectiveAddressV, ref.filterOverride)) };
 			ZEN_ASSERT(samplerIndex < kMaterialTextureSamplerMax);
 			WriteTextureRef(block, ref, PackMaterialTextureRef(srv, samplerIndex));
 			// GPU 化済み = CPU ピクセルは不要(upload は staging へ同期 memcpy 済み=fence 待ち不要)。

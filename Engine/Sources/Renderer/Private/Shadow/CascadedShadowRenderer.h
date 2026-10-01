@@ -1,4 +1,5 @@
 #pragma once
+#include "ShadowDrawSupport.h" // ShadowPipelineSet
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
@@ -155,7 +156,7 @@ namespace zen
 			float& outMinDistance, float& outMaxDistance) const;
 
 		rhi::Device& _device;
-		rhi::PipelineHandle _pipeline{};         // depth-only(CSM カスケード)
+		ShadowPipelineSet _pipelines{};          // depth-only(CSM カスケード)。面の扱い 3 種(ShadowDrawSupport.h)
 		ShadowSettings _settings{};
 
 		// ---- SDSM(深度 min/max リダクション + readback リング)。 ----

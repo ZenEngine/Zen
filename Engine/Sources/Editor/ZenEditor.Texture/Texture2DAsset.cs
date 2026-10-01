@@ -21,6 +21,15 @@ namespace ZenEditor.Core.Assets
         [Description("サンプラのアドレスモード既定値。マテリアル側の Sampler Override が Inherit のとき採用される。")]
         public partial TextureAddress AddressMode { get; set; } // 既定 = Wrap(enum 0 = 従来挙動)
 
+        // 緑チャネル反転(cook 時に G = 1 - G)。エンジンの接線空間は DirectX 流(+Y = 画像の下向き = UV の +V)なので、
+        // +Y = 画像の上向き(OpenGL 流。glTF の法線マップもこれ)の法線マップはこれを立てる。ソースのピクセルは変えない。
+        [ObservableProperty]
+        [ZnProperty]
+        [DisplayName("Flip Green Channel")]
+        [Category("Texture")]
+        [Description("cook 時に緑チャネルを反転する(OpenGL 流の法線マップを DirectX 流へ)。ビューアの表示にも反映される。HDR(BC6H)には効かない。")]
+        public partial bool FlipGreenChannel { get; set; }
+
         // bulk は宣言的スロット "SourceData.Pixels"(AssetBulkMap がネストを辿って束縛する)。
 
         // サムネイル: ソースの正規化ピクセルをアスペクト維持で縮小する。

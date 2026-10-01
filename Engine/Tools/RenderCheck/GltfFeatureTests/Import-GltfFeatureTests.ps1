@@ -23,6 +23,8 @@ $scenarioPath = Join-Path $PSScriptRoot '..\Scenarios\gltf-feature-tests.json'
 $folder = '/Game/GltfFeatureTests'
 $resolution = @(1280, 720)
 $fovDegrees = 60.0
+# 正面からでは判定できないモデルの斜めカメラ(方位角・仰角[度])。OrientationTest = 3 面(+X/+Y/+Z)が見える右上手前から。
+$cameraOrbits = @{ 'OrientationTest' = @(35.0, 30.0) }
 
 # 対象(GltfFeatureTests.md §1)。除外 = Attenuation / Transmission / IridescenceDielectricSpheres / SpecGlossVsMetalRough。
 $allModels = @(
@@ -104,12 +106,24 @@ function Get-GltfBounds([string]$path)
 }
 
 # 正面(+Z 側から −Z 向き・Y 上・FOV 固定)で全体が収まるカメラ。距離 = 縦横の半幅が収まる大きい方 × 1.15 + 手前側の奥行き。
-function Get-Camera($bounds, [double]$scale)
+function Get-Camera($bounds, [double]$scale, [string]$model)
 {
 	$center = 0..2 | ForEach-Object { ($bounds.Min[$_] + $bounds.Max[$_]) * 0.5 * $scale }
 	$half = 0..2 | ForEach-Object { ($bounds.Max[$_] - $bounds.Min[$_]) * 0.5 * $scale }
 	$tanHalf = [math]::Tan($fovDegrees * 0.5 * [math]::PI / 180.0)
 	$aspect = $resolution[0] / $resolution[1]
+	if ($cameraOrbits.ContainsKey($model))
+	{
+		# 斜め: 外接球が縦の画角に収まる距離で、中心を向く(camera.set の yaw = 方位角・pitch = -仰角。向き = RotY(yaw)·RotX(pitch)·(0,0,-1))。
+		$azimuth = $cameraOrbits[$model][0] * [math]::PI / 180.0
+		$elevation = $cameraOrbits[$model][1] * [math]::PI / 180.0
+		$radius = [math]::Sqrt($half[0] * $half[0] + $half[1] * $half[1] + $half[2] * $half[2])
+		$orbit = $radius / [math]::Sin($fovDegrees * 0.5 * [math]::PI / 180.0) * 1.05
+		$x = $center[0] + $orbit * [math]::Sin($azimuth) * [math]::Cos($elevation)
+		$y = $center[1] + $orbit * [math]::Sin($elevation)
+		$z = $center[2] + $orbit * [math]::Cos($azimuth) * [math]::Cos($elevation)
+		return ('camera.set {0:0.####} {1:0.####} {2:0.####} {3} {4} {5}' -f $x, $y, $z, $cameraOrbits[$model][0], (-$cameraOrbits[$model][1]), $fovDegrees)
+	}
 	$distance = [math]::Max($half[1] / $tanHalf, $half[0] / ($tanHalf * $aspect)) * 1.15
 	$z = $center[2] + $half[2] + $distance
 	return ('camera.set {0:0.####} {1:0.####} {2:0.####} 0 0 {3}' -f $center[0], $center[1], $z, $fovDegrees)
@@ -160,7 +174,7 @@ foreach ($model in $selected)
 		$previous = Get-Content $scenarioPath -Raw -Encoding UTF8 | ConvertFrom-Json
 		if ($previous.captures.$model.knownGaps) { $knownGaps = @($previous.captures.$model.knownGaps) }
 	}
-	$entries[$model] = @{ Level = $level; Camera = (Get-Camera $bounds $scale); KnownGaps = $knownGaps }
+	$entries[$model] = @{ Level = $level; Camera = (Get-Camera $bounds $scale $model); KnownGaps = $knownGaps }
 }
 
 # ===== シナリオ(version 2)=====

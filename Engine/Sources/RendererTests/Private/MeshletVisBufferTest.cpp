@@ -3442,6 +3442,285 @@ namespace zen::test
 		_device->DestroyBuffer(materialParams);
 	}
 
+	/**
+	* TwoSided(Foliage.md M1)の裏面: 裏から見た両面の板は、ラスタ経路(SV_IsFrontFace + gMaterialFlags)でも
+	* VisBuffer リゾルブ(幾何法線と視線)でも、G-Buffer の法線がカメラ側を向く(= 反転される)。
+	* クアッドは法線 -Z・z = 0.5。カメラは +Z 側(0,0,2)から -Z を向く = クアッドの裏を見る。
+	*/
+	TEST_F(MeshletVisBufferTest, TwoSidedBackFaceNormalFacesCameraInBothWriters)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"TwoSidedBackQuad");
+		_uploads->Flush();
+
+		const Matrix44f worldToView{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 2.0f }).InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		const Vector3f cameraPos{ 0.0f, 0.0f, 2.0f };
+
+		MeshMaterialBinding binding{ MakeDefaultBinding() };
+		binding.twoSided = true;
+		const Span<const std::byte> ps{ _shaders->GetBytecode("Passes.MeshGBuffer", "PsMeshGBufferEmissiveAoTest") };
+		binding.pipeline = _materialShaders->GetOrCreate("twosided-back-test-ps", ps, MaterialVertexPath::Standard,
+			Span<const std::byte>{}, /*mirrored*/ false, /*twoSided*/ true);
+		binding.mirroredPipeline = _materialShaders->GetOrCreate("twosided-back-test-ps", ps, MaterialVertexPath::Standard,
+			Span<const std::byte>{}, /*mirrored*/ true, /*twoSided*/ true);
+		binding.resolvePipeline = _materialShaders->GetOrCreate("twosided-back-test-cs",
+			_shaders->GetBytecode("Passes.VisBufferResolve", "CsVisBufferResolveEmissiveAoTest"), MaterialVertexPath::VisBufferResolve);
+
+		// 中心画素の G-Buffer1(R16G16F の oct 符号化 [0,1]。+Z = (0.5, 0.5) / -Z = 隅)を読む。
+		const auto readNormal = [&](RenderGraph& graph, const GBufferOutput& gbuffer, uint16_t out[2])
+		{
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"TwoSidedNormalReadback" }) };
+			const RGBufferHandle handle{ graph.ImportBuffer(u8"TwoSidedNormalReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyPassData
+			{
+				RGTextureSRV normal{};
+			};
+			graph.AddComputePass<CopyPassData>(u8"TwoSidedNormalCopy",
+				[&](ComputePassBuilder& builder, CopyPassData& data)
+				{
+					data.normal = builder.Read(graph.CreateSRV(gbuffer.normal), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(handle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, texture = gbuffer.normal](const RenderGraphRegistry& registry, const CopyPassData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(texture), 0, 0);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			std::memcpy(out, static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) + 32 * 256 + 32 * 4, sizeof(uint16_t) * 2);
+			_device->DestroyBuffer(readback);
+		};
+		constexpr uint16_t kHalfHalf{ 0x3800 }; // half の 0.5 = oct の +Z
+
+		// 鏡映(det<0。X を -1)= mirroredPipeline(巻き順反転)でも同じ結果になること。クアッドは X 対称なので見た目は同じ位置。
+		const Matrix44f mirror{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.0f }) };
+		for (const bool mirrored : { false, true })
+		{
+			SCOPED_TRACE(mirrored ? "raster mirrored" : "raster");
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, mirrored ? mirror : Matrix44f::Identity) };
+			using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
+			PerViewConstants perView{};
+			perView.viewProj = viewProj;
+			perView.invViewProj = viewProj.InverseFast();
+			perView.cameraWorldPos = cameraPos;
+			perView.prevViewProj = viewProj;
+			perView.prevInvViewProj = perView.invViewProj;
+			perView.invViewProjUnjittered = perView.invViewProj;
+			const rhi::TransientAllocation viewConstants{ _device->AllocateTransient(sizeof(PerViewConstants), 256) };
+			std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
+			RenderView view{};
+			view.SetDimensions(64, 64);
+			view.SetViewTransforms(worldToView, viewToClip);
+			view.SetViewConstants(viewConstants.gpuAddress);
+			DrawListMask mask{};
+			mask.Set(DrawListTags::GBuffer);
+			view.SetDrawListMask(mask);
+			meshes.CollectDrawPackets(view);
+			ASSERT_EQ(view.GetDrawPacketCount(DrawListTags::GBuffer), 1u);
+			RenderGraph graph{ *_device, *_pool };
+			const GBufferOutput gbuffer{ AddGBufferPass(graph, 64, 64, view.GetDrawList(DrawListTags::GBuffer)) };
+			uint16_t normal[2]{};
+			readNormal(graph, gbuffer, normal);
+			EXPECT_EQ(normal[0], kHalfHalf) << "裏面の法線は +Z(カメラ側)へ反転される";
+			EXPECT_EQ(normal[1], kHalfHalf);
+			meshes.ReleaseMesh(handle);
+		}
+		for (const bool mirrored : { false, true })
+		{
+			SCOPED_TRACE(mirrored ? "resolve mirrored" : "resolve");
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, mirrored ? mirror : Matrix44f::Identity) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			MeshletCullViewParams cullView{};
+			BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
+			cullView.cameraPos = cameraPos;
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, cullView) };
+			const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+			const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis, viewProj, cameraPos,
+				MaterialBufferRef{ .srvIndex = 0xFFFFFFFFu }) };
+			uint16_t normal[2]{};
+			readNormal(graph, gbuffer, normal);
+			EXPECT_EQ(normal[0], kHalfHalf) << "裏面の法線は +Z(カメラ側)へ反転される";
+			EXPECT_EQ(normal[1], kHalfHalf);
+			meshes.ReleaseMesh(handle);
+		}
+	}
+
+	/**
+	* 影の面の扱い(RenderPipeline.md §2-1-i): **片面は表面だけが影を落とす**・両面は裏表とも・鏡映インスタンスも同じ結果。
+	* クアッド(法線 -Z・z = 0.5)を、表側(ライト (0,0,-5) から +Z を見る)と裏側((0,0,5) から -Z を見る)から
+	* 正射影の影マップへ描き、書かれた画素数を数える。ライト基底はエンジンと同じ作り(right = cross(seed, forward)・
+	* up = cross(forward, right) = 鏡映の基底)。レガシー経路(MeshFeature の ShadowDepth packet + 共通 PSO 3 種)と
+	* メッシュレット経路(MeshletShadowPass の片面/両面 2 dispatch)の両方で同じ結果になること。
+	*/
+	TEST_F(MeshletVisBufferTest, ShadowCastsFromFrontFacesOnlyForSingleSided)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowSidedQuad");
+		_uploads->Flush();
+
+		constexpr float kOrthoRadius{ 2.0f };
+		constexpr float kFarZ{ 10.0f };
+		constexpr uint32_t kResolution{ 64 };
+		// エンジンのライト基底(CSM/スポットと同じ式)。
+		const auto lightViewProj = [&](const Vector3f& eye, const Vector3f& forward)
+		{
+			const Vector3f seed{ 0.0f, 1.0f, 0.0f };
+			const Vector3f right{ Vector3f::Cross(seed, forward).NormalizedUnsafe() };
+			const Vector3f up{ Vector3f::Cross(forward, right) };
+			const Vector3f back{ -forward.GetX(), -forward.GetY(), -forward.GetZ() };
+			return MakeOrthoStandardZ(kOrthoRadius, kFarZ) * MakeLightView(right, up, back, eye);
+		};
+
+		// 共通 PSO(CascadedShadowRenderer と同じ記述)。
+		rhi::GraphicsPipelineDesc depthDesc{};
+		depthDesc.vertexShader = _shaders->GetBytecode("Passes.ShadowDepth", "VsShadowDepth");
+		depthDesc.pixelShader = _shaders->GetBytecode("Passes.ShadowDepth", "PsShadowDepth");
+		depthDesc.topology = rhi::PrimitiveTopology::TriangleList;
+		depthDesc.raster.depthClipEnable = false;
+		depthDesc.depthStencil.depthTestEnable = true;
+		depthDesc.depthStencil.depthWriteEnable = true;
+		depthDesc.depthStencil.depthCompareOp = rhi::CompareOp::Less;
+		depthDesc.numColorTargets = 0;
+		depthDesc.depthFormat = rhi::TextureFormat::D32_Float;
+		depthDesc.debugName = u8"ShadowSidedTestPipeline";
+		const ShadowPipelineSet legacyPipelines{ CreateShadowPipelineSet(*_psoCache, depthDesc) };
+
+		const auto countWritten = [&](const bool lightBehind, const bool twoSided, const bool mirrored, const bool meshletPath)
+		{
+			const Matrix44f viewProj{ lightBehind
+				? lightViewProj(Vector3f{ 0.0f, 0.0f, 5.0f }, Vector3f{ 0.0f, 0.0f, -1.0f })
+				: lightViewProj(Vector3f{ 0.0f, 0.0f, -5.0f }, Vector3f{ 0.0f, 0.0f, 1.0f }) };
+			MeshMaterialBinding binding{ MakeDefaultBinding() };
+			binding.twoSided = twoSided;
+			const Matrix44f transform{ mirrored
+				? Matrix44f::FromScaleRotationTranslation(Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero)
+				: Matrix44f::Identity };
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, transform) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+
+			RenderView view{};
+			view.SetDimensions(kResolution, kResolution);
+			DrawListMask mask{};
+			mask.Set(DrawListTags::ShadowDepth);
+			view.SetDrawListMask(mask);
+			if (!meshletPath)
+			{
+				meshes.CollectDrawPackets(view);
+				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::ShadowDepth), 1u);
+			}
+			const Span<const DrawPacket> packets{ view.GetDrawList(DrawListTags::ShadowDepth) };
+			const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(*_device, viewProj) };
+
+			MeshletCullViewParams cullView{};
+			BuildMeshletFrustumPlanesStandardZ(viewProj, cullView.frustumPlanes);
+			cullView.orthoLod = true;
+			cullView.coneCullEnabled = false;
+			cullView.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
+			cullView.lodPixelThreshold = 0.0f;
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			MeshletShadowPass shadowPass{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			MeshletCullOutputs cullOutputs{};
+			if (meshletPath)
+			{
+				cullOutputs = cull.AddPasses(graph, scene, cullView);
+			}
+
+			rhi::TextureDesc mapDesc{};
+			mapDesc.width = kResolution;
+			mapDesc.height = kResolution;
+			mapDesc.format = rhi::TextureFormat::D32_Float;
+			mapDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+			mapDesc.clearDepth = 1.0f;
+			const RGTextureHandle shadowMap{ graph.CreateTexture(u8"ShadowSidedMap", mapDesc) };
+			struct ShadowPassData
+			{
+				RGTextureHandle depth{};
+				MeshletShadowDraw draw{};
+			};
+			graph.AddRasterPass<ShadowPassData>(u8"ShadowSidedPass",
+				[&](RasterPassBuilder& builder, ShadowPassData& data)
+				{
+					data.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+					if (meshletPath)
+					{
+						data.draw = shadowPass.Declare(builder, scene, cullOutputs);
+					}
+				},
+				[&](const RenderGraphRegistry& registry, const ShadowPassData& data, rhi::CommandContext& ctx)
+				{
+					if (meshletPath)
+					{
+						shadowPass.ExecuteDepth(registry, data.draw, ctx, viewProj);
+						return;
+					}
+					ctx.SetPipeline(legacyPipelines.Get(ShadowCullVariant::SingleSided));
+					SetShaderConstants(ctx, ShaderConstantSlot::View, viewConstants);
+					ExecuteShadowPackets(ctx, legacyPipelines, packets, ShadowPacketMode::HonorMasked);
+				});
+			constexpr uint64_t kBytes{ kResolution * kResolution * 4ull };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"ShadowSidedReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ShadowSidedReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGTextureSRV depth{};
+			};
+			graph.AddComputePass<CopyData>(u8"ShadowSidedCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.depth = builder.Read(graph.CreateSRV(shadowMap), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, shadowMap](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(shadowMap), 0, 0);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			const auto* depth{ static_cast<const float*>(_device->GetMappedAddress(readback)) };
+			uint32_t written{ 0 };
+			for (uint32_t i = 0; i < kResolution * kResolution; ++i)
+			{
+				if (depth[i] < 1.0f) { ++written; }
+			}
+			_device->DestroyBuffer(readback);
+			meshes.ReleaseMesh(handle);
+			return written;
+		};
+
+		for (const bool meshletPath : { false, true })
+		{
+			for (const bool mirrored : { false, true })
+			{
+				SCOPED_TRACE(std::string{ meshletPath ? "meshlet" : "legacy" } + (mirrored ? " mirrored" : ""));
+				EXPECT_GT(countWritten(/*lightBehind*/ false, /*twoSided*/ false, mirrored, meshletPath), 16u) << "片面の表はライトに向けば影を落とす";
+				EXPECT_EQ(countWritten(/*lightBehind*/ true, /*twoSided*/ false, mirrored, meshletPath), 0u) << "片面の裏は影を落とさない";
+				EXPECT_GT(countWritten(/*lightBehind*/ true, /*twoSided*/ true, mirrored, meshletPath), 16u) << "両面は裏からも影を落とす";
+			}
+		}
+	}
+
 	TEST_F(MeshletVisBufferTest, PerspectiveViewCullsAndResolvesGolden)
 	{
 		// 実運用と同じ構成: PerspectiveInfiniteReverseRh + 実カメラ view + BuildMeshletFrustumPlanes +

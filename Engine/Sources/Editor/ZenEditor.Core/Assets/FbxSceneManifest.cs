@@ -159,6 +159,13 @@ namespace ZenEditor.Core.Assets
         /// <summary>Nearest フィルタを要求しているか(拡大・縮小のどちらか)。</summary>
         [JsonIgnore] public bool UsesNearest =>
             MagFilter == Nearest || MinFilter == Nearest || MinFilter == NearestMipmapNearest || MinFilter == NearestMipmapLinear;
+
+        /// <summary>拡大・縮小・mip の選択がすべて Nearest(Point サンプラで表せる)。mip 無しの NEAREST も含む(<see cref="UsesNoMips"/>)。</summary>
+        [JsonIgnore] public bool IsAllNearest =>
+            MagFilter == Nearest && (MinFilter == Nearest || MinFilter == NearestMipmapNearest);
+
+        /// <summary>縮小が mip を使わない(min = NEAREST / LINEAR)。</summary>
+        [JsonIgnore] public bool UsesNoMips => MinFilter == Nearest || MinFilter == 9729;
     }
 
     /// <summary>KHR_texture_transform(<c>uv' = T · R · S · uv</c>)。</summary>
