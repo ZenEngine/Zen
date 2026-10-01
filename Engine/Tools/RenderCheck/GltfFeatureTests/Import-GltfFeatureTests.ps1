@@ -26,12 +26,14 @@ $fovDegrees = 60.0
 # 正面からでは判定できないモデルの斜めカメラ(方位角・仰角[度])。OrientationTest = 3 面(+X/+Y/+Z)が見える右上手前から。
 $cameraOrbits = @{ 'OrientationTest' = @(35.0, 30.0) }
 
-# 対象(GltfFeatureTests.md §1)。除外 = Attenuation / Transmission / IridescenceDielectricSpheres / SpecGlossVsMetalRough。
+# 対象(GltfFeatureTests.md §1)。除外 = 物理透過・薄膜干渉が見た目の主役のもの / 廃止ワークフロー。
 $allModels = @(
 	'AlphaBlendModeTest', 'BoomBoxWithAxes', 'MetalRoughSpheres', 'MetalRoughSpheresNoTextures', 'MultiUVTest',
 	'NegativeScaleTest', 'NormalTangentTest', 'NormalTangentMirrorTest', 'OrientationTest', 'TextureCoordinateTest',
 	'TextureLinearInterpolationTest', 'TextureSettingsTest', 'VertexColorTest', 'ClearCoatTest', 'EmissiveStrengthTest',
-	'EnvironmentTest', 'TextureTransformTest', 'UnlitTest')
+	'EnvironmentTest', 'TextureTransformTest', 'UnlitTest',
+	# 実アセット(複数機能の組み合わせ。2026-10-02 追加)
+	'ABeautifulGame', 'GlamVelvetSofa', 'LightsPunctualLamp', 'MaterialsVariantsShoe', 'SheenCloth', 'ToyCar')
 
 if ([string]::IsNullOrWhiteSpace($SamplesRoot) -or -not (Test-Path $SamplesRoot))
 {

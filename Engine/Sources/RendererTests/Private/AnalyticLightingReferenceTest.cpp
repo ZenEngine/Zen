@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -216,6 +217,10 @@ namespace zen::test
 				desc.depthFormat = rhi::TextureFormat::Undefined;
 				desc.debugName = u8"AnalyticLightingPipeline";
 				_lightingPipeline = _psoCache->GetOrCreate(desc);
+				// 同じ G-Buffer を半透明の forward(ForwardSurfaceRadiance)で照らすテスト用 PS(LitTranslucency.md §3)。
+				desc.pixelShader = _shaders->GetBytecode("Passes.DeferredLighting", "PsForwardSurfaceFromGBufferTest");
+				desc.debugName = u8"AnalyticForwardSurfacePipeline";
+				_forwardSurfacePipeline = _psoCache->GetOrCreate(desc);
 			}
 
 			void TearDown() override
@@ -493,8 +498,9 @@ namespace zen::test
 			}
 
 			/** ライティング PS を 1 回走らせて RGBA16F を CPU へ読み戻す(先頭 3 成分のみ使う)。 */
-			[[nodiscard]] std::vector<float> RenderLighting(LightingConstants constants)
+			[[nodiscard]] std::vector<float> RenderLighting(LightingConstants constants, const bool forwardSurface = false)
 			{
+				const rhi::PipelineHandle lightingPipeline{ forwardSurface ? _forwardSurfacePipeline : _lightingPipeline };
 				constexpr uint32_t kRowPitch{ kSize * 8 };
 				const rhi::BufferHandle readback{ _device->CreateBuffer({
 					.sizeInBytes = static_cast<uint64_t>(kRowPitch) * kSize,
@@ -568,7 +574,7 @@ namespace zen::test
 							(void)builder.UseColorTarget(graph.CreateRTV(color),
 								rhi::RenderTargetAction::Clear_Store);
 						},
-						[device = _device.get(), pipeline = _lightingPipeline, constants,
+						[device = _device.get(), pipeline = lightingPipeline, constants,
 							viewVa = viewConstants.gpuAddress](
 							const RenderGraphRegistry& registry, const LightingPassData& data,
 							rhi::CommandContext& ctx) mutable
@@ -635,6 +641,7 @@ namespace zen::test
 			std::unique_ptr<ShaderLibrary> _shaders{};
 			std::unique_ptr<PsoCache> _psoCache{};
 			rhi::PipelineHandle _lightingPipeline{};
+			rhi::PipelineHandle _forwardSurfacePipeline{};
 			rhi::TextureHandle _baseColor{};
 			rhi::TextureHandle _normal{};
 			rhi::TextureHandle _rm{};
@@ -923,6 +930,104 @@ namespace zen::test
 			SetGBufferEmissive(0.0f, 0.0f, 0.0f, 0.0f);
 			const std::vector<float> occluded{ RenderLighting(direct) };
 			EXPECT_EQ(MaxRelativeRgbDifference(open, occluded), 0.0f) << "マテリアル AO は直接光に掛からない";
+		}
+	}
+
+	/**
+	* 半透明の forward(ForwardSurfaceRadiance)と遅延ライティングが**同じ式**であること(LitTranslucency.md §3)。
+	* 同じ G-Buffer(法線・粗さを画面全体で振る)を両方で照らし、画素ごとに一致することを光源の組み合わせごとに検査する。
+	* 片方の組み立て(環境光・平行光・ローカルライトのどれか)だけを変えると落ちる。
+	*/
+	TEST_F(AnalyticLightingTest, ForwardSurfaceMatchesDeferredLighting)
+	{
+		GpuDirectionalLight sun{};
+		sun.color[0] = 1.0f; sun.color[1] = 0.9f; sun.color[2] = 0.8f;
+		sun.intensity = 3.0f;
+		sun.direction[0] = 0.3f; sun.direction[1] = -0.9f; sun.direction[2] = -0.31622776f;
+		sun.angularRadius = 0.01f; // 太陽円盤(鏡面の代表方向)も通す
+		GpuDirectionalLight fill{};
+		fill.color[0] = 0.4f; fill.color[1] = 0.5f; fill.color[2] = 1.0f;
+		fill.intensity = 1.0f;
+		fill.direction[0] = -0.6f; fill.direction[1] = -0.2f; fill.direction[2] = -0.77459667f;
+		const GpuDirectionalLight directionals[2]{ sun, fill };
+		const uint32_t directionalSrv{ CreateRawBufferSrv(directionals, sizeof(directionals), u8"EquivDirectional") };
+
+		GpuPointLight point{};
+		point.color[0] = 1.0f; point.color[1] = 0.6f; point.color[2] = 0.3f;
+		point.intensity = 20.0f;
+		point.position[0] = 0.5f; point.position[1] = 0.5f; point.position[2] = -3.5f;
+		point.radius = 8.0f;
+		point.sourceRadius = 0.1f;
+		const uint32_t pointSrv{ CreateRawBufferSrv(&point, sizeof(point), u8"EquivPoint") };
+		GpuSpotLight spot{};
+		spot.color[0] = 0.3f; spot.color[1] = 1.0f; spot.color[2] = 0.5f;
+		spot.intensity = 30.0f;
+		spot.position[0] = -0.5f; spot.position[1] = 0.0f; spot.position[2] = -2.5f;
+		spot.direction[0] = 0.0f; spot.direction[1] = 0.0f; spot.direction[2] = -1.0f;
+		spot.radius = 8.0f;
+		spot.cosInner = 0.8f;
+		spot.cosOuter = 0.4f;
+		const uint32_t spotSrv{ CreateRawBufferSrv(&spot, sizeof(spot), u8"EquivSpot") };
+
+		const uint32_t skyShSrv{ CreateUniformIrradianceShSrv(0.5f) };
+		const uint32_t cubeSrv{ CreateUniformCubeSrv(0.5f) };
+		const uint32_t lutSrv{ BakeEnvBrdfLut() };
+
+		struct Case
+		{
+			const char* name;
+			bool directional;
+			bool local;
+			bool environment;
+		};
+		const Case cases[]{
+			{ "directional x2", true, false, false },
+			{ "point + spot", false, true, false },
+			{ "environment", false, false, true },
+			{ "all", true, true, true },
+		};
+		for (const float metallic : { 0.0f, 0.7f })
+		{
+			BuildGBuffer(/*albedo=*/0.6f, metallic);
+			for (const Case& c : cases)
+			{
+				SCOPED_TRACE(std::string{ c.name } + (metallic > 0.0f ? " metallic" : " dielectric"));
+				LightingConstants constants{ MakeUnboundLightingConstants() };
+				if (c.directional)
+				{
+					constants.directionalLightBufferIndex = directionalSrv;
+					constants.directionalLightCount = 2;
+				}
+				if (c.local)
+				{
+					constants.pointLightBufferIndex = pointSrv;
+					constants.pointLightCount = 1;
+					constants.spotLightBufferIndex = spotSrv;
+					constants.spotLightCount = 1;
+				}
+				if (c.environment)
+				{
+					constants.skyIrradianceShIndex = skyShSrv;
+					constants.prefilteredEnvIndex = cubeSrv;
+					constants.prefilteredMipCount = 1;
+					constants.envBrdfLutIndex = lutSrv;
+				}
+				const std::vector<float> deferred{ RenderLighting(constants) };
+				const std::vector<float> forward{ RenderLighting(constants, /*forwardSurface*/ true) };
+				float worst{ 0.0f };
+				float lit{ 0.0f };
+				for (size_t i{ 0 }; i < deferred.size(); ++i)
+				{
+					if (i % 4 == 3) { continue; }
+					// NaN は max で消える = 先に有限性を確かめる(forward だけ NaN でも一致扱いにしない)。
+					ASSERT_TRUE(std::isfinite(deferred[i]) && std::isfinite(forward[i])) << "非有限の出力 i=" << i;
+					worst = (std::max)(worst, std::abs(deferred[i] - forward[i]) / (std::max)(std::abs(deferred[i]), 1.0e-2f));
+					lit = (std::max)(lit, deferred[i]);
+				}
+				EXPECT_GT(lit, 0.01f) << "前提: 光が当たっている";
+				// 出力は RGBA16F(相対 ~5e-4)。同じ式なら丸めの差だけ。
+				EXPECT_LT(worst, 2.0e-3f) << "遅延と forward の出射放射輝度が食い違う";
+			}
 		}
 	}
 }

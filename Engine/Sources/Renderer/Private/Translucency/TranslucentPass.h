@@ -35,6 +35,12 @@ namespace zen
 		uint32_t skyIrradianceShSrv{ rhi::InvalidBindlessIndex };
 		Vector3f sunTransmittance{ 1.0f, 1.0f, 1.0f };
 		ShadowLightingParams shadowParams{};
+		// 環境光(遅延ライティングと同じ資源。半透明メッシュの ForwardSurfaceRadiance が読む。LitTranslucency.md §2.5)。
+		uint32_t prefilteredEnvSrv{ rhi::InvalidBindlessIndex }; // 空のプリフィルタキューブ
+		uint32_t envBrdfLutSrv{ rhi::InvalidBindlessIndex };     // split-sum LUT
+		uint32_t reflectionProbeBufferSrv{ rhi::InvalidBindlessIndex };
+		uint32_t reflectionProbeCount{ 0 };
+		ProbeVolumeLightingParams probeVolume{};                  // GI プローブボリューム(無効 = 未ベイク)
 	};
 
 	/** パスが宣言した照明資源の読み(RenderGraph の Read。半透明パスとエフェクトの粒ごとの照明が同じ形で持つ)。 */
@@ -47,6 +53,8 @@ namespace zen
 		RGTextureSRV cloudShadow{};
 		RGBufferReadAccess clusterLightCount{};
 		RGBufferReadAccess clusterLightIndices{};
+		RGBufferReadAccess clusterProbeCount{};   // 反射プローブのクラスタ割り当て(probesValid 時のみ)
+		RGBufferReadAccess clusterProbeIndices{};
 	};
 
 	/** 照明資源の Read を宣言する(ラスタ / コンピュートのどちらの builder でも)。 */
@@ -81,6 +89,11 @@ namespace zen
 		{
 			reads.clusterLightCount = builder.Read(lighting.clusterGrid.lightCountBuffer, access);
 			reads.clusterLightIndices = builder.Read(lighting.clusterGrid.lightIndicesBuffer, access);
+			if (lighting.clusterGrid.probesValid)
+			{
+				reads.clusterProbeCount = builder.Read(lighting.clusterGrid.probeCountBuffer, access);
+				reads.clusterProbeIndices = builder.Read(lighting.clusterGrid.probeIndicesBuffer, access);
+			}
 		}
 	}
 

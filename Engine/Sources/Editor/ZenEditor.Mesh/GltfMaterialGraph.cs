@@ -124,8 +124,7 @@ namespace ZenEditor.Core.Assets
                     output.OpacityMaskClipValue = material.AlphaCutoff;
                     break;
                 case "BLEND":
-                    output.BlendMode = MaterialBlendMode.Translucent;
-                    Gap("alphaMode BLEND: 半透明は拡散照明のみ(鏡面・映り込み無し。段 3)");
+                    output.BlendMode = MaterialBlendMode.Translucent; // 不透明と同じ式で照らす(LitTranslucency.md)
                     break;
             }
             output.TwoSided = material.DoubleSided;
@@ -152,20 +151,12 @@ namespace ZenEditor.Core.Assets
                 baseColor = colorFactor.Outputs[0];
                 alpha = Constant(alphaFactor).Outputs[0];
             }
-            // KHR_materials_unlit: 色 = baseColor を Emissive へ(Unlit の色)。Opaque / Masked は Shading Model = Unlit。
-            // BLEND は半透明の forward(baseColor × 拡散照明 + emissive)に Base Color = 黒で載せる = 照明が消えて emissive だけが残る
-            // (GBufferEmissiveAoUnlit.md §2.4)。
+            // KHR_materials_unlit: 色 = baseColor を Emissive へ(Unlit の色)。Shading Model = Unlit(BLEND も。半透明の forward が
+            // emissive × opacity だけを出す = LitTranslucency.md §2.3)。
             bool unlit = material.Unlit;
             if (unlit)
             {
-                if (output.BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked)
-                {
-                    output.ShadingModel = MaterialShadingModel.Unlit;
-                }
-                else
-                {
-                    output.BaseColor.DefaultValue = 0f;
-                }
+                output.ShadingModel = MaterialShadingModel.Unlit;
                 graph.Connect(Multiply(baseColor, Constant(EmissiveUnit).Outputs[0]), output.Emissive);
             }
             else
@@ -258,11 +249,11 @@ namespace ZenEditor.Core.Assets
                 graph.Connect(emissiveColor, output.Emissive);
             }
 
-            // ---- Occlusion(AO = 1 + strength · (R − 1)。glTF の定義。G-Buffer に描くモードだけ) ----
+            // ---- Occlusion(AO = 1 + strength · (R − 1)。glTF の定義。半透明も環境光に掛ける) ----
             AssetId occlusionId = textures.Occlusion;
             if (occlusionId.IsValid && material.OcclusionStrength != 0f)
             {
-                if (output.BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked)
+                if (output.IsAmbientOcclusionUsable)
                 {
                     TextureSampleNode occlusion = Sample(occlusionId, "Occlusion", TextureSamplerKind.Linear,
                         material.TextureInfo("occlusion"));
@@ -290,7 +281,7 @@ namespace ZenEditor.Core.Assets
                 }
                 else
                 {
-                    Gap("occlusionTexture: 半透明マテリアルでは AO は効かない");
+                    Gap("occlusionTexture: 水のマテリアルでは AO は効かない");
                 }
             }
 

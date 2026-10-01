@@ -96,6 +96,45 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
     return output;
 }
 
+// ---- メッシュのピクセル段の共通部(G-Buffer・シャドウ・半透明 forward が同じ組み立てを使う = 重複させない)。 ----
+
+/** この draw のマテリアルパラメータ(b0 の共有バッファ + オフセット)。 */
+public M.ParameterType LoadMeshMaterialParams<M : IMaterial>()
+{
+    ByteAddressBuffer paramsBuffer = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
+    return paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
+}
+
+/**
+* メッシュ画素の SurfaceContext。isFrontFace = SV_IsFrontFace。TwoSided(gMaterialFlags bit0)の裏面は **evalSurface の前に**
+* 法線を反転する(法線マップの接線空間も同じ向きになる。片面は cull Back なので常に表 = 反転なし)。
+* スクリーン微分: ラスタ経路は真のインターポラントの ddx/ddy(HW quad 微分)= 正確。VisBuffer リゾルブ側はバリセントリックの
+* 解析的微分で同じフィールドを充填する(境界汚染なし)。
+* withViewDir = false はシャドウ段(b1 が GPU フィット時にフィットバッファ直指し = gViewParams の viewProj 以外を読まない規約)。
+*/
+public SurfaceContext MeshSurfaceContext(MeshVsOut input, bool isFrontFace, bool withViewDir = true)
+{
+    const bool flipNormal = ((gMaterialFlags & 0x1u) != 0) && !isFrontFace;
+    SurfaceContext ctx;
+    ctx.positionWS = input.positionWS;
+    ctx.normalWS = normalize(input.normalWS) * (flipNormal ? -1.0 : 1.0);
+    ctx.uv0 = input.uv0;
+    ctx.viewDirWS = withViewDir ? normalize(gViewParams.cameraWorldPos - input.positionWS) : float3(0.0, 0.0, 1.0);
+    ctx.uv0Ddx = ddx(input.uv0);
+    ctx.uv0Ddy = ddy(input.uv0);
+    ctx.positionDdxWS = ddx(input.positionWS);
+    ctx.positionDdyWS = ddy(input.positionWS);
+    ctx.time = gTimeSeconds;
+    ctx.tangentWS = input.tangentWS;
+    return ctx;
+}
+
+/** 幾何スペキュラ AA の強度(push。0 = 無効)。 */
+public float MeshSpecularAaStrength()
+{
+    return gSpecularAaStrength;
+}
+
 // ピクセルステージ共通処理。マテリアル M のパラメータをパラメータバッファから読み、
 // evalSurface の結果を G-Buffer へパックする。
 // MaterialSurface.emissive は G-Buffer3 の rgb へ(GBufferEmissiveAoUnlit.md)。alpha は不透明では未使用(透過パスが消費する)。
@@ -104,24 +143,8 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
 // (PSO は cull None)。片面マテリアルは cull Back なので常に表 = 反転なし。
 public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool isFrontFace)
 {
-    DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
-    ByteAddressBuffer paramsBuffer = paramsHandle;
-    M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
-
-    const bool flipNormal = ((gMaterialFlags & 0x1u) != 0) && !isFrontFace;
-    SurfaceContext ctx;
-    ctx.positionWS = input.positionWS;
-    ctx.normalWS = normalize(input.normalWS) * (flipNormal ? -1.0 : 1.0);
-    ctx.uv0 = input.uv0;
-    ctx.viewDirWS = normalize(gViewParams.cameraWorldPos - input.positionWS);
-    // スクリーン微分: ラスタ経路は真のインターポラントの ddx/ddy(HW quad 微分)= 正確。
-    // VisBuffer リゾルブ側はバリセントリックの解析的微分で同フィールドを充填する(境界汚染なし)。
-    ctx.uv0Ddx = ddx(input.uv0);
-    ctx.uv0Ddy = ddy(input.uv0);
-    ctx.positionDdxWS = ddx(input.positionWS);
-    ctx.positionDdyWS = ddy(input.positionWS);
-    ctx.time = gTimeSeconds;
-    ctx.tangentWS = input.tangentWS;
+    const M.ParameterType params = LoadMeshMaterialParams<M>();
+    const SurfaceContext ctx = MeshSurfaceContext(input, isFrontFace);
 
     M material;
     // アルファテストはテンプレート側で discard する(生成マテリアルの evalSurface には焼かれていない)。
@@ -161,21 +184,8 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool is
 // viewDirWS は定数で埋める(マスク評価に視線は不要。gViewParams.cameraWorldPos を読まないため)。
 public void MeshMaterialShadowPixelStage<M : IMaterial>(MeshVsOut input)
 {
-    DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
-    ByteAddressBuffer paramsBuffer = paramsHandle;
-    M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
-
-    SurfaceContext ctx;
-    ctx.positionWS = input.positionWS;
-    ctx.normalWS = normalize(input.normalWS);
-    ctx.uv0 = input.uv0;
-    ctx.viewDirWS = float3(0.0, 0.0, 1.0);
-    ctx.uv0Ddx = ddx(input.uv0);
-    ctx.uv0Ddy = ddy(input.uv0);
-    ctx.positionDdxWS = ddx(input.positionWS);
-    ctx.positionDdyWS = ddy(input.positionWS);
-    ctx.time = gTimeSeconds;
-    ctx.tangentWS = input.tangentWS;
+    const M.ParameterType params = LoadMeshMaterialParams<M>();
+    const SurfaceContext ctx = MeshSurfaceContext(input, true, /*withViewDir*/ false); // マスク評価に視線は不要(b1 規約)
 
     M material;
     if (M.usesAlphaTest && !material.alphaTestPasses(ctx, params))
@@ -199,21 +209,8 @@ ConstantBuffer<MaterialShadowDistancePassConstants> gMaterialShadowDistance : re
 // gViewParams は viewProj 以外読まない規約(シャドウ depth 版と同じ)。
 public float MeshMaterialShadowDistancePixelStage<M : IMaterial>(MeshVsOut input)
 {
-    DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
-    ByteAddressBuffer paramsBuffer = paramsHandle;
-    M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
-
-    SurfaceContext ctx;
-    ctx.positionWS = input.positionWS;
-    ctx.normalWS = normalize(input.normalWS);
-    ctx.uv0 = input.uv0;
-    ctx.viewDirWS = float3(0.0, 0.0, 1.0);
-    ctx.uv0Ddx = ddx(input.uv0);
-    ctx.uv0Ddy = ddy(input.uv0);
-    ctx.positionDdxWS = ddx(input.positionWS);
-    ctx.positionDdyWS = ddy(input.positionWS);
-    ctx.time = gTimeSeconds;
-    ctx.tangentWS = input.tangentWS;
+    const M.ParameterType params = LoadMeshMaterialParams<M>();
+    const SurfaceContext ctx = MeshSurfaceContext(input, true, /*withViewDir*/ false); // マスク評価に視線は不要(b1 規約)
 
     M material;
     if (M.usesAlphaTest && !material.alphaTestPasses(ctx, params))
@@ -224,57 +221,5 @@ public float MeshMaterialShadowDistancePixelStage<M : IMaterial>(MeshVsOut input
     return length(input.positionWS - gMaterialShadowDistance.lightPosition) * gMaterialShadowDistance.invRange;
 }
 
-// 半透明 forward 用ピクセルステージ(Translucent/Additive)。TAA 前の HDR シーンカラーへ
-// premultiplied で合成される(PSO 側ブレンド = color One/InvSrcAlpha・alpha Zero/One 固定)。
-// Phase A は unlit: baseColor + emissive と alpha(=opacity)だけを消費する(roughness/metallic/
-// normal は lit 化 = forward+ の共有純関数切り出しまで未使用)。additive は「alpha を 0 で出す」
-// だけの差で、ブレンドステートは共通 = PSO は 1 本(TranslucencyPass.md §3)。
-// アルファテストは行わない(Opacity Mask は Masked 専用。半透明の抜きは opacity 0 で表現する)。
-/** メッシュの画素の表面評価(forward 段の共通部。b0 のパラメータ位置と時刻はこのモジュールが持つ)。 */
-public MaterialSurface MeshMaterialSurface<M : IMaterial>(MeshVsOut input)
-{
-    DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
-    ByteAddressBuffer paramsBuffer = paramsHandle;
-    M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
-
-    SurfaceContext ctx;
-    ctx.positionWS = input.positionWS;
-    ctx.normalWS = normalize(input.normalWS);
-    ctx.uv0 = input.uv0;
-    ctx.viewDirWS = normalize(gViewParams.cameraWorldPos - input.positionWS);
-    ctx.uv0Ddx = ddx(input.uv0);
-    ctx.uv0Ddy = ddy(input.uv0);
-    ctx.positionDdxWS = ddx(input.positionWS);
-    ctx.positionDdyWS = ddy(input.positionWS);
-    ctx.time = gTimeSeconds;
-    ctx.tangentWS = input.tangentWS;
-
-    M material;
-    return material.evalSurface(ctx, params);
-}
-
-public float4 MeshMaterialForwardPixelStage<M : IMaterial>(MeshVsOut input, bool additive)
-{
-    DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
-    ByteAddressBuffer paramsBuffer = paramsHandle;
-    M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
-
-    SurfaceContext ctx;
-    ctx.positionWS = input.positionWS;
-    ctx.normalWS = normalize(input.normalWS);
-    ctx.uv0 = input.uv0;
-    ctx.viewDirWS = normalize(gViewParams.cameraWorldPos - input.positionWS);
-    ctx.uv0Ddx = ddx(input.uv0);
-    ctx.uv0Ddy = ddy(input.uv0);
-    ctx.positionDdxWS = ddx(input.positionWS);
-    ctx.positionDdyWS = ddy(input.positionWS);
-    ctx.time = gTimeSeconds;
-    ctx.tangentWS = input.tangentWS;
-
-    M material;
-    const MaterialSurface surface = material.evalSurface(ctx, params);
-
-    const float opacity = saturate(surface.alpha);
-    const float3 color = (surface.baseColor + surface.emissive) * opacity; // premultiplied 契約
-    return float4(color, additive ? 0.0 : opacity);
-}
+// 半透明 forward のピクセル段は ZnShaders.Shading.ForwardTranslucent(MeshMaterialForwardLitPixelStage)。
+// 共通部(パラメータ・SurfaceContext・幾何スペキュラ AA の強度)は上の LoadMeshMaterialParams / MeshSurfaceContext / MeshSpecularAaStrength。

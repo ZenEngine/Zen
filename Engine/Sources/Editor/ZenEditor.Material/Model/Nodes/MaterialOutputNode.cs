@@ -125,15 +125,17 @@ namespace ZenEditor.Material.Model.Nodes
             ShadingModel == MaterialShadingModel.ClearCoat
             && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
 
-        /// <summary>Unlit が実際に効く組み合わせか(Unlit かつ G-Buffer に描くモード)。</summary>
+        /// <summary>Unlit が実際に効く組み合わせか(水以外。半透明も forward が emissive だけを出す = LitTranslucency.md §2.3)。</summary>
         public bool IsUnlitActive =>
-            ShadingModel == MaterialShadingModel.Unlit
-            && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
+            ShadingModel == MaterialShadingModel.Unlit && BlendMode != MaterialBlendMode.SingleLayerWater;
 
-        /// <summary>マテリアル AO が消費される組み合わせか(G-Buffer に描く・Unlit 以外)。</summary>
+        /// <summary>Unlit を G-Buffer に描くか(Opaque / Masked。印 224 と G-Buffer3 の色)。</summary>
+        public bool IsUnlitGBuffer =>
+            IsUnlitActive && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
+
+        /// <summary>マテリアル AO が消費される組み合わせか(水・Unlit 以外。半透明は環境光に掛ける)。</summary>
         public bool IsAmbientOcclusionUsable =>
-            BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked
-            && ShadingModel != MaterialShadingModel.Unlit;
+            BlendMode != MaterialBlendMode.SingleLayerWater && ShadingModel != MaterialShadingModel.Unlit;
 
         /// <summary>
         /// 両面描画(Foliage.md M1)。cook は生成ソースを変えず product の flags(bit0)に載せる =
@@ -163,8 +165,7 @@ namespace ZenEditor.Material.Model.Nodes
 
         /// <summary>
         /// Opacity Mask は Masked のときだけ消費される(他モードではグレーアウト)。
-        /// Translucent/Additive は現状 unlit(forward PS が Base Color + Emissive + Alpha のみ評価)
-        /// なので Roughness/Metallic/Normal をグレーアウトする(lit 化で解放)。
+        /// Translucent/Additive は不透明と同じ式で照らす(LitTranslucency.md)ので Roughness/Metallic/Normal も有効。
         /// </summary>
         public override bool IsInputUsable(NodePin pin)
         {
@@ -203,13 +204,11 @@ namespace ZenEditor.Material.Model.Nodes
             }
             if (IsUnlitActive)
             {
-                // Unlit: 色は Emissive ピンだけ(Base Color 等のライティング入力は使わない)。WPO は有効。
-                return pin == Emissive || pin == PositionOffset;
+                // Unlit: 色は Emissive ピンだけ(Base Color 等のライティング入力は使わない)。WPO は有効。半透明は Alpha も使う。
+                return pin == Emissive || pin == PositionOffset
+                    || (pin == Alpha && BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive);
             }
-            if (BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive)
-            {
-                return pin != Roughness && pin != Metallic && pin != Normal;
-            }
+            // 半透明も不透明と同じ式で照らす(LitTranslucency.md)= Roughness / Metallic / Normal / AO も使う。
             return true;
         }
 

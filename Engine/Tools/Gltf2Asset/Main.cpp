@@ -20,6 +20,7 @@ ZEN_THIRD_PARTY_INCLUDES_START
 #include <tiny_gltf_v3.h>
 ZEN_THIRD_PARTY_INCLUDES_END
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -740,6 +741,25 @@ int main(int argc, char** argv)
 		}
 		std::printf("[warn] required extension %s not supported; output may be incorrect\n", name.c_str());
 		sceneUnsupported.push_back("required extension " + name + " は未対応");
+	}
+	// マテリアルの外に載る拡張(ライト・バリアント等)。マテリアル内の拡張はマテリアルごとに報告するのでここでは数えない。
+	for (uint32_t usedIndex = 0; usedIndex < model.extensions_used_count; ++usedIndex)
+	{
+		const std::string name{ ToStd(model.extensions_used[usedIndex]) };
+		const bool required{ std::any_of(model.extensions_required, model.extensions_required + model.extensions_required_count,
+			[&name](const tg3_str& requiredName) { return ToStd(requiredName) == name; }) };
+		if (required || name == "KHR_texture_transform")
+		{
+			continue;
+		}
+		if (name == "KHR_materials_variants")
+		{
+			sceneUnsupported.push_back("extension KHR_materials_variants は未対応(既定のマテリアルだけ取り込む)");
+		}
+		else if (name.rfind("KHR_materials_", 0) != 0)
+		{
+			sceneUnsupported.push_back("extension " + name + " は未対応");
+		}
 	}
 
 	std::error_code ec{};

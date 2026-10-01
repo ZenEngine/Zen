@@ -16,7 +16,7 @@ namespace zen
 			.Requires<DrawListsProduct>().Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Optional<PathTracerStateProduct>()
 			// ライティングを受ける粒(Renderer.Lit)の照明資源(無ければ無効 index のまま = 太陽 / 影 / ライトの項が落ちる)。
 			.Optional<ShadowMapsProduct>().Optional<LightInputsProduct>().Optional<ClusterGridProduct>().Optional<CloudShadowProduct>()
-			.Optional<SunTransmittanceProduct>()
+			.Optional<SunTransmittanceProduct>().Optional<ProbeBakeProduct>() /* GI プローブボリューム(半透明の環境光。LitTranslucency.md §2.5) */
 			.Modifies<SceneColorProduct>();
 	}
 

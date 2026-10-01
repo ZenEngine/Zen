@@ -97,13 +97,13 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void BlendModeIsTranslucentAndReportsTheDiffuseOnlyGap()
+        public void BlendModeIsTranslucentWithoutAGap()
         {
             (MaterialGraph graph, List<string> gaps) = Build(Gltf(m => { m.AlphaMode = "BLEND"; m.DoubleSided = true; }));
             Assert.Equal(MaterialBlendMode.Translucent, graph.Output.BlendMode);
             Assert.True(graph.Output.TwoSided);
             Assert.NotNull(Source(graph, graph.Output.Alpha));
-            Assert.Contains(gaps, g => g.Contains("BLEND"));
+            Assert.DoesNotContain(gaps, g => g.Contains("BLEND")); // 半透明も不透明と同じ式で照らす
         }
 
         [Fact]
@@ -180,14 +180,12 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void UnlitBlendUsesBlackBaseColorAndEmissiveOnTheForwardPath()
+        public void UnlitBlendIsUnlitTranslucent()
         {
-            // 半透明の forward は baseColor × 拡散照明 + emissive。Base Color = 黒で照明を消し、色は Emissive に載せる。
+            // 半透明の forward も Unlit を持つ(emissive × opacity だけ)。黒ベースの回避策は使わない。
             (MaterialGraph graph, _) = Build(Gltf(m => { m.Unlit = true; m.AlphaMode = "BLEND"; }));
             Assert.Equal(MaterialBlendMode.Translucent, graph.Output.BlendMode);
-            Assert.Equal(MaterialShadingModel.Default, graph.Output.ShadingModel);
-            Assert.Null(Source(graph, graph.Output.BaseColor));
-            Assert.Equal(0f, graph.Output.BaseColor.DefaultValue);
+            Assert.Equal(MaterialShadingModel.Unlit, graph.Output.ShadingModel);
             Assert.NotNull(Source(graph, graph.Output.Emissive));
             Assert.NotNull(Source(graph, graph.Output.Alpha));
         }

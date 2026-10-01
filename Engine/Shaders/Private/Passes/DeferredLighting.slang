@@ -13,6 +13,8 @@ import ZnShaders.Shading.Subsurface; // 肌: G-Buffer0 alpha 復号 / Burley 透
 import ZnShaders.Shading.Foliage;    // 植生: G-Buffer0 alpha 復号 / 葉の透過
 import ZnShaders.Shading.ClearCoat;  // クリアコート: G-Buffer0 alpha の印 / G-Buffer2 b,a / 2 つ目の鏡面ローブ
 import ZnShaders.Shading.GBufferEmissive; // G-Buffer3(エミッシブ + マテリアル AO)/ Unlit の印
+import ZnShaders.Scene.ZenMaterial;        // gLinearClamp(s2 の静的サンプラの正典)
+import ZnShaders.Shading.ForwardLighting; // ForwardSurfaceRadiance(テスト用 PS: 遅延との一致を RendererTests が固定する)
 import ZnShaders.Shading.SceneLighting; // LightingPassConstants + CSM/雲影/クラスタ/ローカルライト評価(水面 forward と共有)
 
 ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
@@ -20,8 +22,6 @@ ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
 // GlobalRootSignature の静的サンプラ s6 = 比較サンプラ(LessEqual・境界=白)。シャドウ PCF 用。
 
 
-// GlobalRootSignature の静的サンプラ s2 = LinearClamp(プリフィルタ済みキューブ / EnvBRDF LUT 用)。
-SamplerState gIblLinearClampSampler : register(s2);
 
 // ===== CSM シャドウ評価 =====
 
@@ -178,51 +178,8 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     const float3 viewDir = normalize(gViewParams.cameraWorldPos - worldPos);
     const float nDotV = max(dot(N, viewDir), 1e-4);
 
-    // ---- 拡散アンビエント(放射照度)。プローブボリューム(gi.bakevolume)はスカイライトと独立に効く。
-    // 優先順: ボリューム内 = プローブ(空間変化) → ボリューム外/未ベイク = 空 SH → どちらも無ければ 0(影は黒)。
-    // 定数環境光フォールバックは持たない(物理的に不正。環境光が要ればスカイライト or gi.bakevolume)。
-    float3 diffuseIrradiance = float3(0.0, 0.0, 0.0);
-    float skyVisibility = 1.0; // スペキュラ IBL(空キューブ)の遮蔽率(プローブが焼いた空可視率)
-    float giVolumeWeight = 0.0; // 拡散にボリュームが効いている割合(反射プローブの SH 上書きを抑える)
-    const bool hasSkySh = gLightingConstants.skyIrradianceShIndex != kInvalidResourceIndex;
-    if (gLightingConstants.probeIndexGridIndex != kInvalidResourceIndex)
-    {
-        float volumeWeight;
-        float volumeSkyVisibility;
-        const float3 volumeIrradiance = SampleProbeVolumeAdaptive(
-            gLightingConstants.probeIndexGridIndex, gLightingConstants.probeIndexGridOffset,
-            gLightingConstants.probeBrickMetaIndex, gLightingConstants.probeBrickMetaOffset,
-            gLightingConstants.probePoolIndex,
-            gLightingConstants.probeGridOriginWs, gLightingConstants.probeCellSizeWs,
-            uint3(gLightingConstants.probeGridCountX, gLightingConstants.probeGridCountY, gLightingConstants.probeGridCountZ),
-            worldPos, N, viewDir, gLightingConstants.probeNormalBiasWs, volumeWeight, volumeSkyVisibility);
-        // 境界の半セル/無効プローブでは、空 SH があれば空へ、無ければ 0 へフェード(継ぎ目なし)。
-        const float3 outside = hasSkySh ? EvaluateIrradianceSh(gLightingConstants.skyIrradianceShIndex, N) : float3(0.0, 0.0, 0.0);
-        diffuseIrradiance = lerp(outside, volumeIrradiance, volumeWeight);
-        giVolumeWeight = volumeWeight;
-        // 空可視率はそのまま使わず √ で緩める(モンテカルロの半球平均は鏡面ローブより過大に遮蔽するため)。
-        skyVisibility = lerp(1.0, sqrt(saturate(volumeSkyVisibility * 2.0)), volumeWeight);
-    }
-    else if (hasSkySh)
-    {
-        diffuseIrradiance = EvaluateIrradianceSh(gLightingConstants.skyIrradianceShIndex, N);
-    }
-    // ---- スペキュラのスカイ基底(プリフィルタ済みキューブ)。ローカルプローブが上へ重なる。 ----
-    const float3 reflectionDir = reflect(-viewDir, N);
-    const float specularMip = roughnessIbl * float(gLightingConstants.prefilteredMipCount - 1);
-    float3 skySpecularRadiance = float3(0.0, 0.0, 0.0);
-    if (gLightingConstants.prefilteredEnvIndex != kInvalidResourceIndex)
-    {
-        DescriptorHandle<TextureCube<float4>> envHandle = (DescriptorHandle<TextureCube<float4>>)gLightingConstants.prefilteredEnvIndex;
-        TextureCube<float4> prefilteredEnv = envHandle;
-        skySpecularRadiance = prefilteredEnv.SampleLevel(gIblLinearClampSampler, reflectionDir, specularMip).rgb;
-    }
-
-    // ---- ローカル反射プローブ合成(サイズ降順のペインターズ = ネスト対応)。拡散はボリューム/スカイの
-    //      結果を基底に、鏡面はスカイ放射輝度を基底に、影響内のプローブが lerp で上書きする。
-    //      空可視率はスカイ項のみに掛ける(プローブはシーンを焼いている=空遮蔽の概念が既に入っている)。 ----
-    float3 ambientIrradiance;
-    float3 ambientSpecularRadiance;
+    // ---- 環境光(GI ボリューム / 空 SH の拡散 + 空のプリフィルタ + 反射プローブ + SSR + split-sum の分割)。
+    //      forward(半透明)と共有の SceneLighting.EvaluateAmbientLighting(LitTranslucency.md §2.1)。 ----
     const uint ambientClusterIndex = gLightingConstants.useClusters != 0
         ? ComputeClusterIndex(gLightingConstants, pixel, depth) : 0xFFFFFFFFu;
     float4 ssrReflection = float4(0.0, 0.0, 0.0, 0.0);
@@ -231,59 +188,29 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         Texture2D<float4> ssrTex = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.ssrReflectionIndex;
         ssrReflection = ssrTex.Load(int3(pixel, 0));
     }
-    EvaluateAmbientIbl(gLightingConstants, gIblLinearClampSampler, worldPos, N, reflectionDir, roughnessIbl, ambientClusterIndex,
-        ssrReflection, diffuseIrradiance, skySpecularRadiance, skyVisibility, giVolumeWeight,
-        ambientIrradiance, ambientSpecularRadiance);
+    const AmbientLighting ambientLighting = EvaluateAmbientLighting(gLightingConstants, gLinearClamp, worldPos, N, viewDir, nDotV,
+        f0, roughnessIbl, ambientClusterIndex, ssrReflection);
+    const float3 ambientIrradiance = ambientLighting.irradiance;
+    const float3 specularIbl = ambientLighting.specularIbl;
+    const float3 energyCompensation = ambientLighting.energyCompensation;
+    const float3 ambientDiffuseWeight = ambientLighting.diffuseWeight;
 
-    // ---- 環境光のエネルギー分割(Fdez-Agüera 2019。Brdf.slang ComputeIblEnergySplit)。 ----
-    // split-sum LUT 1 枚から、鏡面の単一散乱 FssEss・多重散乱 FmsEms・拡散へ渡す残り kD を
-    // 一つの式で得る。鏡面が持ち去った分だけ拡散が減るので、合計が入射を超えない
-    // (従来は grazing で Fresnel が 1 へ近づいても拡散が満額残り、輪郭が白く浮いていた)。
-    // 屋内のシーン映り込みの残り(プローブ範囲外)は SSR で解く方針(スカイ項は空可視率で減衰済み)。
-    // LUT が無ければ鏡面 0・拡散素通し(分割なし)で従来どおり。
-    //
-    // 直接光は放射輝度と放射照度を分けて持てないのでこの分割が成立しない。そちらは
-    // 解析光源向けの補償乗数(SpecularEnergyCompensation)を 1 画素 1 回求めて全灯へ渡す。
-    // E は F = 1 としたときの方向アルベドで、Schlick 分解の scale + bias がそのままそれに当たる。
-    // なお LUT の G は IBL 向けの k = a/2 近似で、直接光の SpecularV とは別物。厳密には E が一致しないが、
-    // LUT を 1 枚で兼用するのは実時間実装の通例で、補償乗数としての誤差は roughness 全域で小さい。
-    float3 specularIbl = float3(0.0, 0.0, 0.0);
-    float3 energyCompensation = float3(1.0, 1.0, 1.0);
-    float3 ambientDiffuseWeight = float3(1.0, 1.0, 1.0);
     // クリアコートの環境光: コート粗さの mip で放射輝度を別に引き(空 + プローブ + SSR を下地と同じ層構造で)、
     // split-sum LUT を (N·V, コート粗さ)・F0 = 0.04 で評価する。下地の環境光(拡散 + 鏡面)は (1 - Fc(N·V)) で減衰。
     float3 coatSpecularIbl = float3(0.0, 0.0, 0.0);
     float coatBaseAttenuation = 1.0;
-    if (gLightingConstants.envBrdfLutIndex != kInvalidResourceIndex)
+    if (clearCoat > 0.0 && gLightingConstants.envBrdfLutIndex != kInvalidResourceIndex)
     {
-        DescriptorHandle<Texture2D<float2>> lutHandle = (DescriptorHandle<Texture2D<float2>>)gLightingConstants.envBrdfLutIndex;
-        Texture2D<float2> envBrdfLut = lutHandle;
-        const float2 envBrdf = envBrdfLut.SampleLevel(gIblLinearClampSampler, float2(nDotV, roughnessIbl), 0);
-        const IblEnergySplit split = ComputeIblEnergySplit(f0, roughnessIbl, nDotV, envBrdf);
-        // 多重散乱分はローブが広がっているので、プリフィルタ放射輝度ではなく放射照度で拾う。
-        specularIbl = ambientSpecularRadiance * split.singleScatterSpecular
-            + ambientIrradiance * split.multiScatterSpecular;
-        ambientDiffuseWeight = split.diffuseWeight;
-        energyCompensation = SpecularEnergyCompensation(f0, envBrdf.x + envBrdf.y);
-
-        if (clearCoat > 0.0)
-        {
-            float3 skyCoatRadiance = float3(0.0, 0.0, 0.0);
-            if (gLightingConstants.prefilteredEnvIndex != kInvalidResourceIndex)
-            {
-                DescriptorHandle<TextureCube<float4>> envHandle = (DescriptorHandle<TextureCube<float4>>)gLightingConstants.prefilteredEnvIndex;
-                TextureCube<float4> prefilteredEnv = envHandle;
-                const float coatMip = clearCoatRoughness * float(gLightingConstants.prefilteredMipCount - 1);
-                skyCoatRadiance = prefilteredEnv.SampleLevel(gIblLinearClampSampler, reflectionDir, coatMip).rgb;
-            }
-            float3 coatIrradianceUnused;
-            float3 coatSpecularRadiance;
-            EvaluateAmbientIbl(gLightingConstants, gIblLinearClampSampler, worldPos, N, reflectionDir, clearCoatRoughness, ambientClusterIndex,
-                ssrReflection, diffuseIrradiance, skyCoatRadiance, skyVisibility, giVolumeWeight,
-                coatIrradianceUnused, coatSpecularRadiance);
-            const float2 envBrdfCoat = envBrdfLut.SampleLevel(gIblLinearClampSampler, float2(nDotV, clearCoatRoughness), 0);
-            coatSpecularIbl = coatSpecularRadiance * ClearCoatSpecularIbl(clearCoat, nDotV, envBrdfCoat, coatBaseAttenuation);
-        }
+        const float3 reflectionDir = reflect(-viewDir, N);
+        float3 coatIrradianceUnused;
+        float3 coatSpecularRadiance;
+        EvaluateAmbientIbl(gLightingConstants, gLinearClamp, worldPos, N, reflectionDir, clearCoatRoughness, ambientClusterIndex,
+            ssrReflection, ambientLighting.baseDiffuseIrradiance,
+            SampleSkySpecularRadiance(gLightingConstants, gLinearClamp, reflectionDir, clearCoatRoughness),
+            ambientLighting.skyVisibility, ambientLighting.giVolumeWeight, coatIrradianceUnused, coatSpecularRadiance);
+        Texture2D<float2> envBrdfLut = (DescriptorHandle<Texture2D<float2>>)gLightingConstants.envBrdfLutIndex;
+        const float2 envBrdfCoat = envBrdfLut.SampleLevel(gLinearClamp, float2(nDotV, clearCoatRoughness), 0);
+        coatSpecularIbl = coatSpecularRadiance * ClearCoatSpecularIbl(clearCoat, nDotV, envBrdfCoat, coatBaseAttenuation);
     }
 
     // 拡散に回る放射照度(= 鏡面が持ち去った残り)。肌の sssIrradiance も同じ量を見る。
@@ -311,78 +238,40 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         ? 0u : gLightingConstants.directionalLightCount;
     for (uint i = 0; i < directionalCount; ++i)
     {
-        const GpuDirectionalLight light = LoadDirectionalLight(gLightingConstants.directionalLightBufferIndex, i);
-        const float3 lightDir = normalize(-light.direction);
-        float geomThicknessWs = -1.0;
-        float shadow = 1.0;
-        float cloudShadow = 1.0;
-        if (i == 0)
-        {
-            shadow = ComputeSunShadow(gLightingConstants, gIblLinearClampSampler, worldPos, N, shadowViewDepth, input.position.xy, geomThicknessWs);
-            cloudShadow = SampleCloudShadow(gLightingConstants, gIblLinearClampSampler, worldPos);
-        }
-        // 先頭ライト = 太陽は大気透過率を掛ける(2 灯目以降は補助光扱いでそのまま)。
-        const float3 lightColor = (i == 0) ? light.color * gLightingConstants.sunTransmittance : light.color;
-        // 太陽円盤(角半径): 鏡面だけ代表方向 + エネルギー正規化(拡散/影は中心方向のまま。点/スポットの球面光源と同じ扱い)。
+        // 入射(方向・影付き放射輝度・太陽円盤の代表方向)は forward と共有(SceneLighting.EvaluateDirectionalLight)。
+        float3 lightDir;
+        float3 shadowedRadiance;
+        float3 unshadowedRadiance;
+        float geomThicknessWs;
+        float3 sunSpecDir;
         float sunSpecWiden;
-        const float3 sunSpecDir = DirectionalLightSpecularDir(N, viewDir, lightDir, light.angularRadius, sunSpecWiden);
+        EvaluateDirectionalLight(gLightingConstants, gLinearClamp, i, worldPos, N, viewDir, shadowViewDepth, input.position.xy,
+            lightDir, shadowedRadiance, unshadowedRadiance, geomThicknessWs, sunSpecDir, sunSpecWiden);
         lit += AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-            lightColor * (light.intensity * shadow * cloudShadow), sssIrradiance,
-            sunSpecDir, sunSpecWiden, energyCompensation, clearCoat, clearCoatAlpha);
+            shadowedRadiance, sssIrradiance, sunSpecDir, sunSpecWiden, energyCompensation, clearCoat, clearCoatAlpha);
         // 葉の透過(背面光): 影は掛ける(太陽の CSM は葉単位の遮蔽を含む。透過は「日の当たる葉」だけが光る)。
         if (isFoliage)
         {
-            lit += FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, baseColor,
-                lightColor * (light.intensity * shadow * cloudShadow));
+            lit += FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, baseColor, shadowedRadiance);
         }
         // 肌の透過(背面光): シャドウマップ深度差 = 光が通った肉の厚み(+マテリアル追加厚み)で Burley 透過率。
         // 表面の影は掛けない(厚みが遮蔽の表現そのもの)。雲影は光源側の減光なので掛ける。
         if (isSubsurface && gLightingConstants.sssTransmissionScale > 0.0)
         {
             sssIrradiance += SkinTransmission(gLightingConstants, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs,
-                lightColor * (light.intensity * cloudShadow));
+                unshadowedRadiance);
         }
     }
 
     // ---- ローカルライト(ポイント+スポット)。useClusters=1 で froxel のライトリストのみ、0 で全ライトブルート。
-    //      クラスタリストは bit31 で種別を区別する(立=スポット、無=ポイント)。 ----
-    if (debugLighting == kDebugLightingIndirectOnly)
+    //      forward と共有(SceneLighting.AccumulateLocalLights)。Indirect Only(33)は走査しない。 ----
+    if (debugLighting != kDebugLightingIndirectOnly)
     {
-        // 直接光なし(間接光のみ)。ローカルライトの走査も行わない。
-    }
-    else if (gLightingConstants.useClusters != 0)
-    {
-        const uint clusterIndex = ComputeClusterIndex(gLightingConstants, pixel, depth);
-        DescriptorHandle<ByteAddressBuffer> cntHandle = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.clusterLightCountIndex;
-        ByteAddressBuffer clusterCounts = cntHandle;
-        DescriptorHandle<ByteAddressBuffer> idxHandle = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.clusterLightIndicesIndex;
-        ByteAddressBuffer clusterIndices = idxHandle;
-
-        const uint count = clusterCounts.Load(clusterIndex * 4);
-        const uint listBase = clusterIndex * gLightingConstants.maxLightsPerCluster;
-        for (uint k = 0; k < count; ++k)
-        {
-            const uint entry = clusterIndices.Load((listBase + k) * 4);
-            if ((entry & 0x80000000u) != 0)
-            {
-                lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, entry & 0x7FFFFFFFu, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation, clearCoat, clearCoatAlpha);
-            }
-            else
-            {
-                lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, entry, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation, clearCoat, clearCoatAlpha);
-            }
-        }
-    }
-    else
-    {
-        for (uint j = 0; j < gLightingConstants.pointLightCount; ++j)
-        {
-            lit += ShadePointLight(gLightingConstants, gIblLinearClampSampler, j, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation, clearCoat, clearCoatAlpha);
-        }
-        for (uint s = 0; s < gLightingConstants.spotLightCount; ++s)
-        {
-            lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, s, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation, clearCoat, clearCoatAlpha);
-        }
+        const uint lightClusterIndex = gLightingConstants.useClusters != 0
+            ? ComputeClusterIndex(gLightingConstants, pixel, depth) : 0xFFFFFFFFu;
+        lit += AccumulateLocalLights(gLightingConstants, gLinearClamp, lightClusterIndex, N, viewDir, worldPos, nDotV,
+            diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor,
+            energyCompensation, clearCoat, clearCoatAlpha);
     }
 
     // エミッシブ(照明とは独立に足す。単位はシーンカラーの空間 = 半透明の forward と同じ)。
@@ -404,4 +293,39 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     }
 
     return float4(lit, 1.0);
+}
+
+// ---- テスト専用(RendererTests AnalyticLightingTest)。同じ G-Buffer を読んで半透明の forward(ForwardSurfaceRadiance)で照らす。
+//      遅延ライティング(PsDeferredLighting)と画素ごとに一致すること = 二つの組み立てが同じ式であること(LitTranslucency.md §3)。
+//      既定シェーディングモデルの画素だけを対象にする(肌・植生・クリアコート・Unlit・SSR・SSAO は遅延だけの分岐)。 ----
+[shader("pixel")]
+float4 PsForwardSurfaceFromGBufferTest(FullscreenVsOut input) : SV_Target0
+{
+    const int2 pixel = int2(input.position.xy);
+    Texture2D<float4> baseColorTex = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.baseColorIndex;
+    Texture2D<float4> normalTex = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.normalIndex;
+    Texture2D<float4> depthTex = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.depthIndex;
+    Texture2D<float4> rmTex = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.rmIndex;
+    const float depth = depthTex.Load(int3(pixel, 0)).x;
+    const float4 baseColor = baseColorTex.Load(int3(pixel, 0));
+    if (depth <= 0.0)
+    {
+        return float4(baseColor.rgb, 1.0);
+    }
+    float4 emissiveAo = kGBufferEmissiveClear;
+    if (gLightingConstants.gbufferEmissiveIndex != kInvalidResourceIndex)
+    {
+        Texture2D<float4> emissiveTex = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.gbufferEmissiveIndex;
+        emissiveAo = emissiveTex.Load(int3(pixel, 0));
+    }
+    const float4 rm = rmTex.Load(int3(pixel, 0));
+    ForwardSurface s;
+    s.worldPos = WorldPositionFromUv(gViewParams.invViewProj, input.uv, depth);
+    s.normal = OctDecode(normalTex.Load(int3(pixel, 0)).xy);
+    s.viewDir = normalize(gViewParams.cameraWorldPos - s.worldPos);
+    s.baseColor = baseColor.rgb;
+    s.metallic = rm.y;
+    s.roughness = rm.x;
+    s.ambientOcclusion = emissiveAo.a;
+    return float4(ForwardSurfaceRadiance(gLightingConstants, gLinearClamp, s, depth, input.position.xy) + emissiveAo.rgb, 1.0);
 }

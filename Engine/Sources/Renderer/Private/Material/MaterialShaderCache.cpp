@@ -285,7 +285,8 @@ namespace zen
 			// ブレンドは premultiplied 一本(Additive は PS の alpha=0 で表現 = ステート差なし)。
 			// alpha は Zero/One で SceneColorHdr の既存 alpha を温存(スカイ/雲の合成値を壊さない)。
 			// 粒の板はカメラを向くので裏返らない = cull None(組み込みスプライトの PSO と同じ)。
-			desc.raster.cullMode = (path == MaterialVertexPath::ParticleSprite || path == MaterialVertexPath::ParticleRibbon)
+			// 両面の半透明(TwoSided)も cull None(PS が SV_IsFrontFace + gMaterialFlags で裏面の法線を反転。LitTranslucency.md §2.4)。
+			desc.raster.cullMode = (path == MaterialVertexPath::ParticleSprite || path == MaterialVertexPath::ParticleRibbon || twoSided)
 				? rhi::CullMode::None : rhi::CullMode::Back;
 			// 鏡映(det<0)インスタンスは三角形の巻き順が反転する = front face を逆にして裏面カリングを
 			// 成立させる(mirrored バリアント。VisBuffer 経路の i1↔i2 入替と同じ意図の raster 側対応)。

@@ -452,7 +452,11 @@ namespace ZenEditor.Tests
             var output = new MaterialOutputNode();
             Assert.True(output.IsInputUsable(output.AmbientOcclusion)); // Opaque・Default
             output.BlendMode = MaterialBlendMode.Translucent;
-            Assert.False(output.IsInputUsable(output.AmbientOcclusion)); // 半透明は G-Buffer を経由しない
+            Assert.True(output.IsInputUsable(output.AmbientOcclusion)); // 半透明も同じ式で照らす(環境光に掛ける)
+            Assert.True(output.IsInputUsable(output.Roughness));
+            Assert.True(output.IsInputUsable(output.Normal));
+            output.BlendMode = MaterialBlendMode.SingleLayerWater;
+            Assert.False(output.IsInputUsable(output.AmbientOcclusion)); // 水は使わない
             output.BlendMode = MaterialBlendMode.Masked;
             output.ShadingModel = MaterialShadingModel.Unlit;
             // Unlit: 色は Emissive だけ。ライティング入力と AO は使わない。Masked のマスクと WPO は有効。
@@ -463,6 +467,10 @@ namespace ZenEditor.Tests
             Assert.False(output.IsInputUsable(output.Roughness));
             Assert.False(output.IsInputUsable(output.Normal));
             Assert.False(output.IsInputUsable(output.AmbientOcclusion));
+            Assert.False(output.IsInputUsable(output.Alpha)); // G-Buffer の Unlit は不透明
+            output.BlendMode = MaterialBlendMode.Translucent;
+            Assert.True(output.IsInputUsable(output.Alpha));  // 半透明の Unlit は opacity を使う
+            Assert.False(output.IsInputUsable(output.BaseColor));
         }
 
         [Fact]
@@ -482,13 +490,15 @@ namespace ZenEditor.Tests
             Assert.Contains("public override float evalAmbientOcclusion(SurfaceContext ctx, GeneratedMaterialParams params)", compiled.Source);
             Assert.Contains("return saturate(0.25", compiled.Source);
 
-            // 半透明では AO は消費されない = 接続していても生成しない。
+            // 半透明も環境光に掛ける = 生成する。水は使わない = 生成しない。
             graph.Output.BlendMode = MaterialBlendMode.Translucent;
+            Assert.Contains("evalAmbientOcclusion", compiler.Compile(graph).Source);
+            graph.Output.BlendMode = MaterialBlendMode.SingleLayerWater;
             Assert.DoesNotContain("evalAmbientOcclusion", compiler.Compile(graph).Source);
         }
 
         [Fact]
-        public void UnlitGraph_GeneratedSource_OverridesIsUnlitOnlyForGBufferModes()
+        public void UnlitGraph_GeneratedSource_OverridesIsUnlitExceptWater()
         {
             var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
             var graph = new MaterialGraph();
@@ -498,10 +508,14 @@ namespace ZenEditor.Tests
             Assert.Equal(MaterialShadingModel.Unlit, compiled.ShadingModel);
             Assert.Contains("public override bool isUnlit()", compiled.Source);
 
-            graph.Output.BlendMode = MaterialBlendMode.Translucent; // 半透明は forward の unlit 経路(印は不要)
+            graph.Output.BlendMode = MaterialBlendMode.Translucent; // 半透明の forward も isUnlit を見て emissive だけを出す
             var translucent = compiler.Compile(graph);
-            Assert.Equal(MaterialShadingModel.Default, translucent.ShadingModel);
-            Assert.DoesNotContain("isUnlit", translucent.Source);
+            Assert.Equal(MaterialShadingModel.Unlit, translucent.ShadingModel);
+            Assert.Contains("public override bool isUnlit()", translucent.Source);
+
+            graph.Output.BlendMode = MaterialBlendMode.SingleLayerWater; // 水は Unlit を持たない
+            var water = compiler.Compile(graph);
+            Assert.DoesNotContain("isUnlit", water.Source);
         }
 
         [Fact]
@@ -670,7 +684,9 @@ namespace ZenEditor.Tests
             Assert.True(compiled.TwoSided);
             Assert.Equal(defaultSource, compiled.Source);
 
-            graph.Output.BlendMode = MaterialBlendMode.Translucent; // 半透明は両面フラグを product へ出さない(forward は現状 cull Back)
+            graph.Output.BlendMode = MaterialBlendMode.Translucent; // 半透明も両面(cull None + 裏面の法線反転。LitTranslucency.md §2.4)
+            Assert.True(compiler.Compile(graph).TwoSided);
+            graph.Output.BlendMode = MaterialBlendMode.SingleLayerWater; // 水は片面固定
             Assert.False(compiler.Compile(graph).TwoSided);
         }
 
@@ -721,6 +737,35 @@ namespace ZenEditor.Tests
             ParsedMaterial opaqueCooked = CookGraph(opaque, out _);
             Assert.NotEqual(0xFFFFFFFFu, opaqueCooked.PixelShaderChunk);
             Assert.Equal(0xFFFFFFFFu, opaqueCooked.ParticleShaderChunk); // 粒用 PS は半透明だけ
+        }
+
+        [Fact]
+        public void Cook_LitAndUnlitTranslucentGraphs_CompileForwardShader()
+        {
+            // 半透明の forward PS(ForwardSurfaceRadiance・法線マップ・AO・Unlit 分岐・SV_IsFrontFace)が DXIL まで通ること。
+            var lit = new MaterialGraph();
+            lit.Output.BlendMode = MaterialBlendMode.Translucent;
+            lit.Output.TwoSided = true;
+            var rough = new ConstantNode { Value = 0.3f };
+            var ao = new ConstantNode { Value = 0.5f };
+            var normal = new Vector3Node { X = 0.5f, Y = 0.6f, Z = 1.0f };
+            lit.Add(rough);
+            lit.Add(ao);
+            lit.Add(normal);
+            lit.Connect(rough.Outputs[0], lit.Output.Roughness);
+            lit.Connect(ao.Outputs[0], lit.Output.AmbientOcclusion);
+            lit.Connect(normal.Outputs[0], lit.Output.Normal);
+            var unlit = new MaterialGraph();
+            unlit.Output.BlendMode = MaterialBlendMode.Additive;
+            unlit.Output.ShadingModel = MaterialShadingModel.Unlit;
+            foreach (MaterialGraph graph in new[] { lit, unlit })
+            {
+                ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+                byte[] dxil = ReadBulk(header, (int)cooked.ForwardShaderChunk);
+                Assert.True(dxil.Length > 64);
+                Assert.Equal((byte)'D', dxil[0]);
+                Assert.Equal((byte)'X', dxil[1]);
+            }
         }
 
         [Fact]

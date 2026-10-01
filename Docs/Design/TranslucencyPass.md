@@ -179,7 +179,8 @@ PS が読むなら **SrvPixel**。sortKey はエミッタ bounds の view 深度
   奥→手前ソート・雲/スカイとの前後関係・TAA 下の安定性・クリック選択を目視。
 - **T1**: **read-only depth + SceneDepth SRV 同時バインド → ソフトフェード供給(2026-09-23 実装。エフェクトのスプライトで実機確認)**。
   パス定数 b2 = `TranslucentPassConstants`(シーン深度 SRV・解像度)。EffectFeature 接続(EffectSystem E1 と合流)。
-- **T2**: Forward+ lit(クラスタ/IBL/CSM の SRV 公開+lit テンプレート)。
+- **T2**: Forward+ lit(クラスタ/IBL/CSM の SRV 公開+lit テンプレート)。**実装済み(2026-10-02)**: Docs/Design/LitTranslucency.md
+  (遅延と共有の照明部品・半透明の Unlit / 両面 / AO・パイプライン全体の一致テスト)。
 - **T3**: 需要が実証されたら: 屈折用シーンカラーコピー / responsive AA / 半透明シャドウ opt-in。
 
 ## 8. O3DE(Atom)ソース突き合わせ監査(2026-08-22・E:\o3de @a8d3d35eba 2026-07-03)

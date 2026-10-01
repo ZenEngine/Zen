@@ -353,13 +353,16 @@ namespace zen
 		if (material.IsTranslucent())
 		{
 			binding.translucent = true;
+			// 両面の半透明は cull None の PSO + PS の裏面法線反転(push の gMaterialFlags bit0。LitTranslucency.md §2.4)。
+			binding.twoSided = material.TwoSided();
 			// 生成失敗/空は DefaultPipeline(TranslucentForward)= マゼンタ 50% で描画継続。
 			// 鏡映バリアントは**ここで同時作成**する(DXIL は下の EvictCpuBulk で解放されるため遅延不可)。
 			binding.forwardPipeline = _shaders.GetOrCreate(material.SourceHash(),
-				material.ForwardPixelShader(), MaterialVertexPath::TranslucentForward, vertexShader);
+				material.ForwardPixelShader(), MaterialVertexPath::TranslucentForward, vertexShader,
+				/*mirrored*/ false, binding.twoSided);
 			binding.forwardMirroredPipeline = _shaders.GetOrCreate(material.SourceHash(),
 				material.ForwardPixelShader(), MaterialVertexPath::TranslucentForward, vertexShader,
-				/*mirrored*/ true);
+				/*mirrored*/ true, binding.twoSided);
 			if (!binding.forwardPipeline.IsValid())
 			{
 				binding.forwardPipeline = _shaders.DefaultPipeline(MaterialVertexPath::TranslucentForward);

@@ -9,6 +9,7 @@
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
+#include <ZnRenderer/SkyLightFeature.h> // kPrefilteredMipCount
 #include "../Pipeline/InternalProducts.h"
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <algorithm>
@@ -31,7 +32,8 @@ namespace zen
 	void FillTranslucentLightingConstants(generated::targets::windows_dx12::gLightingConstantsCB& light,
 		const TranslucentLightingInputs& lighting, const TranslucentLightingReads& reads, const RenderGraphRegistry& registry)
 	{
-		// G-Buffer / IBL / GI は forward の拡散照明では使わない = 無効 index。
+		// G-Buffer / SSAO / SSR / 肌は forward では使わない = 無効 index。環境光(空 SH・プリフィルタ・LUT・反射プローブ・GI)は
+		// 半透明メッシュの ForwardSurfaceRadiance が遅延と同じ式で読む(粒子の ForwardDiffuseIrradiance は空 SH だけ読む)。
 	light.baseColorIndex = rhi::InvalidBindlessIndex;
 	light.normalIndex = rhi::InvalidBindlessIndex;
 	light.rmIndex = rhi::InvalidBindlessIndex;
@@ -40,15 +42,16 @@ namespace zen
 	light.gbufferEmissiveIndex = rhi::InvalidBindlessIndex; // G-Buffer3 を読まないパス(GBufferEmissiveAoUnlit.md)
 	light.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;
 	light.skyIrradianceShIndex = lighting.skyIrradianceShSrv;
-	light.prefilteredEnvIndex = rhi::InvalidBindlessIndex;
-	light.envBrdfLutIndex = rhi::InvalidBindlessIndex;
-	light.reflectionProbeBufferIndex = rhi::InvalidBindlessIndex;
-	light.clusterProbeCountIndex = rhi::InvalidBindlessIndex;
-	light.clusterProbeIndicesIndex = rhi::InvalidBindlessIndex;
+	light.prefilteredEnvIndex = lighting.prefilteredEnvSrv;
+	light.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;
+	light.envBrdfLutIndex = lighting.envBrdfLutSrv;
+	light.reflectionProbeBufferIndex = lighting.reflectionProbeBufferSrv;
+	light.reflectionProbeCount = lighting.reflectionProbeCount;
+	light.clusterProbeCountIndex = reads.clusterProbeCount.IsValid() ? registry.GetSrvIndex(reads.clusterProbeCount) : rhi::InvalidBindlessIndex;
+	light.clusterProbeIndicesIndex = reads.clusterProbeIndices.IsValid() ? registry.GetSrvIndex(reads.clusterProbeIndices) : rhi::InvalidBindlessIndex;
+	light.maxProbesPerCluster = lighting.clusterGrid.maxProbesPerCluster;
 	light.ssrReflectionIndex = rhi::InvalidBindlessIndex;
-	light.probeIndexGridIndex = rhi::InvalidBindlessIndex;
-	light.probeBrickMetaIndex = rhi::InvalidBindlessIndex;
-	light.probePoolIndex = rhi::InvalidBindlessIndex;
+	FillProbeVolumeLightingConstants(light, lighting.probeVolume); // 無効 = 未ベイク(空 SH のまま)
 	light.directionalLightBufferIndex = lighting.directionalLights != nullptr ? lighting.directionalLights->BufferSrv() : rhi::InvalidBindlessIndex;
 	light.directionalLightCount = lighting.directionalLights != nullptr ? lighting.directionalLights->LightCount() : 0u;
 	light.sunTransmittance = lighting.sunTransmittance;
@@ -113,6 +116,11 @@ namespace zen
 		lighting.spotLights = lightInputs.spotLights;
 		lighting.directionalLights = lightInputs.directionalLights;
 		lighting.skyIrradianceShSrv = lightInputs.skyIrradianceShSrv;
+		lighting.prefilteredEnvSrv = lightInputs.prefilteredEnvSrv;
+		lighting.envBrdfLutSrv = lightInputs.envBrdfLutSrv;
+		lighting.reflectionProbeBufferSrv = lightInputs.reflectionProbeBufferSrv;
+		lighting.reflectionProbeCount = lightInputs.reflectionProbeCount;
+		lighting.probeVolume = MakeProbeVolumeLightingParams(OptionalProduct<ProbeBakeProduct>(ctx).volume);
 		lighting.sunTransmittance = OptionalProduct<SunTransmittanceProduct>(ctx).camera;
 		if (shadowMaps.csmRenderer != nullptr && shadowMaps.localRenderer != nullptr)
 		{

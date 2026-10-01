@@ -1,17 +1,19 @@
-// forward の拡散照明(半透明メッシュ・エフェクトの粒。Docs/Design/EffectSystem.md §3-2 / TranslucencyPass.md)。
-// 遅延ライティングと同じ資源(LightingPassConstants = 影 / 雲影 / クラスタ / ライトバッファ / 太陽透過率 / スカイ SH)から、
-// 位置と法線の**拡散の放射照度**(albedo に掛ける値。1/π 込み)を返す。鏡面は持たない = 半透明と粒は拡散体として扱う。
+// forward の照明(半透明メッシュ・エフェクトの粒。Docs/Design/LitTranslucency.md / EffectSystem.md §3-2)。
+// - ForwardSurfaceRadiance: 半透明メッシュ。遅延ライティングと**同じ共有部品**(SceneLighting の環境光・平行光・ローカルライト)で
+//   不透明と同じ式の出射放射輝度を返す(鏡面・環境反射・ローカルライトの影込み)。
+// - ForwardDiffuseIrradiance: エフェクトの粒。拡散の放射照度だけ(albedo に掛ける値。1/π 込み。粒は拡散体の近似)。
 // cbuffer は持たない(呼び側が b2 のネストから LightingPassConstants を渡す。サンプラも呼び側 = 同一レジスタの二重宣言を避ける)。
 module "ZnShaders.Shading.ForwardLighting";
 __exported import ZnShaders.Shading.SceneLighting; // LightingPassConstants を使う側へ再公開
 import ZnShaders.Shading.DeferredCommon;
+import ZnShaders.Core.Math; // INV_PI(正典)
 
 /** wrap 付き Lambert / π(厚みのある半透明が影側で真っ黒にならないよう少し回り込ませる)。 */
 public float ForwardWrapLambert(float3 N, float3 L)
 {
     const float wrap = 0.5;
     const float t = saturate((dot(N, L) + wrap) / ((1.0 + wrap) * (1.0 + wrap)));
-    return t / 3.14159265;
+    return t * INV_PI;
 }
 
 float3 ForwardPointLightIrradiance(LightingPassConstants c, uint lightIndex, float3 worldPos, float3 N)
@@ -86,4 +88,60 @@ public float3 ForwardDiffuseIrradiance(LightingPassConstants c, SamplerState lin
         }
     }
     return irradiance;
+}
+
+/** forward で照らす表面(G-Buffer に書くのと同じ量)。 */
+public struct ForwardSurface
+{
+    public float3 worldPos;
+    public float3 normal;     // 単位法線(法線マップ・両面の反転込み)
+    public float3 viewDir;    // 表面 → カメラの単位ベクトル
+    public float3 baseColor;
+    public float metallic;
+    public float roughness;   // 知覚粗さ(幾何スペキュラ AA 済み)
+    public float ambientOcclusion; // マテリアル AO(環境光に掛ける。1 = 遮蔽なし)
+};
+
+/**
+* 半透明メッシュの出射放射輝度(シーンカラーの空間)。遅延ライティングの既定シェーディングモデルと同じ部品・同じ順序
+* (LitTranslucency.md §2.1。一致は RendererTests の AnalyticLightingTest が固定する):
+* 環境光(GI / 空 SH + 空のプリフィルタ + 反射プローブ + split-sum。SSR なし)+ 平行光(太陽の CSM・雲影・大気透過)+
+* ローカルライト(影あり・クラスタ or 全件)。deviceDepth / pixel = カスケード選択・ディザ・クラスタ索引用の画面位置。
+*/
+public float3 ForwardSurfaceRadiance(LightingPassConstants c, SamplerState linearClamp, ForwardSurface s, float deviceDepth, float2 pixel)
+{
+    // 粗さの下限(遅延と同じ 0.045 = alpha 0.002。点光源で TAA が拾う火花を防ぐ)。
+    const float roughness = max(s.roughness, 0.045);
+    const float alpha = roughness * roughness;
+    const float3 N = s.normal;
+    const float3 V = s.viewDir;
+    const float nDotV = max(dot(N, V), 1e-4);
+    const float3 diffuseColor = s.baseColor * (1.0 - s.metallic);
+    const float3 f0 = lerp(float3(0.04, 0.04, 0.04), s.baseColor, s.metallic);
+    const bool onScreen = deviceDepth > 0.0;
+    const uint clusterIndex = (c.useClusters != 0u && onScreen) ? ComputeClusterIndex(c, int2(pixel), deviceDepth) : 0xFFFFFFFFu;
+
+    const AmbientLighting ambient = EvaluateAmbientLighting(c, linearClamp, s.worldPos, N, V, nDotV, f0, roughness, clusterIndex,
+        float4(0.0, 0.0, 0.0, 0.0));
+    float3 lit = (diffuseColor * (ambient.irradiance * ambient.diffuseWeight) + ambient.specularIbl) * saturate(s.ambientOcclusion);
+
+    float3 sssUnused = float3(0.0, 0.0, 0.0);
+    const float shadowViewDepth = onScreen ? ShadowViewDistance(c, deviceDepth) : 0.0;
+    const uint directionalCount = c.directionalLightBufferIndex != kInvalidResourceIndex ? c.directionalLightCount : 0u;
+    for (uint i = 0u; i < directionalCount; ++i)
+    {
+        float3 lightDir;
+        float3 shadowedRadiance;
+        float3 unshadowedUnused;
+        float thicknessUnused;
+        float3 specDir;
+        float specWiden;
+        EvaluateDirectionalLight(c, linearClamp, i, s.worldPos, N, V, shadowViewDepth, pixel,
+            lightDir, shadowedRadiance, unshadowedUnused, thicknessUnused, specDir, specWiden);
+        lit += AccumulateDirectLight(N, V, lightDir, nDotV, diffuseColor, f0, alpha, alpha, 0.0, shadowedRadiance, sssUnused,
+            specDir, specWiden, ambient.energyCompensation);
+    }
+    lit += AccumulateLocalLights(c, linearClamp, clusterIndex, N, V, s.worldPos, nDotV, diffuseColor, f0, alpha, alpha, 0.0,
+        false, 0.0, sssUnused, 0.0, float3(0.0, 0.0, 0.0), ambient.energyCompensation);
+    return lit;
 }

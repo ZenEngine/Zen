@@ -390,7 +390,7 @@ namespace ZenEditor.Tests
 
             vm.StartConnectionCommand.Execute(constant.Output[0]);
             vm.CreateConnectionCommand.Execute(metallic);
-            model.BlendMode = MaterialBlendMode.Translucent;
+            model.ShadingModel = MaterialShadingModel.Unlit; // Unlit は Metallic を使わない(半透明は使う = LitTranslucency.md)
 
             Assert.False(metallic.IsUsable);
             Assert.True(metallic.IsShown);

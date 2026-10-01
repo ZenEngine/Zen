@@ -131,7 +131,8 @@ namespace ZenEditor.Material.Compiler
                 ? new ConstantExpr(0f)
                 : Coerce(LowerInput(graph.Output.Metallic), MaterialValueType.Float1, graph.Output);
             MaterialExpr emissive = Coerce(LowerInput(graph.Output.Emissive), MaterialValueType.Float3, graph.Output);
-            MaterialExpr alpha = unlit
+            // Alpha は半透明の Unlit では使う(opacity)。G-Buffer に描く Unlit だけ定数。
+            MaterialExpr alpha = graph.Output.IsUnlitGBuffer
                 ? new ConstantExpr(1f)
                 : Coerce(LowerInput(graph.Output.Alpha), MaterialValueType.Float1, graph.Output);
             // Normal は「接続時のみ」摂動を出す(未接続は頂点法線のまま。ピン既定値 0 を法線にしない)。
@@ -244,7 +245,8 @@ namespace ZenEditor.Material.Compiler
                     : graph.Output.IsClearCoatActive ? MaterialShadingModel.ClearCoat
                     : graph.Output.IsUnlitActive ? MaterialShadingModel.Unlit : MaterialShadingModel.Default,
                 UsesVertexStage = positionOffset != null,
-                TwoSided = graph.Output.TwoSided && graph.Output.BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked,
+                // 両面は水以外(半透明も cull None + 裏面の法線反転。LitTranslucency.md §2.4)。
+                TwoSided = graph.Output.TwoSided && graph.Output.BlendMode != MaterialBlendMode.SingleLayerWater,
                 MaterialTypeName = "GeneratedMaterial",
                 ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),

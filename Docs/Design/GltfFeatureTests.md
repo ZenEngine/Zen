@@ -7,8 +7,13 @@ RenderCheck がこれらのレベルを撮影して描画の回帰を検出す�
 
 | 区分 | モデル(サンプルのフォルダ名) |
 |---|---|
-| 対象 | AlphaBlendModeTest, BoomBoxWithAxes, MetalRoughSpheres, MetalRoughSpheresNoTextures, MultiUVTest, NegativeScaleTest, NormalTangentTest, NormalTangentMirrorTest, OrientationTest, TextureCoordinateTest, TextureLinearInterpolationTest, TextureSettingsTest, VertexColorTest, ClearCoatTest, EmissiveStrengthTest, EnvironmentTest, TextureTransformTest, UnlitTest(18) |
-| 除外(ゲーム制作に合わない) | AttenuationTest・TransmissionTest(KHR_materials_transmission / volume = 屈折と体積吸収の物理透過)、IridescenceDielectricSpheres(KHR_materials_iridescence = 薄膜干渉)、SpecGlossVsMetalRough(KHR_materials_pbrSpecularGlossiness = 廃止された旧ワークフロー) |
+| 対象(機能テスト) | AlphaBlendModeTest, BoomBoxWithAxes, MetalRoughSpheres, MetalRoughSpheresNoTextures, MultiUVTest, NegativeScaleTest, NormalTangentTest, NormalTangentMirrorTest, OrientationTest, TextureCoordinateTest, TextureLinearInterpolationTest, TextureSettingsTest, VertexColorTest, ClearCoatTest, EmissiveStrengthTest, EnvironmentTest, TextureTransformTest, UnlitTest(18) |
+| 対象(実アセット。2026-10-02 追加) | ABeautifulGame(多数のテクスチャ付き PBR。ガラスの駒だけ transmission)、GlamVelvetSofa(sheen・specular・variants)、LightsPunctualLamp(KHR_lights_punctual)、MaterialsVariantsShoe(variants の既定マテリアル)、SheenCloth(sheen = 布)、ToyCar(clearcoat・sheen・texture_transform の組み合わせ)(6) |
+| 除外(ゲーム制作に合わない) | AttenuationTest・TransmissionTest・DragonAttenuation・MosquitoInAmber(KHR_materials_transmission / volume = 屈折と体積吸収の物理透過が見た目の主役)、IridescenceDielectricSpheres・IridescenceLamp・IridescentDishWithOlives(KHR_materials_iridescence = 薄膜干渉 + 透過)、SpecGlossVsMetalRough(KHR_materials_pbrSpecularGlossiness = 廃止された旧ワークフロー) |
+
+実アセットは「対応済みの機能が組み合わさっても崩れないか」と「未対応の拡張(sheen・specular・ライト・バリアント・透過)が
+既知の差として報告されるか」を見る。マテリアルの外に載る拡張(KHR_lights_punctual・KHR_materials_variants)も
+Gltf2Asset がシーンの既知の差として報告する(2026-10-02。それまでは黙って捨てていた)。
 
 サンプルの置き場所は環境ごとに違うので、コード・スクリプトに固定パスを書かない。取り込みスクリプトは
 **環境変数 `ZEN_GLTF_SAMPLES`(`.../glTF-Sample-Models/2.0`)** から引き、無ければ何が無いかを出して失敗する。
@@ -19,7 +24,7 @@ RenderCheck がこれらのレベルを撮影して描画の回帰を検出す�
 |---|---|---|---|
 | 係数 × テクスチャ(baseColor・metallic・roughness・normal scale) | ほぼ全部 | ○(Multiply ノード) | ×(テクスチャがあると係数を捨てる・normal scale は警告) |
 | alphaMode MASK + cutoff | AlphaBlendMode, TextureLinearInterpolation | ○(Masked・Opacity Mask・Clip) | ×(警告して不透明) |
-| alphaMode BLEND | AlphaBlendMode, ClearCoat | △ 半透明は **拡散照明のみ**(鏡面・映り込み無し。TranslucencyPass.md) | × |
+| alphaMode BLEND | AlphaBlendMode, ClearCoat | ○ 不透明と同じ式で照らす(2026-10-02。LitTranslucency.md)。半透明のクリアコートは未対応 | × |
 | doubleSided | 多数 | ○(TwoSided。2026-10-01: 保存で TwoSided が消える不具合・cook 産 PS の裏面法線・鏡映リゾルブを修正) | × |
 | emissive(+ KHR_materials_emissive_strength) | BoomBox, MultiUV, TextureLinearInterpolation, EmissiveStrength, ClearCoat | ○ G-Buffer3(段 3・GBufferEmissiveAoUnlit.md) | × |
 | occlusion テクスチャ | AlphaBlendMode, NormalTangent(Mirror) | ○ Ambient Occlusion ピン・G-Buffer3 a(段 3) | × |
@@ -30,6 +35,11 @@ RenderCheck がこれらのレベルを撮影して描画の回帰を検出す�
 | COLOR_0 | VertexColor | × 頂点に色が無い | × |
 | KHR_materials_unlit | Unlit | ○ ShadingModel = Unlit(段 3) | × |
 | 負スケール・鏡映 | NegativeScale, NormalTangentMirror | ○(巻き順反転 PSO・tangent w) | ○ |
+| KHR_materials_sheen | SheenCloth, GlamVelvetSofa, ToyCar | × | ×(既知の差) |
+| KHR_materials_specular | GlamVelvetSofa | × | ×(既知の差) |
+| KHR_materials_transmission(一部の部品) | ABeautifulGame, LightsPunctualLamp, ToyCar | × 対象外(§1) | ×(既知の差) |
+| KHR_lights_punctual | LightsPunctualLamp, GlamVelvetSofa | ○(ライト Entity) | ×(既知の差。ライトは取り込まない) |
+| KHR_materials_variants | MaterialsVariantsShoe, GlamVelvetSofa | —(既定のマテリアルだけ) | ×(既知の差) |
 
 ## 3. 段階
 
@@ -37,7 +47,7 @@ RenderCheck がこれらのレベルを撮影して描画の回帰を検出す�
 |---|---|---|
 | 1 | 取り込み操作(§4)・インポータの拡張(§5 の「インポータだけで済むもの」)・18 レベル・RenderCheck シナリオ(§6) | **この文書で設計** |
 | 2 | 正解画像の仕組み(RenderCheck の `golden` 検査・更新と承認の流れ。RenderCheck.md §8) | 未 |
-| 3〜 | エンジン機能(各段で設計 → Codex レビュー → 実装): 不透明のエミッシブ → AO → Unlit → サンプラ(U/V 別・Nearest)→ Lit な半透明 → 頂点カラー / UV1(頂点フォーマット改版・全再 cook) | エミッシブ・AO・Unlit 済(§6.5)。以降は未 |
+| 3〜 | エンジン機能(各段で設計 → Codex レビュー → 実装): 不透明のエミッシブ → AO → Unlit → サンプラ(U/V 別・Nearest)→ Lit な半透明 → 頂点カラー / UV1(頂点フォーマット改版・全再 cook) | エミッシブ・AO・Unlit・サンプラ・Lit な半透明 済。頂点カラー / UV1 は未 |
 
 エンジン機能が入るまでのモデルも、レベルとシナリオは段 1 で作る。差は §6.3 の「既知の差」に明記し、機能が入ったら外す。
 
@@ -118,7 +128,7 @@ glTF のサンプルは別モデルでも、同じモデル内の別ディレク
   エンジンの 1.0(≈ 66,700 cd/m²)を直接使うと、Unlit の色が日なたの白より明るく白飛びする。
 - Occlusion = `1 + strength · (tex.R − 1)` → Ambient Occlusion ピン(Opaque / Masked。strength 0 は繋がない)。
 - KHR_materials_unlit: 色 = baseColor × 発光単位 → Emissive ピン。Opaque / Masked は ShadingModel = Unlit(ライティング入力は使わない)。
-  BLEND は Base Color = 黒(forward の `baseColor × 拡散照明` を消す)。
+  BLEND も Shading Model = Unlit(半透明の forward が emissive × opacity だけを出す。LitTranslucency.md §2.3)。
 - ClearCoat: ShadingModel = ClearCoat、Clear Coat = clearcoat × tex.R、Clear Coat Roughness = clearcoatRoughness × tex.G
   (ピン既定値 1 / 0.1 に任せない)。専用法線は未対応(既知の差。ClearCoat.md)。
 - BlendMode(MASK → Masked、BLEND → Translucent)/ TwoSided / OpacityMaskClipValue を設定。

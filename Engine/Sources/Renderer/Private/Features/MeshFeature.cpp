@@ -463,6 +463,7 @@ namespace zen
 							if (wantTranslucent && binding.forwardPipeline.IsValid())
 							{
 								push.gMaterialParamOffset = binding.paramOffset;
+								push.gMaterialFlags = binding.twoSided ? 1u : 0u; // bit0 = TwoSided(PS が裏面で法線反転。push は使い回すので必ず書く)
 								// 安定 ID = インスタンス順×サブメッシュ順(同深度バケットの順序を
 								// フレーム間で固定する。TranslucentSortKey.h)。
 								const uint32_t stableId{

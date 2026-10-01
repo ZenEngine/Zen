@@ -22,7 +22,7 @@ namespace zen
 		builder.Phase(RenderPhase::BeforeTransparents, 15).Requires<SceneDepthProduct>() // Water(10)の後・Translucent(20)の前
 			// 粒ごとの照明(Renderer.Lighting = PerParticle)の照明資源(無ければ無効 index のまま)。
 			.Optional<ShadowMapsProduct>().Optional<LightInputsProduct>().Optional<ClusterGridProduct>().Optional<CloudShadowProduct>()
-			.Optional<SunTransmittanceProduct>();
+			.Optional<SunTransmittanceProduct>().Optional<ProbeBakeProduct>() /* GI プローブボリューム(半透明の環境光。LitTranslucency.md §2.5) */;
 	}
 
 	EffectNode::EffectNode(const RenderPipelineBuildContext& context)

@@ -42,7 +42,7 @@ namespace ZenEditor.Material.Cook
         public required byte[]? ResolveShader { get; init; }
 
         /// <summary>
-        /// 半透明 forward 用 PS(MeshMaterialForwardPixelStage = premultiplied HDR color+alpha)。
+        /// 半透明 forward 用 PS(MeshMaterialForwardLitPixelStage = premultiplied HDR color+alpha)。
         /// **Translucent/Additive のときだけ**非 null。Additive との差は生成 PS の alpha 出力のみ
         /// (ソースに焼かれる = SourceHash が分かれ PSO は共有されないが、ステートは同一)。
         /// </summary>
@@ -109,7 +109,7 @@ namespace ZenEditor.Material.Cook
         // 生成 VS のエントリ(usesVertexStage = WPO のみ。MeshMaterialVertexStage<GeneratedMaterial>)。
         public const string VertexEntryPoint = "VsMaterial";
 
-        // 半透明 forward のエントリ(Translucent/Additive のみ。MeshMaterialForwardPixelStage)。
+        // 半透明 forward のエントリ(Translucent/Additive のみ。MeshMaterialForwardLitPixelStage)。
         public const string ForwardEntryPoint = "PsMaterialForward";
 
         // エフェクトの粒用エントリ(Translucent/Additive のみ。EffectParticleMaterialPixelStage)。
@@ -727,21 +727,22 @@ namespace ZenEditor.Material.Cook
 
         /// <summary>
         /// 半透明 forward 用 PS ソースを組み立てる(Translucent/Additive のみ)。
-        /// MeshMaterialForwardPixelStage は premultiplied(rgb = (baseColor+emissive)×opacity)で
+        /// MeshMaterialForwardLitPixelStage は premultiplied(rgb = (照明 + emissive)×opacity)で
         /// HDR color+alpha を返す。additive はソースに焼かれる(alpha 0 出力の差だけ。
         /// ブレンドステートは PSO 側で共通 = TranslucentForward 1 path)。
         /// </summary>
         private static string ComposeForwardShaderSource(SlangCompileResult compiled, bool additive)
         {
             var sb = new StringBuilder();
-            // lit の forward 段(半透明パス定数の照明で baseColor を拡散照明。TranslucencyPass.md)。
+            // lit の forward 段(不透明と同じ式で照らす。LitTranslucency.md)。
             sb.AppendLine("import ZnShaders.Shading.ForwardTranslucent;");
             sb.Append(compiled.Source);
             sb.AppendLine();
             sb.AppendLine("[shader(\"pixel\")]");
-            sb.AppendLine($"float4 {ForwardEntryPoint}(MeshVsOut input) : SV_Target0");
+            // SV_IsFrontFace を渡す: 両面の半透明(PSO cull None)の裏面で法線を反転する(G-Buffer の PS と同じ規約)。
+            sb.AppendLine($"float4 {ForwardEntryPoint}(MeshVsOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target0");
             sb.AppendLine("{");
-            sb.AppendLine($"    return MeshMaterialForwardLitPixelStage<{compiled.MaterialTypeName}>(input, {(additive ? "true" : "false")});");
+            sb.AppendLine($"    return MeshMaterialForwardLitPixelStage<{compiled.MaterialTypeName}>(input, isFrontFace, {(additive ? "true" : "false")});");
             sb.AppendLine("}");
             return sb.ToString();
         }

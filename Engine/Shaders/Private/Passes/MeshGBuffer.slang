@@ -6,6 +6,7 @@ import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Shading.Material;
 import ZnShaders.Scene.DefaultMaterial; // 既定マテリアル(両パス共有の単一定義)
 import ZnShaders.Scene.GBufferTestMaterials; // テスト専用(RendererTests)の G-Buffer3 / Unlit 検証材
+import ZnShaders.Shading.ForwardTranslucent; // テスト専用: 既定マテリアルを半透明の forward で照らす(LitTranslucency.md §3)
 
 
 // 既定マテリアル(usesVertexStage=false)の共有 VS。WPO 付き生成マテリアルは cook が
@@ -44,4 +45,12 @@ GBufferOut PsMeshGBufferEmissiveAoTest(MeshVsOut input, bool isFrontFace : SV_Is
 GBufferOut PsMeshGBufferUnlitTest(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)
 {
     return MeshMaterialPixelStage<GBufferTestUnlitMaterial>(input, isFrontFace);
+}
+
+// ---- テスト専用(RendererTests LitTranslucencyPipelineTest)。既定マテリアルを半透明の forward で照らす PS。
+//      同じ板を Opaque(G-Buffer + 遅延)と Translucent(opacity 1)で描いて一致を見る = 照明資源の結線漏れの網。 ----
+[shader("pixel")]
+float4 PsMeshForwardLitDefaultTest(MeshVsOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
+{
+    return MeshMaterialForwardLitPixelStage<DefaultMaterial>(input, isFrontFace, false);
 }
