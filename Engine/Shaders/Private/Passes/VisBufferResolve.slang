@@ -5,10 +5,26 @@
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Shading.VisBufferResolve;
 import ZnShaders.Scene.DefaultMaterial; // 既定マテリアル(両パス共有の単一定義)
+import ZnShaders.Scene.GBufferTestMaterials; // テスト専用(RendererTests)の G-Buffer3 / Unlit 検証材
 
 [numthreads(64, 1, 1)] // = kVisBufferResolveGroupSize(16 quad)
 [shader("compute")]
 void CsVisBufferResolveDefault(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
     VisBufferResolveComputeStage<DefaultMaterial>(groupId.x, groupThreadId.x);
+}
+
+// ---- テスト専用(RendererTests)。G-Buffer3(エミッシブ + マテリアル AO)と Unlit の印のリゾルブ側の書き込み検証 ----
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsVisBufferResolveEmissiveAoTest(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    VisBufferResolveComputeStage<GBufferTestEmissiveAoMaterial>(groupId.x, groupThreadId.x);
+}
+
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsVisBufferResolveUnlitTest(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    VisBufferResolveComputeStage<GBufferTestUnlitMaterial>(groupId.x, groupThreadId.x);
 }

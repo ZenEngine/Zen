@@ -273,6 +273,22 @@ public interface IMaterial
         return float2(-1.0, 0.0);
     }
 
+    // マテリアル AO(Ambient Occlusion ピン。Docs/Design/GBufferEmissiveAoUnlit.md)。0..1、既定 1 = 遮蔽なし。
+    // 消費テンプレートは G-Buffer3 の a へ書き、ライティングが SSAO と min で合成して環境光にだけ掛ける。
+    // ピンを使う生成マテリアル(と AO を計算する組み込みマテリアル)だけが上書きする(既定は定数 1 に畳まれる)。
+    float evalAmbientOcclusion(SurfaceContext ctx, ParameterType params)
+    {
+        return 1.0;
+    }
+
+    // Unlit シェーディングモデル(GBufferEmissiveAoUnlit.md)。true = ライティングを全部飛ばし、evalSurface の emissive を
+    // そのまま出す(Unlit の色 = Emissive ピン)。消費テンプレートは G-Buffer0 alpha = 224/255 の印と G-Buffer3 の rgb へ符号化する。
+    // Shading Model = Unlit の生成マテリアルだけが上書きする。
+    bool isUnlit()
+    {
+        return false;
+    }
+
     MaterialSurface evalSurface(SurfaceContext ctx, ParameterType params);
 }
 

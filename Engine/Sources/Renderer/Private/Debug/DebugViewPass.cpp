@@ -98,6 +98,7 @@ namespace zen
 			RGTextureSRV depth{};
 			RGTextureSRV ssao{};
 			RGTextureSRV sceneColorHdr{};
+			RGTextureSRV emissive{};  // Emissive / MaterialAo モード(G-Buffer3)
 			RGBufferReadAccess autoExposure{}; // SceneColorHdr / AmbientSh モード(自動露出時のみ有効)
 			RGTextureSRV hzb{};       // Hzb モードのみ有効(未生成なら無効)
 			RGTextureSRV visBuffer{}; // Meshlet モードのみ有効(VisBuffer 経路に入っていなければ無効)
@@ -129,7 +130,10 @@ namespace zen
 					|| mode == DebugViewMode::PipelineAttribution || mode == DebugViewMode::Ssao
 					|| mode == DebugViewMode::Unlit || mode == DebugViewMode::ShadingModel
 					|| mode == DebugViewMode::WorldPosition || mode == DebugViewMode::LightComplexity
-					|| mode == DebugViewMode::VolumetricFog || mode == DebugViewMode::TerrainWorldData };
+					|| mode == DebugViewMode::VolumetricFog || mode == DebugViewMode::TerrainWorldData
+					|| mode == DebugViewMode::Emissive || mode == DebugViewMode::MaterialAo };
+				const bool needEmissive{ mode == DebugViewMode::Emissive || mode == DebugViewMode::MaterialAo
+					|| mode == DebugViewMode::Unlit }; // Unlit: Shading Model = Unlit の画素は G-Buffer3 の色
 				const bool needSsao{ mode == DebugViewMode::Ssao };
 				const bool needScene{ mode == DebugViewMode::SceneColorHdr || mode == DebugViewMode::Unlit
 					|| mode == DebugViewMode::Luminance || mode == DebugViewMode::NumericCheck
@@ -140,10 +144,11 @@ namespace zen
 				if (needDepth) { passData.depth = builder.Read(graph.CreateSRV(inputs.depth)); }
 				if (needSsao && inputs.ssao.IsValid()) { passData.ssao = builder.Read(graph.CreateSRV(inputs.ssao)); } // SSAO Off 時は無効
 				if (needScene) { passData.sceneColorHdr = builder.Read(graph.CreateSRV(inputs.sceneColorHdr)); }
+				if (needEmissive && inputs.emissive.IsValid()) { passData.emissive = builder.Read(graph.CreateSRV(inputs.emissive)); }
 				// 露出を掛けて表示するモードは自動露出バッファも読む(通常描画=Tonemap と同じ明るさになる)。
 				const bool needExposure{ needScene || mode == DebugViewMode::AmbientSh
 					|| mode == DebugViewMode::Ssr || mode == DebugViewMode::VolumetricFog
-					|| mode == DebugViewMode::SssDiffuse };
+					|| mode == DebugViewMode::SssDiffuse || mode == DebugViewMode::Emissive };
 				if (needExposure && inputs.autoExposureState.IsValid())
 				{
 					passData.autoExposure = builder.Read(inputs.autoExposureState, rhi::PipelineAccess::SrvPixel);
@@ -255,6 +260,7 @@ namespace zen
 				constants.depthIndex = passData.depth.IsValid() ? registry.GetSrvIndex(passData.depth) : 0xFFFFFFFFu;
 				constants.ssaoIndex = passData.ssao.IsValid() ? registry.GetSrvIndex(passData.ssao) : 0xFFFFFFFFu;
 				constants.sceneColorIndex = passData.sceneColorHdr.IsValid() ? registry.GetSrvIndex(passData.sceneColorHdr) : 0xFFFFFFFFu;
+				constants.emissiveIndex = passData.emissive.IsValid() ? registry.GetSrvIndex(passData.emissive) : 0xFFFFFFFFu;
 				constants.exposure = exposure;
 				constants.exposureBufferIndex = passData.autoExposure.IsValid() ? registry.GetSrvIndex(passData.autoExposure) : 0xFFFFFFFFu;
 				constants.nearPlane = nearPlane;

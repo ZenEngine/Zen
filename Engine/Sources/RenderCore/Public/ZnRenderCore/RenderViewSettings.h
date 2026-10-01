@@ -61,6 +61,9 @@ namespace zen
 		TerrainWorldData,    // 38: 地形 WorldData 層(r.Terrain.WorldDataView のスロット。既定 = Paint0)を Lit の上に熱図で重ねる
 		// ---- テクスチャストリーミング(VideoMemoryBudget.md §8)----
 		TextureStreaming,    // 39: 画素が要る mip と常駐 mip の比較(緑 = 適正 / 黄・橙 = 不足 / 水色 = 過剰 / 赤 = 最高解像度でも不足 / 灰 = 対象外)
+		// ---- G-Buffer3(GBufferEmissiveAoUnlit.md)----
+		Emissive,            // 40: G-Buffer3 rgb(エミッシブ / Unlit の色)に露出だけ掛けた値
+		MaterialAo,          // 41: G-Buffer3 a(マテリアル AO。白 = 遮蔽なし。SSAO とは別の項)
 
 		Count
 	};

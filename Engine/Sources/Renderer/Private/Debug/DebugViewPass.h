@@ -57,6 +57,9 @@ namespace zen
 		TerrainWorldData,    // 33: 地形 WorldData 層の熱図オーバーレイ(深度 → ワールド XZ → WorldData サンプラ。Lit に重ねる)
 		// ---- テクスチャストリーミング ----
 		TextureStreaming,    // 34: 要る mip(三角形の UV 密度)と常駐 mip(常駐下限 mip 表)の比較
+		// ---- G-Buffer3(ViewMode 40-41 と 1:1)----
+		Emissive,            // 35: エミッシブ / Unlit の色(露出のみ)
+		MaterialAo,          // 36: マテリアル AO
 
 		Count
 	};
@@ -92,6 +95,7 @@ namespace zen
 		RGTextureHandle albedo{};        // G-Buffer0
 		RGTextureHandle normal{};        // G-Buffer1(oct 法線)
 		RGTextureHandle rm{};            // G-Buffer2(roughness/metallic)
+		RGTextureHandle emissive{};      // G-Buffer3(エミッシブ + マテリアル AO。Emissive / MaterialAo モード)
 		RGTextureHandle depth{};         // 深度(reverse-Z)
 		RGTextureHandle ssao{};          // SSAO AO term(R8_Uint)
 		RGTextureHandle sceneColorHdr{}; // HDR シーンカラー

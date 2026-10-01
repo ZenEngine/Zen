@@ -132,6 +132,7 @@ namespace zen
 			RGTextureSRV baseColor{};
 			RGTextureSRV normal{};
 			RGTextureSRV rm{};
+			RGTextureSRV emissive{};                  // G-Buffer3(エミッシブ + マテリアル AO。無効 = 古い G-Buffer の作り手)
 			RGTextureSRV depth{};
 			RGTextureSRV ssao{};
 			RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
@@ -160,6 +161,10 @@ namespace zen
 				passData.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor));
 				passData.normal = builder.Read(graph.CreateSRV(gbuffer.normal));
 				passData.rm = builder.Read(graph.CreateSRV(gbuffer.rm));
+				if (gbuffer.emissive.IsValid())
+				{
+					passData.emissive = builder.Read(graph.CreateSRV(gbuffer.emissive));
+				}
 				passData.depth = builder.Read(graph.CreateSRV(gbuffer.depth));
 				if (ssaoTerm.IsValid()) // SSAO Off 時は無効=読まない(下で ssaoIndex を無効に)
 				{
@@ -227,6 +232,8 @@ namespace zen
 				constants.sssShadowThicknessScale = sssProfile.shadowThicknessScale;
 				constants.normalIndex = registry.GetSrvIndex(passData.normal);
 				constants.rmIndex = registry.GetSrvIndex(passData.rm);
+				constants.gbufferEmissiveIndex = passData.emissive.IsValid()
+					? registry.GetSrvIndex(passData.emissive) : rhi::InvalidBindlessIndex;
 				constants.depthIndex = registry.GetSrvIndex(passData.depth);
 				constants.ssaoIndex = passData.ssao.IsValid() ? registry.GetSrvIndex(passData.ssao) : rhi::InvalidBindlessIndex;
 				constants.directionalLightBufferIndex = directionalLights != nullptr ? directionalLights->BufferSrv() : rhi::InvalidBindlessIndex;

@@ -37,6 +37,7 @@ namespace zen
 	light.rmIndex = rhi::InvalidBindlessIndex;
 	light.depthIndex = rhi::InvalidBindlessIndex;
 	light.ssaoIndex = rhi::InvalidBindlessIndex;
+	light.gbufferEmissiveIndex = rhi::InvalidBindlessIndex; // G-Buffer3 を読まないパス(GBufferEmissiveAoUnlit.md)
 	light.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;
 	light.skyIrradianceShIndex = lighting.skyIrradianceShSrv;
 	light.prefilteredEnvIndex = rhi::InvalidBindlessIndex;

@@ -25,4 +25,5 @@ public struct GBufferOut
     public float4 baseColor : SV_Target0; // RGBA8 : アルベド
     public float2 normal : SV_Target1;    // RG16F : octahedral 法線
     public float4 rm : SV_Target2;        // RGBA8 : roughness, metallic, clearCoat, clearCoatRoughness(ClearCoat.slang。非コートは b/a = 0)
+    public float4 emissive : SV_Target3;  // RGBA16F: rgb = エミッシブ(シーンカラーの空間)/ a = マテリアル AO(GBufferEmissive.slang)
 };

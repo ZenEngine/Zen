@@ -11,7 +11,7 @@ namespace ZenEditor.Tests
 {
     /// <summary>
     /// glTF のマテリアル → マテリアルグラフ(<see cref="GltfMaterialGraph"/>。Docs/Design/GltfFeatureTests.md §5.3)の契約:
-    /// 係数 × テクスチャ・チャネル・alphaMode・両面・emissive・clearcoat・normal scale・UV 変換・サンプラの寄せと既知の差。
+    /// 係数 × テクスチャ・チャネル・alphaMode・両面・emissive・occlusion・unlit・clearcoat・normal scale・UV 変換・サンプラの寄せと既知の差。
     /// 両描画経路が同じ誤ったマテリアルを使うと RenderCheck の経路比較では見えないので、生成結果をここで固定する。
     /// </summary>
     public sealed class GltfMaterialGraphTests
@@ -97,7 +97,7 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void BlendModeIsTranslucentAndReportsTheUnlitGap()
+        public void BlendModeIsTranslucentAndReportsTheDiffuseOnlyGap()
         {
             (MaterialGraph graph, List<string> gaps) = Build(Gltf(m => { m.AlphaMode = "BLEND"; m.DoubleSided = true; }));
             Assert.Equal(MaterialBlendMode.Translucent, graph.Output.BlendMode);
@@ -107,7 +107,7 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void EmissiveIsFactorTimesStrengthTimesTextureAndOpaqueReportsTheGap()
+        public void EmissiveIsFactorTimesStrengthTimesTextureAndOpaqueHasNoGap()
         {
             var textures = new GltfMaterialGraph.Textures(Emissive: AssetId.New());
             (MaterialGraph graph, List<string> gaps) = Build(Gltf(m =>
@@ -118,9 +118,78 @@ namespace ZenEditor.Tests
             }), textures);
             var multiply = Assert.IsType<MultiplyNode>(Source(graph, graph.Output.Emissive)!.Owner);
             var factor = Assert.IsType<Vector3Node>(Source(graph, multiply.Inputs[0])!.Owner);
-            Assert.Equal((4f, 2f, 0f), (factor.X, factor.Y, factor.Z));
+            float u = GltfMaterialGraph.EmissiveUnit;
+            Assert.Equal((4f * u, 2f * u, 0f), (factor.X, factor.Y, factor.Z));
             Assert.IsType<TextureSampleNode>(Source(graph, multiply.Inputs[1])!.Owner);
-            Assert.Contains(gaps, g => g.Contains("emissive"));
+            Assert.DoesNotContain(gaps, g => g.Contains("emissive")); // 不透明のエミッシブは G-Buffer3 で描かれる
+        }
+
+        [Fact]
+        public void OcclusionStrengthOneWiresTheRedChannel()
+        {
+            var textures = new GltfMaterialGraph.Textures(Occlusion: AssetId.New());
+            (MaterialGraph graph, List<string> gaps) = Build(Gltf(m => m.OcclusionTexture = "ao.png"), textures);
+            NodePin r = Source(graph, graph.Output.AmbientOcclusion)!;
+            Assert.IsType<TextureSampleNode>(r.Owner);
+            Assert.Equal("R", r.Name);
+            Assert.DoesNotContain(gaps, g => g.Contains("occlusion"));
+        }
+
+        [Fact]
+        public void OcclusionStrengthScalesTowardOne()
+        {
+            var textures = new GltfMaterialGraph.Textures(Occlusion: AssetId.New());
+            (MaterialGraph graph, _) = Build(Gltf(m => { m.OcclusionTexture = "ao.png"; m.OcclusionStrength = 0.5f; }), textures);
+            var custom = Assert.IsType<CustomNode>(Source(graph, graph.Output.AmbientOcclusion)!.Owner);
+            Assert.Contains("1.0 + 0.5 * (R - 1.0)", custom.Code); // glTF: 1 + strength · (R − 1)
+            Assert.IsType<TextureSampleNode>(Source(graph, custom.Inputs[0])!.Owner);
+        }
+
+        [Fact]
+        public void OcclusionStrengthZeroIsNotWired()
+        {
+            var textures = new GltfMaterialGraph.Textures(Occlusion: AssetId.New());
+            (MaterialGraph graph, _) = Build(Gltf(m => { m.OcclusionTexture = "ao.png"; m.OcclusionStrength = 0f; }), textures);
+            Assert.Null(Source(graph, graph.Output.AmbientOcclusion));
+        }
+
+        [Fact]
+        public void UnlitOpaqueWiresBaseColorToEmissive()
+        {
+            var textures = new GltfMaterialGraph.Textures(Albedo: AssetId.New(), Normal: AssetId.New(), Occlusion: AssetId.New());
+            (MaterialGraph graph, List<string> gaps) = Build(Gltf(m =>
+            {
+                m.Unlit = true;
+                m.AlphaMode = "MASK";
+                m.BaseColor = new[] { 0.5f, 1f, 1f, 1f };
+                m.NormalTexture = "n.png";
+                m.OcclusionTexture = "ao.png";
+            }), textures);
+            Assert.Equal(MaterialShadingModel.Unlit, graph.Output.ShadingModel);
+            Assert.Equal(MaterialBlendMode.Masked, graph.Output.BlendMode);
+            // (係数 × テクスチャ) × glTF の発光単位
+            var unit = Assert.IsType<MultiplyNode>(Source(graph, graph.Output.Emissive)!.Owner);
+            Assert.Equal(GltfMaterialGraph.EmissiveUnit, Assert.IsType<ConstantNode>(Source(graph, unit.Inputs[1])!.Owner).Value);
+            var multiply = Assert.IsType<MultiplyNode>(Source(graph, unit.Inputs[0])!.Owner);
+            Assert.IsType<TextureSampleNode>(Source(graph, multiply.Inputs[1])!.Owner);
+            Assert.Null(Source(graph, graph.Output.BaseColor));
+            Assert.Null(Source(graph, graph.Output.Normal)); // ライティング入力は使わない
+            Assert.Null(Source(graph, graph.Output.AmbientOcclusion));
+            Assert.NotNull(Source(graph, graph.Output.OpacityMask));
+            Assert.DoesNotContain(gaps, g => g.Contains("unlit"));
+        }
+
+        [Fact]
+        public void UnlitBlendUsesBlackBaseColorAndEmissiveOnTheForwardPath()
+        {
+            // 半透明の forward は baseColor × 拡散照明 + emissive。Base Color = 黒で照明を消し、色は Emissive に載せる。
+            (MaterialGraph graph, _) = Build(Gltf(m => { m.Unlit = true; m.AlphaMode = "BLEND"; }));
+            Assert.Equal(MaterialBlendMode.Translucent, graph.Output.BlendMode);
+            Assert.Equal(MaterialShadingModel.Default, graph.Output.ShadingModel);
+            Assert.Null(Source(graph, graph.Output.BaseColor));
+            Assert.Equal(0f, graph.Output.BaseColor.DefaultValue);
+            Assert.NotNull(Source(graph, graph.Output.Emissive));
+            Assert.NotNull(Source(graph, graph.Output.Alpha));
         }
 
         [Fact]
@@ -189,14 +258,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void UnsupportedInputsAreReportedAsGaps()
         {
-            (_, List<string> gaps) = Build(Gltf(m =>
-            {
-                m.OcclusionTexture = "ao.png";
-                m.Unlit = true;
-                m.Unsupported.Add("extension KHR_materials_sheen は未対応");
-            }));
-            Assert.Contains(gaps, g => g.Contains("occlusion"));
-            Assert.Contains(gaps, g => g.Contains("unlit"));
+            (_, List<string> gaps) = Build(Gltf(m => m.Unsupported.Add("extension KHR_materials_sheen は未対応")));
             Assert.Contains(gaps, g => g.Contains("KHR_materials_sheen"));
         }
     }

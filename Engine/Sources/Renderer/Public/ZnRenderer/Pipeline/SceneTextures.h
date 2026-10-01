@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Math/Color.h>
 
 namespace zen
 {
@@ -11,9 +12,20 @@ namespace zen
 	// r = roughness / g = metallic / b = clearCoat / a = clearCoatRoughness(ClearCoat.slang。非コートは b/a = 0。デカールは writeMask RG)
 	inline constexpr rhi::TextureFormat kGBufferRoughnessMetallicFormat{ rhi::TextureFormat::R8G8B8A8_Unorm };
 	inline constexpr rhi::TextureFormat kGBufferDepthFormat{ rhi::TextureFormat::D32_Float };         // reverse-Z(クリア 0)
+	// rgb = エミッシブ(シーンカラーの空間 = 物理輝度 × kLightPreExposure)/ a = マテリアル AO(1 = 遮蔽なし)。
+	// Unlit(baseColor.a = 224/255)は rgb = Unlit の色。Docs/Design/GBufferEmissiveAoUnlit.md・ZnShaders.Shading.GBufferEmissive。
+	inline constexpr rhi::TextureFormat kGBufferEmissiveFormat{ rhi::TextureFormat::R16G16B16A16_Float };
+	// G-Buffer3 のクリア値(エミッシブ 0・AO 1。シェーダの kGBufferEmissiveClear と同じ)。
+	inline constexpr float kGBufferEmissiveClearColor[4]{ 0.0f, 0.0f, 0.0f, 1.0f };
+	/** 同じ値の LinearColor(`UseColorTarget` の Clear_Store へ渡す。省略すると (0,0,0,0) でクリアされ AO = 0 になる)。 */
+	[[nodiscard]] inline LinearColor GBufferEmissiveClearLinearColor() noexcept
+	{
+		return LinearColor{ kGBufferEmissiveClearColor[0], kGBufferEmissiveClearColor[1], kGBufferEmissiveClearColor[2],
+			kGBufferEmissiveClearColor[3] };
+	}
 
 	/**
-	* G-Buffer(3 枚 + 深度)の RenderGraph ハンドル束。AfterGBuffer 以降のパスが読む
+	* G-Buffer(4 枚 + 深度)の RenderGraph ハンドル束。AfterGBuffer 以降のパスが読む
 	* (<see cref="RenderPipelineFrame"/>.gbuffer)。baseColor.a = シェーディングモデル。
 	*/
 	struct GBufferOutput final
@@ -22,5 +34,6 @@ namespace zen
 		RGTextureHandle normal{};
 		RGTextureHandle rm{};
 		RGTextureHandle depth{};
+		RGTextureHandle emissive{}; // G-Buffer3(kGBufferEmissiveFormat)
 	};
 }

@@ -12,6 +12,7 @@ import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Shading.Subsurface; // 肌: G-Buffer0 alpha 復号 / Burley 透過
 import ZnShaders.Shading.Foliage;    // 植生: G-Buffer0 alpha 復号 / 葉の透過
 import ZnShaders.Shading.ClearCoat;  // クリアコート: G-Buffer0 alpha の印 / G-Buffer2 b,a / 2 つ目の鏡面ローブ
+import ZnShaders.Shading.GBufferEmissive; // G-Buffer3(エミッシブ + マテリアル AO)/ Unlit の印
 import ZnShaders.Shading.SceneLighting; // LightingPassConstants + CSM/雲影/クラスタ/ローカルライト評価(水面 forward と共有)
 
 ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
@@ -111,6 +112,27 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         Texture2D<uint> ssaoTex = ssaoHandle;
         aoVisibility = saturate(float(ssaoTex.Load(int3(pixel, 0)).x) / 255.0);
     }
+
+    // G-Buffer3(GBufferEmissiveAoUnlit.md): rgb = エミッシブ(シーンカラーの空間)/ a = マテリアル AO。無効 = エミッシブ 0・AO 1。
+    float4 emissiveAo = kGBufferEmissiveClear;
+    if (gLightingConstants.gbufferEmissiveIndex != kInvalidResourceIndex)
+    {
+        DescriptorHandle<Texture2D<float4>> emissiveHandle = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.gbufferEmissiveIndex;
+        Texture2D<float4> emissiveTex = emissiveHandle;
+        emissiveAo = emissiveTex.Load(int3(pixel, 0));
+    }
+    // Unlit: ライティングを全部飛ばして Unlit の色(= Emissive ピン)だけを出す(肌の分離も無し)。
+    if (IsUnlitPixel(baseColorSample.a))
+    {
+        if (sssSplit)
+        {
+            WriteSubsurfaceDiffuse(pixel, float3(0.0, 0.0, 0.0));
+        }
+        return float4(emissiveAo.rgb, 1.0);
+    }
+    // マテリアル AO は SSAO と **min** で合成する(同じ凹みを両方が拾うと掛け算では二重に暗くなる。AO = 1 なら従来と同じ値)。
+    // 掛かる範囲は SSAO と同じ(環境光・肌の環境拡散。直接光には掛けない)。
+    aoVisibility = min(aoVisibility, saturate(emissiveAo.a));
 
     // ---- 環境光(スカイライト IBL: SH diffuse + split-sum specular)。 ----
     DescriptorHandle<Texture2D<float4>> rmHandle = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.rmIndex;
@@ -362,6 +384,9 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
             lit += ShadeSpotLight(gLightingConstants, gIblLinearClampSampler, s, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor, energyCompensation, clearCoat, clearCoatAlpha);
         }
     }
+
+    // エミッシブ(照明とは独立に足す。単位はシーンカラーの空間 = 半透明の forward と同じ)。
+    lit += emissiveAo.rgb;
 
     // ---- カスケード可視化(r.Shadow.Visualize): 受け持ちカスケードの色をティントする。 ----
     if (gLightingConstants.shadowDebugCascades != 0 && gLightingConstants.shadowCascadeCount != 0)

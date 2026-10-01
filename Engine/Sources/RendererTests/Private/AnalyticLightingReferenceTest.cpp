@@ -151,6 +151,7 @@ namespace zen::test
 			constants.rmIndex = kInvalid;
 			constants.depthIndex = kInvalid;
 			constants.ssaoIndex = kInvalid;
+			constants.gbufferEmissiveIndex = kInvalid;
 			constants.directionalLightBufferIndex = kInvalid;
 			constants.pointLightBufferIndex = kInvalid;
 			constants.spotLightBufferIndex = kInvalid;
@@ -424,7 +425,7 @@ namespace zen::test
 			* G-Buffer 一式を合成する。alpha = 1.0 は標準シェーディングモデル
 			* (Subsurface.slang の符号化で 0.75 以下が肌、[0.5, 0.75] が植生)。
 			*/
-			void BuildGBuffer(float albedo, float metallic)
+			void BuildGBuffer(float albedo, float metallic, float shadingModelAlpha = 1.0f)
 			{
 				std::vector<uint16_t> baseColorData(static_cast<size_t>(kSize) * kSize * 4);
 				std::vector<uint16_t> normalData(static_cast<size_t>(kSize) * kSize * 2);
@@ -439,7 +440,7 @@ namespace zen::test
 						baseColorData[index * 4 + 0] = FloatToHalf(albedo);
 						baseColorData[index * 4 + 1] = FloatToHalf(albedo);
 						baseColorData[index * 4 + 2] = FloatToHalf(albedo);
-						baseColorData[index * 4 + 3] = FloatToHalf(1.0f); // 標準シェーディングモデル
+						baseColorData[index * 4 + 3] = FloatToHalf(shadingModelAlpha); // 既定 1.0 = 標準シェーディングモデル
 
 						float nx, ny, nz;
 						PixelNormal(px, py, nx, ny, nz);
@@ -464,6 +465,33 @@ namespace zen::test
 				_depth = CreateFilled2D(rhi::TextureFormat::R32_Float, u8"AnalyticDepth", depthData.data(), 4);
 			}
 
+			/** G-Buffer3(RGBA16F: rgb = エミッシブ / a = マテリアル AO)を全画素同じ値で作る(以後の RenderLighting が読む)。 */
+			void SetGBufferEmissive(float r, float g, float b, float ao)
+			{
+				std::vector<uint16_t> data(static_cast<size_t>(kSize) * kSize * 4);
+				for (size_t i{ 0 }; i < static_cast<size_t>(kSize) * kSize; ++i)
+				{
+					data[i * 4 + 0] = FloatToHalf(r);
+					data[i * 4 + 1] = FloatToHalf(g);
+					data[i * 4 + 2] = FloatToHalf(b);
+					data[i * 4 + 3] = FloatToHalf(ao);
+				}
+				_emissive = CreateFilled2D(rhi::TextureFormat::R16G16B16A16_Float, u8"AnalyticEmissive", data.data(), 8);
+			}
+
+			/** SSAO の AO term(R8_Uint、可視率 × 255)を全画素同じ値で作る(以後の RenderLighting が読む)。 */
+			void SetSsao(uint8_t visibility)
+			{
+				std::vector<uint8_t> data(static_cast<size_t>(kSize) * kSize, visibility);
+				_ssao = CreateFilled2D(rhi::TextureFormat::R8_Uint, u8"AnalyticSsao", data.data(), 1);
+			}
+
+			void ClearOptionalInputs()
+			{
+				_emissive = rhi::TextureHandle{};
+				_ssao = rhi::TextureHandle{};
+			}
+
 			/** ライティング PS を 1 回走らせて RGBA16F を CPU へ読み戻す(先頭 3 成分のみ使う)。 */
 			[[nodiscard]] std::vector<float> RenderLighting(LightingConstants constants)
 			{
@@ -485,6 +513,9 @@ namespace zen::test
 					const RGTextureHandle normal{ importInput(u8"AnalyticNormal", _normal) };
 					const RGTextureHandle rm{ importInput(u8"AnalyticRm", _rm) };
 					const RGTextureHandle depth{ importInput(u8"AnalyticDepth", _depth) };
+					// 任意入力(無効 = 定数の無効値のまま = エミッシブ 0・AO 1 / SSAO なし)。
+					const RGTextureHandle emissive{ _emissive.IsValid() ? importInput(u8"AnalyticEmissive", _emissive) : RGTextureHandle{} };
+					const RGTextureHandle ssao{ _ssao.IsValid() ? importInput(u8"AnalyticSsao", _ssao) : RGTextureHandle{} };
 
 					rhi::TextureDesc colorDesc{};
 					colorDesc.width = kSize;
@@ -516,6 +547,8 @@ namespace zen::test
 						RGTextureSRV normal{};
 						RGTextureSRV rm{};
 						RGTextureSRV depth{};
+						RGTextureSRV emissive{};
+						RGTextureSRV ssao{};
 					};
 					graph.AddRasterPass<LightingPassData>(u8"AnalyticDeferredLighting",
 						[&](RasterPassBuilder& builder, LightingPassData& data)
@@ -524,6 +557,14 @@ namespace zen::test
 							data.normal = builder.Read(graph.CreateSRV(normal), rhi::PipelineAccess::SrvPixel);
 							data.rm = builder.Read(graph.CreateSRV(rm), rhi::PipelineAccess::SrvPixel);
 							data.depth = builder.Read(graph.CreateSRV(depth), rhi::PipelineAccess::SrvPixel);
+							if (emissive.IsValid())
+							{
+								data.emissive = builder.Read(graph.CreateSRV(emissive), rhi::PipelineAccess::SrvPixel);
+							}
+							if (ssao.IsValid())
+							{
+								data.ssao = builder.Read(graph.CreateSRV(ssao), rhi::PipelineAccess::SrvPixel);
+							}
 							(void)builder.UseColorTarget(graph.CreateRTV(color),
 								rhi::RenderTargetAction::Clear_Store);
 						},
@@ -536,6 +577,14 @@ namespace zen::test
 							constants.normalIndex = registry.GetSrvIndex(data.normal);
 							constants.rmIndex = registry.GetSrvIndex(data.rm);
 							constants.depthIndex = registry.GetSrvIndex(data.depth);
+							if (data.emissive.IsValid())
+							{
+								constants.gbufferEmissiveIndex = registry.GetSrvIndex(data.emissive);
+							}
+							if (data.ssao.IsValid())
+							{
+								constants.ssaoIndex = registry.GetSrvIndex(data.ssao);
+							}
 							ctx.SetPipeline(pipeline);
 							SetShaderConstants(ctx, ShaderConstantSlot::View, viewVa);
 							UploadPassConstants(*device, ctx, constants);
@@ -590,6 +639,8 @@ namespace zen::test
 			rhi::TextureHandle _normal{};
 			rhi::TextureHandle _rm{};
 			rhi::TextureHandle _depth{};
+			rhi::TextureHandle _emissive{}; // 任意(SetGBufferEmissive)
+			rhi::TextureHandle _ssao{};     // 任意(SetSsao)
 			std::vector<rhi::TextureHandle> _textures{};
 			std::vector<rhi::BufferHandle> _buffers{};
 		};
@@ -738,5 +789,140 @@ namespace zen::test
 		}
 		ASSERT_GT(compared, 200u) << "比較画素が少なすぎる(法線分布か光源方向の設定ミス)";
 		std::printf("Lambert cosine law: compared=%u  worst |error| / tolerance = %.3f\n", compared, worstError);
+	}
+
+	// ===== G-Buffer3(エミッシブ + マテリアル AO)と Unlit(Docs/Design/GBufferEmissiveAoUnlit.md §3) =====
+
+	namespace
+	{
+		/** 2 枚の出力の rgb の最大差(相対。分母は max(|a|, 1e-3))。 */
+		[[nodiscard]] float MaxRelativeRgbDifference(const std::vector<float>& a, const std::vector<float>& b)
+		{
+			float worst{ 0.0f };
+			for (size_t i{ 0 }; i < a.size(); ++i)
+			{
+				if (i % 4 == 3)
+				{
+					continue;
+				}
+				worst = (std::max)(worst, std::abs(a[i] - b[i]) / (std::max)(std::abs(a[i]), 1e-3f));
+			}
+			return worst;
+		}
+	}
+
+	/**
+	* エミッシブは照明と独立に足される: 同じ照明で「G-Buffer3 あり − なし」が全画素でエミッシブに一致する。
+	* AO = 1・エミッシブ 0 の G-Buffer3 は「G-Buffer3 なし」と同じ出力(既存の見た目を変えない)。
+	*/
+	TEST_F(AnalyticLightingTest, GBufferEmissiveIsAddedIndependentlyOfLighting)
+	{
+		constexpr float kRadiance{ 0.5f };
+		BuildGBuffer(/*albedo=*/0.6f, /*metallic=*/0.0f);
+		LightingConstants constants{ MakeUnboundLightingConstants() };
+		constants.skyIrradianceShIndex = CreateUniformIrradianceShSrv(kRadiance);
+		constants.prefilteredEnvIndex = CreateUniformCubeSrv(kRadiance);
+		constants.prefilteredMipCount = 1;
+		constants.envBrdfLutIndex = BakeEnvBrdfLut();
+
+		ClearOptionalInputs();
+		const std::vector<float> unbound{ RenderLighting(constants) };
+		SetGBufferEmissive(0.0f, 0.0f, 0.0f, 1.0f);
+		const std::vector<float> neutral{ RenderLighting(constants) };
+		EXPECT_EQ(MaxRelativeRgbDifference(unbound, neutral), 0.0f) << "エミッシブ 0・AO 1 は G-Buffer3 なしと同じ";
+
+		const float emissive[3]{ 0.25f, 0.5f, 1.5f };
+		SetGBufferEmissive(emissive[0], emissive[1], emissive[2], 1.0f);
+		const std::vector<float> lit{ RenderLighting(constants) };
+		float worst{ 0.0f };
+		for (size_t i{ 0 }; i < lit.size(); i += 4)
+		{
+			for (uint32_t c{ 0 }; c < 3; ++c)
+			{
+				// 出力は RGBA16F: 和の丸め(1 ulp)ぶんの誤差を許す。
+				worst = (std::max)(worst, std::abs((lit[i + c] - unbound[i + c]) - emissive[c]));
+			}
+		}
+		EXPECT_LT(worst, 4e-3f) << "lit − unbound はエミッシブそのもの";
+	}
+
+	/** Unlit(baseColor.a = 224/255)はライトも環境も見ず、G-Buffer3 の rgb をそのまま出す。 */
+	TEST_F(AnalyticLightingTest, UnlitPixelsOutputGBufferEmissiveRegardlessOfLights)
+	{
+		GpuDirectionalLight light{};
+		light.color[0] = 1.0f;
+		light.color[1] = 1.0f;
+		light.color[2] = 1.0f;
+		light.intensity = 5.0f;
+		light.direction[1] = -1.0f;
+		const uint32_t lightSrv{ CreateRawBufferSrv(&light, sizeof(light), u8"UnlitDirectionalLight") };
+		LightingConstants constants{ MakeUnboundLightingConstants() };
+		constants.directionalLightBufferIndex = lightSrv;
+		constants.directionalLightCount = 1;
+		constants.skyIrradianceShIndex = CreateUniformIrradianceShSrv(1.0f);
+		constants.prefilteredEnvIndex = CreateUniformCubeSrv(1.0f);
+		constants.prefilteredMipCount = 1;
+		constants.envBrdfLutIndex = BakeEnvBrdfLut();
+
+		BuildGBuffer(/*albedo=*/0.8f, /*metallic=*/0.0f, /*shadingModelAlpha=*/224.0f / 255.0f);
+		SetGBufferEmissive(0.75f, 0.5f, 0.125f, 0.25f); // AO は Unlit では使われない
+		SetSsao(64);
+		const std::vector<float> pixels{ RenderLighting(constants) };
+		for (size_t i{ 0 }; i < pixels.size(); i += 4)
+		{
+			ASSERT_EQ(pixels[i + 0], 0.75f) << "画素 " << i / 4;
+			ASSERT_EQ(pixels[i + 1], 0.5f) << "画素 " << i / 4;
+			ASSERT_EQ(pixels[i + 2], 0.125f) << "画素 " << i / 4;
+		}
+	}
+
+	/**
+	* マテリアル AO は SSAO と **min** で合成する(掛け算で二重に暗くしない)。範囲は環境光だけで、直接光には掛けない。
+	*  - 環境光のみ: SSAO = v だけ ≒ マテリアル AO = v だけ ≒ 両方 v(掛け算なら v² になる)
+	*  - 直接光のみ: AO を入れても出力は変わらない
+	*/
+	TEST_F(AnalyticLightingTest, MaterialAoCombinesWithSsaoByMinAndOnlyOccludesAmbient)
+	{
+		constexpr uint8_t kSsao{ 128 };
+		const float visibility{ static_cast<float>(kSsao) / 255.0f };
+		BuildGBuffer(/*albedo=*/1.0f, /*metallic=*/0.0f);
+		{
+			LightingConstants ambient{ MakeUnboundLightingConstants() };
+			ambient.skyIrradianceShIndex = CreateUniformIrradianceShSrv(2.0f);
+			ambient.prefilteredEnvIndex = CreateUniformCubeSrv(2.0f);
+			ambient.prefilteredMipCount = 1;
+			ambient.envBrdfLutIndex = BakeEnvBrdfLut();
+
+			ClearOptionalInputs();
+			const std::vector<float> open{ RenderLighting(ambient) };
+			SetSsao(kSsao);
+			const std::vector<float> ssaoOnly{ RenderLighting(ambient) };
+			ClearOptionalInputs();
+			SetGBufferEmissive(0.0f, 0.0f, 0.0f, visibility);
+			const std::vector<float> materialOnly{ RenderLighting(ambient) };
+			SetSsao(kSsao);
+			const std::vector<float> both{ RenderLighting(ambient) };
+
+			// half の AO(相対 5e-4)と出力の丸めぶんだけ許す。掛け算なら both は ssaoOnly の約半分 = 差 ~50%。
+			EXPECT_LT(MaxRelativeRgbDifference(ssaoOnly, materialOnly), 3e-3f) << "マテリアル AO は SSAO と同じ掛かり方";
+			EXPECT_LT(MaxRelativeRgbDifference(ssaoOnly, both), 3e-3f) << "両方 = min(二重に暗くならない)";
+			EXPECT_GT(MaxRelativeRgbDifference(open, ssaoOnly), 0.3f) << "AO が環境光に効いている(前提)";
+		}
+		{
+			GpuDirectionalLight light{};
+			light.color[0] = 1.0f;
+			light.color[1] = 1.0f;
+			light.color[2] = 1.0f;
+			light.intensity = 3.0f;
+			light.direction[1] = -1.0f;
+			LightingConstants direct{ MakeUnboundLightingConstants() };
+			direct.directionalLightBufferIndex = CreateRawBufferSrv(&light, sizeof(light), u8"AoDirectionalLight");
+			direct.directionalLightCount = 1;
+			ClearOptionalInputs();
+			const std::vector<float> open{ RenderLighting(direct) };
+			SetGBufferEmissive(0.0f, 0.0f, 0.0f, 0.0f);
+			const std::vector<float> occluded{ RenderLighting(direct) };
+			EXPECT_EQ(MaxRelativeRgbDifference(open, occluded), 0.0f) << "マテリアル AO は直接光に掛からない";
+		}
 	}
 }

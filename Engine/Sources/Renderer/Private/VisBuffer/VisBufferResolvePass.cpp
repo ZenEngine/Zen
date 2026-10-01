@@ -11,6 +11,8 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnRhi/Rhi.h>
+#include <algorithm>
+#include <iterator>
 #include <Passes/VisBufferResolve.CsVisBufferResolveDefault.g.h>
 #include <Passes/VisBufferResolveBin.CsResolveBinCount.g.h>
 #include <algorithm>
@@ -92,6 +94,9 @@ namespace zen
 		output.baseColor = graph.CreateTexture(u8"VisBufferGBufferBaseColor", makeTargetDesc(kGBufferBaseColorFormat));
 		output.normal = graph.CreateTexture(u8"VisBufferGBufferNormal", makeTargetDesc(kGBufferNormalFormat));
 		output.rm = graph.CreateTexture(u8"VisBufferGBufferRm", makeTargetDesc(kGBufferRoughnessMetallicFormat));
+		rhi::TextureDesc emissiveDesc{ makeTargetDesc(kGBufferEmissiveFormat) };
+		std::copy(std::begin(kGBufferEmissiveClearColor), std::end(kGBufferEmissiveClearColor), emissiveDesc.clearColor);
+		output.emissive = graph.CreateTexture(u8"VisBufferGBufferEmissive", emissiveDesc); // G-Buffer3(GBufferEmissiveAoUnlit.md)
 		if (clear)
 		{
 			// 背景(リゾルブが書かない画素)= 0。draw の無いラスタパスのクリアだけ(圧縮クリア = ほぼ無料)。
@@ -105,6 +110,7 @@ namespace zen
 					builder.UseColorTarget(graph.CreateRTV(output.baseColor), rhi::RenderTargetAction::Clear_Store);
 					builder.UseColorTarget(graph.CreateRTV(output.normal), rhi::RenderTargetAction::Clear_Store);
 					builder.UseColorTarget(graph.CreateRTV(output.rm), rhi::RenderTargetAction::Clear_Store);
+					builder.UseColorTarget(graph.CreateRTV(output.emissive), rhi::RenderTargetAction::Clear_Store, GBufferEmissiveClearLinearColor());
 				},
 				[](const RenderGraphRegistry&, const ClearPassData&, rhi::CommandContext&) {});
 		}
@@ -403,6 +409,7 @@ namespace zen
 			RGTextureUAV baseColor{};
 			RGTextureUAV normal{};
 			RGTextureUAV rm{};
+			RGTextureUAV emissive{};
 		};
 		const uint32_t materialBufferSrv{ materials.srvIndex };
 		graph.AddComputePass<ResolvePassData>(u8"VisBufferResolve",
@@ -418,6 +425,7 @@ namespace zen
 				data.baseColor = builder.ReadWrite(graph.CreateUAV(target.baseColor));
 				data.normal = builder.ReadWrite(graph.CreateUAV(target.normal));
 				data.rm = builder.ReadWrite(graph.CreateUAV(target.rm));
+				data.emissive = builder.ReadWrite(graph.CreateUAV(target.emissive));
 				// resolve CS が共有マテリアルバッファを直読み: MaterialSystem::Flush の copy との順序を宣言する。
 				(void)DeclareMaterialBufferRead(builder, materials);
 			},
@@ -444,6 +452,7 @@ namespace zen
 				constants.gGBufferBaseColorUav = registry.GetUavIndex(data.baseColor);
 				constants.gGBufferNormalUav = registry.GetUavIndex(data.normal);
 				constants.gGBufferRmUav = registry.GetUavIndex(data.rm);
+				constants.gGBufferEmissiveUav = registry.GetUavIndex(data.emissive);
 				constants.gResolveWindSrv = windSrv; // 植生の風(ラスタと同じ変位で位置を復元)
 				constants.gResolveImpostorViewsPerAxis = impostorViews;
 				constants.gResolveSpecularAaStrength = SpecularAaStrength(); // ラスタ経路と同値(§見た目一致)

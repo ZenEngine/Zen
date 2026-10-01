@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/Pipeline/SceneTextures.h> // GBufferOutput / kGBuffer*Format(単一定義=公開契約)
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
@@ -10,7 +11,8 @@ namespace zen
 {
 	class RenderGraph;
 
-	[[nodiscard]] GBufferOutput AddGBufferPass(
+	// テスト(RendererTests)がラスタ経路の G-Buffer 書き込みを読み戻すので公開する。
+	[[nodiscard]] ZNRENDERER_API GBufferOutput AddGBufferPass(
 		RenderGraph& graph, uint32_t width, uint32_t height, Span<const DrawPacket> packets);
 
 	/**

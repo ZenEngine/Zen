@@ -1006,7 +1006,20 @@ namespace zen
 						TranslucentLightingReads lighting{};
 					};
 					const TranslucentLightingInputs& inputs{ *lighting };
-					generated::targets::windows_dx12::gEffectLightingCB lightBase{};
+					// 照明ブロック(gLightingConstantsCB)は Execute で詰めるので、キャプチャは残りの小さな値だけにする
+					// (定数全体を値キャプチャすると Execute ラムダのキャプチャ上限を超える)。
+					struct LightParams
+					{
+						decltype(generated::targets::windows_dx12::gEffectLightingCB::viewProj) viewProj{};
+						Vector3f cameraWorldPos{};
+						uint32_t parity{ 0 };
+						uint32_t positionOffset{ 0 };
+						uint32_t colorOffset{ 0 };
+						uint32_t litColorOffset{ 0 };
+						uint32_t width{ 0 };
+						uint32_t height{ 0 };
+					};
+					LightParams lightBase{};
 					lightBase.viewProj = viewProj;
 					const Vector4f cameraColumn{ view.WorldToView().InverseFast().GetColumn(3) }; // カメラのワールド位置
 					lightBase.cameraWorldPos = Vector3f{ cameraColumn.GetX(), cameraColumn.GetY(), cameraColumn.GetZ() };
@@ -1027,7 +1040,15 @@ namespace zen
 						},
 						[device, pipeline = _lightPipeline, lightBase, inputs](const RenderGraphRegistry& r, const LightData& d, rhi::CommandContext& ctx)
 						{
-							generated::targets::windows_dx12::gEffectLightingCB c{ lightBase };
+							generated::targets::windows_dx12::gEffectLightingCB c{};
+							c.viewProj = lightBase.viewProj;
+							c.cameraWorldPos = lightBase.cameraWorldPos;
+							c.parity = lightBase.parity;
+							c.positionOffset = lightBase.positionOffset;
+							c.colorOffset = lightBase.colorOffset;
+							c.litColorOffset = lightBase.litColorOffset;
+							c.width = lightBase.width;
+							c.height = lightBase.height;
 							generated::targets::windows_dx12::gLightingConstantsCB light{};
 							FillTranslucentLightingConstants(light, inputs, d.lighting, r);
 							static_assert(sizeof(c.lighting) == sizeof(light), "LightingPassConstants のネストと遅延ミラーのレイアウトが一致すること");

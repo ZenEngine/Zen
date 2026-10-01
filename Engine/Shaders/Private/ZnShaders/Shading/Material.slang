@@ -18,6 +18,7 @@ import ZnShaders.Core.Normal;
 import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
 import ZnShaders.Shading.Foliage;    // 植生モデルの符号化(同じ alpha の別帯)
 import ZnShaders.Shading.ClearCoat;  // クリアコートの符号化(alpha の印 + G-Buffer2 b/a)
+import ZnShaders.Shading.GBufferEmissive; // G-Buffer3(エミッシブ + マテリアル AO)と Unlit の印
 import ZnShaders.Shading.SpecularAa; // 幾何スペキュラ AA(未解像の法線分散 → 粗さ)
 // インターポラント署名(MeshVsOut)/G-Buffer 出力(GBufferOut)は純型モジュールへ分離し再公開する
 // (別頂点経路の VS が b0 衝突なしで同一署名を生成できるように)。
@@ -97,8 +98,7 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
 
 // ピクセルステージ共通処理。マテリアル M のパラメータをパラメータバッファから読み、
 // evalSurface の結果を G-Buffer へパックする。
-// 注意: MaterialSurface.emissive / alpha は現状の G-Buffer レイアウトに置き場が無く未使用
-// (emissive はシーンカラー直書きの forward 追記パス、alpha は透過パスが入った時点で消費する)。
+// MaterialSurface.emissive は G-Buffer3 の rgb へ(GBufferEmissiveAoUnlit.md)。alpha は不透明では未使用(透過パスが消費する)。
 public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
 {
     return MeshMaterialPixelStage<M>(input, true);
@@ -137,10 +137,13 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool is
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut o;
-    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量 / 192/255 = クリアコート)。
+    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量 / 192/255 = クリアコート /
+    // 224/255 = Unlit)。
     const float2 clearCoat = material.evalClearCoat(ctx, params);
+    const bool unlit = material.isUnlit();
     o.baseColor = float4(surface.baseColor, EncodeShadingModelGBufferAlpha(
-        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params), clearCoat.x));
+        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params), clearCoat.x, unlit));
+    o.emissive = EncodeGBufferEmissive(surface.emissive, material.evalAmbientOcclusion(ctx, params), unlit);
     o.normal = OctEncode(normalize(surface.normalWS));
     // 幾何スペキュラ AA: 三角形内で法線がこのピクセル幅ぶん振れる量を粗さへ畳む。ラスタ経路の
     // quad はヘルパーレーンも同じプリミティブなので、暗黙 ddx/ddy がそのまま正しい微分になる。

@@ -312,10 +312,11 @@ namespace zen
 			desc.depthStencil.depthWriteEnable = true;
 			desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
 		}
-		desc.numColorTargets = 3;
+		desc.numColorTargets = 4;
 		desc.colorFormats[0] = kGBufferBaseColorFormat;        // baseColor
 		desc.colorFormats[1] = kGBufferNormalFormat;           // 法線(octahedral)
 		desc.colorFormats[2] = kGBufferRoughnessMetallicFormat; // roughness, metallic
+		desc.colorFormats[3] = kGBufferEmissiveFormat;         // エミッシブ + マテリアル AO(GBufferEmissiveAoUnlit.md)
 		desc.depthFormat = kGBufferDepthFormat;
 		desc.debugName = debugName;
 		return _device.CreateGraphicsPipeline(desc);

@@ -36,6 +36,8 @@
 #include <ZnCore/Math/Vector3.h>
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
+#include <iterator>
 
 namespace zen
 {
@@ -231,6 +233,17 @@ namespace zen
 			const RGTextureHandle faceBaseColor{ makeFaceTexture(u8"ProbeFaceBaseColor", kGBufferBaseColorFormat) };
 			const RGTextureHandle faceNormal{ makeFaceTexture(u8"ProbeFaceNormal", kGBufferNormalFormat) };
 			const RGTextureHandle faceRm{ makeFaceTexture(u8"ProbeFaceRoughnessMetallic", kGBufferRoughnessMetallicFormat) };
+			// G-Buffer3(エミッシブ + マテリアル AO)。G-Buffer PSO は 4 枚を要求する(GBufferEmissiveAoUnlit.md)。
+			RGTextureHandle faceEmissive{};
+			{
+				rhi::TextureDesc desc{};
+				desc.width = kFaceSize;
+				desc.height = kFaceSize;
+				desc.format = kGBufferEmissiveFormat;
+				desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+				std::copy(std::begin(kGBufferEmissiveClearColor), std::end(kGBufferEmissiveClearColor), desc.clearColor);
+				faceEmissive = graph.CreateTexture(u8"ProbeFaceEmissive", desc);
+			}
 			const RGTextureHandle faceLit{ makeFaceTexture(u8"ProbeFaceLit", rhi::TextureFormat::R16G16B16A16_Float) };
 		
 			rhi::TextureDesc faceDepthDesc{};
@@ -246,6 +259,7 @@ namespace zen
 				RGTextureHandle baseColor{};
 				RGTextureHandle normal{};
 				RGTextureHandle rm{};
+				RGTextureHandle emissive{};
 				RGTextureHandle depth{};
 				Span<const DrawPacket> packets{};
 			};
@@ -256,6 +270,7 @@ namespace zen
 					passData.baseColor = builder.UseColorTarget(graph.CreateRTV(faceBaseColor), rhi::RenderTargetAction::Clear_Store);
 					passData.normal = builder.UseColorTarget(graph.CreateRTV(faceNormal), rhi::RenderTargetAction::Clear_Store);
 					passData.rm = builder.UseColorTarget(graph.CreateRTV(faceRm), rhi::RenderTargetAction::Clear_Store);
+					passData.emissive = builder.UseColorTarget(graph.CreateRTV(faceEmissive), rhi::RenderTargetAction::Clear_Store, GBufferEmissiveClearLinearColor());
 					passData.depth = builder.UseDepthTarget(graph.CreateDSV(faceDepth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
 					passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 				},
@@ -273,6 +288,7 @@ namespace zen
 				RGTextureSRV baseColor{};
 				RGTextureSRV normal{};
 				RGTextureSRV rm{};
+				RGTextureSRV emissive{};
 				RGTextureSRV depth{};
 				RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
 				RGBufferReadAccess shadowFit{};
@@ -287,6 +303,7 @@ namespace zen
 					passData.baseColor = builder.Read(graph.CreateSRV(faceGBuffer.baseColor));
 					passData.normal = builder.Read(graph.CreateSRV(faceGBuffer.normal));
 					passData.rm = builder.Read(graph.CreateSRV(faceGBuffer.rm));
+					passData.emissive = builder.Read(graph.CreateSRV(faceGBuffer.emissive));
 					passData.depth = builder.Read(graph.CreateSRV(faceGBuffer.depth));
 					for (uint32_t i{ 0 }; i < sunShadow.count; ++i)
 					{
@@ -318,6 +335,7 @@ namespace zen
 					constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
 					constants.normalIndex = registry.GetSrvIndex(passData.normal);
 					constants.rmIndex = registry.GetSrvIndex(passData.rm);
+					constants.gbufferEmissiveIndex = registry.GetSrvIndex(passData.emissive); // 発光体はプローブにも映る
 					constants.depthIndex = registry.GetSrvIndex(passData.depth);
 					constants.ssaoIndex = rhi::InvalidBindlessIndex;
 					constants.cloudShadowMapIndex = rhi::InvalidBindlessIndex; // ゼロ初期化 = 有効 index 0 なので明示

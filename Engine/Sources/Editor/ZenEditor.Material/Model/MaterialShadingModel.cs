@@ -33,5 +33,13 @@ namespace ZenEditor.Material.Model
         /// 生成ソースに evalClearCoat のオーバーライドが入る(Default のソースは従来とバイト同一)。Opaque/Masked でだけ有効。
         /// </summary>
         ClearCoat = 3,
+
+        /// <summary>
+        /// Unlit(ライティング無し)。Emissive ピンの色をそのまま出す(Base Color/Roughness/Metallic/Normal/AO は使わない)。
+        /// 印は G-Buffer0 alpha(224/255)、色は G-Buffer3 rgb(Docs/Design/GBufferEmissiveAoUnlit.md)。
+        /// 生成ソースに isUnlit のオーバーライドが入る(Default のソースは従来とバイト同一)。Opaque/Masked でだけ有効
+        /// (半透明は forward が既に Base Color + Emissive の unlit 経路)。
+        /// </summary>
+        Unlit = 4,
     }
 }

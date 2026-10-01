@@ -34,6 +34,7 @@ import ZnShaders.Core.Normal;
 import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
 import ZnShaders.Shading.Foliage;    // 植生モデルの符号化(同じ alpha の別帯)
 import ZnShaders.Shading.ClearCoat;  // クリアコートの符号化(alpha の印 + G-Buffer2 b/a)
+import ZnShaders.Shading.GBufferEmissive; // G-Buffer3(エミッシブ + マテリアル AO)と Unlit の印
 import ZnShaders.Shading.SpecularAa; // 幾何スペキュラ AA(未解像の法線分散 → 粗さ)
 import ZnShaders.Scene.MeshVertex; // 頂点フォーマットの単一デコード(全経路共有)
 import ZnShaders.Scene.MeshletGpuScene;
@@ -69,9 +70,9 @@ cbuffer VisBufferResolveConstants : register(b2)
     uint gGBufferBaseColorUav;   // RWTexture2D<float4>(GBufferOut.baseColor)
     uint gGBufferNormalUav;      // RWTexture2D<float2>(GBufferOut.normal)
     uint gGBufferRmUav;          // RWTexture2D<float4>(GBufferOut.rm)
+    uint gGBufferEmissiveUav;    // RWTexture2D<float4>(GBufferOut.emissive = G-Buffer3。GBufferEmissiveAoUnlit.md)
     // cbuffer の総サイズは 16B の倍数に保つ(生成ミラーの sizeof と Slang レイアウトの
     // static_assert が一致しなくなる)。
-    float _pad0;
     float _pad1;
     float _pad2;
 };
@@ -234,10 +235,13 @@ GBufferOut VisBufferResolveEvaluate<M : IMaterial>(float2 pixelCenter, uint payl
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut output;
-    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量 / 192/255 = クリアコート)。
+    // alpha = シェーディングモデル(1.0 = 既定 / <0.5 = サブサーフェス+厚み / [0.5,0.75] = 植生+透過量 / 192/255 = クリアコート /
+    // 224/255 = Unlit)。ラスタ経路の MeshMaterialPixelStage と同一。
     const float2 clearCoat = material.evalClearCoat(ctx, params);
+    const bool unlit = material.isUnlit();
     output.baseColor = float4(surface.baseColor, EncodeShadingModelGBufferAlpha(
-        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params), clearCoat.x));
+        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params), clearCoat.x, unlit));
+    output.emissive = EncodeGBufferEmissive(surface.emissive, material.evalAmbientOcclusion(ctx, params), unlit);
     output.normal = OctEncode(normalize(surface.normalWS));
     // 幾何スペキュラ AA(ラスタ経路の MeshMaterialPixelStage と同一の量・同一の式)。
     // b/a = クリアコートの量/粗さ(非コートは 0/0)。コートの粗さにも同じ AA(ラスタ経路の MeshMaterialPixelStage と同一)。
@@ -281,8 +285,10 @@ public void VisBufferResolveComputeStage<M : IMaterial>(uint groupIndex, uint la
         RWTexture2D<float4> baseColor = (DescriptorHandle<RWTexture2D<float4>>)gGBufferBaseColorUav;
         RWTexture2D<float2> normal = (DescriptorHandle<RWTexture2D<float2>>)gGBufferNormalUav;
         RWTexture2D<float4> rm = (DescriptorHandle<RWTexture2D<float4>>)gGBufferRmUav;
+        RWTexture2D<float4> emissive = (DescriptorHandle<RWTexture2D<float4>>)gGBufferEmissiveUav;
         baseColor[pixel] = output.baseColor;
         normal[pixel] = output.normal;
         rm[pixel] = output.rm;
+        emissive[pixel] = output.emissive;
     }
 }

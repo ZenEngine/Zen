@@ -22,6 +22,8 @@ public struct LightingPassConstants
     public uint rmIndex;                     // G-Buffer2 SRV(RGBA8 roughness/metallic/clearCoat/clearCoatRoughness)
     public uint depthIndex;                  // 深度 SRV(R32_Float, reverse-Z)
     public uint ssaoIndex;                   // XeGTAO AO term SRV(R8_Uint、可視率 × 255)
+    public uint gbufferEmissiveIndex;        // G-Buffer3 SRV(RGBA16F: エミッシブ + マテリアル AO)。無効 = エミッシブ 0・AO 1
+                                             // (GBufferEmissiveAoUnlit.md。定数を構築する箇所で必ず設定する = ゼロ初期化は有効 index 0)
 
     // ライト
     public uint directionalLightBufferIndex; // GpuDirectionalLight 配列の SRV(ByteAddressBuffer)

@@ -116,13 +116,24 @@ namespace ZenEditor.Material.Compiler
             MaterialParameterIds.Normalize(graph.Nodes);
             CollectNormalTextures(graph);
 
-            MaterialExpr baseColor = Coerce(LowerInput(graph.Output.BaseColor), MaterialValueType.Float3, graph.Output);
-            MaterialExpr roughness = Coerce(LowerInput(graph.Output.Roughness), MaterialValueType.Float1, graph.Output);
-            MaterialExpr metallic = Coerce(LowerInput(graph.Output.Metallic), MaterialValueType.Float1, graph.Output);
+            // Unlit はライティング入力(Base Color・Roughness・Metallic・Normal)と Alpha を使わない = lower しない(配線は保存したまま
+            // 生成ソースから外す。無効表示のピンに繋がった壊れたノードで cook が落ちないように。GBufferEmissiveAoUnlit.md §2.5)。
+            bool unlit = graph.Output.IsUnlitActive;
+            MaterialExpr baseColor = unlit
+                ? Coerce(new ConstantExpr(0f), MaterialValueType.Float3, graph.Output)
+                : Coerce(LowerInput(graph.Output.BaseColor), MaterialValueType.Float3, graph.Output);
+            MaterialExpr roughness = unlit
+                ? new ConstantExpr(1f)
+                : Coerce(LowerInput(graph.Output.Roughness), MaterialValueType.Float1, graph.Output);
+            MaterialExpr metallic = unlit
+                ? new ConstantExpr(0f)
+                : Coerce(LowerInput(graph.Output.Metallic), MaterialValueType.Float1, graph.Output);
             MaterialExpr emissive = Coerce(LowerInput(graph.Output.Emissive), MaterialValueType.Float3, graph.Output);
-            MaterialExpr alpha = Coerce(LowerInput(graph.Output.Alpha), MaterialValueType.Float1, graph.Output);
+            MaterialExpr alpha = unlit
+                ? new ConstantExpr(1f)
+                : Coerce(LowerInput(graph.Output.Alpha), MaterialValueType.Float1, graph.Output);
             // Normal は「接続時のみ」摂動を出す(未接続は頂点法線のまま。ピン既定値 0 を法線にしない)。
-            MaterialExpr? normal = LowerConnectedInput(graph.Output.Normal);
+            MaterialExpr? normal = unlit ? null : LowerConnectedInput(graph.Output.Normal);
             if (normal != null)
             {
                 normal = Coerce(normal, MaterialValueType.Float3, graph.Output);
@@ -199,10 +210,19 @@ namespace ZenEditor.Material.Compiler
                 clearCoatRoughness = Coerce(LowerInput(graph.Output.ClearCoatRoughness), MaterialValueType.Float1, graph.Output);
             }
 
+            // マテリアル AO: 接続されているか既定値(1)以外のときだけ lower(evalAmbientOcclusion に焼かれる)。それ以外・Unlit・
+            // 半透明/水では触らない(生成ソース従来どおり = SourceHash/PSO 不変)。
+            MaterialExpr? ambientOcclusion = null;
+            if (graph.Output.IsAmbientOcclusionUsable
+                && (graph.ConnectionTo(graph.Output.AmbientOcclusion) != null || graph.Output.AmbientOcclusion.DefaultValue != 1.0f))
+            {
+                ambientOcclusion = Coerce(LowerInput(graph.Output.AmbientOcclusion), MaterialValueType.Float1, graph.Output);
+            }
+
             string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal, opacityMask, clipValue,
                 positionOffset, absorption, refractionStrength, sssStrength, foamColor, foamRoughness,
                 foamMask, specularScale, scatterIntensity, subsurfaceThickness, foliageTranslucency,
-                clearCoat, clearCoatRoughness);
+                clearCoat, clearCoatRoughness, ambientOcclusion, graph.Output.IsUnlitActive);
             // 半透明はモードをソースへ焼き込む: Translucent と Additive の差は forward エントリの
             // alpha 出力だけでグラフ本体には現れないため、これが無いと同一グラフの両モードが
             // SourceHash 衝突を起こし、ランタイム PSO キャッシュ(hash × path)が PS を取り違える。
@@ -219,7 +239,8 @@ namespace ZenEditor.Material.Compiler
                 BlendMode = graph.Output.BlendMode,
                 ShadingModel = graph.Output.IsSubsurfaceActive ? MaterialShadingModel.Subsurface
                     : graph.Output.IsFoliageActive ? MaterialShadingModel.Foliage
-                    : graph.Output.IsClearCoatActive ? MaterialShadingModel.ClearCoat : MaterialShadingModel.Default,
+                    : graph.Output.IsClearCoatActive ? MaterialShadingModel.ClearCoat
+                    : graph.Output.IsUnlitActive ? MaterialShadingModel.Unlit : MaterialShadingModel.Default,
                 UsesVertexStage = positionOffset != null,
                 TwoSided = graph.Output.TwoSided && graph.Output.BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked,
                 MaterialTypeName = "GeneratedMaterial",
@@ -363,7 +384,9 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr? subsurfaceThicknessRoot = null,
             MaterialExpr? foliageTranslucencyRoot = null,
             MaterialExpr? clearCoatRoot = null,
-            MaterialExpr? clearCoatRoughnessRoot = null)
+            MaterialExpr? clearCoatRoughnessRoot = null,
+            MaterialExpr? ambientOcclusionRoot = null,
+            bool unlit = false)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -509,6 +532,26 @@ namespace ZenEditor.Material.Compiler
                 }
                 clearCoatBody = _body.ToString();
                 clearCoatLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
+                _body = new StringBuilder();
+                _symbols.Clear();
+                _bodyLineToNode.Clear();
+                _bodyLines = 0;
+            }
+
+            // ---- マテリアル AO: evalAmbientOcclusion の本体を独立スコープで先に出す(Clear Coat と同じ流儀)。 ----
+            string? aoBody = null;
+            Dictionary<int, MaterialNode> aoLineToNode = new();
+            if (ambientOcclusionRoot != null)
+            {
+                string ao = EmitExpr(ambientOcclusionRoot);
+                _body.AppendLine($"    return saturate({ao});  // マテリアル AO(1 = 遮蔽なし)");
+                _bodyLines++;
+                if (ambientOcclusionRoot.Source != null)
+                {
+                    _bodyLineToNode[_bodyLines] = ambientOcclusionRoot.Source;
+                }
+                aoBody = _body.ToString();
+                aoLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
                 _body = new StringBuilder();
                 _symbols.Clear();
                 _bodyLineToNode.Clear();
@@ -708,6 +751,26 @@ namespace ZenEditor.Material.Compiler
                 sb.Append(clearCoatBody);
                 sb.AppendLine("    }");
             }
+            int aoStartLines = 0;
+            if (aoBody != null)
+            {
+                sb.AppendLine();
+                // マテリアル AO(IMaterial の既定実装 = 1(遮蔽なし)のオーバーライド。`override` 必須)。
+                sb.AppendLine("    public override float evalAmbientOcclusion(SurfaceContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                aoStartLines = CountNewlines(sb); // 本体直前までの行数
+                sb.Append(aoBody);
+                sb.AppendLine("    }");
+            }
+            if (unlit)
+            {
+                sb.AppendLine();
+                // Unlit(IMaterial の既定実装 = false のオーバーライド。色は evalSurface の emissive)。
+                sb.AppendLine("    public override bool isUnlit()");
+                sb.AppendLine("    {");
+                sb.AppendLine("        return true;");
+                sb.AppendLine("    }");
+            }
             sb.AppendLine("}");
 
             // body 相対行 → 絶対行へ(診断のノード逆引き用)。
@@ -738,6 +801,10 @@ namespace ZenEditor.Material.Compiler
             foreach (KeyValuePair<int, MaterialNode> kv in clearCoatLineToNode)
             {
                 _lineToNode[clearCoatStartLines + kv.Key] = kv.Value;
+            }
+            foreach (KeyValuePair<int, MaterialNode> kv in aoLineToNode)
+            {
+                _lineToNode[aoStartLines + kv.Key] = kv.Value;
             }
             return sb.ToString();
         }

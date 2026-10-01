@@ -51,6 +51,10 @@ namespace ZenEditor.Material.Model.Nodes
             //      lower は Clear Coat のときだけ = Default の生成ソースはバイト同一(SourceHash/PSO 不変)。 ----
             ClearCoat = AddInput("Clear Coat", MaterialValueType.Float1, 1.0f);
             ClearCoatRoughness = AddInput("Clear Coat Roughness", MaterialValueType.Float1, 0.1f);
+            // ---- マテリアル AO(2026-10-01 追加・末尾)。0..1、既定 1 = 遮蔽なし。G-Buffer3 a に書かれ、ライティングが
+            //      SSAO と min で合成して環境光にだけ掛ける(GBufferEmissiveAoUnlit.md)。接続時か既定値以外のときだけ
+            //      evalAmbientOcclusion が生成される(未使用の生成ソースは従来とバイト同一 = SourceHash/PSO 不変)。 ----
+            AmbientOcclusion = AddInput("Ambient Occlusion", MaterialValueType.Float1, 1.0f);
         }
 
         public override string Title => "Material Output";
@@ -75,6 +79,7 @@ namespace ZenEditor.Material.Model.Nodes
         public NodePin FoliageTranslucency { get; }
         public NodePin ClearCoat { get; }
         public NodePin ClearCoatRoughness { get; }
+        public NodePin AmbientOcclusion { get; }
 
         private MaterialBlendMode _blendMode = MaterialBlendMode.Opaque;
         private MaterialShadingModel _shadingModel = MaterialShadingModel.Default;
@@ -119,6 +124,16 @@ namespace ZenEditor.Material.Model.Nodes
         public bool IsClearCoatActive =>
             ShadingModel == MaterialShadingModel.ClearCoat
             && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
+
+        /// <summary>Unlit が実際に効く組み合わせか(Unlit かつ G-Buffer に描くモード)。</summary>
+        public bool IsUnlitActive =>
+            ShadingModel == MaterialShadingModel.Unlit
+            && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
+
+        /// <summary>マテリアル AO が消費される組み合わせか(G-Buffer に描く・Unlit 以外)。</summary>
+        public bool IsAmbientOcclusionUsable =>
+            BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked
+            && ShadingModel != MaterialShadingModel.Unlit;
 
         /// <summary>
         /// 両面描画(Foliage.md M1)。cook は生成ソースを変えず product の flags(bit0)に載せる =
@@ -181,6 +196,15 @@ namespace ZenEditor.Material.Model.Nodes
             if (pin == OpacityMask)
             {
                 return BlendMode == MaterialBlendMode.Masked;
+            }
+            if (pin == AmbientOcclusion)
+            {
+                return IsAmbientOcclusionUsable;
+            }
+            if (IsUnlitActive)
+            {
+                // Unlit: 色は Emissive ピンだけ(Base Color 等のライティング入力は使わない)。WPO は有効。
+                return pin == Emissive || pin == PositionOffset;
             }
             if (BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive)
             {

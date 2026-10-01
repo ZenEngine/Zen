@@ -35,8 +35,7 @@
                                                               "camera.set 0 1.0998 5.3678 0 0 60"
                                                           ],
                                                 "knownGaps":  [
-                                                                  "material \u0027MatBed\u0027: occlusionTexture: AO テクスチャは未対応(段 3)",
-                                                                  "material \u0027MatBlend\u0027: alphaMode BLEND: 半透明は Unlit 限定(ライティング無し。段 3)"
+                                                                  "material \u0027MatBlend\u0027: alphaMode BLEND: 半透明は拡散照明のみ(鏡面・映り込み無し。段 3)"
                                                               ]
                                             },
                      "AlphaBlendModeTest_legacy":  {
@@ -64,7 +63,7 @@
                                                            "camera.set 0.0876 0.5378 2.6029 0 0 60"
                                                        ],
                                              "knownGaps":  [
-                                                               "material \u0027M_BoomBox\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)"
+                                                               "material \u0027M_BoomBox\u0027: テクスチャ BoomBoxWithAxes_normal.png の取り込みに失敗"
                                                            ]
                                          },
                      "BoomBoxWithAxes_legacy":  {
@@ -150,7 +149,6 @@
                                                    ],
                                          "knownGaps":  [
                                                            "material \u0027Material\u0027: Emissive: TEXCOORD_1 は未対応 → UV0 で代用(段 3)",
-                                                           "material \u0027Material\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
                                                            "TEXCOORD_1(第 2 UV)は未対応(UV0 だけ取り込んだ)"
                                                        ]
                                      },
@@ -210,7 +208,7 @@
                                                                  "material \u0027material_0\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
                                                                  "material \u0027material_0\u0027: MetallicRoughness: Nearest フィルタは未対応 → Linear(段 3)",
                                                                  "material \u0027material_0\u0027: Normal: Nearest フィルタは未対応 → Linear(段 3)",
-                                                                 "material \u0027material_0\u0027: occlusionTexture: AO テクスチャは未対応(段 3)"
+                                                                 "material \u0027material_0\u0027: Occlusion: Nearest フィルタは未対応 → Linear(段 3)"
                                                              ]
                                            },
                      "NormalTangentTest_legacy":  {
@@ -238,7 +236,7 @@
                                                                    "camera.set -0.0054 -0.0766 2.3181 0 0 60"
                                                                ],
                                                      "knownGaps":  [
-                                                                       "material \u0027Material\u0027: occlusionTexture: AO テクスチャは未対応(段 3)"
+
                                                                    ]
                                                  },
                      "NormalTangentMirrorTest_legacy":  {
@@ -322,9 +320,7 @@
                                                                           "camera.set 0 0.5 5.9796 0 0 60"
                                                                       ],
                                                             "knownGaps":  [
-                                                                              "material \u0027material_0\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
-                                                                              "material \u0027material_1\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
-                                                                              "material \u0027material_2\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)"
+
                                                                           ]
                                                         },
                      "TextureLinearInterpolationTest_legacy":  {
@@ -422,10 +418,9 @@
                                                          "camera.set -2.1289 0.3023 14.1012 0 0 60"
                                                      ],
                                            "knownGaps":  [
-                                                             "material \u0027Partial_Coating\u0027: alphaMode BLEND: 半透明は Unlit 限定(ライティング無し。段 3)",
+                                                             "material \u0027Partial_Coating\u0027: alphaMode BLEND: 半透明は拡散照明のみ(鏡面・映り込み無し。段 3)",
                                                              "material \u0027CoatNorm_Coated\u0027: KHR_materials_clearcoat.clearcoatNormalTexture(クリアコート専用の法線)は未対応",
-                                                             "material \u0027SharedNorm_Coated\u0027: KHR_materials_clearcoat.clearcoatNormalTexture(クリアコート専用の法線)は未対応",
-                                                             "material \u0027LabelMaterial\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)"
+                                                             "material \u0027SharedNorm_Coated\u0027: KHR_materials_clearcoat.clearcoatNormalTexture(クリアコート専用の法線)は未対応"
                                                          ]
                                        },
                      "ClearCoatTest_legacy":  {
@@ -453,11 +448,7 @@
                                                                 "camera.set -0.0007 -0.9958 11.9686 0 0 60"
                                                             ],
                                                   "knownGaps":  [
-                                                                    "material \u0027Emit4\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
-                                                                    "material \u0027Emit2\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
-                                                                    "material \u0027Emit1\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
-                                                                    "material \u0027Emit8\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
-                                                                    "material \u0027Emit16\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)"
+
                                                                 ]
                                               },
                      "EmissiveStrengthTest_legacy":  {
@@ -541,8 +532,7 @@
                                                      "camera.set 0 0 3.4649 0 0 60"
                                                  ],
                                        "knownGaps":  [
-                                                         "material \u0027Orange\u0027: KHR_materials_unlit: Unlit のシェーディングは未対応(段 3)",
-                                                         "material \u0027Blue\u0027: KHR_materials_unlit: Unlit のシェーディングは未対応(段 3)"
+
                                                      ]
                                    },
                      "UnlitTest_legacy":  {

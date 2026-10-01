@@ -106,6 +106,7 @@ namespace zen
 			inputs.albedo = gbuffer.baseColor;
 			inputs.normal = gbuffer.normal;
 			inputs.rm = gbuffer.rm;
+			inputs.emissive = gbuffer.emissive; // G-Buffer3(Emissive / MaterialAo モード)
 			inputs.depth = sceneDepth;
 			inputs.ssao = ssaoTerm;
 			inputs.sceneColorHdr = sceneColor;

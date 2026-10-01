@@ -46,6 +46,9 @@ static const uint kDebugViewTexelDensity = 31;     // テクセル密度(1px あ
 static const uint kDebugViewShaderComplexity = 32; // マテリアル PS のコスト熱図(cook 済み DXIL 長)
 static const uint kDebugViewTerrainWorldData = 33;  // 地形 WorldData 層の熱図オーバーレイ(Lit に重ねる)
 static const uint kDebugViewTextureStreaming = 34;  // テクスチャストリーミング: 要る mip と常駐 mip の比較(要 r.VisBuffer 1)
+// ---- G-Buffer3(GBufferEmissiveAoUnlit.md)----
+static const uint kDebugViewEmissive = 35;   // エミッシブ / Unlit の色(露出のみ・トーンマップ無し)
+static const uint kDebugViewMaterialAo = 36; // マテリアル AO(白 = 遮蔽なし)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -117,7 +120,7 @@ struct DebugViewPassConstants
 
     uint materialParamsIndex;   // TexelDensity: マテリアルパラメータバッファの raw SRV(実寸読み用)
     uint slotTexturesIndex;     // TextureStreaming: スロットごとの先頭テクスチャ SRV(raw 4B/要素。スロットテーブルと同じ index)
-    uint assetPad1;
+    uint emissiveIndex;         // Emissive / MaterialAo: G-Buffer3(RGBA16F)の SRV。無効 = G-Buffer3 なし
     uint assetPad2;
 
     // バケット別マテリアル情報(C++ MeshletScene::PackBucketMaterialInfo。bit0..23 = PS DXIL dword 数 /
@@ -155,6 +158,7 @@ import ZnShaders.PostProcess.ExposureState; // ResolveExposure(Tonemap と同じ
 import ZnShaders.Shading.Subsurface;       // ShadingModel: 肌 SSS の alpha 枡
 import ZnShaders.Shading.Foliage;          // ShadingModel: 植生の alpha 枡
 import ZnShaders.Shading.ClearCoat;        // ShadingModel: クリアコートの alpha 印(量は G-Buffer2 b)
+import ZnShaders.Shading.GBufferEmissive;  // ShadingModel: Unlit の alpha 印 / Emissive・MaterialAo: G-Buffer3
 import ZnShaders.Terrain.WorldData;        // TerrainWorldData: 地形 WorldData 層のサンプラ
 
 // LinearClamp(静的サンプラ s2)。VolumetricFog の froxel(3D)を引くのに使う。
@@ -319,8 +323,8 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         break;
     case kDebugViewUnlit:
     {
-        // G-Buffer に emissive は無い(MeshGBuffer で常に 0)ので Unlit = アルベド。背景は空を残して
-        // 「ライティングだけ抜いた」絵にする(SceneColorHdr と同じ露出・クリップ)。
+        // Unlit = アルベド(エミッシブは足さない。G-Buffer3 は Emissive ビューで見る)。ただし Shading Model = Unlit の画素は
+        // Unlit の色(G-Buffer3 rgb)を出す。背景は空を残して「ライティングだけ抜いた」絵にする(SceneColorHdr と同じ露出・クリップ)。
         const float unlitDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
         if (unlitDepth <= 0.0 && gDebugViewConstants.sceneColorIndex != 0xFFFFFFFF)
         {
@@ -328,7 +332,10 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         }
         else
         {
-            color = LinearToSrgb(SampleFloatTexture(gDebugViewConstants.albedoIndex, pixel).rgb);
+            const float4 albedo = SampleFloatTexture(gDebugViewConstants.albedoIndex, pixel);
+            color = IsUnlitPixel(albedo.a) && gDebugViewConstants.emissiveIndex != 0xFFFFFFFF
+                ? LinearToSrgb(saturate(SampleFloatTexture(gDebugViewConstants.emissiveIndex, pixel).rgb * DebugViewExposure()))
+                : LinearToSrgb(albedo.rgb);
         }
         break;
     }
@@ -636,7 +643,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         // G-Buffer0 alpha の枡(Foliage.slang の符号化)をそのまま色分けする。ライティングの分岐が
         // 「どの画素で」効いているかが一目で分かる(肌の SSS が意図せず全身に載っている等)。
         //   灰 = 既定(alpha = 1.0) / 赤 = 肌 SSS(明度 = 厚み) / 緑 = 植生(明度 = 透過量) /
-        //   青 = クリアコート(明度 = コート量。G-Buffer2 b) / 暗 = 背景
+        //   青 = クリアコート(明度 = コート量。G-Buffer2 b) / 黄 = Unlit / 暗 = 背景
         const float smDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
         if (smDepth <= 0.0)
         {
@@ -657,10 +664,36 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             const float coat = SampleFloatTexture(gDebugViewConstants.rmIndex, pixel).z;
             color = float3(0.20, 0.45, 0.95) * (0.35 + 0.65 * saturate(coat));
         }
+        else if (IsUnlitPixel(alpha))
+        {
+            color = float3(0.95, 0.80, 0.15);
+        }
         else
         {
             color = float3(0.55, 0.55, 0.58); // 既定(不透明 GGX)
         }
+        break;
+    }
+    case kDebugViewEmissive:
+    case kDebugViewMaterialAo:
+    {
+        // G-Buffer3: rgb = エミッシブ(シーンカラーの空間)/ a = マテリアル AO。背景(depth = 0)は暗。
+        // G-Buffer3 が無い経路(emissiveIndex 無効)はマゼンタ。
+        const float emDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        if (gDebugViewConstants.emissiveIndex == 0xFFFFFFFF)
+        {
+            color = float3(1.0, 0.0, 1.0);
+            break;
+        }
+        if (emDepth <= 0.0)
+        {
+            color = float3(0.02, 0.02, 0.03);
+            break;
+        }
+        const float4 emissiveAo = SampleFloatTexture(gDebugViewConstants.emissiveIndex, pixel);
+        color = gDebugViewConstants.mode == kDebugViewEmissive
+            ? LinearToSrgb(saturate(emissiveAo.rgb * DebugViewExposure()))
+            : saturate(emissiveAo.a).xxx;
         break;
     }
     case kDebugViewWorldPosition:

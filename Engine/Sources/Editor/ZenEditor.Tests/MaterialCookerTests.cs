@@ -406,6 +406,114 @@ namespace ZenEditor.Tests
             }
         }
 
+        // ===== マテリアル AO / Unlit(Docs/Design/GBufferEmissiveAoUnlit.md) =====
+
+        [Fact]
+        public void OutputNode_AmbientOcclusionAndUnlit_PinUsability()
+        {
+            var output = new MaterialOutputNode();
+            Assert.True(output.IsInputUsable(output.AmbientOcclusion)); // Opaque・Default
+            output.BlendMode = MaterialBlendMode.Translucent;
+            Assert.False(output.IsInputUsable(output.AmbientOcclusion)); // 半透明は G-Buffer を経由しない
+            output.BlendMode = MaterialBlendMode.Masked;
+            output.ShadingModel = MaterialShadingModel.Unlit;
+            // Unlit: 色は Emissive だけ。ライティング入力と AO は使わない。Masked のマスクと WPO は有効。
+            Assert.True(output.IsInputUsable(output.Emissive));
+            Assert.True(output.IsInputUsable(output.OpacityMask));
+            Assert.True(output.IsInputUsable(output.PositionOffset));
+            Assert.False(output.IsInputUsable(output.BaseColor));
+            Assert.False(output.IsInputUsable(output.Roughness));
+            Assert.False(output.IsInputUsable(output.Normal));
+            Assert.False(output.IsInputUsable(output.AmbientOcclusion));
+        }
+
+        [Fact]
+        public void AmbientOcclusionPin_GeneratedOnlyWhenConnected_DefaultSourceUnchanged()
+        {
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            var defaultSource = compiler.Compile(new MaterialGraph()).Source;
+            Assert.DoesNotContain("evalAmbientOcclusion", defaultSource);
+            Assert.DoesNotContain("isUnlit", defaultSource);
+
+            var graph = new MaterialGraph();
+            var ao = new ConstantNode { Value = 0.25f };
+            graph.Add(ao);
+            graph.Connect(ao.Outputs[0], graph.Output.AmbientOcclusion);
+            var compiled = compiler.Compile(graph);
+            Assert.False(compiled.HasErrors);
+            Assert.Contains("public override float evalAmbientOcclusion(SurfaceContext ctx, GeneratedMaterialParams params)", compiled.Source);
+            Assert.Contains("return saturate(0.25", compiled.Source);
+
+            // 半透明では AO は消費されない = 接続していても生成しない。
+            graph.Output.BlendMode = MaterialBlendMode.Translucent;
+            Assert.DoesNotContain("evalAmbientOcclusion", compiler.Compile(graph).Source);
+        }
+
+        [Fact]
+        public void UnlitGraph_GeneratedSource_OverridesIsUnlitOnlyForGBufferModes()
+        {
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            var graph = new MaterialGraph();
+            graph.Output.ShadingModel = MaterialShadingModel.Unlit;
+            var compiled = compiler.Compile(graph);
+            Assert.False(compiled.HasErrors);
+            Assert.Equal(MaterialShadingModel.Unlit, compiled.ShadingModel);
+            Assert.Contains("public override bool isUnlit()", compiled.Source);
+
+            graph.Output.BlendMode = MaterialBlendMode.Translucent; // 半透明は forward の unlit 経路(印は不要)
+            var translucent = compiler.Compile(graph);
+            Assert.Equal(MaterialShadingModel.Default, translucent.ShadingModel);
+            Assert.DoesNotContain("isUnlit", translucent.Source);
+        }
+
+        [Fact]
+        public void UnlitGraph_DoesNotLowerUnusedLightingInputs()
+        {
+            // Unlit で無効表示になった Base Color に壊れたノード(空コードの Custom)が繋がったままでも、生成ソースから外れて通る。
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            foreach (Func<MaterialOutputNode, NodePin> pin in new Func<MaterialOutputNode, NodePin>[]
+                { o => o.BaseColor, o => o.Roughness, o => o.Metallic, o => o.Normal, o => o.Alpha })
+            {
+                var graph2 = new MaterialGraph();
+                graph2.Output.ShadingModel = MaterialShadingModel.Unlit;
+                var broken = new CustomNode { InputsSpec = "", Code = "" };
+                graph2.Add(broken);
+                graph2.Connect(broken.Outputs[0], pin(graph2.Output));
+                Assert.False(compiler.Compile(graph2).HasErrors, pin(graph2.Output).Name);
+
+                graph2.Output.ShadingModel = MaterialShadingModel.Default; // 前提: 使うモードでは同じノードがエラーになる
+                Assert.True(compiler.Compile(graph2).HasErrors, pin(graph2.Output).Name);
+            }
+        }
+
+        [Fact]
+        public void Cook_UnlitAndAmbientOcclusionGraphs_CompileBothGBufferTemplates()
+        {
+            // evalAmbientOcclusion / isUnlit の override がラスタ(G-Buffer PS)と VisBuffer リゾルブの両テンプレートで
+            // DXIL まで通ること(IMaterial の既定実装とのシグネチャ不一致はソース文字列の検査では拾えない)。
+            var aoGraph = new MaterialGraph();
+            var ao = new ConstantNode { Value = 0.5f };
+            aoGraph.Add(ao);
+            aoGraph.Connect(ao.Outputs[0], aoGraph.Output.AmbientOcclusion);
+            var unlitGraph = new MaterialGraph();
+            unlitGraph.Output.ShadingModel = MaterialShadingModel.Unlit;
+            var color = new Vector3Node { X = 1.0f, Y = 0.5f, Z = 0.25f };
+            unlitGraph.Add(color);
+            unlitGraph.Connect(color.Outputs[0], unlitGraph.Output.Emissive);
+
+            foreach (MaterialGraph graph in new[] { aoGraph, unlitGraph })
+            {
+                ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+                foreach (int chunk in new[] { (int)cooked.PixelShaderChunk, (int)cooked.ResolveShaderChunk })
+                {
+                    byte[] dxil = ReadBulk(header, chunk);
+                    Assert.True(dxil.Length > 64);
+                    Assert.Equal((byte)'D', dxil[0]);
+                    Assert.Equal((byte)'X', dxil[1]);
+                }
+            }
+        }
+
         // ===== Material Parameter Collection(Docs/Design/MaterialParameterCollection.md) =====
 
         [Fact]

@@ -539,7 +539,9 @@ namespace ZenEditor.Core.Assets
                 Emissive: await Resolve(material.EmissiveTexture, TextureCompression.BaseColor),
                 Clearcoat: material.HasClearcoat ? await Resolve(material.ClearcoatTexture, TextureCompression.PackedMask) : default,
                 ClearcoatRoughness: material.HasClearcoat
-                    ? await Resolve(material.ClearcoatRoughnessTexture, TextureCompression.PackedMask) : default);
+                    ? await Resolve(material.ClearcoatRoughnessTexture, TextureCompression.PackedMask) : default,
+                // ORM の 1 枚パックなら metallicRoughness と同じキー(パス#圧縮)= 同じアセット。
+                Occlusion: material.Unlit ? default : await Resolve(material.OcclusionTexture, TextureCompression.PackedMask));
             return GltfMaterialGraph.Build(material, resolved, Gap);
         }
 

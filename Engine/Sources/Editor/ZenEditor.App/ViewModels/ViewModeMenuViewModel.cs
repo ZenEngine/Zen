@@ -164,6 +164,9 @@ namespace ZenEditor.App.ViewModels
                 new ViewModeNode("Normal", 3),    // ViewMode.WorldNormal
                 new ViewModeNode("Roughness", 4),
                 new ViewModeNode("Metallic", 5),
+                // G-Buffer3: エミッシブ / Unlit の色(露出のみ)とマテリアル AO(白 = 遮蔽なし)。
+                new ViewModeNode("Emissive", 40),
+                new ViewModeNode("Material AO", 41),
             }));
             roots.AddRange(InSection("Buffers", new[]
             {

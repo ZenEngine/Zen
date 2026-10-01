@@ -579,7 +579,7 @@ namespace zen
 			u8"25=Luminance(EV false color) 26=NumericCheck(NaN/Inf/負) 27=SSR "
 			u8"28=VolumetricFog 29=SssDiffuse "
 			u8"30=LightingOnly 31=DetailLighting 32=DirectOnly 33=IndirectOnly(ライティング内訳) "
-			u8"34=MaterialID 35=ObjectID 36=TexelDensity 37=ShaderComplexity(要 r.VisBuffer 1) 38=TerrainWorldData 39=TextureStreaming(要 r.VisBuffer 1))。"
+			u8"34=MaterialID 35=ObjectID 36=TexelDensity 37=ShaderComplexity(要 r.VisBuffer 1) 38=TerrainWorldData 39=TextureStreaming(要 r.VisBuffer 1) 40=Emissive 41=MaterialAO)。"
 			u8" viewport.viewmode <mode>",
 			[](Span<const StringView> args)
 			{

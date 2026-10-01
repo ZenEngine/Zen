@@ -375,6 +375,7 @@ namespace zen
 				constants.rmIndex = rhi::InvalidBindlessIndex;
 				constants.depthIndex = rhi::InvalidBindlessIndex;
 				constants.ssaoIndex = rhi::InvalidBindlessIndex;
+				constants.gbufferEmissiveIndex = rhi::InvalidBindlessIndex; // G-Buffer3 を読まないパス(GBufferEmissiveAoUnlit.md)
 				constants.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;
 				// スカイ IBL + ローカル反射プローブ(遅延と同じ配列 / クラスタ割り当て。水の反射階層 = プローブ > スカイ)。
 				constants.skyIrradianceShIndex = skyIrradianceShSrv;

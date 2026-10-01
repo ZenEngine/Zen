@@ -5,6 +5,7 @@
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Shading.Material;
 import ZnShaders.Scene.DefaultMaterial; // 既定マテリアル(両パス共有の単一定義)
+import ZnShaders.Scene.GBufferTestMaterials; // テスト専用(RendererTests)の G-Buffer3 / Unlit 検証材
 
 
 // 既定マテリアル(usesVertexStage=false)の共有 VS。WPO 付き生成マテリアルは cook が
@@ -30,4 +31,17 @@ float4 PsMeshForwardDefault(MeshVsOut input) : SV_Target0
 {
     const float opacity = 0.5;
     return float4(float3(1.0, 0.0, 1.0) * opacity, opacity);
+}
+
+// ---- テスト専用(RendererTests)。G-Buffer3(エミッシブ + マテリアル AO)と Unlit の印のラスタ側の書き込み検証 ----
+[shader("pixel")]
+GBufferOut PsMeshGBufferEmissiveAoTest(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)
+{
+    return MeshMaterialPixelStage<GBufferTestEmissiveAoMaterial>(input, isFrontFace);
+}
+
+[shader("pixel")]
+GBufferOut PsMeshGBufferUnlitTest(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)
+{
+    return MeshMaterialPixelStage<GBufferTestUnlitMaterial>(input, isFrontFace);
 }

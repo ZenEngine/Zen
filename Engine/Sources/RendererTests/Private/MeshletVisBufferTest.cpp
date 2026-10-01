@@ -3241,6 +3241,207 @@ namespace zen::test
 		meshes.ReleaseMesh(handle);
 	}
 
+	/**
+	* G-Buffer3(Docs/Design/GBufferEmissiveAoUnlit.md §3): 両方の書き手(ラスタの G-Buffer PS / VisBuffer リゾルブ CS)が
+	* エミッシブ・マテリアル AO を 4 枚目(RGBA16F)へ、Unlit の印 224 を baseColor.a へ書く。既定マテリアル = 255・エミッシブ 0・AO 1、
+	* Unlit は AO を返しても 1(遮蔽の概念が無い)。テスト材は ZnShaders.Scene.GBufferTestMaterials(パラメータを読まない)。
+	*/
+	TEST_F(MeshletVisBufferTest, GBufferEmissiveAoAndUnlitEncodedByBothWriters)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"GBufferEmissiveQuad");
+		_uploads->Flush();
+
+		// PerspectiveViewCullsAndResolvesGolden と同じ実カメラ(z=0.5 のクアッドが画面中心を覆う)。
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		const Vector3f cameraPos{ 0.0f, 0.0f, -2.0f };
+
+		(void)MakeDefaultBinding(); // _materialShaders を作る
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial),
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"GBufferEmissiveMaterial" }) };
+		GpuMaterial defaultMaterial{};
+		std::memcpy(_device->GetMappedAddress(materialParams), &defaultMaterial, sizeof(defaultMaterial));
+
+		struct Probe
+		{
+			uint8_t baseColorAlpha{ 0 };
+			float emissive[4]{};
+			float backgroundAo{ 0.0f }; // 何も描かれない隅(2,2)の G-Buffer3 a = クリア値(AO 1)
+		};
+		const auto halfToFloat = [](const uint16_t h) -> float
+		{
+			const uint32_t sign{ static_cast<uint32_t>(h & 0x8000u) << 16 };
+			const uint32_t exponent{ static_cast<uint32_t>((h >> 10) & 0x1Fu) };
+			const uint32_t mantissa{ static_cast<uint32_t>(h & 0x3FFu) };
+			// テストの値は正規化数だけ(0 と 2 冪の分数)。0 は符号と 0 のまま。
+			const uint32_t bits{ exponent == 0 ? sign : (sign | ((exponent + 112u) << 23) | (mantissa << 13)) };
+			float value{ 0.0f };
+			std::memcpy(&value, &bits, sizeof(value));
+			return value;
+		};
+		// 画面中心の baseColor.a と G-Buffer3 を読み戻す(row pitch: BGRA8 = 256B / RGBA16F = 512B)。
+		const auto readCenter = [&](RenderGraph& graph, const GBufferOutput& gbuffer) -> Probe
+		{
+			constexpr uint32_t kBasePitch{ 256 };
+			constexpr uint32_t kEmissivePitch{ 512 };
+			const rhi::BufferHandle baseReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * kBasePitch,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"GBufferEmissiveBaseReadback" }) };
+			const rhi::BufferHandle emissiveReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * kEmissivePitch,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"GBufferEmissiveReadback" }) };
+			const RGBufferHandle baseHandle{ graph.ImportBuffer(u8"GBufferEmissiveBaseReadback", baseReadback,
+				rhi::BufferDesc{ .sizeInBytes = 64 * kBasePitch, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			const RGBufferHandle emissiveHandle{ graph.ImportBuffer(u8"GBufferEmissiveReadback", emissiveReadback,
+				rhi::BufferDesc{ .sizeInBytes = 64 * kEmissivePitch, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyPassData
+			{
+				RGTextureSRV baseColor{};
+				RGTextureSRV emissive{};
+			};
+			graph.AddComputePass<CopyPassData>(u8"GBufferEmissiveCopy",
+				[&](ComputePassBuilder& builder, CopyPassData& data)
+				{
+					data.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor), rhi::PipelineAccess::CopySrc);
+					data.emissive = builder.Read(graph.CreateSRV(gbuffer.emissive), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(baseHandle, rhi::PipelineAccess::CopyDst);
+					(void)builder.Write(emissiveHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[baseReadback, emissiveReadback, baseTexture = gbuffer.baseColor, emissiveTexture = gbuffer.emissive](
+					const RenderGraphRegistry& registry, const CopyPassData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(baseReadback, 0, registry.GetTexture(baseTexture), 0, 0);
+					ctx.CopyTextureToBuffer(emissiveReadback, 0, registry.GetTexture(emissiveTexture), 0, 0);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+
+			Probe probe{};
+			const uint8_t* base{ static_cast<const uint8_t*>(_device->GetMappedAddress(baseReadback)) };
+			probe.baseColorAlpha = base[32 * kBasePitch + 32 * 4 + 3];
+			const uint8_t* emissiveRows{ static_cast<const uint8_t*>(_device->GetMappedAddress(emissiveReadback)) };
+			uint16_t halves[4]{};
+			std::memcpy(halves, emissiveRows + 32 * kEmissivePitch + 32 * 8, sizeof(halves));
+			for (uint32_t i = 0; i < 4; ++i)
+			{
+				probe.emissive[i] = halfToFloat(halves[i]);
+			}
+			std::memcpy(halves, emissiveRows + 2 * kEmissivePitch + 2 * 8, sizeof(halves));
+			probe.backgroundAo = halfToFloat(halves[3]);
+			_device->DestroyBuffer(baseReadback);
+			_device->DestroyBuffer(emissiveReadback);
+			return probe;
+		};
+
+		// VisBuffer リゾルブ(compute)。
+		const auto renderResolve = [&](const rhi::PipelineHandle resolvePipeline) -> Probe
+		{
+			MeshMaterialBinding binding{ MakeDefaultBinding() };
+			binding.resolvePipeline = resolvePipeline;
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			MeshletCullViewParams cullView{};
+			BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
+			cullView.cameraPos = cameraPos;
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, cullView) };
+			const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+			const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis, viewProj, cameraPos,
+				MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
+			const Probe probe{ readCenter(graph, gbuffer) };
+			meshes.ReleaseMesh(handle);
+			return probe;
+		};
+
+		// ラスタの G-Buffer PS(レガシー経路。MeshFeature の GBuffer リスト → AddGBufferPass)。
+		const auto renderRaster = [&](const rhi::PipelineHandle pipeline) -> Probe
+		{
+			MeshMaterialBinding binding{ MakeDefaultBinding() };
+			binding.pipeline = pipeline;
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity) };
+			using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
+			PerViewConstants perView{};
+			perView.viewProj = viewProj;
+			perView.invViewProj = viewProj.InverseFast();
+			perView.cameraWorldPos = cameraPos;
+			perView.prevViewProj = viewProj;
+			perView.prevInvViewProj = perView.invViewProj;
+			perView.invViewProjUnjittered = perView.invViewProj;
+			const rhi::TransientAllocation viewConstants{ _device->AllocateTransient(sizeof(PerViewConstants), 256) };
+			std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
+			RenderView view{};
+			view.SetDimensions(64, 64);
+			view.SetViewTransforms(worldToView, viewToClip);
+			view.SetViewConstants(viewConstants.gpuAddress);
+			DrawListMask mask{};
+			mask.Set(DrawListTags::GBuffer);
+			view.SetDrawListMask(mask);
+			meshes.CollectDrawPackets(view);
+			EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::GBuffer), 1u);
+			RenderGraph graph{ *_device, *_pool };
+			const GBufferOutput gbuffer{ AddGBufferPass(graph, 64, 64, view.GetDrawList(DrawListTags::GBuffer)) };
+			const Probe probe{ readCenter(graph, gbuffer) };
+			meshes.ReleaseMesh(handle);
+			return probe;
+		};
+
+		const auto expectProbe = [](const Probe& probe, const uint8_t alpha, const float r, const float g, const float b,
+			const float ao)
+		{
+			EXPECT_EQ(probe.baseColorAlpha, alpha) << "baseColor.a(シェーディングモデルの印)";
+			EXPECT_FLOAT_EQ(probe.emissive[0], r);
+			EXPECT_FLOAT_EQ(probe.emissive[1], g);
+			EXPECT_FLOAT_EQ(probe.emissive[2], b);
+			EXPECT_FLOAT_EQ(probe.emissive[3], ao) << "G-Buffer3 a = マテリアル AO";
+			EXPECT_FLOAT_EQ(probe.backgroundAo, 1.0f) << "G-Buffer3 のクリア値は AO 1(UseColorTarget に明示しないと 0 になる)";
+		};
+		const auto resolvePso = [&](const char* entry)
+		{
+			return _materialShaders->GetOrCreate(std::string{ "gbuffer-emissive-test-cs-" } + entry,
+				_shaders->GetBytecode("Passes.VisBufferResolve", entry), MaterialVertexPath::VisBufferResolve);
+		};
+		const auto rasterPso = [&](const char* entry)
+		{
+			return _materialShaders->GetOrCreate(std::string{ "gbuffer-emissive-test-ps-" } + entry,
+				_shaders->GetBytecode("Passes.MeshGBuffer", entry), MaterialVertexPath::Standard);
+		};
+
+		{
+			SCOPED_TRACE("resolve: default");
+			expectProbe(renderResolve(_materialShaders->DefaultPipeline(MaterialVertexPath::VisBufferResolve)), 255, 0.0f, 0.0f, 0.0f, 1.0f);
+		}
+		{
+			SCOPED_TRACE("resolve: emissive + AO");
+			expectProbe(renderResolve(resolvePso("CsVisBufferResolveEmissiveAoTest")), 255, 0.25f, 0.5f, 2.0f, 0.25f);
+		}
+		{
+			SCOPED_TRACE("resolve: unlit");
+			expectProbe(renderResolve(resolvePso("CsVisBufferResolveUnlitTest")), 224, 0.75f, 0.5f, 0.125f, 1.0f);
+		}
+		// ラスタの既定マテリアルはパラメータを読む(MeshFeature 単体ではマテリアルバッファが無い)ので、テスト材 2 種だけ。
+		{
+			SCOPED_TRACE("raster: emissive + AO");
+			expectProbe(renderRaster(rasterPso("PsMeshGBufferEmissiveAoTest")), 255, 0.25f, 0.5f, 2.0f, 0.25f);
+		}
+		{
+			SCOPED_TRACE("raster: unlit");
+			expectProbe(renderRaster(rasterPso("PsMeshGBufferUnlitTest")), 224, 0.75f, 0.5f, 0.125f, 1.0f);
+		}
+		_device->DestroyBuffer(materialParams);
+	}
+
 	TEST_F(MeshletVisBufferTest, PerspectiveViewCullsAndResolvesGolden)
 	{
 		// 実運用と同じ構成: PerspectiveInfiniteReverseRh + 実カメラ view + BuildMeshletFrustumPlanes +
@@ -3554,6 +3755,7 @@ namespace zen::test
 			gbuffer.baseColor = makeTarget(u8"LegacyTestBaseColor", kGBufferBaseColorFormat);
 			gbuffer.normal = makeTarget(u8"LegacyTestNormal", kGBufferNormalFormat);
 			gbuffer.rm = makeTarget(u8"LegacyTestRm", kGBufferRoughnessMetallicFormat);
+			gbuffer.emissive = makeTarget(u8"LegacyTestEmissive", kGBufferEmissiveFormat); // G-Buffer3(リゾルブが UAV で書く)
 			// 「ラスタ直後の深度」の代わりに、クリア値 0 の深度を写す(クアッドの画素は現在の深度と違う = レガシー扱い)。
 			rhi::TextureDesc depthDesc{};
 			depthDesc.width = 64;
@@ -3582,6 +3784,7 @@ namespace zen::test
 					builder.UseColorTarget(graph.CreateRTV(gbuffer.baseColor), rhi::RenderTargetAction::Clear_Store, sentinel);
 					builder.UseColorTarget(graph.CreateRTV(gbuffer.normal), rhi::RenderTargetAction::Clear_Store, sentinel);
 					builder.UseColorTarget(graph.CreateRTV(gbuffer.rm), rhi::RenderTargetAction::Clear_Store, sentinel);
+					builder.UseColorTarget(graph.CreateRTV(gbuffer.emissive), rhi::RenderTargetAction::Clear_Store, sentinel);
 					builder.UseDepthTarget(graph.CreateDSV(emptyDepth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
 					if (phase2Payload.IsValid())
 					{
@@ -3603,20 +3806,31 @@ namespace zen::test
 			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"LegacyTestReadback", readback,
 				rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
 				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			// G-Buffer3(RGBA16F・row pitch 512B)も読む: リゾルブは baseColor と同じ画素だけを書く(レガシー勝ち・背景は番兵のまま)。
+			const rhi::BufferHandle emissiveReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 512,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"LegacyTestEmissiveReadback" }) };
+			const RGBufferHandle emissiveReadbackHandle{ graph.ImportBuffer(u8"LegacyTestEmissiveReadback", emissiveReadback,
+				rhi::BufferDesc{ .sizeInBytes = 64 * 512, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
 			struct CopyPassData
 			{
 				RGTextureSRV baseColor{};
+				RGTextureSRV emissive{};
 			};
 			graph.AddComputePass<CopyPassData>(u8"LegacyTestCopy",
 				[&](ComputePassBuilder& builder, CopyPassData& data)
 				{
 					data.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor), rhi::PipelineAccess::CopySrc);
+					data.emissive = builder.Read(graph.CreateSRV(gbuffer.emissive), rhi::PipelineAccess::CopySrc);
 					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+					(void)builder.Write(emissiveReadbackHandle, rhi::PipelineAccess::CopyDst);
 				},
-				[readback, texture = gbuffer.baseColor](
+				[readback, emissiveReadback, texture = gbuffer.baseColor, emissiveTexture = gbuffer.emissive](
 					const RenderGraphRegistry& registry, const CopyPassData&, rhi::CommandContext& ctx)
 				{
 					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(texture), 0, 0);
+					ctx.CopyTextureToBuffer(emissiveReadback, 0, registry.GetTexture(emissiveTexture), 0, 0);
 				});
 			graph.Compile();
 			const rhi::SyncPoint syncPoint{ graph.Execute() };
@@ -3640,6 +3854,25 @@ namespace zen::test
 			const uint8_t* corner{ pixels + 2 * 256 + 2 * 4 };
 			EXPECT_EQ(corner[0], 255u) << "背景(payload 0)はリゾルブが触らない(番兵の青のまま)";
 			EXPECT_EQ(corner[2], 0u);
+
+			// G-Buffer3: 番兵 = (0,0,1,1)(half の 1.0 = 0x3C00)/ 既定マテリアルのリゾルブ = (0,0,0,1)。
+			const auto emissiveAt = [&](const uint32_t x, const uint32_t y, uint16_t out[4])
+			{
+				std::memcpy(out, static_cast<const uint8_t*>(_device->GetMappedAddress(emissiveReadback)) + y * 512 + x * 8,
+					sizeof(uint16_t) * 4);
+			};
+			constexpr uint16_t kHalfOne{ 0x3C00 };
+			uint16_t centerEmissive[4]{};
+			emissiveAt(32, 32, centerEmissive);
+			EXPECT_EQ(centerEmissive[0], 0u);
+			EXPECT_EQ(centerEmissive[1], 0u);
+			EXPECT_EQ(centerEmissive[2], withPhase2 ? uint16_t{ 0 } : kHalfOne)
+				<< (withPhase2 ? "相2 の画素はリゾルブが G-Buffer3 も書く(エミッシブ 0)" : "レガシー勝ちの画素の G-Buffer3 は番兵のまま");
+			EXPECT_EQ(centerEmissive[3], kHalfOne) << "a = AO 1(番兵もリゾルブも 1)";
+			uint16_t cornerEmissive[4]{};
+			emissiveAt(2, 2, cornerEmissive);
+			EXPECT_EQ(cornerEmissive[2], kHalfOne) << "背景の G-Buffer3 はリゾルブが触らない(番兵のまま)";
+			_device->DestroyBuffer(emissiveReadback);
 			_device->DestroyBuffer(readback);
 		}
 

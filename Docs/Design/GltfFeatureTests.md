@@ -19,16 +19,16 @@ RenderCheck がこれらのレベルを撮影して描画の回帰を検出す�
 |---|---|---|---|
 | 係数 × テクスチャ(baseColor・metallic・roughness・normal scale) | ほぼ全部 | ○(Multiply ノード) | ×(テクスチャがあると係数を捨てる・normal scale は警告) |
 | alphaMode MASK + cutoff | AlphaBlendMode, TextureLinearInterpolation | ○(Masked・Opacity Mask・Clip) | ×(警告して不透明) |
-| alphaMode BLEND | AlphaBlendMode, ClearCoat | △ 半透明は **Unlit 限定**(TranslucencyPass.md) | × |
+| alphaMode BLEND | AlphaBlendMode, ClearCoat | △ 半透明は **拡散照明のみ**(鏡面・映り込み無し。TranslucencyPass.md) | × |
 | doubleSided | 多数 | ○(TwoSided) | × |
-| emissive(+ KHR_materials_emissive_strength) | BoomBox, MultiUV, TextureLinearInterpolation, EmissiveStrength, ClearCoat | △ **不透明では G-Buffer に置き場が無く捨てられる** | × |
-| occlusion テクスチャ | AlphaBlendMode, NormalTangent(Mirror) | × AO ピン・G-Buffer の枠が無い | × |
+| emissive(+ KHR_materials_emissive_strength) | BoomBox, MultiUV, TextureLinearInterpolation, EmissiveStrength, ClearCoat | ○ G-Buffer3(段 3・GBufferEmissiveAoUnlit.md) | × |
+| occlusion テクスチャ | AlphaBlendMode, NormalTangent(Mirror) | ○ Ambient Occlusion ピン・G-Buffer3 a(段 3) | × |
 | KHR_materials_clearcoat | ClearCoat | ○ ShadingModel=ClearCoat(量・粗さ。**専用法線は未実装** ClearCoat.md) | × |
 | KHR_texture_transform | TextureTransform | ○(UV の算術ノード) | × |
 | サンプラ(wrap / filter) | TextureSettings ほか | △ アドレスは Wrap/Clamp/Mirror だが **U/V 共通**・**Nearest 不可** | × |
 | TEXCOORD_1 | MultiUV | × 頂点に UV1 が無い | ×(警告) |
 | COLOR_0 | VertexColor | × 頂点に色が無い | × |
-| KHR_materials_unlit | Unlit | × Unlit のシェーディングモデルが無い | × |
+| KHR_materials_unlit | Unlit | ○ ShadingModel = Unlit(段 3) | × |
 | 負スケール・鏡映 | NegativeScale, NormalTangentMirror | ○(巻き順反転 PSO・tangent w) | ○ |
 
 ## 3. 段階
@@ -37,7 +37,7 @@ RenderCheck がこれらのレベルを撮影して描画の回帰を検出す�
 |---|---|---|
 | 1 | 取り込み操作(§4)・インポータの拡張(§5 の「インポータだけで済むもの」)・18 レベル・RenderCheck シナリオ(§6) | **この文書で設計** |
 | 2 | 正解画像の仕組み(RenderCheck の `golden` 検査・更新と承認の流れ。RenderCheck.md §8) | 未 |
-| 3〜 | エンジン機能(各段で設計 → Codex レビュー → 実装): 不透明のエミッシブ → AO → Unlit → サンプラ(U/V 別・Nearest)→ Lit な半透明 → 頂点カラー / UV1(頂点フォーマット改版・全再 cook) | 未 |
+| 3〜 | エンジン機能(各段で設計 → Codex レビュー → 実装): 不透明のエミッシブ → AO → Unlit → サンプラ(U/V 別・Nearest)→ Lit な半透明 → 頂点カラー / UV1(頂点フォーマット改版・全再 cook) | エミッシブ・AO・Unlit 済(§6.5)。以降は未 |
 
 エンジン機能が入るまでのモデルも、レベルとシナリオは段 1 で作る。差は §6.3 の「既知の差」に明記し、機能が入ったら外す。
 
@@ -113,7 +113,12 @@ glTF のサンプルは別モデルでも、同じモデル内の別ディレク
 - Normal(scale ≠ 1 のとき Custom ノード): `t = tex.xy*2-1; z = sqrt(saturate(1-dot(t,t))); n = normalize(float3(t*scale, z));`
   Normal ピンへは `float3(n.xy*0.5+0.5, 1)`(Normal ピンは XY を復号して Z を再構成する = 正規化済みの n.xy を渡せば z = n.z が戻る)。
   scale = 1 はノードを挟まない。scale = 0 は平らな法線。
-- Emissive = 係数 × 強さ × テクスチャ RGB(sRGB)→ Emissive ピン(不透明では段 3 まで捨てられる = 既知の差)。
+- Emissive = 係数 × 強さ × テクスチャ RGB(sRGB)× **発光単位**(`GltfMaterialGraph.EmissiveUnit`)→ Emissive ピン。
+  発光単位: glTF の 1.0 = ステージの太陽(100,000 lx)が真上から照らす白い拡散面の輝度(100,000/π ≈ 31,831 cd/m²)= エンジンのエミッシブ約 0.477。
+  エンジンの 1.0(≈ 66,700 cd/m²)を直接使うと、Unlit の色が日なたの白より明るく白飛びする。
+- Occlusion = `1 + strength · (tex.R − 1)` → Ambient Occlusion ピン(Opaque / Masked。strength 0 は繋がない)。
+- KHR_materials_unlit: 色 = baseColor × 発光単位 → Emissive ピン。Opaque / Masked は ShadingModel = Unlit(ライティング入力は使わない)。
+  BLEND は Base Color = 黒(forward の `baseColor × 拡散照明` を消す)。
 - ClearCoat: ShadingModel = ClearCoat、Clear Coat = clearcoat × tex.R、Clear Coat Roughness = clearcoatRoughness × tex.G
   (ピン既定値 1 / 0.1 に任せない)。専用法線は未対応(既知の差。ClearCoat.md)。
 - BlendMode(MASK → Masked、BLEND → Translucent)/ TwoSided / OpacityMaskClipValue を設定。
@@ -172,6 +177,12 @@ RenderCheck のシナリオ形式を **version 2** に上げる(ランナーは 
 - 既知の違い(不具合ではない): NegativeScaleTest の「back」列のチェックが暗い = カリングで消えた板が影を落としている
   (影の描画は片面の布などの影を落とすため両面。設計上の選択)。
 - 露出: `r.AutoExposure.Compensation=2`(標準の環境の太陽 100000 lux・自動露出なしで見やすい明るさ)。
+
+## 6.5 段 3: エミッシブ・AO・Unlit の結果(2026-10-01)
+- エンジン: Docs/Design/GBufferEmissiveAoUnlit.md(G-Buffer3 = RGBA16F・Unlit = baseColor.a 224・AO は SSAO と min)。
+- 既知の差から「不透明のエミッシブ」「occlusionTexture」「KHR_materials_unlit」が消えた。BLEND の差は文言を実態(拡散照明のみ)へ。
+- `gltf-feature-tests` は全 36 検査 PASS(メッシュレット経路とレガシー描画の差は EmissiveStrength 0.000%・UnlitTest 0.000%)。
+- 撮影は `Saved/GltfFeatureTests/01_emissive_ao_unlit/`(段 1 は `00_before/`)。
 
 ## 7. 採らないもの
 - Khronos のサンプルビューアの画像(各モデルの `screenshot/`)を合否にすること: 環境光・トーンマップ・露出が違う(RenderCheck.md §7)。
