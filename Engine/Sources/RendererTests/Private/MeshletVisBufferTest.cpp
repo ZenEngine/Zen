@@ -13,6 +13,7 @@
 #include "Debug/DebugViewPass.h"
 #include "Post/VelocityPass.h"
 #include "Shadow/ShadowCascadeFit.h"
+#include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/DrawPacket.h>
@@ -1465,7 +1466,238 @@ namespace zen::test
 	}
 
 	/**
-	* シャドウ meshlet 化の一気通貫: **ortho ライトビュー(標準 Z)のカリング(orthoLod=テクセル基準 LOD・
+	* **静止カメラで数フレーム回しても、オクルージョンは絵(深度)を変えない**(粗い mip の保守化 = MinHzbTexels を
+	* 最小の 1 にして)。単相は前フレームの Hi-Z だけで判定するので、判定が 1 度でも過剰に落とすと、落ちたものが
+	* 深度に書かれず次フレームの Hi-Z からも欠け、そのまま消え続ける(フィードバック)。2 冪でない横長の解像度
+	* (Hi-Z の端の列・行の扱いが効く)で、単相・二相とも**全フレーム**の深度がオクルージョン OFF とバイト一致する
+	* ことを主張する(途中で消えて後で復活する不具合も落とす)。次フレームへ渡す Hi-Z は本番(GBufferNode)と同じ:
+	* 単相 = 最終深度、二相 = 相1 の深度から作った hzb1(相2 の復活分は次フレームの遮蔽物に入らない)。
+	* 単相で実際に隠れたインスタンスが落ちていること(空振りでないこと)も確かめる。
+	* 検出力: IsOccludedByHzb の走査で範囲の最後の行・列を読まない変異で落ちる(2026-10-01 確認)。
+	*/
+	TEST_F(MeshletVisBufferTest, StaticCameraOcclusionConvergesToNoOcclusionAtFinestThreshold)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"OcclusionConvergeQuad");
+		_uploads->Flush();
+
+		constexpr uint32_t kWidth{ 320 };  // 2 冪でない(Hi-Z は 256×128 へ切り上げ半分)。行 1280 B = 256 B の倍数
+		constexpr uint32_t kHeight{ 136 };
+		constexpr uint32_t kFrames{ 4 };
+		const float aspect{ static_cast<float>(kWidth) / static_cast<float>(kHeight) };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f, aspect, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		// 中央のオクルーダ(world z=0.5)・その後ろに完全に隠れる小クアッド・画面の端(一部は画面外へはみ出す)と
+		// オクルーダの縁をまたぐ見えるクアッド(world z=4.5)。
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		const auto add = [&](const float x, const float y, const float z, const float sx, const float sy)
+		{
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ sx, sy, 1.0f }, Quaternion::Identity, Vector3f{ x, y, z })));
+		};
+		// オクルーダは画面の約 74%×69%(world z=0.5 の可視範囲は ±3.39×±1.44)。奥(z=4.5)へ投影すると ±6.5×±2.6 を隠す。
+		add(0.0f, 0.0f, 0.0f, 5.0f, 2.0f);
+		uint32_t hiddenCount{ 0 };
+		for (int32_t ix = -2; ix <= 2; ++ix)
+		{
+			for (int32_t iy = -1; iy <= 1; ++iy)
+			{
+				add(static_cast<float>(ix) * 1.2f, static_cast<float>(iy) * 0.8f, 4.0f, 0.5f, 0.5f);
+				++hiddenCount;
+			}
+		}
+		// 奥の可視範囲は ±8.8×±3.75。左右の帯(一部は画面外へはみ出す)・上下の帯・オクルーダの縁をまたぐもの。
+		for (const float x : { -8.6f, -7.5f, 7.5f, 8.6f })
+		{
+			for (const float y : { -3.3f, 0.0f, 3.3f })
+			{
+				add(x, y, 4.0f, 0.8f, 0.8f);
+			}
+		}
+		for (const float x : { -4.0f, 0.0f, 4.0f })
+		{
+			add(x, -3.3f, 4.0f, 0.8f, 0.8f);
+			add(x, 3.3f, 4.0f, 0.8f, 0.8f);
+		}
+		add(-6.5f, 0.0f, 4.0f, 1.0f, 1.0f);
+		add(6.5f, 0.0f, 4.0f, 1.0f, 1.0f);
+		add(0.0f, 2.6f, 4.0f, 1.0f, 1.0f);
+		add(0.0f, -2.6f, 4.0f, 1.0f, 1.0f);
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+		const uint32_t instanceCount{ static_cast<uint32_t>(handles.size()) };
+
+		const auto makeView = [&](RGTextureHandle hzb, uint16_t levels)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * static_cast<float>(kHeight) * m[5];
+			v.lodPixelThreshold = 0.0f;
+			v.prevViewProj = viewProj; // 静止
+			if (hzb.IsValid())
+			{
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(kWidth);
+				v.hzbHeight = HzbPass::HalfDimension(kHeight);
+				v.hzbMipCount = levels;
+				v.occlusionEnabled = true;
+				v.occlusionMinHzbTexels = 1; // 粗い mip の保守化なし(最も積極的)
+			}
+			return v;
+		};
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass raster{ *_device, *_shaders, *_psoCache };
+		std::vector<std::unique_ptr<HzbPass>> hzbPasses{};
+		const auto buildHzb = [&](RenderGraph& graph, RGTextureHandle depth)
+		{
+			hzbPasses.push_back(std::make_unique<HzbPass>(*_device, *_shaders, *_psoCache));
+			return hzbPasses.back()->AddPass(graph, depth, kWidth, kHeight);
+		};
+		RenderGraph graph{ *_device, *_pool };
+
+		// リファレンス: オクルージョン OFF。
+		const MeshletCullOutputs refCull{ cull.AddPasses(graph, scene, makeView(RGTextureHandle{}, 0)) };
+		const VisBufferOutput refVis{ raster.AddPass(graph, kWidth, kHeight, scene, refCull, viewProj) };
+
+		// 単相: フレーム 0 は Hi-Z 無し(起動直後)、以後は前フレームの最終深度の Hi-Z で判定する。
+		std::vector<RGTextureHandle> frameDepths{}; // [単相 0..kFrames) [二相 0..kFrames)
+		MeshletCullOutputs singleCull{};
+		{
+			HzbResult prevHzb{};
+			for (uint32_t frame = 0; frame < kFrames; ++frame)
+			{
+				singleCull = cull.AddPasses(graph, scene, makeView(prevHzb.texture, prevHzb.mipLevels));
+				const VisBufferOutput vis{ raster.AddPass(graph, kWidth, kHeight, scene, singleCull, viewProj) };
+				prevHzb = buildHzb(graph, vis.depth);
+				frameDepths.push_back(vis.depth);
+			}
+		}
+
+		// 二相: 相1(前フレームの Hi-Z)→ hzb1 → 相2(復活 + 追記)。次フレームへは hzb1 を渡す(本番と同じ)。
+		{
+			HzbResult prevHzb{};
+			for (uint32_t frame = 0; frame < kFrames; ++frame)
+			{
+				VisBufferOutput vis{};
+				if (!prevHzb.texture.IsValid())
+				{
+					const MeshletCullOutputs c{ cull.AddPasses(graph, scene, makeView(RGTextureHandle{}, 0)) };
+					vis = raster.AddPass(graph, kWidth, kHeight, scene, c, viewProj);
+					prevHzb = buildHzb(graph, vis.depth);
+				}
+				else
+				{
+					MeshletCullViewParams phase1View{ makeView(prevHzb.texture, prevHzb.mipLevels) };
+					phase1View.twoPhaseDeferred = true;
+					const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, phase1View) };
+					vis = raster.AddPass(graph, kWidth, kHeight, scene, cull1, viewProj);
+					const HzbResult hzb1{ buildHzb(graph, vis.depth) };
+					const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(
+						graph, scene, cull1, makeView(hzb1.texture, hzb1.mipLevels)) };
+					ASSERT_TRUE(deferredOut.meshDispatchArgs.IsValid());
+					(void)raster.AddAppendPass(graph, scene, cull1.visibleList, deferredOut.meshDispatchArgs,
+						cull1.counters, capacity, vis, viewProj);
+					prevHzb = hzb1;
+				}
+				frameDepths.push_back(vis.depth);
+			}
+		}
+
+		constexpr uint64_t kDepthBytes{ static_cast<uint64_t>(kWidth) * 4 * kHeight };
+		const uint64_t depthCount{ 1 + frameDepths.size() };
+		const uint64_t readbackBytes{ kDepthBytes * depthCount + 16 };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"OcclusionConvergeReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"OcclusionConvergeReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = readbackBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		// Execute のキャプチャは破棄が自明な型だけ = 固定長配列で渡す。
+		std::array<RGTextureHandle, 1 + 2 * kFrames> copyDepths{};
+		ASSERT_EQ(frameDepths.size() + 1, copyDepths.size());
+		copyDepths[0] = refVis.depth;
+		std::copy(frameDepths.begin(), frameDepths.end(), copyDepths.begin() + 1);
+		struct CopyData
+		{
+			RGBufferReadAccess counters{};
+		};
+		graph.AddComputePass<CopyData>(u8"OcclusionConvergeCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				for (const RGTextureHandle depth : copyDepths)
+				{
+					(void)builder.Read(graph.CreateSRV(depth), rhi::PipelineAccess::CopySrc);
+				}
+				data.counters = builder.Read(singleCull.counters, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, copyDepths](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+			{
+				for (size_t i = 0; i < copyDepths.size(); ++i)
+				{
+					ctx.CopyTextureToBuffer(readback, kDepthBytes * i, registry.GetTexture(copyDepths[i]), 0, 0);
+				}
+				ctx.CopyBuffer(readback, kDepthBytes * copyDepths.size(), registry.GetBuffer(data.counters), 0, 16);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		const auto* refDepth{ reinterpret_cast<const float*>(bytes) };
+		uint32_t nonFar{ 0 };
+		for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+		{
+			if (refDepth[i] != 0.0f) { ++nonFar; }
+		}
+		EXPECT_GT(nonFar, kWidth * kHeight / 8) << "リファレンス深度に幾何が無い(テストシーンが不成立 = 空振り)";
+
+		const auto* counters{ reinterpret_cast<const uint32_t*>(bytes + kDepthBytes * depthCount) };
+		EXPECT_LE(counters[0] + hiddenCount, instanceCount)
+			<< "単相の最終フレームで隠れたインスタンスが落ちていない(オクルージョンが効いていない = 空振り)。可視 "
+			<< counters[0] << " / 全 " << instanceCount;
+		EXPECT_GT(counters[0], 0u);
+
+		const auto countDiff = [&](const uint8_t* depth)
+		{
+			const auto* a{ reinterpret_cast<const float*>(depth) };
+			uint32_t diff{ 0 };
+			for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+			{
+				if (a[i] != refDepth[i]) { ++diff; }
+			}
+			return diff;
+		};
+		for (uint32_t frame = 0; frame < kFrames; ++frame)
+		{
+			EXPECT_EQ(countDiff(bytes + kDepthBytes * (1 + frame)), 0u)
+				<< "単相 フレーム " << frame << " の深度がオクルージョン OFF と不一致(過剰カリング)";
+			EXPECT_EQ(countDiff(bytes + kDepthBytes * (1 + kFrames + frame)), 0u)
+				<< "二相 フレーム " << frame << " の深度がオクルージョン OFF と不一致(過剰カリング)";
+		}
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* シャドウ meshlet 化の一気通貫:**ortho ライトビュー(標準 Z)のカリング(orthoLod=テクセル基準 LOD・
 	* コーン無効)→ depth-only メッシュシェーダラスタ**が期待深度を書くことを実 GPU で主張する。
 	* ライト = (0,0,-5) から +Z を見る平行光。クアッド(world z=0.5)までの前方距離 5.5 / far 10 = 深度 0.55。
 	* BuildMeshletFrustumPlanesStandardZ(標準 Z 抽出)が壊れると 1 画素も描かれず落ちる(符号の回帰網)。

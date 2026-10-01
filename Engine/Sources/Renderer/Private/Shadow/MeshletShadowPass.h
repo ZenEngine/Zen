@@ -43,7 +43,7 @@ namespace zen
 		// 相1深度から今フレーム HZB を作って相2で復活 → 追記描画(render-once。メインビューと同型)。
 		// 出典: REAC 2025 Capcom p51-66(シャドウの二相オクルーダ=前フレームシャドウ持ち越し)。
 		bool occlusionEnabled{ false };
-		uint32_t occlusionMinHzbTexels{ 32 }; // r.VisBuffer.Occlusion.MinHzbTexels と同値(粗 mip 保守化)
+		uint32_t occlusionMinHzbTexels{ 32 }; // r.Shadow.Meshlet.Occlusion.MinHzbTexels(粗 mip 保守化)
 		// シーン深度再投影オクルージョン(r.Shadow.Meshlet.Occlusion 2。CSM カスケードのみ):
 		// 今フレームのシーン深度をカスケード空間へ散布した「受光面 HZB」でカリングする。シャドウマップの
 		// SPD(2048²×4)が不要 = 二相 HZB 生成の固定費なし・単相で完結(履歴/前フレーム行列も不要)。

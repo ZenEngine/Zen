@@ -42,6 +42,7 @@ namespace zen
 	extern CVarInt GCVarVisBufferOcclusionDebug;
 	extern CVarInt GCVarVisBufferOcclusionTwoPhase;
 	extern CVarInt GCVarVisBufferOcclusionMinTexels;
+	extern CVarInt GCVarShadowMeshletOcclusionMinTexels;
 	extern CVarInt GCVarVisBufferClusterLod;
 	extern CVarInt GCVarVisBufferSwRaster;
 	extern CVarFloat GCVarVisBufferSwPixelThreshold;

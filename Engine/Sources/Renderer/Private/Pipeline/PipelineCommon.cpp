@@ -48,8 +48,13 @@ namespace zen
 		u8"debug: カリングせず occlusion 判定を記録し Meshlet 可視化(viewport.viewmode 15)で赤塗り(見えているのに消える物の可視化): 0=Off 1=On");
 	CVarInt GCVarVisBufferOcclusionTwoPhase(u8"r.VisBuffer.Occlusion.TwoPhase", 1,
 		u8"VisBuffer 二相オクルージョン(Phase B): 0=単相(Phase A) 1=二相(既定)");
-	CVarInt GCVarVisBufferOcclusionMinTexels(u8"r.VisBuffer.Occlusion.MinHzbTexels", 32,
-		u8"occlusion をスキップする粗さ閾値(この mip で HZB がこの値未満なら可視扱い)。大=保守的");
+	// 既定 1 = 粗い mip でも判定する。32(旧既定)は 2026-07 の過剰カリング(粗い mip で可視物が消え続ける)の緩和策だった。
+	// 2026-10-01 に Sponza 5 視点で 1 にしても二相・単相ともオクルージョン OFF と絵が変わらないこと、視点 a で遮蔽判定
+	// 47 → 80 クラスタに増えることを確かめて下げた(テスト StaticCameraOcclusionConvergesToNoOcclusionAtFinestThreshold)。
+	CVarInt GCVarVisBufferOcclusionMinTexels(u8"r.VisBuffer.Occlusion.MinHzbTexels", 1,
+		u8"メインビューの occlusion をスキップする粗さ閾値(この mip で HZB がこの値未満なら可視扱い)。1=常に判定(既定) 大=保守的");
+	CVarInt GCVarShadowMeshletOcclusionMinTexels(u8"r.Shadow.Meshlet.Occlusion.MinHzbTexels", 32,
+		u8"シャドウ meshlet の occlusion をスキップする粗さ閾値(r.VisBuffer.Occlusion.MinHzbTexels のシャドウ版。未検証のため旧既定 32 のまま)");
 	CVarInt GCVarVisBufferClusterLod(u8"r.VisBuffer.ClusterLod", 1,
 		u8"クラスタ LOD DAG cut: 0=LOD0固定(全細) 1=per-cluster cut(近細/遠粗)");
 	CVarInt GCVarVisBufferSwRaster(u8"r.VisBuffer.SwRaster", 0,

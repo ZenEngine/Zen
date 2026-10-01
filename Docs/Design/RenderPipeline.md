@@ -284,6 +284,23 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
   async off 3.32〜3.39ms / on 3.15〜3.16ms(**−0.16〜−0.24ms**)。内訳は VisBufferResolve 0.56ms + 分類(Count)0.07ms、シャドウカスケード計 ~0.4ms。
   SSAO/Bloom の async(悪化)と違い得が出たが、既定は計測環境を増やすまで Off のまま。旧 PS リゾルブとの直接比較は未計測。
 
+### 2-1-h. VisBuffer の Hi-Z オクルージョン(二相・粗い mip の閾値。2026-10-01)
+- **二相**(`r.VisBuffer.Occlusion.TwoPhase`、既定 1。HW ラスタ = `r.VisBuffer.SwRaster 0` のときだけ):
+  相1 = 前フレームの Hi-Z でカリングし、隠れたクラスタは退避 → 描く → 相1 の深度から今フレームの Hi-Z(`hzb1`)→
+  相2 = 退避分を `hzb1` で判定し直して追記で描く。次フレームへ渡す Hi-Z は `hzb1`(相2 の復活分は次フレームの遮蔽物に入らない)。
+  SW / hybrid は単相で、動いて新たに見えたものが 1 フレーム遅れて出る。
+- **粗い mip の閾値**: 判定に使う mip の Hi-Z がこのテクセル数未満なら判定せず可視とする。
+  - メインビュー `r.VisBuffer.Occlusion.MinHzbTexels`: **既定 1**(常に判定)。旧既定 32 は 2026-07-16 の過剰カリング(超横長の
+    解像度で、粗い mip の判定に落ちた可視物が深度・次フレームの Hi-Z から欠けて消え続ける)の緩和策だった。その後 07-19 に Hi-Z を
+    2 冪サイズに固定(`HzbPass::HalfDimension`。非 2 冪では端の列・行が欠ける)しており、これが根因だったとみているが因果は未確定。
+  - 下げた根拠(2026-10-01): Sponza 5 視点で閾値 1 にしても二相・単相ともオクルージョン OFF と絵が変わらない(変化 ≤0.008%、
+    最大差 13/255)。視点 `-8 1.6 -2.5 -90 -5` で遮蔽と判定されたクラスタは 47 → 80(`r.VisBuffer.OcclusionDebug` の集計)。
+    テスト `MeshletVisBufferTest.StaticCameraOcclusionConvergesToNoOcclusionAtFinestThreshold`(320×136・閾値 1・静止 4 フレームの
+    全フレームの深度が OFF とバイト一致。判定の走査で最後の行・列を読まない変異で落ちる)。
+    未検証: 動くカメラ・動体、SW / hybrid(単相)、正射影ビューでの閾値 1 の実描画。旧不具合そのもの(粗い mip × 巨大な範囲 ×
+    画面端)は合成シーンで再現できていない(Hi-Z を非 2 冪へ戻してもこのテストは落ちない)。
+  - シャドウ `r.Shadow.Meshlet.Occlusion.MinHzbTexels`: 既定 32 のまま(シャドウのオクルージョン自体が既定 Off で、閾値 1 は未検証)。
+
 ### 2-1-e. ノード登録の定型(2026-09-22)
 
 `RenderPipelineNodeRegistry::Register<T>() / RegisterIfAbsent<T>(sealed) / Unregister<T>()` が kNodeId・factory・static Describe を型から取る。

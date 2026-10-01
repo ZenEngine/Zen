@@ -59,9 +59,9 @@ namespace zen
 		uint32_t hzbMipCount{ 0 };
 		bool occlusionEnabled{ false };  // false = テストをスキップ(初回/リサイズ/CVar off)
 		bool occlusionDebug{ false };    // true = カリングせず occlusion 判定を occludedFlags に記録(可視化用)
-		// この mip で HZB がこの値未満なら occlusion スキップ(粗すぎ = 単一フレーム Hi-Z フィードバックで
-		// 可視物が居着いて消えるのを防ぐ保守化)。既定 32。テストは小さい値で無効化できる。
-		uint32_t occlusionMinHzbTexels{ 32 };
+		// この mip で HZB がこの値未満なら occlusion スキップ(保守化)。1 = 常に判定(メインビューの既定。
+		// r.VisBuffer.Occlusion.MinHzbTexels)。シャドウは r.Shadow.Meshlet.Occlusion.MinHzbTexels(既定 32)。
+		uint32_t occlusionMinHzbTexels{ 1 };
 		// クラスタ LOD DAG cut を使うか(切り分け用)。false = v3 でも従来 LOD 選択(LOD0)へ落ちる。
 		bool clusterLodEnabled{ true };
 		// 二相 render-once(Phase B): true で相1が occluded クラスタを deferredList へ退避(相2 の候補)。

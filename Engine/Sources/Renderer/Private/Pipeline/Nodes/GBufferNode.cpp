@@ -165,10 +165,11 @@ namespace zen
 					}
 				}
 
-				// **二相オクルージョン(Phase B)**: occlusion 有効かつ debug でなく、かつ明示的に有効化時のみ。
+				// **二相オクルージョン(Phase B)**: occlusion 有効かつ debug でなく、HW ラスタ(SwRaster 0)のとき
+				// (r.VisBuffer.Occlusion.TwoPhase。既定 1)。
 				//   相1: 前フレーム Hi-Z でカリング → ラスタ(depth1 のみ使う)。安定オクルーダが全部入る。
 				//   相2: depth1 から今フレーム Hi-Z を作り、それで再カリング → ラスタ(最終)。
-				// 既定は単相(Phase A)。Phase B は過剰カリングの既知問題があるため CVar の裏に退避。
+				// SW / hybrid は単相(Phase A)。単相は動いて新たに見えたものが 1 フレーム遅れて出る。
 				// HW(メッシュシェーダ)か SW(Nanite 型 64bit アトミック)でラスタする。SW は
 				// r.VisBuffer.SwRaster かつ対応 GPU のときだけ(未対応は _visBufferSwRasterPass が nullptr)。
 				//   0=HW / 1=全 SW / 2=ハイブリッド(小クラスタ=SW・大クラスタ=HW を投影半径閾値で分類しマージ)。

@@ -226,7 +226,7 @@ namespace zen
 			// 直列 = リゾルブの後ろに並んだカリングをシャドウのラスタが待ち、重なりが消える)。
 			meshletShadowContext.asyncCompute = GCVarShadowMeshletAsync.Get() != 0 && !VisBufferResolveAsyncEnabled();
 			meshletShadowContext.occlusionMinHzbTexels =
-				static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
+				static_cast<uint32_t>((std::max)(1, GCVarShadowMeshletOcclusionMinTexels.Get()));
 			meshletShadowProduct.valid = true;
 		}
 
