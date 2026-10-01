@@ -1,0 +1,885 @@
+{
+    "version":  2,
+    "name":  "gltf-feature-tests",
+    "description":  "glTF 2.0 Feature Tests の正解用ステージ(Docs/Design/GltfFeatureTests.md)。Import-GltfFeatureTests.ps1 が生成する(手で編集しない)",
+    "project":  "Samples/Sandbox",
+    "level":  "/Game/GltfFeatureTests/PL_AlphaBlendModeTest",
+    "resolution":  [
+                       1280,
+                       720
+                   ],
+    "frame":  120,
+    "settleFrames":  30,
+    "maxWaitFrames":  1800,
+    "cvars":  [
+                  "app.FixedDeltaSeconds=0.0166667",
+                  "stats.FPS=0",
+                  "r.AA=0",
+                  "r.AutoExposure=0",
+                  "r.AutoExposure.Compensation=2",
+                  "r.VolumetricClouds=0",
+                  "r.VolumetricFog=0",
+                  "r.SSR=0",
+                  "r.VisBuffer.Occlusion=0",
+                  "viz.Mode=0"
+              ],
+    "setup":  [
+                  "viewport.icons 0",
+                  "viewport.viewaxes 0",
+                  "viewport.grid 0"
+              ],
+    "captures":  {
+                     "AlphaBlendModeTest":  {
+                                                "level":  "/Game/GltfFeatureTests/PL_AlphaBlendModeTest",
+                                                "setup":  [
+                                                              "camera.set 0 1.0998 5.3678 0 0 60"
+                                                          ],
+                                                "knownGaps":  [
+                                                                  "material \u0027MatBed\u0027: occlusionTexture: AO テクスチャは未対応(段 3)",
+                                                                  "material \u0027MatBlend\u0027: alphaMode BLEND: 半透明は Unlit 限定(ライティング無し。段 3)"
+                                                              ]
+                                            },
+                     "AlphaBlendModeTest_legacy":  {
+                                                       "level":  "/Game/GltfFeatureTests/PL_AlphaBlendModeTest",
+                                                       "cvars":  [
+                                                                     "r.VisBuffer=0"
+                                                                 ],
+                                                       "setup":  [
+                                                                     "camera.set 0 1.0998 5.3678 0 0 60"
+                                                                 ],
+                                                       "repeat":  false
+                                                   },
+                     "AlphaBlendModeTest_clusters":  {
+                                                         "level":  "/Game/GltfFeatureTests/PL_AlphaBlendModeTest",
+                                                         "setup":  [
+                                                                       "camera.set 0 1.0998 5.3678 0 0 60",
+                                                                       "viewport.viewmode 15"
+                                                                   ],
+                                                         "repeat":  false,
+                                                         "nonBlackExempt":  true
+                                                     },
+                     "BoomBoxWithAxes":  {
+                                             "level":  "/Game/GltfFeatureTests/PL_BoomBoxWithAxes",
+                                             "setup":  [
+                                                           "camera.set 0.0876 0.5378 2.6029 0 0 60"
+                                                       ],
+                                             "knownGaps":  [
+                                                               "material \u0027M_BoomBox\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)"
+                                                           ]
+                                         },
+                     "BoomBoxWithAxes_legacy":  {
+                                                    "level":  "/Game/GltfFeatureTests/PL_BoomBoxWithAxes",
+                                                    "cvars":  [
+                                                                  "r.VisBuffer=0"
+                                                              ],
+                                                    "setup":  [
+                                                                  "camera.set 0.0876 0.5378 2.6029 0 0 60"
+                                                              ],
+                                                    "repeat":  false
+                                                },
+                     "BoomBoxWithAxes_clusters":  {
+                                                      "level":  "/Game/GltfFeatureTests/PL_BoomBoxWithAxes",
+                                                      "setup":  [
+                                                                    "camera.set 0.0876 0.5378 2.6029 0 0 60",
+                                                                    "viewport.viewmode 15"
+                                                                ],
+                                                      "repeat":  false,
+                                                      "nonBlackExempt":  true
+                                                  },
+                     "MetalRoughSpheres":  {
+                                               "level":  "/Game/GltfFeatureTests/PL_MetalRoughSpheres",
+                                               "setup":  [
+                                                             "camera.set -0.0624 -0.2779 9.6938 0 0 60"
+                                                         ],
+                                               "knownGaps":  [
+                                                                 "material \u0027material_0\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                 "material \u0027material_0\u0027: MetallicRoughness: Nearest フィルタは未対応 → Linear(段 3)"
+                                                             ]
+                                           },
+                     "MetalRoughSpheres_legacy":  {
+                                                      "level":  "/Game/GltfFeatureTests/PL_MetalRoughSpheres",
+                                                      "cvars":  [
+                                                                    "r.VisBuffer=0"
+                                                                ],
+                                                      "setup":  [
+                                                                    "camera.set -0.0624 -0.2779 9.6938 0 0 60"
+                                                                ],
+                                                      "repeat":  false
+                                                  },
+                     "MetalRoughSpheres_clusters":  {
+                                                        "level":  "/Game/GltfFeatureTests/PL_MetalRoughSpheres",
+                                                        "setup":  [
+                                                                      "camera.set -0.0624 -0.2779 9.6938 0 0 60",
+                                                                      "viewport.viewmode 15"
+                                                                  ],
+                                                        "repeat":  false,
+                                                        "nonBlackExempt":  true
+                                                    },
+                     "MetalRoughSpheresNoTextures":  {
+                                                         "level":  "/Game/GltfFeatureTests/PL_MetalRoughSpheresNoTextures",
+                                                         "setup":  [
+                                                                       "camera.set 0.7398 0.7307 2.0851 0 0 60"
+                                                                   ],
+                                                         "knownGaps":  [
+
+                                                                       ]
+                                                     },
+                     "MetalRoughSpheresNoTextures_legacy":  {
+                                                                "level":  "/Game/GltfFeatureTests/PL_MetalRoughSpheresNoTextures",
+                                                                "cvars":  [
+                                                                              "r.VisBuffer=0"
+                                                                          ],
+                                                                "setup":  [
+                                                                              "camera.set 0.7398 0.7307 2.0851 0 0 60"
+                                                                          ],
+                                                                "repeat":  false
+                                                            },
+                     "MetalRoughSpheresNoTextures_clusters":  {
+                                                                  "level":  "/Game/GltfFeatureTests/PL_MetalRoughSpheresNoTextures",
+                                                                  "setup":  [
+                                                                                "camera.set 0.7398 0.7307 2.0851 0 0 60",
+                                                                                "viewport.viewmode 15"
+                                                                            ],
+                                                                  "repeat":  false,
+                                                                  "nonBlackExempt":  true
+                                                              },
+                     "MultiUVTest":  {
+                                         "level":  "/Game/GltfFeatureTests/PL_MultiUVTest",
+                                         "setup":  [
+                                                       "camera.set 0 0 2.9919 0 0 60"
+                                                   ],
+                                         "knownGaps":  [
+                                                           "material \u0027Material\u0027: Emissive: TEXCOORD_1 は未対応 → UV0 で代用(段 3)",
+                                                           "material \u0027Material\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
+                                                           "TEXCOORD_1(第 2 UV)は未対応(UV0 だけ取り込んだ)"
+                                                       ]
+                                     },
+                     "MultiUVTest_legacy":  {
+                                                "level":  "/Game/GltfFeatureTests/PL_MultiUVTest",
+                                                "cvars":  [
+                                                              "r.VisBuffer=0"
+                                                          ],
+                                                "setup":  [
+                                                              "camera.set 0 0 2.9919 0 0 60"
+                                                          ],
+                                                "repeat":  false
+                                            },
+                     "MultiUVTest_clusters":  {
+                                                  "level":  "/Game/GltfFeatureTests/PL_MultiUVTest",
+                                                  "setup":  [
+                                                                "camera.set 0 0 2.9919 0 0 60",
+                                                                "viewport.viewmode 15"
+                                                            ],
+                                                  "repeat":  false,
+                                                  "nonBlackExempt":  true
+                                              },
+                     "NegativeScaleTest":  {
+                                               "level":  "/Game/GltfFeatureTests/PL_NegativeScaleTest",
+                                               "setup":  [
+                                                             "camera.set 0 0 9.3708 0 0 60"
+                                                         ],
+                                               "knownGaps":  [
+
+                                                             ]
+                                           },
+                     "NegativeScaleTest_legacy":  {
+                                                      "level":  "/Game/GltfFeatureTests/PL_NegativeScaleTest",
+                                                      "cvars":  [
+                                                                    "r.VisBuffer=0"
+                                                                ],
+                                                      "setup":  [
+                                                                    "camera.set 0 0 9.3708 0 0 60"
+                                                                ],
+                                                      "repeat":  false
+                                                  },
+                     "NegativeScaleTest_clusters":  {
+                                                        "level":  "/Game/GltfFeatureTests/PL_NegativeScaleTest",
+                                                        "setup":  [
+                                                                      "camera.set 0 0 9.3708 0 0 60",
+                                                                      "viewport.viewmode 15"
+                                                                  ],
+                                                        "repeat":  false,
+                                                        "nonBlackExempt":  true
+                                                    },
+                     "NormalTangentTest":  {
+                                               "level":  "/Game/GltfFeatureTests/PL_NormalTangentTest",
+                                               "setup":  [
+                                                             "camera.set 0 -0.125 2.2217 0 0 60"
+                                                         ],
+                                               "knownGaps":  [
+                                                                 "material \u0027material_0\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                 "material \u0027material_0\u0027: MetallicRoughness: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                 "material \u0027material_0\u0027: Normal: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                 "material \u0027material_0\u0027: occlusionTexture: AO テクスチャは未対応(段 3)"
+                                                             ]
+                                           },
+                     "NormalTangentTest_legacy":  {
+                                                      "level":  "/Game/GltfFeatureTests/PL_NormalTangentTest",
+                                                      "cvars":  [
+                                                                    "r.VisBuffer=0"
+                                                                ],
+                                                      "setup":  [
+                                                                    "camera.set 0 -0.125 2.2217 0 0 60"
+                                                                ],
+                                                      "repeat":  false
+                                                  },
+                     "NormalTangentTest_clusters":  {
+                                                        "level":  "/Game/GltfFeatureTests/PL_NormalTangentTest",
+                                                        "setup":  [
+                                                                      "camera.set 0 -0.125 2.2217 0 0 60",
+                                                                      "viewport.viewmode 15"
+                                                                  ],
+                                                        "repeat":  false,
+                                                        "nonBlackExempt":  true
+                                                    },
+                     "NormalTangentMirrorTest":  {
+                                                     "level":  "/Game/GltfFeatureTests/PL_NormalTangentMirrorTest",
+                                                     "setup":  [
+                                                                   "camera.set -0.0054 -0.0766 2.3181 0 0 60"
+                                                               ],
+                                                     "knownGaps":  [
+                                                                       "material \u0027Material\u0027: occlusionTexture: AO テクスチャは未対応(段 3)"
+                                                                   ]
+                                                 },
+                     "NormalTangentMirrorTest_legacy":  {
+                                                            "level":  "/Game/GltfFeatureTests/PL_NormalTangentMirrorTest",
+                                                            "cvars":  [
+                                                                          "r.VisBuffer=0"
+                                                                      ],
+                                                            "setup":  [
+                                                                          "camera.set -0.0054 -0.0766 2.3181 0 0 60"
+                                                                      ],
+                                                            "repeat":  false
+                                                        },
+                     "NormalTangentMirrorTest_clusters":  {
+                                                              "level":  "/Game/GltfFeatureTests/PL_NormalTangentMirrorTest",
+                                                              "setup":  [
+                                                                            "camera.set -0.0054 -0.0766 2.3181 0 0 60",
+                                                                            "viewport.viewmode 15"
+                                                                        ],
+                                                              "repeat":  false,
+                                                              "nonBlackExempt":  true
+                                                          },
+                     "OrientationTest":  {
+                                             "level":  "/Game/GltfFeatureTests/PL_OrientationTest",
+                                             "setup":  [
+                                                           "camera.set 0 0 15.9486 0 0 60"
+                                                       ],
+                                             "knownGaps":  [
+
+                                                           ]
+                                         },
+                     "OrientationTest_legacy":  {
+                                                    "level":  "/Game/GltfFeatureTests/PL_OrientationTest",
+                                                    "cvars":  [
+                                                                  "r.VisBuffer=0"
+                                                              ],
+                                                    "setup":  [
+                                                                  "camera.set 0 0 15.9486 0 0 60"
+                                                              ],
+                                                    "repeat":  false
+                                                },
+                     "OrientationTest_clusters":  {
+                                                      "level":  "/Game/GltfFeatureTests/PL_OrientationTest",
+                                                      "setup":  [
+                                                                    "camera.set 0 0 15.9486 0 0 60",
+                                                                    "viewport.viewmode 15"
+                                                                ],
+                                                      "repeat":  false,
+                                                      "nonBlackExempt":  true
+                                                  },
+                     "TextureCoordinateTest":  {
+                                                   "level":  "/Game/GltfFeatureTests/PL_TextureCoordinateTest",
+                                                   "setup":  [
+                                                                 "camera.set 0 0 2.3902 0 0 60"
+                                                             ],
+                                                   "knownGaps":  [
+
+                                                                 ]
+                                               },
+                     "TextureCoordinateTest_legacy":  {
+                                                          "level":  "/Game/GltfFeatureTests/PL_TextureCoordinateTest",
+                                                          "cvars":  [
+                                                                        "r.VisBuffer=0"
+                                                                    ],
+                                                          "setup":  [
+                                                                        "camera.set 0 0 2.3902 0 0 60"
+                                                                    ],
+                                                          "repeat":  false
+                                                      },
+                     "TextureCoordinateTest_clusters":  {
+                                                            "level":  "/Game/GltfFeatureTests/PL_TextureCoordinateTest",
+                                                            "setup":  [
+                                                                          "camera.set 0 0 2.3902 0 0 60",
+                                                                          "viewport.viewmode 15"
+                                                                      ],
+                                                            "repeat":  false,
+                                                            "nonBlackExempt":  true
+                                                        },
+                     "TextureLinearInterpolationTest":  {
+                                                            "level":  "/Game/GltfFeatureTests/PL_TextureLinearInterpolationTest",
+                                                            "setup":  [
+                                                                          "camera.set 0 0.5 5.9796 0 0 60"
+                                                                      ],
+                                                            "knownGaps":  [
+                                                                              "material \u0027material_0\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
+                                                                              "material \u0027material_1\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
+                                                                              "material \u0027material_2\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)"
+                                                                          ]
+                                                        },
+                     "TextureLinearInterpolationTest_legacy":  {
+                                                                   "level":  "/Game/GltfFeatureTests/PL_TextureLinearInterpolationTest",
+                                                                   "cvars":  [
+                                                                                 "r.VisBuffer=0"
+                                                                             ],
+                                                                   "setup":  [
+                                                                                 "camera.set 0 0.5 5.9796 0 0 60"
+                                                                             ],
+                                                                   "repeat":  false
+                                                               },
+                     "TextureLinearInterpolationTest_clusters":  {
+                                                                     "level":  "/Game/GltfFeatureTests/PL_TextureLinearInterpolationTest",
+                                                                     "setup":  [
+                                                                                   "camera.set 0 0.5 5.9796 0 0 60",
+                                                                                   "viewport.viewmode 15"
+                                                                               ],
+                                                                     "repeat":  false,
+                                                                     "nonBlackExempt":  true
+                                                                 },
+                     "TextureSettingsTest":  {
+                                                 "level":  "/Game/GltfFeatureTests/PL_TextureSettingsTest",
+                                                 "setup":  [
+                                                               "camera.set 0 -0.5825 10.1311 0 0 60"
+                                                           ],
+                                                 "knownGaps":  [
+                                                                   "material \u0027TextureMirrorMaterialT\u0027: BaseColor: U/V で違うラップ(10497/33648)は未対応 → U のラップに統一(段 3)",
+                                                                   "material \u0027TextureMirrorMaterialT\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                   "material \u0027TextureMirrorMaterialS\u0027: BaseColor: U/V で違うラップ(33648/10497)は未対応 → U のラップに統一(段 3)",
+                                                                   "material \u0027TextureMirrorMaterialS\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                   "material \u0027TextureRepeatMaterialT\u0027: BaseColor: U/V で違うラップ(33071/10497)は未対応 → U のラップに統一(段 3)",
+                                                                   "material \u0027TextureRepeatMaterialT\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                   "material \u0027TextureClampMaterialT\u0027: BaseColor: U/V で違うラップ(10497/33071)は未対応 → U のラップに統一(段 3)",
+                                                                   "material \u0027TextureClampMaterialT\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                   "material \u0027TextureRepeatMaterialS\u0027: BaseColor: U/V で違うラップ(10497/33071)は未対応 → U のラップに統一(段 3)",
+                                                                   "material \u0027TextureRepeatMaterialS\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                   "material \u0027TextureClampMaterialS\u0027: BaseColor: U/V で違うラップ(33071/10497)は未対応 → U のラップに統一(段 3)",
+                                                                   "material \u0027TextureClampMaterialS\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                   "material \u0027DoubleSidedMaterial\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                   "material \u0027SingleSidedMaterial\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)",
+                                                                   "material \u0027LabelMaterial\u0027: BaseColor: Nearest フィルタは未対応 → Linear(段 3)"
+                                                               ]
+                                             },
+                     "TextureSettingsTest_legacy":  {
+                                                        "level":  "/Game/GltfFeatureTests/PL_TextureSettingsTest",
+                                                        "cvars":  [
+                                                                      "r.VisBuffer=0"
+                                                                  ],
+                                                        "setup":  [
+                                                                      "camera.set 0 -0.5825 10.1311 0 0 60"
+                                                                  ],
+                                                        "repeat":  false
+                                                    },
+                     "TextureSettingsTest_clusters":  {
+                                                          "level":  "/Game/GltfFeatureTests/PL_TextureSettingsTest",
+                                                          "setup":  [
+                                                                        "camera.set 0 -0.5825 10.1311 0 0 60",
+                                                                        "viewport.viewmode 15"
+                                                                    ],
+                                                          "repeat":  false,
+                                                          "nonBlackExempt":  true
+                                                      },
+                     "VertexColorTest":  {
+                                             "level":  "/Game/GltfFeatureTests/PL_VertexColorTest",
+                                             "setup":  [
+                                                           "camera.set 0 0 2.0532 0 0 60"
+                                                       ],
+                                             "knownGaps":  [
+                                                               "COLOR_0(頂点カラー)は未対応(捨てた)"
+                                                           ]
+                                         },
+                     "VertexColorTest_legacy":  {
+                                                    "level":  "/Game/GltfFeatureTests/PL_VertexColorTest",
+                                                    "cvars":  [
+                                                                  "r.VisBuffer=0"
+                                                              ],
+                                                    "setup":  [
+                                                                  "camera.set 0 0 2.0532 0 0 60"
+                                                              ],
+                                                    "repeat":  false
+                                                },
+                     "VertexColorTest_clusters":  {
+                                                      "level":  "/Game/GltfFeatureTests/PL_VertexColorTest",
+                                                      "setup":  [
+                                                                    "camera.set 0 0 2.0532 0 0 60",
+                                                                    "viewport.viewmode 15"
+                                                                ],
+                                                      "repeat":  false,
+                                                      "nonBlackExempt":  true
+                                                  },
+                     "ClearCoatTest":  {
+                                           "level":  "/Game/GltfFeatureTests/PL_ClearCoatTest",
+                                           "setup":  [
+                                                         "camera.set -2.1289 0.3023 14.1012 0 0 60"
+                                                     ],
+                                           "knownGaps":  [
+                                                             "material \u0027Partial_Coating\u0027: alphaMode BLEND: 半透明は Unlit 限定(ライティング無し。段 3)",
+                                                             "material \u0027CoatNorm_Coated\u0027: KHR_materials_clearcoat.clearcoatNormalTexture(クリアコート専用の法線)は未対応",
+                                                             "material \u0027SharedNorm_Coated\u0027: KHR_materials_clearcoat.clearcoatNormalTexture(クリアコート専用の法線)は未対応",
+                                                             "material \u0027LabelMaterial\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)"
+                                                         ]
+                                       },
+                     "ClearCoatTest_legacy":  {
+                                                  "level":  "/Game/GltfFeatureTests/PL_ClearCoatTest",
+                                                  "cvars":  [
+                                                                "r.VisBuffer=0"
+                                                            ],
+                                                  "setup":  [
+                                                                "camera.set -2.1289 0.3023 14.1012 0 0 60"
+                                                            ],
+                                                  "repeat":  false
+                                              },
+                     "ClearCoatTest_clusters":  {
+                                                    "level":  "/Game/GltfFeatureTests/PL_ClearCoatTest",
+                                                    "setup":  [
+                                                                  "camera.set -2.1289 0.3023 14.1012 0 0 60",
+                                                                  "viewport.viewmode 15"
+                                                              ],
+                                                    "repeat":  false,
+                                                    "nonBlackExempt":  true
+                                                },
+                     "EmissiveStrengthTest":  {
+                                                  "level":  "/Game/GltfFeatureTests/PL_EmissiveStrengthTest",
+                                                  "setup":  [
+                                                                "camera.set -0.0007 -0.9958 11.9686 0 0 60"
+                                                            ],
+                                                  "knownGaps":  [
+                                                                    "material \u0027Emit4\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
+                                                                    "material \u0027Emit2\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
+                                                                    "material \u0027Emit1\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
+                                                                    "material \u0027Emit8\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)",
+                                                                    "material \u0027Emit16\u0027: emissive: 不透明マテリアルのエミッシブは描画されない(G-Buffer に置き場が無い。段 3)"
+                                                                ]
+                                              },
+                     "EmissiveStrengthTest_legacy":  {
+                                                         "level":  "/Game/GltfFeatureTests/PL_EmissiveStrengthTest",
+                                                         "cvars":  [
+                                                                       "r.VisBuffer=0"
+                                                                   ],
+                                                         "setup":  [
+                                                                       "camera.set -0.0007 -0.9958 11.9686 0 0 60"
+                                                                   ],
+                                                         "repeat":  false
+                                                     },
+                     "EmissiveStrengthTest_clusters":  {
+                                                           "level":  "/Game/GltfFeatureTests/PL_EmissiveStrengthTest",
+                                                           "setup":  [
+                                                                         "camera.set -0.0007 -0.9958 11.9686 0 0 60",
+                                                                         "viewport.viewmode 15"
+                                                                     ],
+                                                           "repeat":  false,
+                                                           "nonBlackExempt":  true
+                                                       },
+                     "EnvironmentTest":  {
+                                             "level":  "/Game/GltfFeatureTests/PL_EnvironmentTest",
+                                             "setup":  [
+                                                           "camera.set -0.5564 3.7817 11.4799 0 0 60"
+                                                       ],
+                                             "knownGaps":  [
+
+                                                           ]
+                                         },
+                     "EnvironmentTest_legacy":  {
+                                                    "level":  "/Game/GltfFeatureTests/PL_EnvironmentTest",
+                                                    "cvars":  [
+                                                                  "r.VisBuffer=0"
+                                                              ],
+                                                    "setup":  [
+                                                                  "camera.set -0.5564 3.7817 11.4799 0 0 60"
+                                                              ],
+                                                    "repeat":  false
+                                                },
+                     "EnvironmentTest_clusters":  {
+                                                      "level":  "/Game/GltfFeatureTests/PL_EnvironmentTest",
+                                                      "setup":  [
+                                                                    "camera.set -0.5564 3.7817 11.4799 0 0 60",
+                                                                    "viewport.viewmode 15"
+                                                                ],
+                                                      "repeat":  false,
+                                                      "nonBlackExempt":  true
+                                                  },
+                     "TextureTransformTest":  {
+                                                  "level":  "/Game/GltfFeatureTests/PL_TextureTransformTest",
+                                                  "setup":  [
+                                                                "camera.set 0 -0.0456 2.1923 0 0 60"
+                                                            ],
+                                                  "knownGaps":  [
+
+                                                                ]
+                                              },
+                     "TextureTransformTest_legacy":  {
+                                                         "level":  "/Game/GltfFeatureTests/PL_TextureTransformTest",
+                                                         "cvars":  [
+                                                                       "r.VisBuffer=0"
+                                                                   ],
+                                                         "setup":  [
+                                                                       "camera.set 0 -0.0456 2.1923 0 0 60"
+                                                                   ],
+                                                         "repeat":  false
+                                                     },
+                     "TextureTransformTest_clusters":  {
+                                                           "level":  "/Game/GltfFeatureTests/PL_TextureTransformTest",
+                                                           "setup":  [
+                                                                         "camera.set 0 -0.0456 2.1923 0 0 60",
+                                                                         "viewport.viewmode 15"
+                                                                     ],
+                                                           "repeat":  false,
+                                                           "nonBlackExempt":  true
+                                                       },
+                     "UnlitTest":  {
+                                       "level":  "/Game/GltfFeatureTests/PL_UnlitTest",
+                                       "setup":  [
+                                                     "camera.set 0 0 3.4649 0 0 60"
+                                                 ],
+                                       "knownGaps":  [
+                                                         "material \u0027Orange\u0027: KHR_materials_unlit: Unlit のシェーディングは未対応(段 3)",
+                                                         "material \u0027Blue\u0027: KHR_materials_unlit: Unlit のシェーディングは未対応(段 3)"
+                                                     ]
+                                   },
+                     "UnlitTest_legacy":  {
+                                              "level":  "/Game/GltfFeatureTests/PL_UnlitTest",
+                                              "cvars":  [
+                                                            "r.VisBuffer=0"
+                                                        ],
+                                              "setup":  [
+                                                            "camera.set 0 0 3.4649 0 0 60"
+                                                        ],
+                                              "repeat":  false
+                                          },
+                     "UnlitTest_clusters":  {
+                                                "level":  "/Game/GltfFeatureTests/PL_UnlitTest",
+                                                "setup":  [
+                                                              "camera.set 0 0 3.4649 0 0 60",
+                                                              "viewport.viewmode 15"
+                                                          ],
+                                                "repeat":  false,
+                                                "nonBlackExempt":  true
+                                            },
+                     "empty_clusters":  {
+                                            "level":  "/Game/GltfFeatureTests/PL_AlphaBlendModeTest",
+                                            "setup":  [
+                                                          "camera.set 0 1000 0 0 89 60",
+                                                          "viewport.viewmode 15"
+                                                      ],
+                                            "repeat":  false,
+                                            "nonBlackExempt":  true
+                                        }
+                 },
+    "checks":  [
+                   {
+                       "type":  "similar",
+                       "a":  "AlphaBlendModeTest",
+                       "b":  "AlphaBlendModeTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "AlphaBlendModeTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "BoomBoxWithAxes",
+                       "b":  "BoomBoxWithAxes_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "BoomBoxWithAxes_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "MetalRoughSpheres",
+                       "b":  "MetalRoughSpheres_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "MetalRoughSpheres_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "MetalRoughSpheresNoTextures",
+                       "b":  "MetalRoughSpheresNoTextures_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "MetalRoughSpheresNoTextures_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "MultiUVTest",
+                       "b":  "MultiUVTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "MultiUVTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "NegativeScaleTest",
+                       "b":  "NegativeScaleTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "NegativeScaleTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "NormalTangentTest",
+                       "b":  "NormalTangentTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "NormalTangentTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "NormalTangentMirrorTest",
+                       "b":  "NormalTangentMirrorTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "NormalTangentMirrorTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "OrientationTest",
+                       "b":  "OrientationTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "OrientationTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "TextureCoordinateTest",
+                       "b":  "TextureCoordinateTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "TextureCoordinateTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "TextureLinearInterpolationTest",
+                       "b":  "TextureLinearInterpolationTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "TextureLinearInterpolationTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "TextureSettingsTest",
+                       "b":  "TextureSettingsTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "TextureSettingsTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "VertexColorTest",
+                       "b":  "VertexColorTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "VertexColorTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "ClearCoatTest",
+                       "b":  "ClearCoatTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "ClearCoatTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "EmissiveStrengthTest",
+                       "b":  "EmissiveStrengthTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "EmissiveStrengthTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "EnvironmentTest",
+                       "b":  "EnvironmentTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "EnvironmentTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "TextureTransformTest",
+                       "b":  "TextureTransformTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "TextureTransformTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   },
+                   {
+                       "type":  "similar",
+                       "a":  "UnlitTest",
+                       "b":  "UnlitTest_legacy",
+                       "threshold":  24,
+                       "maxChangedRatio":  0.12,
+                       "minPsnr":  22,
+                       "why":  "メッシュレット経路が何かを描き落としていない(レガシー描画と比べる)"
+                   },
+                   {
+                       "type":  "differs",
+                       "a":  "UnlitTest_clusters",
+                       "b":  "empty_clusters",
+                       "threshold":  8,
+                       "minChangedRatio":  0.05,
+                       "why":  "モデルが画面を占めている(クラスタ表示の背景は一定色 = 変化率が占有率。空のステージなら落ちる。GltfFeatureTests.md §6.3)"
+                   }
+               ]
+}

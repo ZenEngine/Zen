@@ -12,6 +12,21 @@ namespace ZenEditor.Core.Assets
             new(StringComparer.OrdinalIgnoreCase);
 
         public Dictionary<string, AssetId> MaterialIdsByName { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// 取り込めたがエンジンで表現できない・運べなかったもの(人が読む文。重複なし)。manifest の unsupported と、
+        /// グラフ生成が寄せた・捨てたもの(glTF の UV1・U/V 別ラップ・Nearest・不透明のエミッシブ・AO・Unlit など)。
+        /// Docs/Design/GltfFeatureTests.md §5。
+        /// </summary>
+        public List<string> KnownGaps { get; } = new();
+
+        public void AddGap(string message)
+        {
+            if (!KnownGaps.Contains(message))
+            {
+                KnownGaps.Add(message);
+            }
+        }
     }
 
     /// <summary>

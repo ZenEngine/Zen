@@ -94,8 +94,12 @@ namespace ZenEditor.Core.Assets
             var options = outcome.Options as SceneImportOptions;
             Dictionary<string, AssetId> materialIds = options is { ImportMaterials: false }
                 ? new Dictionary<string, AssetId>(StringComparer.Ordinal)
-                : await CreateMaterialsAsync(manifest, sourceAbsolutePath, folderVirtual, progress,
+                : await CreateMaterialsAsync(manifest, sourceAbsolutePath, folderVirtual, progress, result,
                     importTextures: options?.ImportTextures ?? true);
+            foreach (string message in manifest.Unsupported)
+            {
+                result.AddGap(message);
+            }
             foreach ((string name, AssetId id) in materialIds)
             {
                 result.MaterialIdsByName[name] = id;
@@ -313,7 +317,7 @@ namespace ZenEditor.Core.Assets
         /// <summary>マニフェストのマテリアル定義から MaterialAsset(.znasset)を生成する。名前 → AssetId を返す。</summary>
         private async Task<Dictionary<string, AssetId>> CreateMaterialsAsync(
             FbxSceneManifest manifest, string sourcePath, string folderVirtual, IProgressHandle? progress,
-            bool importTextures = true)
+            SceneAssetComposeResult result, bool importTextures = true)
         {
             string sourceDir = Path.GetDirectoryName(sourcePath) ?? ".";
             AssetTypeId textureTypeId = AssetTypeId.Of(typeof(Texture2DAsset));
@@ -327,6 +331,10 @@ namespace ZenEditor.Core.Assets
                     textureByStem.TryAdd(Path.GetFileNameWithoutExtension(record.Path), record.AssetId);
                 }
             }
+            // glTF: 別モデル・同じモデル内の別ディレクトリでも同じ画像名を使うので、ファイル名では同一視しない。
+            // この取り込みの中だけで「ソース画像のフルパス + 圧縮用途」が同じものを共有する(GltfFeatureTests.md §5.2)。
+            // 既存アセットは再利用しない(取り込み先は操作の専有フォルダで、置き換えは丸ごと作り直す)。
+            var gltfTextures = new Dictionary<string, AssetId>(StringComparer.OrdinalIgnoreCase);
 
             var materialIds = new Dictionary<string, AssetId>(StringComparer.Ordinal);
             int total = manifest.Materials.Count;
@@ -347,6 +355,22 @@ namespace ZenEditor.Core.Assets
                     && existingMaterialHeader.AssetId.IsValid)
                 {
                     materialIds[material.Name] = existingMaterialHeader.AssetId;
+                    continue;
+                }
+
+                if (material.IsGltf)
+                {
+                    MaterialGraph gltfGraph = await BuildGltfGraphAsync(
+                        material, sourceDir, folderVirtual, gltfTextures, importTextures, result);
+                    AssetId gltfId = AssetId.New();
+                    byte[] gltfBytes = _serializer.Write(
+                        new MaterialAsset { Graph = MaterialGraphDocument.FromGraph(gltfGraph) }, gltfId, editorMetadata: null);
+                    if (!_content.TryWriteAsset(folderVirtual, "M_" + material.Name + AssetFile.Extension, gltfBytes, out _))
+                    {
+                        // 黙って続けるとスロットが空のメッシュができ、参照表にも載らない(閉包の検証で見えない)。
+                        throw new InvalidOperationException($"glTF import: cannot write material M_{material.Name} into {folderVirtual}");
+                    }
+                    materialIds[material.Name] = gltfId;
                     continue;
                 }
 
@@ -466,11 +490,64 @@ namespace ZenEditor.Core.Assets
             return materialIds;
         }
 
+        // ===== glTF のマテリアル(materialModel = "gltf"。GltfFeatureTests.md §5.3) =====
+
+        /// <summary>
+        /// glTF の意味でグラフを組む: 係数 × テクスチャ、alphaMode / doubleSided / emissive / clearcoat / normal scale /
+        /// KHR_texture_transform / サンプラ。エンジンで表現できないものは近い方へ寄せ、<paramref name="result"/> の既知の差へ記録する。
+        /// </summary>
+        private async Task<MaterialGraph> BuildGltfGraphAsync(
+            FbxSceneMaterial material, string sourceDir, string folderVirtual, Dictionary<string, AssetId> textures,
+            bool importTextures, SceneAssetComposeResult result)
+        {
+            string name = material.Name;
+            void Gap(string message) => result.AddGap($"material '{name}': {message}");
+
+            async Task<AssetId> Resolve(string path, TextureCompression compression)
+            {
+                if (!importTextures || string.IsNullOrEmpty(path))
+                {
+                    return default;
+                }
+                string key = Path.GetFullPath(path) + "#" + compression;
+                if (textures.TryGetValue(key, out AssetId existing))
+                {
+                    return existing;
+                }
+                if (!File.Exists(path))
+                {
+                    _log.Log(LogLevel.Warning, $"glTF import: texture not found: {path}", category: "LogImport");
+                    Gap($"テクスチャ {Path.GetFileName(path)} が見つからない");
+                    return default;
+                }
+                string? virtualPath = await _importService.ImportIntoAsync(folderVirtual, path);
+                if (virtualPath is null || !_registry.TryGetAsset(virtualPath, out AssetRecord record))
+                {
+                    Gap($"テクスチャ {Path.GetFileName(path)} の取り込みに失敗");
+                    return default;
+                }
+                textures[key] = record.AssetId;
+                await ApplyTextureRoleAsync(record.AssetId, compression);
+                return record.AssetId;
+            }
+
+            // テクスチャを役割ごとに先に解決してから、グラフは純関数で組む(GltfMaterialGraph。単体テスト可能)。
+            var resolved = new GltfMaterialGraph.Textures(
+                Albedo: await Resolve(material.AlbedoTexture, TextureCompression.BaseColor),
+                MetallicRoughness: await Resolve(material.RoughnessTexture, TextureCompression.PackedMask),
+                Normal: await Resolve(material.NormalTexture, TextureCompression.NormalMap),
+                Emissive: await Resolve(material.EmissiveTexture, TextureCompression.BaseColor),
+                Clearcoat: material.HasClearcoat ? await Resolve(material.ClearcoatTexture, TextureCompression.PackedMask) : default,
+                ClearcoatRoughness: material.HasClearcoat
+                    ? await Resolve(material.ClearcoatRoughnessTexture, TextureCompression.PackedMask) : default);
+            return GltfMaterialGraph.Build(material, resolved, Gap);
+        }
+
         /// <summary>
         /// manifest のチャネル指定("r"/"g"/"b"/"a")→ TextureSampleNode の出力ピン名。
         /// 不明値は "R"(FBX manifest のキー無し既定と同じ挙動)。
         /// </summary>
-        private static string ChannelPinName(string? channel) => channel?.ToUpperInvariant() switch
+        internal static string ChannelPinName(string? channel) => channel?.ToUpperInvariant() switch
         {
             "G" => "G",
             "B" => "B",

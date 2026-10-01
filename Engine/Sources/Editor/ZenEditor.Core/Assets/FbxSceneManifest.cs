@@ -32,6 +32,12 @@ namespace ZenEditor.Core.Assets
         /// <summary>骨格に付随するアニメクリップ(スキン無しソースは空)。</summary>
         [JsonPropertyName("clips")] public List<FbxSceneClip> Clips { get; set; } = new();
 
+        /// <summary>
+        /// インポータが運べなかったもの(人が読む文。頂点カラー・UV1 の幾何・必須拡張など)。取り込み操作が diagnostics に出す。
+        /// キー無し(FBX)= 空。Docs/Design/GltfFeatureTests.md §5.1。
+        /// </summary>
+        [JsonPropertyName("unsupported")] public List<string> Unsupported { get; set; } = new();
+
         public const string FileName = "scene.json";
 
         public static FbxSceneManifest? TryLoad(string path)
@@ -82,6 +88,87 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>metallic テクスチャのサンプルチャネル(<see cref="RoughnessChannel"/> と同様)。</summary>
         [JsonPropertyName("metallicChannel")] public string MetallicChannel { get; set; } = "r";
+
+        // ===== 以下は MaterialModel == "gltf" のときだけ意味を持つ(Docs/Design/GltfFeatureTests.md §5.1)。 =====
+        // キー無し(FBX)は従来の規則のまま: テクスチャがあればチャネル直結・係数は使わない。
+
+        /// <summary>解釈方式。"gltf" = glTF の意味(係数 × テクスチャ・下の全キー)。空 = 従来(FBX)。</summary>
+        [JsonPropertyName("materialModel")] public string MaterialModel { get; set; } = string.Empty;
+
+        [JsonIgnore] public bool IsGltf => string.Equals(MaterialModel, "gltf", StringComparison.Ordinal);
+
+        /// <summary>"OPAQUE" / "MASK" / "BLEND"。</summary>
+        [JsonPropertyName("alphaMode")] public string AlphaMode { get; set; } = "OPAQUE";
+        [JsonPropertyName("alphaCutoff")] public float AlphaCutoff { get; set; } = 0.5f;
+        [JsonPropertyName("doubleSided")] public bool DoubleSided { get; set; }
+        [JsonPropertyName("emissive")] public float[] Emissive { get; set; } = { 0f, 0f, 0f };
+        /// <summary>KHR_materials_emissive_strength(既定 1)。</summary>
+        [JsonPropertyName("emissiveStrength")] public float EmissiveStrength { get; set; } = 1f;
+        [JsonPropertyName("emissiveTexture")] public string EmissiveTexture { get; set; } = string.Empty;
+        [JsonPropertyName("occlusionTexture")] public string OcclusionTexture { get; set; } = string.Empty;
+        [JsonPropertyName("occlusionStrength")] public float OcclusionStrength { get; set; } = 1f;
+        [JsonPropertyName("normalScale")] public float NormalScale { get; set; } = 1f;
+        /// <summary>KHR_materials_clearcoat があるか。</summary>
+        [JsonPropertyName("hasClearcoat")] public bool HasClearcoat { get; set; }
+        [JsonPropertyName("clearcoat")] public float Clearcoat { get; set; }
+        [JsonPropertyName("clearcoatRoughness")] public float ClearcoatRoughness { get; set; }
+        [JsonPropertyName("clearcoatTexture")] public string ClearcoatTexture { get; set; } = string.Empty;
+        [JsonPropertyName("clearcoatChannel")] public string ClearcoatChannel { get; set; } = "r";
+        [JsonPropertyName("clearcoatRoughnessTexture")] public string ClearcoatRoughnessTexture { get; set; } = string.Empty;
+        [JsonPropertyName("clearcoatRoughnessChannel")] public string ClearcoatRoughnessChannel { get; set; } = "g";
+        /// <summary>KHR_materials_unlit(段 1 は運ぶだけ)。</summary>
+        [JsonPropertyName("unlit")] public bool Unlit { get; set; }
+
+        /// <summary>
+        /// 役割(albedo / normal / roughness / metallic / emissive / occlusion / clearcoat / clearcoatRoughness)→
+        /// サンプラと UV 変換。
+        /// </summary>
+        [JsonPropertyName("textures")] public Dictionary<string, FbxSceneTextureInfo> Textures { get; set; } = new();
+
+        /// <summary>インポータが運べなかったもの(他の KHR 拡張など。人が読む文)。</summary>
+        [JsonPropertyName("unsupported")] public List<string> Unsupported { get; set; } = new();
+
+        public FbxSceneTextureInfo? TextureInfo(string role) =>
+            Textures.TryGetValue(role, out FbxSceneTextureInfo? info) ? info : null;
+    }
+
+    /// <summary>
+    /// テクスチャ 1 枚の参照情報(glTF)。サンプラは glTF の GL 列挙値のまま
+    /// (10497 = REPEAT / 33071 = CLAMP_TO_EDGE / 33648 = MIRRORED_REPEAT、9728 = NEAREST / 9729 = LINEAR、9984..9987 = mip 付き、-1 = 未指定)。
+    /// </summary>
+    public sealed class FbxSceneTextureInfo
+    {
+        public const int Repeat = 10497;
+        public const int ClampToEdge = 33071;
+        public const int MirroredRepeat = 33648;
+        public const int Nearest = 9728;
+        public const int NearestMipmapNearest = 9984;
+        public const int NearestMipmapLinear = 9986;
+
+        [JsonPropertyName("texCoord")] public int TexCoord { get; set; }
+        [JsonPropertyName("wrapS")] public int WrapS { get; set; } = Repeat;
+        [JsonPropertyName("wrapT")] public int WrapT { get; set; } = Repeat;
+        [JsonPropertyName("magFilter")] public int MagFilter { get; set; } = -1;
+        [JsonPropertyName("minFilter")] public int MinFilter { get; set; } = -1;
+        /// <summary>KHR_texture_transform(無ければ null)。</summary>
+        [JsonPropertyName("transform")] public FbxSceneTextureTransform? Transform { get; set; }
+
+        /// <summary>UV の選択(transform.texCoord があればそれが優先 = KHR_texture_transform の規則)。</summary>
+        [JsonIgnore] public int EffectiveTexCoord => Transform is { TexCoord: >= 0 } t ? t.TexCoord : TexCoord;
+
+        /// <summary>Nearest フィルタを要求しているか(拡大・縮小のどちらか)。</summary>
+        [JsonIgnore] public bool UsesNearest =>
+            MagFilter == Nearest || MinFilter == Nearest || MinFilter == NearestMipmapNearest || MinFilter == NearestMipmapLinear;
+    }
+
+    /// <summary>KHR_texture_transform(<c>uv' = T · R · S · uv</c>)。</summary>
+    public sealed class FbxSceneTextureTransform
+    {
+        [JsonPropertyName("offset")] public float[] Offset { get; set; } = { 0f, 0f };
+        [JsonPropertyName("rotation")] public float Rotation { get; set; }
+        [JsonPropertyName("scale")] public float[] Scale { get; set; } = { 1f, 1f };
+        /// <summary>-1 = 上書きなし。</summary>
+        [JsonPropertyName("texCoord")] public int TexCoord { get; set; } = -1;
     }
 
     /// <summary>

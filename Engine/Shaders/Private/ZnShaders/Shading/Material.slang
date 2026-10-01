@@ -76,19 +76,21 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
 
     MeshVsOut output;
     output.position = mul(gViewParams.viewProj, worldPosition);
-    // 法線は反変 = 余因子行列(det·M^-T)で変換する(位置と同じ 3x3 だと非一様スケールで歪む。
-    // normalize は PS 側の補間後)。transpose の行 = gModel の列なので、列のクロス積 3 本で
-    // 逆行列なしに作れる(せん断を含む合成変換でも正しい)。
+    // 法線は反変 = M^-T で変換する(位置と同じ 3x3 だと非一様スケールで歪む。normalize は PS 側の補間後)。
+    // transpose の行 = gModel の列なので、列のクロス積 3 本で余因子行列(det·M^-T)を逆行列なしに作れる
+    // (せん断を含む合成変換でも正しい)。**鏡映(det<0)では余因子は法線を内側へ向けてしまう**ので det の符号を掛けて
+    // M^-T の向きに戻す(= |det|·M^-T。大きさは normalize で消える)。glTF NegativeScaleTest の白い球が暗くなる不具合
+    // (GltfFeatureTests.md)。
     const float3x3 modelColumns = transpose((float3x3)gModel); // 行 i = gModel の列 i
-    output.normalWS = cross(modelColumns[1], modelColumns[2]) * localNormal.x
+    const float determinantSign =
+        (dot(cross(modelColumns[0], modelColumns[1]), modelColumns[2]) < 0.0) ? -1.0 : 1.0;
+    output.normalWS = (cross(modelColumns[1], modelColumns[2]) * localNormal.x
         + cross(modelColumns[2], modelColumns[0]) * localNormal.y
-        + cross(modelColumns[0], modelColumns[1]) * localNormal.z;
+        + cross(modelColumns[0], modelColumns[1]) * localNormal.z) * determinantSign;
     output.uv0 = uv;
     output.positionWS = worldPosition.xyz;
     // 接線は共変 = 位置と同じ 3x3。w(handedness)は鏡映(det<0)で bitangent 復元
     // (w·cross(N,T))の向きが反転するため det 符号を掛ける。w == 0(接線なし)は 0 のまま伝わる。
-    const float determinantSign =
-        (dot(cross(modelColumns[0], modelColumns[1]), modelColumns[2]) < 0.0) ? -1.0 : 1.0;
     output.tangentWS = float4(mul((float3x3)gModel, v.tangent.xyz), v.tangent.w * determinantSign);
     return output;
 }

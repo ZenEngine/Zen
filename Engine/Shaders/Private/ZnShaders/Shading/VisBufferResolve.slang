@@ -120,16 +120,16 @@ ResolvedTriangle FetchTriangle(uint payload)
 
     ResolvedTriangle result;
     ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)misc0.x);
-    // 法線変換用の余因子行列(= det·M^-T の 3x3。normalize で det の大きさは消える)。
-    // 位置と同じ 3x3 を法線に使うと非一様スケールで法線が歪む(法線は反変)。列のクロス積 3 本で
-    // 逆行列なしに作れ、せん断を含む合成変換でも正しい。
-    const float3 adjugate0 = cross(column1.xyz, column2.xyz);
-    const float3 adjugate1 = cross(column2.xyz, column0.xyz);
-    const float3 adjugate2 = cross(column0.xyz, column1.xyz);
-    // 鏡映(det<0)インスタンスは bitangent 復元(w·cross(N,T))の向きが行列式の符号ぶん反転する。
-    // handedness へ det 符号を掛けて補正する(ラスタ側の巻き順反転 i1↔i2 と対)。
+    // 鏡映(det<0)インスタンスの符号(インスタンスフラグ。ラスタ側の巻き順反転 i1↔i2 と対)。
     const float handednessSign =
         ((misc0.w & kMeshletInstanceFlagMirrored) != 0) ? -1.0 : 1.0;
+    // 法線変換は M^-T(反変。位置と同じ 3x3 だと非一様スケールで歪む)。列のクロス積 3 本で余因子行列(det·M^-T)を
+    // 逆行列なしに作り(せん断を含む合成変換でも正しい)、**鏡映では余因子が法線を内側へ向けるので det の符号を掛けて**
+    // M^-T の向きに戻す(大きさは normalize で消える。Material.slang の頂点ステージと同じ。GltfFeatureTests.md)。
+    const float3 adjugate0 = cross(column1.xyz, column2.xyz) * handednessSign;
+    const float3 adjugate1 = cross(column2.xyz, column0.xyz) * handednessSign;
+    const float3 adjugate2 = cross(column0.xyz, column1.xyz) * handednessSign;
+    // 鏡映インスタンスは bitangent 復元(w·cross(N,T))の向きも行列式の符号ぶん反転するので、handedness にも同じ符号を掛ける。
     [unroll]
     for (uint corner = 0; corner < 3; ++corner)
     {
@@ -148,7 +148,7 @@ ResolvedTriangle FetchTriangle(uint payload)
         result.uv[corner] = uv;
         result.positionWS[corner] = column0.xyz * positionLocal.x + column1.xyz * positionLocal.y
             + column2.xyz * positionLocal.z + column3.xyz;
-        // 法線は反変 = 余因子行列(det·M^-T)で変換する(正規化はバリセントリック補間後)。
+        // 法線は反変 = 符号付きの余因子行列(|det|·M^-T)で変換する(正規化はバリセントリック補間後)。
         result.normalWS[corner] = adjugate0 * normalLocal.x + adjugate1 * normalLocal.y
             + adjugate2 * normalLocal.z;
         // 接線は共変 = 位置と同じ 3x3。w(handedness)は鏡映補正の符号だけ掛ける。

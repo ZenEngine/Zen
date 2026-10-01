@@ -99,6 +99,13 @@
 - 失敗した比較は差分画像(変化量を明るさにした画像)を出す。数値はすべて `report.json` に残す。
 - 形式を変えるときは `version` を上げ、ランナーは知らない版を拒否する。
 
+### 4.1 形式 version 2(2026-10-01。GltfFeatureTests.md §6.3)
+ランナーは version 1 と 2 を受理する。version 2 で足したキー(version 1 のシナリオにあれば拒否 = 古い形式で黙って無視されない):
+- 撮影の `level`: その撮影だけ別のレベルで撮る(省略 = シナリオの `level`)。`/Game/...` のソース(`<project>/Assets/...znasset`)が無ければ
+  起動前に失敗。repeat も同じレベル。解決したレベルは `report.json` の `captures.<名前>.level`。
+- 撮影の `knownGaps`: その撮影で既知の「エンジンが表現できない」差(文字列配列)。`report.json` に載せるだけで合否には使わない。
+- シナリオの `resolution`: `[幅, 高さ]`。撮った画像の寸法が違えば失敗(カメラの構図を計算した前提が崩れている)。
+
 ## 5. テクスチャストリーミングのシナリオ(`texture-streaming.json`)
 
 | 撮影 | 条件 | 役割 |
@@ -163,6 +170,11 @@
 検出力の確認(2026-10-01): `streamed` / `clustersStreamed` に `r.MeshStreaming=0` を足した(= 要求の経路が壊れた)シナリオで
 `exact(clustersFull, clustersStreamed)` が失敗する(変化 0.241%。カーテンが消えていた当時の値)。通常の絵の `similar` はこの壊れ方を検出しない(0.092% < 0.1%)ので、
 検出はクラスタの色分けの `exact` が担う。
+
+## 6c. glTF Feature Tests のシナリオ(`gltf-feature-tests.json`)
+
+設計 = `GltfFeatureTests.md`。シナリオは生成物(`Engine/Tools/RenderCheck/GltfFeatureTests/Import-GltfFeatureTests.ps1` が書く。手で編集しない)。
+Sandbox はリポジトリ管理外なので、検証機ではまずスクリプトでステージ(レベル)を作ってから回す。
 
 ## 7. 採らないもの
 

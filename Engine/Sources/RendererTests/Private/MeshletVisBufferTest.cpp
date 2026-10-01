@@ -473,6 +473,88 @@ namespace zen::test
 		_device->DestroyBuffer(readback);
 	}
 
+	/**
+	* **鏡映(det < 0)インスタンスの法線は鏡映しない場合と同じ向き**(VisBuffer リゾルブ)。法線は M^-T で変換する。
+	* 余因子行列(det·M^-T)をそのまま使うと鏡映で法線が内側を向き、裏から照らされる(glTF NegativeScaleTest の
+	* 白い球が暗くなる不具合。GltfFeatureTests.md)。クアッド(法線 -Z = カメラ側)を恒等と X 鏡映で描き、
+	* G-Buffer 法線(octahedral R16G16F)の中心画素がビット一致することを確かめる。
+	*/
+	TEST_F(MeshletVisBufferTest, MirroredInstanceNormalMatchesUnmirrored)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MirroredNormalQuad");
+		_uploads->Flush();
+
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial),
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"MirroredNormalMaterial" }) };
+		GpuMaterial material{};
+		material.baseColor[0] = 1.0f;
+		std::memcpy(_device->GetMappedAddress(materialParams), &material, sizeof(material));
+
+		// CullListsVisibleMeshletAndRasterExecutes と同じ実カメラ相当の viewProj(X 反転を含む)。
+		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+		const auto renderCenterNormal = [&](const Matrix44f& model)
+		{
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, model) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			MeshletCullViewParams view{};
+			for (float(&plane)[4] : view.frustumPlanes)
+			{
+				plane[3] = 1.0f;
+			}
+			view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+			const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis,
+				viewProj, view.cameraPos, MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
+
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"MirroredNormalReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MirroredNormalReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGTextureSRV normal{};
+			};
+			graph.AddComputePass<CopyData>(u8"MirroredNormalCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.normal = builder.Read(graph.CreateSRV(gbuffer.normal), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, texture = gbuffer.normal](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(texture), 0, 0); // R16G16F 64px = 行 256 B
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			uint32_t center{ 0 };
+			std::memcpy(&center, static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) + 32 * 256 + 32 * 4, sizeof(center));
+			meshes.ReleaseMesh(handle);
+			_device->DestroyBuffer(readback);
+			return center;
+		};
+
+		const uint32_t unmirrored{ renderCenterNormal(Matrix44f::Identity) };
+		const uint32_t mirrored{ renderCenterNormal(Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero)) };
+		EXPECT_NE(unmirrored, 0u) << "クアッドが描かれていない(中心画素が G-Buffer のクリア値)";
+		EXPECT_EQ(mirrored, unmirrored) << "鏡映インスタンスの法線が鏡映しない場合と違う(余因子の符号が反転している)";
+
+		_device->DestroyBuffer(materialParams);
+	}
+
 	/** Masked(アルファテスト)の VisBuffer 統合(内容は ExpectMaskedRasterDiscards)。バケット 0。 */
 	TEST_F(MeshletVisBufferTest, MaskedRasterDiscardsMaskedTexels)
 	{

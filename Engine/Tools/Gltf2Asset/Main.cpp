@@ -2,8 +2,11 @@
 // <outputDir>/geometry/NNNN.bin(ImportedMeshGeometry v2)+ scene.json を書き、
 // 最終 .znasset(GUID 採番・マテリアル/テクスチャ合成)は C# エディタ側が作る。
 // パーサ = tinygltf v3(C API・arena 管理。画像はデコードしない設計なので抽出はこちらの stb)。
-// MVP スコープ: 静的メッシュ + pbrMetallicRoughness のみ(スキン/アニメ/ライト/KHR 拡張/alphaMode は
-// 未対応=警告で可視化)。glTF 仕様上の座標(右手 Y-up・CCW・m 単位・UV top-left)は生パススルー。
+// スコープ: 静的メッシュ + pbrMetallicRoughness + alphaMode / doubleSided / emissive / occlusion / テクスチャごとの
+// サンプラと KHR_texture_transform / KHR_materials_emissive_strength / KHR_materials_clearcoat / KHR_materials_unlit
+// を manifest へ運ぶ(エンジンで表現できるかは C# のグラフ生成が判断する。Docs/Design/GltfFeatureTests.md §5)。
+// 運べないもの(スキン/アニメ/ライト/他の KHR 拡張/頂点カラー/UV1 の幾何)は manifest の unsupported と警告で可視化。
+// glTF 仕様上の座標(右手 Y-up・CCW・m 単位・UV top-left)は生パススルー。
 #include "GltfImport.h"
 #include "GltfTextureExport.h"
 #include "ToolNaming.h"
@@ -76,18 +79,59 @@ namespace
 	// roughnessChannel/metallicChannel でサンプルチャネルを C# のグラフ生成へ伝える
 	// (キー省略時の C# 既定は "r" = FBX 経路は挙動不変)。
 
+	// テクスチャ 1 枚の参照(役割ごと)。サンプラは glTF の GL 列挙値のまま(10497=REPEAT / 33071=CLAMP / 33648=MIRROR、
+	// 9728=NEAREST / 9729=LINEAR / 9984..9987=mip 付き。-1 = 未指定)。transform は KHR_texture_transform。
+	struct ManifestTexture
+	{
+		std::string path{};      // 解決済み絶対パス(空 = 無し)
+		int32_t texCoord{ 0 };
+		int32_t wrapS{ 10497 };
+		int32_t wrapT{ 10497 };
+		int32_t magFilter{ -1 };
+		int32_t minFilter{ -1 };
+		bool hasTransform{ false };
+		double offset[2]{ 0.0, 0.0 };
+		double rotation{ 0.0 };
+		double scale[2]{ 1.0, 1.0 };
+		int32_t transformTexCoord{ -1 }; // KHR_texture_transform.texCoord(-1 = 上書きなし)
+	};
+
 	struct ManifestMaterial
 	{
 		std::string name{};
-		double baseColor[3]{ 0.8, 0.8, 0.8 };
+		double baseColor[4]{ 0.8, 0.8, 0.8, 1.0 };
 		double roughness{ 0.8 };
 		double metallic{ 0.0 };
-		std::string albedoTexture{};    // 解決済み絶対パス(相対欄は使わない=空)
-		std::string normalTexture{};
-		std::string roughnessTexture{};
-		std::string metallicTexture{};
+		std::string alphaMode{ "OPAQUE" };
+		double alphaCutoff{ 0.5 };
+		bool doubleSided{ false };
+		double emissive[3]{ 0.0, 0.0, 0.0 };
+		double emissiveStrength{ 1.0 };
+		double normalScale{ 1.0 };
+		double occlusionStrength{ 1.0 };
+		bool hasClearcoat{ false };
+		double clearcoat{ 0.0 };
+		double clearcoatRoughness{ 0.0 };
+		bool unlit{ false };
+		// 役割 → テクスチャ。キー: albedo / normal / roughness / metallic / emissive / occlusion / clearcoat / clearcoatRoughness。
+		std::vector<std::pair<std::string, ManifestTexture>> textures{};
 		char roughnessChannel{ 'r' };
 		char metallicChannel{ 'r' };
+		char clearcoatChannel{ 'r' };          // KHR_materials_clearcoat: clearcoatTexture は R
+		char clearcoatRoughnessChannel{ 'g' }; // clearcoatRoughnessTexture は G
+		std::vector<std::string> unsupported{};
+
+		[[nodiscard]] const ManifestTexture* Find(std::string_view role) const
+		{
+			for (const auto& [key, texture] : textures)
+			{
+				if (key == role)
+				{
+					return &texture;
+				}
+			}
+			return nullptr;
+		}
 	};
 
 	struct ManifestNode
@@ -100,9 +144,25 @@ namespace
 		std::vector<std::string> materials{}; // materialSlot 順のマテリアル名
 	};
 
+	[[nodiscard]] std::string TexturePath(const ManifestMaterial& material, std::string_view role)
+	{
+		const ManifestTexture* texture{ material.Find(role) };
+		return texture != nullptr ? texture->path : std::string{};
+	}
+
+	void WriteStringArray(std::ofstream& file, const std::vector<std::string>& values)
+	{
+		file << "[";
+		for (size_t i = 0; i < values.size(); ++i)
+		{
+			file << "\"" << EscapeJson(values[i]) << "\"" << (i + 1 < values.size() ? ", " : "");
+		}
+		file << "]";
+	}
+
 	[[nodiscard]] bool WriteSceneManifest(const std::string& path, const char* sourcePath,
 		double appliedMetersPerUnit, const std::vector<ManifestNode>& nodes,
-		const std::vector<ManifestMaterial>& materials)
+		const std::vector<ManifestMaterial>& materials, const std::vector<std::string>& sceneUnsupported)
 	{
 		std::ofstream file{ path, std::ios::binary };
 		if (!file)
@@ -118,20 +178,56 @@ namespace
 		{
 			const ManifestMaterial& m{ materials[i] };
 			file << "    { \"name\": \"" << EscapeJson(m.name) << "\","
-				<< " \"baseColor\": [" << m.baseColor[0] << ", " << m.baseColor[1] << ", " << m.baseColor[2] << "],"
+				<< " \"materialModel\": \"gltf\","
+				<< " \"baseColor\": [" << m.baseColor[0] << ", " << m.baseColor[1] << ", " << m.baseColor[2] << ", " << m.baseColor[3] << "],"
 				<< " \"roughness\": " << m.roughness << ","
 				<< " \"metallic\": " << m.metallic << ","
-				<< " \"albedoTexture\": \"" << EscapeJson(m.albedoTexture) << "\","
+				<< " \"albedoTexture\": \"" << EscapeJson(TexturePath(m, "albedo")) << "\","
 				<< " \"albedoTextureRelative\": \"\","
-				<< " \"normalTexture\": \"" << EscapeJson(m.normalTexture) << "\","
+				<< " \"normalTexture\": \"" << EscapeJson(TexturePath(m, "normal")) << "\","
 				<< " \"normalTextureRelative\": \"\","
-				<< " \"roughnessTexture\": \"" << EscapeJson(m.roughnessTexture) << "\","
+				<< " \"roughnessTexture\": \"" << EscapeJson(TexturePath(m, "roughness")) << "\","
 				<< " \"roughnessTextureRelative\": \"\","
 				<< " \"roughnessChannel\": \"" << m.roughnessChannel << "\","
-				<< " \"metallicTexture\": \"" << EscapeJson(m.metallicTexture) << "\","
+				<< " \"metallicTexture\": \"" << EscapeJson(TexturePath(m, "metallic")) << "\","
 				<< " \"metallicTextureRelative\": \"\","
-				<< " \"metallicChannel\": \"" << m.metallicChannel << "\" }"
-				<< (i + 1 < materials.size() ? ",\n" : "\n");
+				<< " \"metallicChannel\": \"" << m.metallicChannel << "\","
+				<< " \"alphaMode\": \"" << EscapeJson(m.alphaMode) << "\","
+				<< " \"alphaCutoff\": " << m.alphaCutoff << ","
+				<< " \"doubleSided\": " << (m.doubleSided ? "true" : "false") << ","
+				<< " \"emissive\": [" << m.emissive[0] << ", " << m.emissive[1] << ", " << m.emissive[2] << "],"
+				<< " \"emissiveStrength\": " << m.emissiveStrength << ","
+				<< " \"emissiveTexture\": \"" << EscapeJson(TexturePath(m, "emissive")) << "\","
+				<< " \"occlusionTexture\": \"" << EscapeJson(TexturePath(m, "occlusion")) << "\","
+				<< " \"occlusionStrength\": " << m.occlusionStrength << ","
+				<< " \"normalScale\": " << m.normalScale << ","
+				<< " \"hasClearcoat\": " << (m.hasClearcoat ? "true" : "false") << ","
+				<< " \"clearcoat\": " << m.clearcoat << ","
+				<< " \"clearcoatRoughness\": " << m.clearcoatRoughness << ","
+				<< " \"clearcoatTexture\": \"" << EscapeJson(TexturePath(m, "clearcoat")) << "\","
+				<< " \"clearcoatChannel\": \"" << m.clearcoatChannel << "\","
+				<< " \"clearcoatRoughnessTexture\": \"" << EscapeJson(TexturePath(m, "clearcoatRoughness")) << "\","
+				<< " \"clearcoatRoughnessChannel\": \"" << m.clearcoatRoughnessChannel << "\","
+				<< " \"unlit\": " << (m.unlit ? "true" : "false") << ","
+				<< " \"textures\": {";
+			for (size_t t = 0; t < m.textures.size(); ++t)
+			{
+				const auto& [role, texture] = m.textures[t];
+				file << " \"" << role << "\": { \"texCoord\": " << texture.texCoord
+					<< ", \"wrapS\": " << texture.wrapS << ", \"wrapT\": " << texture.wrapT
+					<< ", \"magFilter\": " << texture.magFilter << ", \"minFilter\": " << texture.minFilter;
+				if (texture.hasTransform)
+				{
+					file << ", \"transform\": { \"offset\": [" << texture.offset[0] << ", " << texture.offset[1] << "]"
+						<< ", \"rotation\": " << texture.rotation
+						<< ", \"scale\": [" << texture.scale[0] << ", " << texture.scale[1] << "]"
+						<< ", \"texCoord\": " << texture.transformTexCoord << " }";
+				}
+				file << " }" << (t + 1 < m.textures.size() ? "," : " ");
+			}
+			file << "}, \"unsupported\": ";
+			WriteStringArray(file, m.unsupported);
+			file << " }" << (i + 1 < materials.size() ? ",\n" : "\n");
 		}
 		file << "  ],\n";
 		file << "  \"nodes\": [\n";
@@ -155,8 +251,10 @@ namespace
 		}
 		file << "  ],\n";
 		file << "  \"lights\": [\n";
-		file << "  ]\n";
-		file << "}\n";
+		file << "  ],\n";
+		file << "  \"unsupported\": ";
+		WriteStringArray(file, sceneUnsupported);
+		file << "\n}\n";
 		return file.good();
 	}
 
@@ -170,12 +268,12 @@ namespace
 	[[nodiscard]] Mat4 Multiply(const Mat4& a, const Mat4& b)
 	{
 		Mat4 result{};
-		for (int col = 0; col < 4; ++col)
+		for (int32_t col = 0; col < 4; ++col)
 		{
-			for (int row = 0; row < 4; ++row)
+			for (int32_t row = 0; row < 4; ++row)
 			{
 				double sum{ 0.0 };
-				for (int k = 0; k < 4; ++k)
+				for (int32_t k = 0; k < 4; ++k)
 				{
 					sum += a.m[k * 4 + row] * b.m[col * 4 + k];
 				}
@@ -192,7 +290,7 @@ namespace
 		if (node.has_matrix != 0)
 		{
 			Mat4 result{};
-			for (int i = 0; i < 16; ++i)
+			for (int32_t i = 0; i < 16; ++i)
 			{
 				result.m[i] = node.matrix[i];
 			}
@@ -226,9 +324,9 @@ namespace
 		outT[0] = world.m[12]; outT[1] = world.m[13]; outT[2] = world.m[14];
 
 		double c[3][3]{};
-		for (int col = 0; col < 3; ++col)
+		for (int32_t col = 0; col < 3; ++col)
 		{
-			for (int row = 0; row < 3; ++row)
+			for (int32_t row = 0; row < 3; ++row)
 			{
 				c[col][row] = world.m[col * 4 + row];
 			}
@@ -247,10 +345,10 @@ namespace
 		}
 
 		double r[3][3]{};
-		for (int col = 0; col < 3; ++col)
+		for (int32_t col = 0; col < 3; ++col)
 		{
 			const double scale{ outS[col] };
-			for (int row = 0; row < 3; ++row)
+			for (int32_t row = 0; row < 3; ++row)
 			{
 				r[col][row] = scale != 0.0 ? c[col][row] / scale : (row == col ? 1.0 : 0.0);
 			}
@@ -280,11 +378,11 @@ namespace
 		}
 		else
 		{
-			int i{ 0 };
+			int32_t i{ 0 };
 			if (r[1][1] > r[0][0]) { i = 1; }
 			if (r[2][2] > r[i][i]) { i = 2; }
-			const int j{ (i + 1) % 3 };
-			const int k{ (i + 2) % 3 };
+			const int32_t j{ (i + 1) % 3 };
+			const int32_t k{ (i + 2) % 3 };
 			const double root{ std::sqrt(r[i][i] - r[j][j] - r[k][k] + 1.0) };
 			double q[3]{};
 			q[i] = 0.5 * root;
@@ -309,6 +407,135 @@ namespace
 		return model.textures[textureIndex].source;
 	}
 
+	// ===== 拡張(tg3_value の木)の読み =====
+
+	[[nodiscard]] const tg3_value* FindExtension(const tg3_extras_ext& ext, std::string_view name)
+	{
+		for (uint32_t i = 0; i < ext.extensions_count; ++i)
+		{
+			if (std::string_view{ ext.extensions[i].name.data, ext.extensions[i].name.len } == name)
+			{
+				return &ext.extensions[i].value;
+			}
+		}
+		return nullptr;
+	}
+
+	[[nodiscard]] const tg3_value* FindMember(const tg3_value* object, std::string_view key)
+	{
+		if (object == nullptr || object->type != TG3_VALUE_OBJECT)
+		{
+			return nullptr;
+		}
+		for (uint32_t i = 0; i < object->object_count; ++i)
+		{
+			if (std::string_view{ object->object_data[i].key.data, object->object_data[i].key.len } == key)
+			{
+				return &object->object_data[i].value;
+			}
+		}
+		return nullptr;
+	}
+
+	[[nodiscard]] double NumberOr(const tg3_value* value, double fallback)
+	{
+		if (value == nullptr)
+		{
+			return fallback;
+		}
+		if (value->type == TG3_VALUE_REAL)
+		{
+			return value->real_val;
+		}
+		if (value->type == TG3_VALUE_INT)
+		{
+			return static_cast<double>(value->int_val);
+		}
+		return fallback;
+	}
+
+	void ReadNumberArray(const tg3_value* value, double* out, uint32_t count)
+	{
+		if (value == nullptr || value->type != TG3_VALUE_ARRAY)
+		{
+			return;
+		}
+		for (uint32_t i = 0; i < count && i < value->array_count; ++i)
+		{
+			out[i] = NumberOr(&value->array_data[i], out[i]);
+		}
+	}
+
+	// 拡張オブジェクト内の textureInfo({index, texCoord, extensions})。
+	struct ExtensionTextureInfo
+	{
+		int32_t index{ -1 };
+		int32_t texCoord{ 0 };
+		const tg3_value* extensions{ nullptr };
+	};
+
+	[[nodiscard]] ExtensionTextureInfo ReadExtensionTextureInfo(const tg3_value* info)
+	{
+		ExtensionTextureInfo result{};
+		if (info == nullptr || info->type != TG3_VALUE_OBJECT)
+		{
+			return result;
+		}
+		result.index = static_cast<int32_t>(NumberOr(FindMember(info, "index"), -1.0));
+		result.texCoord = static_cast<int32_t>(NumberOr(FindMember(info, "texCoord"), 0.0));
+		result.extensions = FindMember(info, "extensions");
+		return result;
+	}
+
+	// テクスチャ参照 1 つを ManifestTexture へ(画像の書き出し・サンプラ・KHR_texture_transform)。
+	// transformExtension は textureInfo の extensions に入っている KHR_texture_transform オブジェクト(無ければ null)。
+	[[nodiscard]] ManifestTexture MakeTexture(const tg3_model& model, int32_t textureIndex, int32_t texCoord,
+		const tg3_value* transformExtension, zen::GltfTextureExporter& textures)
+	{
+		ManifestTexture result{};
+		result.path = textures.ResolvePng(TextureImageIndex(model, textureIndex));
+		result.texCoord = texCoord;
+		if (textureIndex >= 0 && static_cast<uint32_t>(textureIndex) < model.textures_count)
+		{
+			const int32_t samplerIndex{ model.textures[textureIndex].sampler };
+			if (samplerIndex >= 0 && static_cast<uint32_t>(samplerIndex) < model.samplers_count)
+			{
+				const tg3_sampler& sampler{ model.samplers[samplerIndex] };
+				result.wrapS = sampler.wrap_s;
+				result.wrapT = sampler.wrap_t;
+				result.magFilter = sampler.mag_filter;
+				result.minFilter = sampler.min_filter;
+			}
+		}
+		if (transformExtension != nullptr && transformExtension->type == TG3_VALUE_OBJECT)
+		{
+			result.hasTransform = true;
+			ReadNumberArray(FindMember(transformExtension, "offset"), result.offset, 2);
+			result.rotation = NumberOr(FindMember(transformExtension, "rotation"), 0.0);
+			ReadNumberArray(FindMember(transformExtension, "scale"), result.scale, 2);
+			result.transformTexCoord = static_cast<int32_t>(NumberOr(FindMember(transformExtension, "texCoord"), -1.0));
+		}
+		return result;
+	}
+
+	[[nodiscard]] ManifestTexture MakeTexture(const tg3_model& model, const tg3_texture_info& info,
+		zen::GltfTextureExporter& textures)
+	{
+		return MakeTexture(model, info.index, info.tex_coord, FindExtension(info.ext, "KHR_texture_transform"), textures);
+	}
+
+	[[nodiscard]] ManifestTexture MakeTexture(const tg3_model& model, const ExtensionTextureInfo& info,
+		zen::GltfTextureExporter& textures)
+	{
+		return MakeTexture(model, info.index, info.texCoord, FindMember(info.extensions, "KHR_texture_transform"), textures);
+	}
+
+	void AddUnsupported(ManifestMaterial& material, std::string message)
+	{
+		std::printf("[warn] material '%s': %s\n", material.name.c_str(), message.c_str());
+		material.unsupported.push_back(std::move(message));
+	}
+
 	[[nodiscard]] ManifestMaterial ExtractMaterial(const tg3_model& model,
 		const tg3_material& material, const std::string& finalName, zen::GltfTextureExporter& textures)
 	{
@@ -316,67 +543,90 @@ namespace
 		result.name = finalName;
 
 		const tg3_pbr_metallic_roughness& pbr{ material.pbr_metallic_roughness };
-		result.baseColor[0] = pbr.base_color_factor[0];
-		result.baseColor[1] = pbr.base_color_factor[1];
-		result.baseColor[2] = pbr.base_color_factor[2];
+		for (int32_t c = 0; c < 4; ++c)
+		{
+			result.baseColor[c] = pbr.base_color_factor[c];
+		}
 		result.roughness = pbr.roughness_factor;
 		result.metallic = pbr.metallic_factor;
 
 		if (pbr.base_color_texture.index >= 0)
 		{
-			result.albedoTexture = textures.ResolvePng(TextureImageIndex(model, pbr.base_color_texture.index));
-			if (pbr.base_color_texture.tex_coord != 0)
-			{
-				std::printf("[warn] material '%s': baseColorTexture texCoord %d not supported (UV0 only)\n",
-					finalName.c_str(), pbr.base_color_texture.tex_coord);
-			}
+			result.textures.emplace_back("albedo", MakeTexture(model, pbr.base_color_texture, textures));
 		}
 		if (material.normal_texture.index >= 0)
 		{
-			result.normalTexture = textures.ResolvePng(TextureImageIndex(model, material.normal_texture.index));
-			if (material.normal_texture.scale != 1.0)
-			{
-				std::printf("[warn] material '%s': normalTexture.scale %.3f ignored\n",
-					finalName.c_str(), material.normal_texture.scale);
-			}
+			result.textures.emplace_back("normal", MakeTexture(model, material.normal_texture.index,
+				material.normal_texture.tex_coord, FindExtension(material.normal_texture.ext, "KHR_texture_transform"), textures));
+			result.normalScale = material.normal_texture.scale;
 		}
 		if (pbr.metallic_roughness_texture.index >= 0)
 		{
 			// glTF は 1 枚に G=roughness / B=metallic をパック。同じ画像を両ロールに割り当て、
 			// サンプルチャネルだけ変える(C# のグラフ生成が G/B ピンへ接続する)。
-			const std::string path{
-				textures.ResolvePng(TextureImageIndex(model, pbr.metallic_roughness_texture.index)) };
-			result.roughnessTexture = path;
-			result.metallicTexture = path;
+			const ManifestTexture texture{ MakeTexture(model, pbr.metallic_roughness_texture, textures) };
+			result.textures.emplace_back("roughness", texture);
+			result.textures.emplace_back("metallic", texture);
 			result.roughnessChannel = 'g';
 			result.metallicChannel = 'b';
 		}
-
-		// 未対応機能は黙って落とさず警告する(描画正しさ比較の用途で「対応していないだけ」を可視化)。
-		const std::string alphaMode{ ToStd(material.alpha_mode) };
-		if (!alphaMode.empty() && alphaMode != "OPAQUE")
+		if (material.emissive_texture.index >= 0)
 		{
-			std::printf("[warn] material '%s': alphaMode %s not supported (rendered opaque)\n",
-				finalName.c_str(), alphaMode.c_str());
-		}
-		if (material.double_sided != 0)
-		{
-			std::printf("[warn] material '%s': doubleSided not supported (backface culled)\n", finalName.c_str());
-		}
-		if (material.emissive_texture.index >= 0
-			|| material.emissive_factor[0] != 0.0 || material.emissive_factor[1] != 0.0
-			|| material.emissive_factor[2] != 0.0)
-		{
-			std::printf("[warn] material '%s': emissive not supported, dropped\n", finalName.c_str());
+			result.textures.emplace_back("emissive", MakeTexture(model, material.emissive_texture, textures));
 		}
 		if (material.occlusion_texture.index >= 0)
 		{
-			std::printf("[warn] material '%s': occlusionTexture not supported, dropped\n", finalName.c_str());
+			result.textures.emplace_back("occlusion", MakeTexture(model, material.occlusion_texture.index,
+				material.occlusion_texture.tex_coord, FindExtension(material.occlusion_texture.ext, "KHR_texture_transform"), textures));
+			result.occlusionStrength = material.occlusion_texture.strength;
 		}
+		for (int32_t c = 0; c < 3; ++c)
+		{
+			result.emissive[c] = material.emissive_factor[c];
+		}
+		const std::string alphaMode{ ToStd(material.alpha_mode) };
+		result.alphaMode = alphaMode.empty() ? std::string{ "OPAQUE" } : alphaMode;
+		result.alphaCutoff = material.alpha_cutoff;
+		result.doubleSided = material.double_sided != 0;
+
+		// マテリアル拡張: 運べるものだけ読み、それ以外は unsupported に残す(黙って落とさない)。
 		for (uint32_t i = 0; i < material.ext.extensions_count; ++i)
 		{
-			std::printf("[warn] material '%s': extension %s not supported\n",
-				finalName.c_str(), ToStd(material.ext.extensions[i].name).c_str());
+			const tg3_extension& extension{ material.ext.extensions[i] };
+			const std::string name{ ToStd(extension.name) };
+			if (name == "KHR_materials_emissive_strength")
+			{
+				result.emissiveStrength = NumberOr(FindMember(&extension.value, "emissiveStrength"), 1.0);
+			}
+			else if (name == "KHR_materials_unlit")
+			{
+				result.unlit = true;
+			}
+			else if (name == "KHR_materials_clearcoat")
+			{
+				result.hasClearcoat = true;
+				result.clearcoat = NumberOr(FindMember(&extension.value, "clearcoatFactor"), 0.0);
+				result.clearcoatRoughness = NumberOr(FindMember(&extension.value, "clearcoatRoughnessFactor"), 0.0);
+				const ExtensionTextureInfo coat{ ReadExtensionTextureInfo(FindMember(&extension.value, "clearcoatTexture")) };
+				if (coat.index >= 0)
+				{
+					result.textures.emplace_back("clearcoat", MakeTexture(model, coat, textures));
+				}
+				const ExtensionTextureInfo coatRoughness{
+					ReadExtensionTextureInfo(FindMember(&extension.value, "clearcoatRoughnessTexture")) };
+				if (coatRoughness.index >= 0)
+				{
+					result.textures.emplace_back("clearcoatRoughness", MakeTexture(model, coatRoughness, textures));
+				}
+				if (FindMember(&extension.value, "clearcoatNormalTexture") != nullptr)
+				{
+					AddUnsupported(result, "KHR_materials_clearcoat.clearcoatNormalTexture(クリアコート専用の法線)は未対応");
+				}
+			}
+			else
+			{
+				AddUnsupported(result, "extension " + name + " は未対応");
+			}
 		}
 		return result;
 	}
@@ -406,6 +656,7 @@ namespace
 			{
 				std::printf("[warn] node '%s': skinning not supported, imported as static mesh\n",
 					ToStd(node.name).c_str());
+				zen::RecordGltfGeometryUnsupported("node '" + ToStd(node.name) + "': スキンは未対応(静的メッシュとして取り込み)");
 			}
 		}
 		for (uint32_t child = 0; child < node.children_count; ++child)
@@ -430,7 +681,7 @@ int main(int argc, char** argv)
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 
 	double metersPerUnit{ 1.0 }; // glTF は仕様上 m 単位(FBX と違い変換は通常不要)
-	for (int argIndex = 3; argIndex < argc; ++argIndex)
+	for (int32_t argIndex = 3; argIndex < argc; ++argIndex)
 	{
 		if (std::strncmp(argv[argIndex], "--unit-scale=", 13) == 0)
 		{
@@ -477,10 +728,18 @@ int main(int argc, char** argv)
 		tg3_model_free(&model);
 		return 2;
 	}
+		// 運べる拡張(マテリアル側で読む)。これ以外の必須拡張は出力が正しくない可能性がある。
+	std::vector<std::string> sceneUnsupported{};
 	for (uint32_t requiredIndex = 0; requiredIndex < model.extensions_required_count; ++requiredIndex)
 	{
-		std::printf("[warn] required extension %s not supported; output may be incorrect\n",
-			ToStd(model.extensions_required[requiredIndex]).c_str());
+		const std::string name{ ToStd(model.extensions_required[requiredIndex]) };
+		if (name == "KHR_texture_transform" || name == "KHR_materials_emissive_strength"
+			|| name == "KHR_materials_clearcoat" || name == "KHR_materials_unlit")
+		{
+			continue;
+		}
+		std::printf("[warn] required extension %s not supported; output may be incorrect\n", name.c_str());
+		sceneUnsupported.push_back("required extension " + name + " は未対応");
 	}
 
 	std::error_code ec{};
@@ -564,7 +823,7 @@ int main(int argc, char** argv)
 
 	// ===== 参照されている mesh を初出順に geometry blob 化(複数ノード共有 = 同一ファイル参照)=====
 	std::printf("[4/4] build render mesh + write\n");
-	int result{ 0 };
+	int32_t result{ 0 };
 	size_t written{ 0 };
 	struct MeshOutput
 	{
@@ -669,7 +928,11 @@ int main(int argc, char** argv)
 	if (written > 0)
 	{
 		const std::string manifestPath{ outDir + "/scene.json" };
-		if (WriteSceneManifest(manifestPath, argv[1], metersPerUnit, manifestNodes, manifestMaterials))
+		for (const std::string& message : zen::TakeGltfGeometryUnsupported())
+		{
+			sceneUnsupported.push_back(message);
+		}
+		if (WriteSceneManifest(manifestPath, argv[1], metersPerUnit, manifestNodes, manifestMaterials, sceneUnsupported))
 		{
 			std::printf("[wrote] %s (nodes=%zu materials=%zu)\n",
 				manifestPath.c_str(), manifestNodes.size(), manifestMaterials.size());

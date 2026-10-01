@@ -30,4 +30,14 @@ namespace zen
 	GltfMeshImportResult AppendGltfMeshToMeshDescriptor(
 		const tg3_model& model, const tg3_mesh& mesh,
 		const std::vector<std::string>& materialNames, float unitScale, MeshDescriptor& outMesh);
+
+	/**
+	* 取り込みで落としたもの(頂点カラー・UV1・非三角形・sparse 等)を人が読む文で記録する(同じ文は 1 回)。
+	* scene.json の `unsupported` に載り、エディタの取り込み操作が diagnostics に出す(Docs/Design/GltfFeatureTests.md §5)。
+	* ツールは 1 プロセス 1 ファイルなので、プロセス内の記録で足りる。
+	*/
+	void RecordGltfGeometryUnsupported(std::string message);
+
+	/** 記録を取り出して空にする。 */
+	[[nodiscard]] std::vector<std::string> TakeGltfGeometryUnsupported();
 }

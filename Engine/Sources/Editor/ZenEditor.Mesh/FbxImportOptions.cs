@@ -32,8 +32,14 @@ namespace ZenEditor.Core.Assets
         Z,
     }
 
-    /// <summary>glTF インポート設定(<see cref="GltfMeshImporter"/>)。glTF は単位が m 固定なので共通部のみ。</summary>
+    /// <summary>glTF インポート設定(<see cref="GltfMeshImporter"/>)。glTF は仕様上 m 単位。</summary>
     public sealed class GltfImportOptions : SceneImportOptions
     {
+        [DisplayName("Meters Per Unit")]
+        [Category("Geometry")]
+        [Min(0)]
+        [Description("単位変換の係数(1 glTF 単位 = 何 m か)。既定 1 = 変換なし(glTF は仕様上 m)。メタデータが嘘のアセットや、"
+            + "極小のテスト用モデル(mm 規模)を扱いやすい大きさにするとき向け。幾何は cook の前に変換される")]
+        public double MetersPerUnit { get; set; } = 1.0;
     }
 }

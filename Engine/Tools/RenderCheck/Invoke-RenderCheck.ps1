@@ -45,12 +45,31 @@ function Get-OrDefault($value, $default) { if ($null -ne $value) { return $value
 function Test-Scenario($scenario)
 {
 	$errors = New-Object System.Collections.Generic.List[string]
-	if ($scenario.version -ne 1) { $errors.Add("version は 1 であること(現在: $($scenario.version))") }
+	# version 2 = 撮影ごとの level / knownGaps とシナリオの resolution(RenderCheck.md §4)。古い形式に新しいキーがあれば拒否する
+	# (version 1 のつもりで書いた新キーが黙って無視されない)。
+	if ($scenario.version -ne 1 -and $scenario.version -ne 2) { $errors.Add("version は 1 か 2 であること(現在: $($scenario.version))") }
 	foreach ($field in 'name', 'project', 'level', 'frame', 'captures', 'checks')
 	{
 		if ($null -eq $scenario.$field) { $errors.Add("必須項目がありません: $field") }
 	}
 	$captureNames = if ($scenario.captures) { @($scenario.captures.PSObject.Properties | ForEach-Object { $_.Name }) } else { @() }
+	foreach ($captureName in $captureNames)
+	{
+		$capture = $scenario.captures.$captureName
+		foreach ($key in 'level', 'knownGaps')
+		{
+			if ($null -ne $capture.$key -and $scenario.version -lt 2) { $errors.Add("撮影 $captureName の $key は version 2 のキー") }
+		}
+		# 撮影が実際に使うレベル(撮影の level、省略ならシナリオの level)を起動前に検証する。
+		$level = Get-CaptureLevel $scenario $capture
+		if ([string]::IsNullOrWhiteSpace($level) -or $level -notmatch '^/') { $errors.Add("撮影 $captureName の level が不正: '$level'") }
+		elseif (-not (Test-LevelSource $scenario $level)) { $errors.Add("撮影 $captureName の level が見つからない: $level") }
+	}
+	if ($null -ne $scenario.resolution)
+	{
+		if ($scenario.version -lt 2) { $errors.Add('resolution は version 2 のキー') }
+		elseif (@($scenario.resolution).Count -ne 2) { $errors.Add('resolution は [幅, 高さ]') }
+	}
 	# 空の撮影・検査は「何も確かめずに PASS」になるので拒否する。
 	if ($captureNames.Count -eq 0) { $errors.Add('captures が空') }
 	if (@($scenario.checks).Count -eq 0) { $errors.Add('checks が空') }
@@ -90,6 +109,18 @@ function Test-Scenario($scenario)
 	}
 	return $errors
 }
+
+# レベルのソース(<project>/Assets 以下の .znasset)があるか。/Game = <project>/Assets(Sandbox の規約)。
+function Test-LevelSource($scenario, [string]$level)
+{
+	if ($level -notmatch '^/Game/(.+)$') { return $false }
+	$relative = $Matches[1] -replace '/', '\'
+	if (-not $relative.EndsWith('.znasset')) { $relative += '.znasset' }
+	return Test-Path (Join-Path (Join-Path (Join-Path $root $scenario.project) 'Assets') $relative)
+}
+
+# 撮影のレベル(撮影の level が優先。省略 = シナリオの level)。repeat も同じ解決結果を使う。
+function Get-CaptureLevel($scenario, $capture) { if ($null -ne $capture.level) { return [string]$capture.level } else { return [string]$scenario.level } }
 
 # ログの検査: エラーは必ず失敗。警告は scenario.allowedWarnings(pattern + reason)に一致したものだけ許す。
 function Test-CaptureLog([string[]]$paths, $allowedWarnings, $allowedHits)
@@ -133,7 +164,7 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 	$frame = [int]$scenario.frame
 	$settle = [int](Get-OrDefault $scenario.settleFrames 30)
 	$maxWait = [int](Get-OrDefault $scenario.maxWaitFrames 1800)
-	$arguments = "--unattended --noeditorlink --project=`"$projectDir`" --level=$($scenario.level)" +
+	$arguments = "--unattended --noeditorlink --project=`"$projectDir`" --level=$(Get-CaptureLevel $scenario $capture)" +
 		" --cvars=`"$($cvars -join ',')`"" +
 		$(if ($setup.Count -gt 0) { " --exec-at=`"1:$($setup -join ';')`"" } else { '' }) +
 		" --screenshot-frame=$frame --screenshot-settle-frames=$settle --screenshot-max-wait=$maxWait" +
@@ -214,7 +245,17 @@ function Invoke-Scenario([string]$path)
 				$capture = $property.Value
 				Write-Host "  撮影: $name"
 				$images[$name] = [ZenRenderCheck.ImageCompare]::Load((Invoke-Capture $scenario $name $capture '' $scenarioDir $allowedHits))
-				$captureReport = [ordered]@{ frame = $script:lastCaptureFrame }
+				$captureReport = [ordered]@{ frame = $script:lastCaptureFrame; level = (Get-CaptureLevel $scenario $capture) }
+				if ($null -ne $capture.knownGaps) { $captureReport.knownGaps = @(ConvertTo-StringArray $capture.knownGaps) } # 合否には使わない
+				# 撮影寸法: カメラの構図を計算した前提(resolution)と違えば失敗。
+				if ($null -ne $scenario.resolution)
+				{
+					$expected = @($scenario.resolution)
+					if ($images[$name].Width -ne [int]$expected[0] -or $images[$name].Height -ne [int]$expected[1])
+					{
+						$problems.Add(("撮影 {0} の寸法 {1}x{2} がシナリオの resolution {3}x{4} と違う" -f $name, $images[$name].Width, $images[$name].Height, $expected[0], $expected[1]))
+					}
+				}
 				if (-not $capture.nonBlackExempt)
 				{
 					$ratio = [ZenRenderCheck.ImageCompare]::NonBlackRatio($images[$name], 16)

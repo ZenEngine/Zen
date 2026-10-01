@@ -9,6 +9,7 @@ ZEN_THIRD_PARTY_INCLUDES_START
 #include <tiny_gltf_v3.h>
 ZEN_THIRD_PARTY_INCLUDES_END
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -122,6 +123,7 @@ namespace zen
 			if (accessor.sparse.is_sparse != 0)
 			{
 				std::printf("[warn] sparse accessor %d not supported, attribute skipped\n", accessorIndex);
+				RecordGltfGeometryUnsupported("sparse accessor は未対応(該当の属性を捨てた)");
 				return view;
 			}
 			if (accessor.buffer_view < 0 || static_cast<uint32_t>(accessor.buffer_view) >= model.buffer_views_count)
@@ -206,6 +208,7 @@ namespace zen
 			{
 				std::printf("[warn] mesh '%s' primitive %u: non-triangle mode %d not supported, skipped\n",
 					meshName.c_str(), primitiveIndex, primitive.mode);
+				RecordGltfGeometryUnsupported("三角形以外の primitive(mode " + std::to_string(primitive.mode) + ")は未対応(捨てた)");
 				continue;
 			}
 
@@ -222,6 +225,12 @@ namespace zen
 			{
 				std::printf("[warn] mesh '%s' primitive %u: TEXCOORD_1+ not imported (UV0 only)\n",
 					meshName.c_str(), primitiveIndex);
+				RecordGltfGeometryUnsupported("TEXCOORD_1(第 2 UV)は未対応(UV0 だけ取り込んだ)");
+			}
+			if (FindAttribute(primitive, "COLOR_0") >= 0)
+			{
+				std::printf("[warn] mesh '%s' primitive %u: COLOR_0 not imported\n", meshName.c_str(), primitiveIndex);
+				RecordGltfGeometryUnsupported("COLOR_0(頂点カラー)は未対応(捨てた)");
 			}
 
 			// primitive ごとに point を追加する(primitive 間の位置共有は BuildRenderMesh の溶接に任せる)。
@@ -320,7 +329,33 @@ namespace zen
 		{
 			std::printf("[warn] mesh '%s': some primitives lack NORMAL while others provide it; "
 				"missing normals left unset\n", meshName.c_str());
+			RecordGltfGeometryUnsupported("mesh '" + meshName + "': NORMAL の有無が primitive で混在(欠けた法線は未設定)");
 		}
 		return GltfMeshImportResult::Succeeded;
+	}
+
+	namespace
+	{
+		[[nodiscard]] std::vector<std::string>& GeometryUnsupported()
+		{
+			static std::vector<std::string> messages{};
+			return messages;
+		}
+	}
+
+	void RecordGltfGeometryUnsupported(std::string message)
+	{
+		std::vector<std::string>& messages{ GeometryUnsupported() };
+		if (std::find(messages.begin(), messages.end(), message) == messages.end())
+		{
+			messages.push_back(std::move(message));
+		}
+	}
+
+	std::vector<std::string> TakeGltfGeometryUnsupported()
+	{
+		std::vector<std::string> result{};
+		result.swap(GeometryUnsupported());
+		return result;
 	}
 }

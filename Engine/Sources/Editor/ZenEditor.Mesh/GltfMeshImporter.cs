@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace ZenEditor.Core.Assets
@@ -34,9 +35,14 @@ namespace ZenEditor.Core.Assets
             Directory.CreateDirectory(outputDir);
 
             string workingDir = Path.GetDirectoryName(exe) ?? ".";
+            var arguments = new List<string> { context.SourcePath, outputDir };
+            if (context.Options is GltfImportOptions { MetersPerUnit: > 0 and not 1.0 } options)
+            {
+                arguments.Add("--unit-scale=" + options.MetersPerUnit.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            }
             return new ExternalImportCommand(
                 exe,
-                new[] { context.SourcePath, outputDir },
+                arguments.ToArray(),
                 workingDir,
                 outputDir,
                 TimeSpan.FromMinutes(5));

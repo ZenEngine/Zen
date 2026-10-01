@@ -73,6 +73,7 @@ namespace ZenEditor.CLI
             services.AddOperationHandler<PlacementHeatmapRequest, PlacementHeatmapResponse, PlacementHeatmapHandler>();
             services.AddOperationHandler<AssetsCreateRequest, AssetsCreateResponse, AssetsCreateHandler>();
             services.AddOperationHandler<AssetsImportRequest, AssetsImportResponse, AssetsImportHandler>();
+            services.AddOperationHandler<LevelImportSceneRequest, LevelImportSceneResponse, LevelImportSceneHandler>(); // glTF Feature Tests のステージ(GltfFeatureTests.md §4)
             // データ資産の値(ScriptData。GameVerificationLoop.md §8)。set はエディタが生きていれば委譲される(Program.Dispatch)。
             services.AddOperationHandler<AssetsDescribeRequest, AssetsDescribeResponse, AssetsDescribeHandler>();
             services.AddOperationHandler<AssetsGetRequest, AssetsGetResponse, AssetsGetHandler>();
