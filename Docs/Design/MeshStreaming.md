@@ -181,15 +181,17 @@ DAG の構築(`BuildMeshlets.cpp` の `BuildDagLevel`)は、同じクラスタ�
 
 ### 5.3 インスタンスレコード
 
-ページ化したメッシュのレコードは、SRV 2 本をメッシュごとの範囲 SRV にし、`verticesOffsetBytes = trianglesOffsetBytes = 0`、
-`flags` に **`kMeshletInstanceFlagPaged = 0x100`** を立てる。レイアウトと大きさは変えない。
+ページ化したメッシュのレコードは、SRV 2 本をメッシュごとの範囲 SRV にし、`verticesOffsetBytes = trianglesOffsetBytes = 0` にする。
+レイアウトと大きさは変えない。**ページ化の印はインスタンスフラグに置かない**: フラグは bit 0..7 が既存の印、bit 8..15 が距離フェード、
+bit 16..31 が風のスケール(`FoliageFade.slang`。GPU 生成の範囲が使う)で空きが無い。カリングはカリング情報の直後のストリーミングヘッダの
+flags bit0 で判定する(`IsPagedMesh`)。ページ化でない DAG メッシュのメッシュレットバッファも同じ位置に 16 B のゼロを持つ(範囲外読みに頼らない)。
 
 - **offset の基準**: レコードの `cullInfoOffsetBytes` / `lodsOffsetBytes` はシェーダが**メッシュレット SRV からの相対**で読む
   (`MeshletCull.slang` の `LoadClusterCullInfo` は SRV に `cullInfoOffsetBytes + index * 48` を足す)。メッシュレット SRV は根ブロック +32 から
   始まるので、レコードに入れる値は **根ブロック内の位置 − 32**。cook のレイアウト情報(根ブロックの先頭から)とレコードの値(SRV から)を混ぜない。
-- **フラグの割り当て**: 0x1〜0x20 は `MeshletGpuScene.slang`(0x20 = 植生の風。リゾルブ・ラスタが風の関数へ flags を渡す)、
-  0x40 / 0x80 は `FoliageImpostor.slang` が使っている。0x100 はどの消費者も見ていない(リゾルブ・ラスタは既知のビットだけを判定する)。
-  正典は `MeshletGpuScene.slang` に足す。
+- **2026-10-01 の不具合**: 当初 0x100 を印にしたが、bit 8 は距離フェード(値 1 = ディザで約 99.6% の画素を捨てる)で、ページ化メッシュが
+  ほぼ消えた(Sponza のカーテン・垂れ幕が消え、残った 0.4% の画素が 1px の点として全体に出た)。RenderCheck は全撮影が同じく壊れていたので
+  比較では検出できなかった → `mesh-streaming` にレガシー描画(代用形状)との比較を足した(RenderCheck.md §6b)。
 
 ### 5.4 切り口の判定(カリングだけが変わる)
 

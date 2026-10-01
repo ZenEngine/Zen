@@ -189,11 +189,8 @@ namespace zen
 				? instance.skinnedVertexSrv
 				: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : mesh->VertexSrv());
 			record.meshletBufferSrv = mesh->MeshletSrv();
-			// bit8 = ページ化メッシュ(Docs/Design/MeshStreaming.md §5.3)。カリングが常駐を見て切り口を選び、要求を出す。
-			if (mesh->IsPaged())
-			{
-				record.flags |= 0x100u;
-			}
+			// ページ化メッシュの印はフラグに置かない(bit 8.. は距離フェード・風のスケール = 空きビットが無い)。カリングは
+			// メッシュレットバッファのストリーミングヘッダで判定する(Docs/Design/MeshStreaming.md §5.3)。
 			record.lodCount = static_cast<uint32_t>(mesh->MeshletLods().size());
 			record.lodsOffsetBytes = mesh->MeshletLodsOffsetBytes();
 			record.verticesOffsetBytes = mesh->MeshletVerticesOffsetBytes();
@@ -348,8 +345,7 @@ namespace zen
 		outTemplate.slotTableOffset = slotTableOffset;
 		outTemplate.pickingId = pickingId;
 		// bit4 = Masked スロットを含む / bit5 = 植生の風(+bit2 = 常に moved)。一様スケール・非鏡映は生成側の契約。
-		outTemplate.baseFlags = (hasMasked ? 0x10u : 0u) | (mesh.HasFoliageWind() ? (0x20u | 0x4u) : 0u)
-			| (mesh.IsPaged() ? 0x100u : 0u); // bit8 = ページ化メッシュ
+		outTemplate.baseFlags = (hasMasked ? 0x10u : 0u) | (mesh.HasFoliageWind() ? (0x20u | 0x4u) : 0u);
 		return range;
 	}
 

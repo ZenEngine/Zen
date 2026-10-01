@@ -83,6 +83,13 @@ namespace zen
 		}
 		if (data.streaming.paged)
 		{
+			if (data.streaming.rootBlock.empty() || data.streaming.fallbackIndices.empty())
+			{
+				// CPU の描画データが無い(GPU 化の後に解放済み)= 未解決。全体常駐のメッシュの vertices.empty() と同じ扱いで、
+				// 失敗として記録しない。例: 再登録(ホットリロード)で GPU 実体は全世代 retire 済み・新しい世代が Ready になるまで
+				// ResourceManager が旧世代(解放済み)を返す間。新しい世代の Ready で別のキーとして解決される。
+				return nullptr;
+			}
 			if (_failedPaged.contains(key))
 			{
 				return nullptr; // 登録に失敗済み(プール不足等。繰り返しても同じ)

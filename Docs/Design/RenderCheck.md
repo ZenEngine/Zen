@@ -155,11 +155,13 @@
 検査と 2026-10-01 の実測(Sponza。ページ化されたメッシュ 29 個):
 1. `exact(clustersFull, clustersStreamed)` — 差分 0。収束したストリーミングは全常駐と**同じクラスタ**を描く(要求 1 往復で目標の切り口に届く)。
 2. `similar(full, streamed)` — 変化 0.005%・PSNR 57(上限 0.1%・45)。差は画面外の影の投げ手(影のビューは要求を出さない)。
-3. `differs(full, rootOnly)` — 0.51〜0.57%(下限 0.2%)/ `differs(clustersFull, clustersRoot)` — 0.24%(下限 0.1%)。
-   Sponza は低ポリゴンで、根の予算 64 KB の切り口との差が小さい。
+3. `differs(full, rootOnly)` — 10.9%(下限 5%)/ `differs(clustersFull, clustersRoot)` — 51.6%(下限 25%)。
+4. `similar(albedoLegacy, albedoMeshlet)` — 変化 7.6%・PSNR 27(上限 12%・22)。メッシュレット経路が何かを丸ごと描き落としていないことの確認
+   (レガシー描画 = 代用形状と比べる)。**2026-10-01 の不具合**: ページ化の印に使ったインスタンスフラグ bit 8 が距離フェードと衝突し、
+   ページ化メッシュ(カーテン・垂れ幕)がメッシュレット経路でほぼ消えた。全撮影が同じく壊れていたので 1〜3 は通っていた(当時の 3 は 0.5% / 0.24%)。
 
 検出力の確認(2026-10-01): `streamed` / `clustersStreamed` に `r.MeshStreaming=0` を足した(= 要求の経路が壊れた)シナリオで
-`exact(clustersFull, clustersStreamed)` が失敗する(変化 0.241%)。通常の絵の `similar` はこの壊れ方を検出しない(0.092% < 0.1%)ので、
+`exact(clustersFull, clustersStreamed)` が失敗する(変化 0.241%。カーテンが消えていた当時の値)。通常の絵の `similar` はこの壊れ方を検出しない(0.092% < 0.1%)ので、
 検出はクラスタの色分けの `exact` が担う。
 
 ## 7. 採らないもの

@@ -91,7 +91,7 @@ struct MeshletCullConstants
 
     float4x4 prevViewProj;   // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
 
-    // メッシュのページストリーミング(Docs/Design/MeshStreaming.md §5)。ページ化メッシュ(kMeshletInstanceFlagPaged)だけが使う。
+    // メッシュのページストリーミング(Docs/Design/MeshStreaming.md §5)。ページ化メッシュ(ストリーミングヘッダの flags bit0 = IsPagedMesh)だけが使う。
     uint pageResidencySrv;    // 常駐表(u32/ページ。0 = 未常駐)。0xFFFFFFFF = ストリーマ無し(ページ化メッシュは根だけで描く)
     uint pageStampUav;        // 要求の印(u32/ページ = 最後に使用・要求を書いたフレーム)
     uint useListUav;          // 使用リスト(常駐ページ)。0xFFFFFFFF = このビューは要求を出さない(影など)
@@ -132,9 +132,17 @@ ClusterCullInfo LoadClusterCullInfo(ByteAddressBuffer meshletData, uint cullInfo
 static const uint kStreamingNoPage = 0xFFFFFFFFu;
 
 // 根ブロックのストリーミングヘッダ {pageTableBase, streamKey, pageCount, flags}(カリング情報の直後)。
+// ページ化でない DAG メッシュのメッシュレットバッファも同じ位置に 16 B のゼロを持つ(StaticMeshRenderResource)= flags 0。
 uint4 LoadStreamHeader(ByteAddressBuffer meshletData, MeshletInstanceRecord instance)
 {
     return meshletData.Load4(instance.cullInfoOffsetBytes + instance.totalMeshletCount * kMeshletCullInfoStrideBytes);
+}
+
+// ページ化メッシュか(インスタンスフラグには空きビットが無いので、ストリーミングヘッダの flags bit0 で見る。§5.3)。
+static const uint kStreamHeaderFlagPaged = 1u; // C++ kMeshStreamingHeaderFlagPaged
+bool IsPagedMesh(ByteAddressBuffer meshletData, MeshletInstanceRecord instance)
+{
+    return instance.cullInfoOffsetBytes != 0 && (LoadStreamHeader(meshletData, instance).w & kStreamHeaderFlagPaged) != 0;
 }
 
 // ページが常駐しているか。根(NoPage)は常に常駐。ストリーマが無いシーンでは根以外は未常駐(根の切り口で描く)。
@@ -435,7 +443,8 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     HzbProbe instanceProbe;
     const bool instanceOccluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, instanceProbe);
     // ページ化メッシュはインスタンス単位の遮蔽で落とさない(クラスタ単位の要求は遮蔽の前に出す契約。MeshStreaming.md §5.4)。
-    const bool paged = (instance.flags & kMeshletInstanceFlagPaged) != 0;
+    // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須)。
+    const bool paged = IsPagedMesh(nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv), instance);
     const bool instanceOcclusionCull = instanceOccluded && gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0 && !paged;
     if (!SphereInFrustum(centerWorld, radiusWorld) || instanceOcclusionCull)
     {
@@ -650,7 +659,7 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         // **クラスタ LOD DAG cut**: 自グループは十分細かい(投影誤差 <= T)が親グループは粗すぎる
         // (投影誤差 > T)クラスタだけを描く = DAG を貫く 1 本の切り口。境界は共有グループ球で一致 → 亀裂なし。
         // T=lodPixelThreshold。root(parentError=FLT_MAX)は「親は常に粗すぎる」で自誤差だけで判定される。
-        const bool paged = (instance.flags & kMeshletInstanceFlagPaged) != 0;
+        const bool paged = IsPagedMesh(meshletData, instance);
         if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0 || paged))
         {
             const ClusterCullInfo cull = LoadClusterCullInfo(meshletData, instance.cullInfoOffsetBytes, meshletIndex);

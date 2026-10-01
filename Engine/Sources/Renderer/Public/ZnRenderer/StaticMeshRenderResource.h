@@ -137,7 +137,7 @@ namespace zen
 		/** メッシュレットの SRV(クラスタヘッダが offset 0。ページ化メッシュはプール上の範囲 SRV)。 */
 		[[nodiscard]] uint32_t MeshletSrv() const { return _meshletSrv; }
 
-		/** ページ化メッシュか(インスタンスレコードに kMeshletInstanceFlagPaged を立てる)。 */
+		/** ページ化メッシュか(カリングはメッシュレットバッファのストリーミングヘッダで判定する。インスタンスフラグは使わない)。 */
 		[[nodiscard]] bool IsPaged() const { return _streaming.IsValid(); }
 		[[nodiscard]] MeshStreamingHandle StreamingHandle() const { return _streaming; }
 		/** 生成ごとに一意の番号(同じアドレスに別の resource が入ったことを BLAS のキャッシュが見分ける)。 */

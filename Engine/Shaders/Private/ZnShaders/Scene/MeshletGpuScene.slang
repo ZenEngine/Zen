@@ -77,10 +77,9 @@ public static const uint kMeshletInstanceFlagHasMasked = 0x10;
 // 植生の風(Foliage.md M4): 頂点バッファに植生ストリームを持つメッシュ。全消費者が ApplyFoliageWind で同じ変位を
 // 評価する(HW/SW ラスタ・リゾルブ・影・velocity)。毎フレーム頂点が動く = 常に moved(bit2)。
 public static const uint kMeshletInstanceFlagFoliageWind = 0x20;
-// 0x40 / 0x80 は FoliageImpostor.slang(インポスタ / フェード反転)。
-// ページ化メッシュ(Docs/Design/MeshStreaming.md §5.3): クラスタのデータはページのプールにあり、未常駐のページがある。
-// カリングは常駐表を見て切り口を選び、要求を出す(リゾルブ・ラスタはこのビットを見ない = 描くクラスタは常駐している)。
-public static const uint kMeshletInstanceFlagPaged = 0x100;
+// 0x40 / 0x80 は FoliageImpostor.slang(インポスタ / フェード反転)、bit 8..15 は距離フェード・bit 16..31 は風のスケール
+// (FoliageFade.slang。GPU 生成の範囲が使う)= **フラグに空きビットは無い**。ページ化メッシュ(Docs/Design/MeshStreaming.md §5.3)の
+// 判定はフラグではなく、カリング情報の直後のストリーミングヘッダ(flags bit0)で行う(MeshletCull.slang の IsPagedMesh)。
 
 public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint index)
 {

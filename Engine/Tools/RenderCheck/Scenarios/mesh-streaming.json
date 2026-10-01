@@ -35,16 +35,20 @@
     "rootOnly": { "cvars": ["r.MeshStreaming=0"], "repeat": false },
     "clustersFull": { "cvars": ["r.VisBuffer=1", "r.MeshStreaming.ForceAllResident=1"], "setup": ["viewport.viewmode 15"], "nonBlackExempt": true },
     "clustersStreamed": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 15"], "nonBlackExempt": true },
-    "clustersRoot": { "cvars": ["r.VisBuffer=1", "r.MeshStreaming=0"], "setup": ["viewport.viewmode 15"], "nonBlackExempt": true, "repeat": false }
+    "clustersRoot": { "cvars": ["r.VisBuffer=1", "r.MeshStreaming=0"], "setup": ["viewport.viewmode 15"], "nonBlackExempt": true, "repeat": false },
+    "albedoMeshlet": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 1"], "repeat": false },
+    "albedoLegacy": { "cvars": ["r.VisBuffer=0"], "setup": ["viewport.viewmode 1"], "repeat": false }
   },
   "checks": [
-    { "type": "differs", "a": "full", "b": "rootOnly", "minChangedRatio": 0.002,
-      "why": "感度の保証: 根だけ(要求を出さない)で描くと絵が変わる(2026-10-01 実測 0.574%。根の予算 64 KB の切り口はこの距離では細かいので差は小さい。下限は実測の約 1/3)。要求の経路が壊れると streamed が rootOnly と同じになり、下の similar が落ちる" },
-    { "type": "differs", "a": "clustersFull", "b": "clustersRoot", "minChangedRatio": 0.001,
-      "why": "感度の保証(クラスタの色分け = ビューモード 15): 根だけで描くとクラスタの切り口が変わる(2026-10-01 実測 0.241%。Sponza は低ポリゴンで根の切り口との差が小さい。下限は実測の約 4 割)" },
+    { "type": "similar", "a": "albedoLegacy", "b": "albedoMeshlet", "threshold": 24, "maxChangedRatio": 0.12, "minPsnr": 22,
+      "why": "メッシュレット経路が何かを丸ごと描き落としていないこと(レガシー描画 = 代用形状と比べる。2026-10-01 実測 7.6%・PSNR 27 = 代用形状の粗さと微分の差)。インスタンスフラグの衝突でページ化メッシュ(カーテン)が消えた不具合では、全撮影が同じく壊れて他の比較が通った" },
+    { "type": "differs", "a": "full", "b": "rootOnly", "minChangedRatio": 0.05,
+      "why": "感度の保証: 根だけ(要求を出さない)で描くと絵が変わる(2026-10-01 実測 10.9%。下限は実測の約半分)。要求の経路が壊れると streamed が rootOnly と同じになり、下の similar が落ちる" },
+    { "type": "differs", "a": "clustersFull", "b": "clustersRoot", "minChangedRatio": 0.25,
+      "why": "感度の保証(クラスタの色分け = ビューモード 15): 根だけで描くとクラスタの切り口が変わる(2026-10-01 実測 51.6%。下限は実測の約半分)" },
     { "type": "exact", "a": "clustersFull", "b": "clustersStreamed",
       "why": "収束したストリーミングは全ページ常駐と同じクラスタを描く(目標の切り口に届く = 要求 1 往復で収束する設計。2026-10-01 実測 差分 0)" },
     { "type": "similar", "a": "full", "b": "streamed", "threshold": 8, "maxChangedRatio": 0.001, "minPsnr": 45,
-      "why": "収束した絵は全ページ常駐とほぼ同じ(2026-10-01 実測 0.005%・PSNR 57)。差が残りうるのは画面外の影の投げ手(影のビューは要求を出さない = MeshStreaming.md §5.4)。上限 0.1% は根だけの絵(0.5〜0.6%)を通さない = 要求の経路が壊れたら落ちる" }
+      "why": "収束した絵は全ページ常駐とほぼ同じ(2026-10-01 実測 0.005%・PSNR 57)。差が残りうるのは画面外の影の投げ手(影のビューは要求を出さない = MeshStreaming.md §5.4)。上限 0.1% は根だけの絵(10.9%)を通さない = 要求の経路が壊れたら落ちる" }
   ]
 }

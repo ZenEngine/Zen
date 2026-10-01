@@ -160,6 +160,9 @@ namespace zen
 			// クラスタ LOD DAG のカル専用配列(v3。meshlets と同数の並列。v2 は空 = 0 バイト)。
 			const bool hasCullInfo{ data.meshletCullInfo.size() == data.meshlets.size() };
 			const size_t cullInfoBytes{ hasCullInfo ? data.meshletCullInfo.size() * sizeof(MeshletCullInfo) : 0 };
+			// DAG を持つメッシュはカリング情報の直後に 16 B のストリーミングヘッダ(ゼロ = ページ化でない)を置く。カリングは
+			// ここの flags でページ化メッシュかを判定する(インスタンスフラグには空きビットが無い。MeshStreaming.md §5.3)。
+			const size_t streamHeaderBytes{ hasCullInfo ? size_t{ 16 } : size_t{ 0 } };
 
 			mesh._meshletCount = static_cast<uint32_t>(data.meshlets.size());
 			mesh._meshletLodsOffsetBytes = static_cast<uint32_t>(meshletBytes);
@@ -174,7 +177,7 @@ namespace zen
 			}
 
 			rhi::BufferDesc meshletDesc{};
-			meshletDesc.sizeInBytes = meshletBytes + lodBytes + vertexIndexBytes + triangleBytes + cullInfoBytes;
+			meshletDesc.sizeInBytes = meshletBytes + lodBytes + vertexIndexBytes + triangleBytes + cullInfoBytes + streamHeaderBytes;
 			meshletDesc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
 			meshletDesc.memory = rhi::MemoryAccess::GpuOnly;
 			meshletDesc.debugName = debugName;
@@ -191,6 +194,8 @@ namespace zen
 			{
 				uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset, Span<const std::byte>{
 					reinterpret_cast<const std::byte*>(data.meshletCullInfo.data()), cullInfoBytes });
+				const std::byte zeroHeader[16]{};
+				uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset + cullInfoBytes, Span<const std::byte>{ zeroHeader, 16 });
 			}
 			mesh._meshletSrv = device.GetSrvIndex(mesh._meshletBuffer);
 		}
