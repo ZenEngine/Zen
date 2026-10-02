@@ -718,20 +718,27 @@ public ReflectionProbeRecord LoadReflectionProbe(uint bufferIndex, uint probeInd
 }
 
 // 影響重み(0=範囲外 〜 1=完全内側)。境界から transitionDistance 内側でフェードする。
+// フェードは smoothstep(両端で傾き 0)。線形だとフェードの両端で明るさの傾きが折れ、縁に明暗の筋(マッハバンド)が見える
+// (RendererTests ReflectionProbeComposition.InfluenceFadeHasNoStepsReversalsOrKinks)。
 public float ComputeReflectionProbeWeight(ReflectionProbeRecord probe, float3 worldPos)
 {
+    float inside;
     if (probe.shape == 0)
     {
         // Sphere: 半径境界からのフェード。
         const float distance = length(worldPos - probe.position);
-        return saturate((probe.influenceRadius - distance) * probe.invTransition);
+        inside = (probe.influenceRadius - distance) * probe.invTransition;
     }
-    // Box: プローブローカル(basis = 回転の転置)での各軸残距離の最小 = 最も境界に近い軸でフェード。
-    const float3 offset = worldPos - probe.position;
-    const float3 local = abs(float3(
-        dot(probe.basisRight, offset), dot(probe.basisUp, offset), dot(probe.basisForward, offset)));
-    const float3 remain = probe.boxHalfExtents - local;
-    return saturate(min(remain.x, min(remain.y, remain.z)) * probe.invTransition);
+    else
+    {
+        // Box: プローブローカル(basis = 回転の転置)での各軸残距離の最小 = 最も境界に近い軸でフェード。
+        const float3 offset = worldPos - probe.position;
+        const float3 local = abs(float3(
+            dot(probe.basisRight, offset), dot(probe.basisUp, offset), dot(probe.basisForward, offset)));
+        const float3 remain = probe.boxHalfExtents - local;
+        inside = min(remain.x, min(remain.y, remain.z)) * probe.invTransition;
+    }
+    return smoothstep(0.0, 1.0, inside);
 }
 
 /**

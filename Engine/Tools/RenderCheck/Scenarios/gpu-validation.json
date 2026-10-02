@@ -25,13 +25,20 @@
   ],
   "captures": {
     "lit": { "cvars": [], "repeat": false },
-    "texelDensity": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 31"], "nonBlackExempt": true, "repeat": false },
-    "clusterLod": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 16"], "nonBlackExempt": true, "repeat": false }
+    "texelDensity": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 36"], "nonBlackExempt": true, "repeat": false },
+    "clusterLod": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 18"], "nonBlackExempt": true, "repeat": false },
+    "numericCheck": { "cvars": ["r.AA=0", "r.Bloom=0", "r.DOF=0", "r.MotionBlur=0"], "setup": ["viewport.viewmode 26"], "nonBlackExempt": true, "repeat": false }
   },
   "checks": [
     { "type": "differs", "a": "lit", "b": "texelDensity", "minChangedRatio": 0.05,
       "why": "デバッグビューが実際に描かれたこと(ライティングと同じ絵なら切り替わっていない)。本題は撮影の成否 = GPU-based validation の ERROR が無いこと" },
     { "type": "differs", "a": "lit", "b": "clusterLod", "minChangedRatio": 0.05,
-      "why": "同上(クラスタ LOD ビュー。VisBuffer の画素ごとのインスタンスを引く経路)" }
+      "why": "同上(クラスタ LOD ビュー。VisBuffer の画素ごとのインスタンスを引く経路)" },
+    { "type": "differs", "a": "lit", "b": "numericCheck", "minChangedRatio": 0.05,
+      "why": "数値検査ビュー(ViewMode 26)が実際に描かれたこと(健全な画素は暗いグレー = ライティングとは別の絵)" },
+    { "type": "palette", "image": "numericCheck", "tolerance": 3,
+      "classes": { "nan": [[255, 0, 255]], "inf": [[255, 255, 0]], "negative": [[0, 255, 255]] },
+      "limits": { "nan": { "maxRatio": 0 }, "inf": { "maxRatio": 0 }, "negative": { "maxRatio": 0 } },
+      "why": "ライティング結果(SSR・反射プローブ・GI・水・半透明を含む本番のシェーディング)の HDR シーンカラーに NaN(マゼンタ)/ Inf(黄)/ 負値(シアン)が 1 画素も無い。数値検査ビューはポストプロセスの後で SceneColor を読むので、この撮影だけ TAA・Bloom・DOF・モーションブラーを止める(履歴や周りとの混合で負値が打ち消され、NaN が画面へ広がる前の値を見る)" }
   ]
 }
