@@ -59,6 +59,13 @@ namespace zen
 		String,
 	};
 
+	/** CVar の状態(値 + 設定の優先度)。ICVar::CaptureState / RestoreState で一時的な変更を元へ戻すため。 */
+	struct CVarState final
+	{
+		String value{};
+		CVarSetBy setBy{ CVarSetBy::Constructor };
+	};
+
 	/** CVarの型消去インターフェース(コンソールUI・名前経由set/get用)。 */
 	class ZNCORE_API ICVar
 	{
@@ -86,6 +93,15 @@ namespace zen
 
 		/** 文字列から設定する。優先度が現在のSetBy未満なら無視してfalse。ReadOnlyはConsole経由で拒否。 */
 		virtual bool SetFromString(StringView value, CVarSetBy setBy) = 0;
+
+		/** 現在の状態(値 + 優先度)。 */
+		[[nodiscard]] CVarState CaptureState() const { return CVarState{ GetValueString(), _setBy }; }
+
+		/**
+		* CaptureState で控えた状態へ戻す。値だけでなく**優先度も戻す**(Console で一時的に変えた後に戻しても、元が Constructor なら
+		* 以後の Config / UserSettings の設定が再び効く)。テストなどの一時的な変更の後始末用。値を解釈できない・ReadOnly は false。
+		*/
+		bool RestoreState(const CVarState& state);
 
 	protected:
 		ICVar(const char8_t* name, const char8_t* help, CVarFlags flags, CVarType type);

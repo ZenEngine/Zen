@@ -30,6 +30,7 @@
 #include <ZnCore/Strings/String.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
 #include <gtest/gtest.h>
+#include "TestCVars.h"
 #include "TestUniformCube.h"
 
 #include <algorithm>
@@ -102,14 +103,14 @@ namespace zen::test
 			RenderGraphResourcePool pool{ system.GetDevice() };
 
 			// 決定性: テンポラル・ノイズ・SSAO・SSR・Bloom・フォグ・雲を止める(Opaque と Translucent の差を照明だけにする)。
-			ConsoleRegistry& console{ ConsoleRegistry::Get() };
-			(void)console.Execute(u8"r.AA 0");
-			(void)console.Execute(u8"r.SSR 0");
-			(void)console.Execute(u8"r.SSAO.Quality 0");
-			(void)console.Execute(u8"r.VolumetricClouds 0");
-			(void)console.Execute(u8"r.VolumetricFog 0");
-			(void)console.Execute(u8"r.AutoExposure 0");
-			(void)console.Execute(u8"r.VisBuffer.Occlusion 0");
+			ScopedCVars cvars{}; // 抜けるときに元へ戻す(後続テストの描画経路を変えない)
+			(void)cvars.Set(u8"r.AA", u8"0");
+			(void)cvars.Set(u8"r.SSR", u8"0");
+			(void)cvars.Set(u8"r.SSAO.Quality", u8"0");
+			(void)cvars.Set(u8"r.VolumetricClouds", u8"0");
+			(void)cvars.Set(u8"r.VolumetricFog", u8"0");
+			(void)cvars.Set(u8"r.AutoExposure", u8"0");
+			(void)cvars.Set(u8"r.VisBuffer.Occlusion", u8"0");
 
 			// 2 種: 値域内の誘電体と、値域外(baseColor > 1 / < 0・metallic > 1・roughness > 1)。
 			// 遅延は G-Buffer の UNORM 書き込みで [0,1] に収まる = forward も同じ見た目になること。
@@ -302,8 +303,6 @@ namespace zen::test
 			resource.Destroy(system.GetDevice());
 			system.GetDevice().WaitIdle();
 			for (const rhi::TextureHandle texture : ownedTextures) { system.GetDevice().DestroyTexture(texture); }
-			(void)console.Execute(u8"r.SSR 1");
-			(void)console.Execute(u8"r.SSAO.Quality 2");
 			system.GetDevice().WaitIdle();
 		}
 	}

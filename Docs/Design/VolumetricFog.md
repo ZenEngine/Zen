@@ -37,8 +37,14 @@
   3. `CsFogIntegrate`: xy 列ごとに z を前から後ろへ走査。スライス長 d、σt、L から Frostbite の解析積分
      `S = L · (1 − e^{−σt d}) / σt`(σt→0 で L·d)、`accum += T · S`、`T *= e^{−σt d}`。出力 = FogIntegrated。
 - **合成**: `PsFogComposite`(フルスクリーン。スカイ/雲の後・水パスの前): 不透明/スカイのピクセルで
-  `color = color · T + accum`(深度 → スライス座標 → trilinear。空(深度 0)は最終スライス)。
-  水パス/半透明は `FogIntegrated` の永続 SRV をヘッダ経由で読み、自分の深度で同じ式を適用する。
+  `color = color · T + accum`。空(深度 0)は最終境界。
+- **積分済みボリュームの読み方(契約。2026-10-02)**: 書き手は `integrated[s]` = **境界 s+1(スライス s の終端)まで**の累積。
+  視線距離 → 境界座標 b ∈ [0, N](`b = N · log(z/near) / log(far/near)`)、読むテクセル座標は `(b − 0.5) / N`、
+  b < 1(スライス 0 の途中)は霧なし(0, T=1)と `integrated[0]` の線形補間。スライス座標 b/N のまま読むと半スライス奥の値になり、
+  霧の手前の面にも 1 枚分の霧が乗る(2026-10-02 修正)。**読み手(合成・水・デバッグ表示)はすべて正典モジュール
+  `ZnShaders.Shading.VolumetricFogVolume` の `SampleIntegratedFog` を通す**(写像を各所で書き直さない)。
+  水パス/半透明は `FogIntegrated` の永続 SRV をヘッダ経由で読み、自分の深度で同じ関数を使う。
+  検証: `VolumetricFogVolume.SamplingAtSliceBoundaryReturnsAccumulationUpToThatBoundary`(境界 b でちょうど b が返る)。
 - **遠景との接続**: `maxDistance` 以遠は従来どおりスカイの aerial perspective LUT。froxel 側は最終スライスで
   `T` を 1 に向けてフェードせず、そのまま aerial perspective を上に重ねる(両者は別の距離帯を受け持つので二重計上しない:
   aerial perspective の開始距離を `maxDistance` に合わせる)。

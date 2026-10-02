@@ -104,7 +104,9 @@ float4 PsSkyRayMarching(FullscreenVsOut input) : SV_Target0
             constants.sunIlluminance, sunTransmittanceLut);
     }
 
-    if ((gSkyRayMarchingConstants.flags & kSkyFlagFastAerialPerspective) != 0)
+    // 速い大気遠近はジオメトリのある画素だけ(深度 0 = 無限遠を逆射影すると w = 0 で割る = Inf/NaN)。空の画素は
+    // 速い空を使わない構成(FastSky 無効・大気圏外のカメラ)でここへ来るので、下のレイマーチで描く。
+    if ((gSkyRayMarchingConstants.flags & kSkyFlagFastAerialPerspective) != 0 && !isFar)
     {
         // ジオメトリまでの距離をスライスへ変換し、3D LUT をサンプルする。
         const float3 depthWorldPos = SkyUnprojectClip(constants, float3(ndc, depth));

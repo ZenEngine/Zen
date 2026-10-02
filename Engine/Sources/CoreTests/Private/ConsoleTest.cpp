@@ -78,6 +78,23 @@ namespace
 		EXPECT_EQ(visited, cvarsBefore);
 	}
 
+	// 一時的な変更の後始末: CaptureState → Console で変更 → RestoreState で値も優先度も戻る
+	// (優先度が Console のまま残ると、以後の Config / UserSettings の設定が黙って拒否される)。
+	TEST(ConsoleTest, RestoreStateRestoresValueAndPriority)
+	{
+		zen::CVarInt cvar{ u8"zentest.restoreState", 3, u8"restore" };
+		const zen::CVarState state{ cvar.CaptureState() };
+		EXPECT_EQ(state.setBy, CVarSetBy::Constructor);
+		ASSERT_TRUE(cvar.SetFromString(u8"9", CVarSetBy::Console));
+		EXPECT_FALSE(cvar.SetFromString(u8"5", CVarSetBy::Config)) << "前提: Console の後は Config が拒否される";
+
+		ASSERT_TRUE(cvar.RestoreState(state));
+		EXPECT_EQ(cvar.Get(), 3);
+		EXPECT_EQ(cvar.GetSetBy(), CVarSetBy::Constructor);
+		EXPECT_TRUE(cvar.SetFromString(u8"5", CVarSetBy::Config)) << "優先度が戻っていない(Config の設定が拒否された)";
+		EXPECT_EQ(cvar.Get(), 5);
+	}
+
 	TEST(ConsoleTest, GetSetNumeric)
 	{
 		g_int.Set(5);

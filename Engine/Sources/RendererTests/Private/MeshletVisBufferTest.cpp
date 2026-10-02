@@ -474,6 +474,75 @@ namespace zen::test
 	}
 
 	/**
+	* 植生の風(Foliage.md M4)は頂点を球の外へ動かす = カリングはどの判定でも球を風の最大変位ぶん膨らませる
+	* (FoliageWindBoundsSlack = インスタンス半径の 8%)。球が視錐台の外へ半径の 4% だけはみ出した風ありインスタンスは
+	* 残る(インスタンス単位の判定が膨張を足し忘れると、メッシュレット単位の判定より先に落としてしまう)。
+	* 同じ位置の風なしインスタンスは落ちる(テストの前提 = 膨張分だけが差)。
+	*/
+	TEST_F(MeshletVisBufferTest, FoliageWindSlackKeepsInstanceJustOutsideFrustum)
+	{
+		const auto countVisibleInstances = [&](const bool wind) -> uint32_t
+		{
+			RenderMeshData meshData{ MakeQuadMesh() };
+			if (wind)
+			{
+				meshData.foliageVertices.resize(meshData.vertices.size()); // 植生ストリームあり = 風ありインスタンス
+			}
+			BuildMeshlets(meshData);
+			StaticMeshRenderResource resource{ StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"WindSlackQuad") };
+			_uploads->Flush();
+
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+
+			// 平面 x >= r + 0.04r 以外は全受理。球(中心 x = 0・半径 r)は 4% だけ外 = 膨張 8% の内側。
+			const Vector3f extent{ (resource.BoundsMax() - resource.BoundsMin()) * 0.5f }; // MeshletScene のインスタンス半径と同じ式
+			const float radius{ extent.Length() };
+			MeshletCullViewParams view{};
+			for (float(&plane)[4] : view.frustumPlanes)
+			{
+				plane[3] = 1.0f;
+			}
+			view.frustumPlanes[0][0] = 1.0f;
+			view.frustumPlanes[0][3] = -radius * 1.04f;
+			view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"WindSlackReadback" }) };
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"WindSlackReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess counters{}; };
+			graph.AddComputePass<CopyData>(u8"WindSlackCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters), 0, 16);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			uint32_t counters[4]{};
+			std::memcpy(counters, _device->GetMappedAddress(readback), sizeof(counters));
+			meshes.ReleaseMesh(handle);
+			_device->DestroyBuffer(readback);
+			_device->WaitIdle();
+			resource.Destroy(*_device);
+			return counters[0]; // 可視インスタンス数
+		};
+		EXPECT_EQ(countVisibleInstances(false), 0u) << "前提: 風なしは球の外 = 落ちる";
+		EXPECT_EQ(countVisibleInstances(true), 1u) << "風ありの膨張分(8%)の内側なのに落ちた(インスタンス判定が膨張を足していない)";
+	}
+
+	/**
 	* **鏡映(det < 0)インスタンスの法線は鏡映しない場合と同じ向き**(VisBuffer リゾルブ)。法線は M^-T で変換する。
 	* 余因子行列(det·M^-T)をそのまま使うと鏡映で法線が内側を向き、裏から照らされる(glTF NegativeScaleTest の
 	* 白い球が暗くなる不具合。GltfFeatureTests.md)。クアッド(法線 -Z = カメラ側)を恒等と X 鏡映で描き、
@@ -1317,6 +1386,124 @@ namespace zen::test
 		meshes.ReleaseMesh(back);
 		meshes.ReleaseMesh(front);
 		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* 植生の風の膨張は遮蔽判定(インスタンス単位・メッシュレット単位の相1)にも入る。画面全体の遮蔽物を、風ありの球の
+	* 最も手前の点が「膨張なしでは遮蔽物の奥・膨張ありでは手前」になる深さに置く = 膨張を足し忘れた判定だけが落とす。
+	* counters[0] = 可視インスタンス数(インスタンス判定)/ 可視リストの埋まったスロット数(メッシュレット判定。スロットは
+	* インスタンス段で予約され、メッシュレット段で落ちたものは空きマーカー 0xFFFFFFFF のまま)を別々に見る。
+	*/
+	TEST_F(MeshletVisBufferTest, FoliageWindSlackAppliesToOcclusion)
+	{
+		RenderMeshData occluderData{ MakeQuadMesh() };
+		BuildMeshlets(occluderData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, occluderData, u8"WindOcclusionOccluder");
+		RenderMeshData windData{ MakeQuadMesh() };
+		windData.foliageVertices.resize(windData.vertices.size()); // 植生ストリームあり = 風ありインスタンス
+		BuildMeshlets(windData);
+		ASSERT_EQ(windData.meshlets.size(), 1u);
+		StaticMeshRenderResource windResource{ StaticMeshRenderResource::Create(*_device, *_uploads, windData, u8"WindOcclusionFoliage") };
+		_uploads->Flush();
+
+		// 風ありの球: インスタンス = AABB の半対角、メッシュレット = cook の球。膨張 = インスタンス半径の 8%(FoliageWindBoundsSlack)。
+		const Vector3f extent{ (windResource.BoundsMax() - windResource.BoundsMin()) * 0.5f };
+		const float instanceRadius{ extent.Length() };
+		const float meshletRadius{ windData.meshlets[0].radius };
+		const float slack{ instanceRadius * 0.08f };
+		// 遮蔽物の深さ(球の中心からの手前方向の距離)= 両方の球について「膨張なしの手前端 < 遮蔽物 < 膨張ありの手前端」。
+		const float lo{ (std::max)(instanceRadius, meshletRadius) };
+		const float hi{ (std::min)(instanceRadius, meshletRadius) + slack };
+		ASSERT_LT(lo + 0.01f, hi - 0.01f) << "前提: 2 つの球の膨張の窓が重なる";
+		const float occluderOffset{ 0.5f * (lo + hi) };
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		// 風ありのクアッドは z = 4.5(中心)。遮蔽物(z = 0.5 のクアッド・画面全体)を z = 4.5 − occluderOffset へ。
+		const Matrix44f windTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 4.0f }) };
+		const Matrix44f occluderTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 4.0f - occluderOffset }) };
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle occluder{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, occluderTransform) };
+		const MeshHandle foliage{ meshes.AcquireMesh(windResource, { MakeDefaultBinding() }, windTransform) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 2u);
+
+		const auto makeCullView = [&](bool occlusion, RGTextureHandle hzb, uint16_t hzbLevels)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * 64.0f * m[5];
+			v.lodPixelThreshold = 0.0f;
+			if (occlusion)
+			{
+				v.prevViewProj = viewProj;
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(64);
+				v.hzbHeight = HzbPass::HalfDimension(64);
+				v.hzbMipCount = hzbLevels;
+				v.occlusionEnabled = true;
+				v.occlusionMinHzbTexels = 4;
+			}
+			return v;
+		};
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs out1{ cull.AddPasses(graph, scene, makeCullView(false, RGTextureHandle{}, 0)) };
+		const VisBufferOutput vis1{ visBuffer.AddPass(graph, 64, 64, scene, out1, viewProj) };
+		const HzbResult hzb{ hzbPass.AddPass(graph, vis1.depth, 64, 64) };
+		const MeshletCullOutputs out2{ cull.AddPasses(graph, scene, makeCullView(true, hzb.texture, hzb.mipLevels)) };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 48,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"WindOcclusionReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"WindOcclusionReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = 48, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct ReadbackData { RGBufferReadAccess counters1{}; RGBufferReadAccess counters2{}; RGBufferReadAccess visibleList2{}; };
+		graph.AddComputePass<ReadbackData>(u8"WindOcclusionCopy",
+			[&](ComputePassBuilder& builder, ReadbackData& data)
+			{
+				data.counters1 = builder.Read(out1.counters, rhi::PipelineAccess::CopySrc);
+				data.counters2 = builder.Read(out2.counters, rhi::PipelineAccess::CopySrc);
+				data.visibleList2 = builder.Read(out2.visibleList, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters1), 0, 16);
+				ctx.CopyBuffer(readback, 16, registry.GetBuffer(data.counters2), 0, 16);
+				ctx.CopyBuffer(readback, 32, registry.GetBuffer(data.visibleList2), 0, 16); // 2 スロット × {instance, meshlet}
+			});
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+		uint32_t counters[12]{};
+		std::memcpy(counters, _device->GetMappedAddress(readback), sizeof(counters));
+		uint32_t filledSlots{ 0 };
+		for (uint32_t slot = 0; slot < (std::min)(counters[5], 2u); ++slot)
+		{
+			filledSlots += counters[8 + slot * 2 + 1] != 0xFFFFFFFFu ? 1u : 0u; // visibleList.meshletIndex(空き = 0xFFFFFFFF)
+		}
+		std::printf("[windocclusion] 半径 instance %.3f / meshlet %.3f / 膨張 %.3f / 遮蔽物 %.3f 手前 → 可視 %u / 埋まったスロット %u\n",
+			instanceRadius, meshletRadius, slack, occluderOffset, counters[4], filledSlots);
+		EXPECT_EQ(counters[0], 2u) << "前提: 遮蔽なしでは両方可視";
+		EXPECT_EQ(counters[4], 2u) << "インスタンス単位の遮蔽判定が風の膨張を足していない";
+		EXPECT_EQ(filledSlots, 2u) << "メッシュレット単位(相1)の遮蔽判定が風の膨張を足していない";
+
+		meshes.ReleaseMesh(foliage);
+		meshes.ReleaseMesh(occluder);
+		_device->DestroyBuffer(readback);
+		_device->WaitIdle();
+		windResource.Destroy(*_device);
 	}
 
 	/**

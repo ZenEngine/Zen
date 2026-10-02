@@ -19,6 +19,7 @@ import ZnShaders.Scene.MeshVertex;                // 頂点 pull(水専用 VS)
 import ZnShaders.Shading.Brdf;
 import ZnShaders.Core.Sh;
 import ZnShaders.Core.Sampling;                    // PcgHash(コースティクスの網目)
+import ZnShaders.Shading.VolumetricFogVolume;       // 積分済みフォグの読み方(合成と同じ写像)
 import ZnShaders.Core.View;                       // WorldPositionFromUv(SSR 交点のワールド復元)
 import ZnShaders.Shading.SpecularAa;              // 幾何スペキュラ AA(画素内の法線の振れ → α²)
 
@@ -316,7 +317,7 @@ float4 WaterSampleAerialPerspective(WaterShadingHeader header, float2 uv, float 
     return weight * apLut.SampleLevel(gLinearClamp, float3(uv, wSlice), 0.0);
 }
 
-/** Volumetric Fog の積分ボリューム(rgb = in-scatter、a = 透過率)。式は PsFogComposite と同一。無効 = (0, 1)。 */
+/** Volumetric Fog の積分ボリューム(rgb = in-scatter、a = 透過率)。読み方は VolumetricFogVolume(合成と共有)。無効 = (0, 1)。 */
 float4 WaterSampleFog(WaterShadingHeader header, float2 uv, float viewZ)
 {
     if (header.fogVolumeSrv == 0xFFFFFFFFu || header.orthoRange > 0.0 || header.fogMaxDistance <= 0.0)
@@ -324,9 +325,7 @@ float4 WaterSampleFog(WaterShadingHeader header, float2 uv, float viewZ)
         return float4(0.0, 0.0, 0.0, 1.0);
     }
     Texture3D<float4> fogVolume = (DescriptorHandle<Texture3D<float4>>)header.fogVolumeSrv;
-    const float fogNear = 0.5; // VolumetricFogPass::kFogNearMeters
-    const float slice01 = saturate(log(max(viewZ, fogNear) / fogNear) / log(header.fogMaxDistance / fogNear));
-    return fogVolume.SampleLevel(gLinearClamp, float3(uv, slice01), 0.0);
+    return SampleIntegratedFog(fogVolume, gLinearClamp, uv, viewZ, header.fogMaxDistance);
 }
 
 /** 逆変換で割る透過率の下限(濃霧で in-scatter の誤差を増幅しない。下回るぶんは除去が不完全になるだけ)。 */

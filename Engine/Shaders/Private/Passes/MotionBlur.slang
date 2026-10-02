@@ -88,8 +88,11 @@ void CsMbVelocitySetup(uint3 dtid : SV_DispatchThreadID)
 }
 
 // ---- 2. TileMax ----
-groupshared float gsMbLen[16];   // wave ごとの部分最大(400 スレッド / 最小 wave 幅 32 = 13)
-groupshared float2 gsMbVec[16];
+// wave ごとの部分最大。要素数 = 400 スレッド / D3D12 の最小 wave 幅 4 = 100(wave 幅は GPU 次第で 4〜128。
+// 32 を前提にすると wave16 の GPU で範囲外へ書く)。
+static const uint kMbMaxWaves = (kMbTileSize * kMbTileSize + 3u) / 4u;
+groupshared float gsMbLen[kMbMaxWaves];
+groupshared float2 gsMbVec[kMbMaxWaves];
 
 [numthreads(kMbTileSize, kMbTileSize, 1)]
 [shader("compute")]

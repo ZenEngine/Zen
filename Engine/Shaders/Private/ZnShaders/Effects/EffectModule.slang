@@ -177,6 +177,37 @@ public struct ColorRamp
 // シーンの参照(Update から深度衝突などに使う。値はランタイムが入れる)
 // ---------------------------------------------------------------------------------------------
 
+/**
+* 深度の隣接画素(pixel + step、空なら pixel - step)から面に沿う差分ベクトルを作る(+step 向きにそろえる)。
+* 隣が空(深度 0 = 無限遠)のまま逆射影すると w = 0 で割る = シルエットの縁で法線が壊れる / NaN。両側とも空なら false。
+*/
+bool EffectDepthNeighborDelta(Texture2D<float> depthTex, int2 pixel, int2 step, int2 size, float2 uv0, float2 texel,
+    float4x4 invViewProj, float3 surfacePos, out float3 delta)
+{
+    delta = float3(0.0, 0.0, 0.0);
+    const int2 forward = pixel + step;
+    if (all(forward < size))
+    {
+        const float d = depthTex.Load(int3(forward, 0));
+        if (d > 0.0)
+        {
+            delta = WorldPositionFromUv(invViewProj, uv0 + float2(step) * texel, d) - surfacePos;
+            return true;
+        }
+    }
+    const int2 backward = pixel - step;
+    if (all(backward >= int2(0, 0)))
+    {
+        const float d = depthTex.Load(int3(backward, 0));
+        if (d > 0.0)
+        {
+            delta = surfacePos - WorldPositionFromUv(invViewProj, uv0 - float2(step) * texel, d);
+            return true;
+        }
+    }
+    return false;
+}
+
 public struct EffectSceneView
 {
     public float4x4 viewProj;
@@ -226,14 +257,16 @@ public struct EffectSceneView
         {
             return false;
         }
-        const float dx = depthTex.Load(int3(pixel + int2(1, 0), 0));
-        const float dy = depthTex.Load(int3(pixel + int2(0, 1), 0));
-        const float3 px = WorldPositionFromUv(invViewProj, uv0 + float2(texel.x, 0.0), dx);
-        const float3 py = WorldPositionFromUv(invViewProj, uv0 + float2(0.0, texel.y), dy);
-        float3 n = cross(py - surfacePos, px - surfacePos);
+        // カメラ向き = 画素の視線を近平面(深度 1)と面より奥(深度 d/2)の 2 点で作る(面が近平面上でもゼロにならない)。
+        const float3 toCamera = WorldPositionFromUv(invViewProj, uv0, 1.0) - WorldPositionFromUv(invViewProj, uv0, d * 0.5);
+        float3 deltaX;
+        float3 deltaY;
+        const bool hasX = EffectDepthNeighborDelta(depthTex, pixel, int2(1, 0), size, uv0, texel, invViewProj, surfacePos, deltaX);
+        const bool hasY = EffectDepthNeighborDelta(depthTex, pixel, int2(0, 1), size, uv0, texel, invViewProj, surfacePos, deltaY);
+        float3 n = cross(deltaY, deltaX);
         const float len = length(n);
-        n = len > 1e-8 ? n / len : float3(0.0, 1.0, 0.0);
-        const float3 toCamera = WorldPositionFromUv(invViewProj, uv0, 1.0) - surfacePos;
+        // 隣が両側とも空(1 画素の細い面)で差分が作れないときはカメラ側を向く面とみなす。
+        n = (hasX && hasY && len > 1e-8) ? n / len : normalize(toCamera);
         normal = dot(n, toCamera) < 0.0 ? -n : n;
         return true;
     }

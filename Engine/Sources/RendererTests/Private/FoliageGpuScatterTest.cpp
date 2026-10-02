@@ -634,6 +634,100 @@ namespace zen
 		_device->DestroyBuffer(readback);
 	}
 
+	/**
+	* カメラ追従格子(generationRadius > 0)ではスロットが毎フレーム別のワールドセルに使い回される。生成円の外・棄却されたセルは
+	* メッシュ側だけでなくインポスタ側のスロットも消す(消し忘れると前フレームのインポスタの木が幽霊として残る)。
+	* カメラを動かした後、生きているレコード(メッシュ・インポスタとも)はすべて今の生成円の中にあること。
+	*/
+	TEST_F(FoliageGpuScatterTest, CameraFollowGridLeavesNoStaleImpostorRecords)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"FoliageGhostTree");
+		MaterialSystem materials{ *_device };
+		(void)materials.Register(GpuMaterial{});
+		FoliageFeature foliage{ *_device, *_uploads, *_shaders, *_psoCache, _materialShaders.get(), &materials };
+		_uploads->Flush();
+
+		MeshletScene scene{ *_device };
+		FoliageScatterDesc desc{};
+		desc.mesh = &_resource;
+		desc.slotMaterials = { MakeDefaultBinding() };
+		desc.center = Vector3f{ 0.0f, 0.0f, 0.0f };
+		desc.radius = 100.0f;
+		desc.density = 4.0f;
+		desc.seed = 7;
+		desc.randomYaw = false;
+		desc.generationRadius = 6.0f;
+		desc.impostorDistance = 1.0f; // 生成円のほとんどがインポスタ
+		desc.impostorFadeWidth = 0.5f;
+		const FoliageScatterHandle handle{ foliage.Acquire(scene, desc) };
+		ASSERT_TRUE(handle.IsValid());
+		const uint32_t cellCount{ foliage.CellCount(handle) };
+		ASSERT_GT(cellCount, 0u);
+		const uint32_t impostorBase{ foliage.ImpostorBaseSlot(handle) };
+		ASSERT_NE(impostorBase, 0xFFFFFFFFu);
+
+		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * 2u * 128u };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"FoliageGhostReadback" }) };
+		std::vector<MeshletInstanceGpu> records(cellCount * 2u);
+		const auto runFrame{ [&](const Vector3f& camera) {
+			RenderGraph graph{ *_device, *_pool };
+			materials.Flush(graph);
+			scene.FlushUploads(graph);
+			foliage.AddGeneratePasses(graph, scene, camera);
+			struct ReadbackData final { RGBufferReadAccess instances{}; };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FoliageGhostReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			graph.AddComputePass<ReadbackData>(u8"FoliageGhostReadbackCopy",
+				[&](ComputePassBuilder& builder, ReadbackData& data)
+				{
+					data.instances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, readbackBytes](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), 0, readbackBytes);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			std::memcpy(records.data(), _device->GetMappedAddress(readback), readbackBytes);
+		} };
+
+		// 焼き上がり(インポスタ範囲が書かれ始める)まで同じ位置で回す。
+		const Vector3f cameraA{ 0.0f, 0.0f, 0.0f };
+		for (uint32_t frame = 0; frame < 6; ++frame) { runFrame(cameraA); }
+		ASSERT_TRUE(foliage.ImpostorReady(handle));
+		uint32_t impostorLiveA{ 0 };
+		for (uint32_t cell = 0; cell < cellCount; ++cell)
+		{
+			impostorLiveA += records[cellCount + cell].totalMeshletCount != 0 ? 1u : 0u;
+		}
+		ASSERT_GT(impostorLiveA, 0u) << "前提: インポスタが出ている";
+
+		// カメラを生成円の半径ほど動かす = 多くのスロットが別のワールドセルへ移り、一部は円の外のセルになる。
+		const Vector3f cameraB{ 4.5f, 0.0f, 2.5f };
+		runFrame(cameraB);
+		const float margin{ 1.0f }; // セル中心のジッタ・格子の量子化
+		uint32_t live{ 0 };
+		for (uint32_t i = 0; i < cellCount * 2u; ++i)
+		{
+			const MeshletInstanceGpu& record{ records[i] };
+			if (record.totalMeshletCount == 0) { continue; }
+			++live;
+			const float dx{ record.model[12] - cameraB.GetX() };
+			const float dz{ record.model[14] - cameraB.GetZ() };
+			EXPECT_LE(std::sqrt(dx * dx + dz * dz), desc.generationRadius + margin)
+				<< (i < cellCount ? "mesh" : "impostor") << " slot " << i << " が今の生成円の外(前フレームの個体が残っている)";
+		}
+		EXPECT_GT(live, 0u);
+
+		foliage.Release(scene, handle);
+		_device->DestroyBuffer(readback);
+	}
+
 	// 焼き込みビュー: center が深度 (0,1) 内の画面中央、center + r·上 が画面上端(y=+1)に写る。
 	TEST(FoliageImpostorMath, ViewProjFramesBoundingSphere)
 	{

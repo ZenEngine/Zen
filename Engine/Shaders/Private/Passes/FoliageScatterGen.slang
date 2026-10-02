@@ -422,7 +422,6 @@ void AlignedAxes(float3 normal, float yaw, float t, out float3 axisX, out float3
 */
 void RuntimeTierCell(RWByteAddressBuffer instances, RWByteAddressBuffer prev, uint cell, int cx, int cz, float x, float z)
 {
-    const uint slot = gScatter.baseSlot + cell;
     if (gScatter.generationRadius > 0.0)
     {
         const float gx = x - gScatter.cameraPos.x;
@@ -529,7 +528,6 @@ void CsFoliageScatterGen(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
     RWByteAddressBuffer instances = (DescriptorHandle<RWByteAddressBuffer>)gScatter.instancesUav;
     RWByteAddressBuffer prev = (DescriptorHandle<RWByteAddressBuffer>)gScatter.prevUav;
-    const uint slot = gScatter.baseSlot + cell;
 
     // ---- 焼き込み配置モード(16B PlacedInstanceProduct)----
     if (gScatter.sourceMode == 2)
@@ -557,11 +555,7 @@ void CsFoliageScatterGen(uint3 dispatchThreadId : SV_DispatchThreadID)
         const uint fade = ComputeFadeByte(position);
         if (fade == 0xFFFFFFFFu || scaleSrc <= 0.0)
         {
-            StoreZeroRecords(instances, prev, slot);
-            if (gScatter.useImpostor != 0 || gScatter.zeroImpostor != 0)
-            {
-                StoreZeroRecords(instances, prev, gScatter.impostorBaseSlot + cell);
-            }
+            StoreZeroCell(instances, prev, cell);
             return;
         }
         float3 axisX, axisY, axisZ;
@@ -580,11 +574,7 @@ void CsFoliageScatterGen(uint3 dispatchThreadId : SV_DispatchThreadID)
         const uint fade = ComputeFadeByte(position);
         if (fade == 0xFFFFFFFFu || scaleSrc <= 0.0)
         {
-            StoreZeroRecords(instances, prev, slot);
-            if (gScatter.useImpostor != 0)
-            {
-                StoreZeroRecords(instances, prev, gScatter.impostorBaseSlot + cell);
-            }
+            StoreZeroCell(instances, prev, cell); // インポスタ側も消す(zeroImpostor でも。前フレームの個体を残さない)
             return;
         }
         // 傾斜に沿う向き(ProceduralLandscape.md §13.9): 地形の法線へ alignToNormal で寄せる(位置は保存値のまま)。
@@ -630,7 +620,7 @@ void CsFoliageScatterGen(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float gz = z - gScatter.cameraPos.z;
         if (gx * gx + gz * gz > gScatter.generationRadius * gScatter.generationRadius)
         {
-            StoreZeroRecords(instances, prev, slot);
+            StoreZeroCell(instances, prev, cell); // メッシュ側 + インポスタ側(スロットは別セルに使い回される)
             return;
         }
     }
@@ -639,7 +629,7 @@ void CsFoliageScatterGen(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float probability = SampleDensity(x, z);
         if (Unit(HashCell(gScatter.seed, cx, cz, 5)) >= probability)
         {
-            StoreZeroRecords(instances, prev, slot);
+            StoreZeroCell(instances, prev, cell); // メッシュ側 + インポスタ側(スロットは別セルに使い回される)
             return;
         }
     }
@@ -650,12 +640,12 @@ void CsFoliageScatterGen(uint3 dispatchThreadId : SV_DispatchThreadID)
         float3 normal;
         if (!SampleTerrainWorldDataHeightNormal(ScatterWorldData(), float2(x, z), 0u, y, normal))
         {
-            StoreZeroRecords(instances, prev, slot);
+            StoreZeroCell(instances, prev, cell); // メッシュ側 + インポスタ側(スロットは別セルに使い回される)
             return;
         }
         if (normal.y < gScatter.slopeCos)
         {
-            StoreZeroRecords(instances, prev, slot);
+            StoreZeroCell(instances, prev, cell); // メッシュ側 + インポスタ側(スロットは別セルに使い回される)
             return;
         }
     }

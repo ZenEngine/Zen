@@ -435,7 +435,9 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // 判定は安い順に並べ、落ちたらそこで抜ける: 視錐台(今フレームの変換だけ)→ 遮蔽(前フレームの変換 + Hi-Z)
     // → ページ化か(別バッファのストリーミングヘッダ読み。遮蔽で落とすときだけ要る)。
     const float3 centerWorld = TransformPoint(instance, instance.boundsCenterRadius.xyz);
-    const float radiusWorld = instance.boundsCenterRadius.w * instance.maxScale;
+    // 植生の風は頂点を動かす = 球を最大変位ぶん膨らませる(メッシュレット単位の判定と同じ契約。全判定で同じ膨張を使う)。
+    const float windSlack = FoliageWindBoundsSlack(instance.flags, instance.boundsCenterRadius.w);
+    const float radiusWorld = (instance.boundsCenterRadius.w + windSlack) * instance.maxScale;
     if (!SphereInFrustum(centerWorld, radiusWorld))
     {
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー(粗い早期棄却)
@@ -448,7 +450,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     {
         const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, dtid.x);
         const float3 centerPrevWorld = TransformPointPrev(prevXf, instance.boundsCenterRadius.xyz);
-        const float radiusPrevWorld = instance.boundsCenterRadius.w * prevXf.maxScale;
+        const float radiusPrevWorld = (instance.boundsCenterRadius.w + windSlack) * prevXf.maxScale;
         HzbProbe instanceProbe;
         // ページ化メッシュはインスタンス単位の遮蔽で落とさない(クラスタ単位の要求は遮蔽の前に出す契約。MeshStreaming.md §5.4)。
         // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須)。
@@ -710,7 +712,8 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         // occlusion は**前フレーム空間**で判定する(prev transform × prevViewProj × prev HZB)。
         // 静的シーンでは現 transform と一致するが、動体は前フレーム位置で prev HZB に写っている。
         const float3 centerPrevWorld = TransformPointPrev(prevXf, boundsLocal.xyz);
-        const float radiusPrevWorld = boundsLocal.w * prevXf.maxScale;
+        const float radiusPrevWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance.flags, instance.boundsCenterRadius.w))
+            * prevXf.maxScale; // 植生の風の膨張(視錐台・相2 と同じ契約)
         HzbProbe probe;
         const bool occluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, probe);
         // 単相(deferred 無し・非 debug): occluded は即カリング。二相/debug は下で振り分け(deferred/赤塗り)。

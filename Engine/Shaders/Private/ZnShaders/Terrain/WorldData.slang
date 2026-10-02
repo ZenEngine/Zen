@@ -170,6 +170,13 @@ public bool SampleTerrainWorldDataHeight(TerrainWorldDataParams p, float2 worldX
     return true;
 }
 
+/** 高さ(m)。地形の外・層が無ければ fallback。 */
+public float SampleTerrainWorldDataHeightOr(TerrainWorldDataParams p, float2 worldXZ, uint lod, float fallback)
+{
+    float y;
+    return SampleTerrainWorldDataHeight(p, worldXZ, lod, y) ? y : fallback;
+}
+
 /** 傾斜(度)。層が無ければ false。 */
 public bool SampleTerrainWorldDataSlopeDegrees(TerrainWorldDataParams p, float2 worldXZ, uint lod, out float outDegrees)
 {
@@ -194,11 +201,12 @@ public bool SampleTerrainWorldDataHeightNormal(TerrainWorldDataParams p, float2 
         return false;
     }
     const float d = p.sampleSpacing * float(1u << lod);
-    float hx0 = outY, hx1 = outY, hz0 = outY, hz1 = outY;
-    SampleTerrainWorldDataHeight(p, worldXZ + float2(-d, 0.0), lod, hx0);
-    SampleTerrainWorldDataHeight(p, worldXZ + float2(d, 0.0), lod, hx1);
-    SampleTerrainWorldDataHeight(p, worldXZ + float2(0.0, -d), lod, hz0);
-    SampleTerrainWorldDataHeight(p, worldXZ + float2(0.0, d), lod, hz1);
+    // 隣が地形の外なら中心の高さで代用する。SampleTerrainWorldDataHeight は失敗でも out に 0 を書くので、
+    // 一時変数で受けて成功したときだけ使う(直接渡すと 0m との差で縁の法線が大きく倒れる)。
+    const float hx0 = SampleTerrainWorldDataHeightOr(p, worldXZ + float2(-d, 0.0), lod, outY);
+    const float hx1 = SampleTerrainWorldDataHeightOr(p, worldXZ + float2(d, 0.0), lod, outY);
+    const float hz0 = SampleTerrainWorldDataHeightOr(p, worldXZ + float2(0.0, -d), lod, outY);
+    const float hz1 = SampleTerrainWorldDataHeightOr(p, worldXZ + float2(0.0, d), lod, outY);
     const float nx = (hx0 - hx1) / (2.0 * d);
     const float nz = (hz0 - hz1) / (2.0 * d);
     const float ny = 1.0 / sqrt(nx * nx + 1.0 + nz * nz);

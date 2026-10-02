@@ -160,6 +160,7 @@ import ZnShaders.Shading.Foliage;          // ShadingModel: 植生の alpha 枡
 import ZnShaders.Shading.ClearCoat;        // ShadingModel: クリアコートの alpha 印(量は G-Buffer2 b)
 import ZnShaders.Shading.GBufferEmissive;  // ShadingModel: Unlit の alpha 印 / Emissive・MaterialAo: G-Buffer3
 import ZnShaders.Terrain.WorldData;        // TerrainWorldData: 地形 WorldData 層のサンプラ
+import ZnShaders.Shading.VolumetricFogVolume; // VolumetricFog: 積分済みボリュームの読み方(合成と共有)
 
 // LinearClamp(静的サンプラ s2)。VolumetricFog の froxel(3D)を引くのに使う。
 SamplerState gDebugLinearClamp : register(s2);
@@ -892,11 +893,9 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             break;
         }
         const float fogDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
-        const float fogNear = 0.5; // VolumetricFogPass::kFogNearMeters
         const float fogViewZ = fogDepth > 0.0 ? (gDebugViewConstants.nearPlane / fogDepth) : gDebugViewConstants.fogMaxDistance;
-        const float slice01 = saturate(log(max(fogViewZ, fogNear) / fogNear) / log(gDebugViewConstants.fogMaxDistance / fogNear));
         Texture3D<float4> fogVolume = (DescriptorHandle<Texture3D<float4>>)gDebugViewConstants.fogVolumeIndex;
-        const float4 fog = fogVolume.SampleLevel(gDebugLinearClamp, float3(input.uv, slice01), 0.0);
+        const float4 fog = SampleIntegratedFog(fogVolume, gDebugLinearClamp, input.uv, fogViewZ, gDebugViewConstants.fogMaxDistance);
         color = LinearToSrgb(saturate(fog.rgb * DebugViewExposure()));
         break;
     }

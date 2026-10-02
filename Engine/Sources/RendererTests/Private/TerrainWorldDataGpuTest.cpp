@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <cstring>
 #include <memory>
 #include <random>
@@ -302,6 +303,58 @@ namespace
 		rhi::PipelineHandle _pipeline{};
 		SyntheticTerrain _terrain{};
 	};
+
+	/**
+	* 高さ + 法線(中央差分)は、隣が地形の外なら中心の高さで代用する(WorldData.slang)。地形の縁・角で CPU 参照と一致すること。
+	* 代用を 0m にすると(読めなかった隣の高さを使うと)縁の法線が大きく倒れて落ちる。
+	*/
+	TEST_F(TerrainWorldDataGpuTest, HeightNormalAtTerrainEdgeUsesCenterForMissingNeighbors)
+	{
+		_terrain.Build();
+		_resource = TerrainRenderResource::Create(*_device, *_uploads, *_materials, _terrain.view);
+		ASSERT_NE(_resource, nullptr);
+		_uploads->Flush();
+		const TerrainWorldDataGpu& wd{ _resource->WorldData() };
+		ASSERT_TRUE(wd.IsValid());
+
+		const float maxX{ kOriginX + kSectorsX * kSectorSize };
+		const float maxZ{ kOriginZ + kSectorsZ * kSectorSize };
+		const float points[][2]{
+			{ kOriginX, kOriginZ + 3.0f }, { maxX, kOriginZ + 3.0f },       // 左右の縁
+			{ kOriginX + 3.0f, kOriginZ }, { kOriginX + 3.0f, maxZ },       // 前後の縁
+			{ kOriginX, kOriginZ }, { maxX, maxZ },                         // 角
+			{ kOriginX + 7.25f, kOriginZ + 5.5f },                          // 内側(代用なし)
+		};
+		std::vector<Probe> probes{};
+		for (const auto& point : points)
+		{
+			probes.push_back(Probe{ point[0], point[1], 0.0f, 1000.0f }); // TerrainWorldDataProbe.slang kProbeSlotNormalX
+			probes.push_back(Probe{ point[0], point[1], 0.0f, 1001.0f }); // kProbeSlotNormalZ
+		}
+		const std::vector<Result> results{ RunProbes(wd, probes) };
+		ASSERT_EQ(results.size(), probes.size());
+
+		const float heightOffset{ 3.0f };
+		const float heightScale{ 50.0f };
+		const auto heightOr = [&](const float x, const float z, const float fallback)
+		{
+			float v{ 0.0f };
+			return _terrain.Sample(0u, x, z, 0u, v) ? heightOffset + v * heightScale : fallback;
+		};
+		for (size_t p = 0; p < std::size(points); ++p)
+		{
+			const float x{ points[p][0] };
+			const float z{ points[p][1] };
+			const float center{ heightOr(x, z, 0.0f) };
+			const float d{ kSpacing };
+			const float nx{ (heightOr(x - d, z, center) - heightOr(x + d, z, center)) / (2.0f * d) };
+			const float nz{ (heightOr(x, z - d, center) - heightOr(x, z + d, center)) / (2.0f * d) };
+			const float ny{ 1.0f / std::sqrt(nx * nx + 1.0f + nz * nz) };
+			ASSERT_NE(results[p * 2].ok, 0u) << "point " << p;
+			EXPECT_NEAR(results[p * 2].value, nx * ny, 1.0e-3f) << "法線 x point " << p << " (" << x << "," << z << ")";
+			EXPECT_NEAR(results[p * 2 + 1].value, nz * ny, 1.0e-3f) << "法線 z point " << p << " (" << x << "," << z << ")";
+		}
+	}
 
 	TEST_F(TerrainWorldDataGpuTest, SamplerMatchesCpuReferenceAcrossNodesAndLods)
 	{

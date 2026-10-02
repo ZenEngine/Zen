@@ -13,6 +13,7 @@ import ZnShaders.Core.View;
 import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Shading.SceneLighting;
 import ZnShaders.Core.Math; // HenyeyGreensteinPhase(正典)
+import ZnShaders.Shading.VolumetricFogVolume; // 積分済みボリュームの読み方(合成・水・デバッグ表示で共有)
 
 /** 局所フォグボリューム(箱。entity の OBB)。 */
 struct FogVolumeGpu
@@ -85,8 +86,6 @@ ConstantBuffer<VolumetricFogConstants> gFog : register(b2);
 
 SamplerState gFogLinearClamp : register(s2); // LinearClamp(3D テクスチャ / 深度)
 SamplerState gFogLinearWrap : register(s3);  // ノイズ
-
-static const float kFogNearMeters = 0.5; // スライス 0 の視線距離(C++ VolumetricFogPass::kFogNearMeters と一致)
 
 // ---- 深度分布(指数)。slice ∈ [0, N] ↔ viewZ ∈ [fogNear, fogFar] ----
 float FogSliceToViewZ(float slice)
@@ -347,9 +346,8 @@ float4 PsFogComposite(FullscreenVsOut input) : SV_Target0
     const float depth = depthTex.SampleLevel(gFogLinearClamp, input.uv, 0.0);
     // 空(depth 0)は最終スライス。それ以外は視線距離 → スライス座標。
     const float viewZ = depth > 0.0 ? gFog.cameraNear / depth : gFog.fogFar;
-    const float slice = clamp(FogViewZToSlice(viewZ), 0.0, float(gFog.sliceCount));
-    const float w = slice / float(gFog.sliceCount);
-    const float4 fog = integrated.SampleLevel(gFogLinearClamp, float3(input.uv, w), 0.0);
+    // integrated[s] = 境界 s+1 までの累積 = 読む位置は半スライスずらす(VolumetricFogVolume)。
+    const float4 fog = SampleIntegratedFog(integrated, gFogLinearClamp, input.uv, viewZ, gFog.fogFar);
     if (gFog.debugView == 1)
     {
         return float4(fog.aaa, 1.0);
@@ -361,6 +359,8 @@ float4 PsFogComposite(FullscreenVsOut input) : SV_Target0
     if (gFog.debugView == 3)
     {
         Texture3D<float4> material = (DescriptorHandle<Texture3D<float4>>)gFog.materialSrv;
+        // 材質はスライスの中央の値(テクセル中心 = スライス座標 s + 0.5)= スライス座標のまま読む。
+        const float w = clamp(FogViewZToSlice(viewZ), 0.0, float(gFog.sliceCount)) / float(gFog.sliceCount);
         const float4 m = material.SampleLevel(gFogLinearClamp, float3(input.uv, w), 0.0);
         return float4(saturate(m.aaa * 20.0), 1.0);
     }

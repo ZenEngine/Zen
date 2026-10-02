@@ -33,6 +33,17 @@ namespace zen
 		ConsoleRegistry::Get().RegisterCVar(this);
 	}
 
+	bool ICVar::RestoreState(const CVarState& state)
+	{
+		// 最も強い優先度で値を戻してから、優先度を控えた値へ下げる(SetFromString は優先度を上げる方向にしか動かせない)。
+		if (!SetFromString(StringView{ state.value }, CVarSetBy::Console))
+		{
+			return false;
+		}
+		_setBy = state.setBy;
+		return true;
+	}
+
 	ICVar::~ICVar()
 	{
 		ConsoleRegistry::Get().UnregisterCVar(this);
