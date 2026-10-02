@@ -107,13 +107,29 @@ namespace ZenEditor.Material.Compiler
         public MaterialExpr Operand { get; }
     }
 
-    /// <summary>テクスチャ座標(<c>ctx.uv0</c>)。定数と同様インライン展開する。</summary>
+    /// <summary>テクスチャ座標(<c>ctx.uv0</c> / <c>ctx.uv1</c>)。定数と同様インライン展開する。</summary>
     public sealed class TexCoordExpr : MaterialExpr
     {
         public TexCoordExpr()
         {
             Type = MaterialValueType.Float2;
         }
+
+        /// <summary>0 = UV0 / 1 = UV1。</summary>
+        public int Index { get; init; }
+    }
+
+    /// <summary>頂点カラー(<c>ctx.color0</c> のスウィズル)。定数と同様インライン展開する。</summary>
+    public sealed class VertexColorExpr : MaterialExpr
+    {
+        public VertexColorExpr(string swizzle, MaterialValueType type)
+        {
+            Swizzle = swizzle;
+            Type = type;
+        }
+
+        /// <summary>空 = RGBA 全体 / "rgb" / "a" / "r" ...。</summary>
+        public string Swizzle { get; }
     }
 
     /// <summary>

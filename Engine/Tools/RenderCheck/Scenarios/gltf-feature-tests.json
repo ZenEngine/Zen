@@ -91,7 +91,8 @@
                                                              "camera.set -0.0624 -0.2779 9.6938 0 0 60"
                                                          ],
                                                "knownGaps":  [
-
+                                                                 "material \u0027material_0\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                 "material \u0027material_0\u0027: MetallicRoughness: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear"
                                                              ]
                                            },
                      "MetalRoughSpheres_legacy":  {
@@ -144,7 +145,7 @@
                      "MultiUVTest":  {
                                          "level":  "/Game/GltfFeatureTests/PL_MultiUVTest",
                                          "setup":  [
-                                                       "camera.set 0 0 2.9919 0 0 60"
+                                                       "camera.set 1.8068 1.8187 2.5803 35 -30 60"
                                                    ],
                                          "knownGaps":  [
 
@@ -156,14 +157,14 @@
                                                               "r.VisBuffer=0"
                                                           ],
                                                 "setup":  [
-                                                              "camera.set 0 0 2.9919 0 0 60"
+                                                              "camera.set 1.8068 1.8187 2.5803 35 -30 60"
                                                           ],
                                                 "repeat":  false
                                             },
                      "MultiUVTest_clusters":  {
                                                   "level":  "/Game/GltfFeatureTests/PL_MultiUVTest",
                                                   "setup":  [
-                                                                "camera.set 0 0 2.9919 0 0 60",
+                                                                "camera.set 1.8068 1.8187 2.5803 35 -30 60",
                                                                 "viewport.viewmode 15"
                                                             ],
                                                   "repeat":  false,
@@ -203,7 +204,10 @@
                                                              "camera.set 0 -0.125 2.2217 0 0 60"
                                                          ],
                                                "knownGaps":  [
-
+                                                                 "material \u0027material_0\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                 "material \u0027material_0\u0027: MetallicRoughness: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                 "material \u0027material_0\u0027: Normal: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                 "material \u0027material_0\u0027: Occlusion: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear"
                                                              ]
                                            },
                      "NormalTangentTest_legacy":  {
@@ -343,7 +347,15 @@
                                                                "camera.set 0 -0.5825 10.1311 0 0 60"
                                                            ],
                                                  "knownGaps":  [
-
+                                                                   "material \u0027TextureMirrorMaterialT\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureMirrorMaterialS\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureRepeatMaterialT\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureClampMaterialT\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureRepeatMaterialS\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027TextureClampMaterialS\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027DoubleSidedMaterial\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027SingleSidedMaterial\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear",
+                                                                   "material \u0027LabelMaterial\u0027: BaseColor: min/mag で違うフィルタ(mag 9729 / min 9986)は未対応 → Linear"
                                                                ]
                                              },
                      "TextureSettingsTest_legacy":  {
@@ -399,7 +411,8 @@
                                                          "camera.set -2.1289 0.3023 14.1012 0 0 60"
                                                      ],
                                            "knownGaps":  [
-
+                                                             "material \u0027CoatNorm_Coated\u0027: KHR_materials_clearcoat.clearcoatNormalTexture(クリアコート専用の法線)は未対応",
+                                                             "material \u0027SharedNorm_Coated\u0027: KHR_materials_clearcoat.clearcoatNormalTexture(クリアコート専用の法線)は未対応"
                                                          ]
                                        },
                      "ClearCoatTest_legacy":  {

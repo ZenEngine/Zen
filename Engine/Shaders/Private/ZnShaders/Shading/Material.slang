@@ -93,6 +93,9 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
     // 接線は共変 = 位置と同じ 3x3。w(handedness)は鏡映(det<0)で bitangent 復元
     // (w·cross(N,T))の向きが反転するため det 符号を掛ける。w == 0(接線なし)は 0 のまま伝わる。
     output.tangentWS = float4(mul((float3x3)gModel, v.tangent.xyz), v.tangent.w * determinantSign);
+    const MeshVertexAttributes attributes = LoadMeshVertexAttributes(vertices, base, uv);
+    output.color0 = attributes.color0;
+    output.uv1 = attributes.uv1;
     return output;
 }
 
@@ -126,6 +129,10 @@ public SurfaceContext MeshSurfaceContext(MeshVsOut input, bool isFrontFace, bool
     ctx.positionDdyWS = ddy(input.positionWS);
     ctx.time = gTimeSeconds;
     ctx.tangentWS = input.tangentWS;
+    ctx.color0 = input.color0;
+    ctx.uv1 = input.uv1;
+    ctx.uv1Ddx = ddx(input.uv1);
+    ctx.uv1Ddy = ddy(input.uv1);
     return ctx;
 }
 

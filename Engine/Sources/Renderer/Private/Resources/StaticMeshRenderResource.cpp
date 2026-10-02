@@ -134,6 +134,9 @@ namespace zen
 			std::memcpy(packedVertices.data() + foliageOffset, data.foliage.data(), foliageBytes);
 			std::memcpy(packedVertices.data() + 16, &foliageOffset, sizeof(foliageOffset));
 		}
+		// 追加の頂点属性(頂点カラー / UV1。VertexColorUv1.md §2.2): 植生の後ろへ 8B/頂点、ヘッダ +20 = offset / +24 = ビット。
+		AppendPackedMeshVertexAttributes(packedVertices, data.vertexAttributes.data(), data.vertexAttributes.size(),
+			data.vertices.size(), data.vertexAttributeFlags);
 		const Span<const std::byte> vertexBytes{ packedVertices.data(), packedVertices.size() };
 		const Span<const std::byte> indexBytes{
 			reinterpret_cast<const std::byte*>(data.indices.data()), data.indices.size() * sizeof(uint32_t) };

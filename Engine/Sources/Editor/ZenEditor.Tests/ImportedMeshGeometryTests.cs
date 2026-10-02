@@ -47,7 +47,7 @@ namespace ZenEditor.Tests
         {
             MeshGeometryBuilder b = Quad();
             byte[] bytes = b.Encode();
-            Assert.Equal(ImportedMeshGeometry.HeaderSize + 12 + 4 * 48 + 6 * 4, bytes.Length);
+            Assert.Equal(ImportedMeshGeometry.HeaderSize + 12 + 4 * 48 + 6 * 4 + 8, bytes.Length); // v3: 末尾の追加属性ヘッダ 8B
 
             Assert.True(MeshGeometryView.TryParse(bytes, out MeshGeometryView v, out string error), error);
             Assert.Equal(MeshGeometryKind.Static, v.Kind);
@@ -63,9 +63,78 @@ namespace ZenEditor.Tests
             Assert.Equal(6u, v.SubMeshes[0].IndexCount);
             Assert.Equal(0, v.JointCount);
             Assert.True(v.Weights.IsEmpty);
+            Assert.Equal(0u, v.VertexAttributeFlags);
+            Assert.True(v.VertexAttributes.IsEmpty);
 
             // ビュー → ビルダー → 再エンコードでバイト一致(決定性)。
             Assert.Equal(bytes, MeshGeometryBuilder.From(v).Encode());
+        }
+
+        private static MeshGeometryBuilder QuadWithAttributes()
+        {
+            MeshGeometryBuilder b = Quad();
+            for (int i = 0; i < b.Vertices.Count; ++i)
+            {
+                b.VertexAttributes.Add(new StaticMeshVertexAttributes
+                {
+                    U1 = 0.25f * i, V1 = 1.0f - 0.25f * i, R = (byte)(60 * i), G = 200, B = 10, A = 255,
+                });
+            }
+            b.VertexAttributeFlags = ImportedMeshGeometry.VertexAttributeColor0 | ImportedMeshGeometry.VertexAttributeUv1;
+            return b;
+        }
+
+        [Fact]
+        public void VertexAttributes_RoundTripAndRebuildByteIdentical()
+        {
+            // v3 の追加属性(頂点カラー / UV1。VertexColorUv1.md §2.4)。往復で値と flags が残り、ビルダー経由で同じバイト列になる。
+            byte[] bytes = QuadWithAttributes().Encode();
+            Assert.Equal(ImportedMeshGeometry.HeaderSize + 12 + 4 * 48 + 6 * 4 + 8 + 4 * 12, bytes.Length);
+            Assert.True(MeshGeometryView.TryParse(bytes, out MeshGeometryView v, out string error), error);
+            Assert.Equal(3u, v.VertexAttributeFlags);
+            Assert.Equal(4, v.VertexAttributes.Length);
+            Assert.Equal(0.5f, v.VertexAttributes[2].U1);
+            Assert.Equal((byte)120, v.VertexAttributes[2].R);
+            Assert.Equal(bytes, MeshGeometryBuilder.From(v).Encode());
+        }
+
+        [Fact]
+        public void Version2_WithoutAttributeBlock_ParsesAsNoAttributes()
+        {
+            // 既存アセット(v2 = 末尾ブロック無し)は再 import せずに読める(追加属性なし)。
+            byte[] v3 = Quad().Encode();
+            byte[] v2 = v3[..^ImportedMeshGeometry.VertexAttributeHeaderSize];
+            BitConverter.GetBytes((ushort)2).CopyTo(v2, 4);
+            Assert.True(MeshGeometryView.TryParse(v2, out MeshGeometryView v, out string error), error);
+            Assert.Equal(0u, v.VertexAttributeFlags);
+            Assert.True(v.VertexAttributes.IsEmpty);
+            Assert.Equal(4, v.VertexCount);
+        }
+
+        [Theory]
+        [InlineData("unknownFlag")]
+        [InlineData("attributeStride")]
+        [InlineData("attributesTruncated")]
+        public void VertexAttributes_FailLoudOnCorruption(string mode)
+        {
+            byte[] bytes = QuadWithAttributes().Encode();
+            int blockStart = ImportedMeshGeometry.HeaderSize + 12 + 4 * 48 + 6 * 4;
+            switch (mode)
+            {
+                case "unknownFlag": bytes[blockStart] |= 0x80; break;
+                case "attributeStride": bytes[blockStart + 4] = 8; break;
+                case "attributesTruncated": bytes = bytes[..^4]; break;
+            }
+            Assert.False(MeshGeometryView.TryParse(bytes, out _, out string error));
+            Assert.False(string.IsNullOrEmpty(error));
+        }
+
+        [Fact]
+        public void VertexAttributes_MismatchedCountIsRejectedOnEncode()
+        {
+            MeshGeometryBuilder b = QuadWithAttributes();
+            b.VertexAttributes.RemoveAt(0);
+            Assert.Throws<InvalidOperationException>(() => b.Encode());
         }
 
         [Fact]
@@ -73,7 +142,7 @@ namespace ZenEditor.Tests
         {
             byte[] bytes = Quad().Encode();
             Assert.Equal(0x49474D5Au, BitConverter.ToUInt32(bytes, 0));   // 'ZMGI'
-            Assert.Equal((ushort)2, BitConverter.ToUInt16(bytes, 4));      // version
+            Assert.Equal((ushort)3, BitConverter.ToUInt16(bytes, 4));      // version
             Assert.Equal((ushort)1, BitConverter.ToUInt16(bytes, 6));      // kind = static
             Assert.Equal(48u, BitConverter.ToUInt32(bytes, 8));            // vertexStride
             Assert.Equal(4u, BitConverter.ToUInt32(bytes, 12));            // vertexCount
@@ -100,9 +169,15 @@ namespace ZenEditor.Tests
             Match magic = Regex.Match(geo, @"kImportedMeshGeometryMagic\{\s*0x([0-9A-Fa-f]+)u?\s*\}");
             Assert.True(magic.Success);
             Assert.Equal(ImportedMeshGeometry.Magic, Convert.ToUInt32(magic.Groups[1].Value, 16));
+            Match minVersion = Regex.Match(geo, @"kImportedMeshGeometryMinVersion\{\s*(\d+)\s*\}");
+            Assert.True(minVersion.Success, "kImportedMeshGeometryMinVersion が見つからない");
+            Assert.Equal(ImportedMeshGeometry.MinVersion, ushort.Parse(minVersion.Groups[1].Value));
 
             string render = File.ReadAllText(Path.Combine(engine, "MeshCook", "Public", "ZnMeshCook", "RenderMesh.h"));
             Assert.Matches(@"static_assert\(sizeof\(StaticMeshVertex\)\s*==\s*48\)", render);
+            Assert.Matches(@"static_assert\(sizeof\(StaticMeshVertexAttributes\)\s*==\s*12\)", render);
+            Assert.Matches(@"kMeshVertexAttributeColor0\{\s*1u\s*<<\s*0\s*\}", render);
+            Assert.Matches(@"kMeshVertexAttributeUv1\{\s*1u\s*<<\s*1\s*\}", render);
             string skinned = File.ReadAllText(Path.Combine(engine, "MeshCook", "Public", "ZnMeshCook", "SkinnedMesh.h"));
             Assert.Matches(@"static_assert\(sizeof\(SkinWeight\)\s*==\s*16\)", skinned);
         }

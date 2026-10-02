@@ -276,6 +276,9 @@ void MsVisBufferRasterMasked(
         VisBufferMaskVertex vertex;
         vertex.position = mul(gVisBufferRaster.viewProj, float4(positionWorld, 1.0));
         vertex.uv0 = uv;
+        const MeshVertexAttributes attributes = LoadMeshVertexAttributes(vertices, vertexBase, uv);
+        vertex.color0 = attributes.color0;
+        vertex.uv1 = attributes.uv1;
         outVertices[thread] = vertex;
     }
 
@@ -330,4 +333,36 @@ struct TestHalfMaskMaterial : IMaterial
 uint PsVisBufferRasterMaskedTest(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive) : SV_Target0
 {
     return VisBufferMaskPixelStage<TestHalfMaskMaterial>(vertex, primitive);
+}
+
+// 頂点カラー / UV1 がマスク経路へ届くことの検証材(VertexColorUv1.md §3.2): 頂点 α > 0.5 かつ uv1.y > 0.5 の画素だけ残す。
+// 色が届かない(白)と α 側が全部残り、UV1 が届かない(= UV0 = 0)と全部落ちる。
+struct TestVertexAttributeMaskMaterial : IMaterial
+{
+    typedef TestHalfMaskParams ParameterType;
+    static const bool usesVertexStage = false;
+    static const bool usesAlphaTest = true;
+
+    override bool alphaTestPasses(SurfaceContext ctx, TestHalfMaskParams params)
+    {
+        return ctx.color0.a > 0.5 && ctx.uv1.y > 0.5;
+    }
+
+    MaterialSurface evalSurface(SurfaceContext ctx, TestHalfMaskParams params)
+    {
+        MaterialSurface surface;
+        surface.baseColor = float3(1.0, 1.0, 1.0);
+        surface.normalWS = ctx.normalWS;
+        surface.roughness = 1.0;
+        surface.metallic = 0.0;
+        surface.emissive = float3(0.0, 0.0, 0.0);
+        surface.alpha = 1.0;
+        return surface;
+    }
+};
+
+[shader("pixel")]
+uint PsVisBufferRasterVertexAttributeMaskTest(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive) : SV_Target0
+{
+    return VisBufferMaskPixelStage<TestVertexAttributeMaskMaterial>(vertex, primitive);
 }

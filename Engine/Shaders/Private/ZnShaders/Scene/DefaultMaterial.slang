@@ -31,13 +31,16 @@ public struct DefaultMaterial : IMaterial
             albedo *= sampleBindless2D(ctx, params.albedoTextureIndex).rgb; // 解析的勾配で SampleGrad
         }
 
+        // 頂点カラー(glTF の既定マテリアル = baseColor × COLOR_0。持たないメッシュは白 = 従来と同じ。VertexColorUv1.md §3.4)。
+        albedo *= ctx.color0.rgb;
+
         MaterialSurface surface;
         surface.baseColor = albedo;
         surface.normalWS = ctx.normalWS;
         surface.roughness = params.roughness;
         surface.metallic = params.metallic;
         surface.emissive = 0.0;
-        surface.alpha = params.baseColor.a;
+        surface.alpha = params.baseColor.a * ctx.color0.a;
         return surface;
     }
 };

@@ -114,6 +114,8 @@ namespace
 		double clearcoat{ 0.0 };
 		double clearcoatRoughness{ 0.0 };
 		bool unlit{ false };
+		// このマテリアルを使うプリミティブのどれかが COLOR_0 を持つ(glTF の仕様 = baseColor × COLOR_0。VertexColorUv1.md §3.4)。
+		bool usesVertexColor{ false };
 		// 役割 → テクスチャ。キー: albedo / normal / roughness / metallic / emissive / occlusion / clearcoat / clearcoatRoughness。
 		std::vector<std::pair<std::string, ManifestTexture>> textures{};
 		char roughnessChannel{ 'r' };
@@ -210,6 +212,7 @@ namespace
 				<< " \"clearcoatRoughnessTexture\": \"" << EscapeJson(TexturePath(m, "clearcoatRoughness")) << "\","
 				<< " \"clearcoatRoughnessChannel\": \"" << m.clearcoatRoughnessChannel << "\","
 				<< " \"unlit\": " << (m.unlit ? "true" : "false") << ","
+				<< " \"usesVertexColor\": " << (m.usesVertexColor ? "true" : "false") << ","
 				<< " \"textures\": {";
 			for (size_t t = 0; t < m.textures.size(); ++t)
 			{
@@ -787,6 +790,27 @@ int main(int argc, char** argv)
 		}
 	}
 
+	// material を省略した primitive は glTF 仕様の既定マテリアル(baseColor 1・metallic 1・roughness 1)で描く。エンジンの
+	// 未割当スロットは開発用の仮マテリアル(灰色 + チェッカー)なので、明示的なマテリアルとして足す(VertexColorUv1.md §3.4)。
+	int32_t defaultMaterialIndex{ -1 };
+	for (uint32_t meshIndex = 0; meshIndex < model.meshes_count && defaultMaterialIndex < 0; ++meshIndex)
+	{
+		for (uint32_t primitiveIndex = 0; primitiveIndex < model.meshes[meshIndex].primitives_count; ++primitiveIndex)
+		{
+			if (model.meshes[meshIndex].primitives[primitiveIndex].material < 0)
+			{
+				std::string name{ "gltf_default_material" };
+				for (size_t suffix{ 1 }; std::find(materialNames.begin(), materialNames.end(), name) != materialNames.end(); ++suffix)
+				{
+					name = "gltf_default_material_" + std::to_string(suffix);
+				}
+				materialNames.push_back(std::move(name));
+				defaultMaterialIndex = static_cast<int32_t>(materialNames.size() - 1);
+				break;
+			}
+		}
+	}
+
 	std::printf("[2/4] extract materials (%u)\n", model.materials_count);
 	zen::GltfTextureExporter textureExporter{ model, sourceDir, outDir };
 	std::vector<ManifestMaterial> manifestMaterials{};
@@ -795,6 +819,39 @@ int main(int argc, char** argv)
 	{
 		manifestMaterials.push_back(ExtractMaterial(
 			model, model.materials[materialIndex], materialNames[materialIndex], textureExporter));
+	}
+	if (defaultMaterialIndex >= 0)
+	{
+		ManifestMaterial defaults{};
+		defaults.name = materialNames[static_cast<size_t>(defaultMaterialIndex)];
+		for (double& channel : defaults.baseColor)
+		{
+			channel = 1.0;
+		}
+		defaults.metallic = 1.0;
+		defaults.roughness = 1.0;
+		manifestMaterials.push_back(std::move(defaults));
+	}
+	// COLOR_0 を持つプリミティブのマテリアルに印を付ける(持たないプリミティブは頂点カラー = 白なので、同じマテリアルを共有しても正しい)。
+	for (uint32_t meshIndex = 0; meshIndex < model.meshes_count; ++meshIndex)
+	{
+		const tg3_mesh& gltfMesh{ model.meshes[meshIndex] };
+		for (uint32_t primitiveIndex = 0; primitiveIndex < gltfMesh.primitives_count; ++primitiveIndex)
+		{
+			const tg3_primitive& primitive{ gltfMesh.primitives[primitiveIndex] };
+			const int32_t materialIndex{ primitive.material >= 0 ? primitive.material : defaultMaterialIndex };
+			if (materialIndex < 0 || static_cast<size_t>(materialIndex) >= manifestMaterials.size())
+			{
+				continue;
+			}
+			for (uint32_t attribute = 0; attribute < primitive.attributes_count; ++attribute)
+			{
+				if (ToStd(primitive.attributes[attribute].key) == "COLOR_0")
+				{
+					manifestMaterials[static_cast<size_t>(materialIndex)].usesVertexColor = true;
+				}
+			}
+		}
 	}
 
 	// ===== ノード走査(scene roots → mesh instance + world 行列)=====
@@ -863,13 +920,16 @@ int main(int argc, char** argv)
 			const std::string gltfMeshName{ ToStd(gltfMesh.name) };
 			zen::MeshDescriptor mesh{};
 			if (zen::AppendGltfMeshToMeshDescriptor(model, gltfMesh, materialNames,
-				static_cast<float>(metersPerUnit), mesh) != zen::GltfMeshImportResult::Succeeded)
+				static_cast<float>(metersPerUnit), mesh, defaultMaterialIndex) != zen::GltfMeshImportResult::Succeeded)
 			{
 				std::printf("[warn] skip mesh '%s' (no triangle geometry)\n", gltfMeshName.c_str());
 				outputByMesh.emplace(instance.meshIndex, MeshOutput{});
 				continue;
 			}
-			const zen::RenderMeshData renderMesh{ zen::BuildRenderMesh(mesh) };
+			// COLOR_0 / TEXCOORD_1 を運ぶ(無い属性・全角が白の色は BuildRenderMesh が「持たない」にする。VertexColorUv1.md)。
+			zen::RenderMeshBuildOptions buildOptions{};
+			buildOptions.vertexAttributes = zen::kMeshVertexAttributeAll;
+			const zen::RenderMeshData renderMesh{ zen::BuildRenderMesh(mesh, nullptr, buildOptions) };
 			if (renderMesh.vertices.empty() || renderMesh.indices.empty())
 			{
 				std::printf("[warn] skip mesh '%s' (no renderable geometry)\n", gltfMeshName.c_str());

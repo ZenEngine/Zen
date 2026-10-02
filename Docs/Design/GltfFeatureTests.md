@@ -31,8 +31,8 @@ Gltf2Asset がシーンの既知の差として報告する(2026-10-02。それ�
 | KHR_materials_clearcoat | ClearCoat | ○ ShadingModel=ClearCoat(量・粗さ。**専用法線は未実装** ClearCoat.md) | × |
 | KHR_texture_transform | TextureTransform | ○(UV の算術ノード) | × |
 | サンプラ(wrap / filter) | TextureSettings ほか | ○ U/V 別のアドレス・Nearest(2026-10-01。Texture Sample の Sampler Override V / Sampler Filter) | × |
-| TEXCOORD_1 | MultiUV | × 頂点に UV1 が無い | ×(警告) |
-| COLOR_0 | VertexColor | × 頂点に色が無い | × |
+| TEXCOORD_1 | MultiUV | ○ 追加の頂点属性ストリーム(2026-10-02。VertexColorUv1.md)。UV1 の法線マップの接空間は UV0 基準(既知の差) | ○ |
+| COLOR_0 | VertexColor | ○ 同上。Base Color / Alpha × Vertex Color | ○ |
 | KHR_materials_unlit | Unlit | ○ ShadingModel = Unlit(段 3) | × |
 | 負スケール・鏡映 | NegativeScale, NormalTangentMirror | ○(巻き順反転 PSO・tangent w) | ○ |
 | KHR_materials_sheen | SheenCloth, GlamVelvetSofa, ToyCar | × | ×(既知の差) |
@@ -47,7 +47,7 @@ Gltf2Asset がシーンの既知の差として報告する(2026-10-02。それ�
 |---|---|---|
 | 1 | 取り込み操作(§4)・インポータの拡張(§5 の「インポータだけで済むもの」)・18 レベル・RenderCheck シナリオ(§6) | **この文書で設計** |
 | 2 | 正解画像の仕組み(RenderCheck の `golden` 検査・更新と承認の流れ。RenderCheck.md §8) | 未 |
-| 3〜 | エンジン機能(各段で設計 → Codex レビュー → 実装): 不透明のエミッシブ → AO → Unlit → サンプラ(U/V 別・Nearest)→ Lit な半透明 → 頂点カラー / UV1(頂点フォーマット改版・全再 cook) | エミッシブ・AO・Unlit・サンプラ・Lit な半透明 済。頂点カラー / UV1 は未 |
+| 3〜 | エンジン機能(各段で設計 → Codex レビュー → 実装): 不透明のエミッシブ → AO → Unlit → サンプラ(U/V 別・Nearest)→ Lit な半透明 → 頂点カラー / UV1(頂点フォーマット改版・全再 cook) | エミッシブ・AO・Unlit・サンプラ・Lit な半透明・頂点カラー / UV1 済 |
 
 エンジン機能が入るまでのモデルも、レベルとシナリオは段 1 で作る。差は §6.3 の「既知の差」に明記し、機能が入ったら外す。
 
@@ -110,7 +110,7 @@ FBX はテクスチャがあっても metallic 係数 0 を書くので、係数
 | `hasClearcoat`, `clearcoat`, `clearcoatRoughness`, `clearcoatTexture`(R)/ `clearcoatRoughnessTexture`(G)+ チャネル | KHR_materials_clearcoat |
 | `unlit` | KHR_materials_unlit(段 1 は運ぶだけ) |
 | `textures{<役割>: {texCoord, wrapS, wrapT, magFilter, minFilter, transform{offset[2], rotation, scale[2], texCoord}}}` | テクスチャごとのサンプラと KHR_texture_transform |
-| `unsupported[]`(マテリアル・シーン) | インポータが運べなかったもの(他の KHR 拡張・頂点カラー・UV1 の幾何・非三角形・sparse・スキン) |
+| `unsupported[]`(マテリアル・シーン) | インポータが運べなかったもの(他の KHR 拡張・COLOR_1 / TEXCOORD_2 以降・非三角形・sparse・スキン) |
 
 ### 5.2 テクスチャの同一性
 glTF のサンプルは別モデルでも、同じモデル内の別ディレクトリでも同じ画像名を使う。従来の「レジストリ全体でファイル名の語幹が一致すれば

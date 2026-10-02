@@ -45,6 +45,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
             new NodeCatalogEntry("Vector Parameter", () => new VectorParameterNode()),
             new NodeCatalogEntry("Collection Parameter", () => new CollectionParameterNode()),
             new NodeCatalogEntry("Texture Coordinate", () => new TextureCoordinateNode()),
+            new NodeCatalogEntry("Vertex Color", () => new VertexColorNode()),
             new NodeCatalogEntry("Time", () => new TimeNode()),
             new NodeCatalogEntry("Water Info", () => new WaterInfoNode()),
             new NodeCatalogEntry("Particle Color", () => new ParticleColorNode()),

@@ -827,8 +827,26 @@ namespace ZenEditor.Material.Compiler
                     return Literal(c.Value);
                 case ParamExpr p:
                     return $"params.{ResolveParam(p)}";
-                case TexCoordExpr:
-                    return "ctx.uv0";
+                case TexCoordExpr texCoord:
+                    if (texCoord.Index != 0 && _vertexScope)
+                    {
+                        // 頂点段のコンテキスト(VertexContext)は UV0 だけを持つ(VertexColorUv1.md §1)。
+                        Error(texCoord.Source, "Texture Coordinate (UV1) は Position Offset(頂点段)では使えません。");
+                        return "float2(0.0, 0.0)";
+                    }
+                    return texCoord.Index == 0 ? "ctx.uv0" : "ctx.uv1";
+                case VertexColorExpr vertexColor:
+                    if (_vertexScope)
+                    {
+                        Error(vertexColor.Source, "Vertex Color は Position Offset(頂点段)では使えません。");
+                        return vertexColor.Type switch
+                        {
+                            MaterialValueType.Float1 => "1.0",
+                            MaterialValueType.Float3 => "float3(1.0, 1.0, 1.0)",
+                            _ => "float4(1.0, 1.0, 1.0, 1.0)",
+                        };
+                    }
+                    return vertexColor.Swizzle.Length == 0 ? "ctx.color0" : $"ctx.color0.{vertexColor.Swizzle}";
                 case TimeExpr:
                     return "ctx.time";
                 case WaterInfoExpr water:
@@ -855,9 +873,12 @@ namespace ZenEditor.Material.Compiler
                 // 頂点スコープ(evalVertex)には スクリーン微分が存在しないため SampleLevel(mip 0)固定版。
                 TextureSampleExpr tex => _vertexScope
                     ? $"sampleBindless2DLevel0(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})"
-                    : tex.Uv is TexCoordExpr
+                    : tex.Uv is TexCoordExpr { Index: 0 }
                         ? $"sampleBindless2D(ctx, params.{ResolveTexture(tex)})"
-                        : $"sampleBindless2D(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})",
+                        // UV1 直結も解析的勾配(リゾルブは uv1Ddx/Ddy を重心の解析的微分で埋める)。
+                        : tex.Uv is TexCoordExpr { Index: 1 }
+                            ? $"sampleBindless2DGrad(params.{ResolveTexture(tex)}, ctx.uv1, ctx.uv1Ddx, ctx.uv1Ddy)"
+                            : $"sampleBindless2D(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})",
                 SwizzleExpr sw => $"{EmitExpr(sw.Operand)}.{sw.Mask}",
                 // Material Parameter Collection: 参照欄(uint)からレジスタ 1 本(float4)を読む(未解決は 0)。
                 CollectionParamExpr col => $"loadCollectionParameter(params.{ResolveCollection(col)})",

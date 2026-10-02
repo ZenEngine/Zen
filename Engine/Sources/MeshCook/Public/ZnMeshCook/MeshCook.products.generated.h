@@ -39,8 +39,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::MeshProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x3C5042E4u };
-		static constexpr uint32_t kSize{ 288u };
+		static constexpr uint32_t kVersion{ 0x1E6AFC8Bu };
+		static constexpr uint32_t kSize{ 296u };
 		static constexpr uint32_t kTypeKey{ 0xAC4B5A4Eu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::MeshStreamingPage> final

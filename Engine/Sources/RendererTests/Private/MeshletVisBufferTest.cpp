@@ -562,6 +562,50 @@ namespace zen::test
 	}
 
 	/**
+	* マスク経路(メッシュレットのマスクラスタ)へ頂点カラー / UV1 が届く(VertexColorUv1.md §3.2)。
+	* 頂点 α = 左半分 1 / 右半分 0、uv1.y = 1(全頂点)。検証材は α > 0.5 かつ uv1.y > 0.5 だけ残す
+	* = 左は描かれ、右は落ちる。色が届かない(白)と右も残り、UV1 が届かない(UV0 = 0)と左も落ちる。
+	*/
+	TEST_F(MeshletVisBufferTest, MaskedRasterReadsVertexColorAndUv1)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		for (const StaticMeshVertex& vertex : meshData.vertices)
+		{
+			StaticMeshVertexAttributes attributes{};
+			// クアッドの x = -0.5 側の頂点 α = 1、+0.5 側 = 0(X ミラーのカメラでは画面右 = x が負)。
+			attributes.color0[3] = vertex.position[0] < 0.0f ? 255 : 0;
+			attributes.uv1[0] = 0.0f;
+			attributes.uv1[1] = 1.0f;
+			meshData.vertexAttributes.push_back(attributes);
+		}
+		meshData.vertexAttributeFlags = kMeshVertexAttributeAll;
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshlets.size(), 1u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferVertexAttributeMaskQuad");
+		_uploads->Flush();
+
+		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.0f }) };
+		MeshMaterialBinding binding{ MakeDefaultBinding() };
+		binding.masked = true;
+		binding.visBufferMaskPipeline = _materialShaders->GetOrCreate(
+			"visbuffer-vertex-attribute-mask-test",
+			_shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterVertexAttributeMaskTest"),
+			MaterialVertexPath::VisBufferMask);
+		ASSERT_TRUE(binding.visBufferMaskPipeline.IsValid());
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"VertexAttributeMaskParams" }) };
+		std::memset(_device->GetMappedAddress(materialParams), 0, 16);
+		const std::vector<uint32_t> payloads{ RenderQuadPayloads(binding, viewProj,
+			Vector3f{ 0.0f, 0.0f, -2.0f }, 0, _device->GetSrvIndex(materialParams)) };
+		_device->DestroyBuffer(materialParams);
+		// px40 → pos.x = -0.25 → α = 0.75 = 残る。px24 → pos.x = 0.25 → α = 0.25 = 落ちる。
+		EXPECT_NE(payloads[32 * 64 + 40], 0u) << "α > 0.5 かつ uv1.y > 0.5 の側が描かれない(UV1 がマスクへ届いていない?)";
+		EXPECT_EQ(payloads[32 * 64 + 24], 0u) << "α < 0.5 の側が残った(頂点カラーがマスクへ届いていない?)";
+	}
+
+	/**
 	* バケット数に上限が無いことの回帰網: masked マテリアルのバケットを 40 番台へ押し出しても
 	* opaque uber は描かず、マスク評価 dispatch が discard する(かつては 32bit バケットマスクで
 	* バケット 32 以降が黙って opaque 扱い = マスク無視で全面が描かれた)。
@@ -3438,6 +3482,53 @@ namespace zen::test
 		{
 			SCOPED_TRACE("raster: unlit");
 			expectProbe(renderRaster(rasterPso("PsMeshGBufferUnlitTest")), 224, 0.75f, 0.5f, 0.125f, 1.0f);
+		}
+
+		// 頂点カラー / UV1(VertexColorUv1.md): emissive = (color0.r, uv1.y, |uv1 の x 微分|)。
+		// 持たないメッシュ(このクアッド)は既定値 = 白 / UV1 = UV0(= 0)/ 微分 0。
+		{
+			SCOPED_TRACE("vertex attributes: none = defaults");
+			for (const Probe& probe : { renderResolve(resolvePso("CsVisBufferResolveVertexAttributesTest")),
+				renderRaster(rasterPso("PsMeshGBufferVertexAttributesTest")) })
+			{
+				EXPECT_NEAR(probe.emissive[0], 1.0f, 1.0e-3f);
+				EXPECT_NEAR(probe.emissive[1], 0.0f, 1.0e-3f);
+				EXPECT_NEAR(probe.emissive[2], 0.0f, 1.0e-3f);
+			}
+		}
+		{
+			// 頂点ごとに違う値(位置の一次式)= 補間が 3 頂点を正しく引いているか(全頂点同じ値だと「頂点 0 だけ読む」を見逃す)。
+			// 色 r = x + 0.5、uv1 = ((x + 0.5) * 4, y + 0.5)。画面中心(x, y ≈ 0)では r ≈ 0.5・uv1.y ≈ 0.5、uv1 の x 微分 > 0。
+			RenderMeshData attributed{ MakeQuadMesh() };
+			for (const StaticMeshVertex& vertex : attributed.vertices)
+			{
+				StaticMeshVertexAttributes attributes{};
+				attributes.color0[0] = static_cast<uint8_t>((vertex.position[0] + 0.5f) * 255.0f + 0.5f);
+				attributes.color0[1] = 0;
+				attributes.color0[2] = 0;
+				attributes.color0[3] = 255;
+				attributes.uv1[0] = (vertex.position[0] + 0.5f) * 4.0f;
+				attributes.uv1[1] = vertex.position[1] + 0.5f;
+				attributed.vertexAttributes.push_back(attributes);
+			}
+			attributed.vertexAttributeFlags = kMeshVertexAttributeAll;
+			BuildMeshlets(attributed);
+			_resource.Destroy(*_device);
+			_resource = StaticMeshRenderResource::Create(*_device, *_uploads, attributed, u8"VertexAttributesQuad");
+			_uploads->Flush();
+			SCOPED_TRACE("vertex attributes: color + uv1");
+			const Probe resolved{ renderResolve(resolvePso("CsVisBufferResolveVertexAttributesTest")) };
+			const Probe rasterized{ renderRaster(rasterPso("PsMeshGBufferVertexAttributesTest")) };
+			for (const Probe* probe : { &resolved, &rasterized })
+			{
+				EXPECT_NEAR(probe->emissive[0], 0.5f, 0.05f) << "頂点カラーの補間(頂点の取り違えなら 0 か 1 に寄る)";
+				EXPECT_NEAR(probe->emissive[1], 0.5f, 0.05f) << "UV1 の補間";
+				EXPECT_GT(probe->emissive[2], 0.05f) << "UV1 の微分が 0(ミップ選択が壊れる)";
+			}
+			EXPECT_NEAR(resolved.emissive[0], rasterized.emissive[0], 2.0e-3f) << "リゾルブとラスタで頂点カラーが違う";
+			EXPECT_NEAR(resolved.emissive[1], rasterized.emissive[1], 2.0e-3f) << "リゾルブとラスタで UV1 が違う";
+			EXPECT_NEAR(resolved.emissive[2], rasterized.emissive[2], resolved.emissive[2] * 0.05f)
+				<< "リゾルブ(解析的微分)とラスタ(ddx)で UV1 の微分が違う";
 		}
 		_device->DestroyBuffer(materialParams);
 	}

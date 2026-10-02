@@ -65,3 +65,29 @@ public struct GBufferTestUnlitMaterial : IMaterial
         return surface;
     }
 };
+
+// 頂点カラー / UV1 の結線検証(VertexColorUv1.md §5)。Unlit で emissive = (color0.r, uv1.y, |uv1 の x 微分|)。
+// 頂点カラー / UV1 を持たないメッシュでは既定値(白 / UV0 / UV0 の微分)が出る。
+public struct GBufferTestVertexAttributesMaterial : IMaterial
+{
+    public typedef GBufferTestParams ParameterType;
+    public static const bool usesVertexStage = false;
+    public static const bool usesAlphaTest = false;
+
+    public override bool isUnlit()
+    {
+        return true;
+    }
+
+    public MaterialSurface evalSurface(SurfaceContext ctx, GBufferTestParams params)
+    {
+        MaterialSurface surface;
+        surface.baseColor = float3(0.5, 0.5, 0.5);
+        surface.normalWS = ctx.normalWS;
+        surface.roughness = 0.5;
+        surface.metallic = 0.0;
+        surface.emissive = float3(ctx.color0.r, ctx.uv1.y, abs(ctx.uv1Ddx.x) + abs(ctx.uv1Ddy.x));
+        surface.alpha = 1.0;
+        return surface;
+    }
+};

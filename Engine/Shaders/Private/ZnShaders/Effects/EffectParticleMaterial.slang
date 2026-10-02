@@ -31,6 +31,7 @@ public float4 EffectParticleMaterialPixelStage<M : IMaterial>(EffectParticleVsOu
     ctx.positionDdyWS = ddy(input.positionWS);
     ctx.time = gTimeSeconds;
     ctx.tangentWS = input.tangentWS;
+    SetDefaultVertexAttributes(ctx); // 粒子は頂点カラー / UV1 を持たない(色は Particle Color ノード)
 
     M material;
     const MaterialSurface surface = material.evalSurface(ctx, params);

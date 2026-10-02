@@ -23,6 +23,9 @@ public struct VisBufferMaskVertex
 {
     public float4 position : SV_Position;
     public float2 uv0 : MASK_UV0;
+    // 頂点カラー / UV1(マスクが頂点カラーの α や UV1 のテクスチャを読めるように。VertexColorUv1.md §3.2)。
+    public float4 color0 : MASK_COLOR0;
+    public float2 uv1 : MASK_UV1;
 };
 
 public struct VisBufferMaskPrimitive
@@ -58,6 +61,10 @@ public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, V
     ctx.positionDdyWS = float3(0.0, 0.0, 0.0);
     ctx.time = primitive.timeSeconds;
     ctx.tangentWS = float4(0.0, 0.0, 0.0, 0.0); // マスク評価に接空間は不要(position/normal と同じ 0 契約)
+    ctx.color0 = vertex.color0;
+    ctx.uv1 = vertex.uv1;
+    ctx.uv1Ddx = ddx(vertex.uv1);
+    ctx.uv1Ddy = ddy(vertex.uv1);
 
     M material;
     if (!material.alphaTestPasses(ctx, params))

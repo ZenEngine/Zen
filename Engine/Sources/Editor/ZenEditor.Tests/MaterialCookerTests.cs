@@ -769,6 +769,51 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Cook_VertexColorAndUv1_CompileEveryStage()
+        {
+            // 頂点カラー / UV1 を読むグラフが全段(G-Buffer PS・VisBuffer リゾルブ・マスク・シャドウ)と半透明 forward の DXIL まで通る
+            // (SurfaceContext の新しい欄をすべての組み立て経路が埋めている。VertexColorUv1.md §3.2)。
+            MaterialGraph Make(MaterialBlendMode mode)
+            {
+                var graph = new MaterialGraph();
+                graph.Output.BlendMode = mode;
+                var color = new VertexColorNode();
+                var uv1 = new TextureCoordinateNode { CoordinateIndex = TextureCoordinateIndex.UV1 };
+                var tex = new TextureSampleNode { ParameterName = "Tex" };
+                var multiply = new MultiplyNode();
+                graph.Add(color);
+                graph.Add(uv1);
+                graph.Add(tex);
+                graph.Add(multiply);
+                graph.Connect(uv1.Outputs[0], tex.Inputs.Single(p => p.Name == "UV"));
+                graph.Connect(tex.Outputs.Single(p => p.Name == "RGB"), multiply.Inputs[0]);
+                graph.Connect(color.Outputs.Single(p => p.Name == "RGB"), multiply.Inputs[1]);
+                graph.Connect(multiply.Outputs[0], graph.Output.BaseColor);
+                if (mode == MaterialBlendMode.Masked)
+                {
+                    graph.Connect(color.Outputs.Single(p => p.Name == "A"), graph.Output.OpacityMask);
+                }
+                if (mode == MaterialBlendMode.Translucent)
+                {
+                    graph.Connect(color.Outputs.Single(p => p.Name == "A"), graph.Output.Alpha);
+                }
+                return graph;
+            }
+
+            foreach (MaterialBlendMode mode in new[] { MaterialBlendMode.Opaque, MaterialBlendMode.Masked, MaterialBlendMode.Translucent })
+            {
+                ParsedMaterial cooked = CookGraph(Make(mode), out AssetFileHeader header);
+                Assert.True(header.BulkChunks.Count >= 2, mode.ToString());
+                for (int chunk = 1; chunk < header.BulkChunks.Count; ++chunk)
+                {
+                    byte[] dxil = ReadBulk(header, chunk);
+                    Assert.True(dxil.Length > 64, $"{mode} chunk {chunk}");
+                    Assert.Equal((byte)'D', dxil[0]);
+                }
+            }
+        }
+
+        [Fact]
         public void Cook_TranslucentGraph_EmitsForwardShaderOnly()
         {
             // 半透明: forward PS だけが焼かれ、G-Buffer/リゾルブ/シャドウ系 chunk は不在

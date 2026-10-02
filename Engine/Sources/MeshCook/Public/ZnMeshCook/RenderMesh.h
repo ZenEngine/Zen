@@ -31,6 +31,23 @@ namespace zen
 	static_assert(sizeof(StaticMeshVertex) == 48);
 
 	/**
+	* 追加の頂点属性(vertices と同じ index の並列ストリーム。Docs/Design/VertexColorUv1.md §2.1)。
+	* 持つ属性は RenderMeshData::vertexAttributeFlags(kMeshVertexAttribute*)が表し、持たない属性の欄は既定値
+	* (UV1 = 0・色 = 白)。CPU/製品は 12B、GPU へは 8B(色 RGBA8 + UV1 half2)に詰めて上げる(UV0 と同じ考え方)。
+	*/
+	struct StaticMeshVertexAttributes final
+	{
+		float uv1[2]{ 0.0f, 0.0f };
+		uint8_t color0[4]{ 255, 255, 255, 255 }; // RGBA8 UNORM(リニア)
+	};
+	static_assert(sizeof(StaticMeshVertexAttributes) == 12);
+
+	/** 追加属性のビット(RenderMeshData::vertexAttributeFlags・GPU の頂点ヘッダ +24 と同じ値)。 */
+	inline constexpr uint32_t kMeshVertexAttributeColor0{ 1u << 0 };
+	inline constexpr uint32_t kMeshVertexAttributeUv1{ 1u << 1 };
+	inline constexpr uint32_t kMeshVertexAttributeAll{ kMeshVertexAttributeColor0 | kMeshVertexAttributeUv1 };
+
+	/**
 	* マテリアルスロット単位の描画範囲。product 宣言と CPU/GPU ランタイム型の**共用型**
 	* (StaticMeshMeshletLod も同様。改名は kVersion 昇版=全 mesh 再 import になるためしない)。
 	*/
@@ -251,6 +268,9 @@ namespace zen
 		std::vector<MeshletCullInfo> meshletCullInfo;
 		// 植生頂点ストリーム(vertices と同 index。空 = 植生でない)。BuildMeshlets(aggregateGeometry) が生成。
 		std::vector<FoliageVertexData> foliageVertices;
+		// 追加の頂点属性(vertices と同 index。空 = 持たない。VertexColorUv1.md)。flags が 0 なら空。
+		std::vector<StaticMeshVertexAttributes> vertexAttributes;
+		uint32_t vertexAttributeFlags{ 0 }; // kMeshVertexAttribute*
 		// DAG のグループ構造(**cook 専用**。書き出さない。ページ化の入力 = MeshStreaming.md §4)。BuildMeshlets が生成。
 		// meshletGroup[m] = m が members に居る分割グループ(kNoMeshletDagGroup = 根クラスタ)、
 		// meshletChildGroup[m] = m を generated に持つグループ(kNoMeshletDagGroup = LOD0)。どちらも meshlets と同じ長さ。
@@ -329,6 +349,8 @@ namespace zen
 		Span<const StaticMeshMeshletLod> meshletLods{};
 		Span<const MeshletCullInfo> meshletCullInfo{};
 		Span<const FoliageVertexData> foliage{}; // 頂点 index 並列(空 = 植生でない)
+		Span<const StaticMeshVertexAttributes> vertexAttributes{}; // 頂点 index 並列(空 = 持たない)
+		uint32_t vertexAttributeFlags{ 0 }; // kMeshVertexAttribute*(bulk を evict した後も真)
 		Span<const Guid> defaultMaterials{};
 		Span<const float> subMeshUvDensity{}; // MeshProduct::subMeshUvDensity(空 = 不明)
 		Span<const CollisionHullRange> collisionHulls{};
@@ -368,11 +390,13 @@ namespace zen
 		inline constexpr uint32_t kStreamingRoot{ 10 };
 		inline constexpr uint32_t kStreamingFallbackIndices{ 11 };
 		inline constexpr uint32_t kStreamingPages{ 12 };
-		inline constexpr uint32_t kCount{ 13 };
+		inline constexpr uint32_t kVertexAttributes{ 13 }; // 追加の頂点属性(VertexColorUv1.md §2.3)
+		inline constexpr uint32_t kCount{ 14 };
 		/** レンダー CPU グループ(GPU 化後に evict 可)。ページ本体は CPU に載らないので含めない。 */
 		[[nodiscard]] constexpr bool IsRenderChunk(uint32_t index) noexcept
 		{
-			return index <= kMeshletCullInfo || index == kFoliage || index == kStreamingRoot || index == kStreamingFallbackIndices;
+			return index <= kMeshletCullInfo || index == kFoliage || index == kStreamingRoot || index == kStreamingFallbackIndices
+				|| index == kVertexAttributes;
 		}
 		/** 物理グループ(描画と独立に常駐/解放。Collision.md §3-2)。 */
 		[[nodiscard]] constexpr bool IsPhysicsChunk(uint32_t index) noexcept
@@ -512,6 +536,11 @@ namespace zen
 		ZNPROPERTY(Field = 51) uint32_t streamingPageChunk{ 0 };          // (=12)
 		ZNPROPERTY(Field = 52) uint32_t streamingLod0VertexCount{ 0 };    // 統計用(元メッシュ)
 		ZNPROPERTY(Field = 53) uint32_t streamingLod0TriangleCount{ 0 };
+
+		/** 追加の頂点属性(StaticMeshVertexAttributes × vertexAttributeCount。0 = 持たない)。VertexColorUv1.md §2.3。 */
+		ZNPROPERTY(Field = 54) uint32_t vertexAttributeCount{ 0 };
+		ZNPROPERTY(Field = 55) uint32_t vertexAttributeChunk{ 0 }; // BulkIndex 行番号(=13)
+		ZNPROPERTY(Field = 56) uint32_t vertexAttributeFlags{ 0 }; // kMeshVertexAttribute*
 	};
 
 	/**
@@ -522,6 +551,12 @@ namespace zen
 	* 引っ張られないため)。結果は subMeshes と同じ長さ。面積を持つ三角形が無いサブメッシュは 0。
 	*/
 	[[nodiscard]] std::vector<float> ComputeSubMeshUvDensity(const RenderMeshData& mesh);
+
+	/**
+	* UV0 と UV1 の密度を 1 つにまとめる(UV1 を持つメッシュ)。両方が正 → 低い方(細かい mip を要求する側)、
+	* 片方だけ正 → その値、両方 0(不明)→ 0。0 は「不明」なので正の値を上書きしない(VertexColorUv1.md §2.5)。
+	*/
+	[[nodiscard]] float CombineUvSetDensities(float uv0Density, float uv1Density) noexcept;
 
 	/**
 	* 描画トライメッシュを simple コリジョンとして使う(アセット明示 opt-in。建築・地形向け)。
@@ -539,6 +574,16 @@ namespace zen
 	[[nodiscard]] bool PrepareMeshDescriptorForCook(
 		MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues = nullptr);
 
+	/** BuildRenderMesh の選択肢。 */
+	struct RenderMeshBuildOptions final
+	{
+		/**
+		* 運ぶ追加の頂点属性(kMeshVertexAttribute*。VertexColorUv1.md)。0 = 運ばない(従来どおり)。
+		* 要求しても、ソースに無い属性・全角が白の色は「持たない」になる。
+		*/
+		uint32_t vertexAttributes{ 0 };
+	};
+
 	/**
 	* MeshDescriptor → 描画用メッシュへ変換する。
 	* faceVertex を頂点とし(法線/UV の分割を保持)、polygon group を submesh にする。
@@ -548,7 +593,8 @@ namespace zen
 	* 非単純 polygon(fan フォールバック)の警告を**追記**する。
 	*/
 	[[nodiscard]] RenderMeshData BuildRenderMesh(
-		const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues = nullptr);
+		const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues = nullptr,
+		const RenderMeshBuildOptions& options = {});
 
 	/**
 	* MikkTSpace 接線を**再計算**して <paramref name="mesh"/> の頂点へ焼き直す(cook 時の既定経路)。

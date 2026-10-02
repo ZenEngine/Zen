@@ -131,9 +131,10 @@ namespace zen
 	{
 		outLayout = MeshStreamingLayout{};
 		const uint32_t clusterCount{ static_cast<uint32_t>(mesh.meshlets.size()) };
-		// §4.1: ページ化しない条件(DAG 無し・植生ストリームあり・描画データ無し)。
+		// §4.1: ページ化しない条件(DAG 無し・植生ストリームあり・追加の頂点属性あり・描画データ無し)。
+		// 追加の頂点属性(頂点カラー / UV1)はページの頂点が 16B パックだけなので運べない(VertexColorUv1.md §4)。
 		if (clusterCount == 0 || mesh.meshletCullInfo.size() != clusterCount || mesh.dagGroups.empty()
-			|| !mesh.foliageVertices.empty() || mesh.vertices.empty())
+			|| !mesh.foliageVertices.empty() || !mesh.vertexAttributes.empty() || mesh.vertices.empty())
 		{
 			return true;
 		}

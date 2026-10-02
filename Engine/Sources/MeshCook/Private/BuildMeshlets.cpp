@@ -57,6 +57,80 @@ namespace zen
 			return &mesh.vertices[0].position[0];
 		}
 
+		/**
+		* 簡約が見る頂点属性(meshopt_simplifyWithAttributes の入力)。追加の頂点属性を持たないメッシュは StaticMeshVertex の
+		* 法線 + UV0(5 成分)を直接指す = 従来と同じ結果。持つメッシュは法線 + UV0 に色(4)/ UV1(2)を足した別配列
+		* (VertexColorUv1.md §2.5。色の境界・UV1 のシームが粗い LOD でも残る)。
+		*/
+		struct SimplifyAttributeView final
+		{
+			const float* data{ nullptr };
+			size_t stride{ 0 };
+			const float* weights{ nullptr };
+			size_t count{ 0 };
+		};
+
+		struct ExtendedSimplifyAttributes final
+		{
+			std::vector<float> values{};  // 頂点ごとに count 成分
+			std::vector<float> weights{};
+		};
+
+		// 色の重みは法線と同じ(0..1 の差がそのまま見た目の差)、UV1 は UV0 と同じ。
+		constexpr float kColorAttributeWeight{ 0.5f };
+		constexpr float kUv1AttributeWeight{ 0.25f };
+
+		[[nodiscard]] ExtendedSimplifyAttributes BuildExtendedSimplifyAttributes(const RenderMeshData& mesh)
+		{
+			ExtendedSimplifyAttributes out{};
+			if (mesh.vertexAttributes.empty() || mesh.vertexAttributes.size() != mesh.vertices.size())
+			{
+				return out;
+			}
+			const bool color{ (mesh.vertexAttributeFlags & kMeshVertexAttributeColor0) != 0 };
+			const bool uv1{ (mesh.vertexAttributeFlags & kMeshVertexAttributeUv1) != 0 };
+			out.weights.assign(std::begin(kAttributeWeights), std::end(kAttributeWeights));
+			if (color)
+			{
+				out.weights.insert(out.weights.end(), 4, kColorAttributeWeight);
+			}
+			if (uv1)
+			{
+				out.weights.insert(out.weights.end(), 2, kUv1AttributeWeight);
+			}
+			out.values.reserve(mesh.vertices.size() * out.weights.size());
+			for (size_t v = 0; v < mesh.vertices.size(); ++v)
+			{
+				const StaticMeshVertex& vertex{ mesh.vertices[v] };
+				const StaticMeshVertexAttributes& attributes{ mesh.vertexAttributes[v] };
+				out.values.insert(out.values.end(), { vertex.normal[0], vertex.normal[1], vertex.normal[2], vertex.uv[0], vertex.uv[1] });
+				if (color)
+				{
+					for (const uint8_t channel : attributes.color0)
+					{
+						out.values.push_back(static_cast<float>(channel) / 255.0f);
+					}
+				}
+				if (uv1)
+				{
+					out.values.insert(out.values.end(), { attributes.uv1[0], attributes.uv1[1] });
+				}
+			}
+			return out;
+		}
+
+		// 呼ぶたびに作る(集合体モードは簡約中に頂点を足す = vertices の先頭アドレスが変わりうる)。
+		[[nodiscard]] SimplifyAttributeView SimplifyAttributesOf(const RenderMeshData& mesh, const ExtendedSimplifyAttributes& extended)
+		{
+			if (!extended.values.empty())
+			{
+				return SimplifyAttributeView{ extended.values.data(), extended.weights.size() * sizeof(float),
+					extended.weights.data(), extended.weights.size() };
+			}
+			return SimplifyAttributeView{ &mesh.vertices[0].normal[0], sizeof(StaticMeshVertex),
+				kAttributeWeights, std::size(kAttributeWeights) };
+		}
+
 		// DAG 構築中のクラスタ表現(グローバル頂点 index 列 + 発行済みメッシュレット index + 自誤差)。
 		struct WorkCluster final
 		{
@@ -252,7 +326,7 @@ namespace zen
 		// 連続サーフェスが DAG 上で分断される(Bevy 0.15/0.16 の教訓 = 位置のみでグルーピング)。
 		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel, const uint32_t memberLevel,
 			const uint32_t materialSlot, const std::vector<unsigned char>& crossSubmeshLock,
-			std::vector<unsigned int>& positionRemap,
+			std::vector<unsigned int>& positionRemap, const ExtendedSimplifyAttributes& extendedAttributes,
 			const float simplifyMaxError, const MeshletBuildOptions& options, bool& outAnyProgress)
 		{
 			outAnyProgress = false;
@@ -351,11 +425,11 @@ namespace zen
 						const size_t connectedTarget{ std::max<size_t>(
 							3, static_cast<size_t>(static_cast<float>(connected.size()) * kSimplifyTargetRatio) / 3 * 3) };
 						connectedSimplified.assign(connected.size(), 0);
+						const SimplifyAttributeView attributes{ SimplifyAttributesOf(mesh, extendedAttributes) };
 						const size_t connectedCount{ meshopt_simplifyWithAttributes(
 							connectedSimplified.data(), connected.data(), connected.size(),
 							PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
-							&mesh.vertices[0].normal[0], sizeof(StaticMeshVertex),
-							kAttributeWeights, std::size(kAttributeWeights),
+							attributes.data, attributes.stride, attributes.weights, attributes.count,
 							lock.data(), connectedTarget, simplifyMaxError,
 							simplifyFlags, &connectedError) };
 						connectedSimplified.resize(connectedCount);
@@ -374,11 +448,11 @@ namespace zen
 					const size_t targetIndexCount{ std::max<size_t>(
 						3, static_cast<size_t>(static_cast<float>(groupIndices.size()) * kSimplifyTargetRatio) / 3 * 3) };
 					simplified.assign(groupIndices.size(), 0);
+					const SimplifyAttributeView attributes{ SimplifyAttributesOf(mesh, extendedAttributes) };
 					const size_t resultCount{ meshopt_simplifyWithAttributes(
 						simplified.data(), groupIndices.data(), groupIndices.size(),
 						PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
-						&mesh.vertices[0].normal[0], sizeof(StaticMeshVertex),
-						kAttributeWeights, std::size(kAttributeWeights),
+						attributes.data, attributes.stride, attributes.weights, attributes.count,
 						lock.data(), targetIndexCount, simplifyMaxError,
 						simplifyFlags, &absoluteError) };
 					if (resultCount >= groupIndices.size())
@@ -460,6 +534,13 @@ namespace zen
 		{
 			return;
 		}
+		// 集合体は簡約中に頂点(統合四角形)を足す = 並列の追加属性と数が合わなくなる。v1 は追加属性を持たない
+		// (VertexColorUv1.md §1。呼び手 = cook ホストが捨てる前に警告を出す。ここは不変条件の守り)。
+		if (options.aggregateGeometry)
+		{
+			mesh.vertexAttributes.clear();
+			mesh.vertexAttributeFlags = 0;
+		}
 
 		const size_t subMeshCount{ mesh.subMeshes.size() };
 		std::vector<std::vector<uint32_t>> submeshIndices(subMeshCount);
@@ -496,6 +577,7 @@ namespace zen
 		std::vector<unsigned int> positionRemap(mesh.vertices.size());
 		meshopt_generatePositionRemap(positionRemap.data(),
 			PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex));
+		const ExtendedSimplifyAttributes extendedAttributes{ BuildExtendedSimplifyAttributes(mesh) };
 		for (size_t s = 0; s < subMeshCount; ++s)
 		{
 			std::vector<WorkCluster> currentLevel{ std::move(submeshLevel0[s]) };
@@ -507,7 +589,7 @@ namespace zen
 				}
 				bool anyProgress{ false };
 				BuildDagLevel(mesh, currentLevel, level - 1, mesh.subMeshes[s].materialSlot,
-					crossSubmeshLock, positionRemap, simplifyMaxError, options, anyProgress);
+					crossSubmeshLock, positionRemap, extendedAttributes, simplifyMaxError, options, anyProgress);
 				mesh.meshletSubMesh.resize(mesh.meshlets.size(), static_cast<uint32_t>(s));
 				if (!anyProgress)
 				{

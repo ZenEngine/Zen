@@ -29,6 +29,9 @@ namespace zen
 	//   jointPathHashes  : u64 × skinJointCount
 	//   inverseBind      : f32 × 12 × skinJointCount
 	//   jointBounds      : f32 × skinJointCount
+	//   -- v3 以降(両 kind)--
+	//   [attributeFlags u32][attributeStride u32 = sizeof(StaticMeshVertexAttributes)]
+	//   attributes : StaticMeshVertexAttributes × vertexCount(flags == 0 なら無し。VertexColorUv1.md §2.4)
 	// 読みは magic/version/kind/stride/サイズ整合を全検証(不正 = false・fail-loud)。
 	//==================================================================
 
@@ -39,7 +42,10 @@ namespace zen
 	// 描画に使う接線の真実は cook 側(RecomputeTangentsMikkTSpace が既定で再計算)にあり、
 	// ここに焼かれた値が採用されるのはアセット設定 UseImportedTangents=true のときだけ。
 	// 以後のタンジェント関連のアルゴリズム変更は ZMGI 昇版(=全再 import)ではなく再 cook で反映する。
-	inline constexpr uint16_t kImportedMeshGeometryVersion{ 2 };
+	// v3: 末尾に追加の頂点属性ブロック(頂点カラー / UV1。VertexColorUv1.md §2.4)。v2 は「追加属性なし」として読める
+	// (既存アセットは再 import 不要。新しい属性を反映するには元ファイルから再 import する)。
+	inline constexpr uint16_t kImportedMeshGeometryVersion{ 3 };
+	inline constexpr uint16_t kImportedMeshGeometryMinVersion{ 2 };
 
 	enum class ImportedMeshKind : uint16_t
 	{

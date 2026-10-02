@@ -18,6 +18,9 @@ public struct MeshVsOut
     // MikkTSpace 接線(ワールド)。w = handedness(±1・nointerpolation 相当の定数だが補間しても符号は不変)。
     // w == 0 = 接線なし(SurfaceContext.tangentWS の契約と同じ)。
     public float4 tangentWS : TEXCOORD2;
+    // 頂点カラー / UV1(持たないメッシュは白 / UV0。VertexColorUv1.md §3.2)。
+    public float4 color0 : COLOR0;
+    public float2 uv1 : TEXCOORD3;
 };
 
 public struct GBufferOut

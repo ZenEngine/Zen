@@ -67,13 +67,26 @@ namespace ZenEditor.Core.Assets
                 {
                     Gap($"{parameter}: min/mag で違うフィルタ(mag {info.MagFilter} / min {info.MinFilter})は未対応 → Linear");
                 }
-                if (info.EffectiveTexCoord != 0)
+                // UV の組: 0 = UV0(UV 未接続 = 既定)/ 1 = UV1 / 2 以上は表せない(UV0 で代用)。
+                var coordinate = TextureCoordinateIndex.UV0;
+                if (info.EffectiveTexCoord == 1)
                 {
-                    Gap($"{parameter}: TEXCOORD_{info.EffectiveTexCoord} は未対応 → UV0 で代用(段 3)");
+                    coordinate = TextureCoordinateIndex.UV1;
+                }
+                else if (info.EffectiveTexCoord >= 2)
+                {
+                    Gap($"{parameter}: TEXCOORD_{info.EffectiveTexCoord} は未対応 → UV0 で代用");
+                }
+                if (info.Transform is null && coordinate == TextureCoordinateIndex.UV1)
+                {
+                    // UV1 直結(コンパイラは解析的勾配で読む)。
+                    var uv1 = new TextureCoordinateNode { CoordinateIndex = coordinate, EditorX = x - 260f, EditorY = y };
+                    graph.Add(uv1);
+                    graph.Connect(uv1.Outputs[0], sample.Inputs.First(p => p.Name == "UV"));
                 }
                 if (info.Transform is { } transform)
                 {
-                    var uv = new TextureCoordinateNode { EditorX = x - 520f, EditorY = y };
+                    var uv = new TextureCoordinateNode { CoordinateIndex = coordinate, EditorX = x - 520f, EditorY = y };
                     graph.Add(uv);
                     // KHR_texture_transform: uv' = T · R · S · uv(R は仕様の行列。向きは TextureTransformTest のマーカーで確認)。
                     var custom = new CustomNode
@@ -151,6 +164,15 @@ namespace ZenEditor.Core.Assets
                 baseColor = colorFactor.Outputs[0];
                 alpha = Constant(alphaFactor).Outputs[0];
             }
+            // COLOR_0(glTF の仕様 = baseColor と alpha に掛ける。Unlit も同じ)。持たないプリミティブは白 = 共有しても正しい。
+            if (material.UsesVertexColor)
+            {
+                (float vx, float vy) = NextPosition();
+                var vertexColor = new VertexColorNode { EditorX = vx - 260f, EditorY = vy };
+                graph.Add(vertexColor);
+                baseColor = Multiply(baseColor, Pin(vertexColor, "RGB"));
+                alpha = Multiply(alpha!, Pin(vertexColor, "A"));
+            }
             // KHR_materials_unlit: 色 = baseColor を Emissive へ(Unlit の色)。Shading Model = Unlit(BLEND も。半透明の forward が
             // emissive × opacity だけを出す = LitTranslucency.md §2.3)。
             bool unlit = material.Unlit;
@@ -203,6 +225,11 @@ namespace ZenEditor.Core.Assets
             // scale 0 = 平らな法線: サンプルしない(Normal ピン未接続 = 頂点法線)。式に通すと t=±1 の画素で normalize(0) になる。
             if (normalId.IsValid && material.NormalScale != 0f)
             {
+                if (material.TextureInfo("normal") is { EffectiveTexCoord: 1 })
+                {
+                    // 接線は UV0 から作る(MikkTSpace・cotangent frame とも)= UV1 で読む法線マップの向きは UV0 基準(VertexColorUv1.md §1)。
+                    Gap("normalTexture: TEXCOORD_1 で読むが、接空間は UV0 基準(UV0 と UV1 の向きが違うと法線の向きがずれる)");
+                }
                 TextureSampleNode normal = Sample(normalId, "Normal", TextureSamplerKind.Normal, material.TextureInfo("normal"));
                 if (material.NormalScale == 1f)
                 {

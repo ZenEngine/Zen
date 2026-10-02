@@ -88,6 +88,9 @@ struct ResolvedTriangle
     // MikkTSpace 接線(ワールド)。w = handedness(三角形内で一定 = 溶接が handedness 込みで分割する)。
     // w == 0 = 接線なし(スキンド/UV 無し)。
     float4 tangentWS[3];
+    // 頂点カラー / UV1(持たないメッシュは白 / UV0。インポスタは UV0 = アトラスのセル)。
+    float4 color0[3];
+    float2 uv1[3];
     // 鏡映(det<0)インスタンスなら -1。ワールド座標の巻き順(面法線の向き)が反転しているので、表裏の判定に掛ける。
     float handednessSign;
 };
@@ -150,6 +153,9 @@ ResolvedTriangle FetchTriangle(uint payload)
             uv);
         const float3 normalLocal = vertex.normal;
         result.uv[corner] = uv;
+        const MeshVertexAttributes attributes = LoadMeshVertexAttributes(vertices, globalVertex * kMeshVertexStrideBytes, uv);
+        result.color0[corner] = attributes.color0;
+        result.uv1[corner] = attributes.uv1;
         result.positionWS[corner] = column0.xyz * positionLocal.x + column1.xyz * positionLocal.y
             + column2.xyz * positionLocal.z + column3.xyz;
         // 法線は反変 = 符号付きの余因子行列(|det|·M^-T)で変換する(正規化はバリセントリック補間後)。
@@ -232,6 +238,11 @@ GBufferOut VisBufferResolveEvaluate<M : IMaterial>(float2 pixelCenter, uint payl
         triangle.tangentWS[0].xyz * bary.x + triangle.tangentWS[1].xyz * bary.y
             + triangle.tangentWS[2].xyz * bary.z,
         triangle.tangentWS[0].w);
+    // 頂点カラー / UV1(重心補間。UV1 の微分は uv0 と同じ解析的微分)。
+    ctx.color0 = triangle.color0[0] * bary.x + triangle.color0[1] * bary.y + triangle.color0[2] * bary.z;
+    ctx.uv1 = triangle.uv1[0] * bary.x + triangle.uv1[1] * bary.y + triangle.uv1[2] * bary.z;
+    ctx.uv1Ddx = triangle.uv1[0] * baryDx.x + triangle.uv1[1] * baryDx.y + triangle.uv1[2] * baryDx.z;
+    ctx.uv1Ddy = triangle.uv1[0] * baryDy.x + triangle.uv1[1] * baryDy.y + triangle.uv1[2] * baryDy.z;
 
     ByteAddressBuffer paramsBuffer = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferSrv;
     M.ParameterType params = paramsBuffer.Load<M.ParameterType>(slotRecord.x);

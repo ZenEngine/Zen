@@ -34,6 +34,12 @@ import ZnShaders.Core.Sampling; // BuildOrthonormalBasis
 
 public static const uint kMeshVertexStrideBytes = 16;
 public static const uint kMeshVertexHeaderBytes = 32; // float3 bias + float step + 16B 予約
+// ヘッダ +20 = 追加の頂点属性ストリームの byte offset(バッファ先頭から。0 = 無し)/ +24 = そのビット。
+// ストリームは頂点 index 並列 8B = 色 RGBA8 UNORM + UV1 half2(C++ PackMeshVertexAttributes と対称。VertexColorUv1.md §2.2)。
+public static const uint kMeshVertexHeaderAttributeOffset = 20;
+public static const uint kMeshVertexAttributeStrideBytes = 8;
+public static const uint kMeshVertexAttributeColor0 = 1u; // C++ kMeshVertexAttributeColor0
+public static const uint kMeshVertexAttributeUv1 = 2u;    // C++ kMeshVertexAttributeUv1
 
 public struct MeshVertex
 {
@@ -174,6 +180,38 @@ public uint EncodeTangentFrame(uint packedNormal, float4 tangent)
         result |= 0x8000u;
     }
     return result;
+}
+
+/** 追加の頂点属性(頂点カラー / UV1)。持たないメッシュ・属性は既定値(色 = 白 / UV1 = UV0)。 */
+public struct MeshVertexAttributes
+{
+    public float4 color0; // リニア RGBA
+    public float2 uv1;
+};
+
+// offsetBytes は LoadMeshVertex と同じ「頂点配列先頭からの byte offset」(index × kMeshVertexStrideBytes)。
+// uv0 = その頂点の UV0(UV1 を持たないメッシュの UV1 の代わり)。追加属性を持たないメッシュはヘッダの Load 1 回だけ。
+public MeshVertexAttributes LoadMeshVertexAttributes(ByteAddressBuffer vertices, uint offsetBytes, float2 uv0)
+{
+    MeshVertexAttributes attributes;
+    attributes.color0 = float4(1.0, 1.0, 1.0, 1.0);
+    attributes.uv1 = uv0;
+    const uint2 header = vertices.Load2(kMeshVertexHeaderAttributeOffset); // {offset, flags}
+    if (header.x == 0u)
+    {
+        return attributes;
+    }
+    const uint2 words = vertices.Load2(header.x + (offsetBytes / kMeshVertexStrideBytes) * kMeshVertexAttributeStrideBytes);
+    if ((header.y & kMeshVertexAttributeColor0) != 0u)
+    {
+        attributes.color0 = float4(float(words.x & 0xFFu), float((words.x >> 8) & 0xFFu),
+            float((words.x >> 16) & 0xFFu), float(words.x >> 24)) / 255.0;
+    }
+    if ((header.y & kMeshVertexAttributeUv1) != 0u)
+    {
+        attributes.uv1 = float2(f16tof32(words.y & 0xFFFFu), f16tof32(words.y >> 16));
+    }
+    return attributes;
 }
 
 // 全属性(リゾルブ/レガシー材/RT シェーディング)。位置=格子量子化、法線=oct-snorm16、UV=half、

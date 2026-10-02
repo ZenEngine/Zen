@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnMesh/MeshDescriptor.h>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -26,10 +27,13 @@ namespace zen
 	*   計算が全面上書きになるため警告)。TANGENT は読まない(MikkTSpace が BuildRenderMesh で
 	*   常に再生成する=FBX 経路と同じベイカ規約)。
 	* - sparse accessor / 非三角形 mode は未対応(警告してスキップ)。
+	* - material を省略した primitive は defaultMaterialIndex(materialNames の添字。glTF 仕様の既定マテリアルを呼び手が
+	*   足したもの)の group に入れる。-1 なら無名 group。
 	*/
 	GltfMeshImportResult AppendGltfMeshToMeshDescriptor(
 		const tg3_model& model, const tg3_mesh& mesh,
-		const std::vector<std::string>& materialNames, float unitScale, MeshDescriptor& outMesh);
+		const std::vector<std::string>& materialNames, float unitScale, MeshDescriptor& outMesh,
+		int32_t defaultMaterialIndex = -1);
 
 	/**
 	* 取り込みで落としたもの(頂点カラー・UV1・非三角形・sparse 等)を人が読む文で記録する(同じ文は 1 回)。

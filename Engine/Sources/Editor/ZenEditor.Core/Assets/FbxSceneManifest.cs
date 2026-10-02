@@ -118,6 +118,8 @@ namespace ZenEditor.Core.Assets
         [JsonPropertyName("clearcoatRoughnessChannel")] public string ClearcoatRoughnessChannel { get; set; } = "g";
         /// <summary>KHR_materials_unlit(段 1 は運ぶだけ)。</summary>
         [JsonPropertyName("unlit")] public bool Unlit { get; set; }
+        /// <summary>このマテリアルを使うプリミティブが COLOR_0 を持つ(glTF: baseColor × 頂点カラー。VertexColorUv1.md §3.4)。</summary>
+        [JsonPropertyName("usesVertexColor")] public bool UsesVertexColor { get; set; }
 
         /// <summary>
         /// 役割(albedo / normal / roughness / metallic / emissive / occlusion / clearcoat / clearcoatRoughness)→
@@ -260,8 +262,9 @@ namespace ZenEditor.Core.Assets
         public required string TempDirectory { get; init; }
 
         private const uint GeometryMagic = 0x49474D5Au; // 'ZMGI'(ImportedMeshGeometry)
-        // C++ kImportedMeshGeometryVersion のミラー。v2 = StaticMeshVertex 48B(MikkTSpace tangent 追加)。
-        private const int GeometryVersion = 2;
+        // C++ kImportedMeshGeometryVersion のミラー。v2 = StaticMeshVertex 48B(MikkTSpace tangent 追加)/
+        // v3 = 末尾に追加の頂点属性(VertexColorUv1.md §2.4)。ツールの出力は常に最新版なので完全一致で検証する。
+        private const int GeometryVersion = 3;
 
         /// <summary>
         /// geometry artifact を 1 メッシュぶん読む。manifest 記述(codec/version/kind)と

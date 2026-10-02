@@ -94,11 +94,42 @@ namespace zen
 			AppendArray(out, mesh.indices);
 		}
 
-		// 共通部を読む。kind 不一致・stride 不一致・破損は false(fail-loud)。
-		bool ParseCommon(GeoCursor& c, ImportedMeshKind expectedKind, RenderMeshData& out)
+		// v3 の末尾ブロック(追加の頂点属性)。
+		void AppendVertexAttributes(std::vector<std::byte>& out, const RenderMeshData& mesh)
+		{
+			const bool has{ !mesh.vertexAttributes.empty() };
+			AppendPod(out, has ? mesh.vertexAttributeFlags : 0u);
+			AppendPod(out, static_cast<uint32_t>(sizeof(StaticMeshVertexAttributes)));
+			if (has)
+			{
+				AppendArray(out, mesh.vertexAttributes);
+			}
+		}
+
+		// v3 の末尾ブロックを読む(v2 = ブロック無し = 追加属性なし)。未知の flags・stride 違いは破損。
+		bool ParseVertexAttributes(GeoCursor& c, uint16_t version, RenderMeshData& out)
+		{
+			if (version < 3)
+			{
+				return true;
+			}
+			const uint32_t flags{ c.Pod<uint32_t>() };
+			if (c.Pod<uint32_t>() != sizeof(StaticMeshVertexAttributes)) { return false; }
+			if ((flags & ~kMeshVertexAttributeAll) != 0) { return false; }
+			if (flags != 0)
+			{
+				if (!c.Array(out.vertexAttributes, out.vertices.size())) { return false; }
+			}
+			out.vertexAttributeFlags = flags;
+			return !c.err;
+		}
+
+		// 共通部を読む。kind 不一致・stride 不一致・破損は false(fail-loud)。outVersion = 読んだ版(v2 / v3)。
+		bool ParseCommon(GeoCursor& c, ImportedMeshKind expectedKind, RenderMeshData& out, uint16_t& outVersion)
 		{
 			if (c.Pod<uint32_t>() != kImportedMeshGeometryMagic) { return false; }
-			if (c.Pod<uint16_t>() != kImportedMeshGeometryVersion) { return false; }
+			outVersion = c.Pod<uint16_t>();
+			if (outVersion < kImportedMeshGeometryMinVersion || outVersion > kImportedMeshGeometryVersion) { return false; }
 			if (c.Pod<uint16_t>() != static_cast<uint16_t>(expectedKind)) { return false; }
 			if (c.Pod<uint32_t>() != sizeof(StaticMeshVertex)) { return false; }
 			const uint32_t vertexCount{ c.Pod<uint32_t>() };
@@ -132,6 +163,7 @@ namespace zen
 		out.reserve(64 + mesh.subMeshes.size() * sizeof(StaticMeshSubMesh)
 			+ mesh.vertices.size() * sizeof(StaticMeshVertex) + mesh.indices.size() * sizeof(uint32_t));
 		AppendCommon(out, ImportedMeshKind::Static, mesh);
+		AppendVertexAttributes(out, mesh);
 		return out;
 	}
 
@@ -139,7 +171,9 @@ namespace zen
 	{
 		GeoCursor c{ blob };
 		outMesh = RenderMeshData{};
-		if (!ParseCommon(c, ImportedMeshKind::Static, outMesh)) { return false; }
+		uint16_t version{ 0 };
+		if (!ParseCommon(c, ImportedMeshKind::Static, outMesh, version)) { return false; }
+		if (!ParseVertexAttributes(c, version, outMesh)) { return false; }
 		return c.Remaining() == 0; // 末尾に余りバイト = 破損/契約違反
 	}
 
@@ -164,6 +198,7 @@ namespace zen
 		AppendArray(out, mesh.skinJointPathHashes);
 		AppendArray(out, mesh.inverseBind);
 		AppendArray(out, mesh.jointBounds);
+		AppendVertexAttributes(out, mesh.base);
 		return out;
 	}
 
@@ -173,7 +208,8 @@ namespace zen
 		const Guid keepSkeleton{ outMesh.skeletonGuid }; // 契約: skeletonGuid はこの codec の外(C# 所有)
 		outMesh = SkinnedRenderMeshData{};
 		outMesh.skeletonGuid = keepSkeleton;
-		if (!ParseCommon(c, ImportedMeshKind::Skinned, outMesh.base)) { return false; }
+		uint16_t version{ 0 };
+		if (!ParseCommon(c, ImportedMeshKind::Skinned, outMesh.base, version)) { return false; }
 		const uint32_t jointCount{ c.Pod<uint32_t>() };
 		if (c.Pod<uint32_t>() != sizeof(SkinWeight)) { return false; }
 		float quant[6]{};
@@ -184,6 +220,7 @@ namespace zen
 		if (!c.Array(outMesh.skinJointPathHashes, jointCount)) { return false; }
 		if (!c.Array(outMesh.inverseBind, static_cast<size_t>(jointCount) * 12)) { return false; }
 		if (!c.Array(outMesh.jointBounds, jointCount)) { return false; }
+		if (!ParseVertexAttributes(c, version, outMesh.base)) { return false; }
 		return !c.err && c.Remaining() == 0;
 	}
 

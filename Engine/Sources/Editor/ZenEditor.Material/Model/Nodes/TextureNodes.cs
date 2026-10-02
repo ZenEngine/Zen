@@ -7,16 +7,75 @@ using ZenEditor.Material.Compiler;
 
 namespace ZenEditor.Material.Model.Nodes
 {
-    /// <summary>テクスチャ座標(UV0)。出力のみ(Float2)。<c>ctx.uv0</c> をそのまま出す。</summary>
+    /// <summary>テクスチャ座標の組(UV0 / UV1)。数値は生成 Slang の <c>ctx.uv0</c> / <c>ctx.uv1</c> に対応する。</summary>
+    public enum TextureCoordinateIndex
+    {
+        UV0 = 0,
+        UV1 = 1,
+    }
+
+    /// <summary>
+    /// テクスチャ座標。出力のみ(Float2)。<see cref="CoordinateIndex"/> = UV0 は <c>ctx.uv0</c>、UV1 は <c>ctx.uv1</c>
+    /// (第 2 UV を持たないメッシュでは UV0 と同じ値。Docs/Design/VertexColorUv1.md)。
+    /// </summary>
     [ZnClass]
-    public sealed class TextureCoordinateNode : MaterialNode
+    public sealed partial class TextureCoordinateNode : MaterialNode
     {
         public TextureCoordinateNode() => AddOutput("UV", MaterialValueType.Float2);
 
-        public override string Title => "Texture Coordinate";
+        public override string Title => CoordinateIndex == TextureCoordinateIndex.UV0 ? "Texture Coordinate" : "Texture Coordinate (UV1)";
+
+        /// <summary>読む UV の組(既定 UV0 = 従来どおり)。</summary>
+        [ObservableProperty]
+        [DisplayName("Coordinate Index")]
+        [Category("Texture Coordinate")]
+        [ZnProperty]
+        public partial TextureCoordinateIndex CoordinateIndex { get; set; }
 
         public override MaterialExpr Lower(IMaterialLowering lowering) =>
-            new TexCoordExpr { Source = this };
+            new TexCoordExpr { Index = (int)CoordinateIndex, Source = this };
+    }
+
+    /// <summary>
+    /// 頂点カラー(COLOR_0。リニア)。出力のみ。<c>ctx.color0</c> を読む。頂点カラーを持たないメッシュ・経路(粒子・水)では
+    /// 白(1,1,1,1)。glTF の取り込みは Base Color と Alpha にこれを掛ける(Docs/Design/VertexColorUv1.md §3.4)。
+    /// 頂点段(Position Offset)では使えない(頂点段のコンテキストに頂点カラーが無い)。
+    /// </summary>
+    [ZnClass]
+    public sealed class VertexColorNode : MaterialNode
+    {
+        private readonly NodePin _rgb;
+        private readonly NodePin _rgba;
+        private readonly NodePin _r;
+        private readonly NodePin _g;
+        private readonly NodePin _b;
+        private readonly NodePin _a;
+
+        public VertexColorNode()
+        {
+            // 出力順は保存済みグラフのピン index 互換のため末尾追加のみ。
+            _rgb = AddOutput("RGB", MaterialValueType.Float3);
+            _a = AddOutput("A", MaterialValueType.Float1);
+            _rgba = AddOutput("RGBA", MaterialValueType.Float4);
+            _r = AddOutput("R", MaterialValueType.Float1);
+            _g = AddOutput("G", MaterialValueType.Float1);
+            _b = AddOutput("B", MaterialValueType.Float1);
+        }
+
+        public override string Title => "Vertex Color";
+
+        public override MaterialExpr Lower(IMaterialLowering lowering) =>
+            new VertexColorExpr("rgb", MaterialValueType.Float3) { Source = this };
+
+        public override MaterialExpr LowerOutput(NodePin outputPin, MaterialExpr baseExpr)
+        {
+            if (outputPin == _rgba) { return new VertexColorExpr("", MaterialValueType.Float4) { Source = this }; }
+            if (outputPin == _a) { return new VertexColorExpr("a", MaterialValueType.Float1) { Source = this }; }
+            if (outputPin == _r) { return new VertexColorExpr("r", MaterialValueType.Float1) { Source = this }; }
+            if (outputPin == _g) { return new VertexColorExpr("g", MaterialValueType.Float1) { Source = this }; }
+            if (outputPin == _b) { return new VertexColorExpr("b", MaterialValueType.Float1) { Source = this }; }
+            return baseExpr; // RGB
+        }
     }
 
     /// <summary>
@@ -169,7 +228,7 @@ namespace ZenEditor.Material.Model.Nodes
 
         public override MaterialExpr Lower(IMaterialLowering lowering)
         {
-            MaterialExpr uv = lowering.LowerConnectedInput(_uv) ?? new TexCoordExpr { Source = this };
+            MaterialExpr uv = lowering.LowerConnectedInput(_uv) ?? new TexCoordExpr { Index = 0, Source = this };
             return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, uv, SamplerOverride, SamplerKind,
                 SamplerOverrideV, SamplerFilter) { Source = this };
         }

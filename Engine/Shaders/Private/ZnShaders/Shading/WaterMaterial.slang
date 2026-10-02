@@ -1093,6 +1093,7 @@ public WaterPsOut OceanWaterPixelStage<M : IWaterMaterial>(WaterVsOut input)
     ctx.positionDdyWS = ddy(input.positionWS);
     ctx.time = gTimeSeconds;
     ctx.tangentWS = input.tangentWS;
+    SetDefaultVertexAttributes(ctx); // 水は頂点カラー / UV1 を持たない(VertexColorUv1.md §3.2)
 
     M material;
     M.ParameterType params = LoadWaterMaterialParams<M.ParameterType>(header.materialParamOffset);

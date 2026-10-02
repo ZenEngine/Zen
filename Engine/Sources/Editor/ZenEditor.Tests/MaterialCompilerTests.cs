@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Xunit;
@@ -407,6 +408,68 @@ namespace ZenEditor.Tests
             // TextureCoordinate も素の ctx.uv0(TexCoordExpr)なので、接続時も解析的勾配版に落ちる。
             Assert.Contains("sampleBindless2D(ctx, params.t0)", r.Source);
             Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void TextureCoordinateUv1_DirectSampleUsesAnalyticGradients()
+        {
+            // UV1 直結も解析的勾配(ctx.uv1Ddx/Ddy。VisBuffer リゾルブで三角形境界のミップが壊れない)。VertexColorUv1.md §3.3。
+            var graph = new MaterialGraph();
+            var uv1 = new TextureCoordinateNode { CoordinateIndex = TextureCoordinateIndex.UV1 };
+            var tex = new TextureSampleNode { ParameterName = "Tex" };
+            graph.Add(uv1);
+            graph.Add(tex);
+            graph.Connect(uv1.Outputs[0], tex.Inputs.Single(p => p.Name == "UV"));
+            graph.Connect(tex.Outputs.Single(p => p.Name == "RGB"), graph.Output.BaseColor);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Contains("sampleBindless2DGrad(params.t0, ctx.uv1, ctx.uv1Ddx, ctx.uv1Ddy)", r.Source);
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void VertexColor_EmitsColor0Swizzles()
+        {
+            var graph = new MaterialGraph();
+            var color = new VertexColorNode();
+            graph.Add(color);
+            graph.Connect(color.Outputs.Single(p => p.Name == "RGB"), graph.Output.BaseColor);
+            graph.Output.BlendMode = MaterialBlendMode.Translucent;
+            graph.Connect(color.Outputs.Single(p => p.Name == "A"), graph.Output.Alpha);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Contains("ctx.color0.rgb", r.Source);
+            Assert.Contains("ctx.color0.a", r.Source);
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void VertexColorAndUv1_InPositionOffset_AreErrors()
+        {
+            // 頂点段(VertexContext)は頂点カラー / UV1 を持たない(VertexColorUv1.md §1)= 生成が通らない形を出さずにエラー。
+            foreach (Func<MaterialNode> make in new Func<MaterialNode>[]
+            {
+                () => new VertexColorNode(),
+                () => new TextureCoordinateNode { CoordinateIndex = TextureCoordinateIndex.UV1 },
+            })
+            {
+                var graph = new MaterialGraph();
+                MaterialNode node = make();
+                var offset = new Vector3Node();
+                var multiply = new MultiplyNode();
+                graph.Add(node);
+                graph.Add(offset);
+                graph.Add(multiply);
+                graph.Connect(offset.Outputs[0], multiply.Inputs[0]);
+                graph.Connect(node.Outputs[0], multiply.Inputs[1]);
+                graph.Connect(multiply.Outputs[0], graph.Output.PositionOffset);
+
+                SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+                Assert.True(r.HasErrors, node.Title);
+            }
         }
 
         [Fact]

@@ -47,6 +47,13 @@ GBufferOut PsMeshGBufferUnlitTest(MeshVsOut input, bool isFrontFace : SV_IsFront
     return MeshMaterialPixelStage<GBufferTestUnlitMaterial>(input, isFrontFace);
 }
 
+// 頂点カラー / UV1 の結線(VertexColorUv1.md)。
+[shader("pixel")]
+GBufferOut PsMeshGBufferVertexAttributesTest(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)
+{
+    return MeshMaterialPixelStage<GBufferTestVertexAttributesMaterial>(input, isFrontFace);
+}
+
 // ---- テスト専用(RendererTests LitTranslucencyPipelineTest)。既定マテリアルを半透明の forward で照らす PS。
 //      同じ板を Opaque(G-Buffer + 遅延)と Translucent(opacity 1)で描いて一致を見る = 照明資源の結線漏れの網。 ----
 [shader("pixel")]

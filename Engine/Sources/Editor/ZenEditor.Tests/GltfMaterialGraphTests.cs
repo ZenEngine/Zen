@@ -251,8 +251,62 @@ namespace ZenEditor.Tests
             Assert.Contains("float2(2, 3)", uv.Code);
             Assert.Contains("0.25", uv.Code);
             Assert.Contains("float2(0.5, 0)", uv.Code);
+            // texCoord 1 = UV1(変換の入力が Texture Coordinate(UV1))。既知の差にしない(VertexColorUv1.md §3.4)。
+            var uvSource = Assert.IsType<TextureCoordinateNode>(Source(graph, uv.Inputs[0])!.Owner);
+            Assert.Equal(TextureCoordinateIndex.UV1, uvSource.CoordinateIndex);
             Assert.DoesNotContain(gaps, g => g.Contains("U/V") || g.Contains("Nearest"));
-            Assert.Contains(gaps, g => g.Contains("TEXCOORD_1"));
+            Assert.DoesNotContain(gaps, g => g.Contains("TEXCOORD"));
+        }
+
+        [Fact]
+        public void TexCoord1WithoutTransformConnectsUv1Directly()
+        {
+            // 変換なしの UV1 は Texture Coordinate(UV1)を直結(コンパイラが解析的勾配で読む形)。TEXCOORD_2 以上は既知の差。
+            var textures = new GltfMaterialGraph.Textures(Albedo: AssetId.New(), Emissive: AssetId.New());
+            (MaterialGraph graph, List<string> gaps) = Build(Gltf(m =>
+            {
+                m.AlbedoTexture = "a.png";
+                m.EmissiveTexture = "e.png";
+                m.Emissive = new[] { 1f, 1f, 1f };
+                m.Textures["albedo"] = new FbxSceneTextureInfo { TexCoord = 1 };
+                m.Textures["emissive"] = new FbxSceneTextureInfo { TexCoord = 2 };
+            }), textures);
+            TextureSampleNode albedo = graph.Nodes.OfType<TextureSampleNode>().Single(s => s.ParameterName == "BaseColor");
+            var uv1 = Assert.IsType<TextureCoordinateNode>(Source(graph, albedo.Inputs.First(p => p.Name == "UV"))!.Owner);
+            Assert.Equal(TextureCoordinateIndex.UV1, uv1.CoordinateIndex);
+            TextureSampleNode emissive = graph.Nodes.OfType<TextureSampleNode>().Single(s => s.ParameterName != "BaseColor");
+            Assert.Null(Source(graph, emissive.Inputs.First(p => p.Name == "UV"))); // UV0 で代用 = 未接続
+            Assert.Contains(gaps, g => g.Contains("TEXCOORD_2"));
+            Assert.DoesNotContain(gaps, g => g.Contains("TEXCOORD_1"));
+        }
+
+        [Fact]
+        public void VertexColorMultipliesBaseColorAndAlpha()
+        {
+            // glTF の仕様: COLOR_0 は baseColor(rgb)と alpha に掛かる。持たないマテリアルはノードを置かない(従来と同じグラフ)。
+            (MaterialGraph plain, _) = Build(Gltf(m => m.AlphaMode = "BLEND"));
+            Assert.Empty(plain.Nodes.OfType<VertexColorNode>());
+
+            (MaterialGraph graph, _) = Build(Gltf(m => { m.UsesVertexColor = true; m.AlphaMode = "BLEND"; }));
+            VertexColorNode vertexColor = Assert.Single(graph.Nodes.OfType<VertexColorNode>());
+            NodePin baseColor = Source(graph, graph.Output.BaseColor)!;
+            Assert.IsType<MultiplyNode>(baseColor.Owner);
+            Assert.Contains(graph.Connections, c => c.To.Owner == baseColor.Owner && c.From == vertexColor.Outputs.First(p => p.Name == "RGB"));
+            NodePin alpha = Source(graph, graph.Output.Alpha)!;
+            Assert.IsType<MultiplyNode>(alpha.Owner);
+            Assert.Contains(graph.Connections, c => c.To.Owner == alpha.Owner && c.From == vertexColor.Outputs.First(p => p.Name == "A"));
+        }
+
+        [Fact]
+        public void NormalMapOnUv1ReportsTangentSpaceGap()
+        {
+            var textures = new GltfMaterialGraph.Textures(Normal: AssetId.New());
+            (_, List<string> gaps) = Build(Gltf(m =>
+            {
+                m.NormalTexture = "n.png";
+                m.Textures["normal"] = new FbxSceneTextureInfo { TexCoord = 1 };
+            }), textures);
+            Assert.Contains(gaps, g => g.Contains("接空間は UV0 基準"));
         }
 
         [Fact]

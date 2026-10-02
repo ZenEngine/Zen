@@ -124,7 +124,22 @@ public struct SurfaceContext
     // スクリーン微分の cotangent frame へフォールバックする。充填はラスタ VS インターポラント/
     // VisBuffer リゾルブのバリセントリック補間(頂点フォーマットの MikkTSpace 接線が源)。
     public float4 tangentWS;
+    // 頂点カラー(COLOR_0。リニア RGBA)と第 2 UV(+ スクリーン微分。uv0 と同じ規約)。持たないメッシュ・経路は
+    // 既定値(色 = 白 / uv1 = uv0)= SetDefaultVertexAttributes。VertexColorUv1.md §3.2。
+    public float4 color0;
+    public float2 uv1;
+    public float2 uv1Ddx;
+    public float2 uv1Ddy;
 };
+
+/** 頂点カラー / UV1 を持たない経路の既定値(uv0 / uv0Ddx / uv0Ddy を先に埋めてから呼ぶ)。 */
+public void SetDefaultVertexAttributes(inout SurfaceContext ctx)
+{
+    ctx.color0 = float4(1.0, 1.0, 1.0, 1.0);
+    ctx.uv1 = ctx.uv0;
+    ctx.uv1Ddx = ctx.uv0Ddx;
+    ctx.uv1Ddy = ctx.uv0Ddy;
+}
 
 // **解析的勾配で SampleGrad する版**(UV = 素の ctx.uv0)。生成マテリアルの Texture Sample ノードは
 // UV 未接続(= uv0 直結)のときこちらへ落ちる(SlangMaterialCompiler)。既定マテリアルのアルベドも同様。

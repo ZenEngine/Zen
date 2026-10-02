@@ -148,7 +148,14 @@ extern "C"
 		}
 
 		// GPU 駆動描画(meshlet DrawIndirect)用のメッシュレット+LOD チェーンを焼き込む(remap 後)。
-		zen::BuildMeshlets(mesh, zen::MeshletBuildOptions{ .aggregateGeometry = (meshletFlags & 0x1u) != 0 });
+		const bool aggregateGeometry{ (meshletFlags & 0x1u) != 0 };
+		if (aggregateGeometry && !mesh.vertexAttributes.empty())
+		{
+			// 集合体 cook は頂点を足すので追加の頂点属性(頂点カラー / UV1)を運べない(VertexColorUv1.md §1)。黙って捨てない。
+			zen::PlatformMisc::WriteToStdErr(
+				u8"[MeshCookHost] 警告: 集合体 cook(aggregateGeometry)は頂点カラー / UV1 を運べないので捨てた\n");
+		}
+		zen::BuildMeshlets(mesh, zen::MeshletBuildOptions{ .aggregateGeometry = aggregateGeometry });
 
 		// アセット identity(GUID)は C# import が確定済み。source envelope から維持する。
 		zen::Guid guid{ zen::Guid::Generate() };
@@ -167,7 +174,7 @@ extern "C"
 		{
 			if (!writeError.empty())
 			{
-				const std::u8string message{ u8"[MeshCookHost] ページ化に失敗: " + std::u8string{ writeError.begin(), writeError.end() } + u8"\n" };
+				const std::u8string message{ u8"[MeshCookHost] 書き出しに失敗: " + std::u8string{ writeError.begin(), writeError.end() } + u8"\n" };
 				zen::PlatformMisc::WriteToStdErr(message);
 			}
 			return 4;

@@ -38,7 +38,19 @@ namespace zen
 			[[nodiscard]] bool IsValid() const { return data != nullptr; }
 
 			// 要素 elem の成分 comp を float として読む(整数型は spec どおり normalized 変換)。
-			[[nodiscard]] float ReadFloat(size_t elem, int comp) const
+			[[nodiscard]] float ReadFloat(size_t elem, int32_t comp) const
+			{
+				return ReadFloatAs(elem, comp, normalized != 0);
+			}
+
+			// 整数型を常に正規化して読む(COLOR_0 / TEXCOORD_n は仕様で「整数なら normalized」。normalized が
+			// 立っていないファイルでも同じ値にする)。
+			[[nodiscard]] float ReadNormalizedFloat(size_t elem, int32_t comp) const
+			{
+				return ReadFloatAs(elem, comp, true);
+			}
+
+			[[nodiscard]] float ReadFloatAs(size_t elem, int32_t comp, const bool normalize) const
 			{
 				const uint8_t* p{ data + elem * stride };
 				switch (componentType)
@@ -52,12 +64,12 @@ namespace zen
 				case TG3_COMPONENT_TYPE_UNSIGNED_BYTE:
 				{
 					const uint8_t value{ p[comp] };
-					return normalized != 0 ? static_cast<float>(value) / 255.0f : static_cast<float>(value);
+					return normalize ? static_cast<float>(value) / 255.0f : static_cast<float>(value);
 				}
 				case TG3_COMPONENT_TYPE_BYTE:
 				{
 					const int8_t value{ static_cast<int8_t>(p[comp]) };
-					if (normalized == 0)
+					if (!normalize)
 					{
 						return static_cast<float>(value);
 					}
@@ -68,13 +80,13 @@ namespace zen
 				{
 					uint16_t value{};
 					std::memcpy(&value, p + comp * 2, 2);
-					return normalized != 0 ? static_cast<float>(value) / 65535.0f : static_cast<float>(value);
+					return normalize ? static_cast<float>(value) / 65535.0f : static_cast<float>(value);
 				}
 				case TG3_COMPONENT_TYPE_SHORT:
 				{
 					int16_t value{};
 					std::memcpy(&value, p + comp * 2, 2);
-					if (normalized == 0)
+					if (!normalize)
 					{
 						return static_cast<float>(value);
 					}
@@ -175,7 +187,8 @@ namespace zen
 
 	GltfMeshImportResult AppendGltfMeshToMeshDescriptor(
 		const tg3_model& model, const tg3_mesh& mesh,
-		const std::vector<std::string>& materialNames, const float unitScale, MeshDescriptor& outMesh)
+		const std::vector<std::string>& materialNames, const float unitScale, MeshDescriptor& outMesh,
+		const int32_t defaultMaterialIndex)
 	{
 		const std::string meshName{ ToView(mesh.name) };
 
@@ -221,16 +234,18 @@ namespace zen
 			}
 			const AccessorView normals{ MakeAccessorView(model, FindAttribute(primitive, "NORMAL")) };
 			const AccessorView texCoords{ MakeAccessorView(model, FindAttribute(primitive, "TEXCOORD_0")) };
-			if (FindAttribute(primitive, "TEXCOORD_1") >= 0)
+			const AccessorView texCoords1{ MakeAccessorView(model, FindAttribute(primitive, "TEXCOORD_1")) };
+			const AccessorView colors{ MakeAccessorView(model, FindAttribute(primitive, "COLOR_0")) };
+			if (FindAttribute(primitive, "TEXCOORD_2") >= 0)
 			{
-				std::printf("[warn] mesh '%s' primitive %u: TEXCOORD_1+ not imported (UV0 only)\n",
+				std::printf("[warn] mesh '%s' primitive %u: TEXCOORD_2+ not imported (UV0/UV1 only)\n",
 					meshName.c_str(), primitiveIndex);
-				RecordGltfGeometryUnsupported("TEXCOORD_1(第 2 UV)は未対応(UV0 だけ取り込んだ)");
+				RecordGltfGeometryUnsupported("TEXCOORD_2 以降は未対応(UV0 / UV1 だけ取り込んだ)");
 			}
-			if (FindAttribute(primitive, "COLOR_0") >= 0)
+			if (FindAttribute(primitive, "COLOR_1") >= 0)
 			{
-				std::printf("[warn] mesh '%s' primitive %u: COLOR_0 not imported\n", meshName.c_str(), primitiveIndex);
-				RecordGltfGeometryUnsupported("COLOR_0(頂点カラー)は未対応(捨てた)");
+				std::printf("[warn] mesh '%s' primitive %u: COLOR_1+ not imported\n", meshName.c_str(), primitiveIndex);
+				RecordGltfGeometryUnsupported("COLOR_1 以降は未対応(COLOR_0 だけ取り込んだ)");
 			}
 
 			// primitive ごとに point を追加する(primitive 間の位置共有は BuildRenderMesh の溶接に任せる)。
@@ -264,9 +279,29 @@ namespace zen
 				return indices.IsValid() ? indices.ReadIndex(i) : static_cast<uint32_t>(i);
 			};
 
-			const MeshPolygonGroupId group{ resolveGroup(primitive.material) };
-			const bool hasNormals{ normals.IsValid() && normals.numComponents >= 3 };
-			const bool hasTexCoords{ texCoords.IsValid() && texCoords.numComponents >= 2 };
+			const MeshPolygonGroupId group{ resolveGroup(primitive.material >= 0 ? primitive.material : defaultMaterialIndex) };
+			// 頂点属性は POSITION と同じ要素数であること(仕様)。数が違う属性は同じ index で読むと範囲外になるので使わない
+			// (黙って捨てず既知の差に記録する)。
+			const auto usable = [&](const AccessorView& view, const int32_t minComponents, const char* attribute) -> bool
+			{
+				if (!view.IsValid() || view.numComponents < minComponents)
+				{
+					return false;
+				}
+				if (view.count != positions.count)
+				{
+					std::printf("[warn] mesh '%s' primitive %u: %s count %zu != POSITION %zu, attribute skipped\n",
+						meshName.c_str(), primitiveIndex, attribute, view.count, positions.count);
+					RecordGltfGeometryUnsupported(std::string{ attribute } + " の要素数が POSITION と違う(該当の属性を捨てた)");
+					return false;
+				}
+				return true;
+			};
+			const bool hasNormals{ usable(normals, 3, "NORMAL") };
+			const bool hasTexCoords{ usable(texCoords, 2, "TEXCOORD_0") };
+			const bool hasTexCoords1{ usable(texCoords1, 2, "TEXCOORD_1") };
+			// COLOR_0 は VEC3(a = 1)か VEC4。
+			const bool hasColors{ usable(colors, 3, "COLOR_0") };
 			anyNormalProvided = anyNormalProvided || hasNormals;
 
 			for (size_t triangleBegin = 0; triangleBegin + 2 < indexCount; triangleBegin += 3)
@@ -303,8 +338,23 @@ namespace zen
 					{
 						// V フリップしない: glTF は top-left origin = エンジン規約(FBX だけが反転)。
 						outMesh.SetFaceVertexTexCoord(faceVertex, 0, MeshTexCoord2f{
-							texCoords.ReadFloat(source, 0),
-							texCoords.ReadFloat(source, 1) });
+							texCoords.ReadNormalizedFloat(source, 0),
+							texCoords.ReadNormalizedFloat(source, 1) });
+					}
+					if (hasTexCoords1)
+					{
+						outMesh.SetFaceVertexTexCoord(faceVertex, 1, MeshTexCoord2f{
+							texCoords1.ReadNormalizedFloat(source, 0),
+							texCoords1.ReadNormalizedFloat(source, 1) });
+					}
+					if (hasColors)
+					{
+						// glTF の COLOR_0 はリニア。
+						outMesh.SetFaceVertexColor(faceVertex, 0, LinearColor{
+							colors.ReadNormalizedFloat(source, 0),
+							colors.ReadNormalizedFloat(source, 1),
+							colors.ReadNormalizedFloat(source, 2),
+							colors.numComponents >= 4 ? colors.ReadNormalizedFloat(source, 3) : 1.0f });
 					}
 				}
 			}

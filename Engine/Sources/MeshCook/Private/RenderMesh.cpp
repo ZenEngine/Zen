@@ -24,14 +24,23 @@ namespace zen
 {
 	namespace
 	{
-		// StaticMeshVertex の完全一致(ビット等価)ハッシュ/比較。48B 連続・パディング無しが前提。
-		struct StaticMeshVertexHash final
+		// 溶接キー = 頂点 48B + 追加属性 12B(VertexColorUv1.md §2)。色や UV1 だけが違う角も別頂点のまま残る。
+		// 追加属性を持たないメッシュは属性が全頂点で既定値 = 従来の 48B 比較と同じ結果。
+		struct WeldKey final
 		{
-			[[nodiscard]] size_t operator()(const StaticMeshVertex& v) const noexcept
+			StaticMeshVertex vertex{};
+			StaticMeshVertexAttributes attributes{};
+		};
+		static_assert(sizeof(WeldKey) == sizeof(StaticMeshVertex) + sizeof(StaticMeshVertexAttributes), "パディング無し(バイト比較の前提)");
+
+		// 完全一致(ビット等価)ハッシュ/比較。
+		struct WeldKeyHash final
+		{
+			[[nodiscard]] size_t operator()(const WeldKey& key) const noexcept
 			{
-				const unsigned char* bytes{ reinterpret_cast<const unsigned char*>(&v) };
+				const unsigned char* bytes{ reinterpret_cast<const unsigned char*>(&key) };
 				size_t hash{ 1469598103934665603ull }; // FNV-1a
-				for (size_t i = 0; i < sizeof(StaticMeshVertex); ++i)
+				for (size_t i = 0; i < sizeof(WeldKey); ++i)
 				{
 					hash ^= bytes[i];
 					hash *= 1099511628211ull;
@@ -39,13 +48,19 @@ namespace zen
 				return hash;
 			}
 		};
-		struct StaticMeshVertexEqual final
+		struct WeldKeyEqual final
 		{
-			[[nodiscard]] bool operator()(const StaticMeshVertex& a, const StaticMeshVertex& b) const noexcept
+			[[nodiscard]] bool operator()(const WeldKey& a, const WeldKey& b) const noexcept
 			{
-				return std::memcmp(&a, &b, sizeof(StaticMeshVertex)) == 0;
+				return std::memcmp(&a, &b, sizeof(WeldKey)) == 0;
 			}
 		};
+
+		[[nodiscard]] uint8_t QuantizeUnorm8(const float value) noexcept
+		{
+			const float clamped{ value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value) };
+			return static_cast<uint8_t>(clamped * 255.0f + 0.5f);
+		}
 
 		// MikkTSpace 入力(正典三角形化済みコーナー列)。接線は **weld 前の face-vertex(コーナー)粒度**で
 		// 計算する(MikkTSpace の契約 =「レンダリングに使う三角形そのもの」を入力にする。溶接後だと
@@ -144,7 +159,8 @@ namespace zen
 		return true;
 	}
 
-	RenderMeshData BuildRenderMesh(const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues)
+	RenderMeshData BuildRenderMesh(const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues,
+		const RenderMeshBuildOptions& options)
 	{
 		RenderMeshData out{};
 
@@ -174,6 +190,15 @@ namespace zen
 		std::vector<float> cornerPositions{}; // 3 float / corner
 		std::vector<float> cornerNormals{};   // 3 float / corner
 		std::vector<float> cornerUvs{};       // 2 float / corner
+		// 追加の頂点属性(options.vertexAttributes で要求されたものだけ。VertexColorUv1.md §2)。
+		const bool wantColor0{ (options.vertexAttributes & kMeshVertexAttributeColor0) != 0 };
+		const bool wantUv1{ (options.vertexAttributes & kMeshVertexAttributeUv1) != 0 };
+		std::vector<StaticMeshVertexAttributes> cornerAttributes{};
+		uint32_t attributeFlags{ 0 };
+		if (wantColor0 || wantUv1)
+		{
+			cornerAttributes.reserve(cornerCount);
+		}
 		triGroup.reserve(triangleCount);
 		cornerPositions.reserve(static_cast<size_t>(cornerCount) * 3);
 		cornerNormals.reserve(static_cast<size_t>(cornerCount) * 3);
@@ -206,6 +231,44 @@ namespace zen
 				{
 					cornerUvs.insert(cornerUvs.end(), { 0.0f, 0.0f });
 				}
+				if (wantColor0 || wantUv1)
+				{
+					StaticMeshVertexAttributes attributes{};
+					if (wantUv1 && mesh.HasFaceVertexTexCoord(faceVertex, 1))
+					{
+						const MeshTexCoord2f uv1{ mesh.GetFaceVertexTexCoord(faceVertex, 1) };
+						attributes.uv1[0] = uv1.u;
+						attributes.uv1[1] = uv1.v;
+						attributeFlags |= kMeshVertexAttributeUv1;
+					}
+					if (wantColor0 && mesh.HasFaceVertexColor(faceVertex, 0))
+					{
+						const LinearColor& color{ mesh.GetFaceVertexColor(faceVertex, 0) };
+						attributes.color0[0] = QuantizeUnorm8(color.GetR());
+						attributes.color0[1] = QuantizeUnorm8(color.GetG());
+						attributes.color0[2] = QuantizeUnorm8(color.GetB());
+						attributes.color0[3] = QuantizeUnorm8(color.GetA());
+						// 全角が白なら「持たない」と同じ(§2.1)。白以外が 1 つでもあれば持つ。
+						if (attributes.color0[0] != 255 || attributes.color0[1] != 255 || attributes.color0[2] != 255
+							|| attributes.color0[3] != 255)
+						{
+							attributeFlags |= kMeshVertexAttributeColor0;
+						}
+					}
+					cornerAttributes.push_back(attributes);
+				}
+			}
+		}
+		if (attributeFlags == 0)
+		{
+			cornerAttributes.clear(); // どの属性も持たない = ストリームを作らない(従来とバイト単位で同じ)
+		}
+		else if ((attributeFlags & kMeshVertexAttributeUv1) == 0)
+		{
+			for (StaticMeshVertexAttributes& attributes : cornerAttributes)
+			{
+				attributes.uv1[0] = 0.0f; // 持たない属性の欄は既定値(溶接を余計に分けない)
+				attributes.uv1[1] = 0.0f;
 			}
 		}
 
@@ -242,21 +305,31 @@ namespace zen
 		// 3) コーナーを (pos,normal,uv,tangent) 完全一致で溶接する。corner index → 溶接後の頂点 index。
 		//    同位置でも normal/uv/tangent が違えば別頂点として残る(UVシーム/ハードエッジ/handedness 分割を保持)。
 		std::vector<uint32_t> remap(cornerCount);
-		std::unordered_map<StaticMeshVertex, uint32_t, StaticMeshVertexHash, StaticMeshVertexEqual> uniqueVertices{};
+		std::unordered_map<WeldKey, uint32_t, WeldKeyHash, WeldKeyEqual> uniqueVertices{};
 		uniqueVertices.reserve(cornerCount);
+		const bool hasAttributes{ !cornerAttributes.empty() };
 
 		for (uint32_t i = 0; i < cornerCount; ++i)
 		{
-			StaticMeshVertex vertex{};
+			WeldKey key{};
+			StaticMeshVertex& vertex{ key.vertex };
 			std::memcpy(vertex.position, &cornerPositions[static_cast<size_t>(i) * 3], sizeof(vertex.position));
 			std::memcpy(vertex.normal, &cornerNormals[static_cast<size_t>(i) * 3], sizeof(vertex.normal));
 			std::memcpy(vertex.uv, &cornerUvs[static_cast<size_t>(i) * 2], sizeof(vertex.uv));
 			std::memcpy(vertex.tangent, &cornerTangents[static_cast<size_t>(i) * 4], sizeof(vertex.tangent));
+			if (hasAttributes)
+			{
+				key.attributes = cornerAttributes[i];
+			}
 
-			const auto [it, inserted]{ uniqueVertices.try_emplace(vertex, static_cast<uint32_t>(out.vertices.size())) };
+			const auto [it, inserted]{ uniqueVertices.try_emplace(key, static_cast<uint32_t>(out.vertices.size())) };
 			if (inserted)
 			{
 				out.vertices.push_back(vertex);
+				if (hasAttributes)
+				{
+					out.vertexAttributes.push_back(key.attributes);
+				}
 			}
 			remap[i] = it->second;
 
@@ -299,6 +372,7 @@ namespace zen
 			out.boundsMin = Vector3f{ minX, minY, minZ };
 			out.boundsMax = Vector3f{ maxX, maxY, maxZ };
 		}
+		out.vertexAttributeFlags = hasAttributes ? attributeFlags : 0u;
 		return out;
 	}
 
@@ -330,6 +404,8 @@ namespace zen
 		std::vector<float> cornerNormals(static_cast<size_t>(indexCount) * 3);
 		std::vector<float> cornerUvs(static_cast<size_t>(indexCount) * 2);
 		std::vector<float> cornerTangents(static_cast<size_t>(indexCount) * 4, 0.0f);
+		// 追加属性は頂点と同じ index で並ぶ(数が合わないものは壊れている = 書き出し時に弾かれる。ここでは捨てない)。
+		const bool hasAttributes{ !mesh.vertexAttributes.empty() && mesh.vertexAttributes.size() == mesh.vertices.size() };
 		for (uint32_t i = 0; i < indexCount; ++i)
 		{
 			const StaticMeshVertex& vertex{ mesh.vertices[mesh.indices[i]] };
@@ -365,26 +441,44 @@ namespace zen
 		//    index の個数と三角形順は不変なので submesh の firstIndex/indexCount はそのまま成立する。
 		std::vector<StaticMeshVertex> weldedVertices{};
 		weldedVertices.reserve(mesh.vertices.size());
+		std::vector<StaticMeshVertexAttributes> weldedAttributes{};
+		if (hasAttributes)
+		{
+			weldedAttributes.reserve(mesh.vertices.size());
+		}
 		std::vector<uint32_t> newIndices(indexCount);
-		std::unordered_map<StaticMeshVertex, uint32_t, StaticMeshVertexHash, StaticMeshVertexEqual> uniqueVertices{};
+		std::unordered_map<WeldKey, uint32_t, WeldKeyHash, WeldKeyEqual> uniqueVertices{};
 		uniqueVertices.reserve(indexCount);
 		for (uint32_t i = 0; i < indexCount; ++i)
 		{
-			StaticMeshVertex vertex{};
+			WeldKey key{};
+			StaticMeshVertex& vertex{ key.vertex };
 			std::memcpy(vertex.position, &cornerPositions[static_cast<size_t>(i) * 3], sizeof(vertex.position));
 			std::memcpy(vertex.normal, &cornerNormals[static_cast<size_t>(i) * 3], sizeof(vertex.normal));
 			std::memcpy(vertex.uv, &cornerUvs[static_cast<size_t>(i) * 2], sizeof(vertex.uv));
 			std::memcpy(vertex.tangent, &cornerTangents[static_cast<size_t>(i) * 4], sizeof(vertex.tangent));
+			if (hasAttributes)
+			{
+				key.attributes = mesh.vertexAttributes[mesh.indices[i]];
+			}
 			const auto [it, inserted]{
-				uniqueVertices.try_emplace(vertex, static_cast<uint32_t>(weldedVertices.size())) };
+				uniqueVertices.try_emplace(key, static_cast<uint32_t>(weldedVertices.size())) };
 			if (inserted)
 			{
 				weldedVertices.push_back(vertex);
+				if (hasAttributes)
+				{
+					weldedAttributes.push_back(key.attributes);
+				}
 			}
 			newIndices[i] = it->second;
 		}
 		mesh.vertices = std::move(weldedVertices);
 		mesh.indices = std::move(newIndices);
+		if (hasAttributes)
+		{
+			mesh.vertexAttributes = std::move(weldedAttributes);
+		}
 		// bounds は位置不変なのでそのまま。meshlet はこの後の BuildMeshlets が作り直す前提。
 	}
 
@@ -422,19 +516,21 @@ namespace zen
 		return hash;
 	}
 
-	std::vector<float> ComputeSubMeshUvDensity(const RenderMeshData& mesh)
+	namespace
 	{
-		std::vector<float> densities(mesh.subMeshes.size(), 0.0f);
-		struct Sample final
+		/**
+		* 1 つのサブメッシュ・1 つの UV セットの密度(ComputeSubMeshUvDensity の本体)。uvOf(頂点 index) が UV(float[2])を返す。
+		* 面積を持つ三角形が無ければ 0(= 不明)。
+		*/
+		template <typename UvOf>
+		[[nodiscard]] float ComputeUvSetDensity(const RenderMeshData& mesh, const StaticMeshSubMesh& subMesh, UvOf&& uvOf)
 		{
-			float density{ 0.0f };
-			float area{ 0.0f };
-		};
-		std::vector<Sample> samples{};
-		for (size_t subMeshIndex{ 0 }; subMeshIndex < mesh.subMeshes.size(); ++subMeshIndex)
-		{
-			const StaticMeshSubMesh& subMesh{ mesh.subMeshes[subMeshIndex] };
-			samples.clear();
+			struct Sample final
+			{
+				float density{ 0.0f };
+				float area{ 0.0f };
+			};
+			std::vector<Sample> samples{};
 			double totalArea{ 0.0 };
 			for (uint32_t triangle{ 0 }; triangle + 2 < subMesh.indexCount; triangle += 3)
 			{
@@ -443,17 +539,23 @@ namespace zen
 				{
 					break;
 				}
-				const StaticMeshVertex& v0{ mesh.vertices[mesh.indices[base]] };
-				const StaticMeshVertex& v1{ mesh.vertices[mesh.indices[base + 1]] };
-				const StaticMeshVertex& v2{ mesh.vertices[mesh.indices[base + 2]] };
+				const uint32_t i0{ mesh.indices[base] };
+				const uint32_t i1{ mesh.indices[base + 1] };
+				const uint32_t i2{ mesh.indices[base + 2] };
+				const StaticMeshVertex& v0{ mesh.vertices[i0] };
+				const StaticMeshVertex& v1{ mesh.vertices[i1] };
+				const StaticMeshVertex& v2{ mesh.vertices[i2] };
 				const Vector3f p0{ v0.position[0], v0.position[1], v0.position[2] };
 				const Vector3f e1{ Vector3f{ v1.position[0], v1.position[1], v1.position[2] } - p0 };
 				const Vector3f e2{ Vector3f{ v2.position[0], v2.position[1], v2.position[2] } - p0 };
 				const float worldArea{ 0.5f * Vector3f::Cross(e1, e2).Length() };
-				const float u1{ v1.uv[0] - v0.uv[0] };
-				const float t1{ v1.uv[1] - v0.uv[1] };
-				const float u2{ v2.uv[0] - v0.uv[0] };
-				const float t2{ v2.uv[1] - v0.uv[1] };
+				const float* uv0{ uvOf(i0) };
+				const float* uv1{ uvOf(i1) };
+				const float* uv2{ uvOf(i2) };
+				const float u1{ uv1[0] - uv0[0] };
+				const float t1{ uv1[1] - uv0[1] };
+				const float u2{ uv2[0] - uv0[0] };
+				const float t2{ uv2[1] - uv0[1] };
 				const float uvArea{ 0.5f * std::abs(u1 * t2 - t1 * u2) };
 				if (!(worldArea > 1.0e-12f) || !(uvArea > 1.0e-14f))
 				{
@@ -464,7 +566,7 @@ namespace zen
 			}
 			if (samples.empty())
 			{
-				continue;
+				return 0.0f;
 			}
 			// 面積で重み付けした 10 パーセンタイル(密度の低い側から面積を積み、全体の 10% に達したところ)。
 			// 見積もりは密度で割る = 低密度の面ほど細かい mip が要る。低密度側を採るのが細かさ優先の安全側。
@@ -481,7 +583,35 @@ namespace zen
 					break;
 				}
 			}
-			densities[subMeshIndex] = density;
+			return density;
+		}
+	}
+
+	float CombineUvSetDensities(const float uv0Density, const float uv1Density) noexcept
+	{
+		// 0 = 不明(ストリーマは直径の近似へ切り替える)。正の値を 0 で上書きしない(VertexColorUv1.md §2.5)。
+		if (uv0Density > 0.0f && uv1Density > 0.0f)
+		{
+			return uv0Density < uv1Density ? uv0Density : uv1Density;
+		}
+		return uv0Density > 0.0f ? uv0Density : (uv1Density > 0.0f ? uv1Density : 0.0f);
+	}
+
+	std::vector<float> ComputeSubMeshUvDensity(const RenderMeshData& mesh)
+	{
+		std::vector<float> densities(mesh.subMeshes.size(), 0.0f);
+		// UV1 を持つメッシュは UV1 の密度も求め、細かい mip を要求する側を採る(どのテクスチャがどちらの UV で読まれるかは
+		// メッシュ側では分からない = 両方を満たす。VertexColorUv1.md §2.5)。
+		const bool hasUv1{ (mesh.vertexAttributeFlags & kMeshVertexAttributeUv1) != 0
+			&& mesh.vertexAttributes.size() == mesh.vertices.size() };
+		for (size_t subMeshIndex{ 0 }; subMeshIndex < mesh.subMeshes.size(); ++subMeshIndex)
+		{
+			const StaticMeshSubMesh& subMesh{ mesh.subMeshes[subMeshIndex] };
+			const float uv0Density{ ComputeUvSetDensity(mesh, subMesh,
+				[&mesh](const uint32_t vertex) { return mesh.vertices[vertex].uv; }) };
+			const float uv1Density{ hasUv1 ? ComputeUvSetDensity(mesh, subMesh,
+				[&mesh](const uint32_t vertex) { return mesh.vertexAttributes[vertex].uv1; }) : 0.0f };
+			densities[subMeshIndex] = CombineUvSetDensities(uv0Density, uv1Density);
 		}
 		return densities;
 	}
@@ -580,6 +710,16 @@ namespace zen
 		// meta payload = product blob('ZPRB' + MeshProduct。AssetSystemV2 §5)。頂点/index/meshlet 本体は bulk。
 		// strip(Server profile): 描画 bulk を空で焼く(bounds/subMeshes/既定マテリアル/物理は残す)。
 		const bool strip{ options.stripRenderData };
+		// 追加の頂点属性は vertices と同じ数・flags と空/非空が一致すること(崩れた製品を書かない)。
+		if (!mesh.vertexAttributes.empty() && (mesh.vertexAttributes.size() != mesh.vertices.size()
+			|| mesh.vertexAttributeFlags == 0 || (mesh.vertexAttributeFlags & ~kMeshVertexAttributeAll) != 0))
+		{
+			if (options.outError != nullptr)
+			{
+				*options.outError = "vertexAttributes の数か flags が頂点と合わない";
+			}
+			return false;
+		}
 		// ページ化(MeshStreaming.md §4.1。条件に合わなければ従来の形式)。前提が崩れたら書かずに失敗する。
 		if (!strip && options.enableStreaming)
 		{
@@ -634,6 +774,9 @@ namespace zen
 			product.complexIndexChunk = mesh_bulk::kComplexIndices;
 			product.foliageVertexCount = strip ? 0u : static_cast<uint32_t>(mesh.foliageVertices.size());
 			product.foliageChunk = mesh_bulk::kFoliage;
+			product.vertexAttributeCount = strip ? 0u : static_cast<uint32_t>(mesh.vertexAttributes.size());
+			product.vertexAttributeChunk = mesh_bulk::kVertexAttributes;
+			product.vertexAttributeFlags = strip || mesh.vertexAttributes.empty() ? 0u : mesh.vertexAttributeFlags;
 			product.collisionDefault = mesh.collisionDefault;
 			product.collisionHullPointCount = static_cast<uint32_t>(mesh.collisionHullPoints.size());
 			product.collisionHullPointChunk = mesh_bulk::kCollisionHullPoints;
@@ -656,6 +799,8 @@ namespace zen
 		bulks[mesh_bulk::kComplexPositions] = { reinterpret_cast<const std::byte*>(mesh.complexPositions.data()), mesh.complexPositions.size() * sizeof(CollisionHullPoint) };
 		bulks[mesh_bulk::kComplexIndices] = { reinterpret_cast<const std::byte*>(mesh.complexIndices.data()), mesh.complexIndices.size() * sizeof(uint32_t) };
 		bulks[mesh_bulk::kFoliage] = renderBytes(mesh.foliageVertices.data(), mesh.foliageVertices.size() * sizeof(FoliageVertexData));
+		bulks[mesh_bulk::kVertexAttributes] = renderBytes(
+			mesh.vertexAttributes.data(), mesh.vertexAttributes.size() * sizeof(StaticMeshVertexAttributes));
 		bulks[mesh_bulk::kCollisionHullPoints] = { reinterpret_cast<const std::byte*>(mesh.collisionHullPoints.data()), mesh.collisionHullPoints.size() * sizeof(CollisionHullPoint) };
 
 		AssetFileHeader header{};
@@ -679,6 +824,8 @@ namespace zen
 		view.meshletLods = Span<const StaticMeshMeshletLod>{ meshletLods.data(), meshletLods.size() };
 		view.meshletCullInfo = Span<const MeshletCullInfo>{ meshletCullInfo.data(), meshletCullInfo.size() };
 		view.foliage = Span<const FoliageVertexData>{ foliageVertices.data(), foliageVertices.size() };
+		view.vertexAttributes = Span<const StaticMeshVertexAttributes>{ vertexAttributes.data(), vertexAttributes.size() };
+		view.vertexAttributeFlags = vertexAttributes.empty() ? 0u : vertexAttributeFlags;
 		view.defaultMaterials = Span<const Guid>{ defaultMaterials.data(), defaultMaterials.size() };
 		view.collisionHulls = Span<const CollisionHullRange>{ collisionHulls.data(), collisionHulls.size() };
 		view.collisionHullPoints =
@@ -708,6 +855,7 @@ namespace zen
 		view.meshletTriangles = {};
 		view.meshletCullInfo = {};
 		view.foliage = {};
+		view.vertexAttributes = {}; // flags は残す(「持つ」は evict 後も真。RenderMeshView::vertexAttributeFlags)
 		for (uint32_t i{ 0 }; i < mesh_bulk::kCount; ++i)
 		{
 			if (mesh_bulk::IsRenderChunk(i))
@@ -758,6 +906,8 @@ namespace zen
 		view.meshletTriangles = fresh.view.meshletTriangles;
 		view.meshletCullInfo = fresh.view.meshletCullInfo;
 		view.foliage = fresh.view.foliage;
+		view.vertexAttributes = fresh.view.vertexAttributes;
+		view.vertexAttributeFlags = fresh.view.vertexAttributeFlags;
 		view.streaming.rootBlock = fresh.view.streaming.rootBlock;
 		view.streaming.fallbackIndices = fresh.view.streaming.fallbackIndices;
 		renderResident = true;
@@ -870,7 +1020,7 @@ namespace zen
 		{
 			MeshStreamingView& streaming{ outMesh.view.streaming };
 			if (product.vertexCount != 0 || product.indexCount != 0 || product.meshletCount != 0 || product.foliageVertexCount != 0
-				|| (product.productFlags & kMeshProductFlagNoRenderData) != 0)
+				|| product.vertexAttributeCount != 0 || (product.productFlags & kMeshProductFlagNoRenderData) != 0)
 			{
 				return false; // ページ化と LOD0 のデータ・strip は両立しない
 			}
@@ -1122,6 +1272,23 @@ namespace zen
 			{
 				view.foliage = {};
 			}
+			// 追加の頂点属性(VertexColorUv1.md §2.3)。植生と違い、数・flags が合わない製品は破損として失敗する
+			// (黙って既定値で描くと「色が出ない」が原因不明になる)。
+			if (!ReadBulkSpan(path, header, product.vertexAttributeChunk, product.vertexAttributeCount,
+				outMesh.bulk[mesh_bulk::kVertexAttributes], view.vertexAttributes))
+			{
+				return false;
+			}
+			if (product.vertexAttributeCount != 0 && (product.vertexAttributeCount != product.vertexCount
+				|| product.vertexAttributeFlags == 0 || (product.vertexAttributeFlags & ~kMeshVertexAttributeAll) != 0))
+			{
+				return false;
+			}
+			if (product.vertexAttributeCount == 0 && product.vertexAttributeFlags != 0)
+			{
+				return false;
+			}
+			view.vertexAttributeFlags = product.vertexAttributeFlags;
 			// 物理グループ(凸包点列・complex)。描画と独立に常駐/解放(Collision.md D2)。
 			if (!ReadBulkSpan(path, header, product.collisionHullPointChunk, product.collisionHullPointCount, outMesh.bulk[mesh_bulk::kCollisionHullPoints], view.collisionHullPoints)
 				|| !ReadBulkSpan(path, header, product.complexPositionChunk, product.complexPositionCount, outMesh.bulk[mesh_bulk::kComplexPositions], view.complexPositions)

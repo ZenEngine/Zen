@@ -22,6 +22,12 @@ namespace zen
 {
 	inline constexpr uint32_t kPackedMeshVertexStride = 16;
 	inline constexpr uint32_t kPackedMeshVertexHeaderBytes = 32;
+	// ヘッダの予約欄(+16..31)。+16 = 植生ストリームの offset(Foliage.md M3)。
+	// +20 = 追加の頂点属性ストリームの offset(0 = 無し)/ +24 = そのビット(kMeshVertexAttribute*)。VertexColorUv1.md §2.2。
+	inline constexpr uint32_t kPackedMeshVertexHeaderAttributeOffset = 20;
+	inline constexpr uint32_t kPackedMeshVertexHeaderAttributeFlags = 24;
+	// GPU の追加属性 = 色 RGBA8 UNORM(4B)+ UV1 half2(4B)。
+	inline constexpr uint32_t kPackedMeshVertexAttributeStride = 8;
 	// 既定の格子指数(step = 2^-11 ≈ 0.49mm)。65535 格子で約 32m のメッシュまで既定 step で収まる。
 	inline constexpr int32_t kMeshVertexLatticeExponent = 11;
 
@@ -196,6 +202,36 @@ namespace zen
 		std::memset(out, 0, kPackedMeshVertexHeaderBytes);
 		std::memcpy(out, quant.bias, sizeof(quant.bias));       // float3 bias
 		std::memcpy(out + 12, &quant.step, sizeof(quant.step)); // float step
+	}
+
+	// 追加の頂点属性(12B)→ GPU の 8B(色 RGBA8 + UV1 half2。シェーダ LoadMeshVertexAttributes と対称)。
+	inline void PackMeshVertexAttributes(const StaticMeshVertexAttributes& attributes, std::byte* out)
+	{
+		std::memcpy(out, attributes.color0, 4);
+		const uint16_t uv1[2]{ FloatToHalf(attributes.uv1[0]), FloatToHalf(attributes.uv1[1]) };
+		std::memcpy(out + 4, uv1, sizeof(uv1));
+	}
+
+	/**
+	* パック済み頂点バッファ(ヘッダ + 16B × N + 植生)の末尾へ追加属性ストリームを足し、ヘッダ +20 / +24 を書く。
+	* attributes が空 / 数が合わない / flags == 0 なら何もしない(ヘッダは 0 のまま = 既定値で描く)。
+	*/
+	inline void AppendPackedMeshVertexAttributes(std::vector<std::byte>& packed, const StaticMeshVertexAttributes* attributes,
+		const size_t attributeCount, const size_t vertexCount, const uint32_t flags)
+	{
+		if (attributes == nullptr || attributeCount == 0 || attributeCount != vertexCount || flags == 0
+			|| packed.size() < kPackedMeshVertexHeaderBytes)
+		{
+			return;
+		}
+		const uint32_t offset{ static_cast<uint32_t>(packed.size()) };
+		packed.resize(packed.size() + attributeCount * kPackedMeshVertexAttributeStride);
+		for (size_t i{ 0 }; i < attributeCount; ++i)
+		{
+			PackMeshVertexAttributes(attributes[i], packed.data() + offset + i * kPackedMeshVertexAttributeStride);
+		}
+		std::memcpy(packed.data() + kPackedMeshVertexHeaderAttributeOffset, &offset, sizeof(offset));
+		std::memcpy(packed.data() + kPackedMeshVertexHeaderAttributeFlags, &flags, sizeof(flags));
 	}
 
 	// StaticMeshVertex(48B fp32)→ 16B パック。out は 16 バイト以上。

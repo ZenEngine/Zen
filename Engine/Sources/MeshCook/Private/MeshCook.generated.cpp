@@ -59,7 +59,7 @@ static_assert(offsetof(::zen::MeshStreamingRootLayout, clusterDataOffset) == 16,
 static_assert(offsetof(::zen::MeshStreamingRootLayout, vertexDataOffset) == 20, "product layout drift: MeshStreamingRootLayout.vertexDataOffset");
 static_assert(offsetof(::zen::MeshStreamingRootLayout, vertexCount) == 24, "product layout drift: MeshStreamingRootLayout.vertexCount");
 
-static_assert(sizeof(::zen::MeshProduct) == 288, "product layout drift: MeshProduct");
+static_assert(sizeof(::zen::MeshProduct) == 296, "product layout drift: MeshProduct");
 static_assert(alignof(::zen::MeshProduct) == 8, "product layout drift: MeshProduct");
 static_assert(offsetof(::zen::MeshProduct, vertexCount) == 0, "product layout drift: MeshProduct.vertexCount");
 static_assert(offsetof(::zen::MeshProduct, indexCount) == 4, "product layout drift: MeshProduct.indexCount");
@@ -109,6 +109,9 @@ static_assert(offsetof(::zen::MeshProduct, streamingFallbackIndexChunk) == 268, 
 static_assert(offsetof(::zen::MeshProduct, streamingPageChunk) == 272, "product layout drift: MeshProduct.streamingPageChunk");
 static_assert(offsetof(::zen::MeshProduct, streamingLod0VertexCount) == 276, "product layout drift: MeshProduct.streamingLod0VertexCount");
 static_assert(offsetof(::zen::MeshProduct, streamingLod0TriangleCount) == 280, "product layout drift: MeshProduct.streamingLod0TriangleCount");
+static_assert(offsetof(::zen::MeshProduct, vertexAttributeCount) == 284, "product layout drift: MeshProduct.vertexAttributeCount");
+static_assert(offsetof(::zen::MeshProduct, vertexAttributeChunk) == 288, "product layout drift: MeshProduct.vertexAttributeChunk");
+static_assert(offsetof(::zen::MeshProduct, vertexAttributeFlags) == 292, "product layout drift: MeshProduct.vertexAttributeFlags");
 
 static_assert(sizeof(::zen::SkeletonJointProduct) == 56, "product layout drift: SkeletonJointProduct");
 static_assert(alignof(::zen::SkeletonJointProduct) == 8, "product layout drift: SkeletonJointProduct");

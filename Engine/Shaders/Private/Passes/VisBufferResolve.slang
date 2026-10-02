@@ -28,3 +28,11 @@ void CsVisBufferResolveUnlitTest(uint3 groupId : SV_GroupID, uint3 groupThreadId
 {
     VisBufferResolveComputeStage<GBufferTestUnlitMaterial>(groupId.x, groupThreadId.x);
 }
+
+// 頂点カラー / UV1 の結線(VertexColorUv1.md)。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsVisBufferResolveVertexAttributesTest(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    VisBufferResolveComputeStage<GBufferTestVertexAttributesMaterial>(groupId.x, groupThreadId.x);
+}

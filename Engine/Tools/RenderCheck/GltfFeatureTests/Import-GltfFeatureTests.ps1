@@ -24,7 +24,7 @@ $folder = '/Game/GltfFeatureTests'
 $resolution = @(1280, 720)
 $fovDegrees = 60.0
 # 正面からでは判定できないモデルの斜めカメラ(方位角・仰角[度])。OrientationTest = 3 面(+X/+Y/+Z)が見える右上手前から。
-$cameraOrbits = @{ 'OrientationTest' = @(35.0, 30.0) }
+$cameraOrbits = @{ 'OrientationTest' = @(35.0, 30.0); 'MultiUVTest' = @(35.0, 30.0) }
 
 # 対象(GltfFeatureTests.md §1)。除外 = 物理透過・薄膜干渉が見た目の主役のもの / 廃止ワークフロー。
 $allModels = @(
