@@ -232,6 +232,6 @@ namespace
 			root.UpdateLayout();
 		}
 		const Memory::Snapshot after{ Memory::CaptureSnapshot() };
-		EXPECT_EQ(after.allocationCount, before.allocationCount);
+		EXPECT_EQ(after.totalAllocations, before.totalAllocations); // 累積の確保回数(確保 + 即解放も見逃さない)
 	}
 }

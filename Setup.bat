@@ -11,6 +11,9 @@ dotnet publish "%~dp0Engine\Tools\Sharpmake\Sharpmake.Application\Sharpmake.Appl
 REM Private packages (ZenThirdparty) need a GitHub token: GITHUB_TOKEN / GH_TOKEN, gh CLI, or git credentials.
 "%~dp0Engine\binaries\tools\ZenDependencies.exe" install "%~dp0ZenDeps.json" --platform Windows || goto :fail
 
+REM uv runs the repo's Python scripts (presubmit / clang_tidy_diff). Verify.ps1 and CI fail without it.
+"%~dp0Engine\Thirdparty\uv\uv.exe" --version || goto :fail
+
 REM Copy Slang tools (slangc.exe + dependent DLLs/locales) into binaries\tools;
 REM the shader build looks for slangc.exe there. Without this a clean CI checkout fails.
 xcopy /Y /E /I "%~dp0Engine\Thirdparty\Slang\bin" "%~dp0Engine\binaries\tools" || goto :fail

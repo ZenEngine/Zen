@@ -27,6 +27,10 @@ Engine/Thirdparty/Slang/*
 # clang-tidy 本体(ZenDependencies が LLVM から取得。git管理外)
 Engine/Thirdparty/Llvm/
 
+# uv(リポジトリの Python スクリプトの起動用。ZenDependencies が取得。git管理外)
+Engine/Thirdparty/uv/
+__pycache__/
+
 # Linux クロスコンパイル用 sysroot(ZenDependencies が取得。git管理外)
 Engine/Thirdparty/LinuxSysroot/
 
@@ -71,6 +75,8 @@ Engine/Thirdparty/freetype/*
 !Engine/Thirdparty/freetype/freetype.sharpmake.cs
 Engine/Thirdparty/harfbuzz/*
 !Engine/Thirdparty/harfbuzz/harfbuzz.sharpmake.cs
+Engine/Thirdparty/ufbx/*
+!Engine/Thirdparty/ufbx/ufbx.sharpmake.cs
 
 Engine/Thirdparty/D3D12MemoryAllocator/*
 !Engine/Thirdparty/D3D12MemoryAllocator/D3D12MemoryAllocator.sharpmake.cs

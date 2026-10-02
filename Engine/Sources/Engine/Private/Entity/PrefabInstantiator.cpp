@@ -4,7 +4,6 @@
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/ScriptComponent.h>
-#include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/EntityAssembly.h> // 組み立ての単一入口(SceneSync と共通)
 #include <ZnEngine/Entity/EntityComponent.h>
@@ -216,8 +215,8 @@ namespace zen
 		}
 		result.root = result.entities.front();
 
-		// スクリプト: native 部が揃ってから結線する(アンカー追加 + sink 通知は EntityAssembly = SceneSync と同じ入口。
-		// sink が無い運転ではアンカーだけ残る。型の存在確認は sink に委ねる=ゲームアセンブリ後着でも record が残る)。
+		// スクリプト: native 部が揃ってから結線する(アンカーと値は EntityAssembly = SceneSync と同じ入口。値はアンカーが運び、
+		// World の通知で managed へ届く。購読者の居ない運転ではアンカーと値だけ残る)。
 		//
 		// 生成の順序(個体を全部作る → 対応表へ登録 → 値を入れて参照を引く → 公開):
 		//  ① 全スクリプトのアンカーを先に作って対応表へ登録する(managed はここで既定値のインスタンスを作る)。
@@ -225,11 +224,7 @@ namespace zen
 		//  ③ スクリプトの値を渡す。値の中のオブジェクト参照(cooked local id)は、managed へ渡す前に実行時ハンドルへ書き換える。
 		//     全スクリプトのインスタンスが①で出来ているので、並び順に関係なくスクリプト → スクリプトの参照が入る。
 		//  ④ 完成を通知し、最後にスクリプトのライフサイクルを呼ぶ(attach バッチの終了)。
-		ScriptComponentSink* sink{ world.Subsystems().Get<ScriptComponentSink>() };
-		if (sink != nullptr)
-		{
-			sink->BeginAttachBatch();
-		}
+		world.BeginAttachBatch(); // スクリプトの購読者(どの World でも同じ)がライフサイクルを ④ まで止める
 		for (PendingScript& script : scripts)
 		{
 			if (Entity* owner{ world.GetEntity(script.owner) })
@@ -284,10 +279,7 @@ namespace zen
 			world.NotifyEntityReady(id);
 		}
 		// 最後にスクリプトのライフサイクル(全個体が揃い、値も参照も入り、native の結線も済んだ状態で初期化コードが走る)。
-		if (sink != nullptr)
-		{
-			sink->EndAttachBatch();
-		}
+		world.EndAttachBatch();
 		return result;
 	}
 	}

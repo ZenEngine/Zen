@@ -89,7 +89,7 @@ namespace zen
 		editorEngine.RegisterSubsystem<SceneSyncSubsystem>(
 			engineLoop.GetEditorWorld(), engineLoop.GetResourceManager(),
 			renderBinding, engineLoop.GetTickScheduler());
-		// コンポーネント編集 visualizer の枠組み(UE の FComponentVisualizerManager 相当)。型ごとの中身は
+		// コンポーネント編集 visualizer の枠組み(コンポーネント型 → 編集用の表示・操作の登録表)。型ごとの中身は
 		// ComponentEditVisualizerRegistry(標準 = Spline。プラグインは StartupModule で登録)。クリックと Delete は Picking が
 		// 先にここへ渡し、ギズモは SceneSync の差し替え口。書き戻しは ComponentFieldsChangedMsg(エディタが Undo 1 件)。
 		editorEngine.RegisterSubsystem<ComponentEditVisualizerSubsystem>(
@@ -133,7 +133,7 @@ namespace zen
 		editorEngine.RegisterSubsystem<ViewportCaptureSubsystem>(
 			engineLoop.GetViewportClient(), engineLoop.GetTickScheduler());
 		// play/stop(実行/編集モード)の統括(policy)。機構(GameWorld 生成/複製/破棄)は EngineLoop 側。
-		// UE UEditorEngine PIE / O3DE GameEntityContext 相当の locus。
+		// エディタ上のプレイ(PIE)の開始・停止を決める唯一の場所。
 		editorEngine.RegisterSubsystem<PlaySessionSubsystem>(engineLoop.GetTickScheduler());
 		// エディタから委譲された operation の受け口(名前 → ハンドラ。中身は下で合成ルートが登録する)。
 		editorEngine.RegisterSubsystem<RuntimeOperationSubsystem>();

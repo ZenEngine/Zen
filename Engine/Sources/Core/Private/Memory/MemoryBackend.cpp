@@ -2,7 +2,10 @@
 
 
 #if ZEN_MEMORY_BACKEND_MIMALLOC
+	#include <ZnCore/Misc/ThirdPartyWarnings.h>
+	ZEN_THIRD_PARTY_INCLUDES_START
 	#include <mimalloc.h>
+	ZEN_THIRD_PARTY_INCLUDES_END
 #else
 	#include <cstdlib>
 #endif

@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using ZenEditor.Core.Diagnostics;
 
 namespace ZenEditor.Core.Assets
 {
@@ -59,6 +61,7 @@ namespace ZenEditor.Core.Assets
         public CookServiceResult EnsureCooked(
             AssetId id, string sourcePath, IAssetCooker cooker, object? options, string outputPath, Action<string>? log = null)
         {
+            using Activity? ensure = EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookEnsure);
             outputPath = Path.GetFullPath(outputPath);
             sourcePath = Path.GetFullPath(sourcePath);
             uint sourceSchemaVersion = AssetFile.TryReadHeader(sourcePath, out AssetFileHeader sourceHeader)
@@ -68,23 +71,35 @@ namespace ZenEditor.Core.Assets
             string manifestPath = outputPath + CookManifest.Extension;
 
             using var gate = new OutputGate(outputPath);
-            gate.Acquire();
+            using (Activity? wait = EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookWaitLock))
+            {
+                wait?.SetTag("kind", "output");
+                gate.Acquire();
+            }
 
             // 1) 照会: 記録 ⇄ product ⇄ 入力 の三者が揃っていれば何もしない。
             CookManifest? manifest = CookManifest.TryLoad(manifestPath);
             if (manifest != null && CookManifest.IsProductFresh(outputPath, staticKey, locator, manifest))
             {
+                ensure?.SetTag("result", "fresh");
                 return Reused(outputPath, CookReuse.Fresh, manifest);
             }
 
             // 2) 派生キャッシュ: 前回記録の依存集合を現在値で観測して候補 BuildKey を作り、記録 → 実体を検証付きで復元。
             //    (依存を観測できない = Unknown なら照会しない。集合が変わっていれば鍵が未知で外れる。)
-            if (CookManifest.TryComputeCurrentBuildKey(
-                    staticKey, manifest?.Dependencies ?? new List<CookManifest.CookDependencyEntry>(), locator, out string candidateKey)
-                && DerivedDataCache.TryRestore(candidateKey, outputPath, id, locator, out CookManifest? restored) && restored != null)
+            bool restoredFromCache;
+            CookManifest? restored = null;
+            using (EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookDdcRestore))
+            {
+                restoredFromCache = CookManifest.TryComputeCurrentBuildKey(
+                        staticKey, manifest?.Dependencies ?? new List<CookManifest.CookDependencyEntry>(), locator, out string candidateKey)
+                    && DerivedDataCache.TryRestore(candidateKey, outputPath, id, locator, out restored) && restored != null;
+            }
+            if (restoredFromCache)
             {
                 log?.Invoke($"Derived cache hit for {id} (cook skipped)");
-                return Reused(outputPath, CookReuse.DerivedCache, restored);
+                ensure?.SetTag("result", "ddc-restore");
+                return Reused(outputPath, CookReuse.DerivedCache, restored!);
             }
 
             // 3) 実行: cooker は temp へ書く。失敗・検証失敗は temp を消して旧成果物を残す。
@@ -98,7 +113,12 @@ namespace ZenEditor.Core.Assets
                 DependencyPathResolver = locator.ResolveAsset,
                 Locator = locator,
             };
-            AssetCookResult result = AssetCookDriver.Cook(cooker, context, log);
+            AssetCookResult result;
+            using (Activity? run = EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookRun))
+            {
+                run?.SetTag("cooker", cooker.GetType().Name);
+                result = AssetCookDriver.Cook(cooker, context, log);
+            }
             if (!result.Success)
             {
                 AtomicAssetPublisher.TryDelete(tempPath);
@@ -106,35 +126,54 @@ namespace ZenEditor.Core.Assets
             }
 
             // 4) 検証: 封筒が読めて identity が一致し、bulk(temp と同じディレクトリの cas/)が解決できる。
-            if (!AssetFile.TryReadHeader(tempPath, out AssetFileHeader header) || header.AssetId != id)
+            AssetFileHeader header;
+            string? verifyError = null;
+            string productHash = string.Empty;
+            using (EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookVerify))
+            {
+                if (!AssetFile.TryReadHeader(tempPath, out header) || header.AssetId != id)
+                {
+                    verifyError = "cook produced invalid output (unreadable header or id mismatch)";
+                }
+                else if (!AssetFile.BulkChunksResolvable(tempPath, header))
+                {
+                    verifyError = "cook produced output whose bulk chunks (cas/) cannot be resolved";
+                }
+                else
+                {
+                    productHash = CookManifest.HashFileHex(tempPath, "product");
+                }
+            }
+            if (verifyError != null)
             {
                 AtomicAssetPublisher.TryDelete(tempPath);
-                return Failed(outputPath, new[] { "cook produced invalid output (unreadable header or id mismatch)" }, result.Warnings);
+                return Failed(outputPath, new[] { verifyError }, result.Warnings);
             }
-            if (!AssetFile.BulkChunksResolvable(tempPath, header))
-            {
-                AtomicAssetPublisher.TryDelete(tempPath);
-                return Failed(outputPath, new[] { "cook produced output whose bulk chunks (cas/) cannot be resolved" }, result.Warnings);
-            }
-            string productHash = CookManifest.HashFileHex(tempPath);
             var published = CookManifest.Create(staticKey, context.SourceDependencies, productHash, result.Warnings);
 
             // 5) 公開: product → 記録 の順に atomic。記録が product を指す(ProductHash)ので、記録の保存前に止まっても
             //    次回の照会は「記録と product が別世代」として stale にする(旧記録で新 product を新鮮扱いしない)。
-            if (!AtomicAssetPublisher.TryPublish(tempPath, outputPath, out string? publishError))
+            using (EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookPublish))
             {
-                return Failed(outputPath, new[] { "publish failed: " + publishError }, result.Warnings);
-            }
-            try
-            {
-                published.SaveAtomic(manifestPath);
-            }
-            catch (IOException e)
-            {
-                log?.Invoke($"[cook] manifest save failed for {outputPath}: {e.Message} (the product will be treated as stale next time)");
+                if (!AtomicAssetPublisher.TryPublish(tempPath, outputPath, out string? publishError))
+                {
+                    return Failed(outputPath, new[] { "publish failed: " + publishError }, result.Warnings);
+                }
+                try
+                {
+                    published.SaveAtomic(manifestPath);
+                }
+                catch (IOException e)
+                {
+                    log?.Invoke($"[cook] manifest save failed for {outputPath}: {e.Message} (the product will be treated as stale next time)");
+                }
             }
             // 6) 記録 → 実体を派生キャッシュへ(ベストエフォート。正しさは記録+再 cook が担う)。
-            DerivedDataCache.Store(CookManifest.ComputeBuildKey(staticKey, published.Dependencies), outputPath, published);
+            using (EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookDdcStore))
+            {
+                DerivedDataCache.Store(CookManifest.ComputeBuildKey(staticKey, published.Dependencies), outputPath, published);
+            }
+            ensure?.SetTag("result", "cooked");
 
             IReadOnlyList<AssetId> deps = result.Dependencies.Count > 0
                 ? result.Dependencies

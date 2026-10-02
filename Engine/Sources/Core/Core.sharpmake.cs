@@ -37,13 +37,18 @@ namespace Zen
                 conf.AddPrivateDependency<MimallocProject>(target);
             }
 
-            // Tracy クライアント実体を Core.dll に同居させ、tracy シンボルを Core から export する(状態は単一)。
-            // Core.dll が TracyProject.lib(TRACY_EXPORTS でコンパイル)をリンク → tracy API を Core.dll が export。
-            // ExportDefines(TRACY_IMPORTS) で全依存モジュールが Core.dll の tracy を dllimport する。
-            // → 計装する各モジュールは Core 依存だけで tracy が解決し、別途 Tracy 依存は不要。実体も1個に保たれる。
-            if (target.Optimization == Optimization.Debug)
+            // Tracy クライアントの実体は Core が持つ(状態は単一)。
+            // Debug: Core.dll に同居させ、tracy シンボルを Core から export する。
+            //   Core.dll が TracyProject.lib(TRACY_EXPORTS でコンパイル)をリンク → tracy API を Core.dll が export。
+            //   ExportDefines(TRACY_IMPORTS) で全依存モジュールが Core.dll の tracy を dllimport する。
+            //   → 計装する各モジュールは Core 依存だけで tracy が解決し、別途 Tracy 依存は不要。実体も1個に保たれる。
+            // Profile: Core は静的 Lib。Tracy の Lib も Core の依存として EXE へリンクされる(export / import は不要)。
+            if (IsProfilerEnabled(target))
             {
                 conf.AddPrivateDependency<TracyProject>(target);
+            }
+            if (IsProfilerEnabled(target) && target.Optimization == Optimization.Debug)
+            {
                 conf.ExportDefines.Add("TRACY_IMPORTS");
                 // 静的Lib のオブジェクトは参照されないとリンクされず dllexport も効かない。
                 // Core.dll が tracy の全シンボル(GetProfiler/rpmalloc 等の内部含む)を確実に取り込み export

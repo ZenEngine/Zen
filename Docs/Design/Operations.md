@@ -208,3 +208,13 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - [x] Step 7: `editor.eval`(`ZenEditor.Operations.Eval`、Roslyn Scripting、セッション別スレッド、`--allow-eval` 必須、dead セッションは同名再生成不可)
 - [x] 2026-09-27: 地形 op 群 `terrain.attributes` / `terrain.paint` / `terrain.layers` / `terrain.sample`(headless。書きは EditorOwnsWrites でエディタへ委譲)+ `terrain.spline`(Editor)。真実 = ProceduralLandscape.md §13.12。
 - [x] 2026-09-27: `editor.eval` の `Api.Services`(IServiceProvider)= 登録済みサービスを `Api.Services.GetService(typeof(T))` で引く正規の入口(View / private をリフレクションで掘らないための口。例: `ViewportService.SetTerrainBrush`)。
+- [x] 2026-10-02: マテリアルの組み立て(headless。取り込んだシーンのマテリアルをマスター+インスタンスへ組み替える用途)。
+  - `material.create <Path> --graph <json> | --graph-file <path> [--replace]`: JSON(`nodes` / `links` / `defaults` / `output`)からグラフを作る。
+    形式は `ZenEditor.Material.Authoring.MaterialGraphSpec`。テクスチャのパラメータは TextureSample ノード(`ParameterName`)。`--replace` は AssetId を保つ。
+  - `material.instance <Path> [--parent] [--textures|--scalars|--vectors <json>]`: パラメータ**名**で override を書く(根のグラフで Guid へ引き直す)。null で削除。
+  - `mesh.set-materials <Mesh> --slots <json> | --list`: StaticMesh の slot(ImportedName か index)へマテリアル/インスタンスを割り当てる。
+    slot の静的型は MaterialAsset だが、インスタンスの cook 産物も同じ 'MATL' なのでランタイムは区別しない。
+  - `texture.set <Path> --values <json>`: テクスチャの詳細パネル項目(`Compression` 等)。取り込みの自動判定(色/法線)を用途に直す。
+  - 値の書き方(enum は名前・参照は仮想パス・色は配列)は `ZenEditor.Core.Assets.JsonPropertyWriter` に共通化。
+  - いずれも EditorOwnsWrites ではない(エディタが同じアセットを開いていると、エディタの保存で上書きされうる)。
+  - CLI は `ILogService` の Warning 以上を stderr へ流す(取り込みの「テクスチャが見つからない」等が CLI では誰にも見えなかった)。

@@ -79,6 +79,16 @@ namespace ZenEditor.CLI
             services.AddOperationHandler<AssetsGetRequest, AssetsGetResponse, AssetsGetHandler>();
             services.AddOperationHandler<AssetsSetRequest, AssetsSetResponse, AssetsSetHandler>();
             services.AddOperationHandler<EditorStartRequest, EditorStartResponse, EditorStartHandler>();
+            // 性能計測(レベルを開く cold/warm の内訳。EditorPerfMeasurement.md §3)。
+            services.AddOperationHandler<BenchLevelOpenRequest, BenchLevelOpenResponse, BenchLevelOpenHandler>();
+            // cook の出力が Debug / Profile のネイティブ構成で一致するか(cook キャッシュを構成間で共有する前提の検査)。
+            services.AddOperationHandler<BenchCookDeterminismRequest, BenchCookDeterminismResponse, BenchCookDeterminismHandler>();
+            // マテリアルの組み立て/インスタンス/メッシュ slot の割り当て(取り込んだシーンのマテリアル組み替え)。
+            services.AddTransient<MaterialOperationFiles>();
+            services.AddOperationHandler<MaterialCreateRequest, MaterialCreateResponse, MaterialCreateHandler>();
+            services.AddOperationHandler<MaterialInstanceRequest, MaterialInstanceResponse, MaterialInstanceHandler>();
+            services.AddOperationHandler<MeshSetMaterialsRequest, MeshSetMaterialsResponse, MeshSetMaterialsHandler>();
+            services.AddOperationHandler<TextureSetRequest, TextureSetResponse, TextureSetHandler>();
 
             var provider = services.BuildServiceProvider();
 

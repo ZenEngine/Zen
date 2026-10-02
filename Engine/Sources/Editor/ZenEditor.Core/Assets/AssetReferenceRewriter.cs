@@ -1,7 +1,7 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using ZenEditor.Core.Serialization;
 using Wire = ZenEditor.Core.Serialization.ZtfsWire;
 
@@ -28,94 +28,98 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            byte[] result = RewriteDocument(payload.ToArray(), map, ref replaced, out bool isDocument);
-            return isDocument && replaced > 0 ? result : null;
+            using var writer = new ZtfsWriter(payload.Length + 16);
+            bool isDocument = TryRewriteDocument(payload, writer, map, ref replaced);
+            return isDocument && replaced > 0 ? writer.ToArray() : null;
         }
 
-        private static byte[] RewriteDocument(
-            byte[] document, IReadOnlyDictionary<AssetId, AssetId> map, ref int replaced, out bool isDocument)
+        /// <summary>ZTFS document なら書き換えて writer へ書き true。非 ZTFS なら何も書かず false。</summary>
+        private static bool TryRewriteDocument(
+            ReadOnlySpan<byte> document, ZtfsWriter writer, IReadOnlyDictionary<AssetId, AssetId> map, ref int replaced)
         {
-            using var input = new MemoryStream(document);
-            using var reader = new BinaryReader(input, Encoding.UTF8);
-            if (!ZtfsWireFormat.TryReadDocumentHeader(reader, out _))
+            var reader = new ZtfsReader(document);
+            if (!ZtfsWireFormat.TryReadDocumentHeader(ref reader, out _))
             {
-                isDocument = false;
-                return document; // 非 ZTFS(生バイナリ等)は不透明のまま
+                return false; // 非 ZTFS(生バイナリ等)は不透明のまま
             }
-            isDocument = true;
-            using var output = new MemoryStream(document.Length);
-            using var writer = new BinaryWriter(output, Encoding.UTF8);
             ZtfsWireFormat.WriteDocumentHeader(writer);
-            RewriteRecord(reader, input.Length, writer, map, ref replaced);
-            return output.ToArray();
+            RewriteRecord(ref reader, writer, map, ref replaced);
+            return true;
         }
 
         private static void RewriteRecord(
-            BinaryReader reader, long endPosition, BinaryWriter writer,
-            IReadOnlyDictionary<AssetId, AssetId> map, ref int replaced)
+            ref ZtfsReader reader, ZtfsWriter writer, IReadOnlyDictionary<AssetId, AssetId> map, ref int replaced)
         {
-            while (reader.BaseStream.Position < endPosition)
+            while (!reader.End)
             {
-                (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, endPosition);
-                ZtfsWireFormat.WriteField(writer, name, wire, RewriteValue(wire, valueBytes, map, ref replaced));
+                ReadOnlySpan<byte> valueBytes = ZtfsWireFormat.ReadField(ref reader, out string name, out Wire wire);
+                ZtfsWireFormat.FieldScope field = ZtfsWireFormat.BeginField(writer, name);
+                RewriteValue(wire, valueBytes, writer, map, ref replaced);
+                ZtfsWireFormat.EndField(writer, field, wire);
             }
         }
 
-        private static byte[] RewriteValue(
-            Wire wire, byte[] valueBytes, IReadOnlyDictionary<AssetId, AssetId> map, ref int replaced)
+        /// <summary>値 1 個を(参照なら差し替えて)writer へ直接書く。</summary>
+        private static void RewriteValue(
+            Wire wire, ReadOnlySpan<byte> valueBytes, ZtfsWriter writer,
+            IReadOnlyDictionary<AssetId, AssetId> map, ref int replaced)
         {
             switch (wire)
             {
                 case Wire.AssetRef:
                 {
-                    if (valueBytes.Length != 16)
+                    if (valueBytes.Length == 16)
                     {
-                        return valueBytes;
+                        var id = new AssetId(
+                            BinaryPrimitives.ReadUInt64LittleEndian(valueBytes),
+                            BinaryPrimitives.ReadUInt64LittleEndian(valueBytes[8..]));
+                        if (id.IsValid && map.TryGetValue(id, out AssetId target))
+                        {
+                            replaced++;
+                            writer.WriteUInt64(target.Low);
+                            writer.WriteUInt64(target.High);
+                            return;
+                        }
                     }
-                    var id = new AssetId(BitConverter.ToUInt64(valueBytes, 0), BitConverter.ToUInt64(valueBytes, 8));
-                    if (!id.IsValid || !map.TryGetValue(id, out AssetId target))
-                    {
-                        return valueBytes;
-                    }
-                    replaced++;
-                    byte[] bytes = new byte[16];
-                    BitConverter.TryWriteBytes(bytes.AsSpan(0, 8), target.Low);
-                    BitConverter.TryWriteBytes(bytes.AsSpan(8, 8), target.High);
-                    return bytes;
+                    writer.WriteBytes(valueBytes);
+                    return;
                 }
                 case Wire.Bytes:
                 {
                     // 入れ子 ZTFS ドキュメント(コンポーネント record 等)なら中も書き換える。それ以外は不透明。
+                    // 差し替えが 1 件も無ければ元のバイト列のまま(再符号化しない)。
                     int before = replaced;
-                    byte[] rewritten = RewriteDocument(valueBytes, map, ref replaced, out bool isDocument);
-                    return isDocument && replaced > before ? rewritten : valueBytes;
+                    int start = writer.Length;
+                    if (!TryRewriteDocument(valueBytes, writer, map, ref replaced) || replaced == before)
+                    {
+                        writer.Truncate(start);
+                        writer.WriteBytes(valueBytes);
+                    }
+                    return;
                 }
                 case Wire.Struct:
                 {
-                    using var input = new MemoryStream(valueBytes);
-                    using var reader = new BinaryReader(input, Encoding.UTF8);
-                    using var output = new MemoryStream(valueBytes.Length);
-                    using var writer = new BinaryWriter(output, Encoding.UTF8);
-                    RewriteRecord(reader, valueBytes.Length, writer, map, ref replaced);
-                    return output.ToArray();
+                    var reader = new ZtfsReader(valueBytes);
+                    RewriteRecord(ref reader, writer, map, ref replaced);
+                    return;
                 }
                 case Wire.Array:
                 {
-                    using var input = new MemoryStream(valueBytes);
-                    using var reader = new BinaryReader(input, Encoding.UTF8);
-                    using var output = new MemoryStream(valueBytes.Length);
-                    using var writer = new BinaryWriter(output, Encoding.UTF8);
-                    int count = ZtfsWireFormat.ReadArrayCount(reader);
+                    var reader = new ZtfsReader(valueBytes);
+                    int count = ZtfsWireFormat.ReadArrayCount(ref reader);
                     ZtfsWireFormat.WriteArrayCount(writer, count);
                     for (int i = 0; i < count; i++)
                     {
-                        (Wire itemWire, byte[] itemBytes) = ZtfsWireFormat.ReadArrayItem(reader, valueBytes.Length);
-                        ZtfsWireFormat.WriteArrayItem(writer, itemWire, RewriteValue(itemWire, itemBytes, map, ref replaced));
+                        ReadOnlySpan<byte> itemBytes = ZtfsWireFormat.ReadArrayItem(ref reader, out Wire itemWire);
+                        ZtfsWireFormat.FieldScope item = ZtfsWireFormat.BeginArrayItem(writer);
+                        RewriteValue(itemWire, itemBytes, writer, map, ref replaced);
+                        ZtfsWireFormat.EndArrayItem(writer, item, itemWire);
                     }
-                    return output.ToArray();
+                    return;
                 }
                 default:
-                    return valueBytes; // 終端値に参照は無い
+                    writer.WriteBytes(valueBytes); // 終端値に参照は無い
+                    return;
             }
         }
     }

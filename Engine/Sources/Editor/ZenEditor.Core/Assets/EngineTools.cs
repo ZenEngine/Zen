@@ -4,6 +4,15 @@ using System.IO;
 
 namespace ZenEditor.Core.Assets
 {
+    /// <summary>ネイティブのバイナリ(ランタイム / cook 用ツール)の構成。</summary>
+    public enum NativeConfiguration
+    {
+        /// <summary>最適化あり + アサート + 計測(既定)。</summary>
+        Profile,
+        /// <summary>最適化なし(デバッガで追う用)。</summary>
+        Debug,
+    }
+
     /// <summary>
     /// C++ エンジンの host tool(<c>binaries/tools</c>)を解決する dev 向けロケータ。
     /// 依存 <c>Zen-*.dll</c> もこのディレクトリに同居する。解決順:
@@ -15,8 +24,85 @@ namespace ZenEditor.Core.Assets
     /// </remarks>
     public static class EngineTools
     {
-        /// <summary>binaries/tools の絶対パス(見つからなければ null)。</summary>
+        /// <summary>binaries/tools の絶対パス(見つからなければ null)。Debug 構成のホストツールの置き場で、構成別の置き場の基準。</summary>
         public static string? ToolsDir { get; } = Resolve();
+
+        // ===== ネイティブの構成(EditorPerfMeasurement.md §9)=====
+        // ランタイム(ビューポートの Zen-Entry)と cook 用ツールは別々に選ぶ。ランタイムを Debug にしてゲーム / エンジンを
+        // デバッガで追っても、cook は既定の Profile のツールのまま(cook の結果とキャッシュが構成で割れない。UE の DebugGame Editor で
+        // エンジン側の cook 処理が最適化ありのままなのと同じ考え)。cook 用ツールを Debug にするのは cooker 自体を追うときだけ。
+
+        /// <summary>ランタイムの構成を上書きする環境変数(<c>debug</c> / <c>profile</c>)。エディタの設定より優先。</summary>
+        public const string NativeConfigurationVariable = "ZEN_NATIVE_CONFIG";
+
+        /// <summary>cook 用ツールの構成を上書きする環境変数(<c>debug</c> / <c>profile</c>)。cooker のコードを追うときだけ使う。</summary>
+        public const string CookToolsConfigurationVariable = "ZEN_COOK_TOOLS_CONFIG";
+
+        private static NativeConfiguration? _configuredNativeConfiguration;
+        private static NativeConfiguration? _configuredCookToolsConfiguration;
+
+        /// <summary>
+        /// ランタイム(Zen-Entry)の構成。優先順 = 環境変数 <see cref="NativeConfigurationVariable"/> → エディタの設定 → 既定 Profile。
+        /// 不正な環境変数の値は黙って既定に戻さず例外。
+        /// </summary>
+        public static NativeConfiguration NativeConfiguration =>
+            ReadConfigurationVariable(NativeConfigurationVariable) ?? _configuredNativeConfiguration ?? NativeConfiguration.Profile;
+
+        /// <summary>
+        /// cook 用ホストツールの構成。優先順 = 環境変数 <see cref="CookToolsConfigurationVariable"/> → エディタの設定 → 既定 Profile。
+        /// ランタイムの構成とは独立(ランタイムを Debug にしても cook は Profile のツール)。
+        /// </summary>
+        public static NativeConfiguration CookToolsConfiguration =>
+            ReadConfigurationVariable(CookToolsConfigurationVariable) ?? _configuredCookToolsConfiguration ?? NativeConfiguration.Profile;
+
+        /// <summary>エディタの設定で選んだランタイムの構成を入れる(起動時)。</summary>
+        public static void SetConfiguredNativeConfiguration(NativeConfiguration configuration) =>
+            _configuredNativeConfiguration = configuration;
+
+        /// <summary>
+        /// エディタの設定で選んだ cook 用ツールの構成を入れる。cooker がツールを解決する前(起動時)に呼ぶ
+        /// (解決済みのツールのパスは型の初期化時に固定されるので、途中で変えても反映されない = 設定は要再起動)。
+        /// </summary>
+        public static void SetConfiguredCookToolsConfiguration(NativeConfiguration configuration) =>
+            _configuredCookToolsConfiguration = configuration;
+
+        /// <summary>構成のフォルダ名(<c>debug</c> / <c>profile</c>。ランタイムの <c>binaries/win64/&lt;名前&gt;</c> と同じ)。</summary>
+        public static string FolderOf(NativeConfiguration configuration) =>
+            configuration == NativeConfiguration.Debug ? "debug" : "profile";
+
+        /// <summary>ランタイムの構成のフォルダ名。</summary>
+        public static string NativeConfigurationFolder => FolderOf(NativeConfiguration);
+
+        /// <summary>
+        /// cook 用ホストツールの置き場: Debug = <c>binaries/tools</c>、Profile = <c>binaries/tools/profile</c>
+        /// (Sharpmake の CommonProject.CookToolsTargetPath と同じ規則)。
+        /// </summary>
+        public static string? CookToolsDir =>
+            ToolsDir == null ? null
+            : CookToolsConfiguration == NativeConfiguration.Debug ? ToolsDir
+            : Path.Combine(ToolsDir, FolderOf(CookToolsConfiguration));
+
+        /// <summary>ツールが見つからないときのエラー文(構成と直し方を含める)。</summary>
+        public static string MissingToolMessage(string fileName) =>
+            $"{fileName} not found for the {CookToolsConfiguration} cook tools ({CookToolsDir ?? "<engine>/binaries/tools"}). "
+            + $"Build the {CookToolsConfiguration} configuration (its full build also builds the cook tools), "
+            + $"or switch with Preferences > Runtime > Cook tools configuration or {CookToolsConfigurationVariable}=debug|profile.";
+
+        private static NativeConfiguration? ReadConfigurationVariable(string variable)
+        {
+            string? value = Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+            return value.Trim().ToLowerInvariant() switch
+            {
+                "debug" => NativeConfiguration.Debug,
+                "profile" => NativeConfiguration.Profile,
+                _ => throw new InvalidOperationException(
+                    $"{variable}='{value}' is not a native configuration (use debug or profile)."),
+            };
+        }
 
         /// <summary>
         /// エンジンのルート(<c>Engine/</c> = binaries/tools の 2 つ上。見つからなければ null)。プラグインの解決結果
@@ -24,14 +110,18 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         public static string? EngineRootDir => ToolsDir is { } tools ? Directory.GetParent(tools)?.Parent?.FullName : null;
 
-        /// <summary>tools 配下のファイルの絶対パス(存在すれば返す。無ければ null)。</summary>
+        /// <summary>
+        /// cook 用ホストツール(<see cref="CookToolsDir"/> 配下)の絶対パス(存在すれば返す。無ければ null)。
+        /// 見つからなくても別の構成へは黙って替えない(呼び出し側が <see cref="MissingToolMessage"/> で失敗する)。
+        /// </summary>
         public static string? ResolveTool(string fileName)
         {
-            if (ToolsDir == null)
+            string? directory = CookToolsDir;
+            if (directory == null)
             {
                 return null;
             }
-            string path = Path.Combine(ToolsDir, fileName);
+            string path = Path.Combine(directory, fileName);
             return File.Exists(path) ? path : null;
         }
 
@@ -123,6 +213,9 @@ namespace ZenEditor.Core.Assets
             }
             Array.Sort(files, StringComparer.Ordinal); // 生成側もソート済みだが、キーの安定性はここで保証する
 
+            // target(プラットフォーム|構成|ツールチェーン)はハッシュに入れる。構成も入れる理由: エンジンは /fp:fast でビルドされており、
+            // Debug と Profile で cook の出力(特にメッシュ)が最後のビットで変わる(`zen bench cook-determinism` で確認。
+            // EditorPerfMeasurement.md §9)。普段は全員 Profile のツールで cook するので鍵は割れない。
             var hash = AssetHash.CreateIncremental();
             hash.Append(System.Text.Encoding.UTF8.GetBytes("target:" + targetText));
             foreach (string relativePath in files)

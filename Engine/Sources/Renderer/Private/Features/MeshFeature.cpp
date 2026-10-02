@@ -93,10 +93,11 @@ namespace zen
 	}
 
 	void MeshFeature::SetSkinnedFrameState(MeshHandle handle, const uint32_t curSrv, const uint32_t prevSrv,
-		const Vector3f& boundsCenterLocal, const float boundsRadiusLocal)
+		const Vector3f& boundsCenterLocal, const float boundsRadiusLocal, const SkinningHandle skinning)
 	{
 		if (MeshInstance* instance{ _instances.get(handle) })
 		{
+			instance->skinning = skinning;
 			instance->skinnedVertexSrv = curSrv;
 			instance->skinnedPrevVertexSrv = prevSrv;
 			instance->skinnedBounds[0] = boundsCenterLocal.GetX();

@@ -33,9 +33,10 @@ namespace zen
 		[[nodiscard]] virtual bool IsScriptType(StringView typeName) const = 0;
 
 		/**
-		* attach/プロパティ再送(upsert)。fields は ZTFS v2 full document(空も可)。
-		* `anchor` = このスクリプト個体のアンカー(ScriptComponent)。**個体はアンカーで識別する** —— 同じ Entity に同じ
-		* スクリプト型が複数付いていても取り違えない。無効(既定)= 「その型の最初の 1 個」(アンカーを持たない呼び出し側の互換)。
+		* アンカーを介さない直接の attach/プロパティ再送(upsert)。**テストとツール用**。エンジンの組み立て経路
+		* (EntityAssembly / Prefab / SceneSync)はこれを使わない — 値はアンカー(ScriptComponent::GetFields)が運び、
+		* World の通知(OnComponentAdded / OnScriptValuesChanged)で届く(Docs/Design/LevelTransition.md §2.1)。
+		* fields は ZTFS v2 full document(空も可)。`anchor` = 個体の指定(無効 = その型の最初の 1 個)。
 		*/
 		virtual void OnScriptAttached(
 			EntityHandle entity, StringView typeName, Span<const std::byte> fields, ComponentHandle anchor = {}) = 0;
@@ -46,16 +47,8 @@ namespace zen
 		*/
 		virtual void OnScriptDetached(EntityHandle entity, StringView typeName, ComponentHandle anchor = {}) = 0;
 
-		/**
-		* attach バッチ。begin〜end の間に取り付いたスクリプトは、インスタンスの生成と値の適用までで止め、ライフサイクル
-		* (取り付け完了の通知・有効化)は end でまとめて呼ぶ = スクリプトの初期化コードに「参照先がまだ居ない途中の状態」を
-		* 見せない。まとめて個体を作る経路(cooked の spawn / エディタのスナップショット / 二世界 PIE)が括る。入れ子可。
-		* 既定は何もしない(スクリプト無しの運転 / テスト用の sink)。
-		*/
-		virtual void BeginAttachBatch() {}
-		virtual void EndAttachBatch() {}
-
-		// エンティティ破棄・アンカーの追加/削除は WorldObserver(基底)の通知で追従する。
+		// エンティティ破棄・アンカーの追加/削除・値の置き換え・取り付けのバッチは WorldObserver(基底)の通知で追従する
+		// (World::BeginAttachBatch / NotifyScriptValuesChanged)。Sink を登録していない World(Play 用)でも同じ通知が届く。
 
 	protected:
 		// 具象(ScriptHostSink 等)が World& を基底へ渡す(WorldSubsystem 契約)。

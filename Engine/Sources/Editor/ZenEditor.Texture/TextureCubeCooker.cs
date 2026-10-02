@@ -24,8 +24,7 @@ namespace ZenEditor.Core.Assets
         {
             string exe = EngineTools.ResolveTool(ToolName)
                 ?? throw new FileNotFoundException(
-                    $"{ToolName} not found. Build engine tools, set ZEN_ENGINE_TOOLS_DIR, " +
-                    "or place it under <engine>/binaries/tools.");
+                    EngineTools.MissingToolMessage(ToolName));
             var arguments = new System.Collections.Generic.List<string>
             {
                 "--in", context.AssetFilePath, "--out", context.OutputPath, "--cube",

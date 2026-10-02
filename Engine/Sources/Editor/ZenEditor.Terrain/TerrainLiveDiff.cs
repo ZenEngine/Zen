@@ -134,7 +134,7 @@ namespace ZenEditor.Core.Assets
         public const string Dll = "Zen-TerrainCookHost.dll";
 
         // dev レイアウトでは <engine>/binaries/tools 配下に DLL と依存(Zen-Core 等)が同居する。
-        private static readonly string? ToolsDir = EngineTools.ResolveTool(Dll) != null ? EngineTools.ToolsDir : null;
+        private static readonly string? ToolsDir = EngineTools.ResolveTool(Dll) != null ? EngineTools.CookToolsDir : null;
         private static bool _searchPathPrepared;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -196,7 +196,7 @@ namespace ZenEditor.Core.Assets
         {
             if (ToolsDir == null)
             {
-                error = $"{Dll} not found. Build engine tools, set ZEN_ENGINE_TOOLS_DIR, or place it under <engine>/binaries/tools.";
+                error = EngineTools.MissingToolMessage(Dll);
                 return false;
             }
             if (!_searchPathPrepared)

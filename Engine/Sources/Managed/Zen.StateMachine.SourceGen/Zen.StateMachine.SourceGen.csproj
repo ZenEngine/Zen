@@ -10,7 +10,11 @@
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <NoWarn>$(NoWarn);RS2008</NoWarn>
-    <OutDir>$(MSBuildThisFileDirectory)..\..\..\binaries\managed\analyzers\</OutDir>
+    <!-- 出力の根(既定 = <Engine>/binaries/managed = ランタイムが読む場所)。ScriptingTests はビルド前に別の場所へ作る
+         (/p:ZenManagedOutputRoot=...。ランタイムが読み込み中でもロックに当たらない。ScriptingTests.sharpmake.cs)。 -->
+    <ZenManagedOutputRoot Condition="'$(ZenManagedOutputRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\binaries\managed</ZenManagedOutputRoot>
+    <ZenManagedOutputRoot>$([MSBuild]::EnsureTrailingSlash('$(ZenManagedOutputRoot)'))</ZenManagedOutputRoot>
+    <OutDir>$(ZenManagedOutputRoot)analyzers\</OutDir>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 

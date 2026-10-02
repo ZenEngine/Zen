@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnAsset/ProductBlob.h>
+#include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstdint>
@@ -145,6 +146,41 @@ namespace zen
 		SingleLayerWater = 4,
 	};
 
+	/**
+	* レイトレースで読む値(ベースカラー / マスク)の所在。生成 PS はレイから実行できないので、cook が式の「形」を解析し、
+	* **テクスチャ(高々 1 つ)× 動的係数(高々 1 つ)× 定数倍率** の形に合ったときだけ status = 1 で所在を記録する
+	* (Docs/Design/RayTracing.md §2.1)。値はコピーせず、ランタイムがパラメータブロックの所在から読む = インスタンスの override・
+	* Dynamic Material Instance・既定テクスチャの差し替えがそのまま効く。
+	*/
+	ZNSTRUCT(Product)
+	struct MaterialProductRtSource final
+	{
+		/** 0 = 形に合わない(RT はベースカラー = 灰、マスク = 不透明として扱う)/ 1 = 合った。 */
+		ZNPROPERTY(Field = 1)
+		uint8_t status{ 0 };
+		/** テクスチャ表(MaterialProduct::textures)の index。0xFF = テクスチャ項無し(= 1)。 */
+		ZNPROPERTY(Field = 2)
+		uint8_t textureIndex{ 0xFF };
+		/** テクスチャの成分(マスク: 0..3 = r/g/b/a。ベースカラーは rgb 固定で 0)。 */
+		ZNPROPERTY(Field = 3)
+		uint8_t textureChannel{ 0 };
+		/** サンプルする UV(0 = UV0 / 1 = UV1)。 */
+		ZNPROPERTY(Field = 4)
+		uint8_t uvSet{ 0 };
+		/** 動的係数のパラメータ(MaterialProductParameter::parameterId)。空 = 動的係数無し(= 1)。 */
+		ZNPROPERTY(Field = 5)
+		Guid factorParameterId{};
+		/** 動的係数として読む先頭成分(パラメータのベクトル内 0..3)。 */
+		ZNPROPERTY(Field = 6)
+		uint8_t factorComponent{ 0 };
+		/** 読む成分数(1 = スカラ。ベースカラーでは rgb へブロードキャスト / 3 = rgb)。0 = 動的係数無し。 */
+		ZNPROPERTY(Field = 7)
+		uint8_t factorComponentCount{ 0 };
+		/** 定数項の積(マスクは x だけ使う)。 */
+		ZNPROPERTY(Field = 8)
+		Vector3f constantScale{ 1.0f, 1.0f, 1.0f };
+	};
+
 	// CsWriter: 書き手は C#(MaterialCooker → 生成 MaterialProductWriter)。span 要素
 	// (MaterialProductTexture)は root の参照から自動同梱される。
 	ZNSTRUCT(Product, CsWriter)
@@ -249,7 +285,21 @@ namespace zen
 		/** パラメータブロック内の Material Parameter Collection 参照表(無し = 空)。 */
 		ZNPROPERTY(Field = 16)
 		ProductSpan<MaterialProductCollectionRef> collections{};
+
+		/**
+		* レイトレースで読む値の所在(Docs/Design/RayTracing.md §2.1)。要素は kMaterialRtSourceCount 個で、
+		* [kMaterialRtSourceBaseColor] = BaseColor 式、[kMaterialRtSourceOpacity] = OpacityMask 式、[kMaterialRtSourceClipValue] =
+		* マスクのしきい値(well-known パラメータ "OpacityMaskClipValue" を動的係数とする所在)。後ろ 2 つは Masked 以外 status = 0。
+		* (C# の product writer がルートの値埋め構造体を書けないので span で持つ。)
+		*/
+		ZNPROPERTY(Field = 17)
+		ProductSpan<MaterialProductRtSource> rtSources{};
 	};
+
+	inline constexpr uint32_t kMaterialRtSourceBaseColor{ 0 };
+	inline constexpr uint32_t kMaterialRtSourceOpacity{ 1 };
+	inline constexpr uint32_t kMaterialRtSourceClipValue{ 2 };
+	inline constexpr uint32_t kMaterialRtSourceCount{ 3 };
 
 	inline constexpr uint8_t kMaterialProductFlagTwoSided{ 0x1 };
 }

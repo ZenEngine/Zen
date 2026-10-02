@@ -184,10 +184,13 @@ namespace zen
 				inputs.bucketMaterialInfo = bucketInfo.empty() ? nullptr : bucketInfo.data();
 				inputs.bucketCount = static_cast<uint32_t>(bucketInfo.size());
 			}
-			// TexelDensity のテクスチャ実寸読み(既定レイアウトのバケットのみ)。そのモードのときだけ
-			// 追跡ハンドルを取る(他モードで graph へ無用な import を足さない)。scene が無い
-			// プレビュー/サムネイル view では無効のまま = 参照辺長で代用する。
-			if (debugViewValue == static_cast<int32_t>(DebugViewMode::TexelDensity) && scene != nullptr)
+			// TexelDensity のテクスチャ実寸読み(既定レイアウトのバケットのみ)と RT 系(ヒットのベースカラー・マスクの所在)。
+			// そのモードのときだけ追跡ハンドルを取る(他モードで graph へ無用な import を足さない)。scene が無い
+			// プレビュー/サムネイル view では無効のまま = 参照辺長で代用する / RT は灰・不透明。
+			if ((debugViewValue == static_cast<int32_t>(DebugViewMode::TexelDensity)
+				|| debugViewValue == static_cast<int32_t>(DebugViewMode::RtAlbedo)
+				|| debugViewValue == static_cast<int32_t>(DebugViewMode::RtNormal)
+				|| debugViewValue == static_cast<int32_t>(DebugViewMode::RtInstance)) && scene != nullptr)
 			{
 				inputs.materials = scene->GetMaterialSystem().GraphRef(graph);
 			}

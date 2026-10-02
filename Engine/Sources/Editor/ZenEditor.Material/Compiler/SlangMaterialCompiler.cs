@@ -90,6 +90,12 @@ namespace ZenEditor.Material.Compiler
         /// <summary>両面描画(出力ノードのプロパティ)。ソースには焼かれず product の flags へ載る(Foliage.md M1)。</summary>
         public bool TwoSided { get; init; }
 
+        /// <summary>レイトレースのベースカラーの所在(BaseColor 式の解析。Docs/Design/RayTracing.md §2.1)。</summary>
+        public RtSourceAnalysis RtBaseColor { get; init; } = RtSourceAnalysis.Unsupported("未解析");
+
+        /// <summary>レイトレースのマスクの所在(Masked のときだけ解析。それ以外は Unsupported)。</summary>
+        public RtSourceAnalysis RtOpacity { get; init; } = RtSourceAnalysis.Unsupported("Masked ではない");
+
         public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
     }
 
@@ -254,6 +260,11 @@ namespace ZenEditor.Material.Compiler
                 Textures = new List<MaterialTextureBinding>(_textures),
                 Collections = new List<MaterialCollectionBinding>(_collections),
                 LineToNode = new Dictionary<int, MaterialNode>(_lineToNode),
+                // レイトレースは生成 PS を実行できないので、ベースカラーとマスクの式の形を解析して所在だけを記録する。
+                RtBaseColor = RtSurfaceAnalysis.AnalyzeColor(baseColor, _textures),
+                RtOpacity = opacityMask != null
+                    ? RtSurfaceAnalysis.AnalyzeScalar(opacityMask, _textures)
+                    : RtSourceAnalysis.Unsupported("Masked ではない"),
             };
         }
 

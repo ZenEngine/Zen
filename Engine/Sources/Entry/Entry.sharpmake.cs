@@ -50,9 +50,9 @@ namespace Zen
             // dev コマンドレット(--run=SchemaDump 等)。reflection 経由でのみ参照されるため whole-archive で
             // 登録 TU の生存を保証する(下の ConfigureWin64 を参照)。Development は常に Lib。
             conf.AddPrivateDependency<DevelopmentProject>(target);
-            conf.AddPrivateDependency<ProjectProject>(
-                target,
-                DependencySetting.OnlyBuildOrder);
+            // Project: Debug は DLL(Launcher が LoadModule で読む。import lib はシンボル参照が無いのでロード時依存にならない)、
+            // Profile/Retail は静的リンク(静的 registrar をアンカーで残す)。プラグインの Game モジュールと同じ扱い。
+            conf.AddPrivateDependency<ProjectProject>(target);
             // 有効なプラグインの Game モジュール(解決結果が真実)。Launcher は生成ヘッダの一覧を LoadModule する。
             PluginCatalog.LinkEnabledGameModules(conf, target);
 

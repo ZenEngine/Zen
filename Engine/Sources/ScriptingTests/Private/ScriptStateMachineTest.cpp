@@ -16,6 +16,7 @@
 #include <memory>
 #include <thread>
 #include <ZenTesting/TempDirectory.h>
+#include "ScriptTestManagedDirectory.h"
 
 // エンジンの管理モジュール(Zen.StateMachine)を参照するゲームのスクリプトの実地検証(Docs/Design/StateMachine.md §1.3)。
 // Sandbox の Game.dll の StateMachineSample(待機 Y=0.5 → 0.2 秒後に上昇 Y=1 → タスクで 3 フレーム → 着地 Y=2)を動かし、
@@ -45,11 +46,12 @@ namespace zen::test
 		const std::filesystem::path sourceDll{ root / L"Samples" / L"Sandbox" / L"Binaries" / L"Managed" / L"Game.dll" };
 		if (!std::filesystem::exists(sourceDll))
 		{
+			// サンプル(Samples/Sandbox)はリポジトリに含まれない(.gitignore)= 環境の事実なので SKIP。
 			GTEST_SKIP() << "Game.dll がありません(dotnet build Samples/Sandbox/Scripts/Sandbox.Game.csproj)。";
 		}
-		if (!std::filesystem::exists(root / L"Engine" / L"binaries" / L"managed" / L"Zen.StateMachine.dll"))
+		if (!std::filesystem::exists(zen::test::ScriptTestManagedDirectory() / L"Zen.StateMachine.dll"))
 		{
-			GTEST_SKIP() << "Zen.StateMachine.dll がありません(dotnet build Engine/Sources/Managed/Zen.StateMachine)。";
+			FAIL() << "Zen.StateMachine.dll がありません(dotnet build Engine/Sources/Managed/Zen.StateMachine)。";
 		}
 
 		// temp へコピー(上書きでホットリロードを起こせるように)。
@@ -65,7 +67,7 @@ namespace zen::test
 		desc.gameAssemblyPath = tempDll.u8string();
 		if (!host.Initialize(desc))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 		ASSERT_TRUE(sink->IsScriptType(StringView{ u8"Game.StateMachineSample" }));

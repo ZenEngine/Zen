@@ -138,8 +138,22 @@ namespace zen::rhi
 		//   TLAS ビルド → RayQuery 参照            : Barrier(AccelStructBuild, AccelStructRead)
 		//------------------------------------------------------------------
 
-		/** BLAS をビルドする(ジオメトリは Device::CreateBlas で解決済み)。再ビルドも同じ呼び出し。 */
-		void BuildBlas(AccelStructHandle handle);
+		/**
+		* BLAS をビルドする(ジオメトリは Device::CreateBlas で解決済み)。再ビルドも同じ呼び出し。
+		* vertexSources を渡すとジオメトリの頂点バッファをこの呼び出しに限り差し替える(件数 = ジオメトリ数)。
+		*/
+		void BuildBlas(AccelStructHandle handle, zen::Span<const BlasVertexSource> vertexSources = {});
+		/**
+		* BLAS を更新(refit)する(BlasDesc::allowUpdate で作ったもののみ。先に 1 回 BuildBlas 済みであること)。
+		* 頂点位置だけが変わった前提で、トポロジ・頂点数・形式は生成時のまま。vertexSources は BuildBlas と同じ。
+		* 同期は BuildBlas と同じ(頂点の書き込み → AccelStructBuild、更新 → 参照側)。
+		*/
+		void UpdateBlas(AccelStructHandle handle, zen::Span<const BlasVertexSource> vertexSources = {});
+		/**
+		* source(ビルド済み・allowCompaction)を dst(Device::CreateCompactedBlas)へ詰めてコピーする。
+		* 同期: source のビルド → コピーは AccelStructBuild → AccelStructBuild、コピー → 参照は AccelStructBuild → 参照側。
+		*/
+		void CopyBlasCompacted(AccelStructHandle dst, AccelStructHandle source);
 
 		/**
 		* TLAS をインスタンス列でビルドする。インスタンス記述子はこのフレームのトランジェントへ

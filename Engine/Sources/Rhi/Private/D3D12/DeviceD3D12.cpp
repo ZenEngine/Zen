@@ -33,9 +33,64 @@
 namespace zen::rhi
 {
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRhiMemory, Info, All);
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRhiDevice, Info, All);
 
 	namespace
 	{
+		/** アダプタの情報(名前・ID・ドライバ版数・メモリ量)。 */
+		[[nodiscard]] AdapterInfo QueryAdapterInfo(IDXGIAdapter3& adapter)
+		{
+			AdapterInfo info{};
+			DXGI_ADAPTER_DESC2 desc{};
+			if (FAILED(adapter.GetDesc2(&desc)))
+			{
+				return info;
+			}
+			const TStringCast<char8_t> name{ StrCast<char8_t>(desc.Description) };
+			if (name.IsValid())
+			{
+				const size_t length{ (std::min)(name.Length(), std::size(info.name) - 1) };
+				std::memcpy(info.name, name.Get(), length * sizeof(char8_t));
+				info.name[length] = u8'\0';
+			}
+			info.vendorId = desc.VendorId;
+			info.vendor = GpuVendorFromId(desc.VendorId);
+			info.deviceId = desc.DeviceId;
+			info.subSystemId = desc.SubSysId;
+			info.revision = desc.Revision;
+			info.dedicatedVideoMemoryBytes = desc.DedicatedVideoMemory;
+			info.dedicatedSystemMemoryBytes = desc.DedicatedSystemMemory;
+			info.sharedSystemMemoryBytes = desc.SharedSystemMemory;
+			// ユーザーモードドライバの版数(IDXGIDevice を問い合わせたときだけ返る。上位から a.b.c.d の 16bit ずつ)。
+			LARGE_INTEGER umdVersion{};
+			if (SUCCEEDED(adapter.CheckInterfaceSupport(__uuidof(IDXGIDevice), &umdVersion)))
+			{
+				const uint64_t v{ static_cast<uint64_t>(umdVersion.QuadPart) };
+				info.driverVersion[0] = static_cast<uint16_t>(v >> 48);
+				info.driverVersion[1] = static_cast<uint16_t>(v >> 32);
+				info.driverVersion[2] = static_cast<uint16_t>(v >> 16);
+				info.driverVersion[3] = static_cast<uint16_t>(v);
+			}
+			return info;
+		}
+
+		/** ログ用のドライバ版数(a.b.c.d。NVIDIA はユーザー向けの版数を併記)。 */
+		[[nodiscard]] String FormatDriverVersion(const AdapterInfo& info)
+		{
+			if (!info.HasDriverVersion())
+			{
+				return String{ u8"不明" };
+			}
+			char text[64]{};
+			int32_t length{ std::snprintf(text, sizeof(text), "%u.%u.%u.%u",
+				static_cast<uint32_t>(info.driverVersion[0]), static_cast<uint32_t>(info.driverVersion[1]),
+				static_cast<uint32_t>(info.driverVersion[2]), static_cast<uint32_t>(info.driverVersion[3])) };
+			if (const uint32_t nvidia{ info.NvidiaDisplayVersionTimes100() }; nvidia != 0 && length > 0)
+			{
+				length += std::snprintf(text + length, sizeof(text) - static_cast<size_t>(length), " (NVIDIA %u.%02u)", nvidia / 100, nvidia % 100);
+			}
+			return String{ reinterpret_cast<const char8_t*>(text) };
+		}
 		constexpr uint8_t NumQueues{ static_cast<uint8_t>(CommandQueueType::Count) };
 		constexpr uint64_t TransientChunkSize{ 16 * 1024 * 1024 };
 		/** これ以上の確保で予算を超えたら名前付きで警告する(大きい連続ブロックほど VidMM が VRAM に置けず退避が長引く)。 */
@@ -477,6 +532,10 @@ namespace zen::rhi
 		: _factory{ std::move(factory) }
 		, _adapter{ std::move(adapter) }
 	{
+		if (_adapter != nullptr)
+		{
+			_adapterInfo = QueryAdapterInfo(*_adapter.Get());
+		}
 	}
 
 	DeviceD3D12::~DeviceD3D12()
@@ -2764,9 +2823,10 @@ namespace zen::rhi
 			geometries.push_back(d);
 		}
 
+		ZEN_EXPECTS_MSG(!(desc.allowUpdate && desc.allowCompaction), u8"allowUpdate と allowCompaction は併用しない");
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
 		inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-		inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+		inputs.Flags = d3d12::BlasBuildFlags(desc.allowUpdate, desc.allowCompaction);
 		inputs.NumDescs = desc.geometryCount;
 		inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 		inputs.pGeometryDescs = geometries.data();
@@ -2783,7 +2843,10 @@ namespace zen::rhi
 		TRefCountPtr<D3D12MA::Allocation> scratchAllocation{};
 		TRefCountPtr<ID3D12Resource> scratch{};
 		if (!CreateAccelStructBuffer(*_allocator.Get(), prebuild.ResultDataMaxSizeInBytes, true, desc.debugName, resultAllocation, result)
-			|| !CreateAccelStructBuffer(*_allocator.Get(), prebuild.ScratchDataSizeInBytes, false, u8"BlasScratch", scratchAllocation, scratch))
+			// 更新可能な BLAS は同じ scratch を更新にも使う(更新用の大きさも満たす)。
+			|| !CreateAccelStructBuffer(*_allocator.Get(),
+				desc.allowUpdate ? (std::max)(prebuild.ScratchDataSizeInBytes, prebuild.UpdateScratchDataSizeInBytes) : prebuild.ScratchDataSizeInBytes,
+				false, u8"BlasScratch", scratchAllocation, scratch))
 		{
 			return {};
 		}
@@ -2799,6 +2862,10 @@ namespace zen::rhi
 		slot.geometries = std::move(geometries);
 		slot.maxInstances = 0;
 		slot.isTlas = false;
+		slot.allowUpdate = desc.allowUpdate;
+		slot.resultSizeBytes = prebuild.ResultDataMaxSizeInBytes;
+		// クエリ領域が尽きたらコンパクションしない(BLAS 自体は使える)。
+		slot.compactionQuery = desc.allowCompaction ? AllocateCompactionQuery() : 0xFFFFFFFFu;
 		slot.srvIndex = InvalidBindlessIndex;
 		return handle;
 	}
@@ -2858,6 +2925,124 @@ namespace zen::rhi
 		return handle;
 	}
 
+	bool DeviceD3D12::EnsureCompactionQueries()
+	{
+		if (_compactionQuery != nullptr)
+		{
+			return true;
+		}
+		const uint64_t sizeInBytes{ static_cast<uint64_t>(kMaxCompactionQueries) * sizeof(uint64_t) };
+		const D3D12_RESOURCE_DESC1 desc
+		{
+			.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+			.Alignment = 0,
+			.Width = sizeInBytes,
+			.Height = 1,
+			.DepthOrArraySize = 1,
+			.MipLevels = 1,
+			.Format = DXGI_FORMAT_UNKNOWN,
+			.SampleDesc = {.Count = 1, .Quality = 0 },
+			.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+			.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+			.SamplerFeedbackMipRegion = {}
+		};
+		D3D12_RESOURCE_DESC1 readbackDesc{ desc };
+		readbackDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+		if (FAILED(AllocateResource(*_allocator.Get(), D3D12_HEAP_TYPE_DEFAULT, desc, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr,
+				u8"BlasCompactionQuery", _compactionQueryAllocation, _compactionQuery))
+			|| FAILED(AllocateResource(*_allocator.Get(), D3D12_HEAP_TYPE_READBACK, readbackDesc, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr,
+				u8"BlasCompactionReadback", _compactionReadbackAllocation, _compactionReadback)))
+		{
+			_compactionQuery = nullptr;
+			_compactionReadback = nullptr;
+			return false;
+		}
+		void* mapped{ nullptr };
+		_compactionReadback->Map(0, nullptr, &mapped);
+		_compactionReadbackData = static_cast<volatile uint32_t*>(mapped);
+		return true;
+	}
+
+	uint32_t DeviceD3D12::AllocateCompactionQuery()
+	{
+		if (!EnsureCompactionQueries())
+		{
+			return 0xFFFFFFFFu;
+		}
+		uint32_t query{ 0xFFFFFFFFu };
+		if (!_freeCompactionQueries.empty())
+		{
+			query = _freeCompactionQueries.back();
+			_freeCompactionQueries.pop_back();
+		}
+		else if (_nextCompactionQuery < kMaxCompactionQueries)
+		{
+			query = _nextCompactionQuery++;
+		}
+		else
+		{
+			if (!_compactionQueriesExhaustedLogged)
+			{
+				_compactionQueriesExhaustedLogged = true;
+				ZEN_LOG(LogRhiMemory, Warning, u8"BLAS のコンパクション用クエリ({Count} 件)が尽きた。以後の BLAS は詰め直さない", kMaxCompactionQueries);
+			}
+			return 0xFFFFFFFFu;
+		}
+		// 前の持ち主の値が残らないよう 0(= 未確定)にしておく。GPU はまだこの番号へ書いていない(解放は GPU 完了後)。
+		_compactionReadbackData[query * 2 + 0] = 0;
+		_compactionReadbackData[query * 2 + 1] = 0;
+		return query;
+	}
+
+	GpuVirtualAddress DeviceD3D12::GetCompactionQueryAddress(const uint32_t query) const
+	{
+		return _compactionQuery->GetGPUVirtualAddress() + static_cast<uint64_t>(query) * sizeof(uint64_t);
+	}
+
+	uint64_t DeviceD3D12::GetBlasCompactedSize(const AccelStructHandle handle) const
+	{
+		const AccelStructSlotD3D12& slot{ _accelStructs.Get(handle) };
+		if (slot.compactionQuery == 0xFFFFFFFFu || _compactionReadbackData == nullptr)
+		{
+			return 0;
+		}
+		// GPU のコピーは 8 バイトを一度に書く。下位 → 上位の順に読み、下位が 0 なら未確定(BLAS のサイズが 0 になることは無い)。
+		const uint32_t low{ _compactionReadbackData[slot.compactionQuery * 2 + 0] };
+		const uint32_t high{ _compactionReadbackData[slot.compactionQuery * 2 + 1] };
+		return (static_cast<uint64_t>(high) << 32) | low;
+	}
+
+	AccelStructHandle DeviceD3D12::CreateCompactedBlas(const AccelStructHandle source, const char8_t* debugName)
+	{
+		const uint64_t compactedSize{ GetBlasCompactedSize(source) };
+		if (compactedSize == 0)
+		{
+			return {};
+		}
+		TRefCountPtr<D3D12MA::Allocation> resultAllocation{};
+		TRefCountPtr<ID3D12Resource> result{};
+		if (!CreateAccelStructBuffer(*_allocator.Get(), compactedSize, true, debugName != nullptr ? debugName : u8"CompactedBlas",
+			resultAllocation, result))
+		{
+			return {};
+		}
+		const AccelStructHandle handle{ _accelStructs.Allocate() };
+		AccelStructSlotD3D12& slot{ _accelStructs.Get(handle) };
+		const AccelStructSlotD3D12& sourceSlot{ _accelStructs.Get(source) };
+		slot.resultVa = result->GetGPUVirtualAddress();
+		slot.scratchVa = 0; // 作り直し・更新はできない(BuildBlas / UpdateBlas が assert)
+		slot.result = std::move(result);
+		slot.resultAllocation = std::move(resultAllocation);
+		slot.geometries = sourceSlot.geometries;
+		slot.maxInstances = 0;
+		slot.isTlas = false;
+		slot.allowUpdate = false;
+		slot.compactionQuery = 0xFFFFFFFFu;
+		slot.resultSizeBytes = compactedSize;
+		slot.srvIndex = InvalidBindlessIndex;
+		return handle;
+	}
+
 	void DeviceD3D12::ReleaseAccelStructScratch(const AccelStructHandle handle)
 	{
 		if (!_accelStructs.IsValid(handle))
@@ -2883,6 +3068,11 @@ namespace zen::rhi
 			DeferBindlessIndex(slot.srvIndex);
 		}
 		DeferObject(std::move(slot.scratch), std::move(slot.scratchAllocation));
+		if (slot.compactionQuery != 0xFFFFFFFFu)
+		{
+			// GPU がまだこの番号へ書きうるので、投入済みの作業が終わってから返す。
+			DeferUntilRetired([this, query = slot.compactionQuery]() { _freeCompactionQueries.push_back(query); });
+		}
 
 		_accelStructs.Free(handle);
 	}
@@ -3273,10 +3463,23 @@ namespace zen::rhi
 			}
 
 			std::unique_ptr<DeviceD3D12> device{ std::make_unique<DeviceD3D12>(factory, std::move(adapter3)) };
-			if (device->Init(effectiveDesc) == ResultCode::Success)
+			const AdapterInfo& info{ device->GetAdapterInfo() };
+			const ResultCode result{ device->Init(effectiveDesc) };
+			if (result == ResultCode::Success)
 			{
+				// どの GPU で動いているかを必ず残す(不具合報告・GPU ごとの差の切り分け)。
+				ZEN_LOG(LogRhiDevice, Info,
+					u8"GPU: {Name}(ベンダー {Vendor} 0x{VendorId:04X} / デバイス 0x{DeviceId:04X} / リビジョン {Revision})"
+					u8" ドライバ {Driver} / 専用 VRAM {Vram} MB / 共有メモリ {Shared} MB / レイトレース {Rt}",
+					info.name, GetGpuVendorName(info.vendor), info.vendorId, info.deviceId, info.revision, FormatDriverVersion(info),
+					info.dedicatedVideoMemoryBytes / (1024ull * 1024ull), info.sharedSystemMemoryBytes / (1024ull * 1024ull),
+					device->SupportsRayTracing() ? u8"対応" : u8"非対応");
 				return device;
 			}
+			ZEN_LOG(LogRhiDevice, Info, u8"GPU {Name}(ドライバ {Driver})は使わない: {Reason}", info.name, FormatDriverVersion(info),
+				result == ResultCode::UnsupportedHardware
+					? u8"機能フロア(SM6.6 / ResourceBindingTier3 / EnhancedBarriers / メッシュシェーダ等)を満たさない"
+					: u8"デバイスの初期化に失敗した");
 		}
 
 		return nullptr;

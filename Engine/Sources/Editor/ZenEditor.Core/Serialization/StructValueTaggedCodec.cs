@@ -41,12 +41,10 @@ namespace ZenEditor.Core.Serialization
         public static byte[] Encode(ZnClass type, StructValue values, TypeRegistry registry,
             Func<SceneObjectRef, (ulong Entity, ulong Component)>? objectRefs)
         {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream, Encoding.UTF8);
+            using var writer = new ZtfsWriter();
             ZtfsWireFormat.WriteDocumentHeader(writer);
             WriteObject(writer, registry.GetAllFields(type), values, registry, objectRefs);
-            writer.Flush();
-            return stream.ToArray();
+            return writer.ToArray();
         }
 
         /// <summary>
@@ -65,10 +63,9 @@ namespace ZenEditor.Core.Serialization
         public static void Decode(ReadOnlySpan<byte> data, ZnClass type, StructValue target, TypeRegistry registry,
             IReadOnlySet<string>? tolerateUnknownFields)
         {
-            using var stream = new MemoryStream(data.ToArray());
-            using var reader = new BinaryReader(stream, Encoding.UTF8);
-            ZtfsWireFormat.ReadDocumentHeader(reader);
-            ReadObject(reader, stream.Length, registry.GetAllFields(type), target, registry, type.Name, tolerateUnknownFields);
+            var reader = new ZtfsReader(data);
+            ZtfsWireFormat.ReadDocumentHeader(ref reader);
+            ReadObject(ref reader, registry.GetAllFields(type), target, registry, type.Name, tolerateUnknownFields);
         }
 
         /// <summary>
@@ -80,12 +77,11 @@ namespace ZenEditor.Core.Serialization
             value = false;
             try
             {
-                using var stream = new MemoryStream(data.ToArray());
-                using var reader = new BinaryReader(stream, Encoding.UTF8);
-                ZtfsWireFormat.ReadDocumentHeader(reader);
-                while (reader.BaseStream.Position < stream.Length)
+                var reader = new ZtfsReader(data);
+                ZtfsWireFormat.ReadDocumentHeader(ref reader);
+                while (!reader.End)
                 {
-                    (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, stream.Length);
+                    ReadOnlySpan<byte> valueBytes = ZtfsWireFormat.ReadField(ref reader, out string name, out Wire wire);
                     if (name != fieldName)
                     {
                         continue;
@@ -108,50 +104,50 @@ namespace ZenEditor.Core.Serialization
         // ===== 書き込み =====
 
         private static void WriteObject(
-            BinaryWriter writer, IReadOnlyList<Property> fields, StructValue values, TypeRegistry registry,
+            ZtfsWriter writer, IReadOnlyList<Property> fields, StructValue values, TypeRegistry registry,
             Func<SceneObjectRef, (ulong Entity, ulong Component)>? objectRefs)
         {
-            var written = new List<(string Name, Wire Wire, byte[] Bytes)>();
-            foreach (Property field in fields)
+            // 決定性: FieldTaggedSerializer と同じく名前 ordinal 昇順。
+            foreach (Property field in fields.OrderBy(f => f.Name, StringComparer.Ordinal))
             {
                 if (values.Field(field.Name) is not { } value)
                 {
                     continue;
                 }
-                if (EncodeTypedValue(field.Type, value, registry, objectRefs) is not { } encoded)
+                ZtfsWireFormat.FieldScope scope = ZtfsWireFormat.BeginField(writer, field.Name);
+                if (EncodeTypedValue(writer, field.Type, value, registry, objectRefs) is { } wire)
                 {
-                    continue; // 未対応 kind / 無効 guid はフィールドごと省略(欠落=既定のまま)
+                    ZtfsWireFormat.EndField(writer, scope, wire);
                 }
-                written.Add((field.Name, encoded.Wire, encoded.Bytes));
-            }
-            // 決定性: FieldTaggedSerializer と同じく名前 ordinal 昇順。
-            foreach ((string name, Wire wire, byte[] bytes) in written.OrderBy(f => f.Name, StringComparer.Ordinal))
-            {
-                ZtfsWireFormat.WriteField(writer, name, wire, bytes);
+                else
+                {
+                    ZtfsWireFormat.CancelField(writer, scope); // 未対応 kind / 無効 guid はフィールドごと省略(欠落=既定のまま)
+                }
             }
         }
 
-        /// <summary>型記述(ZnTypeRef)に従って値1個を符号化する。配列要素・struct 入れ子もこの1関数で再帰する。</summary>
-        private static (Wire Wire, byte[] Bytes)? EncodeTypedValue(
-            ZnTypeRef type, PropertyValue? value, TypeRegistry registry,
+        /// <summary>
+        /// 型記述(ZnTypeRef)に従って値1個を writer へ直接書き、wire 種別を返す。配列要素・struct 入れ子もこの1関数で再帰する。
+        /// 書けない値は null(途中まで書いた分は呼び出し側のスコープが取り消す)。
+        /// </summary>
+        private static Wire? EncodeTypedValue(
+            ZtfsWriter w, ZnTypeRef type, PropertyValue? value, TypeRegistry registry,
             Func<SceneObjectRef, (ulong Entity, ulong Component)>? objectRefs)
         {
-            using var ms = new MemoryStream();
-            using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
             switch (type.Kind)
             {
                 case TypeKind.Bool:
-                    w.Write((value as ScalarValue)?.AsBool() ?? false);
-                    return Finish(Wire.Bool);
+                    w.WriteBool((value as ScalarValue)?.AsBool() ?? false);
+                    return Wire.Bool;
                 case TypeKind.Int:
                     ZtfsWireFormat.WriteZigZag(w, (value as ScalarValue)?.AsInt() ?? 0);
-                    return Finish(Wire.VarIntSigned);
+                    return Wire.VarIntSigned;
                 case TypeKind.Float:
-                    w.Write((float)((value as ScalarValue)?.AsDouble() ?? 0));
-                    return Finish(Wire.Fixed32);
+                    w.WriteSingle((float)((value as ScalarValue)?.AsDouble() ?? 0));
+                    return Wire.Fixed32;
                 case TypeKind.Double:
-                    w.Write((value as ScalarValue)?.AsDouble() ?? 0);
-                    return Finish(Wire.Fixed64);
+                    w.WriteDouble((value as ScalarValue)?.AsDouble() ?? 0);
+                    return Wire.Fixed64;
                 case TypeKind.String or TypeKind.Name:
                     // ResourceRef(アセット参照)は AssetRef で書く(C++ が 16B を直接 Guid に読める)。
                     // 参照であることは型自身(ZnTypeRef.ResourceTypeId)が知っている=配列要素でも同じ分岐を通る。
@@ -161,9 +157,9 @@ namespace ZenEditor.Core.Serialization
                         {
                             return null; // 参照なし。単独フィールドは省略、配列要素は Null(呼び出し側が書く)
                         }
-                        w.Write(id.Low);
-                        w.Write(id.High);
-                        return Finish(Wire.AssetRef);
+                        w.WriteUInt64(id.Low);
+                        w.WriteUInt64(id.High);
+                        return Wire.AssetRef;
                     }
                     // オブジェクト参照: 同期のときだけ id の組へ変換する(保存は identity の文字列のまま)。
                     if (type.IsObjectRef && objectRefs != null)
@@ -172,15 +168,15 @@ namespace ZenEditor.Core.Serialization
                             (value as ScalarValue)?.AsString(), out SceneObjectRef reference) && reference.IsValid
                             ? objectRefs(reference)
                             : (0UL, 0UL);
-                        w.Write(entity);
-                        w.Write(type.ObjectRef == ObjectRefKind.Component ? component : 0UL);
-                        return Finish(Wire.ObjectRef);
+                        w.WriteUInt64(entity);
+                        w.WriteUInt64(type.ObjectRef == ObjectRefKind.Component ? component : 0UL);
+                        return Wire.ObjectRef;
                     }
-                    w.Write(Encoding.UTF8.GetBytes((value as ScalarValue)?.AsString() ?? string.Empty));
-                    return Finish(Wire.String);
+                    w.WriteUtf8((value as ScalarValue)?.AsString() ?? string.Empty);
+                    return Wire.String;
                 case TypeKind.Enum:
                     ZtfsWireFormat.WriteZigZag(w, (value as EnumValue)?.Underlying ?? 0);
-                    return Finish(Wire.VarIntSigned);
+                    return Wire.VarIntSigned;
                 case TypeKind.Struct:
                     if (value is not StructValue nested || type.StructId is not { } structId
                         || registry.FindStruct(structId) is not { } structType)
@@ -188,7 +184,7 @@ namespace ZenEditor.Core.Serialization
                         return null;
                     }
                     WriteObject(w, structType.Fields, nested, registry, objectRefs);
-                    return Finish(Wire.Struct);
+                    return Wire.Struct;
                 case TypeKind.Array when type.Element is { } elementType:
                 {
                     // Array = varint count + count×[wireType u8][length varint][bytes]。要素が書けない場合
@@ -198,37 +194,33 @@ namespace ZenEditor.Core.Serialization
                     ZtfsWireFormat.WriteArrayCount(w, count);
                     for (int i = 0; i < count; i++)
                     {
-                        if (EncodeTypedValue(elementType, array!.Items[i], registry, objectRefs) is { } element)
+                        ZtfsWireFormat.FieldScope item = ZtfsWireFormat.BeginArrayItem(w);
+                        if (EncodeTypedValue(w, elementType, array!.Items[i], registry, objectRefs) is { } element)
                         {
-                            ZtfsWireFormat.WriteArrayItem(w, element.Wire, element.Bytes);
+                            ZtfsWireFormat.EndArrayItem(w, item, element);
                         }
                         else
                         {
-                            ZtfsWireFormat.WriteArrayItem(w, Wire.Null, Array.Empty<byte>());
+                            ZtfsWireFormat.CancelArrayItem(w, item);
+                            ZtfsWireFormat.WriteArrayItem(w, Wire.Null, ReadOnlySpan<byte>.Empty);
                         }
                     }
-                    return Finish(Wire.Array);
+                    return Wire.Array;
                 }
                 default:
                     return null; // Object 参照等はコンポーネント未使用のため未対応
-            }
-
-            (Wire, byte[]) Finish(Wire wire)
-            {
-                w.Flush();
-                return (wire, ms.ToArray());
             }
         }
 
         // ===== 読み込み =====
 
         private static void ReadObject(
-            BinaryReader reader, long endPosition, IReadOnlyList<Property> fields, StructValue target,
+            ref ZtfsReader reader, IReadOnlyList<Property> fields, StructValue target,
             TypeRegistry registry, string owner, IReadOnlySet<string>? tolerateUnknownFields = null)
         {
-            while (reader.BaseStream.Position < endPosition)
+            while (!reader.End)
             {
-                (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, endPosition);
+                ReadOnlySpan<byte> valueBytes = ZtfsWireFormat.ReadField(ref reader, out string name, out Wire wire);
                 Property? field = ResolveField(fields, name);
                 if (field == null)
                 {
@@ -284,16 +276,15 @@ namespace ZenEditor.Core.Serialization
         /// kind 不一致/未対応は null(呼び出し側が既定のまま維持)。
         /// </summary>
         private static PropertyValue? ReadTypedValue(
-            Wire wire, byte[] bytes, ZnTypeRef type, PropertyValue? existing, TypeRegistry registry)
+            Wire wire, ReadOnlySpan<byte> bytes, ZnTypeRef type, PropertyValue? existing, TypeRegistry registry)
         {
-            using var ms = new MemoryStream(bytes);
-            using var r = new BinaryReader(ms, Encoding.UTF8);
+            var r = new ZtfsReader(bytes);
             switch (type.Kind)
             {
                 case TypeKind.Bool when wire == Wire.Bool:
-                    return new ScalarValue(r.ReadBoolean());
+                    return new ScalarValue(r.ReadBool());
                 case TypeKind.Int when wire == Wire.VarIntSigned:
-                    return new ScalarValue(ZtfsWireFormat.ReadZigZag(r));
+                    return new ScalarValue(ZtfsWireFormat.ReadZigZag(ref r));
                 case TypeKind.Float when wire == Wire.Fixed32:
                     return new ScalarValue((double)r.ReadSingle());
                 case TypeKind.Double when wire == Wire.Fixed64:
@@ -307,22 +298,22 @@ namespace ZenEditor.Core.Serialization
                     // 配列要素の「参照なし」スロット(書き込み側が Null で位置を保った)。
                     return new ScalarValue(string.Empty);
                 case TypeKind.Enum when wire == Wire.VarIntSigned:
-                    return new EnumValue(ZtfsWireFormat.ReadZigZag(r));
+                    return new EnumValue(ZtfsWireFormat.ReadZigZag(ref r));
                 case TypeKind.Struct when wire == Wire.Struct:
                     if (type.StructId is { } structId && registry.FindStruct(structId) is { } structType)
                     {
                         var nested = existing as StructValue ?? new StructValue();
-                        ReadObject(r, bytes.Length, structType.Fields, nested, registry, structType.Name);
+                        ReadObject(ref r, structType.Fields, nested, registry, structType.Name);
                         return nested;
                     }
                     return null;
                 case TypeKind.Array when wire == Wire.Array && type.Element is { } elementType:
                 {
-                    int count = ZtfsWireFormat.ReadArrayCount(r);
+                    int count = ZtfsWireFormat.ReadArrayCount(ref r);
                     var array = new ArrayValue();
                     for (int i = 0; i < count; i++)
                     {
-                        (Wire itemWire, byte[] itemBytes) = ZtfsWireFormat.ReadArrayItem(r, bytes.Length);
+                        ReadOnlySpan<byte> itemBytes = ZtfsWireFormat.ReadArrayItem(ref r, out Wire itemWire);
                         // 要素は位置が意味を持つ(index=materialSlot 等)ので、読めない要素も既定値で場所を埋める。
                         array.Items.Add(ReadTypedValue(itemWire, itemBytes, elementType, null, registry)
                             ?? new ScalarValue(string.Empty));

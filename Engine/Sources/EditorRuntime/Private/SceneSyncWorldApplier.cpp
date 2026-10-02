@@ -7,7 +7,6 @@
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h> // ホットリロードのプレビュー通知
 #include <ZnEngine/Components/ScriptComponent.h>
-#include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Guid.h>
 
@@ -66,11 +65,8 @@ namespace zen
 		_componentToNative.clear();
 		// スナップショットの間に取り付くスクリプトは、値の適用までで止める(ライフサイクルは EndLoad でまとめて)=
 		// 初期化コードに「参照先がまだ届いていない途中の状態」を見せない。
-		if (ScriptComponentSink* sink{ _world.Subsystems().Get<ScriptComponentSink>() })
-		{
-			sink->BeginAttachBatch();
-			_inLoadBatch = true;
-		}
+		_world.BeginAttachBatch();
+		_inLoadBatch = true;
 	}
 
 	void SceneSyncWorldApplier::EndLoad()
@@ -78,10 +74,7 @@ namespace zen
 		if (_inLoadBatch)
 		{
 			_inLoadBatch = false;
-			if (ScriptComponentSink* sink{ _world.Subsystems().Get<ScriptComponentSink>() })
-			{
-				sink->EndAttachBatch();
-			}
+			_world.EndAttachBatch();
 		}
 	}
 

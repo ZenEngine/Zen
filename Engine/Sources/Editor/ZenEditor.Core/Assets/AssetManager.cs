@@ -68,7 +68,12 @@ namespace ZenEditor.Core.Assets
             if (!_pendingLoads.TryGetValue(id, out Task<Asset?>? pending))
             {
                 string path = realPath;
-                pending = Task.Run(() => _serializer.Read(path));
+                pending = Task.Run(() =>
+                {
+                    using System.Diagnostics.Activity? activity =
+                        Diagnostics.EditorTelemetry.Level.StartActivity(Diagnostics.EditorTelemetry.Spans.AssetRead);
+                    return _serializer.Read(path);
+                });
                 _pendingLoads[id] = pending;
             }
             Asset? loaded;

@@ -82,6 +82,32 @@ namespace ZenEditor.Core
         /// 再生成可能な中間生成物(リフレクションスキーマ等)。Saved(揮発実行物)とは区別する。</summary>
         public static string IntermediateDir => PathHelper.Combine(WritableBase, IntermediateFolder);
 
+        private static string? _cookCacheDirOverride;
+
+        /// <summary>
+        /// cook のキャッシュ置き場の基準(この下に <c>Cooked</c> / <c>DerivedCache</c>)。既定 = <see cref="IntermediateDir"/>。
+        /// cook の成果物・記録・派生キャッシュはすべてここ基準で引く(<c>IntermediateDir</c> を直接使わない)。
+        /// リフレクションスキーマ・AssetIndex など cook 以外は <see cref="IntermediateDir"/> のまま。
+        /// </summary>
+        public static string CookCacheDir =>
+            _cookCacheDirOverride ?? CookCacheDirFromEnvironment() ?? IntermediateDir;
+
+        /// <summary>cook のキャッシュ置き場を外から指定する環境変数(子プロセスで別の置き場へ cook させる用。例: cook の決定性検査)。</summary>
+        public const string CookCacheDirVariable = "ZEN_COOK_CACHE_DIR";
+
+        private static string? CookCacheDirFromEnvironment()
+        {
+            string? value = Environment.GetEnvironmentVariable(CookCacheDirVariable);
+            return string.IsNullOrWhiteSpace(value) ? null : PathHelper.Normalize(Path.GetFullPath(value.Trim()));
+        }
+
+        /// <summary>
+        /// cook のキャッシュ置き場をプロセス全体で差し替える(null で既定へ戻す)。ベンチの <c>--cold</c> が空の一時フォルダへ
+        /// 向けるために使う(既存のキャッシュを触らずに未 cook の状態を測る。EditorPerfMeasurement.md §3.1)。
+        /// </summary>
+        public static void OverrideCookCacheDir(string? directory) =>
+            _cookCacheDirOverride = string.IsNullOrEmpty(directory) ? null : PathHelper.Normalize(Path.GetFullPath(directory));
+
         /// <summary>リフレクションスキーマ(C++ SchemaDump 出力)のパス。Intermediate/Reflection/schema.json。</summary>
         public static string ReflectionSchemaFile =>
             PathHelper.Combine(PathHelper.Combine(IntermediateDir, "Reflection"), "schema.json");

@@ -214,7 +214,7 @@ namespace zen::test
 		ScriptHost host{ world, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
 		world.Subsystems().RegisterInstance<ScriptComponentSink>(host.CreateSink());
 		ASSERT_TRUE(world.Subsystems().Initialize());
@@ -289,7 +289,7 @@ namespace zen::test
 		ScriptHost host{ editorWorld, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
 		{
 			const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };

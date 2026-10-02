@@ -81,7 +81,7 @@ namespace ZenEditor.Core.Assets
 
         // dev レイアウトでは <engine>/binaries/tools 配下に DLL と依存(Zen-Core/Mesh/MeshCook)が同居する。
         public static string? DllPath { get; } = EngineTools.ResolveTool(Dll);
-        public static string? ToolsDir => DllPath != null ? EngineTools.ToolsDir : null;
+        public static string? ToolsDir => DllPath != null ? EngineTools.CookToolsDir : null;
         private static bool _searchPathPrepared;
 
         /// <summary>native の ZenFbxImportOptions と同一レイアウト(size で前方互換)。</summary>
@@ -111,7 +111,7 @@ namespace ZenEditor.Core.Assets
         {
             if (DllPath == null)
             {
-                error = $"{Dll} not found. Build engine tools, set ZEN_ENGINE_TOOLS_DIR, or place it under <engine>/binaries/tools.";
+                error = EngineTools.MissingToolMessage(Dll);
                 return false;
             }
             if (!_searchPathPrepared)

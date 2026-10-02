@@ -28,7 +28,7 @@ namespace ZenEditor.Placement.Heatmap
             {
                 throw new InvalidOperationException("A project is required (--project <dir|.znproj>).");
             }
-            string outDir = Path.Combine(EditorPaths.IntermediateDir, "Cooked");
+            string outDir = Path.Combine(EditorPaths.CookCacheDir, "Cooked");
             Directory.CreateDirectory(outDir);
             string outFile = Path.Combine(outDir, terrainRecord.AssetId.ToString() + AssetFile.Extension);
             var cookContext = new AssetCookContext

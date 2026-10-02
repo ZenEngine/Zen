@@ -81,14 +81,10 @@ namespace ZenEditor.Tests
         {
             byte[] item = Document(("X", ZtfsWire.VarIntSigned, ZigZag(1)));
             // ネスト record の生成で ctor が投げる → 原因を保った InvalidOperationException。
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream, Encoding.UTF8);
-            ZtfsWireFormat.WriteDocumentHeader(writer);
-            ZtfsWireFormat.WriteField(writer, "Item", ZtfsWire.Struct, item[6..]); // document ヘッダを剥いだ record 部
-            writer.Flush();
+            byte[] document = Document(("Item", ZtfsWire.Struct, item[6..])); // document ヘッダを剥いだ record 部
 
             var thrown = Assert.Throws<InvalidOperationException>(
-                () => new FieldTaggedSerializer().Deserialize<Holder>(stream.ToArray()));
+                () => new FieldTaggedSerializer().Deserialize<Holder>(document));
             Assert.Contains("ctor bug", thrown.InnerException?.Message ?? thrown.Message, StringComparison.Ordinal);
         }
     }

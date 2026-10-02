@@ -98,6 +98,12 @@ namespace zen::rhi
 		//------------------------------------------------------------------
 
 		[[nodiscard]] bool SupportsRayTracing() const noexcept { return false; }
+		/** Null バックエンドにアダプタは無い(名前だけ "Null")。 */
+		[[nodiscard]] const AdapterInfo& GetAdapterInfo() const noexcept
+		{
+			static const AdapterInfo info{ .name = u8"Null" };
+			return info;
+		}
 		[[nodiscard]] bool SupportsInt64Atomics() const noexcept { return false; }
 		[[nodiscard]] AccelStructHandle CreateBlas(const BlasDesc&) { return {}; }
 		// 予約テクスチャ(Null は通常のテクスチャで代用し、マップは何もしない)。
@@ -107,6 +113,9 @@ namespace zen::rhi
 		void UpdateReservedTextureMappings(CommandQueueType, TextureHandle, Span<const ReservedTileMapping>) {}
 		void BindWellKnownBufferSrv(WellKnownSrv, BufferHandle) {}
 		void ReleaseAccelStructScratch(AccelStructHandle) {}
+		[[nodiscard]] uint64_t GetBlasCompactedSize(AccelStructHandle) const { return 0; }
+		[[nodiscard]] AccelStructHandle CreateCompactedBlas(AccelStructHandle, const char8_t* = nullptr) { return {}; }
+		[[nodiscard]] uint64_t GetAccelStructSizeBytes(AccelStructHandle) const { return 0; }
 		[[nodiscard]] AccelStructHandle CreateTlas(const TlasDesc&) { return {}; }
 		void DestroyAccelStruct(AccelStructHandle) {}
 		[[nodiscard]] DescriptorIndex GetSrvIndex(AccelStructHandle) const { return InvalidBindlessIndex; }

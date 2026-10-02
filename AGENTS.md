@@ -25,6 +25,10 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   - `-TestTimeoutSec N`: テスト exe ごとの上限(既定 900 秒)。超過はスタック+ミニダンプを残して TIMEOUT
   - `-AllowGpuSkip`: GPU の無い環境だけ。既定は `ZEN_REQUIRE_GPU=1` で「RHI デバイスが作れない」を失敗にする
   - 各テストの出力・ハング時の証拠は `Saved\Verify\<日時>\`
+  - 先頭で **presubmit**(規約の機械チェック。差分の追加行だけ)が走る。`-PresubmitBase <rev>`(既定 HEAD)/ `-SkipPresubmit`。
+    規則は `Engine/Tools/Presubmit/rules.toml`、設計は `Docs/Design/Presubmit.md`。違反を抑止するときは同じ行か直前の行の
+    コメントに `presubmit-allow(<規則ID>): <理由>`(理由必須)。**規約を足したら、機械で拾えるものは rules.toml にも足す**(例も付ける)。
+  - リポジトリの Python スクリプトは uv で動かす(`Engine\Thirdparty\uv\uv.exe run --script <file>`。uv は Setup が ZenDeps.json から配置)。
 - `.cpp` / `.h` / `.slang` を**新規追加・移動**したら Sharpmake の再生成が必要(`Verify.ps1` は既定で行う)。
   単体で回すなら `Engine\Binaries\tools\Sharpmake.Application.exe "/sources('Engine/Zen.Main.sharpmake.cs')"`
   (`GenerateProjectFiles.bat` は末尾の `pause` で非対話だと止まる)。
@@ -94,6 +98,9 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   探索ツール(Visual Studio 系は `vswhere`)・PATH 上のコマンドで引く。見つからなければ黙って進まず、何が無いかを出して失敗する。
 - **引用の禁止**: GPL プロジェクトのソース、Unreal Engine のソースを参照・引用しない。コードのコメントに「〜風」などの
   製品比較を書かない(機能を直接書く)。論文や設計出典の参照は可。
+- **許諾のある外部コード(MIT 等)を参考にしたら**: 該当範囲を `// @thirdparty Begin - <名前>` 〜 `// @thirdparty End - <名前>` で囲み、
+  直後に何を基にしたか・著作権表示・ライセンス名(全文の場所)を書く。同じフォルダに `<名前>.tps`(XML: Name / Location /
+  Function / Files / License / Copyright / LicenseText)を置く。ファイル名・識別子には参考元の名前を入れない。
 
 ## 8. レビューの観点(Codex などレビュー役向け)
 - 指摘は「再現条件 → 起きること → 根拠(ファイル:行)」で書く。推測は推測と明記する。

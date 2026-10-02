@@ -115,17 +115,10 @@ namespace ZenEditor.App
             // アウトライナーは Core の SceneOutlinerDataSource(ISceneService 駆動)を使う。
 
             // 設定(TOML)。User 層が書き込み先、Engine/Project 層は読み取り専用の下位層(あれば上書き元)。
+            // User(書込み可)= Project/Saved、Engine = 同梱の既定、Project = Project/Config。
+            // プロジェクト単位の設定([SettingsFile(PerProject)])の書き込み先 = Project/Config/<FileName>.toml。
             services.AddSingleton<IConfigService>(_ =>
-                // User(書込み可)= Project/Saved、Engine = 同梱の既定、Project = Project/Config。
-                new ConfigService(
-                    Path.Combine(EditorPaths.SavedDir, "UserEditor.toml"),
-                    new[]
-                    {
-                        Path.Combine(EditorPaths.EngineDir, "EngineEditor.toml"),
-                        Path.Combine(EditorPaths.ConfigDir, "ProjectEditor.toml"),
-                    },
-                    // プロジェクト単位の設定([SettingsFile(PerProject)])の書き込み先 = Project/Config/<FileName>.toml。
-                    EditorPaths.ConfigDir));
+                ConfigService.ForEditorLayout(EditorPaths.SavedDir, EditorPaths.EngineDir, EditorPaths.ConfigDir));
 
             // 起動構成のうちプロジェクト設定(Config/Game.toml)の読み口。SceneSyncService がランタイムへ送る(GameFramework.md §3)。
             services.AddSingleton<Core.Sync.IGameSettingsSource>(sp =>
@@ -137,7 +130,7 @@ namespace ZenEditor.App
             services.AddSingleton<ISceneSyncBridge>(sp => sp.GetRequiredService<RuntimeSceneSyncBridge>());
             // アセット参照 Guid → ランタイムが読める絶対パス(SceneSync の RegisterAssetPath 用)。
             // material/texture は cook-on-resolve(descriptor の RuntimeUsesCookedOutput 駆動)で cooked パスを返す。
-            services.AddSingleton<ISyncAssetPathResolver>(sp => new AssetPathResolver(
+            services.AddSingleton<ISyncAssetPathResolver>(sp => new Core.Assets.AssetPathResolver(
                 sp.GetRequiredService<Core.Assets.IAssetRegistry>(),
                 sp.GetRequiredService<Core.Assets.IContentMount>(),
                 sp.GetRequiredService<Core.Assets.IAssetTypeRegistry>(),

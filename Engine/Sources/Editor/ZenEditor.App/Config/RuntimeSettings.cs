@@ -41,6 +41,8 @@ namespace ZenEditor.App.Config
     {
         public RuntimeSettings()
         {
+            NativeConfiguration = ZenEditor.Core.Assets.NativeConfiguration.Profile;
+            CookToolsConfiguration = ZenEditor.Core.Assets.NativeConfiguration.Profile;
             DebugRuntimeExe = string.Empty;
             ReleaseRuntimeExe = string.Empty;
             RuntimeArguments = string.Empty;
@@ -52,10 +54,36 @@ namespace ZenEditor.App.Config
 
         public int SettingsOrder => 10;
 
+        /// <summary>
+        /// ビューポートのランタイム(Zen-Entry)の構成。既定 Profile(最適化あり)。ゲーム / エンジンの C++ をデバッガで追うときに Debug。
+        /// cook 用ツールの構成とは独立(ランタイムを Debug にしても cook は Profile のツールのまま = cook し直さない)。
+        /// 環境変数 ZEN_NATIVE_CONFIG があればそちらが優先。
+        /// </summary>
+        [ObservableProperty]
+        [DisplayName("Native configuration")]
+        [Category("Runtime")]
+        [Description("ビューポートのランタイム(Zen-Entry)の構成。既定 Profile(最適化あり)。ゲーム / エンジンをデバッガで追うときは Debug"
+            + "(binaries/win64/<構成>/Zen-Entry.exe が要る)。cook 用ツールの構成とは独立。環境変数 ZEN_NATIVE_CONFIG があればそちらが優先。")]
+        [RequiresRestart(RestartScope.Runtime)]
+        public partial ZenEditor.Core.Assets.NativeConfiguration NativeConfiguration { get; set; }
+
+        /// <summary>
+        /// cook 用ツール(binaries/tools/profile または binaries/tools)の構成。既定 Profile。Debug にするのは cooker 自体を追うときだけ
+        /// (cook のキャッシュは構成ごとに別 = Debug のツールで cook した結果は Profile と混ざらない)。
+        /// 環境変数 ZEN_COOK_TOOLS_CONFIG があればそちらが優先。
+        /// </summary>
+        [ObservableProperty]
+        [DisplayName("Cook tools configuration")]
+        [Category("Runtime")]
+        [Description("cook 用ツールの構成。既定 Profile。Debug は cooker のコードをデバッガで追うときだけ(cook のキャッシュは構成ごとに別なので、"
+            + "切り替えると cook し直す)。環境変数 ZEN_COOK_TOOLS_CONFIG があればそちらが優先。")]
+        [RequiresRestart(RestartScope.RuntimeAndEditor)] // cook 用ツールのパスは起動時に決まる
+        public partial ZenEditor.Core.Assets.NativeConfiguration CookToolsConfiguration { get; set; }
+
         [ObservableProperty]
         [DisplayName("Debug runtime exe")]
         [Category("Runtime")]
-        [Description("Debug ビルドのエディタが起動するランタイム exe。空なら binaries/win64/debug/Zen-Entry.exe。")]
+        [Description("Debug ビルドのエディタが起動するランタイム exe。空なら Native configuration の構成(binaries/win64/<構成>/Zen-Entry.exe)。")]
         [FilePath(Extensions = "exe", Title = "Debug ランタイム exe を選択")]
         [RequiresRestart(RestartScope.Runtime)]
         public partial string DebugRuntimeExe { get; set; }
@@ -63,7 +91,7 @@ namespace ZenEditor.App.Config
         [ObservableProperty]
         [DisplayName("Release runtime exe")]
         [Category("Runtime")]
-        [Description("Release ビルドのエディタが起動するランタイム exe。空なら binaries/win64/retail/Zen-Entry.exe。")]
+        [Description("Release ビルドのエディタが起動するランタイム exe。空なら Native configuration の構成(binaries/win64/<構成>/Zen-Entry.exe)。")]
         [FilePath(Extensions = "exe", Title = "Release ランタイム exe を選択")]
         [RequiresRestart(RestartScope.Runtime)]
         public partial string ReleaseRuntimeExe { get; set; }

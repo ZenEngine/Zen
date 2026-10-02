@@ -127,6 +127,23 @@ namespace ZenEditor.App
 
             // 4. DI 構築 + UI 静的アクセサ設定
             _services = serviceCollection.BuildServiceProvider();
+            {
+                // ネイティブの構成(ランタイム / cook 用ツール。どちらも既定 Profile。独立に選ぶ)を、ツールを解決する前に確定する。
+                // 環境変数(ZEN_NATIVE_CONFIG / ZEN_COOK_TOOLS_CONFIG)があればそちらが優先。子プロセス(zen.exe 等)も
+                // 同じ構成になるよう環境変数へも写す。EditorPerfMeasurement.md §9。
+                Config.RuntimeSettings runtimeSettings = _services.GetRequiredService<IConfigService>().Load<Config.RuntimeSettings>();
+                EngineTools.SetConfiguredNativeConfiguration(runtimeSettings.NativeConfiguration);
+                EngineTools.SetConfiguredCookToolsConfiguration(runtimeSettings.CookToolsConfiguration);
+                if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(EngineTools.NativeConfigurationVariable)))
+                {
+                    Environment.SetEnvironmentVariable(EngineTools.NativeConfigurationVariable, EngineTools.NativeConfigurationFolder);
+                }
+                if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(EngineTools.CookToolsConfigurationVariable)))
+                {
+                    Environment.SetEnvironmentVariable(EngineTools.CookToolsConfigurationVariable,
+                        EngineTools.FolderOf(EngineTools.CookToolsConfiguration));
+                }
+            }
             await Stage(4, "Preparing workspace services");
             EditorUI.Menus = _services.GetRequiredService<IMenuService>();
             EditorUI.Commands = _services.GetRequiredService<ICommandRegistry>();

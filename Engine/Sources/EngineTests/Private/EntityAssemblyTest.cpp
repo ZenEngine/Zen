@@ -92,13 +92,28 @@ namespace
 		{
 			return std::string{ reinterpret_cast<const char*>(typeName.GetData()), typeName.Len() } == _known;
 		}
-		void OnScriptAttached(EntityHandle, StringView, Span<const std::byte> fields, ComponentHandle anchor) override
+		// 組み立て経路は直接 attach を使わない(値はアンカーが運び、World の通知で届く)。呼ばれたら数えて検出する。
+		void OnScriptAttached(EntityHandle, StringView, Span<const std::byte>, ComponentHandle) override { ++directAttached; }
+		void OnScriptDetached(EntityHandle, StringView, ComponentHandle) override { ++detachedDirect; }
+
+		// managed へ値が届く 2 つの通知(ScriptHost の DeliverScript と同じ受け口)。
+		void OnComponentAdded(EntityHandle, Entity&, EntityComponent& component) override
+		{
+			if (const ScriptComponent* anchor{ Cast<ScriptComponent>(&component) })
+			{
+				Record(*anchor);
+			}
+		}
+		void OnScriptValuesChanged(EntityHandle, Entity&, ScriptComponent& anchor) override { Record(anchor); }
+
+		void Record(const ScriptComponent& anchor)
 		{
 			++attached;
-			lastFieldsSize = fields.size();
-			lastAnchor = anchor;
+			lastFieldsSize = anchor.GetFields().size();
+			lastAnchor = anchor.GetComponentHandle();
 		}
-		void OnScriptDetached(EntityHandle, StringView, ComponentHandle) override { ++detachedDirect; }
+
+		int directAttached{ 0 };
 
 		int attached{ 0 };
 		int detachedDirect{ 0 };
@@ -122,9 +137,18 @@ namespace
 				sink = new RecordingSink{ world, "Game.Probe" };
 				world.Subsystems().RegisterInstance<ScriptComponentSink>(std::unique_ptr<ScriptComponentSink>{ sink });
 				EXPECT_TRUE(world.Subsystems().Initialize());
+				world.AddObserver(*sink); // 実物(ScriptHost の sink)と同じく World を購読する
 			}
 		}
-		~Fixture() { world.Subsystems().Deinitialize(); }
+		~Fixture()
+		{
+			if (sink != nullptr)
+			{
+				EXPECT_EQ(sink->directAttached, 0); // 組み立て経路は直接 attach を使わない
+				world.RemoveObserver(*sink);
+			}
+			world.Subsystems().Deinitialize();
+		}
 	};
 }
 
@@ -239,12 +263,15 @@ TEST(EntityAssemblyTest, ScriptIndividualsAreAnchors_SameTypeCanBeAttachedTwice)
 	EXPECT_EQ(AttachScriptComponent(f.world, id, entity, type, {}), first);
 	EXPECT_EQ(anchorCount(), 2);
 
-	// アンカーだけ先に作る入口(cooked の spawn が全個体を先に作るために使う)は sink を呼ばない。
+	// アンカーだけ先に作る入口(cooked の spawn が全個体を先に作るために使う)は値を持たない: 追加の通知は 1 回届くが値は空
+	// (購読者は既定値のインスタンスを作り、値は後の AttachScriptComponent → OnScriptValuesChanged で届く)。
 	const int attachedBefore{ f.sink->attached };
 	const ScriptComponent* third{ CreateScriptAnchor(entity, type) };
 	ASSERT_NE(third, nullptr);
 	EXPECT_EQ(anchorCount(), 3);
-	EXPECT_EQ(f.sink->attached, attachedBefore);
+	EXPECT_EQ(f.sink->attached, attachedBefore + 1);
+	EXPECT_EQ(f.sink->lastAnchor, third->GetComponentHandle());
+	EXPECT_EQ(f.sink->lastFieldsSize, 0u);
 
 	// 個体を指定して外す: 残りはそのまま。
 	EXPECT_TRUE(DetachComponent(entity, second->GetComponentHandle()));

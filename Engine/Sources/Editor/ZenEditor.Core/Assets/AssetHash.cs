@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Hashing;
 using System.Text;
+using ZenEditor.Core.Diagnostics;
 
 namespace ZenEditor.Core.Assets
 {
@@ -35,12 +36,16 @@ namespace ZenEditor.Core.Assets
         /// <summary>UTF-8 文字列の 128bit ハッシュ(32 桁 hex)。</summary>
         public static string OfStringHex(string text) => OfBytesHex(Encoding.UTF8.GetBytes(text));
 
-        /// <summary>ファイル内容の 128bit ハッシュ(ストリーム・32 桁 hex)。</summary>
-        public static string OfFileHex(string path)
+        /// <summary>
+        /// ファイル内容の 128bit ハッシュ(ストリーム・32 桁 hex)。読んだバイト数は計測カウンタ
+        /// (<see cref="EditorTelemetry.HashedBytes"/>、tag = <paramref name="purpose"/>)に数える。
+        /// </summary>
+        public static string OfFileHex(string path, string purpose = "other")
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             var hash = new XxHash128();
             hash.Append(stream);
+            EditorTelemetry.CountHashedBytes(stream.Length, purpose);
             return Convert.ToHexString(hash.GetCurrentHash());
         }
 

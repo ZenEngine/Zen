@@ -8,7 +8,7 @@ namespace ZenEditor.Placement.Recipe
     {
         private const string Dll = "Zen-PlacementBakeHost.dll";
 
-        private static readonly string? ToolsDir = EngineTools.ResolveTool(Dll) != null ? EngineTools.ToolsDir : null;
+        private static readonly string? ToolsDir = EngineTools.ResolveTool(Dll) != null ? EngineTools.CookToolsDir : null;
         private static bool _searchPathPrepared;
 
         /// <summary>
@@ -83,7 +83,7 @@ namespace ZenEditor.Placement.Recipe
         {
             if (ToolsDir == null)
             {
-                error = $"{Dll} not found. Build engine tools, set ZEN_ENGINE_TOOLS_DIR, or place it under <engine>/binaries/tools.";
+                error = EngineTools.MissingToolMessage(Dll);
                 return false;
             }
             if (!_searchPathPrepared)

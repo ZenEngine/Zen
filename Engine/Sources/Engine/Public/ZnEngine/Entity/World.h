@@ -343,6 +343,37 @@ namespace zen
 			}
 		}
 
+		/** スクリプトのアンカーの値を置き換えたことを通知する(EntityAssembly::AttachScriptComponent が呼ぶ)。 */
+		void NotifyScriptValuesChanged(EntityHandle id, ScriptComponent& anchor)
+		{
+			Entity* entity{ GetEntity(id) };
+			if (entity == nullptr)
+			{
+				return;
+			}
+			for (WorldObserver* observer : _observers)
+			{
+				observer->OnScriptValuesChanged(id, *entity, anchor);
+			}
+		}
+
+		/** スクリプトの取り付けのバッチを開く / 閉じる(入れ子可。対で呼ぶ)。意味は WorldObserver::OnAttachBatchBegin。 */
+		void BeginAttachBatch()
+		{
+			for (WorldObserver* observer : _observers)
+			{
+				observer->OnAttachBatchBegin();
+			}
+		}
+
+		void EndAttachBatch()
+		{
+			for (WorldObserver* observer : _observers)
+			{
+				observer->OnAttachBatchEnd();
+			}
+		}
+
 	private:
 		friend class Entity; // component 追加/削除の通知点(Entity の API から発火)
 

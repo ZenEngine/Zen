@@ -145,6 +145,11 @@ namespace zen
 				if (needSsao && inputs.ssao.IsValid()) { passData.ssao = builder.Read(graph.CreateSRV(inputs.ssao)); } // SSAO Off 時は無効
 				if (needScene) { passData.sceneColorHdr = builder.Read(graph.CreateSRV(inputs.sceneColorHdr)); }
 				if (needEmissive && inputs.emissive.IsValid()) { passData.emissive = builder.Read(graph.CreateSRV(inputs.emissive)); }
+				// RT 系はヒットのベースカラー・マスクの所在をマテリアルパラメータから読む(アルファテストは全 RT モード)。
+				if (isRtMode && inputs.materials.handle.IsValid())
+				{
+					passData.materialParamsIndex = DeclareMaterialBufferRead(builder, inputs.materials);
+				}
 				// 露出を掛けて表示するモードは自動露出バッファも読む(通常描画=Tonemap と同じ明るさになる)。
 				const bool needExposure{ needScene || mode == DebugViewMode::AmbientSh
 					|| mode == DebugViewMode::Ssr || mode == DebugViewMode::VolumetricFog

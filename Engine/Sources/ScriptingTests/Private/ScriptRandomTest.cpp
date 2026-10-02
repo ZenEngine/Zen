@@ -28,7 +28,7 @@ namespace zen::test
 		ScriptHost host{ world, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
 		{
 			const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };

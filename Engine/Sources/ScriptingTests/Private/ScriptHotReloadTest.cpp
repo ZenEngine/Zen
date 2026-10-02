@@ -60,6 +60,7 @@ namespace zen::test
 		const std::filesystem::path sourceDll{ SandboxGameDll() };
 		if (!std::filesystem::exists(sourceDll))
 		{
+			// サンプル(Samples/Sandbox)はリポジトリに含まれない(.gitignore)= 環境の事実なので SKIP。
 			GTEST_SKIP() << "Game.dll がありません(dotnet build Samples/Sandbox/Scripts/Sandbox.Game.csproj)。";
 		}
 
@@ -76,7 +77,7 @@ namespace zen::test
 		desc.gameAssemblyPath = tempDll.u8string();
 		if (!host.Initialize(desc))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 		ASSERT_TRUE(sink->IsScriptType(StringView{ u8"Game.Rotator" }));

@@ -1,5 +1,3 @@
-using System.IO;
-using System.Text;
 using ZenEditor.Core.Serialization;
 
 namespace ZenEditor.Tests
@@ -10,34 +8,28 @@ namespace ZenEditor.Tests
         /// <summary>ヘッダ付き完全 document。</summary>
         public static byte[] Document(params (string Name, ZtfsWire Wire, byte[] Bytes)[] fields)
         {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream, Encoding.UTF8);
+            using var writer = new ZtfsWriter();
             ZtfsWireFormat.WriteDocumentHeader(writer);
             WriteFields(writer, fields);
-            writer.Flush();
-            return stream.ToArray();
+            return writer.ToArray();
         }
 
         /// <summary>ヘッダ無しの record 断片(ネスト Struct の値用)。</summary>
         public static byte[] Record(params (string Name, ZtfsWire Wire, byte[] Bytes)[] fields)
         {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream, Encoding.UTF8);
+            using var writer = new ZtfsWriter();
             WriteFields(writer, fields);
-            writer.Flush();
-            return stream.ToArray();
+            return writer.ToArray();
         }
 
         public static byte[] ZigZag(long value)
         {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream);
+            using var writer = new ZtfsWriter();
             ZtfsWireFormat.WriteZigZag(writer, value);
-            writer.Flush();
-            return stream.ToArray();
+            return writer.ToArray();
         }
 
-        private static void WriteFields(BinaryWriter writer, (string Name, ZtfsWire Wire, byte[] Bytes)[] fields)
+        private static void WriteFields(ZtfsWriter writer, (string Name, ZtfsWire Wire, byte[] Bytes)[] fields)
         {
             foreach ((string name, ZtfsWire wire, byte[] bytes) in fields)
             {

@@ -28,7 +28,7 @@ namespace zen::test
 				if (!_host->Initialize(ScriptHostDesc{}))
 				{
 					_host.reset();
-					GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+					FAIL() << "ZenManaged.dll が見つかりません。";
 				}
 				_sink = _host->CreateSink();
 			}

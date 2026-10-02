@@ -125,6 +125,9 @@ namespace zen::rhi
 		std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{}; // BLAS: 生成時に解決した VA 入り
 		uint32_t maxInstances{ 0 };              // TLAS のみ >0
 		bool isTlas{ false };
+		bool allowUpdate{ false };               // BLAS: BlasDesc::allowUpdate(UpdateBlas 可。scratch は更新用の大きさも満たす)
+		uint32_t compactionQuery{ 0xFFFFFFFFu };  // BLAS: 圧縮後サイズの書き込み先(Device のクエリ領域の番号。無効 = コンパクションしない)
+		uint64_t resultSizeBytes{ 0 };            // 本体バッファの大きさ(統計/テスト用)
 		DescriptorIndex srvIndex{ InvalidBindlessIndex }; // TLAS のみ(RayQuery 用 bindless SRV)
 	};
 
@@ -349,6 +352,9 @@ namespace zen::rhi
 		/** インラインレイトレース(RayQuery)が使えるか。false のとき CreateBlas/CreateTlas は無効ハンドルを返す。 */
 		[[nodiscard]] bool SupportsRayTracing() const noexcept { return _supportsRayTracing; }
 
+		/** デバイスを作ったアダプタ(GPU 名・ベンダー・ドライバ版数・メモリ量)。Init で確定する。 */
+		[[nodiscard]] const AdapterInfo& GetAdapterInfo() const noexcept { return _adapterInfo; }
+
 		/**
 		* シェーダの 64bit 整数アトミック(InterlockedMax64 等)が使えるか。VisBuffer の
 		* ソフトウェアラスタ(depth|payload を 64bit InterlockedMax で合成)の前提機能。
@@ -376,6 +382,24 @@ namespace zen::rhi
 		* 無効ハンドル・解放済みは何もしない。
 		*/
 		void ReleaseAccelStructScratch(AccelStructHandle handle);
+
+		/**
+		* BlasDesc::allowCompaction の BLAS の圧縮後サイズ(バイト)。ビルドを GPU が終えるまでは 0
+		* (毎フレーム問い合わせてよい。値は GPU のビルドが readback へ書いたもので、非 0 になったら確定)。
+		*/
+		[[nodiscard]] uint64_t GetBlasCompactedSize(AccelStructHandle handle) const;
+		/**
+		* source の圧縮後サイズの BLAS を新しく作る(GetBlasCompactedSize が非 0 のときだけ有効なハンドルを返す)。
+		* 中身は CommandContext::CopyBlasCompacted で source からコピーする。作り直し・更新はできない(scratch を持たない)。
+		* source は呼び出し側が、コピーを記録したフレームが終わってから破棄する。
+		*/
+		[[nodiscard]] AccelStructHandle CreateCompactedBlas(AccelStructHandle source, const char8_t* debugName = nullptr);
+		/** 加速構造の本体バッファの大きさ(バイト。統計/テスト用)。 */
+		[[nodiscard]] uint64_t GetAccelStructSizeBytes(AccelStructHandle handle) const { return _accelStructs.Get(handle).resultSizeBytes; }
+		/** 内部用(CommandContext): 圧縮後サイズのクエリ領域(UAV)と readback。 */
+		[[nodiscard]] GpuVirtualAddress GetCompactionQueryAddress(uint32_t query) const;
+		[[nodiscard]] ID3D12Resource* GetCompactionQueryBuffer() const noexcept { return _compactionQuery.Get(); }
+		[[nodiscard]] ID3D12Resource* GetCompactionReadbackBuffer() const noexcept { return _compactionReadback.Get(); }
 
 		/** TLAS の bindless SRV(シェーダの RayQuery が RaytracingAccelerationStructure として引く)。 */
 		[[nodiscard]] DescriptorIndex GetSrvIndex(AccelStructHandle handle) const { return _accelStructs.Get(handle).srvIndex; }
@@ -580,6 +604,7 @@ namespace zen::rhi
 
 		TRefCountPtr<IDXGIFactory6> _factory{};
 		TRefCountPtr<IDXGIAdapter3> _adapter{};
+		AdapterInfo _adapterInfo{};
 		TRefCountPtr<ID3D12Device10> _device{};
 		/**
 		* D3D12MA アロケータ。全スロット/遅延解放/トランジェントより**前**に宣言する = それらより後に破棄される
@@ -645,6 +670,20 @@ namespace zen::rhi
 		tracy::D3D12QueueCtx* _gpuProfilingContext{ nullptr };
 
 		// GPUタイムスタンプ。クエリヒープとReadbackバッファをフレームリングで分割して使う。
+		// BLAS の圧縮後サイズ。ビルドがクエリ領域(DEFAULT ヒープの UAV。D3D12 の要件)へ書き、同じ記録で readback へコピーする。
+		// 1 件 8 バイトの固定長の領域を BLAS ごとに貸し出す(初回の allowCompaction で確保)。
+		static constexpr uint32_t kMaxCompactionQueries{ 4096 };
+		bool EnsureCompactionQueries();
+		uint32_t AllocateCompactionQuery();
+		TRefCountPtr<ID3D12Resource> _compactionQuery{};
+		TRefCountPtr<D3D12MA::Allocation> _compactionQueryAllocation{};
+		TRefCountPtr<ID3D12Resource> _compactionReadback{};
+		TRefCountPtr<D3D12MA::Allocation> _compactionReadbackAllocation{};
+		volatile uint32_t* _compactionReadbackData{ nullptr };
+		std::vector<uint32_t> _freeCompactionQueries{};
+		uint32_t _nextCompactionQuery{ 0 };
+		bool _compactionQueriesExhaustedLogged{ false };
+
 		TRefCountPtr<ID3D12QueryHeap> _timestampQueryHeap{};
 		TRefCountPtr<ID3D12Resource> _timestampReadback{};
 		TRefCountPtr<D3D12MA::Allocation> _timestampReadbackAllocation{};

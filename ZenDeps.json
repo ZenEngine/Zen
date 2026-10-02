@@ -80,12 +80,24 @@
             }
         },
         {
-            "//": "ZenThirdparty prebuilt bundle (all libs in one archive). Archive ROOT holds per-lib folders (zlib/, libpng/, GoogleTest/, bc7e/, ispc_texcomp/, TomlPlusPlus/, MikkTSpace/, xxHash/, Imath/, openexr/, JoltPhysics/, meshoptimizer/, xatlas/, freetype/, harfbuzz/), each with include/ and lib/ (TomlPlusPlus is header-only). Extracts onto Engine/Thirdparty without touching the committed <lib>.sharpmake.cs. Build with ZenThirdparty/BuildThirdparty.bat -Zip; update Url+SHA512 after uploading the new zip.",
+            "//": "uv (Python runner for repo scripts: presubmit / clang_tidy_diff). Only uv.exe is extracted. The CI presubmit job reads the uv version from this Url (single source of truth). See Docs/Design/Presubmit.md.",
+            "Name": "uv",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://github.com/astral-sh/uv/releases/download/0.12.22/uv-x86_64-pc-windows-msvc.zip",
+                    "SHA512": "442B7165FCE46B24A690C6920670CC8153EFA9910E70CB6AE190EDB58FC83C5FF09C009D000CE4DBC5369E8D5C6CDEFD12395C57BBBBA0AEC6631F2494BC44F0",
+                    "ExtractTo": "Engine/Thirdparty/uv",
+                    "Filter": [ "uv.exe" ]
+                }
+            }
+        },
+        {
+            "//": "ZenThirdparty prebuilt bundle (all libs in one archive). Archive ROOT holds per-lib folders (zlib/, libpng/, GoogleTest/, bc7e/, ispc_texcomp/, TomlPlusPlus/, MikkTSpace/, xxHash/, Imath/, openexr/, JoltPhysics/, meshoptimizer/, xatlas/, freetype/, harfbuzz/, ufbx/, ...), each with include/ and lib/ (TomlPlusPlus is header-only). Extracts onto Engine/Thirdparty without touching the committed <lib>.sharpmake.cs. Build with ZenThirdparty/BuildThirdparty.bat -Zip; update Url+SHA512 after uploading the new zip.",
             "Name": "ZenThirdparty",
             "Entries": {
                 "Windows": {
-                    "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.2.0/ZenThirdparty-win64.zip",
-                    "SHA512": "AFF90FB6C181496BC0D160119CCA3FCD62DFB28663418DAD1D3B18A81CA84828BFA75100DCFC9323AC0C6D9A244FDB4F237DB6E003CFF475E97AD223D0DE317D",
+                    "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.3.0/ZenThirdparty-win64.zip",
+                    "SHA512": "523165ADE148812203E0553302F7C82ECCC879C39FBF5E2A53E5F1010703C41E9246D6C8E5F4CCA8BFABFFE5B468D018BC594D8D3A51E11BED446ACAAE0A2BA7",
                     "ExtractTo": "Engine/Thirdparty"
                 }
             }

@@ -240,24 +240,25 @@ namespace zen
 		const Span<const std::byte> block)
 	{
 		// 焼いたブロックから作る結線の派生値(初回の BuildBinding と個体の再焼き = SyncDynamicMaterials で共通)。
-		binding.rtAlbedoTextureSrv = rhi::InvalidBindlessIndex;
 		binding.streamingTextureCount = 0;
-		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
-		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
-		// レイでは実行できないため近似で持つ。未指定・読み込み中・未解決は PatchBlock が書いた既定テクスチャ)。
+		// レイトレースで読む値の所在(ブロック内オフセット。表の形で決まり、焼いた値には依存しない)。RT は実行時にブロックを読む。
+		const auto toBinding = [](const MaterialRtSource& source)
 		{
-			const Span<const MaterialProductTexture> textures{ material.Textures() };
-			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
-			{
-				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
-				// RT 経路(RayTracingScene)は**素の SRV index**を消費するので、サンプラの
-				// パック bit を剥がす(テクスチャ欄は常に有効な参照 = PatchBlock。旧い経路の invalid はそのまま)。
-				if (binding.rtAlbedoTextureSrv != rhi::InvalidBindlessIndex)
-				{
-					binding.rtAlbedoTextureSrv = UnpackMaterialTextureSrv(binding.rtAlbedoTextureSrv);
-				}
-			}
-		}
+			MaterialRtSourceBinding out{};
+			out.valid = source.valid;
+			out.textureRefOffset = source.textureRefOffset;
+			out.textureChannel = source.textureChannel;
+			out.uvSet = source.uvSet;
+			out.factorOffset = source.factorOffset;
+			out.factorComponentCount = source.factorComponentCount;
+			out.constantScale[0] = source.constantScale[0];
+			out.constantScale[1] = source.constantScale[1];
+			out.constantScale[2] = source.constantScale[2];
+			return out;
+		};
+		binding.rtBaseColor = toBinding(material.RtSource(kMaterialRtSourceBaseColor));
+		binding.rtOpacity = toBinding(material.RtSource(kMaterialRtSourceOpacity));
+		binding.rtClipValue = toBinding(material.RtSource(kMaterialRtSourceClipValue));
 		// テクスチャストリーミングの要求先(見積もりがインスタンスの距離からここへ要求を出す)。
 		// 上限を超えた分は要求が届かず mip tail のままになるので、全 mip 常駐に固定する。
 		{
@@ -708,15 +709,15 @@ namespace zen
 			}
 			_patchHeld = {};
 
-			// 結線の派生値(RT のアルベド近似・ストリーミング要求先)も焼いたブロックから作り直す。変わったら描画側の写しを更新させる。
+			// 結線の派生値(ストリーミング要求先)も焼いたブロックから作り直す。変わったら描画側の写しを更新させる
+			// (RT の所在はブロック内の位置なので焼き直しで変わらない = RT は焼き直した欄をそのまま読む)。
 			if (const auto binding{ _bindings.find(guid) }; binding != _bindings.end()
 				&& !binding->second.water && !binding->second.translucent)
 			{
 				const MeshMaterialBinding before{ binding->second };
 				ApplyBlockDerivedFields(binding->second, *material,
 					Span<const std::byte>{ _dynamicBlockScratch.data(), _dynamicBlockScratch.size() });
-				changed = changed || before.rtAlbedoTextureSrv != binding->second.rtAlbedoTextureSrv
-					|| before.streamingTextureCount != binding->second.streamingTextureCount
+				changed = changed || before.streamingTextureCount != binding->second.streamingTextureCount
 					|| !std::equal(before.streamingTextureSrvs, before.streamingTextureSrvs + before.streamingTextureCount,
 						binding->second.streamingTextureSrvs);
 			}

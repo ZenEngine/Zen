@@ -61,6 +61,21 @@ namespace ZenEditor.Settings
         /// <summary>プロジェクト単位の設定の既定のファイル名(拡張子なし)。</summary>
         public const string DefaultProjectFileName = "ProjectEditor";
 
+        /// <summary>
+        /// エディタの標準の層構成で作る(エディタ本体とヘッドレスのベンチが同じ構成を使う。構成の真実はここ 1 か所)。
+        /// User(書込み可)= <c>Saved/UserEditor.toml</c>、Engine = 同梱の既定 <c>EngineEditor.toml</c>、
+        /// Project = <c>Config/ProjectEditor.toml</c>。プロジェクト単位の設定の書き込み先 = <paramref name="configDir"/>。
+        /// </summary>
+        public static ConfigService ForEditorLayout(string savedDir, string engineDir, string configDir) =>
+            new(
+                Path.Combine(savedDir, "UserEditor.toml"),
+                new[]
+                {
+                    Path.Combine(engineDir, "EngineEditor.toml"),
+                    Path.Combine(configDir, DefaultProjectFileName + ".toml"),
+                },
+                configDir);
+
         public ConfigService(string userFilePath, IReadOnlyList<string>? baseLayerFiles = null, string? projectConfigDir = null)
         {
             _userFilePath = userFilePath;

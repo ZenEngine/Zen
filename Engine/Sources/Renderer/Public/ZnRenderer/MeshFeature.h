@@ -11,6 +11,10 @@
 
 namespace zen
 {
+	struct SkinnedInstance;
+	/** SkinningFeature のインスタンスハンドル(SkinningFeature.h と同じ型。ここではタグとしてだけ使う)。 */
+	using SkinningHandle = dod::slot_map_key64<SkinnedInstance>;
+
 	class TaskSystem;
 	class MaterialSystem;
 
@@ -19,6 +23,25 @@ namespace zen
 	*  - pipeline    : マテリアルシェーダの PSO(MaterialShaderCache 所有。既定マテリアルは DefaultPipeline)
 	*  - paramOffset : 共有マテリアルパラメータバッファ内のブロック先頭(bytes)
 	*/
+	/**
+	* レイトレースで読む値 1 つの所在(パラメータブロック内オフセット)。値 = テクスチャ項 × 動的係数 × constantScale。
+	* 型は Renderer 側のミラー(Engine の MaterialRtSource から RenderIntegration が写す。Renderer は Engine に依存しない)。
+	*/
+	struct MaterialRtSourceBinding final
+	{
+		static constexpr uint32_t kNone{ 0xFFFFFFFFu };
+
+		bool valid{ false };
+		uint32_t textureRefOffset{ kNone }; // テクスチャ参照欄(下位 24bit = SRV / 上位 8bit = 動的サンプラ。値 0xFFFFFFFF = 無効)の位置
+		uint8_t textureChannel{ 0 };
+		uint8_t uvSet{ 0 };
+		uint32_t factorOffset{ kNone };     // 動的係数(float)の位置
+		uint8_t factorComponentCount{ 0 };  // 1 = スカラ / 3 = rgb
+		float constantScale[3]{ 1.0f, 1.0f, 1.0f };
+
+		[[nodiscard]] bool operator==(const MaterialRtSourceBinding&) const noexcept = default;
+	};
+
 	struct MeshMaterialBinding final
 	{
 		rhi::PipelineHandle pipeline{};
@@ -109,16 +132,20 @@ namespace zen
 		rhi::PipelineHandle forwardMirroredPipeline{};
 		uint32_t paramOffset{ 0 };
 		/**
-		* レイトレースのヒットシェーディング用アルベドテクスチャ(bindless SRV。無効=定数色)。
-		* ラスタの正確なマテリアル評価(生成シェーダ)はレイでは実行できないため、近似として持つ。
-		*/
-		uint32_t rtAlbedoTextureSrv{ 0xFFFFFFFFu };
-		/**
 		* paramOffset のブロックが既定マテリアルレイアウト(DefaultMaterialParams=GpuMaterial 32B)か。
-		* true ならレイのヒットシェーディング(パストレーサ)がフル PBR パラメータを読める。
-		* 生成シェーダのマテリアルはレイアウト不明のため false(albedo 近似のみ)。
+		* true ならレイのヒットシェーディング(パストレーサ)が粗さ・金属度も読み、RT のベースカラーは GpuMaterial の
+		* baseColor(+0)× albedoTexture(+24)になる(rtBaseColor を設定しなくてよい)。
 		*/
 		bool rtDefaultMaterialLayout{ false };
+		/**
+		* レイトレースで読む値の所在(ブロック内オフセット。ResMaterial::RtSource から MaterialBindingCache が写す。
+		* Docs/Design/RayTracing.md §2.1)。生成マテリアルの式はレイでは実行できないので、cook が形を解析した所在から
+		* 実行時にブロックを読む(値の写しではないのでインスタンス・Dynamic Material Instance・既定テクスチャの差し替えが効く)。
+		* invalid のベースカラー = 灰、invalid のマスク = 不透明。
+		*/
+		MaterialRtSourceBinding rtBaseColor{};
+		MaterialRtSourceBinding rtOpacity{};
+		MaterialRtSourceBinding rtClipValue{}; // マスクのしきい値(動的係数 = well-known パラメータ)
 		/**
 		* マテリアル PS のコスト目安(cook 済み G-Buffer PS の DXIL dword 数。0 = エンジン組み込み/既定
 		* マテリアル = 生成 PS なし)。ShaderComplexity デバッグビューの熱図の材料で、描画には使わない。
@@ -163,6 +190,7 @@ namespace zen
 		uint32_t skinnedVertexSrv{ 0 };
 		uint32_t skinnedPrevVertexSrv{ 0 };     // velocity 用(前フレームのスキン済み VB)
 		float skinnedBounds[4]{};               // ローカル球 {center.xyz, radius}。swept(prev∪cur)前提
+		SkinningHandle skinning{};              // 供給元のスキンインスタンス(レイトレースの BLAS と量子化窓を引く。無効 = 引かない)
 
 		// --- 頂点バッファ差し替え(非スキン。地形ノード等の GPU 生成頂点)---
 		// 0 = 差し替えなし(mesh の VB)。非 0 ならメッシュレット経路の vertexBufferSrv をこの SRV(同一 16B パック
@@ -245,7 +273,7 @@ namespace zen
 		* SRV が毎フレーム変わるので内部で meshlet dirty を積む。
 		*/
 		void SetSkinnedFrameState(MeshHandle handle, uint32_t curSrv, uint32_t prevSrv,
-			const Vector3f& boundsCenterLocal, float boundsRadiusLocal);
+			const Vector3f& boundsCenterLocal, float boundsRadiusLocal, SkinningHandle skinning = {});
 
 		/**
 		* 頂点バッファ差し替え(非スキン。GPU 生成頂点=地形ノード)。srv=0 で解除。bounds はローカル球

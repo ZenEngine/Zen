@@ -12,6 +12,7 @@
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldObserver.h>
+#include <ZnCore/Reflection/Cast.h>
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
 #include <cstdint>
@@ -126,22 +127,41 @@ namespace
 			String type{};
 			std::vector<std::byte> fields{};
 			bool transformWasPresent{ false }; // 通知時点で native 部(Transform)が揃っていたか
+			bool insideBatch{ false };         // 取り付けのバッチの中で届いたか(ライフサイクルが値の後になる)
 		};
 
 		explicit RecordingSink(World& world) : ScriptComponentSink{ world }, _world{ world } {}
 
 		[[nodiscard]] bool IsScriptType(StringView) const override { return true; }
 
-		void OnScriptAttached(EntityHandle entity, StringView typeName, Span<const std::byte> fields, ComponentHandle) override
-		{
-			Entity* const owner{ _world.GetEntity(entity) };
-			attached.push_back(Attached{ entity, String{ typeName }, std::vector<std::byte>{ fields.begin(), fields.end() },
-				owner != nullptr && owner->FindComponentByType<TransformComponent>() != nullptr });
-		}
-
+		// 組み立て経路は直接 attach を使わない(値はアンカーが運び、World の通知で届く)。
+		void OnScriptAttached(EntityHandle, StringView, Span<const std::byte>, ComponentHandle) override { ++directAttached; }
 		void OnScriptDetached(EntityHandle, StringView, ComponentHandle) override {}
 
+		// managed へ届く 2 つの通知(ScriptHost の DeliverScript と同じ受け口)。
+		void OnComponentAdded(EntityHandle entity, Entity&, EntityComponent& component) override
+		{
+			if (const ScriptComponent* anchor{ Cast<ScriptComponent>(&component) })
+			{
+				Record(entity, *anchor);
+			}
+		}
+		void OnScriptValuesChanged(EntityHandle entity, Entity&, ScriptComponent& anchor) override { Record(entity, anchor); }
+		void OnAttachBatchBegin() override { ++batchDepth; }
+		void OnAttachBatchEnd() override { --batchDepth; }
+
+		void Record(const EntityHandle entity, const ScriptComponent& anchor)
+		{
+			Entity* const owner{ _world.GetEntity(entity) };
+			const Span<const std::byte> fields{ anchor.GetFields() };
+			attached.push_back(Attached{ entity, String{ StringView{ anchor.GetScriptType().c_str() } },
+				std::vector<std::byte>{ fields.begin(), fields.end() },
+				owner != nullptr && owner->FindComponentByType<TransformComponent>() != nullptr, batchDepth > 0 });
+		}
+
 		std::vector<Attached> attached{};
+		int directAttached{ 0 };
+		int batchDepth{ 0 };
 
 	private:
 		World& _world;
@@ -154,6 +174,7 @@ TEST(PrefabSpawnTest, ScriptRecordAddsAnchorAndNotifiesSinkAfterNativeComponents
 	auto* const sink{ new RecordingSink{ world } };
 	world.Subsystems().RegisterInstance<ScriptComponentSink>(std::unique_ptr<ScriptComponentSink>{ sink });
 	ASSERT_TRUE(world.Subsystems().Initialize());
+	world.AddObserver(*sink); // 実物(ScriptHost の sink)と同じく World を購読する
 
 	ResourceManager resources{};
 	ResPrefab prefab{};
@@ -172,13 +193,24 @@ TEST(PrefabSpawnTest, ScriptRecordAddsAnchorAndNotifiesSinkAfterNativeComponents
 	ASSERT_NE(entity->FindComponentByType<TransformComponent>(), nullptr);
 	EXPECT_FLOAT_EQ(entity->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetX(), 7.0f);
 
-	// sink へ (entity, 型名, blob) が 1 回だけ届き、その時点で native 部が揃っている(record の並び順に依存しない)。
-	ASSERT_EQ(sink->attached.size(), 1u);
-	EXPECT_EQ(sink->attached[0].entity, result.root);
-	EXPECT_EQ(sink->attached[0].type.ToView(), StringView{ u8"Game.Probe" });
-	EXPECT_EQ(sink->attached[0].fields, (std::vector<std::byte>{ std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 } }));
-	EXPECT_TRUE(sink->attached[0].transformWasPresent);
+	// 値はアンカーが持つ。
+	EXPECT_EQ((std::vector<std::byte>{ anchor->GetFields().begin(), anchor->GetFields().end() }),
+		(std::vector<std::byte>{ std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 } }));
 
+	// 購読者へは ① アンカーの追加(値はまだ空 = 全個体を先に作る)→ ② 値の置き換え(参照を引いた後)の順で届き、
+	// どちらも取り付けのバッチの中(ライフサイクルは値の後)。② の時点で native 部が揃っている(record の並び順に依存しない)。
+	ASSERT_EQ(sink->attached.size(), 2u);
+	EXPECT_TRUE(sink->attached[0].fields.empty());
+	EXPECT_TRUE(sink->attached[0].insideBatch);
+	EXPECT_EQ(sink->attached[1].entity, result.root);
+	EXPECT_EQ(sink->attached[1].type.ToView(), StringView{ u8"Game.Probe" });
+	EXPECT_EQ(sink->attached[1].fields, (std::vector<std::byte>{ std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 } }));
+	EXPECT_TRUE(sink->attached[1].transformWasPresent);
+	EXPECT_TRUE(sink->attached[1].insideBatch);
+	EXPECT_EQ(sink->batchDepth, 0);
+	EXPECT_EQ(sink->directAttached, 0); // 組み立て経路は直接 attach を使わない
+
+	world.RemoveObserver(*sink);
 	world.Subsystems().Deinitialize();
 }
 

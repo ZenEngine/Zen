@@ -436,8 +436,8 @@ namespace zen
 		_frameDataValid = true;
 	}
 
-	void GiProbeVolume::AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, uint32_t skyCubeSrv,
-		uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance)
+	void GiProbeVolume::AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, const MaterialBufferRef& materials,
+		uint32_t skyCubeSrv, uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance)
 	{
 		if (!_volumeBaking || !rtScene.IsReady() || !_volumePipeline.IsValid()
 			|| !_pools[0].IsValid() || !_frameDataValid)
@@ -476,20 +476,28 @@ namespace zen
 
 		struct ProbeVolumeBakePassData final
 		{
+			uint32_t materialParamsIndex{ 0xFFFFFFFFu };
 		};
 		(void)graph.AddComputePass<ProbeVolumeBakePassData>(
 			u8"ProbeVolumeBake",
-			[&](ComputePassBuilder& builder, ProbeVolumeBakePassData&)
+			[&](ComputePassBuilder& builder, ProbeVolumeBakePassData& passData)
 			{
 				builder.SideEffect(); // プールは永続バッファ(グラフ外リソース)
+				// ヒットの所在はマテリアルバッファを bindless 直読み: MaterialSystem::Flush の copy との順序を宣言する。
+				if (materials.handle.IsValid())
+				{
+					passData.materialParamsIndex = DeclareMaterialBufferRead(builder, materials);
+				}
 			},
 			[device = &_device, pipeline = _volumePipeline, constants, probesThisFrame](
-				const RenderGraphRegistry&, const ProbeVolumeBakePassData&, rhi::CommandContext& commandContext)
+				const RenderGraphRegistry&, const ProbeVolumeBakePassData& passData, rhi::CommandContext& commandContext)
 			{
+				shadergen::gProbeBakeCB passConstants{ constants };
+				passConstants.materialParamsIndex = passData.materialParamsIndex;
 				// 前フレームまでの読み(SRV)と直列化してから UAV へ書く。
 				commandContext.Barrier(rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::UavCompute);
 				commandContext.SetPipeline(pipeline);
-				UploadPassConstants(*device, commandContext, constants);
+				UploadPassConstants(*device, commandContext, passConstants);
 				commandContext.Dispatch(probesThisFrame, 1, 1); // 1 グループ = 1 プローブ
 				commandContext.Barrier(rhi::PipelineAccess::UavCompute,
 					rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvCompute);

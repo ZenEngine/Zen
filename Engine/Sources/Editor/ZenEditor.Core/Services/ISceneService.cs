@@ -125,6 +125,10 @@ namespace ZenEditor.Core.Services
 
         public async Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
         {
+            // 計測(EditorPerfMeasurement.md §2): Level.Open は UI 起点の経過時間(背景の読み込みを await する間も含む)。
+            using System.Diagnostics.Activity? open =
+                Diagnostics.EditorTelemetry.Level.StartActivity(Diagnostics.EditorTelemetry.Spans.LevelOpen);
+            open?.SetTag("level", scene.ToString());
             // Level は重い。id 解決 + 読み込み + デシリアライズは IAssetManager の非同期 API(背景スレッド)へ。
             // await は既定で現在の文脈(UI)を捕捉して再開するので、状態更新とイベントは UI スレッドで行われる。
             AssetHandle<LevelAsset> handle = await _assets.LoadAssetAsync<LevelAsset>(scene, cancellationToken);
@@ -137,11 +141,19 @@ namespace ZenEditor.Core.Services
             // (factory 無し=テスト/ヘッドレスでは DTO のまま=Persisted getter が劣化なしで返す)。
             if (_entityFactory != null)
             {
-                LevelPersistence.Hydrate(world, _entityFactory);
+                using (Diagnostics.EditorTelemetry.Level.StartActivity(Diagnostics.EditorTelemetry.Spans.LevelHydrate))
+                {
+                    LevelPersistence.Hydrate(world, _entityFactory);
+                }
             }
 
             // world は LoadAssetAsync→Register で自身の id を持つ。EntityDocument へ id を渡す必要はない。
-            SetDocument(new EntityDocument(world, _undo, _extensions), scene);
+            EntityDocument document;
+            using (Diagnostics.EditorTelemetry.Level.StartActivity(Diagnostics.EditorTelemetry.Spans.LevelBuildDocument))
+            {
+                document = new EntityDocument(world, _undo, _extensions);
+            }
+            SetDocument(document, scene);
             return true;
         }
 

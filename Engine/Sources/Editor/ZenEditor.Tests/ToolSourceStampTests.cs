@@ -98,6 +98,29 @@ namespace ZenEditor.Tests
             Assert.Null(EngineTools.ComputeToolSourceStamp(Path.Combine(root, "tool.stamp.json"), root, ToolTicks));
         }
 
+        /// <summary>
+        /// ビルド構成(Debug / Profile)・ツールチェーン・プラットフォームはスタンプに入る = Debug のツールで cook した結果は Profile と
+        /// 別の鍵になり混ざらない(/fp:fast のエンジンでは構成で cook の出力が変わる。EditorPerfMeasurement.md §9)。
+        /// </summary>
+        [Fact]
+        public void BuildConfigurationToolchainAndPlatform_AllChangeTheStamp()
+        {
+            string root = WriteTree("a", "int main(){}", "#pragma once", SourceTicks);
+            string manifest = Path.Combine(root, "tool.stamp.json");
+            string Stamp(string target)
+            {
+                File.WriteAllText(manifest,
+                    "{ \"tool\": \"tool.exe\", \"target\": \"" + target + "\"," +
+                    " \"files\": [ \"sources/a.cpp\", \"sources/b.h\" ] }");
+                return EngineTools.ComputeToolSourceStamp(manifest, root, ToolTicks)!;
+            }
+
+            string debug = Stamp("win64|Debug|vs2026");
+            Assert.NotEqual(debug, Stamp("win64|Profile|vs2026"));
+            Assert.NotEqual(debug, Stamp("win64|Debug|vs2027"));
+            Assert.NotEqual(debug, Stamp("linux|Debug|vs2026"));
+        }
+
         [Fact]
         public void FileListOrderInManifest_DoesNotAffectStamp()
         {

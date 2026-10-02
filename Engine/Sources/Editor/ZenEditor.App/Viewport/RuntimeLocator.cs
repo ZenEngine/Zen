@@ -18,14 +18,14 @@ namespace ZenEditor.App.Viewport
 
         public static string ResolveRuntimeExe(RuntimeSettings settings)
         {
-            // エディタ自身のビルド構成に対応するランタイムを既定にする(Debug↔debug / Release↔retail)。
+            // 明示パスはエディタ自身のビルド構成ごと。既定のフォルダは Native configuration(既定 Profile。
+            // cook 用ツールと同じ構成 = EngineTools.NativeConfigurationFolder。Settings の Runtime / ZEN_NATIVE_CONFIG)。
 #if DEBUG
             string configuredPath = settings.DebugRuntimeExe;
-            const string defaultConfig = "debug";
 #else
             string configuredPath = settings.ReleaseRuntimeExe;
-            const string defaultConfig = "retail";
 #endif
+            string defaultConfig = ZenEditor.Core.Assets.EngineTools.NativeConfigurationFolder;
 
             // 明示指定があればそれを最優先(存在しなければ例外=誤設定を黙って握りつぶさない)。
             if (!string.IsNullOrWhiteSpace(configuredPath))

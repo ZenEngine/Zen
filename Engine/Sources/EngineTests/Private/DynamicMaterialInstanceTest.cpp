@@ -13,6 +13,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 #include <ZenTesting/TempDirectory.h>
@@ -26,7 +27,7 @@ namespace
 
 	// MaterialProductBlobTest と同じ golden blob(パラメータ Roughness@0 Float1 / Tint@4 Float3、テクスチャ Albedo@24 / Normal@28)。
 	constexpr char kGoldenHex[] =
-		"505A5242323FFBD3500000003801000060000000080000000000000001000000020000006800000002000000E800000002000000010000000000803E0300000004000000050000000600000007000000000000000800000038010000000000004341464542414245180000000000000044443333222211118888777766665555AAAA000000000000BBBB000000000000D80000000600000001000202000000001C0000000000000001000000000000000200000000000000CCCC000000000000DDDD000000000000DE000000060000000302000000000000416C6265646F4E6F726D616C000000000807060504030201100F0E0D0C0B0A09280100000900000000000000010000001817161514131211201F1E1D1C1B1A1931010000040000000400000003000000526F7567686E65737354696E74000000";
+		"505A5242CCACB1CD58000000B801000068000000080000000000000001000000020000007000000002000000F000000002000000010000000000803E03000000040000000500000006000000070000000000000008000000400100000000000040010000030000004341464542414245180000000000000044443333222211118888777766665555AAAA000000000000BBBB000000000000E00000000600000001000202000000001C0000000000000001000000000000000200000000000000CCCC000000000000DDDD000000000000E6000000060000000302000000000000416C6265646F4E6F726D616C000000000807060504030201100F0E0D0C0B0A09300100000900000000000000010000001817161514131211201F1E1D1C1B1A1939010000040000000400000003000000526F7567686E65737354696E7400000001000000000000001817161514131211201F1E1D1C1B1A19000300000000003F0000003F0000003F010003000000000000000000000000000000000000000000000000000000803F0000803F0000803F00FF00000000000000000000000000000000000000000000000000000000803F0000803F0000803F";
 
 	std::vector<std::byte> FromHex(const char* hex)
 	{
@@ -68,10 +69,13 @@ namespace
 			std::filesystem::remove_all(_dir, ec);
 		}
 
-		/** golden blob + 9 本のダミー bulk(index 0 = パラメータブロック・1.. = DXIL 代わりの数バイト)で親を書き、LoadSync する。 */
-		TResourcePtr<ResMaterial> LoadParent(const Guid& guid)
+		/**
+		* golden blob + 9 本のダミー bulk(index 0 = パラメータブロック・1.. = DXIL 代わりの数バイト)で親を書き、LoadSync する。
+		* payloadOverride = golden の代わりに書く product(破損の検証用)。
+		*/
+		TResourcePtr<ResMaterial> LoadParent(const Guid& guid, const std::vector<std::byte>* payloadOverride = nullptr)
 		{
-			const std::vector<std::byte> payload{ FromHex(kGoldenHex) };
+			const std::vector<std::byte> payload{ payloadOverride != nullptr ? *payloadOverride : FromHex(kGoldenHex) };
 			std::vector<std::vector<std::byte>> storage{};
 			storage.push_back(MakeParamBlock());
 			for (int i = 1; i < 9; ++i)
@@ -107,6 +111,78 @@ namespace
 		std::filesystem::path _dir{};
 		ResourceManager _manager{};
 	};
+
+	// レイトレースの所在(golden: ベースカラー = Albedo.rgb × Tint.rgb × 0.5 / マスク = Albedo.a / しきい値 = 無し)が
+	// ブロック内オフセットへ解決され、動的インスタンスも同じ所在を持つ(Docs/Design/RayTracing.md §2.1)。
+	TEST_F(DynamicMaterialInstanceTest, RtSourcesResolveToBlockOffsets)
+	{
+		const TResourcePtr<ResMaterial> parent{ LoadParent(Guid{ 0xD1, 0x7 }) };
+		ASSERT_TRUE(parent.IsValid());
+		const MaterialRtSource& baseColor{ parent->RtSource(kMaterialRtSourceBaseColor) };
+		EXPECT_TRUE(baseColor.valid);
+		EXPECT_EQ(baseColor.textureRefOffset, 24u); // Albedo の欄
+		EXPECT_EQ(baseColor.factorOffset, 4u);      // Tint の先頭成分
+		EXPECT_EQ(baseColor.factorComponentCount, 3u);
+		EXPECT_FLOAT_EQ(baseColor.constantScale[0], 0.5f);
+		EXPECT_FLOAT_EQ(baseColor.constantScale[2], 0.5f);
+		const MaterialRtSource& opacity{ parent->RtSource(kMaterialRtSourceOpacity) };
+		EXPECT_TRUE(opacity.valid);
+		EXPECT_EQ(opacity.textureRefOffset, 24u);
+		EXPECT_EQ(opacity.textureChannel, 3u);
+		EXPECT_EQ(opacity.factorOffset, MaterialRtSource::kNone);
+		EXPECT_FALSE(parent->RtSource(kMaterialRtSourceClipValue).valid);
+
+		const ResMaterial instance{ ResMaterial::CreateDynamicInstance(parent.Get(), Guid{ 0xD1, 0x8 }) };
+		EXPECT_EQ(instance.RtSource(kMaterialRtSourceBaseColor).factorOffset, 4u);
+		EXPECT_EQ(instance.RtSource(kMaterialRtSourceOpacity).textureChannel, 3u);
+	}
+
+	// 所在が表に無いパラメータを指す product は破損としてロードに失敗する(RT が範囲外を読まない)。
+	TEST_F(DynamicMaterialInstanceTest, RtSourceWithUnknownParameterFailsLoad)
+	{
+		std::vector<std::byte> payload{ FromHex(kGoldenHex) };
+		// Tint の Guid(0x1112131415161718, 0x191A1B1C1D1E1F20 の LE)は パラメータ表 と ベースカラーの所在 の 2 か所にある。
+		std::vector<std::byte> tintId(16);
+		const uint64_t words[2]{ 0x1112131415161718ull, 0x191A1B1C1D1E1F20ull };
+		std::memcpy(tintId.data(), words, sizeof(words));
+		std::vector<size_t> hits{};
+		for (size_t i{ 0 }; i + tintId.size() <= payload.size(); ++i)
+		{
+			if (std::memcmp(payload.data() + i, tintId.data(), tintId.size()) == 0)
+			{
+				hits.push_back(i);
+			}
+		}
+		ASSERT_EQ(hits.size(), 2u);
+		// どちらが所在かは blob の配置次第なので、パラメータ表の側を残す方を選ぶ(パラメータ表を壊すと別の理由で落ちる)。
+		const ProductView<MaterialProduct> view{ *ProductView<MaterialProduct>::Open(Span<const std::byte>{ payload.data(), payload.size() }) };
+		const std::optional<Span<const MaterialProductRtSource>> sources{ view.TryResolve(view.Root().rtSources) };
+		ASSERT_TRUE(sources.has_value());
+		ASSERT_EQ(sources->size(), kMaterialRtSourceCount);
+		const size_t rtAt{ static_cast<size_t>(reinterpret_cast<const std::byte*>(&(*sources)[0].factorParameterId) - payload.data()) };
+		ASSERT_TRUE(rtAt == hits[0] || rtAt == hits[1]);
+		payload[rtAt] = static_cast<std::byte>(0x99);
+
+		EXPECT_FALSE(LoadParent(Guid{ 0xD1, 0x9 }, &payload).IsValid());
+	}
+
+	// 「受けた」しきい値に係数の参照が無い product(status 1・成分数 0)は破損としてロードに失敗する
+	// (しきい値は RT が無条件に読むので、通すとブロック外を読む)。
+	TEST_F(DynamicMaterialInstanceTest, RtClipValueWithoutFactorFailsLoad)
+	{
+		std::vector<std::byte> payload{ FromHex(kGoldenHex) };
+		const ProductView<MaterialProduct> view{ *ProductView<MaterialProduct>::Open(Span<const std::byte>{ payload.data(), payload.size() }) };
+		const std::optional<Span<const MaterialProductRtSource>> sources{ view.TryResolve(view.Root().rtSources) };
+		ASSERT_TRUE(sources.has_value());
+		ASSERT_EQ(sources->size(), kMaterialRtSourceCount);
+		const MaterialProductRtSource& clip{ (*sources)[kMaterialRtSourceClipValue] };
+		ASSERT_EQ(clip.status, 0u);
+		ASSERT_EQ(clip.factorComponentCount, 0u);
+		const size_t statusAt{ static_cast<size_t>(reinterpret_cast<const std::byte*>(&clip.status) - payload.data()) };
+		payload[statusAt] = static_cast<std::byte>(1);
+
+		EXPECT_FALSE(LoadParent(Guid{ 0xD1, 0xA }, &payload).IsValid());
+	}
 
 	TEST_F(DynamicMaterialInstanceTest, InstanceMirrorsParentAndSharesShaderBytes)
 	{

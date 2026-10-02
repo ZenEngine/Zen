@@ -342,4 +342,48 @@ namespace zen::test
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [](rhi::CommandContext&) {});
 		SUCCEED();
 	}
+
+	// @thirdparty Begin - agfx
+	// アダプタ情報のドライバ版数が空でないことの検査は agfx の src/agfx/agfx_tests/tests/test_device_info_driver_version.cpp を基に移植した
+	// (名前・ID・メモリ量・ベンダー判定の検査は Zen で足したもの)。
+	// Copyright 2026 Amélie Heinrich
+	// MIT License — 再頒布時は上記著作権表示と許諾文の保持が必要。全文: Engine/Sources/RhiTests/Golden/LICENSE
+	// 実機(ソフトウェアでない)アダプタは名前・ID・ドライバ版数・専用 VRAM を報告する(不具合報告と GPU ごとの切り分けの材料)。
+	TEST_F(RhiTest, AdapterInfoReportsNameAndDriverVersion)
+	{
+		const rhi::AdapterInfo& info{ Device().GetAdapterInfo() };
+		EXPECT_NE(info.name[0], u8'\0') << "アダプタ名が空";
+		EXPECT_NE(info.vendorId, 0u);
+		EXPECT_NE(info.deviceId, 0u);
+		EXPECT_EQ(info.vendor, rhi::GpuVendorFromId(info.vendorId));
+		EXPECT_NE(info.vendor, rhi::GpuVendor::Microsoft) << "ソフトウェアアダプタ(WARP)は使わない設計";
+		EXPECT_TRUE(info.HasDriverVersion()) << "ドライバ版数が取れていない";
+		EXPECT_GT(info.dedicatedVideoMemoryBytes + info.sharedSystemMemoryBytes, 0u);
+		if (info.vendor == rhi::GpuVendor::Nvidia)
+		{
+			// Windows の a.b.c.d から作る NVIDIA の表示版数は 3 桁.2 桁(例 576.02 → 57602)。
+			EXPECT_GE(info.NvidiaDisplayVersionTimes100(), 10000u);
+			EXPECT_LT(info.NvidiaDisplayVersionTimes100(), 100000u);
+		}
+	}
+	// @thirdparty End - agfx
+
+	// NVIDIA の表示版数の換算(3 番目の下 1 桁 + 4 番目)と、NVIDIA 以外・不明は 0。
+	TEST(RhiAdapterInfo, NvidiaDisplayVersion)
+	{
+		rhi::AdapterInfo info{};
+		info.vendor = rhi::GpuVendor::Nvidia;
+		info.driverVersion[0] = 32;
+		info.driverVersion[1] = 0;
+		info.driverVersion[2] = 15;
+		info.driverVersion[3] = 7602;
+		EXPECT_EQ(info.NvidiaDisplayVersionTimes100(), 57602u);
+		info.vendor = rhi::GpuVendor::Amd;
+		EXPECT_EQ(info.NvidiaDisplayVersionTimes100(), 0u);
+		EXPECT_EQ(rhi::AdapterInfo{}.NvidiaDisplayVersionTimes100(), 0u);
+		EXPECT_EQ(rhi::GpuVendorFromId(0x10DE), rhi::GpuVendor::Nvidia);
+		EXPECT_EQ(rhi::GpuVendorFromId(0x1002), rhi::GpuVendor::Amd);
+		EXPECT_EQ(rhi::GpuVendorFromId(0x8086), rhi::GpuVendor::Intel);
+		EXPECT_EQ(rhi::GpuVendorFromId(0x1234), rhi::GpuVendor::Unknown);
+	}
 }

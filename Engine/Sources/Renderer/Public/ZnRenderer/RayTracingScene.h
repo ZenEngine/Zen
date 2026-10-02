@@ -9,6 +9,7 @@ namespace zen
 {
 	class MeshFeature;
 	struct MeshInstance;
+	class SkinningFeature;
 	class RenderGraph;
 	class RenderMeshSystem;
 	class StaticMeshRenderResource;
@@ -22,8 +23,12 @@ namespace zen
 	*   (RenderMeshSystem::BeginBlasUpdate)。
 	* - TLAS は毎フレーム全インスタンスで再ビルド(標準形。静的シーンでもビルドは安価)。
 	* - ヒットシェーディングテーブル: TLAS の InstanceID = そのインスタンスの先頭エントリ index、
-	*   シェーダは InstanceID + GeometryIndex で 1 エントリ(32B)を引く。エントリは頂点/インデックス
-	*   バッファの bindless SRV とアルベド近似(MeshMaterialBinding.rtAlbedoTextureSrv)。
+	*   シェーダは InstanceID + GeometryIndex で 1 エントリ(64B)を引く。エントリは頂点/インデックス
+	*   バッファの bindless SRV と、ベースカラー・マスク・しきい値の所在(パラメータブロック内オフセット)。
+	* - アルファテスト: BLAS のジオメトリは非不透明で作り、マスクのサブメッシュを含まないインスタンスに
+	*   TLAS の ForceOpaque を付ける。マスクを含むインスタンスの三角形は候補としてシェーダへ返り、
+	*   ZnShaders.Scene.RayTracing がマスクの所在から読んだ値で採否を決める(生成マテリアルのマスク式は
+	*   レイでは実行できないので、cook が形を解析した所在を使う)。
 	*   テーブル本体はフレームトランジェント(毎フレーム書き直し)。
 	*
 	* デバイスがレイトレース非対応、またはメッシュ 0 のフレームは IsReady()=false(消費側はスキップ)。
@@ -34,25 +39,59 @@ namespace zen
 		/** RenderScene の型キー登録名(RenderScene::Get<T>/Find<T>)。 */
 		static constexpr const char8_t* kFeatureName{ u8"RayTracingScene" };
 
-		/** ヒットシェーディングテーブルの 1 エントリ(GPU 32B)。Passes/ProbeBake.slang の Load と一致させること。 */
+		/**
+		* ヒットシェーディングテーブルの 1 エントリ(GPU 64B)。ZnShaders/Scene/RayTracing.slang の RtShadeEntry と一致させること。
+		* *Ref はマテリアルのパラメータブロック(materialParamOffset)からのバイトオフセット(kNoRef = 無し)で、
+		* RT は実行時にブロックを読む(Docs/Design/RayTracing.md §2.1)。
+		*/
 		struct ShadeEntry final
 		{
 			uint32_t vertexBufferSrv{ 0xFFFFFFFFu };
-			uint32_t vertexOffsetBytes{ 0 }; // baseVertex 込み(index 値からの 32B ストライド基準)
+			uint32_t vertexOffsetBytes{ 0 }; // baseVertex 込み(index 値からの頂点ストライド基準)
 			uint32_t indexBufferSrv{ 0xFFFFFFFFu };
 			uint32_t indexOffsetBytes{ 0 };  // firstIndex 込み
 			uint32_t indexIs16bit{ 0 };
-			uint32_t albedoTextureSrv{ 0xFFFFFFFFu };
-			/**
-			* 共有マテリアルパラメータバッファ内のブロック先頭(bytes。MeshMaterialBinding.paramOffset)。
-			* materialFlags bit0=1 のときブロックは DefaultMaterialParams(=GpuMaterial 32B)レイアウトで、
-			* パストレーサはフル PBR(baseColor/roughness/metallic/albedoTex)を読める。bit0=0(生成
-			* マテリアル等のレイアウト不明)は albedoTextureSrv の近似にフォールバックする。
-			*/
-			uint32_t materialParamOffset{ 0 };
-			uint32_t materialFlags{ 0 };
+			uint32_t materialParamOffset{ 0 }; // 共有マテリアルパラメータバッファ内のブロック先頭(bytes。MeshMaterialBinding.paramOffset)
+			uint32_t materialFlags{ 0 };       // kShadeFlag* の組
+			uint32_t clipValueRef{ kNoRef };   // マスクのしきい値(float)
+			uint32_t opacityTextureRef{ kNoRef };
+			uint32_t opacityFactorRef{ kNoRef };
+			float opacityConstant{ 1.0f };
+			uint32_t baseColorTextureRef{ kNoRef };
+			uint32_t baseColorFactorRef{ kNoRef };
+			float baseColorConstant[3]{ 1.0f, 1.0f, 1.0f };
 		};
-		static_assert(sizeof(ShadeEntry) == 32);
+		static_assert(sizeof(ShadeEntry) == 64);
+
+		static constexpr uint32_t kNoRef{ 0xFFFFFFFFu };
+		/** materialFlags bit0: ブロックが既定マテリアルレイアウト(GpuMaterial 32B)。パストレーサが粗さ・金属度も読む。 */
+		static constexpr uint32_t kShadeFlagDefaultLayout{ 1u << 0 };
+		/**
+		* materialFlags bit1: Masked でマスクの所在が分かっている。レイの候補をマスクの値 >= しきい値でテストする
+		* (このサブメッシュを含むインスタンスは TLAS で ForceOpaque を付けない)。
+		*/
+		static constexpr uint32_t kShadeFlagAlphaTested{ 1u << 1 };
+		/** materialFlags bit2: ベースカラーの所在が分かっている(無ければ RT は灰)。 */
+		static constexpr uint32_t kShadeFlagBaseColorValid{ 1u << 2 };
+		/** materialFlags bit3: ベースカラーの動的係数は rgb(無ければスカラを rgb へブロードキャスト)。 */
+		static constexpr uint32_t kShadeFlagBaseColorFactorRgb{ 1u << 3 };
+		/** materialFlags bit4 / bit5: マスク / ベースカラーのテクスチャを UV1 で読む(無ければ UV0)。 */
+		static constexpr uint32_t kShadeFlagOpacityUv1{ 1u << 4 };
+		static constexpr uint32_t kShadeFlagBaseColorUv1{ 1u << 5 };
+		/** materialFlags bit8..9: マスクのテクスチャの成分(0..3)。 */
+		static constexpr uint32_t kShadeOpacityChannelShift{ 8 };
+
+		/** 直近の Update の収集結果(統計/テスト用)。 */
+		struct Stats final
+		{
+			uint32_t instanceCount{ 0 };
+			/** マスクのサブメッシュを含む(= TLAS で ForceOpaque を付けなかった)インスタンス数。 */
+			uint32_t alphaTestedInstanceCount{ 0 };
+			uint32_t shadeEntryCount{ 0 };
+			uint32_t blasBuildCount{ 0 };  // このフレームに記録した BLAS のビルド数(新規・作り直し)
+			uint32_t blasUpdateCount{ 0 }; // このフレームに記録した BLAS の refit 数(スキンメッシュ)
+			uint32_t blasCompactCount{ 0 }; // このフレームに記録した BLAS の詰め直し数(静的メッシュ。ビルドの数フレーム後に 1 回)
+		};
 
 		/**
 		* このインスタンスが TLAS に載るか(= レイが当たり得るか)。**レイトレースの対象範囲を決める側は
@@ -68,10 +107,12 @@ namespace zen
 		RayTracingScene& operator=(const RayTracingScene&) = delete;
 
 		/**
-		* インスタンスを収集し、未ビルド BLAS のビルド + TLAS 再ビルド + テーブル更新のパスを graph へ積む。
+		* インスタンスを収集し、未ビルド BLAS のビルド + スキンの BLAS の refit + TLAS 再ビルド + テーブル更新のパスを graph へ積む。
 		* 毎フレーム、G-Buffer より前(頂点アップロードと同キューなら順序で安全)に呼ぶ。
+		* skinning を渡すとスキンメッシュも載せる(BLAS は SkinningFeature が持ち、スキニングのパスより後に積むこと)。
+		* null ならスキンメッシュは載せない。
 		*/
-		void Update(RenderGraph& graph, const MeshFeature& meshes);
+		void Update(RenderGraph& graph, const MeshFeature& meshes, SkinningFeature* skinning = nullptr);
 
 		/** このフレームの TLAS/テーブルが有効か(非対応デバイス・メッシュ 0 は false)。 */
 		[[nodiscard]] bool IsReady() const noexcept { return _ready; }
@@ -82,7 +123,20 @@ namespace zen
 		/** 生存 BLAS 数(統計/テスト用。所有者=RenderMeshSystem への転送)。 */
 		[[nodiscard]] size_t BlasCount() const noexcept;
 
+		/** 直近の Update の収集結果(非対応デバイスでは常に 0)。 */
+		[[nodiscard]] const Stats& LastStats() const noexcept { return _stats; }
+
 	private:
+		/** このフレームに記録する BLAS のビルド/refit 1 件(グラフのフレームメモリへ複製するので trivially copyable)。 */
+		struct BlasJob final
+		{
+			rhi::AccelStructHandle blas{};
+			uint32_t sourceOffset{ 0 }; // 頂点の差し替え(BlasVertexSource)の先頭。sourceCount = 0 なら差し替えない
+			uint32_t sourceCount{ 0 };
+			bool update{ false };       // true = UpdateBlas(refit)、false = BuildBlas
+			rhi::AccelStructHandle compactSource{}; // 有効 = blas へ詰め直してコピーする(CopyBlasCompacted)
+		};
+
 		rhi::Device& _device;
 		RenderMeshSystem& _meshSystem; // 非所有(RenderSystem が所有)。BLAS ストレージの実体
 		rhi::AccelStructHandle _tlas{};
@@ -91,6 +145,7 @@ namespace zen
 		uint32_t _shadeTableSrv{ 0xFFFFFFFFu };
 		uint32_t _shadeTableOffsetBytes{ 0 };
 		bool _ready{ false };
+		Stats _stats{};
 		// 統計ログ用(構成が変わったフレームだけ出す)。
 		uint32_t _loggedInstanceCount{ 0xFFFFFFFFu };
 		uint32_t _loggedBlasCount{ 0xFFFFFFFFu };

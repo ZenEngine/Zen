@@ -16,4 +16,8 @@ using ZenEditor.Operations;
 [assembly: OperationGroup("runtime", "Game runtimes: list/select the operation target, launch a standalone game from the editor, or run one headless (no editor) and get a screenshot + log tail")]
 [assembly: OperationGroup("log", "Read the editor/runtime log")]
 [assembly: OperationGroup("terrain", "Terrain: import heightmaps, named/typed attribute layers (paint from images or constants), edit layers, create road/river splines in the open level, and sample composed heights + attributes to verify results")]
+[assembly: OperationGroup("material", "Materials: build a material graph from JSON (nodes, links, pin defaults, blend mode) and create/update material instances by parameter name")]
+[assembly: OperationGroup("texture", "Textures: change import-decided settings such as compression (sRGB color vs linear packed mask / normal map)")]
+[assembly: OperationGroup("mesh", "Static meshes: list material slots and assign materials or material instances to them")]
 [assembly: OperationGroup("placement", "Procedural placement: bake, override and heatmaps")]
+[assembly: OperationGroup("bench", "Repeatable performance measurements of editor work (e.g. opening a level cold/warm) with a JSON breakdown per phase")]

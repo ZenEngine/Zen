@@ -125,7 +125,7 @@ namespace zen::test
 		ScriptHost host{ world, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		ResourceManager resources{};
 		host.SetResourceManager(resources);
@@ -168,7 +168,7 @@ namespace zen::test
 		ScriptHost host{ world, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		const zen::test::TempDirectory scratch{ "zen-script-schema-scriptdata" };
 		const std::filesystem::path path{ scratch / "zen-script-schema-scriptdata.json" };

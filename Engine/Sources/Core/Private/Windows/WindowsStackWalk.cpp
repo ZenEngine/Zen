@@ -158,9 +158,20 @@ namespace zen
 }
 
 // Tracy の DbgHelp 呼び出しを同じロックへ合流させる口(Tracy.sharpmake.cs: TRACY_DBGHELP_LOCK=ZenDbgHelp)。
-// Tracy は Init を 1 回呼んでから Lock/Unlock を対で使う。ロックは関数ローカル static なので Init は何もしない。
+// Tracy は Init を 1 回呼んでから Lock/Unlock を対で使う。ロックは関数ローカル static。
+//
+// Init は Tracy のシンボルスレッドが、起動時のドライバ/全モジュールのシンボル先読みを判定する**直前**に呼ぶ
+// (TracyCallstack.cpp の InitCallstack)。ここで TRACY_NO_DBGHELP_INIT_LOAD=1 を立て、先読みを止めて必要時の読み込みにする。
+// 先読みはビルド直後の pdb で数分以上終わらないことがあり、プロセス終了(~Profiler)がその完了を待つため、
+// 短命なプロセス(テスト exe)が終了時に止まる(2026-10-03、Profile で再現: 先読みあり = 5 分以上 / なし = 4 秒)。
+// 明示的に設定済み(例: 先読みを試したい TRACY_NO_DBGHELP_INIT_LOAD=0)なら上書きしない。
 extern "C" void ZenDbgHelpInit()
 {
+	wchar_t existing[4]{};
+	if (::GetEnvironmentVariableW(L"TRACY_NO_DBGHELP_INIT_LOAD", existing, 4) == 0)
+	{
+		(void)::SetEnvironmentVariableW(L"TRACY_NO_DBGHELP_INIT_LOAD", L"1");
+	}
 }
 
 extern "C" void ZenDbgHelpLock()

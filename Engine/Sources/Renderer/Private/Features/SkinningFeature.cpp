@@ -5,12 +5,15 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnMeshCook/MeshVertexPack.h> // ComputeMeshVertexQuantization / WriteMeshVertexHeader(dst ヘッダ確定)
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include <Passes/Skinning.CsSkinning.g.h>
 
@@ -86,6 +89,12 @@ namespace zen
 
 	void SkinningFeature::ReleaseBuffers(SkinnedInstance& instance)
 	{
+		if (instance.rayTracingBlas.IsValid())
+		{
+			_device.DestroyAccelStruct(instance.rayTracingBlas); // RHI 遅延破棄=インフライト安全
+			instance.rayTracingBlas = {};
+			instance.rayTracingBlasBuilt = false;
+		}
 		for (rhi::BufferHandle& buffer : instance.skinnedVb)
 		{
 			if (buffer.IsValid())
@@ -429,5 +438,66 @@ namespace zen
 		state.prevSrv = instance->firstFrame
 			? state.curSrv : _device.GetSrvIndex(instance->skinnedVb[cur ^ 1]);
 		return state;
+	}
+
+	SkinningFeature::RayTracingBlas SkinningFeature::AcquireRayTracingBlas(const SkinningHandle handle, const StaticMeshRenderResource& mesh)
+	{
+		RayTracingBlas result{};
+		SkinnedInstance* instance{ _instances.get(handle) };
+		if (instance == nullptr || !_device.SupportsRayTracing() || mesh.SubMeshes().empty())
+		{
+			return result;
+		}
+		const uint32_t cur{ instance->curIndex };
+		const rhi::BufferHandle vertexBuffer{ instance->skinnedVb[cur] };
+
+		// LOD 切替は頂点数・インデックスが変わる = 更新(refit)できないので作り直す。
+		if (instance->rayTracingBlas.IsValid() && instance->rayTracingBlasLod != instance->lodIndex)
+		{
+			_device.DestroyAccelStruct(instance->rayTracingBlas);
+			instance->rayTracingBlas = {};
+			instance->rayTracingBlasBuilt = false;
+		}
+		if (!instance->rayTracingBlas.IsValid())
+		{
+			// スキン済み頂点はソースと同じ 16B パック(32B ヘッダ + R16G16B16A16_SNORM の位置)。submesh ごとに 1 ジオメトリ
+			// (RayTracingScene の静的メッシュと同じ並び = シェーディングテーブルの GeometryIndex と一致)。
+			const uint32_t indexSize{ mesh.GetIndexFormat() == rhi::IndexFormat::Uint16 ? 2u : 4u };
+			std::vector<rhi::BlasTriangleGeometry> geometries{};
+			geometries.reserve(mesh.SubMeshes().size());
+			for (const SubMesh& subMesh : mesh.SubMeshes())
+			{
+				rhi::BlasTriangleGeometry geometry{};
+				geometry.vertexBuffer = vertexBuffer;
+				geometry.vertexOffsetBytes = kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(subMesh.baseVertex) * kPackedMeshVertexStride;
+				geometry.vertexCount = instance->lodVertexCount - static_cast<uint32_t>(subMesh.baseVertex);
+				geometry.vertexStrideBytes = kPackedMeshVertexStride;
+				geometry.snorm16Positions = true;
+				geometry.indexBuffer = mesh.IndexBuffer();
+				geometry.indexOffsetBytes = static_cast<uint64_t>(subMesh.firstIndex) * indexSize;
+				geometry.indexCount = subMesh.indexCount;
+				geometry.uint16Indices = (indexSize == 2);
+				geometry.opaque = false; // 不透明かどうかはインスタンス(TLAS フラグ)で決める(RayTracingScene と同じ規約)
+				geometries.push_back(geometry);
+			}
+			instance->rayTracingBlas = _device.CreateBlas({ .geometries = geometries.data(),
+				.geometryCount = static_cast<uint32_t>(geometries.size()), .allowUpdate = true, .debugName = u8"SkinnedBlas" });
+			instance->rayTracingBlasLod = instance->lodIndex;
+			instance->rayTracingBlasBuilt = false;
+			if (!instance->rayTracingBlas.IsValid())
+			{
+				return result;
+			}
+		}
+
+		result.blas = instance->rayTracingBlas;
+		result.needsBuild = !instance->rayTracingBlasBuilt;
+		instance->rayTracingBlasBuilt = true;
+		result.vertexBuffer = vertexBuffer;
+		// 位置のデコード p = bias + s·step を snorm 生値(s/32767)に対する変換にする(StaticMeshRenderResource::PositionDequantTransform と同じ形)。
+		const float snormScale{ 32767.0f * instance->quantStep[cur] };
+		result.dequantTransform = Matrix44f::FromScaleRotationTranslation(Vector3f{ snormScale, snormScale, snormScale }, Quaternion::Identity,
+			Vector3f{ instance->quantBias[cur][0], instance->quantBias[cur][1], instance->quantBias[cur][2] });
+		return result;
 	}
 }

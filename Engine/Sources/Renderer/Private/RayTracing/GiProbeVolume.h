@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderer/MaterialSystem.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Vector3.h>
@@ -90,9 +91,12 @@ namespace zen
 		*/
 		void PrepareFrame();
 
-		/** ボリュームベイクのタイムスライス(1 フレーム kProbesPerFrame 個)。要求消化中のみパスを積む。 */
-		void AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, uint32_t skyCubeSrv,
-			uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance);
+		/**
+		* ボリュームベイクのタイムスライス(1 フレーム kProbesPerFrame 個)。要求消化中のみパスを積む。
+		* materials = ヒットのベースカラー・マスクの所在の読み先(MaterialSystem::GraphRef。無効 = 灰・不透明)。
+		*/
+		void AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, const MaterialBufferRef& materials,
+			uint32_t skyCubeSrv, uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance);
 
 		[[nodiscard]] bool HasPendingVolumeWork() const noexcept { return _volumeBaking; }
 

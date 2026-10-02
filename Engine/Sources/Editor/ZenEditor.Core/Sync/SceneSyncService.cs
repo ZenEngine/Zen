@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Diagnostics;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Core.Services;
 using ZenEditor.Reflection;
@@ -41,6 +42,19 @@ namespace ZenEditor.Core.Sync
         private readonly SynchronizationContext? _resolveContext;
         private readonly IProgressService? _progress;              // cook 進捗(null=テスト/ヘッドレス)
         private readonly HashSet<AssetId> _pendingAssetPaths = new(); // 解決中(二重投入防止。UI スレッドのみ触る)
+        private int _asyncResolvesInFlight; // 非同期経路(cook-on-resolve)で解決中の要求数(UI スレッドのみ触る)
+
+        /// <summary>
+        /// 非同期経路(バックグラウンドの cook-on-resolve)で解決中の要求数。0 = 結果の <c>RegisterAssetPath</c> 送信まで
+        /// 全部終わった(解決コンテキスト上で読むこと)。計測・テスト用(EditorPerfMeasurement.md §3.1)。
+        /// </summary>
+        public int PendingAssetResolves => _asyncResolvesInFlight;
+
+        /// <summary>
+        /// 非同期経路の解決中の要求数が 0 になったとき(結果を解決コンテキスト上で送り終えた直後に、同じコンテキスト上で呼ばれる)。
+        /// 失敗した解決もここで「終わった」に数える(成否は resolver 側で見る)。計測・テスト用。
+        /// </summary>
+        public event Action? AssetResolvesSettled;
         private static readonly int s_resolveParallelism = Math.Max(1, Environment.ProcessorCount);
         private readonly SemaphoreSlim _resolveSlots = new(s_resolveParallelism, s_resolveParallelism);
         private bool _disposed;
@@ -196,6 +210,8 @@ namespace ZenEditor.Core.Sync
             // フルスナップショットは全状態の再送。asset path の dedupe もリセットし、RegisterAssetPath を
             // 確実に再送する。これをしないと「接続前に開く/ランタイム再起動」で RegisterAssetPath だけ取りこぼされ、
             // ランタイムが mesh の Guid→パスを知れず解決に失敗する(無音で描画されない)。
+            using System.Diagnostics.Activity? activity =
+                EditorTelemetry.SceneSync.StartActivity(EditorTelemetry.Spans.SceneSyncSnapshot);
             _sentAssetPaths.Clear();
             _bridge.Send(new BeginLoadLevel(NextStamp(ChangeOrigin.Editor), document.AssetId));
             foreach (Entity root in document.Asset.Entities)
@@ -267,6 +283,7 @@ namespace ZenEditor.Core.Sync
             if (_document is { } document && HasObjectRefs(component.Type))
             {
                 var index = new SceneObjectIndex(document);
+                EditorTelemetry.SceneObjectIndexBuilds.Add(1);
                 objectRefs = reference =>
                 {
                     (Entity? entity, ComponentInstance? target) = index.Resolve(reference);
@@ -310,6 +327,7 @@ namespace ZenEditor.Core.Sync
                 return;
             }
             var index = new SceneObjectIndex(document);
+            EditorTelemetry.SceneObjectIndexBuilds.Add(1);
             foreach (SceneObjectIndex.Item item in index.Items)
             {
                 foreach (ComponentInstance component in item.Entity.Components)
@@ -464,6 +482,7 @@ namespace ZenEditor.Core.Sync
             // 非同期経路: cook-on-resolve を UI から外す。依存もバックグラウンドで解決し切ってから、
             // post-order(依存→自分)の一括リストを UI スレッドで順に送る。要求同士は論理コア数を上限に並列。
             _pendingAssetPaths.Add(id);
+            _asyncResolvesInFlight++;
             ReportCookQueued(); // ステータスバー: 「Cooking assets (done/total)」を進める
             ISyncAssetPathResolver resolver = _assetPaths;
             _ = Task.Run(async () =>
@@ -482,15 +501,25 @@ namespace ZenEditor.Core.Sync
                 {
                     _pendingAssetPaths.Remove(id);
                     ReportCookDone();
-                    if (_disposed)
+                    try
                     {
-                        return;
-                    }
-                    foreach ((AssetId assetId, string path) in ordered)
-                    {
-                        if (_sentAssetPaths.Add(assetId)) // 未送信のみ(dedupe は UI スレッドで判定)
+                        if (_disposed)
                         {
-                            _bridge.Send(new RegisterAssetPathMsg(NextStamp(ChangeOrigin.Editor), assetId, path));
+                            return;
+                        }
+                        foreach ((AssetId assetId, string path) in ordered)
+                        {
+                            if (_sentAssetPaths.Add(assetId)) // 未送信のみ(dedupe は UI スレッドで判定)
+                            {
+                                _bridge.Send(new RegisterAssetPathMsg(NextStamp(ChangeOrigin.Editor), assetId, path));
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (--_asyncResolvesInFlight == 0)
+                        {
+                            AssetResolvesSettled?.Invoke();
                         }
                     }
                 }, null);

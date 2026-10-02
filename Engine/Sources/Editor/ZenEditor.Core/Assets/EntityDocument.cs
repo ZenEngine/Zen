@@ -213,6 +213,9 @@ namespace ZenEditor.Core.Assets
             {
                 byte[]? data = Asset.Extensions
                     .FirstOrDefault(e => string.Equals(e.Kind, extension.Kind, StringComparison.Ordinal))?.Data;
+                using System.Diagnostics.Activity? activity =
+                    Diagnostics.EditorTelemetry.Level.StartActivity(Diagnostics.EditorTelemetry.Spans.LevelExtension);
+                activity?.SetTag("extension", extension.Kind);
                 extension.Hydrate(this, data);
             }
         }

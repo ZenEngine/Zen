@@ -8,7 +8,7 @@
 *
 * バックエンドは「コンパイル時に利用可能なもの」が決まり、実行時に1つだけ選ばれる:
 *   - PIX  : USE_PIX(非Retail)で利用可能。区間マーカー(CommandContext::BeginEvent/EndEvent)。
-*   - Tracy: TRACY_ENABLE(現状Debug)で利用可能。D3D12タイムスタンプによるGPUタイムライン。
+*   - Tracy: TRACY_ENABLE(Debug / Profile)で利用可能。D3D12タイムスタンプによるGPUタイムライン。
 * 選択は起動時のコマンドラインで排他に確定する(--attachPIX / --trace=...,gpu。CreateDevice内)。
 * PIXとTracyを同時に走らせない: キャプチャ汚染と相互の計測ノイズを避けるため。
 *

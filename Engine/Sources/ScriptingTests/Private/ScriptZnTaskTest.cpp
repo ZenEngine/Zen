@@ -34,7 +34,7 @@ namespace zen::test
 				if (!_host->Initialize(ScriptHostDesc{}))
 				{
 					_host.reset();
-					GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+					FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 				}
 				_sink = _host->CreateSink();
 			}

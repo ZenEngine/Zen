@@ -118,7 +118,7 @@ struct DebugViewPassConstants
     uint bucketCount;           // bucketMaterialInfo の有効長(0 = 情報なし = 全バケット 0 扱い)
     uint texelDensityReference; // TexelDensity: 参照テクスチャの辺長(px。実寸が読めないマテリアルの代用)
 
-    uint materialParamsIndex;   // TexelDensity: マテリアルパラメータバッファの raw SRV(実寸読み用)
+    uint materialParamsIndex;   // TexelDensity / RT 系: マテリアルパラメータバッファの raw SRV(実寸読み・所在の読み先)
     uint slotTexturesIndex;     // TextureStreaming: スロットごとの先頭テクスチャ SRV(raw 4B/要素。スロットテーブルと同じ index)
     uint emissiveIndex;         // Emissive / MaterialAo: G-Buffer3(RGBA16F)の SRV。無効 = G-Buffer3 なし
     uint assetPad2;
@@ -149,6 +149,7 @@ import ZnShaders.Core.Sampling;         // InterleavedGradientNoise(Depth / Hi-Z
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Scene.MeshletGpuScene;  // MPH ビュー: payload → 可視リスト → インスタンス/メッシュレット/三角形の復元
 import ZnShaders.Scene.TextureStreaming; // TextureStreaming ビュー: 常駐下限 mip 表
+import ZnShaders.Scene.RayTracing;       // RT 検証ビュー: トレース(候補ループ + マスクのアルファテスト)
 import ZnShaders.Core.Normal;           // OctDecode(G-Buffer 法線)
 import ZnShaders.Core.View;             // CameraRayDirection(RT モードのカメラレイ)
 import ZnShaders.Core.FullscreenTriangle;
@@ -1207,45 +1208,43 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
     ray.Direction = dir;
     ray.TMin = 0.0;
     ray.TMax = 10000.0;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
-    query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-    query.Proceed();
+    RtShadeTable shadeTable;
+    shadeTable.srvIndex = gDebugViewConstants.shadeTableIndex;
+    shadeTable.offsetBytes = gDebugViewConstants.shadeTableOffset;
+    shadeTable.materialParamsSrv = gDebugViewConstants.materialParamsIndex;
+    const RtHit hit = RtTraceClosest(tlas, ray, 0xFF, shadeTable, gDebugLinearWrap);
 
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    if (!hit.hit)
     {
         return float4(0.03, 0.05, 0.10, 1.0); // ミス = 空色
     }
 
-    const uint entryIndex = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+    const uint entryIndex = hit.instanceId + hit.geometryIndex;
     if (gDebugViewConstants.mode == kDebugViewRtInstance)
     {
         return float4(DebugHashColor(entryIndex), 1.0);
     }
 
-    // シェーディングテーブルから三角形をフェッチ(RayTracingScene::ShadeEntry 32B)。
-    DescriptorHandle<ByteAddressBuffer> tableHandle = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.shadeTableIndex;
-    ByteAddressBuffer table = tableHandle;
-    const uint entryOffset = gDebugViewConstants.shadeTableOffset + entryIndex * 32;
-    const uint4 a = table.Load4(entryOffset);
-    const uint2 b = table.Load2(entryOffset + 16);
+    // シェーディングテーブルから三角形をフェッチ(RayTracingScene::ShadeEntry 64B。正典 = ZnShaders.Scene.RayTracing)。
+    const RtShadeEntry entry = LoadRtShadeEntry(shadeTable, entryIndex);
 
-    // a / b はレイのヒット(画素ごと)で引いたシェーディングテーブルの行 = index は一様でない。
-    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)a.x);
-    ByteAddressBuffer indices = nonuniform((DescriptorHandle<ByteAddressBuffer>)a.z);
-    const uint primitiveIndex = query.CommittedPrimitiveIndex();
-    const uint i0 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
-    const uint i1 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
-    const uint i2 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
-    const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
-    const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);
-    const MeshVertex v2 = LoadMeshVertex(vertices, a.y + i2 * kMeshVertexStrideBytes);
+    // エントリはレイのヒット(画素ごと)で引いたシェーディングテーブルの行 = index は一様でない。
+    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)entry.vertexBufferSrv);
+    ByteAddressBuffer indices = nonuniform((DescriptorHandle<ByteAddressBuffer>)entry.indexBufferSrv);
+    const uint primitiveIndex = hit.primitiveIndex;
+    const uint i0 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 0);
+    const uint i1 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 1);
+    const uint i2 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 2);
+    const MeshVertex v0 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i0 * kMeshVertexStrideBytes);
+    const MeshVertex v1 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i1 * kMeshVertexStrideBytes);
+    const MeshVertex v2 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i2 * kMeshVertexStrideBytes);
     const float3 p0 = v0.position;
     const float3 p1 = v1.position;
     const float3 p2 = v2.position;
 
     // 法線は反変 = WorldToObject(逆行列)の row-vector 積(= 逆転置)。ObjectToWorld 直変換だと
     // 非一様スケールで歪む。DXR が両行列を提供しているのはこのため。
-    const float3x3 worldToObject = (float3x3)query.CommittedWorldToObject3x4();
+    const float3x3 worldToObject = (float3x3)hit.worldToObject;
     float3 n = mul(cross(p1 - p0, p2 - p0), worldToObject);
     n = normalize(n + float3(1e-12, 0.0, 0.0));
     if (dot(n, dir) > 0.0)
@@ -1258,18 +1257,13 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
         return float4(n * 0.5 + 0.5, 1.0);
     }
 
-    // kDebugViewRtAlbedo: アルベド近似 × 固定方向の簡易陰影(形状確認用)。
-    const float2 bary = query.CommittedTriangleBarycentrics();
+    // kDebugViewRtAlbedo: 所在から読んだベースカラー × 固定方向の簡易陰影(形状確認用)。
+    const float2 bary = hit.barycentrics;
     const float2 uv0 = v0.uv;
     const float2 uv1 = v1.uv;
     const float2 uv2 = v2.uv;
     const float2 uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
-    float3 albedo = float3(0.5, 0.5, 0.5);
-    if (b.y != 0xFFFFFFFF)
-    {
-        Texture2D<float4> albedoTex = nonuniform((DescriptorHandle<Texture2D<float4>>)b.y);
-        albedo = albedoTex.SampleLevel(gDebugLinearWrap, uv, 2.0).rgb;
-    }
+    const float3 albedo = RtEvaluateBaseColor(shadeTable, entry, primitiveIndex, bary, uv, gDebugLinearWrap, 2.0);
     const float shade = 0.25 + 0.75 * saturate(dot(n, normalize(float3(0.4, 0.8, 0.3))));
     return float4(LinearToSrgb(saturate(albedo * shade)), 1.0);
 }

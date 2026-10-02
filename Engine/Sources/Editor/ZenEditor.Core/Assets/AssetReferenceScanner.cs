@@ -1,7 +1,7 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using ZenEditor.Core.Serialization;
 using Wire = ZenEditor.Core.Serialization.ZtfsWire;
 
@@ -21,40 +21,38 @@ namespace ZenEditor.Core.Assets
         public static HashSet<AssetId> ScanPayload(ReadOnlySpan<byte> payload)
         {
             var references = new HashSet<AssetId>();
-            ScanDocumentInto(payload.ToArray(), references);
+            ScanDocumentInto(payload, references);
             return references;
         }
 
-        private static void ScanDocumentInto(byte[] document, HashSet<AssetId> references)
+        private static void ScanDocumentInto(ReadOnlySpan<byte> document, HashSet<AssetId> references)
         {
             try
             {
-                using var stream = new MemoryStream(document);
-                using var reader = new BinaryReader(stream, Encoding.UTF8);
-                if (!ZtfsWireFormat.TryReadDocumentHeader(reader, out _))
+                var reader = new ZtfsReader(document);
+                if (!ZtfsWireFormat.TryReadDocumentHeader(ref reader, out _))
                 {
                     return; // 非 ZTFS v2(生バイナリ等)は参照なし扱い
                 }
-                WalkRecord(reader, stream.Length, references);
+                WalkRecord(ref reader, references);
             }
-            catch (Exception ex) when (ex is InvalidDataException or IOException or EndOfStreamException
-                or FormatException or OutOfMemoryException)
+            catch (InvalidDataException)
             {
                 // 壊れた/途中で切れたペイロードは「参照なし」として扱う(索引は次回 Refresh で再試行)。
-                // InvalidDataException = ZtfsWireFormat の厳格読み(長さ不整合・不正 UTF-8 名)。
+                // ZtfsReader / ZtfsWireFormat の厳格読み(長さ不整合・途中切れ・不正 UTF-8 名)はすべてこの例外。
             }
         }
 
-        private static void WalkRecord(BinaryReader reader, long endPosition, HashSet<AssetId> references)
+        private static void WalkRecord(ref ZtfsReader reader, HashSet<AssetId> references)
         {
-            while (reader.BaseStream.Position < endPosition)
+            while (!reader.End)
             {
-                (_, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, endPosition);
+                ReadOnlySpan<byte> valueBytes = ZtfsWireFormat.ReadField(ref reader, out _, out Wire wire);
                 WalkValue(wire, valueBytes, references);
             }
         }
 
-        private static void WalkValue(Wire wire, byte[] valueBytes, HashSet<AssetId> references)
+        private static void WalkValue(Wire wire, ReadOnlySpan<byte> valueBytes, HashSet<AssetId> references)
         {
             switch (wire)
             {
@@ -62,7 +60,9 @@ namespace ZenEditor.Core.Assets
                 {
                     if (valueBytes.Length == 16)
                     {
-                        var id = new AssetId(BitConverter.ToUInt64(valueBytes, 0), BitConverter.ToUInt64(valueBytes, 8));
+                        var id = new AssetId(
+                            BinaryPrimitives.ReadUInt64LittleEndian(valueBytes),
+                            BinaryPrimitives.ReadUInt64LittleEndian(valueBytes[8..]));
                         if (id.IsValid)
                         {
                             references.Add(id);
@@ -76,19 +76,17 @@ namespace ZenEditor.Core.Assets
                     return;
                 case Wire.Struct:
                 {
-                    using var stream = new MemoryStream(valueBytes);
-                    using var reader = new BinaryReader(stream, Encoding.UTF8);
-                    WalkRecord(reader, valueBytes.Length, references);
+                    var reader = new ZtfsReader(valueBytes);
+                    WalkRecord(ref reader, references);
                     return;
                 }
                 case Wire.Array:
                 {
-                    using var stream = new MemoryStream(valueBytes);
-                    using var reader = new BinaryReader(stream, Encoding.UTF8);
-                    int count = ZtfsWireFormat.ReadArrayCount(reader);
+                    var reader = new ZtfsReader(valueBytes);
+                    int count = ZtfsWireFormat.ReadArrayCount(ref reader);
                     for (int i = 0; i < count; i++)
                     {
-                        (Wire itemWire, byte[] itemBytes) = ZtfsWireFormat.ReadArrayItem(reader, valueBytes.Length);
+                        ReadOnlySpan<byte> itemBytes = ZtfsWireFormat.ReadArrayItem(ref reader, out Wire itemWire);
                         WalkValue(itemWire, itemBytes, references);
                     }
                     return;

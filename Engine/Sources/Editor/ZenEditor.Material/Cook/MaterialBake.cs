@@ -8,6 +8,7 @@ using System.Text;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
+using ZenEditor.Mathematics;
 
 namespace ZenEditor.Material.Cook
 {
@@ -206,7 +207,7 @@ namespace ZenEditor.Material.Cook
                 // エフェクトの粒用 PS(同じマテリアルを粒にも貼れる)。失敗は警告(メッシュ用としては使える)。
                 byte[]? particleDxil = CompileCached(
                     ComposeParticleShaderSource(compiled, additive), ParticleEntryPoint, out string particleLog);
-                var warnings = new List<string>();
+                var warnings = new List<string>(RtSourceWarnings(compiled));
                 if (particleDxil == null)
                 {
                     warnings.Add($"Material particle PS のコンパイルに失敗(エフェクトの粒は組み込みスプライトで描かれます): {particleLog}");
@@ -305,9 +306,53 @@ namespace ZenEditor.Material.Cook
                 VisBufferMaskShader = visBufferMaskDxil,
                 VertexShader = vertexDxil,
                 SourceHash = AssetHash.OfStringHex(compiled.Source),
+                Warnings = RtSourceWarnings(compiled),
             };
             errors = Array.Empty<string>();
             return true;
+        }
+
+        /// <summary>
+        /// レイトレースの所在の解析で形に合わなかった式の警告(RT ではベースカラー = 灰、マスク = 不透明になる。
+        /// Docs/Design/RayTracing.md §2.1)。黙って別の値で描かないよう、cook の警告として見せる。
+        /// </summary>
+        private static List<string> RtSourceWarnings(SlangCompileResult compiled)
+        {
+            var warnings = new List<string>();
+            if (!compiled.RtBaseColor.Supported)
+            {
+                warnings.Add($"レイトレースのベースカラーを表せない式です(RT では灰色で描かれます): {compiled.RtBaseColor.Reason}");
+            }
+            if (compiled.BlendMode == MaterialBlendMode.Masked && !compiled.RtOpacity.Supported)
+            {
+                warnings.Add($"レイトレースのマスクを表せない式です(RT では不透明として当たります): {compiled.RtOpacity.Reason}");
+            }
+            return warnings;
+        }
+
+        /// <summary>解析結果 → product の所在 1 件(Supported でなければ status = 0)。</summary>
+        private static ZenEditor.Generated.Cpp.MaterialProductRtSourceData ToRtSourceData(RtSourceAnalysis analysis)
+        {
+            if (!analysis.Supported)
+            {
+                return new ZenEditor.Generated.Cpp.MaterialProductRtSourceData
+                {
+                    Status = 0,
+                    TextureIndex = 0xFF,
+                    ConstantScale = new Vector3(1.0f, 1.0f, 1.0f),
+                };
+            }
+            return new ZenEditor.Generated.Cpp.MaterialProductRtSourceData
+            {
+                Status = 1,
+                TextureIndex = analysis.TextureIndex >= 0 ? (byte)analysis.TextureIndex : (byte)0xFF,
+                TextureChannel = (byte)analysis.TextureChannel,
+                UvSet = (byte)analysis.UvSet,
+                FactorParameterId = analysis.FactorComponentCount > 0 ? ToAssetId(analysis.FactorParameterId) : default,
+                FactorComponent = (byte)analysis.FactorComponent,
+                FactorComponentCount = (byte)analysis.FactorComponentCount,
+                ConstantScale = analysis.ConstantScale,
+            };
         }
 
         /// <summary>焼き上がりを .znasset(product blob + bulk)として書き出す。</summary>
@@ -354,6 +399,18 @@ namespace ZenEditor.Material.Cook
             product.Parameters.AddRange(bake.Parameters);
             // Material Parameter Collection の参照表(コレクション資産は Hard import = 呼び側の imports に含める)。
             product.Collections.AddRange(bake.Collections);
+            // レイトレースの所在([0] = ベースカラー / [1] = マスク / [2] = しきい値。C++ kMaterialRtSource*)。
+            // インスタンスは親と同じ表なので同じ値。しきい値は well-known パラメータをそのまま動的係数として指す。
+            product.RtSources.Add(ToRtSourceData(bake.Compiled.RtBaseColor));
+            product.RtSources.Add(ToRtSourceData(bake.Compiled.RtOpacity));
+            product.RtSources.Add(ToRtSourceData(bake.Compiled.BlendMode == MaterialBlendMode.Masked
+                ? new RtSourceAnalysis
+                {
+                    Supported = true,
+                    FactorParameterId = MaterialParameterIds.OpacityMaskClipValueId,
+                    FactorComponentCount = 1,
+                }
+                : RtSourceAnalysis.Unsupported("Masked ではない")));
             byte[] payload = product.Build();
 
             var header = new AssetFileHeader
@@ -607,7 +664,7 @@ namespace ZenEditor.Material.Cook
                 return null; // コンパイラ環境が特定できない = キーが立たない
             }
             string key = AssetHash.OfStringHex(stamp + "\n" + entryPoint + "\n" + source);
-            string root = Path.Combine(ZenEditor.Core.EditorPaths.IntermediateDir, "DerivedCache", "Slang");
+            string root = Path.Combine(ZenEditor.Core.EditorPaths.CookCacheDir, "DerivedCache", "Slang");
             return Path.Combine(root, key[..2], key + ".dxil");
         }
 

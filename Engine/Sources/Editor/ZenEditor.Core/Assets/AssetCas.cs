@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using ZenEditor.Core.Diagnostics;
 
 namespace ZenEditor.Core.Assets
 {
@@ -63,6 +64,7 @@ namespace ZenEditor.Core.Assets
         {
             byte[] bytes = File.ReadAllBytes(filePath);
             string hex = AssetHash.OfBytesHex(bytes);
+            EditorTelemetry.CountHashedBytes(bytes.LongLength, "cas");
             string storeDirectory = Path.Combine(assetDirectory, DirectoryName);
             string finalPath = Path.Combine(storeDirectory, hex + ".bin");
             if (File.Exists(finalPath) && new FileInfo(finalPath).Length == bytes.LongLength)
@@ -81,6 +83,7 @@ namespace ZenEditor.Core.Assets
         public static ContentHash Store(string assetDirectory, byte[] bytes)
         {
             ContentHash hash = HashOf(bytes);
+            EditorTelemetry.CountHashedBytes(bytes.LongLength, "cas");
             string storeDirectory = Path.Combine(assetDirectory, DirectoryName);
             string finalPath = Path.Combine(storeDirectory, FileNameOf(hash));
             if (File.Exists(finalPath))

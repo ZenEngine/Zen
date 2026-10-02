@@ -12,7 +12,11 @@
     <RollForward>LatestMinor</RollForward>
     <AssemblyName>ZenManaged</AssemblyName>
     <RootNamespace>ZenManaged</RootNamespace>
-    <OutDir>$(MSBuildThisFileDirectory)..\..\..\binaries\managed\</OutDir>
+    <!-- 出力の根(既定 = <Engine>/binaries/managed = ランタイムが読む場所)。ScriptingTests はビルド前に別の場所へ作る
+         (/p:ZenManagedOutputRoot=...。ランタイムが読み込み中でもロックに当たらない。ScriptingTests.sharpmake.cs)。 -->
+    <ZenManagedOutputRoot Condition="'$(ZenManagedOutputRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\binaries\managed</ZenManagedOutputRoot>
+    <ZenManagedOutputRoot>$([MSBuild]::EnsureTrailingSlash('$(ZenManagedOutputRoot)'))</ZenManagedOutputRoot>
+    <OutDir>$(ZenManagedOutputRoot)</OutDir>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <DebugType>portable</DebugType>
     <!-- GC/ランタイム設定(runtimeconfig.json へ焼かれる)。ゲーム用途の明示指定:

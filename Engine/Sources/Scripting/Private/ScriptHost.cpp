@@ -2152,15 +2152,43 @@ namespace zen
 			}
 		}
 
+		/**
+		* スクリプトのアンカーを managed へ渡す**唯一の関数**(Docs/Design/LevelTransition.md §2.1)。値はアンカーが持つ
+		* (ScriptComponent::GetFields)。managed 側は (entity, アンカー) で upsert する = 初回はインスタンス生成、2 回目以降は値の再適用。
+		* 編集世界の sink も Play 用の World の購読も、アンカーの追加と値の置き換えはここを通す。
+		*/
+		void DeliverScript(ScriptHost::Impl& impl, const EntityHandle id, const ScriptComponent& anchor)
+		{
+			if (!impl.running)
+			{
+				return;
+			}
+			const Span<const std::byte> fields{ anchor.GetFields() };
+			impl.managed.onScriptAttached(static_cast<uint64_t>(id),
+				reinterpret_cast<const char*>(anchor.GetScriptType().c_str()),
+				reinterpret_cast<const uint8_t*>(fields.data()), static_cast<int32_t>(fields.size()), anchor.GetComponentHandle().serial);
+		}
+
 		void ForwardComponentAdded(ScriptHost::Impl& impl, const EntityHandle id, EntityComponent& component)
 		{
-			// ScriptComponent アンカーの追加=managed インスタンス生成(フィールドは既定値。
-			// SceneSync 経由なら直後の OnScriptAttached(blob) が upsert で値を運ぶ)。
-			if (const ScriptComponent* script{ Cast<ScriptComponent>(&component) };
-				script != nullptr && impl.running)
+			if (const ScriptComponent* script{ Cast<ScriptComponent>(&component) })
 			{
-				impl.managed.onScriptAttached(static_cast<uint64_t>(id),
-					reinterpret_cast<const char*>(script->GetScriptType().c_str()), nullptr, 0, component.GetComponentHandle().serial);
+				DeliverScript(impl, id, *script);
+			}
+		}
+
+		void ForwardAttachBatch(ScriptHost::Impl& impl, const bool begin)
+		{
+			if (impl.running)
+			{
+				if (begin)
+				{
+					impl.managed.beginAttachBatch();
+				}
+				else
+				{
+					impl.managed.endAttachBatch();
+				}
 			}
 		}
 
@@ -2176,9 +2204,9 @@ namespace zen
 
 		/**
 		* 二世界 PIE の game world の購読(World の変化を managed へ伝える役だけ)。sink の残りの役割
-		* (SceneSync の振り分け・play/stop の通知)は持たない — game world のスクリプトは EnterPlay の移送で
+		* (SceneSync の振り分け・play/stop の通知)は持たない — 複製されたスクリプトは EnterPlay の移送で
 		* 作られ、play の開始/停止も EnterPlay/ExitPlay が直接通知する。購読は移送の後に付けるので、
-		* 複製されたアンカーを二重に生成しない。
+		* 複製されたアンカーを二重に生成しない。値・バッチの受け取りは編集世界の sink と同じ(DeliverScript / ForwardAttachBatch)。
 		*/
 		class ScriptPlayWorldObserver final : public WorldObserver
 		{
@@ -2194,6 +2222,12 @@ namespace zen
 			{
 				ForwardComponentRemoving(_impl, id, component);
 			}
+			void OnScriptValuesChanged(EntityHandle id, Entity& /*entity*/, ScriptComponent& anchor) override
+			{
+				DeliverScript(_impl, id, anchor);
+			}
+			void OnAttachBatchBegin() override { ForwardAttachBatch(_impl, true); }
+			void OnAttachBatchEnd() override { ForwardAttachBatch(_impl, false); }
 
 		private:
 			ScriptHost::Impl& _impl;
@@ -2286,23 +2320,7 @@ namespace zen
 				}
 			}
 
-			void BeginAttachBatch() override
-			{
-				if (_impl.running)
-				{
-					_impl.managed.beginAttachBatch();
-				}
-			}
-
-			void EndAttachBatch() override
-			{
-				if (_impl.running)
-				{
-					_impl.managed.endAttachBatch();
-				}
-			}
-
-			//--- WorldObserver: World の直接操作でも managed 側を追従させる ---
+			//--- WorldObserver: World の直接操作でも managed 側を追従させる(Play 用の World の購読と同じ関数) ---
 
 			void OnEntityDestroyed(EntityHandle id, Entity& /*entity*/) override { ForwardEntityDestroyed(_impl, id); }
 
@@ -2315,6 +2333,14 @@ namespace zen
 			{
 				ForwardComponentRemoving(_impl, id, component);
 			}
+
+			void OnScriptValuesChanged(EntityHandle id, Entity& /*entity*/, ScriptComponent& anchor) override
+			{
+				DeliverScript(_impl, id, anchor);
+			}
+
+			void OnAttachBatchBegin() override { ForwardAttachBatch(_impl, true); }
+			void OnAttachBatchEnd() override { ForwardAttachBatch(_impl, false); }
 
 		private:
 			ScriptHost::Impl& _impl;

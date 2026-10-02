@@ -13,7 +13,7 @@ namespace ZenEditor.CLI.Handlers
     {
         public Task<CasGcResponse> HandleAsync(CasGcRequest request, OperationContext context)
         {
-            string directory = Path.GetFullPath(request.Directory ?? Path.Combine(EditorPaths.IntermediateDir, "Cooked"));
+            string directory = Path.GetFullPath(request.Directory ?? Path.Combine(EditorPaths.CookCacheDir, "Cooked"));
             if (!Directory.Exists(directory))
             {
                 throw new OperationException($"directory not found: {directory}");

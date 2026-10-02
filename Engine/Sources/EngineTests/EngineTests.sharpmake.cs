@@ -26,9 +26,7 @@ namespace Zen
             conf.AddPrivateDependency<MeshCookProject>(target); // AnimationPoseTest(SkeletonData/AnimClipData の構築)
             conf.AddPrivateDependency<TerrainCookProject>(target); // ResTerrainLoadTest(cook 純関数 + WriteTerrainProduct)
             conf.AddPrivateDependency<TextureCookProject>(target); // MipChainTest(mip チェーン純関数)
-            conf.AddPrivateDependency<ProjectProject>(
-                target,
-                DependencySetting.OnlyBuildOrder);
+            conf.AddPrivateDependency<ProjectProject>(target); // ProjectModuleTest(Debug=DLL / それ以外=静的リンク)
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);

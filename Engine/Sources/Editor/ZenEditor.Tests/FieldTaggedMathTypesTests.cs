@@ -78,19 +78,16 @@ namespace ZenEditor.Tests
             Guid id = Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00");
             var tint = new LinearColor(1.0f, 0.5f, 0.25f, 1.0f);
 
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream);
-            ZtfsWireFormat.WriteDocumentHeader(writer);
-            ZtfsWireFormat.WriteField(writer, "Id", ZtfsWire.Bytes, id.ToByteArray(bigEndian: true));
             var tintBytes = new byte[16];
             BitConverter.TryWriteBytes(tintBytes.AsSpan(0, 4), tint.R);
             BitConverter.TryWriteBytes(tintBytes.AsSpan(4, 4), tint.G);
             BitConverter.TryWriteBytes(tintBytes.AsSpan(8, 4), tint.B);
             BitConverter.TryWriteBytes(tintBytes.AsSpan(12, 4), tint.A);
-            ZtfsWireFormat.WriteField(writer, "Tint", ZtfsWire.Bytes, tintBytes);
-            writer.Flush();
+            byte[] document = ZtfsTestData.Document(
+                ("Id", ZtfsWire.Bytes, id.ToByteArray(bigEndian: true)),
+                ("Tint", ZtfsWire.Bytes, tintBytes));
 
-            var loaded = new FieldTaggedSerializer().Deserialize<MathFixture>(stream.ToArray());
+            var loaded = new FieldTaggedSerializer().Deserialize<MathFixture>(document);
             Assert.Equal(id, loaded.Id);
             Assert.Equal(tint, loaded.Tint);
         }
@@ -99,21 +96,13 @@ namespace ZenEditor.Tests
         [Fact]
         public void WrongSizeOrType_Throws()
         {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream);
-            ZtfsWireFormat.WriteDocumentHeader(writer);
-            ZtfsWireFormat.WriteField(writer, "V3", ZtfsWire.Float3, new byte[8]); // 12B のはずが 8B
-            writer.Flush();
+            byte[] wrongSize = ZtfsTestData.Document(("V3", ZtfsWire.Float3, new byte[8])); // 12B のはずが 8B
             Assert.Throws<InvalidDataException>(
-                () => new FieldTaggedSerializer().Deserialize<MathFixture>(stream.ToArray()));
+                () => new FieldTaggedSerializer().Deserialize<MathFixture>(wrongSize));
 
-            using var stream2 = new MemoryStream();
-            using var writer2 = new BinaryWriter(stream2);
-            ZtfsWireFormat.WriteDocumentHeader(writer2);
-            ZtfsWireFormat.WriteField(writer2, "V2", ZtfsWire.Float3, new byte[12]); // V2 は Vector2(Float2 のみ)
-            writer2.Flush();
+            byte[] wrongType = ZtfsTestData.Document(("V2", ZtfsWire.Float3, new byte[12])); // V2 は Vector2(Float2 のみ)
             Assert.Throws<InvalidDataException>(
-                () => new FieldTaggedSerializer().Deserialize<MathFixture>(stream2.ToArray()));
+                () => new FieldTaggedSerializer().Deserialize<MathFixture>(wrongType));
         }
     }
 }

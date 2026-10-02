@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -272,16 +273,14 @@ namespace ZenEditor.Core.Serialization
         {
             options ??= new FieldTaggedSerializerOptions();
 
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream, Encoding.UTF8);
+            using var writer = new ZtfsWriter();
             ZtfsWireFormat.WriteDocumentHeader(writer);
 
             // トップレベル多相: root record も同じ規約("$type" を先頭に書き、実行時型で record)。
             if (IsPolymorphicBase(declaredType))
             {
                 Type runtime = value.GetType();
-                ZtfsWireFormat.WriteField(writer, TypeFieldName, Wire.String,
-                    Encoding.UTF8.GetBytes(SchemaNameOf(declaredType, runtime)));
+                ZtfsWireFormat.WriteStringField(writer, TypeFieldName, SchemaNameOf(declaredType, runtime));
                 WriteRecord(writer, value, baseline?.GetType() == runtime ? baseline : CreateDefault(runtime),
                     runtime, options);
             }
@@ -290,15 +289,14 @@ namespace ZenEditor.Core.Serialization
                 baseline ??= CreateDefault(declaredType);
                 WriteRecord(writer, value, baseline, declaredType, options);
             }
-            writer.Flush();
-            return stream.ToArray();
+            return writer.ToArray();
         }
 
         private static void WriteRecord(
-            BinaryWriter writer, object value, object? baseline, Type declaredType,
+            ZtfsWriter writer, object value, object? baseline, Type declaredType,
             FieldTaggedSerializerOptions options)
         {
-            var known = new List<(string Name, byte Wire, byte[] Bytes)>();
+            // GetMembers は名前 ordinal 昇順(= wire の並び)なので、そのまま順に書けば決定的。
             foreach (Member member in GetMembers(declaredType))
             {
                 if (member.LegacyReadOnly)
@@ -311,88 +309,87 @@ namespace ZenEditor.Core.Serialization
                 {
                     continue;
                 }
-                (Wire wire, byte[] bytes) = EncodeValue(current, member.Type, options);
-                known.Add((member.Name, (byte)wire, bytes));
-            }
-
-            foreach ((string name, byte wire, byte[] bytes) in known.OrderBy(f => f.Name, StringComparer.Ordinal))
-            {
-                ZtfsWireFormat.WriteField(writer, name, (Wire)wire, bytes);
+                ZtfsWireFormat.FieldScope field = ZtfsWireFormat.BeginField(writer, member.Name);
+                Wire wire = EncodeValue(writer, current, member.Type, options);
+                ZtfsWireFormat.EndField(writer, field, wire);
             }
         }
 
-        private static (Wire Wire, byte[] Bytes) EncodeValue(
-            object? value, Type declaredType, FieldTaggedSerializerOptions options)
+        /// <summary>値を writer へ直接書き、wire 種別を返す(長さ前置は呼び出し側のスコープが確定する)。</summary>
+        private static Wire EncodeValue(
+            ZtfsWriter w, object? value, Type declaredType, FieldTaggedSerializerOptions options)
         {
-            using var ms = new MemoryStream();
-            using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
-
             Type type = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
-            if (value == null) { return (Wire.Null, Array.Empty<byte>()); }
+            if (value == null) { return Wire.Null; }
             if (IsAssetRef(type))
             {
                 AssetId id = ExtractAssetId(value, type);
-                var bytes = new byte[16];
-                BitConverter.TryWriteBytes(bytes.AsSpan(0, 8), id.Low);
-                BitConverter.TryWriteBytes(bytes.AsSpan(8, 8), id.High);
-                return (Wire.AssetRef, bytes);
+                w.WriteUInt64(id.Low);
+                w.WriteUInt64(id.High);
+                return Wire.AssetRef;
             }
-            if (type == typeof(byte[])) { return (Wire.Bytes, (byte[])value); } // 不透明ブロブ(拡張データ等)
+            if (type == typeof(byte[])) { w.WriteBytes((byte[])value); return Wire.Bytes; } // 不透明ブロブ(拡張データ等)
 
             // ===== first-class 数学型 / Guid(専用 wire タグ。adapter 不要・C++ が型として読める)=====
-            if (type == typeof(Guid)) { return (Wire.Guid, ((Guid)value).ToByteArray(bigEndian: true)); } // RFC 4122
-            if (type == typeof(Vector2)) { var v = (Vector2)value; return (Wire.Float2, FloatBytes(v.X, v.Y)); }
-            if (type == typeof(Vector3)) { var v = (Vector3)value; return (Wire.Float3, FloatBytes(v.X, v.Y, v.Z)); }
-            if (type == typeof(Vector4)) { var v = (Vector4)value; return (Wire.Float4, FloatBytes(v.X, v.Y, v.Z, v.W)); }
-            if (type == typeof(Quaternion)) { var v = (Quaternion)value; return (Wire.Float4, FloatBytes(v.X, v.Y, v.Z, v.W)); }
-            if (type == typeof(LinearColor)) { var v = (LinearColor)value; return (Wire.Float4, FloatBytes(v.R, v.G, v.B, v.A)); }
-            if (type == typeof(Color)) { var v = (Color)value; return (Wire.Color32, new[] { v.R, v.G, v.B, v.A }); }
+            if (type == typeof(Guid))
+            {
+                ((Guid)value).TryWriteBytes(w.GetSpan(16), bigEndian: true, out _); // RFC 4122
+                w.Advance(16);
+                return Wire.Guid;
+            }
+            if (type == typeof(Vector2)) { var v = (Vector2)value; WriteFloats(w, v.X, v.Y); return Wire.Float2; }
+            if (type == typeof(Vector3)) { var v = (Vector3)value; WriteFloats(w, v.X, v.Y, v.Z); return Wire.Float3; }
+            if (type == typeof(Vector4)) { var v = (Vector4)value; WriteFloats(w, v.X, v.Y, v.Z, v.W); return Wire.Float4; }
+            if (type == typeof(Quaternion)) { var v = (Quaternion)value; WriteFloats(w, v.X, v.Y, v.Z, v.W); return Wire.Float4; }
+            if (type == typeof(LinearColor)) { var v = (LinearColor)value; WriteFloats(w, v.R, v.G, v.B, v.A); return Wire.Float4; }
+            if (type == typeof(Color))
+            {
+                var v = (Color)value;
+                w.WriteByte(v.R); w.WriteByte(v.G); w.WriteByte(v.B); w.WriteByte(v.A);
+                return Wire.Color32;
+            }
 
             if (Adapters.TryGetValue(type, out IFieldWireAdapter? adapter))
             {
-                return (Wire.Bytes, adapter.Encode(value));
+                w.WriteBytes(adapter.Encode(value));
+                return Wire.Bytes;
             }
-            if (type == typeof(bool)) { w.Write((bool)value); return Finish(Wire.Bool); }
+            if (type == typeof(bool)) { w.WriteBool((bool)value); return Wire.Bool; }
             if (type.IsEnum || IsSignedIntegral(type))
             {
                 ZtfsWireFormat.WriteZigZag(w, Convert.ToInt64(value));
-                return Finish(Wire.VarIntSigned);
+                return Wire.VarIntSigned;
             }
-            if (IsUnsignedIntegral(type)) { ZtfsWireFormat.WriteVarULong(w, Convert.ToUInt64(value)); return Finish(Wire.VarIntUnsigned); }
-            if (type == typeof(float)) { w.Write((float)value); return Finish(Wire.Fixed32); }
-            if (type == typeof(double)) { w.Write((double)value); return Finish(Wire.Fixed64); }
-            if (type == typeof(string)) { w.Write(Encoding.UTF8.GetBytes((string)value)); return Finish(Wire.String); }
+            if (IsUnsignedIntegral(type)) { ZtfsWireFormat.WriteVarULong(w, Convert.ToUInt64(value)); return Wire.VarIntUnsigned; }
+            if (type == typeof(float)) { w.WriteSingle((float)value); return Wire.Fixed32; }
+            if (type == typeof(double)) { w.WriteDouble((double)value); return Wire.Fixed64; }
+            if (type == typeof(string)) { w.WriteUtf8((string)value); return Wire.String; }
 
-            if (TryGetElementType(type, out Type? elementType) && elementType != null && value is IEnumerable enumerable)
+            // 配列 = T[] / List<T>(どちらも ICollection = 個数を先に書ける)。
+            if (TryGetElementType(type, out Type? elementType) && elementType != null && value is ICollection items)
             {
-                object?[] items = enumerable.Cast<object?>().ToArray();
-                ZtfsWireFormat.WriteArrayCount(w, items.Length);
+                ZtfsWireFormat.WriteArrayCount(w, items.Count);
                 foreach (object? item in items)
                 {
-                    (Wire itemWire, byte[] itemBytes) = EncodeValue(item, elementType, options);
-                    ZtfsWireFormat.WriteArrayItem(w, itemWire, itemBytes);
+                    ZtfsWireFormat.FieldScope element = ZtfsWireFormat.BeginArrayItem(w);
+                    Wire itemWire = EncodeValue(w, item, elementType, options);
+                    ZtfsWireFormat.EndArrayItem(w, element, itemWire);
                 }
-                return Finish(Wire.Array);
+                return Wire.Array;
             }
 
             // ネスト struct。宣言型が多相(abstract)なら "$type" を先頭に書き、実行時型で record を書く。
             if (IsPolymorphicBase(type))
             {
                 Type runtime = value.GetType();
-                ZtfsWireFormat.WriteField(w, TypeFieldName, Wire.String, Encoding.UTF8.GetBytes(SchemaNameOf(type, runtime)));
+                ZtfsWireFormat.WriteStringField(w, TypeFieldName, SchemaNameOf(type, runtime));
                 WriteRecord(w, value, CreateDefault(runtime), runtime, options);
             }
             else
             {
                 WriteRecord(w, value, CreateDefault(type), type, options);
             }
-            return Finish(Wire.Struct);
-
-            (Wire, byte[]) Finish(Wire wire)
-            {
-                w.Flush();
-                return (wire, ms.ToArray());
-            }
+            return Wire.Struct;
         }
 
         // ===== deserialize(厳格・全 fail-loud) =====
@@ -400,40 +397,46 @@ namespace ZenEditor.Core.Serialization
         private object DeserializeCore(
             ReadOnlySpan<byte> bytes, Type type, object? target, DeserializeContext context)
         {
-            using var stream = new MemoryStream(bytes.ToArray());
-            using var reader = new BinaryReader(stream, Encoding.UTF8);
-            ZtfsWireFormat.ReadDocumentHeader(reader);
+            var reader = new ZtfsReader(bytes);
+            ZtfsWireFormat.ReadDocumentHeader(ref reader);
 
             // トップレベル多相: 先頭の "$type" で実行時型を解決してから読む。
             Type actual = type;
             HashSet<string>? seen = null;
             if (IsPolymorphicBase(type))
             {
-                (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, stream.Length);
-                if (name != TypeFieldName || wire != Wire.String)
-                {
-                    throw new InvalidDataException($"{type.FullName}: 多相判別子 \"$type\" がありません。");
-                }
-                actual = ResolveSchemaType(type, Encoding.UTF8.GetString(valueBytes));
+                actual = ReadSchemaType(ref reader, type);
                 seen = new HashSet<string>(StringComparer.Ordinal) { TypeFieldName };
             }
 
             object instance = (target != null && target.GetType() == actual ? target : CreateDefault(actual))
                 ?? throw new InvalidOperationException($"Could not create {actual.FullName}.");
-            ReadRecordInto(reader, stream.Length, instance, actual, context, seen);
+            ReadRecordInto(ref reader, instance, actual, context, seen);
             (instance as IPostDeserialize)?.OnAfterDeserialize(context);
             return instance;
         }
 
+        /// <summary>record 先頭の多相判別子 "$type" を読み、実行時型へ解決する。</summary>
+        private static Type ReadSchemaType(ref ZtfsReader reader, Type baseType)
+        {
+            ReadOnlySpan<byte> value = ZtfsWireFormat.ReadField(ref reader, out string name, out Wire wire);
+            if (name != TypeFieldName || wire != Wire.String)
+            {
+                throw new InvalidDataException($"{baseType.FullName}: 多相判別子 \"$type\" がありません。");
+            }
+            return ResolveSchemaType(baseType, Encoding.UTF8.GetString(value));
+        }
+
+        /// <summary>reader の残り(= この record の区間)を末尾まで読み、target へ反映する。</summary>
         private static void ReadRecordInto(
-            BinaryReader reader, long endPosition, object target, Type declaredType,
+            ref ZtfsReader reader, object target, Type declaredType,
             DeserializeContext context, HashSet<string>? seen = null)
         {
             Member[] members = GetMembers(declaredType);
             seen ??= new HashSet<string>(StringComparer.Ordinal);
-            while (reader.BaseStream.Position < endPosition)
+            while (!reader.End)
             {
-                (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, endPosition);
+                ReadOnlySpan<byte> valueBytes = ZtfsWireFormat.ReadField(ref reader, out string name, out Wire wire);
                 if (!seen.Add(name))
                 {
                     throw new InvalidDataException($"{declaredType.FullName}: フィールド '{name}' が重複しています。");
@@ -478,18 +481,17 @@ namespace ZenEditor.Core.Serialization
         }
 
         private static object? DecodeValue(
-            Wire wire, byte[] bytes, Type declaredType, object? current, DeserializeContext context)
+            Wire wire, ReadOnlySpan<byte> bytes, Type declaredType, object? current, DeserializeContext context)
         {
             Type type = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
-            using var ms = new MemoryStream(bytes);
-            using var r = new BinaryReader(ms, Encoding.UTF8);
+            var r = new ZtfsReader(bytes);
             switch (wire)
             {
                 case Wire.Null: return null;
-                case Wire.Bool: return r.ReadBoolean();
+                case Wire.Bool: return r.ReadBool();
                 case Wire.VarIntSigned:
                 {
-                    long value = ZtfsWireFormat.ReadZigZag(r);
+                    long value = ZtfsWireFormat.ReadZigZag(ref r);
                     if (type.IsEnum) { return Enum.ToObject(type, value); }
                     if (!IsSignedIntegral(type) && !IsUnsignedIntegral(type))
                     {
@@ -499,7 +501,7 @@ namespace ZenEditor.Core.Serialization
                 }
                 case Wire.VarIntUnsigned:
                 {
-                    ulong value = ZtfsWireFormat.ReadVarULong(r);
+                    ulong value = ZtfsWireFormat.ReadVarULong(ref r);
                     if (type.IsEnum) { return Enum.ToObject(type, unchecked((long)value)); }
                     if (!IsSignedIntegral(type) && !IsUnsignedIntegral(type))
                     {
@@ -528,7 +530,7 @@ namespace ZenEditor.Core.Serialization
                     {
                         throw new InvalidDataException($"{type.FullName} は参照型ではありませんが AssetRef が来ました。");
                     }
-                    var id = new AssetId(BitConverter.ToUInt64(bytes, 0), BitConverter.ToUInt64(bytes, 8));
+                    var id = new AssetId(r.ReadUInt64(), r.ReadUInt64());
                     return MakeAssetRef(type, id);
                 }
                 case Wire.Guid:
@@ -563,7 +565,7 @@ namespace ZenEditor.Core.Serialization
                     return new Color(bytes[0], bytes[1], bytes[2], bytes[3]);
                 }
                 case Wire.Bytes:
-                    if (type == typeof(byte[])) { return bytes; }
+                    if (type == typeof(byte[])) { return bytes.ToArray(); }
                     // 旧形式の互換読み: first-class 化(Wire.Guid / Wire.Float4)以前のファイルは
                     // Guid / LinearColor(adapter)を Wire.Bytes で書いている。再保存で新タグに移行する。
                     if (type == typeof(Guid))
@@ -579,27 +581,22 @@ namespace ZenEditor.Core.Serialization
                         return new LinearColor(F32(bytes, 0), F32(bytes, 4), F32(bytes, 8), F32(bytes, 12));
                     }
                     return Adapters.TryGetValue(type, out IFieldWireAdapter? adapter)
-                        ? adapter.Decode(bytes)
+                        ? adapter.Decode(bytes.ToArray())
                         : throw new InvalidDataException(
                             $"{type.FullName} の wire adapter が未登録です(RegisterAdapter が必要)。");
-                case Wire.Array: return DecodeArray(r, bytes.Length, type, context);
+                case Wire.Array: return DecodeArray(ref r, type, context);
                 case Wire.Struct:
                 {
                     Type actual = type;
                     HashSet<string>? seen = null;
                     if (IsPolymorphicBase(type))
                     {
-                        (string name, Wire fieldWire, byte[] nameValue) = ZtfsWireFormat.ReadFieldStrict(r, bytes.Length);
-                        if (name != TypeFieldName || fieldWire != Wire.String)
-                        {
-                            throw new InvalidDataException($"{type.FullName}: 多相判別子 \"$type\" がありません。");
-                        }
-                        actual = ResolveSchemaType(type, Encoding.UTF8.GetString(nameValue));
+                        actual = ReadSchemaType(ref r, type);
                         seen = new HashSet<string>(StringComparer.Ordinal) { TypeFieldName };
                     }
                     object target = (current != null && current.GetType() == actual ? current : CreateDefault(actual))
                         ?? throw new InvalidOperationException($"Could not create {actual.FullName}.");
-                    ReadRecordInto(r, bytes.Length, target, actual, context, seen);
+                    ReadRecordInto(ref r, target, actual, context, seen);
                     (target as IPostDeserialize)?.OnAfterDeserialize(context);
                     return target;
                 }
@@ -608,16 +605,16 @@ namespace ZenEditor.Core.Serialization
         }
 
         private static object DecodeArray(
-            BinaryReader reader, long endPosition, Type declaredType, DeserializeContext context)
+            ref ZtfsReader reader, Type declaredType, DeserializeContext context)
         {
             TryGetElementType(declaredType, out Type? elementType);
             elementType ??= typeof(object);
-            int count = ZtfsWireFormat.ReadArrayCount(reader);
+            int count = ZtfsWireFormat.ReadArrayCount(ref reader);
             var listType = typeof(List<>).MakeGenericType(elementType);
             var list = (IList)Activator.CreateInstance(listType)!;
             for (int i = 0; i < count; i++)
             {
-                (Wire itemWire, byte[] itemBytes) = ZtfsWireFormat.ReadArrayItem(reader, endPosition);
+                ReadOnlySpan<byte> itemBytes = ZtfsWireFormat.ReadArrayItem(ref reader, out Wire itemWire);
                 list.Add(DecodeValue(itemWire, itemBytes, elementType, null, context));
             }
             if (declaredType.IsArray)
@@ -663,19 +660,18 @@ namespace ZenEditor.Core.Serialization
 
         // ===== first-class 数学型ヘルパ =====
 
-        private static byte[] FloatBytes(params float[] values)
+        private static void WriteFloats(ZtfsWriter w, params ReadOnlySpan<float> values)
         {
-            var bytes = new byte[values.Length * 4];
-            for (int i = 0; i < values.Length; i++)
+            foreach (float value in values)
             {
-                BitConverter.TryWriteBytes(bytes.AsSpan(i * 4, 4), values[i]);
+                w.WriteSingle(value);
             }
-            return bytes;
         }
 
-        private static float F32(byte[] bytes, int offset) => BitConverter.ToSingle(bytes, offset);
+        private static float F32(ReadOnlySpan<byte> bytes, int offset) =>
+            BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(offset, 4));
 
-        private static void RequireSize(byte[] bytes, int size, Type declared, params Type[] allowed)
+        private static void RequireSize(ReadOnlySpan<byte> bytes, int size, Type declared, params Type[] allowed)
         {
             if (bytes.Length != size)
             {

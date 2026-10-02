@@ -31,10 +31,11 @@ namespace Zen
             {
                 conf.AddProject<ShaderAssetsProject>(target);
 
-                // cook/import ツール群(Binaries/tools へ配備。Debug 単一構成)。メイン sln に含めることで
-                // 「エンジンのフォーマット変更 → ツール配備漏れ → cook 失敗でアセット非表示」の
-                // 事故を根治する(AssetSystemV2 N5 で実際に発生した罠)。Debug フルビルド=常に最新配備。
-                if (target.Optimization == Optimization.Debug)
+                // cook/import ツール群(Debug = Binaries/tools、Profile = Binaries/tools/profile へ配備)。メイン sln に
+                // 含めることで「エンジンのフォーマット変更 → ツール配備漏れ → cook 失敗でアセット非表示」の
+                // 事故を根治する(AssetSystemV2 N5 で実際に発生した罠)。各構成のフルビルド=その構成のツールが常に最新。
+                // エディタの既定は Profile のツール(CommonTarget.GetWin64CookToolTargets)。
+                if (target.Optimization == Optimization.Debug || target.Optimization == Optimization.Profile)
                 {
                     conf.AddProject<Fbx2AssetHostProject>(target);
                     conf.AddProject<Fbx2AssetProject>(target);

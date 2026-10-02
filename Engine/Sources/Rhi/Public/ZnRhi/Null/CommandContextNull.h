@@ -65,7 +65,9 @@ namespace zen::rhi
 		void DispatchMeshIndirect(BufferHandle, uint64_t, uint32_t = 1) {}
 
 		// レイトレース加速構造(no-op)
-		void BuildBlas(AccelStructHandle) {}
+		void BuildBlas(AccelStructHandle, zen::Span<const BlasVertexSource> = {}) {}
+		void UpdateBlas(AccelStructHandle, zen::Span<const BlasVertexSource> = {}) {}
+		void CopyBlasCompacted(AccelStructHandle, AccelStructHandle) {}
 		void BuildTlas(AccelStructHandle, zen::Span<const TlasInstance>) {}
 
 		//------------------------------------------------------------------

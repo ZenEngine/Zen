@@ -1,13 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using ZenEditor.Core;
-using ZenEditor.Core.Assets;
+using ZenEditor.Core.Diagnostics;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Sync;
 
-namespace ZenEditor.App
+namespace ZenEditor.Core.Assets
 {
     /// <summary>
     /// アセット参照 Guid → **ランタイムが読める**実ファイル絶対パスの解決(SceneSync の <c>RegisterAssetPath</c> 送出用)。
@@ -21,8 +21,11 @@ namespace ZenEditor.App
     /// 型の特判はしない(descriptor のデータ駆動)。
     ///
     /// dev 前提: エディタ組込みランタイムは同一マシン/同一 FS なので絶対パスをそのまま使える。
+    ///
+    /// UI 非依存(Core)。エディタ(App が DI 登録)とヘッドレスのベンチ(<c>zen bench level-open</c>)が同じ実装を使う
+    /// = ユーザーが体験する cook-on-resolve の経路をそのまま測れる(EditorPerfMeasurement.md §3.1)。
     /// </summary>
-    internal sealed class AssetPathResolver : ISyncAssetPathResolver
+    public sealed class AssetPathResolver : ISyncAssetPathResolver
     {
         private readonly IAssetRegistry _registry;
         private readonly IContentMount _mount;
@@ -81,6 +84,15 @@ namespace ZenEditor.App
 
         public bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
         {
+            using Activity? activity = EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookResolve);
+            // 既定は fail(false で返る・例外で抜ける どちらも fail のまま)。成功経路が result を上書きする。
+            activity?.SetTag("result", "fail");
+            return TryResolveCore(id, activity, out absolutePath, out dependencies);
+        }
+
+        private bool TryResolveCore(
+            AssetId id, Activity? activity, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
+        {
             absolutePath = string.Empty;
             dependencies = Array.Empty<AssetId>();
             if (!_registry.TryGetAsset(id, out AssetRecord record)
@@ -90,6 +102,11 @@ namespace ZenEditor.App
                 return false;
             }
             string sourcePath = Path.GetFullPath(realPath);
+            if (activity != null)
+            {
+                activity.SetTag("type", _types.TryGetTypeByWireId(record.TypeId, out Type? clrType) && clrType != null
+                    ? clrType.Name : record.TypeId.ToString());
+            }
 
             // cooker 未整備の型の暫定フォールバック: source をそのまま登録する。
             // 設計(§5)は「ランタイムは product しか読まない」なので、ここに来る=違反。黙って通さず
@@ -115,6 +132,7 @@ namespace ZenEditor.App
                         .Distinct()
                         .ToArray();
                 }
+                activity?.SetTag("result", "source"); // ヘッダを読み終えてから(読みで投げたら fail のまま)
                 return true;
             }
 
@@ -128,6 +146,7 @@ namespace ZenEditor.App
             {
                 absolutePath = fresh!.OutputPath;
                 dependencies = fresh.Dependencies;
+                activity?.SetTag("result", "memory-hit");
                 return true;
             }
 
@@ -143,11 +162,26 @@ namespace ZenEditor.App
             }
             try
             {
-                // 同一 id の cook はここで直列化(異なる id は並列のまま)。
-                lock (GetCookLock(id))
+                // 同一 id の cook はここで直列化(異なる id は並列のまま)。別要求が同じ依存を cook 中なら、ここで待って合流する。
+                object cookLock = GetCookLock(id);
+                bool taken = false;
+                try
                 {
-                    return CookAndPublishLocked(id, record, sourcePath, descriptor, options, staticKey,
+                    // 取得と待ち span の終了を同じ try の中に置く(span の終了=リスナーが投げても、取ったロックは finally で外れる)。
+                    using (Activity? wait = EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookWaitLock))
+                    {
+                        wait?.SetTag("kind", "asset");
+                        System.Threading.Monitor.Enter(cookLock, ref taken);
+                    }
+                    return CookAndPublishLocked(id, record, sourcePath, descriptor, options, staticKey, activity,
                         out absolutePath, out dependencies);
+                }
+                finally
+                {
+                    if (taken)
+                    {
+                        System.Threading.Monitor.Exit(cookLock);
+                    }
                 }
             }
             finally
@@ -163,10 +197,14 @@ namespace ZenEditor.App
             {
                 _cooked.TryGetValue(id, out entry);
             }
+            if (entry == null || entry.StaticKey != staticKey)
+            {
+                return false;
+            }
+            using Activity? activity = EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookFreshCheck);
             // 依存照合は Core の 1 本(CookManifest.DependenciesStillMatch)。CLI の closure と同じ判定。
             // product の差し替え/破損は公開時のサイズ+更新時刻との比較で検知(変わっていれば CookService で記録と照合し直す)。
-            return entry != null && entry.StaticKey == staticKey
-                && ProductUnchanged(entry)
+            return ProductUnchanged(entry)
                 && CookManifest.DependenciesStillMatch(entry.SourceDeps, MakeLocator());
         }
 
@@ -192,7 +230,7 @@ namespace ZenEditor.App
         /// </summary>
         private bool CookAndPublishLocked(
             AssetId id, AssetRecord record, string sourcePath, AssetTypeDescriptor descriptor,
-            object? options, string staticKey,
+            object? options, string staticKey, Activity? activity,
             out string absolutePath, out IReadOnlyList<AssetId> dependencies)
         {
             absolutePath = string.Empty;
@@ -203,10 +241,11 @@ namespace ZenEditor.App
             {
                 absolutePath = fresh!.OutputPath;
                 dependencies = fresh.Dependencies;
+                activity?.SetTag("result", "memory-hit");
                 return true;
             }
 
-            string outDir = Path.Combine(EditorPaths.IntermediateDir, "Cooked");
+            string outDir = Path.Combine(EditorPaths.CookCacheDir, "Cooked");
             string outputPath = Path.GetFullPath(Path.Combine(outDir, id.ToString() + ".znasset"));
 
             _log.Log(LogLevel.Info, $"Resolving cooked {record.Path}...", "LogCook", "Editor");
@@ -222,6 +261,12 @@ namespace ZenEditor.App
             {
                 _log.Log(LogLevel.Info, $"Cooked {record.Path}", "LogCook", "Editor");
             }
+            activity?.SetTag("result", result.Reuse switch
+            {
+                CookReuse.Fresh => "disk-hit",
+                CookReuse.DerivedCache => "ddc-restore",
+                _ => "cooked",
+            });
             lock (_gate)
             {
                 _cooked[id] = MakeEntry(outputPath, result.RuntimeDependencies, result.Manifest);

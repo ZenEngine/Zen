@@ -49,7 +49,7 @@ namespace zen::test
 		ScriptHost host{ world, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
 		FakePresentation presentation{};
 		SetViewPresentation(&presentation);

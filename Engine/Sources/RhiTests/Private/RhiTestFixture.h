@@ -10,6 +10,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace zen::test
 {
@@ -132,6 +133,177 @@ namespace zen::test
 		* CopySource可能なテクスチャをRGBA8(R8G8B8A8_Unorm想定)としてCPUへ読み戻す。
 		* 呼び出し前にテクスチャがCopySrcレイアウトへ遷移済みであること。
 		*/
+		/**
+		* テクスチャの 1 サブリソースを CPU へ読み戻し、行ピッチを詰めたバイト列で返す(3D は深度スライスを順に並べる)。
+		* 呼び出し前にテクスチャが CopySrc レイアウトへ遷移済みであること。
+		*/
+		[[nodiscard]] std::vector<uint8_t> ReadbackTextureBytes(rhi::TextureHandle texture, uint32_t arraySlice = 0, uint32_t mipLevel = 0)
+		{
+			const rhi::TextureDesc& desc{ _device->GetTextureDesc(texture) };
+			const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, mipLevel) };
+			const rhi::TextureMipExtent extent{ rhi::GetTextureMipExtent(desc, mipLevel) };
+
+			const rhi::BufferHandle readback{ _device->CreateBuffer({
+				.sizeInBytes = layout.totalBytes,
+				.usage = rhi::BufferUsage::CopyDst,
+				.memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"TestReadbackBytes" }) };
+			SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& context)
+				{
+					context.CopyTextureToBuffer(readback, 0, texture, mipLevel, arraySlice);
+				});
+
+			const size_t rowSize{ static_cast<size_t>(layout.rowSizeInBytes) };
+			std::vector<uint8_t> bytes(rowSize * layout.numRows * extent.depth);
+			const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			for (uint32_t z{ 0 }; z < extent.depth; ++z)
+			{
+				for (uint32_t row{ 0 }; row < layout.numRows; ++row)
+				{
+					std::memcpy(
+						bytes.data() + (static_cast<size_t>(z) * layout.numRows + row) * rowSize,
+						mapped + z * layout.depthPitchInBytes + static_cast<size_t>(row) * layout.rowPitchInBytes,
+						rowSize);
+				}
+			}
+			_device->DestroyBuffer(readback);
+			return bytes;
+		}
+
+		/** RGBA16F / RGBA32F のテクスチャを RGBA32F 画像として読み戻す(CopySrc 遷移済みであること)。 */
+		[[nodiscard]] TestImageF ReadbackFloat4(rhi::TextureHandle texture, uint32_t arraySlice = 0, uint32_t mipLevel = 0)
+		{
+			const rhi::TextureDesc& desc{ _device->GetTextureDesc(texture) };
+			const rhi::TextureMipExtent extent{ rhi::GetTextureMipExtent(desc, mipLevel) };
+			const std::vector<uint8_t> bytes{ ReadbackTextureBytes(texture, arraySlice, mipLevel) };
+
+			TestImageF image{ .width = extent.width, .height = extent.height * extent.depth };
+			image.rgba.resize(static_cast<size_t>(image.width) * image.height * 4);
+			if (desc.format == rhi::TextureFormat::R32G32B32A32_Float)
+			{
+				std::memcpy(image.rgba.data(), bytes.data(), image.rgba.size() * sizeof(float));
+			}
+			else
+			{
+				EXPECT_EQ(desc.format, rhi::TextureFormat::R16G16B16A16_Float);
+				for (size_t i{ 0 }; i < image.rgba.size(); ++i)
+				{
+					uint16_t half{ 0 };
+					std::memcpy(&half, bytes.data() + i * 2, sizeof(half));
+					image.rgba[i] = HalfToFloat(half);
+				}
+			}
+			return image;
+		}
+
+		/** バッファの先頭 sizeInBytes を CPU へ読み戻す(バッファは CopySrc 可能で、書き込みは完了済みであること)。 */
+		[[nodiscard]] std::vector<std::byte> ReadbackBuffer(rhi::BufferHandle buffer, uint64_t sizeInBytes, uint64_t offsetInBytes = 0)
+		{
+			const rhi::BufferHandle readback{ _device->CreateBuffer({
+				.sizeInBytes = sizeInBytes,
+				.usage = rhi::BufferUsage::CopyDst,
+				.memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"TestReadbackBuffer" }) };
+			SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& context)
+				{
+					context.CopyBuffer(readback, 0, buffer, offsetInBytes, sizeInBytes);
+				});
+			std::vector<std::byte> bytes(static_cast<size_t>(sizeInBytes));
+			std::memcpy(bytes.data(), _device->GetMappedAddress(readback), bytes.size());
+			_device->DestroyBuffer(readback);
+			return bytes;
+		}
+
+		/** CPU から書けるバッファ(Upload)を作り、data を書き込む。 */
+		[[nodiscard]] rhi::BufferHandle CreateUploadBuffer(const void* data, uint64_t sizeInBytes, rhi::BufferUsage usage, const char8_t* name)
+		{
+			const rhi::BufferHandle buffer{ _device->CreateBuffer({
+				.sizeInBytes = sizeInBytes,
+				.usage = usage,
+				.memory = rhi::MemoryAccess::Upload,
+				.debugName = name }) };
+			if (data)
+			{
+				std::memcpy(_device->GetMappedAddress(buffer), data, static_cast<size_t>(sizeInBytes));
+			}
+			return buffer;
+		}
+
+		/**
+		* 詰めた画素列(行パディングなし。3D は深度スライスを順に並べる)をテクスチャの 1 サブリソースへ書く。
+		* テクスチャのレイアウトは before → CopyDst → after と遷移する。
+		*/
+		void UploadTexture(rhi::TextureHandle texture, const void* pixels, uint32_t arraySlice, uint32_t mipLevel,
+			rhi::PipelineAccess before, rhi::PipelineAccess after)
+		{
+			const rhi::TextureDesc& desc{ _device->GetTextureDesc(texture) };
+			const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, mipLevel) };
+			const rhi::TextureMipExtent extent{ rhi::GetTextureMipExtent(desc, mipLevel) };
+			const rhi::BufferHandle staging{ CreateUploadBuffer(nullptr, layout.totalBytes, rhi::BufferUsage::CopySrc, u8"TestUploadStaging") };
+			uint8_t* mapped{ static_cast<uint8_t*>(_device->GetMappedAddress(staging)) };
+			const size_t rowSize{ static_cast<size_t>(layout.rowSizeInBytes) };
+			const uint8_t* source{ static_cast<const uint8_t*>(pixels) };
+			for (uint32_t z{ 0 }; z < extent.depth; ++z)
+			{
+				for (uint32_t row{ 0 }; row < layout.numRows; ++row)
+				{
+					std::memcpy(
+						mapped + z * layout.depthPitchInBytes + static_cast<size_t>(row) * layout.rowPitchInBytes,
+						source + (static_cast<size_t>(z) * layout.numRows + row) * rowSize,
+						rowSize);
+				}
+			}
+			const rhi::TextureSubresourceRange subresource{
+				.baseMip = static_cast<uint8_t>(mipLevel), .mipCount = 1,
+				.firstSlice = static_cast<uint16_t>(arraySlice), .sliceCount = 1 };
+			SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& context)
+				{
+					context.TextureLayoutBarrier({ .texture = texture, .before = before, .after = rhi::PipelineAccess::CopyDst, .subresources = subresource });
+					context.CopyBufferToTexture(texture, mipLevel, arraySlice, staging, 0);
+					context.TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::CopyDst, .after = after, .subresources = subresource });
+				});
+			_device->DestroyBuffer(staging);
+		}
+
+		/** IEEE 754 binary16 → float(テストのリードバック解釈用)。 */
+		[[nodiscard]] static float HalfToFloat(uint16_t half)
+		{
+			const uint32_t sign{ static_cast<uint32_t>(half & 0x8000u) << 16 };
+			const uint32_t exponent{ (half >> 10) & 0x1Fu };
+			const uint32_t mantissa{ half & 0x3FFu };
+			uint32_t bits{ 0 };
+			if (exponent == 0)
+			{
+				if (mantissa == 0)
+				{
+					bits = sign;
+				}
+				else
+				{
+					// 非正規化数: 仮数を正規化して指数を合わせる。
+					uint32_t e{ 0 };
+					uint32_t m{ mantissa };
+					while ((m & 0x400u) == 0)
+					{
+						m <<= 1;
+						++e;
+					}
+					bits = sign | ((127u - 15u + 1u - e) << 23) | ((m & 0x3FFu) << 13);
+				}
+			}
+			else if (exponent == 0x1F)
+			{
+				bits = sign | 0x7F800000u | (mantissa << 13);
+			}
+			else
+			{
+				bits = sign | ((exponent + 127u - 15u) << 23) | (mantissa << 13);
+			}
+			float value{ 0.0f };
+			std::memcpy(&value, &bits, sizeof(value));
+			return value;
+		}
+
 		[[nodiscard]] TestImage ReadbackRgba8(rhi::TextureHandle texture, uint32_t arraySlice = 0, uint32_t mipLevel = 0)
 		{
 			const rhi::TextureDesc& desc{ _device->GetTextureDesc(texture) };

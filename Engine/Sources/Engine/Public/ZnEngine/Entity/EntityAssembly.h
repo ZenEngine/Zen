@@ -115,17 +115,17 @@ namespace zen
 	ZNENGINE_API bool DetachComponent(Entity& entity, ComponentHandle component);
 
 	/**
-	* スクリプトの結線: 同じ型名のアンカー(ScriptComponent)が無ければ追加し(WorldObserver の sink が既定値
-	* インスタンスを作る)、World に ScriptComponentSink があれば fields(ZTFS v2 blob。空 = 既定値)を渡す。
-	* sink が無い運転(スクリプト無し/ヘッドレス)ではアンカーだけ残る = レベルの事実は保たれ、振る舞いだけ無い。
-	* 型の存在確認は sink に委ねる(managed はゲームアセンブリ後着でも record を保持する)。
+	* スクリプトの結線: fields(ZTFS v2 blob。空 = 既定値)を**アンカー(ScriptComponent)に持たせる**。アンカーが無ければ
+	* 値を入れてから追加し(OnComponentAdded)、あれば値を置き換えて World::NotifyScriptValuesChanged で知らせる。
+	* managed へはこの World の通知だけで届く(購読しているのはスクリプトホスト)= World の種類や Sink の登録に依存しない
+	* (Docs/Design/LevelTransition.md §2.1)。購読者の居ない運転(スクリプト無し/ヘッドレス)ではアンカーと値だけ残る。
 	*
 	* `anchor` = 値を送り直す相手のアンカー(**個体の指定**)。無効なら `createNew` に従う: true = 同じ型のアンカーが既に
 	* あっても**新しい個体**として足す(cooked の record / エディタ同期の新しいコンポーネント id)、false = 同じ型の最初の
 	* アンカーへ upsert(個体 id を持たない呼び出し側の互換)。
 	*/
 	/**
-	* スクリプトのアンカー(ScriptComponent)だけを**新しく 1 個**足す(値は渡さない。WorldObserver の sink が既定値のインスタンスを作る)。
+	* スクリプトのアンカー(ScriptComponent)だけを**新しく 1 個**足す(値はまだ空。購読者が既定値のインスタンスを作る)。
 	* まとめて個体を作る経路(cooked の spawn)が、全スクリプトの個体を先に作って対応表へ登録するために使う ——
 	* 値(と、その中の参照)は全個体が出来てから AttachScriptComponent(anchor 指定)で渡す。
 	*/

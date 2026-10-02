@@ -17,6 +17,7 @@
 //  - ロシアンルーレット(3 バウンス以降)+ 任意のファイアフライ・クランプ(radianceClamp>0)。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Scene.RayTracing; // トレース(候補ループ + マスクのアルファテスト)とレイからのテクスチャ読み(正典)
 import ZnShaders.Core.Math;
 import ZnShaders.Core.Sampling; // SampleGgxVndf / SmithG1 / BuildOrthonormalBasis(正典)
 import ZnShaders.Core.View;
@@ -125,33 +126,30 @@ struct PtSurface
     float metallic;
 };
 
-// ヒット点のサーフェス属性を取得する。materialFlags bit0=1 なら共有マテリアルバッファの
-// DefaultMaterialParams(GpuMaterial 32B: baseColor+roughness+metallic+albedoTex)を読み、
-// 0(生成マテリアル等)はテーブルのアルベド近似 + 既定の粗さへフォールバックする。
+// ヒット点のサーフェス属性を取得する。ベースカラーはテーブルの所在から共有マテリアルバッファを読む
+// (ZnShaders.Scene.RayTracing の RtEvaluateBaseColor)。materialFlags bit0=1(既定マテリアルレイアウト
+// GpuMaterial 32B)なら粗さ・金属度もブロックから読み、それ以外(生成マテリアル)は既定の粗さ。
 // objectToWorld = 方向(共変。ターミネータ補正の持ち上げベクトル)用 /
 // worldToObject = 法線(反変。row-vector 積 = 逆転置で非一様スケールでも正しい)用。
 PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     float3 rayOrigin, float3 rayDir, float hitT, float3x3 objectToWorld, float3x3 worldToObject)
 {
-    DescriptorHandle<ByteAddressBuffer> tableHandle = (DescriptorHandle<ByteAddressBuffer>)gPathTracer.shadeTableIndex;
-    ByteAddressBuffer table = tableHandle;
-    const uint entryOffset = gPathTracer.shadeTableOffset + entryIndex * 32;
-    const uint4 a = table.Load4(entryOffset);      // vbSrv, vbOffset, ibSrv, ibOffset
-    const uint4 b = table.Load4(entryOffset + 16); // indexIs16bit, albedoSrv, materialParamOffset, materialFlags
+    const RtShadeTable shadeTable = PtShadeTable();
+    const RtShadeEntry entry = LoadRtShadeEntry(shadeTable, entryIndex);
 
     // ヒットごとのシェードテーブル値 = レーン間で一様でない(nonuniform 必須)。
-    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)a.x;
+    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)entry.vertexBufferSrv;
     ByteAddressBuffer vertices = nonuniform(vbHandle);
-    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)a.z;
+    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)entry.indexBufferSrv;
     ByteAddressBuffer indices = nonuniform(ibHandle);
 
-    const uint i0 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
-    const uint i1 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
-    const uint i2 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
+    const uint i0 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 0);
+    const uint i1 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 1);
+    const uint i2 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 2);
 
-    const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
-    const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);
-    const MeshVertex v2 = LoadMeshVertex(vertices, a.y + i2 * kMeshVertexStrideBytes);
+    const MeshVertex v0 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i0 * kMeshVertexStrideBytes);
+    const MeshVertex v1 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i1 * kMeshVertexStrideBytes);
+    const MeshVertex v2 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i2 * kMeshVertexStrideBytes);
     const float3 p0 = v0.position;
     const float3 p1 = v1.position;
     const float3 p2 = v2.position;
@@ -204,35 +202,17 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
         s.safeOrigin = s.position + mul(objectToWorld, liftObj / max(quantScale, 1.0e-12)) + ng * kRayOffset;
     }
 
-    // マテリアル。
-    s.albedo = float3(0.5, 0.5, 0.5);
+    // マテリアル。ベースカラーは所在(テクスチャ × 動的係数 × 定数)から読む。
+    s.albedo = RtEvaluateBaseColor(shadeTable, entry, primitiveIndex, bary, uv, gPtLinearWrap, 0.0);
     s.roughness = 0.7;
     s.metallic = 0.0;
-    if ((b.w & 1u) != 0 && gPathTracer.materialBufferIndex != kInvalidIndex)
+    if ((entry.materialFlags & kRtMaterialDefaultLayout) != 0 && gPathTracer.materialBufferIndex != kInvalidIndex)
     {
         DescriptorHandle<ByteAddressBuffer> matHandle = (DescriptorHandle<ByteAddressBuffer>)gPathTracer.materialBufferIndex;
         ByteAddressBuffer materials = matHandle;
-        const float4 baseColor = asfloat(materials.Load4(b.z));
-        const float2 rm = asfloat(materials.Load2(b.z + 16));
-        const uint albedoTexRef = materials.Load(b.z + 24);
-        s.albedo = baseColor.rgb;
+        const float2 rm = asfloat(materials.Load2(entry.materialParamOffset + 16)); // GpuMaterial: roughness, metallic
         s.roughness = rm.x;
         s.metallic = rm.y;
-        if (albedoTexRef != kInvalidIndex)
-        {
-            // 上位 8bit はサンプラ index(ZenMaterial.slang / MaterialTextureRef.h と同じ詰め方)。SRV index に
-            // 混ぜたままキャストすると不正 descriptor を読むので下位 24bit だけ使う(RT 側は固定サンプラ)。
-            const uint albedoTexIndex = albedoTexRef & 0x00FFFFFFu;
-            DescriptorHandle<Texture2D<float4>> texHandle = (DescriptorHandle<Texture2D<float4>>)albedoTexIndex;
-            Texture2D<float4> albedoTex = nonuniform(texHandle);
-            s.albedo *= albedoTex.SampleLevel(gPtLinearWrap, uv, 0.0).rgb;
-        }
-    }
-    else if (b.y != kInvalidIndex)
-    {
-        DescriptorHandle<Texture2D<float4>> texHandle = (DescriptorHandle<Texture2D<float4>>)b.y;
-        Texture2D<float4> albedoTex = nonuniform(texHandle);
-        s.albedo = albedoTex.SampleLevel(gPtLinearWrap, uv, 0.0).rgb;
     }
     s.roughness = max(s.roughness, kMinRoughness);
     return s;
@@ -326,6 +306,15 @@ float3 SampleBsdf(BsdfContext c, float3 n, float3 v, inout uint rng, out float o
 
 // ===== 可視性(シャドウレイ)=====
 
+RtShadeTable PtShadeTable()
+{
+    RtShadeTable table;
+    table.srvIndex = gPathTracer.shadeTableIndex;
+    table.offsetBytes = gPathTracer.shadeTableOffset;
+    table.materialParamsSrv = gPathTracer.materialBufferIndex;
+    return table;
+}
+
 bool IsOccluded(RaytracingAccelerationStructure tlas, float3 origin, float3 dir, float tMax)
 {
     RayDesc ray;
@@ -333,10 +322,7 @@ bool IsOccluded(RaytracingAccelerationStructure tlas, float3 origin, float3 dir,
     ray.Direction = dir;
     ray.TMin = 0.0;
     ray.TMax = tMax;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-    query.Proceed();
-    return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    return RtTraceOcclusion(tlas, ray, 0xFF, PtShadeTable(), gPtLinearWrap);
 }
 
 // ===== NEE(次イベント推定)=====
@@ -489,11 +475,9 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
         ray.Direction = rayDir;
         ray.TMin = 0.0;
         ray.TMax = kRayTMax;
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
-        query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-        query.Proceed();
+        const RtHit hit = RtTraceClosest(tlas, ray, 0xFF, PtShadeTable(), gPtLinearWrap);
 
-        if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+        if (!hit.hit)
         {
             // ---- ミス: 空(キューブ)+ 太陽ディスク(NEE との MIS)。 ----
             if (gPathTracer.skyCubeIndex != kInvalidIndex)
@@ -519,11 +503,11 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
 
         // ---- ヒット: サーフェス取得 → NEE → BSDF サンプルで次レイへ。 ----
-        const uint entryIndex = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-        const PtSurface surface = FetchSurface(entryIndex, query.CommittedPrimitiveIndex(),
-            query.CommittedTriangleBarycentrics(), rayOrigin, rayDir, query.CommittedRayT(),
-            (float3x3)query.CommittedObjectToWorld3x4(),
-            (float3x3)query.CommittedWorldToObject3x4());
+        const uint entryIndex = hit.instanceId + hit.geometryIndex;
+        const PtSurface surface = FetchSurface(entryIndex, hit.primitiveIndex,
+            hit.barycentrics, rayOrigin, rayDir, hit.t,
+            (float3x3)hit.objectToWorld,
+            (float3x3)hit.worldToObject);
         const float3 v = -rayDir;
         const BsdfContext bsdf = MakeBsdfContext(surface);
 

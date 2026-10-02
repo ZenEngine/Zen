@@ -1,4 +1,6 @@
 #include <ZnAsset/AssetFile.h>
+#include <ZnCore/Duration.h>
+#include <ZnCore/Hal/PlatformProcess.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <xxhash.h>
@@ -138,14 +140,22 @@ namespace zen
 				return false;
 			}
 		}
-		if (files.RenameFile(tempPath.c_str(), finalPath.c_str()))
+		// 並行して同じ内容を公開する書き手がいる(同じ内容 = 同じ名前。単色テクスチャの小さな mip など、別のアセット同士でも起きる)。
+		// 相手が置き換えている最中は、付け替えも既存の確認(開く)も一瞬失敗しうる(削除待ちの状態が見える)。
+		// 内容アドレスなので「同じ大きさの既存がある」= 成功。短い間隔で数回やり直してから諦める
+		// (並列 cook で Profile のツールが偶発的に「書込失敗」していた。EditorPerfMeasurement.md §9)。
+		bool published{ false };
+		for (uint32_t attempt{ 0 }; attempt < 8 && !published; ++attempt)
 		{
-			return true;
+			if (attempt > 0)
+			{
+				PlatformProcess::Sleep(Duration{ 0, 1'000'000u * attempt }); // 1, 2, ... 7 ms
+			}
+			published = files.RenameFile(tempPath.c_str(), finalPath.c_str()) || existingMatches();
 		}
-		// 並行して同じ内容を公開した書き手がいる/誰かが開いている(置換できない)。同じ大きさがあれば同じ内容。
 		std::error_code error{};
-		std::filesystem::remove(std::filesystem::path{ tempPath }, error);
-		return existingMatches();
+		std::filesystem::remove(std::filesystem::path{ tempPath }, error); // 付け替えた後なら既に無い(無害)
+		return published;
 	}
 
 	namespace

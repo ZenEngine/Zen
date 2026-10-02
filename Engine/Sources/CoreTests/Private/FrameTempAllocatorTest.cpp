@@ -111,6 +111,9 @@ namespace
 	TEST(FrameTempAllocatorTest, ThreadExitReleasesItsRetainedPages)
 	{
 		zen::FrameTempAllocator::Reset();
+#if ZEN_MEMORY_TRACKING
+		const zen::Memory::ScopedLeakTracking tracking{};
+#endif
 		const zen::Memory::Snapshot before{
 			zen::Memory::CaptureSnapshot() };
 
@@ -125,9 +128,13 @@ namespace
 			} };
 		worker.join();
 
+#if ZEN_MEMORY_TRACKING
 		EXPECT_EQ(
 			zen::Memory::OutstandingAllocationsSince(before),
 			0u);
+#endif
+		// 追跡の無い構成の代わりの検査: 件数の差分(このテストの間に他スレッドの確保は無い)。
+		EXPECT_EQ(zen::Memory::CaptureSnapshot().allocationCount, before.allocationCount);
 	}
 
 	TEST(FrameTempAllocatorTest, CurrentThreadResetDoesNotAdvanceGeneration)

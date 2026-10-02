@@ -3,6 +3,8 @@
 #include <ZnCore/Misc/Path.h>
 #include <ZnCore/Misc/Paths.h>
 
+#include <ZnCore/Memory/Memory.h>
+
 #if ZEN_PLATFORM_WINDOWS
 #include <ZnCore/Windows/WindowsWrapper.h>
 #include <ZnCore/Strings/StringCast.h>
@@ -12,6 +14,23 @@ namespace zen
 {
 	ZEN_DECLARE_LOG_CATEGORY_EXTERN(LogModule, Info, All);
 	ZEN_DEFINE_LOG_CATEGORY(LogModule);
+
+#if ZEN_PLATFORM_WINDOWS
+	namespace
+	{
+		// FreeLibrary の直前に呼ぶ: リーク追跡の記録がこの DLL の文字列(ファイル名・関数名)を指していれば Core へ写す
+		// (アンロード後のレポートで無効な文字列を読まない。MemoryProfiling.md §3)。
+		void NotifyMemoryOfUnload([[maybe_unused]] HMODULE module)
+		{
+#if ZEN_MEMORY_TRACKING
+			const auto* const dos{ reinterpret_cast<const IMAGE_DOS_HEADER*>(module) };
+			const auto* const nt{ reinterpret_cast<const IMAGE_NT_HEADERS*>(
+				reinterpret_cast<const uint8_t*>(module) + dos->e_lfanew) };
+			Memory::OnModuleUnloading(module, nt->OptionalHeader.SizeOfImage);
+#endif
+		}
+	}
+#endif
 
 	ModuleManager& ModuleManager::Get()
 	{
@@ -158,10 +177,19 @@ namespace zen
 #if ZEN_PLATFORM_WINDOWS
 		if (entry->dllHandle)
 		{
+			NotifyMemoryOfUnload(static_cast<HMODULE>(entry->dllHandle));
 			::FreeLibrary(static_cast<HMODULE>(entry->dllHandle));
 			entry->dllHandle = nullptr;
 		}
 #endif
+		// DLL のエントリは表から外す(再ロードは LoadModule が新しいエントリを足す)。残すと同名の空エントリが先に
+		// 見つかり、再ロード後の GetModule / IsModuleLoaded / UnloadModule が古い方を見て効かなくなる。
+		// 静的モジュールは生成関数を持つので残す(同じエントリで再生成する)。
+		if (entry->factory == nullptr)
+		{
+			_modules.erase(_modules.begin() + (entry - _modules.data()));
+			return;
+		}
 	}
 
 	void ModuleManager::UnloadAll()
@@ -177,10 +205,16 @@ namespace zen
 #if ZEN_PLATFORM_WINDOWS
 			if (_modules[i].dllHandle)
 			{
+				NotifyMemoryOfUnload(static_cast<HMODULE>(_modules[i].dllHandle));
 				::FreeLibrary(static_cast<HMODULE>(_modules[i].dllHandle));
 				_modules[i].dllHandle = nullptr;
 			}
 #endif
+			// UnloadModule と同じく DLL のエントリは外す(後で同名を読み直せるように)。逆順なので添字は崩れない。
+			if (_modules[i].factory == nullptr)
+			{
+				_modules.erase(_modules.begin() + static_cast<std::ptrdiff_t>(i));
+			}
 		}
 	}
 }

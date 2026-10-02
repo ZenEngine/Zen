@@ -192,7 +192,7 @@ namespace zen
 			LoopStage stage{};
 			if (!stage.Initialize(42))
 			{
-				GTEST_SKIP() << "ZenManaged.dll が無いためスキップ";
+				FAIL() << "ZenManaged.dll が見つからないか、初期化に失敗しました";
 			}
 			for (int i = 0; i < 30; ++i) { stage.Tick(); }
 			EXPECT_EQ(stage.Clock().Tick(), 30u);
@@ -225,7 +225,7 @@ namespace zen
 		LoopStage stage{};
 		if (!stage.Initialize(7))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が無いためスキップ";
+			FAIL() << "ZenManaged.dll が見つからないか、初期化に失敗しました";
 		}
 		for (int i = 0; i < 3; ++i) { stage.Tick(); }
 		const Reply plain{ stage.Call(u8"game.state") };
@@ -246,7 +246,7 @@ namespace zen
 		LoopStage stage{};
 		if (!stage.Initialize(1))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が無いためスキップ";
+			FAIL() << "ZenManaged.dll が見つからないか、初期化に失敗しました";
 		}
 		stage.Tick();
 		const Reply reply{ stage.Call(u8"input.inject", u8"{\"action\":\"Probe\",\"value\":1,\"holdTicks\":3}") };
@@ -266,7 +266,7 @@ namespace zen
 		LoopStage stage{};
 		if (!stage.Initialize(5))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が無いためスキップ";
+			FAIL() << "ZenManaged.dll が見つからないか、初期化に失敗しました";
 		}
 		stage.Tick();
 		const Reply list{ stage.Call(u8"playtest.list") };
@@ -294,7 +294,7 @@ namespace zen
 		LoopStage stage{};
 		if (!stage.Initialize(5))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が無いためスキップ";
+			FAIL() << "ZenManaged.dll が見つからないか、初期化に失敗しました";
 		}
 		stage.Tick();
 		const uint64_t first{ ++stage.nextRequest };

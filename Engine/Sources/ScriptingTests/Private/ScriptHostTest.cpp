@@ -3,7 +3,13 @@
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/ScriptComponent.h>
+#include <ZnEngine/Entity/PrefabInstantiator.h>
+#include <ZnFileSystem/Archive.h>
+#include <ZnFileSystem/TaggedSerialization.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
@@ -18,8 +24,8 @@
 #include <string>
 #include <string_view>
 
-// CoreCLR ホスト(ScriptHost)の実ランタイム検証。ZenManaged.dll(<binaries>/managed)が必要で、
-// 未ビルド環境では SKIP する(dotnet build Engine/Sources/Managed/ZenManaged)。
+// CoreCLR ホスト(ScriptHost)の実ランタイム検証。ZenManaged.dll はテストのビルド前に、テスト専用の
+// <テスト exe の場所>/managed-tests へ作られる(ScriptingTests.sharpmake.cs / ScriptTestManagedDirectory.h)。無ければ失敗。
 // スクリプトは ZenManaged 組み込みの SelfTest スクリプト(+X へ Speed*dt 移動)を使い、
 // attach → Update ディスパッチ → transform 書き戻し → detach の一巡を C++ 側から観測する。
 namespace zen::test
@@ -69,6 +75,45 @@ namespace zen::test
 			0x00, 0x00, 0x00, 0x40, // 2.0f
 		};
 
+		// cooked Prefab('ZPFB' v4): ルート 1 個 = TransformComponent + SelfTestScript(cook した値 Speed=2.0)。
+		[[nodiscard]] std::vector<std::byte> BuildCookedPrefabWithScript()
+		{
+			BinaryWriter writer{ 3 };
+			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
+			uint32_t version{ 4 };
+			uint32_t dependencyCount{ 0 };
+			uint32_t entityCount{ 1 };
+			writer(magic, version, dependencyCount, entityCount);
+			uint64_t localId{ 1 };
+			uint64_t parentLocalId{ 0 };
+			int32_t index{ 0 };
+			String name{ u8"spawned-with-script" };
+			uint8_t visible{ 1 };
+			uint32_t componentCount{ 2 };
+			writer(localId, parentLocalId, index, name, visible, componentCount);
+			String transformType{ u8"TransformComponent" };
+			uint64_t transformLocalId{ 0 };
+			writer(transformType, transformLocalId);
+			TransformComponent transform{};
+			SaveTagged(writer, transform);
+			String scriptRecordType{ ScriptComponent::StaticTypeInfo().GetName() };
+			uint64_t scriptLocalId{ 0 };
+			String scriptType{ kSelfTestType };
+			std::vector<uint8_t> fields{ std::begin(kSpeedTwoBlob), std::end(kSpeedTwoBlob) };
+			writer(scriptRecordType, scriptLocalId, scriptType, fields);
+			const Span<const std::byte> data{ writer.GetData() };
+			return std::vector<std::byte>{ data.begin(), data.end() };
+		}
+
+		[[nodiscard]] ResPrefab MakePrefabWithScript()
+		{
+			ResPrefab prefab{};
+			prefab.SetSourceGuid(Guid{ 0xFAB, 0x2 });
+			const std::vector<std::byte> cooked{ BuildCookedPrefabWithScript() };
+			prefab.SetCookedEntities(Span<const std::byte>{ cooked.data(), cooked.size() });
+			return prefab;
+		}
+
 		class ScriptHostTest : public ::testing::Test
 		{
 		protected:
@@ -78,7 +123,8 @@ namespace zen::test
 				if (!_host->Initialize(ScriptHostDesc{}))
 				{
 					_host.reset();
-					GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+					// ZenManaged.dll は ScriptingTests のビルド前に作られる(ScriptingTests.sharpmake.cs)。無い・初期化できないのは失敗。
+					FAIL() << "ScriptHost の初期化に失敗しました(ZenManaged.dll が見つからないか、読み込めません)。";
 				}
 				_sink = _host->CreateSink();
 			}
@@ -265,6 +311,59 @@ namespace zen::test
 		gameWorld.FlushPendingDestroys();
 		EXPECT_TRUE(HasEntityNamed(gameWorld, "removed-from-world")); // 破棄で OnRemovedFromWorld
 		TickUpdate(1.0f); // 切り離し済み=破棄済み Entity への Update は呼ばれない
+
+		_host->ExitPlay();
+		_host->SetPlayMode(true); // managed の play 状態はプロセス内で共有=後続テストへ edit mode を持ち越さない
+	}
+
+	// cooked のスクリプトの値は、どの World へ spawn しても届く(LevelTransition.md §2.1)。
+	// 値の運び手は World の購読(ScriptHost)で、ScriptComponentSink の登録の有無に依存しない。
+	TEST_F(ScriptHostTest, EditorWorldPrefabSpawnCarriesCookedScriptValues)
+	{
+		ResourceManager resources{};
+		const ResPrefab prefab{ MakePrefabWithScript() };
+		const PrefabSpawnResult spawned{ SpawnPrefab(_world, resources, prefab, EntityHandle{}, WorldTransform{}) };
+		ASSERT_NE(static_cast<uint64_t>(spawned.root), 0u);
+
+		TickUpdate(0.5f);
+		EXPECT_FLOAT_EQ(TranslationX(spawned.root), 1.0f); // cook した Speed=2.0 × 0.5(既定 Speed=1 なら 0.5)
+	}
+
+	// 編集世界に spawn した cooked の値は、Play の開始(複製 + managed インスタンスの移送)でも保たれる。
+	TEST_F(ScriptHostTest, CookedScriptValuesSurvivePlayStartMigration)
+	{
+		ResourceManager resources{};
+		const ResPrefab prefab{ MakePrefabWithScript() };
+		const PrefabSpawnResult spawned{ SpawnPrefab(_world, resources, prefab, EntityHandle{}, WorldTransform{}) };
+		ASSERT_NE(static_cast<uint64_t>(spawned.root), 0u);
+
+		World gameWorld{};
+		const std::vector<EntityHandleRemap> remap{ CloneWorld(_world, gameWorld) };
+		const EntityHandle gameId{ FindRemapped(remap, spawned.root) };
+		ASSERT_NE(static_cast<uint64_t>(gameId), 0u);
+		_host->EnterPlay(gameWorld, remap);
+
+		TickUpdate(0.5f);
+		EXPECT_FLOAT_EQ(GameTranslationX(gameWorld, gameId), 1.0f); // cook した Speed=2.0 × 0.5(移送で値が失われていない)
+		EXPECT_FLOAT_EQ(TranslationX(spawned.root), 0.0f);          // 編集世界は動かない
+
+		_host->ExitPlay();
+		_host->SetPlayMode(true); // managed の play 状態はプロセス内で共有=後続テストへ edit mode を持ち越さない
+	}
+
+	TEST_F(ScriptHostTest, PlayWorldPrefabSpawnCarriesCookedScriptValues)
+	{
+		World gameWorld{};
+		const std::vector<EntityHandleRemap> remap{ CloneWorld(_world, gameWorld) };
+		_host->EnterPlay(gameWorld, remap);
+
+		ResourceManager resources{};
+		const ResPrefab prefab{ MakePrefabWithScript() };
+		const PrefabSpawnResult spawned{ SpawnPrefab(gameWorld, resources, prefab, EntityHandle{}, WorldTransform{}) };
+		ASSERT_NE(static_cast<uint64_t>(spawned.root), 0u);
+
+		TickUpdate(0.5f);
+		EXPECT_FLOAT_EQ(GameTranslationX(gameWorld, spawned.root), 1.0f); // cook した Speed=2.0 × 0.5
 
 		_host->ExitPlay();
 		_host->SetPlayMode(true); // managed の play 状態はプロセス内で共有=後続テストへ edit mode を持ち越さない

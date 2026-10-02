@@ -6,6 +6,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/SlotMap.h>
+#include <ZnCore/Math/Matrix44.h>
 #include <cstdint>
 
 namespace zen
@@ -41,6 +42,11 @@ namespace zen
 		uint8_t curIndex{ 0 };            // ping-pong(BeginFrame で flip)
 		bool firstFrame{ true };          // prev 未確定 = prev として cur を提出する(LOD 切替でも立て直す)
 		bool paletteValid{ false };       // SetPalette 済み(未設定はバインドポーズ=identity で埋め済み)
+		// レイトレースの BLAS(AcquireRayTracingBlas が初めて求められたときに作る。更新可能 = 毎フレーム refit)。
+		// LOD 切替で頂点数・インデックスが変わるので作り直す。
+		rhi::AccelStructHandle rayTracingBlas{};
+		uint32_t rayTracingBlasLod{ 0 };
+		bool rayTracingBlasBuilt{ false }; // 1 回目のビルドを要求済み(以後は refit)
 	};
 	using SkinningHandle = dod::slot_map_key64<SkinnedInstance>;
 
@@ -110,8 +116,24 @@ namespace zen
 
 		[[nodiscard]] bool IsEmpty() const noexcept { return _instances.empty(); }
 
-		/** インスタンスの読み取り(テスト/将来の RT refit 用。無効ハンドルは null)。 */
+		/** インスタンスの読み取り(テスト用。無効ハンドルは null)。 */
 		[[nodiscard]] const SkinnedInstance* GetInstance(SkinningHandle handle) const { return _instances.get(handle); }
+
+		/** レイトレース用の今フレームの BLAS(RayTracingScene が毎フレーム 1 回求める)。 */
+		struct RayTracingBlas final
+		{
+			rhi::AccelStructHandle blas{};   // 無効 = このフレームは載せない(非対応・無効ハンドル・生成失敗)
+			bool needsBuild{ false };        // true = 初回ビルド(BuildBlas)、false = refit(UpdateBlas)
+			rhi::BufferHandle vertexBuffer{}; // 今フレームのスキン済み頂点(cur)。ビルド/refit の頂点の差し替え先
+			/** BLAS の snorm 生値(s/32767)→ ローカル位置(cur の量子化窓)。TLAS のインスタンス変換に合成する。 */
+			Matrix44f dequantTransform{ Matrix44f::Identity };
+		};
+		/**
+		* このインスタンスの BLAS を返す(無ければ mesh のトポロジ(インデックス・submesh)で更新可能な BLAS を作る)。
+		* mesh は今の LOD の表示ジオメトリ(MeshInstance::mesh)。頂点は今フレームのスキン済み頂点で、
+		* ビルド/refit はスキニングのパスより後(同じキューの後続パス)で記録すること。
+		*/
+		[[nodiscard]] RayTracingBlas AcquireRayTracingBlas(SkinningHandle handle, const StaticMeshRenderResource& mesh);
 
 	private:
 		void ReleaseBuffers(SkinnedInstance& instance);

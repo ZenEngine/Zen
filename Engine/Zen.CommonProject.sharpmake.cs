@@ -80,6 +80,20 @@ namespace Zen
             conf.TargetPath = HostToolsTargetPath;
         }
 
+        /// <summary>
+        /// cook 用ホストツールの出力先(構成ごとに並べて置く): Debug = binaries/tools、Profile = binaries/tools/profile。
+        /// エディタ側の対応は EngineTools.NativeToolsDir(ZenEditor.Core)。
+        /// </summary>
+        public static string CookToolsTargetPath(CommonTarget target) =>
+            target.Optimization == Optimization.Debug
+                ? HostToolsTargetPath
+                : Path.Combine(HostToolsTargetPath, target.Optimization.ToString().ToLowerInvariant());
+
+        protected static void UseCookToolsTargetPath(Configuration conf, CommonTarget target)
+        {
+            conf.TargetPath = CookToolsTargetPath(target);
+        }
+
         /**
          * <summary>
          * バイナリ種別が確定した後(全 ConfigureAll の後)に走る、成果物まわりの共通規約。
@@ -341,7 +355,7 @@ namespace Zen
 
         /**
          * <summary>
-         * リンク解決後: UE の UELinkerFixups 相当。バイナリ(EXE/DLL)のリンク行に載る**ファーストパーティ
+         * リンク解決後: 静的自己登録のリンク保証。バイナリ(EXE/DLL)のリンク行に載る**ファーストパーティ
          * static lib** ごとに /INCLUDE:ZenModuleAnchor_&lt;Name&gt; を発行し、各モジュールの
          * ZEN_MODULE_BOILERPLATE(自己登録 TU のアンカー。ZnCore/Modules/ModuleBoilerplate.h)を
          * リンカに強制解決させる。これで静的自己登録(ZEN_IMPLEMENT_MODULE の registrar /
@@ -388,9 +402,16 @@ namespace Zen
 
         #region Optimizations
 
-        // ▼▼ CPU プロファイラのバックエンド切替(Debug)。ここを書き換えて GenerateProjectFiles.bat を再実行する。▼▼
+        // ▼▼ CPU プロファイラのバックエンド切替(Debug / Profile)。ここを書き換えて GenerateProjectFiles.bat を再実行する。▼▼
         //   false = Tracy(既定・クロスプラットフォーム) / true = PIX(Windows。CPU+GPU を PIX Timing Capture で見る)
         private static readonly bool UseProfilerPix = false;
+
+        // 計装を有効にする構成。Profile は「最適化あり+計装あり」= 性能を測る構成(Debug の時間は最適化が効かず当てにならない)。
+        // Retail / Asan には入れない。
+        public static bool IsProfilerEnabled(CommonTarget target)
+        {
+            return target.Optimization == Optimization.Debug || target.Optimization == Optimization.Profile;
+        }
 
         [ConfigurePriority(ConfigurePriorities.Optimization)]
         [Configure(Optimization.Debug)]
@@ -399,14 +420,19 @@ namespace Zen
             conf.DefaultOption = Options.DefaultTarget.Debug;
             //conf.Options.Add(Options.Vc.General.DebugInformation.ProgramDatabase);
             conf.Defines.Add("ZEN_BUILD_DEBUG=1");
+            ConfigureProfiler(conf);
+        }
 
-            // CPUプロファイリングをDebugで有効化する([[cpu-profiling]])。計装マクロ ZEN_PROFILE_* が有効になる。
-            // バックエンドは下の UseProfilerPix 定数で切替(生成時に決定):
-            //   - false(既定)= Tracy: クロスプラットフォーム。<tracy/Tracy.hpp> を全Debug TU へ通す。クライアント.libは Entry がリンク。
-            //   - true         = PIX  : Windows のみ。CPU 区間を PIXBeginEvent で出し、PIX Timing Capture に CPU+GPU が揃う。
-            //                           USE_PIX / WinPixEventRuntime は Core→Pix 公開で Windows 非Retail に供給済み。
-            //                           GPU も PIX で見るには --attachPIX(GPUキャプチャ)/ timing.capture(タイミングキャプチャ)を使う。
-            // 切替: この定数を書き換えて GenerateProjectFiles.bat を再実行する。
+        // CPUプロファイリングを有効化する([[cpu-profiling]])。計装マクロ ZEN_PROFILE_* が有効になる。対象は IsProfilerEnabled。
+        // バックエンドは UseProfilerPix 定数で切替(生成時に決定):
+        //   - false(既定)= Tracy: クロスプラットフォーム。<tracy/Tracy.hpp> を全 TU へ通す。クライアントの実体は Core が持つ
+        //                    (Debug = Core.dll が export、Profile = 静的 Lib として EXE へリンク。Core.sharpmake.cs)。
+        //   - true         = PIX  : Windows のみ。CPU 区間を PIXBeginEvent で出し、PIX Timing Capture に CPU+GPU が揃う。
+        //                           USE_PIX / WinPixEventRuntime は Core→Pix 公開で Windows 非Retail に供給済み。
+        //                           GPU も PIX で見るには --attachPIX(GPUキャプチャ)/ timing.capture(タイミングキャプチャ)を使う。
+        // 切替: この定数を書き換えて GenerateProjectFiles.bat を再実行する。
+        private static void ConfigureProfiler(Configuration conf)
+        {
             conf.Defines.Add("ZEN_PROFILE_ENABLED=1");
 
             if (UseProfilerPix)
@@ -449,6 +475,7 @@ namespace Zen
         {
             conf.DefaultOption = Options.DefaultTarget.Release;
             conf.Defines.Add("ZEN_BUILD_PROFILE=1");
+            ConfigureProfiler(conf);
         }
 
         [ConfigurePriority(ConfigurePriorities.Optimization)]

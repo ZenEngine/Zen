@@ -559,6 +559,9 @@ namespace ZenEditor.Core.Assets
             _ => "R",
         };
 
+        /// <summary>FBX のテクスチャ参照を実体へ当てるときに試す拡張子(テクスチャインポータの対応形式・この順で探す)。</summary>
+        private static readonly string[] FbxTextureExtensions = { ".tga", ".png", ".jpg", ".jpeg" };
+
         /// <summary>
         /// FBX が参照するテクスチャを AssetId へ解決する。既存アセット(ファイル名ステム一致)を優先し、
         /// 無ければ実ファイル(絶対 → FBX 相対 → FBX 隣のファイル名)を探してインポートする。
@@ -585,6 +588,8 @@ namespace ZenEditor.Core.Assets
             // オーサリング時の絶対パスは大抵無効なので、FBX 起点の相対を優先的に探す。
             // 拡張子は参照どおり → .tga → .png → .jpg の順で試す(FBX が .png を参照していても
             // 手元の実体が .tga(等)のことはよくある。インポータ対応形式に限る)。
+            // 参照どおりの拡張子もインポータ対応形式のときだけ候補にする: 参照先が .dds で実体も残っていると、
+            // 隣に変換済みの .tga を置いても .dds が先に「見つかり」、取り込みに失敗して定数色へ落ちていた。
             var candidates = new List<string>();
             void AddWithExtensionVariants(string path)
             {
@@ -592,11 +597,14 @@ namespace ZenEditor.Core.Assets
                 {
                     return;
                 }
-                candidates.Add(path);
-                candidates.Add(Path.ChangeExtension(path, ".tga"));
-                candidates.Add(Path.ChangeExtension(path, ".png"));
-                candidates.Add(Path.ChangeExtension(path, ".jpg"));
-                candidates.Add(Path.ChangeExtension(path, ".jpeg"));
+                if (FbxTextureExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+                {
+                    candidates.Add(path);
+                }
+                foreach (string extension in FbxTextureExtensions)
+                {
+                    candidates.Add(Path.ChangeExtension(path, extension));
+                }
             }
             AddWithExtensionVariants(string.IsNullOrEmpty(relative) ? string.Empty : Path.Combine(sourceDir, relative));
             AddWithExtensionVariants(Path.Combine(sourceDir, fileName));

@@ -10,6 +10,7 @@
 #include <ZnCore/Misc/Unattended.h>
 #include <ZnCore/Strings/String.h>
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -150,7 +151,7 @@ namespace zen
 // define で配り、同じ値で .\D3D12\ へ D3D12Core.dll 等をコピーする。D3D12 を使わない EXE に付いても無害。
 #if defined(_WIN32) && defined(ZEN_D3D12_AGILITY_SDK_VERSION) && defined(ZEN_D3D12_AGILITY_SDK_DIR)
 #define ZEN_IMPLEMENT_D3D12_AGILITY_EXPORTS()                                                       \
-	extern "C" { __declspec(dllexport) extern const unsigned int D3D12SDKVersion = ZEN_D3D12_AGILITY_SDK_VERSION; } \
+	extern "C" { __declspec(dllexport) extern const ::uint32_t D3D12SDKVersion =ZEN_D3D12_AGILITY_SDK_VERSION; } \
 	extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\" ZEN_STRINGIZE(ZEN_D3D12_AGILITY_SDK_DIR) "\\"; }
 #else
 #define ZEN_IMPLEMENT_D3D12_AGILITY_EXPORTS()

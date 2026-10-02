@@ -546,7 +546,7 @@ namespace zen
 	{
 		auto* anchor{ new ScriptComponent() };
 		anchor->SetScriptType(std::u8string{ scriptType.GetData(), scriptType.Len() });
-		entity.AddComponent(anchor); // 所有はエンティティ(sink は WorldObserver としてここで既定値インスタンスを作る)
+		entity.AddComponent(anchor); // 所有はエンティティ(値は後から AttachScriptComponent で入れる)
 		return anchor;
 	}
 
@@ -587,16 +587,18 @@ namespace zen
 		{
 			anchor = FindScriptAnchor(entity, scriptType);
 		}
+		// 値はアンカーが運ぶ(LevelTransition.md §2.1)。managed へは World の通知だけで届く = Sink の登録の有無や
+		// World の種類(エディタ / Play)に依存しない。
 		if (anchor == nullptr)
 		{
 			anchor = new ScriptComponent();
 			anchor->SetScriptType(std::u8string{ scriptType.GetData(), scriptType.Len() });
-			entity.AddComponent(anchor); // 所有はエンティティ(sink は WorldObserver としてここで既定値インスタンスを作る)
+			anchor->SetFields(fields); // 追加の通知(OnComponentAdded)の時点で値が入っている = 値つきでインスタンスが作られる
+			entity.AddComponent(anchor); // 所有はエンティティ
+			return anchor;
 		}
-		if (ScriptComponentSink* sink{ world.Subsystems().Get<ScriptComponentSink>() })
-		{
-			sink->OnScriptAttached(id, scriptType, fields, anchor->GetComponentHandle()); // 個体 = アンカー(値の再送も同じ入口)
-		}
+		anchor->SetFields(fields); // 既存の個体 = 値の再送(個体 = アンカー)
+		world.NotifyScriptValuesChanged(id, *anchor);
 		return anchor;
 	}
 

@@ -714,7 +714,29 @@ namespace zen::rhi
 	{
 		const BlasTriangleGeometry* geometries{ nullptr };
 		uint32_t geometryCount{ 0 };
+		/**
+		* 更新(refit)を許す。CommandContext::UpdateBlas で頂点位置だけを差し替えて作り直せる(トポロジ・頂点数・形式は不変)。
+		* 毎フレーム頂点が動くもの(スキンメッシュ等)用。更新用の scratch を持ち続けるので ReleaseAccelStructScratch しないこと。
+		*/
+		bool allowUpdate{ false };
+		/**
+		* コンパクション(ビルド後に必要量だけの BLAS へ詰め直す)を許す。ビルドが圧縮後のサイズを書き、
+		* Device::GetBlasCompactedSize が非 0 になったら Device::CreateCompactedBlas + CommandContext::CopyBlasCompacted で詰める。
+		* allowUpdate とは併用しない(更新する BLAS は詰め直しても次の更新で使えないため)。
+		*/
+		bool allowCompaction{ false };
 		const char8_t* debugName{ nullptr };
+	};
+
+	/**
+	* BLAS のビルド/更新で、ジオメトリの頂点バッファを生成時の指定から差し替える(ジオメトリ 1 つにつき 1 件、順は BlasDesc と同じ)。
+	* ping-pong する頂点バッファ(スキン済み頂点の cur/prev 等)を、BLAS を作り直さずに毎フレーム指し替えるため。
+	* 形式・ストライド・頂点数は生成時のまま(位置のアドレスだけが変わる)。
+	*/
+	struct BlasVertexSource final
+	{
+		BufferHandle vertexBuffer{};
+		uint64_t vertexOffsetBytes{ 0 };
 	};
 
 	struct TlasDesc final
@@ -723,12 +745,29 @@ namespace zen::rhi
 		const char8_t* debugName{ nullptr };
 	};
 
+	/**
+	* TLAS インスタンスのフラグ(D3D12_RAYTRACING_INSTANCE_FLAGS と同じ意味)。
+	* ForceOpaque / ForceNonOpaque は BLAS ジオメトリの opaque 指定をインスタンス単位で上書きする
+	* (BLAS はメッシュ単位で共有し、不透明かどうかはインスタンスのマテリアルで決める、という使い方のため)。
+	* レイ側の RAY_FLAG_FORCE_OPAQUE / FORCE_NON_OPAQUE はさらにこれを上書きする。
+	*/
+	enum class TlasInstanceFlags : uint8_t
+	{
+		None = 0,
+		TriangleCullDisable = 1 << 0,           // 表裏カリング(RAY_FLAG_CULL_*)を無効にする
+		TriangleFrontCounterClockwise = 1 << 1, // 表面を反時計回りとみなす(既定は時計回り = 表)
+		ForceOpaque = 1 << 2,                   // 全ジオメトリを不透明扱い(候補を返さずハードウェアで確定)
+		ForceNonOpaque = 1 << 3,                // 全ジオメトリを非不透明扱い(候補としてシェーダへ返す)
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(TlasInstanceFlags)
+
 	/** TLAS のインスタンス(CommandContext::BuildTlas へ渡す)。 */
 	struct TlasInstance final
 	{
 		float transform[12]{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }; // 行優先 3x4(ワールド行列の上 3 行)
 		uint32_t instanceId{ 0 }; // シェーダの InstanceID()(下位 24bit)
 		uint8_t mask{ 0xFF };     // RayQuery の InstanceInclusionMask と AND
+		TlasInstanceFlags flags{ TlasInstanceFlags::None };
 		AccelStructHandle blas{};
 	};
 
@@ -1434,6 +1473,77 @@ namespace zen::rhi
 		uint32_t pushConstantDwords{ 0 };
 		uint32_t rootCbvCount{ 0 };
 		Span<const StaticSamplerDesc> staticSamplers{};
+	};
+
+	/** GPU のベンダー(PCI ベンダー ID から)。 */
+	enum class GpuVendor : uint8_t
+	{
+		Unknown = 0,
+		Nvidia,    // 0x10DE
+		Amd,       // 0x1002
+		Intel,     // 0x8086
+		Microsoft, // 0x1414(WARP 等のソフトウェア)
+		Qualcomm,  // 0x5143
+	};
+
+	[[nodiscard]] constexpr GpuVendor GpuVendorFromId(uint32_t vendorId) noexcept
+	{
+		switch (vendorId)
+		{
+		case 0x10DE: return GpuVendor::Nvidia;
+		case 0x1002: return GpuVendor::Amd;
+		case 0x8086: return GpuVendor::Intel;
+		case 0x1414: return GpuVendor::Microsoft;
+		case 0x5143: return GpuVendor::Qualcomm;
+		default: return GpuVendor::Unknown;
+		}
+	}
+
+	[[nodiscard]] constexpr const char8_t* GetGpuVendorName(GpuVendor vendor) noexcept
+	{
+		switch (vendor)
+		{
+		case GpuVendor::Nvidia: return u8"NVIDIA";
+		case GpuVendor::Amd: return u8"AMD";
+		case GpuVendor::Intel: return u8"Intel";
+		case GpuVendor::Microsoft: return u8"Microsoft";
+		case GpuVendor::Qualcomm: return u8"Qualcomm";
+		case GpuVendor::Unknown: break;
+		}
+		return u8"Unknown";
+	}
+
+	/**
+	* デバイスを作ったアダプタ(GPU)の情報(Device::GetAdapterInfo)。不具合報告・GPU ごとの差の切り分け・
+	* ドライバ更新の検出(将来の PSO キャッシュの無効化)に使う。
+	*/
+	struct AdapterInfo final
+	{
+		char8_t name[128]{};      // アダプタ名(UTF-8。DXGI の Description)
+		GpuVendor vendor{ GpuVendor::Unknown };
+		uint32_t vendorId{ 0 };
+		uint32_t deviceId{ 0 };
+		uint32_t subSystemId{ 0 };
+		uint32_t revision{ 0 };
+		/** ユーザーモードドライバの版数(Windows の表記 a.b.c.d)。すべて 0 = 取得できなかった。 */
+		uint16_t driverVersion[4]{};
+		uint64_t dedicatedVideoMemoryBytes{ 0 };
+		uint64_t dedicatedSystemMemoryBytes{ 0 };
+		uint64_t sharedSystemMemoryBytes{ 0 };
+
+		[[nodiscard]] constexpr bool HasDriverVersion() const noexcept
+		{
+			return driverVersion[0] != 0 || driverVersion[1] != 0 || driverVersion[2] != 0 || driverVersion[3] != 0;
+		}
+		/**
+		* NVIDIA がユーザー向けに表示する版数 ×100(例: Windows の 32.0.15.7602 → 57602 = 「576.02」)。
+		* 3 番目の下 1 桁と 4 番目をつないだもの。NVIDIA 以外・版数不明は 0。
+		*/
+		[[nodiscard]] constexpr uint32_t NvidiaDisplayVersionTimes100() const noexcept
+		{
+			return (vendor == GpuVendor::Nvidia && HasDriverVersion())
+				? static_cast<uint32_t>(driverVersion[2] % 10) * 10000u + driverVersion[3] : 0u;
+		}
 	};
 
 	struct DeviceDesc final

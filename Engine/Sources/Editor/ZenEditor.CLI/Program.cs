@@ -80,6 +80,19 @@ namespace ZenEditor.CLI
 
             using ServiceProvider provider = CliComposition.Build(roots, plugins.SelectMany(static p => p.Modules).ToArray());
 
+            // 取り込み・cook の警告(テクスチャが見つからない等)は ILogService にしか出ない。エディタならログ窓に出るが、
+            // CLI では誰も読まないまま「劣化した結果で成功」になるので stderr へ流す。
+            provider.GetRequiredService<ZenEditor.Core.Services.ILogService>().Added += static entry =>
+            {
+                if (entry.Level >= ZenEditor.Core.Services.LogLevel.Warning)
+                {
+                    string level = entry.Level == ZenEditor.Core.Services.LogLevel.Warning ? "warning" : "error";
+                    Console.Error.WriteLine(string.IsNullOrEmpty(entry.Category)
+                        ? $"{level}: {entry.Message}"
+                        : $"{level}: [{entry.Category}] {entry.Message}");
+                }
+            };
+
             // operation 表 = 契約アセンブリ + プラグイン。生成 binding も同じアセンブリ群から集める。
             Assembly[] operationAssemblies = new[] { typeof(OperationAttribute).Assembly }.Concat(pluginAssemblies).ToArray();
             OperationCatalog catalog = OperationCatalog.From(operationAssemblies);

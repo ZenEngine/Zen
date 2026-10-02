@@ -312,7 +312,7 @@ namespace zen
 						poseWindow ? center : cookCenter, poseWindow ? radius : cookRadius);
 
 					const SkinningFeature::FrameState frameState{ _skinningFeature.GetFrameState(binding.skinning) };
-					_meshFeature.SetSkinnedFrameState(binding.mesh, frameState.curSrv, frameState.prevSrv, center, radius);
+					_meshFeature.SetSkinnedFrameState(binding.mesh, frameState.curSrv, frameState.prevSrv, center, radius, binding.skinning);
 				}
 			}
 

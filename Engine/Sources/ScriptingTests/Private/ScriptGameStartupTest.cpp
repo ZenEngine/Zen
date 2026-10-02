@@ -334,7 +334,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize())
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AddExperience(kExperienceGuid, "", false);
 		stage.Settings().projectExperience = kExperienceGuid;
@@ -374,7 +374,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize())
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		constexpr Guid kBroken{ 0xE2, 0x7 };
 		stage.AddExperience(kExperienceGuid, "", false);
@@ -394,7 +394,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize())
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		constexpr Guid kRespawning{ 0xE3, 0x7 };
 		stage.AddExperience(kRespawning, "", true);
@@ -427,7 +427,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize())
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AddExperience(kExperienceGuid, "", false);
 		stage.Settings().projectExperience = kExperienceGuid;
@@ -446,7 +446,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize())
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		constexpr Guid kIgnored{ 0xE4, 0x7 };
 		stage.AddExperience(kExperienceGuid, "", false);
@@ -466,7 +466,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize())
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AddExperience(kExperienceGuid, "", false);
 		stage.Settings().projectExperience = kExperienceGuid;
@@ -484,7 +484,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize(/*withStarts*/ false))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AddExperience(kExperienceGuid, "", false); // InitialBody の既定 = 必須
 		stage.Settings().projectExperience = kExperienceGuid;
@@ -500,7 +500,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize())
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AddExperience(kExperienceGuid, "", false, /*withBody*/ false, kInitialBodyRequired);
 		stage.Settings().projectExperience = kExperienceGuid;
@@ -515,7 +515,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize(/*withStarts*/ false))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AddExperience(kExperienceGuid, "", false, /*withBody*/ true, kInitialBodyOptional);
 		stage.Settings().projectExperience = kExperienceGuid;
@@ -534,7 +534,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize(/*withStarts*/ true, /*withClock*/ true))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AddExperience(kExperienceGuid, "", false);
 		stage.Settings().projectExperience = kExperienceGuid;
@@ -571,7 +571,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize(/*withStarts*/ true, /*withClock*/ true))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AddExperience(kExperienceGuid, "", false);
 		stage.Settings().projectExperience = kExperienceGuid;
@@ -620,7 +620,7 @@ namespace zen::test
 		StartupStage stage{};
 		if (!stage.Initialize())
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		stage.AttachProbe(kCarryOverProbeType); // 構成なし → すぐ Ready → OnSimulate で Capture / Apply を確かめる
 		ASSERT_TRUE(stage.TickUntil("carry-ok"));

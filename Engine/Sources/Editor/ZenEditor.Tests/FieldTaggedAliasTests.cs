@@ -78,18 +78,12 @@ namespace ZenEditor.Tests
         public void OldSchemaName_ResolvesViaClassAlias_AndResaveWritesCurrent()
         {
             // 旧 schema name("Circle")の "$type" を持つ旧ファイル相当の document を直接組み立てる。
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream, Encoding.UTF8);
-            ZtfsWireFormat.WriteDocumentHeader(writer);
-            using var item = new MemoryStream();
-            using var itemWriter = new BinaryWriter(item, Encoding.UTF8);
-            ZtfsWireFormat.WriteField(itemWriter, "$type", ZtfsWire.String, Encoding.UTF8.GetBytes("Circle"));
-            ZtfsWireFormat.WriteField(itemWriter, "Radius", ZtfsWire.Fixed32, BitConverter.GetBytes(3.0f));
-            itemWriter.Flush();
-            ZtfsWireFormat.WriteField(writer, "Item", ZtfsWire.Struct, item.ToArray());
-            writer.Flush();
+            byte[] item = ZtfsTestData.Record(
+                ("$type", ZtfsWire.String, Encoding.UTF8.GetBytes("Circle")),
+                ("Radius", ZtfsWire.Fixed32, BitConverter.GetBytes(3.0f)));
+            byte[] document = ZtfsTestData.Document(("Item", ZtfsWire.Struct, item));
 
-            var loaded = new FieldTaggedSerializer().Deserialize<ShapeHolder>(stream.ToArray());
+            var loaded = new FieldTaggedSerializer().Deserialize<ShapeHolder>(document);
             var round = Assert.IsType<RoundShape>(loaded.Item);
             Assert.Equal(3.0f, round.Radius);
 

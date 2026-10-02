@@ -95,7 +95,7 @@ namespace ZenEditor.CLI.Handlers
             {
                 throw new OperationException("--runtime requires a project (--project <dir|.znproj>).");
             }
-            return Path.Combine(EditorPaths.IntermediateDir, "Cooked");
+            return Path.Combine(EditorPaths.CookCacheDir, "Cooked");
         }
 
         private IAssetCooker ResolveCooker(AssetTypeId assetTypeId, out Type type)

@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ZenEditor.Core.Diagnostics;
 
 namespace ZenEditor.Core.Assets
 {
@@ -195,7 +197,8 @@ namespace ZenEditor.Core.Assets
             return AssetHash.OfStringHex(builder.ToString());
         }
 
-        public static string HashFileHex(string path) => AssetHash.OfFileHex(path);
+        /// <summary>ファイル内容ハッシュ。<paramref name="purpose"/> は計測カウンタの用途 tag(src / dep / product / ddc / other)。</summary>
+        public static string HashFileHex(string path, string purpose = "other") => AssetHash.OfFileHex(path, purpose);
 
         /// <summary>
         /// BuildKey の静的部(AssetSystemV2 §6)= cook の**前**に確定する入力すべて:
@@ -212,6 +215,7 @@ namespace ZenEditor.Core.Assets
         public static string BuildStaticKey(
             IAssetCooker cooker, string sourcePath, object? options, uint sourceSchemaVersion)
         {
+            using Activity? activity = EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookStaticKey);
             var parts = new List<string>
             {
                 "container:2", // ZNAS formatVersion(envelope が変わると全 cooked 無効)
@@ -223,7 +227,7 @@ namespace ZenEditor.Core.Assets
                 "stamp:" + cooker.CacheStamp,
                 "opt:" + SerializeOptionsStable(options),
                 "profile:" + CookProfile.Current,
-                "src:" + HashFileHex(sourcePath),
+                "src:" + HashFileHex(sourcePath, "src"),
             };
             return string.Join('-', parts);
         }
@@ -268,6 +272,7 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         public static bool IsProductFresh(string outputPath, string staticKey, CookDependencyLocator locator, CookManifest manifest)
         {
+            using Activity? activity = EditorTelemetry.Cook.StartActivity(EditorTelemetry.Spans.CookFreshCheck);
             if (!File.Exists(outputPath) || manifest.StaticKey != staticKey || !manifest.DependenciesStillMatch(locator))
             {
                 return false;
@@ -286,7 +291,7 @@ namespace ZenEditor.Core.Assets
             }
             try
             {
-                return string.Equals(HashFileHex(outputPath), manifest.ProductHash, StringComparison.OrdinalIgnoreCase);
+                return string.Equals(HashFileHex(outputPath, "product"), manifest.ProductHash, StringComparison.OrdinalIgnoreCase);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -307,8 +312,8 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public static class DerivedDataCache
     {
-        /// <summary>記録のルート(プロジェクトの Intermediate 配下)。</summary>
-        public static string Root => Path.Combine(EditorPaths.IntermediateDir, "DerivedCache");
+        /// <summary>記録のルート(cook キャッシュ置き場 <see cref="EditorPaths.CookCacheDir"/> 配下)。</summary>
+        public static string Root => Path.Combine(EditorPaths.CookCacheDir, "DerivedCache");
 
         private static string RecordPath(string buildKey) =>
             Path.Combine(Root, buildKey[..2], buildKey + CookManifest.Extension);
@@ -336,7 +341,7 @@ namespace ZenEditor.Core.Assets
             try
             {
                 File.Copy(blob, temp, overwrite: true);
-                if (!string.Equals(CookManifest.HashFileHex(temp), manifest.ProductHash, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(CookManifest.HashFileHex(temp, "ddc"), manifest.ProductHash, StringComparison.OrdinalIgnoreCase))
                 {
                     AtomicAssetPublisher.TryDelete(temp);
                     AtomicAssetPublisher.TryDelete(blob); // 名前と内容が食い違う実体 = 破損。捨てて再 cook に再保存させる

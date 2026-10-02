@@ -110,7 +110,7 @@ namespace zen::test
 		ScriptHost host{ world, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 		const EntityHandle id{ world.CreateEntity("probe") };
@@ -145,7 +145,7 @@ namespace zen::test
 		ScriptHost host{ world, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		const zen::test::TempDirectory scratch{ "zen-script-schema-subclassof" };
 		const std::filesystem::path path{ scratch / "zen-script-schema-subclassof.json" };
@@ -199,7 +199,7 @@ namespace zen::test
 		ScriptHost host{ world, scheduler };
 		if (!host.Initialize(ScriptHostDesc{}))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません。";
+			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 		constexpr char8_t kOldName[]{ u8"ZenManaged.SelfTest.OldFormerNameProbe" };

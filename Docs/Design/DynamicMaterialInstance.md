@@ -60,7 +60,7 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
 ## 4. 罠 / 後回し
 
 - **保存されない**: エディタで Play を止めるとゲーム World ごと消える。エディタ World の Entity に差した個体は上書き欄に合成 Guid が残る(保存すると解決不能の欄になる)。エディタ側で個体を作らない契約。
-- `MeshMaterialBinding.rtAlbedoTextureSrv`(レイトレースのアルベド近似)は焼き直しのたびに作り直す(§5.2-3)。
+- レイトレースはベースカラー・マスク・しきい値を**パラメータブロック内の所在**から読む(Docs/Design/RayTracing.md §2.1)。SRV を結線へ写さないので、焼き直した欄・値の変更はそのまま RT に届く(2026-10-03。旧 `rtAlbedoTextureSrv` の作り直しは不要になった)。
 - 上書きテクスチャは親の Hard 閉包に無い = 差し替え直後は未ロードのことがある。§5 で「テクスチャが使えるようになったら再焼き」を結線層が保証する
   (旧: 世代が変わらないので Ready 到達だけでは再焼きされず、C# 側で `LoadAsset` を先に済ませる作法に頼っていた)。
 - 破棄 API(`ResourceManager` の procedural 行削除)/ Material Parameter Collection と同じ「PIE 二世界」での個体の写し / ベクトルの `SetVectorParameterValueByInfo` 系(レイヤパラメータ)は未対応。
@@ -75,7 +75,7 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
 - 通常マテリアル向けの表示待ち(`_materialsWaitingOnTexture` → `InvalidateMaterialBinding` + Reloaded)を個体に当てると、
   結線を捨てて Resolve し直す = **新しいパラメータブロックの追記**(D2 の「その場書き換え」に反し、差し替えのたびにバッファが育つ)。
 - `rtAlbedoTextureSrv`(RT のアルベド近似)は Resolve 時の値のまま。再焼きで旧テクスチャの保持だけ外すと、RT が退役済みの SRV を
-  引き続き参照しうる(寿命の不整合)。
+  引き続き参照しうる(寿命の不整合)。→ 2026-10-03 に RT がブロックの所在を読む方式へ変えて解消(RayTracing.md §2.1)。
 
 ### 5.2 決定
 1. **個体の再焼きは `SyncDynamicMaterials` に一本化**。契機 = `DynamicGeneration()` の変化 **または** `DynamicEntry::repatchPending`。
@@ -86,7 +86,7 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
    個体は少数なので逆引き表は持たない = 表の掃除漏れが起きない)。
 3. **再焼きの後始末**(`SyncDynamicMaterials` 内):
    - ブロックはその場書き換え(`UpdateBlock`。paramOffset 不変)。
-   - 結線の派生値(`rtAlbedoTextureSrv`・ストリーミング要求先)をブロックから作り直して `_bindings[guid]` を更新する。
+   - 結線の派生値(ストリーミング要求先。当初は `rtAlbedoTextureSrv` も。2026-10-03 廃止)をブロックから作り直して `_bindings[guid]` を更新する。
    - 結線の完全性を更新(`_bindingStates[guid].complete`)。未完成 → 完成なら旧い組(`_superseded`)を手放す。
    - 描画側の写しが変わる場合(派生値が変わった / 旧い組から新しい結線へ切り替わった)は、その材質を使う entity を
      **同じフレームで**再同期する(`SyncDynamicMaterials` が変更した材質 Guid を返し、`RenderSceneBinder::BeginFrame` が

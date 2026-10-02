@@ -33,7 +33,14 @@ namespace Zen
                 return;
             }
 
+            // cook 用ホストツールは構成ごとに並べて置く(Debug = tools、Profile = tools/profile。CommonProject.CookToolsTargetPath)。
+            // マニフェストは各ツールの隣へ書く。
             string toolsDir = Path.Combine(Globals.OutputDirectory, "tools");
+            var toolDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                Path.GetFullPath(toolsDir),
+                Path.GetFullPath(Path.Combine(toolsDir, "profile")),
+            };
             var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             IEnumerable<Project.Configuration> configs = solution.Configurations
@@ -45,14 +52,14 @@ namespace Zen
                 {
                     continue;
                 }
-                if (!string.Equals(Path.GetFullPath(conf.TargetPath), Path.GetFullPath(toolsDir),
-                        StringComparison.OrdinalIgnoreCase))
+                string targetDir = Path.GetFullPath(conf.TargetPath);
+                if (!toolDirs.Contains(targetDir))
                 {
-                    continue; // binaries/tools へ出るホストツールだけが対象
+                    continue; // binaries/tools(とその構成別の隣)へ出るホストツールだけが対象
                 }
 
                 string toolFileName = conf.TargetFileFullNameWithExtension;
-                string manifestPath = Path.Combine(toolsDir, toolFileName + ".stamp.json");
+                string manifestPath = Path.Combine(targetDir, toolFileName + ".stamp.json");
                 if (!written.Add(manifestPath))
                 {
                     continue;

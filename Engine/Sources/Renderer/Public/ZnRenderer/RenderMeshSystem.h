@@ -85,6 +85,10 @@ namespace zen
 			uint64_t builtFrame{ 0 };         // ビルドを記録した Device::FrameCount(scratch 解放の判定用)
 			bool built{ false };
 			bool scratchReleased{ false };    // ビルド後に scratch を返した(静的メッシュは作り直さないので保持しない)
+			bool compacted{ false };          // handle は詰め直した BLAS(以後は詰め直さない)
+			// 詰め直す前の BLAS。コピーを記録したフレーム(retireFrame)が終わってから BeginBlasUpdate が破棄する。
+			rhi::AccelStructHandle retiringSource{};
+			uint64_t retireFrame{ 0 };
 		};
 
 		/**
@@ -95,6 +99,9 @@ namespace zen
 		* あわせて、ビルドを記録したフレームが終わった BLAS の scratch を返す(Device::ReleaseAccelStructScratch)。
 		*/
 		[[nodiscard]] uint64_t BeginBlasUpdate();
+
+		/** エントリの BLAS(詰め直し前の回収待ちも含む)を破棄して空に戻す(頂点バッファの差し替えで作り直すとき)。 */
+		void ResetBlas(BlasEntry& entry);
 
 		/** BLAS スロットを取得する(無ければ空スロットを作る)。 */
 		[[nodiscard]] BlasEntry& AccessBlas(const StaticMeshRenderResource& mesh);

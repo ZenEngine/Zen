@@ -58,7 +58,7 @@ namespace zen
 		DrainRetired();
 		for (auto& [mesh, entry] : _blas)
 		{
-			if (entry.handle.IsValid()) { _device.DestroyAccelStruct(entry.handle); }
+			ResetBlas(entry);
 		}
 		_blas.clear();
 		for (auto& [key, mesh] : _meshes)
@@ -160,7 +160,7 @@ namespace zen
 				// in-flight フレームの参照は RHI の遅延破棄がフェンスで守る)。
 				if (const auto blasIt{ _blas.find(it->second.get()) }; blasIt != _blas.end())
 				{
-					if (blasIt->second.handle.IsValid()) { _device.DestroyAccelStruct(blasIt->second.handle); }
+					ResetBlas(blasIt->second);
 					_blas.erase(blasIt);
 				}
 				// GPU バッファは retire 列へ(呼び側 binder が同一呼び出し内で再バインドし、
@@ -212,9 +212,15 @@ namespace zen
 			BlasEntry& entry{ it->second };
 			if (entry.lastUsedTick + kBlasRetireTicks <= _blasTick)
 			{
-				if (entry.handle.IsValid()) { _device.DestroyAccelStruct(entry.handle); }
+				ResetBlas(entry);
 				it = _blas.erase(it);
 				continue;
+			}
+			// 詰め直す前の BLAS は、コピーを記録したフレームが終わってから破棄する(GPU 完了までは RHI が遅延する)。
+			if (entry.retiringSource.IsValid() && entry.retireFrame < _device.FrameCount())
+			{
+				_device.DestroyAccelStruct(entry.retiringSource);
+				entry.retiringSource = {};
 			}
 			// ビルドを記録したフレームが終わった(= その提出が済んだ)BLAS は scratch を返す。GPU 完了までは RHI が遅延する。
 			// 静的メッシュの BLAS は作り直さない(頂点バッファが変われば BLAS ごと作り直す)ので scratch は二度と使わない。
@@ -226,6 +232,15 @@ namespace zen
 			++it;
 		}
 		return _blasTick;
+	}
+
+	void RenderMeshSystem::ResetBlas(BlasEntry& entry)
+	{
+		if (entry.handle.IsValid()) { _device.DestroyAccelStruct(entry.handle); }
+		if (entry.retiringSource.IsValid()) { _device.DestroyAccelStruct(entry.retiringSource); }
+		const uint64_t lastUsedTick{ entry.lastUsedTick };
+		entry = BlasEntry{};
+		entry.lastUsedTick = lastUsedTick;
 	}
 
 	RenderMeshSystem::BlasEntry& RenderMeshSystem::AccessBlas(const StaticMeshRenderResource& mesh)

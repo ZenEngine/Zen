@@ -579,11 +579,19 @@ namespace ZenEditor.Core.Assets
         /// <summary>外部で作成された実パスを索引へ反映する(Watcher / テストから)。UI スレッド前提。</summary>
         public void ApplyCreated(string realFullPath)
         {
-            if (TryRealToVirtual(realFullPath, out string vpath) && !_index.IdByPath.ContainsKey(vpath))
+            if (!TryRealToVirtual(realFullPath, out string vpath))
+            {
+                return;
+            }
+            if (!_index.IdByPath.ContainsKey(vpath))
             {
                 bool isDir = Directory.Exists(realFullPath);
                 InsertNode(vpath, NameOf(vpath), isDir);
                 OnFileLoaded.Invoke(ParentOf(vpath)); // 親フォルダに 1 つ増えた。
+            }
+            else if (!Directory.Exists(realFullPath))
+            {
+                InsertNode(vpath, NameOf(vpath), isFolder: false); // 既存ノードがメタ無しなら埋める(FillMissingMeta)
             }
         }
 
@@ -607,8 +615,9 @@ namespace ZenEditor.Core.Assets
             lock (_gate)
             {
                 Index idx = _index;
-                if (idx.IdByPath.ContainsKey(virtualPath))
+                if (idx.IdByPath.TryGetValue(virtualPath, out int existing))
                 {
+                    FillMissingMeta(idx, existing, meta);
                     return;
                 }
                 string parent = ParentOf(virtualPath);
@@ -618,6 +627,24 @@ namespace ZenEditor.Core.Assets
                 }
                 AddNode(idx, virtualPath, name, parentId, isFolder, meta.Id, meta.TypeId, meta.ImportSource);
             }
+        }
+
+        /// <summary>
+        /// 既存ノードがメタ無し(ヘッダを読めなかった)なら、いま読めたメタで埋める。Watcher の作成通知は書き込みの
+        /// 途中で届きうる: 同期コンテキスト無し(headless)では通知が即座に索引へ入るので、<see cref="TryWriteAsset"/> が
+        /// 書き終えて索引へ足す時点には「メタ無しのノード」が先に居て、そのままだと TryGetAsset が永久に false になる。
+        /// </summary>
+        private static void FillMissingMeta(Index idx, int nodeId, (AssetId Id, AssetTypeId TypeId, string? ImportSource) meta)
+        {
+            Node node = idx.Nodes[nodeId];
+            if (node.IsFolder || node.AssetId.IsValid || !meta.Id.IsValid)
+            {
+                return;
+            }
+            node.AssetId = meta.Id;
+            node.TypeId = meta.TypeId;
+            node.ImportSource = meta.ImportSource;
+            idx.PathByAssetId[meta.Id] = node.Path;
         }
 
         private void RemoveSubtree(string virtualPath)

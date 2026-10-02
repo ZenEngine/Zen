@@ -63,7 +63,7 @@ namespace zen
 				Memory::Tag::Containers,
 				location);
 			char line[512]{};
-			const int lineLength{ std::snprintf(
+			const int32_t lineLength{ static_cast<int32_t>(std::snprintf(
 				line,
 				sizeof(line),
 				"[Memory][FrameTempAllocator] reserved=%zu, used=%zu, pages=%zu while handling %s: size=%zu, alignment=%zu\n",
@@ -72,7 +72,7 @@ namespace zen
 				pageCount,
 				reason,
 				size,
-				alignment) };
+				alignment)) };
 			if (lineLength > 0)
 			{
 				const size_t length{

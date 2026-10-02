@@ -13,6 +13,23 @@
 namespace zen
 {
 	/**
+	* レイトレースで読む値の所在を、パラメータブロック内のバイトオフセットへ解決したもの(MaterialProductRtSource から
+	* ResMaterial::LoadProduct が作る。Docs/Design/RayTracing.md §2.1)。値 = テクスチャ項 × 動的係数 × constantScale。
+	*/
+	struct MaterialRtSource final
+	{
+		static constexpr uint32_t kNone{ 0xFFFFFFFFu };
+
+		bool valid{ false };                // 形に合った(cook の status = 1)。false = RT はベースカラー = 灰 / マスク = 不透明
+		uint32_t textureRefOffset{ kNone }; // テクスチャ参照欄(u32。下位 24bit = SRV / 上位 8bit = 動的サンプラ)の位置。kNone = テクスチャ項無し
+		uint8_t textureChannel{ 0 };        // テクスチャの成分(マスク 0..3)
+		uint8_t uvSet{ 0 };                 // 0 = UV0 / 1 = UV1
+		uint32_t factorOffset{ kNone };     // 動的係数(float)の位置(先頭成分まで進めた値)。kNone = 動的係数無し
+		uint8_t factorComponentCount{ 0 };  // 1 = スカラ / 3 = rgb
+		float constantScale[3]{ 1.0f, 1.0f, 1.0f };
+	};
+
+	/**
 	* マテリアル資産(Resource 層・純 CPU データ)。cook 済み .znasset(MATL product)から以下を復元する:
 	*  - 生成 PS の DXIL(bulk)     … MaterialShaderCache が PSO 化する。空なら既定マテリアルで描く
 	*  - パラメータブロック(bulk)  … 生成シェーダの GeneratedMaterialParams と同レイアウトのブロブ。
@@ -264,6 +281,12 @@ namespace zen
 		[[nodiscard]] bool TwoSided() const noexcept { return _twoSided; }
 
 		/**
+		* レイトレースで読む値の所在(index = kMaterialRtSourceBaseColor / Opacity / ClipValue)。オフセットはパラメータブロック内で、
+		* ロード時に範囲を検証済み(インスタンス・Dynamic Material Instance は親と同じ表 = 同じ所在)。
+		*/
+		[[nodiscard]] const MaterialRtSource& RtSource(uint32_t index) const noexcept { return _rtSources[index]; }
+
+		/**
 		* 要素内 name(`Textures()`/`Parameters()` の StringRef)を引く。参照は `LoadProduct` が
 		* 全件検証済みなので無検査の直読み(契約: 検証はロード時 1 回・以後は view)。
 		* 手続き生成(FromParamBlock)の資産は表が空なので呼ばれない。
@@ -292,6 +315,7 @@ namespace zen
 		MaterialBlendMode _blendMode{ MaterialBlendMode::Opaque };
 		float _opacityMaskClipValue{ 0.3333f };
 		bool _twoSided{ false };
+		MaterialRtSource _rtSources[kMaterialRtSourceCount]{}; // レイトレースの所在(LoadProduct で解決。無い / 旧 cooked は全部 invalid)
 		// チャンク存在フラグ(LoadProduct で確定。バイト列の empty() と違い evict で変わらない)。
 		bool _fromProduct{ false }; // FromParamBlock(bulk 無し)は eviction 対象外
 		bool _bulkEvicted{ false };

@@ -208,7 +208,7 @@ namespace
 			scheduler.Flush();
 		}
 		const Memory::Snapshot afterChanges{ Memory::CaptureSnapshot() };
-		EXPECT_EQ(afterChanges.allocationCount, beforeChanges.allocationCount);
+		EXPECT_EQ(afterChanges.totalAllocations, beforeChanges.totalAllocations); // 累積の確保回数
 		EXPECT_EQ(observed, 199);
 
 		// 定常フレーム(変更なし): Flush は空判定のみ。
@@ -218,6 +218,6 @@ namespace
 			scheduler.Flush();
 		}
 		const Memory::Snapshot afterSteady{ Memory::CaptureSnapshot() };
-		EXPECT_EQ(afterSteady.allocationCount, beforeSteady.allocationCount);
+		EXPECT_EQ(afterSteady.totalAllocations, beforeSteady.totalAllocations); // 累積の確保回数
 	}
 }

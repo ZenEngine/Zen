@@ -8,6 +8,7 @@ using Xunit;
 using ZenEditor.App;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Diagnostics;
 using ZenEditor.Core.Services;
 
 namespace ZenEditor.Tests
@@ -622,6 +623,135 @@ namespace ZenEditor.Tests
             finally
             {
                 ProductSchemaStamp.ResetForTests(); // 後続テストへ一時 schema のスタンプを残さない
+            }
+        }
+
+        //--- 計測基盤(EditorPerfMeasurement.md §7)-------------------------------------------
+
+        /// <summary>
+        /// cook のキャッシュ置き場を差し替えると、成果物(Cooked)と派生キャッシュの記録(DerivedCache)が新しい場所に出て、
+        /// 既定の場所(IntermediateDir)には何も書かない(ベンチの --cold が既存キャッシュを壊さない根拠)。
+        /// </summary>
+        [Fact]
+        public void CookCacheDirOverride_RedirectsCookedAndDerivedCache()
+        {
+            string redirected = Path.Combine(_root, "redirected-cache");
+            EditorPaths.OverrideCookCacheDir(redirected);
+            try
+            {
+                var (resolver, _, cooker, id, _) = MakeResolver();
+                Assert.True(resolver.TryResolve(id, out string path, out _));
+                Assert.Equal(1, cooker.CookCount);
+                Assert.StartsWith(Path.GetFullPath(Path.Combine(redirected, "Cooked")), Path.GetFullPath(path),
+                    StringComparison.OrdinalIgnoreCase);
+                Assert.StartsWith(Path.GetFullPath(redirected), Path.GetFullPath(DerivedDataCache.Root),
+                    StringComparison.OrdinalIgnoreCase);
+                Assert.NotEmpty(Directory.EnumerateFiles(DerivedDataCache.Root, "*", SearchOption.AllDirectories));
+                Assert.False(Directory.Exists(Path.Combine(EditorPaths.IntermediateDir, "Cooked")));
+                Assert.False(Directory.Exists(Path.Combine(EditorPaths.IntermediateDir, "DerivedCache")));
+            }
+            finally
+            {
+                EditorPaths.OverrideCookCacheDir(null);
+            }
+            Assert.Equal(EditorPaths.IntermediateDir, EditorPaths.CookCacheDir); // null で既定へ戻る
+        }
+
+        /// <summary>
+        /// 計測点: 1 回目の解決は Cook.Resolve(result=cooked)+ Cook.Run + ソースのハッシュ量、2 回目は memory-hit。
+        /// リスナーが無ければ StartActivity は null(このコレクションは並列実行されないので他のリスナーは居ない)。
+        /// </summary>
+        [Fact]
+        public void Telemetry_RecordsResolveResultsRunAndHashedBytes()
+        {
+            Assert.Null(EditorTelemetry.Cook.StartActivity("probe-without-listener"));
+
+            var stopped = new List<System.Diagnostics.Activity>();
+            long hashedSource = 0;
+            using var listener = new System.Diagnostics.ActivityListener
+            {
+                ShouldListenTo = source => source.Name == EditorTelemetry.CookSourceName,
+                Sample = static (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                    System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+                ActivityStopped = activity => { lock (stopped) { stopped.Add(activity); } },
+            };
+            System.Diagnostics.ActivitySource.AddActivityListener(listener);
+            using var meters = new System.Diagnostics.Metrics.MeterListener
+            {
+                InstrumentPublished = (instrument, l) =>
+                {
+                    if (instrument == EditorTelemetry.HashedBytes) { l.EnableMeasurementEvents(instrument); }
+                },
+            };
+            meters.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+            {
+                foreach (KeyValuePair<string, object?> tag in tags)
+                {
+                    if (tag.Key == "purpose" && (string?)tag.Value == "src") { Interlocked.Add(ref hashedSource, value); }
+                }
+            });
+            meters.Start();
+
+            var (resolver, _, _, id, _) = MakeResolver();
+            Assert.True(resolver.TryResolve(id, out _, out _));
+            Assert.True(resolver.TryResolve(id, out _, out _));
+
+            string[] resolveResults;
+            lock (stopped)
+            {
+                resolveResults = stopped.Where(a => a.OperationName == EditorTelemetry.Spans.CookResolve)
+                    .Select(a => (string?)a.GetTagItem("result") ?? "").ToArray();
+                Assert.Equal(new[] { "cooked", "memory-hit" }, resolveResults);
+                Assert.Single(stopped, a => a.OperationName == EditorTelemetry.Spans.CookRun);
+                Assert.Contains(stopped, a => a.OperationName == EditorTelemetry.Spans.CookEnsure
+                    && (string?)a.GetTagItem("result") == "cooked");
+            }
+            Assert.True(Interlocked.Read(ref hashedSource) > 0, "source hashing was not counted");
+        }
+
+        /// <summary>
+        /// 別の要求が同じアセットを cook 中だと、後の要求はアセット単位のロックで待って合流する。その待ちが
+        /// Cook.WaitLock(kind=asset)として記録される(Codex 指摘: 出力単位のロックだけでは拾えない)。
+        /// </summary>
+        [Fact]
+        public void Telemetry_RecordsAssetLockWaitOfConcurrentResolve()
+        {
+            var waits = new List<double>();
+            using var listener = new System.Diagnostics.ActivityListener
+            {
+                ShouldListenTo = source => source.Name == EditorTelemetry.CookSourceName,
+                Sample = static (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                    System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+                ActivityStopped = activity =>
+                {
+                    if (activity.OperationName == EditorTelemetry.Spans.CookWaitLock && (string?)activity.GetTagItem("kind") == "asset")
+                    {
+                        lock (waits) { waits.Add(activity.Duration.TotalMilliseconds); }
+                    }
+                },
+            };
+            System.Diagnostics.ActivitySource.AddActivityListener(listener);
+
+            var (resolver, _, cooker, id, _) = MakeResolver();
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            cooker.OnCook = context =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10)); // 1 本目の cook を止めておく
+                return HookCooker.WriteValidTo(context, id);
+            };
+            Task<bool> first = Task.Run(() => resolver.TryResolve(id, out _, out _));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Task<bool> second = Task.Run(() => resolver.TryResolve(id, out _, out _));
+            Thread.Sleep(200); // 2 本目がロック待ちに入る時間(待ちの長さの下限を作る。合否は待ちが記録されたかで見る)
+            release.Set();
+            Assert.True(first.Result);
+            Assert.True(second.Result);
+            Assert.Equal(1, cooker.CookCount); // 2 本目は合流(再 cook しない)
+            lock (waits)
+            {
+                Assert.Contains(waits, ms => ms >= 100);
             }
         }
     }

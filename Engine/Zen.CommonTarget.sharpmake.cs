@@ -218,5 +218,28 @@ namespace Zen
 
             return new[] { defaultTarget };
         }
+
+        /// <summary>
+        /// エディタ / zen.exe がプロセス内で使う cook・import 用のホストツール(cooker DLL・変換 exe)。
+        /// **Debug と Profile の両方**を作り、エディタは既定で Profile を使う(Debug へは Preferences / ZEN_NATIVE_CONFIG で切り替え)。
+        /// 理由: Debug の STL イテレータ検査・最適化なしで、並列 cook がプロセス内のロックを取り合って実質直列になっていた
+        /// (EditorPerfMeasurement.md §8.1)。出力先は Debug = binaries/tools、Profile = binaries/tools/profile(並べて置く)。
+        /// Profile ではエンジンのモジュールが静的 Lib なので、各ホスト DLL は Core 等を内蔵した自己完結の DLL になる。
+        /// ビルド時に使うツール(HeaderTool・ShaderBuild・ShaderCompiler)は <see cref="GetWin64HostToolTargets"/>(Debug のみ)のまま。
+        /// </summary>
+        public static CommonTarget[] GetWin64CookToolTargets()
+        {
+            CommonTarget debug = GetWin64HostToolTargets()[0];
+            var profile = new CommonTarget(
+                Platform.win64,
+                DevEnv.vs2026,
+                Optimization.Profile,
+                Blob.NoBlob,
+                BuildSystem.MSBuild,
+                GraphicAPI.DirectX12,
+                MemoryAllocator.Mimalloc
+            );
+            return new[] { debug, profile };
+        }
     }
 }

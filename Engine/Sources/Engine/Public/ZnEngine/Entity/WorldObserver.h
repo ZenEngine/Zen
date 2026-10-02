@@ -6,6 +6,7 @@ namespace zen
 {
 	class Entity;
 	class EntityComponent;
+	class ScriptComponent;
 
 	/**
 	* World の構造変更(entity 破棄・component 追加/削除)の購読口。
@@ -61,5 +62,23 @@ namespace zen
 		{
 			(void)id; (void)entity;
 		}
+
+		/**
+		* 既存のスクリプトのアンカーの値(<see cref="ScriptComponent::GetFields"/>)が置き換わった(エディタの編集の再送・
+		* cooked の spawn で参照を引いた後の値)。新しいアンカーの値は OnComponentAdded の時点で既に入っている。
+		* スクリプトの値はこの 2 つの通知だけで届く = どの World でも同じ経路(Docs/Design/LevelTransition.md §2.1)。
+		*/
+		virtual void OnScriptValuesChanged(EntityHandle id, Entity& entity, ScriptComponent& anchor)
+		{
+			(void)id; (void)entity; (void)anchor;
+		}
+
+		/**
+		* スクリプトの取り付けのバッチ(入れ子可)。begin〜end の間に取り付いたスクリプトは、インスタンスの生成と値の適用まで
+		* で止め、ライフサイクル(取り付け完了・有効化)は end でまとめて呼ぶ = 初期化コードに「参照先がまだ居ない途中の状態」を
+		* 見せない。まとめて個体を作る経路(cooked の spawn / エディタのスナップショット)が <see cref="World::BeginAttachBatch"/> で括る。
+		*/
+		virtual void OnAttachBatchBegin() {}
+		virtual void OnAttachBatchEnd() {}
 	};
 }

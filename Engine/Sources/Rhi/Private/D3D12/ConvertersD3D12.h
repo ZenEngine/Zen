@@ -221,8 +221,8 @@ namespace zen::rhi::d3d12
 		}
 		if (has(PipelineAccess::AccelStructBuild))
 		{
-			// ビルドは結果へ書き、TLAS ビルドは入力 BLAS を読む(両アクセスを立てる)。
-			sync |= D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
+			// ビルドは結果へ書き、TLAS ビルドは入力 BLAS を読む(両アクセスを立てる)。加速構造のコピー(コンパクション)も同じ段に含める。
+			sync |= D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE | D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE;
 			d3d12Access |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE
 				| D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
 		}
@@ -514,5 +514,25 @@ namespace zen::rhi::d3d12
 		case PrimitiveTopology::TriangleList:
 		default:                               return D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 		}
+	}
+
+	/** BLAS のビルドフラグ(生成時の prebuild とビルド/更新の記録で同じ値を使うこと)。 */
+	[[nodiscard]] inline D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS BlasBuildFlags(bool allowUpdate, bool allowCompaction = false)
+	{
+		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags{ D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE };
+		flags |= allowUpdate ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+		flags |= allowCompaction ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+		return flags;
+	}
+
+	[[nodiscard]] inline D3D12_RAYTRACING_INSTANCE_FLAGS ToInstanceFlags(TlasInstanceFlags flags)
+	{
+		const auto has = [flags](TlasInstanceFlags flag) { return (static_cast<uint32_t>(flags) & static_cast<uint32_t>(flag)) != 0; };
+		uint32_t result{ D3D12_RAYTRACING_INSTANCE_FLAG_NONE };
+		result |= has(TlasInstanceFlags::TriangleCullDisable) ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : 0u;
+		result |= has(TlasInstanceFlags::TriangleFrontCounterClockwise) ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE : 0u;
+		result |= has(TlasInstanceFlags::ForceOpaque) ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE : 0u;
+		result |= has(TlasInstanceFlags::ForceNonOpaque) ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE : 0u;
+		return static_cast<D3D12_RAYTRACING_INSTANCE_FLAGS>(result);
 	}
 }

@@ -145,7 +145,7 @@ namespace ZenEditor.Core.Assets
             }
             try
             {
-                hash = AssetHash.OfFileHex(absolutePath);
+                hash = AssetHash.OfFileHex(absolutePath, "dep");
                 return CookDependencyObservation.Present;
             }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)

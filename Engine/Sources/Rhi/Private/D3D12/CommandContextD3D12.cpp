@@ -291,18 +291,105 @@ namespace zen::rhi
 	// レイトレース加速構造のビルド
 	//----------------------------------------------------------------------
 
-	void CommandContextD3D12::BuildBlas(AccelStructHandle handle)
+	namespace
+	{
+		/** ビルド/更新に渡すジオメトリ記述(vertexSources があれば頂点バッファのアドレスだけ差し替える)。 */
+		[[nodiscard]] std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> ResolveBlasGeometries(DeviceD3D12& device,
+			const AccelStructSlotD3D12& slot, const zen::Span<const BlasVertexSource> vertexSources)
+		{
+			std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{ slot.geometries };
+			if (!vertexSources.empty())
+			{
+				ZEN_EXPECTS_MSG(vertexSources.size() == geometries.size(), u8"vertexSources はジオメトリ数と同じ件数で渡す");
+				for (size_t i{ 0 }; i < geometries.size(); ++i)
+				{
+					geometries[i].Triangles.VertexBuffer.StartAddress =
+						device.GetGpuAddress(vertexSources[i].vertexBuffer, vertexSources[i].vertexOffsetBytes);
+				}
+			}
+			return geometries;
+		}
+	}
+
+	void CommandContextD3D12::BuildBlas(AccelStructHandle handle, const zen::Span<const BlasVertexSource> vertexSources)
 	{
 		const AccelStructSlotD3D12& slot{ _device.GetAccelStructSlot(handle) };
 		ZEN_EXPECTS(!slot.isTlas && !slot.geometries.empty());
 		ZEN_EXPECTS_MSG(slot.scratchVa != 0, u8"scratch を解放済みの BLAS は再ビルドできない(ReleaseAccelStructScratch)");
 
+		const std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{ ResolveBlasGeometries(_device, slot, vertexSources) };
+		const bool queryCompactedSize{ slot.compactionQuery != 0xFFFFFFFFu };
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-		build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-		build.Inputs.NumDescs = static_cast<UINT>(slot.geometries.size());
+		build.Inputs.Flags = d3d12::BlasBuildFlags(slot.allowUpdate, queryCompactedSize);
+		build.Inputs.NumDescs = static_cast<UINT>(geometries.size());
 		build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-		build.Inputs.pGeometryDescs = slot.geometries.data();
+		build.Inputs.pGeometryDescs = geometries.data();
+		build.DestAccelerationStructureData = slot.resultVa;
+		build.ScratchAccelerationStructureData = slot.scratchVa;
+		if (!queryCompactedSize)
+		{
+			_commandList->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+			return;
+		}
+
+		// 圧縮後サイズ: ビルドがクエリ領域(UAV)へ書き、同じ記録で readback へコピーする(Device::GetBlasCompactedSize が読む)。
+		// クエリ領域は全 BLAS で共有するので、前のコピー(読み)→ 今回のビルド(書き)も同期する。
+		const D3D12_GLOBAL_BARRIER beforeBuild
+		{
+			.SyncBefore = D3D12_BARRIER_SYNC_COPY,
+			.SyncAfter = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+			.AccessBefore = D3D12_BARRIER_ACCESS_COPY_SOURCE,
+			.AccessAfter = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+		};
+		const D3D12_BARRIER_GROUP beforeGroup{ .Type = D3D12_BARRIER_TYPE_GLOBAL, .NumBarriers = 1, .pGlobalBarriers = &beforeBuild };
+		_commandList->Barrier(1, &beforeGroup);
+
+		const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC postbuild
+		{
+			.DestBuffer = _device.GetCompactionQueryAddress(slot.compactionQuery),
+			.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE
+		};
+		_commandList->BuildRaytracingAccelerationStructure(&build, 1, &postbuild);
+
+		const D3D12_GLOBAL_BARRIER afterBuild
+		{
+			.SyncBefore = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+			.SyncAfter = D3D12_BARRIER_SYNC_COPY,
+			.AccessBefore = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+			.AccessAfter = D3D12_BARRIER_ACCESS_COPY_SOURCE
+		};
+		const D3D12_BARRIER_GROUP afterGroup{ .Type = D3D12_BARRIER_TYPE_GLOBAL, .NumBarriers = 1, .pGlobalBarriers = &afterBuild };
+		_commandList->Barrier(1, &afterGroup);
+		const uint64_t offset{ static_cast<uint64_t>(slot.compactionQuery) * sizeof(uint64_t) };
+		_commandList->CopyBufferRegion(_device.GetCompactionReadbackBuffer(), offset, _device.GetCompactionQueryBuffer(), offset, sizeof(uint64_t));
+	}
+
+	void CommandContextD3D12::CopyBlasCompacted(AccelStructHandle dst, AccelStructHandle source)
+	{
+		const AccelStructSlotD3D12& dstSlot{ _device.GetAccelStructSlot(dst) };
+		const AccelStructSlotD3D12& sourceSlot{ _device.GetAccelStructSlot(source) };
+		ZEN_EXPECTS(!dstSlot.isTlas && !sourceSlot.isTlas);
+		ZEN_EXPECTS_MSG(sourceSlot.compactionQuery != 0xFFFFFFFFu, u8"CopyBlasCompacted の source は allowCompaction の BLAS");
+		_commandList->CopyRaytracingAccelerationStructure(dstSlot.resultVa, sourceSlot.resultVa,
+			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+	}
+
+	void CommandContextD3D12::UpdateBlas(AccelStructHandle handle, const zen::Span<const BlasVertexSource> vertexSources)
+	{
+		const AccelStructSlotD3D12& slot{ _device.GetAccelStructSlot(handle) };
+		ZEN_EXPECTS(!slot.isTlas && !slot.geometries.empty());
+		ZEN_EXPECTS_MSG(slot.allowUpdate, u8"UpdateBlas は BlasDesc::allowUpdate で作った BLAS のみ");
+		ZEN_EXPECTS_MSG(slot.scratchVa != 0, u8"scratch を解放済みの BLAS は更新できない(ReleaseAccelStructScratch)");
+
+		const std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{ ResolveBlasGeometries(_device, slot, vertexSources) };
+		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+		build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+		build.Inputs.Flags = d3d12::BlasBuildFlags(true) | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+		build.Inputs.NumDescs = static_cast<UINT>(geometries.size());
+		build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+		build.Inputs.pGeometryDescs = geometries.data();
+		build.SourceAccelerationStructureData = slot.resultVa; // その場で更新(source = dest)
 		build.DestAccelerationStructureData = slot.resultVa;
 		build.ScratchAccelerationStructureData = slot.scratchVa;
 		_commandList->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
@@ -328,7 +415,10 @@ namespace zen::rhi
 			d.InstanceID = instance.instanceId & 0xFFFFFFu;
 			d.InstanceMask = instance.mask;
 			d.InstanceContributionToHitGroupIndex = 0; // インライン RayQuery のみ=シェーダテーブル不使用
-			d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
+			ZEN_EXPECTS_MSG(!((instance.flags & TlasInstanceFlags::ForceOpaque) != TlasInstanceFlags::None
+				&& (instance.flags & TlasInstanceFlags::ForceNonOpaque) != TlasInstanceFlags::None),
+				u8"ForceOpaque と ForceNonOpaque は同時に指定できない");
+			d.Flags = d3d12::ToInstanceFlags(instance.flags);
 			d.AccelerationStructure = _device.GetAccelStructSlot(instance.blas).resultVa;
 			descs[i] = d;
 		}

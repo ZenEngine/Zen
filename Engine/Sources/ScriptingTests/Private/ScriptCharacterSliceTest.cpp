@@ -43,6 +43,7 @@ namespace zen::test
 		const std::filesystem::path gameDll{ SandboxGameDll() };
 		if (!std::filesystem::exists(gameDll))
 		{
+			// サンプル(Samples/Sandbox)はリポジトリに含まれない(.gitignore)= 環境の事実なので SKIP。
 			GTEST_SKIP() << "Game.dll がありません(dotnet build Samples/Sandbox/Scripts/Sandbox.Game.csproj)。";
 		}
 
@@ -53,7 +54,7 @@ namespace zen::test
 		desc.gameAssemblyPath = gameDll.u8string();
 		if (!host.Initialize(desc))
 		{
-			GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
 		ASSERT_GT(host.GetAssemblyGeneration(), 0); // Game.dll が実際にロードされた
 

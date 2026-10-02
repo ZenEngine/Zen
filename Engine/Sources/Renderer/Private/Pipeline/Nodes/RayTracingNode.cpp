@@ -69,7 +69,8 @@ namespace zen
 		if (_device.SupportsRayTracing())
 		{
 			GiProbeVolume& probeVolume{ scene->GetGiProbeVolume() };
-			scene->GetRayTracingScene().Update(graph, scene->GetMeshFeature());
+			// スキンメッシュの BLAS refit はスキニング(CollectNode::PrepareScene が先に積む)より後に記録される。
+			scene->GetRayTracingScene().Update(graph, scene->GetMeshFeature(), &scene->GetSkinningFeature());
 
 			if (probeVolume.PollClearRequest())
 			{
@@ -145,8 +146,8 @@ namespace zen
 				// 現在のアンビエント(空 or 前回ボリューム)を渡す=繰り返しベイクで多バウンスへ収束。
 				const uint32_t skyCubeSrv{ skyLightReady ? skyLight->SourceCubemapSrv() : rhi::InvalidBindlessIndex };
 				const uint32_t fallbackShSrv{ skyOnlyShSrv };
-				probeVolume.AddVolumePass(graph, scene->GetRayTracingScene(), skyCubeSrv, fallbackShSrv,
-					sunDirection, sunIlluminance);
+				probeVolume.AddVolumePass(graph, scene->GetRayTracingScene(), scene->GetMaterialSystem().GraphRef(graph),
+					skyCubeSrv, fallbackShSrv, sunDirection, sunIlluminance);
 			}
 		}
 	}

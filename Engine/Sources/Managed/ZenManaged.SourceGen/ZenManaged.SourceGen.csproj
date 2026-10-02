@@ -13,7 +13,11 @@
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <!-- RS2008(リリース追跡ファイル)は社内 generator では運用しない。RS1032(英語の文の形の規則)は日本語の文面に合わない -->
     <NoWarn>$(NoWarn);RS2008;RS1032</NoWarn>
-    <OutDir>$(MSBuildThisFileDirectory)..\..\..\binaries\managed\analyzers\</OutDir>
+    <!-- 出力の根(既定 = <Engine>/binaries/managed = ランタイムが読む場所)。ScriptingTests はビルド前に別の場所へ作る
+         (/p:ZenManagedOutputRoot=...。ランタイムが読み込み中でもロックに当たらない。ScriptingTests.sharpmake.cs)。 -->
+    <ZenManagedOutputRoot Condition="'$(ZenManagedOutputRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\binaries\managed</ZenManagedOutputRoot>
+    <ZenManagedOutputRoot>$([MSBuild]::EnsureTrailingSlash('$(ZenManagedOutputRoot)'))</ZenManagedOutputRoot>
+    <OutDir>$(ZenManagedOutputRoot)analyzers\</OutDir>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 

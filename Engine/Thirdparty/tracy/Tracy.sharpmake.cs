@@ -46,8 +46,8 @@ namespace Zen
                 conf.Defines.Add("TRACY_DBGHELP_LOCK=ZenDbgHelp");
             }
 
-            // TRACY_ENABLE は Debug構成で全体に定義される(CommonProject.ConfigureDebug)。
-            // → Debugではクライアント実体が有効、Release/Retailでは空に潰れる。
+            // TRACY_ENABLE は Debug / Profile 構成で全体に定義される(CommonProject.ConfigureProfiler)。
+            // → Debug / Profile ではクライアント実体が有効、Retail / Asan では空に潰れる。
 
             // Debug(=モジュラーDLL)では Tracy クライアント実体を Core.dll に同居・export する(状態は単一)。
             // TRACY_EXPORTS でこの .lib のオブジェクトの tracy API に dllexport を付け、Core.dll がリンクすると

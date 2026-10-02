@@ -355,6 +355,20 @@ payload は従来同様「そこで打ち切り=参照なし扱い」(`InvalidDa
 残る別実装は C++ `FieldTaggedReader`(言語境界・読み専用)のみで、これは意図的
 (C#↔C++ の一致は両言語ゴールデンテストが担保)。
 
+### 追記(2026-10-02): ZTFS の読み書きを Span / IBufferWriter へ(バイト列は不変)
+
+`ZtfsWireFormat` の入出力を `BinaryReader`/`BinaryWriter`+`MemoryStream` から
+`ZtfsReader`(`ReadOnlySpan<byte>` を前へ進む ref struct)/ `ZtfsWriter`(`IBufferWriter<byte>`・ArrayPool)へ置換。
+- 書き: 値ごとの一時 `MemoryStream`+`ToArray` を廃止。`BeginField`/`BeginArrayItem` が長さ 1 バイトを仮置きし、
+  値を writer へ直接書いて `EndField`/`EndArrayItem` で確定(長さ ≥128 のときだけ値をずらす。varint は常に最短形 = 決定的)。
+  書けない値は `CancelField`/`CancelArrayItem` で巻き戻す(StructValue の省略・配列の Null スロット)。
+- 読み: 入力全体の `ToArray` と値ごとの `byte[]` を廃止。`ReadField`/`ReadArrayItem` は入力の区間(span)を返し、
+  入れ子はその区間に新しい reader を張る。旧 `ReadFieldStrict` は `ReadField` に改名。
+- 途中切れ・長すぎる varint も `InvalidDataException` に統一(旧: `EndOfStreamException`/`FormatException` が漏れていた)。
+- 対象 = `FieldTaggedSerializer`/`StructValueTaggedCodec`/`AssetReferenceScanner`/`AssetReferenceRewriter`。
+  バイト列は旧実装と同一(既存ゴールデン+`ZtfsWireTests` が `BinaryWriter` で組んだ期待値と突き合わせる)。
+- 残り: reflection の値アクセス(`PropertyInfo.GetValue/SetValue` の boxing)とフィールド名の string 化は未着手。
+
 ### 追記(2026-07-31): 数学型を first-class ワイヤ型へ昇格
 
 ZTFS v2 に追加タグ: `Float2=11`(Vector2)/ `Float3=12`(Vector3)/ `Float4=13`

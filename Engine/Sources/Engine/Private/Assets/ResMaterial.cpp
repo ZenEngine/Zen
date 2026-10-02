@@ -2,7 +2,9 @@
 #include <ZnEngine/Engine.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <utility>
 
@@ -17,7 +19,7 @@ namespace zen
 		{
 			return instance; // 親未ロード(呼び側が Ready を確かめる契約)。空の動的インスタンス = 既定材質で描かれる
 		}
-		// 親が動的インスタンスなら、その親(cook 済み)を根にする(UE も MID の親に MID を許すが表は同じ)。
+		// 親が動的インスタンスなら、その親(cook 済み)を根にする(動的インスタンスを親にしても表 = 根の表は同じ)。
 		const ResMaterial* root{ source->IsDynamicInstance() ? source->DynamicParent() : source };
 		instance._dynamicParent = source->IsDynamicInstance() ? source->_dynamicParent : ResourcePin{ parent };
 		instance._paramBlock = source->_paramBlock;             // 値は元(親 or 元インスタンス)の現在値から
@@ -33,6 +35,7 @@ namespace zen
 		instance._blendMode = root->_blendMode;
 		instance._opacityMaskClipValue = root->_opacityMaskClipValue;
 		instance._twoSided = root->_twoSided;
+		std::copy(std::begin(root->_rtSources), std::end(root->_rtSources), std::begin(instance._rtSources)); // 同じ表 = 同じ所在
 		instance._hasPixelShader = root->_hasPixelShader;
 		instance._hasResolveShader = root->_hasResolveShader;
 		instance._hasShadowShader = root->_hasShadowShader;
@@ -85,7 +88,7 @@ namespace zen
 		{
 			return false;
 		}
-		std::memcpy(_paramBlock.data() + parameter->offsetInBlock, &value, sizeof(float)); // 先頭成分(UE のスカラも x)
+		std::memcpy(_paramBlock.data() + parameter->offsetInBlock, &value, sizeof(float)); // スカラは先頭成分(x)へ書く
 		++_dynamicGeneration;
 		return true;
 	}
@@ -97,7 +100,7 @@ namespace zen
 		{
 			return false;
 		}
-		// 使用成分だけ書く(Float1 の表へ色を書けば r だけ = UE と同じ寛容さ)。
+		// 使用成分だけ書く(Float1 の表へ色を書けば r だけ。成分数の違いはエラーにしない)。
 		std::memcpy(_paramBlock.data() + parameter->offsetInBlock, rgba, parameter->componentCount * sizeof(float));
 		++_dynamicGeneration;
 		return true;
@@ -198,7 +201,7 @@ namespace zen
 				std::memcpy(_paramBlock.data() + at, &v, sizeof(float));
 			}
 		}
-		// テクスチャは補間できないので近い側を取る(UE も同じ扱い)。
+		// テクスチャは補間できないので近い側を取る。
 		const std::vector<Guid>& source{ t < 0.5f ? a._textureOverrides : b._textureOverrides };
 		if (source.size() == _textureOverrides.size())
 		{
@@ -246,7 +249,8 @@ namespace zen
 		const std::optional<Span<const MaterialProductTexture>> textures{ view->TryResolve(product.textures) };
 		const std::optional<Span<const MaterialProductParameter>> parameters{ view->TryResolve(product.parameters) };
 		const std::optional<Span<const MaterialProductCollectionRef>> collections{ view->TryResolve(product.collections) };
-		if (!sourceHash || !textures || !parameters || !collections)
+		const std::optional<Span<const MaterialProductRtSource>> rtSources{ view->TryResolve(product.rtSources) };
+		if (!sourceHash || !textures || !parameters || !collections || !rtSources)
 		{
 			return false; // 破損参照は fail-loud(空として続行しない)
 		}
@@ -363,8 +367,76 @@ namespace zen
 			}
 		}
 
+		// レイトレースの所在をブロック内オフセットへ解決する(Docs/Design/RayTracing.md §2.1)。表は cook が kMaterialRtSourceCount 件書く。
+		// 範囲外・未知のパラメータは破損として fail-loud(以後 RT 経路は無検査でブロックを読める)。
+		MaterialRtSource resolvedRtSources[kMaterialRtSourceCount]{};
+		if (!rtSources->empty())
+		{
+			if (rtSources->size() != kMaterialRtSourceCount)
+			{
+				return false;
+			}
+			for (uint32_t i{ 0 }; i < kMaterialRtSourceCount; ++i)
+			{
+				const MaterialProductRtSource& source{ (*rtSources)[i] };
+				MaterialRtSource& resolved{ resolvedRtSources[i] };
+				if (source.status > 1 || source.textureChannel > 3 || source.uvSet > 1
+					|| (source.factorComponentCount != 0 && source.factorComponentCount != 1 && source.factorComponentCount != 3))
+				{
+					return false;
+				}
+				if (source.status == 0)
+				{
+					continue;
+				}
+				// 所在ごとの形: ベースカラー = 係数 0/1/3 成分、マスク = 係数 0/1 成分、しきい値 = テクスチャ無し・スカラ係数 1 成分が必須
+				// (しきい値は RT が無条件に読むので、参照の無い「受けた」しきい値はブロック外を読む破損)。
+				const bool shapeValid{ i == kMaterialRtSourceBaseColor
+					|| (i == kMaterialRtSourceOpacity && source.factorComponentCount <= 1)
+					|| (i == kMaterialRtSourceClipValue && source.textureIndex == 0xFF && source.factorComponentCount == 1) };
+				if (!shapeValid)
+				{
+					return false;
+				}
+				if (source.textureIndex != 0xFF)
+				{
+					if (source.textureIndex >= textures->size())
+					{
+						return false;
+					}
+					resolved.textureRefOffset = (*textures)[source.textureIndex].offsetInBlock;
+				}
+				if (source.factorComponentCount != 0)
+				{
+					const MaterialProductParameter* factor{ nullptr };
+					for (const MaterialProductParameter& parameter : *parameters)
+					{
+						if (parameter.parameterId == source.factorParameterId)
+						{
+							factor = &parameter;
+							break;
+						}
+					}
+					if (factor == nullptr
+						|| static_cast<uint32_t>(source.factorComponent) + source.factorComponentCount > static_cast<uint32_t>(factor->componentCount))
+					{
+						return false;
+					}
+					resolved.factorOffset = factor->offsetInBlock + source.factorComponent * static_cast<uint32_t>(sizeof(float));
+				}
+				resolved.textureChannel = source.textureChannel;
+				resolved.uvSet = source.uvSet;
+				resolved.factorComponentCount = source.factorComponentCount;
+				resolved.constantScale[0] = source.constantScale.GetX();
+				resolved.constantScale[1] = source.constantScale.GetY();
+				resolved.constantScale[2] = source.constantScale.GetZ();
+				resolved.valid = true;
+			}
+		}
+
 		// blob を保持してから view を張る(以後 _textures/_parameters/_sourceHash は自分の blob 内を指す)。
 		AdoptProduct(std::move(ctx.payload));
+		std::copy(std::begin(resolvedRtSources), std::end(resolvedRtSources), std::begin(_rtSources));
 		_textures = *textures;
 		_parameters = *parameters;
 		_collections = *collections;

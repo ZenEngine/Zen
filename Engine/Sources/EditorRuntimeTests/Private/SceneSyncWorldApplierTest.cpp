@@ -99,15 +99,30 @@ namespace
 		explicit RecordingSink(World& world) : ScriptComponentSink{ world } {}
 
 		[[nodiscard]] bool IsScriptType(StringView typeName) const override { return typeName == StringView{ u8"Game.Probe" }; }
-		void OnScriptAttached(EntityHandle, StringView, Span<const std::byte> fields, ComponentHandle anchor) override
+		// 組み立て経路は直接 attach を使わない(値はアンカーが運び、World の通知で届く)。
+		void OnScriptAttached(EntityHandle, StringView, Span<const std::byte>, ComponentHandle) override { ++directAttached; }
+		void OnScriptDetached(EntityHandle, StringView, ComponentHandle) override {}
+
+		// managed へ届く通知(ScriptHost の DeliverScript / バッチと同じ受け口)。
+		void OnComponentAdded(EntityHandle, Entity&, EntityComponent& component) override
 		{
-			attachedAnchors.push_back(anchor);
-			lastFieldsSize = fields.size();
+			if (const ScriptComponent* anchor{ Cast<ScriptComponent>(&component) })
+			{
+				Record(*anchor);
+			}
+		}
+		void OnScriptValuesChanged(EntityHandle, Entity&, ScriptComponent& anchor) override { Record(anchor); }
+		void OnAttachBatchBegin() override { ++batchDepth; ++batchBegins; }
+		void OnAttachBatchEnd() override { --batchDepth; ++batchEnds; }
+
+		void Record(const ScriptComponent& anchor)
+		{
+			attachedAnchors.push_back(anchor.GetComponentHandle());
+			lastFieldsSize = anchor.GetFields().size();
 			attachedInsideBatch = attachedInsideBatch || batchDepth > 0;
 		}
-		void OnScriptDetached(EntityHandle, StringView, ComponentHandle) override {}
-		void BeginAttachBatch() override { ++batchDepth; ++batchBegins; }
-		void EndAttachBatch() override { --batchDepth; ++batchEnds; }
+
+		int directAttached{ 0 };
 
 		std::vector<ComponentHandle> attachedAnchors{};
 		size_t lastFieldsSize{ 0 };
@@ -131,12 +146,18 @@ namespace
 				sink = new RecordingSink{ world };
 				world.Subsystems().RegisterInstance<ScriptComponentSink>(std::unique_ptr<ScriptComponentSink>{ sink });
 				EXPECT_TRUE(world.Subsystems().Initialize());
+				world.AddObserver(*sink); // 実物(ScriptHost の sink)と同じく World を購読する
 			}
 			applier = std::make_unique<SceneSyncWorldApplier>(world, resources, nullptr);
 		}
 		~Fixture()
 		{
 			applier.reset();
+			if (sink != nullptr)
+			{
+				EXPECT_EQ(sink->directAttached, 0); // 組み立て経路は直接 attach を使わない
+				world.RemoveObserver(*sink);
+			}
 			world.Subsystems().Deinitialize();
 		}
 

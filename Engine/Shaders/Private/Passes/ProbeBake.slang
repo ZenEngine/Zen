@@ -22,6 +22,7 @@
 //              距離は clampMax = spacing×2 で正規化。Chebyshev 可視性テスト用)
 import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Scene.RayTracing; // トレース(候補ループ + マスクのアルファテスト)とレイからのテクスチャ読み(正典)
 import ZnShaders.Core.Normal; // OctEncode(深度モーメントの方向→テクセル)
 import ZnShaders.Core.Math;   // PI(正典)
 import ZnShaders.Core.Sh;     // ShBasis(SH9 基底の正典=読み書き同一順の要)
@@ -58,6 +59,9 @@ struct ProbeBakeConstants
     uint gridCountY;
     uint gridCountZ;
     uint indexGridOffset;     // 格子先頭バイトオフセット(トランジェント内)
+
+    uint materialParamsIndex; // 共有マテリアルパラメータバッファ(raw SRV。ヒットのベースカラー・マスクの所在の読み先)。無効 = 灰・不透明
+    uint3 pad0;
 };
 ConstantBuffer<ProbeBakeConstants> gProbeBake : register(b2);
 
@@ -77,31 +81,37 @@ float3 FibonacciSphere(uint i, uint count)
     return float3(r * cos(phi), r * sin(phi), z);
 }
 
+RtShadeTable BakeShadeTable()
+{
+    RtShadeTable table;
+    table.srvIndex = gProbeBake.shadeTableIndex;
+    table.offsetBytes = gProbeBake.shadeTableOffset;
+    table.materialParamsSrv = gProbeBake.materialParamsIndex;
+    return table;
+}
+
 // ヒット点の放射輝度(1 バウンス近似)。worldToObject は法線変換用(row-vector 積 = 逆転置。
 // 非一様スケールでも正しい)。
 float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint primitiveIndex,
     float2 barycentrics, float3 rayOrigin, float3 rayDir, float hitT, float3x3 worldToObject)
 {
-    // シェーディングテーブル(32B/エントリ。C++ RayTracingScene::ShadeEntry と一致)。
-    DescriptorHandle<ByteAddressBuffer> tableHandle = (DescriptorHandle<ByteAddressBuffer>)gProbeBake.shadeTableIndex;
-    ByteAddressBuffer table = tableHandle;
-    const uint entryOffset = gProbeBake.shadeTableOffset + entryIndex * 32;
-    const uint4 a = table.Load4(entryOffset);      // vertexSrv, vertexOffset, indexSrv, indexOffset
-    const uint2 b = table.Load2(entryOffset + 16); // indexIs16bit, albedoSrv
+    // シェーディングテーブル(64B/エントリ。正典 = ZnShaders.Scene.RayTracing)。
+    const RtShadeTable shadeTable = BakeShadeTable();
+    const RtShadeEntry entry = LoadRtShadeEntry(shadeTable, entryIndex);
 
     // ヒットごとのシェードテーブル値 = レーン間で一様でない(nonuniform 必須)。
-    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)a.x;
+    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)entry.vertexBufferSrv;
     ByteAddressBuffer vertices = nonuniform(vbHandle);
-    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)a.z;
+    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)entry.indexBufferSrv;
     ByteAddressBuffer indices = nonuniform(ibHandle);
 
     // 三角形の 3 頂点(量子化 16B ストライド。デコードは Scene.MeshVertex)。
-    const uint i0 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
-    const uint i1 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
-    const uint i2 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
-    const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
-    const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);
-    const MeshVertex v2 = LoadMeshVertex(vertices, a.y + i2 * kMeshVertexStrideBytes);
+    const uint i0 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 0);
+    const uint i1 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 1);
+    const uint i2 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 2);
+    const MeshVertex v0 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i0 * kMeshVertexStrideBytes);
+    const MeshVertex v1 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i1 * kMeshVertexStrideBytes);
+    const MeshVertex v2 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i2 * kMeshVertexStrideBytes);
     const float3 p0 = v0.position;
     const float3 p1 = v1.position;
     const float3 p2 = v2.position;
@@ -125,14 +135,8 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
         n = -n;
     }
 
-    // アルベド(テクスチャ近似。無効は中間グレー)。粗い MIP でエイリアスとコストを抑える。
-    float3 albedo = float3(0.5, 0.5, 0.5);
-    if (b.y != 0xFFFFFFFF)
-    {
-        DescriptorHandle<Texture2D<float4>> albedoHandle = (DescriptorHandle<Texture2D<float4>>)b.y;
-        Texture2D<float4> albedoTex = nonuniform(albedoHandle);
-        albedo = albedoTex.SampleLevel(gBakeLinearWrap, uv, 4.0).rgb;
-    }
+    // アルベド(所在から読む。無ければ中間グレー)。粗い MIP でエイリアスとコストを抑える。
+    const float3 albedo = RtEvaluateBaseColor(shadeTable, entry, primitiveIndex, barycentrics, uv, gBakeLinearWrap, 4.0);
 
     const float3 hitPos = rayOrigin + rayDir * hitT;
 
@@ -150,10 +154,7 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
             shadowRay.Direction = sunDir;
             shadowRay.TMin = 0.0;
             shadowRay.TMax = gProbeBake.maxRayDistance;
-            RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> shadowQuery;
-            shadowQuery.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, shadowRay);
-            shadowQuery.Proceed();
-            if (shadowQuery.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            if (!RtTraceOcclusion(tlas, shadowRay, 0xFF, BakeShadeTable(), gBakeLinearWrap))
             {
                 direct = gProbeBake.sunIlluminance * (nDotL / PI);
             }
@@ -207,14 +208,10 @@ float3 VirtualOffsetPosition(RaytracingAccelerationStructure tlas, float3 positi
         ray.Direction = kOffsetDirs[i];
         ray.TMin = 0.0;
         ray.TMax = searchDistance;
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
-        query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-        query.Proceed();
-        if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
-            && !query.CommittedTriangleFrontFace()
-            && query.CommittedRayT() < bestT)
+        const RtHit hit = RtTraceClosest(tlas, ray, 0xFF, BakeShadeTable(), gBakeLinearWrap);
+        if (hit.hit && !hit.frontFace && hit.t < bestT)
         {
-            bestT = query.CommittedRayT();
+            bestT = hit.t;
             bestDir = kOffsetDirs[i];
         }
     }
@@ -296,14 +293,12 @@ void BakeProbe(float3 gridPosition, float probeSpacing, uint threadIndex, uint o
         ray.TMin = 0.0;
         ray.TMax = gProbeBake.maxRayDistance;
 
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
-        query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-        query.Proceed();
+        const RtHit hit = RtTraceClosest(tlas, ray, 0xFF, BakeShadeTable(), gBakeLinearWrap);
 
         float3 radiance;
-        if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        if (hit.hit)
         {
-            if (!query.CommittedTriangleFrontFace())
+            if (!hit.frontFace)
             {
                 // 裏面ヒット = 壁の中を見ている。放射輝度 0 + validity 減点。
                 ++backfaceHits;
@@ -311,10 +306,10 @@ void BakeProbe(float3 gridPosition, float probeSpacing, uint threadIndex, uint o
             }
             else
             {
-                const uint entryIndex = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-                const float3x3 worldToObject = (float3x3)query.CommittedWorldToObject3x4();
-                radiance = ShadeHit(tlas, entryIndex, query.CommittedPrimitiveIndex(),
-                    query.CommittedTriangleBarycentrics(), ray.Origin, dir, query.CommittedRayT(), worldToObject);
+                const uint entryIndex = hit.instanceId + hit.geometryIndex;
+                const float3x3 worldToObject = (float3x3)hit.worldToObject;
+                radiance = ShadeHit(tlas, entryIndex, hit.primitiveIndex,
+                    hit.barycentrics, ray.Origin, dir, hit.t, worldToObject);
             }
         }
         else if (gProbeBake.skyCubeIndex != 0xFFFFFFFF)
@@ -341,10 +336,9 @@ void BakeProbe(float3 gridPosition, float probeSpacing, uint threadIndex, uint o
         // 深度モーメント集計(Chebyshev 可視性用)。ミスは clampMax(=正規化 1.0)。16.16 固定小数。
         // 裏面ヒットは距離を 0.2 倍で記録(DDGI 標準)。壁の中方向の平均距離を意図的に引き下げ、
         // その面の向こう側を Chebyshev が強く遮蔽するようにする(等距離記録だと薄壁でリーク)。
-        const bool momentBackface = (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-            && !query.CommittedTriangleFrontFace();
-        const float hitDistance = (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-            ? query.CommittedRayT() * (momentBackface ? 0.2 : 1.0) : depthClampMax;
+        const bool momentBackface = hit.hit && !hit.frontFace;
+        const float hitDistance = hit.hit
+            ? hit.t * (momentBackface ? 0.2 : 1.0) : depthClampMax;
         const float distNorm = saturate(hitDistance / depthClampMax);
         const uint depthTexel = DepthTexelIndex(dir);
         InterlockedAdd(gsDepthSum[depthTexel], uint(distNorm * 65536.0));

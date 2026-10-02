@@ -1,6 +1,6 @@
 # ゲーム検証ループ(reset → inject → step → state → compare)
 
-作成: 2026-09-27。状態: **設計(未着手)**。実装の段階は §11、進捗は §12。
+作成: 2026-09-27。状態: **段階 1〜3 は実装あり・段階 4 以降は未着手**(§12)。§9.4 = テスト基盤としての拡張(2026-10-02 設計・未実装。入口と結果の一本化は `TestHub.md`)。
 関連: `InkTurfShooter.md` §7・§9.2(P0 の ID はそちらが正典。本書は P0 の**契約**を定める)・`Operations.md`(入口)・
 `PlayPause.md`(Pause/Step の境界)・`GameTime.md`(時計)・`GameFramework.md` §4(起動の契約・門)・`Input.md`・
 `ScriptData.md`・`Collision.md`・`RuntimeTargets.md`。
@@ -377,6 +377,143 @@ public static async ZnTask Run(PlayTestContext ctx)
 
 2 回目の実行が手元にあるとき(replay・再実行)に限り差分を出せる。無いときは `firstDivergentTick` とハッシュだけ。
 
+### 9.4 テスト基盤としての拡張(設計・未実装。2026-10-02 改訂)
+
+`[PlayTest]` を、**ゲームプレイの検証**について AI が書く・回す・直すを自分で回せるテストにする。
+参考にしたのは xUnit(書き方)と UE の Functional Test(ゲーム内で動く作り)。後者は筆者の知識による概要で、UE の文書やコードは確かめていない。
+
+**範囲**: 画像の撮影・比較は PlayTest に入れない。描画の検証は GoogleTest(機能単体)と RenderCheck(実レベルの撮影)が受け持ち、
+入口・結果の形・比較・基準の承認は `TestHub.md` で一本化する。理由は §9.4.1。
+
+#### 9.4.1 PlayTest に入れないもの(2026-10-02 のレビューで判明)
+
+ランタイム内の C# の流れの中で、ロードや撮影を待つと次が起きる。RenderCheck(撮影ごとに Zen-Entry を起動)は構造で避けている。
+
+| 問題 | 根拠 |
+|---|---|
+| テストの中でレベルを読み直すと、実行中のテスト自身が取り消される | `game.reset` は実行中のプレイテストを取り消す(`GameControlOperations.cpp` の reset 処理)。Play 停止は全 ZnTask を取り消す(`ScriptHost.cs`) |
+| 撮影を待つ間の時計が決まらない | 実効 Pause 中のフレームでは C# の ZnTask を進めない(`ScriptHost.cs` の非進行フレーム)。tick を進めて待てば、I/O の速さで撮影時の状態が変わる |
+| 撮影の取り消し後に、次のテストが前の画像を受け取りうる | 同じ viewport に未回収の撮影があると新しい要求を無視する(`UiRenderer::RequestViewportCapture`) |
+
+したがって PlayTest は **`game.reset` を呼ばない・撮らない**。最初のレベルは実行の前に決める(§9.4.3)。Play 中にレベルを替えるときは、
+ゲームと同じレベル遷移(`LevelTransition.md`。未実装)を通り、プレイテストはセッションの層にいるので遷移をまたいで生き残る(`LevelTransition.md` §10)。絵で確かめたいゲームプレイは
+「終了後の同期点で撮る」宣言(§9.4.7、後回し)に限る。
+
+#### 9.4.2 方針
+
+- **テストは C# のコードに書く。** レベルの物は安定キー(`RequireEntity("L:17")`)で参照する。
+- **ゲームと同じ経路で動く**(§0)。
+- **結果の形を先に決める**(§9.4.5)。形は `TestHub.md` の共通形式に従う。
+- **止まらないテストを作れない**: tick の上限(協調的な打ち切り)と、実時間の監視(外からの打ち切り)の 2 段(§9.4.6)。
+- **基準値の更新は人が承認する**(§9.2 のまま。`playtest.run` は基準値を書かない)。
+
+#### 9.4.3 書き方
+
+```csharp
+[PlayTest("move.accel90", Level = "/Game/Levels/Calibration", Tags = ["move"], TimeoutTicks = 600)]
+[Case("walk", 1.0f)]
+[Case("halfStick", 0.5f)]
+public static async ZnTask Accel(PlayTestContext t, float stick)
+{
+    Entity player = t.RequireEntity("L:17");
+    t.Inject(player: 0, "Move", new Vector2(0, stick), holdTicks: 300);
+    long tick = await t.StepUntil(() => t.Speed(player) >= t.Target(player), maxTicks: 300);
+    t.Expect.True("reached", tick >= 0);
+    t.Expect.Near("ticksTo90pct", actual: tick, expected: t.Baseline("ticksTo90pct"), tolerance: 2);
+}
+```
+
+| API | 中身 |
+|---|---|
+| `[PlayTest(name, Level, Tags, TimeoutTicks, Skip, Requires)]` | `Level` は**実行の前**にランナーが読み、門が開いてから `game.reset` → シナリオ開始(§9.1 の開始手順は変えない)。シナリオ中にレベルは変えない。`Requires` を満たさないときの扱い(`error` か、明示して許したときだけ `skipped`)は `TestHub.md` §3 の共通規則に従う(PlayTest 側で独自に SKIP を決めない) |
+| `[Case(label, args...)]` | 引数つき。ケース名は `name[label]`。引数の型がメソッドと合わなければ**一覧の時点で**エラー |
+| `t.Expect.Equal / Near / True(check, ...)` | 不合格を積んで続行。失敗は check 名・期待値・実際の値・場所(`CallerFilePath` / `CallerLineNumber`)・tick を持つ |
+| `t.Require.*` | 不合格で打ち切る(例外で抜け、`failed` として記録。`error` にはしない) |
+| `t.RequireEntity` / `t.Fail` / `t.Measure` | 既存のまま残す(既存のシナリオを壊さない)。分類は §9.4.5 |
+
+#### 9.4.4 開始・終了・後始末の順序
+
+§9.1 の開始と終了の契約(Pause 中の tick で開始・同じフレームで Resume を予約・終了後の実効 Pause の同期点でハッシュ)を変えずに、
+後始末を**ハッシュの後**に置く。
+
+1. ランナーがレベルを用意する(必要ならロードして門が開くのを待つ)→ `game.reset`(シード・セッションを決める)
+2. Pause 中の tick でシナリオ開始 → Resume(§9.1)
+3. シナリオ終了(完了 / 打ち切り / 例外 / 取り消し)→ Pause を予約
+4. **実効 Pause の同期点**で: 終了 tick・`game.hash`・結果の確定
+5. 後始末: 注入表を空にする・テストが上書きした CVar を戻す・カメラの指定を戻す・Pause の状態を開始前に戻す
+6. 排他を外す(次の `playtest.run` を受け付ける)
+
+後始末を 4 より前に行わない(終了フレームの残りが別の条件で動くのを防ぐ)。後始末は 4 で取ったハッシュに影響しない。
+
+上の 1〜6 は**シナリオが終わっても World が残る場合**(完了・tick の上限による打ち切り・例外・`playtest.cancel`)の順序。
+World やプロセスが先に無くなる場合は同期点のハッシュを取れないので、次のように分ける。
+
+| 終わり方 | 4(同期点) | 5(後始末) | 結果 |
+|---|---|---|---|
+| `game.reset` による取り消し | 取らない | 新しいセッションの reset が担う(注入表・Pause の状態は reset で初期化される。CVar とカメラの指定は reset の手順に戻す処理を含める) | `cancelled`・`hash: null`・`hashUnavailable: "sessionReset"` |
+| Play の停止・World の破棄 | 取らない | World と一緒に消える。CVar の上書きはランタイムが停止の手順で戻す | `cancelled`・`hash: null`・`hashUnavailable: "worldDestroyed"`(`GameControlOperations` の World 消失の分岐で返す) |
+| 実時間の監視によるプロセス終了(§9.4.6) | 取れない | プロセスごと消える(次は新しいプロセス) | ランナーが `timedOut`・`killed: true`・`hash: null` を書く |
+
+どの場合も、排他は結果を返すときに外す。`hash: null` のときは理由(`hashUnavailable`)を必ず付ける。
+次のテストは必ず 1 の `game.reset` から始まるので、後始末の漏れは次のテストのハッシュではなく、後始末の検査(§9.4.8 の C)で見つける。
+
+#### 9.4.5 結果
+
+形は `TestHub.md` §4 の共通形式。PlayTest 固有の項目は `seed` / `startTick` / `endTick` / `hash` / `sessionId`。
+
+| `status` | 条件 |
+|---|---|
+| `passed` | 不合格なし・例外なし |
+| `failed` | 判定の不合格: `Expect` / `Require` / `Measure`(基準値との不一致)/ `Fail` / ハッシュの不一致 / シミュレーション異常(`SimulationFaults`) |
+| `error` | シナリオが例外で抜けた(`Require` の打ち切りは除く)・ケースの引数の不一致・シナリオが見つからない・開始の前提が満たせない(Play していない・レベルが読めない) |
+| `timedOut` | tick の上限か実時間の上限に達した。`waitingOn`(待っていたもの: `StepUntil` の述語の場所・`Ticks` の残り)を付ける |
+| `skipped` | 属性の `Skip`(理由必須)、または `TestHub.md` §3 で明示して許した前提の不足。理由つき |
+| `cancelled` | `playtest.cancel` / `game.reset` / Play 停止 |
+
+- 失敗の `kind`: `expect` / `require` / `measure` / `fail`(既存の `Fail`)/ `simulationFault` / `hash` / `exception`。
+- **status は「どう失敗したか」で、「誰のせいか」ではない。** 必要な Entity が無い(`RequireEntity`)は `failed`(`kind: require`)。
+  ゲームの不具合で消えたのか、テストの指定が古いのかは結果からは決めない。
+- 複数が重なったときの優先: `cancelled` > `timedOut` > `error` > `failed` > `skipped` > `passed`。重なった失敗は全て `failures[]` に残す。
+  status は「どう終わったか」を 1 つ選ぶだけで、**判定の不合格は `verdictFailed` で別に持つ**(取り消し・時間切れの前に出た不合格を合否から消さない。`TestHub.md` §4 / §5.2)。
+- tick の上限による打ち切りは、内部ではスコープの取り消しで実装するが、結果は `timedOut`(利用者の取り消しの `cancelled` と区別する)。
+- 基準値が無い計測は `failed` にしない。check 単位で `baselineMissing` とし、集約の規則は `TestHub.md` §5。
+
+#### 9.4.6 止まらないこと
+
+| 段 | 仕組み | 効く場面 |
+|---|---|---|
+| tick の上限(`TimeoutTicks`) | ランタイムが tick を数え、上限でシナリオのスコープを取り消す(協調的) | `StepUntil` が条件を満たさない・待ちが終わらない |
+| 実時間の監視 | ランナー(プロセスの外)が実時間の上限で打ち切る。応答が無ければ**プロセスを終了**する | シナリオが await の前後で無限ループ(フレームが進まない)・ランタイムが固まった |
+
+- 実時間の上限は `TimeoutTicks × fixedDelta × 係数 + 固定の余裕`(既定は設定で持つ)。
+- プロセスを終了したら、そのテストは `timedOut`(`killed: true`)。一括実行(§9.4.7)は**ランタイムを起動し直して残りを続ける**。
+  エディタの PIE で回しているときは起動し直せないので、残りを `cancelled` にして止める(理由つき)。
+- 既存の `PlaytestRunHandler` の「取り消しを 5 秒上限で送って待たない」はそのまま残す(上の実時間の監視はそれに加えて、プロセスを終了させる段)。
+
+#### 9.4.7 一括実行と一覧
+
+- 一覧(`playtest.list`)は、名前・ケース・タグ・`Level`・`Requires`・`TimeoutTicks`・直近の所要時間を返す。
+- 一括実行: `playtest.run --tag move` / `--all` / 名前の列。ランナーはテストを `Level` ごとにまとめ、同じレベルの続くテストはロードを共有する
+  (間は §9.4.4 の 1 の `game.reset`)。1 本の `error` / `timedOut` で止めない。最後に要約を返す。
+- 実行の主体はヘッドレスの Zen-Entry(§7.2。段階 4 の `--headless` / `--playtest` / `--json`)を本命とし、エディタ経由(§7.1)は
+  1 本ずつの対話的な実行に使う。プロセスを分けられるのはヘッドレスだけ。
+- 後回し: **終了後の同期点で撮る**宣言(`[PlayTest(CaptureAtEnd = "名前")]`)。§9.4.4 の 4 で、実効 Pause のまま描画だけを回し、
+  ストリーミングが静かになるのを待って撮る(Zen-Entry の撮影待ちと同じ判定・同じ「時刻を止めて待つ」)。比較は `TestHub.md` の部品。
+
+#### 9.4.8 段階
+
+| 段 | 内容 | 完了条件 |
+|---|---|---|
+| A | 結果の共通形式(status・構造化した失敗・場所・`repro`)と `Expect` / `Require`。既存の `Fail` / `Measure` / 異常を新しい分類へ | 既存のシナリオがそのまま動き、新しい形を返す。`failed` / `error` / `cancelled` を区別できる |
+| B | 属性(`Case` / `Tags` / `TimeoutTicks` / `Skip` / `Requires` / `Level`)と一覧 | ケースごとに選んで実行できる。tick の上限で `timedOut` |
+| C | §9.4.4 の順序の実装と、後始末の検査 | 後始末が漏れたら検査が落ちる(注入表・CVar・Pause の状態を開始前と比べる) |
+| D | ヘッドレスの一括実行と実時間の監視(段階 4 の `--headless` に依存) | わざと無限ループするシナリオで、ランナーがプロセスを終了し、残りを続ける |
+
+各段の検査は**ネイティブの経路を通す**: 今の `ScriptVerificationLoopTest` は `ScriptHost::InvokeRuntimeOperation` を直接呼び、
+`GameControlOperations`(開始の Resume・終了の Pause・同期点のハッシュ)を通らない。段 A から、`GameControlOperations` 経由で
+「開始 tick」「終了後の `game.hash` と結果の `hash` の一致」「reset による取り消し」を確かめるテストを足す。
+また、ScriptingTests の初期化失敗は DLL が無い場合以外も一律 SKIP になっている。DLL が無い場合だけを SKIP にし、それ以外は失敗にする。
+
 ## 10. 物理側の契約(P0-01 / P0-04 / P0-05 に足す)
 
 後のゲームコードが依存するので、API を出す前に決めておく。詳細は `Collision.md` へ写す。
@@ -411,4 +548,14 @@ BVH(P0-02)は AI 検証基盤の前提にしない。線形走査で計測を先
 
 ## 12. 実装状況
 
-未着手(2026-09-27 設計)。
+2026-10-02 にコードの有無で確認した(各操作が実機で通るかまでは、この確認では見ていない)。
+
+| 段階 | 状況 | 確認した場所 |
+|---|---|---|
+| 1 | `game.reset` / `step` / `state` / `hash`・`[SimState]` / `[Inspectable]` あり | `Entry/Private/GameControlOperations.h`、`ZenEditor.Operations/Contracts/GameOperations.cs`、`Managed/ZenManaged/GameStateSnapshot.cs` |
+| 2 | `input.inject`・`PlayTestContext`(Inject / Ticks / StepUntil / Measure / Fail / RequireEntity)・`playtest.list` / `run` / `cancel` あり。**§9.1 の属性の `Level` / `Experience` / `Seed` と `ctx.Read<T>` は無い**(属性は名前と説明だけ) | `Managed/ZenManaged/PlayTest.cs`、`ScriptingTests/Private/ScriptVerificationLoopTest.cpp` |
+| 3 | `assets.describe` / `assets.get` / `assets.set` あり | `ZenEditor.Operations/Contracts/AssetValueOperations.cs` |
+| 4 | 未着手: `input.record` / `replay`、`playtest.baseline`、Zen-Entry の `--headless` / `--ticks` / `--json`、Null RHI の起動時選択 | grep で該当なし |
+| 5 | 未着手 | — |
+
+画像の撮影と比較は本書の外で、`RenderCheck.md`(JSON シナリオ + Zen-Entry の起動引数で撮影)が実装済み。§9.4 で両者をつなぐ。

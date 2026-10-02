@@ -1,34 +1,24 @@
 #include <ZnTextureCook/MipChain.h>
 
+#include "SrgbTables.inl"
+
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace zen
 {
 	namespace
 	{
-		// sRGB <-> 線形(IEC 61966-2-1)。テーブル化して 8bit → float を 1 回だけ変換する。
-		struct SrgbTable final
+		// sRGB <-> 線形(IEC 61966-2-1)は定数表(SrgbTables.inl)で行い、実行時に pow を使わない。
+		// pow(float) は最適化の有無で最後のビットが変わることがあり、mip の値が Debug / Profile で 1 ずれて
+		// cook の出力が構成によって変わっていた(cook キャッシュを構成間で共有する前提。EditorPerfMeasurement.md §9)。
+		// 線形 → sRGB 8bit は「値以下のしきい値の個数」= 比較だけで決まる(旧実装の round(255 * linearToSrgb(x)) と同じ割り当て)。
+		[[nodiscard]] uint8_t LinearToSrgbByte(const float linear) noexcept
 		{
-			float toLinear[256];
-			SrgbTable() noexcept
-			{
-				for (int i = 0; i < 256; ++i)
-				{
-					const float c{ static_cast<float>(i) / 255.0f };
-					toLinear[i] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-				}
-			}
-		};
-		const SrgbTable& Srgb() noexcept
-		{
-			static const SrgbTable table{};
-			return table;
-		}
-		[[nodiscard]] float LinearToSrgb(float linear) noexcept
-		{
-			linear = std::clamp(linear, 0.0f, 1.0f);
-			return linear <= 0.0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
+			const float* const begin{ SrgbTables::ToSrgbThreshold };
+			const float* const end{ begin + std::size(SrgbTables::ToSrgbThreshold) };
+			return static_cast<uint8_t>(std::upper_bound(begin, end, linear) - begin);
 		}
 		[[nodiscard]] uint8_t ToByte(float unit) noexcept
 		{
@@ -59,7 +49,7 @@ namespace zen
 						const uint8_t t01{ srcAt(sx, sy + 1u, c) }, t11{ srcAt(sx + 1u, sy + 1u, c) };
 						if (options.srgb && c < 3)
 						{
-							const float* lut{ Srgb().toLinear };
+							const float* const lut{ SrgbTables::ToLinear };
 							sum[c] = (lut[t00] + lut[t10] + lut[t01] + lut[t11]) * 0.25f;
 						}
 						else
@@ -80,7 +70,7 @@ namespace zen
 					uint8_t* out{ &dst.pixels[(static_cast<size_t>(y) * dst.width + x) * 4u] };
 					for (int c = 0; c < 4; ++c)
 					{
-						out[c] = (options.srgb && c < 3) ? ToByte(LinearToSrgb(sum[c])) : ToByte(sum[c]);
+						out[c] = (options.srgb && c < 3) ? LinearToSrgbByte(sum[c]) : ToByte(sum[c]);
 					}
 				}
 			}

@@ -2,9 +2,12 @@
 
 #include <ZnCore/Memory/Memory.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <thread>
+#include <vector>
 
 namespace
 {
@@ -46,6 +49,9 @@ namespace
 
 	TEST(MemoryTest, TracksAllocationSizeAlignmentAndLifetime)
 	{
+#if ZEN_MEMORY_TRACKING
+		const zen::Memory::ScopedLeakTracking tracking{};
+#endif
 		const zen::Memory::Snapshot before{ zen::Memory::CaptureSnapshot() };
 		void* const pointer{
 			zen::Memory::Allocate(137, 64, zen::Memory::Tag::Core) };
@@ -53,11 +59,135 @@ namespace
 		ASSERT_NE(pointer, nullptr);
 		EXPECT_EQ(reinterpret_cast<uintptr_t>(pointer) % 64, 0u);
 		EXPECT_EQ(zen::Memory::AllocationSize(pointer), 137u);
+#if ZEN_MEMORY_TRACKING
 		EXPECT_EQ(zen::Memory::OutstandingAllocationsSince(before), 1u);
+#endif
+		// 追跡の無い構成の代わりの検査: 件数の差分(単一スレッドのテストに限る)。
+		EXPECT_EQ(zen::Memory::CaptureSnapshot().allocationCount - before.allocationCount, 1u);
 
+		zen::Memory::Deallocate(pointer);
+#if ZEN_MEMORY_TRACKING
+		EXPECT_EQ(zen::Memory::OutstandingAllocationsSince(before), 0u);
+#endif
+		EXPECT_EQ(zen::Memory::CaptureSnapshot().allocationCount, before.allocationCount);
+	}
+
+	TEST(MemoryTest, TotalAllocationsCountsAllocateAndFreeEvenWhenBalanced)
+	{
+		// 「この区間で確保しない」の検査は累積の確保回数で行う(残数は確保 + 即解放で変わらない)。
+		const zen::Memory::Snapshot before{ zen::Memory::CaptureSnapshot() };
+		zen::Memory::Deallocate(zen::Memory::Allocate(32));
+		const zen::Memory::Snapshot after{ zen::Memory::CaptureSnapshot() };
+		EXPECT_EQ(after.allocationCount, before.allocationCount);
+		EXPECT_EQ(after.totalAllocations - before.totalAllocations, 1u);
+	}
+
+#if ZEN_MEMORY_TRACKING
+	// ===== リーク追跡(既定は無効・有効にした後だけつなぐ。MemoryProfiling.md §3)=====
+
+	TEST(MemoryTest, LeakTrackingIsOffByDefaultAndSnapshotRecordsTheSession)
+	{
+		EXPECT_EQ(zen::Memory::CaptureSnapshot().leakTrackingGeneration, 0u);
+		const zen::Memory::ScopedLeakTracking tracking{};
+		const uint64_t generation{ zen::Memory::CaptureSnapshot().leakTrackingGeneration };
+		EXPECT_NE(generation, 0u);
+		{
+			// 入れ子は世代を進めない。
+			const zen::Memory::ScopedLeakTracking nested{};
+			EXPECT_EQ(zen::Memory::CaptureSnapshot().leakTrackingGeneration, generation);
+		}
+		EXPECT_EQ(zen::Memory::CaptureSnapshot().leakTrackingGeneration, generation);
+	}
+
+	TEST(MemoryTest, AllocationsBeforeTrackingAreNotCountedAndCanBeFreedLater)
+	{
+		void* const early{ zen::Memory::Allocate(64) };
+		const zen::Memory::ScopedLeakTracking tracking{};
+		const zen::Memory::Snapshot before{ zen::Memory::CaptureSnapshot() };
+		void* const late{ zen::Memory::Allocate(64) };
+		EXPECT_EQ(zen::Memory::OutstandingAllocationsSince(before), 1u);
+		zen::Memory::Deallocate(early); // 追跡前の確保の解放は何もしない
+		zen::Memory::Deallocate(late);
+		EXPECT_EQ(zen::Memory::OutstandingAllocationsSince(before), 0u);
+	}
+
+	TEST(MemoryTest, StoppingDiscardsTheTableAndLaterFreesAreSafe)
+	{
+		void* tracked{ nullptr };
+		{
+			const zen::Memory::ScopedLeakTracking tracking{};
+			tracked = zen::Memory::Allocate(64);
+		} // ここで表が捨てられる(印は下ろされる)
+		zen::Memory::Deallocate(tracked); // 捨てた後の解放でリストを壊さない
+
+		const zen::Memory::ScopedLeakTracking again{};
+		const zen::Memory::Snapshot before{ zen::Memory::CaptureSnapshot() };
+		EXPECT_EQ(zen::Memory::OutstandingAllocationsSince(before), 0u);
+	}
+
+	TEST(MemoryTest, LeakCheckWithoutTrackingAbortsInsteadOfReportingZero)
+	{
+		// 有効化を忘れた検査を 0 件で通さない(故障注入:「有効化を外す」)。
+		GTEST_FLAG_SET(death_test_style, "threadsafe");
+		const zen::Memory::Snapshot untracked{ zen::Memory::CaptureSnapshot() };
+		EXPECT_DEATH(
+			{ [[maybe_unused]] const uint64_t count{ zen::Memory::OutstandingAllocationsSince(untracked) }; },
+			"leak-tracking session");
+	}
+
+	TEST(MemoryTest, ConcurrentAllocationsWhileTrackingTogglesKeepTheTableConsistent)
+	{
+		// 開始・停止と確保・解放を別スレッドで交差させる。終わった後に、表が壊れていないこと(数え直せること)を見る。
+		std::atomic<bool> running{ true };
+		std::atomic<uint64_t> allocations{ 0 };
+		std::vector<std::thread> workers{};
+		for (uint32_t index{ 0 }; index < 4; ++index)
+		{
+			workers.emplace_back([&running, &allocations]
+			{
+				std::vector<void*> held{};
+				held.reserve(128);
+				while (running.load(std::memory_order_relaxed))
+				{
+					held.push_back(zen::Memory::Allocate(48));
+					allocations.fetch_add(1, std::memory_order_relaxed);
+					if (held.size() > 64)
+					{
+						for (void* pointer : held)
+						{
+							zen::Memory::Deallocate(pointer);
+						}
+						held.clear();
+					}
+				}
+				for (void* pointer : held)
+				{
+					zen::Memory::Deallocate(pointer);
+				}
+			});
+		}
+		// ワーカーが実際に確保している間に切り替えを繰り返す(確保が 20 万回に達するまで。切り替えだけが先に終わらないように)。
+		uint64_t rounds{ 0 };
+		while (allocations.load(std::memory_order_relaxed) < 200'000 || rounds < 200)
+		{
+			const zen::Memory::ScopedLeakTracking tracking{};
+			std::this_thread::yield();
+			++rounds;
+		}
+		running.store(false, std::memory_order_relaxed);
+		for (std::thread& worker : workers)
+		{
+			worker.join();
+		}
+
+		const zen::Memory::ScopedLeakTracking tracking{};
+		const zen::Memory::Snapshot before{ zen::Memory::CaptureSnapshot() };
+		void* const pointer{ zen::Memory::Allocate(16) };
+		EXPECT_EQ(zen::Memory::OutstandingAllocationsSince(before), 1u);
 		zen::Memory::Deallocate(pointer);
 		EXPECT_EQ(zen::Memory::OutstandingAllocationsSince(before), 0u);
 	}
+#endif
 
 	TEST(MemoryTest, DefaultAlignmentMatchesOperatorNewContract)
 	{
