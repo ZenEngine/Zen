@@ -864,18 +864,18 @@ public float3 SampleSkySpecularRadiance(LightingPassConstants c, SamplerState li
 }
 
 /**
-* 環境光: 拡散の基底(GI プローブボリューム(gi.bakevolume)→ 空 SH → 0)+ 空のプリフィルタ + 反射プローブ(+ SSR)+ split-sum の分割。
-* clusterIndex = 反射プローブのクラスタ(0xFFFFFFFF = 全件)。ssr = SSR 項(使わない経路は 0)。
+* 環境光の拡散の基底(反射プローブを合成する前)。優先順: ボリューム内 = GI プローブ(空間変化)→ ボリューム外/未ベイク = 空 SH →
+* どちらも無ければ 0(影は黒)。定数環境光フォールバックは持たない(物理的に不正。環境光が要ればスカイライト or gi.bakevolume)。
+* 返り値は SH 契約どおり cosine 畳み込み+1/π 込み(拡散反射率を掛ければそのまま放射輝度。追加の 1/π は掛けない)。
+* skyVisibility = 空のプリフィルタ鏡面に掛ける空可視率、giVolumeWeight = GI ボリュームが効いている割合(反射プローブの SH が
+* 上書きしない分)。どちらも EvaluateAmbientIbl へ渡す。遅延・forward(半透明)・水が同じ関数を使う。
 */
-public AmbientLighting EvaluateAmbientLighting(LightingPassConstants c, SamplerState linearClamp, float3 worldPos, float3 N,
-    float3 viewDir, float nDotV, float3 f0, float roughness, uint clusterIndex, float4 ssr)
+public float3 EvaluateAmbientDiffuseBase(LightingPassConstants c, float3 worldPos, float3 N, float3 viewDir,
+    out float skyVisibility, out float giVolumeWeight)
 {
-    AmbientLighting result;
-    // ---- 拡散の基底。優先順: ボリューム内 = プローブ(空間変化) → ボリューム外/未ベイク = 空 SH → どちらも無ければ 0(影は黒)。
-    // 定数環境光フォールバックは持たない(物理的に不正。環境光が要ればスカイライト or gi.bakevolume)。
-    result.baseDiffuseIrradiance = float3(0.0, 0.0, 0.0);
-    result.skyVisibility = 1.0;
-    result.giVolumeWeight = 0.0;
+    float3 irradiance = float3(0.0, 0.0, 0.0);
+    skyVisibility = 1.0;
+    giVolumeWeight = 0.0;
     const bool hasSkySh = c.skyIrradianceShIndex != kInvalidResourceIndex;
     if (c.probeIndexGridIndex != kInvalidResourceIndex)
     {
@@ -887,15 +887,27 @@ public AmbientLighting EvaluateAmbientLighting(LightingPassConstants c, SamplerS
             worldPos, N, viewDir, c.probeNormalBiasWs, volumeWeight, volumeSkyVisibility);
         // 境界の半セル/無効プローブでは、空 SH があれば空へ、無ければ 0 へフェード(継ぎ目なし)。
         const float3 outside = hasSkySh ? EvaluateIrradianceSh(c.skyIrradianceShIndex, N) : float3(0.0, 0.0, 0.0);
-        result.baseDiffuseIrradiance = lerp(outside, volumeIrradiance, volumeWeight);
-        result.giVolumeWeight = volumeWeight;
+        irradiance = lerp(outside, volumeIrradiance, volumeWeight);
+        giVolumeWeight = volumeWeight;
         // 空可視率はそのまま使わず √ で緩める(モンテカルロの半球平均は鏡面ローブより過大に遮蔽するため)。
-        result.skyVisibility = lerp(1.0, sqrt(saturate(volumeSkyVisibility * 2.0)), volumeWeight);
+        skyVisibility = lerp(1.0, sqrt(saturate(volumeSkyVisibility * 2.0)), volumeWeight);
     }
     else if (hasSkySh)
     {
-        result.baseDiffuseIrradiance = EvaluateIrradianceSh(c.skyIrradianceShIndex, N);
+        irradiance = EvaluateIrradianceSh(c.skyIrradianceShIndex, N);
     }
+    return irradiance;
+}
+
+/**
+* 環境光: 拡散の基底(GI プローブボリューム(gi.bakevolume)→ 空 SH → 0)+ 空のプリフィルタ + 反射プローブ(+ SSR)+ split-sum の分割。
+* clusterIndex = 反射プローブのクラスタ(0xFFFFFFFF = 全件)。ssr = SSR 項(使わない経路は 0)。
+*/
+public AmbientLighting EvaluateAmbientLighting(LightingPassConstants c, SamplerState linearClamp, float3 worldPos, float3 N,
+    float3 viewDir, float nDotV, float3 f0, float roughness, uint clusterIndex, float4 ssr)
+{
+    AmbientLighting result;
+    result.baseDiffuseIrradiance = EvaluateAmbientDiffuseBase(c, worldPos, N, viewDir, result.skyVisibility, result.giVolumeWeight);
 
     // ---- 鏡面: 空のプリフィルタを基底に、影響内の反射プローブ(サイズ降順のペインターズ)と SSR が上へ重なる。
     //      空可視率は空の項だけに掛ける(プローブはシーンを焼いている = 空遮蔽が既に入っている)。 ----

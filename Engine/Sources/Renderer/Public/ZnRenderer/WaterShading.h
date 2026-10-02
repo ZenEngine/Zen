@@ -40,7 +40,7 @@ namespace zen
 		uint32_t sceneDepthCopySrv;
 		uint32_t dirLightBufferSrv;
 		uint32_t dirLightCount;
-		uint32_t skyShSrv;
+		uint32_t reserved0;           // 予約(旧 skyShSrv。環境光の拡散は b2 の LightingPassConstants から読む = 遅延と同じ経路。544B 維持)
 		uint32_t prefilteredEnvSrv;
 		uint32_t envBrdfLutSrv;
 		uint32_t prefilteredMipCount;
@@ -96,7 +96,6 @@ namespace zen
 		uint32_t sceneDepthCopySrv{ 0xFFFFFFFFu };
 		uint32_t dirLightBufferSrv{ 0xFFFFFFFFu };
 		uint32_t dirLightCount{ 0 };
-		uint32_t skyShSrv{ 0xFFFFFFFFu };
 		uint32_t prefilteredEnvSrv{ 0xFFFFFFFFu };
 		uint32_t envBrdfLutSrv{ 0xFFFFFFFFu };
 		uint32_t prefilteredMipCount{ 1 };

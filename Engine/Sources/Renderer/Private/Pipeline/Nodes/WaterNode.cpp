@@ -50,7 +50,7 @@ namespace zen
 			.Requires<DrawListsProduct>().Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<ShadowMapsProduct>()
 			.Requires<ClusterGridProduct>().Requires<SunTransmittanceProduct>().Requires<LightInputsProduct>()
 			.Optional<FogVolumeProduct>().Optional<CloudShadowProduct>().Optional<PathTracerStateProduct>()
-			.Optional<SkyLutsProduct>()
+			.Optional<SkyLutsProduct>().Optional<ProbeBakeProduct>()
 			.Modifies<SceneColorProduct>().ModifiesIfPresent<VelocityProduct>();
 	}
 
@@ -123,7 +123,6 @@ namespace zen
 				inputs.dirLightCount = dirLights.LightCount();
 				const SkyLightFeature& sky{ scene->GetSkyLightFeature() };
 				const bool skyReady{ GCVarSkyLight.Get() != 0 && sky.IsReadyForSampling() };
-				inputs.skyShSrv = skyReady ? sky.IrradianceShSrv() : rhi::InvalidBindlessIndex;
 				inputs.prefilteredEnvSrv = skyReady ? sky.PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex;
 				inputs.envBrdfLutSrv = skyReady ? sky.EnvBrdfLutSrv() : rhi::InvalidBindlessIndex;
 				inputs.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;
@@ -290,6 +289,9 @@ namespace zen
 		const uint32_t envBrdfLutSrv{ lightInputs.envBrdfLutSrv };
 		const uint32_t reflectionProbeBufferSrv{ lightInputs.reflectionProbeBufferSrv };
 		const uint32_t reflectionProbeCount{ lightInputs.reflectionProbeCount };
+		// 適応プローブボリューム GI(gi.bakevolume): 遅延ライティングと同じく完了時だけ供給(未ベイク / 生成ノード無し = 無効値)。
+		// 水の拡散の環境光は遅延と同じ「プローブ → 空 SH → 0」(SceneLighting.EvaluateAmbientDiffuseBase)。
+		const ProbeVolumeLightingParams probeParams{ MakeProbeVolumeLightingParams(OptionalProduct<ProbeBakeProduct>(ctx).volume) };
 
 		struct WaterPassData final
 		{
@@ -364,7 +366,7 @@ namespace zen
 			},
 			[device = &_device, pointLights, spotLights, directionalLights, cloudShadow, sunShadow, localShadow,
 				shadowParams, clusterGrid, sunTransmittance = sunTransmittance.camera,
-				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount,
+				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount, probeParams,
 				hzbWidth, hzbHeight, hzbMips, viewWidth, viewHeight, ssrHiZSteps, ssrLinearSteps, profileDisable](
 				const RenderGraphRegistry& registry, const WaterPassData& passData, rhi::CommandContext& commandContext)
 			{
@@ -390,9 +392,7 @@ namespace zen
 					? registry.GetSrvIndex(passData.clusterProbeIndices) : rhi::InvalidBindlessIndex;
 				constants.maxProbesPerCluster = clusterGrid.maxProbesPerCluster;
 				constants.ssrReflectionIndex = rhi::InvalidBindlessIndex;
-				constants.probeIndexGridIndex = rhi::InvalidBindlessIndex;
-				constants.probeBrickMetaIndex = rhi::InvalidBindlessIndex;
-				constants.probePoolIndex = rhi::InvalidBindlessIndex;
+				FillProbeVolumeLightingConstants(constants, probeParams);
 				constants.directionalLightBufferIndex = directionalLights != nullptr ? directionalLights->BufferSrv() : rhi::InvalidBindlessIndex;
 				constants.directionalLightCount = directionalLights != nullptr ? directionalLights->LightCount() : 0u;
 				constants.sunTransmittance = sunTransmittance;

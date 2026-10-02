@@ -208,6 +208,12 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
   屈折の背景 = **不透明シーンの永続コピー**(`EnsureOceanSceneCopy`)を水パス直前の CS が書く。太陽/スカイ IBL は永続 SRV を
   OceanParams ヘッダ経由で読む。切替(`SetTranslucentEnabled`)は全ノード再取得。
   反射階層は遅延と同じ `EvaluateAmbientIbl`(SceneLighting 共有)= スカイ → ローカル反射プローブ(ペインターズ)→ SSR 最上層。
+  **環境光(2026-10-02)**: 拡散の基底も遅延と同じ `EvaluateAmbientDiffuseBase` = GI プローブボリューム(gi.bakevolume。WaterNode が
+  `Optional<ProbeBakeProduct>` で b2 へ充填)→ 空 SH → **0**。水専用の定数環境光は持たない(空も GI も無い暗所で水だけ青く光らない。
+  一定の環境光が要るならシーン側のスカイライトで与える)。基底が返す空可視率と GI の重みを `EvaluateAmbientIbl` へ渡す(屋根の下で
+  空の鏡面が減り、反射プローブの SH が GI を上書きしない)。合成後の拡散放射照度を水体の散乱と泡の両方に使う。鏡面の基底は空の
+  プリフィルタ、無ければ 0(拡散の SH を鏡面の代わりにしない)。ヘッダの旧 `skyShSrv` は予約欄(`reserved0`。544B 維持)。
+  テスト = `WaterAmbientPipeline.*`(暗所で水が黒い / 屋根の下で GI ベイク後に拡散と空の鏡面が暗くなる。後者は DXR 対応機のみ)。
   **大気/霧の経路整合(2026-09-15)**: シーンコピーは不透明合成後(スカイ AP + VolumetricFog 済み)で、水面は最後にカメラ → 水面の
   AP/Fog を自分で掛ける。コピーをそのまま読むと屈折・SSR の背景だけ二重に濁るため、`WaterSceneColorWithTrailingAtmosphere` が
   カメラ側 t1 = t_B − keepLength まで AP/Fog を逆算で外す(前方積分の分解により B で終わる keepLength 区間の散乱だけが残る)。

@@ -774,7 +774,7 @@ namespace zen
 		header.sceneDepthCopySrv = _forwardInputs.sceneDepthCopySrv;
 		header.dirLightBufferSrv = _forwardInputs.dirLightBufferSrv;
 		header.dirLightCount = _forwardInputs.dirLightCount;
-		header.skyShSrv = _forwardInputs.skyShSrv;
+		header.reserved0 = 0xFFFFFFFFu;
 		header.prefilteredEnvSrv = _forwardInputs.prefilteredEnvSrv;
 		header.envBrdfLutSrv = _forwardInputs.envBrdfLutSrv;
 		header.prefilteredMipCount = _forwardInputs.prefilteredMipCount;

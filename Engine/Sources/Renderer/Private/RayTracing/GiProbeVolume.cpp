@@ -90,6 +90,8 @@ namespace zen
 
 	GiProbeVolume::GiProbeVolume(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
+		, _consumedBakeRequest{ GBakeRequestGeneration.load(std::memory_order_relaxed) }
+		, _consumedClearRequest{ GClearRequestGeneration.load(std::memory_order_relaxed) }
 	{
 		rhi::ComputePipelineDesc desc{};
 		desc.computeShader = shaders.GetBytecode("Passes.ProbeBake", "CsProbeVolumeBake");

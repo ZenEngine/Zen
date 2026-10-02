@@ -249,16 +249,6 @@ public float3 WaterSceneColorAtPixel(WaterShadingHeader header, WaterVsOut input
     return colorCopy.SampleLevel(gLinearClamp, WaterScreenUv(input), 0.0).rgb;
 }
 
-// スカイ放射照度 SH9 の評価(cosine 畳み込み+1/π 込み = そのまま放射輝度)。式は DeferredCommon の EvaluateIrradianceSh(正典)。
-public float3 EvaluateWaterSkyIrradiance(uint shSrv, float3 n)
-{
-    if (shSrv == 0xFFFFFFFFu)
-    {
-        return float3(0.03, 0.035, 0.04); // スカイ未キャプチャ時の定数環境光
-    }
-    return EvaluateIrradianceSh(shSrv, n);
-}
-
 // ---- Hi-Z トレース(Passes/Ssr.slang の TraceHiZ と同じアルゴリズム。定数の出所が b2 の water 欄なので別実装)----
 // 大気パースペクティブ LUT の定数(ZnShaders.SkyAtmosphere.Common と同値。同モジュールは s2 サンプラを
 // 別名で宣言しており import すると gLinearClamp と register 衝突するため値を写す)。
@@ -560,7 +550,7 @@ public float WaterCausticPattern(float2 p, float t, float footprint)
 }
 
 /**
-* 濡れた面の薄い水膜の鏡面(岸の濡れ帯。River.md §13): 空の反射(プリフィルタ環境 or スカイ SH)× Fresnel +
+* 濡れた面の薄い水膜の鏡面(岸の濡れ帯。River.md §13): 空の反射(プリフィルタ環境。無ければ 0)× Fresnel +
 * 太陽の GGX(CSM・雲影込み)。N = 面の法線、roughness = 水膜の粗さ。拡散(面の色を暗くする分)は呼び出し側。
 */
 public float3 WaterWetFilmSpecular(WaterShadingHeader header, WaterVsOut input, float3 N, float roughness)
@@ -569,7 +559,8 @@ public float3 WaterWetFilmSpecular(WaterShadingHeader header, WaterVsOut input, 
     const float NoV = saturate(dot(N, V));
     const float f0 = 0.02;
     const float3 R = reflect(-V, N);
-    float3 env = EvaluateWaterSkyIrradiance(header.skyShSrv, R);
+    // 空のプリフィルタが無ければ 0(遅延の SampleSkySpecularRadiance と同じ。拡散の SH を鏡面の代わりにしない)。
+    float3 env = float3(0.0, 0.0, 0.0);
     if (header.prefilteredEnvSrv != 0xFFFFFFFFu)
     {
         TextureCube<float4> prefiltered = (DescriptorHandle<TextureCube<float4>>)header.prefilteredEnvSrv;
@@ -744,32 +735,28 @@ public float4 ShadeWater(WaterShadingHeader header, WaterVsOut input,
         }
     }
 
-    // ---- 吸収 + インスキャッタ(Beer-Lambert)。水体へ入る放射照度 = 面法線での空 SH + 太陽 ----
-    // 波頭(Σh > 0)は水体が薄く太陽光が透けるので散乱が明るく、谷は暗い(高さで散乱を変調。
-    // 0.5 = 平均海面。振幅上限で正規化した高さで ±1.5 倍程度に振る)。
-    const float crest = saturate(0.5 + surface.displacementSum.y * header.foamInvHeightBound * 1.5);
-    const float3 transmit = exp(-w.absorption * header.absorptionScale * thickness);
-    float3 skyIrradiance = float3(0.03, 0.035, 0.04);
-    if ((gLightingConstants.waterFlags & kWaterFlagProfileNoSkySh) == 0)
-    {
-        skyIrradiance = EvaluateWaterSkyIrradiance(header.skyShSrv, N);
-    }
-    const float3 scatterRadiance = scatterColor * (skyIrradiance * (0.7 + 0.6 * crest)
-        + sunRadiance * saturate(dot(N, L)) * 0.318 * (0.5 + 1.0 * crest));
-    const float3 bodyColor = refracted * transmit + scatterRadiance * (1.0 - transmit);
-
     // ---- roughness: foam で粗く + 未解像波の傾き分散(遠景の平坦化補償 = スペキュラ AA)----
     // (WaterEffectiveRoughness は第 2 引数を α² へそのまま足す = 幾何スペキュラ AA の α² も同じ口で合流する)
     const float roughness = WaterEffectiveRoughness(lerp(w.roughness, w.foamRoughness, coverage),
         surface.slopeVariance + specularAaAlpha2);
 
-    // ---- 反射(split-sum: 方向アルベド Fenv = F0·A + B は Fresnel を**含む**ので、別途 Schlick は掛けない。
-    //      LUT が無いときだけ Schlick で代用)----
+    // ---- 環境光(遅延ライティングと同じ部品。SceneLighting)----
+    // 拡散の基底 = GI プローブボリューム → 空 SH → 0(定数の代用は持たない。環境光が要ればシーン側で与える)。
+    // 鏡面の基底 = 空のプリフィルタ(無ければ 0)。その上に反射プローブ(ペインターズ)と SSR が重なる。空可視率と
+    // GI ボリュームの重みは拡散の基底が返す値をそのまま渡す(屋根の下で空の鏡面が減り、反射プローブの SH が GI を上書きしない)。
+    // 合成後の拡散放射照度 ambientIrradiance を水体の散乱と泡の両方が使う(遅延の材質の拡散と同じ量)。
     const float f0 = 0.02 * w.specularScale;
     const float fresnelSchlick = f0 + (1.0 - f0) * pow(1.0 - NoV, 5.0);
     const float3 R = reflect(-V, N);
     const bool profileNoIbl = (gLightingConstants.waterFlags & kWaterFlagProfileNoIbl) != 0;
-    float3 envRadiance = skyIrradiance;
+    float skyVisibility = 1.0;
+    float giVolumeWeight = 0.0;
+    float3 ambientIrradiance = float3(0.0, 0.0, 0.0); // 計測フラグ NoSkySh = 拡散の環境光なし
+    if ((gLightingConstants.waterFlags & kWaterFlagProfileNoSkySh) == 0)
+    {
+        ambientIrradiance = EvaluateAmbientDiffuseBase(gLightingConstants, input.positionWS, N, V, skyVisibility, giVolumeWeight);
+    }
+    float3 envRadiance = float3(0.0, 0.0, 0.0);
     if (header.prefilteredEnvSrv != 0xFFFFFFFFu && !profileNoIbl)
     {
         TextureCube<float4> prefiltered = (DescriptorHandle<TextureCube<float4>>)header.prefilteredEnvSrv;
@@ -787,11 +774,24 @@ public float4 ShadeWater(WaterShadingHeader header, WaterVsOut input,
     }
     else
     {
-        float3 skyIrradianceProbes;
+        float3 irradianceWithProbes;
         EvaluateAmbientIbl(gLightingConstants, gLinearClamp, input.positionWS, N, R, roughness, clusterIndex,
-            float4(ssrColor, ssrWeight), skyIrradiance, envRadiance, 1.0, 0.0, skyIrradianceProbes, envRadiance);
-        skyIrradiance = skyIrradianceProbes;
+            float4(ssrColor, ssrWeight), ambientIrradiance, envRadiance, skyVisibility, giVolumeWeight,
+            irradianceWithProbes, envRadiance);
+        ambientIrradiance = irradianceWithProbes;
     }
+
+    // ---- 吸収 + インスキャッタ(Beer-Lambert)。水体へ入る放射照度 = 面法線での環境光(上)+ 太陽 ----
+    // 波頭(Σh > 0)は水体が薄く太陽光が透けるので散乱が明るく、谷は暗い(高さで散乱を変調。
+    // 0.5 = 平均海面。振幅上限で正規化した高さで ±1.5 倍程度に振る)。
+    const float crest = saturate(0.5 + surface.displacementSum.y * header.foamInvHeightBound * 1.5);
+    const float3 transmit = exp(-w.absorption * header.absorptionScale * thickness);
+    const float3 scatterRadiance = scatterColor * (ambientIrradiance * (0.7 + 0.6 * crest)
+        + sunRadiance * saturate(dot(N, L)) * 0.318 * (0.5 + 1.0 * crest));
+    const float3 bodyColor = refracted * transmit + scatterRadiance * (1.0 - transmit);
+
+    // ---- 反射(split-sum: 方向アルベド Fenv = F0·A + B は Fresnel を**含む**ので、別途 Schlick は掛けない。
+    //      LUT が無いときだけ Schlick で代用)----
     float fresnel = fresnelSchlick;
     if (header.envBrdfLutSrv != 0xFFFFFFFFu)
     {
@@ -855,7 +855,7 @@ public float4 ShadeWater(WaterShadingHeader header, WaterVsOut input,
     float3 color = bodyColor * (1.0 - fresnel) + reflection + sunSpec + sss + localLit + w.emissive;
     // 泡 = 気泡の拡散層。谷では空の見込み角が狭く暗い(0.75+0.5·crest)。foamColor は既定 0.86〜0.92 だが
     // 実測の白波アルベドは 0.6〜0.8 なので 0.8 倍に落とす(真っ白な紙片に見えない)。
-    const float3 foamLit = w.foamColor * 0.8 * (skyIrradiance * (0.75 + 0.5 * crest)
+    const float3 foamLit = w.foamColor * 0.8 * (ambientIrradiance * (0.75 + 0.5 * crest)
         + sunRadiance * saturate(dot(N, L)) * 0.318 + localIrradiance);
     // 水面直下の気泡層(泡の周囲・泡跡)は水を白く濁らせる(拡散層を 25% まで混ぜる。反射は残る)。
     color = lerp(color, foamLit * 0.6 + color * 0.4, 0.25 * surface.submerged * saturate(w.foamMask));

@@ -34,7 +34,7 @@ public struct WaterShadingHeader
     public uint sceneDepthCopySrv;  // 不透明深度のコピー(reverse-Z。水厚の算出 + SSR の交差)
     public uint dirLightBufferSrv;  // GpuDirectionalLight 配列(先頭 = 太陽)
     public uint dirLightCount;
-    public uint skyShSrv;           // スカイ放射照度 SH9(float4×9 raw)
+    public uint reserved0;          // 予約(旧 skyShSrv。環境光の拡散は b2 の LightingPassConstants から読む)
     public uint prefilteredEnvSrv;  // GGX プリフィルタ済みキューブ
     public uint envBrdfLutSrv;      // split-sum 第 2 項 LUT
     public uint prefilteredMipCount;

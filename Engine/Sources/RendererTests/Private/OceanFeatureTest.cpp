@@ -27,6 +27,7 @@
 #include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include "TestCVars.h"
+#include "TestPipelineCapture.h"
 #include <map>
 #include <string>
 #include <ZnRenderCore/ShaderConstantSlot.h>
@@ -827,8 +828,6 @@ namespace zen::test
 
 			constexpr uint32_t kWidth{ 64 };
 			constexpr uint32_t kHeight{ 64 };
-			constexpr uint32_t kRowPitch{ (kWidth * 4 + 255) & ~255u }; // 出力は BGRA8(LDR)
-			constexpr uint32_t kBytes{ kRowPitch * kHeight };
 			// 海面 10m から 1rad 見下ろす = 画面の全面が水面。
 			const Vector3f cameraWs{ 10.0f, 10.0f, 10.0f };
 			const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
@@ -842,8 +841,6 @@ namespace zen::test
 			postProcess.Reset();
 			ASSERT_TRUE(postProcess.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.mode = ExposureMode::Manual; }));
 
-			const rhi::BufferHandle readback{ system.GetDevice().CreateBuffer({ .sizeInBytes = kBytes,
-				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"OceanResolveReadback" }) };
 			struct ImageStats final
 			{
 				uint32_t magentaPixels{ 0 };
@@ -854,89 +851,32 @@ namespace zen::test
 			uint64_t frameCounter{ 0 };
 			const auto render = [&](const char* label)
 			{
+				PipelineCaptureDesc desc{};
+				desc.width = kWidth;
+				desc.height = kHeight;
+				desc.worldToView = worldToView;
+				desc.viewToClip = viewToClip;
+				desc.cameraWs = cameraWs;
+				desc.postProcess = &postProcess;
 				constexpr uint32_t kFrames{ 4 }; // FFT・cut・頂点生成が 1 巡して水面が出るまで
-				for (uint32_t i = 0; i < kFrames; ++i)
-				{
-					const uint64_t frame{ frameCounter++ };
-					system.GetDevice().BeginFrame();
-					system.GetUploads().RetireCompleted();
-					system.GetUploads().Flush();
-					RenderView view{};
-					view.SetDimensions(kWidth, kHeight);
-					view.SetViewTransforms(worldToView, viewToClip);
-					view.SetViewId(1);
-					view.SetNearPlane(0.1f);
-					view.SetTimeSeconds(static_cast<double>(frame) / 60.0);
-					RenderViewSettings viewSettings{};
-					viewSettings.showGrid = false;
-					view.SetSettings(viewSettings);
-					view.SetFrameIndex(frame);
-					view.SetPostProcess(&postProcess);
-					OceanPerfViewConstants perView{};
-					perView.viewProj = view.ViewProj();
-					perView.invViewProj = view.ViewProj().InverseFast();
-					perView.cameraWorldPos = cameraWs;
-					perView.prevViewProj = perView.viewProj;
-					perView.prevInvViewProj = perView.invViewProj;
-					perView.invViewProjUnjittered = perView.invViewProj;
-					perView.frameIndex = static_cast<uint32_t>(frame);
-					const rhi::TransientAllocation viewConstants{ system.GetDevice().AllocateTransient(sizeof(OceanPerfViewConstants), 256) };
-					std::memcpy(viewConstants.cpuAddress, &perView, sizeof(OceanPerfViewConstants));
-					view.SetViewConstants(viewConstants.gpuAddress);
-
-					RenderGraph graph{ system.GetDevice(), pool };
-					const RGTextureHandle color{ system.GetOrCreateViewportPipeline(1).Render(
-						graph, &scene, view, system.GetOrCreateViewState(1)) };
-					const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"OceanResolveReadback", readback,
-						rhi::BufferDesc{ .sizeInBytes = kBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
-						rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-					struct CopyData { RGTextureSRV color{}; };
-					graph.AddComputePass<CopyData>(u8"OceanResolveCopy",
-						[&](ComputePassBuilder& builder, CopyData& data)
-						{
-							data.color = builder.Read(graph.CreateSRV(color), rhi::PipelineAccess::CopySrc);
-							(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
-						},
-						[readback, color](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
-						{
-							ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(color), 0, 0);
-						});
-					graph.Compile();
-					system.GetDevice().WaitCpu(graph.Execute());
-					system.GetDevice().EndFrame();
-				}
-
+				const PipelineCapture capture{ CapturePipelineFrames(system, scene, pool, desc, kFrames, frameCounter) };
 				// BGRA8。マゼンタ = R と B が高く G が低い(診断色 (0.5, 0, 0.5) を照らした結果。海の色は青緑で R が低い)。
-				const auto* mapped{ static_cast<const uint8_t*>(system.GetDevice().GetMappedAddress(readback)) };
-				uint32_t magentaPixels{ 0 };
-				double sumB{ 0.0 };
-				double sumG{ 0.0 };
-				double sumR{ 0.0 };
-				for (uint32_t y = 0; y < kHeight; ++y)
+				ImageStats stats{};
+				for (size_t i = 0; i < capture.bgra.size(); i += 4)
 				{
-					for (uint32_t x = 0; x < kWidth; ++x)
+					const int32_t b{ capture.bgra[i + 0] };
+					const int32_t g{ capture.bgra[i + 1] };
+					const int32_t r{ capture.bgra[i + 2] };
+					if (r > 24 && b > 24 && g * 2 < (std::min)(r, b))
 					{
-						const uint8_t* p{ mapped + y * kRowPitch + x * 4 };
-						const int32_t b{ p[0] };
-						const int32_t g{ p[1] };
-						const int32_t r{ p[2] };
-						sumB += b;
-						sumG += g;
-						sumR += r;
-						if (r > 24 && b > 24 && g * 2 < (std::min)(r, b))
-						{
-							++magentaPixels;
-						}
+						++stats.magentaPixels;
 					}
 				}
-				const double pixelCount{ static_cast<double>(kWidth) * kHeight };
-				ImageStats stats{};
-				stats.magentaPixels = magentaPixels;
-				stats.meanR = sumR / pixelCount;
-				stats.meanG = sumG / pixelCount;
-				stats.meanB = sumB / pixelCount;
+				stats.meanR = capture.MeanR();
+				stats.meanG = capture.MeanG();
+				stats.meanB = capture.MeanB();
 				std::printf("[ocean resolve] %s: 平均 RGB = (%.1f, %.1f, %.1f) / マゼンタ画素 %u / %u\n",
-					label, stats.meanR, stats.meanG, stats.meanB, magentaPixels, kWidth * kHeight);
+					label, stats.meanR, stats.meanG, stats.meanB, stats.magentaPixels, kWidth * kHeight);
 				return stats;
 			};
 
@@ -974,7 +914,6 @@ namespace zen::test
 			EXPECT_GT(corrupted.magentaPixels, kWidth * kHeight * 9 / 10)
 				<< "magic を壊したスロットブロックで水面が描かれた(リゾルブが magic を確かめていない)";
 
-			system.GetDevice().DestroyBuffer(readback);
 			ocean.Release(oceanHandle);
 			system.GetUploads().Flush();
 			system.GetDevice().WaitIdle();
