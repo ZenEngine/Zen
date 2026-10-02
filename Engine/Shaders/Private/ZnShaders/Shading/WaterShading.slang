@@ -78,9 +78,28 @@ public struct WaterShadingHeader
 
 public static const uint kWaterHeaderBytes = 544;
 
+/** スロット別パラメータブロック(32B。C++ WaterSlotParamsGpu と 1:1)。magic は誤バインド検出
+* (水マテリアルを通常メッシュへ貼った場合等に、任意 index の bindless 参照へ踏み込まない)。
+* 海の forward PS・SingleLayerWater テンプレート・VisBuffer リゾルブ・川が共有する(写しを持たない)。 */
+public struct WaterSlotParams
+{
+    public uint slot;
+    public uint paramsSrv;   // ByteAddressBuffer(WaterShadingHeaderGpu + スロット表)
+    public uint magic;       // 種類(海 kOceanSlotMagic / 川 kRiverSlotMagic)。不一致 = 水面以外に貼られた
+    public uint _pad1;
+    public uint _pad2;
+    public uint _pad3;
+    public uint _pad4;
+    public uint _pad5;
+};
+
+public static const uint kOceanSlotMagic = 0x4145434Fu; // 'OCEA'(リトルエンディアン)
+
+// paramsSrv とヘッダ内の SRV は、VisBuffer リゾルブでは画素ごとに読んだスロットブロックの値 = wave 内で一様とは
+// 限らない。なので水の参照を解決する関数は常に nonuniform を付ける(forward の描画単位の値に付けても結果は同じ)。
 public WaterShadingHeader LoadWaterHeader(uint paramsSrv)
 {
-    ByteAddressBuffer buffer = (DescriptorHandle<ByteAddressBuffer>)paramsSrv;
+    ByteAddressBuffer buffer = nonuniform((DescriptorHandle<ByteAddressBuffer>)paramsSrv);
     return buffer.Load<WaterShadingHeader>(0);
 }
 

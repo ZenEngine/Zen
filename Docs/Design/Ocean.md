@@ -129,7 +129,9 @@ GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード 
     (uv = ノードローカル XZ の右手系整合)。foam 下の法線は forward も 0.6 だけ平らへ寄せる(resolve と一致)。
     傾き分散 → α² は 2 軸合計をそのまま足す(Beckmann α² = 2σ²_axis = σ²_total)。
 - 未変位座標の復元: 頂点 uv(half2)= **ノードローカル [0,1]²**(世界 XZ を half に入れると 12km で 8m 誤差)。リゾルブは `paramOffset` →
-  **VB スロット別 32B ブロック**(`WaterSlotParamsGpu{slot, paramsSrv}`。スロット生成時に 1 回 `RegisterBlock` = append-only と両立)→
+  **VB スロット別 32B ブロック**(`WaterSlotParamsGpu{slot, paramsSrv, magic}`。スロット生成時に 1 回 `RegisterBlock` = append-only と両立。
+  シェーダ側の定義 `WaterSlotParams` / `kOceanSlotMagic` は `WaterShading.slang` の 1 か所 = forward・テンプレート・リゾルブ・川が共有。
+  magic 不一致は forward もリゾルブも診断マゼンタ。リゾルブでは画素ごとに読んだ値なので、水の参照解決は常に `nonuniform`)→
   **`OceanParams` raw バッファ**(**グラフごとに upload**。`WaterShadingHeaderGpu` 320B + `OceanSlotGpu[kMaxActiveNodes]` 16B)→ `未変位XZ = origin + uv·size`。
   FFT/頂点生成はフレーム最初のグラフだけだが、ヘッダはビュー依存値(シーンコピー SRV・near)を含むので各ペインのグラフが
   自分の入力で上書きする(upload は Compile 直前に flush = 先行グラフの描画の後に届く)= **複数ペインが各自のコピーを読む**。
@@ -146,7 +148,7 @@ GoW Ragnarök / Skull and Bones)と同じ構成で、Terrain M1 の「ノード 
 | `OceanVertexGen.slang` | `CsOceanVertexGen` | 共有格子 → 3 カスケード合成 `SampleLevel(wrap, mip=lod+mipBias_c)` → 位置+**解析法線**の辺吸着 → 16B |
 | `OceanForward.slang` | `VsOceanWater` / `PsOceanForward` | **水パス(既定)**: VS = 前フレーム VB から velocity。PS: 屈折(シーンコピー+法線オフセット)/ Beer-Lambert 吸収+インスキャッタ / Fresnel×(**SSR**(深度コピーに 24 歩 + 二分探索 4 回。粗い面と画面端はフェード)or スカイ IBL + 太陽 GGX)/ SSS 近似 / foam。premultiplied・alpha=1 |
 | `OceanSceneCopy.slang` | `CsOceanSceneCopy` | 不透明シーンカラー/深度 → 永続コピー(屈折の背景。Translucent 直前) |
-| `OceanResolve.slang` | `PsOceanResolve` | **不透明フォールバック(r.Ocean.Forward 0)**: VisBuffer リゾルブで G-Buffer 書き(マテリアル非対応) |
+| `OceanResolve.slang` | `CsOceanResolve` | **不透明フォールバック(r.Ocean.Forward 0)**: VisBuffer リゾルブ(コンピュート)で G-Buffer 書き(マテリアル非対応)。テスト = `OceanResolvePipeline.*` |
 | `ZnShaders/Shading/WaterShading.slang` | (module) | 水(海・川)共有: params ヘッダ(544B)`WaterShadingHeader`・`WaterSurfaceSample`・実効粗さ(C++ は `ZnRenderer/WaterShading.h`)。2026-09-29 に Ocean* から改名・分離 |
 | `ZnShaders/Shading/OceanShading.slang` | (module) | 海専用: スロット表のレイアウト + FFT の表面評価(合成法線/foam クリップマップ or 瞬時 J/未解像傾き分散)を forward/resolve で共有 |
 | `ZnShaders/Shading/WaterMaterial.slang` | (module) | **SingleLayerWater テンプレート**: `ShadeWater`(単層水の骨格)+ `OceanWaterPixelStage<M : IWaterMaterial>`(MaterialCooker が差し込む)。スロット magic('OCEA')不一致 = 診断マゼンタ |

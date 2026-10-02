@@ -132,23 +132,7 @@ public float2 WaterVelocity(WaterVsOut input)
     return ScreenVelocityFromClip(input.curClip, input.prevClip); // Core.View(メッシュの velocity と共有)
 }
 
-/** スロット別パラメータブロック(32B。C++ WaterSlotParamsGpu と 1:1)。magic は誤バインド検出
-* (水マテリアルを通常メッシュへ貼った場合等に、任意 index の bindless 参照へ踏み込まない)。 */
-public struct WaterSlotParams
-{
-    public uint slot;
-    public uint paramsSrv;
-    public uint magic;       // kOceanSlotMagic('OCEA')。不一致 = 水面以外に貼られた
-    public uint _pad1;
-    public uint _pad2;
-    public uint _pad3;
-    public uint _pad4;
-    public uint _pad5;
-};
-
-public static const uint kOceanSlotMagic = 0x4145434Fu; // 'OCEA'(リトルエンディアン)
-
-/** b0 経由でスロットブロックを読む(組み込み PS / テンプレート共用)。 */
+/** b0 経由でスロットブロック(WaterSlotParams。定義は WaterShading)を読む(組み込み PS / テンプレート共用)。 */
 public WaterSlotParams LoadWaterSlotParamsFromPush()
 {
     ByteAddressBuffer buffer = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;

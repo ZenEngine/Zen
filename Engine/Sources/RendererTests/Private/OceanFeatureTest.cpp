@@ -22,6 +22,11 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
+#include "TestCVars.h"
 #include <map>
 #include <string>
 #include <ZnRenderCore/ShaderConstantSlot.h>
@@ -776,5 +781,204 @@ namespace zen::test
 		system.GetUploads().Flush();
 		system.GetDevice().WaitIdle();
 		system.GetUploads().RetireCompleted();
+	}
+
+	// 不透明 VisBuffer 経路(r.Ocean.Forward 0)のリゾルブ(OceanResolve.slang)がスロットブロックの magic を確かめること。
+	//   正例: 正しいブロック = 水面が描かれマゼンタ 0(形(WaterSlotParams)が C++ の WaterSlotParamsGpu とずれる・判定を取り違えると落ちる)。
+	//   負例: magic を壊したブロック = 診断マゼンタ(判定を消すと、壊れたブロックのまま bindless 参照へ進んで普通の水面になり落ちる)。
+	TEST(OceanResolvePipeline, OpaqueVisBufferOceanChecksSlotMagic)
+	{
+		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(
+			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		{
+			RenderSystem system{ std::move(device) };
+			RenderScene scene{ system };
+			RenderGraphResourcePool pool{ system.GetDevice() };
+
+			ScopedCVars cvars{}; // 抜けるときに元へ戻す(後続テストの描画経路を変えない)
+			ASSERT_TRUE(cvars.Set(u8"r.Ocean.Forward", u8"0"));
+			(void)cvars.Set(u8"r.VisBuffer", u8"1");
+			(void)cvars.Set(u8"r.AA", u8"0");
+			(void)cvars.Set(u8"r.AutoExposure", u8"0");
+			(void)cvars.Set(u8"r.VolumetricClouds", u8"0");
+			(void)cvars.Set(u8"r.VolumetricFog", u8"0");
+			(void)cvars.Set(u8"r.SSR", u8"0");
+			(void)cvars.Set(u8"r.Bloom", u8"0");
+			scene.GetSkyAtmosphereFeature().SetParameters(SkyAtmosphereParams{});
+
+			GpuDirectionalLight sun{};
+			sun.intensity = 4.0f;
+			const Vector3f sunDirection{ Vector3f{ 0.3f, -0.5f, 0.8f }.NormalizedUnsafe() };
+			sun.direction[0] = sunDirection.GetX();
+			sun.direction[1] = sunDirection.GetY();
+			sun.direction[2] = sunDirection.GetZ();
+			sun.angularRadius = 0.00465f;
+			(void)scene.GetDirectionalLightFeature().AcquireLight(sun, false);
+
+			OceanSettings settings{};
+			settings.simulation.spectrum.resolution = 128;
+			OceanFeature& ocean{ scene.GetOceanFeature() };
+			const OceanHandle oceanHandle{ ocean.Acquire(settings, Matrix44f::Identity, 1) };
+			ASSERT_NE(ocean.GetInstance(oceanHandle), nullptr);
+
+			constexpr uint32_t kWidth{ 64 };
+			constexpr uint32_t kHeight{ 64 };
+			constexpr uint32_t kRowPitch{ (kWidth * 4 + 255) & ~255u }; // 出力は BGRA8(LDR)
+			constexpr uint32_t kBytes{ kRowPitch * kHeight };
+			// 海面 10m から 1rad 見下ろす = 画面の全面が水面。
+			const Vector3f cameraWs{ 10.0f, 10.0f, 10.0f };
+			const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+				Quaternion::FromRotationX(-1.0f), cameraWs) };
+			const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+			const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+
+			// 露出は view のポストプロセス(このハーネスには解決役が無い)。無いと露出が掛からず白飛びし、トーンマップが色相を
+			// 白へ寄せてマゼンタと水の色が見分けられない。手動露出(既定の EV100)で日中の明るさにする。
+			PostProcessSnapshot postProcess{};
+			postProcess.Reset();
+			ASSERT_TRUE(postProcess.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.mode = ExposureMode::Manual; }));
+
+			const rhi::BufferHandle readback{ system.GetDevice().CreateBuffer({ .sizeInBytes = kBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"OceanResolveReadback" }) };
+			struct ImageStats final
+			{
+				uint32_t magentaPixels{ 0 };
+				double meanR{ 0.0 };
+				double meanG{ 0.0 };
+				double meanB{ 0.0 };
+			};
+			uint64_t frameCounter{ 0 };
+			const auto render = [&](const char* label)
+			{
+				constexpr uint32_t kFrames{ 4 }; // FFT・cut・頂点生成が 1 巡して水面が出るまで
+				for (uint32_t i = 0; i < kFrames; ++i)
+				{
+					const uint64_t frame{ frameCounter++ };
+					system.GetDevice().BeginFrame();
+					system.GetUploads().RetireCompleted();
+					system.GetUploads().Flush();
+					RenderView view{};
+					view.SetDimensions(kWidth, kHeight);
+					view.SetViewTransforms(worldToView, viewToClip);
+					view.SetViewId(1);
+					view.SetNearPlane(0.1f);
+					view.SetTimeSeconds(static_cast<double>(frame) / 60.0);
+					RenderViewSettings viewSettings{};
+					viewSettings.showGrid = false;
+					view.SetSettings(viewSettings);
+					view.SetFrameIndex(frame);
+					view.SetPostProcess(&postProcess);
+					OceanPerfViewConstants perView{};
+					perView.viewProj = view.ViewProj();
+					perView.invViewProj = view.ViewProj().InverseFast();
+					perView.cameraWorldPos = cameraWs;
+					perView.prevViewProj = perView.viewProj;
+					perView.prevInvViewProj = perView.invViewProj;
+					perView.invViewProjUnjittered = perView.invViewProj;
+					perView.frameIndex = static_cast<uint32_t>(frame);
+					const rhi::TransientAllocation viewConstants{ system.GetDevice().AllocateTransient(sizeof(OceanPerfViewConstants), 256) };
+					std::memcpy(viewConstants.cpuAddress, &perView, sizeof(OceanPerfViewConstants));
+					view.SetViewConstants(viewConstants.gpuAddress);
+
+					RenderGraph graph{ system.GetDevice(), pool };
+					const RGTextureHandle color{ system.GetOrCreateViewportPipeline(1).Render(
+						graph, &scene, view, system.GetOrCreateViewState(1)) };
+					const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"OceanResolveReadback", readback,
+						rhi::BufferDesc{ .sizeInBytes = kBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+						rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+					struct CopyData { RGTextureSRV color{}; };
+					graph.AddComputePass<CopyData>(u8"OceanResolveCopy",
+						[&](ComputePassBuilder& builder, CopyData& data)
+						{
+							data.color = builder.Read(graph.CreateSRV(color), rhi::PipelineAccess::CopySrc);
+							(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+						},
+						[readback, color](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+						{
+							ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(color), 0, 0);
+						});
+					graph.Compile();
+					system.GetDevice().WaitCpu(graph.Execute());
+					system.GetDevice().EndFrame();
+				}
+
+				// BGRA8。マゼンタ = R と B が高く G が低い(診断色 (0.5, 0, 0.5) を照らした結果。海の色は青緑で R が低い)。
+				const auto* mapped{ static_cast<const uint8_t*>(system.GetDevice().GetMappedAddress(readback)) };
+				uint32_t magentaPixels{ 0 };
+				double sumB{ 0.0 };
+				double sumG{ 0.0 };
+				double sumR{ 0.0 };
+				for (uint32_t y = 0; y < kHeight; ++y)
+				{
+					for (uint32_t x = 0; x < kWidth; ++x)
+					{
+						const uint8_t* p{ mapped + y * kRowPitch + x * 4 };
+						const int32_t b{ p[0] };
+						const int32_t g{ p[1] };
+						const int32_t r{ p[2] };
+						sumB += b;
+						sumG += g;
+						sumR += r;
+						if (r > 24 && b > 24 && g * 2 < (std::min)(r, b))
+						{
+							++magentaPixels;
+						}
+					}
+				}
+				const double pixelCount{ static_cast<double>(kWidth) * kHeight };
+				ImageStats stats{};
+				stats.magentaPixels = magentaPixels;
+				stats.meanR = sumR / pixelCount;
+				stats.meanG = sumG / pixelCount;
+				stats.meanB = sumB / pixelCount;
+				std::printf("[ocean resolve] %s: 平均 RGB = (%.1f, %.1f, %.1f) / マゼンタ画素 %u / %u\n",
+					label, stats.meanR, stats.meanG, stats.meanB, magentaPixels, kWidth * kHeight);
+				return stats;
+			};
+
+			// 正例: 正しいスロットブロック。
+			const ImageStats valid{ render("正しい magic") };
+			EXPECT_GT(valid.meanB + valid.meanG, 10.0) << "前提: 水面が描かれている(真っ黒ではない)";
+			EXPECT_EQ(valid.magentaPixels, 0u) << "不透明経路の海が診断マゼンタ(スロットブロックの magic 不一致)";
+
+			// 負例: 海のスロットブロック(登録済みの CPU 正本から magic = 'OCEA' の 32B を探す)の magic だけを壊す。
+			// slot / paramsSrv は正しいまま = 判定が無ければ普通に水面が描けてしまう(判定の有無だけを見分ける)。
+			constexpr uint32_t kOceanSlotMagic{ 0x4145434Fu }; // 'OCEA'(WaterShading.slang の kOceanSlotMagic)
+			constexpr uint32_t kSlotBlockBytes{ 32 };
+			MaterialSystem& materials{ system.GetMaterialSystem() };
+			uint32_t corruptedBlocks{ 0 };
+			for (uint32_t offset = 0; ; offset += 4)
+			{
+				const Span<const std::byte> block{ materials.ReadBlock(offset, kSlotBlockBytes) };
+				if (block.empty())
+				{
+					break;
+				}
+				uint32_t words[kSlotBlockBytes / 4]{};
+				std::memcpy(words, block.data(), sizeof(words));
+				if (words[2] != kOceanSlotMagic)
+				{
+					continue;
+				}
+				words[2] = 0u;
+				ASSERT_TRUE(materials.UpdateBlock(offset, Span<const std::byte>{ reinterpret_cast<const std::byte*>(words), sizeof(words) }));
+				++corruptedBlocks;
+				offset += kSlotBlockBytes - 4;
+			}
+			ASSERT_GT(corruptedBlocks, 0u) << "前提: 海のスロットブロックが MaterialSystem に登録されている";
+			const ImageStats corrupted{ render("壊した magic") };
+			EXPECT_GT(corrupted.magentaPixels, kWidth * kHeight * 9 / 10)
+				<< "magic を壊したスロットブロックで水面が描かれた(リゾルブが magic を確かめていない)";
+
+			system.GetDevice().DestroyBuffer(readback);
+			ocean.Release(oceanHandle);
+			system.GetUploads().Flush();
+			system.GetDevice().WaitIdle();
+			system.GetUploads().RetireCompleted();
+		}
 	}
 }

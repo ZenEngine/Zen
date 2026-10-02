@@ -38,7 +38,7 @@ public struct OceanSlotInfo
 
 public OceanSlotInfo LoadOceanSlot(uint paramsSrv, uint slot)
 {
-    ByteAddressBuffer buffer = (DescriptorHandle<ByteAddressBuffer>)paramsSrv;
+    ByteAddressBuffer buffer = nonuniform((DescriptorHandle<ByteAddressBuffer>)paramsSrv); // 理由は LoadWaterHeader
     return buffer.Load<OceanSlotInfo>(kWaterHeaderBytes + slot * kOceanSlotBytes);
 }
 
@@ -97,14 +97,14 @@ float OceanCascadeMip(float2 ddxM, float2 ddyM, float invPatch, float texelsPerP
 public WaterSurfaceSample SampleOceanSurface(WaterShadingHeader header, uint paramsSrv, float2 undisplaced, float2 ddxM, float2 ddyM,
     float texelsPerPatch)
 {
-    Texture2D<float4> derivs0 = (DescriptorHandle<Texture2D<float4>>)header.derivsSrv0;
-    Texture2D<float4> derivs1 = (DescriptorHandle<Texture2D<float4>>)header.derivsSrv1;
-    Texture2D<float4> derivs2 = (DescriptorHandle<Texture2D<float4>>)header.derivsSrv2;
-    Texture2D<float4> derivs3 = (DescriptorHandle<Texture2D<float4>>)header.derivsSrv3;
-    Texture2D<float4> disp0 = (DescriptorHandle<Texture2D<float4>>)header.displacementSrv0;
-    Texture2D<float4> disp1 = (DescriptorHandle<Texture2D<float4>>)header.displacementSrv1;
-    Texture2D<float4> disp2 = (DescriptorHandle<Texture2D<float4>>)header.displacementSrv2;
-    Texture2D<float4> disp3 = (DescriptorHandle<Texture2D<float4>>)header.displacementSrv3;
+    Texture2D<float4> derivs0 = nonuniform((DescriptorHandle<Texture2D<float4>>)header.derivsSrv0);
+    Texture2D<float4> derivs1 = nonuniform((DescriptorHandle<Texture2D<float4>>)header.derivsSrv1);
+    Texture2D<float4> derivs2 = nonuniform((DescriptorHandle<Texture2D<float4>>)header.derivsSrv2);
+    Texture2D<float4> derivs3 = nonuniform((DescriptorHandle<Texture2D<float4>>)header.derivsSrv3);
+    Texture2D<float4> disp0 = nonuniform((DescriptorHandle<Texture2D<float4>>)header.displacementSrv0);
+    Texture2D<float4> disp1 = nonuniform((DescriptorHandle<Texture2D<float4>>)header.displacementSrv1);
+    Texture2D<float4> disp2 = nonuniform((DescriptorHandle<Texture2D<float4>>)header.displacementSrv2);
+    Texture2D<float4> disp3 = nonuniform((DescriptorHandle<Texture2D<float4>>)header.displacementSrv3);
 
     const float2 uv0 = undisplaced * header.invPatch0;
     const float2 uv1 = undisplaced * header.invPatch1;
@@ -142,7 +142,7 @@ public WaterSurfaceSample SampleOceanSurface(WaterShadingHeader header, uint par
     s.slopeVarianceAniso = 0.0;
     if ((surfaceProfile & kOceanSurfaceProfileNoSlopeResidual) == 0)
     {
-        ByteAddressBuffer params = (DescriptorHandle<ByteAddressBuffer>)paramsSrv;
+        ByteAddressBuffer params = nonuniform((DescriptorHandle<ByteAddressBuffer>)paramsSrv);
         s.slopeVarianceAniso = OceanSlopeResidual(params, 0, OceanCascadeMip(ddxM, ddyM, header.invPatch0, texelsPerPatch))
             + OceanSlopeResidual(params, 1, OceanCascadeMip(ddxM, ddyM, header.invPatch1, texelsPerPatch))
             + OceanSlopeResidual(params, 2, OceanCascadeMip(ddxM, ddyM, header.invPatch2, texelsPerPatch))
@@ -171,7 +171,7 @@ public WaterSurfaceSample SampleOceanSurface(WaterShadingHeader header, uint par
     float cov = instant;
     if (header.foamValid != 0)
     {
-        Texture2D<float> foamTex = (DescriptorHandle<Texture2D<float>>)header.foamSrv;
+        Texture2D<float> foamTex = nonuniform((DescriptorHandle<Texture2D<float>>)header.foamSrv);
         const float2 rel = undisplaced - float2(header.foamOriginX, header.foamOriginZ);
         const float texel = header.foamCoverage / kOceanFoamResolution;
         // 窓の縁 25% で蓄積 → 瞬時値へフェード(トロイダル境界の反対側テクセルを bilinear で混ぜない +

@@ -6,19 +6,6 @@ import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Shading.VisBufferResolve;
 import ZnShaders.Shading.OceanShading;
 
-/** スロット別パラメータブロック(32B。C++ WaterSlotParamsGpu と 1:1)。 */
-public struct WaterSlotParams
-{
-    public uint slot;
-    public uint paramsSrv;   // ByteAddressBuffer(WaterShadingHeaderGpu + OceanSlotGpu[])
-    public uint _pad0;
-    public uint _pad1;
-    public uint _pad2;
-    public uint _pad3;
-    public uint _pad4;
-    public uint _pad5;
-};
-
 struct OceanMaterial : IMaterial
 {
     typedef WaterSlotParams ParameterType;
@@ -28,6 +15,19 @@ struct OceanMaterial : IMaterial
 
     MaterialSurface evalSurface(SurfaceContext ctx, WaterSlotParams params)
     {
+        // WaterSlotParams / kOceanSlotMagic は WaterShading(forward と共有)。magic 不一致 = 海以外のスロットブロック
+        // → 診断マゼンタ(任意 index の bindless 参照へ踏み込まない。forward の PsOceanForward と同じ扱い)。
+        if (params.magic != kOceanSlotMagic)
+        {
+            MaterialSurface invalid;
+            invalid.baseColor = float3(0.5, 0.0, 0.5);
+            invalid.normalWS = ctx.normalWS;
+            invalid.roughness = 1.0;
+            invalid.metallic = 0.0;
+            invalid.emissive = 0.0;
+            invalid.alpha = 1.0;
+            return invalid;
+        }
         const WaterShadingHeader header = LoadWaterHeader(params.paramsSrv);
         const uint slot = min(params.slot, max(header.slotCount, 1u) - 1u);
         const OceanSlotInfo node = LoadOceanSlot(params.paramsSrv, slot);
